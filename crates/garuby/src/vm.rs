@@ -1138,6 +1138,7 @@ impl<'p> Vm<'p> {
                     Some(_) => (d, self.send(x, intern("!"), &[], top)?),
                 }
             }
+            Op::NilP(d, a) => (d, Value::bool(reg!(a) == Value::NIL)),
             Op::Send(d, recv, site) => {
                 let r = reg!(recv);
                 let class = self.class_of(r);

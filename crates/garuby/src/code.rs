@@ -31,6 +31,7 @@ pub enum Op {
     Eq(u32, u32, u32),
     Neq(u32, u32, u32),
     Not(u32, u32),
+    NilP(u32, u32),
     /// (destination, receiver, index into `Program::sites`)
     Send(u32, u32, u32),
     /// (class, name, function)
@@ -336,6 +337,7 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
             }
         }
         Insn::Not(d, a) => Op::Not(d.0, a.0),
+        Insn::NilP(d, a) => Op::NilP(d.0, a.0),
         Insn::Send { dst, recv, mid, args, cache, vcall, block, splat, kw } => {
             tables.sites[cache as usize] = Some(SendSite { mid, args, vcall, block: SiteBlock::of(block), splat, kw });
             Op::Send(dst.0, recv.0, cache)
@@ -410,6 +412,7 @@ impl fmt::Display for Code {
                     write!(f, "v{d} = {name} v{a}, v{b}")?
                 }
                 Op::Not(d, a) => write!(f, "v{d} = not v{a}")?,
+                Op::NilP(d, a) => write!(f, "v{d} = nil_p v{a}")?,
                 Op::Send(d, r, site) => write!(f, "v{d} = send v{r}, site{site}")?,
                 Op::DefineMethod(class, mid, func) => write!(f, "define_method v{class}, :{}, func{}", mid.name(), func.0)?,
                 Op::DefineSingletonMethod(class, mid, func) => write!(f, "define_singleton_method v{class}, :{}, func{}", mid.name(), func.0)?,

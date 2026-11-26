@@ -121,6 +121,8 @@ pub enum Insn {
     Binary(BinaryOp, Value, Value, Value),
     /// `dst = !a`
     Not(Value, Value),
+    /// `dst = a` is nil (CRuby's `NIL_P`; no method is called): `a&.b` tests it.
+    NilP(Value, Value),
     /// `dst = recv.mid(args...) { block }`; `cache` is the index of its inline cache.  `vcall`:
     /// the source is a bare name, which could have been a local variable (a missing method is a
     /// NameError).  `block` is the function of a block literal.
@@ -211,7 +213,7 @@ use Insn::*;
 impl Inst for Insn {
     fn def(&self) -> Option<Value> {
         match *self {
-            Lit(d, _) | Binary(_, d, ..) | Not(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
+            Lit(d, _) | Binary(_, d, ..) | Not(d, _) | NilP(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
             GetConstantFrom(d, ..) | SingletonClass { dst: d, .. } => Some(d),
             InvokeBlock(d, _) | BlockGiven(d) | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } => Some(d),
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
@@ -222,7 +224,7 @@ impl Inst for Insn {
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
         match self {
-            Lit(d, _) | Binary(_, d, ..) | Not(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
+            Lit(d, _) | Binary(_, d, ..) | Not(d, _) | NilP(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
             GetConstantFrom(d, ..) | SingletonClass { dst: d, .. } => Some(d),
             InvokeBlock(d, _) | BlockGiven(d) | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } => Some(d),
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
@@ -264,7 +266,7 @@ impl Inst for Insn {
                 f(scope);
                 f(v);
             }
-            Not(_, v) | DefineMethod { class: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) => f(v),
+            Not(_, v) | NilP(_, v) | DefineMethod { class: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) => f(v),
             Break(v) | NonlocalReturn(v) | ArgumentMissing(_, v) | ToS(_, v) | SetInstanceVariable(_, v) => f(v),
             SplatArray(_, v) | ToArray(_, v) | ArrayElement(_, v, _) | ArrayRest(_, v, _) => f(v),
             Lit(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | BlockGiven(_) | Super { .. } | OuterEnv(_) | BlockProc(_) => {}
@@ -283,12 +285,13 @@ impl Inst for Insn {
             _ => None,
         }
     }
-    fn can_raise(&self) -> bool { !matches!(self, Lit(..) | GetGlobal(..) | SetGlobal(..) | SetConstant(..) | BlockGiven(_) | GetLocal(..) | SetLocal(..) | OuterEnv(_) | BlockProc(_) | ArgumentMissing(..) | NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | NewArray(..) | SplatArray(..) | ConcatArray(..) | ToArray(..) | ArrayElement(..) | ArrayRest(..)) }
+    fn can_raise(&self) -> bool { !matches!(self, Lit(..) | NilP(..) | GetGlobal(..) | SetGlobal(..) | SetConstant(..) | BlockGiven(_) | GetLocal(..) | SetLocal(..) | OuterEnv(_) | BlockProc(_) | ArgumentMissing(..) | NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | NewArray(..) | SplatArray(..) | ConcatArray(..) | ToArray(..) | ArrayElement(..) | ArrayRest(..)) }
     fn print(&self, pool: &[Value], f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Lit(d, v) => write!(f, "{d} = lit {}", v.literal_inspect()),
             Binary(op, d, a, b) => write!(f, "{d} = {} {a}, {b}", op.name()),
             Not(d, a) => write!(f, "{d} = not {a}"),
+            NilP(d, a) => write!(f, "{d} = nil_p {a}"),
             Send { dst, recv, mid, args, vcall, block, splat, kw, .. } => {
                 write!(f, "{dst} = send :{}, {recv}, {}{:?}{}", mid.name(), if splat { "*" } else { "" }, args.get(pool), if kw { " keywords" } else { "" })?;
                 print_block(f, block)?;

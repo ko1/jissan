@@ -855,22 +855,30 @@ impl<'a> Compiler<'a> {
                     this.send(cx, r, intern("[]="), &wargs, false, false, BlockArg::None);
                 })
             }
+            // `r.x op= v` and the rest: `r&.x op= v` does nothing if `r` is nil.
             Kind::CallOperatorWriteNode { receiver, read_name, write_name, binary_operator, value } => {
                 let r = self.opt_receiver(cx, receiver.as_deref())?;
-                let cur = self.send(cx, r, intern(self.name(*read_name)), &[], false, false, BlockArg::None);
-                let rhs = self.expr(cx, value)?;
-                let v = self.send(cx, cur, intern(self.name(*binary_operator)), &[rhs], true, false, BlockArg::None);
-                self.send(cx, r, intern(self.name(*write_name)), &[v], false, false, BlockArg::None);
-                Ok(v)
+                let (read, op, write) = (intern(self.name(*read_name)), intern(self.name(*binary_operator)), intern(self.name(*write_name)));
+                let rest = move |this: &mut Self, cx: &mut Cx<'a>| {
+                    let cur = this.send(cx, r, read, &[], false, false, BlockArg::None);
+                    let rhs = this.expr(cx, value)?;
+                    let v = this.send(cx, cur, op, &[rhs], true, false, BlockArg::None);
+                    this.send(cx, r, write, &[v], false, false, BlockArg::None);
+                    Ok(v)
+                };
+                if n.flags & pa::CALL_NODE_FLAGS_SAFE_NAVIGATION != 0 { self.safe_navigation(cx, r, rest) } else { rest(self, cx) }
             }
             Kind::CallOrWriteNode { receiver, read_name, write_name, value } | Kind::CallAndWriteNode { receiver, read_name, write_name, value } => {
                 let and = matches!(n.kind, Kind::CallAndWriteNode { .. });
                 let r = self.opt_receiver(cx, receiver.as_deref())?;
-                let cur = self.send(cx, r, intern(self.name(*read_name)), &[], false, false, BlockArg::None);
-                let write = intern(self.name(*write_name));
-                self.logical_write(cx, cur, value, and, |this, cx, v| {
-                    this.send(cx, r, write, &[v], false, false, BlockArg::None);
-                })
+                let (read, write) = (intern(self.name(*read_name)), intern(self.name(*write_name)));
+                let rest = move |this: &mut Self, cx: &mut Cx<'a>| {
+                    let cur = this.send(cx, r, read, &[], false, false, BlockArg::None);
+                    this.logical_write(cx, cur, value, and, |this, cx, v| {
+                        this.send(cx, r, write, &[v], false, false, BlockArg::None);
+                    })
+                };
+                if n.flags & pa::CALL_NODE_FLAGS_SAFE_NAVIGATION != 0 { self.safe_navigation(cx, r, rest) } else { rest(self, cx) }
             }
             Kind::ImplicitNode { value } => self.expr(cx, value),
             Kind::ArrayNode { elements } => {
@@ -1146,36 +1154,59 @@ impl<'a> Compiler<'a> {
                 cx.push(Insn::DefineMethod { class, mid, func: id, singleton });
                 Ok(cx.lit(V::symbol(mid)))
             }
-            Kind::CallNode { receiver, name, arguments, block, .. } => {
-                if n.flags & pa::CALL_NODE_FLAGS_SAFE_NAVIGATION != 0 {
-                    return self.unsupported(n, "&.");
-                }
+            Kind::CallNode { receiver, .. } => {
                 let recv = match receiver {
                     Some(r) => self.expr(cx, r)?,
                     None => cx.self_v,
                 };
-                let (args, splat, kw) = self.call_args(cx, arguments.as_deref())?;
-                let block = match block.as_deref() {
-                    Some(b) => self.block_arg(cx, b)?,
-                    None => BlockArg::None,
-                };
-                let name = self.name(*name);
-                if splat || kw {
-                    return Ok(self.send_full(cx, recv, intern(name), &args, false, false, block, splat, kw));
+                if n.flags & pa::CALL_NODE_FLAGS_SAFE_NAVIGATION != 0 {
+                    return self.safe_navigation(cx, recv, |this, cx| this.call(cx, n, recv));
                 }
-                if block == BlockArg::None && args.is_empty() {
-                    if receiver.is_some() && name == "!" {
-                        return Ok(cx.ins(|d| Insn::Not(d, recv)));
-                    }
-                    if receiver.is_none() && name == "block_given?" {
-                        return Ok(cx.ins(Insn::BlockGiven));
-                    }
-                }
-                let vcall = n.flags & pa::CALL_NODE_FLAGS_VARIABLE_CALL != 0;
-                Ok(self.send(cx, recv, intern(name), &args, receiver.is_some(), vcall, block))
+                self.call(cx, n, recv)
             }
             k => self.unsupported(n, pa::kind_name(k)),
         }
+    }
+
+    /// The call `n` (a `CallNode`) on `recv`, which is already evaluated.
+    fn call(&mut self, cx: &mut Cx<'a>, n: &'a Node, recv: Value) -> Result<Value> {
+        let Kind::CallNode { receiver, name, arguments, block, .. } = &n.kind else { unreachable!() };
+        let (args, splat, kw) = self.call_args(cx, arguments.as_deref())?;
+        let block = match block.as_deref() {
+            Some(b) => self.block_arg(cx, b)?,
+            None => BlockArg::None,
+        };
+        let name = self.name(*name);
+        if splat || kw {
+            return Ok(self.send_full(cx, recv, intern(name), &args, false, false, block, splat, kw));
+        }
+        if block == BlockArg::None && args.is_empty() {
+            if receiver.is_some() && name == "!" {
+                return Ok(cx.ins(|d| Insn::Not(d, recv)));
+            }
+            if receiver.is_none() && name == "block_given?" {
+                return Ok(cx.ins(Insn::BlockGiven));
+            }
+        }
+        let vcall = n.flags & pa::CALL_NODE_FLAGS_VARIABLE_CALL != 0;
+        Ok(self.send(cx, recv, intern(name), &args, receiver.is_some(), vcall, block))
+    }
+
+    /// `recv&.…`: nil if `recv` is nil, else `rest` (compiled where `recv` is not nil).
+    fn safe_navigation(&mut self, cx: &mut Cx<'a>, recv: Value, rest: impl FnOnce(&mut Self, &mut Cx<'a>) -> Result<Value>) -> Result<Value> {
+        let tmp = cx.temp();
+        cx.b.def_var(tmp, recv);
+        let is_nil = cx.ins(|d| Insn::NilP(d, recv));
+        let (call, join) = (cx.b.new_block(), cx.b.new_block());
+        cx.b.branch(is_nil, join, call);
+        cx.b.seal(call);
+        cx.b.switch_to(call);
+        let v = rest(self, cx)?;
+        cx.b.def_var(tmp, v);
+        cx.b.jump(join);
+        cx.b.seal(join);
+        cx.b.switch_to(join);
+        Ok(cx.b.use_var(tmp))
     }
 
     /// `recv.mid(args) { block }`; `binop`: an operator with its own instruction may use it.
