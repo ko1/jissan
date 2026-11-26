@@ -36,7 +36,7 @@ fn run_programs(env: &[(&str, &str)]) {
             n += 1;
         }
     }
-    assert!(n >= 11, "only {n} programs found");
+    assert!(n >= 12, "only {n} programs found");
 }
 
 /// tests/error/*.rb end with an exception nothing rescues: stderr must be CRuby's
@@ -69,7 +69,7 @@ fn errors() {
         ("def f(a) a end; f", "wrong number of arguments (given 0, expected 1) (ArgumentError)"),
         ("p 1 / 0", "divided by 0 (ZeroDivisionError)"),
         ("def f(n) f(n) end; f(1)", "stack level too deep (SystemStackError)"),
-        ("f = -> { 1 }", "-e:1: not supported yet: LambdaNode"),
+        ("def f(*a, b) = 1", "-e:1: not supported yet: parameters after *rest"),
         ("1 +", "(SyntaxError)"),
     ] {
         let (_, err, ok) = garuby(&["-e", src]);

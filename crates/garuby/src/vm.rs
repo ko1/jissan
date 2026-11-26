@@ -20,9 +20,9 @@
 //! point.  With the `gc_at_safepoint` feature an allocation only makes a collection due, and
 //! `run` collects after its next slow op (for comparison: ideas/idea/gc-at-safepoint-not-alloc.md).
 
-use crate::code::Op;
+use crate::code::{Op, SiteBlock};
 use crate::compile::Program;
-use crate::heap::{Body, ExceptionData, Heap, Jump, Object, Place};
+use crate::heap::{Body, ExceptionData, Heap, Jump, Object, Place, ProcData};
 use crate::insn::{BinaryOp, FuncId, Sym, intern};
 use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
 use std::collections::HashMap;
@@ -53,19 +53,29 @@ fn jump<T>(is_break: bool, tag: usize, value: Value) -> Result<T> {
 pub type Blk = u32;
 pub const NO_BLOCK: Blk = u32::MAX;
 
-/// A block given to a call that is running.
+/// A block given to a call that is running (a block literal, or a Proc passed with `&`).
 #[derive(Clone, Copy)]
 struct BlockRef {
     func: FuncId,
     self_v: Value,
-    /// The register where the environment of the frame that made it starts.
-    env: usize,
-    /// The block of that frame's method: what `yield` in the block calls.
+    /// The environment it was made in (nil if none).
+    env: Value,
+    /// The block of the method it was made in: what `yield` in the block calls.
     outer: Blk,
-    /// The base of that method's frame, which `return` in the block leaves.
-    home: usize,
-    /// That frame's method (for `super` in the block).
+    /// The serial of that method's frame, which `return` in the block leaves.
+    home: u64,
+    /// That method (for `super` in the block).
     method: Option<(ClassId, Sym)>,
+    /// A lambda: arguments are checked, `return` and `break` leave the lambda.
+    lambda: bool,
+    /// `&:name`.
+    sym: Option<Sym>,
+}
+
+impl BlockRef {
+    fn of_proc(p: &ProcData) -> Self {
+        BlockRef { func: p.func, self_v: p.self_v, env: p.env, outer: NO_BLOCK, home: p.home, method: p.method, lambda: p.lambda, sym: p.sym }
+    }
 }
 
 /// What a running function knows about its context.
@@ -73,8 +83,10 @@ struct BlockRef {
 struct Frame {
     /// The block of the method (for `yield`).
     blk: Blk,
-    /// The base of the method's frame.
-    home: usize,
+    /// The serial of the frame that `return` leaves: the method's, or a lambda's own.
+    home: u64,
+    /// This frame is that frame (a method or a lambda).
+    is_home: bool,
     /// In a block: its own handle (`break` leaves the call it was given to).
     own: Blk,
     /// The method running (its owner and name, for `super`); `None` in a class body or the top level.
@@ -170,6 +182,11 @@ pub struct Vm<'p> {
     pub(crate) serial: u64,
     caches: Vec<Cache>,
     blocks: Vec<BlockRef>,
+    /// The serial of the last frame of a method or lambda.
+    frames: u64,
+    /// The serials of the frames of methods and lambdas that are running, innermost last:
+    /// `return` in a Proc whose method has returned is a LocalJumpError.
+    homes: Vec<u64>,
     depth: usize,
     raise_sym: Sym,
     scratch: Vec<Value>,
@@ -195,6 +212,8 @@ impl<'p> Vm<'p> {
             serial: 1,
             caches: vec![empty; prog.sites.len()],
             blocks: Vec::new(),
+            frames: 0,
+            homes: Vec::new(),
             depth: 0,
             raise_sym: intern("raise"),
             scratch: Vec::new(),
@@ -239,7 +258,10 @@ impl<'p> Vm<'p> {
             self.reserve(size);
             self.regs[1..size].fill(Value::NIL);
             self.regs[0] = self.main;
-            r = self.run(main, 0, Frame { blk: NO_BLOCK, home: 0, own: NO_BLOCK, method: None });
+            let home = self.next_frame();
+            self.homes.push(home);
+            r = self.run(main, 0, Frame { blk: NO_BLOCK, home, is_home: true, own: NO_BLOCK, method: None });
+            self.homes.pop();
             if r.is_err() {
                 break;
             }
@@ -303,6 +325,7 @@ impl<'p> Vm<'p> {
         }
         for b in &mut self.blocks {
             c.forward(&mut b.self_v);
+            c.forward(&mut b.env);
         }
         for v in self.constants.values_mut().chain(self.globals.values_mut()).chain(self.roots.iter_mut()) {
             c.forward(v);
@@ -649,7 +672,10 @@ impl<'p> Vm<'p> {
                     }
                 }
                 self.enter()?;
-                let r = self.run(id, a.at, Frame { blk: a.blk, home: a.at, own: NO_BLOCK, method: (owner != NO_CLASS).then_some((owner, mid)) });
+                let home = self.next_frame();
+                self.homes.push(home);
+                let r = self.run(id, a.at, Frame { blk: a.blk, home, is_home: true, own: NO_BLOCK, method: (owner != NO_CLASS).then_some((owner, mid)) });
+                self.homes.pop();
                 self.depth -= 1;
                 r
             }
@@ -698,17 +724,30 @@ impl<'p> Vm<'p> {
         self.call_kw(m, recv, args, a.blk, a.kw, a.top())
     }
 
+    fn next_frame(&mut self) -> u64 {
+        self.frames += 1;
+        self.frames
+    }
+
     /// Calls the block `h`: missing arguments are nil, extra ones are dropped, and one Array
-    /// given to a block of several parameters is its elements.
+    /// given to a block of several parameters is its elements; a lambda checks them as a method.
     fn invoke_block(&mut self, h: Blk, args: &[Value], top: usize) -> Result {
         if h == NO_BLOCK {
             return err(ClassId::LOCAL_JUMP_ERROR, "no block given (yield)");
         }
         let br = self.blocks[h as usize];
+        if let Some(name) = br.sym {
+            let Some((&recv, rest)) = args.split_first() else { return err(ClassId::ARGUMENT_ERROR, "no receiver given") };
+            let rest = rest.to_vec();
+            return self.send(recv, name, &rest, top);
+        }
         let code = &self.prog.codes[br.func.0 as usize];
+        if br.lambda {
+            Self::check_arity(args.len(), code.nrequired, if code.rest { u32::MAX } else { code.nparams })?;
+        }
         let spread;
         let args = match args {
-            [one] if code.nparams > 1 && self.array(*one).is_some() => {
+            [one] if !br.lambda && code.nparams > 1 && self.array(*one).is_some() => {
                 spread = self.array(*one).unwrap().clone();
                 &spread[..]
             }
@@ -723,7 +762,7 @@ impl<'p> Vm<'p> {
             self.regs[top + 1 + i] = args.get(i).copied().unwrap_or(missing);
         }
         self.regs[top + 1 + fixed..top + frame].fill(Value::NIL);
-        self.regs[top + code.nregs as usize] = Value::fixnum(br.env as i64).unwrap();
+        self.regs[top + code.nregs as usize] = br.env;
         if code.rest {
             // The frame is a root during the allocation; `extra` is in the new Array.
             let extra = args.get(fixed..).unwrap_or(&[]).to_vec();
@@ -733,7 +772,14 @@ impl<'p> Vm<'p> {
             self.regs[top + 1 + fixed] = arr;
         }
         self.enter()?;
-        let r = self.run(br.func, top, Frame { blk: br.outer, home: br.home, own: h, method: br.method });
+        let (home, is_home) = if br.lambda { (self.next_frame(), true) } else { (br.home, false) };
+        if is_home {
+            self.homes.push(home);
+        }
+        let r = self.run(br.func, top, Frame { blk: br.outer, home, is_home, own: h, method: br.method });
+        if is_home {
+            self.homes.pop();
+        }
         self.depth -= 1;
         r
     }
@@ -741,18 +787,77 @@ impl<'p> Vm<'p> {
     /// `yield` from a builtin.
     pub(crate) fn yield_block(&mut self, a: &Args, args: &[Value]) -> Result { self.invoke_block(a.blk, args, a.top()) }
 
+    /// The block `h` as a Proc (the one it came from, if it was passed with `&`).
+    pub(crate) fn block_to_proc(&mut self, h: Blk) -> Value {
+        if h == NO_BLOCK {
+            return Value::NIL;
+        }
+        let b = self.blocks[h as usize];
+        let data = ProcData { func: b.func, self_v: b.self_v, env: b.env, method: b.method, home: b.home, lambda: b.lambda, sym: b.sym };
+        self.alloc(Object::new(ClassId::PROC, Body::Proc(data)))
+    }
+
+    pub(crate) fn proc_data(&self, v: Value) -> Option<ProcData> {
+        match self.heap_body(v) {
+            Some(Body::Proc(p)) => Some(*p),
+            _ => None,
+        }
+    }
+
+    /// Pushes the block that `&v` passes: a Proc, a Symbol (`&:name`), or none for nil.
+    fn push_passed_block(&mut self, v: Value) -> Result<Blk> {
+        let b = match v.kind() {
+            Kind::Nil => return Ok(NO_BLOCK),
+            Kind::Symbol(s) => BlockRef { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, outer: NO_BLOCK, home: 0, method: None, lambda: false, sym: Some(s) },
+            _ => match self.proc_data(v) {
+                Some(p) => BlockRef::of_proc(&p),
+                None => {
+                    let class = self.class_name(self.real_class(self.class_of(v))).to_string();
+                    return err(ClassId::TYPE_ERROR, format!("wrong argument type {class} (expected Proc)"));
+                }
+            },
+        };
+        self.blocks.push(b);
+        Ok(self.blocks.len() as Blk - 1)
+    }
+
+    /// `p.call(*args)` from Rust; a lambda's `break` is its value.
+    pub(crate) fn call_proc(&mut self, p: Value, args: &[Value], top: usize) -> Result {
+        self.call_proc_with(p, args, NO_BLOCK, top)
+    }
+
+    pub(crate) fn call_proc_with(&mut self, p: Value, args: &[Value], _blk: Blk, top: usize) -> Result {
+        let data = self.proc_data(p).expect("not a Proc");
+        self.blocks.push(BlockRef::of_proc(&data));
+        let h = self.blocks.len() as Blk - 1;
+        let v = self.invoke_block(h, args, top);
+        self.blocks.truncate(h as usize);
+        match v {
+            // `break` in a lambda leaves it; in a proc there is no call to leave.
+            Err(e) if e.jump.is_some_and(|j| j.is_break && j.tag == h as usize) => {
+                if data.lambda { Ok(e.jump.unwrap().value) } else { err(ClassId::LOCAL_JUMP_ERROR, "break from proc-closure") }
+            }
+            v => v,
+        }
+    }
+
     /// A call from the frame at `base` (its environment at `env`, its first free slot `top`) of
     /// `m` on `recv`, with the arguments in the frame's registers `args`, and the block literal
     /// `block` or else the block `pass`.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    fn call_site(&mut self, m: Method, recv: Value, args: &[bassan::Value], block: Option<FuncId>, pass: Blk, base: usize, env: usize, top: usize, fr: Frame, splat: bool, kw: bool) -> Result {
-        let blk = match block {
-            Some(func) => {
-                self.blocks.push(BlockRef { func, self_v: self.regs[base], env, outer: fr.blk, home: fr.home, method: fr.method });
-                self.blocks.len() as Blk - 1
+    fn call_site(&mut self, m: Method, recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, fr: Frame, splat: bool, kw: bool) -> Result {
+        let (blk, pushed) = match block {
+            SiteBlock::Literal(func, env) => {
+                let b = BlockRef { func, self_v: self.regs[base], env: self.regs[base + env as usize], outer: fr.blk, home: fr.home, method: fr.method, lambda: false, sym: None };
+                self.blocks.push(b);
+                (self.blocks.len() as Blk - 1, true)
             }
-            None => pass,
+            SiteBlock::Pass(r) => {
+                let h = self.push_passed_block(self.regs[base + r as usize])?;
+                (h, h != NO_BLOCK)
+            }
+            SiteBlock::None => (pass, false),
         };
         // The receiver and the arguments go to the callee's frame (a builtin's `Args`).
         let argc = if splat {
@@ -769,7 +874,7 @@ impl<'p> Vm<'p> {
         };
         self.regs[top] = recv;
         let v = self.invoke(m, Args { at: top, argc, blk, kw });
-        if block.is_none() {
+        if !pushed {
             return v;
         }
         self.blocks.truncate(blk as usize);
@@ -847,20 +952,22 @@ impl<'p> Vm<'p> {
                 Op::Ge(d, a, b) => binop!(d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_ge()))),
                 Op::Eq(d, a, b) => binop!(d, a, b, |x, y| Some(Value::bool(x == y))),
                 Op::Neq(d, a, b) => binop!(d, a, b, |x, y| Some(Value::bool(x != y))),
-                Op::GetLocal(d, level, index) => {
-                    let mut e = env;
-                    for _ in 0..level {
-                        e = self.regs[e].as_fixnum() as usize;
-                    }
-                    reg!(d) = self.regs[e + index as usize];
+                Op::GetLocal(d, e, p) => {
+                    let e = self.env_at(reg!(e), p >> 24);
+                    reg!(d) = self.env_vars(e)[(p & 0xff_ffff) as usize];
                     continue;
                 }
-                Op::SetLocal(level, index, v) => {
-                    let mut e = env;
-                    for _ in 0..level {
-                        e = self.regs[e].as_fixnum() as usize;
+                Op::SetLocal(e, p, v) => {
+                    let e = self.env_at(reg!(e), p >> 24);
+                    let x = reg!(v);
+                    match &mut self.heap.get_mut(e).body {
+                        Body::Env { vars, .. } => vars[(p & 0xff_ffff) as usize] = x,
+                        _ => unreachable!("not an environment"),
                     }
-                    self.regs[e + index as usize] = reg!(v);
+                    continue;
+                }
+                Op::OuterEnv(d) => {
+                    reg!(d) = self.regs[env];
                     continue;
                 }
                 Op::ArgumentMissing(d, v) => {
@@ -869,7 +976,7 @@ impl<'p> Vm<'p> {
                 }
                 _ => {}
             }
-            if let Err(e) = self.slow_op(op, id, base, env, top, fr) {
+            if let Err(e) = self.slow_op(op, id, base, top, fr) {
                 match self.catch(e, id, pc - 1, base, fr) {
                     Ok(handler) => pc = handler,
                     Err(r) => return r,
@@ -906,15 +1013,15 @@ impl<'p> Vm<'p> {
                 self.regs[base + h.exc as usize] = exc;
                 Ok(h.target as usize)
             }
-            // `return` in a block of this method.
-            None if fr.own == NO_BLOCK && e.jump.is_some_and(|j| !j.is_break && j.tag == base) => Err(Ok(e.jump.unwrap().value)),
+            // `return` in a block of this method, or in this lambda.
+            None if fr.is_home && e.jump.is_some_and(|j| !j.is_break && j.tag == fr.home as usize) => Err(Ok(e.jump.unwrap().value)),
             None => Err(Err(e)),
         }
     }
 
     /// The ops that `run` does not do itself: it writes the destination register.
     #[inline(never)]
-    fn slow_op(&mut self, op: Op, id: FuncId, base: usize, env: usize, top: usize, fr: Frame) -> Result<()> {
+    fn slow_op(&mut self, op: Op, id: FuncId, base: usize, top: usize, fr: Frame) -> Result<()> {
         let prog = self.prog;
         let code = &prog.codes[id.0 as usize];
         let pool = &prog.funcs[id.0 as usize].pool;
@@ -946,13 +1053,13 @@ impl<'p> Vm<'p> {
                     self.caches[site as usize] = Cache { serial: self.serial, class, method: m };
                     m
                 };
-                (d, self.call_site(m, r, s.args.get(pool), s.block, NO_BLOCK, base, env, top, fr, s.splat, s.kw)?)
+                (d, self.call_site(m, r, s.args.get(pool), s.block, NO_BLOCK, base, top, fr, s.splat, s.kw)?)
             }
             Op::Super(d, site) => {
                 let s = prog.sites[site as usize];
                 let r = reg!(0);
                 let m = self.find_super(r, fr.method)?;
-                (d, self.call_site(m, r, s.args.get(pool), s.block, fr.blk, base, env, top, fr, false, false)?)
+                (d, self.call_site(m, r, s.args.get(pool), s.block, fr.blk, base, top, fr, false, false)?)
             }
             Op::InvokeBlock(d, start, len) => {
                 let mut argv = std::mem::take(&mut self.scratch);
@@ -964,7 +1071,21 @@ impl<'p> Vm<'p> {
             }
             Op::BlockGiven(d) => (d, Value::bool(fr.blk != NO_BLOCK)),
             Op::Break(v) => return jump(true, fr.own as usize, reg!(v)),
-            Op::NonlocalReturn(v) => return jump(false, fr.home, reg!(v)),
+            Op::NonlocalReturn(v) => {
+                if !self.homes.iter().rev().any(|&h| h == fr.home) {
+                    return err(ClassId::LOCAL_JUMP_ERROR, "unexpected return");
+                }
+                return jump(false, fr.home as usize, reg!(v));
+            }
+            Op::NewEnv(d, outer, size) => {
+                let parent = reg!(outer);
+                (d, self.alloc(Object::new(ClassId::ENV, Body::Env { parent, vars: vec![Value::NIL; size as usize] })))
+            }
+            Op::BlockProc(d) => (d, self.block_to_proc(fr.blk)),
+            Op::NewLambda(d, e, func) => {
+                let data = ProcData { func, self_v: reg!(0), env: reg!(e), method: fr.method, home: 0, lambda: true, sym: None };
+                (d, self.alloc(Object::new(ClassId::PROC, Body::Proc(data))))
+            }
             Op::DefineMethod(class, mid, func) | Op::DefineSingletonMethod(class, mid, func) => {
                 let Kind::Class(mut c) = reg!(class).kind() else { unreachable!("define_method on something that is not a class") };
                 if matches!(op, Op::DefineSingletonMethod(..)) {
@@ -1073,7 +1194,7 @@ impl<'p> Vm<'p> {
             }
             Op::Raise(v) => return Err(self.error_from(reg!(v))),
             Op::Unreachable => unreachable!("{}: reached an unreachable op", code.name),
-            Op::Lit(..) | Op::Move(..) | Op::Jump(_) | Op::Branch(..) | Op::Return(_) | Op::GetLocal(..) | Op::SetLocal(..) | Op::ArgumentMissing(..) => {
+            Op::Lit(..) | Op::Move(..) | Op::Jump(_) | Op::Branch(..) | Op::Return(_) | Op::GetLocal(..) | Op::SetLocal(..) | Op::OuterEnv(_) | Op::ArgumentMissing(..) => {
                 unreachable!("{op:?} is done by run")
             }
         };
@@ -1156,6 +1277,26 @@ impl<'p> Vm<'p> {
         });
         self.heap.charge(after.saturating_sub(before));
         r
+    }
+
+    /// The environment `hops` parents out from `e`.
+    #[inline]
+    fn env_at(&self, mut e: Value, hops: u32) -> Value {
+        for _ in 0..hops {
+            e = match &self.heap.get(e).body {
+                Body::Env { parent, .. } => *parent,
+                _ => unreachable!("not an environment"),
+            };
+        }
+        e
+    }
+
+    #[inline]
+    fn env_vars(&self, e: Value) -> &[Value] {
+        match &self.heap.get(e).body {
+            Body::Env { vars, .. } => vars,
+            _ => unreachable!("not an environment"),
+        }
     }
 
     /// The body of a heap object (`None` for an immediate).

@@ -1,0 +1,68 @@
+//! Proc: `proc { }`, `lambda { }`, `-> { }`, `&b`, `&:name`, and calling them.
+
+use crate::heap::{Body, Object, ProcData};
+use crate::insn::FuncId;
+use crate::value::{ClassId, Kind, Value};
+use crate::vm::{Builtin, NO_BLOCK, Vm, err};
+
+pub fn define(vm: &mut Vm) {
+    let kernel = ClassId::KERNEL;
+    vm.def(kernel, "proc", 0, |vm, a| {
+        if a.blk == NO_BLOCK {
+            return err(ClassId::ARGUMENT_ERROR, "tried to create Proc object without a block");
+        }
+        Ok(vm.block_to_proc(a.blk))
+    });
+    vm.def(kernel, "lambda", 0, |vm, a| {
+        if a.blk == NO_BLOCK {
+            return err(ClassId::ARGUMENT_ERROR, "tried to create Proc object without a block");
+        }
+        let p = vm.block_to_proc(a.blk);
+        if let Body::Proc(d) = &mut vm.heap.get_mut(p).body {
+            d.lambda = true;
+        }
+        Ok(p)
+    });
+    let meta = vm.classes[ClassId::PROC.0 as usize].meta.unwrap();
+    vm.def(meta, "new", 0, |vm, a| {
+        if a.blk == NO_BLOCK {
+            return err(ClassId::ARGUMENT_ERROR, "tried to create Proc object without a block");
+        }
+        Ok(vm.block_to_proc(a.blk))
+    });
+
+    let class = ClassId::PROC;
+    let call: Builtin = |vm, a| {
+        let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+        vm.call_proc_with(vm.recv(&a), &args, a.blk, a.top())
+    };
+    for name in ["call", "()", "yield", "[]", "==="] {
+        vm.def(class, name, -1, call);
+    }
+    vm.def(class, "to_proc", 0, |vm, a| Ok(vm.recv(&a)));
+    vm.def(class, "lambda?", 0, |vm, a| Ok(Value::bool(vm.proc_data(vm.recv(&a)).unwrap().lambda)));
+    vm.def(class, "arity", 0, |vm, a| {
+        let p = vm.proc_data(vm.recv(&a)).unwrap();
+        if p.sym.is_some() {
+            return Ok(Value::fixnum(if p.lambda { -2 } else { -1 }).unwrap());
+        }
+        // As Proc#arity: the required parameters, or -(required + 1) if there are more.
+        let code = &vm.prog.codes[p.func.0 as usize];
+        let positional = code.nparams - code.rest as u32 - code.kw as u32;
+        let n = code.nrequired as i64;
+        Ok(Value::fixnum(if code.rest || positional > code.nrequired { -(n + 1) } else { n }).unwrap())
+    });
+    let inspect: Builtin = |vm, a| {
+        let p = vm.proc_data(vm.recv(&a)).unwrap();
+        let text = if p.lambda { "#<Proc (lambda)>" } else { "#<Proc>" };
+        Ok(vm.new_string(text.as_bytes().to_vec()))
+    };
+    vm.def(class, "inspect", 0, inspect);
+    vm.def(class, "to_s", 0, inspect);
+
+    vm.def(ClassId::SYMBOL, "to_proc", 0, |vm, a| {
+        let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
+        let data = ProcData { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, method: None, home: 0, lambda: true, sym: Some(s) };
+        Ok(vm.alloc(Object::new(ClassId::PROC, Body::Proc(data))))
+    });
+}

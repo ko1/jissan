@@ -47,6 +47,22 @@ pub struct ExceptionData {
     pub jump: Option<Jump>,
 }
 
+/// A Proc: a block or lambda that outlived the call it was given to, or `&:name`.
+#[derive(Debug, Clone, Copy)]
+pub struct ProcData {
+    pub func: crate::insn::FuncId,
+    pub self_v: Value,
+    /// The environment it was made in (nil if none).
+    pub env: Value,
+    /// The method it was made in (for `super`).
+    pub method: Option<(ClassId, Sym)>,
+    /// The serial of the frame `return` in it leaves (0: none).
+    pub home: u64,
+    pub lambda: bool,
+    /// `&:name`: calls `name` on its first argument.
+    pub sym: Option<Sym>,
+}
+
 #[derive(Debug)]
 pub enum Body {
     /// An instance of a class written in Ruby: only instance variables.
@@ -56,6 +72,9 @@ pub enum Body {
     /// (begin, end, the end is excluded)
     Range(Value, Value, bool),
     Hash(Box<RHash>),
+    /// The local variables of a scope that blocks use, and the environment around it.
+    Env { parent: Value, vars: Vec<Value> },
+    Proc(ProcData),
     Exception(ExceptionData),
     /// During a collection: the object was copied to this index.
     Moved(u32),
@@ -87,6 +106,14 @@ impl Object {
                 f(e);
             }
             Body::Hash(h) => h.each_value_mut(f),
+            Body::Env { parent, vars } => {
+                f(parent);
+                vars.iter_mut().for_each(f);
+            }
+            Body::Proc(p) => {
+                f(&mut p.self_v);
+                f(&mut p.env);
+            }
             Body::Exception(e) => {
                 if let Some(j) = &mut e.jump {
                     f(&mut j.value);
@@ -137,7 +164,8 @@ fn object_bytes(o: &Object) -> usize {
         Body::Array(a) => a.capacity() * size_of::<Value>(),
         Body::Exception(e) => e.msg.capacity() + e.backtrace.capacity() * size_of::<Place>(),
         Body::Hash(h) => size_of::<crate::hash::RHash>() + h.bytes(),
-        Body::Plain | Body::Range(..) | Body::Moved(_) => 0,
+        Body::Env { vars, .. } => vars.capacity() * size_of::<Value>(),
+        Body::Plain | Body::Range(..) | Body::Moved(_) | Body::Proc(_) => 0,
     };
     size_of::<Object>() + o.ivars.capacity() * size_of::<(Sym, Value)>() + payload
 }

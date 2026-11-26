@@ -11,8 +11,8 @@
 //! a block are instructions that leave through the handlers like an exception, so `ensure`
 //! clauses run on the way and `rescue` clauses do not take them.
 
-use crate::code::{Code, SendSite, Tables, lower};
-use crate::insn::{BinaryOp, FuncId, Insn, Sym, intern};
+use crate::code::{Code, SendSite, SiteBlock, Tables, lower};
+use crate::insn::{BinaryOp, BlockArg, FuncId, Insn, Sym, intern};
 use crate::prism::{Cst, ParseResult};
 use crate::prism_ast::{self as pa, Kind, Node};
 use crate::value::{ClassId, Value as V};
@@ -22,7 +22,7 @@ use std::collections::HashMap;
 /// What the interpreter needs to know of a function besides its code.
 #[derive(Clone, Copy, Debug)]
 pub struct FuncInfo {
-    /// The size of its environment (0: none).
+    /// The frame slots after the registers: 1 in a block (the environment it was made in).
     pub nenv: u32,
     pub block: bool,
     /// The parameters before the first optional one.
@@ -56,8 +56,10 @@ struct Param<'a> {
 enum ParamKind {
     Positional,
     Rest,
-    /// The last parameter: the Hash of the keyword arguments (a hidden one).
+    /// After the positional ones: the Hash of the keyword arguments (a hidden one).
     Keywords,
+    /// `&b`, last: not an argument of the function; `b` is the method's block as a Proc.
+    Block,
 }
 
 impl<'a> Param<'a> {
@@ -121,7 +123,7 @@ pub fn compile(prelude: &ParseResult, script: &ParseResult, file: &str) -> std::
     let mut tables = Tables { sites: vec![None; c.ncaches as usize], class_defs: Vec::new() };
     let codes = funcs.iter().zip(&infos).map(|(f, i)| lower(f, i, &mut tables)).collect();
     // A send in code that nothing reaches was dropped by the builder: its site stays unused.
-    let unused = SendSite { mid: Sym(0), args: Default::default(), vcall: false, block: None, splat: false, kw: false };
+    let unused = SendSite { mid: Sym(0), args: Default::default(), vcall: false, block: SiteBlock::None, splat: false, kw: false };
     Ok(Program { funcs, mains, files: vec!["<internal:prelude>".to_string(), file.to_string()], infos, codes, sites: tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect(), class_defs: tables.class_defs, strings: c.strings })
 }
 
@@ -185,6 +187,9 @@ struct Cx<'a> {
     it: Option<Var>,
     /// The parameters (for `super` without arguments).
     params: Vec<Option<Cst>>,
+    /// The first environment of the chain this function sees (its own, or the one it was made
+    /// in), or nil.
+    env: Value,
     block_level: u32,
     vars: HashMap<Cst, Var>,
     next_var: u32,
@@ -255,9 +260,9 @@ impl<'a> Compiler<'a> {
         let outer = if scope == Scope::Method { std::mem::take(&mut self.envs) } else { Vec::new() };
         let mut env = HashMap::new();
         for c in captured(body) {
-            env.insert(c, env.len() as u32 + 1); // slot 0 is the outer environment
+            env.insert(c, env.len() as u32);
         }
-        let nenv = if scope == Scope::Block || !env.is_empty() { env.len() as u32 + 1 } else { 0 };
+        let nenv = (scope == Scope::Block) as u32;
         self.envs.push(env);
         let r = self.function_body(name, scope, block_level, definee, params, locals, body);
         self.envs.pop();
@@ -270,13 +275,13 @@ impl<'a> Compiler<'a> {
         }
         let nrequired = params.iter().take_while(|p| p.default.is_none() && p.kind == ParamKind::Positional).count() as u32;
         let rest = params.iter().any(|p| p.kind == ParamKind::Rest);
-        let kw = params.last().is_some_and(|p| p.kind == ParamKind::Keywords);
+        let kw = params.iter().any(|p| p.kind == ParamKind::Keywords);
         Ok((f, FuncInfo { nenv, block: scope == Scope::Block, nrequired, block_level, rest, kw, file: self.file }))
     }
 
     #[allow(clippy::too_many_arguments)]
     fn function_body(&mut self, name: &str, scope: Scope, block_level: u32, definee: Definee, params: &[Param<'a>], locals: &[Cst], body: Option<&'a Node>) -> Result<Func<Insn>> {
-        let mut b = Builder::new(name, 1 + params.len());
+        let mut b = Builder::new(name, 1 + params.iter().filter(|p| p.kind != ParamKind::Block).count());
         if let Some(n) = body {
             b.set_line(self.pr.line_of(n.loc.start));
         }
@@ -287,6 +292,7 @@ impl<'a> Compiler<'a> {
             definee,
             it: None,
             params: params.iter().filter(|p| p.kind == ParamKind::Positional).map(|p| p.name).collect(),
+            env: Value(0),
             block_level,
             b,
             vars: HashMap::new(),
@@ -297,6 +303,11 @@ impl<'a> Compiler<'a> {
             retry: None,
         };
         let nil = cx.nil();
+        // The chain of environments: a block sees the one it was made in; a scope whose locals
+        // a block uses adds its own.
+        let outer = if scope == Scope::Block { cx.ins(Insn::OuterEnv) } else { nil };
+        let size = self.envs.last().unwrap().len() as u32;
+        cx.env = if size > 0 { cx.ins(|d| Insn::NewEnv(d, outer, size)) } else { outer };
         if let Some(i) = params.iter().position(|p| p.name.is_none() && p.kind == ParamKind::Positional) {
             let var = cx.temp();
             let p = cx.b.param(1 + i);
@@ -304,12 +315,15 @@ impl<'a> Compiler<'a> {
             cx.it = Some(var);
         }
         for &l in locals {
-            let v = match params.iter().position(|p| p.name == Some(l) && p.kind != ParamKind::Keywords) {
+            let v = match params.iter().position(|p| p.name == Some(l) && !matches!(p.kind, ParamKind::Keywords | ParamKind::Block)) {
                 Some(i) => cx.b.param(1 + i),
                 None => nil,
             };
             match self.envs.last().unwrap().get(&l) {
-                Some(&index) => cx.push(Insn::SetLocal(0, index, v)),
+                Some(&index) => {
+                    let env = cx.env;
+                    cx.push(Insn::SetLocal(env, 0, index, v));
+                }
                 None => {
                     let var = cx.temp();
                     cx.vars.insert(l, var);
@@ -335,6 +349,11 @@ impl<'a> Compiler<'a> {
         }
         if let Some(i) = params.iter().position(|p| p.kind == ParamKind::Keywords) {
             self.keywords(&mut cx, i, &params[i])?;
+        }
+        if let Some(Param { name: Some(name), kind: ParamKind::Block, .. }) = params.last() {
+            let b = cx.ins(Insn::BlockProc);
+            let loc = self.local(&cx, *name);
+            self.write(&mut cx, loc, b);
         }
         let v = self.opt(&mut cx, body)?;
         cx.b.ret(v);
@@ -371,20 +390,20 @@ impl<'a> Compiler<'a> {
             let all = cx.b.list(&all);
             cx.ins(|d| Insn::NewArray(d, all))
         };
-        self.send(cx, kw, intern("__check_keywords"), &[required, allowed], false, false, None);
+        self.send(cx, kw, intern("__check_keywords"), &[required, allowed], false, false, BlockArg::None);
         for &(name, default) in &p.keywords {
             let key = sym(self, cx, name);
             let v = match default {
-                None => self.send(cx, kw, intern("[]"), &[key], false, false, None),
+                None => self.send(cx, kw, intern("[]"), &[key], false, false, BlockArg::None),
                 Some(d) => {
                     let tmp = cx.temp();
-                    let has = self.send(cx, kw, intern("key?"), &[key], false, false, None);
+                    let has = self.send(cx, kw, intern("key?"), &[key], false, false, BlockArg::None);
                     let (yes, no, join) = (cx.b.new_block(), cx.b.new_block(), cx.b.new_block());
                     cx.b.branch(has, yes, no);
                     cx.b.seal(yes);
                     cx.b.seal(no);
                     cx.b.switch_to(yes);
-                    let v = self.send(cx, kw, intern("[]"), &[key], false, false, None);
+                    let v = self.send(cx, kw, intern("[]"), &[key], false, false, BlockArg::None);
                     cx.b.def_var(tmp, v);
                     cx.b.jump(join);
                     cx.b.switch_to(no);
@@ -403,7 +422,7 @@ impl<'a> Compiler<'a> {
             let names: Vec<Value> = p.keywords.iter().map(|k| sym(self, cx, k.0)).collect();
             let names = cx.b.list(&names);
             let names = cx.ins(|d| Insn::NewArray(d, names));
-            let others = self.send(cx, kw, intern("__except"), &[names], false, false, None);
+            let others = self.send(cx, kw, intern("__except"), &[names], false, false, BlockArg::None);
             let loc = self.local(cx, rest);
             self.write(cx, loc, others);
         }
@@ -416,8 +435,8 @@ impl<'a> Compiler<'a> {
         let Kind::ParametersNode { requireds, optionals, rest, posts, keywords, keyword_rest, block } = &p.kind else {
             return self.unsupported(p, pa::kind_name(&p.kind));
         };
-        if !posts.is_empty() || block.is_some() {
-            return self.unsupported(p, "parameters after *rest, or &block");
+        if !posts.is_empty() {
+            return self.unsupported(p, "parameters after *rest");
         }
         let mut out = Vec::new();
         for r in requireds {
@@ -455,6 +474,11 @@ impl<'a> Compiler<'a> {
             };
             out.push(Param { name: None, default: None, kind: ParamKind::Keywords, keywords: kws, keyword_rest });
         }
+        match block.as_deref() {
+            None => {}
+            Some(Node { kind: Kind::BlockParameterNode { name: Some(name) }, .. }) => out.push(Param { kind: ParamKind::Block, ..Param::positional(Some(*name), None) }),
+            Some(b) => return self.unsupported(b, "an anonymous & parameter"),
+        }
         Ok(out)
     }
 
@@ -466,10 +490,19 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    /// Compiles a block literal (`BlockNode`) into a function of its own.
-    fn block(&mut self, cx: &Cx, n: &'a Node) -> Result<FuncId> {
-        let Kind::BlockNode { locals, parameters, body } = &n.kind else { return self.unsupported(n, "a block argument (&)") };
-        let params = match parameters.as_deref() {
+    /// The block of a call: a block literal (`BlockNode`), compiled into a function of its own,
+    /// or `&x` (`BlockArgumentNode`).
+    fn block_arg(&mut self, cx: &mut Cx<'a>, n: &'a Node) -> Result<BlockArg> {
+        match &n.kind {
+            Kind::BlockNode { locals, parameters, body } => Ok(BlockArg::Literal(self.block_func(cx, n, locals, parameters.as_deref(), body.as_deref())?, cx.env)),
+            Kind::BlockArgumentNode { expression: Some(e) } => Ok(BlockArg::Pass(self.expr(cx, e)?)),
+            _ => self.unsupported(n, "an anonymous & argument"),
+        }
+    }
+
+    /// The function of a block or lambda literal.
+    fn block_func(&mut self, cx: &Cx, n: &'a Node, locals: &[Cst], parameters: Option<&'a Node>, body: Option<&'a Node>) -> Result<FuncId> {
+        let params = match parameters {
             None => Vec::new(),
             Some(Node { kind: Kind::BlockParametersNode { parameters, .. }, .. }) => match parameters.as_deref() {
                 None => Vec::new(),
@@ -482,11 +515,11 @@ impl<'a> Compiler<'a> {
             Some(Node { kind: Kind::ItParametersNode, .. }) => vec![Param::positional(None, None)],
             Some(p) => return self.unsupported(p, pa::kind_name(&p.kind)),
         };
-        if params.iter().any(|p| p.kind == ParamKind::Keywords) {
-            return self.unsupported(n, "keyword parameters of a block");
+        if params.iter().any(|p| matches!(p.kind, ParamKind::Keywords | ParamKind::Block)) {
+            return self.unsupported(n, "keyword or & parameters of a block");
         }
         let id = self.new_func();
-        let f = self.function(&cx.name, Scope::Block, cx.block_level + 1, cx.definee, &params, locals, body.as_deref())?;
+        let f = self.function(&cx.name, Scope::Block, cx.block_level + 1, cx.definee, &params, locals, body)?;
         self.funcs[id.0 as usize] = Some(f);
         Ok(id)
     }
@@ -501,7 +534,8 @@ impl<'a> Compiler<'a> {
     fn var(&self, cx: &Cx, n: &Node, name: Cst, depth: u32) -> Result<Loc> {
         let Some(scope) = self.envs.len().checked_sub(1 + depth as usize) else { return self.unsupported(n, "a variable of a scope outside of the method") };
         match self.envs[scope].get(&name) {
-            Some(&index) => Ok(Loc::Env(depth, index)),
+            // The environments between: those of the scopes inside `scope` that have one.
+            Some(&index) => Ok(Loc::Env((scope + 1..self.envs.len()).filter(|&s| !self.envs[s].is_empty()).count() as u32, index)),
             None if depth == 0 => Ok(Loc::Ssa(cx.vars[&name])),
             None => panic!("compiler bug: {} of an outer scope is not in its environment", self.name(name)),
         }
@@ -510,7 +544,10 @@ impl<'a> Compiler<'a> {
     fn read(&self, cx: &mut Cx, loc: Loc) -> Value {
         match loc {
             Loc::Ssa(var) => cx.b.use_var(var),
-            Loc::Env(level, index) => cx.ins(|d| Insn::GetLocal(d, level, index)),
+            Loc::Env(hops, index) => {
+                let env = cx.env;
+                cx.ins(|d| Insn::GetLocal(d, env, hops, index))
+            }
             Loc::Ivar(name) => cx.ins(|d| Insn::GetInstanceVariable(d, name)),
         }
     }
@@ -518,7 +555,10 @@ impl<'a> Compiler<'a> {
     fn write(&self, cx: &mut Cx, loc: Loc, v: Value) {
         match loc {
             Loc::Ssa(var) => cx.b.def_var(var, v),
-            Loc::Env(level, index) => cx.push(Insn::SetLocal(level, index, v)),
+            Loc::Env(hops, index) => {
+                let env = cx.env;
+                cx.push(Insn::SetLocal(env, hops, index, v));
+            }
             Loc::Ivar(name) => cx.push(Insn::SetInstanceVariable(name, v)),
         }
     }
@@ -568,11 +608,11 @@ impl<'a> Compiler<'a> {
                 Kind::AssocNode { key, value } => {
                     let k = self.expr(cx, key)?;
                     let v = self.expr(cx, value)?;
-                    self.send(cx, h, intern("[]="), &[k, v], false, false, None);
+                    self.send(cx, h, intern("[]="), &[k, v], false, false, BlockArg::None);
                 }
                 Kind::AssocSplatNode { value: Some(v) } => {
                     let v = self.expr(cx, v)?;
-                    self.send(cx, h, intern("update"), &[v], false, false, None);
+                    self.send(cx, h, intern("update"), &[v], false, false, BlockArg::None);
                 }
                 k => return self.unsupported(e, pa::kind_name(k)),
             }
@@ -649,13 +689,13 @@ impl<'a> Compiler<'a> {
             }
             Kind::CallTargetNode { receiver, name } => {
                 let recv = self.expr(cx, receiver)?;
-                self.send(cx, recv, intern(self.name(*name)), &[v], false, false, None);
+                self.send(cx, recv, intern(self.name(*name)), &[v], false, false, BlockArg::None);
             }
             Kind::IndexTargetNode { receiver, arguments, block: None } => {
                 let recv = self.expr(cx, receiver)?;
                 let mut args = self.args(cx, arguments.as_deref())?;
                 args.push(v);
-                self.send(cx, recv, intern("[]="), &args, false, false, None);
+                self.send(cx, recv, intern("[]="), &args, false, false, BlockArg::None);
             }
             k => return self.unsupported(t, pa::kind_name(k)),
         }
@@ -769,45 +809,50 @@ impl<'a> Compiler<'a> {
             }
             Kind::StringNode { unescaped } => Ok(self.string(cx, unescaped)),
             Kind::HashNode { elements } => self.hash_of(cx, elements),
+            Kind::LambdaNode { locals, parameters, body } => {
+                let id = self.block_func(cx, n, locals, parameters.as_deref(), body.as_deref())?;
+                let env = cx.env;
+                Ok(cx.ins(|d| Insn::NewLambda(d, id, env)))
+            }
             // `r[args] op= v`, `r.x op= v`, and their `||=` / `&&=`: the receiver and the
             // arguments are evaluated once.
             Kind::IndexOperatorWriteNode { receiver, arguments, block: None, binary_operator, value } => {
                 let r = self.opt_receiver(cx, receiver.as_deref())?;
                 let args = self.args(cx, arguments.as_deref())?;
-                let cur = self.send(cx, r, intern("[]"), &args, false, false, None);
+                let cur = self.send(cx, r, intern("[]"), &args, false, false, BlockArg::None);
                 let rhs = self.expr(cx, value)?;
-                let v = self.send(cx, cur, intern(self.name(*binary_operator)), &[rhs], true, false, None);
+                let v = self.send(cx, cur, intern(self.name(*binary_operator)), &[rhs], true, false, BlockArg::None);
                 let mut wargs = args;
                 wargs.push(v);
-                self.send(cx, r, intern("[]="), &wargs, false, false, None);
+                self.send(cx, r, intern("[]="), &wargs, false, false, BlockArg::None);
                 Ok(v)
             }
             Kind::IndexOrWriteNode { receiver, arguments, block: None, value } | Kind::IndexAndWriteNode { receiver, arguments, block: None, value } => {
                 let and = matches!(n.kind, Kind::IndexAndWriteNode { .. });
                 let r = self.opt_receiver(cx, receiver.as_deref())?;
                 let args = self.args(cx, arguments.as_deref())?;
-                let cur = self.send(cx, r, intern("[]"), &args, false, false, None);
+                let cur = self.send(cx, r, intern("[]"), &args, false, false, BlockArg::None);
                 self.logical_write(cx, cur, value, and, |this, cx, v| {
                     let mut wargs = args.clone();
                     wargs.push(v);
-                    this.send(cx, r, intern("[]="), &wargs, false, false, None);
+                    this.send(cx, r, intern("[]="), &wargs, false, false, BlockArg::None);
                 })
             }
             Kind::CallOperatorWriteNode { receiver, read_name, write_name, binary_operator, value } => {
                 let r = self.opt_receiver(cx, receiver.as_deref())?;
-                let cur = self.send(cx, r, intern(self.name(*read_name)), &[], false, false, None);
+                let cur = self.send(cx, r, intern(self.name(*read_name)), &[], false, false, BlockArg::None);
                 let rhs = self.expr(cx, value)?;
-                let v = self.send(cx, cur, intern(self.name(*binary_operator)), &[rhs], true, false, None);
-                self.send(cx, r, intern(self.name(*write_name)), &[v], false, false, None);
+                let v = self.send(cx, cur, intern(self.name(*binary_operator)), &[rhs], true, false, BlockArg::None);
+                self.send(cx, r, intern(self.name(*write_name)), &[v], false, false, BlockArg::None);
                 Ok(v)
             }
             Kind::CallOrWriteNode { receiver, read_name, write_name, value } | Kind::CallAndWriteNode { receiver, read_name, write_name, value } => {
                 let and = matches!(n.kind, Kind::CallAndWriteNode { .. });
                 let r = self.opt_receiver(cx, receiver.as_deref())?;
-                let cur = self.send(cx, r, intern(self.name(*read_name)), &[], false, false, None);
+                let cur = self.send(cx, r, intern(self.name(*read_name)), &[], false, false, BlockArg::None);
                 let write = intern(self.name(*write_name));
                 self.logical_write(cx, cur, value, and, |this, cx, v| {
-                    this.send(cx, r, write, &[v], false, false, None);
+                    this.send(cx, r, write, &[v], false, false, BlockArg::None);
                 })
             }
             Kind::ImplicitNode { value } => self.expr(cx, value),
@@ -866,7 +911,7 @@ impl<'a> Compiler<'a> {
                 let loc = Loc::Ivar(intern(self.name(*name)));
                 let lhs = self.read(cx, loc);
                 let rhs = self.expr(cx, value)?;
-                let v = self.send(cx, lhs, intern(self.name(*binary_operator)), &[rhs], true, false, None);
+                let v = self.send(cx, lhs, intern(self.name(*binary_operator)), &[rhs], true, false, BlockArg::None);
                 self.write(cx, loc, v);
                 Ok(v)
             }
@@ -954,7 +999,7 @@ impl<'a> Compiler<'a> {
                 let loc = self.var(cx, n, *name, *depth)?;
                 let lhs = self.read(cx, loc);
                 let rhs = self.expr(cx, value)?;
-                let v = self.send(cx, lhs, intern(self.name(*binary_operator)), &[rhs], true, false, None);
+                let v = self.send(cx, lhs, intern(self.name(*binary_operator)), &[rhs], true, false, BlockArg::None);
                 self.write(cx, loc, v);
                 Ok(v)
             }
@@ -983,7 +1028,7 @@ impl<'a> Compiler<'a> {
                 cx.b.seal(handler);
                 cx.b.switch_to(handler);
                 let class = cx.lit(V::class(ClassId::STANDARD_ERROR));
-                let m = self.send(cx, class, intern("==="), &[exc], false, false, None);
+                let m = self.send(cx, class, intern("==="), &[exc], false, false, BlockArg::None);
                 cx.b.branch(m, hit, miss);
                 cx.b.seal(hit);
                 cx.b.seal(miss);
@@ -1082,14 +1127,14 @@ impl<'a> Compiler<'a> {
                 };
                 let (args, splat, kw) = self.call_args(cx, arguments.as_deref())?;
                 let block = match block.as_deref() {
-                    Some(b) => Some(self.block(cx, b)?),
-                    None => None,
+                    Some(b) => self.block_arg(cx, b)?,
+                    None => BlockArg::None,
                 };
                 let name = self.name(*name);
                 if splat || kw {
                     return Ok(self.send_full(cx, recv, intern(name), &args, false, false, block, splat, kw));
                 }
-                if block.is_none() && args.is_empty() {
+                if block == BlockArg::None && args.is_empty() {
                     if receiver.is_some() && name == "!" {
                         return Ok(cx.ins(|d| Insn::Not(d, recv)));
                     }
@@ -1106,15 +1151,15 @@ impl<'a> Compiler<'a> {
 
     /// `recv.mid(args) { block }`; `binop`: an operator with its own instruction may use it.
     #[allow(clippy::too_many_arguments)]
-    fn send(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], binop: bool, vcall: bool, block: Option<FuncId>) -> Value {
+    fn send(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], binop: bool, vcall: bool, block: BlockArg) -> Value {
         self.send_full(cx, recv, mid, args, binop, vcall, block, false, false)
     }
 
     /// `send`; `splat`: `args` is one Array whose elements are the arguments; `kw`: the last
     /// argument is the Hash of keyword arguments.
     #[allow(clippy::too_many_arguments)]
-    fn send_full(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], binop: bool, vcall: bool, block: Option<FuncId>, splat: bool, kw: bool) -> Value {
-        if binop && block.is_none() && args.len() == 1 && let Some(op) = BinaryOp::from_sym(mid) {
+    fn send_full(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], binop: bool, vcall: bool, block: BlockArg, splat: bool, kw: bool) -> Value {
+        if binop && block == BlockArg::None && args.len() == 1 && let Some(op) = BinaryOp::from_sym(mid) {
             let (a, b) = (recv, args[0]);
             return cx.ins(|d| Insn::Binary(op, d, a, b));
         }
@@ -1161,8 +1206,8 @@ impl<'a> Compiler<'a> {
 
     fn super_(&mut self, cx: &mut Cx<'a>, args: &[Value], block: Option<&'a Node>) -> Result<Value> {
         let block = match block {
-            Some(b) => Some(self.block(cx, b)?),
-            None => None,
+            Some(b) => self.block_arg(cx, b)?,
+            None => BlockArg::None,
         };
         let args = cx.b.list(args);
         let cache = self.ncaches;
@@ -1187,7 +1232,7 @@ impl<'a> Compiler<'a> {
                 }
                 let v = self.expr(cx, c)?;
                 let test = match subject {
-                    Some(s) => self.send(cx, v, intern("==="), &[s], false, false, None),
+                    Some(s) => self.send(cx, v, intern("==="), &[s], false, false, BlockArg::None),
                     None => v,
                 };
                 let next = cx.b.new_block();
@@ -1319,12 +1364,12 @@ impl<'a> Compiler<'a> {
             let eqq = intern("===");
             if exceptions.is_empty() {
                 let class = cx.lit(V::class(ClassId::STANDARD_ERROR));
-                let m = self.send(cx, class, eqq, &[exc], false, false, None);
+                let m = self.send(cx, class, eqq, &[exc], false, false, BlockArg::None);
                 cx.b.branch(m, hit, miss);
             }
             for (i, e) in exceptions.iter().enumerate() {
                 let class = self.expr(cx, e)?;
-                let m = self.send(cx, class, eqq, &[exc], false, false, None);
+                let m = self.send(cx, class, eqq, &[exc], false, false, BlockArg::None);
                 if i + 1 == exceptions.len() {
                     cx.b.branch(m, hit, miss);
                 } else {

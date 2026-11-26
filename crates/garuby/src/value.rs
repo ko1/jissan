@@ -12,7 +12,7 @@ pub struct Value(u64);
 pub struct ClassId(pub u32);
 
 /// The classes that exist at boot: (name, superclass).  `ClassId(i)` is entry `i`.
-pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 31] = [
+pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 33] = [
     ("Object", None),
     ("Class", Some(ClassId::MODULE)),
     ("Integer", Some(ClassId::OBJECT)),
@@ -45,6 +45,8 @@ pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 31] = [
     ("KeyError", Some(ClassId::INDEX_ERROR)),
     ("StopIteration", Some(ClassId::INDEX_ERROR)),
     ("Hash", Some(ClassId::OBJECT)),
+    ("Proc", Some(ClassId::OBJECT)),
+    ("<env>", None),
 ];
 
 /// The entries of `BUILTIN_CLASSES` that are modules.
@@ -82,6 +84,9 @@ impl ClassId {
     pub const KEY_ERROR: ClassId = ClassId(28);
     pub const STOP_ITERATION: ClassId = ClassId(29);
     pub const HASH: ClassId = ClassId(30);
+    pub const PROC: ClassId = ClassId(31);
+    /// Environments are heap objects but not Ruby values; they have a class of their own.
+    pub const ENV: ClassId = ClassId(32);
 }
 
 pub enum Kind {

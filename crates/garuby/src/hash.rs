@@ -18,10 +18,12 @@ pub struct RHash {
     index: HashMap<u64, Vec<u32>>,
     live: usize,
     pub default: Value,
+    /// `Hash.new { |h, k| }`: a Proc called for a missing key (nil if none).
+    pub default_proc: Value,
 }
 
 impl Default for RHash {
-    fn default() -> Self { RHash { entries: Vec::new(), index: HashMap::new(), live: 0, default: Value::NIL } }
+    fn default() -> Self { RHash { entries: Vec::new(), index: HashMap::new(), live: 0, default: Value::NIL, default_proc: Value::NIL } }
 }
 
 impl RHash {
@@ -45,6 +47,7 @@ impl RHash {
             }
         }
         f(&mut self.default);
+        f(&mut self.default_proc);
     }
 
     fn insert(&mut self, key: Value, value: Value, hash: u64) {
@@ -252,7 +255,9 @@ pub fn define(vm: &mut Vm) {
     let class = ClassId::HASH;
     vm.def(class, "initialize", -1, |vm, a| {
         if a.blk != NO_BLOCK {
-            return err(ClassId::NOT_IMPLEMENTED_ERROR, "Hash.new with a block (a default proc) needs Proc, which is not implemented");
+            let p = vm.block_to_proc(a.blk);
+            vm.hash_mut(vm.recv(&a)).default_proc = p;
+            return Ok(Value::NIL);
         }
         let d = if a.argc > 0 { vm.arg(&a, 0) } else { Value::NIL };
         vm.hash_mut(vm.recv(&a)).default = d;
@@ -262,7 +267,14 @@ pub fn define(vm: &mut Vm) {
         let (h, k) = (vm.recv(&a), vm.arg(&a, 0));
         match vm.hash_get(h, k, a.top())? {
             Some(v) => Ok(v),
-            None => Ok(vm.hash(vm.recv(&a)).unwrap().default),
+            None => {
+                let (h, k) = (vm.recv(&a), vm.arg(&a, 0));
+                let p = vm.hash(h).unwrap().default_proc;
+                if p != Value::NIL {
+                    return vm.call_proc(p, &[h, k], a.top());
+                }
+                Ok(vm.hash(h).unwrap().default)
+            }
         }
     });
     let store: Builtin = |vm, a| {

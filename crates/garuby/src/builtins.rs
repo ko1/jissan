@@ -12,6 +12,7 @@ use std::io::Write;
 pub fn define(vm: &mut Vm) {
     crate::array::define(vm);
     crate::hash::define(vm);
+    crate::proc::define(vm);
     kernel(vm);
     classes(vm);
     integer(vm);

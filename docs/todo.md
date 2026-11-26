@@ -45,28 +45,37 @@
 
 ## Ruby の機能
 
-- **Proc / lambda / `&blk`**: ブロックはいま呼び出しの間だけ生きる前提（`Vm::blocks` に積み、
-  env は作ったフレームのレジスタスタック上）。外に持ち出すには env をヒープに移す必要がある。
-  `def f(&b)`、`proc { }`、`lambda`、`->`、`f(&b)` は未対応。
+- **環境は常にヒープ**: ブロックに捕捉される局所変数を持つスコープは、入口で必ず Env
+  オブジェクトを割り当てる（逃げないブロックでも）。逃げ解析をしてスタックに置く最適化は後で。
+  局所変数の読み書きは `get_local` / `set_local` で hops 回 parent をたどる。
+- **外に出た Proc の中の `yield`**: Proc に作られたメソッドの block を持たせていないので、
+  `proc { yield }` を呼ぶと LocalJumpError になる（CRuby はそのメソッドの block を呼ぶ）。
+- **Proc の残り**: `define_method`、`instance_exec` / `instance_eval`、`curry`、`>>` / `<<`、
+  `Method` オブジェクト（`method(:f)`）、`Proc#parameters`、`Proc#==`、ブロックの `&b` 引数と
+  キーワード引数、匿名の `&`（`def f(&) = g(&)`）、`proc` に渡したブロックの `return` の
+  orphan 判定以外の細部（`break` は常に LocalJumpError）。
+- **Proc#inspect が場所を出さない**: CRuby は `#<Proc:0x... file:line (lambda)>`。
+- **`return` の orphan 判定が線形**: `Vm::homes`（走っているメソッド・lambda の serial）を
+  後ろから探す。深い再帰の中で外れた Proc の `return` は遅い。
 - **ブロックの残り**: `redo`、引数の分解（`|a, (b, c)|`）、省略可能引数・`*rest` を持つ
   ブロック、配列 1 個の自動展開（Array が要る）、`while` の `break` / `next` に値を付けること。
 - **`block_given?` を命令にしている**: 受け手なし・引数なしの `block_given?` は
   `block_given` 命令にコンパイルする（再定義されると違う）。`Kernel#block_given?` を
   呼ぶ側のフレームの block を見られるようにすれば send に戻せる。
-- **ブロック呼び出しのたびに env slot 0 を書く**: ブロックの env は必ず 1 以上（外の env の
-  位置を slot 0 に持つ）。捕捉する変数が無いブロックでも 1 store かかる。
+- **ブロック呼び出しのたびに outer env slot を書く**: ブロックのフレームは registers の後ろに
+  1 slot（作られた環境）を持つ。捕捉する変数が無いブロックでも 1 store かかる。
 - **`Vm::blocks` の `break` 判定**: block を付けた send のたびに `BlockRef` を push / truncate
   し、戻り値が `break` かを見る。block なしの send には影響しない。
 - **ユーザ定義クラスのインスタンス**: ヒープが要る。いまインスタンスを持てるのは
   例外クラスだけ。
 - **ヒープオブジェクトと GC**: String、Array、Hash、Symbol（動的）、Float、Bignum。
   runtime を saruby（astrust）と共有するかは、astrust 側が precise moving になってから決める。
-- **メソッドの引数**: 後置必須引数（`def f(*a, b)`）、`&block`（Proc が要る）、ブロックの
-  キーワード引数。
+- **メソッドの引数**: 後置必須引数（`def f(*a, b)`）、ブロックのキーワード引数。
 - **キーワード引数は Ruby 2 に近い形**: 呼び出し側の `k: v` は末尾の Hash 引数（Args.kw の印つき）
   で、受ける側は隠れた最後の引数で受けて先頭で分配する。`super` と `yield` からの
   キーワード引数、`f(*a, k: 1)`（splat と併用）は印が付かず、位置引数の Hash になる。
-- **Hash.new のブロック（default proc）**: Proc が要る。
+- **Hash の default proc**: `Hash.new { }` と `[]` は対応。`fetch`・`default_proc=`・
+  `to_proc` などは未対応。
 - **Hash のキーに使う String は複製するが freeze しない**（CRuby は freeze する）。
 - **`A::B` 形式のクラス名、`class << self`、`extend`、`prepend`、`alias`、`undef`、
   `private` などの可視性**。定数は 1 つの表で、入れ子の名前空間が無い。

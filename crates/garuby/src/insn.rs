@@ -43,6 +43,17 @@ impl Sym {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct FuncId(pub u32);
 
+/// The block of a call.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BlockArg {
+    None,
+    /// A block literal: its function, and the environment it sees (the chain at the call; nil
+    /// if no scope around has one).
+    Literal(FuncId, Value),
+    /// `f(&x)`: a Proc, a Symbol (`&:to_s`) or nil.
+    Pass(Value),
+}
+
 /// The binary operators with an instruction of their own.  The names are YARV's (`opt_plus`, ...):
 /// the name of the symbol, since what it does depends on the receiver.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -115,7 +126,7 @@ pub enum Insn {
     /// NameError).  `block` is the function of a block literal.
     /// `splat`: the only argument is an Array whose elements are the arguments (`f(*a)`).
     /// `kw`: the last argument is the Hash of keyword arguments (`f(a, k: 1)`).
-    Send { dst: Value, recv: Value, mid: Sym, args: ArgList, cache: u32, vcall: bool, block: Option<FuncId>, splat: bool, kw: bool },
+    Send { dst: Value, recv: Value, mid: Sym, args: ArgList, cache: u32, vcall: bool, block: BlockArg, splat: bool, kw: bool },
     /// A new Array of the values in the list.
     NewArray(Value, ArgList),
     /// `*v` in a list: a new Array of the elements of `v` (an Array), `[]` for nil, else `[v]`.
@@ -136,11 +147,20 @@ pub enum Insn {
     InvokeBlock(Value, ArgList),
     /// `dst = block_given?`
     BlockGiven(Value),
-    /// The variable `index` of the environment `level` scopes out (0: this function's).  A
-    /// local variable that a block uses lives in an environment instead of being an SSA value.
-    GetLocal(Value, u32, u32),
-    /// (level, index, value)
-    SetLocal(u32, u32, Value),
+    /// `dst = env.parent^hops.vars[index]`: a local variable that a block uses lives in an
+    /// environment (a heap object) instead of being an SSA value.  `env` is the first one of the
+    /// chain the function sees; `hops` follows parents.
+    GetLocal(Value, Value, u32, u32),
+    /// (env, hops, index, value)
+    SetLocal(Value, u32, u32, Value),
+    /// `dst` = a new environment of `size` variables (nil) whose parent is `outer`.
+    NewEnv(Value, Value, u32),
+    /// The environment a block was made in (nil if there is none).
+    OuterEnv(Value),
+    /// `&b` parameter: the block of the method as a Proc (nil if there is none).
+    BlockProc(Value),
+    /// `-> { }`: a lambda of the function, seeing `env`.
+    NewLambda(Value, FuncId, Value),
     /// A new String with the bytes of literal `index` of the program.
     NewString(Value, u32),
     /// A new String of the Strings in the list (string interpolation).
@@ -166,7 +186,7 @@ pub enum Insn {
     /// `dst = super(args...) { block }`: the method of the same name after the current one's
     /// owner, on `self`.  Without a block literal it passes the method's block.  `cache` is the
     /// index of its call site, as for `Send`.
-    Super { dst: Value, args: ArgList, cache: u32, block: Option<FuncId> },
+    Super { dst: Value, args: ArgList, cache: u32, block: BlockArg },
     /// The value of the constant `name` (NameError if there is none).
     GetConstant(Value, Sym),
     SetConstant(Sym, Value),
@@ -184,6 +204,7 @@ impl Inst for Insn {
         match *self {
             Lit(d, _) | Binary(_, d, ..) | Not(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
             InvokeBlock(d, _) | BlockGiven(d) | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } => Some(d),
+            NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
             NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | GetInstanceVariable(d, _) => Some(d),
             NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
             DefineMethod { .. } | SetConstant(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) => None,
@@ -193,42 +214,38 @@ impl Inst for Insn {
         match self {
             Lit(d, _) | Binary(_, d, ..) | Not(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
             InvokeBlock(d, _) | BlockGiven(d) | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } => Some(d),
+            NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
             NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | GetInstanceVariable(d, _) => Some(d),
             NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
             DefineMethod { .. } | SetConstant(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) => None,
         }
     }
     fn operands(&self, f: &mut dyn FnMut(Value)) {
-        match *self {
-            Binary(_, _, a, b) => {
-                f(a);
-                f(b);
-            }
-            Not(_, v) | Send { recv: v, .. } | DefineMethod { class: v, .. } | DefineClass { superclass: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) => f(v),
-            SetLocal(_, _, v) | Break(v) | NonlocalReturn(v) | ArgumentMissing(_, v) | ToS(_, v) | SetInstanceVariable(_, v) => f(v),
-            SplatArray(_, v) | ToArray(_, v) | ArrayElement(_, v, _) | ArrayRest(_, v, _) => f(v),
-            ConcatArray(_, a, b) | NewRange { begin: a, end: b, .. } => {
-                f(a);
-                f(b);
-            }
-            Lit(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | BlockGiven(_) | GetLocal(..) | Super { .. } => {}
-            NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | NewArray(..) | NewHash(..) => {}
-        }
+        let mut copy = self.clone();
+        copy.operands_mut(&mut |v| f(*v));
     }
     fn operands_mut(&mut self, f: &mut dyn FnMut(&mut Value)) {
         match self {
-            Binary(_, _, a, b) => {
+            Binary(_, _, a, b) | ConcatArray(_, a, b) | NewRange { begin: a, end: b, .. } => {
                 f(a);
                 f(b);
             }
-            Not(_, v) | Send { recv: v, .. } | DefineMethod { class: v, .. } | DefineClass { superclass: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) => f(v),
-            SetLocal(_, _, v) | Break(v) | NonlocalReturn(v) | ArgumentMissing(_, v) | ToS(_, v) | SetInstanceVariable(_, v) => f(v),
+            Send { recv, block, .. } => {
+                f(recv);
+                if let BlockArg::Literal(_, v) | BlockArg::Pass(v) = block {
+                    f(v);
+                }
+            }
+            Super { block: BlockArg::Literal(_, v) | BlockArg::Pass(v), .. } => f(v),
+            GetLocal(_, env, ..) | NewEnv(_, env, _) | NewLambda(_, _, env) => f(env),
+            SetLocal(env, _, _, v) => {
+                f(env);
+                f(v);
+            }
+            Not(_, v) | DefineMethod { class: v, .. } | DefineClass { superclass: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) => f(v),
+            Break(v) | NonlocalReturn(v) | ArgumentMissing(_, v) | ToS(_, v) | SetInstanceVariable(_, v) => f(v),
             SplatArray(_, v) | ToArray(_, v) | ArrayElement(_, v, _) | ArrayRest(_, v, _) => f(v),
-            ConcatArray(_, a, b) | NewRange { begin: a, end: b, .. } => {
-                f(a);
-                f(b);
-            }
-            Lit(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | BlockGiven(_) | GetLocal(..) | Super { .. } => {}
+            Lit(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | BlockGiven(_) | Super { .. } | OuterEnv(_) | BlockProc(_) => {}
             NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | NewArray(..) | NewHash(..) => {}
         }
     }
@@ -244,7 +261,7 @@ impl Inst for Insn {
             _ => None,
         }
     }
-    fn can_raise(&self) -> bool { !matches!(self, Lit(..) | GetGlobal(..) | SetGlobal(..) | SetConstant(..) | BlockGiven(_) | GetLocal(..) | SetLocal(..) | ArgumentMissing(..) | NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | NewArray(..) | SplatArray(..) | ConcatArray(..) | ToArray(..) | ArrayElement(..) | ArrayRest(..)) }
+    fn can_raise(&self) -> bool { !matches!(self, Lit(..) | GetGlobal(..) | SetGlobal(..) | SetConstant(..) | BlockGiven(_) | GetLocal(..) | SetLocal(..) | OuterEnv(_) | BlockProc(_) | ArgumentMissing(..) | NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | NewArray(..) | SplatArray(..) | ConcatArray(..) | ToArray(..) | ArrayElement(..) | ArrayRest(..)) }
     fn print(&self, pool: &[Value], f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Lit(d, v) => write!(f, "{d} = lit {}", v.literal_inspect()),
@@ -252,15 +269,17 @@ impl Inst for Insn {
             Not(d, a) => write!(f, "{d} = not {a}"),
             Send { dst, recv, mid, args, vcall, block, splat, kw, .. } => {
                 write!(f, "{dst} = send :{}, {recv}, {}{:?}{}", mid.name(), if splat { "*" } else { "" }, args.get(pool), if kw { " keywords" } else { "" })?;
-                if let Some(b) = block {
-                    write!(f, " block func{}", b.0)?;
-                }
+                print_block(f, block)?;
                 if vcall { f.write_str(" vcall") } else { Ok(()) }
             }
             InvokeBlock(d, args) => write!(f, "{d} = invoke_block {:?}", args.get(pool)),
             BlockGiven(d) => write!(f, "{d} = block_given"),
-            GetLocal(d, level, index) => write!(f, "{d} = get_local {level}, {index}"),
-            SetLocal(level, index, v) => write!(f, "set_local {level}, {index}, {v}"),
+            GetLocal(d, env, hops, index) => write!(f, "{d} = get_local {env}, {hops}, {index}"),
+            SetLocal(env, hops, index, v) => write!(f, "set_local {env}, {hops}, {index}, {v}"),
+            NewEnv(d, outer, size) => write!(f, "{d} = new_env {outer}, {size}"),
+            OuterEnv(d) => write!(f, "{d} = outer_env"),
+            BlockProc(d) => write!(f, "{d} = block_proc"),
+            NewLambda(d, func, env) => write!(f, "{d} = new_lambda func{}, {env}", func.0),
             ArgumentMissing(d, v) => write!(f, "{d} = argument_missing {v}"),
             NewString(d, i) => write!(f, "{d} = new_string string{i}"),
             NewArray(d, args) => write!(f, "{d} = new_array {:?}", args.get(pool)),
@@ -285,7 +304,7 @@ impl Inst for Insn {
             }
             Super { dst, args, block, .. } => {
                 write!(f, "{dst} = super {:?}", args.get(pool))?;
-                if let Some(b) = block { write!(f, " block func{}", b.0) } else { Ok(()) }
+                print_block(f, block)
             }
             GetConstant(d, name) => write!(f, "{d} = get_constant :{}", name.name()),
             SetConstant(name, v) => write!(f, "set_constant :{}, {v}", name.name()),
@@ -293,5 +312,13 @@ impl Inst for Insn {
             SetGlobal(name, v) => write!(f, "set_global :{}, {v}", name.name()),
             Raise(v) => write!(f, "raise {v}"),
         }
+    }
+}
+
+fn print_block(f: &mut fmt::Formatter<'_>, b: BlockArg) -> fmt::Result {
+    match b {
+        BlockArg::None => Ok(()),
+        BlockArg::Literal(func, env) => write!(f, " block func{}, {env}", func.0),
+        BlockArg::Pass(v) => write!(f, " &{v}"),
     }
 }

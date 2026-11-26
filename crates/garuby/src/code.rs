@@ -10,7 +10,7 @@
 //!   the instruction raises.
 
 use crate::compile::FuncInfo;
-use crate::insn::{BinaryOp, FuncId, Insn, Sym};
+use crate::insn::{BinaryOp, BlockArg, FuncId, Insn, Sym};
 use crate::value::Value as V;
 use bassan::{ArgList, Edge, Func, Term};
 use std::fmt;
@@ -48,10 +48,16 @@ pub enum Op {
     /// (destination, start and length of the arguments in the function's pool)
     InvokeBlock(u32, u32, u32),
     BlockGiven(u32),
-    /// (destination, level, index)
+    /// (destination, environment, hops << 24 | index)
     GetLocal(u32, u32, u32),
-    /// (level, index, value)
+    /// (environment, hops << 24 | index, value)
     SetLocal(u32, u32, u32),
+    /// (destination, outer environment, size)
+    NewEnv(u32, u32, u32),
+    OuterEnv(u32),
+    BlockProc(u32),
+    /// (destination, environment, function)
+    NewLambda(u32, u32, FuncId),
     ArgumentMissing(u32, u32),
     /// (destination, index into `Program::strings`)
     NewString(u32, u32),
@@ -90,9 +96,29 @@ pub struct SendSite {
     pub mid: Sym,
     pub args: ArgList,
     pub vcall: bool,
-    pub block: Option<FuncId>,
+    pub block: SiteBlock,
     pub splat: bool,
     pub kw: bool,
+}
+
+/// The block of a call site: registers are of the calling frame.
+#[derive(Clone, Copy, Debug)]
+pub enum SiteBlock {
+    None,
+    /// A block literal: its function and the register of the environment it sees.
+    Literal(FuncId, u32),
+    /// `f(&x)`: the register of `x`.
+    Pass(u32),
+}
+
+impl SiteBlock {
+    fn of(b: BlockArg) -> Self {
+        match b {
+            BlockArg::None => SiteBlock::None,
+            BlockArg::Literal(f, env) => SiteBlock::Literal(f, env.0),
+            BlockArg::Pass(v) => SiteBlock::Pass(v.0),
+        }
+    }
 }
 
 /// If the op at `pc` raises, the exception goes to register `exc` and control to `target`.
@@ -113,7 +139,7 @@ pub struct Code {
     pub handlers: Vec<Handler>,
     pub nregs: u32,
     /// The size of the environment, after the registers in the frame (0 if there is none).
-    /// Slot 0 is the index of the enclosing scope's environment, as a Fixnum (in a block).
+    /// In a block it is 1: the slot holds the environment the block was made in (`outer_env`).
     pub nenv: u32,
     /// Without `self`.
     pub nparams: u32,
@@ -296,13 +322,13 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
         }
         Insn::Not(d, a) => Op::Not(d.0, a.0),
         Insn::Send { dst, recv, mid, args, cache, vcall, block, splat, kw } => {
-            tables.sites[cache as usize] = Some(SendSite { mid, args, vcall, block, splat, kw });
+            tables.sites[cache as usize] = Some(SendSite { mid, args, vcall, block: SiteBlock::of(block), splat, kw });
             Op::Send(dst.0, recv.0, cache)
         }
         Insn::DefineMethod { class, mid, func, singleton: false } => Op::DefineMethod(class.0, mid, func),
         Insn::DefineMethod { class, mid, func, singleton: true } => Op::DefineSingletonMethod(class.0, mid, func),
         Insn::Super { dst, args, cache, block } => {
-            tables.sites[cache as usize] = Some(SendSite { mid: Sym(0), args, vcall: false, block, splat: false, kw: false });
+            tables.sites[cache as usize] = Some(SendSite { mid: Sym(0), args, vcall: false, block: SiteBlock::of(block), splat: false, kw: false });
             Op::Super(dst.0, cache)
         }
         Insn::DefineClass { dst, name, superclass, body, module } => {
@@ -315,8 +341,12 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
         Insn::SetGlobal(name, v) => Op::SetGlobal(name, v.0),
         Insn::InvokeBlock(d, args) => Op::InvokeBlock(d.0, args.start, args.len),
         Insn::BlockGiven(d) => Op::BlockGiven(d.0),
-        Insn::GetLocal(d, level, index) => Op::GetLocal(d.0, level, index),
-        Insn::SetLocal(level, index, v) => Op::SetLocal(level, index, v.0),
+        Insn::GetLocal(d, env, hops, index) => Op::GetLocal(d.0, env.0, pack(hops, index)),
+        Insn::SetLocal(env, hops, index, v) => Op::SetLocal(env.0, pack(hops, index), v.0),
+        Insn::NewEnv(d, outer, size) => Op::NewEnv(d.0, outer.0, size),
+        Insn::OuterEnv(d) => Op::OuterEnv(d.0),
+        Insn::BlockProc(d) => Op::BlockProc(d.0),
+        Insn::NewLambda(d, func, env) => Op::NewLambda(d.0, env.0, func),
         Insn::ArgumentMissing(d, v) => Op::ArgumentMissing(d.0, v.0),
         Insn::NewString(d, i) => Op::NewString(d.0, i),
         Insn::NewArray(d, args) => Op::NewArray(d.0, args.start, args.len),
@@ -373,8 +403,12 @@ impl fmt::Display for Code {
                 Op::SetGlobal(name, v) => write!(f, "set_global :{}, v{v}", name.name())?,
                 Op::InvokeBlock(d, start, len) => write!(f, "v{d} = invoke_block pool[{start}..{}]", start + len)?,
                 Op::BlockGiven(d) => write!(f, "v{d} = block_given")?,
-                Op::GetLocal(d, level, index) => write!(f, "v{d} = get_local {level}, {index}")?,
-                Op::SetLocal(level, index, v) => write!(f, "set_local {level}, {index}, v{v}")?,
+                Op::GetLocal(d, env, p) => write!(f, "v{d} = get_local v{env}, {}, {}", p >> 24, p & 0xff_ffff)?,
+                Op::SetLocal(env, p, v) => write!(f, "set_local v{env}, {}, {}, v{v}", p >> 24, p & 0xff_ffff)?,
+                Op::NewEnv(d, outer, size) => write!(f, "v{d} = new_env v{outer}, {size}")?,
+                Op::OuterEnv(d) => write!(f, "v{d} = outer_env")?,
+                Op::BlockProc(d) => write!(f, "v{d} = block_proc")?,
+                Op::NewLambda(d, env, func) => write!(f, "v{d} = new_lambda func{}, v{env}", func.0)?,
                 Op::ArgumentMissing(d, v) => write!(f, "v{d} = argument_missing v{v}")?,
                 Op::NewString(d, i) => write!(f, "v{d} = new_string string{i}")?,
                 Op::NewArray(d, start, len) => write!(f, "v{d} = new_array pool[{start}..{}]", start + len)?,
@@ -406,6 +440,12 @@ impl fmt::Display for Code {
         }
         Ok(())
     }
+}
+
+/// `hops << 24 | index` of `get_local` / `set_local`.
+fn pack(hops: u32, index: u32) -> u32 {
+    assert!(hops < 256 && index < 1 << 24, "an environment too deep or too large");
+    hops << 24 | index
 }
 
 #[cfg(test)]
