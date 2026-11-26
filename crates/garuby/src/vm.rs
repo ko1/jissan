@@ -647,6 +647,8 @@ impl<'p> Vm<'p> {
     fn stack_too_deep() -> Result<()> { err(ClassId::SYSTEM_STACK_ERROR, "stack level too deep") }
 
     /// `alias new old` in `c`: the method `old` as it is now (a module also finds Object's).
+    #[cold]
+    #[inline(never)]
     fn alias_method(&mut self, c: ClassId, new: Sym, old: Sym) -> Result<()> {
         let is_module = self.classes[c.0 as usize].is_module;
         let Some(m) = self.lookup(c, old).or_else(|| if is_module { self.lookup(ClassId::OBJECT, old) } else { None }) else {
@@ -675,7 +677,10 @@ impl<'p> Vm<'p> {
         err(ClassId::NO_METHOD_ERROR, format!("super: no superclass method '{}' for an instance of {whom}", mid.name()))
     }
 
-    /// `defined?`: never raises (an error looking is "not defined").
+    /// `defined?`: never raises (an error looking is "not defined").  Not inlined: in `slow_op` it
+    /// cost fib about 10 instructions a call (the registers of the send path).
+    #[cold]
+    #[inline(never)]
     fn defined(&self, what: DefinedType, recv: Value, name: Sym, fr: Frame) -> bool {
         match what {
             DefinedType::Ivar => match recv.kind() {
