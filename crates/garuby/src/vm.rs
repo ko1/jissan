@@ -215,7 +215,7 @@ impl<'p> Vm<'p> {
         vm
     }
 
-    pub fn gc_collections(&self) -> u64 { self.heap.collections }
+    pub fn gc_stats(&self) -> crate::heap::GcStats { self.heap.stats() }
     pub fn heap_len(&self) -> usize { self.heap.len() }
 
     pub fn def(&mut self, class: ClassId, name: &str, arity: i32, f: Builtin) {
@@ -229,7 +229,9 @@ impl<'p> Vm<'p> {
         let mut r = Ok(Value::NIL);
         for &main in &self.prog.mains {
             let code = &self.prog.codes[main.0 as usize];
-            self.reserve((code.nregs + code.nenv) as usize);
+            let size = (code.nregs + code.nenv) as usize;
+            self.reserve(size);
+            self.regs[1..size].fill(Value::NIL);
             self.regs[0] = self.main;
             r = self.run(main, 0, Frame { blk: NO_BLOCK, home: 0, own: NO_BLOCK, method: None });
             if r.is_err() {
@@ -533,7 +535,12 @@ impl<'p> Vm<'p> {
         };
         match ivars.iter_mut().find(|(n, _)| *n == name) {
             Some(slot) => slot.1 = v,
-            None => ivars.push((name, v)),
+            None => {
+                let before = ivars.capacity();
+                ivars.push((name, v));
+                let grown = ivars.capacity() - before;
+                self.heap.charge(grown * size_of::<(Sym, Value)>());
+            }
         }
         Ok(())
     }
@@ -594,6 +601,8 @@ impl<'p> Vm<'p> {
                     Self::check_arity(a.argc, code.nrequired, code.nparams)?;
                     self.regs[a.top()..a.at + 1 + code.nparams as usize].fill(Value::UNDEF);
                 }
+                // The other registers start nil: a value left by an earlier frame is no root.
+                self.regs[a.at + 1 + code.nparams as usize..a.at + (code.nregs + code.nenv) as usize].fill(Value::NIL);
                 self.enter()?;
                 let r = self.run(id, a.at, Frame { blk: a.blk, home: a.at, own: NO_BLOCK, method: (owner != NO_CLASS).then_some((owner, mid)) });
                 self.depth -= 1;
@@ -662,6 +671,7 @@ impl<'p> Vm<'p> {
             let extra = args.get(fixed..).unwrap_or(&[]).to_vec();
             self.regs[top + 1 + fixed] = self.new_array(extra);
         }
+        self.regs[top + 1 + code.nparams as usize..top + (code.nregs + code.nenv) as usize].fill(Value::NIL);
         self.regs[top + code.nregs as usize] = Value::fixnum(br.env as i64).unwrap();
         self.enter()?;
         let r = self.run(br.func, top, Frame { blk: br.outer, home: br.home, own: h, method: br.method });
@@ -1028,11 +1038,37 @@ impl<'p> Vm<'p> {
         }
     }
 
-    pub(crate) fn array_mut(&mut self, v: Value) -> &mut Vec<Value> {
+    fn array_mut(&mut self, v: Value) -> &mut Vec<Value> {
         match &mut self.heap.get_mut(v).body {
             Body::Array(a) => a,
             _ => unreachable!("not an Array"),
         }
+    }
+
+    /// Changes the elements of Array `v`; growth of its capacity counts as allocation.
+    pub(crate) fn with_array<R>(&mut self, v: Value, f: impl FnOnce(&mut Vec<Value>) -> R) -> R {
+        let a = self.array_mut(v);
+        let before = a.capacity();
+        let r = f(a);
+        let after = self.array_mut(v).capacity();
+        self.heap.charge(after.saturating_sub(before) * size_of::<Value>());
+        r
+    }
+
+    /// Changes the bytes of String `v`; growth of its capacity counts as allocation.
+    pub(crate) fn with_string<R>(&mut self, v: Value, f: impl FnOnce(&mut Vec<u8>) -> R) -> R {
+        let b = match &mut self.heap.get_mut(v).body {
+            Body::String(b) => b,
+            _ => unreachable!("not a String"),
+        };
+        let before = b.capacity();
+        let r = f(b);
+        let after = self.string_bytes(v).map_or(0, |_| match &self.heap.get(v).body {
+            Body::String(b) => b.capacity(),
+            _ => 0,
+        });
+        self.heap.charge(after.saturating_sub(before));
+        r
     }
 
     /// The body of a heap object (`None` for an immediate).

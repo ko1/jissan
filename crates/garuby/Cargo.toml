@@ -8,5 +8,9 @@ build = "build.rs"
 [dependencies]
 bassan = { path = "../bassan" }
 
+[features]
+# Check in a release build too that no reference from before a collection is used (heap.rs).
+gc_check = []
+
 [build-dependencies]
 cc = "1"

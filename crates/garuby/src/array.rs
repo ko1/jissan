@@ -41,11 +41,15 @@ fn array(vm: &mut Vm) {
         if a.blk != NO_BLOCK {
             for i in 0..n {
                 let v = vm.yield_block(&a, &[Value::fixnum(i).unwrap()])?;
-                vm.array_mut(vm.recv(&a)).push(v);
+                {
+                    let s = vm.recv(&a);
+                    vm.with_array(s, |arr| arr.push(v));
+                }
             }
         } else {
             let fill = if a.argc > 1 { vm.arg(&a, 1) } else { Value::NIL };
-            *vm.array_mut(vm.recv(&a)) = vec![fill; n as usize];
+            let s = vm.recv(&a);
+            vm.with_array(s, |arr| *arr = vec![fill; n as usize]);
         }
         Ok(Value::NIL)
     });
@@ -93,30 +97,38 @@ fn array(vm: &mut Vm) {
         if i < 0 {
             return err(ClassId::INDEX_ERROR, format!("index {} too small for array; minimum: -{n}", i - n));
         }
-        let arr = vm.array_mut(s);
-        if i as usize >= arr.len() {
-            arr.resize(i as usize + 1, Value::NIL);
-        }
-        arr[i as usize] = v;
+        vm.with_array(s, |arr| {
+            if i as usize >= arr.len() {
+                arr.resize(i as usize + 1, Value::NIL);
+            }
+            arr[i as usize] = v;
+        });
         Ok(v)
     });
     let push: Builtin = |vm, a| {
         let vals: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
-        vm.array_mut(vm.recv(&a)).extend(vals);
-        Ok(vm.recv(&a))
+        let s = vm.recv(&a);
+        vm.with_array(s, |arr| arr.extend(vals));
+        Ok(s)
     };
     vm.def(class, "push", -1, push);
     vm.def(class, "append", -1, push);
     vm.def(class, "<<", 1, push);
-    vm.def(class, "pop", 0, |vm, a| Ok(vm.array_mut(vm.recv(&a)).pop().unwrap_or(Value::NIL)));
+    vm.def(class, "pop", 0, |vm, a| {
+        let s = vm.recv(&a);
+        Ok(vm.with_array(s, |arr| arr.pop()).unwrap_or(Value::NIL))
+    });
     vm.def(class, "shift", 0, |vm, a| {
-        let arr = vm.array_mut(vm.recv(&a));
-        Ok(if arr.is_empty() { Value::NIL } else { arr.remove(0) })
+        let s = vm.recv(&a);
+        Ok(vm.with_array(s, |arr| if arr.is_empty() { Value::NIL } else { arr.remove(0) }))
     });
     let unshift: Builtin = |vm, a| {
         let vals: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
-        vm.array_mut(vm.recv(&a)).splice(0..0, vals);
-        Ok(vm.recv(&a))
+        let s = vm.recv(&a);
+        vm.with_array(s, |arr| {
+            arr.splice(0..0, vals);
+        });
+        Ok(s)
     };
     vm.def(class, "unshift", -1, unshift);
     vm.def(class, "prepend", -1, unshift);
@@ -126,11 +138,12 @@ fn array(vm: &mut Vm) {
         let n = len(vm, s) as i64;
         let at = if i < 0 { i + n + 1 } else { i }.clamp(0, n.max(i)) as usize;
         let vals: Vec<Value> = (1..a.argc).map(|k| vm.arg(&a, k)).collect();
-        let arr = vm.array_mut(s);
-        if at > arr.len() {
-            arr.resize(at, Value::NIL);
-        }
-        arr.splice(at..at, vals);
+        vm.with_array(s, |arr| {
+            if at > arr.len() {
+                arr.resize(at, Value::NIL);
+            }
+            arr.splice(at..at, vals);
+        });
         Ok(s)
     });
     vm.def(class, "concat", -1, |vm, a| {
@@ -141,8 +154,9 @@ fn array(vm: &mut Vm) {
                 None => return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Array", crate::builtins::operand_name(vm, vm.arg(&a, i)))),
             }
         }
-        vm.array_mut(vm.recv(&a)).extend(add);
-        Ok(vm.recv(&a))
+        let s = vm.recv(&a);
+        vm.with_array(s, |arr| arr.extend(add));
+        Ok(s)
     });
     vm.def(class, "first", -1, |vm, a| {
         let e = elems(vm, &a);
@@ -186,7 +200,7 @@ fn array(vm: &mut Vm) {
         let result = loop {
             let Some(&x) = vm.array(vm.recv(&a)).unwrap().get(i) else { break Ok(()) };
             match vm.yield_block(&a, &[x]) {
-                Ok(v) => vm.array_mut(vm.root(r)).push(v),
+                Ok(v) => vm.with_array(vm.root(r), |arr| arr.push(v)),
                 Err(e) => break Err(e),
             }
             i += 1;
@@ -293,24 +307,27 @@ fn array(vm: &mut Vm) {
         let before = len(vm, vm.recv(&a));
         let keep: Vec<Value> = elems(vm, &a).into_iter().filter(|y| !eql(vm, x, *y)).collect();
         let removed = keep.len() != before;
-        *vm.array_mut(vm.recv(&a)) = keep;
+        let s = vm.recv(&a);
+        vm.with_array(s, |arr| *arr = keep);
         Ok(if removed { x } else { Value::NIL })
     });
     vm.def(class, "delete_at", 1, |vm, a| {
         let s = vm.recv(&a);
         match index(int(vm, vm.arg(&a, 0))?, len(vm, s)) {
-            Some(i) => Ok(vm.array_mut(s).remove(i)),
+            Some(i) => Ok(vm.with_array(s, |arr| arr.remove(i))),
             None => Ok(Value::NIL),
         }
     });
     vm.def(class, "clear", 0, |vm, a| {
-        vm.array_mut(vm.recv(&a)).clear();
-        Ok(vm.recv(&a))
+        let s = vm.recv(&a);
+        vm.with_array(s, |arr| arr.clear());
+        Ok(s)
     });
     vm.def(class, "replace", 1, |vm, a| {
         let o = vm.array(vm.arg(&a, 0)).cloned().unwrap_or_default();
-        *vm.array_mut(vm.recv(&a)) = o;
-        Ok(vm.recv(&a))
+        let s = vm.recv(&a);
+        vm.with_array(s, |arr| *arr = o);
+        Ok(s)
     });
     vm.def(class, "reverse", 0, |vm, a| {
         let mut e = elems(vm, &a);
@@ -318,8 +335,9 @@ fn array(vm: &mut Vm) {
         Ok(vm.new_array(e))
     });
     vm.def(class, "reverse!", 0, |vm, a| {
-        vm.array_mut(vm.recv(&a)).reverse();
-        Ok(vm.recv(&a))
+        let s = vm.recv(&a);
+        vm.with_array(s, |arr| arr.reverse());
+        Ok(s)
     });
     vm.def(class, "rotate", -1, |vm, a| {
         let mut e = elems(vm, &a);
@@ -489,8 +507,9 @@ fn sort(vm: &mut Vm, a: &Args, in_place: bool) -> Result {
     result?;
     let sorted: Vec<Value> = order.iter().map(|&i| vm.array(copy).unwrap()[i]).collect();
     if in_place {
-        *vm.array_mut(vm.recv(a)) = sorted;
-        return Ok(vm.recv(a));
+        let s = vm.recv(a);
+        vm.with_array(s, |arr| *arr = sorted);
+        return Ok(s);
     }
     Ok(vm.new_array(sorted))
 }

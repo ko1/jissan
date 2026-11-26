@@ -331,7 +331,8 @@ fn string(vm: &mut Vm) {
     vm.def(string, "initialize", -1, |vm, a| {
         if a.argc > 0 {
             let b = vm.str_arg(&a, 0)?.into_bytes();
-            *string_mut(vm, vm.recv(&a)) = b;
+            let s = vm.recv(&a);
+            vm.with_string(s, |bytes| *bytes = b);
         }
         Ok(Value::NIL)
     });
@@ -378,8 +379,9 @@ fn string(vm: &mut Vm) {
     });
     let concat: Builtin = |vm, a| {
         let o = vm.str_arg(&a, 0)?;
-        string_mut(vm, vm.recv(&a)).extend_from_slice(o.as_bytes());
-        Ok(vm.recv(&a))
+        let s = vm.recv(&a);
+        vm.with_string(s, |bytes| bytes.extend_from_slice(o.as_bytes()));
+        Ok(s)
     };
     vm.def(string, "<<", 1, concat);
     vm.def(string, "concat", 1, concat);
@@ -511,13 +513,6 @@ impl Vm<'_> {
                 None => err(ClassId::TYPE_ERROR, format!("{} is not a symbol nor a string", inspect_plain(self, self.arg(a, i)))),
             },
         }
-    }
-}
-
-fn string_mut<'a>(vm: &'a mut Vm, v: Value) -> &'a mut Vec<u8> {
-    match &mut vm.heap.get_mut(v).body {
-        Body::String(b) => b,
-        _ => unreachable!("not a String"),
     }
 }
 

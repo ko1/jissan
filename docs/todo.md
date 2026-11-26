@@ -71,6 +71,16 @@
 - **多重代入、文字列補間、`when *list`、`case ... in`（パターンマッチ）**。
 - **`p` に複数引数**: Array を返すので未対応。
 
+## GC（docs/gc.md）
+
+- **フレームのレジスタを毎回 nil で埋める**（design.md 7.2 の案 1）: 呼び出しのたびに
+  `nregs + nenv - nparams` 個の store。性能が問題になったら liveness による root map
+  （7.3、案 2）に替える。
+- **外部メモリ（external bytes）を数えていない**: ASTro は GMP などの外部割り当ても閾値に
+  足す。Bignum を入れるときに要る。
+- **GC が起きる時点が ASTro と違う**: ASTro は割り当ての中、garuby は次の safepoint。
+  比較するときはこの差を前提にする。
+
 ## 例外の表示
 
 - **backtrace の段を例外ごとに String で作る**: 例外が handler の無いフレームを抜けるたび、

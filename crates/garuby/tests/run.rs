@@ -18,6 +18,11 @@ fn ruby_programs() { run_programs(&[]) }
 #[test]
 fn ruby_programs_under_gc_stress() { run_programs(&[("GARUBY_GC_STRESS", "1")]) }
 
+/// The same with a small threshold (64 KiB instead of 4 MiB), so that collections are due the
+/// usual way, by bytes allocated.
+#[test]
+fn ruby_programs_with_a_small_heap() { run_programs(&[("GARUBY_GC_THRESHOLD_MIN", "65536")]) }
+
 fn run_programs(env: &[(&str, &str)]) {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rb");
     let mut n = 0;

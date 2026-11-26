@@ -66,7 +66,8 @@ fn main() {
         let mut vm = vm::Vm::new(&prog, out);
         let r = vm.run_main(&file_name);
         if std::env::var("GARUBY_GC_STATS").is_ok_and(|v| v == "1") {
-            eprintln!("gc: {} collections, {} objects live at the end", vm.gc_collections(), vm.heap_len());
+            let s = vm.gc_stats();
+            eprintln!("gc: {} collections, {} bytes allocated, {} bytes live after the last one, {} objects at the end", s.collections, s.total_bytes, s.live_bytes, vm.heap_len());
         }
         r
     };

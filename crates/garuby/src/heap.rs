@@ -1,11 +1,14 @@
 //! The heap and its collector: a precise, moving (copying) GC in safe Rust.
 //!
-//! An object is an entry of `Heap::objs`; a `Value` that refers to it holds its index and the
-//! epoch (the number of collections so far, 16 bits).  A collection copies the live objects to
-//! a new table in the order it reaches them (Cheney) and rewrites every reference it is given,
-//! so objects move: an index means nothing after the next collection.  A reference whose epoch
-//! is not the current one is stale; using it panics (`Heap::get`), and the collector turns a
-//! stale root into nil (a register of a frame that has not written it yet, see docs/gc.md).
+//! An object is an entry of a table (a semispace); a `Value` that refers to it holds its index
+//! and the GC count at the time (16 bits).  A collection copies the live objects to the other
+//! semispace in the order it reaches them (Cheney) and rewrites every reference it is given,
+//! so objects move: an index means nothing after the next collection.  The two semispaces are
+//! used in turn, as in ASTro's `copy` backend (docs/gc.md has what is the same and what not).
+//!
+//! The GC count in a reference is for debugging: in a debug build (or with the `gc_check`
+//! feature) using a reference from before the last collection panics (`Heap::get`), and so does
+//! a root that is one.  In a release build it is not checked.
 //!
 //! The payload of an object (bytes of a String, elements of an Array) is a Rust `Vec` that
 //! moves with it; copying an object is moving the Rust value, not its contents.
@@ -59,13 +62,16 @@ pub enum Body {
 #[derive(Debug)]
 pub struct Object {
     pub class: ClassId,
+    /// Assigned at allocation, never reused, and unchanged when the object moves: what
+    /// `object_id` and identity hashes are made of.
+    pub id: u64,
     /// Instance variables in the order they were first set.
     pub ivars: Vec<(Sym, Value)>,
     pub body: Body,
 }
 
 impl Object {
-    pub fn new(class: ClassId, body: Body) -> Self { Object { class, ivars: Vec::new(), body } }
+    pub fn new(class: ClassId, body: Body) -> Self { Object { class, id: 0, ivars: Vec::new(), body } }
 
     /// Every reference the object holds.
     fn each_value_mut(&mut self, f: &mut impl FnMut(&mut Value)) {
@@ -88,38 +94,99 @@ impl Object {
     }
 }
 
+/// The threshold below which no collection is due: koruby_precise's (ASTro's `copy` uses
+/// 16 MiB by default; koruby_precise builds with 4 MiB).  `GARUBY_GC_THRESHOLD_MIN` (bytes)
+/// changes it.
+const THRESHOLD_MIN: usize = 4 << 20;
+/// The next threshold is the live bytes times this (ASTro's `GC_THRESHOLD_FACTOR`).
+const THRESHOLD_FACTOR: usize = 2;
+
 pub struct Heap {
+    /// The active semispace, and the other one (empty, kept for its capacity).
     objs: Vec<Object>,
+    spare: Vec<Object>,
     epoch: u16,
-    /// A collection is due once `objs` is this long.
-    limit: usize,
-    /// Collect at every safepoint after an allocation (`GARUBY_GC_STRESS=1`), to find
-    /// references that are not rooted.
-    pub stress: bool,
-    allocated: bool,
-    pub collections: u64,
+    /// Bytes allocated since the last collection: objects, their payloads, and the growth of
+    /// payloads (`charge`).  A collection is due when it is over `threshold`.
+    bytes_since_gc: usize,
+    threshold: usize,
+    threshold_min: usize,
+    /// `GARUBY_GC_STRESS=N`: a collection is due after every N allocations (0: off).
+    stress: u64,
+    allocs_since_gc: u64,
+    next_id: u64,
+    pub stats: GcStats,
 }
 
-const INITIAL_LIMIT: usize = 4096;
+#[derive(Default, Debug, Clone, Copy)]
+pub struct GcStats {
+    pub collections: u64,
+    /// Bytes allocated (charged) over the whole run.
+    pub total_bytes: usize,
+    /// The bytes of the objects that the last collection kept.
+    pub live_bytes: usize,
+}
+
+/// The bytes an object counts for: its slot and the capacity of its payload.
+fn object_bytes(o: &Object) -> usize {
+    let payload = match &o.body {
+        Body::String(b) => b.capacity(),
+        Body::Array(a) => a.capacity() * size_of::<Value>(),
+        Body::Exception(e) => e.msg.capacity() + e.backtrace.capacity() * size_of::<Place>(),
+        Body::Plain | Body::Range(..) | Body::Moved(_) => 0,
+    };
+    size_of::<Object>() + o.ivars.capacity() * size_of::<(Sym, Value)>() + payload
+}
 
 impl Heap {
     pub fn new() -> Self {
-        Heap { objs: Vec::new(), epoch: 0, limit: INITIAL_LIMIT, stress: std::env::var("GARUBY_GC_STRESS").is_ok_and(|v| v == "1"), allocated: false, collections: 0 }
+        let env = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u64>().ok());
+        let threshold_min = env("GARUBY_GC_THRESHOLD_MIN").filter(|&n| n > 0).map_or(THRESHOLD_MIN, |n| n as usize);
+        let stress = env("GARUBY_GC_STRESS").unwrap_or(0);
+        // As ASTro prints its banner: a run shows that the setting took effect.
+        if stress > 0 && std::env::var_os("GARUBY_GC_QUIET").is_none() {
+            eprintln!("garuby: GC stress (a collection after every {stress} allocations)");
+        }
+        Heap {
+            objs: Vec::new(),
+            spare: Vec::new(),
+            epoch: 0,
+            bytes_since_gc: 0,
+            threshold: threshold_min,
+            threshold_min,
+            stress,
+            allocs_since_gc: 0,
+            next_id: 1,
+            stats: GcStats::default(),
+        }
     }
 
-    pub fn alloc(&mut self, obj: Object) -> Value {
+    pub fn alloc(&mut self, mut obj: Object) -> Value {
+        obj.id = self.next_id;
+        self.next_id += 1;
+        self.bytes_since_gc += object_bytes(&obj);
+        self.allocs_since_gc += 1;
         self.objs.push(obj);
-        self.allocated = true;
         Value::object(self.objs.len() as u32 - 1, self.epoch)
     }
 
+    /// Counts `bytes` of payload growth as allocated (ASTro charges a realloc's growth).
+    #[inline]
+    pub fn charge(&mut self, bytes: usize) { self.bytes_since_gc += bytes; }
+
+    /// The statistics, the allocation since the last collection included.
+    pub fn stats(&self) -> GcStats { GcStats { total_bytes: self.stats.total_bytes + self.bytes_since_gc, ..self.stats } }
+
     /// Should the next safepoint collect?
     #[inline]
-    pub fn due(&self) -> bool { self.objs.len() >= self.limit || (self.stress && self.allocated) }
+    pub fn due(&self) -> bool { self.bytes_since_gc > self.threshold || (self.stress > 0 && self.allocs_since_gc >= self.stress) }
 
+    #[inline]
     fn index(&self, v: Value) -> usize {
         let (index, epoch) = v.object_parts().expect("not a reference");
-        assert!(epoch == self.epoch && (index as usize) < self.objs.len(), "a stale reference: {v:?} at epoch {} (not rooted across a GC?)", self.epoch);
+        if cfg!(any(debug_assertions, feature = "gc_check")) {
+            assert!(epoch == self.epoch && (index as usize) < self.objs.len(), "a stale reference: {v:?} at GC count {} (not rooted across a GC?)", self.epoch);
+        }
         index as usize
     }
 
@@ -132,12 +199,14 @@ impl Heap {
     pub fn len(&self) -> usize { self.objs.len() }
     pub fn is_empty(&self) -> bool { self.objs.is_empty() }
 
-    /// Starts a collection; `Collector::forward` each root, then `finish`.
+    /// Starts a collection; `Collector::forward` each root, then `finish`.  The objects go
+    /// from the active semispace to the other one.
     pub fn start(&mut self) -> Collector {
         let old = std::mem::take(&mut self.objs);
+        let new = std::mem::take(&mut self.spare);
         let old_epoch = self.epoch;
         self.epoch = self.epoch.wrapping_add(1);
-        Collector { new: Vec::with_capacity(old.len() / 2), old, old_epoch, new_epoch: self.epoch }
+        Collector { new, old, old_epoch, new_epoch: self.epoch }
     }
 
     pub fn finish(&mut self, mut c: Collector) {
@@ -149,10 +218,16 @@ impl Heap {
             c.new[scan] = obj;
             scan += 1;
         }
+        let live: usize = c.new.iter().map(object_bytes).sum();
         self.objs = c.new;
-        self.limit = (self.objs.len() * 2).max(INITIAL_LIMIT);
-        self.allocated = false;
-        self.collections += 1;
+        c.old.clear();
+        self.spare = c.old;
+        self.stats.collections += 1;
+        self.stats.total_bytes += self.bytes_since_gc;
+        self.stats.live_bytes = live;
+        self.bytes_since_gc = 0;
+        self.allocs_since_gc = 0;
+        self.threshold = (live * THRESHOLD_FACTOR).max(self.threshold_min);
     }
 }
 
@@ -168,14 +243,13 @@ pub struct Collector {
 }
 
 impl Collector {
-    /// Rewrites a reference for the new table, copying its object if it is the first.  Not a
-    /// reference: unchanged.  A stale reference: nil.
+    /// Rewrites a reference for the new semispace, copying its object if it is the first.  Not
+    /// a reference: unchanged.  Every root is current: frames start with their registers nil.
     pub fn forward(&mut self, v: &mut Value) {
         let Some((index, epoch)) = v.object_parts() else { return };
         let index = index as usize;
-        if epoch != self.old_epoch || index >= self.old.len() {
-            *v = Value::NIL;
-            return;
+        if cfg!(any(debug_assertions, feature = "gc_check")) {
+            assert!(epoch == self.old_epoch && index < self.old.len(), "a stale root: {v:?} at GC count {}", self.old_epoch);
         }
         let to = match self.old[index].body {
             Body::Moved(to) => to,
@@ -202,18 +276,19 @@ mod tests {
         let mut a = h.alloc(Object::new(ClassId::OBJECT, Body::Array(vec![s, Value::fixnum(1).unwrap(), s])));
         let mut c = h.start();
         c.forward(&mut a);
-        let mut stale = garbage;
         h.finish(c);
         assert_eq!(h.len(), 2);
         let Body::Array(elems) = &h.get(a).body else { panic!() };
         assert_eq!(elems[0], elems[2]);
         assert!(matches!(&h.get(elems[0]).body, Body::String(b) if b == b"kept"));
         assert_eq!(elems[1], Value::fixnum(1).unwrap());
-        // A root from before the collection that was not forwarded is stale.
-        assert!(std::panic::catch_unwind(|| h.get(stale).class).is_err());
+        assert!(h.stats.live_bytes > 0 && h.threshold == h.threshold_min);
+        // A reference from before the collection that was not a root is stale (a debug build checks).
+        assert!(std::panic::catch_unwind(|| h.get(garbage).class).is_err());
+        // The semispaces alternate: the next collection copies into the first one's table.
         let mut c = h.start();
-        c.forward(&mut stale);
+        c.forward(&mut a);
         h.finish(c);
-        assert_eq!(stale, Value::NIL);
+        assert_eq!(h.len(), 2);
     }
 }
