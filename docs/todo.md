@@ -1,5 +1,7 @@
 # TODO
 
+- **user 依頼（2026-11-27）の残り**: Makefile の `JOBS ?= 2`（「混んだ機械なので並列を少なく」）を残すか決める。並行度は資源で決める決まり（~/ruby/src/agent-process/PROCESS.md §5）と合わない。README の「What runs」が古い（heap オブジェクト・GC・Proc はもう入っている）
+
 積み残しの課題。上ほど近いうちにやるもの、ではない（分類ごと）。
 計測の記録は `~/ruby/src/trials/`、案の採否は `~/ruby/src/ideas/` にある。
 

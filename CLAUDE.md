@@ -1,0 +1,40 @@
+# JISSAN / BASSAN / garuby
+
+進め方は ~/ruby/src/agent-process/PROCESS.md に従う（lead・subagent とも §10 は必ず守る）。以下はこのプロジェクトの profile。
+
+## プロジェクト profile
+
+- 目標と優先度: `docs/current_goals.md`（作業は todo から、この優先度で選ぶ）
+- 常時の agent 数: 下限 1 本（下回ったら起動する）。上限は資源と重なりで決める。コンパイラ（AST → BASSAN）とインタプリタの中核に触る作業は同時に 1 本まで。それと重ならない作業（計測・カバレッジの集計・docs など）は足してよい（user 2026-11-27）
+- 照合先（oracle）: CRuby master `~/ruby/install/master/bin/ruby`（Makefile の `RUBY`。saruby / koruby と同じ。nightly が毎朝更新）。二番目の確認は 4.0.10
+  - docs/coverage.md の 2026-11-26 の集計は 4.0.10 が正解だった。次の集計から master で取る
+- ビルド構成: `cargo build --release`（release は LTO）。feature `gc_at_safepoint`（safepoint で GC する比較用の変種）
+- 関門（コマンド）:
+  - 警告: `cargo build --release` と `cargo test` の警告 0（feature `gc_at_safepoint` でも）
+  - `cargo test`（bassan の verifier・builder、garuby）
+  - rubyharness: `make test`（`CAT=…` で絞る）を master と比べる。PASS 行が減っていないこと、`ruby tools/why.rb` の上位の変化
+  - GC: `make test STRESS=1`（`GARUBY_GC_STRESS=1`）。stress が効いていることを GC 回数で確かめてから
+  - `--dump` / `--dump-code` の出力が、触った命令で意図どおりか
+- 安全性の指標: `unsafe` は prism の FFI（`crates/garuby/src/prism.rs`）だけ。bassan は `unsafe` 無し。増やさない（`grep -rn unsafe crates/*/src` の数を前回のマージと比べる）
+- 計測機と排他: sp4（計測対象、専用）/ sp3（比較）。必ず `~/.local/bin/bench-lease claim / check / release`（sandbox の外で）。開発機では命令数だけ（時間は取らない）
+  - ベンチ: fib / tak / loop / gcd（増やす予定、todo「計測」）。CRuby と並べてベンチごとに出す
+- 重いジョブのラッパー: `~/.local/bin/saruby-heavy`（空きメモリで入場）。lease を待つコマンドは包まない
+  - Makefile の `JOBS ?= 2` は根拠のある値か要確認（並行度の上限は資源で決める）【要確認】
+- todo: `docs/todo.md`
+- 済みの記録（done）: `docs/done.md`（todo の整理で作る）
+- 実験と台帳: `~/ruby/src/trials/yyyy-mm-dd-garuby-…/`、`~/ruby/src/ideas/`（slug は `garuby-…`）
+- 上流の不具合の記録: CRuby のものは `~/ruby/src/trials/2026-11-24-cruby-oddities/`（ASTrust と共有）
+- 未マージの記録: `~/ruby/src/unmerged/jissan/`（`~/ruby/src/agent-process/bin/wt-archive`）。tag は `unmerged/<slug>`
+- worktree: すべて `.claude/worktrees/`（harness の既定）。片付けは `wt-reap`
+- 比べたい兄弟の実装: saruby（ASTrust、`~/ruby/astrust`）と koruby（ASTro）。prism と `src/prism*.rs` は saruby からの写し（`tools/gen_prism_ast.rb` で再生成）。ただし design.md 14「設計を ASTro との比較実験に限定しない」
+- タイムゾーン: JST（マシンは UTC）
+- このプロジェクト特有の注意:
+  - JISSAN は Ruby 固有の処理を含まないフレームワーク（design.md 2）。Ruby 固有のものは garuby に置く
+  - builtin（Array・Hash・String のメソッド、prelude）は増やさない。テストに要る最小限だけ（2026-11-26 の方針、todo「Ruby の機能」）。runtime を ASTrust と共有するかは、ASTrust の moving GC ができてから決める
+  - インタプリタの `run` には単純な命令だけを置き、ほかは `slow_op` に出す（`run` が大きくなるとホットな変数がスタックに落ちる、6c1d403 で loop +9 %）
+  - 呼び出しの経路は機能を足すたびに重くなっている（fib で 1 呼び出し約 100 命令増）。呼び出しに触る変更は命令数を測る
+  - builtin の rooting: 割り当て・呼び出しをまたいでヒープ値を Rust の変数に持たない（docs/gc.md）
+  - 命令名は YARV の `opt_*` に合わせる
+  - BASSAN の命令を変えたら docs/bassan.html を作り直して artifact を republish する（README の URL）
+  - 安いモデルの agent に渡さないもの: BASSAN の命令設計、インタプリタの `run` と呼び出しの経路、GC の rooting の設計
+  - この機械では sandbox が起動しない（nested user namespace）。sandbox の外で走らせる
