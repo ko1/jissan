@@ -4,8 +4,8 @@
   - 観測（2026-11-27、core-1 の agent のログ）: 1 機能ごとに関門を全部回して 28〜41 分（`make test` 6.5〜15 分、`make test STRESS=1` 17〜26 分）。約 2 時間半の作業のうち 2 時間強が関門の待ち。開発機は別 session の負荷で load 25〜30（16 コア）
   - 原因の候補（どれがどれだけかは未計測）: (1) STRESS の全体を commit ごとに回した、(2) ハングするテストが timeout まで待つ（通常 4〜5 本 × 15 秒、STRESS 7 本 × 120 秒: `puts_recursive_array`、`range_huge_walk2_1125`、`range_minmax`、`range_minmax_endless`、`array_1124c`、`array_join_recursive`、`deep_nested_eq_stack_1124` など）、(3) `JOBS ?= 2`（16 コア）、(4) 落ちたテストのコアダンプを apport が処理する
   - 済み: 関門の回し方を CLAUDE.md に書いた（commit ごとは触った範囲、全体と STRESS はまとめて 1 回）
-  - `JOBS=8` で 1 回測った（2026-11-27 05:47〜05:59 JST、2c286b2、load 21〜37、core-2 の agent と同時）: `make test` 4 分 02 秒、`make test STRESS=1` 8 分 20 秒。`JOBS=2` のときは 6.5〜15 分と 17〜26 分（別の時刻・別の負荷で、反復なし）。既定値を上げるかは user が決める
-  - 残り: ハングする既知のテストを `SKIP_LIST` に入れるか STRESS の timeout を縮める。`JOBS` を上げた効果を測る。ハングそのもの（再帰した Array の `puts` / `join`、大きい Range）を直す
+  - `JOBS=8` で 1 回測った（2026-11-27 05:47〜05:59 JST、2c286b2、load 21〜37、core-2 の agent と同時）: `make test` 4 分 02 秒、`make test STRESS=1` 8 分 20 秒。`JOBS=2` のときは 6.5〜15 分と 17〜26 分（別の時刻・別の負荷で、反復なし）。→ user 2026-11-27「並列度は他のセッションも走ってるから低く行きましょう」: `JOBS` は 2 のまま、上げて回さない
+  - 残り: ハングする既知のテストを `SKIP_LIST` に入れるか STRESS の timeout を縮める。ハングそのもの（再帰した Array の `puts` / `join`、大きい Range）を直す
 
 積み残しの課題。分類ごとに、優先度順（P1 が先）。
 計測の記録は `~/ruby/src/trials/`、案の採否は `~/ruby/src/ideas/` にある。
