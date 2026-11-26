@@ -18,9 +18,9 @@ struct Interner {
 
 static SYMS: LazyLock<Mutex<Interner>> = LazyLock::new(|| {
     let mut t = Interner::default();
-    for (i, n) in BINOP_NAMES.iter().enumerate() {
-        t.ids.insert(n.to_string(), i as u32);
-        t.names.push(n.to_string());
+    for (i, op) in BinaryOp::ALL.iter().enumerate() {
+        t.ids.insert(op.method().to_string(), i as u32);
+        t.names.push(op.method().to_string());
     }
     Mutex::new(t)
 });
@@ -43,47 +43,89 @@ impl Sym {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct FuncId(pub u32);
 
-/// The operators with an instruction of their own; `Sym(i)` is `BINOP_NAMES[i]`.
-pub const BINOP_NAMES: [&str; 8] = ["+", "-", "*", "<", "<=", ">", ">=", "=="];
+/// The binary operators with an instruction of their own.  The names are YARV's (`opt_plus`, ...):
+/// the name of the symbol, since what it does depends on the receiver.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BinaryOp {
+    Plus,
+    Minus,
+    Mult,
+    Div,
+    Mod,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Eq,
+    Neq,
+}
+
+impl BinaryOp {
+    pub const ALL: [BinaryOp; 11] =
+        [BinaryOp::Plus, BinaryOp::Minus, BinaryOp::Mult, BinaryOp::Div, BinaryOp::Mod, BinaryOp::Lt, BinaryOp::Le, BinaryOp::Gt, BinaryOp::Ge, BinaryOp::Eq, BinaryOp::Neq];
+
+    /// The instruction's name.
+    pub fn name(self) -> &'static str {
+        match self {
+            BinaryOp::Plus => "plus",
+            BinaryOp::Minus => "minus",
+            BinaryOp::Mult => "mult",
+            BinaryOp::Div => "div",
+            BinaryOp::Mod => "mod",
+            BinaryOp::Lt => "lt",
+            BinaryOp::Le => "le",
+            BinaryOp::Gt => "gt",
+            BinaryOp::Ge => "ge",
+            BinaryOp::Eq => "eq",
+            BinaryOp::Neq => "neq",
+        }
+    }
+    /// The method it calls.
+    pub fn method(self) -> &'static str {
+        match self {
+            BinaryOp::Plus => "+",
+            BinaryOp::Minus => "-",
+            BinaryOp::Mult => "*",
+            BinaryOp::Div => "/",
+            BinaryOp::Mod => "%",
+            BinaryOp::Lt => "<",
+            BinaryOp::Le => "<=",
+            BinaryOp::Gt => ">",
+            BinaryOp::Ge => ">=",
+            BinaryOp::Eq => "==",
+            BinaryOp::Neq => "!=",
+        }
+    }
+    /// The method's name: these are interned first, in the order of `ALL`.
+    pub fn sym(self) -> Sym { Sym(self as u32) }
+    pub fn from_sym(s: Sym) -> Option<BinaryOp> { Self::ALL.get(s.0 as usize).copied() }
+}
 
 #[derive(Clone, Debug)]
 pub enum Insn {
+    /// A literal: a value known at compile time.
     Lit(Value, V),
-    // Binary operators: Fixnum operands are handled in the instruction, the rest is a send.
-    Plus(Value, Value, Value),
-    Minus(Value, Value, Value),
-    Mult(Value, Value, Value),
-    Lt(Value, Value, Value),
-    Le(Value, Value, Value),
-    Gt(Value, Value, Value),
-    Ge(Value, Value, Value),
-    Eq(Value, Value, Value),
+    /// `dst = a <op> b`.  Fixnum operands are handled in the instruction (unless Integer's
+    /// operators were redefined), the rest is a send.
+    Binary(BinaryOp, Value, Value, Value),
+    /// `dst = !a`
+    Not(Value, Value),
     /// `dst = recv.mid(args...)`; `cache` is the index of its inline cache.  `vcall`: the source
     /// is a bare name, which could have been a local variable (a missing method is a NameError).
     Send { dst: Value, recv: Value, mid: Sym, args: ArgList, cache: u32, vcall: bool },
-    /// Defines `mid` on Object.
-    DefineMethod { mid: Sym, func: FuncId },
+    /// Defines the method `mid` of the class `class`.
+    DefineMethod { class: Value, mid: Sym, func: FuncId },
+    /// Opens the class `name` (creating it under `superclass`, which is nil if none is given)
+    /// and runs `body` with the class as `self`; the value is the body's.
+    DefineClass { dst: Value, name: Sym, superclass: Value, body: FuncId },
     /// The value of the constant `name` (NameError if there is none).
     GetConstant(Value, Sym),
+    SetConstant(Sym, Value),
+    /// The value of the global variable `name` (nil if it was never set).
+    GetGlobal(Value, Sym),
+    SetGlobal(Sym, Value),
     /// Raises an exception object (or a new instance of an exception class).
     Raise(Value),
-}
-
-impl Insn {
-    /// The method a binary-operator instruction stands for.
-    pub fn binop_sym(&self) -> Option<Sym> {
-        Some(Sym(match self {
-            Insn::Plus(..) => 0,
-            Insn::Minus(..) => 1,
-            Insn::Mult(..) => 2,
-            Insn::Lt(..) => 3,
-            Insn::Le(..) => 4,
-            Insn::Gt(..) => 5,
-            Insn::Ge(..) => 6,
-            Insn::Eq(..) => 7,
-            _ => return None,
-        }))
-    }
 }
 
 use Insn::*;
@@ -91,38 +133,34 @@ use Insn::*;
 impl Inst for Insn {
     fn def(&self) -> Option<Value> {
         match *self {
-            Lit(d, _) | Plus(d, ..) | Minus(d, ..) | Mult(d, ..) | Lt(d, ..) | Le(d, ..) | Gt(d, ..) | Ge(d, ..) | Eq(d, ..) => Some(d),
-            Send { dst, .. } | GetConstant(dst, _) => Some(dst),
-            DefineMethod { .. } | Raise(_) => None,
+            Lit(d, _) | Binary(_, d, ..) | Not(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
+            DefineMethod { .. } | SetConstant(..) | SetGlobal(..) | Raise(_) => None,
         }
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
         match self {
-            Lit(d, _) | Plus(d, ..) | Minus(d, ..) | Mult(d, ..) | Lt(d, ..) | Le(d, ..) | Gt(d, ..) | Ge(d, ..) | Eq(d, ..) => Some(d),
-            Send { dst, .. } | GetConstant(dst, _) => Some(dst),
-            DefineMethod { .. } | Raise(_) => None,
+            Lit(d, _) | Binary(_, d, ..) | Not(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
+            DefineMethod { .. } | SetConstant(..) | SetGlobal(..) | Raise(_) => None,
         }
     }
     fn operands(&self, f: &mut dyn FnMut(Value)) {
         match *self {
-            Plus(_, a, b) | Minus(_, a, b) | Mult(_, a, b) | Lt(_, a, b) | Le(_, a, b) | Gt(_, a, b) | Ge(_, a, b) | Eq(_, a, b) => {
+            Binary(_, _, a, b) => {
                 f(a);
                 f(b);
             }
-            Send { recv, .. } => f(recv),
-            Raise(v) => f(v),
-            Lit(..) | DefineMethod { .. } | GetConstant(..) => {}
+            Not(_, v) | Send { recv: v, .. } | DefineMethod { class: v, .. } | DefineClass { superclass: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) => f(v),
+            Lit(..) | GetConstant(..) | GetGlobal(..) => {}
         }
     }
     fn operands_mut(&mut self, f: &mut dyn FnMut(&mut Value)) {
         match self {
-            Plus(_, a, b) | Minus(_, a, b) | Mult(_, a, b) | Lt(_, a, b) | Le(_, a, b) | Gt(_, a, b) | Ge(_, a, b) | Eq(_, a, b) => {
+            Binary(_, _, a, b) => {
                 f(a);
                 f(b);
             }
-            Send { recv, .. } => f(recv),
-            Raise(v) => f(v),
-            Lit(..) | DefineMethod { .. } | GetConstant(..) => {}
+            Not(_, v) | Send { recv: v, .. } | DefineMethod { class: v, .. } | DefineClass { superclass: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) => f(v),
+            Lit(..) | GetConstant(..) | GetGlobal(..) => {}
         }
     }
     fn arg_list(&self) -> Option<ArgList> {
@@ -137,29 +175,21 @@ impl Inst for Insn {
             _ => None,
         }
     }
-    fn can_raise(&self) -> bool { !matches!(self, Lit(..) | DefineMethod { .. }) }
+    fn can_raise(&self) -> bool { !matches!(self, Lit(..) | GetGlobal(..) | SetGlobal(..) | SetConstant(..)) }
     fn print(&self, pool: &[Value], f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let name = match self {
-            Plus(..) => "plus",
-            Minus(..) => "minus",
-            Mult(..) => "mult",
-            Lt(..) => "lt",
-            Le(..) => "le",
-            Gt(..) => "gt",
-            Ge(..) => "ge",
-            Eq(..) => "eq",
-            _ => "",
-        };
         match *self {
             Lit(d, v) => write!(f, "{d} = lit {}", v.literal_inspect()),
-            Plus(d, a, b) | Minus(d, a, b) | Mult(d, a, b) | Lt(d, a, b) | Le(d, a, b) | Gt(d, a, b) | Ge(d, a, b) | Eq(d, a, b) => {
-                write!(f, "{d} = {name} {a}, {b}")
-            }
+            Binary(op, d, a, b) => write!(f, "{d} = {} {a}, {b}", op.name()),
+            Not(d, a) => write!(f, "{d} = not {a}"),
             Send { dst, recv, mid, args, vcall, .. } => {
                 write!(f, "{dst} = send :{}, {recv}, {:?}{}", mid.name(), args.get(pool), if vcall { " vcall" } else { "" })
             }
-            DefineMethod { mid, func } => write!(f, "define_method :{}, func{}", mid.name(), func.0),
+            DefineMethod { class, mid, func } => write!(f, "define_method {class}, :{}, func{}", mid.name(), func.0),
+            DefineClass { dst, name, superclass, body } => write!(f, "{dst} = define_class :{}, {superclass}, func{}", name.name(), body.0),
             GetConstant(d, name) => write!(f, "{d} = get_constant :{}", name.name()),
+            SetConstant(name, v) => write!(f, "set_constant :{}, {v}", name.name()),
+            GetGlobal(d, name) => write!(f, "{d} = get_global :{}", name.name()),
+            SetGlobal(name, v) => write!(f, "set_global :{}, {v}", name.name()),
             Raise(v) => write!(f, "raise {v}"),
         }
     }

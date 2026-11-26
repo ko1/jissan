@@ -8,7 +8,7 @@
 
 use crate::code::Op;
 use crate::compile::Program;
-use crate::insn::{FuncId, Sym, intern};
+use crate::insn::{BinaryOp, FuncId, Sym, intern};
 use crate::value::{BUILTIN_CLASSES, ClassId, Kind, Value};
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -63,11 +63,17 @@ pub struct Vm<'p> {
     classes: Vec<Class>,
     exceptions: Vec<Exception>,
     constants: HashMap<Sym, Value>,
+    globals: HashMap<Sym, Value>,
+    /// A method of Integer that an operator instruction handles itself was redefined: the
+    /// instructions send instead.
+    integer_redefined: bool,
     methods: HashMap<(ClassId, Sym), Method>,
     /// Incremented by every method definition: invalidates all inline caches.
     serial: u64,
     caches: Vec<Cache>,
     depth: usize,
+    /// While a builtin runs: the first free register, for the frames of what it calls.
+    builtin_top: usize,
     scratch: Vec<Value>,
     out: Box<dyn Write>,
 }
@@ -81,10 +87,13 @@ impl<'p> Vm<'p> {
             classes: Vec::new(),
             exceptions: Vec::new(),
             constants: HashMap::new(),
+            globals: HashMap::new(),
+            integer_redefined: false,
             methods: HashMap::new(),
             serial: 1,
             caches: vec![empty; prog.sites.len()],
             depth: 0,
+            builtin_top: 0,
             scratch: Vec::new(),
             out,
         };
@@ -180,6 +189,33 @@ impl<'p> Vm<'p> {
         Box::new(RubyError { class, msg, id })
     }
 
+    /// `class name < superclass` (`superclass` is nil if none was written): the class, new or existing.
+    fn open_class(&mut self, name: Sym, superclass: Value) -> Result<ClassId> {
+        let sup = match superclass.kind() {
+            Kind::Nil => None,
+            Kind::Class(c) => Some(c),
+            _ => {
+                let given = self.class_name(self.class_of(superclass));
+                return err(ClassId::TYPE_ERROR, format!("superclass must be an instance of Class (given an instance of {given})"));
+            }
+        };
+        match self.constants.get(&name).map(|v| v.kind()) {
+            Some(Kind::Class(c)) => {
+                if sup.is_some() && sup != self.classes[c.0 as usize].superclass {
+                    return err(ClassId::TYPE_ERROR, format!("superclass mismatch for class {}", name.name()));
+                }
+                Ok(c)
+            }
+            Some(_) => err(ClassId::TYPE_ERROR, format!("{} is not a class", name.name())),
+            None => {
+                let c = ClassId(self.classes.len() as u32);
+                self.classes.push(Class { name: name.name(), superclass: Some(sup.unwrap_or(ClassId::OBJECT)) });
+                self.constants.insert(name, Value::class(c));
+                Ok(c)
+            }
+        }
+    }
+
     /// `vcall`: the call is a bare name (see `Insn::Send`).
     fn find_method(&self, recv: Value, mid: Sym, vcall: bool) -> Result<Method> {
         let mut class = Some(self.class_of(recv));
@@ -234,6 +270,7 @@ impl<'p> Vm<'p> {
                 if arity >= 0 {
                     Self::check_arity(args.len(), arity as usize)?;
                 }
+                self.builtin_top = top;
                 f(self, recv, args)
             }
         }
@@ -257,15 +294,15 @@ impl<'p> Vm<'p> {
                 self.regs[base + $v as usize]
             };
         }
-        // A binary operator: `$fast` on two Fixnums (an Option), else the method `Sym($sym)`.
+        // A binary operator: `$fast` on two Fixnums (an Option), else the method of `$op`.
         macro_rules! binop {
-            ($sym:expr, $d:expr, $a:expr, $b:expr, |$x:ident, $y:ident| $fast:expr) => {{
+            ($op:ident, $d:expr, $a:expr, $b:expr, |$x:ident, $y:ident| $fast:expr) => {{
                 let ($x, $y) = (reg!($a), reg!($b));
-                if $x.both_fixnum($y) && let Some(v) = $fast {
+                if $x.both_fixnum($y) && !self.integer_redefined && let Some(v) = $fast {
                     reg!($d) = v;
                     continue;
                 }
-                self.send($x, Sym($sym), &[$y], top)
+                self.send($x, BinaryOp::$op.sym(), &[$y], top)
             }};
         }
         loop {
@@ -291,14 +328,26 @@ impl<'p> Vm<'p> {
                     continue;
                 }
                 Op::Return(v) => return Ok(reg!(v)),
-                Op::Plus(d, a, b) => binop!(0, d, a, b, |x, y| x.fix_add(y)),
-                Op::Minus(d, a, b) => binop!(1, d, a, b, |x, y| x.fix_sub(y)),
-                Op::Mult(d, a, b) => binop!(2, d, a, b, |x, y| x.fix_mul(y)),
-                Op::Lt(d, a, b) => binop!(3, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_lt()))),
-                Op::Le(d, a, b) => binop!(4, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_le()))),
-                Op::Gt(d, a, b) => binop!(5, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_gt()))),
-                Op::Ge(d, a, b) => binop!(6, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_ge()))),
-                Op::Eq(d, a, b) => binop!(7, d, a, b, |x, y| Some(Value::bool(x == y))),
+                Op::Plus(d, a, b) => binop!(Plus, d, a, b, |x, y| x.fix_add(y)),
+                Op::Minus(d, a, b) => binop!(Minus, d, a, b, |x, y| x.fix_sub(y)),
+                Op::Mult(d, a, b) => binop!(Mult, d, a, b, |x, y| x.fix_mul(y)),
+                Op::Div(d, a, b) => binop!(Div, d, a, b, |x, y| x.fix_div(y)),
+                Op::Mod(d, a, b) => binop!(Mod, d, a, b, |x, y| x.fix_mod(y)),
+                Op::Lt(d, a, b) => binop!(Lt, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_lt()))),
+                Op::Le(d, a, b) => binop!(Le, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_le()))),
+                Op::Gt(d, a, b) => binop!(Gt, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_gt()))),
+                Op::Ge(d, a, b) => binop!(Ge, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_ge()))),
+                Op::Eq(d, a, b) => binop!(Eq, d, a, b, |x, y| Some(Value::bool(x == y))),
+                Op::Neq(d, a, b) => binop!(Neq, d, a, b, |x, y| Some(Value::bool(x != y))),
+                Op::Not(d, a) => {
+                    let x = reg!(a);
+                    // Only an exception object can have a `!` of its own so far.
+                    if !matches!(x.kind(), Kind::Exception(_)) {
+                        reg!(d) = Value::bool(!x.truthy());
+                        continue;
+                    }
+                    self.send(x, intern("!"), &[], top)
+                }
                 Op::Send(_, recv, site) => 'send: {
                     let r = reg!(recv);
                     let class = self.class_of(r);
@@ -342,22 +391,47 @@ impl<'p> Vm<'p> {
                         }
                     }
                 }
-                Op::DefineMethod(mid, func) => {
-                    self.methods.insert((ClassId::OBJECT, mid), Method::Func(func));
+                Op::DefineMethod(class, mid, func) => {
+                    let Kind::Class(c) = reg!(class).kind() else { unreachable!("define_method on something that is not a class") };
+                    self.methods.insert((c, mid), Method::Func(func));
                     self.serial += 1;
+                    if c == ClassId::INTEGER && BinaryOp::from_sym(mid).is_some() {
+                        self.integer_redefined = true;
+                    }
                     continue;
+                }
+                Op::DefineClass(_, superclass, def) => {
+                    let (name, body) = prog.class_defs[def as usize];
+                    match self.open_class(name, reg!(superclass)) {
+                        Ok(c) => self.call(Method::Func(body), Value::class(c), &[], top),
+                        Err(e) => Err(e),
+                    }
                 }
                 Op::GetConstant(_, name) => match self.constants.get(&name) {
                     Some(&v) => Ok(v),
                     None => err(ClassId::NAME_ERROR, format!("uninitialized constant {}", name.name())),
                 },
+                Op::SetConstant(name, v) => {
+                    self.constants.insert(name, reg!(v));
+                    continue;
+                }
+                Op::GetGlobal(d, name) => {
+                    reg!(d) = self.globals.get(&name).copied().unwrap_or(Value::NIL);
+                    continue;
+                }
+                Op::SetGlobal(name, v) => {
+                    self.globals.insert(name, reg!(v));
+                    continue;
+                }
                 Op::Raise(v) => Err(self.error_from(reg!(v))),
             };
             match r {
                 Ok(v) => {
-                    let (Op::Plus(d, ..) | Op::Minus(d, ..) | Op::Mult(d, ..) | Op::Lt(d, ..) | Op::Le(d, ..) | Op::Gt(d, ..) | Op::Ge(d, ..) | Op::Eq(d, ..) | Op::Send(d, ..) | Op::GetConstant(d, _)) = op
-                    else {
-                        unreachable!()
+                    let d = match op {
+                        Op::Plus(d, ..) | Op::Minus(d, ..) | Op::Mult(d, ..) | Op::Div(d, ..) | Op::Mod(d, ..) => d,
+                        Op::Lt(d, ..) | Op::Le(d, ..) | Op::Gt(d, ..) | Op::Ge(d, ..) | Op::Eq(d, ..) | Op::Neq(d, ..) | Op::Not(d, _) => d,
+                        Op::Send(d, ..) | Op::DefineClass(d, ..) | Op::GetConstant(d, _) => d,
+                        _ => unreachable!(),
                     };
                     reg!(d) = v;
                 }
@@ -407,7 +481,10 @@ impl<'p> Vm<'p> {
         });
         def(object, "==", 1, |_, s, a| Ok(Value::bool(s == a[0])));
         def(object, "===", 1, |_, s, a| Ok(Value::bool(s == a[0])));
-        def(object, "!=", 1, |_, s, a| Ok(Value::bool(s != a[0])));
+        def(object, "!=", 1, |vm, s, a| {
+            let eq = vm.send(s, BinaryOp::Eq.sym(), a, vm.builtin_top)?;
+            Ok(Value::bool(!eq.truthy()))
+        });
         def(object, "!", 0, |_, s, _| Ok(Value::bool(!s.truthy())));
         def(object, "nil?", 0, |_, s, _| Ok(Value::bool(s == Value::NIL)));
         def(object, "class", 0, |vm, s, _| Ok(Value::class(vm.class_of(s))));

@@ -91,6 +91,23 @@ impl Value {
     pub fn fix_add(self, o: Value) -> Option<Value> { (self.0 as i64).checked_add(o.0 as i64 - 1).map(|r| Value(r as u64)) }
     pub fn fix_sub(self, o: Value) -> Option<Value> { (self.0 as i64).checked_sub(o.0 as i64 - 1).map(|r| Value(r as u64)) }
     pub fn fix_mul(self, o: Value) -> Option<Value> { self.as_fixnum().checked_mul(o.as_fixnum()).and_then(Value::fixnum) }
+    /// Floor division and modulo as Integer#/ and Integer#%; `None` if the divisor is 0.
+    pub fn fix_div(self, o: Value) -> Option<Value> {
+        let (x, y) = (self.as_fixnum(), o.as_fixnum());
+        if y == 0 {
+            return None;
+        }
+        let q = x / y;
+        Value::fixnum(if x % y != 0 && (x < 0) != (y < 0) { q - 1 } else { q })
+    }
+    pub fn fix_mod(self, o: Value) -> Option<Value> {
+        let (x, y) = (self.as_fixnum(), o.as_fixnum());
+        if y == 0 {
+            return None;
+        }
+        let r = x % y;
+        Value::fixnum(if r != 0 && (r < 0) != (y < 0) { r + y } else { r })
+    }
     /// Signed order of two Fixnums (the tag does not change it).
     pub fn fix_cmp(self, o: Value) -> std::cmp::Ordering { (self.0 as i64).cmp(&(o.0 as i64)) }
 

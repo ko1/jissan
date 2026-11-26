@@ -9,7 +9,7 @@
 //! * A `Try` is its instruction and an entry of `handlers`: nothing is executed for it unless
 //!   the instruction raises.
 
-use crate::insn::{FuncId, Insn, Sym};
+use crate::insn::{BinaryOp, FuncId, Insn, Sym};
 use crate::value::Value as V;
 use bassan::{ArgList, Edge, Func, Term};
 use std::fmt;
@@ -21,15 +21,25 @@ pub enum Op {
     Plus(u32, u32, u32),
     Minus(u32, u32, u32),
     Mult(u32, u32, u32),
+    Div(u32, u32, u32),
+    Mod(u32, u32, u32),
     Lt(u32, u32, u32),
     Le(u32, u32, u32),
     Gt(u32, u32, u32),
     Ge(u32, u32, u32),
     Eq(u32, u32, u32),
+    Neq(u32, u32, u32),
+    Not(u32, u32),
     /// (destination, receiver, index into `Program::sites`)
     Send(u32, u32, u32),
-    DefineMethod(Sym, FuncId),
+    /// (class, name, function)
+    DefineMethod(u32, Sym, FuncId),
+    /// (destination, superclass, index into `Program::class_defs`)
+    DefineClass(u32, u32, u32),
     GetConstant(u32, Sym),
+    SetConstant(Sym, u32),
+    GetGlobal(u32, Sym),
+    SetGlobal(Sym, u32),
     Raise(u32),
     Move(u32, u32),
     /// The operand is a pc.
@@ -90,8 +100,15 @@ struct Lower<'a> {
     stubs: Vec<(Slot, &'a Edge, usize)>,
 }
 
-/// `sites[i]` is filled for every send of `f` (`i` is the instruction's `cache`).
-pub fn lower(f: &Func<Insn>, sites: &mut [Option<SendSite>]) -> Code {
+/// The tables of the program that the ops of all functions index.
+pub struct Tables {
+    /// `sites[i]` is filled for the send whose `cache` is `i`.
+    pub sites: Vec<Option<SendSite>>,
+    /// (name, body) of each `define_class`.
+    pub class_defs: Vec<(Sym, FuncId)>,
+}
+
+pub fn lower(f: &Func<Insn>, sites: &mut Tables) -> Code {
     let mut l = Lower { f, ops: Vec::new(), handlers: Vec::new(), fixes: Vec::new(), stubs: Vec::new() };
     let mut block_pc = Vec::with_capacity(f.blocks.len());
     for (bi, b) in f.blocks.iter().enumerate() {
@@ -192,23 +209,39 @@ impl<'a> Lower<'a> {
     }
 }
 
-fn op_of(inst: &Insn, sites: &mut [Option<SendSite>]) -> Op {
+fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
     match *inst {
         Insn::Lit(d, v) => Op::Lit(d.0, v),
-        Insn::Plus(d, a, b) => Op::Plus(d.0, a.0, b.0),
-        Insn::Minus(d, a, b) => Op::Minus(d.0, a.0, b.0),
-        Insn::Mult(d, a, b) => Op::Mult(d.0, a.0, b.0),
-        Insn::Lt(d, a, b) => Op::Lt(d.0, a.0, b.0),
-        Insn::Le(d, a, b) => Op::Le(d.0, a.0, b.0),
-        Insn::Gt(d, a, b) => Op::Gt(d.0, a.0, b.0),
-        Insn::Ge(d, a, b) => Op::Ge(d.0, a.0, b.0),
-        Insn::Eq(d, a, b) => Op::Eq(d.0, a.0, b.0),
+        Insn::Binary(op, d, a, b) => {
+            let (d, a, b) = (d.0, a.0, b.0);
+            match op {
+                BinaryOp::Plus => Op::Plus(d, a, b),
+                BinaryOp::Minus => Op::Minus(d, a, b),
+                BinaryOp::Mult => Op::Mult(d, a, b),
+                BinaryOp::Div => Op::Div(d, a, b),
+                BinaryOp::Mod => Op::Mod(d, a, b),
+                BinaryOp::Lt => Op::Lt(d, a, b),
+                BinaryOp::Le => Op::Le(d, a, b),
+                BinaryOp::Gt => Op::Gt(d, a, b),
+                BinaryOp::Ge => Op::Ge(d, a, b),
+                BinaryOp::Eq => Op::Eq(d, a, b),
+                BinaryOp::Neq => Op::Neq(d, a, b),
+            }
+        }
+        Insn::Not(d, a) => Op::Not(d.0, a.0),
         Insn::Send { dst, recv, mid, args, cache, vcall } => {
-            sites[cache as usize] = Some(SendSite { mid, args, vcall });
+            tables.sites[cache as usize] = Some(SendSite { mid, args, vcall });
             Op::Send(dst.0, recv.0, cache)
         }
-        Insn::DefineMethod { mid, func } => Op::DefineMethod(mid, func),
+        Insn::DefineMethod { class, mid, func } => Op::DefineMethod(class.0, mid, func),
+        Insn::DefineClass { dst, name, superclass, body } => {
+            tables.class_defs.push((name, body));
+            Op::DefineClass(dst.0, superclass.0, tables.class_defs.len() as u32 - 1)
+        }
         Insn::GetConstant(d, name) => Op::GetConstant(d.0, name),
+        Insn::SetConstant(name, v) => Op::SetConstant(name, v.0),
+        Insn::GetGlobal(d, name) => Op::GetGlobal(d.0, name),
+        Insn::SetGlobal(name, v) => Op::SetGlobal(name, v.0),
         Insn::Raise(v) => Op::Raise(v.0),
     }
 }
@@ -220,17 +253,30 @@ impl fmt::Display for Code {
             write!(f, "{pc:5}: ")?;
             match *op {
                 Op::Lit(d, v) => write!(f, "v{d} = lit {}", v.literal_inspect())?,
-                Op::Plus(d, a, b) => write!(f, "v{d} = plus v{a}, v{b}")?,
-                Op::Minus(d, a, b) => write!(f, "v{d} = minus v{a}, v{b}")?,
-                Op::Mult(d, a, b) => write!(f, "v{d} = mult v{a}, v{b}")?,
-                Op::Lt(d, a, b) => write!(f, "v{d} = lt v{a}, v{b}")?,
-                Op::Le(d, a, b) => write!(f, "v{d} = le v{a}, v{b}")?,
-                Op::Gt(d, a, b) => write!(f, "v{d} = gt v{a}, v{b}")?,
-                Op::Ge(d, a, b) => write!(f, "v{d} = ge v{a}, v{b}")?,
-                Op::Eq(d, a, b) => write!(f, "v{d} = eq v{a}, v{b}")?,
+                Op::Plus(d, a, b) | Op::Minus(d, a, b) | Op::Mult(d, a, b) | Op::Div(d, a, b) | Op::Mod(d, a, b) | Op::Lt(d, a, b) | Op::Le(d, a, b) | Op::Gt(d, a, b) | Op::Ge(d, a, b) | Op::Eq(d, a, b) | Op::Neq(d, a, b) => {
+                    let name = match op {
+                        Op::Plus(..) => "plus",
+                        Op::Minus(..) => "minus",
+                        Op::Mult(..) => "mult",
+                        Op::Div(..) => "div",
+                        Op::Mod(..) => "mod",
+                        Op::Lt(..) => "lt",
+                        Op::Le(..) => "le",
+                        Op::Gt(..) => "gt",
+                        Op::Ge(..) => "ge",
+                        Op::Eq(..) => "eq",
+                        _ => "neq",
+                    };
+                    write!(f, "v{d} = {name} v{a}, v{b}")?
+                }
+                Op::Not(d, a) => write!(f, "v{d} = not v{a}")?,
                 Op::Send(d, r, site) => write!(f, "v{d} = send v{r}, site{site}")?,
-                Op::DefineMethod(mid, func) => write!(f, "define_method :{}, func{}", mid.name(), func.0)?,
+                Op::DefineMethod(class, mid, func) => write!(f, "define_method v{class}, :{}, func{}", mid.name(), func.0)?,
+                Op::DefineClass(d, sup, def) => write!(f, "v{d} = define_class v{sup}, class_def{def}")?,
                 Op::GetConstant(d, name) => write!(f, "v{d} = get_constant :{}", name.name())?,
+                Op::SetConstant(name, v) => write!(f, "set_constant :{}, v{v}", name.name())?,
+                Op::GetGlobal(d, name) => write!(f, "v{d} = get_global :{}", name.name())?,
+                Op::SetGlobal(name, v) => write!(f, "set_global :{}, v{v}", name.name())?,
                 Op::Raise(v) => write!(f, "raise v{v}")?,
                 Op::Move(d, s) => write!(f, "v{d} = move v{s}")?,
                 Op::Jump(t) => write!(f, "jump {t}")?,

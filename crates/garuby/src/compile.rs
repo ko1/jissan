@@ -6,8 +6,8 @@
 //! after the body, in a handler that raises again, and before each `return` / `break` / `next`
 //! that leaves it.
 
-use crate::code::{Code, SendSite, lower};
-use crate::insn::{BINOP_NAMES, FuncId, Insn, Sym, intern};
+use crate::code::{Code, SendSite, Tables, lower};
+use crate::insn::{BinaryOp, FuncId, Insn, Sym, intern};
 use crate::prism::{Cst, ParseResult};
 use crate::prism_ast::{self as pa, Kind, Node};
 use crate::value::{ClassId, Value as V};
@@ -21,6 +21,8 @@ pub struct Program {
     pub codes: Vec<Code>,
     /// One per send; also the number of inline caches.
     pub sites: Vec<SendSite>,
+    /// (name, body) of each `define_class`.
+    pub class_defs: Vec<(Sym, FuncId)>,
 }
 
 impl std::fmt::Display for Program {
@@ -43,14 +45,14 @@ type Result<T> = std::result::Result<T, CompileError>;
 pub fn compile(pr: &ParseResult) -> Result<Program> {
     let mut c = Compiler { pr, funcs: vec![None], ncaches: 0 };
     let Kind::ProgramNode { locals, statements } = &pr.root.kind else { panic!("the root is not a ProgramNode") };
-    let main = c.function("<main>", &[], locals, Some(statements))?;
+    let main = c.function("<main>", Definee::Object, &[], locals, Some(statements))?;
     c.funcs[0] = Some(main);
     let funcs: Vec<Func<Insn>> = c.funcs.into_iter().map(Option::unwrap).collect();
-    let mut sites = vec![None; c.ncaches as usize];
-    let codes = funcs.iter().map(|f| lower(f, &mut sites)).collect();
+    let mut tables = Tables { sites: vec![None; c.ncaches as usize], class_defs: Vec::new() };
+    let codes = funcs.iter().map(|f| lower(f, &mut tables)).collect();
     // A send in code that nothing reaches was dropped by the builder: its site stays unused.
     let unused = SendSite { mid: Sym(0), args: Default::default(), vcall: false };
-    Ok(Program { funcs, codes, sites: sites.into_iter().map(|s| s.unwrap_or(unused)).collect() })
+    Ok(Program { funcs, codes, sites: tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect(), class_defs: tables.class_defs })
 }
 
 struct Compiler<'a> {
@@ -68,10 +70,22 @@ struct Ensure<'a> {
     loops: usize,
 }
 
+/// Where a `def` in the function defines its method.
+#[derive(Clone, Copy, PartialEq)]
+enum Definee {
+    /// The top level: Object.
+    Object,
+    /// A class body: the class, which is `self`.
+    SelfClass,
+    /// A method body: not supported yet.
+    Unknown,
+}
+
 /// The function being compiled.
 struct Cx<'a> {
     b: Builder<Insn>,
     self_v: Value,
+    definee: Definee,
     vars: HashMap<Cst, Var>,
     next_var: u32,
     /// Enclosing `while` loops: (target of `next`, target of `break`).
@@ -124,9 +138,9 @@ impl<'a> Compiler<'a> {
 
     fn name(&self, c: Cst) -> &'a str { std::str::from_utf8(&self.pr.constants[c as usize]).expect("a name that is not UTF-8") }
 
-    fn function(&mut self, name: &str, params: &[Cst], locals: &[Cst], body: Option<&'a Node>) -> Result<Func<Insn>> {
+    fn function(&mut self, name: &str, definee: Definee, params: &[Cst], locals: &[Cst], body: Option<&'a Node>) -> Result<Func<Insn>> {
         let b = Builder::new(name, 1 + params.len());
-        let mut cx = Cx { self_v: b.param(0), b, vars: HashMap::new(), next_var: 0, loops: Vec::new(), handlers: Vec::new(), ensures: Vec::new(), retry: None };
+        let mut cx = Cx { self_v: b.param(0), definee, b, vars: HashMap::new(), next_var: 0, loops: Vec::new(), handlers: Vec::new(), ensures: Vec::new(), retry: None };
         let nil = cx.nil();
         for &l in locals {
             let var = cx.temp();
@@ -191,6 +205,32 @@ impl<'a> Compiler<'a> {
             Kind::ConstantReadNode { name } => {
                 let name = intern(self.name(*name));
                 Ok(cx.ins(|d| Insn::GetConstant(d, name)))
+            }
+            Kind::ConstantWriteNode { name, value } => {
+                let v = self.expr(cx, value)?;
+                cx.push(Insn::SetConstant(intern(self.name(*name)), v));
+                Ok(v)
+            }
+            Kind::GlobalVariableReadNode { name } => {
+                let name = intern(self.name(*name));
+                Ok(cx.ins(|d| Insn::GetGlobal(d, name)))
+            }
+            Kind::GlobalVariableWriteNode { name, value } => {
+                let v = self.expr(cx, value)?;
+                cx.push(Insn::SetGlobal(intern(self.name(*name)), v));
+                Ok(v)
+            }
+            Kind::ClassNode { locals, constant_path, superclass, body, name } => {
+                if !matches!(constant_path.kind, Kind::ConstantReadNode { .. }) {
+                    return self.unsupported(constant_path, "class with a scoped name (A::B)");
+                }
+                let superclass = self.opt(cx, superclass.as_deref())?;
+                let id = FuncId(self.funcs.len() as u32);
+                self.funcs.push(None);
+                let f = self.function(self.name(*name), Definee::SelfClass, &[], locals, body.as_deref())?;
+                self.funcs[id.0 as usize] = Some(f);
+                let name = intern(self.name(*name));
+                Ok(cx.ins(|dst| Insn::DefineClass { dst, name, superclass, body: id }))
             }
             Kind::LocalVariableReadNode { name, depth } => {
                 let var = self.var(cx, n, *name, *depth)?;
@@ -294,9 +334,14 @@ impl<'a> Compiler<'a> {
                 }
                 let id = FuncId(self.funcs.len() as u32);
                 self.funcs.push(None);
-                let f = self.function(self.name(*name), &params, locals, body.as_deref())?;
+                let class = match cx.definee {
+                    Definee::Object => cx.lit(V::class(ClassId::OBJECT)),
+                    Definee::SelfClass => cx.self_v,
+                    Definee::Unknown => return self.unsupported(n, "def inside a method"),
+                };
+                let f = self.function(self.name(*name), Definee::Unknown, &params, locals, body.as_deref())?;
                 self.funcs[id.0 as usize] = Some(f);
-                cx.b.push(Insn::DefineMethod { mid: intern(self.name(*name)), func: id });
+                cx.push(Insn::DefineMethod { class, mid: intern(self.name(*name)), func: id });
                 Ok(cx.nil()) // should be the Symbol of the name
             }
             Kind::CallNode { receiver, name, arguments, block, .. } => {
@@ -317,6 +362,9 @@ impl<'a> Compiler<'a> {
                         args.push(self.expr(cx, a)?);
                     }
                 }
+                if receiver.is_some() && args.is_empty() && self.name(*name) == "!" {
+                    return Ok(cx.ins(|d| Insn::Not(d, recv)));
+                }
                 let vcall = n.flags & pa::CALL_NODE_FLAGS_VARIABLE_CALL != 0;
                 Ok(self.send(cx, recv, intern(self.name(*name)), &args, receiver.is_some(), vcall))
             }
@@ -326,18 +374,9 @@ impl<'a> Compiler<'a> {
 
     /// `recv.mid(args)`; `binop`: an operator with its own instruction may use it.
     fn send(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], binop: bool, vcall: bool) -> Value {
-        if binop && args.len() == 1 && (mid.0 as usize) < BINOP_NAMES.len() {
+        if binop && args.len() == 1 && let Some(op) = BinaryOp::from_sym(mid) {
             let (a, b) = (recv, args[0]);
-            return cx.ins(|d| match mid.0 {
-                0 => Insn::Plus(d, a, b),
-                1 => Insn::Minus(d, a, b),
-                2 => Insn::Mult(d, a, b),
-                3 => Insn::Lt(d, a, b),
-                4 => Insn::Le(d, a, b),
-                5 => Insn::Gt(d, a, b),
-                6 => Insn::Ge(d, a, b),
-                _ => Insn::Eq(d, a, b),
-            });
+            return cx.ins(|d| Insn::Binary(op, d, a, b));
         }
         let args = cx.b.list(args);
         let cache = self.ncaches;

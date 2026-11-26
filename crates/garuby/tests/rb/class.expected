@@ -1,0 +1,39 @@
+3
+-4
+1
+2
+-2
+true
+false
+false
+false
+true
+false
+#<ZeroDivisionError: divided by 0>
+#<ZeroDivisionError: divided by 0>
+nil
+11
+100
+AppError
+StandardError
+#<NotFound: NotFound>
+NotFound
+404
+808
+true
+42
+nil
+7
+405
+42
+0
+1000
+1000
+#<TypeError: superclass mismatch for class AppError>
+#<TypeError: superclass must be an instance of Class (given an instance of Integer)>
+#<NoMethodError: undefined method 'foo' for an instance of Integer>
+#<NoMethodError: undefined method 'foo' for class NotFound>
+3
+99
+99
+3
