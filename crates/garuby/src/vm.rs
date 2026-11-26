@@ -924,7 +924,9 @@ impl<'p> Vm<'p> {
         }
         let spread;
         let args = match args {
-            [one] if !br.lambda && code.nparams > 1 && self.array(*one).is_some() => {
+            // Not for `|a|`, `|*a|` or `|a = 1, *r|` (CRuby spreads it if a parameter is
+            // required, or two are optional).
+            [one] if !br.lambda && code.nparams > 1 && (code.nrequired > 0 || code.nparams - code.rest as u32 > 1) && self.array(*one).is_some() => {
                 spread = self.array(*one).unwrap().clone();
                 &spread[..]
             }
