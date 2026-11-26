@@ -74,7 +74,7 @@ figure { margin: 0; }
 <header>
   <h1>BASSAN 命令リファレンス</h1>
   <p>BASSAN（Bytecode As Static Single Assignment Notation）は garuby が実行する SSA 形式のバイトコードです。このページは、いま実装されている命令と表記をまとめたものです。命令名は暫定で、変更の相談用に書いています。</p>
-  <div class="meta">jissan commit b2bf1f5 (2026-11-26) / terminator 3 種 + 命令 11 種 / <span class="mono">garuby --dump prog.rb</span> で実物を表示</div>
+  <div class="meta">jissan 2026-11-26（命令名を記号名に改めた版） / terminator 3 種 + 命令 11 種 / <span class="mono">garuby --dump prog.rb</span> で実物を表示</div>
 </header>
 
 <section id="shape">
@@ -103,22 +103,23 @@ figure { margin: 0; }
 <section id="insn">
   <h2>3. 命令一覧</h2>
   <p>garuby の命令です（<code>crates/garuby/src/insn.rs</code> の <code>enum Insn</code>）。粒度は YARV と同程度で、<code>opt_plus</code> に当たる演算子専用命令があります。</p>
+  <p><strong>演算子命令の名前は記号の名前です。</strong>何をするかはレシーバのオブジェクトが決めるので、<code>add</code> のような操作の名前は付けません。記号 1 文字ごとの名前（<code>+</code> plus、<code>-</code> minus、<code>*</code> star、<code>&lt;</code> lt、<code>&gt;</code> gt、<code>=</code> eq）をつなげます。<code>&lt;=</code> は <code>lteq</code>、<code>==</code> は <code>eqeq</code>、将来の <code>&lt;&lt;</code> は <code>ltlt</code> です。</p>
   <div class="scroll"><table>
     <tr><th>名前</th><th>書式</th><th>意味</th><th>メソッド呼び出し</th><th>例外</th></tr>
     <tr><td class="name">const</td><td class="form">v3 = const 2</td><td>即値を置く。いまは Fixnum、<code>nil</code>、<code>true</code>、<code>false</code>。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
-    <tr><td class="name">add</td><td class="form">v11 = add v7, v10</td><td rowspan="3">両方 Fixnum で桁あふれしなければ、その場で計算。それ以外は <code>+</code> / <code>-</code> / <code>*</code> の send と同じ。</td><td rowspan="3"><span class="tag yes">遅い経路で</span></td><td rowspan="3"><span class="tag yes">遅い経路で</span></td></tr>
-    <tr><td class="name">sub</td><td class="form">v6 = sub v1, v5</td></tr>
-    <tr><td class="name">mul</td><td class="form">v2 = mul v0, v1</td></tr>
+    <tr><td class="name">plus</td><td class="form">v11 = plus v7, v10</td><td rowspan="3">両方 Fixnum で桁あふれしなければ、その場で計算。それ以外は <code>+</code> / <code>-</code> / <code>*</code> の send と同じ。</td><td rowspan="3"><span class="tag yes">遅い経路で</span></td><td rowspan="3"><span class="tag yes">遅い経路で</span></td></tr>
+    <tr><td class="name">minus</td><td class="form">v6 = minus v1, v5</td></tr>
+    <tr><td class="name">star</td><td class="form">v2 = star v0, v1</td></tr>
     <tr><td class="name">lt</td><td class="form">v4 = lt v1, v3</td><td rowspan="4">両方 Fixnum なら比較して <code>true</code> / <code>false</code>。それ以外は <code>&lt;</code> / <code>&lt;=</code> / <code>&gt;</code> / <code>&gt;=</code> の send と同じ。</td><td rowspan="4"><span class="tag yes">遅い経路で</span></td><td rowspan="4"><span class="tag yes">遅い経路で</span></td></tr>
-    <tr><td class="name">le</td><td class="form">v4 = le v1, v3</td></tr>
+    <tr><td class="name">lteq</td><td class="form">v4 = lteq v1, v3</td></tr>
     <tr><td class="name">gt</td><td class="form">v4 = gt v1, v3</td></tr>
-    <tr><td class="name">ge</td><td class="form">v4 = ge v1, v3</td></tr>
-    <tr><td class="name">eq</td><td class="form">v4 = eq v1, v3</td><td>両方 Fixnum なら一致を見る。それ以外は <code>==</code> の send と同じ。</td><td><span class="tag yes">遅い経路で</span></td><td><span class="tag yes">遅い経路で</span></td></tr>
+    <tr><td class="name">gteq</td><td class="form">v4 = gteq v1, v3</td></tr>
+    <tr><td class="name">eqeq</td><td class="form">v4 = eqeq v1, v3</td><td>両方 Fixnum なら一致を見る。それ以外は <code>==</code> の send と同じ。</td><td><span class="tag yes">遅い経路で</span></td><td><span class="tag yes">遅い経路で</span></td></tr>
     <tr><td class="name">send</td><td class="form">v7 = send :fib, v0, [v6]</td><td>メソッド呼び出し。<code>v0</code> がレシーバ、<code>[...]</code> が引数（任意の値の列）。命令ごとに inline cache を 1 つ持つ。</td><td><span class="tag yes">する</span></td><td><span class="tag yes">出る</span></td></tr>
-    <tr><td class="name">def_method</td><td class="form">def_method :fib, func1</td><td><code>func1</code> を Object のメソッド <code>fib</code> として登録する。結果の値は無い。全 inline cache を無効にする。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+    <tr><td class="name">define_method</td><td class="form">define_method :fib, func1</td><td><code>func1</code> を Object のメソッド <code>fib</code> として登録する。結果の値は無い。全 inline cache を無効にする。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
   </table></div>
   <div class="note">
-    いまの実装の穴: <code>add</code> などは <code>Integer#+</code> の再定義を確認しません（まだ再定義する手段がないため）。Fixnum の桁あふれは Bignum が無いので <code>NotImplementedError</code> になります。<code>def</code> 式の値は本来 Symbol ですが、<code>def_method</code> の後に <code>const nil</code> を置いています。
+    いまの実装の穴: <code>plus</code> などは <code>Integer#+</code> の再定義を確認しません（まだ再定義する手段がないため）。Fixnum の桁あふれは Bignum が無いので <code>NotImplementedError</code> になります。<code>def</code> 式の値は本来 Symbol ですが、<code>define_method</code> の後に <code>const nil</code> を置いています。
   </div>
   <p>「遅い経路」は、<code>%</code>、<code>/</code>、<code>!=</code>、<code>!</code>、<code>-@</code> のように専用命令の無い演算子と同じく、メソッド探索を通ります。これらは今は <code>send</code> にコンパイルされます。</p>
 </section>
@@ -145,12 +146,12 @@ end</code></pre></figure>
     <span class="o">jump</span> <span class="b">b3</span>(<span class="v">v1</span>)
 <span class="b">b2</span>:
     <span class="v">v5</span> = <span class="o">const</span> 1
-    <span class="v">v6</span> = <span class="o">sub</span> <span class="v">v1</span>, <span class="v">v5</span>
+    <span class="v">v6</span> = <span class="o">minus</span> <span class="v">v1</span>, <span class="v">v5</span>
     <span class="v">v7</span> = <span class="o">send</span> :fib, <span class="v">v0</span>, [<span class="v">v6</span>]
     <span class="v">v8</span> = <span class="o">const</span> 2
-    <span class="v">v9</span> = <span class="o">sub</span> <span class="v">v1</span>, <span class="v">v8</span>
+    <span class="v">v9</span> = <span class="o">minus</span> <span class="v">v1</span>, <span class="v">v8</span>
     <span class="v">v10</span> = <span class="o">send</span> :fib, <span class="v">v0</span>, [<span class="v">v9</span>]
-    <span class="v">v11</span> = <span class="o">add</span> <span class="v">v7</span>, <span class="v">v10</span>
+    <span class="v">v11</span> = <span class="o">plus</span> <span class="v">v7</span>, <span class="v">v10</span>
     <span class="o">jump</span> <span class="b">b3</span>(<span class="v">v11</span>)
 <span class="b">b3</span>(<span class="v">v12</span>):                 <span class="c">; if 式の値</span>
     <span class="o">return</span> <span class="v">v12</span></code></pre></figure>
@@ -165,9 +166,9 @@ end</code></pre></figure>
     <span class="v">v4</span> = <span class="o">lt</span> <span class="v">v2</span>, <span class="v">v0</span>
     <span class="o">branch</span> <span class="v">v4</span>, <span class="b">b2</span>, <span class="b">b3</span>
 <span class="b">b2</span>:
-    <span class="v">v5</span> = <span class="o">add</span> <span class="v">v3</span>, <span class="v">v2</span>
+    <span class="v">v5</span> = <span class="o">plus</span> <span class="v">v3</span>, <span class="v">v2</span>
     <span class="v">v6</span> = <span class="o">const</span> 1
-    <span class="v">v7</span> = <span class="o">add</span> <span class="v">v2</span>, <span class="v">v6</span>
+    <span class="v">v7</span> = <span class="o">plus</span> <span class="v">v2</span>, <span class="v">v6</span>
     <span class="o">jump</span> <span class="b">b1</span>(<span class="v">v7</span>, <span class="v">v5</span>)        <span class="c">; back edge: 次の i と s</span>
 <span class="b">b3</span>:
     <span class="o">return</span> <span class="v">v3</span></code></pre>
@@ -179,7 +180,7 @@ end</code></pre></figure>
     <li><strong>レジスタ</strong>: 値の番号がそのままレジスタ番号です。<code class="v">v7</code> は <code>regs[base + 7]</code>。関数のフレームは <code>num_values</code> 個で、slot の再利用はしません。</li>
     <li><strong>呼び出し</strong>: 呼ばれる側のフレームは呼ぶ側のフレームの直後に置きます。<code>send</code> はレシーバを相手の <code class="v">v0</code> へ、引数を <code class="v">v1</code> 以降へコピーします。引数は連続したレジスタにある必要はありません。</li>
     <li><strong>block 引数</strong>: 並行コピーです。全部読んでから書くので、<code>jump b1(v3, v2)</code> のような入れ替えも正しく動きます。</li>
-    <li><strong>inline cache</strong>: <code>send</code> ごとに（レシーバのクラス、メソッド表の世代、メソッド）を覚えます。<code>def_method</code> が世代を進めます。</li>
+    <li><strong>inline cache</strong>: <code>send</code> ごとに（レシーバのクラス、メソッド表の世代、メソッド）を覚えます。<code>define_method</code> が世代を進めます。</li>
     <li><strong>未実装</strong>: control frame の列はまだ無く、Ruby の 1 呼び出しがインタプリタ関数の 1 再帰呼び出しです（深さ 10,000 で <code>SystemStackError</code>）。</li>
   </ul>
 </section>
@@ -209,7 +210,7 @@ end</code></pre></figure>
     <tr><td class="name">Term / Edge</td><td>bassan</td><td><code>Jump(Edge)</code>、<code>Branch { cond, to: [Edge; 2] }</code>、<code>Return(Value)</code>。<code>Edge</code> は行き先と <code>ArgList</code>。</td></tr>
     <tr><td class="name">Func&lt;I&gt;</td><td>bassan</td><td><code>name</code>、<code>blocks</code>、<code>pool</code>、<code>num_values</code>。<code>I</code> が言語の命令型。</td></tr>
     <tr><td class="name">trait Inst</td><td>bassan</td><td>言語の命令が実装する。定義する値、読む値、引数リスト、1 行の表示を答える。verifier や liveness はこれだけを見る。</td></tr>
-    <tr><td class="name">enum Insn</td><td>garuby</td><td>3 章の 11 命令。operand は variant の中に直接持つ（例 <code>Add(dst, a, b)</code>）。</td></tr>
+    <tr><td class="name">enum Insn</td><td>garuby</td><td>3 章の 11 命令。operand は variant の中に直接持つ（例 <code>Plus(dst, a, b)</code>）。</td></tr>
   </table></div>
   <p>命令は Rust の enum をそのまま <code>Vec</code> に並べています。バイナリ形式の encoding は決めていません。</p>
 </section>

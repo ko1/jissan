@@ -205,7 +205,7 @@ impl Compiler<'_> {
                 let fname = self.name(*name).to_string();
                 let f = self.function(&fname, &params, locals, body.as_deref())?;
                 self.funcs[id.0 as usize] = Some(f);
-                cx.b.push(Insn::DefMethod { mid: intern(&fname), func: id });
+                cx.b.push(Insn::DefineMethod { mid: intern(&fname), func: id });
                 Ok(cx.nil()) // should be the Symbol of the name
             }
             Kind::CallNode { receiver, name, arguments, block, .. } => {
@@ -237,14 +237,14 @@ impl Compiler<'_> {
         if binop && args.len() == 1 && (mid.0 as usize) < BINOP_NAMES.len() {
             let (a, b) = (recv, args[0]);
             return cx.b.ins(|d| match mid.0 {
-                0 => Insn::Add(d, a, b),
-                1 => Insn::Sub(d, a, b),
-                2 => Insn::Mul(d, a, b),
+                0 => Insn::Plus(d, a, b),
+                1 => Insn::Minus(d, a, b),
+                2 => Insn::Star(d, a, b),
                 3 => Insn::Lt(d, a, b),
-                4 => Insn::Le(d, a, b),
+                4 => Insn::LtEq(d, a, b),
                 5 => Insn::Gt(d, a, b),
-                6 => Insn::Ge(d, a, b),
-                _ => Insn::Eq(d, a, b),
+                6 => Insn::GtEq(d, a, b),
+                _ => Insn::EqEq(d, a, b),
             });
         }
         let args = cx.b.list(args);

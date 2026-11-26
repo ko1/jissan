@@ -50,32 +50,32 @@ pub const BINOP_NAMES: [&str; 8] = ["+", "-", "*", "<", "<=", ">", ">=", "=="];
 pub enum Insn {
     Const(Value, V),
     // Binary operators: Fixnum operands are handled in the instruction, the rest is a send.
-    Add(Value, Value, Value),
-    Sub(Value, Value, Value),
-    Mul(Value, Value, Value),
+    Plus(Value, Value, Value),
+    Minus(Value, Value, Value),
+    Star(Value, Value, Value),
     Lt(Value, Value, Value),
-    Le(Value, Value, Value),
+    LtEq(Value, Value, Value),
     Gt(Value, Value, Value),
-    Ge(Value, Value, Value),
-    Eq(Value, Value, Value),
+    GtEq(Value, Value, Value),
+    EqEq(Value, Value, Value),
     /// `dst = recv.mid(args...)`; `cache` is the index of its inline cache.
     Send { dst: Value, recv: Value, mid: Sym, args: ArgList, cache: u32 },
     /// Defines `mid` on Object.
-    DefMethod { mid: Sym, func: FuncId },
+    DefineMethod { mid: Sym, func: FuncId },
 }
 
 impl Insn {
     /// The method a binary-operator instruction stands for.
     pub fn binop_sym(&self) -> Option<Sym> {
         Some(Sym(match self {
-            Insn::Add(..) => 0,
-            Insn::Sub(..) => 1,
-            Insn::Mul(..) => 2,
+            Insn::Plus(..) => 0,
+            Insn::Minus(..) => 1,
+            Insn::Star(..) => 2,
             Insn::Lt(..) => 3,
-            Insn::Le(..) => 4,
+            Insn::LtEq(..) => 4,
             Insn::Gt(..) => 5,
-            Insn::Ge(..) => 6,
-            Insn::Eq(..) => 7,
+            Insn::GtEq(..) => 6,
+            Insn::EqEq(..) => 7,
             _ => return None,
         }))
     }
@@ -86,36 +86,36 @@ use Insn::*;
 impl Inst for Insn {
     fn def(&self) -> Option<Value> {
         match *self {
-            Const(d, _) | Add(d, ..) | Sub(d, ..) | Mul(d, ..) | Lt(d, ..) | Le(d, ..) | Gt(d, ..) | Ge(d, ..) | Eq(d, ..) => Some(d),
+            Const(d, _) | Plus(d, ..) | Minus(d, ..) | Star(d, ..) | Lt(d, ..) | LtEq(d, ..) | Gt(d, ..) | GtEq(d, ..) | EqEq(d, ..) => Some(d),
             Send { dst, .. } => Some(dst),
-            DefMethod { .. } => None,
+            DefineMethod { .. } => None,
         }
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
         match self {
-            Const(d, _) | Add(d, ..) | Sub(d, ..) | Mul(d, ..) | Lt(d, ..) | Le(d, ..) | Gt(d, ..) | Ge(d, ..) | Eq(d, ..) => Some(d),
+            Const(d, _) | Plus(d, ..) | Minus(d, ..) | Star(d, ..) | Lt(d, ..) | LtEq(d, ..) | Gt(d, ..) | GtEq(d, ..) | EqEq(d, ..) => Some(d),
             Send { dst, .. } => Some(dst),
-            DefMethod { .. } => None,
+            DefineMethod { .. } => None,
         }
     }
     fn operands(&self, f: &mut dyn FnMut(Value)) {
         match *self {
-            Add(_, a, b) | Sub(_, a, b) | Mul(_, a, b) | Lt(_, a, b) | Le(_, a, b) | Gt(_, a, b) | Ge(_, a, b) | Eq(_, a, b) => {
+            Plus(_, a, b) | Minus(_, a, b) | Star(_, a, b) | Lt(_, a, b) | LtEq(_, a, b) | Gt(_, a, b) | GtEq(_, a, b) | EqEq(_, a, b) => {
                 f(a);
                 f(b);
             }
             Send { recv, .. } => f(recv),
-            Const(..) | DefMethod { .. } => {}
+            Const(..) | DefineMethod { .. } => {}
         }
     }
     fn operands_mut(&mut self, f: &mut dyn FnMut(&mut Value)) {
         match self {
-            Add(_, a, b) | Sub(_, a, b) | Mul(_, a, b) | Lt(_, a, b) | Le(_, a, b) | Gt(_, a, b) | Ge(_, a, b) | Eq(_, a, b) => {
+            Plus(_, a, b) | Minus(_, a, b) | Star(_, a, b) | Lt(_, a, b) | LtEq(_, a, b) | Gt(_, a, b) | GtEq(_, a, b) | EqEq(_, a, b) => {
                 f(a);
                 f(b);
             }
             Send { recv, .. } => f(recv),
-            Const(..) | DefMethod { .. } => {}
+            Const(..) | DefineMethod { .. } => {}
         }
     }
     fn arg_list(&self) -> Option<ArgList> {
@@ -132,23 +132,23 @@ impl Inst for Insn {
     }
     fn print(&self, pool: &[Value], f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = match self {
-            Add(..) => "add",
-            Sub(..) => "sub",
-            Mul(..) => "mul",
+            Plus(..) => "plus",
+            Minus(..) => "minus",
+            Star(..) => "star",
             Lt(..) => "lt",
-            Le(..) => "le",
+            LtEq(..) => "lteq",
             Gt(..) => "gt",
-            Ge(..) => "ge",
-            Eq(..) => "eq",
+            GtEq(..) => "gteq",
+            EqEq(..) => "eqeq",
             _ => "",
         };
         match *self {
             Const(d, v) => write!(f, "{d} = const {}", v.inspect()),
-            Add(d, a, b) | Sub(d, a, b) | Mul(d, a, b) | Lt(d, a, b) | Le(d, a, b) | Gt(d, a, b) | Ge(d, a, b) | Eq(d, a, b) => {
+            Plus(d, a, b) | Minus(d, a, b) | Star(d, a, b) | Lt(d, a, b) | LtEq(d, a, b) | Gt(d, a, b) | GtEq(d, a, b) | EqEq(d, a, b) => {
                 write!(f, "{d} = {name} {a}, {b}")
             }
             Send { dst, recv, mid, args, .. } => write!(f, "{dst} = send :{}, {recv}, {:?}", mid.name(), args.get(pool)),
-            DefMethod { mid, func } => write!(f, "def_method :{}, func{}", mid.name(), func.0),
+            DefineMethod { mid, func } => write!(f, "define_method :{}, func{}", mid.name(), func.0),
         }
     }
 }
