@@ -2,6 +2,8 @@
 
 A Ruby implementation on an SSA-based register VM, in Rust.  Design: [docs/design.md](docs/design.md).
 
+Open issues: [docs/todo.md](docs/todo.md).
+
 BASSAN instruction reference: [docs/bassan.html](docs/bassan.html), published at
 https://claude.ai/artifact/AvPkGzbZbzpiRVoGPetK3T (republish it when instructions change).
 
