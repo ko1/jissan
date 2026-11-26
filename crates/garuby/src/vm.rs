@@ -1489,8 +1489,11 @@ impl<'p> Vm<'p> {
                 if self.array(x).is_some() { (d, x) } else { (d, self.new_array(vec![x])) }
             }
             Op::ArrayElement(d, v, i) => (d, self.array(reg!(v)).unwrap().get(i as usize).copied().unwrap_or(Value::NIL)),
-            Op::ArrayRest(d, v, i) => {
-                let elems = self.array(reg!(v)).unwrap().get(i as usize..).unwrap_or(&[]).to_vec();
+            Op::ArrayRest(d, v, p) | Op::ArrayPost(d, v, p) => {
+                let a = self.array(reg!(v)).unwrap();
+                let (before, after) = ((p >> 16) as usize, (p & 0xffff) as usize);
+                let split = a.len().saturating_sub(after).max(before).min(a.len());
+                let elems = if matches!(op, Op::ArrayRest(..)) { a.get(before..split).unwrap_or(&[]) } else { &a[split..] }.to_vec();
                 (d, self.new_array(elems))
             }
             Op::NewRange(d, b, e) | Op::NewRangeExclusive(d, b, e) => {

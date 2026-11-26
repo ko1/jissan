@@ -56,6 +56,8 @@ struct Param<'a> {
     keywords: Vec<(Cst, Option<&'a Node>)>,
     /// `Keywords`: `**name` (`Some(None)`: `**` without a name).
     keyword_rest: Option<Option<Cst>>,
+    /// A required parameter that is destructured (`def f((a, b))`): its `MultiTargetNode`.
+    pattern: Option<&'a Node>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -72,7 +74,7 @@ enum ParamKind {
 }
 
 impl<'a> Param<'a> {
-    fn positional(name: Option<Cst>, default: Option<&'a Node>) -> Self { Param { name, default, kind: ParamKind::Positional, keywords: Vec::new(), keyword_rest: None } }
+    fn positional(name: Option<Cst>, default: Option<&'a Node>) -> Self { Param { name, default, kind: ParamKind::Positional, keywords: Vec::new(), keyword_rest: None, pattern: None } }
     fn rest(name: Option<Cst>) -> Self { Param { kind: ParamKind::Rest, ..Param::positional(name, None) } }
 }
 
@@ -327,7 +329,7 @@ impl<'a> Compiler<'a> {
         let outer = if scope == Scope::Block { cx.ins(Insn::OuterEnv) } else { nil };
         let size = self.envs.last().unwrap().len() as u32;
         cx.env = if size > 0 { cx.ins(|d| Insn::NewEnv(d, outer, size)) } else { outer };
-        if let Some(i) = params.iter().position(|p| p.name.is_none() && p.kind == ParamKind::Positional) {
+        if let Some(i) = params.iter().position(|p| p.name.is_none() && p.pattern.is_none() && p.kind == ParamKind::Positional) {
             let var = cx.temp();
             let p = cx.b.param(1 + i);
             cx.b.def_var(var, p);
@@ -381,6 +383,13 @@ impl<'a> Compiler<'a> {
             let b = cx.ins(Insn::BlockProc);
             let loc = self.local(&cx, *name);
             self.write(&mut cx, loc, b);
+        }
+        // `(a, b)` parameters, after the defaults (which see their variables nil, as in CRuby).
+        for (i, p) in params.iter().enumerate() {
+            let Some(Node { kind: Kind::MultiTargetNode { lefts, rest, rights }, .. }) = p.pattern else { continue };
+            let v = cx.b.param(1 + i);
+            let arr = cx.ins(|d| Insn::ToArray(d, v));
+            self.destructure(&mut cx, arr, lefts, rest.as_deref(), rights)?;
         }
         let v = self.opt(&mut cx, body)?;
         cx.b.ret(v);
@@ -472,11 +481,13 @@ impl<'a> Compiler<'a> {
             return self.unsupported(p, pa::kind_name(&p.kind));
         };
         let mut out = Vec::new();
+        let required = |r: &'a Node, kind: ParamKind| match &r.kind {
+            Kind::RequiredParameterNode { name } => Ok(Param { kind, ..Param::positional(Some(*name), None) }),
+            Kind::MultiTargetNode { .. } => Ok(Param { kind, pattern: Some(r), ..Param::positional(None, None) }),
+            k => self.unsupported(r, pa::kind_name(k)),
+        };
         for r in requireds {
-            match &r.kind {
-                Kind::RequiredParameterNode { name } => out.push(Param::positional(Some(*name), None)),
-                k => return self.unsupported(r, pa::kind_name(k)),
-            }
+            out.push(required(r, ParamKind::Positional)?);
         }
         for o in optionals {
             match &o.kind {
@@ -492,10 +503,7 @@ impl<'a> Compiler<'a> {
             Some(r) => return self.unsupported(r, pa::kind_name(&r.kind)),
         }
         for r in posts {
-            match &r.kind {
-                Kind::RequiredParameterNode { name } => out.push(Param { kind: ParamKind::Post, ..Param::positional(Some(*name), None) }),
-                k => return self.unsupported(r, pa::kind_name(k)),
-            }
+            out.push(required(r, ParamKind::Post)?);
         }
         if !keywords.is_empty() || keyword_rest.is_some() {
             let mut kws = Vec::new();
@@ -511,7 +519,7 @@ impl<'a> Compiler<'a> {
                 Some(Node { kind: Kind::KeywordRestParameterNode { name }, .. }) => Some(*name),
                 Some(r) => return self.unsupported(r, pa::kind_name(&r.kind)),
             };
-            out.push(Param { name: None, default: None, kind: ParamKind::Keywords, keywords: kws, keyword_rest });
+            out.push(Param { name: None, default: None, kind: ParamKind::Keywords, keywords: kws, keyword_rest, pattern: None });
         }
         match block.as_deref() {
             None => {}
@@ -722,22 +730,28 @@ impl<'a> Compiler<'a> {
     }
 
     /// Assigns the elements of the Array `arr` to the targets of a multiple assignment.
+    /// `a, *r, b = arr`: the targets after `*r` (`rights`) take the last elements, but not
+    /// those of the ones before it.
     fn destructure(&mut self, cx: &mut Cx<'a>, arr: Value, lefts: &'a [Node], rest: Option<&'a Node>, rights: &'a [Node]) -> Result<()> {
-        if let Some(r) = rights.first() {
-            return self.unsupported(r, "targets after *rest in a multiple assignment");
-        }
         for (i, t) in lefts.iter().enumerate() {
             let e = cx.ins(|d| Insn::ArrayElement(d, arr, i as u32));
             self.assign_target(cx, t, e)?;
         }
+        let (n, npost) = (lefts.len() as u32, rights.len() as u32);
         match rest {
             Some(Node { kind: Kind::SplatNode { expression: Some(t) }, .. }) => {
-                let n = lefts.len() as u32;
-                let r = cx.ins(|d| Insn::ArrayRest(d, arr, n));
+                let r = cx.ins(|d| Insn::ArrayRest(d, arr, n, npost));
                 self.assign_target(cx, t, r)?;
             }
             Some(Node { kind: Kind::SplatNode { expression: None } | Kind::ImplicitRestNode, .. }) | None => {}
             Some(r) => return self.unsupported(r, pa::kind_name(&r.kind)),
+        }
+        if !rights.is_empty() {
+            let post = cx.ins(|d| Insn::ArrayPost(d, arr, n, npost));
+            for (i, t) in rights.iter().enumerate() {
+                let e = cx.ins(|d| Insn::ArrayElement(d, post, i as u32));
+                self.assign_target(cx, t, e)?;
+            }
         }
         Ok(())
     }
@@ -746,6 +760,11 @@ impl<'a> Compiler<'a> {
         match &t.kind {
             Kind::LocalVariableTargetNode { name, depth } => {
                 let loc = self.var(cx, t, *name, *depth)?;
+                self.write(cx, loc, v);
+            }
+            // In a destructured parameter, `def f((a, b))`.
+            Kind::RequiredParameterNode { name } => {
+                let loc = self.local(cx, *name);
                 self.write(cx, loc, v);
             }
             Kind::InstanceVariableTargetNode { name } => self.write(cx, Loc::Ivar(intern(self.name(*name))), v),

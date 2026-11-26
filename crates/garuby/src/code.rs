@@ -84,7 +84,9 @@ pub enum Op {
     ToArray(u32, u32),
     /// (destination, array, index)
     ArrayElement(u32, u32, u32),
+    /// (destination, array, before << 16 | after): the counts of `ArrayRest` / `ArrayPost`
     ArrayRest(u32, u32, u32),
+    ArrayPost(u32, u32, u32),
     /// (destination, begin, end)
     NewRange(u32, u32, u32),
     NewRangeExclusive(u32, u32, u32),
@@ -393,7 +395,8 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
         Insn::ConcatArray(d, a, b) => Op::ConcatArray(d.0, a.0, b.0),
         Insn::ToArray(d, v) => Op::ToArray(d.0, v.0),
         Insn::ArrayElement(d, v, i) => Op::ArrayElement(d.0, v.0, i),
-        Insn::ArrayRest(d, v, i) => Op::ArrayRest(d.0, v.0, i),
+        Insn::ArrayRest(d, v, i, n) => Op::ArrayRest(d.0, v.0, pack16(i, n)),
+        Insn::ArrayPost(d, v, i, n) => Op::ArrayPost(d.0, v.0, pack16(i, n)),
         Insn::NewRange { dst, begin, end, exclusive: false } => Op::NewRange(dst.0, begin.0, end.0),
         Insn::NewRange { dst, begin, end, exclusive: true } => Op::NewRangeExclusive(dst.0, begin.0, end.0),
         Insn::ConcatStrings(d, args) => Op::ConcatStrings(d.0, args.start, args.len),
@@ -462,7 +465,8 @@ impl fmt::Display for Code {
                 Op::ConcatArray(d, a, b) => write!(f, "v{d} = concat_array v{a}, v{b}")?,
                 Op::ToArray(d, v) => write!(f, "v{d} = to_array v{v}")?,
                 Op::ArrayElement(d, v, i) => write!(f, "v{d} = array_element v{v}, {i}")?,
-                Op::ArrayRest(d, v, i) => write!(f, "v{d} = array_rest v{v}, {i}")?,
+                Op::ArrayRest(d, v, p) => write!(f, "v{d} = array_rest v{v}, {}, {}", p >> 16, p & 0xffff)?,
+                Op::ArrayPost(d, v, p) => write!(f, "v{d} = array_post v{v}, {}, {}", p >> 16, p & 0xffff)?,
                 Op::NewRange(d, b, e) => write!(f, "v{d} = new_range v{b}, v{e}")?,
                 Op::NewRangeExclusive(d, b, e) => write!(f, "v{d} = new_range v{b}, v{e}, exclusive")?,
                 Op::ConcatStrings(d, start, len) => write!(f, "v{d} = concat_strings pool[{start}..{}]", start + len)?,
@@ -485,6 +489,12 @@ impl fmt::Display for Code {
         }
         Ok(())
     }
+}
+
+/// `before << 16 | after` of `array_rest` / `array_post`.
+fn pack16(before: u32, after: u32) -> u32 {
+    assert!(before < 1 << 16 && after < 1 << 16, "too many targets in a multiple assignment");
+    before << 16 | after
 }
 
 /// `hops << 24 | index` of `get_local` / `set_local`.
