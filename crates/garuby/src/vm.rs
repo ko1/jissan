@@ -1,24 +1,30 @@
 //! The interpreter.  A frame is `num_values` slots of the register stack, the slot of an SSA
 //! value being its id; a callee's frame starts where the caller's ends.  One Ruby call is one
 //! call of `run` for now (no control frame stack).
+//!
+//! An exception is the `Err` of a `Result`.  It leaves `run` unless the instruction that raised
+//! is a `Term::Try`, whose handler edge is taken with the exception as the first parameter.
 
 use crate::compile::Program;
 use crate::insn::{FuncId, Insn, Sym, intern};
-use crate::value::{Class, Value};
-use bassan::Term;
+use crate::value::{BUILTIN_CLASSES, ClassId, Kind, Value};
+use bassan::{Func, Term};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::io::Write;
 
+/// An exception in flight.
 #[derive(Debug)]
 pub struct RubyError {
-    pub class: &'static str,
+    pub class: ClassId,
     pub msg: String,
+    /// Its entry in `Vm::exceptions`, once it has been a Ruby value.
+    id: Option<u32>,
 }
 
-type Result<T = Value> = std::result::Result<T, RubyError>;
+type Result<T = Value> = std::result::Result<T, Box<RubyError>>;
 
-fn err<T>(class: &'static str, msg: String) -> Result<T> { Err(RubyError { class, msg }) }
+fn err<T>(class: ClassId, msg: impl Into<String>) -> Result<T> { Err(Box::new(RubyError { class, msg: msg.into(), id: None })) }
 
 type Builtin = fn(&mut Vm, Value, &[Value]) -> Result;
 
@@ -33,8 +39,19 @@ enum Method {
 struct Cache {
     /// `Vm::serial` when it was filled; 0 is empty.
     serial: u64,
-    class: Class,
+    class: ClassId,
     method: Method,
+}
+
+struct Class {
+    name: String,
+    superclass: Option<ClassId>,
+}
+
+/// An exception object, until there are heap objects.  Never freed.
+struct Exception {
+    class: ClassId,
+    msg: String,
 }
 
 const MAX_DEPTH: usize = 10_000;
@@ -42,7 +59,10 @@ const MAX_DEPTH: usize = 10_000;
 pub struct Vm<'p> {
     prog: &'p Program,
     regs: Vec<Value>,
-    methods: HashMap<(Class, Sym), Method>,
+    classes: Vec<Class>,
+    exceptions: Vec<Exception>,
+    constants: HashMap<Sym, Value>,
+    methods: HashMap<(ClassId, Sym), Method>,
     /// Incremented by every method definition: invalidates all inline caches.
     serial: u64,
     caches: Vec<Cache>,
@@ -53,19 +73,35 @@ pub struct Vm<'p> {
 
 impl<'p> Vm<'p> {
     pub fn new(prog: &'p Program, out: Box<dyn Write>) -> Self {
-        let empty = Cache { serial: 0, class: Class::Object, method: Method::Func(FuncId(0)) };
-        let mut vm = Vm { prog, regs: Vec::new(), methods: HashMap::new(), serial: 1, caches: vec![empty; prog.ncaches as usize], depth: 0, scratch: Vec::new(), out };
+        let empty = Cache { serial: 0, class: ClassId::OBJECT, method: Method::Func(FuncId(0)) };
+        let mut vm = Vm {
+            prog,
+            regs: Vec::new(),
+            classes: Vec::new(),
+            exceptions: Vec::new(),
+            constants: HashMap::new(),
+            methods: HashMap::new(),
+            serial: 1,
+            caches: vec![empty; prog.ncaches as usize],
+            depth: 0,
+            scratch: Vec::new(),
+            out,
+        };
+        for (i, &(name, superclass)) in BUILTIN_CLASSES.iter().enumerate() {
+            vm.classes.push(Class { name: name.to_string(), superclass });
+            vm.constants.insert(intern(name), Value::class(ClassId(i as u32)));
+        }
         vm.define_builtins();
         vm
     }
 
-    /// Runs the top level.
-    pub fn run_main(&mut self) -> Result {
+    /// Runs the top level.  The error is (class name, message) of an exception nothing rescued.
+    pub fn run_main(&mut self) -> std::result::Result<Value, (String, String)> {
         self.reserve(self.prog.funcs[0].num_values as usize);
         self.regs[0] = Value::MAIN;
         let r = self.run(FuncId(0), 0);
         self.out.flush().ok();
-        r
+        r.map_err(|e| (self.classes[e.class.0 as usize].name.clone(), e.msg))
     }
 
     fn reserve(&mut self, top: usize) {
@@ -74,29 +110,106 @@ impl<'p> Vm<'p> {
         }
     }
 
-    fn find_method(&self, recv: Value, mid: Sym) -> Result<Method> {
-        let class = recv.class();
-        if let Some(&m) = self.methods.get(&(class, mid)).or_else(|| self.methods.get(&(Class::Object, mid))) {
-            return Ok(m);
+    fn class_of(&self, v: Value) -> ClassId {
+        match v.kind() {
+            Kind::Fixnum => ClassId::INTEGER,
+            Kind::Nil => ClassId::NIL_CLASS,
+            Kind::True => ClassId::TRUE_CLASS,
+            Kind::False => ClassId::FALSE_CLASS,
+            Kind::Main => ClassId::OBJECT,
+            Kind::Class(_) => ClassId::CLASS,
+            Kind::Exception(i) => self.exceptions[i as usize].class,
         }
-        let whom = match recv {
-            Value::NIL | Value::TRUE | Value::FALSE => recv.inspect(),
-            Value::MAIN => "main:Object".into(),
-            _ => format!("an instance of {}", class.name()),
+    }
+
+    fn class_name(&self, c: ClassId) -> &str { &self.classes[c.0 as usize].name }
+
+    /// Is `c` the class `of` or one of its subclasses?
+    fn subclass_of(&self, mut c: ClassId, of: ClassId) -> bool {
+        loop {
+            if c == of {
+                return true;
+            }
+            match self.classes[c.0 as usize].superclass {
+                Some(s) => c = s,
+                None => return false,
+            }
+        }
+    }
+
+    fn inspect(&self, v: Value) -> String {
+        match v.kind() {
+            Kind::Class(c) => self.class_name(c).to_string(),
+            Kind::Exception(i) => {
+                let e = &self.exceptions[i as usize];
+                if e.msg.is_empty() {
+                    return self.class_name(e.class).to_string();
+                }
+                format!("#<{}: {}>", self.class_name(e.class), e.msg)
+            }
+            _ => v.literal_inspect(),
+        }
+    }
+
+    /// What `puts` prints.
+    fn to_s(&self, v: Value) -> String {
+        match v.kind() {
+            Kind::Nil => String::new(),
+            Kind::Exception(i) => self.exceptions[i as usize].msg.clone(),
+            _ => self.inspect(v),
+        }
+    }
+
+    /// The exception as a Ruby value, for a handler.
+    fn exception_value(&mut self, e: Box<RubyError>) -> Value {
+        let id = e.id.unwrap_or_else(|| {
+            self.exceptions.push(Exception { class: e.class, msg: e.msg });
+            self.exceptions.len() as u32 - 1
+        });
+        Value::exception(id)
+    }
+
+    /// What `raise v` raises: `v` itself, or a new instance if `v` is an exception class.
+    fn error_from(&self, v: Value) -> Box<RubyError> {
+        let (class, msg, id) = match v.kind() {
+            Kind::Exception(i) => (self.exceptions[i as usize].class, self.exceptions[i as usize].msg.clone(), Some(i)),
+            Kind::Class(c) if self.subclass_of(c, ClassId::EXCEPTION) => (c, self.class_name(c).to_string(), None),
+            _ => (ClassId::TYPE_ERROR, "exception class/object expected".to_string(), None),
         };
-        err("NoMethodError", format!("undefined method '{}' for {whom}", mid.name()))
+        Box::new(RubyError { class, msg, id })
+    }
+
+    /// `vcall`: the call is a bare name (see `Insn::Send`).
+    fn find_method(&self, recv: Value, mid: Sym, vcall: bool) -> Result<Method> {
+        let mut class = Some(self.class_of(recv));
+        while let Some(c) = class {
+            if let Some(&m) = self.methods.get(&(c, mid)) {
+                return Ok(m);
+            }
+            class = self.classes[c.0 as usize].superclass;
+        }
+        let whom = match recv.kind() {
+            Kind::Nil | Kind::True | Kind::False => self.inspect(recv),
+            Kind::Main => "main:Object".into(),
+            Kind::Class(c) => format!("class {}", self.class_name(c)),
+            _ => format!("an instance of {}", self.class_name(self.class_of(recv))),
+        };
+        if vcall {
+            return err(ClassId::NAME_ERROR, format!("undefined local variable or method '{}' for {whom}", mid.name()));
+        }
+        err(ClassId::NO_METHOD_ERROR, format!("undefined method '{}' for {whom}", mid.name()))
     }
 
     fn check_arity(given: usize, expected: usize) -> Result<()> {
         if given != expected {
-            return err("ArgumentError", format!("wrong number of arguments (given {given}, expected {expected})"));
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {given}, expected {expected})"));
         }
         Ok(())
     }
 
     fn enter(&mut self) -> Result<()> {
         if self.depth >= MAX_DEPTH {
-            return err("SystemStackError", "stack level too deep".into());
+            return err(ClassId::SYSTEM_STACK_ERROR, "stack level too deep");
         }
         self.depth += 1;
         Ok(())
@@ -127,8 +240,87 @@ impl<'p> Vm<'p> {
 
     /// A send without an inline cache (the slow path of the operator instructions).
     fn send(&mut self, recv: Value, mid: Sym, args: &[Value], top: usize) -> Result {
-        let m = self.find_method(recv, mid)?;
+        let m = self.find_method(recv, mid, false)?;
         self.call(m, recv, args, top)
+    }
+
+    /// One instruction of `f`, whose frame is `regs[base..top]`.
+    #[inline(always)]
+    fn exec(&mut self, f: &'p Func<Insn>, base: usize, top: usize, inst: &Insn) -> Result<()> {
+        macro_rules! reg {
+            ($v:expr) => {
+                self.regs[base + $v.index()]
+            };
+        }
+        // A binary operator: `$fast` on two Fixnums (an Option), else the method.
+        macro_rules! binop {
+            ($d:expr, $a:expr, $b:expr, |$x:ident, $y:ident| $fast:expr) => {{
+                let ($x, $y) = (reg!($a), reg!($b));
+                let fast = if $x.both_fixnum($y) { $fast } else { None };
+                reg!($d) = match fast {
+                    Some(v) => v,
+                    None => self.send($x, inst.binop_sym().unwrap(), &[$y], top)?,
+                };
+            }};
+        }
+        match *inst {
+            Insn::Lit(d, v) => reg!(d) = v,
+            Insn::Plus(d, a, b) => binop!(d, a, b, |x, y| x.fix_add(y)),
+            Insn::Minus(d, a, b) => binop!(d, a, b, |x, y| x.fix_sub(y)),
+            Insn::Mult(d, a, b) => binop!(d, a, b, |x, y| x.fix_mul(y)),
+            Insn::Lt(d, a, b) => binop!(d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_lt()))),
+            Insn::Le(d, a, b) => binop!(d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_le()))),
+            Insn::Gt(d, a, b) => binop!(d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_gt()))),
+            Insn::Ge(d, a, b) => binop!(d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_ge()))),
+            Insn::Eq(d, a, b) => binop!(d, a, b, |x, y| Some(Value::bool(x == y))),
+            Insn::Send { dst, recv, mid, args, cache, vcall } => {
+                let r = reg!(recv);
+                let class = self.class_of(r);
+                let c = self.caches[cache as usize];
+                let m = if c.serial == self.serial && c.class == class {
+                    c.method
+                } else {
+                    let m = self.find_method(r, mid, vcall)?;
+                    self.caches[cache as usize] = Cache { serial: self.serial, class, method: m };
+                    m
+                };
+                let args = args.get(&f.pool);
+                reg!(dst) = match m {
+                    Method::Func(callee) => {
+                        // Copy the arguments from the caller's registers into the callee's frame.
+                        let cf = &self.prog.funcs[callee.0 as usize];
+                        Self::check_arity(args.len(), cf.blocks[0].params.len() - 1)?;
+                        self.reserve(top + cf.num_values as usize);
+                        self.regs[top] = r;
+                        for (i, a) in args.iter().enumerate() {
+                            self.regs[top + 1 + i] = reg!(a);
+                        }
+                        self.enter()?;
+                        let v = self.run(callee, top);
+                        self.depth -= 1;
+                        v?
+                    }
+                    Method::Builtin(..) => {
+                        let mut argv = std::mem::take(&mut self.scratch);
+                        argv.clear();
+                        argv.extend(args.iter().map(|a| reg!(a)));
+                        let v = self.call(m, r, &argv, top);
+                        self.scratch = argv;
+                        v?
+                    }
+                };
+            }
+            Insn::DefineMethod { mid, func } => {
+                self.methods.insert((ClassId::OBJECT, mid), Method::Func(func));
+                self.serial += 1;
+            }
+            Insn::GetConstant(d, name) => match self.constants.get(&name) {
+                Some(&v) => reg!(d) = v,
+                None => return err(ClassId::NAME_ERROR, format!("uninitialized constant {}", name.name())),
+            },
+            Insn::Raise(v) => return Err(self.error_from(reg!(v))),
+        }
+        Ok(())
     }
 
     fn run(&mut self, id: FuncId, base: usize) -> Result {
@@ -141,87 +333,35 @@ impl<'p> Vm<'p> {
                 self.regs[base + $v.index()]
             };
         }
-        // A binary operator: `$fast` on two Fixnums (an Option), else the method.
-        macro_rules! binop {
-            ($inst:expr, $d:expr, $a:expr, $b:expr, |$x:ident, $y:ident| $fast:expr) => {{
-                let ($x, $y) = (reg!($a), reg!($b));
-                let fast = if $x.both_fixnum($y) { $fast } else { None };
-                reg!($d) = match fast {
-                    Some(v) => v,
-                    None => self.send($x, $inst.binop_sym().unwrap(), &[$y], top)?,
-                };
-            }};
-        }
         loop {
             for inst in &blk.insts {
-                match *inst {
-                    Insn::Lit(d, v) => reg!(d) = v,
-                    Insn::Plus(d, a, b) => binop!(inst, d, a, b, |x, y| x.fix_add(y)),
-                    Insn::Minus(d, a, b) => binop!(inst, d, a, b, |x, y| x.fix_sub(y)),
-                    Insn::Mult(d, a, b) => binop!(inst, d, a, b, |x, y| x.fix_mul(y)),
-                    Insn::Lt(d, a, b) => binop!(inst, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_lt()))),
-                    Insn::Le(d, a, b) => binop!(inst, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_le()))),
-                    Insn::Gt(d, a, b) => binop!(inst, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_gt()))),
-                    Insn::Ge(d, a, b) => binop!(inst, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_ge()))),
-                    Insn::Eq(d, a, b) => binop!(inst, d, a, b, |x, y| Some(Value::bool(x == y))),
-                    Insn::Send { dst, recv, mid, args, cache } => {
-                        let r = reg!(recv);
-                        let class = r.class();
-                        let c = self.caches[cache as usize];
-                        let m = if c.serial == self.serial && c.class == class {
-                            c.method
-                        } else {
-                            let m = self.find_method(r, mid)?;
-                            self.caches[cache as usize] = Cache { serial: self.serial, class, method: m };
-                            m
-                        };
-                        let args = args.get(&f.pool);
-                        reg!(dst) = match m {
-                            Method::Func(callee) => {
-                                // Copy the arguments from the caller's registers into the callee's frame.
-                                let cf = &prog.funcs[callee.0 as usize];
-                                Self::check_arity(args.len(), cf.blocks[0].params.len() - 1)?;
-                                self.reserve(top + cf.num_values as usize);
-                                self.regs[top] = r;
-                                for (i, a) in args.iter().enumerate() {
-                                    self.regs[top + 1 + i] = reg!(a);
-                                }
-                                self.enter()?;
-                                let v = self.run(callee, top);
-                                self.depth -= 1;
-                                v?
-                            }
-                            Method::Builtin(..) => {
-                                let mut argv = std::mem::take(&mut self.scratch);
-                                argv.clear();
-                                argv.extend(args.iter().map(|a| reg!(a)));
-                                let v = self.call(m, r, &argv, top);
-                                self.scratch = argv;
-                                v?
-                            }
-                        };
-                    }
-                    Insn::DefineMethod { mid, func } => {
-                        self.methods.insert((Class::Object, mid), Method::Func(func));
-                        self.serial += 1;
-                    }
-                }
+                self.exec(f, base, top, inst)?;
             }
-            let edge = match &blk.term {
+            // The edge to take; `fixed` is 1 on a handler edge, whose first parameter is the exception.
+            let (edge, fixed) = match &blk.term {
                 Term::Return(v) => return Ok(reg!(v)),
-                Term::Jump(e) => e,
-                Term::Branch { cond, to } => &to[!reg!(cond).truthy() as usize],
+                Term::Jump(e) => (e, 0),
+                Term::Branch { cond, to } => (&to[!reg!(cond).truthy() as usize], 0),
+                Term::Try { inst, to } => match self.exec(f, base, top, inst) {
+                    Ok(()) => (&to[0], 0),
+                    Err(e) => {
+                        let exc = self.exception_value(e);
+                        reg!(f.blocks[to[1].block.index()].params[0]) = exc;
+                        (&to[1], 1)
+                    }
+                },
             };
             // Block arguments are a parallel copy: read them all, then write the parameters.
             let target = &f.blocks[edge.block.index()];
+            let params = &target.params[fixed..];
             match edge.args.get(&f.pool) {
                 [] => {}
-                [a] => reg!(target.params[0]) = reg!(a),
+                [a] => reg!(params[0]) = reg!(a),
                 args => {
                     let mut tmp = std::mem::take(&mut self.scratch);
                     tmp.clear();
                     tmp.extend(args.iter().map(|a| reg!(a)));
-                    for (p, &v) in target.params.iter().zip(&tmp) {
+                    for (p, &v) in params.iter().zip(&tmp) {
                         reg!(p) = v;
                     }
                     self.scratch = tmp;
@@ -235,41 +375,100 @@ impl<'p> Vm<'p> {
         let mut def = |class, name: &str, arity, f: Builtin| {
             self.methods.insert((class, intern(name)), Method::Builtin(f, arity));
         };
-        def(Class::Object, "puts", -1, |vm, _, args| {
+        let object = ClassId::OBJECT;
+        def(object, "puts", -1, |vm, _, args| {
             if args.is_empty() {
                 writeln!(vm.out).ok();
             }
-            for a in args {
-                // nil prints as an empty line
-                writeln!(vm.out, "{}", if *a == Value::NIL { String::new() } else { a.inspect() }).ok();
+            for &a in args {
+                let s = vm.to_s(a);
+                writeln!(vm.out, "{s}").ok();
             }
             Ok(Value::NIL)
         });
-        def(Class::Object, "p", -1, |vm, _, args| {
-            for a in args {
-                writeln!(vm.out, "{}", a.inspect()).ok();
+        def(object, "p", -1, |vm, _, args| {
+            for &a in args {
+                let s = vm.inspect(a);
+                writeln!(vm.out, "{s}").ok();
             }
             match args {
                 [] => Ok(Value::NIL),
                 [a] => Ok(*a),
-                _ => err("NotImplementedError", "p with several arguments returns an Array, which is not implemented".into()),
+                _ => err(ClassId::NOT_IMPLEMENTED_ERROR, "p with several arguments returns an Array, which is not implemented"),
             }
         });
-        def(Class::Object, "==", 1, |_, s, a| Ok(Value::bool(s == a[0])));
-        def(Class::Object, "!=", 1, |_, s, a| Ok(Value::bool(s != a[0])));
-        def(Class::Object, "!", 0, |_, s, _| Ok(Value::bool(!s.truthy())));
-        def(Class::Object, "nil?", 0, |_, s, _| Ok(Value::bool(s == Value::NIL)));
+        def(object, "raise", -1, |vm, _, args| match args {
+            [] => err(ClassId::RUNTIME_ERROR, ""),
+            [e] => Err(vm.error_from(*e)),
+            _ => err(ClassId::NOT_IMPLEMENTED_ERROR, "raise with a message needs String, which is not implemented"),
+        });
+        def(object, "==", 1, |_, s, a| Ok(Value::bool(s == a[0])));
+        def(object, "===", 1, |_, s, a| Ok(Value::bool(s == a[0])));
+        def(object, "!=", 1, |_, s, a| Ok(Value::bool(s != a[0])));
+        def(object, "!", 0, |_, s, _| Ok(Value::bool(!s.truthy())));
+        def(object, "nil?", 0, |_, s, _| Ok(Value::bool(s == Value::NIL)));
+        def(object, "class", 0, |vm, s, _| Ok(Value::class(vm.class_of(s))));
+        let is_a: Builtin = |vm, s, a| match a[0].kind() {
+            Kind::Class(c) => Ok(Value::bool(vm.subclass_of(vm.class_of(s), c))),
+            _ => err(ClassId::TYPE_ERROR, "class or module required"),
+        };
+        def(object, "is_a?", 1, is_a);
+        def(object, "kind_of?", 1, is_a);
 
-        def(Class::Integer, "+", 1, |_, s, a| int_arith(s, a[0], "+", i64::checked_add));
-        def(Class::Integer, "-", 1, |_, s, a| int_arith(s, a[0], "-", i64::checked_sub));
-        def(Class::Integer, "*", 1, |_, s, a| int_arith(s, a[0], "*", i64::checked_mul));
-        def(Class::Integer, "/", 1, |_, s, a| int_arith(s, a[0], "/", |x, y| Some(floor_div(x, y))));
-        def(Class::Integer, "%", 1, |_, s, a| int_arith(s, a[0], "%", |x, y| Some(x - floor_div(x, y) * y)));
-        def(Class::Integer, "-@", 0, |_, s, _| int_result(s.as_fixnum().checked_neg()));
-        def(Class::Integer, "<", 1, |_, s, a| int_cmp(s, a[0], Ordering::is_lt));
-        def(Class::Integer, "<=", 1, |_, s, a| int_cmp(s, a[0], Ordering::is_le));
-        def(Class::Integer, ">", 1, |_, s, a| int_cmp(s, a[0], Ordering::is_gt));
-        def(Class::Integer, ">=", 1, |_, s, a| int_cmp(s, a[0], Ordering::is_ge));
+        let class = ClassId::CLASS;
+        def(class, "===", 1, |vm, s, a| {
+            let Kind::Class(c) = s.kind() else { unreachable!() };
+            Ok(Value::bool(vm.subclass_of(vm.class_of(a[0]), c)))
+        });
+        def(class, "superclass", 0, |vm, s, _| {
+            let Kind::Class(c) = s.kind() else { unreachable!() };
+            Ok(vm.classes[c.0 as usize].superclass.map_or(Value::NIL, Value::class))
+        });
+        def(class, "new", 0, |vm, s, _| {
+            let Kind::Class(c) = s.kind() else { unreachable!() };
+            if !vm.subclass_of(c, ClassId::EXCEPTION) {
+                return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("{}.new: objects are not implemented", vm.class_name(c)));
+            }
+            let e = vm.error_from(s);
+            Ok(vm.exception_value(e))
+        });
+
+        let int = ClassId::INTEGER;
+        def(int, "+", 1, |vm, s, a| vm.int_arith(s, a[0], "+", i64::checked_add));
+        def(int, "-", 1, |vm, s, a| vm.int_arith(s, a[0], "-", i64::checked_sub));
+        def(int, "*", 1, |vm, s, a| vm.int_arith(s, a[0], "*", i64::checked_mul));
+        def(int, "/", 1, |vm, s, a| vm.int_arith(s, a[0], "/", |x, y| Some(floor_div(x, y))));
+        def(int, "%", 1, |vm, s, a| vm.int_arith(s, a[0], "%", |x, y| Some(x - floor_div(x, y) * y)));
+        def(int, "-@", 0, |_, s, _| int_result(s.as_fixnum().checked_neg()));
+        def(int, "<", 1, |vm, s, a| vm.int_cmp(s, a[0], Ordering::is_lt));
+        def(int, "<=", 1, |vm, s, a| vm.int_cmp(s, a[0], Ordering::is_le));
+        def(int, ">", 1, |vm, s, a| vm.int_cmp(s, a[0], Ordering::is_gt));
+        def(int, ">=", 1, |vm, s, a| vm.int_cmp(s, a[0], Ordering::is_ge));
+    }
+
+    /// How an operand of the wrong type is named in a TypeError / ArgumentError message.
+    fn operand_name(&self, v: Value) -> String {
+        match v.kind() {
+            Kind::Nil | Kind::True | Kind::False => self.inspect(v),
+            _ => self.class_name(self.class_of(v)).to_string(),
+        }
+    }
+
+    fn int_arith(&self, a: Value, b: Value, op: &str, f: fn(i64, i64) -> Option<i64>) -> Result {
+        if !b.is_fixnum() {
+            return err(ClassId::TYPE_ERROR, format!("{} can't be coerced into Integer", self.operand_name(b)));
+        }
+        if matches!(op, "/" | "%") && b.as_fixnum() == 0 {
+            return err(ClassId::ZERO_DIVISION_ERROR, "divided by 0");
+        }
+        int_result(f(a.as_fixnum(), b.as_fixnum()))
+    }
+
+    fn int_cmp(&self, a: Value, b: Value, f: fn(Ordering) -> bool) -> Result {
+        if !b.is_fixnum() {
+            return err(ClassId::ARGUMENT_ERROR, format!("comparison of Integer with {} failed", self.operand_name(b)));
+        }
+        Ok(Value::bool(f(a.fix_cmp(b))))
     }
 }
 
@@ -282,23 +481,6 @@ fn floor_div(x: i64, y: i64) -> i64 {
 fn int_result(r: Option<i64>) -> Result {
     match r.and_then(Value::fixnum) {
         Some(v) => Ok(v),
-        None => err("NotImplementedError", "the result is not a Fixnum (Bignum is not implemented)".into()),
+        None => err(ClassId::NOT_IMPLEMENTED_ERROR, "the result is not a Fixnum (Bignum is not implemented)"),
     }
-}
-
-fn int_arith(a: Value, b: Value, op: &str, f: fn(i64, i64) -> Option<i64>) -> Result {
-    if !b.is_fixnum() {
-        return err("TypeError", format!("{} can't be coerced into Integer", if b == Value::MAIN { "Object".into() } else { b.inspect() }));
-    }
-    if matches!(op, "/" | "%") && b.as_fixnum() == 0 {
-        return err("ZeroDivisionError", "divided by 0".into());
-    }
-    int_result(f(a.as_fixnum(), b.as_fixnum()))
-}
-
-fn int_cmp(a: Value, b: Value, f: fn(Ordering) -> bool) -> Result {
-    if !b.is_fixnum() {
-        return err("ArgumentError", format!("comparison of Integer with {} failed", if b == Value::MAIN { "Object".into() } else { b.inspect() }));
-    }
-    Ok(Value::bool(f(a.fix_cmp(b))))
 }

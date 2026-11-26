@@ -45,8 +45,8 @@ fn main() {
         vm::Vm::new(&prog, out).run_main()
     };
     let r = std::thread::Builder::new().stack_size(1 << 30).spawn(run).unwrap().join().unwrap();
-    if let Err(e) = r {
-        die(&format!("{file}: {} ({})", e.msg, e.class));
+    if let Err((class, msg)) = r {
+        die(&format!("{file}: {} ({class})", if msg.is_empty() { "unhandled exception" } else { &msg }));
     }
 }
 

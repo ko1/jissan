@@ -1,0 +1,44 @@
+2
+#<ZeroDivisionError: divided by 0>
+ZeroDivisionError
+3
+2
+ZeroDivisionError
+200
+NameError
+300
+ArgumentError
+200
+100
+#<Exception: Exception>
+#<TypeError: TypeError>
+99
+10
+99
+20
+99
+#<ZeroDivisionError: divided by 0>
+1
+1001
+1002
+3
+1003
+1004
+2
+3
+4
+#<RuntimeError: RuntimeError>
+3
+5
+8
+7
+#<ArgumentError: ArgumentError>
+true
+true
+false
+StandardError
+StandardError
+true
+RuntimeError
+NameError
+#<TypeError: exception class/object expected>

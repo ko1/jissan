@@ -58,10 +58,15 @@ pub enum Insn {
     Gt(Value, Value, Value),
     Ge(Value, Value, Value),
     Eq(Value, Value, Value),
-    /// `dst = recv.mid(args...)`; `cache` is the index of its inline cache.
-    Send { dst: Value, recv: Value, mid: Sym, args: ArgList, cache: u32 },
+    /// `dst = recv.mid(args...)`; `cache` is the index of its inline cache.  `vcall`: the source
+    /// is a bare name, which could have been a local variable (a missing method is a NameError).
+    Send { dst: Value, recv: Value, mid: Sym, args: ArgList, cache: u32, vcall: bool },
     /// Defines `mid` on Object.
     DefineMethod { mid: Sym, func: FuncId },
+    /// The value of the constant `name` (NameError if there is none).
+    GetConstant(Value, Sym),
+    /// Raises an exception object (or a new instance of an exception class).
+    Raise(Value),
 }
 
 impl Insn {
@@ -87,15 +92,15 @@ impl Inst for Insn {
     fn def(&self) -> Option<Value> {
         match *self {
             Lit(d, _) | Plus(d, ..) | Minus(d, ..) | Mult(d, ..) | Lt(d, ..) | Le(d, ..) | Gt(d, ..) | Ge(d, ..) | Eq(d, ..) => Some(d),
-            Send { dst, .. } => Some(dst),
-            DefineMethod { .. } => None,
+            Send { dst, .. } | GetConstant(dst, _) => Some(dst),
+            DefineMethod { .. } | Raise(_) => None,
         }
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
         match self {
             Lit(d, _) | Plus(d, ..) | Minus(d, ..) | Mult(d, ..) | Lt(d, ..) | Le(d, ..) | Gt(d, ..) | Ge(d, ..) | Eq(d, ..) => Some(d),
-            Send { dst, .. } => Some(dst),
-            DefineMethod { .. } => None,
+            Send { dst, .. } | GetConstant(dst, _) => Some(dst),
+            DefineMethod { .. } | Raise(_) => None,
         }
     }
     fn operands(&self, f: &mut dyn FnMut(Value)) {
@@ -105,7 +110,8 @@ impl Inst for Insn {
                 f(b);
             }
             Send { recv, .. } => f(recv),
-            Lit(..) | DefineMethod { .. } => {}
+            Raise(v) => f(v),
+            Lit(..) | DefineMethod { .. } | GetConstant(..) => {}
         }
     }
     fn operands_mut(&mut self, f: &mut dyn FnMut(&mut Value)) {
@@ -115,7 +121,8 @@ impl Inst for Insn {
                 f(b);
             }
             Send { recv, .. } => f(recv),
-            Lit(..) | DefineMethod { .. } => {}
+            Raise(v) => f(v),
+            Lit(..) | DefineMethod { .. } | GetConstant(..) => {}
         }
     }
     fn arg_list(&self) -> Option<ArgList> {
@@ -130,6 +137,7 @@ impl Inst for Insn {
             _ => None,
         }
     }
+    fn can_raise(&self) -> bool { !matches!(self, Lit(..) | DefineMethod { .. }) }
     fn print(&self, pool: &[Value], f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = match self {
             Plus(..) => "plus",
@@ -143,12 +151,16 @@ impl Inst for Insn {
             _ => "",
         };
         match *self {
-            Lit(d, v) => write!(f, "{d} = lit {}", v.inspect()),
+            Lit(d, v) => write!(f, "{d} = lit {}", v.literal_inspect()),
             Plus(d, a, b) | Minus(d, a, b) | Mult(d, a, b) | Lt(d, a, b) | Le(d, a, b) | Gt(d, a, b) | Ge(d, a, b) | Eq(d, a, b) => {
                 write!(f, "{d} = {name} {a}, {b}")
             }
-            Send { dst, recv, mid, args, .. } => write!(f, "{dst} = send :{}, {recv}, {:?}", mid.name(), args.get(pool)),
+            Send { dst, recv, mid, args, vcall, .. } => {
+                write!(f, "{dst} = send :{}, {recv}, {:?}{}", mid.name(), args.get(pool), if vcall { " vcall" } else { "" })
+            }
             DefineMethod { mid, func } => write!(f, "define_method :{}, func{}", mid.name(), func.0),
+            GetConstant(d, name) => write!(f, "{d} = get_constant :{}", name.name()),
+            Raise(v) => write!(f, "raise {v}"),
         }
     }
 }

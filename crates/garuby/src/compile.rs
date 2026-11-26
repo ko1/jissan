@@ -1,11 +1,16 @@
 //! The AST-to-BASSAN compiler.  Local variables become SSA values through the builder's
 //! variables; anything not supported yet is a `CompileError` naming the prism node.
+//!
+//! Exceptions need no run-time state: inside `begin ... rescue` every instruction that can raise
+//! is emitted as a `Try` with an edge to the handler block.  `ensure` is compiled several times:
+//! after the body, in a handler that raises again, and before each `return` / `break` / `next`
+//! that leaves it.
 
 use crate::insn::{BINOP_NAMES, FuncId, Insn, Sym, intern};
 use crate::prism::{Cst, ParseResult};
 use crate::prism_ast::{self as pa, Kind, Node};
-use crate::value::Value as V;
-use bassan::{Block, Builder, Func, Value, Var};
+use crate::value::{ClassId, Value as V};
+use bassan::{Block, Builder, Func, Inst, Value, Var};
 use std::collections::HashMap;
 
 pub struct Program {
@@ -45,41 +50,74 @@ struct Compiler<'a> {
     ncaches: u32,
 }
 
+/// An `ensure` clause the code being compiled is inside of.
+#[derive(Clone, Copy)]
+struct Ensure<'a> {
+    body: Option<&'a Node>,
+    /// The lengths of `Cx::handlers` and `Cx::loops` outside of its `begin`.
+    handlers: usize,
+    loops: usize,
+}
+
 /// The function being compiled.
-struct Cx {
+struct Cx<'a> {
     b: Builder<Insn>,
     self_v: Value,
     vars: HashMap<Cst, Var>,
     next_var: u32,
     /// Enclosing `while` loops: (target of `next`, target of `break`).
     loops: Vec<(Block, Block)>,
+    /// Enclosing handler blocks; an instruction that can raise goes to the last one.
+    handlers: Vec<Block>,
+    ensures: Vec<Ensure<'a>>,
+    /// In a `rescue` clause: (the start of its `begin` body, the length of `ensures` there).
+    retry: Option<(Block, usize)>,
 }
 
-impl Cx {
+impl Cx<'_> {
     fn temp(&mut self) -> Var {
         self.next_var += 1;
         Var(self.next_var - 1)
     }
-    fn nil(&mut self) -> Value { self.b.ins(|d| Insn::Lit(d, V::NIL)) }
-    /// After a jump out (`return`, `break`, `next`): what follows is emitted into a block nothing
-    /// reaches, which the builder drops.
+    fn lit(&mut self, v: V) -> Value { self.b.ins(|d| Insn::Lit(d, v)) }
+    fn nil(&mut self) -> Value { self.lit(V::NIL) }
+    /// Appends an instruction, as a `Try` if it can raise inside a handler's region.
+    fn push(&mut self, inst: Insn) {
+        match self.handlers.last() {
+            Some(&h) if inst.can_raise() => self.b.try_push(h, inst),
+            _ => self.b.push(inst),
+        }
+    }
+    fn ins(&mut self, make: impl FnOnce(Value) -> Insn) -> Value {
+        let v = self.b.new_value();
+        self.push(make(v));
+        v
+    }
+    /// After a jump out (`return`, `break`, `next`, `retry`) or an instruction that never
+    /// returns: what follows is emitted into a block nothing reaches, which the builder drops.
     fn dead_block(&mut self) {
         let dead = self.b.new_block();
         self.b.seal(dead);
         self.b.switch_to(dead);
     }
+    /// Raises `exc` again.
+    fn reraise(&mut self, exc: Value) {
+        self.push(Insn::Raise(exc));
+        let nil = self.nil();
+        self.b.ret(nil); // not reached: `raise` does not return
+    }
 }
 
-impl Compiler<'_> {
+impl<'a> Compiler<'a> {
     fn unsupported<T>(&self, n: &Node, what: &str) -> Result<T> {
         Err(CompileError { line: self.pr.line_of(n.loc.start), msg: format!("not supported yet: {what}") })
     }
 
-    fn name(&self, c: Cst) -> &str { std::str::from_utf8(&self.pr.constants[c as usize]).expect("a name that is not UTF-8") }
+    fn name(&self, c: Cst) -> &'a str { std::str::from_utf8(&self.pr.constants[c as usize]).expect("a name that is not UTF-8") }
 
-    fn function(&mut self, name: &str, params: &[Cst], locals: &[Cst], body: Option<&Node>) -> Result<Func<Insn>> {
+    fn function(&mut self, name: &str, params: &[Cst], locals: &[Cst], body: Option<&'a Node>) -> Result<Func<Insn>> {
         let b = Builder::new(name, 1 + params.len());
-        let mut cx = Cx { self_v: b.param(0), b, vars: HashMap::new(), next_var: 0, loops: Vec::new() };
+        let mut cx = Cx { self_v: b.param(0), b, vars: HashMap::new(), next_var: 0, loops: Vec::new(), handlers: Vec::new(), ensures: Vec::new(), retry: None };
         let nil = cx.nil();
         for &l in locals {
             let var = cx.temp();
@@ -90,10 +128,7 @@ impl Compiler<'_> {
             };
             cx.b.def_var(var, v);
         }
-        let v = match body {
-            Some(n) => self.expr(&mut cx, n)?,
-            None => nil,
-        };
+        let v = self.opt(&mut cx, body)?;
         cx.b.ret(v);
         let f = cx.b.finish();
         if let Err(errs) = bassan::verify(&f) {
@@ -102,7 +137,7 @@ impl Compiler<'_> {
         Ok(f)
     }
 
-    fn opt(&mut self, cx: &mut Cx, n: &Option<Box<Node>>) -> Result<Value> {
+    fn opt(&mut self, cx: &mut Cx<'a>, n: Option<&'a Node>) -> Result<Value> {
         match n {
             Some(n) => self.expr(cx, n),
             None => Ok(cx.nil()),
@@ -116,7 +151,7 @@ impl Compiler<'_> {
         Ok(cx.vars[&name])
     }
 
-    fn expr(&mut self, cx: &mut Cx, n: &Node) -> Result<Value> {
+    fn expr(&mut self, cx: &mut Cx<'a>, n: &'a Node) -> Result<Value> {
         match &n.kind {
             Kind::StatementsNode { body } => {
                 let mut v = None;
@@ -125,11 +160,11 @@ impl Compiler<'_> {
                 }
                 Ok(v.unwrap_or_else(|| cx.nil()))
             }
-            Kind::ParenthesesNode { body } => self.opt(cx, body),
-            Kind::ElseNode { statements } => self.opt(cx, statements),
+            Kind::ParenthesesNode { body } => self.opt(cx, body.as_deref()),
+            Kind::ElseNode { statements } => self.opt(cx, statements.as_deref()),
             Kind::NilNode => Ok(cx.nil()),
-            Kind::TrueNode => Ok(cx.b.ins(|d| Insn::Lit(d, V::TRUE))),
-            Kind::FalseNode => Ok(cx.b.ins(|d| Insn::Lit(d, V::FALSE))),
+            Kind::TrueNode => Ok(cx.lit(V::TRUE)),
+            Kind::FalseNode => Ok(cx.lit(V::FALSE)),
             Kind::SelfNode => Ok(cx.self_v),
             Kind::IntegerNode { value } => {
                 let fix = match value.words[..] {
@@ -140,9 +175,13 @@ impl Compiler<'_> {
                 }
                 .and_then(|m| V::fixnum(if value.neg { -m } else { m }));
                 match fix {
-                    Some(v) => Ok(cx.b.ins(|d| Insn::Lit(d, v))),
+                    Some(v) => Ok(cx.lit(v)),
                     None => self.unsupported(n, "an Integer literal that is not a Fixnum"),
                 }
+            }
+            Kind::ConstantReadNode { name } => {
+                let name = intern(self.name(*name));
+                Ok(cx.ins(|d| Insn::GetConstant(d, name)))
             }
             Kind::LocalVariableReadNode { name, depth } => {
                 let var = self.var(cx, n, *name, *depth)?;
@@ -158,18 +197,59 @@ impl Compiler<'_> {
                 let var = self.var(cx, n, *name, *depth)?;
                 let lhs = cx.b.use_var(var);
                 let rhs = self.expr(cx, value)?;
-                let v = self.send(cx, lhs, intern(self.name(*binary_operator)), &[rhs], true);
+                let v = self.send(cx, lhs, intern(self.name(*binary_operator)), &[rhs], true, false);
                 cx.b.def_var(var, v);
                 Ok(v)
             }
             Kind::AndNode { left, right } => self.and_or(cx, left, right, true),
             Kind::OrNode { left, right } => self.and_or(cx, left, right, false),
-            Kind::IfNode { predicate, statements, subsequent } => self.if_(cx, predicate, statements, subsequent, true),
-            Kind::UnlessNode { predicate, statements, else_clause } => self.if_(cx, predicate, statements, else_clause, false),
-            Kind::WhileNode { predicate, statements } => self.while_(cx, n, predicate, statements, true),
-            Kind::UntilNode { predicate, statements } => self.while_(cx, n, predicate, statements, false),
+            Kind::IfNode { predicate, statements, subsequent } => self.if_(cx, predicate, statements.as_deref(), subsequent.as_deref(), true),
+            Kind::UnlessNode { predicate, statements, else_clause } => self.if_(cx, predicate, statements.as_deref(), else_clause.as_deref(), false),
+            Kind::WhileNode { predicate, statements } => self.while_(cx, n, predicate, statements.as_deref(), true),
+            Kind::UntilNode { predicate, statements } => self.while_(cx, n, predicate, statements.as_deref(), false),
+            Kind::BeginNode { statements, rescue_clause, else_clause, ensure_clause } => {
+                self.begin(cx, statements.as_deref(), rescue_clause.as_deref(), else_clause.as_deref(), ensure_clause.as_deref())
+            }
+            Kind::RescueModifierNode { expression, rescue_expression } => {
+                let tmp = cx.temp();
+                let (handler, exc) = cx.b.new_handler_block();
+                cx.handlers.push(handler);
+                let v = self.expr(cx, expression)?;
+                cx.handlers.pop();
+                cx.b.def_var(tmp, v);
+                let (hit, miss, join) = (cx.b.new_block(), cx.b.new_block(), cx.b.new_block());
+                cx.b.jump(join);
+                cx.b.seal(handler);
+                cx.b.switch_to(handler);
+                let class = cx.lit(V::class(ClassId::STANDARD_ERROR));
+                let m = self.send(cx, class, intern("==="), &[exc], false, false);
+                cx.b.branch(m, hit, miss);
+                cx.b.seal(hit);
+                cx.b.seal(miss);
+                cx.b.switch_to(miss);
+                cx.reraise(exc);
+                cx.b.switch_to(hit);
+                let v = self.expr(cx, rescue_expression)?;
+                cx.b.def_var(tmp, v);
+                cx.b.jump(join);
+                cx.b.seal(join);
+                cx.b.switch_to(join);
+                Ok(cx.b.use_var(tmp))
+            }
+            Kind::RetryNode => {
+                let Some((body, ensures)) = cx.retry else { return self.unsupported(n, "retry outside of a rescue clause") };
+                self.run_ensures(cx, ensures)?;
+                cx.b.jump(body);
+                cx.dead_block();
+                Ok(cx.nil())
+            }
             Kind::ReturnNode { arguments } => {
-                let v = self.jump_value(cx, n, arguments)?.unwrap_or_else(|| cx.nil());
+                let v = match arguments.as_deref() {
+                    None => cx.nil(),
+                    Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) if arguments.len() == 1 => self.expr(cx, &arguments[0])?,
+                    Some(_) => return self.unsupported(n, "return with several values"),
+                };
+                self.run_ensures(cx, 0)?;
                 cx.b.ret(v);
                 cx.dead_block();
                 Ok(cx.nil())
@@ -179,6 +259,9 @@ impl Compiler<'_> {
                 if arguments.is_some() {
                     return self.unsupported(n, "break / next with a value");
                 }
+                // The ensure clauses entered inside the loop run first.
+                let keep = cx.ensures.iter().take_while(|e| e.loops < cx.loops.len()).count();
+                self.run_ensures(cx, keep)?;
                 cx.b.jump(if matches!(n.kind, Kind::BreakNode { .. }) { brk } else { next });
                 cx.dead_block();
                 Ok(cx.nil())
@@ -202,10 +285,9 @@ impl Compiler<'_> {
                 }
                 let id = FuncId(self.funcs.len() as u32);
                 self.funcs.push(None);
-                let fname = self.name(*name).to_string();
-                let f = self.function(&fname, &params, locals, body.as_deref())?;
+                let f = self.function(self.name(*name), &params, locals, body.as_deref())?;
                 self.funcs[id.0 as usize] = Some(f);
-                cx.b.push(Insn::DefineMethod { mid: intern(&fname), func: id });
+                cx.b.push(Insn::DefineMethod { mid: intern(self.name(*name)), func: id });
                 Ok(cx.nil()) // should be the Symbol of the name
             }
             Kind::CallNode { receiver, name, arguments, block, .. } => {
@@ -226,17 +308,18 @@ impl Compiler<'_> {
                         args.push(self.expr(cx, a)?);
                     }
                 }
-                Ok(self.send(cx, recv, intern(self.name(*name)), &args, receiver.is_some()))
+                let vcall = n.flags & pa::CALL_NODE_FLAGS_VARIABLE_CALL != 0;
+                Ok(self.send(cx, recv, intern(self.name(*name)), &args, receiver.is_some(), vcall))
             }
             k => self.unsupported(n, pa::kind_name(k)),
         }
     }
 
     /// `recv.mid(args)`; `binop`: an operator with its own instruction may use it.
-    fn send(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], binop: bool) -> Value {
+    fn send(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], binop: bool, vcall: bool) -> Value {
         if binop && args.len() == 1 && (mid.0 as usize) < BINOP_NAMES.len() {
             let (a, b) = (recv, args[0]);
-            return cx.b.ins(|d| match mid.0 {
+            return cx.ins(|d| match mid.0 {
                 0 => Insn::Plus(d, a, b),
                 1 => Insn::Minus(d, a, b),
                 2 => Insn::Mult(d, a, b),
@@ -250,19 +333,10 @@ impl Compiler<'_> {
         let args = cx.b.list(args);
         let cache = self.ncaches;
         self.ncaches += 1;
-        cx.b.ins(|dst| Insn::Send { dst, recv, mid, args, cache })
+        cx.ins(|dst| Insn::Send { dst, recv, mid, args, cache, vcall })
     }
 
-    /// The value of `return x` (`None` for a bare `return`).
-    fn jump_value(&mut self, cx: &mut Cx, n: &Node, arguments: &Option<Box<Node>>) -> Result<Option<Value>> {
-        let Some(a) = arguments else { return Ok(None) };
-        match &a.kind {
-            Kind::ArgumentsNode { arguments } if arguments.len() == 1 => Ok(Some(self.expr(cx, &arguments[0])?)),
-            _ => self.unsupported(n, "return with several values"),
-        }
-    }
-
-    fn and_or(&mut self, cx: &mut Cx, left: &Node, right: &Node, and: bool) -> Result<Value> {
+    fn and_or(&mut self, cx: &mut Cx<'a>, left: &'a Node, right: &'a Node, and: bool) -> Result<Value> {
         let tmp = cx.temp();
         let l = self.expr(cx, left)?;
         cx.b.def_var(tmp, l);
@@ -279,7 +353,7 @@ impl Compiler<'_> {
     }
 
     /// `if` (`positive`) or `unless`.
-    fn if_(&mut self, cx: &mut Cx, pred: &Node, then: &Option<Box<Node>>, els: &Option<Box<Node>>, positive: bool) -> Result<Value> {
+    fn if_(&mut self, cx: &mut Cx<'a>, pred: &'a Node, then: Option<&'a Node>, els: Option<&'a Node>, positive: bool) -> Result<Value> {
         let tmp = cx.temp();
         let c = self.expr(cx, pred)?;
         let (then_b, else_b, join) = (cx.b.new_block(), cx.b.new_block(), cx.b.new_block());
@@ -298,7 +372,7 @@ impl Compiler<'_> {
     }
 
     /// `while` (`positive`) or `until`.
-    fn while_(&mut self, cx: &mut Cx, n: &Node, pred: &Node, body: &Option<Box<Node>>, positive: bool) -> Result<Value> {
+    fn while_(&mut self, cx: &mut Cx<'a>, n: &Node, pred: &'a Node, body: Option<&'a Node>, positive: bool) -> Result<Value> {
         if n.flags & pa::LOOP_FLAGS_BEGIN_MODIFIER != 0 {
             return self.unsupported(n, "begin ... end while");
         }
@@ -317,5 +391,117 @@ impl Compiler<'_> {
         cx.b.seal(exit);
         cx.b.switch_to(exit);
         Ok(cx.nil())
+    }
+
+    /// Compiles the bodies of `ensures[keep..]`, innermost first, for a jump that leaves them.
+    /// Each runs in the context outside of its `begin`.
+    fn run_ensures(&mut self, cx: &mut Cx<'a>, keep: usize) -> Result<()> {
+        let left = cx.ensures.split_off(keep);
+        for (i, e) in left.iter().enumerate().rev() {
+            cx.ensures.extend_from_slice(&left[..i]);
+            let handlers = cx.handlers.split_off(e.handlers);
+            let loops = cx.loops.split_off(e.loops);
+            let r = self.opt(cx, e.body);
+            cx.handlers.extend(handlers);
+            cx.loops.extend(loops);
+            cx.ensures.truncate(keep);
+            r?;
+        }
+        cx.ensures.extend(left);
+        Ok(())
+    }
+
+    /// `begin body rescue ... else ... ensure ... end`
+    fn begin(&mut self, cx: &mut Cx<'a>, body: Option<&'a Node>, rescue: Option<&'a Node>, els: Option<&'a Node>, ensure: Option<&'a Node>) -> Result<Value> {
+        let Some(ensure) = ensure else { return self.begin_rescue(cx, body, rescue, els) };
+        let Kind::EnsureNode { statements } = &ensure.kind else { return self.unsupported(ensure, pa::kind_name(&ensure.kind)) };
+        let ensure_body = statements.as_deref();
+        let (handler, exc) = cx.b.new_handler_block();
+        cx.ensures.push(Ensure { body: ensure_body, handlers: cx.handlers.len(), loops: cx.loops.len() });
+        cx.handlers.push(handler);
+        let v = self.begin_rescue(cx, body, rescue, els);
+        cx.handlers.pop();
+        cx.ensures.pop();
+        let v = v?;
+        // No exception: the clause, then on with the value of the body.
+        self.opt(cx, ensure_body)?;
+        let after = cx.b.current();
+        // An exception: the clause, then the exception again.
+        cx.b.seal(handler);
+        cx.b.switch_to(handler);
+        self.opt(cx, ensure_body)?;
+        cx.reraise(exc);
+        cx.b.switch_to(after);
+        Ok(v)
+    }
+
+    fn begin_rescue(&mut self, cx: &mut Cx<'a>, body: Option<&'a Node>, rescue: Option<&'a Node>, els: Option<&'a Node>) -> Result<Value> {
+        let Some(rescue) = rescue else { return self.opt(cx, body) };
+        let tmp = cx.temp();
+        // `retry` jumps here, so the block is sealed only after the clauses.
+        let start = cx.b.new_block();
+        cx.b.jump(start);
+        cx.b.switch_to(start);
+        let (handler, exc) = cx.b.new_handler_block();
+        cx.handlers.push(handler);
+        let v = self.opt(cx, body);
+        cx.handlers.pop();
+        let mut v = v?;
+        if let Some(els) = els {
+            v = self.expr(cx, els)?; // not protected by the rescue clauses
+        }
+        cx.b.def_var(tmp, v);
+        let join = cx.b.new_block();
+        cx.b.jump(join);
+
+        cx.b.seal(handler);
+        cx.b.switch_to(handler);
+        let outer_retry = cx.retry.replace((start, cx.ensures.len()));
+        let mut clause = Some(rescue);
+        while let Some(c) = clause {
+            let Kind::RescueNode { exceptions, reference, statements, subsequent } = &c.kind else { return self.unsupported(c, pa::kind_name(&c.kind)) };
+            // The clause takes the exception if `class === exc` for one of its classes.
+            let (hit, miss) = (cx.b.new_block(), cx.b.new_block());
+            let eqq = intern("===");
+            if exceptions.is_empty() {
+                let class = cx.lit(V::class(ClassId::STANDARD_ERROR));
+                let m = self.send(cx, class, eqq, &[exc], false, false);
+                cx.b.branch(m, hit, miss);
+            }
+            for (i, e) in exceptions.iter().enumerate() {
+                let class = self.expr(cx, e)?;
+                let m = self.send(cx, class, eqq, &[exc], false, false);
+                if i + 1 == exceptions.len() {
+                    cx.b.branch(m, hit, miss);
+                } else {
+                    let next = cx.b.new_block();
+                    cx.b.branch(m, hit, next);
+                    cx.b.seal(next);
+                    cx.b.switch_to(next);
+                }
+            }
+            cx.b.seal(hit);
+            cx.b.seal(miss);
+            cx.b.switch_to(hit);
+            match reference.as_deref() {
+                None => {}
+                Some(r @ Node { kind: Kind::LocalVariableTargetNode { name, depth }, .. }) => {
+                    let var = self.var(cx, r, *name, *depth)?;
+                    cx.b.def_var(var, exc);
+                }
+                Some(r) => return self.unsupported(r, "rescue => (something other than a local variable)"),
+            }
+            let v = self.opt(cx, statements.as_deref())?;
+            cx.b.def_var(tmp, v);
+            cx.b.jump(join);
+            cx.b.switch_to(miss);
+            clause = subsequent.as_deref();
+        }
+        cx.reraise(exc); // no clause took it
+        cx.retry = outer_retry;
+        cx.b.seal(start);
+        cx.b.seal(join);
+        cx.b.switch_to(join);
+        Ok(cx.b.use_var(tmp))
     }
 }

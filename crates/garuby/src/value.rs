@@ -1,29 +1,68 @@
 //! Tagged VALUE.  Only immediates exist so far: Fixnum (63 bits, low bit 1 as in CRuby), nil,
-//! true, false and the main object.  Heap objects come with the GC.
+//! true, false and the main object.  Heap objects come with the runtime; until then a class and
+//! an exception are an index into a table of the VM, tagged as an immediate.
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Value(u64);
 
+/// An index into the VM's class table.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Class {
-    Object,
-    Integer,
-    NilClass,
-    TrueClass,
-    FalseClass,
+pub struct ClassId(pub u32);
+
+/// The classes that exist at boot: (name, superclass).  `ClassId(i)` is entry `i`.
+pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 17] = [
+    ("Object", None),
+    ("Class", Some(ClassId::OBJECT)),
+    ("Integer", Some(ClassId::OBJECT)),
+    ("NilClass", Some(ClassId::OBJECT)),
+    ("TrueClass", Some(ClassId::OBJECT)),
+    ("FalseClass", Some(ClassId::OBJECT)),
+    ("Exception", Some(ClassId::OBJECT)),
+    ("ScriptError", Some(ClassId::EXCEPTION)),
+    ("NotImplementedError", Some(ClassId::SCRIPT_ERROR)),
+    ("SystemStackError", Some(ClassId::EXCEPTION)),
+    ("StandardError", Some(ClassId::EXCEPTION)),
+    ("ArgumentError", Some(ClassId::STANDARD_ERROR)),
+    ("NameError", Some(ClassId::STANDARD_ERROR)),
+    ("NoMethodError", Some(ClassId::NAME_ERROR)),
+    ("RuntimeError", Some(ClassId::STANDARD_ERROR)),
+    ("TypeError", Some(ClassId::STANDARD_ERROR)),
+    ("ZeroDivisionError", Some(ClassId::STANDARD_ERROR)),
+];
+
+impl ClassId {
+    pub const OBJECT: ClassId = ClassId(0);
+    pub const CLASS: ClassId = ClassId(1);
+    pub const INTEGER: ClassId = ClassId(2);
+    pub const NIL_CLASS: ClassId = ClassId(3);
+    pub const TRUE_CLASS: ClassId = ClassId(4);
+    pub const FALSE_CLASS: ClassId = ClassId(5);
+    pub const EXCEPTION: ClassId = ClassId(6);
+    pub const SCRIPT_ERROR: ClassId = ClassId(7);
+    pub const NOT_IMPLEMENTED_ERROR: ClassId = ClassId(8);
+    pub const SYSTEM_STACK_ERROR: ClassId = ClassId(9);
+    pub const STANDARD_ERROR: ClassId = ClassId(10);
+    pub const ARGUMENT_ERROR: ClassId = ClassId(11);
+    pub const NAME_ERROR: ClassId = ClassId(12);
+    pub const NO_METHOD_ERROR: ClassId = ClassId(13);
+    pub const RUNTIME_ERROR: ClassId = ClassId(14);
+    pub const TYPE_ERROR: ClassId = ClassId(15);
+    pub const ZERO_DIVISION_ERROR: ClassId = ClassId(16);
 }
 
-impl Class {
-    pub fn name(self) -> &'static str {
-        match self {
-            Class::Object => "Object",
-            Class::Integer => "Integer",
-            Class::NilClass => "NilClass",
-            Class::TrueClass => "TrueClass",
-            Class::FalseClass => "FalseClass",
-        }
-    }
+pub enum Kind {
+    Fixnum,
+    Nil,
+    True,
+    False,
+    Main,
+    Class(ClassId),
+    /// An index into the VM's exception table.
+    Exception(u32),
 }
+
+const TAG_CLASS: u64 = 0x2c;
+const TAG_EXCEPTION: u64 = 0x3c;
 
 impl Value {
     pub const FALSE: Value = Value(0x00);
@@ -39,6 +78,8 @@ impl Value {
         (Self::FIXNUM_MIN..=Self::FIXNUM_MAX).contains(&n).then_some(Value(((n as u64) << 1) | 1))
     }
     pub fn bool(b: bool) -> Value { if b { Value::TRUE } else { Value::FALSE } }
+    pub const fn class(id: ClassId) -> Value { Value((id.0 as u64) << 8 | TAG_CLASS) }
+    pub fn exception(index: u32) -> Value { Value((index as u64) << 8 | TAG_EXCEPTION) }
 
     pub fn is_fixnum(self) -> bool { self.0 & 1 == 1 }
     pub fn both_fixnum(self, o: Value) -> bool { self.0 & o.0 & 1 == 1 }
@@ -53,27 +94,32 @@ impl Value {
     /// Signed order of two Fixnums (the tag does not change it).
     pub fn fix_cmp(self, o: Value) -> std::cmp::Ordering { (self.0 as i64).cmp(&(o.0 as i64)) }
 
-    pub fn class(self) -> Class {
+    pub fn kind(self) -> Kind {
         if self.is_fixnum() {
-            return Class::Integer;
+            return Kind::Fixnum;
         }
-        match self {
-            Value::NIL => Class::NilClass,
-            Value::TRUE => Class::TrueClass,
-            Value::FALSE => Class::FalseClass,
-            _ => Class::Object,
+        match self.0 & 0xff {
+            TAG_CLASS => Kind::Class(ClassId((self.0 >> 8) as u32)),
+            TAG_EXCEPTION => Kind::Exception((self.0 >> 8) as u32),
+            _ => match self {
+                Value::NIL => Kind::Nil,
+                Value::TRUE => Kind::True,
+                Value::FALSE => Kind::False,
+                _ => Kind::Main,
+            },
         }
     }
 
-    pub fn inspect(self) -> String {
-        if self.is_fixnum() {
-            return self.as_fixnum().to_string();
-        }
-        match self {
-            Value::NIL => "nil".into(),
-            Value::TRUE => "true".into(),
-            Value::FALSE => "false".into(),
-            _ => "main".into(),
+    /// How a value that can be a `lit` operand prints in the disassembly.
+    pub fn literal_inspect(self) -> String {
+        match self.kind() {
+            Kind::Fixnum => self.as_fixnum().to_string(),
+            Kind::Nil => "nil".into(),
+            Kind::True => "true".into(),
+            Kind::False => "false".into(),
+            Kind::Class(c) => BUILTIN_CLASSES.get(c.0 as usize).map_or_else(|| format!("class#{}", c.0), |c| c.0.to_string()),
+            Kind::Main => "main".into(),
+            Kind::Exception(i) => format!("exception#{i}"),
         }
     }
 }

@@ -22,13 +22,16 @@ fn ruby_programs() {
             n += 1;
         }
     }
-    assert!(n >= 3, "only {n} programs found");
+    assert!(n >= 4, "only {n} programs found");
 }
 
 #[test]
 fn errors() {
     for (src, msg) in [
-        ("foo", "undefined method 'foo' for main:Object (NoMethodError)"),
+        ("foo", "undefined local variable or method 'foo' for main:Object (NameError)"),
+        ("foo()", "undefined method 'foo' for main:Object (NoMethodError)"),
+        ("raise", "unhandled exception (RuntimeError)"),
+        ("begin; raise ArgumentError; ensure; p 1; end", "ArgumentError (ArgumentError)"),
         ("def f(a) a end; f", "wrong number of arguments (given 0, expected 1) (ArgumentError)"),
         ("p 1 / 0", "divided by 0 (ZeroDivisionError)"),
         ("def f(n) f(n) end; f(1)", "stack level too deep (SystemStackError)"),
