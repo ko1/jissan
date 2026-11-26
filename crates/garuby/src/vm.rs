@@ -87,6 +87,8 @@ pub struct Args {
     pub at: usize,
     pub argc: usize,
     pub blk: Blk,
+    /// The last argument is the Hash of keyword arguments of the call (`f(a, k: 1)`).
+    pub kw: bool,
 }
 
 impl Args {
@@ -574,11 +576,14 @@ impl<'p> Vm<'p> {
     // --- calls
 
     /// Calls `m` with arguments that are not in registers; `top` is the first free slot.
-    pub(crate) fn call(&mut self, m: Method, recv: Value, args: &[Value], blk: Blk, top: usize) -> Result {
+    pub(crate) fn call(&mut self, m: Method, recv: Value, args: &[Value], blk: Blk, top: usize) -> Result { self.call_kw(m, recv, args, blk, false, top) }
+
+    /// `call`; `kw`: the last argument is the Hash of keyword arguments.
+    pub(crate) fn call_kw(&mut self, m: Method, recv: Value, args: &[Value], blk: Blk, kw: bool, top: usize) -> Result {
         self.reserve(top + 1 + args.len());
         self.regs[top] = recv;
         self.regs[top + 1..top + 1 + args.len()].copy_from_slice(args);
-        self.invoke(m, Args { at: top, argc: args.len(), blk })
+        self.invoke(m, Args { at: top, argc: args.len(), blk, kw })
     }
 
     /// Calls `m` on the receiver and arguments in registers `a.at ..`.
@@ -588,18 +593,32 @@ impl<'p> Vm<'p> {
             Method::Func(id, owner, mid) => {
                 let code = &self.prog.codes[id.0 as usize];
                 self.reserve(a.at + (code.nregs + code.nenv) as usize);
+                // The keyword arguments go to the last parameter of a method that takes them;
+                // to one that does not, they are a positional Hash.
+                let mut argc = a.argc;
+                let keywords = if code.kw && a.kw && argc > 0 {
+                    argc -= 1;
+                    self.regs[a.at + 1 + argc]
+                } else {
+                    Value::UNDEF
+                };
+                let npos = code.nparams as usize - code.kw as usize;
+                let end = a.at + 1 + argc;
                 if code.rest {
                     // The arguments past the positional parameters become an Array.
-                    let fixed = code.nparams as usize - 1;
-                    Self::check_arity(a.argc, code.nrequired, u32::MAX)?;
-                    let extra = self.regs[a.at + 1 + fixed.min(a.argc)..a.top()].to_vec();
-                    if a.argc < fixed {
-                        self.regs[a.top()..a.at + 1 + fixed].fill(Value::UNDEF);
+                    let fixed = npos - 1;
+                    Self::check_arity(argc, code.nrequired, u32::MAX)?;
+                    let extra = self.regs[a.at + 1 + fixed.min(argc)..end].to_vec();
+                    if argc < fixed {
+                        self.regs[end..a.at + 1 + fixed].fill(Value::UNDEF);
                     }
                     self.regs[a.at + 1 + fixed] = self.new_array(extra);
                 } else {
-                    Self::check_arity(a.argc, code.nrequired, code.nparams)?;
-                    self.regs[a.top()..a.at + 1 + code.nparams as usize].fill(Value::UNDEF);
+                    Self::check_arity(argc, code.nrequired, npos as u32)?;
+                    self.regs[end..a.at + 1 + npos].fill(Value::UNDEF);
+                }
+                if code.kw {
+                    self.regs[a.at + 1 + npos] = keywords;
                 }
                 // The other registers start nil: a value left by an earlier frame is no root.
                 self.regs[a.at + 1 + code.nparams as usize..a.at + (code.nregs + code.nenv) as usize].fill(Value::NIL);
@@ -642,6 +661,12 @@ impl<'p> Vm<'p> {
     pub(crate) fn send_with_block(&mut self, recv: Value, mid: Sym, args: &[Value], blk: Blk, top: usize) -> Result {
         let m = self.find_method(recv, mid, false)?;
         self.call(m, recv, args, blk, top)
+    }
+
+    /// A send from a builtin that passes on its own arguments' keywords (`Class#new`, `send`).
+    pub(crate) fn send_passing(&mut self, recv: Value, mid: Sym, args: &[Value], a: &Args) -> Result {
+        let m = self.find_method(recv, mid, false)?;
+        self.call_kw(m, recv, args, a.blk, a.kw, a.top())
     }
 
     /// Calls the block `h`: missing arguments are nil, extra ones are dropped, and one Array
@@ -687,7 +712,7 @@ impl<'p> Vm<'p> {
     /// `block` or else the block `pass`.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    fn call_site(&mut self, m: Method, recv: Value, args: &[bassan::Value], block: Option<FuncId>, pass: Blk, base: usize, env: usize, top: usize, fr: Frame, splat: bool) -> Result {
+    fn call_site(&mut self, m: Method, recv: Value, args: &[bassan::Value], block: Option<FuncId>, pass: Blk, base: usize, env: usize, top: usize, fr: Frame, splat: bool, kw: bool) -> Result {
         let blk = match block {
             Some(func) => {
                 self.blocks.push(BlockRef { func, self_v: self.regs[base], env, outer: fr.blk, home: fr.home, method: fr.method });
@@ -709,7 +734,7 @@ impl<'p> Vm<'p> {
             args.len()
         };
         self.regs[top] = recv;
-        let v = self.invoke(m, Args { at: top, argc, blk });
+        let v = self.invoke(m, Args { at: top, argc, blk, kw });
         if block.is_none() {
             return v;
         }
@@ -876,13 +901,13 @@ impl<'p> Vm<'p> {
                     self.caches[site as usize] = Cache { serial: self.serial, class, method: m };
                     m
                 };
-                (d, self.call_site(m, r, s.args.get(pool), s.block, NO_BLOCK, base, env, top, fr, s.splat)?)
+                (d, self.call_site(m, r, s.args.get(pool), s.block, NO_BLOCK, base, env, top, fr, s.splat, s.kw)?)
             }
             Op::Super(d, site) => {
                 let s = prog.sites[site as usize];
                 let r = reg!(0);
                 let m = self.find_super(r, fr.method)?;
-                (d, self.call_site(m, r, s.args.get(pool), s.block, fr.blk, base, env, top, fr, false)?)
+                (d, self.call_site(m, r, s.args.get(pool), s.block, fr.blk, base, env, top, fr, false, false)?)
             }
             Op::InvokeBlock(d, start, len) => {
                 let mut argv = std::mem::take(&mut self.scratch);
@@ -944,6 +969,23 @@ impl<'p> Vm<'p> {
             Op::NewArray(d, start, len) => {
                 let elems = pool[start as usize..(start + len) as usize].iter().map(|a| reg!(a.0)).collect();
                 (d, self.new_array(elems))
+            }
+            Op::NewHash(d, start, len) => {
+                // Each insertion may run Ruby code (a key's `hash`): the Hash is rooted, and the
+                // keys and values are read from the registers each time.
+                let h = self.new_hash();
+                let r = self.push_root(h);
+                let mut result = Ok(());
+                for pair in pool[start as usize..(start + len) as usize].chunks(2) {
+                    let (k, v) = (reg!(pair[0].0), reg!(pair[1].0));
+                    if let Err(e) = self.hash_set(self.root(r), k, v, top) {
+                        result = Err(e);
+                        break;
+                    }
+                }
+                let h = self.pop_root();
+                result?;
+                (d, h)
             }
             Op::SplatArray(d, v) => {
                 let x = reg!(v);

@@ -15,6 +15,7 @@
 //!
 //! Classes and modules are not on this heap (vm.rs `Vm::classes`): they do not move.
 
+use crate::hash::RHash;
 use crate::insn::Sym;
 use crate::value::{ClassId, Value};
 
@@ -54,6 +55,7 @@ pub enum Body {
     Array(Vec<Value>),
     /// (begin, end, the end is excluded)
     Range(Value, Value, bool),
+    Hash(Box<RHash>),
     Exception(ExceptionData),
     /// During a collection: the object was copied to this index.
     Moved(u32),
@@ -84,6 +86,7 @@ impl Object {
                 f(b);
                 f(e);
             }
+            Body::Hash(h) => h.each_value_mut(f),
             Body::Exception(e) => {
                 if let Some(j) = &mut e.jump {
                     f(&mut j.value);
@@ -133,6 +136,7 @@ fn object_bytes(o: &Object) -> usize {
         Body::String(b) => b.capacity(),
         Body::Array(a) => a.capacity() * size_of::<Value>(),
         Body::Exception(e) => e.msg.capacity() + e.backtrace.capacity() * size_of::<Place>(),
+        Body::Hash(h) => size_of::<crate::hash::RHash>() + h.bytes(),
         Body::Plain | Body::Range(..) | Body::Moved(_) => 0,
     };
     size_of::<Object>() + o.ivars.capacity() * size_of::<(Sym, Value)>() + payload

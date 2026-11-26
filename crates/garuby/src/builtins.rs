@@ -11,6 +11,7 @@ use std::io::Write;
 
 pub fn define(vm: &mut Vm) {
     crate::array::define(vm);
+    crate::hash::define(vm);
     kernel(vm);
     classes(vm);
     integer(vm);
@@ -60,7 +61,7 @@ fn kernel(vm: &mut Vm) {
         }
         let name = vm.name_arg(&a, 0)?;
         let args: Vec<Value> = (1..a.argc).map(|i| vm.arg(&a, i)).collect();
-        vm.send_with_block(vm.recv(&a), name, &args, a.blk, a.top())
+        vm.send_passing(vm.recv(&a), name, &args, &a)
     };
     vm.def(kernel, "send", -1, send);
     vm.def(kernel, "__send__", -1, send);
@@ -130,6 +131,19 @@ fn kernel(vm: &mut Vm) {
         Ok(v)
     });
     vm.def(kernel, "freeze", 0, |vm, a| Ok(vm.recv(&a)));
+    vm.def(kernel, "hash", 0, |vm, a| {
+        let h = vm.key_hash(vm.recv(&a), a.top())?;
+        Ok(Value::fixnum((h >> 2) as i64).unwrap())
+    });
+    vm.def(kernel, "object_id", 0, |vm, a| {
+        let s = vm.recv(&a);
+        Ok(Value::fixnum(match s.kind() {
+            Kind::Fixnum => 2 * s.as_fixnum() + 1,
+            Kind::Object(_) => 8 * vm.heap.get(s).id as i64,
+            _ => s.raw() as i64 >> 1,
+        })
+        .unwrap())
+    });
     vm.def(kernel, "loop", 0, |vm, a| {
         need_block(&a, "loop")?;
         loop {
@@ -241,6 +255,8 @@ fn classes(vm: &mut Vm) {
             Body::String(Vec::new())
         } else if vm.subclass_of(c, ClassId::ARRAY) {
             Body::Array(Vec::new())
+        } else if vm.subclass_of(c, ClassId::HASH) {
+            Body::Hash(Box::default())
         } else if [ClassId::INTEGER, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS, ClassId::CLASS, ClassId::MODULE, ClassId::RANGE].iter().any(|&b| vm.subclass_of(c, b)) {
             return err(ClassId::NO_METHOD_ERROR, format!("undefined method 'new' for class {}", vm.class_name(c)));
         } else {
@@ -249,7 +265,7 @@ fn classes(vm: &mut Vm) {
         let obj = vm.heap.alloc(Object::new(c, body));
         let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
         vm.push_root(obj);
-        let r = vm.send_with_block(obj, intern("initialize"), &args, a.blk, a.top());
+        let r = vm.send_passing(obj, intern("initialize"), &args, &a);
         let obj = vm.pop_root();
         r?;
         Ok(obj)

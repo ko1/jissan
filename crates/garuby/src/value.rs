@@ -12,7 +12,7 @@ pub struct Value(u64);
 pub struct ClassId(pub u32);
 
 /// The classes that exist at boot: (name, superclass).  `ClassId(i)` is entry `i`.
-pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 30] = [
+pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 31] = [
     ("Object", None),
     ("Class", Some(ClassId::MODULE)),
     ("Integer", Some(ClassId::OBJECT)),
@@ -44,6 +44,7 @@ pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 30] = [
     ("RangeError", Some(ClassId::STANDARD_ERROR)),
     ("KeyError", Some(ClassId::INDEX_ERROR)),
     ("StopIteration", Some(ClassId::INDEX_ERROR)),
+    ("Hash", Some(ClassId::OBJECT)),
 ];
 
 /// The entries of `BUILTIN_CLASSES` that are modules.
@@ -80,6 +81,7 @@ impl ClassId {
     pub const RANGE_ERROR: ClassId = ClassId(27);
     pub const KEY_ERROR: ClassId = ClassId(28);
     pub const STOP_ITERATION: ClassId = ClassId(29);
+    pub const HASH: ClassId = ClassId(30);
 }
 
 pub enum Kind {
@@ -120,6 +122,8 @@ impl Value {
     #[inline]
     pub fn object_parts(self) -> Option<(u32, u16)> { (self.0 & 0xff == TAG_OBJECT).then_some(((self.0 >> 24) as u32, (self.0 >> 8) as u16)) }
     pub fn is_object(self) -> bool { self.0 & 0xff == TAG_OBJECT }
+    /// The bits, for the hash of an immediate.
+    pub fn raw(self) -> u64 { self.0 }
     pub fn symbol(s: Sym) -> Value { Value((s.0 as u64) << 8 | TAG_SYMBOL) }
 
     pub fn is_fixnum(self) -> bool { self.0 & 1 == 1 }

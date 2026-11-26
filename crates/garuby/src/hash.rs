@@ -1,0 +1,487 @@
+//! Hash: entries in insertion order, and an index from the hash of a key to its entries.
+//!
+//! The hash of a key is computed in Rust for Integers, Symbols, Strings and Arrays of them, and
+//! from the object id for an object (ids do not change when objects move, heap.rs).  An object
+//! whose class defines `hash` / `eql?` is asked in Ruby, which may collect: the Hash and the key
+//! are on `Vm::roots` while that runs, and every entry is read again after it.
+
+use crate::heap::{Body, Object};
+use crate::insn::intern;
+use crate::value::{ClassId, Kind, Value, symbol_inspect};
+use crate::vm::{Args, Builtin, Method, NO_BLOCK, Result, Vm, err};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone)]
+pub struct RHash {
+    /// (key, value, hash of the key); a deleted entry has the key `Value::UNDEF`.
+    entries: Vec<(Value, Value, u64)>,
+    index: HashMap<u64, Vec<u32>>,
+    live: usize,
+    pub default: Value,
+}
+
+impl Default for RHash {
+    fn default() -> Self { RHash { entries: Vec::new(), index: HashMap::new(), live: 0, default: Value::NIL } }
+}
+
+impl RHash {
+    /// The bytes it counts for in the GC's accounting (heap.rs).
+    pub fn bytes(&self) -> usize { self.entries.capacity() * size_of::<(Value, Value, u64)>() + self.index.capacity() * (size_of::<(u64, Vec<u32>)>() + size_of::<u32>()) }
+
+    pub fn len(&self) -> usize { self.live }
+    pub fn is_empty(&self) -> bool { self.live == 0 }
+
+    /// The live entries, in order.
+    pub fn pairs(&self) -> impl Iterator<Item = (Value, Value)> + '_ { self.entries.iter().filter(|e| e.0 != Value::UNDEF).map(|e| (e.0, e.1)) }
+
+    /// Entry `i` (a position in `entries`, deleted ones included) if it is live.
+    fn entry(&self, i: usize) -> Option<(Value, Value)> { self.entries.get(i).filter(|e| e.0 != Value::UNDEF).map(|e| (e.0, e.1)) }
+
+    pub fn each_value_mut(&mut self, f: &mut impl FnMut(&mut Value)) {
+        for e in &mut self.entries {
+            if e.0 != Value::UNDEF {
+                f(&mut e.0);
+                f(&mut e.1);
+            }
+        }
+        f(&mut self.default);
+    }
+
+    fn insert(&mut self, key: Value, value: Value, hash: u64) {
+        self.entries.push((key, value, hash));
+        self.index.entry(hash).or_default().push(self.entries.len() as u32 - 1);
+        self.live += 1;
+    }
+
+    fn remove(&mut self, i: usize) -> Value {
+        let (_, v, h) = self.entries[i];
+        self.entries[i].0 = Value::UNDEF;
+        self.entries[i].1 = Value::NIL;
+        if let Some(list) = self.index.get_mut(&h) {
+            list.retain(|&j| j as usize != i);
+        }
+        self.live -= 1;
+        if self.live == 0 {
+            self.entries.clear();
+            self.index.clear();
+        }
+        v
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.index.clear();
+        self.live = 0;
+    }
+}
+
+fn mix(mut x: u64) -> u64 {
+    // splitmix64
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+fn bytes_hash(b: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &c in b {
+        h = (h ^ c as u64).wrapping_mul(0x100_0000_01b3);
+    }
+    mix(h)
+}
+
+impl Vm<'_> {
+    pub(crate) fn new_hash(&mut self) -> Value { self.heap.alloc(Object::new(ClassId::HASH, Body::Hash(Box::default()))) }
+
+    pub(crate) fn hash(&self, v: Value) -> Option<&RHash> {
+        match self.heap_body(v) {
+            Some(Body::Hash(h)) => Some(h),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn hash_mut(&mut self, v: Value) -> &mut RHash {
+        match &mut self.heap.get_mut(v).body {
+            Body::Hash(h) => h,
+            _ => unreachable!("not a Hash"),
+        }
+    }
+
+    /// The hash of a key, as `Hash` uses it (and `#hash` returns).
+    pub(crate) fn key_hash(&mut self, k: Value, top: usize) -> Result<u64> {
+        if !k.is_object() {
+            return Ok(mix(k.raw()));
+        }
+        if let Some(b) = self.string_bytes(k) {
+            return Ok(bytes_hash(b));
+        }
+        if self.array(k).is_some() {
+            let r = self.push_root(k);
+            let mut h: u64 = 7;
+            let mut i = 0;
+            let result = loop {
+                let Some(&x) = self.array(self.root(r)).unwrap().get(i) else { break Ok(h) };
+                match self.key_hash(x, top) {
+                    Ok(xh) => h = h.wrapping_mul(31).wrapping_add(xh),
+                    Err(e) => break Err(e),
+                }
+                i += 1;
+            };
+            self.pop_root();
+            return result.map(mix);
+        }
+        match self.lookup(self.class_of(k), intern("hash")) {
+            Some(Method::Builtin(..)) | None => Ok(mix(self.heap.get(k).id)),
+            Some(_) => {
+                let h = self.send(k, intern("hash"), &[], top)?;
+                if !h.is_fixnum() {
+                    return err(ClassId::TYPE_ERROR, "hash must return an Integer");
+                }
+                Ok(mix(h.as_fixnum() as u64))
+            }
+        }
+    }
+
+    /// `a.eql?(b)` as `Hash` compares keys.
+    pub(crate) fn key_eql(&mut self, a: Value, b: Value, top: usize) -> Result<bool> {
+        if a == b {
+            return Ok(true);
+        }
+        if !a.is_object() || !b.is_object() {
+            return Ok(false);
+        }
+        if let (Some(x), Some(y)) = (self.string_bytes(a), self.string_bytes(b)) {
+            return Ok(x == y);
+        }
+        if let (Some(x), Some(y)) = (self.array(a), self.array(b)) {
+            if x.len() != y.len() {
+                return Ok(false);
+            }
+            let n = x.len();
+            let (ra, rb) = (self.push_root(a), self.push_root(b));
+            let mut result = Ok(true);
+            for i in 0..n {
+                let (x, y) = (self.array(self.root(ra)).unwrap()[i], self.array(self.root(rb)).unwrap()[i]);
+                match self.key_eql(x, y, top) {
+                    Ok(true) => {}
+                    other => {
+                        result = other;
+                        break;
+                    }
+                }
+            }
+            self.pop_root();
+            self.pop_root();
+            return result;
+        }
+        match self.lookup(self.class_of(a), intern("eql?")) {
+            Some(Method::Builtin(..)) | None => Ok(false),
+            Some(_) => Ok(self.send(a, intern("eql?"), &[b], top)?.truthy()),
+        }
+    }
+
+    /// The position of the entry of `k` in Hash `h`.
+    fn hash_find(&mut self, h: Value, k: Value, top: usize) -> Result<Option<usize>> {
+        let (rh, rk) = (self.push_root(h), self.push_root(k));
+        let result = self.hash_find_rooted(rh, rk, top);
+        self.pop_root();
+        self.pop_root();
+        result
+    }
+
+    fn hash_find_rooted(&mut self, rh: usize, rk: usize, top: usize) -> Result<Option<usize>> {
+        let kh = self.key_hash(self.root(rk), top)?;
+        let candidates = self.hash(self.root(rh)).unwrap().index.get(&kh).cloned().unwrap_or_default();
+        for i in candidates {
+            let Some((key, _)) = self.hash(self.root(rh)).unwrap().entry(i as usize) else { continue };
+            if self.key_eql(key, self.root(rk), top)? {
+                return Ok(Some(i as usize));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn hash_get(&mut self, h: Value, k: Value, top: usize) -> Result<Option<Value>> {
+        let r = self.push_root(h);
+        let found = self.hash_find(h, k, top);
+        let h = self.root(r);
+        self.pop_root();
+        Ok(found?.map(|i| self.hash(h).unwrap().entries[i].1))
+    }
+
+    /// `h[k] = v`; a String key is copied (as CRuby does, without freezing it).
+    pub(crate) fn hash_set(&mut self, h: Value, k: Value, v: Value, top: usize) -> Result<()> {
+        let (rh, rk, rv) = (self.push_root(h), self.push_root(k), self.push_root(v));
+        let result = (|| {
+            if let Some(i) = self.hash_find_rooted(rh, rk, top)? {
+                let v = self.root(rv);
+                self.hash_mut(self.root(rh)).entries[i].1 = v;
+                return Ok(());
+            }
+            let kh = self.key_hash(self.root(rk), top)?;
+            let key = match self.string_bytes(self.root(rk)) {
+                Some(b) => {
+                    let b = b.to_vec();
+                    self.new_string(b)
+                }
+                None => self.root(rk),
+            };
+            let v = self.root(rv);
+            let h = self.hash_mut(self.root(rh));
+            let before = h.bytes();
+            h.insert(key, v, kh);
+            let grown = h.bytes().saturating_sub(before);
+            self.heap.charge(grown);
+            Ok(())
+        })();
+        self.roots.truncate(rh);
+        result
+    }
+
+    pub(crate) fn hash_delete(&mut self, h: Value, k: Value, top: usize) -> Result<Option<Value>> {
+        let r = self.push_root(h);
+        let found = self.hash_find(h, k, top);
+        let h = self.root(r);
+        self.pop_root();
+        Ok(found?.map(|i| self.hash_mut(h).remove(i)))
+    }
+}
+
+pub fn define(vm: &mut Vm) {
+    let class = ClassId::HASH;
+    vm.def(class, "initialize", -1, |vm, a| {
+        if a.blk != NO_BLOCK {
+            return err(ClassId::NOT_IMPLEMENTED_ERROR, "Hash.new with a block (a default proc) needs Proc, which is not implemented");
+        }
+        let d = if a.argc > 0 { vm.arg(&a, 0) } else { Value::NIL };
+        vm.hash_mut(vm.recv(&a)).default = d;
+        Ok(Value::NIL)
+    });
+    vm.def(class, "[]", 1, |vm, a| {
+        let (h, k) = (vm.recv(&a), vm.arg(&a, 0));
+        match vm.hash_get(h, k, a.top())? {
+            Some(v) => Ok(v),
+            None => Ok(vm.hash(vm.recv(&a)).unwrap().default),
+        }
+    });
+    let store: Builtin = |vm, a| {
+        let (h, k, v) = (vm.recv(&a), vm.arg(&a, 0), vm.arg(&a, 1));
+        vm.hash_set(h, k, v, a.top())?;
+        Ok(vm.arg(&a, 1))
+    };
+    vm.def(class, "[]=", 2, store);
+    vm.def(class, "store", 2, store);
+    vm.def(class, "fetch", -1, |vm, a| {
+        let (h, k) = (vm.recv(&a), vm.arg(&a, 0));
+        if let Some(v) = vm.hash_get(h, k, a.top())? {
+            return Ok(v);
+        }
+        if a.blk != NO_BLOCK {
+            let k = vm.arg(&a, 0);
+            return vm.yield_block(&a, &[k]);
+        }
+        if a.argc > 1 {
+            return Ok(vm.arg(&a, 1));
+        }
+        let k = vm.arg(&a, 0);
+        let s = vm.send(k, intern("inspect"), &[], a.top())?;
+        err(ClassId::KEY_ERROR, format!("key not found: {}", String::from_utf8_lossy(vm.string_bytes(s).unwrap_or(b"?"))))
+    });
+    let has: Builtin = |vm, a| {
+        let (h, k) = (vm.recv(&a), vm.arg(&a, 0));
+        Ok(Value::bool(vm.hash_get(h, k, a.top())?.is_some()))
+    };
+    vm.def(class, "key?", 1, has);
+    vm.def(class, "has_key?", 1, has);
+    vm.def(class, "include?", 1, has);
+    vm.def(class, "member?", 1, has);
+    vm.def(class, "delete", 1, |vm, a| {
+        let (h, k) = (vm.recv(&a), vm.arg(&a, 0));
+        Ok(vm.hash_delete(h, k, a.top())?.unwrap_or(Value::NIL))
+    });
+    let size: Builtin = |vm, a| Ok(Value::fixnum(vm.hash(vm.recv(&a)).unwrap().len() as i64).unwrap());
+    vm.def(class, "size", 0, size);
+    vm.def(class, "length", 0, size);
+    vm.def(class, "empty?", 0, |vm, a| Ok(Value::bool(vm.hash(vm.recv(&a)).unwrap().is_empty())));
+    vm.def(class, "keys", 0, |vm, a| {
+        let k = vm.hash(vm.recv(&a)).unwrap().pairs().map(|p| p.0).collect();
+        Ok(vm.new_array(k))
+    });
+    vm.def(class, "values", 0, |vm, a| {
+        let v = vm.hash(vm.recv(&a)).unwrap().pairs().map(|p| p.1).collect();
+        Ok(vm.new_array(v))
+    });
+    vm.def(class, "to_a", 0, |vm, a| {
+        let pairs: Vec<(Value, Value)> = vm.hash(vm.recv(&a)).unwrap().pairs().collect();
+        let arrs = pairs.into_iter().map(|(k, v)| vm.new_array(vec![k, v])).collect();
+        Ok(vm.new_array(arrs))
+    });
+    vm.def(class, "to_h", 0, |vm, a| Ok(vm.recv(&a)));
+    vm.def(class, "default", 0, |vm, a| Ok(vm.hash(vm.recv(&a)).unwrap().default));
+    vm.def(class, "default=", 1, |vm, a| {
+        let d = vm.arg(&a, 0);
+        vm.hash_mut(vm.recv(&a)).default = d;
+        Ok(d)
+    });
+    vm.def(class, "clear", 0, |vm, a| {
+        vm.hash_mut(vm.recv(&a)).clear();
+        Ok(vm.recv(&a))
+    });
+    // Iteration: entry by entry, the Hash read again after each `yield`.
+    fn each(vm: &mut Vm, a: &Args, what: u8) -> Result {
+        need_block(a)?;
+        let mut i = 0;
+        loop {
+            let h = vm.hash(vm.recv(a)).unwrap();
+            if i >= h.entries.len() {
+                break;
+            }
+            if let Some((k, v)) = h.entry(i) {
+                match what {
+                    0 => {
+                        let pair = vm.new_array(vec![k, v]);
+                        vm.yield_block(a, &[pair])?
+                    }
+                    1 => vm.yield_block(a, &[k])?,
+                    _ => vm.yield_block(a, &[v])?,
+                };
+            }
+            i += 1;
+        }
+        Ok(vm.recv(a))
+    }
+    vm.def(class, "each", 0, |vm, a| each(vm, &a, 0));
+    vm.def(class, "each_pair", 0, |vm, a| each(vm, &a, 0));
+    vm.def(class, "each_key", 0, |vm, a| each(vm, &a, 1));
+    vm.def(class, "each_value", 0, |vm, a| each(vm, &a, 2));
+    let inspect: Builtin = |vm, a| {
+        let mut out = b"{".to_vec();
+        let mut i = 0;
+        let mut first = true;
+        loop {
+            let h = vm.hash(vm.recv(&a)).unwrap();
+            if i >= h.entries.len() {
+                break;
+            }
+            if let Some((k, _)) = h.entry(i) {
+                if !first {
+                    out.extend_from_slice(b", ");
+                }
+                first = false;
+                match k.kind() {
+                    // `name: v` if `name:` is a label, else `"+": v`.
+                    Kind::Symbol(s) => {
+                        let name = s.name();
+                        let ins = symbol_inspect(&name);
+                        let body = name.strip_suffix(['?', '!']).unwrap_or(&name);
+                        let label = !body.is_empty() && !body.starts_with(|c: char| c.is_ascii_digit()) && body.chars().all(|c| c.is_alphanumeric() || c == '_');
+                        if label {
+                            out.extend_from_slice(name.as_bytes());
+                        } else if let Some(q) = ins.strip_prefix(':').filter(|q| q.starts_with('"')) {
+                            out.extend_from_slice(q.as_bytes());
+                        } else {
+                            out.extend_from_slice(crate::builtins::string_inspect(name.as_bytes()).as_bytes());
+                        }
+                        out.extend_from_slice(b": ");
+                    }
+                    _ => {
+                        let s = vm.send(k, intern("inspect"), &[], a.top())?;
+                        out.extend_from_slice(vm.string_bytes(s).unwrap_or(b"?"));
+                        out.extend_from_slice(b" => ");
+                    }
+                }
+                // The value is read after the key's `inspect`, which may have moved it.
+                let v = vm.hash(vm.recv(&a)).unwrap().entry(i).map_or(Value::NIL, |e| e.1);
+                let s = vm.send(v, intern("inspect"), &[], a.top())?;
+                out.extend_from_slice(vm.string_bytes(s).unwrap_or(b"?"));
+            }
+            i += 1;
+        }
+        out.push(b'}');
+        Ok(vm.new_string(out))
+    };
+    vm.def(class, "inspect", 0, inspect);
+    vm.def(class, "to_s", 0, inspect);
+    vm.def(class, "==", 1, |vm, a| {
+        let o = vm.arg(&a, 0);
+        let Some(oh) = vm.hash(o) else { return Ok(Value::FALSE) };
+        if oh.len() != vm.hash(vm.recv(&a)).unwrap().len() {
+            return Ok(Value::FALSE);
+        }
+        let mut i = 0;
+        loop {
+            let h = vm.hash(vm.recv(&a)).unwrap();
+            if i >= h.entries.len() {
+                break;
+            }
+            if let Some((k, v)) = h.entry(i) {
+                let r = vm.push_root(v);
+                let other = vm.hash_get(vm.arg(&a, 0), k, a.top());
+                let v = vm.root(r);
+                vm.pop_root();
+                match other? {
+                    Some(w) => {
+                        if !crate::array::equal(vm, v, w, a.top())? {
+                            return Ok(Value::FALSE);
+                        }
+                    }
+                    None => return Ok(Value::FALSE),
+                }
+            }
+            i += 1;
+        }
+        Ok(Value::TRUE)
+    });
+    let dup: Builtin = |vm, a| {
+        let copy = vm.hash(vm.recv(&a)).unwrap().clone();
+        Ok(vm.heap.alloc(Object::new(ClassId::HASH, Body::Hash(Box::new(copy)))))
+    };
+    vm.def(class, "dup", 0, dup);
+    vm.def(class, "clone", 0, dup);
+    // For keyword parameters (compile.rs `keywords`): the receiver is the Hash of the keyword
+    // arguments, `required` the names that must be there, `allowed` all names (nil: `**rest`).
+    vm.def(class, "__check_keywords", 2, |vm, a| {
+        let names = |vm: &Vm, v: Value| vm.array(v).map(|a| a.iter().map(|s| s.raw()).collect::<Vec<_>>());
+        let given: Vec<Value> = vm.hash(vm.recv(&a)).unwrap().pairs().map(|p| p.0).collect();
+        let missing: Vec<String> = vm.array(vm.arg(&a, 0)).unwrap().iter().filter(|s| !given.iter().any(|g| g.raw() == s.raw())).map(|s| s.literal_inspect()).collect();
+        if !missing.is_empty() {
+            let s = if missing.len() == 1 { "" } else { "s" };
+            return err(ClassId::ARGUMENT_ERROR, format!("missing keyword{s}: {}", missing.join(", ")));
+        }
+        if let Some(allowed) = names(vm, vm.arg(&a, 1)) {
+            let unknown: Vec<Value> = given.into_iter().filter(|g| !allowed.contains(&g.raw())).collect();
+            if !unknown.is_empty() {
+                let s = if unknown.len() == 1 { "" } else { "s" };
+                let mut shown = Vec::new();
+                for u in unknown {
+                    let i = vm.send(u, intern("inspect"), &[], a.top())?;
+                    shown.push(String::from_utf8_lossy(vm.string_bytes(i).unwrap_or(b"?")).into_owned());
+                }
+                return err(ClassId::ARGUMENT_ERROR, format!("unknown keyword{s}: {}", shown.join(", ")));
+            }
+        }
+        Ok(Value::NIL)
+    });
+    vm.def(class, "__except", 1, |vm, a| {
+        let drop: Vec<u64> = vm.array(vm.arg(&a, 0)).unwrap().iter().map(|s| s.raw()).collect();
+        let keep: Vec<(Value, Value)> = vm.hash(vm.recv(&a)).unwrap().pairs().filter(|p| !drop.contains(&p.0.raw())).collect();
+        let h = vm.new_hash();
+        let r = vm.push_root(h);
+        for (k, v) in keep {
+            // The keys are Symbols: no Ruby code runs, so `keep` stays valid.
+            if let Err(e) = vm.hash_set(vm.root(r), k, v, a.top()) {
+                vm.pop_root();
+                return Err(e);
+            }
+        }
+        Ok(vm.pop_root())
+    });
+}
+
+fn need_block(a: &Args) -> Result<()> {
+    if a.blk == NO_BLOCK {
+        return err(ClassId::NOT_IMPLEMENTED_ERROR, "Hash iteration without a block returns an Enumerator, which is not implemented");
+    }
+    Ok(())
+}

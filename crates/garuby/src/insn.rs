@@ -114,7 +114,8 @@ pub enum Insn {
     /// the source is a bare name, which could have been a local variable (a missing method is a
     /// NameError).  `block` is the function of a block literal.
     /// `splat`: the only argument is an Array whose elements are the arguments (`f(*a)`).
-    Send { dst: Value, recv: Value, mid: Sym, args: ArgList, cache: u32, vcall: bool, block: Option<FuncId>, splat: bool },
+    /// `kw`: the last argument is the Hash of keyword arguments (`f(a, k: 1)`).
+    Send { dst: Value, recv: Value, mid: Sym, args: ArgList, cache: u32, vcall: bool, block: Option<FuncId>, splat: bool, kw: bool },
     /// A new Array of the values in the list.
     NewArray(Value, ArgList),
     /// `*v` in a list: a new Array of the elements of `v` (an Array), `[]` for nil, else `[v]`.
@@ -127,6 +128,8 @@ pub enum Insn {
     ArrayElement(Value, Value, u32),
     /// `arr[i..]` (`[]` past the end) of an Array, for `*rest` in a multiple assignment.
     ArrayRest(Value, Value, u32),
+    /// A new Hash of the keys and values in the list (`[k0, v0, k1, v1, ...]`).
+    NewHash(Value, ArgList),
     /// `begin..end` (`exclusive`: `begin...end`).
     NewRange { dst: Value, begin: Value, end: Value, exclusive: bool },
     /// `dst = yield args...`: calls the block of the method.
@@ -182,7 +185,7 @@ impl Inst for Insn {
             Lit(d, _) | Binary(_, d, ..) | Not(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
             InvokeBlock(d, _) | BlockGiven(d) | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } => Some(d),
             NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | GetInstanceVariable(d, _) => Some(d),
-            NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | NewRange { dst: d, .. } => Some(d),
+            NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
             DefineMethod { .. } | SetConstant(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) => None,
         }
     }
@@ -191,7 +194,7 @@ impl Inst for Insn {
             Lit(d, _) | Binary(_, d, ..) | Not(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
             InvokeBlock(d, _) | BlockGiven(d) | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } => Some(d),
             NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | GetInstanceVariable(d, _) => Some(d),
-            NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | NewRange { dst: d, .. } => Some(d),
+            NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
             DefineMethod { .. } | SetConstant(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) => None,
         }
     }
@@ -209,7 +212,7 @@ impl Inst for Insn {
                 f(b);
             }
             Lit(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | BlockGiven(_) | GetLocal(..) | Super { .. } => {}
-            NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | NewArray(..) => {}
+            NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | NewArray(..) | NewHash(..) => {}
         }
     }
     fn operands_mut(&mut self, f: &mut dyn FnMut(&mut Value)) {
@@ -226,18 +229,18 @@ impl Inst for Insn {
                 f(b);
             }
             Lit(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | BlockGiven(_) | GetLocal(..) | Super { .. } => {}
-            NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | NewArray(..) => {}
+            NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | NewArray(..) | NewHash(..) => {}
         }
     }
     fn arg_list(&self) -> Option<ArgList> {
         match *self {
-            Send { args, .. } | InvokeBlock(_, args) | Super { args, .. } | ConcatStrings(_, args) | NewArray(_, args) => Some(args),
+            Send { args, .. } | InvokeBlock(_, args) | Super { args, .. } | ConcatStrings(_, args) | NewArray(_, args) | NewHash(_, args) => Some(args),
             _ => None,
         }
     }
     fn arg_list_mut(&mut self) -> Option<&mut ArgList> {
         match self {
-            Send { args, .. } | InvokeBlock(_, args) | Super { args, .. } | ConcatStrings(_, args) | NewArray(_, args) => Some(args),
+            Send { args, .. } | InvokeBlock(_, args) | Super { args, .. } | ConcatStrings(_, args) | NewArray(_, args) | NewHash(_, args) => Some(args),
             _ => None,
         }
     }
@@ -247,8 +250,8 @@ impl Inst for Insn {
             Lit(d, v) => write!(f, "{d} = lit {}", v.literal_inspect()),
             Binary(op, d, a, b) => write!(f, "{d} = {} {a}, {b}", op.name()),
             Not(d, a) => write!(f, "{d} = not {a}"),
-            Send { dst, recv, mid, args, vcall, block, splat, .. } => {
-                write!(f, "{dst} = send :{}, {recv}, {}{:?}", mid.name(), if splat { "*" } else { "" }, args.get(pool))?;
+            Send { dst, recv, mid, args, vcall, block, splat, kw, .. } => {
+                write!(f, "{dst} = send :{}, {recv}, {}{:?}{}", mid.name(), if splat { "*" } else { "" }, args.get(pool), if kw { " keywords" } else { "" })?;
                 if let Some(b) = block {
                     write!(f, " block func{}", b.0)?;
                 }
@@ -261,6 +264,7 @@ impl Inst for Insn {
             ArgumentMissing(d, v) => write!(f, "{d} = argument_missing {v}"),
             NewString(d, i) => write!(f, "{d} = new_string string{i}"),
             NewArray(d, args) => write!(f, "{d} = new_array {:?}", args.get(pool)),
+            NewHash(d, args) => write!(f, "{d} = new_hash {:?}", args.get(pool)),
             SplatArray(d, v) => write!(f, "{d} = splat_array {v}"),
             ConcatArray(d, a, b) => write!(f, "{d} = concat_array {a}, {b}"),
             ToArray(d, v) => write!(f, "{d} = to_array {v}"),

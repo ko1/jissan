@@ -428,6 +428,210 @@ module Enumerable
     n.times { each { |x| yield x } }
     nil
   end
+
+  def group_by
+    h = {}
+    each do |x|
+      k = yield(x)
+      if h.key?(k)
+        h[k] << x
+      else
+        h[k] = [x]
+      end
+    end
+    h
+  end
+
+  def tally
+    h = {}
+    each { |x| h[x] = h.fetch(x, 0) + 1 }
+    h
+  end
+
+  def to_h
+    h = {}
+    if block_given?
+      each do |x|
+        pair = yield(x)
+        h[pair[0]] = pair[1]
+      end
+    else
+      each { |pair| h[pair[0]] = pair[1] }
+    end
+    h
+  end
+
+  def each_entry
+    each { |x| yield x }
+    self
+  end
+end
+
+class Hash
+  include Enumerable
+
+  def update(*others)
+    others.each do |other|
+      other.each do |k, v|
+        if block_given? && key?(k)
+          self[k] = yield(k, self[k], v)
+        else
+          self[k] = v
+        end
+      end
+    end
+    self
+  end
+
+  def merge!(*others)
+    if block_given?
+      update(*others) { |k, a, b| yield(k, a, b) }
+    else
+      update(*others)
+    end
+  end
+
+  def merge(*others)
+    if block_given?
+      dup.update(*others) { |k, a, b| yield(k, a, b) }
+    else
+      dup.update(*others)
+    end
+  end
+
+  def select
+    h = {}
+    each { |k, v| h[k] = v if yield(k, v) }
+    h
+  end
+
+  def filter
+    h = {}
+    each { |k, v| h[k] = v if yield(k, v) }
+    h
+  end
+
+  def reject
+    h = {}
+    each { |k, v| h[k] = v unless yield(k, v) }
+    h
+  end
+
+  def delete_if
+    keys.each { |k| delete(k) if yield(k, self[k]) }
+    self
+  end
+
+  def keep_if
+    keys.each { |k| delete(k) unless yield(k, self[k]) }
+    self
+  end
+
+  def transform_values
+    h = {}
+    each { |k, v| h[k] = yield(v) }
+    h
+  end
+
+  def transform_keys
+    h = {}
+    each { |k, v| h[yield(k)] = v }
+    h
+  end
+
+  def filter_map
+    a = []
+    each do |k, v|
+      r = yield(k, v)
+      a << r if r
+    end
+    a
+  end
+
+  def key(value)
+    each { |k, v| return k if v == value }
+    nil
+  end
+
+  def invert
+    h = {}
+    each { |k, v| h[v] = k }
+    h
+  end
+
+  def values_at(*keys)
+    keys.map { |k| self[k] }
+  end
+
+  def fetch_values(*keys)
+    keys.map { |k| fetch(k) }
+  end
+
+  def dig(key, *rest)
+    v = self[key]
+    return v if rest.empty? || v.nil?
+    v.dig(*rest)
+  end
+
+  def compact
+    reject { |k, v| v.nil? }
+  end
+
+  def any?
+    if block_given?
+      each { |k, v| return true if yield(k, v) }
+      false
+    else
+      !empty?
+    end
+  end
+
+  def count
+    return size unless block_given?
+    n = 0
+    each { |k, v| n += 1 if yield(k, v) }
+    n
+  end
+
+  def sum(init = 0)
+    acc = init
+    each { |k, v| acc += yield(k, v) }
+    acc
+  end
+
+  def sort_by
+    to_a.sort_by { |pair| yield(pair[0], pair[1]) }
+  end
+
+  def min_by
+    to_a.min_by { |pair| yield(pair[0], pair[1]) }
+  end
+
+  def max_by
+    to_a.max_by { |pair| yield(pair[0], pair[1]) }
+  end
+
+  def find
+    each { |k, v| return [k, v] if yield(k, v) }
+    nil
+  end
+
+  def each_with_index
+    i = 0
+    each do |k, v|
+      yield [k, v], i
+      i += 1
+    end
+    self
+  end
+end
+
+class Array
+  def dig(i, *rest)
+    v = self[i]
+    return v if rest.empty? || v.nil?
+    v.dig(*rest)
+  end
 end
 
 class Array

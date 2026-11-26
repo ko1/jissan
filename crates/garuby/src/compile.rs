@@ -30,15 +30,40 @@ pub struct FuncInfo {
     /// How many blocks deep the function is (0: not a block).  A block's name is the name of
     /// the method or body it is in.
     pub block_level: u32,
-    /// The last parameter is `*rest`.
+    /// A parameter is `*rest` (the last one, or the one before the keywords).
     pub rest: bool,
+    /// The last parameter takes the keyword arguments (a Hash).
+    pub kw: bool,
     /// The source file (an index into `Program::files`).
     pub file: u32,
 }
 
-/// A parameter: its name (`None` is `it`, or an anonymous `*`), the default of an optional
-/// one, and whether it is `*rest`.
-type Param<'a> = (Option<Cst>, Option<&'a Node>, bool);
+/// A parameter of a method or block.
+#[derive(Clone)]
+struct Param<'a> {
+    /// `None`: `it`, an anonymous `*`, or the keywords.
+    name: Option<Cst>,
+    /// The default of an optional parameter.
+    default: Option<&'a Node>,
+    kind: ParamKind,
+    /// `Keywords`: each keyword and its default (`None`: required).
+    keywords: Vec<(Cst, Option<&'a Node>)>,
+    /// `Keywords`: `**name` (`Some(None)`: `**` without a name).
+    keyword_rest: Option<Option<Cst>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ParamKind {
+    Positional,
+    Rest,
+    /// The last parameter: the Hash of the keyword arguments (a hidden one).
+    Keywords,
+}
+
+impl<'a> Param<'a> {
+    fn positional(name: Option<Cst>, default: Option<&'a Node>) -> Self { Param { name, default, kind: ParamKind::Positional, keywords: Vec::new(), keyword_rest: None } }
+    fn rest(name: Option<Cst>) -> Self { Param { kind: ParamKind::Rest, ..Param::positional(name, None) } }
+}
 
 pub struct Program {
     pub funcs: Vec<Func<Insn>>,
@@ -96,7 +121,7 @@ pub fn compile(prelude: &ParseResult, script: &ParseResult, file: &str) -> std::
     let mut tables = Tables { sites: vec![None; c.ncaches as usize], class_defs: Vec::new() };
     let codes = funcs.iter().zip(&infos).map(|(f, i)| lower(f, i, &mut tables)).collect();
     // A send in code that nothing reaches was dropped by the builder: its site stays unused.
-    let unused = SendSite { mid: Sym(0), args: Default::default(), vcall: false, block: None, splat: false };
+    let unused = SendSite { mid: Sym(0), args: Default::default(), vcall: false, block: None, splat: false, kw: false };
     Ok(Program { funcs, mains, files: vec!["<internal:prelude>".to_string(), file.to_string()], infos, codes, sites: tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect(), class_defs: tables.class_defs, strings: c.strings })
 }
 
@@ -243,9 +268,10 @@ impl<'a> Compiler<'a> {
         if let Err(errs) = bassan::verify(&f) {
             panic!("compiler bug: invalid BASSAN\n{}\n{f}", errs.join("\n"));
         }
-        let nrequired = params.iter().take_while(|p| p.1.is_none() && !p.2).count() as u32;
-        let rest = params.last().is_some_and(|p| p.2);
-        Ok((f, FuncInfo { nenv, block: scope == Scope::Block, nrequired, block_level, rest, file: self.file }))
+        let nrequired = params.iter().take_while(|p| p.default.is_none() && p.kind == ParamKind::Positional).count() as u32;
+        let rest = params.iter().any(|p| p.kind == ParamKind::Rest);
+        let kw = params.last().is_some_and(|p| p.kind == ParamKind::Keywords);
+        Ok((f, FuncInfo { nenv, block: scope == Scope::Block, nrequired, block_level, rest, kw, file: self.file }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -260,7 +286,7 @@ impl<'a> Compiler<'a> {
             scope,
             definee,
             it: None,
-            params: params.iter().map(|p| p.0).collect(),
+            params: params.iter().filter(|p| p.kind == ParamKind::Positional).map(|p| p.name).collect(),
             block_level,
             b,
             vars: HashMap::new(),
@@ -271,14 +297,14 @@ impl<'a> Compiler<'a> {
             retry: None,
         };
         let nil = cx.nil();
-        if let Some(i) = params.iter().position(|p| p.0.is_none() && !p.2) {
+        if let Some(i) = params.iter().position(|p| p.name.is_none() && p.kind == ParamKind::Positional) {
             let var = cx.temp();
             let p = cx.b.param(1 + i);
             cx.b.def_var(var, p);
             cx.it = Some(var);
         }
         for &l in locals {
-            let v = match params.iter().position(|p| p.0 == Some(l)) {
+            let v = match params.iter().position(|p| p.name == Some(l) && p.kind != ParamKind::Keywords) {
                 Some(i) => cx.b.param(1 + i),
                 None => nil,
             };
@@ -292,8 +318,8 @@ impl<'a> Compiler<'a> {
             }
         }
         // The default of each optional parameter that was not given, in order.
-        for (i, &(name, default, _)) in params.iter().enumerate() {
-            let (Some(name), Some(default)) = (name, default) else { continue };
+        for (i, p) in params.iter().enumerate() {
+            let (Some(name), Some(default)) = (p.name, p.default) else { continue };
             let p = cx.b.param(1 + i);
             let missing = cx.ins(|d| Insn::ArgumentMissing(d, p));
             let (set, join) = (cx.b.new_block(), cx.b.new_block());
@@ -307,9 +333,81 @@ impl<'a> Compiler<'a> {
             cx.b.seal(join);
             cx.b.switch_to(join);
         }
+        if let Some(i) = params.iter().position(|p| p.kind == ParamKind::Keywords) {
+            self.keywords(&mut cx, i, &params[i])?;
+        }
         let v = self.opt(&mut cx, body)?;
         cx.b.ret(v);
         Ok(cx.b.finish())
+    }
+
+    /// The keyword parameters, from the Hash in parameter `i` (an empty one if none was given):
+    /// unknown and missing keywords are ArgumentErrors, then each keyword gets its value or
+    /// its default, and `**rest` the others.
+    fn keywords(&mut self, cx: &mut Cx<'a>, i: usize, p: &Param<'a>) -> Result<()> {
+        let given = cx.b.param(1 + i);
+        let var = cx.temp();
+        cx.b.def_var(var, given);
+        let missing = cx.ins(|d| Insn::ArgumentMissing(d, given));
+        let (set, join) = (cx.b.new_block(), cx.b.new_block());
+        cx.b.branch(missing, set, join);
+        cx.b.seal(set);
+        cx.b.switch_to(set);
+        let none = cx.b.list(&[]);
+        let empty = cx.ins(|d| Insn::NewHash(d, none));
+        cx.b.def_var(var, empty);
+        cx.b.jump(join);
+        cx.b.seal(join);
+        cx.b.switch_to(join);
+        let kw = cx.b.use_var(var);
+        let sym = |this: &Self, cx: &mut Cx, name: Cst| cx.lit(V::symbol(intern(this.name(name))));
+        let required: Vec<Value> = p.keywords.iter().filter(|k| k.1.is_none()).map(|k| sym(self, cx, k.0)).collect();
+        let required = cx.b.list(&required);
+        let required = cx.ins(|d| Insn::NewArray(d, required));
+        let allowed = if p.keyword_rest.is_some() {
+            cx.nil()
+        } else {
+            let all: Vec<Value> = p.keywords.iter().map(|k| sym(self, cx, k.0)).collect();
+            let all = cx.b.list(&all);
+            cx.ins(|d| Insn::NewArray(d, all))
+        };
+        self.send(cx, kw, intern("__check_keywords"), &[required, allowed], false, false, None);
+        for &(name, default) in &p.keywords {
+            let key = sym(self, cx, name);
+            let v = match default {
+                None => self.send(cx, kw, intern("[]"), &[key], false, false, None),
+                Some(d) => {
+                    let tmp = cx.temp();
+                    let has = self.send(cx, kw, intern("key?"), &[key], false, false, None);
+                    let (yes, no, join) = (cx.b.new_block(), cx.b.new_block(), cx.b.new_block());
+                    cx.b.branch(has, yes, no);
+                    cx.b.seal(yes);
+                    cx.b.seal(no);
+                    cx.b.switch_to(yes);
+                    let v = self.send(cx, kw, intern("[]"), &[key], false, false, None);
+                    cx.b.def_var(tmp, v);
+                    cx.b.jump(join);
+                    cx.b.switch_to(no);
+                    let v = self.expr(cx, d)?;
+                    cx.b.def_var(tmp, v);
+                    cx.b.jump(join);
+                    cx.b.seal(join);
+                    cx.b.switch_to(join);
+                    cx.b.use_var(tmp)
+                }
+            };
+            let loc = self.local(cx, name);
+            self.write(cx, loc, v);
+        }
+        if let Some(Some(rest)) = p.keyword_rest {
+            let names: Vec<Value> = p.keywords.iter().map(|k| sym(self, cx, k.0)).collect();
+            let names = cx.b.list(&names);
+            let names = cx.ins(|d| Insn::NewArray(d, names));
+            let others = self.send(cx, kw, intern("__except"), &[names], false, false, None);
+            let loc = self.local(cx, rest);
+            self.write(cx, loc, others);
+        }
+        Ok(())
     }
 
     /// The parameters of a method or block (`ParametersNode`): required ones, optional ones,
@@ -318,28 +416,44 @@ impl<'a> Compiler<'a> {
         let Kind::ParametersNode { requireds, optionals, rest, posts, keywords, keyword_rest, block } = &p.kind else {
             return self.unsupported(p, pa::kind_name(&p.kind));
         };
-        if !posts.is_empty() || !keywords.is_empty() || keyword_rest.is_some() || block.is_some() {
-            return self.unsupported(p, "parameters other than required, optional and *rest ones");
+        if !posts.is_empty() || block.is_some() {
+            return self.unsupported(p, "parameters after *rest, or &block");
         }
         let mut out = Vec::new();
         for r in requireds {
             match &r.kind {
-                Kind::RequiredParameterNode { name } => out.push((Some(*name), None, false)),
+                Kind::RequiredParameterNode { name } => out.push(Param::positional(Some(*name), None)),
                 k => return self.unsupported(r, pa::kind_name(k)),
             }
         }
         for o in optionals {
             match &o.kind {
-                Kind::OptionalParameterNode { name, value } => out.push((Some(*name), Some(&**value), false)),
+                Kind::OptionalParameterNode { name, value } => out.push(Param::positional(Some(*name), Some(&**value))),
                 k => return self.unsupported(o, pa::kind_name(k)),
             }
         }
         match rest.as_deref() {
             None => {}
-            Some(Node { kind: Kind::RestParameterNode { name }, .. }) => out.push((*name, None, true)),
+            Some(Node { kind: Kind::RestParameterNode { name }, .. }) => out.push(Param::rest(*name)),
             // `|a, |`: the block takes the elements of one Array argument, as with `|a, *|`.
-            Some(Node { kind: Kind::ImplicitRestNode, .. }) => out.push((None, None, true)),
+            Some(Node { kind: Kind::ImplicitRestNode, .. }) => out.push(Param::rest(None)),
             Some(r) => return self.unsupported(r, pa::kind_name(&r.kind)),
+        }
+        if !keywords.is_empty() || keyword_rest.is_some() {
+            let mut kws = Vec::new();
+            for k in keywords {
+                match &k.kind {
+                    Kind::RequiredKeywordParameterNode { name } => kws.push((*name, None)),
+                    Kind::OptionalKeywordParameterNode { name, value } => kws.push((*name, Some(&**value))),
+                    other => return self.unsupported(k, pa::kind_name(other)),
+                }
+            }
+            let keyword_rest = match keyword_rest.as_deref() {
+                None | Some(Node { kind: Kind::NoKeywordsParameterNode, .. }) => None,
+                Some(Node { kind: Kind::KeywordRestParameterNode { name }, .. }) => Some(*name),
+                Some(r) => return self.unsupported(r, pa::kind_name(&r.kind)),
+            };
+            out.push(Param { name: None, default: None, kind: ParamKind::Keywords, keywords: kws, keyword_rest });
         }
         Ok(out)
     }
@@ -363,11 +477,14 @@ impl<'a> Compiler<'a> {
             },
             Some(Node { kind: Kind::NumberedParametersNode { maximum }, .. }) => (1..=*maximum)
                 .map(|i| locals.iter().copied().find(|&l| self.name(l) == format!("_{i}")).expect("a numbered parameter that is not a local"))
-                .map(|l| (Some(l), None, false))
+                .map(|l| Param::positional(Some(l), None))
                 .collect(),
-            Some(Node { kind: Kind::ItParametersNode, .. }) => vec![(None, None, false)],
+            Some(Node { kind: Kind::ItParametersNode, .. }) => vec![Param::positional(None, None)],
             Some(p) => return self.unsupported(p, pa::kind_name(&p.kind)),
         };
+        if params.iter().any(|p| p.kind == ParamKind::Keywords) {
+            return self.unsupported(n, "keyword parameters of a block");
+        }
         let id = self.new_func();
         let f = self.function(&cx.name, Scope::Block, cx.block_level + 1, cx.definee, &params, locals, body.as_deref())?;
         self.funcs[id.0 as usize] = Some(f);
@@ -418,14 +535,49 @@ impl<'a> Compiler<'a> {
         cx.ins(|d| Insn::NewString(d, i))
     }
 
-    /// The arguments of a call: the values, or (`true`) one Array of them if one is `*x`.
-    fn call_args(&mut self, cx: &mut Cx<'a>, a: Option<&'a Node>) -> Result<(Vec<Value>, bool)> {
-        if let Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) = a
-            && arguments.iter().any(|x| matches!(x.kind, Kind::SplatNode { .. }))
-        {
-            return Ok((vec![self.array_of(cx, arguments)?], true));
+    /// The arguments of a call: the values, or (`true`) one Array of them if one is `*x`; and
+    /// whether the last one is the Hash of keyword arguments (`f(a, k: 1)`).
+    fn call_args(&mut self, cx: &mut Cx<'a>, a: Option<&'a Node>) -> Result<(Vec<Value>, bool, bool)> {
+        if let Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) = a {
+            if arguments.iter().any(|x| matches!(x.kind, Kind::SplatNode { .. })) {
+                return Ok((vec![self.array_of(cx, arguments)?], true, false));
+            }
+            let kw = arguments.last().is_some_and(|x| matches!(x.kind, Kind::KeywordHashNode { .. }));
+            return Ok((self.args(cx, a)?, false, kw));
         }
-        Ok((self.args(cx, a)?, false))
+        Ok((Vec::new(), false, false))
+    }
+
+    /// A new Hash of the `AssocNode`s (and `**h`) of a Hash literal or keyword arguments.
+    fn hash_of(&mut self, cx: &mut Cx<'a>, elements: &'a [Node]) -> Result<Value> {
+        if !elements.iter().any(|e| matches!(e.kind, Kind::AssocSplatNode { .. })) {
+            let mut vals = Vec::with_capacity(elements.len() * 2);
+            for e in elements {
+                let Kind::AssocNode { key, value } = &e.kind else { return self.unsupported(e, pa::kind_name(&e.kind)) };
+                vals.push(self.expr(cx, key)?);
+                vals.push(self.expr(cx, value)?);
+            }
+            let list = cx.b.list(&vals);
+            return Ok(cx.ins(|d| Insn::NewHash(d, list)));
+        }
+        // With `**h`: an empty Hash, filled in order.
+        let none = cx.b.list(&[]);
+        let h = cx.ins(|d| Insn::NewHash(d, none));
+        for e in elements {
+            match &e.kind {
+                Kind::AssocNode { key, value } => {
+                    let k = self.expr(cx, key)?;
+                    let v = self.expr(cx, value)?;
+                    self.send(cx, h, intern("[]="), &[k, v], false, false, None);
+                }
+                Kind::AssocSplatNode { value: Some(v) } => {
+                    let v = self.expr(cx, v)?;
+                    self.send(cx, h, intern("update"), &[v], false, false, None);
+                }
+                k => return self.unsupported(e, pa::kind_name(k)),
+            }
+        }
+        Ok(h)
     }
 
     /// A new Array of the values of `elements`, some of them `*x`.
@@ -449,7 +601,8 @@ impl<'a> Compiler<'a> {
                     acc = Some(concat(cx, acc, s));
                 }
                 Kind::SplatNode { expression: None } => return self.unsupported(e, "an anonymous *"),
-                Kind::KeywordHashNode { .. } | Kind::BlockArgumentNode { .. } => return self.unsupported(e, pa::kind_name(&e.kind)),
+                Kind::KeywordHashNode { elements } => chunk.push(self.hash_of(cx, elements)?),
+                Kind::BlockArgumentNode { .. } => return self.unsupported(e, pa::kind_name(&e.kind)),
                 _ => chunk.push(self.expr(cx, e)?),
             }
         }
@@ -515,10 +668,11 @@ impl<'a> Compiler<'a> {
         if let Some(a) = a {
             let Kind::ArgumentsNode { arguments } = &a.kind else { return self.unsupported(a, pa::kind_name(&a.kind)) };
             for a in arguments {
-                if matches!(a.kind, Kind::SplatNode { .. } | Kind::KeywordHashNode { .. } | Kind::BlockArgumentNode { .. }) {
-                    return self.unsupported(a, pa::kind_name(&a.kind));
+                match &a.kind {
+                    Kind::SplatNode { .. } | Kind::BlockArgumentNode { .. } => return self.unsupported(a, pa::kind_name(&a.kind)),
+                    Kind::KeywordHashNode { elements } => args.push(self.hash_of(cx, elements)?),
+                    _ => args.push(self.expr(cx, a)?),
                 }
-                args.push(self.expr(cx, a)?);
             }
         }
         Ok(args)
@@ -531,6 +685,32 @@ impl<'a> Compiler<'a> {
             [v] => Ok(v),
             _ => self.unsupported(n, "several values (an Array)"),
         }
+    }
+
+    /// The receiver of a call (`self` if there is none).
+    fn opt_receiver(&mut self, cx: &mut Cx<'a>, r: Option<&'a Node>) -> Result<Value> {
+        match r {
+            Some(r) => self.expr(cx, r),
+            None => Ok(cx.self_v),
+        }
+    }
+
+    /// `||=` (`and` false) or `&&=` on a value `cur` already read: if it decides, `value` is
+    /// evaluated and given to `write`.  The result is the value of the expression.
+    fn logical_write(&mut self, cx: &mut Cx<'a>, cur: Value, value: &'a Node, and: bool, write: impl FnOnce(&mut Self, &mut Cx<'a>, Value)) -> Result<Value> {
+        let tmp = cx.temp();
+        cx.b.def_var(tmp, cur);
+        let (assign, join) = (cx.b.new_block(), cx.b.new_block());
+        if and { cx.b.branch(cur, assign, join) } else { cx.b.branch(cur, join, assign) }
+        cx.b.seal(assign);
+        cx.b.switch_to(assign);
+        let v = self.expr(cx, value)?;
+        write(self, cx, v);
+        cx.b.def_var(tmp, v);
+        cx.b.jump(join);
+        cx.b.seal(join);
+        cx.b.switch_to(join);
+        Ok(cx.b.use_var(tmp))
     }
 
     /// `x &&= v` (`and`) or `x ||= v`.
@@ -588,6 +768,49 @@ impl<'a> Compiler<'a> {
                 }
             }
             Kind::StringNode { unescaped } => Ok(self.string(cx, unescaped)),
+            Kind::HashNode { elements } => self.hash_of(cx, elements),
+            // `r[args] op= v`, `r.x op= v`, and their `||=` / `&&=`: the receiver and the
+            // arguments are evaluated once.
+            Kind::IndexOperatorWriteNode { receiver, arguments, block: None, binary_operator, value } => {
+                let r = self.opt_receiver(cx, receiver.as_deref())?;
+                let args = self.args(cx, arguments.as_deref())?;
+                let cur = self.send(cx, r, intern("[]"), &args, false, false, None);
+                let rhs = self.expr(cx, value)?;
+                let v = self.send(cx, cur, intern(self.name(*binary_operator)), &[rhs], true, false, None);
+                let mut wargs = args;
+                wargs.push(v);
+                self.send(cx, r, intern("[]="), &wargs, false, false, None);
+                Ok(v)
+            }
+            Kind::IndexOrWriteNode { receiver, arguments, block: None, value } | Kind::IndexAndWriteNode { receiver, arguments, block: None, value } => {
+                let and = matches!(n.kind, Kind::IndexAndWriteNode { .. });
+                let r = self.opt_receiver(cx, receiver.as_deref())?;
+                let args = self.args(cx, arguments.as_deref())?;
+                let cur = self.send(cx, r, intern("[]"), &args, false, false, None);
+                self.logical_write(cx, cur, value, and, |this, cx, v| {
+                    let mut wargs = args.clone();
+                    wargs.push(v);
+                    this.send(cx, r, intern("[]="), &wargs, false, false, None);
+                })
+            }
+            Kind::CallOperatorWriteNode { receiver, read_name, write_name, binary_operator, value } => {
+                let r = self.opt_receiver(cx, receiver.as_deref())?;
+                let cur = self.send(cx, r, intern(self.name(*read_name)), &[], false, false, None);
+                let rhs = self.expr(cx, value)?;
+                let v = self.send(cx, cur, intern(self.name(*binary_operator)), &[rhs], true, false, None);
+                self.send(cx, r, intern(self.name(*write_name)), &[v], false, false, None);
+                Ok(v)
+            }
+            Kind::CallOrWriteNode { receiver, read_name, write_name, value } | Kind::CallAndWriteNode { receiver, read_name, write_name, value } => {
+                let and = matches!(n.kind, Kind::CallAndWriteNode { .. });
+                let r = self.opt_receiver(cx, receiver.as_deref())?;
+                let cur = self.send(cx, r, intern(self.name(*read_name)), &[], false, false, None);
+                let write = intern(self.name(*write_name));
+                self.logical_write(cx, cur, value, and, |this, cx, v| {
+                    this.send(cx, r, write, &[v], false, false, None);
+                })
+            }
+            Kind::ImplicitNode { value } => self.expr(cx, value),
             Kind::ArrayNode { elements } => {
                 if n.flags & pa::ARRAY_NODE_FLAGS_CONTAINS_SPLAT != 0 {
                     return self.array_of(cx, elements);
@@ -857,15 +1080,14 @@ impl<'a> Compiler<'a> {
                     Some(r) => self.expr(cx, r)?,
                     None => cx.self_v,
                 };
-                let (args, splat) = self.call_args(cx, arguments.as_deref())?;
+                let (args, splat, kw) = self.call_args(cx, arguments.as_deref())?;
                 let block = match block.as_deref() {
                     Some(b) => Some(self.block(cx, b)?),
                     None => None,
                 };
                 let name = self.name(*name);
-                if splat {
-                    let vcall = false;
-                    return Ok(self.send_full(cx, recv, intern(name), &args, false, vcall, block, true));
+                if splat || kw {
+                    return Ok(self.send_full(cx, recv, intern(name), &args, false, false, block, splat, kw));
                 }
                 if block.is_none() && args.is_empty() {
                     if receiver.is_some() && name == "!" {
@@ -885,12 +1107,13 @@ impl<'a> Compiler<'a> {
     /// `recv.mid(args) { block }`; `binop`: an operator with its own instruction may use it.
     #[allow(clippy::too_many_arguments)]
     fn send(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], binop: bool, vcall: bool, block: Option<FuncId>) -> Value {
-        self.send_full(cx, recv, mid, args, binop, vcall, block, false)
+        self.send_full(cx, recv, mid, args, binop, vcall, block, false, false)
     }
 
-    /// `send`; `splat`: `args` is one Array whose elements are the arguments.
+    /// `send`; `splat`: `args` is one Array whose elements are the arguments; `kw`: the last
+    /// argument is the Hash of keyword arguments.
     #[allow(clippy::too_many_arguments)]
-    fn send_full(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], binop: bool, vcall: bool, block: Option<FuncId>, splat: bool) -> Value {
+    fn send_full(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], binop: bool, vcall: bool, block: Option<FuncId>, splat: bool, kw: bool) -> Value {
         if binop && block.is_none() && args.len() == 1 && let Some(op) = BinaryOp::from_sym(mid) {
             let (a, b) = (recv, args[0]);
             return cx.ins(|d| Insn::Binary(op, d, a, b));
@@ -898,7 +1121,7 @@ impl<'a> Compiler<'a> {
         let args = cx.b.list(args);
         let cache = self.ncaches;
         self.ncaches += 1;
-        cx.ins(|dst| Insn::Send { dst, recv, mid, args, cache, vcall, block, splat })
+        cx.ins(|dst| Insn::Send { dst, recv, mid, args, cache, vcall, block, splat, kw })
     }
 
     fn and_or(&mut self, cx: &mut Cx<'a>, left: &'a Node, right: &'a Node, and: bool) -> Result<Value> {

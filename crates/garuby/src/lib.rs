@@ -5,6 +5,7 @@ pub mod array;
 pub mod builtins;
 pub mod code;
 pub mod compile;
+pub mod hash;
 pub mod heap;
 pub mod insn;
 #[allow(unsafe_code)] // the FFI to prism (C)
