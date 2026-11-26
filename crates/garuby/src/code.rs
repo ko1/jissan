@@ -10,7 +10,7 @@
 //!   the instruction raises.
 
 use crate::compile::FuncInfo;
-use crate::insn::{BinaryOp, BlockArg, FuncId, Insn, Sym};
+use crate::insn::{BinaryOp, BlockArg, DefinedType, FuncId, Insn, Sym};
 use crate::value::Value as V;
 use bassan::{ArgList, Edge, Func, Term};
 use std::fmt;
@@ -31,6 +31,7 @@ pub enum Op {
     Eq(u32, u32, u32),
     Neq(u32, u32, u32),
     Not(u32, u32),
+    NilP(u32, u32),
     /// (destination, receiver, index into `Program::sites`)
     Send(u32, u32, u32),
     /// (class, name, function)
@@ -38,6 +39,8 @@ pub enum Op {
     DefineSingletonMethod(u32, Sym, FuncId),
     /// (destination, target, body)
     SingletonClass(u32, u32, FuncId),
+    /// (new name, old name)
+    SetMethodAlias(Sym, Sym),
     /// (destination, index into `Program::sites`): the name is the current method's.
     Super(u32, u32),
     /// (destination, superclass, index into `Program::class_defs`)
@@ -54,6 +57,8 @@ pub enum Op {
     /// (destination, start and length of the arguments in the function's pool)
     InvokeBlock(u32, u32, u32),
     BlockGiven(u32),
+    /// (destination, what, the receiver, name)
+    Defined(u32, DefinedType, u32, Sym),
     /// (destination, environment, hops << 24 | index)
     GetLocal(u32, u32, u32),
     /// (environment, hops << 24 | index, value)
@@ -336,6 +341,7 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
             }
         }
         Insn::Not(d, a) => Op::Not(d.0, a.0),
+        Insn::NilP(d, a) => Op::NilP(d.0, a.0),
         Insn::Send { dst, recv, mid, args, cache, vcall, block, splat, kw } => {
             tables.sites[cache as usize] = Some(SendSite { mid, args, vcall, block: SiteBlock::of(block), splat, kw });
             Op::Send(dst.0, recv.0, cache)
@@ -354,11 +360,13 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
         Insn::SetConstant(name, v) => Op::SetConstant(name, v.0),
         Insn::GetConstantFrom(d, scope, name) => Op::GetConstantFrom(d.0, scope.0, name),
         Insn::SingletonClass { dst, target, body } => Op::SingletonClass(dst.0, target.0, body),
+        Insn::SetMethodAlias(new, old) => Op::SetMethodAlias(new, old),
         Insn::SetConstantIn(scope, name, v) => Op::SetConstantIn(scope.0, name, v.0),
         Insn::GetGlobal(d, name) => Op::GetGlobal(d.0, name),
         Insn::SetGlobal(name, v) => Op::SetGlobal(name, v.0),
         Insn::InvokeBlock(d, args) => Op::InvokeBlock(d.0, args.start, args.len),
         Insn::BlockGiven(d) => Op::BlockGiven(d.0),
+        Insn::Defined { dst, what, name, recv } => Op::Defined(dst.0, what, recv.0, name),
         Insn::GetLocal(d, env, hops, index) => Op::GetLocal(d.0, env.0, pack(hops, index)),
         Insn::SetLocal(env, hops, index, v) => Op::SetLocal(env.0, pack(hops, index), v.0),
         Insn::NewEnv(d, outer, size) => Op::NewEnv(d.0, outer.0, size),
@@ -410,6 +418,7 @@ impl fmt::Display for Code {
                     write!(f, "v{d} = {name} v{a}, v{b}")?
                 }
                 Op::Not(d, a) => write!(f, "v{d} = not v{a}")?,
+                Op::NilP(d, a) => write!(f, "v{d} = nil_p v{a}")?,
                 Op::Send(d, r, site) => write!(f, "v{d} = send v{r}, site{site}")?,
                 Op::DefineMethod(class, mid, func) => write!(f, "define_method v{class}, :{}, func{}", mid.name(), func.0)?,
                 Op::DefineSingletonMethod(class, mid, func) => write!(f, "define_singleton_method v{class}, :{}, func{}", mid.name(), func.0)?,
@@ -419,11 +428,13 @@ impl fmt::Display for Code {
                 Op::SetConstant(name, v) => write!(f, "set_constant :{}, v{v}", name.name())?,
                 Op::GetConstantFrom(d, scope, name) => write!(f, "v{d} = get_constant_from v{scope}, :{}", name.name())?,
                 Op::SingletonClass(d, target, body) => write!(f, "v{d} = singleton_class v{target}, func{}", body.0)?,
+                Op::SetMethodAlias(new, old) => write!(f, "set_method_alias :{}, :{}", new.name(), old.name())?,
                 Op::SetConstantIn(scope, name, v) => write!(f, "set_constant_in v{scope}, :{}, v{v}", name.name())?,
                 Op::GetGlobal(d, name) => write!(f, "v{d} = get_global :{}", name.name())?,
                 Op::SetGlobal(name, v) => write!(f, "set_global :{}, v{v}", name.name())?,
                 Op::InvokeBlock(d, start, len) => write!(f, "v{d} = invoke_block pool[{start}..{}]", start + len)?,
                 Op::BlockGiven(d) => write!(f, "v{d} = block_given")?,
+                Op::Defined(d, what, recv, name) => write!(f, "v{d} = defined {}, v{recv}, :{}", what.name(), name.name())?,
                 Op::GetLocal(d, env, p) => write!(f, "v{d} = get_local v{env}, {}, {}", p >> 24, p & 0xff_ffff)?,
                 Op::SetLocal(env, p, v) => write!(f, "set_local v{env}, {}, {}, v{v}", p >> 24, p & 0xff_ffff)?,
                 Op::NewEnv(d, outer, size) => write!(f, "v{d} = new_env v{outer}, {size}")?,

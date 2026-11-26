@@ -112,6 +112,39 @@ impl BinaryOp {
     pub fn from_sym(s: Sym) -> Option<BinaryOp> { Self::ALL.get(s.0 as usize).copied() }
 }
 
+/// What a `defined` instruction asks (YARV's `defined` types).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DefinedType {
+    /// `@name` of `recv` (self) is set.
+    Ivar,
+    /// `$name` is set (or is one of the variables Ruby defines).
+    Gvar,
+    /// `name` in the lexical scope.
+    Const,
+    /// `recv::name`, not counting Object's constants unless `recv` is Object.
+    ConstFrom,
+    /// `recv.name`: the method exists.
+    Method,
+    /// `name` without a receiver: a method of `recv` (self).
+    Func,
+    /// `super` in the method running on `recv` (self) would find a method.
+    Super,
+}
+
+impl DefinedType {
+    pub fn name(self) -> &'static str {
+        match self {
+            DefinedType::Ivar => "ivar",
+            DefinedType::Gvar => "gvar",
+            DefinedType::Const => "const",
+            DefinedType::ConstFrom => "const_from",
+            DefinedType::Method => "method",
+            DefinedType::Func => "func",
+            DefinedType::Super => "zsuper",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Insn {
     /// A literal: a value known at compile time.
@@ -121,6 +154,8 @@ pub enum Insn {
     Binary(BinaryOp, Value, Value, Value),
     /// `dst = !a`
     Not(Value, Value),
+    /// `dst = a` is nil (CRuby's `NIL_P`; no method is called): `a&.b` tests it.
+    NilP(Value, Value),
     /// `dst = recv.mid(args...) { block }`; `cache` is the index of its inline cache.  `vcall`:
     /// the source is a bare name, which could have been a local variable (a missing method is a
     /// NameError).  `block` is the function of a block literal.
@@ -147,6 +182,8 @@ pub enum Insn {
     InvokeBlock(Value, ArgList),
     /// `dst = block_given?`
     BlockGiven(Value),
+    /// `defined?`: true if `what` of `name` (on `recv`) is defined; the compiler makes the String.
+    Defined { dst: Value, what: DefinedType, name: Sym, recv: Value },
     /// `dst = env.parent^hops.vars[index]`: a local variable that a block uses lives in an
     /// environment (a heap object) instead of being an SSA value.  `env` is the first one of the
     /// chain the function sees; `hops` follows parents.
@@ -181,6 +218,8 @@ pub enum Insn {
     /// (`def self.mid` in a class body).
     /// `def`: in `class`, or (`singleton`) in the singleton class of the object `class`.
     DefineMethod { class: Value, mid: Sym, func: FuncId, singleton: bool },
+    /// `alias new old` in the class of the lexical scope (YARV calls `core#set_method_alias`).
+    SetMethodAlias(Sym, Sym),
     /// `class << target`: runs `body` with the singleton class as self.
     SingletonClass { dst: Value, target: Value, body: FuncId },
     /// Opens the class `name` (creating it under `superclass`, which is nil if none is given)
@@ -211,24 +250,24 @@ use Insn::*;
 impl Inst for Insn {
     fn def(&self) -> Option<Value> {
         match *self {
-            Lit(d, _) | Binary(_, d, ..) | Not(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
+            Lit(d, _) | Binary(_, d, ..) | Not(d, _) | NilP(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
             GetConstantFrom(d, ..) | SingletonClass { dst: d, .. } => Some(d),
-            InvokeBlock(d, _) | BlockGiven(d) | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } => Some(d),
+            InvokeBlock(d, _) | BlockGiven(d) | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } => Some(d),
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
             NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | GetInstanceVariable(d, _) => Some(d),
             NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
-            DefineMethod { .. } | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) => None,
+            DefineMethod { .. } | SetMethodAlias(..) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) => None,
         }
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
         match self {
-            Lit(d, _) | Binary(_, d, ..) | Not(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
+            Lit(d, _) | Binary(_, d, ..) | Not(d, _) | NilP(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
             GetConstantFrom(d, ..) | SingletonClass { dst: d, .. } => Some(d),
-            InvokeBlock(d, _) | BlockGiven(d) | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } => Some(d),
+            InvokeBlock(d, _) | BlockGiven(d) | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } => Some(d),
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
             NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | GetInstanceVariable(d, _) => Some(d),
             NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
-            DefineMethod { .. } | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) => None,
+            DefineMethod { .. } | SetMethodAlias(..) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) => None,
         }
     }
     fn operands(&self, f: &mut dyn FnMut(Value)) {
@@ -264,10 +303,10 @@ impl Inst for Insn {
                 f(scope);
                 f(v);
             }
-            Not(_, v) | DefineMethod { class: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) => f(v),
+            Not(_, v) | NilP(_, v) | Defined { recv: v, .. } | DefineMethod { class: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) => f(v),
             Break(v) | NonlocalReturn(v) | ArgumentMissing(_, v) | ToS(_, v) | SetInstanceVariable(_, v) => f(v),
             SplatArray(_, v) | ToArray(_, v) | ArrayElement(_, v, _) | ArrayRest(_, v, _) => f(v),
-            Lit(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | BlockGiven(_) | Super { .. } | OuterEnv(_) | BlockProc(_) => {}
+            Lit(..) | SetMethodAlias(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | BlockGiven(_) | Super { .. } | OuterEnv(_) | BlockProc(_) => {}
             NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | NewArray(..) | NewHash(..) => {}
         }
     }
@@ -283,12 +322,13 @@ impl Inst for Insn {
             _ => None,
         }
     }
-    fn can_raise(&self) -> bool { !matches!(self, Lit(..) | GetGlobal(..) | SetGlobal(..) | SetConstant(..) | BlockGiven(_) | GetLocal(..) | SetLocal(..) | OuterEnv(_) | BlockProc(_) | ArgumentMissing(..) | NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | NewArray(..) | SplatArray(..) | ConcatArray(..) | ToArray(..) | ArrayElement(..) | ArrayRest(..)) }
+    fn can_raise(&self) -> bool { !matches!(self, Lit(..) | NilP(..) | Defined { .. } | GetGlobal(..) | SetGlobal(..) | SetConstant(..) | BlockGiven(_) | GetLocal(..) | SetLocal(..) | OuterEnv(_) | BlockProc(_) | ArgumentMissing(..) | NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | NewArray(..) | SplatArray(..) | ConcatArray(..) | ToArray(..) | ArrayElement(..) | ArrayRest(..)) }
     fn print(&self, pool: &[Value], f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Lit(d, v) => write!(f, "{d} = lit {}", v.literal_inspect()),
             Binary(op, d, a, b) => write!(f, "{d} = {} {a}, {b}", op.name()),
             Not(d, a) => write!(f, "{d} = not {a}"),
+            NilP(d, a) => write!(f, "{d} = nil_p {a}"),
             Send { dst, recv, mid, args, vcall, block, splat, kw, .. } => {
                 write!(f, "{dst} = send :{}, {recv}, {}{:?}{}", mid.name(), if splat { "*" } else { "" }, args.get(pool), if kw { " keywords" } else { "" })?;
                 print_block(f, block)?;
@@ -296,6 +336,7 @@ impl Inst for Insn {
             }
             InvokeBlock(d, args) => write!(f, "{d} = invoke_block {:?}", args.get(pool)),
             BlockGiven(d) => write!(f, "{d} = block_given"),
+            Defined { dst, what, name, recv } => write!(f, "{dst} = defined {}, {recv}, :{}", what.name(), name.name()),
             GetLocal(d, env, hops, index) => write!(f, "{d} = get_local {env}, {hops}, {index}"),
             SetLocal(env, hops, index, v) => write!(f, "set_local {env}, {hops}, {index}, {v}"),
             NewEnv(d, outer, size) => write!(f, "{d} = new_env {outer}, {size}"),
@@ -332,6 +373,7 @@ impl Inst for Insn {
             SetConstant(name, v) => write!(f, "set_constant :{}, {v}", name.name()),
             GetConstantFrom(d, scope, name) => write!(f, "{d} = get_constant_from {scope}, :{}", name.name()),
             SingletonClass { dst, target, body } => write!(f, "{dst} = singleton_class {target}, func{}", body.0),
+            SetMethodAlias(new, old) => write!(f, "set_method_alias :{}, :{}", new.name(), old.name()),
             SetConstantIn(scope, name, v) => write!(f, "set_constant_in {scope}, :{}, {v}", name.name()),
             GetGlobal(d, name) => write!(f, "{d} = get_global :{}", name.name()),
             SetGlobal(name, v) => write!(f, "set_global :{}, {v}", name.name()),
