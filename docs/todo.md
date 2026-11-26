@@ -45,6 +45,15 @@
 
 ## Ruby の機能
 
+- **方針（2026-11-26）**: builtin（Array・Hash・String のメソッド、prelude）は増やさない。
+  runtime を ASTrust と共有するかは、ASTrust の moving GC ができてから決めるので、それまでは
+  テストに要る最小限だけにする。進めるのは言語の中核（コンパイラ・VM）。優先順は
+  `docs/coverage.md` の rubyharness の集計（`A::B`、`def obj.x`、`class << x`、`&.`、
+  `defined?`、`alias` ...）。
+- **Float**: flonum の値表現は garuby が持つ（runtime を共有しても値の表現は要る）。
+  算術以外のメソッドは最小限に。
+- **Regexp**: runtime の側。ASTrust を待つ。
+
 - **環境は常にヒープ**: ブロックに捕捉される局所変数を持つスコープは、入口で必ず Env
   オブジェクトを割り当てる（逃げないブロックでも）。逃げ解析をしてスタックに置く最適化は後で。
   局所変数の読み書きは `get_local` / `set_local` で hops 回 parent をたどる。
