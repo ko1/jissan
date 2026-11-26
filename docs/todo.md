@@ -93,7 +93,7 @@
   - `String::Comparable`（GetConstantFrom）が Object 経由で見つかる（CRuby は NameError）。`defined?` の側だけ Object を除いている
   - `defined?` と `__FILE__` の String を毎回作る（CRuby の `defined?` は frozen な String を返す）
   - `alias` のシンボルが補間のとき（`alias :"a#{x}" b`）は unsupported
-  - `docs/bassan.html` の表に `singleton_class` と `get_constant_from` が無い（core-1 より前から）
+  - `docs/bassan.html` の表に `singleton_class` と `get_constant_from` が無い（core-1 より前から）。見出しの「jissan commit 7a9f37f / 命令 31 種」と、5 章・5b 章・9 章の「まだ無い」の記述（Proc、ヒープ、`raise "msg"`）も古い（2026-11-27 の republish で確認）
 - **STRESS でだけ timeout するテスト** `[P1][M]`: `deep_nested_eq_stack_1124.rb` は通常は ok、`GARUBY_GC_STRESS=1` では 300 秒を超える（core-1 の agent、load 30〜60 のとき）。出力が正しいかは未確認。先頭の「テスト中の異常な待ち」の一部
 - **gcd の命令数 +0.17 %** `[P3][S]`: core-1 の前後（d43596a → 5d515a7）で gcd だけ残った増加。agent の推測は `slow_op` のコード配置（`Op` の tag が 1 バイト読みになった）で、未確認
 
