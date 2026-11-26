@@ -23,23 +23,32 @@ cargo test
 
 ## What runs
 
-A subset without heap objects, to try the design:
+Each item below was run as a small program on garuby and on CRuby master, and the output matched.
 
-* Fixnum arithmetic and comparison, `nil` / `true` / `false`, Symbols
-* local and global variables, constants, `||=` / `&&=`
+* Fixnum arithmetic and comparison, `nil` / `true` / `false`, Symbols, local and global variables,
+  constants, `||=` / `&&=`
 * `if` / `unless` / `case` / `while` / `until` / `begin ... end while` / `break` / `next` /
   `&&` / `||` / `!` / `return`
-* `def` with required and optional parameters, `def self.x`, method calls, `super`
-* classes (reopening built-in ones too), modules and `include`
+* `def` with required, optional, `*rest` and keyword parameters, `def self.x`, `def obj.x`,
+  `class << self`, method calls, splat arguments, `super`
+* classes (reopening built-in ones too), instances with instance variables and `attr_*`,
+  inheritance, modules and `include`, constants in classes and modules (`A::B`)
 * blocks: `yield`, `block_given?`, captured variables, `break` / `next` / `return` in blocks,
   `it` and `_1`; `times`, `upto`, `downto`, `loop`, `tap`, `then`
-* exceptions: `rescue` / `else` / `ensure` / `retry`, the built-in exception classes and
-  subclasses of them; an uncaught exception prints its backtrace as CRuby does
+* Proc and lambda (`proc`, `lambda`, `->`; `call`, `.()`, `[]`), closures over local variables
+* heap objects: String (`+`, `*`, `==`, `length`, interpolation), Array, Range, Hash (literals,
+  `[]` / `[]=`, `each`, `fetch`, `Hash.new { }`); `map` / `select` / `inject` / `join` and the
+  like; multiple assignment (`a, b = b, a`, `x, *y = ...`)
+* a precise copying GC (also with `GARUBY_GC_STRESS`; `GARUBY_GC_STATS=1` prints the counts)
+* exceptions: `raise "msg"`, `e.message`, `rescue` / `else` / `ensure` / `retry`, the built-in
+  exception classes and subclasses of them; an uncaught exception prints its backtrace as CRuby does
 * `puts` and `p`
 
-Not yet: heap objects (String, Array, Hash, instances of user classes, ...) and therefore the
-GC, Proc, Bignum, Float.  Exception objects are entries of a VM table for now, so the only
-instances a user class can have are exceptions.  See [docs/todo.md](docs/todo.md).
+Not yet (each fails with a "not supported yet" or NoMethodError): Float, Bignum, Regexp, `alias`,
+`undef`, `extend`, `private`, `defined?`, `&.`, `__FILE__`, class variables, `define_method`,
+`singleton_class`, `Method`, `e.backtrace`, enumerators without a block (`each_with_index.map`),
+`case ... in`, `when *list`, required parameters after `*rest`, nested multiple assignment.
+See [docs/todo.md](docs/todo.md) and [docs/coverage.md](docs/coverage.md).
 
 The interpreter does not walk BASSAN: each function is lowered once to a linear code
 (`src/code.rs`; `--dump-code` prints it).
