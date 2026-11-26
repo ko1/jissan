@@ -1,0 +1,12 @@
+[package]
+name = "garuby"
+version.workspace = true
+edition.workspace = true
+description = "garuby: Grand Ancestor Ruby"
+build = "build.rs"
+
+[dependencies]
+bassan = { path = "../bassan" }
+
+[build-dependencies]
+cc = "1"
