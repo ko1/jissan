@@ -178,8 +178,9 @@ pub enum Insn {
     NewHash(Value, ArgList),
     /// `begin..end` (`exclusive`: `begin...end`).
     NewRange { dst: Value, begin: Value, end: Value, exclusive: bool },
-    /// `dst = yield args...`: calls the block of the method.
-    InvokeBlock(Value, ArgList),
+    /// `dst = yield args...`: calls the block of the method.  `bool`: the last argument is the
+    /// Hash of keyword arguments, as `Send`'s `kw`.
+    InvokeBlock(Value, ArgList, bool),
     /// `dst = block_given?`
     BlockGiven(Value),
     /// `defined?`: true if `what` of `name` (on `recv`) is defined; the compiler makes the String.
@@ -252,7 +253,7 @@ impl Inst for Insn {
         match *self {
             Lit(d, _) | Binary(_, d, ..) | Not(d, _) | NilP(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
             GetConstantFrom(d, ..) | SingletonClass { dst: d, .. } => Some(d),
-            InvokeBlock(d, _) | BlockGiven(d) | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } => Some(d),
+            InvokeBlock(d, ..) | BlockGiven(d) | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } => Some(d),
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
             NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | GetInstanceVariable(d, _) => Some(d),
             NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
@@ -263,7 +264,7 @@ impl Inst for Insn {
         match self {
             Lit(d, _) | Binary(_, d, ..) | Not(d, _) | NilP(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
             GetConstantFrom(d, ..) | SingletonClass { dst: d, .. } => Some(d),
-            InvokeBlock(d, _) | BlockGiven(d) | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } => Some(d),
+            InvokeBlock(d, ..) | BlockGiven(d) | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } => Some(d),
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
             NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | GetInstanceVariable(d, _) => Some(d),
             NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
@@ -312,13 +313,13 @@ impl Inst for Insn {
     }
     fn arg_list(&self) -> Option<ArgList> {
         match *self {
-            Send { args, .. } | InvokeBlock(_, args) | Super { args, .. } | ConcatStrings(_, args) | NewArray(_, args) | NewHash(_, args) => Some(args),
+            Send { args, .. } | InvokeBlock(_, args, _) | Super { args, .. } | ConcatStrings(_, args) | NewArray(_, args) | NewHash(_, args) => Some(args),
             _ => None,
         }
     }
     fn arg_list_mut(&mut self) -> Option<&mut ArgList> {
         match self {
-            Send { args, .. } | InvokeBlock(_, args) | Super { args, .. } | ConcatStrings(_, args) | NewArray(_, args) | NewHash(_, args) => Some(args),
+            Send { args, .. } | InvokeBlock(_, args, _) | Super { args, .. } | ConcatStrings(_, args) | NewArray(_, args) | NewHash(_, args) => Some(args),
             _ => None,
         }
     }
@@ -334,7 +335,7 @@ impl Inst for Insn {
                 print_block(f, block)?;
                 if vcall { f.write_str(" vcall") } else { Ok(()) }
             }
-            InvokeBlock(d, args) => write!(f, "{d} = invoke_block {:?}", args.get(pool)),
+            InvokeBlock(d, args, kw) => write!(f, "{d} = invoke_block {:?}{}", args.get(pool), if kw { " keywords" } else { "" }),
             BlockGiven(d) => write!(f, "{d} = block_given"),
             Defined { dst, what, name, recv } => write!(f, "{dst} = defined {}, {recv}, :{}", what.name(), name.name()),
             GetLocal(d, env, hops, index) => write!(f, "{d} = get_local {env}, {hops}, {index}"),

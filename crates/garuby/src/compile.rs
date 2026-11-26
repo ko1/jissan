@@ -25,8 +25,10 @@ pub struct FuncInfo {
     /// The frame slots after the registers: 1 in a block (the environment it was made in).
     pub nenv: u32,
     pub block: bool,
-    /// The parameters before the first optional one.
+    /// The required parameters: those before the first optional one and those after
+    /// the optional ones or `*rest` (`npost`).
     pub nrequired: u32,
+    pub npost: u32,
     /// How many blocks deep the function is (0: not a block).  A block's name is the name of
     /// the method or body it is in.
     pub block_level: u32,
@@ -34,6 +36,10 @@ pub struct FuncInfo {
     pub rest: bool,
     /// The last parameter takes the keyword arguments (a Hash).
     pub kw: bool,
+    /// One of the keywords is required (for `Proc#arity`).
+    pub kw_required: bool,
+    /// A block's `&b`: the last parameter, the Proc of the block given to the block (or nil).
+    pub block_param: bool,
     /// The source file (an index into `Program::files`).
     pub file: u32,
 }
@@ -56,9 +62,12 @@ struct Param<'a> {
 enum ParamKind {
     Positional,
     Rest,
+    /// A required one after the optional ones or `*rest` (`def f(a, *r, b)`).
+    Post,
     /// After the positional ones: the Hash of the keyword arguments (a hidden one).
     Keywords,
-    /// `&b`, last: not an argument of the function; `b` is the method's block as a Proc.
+    /// `&b`, last.  In a method it is not an argument of the function (`b` is the method's
+    /// block as a Proc); in a block it is the last one.
     Block,
 }
 
@@ -273,15 +282,20 @@ impl<'a> Compiler<'a> {
         if let Err(errs) = bassan::verify(&f) {
             panic!("compiler bug: invalid BASSAN\n{}\n{f}", errs.join("\n"));
         }
-        let nrequired = params.iter().take_while(|p| p.default.is_none() && p.kind == ParamKind::Positional).count() as u32;
+        let npost = params.iter().filter(|p| p.kind == ParamKind::Post).count() as u32;
+        let nrequired = params.iter().take_while(|p| p.default.is_none() && p.kind == ParamKind::Positional).count() as u32 + npost;
         let rest = params.iter().any(|p| p.kind == ParamKind::Rest);
         let kw = params.iter().any(|p| p.kind == ParamKind::Keywords);
-        Ok((f, FuncInfo { nenv, block: scope == Scope::Block, nrequired, block_level, rest, kw, file: self.file }))
+        let kw_required = params.iter().any(|p| p.keywords.iter().any(|k| k.1.is_none()));
+        let block_param = scope == Scope::Block && params.last().is_some_and(|p| p.kind == ParamKind::Block);
+        Ok((f, FuncInfo { nenv, block: scope == Scope::Block, nrequired, npost, block_level, rest, kw, kw_required, block_param, file: self.file }))
     }
 
     #[allow(clippy::too_many_arguments)]
     fn function_body(&mut self, name: &str, scope: Scope, block_level: u32, definee: Definee, params: &[Param<'a>], locals: &[Cst], body: Option<&'a Node>) -> Result<Func<Insn>> {
-        let mut b = Builder::new(name, 1 + params.iter().filter(|p| p.kind != ParamKind::Block).count());
+        // A method's `&b` is not one of its arguments.
+        let is_arg = |p: &Param| p.kind != ParamKind::Block || scope == Scope::Block;
+        let mut b = Builder::new(name, 1 + params.iter().filter(|p| is_arg(p)).count());
         if let Some(n) = body {
             b.set_line(self.pr.line_of(n.loc.start));
         }
@@ -291,7 +305,7 @@ impl<'a> Compiler<'a> {
             scope,
             definee,
             it: None,
-            params: params.iter().filter(|p| p.kind == ParamKind::Positional).map(|p| p.name).collect(),
+            params: params.iter().filter(|p| matches!(p.kind, ParamKind::Positional | ParamKind::Post)).map(|p| p.name).collect(),
             env: Value(0),
             block_level,
             b,
@@ -315,7 +329,7 @@ impl<'a> Compiler<'a> {
             cx.it = Some(var);
         }
         for &l in locals {
-            let v = match params.iter().position(|p| p.name == Some(l) && !matches!(p.kind, ParamKind::Keywords | ParamKind::Block)) {
+            let v = match params.iter().position(|p| p.name == Some(l) && p.kind != ParamKind::Keywords && is_arg(p)) {
                 Some(i) => cx.b.param(1 + i),
                 None => nil,
             };
@@ -350,7 +364,9 @@ impl<'a> Compiler<'a> {
         if let Some(i) = params.iter().position(|p| p.kind == ParamKind::Keywords) {
             self.keywords(&mut cx, i, &params[i])?;
         }
-        if let Some(Param { name: Some(name), kind: ParamKind::Block, .. }) = params.last() {
+        if let Some(Param { name: Some(name), kind: ParamKind::Block, .. }) = params.last()
+            && scope == Scope::Method
+        {
             let b = cx.ins(Insn::BlockProc);
             let loc = self.local(&cx, *name);
             self.write(&mut cx, loc, b);
@@ -430,14 +446,11 @@ impl<'a> Compiler<'a> {
     }
 
     /// The parameters of a method or block (`ParametersNode`): required ones, optional ones,
-    /// then `*rest`.
+    /// `*rest`, required ones again, the keywords, `&b`.
     fn params(&self, p: &'a Node) -> Result<Vec<Param<'a>>> {
         let Kind::ParametersNode { requireds, optionals, rest, posts, keywords, keyword_rest, block } = &p.kind else {
             return self.unsupported(p, pa::kind_name(&p.kind));
         };
-        if !posts.is_empty() {
-            return self.unsupported(p, "parameters after *rest");
-        }
         let mut out = Vec::new();
         for r in requireds {
             match &r.kind {
@@ -458,6 +471,12 @@ impl<'a> Compiler<'a> {
             Some(Node { kind: Kind::ImplicitRestNode, .. }) => out.push(Param::rest(None)),
             Some(r) => return self.unsupported(r, pa::kind_name(&r.kind)),
         }
+        for r in posts {
+            match &r.kind {
+                Kind::RequiredParameterNode { name } => out.push(Param { kind: ParamKind::Post, ..Param::positional(Some(*name), None) }),
+                k => return self.unsupported(r, pa::kind_name(k)),
+            }
+        }
         if !keywords.is_empty() || keyword_rest.is_some() {
             let mut kws = Vec::new();
             for k in keywords {
@@ -476,8 +495,9 @@ impl<'a> Compiler<'a> {
         }
         match block.as_deref() {
             None => {}
-            Some(Node { kind: Kind::BlockParameterNode { name: Some(name) }, .. }) => out.push(Param { kind: ParamKind::Block, ..Param::positional(Some(*name), None) }),
-            Some(b) => return self.unsupported(b, "an anonymous & parameter"),
+            // `&` without a name: `g(&)` passes the block on.
+            Some(Node { kind: Kind::BlockParameterNode { name }, .. }) => out.push(Param { kind: ParamKind::Block, ..Param::positional(*name, None) }),
+            Some(b) => return self.unsupported(b, pa::kind_name(&b.kind)),
         }
         Ok(out)
     }
@@ -511,14 +531,16 @@ impl<'a> Compiler<'a> {
     /// or `&x` (`BlockArgumentNode`).
     fn block_arg(&mut self, cx: &mut Cx<'a>, n: &'a Node) -> Result<BlockArg> {
         match &n.kind {
-            Kind::BlockNode { locals, parameters, body } => Ok(BlockArg::Literal(self.block_func(cx, n, locals, parameters.as_deref(), body.as_deref())?, cx.env)),
+            Kind::BlockNode { locals, parameters, body } => Ok(BlockArg::Literal(self.block_func(cx, locals, parameters.as_deref(), body.as_deref())?, cx.env)),
             Kind::BlockArgumentNode { expression: Some(e) } => Ok(BlockArg::Pass(self.expr(cx, e)?)),
-            _ => self.unsupported(n, "an anonymous & argument"),
+            // `g(&)`: the method's block, as a Proc.
+            Kind::BlockArgumentNode { expression: None } => Ok(BlockArg::Pass(cx.ins(Insn::BlockProc))),
+            _ => self.unsupported(n, pa::kind_name(&n.kind)),
         }
     }
 
     /// The function of a block or lambda literal.
-    fn block_func(&mut self, cx: &Cx, n: &'a Node, locals: &[Cst], parameters: Option<&'a Node>, body: Option<&'a Node>) -> Result<FuncId> {
+    fn block_func(&mut self, cx: &Cx, locals: &[Cst], parameters: Option<&'a Node>, body: Option<&'a Node>) -> Result<FuncId> {
         let params = match parameters {
             None => Vec::new(),
             Some(Node { kind: Kind::BlockParametersNode { parameters, .. }, .. }) => match parameters.as_deref() {
@@ -532,9 +554,6 @@ impl<'a> Compiler<'a> {
             Some(Node { kind: Kind::ItParametersNode, .. }) => vec![Param::positional(None, None)],
             Some(p) => return self.unsupported(p, pa::kind_name(&p.kind)),
         };
-        if params.iter().any(|p| matches!(p.kind, ParamKind::Keywords | ParamKind::Block)) {
-            return self.unsupported(n, "keyword or & parameters of a block");
-        }
         let id = self.new_func();
         let f = self.function(&cx.name, Scope::Block, cx.block_level + 1, cx.definee, &params, locals, body)?;
         self.funcs[id.0 as usize] = Some(f);
@@ -829,7 +848,7 @@ impl<'a> Compiler<'a> {
             Kind::SourceLineNode => Ok(cx.lit(V::fixnum(self.pr.line_of(n.loc.start) as i64).unwrap())),
             Kind::HashNode { elements } => self.hash_of(cx, elements),
             Kind::LambdaNode { locals, parameters, body } => {
-                let id = self.block_func(cx, n, locals, parameters.as_deref(), body.as_deref())?;
+                let id = self.block_func(cx, locals, parameters.as_deref(), body.as_deref())?;
                 let env = cx.env;
                 Ok(cx.ins(|d| Insn::NewLambda(d, id, env)))
             }
@@ -1142,9 +1161,10 @@ impl<'a> Compiler<'a> {
                 Ok(cx.nil())
             }
             Kind::YieldNode { arguments } => {
+                let kw = matches!(arguments.as_deref(), Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) if arguments.last().is_some_and(|x| matches!(x.kind, Kind::KeywordHashNode { .. })));
                 let args = self.args(cx, arguments.as_deref())?;
                 let args = cx.b.list(&args);
-                Ok(cx.ins(|d| Insn::InvokeBlock(d, args)))
+                Ok(cx.ins(|d| Insn::InvokeBlock(d, args, kw)))
             }
             Kind::DefNode { name, receiver, parameters, body, locals } => {
                 let params = match parameters.as_deref() {

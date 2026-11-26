@@ -54,8 +54,9 @@ pub enum Op {
     GetGlobal(u32, Sym),
     SetGlobal(Sym, u32),
     Raise(u32),
-    /// (destination, start and length of the arguments in the function's pool)
-    InvokeBlock(u32, u32, u32),
+    /// (destination, start and length of the arguments in the function's pool, the last one is
+    /// the keyword arguments' Hash)
+    InvokeBlock(u32, u32, u32, bool),
     BlockGiven(u32),
     /// (destination, what, the receiver, name)
     Defined(u32, DefinedType, u32, Sym),
@@ -163,15 +164,23 @@ pub struct Code {
     pub nenv: u32,
     /// Without `self`.
     pub nparams: u32,
-    /// The parameters before the first optional one.
+    /// The required parameters (the fewest arguments): those before the first optional one,
+    /// and the `npost` ones after the optional ones or `*rest`.
     pub nrequired: u32,
-    /// A parameter is `*rest` (counted in `nparams`): the last one, or the one before `kw`'s.
+    pub npost: u32,
+    /// A parameter is `*rest` (counted in `nparams`): after the optional ones.
     pub rest: bool,
+    /// `rest || npost > 0`: the arguments are not simply copied to the parameters in order.
+    pub rest_or_post: bool,
     /// The last parameter takes the keyword arguments (counted in `nparams`).
     pub kw: bool,
-    /// The function of a block (its arguments are not checked, it may `break`).
-    pub block: bool,
-    pub block_level: u32,
+    /// A block's last parameter is `&b` (counted in `nparams`).
+    pub block_param: bool,
+    /// A block whose arguments `Vm::block_args` lays out (not only required, optional, `*rest`).
+    pub block_args_slow: bool,
+    /// How many blocks deep the function is (`FuncInfo::block_level`).  Narrow so that `Code`
+    /// stays 128 bytes: a larger size costs every call an instruction to index `codes`.
+    pub block_level: u16,
     /// The source file (`Program::files`).
     pub file: u32,
 }
@@ -255,7 +264,7 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
     for (slot, block) in std::mem::take(&mut l.fixes) {
         l.set(slot, block_pc[block]);
     }
-    Code { name: f.name.clone(), ops: l.ops, lines: l.lines, block_level: info.block_level, handlers: l.handlers, nregs: f.num_values + 1, nenv: info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, rest: info.rest, kw: info.kw, block: info.block, file: info.file }
+    Code { name: f.name.clone(), ops: l.ops, lines: l.lines, block_level: u16::try_from(info.block_level).expect("blocks nested too deep"), handlers: l.handlers, nregs: f.num_values + 1, nenv: info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, npost: info.npost, rest: info.rest, rest_or_post: info.rest || info.npost > 0, block_param: info.block_param, block_args_slow: info.npost > 0 || info.kw || info.block_param, kw: info.kw, file: info.file }
 }
 
 impl<'a> Lower<'a> {
@@ -364,7 +373,7 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
         Insn::SetConstantIn(scope, name, v) => Op::SetConstantIn(scope.0, name, v.0),
         Insn::GetGlobal(d, name) => Op::GetGlobal(d.0, name),
         Insn::SetGlobal(name, v) => Op::SetGlobal(name, v.0),
-        Insn::InvokeBlock(d, args) => Op::InvokeBlock(d.0, args.start, args.len),
+        Insn::InvokeBlock(d, args, kw) => Op::InvokeBlock(d.0, args.start, args.len, kw),
         Insn::BlockGiven(d) => Op::BlockGiven(d.0),
         Insn::Defined { dst, what, name, recv } => Op::Defined(dst.0, what, recv.0, name),
         Insn::GetLocal(d, env, hops, index) => Op::GetLocal(d.0, env.0, pack(hops, index)),
@@ -432,7 +441,7 @@ impl fmt::Display for Code {
                 Op::SetConstantIn(scope, name, v) => write!(f, "set_constant_in v{scope}, :{}, v{v}", name.name())?,
                 Op::GetGlobal(d, name) => write!(f, "v{d} = get_global :{}", name.name())?,
                 Op::SetGlobal(name, v) => write!(f, "set_global :{}, v{v}", name.name())?,
-                Op::InvokeBlock(d, start, len) => write!(f, "v{d} = invoke_block pool[{start}..{}]", start + len)?,
+                Op::InvokeBlock(d, start, len, kw) => write!(f, "v{d} = invoke_block pool[{start}..{}]{}", start + len, if kw { " keywords" } else { "" })?,
                 Op::BlockGiven(d) => write!(f, "v{d} = block_given")?,
                 Op::Defined(d, what, recv, name) => write!(f, "v{d} = defined {}, v{recv}, :{}", what.name(), name.name())?,
                 Op::GetLocal(d, env, p) => write!(f, "v{d} = get_local v{env}, {}, {}", p >> 24, p & 0xff_ffff)?,
@@ -487,5 +496,10 @@ mod tests {
     #[test]
     fn op_is_two_words() {
         assert_eq!(std::mem::size_of::<Op>(), 16);
+    }
+
+    #[test]
+    fn code_is_128_bytes() {
+        assert_eq!(std::mem::size_of::<Code>(), 128);
     }
 }

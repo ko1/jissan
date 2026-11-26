@@ -629,7 +629,11 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn arity_error(given: usize, min: u32, max: u32) -> Result<()> {
-        let expected = if min == max { min.to_string() } else { format!("{min}..{max}") };
+        let expected = match max {
+            _ if min == max => min.to_string(),
+            u32::MAX => format!("{min}+"),
+            _ => format!("{min}..{max}"),
+        };
         err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {given}, expected {expected})"))
     }
 
@@ -794,22 +798,9 @@ impl<'p> Vm<'p> {
                 // no root.  This comes before the allocation of `*rest`, when the frame is a root.
                 // (More arguments than registers, for `*rest`: they are past the frame.)
                 self.regs[a.top().max(a.at + 1 + code.nparams as usize).min(a.at + frame)..a.at + frame].fill(Value::NIL);
-                if code.rest {
-                    // The arguments past the positional parameters become an Array.
-                    let fixed = npos - 1;
-                    let extra = self.regs[a.at + 1 + fixed.min(argc)..end].to_vec();
-                    if argc < fixed {
-                        self.regs[end..a.at + 1 + fixed].fill(Value::UNDEF);
-                    }
-                    // Its register holds an argument now in `extra`, or a value of an earlier frame.
-                    self.regs[a.at + 1 + fixed] = Value::NIL;
-                    if code.kw {
-                        self.regs[a.at + 1 + npos] = keywords;
-                    }
-                    let outer = std::mem::replace(&mut self.sp, a.at + frame);
-                    let arr = self.new_array(extra);
-                    self.sp = outer;
-                    self.regs[a.at + 1 + fixed] = arr;
+                if code.rest_or_post {
+                    let given = self.regs[a.at + 1..end].to_vec();
+                    self.lay_out_params(id, a.at, &given, keywords);
                 } else {
                     self.regs[end..a.at + 1 + npos].fill(Value::UNDEF);
                     if code.kw {
@@ -869,6 +860,41 @@ impl<'p> Vm<'p> {
         self.call_kw(m, recv, args, a.blk, a.kw, a.top())
     }
 
+    /// Puts the positional arguments `given` (as many as the parameters of `id` take) in the
+    /// parameters of the frame at `at`, which are past `given`'s values in the registers:
+    /// the leading required ones, the optional ones (UNDEF if not given), `*rest` (an Array of
+    /// what is left), the required ones after, and `keywords` for the keyword parameters.
+    /// The registers of the frame must hold values: they are roots for the Array.
+    #[inline(never)]
+    fn lay_out_params(&mut self, id: FuncId, at: usize, given: &[Value], keywords: Value) {
+        let code = &self.prog.codes[id.0 as usize];
+        let (nlead, npost) = ((code.nrequired - code.npost) as usize, code.npost as usize);
+        let nopt = code.nparams as usize - code.nrequired as usize - code.rest as usize - code.kw as usize - code.block_param as usize;
+        let (rest, kw, frame) = (code.rest, code.kw, (code.nregs + code.nenv) as usize);
+        let n = given.len();
+        let opts = (n - nlead - npost).min(nopt);
+        let p = at + 1;
+        self.regs[p..p + nlead].copy_from_slice(&given[..nlead]);
+        self.regs[p + nlead..p + nlead + opts].copy_from_slice(&given[nlead..nlead + opts]);
+        self.regs[p + nlead + opts..p + nlead + nopt].fill(Value::UNDEF);
+        let mut q = p + nlead + nopt;
+        if rest {
+            self.regs[q] = Value::NIL;
+            q += 1;
+        }
+        self.regs[q..q + npost].copy_from_slice(&given[n - npost..]);
+        if kw {
+            self.regs[q + npost] = keywords;
+        }
+        if rest {
+            let extra = given[nlead + opts..n - npost].to_vec();
+            let outer = std::mem::replace(&mut self.sp, at + frame);
+            let arr = self.new_array(extra);
+            self.sp = outer;
+            self.regs[p + nlead + nopt] = arr;
+        }
+    }
+
     fn next_frame(&mut self) -> u64 {
         self.frames += 1;
         self.frames
@@ -876,7 +902,9 @@ impl<'p> Vm<'p> {
 
     /// Calls the block `h`: missing arguments are nil, extra ones are dropped, and one Array
     /// given to a block of several parameters is its elements; a lambda checks them as a method.
-    fn invoke_block(&mut self, h: Blk, args: &[Value], top: usize) -> Result {
+    /// `blk` is the block given to the block (for its `&b`).
+    /// `kw`: the last argument is the Hash of keyword arguments.
+    fn invoke_block(&mut self, h: Blk, args: &[Value], kw: bool, blk: Blk, top: usize) -> Result {
         if h == NO_BLOCK {
             return err(ClassId::LOCAL_JUMP_ERROR, "no block given (yield)");
         }
@@ -887,12 +915,18 @@ impl<'p> Vm<'p> {
             return self.send(recv, name, &rest, top);
         }
         let code = &self.prog.codes[br.func.0 as usize];
+        if code.block_args_slow {
+            self.block_args(br, args, kw, blk, top)?;
+            return self.run_block(h, br, top);
+        }
         if br.lambda {
             Self::check_arity(args.len(), code.nrequired, if code.rest { u32::MAX } else { code.nparams })?;
         }
         let spread;
         let args = match args {
-            [one] if !br.lambda && code.nparams > 1 && self.array(*one).is_some() => {
+            // Not for `|a|`, `|*a|` or `|a = 1, *r|` (CRuby spreads it if a parameter is
+            // required, or two are optional).
+            [one] if !br.lambda && code.nparams > 1 && (code.nrequired > 0 || code.nparams - code.rest as u32 > 1) && self.array(*one).is_some() => {
                 spread = self.array(*one).unwrap().clone();
                 &spread[..]
             }
@@ -916,6 +950,58 @@ impl<'p> Vm<'p> {
             self.sp = outer;
             self.regs[top + 1 + fixed] = arr;
         }
+        self.run_block(h, br, top)
+    }
+
+    /// The arguments of a block whose parameters `invoke_block` does not lay out itself, in its
+    /// frame at `top`.  As in CRuby's vm_callee_setup_block_arg: a proc takes the elements of
+    /// one Array (unless keywords are given), then is given nil for missing required arguments
+    /// and drops extra ones.  Keyword arguments (`kw`) go to the keyword parameters; to a block
+    /// without them they are a positional Hash.
+    #[inline(never)]
+    fn block_args(&mut self, br: BlockRef, args: &[Value], kw: bool, blk: Blk, top: usize) -> Result<()> {
+        let code = &self.prog.codes[br.func.0 as usize];
+        let (min, rest) = (code.nrequired as usize, code.rest);
+        let nopt = code.nparams as usize - min - rest as usize - code.kw as usize - code.block_param as usize;
+        let max = if rest { usize::MAX } else { min + nopt };
+        let mut given = args.to_vec();
+        let keywords = if code.kw && kw { given.pop().unwrap_or(Value::UNDEF) } else { Value::UNDEF };
+        if br.lambda {
+            Self::check_arity(given.len(), min as u32, max.min(u32::MAX as usize) as u32)?;
+        } else {
+            // `|a, &b|` takes the Array as `a`, as `|a|` does; so does `|a, k: 1|`.
+            let one_param = min == 1 && code.npost == 0 && nopt == 0 && !rest;
+            if let [one] = given[..]
+                && !kw
+                && (min > 0 || nopt > 1 || code.kw)
+                && !one_param
+                && let Some(a) = self.array(one)
+            {
+                given = a.clone();
+            }
+            if given.len() < min {
+                given.resize(min, Value::NIL);
+            }
+            given.truncate(max);
+        }
+        let frame = (code.nregs + code.nenv) as usize;
+        self.reserve(top + frame);
+        self.regs[top] = br.self_v;
+        self.regs[top + 1..top + frame].fill(Value::NIL);
+        self.regs[top + code.nregs as usize] = br.env;
+        self.lay_out_params(br.func, top, &given, keywords);
+        if code.block_param {
+            let outer = std::mem::replace(&mut self.sp, top + frame);
+            let p = self.block_to_proc(blk);
+            self.sp = outer;
+            self.regs[top + code.nparams as usize] = p;
+        }
+        Ok(())
+    }
+
+    /// Runs the block `h` (`br`) in the frame at `top`, which holds its arguments.
+    #[inline]
+    fn run_block(&mut self, h: Blk, br: BlockRef, top: usize) -> Result {
         self.enter()?;
         let (home, is_home) = if br.lambda { (self.next_frame(), true) } else { (br.home, false) };
         if is_home {
@@ -930,7 +1016,7 @@ impl<'p> Vm<'p> {
     }
 
     /// `yield` from a builtin.
-    pub(crate) fn yield_block(&mut self, a: &Args, args: &[Value]) -> Result { self.invoke_block(a.blk, args, a.top()) }
+    pub(crate) fn yield_block(&mut self, a: &Args, args: &[Value]) -> Result { self.invoke_block(a.blk, args, false, NO_BLOCK, a.top()) }
 
     /// The block `h` as a Proc (the one it came from, if it was passed with `&`).
     pub(crate) fn block_to_proc(&mut self, h: Blk) -> Value {
@@ -968,14 +1054,15 @@ impl<'p> Vm<'p> {
 
     /// `p.call(*args)` from Rust; a lambda's `break` is its value.
     pub(crate) fn call_proc(&mut self, p: Value, args: &[Value], top: usize) -> Result {
-        self.call_proc_with(p, args, NO_BLOCK, top)
+        self.call_proc_with(p, args, false, NO_BLOCK, top)
     }
 
-    pub(crate) fn call_proc_with(&mut self, p: Value, args: &[Value], _blk: Blk, top: usize) -> Result {
+    /// `kw`: the last argument is the Hash of keyword arguments.
+    pub(crate) fn call_proc_with(&mut self, p: Value, args: &[Value], kw: bool, blk: Blk, top: usize) -> Result {
         let data = self.proc_data(p).expect("not a Proc");
         self.blocks.push(BlockRef::of_proc(&data));
         let h = self.blocks.len() as Blk - 1;
-        let v = self.invoke_block(h, args, top);
+        let v = self.invoke_block(h, args, kw, blk, top);
         self.blocks.truncate(h as usize);
         match v {
             // `break` in a lambda leaves it; in a proc there is no call to leave.
@@ -1207,11 +1294,11 @@ impl<'p> Vm<'p> {
                 let m = self.find_super(r, fr.method)?;
                 (d, self.call_site(m, r, s.args.get(pool), s.block, fr.blk, base, top, fr, false, false)?)
             }
-            Op::InvokeBlock(d, start, len) => {
+            Op::InvokeBlock(d, start, len, kw) => {
                 let mut argv = std::mem::take(&mut self.scratch);
                 argv.clear();
                 argv.extend(pool[start as usize..(start + len) as usize].iter().map(|a| reg!(a.0)));
-                let v = self.invoke_block(fr.blk, &argv, top);
+                let v = self.invoke_block(fr.blk, &argv, kw, NO_BLOCK, top);
                 self.scratch = argv;
                 (d, v?)
             }
