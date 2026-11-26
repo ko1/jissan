@@ -38,13 +38,23 @@
 - **builtin からの呼び出し**: `Object#!=` が `==` を呼ぶときのフレーム位置を
   `builtin_top` で渡している。control frame stack を入れるときに整理する。
 - **例外オブジェクトの表が解放されない**: `Vm::exceptions` は増える一方。
-  ヒープオブジェクトにするまでの仮置き。
+  ヒープオブジェクトにするまでの仮置き。ブロックからの `break` / `return` も、`ensure` を
+  通るたびに 1 項目増える（`ensure` の handler が値として受け取るため）。
 
 ## Ruby の機能
 
-- **ブロック**: `yield`、`block_given?`、ブロック引数、`times` / `each` など。捕捉される
-  局所変数を env slot に置く（design.md 12 章）。ブロックからの `break` / `next` /
-  `return`（非局所脱出）。
+- **Proc / lambda / `&blk`**: ブロックはいま呼び出しの間だけ生きる前提（`Vm::blocks` に積み、
+  env は作ったフレームのレジスタスタック上）。外に持ち出すには env をヒープに移す必要がある。
+  `def f(&b)`、`proc { }`、`lambda`、`->`、`f(&b)` は未対応。
+- **ブロックの残り**: `redo`、引数の分解（`|a, (b, c)|`）、省略可能引数・`*rest` を持つ
+  ブロック、配列 1 個の自動展開（Array が要る）、`while` の `break` / `next` に値を付けること。
+- **`block_given?` を命令にしている**: 受け手なし・引数なしの `block_given?` は
+  `block_given` 命令にコンパイルする（再定義されると違う）。`Kernel#block_given?` を
+  呼ぶ側のフレームの block を見られるようにすれば send に戻せる。
+- **ブロック呼び出しのたびに env slot 0 を書く**: ブロックの env は必ず 1 以上（外の env の
+  位置を slot 0 に持つ）。捕捉する変数が無いブロックでも 1 store かかる。
+- **`Vm::blocks` の `break` 判定**: block を付けた send のたびに `BlockRef` を push / truncate
+  し、戻り値が `break` かを見る。block なしの send には影響しない。
 - **ユーザ定義クラスのインスタンス**: ヒープが要る。いまインスタンスを持てるのは
   例外クラスだけ。
 - **ヒープオブジェクトと GC**: String、Array、Hash、Symbol（動的）、Float、Bignum。
@@ -63,7 +73,8 @@
 - **LTO の時間での裏取り**: 命令数では 6〜14 % 減。時間では未計測
   （`ideas/measuring/garuby-release-lto.md`）。
 - **ベンチを増やす**: いまは fib / tak / loop / gcd の 4 本で、全部 Fixnum と呼び出し。
-  例外を実際に投げるもの、クラスとメソッド探索が効くものを足す。
+  例外を実際に投げるもの、クラスとメソッド探索が効くもの、ブロック（`times` の中で捕捉変数を
+  更新する）を足す。
 
 ## 環境
 
