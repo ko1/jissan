@@ -270,6 +270,9 @@ impl<'p> Vm<'p> {
     /// Runs the top level of the script `file`.
     pub fn run_main(&mut self, file: &str) -> std::result::Result<Value, Uncaught> {
         self.file = file.to_string();
+        let name = self.new_string(file.as_bytes().to_vec());
+        self.globals.insert(intern("$0"), name);
+        self.globals.insert(intern("$PROGRAM_NAME"), name);
         let mut r = Ok(Value::NIL);
         for &main in &self.prog.mains {
             let code = &self.prog.codes[main.0 as usize];
