@@ -495,8 +495,9 @@ impl<'a> Compiler<'a> {
         }
         match block.as_deref() {
             None => {}
-            Some(Node { kind: Kind::BlockParameterNode { name: Some(name) }, .. }) => out.push(Param { kind: ParamKind::Block, ..Param::positional(Some(*name), None) }),
-            Some(b) => return self.unsupported(b, "an anonymous & parameter"),
+            // `&` without a name: `g(&)` passes the block on.
+            Some(Node { kind: Kind::BlockParameterNode { name }, .. }) => out.push(Param { kind: ParamKind::Block, ..Param::positional(*name, None) }),
+            Some(b) => return self.unsupported(b, pa::kind_name(&b.kind)),
         }
         Ok(out)
     }
@@ -532,7 +533,9 @@ impl<'a> Compiler<'a> {
         match &n.kind {
             Kind::BlockNode { locals, parameters, body } => Ok(BlockArg::Literal(self.block_func(cx, locals, parameters.as_deref(), body.as_deref())?, cx.env)),
             Kind::BlockArgumentNode { expression: Some(e) } => Ok(BlockArg::Pass(self.expr(cx, e)?)),
-            _ => self.unsupported(n, "an anonymous & argument"),
+            // `g(&)`: the method's block, as a Proc.
+            Kind::BlockArgumentNode { expression: None } => Ok(BlockArg::Pass(cx.ins(Insn::BlockProc))),
+            _ => self.unsupported(n, pa::kind_name(&n.kind)),
         }
     }
 
