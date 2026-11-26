@@ -168,8 +168,7 @@ impl Cx<'_> {
     /// After an instruction that never returns (`raise`, `break`, ...): a terminator nothing
     /// reaches, and a new block for what follows.
     fn never_returns(&mut self) {
-        let nil = self.nil();
-        self.b.ret(nil);
+        self.b.unreachable();
         self.dead_block();
     }
 }

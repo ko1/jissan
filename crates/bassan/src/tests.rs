@@ -105,6 +105,7 @@ fn try_eval(f: &Func<T>, args: &[i64]) -> Result<i64, i64> {
         // (edge, the exception if it is a handler edge)
         let (e, exc) = match &blk.term {
             Term::Return(v) => return Ok(regs[v.index()]),
+            Term::Unreachable => unreachable!("reached an unreachable terminator"),
             Term::Jump(e) => (e, None),
             Term::Branch { cond, to } => (&to[(regs[cond.index()] == 0) as usize], None),
             Term::Try { inst, to } => match exec(f, &mut regs, inst) {

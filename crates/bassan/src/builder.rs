@@ -30,6 +30,7 @@ enum BTerm<I> {
     Branch(Value, [BEdge; 2]),
     Return(Value),
     Try(I, [BEdge; 2]),
+    Unreachable,
 }
 
 impl<I> BTerm<I> {
@@ -37,14 +38,14 @@ impl<I> BTerm<I> {
         match self {
             BTerm::Jump(e) => std::slice::from_ref(e),
             BTerm::Branch(_, to) | BTerm::Try(_, to) => to,
-            BTerm::Return(_) => &[],
+            BTerm::Return(_) | BTerm::Unreachable => &[],
         }
     }
     fn edges_mut(&mut self) -> &mut [BEdge] {
         match self {
             BTerm::Jump(e) => std::slice::from_mut(e),
             BTerm::Branch(_, to) | BTerm::Try(_, to) => to,
-            BTerm::Return(_) => &mut [],
+            BTerm::Return(_) | BTerm::Unreachable => &mut [],
         }
     }
 }
@@ -165,6 +166,9 @@ impl<I: Inst> Builder<I> {
     }
 
     pub fn ret(&mut self, v: Value) { self.terminate(BTerm::Return(v)); }
+
+    /// Ends the block where control cannot arrive (after an instruction that does not return).
+    pub fn unreachable(&mut self) { self.terminate(BTerm::Unreachable); }
 
     fn terminate(&mut self, t: BTerm<I>) {
         assert!(!self.is_terminated(), "{} is already terminated", self.cur);
@@ -347,6 +351,7 @@ impl<I: Inst> Builder<I> {
                 BTerm::Jump(e) => Term::Jump(edge(&e, &mut pool)),
                 BTerm::Branch(c, [t, e]) => Term::Branch { cond: map(c), to: [edge(&t, &mut pool), edge(&e, &mut pool)] },
                 BTerm::Return(v) => Term::Return(map(v)),
+                BTerm::Unreachable => Term::Unreachable,
                 BTerm::Try(mut inst, [t, e]) => {
                     rewrite(&mut inst, &mut pool);
                     Term::Try { inst, to: [edge(&t, &mut pool), edge(&e, &mut pool)] }

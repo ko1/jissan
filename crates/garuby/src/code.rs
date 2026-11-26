@@ -56,6 +56,7 @@ pub enum Op {
     /// (condition, pc if true, pc if false)
     Branch(u32, u32, u32),
     Return(u32),
+    Unreachable,
 }
 
 /// What a `send` needs besides its registers.  The arguments are a list in the function's pool.
@@ -133,6 +134,7 @@ pub fn lower(f: &Func<Insn>, nenv: u32, block: bool, sites: &mut Tables) -> Code
         }
         match &b.term {
             Term::Return(v) => l.ops.push(Op::Return(v.0)),
+            Term::Unreachable => l.ops.push(Op::Unreachable),
             Term::Jump(e) => {
                 l.moves(e, 0);
                 l.jump(e.block.index(), bi);
@@ -309,6 +311,7 @@ impl fmt::Display for Code {
                 Op::Jump(t) => write!(f, "jump {t}")?,
                 Op::Branch(c, t, e) => write!(f, "branch v{c}, {t}, {e}")?,
                 Op::Return(v) => write!(f, "return v{v}")?,
+                Op::Unreachable => f.write_str("unreachable")?,
             }
             if let Some(h) = self.handler(pc) {
                 write!(f, "    ; rescue {} (v{})", h.target, h.exc)?;

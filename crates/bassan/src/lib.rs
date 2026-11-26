@@ -103,6 +103,8 @@ pub enum Term<I> {
     Return(Value),
     /// Runs `inst`: on to `to[0]`, or to the handler `to[1]` if it raises.
     Try { inst: I, to: [Edge; 2] },
+    /// Control never gets here (after an instruction that does not return).
+    Unreachable,
 }
 
 impl<I> Term<I> {
@@ -110,7 +112,7 @@ impl<I> Term<I> {
         match self {
             Term::Jump(e) => std::slice::from_ref(e),
             Term::Branch { to, .. } | Term::Try { to, .. } => to,
-            Term::Return(_) => &[],
+            Term::Return(_) | Term::Unreachable => &[],
         }
     }
     /// The handler edge of a `Try`.
@@ -150,7 +152,7 @@ impl<I: Inst> Func<I> {
         match term {
             Term::Branch { cond: v, .. } | Term::Return(v) => f(*v),
             Term::Try { inst, .. } => self.inst_uses(inst, f),
-            Term::Jump(_) => {}
+            Term::Jump(_) | Term::Unreachable => {}
         }
         for e in term.edges() {
             e.args.get(&self.pool).iter().for_each(|&v| f(v));

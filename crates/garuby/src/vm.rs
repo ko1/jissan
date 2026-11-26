@@ -414,6 +414,7 @@ impl<'p> Vm<'p> {
                     continue;
                 }
                 Op::Return(v) => return Ok(reg!(v)),
+                Op::Unreachable => unreachable!("{}: reached an unreachable op at {}", code.name, pc - 1),
                 Op::Plus(d, a, b) => binop!(Plus, d, a, b, |x, y| x.fix_add(y)),
                 Op::Minus(d, a, b) => binop!(Minus, d, a, b, |x, y| x.fix_sub(y)),
                 Op::Mult(d, a, b) => binop!(Mult, d, a, b, |x, y| x.fix_mul(y)),

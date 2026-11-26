@@ -52,6 +52,7 @@ impl<I: Inst> fmt::Display for Func<I> {
                     edge(f, &to[1], &self.pool)?;
                 }
                 Term::Return(v) => write!(f, "return {v}")?,
+                Term::Unreachable => f.write_str("unreachable")?,
                 Term::Try { inst, to } => {
                     inst.print(&self.pool, f)?;
                     f.write_str(" -> ")?;
