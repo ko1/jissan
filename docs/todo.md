@@ -85,13 +85,24 @@
 
 ### P1
 
+- **core-1（2026-11-27、2c286b2）の残り** `[P1][S]`: `&.`・`defined?`・`__FILE__`・`alias` を入れたときに残したもの（agent の報告。ファイル数は `why.tsv` の grep）。
+  - `private` / `public`（17 ファイル）と `alias_method`（12 ファイル）。可視性が無いので、private な `m` への `defined?(obj.m)` が "method" になる（CRuby は nil）
+  - `alias $a $b`（2 ファイル）、`__dir__`（約 17 ファイル。CRuby ではメソッド）、`$x += 1`（GlobalVariableOperatorWriteNode、7 ファイル）
+  - `defined?(@@x)`、`defined?($1)`、`defined?($&)` は unsupported のまま
+  - `String::Comparable`（GetConstantFrom）が Object 経由で見つかる（CRuby は NameError）。`defined?` の側だけ Object を除いている
+  - `defined?` と `__FILE__` の String を毎回作る（CRuby の `defined?` は frozen な String を返す）
+  - `alias` のシンボルが補間のとき（`alias :"a#{x}" b`）は unsupported
+  - `docs/bassan.html` の表に `singleton_class` と `get_constant_from` が無い（core-1 より前から）
+- **STRESS でだけ timeout するテスト** `[P1][M]`: `deep_nested_eq_stack_1124.rb` は通常は ok、`GARUBY_GC_STRESS=1` では 300 秒を超える（core-1 の agent、load 30〜60 のとき）。出力が正しいかは未確認。先頭の「テスト中の異常な待ち」の一部
+- **gcd の命令数 +0.17 %** `[P3][S]`: core-1 の前後（d43596a → 5d515a7）で gcd だけ残った増加。agent の推測は `slow_op` のコード配置（`Op` の tag が 1 バイト読みになった）で、未確認
+
 - **メソッド・ブロックの引数の残り** `[P1][M]`: `*rest` の後の必須引数（17 ファイル）とブロックの kw・`&b`（36 ファイル）が通らない。
   （「メソッドの引数」と、「Proc の残り」の中の『ブロックの `&b` 引数とキーワード引数』の重複をまとめた。
   `docs/coverage.md` 2026-11-26 の「36 ブロックのキーワード引数・`&b` 引数」「17 `*rest` の後の必須引数」）
   - 元の「メソッドの引数」: 後置必須引数（`def f(*a, b)`）、ブロックのキーワード引数。
   - 元の「Proc の残り」の一部: ブロックの `&b` 引数とキーワード引数、匿名の `&`（`def f(&) = g(&)`）。
   - 2026-11-27 に確認: `def f(a, *r, b)` は garuby が `not supported yet: parameters after *rest`。
-- **`extend`、`prepend`、`alias`、`undef`、`private` などの可視性** `[P1][M]`: どれも未対応（`alias`: 27 ファイル）。
+- **`extend`、`prepend`、`alias`、`undef`、`private` などの可視性** `[P1][M]`: `alias new old` は済み（1afa0f8）。残りは未対応。
   （2026-11-27 に確認: `alias` は `not supported yet: AliasMethodNode`、`undef` は `UndefNode`、`extend` / `private` は
   NoMethodError。`prepend` は Array のものだけ）
 - **ブロックの残り** `[P1][M]`: `redo`、引数の分解、省略可能引数・`*rest` を持つブロック、`while` の値付き `break` / `next` が無い。

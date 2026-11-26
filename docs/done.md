@@ -7,6 +7,10 @@
 - **user 依頼（2026-11-27）の残り**: Makefile の `JOBS ?= 2`（「混んだ機械なので並列を少なく」）を残すか決める。並行度は資源で決める決まり（~/ruby/src/agent-process/PROCESS.md §5）と合わない。README の「What runs」が古い（heap オブジェクト・GC・Proc はもう入っている）
   - 済み（2026-11-27）: `JOBS ?= 2` は 2 のまま（user「まぁ2でいいのでは？」、CLAUDE.md に記録、55e385f）。README は 68f311f で更新（lead が 9 行を CRuby master と照合して一致を確認）。
 
+## Ruby の機能
+
+- 2026-11-27 core-1（merge 2c286b2）: `&.`（9dac614。`a&.b = v`、`a&.b op= v`、`||=`、`&&=` も）、`defined?`（a11fe2e）、`__FILE__` / `__LINE__` / `$0` / `$PROGRAM_NAME`（dedecf5）、`alias new old`（1afa0f8）、`defined?` と `alias` を `slow_op` の外に出す（5d515a7）。命令は `nil_p`・`defined`・`set_method_alias` を足した（どれも `slow_op`）。残りは todo「core-1 の残り」
+
 ## 2026-11-27 の整理（初回）
 
 `[x]` の項目、または本文で「済み」と明記された項目は、`docs/todo.md` に無かった。移したものは 0 件。

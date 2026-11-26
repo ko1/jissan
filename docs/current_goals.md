@@ -20,8 +20,8 @@ design.md 3 の基本方針から:
 
 - 2026-11-26 の方針（todo「Ruby の機能」）: builtin は増やさず、コンパイラと VM の言語の中核を進める。順は `docs/coverage.md` の rubyharness の集計による。
 - 次に効くもの（coverage.md、止まったファイル数）:
-  - 済み: `A::B`（306）、`def obj.x`（149）、`class << x`（59）（fde8655 / 1b807a3）
-  - 未: `&.`（37）、ブロックのキーワード引数・`&b`（36）、`defined?`（35）、`__FILE__`（31）、`alias`（27）、Splat（21）、ネストした多重代入（20）、クラス変数（19）、`*rest` の後の必須引数（17）
+  - 済み: `A::B`（306）、`def obj.x`（149）、`class << x`（59）（fde8655 / 1b807a3）、`&.`（37）、`defined?`（35）、`__FILE__`（31）、`alias`（27）（2c286b2）
+  - 未: ブロックのキーワード引数・`&b`（36）、Splat（21）、ネストした多重代入（20）、クラス変数（19）、`*rest` の後の必須引数（17）
   - 後回し: Regexp（266）と Float（249）。runtime の側で、ASTrust を待つ（Float の値の表現、flonum だけは garuby が持つ）
 - 中核の土台で、早めにやるもの: control frame stack（backtrace・非局所脱出・Fiber・deopt の土台、todo「インタプリタ」）
 - 最初の実用的なマイルストーン: JIT なしで Optcarrot を動かす（design.md 13）
