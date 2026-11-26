@@ -9,6 +9,7 @@
 
 ## Ruby の機能
 
+- 2026-11-27 core-3（merge 4a845e1）: `super(*a)`・`yield(*a)`・`return *a`・`when *list`・`rescue *list`・`f(*a, k: 1)`・匿名の `*` / `**`（0bfd225、命令 `checkmatch`）、`*r` の後の左辺と分解する仮引数（b6df9eb、命令 `array_post`）、クラス変数（9edd780、命令 `get_class_variable` / `set_class_variable`、`defined` の `cvar`）、補間つき Symbol（6e7c771、命令 `intern`）、`$x op= v`（f818ba4）、`...` の転送と引数なし `super` の `*rest`・キーワード（9c6a003）。残りは todo「core-3 の残り」
 - 2026-11-27 core-2（merge 845a1d1）: `*rest`・省略可能引数の後の必須引数（fc9efda）、ブロック・lambda の `&b`（8014d2d）とキーワード引数（42eaaa8。`Proc#arity` を CRuby の `rb_proc_arity` に合わせた）、`yield` からのキーワード引数（e2b941d。`invoke_block` に `send` と同じ `keywords` の印）、匿名の `&`（7cf5680）、省略可能引数と `*rest` だけのブロックは Array 1 個を展開しない（67b1a8c）。命令の追加なし。todo の「メソッド・ブロックの引数の残り」はこれで済み。残りは todo「core-2 の残り」
 - 2026-11-27 core-1（merge 2c286b2）: `&.`（9dac614。`a&.b = v`、`a&.b op= v`、`||=`、`&&=` も）、`defined?`（a11fe2e）、`__FILE__` / `__LINE__` / `$0` / `$PROGRAM_NAME`（dedecf5）、`alias new old`（1afa0f8）、`defined?` と `alias` を `slow_op` の外に出す（5d515a7）。命令は `nil_p`・`defined`・`set_method_alias` を足した（どれも `slow_op`）。残りは todo「core-1 の残り」
 
