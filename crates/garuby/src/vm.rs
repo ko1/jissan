@@ -1489,6 +1489,10 @@ impl<'p> Vm<'p> {
                     if self.string_bytes(s).is_some() { (d, s) } else { (d, self.new_string(self.any_to_s(reg!(v)).into_bytes())) }
                 }
             }
+            Op::Intern(d, v) => {
+                let name = String::from_utf8_lossy(self.string_bytes(reg!(v)).expect("intern of something that is not a String"));
+                (d, Value::symbol(intern(&name)))
+            }
             Op::NewArray(d, start, len) => {
                 let elems = pool[start as usize..(start + len) as usize].iter().map(|a| reg!(a.0)).collect();
                 (d, self.new_array(elems))

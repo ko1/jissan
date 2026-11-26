@@ -995,25 +995,11 @@ impl<'a> Compiler<'a> {
                 self.destructure(cx, arr, lefts, rest.as_deref(), rights)?;
                 Ok(v)
             }
-            Kind::InterpolatedStringNode { parts } => {
-                let mut vals = Vec::with_capacity(parts.len());
-                for p in parts {
-                    vals.push(match &p.kind {
-                        Kind::StringNode { unescaped } => self.string(cx, unescaped),
-                        Kind::EmbeddedStatementsNode { statements } => {
-                            let v = self.opt(cx, statements.as_deref())?;
-                            cx.ins(|d| Insn::ToS(d, v))
-                        }
-                        Kind::EmbeddedVariableNode { variable } => {
-                            let v = self.expr(cx, variable)?;
-                            cx.ins(|d| Insn::ToS(d, v))
-                        }
-                        k => return self.unsupported(p, pa::kind_name(k)),
-                    });
-                }
-                let list = cx.b.list(&vals);
-                Ok(cx.ins(|d| Insn::ConcatStrings(d, list)))
+            Kind::InterpolatedSymbolNode { parts } => {
+                let s = self.interpolation(cx, parts)?;
+                Ok(cx.ins(|d| Insn::Intern(d, s)))
             }
+            Kind::InterpolatedStringNode { parts } => self.interpolation(cx, parts),
             Kind::InstanceVariableReadNode { name } => {
                 let name = intern(self.name(*name));
                 Ok(self.read(cx, Loc::Ivar(name)))
@@ -1316,6 +1302,27 @@ impl<'a> Compiler<'a> {
         }
         let vcall = n.flags & pa::CALL_NODE_FLAGS_VARIABLE_CALL != 0;
         Ok(self.send(cx, recv, intern(name), &args, receiver.is_some(), vcall, block))
+    }
+
+    /// A new String of the parts of an interpolation (`"a#{x}"`, `:"a#{x}"`).
+    fn interpolation(&mut self, cx: &mut Cx<'a>, parts: &'a [Node]) -> Result<Value> {
+        let mut vals = Vec::with_capacity(parts.len());
+        for p in parts {
+            vals.push(match &p.kind {
+                Kind::StringNode { unescaped } => self.string(cx, unescaped),
+                Kind::EmbeddedStatementsNode { statements } => {
+                    let v = self.opt(cx, statements.as_deref())?;
+                    cx.ins(|d| Insn::ToS(d, v))
+                }
+                Kind::EmbeddedVariableNode { variable } => {
+                    let v = self.expr(cx, variable)?;
+                    cx.ins(|d| Insn::ToS(d, v))
+                }
+                k => return self.unsupported(p, pa::kind_name(k)),
+            });
+        }
+        let list = cx.b.list(&vals);
+        Ok(cx.ins(|d| Insn::ConcatStrings(d, list)))
     }
 
     /// `defined?(n)`: a String naming what `n` is, or nil.  Nothing in `n` is evaluated but the

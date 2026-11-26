@@ -93,6 +93,7 @@ pub enum Op {
     /// (destination, start and length of the parts in the pool)
     ConcatStrings(u32, u32, u32),
     ToS(u32, u32),
+    Intern(u32, u32),
     GetInstanceVariable(u32, Sym),
     SetInstanceVariable(Sym, u32),
     GetClassVariable(u32, Sym),
@@ -403,6 +404,7 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
         Insn::NewRange { dst, begin, end, exclusive: true } => Op::NewRangeExclusive(dst.0, begin.0, end.0),
         Insn::ConcatStrings(d, args) => Op::ConcatStrings(d.0, args.start, args.len),
         Insn::ToS(d, v) => Op::ToS(d.0, v.0),
+        Insn::Intern(d, v) => Op::Intern(d.0, v.0),
         Insn::GetInstanceVariable(d, name) => Op::GetInstanceVariable(d.0, name),
         Insn::SetInstanceVariable(name, v) => Op::SetInstanceVariable(name, v.0),
         Insn::GetClassVariable(d, name) => Op::GetClassVariable(d.0, name),
@@ -475,6 +477,7 @@ impl fmt::Display for Code {
                 Op::NewRangeExclusive(d, b, e) => write!(f, "v{d} = new_range v{b}, v{e}, exclusive")?,
                 Op::ConcatStrings(d, start, len) => write!(f, "v{d} = concat_strings pool[{start}..{}]", start + len)?,
                 Op::ToS(d, v) => write!(f, "v{d} = to_s v{v}")?,
+                Op::Intern(d, v) => write!(f, "v{d} = intern v{v}")?,
                 Op::GetInstanceVariable(d, name) => write!(f, "v{d} = get_instance_variable :{}", name.name())?,
                 Op::SetInstanceVariable(name, v) => write!(f, "set_instance_variable :{}, v{v}", name.name())?,
                 Op::GetClassVariable(d, name) => write!(f, "v{d} = get_class_variable :{}", name.name())?,
