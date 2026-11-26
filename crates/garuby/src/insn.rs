@@ -254,10 +254,11 @@ pub enum Insn {
     Break(Value),
     /// `return v` in a block: the method the block is in returns `v`.
     NonlocalReturn(Value),
-    /// Defines the method `mid` of the class `class`; `singleton`: of its singleton class
-    /// (`def self.mid` in a class body).
-    /// `def`: in `class`, or (`singleton`) in the singleton class of the object `class`.
-    DefineMethod { class: Value, mid: Sym, func: FuncId, singleton: bool },
+    /// `def mid`: in the class of the lexical scope (Object at the top level, the class in its
+    /// body or in its methods), as YARV's `definemethod`.
+    DefineMethod { mid: Sym, func: FuncId },
+    /// `def obj.mid`: in the singleton class of `obj` (YARV's `definesmethod`).
+    DefineSingletonMethod { obj: Value, mid: Sym, func: FuncId },
     /// `alias new old` in the class of the lexical scope (YARV calls `core#set_method_alias`).
     SetMethodAlias(Sym, Sym),
     /// `class << target`: runs `body` with the singleton class as self.
@@ -296,7 +297,7 @@ impl Inst for Insn {
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
             NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | Intern(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
             NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | ArrayPost(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
-            DefineMethod { .. } | SetMethodAlias(..) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) | SetClassVariable(..) => None,
+            DefineMethod { .. } | DefineSingletonMethod { .. } | SetMethodAlias(..) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) | SetClassVariable(..) => None,
         }
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
@@ -307,7 +308,7 @@ impl Inst for Insn {
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
             NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | Intern(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
             NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | ArrayPost(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
-            DefineMethod { .. } | SetMethodAlias(..) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) | SetClassVariable(..) => None,
+            DefineMethod { .. } | DefineSingletonMethod { .. } | SetMethodAlias(..) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) | SetClassVariable(..) => None,
         }
     }
     fn operands(&self, f: &mut dyn FnMut(Value)) {
@@ -343,10 +344,10 @@ impl Inst for Insn {
                 f(scope);
                 f(v);
             }
-            Not(_, v) | NilP(_, v) | Defined { recv: v, .. } | DefineMethod { class: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) => f(v),
+            Not(_, v) | NilP(_, v) | Defined { recv: v, .. } | DefineSingletonMethod { obj: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) => f(v),
             Break(v) | NonlocalReturn(v) | ArgumentMissing(_, v) | ToS(_, v) | Intern(_, v) | SetInstanceVariable(_, v) | SetClassVariable(_, v) => f(v),
             SplatArray(_, v) | ToArray(_, v) | ArrayElement(_, v, _) | ArrayRest(_, v, ..) | ArrayPost(_, v, ..) => f(v),
-            Lit(..) | SetMethodAlias(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | BlockGiven(_) | Super { .. } | OuterEnv(_) | BlockProc(_) => {}
+            Lit(..) | DefineMethod { .. } | SetMethodAlias(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | BlockGiven(_) | Super { .. } | OuterEnv(_) | BlockProc(_) => {}
             NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | GetClassVariable(..) | NewArray(..) | NewHash(..) => {}
         }
     }
@@ -404,9 +405,8 @@ impl Inst for Insn {
             SetClassVariable(name, v) => write!(f, "set_class_variable :{}, {v}", name.name()),
             Break(v) => write!(f, "break {v}"),
             NonlocalReturn(v) => write!(f, "nonlocal_return {v}"),
-            DefineMethod { class, mid, func, singleton } => {
-                write!(f, "define_{}method {class}, :{}, func{}", if singleton { "singleton_" } else { "" }, mid.name(), func.0)
-            }
+            DefineMethod { mid, func } => write!(f, "define_method :{}, func{}", mid.name(), func.0),
+            DefineSingletonMethod { obj, mid, func } => write!(f, "define_singleton_method {obj}, :{}, func{}", mid.name(), func.0),
             DefineClass { dst, name, superclass, body, module, .. } => {
                 write!(f, "{dst} = define_{} :{}, {superclass}, func{}", if module { "module" } else { "class" }, name.name(), body.0)
             }

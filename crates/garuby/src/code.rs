@@ -34,8 +34,9 @@ pub enum Op {
     NilP(u32, u32),
     /// (destination, receiver, index into `Program::sites`)
     Send(u32, u32, u32),
-    /// (class, name, function)
-    DefineMethod(u32, Sym, FuncId),
+    /// (name, function)
+    DefineMethod(Sym, FuncId),
+    /// (object, name, function)
     DefineSingletonMethod(u32, Sym, FuncId),
     /// (destination, target, body)
     SingletonClass(u32, u32, FuncId),
@@ -362,8 +363,8 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
             tables.sites[cache as usize] = Some(SendSite { mid, args, vcall, block: SiteBlock::of(block), splat, kw });
             Op::Send(dst.0, recv.0, cache)
         }
-        Insn::DefineMethod { class, mid, func, singleton: false } => Op::DefineMethod(class.0, mid, func),
-        Insn::DefineMethod { class, mid, func, singleton: true } => Op::DefineSingletonMethod(class.0, mid, func),
+        Insn::DefineMethod { mid, func } => Op::DefineMethod(mid, func),
+        Insn::DefineSingletonMethod { obj, mid, func } => Op::DefineSingletonMethod(obj.0, mid, func),
         Insn::Super { dst, args, cache, block, splat, kw } => {
             tables.sites[cache as usize] = Some(SendSite { mid: Sym(0), args, vcall: false, block: SiteBlock::of(block), splat, kw });
             Op::Super(dst.0, cache)
@@ -441,7 +442,7 @@ impl fmt::Display for Code {
                 Op::Not(d, a) => write!(f, "v{d} = not v{a}")?,
                 Op::NilP(d, a) => write!(f, "v{d} = nil_p v{a}")?,
                 Op::Send(d, r, site) => write!(f, "v{d} = send v{r}, site{site}")?,
-                Op::DefineMethod(class, mid, func) => write!(f, "define_method v{class}, :{}, func{}", mid.name(), func.0)?,
+                Op::DefineMethod(mid, func) => write!(f, "define_method :{}, func{}", mid.name(), func.0)?,
                 Op::DefineSingletonMethod(class, mid, func) => write!(f, "define_singleton_method v{class}, :{}, func{}", mid.name(), func.0)?,
                 Op::Super(d, site) => write!(f, "v{d} = super site{site}")?,
                 Op::DefineClass(d, sup, def) => write!(f, "v{d} = define_class v{sup}, class_def{def}")?,

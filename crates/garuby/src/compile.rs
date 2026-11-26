@@ -185,14 +185,14 @@ struct Ensure<'a> {
     loops: usize,
 }
 
-/// Where a `def` in the function defines its method.
+/// What the function is: a method body (where `super` without arguments has parameters to pass) or not.
 #[derive(Clone, Copy, PartialEq)]
 enum Definee {
-    /// The top level: Object.
+    /// The top level.
     Object,
-    /// A class body: the class, which is `self`.
+    /// A class body.
     SelfClass,
-    /// A method body: not supported yet.
+    /// A method body.
     Unknown,
 }
 
@@ -1338,19 +1338,18 @@ impl<'a> Compiler<'a> {
                     Some(p) => self.params(p)?,
                     None => Vec::new(),
                 };
-                let (class, singleton) = match receiver.as_deref() {
-                    Some(r) => (self.expr(cx, r)?, true),
-                    None => match cx.definee {
-                        Definee::SelfClass => (cx.self_v, false),
-                        Definee::Object => (cx.lit(V::class(ClassId::OBJECT)), false),
-                        Definee::Unknown => return self.unsupported(n, "def inside a method"),
-                    },
+                let obj = match receiver.as_deref() {
+                    Some(r) => Some(self.expr(cx, r)?),
+                    None => None,
                 };
                 let id = self.new_func();
                 let f = self.function(self.name(*name), Scope::Method, 0, Definee::Unknown, &params, locals, body.as_deref())?;
                 self.funcs[id.0 as usize] = Some(f);
                 let mid = intern(self.name(*name));
-                cx.push(Insn::DefineMethod { class, mid, func: id, singleton });
+                cx.push(match obj {
+                    Some(obj) => Insn::DefineSingletonMethod { obj, mid, func: id },
+                    None => Insn::DefineMethod { mid, func: id },
+                });
                 Ok(cx.lit(V::symbol(mid)))
             }
             Kind::CallNode { receiver, .. } => {

@@ -1416,11 +1416,10 @@ impl<'p> Vm<'p> {
                 let data = ProcData { func, self_v: reg!(0), env: reg!(e), method: fr.method, cref: fr.cref, home: 0, lambda: true, sym: None };
                 (d, self.alloc(Object::new(ClassId::PROC, Body::Proc(data))))
             }
-            Op::DefineMethod(class, mid, func) | Op::DefineSingletonMethod(class, mid, func) => {
-                let c = match (op, reg!(class).kind()) {
-                    (Op::DefineSingletonMethod(..), _) => self.singleton_class(reg!(class))?,
-                    (_, Kind::Class(c)) => c,
-                    _ => unreachable!("define_method on something that is not a class"),
+            Op::DefineMethod(mid, func) | Op::DefineSingletonMethod(_, mid, func) => {
+                let c = match op {
+                    Op::DefineSingletonMethod(obj, ..) => self.singleton_class(reg!(obj))?,
+                    _ => self.crefs[fr.cref as usize].0,
                 };
                 self.methods.insert((c, mid), Method::Func(func, c, mid, fr.cref));
                 self.serial += 1;
