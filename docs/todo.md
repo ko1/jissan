@@ -9,10 +9,7 @@
   8 バイトに収まる。上限 65,536（1 関数の SSA 値の数）を超える関数用の広い形式か、
   レジスタ割り当てによる slot 再利用が要る。`lit` の 64 ビット即値は定数表へ。
   当面 `u32` のまま。コードが大きいベンチで効くかを先に測る。
-- **終わらない terminator**: `raise` の後ろに、実行されない `lit nil` と `return` が残る。
-  `Term::Unreachable` か「戻らない命令」を bassan に入れる。
 - **dead code elimination**: 使われない値（局所変数の初期値の `lit nil` など）が残る。
-- **`def` の値**: 本来は Symbol。いまは `nil`。Symbol は即値なのでヒープなしで入れられる。
 - **命令名**: 演算子は YARV の `opt_*` に合わせる方針。今後足す `ltlt`、`aref`、`aset`、
   `length`、`size`、`empty_p`、`succ` なども YARV の名前で。
 - **命令定義の DSL**（design.md 5.4）: `Insn` と `Op` と `Inst` 実装と disassembler が手書きで
@@ -64,12 +61,28 @@
   例外クラスだけ。
 - **ヒープオブジェクトと GC**: String、Array、Hash、Symbol（動的）、Float、Bignum。
   runtime を saruby（astrust）と共有するかは、astrust 側が precise moving になってから決める。
-- **メソッドの引数**: 省略可能引数、`*rest`、キーワード引数、`&block`。
-- **`super`、`module`、`include`、特異メソッド（`def self.foo`）、`A::B` 形式のクラス名**。
+- **メソッドの引数**: `*rest`、後置必須引数、キーワード引数、`&block`（Array / Hash / Proc が要る）。
+- **`A::B` 形式のクラス名、`class << self`、`extend`、`prepend`、`alias`、`undef`、
+  `private` などの可視性**。定数は 1 つの表で、入れ子の名前空間が無い。
+- **`super` の探索が遅い**: 呼ぶたびに ancestors を組み立てて探す（inline cache なし）。
+- **引数なしの `super` はメソッド本体の中だけ**（ブロックの中では未対応）。
 - **`def` の中の `def`**: いまはコンパイルエラーにしている（定義先のクラスが静的に決まらない）。
 - **`raise "msg"`、`e.message`、`e.backtrace`**: String と backtrace が要る。
-- **`case` / `when`、`begin ... end while`、多重代入、文字列補間**。
+- **多重代入、文字列補間、`when *list`、`case ... in`（パターンマッチ）**。
 - **`p` に複数引数**: Array を返すので未対応。
+
+## 例外の表示
+
+- **backtrace の段を例外ごとに String で作る**: 例外が handler の無いフレームを抜けるたび、
+  ラベル（`Object#foo` など）を `format!` する。例外を制御に使うループでは重い。
+  ラベルは（関数, 所有クラス, 名前）のまま持ち、表示するときに作る形にする。
+- **SystemStackError の深さ**: garuby は 10,000 段で打ち切る（CRuby は約 10,900 段、
+  ネイティブスタックの大きさで決まる）。control frame stack を入れるときに見直す。
+- **`Did you mean?`**（did_you_mean）と error_highlight は出さない。テストの期待値は
+  `ruby --disable-error_highlight` で作っている。
+- **backtrace は例外が抜けてきたフレームだけ**: CRuby は raise の時点のスタック全体。
+  rescue して変数に入れておき、別のフレームで raise し直すと違いが出る。`e.backtrace` は
+  Array / String が要るので未対応。
 
 ## 計測
 
