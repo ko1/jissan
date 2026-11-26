@@ -56,6 +56,8 @@ pub struct ProcData {
     pub env: Value,
     /// The method it was made in (for `super`).
     pub method: Option<(ClassId, Sym)>,
+    /// The lexical scope it was made in (`Vm::crefs`).
+    pub cref: u32,
     /// The serial of the frame `return` in it leaves (0: none).
     pub home: u64,
     pub lambda: bool,

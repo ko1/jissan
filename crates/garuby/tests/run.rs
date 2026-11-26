@@ -36,7 +36,7 @@ fn run_programs(env: &[(&str, &str)]) {
             n += 1;
         }
     }
-    assert!(n >= 12, "only {n} programs found");
+    assert!(n >= 13, "only {n} programs found");
 }
 
 /// tests/error/*.rb end with an exception nothing rescues: stderr must be CRuby's

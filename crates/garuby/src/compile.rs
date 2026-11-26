@@ -79,7 +79,7 @@ pub struct Program {
     /// One per send; also the number of inline caches.
     pub sites: Vec<SendSite>,
     /// (name, body, is a module) of each `define_class`.
-    pub class_defs: Vec<(Sym, FuncId, bool)>,
+    pub class_defs: Vec<crate::code::ClassDef>,
     /// The bytes of the string literals (`new_string`).
     pub strings: Vec<Vec<u8>>,
 }
@@ -480,6 +480,23 @@ impl<'a> Compiler<'a> {
             Some(b) => return self.unsupported(b, "an anonymous & parameter"),
         }
         Ok(out)
+    }
+
+    /// The scope of `scope::name`; `::name` is Object's.
+    fn constant_scope(&mut self, cx: &mut Cx<'a>, parent: Option<&'a Node>) -> Result<Value> {
+        match parent {
+            Some(p) => self.expr(cx, p),
+            None => Ok(cx.lit(V::class(ClassId::OBJECT))),
+        }
+    }
+
+    /// `under` of `class under::name` (`None` for `class name`).
+    fn class_under(&mut self, cx: &mut Cx<'a>, path: &'a Node) -> Result<Option<Value>> {
+        match &path.kind {
+            Kind::ConstantReadNode { .. } => Ok(None),
+            Kind::ConstantPathNode { parent, .. } => Ok(Some(self.constant_scope(cx, parent.as_deref())?)),
+            k => self.unsupported(path, pa::kind_name(k)),
+        }
     }
 
     /// A local variable of the function being compiled.
@@ -933,6 +950,18 @@ impl<'a> Compiler<'a> {
                 cx.push(Insn::SetConstant(intern(self.name(*name)), v));
                 Ok(v)
             }
+            Kind::ConstantPathNode { parent, name: Some(name) } => {
+                let scope = self.constant_scope(cx, parent.as_deref())?;
+                let name = intern(self.name(*name));
+                Ok(cx.ins(|d| Insn::GetConstantFrom(d, scope, name)))
+            }
+            Kind::ConstantPathWriteNode { target, value } => {
+                let Kind::ConstantPathNode { parent, name: Some(name) } = &target.kind else { return self.unsupported(target, pa::kind_name(&target.kind)) };
+                let scope = self.constant_scope(cx, parent.as_deref())?;
+                let v = self.expr(cx, value)?;
+                cx.push(Insn::SetConstantIn(scope, intern(self.name(*name)), v));
+                Ok(v)
+            }
             Kind::GlobalVariableReadNode { name } => {
                 let name = intern(self.name(*name));
                 Ok(cx.ins(|d| Insn::GetGlobal(d, name)))
@@ -943,26 +972,22 @@ impl<'a> Compiler<'a> {
                 Ok(v)
             }
             Kind::ClassNode { locals, constant_path, superclass, body, name } => {
-                if !matches!(constant_path.kind, Kind::ConstantReadNode { .. }) {
-                    return self.unsupported(constant_path, "class with a scoped name (A::B)");
-                }
+                let under = self.class_under(cx, constant_path)?;
                 let superclass = self.opt(cx, superclass.as_deref())?;
                 let id = self.new_func();
                 let f = self.function(&format!("<class:{}>", self.name(*name)), Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref())?;
                 self.funcs[id.0 as usize] = Some(f);
                 let name = intern(self.name(*name));
-                Ok(cx.ins(|dst| Insn::DefineClass { dst, name, superclass, body: id, module: false }))
+                Ok(cx.ins(|dst| Insn::DefineClass { dst, name, superclass, body: id, module: false, under }))
             }
             Kind::ModuleNode { locals, constant_path, body, name } => {
-                if !matches!(constant_path.kind, Kind::ConstantReadNode { .. }) {
-                    return self.unsupported(constant_path, "module with a scoped name (A::B)");
-                }
+                let under = self.class_under(cx, constant_path)?;
                 let superclass = cx.nil();
                 let id = self.new_func();
                 let f = self.function(&format!("<module:{}>", self.name(*name)), Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref())?;
                 self.funcs[id.0 as usize] = Some(f);
                 let name = intern(self.name(*name));
-                Ok(cx.ins(|dst| Insn::DefineClass { dst, name, superclass, body: id, module: true }))
+                Ok(cx.ins(|dst| Insn::DefineClass { dst, name, superclass, body: id, module: true, under }))
             }
             Kind::SuperNode { arguments, block } => {
                 let args = self.args(cx, arguments.as_deref())?;

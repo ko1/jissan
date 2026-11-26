@@ -48,8 +48,9 @@ fn main() {
         for (i, code) in prog.codes.iter().enumerate() {
             println!("; func{i}\n{code}");
         }
-        for (i, (name, body, module)) in prog.class_defs.iter().enumerate() {
-            println!("; class_def{i}: {} :{}, func{}", if *module { "module" } else { "class" }, name.name(), body.0);
+        for (i, d) in prog.class_defs.iter().enumerate() {
+            let under = d.under.map(|u| format!(" under v{u}")).unwrap_or_default();
+            println!("; class_def{i}: {} :{}, func{}{under}", if d.module { "module" } else { "class" }, d.name.name(), d.body.0);
         }
         for (i, s) in prog.sites.iter().enumerate() {
             println!("; site{i}: :{}, {} arguments{}", s.mid.name(), s.args.len, if s.vcall { ", vcall" } else { "" });

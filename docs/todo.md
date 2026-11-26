@@ -86,8 +86,17 @@
 - **Hash の default proc**: `Hash.new { }` と `[]` は対応。`fetch`・`default_proc=`・
   `to_proc` などは未対応。
 - **Hash のキーに使う String は複製するが freeze しない**（CRuby は freeze する）。
-- **`A::B` 形式のクラス名、`class << self`、`extend`、`prepend`、`alias`、`undef`、
-  `private` などの可視性**。定数は 1 つの表で、入れ子の名前空間が無い。
+- **`class << self`、`extend`、`prepend`、`alias`、`undef`、`private` などの可視性**。
+- **定数の探索に cache が無い**: `get_constant` のたびに cref（字句的なスコープ）の鎖を
+  たどり、各クラスの HashMap を引き、見つからなければ ancestors を組み立てて探す。
+  CRuby のように定数の serial と inline cache を入れる。
+- **定数の残り**: `Module#const_get` / `const_set` / `constants` / `const_defined?`、
+  `Module.nesting`、`const_missing`、`autoload`、`A::B ||= v` などの演算代入
+  （ConstantPath*WriteNode）、多重代入の `A::B` 先（ConstantPathTargetNode）、
+  `private_constant`、定数の再代入の警告、メソッドの中の定数代入を SyntaxError にすること、
+  `X = Class.new` で名前が付くこと。
+- **cref は表に積むだけ**: `Vm::crefs` は (クラス, 外の cref) を重複なしで積み、消さない。
+  `class_eval` などで動的に cref を作るようになったら増え続ける。
 - **`super` の探索が遅い**: 呼ぶたびに ancestors を組み立てて探す（inline cache なし）。
 - **引数なしの `super` はメソッド本体の中だけ**（ブロックの中では未対応）。
 - **`def` の中の `def`**: いまはコンパイルエラーにしている（定義先のクラスが静的に決まらない）。

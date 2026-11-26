@@ -66,6 +66,7 @@ struct BlockRef {
     home: u64,
     /// That method (for `super` in the block).
     method: Option<(ClassId, Sym)>,
+    cref: Cref,
     /// A lambda: arguments are checked, `return` and `break` leave the lambda.
     lambda: bool,
     /// `&:name`.
@@ -74,7 +75,7 @@ struct BlockRef {
 
 impl BlockRef {
     fn of_proc(p: &ProcData) -> Self {
-        BlockRef { func: p.func, self_v: p.self_v, env: p.env, outer: NO_BLOCK, home: p.home, method: p.method, lambda: p.lambda, sym: p.sym }
+        BlockRef { func: p.func, self_v: p.self_v, env: p.env, outer: NO_BLOCK, home: p.home, method: p.method, cref: p.cref, lambda: p.lambda, sym: p.sym }
     }
 }
 
@@ -91,6 +92,8 @@ struct Frame {
     own: Blk,
     /// The method running (its owner and name, for `super`); `None` in a class body or the top level.
     method: Option<(ClassId, Sym)>,
+    /// The lexical scope (for constants).
+    cref: Cref,
 }
 
 /// A builtin's receiver and arguments: in registers `at` and `at + 1 ..`.  They are roots, so a
@@ -113,8 +116,9 @@ pub type Builtin = fn(&mut Vm, Args) -> Result;
 
 #[derive(Clone, Copy)]
 pub enum Method {
-    /// (function, the class or module it is defined in, its name)
-    Func(FuncId, ClassId, Sym),
+    /// (function, the class or module it is defined in, its name, the lexical scope of the
+    /// definition)
+    Func(FuncId, ClassId, Sym, Cref),
     /// (function, arity (-1 takes any number), the class or module it is defined in, its name)
     Builtin(Builtin, i32, ClassId, Sym),
     /// `attr_reader`: (the instance variable)
@@ -145,7 +149,11 @@ pub struct Class {
     pub attached: Option<ClassId>,
     /// The instance variables of the class object itself.
     pub ivars: Vec<(Sym, Value)>,
+    pub constants: HashMap<Sym, Value>,
 }
+
+/// A lexical scope: an index into `Vm::crefs`; 0 is the top level (Object).
+pub type Cref = u32;
 
 const MAX_DEPTH: usize = 10_000;
 
@@ -168,7 +176,9 @@ pub struct Vm<'p> {
     sp: usize,
     pub(crate) heap: Heap,
     pub(crate) classes: Vec<Class>,
-    pub(crate) constants: HashMap<Sym, Value>,
+    /// The lexical scopes: (the class or module, the scope around it).  0 is Object's.
+    crefs: Vec<(ClassId, Cref)>,
+    cref_index: HashMap<(ClassId, Cref), Cref>,
     globals: HashMap<Sym, Value>,
     /// The top-level `self`.
     pub(crate) main: Value,
@@ -203,7 +213,8 @@ impl<'p> Vm<'p> {
             sp: 0,
             heap: Heap::new(),
             classes: Vec::new(),
-            constants: HashMap::new(),
+            crefs: vec![(ClassId::OBJECT, 0)],
+            cref_index: HashMap::new(),
             globals: HashMap::new(),
             main: Value::NIL,
             roots: Vec::new(),
@@ -221,9 +232,11 @@ impl<'p> Vm<'p> {
         };
         for (i, &(name, superclass)) in BUILTIN_CLASSES.iter().enumerate() {
             let is_module = BUILTIN_MODULES.contains(&ClassId(i as u32));
-            vm.classes.push(Class { name: name.to_string(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None, ivars: Vec::new() });
+            vm.classes.push(Class { name: name.to_string(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new() });
+        }
+        for (i, &(name, _)) in BUILTIN_CLASSES.iter().enumerate() {
             if !name.starts_with('<') {
-                vm.constants.insert(intern(name), Value::class(ClassId(i as u32)));
+                vm.classes[ClassId::OBJECT.0 as usize].constants.insert(intern(name), Value::class(ClassId(i as u32)));
             }
         }
         // The singleton classes: the superclass of a class's is its superclass's (some come later
@@ -260,7 +273,7 @@ impl<'p> Vm<'p> {
             self.regs[0] = self.main;
             let home = self.next_frame();
             self.homes.push(home);
-            r = self.run(main, 0, Frame { blk: NO_BLOCK, home, is_home: true, own: NO_BLOCK, method: None });
+            r = self.run(main, 0, Frame { blk: NO_BLOCK, home, is_home: true, own: NO_BLOCK, method: None, cref: 0 });
             self.homes.pop();
             if r.is_err() {
                 break;
@@ -327,7 +340,12 @@ impl<'p> Vm<'p> {
             c.forward(&mut b.self_v);
             c.forward(&mut b.env);
         }
-        for v in self.constants.values_mut().chain(self.globals.values_mut()).chain(self.roots.iter_mut()) {
+        for k in &mut self.classes {
+            for v in k.constants.values_mut() {
+                c.forward(v);
+            }
+        }
+        for v in self.globals.values_mut().chain(self.roots.iter_mut()) {
             c.forward(v);
         }
         for class in &mut self.classes {
@@ -390,7 +408,7 @@ impl<'p> Vm<'p> {
     fn add_meta(&mut self, c: ClassId) {
         let m = ClassId(self.classes.len() as u32);
         let name = format!("#<Class:{}>", self.class_name(c));
-        self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), attached: Some(c), ivars: Vec::new() });
+        self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), attached: Some(c), ivars: Vec::new(), constants: HashMap::new() });
         self.classes[c.0 as usize].meta = Some(m);
     }
 
@@ -406,13 +424,66 @@ impl<'p> Vm<'p> {
         self.classes[m.0 as usize].superclass = Some(sup);
     }
 
-    fn new_class(&mut self, name: Sym, superclass: Option<ClassId>, is_module: bool) -> ClassId {
+    /// A new class or module, the constant `name` of `under`.
+    fn new_class(&mut self, under: ClassId, name: Sym, superclass: Option<ClassId>, is_module: bool) -> ClassId {
         let c = ClassId(self.classes.len() as u32);
-        self.classes.push(Class { name: name.name(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None, ivars: Vec::new() });
+        let full = if under == ClassId::OBJECT { name.name() } else { format!("{}::{}", self.class_name(under), name.name()) };
+        self.classes.push(Class { name: full, superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new() });
         self.add_meta(c);
         self.link_meta(c);
-        self.constants.insert(name, Value::class(c));
+        self.classes[under.0 as usize].constants.insert(name, Value::class(c));
         c
+    }
+
+    /// The scope `(c, outer)`.
+    fn cref_in(&mut self, c: ClassId, outer: Cref) -> Cref {
+        if let Some(&r) = self.cref_index.get(&(c, outer)) {
+            return r;
+        }
+        self.crefs.push((c, outer));
+        let r = self.crefs.len() as Cref - 1;
+        self.cref_index.insert((c, outer), r);
+        r
+    }
+
+    /// The constant `name` of `c` or its ancestors (Object's too if `c` is a module and
+    /// `object`).
+    fn const_in_ancestors(&self, c: ClassId, name: Sym, object: bool) -> Option<Value> {
+        let found = self.ancestors(c).into_iter().find_map(|a| self.classes[a.0 as usize].constants.get(&name).copied());
+        if found.is_none() && object && self.classes[c.0 as usize].is_module {
+            return self.classes[ClassId::OBJECT.0 as usize].constants.get(&name).copied();
+        }
+        found
+    }
+
+    /// `name` in the scope `cref`: the classes around, innermost first, then the ancestors of
+    /// the innermost.
+    fn lookup_const(&self, cref: Cref, name: Sym) -> Result {
+        let mut r = cref;
+        while r != 0 {
+            let (c, outer) = self.crefs[r as usize];
+            if let Some(&v) = self.classes[c.0 as usize].constants.get(&name) {
+                return Ok(v);
+            }
+            r = outer;
+        }
+        let head = self.crefs[cref as usize].0;
+        match self.const_in_ancestors(head, name, true) {
+            Some(v) => Ok(v),
+            None if head == ClassId::OBJECT => err(ClassId::NAME_ERROR, format!("uninitialized constant {}", name.name())),
+            None => err(ClassId::NAME_ERROR, format!("uninitialized constant {}::{}", self.class_name(head), name.name())),
+        }
+    }
+
+    /// The class or module that `scope::` names.
+    fn scope_class(&self, scope: Value) -> Result<ClassId> {
+        match scope.kind() {
+            Kind::Class(c) => Ok(c),
+            _ => {
+                let s = crate::builtins::inspect_plain(self, scope);
+                err(ClassId::TYPE_ERROR, format!("{s} is not a class/module"))
+            }
+        }
     }
 
     /// The classes and modules a method is looked up in for an instance of `c`, in order.
@@ -439,17 +510,17 @@ impl<'p> Vm<'p> {
         false
     }
 
-    /// `module name`: the module, new or existing.
-    fn open_module(&mut self, name: Sym) -> Result<ClassId> {
-        match self.constants.get(&name).map(|v| v.kind()) {
+    /// `module name` in `under`: the module, new or existing.
+    fn open_module(&mut self, under: ClassId, name: Sym) -> Result<ClassId> {
+        match self.classes[under.0 as usize].constants.get(&name).map(|v| v.kind()) {
             Some(Kind::Class(c)) if self.classes[c.0 as usize].is_module => Ok(c),
             Some(_) => err(ClassId::TYPE_ERROR, format!("{} is not a module", name.name())),
-            None => Ok(self.new_class(name, None, true)),
+            None => Ok(self.new_class(under, name, None, true)),
         }
     }
 
     /// `class name < superclass` (`superclass` is nil if none was written): the class, new or existing.
-    fn open_class(&mut self, name: Sym, superclass: Value) -> Result<ClassId> {
+    fn open_class(&mut self, under: ClassId, name: Sym, superclass: Value) -> Result<ClassId> {
         let sup = match superclass.kind() {
             Kind::Nil => None,
             Kind::Class(c) if !self.classes[c.0 as usize].is_module => Some(c),
@@ -458,7 +529,7 @@ impl<'p> Vm<'p> {
                 return err(ClassId::TYPE_ERROR, format!("superclass must be an instance of Class (given an instance of {given})"));
             }
         };
-        match self.constants.get(&name).map(|v| v.kind()) {
+        match self.classes[under.0 as usize].constants.get(&name).map(|v| v.kind()) {
             Some(Kind::Class(c)) if !self.classes[c.0 as usize].is_module => {
                 if sup.is_some() && sup != self.classes[c.0 as usize].superclass {
                     return err(ClassId::TYPE_ERROR, format!("superclass mismatch for class {}", name.name()));
@@ -466,7 +537,7 @@ impl<'p> Vm<'p> {
                 Ok(c)
             }
             Some(_) => err(ClassId::TYPE_ERROR, format!("{} is not a class", name.name())),
-            None => Ok(self.new_class(name, Some(sup.unwrap_or(ClassId::OBJECT)), false)),
+            None => Ok(self.new_class(under, name, Some(sup.unwrap_or(ClassId::OBJECT)), false)),
         }
     }
 
@@ -629,7 +700,7 @@ impl<'p> Vm<'p> {
     #[inline]
     fn invoke(&mut self, m: Method, a: Args) -> Result {
         match m {
-            Method::Func(id, owner, mid) => {
+            Method::Func(id, owner, mid, cref) => {
                 let code = &self.prog.codes[id.0 as usize];
                 let frame = (code.nregs + code.nenv) as usize;
                 self.reserve(a.at + frame);
@@ -674,7 +745,7 @@ impl<'p> Vm<'p> {
                 self.enter()?;
                 let home = self.next_frame();
                 self.homes.push(home);
-                let r = self.run(id, a.at, Frame { blk: a.blk, home, is_home: true, own: NO_BLOCK, method: (owner != NO_CLASS).then_some((owner, mid)) });
+                let r = self.run(id, a.at, Frame { blk: a.blk, home, is_home: true, own: NO_BLOCK, method: (owner != NO_CLASS).then_some((owner, mid)), cref });
                 self.homes.pop();
                 self.depth -= 1;
                 r
@@ -776,7 +847,7 @@ impl<'p> Vm<'p> {
         if is_home {
             self.homes.push(home);
         }
-        let r = self.run(br.func, top, Frame { blk: br.outer, home, is_home, own: h, method: br.method });
+        let r = self.run(br.func, top, Frame { blk: br.outer, home, is_home, own: h, method: br.method, cref: br.cref });
         if is_home {
             self.homes.pop();
         }
@@ -793,7 +864,7 @@ impl<'p> Vm<'p> {
             return Value::NIL;
         }
         let b = self.blocks[h as usize];
-        let data = ProcData { func: b.func, self_v: b.self_v, env: b.env, method: b.method, home: b.home, lambda: b.lambda, sym: b.sym };
+        let data = ProcData { func: b.func, self_v: b.self_v, env: b.env, method: b.method, cref: b.cref, home: b.home, lambda: b.lambda, sym: b.sym };
         self.alloc(Object::new(ClassId::PROC, Body::Proc(data)))
     }
 
@@ -808,7 +879,7 @@ impl<'p> Vm<'p> {
     fn push_passed_block(&mut self, v: Value) -> Result<Blk> {
         let b = match v.kind() {
             Kind::Nil => return Ok(NO_BLOCK),
-            Kind::Symbol(s) => BlockRef { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, outer: NO_BLOCK, home: 0, method: None, lambda: false, sym: Some(s) },
+            Kind::Symbol(s) => BlockRef { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, outer: NO_BLOCK, home: 0, method: None, cref: 0, lambda: false, sym: Some(s) },
             _ => match self.proc_data(v) {
                 Some(p) => BlockRef::of_proc(&p),
                 None => {
@@ -849,7 +920,7 @@ impl<'p> Vm<'p> {
     fn call_site(&mut self, m: Method, recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, fr: Frame, splat: bool, kw: bool) -> Result {
         let (blk, pushed) = match block {
             SiteBlock::Literal(func, env) => {
-                let b = BlockRef { func, self_v: self.regs[base], env: self.regs[base + env as usize], outer: fr.blk, home: fr.home, method: fr.method, lambda: false, sym: None };
+                let b = BlockRef { func, self_v: self.regs[base], env: self.regs[base + env as usize], outer: fr.blk, home: fr.home, method: fr.method, cref: fr.cref, lambda: false, sym: None };
                 self.blocks.push(b);
                 (self.blocks.len() as Blk - 1, true)
             }
@@ -1083,7 +1154,7 @@ impl<'p> Vm<'p> {
             }
             Op::BlockProc(d) => (d, self.block_to_proc(fr.blk)),
             Op::NewLambda(d, e, func) => {
-                let data = ProcData { func, self_v: reg!(0), env: reg!(e), method: fr.method, home: 0, lambda: true, sym: None };
+                let data = ProcData { func, self_v: reg!(0), env: reg!(e), method: fr.method, cref: fr.cref, home: 0, lambda: true, sym: None };
                 (d, self.alloc(Object::new(ClassId::PROC, Body::Proc(data))))
             }
             Op::DefineMethod(class, mid, func) | Op::DefineSingletonMethod(class, mid, func) => {
@@ -1091,7 +1162,7 @@ impl<'p> Vm<'p> {
                 if matches!(op, Op::DefineSingletonMethod(..)) {
                     c = self.classes[c.0 as usize].meta.unwrap();
                 }
-                self.methods.insert((c, mid), Method::Func(func, c, mid));
+                self.methods.insert((c, mid), Method::Func(func, c, mid, fr.cref));
                 self.serial += 1;
                 if c == ClassId::INTEGER && BinaryOp::from_sym(mid).is_some() {
                     self.integer_redefined = true;
@@ -1099,16 +1170,32 @@ impl<'p> Vm<'p> {
                 return Ok(());
             }
             Op::DefineClass(d, superclass, def) => {
-                let (name, body, module) = prog.class_defs[def as usize];
-                let c = if module { self.open_module(name)? } else { self.open_class(name, reg!(superclass))? };
-                (d, self.call(Method::Func(body, NO_CLASS, name), Value::class(c), &[], NO_BLOCK, top)?)
+                let def = prog.class_defs[def as usize];
+                let under = match def.under {
+                    Some(u) => self.scope_class(reg!(u))?,
+                    None => self.crefs[fr.cref as usize].0,
+                };
+                let c = if def.module { self.open_module(under, def.name)? } else { self.open_class(under, def.name, reg!(superclass))? };
+                let cref = self.cref_in(c, fr.cref);
+                (d, self.call(Method::Func(def.body, NO_CLASS, def.name, cref), Value::class(c), &[], NO_BLOCK, top)?)
             }
-            Op::GetConstant(d, name) => match self.constants.get(&name) {
-                Some(&v) => (d, v),
-                None => return err(ClassId::NAME_ERROR, format!("uninitialized constant {}", name.name())),
-            },
+            Op::GetConstant(d, name) => (d, self.lookup_const(fr.cref, name)?),
             Op::SetConstant(name, v) => {
-                self.constants.insert(name, reg!(v));
+                let c = self.crefs[fr.cref as usize].0;
+                self.classes[c.0 as usize].constants.insert(name, reg!(v));
+                return Ok(());
+            }
+            Op::GetConstantFrom(d, scope, name) => {
+                let c = self.scope_class(reg!(scope))?;
+                match self.const_in_ancestors(c, name, false) {
+                    Some(v) => (d, v),
+                    None if c == ClassId::OBJECT => return err(ClassId::NAME_ERROR, format!("uninitialized constant {}", name.name())),
+                    None => return err(ClassId::NAME_ERROR, format!("uninitialized constant {}::{}", self.class_name(c), name.name())),
+                }
+            }
+            Op::SetConstantIn(scope, name, v) => {
+                let c = self.scope_class(reg!(scope))?;
+                self.classes[c.0 as usize].constants.insert(name, reg!(v));
                 return Ok(());
             }
             Op::GetGlobal(d, name) => (d, self.globals.get(&name).copied().unwrap_or(Value::NIL)),

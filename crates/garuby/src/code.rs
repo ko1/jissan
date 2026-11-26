@@ -42,6 +42,10 @@ pub enum Op {
     DefineClass(u32, u32, u32),
     GetConstant(u32, Sym),
     SetConstant(Sym, u32),
+    /// (destination, scope, name)
+    GetConstantFrom(u32, u32, Sym),
+    /// (scope, name, value)
+    SetConstantIn(u32, Sym, u32),
     GetGlobal(u32, Sym),
     SetGlobal(Sym, u32),
     Raise(u32),
@@ -99,6 +103,15 @@ pub struct SendSite {
     pub block: SiteBlock,
     pub splat: bool,
     pub kw: bool,
+}
+
+/// `class name` / `module name`: its body, and the register of `under` in `class under::name`.
+#[derive(Clone, Copy, Debug)]
+pub struct ClassDef {
+    pub name: Sym,
+    pub body: FuncId,
+    pub module: bool,
+    pub under: Option<u32>,
 }
 
 /// The block of a call site: registers are of the calling frame.
@@ -188,7 +201,7 @@ pub struct Tables {
     /// `sites[i]` is filled for the send whose `cache` is `i`.
     pub sites: Vec<Option<SendSite>>,
     /// (name, body, is a module) of each `define_class`.
-    pub class_defs: Vec<(Sym, FuncId, bool)>,
+    pub class_defs: Vec<ClassDef>,
 }
 
 pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
@@ -331,12 +344,14 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
             tables.sites[cache as usize] = Some(SendSite { mid: Sym(0), args, vcall: false, block: SiteBlock::of(block), splat: false, kw: false });
             Op::Super(dst.0, cache)
         }
-        Insn::DefineClass { dst, name, superclass, body, module } => {
-            tables.class_defs.push((name, body, module));
+        Insn::DefineClass { dst, name, superclass, body, module, under } => {
+            tables.class_defs.push(ClassDef { name, body, module, under: under.map(|u| u.0) });
             Op::DefineClass(dst.0, superclass.0, tables.class_defs.len() as u32 - 1)
         }
         Insn::GetConstant(d, name) => Op::GetConstant(d.0, name),
         Insn::SetConstant(name, v) => Op::SetConstant(name, v.0),
+        Insn::GetConstantFrom(d, scope, name) => Op::GetConstantFrom(d.0, scope.0, name),
+        Insn::SetConstantIn(scope, name, v) => Op::SetConstantIn(scope.0, name, v.0),
         Insn::GetGlobal(d, name) => Op::GetGlobal(d.0, name),
         Insn::SetGlobal(name, v) => Op::SetGlobal(name, v.0),
         Insn::InvokeBlock(d, args) => Op::InvokeBlock(d.0, args.start, args.len),
@@ -399,6 +414,8 @@ impl fmt::Display for Code {
                 Op::DefineClass(d, sup, def) => write!(f, "v{d} = define_class v{sup}, class_def{def}")?,
                 Op::GetConstant(d, name) => write!(f, "v{d} = get_constant :{}", name.name())?,
                 Op::SetConstant(name, v) => write!(f, "set_constant :{}, v{v}", name.name())?,
+                Op::GetConstantFrom(d, scope, name) => write!(f, "v{d} = get_constant_from v{scope}, :{}", name.name())?,
+                Op::SetConstantIn(scope, name, v) => write!(f, "set_constant_in v{scope}, :{}, v{v}", name.name())?,
                 Op::GetGlobal(d, name) => write!(f, "v{d} = get_global :{}", name.name())?,
                 Op::SetGlobal(name, v) => write!(f, "set_global :{}, v{v}", name.name())?,
                 Op::InvokeBlock(d, start, len) => write!(f, "v{d} = invoke_block pool[{start}..{}]", start + len)?,

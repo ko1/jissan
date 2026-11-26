@@ -603,7 +603,7 @@ fn object_inspect(vm: &mut Vm, v: Value, top: usize) -> Result<String> {
 }
 
 /// How a value is shown in an error message without calling Ruby code.
-fn inspect_plain(vm: &Vm, v: Value) -> String {
+pub(crate) fn inspect_plain(vm: &Vm, v: Value) -> String {
     match v.kind() {
         Kind::Object(_) => match vm.string_bytes(v) {
             Some(b) => string_inspect(b),
