@@ -19,7 +19,7 @@
 - 計測機と排他: sp4（計測対象、専用）/ sp3（比較）。必ず `~/.local/bin/bench-lease claim / check / release`（sandbox の外で）。開発機では命令数だけ（時間は取らない）
   - ベンチ: fib / tak / loop / gcd（増やす予定、todo「計測」）。CRuby と並べてベンチごとに出す
 - 重いジョブのラッパー: `~/.local/bin/saruby-heavy`（空きメモリで入場）。lease を待つコマンドは包まない
-  - Makefile の `JOBS ?= 2` は根拠のある値か要確認（並行度の上限は資源で決める）【要確認】
+  - Makefile の `JOBS ?= 2`（rubyharness の `make test` の並行度の既定値）は 2 のまま（user 2026-11-27「まぁ2でいいのでは？」）。要るときは `make test JOBS=…` で上書きする
 - todo: `docs/todo.md`
 - 済みの記録（done）: `docs/done.md`（todo の整理で作る）
 - 実験と台帳: `~/ruby/src/trials/yyyy-mm-dd-garuby-…/`、`~/ruby/src/ideas/`（slug は `garuby-…`）
