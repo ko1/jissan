@@ -34,7 +34,7 @@ pub fn define(vm: &mut Vm) {
     let class = ClassId::PROC;
     let call: Builtin = |vm, a| {
         let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
-        vm.call_proc_with(vm.recv(&a), &args, a.blk, a.top())
+        vm.call_proc_with(vm.recv(&a), &args, a.kw, a.blk, a.top())
     };
     for name in ["call", "()", "yield", "[]", "==="] {
         vm.def(class, name, -1, call);
@@ -46,11 +46,17 @@ pub fn define(vm: &mut Vm) {
         if p.sym.is_some() {
             return Ok(Value::fixnum(if p.lambda { -2 } else { -1 }).unwrap());
         }
-        // As Proc#arity: the required parameters, or -(required + 1) if there are more.
+        // As CRuby's rb_proc_arity: the fewest and most arguments (the keywords count as one,
+        // required if one of them is); -(min + 1) for a lambda that takes more than the
+        // fewest, and for a proc that takes any number.
         let code = &vm.prog.codes[p.func.0 as usize];
-        let positional = code.nparams - code.rest as u32 - code.kw as u32;
-        let n = code.nrequired as i64;
-        Ok(Value::fixnum(if code.rest || positional > code.nrequired { -(n + 1) } else { n }).unwrap())
+        let kw_required = vm.prog.infos[p.func.0 as usize].kw_required;
+        let positional = code.nparams - code.kw as u32 - code.block_param as u32;
+        let min = code.nrequired + kw_required as u32;
+        let max = (!code.rest).then_some(positional + code.kw as u32);
+        let fixed = if p.lambda { max == Some(min) } else { max.is_some() };
+        let n = min as i64;
+        Ok(Value::fixnum(if fixed { n } else { -(n + 1) }).unwrap())
     });
     let inspect: Builtin = |vm, a| {
         let p = vm.proc_data(vm.recv(&a)).unwrap();

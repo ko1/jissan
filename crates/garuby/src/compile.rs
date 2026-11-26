@@ -36,6 +36,8 @@ pub struct FuncInfo {
     pub rest: bool,
     /// The last parameter takes the keyword arguments (a Hash).
     pub kw: bool,
+    /// One of the keywords is required (for `Proc#arity`).
+    pub kw_required: bool,
     /// A block's `&b`: the last parameter, the Proc of the block given to the block (or nil).
     pub block_param: bool,
     /// The source file (an index into `Program::files`).
@@ -284,8 +286,9 @@ impl<'a> Compiler<'a> {
         let nrequired = params.iter().take_while(|p| p.default.is_none() && p.kind == ParamKind::Positional).count() as u32 + npost;
         let rest = params.iter().any(|p| p.kind == ParamKind::Rest);
         let kw = params.iter().any(|p| p.kind == ParamKind::Keywords);
+        let kw_required = params.iter().any(|p| p.keywords.iter().any(|k| k.1.is_none()));
         let block_param = scope == Scope::Block && params.last().is_some_and(|p| p.kind == ParamKind::Block);
-        Ok((f, FuncInfo { nenv, block: scope == Scope::Block, nrequired, npost, block_level, rest, kw, block_param, file: self.file }))
+        Ok((f, FuncInfo { nenv, block: scope == Scope::Block, nrequired, npost, block_level, rest, kw, kw_required, block_param, file: self.file }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -527,14 +530,14 @@ impl<'a> Compiler<'a> {
     /// or `&x` (`BlockArgumentNode`).
     fn block_arg(&mut self, cx: &mut Cx<'a>, n: &'a Node) -> Result<BlockArg> {
         match &n.kind {
-            Kind::BlockNode { locals, parameters, body } => Ok(BlockArg::Literal(self.block_func(cx, n, locals, parameters.as_deref(), body.as_deref())?, cx.env)),
+            Kind::BlockNode { locals, parameters, body } => Ok(BlockArg::Literal(self.block_func(cx, locals, parameters.as_deref(), body.as_deref())?, cx.env)),
             Kind::BlockArgumentNode { expression: Some(e) } => Ok(BlockArg::Pass(self.expr(cx, e)?)),
             _ => self.unsupported(n, "an anonymous & argument"),
         }
     }
 
     /// The function of a block or lambda literal.
-    fn block_func(&mut self, cx: &Cx, n: &'a Node, locals: &[Cst], parameters: Option<&'a Node>, body: Option<&'a Node>) -> Result<FuncId> {
+    fn block_func(&mut self, cx: &Cx, locals: &[Cst], parameters: Option<&'a Node>, body: Option<&'a Node>) -> Result<FuncId> {
         let params = match parameters {
             None => Vec::new(),
             Some(Node { kind: Kind::BlockParametersNode { parameters, .. }, .. }) => match parameters.as_deref() {
@@ -548,9 +551,6 @@ impl<'a> Compiler<'a> {
             Some(Node { kind: Kind::ItParametersNode, .. }) => vec![Param::positional(None, None)],
             Some(p) => return self.unsupported(p, pa::kind_name(&p.kind)),
         };
-        if params.iter().any(|p| p.kind == ParamKind::Keywords) {
-            return self.unsupported(n, "keyword parameters of a block");
-        }
         let id = self.new_func();
         let f = self.function(&cx.name, Scope::Block, cx.block_level + 1, cx.definee, &params, locals, body)?;
         self.funcs[id.0 as usize] = Some(f);
@@ -845,7 +845,7 @@ impl<'a> Compiler<'a> {
             Kind::SourceLineNode => Ok(cx.lit(V::fixnum(self.pr.line_of(n.loc.start) as i64).unwrap())),
             Kind::HashNode { elements } => self.hash_of(cx, elements),
             Kind::LambdaNode { locals, parameters, body } => {
-                let id = self.block_func(cx, n, locals, parameters.as_deref(), body.as_deref())?;
+                let id = self.block_func(cx, locals, parameters.as_deref(), body.as_deref())?;
                 let env = cx.env;
                 Ok(cx.ins(|d| Insn::NewLambda(d, id, env)))
             }
