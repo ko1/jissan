@@ -22,7 +22,7 @@ fn ruby_programs() {
             n += 1;
         }
     }
-    assert!(n >= 5, "only {n} programs found");
+    assert!(n >= 6, "only {n} programs found");
 }
 
 #[test]

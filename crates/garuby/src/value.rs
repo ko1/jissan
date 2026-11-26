@@ -10,7 +10,7 @@ pub struct Value(u64);
 pub struct ClassId(pub u32);
 
 /// The classes that exist at boot: (name, superclass).  `ClassId(i)` is entry `i`.
-pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 17] = [
+pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 19] = [
     ("Object", None),
     ("Class", Some(ClassId::OBJECT)),
     ("Integer", Some(ClassId::OBJECT)),
@@ -28,6 +28,9 @@ pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 17] = [
     ("RuntimeError", Some(ClassId::STANDARD_ERROR)),
     ("TypeError", Some(ClassId::STANDARD_ERROR)),
     ("ZeroDivisionError", Some(ClassId::STANDARD_ERROR)),
+    ("LocalJumpError", Some(ClassId::STANDARD_ERROR)),
+    // A `break` or `return` out of a block on its way (vm.rs `Jump`).  No `rescue` matches it.
+    ("<jump>", None),
 ];
 
 impl ClassId {
@@ -48,6 +51,8 @@ impl ClassId {
     pub const RUNTIME_ERROR: ClassId = ClassId(14);
     pub const TYPE_ERROR: ClassId = ClassId(15);
     pub const ZERO_DIVISION_ERROR: ClassId = ClassId(16);
+    pub const LOCAL_JUMP_ERROR: ClassId = ClassId(17);
+    pub const JUMP: ClassId = ClassId(18);
 }
 
 pub enum Kind {

@@ -41,6 +41,15 @@ pub enum Op {
     GetGlobal(u32, Sym),
     SetGlobal(Sym, u32),
     Raise(u32),
+    /// (destination, start and length of the arguments in the function's pool)
+    InvokeBlock(u32, u32, u32),
+    BlockGiven(u32),
+    /// (destination, level, index)
+    GetLocal(u32, u32, u32),
+    /// (level, index, value)
+    SetLocal(u32, u32, u32),
+    Break(u32),
+    NonlocalReturn(u32),
     Move(u32, u32),
     /// The operand is a pc.
     Jump(u32),
@@ -55,6 +64,7 @@ pub struct SendSite {
     pub mid: Sym,
     pub args: ArgList,
     pub vcall: bool,
+    pub block: Option<FuncId>,
 }
 
 /// If the op at `pc` raises, the exception goes to register `exc` and control to `target`.
@@ -72,8 +82,13 @@ pub struct Code {
     /// Sorted by `pc`.
     pub handlers: Vec<Handler>,
     pub nregs: u32,
+    /// The size of the environment, after the registers in the frame (0 if there is none).
+    /// Slot 0 is the index of the enclosing scope's environment, as a Fixnum (in a block).
+    pub nenv: u32,
     /// Without `self`.
     pub nparams: u32,
+    /// The function of a block (its arguments are not checked, it may `break`).
+    pub block: bool,
 }
 
 impl Code {
@@ -108,7 +123,7 @@ pub struct Tables {
     pub class_defs: Vec<(Sym, FuncId)>,
 }
 
-pub fn lower(f: &Func<Insn>, sites: &mut Tables) -> Code {
+pub fn lower(f: &Func<Insn>, nenv: u32, block: bool, sites: &mut Tables) -> Code {
     let mut l = Lower { f, ops: Vec::new(), handlers: Vec::new(), fixes: Vec::new(), stubs: Vec::new() };
     let mut block_pc = Vec::with_capacity(f.blocks.len());
     for (bi, b) in f.blocks.iter().enumerate() {
@@ -148,7 +163,7 @@ pub fn lower(f: &Func<Insn>, sites: &mut Tables) -> Code {
     for (slot, block) in std::mem::take(&mut l.fixes) {
         l.set(slot, block_pc[block]);
     }
-    Code { name: f.name.clone(), ops: l.ops, handlers: l.handlers, nregs: f.num_values + 1, nparams: f.blocks[0].params.len() as u32 - 1 }
+    Code { name: f.name.clone(), ops: l.ops, handlers: l.handlers, nregs: f.num_values + 1, nenv, nparams: f.blocks[0].params.len() as u32 - 1, block }
 }
 
 impl<'a> Lower<'a> {
@@ -229,8 +244,8 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
             }
         }
         Insn::Not(d, a) => Op::Not(d.0, a.0),
-        Insn::Send { dst, recv, mid, args, cache, vcall } => {
-            tables.sites[cache as usize] = Some(SendSite { mid, args, vcall });
+        Insn::Send { dst, recv, mid, args, cache, vcall, block } => {
+            tables.sites[cache as usize] = Some(SendSite { mid, args, vcall, block });
             Op::Send(dst.0, recv.0, cache)
         }
         Insn::DefineMethod { class, mid, func } => Op::DefineMethod(class.0, mid, func),
@@ -242,13 +257,19 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
         Insn::SetConstant(name, v) => Op::SetConstant(name, v.0),
         Insn::GetGlobal(d, name) => Op::GetGlobal(d.0, name),
         Insn::SetGlobal(name, v) => Op::SetGlobal(name, v.0),
+        Insn::InvokeBlock(d, args) => Op::InvokeBlock(d.0, args.start, args.len),
+        Insn::BlockGiven(d) => Op::BlockGiven(d.0),
+        Insn::GetLocal(d, level, index) => Op::GetLocal(d.0, level, index),
+        Insn::SetLocal(level, index, v) => Op::SetLocal(level, index, v.0),
+        Insn::Break(v) => Op::Break(v.0),
+        Insn::NonlocalReturn(v) => Op::NonlocalReturn(v.0),
         Insn::Raise(v) => Op::Raise(v.0),
     }
 }
 
 impl fmt::Display for Code {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "code {} ({} registers)", self.name, self.nregs)?;
+        writeln!(f, "code {} ({} registers, environment {})", self.name, self.nregs, self.nenv)?;
         for (pc, op) in self.ops.iter().enumerate() {
             write!(f, "{pc:5}: ")?;
             match *op {
@@ -277,6 +298,12 @@ impl fmt::Display for Code {
                 Op::SetConstant(name, v) => write!(f, "set_constant :{}, v{v}", name.name())?,
                 Op::GetGlobal(d, name) => write!(f, "v{d} = get_global :{}", name.name())?,
                 Op::SetGlobal(name, v) => write!(f, "set_global :{}, v{v}", name.name())?,
+                Op::InvokeBlock(d, start, len) => write!(f, "v{d} = invoke_block pool[{start}..{}]", start + len)?,
+                Op::BlockGiven(d) => write!(f, "v{d} = block_given")?,
+                Op::GetLocal(d, level, index) => write!(f, "v{d} = get_local {level}, {index}")?,
+                Op::SetLocal(level, index, v) => write!(f, "set_local {level}, {index}, v{v}")?,
+                Op::Break(v) => write!(f, "break v{v}")?,
+                Op::NonlocalReturn(v) => write!(f, "nonlocal_return v{v}")?,
                 Op::Raise(v) => write!(f, "raise v{v}")?,
                 Op::Move(d, s) => write!(f, "v{d} = move v{s}")?,
                 Op::Jump(t) => write!(f, "jump {t}")?,

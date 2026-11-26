@@ -110,9 +110,23 @@ pub enum Insn {
     Binary(BinaryOp, Value, Value, Value),
     /// `dst = !a`
     Not(Value, Value),
-    /// `dst = recv.mid(args...)`; `cache` is the index of its inline cache.  `vcall`: the source
-    /// is a bare name, which could have been a local variable (a missing method is a NameError).
-    Send { dst: Value, recv: Value, mid: Sym, args: ArgList, cache: u32, vcall: bool },
+    /// `dst = recv.mid(args...) { block }`; `cache` is the index of its inline cache.  `vcall`:
+    /// the source is a bare name, which could have been a local variable (a missing method is a
+    /// NameError).  `block` is the function of a block literal.
+    Send { dst: Value, recv: Value, mid: Sym, args: ArgList, cache: u32, vcall: bool, block: Option<FuncId> },
+    /// `dst = yield args...`: calls the block of the method.
+    InvokeBlock(Value, ArgList),
+    /// `dst = block_given?`
+    BlockGiven(Value),
+    /// The variable `index` of the environment `level` scopes out (0: this function's).  A
+    /// local variable that a block uses lives in an environment instead of being an SSA value.
+    GetLocal(Value, u32, u32),
+    /// (level, index, value)
+    SetLocal(u32, u32, Value),
+    /// `break v` in a block: the call the block was given to returns `v`.
+    Break(Value),
+    /// `return v` in a block: the method the block is in returns `v`.
+    NonlocalReturn(Value),
     /// Defines the method `mid` of the class `class`.
     DefineMethod { class: Value, mid: Sym, func: FuncId },
     /// Opens the class `name` (creating it under `superclass`, which is nil if none is given)
@@ -134,13 +148,15 @@ impl Inst for Insn {
     fn def(&self) -> Option<Value> {
         match *self {
             Lit(d, _) | Binary(_, d, ..) | Not(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
-            DefineMethod { .. } | SetConstant(..) | SetGlobal(..) | Raise(_) => None,
+            InvokeBlock(d, _) | BlockGiven(d) | GetLocal(d, ..) => Some(d),
+            DefineMethod { .. } | SetConstant(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) => None,
         }
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
         match self {
             Lit(d, _) | Binary(_, d, ..) | Not(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
-            DefineMethod { .. } | SetConstant(..) | SetGlobal(..) | Raise(_) => None,
+            InvokeBlock(d, _) | BlockGiven(d) | GetLocal(d, ..) => Some(d),
+            DefineMethod { .. } | SetConstant(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) => None,
         }
     }
     fn operands(&self, f: &mut dyn FnMut(Value)) {
@@ -150,7 +166,8 @@ impl Inst for Insn {
                 f(b);
             }
             Not(_, v) | Send { recv: v, .. } | DefineMethod { class: v, .. } | DefineClass { superclass: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) => f(v),
-            Lit(..) | GetConstant(..) | GetGlobal(..) => {}
+            SetLocal(_, _, v) | Break(v) | NonlocalReturn(v) => f(v),
+            Lit(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | BlockGiven(_) | GetLocal(..) => {}
         }
     }
     fn operands_mut(&mut self, f: &mut dyn FnMut(&mut Value)) {
@@ -160,30 +177,41 @@ impl Inst for Insn {
                 f(b);
             }
             Not(_, v) | Send { recv: v, .. } | DefineMethod { class: v, .. } | DefineClass { superclass: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) => f(v),
-            Lit(..) | GetConstant(..) | GetGlobal(..) => {}
+            SetLocal(_, _, v) | Break(v) | NonlocalReturn(v) => f(v),
+            Lit(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | BlockGiven(_) | GetLocal(..) => {}
         }
     }
     fn arg_list(&self) -> Option<ArgList> {
         match *self {
-            Send { args, .. } => Some(args),
+            Send { args, .. } | InvokeBlock(_, args) => Some(args),
             _ => None,
         }
     }
     fn arg_list_mut(&mut self) -> Option<&mut ArgList> {
         match self {
-            Send { args, .. } => Some(args),
+            Send { args, .. } | InvokeBlock(_, args) => Some(args),
             _ => None,
         }
     }
-    fn can_raise(&self) -> bool { !matches!(self, Lit(..) | GetGlobal(..) | SetGlobal(..) | SetConstant(..)) }
+    fn can_raise(&self) -> bool { !matches!(self, Lit(..) | GetGlobal(..) | SetGlobal(..) | SetConstant(..) | BlockGiven(_) | GetLocal(..) | SetLocal(..)) }
     fn print(&self, pool: &[Value], f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Lit(d, v) => write!(f, "{d} = lit {}", v.literal_inspect()),
             Binary(op, d, a, b) => write!(f, "{d} = {} {a}, {b}", op.name()),
             Not(d, a) => write!(f, "{d} = not {a}"),
-            Send { dst, recv, mid, args, vcall, .. } => {
-                write!(f, "{dst} = send :{}, {recv}, {:?}{}", mid.name(), args.get(pool), if vcall { " vcall" } else { "" })
+            Send { dst, recv, mid, args, vcall, block, .. } => {
+                write!(f, "{dst} = send :{}, {recv}, {:?}", mid.name(), args.get(pool))?;
+                if let Some(b) = block {
+                    write!(f, " block func{}", b.0)?;
+                }
+                if vcall { f.write_str(" vcall") } else { Ok(()) }
             }
+            InvokeBlock(d, args) => write!(f, "{d} = invoke_block {:?}", args.get(pool)),
+            BlockGiven(d) => write!(f, "{d} = block_given"),
+            GetLocal(d, level, index) => write!(f, "{d} = get_local {level}, {index}"),
+            SetLocal(level, index, v) => write!(f, "set_local {level}, {index}, {v}"),
+            Break(v) => write!(f, "break {v}"),
+            NonlocalReturn(v) => write!(f, "nonlocal_return {v}"),
             DefineMethod { class, mid, func } => write!(f, "define_method {class}, :{}, func{}", mid.name(), func.0),
             DefineClass { dst, name, superclass, body } => write!(f, "{dst} = define_class :{}, {superclass}, func{}", name.name(), body.0),
             GetConstant(d, name) => write!(f, "{d} = get_constant :{}", name.name()),

@@ -5,6 +5,11 @@
 //! is emitted as a `Try` with an edge to the handler block.  `ensure` is compiled several times:
 //! after the body, in a handler that raises again, and before each `return` / `break` / `next`
 //! that leaves it.
+//!
+//! A block is a function of its own.  The local variables that a block uses (of its own scope or
+//! an outer one) live in an environment, the other ones are SSA values.  `break` and `return` in
+//! a block are instructions that leave through the handlers like an exception, so `ensure`
+//! clauses run on the way and `rescue` clauses do not take them.
 
 use crate::code::{Code, SendSite, Tables, lower};
 use crate::insn::{BinaryOp, FuncId, Insn, Sym, intern};
@@ -14,9 +19,18 @@ use crate::value::{ClassId, Value as V};
 use bassan::{Block, Builder, Func, Inst, Value, Var};
 use std::collections::HashMap;
 
+/// What the interpreter needs to know of a function besides its code.
+#[derive(Clone, Copy, Debug)]
+pub struct FuncInfo {
+    /// The size of its environment (0: none).
+    pub nenv: u32,
+    pub block: bool,
+}
+
 pub struct Program {
     /// `funcs[0]` is the top level.
     pub funcs: Vec<Func<Insn>>,
+    pub infos: Vec<FuncInfo>,
     /// `codes[i]` is the executable form of `funcs[i]`.
     pub codes: Vec<Code>,
     /// One per send; also the number of inline caches.
@@ -27,8 +41,8 @@ pub struct Program {
 
 impl std::fmt::Display for Program {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        for (i, func) in self.funcs.iter().enumerate() {
-            writeln!(f, "; func{i}: {} values\n{func}", func.num_values)?;
+        for (i, (func, info)) in self.funcs.iter().zip(&self.infos).enumerate() {
+            writeln!(f, "; func{i}: {} values, environment {}\n{func}", func.num_values, info.nenv)?;
         }
         Ok(())
     }
@@ -43,22 +57,41 @@ pub struct CompileError {
 type Result<T> = std::result::Result<T, CompileError>;
 
 pub fn compile(pr: &ParseResult) -> Result<Program> {
-    let mut c = Compiler { pr, funcs: vec![None], ncaches: 0 };
+    let mut c = Compiler { pr, funcs: Vec::new(), ncaches: 0, envs: Vec::new() };
     let Kind::ProgramNode { locals, statements } = &pr.root.kind else { panic!("the root is not a ProgramNode") };
-    let main = c.function("<main>", Definee::Object, &[], locals, Some(statements))?;
-    c.funcs[0] = Some(main);
-    let funcs: Vec<Func<Insn>> = c.funcs.into_iter().map(Option::unwrap).collect();
+    let main = c.new_func();
+    let f = c.function("<main>", Scope::Method, Definee::Object, &[], locals, Some(statements))?;
+    c.funcs[main.0 as usize] = Some(f);
+    let (funcs, infos): (Vec<Func<Insn>>, Vec<FuncInfo>) = c.funcs.into_iter().map(Option::unwrap).unzip();
     let mut tables = Tables { sites: vec![None; c.ncaches as usize], class_defs: Vec::new() };
-    let codes = funcs.iter().map(|f| lower(f, &mut tables)).collect();
+    let codes = funcs.iter().zip(&infos).map(|(f, i)| lower(f, i.nenv, i.block, &mut tables)).collect();
     // A send in code that nothing reaches was dropped by the builder: its site stays unused.
-    let unused = SendSite { mid: Sym(0), args: Default::default(), vcall: false };
-    Ok(Program { funcs, codes, sites: tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect(), class_defs: tables.class_defs })
+    let unused = SendSite { mid: Sym(0), args: Default::default(), vcall: false, block: None };
+    Ok(Program { funcs, infos, codes, sites: tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect(), class_defs: tables.class_defs })
 }
 
 struct Compiler<'a> {
     pr: &'a ParseResult,
-    funcs: Vec<Option<Func<Insn>>>,
+    funcs: Vec<Option<(Func<Insn>, FuncInfo)>>,
     ncaches: u32,
+    /// The environments of the scopes around the code being compiled, innermost last: the
+    /// index of each variable that lives there.  A method or class body starts a new list.
+    envs: Vec<HashMap<Cst, u32>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Scope {
+    /// A method, a class body, the top level.
+    Method,
+    Block,
+}
+
+/// Where a local variable lives.
+#[derive(Clone, Copy)]
+enum Loc {
+    Ssa(Var),
+    /// (level, index) as in `get_local`
+    Env(u32, u32),
 }
 
 /// An `ensure` clause the code being compiled is inside of.
@@ -84,8 +117,12 @@ enum Definee {
 /// The function being compiled.
 struct Cx<'a> {
     b: Builder<Insn>,
+    name: String,
+    scope: Scope,
     self_v: Value,
     definee: Definee,
+    /// The parameter of a block that uses `it`.
+    it: Option<Var>,
     vars: HashMap<Cst, Var>,
     next_var: u32,
     /// Enclosing `while` loops: (target of `next`, target of `break`).
@@ -126,8 +163,14 @@ impl Cx<'_> {
     /// Raises `exc` again.
     fn reraise(&mut self, exc: Value) {
         self.push(Insn::Raise(exc));
+        self.never_returns();
+    }
+    /// After an instruction that never returns (`raise`, `break`, ...): a terminator nothing
+    /// reaches, and a new block for what follows.
+    fn never_returns(&mut self) {
         let nil = self.nil();
-        self.b.ret(nil); // not reached: `raise` does not return
+        self.b.ret(nil);
+        self.dead_block();
     }
 }
 
@@ -138,26 +181,113 @@ impl<'a> Compiler<'a> {
 
     fn name(&self, c: Cst) -> &'a str { std::str::from_utf8(&self.pr.constants[c as usize]).expect("a name that is not UTF-8") }
 
-    fn function(&mut self, name: &str, definee: Definee, params: &[Cst], locals: &[Cst], body: Option<&'a Node>) -> Result<Func<Insn>> {
-        let b = Builder::new(name, 1 + params.len());
-        let mut cx = Cx { self_v: b.param(0), definee, b, vars: HashMap::new(), next_var: 0, loops: Vec::new(), handlers: Vec::new(), ensures: Vec::new(), retry: None };
-        let nil = cx.nil();
-        for &l in locals {
-            let var = cx.temp();
-            cx.vars.insert(l, var);
-            let v = match params.iter().position(|&p| p == l) {
-                Some(i) => cx.b.param(1 + i),
-                None => nil,
-            };
-            cx.b.def_var(var, v);
+    /// Reserves a function id; the function is put there when it is compiled.
+    fn new_func(&mut self) -> FuncId {
+        self.funcs.push(None);
+        FuncId(self.funcs.len() as u32 - 1)
+    }
+
+    /// Compiles a function.  `params` are its parameters after `self`; `None` is `it`.
+    fn function(&mut self, name: &str, scope: Scope, definee: Definee, params: &[Option<Cst>], locals: &[Cst], body: Option<&'a Node>) -> Result<(Func<Insn>, FuncInfo)> {
+        let outer = if scope == Scope::Method { std::mem::take(&mut self.envs) } else { Vec::new() };
+        let mut env = HashMap::new();
+        for c in captured(body) {
+            env.insert(c, env.len() as u32 + 1); // slot 0 is the outer environment
         }
-        let v = self.opt(&mut cx, body)?;
-        cx.b.ret(v);
-        let f = cx.b.finish();
+        let nenv = if scope == Scope::Block || !env.is_empty() { env.len() as u32 + 1 } else { 0 };
+        self.envs.push(env);
+        let r = self.function_body(name, scope, definee, params, locals, body);
+        self.envs.pop();
+        if scope == Scope::Method {
+            self.envs = outer;
+        }
+        let f = r?;
         if let Err(errs) = bassan::verify(&f) {
             panic!("compiler bug: invalid BASSAN\n{}\n{f}", errs.join("\n"));
         }
-        Ok(f)
+        Ok((f, FuncInfo { nenv, block: scope == Scope::Block }))
+    }
+
+    fn function_body(&mut self, name: &str, scope: Scope, definee: Definee, params: &[Option<Cst>], locals: &[Cst], body: Option<&'a Node>) -> Result<Func<Insn>> {
+        let b = Builder::new(name, 1 + params.len());
+        let mut cx = Cx {
+            self_v: b.param(0),
+            name: name.to_string(),
+            scope,
+            definee,
+            it: None,
+            b,
+            vars: HashMap::new(),
+            next_var: 0,
+            loops: Vec::new(),
+            handlers: Vec::new(),
+            ensures: Vec::new(),
+            retry: None,
+        };
+        let nil = cx.nil();
+        if let Some(i) = params.iter().position(Option::is_none) {
+            let var = cx.temp();
+            let p = cx.b.param(1 + i);
+            cx.b.def_var(var, p);
+            cx.it = Some(var);
+        }
+        for &l in locals {
+            let v = match params.iter().position(|&p| p == Some(l)) {
+                Some(i) => cx.b.param(1 + i),
+                None => nil,
+            };
+            match self.envs.last().unwrap().get(&l) {
+                Some(&index) => cx.push(Insn::SetLocal(0, index, v)),
+                None => {
+                    let var = cx.temp();
+                    cx.vars.insert(l, var);
+                    cx.b.def_var(var, v);
+                }
+            }
+        }
+        let v = self.opt(&mut cx, body)?;
+        cx.b.ret(v);
+        Ok(cx.b.finish())
+    }
+
+    /// The parameters of a method or block (`ParametersNode`): only required ones so far.
+    fn required_params(&self, p: &Node) -> Result<Vec<Option<Cst>>> {
+        let Kind::ParametersNode { requireds, optionals, rest, posts, keywords, keyword_rest, block } = &p.kind else {
+            return self.unsupported(p, pa::kind_name(&p.kind));
+        };
+        if !optionals.is_empty() || rest.is_some() || !posts.is_empty() || !keywords.is_empty() || keyword_rest.is_some() || block.is_some() {
+            return self.unsupported(p, "parameters other than required ones");
+        }
+        requireds
+            .iter()
+            .map(|r| match &r.kind {
+                Kind::RequiredParameterNode { name } => Ok(Some(*name)),
+                k => self.unsupported(r, pa::kind_name(k)),
+            })
+            .collect()
+    }
+
+    /// Compiles a block literal (`BlockNode`) into a function of its own.
+    fn block(&mut self, cx: &Cx, n: &'a Node) -> Result<FuncId> {
+        let Kind::BlockNode { locals, parameters, body } = &n.kind else { return self.unsupported(n, "a block argument (&)") };
+        let params = match parameters.as_deref() {
+            None => Vec::new(),
+            Some(Node { kind: Kind::BlockParametersNode { parameters, .. }, .. }) => match parameters.as_deref() {
+                None => Vec::new(),
+                Some(p) => self.required_params(p)?,
+            },
+            Some(Node { kind: Kind::NumberedParametersNode { maximum }, .. }) => (1..=*maximum)
+                .map(|i| locals.iter().copied().find(|&l| self.name(l) == format!("_{i}")).expect("a numbered parameter that is not a local"))
+                .map(Some)
+                .collect(),
+            Some(Node { kind: Kind::ItParametersNode, .. }) => vec![None],
+            Some(p) => return self.unsupported(p, pa::kind_name(&p.kind)),
+        };
+        let id = self.new_func();
+        let name = if cx.name.starts_with("block in ") { cx.name.clone() } else { format!("block in {}", cx.name) };
+        let f = self.function(&name, Scope::Block, cx.definee, &params, locals, body.as_deref())?;
+        self.funcs[id.0 as usize] = Some(f);
+        Ok(id)
     }
 
     fn opt(&mut self, cx: &mut Cx<'a>, n: Option<&'a Node>) -> Result<Value> {
@@ -167,11 +297,69 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    fn var(&self, cx: &Cx, n: &Node, name: Cst, depth: u32) -> Result<Var> {
-        if depth != 0 {
-            return self.unsupported(n, "a variable of an outer scope");
+    fn var(&self, cx: &Cx, n: &Node, name: Cst, depth: u32) -> Result<Loc> {
+        let Some(scope) = self.envs.len().checked_sub(1 + depth as usize) else { return self.unsupported(n, "a variable of a scope outside of the method") };
+        match self.envs[scope].get(&name) {
+            Some(&index) => Ok(Loc::Env(depth, index)),
+            None if depth == 0 => Ok(Loc::Ssa(cx.vars[&name])),
+            None => panic!("compiler bug: {} of an outer scope is not in its environment", self.name(name)),
         }
-        Ok(cx.vars[&name])
+    }
+
+    fn read(&self, cx: &mut Cx, loc: Loc) -> Value {
+        match loc {
+            Loc::Ssa(var) => cx.b.use_var(var),
+            Loc::Env(level, index) => cx.ins(|d| Insn::GetLocal(d, level, index)),
+        }
+    }
+
+    fn write(&self, cx: &mut Cx, loc: Loc, v: Value) {
+        match loc {
+            Loc::Ssa(var) => cx.b.def_var(var, v),
+            Loc::Env(level, index) => cx.push(Insn::SetLocal(level, index, v)),
+        }
+    }
+
+    /// The values of an `ArgumentsNode` (`None`: no arguments).
+    fn args(&mut self, cx: &mut Cx<'a>, a: Option<&'a Node>) -> Result<Vec<Value>> {
+        let mut args = Vec::new();
+        if let Some(a) = a {
+            let Kind::ArgumentsNode { arguments } = &a.kind else { return self.unsupported(a, pa::kind_name(&a.kind)) };
+            for a in arguments {
+                if matches!(a.kind, Kind::SplatNode { .. } | Kind::KeywordHashNode { .. } | Kind::BlockArgumentNode { .. }) {
+                    return self.unsupported(a, pa::kind_name(&a.kind));
+                }
+                args.push(self.expr(cx, a)?);
+            }
+        }
+        Ok(args)
+    }
+
+    /// The value of `return x` / `break x` / `next x` (nil for none).
+    fn jump_value(&mut self, cx: &mut Cx<'a>, n: &Node, arguments: Option<&'a Node>) -> Result<Value> {
+        match self.args(cx, arguments)?[..] {
+            [] => Ok(cx.nil()),
+            [v] => Ok(v),
+            _ => self.unsupported(n, "several values (an Array)"),
+        }
+    }
+
+    /// `x &&= v` (`and`) or `x ||= v`.
+    fn logical_assign(&mut self, cx: &mut Cx<'a>, loc: Loc, value: &'a Node, and: bool) -> Result<Value> {
+        let tmp = cx.temp();
+        let cur = self.read(cx, loc);
+        cx.b.def_var(tmp, cur);
+        let (assign, join) = (cx.b.new_block(), cx.b.new_block());
+        if and { cx.b.branch(cur, assign, join) } else { cx.b.branch(cur, join, assign) }
+        cx.b.seal(assign);
+        cx.b.switch_to(assign);
+        let v = self.expr(cx, value)?;
+        self.write(cx, loc, v);
+        cx.b.def_var(tmp, v);
+        cx.b.jump(join);
+        cx.b.seal(join);
+        cx.b.switch_to(join);
+        Ok(cx.b.use_var(tmp))
     }
 
     fn expr(&mut self, cx: &mut Cx<'a>, n: &'a Node) -> Result<Value> {
@@ -225,30 +413,37 @@ impl<'a> Compiler<'a> {
                     return self.unsupported(constant_path, "class with a scoped name (A::B)");
                 }
                 let superclass = self.opt(cx, superclass.as_deref())?;
-                let id = FuncId(self.funcs.len() as u32);
-                self.funcs.push(None);
-                let f = self.function(self.name(*name), Definee::SelfClass, &[], locals, body.as_deref())?;
+                let id = self.new_func();
+                let f = self.function(self.name(*name), Scope::Method, Definee::SelfClass, &[], locals, body.as_deref())?;
                 self.funcs[id.0 as usize] = Some(f);
                 let name = intern(self.name(*name));
                 Ok(cx.ins(|dst| Insn::DefineClass { dst, name, superclass, body: id }))
             }
             Kind::LocalVariableReadNode { name, depth } => {
-                let var = self.var(cx, n, *name, *depth)?;
-                Ok(cx.b.use_var(var))
+                let loc = self.var(cx, n, *name, *depth)?;
+                Ok(self.read(cx, loc))
             }
+            Kind::ItLocalVariableReadNode => match cx.it {
+                Some(var) => Ok(cx.b.use_var(var)),
+                None => self.unsupported(n, "`it` outside of a block that has it"),
+            },
             Kind::LocalVariableWriteNode { name, depth, value } => {
-                let var = self.var(cx, n, *name, *depth)?;
+                let loc = self.var(cx, n, *name, *depth)?;
                 let v = self.expr(cx, value)?;
-                cx.b.def_var(var, v);
+                self.write(cx, loc, v);
                 Ok(v)
             }
             Kind::LocalVariableOperatorWriteNode { value, name, binary_operator, depth } => {
-                let var = self.var(cx, n, *name, *depth)?;
-                let lhs = cx.b.use_var(var);
+                let loc = self.var(cx, n, *name, *depth)?;
+                let lhs = self.read(cx, loc);
                 let rhs = self.expr(cx, value)?;
-                let v = self.send(cx, lhs, intern(self.name(*binary_operator)), &[rhs], true, false);
-                cx.b.def_var(var, v);
+                let v = self.send(cx, lhs, intern(self.name(*binary_operator)), &[rhs], true, false, None);
+                self.write(cx, loc, v);
                 Ok(v)
+            }
+            Kind::LocalVariableAndWriteNode { value, name, depth } | Kind::LocalVariableOrWriteNode { value, name, depth } => {
+                let loc = self.var(cx, n, *name, *depth)?;
+                self.logical_assign(cx, loc, value, matches!(n.kind, Kind::LocalVariableAndWriteNode { .. }))
             }
             Kind::AndNode { left, right } => self.and_or(cx, left, right, true),
             Kind::OrNode { left, right } => self.and_or(cx, left, right, false),
@@ -271,7 +466,7 @@ impl<'a> Compiler<'a> {
                 cx.b.seal(handler);
                 cx.b.switch_to(handler);
                 let class = cx.lit(V::class(ClassId::STANDARD_ERROR));
-                let m = self.send(cx, class, intern("==="), &[exc], false, false);
+                let m = self.send(cx, class, intern("==="), &[exc], false, false, None);
                 cx.b.branch(m, hit, miss);
                 cx.b.seal(hit);
                 cx.b.seal(miss);
@@ -293,61 +488,70 @@ impl<'a> Compiler<'a> {
                 Ok(cx.nil())
             }
             Kind::ReturnNode { arguments } => {
-                let v = match arguments.as_deref() {
-                    None => cx.nil(),
-                    Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) if arguments.len() == 1 => self.expr(cx, &arguments[0])?,
-                    Some(_) => return self.unsupported(n, "return with several values"),
-                };
+                let v = self.jump_value(cx, n, arguments.as_deref())?;
+                if cx.scope == Scope::Block {
+                    cx.push(Insn::NonlocalReturn(v));
+                    cx.never_returns();
+                    return Ok(cx.nil());
+                }
                 self.run_ensures(cx, 0)?;
                 cx.b.ret(v);
                 cx.dead_block();
                 Ok(cx.nil())
             }
             Kind::BreakNode { arguments } | Kind::NextNode { arguments } => {
-                let Some(&(next, brk)) = cx.loops.last() else { return self.unsupported(n, "break / next outside of a while loop") };
-                if arguments.is_some() {
-                    return self.unsupported(n, "break / next with a value");
+                let is_break = matches!(n.kind, Kind::BreakNode { .. });
+                if let Some(&(next, brk)) = cx.loops.last() {
+                    if arguments.is_some() {
+                        return self.unsupported(n, "break / next with a value in a while loop");
+                    }
+                    // The ensure clauses entered inside the loop run first.
+                    let keep = cx.ensures.iter().take_while(|e| e.loops < cx.loops.len()).count();
+                    self.run_ensures(cx, keep)?;
+                    cx.b.jump(if is_break { brk } else { next });
+                    cx.dead_block();
+                    return Ok(cx.nil());
                 }
-                // The ensure clauses entered inside the loop run first.
-                let keep = cx.ensures.iter().take_while(|e| e.loops < cx.loops.len()).count();
-                self.run_ensures(cx, keep)?;
-                cx.b.jump(if matches!(n.kind, Kind::BreakNode { .. }) { brk } else { next });
-                cx.dead_block();
+                if cx.scope != Scope::Block {
+                    return self.unsupported(n, "break / next outside of a loop or a block");
+                }
+                let v = self.jump_value(cx, n, arguments.as_deref())?;
+                if is_break {
+                    cx.push(Insn::Break(v));
+                    cx.never_returns();
+                } else {
+                    // `next` ends this call of the block.
+                    self.run_ensures(cx, 0)?;
+                    cx.b.ret(v);
+                    cx.dead_block();
+                }
                 Ok(cx.nil())
+            }
+            Kind::YieldNode { arguments } => {
+                let args = self.args(cx, arguments.as_deref())?;
+                let args = cx.b.list(&args);
+                Ok(cx.ins(|d| Insn::InvokeBlock(d, args)))
             }
             Kind::DefNode { name, receiver, parameters, body, locals } => {
                 if receiver.is_some() {
                     return self.unsupported(n, "def with a receiver");
                 }
-                let mut params = Vec::new();
-                if let Some(p) = parameters {
-                    let Kind::ParametersNode { requireds, optionals, rest, posts, keywords, keyword_rest, block } = &p.kind else {
-                        return self.unsupported(p, pa::kind_name(&p.kind));
-                    };
-                    if !optionals.is_empty() || rest.is_some() || !posts.is_empty() || !keywords.is_empty() || keyword_rest.is_some() || block.is_some() {
-                        return self.unsupported(p, "parameters other than required ones");
-                    }
-                    for r in requireds {
-                        let Kind::RequiredParameterNode { name } = &r.kind else { return self.unsupported(r, pa::kind_name(&r.kind)) };
-                        params.push(*name);
-                    }
-                }
-                let id = FuncId(self.funcs.len() as u32);
-                self.funcs.push(None);
+                let params = match parameters.as_deref() {
+                    Some(p) => self.required_params(p)?,
+                    None => Vec::new(),
+                };
+                let id = self.new_func();
                 let class = match cx.definee {
                     Definee::Object => cx.lit(V::class(ClassId::OBJECT)),
                     Definee::SelfClass => cx.self_v,
                     Definee::Unknown => return self.unsupported(n, "def inside a method"),
                 };
-                let f = self.function(self.name(*name), Definee::Unknown, &params, locals, body.as_deref())?;
+                let f = self.function(self.name(*name), Scope::Method, Definee::Unknown, &params, locals, body.as_deref())?;
                 self.funcs[id.0 as usize] = Some(f);
                 cx.push(Insn::DefineMethod { class, mid: intern(self.name(*name)), func: id });
                 Ok(cx.nil()) // should be the Symbol of the name
             }
             Kind::CallNode { receiver, name, arguments, block, .. } => {
-                if block.is_some() {
-                    return self.unsupported(n, "a call with a block");
-                }
                 if n.flags & pa::CALL_NODE_FLAGS_SAFE_NAVIGATION != 0 {
                     return self.unsupported(n, "&.");
                 }
@@ -355,33 +559,38 @@ impl<'a> Compiler<'a> {
                     Some(r) => self.expr(cx, r)?,
                     None => cx.self_v,
                 };
-                let mut args = Vec::new();
-                if let Some(a) = arguments {
-                    let Kind::ArgumentsNode { arguments } = &a.kind else { return self.unsupported(a, pa::kind_name(&a.kind)) };
-                    for a in arguments {
-                        args.push(self.expr(cx, a)?);
+                let args = self.args(cx, arguments.as_deref())?;
+                let block = match block.as_deref() {
+                    Some(b) => Some(self.block(cx, b)?),
+                    None => None,
+                };
+                let name = self.name(*name);
+                if block.is_none() && args.is_empty() {
+                    if receiver.is_some() && name == "!" {
+                        return Ok(cx.ins(|d| Insn::Not(d, recv)));
+                    }
+                    if receiver.is_none() && name == "block_given?" {
+                        return Ok(cx.ins(Insn::BlockGiven));
                     }
                 }
-                if receiver.is_some() && args.is_empty() && self.name(*name) == "!" {
-                    return Ok(cx.ins(|d| Insn::Not(d, recv)));
-                }
                 let vcall = n.flags & pa::CALL_NODE_FLAGS_VARIABLE_CALL != 0;
-                Ok(self.send(cx, recv, intern(self.name(*name)), &args, receiver.is_some(), vcall))
+                Ok(self.send(cx, recv, intern(name), &args, receiver.is_some(), vcall, block))
             }
             k => self.unsupported(n, pa::kind_name(k)),
         }
     }
 
-    /// `recv.mid(args)`; `binop`: an operator with its own instruction may use it.
-    fn send(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], binop: bool, vcall: bool) -> Value {
-        if binop && args.len() == 1 && let Some(op) = BinaryOp::from_sym(mid) {
+    /// `recv.mid(args) { block }`; `binop`: an operator with its own instruction may use it.
+    #[allow(clippy::too_many_arguments)]
+    fn send(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], binop: bool, vcall: bool, block: Option<FuncId>) -> Value {
+        if binop && block.is_none() && args.len() == 1 && let Some(op) = BinaryOp::from_sym(mid) {
             let (a, b) = (recv, args[0]);
             return cx.ins(|d| Insn::Binary(op, d, a, b));
         }
         let args = cx.b.list(args);
         let cache = self.ncaches;
         self.ncaches += 1;
-        cx.ins(|dst| Insn::Send { dst, recv, mid, args, cache, vcall })
+        cx.ins(|dst| Insn::Send { dst, recv, mid, args, cache, vcall, block })
     }
 
     fn and_or(&mut self, cx: &mut Cx<'a>, left: &'a Node, right: &'a Node, and: bool) -> Result<Value> {
@@ -513,12 +722,12 @@ impl<'a> Compiler<'a> {
             let eqq = intern("===");
             if exceptions.is_empty() {
                 let class = cx.lit(V::class(ClassId::STANDARD_ERROR));
-                let m = self.send(cx, class, eqq, &[exc], false, false);
+                let m = self.send(cx, class, eqq, &[exc], false, false, None);
                 cx.b.branch(m, hit, miss);
             }
             for (i, e) in exceptions.iter().enumerate() {
                 let class = self.expr(cx, e)?;
-                let m = self.send(cx, class, eqq, &[exc], false, false);
+                let m = self.send(cx, class, eqq, &[exc], false, false, None);
                 if i + 1 == exceptions.len() {
                     cx.b.branch(m, hit, miss);
                 } else {
@@ -534,8 +743,8 @@ impl<'a> Compiler<'a> {
             match reference.as_deref() {
                 None => {}
                 Some(r @ Node { kind: Kind::LocalVariableTargetNode { name, depth }, .. }) => {
-                    let var = self.var(cx, r, *name, *depth)?;
-                    cx.b.def_var(var, exc);
+                    let loc = self.var(cx, r, *name, *depth)?;
+                    self.write(cx, loc, exc);
                 }
                 Some(r) => return self.unsupported(r, "rescue => (something other than a local variable)"),
             }
@@ -552,4 +761,47 @@ impl<'a> Compiler<'a> {
         cx.b.switch_to(join);
         Ok(cx.b.use_var(tmp))
     }
+}
+
+/// The local variables of the scope of `body` that a block in it uses, in order of appearance.
+fn captured(body: Option<&Node>) -> Vec<Cst> {
+    // `level`: how many blocks deep `n` is in the scope.
+    fn walk(n: &Node, level: u32, out: &mut Vec<Cst>) {
+        match &n.kind {
+            // A new scope: only what is evaluated outside of it belongs to this one.
+            Kind::DefNode { .. } | Kind::ModuleNode { .. } => return,
+            Kind::ClassNode { superclass, .. } => {
+                if let Some(s) = superclass {
+                    walk(s, level, out);
+                }
+                return;
+            }
+            Kind::SingletonClassNode { expression, .. } => return walk(expression, level, out),
+            Kind::BlockNode { .. } | Kind::LambdaNode { .. } => {
+                for c in n.children() {
+                    walk(c, level + 1, out);
+                }
+                return;
+            }
+            Kind::LocalVariableReadNode { name, depth }
+            | Kind::LocalVariableWriteNode { name, depth, .. }
+            | Kind::LocalVariableTargetNode { name, depth }
+            | Kind::LocalVariableOperatorWriteNode { name, depth, .. }
+            | Kind::LocalVariableAndWriteNode { name, depth, .. }
+            | Kind::LocalVariableOrWriteNode { name, depth, .. }
+                if level > 0 && *depth == level && !out.contains(name) =>
+            {
+                out.push(*name);
+            }
+            _ => {}
+        }
+        for c in n.children() {
+            walk(c, level, out);
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(b) = body {
+        walk(b, 0, &mut out);
+    }
+    out
 }
