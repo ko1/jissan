@@ -195,12 +195,18 @@ impl<'p> Vm<'p> {
         })
     }
 
+    #[inline]
     fn reserve(&mut self, top: usize) {
         if self.regs.len() < top {
-            self.regs.resize(top.next_power_of_two().max(1024), Value::NIL);
+            self.grow(top);
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    fn grow(&mut self, top: usize) { self.regs.resize(top.next_power_of_two().max(1024), Value::NIL); }
+
+    #[inline]
     fn class_of(&self, v: Value) -> ClassId {
         match v.kind() {
             Kind::Fixnum => ClassId::INTEGER,
@@ -380,21 +386,33 @@ impl<'p> Vm<'p> {
         err(ClassId::NO_METHOD_ERROR, format!("undefined method '{}' for {whom}", mid.name()))
     }
 
+    #[inline]
     fn check_arity(given: usize, min: u32, max: u32) -> Result<()> {
         if given < min as usize || given > max as usize {
-            let expected = if min == max { min.to_string() } else { format!("{min}..{max}") };
-            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {given}, expected {expected})"));
+            return Self::arity_error(given, min, max);
         }
         Ok(())
     }
 
+    #[cold]
+    #[inline(never)]
+    fn arity_error(given: usize, min: u32, max: u32) -> Result<()> {
+        let expected = if min == max { min.to_string() } else { format!("{min}..{max}") };
+        err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {given}, expected {expected})"))
+    }
+
+    #[inline]
     fn enter(&mut self) -> Result<()> {
         if self.depth >= MAX_DEPTH {
-            return err(ClassId::SYSTEM_STACK_ERROR, "stack level too deep");
+            return Self::stack_too_deep();
         }
         self.depth += 1;
         Ok(())
     }
+
+    #[cold]
+    #[inline(never)]
+    fn stack_too_deep() -> Result<()> { err(ClassId::SYSTEM_STACK_ERROR, "stack level too deep") }
 
     /// The method `super` in `method` (owner, name) calls on `recv`.
     fn find_super(&self, recv: Value, method: Option<(ClassId, Sym)>) -> Result<Method> {
@@ -517,9 +535,7 @@ impl<'p> Vm<'p> {
     }
 
     fn run(&mut self, id: FuncId, base: usize, fr: Frame) -> Result {
-        let prog = self.prog;
-        let code = &prog.codes[id.0 as usize];
-        let pool = &prog.funcs[id.0 as usize].pool;
+        let code = &self.prog.codes[id.0 as usize];
         let ops = &code.ops[..];
         let env = base + code.nregs as usize;
         let top = env + code.nenv as usize;
@@ -529,23 +545,22 @@ impl<'p> Vm<'p> {
                 self.regs[base + $v as usize]
             };
         }
-        // A binary operator: `$fast` on two Fixnums (an Option), else the method of `$op`.
+        // A binary operator on two Fixnums; anything else goes to `slow_op`.
         macro_rules! binop {
-            ($op:ident, $d:expr, $a:expr, $b:expr, |$x:ident, $y:ident| $fast:expr) => {{
+            ($d:expr, $a:expr, $b:expr, |$x:ident, $y:ident| $fast:expr) => {{
                 let ($x, $y) = (reg!($a), reg!($b));
                 if $x.both_fixnum($y) && !self.integer_redefined && let Some(v) = $fast {
                     reg!($d) = v;
                     continue;
                 }
-                self.send($x, BinaryOp::$op.sym(), &[$y], top)
             }};
         }
+        // The ops that run often and cannot raise are here; the others are in `slow_op`, so that
+        // this loop keeps its few variables in machine registers.
         loop {
             let op = ops[pc];
             pc += 1;
-            // The arms that cannot raise `continue`; the others give the value for the first
-            // register of the op, or the exception.
-            let r: Result = match op {
+            match op {
                 Op::Lit(d, v) => {
                     reg!(d) = v;
                     continue;
@@ -563,65 +578,17 @@ impl<'p> Vm<'p> {
                     continue;
                 }
                 Op::Return(v) => return Ok(reg!(v)),
-                Op::Unreachable => unreachable!("{}: reached an unreachable op at {}", code.name, pc - 1),
-                Op::Plus(d, a, b) => binop!(Plus, d, a, b, |x, y| x.fix_add(y)),
-                Op::Minus(d, a, b) => binop!(Minus, d, a, b, |x, y| x.fix_sub(y)),
-                Op::Mult(d, a, b) => binop!(Mult, d, a, b, |x, y| x.fix_mul(y)),
-                Op::Div(d, a, b) => binop!(Div, d, a, b, |x, y| x.fix_div(y)),
-                Op::Mod(d, a, b) => binop!(Mod, d, a, b, |x, y| x.fix_mod(y)),
-                Op::Lt(d, a, b) => binop!(Lt, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_lt()))),
-                Op::Le(d, a, b) => binop!(Le, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_le()))),
-                Op::Gt(d, a, b) => binop!(Gt, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_gt()))),
-                Op::Ge(d, a, b) => binop!(Ge, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_ge()))),
-                Op::Eq(d, a, b) => binop!(Eq, d, a, b, |x, y| Some(Value::bool(x == y))),
-                Op::Neq(d, a, b) => binop!(Neq, d, a, b, |x, y| Some(Value::bool(x != y))),
-                Op::Not(d, a) => {
-                    let x = reg!(a);
-                    // Only an exception object can have a `!` of its own so far.
-                    if !matches!(x.kind(), Kind::Exception(_)) {
-                        reg!(d) = Value::bool(!x.truthy());
-                        continue;
-                    }
-                    self.send(x, intern("!"), &[], top)
-                }
-                Op::Send(_, recv, site) => 'send: {
-                    let r = reg!(recv);
-                    let class = self.class_of(r);
-                    let s = prog.sites[site as usize];
-                    let c = self.caches[site as usize];
-                    let m = if c.serial == self.serial && c.class == class {
-                        c.method
-                    } else {
-                        match self.find_method(r, s.mid, s.vcall) {
-                            Ok(m) => {
-                                self.caches[site as usize] = Cache { serial: self.serial, class, method: m };
-                                m
-                            }
-                            Err(e) => break 'send Err(e),
-                        }
-                    };
-                    self.call_site(m, r, s.args.get(pool), s.block, NO_BLOCK, base, env, top, fr)
-                }
-                Op::Super(_, site) => {
-                    let s = prog.sites[site as usize];
-                    let r = reg!(0);
-                    match self.find_super(r, fr.method) {
-                        Ok(m) => self.call_site(m, r, s.args.get(pool), s.block, fr.blk, base, env, top, fr),
-                        Err(e) => Err(e),
-                    }
-                }
-                Op::InvokeBlock(_, start, len) => {
-                    let mut argv = std::mem::take(&mut self.scratch);
-                    argv.clear();
-                    argv.extend(pool[start as usize..(start + len) as usize].iter().map(|a| reg!(a.0)));
-                    let v = self.invoke_block(fr.blk, &argv, top);
-                    self.scratch = argv;
-                    v
-                }
-                Op::BlockGiven(d) => {
-                    reg!(d) = Value::bool(fr.blk != NO_BLOCK);
-                    continue;
-                }
+                Op::Plus(d, a, b) => binop!(d, a, b, |x, y| x.fix_add(y)),
+                Op::Minus(d, a, b) => binop!(d, a, b, |x, y| x.fix_sub(y)),
+                Op::Mult(d, a, b) => binop!(d, a, b, |x, y| x.fix_mul(y)),
+                Op::Div(d, a, b) => binop!(d, a, b, |x, y| x.fix_div(y)),
+                Op::Mod(d, a, b) => binop!(d, a, b, |x, y| x.fix_mod(y)),
+                Op::Lt(d, a, b) => binop!(d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_lt()))),
+                Op::Le(d, a, b) => binop!(d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_le()))),
+                Op::Gt(d, a, b) => binop!(d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_gt()))),
+                Op::Ge(d, a, b) => binop!(d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_ge()))),
+                Op::Eq(d, a, b) => binop!(d, a, b, |x, y| Some(Value::bool(x == y))),
+                Op::Neq(d, a, b) => binop!(d, a, b, |x, y| Some(Value::bool(x != y))),
                 Op::GetLocal(d, level, index) => {
                     let mut e = env;
                     for _ in 0..level {
@@ -642,69 +609,143 @@ impl<'p> Vm<'p> {
                     reg!(d) = Value::bool(reg!(v) == Value::UNDEF);
                     continue;
                 }
-                Op::Break(v) => jump(true, fr.own as usize, reg!(v)),
-                Op::NonlocalReturn(v) => jump(false, fr.home, reg!(v)),
-                Op::DefineMethod(class, mid, func) | Op::DefineSingletonMethod(class, mid, func) => {
-                    let Kind::Class(mut c) = reg!(class).kind() else { unreachable!("define_method on something that is not a class") };
-                    if matches!(op, Op::DefineSingletonMethod(..)) {
-                        c = self.classes[c.0 as usize].meta.unwrap();
-                    }
-                    self.methods.insert((c, mid), Method::Func(func, c, mid));
-                    self.serial += 1;
-                    if c == ClassId::INTEGER && BinaryOp::from_sym(mid).is_some() {
-                        self.integer_redefined = true;
-                    }
-                    continue;
+                _ => {}
+            }
+            if let Err(e) = self.slow_op(op, id, base, env, top, fr) {
+                match self.catch(e, id, pc - 1, base, fr) {
+                    Ok(handler) => pc = handler,
+                    Err(r) => return r,
                 }
-                Op::DefineClass(_, superclass, def) => {
-                    let (name, body, module) = prog.class_defs[def as usize];
-                    let c = if module { self.open_module(name) } else { self.open_class(name, reg!(superclass)) };
-                    match c {
-                        Ok(c) => self.call(Method::Func(body, NO_CLASS, name), Value::class(c), &[], NO_BLOCK, top),
-                        Err(e) => Err(e),
-                    }
-                }
-                Op::GetConstant(_, name) => match self.constants.get(&name) {
-                    Some(&v) => Ok(v),
-                    None => err(ClassId::NAME_ERROR, format!("uninitialized constant {}", name.name())),
-                },
-                Op::SetConstant(name, v) => {
-                    self.constants.insert(name, reg!(v));
-                    continue;
-                }
-                Op::GetGlobal(d, name) => {
-                    reg!(d) = self.globals.get(&name).copied().unwrap_or(Value::NIL);
-                    continue;
-                }
-                Op::SetGlobal(name, v) => {
-                    self.globals.insert(name, reg!(v));
-                    continue;
-                }
-                Op::Raise(v) => Err(self.error_from(reg!(v))),
-            };
-            match r {
-                Ok(v) => {
-                    let d = match op {
-                        Op::Plus(d, ..) | Op::Minus(d, ..) | Op::Mult(d, ..) | Op::Div(d, ..) | Op::Mod(d, ..) => d,
-                        Op::Lt(d, ..) | Op::Le(d, ..) | Op::Gt(d, ..) | Op::Ge(d, ..) | Op::Eq(d, ..) | Op::Neq(d, ..) | Op::Not(d, _) => d,
-                        Op::Send(d, ..) | Op::DefineClass(d, ..) | Op::GetConstant(d, _) | Op::InvokeBlock(d, ..) | Op::Super(d, _) => d,
-                        _ => unreachable!(),
-                    };
-                    reg!(d) = v;
-                }
-                // To the handler of this op, or out of the function.
-                Err(e) => match code.handler(pc - 1) {
-                    Some(h) => {
-                        let exc = self.exception_value(e);
-                        reg!(h.exc) = exc;
-                        pc = h.target as usize;
-                    }
-                    // `return` in a block of this method.
-                    None if fr.own == NO_BLOCK && e.jump.is_some_and(|j| !j.is_break && j.tag == base) => return Ok(e.jump.unwrap().value),
-                    None => return Err(e),
-                },
             }
         }
+    }
+
+    /// An exception out of the op at `pc`: the pc of its handler (the exception is in the
+    /// handler's register), or what the function returns.
+    #[cold]
+    #[inline(never)]
+    fn catch(&mut self, e: Box<RubyError>, id: FuncId, pc: usize, base: usize, fr: Frame) -> std::result::Result<usize, Result> {
+        match self.prog.codes[id.0 as usize].handler(pc) {
+            Some(h) => {
+                let exc = self.exception_value(e);
+                self.regs[base + h.exc as usize] = exc;
+                Ok(h.target as usize)
+            }
+            // `return` in a block of this method.
+            None if fr.own == NO_BLOCK && e.jump.is_some_and(|j| !j.is_break && j.tag == base) => Err(Ok(e.jump.unwrap().value)),
+            None => Err(Err(e)),
+        }
+    }
+
+    /// The ops that `run` does not do itself: it writes the destination register.
+    #[inline(never)]
+    fn slow_op(&mut self, op: Op, id: FuncId, base: usize, env: usize, top: usize, fr: Frame) -> Result<()> {
+        let prog = self.prog;
+        let code = &prog.codes[id.0 as usize];
+        let pool = &prog.funcs[id.0 as usize].pool;
+        macro_rules! reg {
+            ($v:expr) => {
+                self.regs[base + $v as usize]
+            };
+        }
+        let (d, v) = match op {
+            Op::Plus(d, a, b) | Op::Minus(d, a, b) | Op::Mult(d, a, b) | Op::Div(d, a, b) | Op::Mod(d, a, b) => (d, self.binary(op, a, b, base, top)?),
+            Op::Lt(d, a, b) | Op::Le(d, a, b) | Op::Gt(d, a, b) | Op::Ge(d, a, b) | Op::Eq(d, a, b) | Op::Neq(d, a, b) => (d, self.binary(op, a, b, base, top)?),
+            Op::Not(d, a) => {
+                let x = reg!(a);
+                // Only an exception object can have a `!` of its own so far.
+                if matches!(x.kind(), Kind::Exception(_)) { (d, self.send(x, intern("!"), &[], top)?) } else { (d, Value::bool(!x.truthy())) }
+            }
+            Op::Send(d, recv, site) => {
+                let r = reg!(recv);
+                let class = self.class_of(r);
+                let s = prog.sites[site as usize];
+                let c = self.caches[site as usize];
+                let m = if c.serial == self.serial && c.class == class {
+                    c.method
+                } else {
+                    let m = self.find_method(r, s.mid, s.vcall)?;
+                    self.caches[site as usize] = Cache { serial: self.serial, class, method: m };
+                    m
+                };
+                (d, self.call_site(m, r, s.args.get(pool), s.block, NO_BLOCK, base, env, top, fr)?)
+            }
+            Op::Super(d, site) => {
+                let s = prog.sites[site as usize];
+                let r = reg!(0);
+                let m = self.find_super(r, fr.method)?;
+                (d, self.call_site(m, r, s.args.get(pool), s.block, fr.blk, base, env, top, fr)?)
+            }
+            Op::InvokeBlock(d, start, len) => {
+                let mut argv = std::mem::take(&mut self.scratch);
+                argv.clear();
+                argv.extend(pool[start as usize..(start + len) as usize].iter().map(|a| reg!(a.0)));
+                let v = self.invoke_block(fr.blk, &argv, top);
+                self.scratch = argv;
+                (d, v?)
+            }
+            Op::BlockGiven(d) => (d, Value::bool(fr.blk != NO_BLOCK)),
+            Op::Break(v) => return jump(true, fr.own as usize, reg!(v)),
+            Op::NonlocalReturn(v) => return jump(false, fr.home, reg!(v)),
+            Op::DefineMethod(class, mid, func) | Op::DefineSingletonMethod(class, mid, func) => {
+                let Kind::Class(mut c) = reg!(class).kind() else { unreachable!("define_method on something that is not a class") };
+                if matches!(op, Op::DefineSingletonMethod(..)) {
+                    c = self.classes[c.0 as usize].meta.unwrap();
+                }
+                self.methods.insert((c, mid), Method::Func(func, c, mid));
+                self.serial += 1;
+                if c == ClassId::INTEGER && BinaryOp::from_sym(mid).is_some() {
+                    self.integer_redefined = true;
+                }
+                return Ok(());
+            }
+            Op::DefineClass(d, superclass, def) => {
+                let (name, body, module) = prog.class_defs[def as usize];
+                let c = if module { self.open_module(name)? } else { self.open_class(name, reg!(superclass))? };
+                (d, self.call(Method::Func(body, NO_CLASS, name), Value::class(c), &[], NO_BLOCK, top)?)
+            }
+            Op::GetConstant(d, name) => match self.constants.get(&name) {
+                Some(&v) => (d, v),
+                None => return err(ClassId::NAME_ERROR, format!("uninitialized constant {}", name.name())),
+            },
+            Op::SetConstant(name, v) => {
+                self.constants.insert(name, reg!(v));
+                return Ok(());
+            }
+            Op::GetGlobal(d, name) => (d, self.globals.get(&name).copied().unwrap_or(Value::NIL)),
+            Op::SetGlobal(name, v) => {
+                self.globals.insert(name, reg!(v));
+                return Ok(());
+            }
+            Op::Raise(v) => return Err(self.error_from(reg!(v))),
+            Op::Unreachable => unreachable!("{}: reached an unreachable op", code.name),
+            Op::Lit(..) | Op::Move(..) | Op::Jump(_) | Op::Branch(..) | Op::Return(_) | Op::GetLocal(..) | Op::SetLocal(..) | Op::ArgumentMissing(..) => {
+                unreachable!("{op:?} is done by run")
+            }
+        };
+        reg!(d) = v;
+        Ok(())
+    }
+
+    /// A binary operator the fast path of `run` did not take: Fixnums whose result is not a
+    /// Fixnum, other receivers, or Integer's operators redefined.  The method is called.
+    fn binary(&mut self, op: Op, a: u32, b: u32, base: usize, top: usize) -> Result {
+        let sym = match op {
+            Op::Plus(..) => BinaryOp::Plus,
+            Op::Minus(..) => BinaryOp::Minus,
+            Op::Mult(..) => BinaryOp::Mult,
+            Op::Div(..) => BinaryOp::Div,
+            Op::Mod(..) => BinaryOp::Mod,
+            Op::Lt(..) => BinaryOp::Lt,
+            Op::Le(..) => BinaryOp::Le,
+            Op::Gt(..) => BinaryOp::Gt,
+            Op::Ge(..) => BinaryOp::Ge,
+            Op::Eq(..) => BinaryOp::Eq,
+            _ => BinaryOp::Neq,
+        }
+        .sym();
+        let (x, y) = (self.regs[base + a as usize], self.regs[base + b as usize]);
+        self.send(x, sym, &[y], top)
     }
 
     fn define_builtins(&mut self) {
