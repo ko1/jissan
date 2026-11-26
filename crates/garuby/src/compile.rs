@@ -884,6 +884,15 @@ impl<'a> Compiler<'a> {
             }
             Kind::ImplicitNode { value } => self.expr(cx, value),
             Kind::DefinedNode { value } => self.defined(cx, value),
+            Kind::AliasMethodNode { new_name, old_name } => {
+                let name = |s: &Node| match &s.kind {
+                    Kind::SymbolNode { unescaped } => std::str::from_utf8(unescaped).ok().map(intern),
+                    _ => None,
+                };
+                let (Some(new), Some(old)) = (name(new_name), name(old_name)) else { return self.unsupported(n, "alias of an interpolated Symbol") };
+                cx.push(Insn::SetMethodAlias(new, old));
+                Ok(cx.nil())
+            }
             Kind::ArrayNode { elements } => {
                 if n.flags & pa::ARRAY_NODE_FLAGS_CONTAINS_SPLAT != 0 {
                     return self.array_of(cx, elements);

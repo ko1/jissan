@@ -1,0 +1,16 @@
+"hello from A"
+"hello from A"
+"changed"
+"hello from A"
+"a B"
+"B, then changed"
+3
+3
+[1, 1, 2]
+:top
+:mm
+:s
+nil
+NameError
+"undefined method 'no_such_method' for class 'A'"
+"undefined method 'no_such_method' for module 'M'"

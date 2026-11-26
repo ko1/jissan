@@ -646,6 +646,21 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn stack_too_deep() -> Result<()> { err(ClassId::SYSTEM_STACK_ERROR, "stack level too deep") }
 
+    /// `alias new old` in `c`: the method `old` as it is now (a module also finds Object's).
+    fn alias_method(&mut self, c: ClassId, new: Sym, old: Sym) -> Result<()> {
+        let is_module = self.classes[c.0 as usize].is_module;
+        let Some(m) = self.lookup(c, old).or_else(|| if is_module { self.lookup(ClassId::OBJECT, old) } else { None }) else {
+            let what = if is_module { "module" } else { "class" };
+            return err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", old.name(), self.class_name(c)));
+        };
+        self.methods.insert((c, new), m);
+        self.serial += 1;
+        if c == ClassId::INTEGER && BinaryOp::from_sym(new).is_some() {
+            self.integer_redefined = true;
+        }
+        Ok(())
+    }
+
     /// The method `super` in `method` (owner, name) calls on `recv`.
     fn find_super(&self, recv: Value, method: Option<(ClassId, Sym)>) -> Result<Method> {
         let Some((owner, mid)) = method else { return err(ClassId::RUNTIME_ERROR, "super called outside of method") };
@@ -1237,6 +1252,11 @@ impl<'p> Vm<'p> {
                 (d, self.call(Method::Func(def.body, NO_CLASS, def.name, cref), Value::class(c), &[], NO_BLOCK, top)?)
             }
             Op::GetConstant(d, name) => (d, self.lookup_const(fr.cref, name)?),
+            Op::SetMethodAlias(new, old) => {
+                let c = self.crefs[fr.cref as usize].0;
+                self.alias_method(c, new, old)?;
+                return Ok(());
+            }
             Op::SingletonClass(d, target, body) => {
                 let c = self.singleton_class(reg!(target))?;
                 let cref = self.cref_in(c, fr.cref);
