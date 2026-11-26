@@ -86,6 +86,15 @@
 
 ### P1
 
+- **core-2（2026-11-27、845a1d1）の残り** `[P1][M]`: 引数まわりを入れたときに残したもの（agent の報告）。
+  - `super` からのキーワード引数、`f(*a, k: 1)`、ブロックの `**{}`（CRuby は空の Hash を落とす）はまだ正しくない
+  - `&:sym` で渡したブロックはキーワード引数を位置引数で渡す
+  - 引数の分解（`|a, (b, c)|`、`def f(*a, (b, c))`、MultiTargetNode、25 ファイル）、`...` の転送（ForwardingParameterNode、12 ファイル）、匿名の `*` / `**` 引数
+  - `def` の中の `def`（12 ファイル。下の P2 の項目と同じ）
+  - `g(&)` は呼ぶたびに Proc を作る
+  - `Code::block_level` を u16 にした（`Code` を 128 バイトに保つため）。ブロックの入れ子が 65,536 を超えるとコンパイラが panic する
+  - 命令数はベンチ 4 本（fib / while / tak / gcd）だけ測った。ブロック呼び出しと `*rest` を持つメソッドの呼び出しは未計測
+
 - **core-1（2026-11-27、2c286b2）の残り** `[P1][S]`: `&.`・`defined?`・`__FILE__`・`alias` を入れたときに残したもの（agent の報告。ファイル数は `why.tsv` の grep）。
   - `private` / `public`（17 ファイル）と `alias_method`（12 ファイル）。可視性が無いので、private な `m` への `defined?(obj.m)` が "method" になる（CRuby は nil）
   - `alias $a $b`（2 ファイル）、`__dir__`（約 17 ファイル。CRuby ではメソッド）、`$x += 1`（GlobalVariableOperatorWriteNode、7 ファイル）
