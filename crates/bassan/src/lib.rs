@@ -1,0 +1,149 @@
+//! BASSAN: Bytecode As Static Single Assignment Notation.
+//!
+//! A function is a list of basic blocks.  A block has parameters (the SSA phi functions),
+//! instructions and one terminator.  Block 0 is the entry; its parameters are the function's
+//! arguments.  The instruction set is supplied by the language as a type implementing [`Inst`];
+//! control flow ([`Term`]) belongs to the framework.
+
+#![forbid(unsafe_code)]
+
+use std::fmt;
+
+mod bitset;
+pub mod builder;
+pub mod cfg;
+pub mod liveness;
+mod print;
+pub mod verify;
+
+pub use bitset::BitSet;
+pub use builder::{Builder, Var};
+pub use cfg::Cfg;
+pub use liveness::Liveness;
+pub use verify::verify;
+
+/// An SSA value.  Ids are dense per function: `0..Func::num_values`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Value(pub u32);
+
+/// A basic block of a function.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Block(pub u32);
+
+impl Value {
+    pub fn index(self) -> usize { self.0 as usize }
+}
+impl Block {
+    pub fn index(self) -> usize { self.0 as usize }
+}
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "v{}", self.0) }
+}
+impl fmt::Debug for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "v{}", self.0) }
+}
+impl fmt::Display for Block {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "b{}", self.0) }
+}
+impl fmt::Debug for Block {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "b{}", self.0) }
+}
+
+/// A variable-length operand list: a range of [`Func::pool`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct ArgList {
+    pub start: u32,
+    pub len: u32,
+}
+
+impl ArgList {
+    pub fn get(self, pool: &[Value]) -> &[Value] {
+        &pool[self.start as usize..(self.start + self.len) as usize]
+    }
+}
+
+/// What the framework needs to know about a language's (non-terminator) instruction.
+///
+/// Fixed operands are stored in the instruction; a variable-length list (call arguments) is an
+/// [`ArgList`].  An instruction defines at most one value.
+pub trait Inst: Clone {
+    fn def(&self) -> Option<Value>;
+    fn def_mut(&mut self) -> Option<&mut Value>;
+    /// The operands stored in the instruction itself (not the list).
+    fn operands(&self, f: &mut dyn FnMut(Value));
+    fn operands_mut(&mut self, f: &mut dyn FnMut(&mut Value));
+    fn arg_list(&self) -> Option<ArgList> { None }
+    fn arg_list_mut(&mut self) -> Option<&mut ArgList> { None }
+    /// One line of disassembly, without indentation or newline.
+    fn print(&self, pool: &[Value], f: &mut fmt::Formatter<'_>) -> fmt::Result;
+}
+
+/// A control-flow edge: the target and the values for its block parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Edge {
+    pub block: Block,
+    pub args: ArgList,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Term {
+    Jump(Edge),
+    /// `to[0]` if `cond` is true in the language's sense, else `to[1]`.
+    Branch { cond: Value, to: [Edge; 2] },
+    Return(Value),
+}
+
+impl Term {
+    pub fn edges(&self) -> &[Edge] {
+        match self {
+            Term::Jump(e) => std::slice::from_ref(e),
+            Term::Branch { to, .. } => to,
+            Term::Return(_) => &[],
+        }
+    }
+    /// The value the terminator itself reads (not the edge arguments).
+    pub fn operand(&self) -> Option<Value> {
+        match *self {
+            Term::Jump(_) => None,
+            Term::Branch { cond, .. } => Some(cond),
+            Term::Return(v) => Some(v),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct BlockData<I> {
+    pub params: Vec<Value>,
+    pub insts: Vec<I>,
+    pub term: Term,
+}
+
+#[derive(Clone, Debug)]
+pub struct Func<I> {
+    pub name: String,
+    pub blocks: Vec<BlockData<I>>,
+    pub pool: Vec<Value>,
+    pub num_values: u32,
+}
+
+impl<I: Inst> Func<I> {
+    /// Every value `inst` reads: its operands, then its list.
+    pub fn inst_uses(&self, inst: &I, f: &mut dyn FnMut(Value)) {
+        inst.operands(f);
+        if let Some(l) = inst.arg_list() {
+            l.get(&self.pool).iter().for_each(|&v| f(v));
+        }
+    }
+    /// Every value `term` reads: its operand, then the edge arguments.
+    pub fn term_uses(&self, term: &Term, f: &mut dyn FnMut(Value)) {
+        if let Some(v) = term.operand() {
+            f(v);
+        }
+        for e in term.edges() {
+            e.args.get(&self.pool).iter().for_each(|&v| f(v));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
