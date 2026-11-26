@@ -167,6 +167,8 @@ enum Loc {
     Ivar(Sym),
     /// A class variable of the lexical scope.
     Cvar(Sym),
+    /// A global variable.
+    Gvar(Sym),
 }
 
 /// An `ensure` clause the code being compiled is inside of.
@@ -616,6 +618,7 @@ impl<'a> Compiler<'a> {
             }
             Loc::Ivar(name) => cx.ins(|d| Insn::GetInstanceVariable(d, name)),
             Loc::Cvar(name) => cx.ins(|d| Insn::GetClassVariable(d, name)),
+            Loc::Gvar(name) => cx.ins(|d| Insn::GetGlobal(d, name)),
         }
     }
 
@@ -628,6 +631,7 @@ impl<'a> Compiler<'a> {
             }
             Loc::Ivar(name) => cx.push(Insn::SetInstanceVariable(name, v)),
             Loc::Cvar(name) => cx.push(Insn::SetClassVariable(name, v)),
+            Loc::Gvar(name) => cx.push(Insn::SetGlobal(name, v)),
         }
     }
 
@@ -1034,6 +1038,18 @@ impl<'a> Compiler<'a> {
                 let v = self.send(cx, lhs, intern(self.name(*binary_operator)), &[rhs], true, false, BlockArg::None);
                 self.write(cx, loc, v);
                 Ok(v)
+            }
+            Kind::GlobalVariableOperatorWriteNode { name, value, binary_operator } => {
+                let loc = Loc::Gvar(intern(self.name(*name)));
+                let lhs = self.read(cx, loc);
+                let rhs = self.expr(cx, value)?;
+                let v = self.send(cx, lhs, intern(self.name(*binary_operator)), &[rhs], true, false, BlockArg::None);
+                self.write(cx, loc, v);
+                Ok(v)
+            }
+            Kind::GlobalVariableAndWriteNode { name, value } | Kind::GlobalVariableOrWriteNode { name, value } => {
+                let loc = Loc::Gvar(intern(self.name(*name)));
+                self.logical_assign(cx, loc, value, matches!(n.kind, Kind::GlobalVariableAndWriteNode { .. }))
             }
             Kind::ClassVariableAndWriteNode { name, value } => self.logical_assign(cx, Loc::Cvar(intern(self.name(*name))), value, true),
             // `@@x ||= v` does not read `@@x` if it is not defined (no NameError), as in CRuby.
