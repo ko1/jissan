@@ -1,6 +1,6 @@
 //! The SSA verifier: structure, single definition, and definitions dominating uses.
 
-use crate::{ArgList, Block, Cfg, Func, Inst, Value};
+use crate::{ArgList, Block, Cfg, Func, Inst, Term, Value};
 
 pub fn verify<I: Inst>(f: &Func<I>) -> Result<(), Vec<String>> {
     let mut errs = Vec::new();
@@ -12,7 +12,11 @@ pub fn verify<I: Inst>(f: &Func<I>) -> Result<(), Vec<String>> {
 
     // Structure: lists inside the pool, edges to existing non-entry blocks with the right arity.
     for (bi, b) in f.blocks.iter().enumerate() {
-        for (i, inst) in b.insts.iter().enumerate() {
+        let try_inst = match &b.term {
+            Term::Try { inst, .. } => Some(inst),
+            _ => None,
+        };
+        for (i, inst) in b.insts.iter().chain(try_inst).enumerate() {
             if inst.arg_list().is_some_and(|l| !list_ok(l)) {
                 errs.push(format!("b{bi}: inst {i}: argument list outside the pool"));
             }
@@ -24,14 +28,41 @@ pub fn verify<I: Inst>(f: &Func<I>) -> Result<(), Vec<String>> {
                 errs.push(format!("b{bi}: edge to the entry block"));
             } else if !list_ok(e.args) {
                 errs.push(format!("b{bi}: edge arguments outside the pool"));
-            } else if e.args.len as usize != f.blocks[e.block.index()].params.len() {
+            }
+        }
+    }
+    if !errs.is_empty() {
+        return Err(errs);
+    }
+
+    // Handler blocks are entered only by handler edges, which pass all parameters but the first
+    // (the exception).  The normal successor of a `Try` has no other predecessor.
+    let handler = f.handler_blocks();
+    let mut npreds = vec![0usize; nblocks];
+    for b in &f.blocks {
+        for e in b.term.edges() {
+            npreds[e.block.index()] += 1;
+        }
+    }
+    for (bi, b) in f.blocks.iter().enumerate() {
+        for e in b.term.edges() {
+            let is_handler_edge = b.term.handler().is_some_and(|h| std::ptr::eq(h, e));
+            let target = &f.blocks[e.block.index()];
+            if handler[e.block.index()] != is_handler_edge {
+                errs.push(format!("b{bi}: {} is entered both as a handler and as an ordinary block", e.block));
+            } else if is_handler_edge && target.params.is_empty() {
+                errs.push(format!("b{bi}: handler {} has no parameter for the exception", e.block));
+            } else if e.args.len as usize + is_handler_edge as usize != target.params.len() {
                 errs.push(format!(
                     "b{bi}: edge to {} passes {} values for {} parameters",
                     e.block,
                     e.args.len,
-                    f.blocks[e.block.index()].params.len()
+                    target.params.len() - is_handler_edge as usize
                 ));
             }
+        }
+        if let Term::Try { to, .. } = &b.term && npreds[to[0].block.index()] != 1 {
+            errs.push(format!("b{bi}: the normal successor {} of a try has other predecessors", to[0].block));
         }
     }
     if !errs.is_empty() {
@@ -56,6 +87,10 @@ pub fn verify<I: Inst>(f: &Func<I>) -> Result<(), Vec<String>> {
             if let Some(d) = inst.def() {
                 define(d, blk, i + 1, &mut errs);
             }
+        }
+        // The value of a `Try` is defined on entry to its normal successor.
+        if let Term::Try { inst, to } = &b.term && let Some(d) = inst.def() {
+            define(d, to[0].block, 0, &mut errs);
         }
     }
 

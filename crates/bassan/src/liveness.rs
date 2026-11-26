@@ -1,9 +1,10 @@
 //! SSA liveness: which values are needed after a given point.
 
-use crate::{BitSet, Cfg, Func, Inst};
+use crate::{BitSet, Cfg, Func, Inst, Term};
 
 pub struct Liveness {
-    /// Values live on entry to each block, not counting its own parameters (the edge defines them).
+    /// Values live on entry to each block, not counting what the edge into it defines: its
+    /// parameters and, after a `Try`, that instruction's value.
     pub live_in: Vec<BitSet>,
     /// Values live after each block's terminator has read its operands and edge arguments.
     pub live_out: Vec<BitSet>,
@@ -16,7 +17,14 @@ impl Liveness {
         // gen: read before any definition in the block; kill: defined in the block.
         let mut gens = Vec::with_capacity(n);
         let mut kills = Vec::with_capacity(n);
+        // The value of a `Try` is defined on entry to its normal successor, like a parameter.
+        let mut edge_defs: Vec<Option<crate::Value>> = vec![None; n];
         for b in &f.blocks {
+            if let Term::Try { inst, to } = &b.term {
+                edge_defs[to[0].block.index()] = inst.def();
+            }
+        }
+        for (bi, b) in f.blocks.iter().enumerate() {
             let mut g = BitSet::new(nv);
             let mut k = BitSet::new(nv);
             f.term_uses(&b.term, &mut |v| g.insert(v.index()));
@@ -27,7 +35,7 @@ impl Liveness {
                 }
                 f.inst_uses(inst, &mut |v| g.insert(v.index()));
             }
-            for &p in &b.params {
+            for &p in b.params.iter().chain(&edge_defs[bi]) {
                 g.remove(p.index());
                 k.insert(p.index());
             }
@@ -71,6 +79,13 @@ impl Liveness {
             live.remove(d.index());
         }
         f.inst_uses(&b.insts[idx], &mut |v| live.insert(v.index()));
+        live
+    }
+
+    /// The same while the instruction of `block`'s `Try` terminator runs.
+    pub fn live_across_term<I: Inst>(&self, f: &Func<I>, block: usize) -> BitSet {
+        let mut live = self.live_out[block].clone();
+        f.term_uses(&f.blocks[block].term, &mut |v| live.insert(v.index()));
         live
     }
 }

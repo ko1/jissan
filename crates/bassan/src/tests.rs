@@ -10,6 +10,8 @@ enum T {
     Add(Value, Value, Value),
     Sub(Value, Value, Value),
     Lt(Value, Value, Value),
+    /// Raises 1000 if the divisor is 0.
+    Div(Value, Value, Value),
     /// A call of the function itself.
     Call(Value, ArgList),
 }
@@ -17,17 +19,17 @@ enum T {
 impl Inst for T {
     fn def(&self) -> Option<Value> {
         match *self {
-            T::Const(d, _) | T::Add(d, ..) | T::Sub(d, ..) | T::Lt(d, ..) | T::Call(d, _) => Some(d),
+            T::Const(d, _) | T::Add(d, ..) | T::Sub(d, ..) | T::Lt(d, ..) | T::Div(d, ..) | T::Call(d, _) => Some(d),
         }
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
         match self {
-            T::Const(d, _) | T::Add(d, ..) | T::Sub(d, ..) | T::Lt(d, ..) | T::Call(d, _) => Some(d),
+            T::Const(d, _) | T::Add(d, ..) | T::Sub(d, ..) | T::Lt(d, ..) | T::Div(d, ..) | T::Call(d, _) => Some(d),
         }
     }
     fn operands(&self, f: &mut dyn FnMut(Value)) {
         match *self {
-            T::Add(_, a, b) | T::Sub(_, a, b) | T::Lt(_, a, b) => {
+            T::Add(_, a, b) | T::Sub(_, a, b) | T::Lt(_, a, b) | T::Div(_, a, b) => {
                 f(a);
                 f(b);
             }
@@ -36,7 +38,7 @@ impl Inst for T {
     }
     fn operands_mut(&mut self, f: &mut dyn FnMut(&mut Value)) {
         match self {
-            T::Add(_, a, b) | T::Sub(_, a, b) | T::Lt(_, a, b) => {
+            T::Add(_, a, b) | T::Sub(_, a, b) | T::Lt(_, a, b) | T::Div(_, a, b) => {
                 f(a);
                 f(b);
             }
@@ -55,50 +57,70 @@ impl Inst for T {
             _ => None,
         }
     }
+    fn can_raise(&self) -> bool { matches!(self, T::Call(..) | T::Div(..)) }
     fn print(&self, pool: &[Value], f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             T::Const(d, n) => write!(f, "{d} = const {n}"),
             T::Add(d, a, b) => write!(f, "{d} = add {a}, {b}"),
             T::Sub(d, a, b) => write!(f, "{d} = sub {a}, {b}"),
             T::Lt(d, a, b) => write!(f, "{d} = lt {a}, {b}"),
+            T::Div(d, a, b) => write!(f, "{d} = div {a}, {b}"),
             T::Call(d, l) => write!(f, "{d} = call {:?}", l.get(pool)),
         }
     }
 }
 
-fn eval(f: &Func<T>, args: &[i64]) -> i64 {
+/// `Err` is an exception that no handler of the function took.
+fn try_eval(f: &Func<T>, args: &[i64]) -> Result<i64, i64> {
     let mut regs = vec![0i64; f.num_values as usize];
     assert_eq!(f.blocks[0].params.len(), args.len());
     for (p, &a) in f.blocks[0].params.iter().zip(args) {
         regs[p.index()] = a;
     }
+    fn exec(f: &Func<T>, regs: &mut [i64], inst: &T) -> Result<(), i64> {
+        match *inst {
+            T::Const(d, n) => regs[d.index()] = n,
+            T::Add(d, x, y) => regs[d.index()] = regs[x.index()] + regs[y.index()],
+            T::Sub(d, x, y) => regs[d.index()] = regs[x.index()] - regs[y.index()],
+            T::Lt(d, x, y) => regs[d.index()] = (regs[x.index()] < regs[y.index()]) as i64,
+            T::Div(d, x, y) => {
+                if regs[y.index()] == 0 {
+                    return Err(1000);
+                }
+                regs[d.index()] = regs[x.index()] / regs[y.index()];
+            }
+            T::Call(d, l) => {
+                let a: Vec<i64> = l.get(&f.pool).iter().map(|v| regs[v.index()]).collect();
+                regs[d.index()] = try_eval(f, &a)?;
+            }
+        }
+        Ok(())
+    }
     let mut b = 0;
     loop {
         let blk = &f.blocks[b];
         for inst in &blk.insts {
-            match *inst {
-                T::Const(d, n) => regs[d.index()] = n,
-                T::Add(d, x, y) => regs[d.index()] = regs[x.index()] + regs[y.index()],
-                T::Sub(d, x, y) => regs[d.index()] = regs[x.index()] - regs[y.index()],
-                T::Lt(d, x, y) => regs[d.index()] = (regs[x.index()] < regs[y.index()]) as i64,
-                T::Call(d, l) => {
-                    let a: Vec<i64> = l.get(&f.pool).iter().map(|v| regs[v.index()]).collect();
-                    regs[d.index()] = eval(f, &a);
-                }
-            }
+            exec(f, &mut regs, inst)?;
         }
-        let e = match &blk.term {
-            Term::Return(v) => return regs[v.index()],
-            Term::Jump(e) => e,
-            Term::Branch { cond, to } => &to[(regs[cond.index()] == 0) as usize],
+        // (edge, the exception if it is a handler edge)
+        let (e, exc) = match &blk.term {
+            Term::Return(v) => return Ok(regs[v.index()]),
+            Term::Jump(e) => (e, None),
+            Term::Branch { cond, to } => (&to[(regs[cond.index()] == 0) as usize], None),
+            Term::Try { inst, to } => match exec(f, &mut regs, inst) {
+                Ok(()) => (&to[0], None),
+                Err(x) => (&to[1], Some(x)),
+            },
         };
-        let vals: Vec<i64> = e.args.get(&f.pool).iter().map(|v| regs[v.index()]).collect();
+        let vals: Vec<i64> = exc.into_iter().chain(e.args.get(&f.pool).iter().map(|v| regs[v.index()])).collect();
         for (p, v) in f.blocks[e.block.index()].params.iter().zip(vals) {
             regs[p.index()] = v;
         }
         b = e.block.index();
     }
 }
+
+fn eval(f: &Func<T>, args: &[i64]) -> i64 { try_eval(f, args).unwrap() }
 
 fn checked(f: Func<T>) -> Func<T> {
     if let Err(errs) = verify(&f) {
@@ -343,4 +365,91 @@ fn verifier_rejects_bad_functions() {
     let mut g = f.clone();
     g.blocks[1].term = Term::Jump(edge(0));
     assert!(errs(&g).contains("entry block"), "{}", errs(&g));
+}
+
+/// x = 1; begin; x = 2; a = 10 / n; x = 3; b = 10 / m; x = 4; rescue => e; return x + e; end; x
+/// In the handler x is 2 or 3, depending on which division raised.
+#[test]
+fn rescue_sees_variables_at_the_raise() {
+    let x = Var(0);
+    let mut b = Builder::<T>::new("r", 2);
+    let (n, m) = (b.param(0), b.param(1));
+    let one = b.ins(|d| T::Const(d, 1));
+    b.def_var(x, one);
+    let (handler, exc) = b.new_handler_block();
+    let ten = b.ins(|d| T::Const(d, 10));
+    let two = b.ins(|d| T::Const(d, 2));
+    b.def_var(x, two);
+    b.try_ins(handler, |d| T::Div(d, ten, n));
+    let three = b.ins(|d| T::Const(d, 3));
+    b.def_var(x, three);
+    let q = b.try_ins(handler, |d| T::Div(d, ten, m));
+    let four = b.ins(|d| T::Add(d, three, q)); // uses the value of a try in its normal successor
+    b.def_var(x, four);
+    let xv = b.use_var(x);
+    b.ret(xv);
+    b.seal(handler);
+    b.switch_to(handler);
+    let xv = b.use_var(x);
+    let r = b.ins(|d| T::Add(d, xv, exc));
+    b.ret(r);
+    let f = checked(b.finish());
+    assert_eq!(
+        f.to_string(),
+        "func r\n\
+         b0(v0, v1):\n    v2 = const 1\n    v3 = const 10\n    v4 = const 2\n    v5 = div v3, v0 -> b2, rescue b1(v4)\n\
+         b1(v6, v7):\n    v8 = add v7, v6\n    return v8\n\
+         b2:\n    v9 = const 3\n    v10 = div v3, v1 -> b3, rescue b1(v9)\n\
+         b3:\n    v11 = add v9, v10\n    return v11\n"
+    );
+    assert_eq!(eval(&f, &[5, 5]), 5);
+    assert_eq!(eval(&f, &[0, 5]), 1002);
+    assert_eq!(eval(&f, &[5, 0]), 1003);
+
+    let cfg = Cfg::new(&f);
+    let lv = Liveness::new(&f, &cfg);
+    assert_eq!(live(&lv.live_in[3]), [9]); // v10 is defined on entry to b3, like a parameter
+    assert_eq!(live(&lv.live_out[2]), [9]);
+    assert_eq!(live(&lv.live_across_term(&f, 2)), [1, 3, 9]); // operands, and x for the handler
+    assert!(cfg.dominates(Block(0), Block(1)) && !cfg.dominates(Block(2), Block(1)));
+
+    // The value of a try may not be used in the handler, nor may an ordinary edge enter a handler.
+    let mut g = f.clone();
+    g.blocks[1].insts[0] = T::Add(Value(8), Value(7), Value(5));
+    assert!(verify(&g).unwrap_err().join("\n").contains("uses v5"));
+    let mut g = f.clone();
+    g.blocks[3].term = Term::Jump(Edge { block: Block(1), args: ArgList::default() });
+    assert!(verify(&g).unwrap_err().join("\n").contains("both as a handler"));
+}
+
+/// An exception without a handler leaves the function; a caller's handler takes it.
+#[test]
+fn exception_through_a_call() {
+    // f(n) = n < 1 ? 10 / n : (begin; f(n - 1); rescue => e; e + n; end)
+    let mut b = Builder::<T>::new("f", 1);
+    let n = b.param(0);
+    let one = b.ins(|d| T::Const(d, 1));
+    let c = b.ins(|d| T::Lt(d, n, one));
+    let (base, rec) = (b.new_block(), b.new_block());
+    b.branch(c, base, rec);
+    b.seal(base);
+    b.seal(rec);
+    b.switch_to(base);
+    let ten = b.ins(|d| T::Const(d, 10));
+    let q = b.ins(|d| T::Div(d, ten, n));
+    b.ret(q);
+    b.switch_to(rec);
+    let (handler, exc) = b.new_handler_block();
+    let n1 = b.ins(|d| T::Sub(d, n, one));
+    let l = b.list(&[n1]);
+    let r = b.try_ins(handler, |d| T::Call(d, l));
+    b.ret(r);
+    b.seal(handler);
+    b.switch_to(handler);
+    let r = b.ins(|d| T::Add(d, exc, n));
+    b.ret(r);
+    let f = checked(b.finish());
+    assert_eq!(try_eval(&f, &[0]), Err(1000));
+    assert_eq!(eval(&f, &[1]), 1001); // f(0) raises, f(1) rescues
+    assert_eq!(eval(&f, &[3]), 1001); // f(1)'s value passes through f(2) and f(3)
 }

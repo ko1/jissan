@@ -4,6 +4,11 @@
 //! instructions and one terminator.  Block 0 is the entry; its parameters are the function's
 //! arguments.  The instruction set is supplied by the language as a type implementing [`Inst`];
 //! control flow ([`Term`]) belongs to the framework.
+//!
+//! Exceptions are edges.  An instruction that may raise inside a protected region ends its block
+//! as [`Term::Try`]: control continues at `to[0]`, or at the handler `to[1]` if it raises.  A
+//! handler block's first parameter is the exception; the handler edges pass the rest.  The value
+//! a `Try` instruction defines exists only in `to[0]`, which has no other predecessor.
 
 #![forbid(unsafe_code)]
 
@@ -74,6 +79,8 @@ pub trait Inst: Clone {
     fn operands_mut(&mut self, f: &mut dyn FnMut(&mut Value));
     fn arg_list(&self) -> Option<ArgList> { None }
     fn arg_list_mut(&mut self) -> Option<&mut ArgList> { None }
+    /// May it raise an exception?  Such an instruction needs a `Term::Try` to be rescued.
+    fn can_raise(&self) -> bool;
     /// One line of disassembly, without indentation or newline.
     fn print(&self, pool: &[Value], f: &mut fmt::Formatter<'_>) -> fmt::Result;
 }
@@ -85,28 +92,29 @@ pub struct Edge {
     pub args: ArgList,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Term {
+#[derive(Clone, Debug)]
+pub enum Term<I> {
     Jump(Edge),
     /// `to[0]` if `cond` is true in the language's sense, else `to[1]`.
     Branch { cond: Value, to: [Edge; 2] },
     Return(Value),
+    /// Runs `inst`: on to `to[0]`, or to the handler `to[1]` if it raises.
+    Try { inst: I, to: [Edge; 2] },
 }
 
-impl Term {
+impl<I> Term<I> {
     pub fn edges(&self) -> &[Edge] {
         match self {
             Term::Jump(e) => std::slice::from_ref(e),
-            Term::Branch { to, .. } => to,
+            Term::Branch { to, .. } | Term::Try { to, .. } => to,
             Term::Return(_) => &[],
         }
     }
-    /// The value the terminator itself reads (not the edge arguments).
-    pub fn operand(&self) -> Option<Value> {
-        match *self {
-            Term::Jump(_) => None,
-            Term::Branch { cond, .. } => Some(cond),
-            Term::Return(v) => Some(v),
+    /// The handler edge of a `Try`.
+    pub fn handler(&self) -> Option<&Edge> {
+        match self {
+            Term::Try { to, .. } => Some(&to[1]),
+            _ => None,
         }
     }
 }
@@ -115,7 +123,7 @@ impl Term {
 pub struct BlockData<I> {
     pub params: Vec<Value>,
     pub insts: Vec<I>,
-    pub term: Term,
+    pub term: Term<I>,
 }
 
 #[derive(Clone, Debug)]
@@ -134,14 +142,33 @@ impl<I: Inst> Func<I> {
             l.get(&self.pool).iter().for_each(|&v| f(v));
         }
     }
-    /// Every value `term` reads: its operand, then the edge arguments.
-    pub fn term_uses(&self, term: &Term, f: &mut dyn FnMut(Value)) {
-        if let Some(v) = term.operand() {
-            f(v);
+    /// Every value `term` reads: its operand or its instruction's, then the edge arguments.
+    pub fn term_uses(&self, term: &Term<I>, f: &mut dyn FnMut(Value)) {
+        match term {
+            Term::Branch { cond: v, .. } | Term::Return(v) => f(*v),
+            Term::Try { inst, .. } => self.inst_uses(inst, f),
+            Term::Jump(_) => {}
         }
         for e in term.edges() {
             e.args.get(&self.pool).iter().for_each(|&v| f(v));
         }
+    }
+    /// The value a `Try` terminator defines (in its `to[0]`).
+    pub fn term_def(term: &Term<I>) -> Option<Value> {
+        match term {
+            Term::Try { inst, .. } => inst.def(),
+            _ => None,
+        }
+    }
+    /// Is `b` a handler block (the target of a `Try`'s handler edge)?
+    pub fn handler_blocks(&self) -> Vec<bool> {
+        let mut h = vec![false; self.blocks.len()];
+        for b in &self.blocks {
+            if let Some(e) = b.term.handler() {
+                h[e.block.index()] = true;
+            }
+        }
+        h
     }
 }
 

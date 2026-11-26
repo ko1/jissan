@@ -6,6 +6,10 @@
 //! Rules for the caller: a block is *sealed* once all the edges into it have been emitted
 //! (`seal`); every block must be sealed before `finish`.  A variable must be written on every
 //! path that reaches a read of it.  Unreachable blocks are dropped by `finish`.
+//!
+//! Exceptions: `new_handler_block` makes a handler, `try_ins` / `try_push` emit an instruction
+//! that continues there if it raises.  In the handler a variable has the value it had at the
+//! instruction that raised.
 
 use crate::{ArgList, Block, BlockData, Edge, Func, Inst, Term, Value};
 use std::collections::HashMap;
@@ -21,24 +25,25 @@ struct BEdge {
     args: Vec<Value>,
 }
 
-enum BTerm {
+enum BTerm<I> {
     Jump(BEdge),
     Branch(Value, [BEdge; 2]),
     Return(Value),
+    Try(I, [BEdge; 2]),
 }
 
-impl BTerm {
+impl<I> BTerm<I> {
     fn edges(&self) -> &[BEdge] {
         match self {
             BTerm::Jump(e) => std::slice::from_ref(e),
-            BTerm::Branch(_, to) => to,
+            BTerm::Branch(_, to) | BTerm::Try(_, to) => to,
             BTerm::Return(_) => &[],
         }
     }
     fn edges_mut(&mut self) -> &mut [BEdge] {
         match self {
             BTerm::Jump(e) => std::slice::from_mut(e),
-            BTerm::Branch(_, to) => to,
+            BTerm::Branch(_, to) | BTerm::Try(_, to) => to,
             BTerm::Return(_) => &mut [],
         }
     }
@@ -46,8 +51,11 @@ impl BTerm {
 
 struct BBlock<I> {
     params: Vec<Value>,
+    /// The leading parameters that edges do not pass: the function's arguments in the entry,
+    /// the exception in a handler.
+    fixed: usize,
     insts: Vec<I>,
-    term: Option<BTerm>,
+    term: Option<BTerm<I>>,
     /// (predecessor, index of the edge in its terminator)
     preds: Vec<(Block, usize)>,
     sealed: bool,
@@ -58,7 +66,7 @@ struct BBlock<I> {
 
 impl<I> BBlock<I> {
     fn new() -> Self {
-        BBlock { params: Vec::new(), insts: Vec::new(), term: None, preds: Vec::new(), sealed: false, defs: HashMap::new(), incomplete: Vec::new() }
+        BBlock { params: Vec::new(), fixed: 0, insts: Vec::new(), term: None, preds: Vec::new(), sealed: false, defs: HashMap::new(), incomplete: Vec::new() }
     }
 }
 
@@ -78,6 +86,7 @@ impl<I: Inst> Builder<I> {
             let v = b.new_value();
             b.blocks[0].params.push(v);
         }
+        b.blocks[0].fixed = nparams;
         b.blocks[0].sealed = true;
         b
     }
@@ -96,6 +105,15 @@ impl<I: Inst> Builder<I> {
         Block(self.blocks.len() as u32 - 1)
     }
 
+    /// A block entered when an instruction raises (`try_ins`, `try_push`), and the exception.
+    pub fn new_handler_block(&mut self) -> (Block, Value) {
+        let b = self.new_block();
+        let exc = self.new_value();
+        self.blocks[b.index()].params.push(exc);
+        self.blocks[b.index()].fixed = 1;
+        (b, exc)
+    }
+
     pub fn current(&self) -> Block { self.cur }
     pub fn switch_to(&mut self, b: Block) { self.cur = b; }
     pub fn is_terminated(&self) -> bool { self.blocks[self.cur.index()].term.is_some() }
@@ -111,6 +129,23 @@ impl<I: Inst> Builder<I> {
         let v = self.new_value();
         self.push(make(v));
         v
+    }
+
+    /// Like `ins`, but if the instruction raises, control goes to `handler`.  The current block
+    /// ends here; what follows is emitted into a new one.
+    pub fn try_ins(&mut self, handler: Block, make: impl FnOnce(Value) -> I) -> Value {
+        let v = self.new_value();
+        self.try_push(handler, make(v));
+        v
+    }
+
+    /// Like `push`, with a handler as `try_ins`.
+    pub fn try_push(&mut self, handler: Block, inst: I) {
+        assert!(self.blocks[handler.index()].fixed == 1, "{handler} is not a handler block");
+        let next = self.new_block();
+        self.terminate(BTerm::Try(inst, [BEdge { block: next, args: Vec::new() }, BEdge { block: handler, args: Vec::new() }]));
+        self.seal(next);
+        self.switch_to(next);
     }
 
     pub fn list(&mut self, vals: &[Value]) -> ArgList {
@@ -131,7 +166,7 @@ impl<I: Inst> Builder<I> {
 
     pub fn ret(&mut self, v: Value) { self.terminate(BTerm::Return(v)); }
 
-    fn terminate(&mut self, t: BTerm) {
+    fn terminate(&mut self, t: BTerm<I>) {
         assert!(!self.is_terminated(), "{} is already terminated", self.cur);
         for (slot, e) in t.edges().iter().enumerate() {
             let target = &mut self.blocks[e.block.index()];
@@ -183,6 +218,7 @@ impl<I: Inst> Builder<I> {
     }
 
     fn add_param_operands(&mut self, b: Block, var: Var, idx: usize) {
+        let idx = idx - self.blocks[b.index()].fixed; // the index among the edge's arguments
         for (p, slot) in self.blocks[b.index()].preds.clone() {
             let v = self.read(var, p);
             let args = &mut self.blocks[p.index()].term.as_mut().unwrap().edges_mut()[slot].args;
@@ -226,14 +262,15 @@ impl<I: Inst> Builder<I> {
         while changed {
             changed = false;
             for b in (1..n).filter(|&b| reach[b]) {
-                for (k, &param) in self.blocks[b].params.iter().enumerate() {
+                let fixed = self.blocks[b].fixed;
+                for (k, &param) in self.blocks[b].params.iter().enumerate().skip(fixed) {
                     if dead[b][k] {
                         continue;
                     }
                     let mut same: Option<Value> = None;
                     let mut trivial = true;
                     for &(p, slot) in self.blocks[b].preds.iter().filter(|&&(p, _)| reach[p.index()]) {
-                        let arg = self.blocks[p.index()].term.as_ref().unwrap().edges()[slot].args[k];
+                        let arg = self.blocks[p.index()].term.as_ref().unwrap().edges()[slot].args[k - fixed];
                         assert!(arg != PENDING);
                         let arg = resolve(&alias, arg);
                         if arg == param || Some(arg) == same {
@@ -262,7 +299,11 @@ impl<I: Inst> Builder<I> {
             nb += 1;
             let blk = &self.blocks[b];
             let params = blk.params.iter().enumerate().filter(|&(k, _)| !dead[b][k]).map(|(_, &p)| p);
-            for v in params.chain(blk.insts.iter().filter_map(|i| i.def())) {
+            let try_def = match &blk.term {
+                Some(BTerm::Try(inst, _)) => inst.def(),
+                _ => None,
+            };
+            for v in params.chain(blk.insts.iter().filter_map(|i| i.def())).chain(try_def) {
                 vmap[v.index()] = nv;
                 nv += 1;
             }
@@ -274,14 +315,14 @@ impl<I: Inst> Builder<I> {
             Value(m)
         };
 
+        let fixed_of: Vec<usize> = self.blocks.iter().map(|b| b.fixed).collect();
         let old_pool = std::mem::take(&mut self.pool);
         let mut pool = Vec::with_capacity(old_pool.len());
         let mut blocks = Vec::with_capacity(nb as usize);
         for b in (0..n).filter(|&b| reach[b]) {
             let blk = std::mem::replace(&mut self.blocks[b], BBlock::new());
             let params = blk.params.iter().enumerate().filter(|&(k, _)| !dead[b][k]).map(|(_, &p)| map(p)).collect();
-            let mut insts = blk.insts;
-            for inst in &mut insts {
+            let rewrite = |inst: &mut I, pool: &mut Vec<Value>| {
                 if let Some(d) = inst.def_mut() {
                     *d = map(*d);
                 }
@@ -291,17 +332,25 @@ impl<I: Inst> Builder<I> {
                     pool.extend(l.get(&old_pool).iter().map(|&v| map(v)));
                     l.start = start;
                 }
+            };
+            let mut insts = blk.insts;
+            for inst in &mut insts {
+                rewrite(inst, &mut pool);
             }
-            let mut edge = |e: &BEdge| {
+            let edge = |e: &BEdge, pool: &mut Vec<Value>| {
                 let start = pool.len() as u32;
-                let live = e.args.iter().enumerate().filter(|&(k, _)| !dead[e.block.index()][k]);
+                let live = e.args.iter().enumerate().filter(|&(k, _)| !dead[e.block.index()][k + fixed_of[e.block.index()]]);
                 pool.extend(live.map(|(_, &v)| map(v)));
                 Edge { block: Block(bmap[e.block.index()]), args: ArgList { start, len: pool.len() as u32 - start } }
             };
             let term = match blk.term.unwrap() {
-                BTerm::Jump(e) => Term::Jump(edge(&e)),
-                BTerm::Branch(c, [t, e]) => Term::Branch { cond: map(c), to: [edge(&t), edge(&e)] },
+                BTerm::Jump(e) => Term::Jump(edge(&e, &mut pool)),
+                BTerm::Branch(c, [t, e]) => Term::Branch { cond: map(c), to: [edge(&t, &mut pool), edge(&e, &mut pool)] },
                 BTerm::Return(v) => Term::Return(map(v)),
+                BTerm::Try(mut inst, [t, e]) => {
+                    rewrite(&mut inst, &mut pool);
+                    Term::Try { inst, to: [edge(&t, &mut pool), edge(&e, &mut pool)] }
+                }
             };
             blocks.push(BlockData { params, insts, term });
         }
