@@ -27,10 +27,11 @@ A small subset, to try the design: Fixnum arithmetic and comparison, `nil` / `tr
 local and global variables, constants, `if` / `unless` / `while` / `until` / `break` / `next` /
 `&&` / `||` / `!` / `return`, `def` with required parameters, method calls without blocks,
 `puts` and `p`, exceptions (`rescue` / `else` / `ensure` / `retry`), class definitions with
-methods (reopening built-in classes too).
+methods (reopening built-in classes too), blocks (`yield`, captured variables, `break` / `next` /
+`return` in blocks, `it` and `_1`) and the iterators of Integer (`times`, `upto`, `downto`).
 
 Not yet: heap objects (String, Array, instances of user classes, ...) and therefore the GC,
-blocks, Bignum, Float.  Exception objects and classes are entries of VM tables for now, so the
+Proc, Bignum, Float.  Exception objects and classes are entries of VM tables for now, so the
 only instances a user class can have are exceptions.
 
 The interpreter does not walk BASSAN: each function is lowered once to a linear code

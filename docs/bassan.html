@@ -64,6 +64,7 @@ figure { margin: 0; }
     <li><a href="#insn">3. 命令一覧</a></li>
     <li><a href="#example">4. 例: fib</a></li>
     <li><a href="#exception">5. 例外</a></li>
+    <li><a href="#block">5b. ブロック</a></li>
     <li><a href="#exec">6. 実行のしかた</a></li>
     <li><a href="#tools">7. builder / verifier / liveness</a></li>
     <li><a href="#rust">8. Rust の型</a></li>
@@ -75,7 +76,7 @@ figure { margin: 0; }
 <header>
   <h1>BASSAN 命令リファレンス</h1>
   <p>BASSAN（Bytecode As Static Single Assignment Notation）は garuby が実行する SSA 形式のバイトコードです。このページは、いま実装されている命令と表記をまとめたものです。命令名は暫定で、変更の相談用に書いています。</p>
-  <div class="meta">jissan commit 1c3d621 (2026-11-26) / terminator 4 種 + 命令 21 種 /<span class="mono">garuby --dump prog.rb</span> で実物を表示</div>
+  <div class="meta">jissan commit 69f1b1b (2026-11-26) / terminator 4 種 + 命令 27 種 /<span class="mono">garuby --dump prog.rb</span> で実物を表示</div>
 </header>
 
 <section id="shape">
@@ -121,7 +122,13 @@ figure { margin: 0; }
     <tr><td class="name">eq</td><td class="form">v4 = eq v1, v3</td><td>両方 Fixnum なら一致を見る。それ以外は <code>==</code> の send と同じ。</td><td><span class="tag yes">遅い経路で</span></td><td><span class="tag yes">遅い経路で</span></td></tr>
     <tr><td class="name">neq</td><td class="form">v4 = neq v1, v3</td><td>両方 Fixnum なら不一致を見る。それ以外は <code>!=</code> の send と同じ（<code>Object#!=</code> は <code>==</code> を呼んで反転する）。</td><td><span class="tag yes">遅い経路で</span></td><td><span class="tag yes">遅い経路で</span></td></tr>
     <tr><td class="name">not</td><td class="form">v4 = not v1</td><td><code>!v1</code>。<code>nil</code> と <code>false</code> なら <code>true</code>、それ以外は <code>false</code>。自前の <code>!</code> を持ち得るオブジェクトでは <code>!</code> の send。</td><td><span class="tag yes">遅い経路で</span></td><td><span class="tag yes">遅い経路で</span></td></tr>
-    <tr><td class="name">send</td><td class="form">v7 = send :fib, v0, [v6]</td><td>メソッド呼び出し。<code>v0</code> がレシーバ、<code>[...]</code> が引数（任意の値の列）。命令ごとに inline cache を 1 つ持つ。</td><td><span class="tag yes">する</span></td><td><span class="tag yes">出る</span></td></tr>
+    <tr><td class="name">send</td><td class="form">v7 = send :fib, v0, [v6]</td><td>メソッド呼び出し。<code>v0</code> がレシーバ、<code>[...]</code> が引数（任意の値の列）。命令ごとに inline cache を 1 つ持つ。ブロックを渡すときは末尾に <code>block func2</code> のようにブロックの関数を書く。</td><td><span class="tag yes">する</span></td><td><span class="tag yes">出る</span></td></tr>
+    <tr><td class="name">invoke_block</td><td class="form">v4 = invoke_block [v1, v2]</td><td><code>yield v1, v2</code>。メソッドに渡されたブロックを呼ぶ。ブロックが無ければ <code>LocalJumpError</code>。</td><td><span class="tag yes">する</span></td><td><span class="tag yes">出る</span></td></tr>
+    <tr><td class="name">block_given</td><td class="form">v3 = block_given</td><td><code>block_given?</code>。メソッドにブロックが渡されたか。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+    <tr><td class="name">get_local</td><td class="form">v3 = get_local 1, 1</td><td>環境（environment）の変数を読む。最初の数が何段外のスコープか（0 が自分）、次が環境内の位置。YARV の <code>getlocal</code> に当たる。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+    <tr><td class="name">set_local</td><td class="form">set_local 1, 1, v4</td><td>環境の変数に書く。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+    <tr><td class="name">break</td><td class="form">break v3</td><td>ブロックの中の <code>break v3</code>。ブロックを渡した <code>send</code> が <code class="v">v3</code> を返す。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">必ず（内部用）</span></td></tr>
+    <tr><td class="name">nonlocal_return</td><td class="form">nonlocal_return v3</td><td>ブロックの中の <code>return v3</code>。ブロックを書いたメソッドが <code class="v">v3</code> を返す。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">必ず（内部用）</span></td></tr>
     <tr><td class="name">define_method</td><td class="form">define_method v2, :fib, func1</td><td><code>func1</code> をクラス <code class="v">v2</code> のメソッド <code>fib</code> として登録する。トップレベルでは Object、クラス本体ではそのクラス（<code>self</code>）。結果の値は無い。全 inline cache を無効にする。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
     <tr><td class="name">define_class</td><td class="form">v5 = define_class :Foo, v4, func2</td><td>クラス <code>Foo</code> を開く（無ければ <code class="v">v4</code> を親にして作る。親の指定が無いときは <code>nil</code>）。クラスを <code>self</code> にして本体 <code>func2</code> を実行し、その値が結果。</td><td><span class="tag yes">本体を実行</span></td><td><span class="tag yes">出る</span></td></tr>
     <tr><td class="name">get_constant</td><td class="form">v11 = get_constant :ZeroDivisionError</td><td>定数の値を読む。無ければ <code>NameError</code>。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">出る</span></td></tr>
@@ -250,6 +257,44 @@ end</code></pre></figure>
   </div>
 </section>
 
+<section id="block">
+  <h2>5b. ブロック</h2>
+  <ul>
+    <li>ブロックは独立した関数としてコンパイルし、<code>send</code> に付けて渡します。ブロックの関数も <code class="v">v0</code> が <code>self</code>、<code class="v">v1</code> 以降がブロック引数です。引数が足りなければ <code>nil</code>、余れば捨てます。</li>
+    <li><strong>ブロックが使う局所変数だけ</strong>を環境（environment）に置き、<code>get_local</code> / <code>set_local</code> で読み書きします。ブロックから見えない変数は SSA の値のままです。どれを環境に置くかはコンパイル前に本体を走査して決めます。</li>
+    <li>環境はフレームのレジスタの後ろにあります。位置 0 は 1 段外の環境の場所で、<code>get_local 2, i</code> はこれを 2 回たどります。</li>
+    <li>ブロックは渡した呼び出しの間だけ生きる前提です（Proc はまだ無い）。だから環境をヒープに置かず、レジスタスタック上に置けます。</li>
+    <li><code>next v</code> はブロックの関数の <code>return</code> です。<code>break</code> とブロック内の <code>return</code> は、例外と同じ経路（handler 表）を通る内部用の脱出です。<code>ensure</code> は通り、どの <code>rescue</code> にも当たりません。ブロックを渡した <code>send</code>（<code>break</code>）か、ブロックを書いたメソッド（<code>return</code>）が受け取って値にします。</li>
+  </ul>
+  <div class="two">
+    <figure><figcaption>Ruby</figcaption>
+<pre><code>def sum_to(n)
+  s = 0
+  n.times { |i| s += i }
+  s
+end</code></pre></figure>
+    <figure><figcaption>BASSAN</figcaption>
+<pre><code>func sum_to
+<span class="b">b0</span>(<span class="v">v0</span>, <span class="v">v1</span>):
+    <span class="v">v2</span> = <span class="o">lit</span> nil
+    <span class="o">set_local</span> 0, 1, <span class="v">v2</span>        <span class="c">; s は環境の 1 番</span>
+    <span class="v">v3</span> = <span class="o">lit</span> 0
+    <span class="o">set_local</span> 0, 1, <span class="v">v3</span>
+    <span class="v">v4</span> = <span class="o">send</span> :times, <span class="v">v1</span>, [] block func2
+    <span class="v">v5</span> = <span class="o">get_local</span> 0, 1
+    <span class="o">return</span> <span class="v">v5</span>
+
+func block in sum_to
+<span class="b">b0</span>(<span class="v">v0</span>, <span class="v">v1</span>):             <span class="c">; v1 = i</span>
+    <span class="v">v2</span> = <span class="o">lit</span> nil
+    <span class="v">v3</span> = <span class="o">get_local</span> 1, 1        <span class="c">; 1 段外の s</span>
+    <span class="v">v4</span> = <span class="o">plus</span> <span class="v">v3</span>, <span class="v">v1</span>
+    <span class="o">set_local</span> 1, 1, <span class="v">v4</span>
+    <span class="o">return</span> <span class="v">v4</span></code></pre></figure>
+  </div>
+  <div class="note">未対応: Proc / lambda / <code>&amp;blk</code>（環境をヒープに移す必要がある）、<code>redo</code>、ブロック引数の分解、省略可能引数。受け手も引数も無い <code>block_given?</code> はメソッド呼び出しではなく <code>block_given</code> 命令にしています。</div>
+</section>
+
 <section id="exec">
   <h2>6. 実行のしかた</h2>
   <p>インタプリタは BASSAN を直接たどりません。関数ごとに、BASSAN から<strong>線形コード</strong>（命令 1 本の列）を一度だけ作り、それを実行します。BASSAN が正で、線形コードはそこから機械的に導きます（<code>garuby --dump-code</code> で表示）。</p>
@@ -309,14 +354,13 @@ end</code></pre></figure>
 
 <section id="todo">
   <h2>9. まだ無い命令</h2>
-  <p>design.md 5.3 の候補のうち、実装済みは <code>const</code>（<code>lit</code> に改名）、<code>send</code>、<code>get_constant</code>、<code>get_global</code>、<code>set_global</code>、<code>raise</code>、<code>jump</code>、<code>branch</code>、<code>return</code> です。残りは次のとおりです。</p>
+  <p>design.md 5.3 の候補のうち、実装済みは <code>const</code>（<code>lit</code> に改名）、<code>send</code>、<code>get_constant</code>、<code>get_global</code>、<code>set_global</code>、<code>raise</code>、<code>invoke_block</code>、環境操作（<code>get_local</code> / <code>set_local</code> に改名）、<code>jump</code>、<code>branch</code>、<code>return</code> です。残りは次のとおりです。</p>
   <div class="scroll"><table>
     <tr><th>分類</th><th>候補（design.md）</th><th>要るもの</th></tr>
     <tr><td>リテラル</td><td class="form">new_string, new_array, new_hash</td><td>ヒープオブジェクトと GC</td></tr>
-    <tr><td>メソッド呼び出し</td><td class="form">super, invoke_block</td><td>クラス、ブロック</td></tr>
+    <tr><td>メソッド呼び出し</td><td class="form">super</td><td>メソッドの定義元クラスの情報</td></tr>
     <tr><td>オブジェクト操作</td><td class="form">get_ivar, set_ivar</td><td>ヒープオブジェクト</td></tr>
-    <tr><td>環境操作</td><td class="form">get_env, set_env</td><td>ブロック（捕捉される変数）</td></tr>
-    <tr><td>ブロック</td><td class="form">make_block</td><td>ブロック</td></tr>
+    <tr><td>ブロック</td><td class="form">make_block</td><td>Proc（ブロックを値として持ち出す）。いまは send に直接付けている</td></tr>
   </table></div>
 </section>
 </main>
