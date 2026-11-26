@@ -60,7 +60,7 @@ impl Cx {
         self.next_var += 1;
         Var(self.next_var - 1)
     }
-    fn nil(&mut self) -> Value { self.b.ins(|d| Insn::Const(d, V::NIL)) }
+    fn nil(&mut self) -> Value { self.b.ins(|d| Insn::Lit(d, V::NIL)) }
     /// After a jump out (`return`, `break`, `next`): what follows is emitted into a block nothing
     /// reaches, which the builder drops.
     fn dead_block(&mut self) {
@@ -128,8 +128,8 @@ impl Compiler<'_> {
             Kind::ParenthesesNode { body } => self.opt(cx, body),
             Kind::ElseNode { statements } => self.opt(cx, statements),
             Kind::NilNode => Ok(cx.nil()),
-            Kind::TrueNode => Ok(cx.b.ins(|d| Insn::Const(d, V::TRUE))),
-            Kind::FalseNode => Ok(cx.b.ins(|d| Insn::Const(d, V::FALSE))),
+            Kind::TrueNode => Ok(cx.b.ins(|d| Insn::Lit(d, V::TRUE))),
+            Kind::FalseNode => Ok(cx.b.ins(|d| Insn::Lit(d, V::FALSE))),
             Kind::SelfNode => Ok(cx.self_v),
             Kind::IntegerNode { value } => {
                 let fix = match value.words[..] {
@@ -140,7 +140,7 @@ impl Compiler<'_> {
                 }
                 .and_then(|m| V::fixnum(if value.neg { -m } else { m }));
                 match fix {
-                    Some(v) => Ok(cx.b.ins(|d| Insn::Const(d, v))),
+                    Some(v) => Ok(cx.b.ins(|d| Insn::Lit(d, v))),
                     None => self.unsupported(n, "an Integer literal that is not a Fixnum"),
                 }
             }
@@ -239,12 +239,12 @@ impl Compiler<'_> {
             return cx.b.ins(|d| match mid.0 {
                 0 => Insn::Plus(d, a, b),
                 1 => Insn::Minus(d, a, b),
-                2 => Insn::Star(d, a, b),
+                2 => Insn::Mult(d, a, b),
                 3 => Insn::Lt(d, a, b),
-                4 => Insn::LtEq(d, a, b),
+                4 => Insn::Le(d, a, b),
                 5 => Insn::Gt(d, a, b),
-                6 => Insn::GtEq(d, a, b),
-                _ => Insn::EqEq(d, a, b),
+                6 => Insn::Ge(d, a, b),
+                _ => Insn::Eq(d, a, b),
             });
         }
         let args = cx.b.list(args);

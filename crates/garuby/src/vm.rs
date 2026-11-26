@@ -155,15 +155,15 @@ impl<'p> Vm<'p> {
         loop {
             for inst in &blk.insts {
                 match *inst {
-                    Insn::Const(d, v) => reg!(d) = v,
+                    Insn::Lit(d, v) => reg!(d) = v,
                     Insn::Plus(d, a, b) => binop!(inst, d, a, b, |x, y| x.fix_add(y)),
                     Insn::Minus(d, a, b) => binop!(inst, d, a, b, |x, y| x.fix_sub(y)),
-                    Insn::Star(d, a, b) => binop!(inst, d, a, b, |x, y| x.fix_mul(y)),
+                    Insn::Mult(d, a, b) => binop!(inst, d, a, b, |x, y| x.fix_mul(y)),
                     Insn::Lt(d, a, b) => binop!(inst, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_lt()))),
-                    Insn::LtEq(d, a, b) => binop!(inst, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_le()))),
+                    Insn::Le(d, a, b) => binop!(inst, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_le()))),
                     Insn::Gt(d, a, b) => binop!(inst, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_gt()))),
-                    Insn::GtEq(d, a, b) => binop!(inst, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_ge()))),
-                    Insn::EqEq(d, a, b) => binop!(inst, d, a, b, |x, y| Some(Value::bool(x == y))),
+                    Insn::Ge(d, a, b) => binop!(inst, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_ge()))),
+                    Insn::Eq(d, a, b) => binop!(inst, d, a, b, |x, y| Some(Value::bool(x == y))),
                     Insn::Send { dst, recv, mid, args, cache } => {
                         let r = reg!(recv);
                         let class = r.class();

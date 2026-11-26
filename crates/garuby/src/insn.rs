@@ -48,16 +48,16 @@ pub const BINOP_NAMES: [&str; 8] = ["+", "-", "*", "<", "<=", ">", ">=", "=="];
 
 #[derive(Clone, Debug)]
 pub enum Insn {
-    Const(Value, V),
+    Lit(Value, V),
     // Binary operators: Fixnum operands are handled in the instruction, the rest is a send.
     Plus(Value, Value, Value),
     Minus(Value, Value, Value),
-    Star(Value, Value, Value),
+    Mult(Value, Value, Value),
     Lt(Value, Value, Value),
-    LtEq(Value, Value, Value),
+    Le(Value, Value, Value),
     Gt(Value, Value, Value),
-    GtEq(Value, Value, Value),
-    EqEq(Value, Value, Value),
+    Ge(Value, Value, Value),
+    Eq(Value, Value, Value),
     /// `dst = recv.mid(args...)`; `cache` is the index of its inline cache.
     Send { dst: Value, recv: Value, mid: Sym, args: ArgList, cache: u32 },
     /// Defines `mid` on Object.
@@ -70,12 +70,12 @@ impl Insn {
         Some(Sym(match self {
             Insn::Plus(..) => 0,
             Insn::Minus(..) => 1,
-            Insn::Star(..) => 2,
+            Insn::Mult(..) => 2,
             Insn::Lt(..) => 3,
-            Insn::LtEq(..) => 4,
+            Insn::Le(..) => 4,
             Insn::Gt(..) => 5,
-            Insn::GtEq(..) => 6,
-            Insn::EqEq(..) => 7,
+            Insn::Ge(..) => 6,
+            Insn::Eq(..) => 7,
             _ => return None,
         }))
     }
@@ -86,36 +86,36 @@ use Insn::*;
 impl Inst for Insn {
     fn def(&self) -> Option<Value> {
         match *self {
-            Const(d, _) | Plus(d, ..) | Minus(d, ..) | Star(d, ..) | Lt(d, ..) | LtEq(d, ..) | Gt(d, ..) | GtEq(d, ..) | EqEq(d, ..) => Some(d),
+            Lit(d, _) | Plus(d, ..) | Minus(d, ..) | Mult(d, ..) | Lt(d, ..) | Le(d, ..) | Gt(d, ..) | Ge(d, ..) | Eq(d, ..) => Some(d),
             Send { dst, .. } => Some(dst),
             DefineMethod { .. } => None,
         }
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
         match self {
-            Const(d, _) | Plus(d, ..) | Minus(d, ..) | Star(d, ..) | Lt(d, ..) | LtEq(d, ..) | Gt(d, ..) | GtEq(d, ..) | EqEq(d, ..) => Some(d),
+            Lit(d, _) | Plus(d, ..) | Minus(d, ..) | Mult(d, ..) | Lt(d, ..) | Le(d, ..) | Gt(d, ..) | Ge(d, ..) | Eq(d, ..) => Some(d),
             Send { dst, .. } => Some(dst),
             DefineMethod { .. } => None,
         }
     }
     fn operands(&self, f: &mut dyn FnMut(Value)) {
         match *self {
-            Plus(_, a, b) | Minus(_, a, b) | Star(_, a, b) | Lt(_, a, b) | LtEq(_, a, b) | Gt(_, a, b) | GtEq(_, a, b) | EqEq(_, a, b) => {
+            Plus(_, a, b) | Minus(_, a, b) | Mult(_, a, b) | Lt(_, a, b) | Le(_, a, b) | Gt(_, a, b) | Ge(_, a, b) | Eq(_, a, b) => {
                 f(a);
                 f(b);
             }
             Send { recv, .. } => f(recv),
-            Const(..) | DefineMethod { .. } => {}
+            Lit(..) | DefineMethod { .. } => {}
         }
     }
     fn operands_mut(&mut self, f: &mut dyn FnMut(&mut Value)) {
         match self {
-            Plus(_, a, b) | Minus(_, a, b) | Star(_, a, b) | Lt(_, a, b) | LtEq(_, a, b) | Gt(_, a, b) | GtEq(_, a, b) | EqEq(_, a, b) => {
+            Plus(_, a, b) | Minus(_, a, b) | Mult(_, a, b) | Lt(_, a, b) | Le(_, a, b) | Gt(_, a, b) | Ge(_, a, b) | Eq(_, a, b) => {
                 f(a);
                 f(b);
             }
             Send { recv, .. } => f(recv),
-            Const(..) | DefineMethod { .. } => {}
+            Lit(..) | DefineMethod { .. } => {}
         }
     }
     fn arg_list(&self) -> Option<ArgList> {
@@ -134,17 +134,17 @@ impl Inst for Insn {
         let name = match self {
             Plus(..) => "plus",
             Minus(..) => "minus",
-            Star(..) => "star",
+            Mult(..) => "mult",
             Lt(..) => "lt",
-            LtEq(..) => "lteq",
+            Le(..) => "le",
             Gt(..) => "gt",
-            GtEq(..) => "gteq",
-            EqEq(..) => "eqeq",
+            Ge(..) => "ge",
+            Eq(..) => "eq",
             _ => "",
         };
         match *self {
-            Const(d, v) => write!(f, "{d} = const {}", v.inspect()),
-            Plus(d, a, b) | Minus(d, a, b) | Star(d, a, b) | Lt(d, a, b) | LtEq(d, a, b) | Gt(d, a, b) | GtEq(d, a, b) | EqEq(d, a, b) => {
+            Lit(d, v) => write!(f, "{d} = lit {}", v.inspect()),
+            Plus(d, a, b) | Minus(d, a, b) | Mult(d, a, b) | Lt(d, a, b) | Le(d, a, b) | Gt(d, a, b) | Ge(d, a, b) | Eq(d, a, b) => {
                 write!(f, "{d} = {name} {a}, {b}")
             }
             Send { dst, recv, mid, args, .. } => write!(f, "{dst} = send :{}, {recv}, {:?}", mid.name(), args.get(pool)),
