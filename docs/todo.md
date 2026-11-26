@@ -61,7 +61,13 @@
   例外クラスだけ。
 - **ヒープオブジェクトと GC**: String、Array、Hash、Symbol（動的）、Float、Bignum。
   runtime を saruby（astrust）と共有するかは、astrust 側が precise moving になってから決める。
-- **メソッドの引数**: `*rest`、後置必須引数、キーワード引数、`&block`（Array / Hash / Proc が要る）。
+- **メソッドの引数**: 後置必須引数（`def f(*a, b)`）、`&block`（Proc が要る）、ブロックの
+  キーワード引数。
+- **キーワード引数は Ruby 2 に近い形**: 呼び出し側の `k: v` は末尾の Hash 引数（Args.kw の印つき）
+  で、受ける側は隠れた最後の引数で受けて先頭で分配する。`super` と `yield` からの
+  キーワード引数、`f(*a, k: 1)`（splat と併用）は印が付かず、位置引数の Hash になる。
+- **Hash.new のブロック（default proc）**: Proc が要る。
+- **Hash のキーに使う String は複製するが freeze しない**（CRuby は freeze する）。
 - **`A::B` 形式のクラス名、`class << self`、`extend`、`prepend`、`alias`、`undef`、
   `private` などの可視性**。定数は 1 つの表で、入れ子の名前空間が無い。
 - **`super` の探索が遅い**: 呼ぶたびに ancestors を組み立てて探す（inline cache なし）。
