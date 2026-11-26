@@ -150,6 +150,8 @@ pub struct Class {
     /// The instance variables of the class object itself.
     pub ivars: Vec<(Sym, Value)>,
     pub constants: HashMap<Sym, Value>,
+    /// Its class variables.
+    pub cvars: Vec<(Sym, Value)>,
 }
 
 /// A lexical scope: an index into `Vm::crefs`; 0 is the top level (Object).
@@ -238,7 +240,7 @@ impl<'p> Vm<'p> {
         };
         for (i, &(name, superclass)) in BUILTIN_CLASSES.iter().enumerate() {
             let is_module = BUILTIN_MODULES.contains(&ClassId(i as u32));
-            vm.classes.push(Class { name: name.to_string(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new() });
+            vm.classes.push(Class { name: name.to_string(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
         }
         for (i, &(name, _)) in BUILTIN_CLASSES.iter().enumerate() {
             if !name.starts_with('<') {
@@ -358,7 +360,7 @@ impl<'p> Vm<'p> {
             c.forward(v);
         }
         for class in &mut self.classes {
-            for (_, v) in &mut class.ivars {
+            for (_, v) in class.ivars.iter_mut().chain(class.cvars.iter_mut()) {
                 c.forward(v);
             }
         }
@@ -410,7 +412,7 @@ impl<'p> Vm<'p> {
                 }
                 let s = ClassId(self.classes.len() as u32);
                 let name = format!("#<Class:{}>", self.any_to_s(v));
-                self.classes.push(Class { name, superclass: Some(k), meta: None, is_module: false, is_singleton: true, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new() });
+                self.classes.push(Class { name, superclass: Some(k), meta: None, is_module: false, is_singleton: true, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
                 self.heap.get_mut(v).class = s;
                 Ok(s)
             }
@@ -443,7 +445,7 @@ impl<'p> Vm<'p> {
     fn add_meta(&mut self, c: ClassId) {
         let m = ClassId(self.classes.len() as u32);
         let name = format!("#<Class:{}>", self.class_name(c));
-        self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), attached: Some(c), ivars: Vec::new(), constants: HashMap::new() });
+        self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), attached: Some(c), ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
         self.classes[c.0 as usize].meta = Some(m);
     }
 
@@ -463,7 +465,7 @@ impl<'p> Vm<'p> {
     fn new_class(&mut self, under: ClassId, name: Sym, superclass: Option<ClassId>, is_module: bool) -> ClassId {
         let c = ClassId(self.classes.len() as u32);
         let full = if under == ClassId::OBJECT { name.name() } else { format!("{}::{}", self.class_name(under), name.name()) };
-        self.classes.push(Class { name: full, superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new() });
+        self.classes.push(Class { name: full, superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
         self.add_meta(c);
         self.link_meta(c);
         self.classes[under.0 as usize].constants.insert(name, Value::class(c));
@@ -700,6 +702,7 @@ impl<'p> Vm<'p> {
             },
             DefinedType::Method | DefinedType::Func => self.lookup(self.class_of(recv), name).is_some(),
             DefinedType::Super => self.find_super(recv, fr.method).is_ok(),
+            DefinedType::Cvar => self.cvar_base(fr.cref).is_ok_and(|c| self.cvar_owner(c, name).is_some()),
         }
     }
 
@@ -731,6 +734,46 @@ impl<'p> Vm<'p> {
                 let grown = ivars.capacity() - before;
                 self.heap.charge(grown * size_of::<(Sym, Value)>());
             }
+        }
+        Ok(())
+    }
+
+    // --- class variables
+
+    /// The class whose class variables the scope `cref` sees: its class, past singleton classes
+    /// (as CRuby's vm_get_cvar_base).
+    fn cvar_base(&self, mut cref: Cref) -> Result<ClassId> {
+        while cref != 0 && self.classes[self.crefs[cref as usize].0.0 as usize].is_singleton {
+            cref = self.crefs[cref as usize].1;
+        }
+        if cref == 0 {
+            return err(ClassId::RUNTIME_ERROR, "class variable access from toplevel");
+        }
+        Ok(self.crefs[cref as usize].0)
+    }
+
+    /// The first of the ancestors of `c` that has `@@name`.
+    fn cvar_owner(&self, c: ClassId, name: Sym) -> Option<ClassId> { self.ancestors(c).into_iter().find(|a| self.classes[a.0 as usize].cvars.iter().any(|(n, _)| *n == name)) }
+
+    #[cold]
+    #[inline(never)]
+    fn get_cvar(&self, cref: Cref, name: Sym) -> Result {
+        let c = self.cvar_base(cref)?;
+        match self.cvar_owner(c, name) {
+            Some(o) => Ok(self.classes[o.0 as usize].cvars.iter().find(|(n, _)| *n == name).unwrap().1),
+            None => err(ClassId::NAME_ERROR, format!("uninitialized class variable {} in {}", name.name(), self.class_name(c))),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn set_cvar(&mut self, cref: Cref, name: Sym, v: Value) -> Result<()> {
+        let c = self.cvar_base(cref)?;
+        let owner = self.cvar_owner(c, name).unwrap_or(c);
+        let cvars = &mut self.classes[owner.0 as usize].cvars;
+        match cvars.iter_mut().find(|(n, _)| *n == name) {
+            Some(slot) => slot.1 = v,
+            None => cvars.push((name, v)),
         }
         Ok(())
     }
@@ -1507,6 +1550,11 @@ impl<'p> Vm<'p> {
             Op::GetInstanceVariable(d, name) => (d, self.get_ivar(reg!(0), name)),
             Op::SetInstanceVariable(name, v) => {
                 self.set_ivar(reg!(0), name, reg!(v))?;
+                return Ok(());
+            }
+            Op::GetClassVariable(d, name) => (d, self.get_cvar(fr.cref, name)?),
+            Op::SetClassVariable(name, v) => {
+                self.set_cvar(fr.cref, name, reg!(v))?;
                 return Ok(());
             }
             Op::Raise(v) => return Err(self.error_from(reg!(v))),

@@ -165,6 +165,8 @@ enum Loc {
     Env(u32, u32),
     /// An instance variable of `self`.
     Ivar(Sym),
+    /// A class variable of the lexical scope.
+    Cvar(Sym),
 }
 
 /// An `ensure` clause the code being compiled is inside of.
@@ -613,6 +615,7 @@ impl<'a> Compiler<'a> {
                 cx.ins(|d| Insn::GetLocal(d, env, hops, index))
             }
             Loc::Ivar(name) => cx.ins(|d| Insn::GetInstanceVariable(d, name)),
+            Loc::Cvar(name) => cx.ins(|d| Insn::GetClassVariable(d, name)),
         }
     }
 
@@ -624,6 +627,7 @@ impl<'a> Compiler<'a> {
                 cx.push(Insn::SetLocal(env, hops, index, v));
             }
             Loc::Ivar(name) => cx.push(Insn::SetInstanceVariable(name, v)),
+            Loc::Cvar(name) => cx.push(Insn::SetClassVariable(name, v)),
         }
     }
 
@@ -768,6 +772,7 @@ impl<'a> Compiler<'a> {
                 self.write(cx, loc, v);
             }
             Kind::InstanceVariableTargetNode { name } => self.write(cx, Loc::Ivar(intern(self.name(*name))), v),
+            Kind::ClassVariableTargetNode { name } => self.write(cx, Loc::Cvar(intern(self.name(*name))), v),
             Kind::GlobalVariableTargetNode { name } => cx.push(Insn::SetGlobal(intern(self.name(*name)), v)),
             Kind::MultiTargetNode { lefts, rest, rights } => {
                 let arr = cx.ins(|d| Insn::ToArray(d, v));
@@ -1029,6 +1034,41 @@ impl<'a> Compiler<'a> {
             Kind::InstanceVariableAndWriteNode { name, value } | Kind::InstanceVariableOrWriteNode { name, value } => {
                 let loc = Loc::Ivar(intern(self.name(*name)));
                 self.logical_assign(cx, loc, value, matches!(n.kind, Kind::InstanceVariableAndWriteNode { .. }))
+            }
+            Kind::ClassVariableReadNode { name } => Ok(self.read(cx, Loc::Cvar(intern(self.name(*name))))),
+            Kind::ClassVariableWriteNode { name, value } => {
+                let v = self.expr(cx, value)?;
+                self.write(cx, Loc::Cvar(intern(self.name(*name))), v);
+                Ok(v)
+            }
+            Kind::ClassVariableOperatorWriteNode { name, value, binary_operator } => {
+                let loc = Loc::Cvar(intern(self.name(*name)));
+                let lhs = self.read(cx, loc);
+                let rhs = self.expr(cx, value)?;
+                let v = self.send(cx, lhs, intern(self.name(*binary_operator)), &[rhs], true, false, BlockArg::None);
+                self.write(cx, loc, v);
+                Ok(v)
+            }
+            Kind::ClassVariableAndWriteNode { name, value } => self.logical_assign(cx, Loc::Cvar(intern(self.name(*name))), value, true),
+            // `@@x ||= v` does not read `@@x` if it is not defined (no NameError), as in CRuby.
+            Kind::ClassVariableOrWriteNode { name, value } => {
+                let name = intern(self.name(*name));
+                let tmp = cx.temp();
+                let self_v = cx.self_v;
+                let defined = cx.ins(|dst| Insn::Defined { dst, what: DefinedType::Cvar, name, recv: self_v });
+                let (get, join) = (cx.b.new_block(), cx.b.new_block());
+                let nil = cx.nil();
+                cx.b.def_var(tmp, nil);
+                cx.b.branch(defined, get, join);
+                cx.b.seal(get);
+                cx.b.switch_to(get);
+                let cur = self.read(cx, Loc::Cvar(name));
+                cx.b.def_var(tmp, cur);
+                cx.b.jump(join);
+                cx.b.seal(join);
+                cx.b.switch_to(join);
+                let cur = cx.b.use_var(tmp);
+                self.logical_write(cx, cur, value, false, |this, cx, v| this.write(cx, Loc::Cvar(name), v))
             }
             Kind::SymbolNode { unescaped } => match std::str::from_utf8(unescaped) {
                 Ok(name) => Ok(cx.lit(V::symbol(intern(name)))),
@@ -1435,7 +1475,12 @@ impl<'a> Compiler<'a> {
                 self.defined_call(cx, n, fail)?;
                 "method"
             }
-            Kind::ClassVariableReadNode { .. } | Kind::BackReferenceReadNode { .. } | Kind::NumberedReferenceReadNode { .. } => {
+            Kind::ClassVariableReadNode { name } => {
+                let self_v = cx.self_v;
+                self.defined_insn(cx, DefinedType::Cvar, sym(self, *name), self_v, fail);
+                "class variable"
+            }
+            Kind::BackReferenceReadNode { .. } | Kind::NumberedReferenceReadNode { .. } => {
                 return self.unsupported(n, &format!("defined?({})", pa::kind_name(&n.kind)));
             }
             _ => "expression",

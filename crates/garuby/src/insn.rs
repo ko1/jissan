@@ -129,6 +129,8 @@ pub enum DefinedType {
     Func,
     /// `super` in the method running on `recv` (self) would find a method.
     Super,
+    /// `@@name` is set in the class of the lexical scope or its ancestors.
+    Cvar,
 }
 
 impl DefinedType {
@@ -141,6 +143,7 @@ impl DefinedType {
             DefinedType::Method => "method",
             DefinedType::Func => "func",
             DefinedType::Super => "zsuper",
+            DefinedType::Cvar => "cvar",
         }
     }
 }
@@ -238,6 +241,11 @@ pub enum Insn {
     GetInstanceVariable(Value, Sym),
     /// `@name = v` on `self`.
     SetInstanceVariable(Sym, Value),
+    /// `@@name` of the class of the lexical scope (past singleton classes) or its ancestors
+    /// (NameError if there is none; RuntimeError at the top level).
+    GetClassVariable(Value, Sym),
+    /// `@@name = v`: where it is set already, else in the class of the lexical scope.
+    SetClassVariable(Sym, Value),
     /// `dst = v` is an optional argument that was not given (its default must be evaluated).
     ArgumentMissing(Value, Value),
     /// `break v` in a block: the call the block was given to returns `v`.
@@ -284,9 +292,9 @@ impl Inst for Insn {
             GetConstantFrom(d, ..) | SingletonClass { dst: d, .. } => Some(d),
             InvokeBlock(d, ..) | BlockGiven(d) | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } | CheckMatch { dst: d, .. } => Some(d),
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
-            NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | GetInstanceVariable(d, _) => Some(d),
+            NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
             NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | ArrayPost(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
-            DefineMethod { .. } | SetMethodAlias(..) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) => None,
+            DefineMethod { .. } | SetMethodAlias(..) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) | SetClassVariable(..) => None,
         }
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
@@ -295,9 +303,9 @@ impl Inst for Insn {
             GetConstantFrom(d, ..) | SingletonClass { dst: d, .. } => Some(d),
             InvokeBlock(d, ..) | BlockGiven(d) | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } | CheckMatch { dst: d, .. } => Some(d),
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
-            NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | GetInstanceVariable(d, _) => Some(d),
+            NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
             NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | ArrayPost(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
-            DefineMethod { .. } | SetMethodAlias(..) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) => None,
+            DefineMethod { .. } | SetMethodAlias(..) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) | SetClassVariable(..) => None,
         }
     }
     fn operands(&self, f: &mut dyn FnMut(Value)) {
@@ -334,10 +342,10 @@ impl Inst for Insn {
                 f(v);
             }
             Not(_, v) | NilP(_, v) | Defined { recv: v, .. } | DefineMethod { class: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) => f(v),
-            Break(v) | NonlocalReturn(v) | ArgumentMissing(_, v) | ToS(_, v) | SetInstanceVariable(_, v) => f(v),
+            Break(v) | NonlocalReturn(v) | ArgumentMissing(_, v) | ToS(_, v) | SetInstanceVariable(_, v) | SetClassVariable(_, v) => f(v),
             SplatArray(_, v) | ToArray(_, v) | ArrayElement(_, v, _) | ArrayRest(_, v, ..) | ArrayPost(_, v, ..) => f(v),
             Lit(..) | SetMethodAlias(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | BlockGiven(_) | Super { .. } | OuterEnv(_) | BlockProc(_) => {}
-            NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | NewArray(..) | NewHash(..) => {}
+            NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | GetClassVariable(..) | NewArray(..) | NewHash(..) => {}
         }
     }
     fn arg_list(&self) -> Option<ArgList> {
@@ -389,6 +397,8 @@ impl Inst for Insn {
             ToS(d, v) => write!(f, "{d} = to_s {v}"),
             GetInstanceVariable(d, name) => write!(f, "{d} = get_instance_variable :{}", name.name()),
             SetInstanceVariable(name, v) => write!(f, "set_instance_variable :{}, {v}", name.name()),
+            GetClassVariable(d, name) => write!(f, "{d} = get_class_variable :{}", name.name()),
+            SetClassVariable(name, v) => write!(f, "set_class_variable :{}, {v}", name.name()),
             Break(v) => write!(f, "break {v}"),
             NonlocalReturn(v) => write!(f, "nonlocal_return {v}"),
             DefineMethod { class, mid, func, singleton } => {
