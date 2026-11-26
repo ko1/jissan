@@ -12,12 +12,13 @@
 //! on the register stack.  `break` and `return` out of a block are exceptions with a `Jump`:
 //! the call the block was given to, or the method the block is in, turns it into its value.
 //!
-//! Garbage collection (heap.rs, docs/gc.md): an allocation never collects; it only makes a
-//! collection due.  `run` collects after an op that is not one of its simple ones, when every
-//! value of every frame is in a register.  The roots are the registers of the frames, the
-//! blocks, constants, globals, the instance variables of classes and `Vm::roots`.  A builtin
-//! gets its receiver and arguments in registers (`Args`) and must read them again after it
-//! calls Ruby code (a call, `yield`), which may collect.
+//! Garbage collection (heap.rs, docs/gc.md): an allocation (`Vm::alloc`) collects when a
+//! collection is due, as in ASTro and ASTrust; every allocation and every call is a GC point.
+//! The roots are the registers below `Vm::sp` (the frames, and a builtin's arguments), the
+//! blocks, constants, globals, the instance variables of classes, `Vm::roots`, and the object
+//! being allocated.  Rust code reads a heap value again from its register or root after a GC
+//! point.  With the `gc_at_safepoint` feature an allocation only makes a collection due, and
+//! `run` collects after its next slow op (for comparison: ideas/idea/gc-at-safepoint-not-alloc.md).
 
 use crate::code::Op;
 use crate::compile::Program;
@@ -151,6 +152,8 @@ pub struct Vm<'p> {
     /// The name of the script, for backtraces.
     file: String,
     pub(crate) regs: Vec<Value>,
+    /// The registers below this are roots: the frame running, and the arguments of a builtin.
+    sp: usize,
     pub(crate) heap: Heap,
     pub(crate) classes: Vec<Class>,
     pub(crate) constants: HashMap<Sym, Value>,
@@ -180,6 +183,7 @@ impl<'p> Vm<'p> {
             prog,
             file: String::new(),
             regs: Vec::new(),
+            sp: 0,
             heap: Heap::new(),
             classes: Vec::new(),
             constants: HashMap::new(),
@@ -212,7 +216,7 @@ impl<'p> Vm<'p> {
             vm.link_meta(ClassId(i as u32));
         }
         vm.classes[ClassId::OBJECT.0 as usize].includes.push(ClassId::KERNEL);
-        vm.main = vm.heap.alloc(Object::new(ClassId::OBJECT, Body::Plain));
+        vm.main = vm.alloc(Object::new(ClassId::OBJECT, Body::Plain));
         crate::builtins::define(&mut vm);
         vm
     }
@@ -277,13 +281,25 @@ impl<'p> Vm<'p> {
 
     // --- garbage collection
 
-    /// Collects, with the frames below `top` as roots.
+    /// An allocation: it collects first if a collection is due (`obj` is a root meanwhile).
+    #[inline]
+    pub(crate) fn alloc(&mut self, mut obj: Object) -> Value {
+        if !cfg!(feature = "gc_at_safepoint") && self.heap.due() {
+            self.collect(Some(&mut obj));
+        }
+        self.heap.place(obj)
+    }
+
+    /// Collects, with the registers below `sp` as roots, and the fields of `pending`.
     #[cold]
     #[inline(never)]
-    fn collect(&mut self, top: usize) {
+    fn collect(&mut self, pending: Option<&mut Object>) {
         let mut c = self.heap.start();
-        for v in &mut self.regs[..top] {
+        for v in &mut self.regs[..self.sp] {
             c.forward(v);
+        }
+        if let Some(o) = pending {
+            c.forward_fields(o);
         }
         for b in &mut self.blocks {
             c.forward(&mut b.self_v);
@@ -559,7 +575,7 @@ impl<'p> Vm<'p> {
                 }
                 v
             }
-            None => self.heap.alloc(Object::new(class, Body::Exception(ExceptionData { msg, backtrace, jump }))),
+            None => self.alloc(Object::new(class, Body::Exception(ExceptionData { msg, backtrace, jump }))),
         }
     }
 
@@ -592,7 +608,8 @@ impl<'p> Vm<'p> {
         match m {
             Method::Func(id, owner, mid) => {
                 let code = &self.prog.codes[id.0 as usize];
-                self.reserve(a.at + (code.nregs + code.nenv) as usize);
+                let frame = (code.nregs + code.nenv) as usize;
+                self.reserve(a.at + frame);
                 // The keyword arguments go to the last parameter of a method that takes them;
                 // to one that does not, they are a positional Hash.
                 let mut argc = a.argc;
@@ -604,31 +621,43 @@ impl<'p> Vm<'p> {
                 };
                 let npos = code.nparams as usize - code.kw as usize;
                 let end = a.at + 1 + argc;
+                Self::check_arity(argc, code.nrequired, if code.rest { u32::MAX } else { npos as u32 })?;
+                // The registers past the arguments start nil: a value left by an earlier frame is
+                // no root.  This comes before the allocation of `*rest`, when the frame is a root.
+                // (More arguments than registers, for `*rest`: they are past the frame.)
+                self.regs[a.top().max(a.at + 1 + code.nparams as usize).min(a.at + frame)..a.at + frame].fill(Value::NIL);
                 if code.rest {
                     // The arguments past the positional parameters become an Array.
                     let fixed = npos - 1;
-                    Self::check_arity(argc, code.nrequired, u32::MAX)?;
                     let extra = self.regs[a.at + 1 + fixed.min(argc)..end].to_vec();
                     if argc < fixed {
                         self.regs[end..a.at + 1 + fixed].fill(Value::UNDEF);
                     }
-                    self.regs[a.at + 1 + fixed] = self.new_array(extra);
+                    // Its register holds an argument now in `extra`, or a value of an earlier frame.
+                    self.regs[a.at + 1 + fixed] = Value::NIL;
+                    if code.kw {
+                        self.regs[a.at + 1 + npos] = keywords;
+                    }
+                    let outer = std::mem::replace(&mut self.sp, a.at + frame);
+                    let arr = self.new_array(extra);
+                    self.sp = outer;
+                    self.regs[a.at + 1 + fixed] = arr;
                 } else {
-                    Self::check_arity(argc, code.nrequired, npos as u32)?;
                     self.regs[end..a.at + 1 + npos].fill(Value::UNDEF);
+                    if code.kw {
+                        self.regs[a.at + 1 + npos] = keywords;
+                    }
                 }
-                if code.kw {
-                    self.regs[a.at + 1 + npos] = keywords;
-                }
-                // The other registers start nil: a value left by an earlier frame is no root.
-                self.regs[a.at + 1 + code.nparams as usize..a.at + (code.nregs + code.nenv) as usize].fill(Value::NIL);
                 self.enter()?;
                 let r = self.run(id, a.at, Frame { blk: a.blk, home: a.at, own: NO_BLOCK, method: (owner != NO_CLASS).then_some((owner, mid)) });
                 self.depth -= 1;
                 r
             }
             Method::Builtin(f, arity, owner, mid) => {
+                // Its receiver and arguments are roots while it runs.
+                let outer = std::mem::replace(&mut self.sp, a.top());
                 let r = if arity >= 0 { Self::check_arity(a.argc, arity as u32, arity as u32).and_then(|()| f(self, a)) } else { f(self, a) };
+                self.sp = outer;
                 // A builtin is a frame of the backtrace too (`raise` is not).
                 match r {
                     Err(mut e) if e.jump.is_none() && mid != self.raise_sym => {
@@ -685,19 +714,24 @@ impl<'p> Vm<'p> {
             }
             _ => args,
         };
-        self.reserve(top + (code.nregs + code.nenv) as usize);
+        let frame = (code.nregs + code.nenv) as usize;
+        self.reserve(top + frame);
         self.regs[top] = br.self_v;
         let fixed = code.nparams as usize - code.rest as usize;
         for i in 0..fixed {
             let missing = if i < code.nrequired as usize { Value::NIL } else { Value::UNDEF };
             self.regs[top + 1 + i] = args.get(i).copied().unwrap_or(missing);
         }
-        if code.rest {
-            let extra = args.get(fixed..).unwrap_or(&[]).to_vec();
-            self.regs[top + 1 + fixed] = self.new_array(extra);
-        }
-        self.regs[top + 1 + code.nparams as usize..top + (code.nregs + code.nenv) as usize].fill(Value::NIL);
+        self.regs[top + 1 + fixed..top + frame].fill(Value::NIL);
         self.regs[top + code.nregs as usize] = Value::fixnum(br.env as i64).unwrap();
+        if code.rest {
+            // The frame is a root during the allocation; `extra` is in the new Array.
+            let extra = args.get(fixed..).unwrap_or(&[]).to_vec();
+            let outer = std::mem::replace(&mut self.sp, top + frame);
+            let arr = self.new_array(extra);
+            self.sp = outer;
+            self.regs[top + 1 + fixed] = arr;
+        }
         self.enter()?;
         let r = self.run(br.func, top, Frame { blk: br.outer, home: br.home, own: h, method: br.method });
         self.depth -= 1;
@@ -748,7 +782,17 @@ impl<'p> Vm<'p> {
 
     // --- the interpreter
 
+    /// Runs function `id` in the frame at `base`, whose registers are roots meanwhile.
     fn run(&mut self, id: FuncId, base: usize, fr: Frame) -> Result {
+        let code = &self.prog.codes[id.0 as usize];
+        let outer = std::mem::replace(&mut self.sp, base + (code.nregs + code.nenv) as usize);
+        let r = self.run_body(id, base, fr);
+        self.sp = outer;
+        r
+    }
+
+    #[inline]
+    fn run_body(&mut self, id: FuncId, base: usize, fr: Frame) -> Result {
         let code = &self.prog.codes[id.0 as usize];
         let ops = &code.ops[..];
         let env = base + code.nregs as usize;
@@ -831,9 +875,10 @@ impl<'p> Vm<'p> {
                     Err(r) => return r,
                 }
             }
-            // A safepoint: every value of every frame is in a register.
-            if self.heap.due() {
-                self.collect(top);
+            // With `gc_at_safepoint`, a collection that an allocation made due happens here,
+            // where every value of every frame is in a register.
+            if cfg!(feature = "gc_at_safepoint") && self.heap.due() {
+                self.collect(None);
             }
         }
     }
@@ -1019,7 +1064,7 @@ impl<'p> Vm<'p> {
                 if !(ok(b) && ok(e)) && !self.object_ranges_ok(b, e) {
                     return err(ClassId::ARGUMENT_ERROR, "bad value for range");
                 }
-                (d, self.heap.alloc(Object::new(ClassId::RANGE, Body::Range(b, e, matches!(op, Op::NewRangeExclusive(..))))))
+                (d, self.alloc(Object::new(ClassId::RANGE, Body::Range(b, e, matches!(op, Op::NewRangeExclusive(..))))))
             }
             Op::GetInstanceVariable(d, name) => (d, self.get_ivar(reg!(0), name)),
             Op::SetInstanceVariable(name, v) => {
@@ -1059,7 +1104,7 @@ impl<'p> Vm<'p> {
 
     // --- objects that builtins and the interpreter share
 
-    pub(crate) fn new_string(&mut self, bytes: Vec<u8>) -> Value { self.heap.alloc(Object::new(ClassId::STRING, Body::String(bytes))) }
+    pub(crate) fn new_string(&mut self, bytes: Vec<u8>) -> Value { self.alloc(Object::new(ClassId::STRING, Body::String(bytes))) }
 
     pub(crate) fn string_bytes(&self, v: Value) -> Option<&[u8]> {
         if !v.is_object() {
@@ -1071,7 +1116,7 @@ impl<'p> Vm<'p> {
         }
     }
 
-    pub(crate) fn new_array(&mut self, elems: Vec<Value>) -> Value { self.heap.alloc(Object::new(ClassId::ARRAY, Body::Array(elems))) }
+    pub(crate) fn new_array(&mut self, elems: Vec<Value>) -> Value { self.alloc(Object::new(ClassId::ARRAY, Body::Array(elems))) }
 
     pub(crate) fn array(&self, v: Value) -> Option<&Vec<Value>> {
         match self.heap_body(v) {

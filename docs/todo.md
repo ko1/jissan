@@ -84,8 +84,12 @@
   （7.3、案 2）に替える。
 - **外部メモリ（external bytes）を数えていない**: ASTro は GMP などの外部割り当ても閾値に
   足す。Bignum を入れるときに要る。
-- **GC が起きる時点が ASTro と違う**: ASTro は割り当ての中、garuby は次の safepoint。
-  比較するときはこの差を前提にする。
+- **safepoint 方式との比較**: 既定は ASTro / ASTrust と同じ割り当て時 GC。`gc_at_safepoint`
+  feature で safepoint 方式にできる（builtin は両方で正しい規約で書く）。どれだけ速くなるかを
+  将来測る（`~/ruby/src/ideas/idea/gc-at-safepoint-not-alloc.md`）。
+- **builtin の rooting は目で確かめている**: 割り当て・呼び出しをまたいでヒープ値を Rust の
+  変数に持たない。`GARUBY_GC_STRESS=1` と GC 回数の照合で、テストが通る経路だけは検査される。
+  通らない経路の漏れは残りうる。
 
 ## 例外の表示
 

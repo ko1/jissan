@@ -92,7 +92,7 @@ fn bytes_hash(b: &[u8]) -> u64 {
 }
 
 impl Vm<'_> {
-    pub(crate) fn new_hash(&mut self) -> Value { self.heap.alloc(Object::new(ClassId::HASH, Body::Hash(Box::default()))) }
+    pub(crate) fn new_hash(&mut self) -> Value { self.alloc(Object::new(ClassId::HASH, Body::Hash(Box::default()))) }
 
     pub(crate) fn hash(&self, v: Value) -> Option<&RHash> {
         match self.heap_body(v) {
@@ -313,9 +313,18 @@ pub fn define(vm: &mut Vm) {
         Ok(vm.new_array(v))
     });
     vm.def(class, "to_a", 0, |vm, a| {
-        let pairs: Vec<(Value, Value)> = vm.hash(vm.recv(&a)).unwrap().pairs().collect();
-        let arrs = pairs.into_iter().map(|(k, v)| vm.new_array(vec![k, v])).collect();
-        Ok(vm.new_array(arrs))
+        // One allocation per pair: each pair is read from the receiver (a root) just before it.
+        let out = vm.new_array(Vec::new());
+        let r = vm.push_root(out);
+        let mut i = 0;
+        while let Some(&(k, v, _)) = vm.hash(vm.recv(&a)).unwrap().entries.get(i) {
+            if k != Value::UNDEF {
+                let pair = vm.new_array(vec![k, v]);
+                vm.with_array(vm.root(r), |o| o.push(pair));
+            }
+            i += 1;
+        }
+        Ok(vm.pop_root())
     });
     vm.def(class, "to_h", 0, |vm, a| Ok(vm.recv(&a)));
     vm.def(class, "default", 0, |vm, a| Ok(vm.hash(vm.recv(&a)).unwrap().default));
@@ -435,7 +444,7 @@ pub fn define(vm: &mut Vm) {
     });
     let dup: Builtin = |vm, a| {
         let copy = vm.hash(vm.recv(&a)).unwrap().clone();
-        Ok(vm.heap.alloc(Object::new(ClassId::HASH, Body::Hash(Box::new(copy)))))
+        Ok(vm.alloc(Object::new(ClassId::HASH, Body::Hash(Box::new(copy)))))
     };
     vm.def(class, "dup", 0, dup);
     vm.def(class, "clone", 0, dup);
@@ -453,11 +462,22 @@ pub fn define(vm: &mut Vm) {
             let unknown: Vec<Value> = given.into_iter().filter(|g| !allowed.contains(&g.raw())).collect();
             if !unknown.is_empty() {
                 let s = if unknown.len() == 1 { "" } else { "s" };
+                // `inspect` of each may collect: the keys are in a rooted Array meanwhile.
+                let n = unknown.len();
+                let list = vm.new_array(unknown);
+                let r = vm.push_root(list);
                 let mut shown = Vec::new();
-                for u in unknown {
-                    let i = vm.send(u, intern("inspect"), &[], a.top())?;
-                    shown.push(String::from_utf8_lossy(vm.string_bytes(i).unwrap_or(b"?")).into_owned());
+                for i in 0..n {
+                    let u = vm.array(vm.root(r)).unwrap()[i];
+                    match vm.send(u, intern("inspect"), &[], a.top()) {
+                        Ok(s) => shown.push(String::from_utf8_lossy(vm.string_bytes(s).unwrap_or(b"?")).into_owned()),
+                        Err(e) => {
+                            vm.pop_root();
+                            return Err(e);
+                        }
+                    }
                 }
+                vm.pop_root();
                 return err(ClassId::ARGUMENT_ERROR, format!("unknown keyword{s}: {}", shown.join(", ")));
             }
         }
@@ -465,15 +485,19 @@ pub fn define(vm: &mut Vm) {
     });
     vm.def(class, "__except", 1, |vm, a| {
         let drop: Vec<u64> = vm.array(vm.arg(&a, 0)).unwrap().iter().map(|s| s.raw()).collect();
-        let keep: Vec<(Value, Value)> = vm.hash(vm.recv(&a)).unwrap().pairs().filter(|p| !drop.contains(&p.0.raw())).collect();
         let h = vm.new_hash();
         let r = vm.push_root(h);
-        for (k, v) in keep {
-            // The keys are Symbols: no Ruby code runs, so `keep` stays valid.
-            if let Err(e) = vm.hash_set(vm.root(r), k, v, a.top()) {
+        // Each insertion may collect: every entry is read from the receiver (a root) just before.
+        let mut i = 0;
+        while let Some(&(k, v, _)) = vm.hash(vm.recv(&a)).unwrap().entries.get(i) {
+            if k != Value::UNDEF
+                && !drop.contains(&k.raw())
+                && let Err(e) = vm.hash_set(vm.root(r), k, v, a.top())
+            {
                 vm.pop_root();
                 return Err(e);
             }
+            i += 1;
         }
         Ok(vm.pop_root())
     });

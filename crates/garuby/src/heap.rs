@@ -165,7 +165,9 @@ impl Heap {
         }
     }
 
-    pub fn alloc(&mut self, mut obj: Object) -> Value {
+    /// Puts `obj` in the active semispace.  It never collects: `Vm::alloc` is the allocation
+    /// that may (with `obj` as a root while it does).
+    pub fn place(&mut self, mut obj: Object) -> Value {
         obj.id = self.next_id;
         self.next_id += 1;
         self.bytes_since_gc += object_bytes(&obj);
@@ -247,6 +249,10 @@ pub struct Collector {
 }
 
 impl Collector {
+    /// Forwards the references in an object that is not in the heap yet (the one being
+    /// allocated when the collection started: ASTrust's `pending`).
+    pub fn forward_fields(&mut self, o: &mut Object) { o.each_value_mut(&mut |v| self.forward(v)); }
+
     /// Rewrites a reference for the new semispace, copying its object if it is the first.  Not
     /// a reference: unchanged.  Every root is current: frames start with their registers nil.
     pub fn forward(&mut self, v: &mut Value) {
@@ -275,9 +281,9 @@ mod tests {
     #[test]
     fn collection_moves_and_keeps_what_is_reachable() {
         let mut h = Heap::new();
-        let garbage = h.alloc(Object::new(ClassId::OBJECT, Body::String(b"garbage".to_vec())));
-        let s = h.alloc(Object::new(ClassId::OBJECT, Body::String(b"kept".to_vec())));
-        let mut a = h.alloc(Object::new(ClassId::OBJECT, Body::Array(vec![s, Value::fixnum(1).unwrap(), s])));
+        let garbage = h.place(Object::new(ClassId::OBJECT, Body::String(b"garbage".to_vec())));
+        let s = h.place(Object::new(ClassId::OBJECT, Body::String(b"kept".to_vec())));
+        let mut a = h.place(Object::new(ClassId::OBJECT, Body::Array(vec![s, Value::fixnum(1).unwrap(), s])));
         let mut c = h.start();
         c.forward(&mut a);
         h.finish(c);

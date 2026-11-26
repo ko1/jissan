@@ -39,38 +39,52 @@ collection**: objects move.
 * **A collection is due** when the bytes allocated since the last collection are over the
   threshold.  After each collection the threshold is `max(THRESHOLD_MIN, live bytes × 2)`;
   `THRESHOLD_MIN` is 4 MiB, koruby_precise's (`GARUBY_GC_THRESHOLD_MIN=<bytes>` changes it).
-* **It collects at the next safepoint**, not in the allocation: after each op that `run` does
-  not do itself (`slow_op`), when every value of every frame is in a register.  Rust code
-  therefore sees a collection only where it calls Ruby code (a method call, `yield`), never in
-  an allocation.
+* **It collects in the allocation**, as ASTro and ASTrust do: `Vm::alloc` checks the threshold
+  and collects before it puts the new object in the heap.  So **every allocation is a GC
+  point**, and so is every call (a method, `yield`, `send`), since the callee may allocate.
+* With `--features garuby/gc_at_safepoint` an allocation only makes a collection due, and `run`
+  collects after its next slow op instead (kept to measure the difference later:
+  `~/ruby/src/ideas/idea/gc-at-safepoint-not-alloc.md`).  Code that follows the rule below is
+  correct both ways.
 
 ## The roots
 
-* the registers of the frames: `regs[0 .. top]`, `top` the end of the frame at the safepoint
-  (every frame below it is suspended in a call);
+* the registers below `Vm::sp`: the frames (`run` sets `sp` to the end of its frame and puts
+  it back when it returns), and the receiver and arguments of a builtin (`invoke` sets `sp` to
+  their end while the builtin runs);
+* the object being allocated (`Collector::forward_fields`, ASTrust's `pending`): the values
+  inside it are not in any register;
 * the `self` of each block on `Vm::blocks`;
 * constants, global variables, the instance variables of classes, the top-level `self`;
 * `Vm::roots`, where builtins keep values across calls.
 
-A frame's registers start nil (`Vm::invoke`, `Vm::invoke_block`, `run_main`; design.md 7.2):
-a register the frame has not written yet holds no value of an earlier frame, so every root is a
-current reference.  A dead value in a register keeps its object alive until the frame writes
+A frame's registers start nil (`Vm::invoke`, `Vm::invoke_block`, `run_main`; design.md 7.2),
+before anything in the frame's setup allocates (the Array of `*rest`): a register the frame has
+not written yet holds no value of an earlier frame, so every root is a current reference.  A dead value in a register keeps its object alive until the frame writes
 the register again or returns (no liveness-based root maps yet: design.md 7.3, the next step
 if filling the registers costs too much).
 
-## The rule for Rust code
+## The rule for Rust code (as ASTrust's, docs/gc_moving.md 2 there)
 
-* A builtin gets its receiver and arguments **in registers** (`Args`: `at`, `argc`): read them
-  with `vm.recv(&a)` / `vm.arg(&a, i)`, and **read them again after anything that may run Ruby
-  code** (`vm.send`, `vm.yield_block`, ...).  The frames of what it calls start after its
-  arguments (`Args::top`).  This is design.md 7.4's slots ABI.
-* Another heap value that a builtin needs after such a call goes on `Vm::roots`
-  (`push_root`, then `root(i)` / `pop_root()`), and is popped on the error path too.
-* Allocation (`heap.alloc`, `vm.new_string`) never collects: a builtin may allocate several
-  objects and keep them in locals as long as it does not call Ruby code in between.
-* The interpreter itself keeps no heap value in a Rust local across a call: the receiver and
-  the arguments are copied into the callee's registers before the call, and the result is
-  written to a register after it.
+A **GC point** is any allocation (`vm.alloc`, `new_string`, `new_array`, `new_hash`,
+`hash_set` of a String key, ...) and anything that may reach one: a call (`vm.send`,
+`vm.yield_block`, `inspect` / `to_s` / `hash` / `eql?` of an arbitrary object, ...).
+
+* A heap value held in a Rust local is **stale after a GC point**.  Values the code needs
+  after one live in a root and are read again from it:
+  * a builtin gets its receiver and arguments **in registers** (`Args`: `at`, `argc`): read them
+    with `vm.recv(&a)` / `vm.arg(&a, i)` after each GC point (design.md 7.4's slots ABI); the
+    frames of what it calls start after its arguments (`Args::top`);
+  * anything else goes on `Vm::roots` (`push_root`, then `root(i)`, `pop_root()` on every
+    path, the error path too).
+* An argument of an allocation is safe: the values inside the object being allocated are
+  forwarded by the collector (a `Vec` of elements passed to `new_array`).
+* Loop over a heap object by index and read the element (and the object, from its root) in
+  every iteration; do not keep a copied `Vec` of values across an allocation or a call.
+* The interpreter itself keeps no heap value in a Rust local across a GC point: the receiver
+  and the arguments are copied into the callee's registers before the call, and the result is
+  written to a register after it.  In the setup of a frame (`invoke`), the registers are filled
+  and the keyword Hash is put in its register before the Array of `*rest` is allocated.
 
 ## Validation
 
@@ -78,11 +92,13 @@ if filling the registers costs too much).
   `--features garuby/gc_check`, `Heap::get` panics on a reference from before the last
   collection ("a stale reference ... not rooted across a GC?"), and so does the collector on such
   a root.  A release build does not check.
-* `GARUBY_GC_STRESS=N` makes a collection due after every N allocations (ASTro's
-  `ASTRO_GC_STRESS=N` / koruby's `BARUBY_GC_STRESS=N`), and prints a line to stderr saying so
-  (`GARUBY_GC_QUIET=1` hides it).
+* `GARUBY_GC_STRESS=N` collects at every N-th allocation (ASTro's `ASTRO_GC_STRESS=N` /
+  koruby's `BARUBY_GC_STRESS=N`), and prints a line to stderr saying so (`GARUBY_GC_QUIET=1`
+  hides it).  With `N=1` every allocation collects, so a value that some Rust code keeps
+  outside of the roots across one is stale at its next use.
 * The tests run every program of `tests/rb` three ways: as it is, with `GARUBY_GC_STRESS=1`, and
-  with `GARUBY_GC_THRESHOLD_MIN=65536`; they are debug builds, so the GC count is checked.
+  with `GARUBY_GC_THRESHOLD_MIN=65536`; they are debug builds, so the GC count is checked.  (They
+  pass with `gc_at_safepoint` too.)
 * `GARUBY_GC_STATS=1` prints the collections, the bytes allocated, the live bytes after the last
   collection and the objects at the end.
 
@@ -97,10 +113,11 @@ if filling the registers costs too much).
 | trigger | bytes since the last GC + external bytes + this allocation > threshold | bytes since the last GC > threshold (no external bytes yet) |
 | threshold | `max(MIN, live × 2)`, MIN 16 MiB (koruby_precise: 4 MiB) | `max(4 MiB, live × 2)` |
 | payload growth | charged (`gc_realloc`) | charged (`Heap::charge`) |
-| where it collects | in the allocation (`aro_gc_alloc`) | at the next safepoint after it |
+| where it collects | in the allocation (`aro_gc_alloc`) | the same (`Vm::alloc`); `gc_at_safepoint`: at the next safepoint |
 | heap size | 64 GiB virtual per semispace, no growth | Rust `Vec`s, grow as needed, kept for the next cycle |
-| stress | `ASTRO_GC_STRESS=N`: every N allocations | `GARUBY_GC_STRESS=N`: the same, at the next safepoint |
+| stress | `ASTRO_GC_STRESS=N`: every N allocations | `GARUBY_GC_STRESS=N`: the same |
 | stale references | `ASTRO_GC_PURGE=1`: retired planes are PROT_NONE (SEGV) | the GC count check (debug builds, `gc_check`) |
+| roots in native code | slots (koruby_precise's rooting guide; ASTrust: values in slots, `pending`) | registers (`Args`), `Vm::roots`, the object being allocated |
 | frames | (AST interpreter) | registers start nil |
 
 ## Not yet

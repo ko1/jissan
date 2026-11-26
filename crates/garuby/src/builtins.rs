@@ -262,7 +262,7 @@ fn classes(vm: &mut Vm) {
         } else {
             Body::Plain
         };
-        let obj = vm.heap.alloc(Object::new(c, body));
+        let obj = vm.alloc(Object::new(c, body));
         let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
         vm.push_root(obj);
         let r = vm.send_passing(obj, intern("initialize"), &args, &a);

@@ -375,9 +375,17 @@ fn array(vm: &mut Vm) {
         if rows.iter().any(|r| r.len() != width) {
             return err(ClassId::INDEX_ERROR, "element size differs");
         }
-        let cols: Vec<Vec<Value>> = (0..width).map(|j| rows.iter().map(|r| r[j]).collect()).collect();
-        let cols = cols.into_iter().map(|c| vm.new_array(c)).collect();
-        Ok(vm.new_array(cols))
+        // Each column is an allocation, which may move the rows: they are read again from the
+        // receiver (a root) for each one, and the result is rooted.
+        let out = vm.new_array(Vec::new());
+        let r = vm.push_root(out);
+        for j in 0..width {
+            let rows = elems(vm, &a);
+            let col: Vec<Value> = rows.iter().map(|&row| vm.array(row).unwrap()[j]).collect();
+            let c = vm.new_array(col);
+            vm.with_array(vm.root(r), |o| o.push(c));
+        }
+        Ok(vm.pop_root())
     });
 }
 
@@ -574,7 +582,7 @@ fn range(vm: &mut Vm) {
         }
         let excl = a.argc == 3 && vm.arg(&a, 2).truthy();
         let (b, e) = (vm.arg(&a, 0), vm.arg(&a, 1));
-        Ok(vm.heap.alloc(Object::new(ClassId::RANGE, Body::Range(b, e, excl))))
+        Ok(vm.alloc(Object::new(ClassId::RANGE, Body::Range(b, e, excl))))
     });
     let first: Builtin = |vm, a| {
         if a.argc == 1 {
@@ -655,9 +663,10 @@ fn range(vm: &mut Vm) {
                 return Ok(Value::fixnum((e.as_fixnum() - b.as_fixnum() + 1 - excl as i64).max(0)).unwrap());
             }
         }
-        let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+        // The Array first: the arguments are read after its allocation.
         let arr = vm.range_to_vec(vm.recv(&a))?;
         let arr = vm.new_array(arr);
+        let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
         vm.send_with_block(arr, intern("count"), &args, a.blk, a.top())
     });
     let cover: Builtin = |vm, a| {
@@ -716,9 +725,9 @@ fn range(vm: &mut Vm) {
             let s = (lo as i128 + hi as i128) * (hi - lo + 1) as i128 / 2;
             return i64::try_from(s).ok().and_then(Value::fixnum).map_or_else(|| err(ClassId::NOT_IMPLEMENTED_ERROR, "Bignum is not implemented"), Ok);
         }
-        let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
         let arr = vm.range_to_vec(vm.recv(&a))?;
         let arr = vm.new_array(arr);
+        let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
         vm.send_with_block(arr, intern("sum"), &args, a.blk, a.top())
     });
 }
