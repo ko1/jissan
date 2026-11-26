@@ -22,10 +22,11 @@ cargo test
 
 A small subset, to try the design: Fixnum arithmetic and comparison, `nil` / `true` / `false`,
 local variables, `if` / `unless` / `while` / `until` / `break` / `next` / `&&` / `||` / `return`,
-`def` with required parameters, method calls without blocks, `puts` and `p`.
+`def` with required parameters, method calls without blocks, `puts` and `p`, exceptions
+(`rescue` / `else` / `ensure` / `retry`, the built-in exception classes).
 
-Not yet: heap objects (String, Array, ...) and therefore the GC, classes, blocks, exceptions,
-Bignum, Float.  Anything unsupported is reported as `not supported yet: <prism node>`.
+Not yet: heap objects (String, Array, ...) and therefore the GC, class definitions, blocks,
+Bignum, Float.  Exception objects and classes are entries of VM tables for now.  Anything unsupported is reported as `not supported yet: <prism node>`.
 
 `crates/garuby/vendor/prism` and `src/prism*.rs` are copied from astrust's saruby;
 `tools/gen_prism_ast.rb` regenerates `src/prism_ast.rs` from `vendor/prism/config.yml`.

@@ -63,10 +63,11 @@ figure { margin: 0; }
     <li><a href="#term">2. 制御（terminator）</a></li>
     <li><a href="#insn">3. 命令一覧</a></li>
     <li><a href="#example">4. 例: fib</a></li>
-    <li><a href="#exec">5. 実行のしかた</a></li>
-    <li><a href="#tools">6. builder / verifier / liveness</a></li>
-    <li><a href="#rust">7. Rust の型</a></li>
-    <li><a href="#todo">8. まだ無い命令</a></li>
+    <li><a href="#exception">5. 例外</a></li>
+    <li><a href="#exec">6. 実行のしかた</a></li>
+    <li><a href="#tools">7. builder / verifier / liveness</a></li>
+    <li><a href="#rust">8. Rust の型</a></li>
+    <li><a href="#todo">9. まだ無い命令</a></li>
   </ol>
 </nav>
 
@@ -74,7 +75,7 @@ figure { margin: 0; }
 <header>
   <h1>BASSAN 命令リファレンス</h1>
   <p>BASSAN（Bytecode As Static Single Assignment Notation）は garuby が実行する SSA 形式のバイトコードです。このページは、いま実装されている命令と表記をまとめたものです。命令名は暫定で、変更の相談用に書いています。</p>
-  <div class="meta">jissan 2026-11-26（命令名を記号名に改めた版） / terminator 3 種 + 命令 11 種 / <span class="mono">garuby --dump prog.rb</span> で実物を表示</div>
+  <div class="meta">jissan commit 4169438 (2026-11-26) / terminator 4 種 + 命令 13 種 /<span class="mono">garuby --dump prog.rb</span> で実物を表示</div>
 </header>
 
 <section id="shape">
@@ -91,35 +92,38 @@ figure { margin: 0; }
 
 <section id="term">
   <h2>2. 制御（terminator）</h2>
-  <p>block の最後に必ず 1 つ置きます。この 3 つは言語に依らず bassan crate が持っています。</p>
+  <p>block の最後に必ず 1 つ置きます。これらは言語に依らず bassan crate が持っています。</p>
   <div class="scroll"><table>
     <tr><th>名前</th><th>書式</th><th>意味</th></tr>
     <tr><td class="name">jump</td><td class="form">jump b1(v7, v5)</td><td>b1 へ移る。括弧内の値を b1 のパラメータへ渡す（引数が無ければ括弧も省略）。</td></tr>
     <tr><td class="name">branch</td><td class="form">branch v4, b1, b2(v0)</td><td>v4 が真なら 1 つ目、偽なら 2 つ目へ。garuby では <code>nil</code> と <code>false</code> だけが偽。行き先ごとに引数を持てる。</td></tr>
     <tr><td class="name">return</td><td class="form">return v12</td><td>関数の戻り値として v12 を返す。</td></tr>
+    <tr><td class="name">（try）</td><td class="form">v9 = send :/, v1, [v2] -> b4, rescue b3</td><td>命令を 1 つ実行し、普通に終われば b4、例外が出れば handler の b3 へ。<code>-&gt;</code> の左は 3 章の命令そのもの。詳しくは 5 章。</td></tr>
   </table></div>
 </section>
 
 <section id="insn">
   <h2>3. 命令一覧</h2>
   <p>garuby の命令です（<code>crates/garuby/src/insn.rs</code> の <code>enum Insn</code>）。粒度は YARV と同程度で、<code>opt_plus</code> に当たる演算子専用命令があります。</p>
-  <p><strong>演算子命令の名前は記号の名前です。</strong>何をするかはレシーバのオブジェクトが決めるので、<code>add</code> のような操作の名前は付けません。記号 1 文字ごとの名前（<code>+</code> plus、<code>-</code> minus、<code>*</code> star、<code>&lt;</code> lt、<code>&gt;</code> gt、<code>=</code> eq）をつなげます。<code>&lt;=</code> は <code>lteq</code>、<code>==</code> は <code>eqeq</code>、将来の <code>&lt;&lt;</code> は <code>ltlt</code> です。</p>
+  <p><strong>演算子命令の名前は記号の名前で、YARV の <code>opt_*</code> と同じにします。</strong>何をするかはレシーバのオブジェクトが決めるので、<code>add</code> のような操作の名前は付けません。<code>+</code> plus、<code>-</code> minus、<code>*</code> mult、<code>&lt;</code> lt、<code>&lt;=</code> le、<code>&gt;</code> gt、<code>&gt;=</code> ge、<code>==</code> eq。今後足すものも YARV に合わせます（<code>/</code> div、<code>%</code> mod、<code>!=</code> neq、<code>&lt;&lt;</code> ltlt、<code>[]</code> aref）。</p>
   <div class="scroll"><table>
     <tr><th>名前</th><th>書式</th><th>意味</th><th>メソッド呼び出し</th><th>例外</th></tr>
-    <tr><td class="name">const</td><td class="form">v3 = const 2</td><td>即値を置く。いまは Fixnum、<code>nil</code>、<code>true</code>、<code>false</code>。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+    <tr><td class="name">lit</td><td class="form">v3 = lit 2</td><td>リテラル（即値）を置く。いまは Fixnum、<code>nil</code>、<code>true</code>、<code>false</code>、組み込みクラス。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
     <tr><td class="name">plus</td><td class="form">v11 = plus v7, v10</td><td rowspan="3">両方 Fixnum で桁あふれしなければ、その場で計算。それ以外は <code>+</code> / <code>-</code> / <code>*</code> の send と同じ。</td><td rowspan="3"><span class="tag yes">遅い経路で</span></td><td rowspan="3"><span class="tag yes">遅い経路で</span></td></tr>
     <tr><td class="name">minus</td><td class="form">v6 = minus v1, v5</td></tr>
-    <tr><td class="name">star</td><td class="form">v2 = star v0, v1</td></tr>
+    <tr><td class="name">mult</td><td class="form">v2 = mult v0, v1</td></tr>
     <tr><td class="name">lt</td><td class="form">v4 = lt v1, v3</td><td rowspan="4">両方 Fixnum なら比較して <code>true</code> / <code>false</code>。それ以外は <code>&lt;</code> / <code>&lt;=</code> / <code>&gt;</code> / <code>&gt;=</code> の send と同じ。</td><td rowspan="4"><span class="tag yes">遅い経路で</span></td><td rowspan="4"><span class="tag yes">遅い経路で</span></td></tr>
-    <tr><td class="name">lteq</td><td class="form">v4 = lteq v1, v3</td></tr>
+    <tr><td class="name">le</td><td class="form">v4 = le v1, v3</td></tr>
     <tr><td class="name">gt</td><td class="form">v4 = gt v1, v3</td></tr>
-    <tr><td class="name">gteq</td><td class="form">v4 = gteq v1, v3</td></tr>
-    <tr><td class="name">eqeq</td><td class="form">v4 = eqeq v1, v3</td><td>両方 Fixnum なら一致を見る。それ以外は <code>==</code> の send と同じ。</td><td><span class="tag yes">遅い経路で</span></td><td><span class="tag yes">遅い経路で</span></td></tr>
+    <tr><td class="name">ge</td><td class="form">v4 = ge v1, v3</td></tr>
+    <tr><td class="name">eq</td><td class="form">v4 = eq v1, v3</td><td>両方 Fixnum なら一致を見る。それ以外は <code>==</code> の send と同じ。</td><td><span class="tag yes">遅い経路で</span></td><td><span class="tag yes">遅い経路で</span></td></tr>
     <tr><td class="name">send</td><td class="form">v7 = send :fib, v0, [v6]</td><td>メソッド呼び出し。<code>v0</code> がレシーバ、<code>[...]</code> が引数（任意の値の列）。命令ごとに inline cache を 1 つ持つ。</td><td><span class="tag yes">する</span></td><td><span class="tag yes">出る</span></td></tr>
     <tr><td class="name">define_method</td><td class="form">define_method :fib, func1</td><td><code>func1</code> を Object のメソッド <code>fib</code> として登録する。結果の値は無い。全 inline cache を無効にする。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+    <tr><td class="name">get_constant</td><td class="form">v11 = get_constant :ZeroDivisionError</td><td>定数の値を読む。無ければ <code>NameError</code>。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">出る</span></td></tr>
+    <tr><td class="name">raise</td><td class="form">raise v5</td><td>例外オブジェクト（または例外クラスの新しいインスタンス）を投げる。結果の値は無い。捕まえ直した例外の再送出に使う。Ruby の <code>raise</code> はメソッドなので <code>send :raise</code> になる。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">必ず</span></td></tr>
   </table></div>
   <div class="note">
-    いまの実装の穴: <code>plus</code> などは <code>Integer#+</code> の再定義を確認しません（まだ再定義する手段がないため）。Fixnum の桁あふれは Bignum が無いので <code>NotImplementedError</code> になります。<code>def</code> 式の値は本来 Symbol ですが、<code>define_method</code> の後に <code>const nil</code> を置いています。
+    いまの実装の穴: <code>plus</code> などは <code>Integer#+</code> の再定義を確認しません（まだ再定義する手段がないため）。Fixnum の桁あふれは Bignum が無いので <code>NotImplementedError</code> になります。<code>def</code> 式の値は本来 Symbol ですが、<code>define_method</code> の後に <code>lit nil</code> を置いています。<code>send</code> の末尾に <code>vcall</code> と付くのは、ソースが引数も括弧もない名前だけの呼び出しという印で、メソッドが無いときの例外が <code>NameError</code> になります。
   </div>
   <p>「遅い経路」は、<code>%</code>、<code>/</code>、<code>!=</code>、<code>!</code>、<code>-@</code> のように専用命令の無い演算子と同じく、メソッド探索を通ります。これらは今は <code>send</code> にコンパイルされます。</p>
 </section>
@@ -138,17 +142,17 @@ end</code></pre></figure>
     <figure><figcaption>BASSAN（<span class="mono">--dump</span> の出力に注釈を足したもの）</figcaption>
 <pre><code>func fib
 <span class="b">b0</span>(<span class="v">v0</span>, <span class="v">v1</span>):              <span class="c">; v0 = self, v1 = n</span>
-    <span class="v">v2</span> = <span class="o">const</span> nil
-    <span class="v">v3</span> = <span class="o">const</span> 2
+    <span class="v">v2</span> = <span class="o">lit</span> nil
+    <span class="v">v3</span> = <span class="o">lit</span> 2
     <span class="v">v4</span> = <span class="o">lt</span> <span class="v">v1</span>, <span class="v">v3</span>
     <span class="o">branch</span> <span class="v">v4</span>, <span class="b">b1</span>, <span class="b">b2</span>
 <span class="b">b1</span>:
     <span class="o">jump</span> <span class="b">b3</span>(<span class="v">v1</span>)
 <span class="b">b2</span>:
-    <span class="v">v5</span> = <span class="o">const</span> 1
+    <span class="v">v5</span> = <span class="o">lit</span> 1
     <span class="v">v6</span> = <span class="o">minus</span> <span class="v">v1</span>, <span class="v">v5</span>
     <span class="v">v7</span> = <span class="o">send</span> :fib, <span class="v">v0</span>, [<span class="v">v6</span>]
-    <span class="v">v8</span> = <span class="o">const</span> 2
+    <span class="v">v8</span> = <span class="o">lit</span> 2
     <span class="v">v9</span> = <span class="o">minus</span> <span class="v">v1</span>, <span class="v">v8</span>
     <span class="v">v10</span> = <span class="o">send</span> :fib, <span class="v">v0</span>, [<span class="v">v9</span>]
     <span class="v">v11</span> = <span class="o">plus</span> <span class="v">v7</span>, <span class="v">v10</span>
@@ -160,22 +164,86 @@ end</code></pre></figure>
   <h3>ループ</h3>
   <p><code>i = 0; s = 0; while i &lt; n; s = s + i; i = i + 1; end</code> は、ループの先頭 block が <code>i</code> と <code>s</code> をパラメータに持つ形になります。<code>n</code> はループ内で変わらないのでパラメータになりません。</p>
 <pre><code><span class="b">b0</span>(<span class="v">v0</span>):
-    <span class="v">v1</span> = <span class="o">const</span> 0
+    <span class="v">v1</span> = <span class="o">lit</span> 0
     <span class="o">jump</span> <span class="b">b1</span>(<span class="v">v1</span>, <span class="v">v1</span>)
 <span class="b">b1</span>(<span class="v">v2</span>, <span class="v">v3</span>):             <span class="c">; v2 = i, v3 = s</span>
     <span class="v">v4</span> = <span class="o">lt</span> <span class="v">v2</span>, <span class="v">v0</span>
     <span class="o">branch</span> <span class="v">v4</span>, <span class="b">b2</span>, <span class="b">b3</span>
 <span class="b">b2</span>:
     <span class="v">v5</span> = <span class="o">plus</span> <span class="v">v3</span>, <span class="v">v2</span>
-    <span class="v">v6</span> = <span class="o">const</span> 1
+    <span class="v">v6</span> = <span class="o">lit</span> 1
     <span class="v">v7</span> = <span class="o">plus</span> <span class="v">v2</span>, <span class="v">v6</span>
     <span class="o">jump</span> <span class="b">b1</span>(<span class="v">v7</span>, <span class="v">v5</span>)        <span class="c">; back edge: 次の i と s</span>
 <span class="b">b3</span>:
     <span class="o">return</span> <span class="v">v3</span></code></pre>
 </section>
 
+<section id="exception">
+  <h2>5. 例外</h2>
+  <p>例外の行き先は IR の辺です。実行時に handler の表やスタックは持ちません。</p>
+  <ul>
+    <li><code>begin ... rescue</code> の中では、例外を出し得る命令（<code>lit</code> と <code>define_method</code> 以外）を block の最後に置き、行き先を 2 つ持たせます（try 形式）。</li>
+    <li><strong>handler block</strong> の最初のパラメータが例外オブジェクトです。残りのパラメータは普通の block と同じく、辺が渡します。</li>
+    <li>handler の中で見える局所変数は、<strong>例外を出した命令の時点の値</strong>です。命令ごとに辺があるので、SSA のまま表せます。</li>
+    <li>try の命令が作る値（下の <code class="v">v9</code>）は、普通に終わった側の block でだけ使えます。verifier がこれを検査します。</li>
+    <li><code>rescue Foo</code> の判定は <code>Foo === 例外</code> の <code>send</code> です。どの節にも合わなければ <code>raise</code> で投げ直します。</li>
+    <li><code>ensure</code> は節の本体を複数回コンパイルします。正常終了の後、例外用の handler の中（最後に <code>raise</code>）、そして外へ出る <code>return</code> / <code>break</code> / <code>next</code> の直前です。</li>
+    <li><code>retry</code> は <code>begin</code> 本体の先頭 block への <code>jump</code> です。</li>
+    <li>handler の無い関数で出た例外は、その関数を抜けて呼び出し元の <code>send</code> の例外になります。</li>
+  </ul>
+  <div class="two">
+    <figure><figcaption>Ruby</figcaption>
+<pre><code>def div(a, b)
+  x = 1
+  begin
+    x = 2
+    a / b
+  rescue ZeroDivisionError =&gt; e
+    x
+  ensure
+    p x
+  end
+end</code></pre></figure>
+    <figure><figcaption>BASSAN（注釈つき）</figcaption>
+<pre><code>func div
+<span class="b">b0</span>(<span class="v">v0</span>, <span class="v">v1</span>, <span class="v">v2</span>):
+    <span class="v">v3</span> = <span class="o">lit</span> nil
+    <span class="v">v4</span> = <span class="o">lit</span> 1
+    <span class="o">jump</span> <span class="b">b2</span>
+<span class="b">b1</span>(<span class="v">v5</span>):                  <span class="c">; ensure 用 handler。v5 = 例外</span>
+    <span class="v">v6</span> = <span class="o">send</span> :p, <span class="v">v0</span>, [<span class="v">v8</span>]
+    <span class="o">raise</span> <span class="v">v5</span>              <span class="c">; 投げ直す</span>
+    <span class="v">v7</span> = <span class="o">lit</span> nil           <span class="c">; ここには来ない</span>
+    <span class="o">return</span> <span class="v">v7</span>
+<span class="b">b2</span>:                      <span class="c">; begin 本体</span>
+    <span class="v">v8</span> = <span class="o">lit</span> 2
+    <span class="v">v9</span> = <span class="o">send</span> :/, <span class="v">v1</span>, [<span class="v">v2</span>] -&gt; <span class="b">b4</span>, rescue <span class="b">b3</span>
+<span class="b">b3</span>(<span class="v">v10</span>):                 <span class="c">; rescue 用 handler。v10 = 例外</span>
+    <span class="v">v11</span> = <span class="o">get_constant</span> :ZeroDivisionError -&gt; <span class="b">b8</span>, rescue <span class="b">b1</span>
+<span class="b">b4</span>:
+    <span class="o">jump</span> <span class="b">b5</span>(<span class="v">v9</span>)
+<span class="b">b5</span>(<span class="v">v12</span>):                 <span class="c">; 正常終了側の ensure</span>
+    <span class="v">v13</span> = <span class="o">send</span> :p, <span class="v">v0</span>, [<span class="v">v8</span>]
+    <span class="o">return</span> <span class="v">v12</span>
+<span class="b">b6</span>:                      <span class="c">; rescue 節の本体（値は x）</span>
+    <span class="o">jump</span> <span class="b">b5</span>(<span class="v">v8</span>)
+<span class="b">b7</span>:                      <span class="c">; どの節にも合わない</span>
+    <span class="o">raise</span> <span class="v">v10</span> -&gt; <span class="b">b10</span>, rescue <span class="b">b1</span>
+<span class="b">b8</span>:
+    <span class="v">v14</span> = <span class="o">send</span> :===, <span class="v">v11</span>, [<span class="v">v10</span>] -&gt; <span class="b">b9</span>, rescue <span class="b">b1</span>
+<span class="b">b9</span>:
+    <span class="o">branch</span> <span class="v">v14</span>, <span class="b">b6</span>, <span class="b">b7</span>
+<span class="b">b10</span>:                     <span class="c">; ここには来ない</span>
+    <span class="v">v15</span> = <span class="o">lit</span> nil
+    <span class="o">return</span> <span class="v">v15</span></code></pre></figure>
+  </div>
+  <div class="note">
+    仮置き: 例外オブジェクトとクラスはまだヒープに無く、VM の表に置いて番号を即値で持っています（解放しません）。文字列が無いので <code>raise "msg"</code> と <code>e.message</code> は書けません。<code>raise</code> の後ろには「来ない」命令と <code>return</code> が残ります（終わらない terminator がまだ無いため）。
+  </div>
+</section>
+
 <section id="exec">
-  <h2>5. 実行のしかた</h2>
+  <h2>6. 実行のしかた</h2>
   <ul>
     <li><strong>レジスタ</strong>: 値の番号がそのままレジスタ番号です。<code class="v">v7</code> は <code>regs[base + 7]</code>。関数のフレームは <code>num_values</code> 個で、slot の再利用はしません。</li>
     <li><strong>呼び出し</strong>: 呼ばれる側のフレームは呼ぶ側のフレームの直後に置きます。<code>send</code> はレシーバを相手の <code class="v">v0</code> へ、引数を <code class="v">v1</code> 以降へコピーします。引数は連続したレジスタにある必要はありません。</li>
@@ -186,7 +254,7 @@ end</code></pre></figure>
 </section>
 
 <section id="tools">
-  <h2>6. builder / verifier / liveness</h2>
+  <h2>7. builder / verifier / liveness</h2>
   <h3>builder（変数から SSA を作る）</h3>
   <p>コンパイラは <code>def_var(var, value)</code> と <code>use_var(var)</code> で変数を読み書きするだけです。block パラメータは builder が必要な所に足します（Braun らの方式。支配木の計算は不要）。block への入り口が出そろったら <code>seal(block)</code> を呼ぶのが約束です。<code>finish()</code> は、届かない block と「いつも同じ値を運ぶだけのパラメータ」を消し、block と値の番号を詰め直します。</p>
   <h3>verifier が見ること</h3>
@@ -202,33 +270,31 @@ end</code></pre></figure>
 </section>
 
 <section id="rust">
-  <h2>7. Rust の型</h2>
+  <h2>8. Rust の型</h2>
   <div class="scroll"><table>
     <tr><th>型</th><th>場所</th><th>中身</th></tr>
     <tr><td class="name">Value / Block</td><td>bassan</td><td><code>u32</code> の番号。表示は <code>vN</code> / <code>bN</code>。</td></tr>
     <tr><td class="name">ArgList</td><td>bassan</td><td>可変長の値の列。<code>Func::pool</code> 内の範囲（<code>start</code>, <code>len</code>）。send の引数と、jump / branch の引数に使う。</td></tr>
-    <tr><td class="name">Term / Edge</td><td>bassan</td><td><code>Jump(Edge)</code>、<code>Branch { cond, to: [Edge; 2] }</code>、<code>Return(Value)</code>。<code>Edge</code> は行き先と <code>ArgList</code>。</td></tr>
+    <tr><td class="name">Term / Edge</td><td>bassan</td><td><code>Jump(Edge)</code>、<code>Branch { cond, to: [Edge; 2] }</code>、<code>Return(Value)</code>、<code>Try { inst, to: [Edge; 2] }</code>。<code>Edge</code> は行き先と <code>ArgList</code>。</td></tr>
     <tr><td class="name">Func&lt;I&gt;</td><td>bassan</td><td><code>name</code>、<code>blocks</code>、<code>pool</code>、<code>num_values</code>。<code>I</code> が言語の命令型。</td></tr>
     <tr><td class="name">trait Inst</td><td>bassan</td><td>言語の命令が実装する。定義する値、読む値、引数リスト、1 行の表示を答える。verifier や liveness はこれだけを見る。</td></tr>
-    <tr><td class="name">enum Insn</td><td>garuby</td><td>3 章の 11 命令。operand は variant の中に直接持つ（例 <code>Plus(dst, a, b)</code>）。</td></tr>
+    <tr><td class="name">enum Insn</td><td>garuby</td><td>3 章の 13 命令。operand は variant の中に直接持つ（例 <code>Plus(dst, a, b)</code>）。</td></tr>
   </table></div>
   <p>命令は Rust の enum をそのまま <code>Vec</code> に並べています。バイナリ形式の encoding は決めていません。</p>
 </section>
 
 <section id="todo">
-  <h2>8. まだ無い命令</h2>
-  <p>design.md 5.3 の候補のうち、実装済みは <code>const</code>、<code>send</code>、<code>jump</code>、<code>branch</code>、<code>return</code> です。残りは次のとおりです。</p>
+  <h2>9. まだ無い命令</h2>
+  <p>design.md 5.3 の候補のうち、実装済みは <code>const</code>（<code>lit</code> に改名）、<code>send</code>、<code>get_constant</code>、<code>raise</code>、<code>jump</code>、<code>branch</code>、<code>return</code> です。残りは次のとおりです。</p>
   <div class="scroll"><table>
     <tr><th>分類</th><th>候補（design.md）</th><th>要るもの</th></tr>
     <tr><td>リテラル</td><td class="form">new_string, new_array, new_hash</td><td>ヒープオブジェクトと GC</td></tr>
     <tr><td>メソッド呼び出し</td><td class="form">super, invoke_block</td><td>クラス、ブロック</td></tr>
     <tr><td>オブジェクト操作</td><td class="form">get_ivar, set_ivar</td><td>ヒープオブジェクト</td></tr>
     <tr><td>環境操作</td><td class="form">get_env, set_env</td><td>ブロック（捕捉される変数）</td></tr>
-    <tr><td>変数・定数</td><td class="form">get_global, set_global, get_constant</td><td>グローバル変数表、定数表</td></tr>
+    <tr><td>変数・定数</td><td class="form">get_global, set_global, set_constant</td><td>グローバル変数表、定数の代入</td></tr>
     <tr><td>ブロック</td><td class="form">make_block</td><td>ブロック</td></tr>
-    <tr><td>例外</td><td class="form">raise</td><td>例外の値、handler への辺の表し方</td></tr>
   </table></div>
-  <p>例外では、命令そのものより「例外が起きたときの行き先を IR でどう表すか」を先に決める必要があります（<code>send</code> のように例外を出し得る命令から rescue の block への辺）。liveness と verifier もその辺を知る必要があります。</p>
 </section>
 </main>
 </div>
