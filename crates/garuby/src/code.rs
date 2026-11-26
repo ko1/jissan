@@ -10,7 +10,7 @@
 //!   the instruction raises.
 
 use crate::compile::FuncInfo;
-use crate::insn::{BinaryOp, BlockArg, FuncId, Insn, Sym};
+use crate::insn::{BinaryOp, BlockArg, DefinedType, FuncId, Insn, Sym};
 use crate::value::Value as V;
 use bassan::{ArgList, Edge, Func, Term};
 use std::fmt;
@@ -55,6 +55,8 @@ pub enum Op {
     /// (destination, start and length of the arguments in the function's pool)
     InvokeBlock(u32, u32, u32),
     BlockGiven(u32),
+    /// (destination, what, the receiver, name)
+    Defined(u32, DefinedType, u32, Sym),
     /// (destination, environment, hops << 24 | index)
     GetLocal(u32, u32, u32),
     /// (environment, hops << 24 | index, value)
@@ -361,6 +363,7 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
         Insn::SetGlobal(name, v) => Op::SetGlobal(name, v.0),
         Insn::InvokeBlock(d, args) => Op::InvokeBlock(d.0, args.start, args.len),
         Insn::BlockGiven(d) => Op::BlockGiven(d.0),
+        Insn::Defined { dst, what, name, recv } => Op::Defined(dst.0, what, recv.0, name),
         Insn::GetLocal(d, env, hops, index) => Op::GetLocal(d.0, env.0, pack(hops, index)),
         Insn::SetLocal(env, hops, index, v) => Op::SetLocal(env.0, pack(hops, index), v.0),
         Insn::NewEnv(d, outer, size) => Op::NewEnv(d.0, outer.0, size),
@@ -427,6 +430,7 @@ impl fmt::Display for Code {
                 Op::SetGlobal(name, v) => write!(f, "set_global :{}, v{v}", name.name())?,
                 Op::InvokeBlock(d, start, len) => write!(f, "v{d} = invoke_block pool[{start}..{}]", start + len)?,
                 Op::BlockGiven(d) => write!(f, "v{d} = block_given")?,
+                Op::Defined(d, what, recv, name) => write!(f, "v{d} = defined {}, v{recv}, :{}", what.name(), name.name())?,
                 Op::GetLocal(d, env, p) => write!(f, "v{d} = get_local v{env}, {}, {}", p >> 24, p & 0xff_ffff)?,
                 Op::SetLocal(env, p, v) => write!(f, "set_local v{env}, {}, {}, v{v}", p >> 24, p & 0xff_ffff)?,
                 Op::NewEnv(d, outer, size) => write!(f, "v{d} = new_env v{outer}, {size}")?,

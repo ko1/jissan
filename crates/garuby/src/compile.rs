@@ -12,7 +12,7 @@
 //! clauses run on the way and `rescue` clauses do not take them.
 
 use crate::code::{Code, SendSite, SiteBlock, Tables, lower};
-use crate::insn::{BinaryOp, BlockArg, FuncId, Insn, Sym, intern};
+use crate::insn::{BinaryOp, BlockArg, DefinedType, FuncId, Insn, Sym, intern};
 use crate::prism::{Cst, ParseResult};
 use crate::prism_ast::{self as pa, Kind, Node};
 use crate::value::{ClassId, Value as V};
@@ -881,6 +881,7 @@ impl<'a> Compiler<'a> {
                 if n.flags & pa::CALL_NODE_FLAGS_SAFE_NAVIGATION != 0 { self.safe_navigation(cx, r, rest) } else { rest(self, cx) }
             }
             Kind::ImplicitNode { value } => self.expr(cx, value),
+            Kind::DefinedNode { value } => self.defined(cx, value),
             Kind::ArrayNode { elements } => {
                 if n.flags & pa::ARRAY_NODE_FLAGS_CONTAINS_SPLAT != 0 {
                     return self.array_of(cx, elements);
@@ -1192,6 +1193,200 @@ impl<'a> Compiler<'a> {
         Ok(self.send(cx, recv, intern(name), &args, receiver.is_some(), vcall, block))
     }
 
+    /// `defined?(n)`: a String naming what `n` is, or nil.  Nothing in `n` is evaluated but the
+    /// receivers of calls and the scopes of `A::B` (after they are found defined themselves); an
+    /// exception there makes it nil.
+    fn defined(&mut self, cx: &mut Cx<'a>, n: &'a Node) -> Result<Value> {
+        let tmp = cx.temp();
+        let fail = cx.b.new_block();
+        let (handler, exc) = cx.b.new_handler_block();
+        cx.handlers.push(handler);
+        let what = self.defined_check(cx, n, fail);
+        cx.handlers.pop();
+        let what = what?;
+        let s = self.string(cx, what.as_bytes());
+        cx.b.def_var(tmp, s);
+        let join = cx.b.new_block();
+        cx.b.jump(join);
+        // A `break` or `return` that leaves through here is not an exception: it goes on.
+        cx.b.seal(handler);
+        cx.b.switch_to(handler);
+        let class = cx.lit(V::class(ClassId::EXCEPTION));
+        let m = self.send(cx, class, intern("==="), &[exc], false, false, BlockArg::None);
+        let jump = cx.b.new_block();
+        cx.b.branch(m, fail, jump);
+        cx.b.seal(jump);
+        cx.b.switch_to(jump);
+        cx.reraise(exc);
+        cx.b.seal(fail);
+        cx.b.switch_to(fail);
+        let nil = cx.nil();
+        cx.b.def_var(tmp, nil);
+        cx.b.jump(join);
+        cx.b.seal(join);
+        cx.b.switch_to(join);
+        Ok(cx.b.use_var(tmp))
+    }
+
+    /// Goes on if `cond`, else to `fail`.
+    fn defined_test(&mut self, cx: &mut Cx<'a>, cond: Value, fail: Block) {
+        let ok = cx.b.new_block();
+        cx.b.branch(cond, ok, fail);
+        cx.b.seal(ok);
+        cx.b.switch_to(ok);
+    }
+
+    fn defined_insn(&mut self, cx: &mut Cx<'a>, what: DefinedType, name: Sym, recv: Value, fail: Block) {
+        let d = cx.ins(|dst| Insn::Defined { dst, what, name, recv });
+        self.defined_test(cx, d, fail);
+    }
+
+    /// The checks of `defined?(n)`, which go to `fail` if it is not defined; what it is (as in
+    /// CRuby's prism_compile.c).
+    fn defined_check(&mut self, cx: &mut Cx<'a>, n: &'a Node, fail: Block) -> Result<&'static str> {
+        let sym = |this: &Self, c: Cst| intern(this.name(c));
+        Ok(match &n.kind {
+            Kind::NilNode => "nil",
+            Kind::SelfNode => "self",
+            Kind::TrueNode => "true",
+            Kind::FalseNode => "false",
+            Kind::LocalVariableReadNode { .. } | Kind::ItLocalVariableReadNode => "local-variable",
+            Kind::InstanceVariableReadNode { name } => {
+                let self_v = cx.self_v;
+                self.defined_insn(cx, DefinedType::Ivar, sym(self, *name), self_v, fail);
+                "instance-variable"
+            }
+            Kind::GlobalVariableReadNode { name } => {
+                let self_v = cx.self_v;
+                self.defined_insn(cx, DefinedType::Gvar, sym(self, *name), self_v, fail);
+                "global-variable"
+            }
+            Kind::ConstantReadNode { name } => {
+                let self_v = cx.self_v;
+                self.defined_insn(cx, DefinedType::Const, sym(self, *name), self_v, fail);
+                "constant"
+            }
+            Kind::ConstantPathNode { parent, name: Some(name) } => {
+                let scope = match parent.as_deref() {
+                    Some(p) => {
+                        self.defined_check(cx, p, fail)?;
+                        self.expr(cx, p)?
+                    }
+                    None => cx.lit(V::class(ClassId::OBJECT)),
+                };
+                self.defined_insn(cx, DefinedType::ConstFrom, sym(self, *name), scope, fail);
+                "constant"
+            }
+            Kind::YieldNode { .. } => {
+                let given = cx.ins(Insn::BlockGiven);
+                self.defined_test(cx, given, fail);
+                "yield"
+            }
+            Kind::SuperNode { block, .. } if block_literal(block) => "expression",
+            Kind::ForwardingSuperNode { block: Some(_) } => "expression",
+            Kind::SuperNode { .. } | Kind::ForwardingSuperNode { .. } => {
+                let self_v = cx.self_v;
+                self.defined_insn(cx, DefinedType::Super, Sym(0), self_v, fail);
+                "super"
+            }
+            Kind::LocalVariableWriteNode { .. }
+            | Kind::LocalVariableOperatorWriteNode { .. }
+            | Kind::LocalVariableAndWriteNode { .. }
+            | Kind::LocalVariableOrWriteNode { .. }
+            | Kind::InstanceVariableWriteNode { .. }
+            | Kind::InstanceVariableOperatorWriteNode { .. }
+            | Kind::InstanceVariableAndWriteNode { .. }
+            | Kind::InstanceVariableOrWriteNode { .. }
+            | Kind::GlobalVariableWriteNode { .. }
+            | Kind::GlobalVariableOperatorWriteNode { .. }
+            | Kind::GlobalVariableAndWriteNode { .. }
+            | Kind::GlobalVariableOrWriteNode { .. }
+            | Kind::ClassVariableWriteNode { .. }
+            | Kind::ClassVariableOperatorWriteNode { .. }
+            | Kind::ClassVariableAndWriteNode { .. }
+            | Kind::ClassVariableOrWriteNode { .. }
+            | Kind::ConstantWriteNode { .. }
+            | Kind::ConstantOperatorWriteNode { .. }
+            | Kind::ConstantAndWriteNode { .. }
+            | Kind::ConstantOrWriteNode { .. }
+            | Kind::ConstantPathWriteNode { .. }
+            | Kind::ConstantPathOperatorWriteNode { .. }
+            | Kind::ConstantPathAndWriteNode { .. }
+            | Kind::ConstantPathOrWriteNode { .. }
+            | Kind::CallOperatorWriteNode { .. }
+            | Kind::CallAndWriteNode { .. }
+            | Kind::CallOrWriteNode { .. }
+            | Kind::IndexOperatorWriteNode { .. }
+            | Kind::IndexAndWriteNode { .. }
+            | Kind::IndexOrWriteNode { .. }
+            | Kind::MultiWriteNode { .. } => "assignment",
+            Kind::BeginNode { statements, rescue_clause: None, else_clause: None, ensure_clause: None } => match statements.as_deref() {
+                None => "nil",
+                Some(Node { kind: Kind::StatementsNode { body }, .. }) if body.len() == 1 => return self.defined_check(cx, &body[0], fail),
+                Some(_) => "expression",
+            },
+            Kind::ParenthesesNode { body } => match body.as_deref() {
+                None => "nil",
+                Some(Node { kind: Kind::StatementsNode { body }, .. }) if n.flags & pa::PARENTHESES_NODE_FLAGS_MULTIPLE_STATEMENTS == 0 => return self.defined_check(cx, &body[0], fail),
+                Some(_) => "expression",
+            },
+            Kind::ArrayNode { elements } | Kind::HashNode { elements } | Kind::KeywordHashNode { elements } => {
+                for e in elements {
+                    self.defined_check(cx, e, fail)?;
+                }
+                "expression"
+            }
+            Kind::AssocNode { key, value } => {
+                self.defined_check(cx, key, fail)?;
+                self.defined_check(cx, value, fail)?
+            }
+            Kind::AssocSplatNode { value: Some(v) } | Kind::SplatNode { expression: Some(v) } => {
+                self.defined_check(cx, v, fail)?;
+                "expression"
+            }
+            Kind::ImplicitNode { value } => return self.defined_check(cx, value, fail),
+            Kind::CallNode { block, .. } if block_literal(block) => "expression",
+            Kind::CallNode { .. } => {
+                self.defined_call(cx, n, fail)?;
+                "method"
+            }
+            Kind::ClassVariableReadNode { .. } | Kind::BackReferenceReadNode { .. } | Kind::NumberedReferenceReadNode { .. } => {
+                return self.unsupported(n, &format!("defined?({})", pa::kind_name(&n.kind)));
+            }
+            _ => "expression",
+        })
+    }
+
+    /// `defined?` of the call `n` (without a block literal): the arguments are checked, the
+    /// receiver is checked and evaluated, and the method looked up on it.  The receiver.
+    fn defined_call(&mut self, cx: &mut Cx<'a>, n: &'a Node, fail: Block) -> Result<Value> {
+        let Kind::CallNode { receiver, name, arguments, .. } = &n.kind else { unreachable!() };
+        if let Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) = arguments.as_deref() {
+            for a in arguments {
+                self.defined_check(cx, a, fail)?;
+            }
+        }
+        let name = intern(self.name(*name));
+        let Some(r) = receiver.as_deref() else {
+            let self_v = cx.self_v;
+            self.defined_insn(cx, DefinedType::Func, name, self_v, fail);
+            return Ok(self_v);
+        };
+        let recv = match &r.kind {
+            // `a.b.c`: `a.b` is checked, then called.
+            Kind::CallNode { block, .. } if !block_literal(block) => {
+                let rr = self.defined_call(cx, r, fail)?;
+                if r.flags & pa::CALL_NODE_FLAGS_SAFE_NAVIGATION != 0 { self.safe_navigation(cx, rr, |this, cx| this.call(cx, r, rr))? } else { self.call(cx, r, rr)? }
+            }
+            _ => {
+                self.defined_check(cx, r, fail)?;
+                self.expr(cx, r)?
+            }
+        };
+        self.defined_insn(cx, DefinedType::Method, name, recv, fail);
+        Ok(recv)
+    }
+
     /// `recv&.…`: nil if `recv` is nil, else `rest` (compiled where `recv` is not nil).
     fn safe_navigation(&mut self, cx: &mut Cx<'a>, recv: Value, rest: impl FnOnce(&mut Self, &mut Cx<'a>) -> Result<Value>) -> Result<Value> {
         let tmp = cx.temp();
@@ -1464,6 +1659,9 @@ impl<'a> Compiler<'a> {
         Ok(cx.b.use_var(tmp))
     }
 }
+
+/// The block of a call or `super` is a block literal (not `&b`).
+fn block_literal(b: &Option<Box<Node>>) -> bool { matches!(b.as_deref(), Some(Node { kind: Kind::BlockNode { .. }, .. })) }
 
 /// The local variables of the scope of `body` that a block in it uses, in order of appearance.
 fn captured(body: Option<&Node>) -> Vec<Cst> {

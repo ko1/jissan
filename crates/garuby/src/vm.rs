@@ -23,7 +23,7 @@
 use crate::code::{Op, SiteBlock};
 use crate::compile::Program;
 use crate::heap::{Body, ExceptionData, Heap, Jump, Object, Place, ProcData};
-use crate::insn::{BinaryOp, FuncId, Sym, intern};
+use crate::insn::{BinaryOp, DefinedType, FuncId, Sym, intern};
 use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
 use std::collections::HashMap;
 use std::io::Write;
@@ -156,6 +156,12 @@ pub struct Class {
 pub type Cref = u32;
 
 const MAX_DEPTH: usize = 10_000;
+
+/// The global variables that CRuby defines (`defined?` says so before they are assigned).
+const PREDEFINED_GLOBALS: [&str; 30] = [
+    "$stdout", "$stderr", "$stdin", "$0", "$PROGRAM_NAME", "$~", "$!", "$@", "$_", "$;", "$,", "$/", "$\\", "$<", "$>", "$.", "$*", "$$", "$?", "$:",
+    "$\"", "$LOAD_PATH", "$LOADED_FEATURES", "$DEBUG", "$VERBOSE", "$FILENAME", "$-0", "$-F", "$-v", "$-w",
+];
 
 /// The owner of a function that is not a method (a class body).
 const NO_CLASS: ClassId = ClassId(u32::MAX);
@@ -649,6 +655,25 @@ impl<'p> Vm<'p> {
         }
         let whom = self.class_name(self.real_class(self.class_of(recv))).to_string();
         err(ClassId::NO_METHOD_ERROR, format!("super: no superclass method '{}' for an instance of {whom}", mid.name()))
+    }
+
+    /// `defined?`: never raises (an error looking is "not defined").
+    fn defined(&self, what: DefinedType, recv: Value, name: Sym, fr: Frame) -> bool {
+        match what {
+            DefinedType::Ivar => match recv.kind() {
+                Kind::Object(_) => self.heap.get(recv).ivars.iter().any(|(n, _)| *n == name),
+                Kind::Class(c) => self.classes[c.0 as usize].ivars.iter().any(|(n, _)| *n == name),
+                _ => false,
+            },
+            DefinedType::Gvar => self.globals.contains_key(&name) || PREDEFINED_GLOBALS.contains(&name.name().as_str()),
+            DefinedType::Const => self.lookup_const(fr.cref, name).is_ok(),
+            DefinedType::ConstFrom => match recv.kind() {
+                Kind::Class(c) => self.ancestors(c).into_iter().any(|a| (a != ClassId::OBJECT || c == ClassId::OBJECT) && self.classes[a.0 as usize].constants.contains_key(&name)),
+                _ => false,
+            },
+            DefinedType::Method | DefinedType::Func => self.lookup(self.class_of(recv), name).is_some(),
+            DefinedType::Super => self.find_super(recv, fr.method).is_ok(),
+        }
     }
 
     // --- instance variables
@@ -1168,6 +1193,7 @@ impl<'p> Vm<'p> {
                 (d, v?)
             }
             Op::BlockGiven(d) => (d, Value::bool(fr.blk != NO_BLOCK)),
+            Op::Defined(d, what, recv, name) => (d, Value::bool(self.defined(what, reg!(recv), name, fr))),
             Op::Break(v) => return jump(true, fr.own as usize, reg!(v)),
             Op::NonlocalReturn(v) => {
                 if !self.homes.iter().rev().any(|&h| h == fr.home) {
