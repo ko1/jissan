@@ -6,6 +6,7 @@
 //! after the body, in a handler that raises again, and before each `return` / `break` / `next`
 //! that leaves it.
 
+use crate::code::{Code, SendSite, lower};
 use crate::insn::{BINOP_NAMES, FuncId, Insn, Sym, intern};
 use crate::prism::{Cst, ParseResult};
 use crate::prism_ast::{self as pa, Kind, Node};
@@ -16,7 +17,10 @@ use std::collections::HashMap;
 pub struct Program {
     /// `funcs[0]` is the top level.
     pub funcs: Vec<Func<Insn>>,
-    pub ncaches: u32,
+    /// `codes[i]` is the executable form of `funcs[i]`.
+    pub codes: Vec<Code>,
+    /// One per send; also the number of inline caches.
+    pub sites: Vec<SendSite>,
 }
 
 impl std::fmt::Display for Program {
@@ -41,7 +45,12 @@ pub fn compile(pr: &ParseResult) -> Result<Program> {
     let Kind::ProgramNode { locals, statements } = &pr.root.kind else { panic!("the root is not a ProgramNode") };
     let main = c.function("<main>", &[], locals, Some(statements))?;
     c.funcs[0] = Some(main);
-    Ok(Program { funcs: c.funcs.into_iter().map(Option::unwrap).collect(), ncaches: c.ncaches })
+    let funcs: Vec<Func<Insn>> = c.funcs.into_iter().map(Option::unwrap).collect();
+    let mut sites = vec![None; c.ncaches as usize];
+    let codes = funcs.iter().map(|f| lower(f, &mut sites)).collect();
+    // A send in code that nothing reaches was dropped by the builder: its site stays unused.
+    let unused = SendSite { mid: Sym(0), args: Default::default(), vcall: false };
+    Ok(Program { funcs, codes, sites: sites.into_iter().map(|s| s.unwrap_or(unused)).collect() })
 }
 
 struct Compiler<'a> {

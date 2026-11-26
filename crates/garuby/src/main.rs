@@ -1,14 +1,15 @@
 use garuby::{compile, prism, vm};
 use std::process::exit;
 
-const USAGE: &str = "usage: garuby [--dump] (FILE | -e SOURCE)\n  --dump  print the BASSAN code instead of running it";
+const USAGE: &str = "usage: garuby [--dump | --dump-code] (FILE | -e SOURCE)\n  --dump       print the BASSAN code instead of running it\n  --dump-code  print the linear code the interpreter runs";
 
 fn main() {
-    let (mut dump, mut source) = (false, None);
+    let (mut dump, mut dump_code, mut source) = (false, false, None);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--dump" => dump = true,
+            "--dump-code" => dump_code = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return;
@@ -36,6 +37,16 @@ fn main() {
     };
     if dump {
         print!("{prog}");
+    }
+    if dump_code {
+        for (i, code) in prog.codes.iter().enumerate() {
+            println!("; func{i}\n{code}");
+        }
+        for (i, s) in prog.sites.iter().enumerate() {
+            println!("; site{i}: :{}, {} arguments{}", s.mid.name(), s.args.len, if s.vcall { ", vcall" } else { "" });
+        }
+    }
+    if dump || dump_code {
         return;
     }
     // One Ruby call is one native call of the interpreter, so MAX_DEPTH of them must fit in the

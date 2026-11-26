@@ -1,14 +1,15 @@
-//! The interpreter.  A frame is `num_values` slots of the register stack, the slot of an SSA
-//! value being its id; a callee's frame starts where the caller's ends.  One Ruby call is one
-//! call of `run` for now (no control frame stack).
+//! The interpreter.  It runs the linear code of code.rs.  A frame is `nregs` slots of the
+//! register stack, the slot of an SSA value being its id; a callee's frame starts where the
+//! caller's ends.  One Ruby call is one call of `run` for now (no control frame stack).
 //!
-//! An exception is the `Err` of a `Result`.  It leaves `run` unless the instruction that raised
-//! is a `Term::Try`, whose handler edge is taken with the exception as the first parameter.
+//! An exception is the `Err` of a `Result`.  It leaves `run` unless the op that raised has a
+//! handler (`Code::handlers`): then the exception goes to the handler's register and control
+//! to its target.
 
+use crate::code::Op;
 use crate::compile::Program;
-use crate::insn::{FuncId, Insn, Sym, intern};
+use crate::insn::{FuncId, Sym, intern};
 use crate::value::{BUILTIN_CLASSES, ClassId, Kind, Value};
-use bassan::{Func, Term};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::io::Write;
@@ -82,7 +83,7 @@ impl<'p> Vm<'p> {
             constants: HashMap::new(),
             methods: HashMap::new(),
             serial: 1,
-            caches: vec![empty; prog.ncaches as usize],
+            caches: vec![empty; prog.sites.len()],
             depth: 0,
             scratch: Vec::new(),
             out,
@@ -97,7 +98,7 @@ impl<'p> Vm<'p> {
 
     /// Runs the top level.  The error is (class name, message) of an exception nothing rescued.
     pub fn run_main(&mut self) -> std::result::Result<Value, (String, String)> {
-        self.reserve(self.prog.funcs[0].num_values as usize);
+        self.reserve(self.prog.codes[0].nregs as usize);
         self.regs[0] = Value::MAIN;
         let r = self.run(FuncId(0), 0);
         self.out.flush().ok();
@@ -219,9 +220,9 @@ impl<'p> Vm<'p> {
     fn call(&mut self, m: Method, recv: Value, args: &[Value], top: usize) -> Result {
         match m {
             Method::Func(id) => {
-                let f = &self.prog.funcs[id.0 as usize];
-                Self::check_arity(args.len(), f.blocks[0].params.len() - 1)?;
-                self.reserve(top + f.num_values as usize);
+                let code = &self.prog.codes[id.0 as usize];
+                Self::check_arity(args.len(), code.nparams as usize)?;
+                self.reserve(top + code.nregs as usize);
                 self.regs[top] = recv;
                 self.regs[top + 1..top + 1 + args.len()].copy_from_slice(args);
                 self.enter()?;
@@ -244,130 +245,132 @@ impl<'p> Vm<'p> {
         self.call(m, recv, args, top)
     }
 
-    /// One instruction of `f`, whose frame is `regs[base..top]`.
-    #[inline(always)]
-    fn exec(&mut self, f: &'p Func<Insn>, base: usize, top: usize, inst: &Insn) -> Result<()> {
-        macro_rules! reg {
-            ($v:expr) => {
-                self.regs[base + $v.index()]
-            };
-        }
-        // A binary operator: `$fast` on two Fixnums (an Option), else the method.
-        macro_rules! binop {
-            ($d:expr, $a:expr, $b:expr, |$x:ident, $y:ident| $fast:expr) => {{
-                let ($x, $y) = (reg!($a), reg!($b));
-                let fast = if $x.both_fixnum($y) { $fast } else { None };
-                reg!($d) = match fast {
-                    Some(v) => v,
-                    None => self.send($x, inst.binop_sym().unwrap(), &[$y], top)?,
-                };
-            }};
-        }
-        match *inst {
-            Insn::Lit(d, v) => reg!(d) = v,
-            Insn::Plus(d, a, b) => binop!(d, a, b, |x, y| x.fix_add(y)),
-            Insn::Minus(d, a, b) => binop!(d, a, b, |x, y| x.fix_sub(y)),
-            Insn::Mult(d, a, b) => binop!(d, a, b, |x, y| x.fix_mul(y)),
-            Insn::Lt(d, a, b) => binop!(d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_lt()))),
-            Insn::Le(d, a, b) => binop!(d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_le()))),
-            Insn::Gt(d, a, b) => binop!(d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_gt()))),
-            Insn::Ge(d, a, b) => binop!(d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_ge()))),
-            Insn::Eq(d, a, b) => binop!(d, a, b, |x, y| Some(Value::bool(x == y))),
-            Insn::Send { dst, recv, mid, args, cache, vcall } => {
-                let r = reg!(recv);
-                let class = self.class_of(r);
-                let c = self.caches[cache as usize];
-                let m = if c.serial == self.serial && c.class == class {
-                    c.method
-                } else {
-                    let m = self.find_method(r, mid, vcall)?;
-                    self.caches[cache as usize] = Cache { serial: self.serial, class, method: m };
-                    m
-                };
-                let args = args.get(&f.pool);
-                reg!(dst) = match m {
-                    Method::Func(callee) => {
-                        // Copy the arguments from the caller's registers into the callee's frame.
-                        let cf = &self.prog.funcs[callee.0 as usize];
-                        Self::check_arity(args.len(), cf.blocks[0].params.len() - 1)?;
-                        self.reserve(top + cf.num_values as usize);
-                        self.regs[top] = r;
-                        for (i, a) in args.iter().enumerate() {
-                            self.regs[top + 1 + i] = reg!(a);
-                        }
-                        self.enter()?;
-                        let v = self.run(callee, top);
-                        self.depth -= 1;
-                        v?
-                    }
-                    Method::Builtin(..) => {
-                        let mut argv = std::mem::take(&mut self.scratch);
-                        argv.clear();
-                        argv.extend(args.iter().map(|a| reg!(a)));
-                        let v = self.call(m, r, &argv, top);
-                        self.scratch = argv;
-                        v?
-                    }
-                };
-            }
-            Insn::DefineMethod { mid, func } => {
-                self.methods.insert((ClassId::OBJECT, mid), Method::Func(func));
-                self.serial += 1;
-            }
-            Insn::GetConstant(d, name) => match self.constants.get(&name) {
-                Some(&v) => reg!(d) = v,
-                None => return err(ClassId::NAME_ERROR, format!("uninitialized constant {}", name.name())),
-            },
-            Insn::Raise(v) => return Err(self.error_from(reg!(v))),
-        }
-        Ok(())
-    }
-
     fn run(&mut self, id: FuncId, base: usize) -> Result {
         let prog = self.prog;
-        let f = &prog.funcs[id.0 as usize];
-        let top = base + f.num_values as usize;
-        let mut blk = &f.blocks[0];
+        let code = &prog.codes[id.0 as usize];
+        let pool = &prog.funcs[id.0 as usize].pool;
+        let ops = &code.ops[..];
+        let top = base + code.nregs as usize;
+        let mut pc = 0usize;
         macro_rules! reg {
             ($v:expr) => {
-                self.regs[base + $v.index()]
+                self.regs[base + $v as usize]
             };
         }
-        loop {
-            for inst in &blk.insts {
-                self.exec(f, base, top, inst)?;
-            }
-            // The edge to take; `fixed` is 1 on a handler edge, whose first parameter is the exception.
-            let (edge, fixed) = match &blk.term {
-                Term::Return(v) => return Ok(reg!(v)),
-                Term::Jump(e) => (e, 0),
-                Term::Branch { cond, to } => (&to[!reg!(cond).truthy() as usize], 0),
-                Term::Try { inst, to } => match self.exec(f, base, top, inst) {
-                    Ok(()) => (&to[0], 0),
-                    Err(e) => {
-                        let exc = self.exception_value(e);
-                        reg!(f.blocks[to[1].block.index()].params[0]) = exc;
-                        (&to[1], 1)
-                    }
-                },
-            };
-            // Block arguments are a parallel copy: read them all, then write the parameters.
-            let target = &f.blocks[edge.block.index()];
-            let params = &target.params[fixed..];
-            match edge.args.get(&f.pool) {
-                [] => {}
-                [a] => reg!(params[0]) = reg!(a),
-                args => {
-                    let mut tmp = std::mem::take(&mut self.scratch);
-                    tmp.clear();
-                    tmp.extend(args.iter().map(|a| reg!(a)));
-                    for (p, &v) in params.iter().zip(&tmp) {
-                        reg!(p) = v;
-                    }
-                    self.scratch = tmp;
+        // A binary operator: `$fast` on two Fixnums (an Option), else the method `Sym($sym)`.
+        macro_rules! binop {
+            ($sym:expr, $d:expr, $a:expr, $b:expr, |$x:ident, $y:ident| $fast:expr) => {{
+                let ($x, $y) = (reg!($a), reg!($b));
+                if $x.both_fixnum($y) && let Some(v) = $fast {
+                    reg!($d) = v;
+                    continue;
                 }
+                self.send($x, Sym($sym), &[$y], top)
+            }};
+        }
+        loop {
+            let op = ops[pc];
+            pc += 1;
+            // The arms that cannot raise `continue`; the others give the value for the first
+            // register of the op, or the exception.
+            let r: Result = match op {
+                Op::Lit(d, v) => {
+                    reg!(d) = v;
+                    continue;
+                }
+                Op::Move(d, s) => {
+                    reg!(d) = reg!(s);
+                    continue;
+                }
+                Op::Jump(t) => {
+                    pc = t as usize;
+                    continue;
+                }
+                Op::Branch(c, t, f) => {
+                    pc = if reg!(c).truthy() { t } else { f } as usize;
+                    continue;
+                }
+                Op::Return(v) => return Ok(reg!(v)),
+                Op::Plus(d, a, b) => binop!(0, d, a, b, |x, y| x.fix_add(y)),
+                Op::Minus(d, a, b) => binop!(1, d, a, b, |x, y| x.fix_sub(y)),
+                Op::Mult(d, a, b) => binop!(2, d, a, b, |x, y| x.fix_mul(y)),
+                Op::Lt(d, a, b) => binop!(3, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_lt()))),
+                Op::Le(d, a, b) => binop!(4, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_le()))),
+                Op::Gt(d, a, b) => binop!(5, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_gt()))),
+                Op::Ge(d, a, b) => binop!(6, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_ge()))),
+                Op::Eq(d, a, b) => binop!(7, d, a, b, |x, y| Some(Value::bool(x == y))),
+                Op::Send(_, recv, site) => 'send: {
+                    let r = reg!(recv);
+                    let class = self.class_of(r);
+                    let s = prog.sites[site as usize];
+                    let c = self.caches[site as usize];
+                    let m = if c.serial == self.serial && c.class == class {
+                        c.method
+                    } else {
+                        match self.find_method(r, s.mid, s.vcall) {
+                            Ok(m) => {
+                                self.caches[site as usize] = Cache { serial: self.serial, class, method: m };
+                                m
+                            }
+                            Err(e) => break 'send Err(e),
+                        }
+                    };
+                    let args = s.args.get(pool);
+                    match m {
+                        Method::Func(callee) => {
+                            // Copy the arguments from the caller's registers into the callee's frame.
+                            let cc = &prog.codes[callee.0 as usize];
+                            if let Err(e) = Self::check_arity(args.len(), cc.nparams as usize).and_then(|()| self.enter()) {
+                                break 'send Err(e);
+                            }
+                            self.reserve(top + cc.nregs as usize);
+                            self.regs[top] = r;
+                            for (i, a) in args.iter().enumerate() {
+                                self.regs[top + 1 + i] = reg!(a.0);
+                            }
+                            let v = self.run(callee, top);
+                            self.depth -= 1;
+                            v
+                        }
+                        Method::Builtin(..) => {
+                            let mut argv = std::mem::take(&mut self.scratch);
+                            argv.clear();
+                            argv.extend(args.iter().map(|a| reg!(a.0)));
+                            let v = self.call(m, r, &argv, top);
+                            self.scratch = argv;
+                            v
+                        }
+                    }
+                }
+                Op::DefineMethod(mid, func) => {
+                    self.methods.insert((ClassId::OBJECT, mid), Method::Func(func));
+                    self.serial += 1;
+                    continue;
+                }
+                Op::GetConstant(_, name) => match self.constants.get(&name) {
+                    Some(&v) => Ok(v),
+                    None => err(ClassId::NAME_ERROR, format!("uninitialized constant {}", name.name())),
+                },
+                Op::Raise(v) => Err(self.error_from(reg!(v))),
+            };
+            match r {
+                Ok(v) => {
+                    let (Op::Plus(d, ..) | Op::Minus(d, ..) | Op::Mult(d, ..) | Op::Lt(d, ..) | Op::Le(d, ..) | Op::Gt(d, ..) | Op::Ge(d, ..) | Op::Eq(d, ..) | Op::Send(d, ..) | Op::GetConstant(d, _)) = op
+                    else {
+                        unreachable!()
+                    };
+                    reg!(d) = v;
+                }
+                // To the handler of this op, or out of the function.
+                Err(e) => match code.handler(pc - 1) {
+                    Some(h) => {
+                        let exc = self.exception_value(e);
+                        reg!(h.exc) = exc;
+                        pc = h.target as usize;
+                    }
+                    None => return Err(e),
+                },
             }
-            blk = target;
         }
     }
 
