@@ -226,14 +226,25 @@ impl<'p> Vm<'p> {
     /// Runs the top level of the script `file`.
     pub fn run_main(&mut self, file: &str) -> std::result::Result<Value, Uncaught> {
         self.file = file.to_string();
-        let code = &self.prog.codes[0];
-        self.reserve((code.nregs + code.nenv) as usize);
-        self.regs[0] = self.main;
-        let r = self.run(FuncId(0), 0, Frame { blk: NO_BLOCK, home: 0, own: NO_BLOCK, method: None });
+        let mut r = Ok(Value::NIL);
+        for &main in &self.prog.mains {
+            let code = &self.prog.codes[main.0 as usize];
+            self.reserve((code.nregs + code.nenv) as usize);
+            self.regs[0] = self.main;
+            r = self.run(main, 0, Frame { blk: NO_BLOCK, home: 0, own: NO_BLOCK, method: None });
+            if r.is_err() {
+                break;
+            }
+        }
         self.out.flush().ok();
         r.map_err(|e| {
             let class = if e.jump.is_some() { "LocalJumpError".to_string() } else { self.classes[e.class.0 as usize].name.clone() };
-            let backtrace = e.backtrace.iter().map(|p| format!("{}:{}:in '{}'", self.file, p.line.unwrap_or(0), p.label)).collect();
+            let files = &self.prog.files;
+            let backtrace = e.backtrace.iter().map(|p| {
+                let (file, line) = p.at.unwrap_or((crate::compile::SCRIPT, 0));
+                format!("{}:{line}:in '{}'", files[file as usize], p.label)
+            });
+            let backtrace = backtrace.collect();
             Uncaught { class, msg: e.msg, backtrace }
         })
     }
@@ -569,10 +580,21 @@ impl<'p> Vm<'p> {
         match m {
             Method::Func(id, owner, mid) => {
                 let code = &self.prog.codes[id.0 as usize];
-                Self::check_arity(a.argc, code.nrequired, code.nparams)?;
-                self.enter()?;
                 self.reserve(a.at + (code.nregs + code.nenv) as usize);
-                self.regs[a.top()..a.at + 1 + code.nparams as usize].fill(Value::UNDEF);
+                if code.rest {
+                    // The arguments past the positional parameters become an Array.
+                    let fixed = code.nparams as usize - 1;
+                    Self::check_arity(a.argc, code.nrequired, u32::MAX)?;
+                    let extra = self.regs[a.at + 1 + fixed.min(a.argc)..a.top()].to_vec();
+                    if a.argc < fixed {
+                        self.regs[a.top()..a.at + 1 + fixed].fill(Value::UNDEF);
+                    }
+                    self.regs[a.at + 1 + fixed] = self.new_array(extra);
+                } else {
+                    Self::check_arity(a.argc, code.nrequired, code.nparams)?;
+                    self.regs[a.top()..a.at + 1 + code.nparams as usize].fill(Value::UNDEF);
+                }
+                self.enter()?;
                 let r = self.run(id, a.at, Frame { blk: a.blk, home: a.at, own: NO_BLOCK, method: (owner != NO_CLASS).then_some((owner, mid)) });
                 self.depth -= 1;
                 r
@@ -582,7 +604,7 @@ impl<'p> Vm<'p> {
                 // A builtin is a frame of the backtrace too (`raise` is not).
                 match r {
                     Err(mut e) if e.jump.is_none() && mid != self.raise_sym => {
-                        e.backtrace.push(Place { label: self.method_label(owner, mid), line: None, base: usize::MAX });
+                        e.backtrace.push(Place { label: self.method_label(owner, mid), at: None, base: usize::MAX });
                         Err(e)
                     }
                     r => r,
@@ -613,18 +635,32 @@ impl<'p> Vm<'p> {
         self.call(m, recv, args, blk, top)
     }
 
-    /// Calls the block `h`: missing arguments are nil, extra ones are dropped.
+    /// Calls the block `h`: missing arguments are nil, extra ones are dropped, and one Array
+    /// given to a block of several parameters is its elements.
     fn invoke_block(&mut self, h: Blk, args: &[Value], top: usize) -> Result {
         if h == NO_BLOCK {
             return err(ClassId::LOCAL_JUMP_ERROR, "no block given (yield)");
         }
         let br = self.blocks[h as usize];
         let code = &self.prog.codes[br.func.0 as usize];
+        let spread;
+        let args = match args {
+            [one] if code.nparams > 1 && self.array(*one).is_some() => {
+                spread = self.array(*one).unwrap().clone();
+                &spread[..]
+            }
+            _ => args,
+        };
         self.reserve(top + (code.nregs + code.nenv) as usize);
         self.regs[top] = br.self_v;
-        for i in 0..code.nparams as usize {
+        let fixed = code.nparams as usize - code.rest as usize;
+        for i in 0..fixed {
             let missing = if i < code.nrequired as usize { Value::NIL } else { Value::UNDEF };
             self.regs[top + 1 + i] = args.get(i).copied().unwrap_or(missing);
+        }
+        if code.rest {
+            let extra = args.get(fixed..).unwrap_or(&[]).to_vec();
+            self.regs[top + 1 + fixed] = self.new_array(extra);
         }
         self.regs[top + code.nregs as usize] = Value::fixnum(br.env as i64).unwrap();
         self.enter()?;
@@ -641,7 +677,7 @@ impl<'p> Vm<'p> {
     /// `block` or else the block `pass`.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    fn call_site(&mut self, m: Method, recv: Value, args: &[bassan::Value], block: Option<FuncId>, pass: Blk, base: usize, env: usize, top: usize, fr: Frame) -> Result {
+    fn call_site(&mut self, m: Method, recv: Value, args: &[bassan::Value], block: Option<FuncId>, pass: Blk, base: usize, env: usize, top: usize, fr: Frame, splat: bool) -> Result {
         let blk = match block {
             Some(func) => {
                 self.blocks.push(BlockRef { func, self_v: self.regs[base], env, outer: fr.blk, home: fr.home, method: fr.method });
@@ -650,12 +686,20 @@ impl<'p> Vm<'p> {
             None => pass,
         };
         // The receiver and the arguments go to the callee's frame (a builtin's `Args`).
-        self.reserve(top + 1 + args.len());
+        let argc = if splat {
+            let elems = self.array(self.regs[base + args[0].index()]).expect("a splat that is not an Array").clone();
+            self.reserve(top + 1 + elems.len());
+            self.regs[top + 1..top + 1 + elems.len()].copy_from_slice(&elems);
+            elems.len()
+        } else {
+            self.reserve(top + 1 + args.len());
+            for (i, a) in args.iter().enumerate() {
+                self.regs[top + 1 + i] = self.regs[base + a.index()];
+            }
+            args.len()
+        };
         self.regs[top] = recv;
-        for (i, a) in args.iter().enumerate() {
-            self.regs[top + 1 + i] = self.regs[base + a.index()];
-        }
-        let v = self.invoke(m, Args { at: top, argc: args.len(), blk });
+        let v = self.invoke(m, Args { at: top, argc, blk });
         if block.is_none() {
             return v;
         }
@@ -768,12 +812,12 @@ impl<'p> Vm<'p> {
         if e.jump.is_none() {
             // The line of the builtins it came through, and this frame unless it is there from
             // before (an exception rescued here and raised again keeps its first line).
-            let line = code.lines[pc];
-            for p in e.backtrace.iter_mut().rev().take_while(|p| p.line.is_none()) {
-                p.line = Some(line);
+            let at = Some((code.file, code.lines[pc]));
+            for p in e.backtrace.iter_mut().rev().take_while(|p| p.at.is_none()) {
+                p.at = at;
             }
             if !e.backtrace.iter().any(|p| p.base == base) {
-                e.backtrace.push(Place { label: self.frame_label(id, fr), line: Some(line), base });
+                e.backtrace.push(Place { label: self.frame_label(id, fr), at, base });
             }
         }
         match code.handler(pc) {
@@ -822,13 +866,13 @@ impl<'p> Vm<'p> {
                     self.caches[site as usize] = Cache { serial: self.serial, class, method: m };
                     m
                 };
-                (d, self.call_site(m, r, s.args.get(pool), s.block, NO_BLOCK, base, env, top, fr)?)
+                (d, self.call_site(m, r, s.args.get(pool), s.block, NO_BLOCK, base, env, top, fr, s.splat)?)
             }
             Op::Super(d, site) => {
                 let s = prog.sites[site as usize];
                 let r = reg!(0);
                 let m = self.find_super(r, fr.method)?;
-                (d, self.call_site(m, r, s.args.get(pool), s.block, fr.blk, base, env, top, fr)?)
+                (d, self.call_site(m, r, s.args.get(pool), s.block, fr.blk, base, env, top, fr, false)?)
             }
             Op::InvokeBlock(d, start, len) => {
                 let mut argv = std::mem::take(&mut self.scratch);
@@ -887,6 +931,44 @@ impl<'p> Vm<'p> {
                     if self.string_bytes(s).is_some() { (d, s) } else { (d, self.new_string(self.any_to_s(reg!(v)).into_bytes())) }
                 }
             }
+            Op::NewArray(d, start, len) => {
+                let elems = pool[start as usize..(start + len) as usize].iter().map(|a| reg!(a.0)).collect();
+                (d, self.new_array(elems))
+            }
+            Op::SplatArray(d, v) => {
+                let x = reg!(v);
+                let elems = match self.array(x) {
+                    Some(a) => a.clone(),
+                    None if x == Value::NIL => Vec::new(),
+                    None => match &self.heap_body(x) {
+                        Some(Body::Range(..)) => self.range_to_vec(x)?,
+                        _ => vec![x],
+                    },
+                };
+                (d, self.new_array(elems))
+            }
+            Op::ConcatArray(d, a, b) => {
+                let mut elems = self.array(reg!(a)).unwrap().clone();
+                elems.extend_from_slice(self.array(reg!(b)).unwrap());
+                (d, self.new_array(elems))
+            }
+            Op::ToArray(d, v) => {
+                let x = reg!(v);
+                if self.array(x).is_some() { (d, x) } else { (d, self.new_array(vec![x])) }
+            }
+            Op::ArrayElement(d, v, i) => (d, self.array(reg!(v)).unwrap().get(i as usize).copied().unwrap_or(Value::NIL)),
+            Op::ArrayRest(d, v, i) => {
+                let elems = self.array(reg!(v)).unwrap().get(i as usize..).unwrap_or(&[]).to_vec();
+                (d, self.new_array(elems))
+            }
+            Op::NewRange(d, b, e) | Op::NewRangeExclusive(d, b, e) => {
+                let (b, e) = (reg!(b), reg!(e));
+                let ok = |v: Value| v.is_fixnum() || v == Value::NIL || self.string_bytes(v).is_some();
+                if !(ok(b) && ok(e)) && !self.object_ranges_ok(b, e) {
+                    return err(ClassId::ARGUMENT_ERROR, "bad value for range");
+                }
+                (d, self.heap.alloc(Object::new(ClassId::RANGE, Body::Range(b, e, matches!(op, Op::NewRangeExclusive(..))))))
+            }
             Op::GetInstanceVariable(d, name) => (d, self.get_ivar(reg!(0), name)),
             Op::SetInstanceVariable(name, v) => {
                 self.set_ivar(reg!(0), name, reg!(v))?;
@@ -936,6 +1018,38 @@ impl<'p> Vm<'p> {
             _ => None,
         }
     }
+
+    pub(crate) fn new_array(&mut self, elems: Vec<Value>) -> Value { self.heap.alloc(Object::new(ClassId::ARRAY, Body::Array(elems))) }
+
+    pub(crate) fn array(&self, v: Value) -> Option<&Vec<Value>> {
+        match self.heap_body(v) {
+            Some(Body::Array(a)) => Some(a),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn array_mut(&mut self, v: Value) -> &mut Vec<Value> {
+        match &mut self.heap.get_mut(v).body {
+            Body::Array(a) => a,
+            _ => unreachable!("not an Array"),
+        }
+    }
+
+    /// The body of a heap object (`None` for an immediate).
+    pub(crate) fn heap_body(&self, v: Value) -> Option<&Body> { v.is_object().then(|| &self.heap.get(v).body) }
+
+    /// The elements of a Range of Integers.
+    pub(crate) fn range_to_vec(&self, r: Value) -> Result<Vec<Value>> {
+        let Some(Body::Range(b, e, excl)) = self.heap_body(r) else { unreachable!() };
+        if !b.is_fixnum() || !e.is_fixnum() {
+            return err(ClassId::TYPE_ERROR, "can't iterate a Range of something other than Integers (not implemented)");
+        }
+        let end = e.as_fixnum() - *excl as i64;
+        Ok((b.as_fixnum()..=end).map(|i| Value::fixnum(i).unwrap()).collect())
+    }
+
+    /// A Range of objects: both must be of one class (that has `<=>`, which is not checked).
+    fn object_ranges_ok(&self, b: Value, e: Value) -> bool { b.is_object() && e.is_object() && self.class_of(b) == self.class_of(e) }
 
     /// `#<Foo>`: what Kernel#to_s gives.
     pub(crate) fn any_to_s(&self, v: Value) -> String { format!("#<{}>", self.class_name(self.real_class(self.class_of(v)))) }

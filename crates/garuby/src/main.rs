@@ -31,9 +31,15 @@ fn main() {
     if let Some(e) = pr.errors.first() {
         die(&format!("{file}:{}: {} (SyntaxError)", pr.line_of(e.loc.start), e.msg));
     }
-    let prog = match compile::compile(&pr) {
+    let prelude_opts = prism::ParseOpts { filepath: b"<internal:prelude>", line: 1, scopes: vec![], main_script: false, frozen_string_literal: 0, encoding: b"" };
+    let prelude = prism::parse(include_bytes!("prelude.rb"), &prelude_opts);
+    if let Some(e) = prelude.errors.first() {
+        panic!("<internal:prelude>:{}: {}", prelude.line_of(e.loc.start), e.msg);
+    }
+    let prog = match compile::compile(&prelude, &pr, &file) {
         Ok(p) => p,
-        Err(e) => die(&format!("{file}:{}: {}", e.line, e.msg)),
+        Err((compile::PRELUDE, e)) => panic!("<internal:prelude>:{}: {}", e.line, e.msg),
+        Err((_, e)) => die(&format!("{file}:{}: {}", e.line, e.msg)),
     };
     if dump {
         print!("{prog}");

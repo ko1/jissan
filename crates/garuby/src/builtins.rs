@@ -10,6 +10,7 @@ use std::cmp::Ordering;
 use std::io::Write;
 
 pub fn define(vm: &mut Vm) {
+    crate::array::define(vm);
     kernel(vm);
     classes(vm);
     integer(vm);
@@ -24,12 +25,8 @@ fn kernel(vm: &mut Vm) {
             writeln!(vm.out).ok();
         }
         for i in 0..a.argc {
-            let s = to_s(vm, vm.arg(&a, i), a.top())?;
-            let bytes = vm.string_bytes(s).unwrap().to_vec();
-            vm.out.write_all(&bytes).ok();
-            if !bytes.ends_with(b"\n") {
-                vm.out.write_all(b"\n").ok();
-            }
+            let x = vm.arg(&a, i);
+            puts(vm, x, a.top())?;
         }
         Ok(Value::NIL)
     });
@@ -51,9 +48,23 @@ fn kernel(vm: &mut Vm) {
         match a.argc {
             0 => Ok(Value::NIL),
             1 => Ok(vm.arg(&a, 0)),
-            _ => err(ClassId::NOT_IMPLEMENTED_ERROR, "p with several arguments returns an Array, which is not implemented"),
+            n => {
+                let all = (0..n).map(|i| vm.arg(&a, i)).collect();
+                Ok(vm.new_array(all))
+            }
         }
     });
+    let send: Builtin = |vm, a| {
+        if a.argc == 0 {
+            return err(ClassId::ARGUMENT_ERROR, "no method name given");
+        }
+        let name = vm.name_arg(&a, 0)?;
+        let args: Vec<Value> = (1..a.argc).map(|i| vm.arg(&a, i)).collect();
+        vm.send_with_block(vm.recv(&a), name, &args, a.blk, a.top())
+    };
+    vm.def(kernel, "send", -1, send);
+    vm.def(kernel, "__send__", -1, send);
+    vm.def(kernel, "public_send", -1, send);
     vm.def(kernel, "raise", -1, |vm, a| {
         let e = match a.argc {
             0 => return err(ClassId::RUNTIME_ERROR, ""),
@@ -228,7 +239,9 @@ fn classes(vm: &mut Vm) {
             Body::Exception(ExceptionData { msg: vm.class_name(c).to_string(), backtrace: Vec::new(), jump: None })
         } else if vm.subclass_of(c, ClassId::STRING) {
             Body::String(Vec::new())
-        } else if [ClassId::INTEGER, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS, ClassId::CLASS, ClassId::MODULE].iter().any(|&b| vm.subclass_of(c, b)) {
+        } else if vm.subclass_of(c, ClassId::ARRAY) {
+            Body::Array(Vec::new())
+        } else if [ClassId::INTEGER, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS, ClassId::CLASS, ClassId::MODULE, ClassId::RANGE].iter().any(|&b| vm.subclass_of(c, b)) {
             return err(ClassId::NO_METHOD_ERROR, format!("undefined method 'new' for class {}", vm.class_name(c)));
         } else {
             Body::Plain
@@ -506,6 +519,31 @@ fn string_mut<'a>(vm: &'a mut Vm, v: Value) -> &'a mut Vec<u8> {
         Body::String(b) => b,
         _ => unreachable!("not a String"),
     }
+}
+
+/// Kernel#puts of one value: an Array is each of its elements (in order, read again after each).
+fn puts(vm: &mut Vm, x: Value, top: usize) -> Result<()> {
+    if vm.array(x).is_some() {
+        vm.push_root(x);
+        let mut i = 0;
+        let r = loop {
+            let arr = vm.roots[vm.roots.len() - 1];
+            let Some(&e) = vm.array(arr).unwrap().get(i) else { break Ok(()) };
+            if let Err(e) = puts(vm, e, top) {
+                break Err(e);
+            }
+            i += 1;
+        };
+        vm.pop_root();
+        return r;
+    }
+    let s = to_s(vm, x, top)?;
+    let bytes = vm.string_bytes(s).unwrap().to_vec();
+    vm.out.write_all(&bytes).ok();
+    if !bytes.ends_with(b"\n") {
+        vm.out.write_all(b"\n").ok();
+    }
+    Ok(())
 }
 
 /// `v.to_s` as a String object (`#<Foo>` if `to_s` does not give a String).

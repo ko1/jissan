@@ -30,14 +30,22 @@ pub struct FuncInfo {
     /// How many blocks deep the function is (0: not a block).  A block's name is the name of
     /// the method or body it is in.
     pub block_level: u32,
+    /// The last parameter is `*rest`.
+    pub rest: bool,
+    /// The source file (an index into `Program::files`).
+    pub file: u32,
 }
 
-/// A parameter: its name (`None` is `it`) and the default of an optional one.
-type Param<'a> = (Option<Cst>, Option<&'a Node>);
+/// A parameter: its name (`None` is `it`, or an anonymous `*`), the default of an optional
+/// one, and whether it is `*rest`.
+type Param<'a> = (Option<Cst>, Option<&'a Node>, bool);
 
 pub struct Program {
-    /// `funcs[0]` is the top level.
     pub funcs: Vec<Func<Insn>>,
+    /// The top levels to run, in order: the prelude's, then the script's.
+    pub mains: Vec<FuncId>,
+    /// The source files: the prelude, then the script.
+    pub files: Vec<String>,
     pub infos: Vec<FuncInfo>,
     /// `codes[i]` is the executable form of `funcs[i]`.
     pub codes: Vec<Code>,
@@ -51,7 +59,8 @@ pub struct Program {
 
 impl std::fmt::Display for Program {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        for (i, (func, info)) in self.funcs.iter().zip(&self.infos).enumerate() {
+        // The script's functions (not the prelude's).
+        for (i, (func, info)) in self.funcs.iter().zip(&self.infos).enumerate().filter(|(_, (_, info))| info.file == SCRIPT) {
             writeln!(f, "; func{i}: {} values, environment {}\n{func}", func.num_values, info.nenv)?;
         }
         Ok(())
@@ -66,22 +75,35 @@ pub struct CompileError {
 
 type Result<T> = std::result::Result<T, CompileError>;
 
-pub fn compile(pr: &ParseResult) -> Result<Program> {
-    let mut c = Compiler { pr, funcs: Vec::new(), ncaches: 0, envs: Vec::new(), strings: Vec::new() };
-    let Kind::ProgramNode { locals, statements } = &pr.root.kind else { panic!("the root is not a ProgramNode") };
-    let main = c.new_func();
-    let f = c.function("<main>", Scope::Method, 0, Definee::Object, &[], locals, Some(statements))?;
-    c.funcs[main.0 as usize] = Some(f);
+/// `Program::files` index of the prelude and of the script.
+pub const PRELUDE: u32 = 0;
+pub const SCRIPT: u32 = 1;
+
+/// Compiles the prelude and the script `file` into one program.
+pub fn compile(prelude: &ParseResult, script: &ParseResult, file: &str) -> std::result::Result<Program, (u32, CompileError)> {
+    let mut c = Compiler { pr: prelude, file: PRELUDE, funcs: Vec::new(), ncaches: 0, envs: Vec::new(), strings: Vec::new() };
+    let mut mains = Vec::new();
+    for (i, pr) in [prelude, script].into_iter().enumerate() {
+        c.pr = pr;
+        c.file = i as u32;
+        let Kind::ProgramNode { locals, statements } = &pr.root.kind else { panic!("the root is not a ProgramNode") };
+        let main = c.new_func();
+        let f = c.function("<main>", Scope::Method, 0, Definee::Object, &[], locals, Some(statements)).map_err(|e| (i as u32, e))?;
+        c.funcs[main.0 as usize] = Some(f);
+        mains.push(main);
+    }
     let (funcs, infos): (Vec<Func<Insn>>, Vec<FuncInfo>) = c.funcs.into_iter().map(Option::unwrap).unzip();
     let mut tables = Tables { sites: vec![None; c.ncaches as usize], class_defs: Vec::new() };
     let codes = funcs.iter().zip(&infos).map(|(f, i)| lower(f, i, &mut tables)).collect();
     // A send in code that nothing reaches was dropped by the builder: its site stays unused.
-    let unused = SendSite { mid: Sym(0), args: Default::default(), vcall: false, block: None };
-    Ok(Program { funcs, infos, codes, sites: tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect(), class_defs: tables.class_defs, strings: c.strings })
+    let unused = SendSite { mid: Sym(0), args: Default::default(), vcall: false, block: None, splat: false };
+    Ok(Program { funcs, mains, files: vec!["<internal:prelude>".to_string(), file.to_string()], infos, codes, sites: tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect(), class_defs: tables.class_defs, strings: c.strings })
 }
 
 struct Compiler<'a> {
     pr: &'a ParseResult,
+    /// The file being compiled (`PRELUDE` or `SCRIPT`).
+    file: u32,
     funcs: Vec<Option<(Func<Insn>, FuncInfo)>>,
     ncaches: u32,
     /// The environments of the scopes around the code being compiled, innermost last: the
@@ -221,8 +243,9 @@ impl<'a> Compiler<'a> {
         if let Err(errs) = bassan::verify(&f) {
             panic!("compiler bug: invalid BASSAN\n{}\n{f}", errs.join("\n"));
         }
-        let nrequired = params.iter().take_while(|p| p.1.is_none()).count() as u32;
-        Ok((f, FuncInfo { nenv, block: scope == Scope::Block, nrequired, block_level }))
+        let nrequired = params.iter().take_while(|p| p.1.is_none() && !p.2).count() as u32;
+        let rest = params.last().is_some_and(|p| p.2);
+        Ok((f, FuncInfo { nenv, block: scope == Scope::Block, nrequired, block_level, rest, file: self.file }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -248,7 +271,7 @@ impl<'a> Compiler<'a> {
             retry: None,
         };
         let nil = cx.nil();
-        if let Some(i) = params.iter().position(|p| p.0.is_none()) {
+        if let Some(i) = params.iter().position(|p| p.0.is_none() && !p.2) {
             let var = cx.temp();
             let p = cx.b.param(1 + i);
             cx.b.def_var(var, p);
@@ -269,7 +292,7 @@ impl<'a> Compiler<'a> {
             }
         }
         // The default of each optional parameter that was not given, in order.
-        for (i, &(name, default)) in params.iter().enumerate() {
+        for (i, &(name, default, _)) in params.iter().enumerate() {
             let (Some(name), Some(default)) = (name, default) else { continue };
             let p = cx.b.param(1 + i);
             let missing = cx.ins(|d| Insn::ArgumentMissing(d, p));
@@ -289,26 +312,34 @@ impl<'a> Compiler<'a> {
         Ok(cx.b.finish())
     }
 
-    /// The parameters of a method or block (`ParametersNode`): required ones, then optional ones.
+    /// The parameters of a method or block (`ParametersNode`): required ones, optional ones,
+    /// then `*rest`.
     fn params(&self, p: &'a Node) -> Result<Vec<Param<'a>>> {
         let Kind::ParametersNode { requireds, optionals, rest, posts, keywords, keyword_rest, block } = &p.kind else {
             return self.unsupported(p, pa::kind_name(&p.kind));
         };
-        if rest.is_some() || !posts.is_empty() || !keywords.is_empty() || keyword_rest.is_some() || block.is_some() {
-            return self.unsupported(p, "parameters other than required and optional ones");
+        if !posts.is_empty() || !keywords.is_empty() || keyword_rest.is_some() || block.is_some() {
+            return self.unsupported(p, "parameters other than required, optional and *rest ones");
         }
         let mut out = Vec::new();
         for r in requireds {
             match &r.kind {
-                Kind::RequiredParameterNode { name } => out.push((Some(*name), None)),
+                Kind::RequiredParameterNode { name } => out.push((Some(*name), None, false)),
                 k => return self.unsupported(r, pa::kind_name(k)),
             }
         }
         for o in optionals {
             match &o.kind {
-                Kind::OptionalParameterNode { name, value } => out.push((Some(*name), Some(&**value))),
+                Kind::OptionalParameterNode { name, value } => out.push((Some(*name), Some(&**value), false)),
                 k => return self.unsupported(o, pa::kind_name(k)),
             }
+        }
+        match rest.as_deref() {
+            None => {}
+            Some(Node { kind: Kind::RestParameterNode { name }, .. }) => out.push((*name, None, true)),
+            // `|a, |`: the block takes the elements of one Array argument, as with `|a, *|`.
+            Some(Node { kind: Kind::ImplicitRestNode, .. }) => out.push((None, None, true)),
+            Some(r) => return self.unsupported(r, pa::kind_name(&r.kind)),
         }
         Ok(out)
     }
@@ -332,9 +363,9 @@ impl<'a> Compiler<'a> {
             },
             Some(Node { kind: Kind::NumberedParametersNode { maximum }, .. }) => (1..=*maximum)
                 .map(|i| locals.iter().copied().find(|&l| self.name(l) == format!("_{i}")).expect("a numbered parameter that is not a local"))
-                .map(|l| (Some(l), None))
+                .map(|l| (Some(l), None, false))
                 .collect(),
-            Some(Node { kind: Kind::ItParametersNode, .. }) => vec![(None, None)],
+            Some(Node { kind: Kind::ItParametersNode, .. }) => vec![(None, None, false)],
             Some(p) => return self.unsupported(p, pa::kind_name(&p.kind)),
         };
         let id = self.new_func();
@@ -385,6 +416,97 @@ impl<'a> Compiler<'a> {
             }
         } as u32;
         cx.ins(|d| Insn::NewString(d, i))
+    }
+
+    /// The arguments of a call: the values, or (`true`) one Array of them if one is `*x`.
+    fn call_args(&mut self, cx: &mut Cx<'a>, a: Option<&'a Node>) -> Result<(Vec<Value>, bool)> {
+        if let Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) = a
+            && arguments.iter().any(|x| matches!(x.kind, Kind::SplatNode { .. }))
+        {
+            return Ok((vec![self.array_of(cx, arguments)?], true));
+        }
+        Ok((self.args(cx, a)?, false))
+    }
+
+    /// A new Array of the values of `elements`, some of them `*x`.
+    fn array_of(&mut self, cx: &mut Cx<'a>, elements: &'a [Node]) -> Result<Value> {
+        let mut acc: Option<Value> = None;
+        let mut chunk = Vec::new();
+        let concat = |cx: &mut Cx, acc: Option<Value>, x: Value| match acc {
+            None => x,
+            Some(a) => cx.ins(|d| Insn::ConcatArray(d, a, x)),
+        };
+        for e in elements {
+            match &e.kind {
+                Kind::SplatNode { expression: Some(x) } => {
+                    if !chunk.is_empty() {
+                        let list = cx.b.list(&std::mem::take(&mut chunk));
+                        let arr = cx.ins(|d| Insn::NewArray(d, list));
+                        acc = Some(concat(cx, acc, arr));
+                    }
+                    let v = self.expr(cx, x)?;
+                    let s = cx.ins(|d| Insn::SplatArray(d, v));
+                    acc = Some(concat(cx, acc, s));
+                }
+                Kind::SplatNode { expression: None } => return self.unsupported(e, "an anonymous *"),
+                Kind::KeywordHashNode { .. } | Kind::BlockArgumentNode { .. } => return self.unsupported(e, pa::kind_name(&e.kind)),
+                _ => chunk.push(self.expr(cx, e)?),
+            }
+        }
+        if !chunk.is_empty() || acc.is_none() {
+            let list = cx.b.list(&chunk);
+            let arr = cx.ins(|d| Insn::NewArray(d, list));
+            acc = Some(concat(cx, acc, arr));
+        }
+        Ok(acc.unwrap())
+    }
+
+    /// Assigns the elements of the Array `arr` to the targets of a multiple assignment.
+    fn destructure(&mut self, cx: &mut Cx<'a>, arr: Value, lefts: &'a [Node], rest: Option<&'a Node>, rights: &'a [Node]) -> Result<()> {
+        if let Some(r) = rights.first() {
+            return self.unsupported(r, "targets after *rest in a multiple assignment");
+        }
+        for (i, t) in lefts.iter().enumerate() {
+            let e = cx.ins(|d| Insn::ArrayElement(d, arr, i as u32));
+            self.assign_target(cx, t, e)?;
+        }
+        match rest {
+            Some(Node { kind: Kind::SplatNode { expression: Some(t) }, .. }) => {
+                let n = lefts.len() as u32;
+                let r = cx.ins(|d| Insn::ArrayRest(d, arr, n));
+                self.assign_target(cx, t, r)?;
+            }
+            Some(Node { kind: Kind::SplatNode { expression: None } | Kind::ImplicitRestNode, .. }) | None => {}
+            Some(r) => return self.unsupported(r, pa::kind_name(&r.kind)),
+        }
+        Ok(())
+    }
+
+    fn assign_target(&mut self, cx: &mut Cx<'a>, t: &'a Node, v: Value) -> Result<()> {
+        match &t.kind {
+            Kind::LocalVariableTargetNode { name, depth } => {
+                let loc = self.var(cx, t, *name, *depth)?;
+                self.write(cx, loc, v);
+            }
+            Kind::InstanceVariableTargetNode { name } => self.write(cx, Loc::Ivar(intern(self.name(*name))), v),
+            Kind::GlobalVariableTargetNode { name } => cx.push(Insn::SetGlobal(intern(self.name(*name)), v)),
+            Kind::MultiTargetNode { lefts, rest, rights } => {
+                let arr = cx.ins(|d| Insn::ToArray(d, v));
+                self.destructure(cx, arr, lefts, rest.as_deref(), rights)?;
+            }
+            Kind::CallTargetNode { receiver, name } => {
+                let recv = self.expr(cx, receiver)?;
+                self.send(cx, recv, intern(self.name(*name)), &[v], false, false, None);
+            }
+            Kind::IndexTargetNode { receiver, arguments, block: None } => {
+                let recv = self.expr(cx, receiver)?;
+                let mut args = self.args(cx, arguments.as_deref())?;
+                args.push(v);
+                self.send(cx, recv, intern("[]="), &args, false, false, None);
+            }
+            k => return self.unsupported(t, pa::kind_name(k)),
+        }
+        Ok(())
     }
 
     /// The values of an `ArgumentsNode` (`None`: no arguments).
@@ -466,6 +588,29 @@ impl<'a> Compiler<'a> {
                 }
             }
             Kind::StringNode { unescaped } => Ok(self.string(cx, unescaped)),
+            Kind::ArrayNode { elements } => {
+                if n.flags & pa::ARRAY_NODE_FLAGS_CONTAINS_SPLAT != 0 {
+                    return self.array_of(cx, elements);
+                }
+                let mut vals = Vec::with_capacity(elements.len());
+                for e in elements {
+                    vals.push(self.expr(cx, e)?);
+                }
+                let list = cx.b.list(&vals);
+                Ok(cx.ins(|d| Insn::NewArray(d, list)))
+            }
+            Kind::RangeNode { left, right } => {
+                let begin = self.opt(cx, left.as_deref())?;
+                let end = self.opt(cx, right.as_deref())?;
+                let exclusive = n.flags & pa::RANGE_FLAGS_EXCLUDE_END != 0;
+                Ok(cx.ins(|dst| Insn::NewRange { dst, begin, end, exclusive }))
+            }
+            Kind::MultiWriteNode { lefts, rest, rights, value } => {
+                let v = self.expr(cx, value)?;
+                let arr = cx.ins(|d| Insn::ToArray(d, v));
+                self.destructure(cx, arr, lefts, rest.as_deref(), rights)?;
+                Ok(v)
+            }
             Kind::InterpolatedStringNode { parts } => {
                 let mut vals = Vec::with_capacity(parts.len());
                 for p in parts {
@@ -712,12 +857,16 @@ impl<'a> Compiler<'a> {
                     Some(r) => self.expr(cx, r)?,
                     None => cx.self_v,
                 };
-                let args = self.args(cx, arguments.as_deref())?;
+                let (args, splat) = self.call_args(cx, arguments.as_deref())?;
                 let block = match block.as_deref() {
                     Some(b) => Some(self.block(cx, b)?),
                     None => None,
                 };
                 let name = self.name(*name);
+                if splat {
+                    let vcall = false;
+                    return Ok(self.send_full(cx, recv, intern(name), &args, false, vcall, block, true));
+                }
                 if block.is_none() && args.is_empty() {
                     if receiver.is_some() && name == "!" {
                         return Ok(cx.ins(|d| Insn::Not(d, recv)));
@@ -736,6 +885,12 @@ impl<'a> Compiler<'a> {
     /// `recv.mid(args) { block }`; `binop`: an operator with its own instruction may use it.
     #[allow(clippy::too_many_arguments)]
     fn send(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], binop: bool, vcall: bool, block: Option<FuncId>) -> Value {
+        self.send_full(cx, recv, mid, args, binop, vcall, block, false)
+    }
+
+    /// `send`; `splat`: `args` is one Array whose elements are the arguments.
+    #[allow(clippy::too_many_arguments)]
+    fn send_full(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], binop: bool, vcall: bool, block: Option<FuncId>, splat: bool) -> Value {
         if binop && block.is_none() && args.len() == 1 && let Some(op) = BinaryOp::from_sym(mid) {
             let (a, b) = (recv, args[0]);
             return cx.ins(|d| Insn::Binary(op, d, a, b));
@@ -743,7 +898,7 @@ impl<'a> Compiler<'a> {
         let args = cx.b.list(args);
         let cache = self.ncaches;
         self.ncaches += 1;
-        cx.ins(|dst| Insn::Send { dst, recv, mid, args, cache, vcall, block })
+        cx.ins(|dst| Insn::Send { dst, recv, mid, args, cache, vcall, block, splat })
     }
 
     fn and_or(&mut self, cx: &mut Cx<'a>, left: &'a Node, right: &'a Node, and: bool) -> Result<Value> {

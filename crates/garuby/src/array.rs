@@ -1,0 +1,717 @@
+//! Array and Range methods written in Rust (the Enumerable ones are in prelude.rb).  A method
+//! that calls Ruby code (`yield`, `==`, `<=>`, `inspect`) reads the receiver again after each
+//! call, and keeps other heap values in `Vm::roots` (docs/gc.md).
+
+use crate::heap::{Body, Object};
+use crate::insn::intern;
+use crate::value::{ClassId, Value};
+use crate::vm::{Args, Builtin, NO_BLOCK, Result, Vm, err};
+use std::cmp::Ordering;
+
+pub fn define(vm: &mut Vm) {
+    array(vm);
+    range(vm);
+}
+
+/// The elements of the receiver (a copy).
+fn elems(vm: &Vm, a: &Args) -> Vec<Value> { vm.array(vm.recv(a)).unwrap().clone() }
+
+fn len(vm: &Vm, v: Value) -> usize { vm.array(v).unwrap().len() }
+
+fn int(vm: &Vm, v: Value) -> Result<i64> {
+    if v.is_fixnum() {
+        return Ok(v.as_fixnum());
+    }
+    err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", crate::builtins::operand_name(vm, v)))
+}
+
+/// A Ruby index (negative from the end) into a length: `None` if it is out of range.
+fn index(i: i64, len: usize) -> Option<usize> {
+    let i = if i < 0 { i + len as i64 } else { i };
+    (0..len as i64).contains(&i).then_some(i as usize)
+}
+
+fn array(vm: &mut Vm) {
+    let class = ClassId::ARRAY;
+    vm.def(class, "initialize", -1, |vm, a| {
+        let n = if a.argc > 0 { int(vm, vm.arg(&a, 0))? } else { 0 };
+        if n < 0 {
+            return err(ClassId::ARGUMENT_ERROR, "negative array size");
+        }
+        if a.blk != NO_BLOCK {
+            for i in 0..n {
+                let v = vm.yield_block(&a, &[Value::fixnum(i).unwrap()])?;
+                vm.array_mut(vm.recv(&a)).push(v);
+            }
+        } else {
+            let fill = if a.argc > 1 { vm.arg(&a, 1) } else { Value::NIL };
+            *vm.array_mut(vm.recv(&a)) = vec![fill; n as usize];
+        }
+        Ok(Value::NIL)
+    });
+    let size: Builtin = |vm, a| Ok(Value::fixnum(len(vm, vm.recv(&a)) as i64).unwrap());
+    vm.def(class, "size", 0, size);
+    vm.def(class, "length", 0, size);
+    vm.def(class, "empty?", 0, |vm, a| Ok(Value::bool(len(vm, vm.recv(&a)) == 0)));
+    let aref: Builtin = |vm, a| {
+        let s = vm.recv(&a);
+        let n = len(vm, s);
+        let i = vm.arg(&a, 0);
+        if a.argc == 2 {
+            let (start, count) = (int(vm, i)?, int(vm, vm.arg(&a, 1))?);
+            return Ok(slice(vm, s, start, count));
+        }
+        if let Some(Body::Range(b, e, excl)) = vm.heap_body(i) {
+            let (b, e, excl) = (int(vm, *b)?, *e, *excl);
+            let e = if e == Value::NIL { -1 } else { int(vm, e)? };
+            let b = if b < 0 { b + n as i64 } else { b };
+            let e = if e < 0 { e + n as i64 } else { e } - excl as i64;
+            return Ok(slice(vm, s, b, e - b + 1));
+        }
+        Ok(index(int(vm, i)?, n).map_or(Value::NIL, |i| vm.array(s).unwrap()[i]))
+    };
+    vm.def(class, "[]", -1, aref);
+    vm.def(class, "slice", -1, aref);
+    vm.def(class, "at", 1, |vm, a| {
+        let s = vm.recv(&a);
+        Ok(index(int(vm, vm.arg(&a, 0))?, len(vm, s)).map_or(Value::NIL, |i| vm.array(s).unwrap()[i]))
+    });
+    vm.def(class, "fetch", -1, |vm, a| {
+        let s = vm.recv(&a);
+        let i = int(vm, vm.arg(&a, 0))?;
+        match index(i, len(vm, s)) {
+            Some(i) => Ok(vm.array(s).unwrap()[i]),
+            None if a.argc > 1 => Ok(vm.arg(&a, 1)),
+            None => err(ClassId::INDEX_ERROR, format!("index {i} outside of array bounds: {}...{}", -(len(vm, s) as i64), len(vm, s))),
+        }
+    });
+    vm.def(class, "[]=", 2, |vm, a| {
+        let (s, v) = (vm.recv(&a), vm.arg(&a, 1));
+        let i = int(vm, vm.arg(&a, 0))?;
+        let n = len(vm, s) as i64;
+        let i = if i < 0 { i + n } else { i };
+        if i < 0 {
+            return err(ClassId::INDEX_ERROR, format!("index {} too small for array; minimum: -{n}", i - n));
+        }
+        let arr = vm.array_mut(s);
+        if i as usize >= arr.len() {
+            arr.resize(i as usize + 1, Value::NIL);
+        }
+        arr[i as usize] = v;
+        Ok(v)
+    });
+    let push: Builtin = |vm, a| {
+        let vals: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+        vm.array_mut(vm.recv(&a)).extend(vals);
+        Ok(vm.recv(&a))
+    };
+    vm.def(class, "push", -1, push);
+    vm.def(class, "append", -1, push);
+    vm.def(class, "<<", 1, push);
+    vm.def(class, "pop", 0, |vm, a| Ok(vm.array_mut(vm.recv(&a)).pop().unwrap_or(Value::NIL)));
+    vm.def(class, "shift", 0, |vm, a| {
+        let arr = vm.array_mut(vm.recv(&a));
+        Ok(if arr.is_empty() { Value::NIL } else { arr.remove(0) })
+    });
+    let unshift: Builtin = |vm, a| {
+        let vals: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+        vm.array_mut(vm.recv(&a)).splice(0..0, vals);
+        Ok(vm.recv(&a))
+    };
+    vm.def(class, "unshift", -1, unshift);
+    vm.def(class, "prepend", -1, unshift);
+    vm.def(class, "insert", -1, |vm, a| {
+        let s = vm.recv(&a);
+        let i = int(vm, vm.arg(&a, 0))?;
+        let n = len(vm, s) as i64;
+        let at = if i < 0 { i + n + 1 } else { i }.clamp(0, n.max(i)) as usize;
+        let vals: Vec<Value> = (1..a.argc).map(|k| vm.arg(&a, k)).collect();
+        let arr = vm.array_mut(s);
+        if at > arr.len() {
+            arr.resize(at, Value::NIL);
+        }
+        arr.splice(at..at, vals);
+        Ok(s)
+    });
+    vm.def(class, "concat", -1, |vm, a| {
+        let mut add = Vec::new();
+        for i in 0..a.argc {
+            match vm.array(vm.arg(&a, i)) {
+                Some(o) => add.extend_from_slice(o),
+                None => return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Array", crate::builtins::operand_name(vm, vm.arg(&a, i)))),
+            }
+        }
+        vm.array_mut(vm.recv(&a)).extend(add);
+        Ok(vm.recv(&a))
+    });
+    vm.def(class, "first", -1, |vm, a| {
+        let e = elems(vm, &a);
+        if a.argc == 0 {
+            return Ok(e.first().copied().unwrap_or(Value::NIL));
+        }
+        let n = int(vm, vm.arg(&a, 0))?.max(0) as usize;
+        Ok(vm.new_array(e[..n.min(e.len())].to_vec()))
+    });
+    vm.def(class, "last", -1, |vm, a| {
+        let e = elems(vm, &a);
+        if a.argc == 0 {
+            return Ok(e.last().copied().unwrap_or(Value::NIL));
+        }
+        let n = int(vm, vm.arg(&a, 0))?.max(0) as usize;
+        Ok(vm.new_array(e[e.len().saturating_sub(n)..].to_vec()))
+    });
+    vm.def(class, "each", 0, |vm, a| {
+        need_block(&a, "each")?;
+        let mut i = 0;
+        while let Some(&x) = vm.array(vm.recv(&a)).unwrap().get(i) {
+            vm.yield_block(&a, &[x])?;
+            i += 1;
+        }
+        Ok(vm.recv(&a))
+    });
+    vm.def(class, "each_index", 0, |vm, a| {
+        need_block(&a, "each_index")?;
+        let mut i = 0;
+        while i < len(vm, vm.recv(&a)) {
+            vm.yield_block(&a, &[Value::fixnum(i as i64).unwrap()])?;
+            i += 1;
+        }
+        Ok(vm.recv(&a))
+    });
+    vm.def(class, "map", 0, |vm, a| {
+        need_block(&a, "map")?;
+        let out = vm.new_array(Vec::new());
+        let r = vm.push_root(out);
+        let mut i = 0;
+        let result = loop {
+            let Some(&x) = vm.array(vm.recv(&a)).unwrap().get(i) else { break Ok(()) };
+            match vm.yield_block(&a, &[x]) {
+                Ok(v) => vm.array_mut(vm.root(r)).push(v),
+                Err(e) => break Err(e),
+            }
+            i += 1;
+        };
+        let out = vm.pop_root();
+        result.map(|()| out)
+    });
+    vm.def(class, "to_a", 0, |vm, a| Ok(vm.recv(&a)));
+    vm.def(class, "entries", 0, |vm, a| Ok(vm.recv(&a)));
+    let dup: Builtin = |vm, a| {
+        let e = elems(vm, &a);
+        Ok(vm.new_array(e))
+    };
+    vm.def(class, "dup", 0, dup);
+    vm.def(class, "clone", 0, dup);
+    vm.def(class, "+", 1, |vm, a| {
+        let mut e = elems(vm, &a);
+        match vm.array(vm.arg(&a, 0)) {
+            Some(o) => e.extend_from_slice(o),
+            None => return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Array", crate::builtins::operand_name(vm, vm.arg(&a, 0)))),
+        }
+        Ok(vm.new_array(e))
+    });
+    vm.def(class, "-", 1, |vm, a| {
+        let other = match vm.array(vm.arg(&a, 0)) {
+            Some(o) => o.clone(),
+            None => return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Array", crate::builtins::operand_name(vm, vm.arg(&a, 0)))),
+        };
+        let e: Vec<Value> = elems(vm, &a).into_iter().filter(|x| !other.iter().any(|y| eql(vm, *x, *y))).collect();
+        Ok(vm.new_array(e))
+    });
+    vm.def(class, "*", 1, |vm, a| {
+        let x = vm.arg(&a, 0);
+        if let Some(sep) = vm.string_bytes(x) {
+            let sep = sep.to_vec();
+            return join(vm, &a, &sep);
+        }
+        let n = int(vm, x)?;
+        if n < 0 {
+            return err(ClassId::ARGUMENT_ERROR, "negative argument");
+        }
+        let e = elems(vm, &a).repeat(n as usize);
+        Ok(vm.new_array(e))
+    });
+    vm.def(class, "join", -1, |vm, a| {
+        let sep = if a.argc > 0 && vm.arg(&a, 0) != Value::NIL { vm.str_arg(&a, 0)?.into_bytes() } else { Vec::new() };
+        join(vm, &a, &sep)
+    });
+    let inspect: Builtin = |vm, a| {
+        let mut out = b"[".to_vec();
+        let mut i = 0;
+        while let Some(&x) = vm.array(vm.recv(&a)).unwrap().get(i) {
+            if i > 0 {
+                out.extend_from_slice(b", ");
+            }
+            let s = vm.send(x, intern("inspect"), &[], a.top())?;
+            out.extend_from_slice(vm.string_bytes(s).unwrap_or(b"?"));
+            i += 1;
+        }
+        out.push(b']');
+        Ok(vm.new_string(out))
+    };
+    vm.def(class, "inspect", 0, inspect);
+    vm.def(class, "to_s", 0, inspect);
+    vm.def(class, "==", 1, |vm, a| {
+        let o = vm.arg(&a, 0);
+        if vm.array(o).is_none() {
+            return Ok(Value::FALSE);
+        }
+        if len(vm, vm.recv(&a)) != len(vm, o) {
+            return Ok(Value::FALSE);
+        }
+        let mut i = 0;
+        while i < len(vm, vm.recv(&a)).min(len(vm, vm.arg(&a, 0))) {
+            let (x, y) = (vm.array(vm.recv(&a)).unwrap()[i], vm.array(vm.arg(&a, 0)).unwrap()[i]);
+            if !equal(vm, x, y, a.top())? {
+                return Ok(Value::FALSE);
+            }
+            i += 1;
+        }
+        Ok(Value::bool(len(vm, vm.recv(&a)) == len(vm, vm.arg(&a, 0))))
+    });
+    vm.def(class, "eql?", 1, |vm, a| {
+        let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
+        Ok(Value::bool(eql(vm, s, o)))
+    });
+    vm.def(class, "include?", 1, |vm, a| Ok(Value::bool(find(vm, &a)?.is_some())));
+    vm.def(class, "index", -1, |vm, a| {
+        if a.argc == 0 {
+            need_block(&a, "index")?;
+            let mut i = 0;
+            while let Some(&x) = vm.array(vm.recv(&a)).unwrap().get(i) {
+                if vm.yield_block(&a, &[x])?.truthy() {
+                    return Ok(Value::fixnum(i as i64).unwrap());
+                }
+                i += 1;
+            }
+            return Ok(Value::NIL);
+        }
+        Ok(find(vm, &a)?.map_or(Value::NIL, |i| Value::fixnum(i as i64).unwrap()))
+    });
+    vm.def(class, "delete", 1, |vm, a| {
+        let x = vm.arg(&a, 0);
+        let before = len(vm, vm.recv(&a));
+        let keep: Vec<Value> = elems(vm, &a).into_iter().filter(|y| !eql(vm, x, *y)).collect();
+        let removed = keep.len() != before;
+        *vm.array_mut(vm.recv(&a)) = keep;
+        Ok(if removed { x } else { Value::NIL })
+    });
+    vm.def(class, "delete_at", 1, |vm, a| {
+        let s = vm.recv(&a);
+        match index(int(vm, vm.arg(&a, 0))?, len(vm, s)) {
+            Some(i) => Ok(vm.array_mut(s).remove(i)),
+            None => Ok(Value::NIL),
+        }
+    });
+    vm.def(class, "clear", 0, |vm, a| {
+        vm.array_mut(vm.recv(&a)).clear();
+        Ok(vm.recv(&a))
+    });
+    vm.def(class, "replace", 1, |vm, a| {
+        let o = vm.array(vm.arg(&a, 0)).cloned().unwrap_or_default();
+        *vm.array_mut(vm.recv(&a)) = o;
+        Ok(vm.recv(&a))
+    });
+    vm.def(class, "reverse", 0, |vm, a| {
+        let mut e = elems(vm, &a);
+        e.reverse();
+        Ok(vm.new_array(e))
+    });
+    vm.def(class, "reverse!", 0, |vm, a| {
+        vm.array_mut(vm.recv(&a)).reverse();
+        Ok(vm.recv(&a))
+    });
+    vm.def(class, "rotate", -1, |vm, a| {
+        let mut e = elems(vm, &a);
+        let n = if a.argc > 0 { int(vm, vm.arg(&a, 0))? } else { 1 };
+        if !e.is_empty() {
+            let k = n.rem_euclid(e.len() as i64) as usize;
+            e.rotate_left(k);
+        }
+        Ok(vm.new_array(e))
+    });
+    vm.def(class, "compact", 0, |vm, a| {
+        let e: Vec<Value> = elems(vm, &a).into_iter().filter(|&x| x != Value::NIL).collect();
+        Ok(vm.new_array(e))
+    });
+    vm.def(class, "flatten", -1, |vm, a| {
+        let depth = if a.argc > 0 { int(vm, vm.arg(&a, 0))? } else { -1 };
+        let mut out = Vec::new();
+        flatten(vm, vm.recv(&a), depth, &mut out);
+        Ok(vm.new_array(out))
+    });
+    vm.def(class, "uniq", 0, |vm, a| {
+        let mut out: Vec<Value> = Vec::new();
+        for x in elems(vm, &a) {
+            if !out.iter().any(|&y| eql(vm, x, y)) {
+                out.push(x);
+            }
+        }
+        Ok(vm.new_array(out))
+    });
+    vm.def(class, "sort", 0, |vm, a| sort(vm, &a, false));
+    vm.def(class, "sort!", 0, |vm, a| sort(vm, &a, true));
+    vm.def(class, "transpose", 0, |vm, a| {
+        let rows: Vec<Vec<Value>> = elems(vm, &a).into_iter().map(|r| vm.array(r).cloned().unwrap_or_default()).collect();
+        let width = rows.first().map_or(0, Vec::len);
+        if rows.iter().any(|r| r.len() != width) {
+            return err(ClassId::INDEX_ERROR, "element size differs");
+        }
+        let cols: Vec<Vec<Value>> = (0..width).map(|j| rows.iter().map(|r| r[j]).collect()).collect();
+        let cols = cols.into_iter().map(|c| vm.new_array(c)).collect();
+        Ok(vm.new_array(cols))
+    });
+}
+
+/// `arr[start, count]`: nil if `start` is past the end.
+fn slice(vm: &mut Vm, s: Value, start: i64, count: i64) -> Value {
+    let e = vm.array(s).unwrap();
+    let n = e.len() as i64;
+    let start = if start < 0 { start + n } else { start };
+    if start < 0 || start > n || count < 0 {
+        return Value::NIL;
+    }
+    let end = (start + count).min(n);
+    let part = e[start as usize..end as usize].to_vec();
+    vm.new_array(part)
+}
+
+fn join(vm: &mut Vm, a: &Args, sep: &[u8]) -> Result {
+    let mut out = Vec::new();
+    join_into(vm, vm.recv(a), sep, a.top(), &mut out)?;
+    Ok(vm.new_string(out))
+}
+
+/// The elements of `arr` joined with `sep` (a nested Array too), appended to `out`.
+fn join_into(vm: &mut Vm, arr: Value, sep: &[u8], top: usize, out: &mut Vec<u8>) -> Result<()> {
+    let r = vm.push_root(arr);
+    let mut i = 0;
+    let result = loop {
+        let Some(&x) = vm.array(vm.root(r)).unwrap().get(i) else { break Ok(()) };
+        if i > 0 {
+            out.extend_from_slice(sep);
+        }
+        if vm.array(x).is_some() {
+            if let Err(e) = join_into(vm, x, sep, top, out) {
+                break Err(e);
+            }
+        } else if let Some(b) = vm.string_bytes(x) {
+            out.extend_from_slice(b);
+        } else {
+            match vm.send(x, intern("to_s"), &[], top) {
+                Ok(s) => out.extend_from_slice(vm.string_bytes(s).unwrap_or(b"")),
+                Err(e) => break Err(e),
+            }
+        }
+        i += 1;
+    };
+    vm.pop_root();
+    result
+}
+
+fn flatten(vm: &Vm, v: Value, depth: i64, out: &mut Vec<Value>) {
+    for &x in vm.array(v).unwrap() {
+        if depth != 0 && vm.array(x).is_some() {
+            flatten(vm, x, depth - 1, out);
+        } else {
+            out.push(x);
+        }
+    }
+}
+
+/// The index of the first element `==` to the argument.
+fn find(vm: &mut Vm, a: &Args) -> Result<Option<usize>> {
+    let mut i = 0;
+    while let Some(&x) = vm.array(vm.recv(a)).unwrap().get(i) {
+        if equal(vm, x, vm.arg(a, 0), a.top())? {
+            return Ok(Some(i));
+        }
+        i += 1;
+    }
+    Ok(None)
+}
+
+/// `x == y`, calling `==` unless both are immediates or Strings.
+pub fn equal(vm: &mut Vm, x: Value, y: Value, top: usize) -> Result<bool> {
+    if x == y {
+        return Ok(true);
+    }
+    if let (Some(a), Some(b)) = (vm.string_bytes(x), vm.string_bytes(y)) {
+        return Ok(a == b);
+    }
+    if !x.is_object() {
+        return Ok(false);
+    }
+    Ok(vm.send(x, intern("=="), &[y], top)?.truthy())
+}
+
+/// `eql?` without calling Ruby code: immediates and objects by identity, Strings and Arrays by contents.
+pub fn eql(vm: &Vm, x: Value, y: Value) -> bool {
+    if x == y {
+        return true;
+    }
+    if let (Some(a), Some(b)) = (vm.string_bytes(x), vm.string_bytes(y)) {
+        return a == b;
+    }
+    if let (Some(a), Some(b)) = (vm.array(x), vm.array(y)) {
+        return a.len() == b.len() && a.iter().zip(b).all(|(p, q)| eql(vm, *p, *q));
+    }
+    false
+}
+
+/// `x <=> y`, calling it unless both are Integers or Strings; an ArgumentError if it is nil.
+pub fn compare(vm: &mut Vm, x: Value, y: Value, top: usize) -> Result<Ordering> {
+    if x.both_fixnum(y) {
+        return Ok(x.fix_cmp(y));
+    }
+    if let (Some(a), Some(b)) = (vm.string_bytes(x), vm.string_bytes(y)) {
+        return Ok(a.cmp(b));
+    }
+    let (xs, ys) = (crate::builtins::operand_name(vm, x), crate::builtins::operand_name(vm, y));
+    let c = vm.send(x, intern("<=>"), &[y], top)?;
+    if !c.is_fixnum() {
+        return err(ClassId::ARGUMENT_ERROR, format!("comparison of {xs} with {ys} failed"));
+    }
+    Ok(c.as_fixnum().cmp(&0))
+}
+
+/// Array#sort / sort!: a merge sort of indices into a rooted copy, since a comparison may run
+/// Ruby code (and collect).
+fn sort(vm: &mut Vm, a: &Args, in_place: bool) -> Result {
+    let copy = elems(vm, a);
+    let n = copy.len();
+    let copy = vm.new_array(copy);
+    let r = vm.push_root(copy);
+    let mut order: Vec<usize> = (0..n).collect();
+    let mut buf = vec![0; n];
+    let result = merge_sort(vm, a, r, &mut order, &mut buf);
+    let copy = vm.pop_root();
+    result?;
+    let sorted: Vec<Value> = order.iter().map(|&i| vm.array(copy).unwrap()[i]).collect();
+    if in_place {
+        *vm.array_mut(vm.recv(a)) = sorted;
+        return Ok(vm.recv(a));
+    }
+    Ok(vm.new_array(sorted))
+}
+
+fn merge_sort(vm: &mut Vm, a: &Args, root: usize, v: &mut [usize], buf: &mut [usize]) -> Result<()> {
+    let n = v.len();
+    if n < 2 {
+        return Ok(());
+    }
+    let mid = n / 2;
+    merge_sort(vm, a, root, &mut v[..mid], &mut buf[..mid])?;
+    merge_sort(vm, a, root, &mut v[mid..], &mut buf[mid..])?;
+    let (mut i, mut j, mut k) = (0, mid, 0);
+    while i < mid && j < n {
+        let (x, y) = (vm.array(vm.root(root)).unwrap()[v[i]], vm.array(vm.root(root)).unwrap()[v[j]]);
+        let c = if a.blk != NO_BLOCK {
+            let r = vm.yield_block(a, &[x, y])?;
+            if !r.is_fixnum() {
+                return err(ClassId::ARGUMENT_ERROR, "comparison failed (the block did not return an Integer)");
+            }
+            r.as_fixnum().cmp(&0)
+        } else {
+            compare(vm, x, y, a.top())?
+        };
+        if c == Ordering::Greater {
+            buf[k] = v[j];
+            j += 1;
+        } else {
+            buf[k] = v[i];
+            i += 1;
+        }
+        k += 1;
+    }
+    buf[k..k + mid - i].copy_from_slice(&v[i..mid]);
+    let k = k + mid - i;
+    buf[k..k + n - j].copy_from_slice(&v[j..n]);
+    v.copy_from_slice(&buf[..n]);
+    Ok(())
+}
+
+fn need_block(a: &Args, name: &str) -> Result<()> {
+    if a.blk == NO_BLOCK {
+        return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("{name} without a block returns an Enumerator, which is not implemented"));
+    }
+    Ok(())
+}
+
+/// (begin, end, exclusive) of the receiver, a Range.
+fn range_parts(vm: &Vm, v: Value) -> (Value, Value, bool) {
+    match vm.heap_body(v) {
+        Some(Body::Range(b, e, x)) => (*b, *e, *x),
+        _ => unreachable!("not a Range"),
+    }
+}
+
+fn range(vm: &mut Vm) {
+    let class = ClassId::RANGE;
+    let meta = vm.classes[class.0 as usize].meta.unwrap();
+    vm.def(meta, "new", -1, |vm, a| {
+        if !(2..=3).contains(&a.argc) {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 2..3)", a.argc));
+        }
+        let excl = a.argc == 3 && vm.arg(&a, 2).truthy();
+        let (b, e) = (vm.arg(&a, 0), vm.arg(&a, 1));
+        Ok(vm.heap.alloc(Object::new(ClassId::RANGE, Body::Range(b, e, excl))))
+    });
+    let first: Builtin = |vm, a| {
+        if a.argc == 1 {
+            let n = int(vm, vm.arg(&a, 0))?.max(0) as usize;
+            let all = vm.range_to_vec(vm.recv(&a))?;
+            return Ok(vm.new_array(all.into_iter().take(n).collect()));
+        }
+        Ok(range_parts(vm, vm.recv(&a)).0)
+    };
+    vm.def(class, "first", -1, first);
+    vm.def(class, "begin", 0, |vm, a| Ok(range_parts(vm, vm.recv(&a)).0));
+    vm.def(class, "end", 0, |vm, a| Ok(range_parts(vm, vm.recv(&a)).1));
+    vm.def(class, "last", -1, |vm, a| {
+        if a.argc == 1 {
+            let n = int(vm, vm.arg(&a, 0))?.max(0) as usize;
+            let all = vm.range_to_vec(vm.recv(&a))?;
+            return Ok(vm.new_array(all[all.len().saturating_sub(n)..].to_vec()));
+        }
+        Ok(range_parts(vm, vm.recv(&a)).1)
+    });
+    vm.def(class, "exclude_end?", 0, |vm, a| Ok(Value::bool(range_parts(vm, vm.recv(&a)).2)));
+    vm.def(class, "each", 0, |vm, a| {
+        need_block(&a, "each")?;
+        let (b, e, excl) = range_parts(vm, vm.recv(&a));
+        if !b.is_fixnum() || !(e.is_fixnum() || e == Value::NIL) {
+            return err(ClassId::TYPE_ERROR, format!("can't iterate from {}", crate::builtins::operand_name(vm, b)));
+        }
+        let mut i = b.as_fixnum();
+        loop {
+            if e != Value::NIL && (i > e.as_fixnum() || (excl && i == e.as_fixnum())) {
+                break;
+            }
+            vm.yield_block(&a, &[Value::fixnum(i).unwrap()])?;
+            i += 1;
+        }
+        Ok(vm.recv(&a))
+    });
+    vm.def(class, "reverse_each", 0, |vm, a| {
+        need_block(&a, "reverse_each")?;
+        let all = vm.range_to_vec(vm.recv(&a))?;
+        for x in all.into_iter().rev() {
+            vm.yield_block(&a, &[x])?;
+        }
+        Ok(vm.recv(&a))
+    });
+    vm.def(class, "step", 1, |vm, a| {
+        need_block(&a, "step")?;
+        let (b, e, excl) = range_parts(vm, vm.recv(&a));
+        let step = int(vm, vm.arg(&a, 0))?;
+        if step <= 0 {
+            return err(ClassId::ARGUMENT_ERROR, "step can't be negative or zero");
+        }
+        let (mut i, e) = (int(vm, b)?, int(vm, e)?);
+        while i < e || (!excl && i == e) {
+            vm.yield_block(&a, &[Value::fixnum(i).unwrap()])?;
+            i += step;
+        }
+        Ok(vm.recv(&a))
+    });
+    let to_a: Builtin = |vm, a| {
+        let all = vm.range_to_vec(vm.recv(&a))?;
+        Ok(vm.new_array(all))
+    };
+    vm.def(class, "to_a", 0, to_a);
+    vm.def(class, "entries", 0, to_a);
+    let size: Builtin = |vm, a| {
+        let (b, e, excl) = range_parts(vm, vm.recv(&a));
+        if !b.is_fixnum() || !e.is_fixnum() {
+            return Ok(Value::NIL);
+        }
+        Ok(Value::fixnum((e.as_fixnum() - b.as_fixnum() + 1 - excl as i64).max(0)).unwrap())
+    };
+    vm.def(class, "size", 0, size);
+    vm.def(class, "count", -1, |vm, a| {
+        if a.argc == 0 && a.blk == NO_BLOCK {
+            let (b, e, excl) = range_parts(vm, vm.recv(&a));
+            if b.is_fixnum() && e.is_fixnum() {
+                return Ok(Value::fixnum((e.as_fixnum() - b.as_fixnum() + 1 - excl as i64).max(0)).unwrap());
+            }
+        }
+        let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+        let arr = vm.range_to_vec(vm.recv(&a))?;
+        let arr = vm.new_array(arr);
+        vm.send_with_block(arr, intern("count"), &args, a.blk, a.top())
+    });
+    let cover: Builtin = |vm, a| {
+        let (b, e, excl) = range_parts(vm, vm.recv(&a));
+        let x = vm.arg(&a, 0);
+        if b != Value::NIL && compare_or_none(vm, b, x, a.top())?.is_none_or(|c| c == Ordering::Greater) {
+            return Ok(Value::FALSE);
+        }
+        if e == Value::NIL {
+            return Ok(Value::TRUE);
+        }
+        // `b` and `e` are immediates or stay in the Range, which is rooted (the receiver).
+        let (_, e, _) = range_parts(vm, vm.recv(&a));
+        let x = vm.arg(&a, 0);
+        Ok(Value::bool(match compare_or_none(vm, x, e, a.top())? {
+            Some(Ordering::Less) => true,
+            Some(Ordering::Equal) => !excl,
+            _ => false,
+        }))
+    };
+    vm.def(class, "include?", 1, cover);
+    vm.def(class, "member?", 1, cover);
+    vm.def(class, "cover?", 1, cover);
+    vm.def(class, "===", 1, cover);
+    let inspect: Builtin = |vm, a| {
+        let mut out = Vec::new();
+        for i in 0..2 {
+            // Read the Range again each time: `inspect` of its begin may have moved its end.
+            let (b, e, excl) = range_parts(vm, vm.recv(&a));
+            if i == 1 {
+                out.extend_from_slice(if excl { b"..." } else { b".." });
+            }
+            let x = if i == 0 { b } else { e };
+            if x != Value::NIL {
+                let s = vm.send(x, intern("inspect"), &[], a.top())?;
+                out.extend_from_slice(vm.string_bytes(s).unwrap_or(b"?"));
+            }
+        }
+        Ok(vm.new_string(out))
+    };
+    vm.def(class, "inspect", 0, inspect);
+    vm.def(class, "to_s", 0, inspect);
+    vm.def(class, "==", 1, |vm, a| {
+        let o = vm.arg(&a, 0);
+        let Some(Body::Range(..)) = vm.heap_body(o) else { return Ok(Value::FALSE) };
+        let (p, q) = (range_parts(vm, vm.recv(&a)), range_parts(vm, o));
+        Ok(Value::bool(p.2 == q.2 && eql(vm, p.0, q.0) && eql(vm, p.1, q.1)))
+    });
+    vm.def(class, "sum", -1, |vm, a| {
+        let (b, e, excl) = range_parts(vm, vm.recv(&a));
+        if a.argc == 0 && a.blk == NO_BLOCK && b.is_fixnum() && e.is_fixnum() {
+            let (lo, hi) = (b.as_fixnum(), e.as_fixnum() - excl as i64);
+            if hi < lo {
+                return Ok(Value::fixnum(0).unwrap());
+            }
+            let s = (lo as i128 + hi as i128) * (hi - lo + 1) as i128 / 2;
+            return i64::try_from(s).ok().and_then(Value::fixnum).map_or_else(|| err(ClassId::NOT_IMPLEMENTED_ERROR, "Bignum is not implemented"), Ok);
+        }
+        let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+        let arr = vm.range_to_vec(vm.recv(&a))?;
+        let arr = vm.new_array(arr);
+        vm.send_with_block(arr, intern("sum"), &args, a.blk, a.top())
+    });
+}
+
+/// `x <=> y` as an Ordering, `None` if it is not comparable.
+fn compare_or_none(vm: &mut Vm, x: Value, y: Value, top: usize) -> Result<Option<Ordering>> {
+    if x.both_fixnum(y) {
+        return Ok(Some(x.fix_cmp(y)));
+    }
+    if let (Some(p), Some(q)) = (vm.string_bytes(x), vm.string_bytes(y)) {
+        return Ok(Some(p.cmp(q)));
+    }
+    let c = vm.send(x, intern("<=>"), &[y], top)?;
+    Ok(c.is_fixnum().then(|| c.as_fixnum().cmp(&0)))
+}

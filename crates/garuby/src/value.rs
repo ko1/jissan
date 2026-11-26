@@ -12,7 +12,7 @@ pub struct Value(u64);
 pub struct ClassId(pub u32);
 
 /// The classes that exist at boot: (name, superclass).  `ClassId(i)` is entry `i`.
-pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 24] = [
+pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 30] = [
     ("Object", None),
     ("Class", Some(ClassId::MODULE)),
     ("Integer", Some(ClassId::OBJECT)),
@@ -38,6 +38,12 @@ pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 24] = [
     ("Kernel", None),
     ("String", Some(ClassId::OBJECT)),
     ("FrozenError", Some(ClassId::RUNTIME_ERROR)),
+    ("Array", Some(ClassId::OBJECT)),
+    ("Range", Some(ClassId::OBJECT)),
+    ("IndexError", Some(ClassId::STANDARD_ERROR)),
+    ("RangeError", Some(ClassId::STANDARD_ERROR)),
+    ("KeyError", Some(ClassId::INDEX_ERROR)),
+    ("StopIteration", Some(ClassId::INDEX_ERROR)),
 ];
 
 /// The entries of `BUILTIN_CLASSES` that are modules.
@@ -68,6 +74,12 @@ impl ClassId {
     pub const KERNEL: ClassId = ClassId(21);
     pub const STRING: ClassId = ClassId(22);
     pub const FROZEN_ERROR: ClassId = ClassId(23);
+    pub const ARRAY: ClassId = ClassId(24);
+    pub const RANGE: ClassId = ClassId(25);
+    pub const INDEX_ERROR: ClassId = ClassId(26);
+    pub const RANGE_ERROR: ClassId = ClassId(27);
+    pub const KEY_ERROR: ClassId = ClassId(28);
+    pub const STOP_ITERATION: ClassId = ClassId(29);
 }
 
 pub enum Kind {

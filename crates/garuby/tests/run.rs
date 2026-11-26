@@ -31,7 +31,7 @@ fn run_programs(env: &[(&str, &str)]) {
             n += 1;
         }
     }
-    assert!(n >= 9, "only {n} programs found");
+    assert!(n >= 10, "only {n} programs found");
 }
 
 /// tests/error/*.rb end with an exception nothing rescues: stderr must be CRuby's
@@ -64,7 +64,7 @@ fn errors() {
         ("def f(a) a end; f", "wrong number of arguments (given 0, expected 1) (ArgumentError)"),
         ("p 1 / 0", "divided by 0 (ZeroDivisionError)"),
         ("def f(n) f(n) end; f(1)", "stack level too deep (SystemStackError)"),
-        ("p [1]", "-e:1: not supported yet: ArrayNode"),
+        ("p({a: 1})", "-e:1: not supported yet: HashNode"),
         ("1 +", "(SyntaxError)"),
     ] {
         let (_, err, ok) = garuby(&["-e", src]);

@@ -1,0 +1,443 @@
+# The part of the core library that is written in Ruby.  It is compiled with every script and
+# runs before it.  Methods here call only methods that exist in Rust or are defined here.
+
+module Comparable
+  def ==(other)
+    return true if equal?(other)
+    c = (self <=> other)
+    c == 0
+  end
+
+  def <(other)
+    __compare(other) < 0
+  end
+
+  def <=(other)
+    __compare(other) <= 0
+  end
+
+  def >(other)
+    __compare(other) > 0
+  end
+
+  def >=(other)
+    __compare(other) >= 0
+  end
+
+  def between?(min, max)
+    self >= min && self <= max
+  end
+
+  def clamp(min, max)
+    return min if self < min
+    return max if self > max
+    self
+  end
+
+  def __compare(other)
+    c = (self <=> other)
+    raise ArgumentError, "comparison of #{self.class} with #{other.inspect} failed" if c.nil?
+    c
+  end
+end
+
+module Enumerable
+  def to_a
+    a = []
+    each { |x| a << x }
+    a
+  end
+
+  def entries
+    to_a
+  end
+
+  def map
+    a = []
+    each { |x| a << yield(x) }
+    a
+  end
+
+  def collect
+    a = []
+    each { |x| a << yield(x) }
+    a
+  end
+
+  def flat_map
+    a = []
+    each do |x|
+      r = yield(x)
+      if r.is_a?(Array)
+        a.concat(r)
+      else
+        a << r
+      end
+    end
+    a
+  end
+
+  def select
+    a = []
+    each { |x| a << x if yield(x) }
+    a
+  end
+
+  def filter
+    a = []
+    each { |x| a << x if yield(x) }
+    a
+  end
+
+  def reject
+    a = []
+    each { |x| a << x unless yield(x) }
+    a
+  end
+
+  def partition
+    t = []
+    f = []
+    each { |x| yield(x) ? t << x : f << x }
+    [t, f]
+  end
+
+  def filter_map
+    a = []
+    each do |x|
+      r = yield(x)
+      a << r if r
+    end
+    a
+  end
+
+  def inject(*args)
+    if args.size == 2
+      acc = args[0]
+      op = args[1]
+      each { |x| acc = acc.send(op, x) }
+      return acc
+    end
+    if args.size == 1 && !block_given?
+      op = args[0]
+      first = true
+      acc = nil
+      each do |x|
+        if first
+          acc = x
+          first = false
+        else
+          acc = acc.send(op, x)
+        end
+      end
+      return acc
+    end
+    first = args.empty?
+    acc = args[0]
+    each do |x|
+      if first
+        acc = x
+        first = false
+      else
+        acc = yield(acc, x)
+      end
+    end
+    acc
+  end
+
+  def reduce(*args)
+    if block_given?
+      inject(*args) { |acc, x| yield(acc, x) }
+    else
+      inject(*args)
+    end
+  end
+
+  def sum(init = 0)
+    acc = init
+    if block_given?
+      each { |x| acc += yield(x) }
+    else
+      each { |x| acc += x }
+    end
+    acc
+  end
+
+  def count(*args)
+    n = 0
+    if args.size == 1
+      v = args[0]
+      each { |x| n += 1 if x == v }
+    elsif block_given?
+      each { |x| n += 1 if yield(x) }
+    else
+      each { |x| n += 1 }
+    end
+    n
+  end
+
+  def each_with_index
+    i = 0
+    each do |x|
+      yield x, i
+      i += 1
+    end
+    self
+  end
+
+  def each_with_object(memo)
+    each { |x| yield x, memo }
+    memo
+  end
+
+  def find
+    each { |x| return x if yield(x) }
+    nil
+  end
+
+  def detect
+    each { |x| return x if yield(x) }
+    nil
+  end
+
+  def find_index(*args)
+    i = 0
+    if args.size == 1
+      each do |x|
+        return i if x == args[0]
+        i += 1
+      end
+    else
+      each do |x|
+        return i if yield(x)
+        i += 1
+      end
+    end
+    nil
+  end
+
+  def any?(*args)
+    if args.size == 1
+      each { |x| return true if args[0] === x }
+    elsif block_given?
+      each { |x| return true if yield(x) }
+    else
+      each { |x| return true if x }
+    end
+    false
+  end
+
+  def all?(*args)
+    if args.size == 1
+      each { |x| return false unless args[0] === x }
+    elsif block_given?
+      each { |x| return false unless yield(x) }
+    else
+      each { |x| return false unless x }
+    end
+    true
+  end
+
+  def none?(*args)
+    if args.size == 1
+      each { |x| return false if args[0] === x }
+    elsif block_given?
+      each { |x| return false if yield(x) }
+    else
+      each { |x| return false if x }
+    end
+    true
+  end
+
+  def include?(v)
+    each { |x| return true if x == v }
+    false
+  end
+
+  def member?(v)
+    include?(v)
+  end
+
+  def first(*args)
+    if args.empty?
+      each { |x| return x }
+      return nil
+    end
+    take(args[0])
+  end
+
+  def take(n)
+    a = []
+    return a if n <= 0
+    each do |x|
+      a << x
+      return a if a.size == n
+    end
+    a
+  end
+
+  def take_while
+    a = []
+    each do |x|
+      return a unless yield(x)
+      a << x
+    end
+    a
+  end
+
+  def drop(n)
+    a = []
+    i = 0
+    each do |x|
+      a << x if i >= n
+      i += 1
+    end
+    a
+  end
+
+  def drop_while
+    a = []
+    dropping = true
+    each do |x|
+      dropping = false if dropping && !yield(x)
+      a << x unless dropping
+    end
+    a
+  end
+
+  def min
+    m = nil
+    first = true
+    each do |x|
+      if first
+        m = x
+        first = false
+      elsif block_given? ? yield(x, m) < 0 : (x <=> m) < 0
+        m = x
+      end
+    end
+    m
+  end
+
+  def max
+    m = nil
+    first = true
+    each do |x|
+      if first
+        m = x
+        first = false
+      elsif block_given? ? yield(x, m) > 0 : (x <=> m) > 0
+        m = x
+      end
+    end
+    m
+  end
+
+  def min_by
+    m = nil
+    mk = nil
+    first = true
+    each do |x|
+      k = yield(x)
+      if first || (k <=> mk) < 0
+        m = x
+        mk = k
+        first = false
+      end
+    end
+    m
+  end
+
+  def max_by
+    m = nil
+    mk = nil
+    first = true
+    each do |x|
+      k = yield(x)
+      if first || (k <=> mk) > 0
+        m = x
+        mk = k
+        first = false
+      end
+    end
+    m
+  end
+
+  def minmax
+    [min, max]
+  end
+
+  def sort
+    if block_given?
+      to_a.sort { |a, b| yield(a, b) }
+    else
+      to_a.sort
+    end
+  end
+
+  def sort_by
+    map { |x| [yield(x), x] }.sort { |a, b| a[0] <=> b[0] }.map { |pair| pair[1] }
+  end
+
+  def uniq
+    to_a.uniq
+  end
+
+  def reverse_each
+    to_a.reverse.each { |x| yield x }
+    self
+  end
+
+  def each_slice(n)
+    slice = []
+    each do |x|
+      slice << x
+      if slice.size == n
+        yield slice
+        slice = []
+      end
+    end
+    yield slice unless slice.empty?
+    self
+  end
+
+  def each_cons(n)
+    window = []
+    each do |x|
+      window << x
+      window.shift if window.size > n
+      yield window.dup if window.size == n
+    end
+    self
+  end
+
+  def zip(*others)
+    lists = others.map { |o| o.to_a }
+    a = []
+    i = 0
+    each do |x|
+      row = [x]
+      lists.each { |l| row << l[i] }
+      a << row
+      i += 1
+    end
+    a
+  end
+
+  def cycle(n)
+    n.times { each { |x| yield x } }
+    nil
+  end
+end
+
+class Array
+  include Enumerable
+end
+
+class Range
+  include Enumerable
+end
+
+class String
+  include Comparable
+end

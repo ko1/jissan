@@ -21,7 +21,8 @@ use crate::value::{ClassId, Value};
 #[derive(Clone, Debug)]
 pub struct Place {
     pub label: String,
-    pub line: Option<u32>,
+    /// (file, line); a builtin's is its caller's.
+    pub at: Option<(u32, u32)>,
     pub base: usize,
 }
 
@@ -48,6 +49,8 @@ pub enum Body {
     Plain,
     String(Vec<u8>),
     Array(Vec<Value>),
+    /// (begin, end, the end is excluded)
+    Range(Value, Value, bool),
     Exception(ExceptionData),
     /// During a collection: the object was copied to this index.
     Moved(u32),
@@ -71,6 +74,10 @@ impl Object {
         }
         match &mut self.body {
             Body::Array(a) => a.iter_mut().for_each(f),
+            Body::Range(b, e, _) => {
+                f(b);
+                f(e);
+            }
             Body::Exception(e) => {
                 if let Some(j) = &mut e.jump {
                     f(&mut j.value);

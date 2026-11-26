@@ -55,6 +55,17 @@ pub enum Op {
     ArgumentMissing(u32, u32),
     /// (destination, index into `Program::strings`)
     NewString(u32, u32),
+    /// (destination, start and length of the elements in the pool)
+    NewArray(u32, u32, u32),
+    SplatArray(u32, u32),
+    ConcatArray(u32, u32, u32),
+    ToArray(u32, u32),
+    /// (destination, array, index)
+    ArrayElement(u32, u32, u32),
+    ArrayRest(u32, u32, u32),
+    /// (destination, begin, end)
+    NewRange(u32, u32, u32),
+    NewRangeExclusive(u32, u32, u32),
     /// (destination, start and length of the parts in the pool)
     ConcatStrings(u32, u32, u32),
     ToS(u32, u32),
@@ -78,6 +89,7 @@ pub struct SendSite {
     pub args: ArgList,
     pub vcall: bool,
     pub block: Option<FuncId>,
+    pub splat: bool,
 }
 
 /// If the op at `pc` raises, the exception goes to register `exc` and control to `target`.
@@ -104,9 +116,13 @@ pub struct Code {
     pub nparams: u32,
     /// The parameters before the first optional one.
     pub nrequired: u32,
+    /// The last parameter is `*rest` (it is counted in `nparams`).
+    pub rest: bool,
     /// The function of a block (its arguments are not checked, it may `break`).
     pub block: bool,
     pub block_level: u32,
+    /// The source file (`Program::files`).
+    pub file: u32,
 }
 
 impl Code {
@@ -188,7 +204,7 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
     for (slot, block) in std::mem::take(&mut l.fixes) {
         l.set(slot, block_pc[block]);
     }
-    Code { name: f.name.clone(), ops: l.ops, lines: l.lines, block_level: info.block_level, handlers: l.handlers, nregs: f.num_values + 1, nenv: info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, block: info.block }
+    Code { name: f.name.clone(), ops: l.ops, lines: l.lines, block_level: info.block_level, handlers: l.handlers, nregs: f.num_values + 1, nenv: info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, rest: info.rest, block: info.block, file: info.file }
 }
 
 impl<'a> Lower<'a> {
@@ -274,14 +290,14 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
             }
         }
         Insn::Not(d, a) => Op::Not(d.0, a.0),
-        Insn::Send { dst, recv, mid, args, cache, vcall, block } => {
-            tables.sites[cache as usize] = Some(SendSite { mid, args, vcall, block });
+        Insn::Send { dst, recv, mid, args, cache, vcall, block, splat } => {
+            tables.sites[cache as usize] = Some(SendSite { mid, args, vcall, block, splat });
             Op::Send(dst.0, recv.0, cache)
         }
         Insn::DefineMethod { class, mid, func, singleton: false } => Op::DefineMethod(class.0, mid, func),
         Insn::DefineMethod { class, mid, func, singleton: true } => Op::DefineSingletonMethod(class.0, mid, func),
         Insn::Super { dst, args, cache, block } => {
-            tables.sites[cache as usize] = Some(SendSite { mid: Sym(0), args, vcall: false, block });
+            tables.sites[cache as usize] = Some(SendSite { mid: Sym(0), args, vcall: false, block, splat: false });
             Op::Super(dst.0, cache)
         }
         Insn::DefineClass { dst, name, superclass, body, module } => {
@@ -298,6 +314,14 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
         Insn::SetLocal(level, index, v) => Op::SetLocal(level, index, v.0),
         Insn::ArgumentMissing(d, v) => Op::ArgumentMissing(d.0, v.0),
         Insn::NewString(d, i) => Op::NewString(d.0, i),
+        Insn::NewArray(d, args) => Op::NewArray(d.0, args.start, args.len),
+        Insn::SplatArray(d, v) => Op::SplatArray(d.0, v.0),
+        Insn::ConcatArray(d, a, b) => Op::ConcatArray(d.0, a.0, b.0),
+        Insn::ToArray(d, v) => Op::ToArray(d.0, v.0),
+        Insn::ArrayElement(d, v, i) => Op::ArrayElement(d.0, v.0, i),
+        Insn::ArrayRest(d, v, i) => Op::ArrayRest(d.0, v.0, i),
+        Insn::NewRange { dst, begin, end, exclusive: false } => Op::NewRange(dst.0, begin.0, end.0),
+        Insn::NewRange { dst, begin, end, exclusive: true } => Op::NewRangeExclusive(dst.0, begin.0, end.0),
         Insn::ConcatStrings(d, args) => Op::ConcatStrings(d.0, args.start, args.len),
         Insn::ToS(d, v) => Op::ToS(d.0, v.0),
         Insn::GetInstanceVariable(d, name) => Op::GetInstanceVariable(d.0, name),
@@ -347,6 +371,14 @@ impl fmt::Display for Code {
                 Op::SetLocal(level, index, v) => write!(f, "set_local {level}, {index}, v{v}")?,
                 Op::ArgumentMissing(d, v) => write!(f, "v{d} = argument_missing v{v}")?,
                 Op::NewString(d, i) => write!(f, "v{d} = new_string string{i}")?,
+                Op::NewArray(d, start, len) => write!(f, "v{d} = new_array pool[{start}..{}]", start + len)?,
+                Op::SplatArray(d, v) => write!(f, "v{d} = splat_array v{v}")?,
+                Op::ConcatArray(d, a, b) => write!(f, "v{d} = concat_array v{a}, v{b}")?,
+                Op::ToArray(d, v) => write!(f, "v{d} = to_array v{v}")?,
+                Op::ArrayElement(d, v, i) => write!(f, "v{d} = array_element v{v}, {i}")?,
+                Op::ArrayRest(d, v, i) => write!(f, "v{d} = array_rest v{v}, {i}")?,
+                Op::NewRange(d, b, e) => write!(f, "v{d} = new_range v{b}, v{e}")?,
+                Op::NewRangeExclusive(d, b, e) => write!(f, "v{d} = new_range v{b}, v{e}, exclusive")?,
                 Op::ConcatStrings(d, start, len) => write!(f, "v{d} = concat_strings pool[{start}..{}]", start + len)?,
                 Op::ToS(d, v) => write!(f, "v{d} = to_s v{v}")?,
                 Op::GetInstanceVariable(d, name) => write!(f, "v{d} = get_instance_variable :{}", name.name())?,

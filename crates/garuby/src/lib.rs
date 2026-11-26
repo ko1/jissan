@@ -1,6 +1,7 @@
 //! garuby: Grand Ancestor Ruby.  Ruby source -> prism AST -> BASSAN -> interpreter.
 #![deny(unsafe_code)]
 
+pub mod array;
 pub mod builtins;
 pub mod code;
 pub mod compile;
