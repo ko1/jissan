@@ -12,6 +12,9 @@ pub fn verify<I: Inst>(f: &Func<I>) -> Result<(), Vec<String>> {
 
     // Structure: lists inside the pool, edges to existing non-entry blocks with the right arity.
     for (bi, b) in f.blocks.iter().enumerate() {
+        if !b.lines.is_empty() && b.lines.len() != b.insts.len() + 1 {
+            errs.push(format!("b{bi}: {} lines for {} instructions and the terminator", b.lines.len(), b.insts.len()));
+        }
         let try_inst = match &b.term {
             Term::Try { inst, .. } => Some(inst),
             _ => None,

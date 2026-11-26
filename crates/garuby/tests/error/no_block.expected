@@ -1,0 +1,3 @@
+no_block.rb:2:in 'Object#visit': no block given (yield) (LocalJumpError)
+	from no_block.rb:6:in 'Object#run'
+	from no_block.rb:9:in '<main>'

@@ -14,7 +14,7 @@
 use crate::code::Op;
 use crate::compile::Program;
 use crate::insn::{BinaryOp, FuncId, Sym, intern};
-use crate::value::{BUILTIN_CLASSES, ClassId, Kind, Value};
+use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::io::Write;
@@ -27,6 +27,18 @@ pub struct RubyError {
     /// Its entry in `Vm::exceptions`, once it has been a Ruby value.
     id: Option<u32>,
     jump: Option<Jump>,
+    /// The frames it has been through, innermost first.
+    backtrace: Vec<Place>,
+}
+
+/// A frame in a backtrace: its label, its line (a builtin's is its caller's, filled in when
+/// the exception reaches the caller), and the base of the frame (`usize::MAX` for a builtin),
+/// which tells whether the frame is in the list already.
+#[derive(Clone, Debug)]
+struct Place {
+    label: String,
+    line: Option<u32>,
+    base: usize,
 }
 
 /// `break` / `return` out of a block, passing through the frames between.
@@ -41,11 +53,11 @@ struct Jump {
 
 type Result<T = Value> = std::result::Result<T, Box<RubyError>>;
 
-fn err<T>(class: ClassId, msg: impl Into<String>) -> Result<T> { Err(Box::new(RubyError { class, msg: msg.into(), id: None, jump: None })) }
+fn err<T>(class: ClassId, msg: impl Into<String>) -> Result<T> { Err(Box::new(RubyError { class, msg: msg.into(), id: None, jump: None, backtrace: Vec::new() })) }
 
 fn jump<T>(is_break: bool, tag: usize, value: Value) -> Result<T> {
     let msg = if is_break { "break from proc-closure" } else { "unexpected return" };
-    Err(Box::new(RubyError { class: ClassId::JUMP, msg: msg.into(), id: None, jump: Some(Jump { is_break, tag, value }) }))
+    Err(Box::new(RubyError { class: ClassId::JUMP, msg: msg.into(), id: None, jump: Some(Jump { is_break, tag, value }), backtrace: Vec::new() }))
 }
 
 /// The handle of a block on `Vm::blocks`.
@@ -86,8 +98,8 @@ type Builtin = fn(&mut Vm, Value, &[Value], Blk) -> Result;
 enum Method {
     /// (function, the class or module it is defined in, its name)
     Func(FuncId, ClassId, Sym),
-    /// (function, arity; -1 takes any number)
-    Builtin(Builtin, i32),
+    /// (function, arity (-1 takes any number), the class or module it is defined in, its name)
+    Builtin(Builtin, i32, ClassId, Sym),
 }
 
 #[derive(Clone, Copy)]
@@ -108,6 +120,8 @@ struct Class {
     is_singleton: bool,
     /// Included modules, the last included first in the method lookup.
     includes: Vec<ClassId>,
+    /// For a singleton class: the class or module it belongs to.
+    attached: Option<ClassId>,
 }
 
 /// An exception object, until there are heap objects.  Never freed.
@@ -115,6 +129,7 @@ struct Exception {
     class: ClassId,
     msg: String,
     jump: Option<Jump>,
+    backtrace: Vec<Place>,
 }
 
 const MAX_DEPTH: usize = 10_000;
@@ -122,8 +137,17 @@ const MAX_DEPTH: usize = 10_000;
 /// The owner of a function that is not a method (a class body).
 const NO_CLASS: ClassId = ClassId(u32::MAX);
 
+/// An exception that nothing rescued: its class, message and backtrace ("file:line:in 'label'").
+pub struct Uncaught {
+    pub class: String,
+    pub msg: String,
+    pub backtrace: Vec<String>,
+}
+
 pub struct Vm<'p> {
     prog: &'p Program,
+    /// The name of the script, for backtraces.
+    file: String,
     regs: Vec<Value>,
     classes: Vec<Class>,
     exceptions: Vec<Exception>,
@@ -138,6 +162,7 @@ pub struct Vm<'p> {
     caches: Vec<Cache>,
     blocks: Vec<BlockRef>,
     depth: usize,
+    raise_sym: Sym,
     /// While a builtin runs: the first free register, for the frames of what it calls.
     builtin_top: usize,
     scratch: Vec<Value>,
@@ -149,6 +174,7 @@ impl<'p> Vm<'p> {
         let empty = Cache { serial: 0, class: ClassId::OBJECT, method: Method::Func(FuncId(0), ClassId::OBJECT, Sym(0)) };
         let mut vm = Vm {
             prog,
+            file: String::new(),
             regs: Vec::new(),
             classes: Vec::new(),
             exceptions: Vec::new(),
@@ -160,12 +186,14 @@ impl<'p> Vm<'p> {
             caches: vec![empty; prog.sites.len()],
             blocks: Vec::new(),
             depth: 0,
+            raise_sym: intern("raise"),
             builtin_top: 0,
             scratch: Vec::new(),
             out,
         };
         for (i, &(name, superclass)) in BUILTIN_CLASSES.iter().enumerate() {
-            vm.classes.push(Class { name: name.to_string(), superclass, meta: None, is_module: false, is_singleton: false, includes: Vec::new() });
+            let is_module = BUILTIN_MODULES.contains(&ClassId(i as u32));
+            vm.classes.push(Class { name: name.to_string(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None });
             if !name.starts_with('<') {
                 vm.constants.insert(intern(name), Value::class(ClassId(i as u32)));
             }
@@ -178,20 +206,23 @@ impl<'p> Vm<'p> {
         for i in 0..BUILTIN_CLASSES.len() {
             vm.link_meta(ClassId(i as u32));
         }
+        vm.classes[ClassId::OBJECT.0 as usize].includes.push(ClassId::KERNEL);
         vm.define_builtins();
         vm
     }
 
-    /// Runs the top level.  The error is (class name, message) of an exception nothing rescued.
-    pub fn run_main(&mut self) -> std::result::Result<Value, (String, String)> {
+    /// Runs the top level of the script `file`.
+    pub fn run_main(&mut self, file: &str) -> std::result::Result<Value, Uncaught> {
+        self.file = file.to_string();
         let code = &self.prog.codes[0];
         self.reserve((code.nregs + code.nenv) as usize);
         self.regs[0] = Value::MAIN;
         let r = self.run(FuncId(0), 0, Frame { blk: NO_BLOCK, home: 0, own: NO_BLOCK, method: None });
         self.out.flush().ok();
-        r.map_err(|e| match e.jump {
-            Some(_) => ("LocalJumpError".to_string(), e.msg),
-            None => (self.classes[e.class.0 as usize].name.clone(), e.msg),
+        r.map_err(|e| {
+            let class = if e.jump.is_some() { "LocalJumpError".to_string() } else { self.classes[e.class.0 as usize].name.clone() };
+            let backtrace = e.backtrace.iter().map(|p| format!("{}:{}:in '{}'", self.file, p.line.unwrap_or(0), p.label)).collect();
+            Uncaught { class, msg: e.msg, backtrace }
         })
     }
 
@@ -223,6 +254,29 @@ impl<'p> Vm<'p> {
 
     fn class_name(&self, c: ClassId) -> &str { &self.classes[c.0 as usize].name }
 
+    /// `Owner#name`, or `Owner.name` for a singleton method.
+    fn method_label(&self, owner: ClassId, mid: Sym) -> String {
+        let k = &self.classes[owner.0 as usize];
+        match k.attached {
+            Some(a) => format!("{}.{}", self.class_name(a), mid.name()),
+            None => format!("{}#{}", k.name, mid.name()),
+        }
+    }
+
+    /// The label of a frame in a backtrace: `Object#foo`, `block in Object#foo`, `<main>`, ...
+    fn frame_label(&self, id: FuncId, fr: Frame) -> String {
+        let code = &self.prog.codes[id.0 as usize];
+        let home = match fr.method {
+            Some((owner, mid)) => self.method_label(owner, mid),
+            None => code.name.clone(),
+        };
+        match code.block_level {
+            0 => home,
+            1 => format!("block in {home}"),
+            n => format!("block ({n} levels) in {home}"),
+        }
+    }
+
     /// The class `c` is, past singleton classes (what `obj.class` returns).
     fn real_class(&self, mut c: ClassId) -> ClassId {
         while self.classes[c.0 as usize].is_singleton {
@@ -234,7 +288,7 @@ impl<'p> Vm<'p> {
     fn add_meta(&mut self, c: ClassId) {
         let m = ClassId(self.classes.len() as u32);
         let name = format!("#<Class:{}>", self.class_name(c));
-        self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new() });
+        self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), attached: Some(c) });
         self.classes[c.0 as usize].meta = Some(m);
     }
 
@@ -252,7 +306,7 @@ impl<'p> Vm<'p> {
 
     fn new_class(&mut self, name: Sym, superclass: Option<ClassId>, is_module: bool) -> ClassId {
         let c = ClassId(self.classes.len() as u32);
-        self.classes.push(Class { name: name.name(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new() });
+        self.classes.push(Class { name: name.name(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None });
         self.add_meta(c);
         self.link_meta(c);
         self.constants.insert(name, Value::class(c));
@@ -310,7 +364,7 @@ impl<'p> Vm<'p> {
     /// The exception as a Ruby value, for a handler.
     fn exception_value(&mut self, e: Box<RubyError>) -> Value {
         let id = e.id.unwrap_or_else(|| {
-            self.exceptions.push(Exception { class: e.class, msg: e.msg, jump: e.jump });
+            self.exceptions.push(Exception { class: e.class, msg: e.msg, jump: e.jump, backtrace: e.backtrace });
             self.exceptions.len() as u32 - 1
         });
         Value::exception(id)
@@ -318,15 +372,15 @@ impl<'p> Vm<'p> {
 
     /// What `raise v` raises: `v` itself, or a new instance if `v` is an exception class.
     fn error_from(&self, v: Value) -> Box<RubyError> {
-        let (class, msg, id, jump) = match v.kind() {
+        let (class, msg, id, jump, backtrace) = match v.kind() {
             Kind::Exception(i) => {
                 let e = &self.exceptions[i as usize];
-                (e.class, e.msg.clone(), Some(i), e.jump)
+                (e.class, e.msg.clone(), Some(i), e.jump, e.backtrace.clone())
             }
-            Kind::Class(c) if self.subclass_of(c, ClassId::EXCEPTION) => (c, self.class_name(c).to_string(), None, None),
-            _ => (ClassId::TYPE_ERROR, "exception class/object expected".to_string(), None, None),
+            Kind::Class(c) if self.subclass_of(c, ClassId::EXCEPTION) => (c, self.class_name(c).to_string(), None, None, Vec::new()),
+            _ => (ClassId::TYPE_ERROR, "exception class/object expected".to_string(), None, None, Vec::new()),
         };
-        Box::new(RubyError { class, msg, id, jump })
+        Box::new(RubyError { class, msg, id, jump, backtrace })
     }
 
     /// `module name`: the module, new or existing.
@@ -376,7 +430,8 @@ impl<'p> Vm<'p> {
         }
         let whom = match recv.kind() {
             Kind::Nil | Kind::True | Kind::False => self.inspect(recv),
-            Kind::Main => "main:Object".into(),
+            Kind::Main => "main".into(),
+            Kind::Class(c) if self.classes[c.0 as usize].is_module => format!("module {}", self.class_name(c)),
             Kind::Class(c) => format!("class {}", self.class_name(c)),
             _ => format!("an instance of {}", self.class_name(self.real_class(self.class_of(recv)))),
         };
@@ -443,14 +498,18 @@ impl<'p> Vm<'p> {
                 self.depth -= 1;
                 r
             }
-            Method::Builtin(f, arity) => {
-                if arity >= 0 {
-                    Self::check_arity(args.len(), arity as u32, arity as u32)?;
-                }
+            Method::Builtin(f, arity, owner, mid) => {
                 let outer = std::mem::replace(&mut self.builtin_top, top);
-                let r = f(self, recv, args, blk);
+                let r = if arity >= 0 { Self::check_arity(args.len(), arity as u32, arity as u32).and_then(|()| f(self, recv, args, blk)) } else { f(self, recv, args, blk) };
                 self.builtin_top = outer;
-                r
+                // A builtin is a frame of the backtrace too (`raise` is not).
+                match r {
+                    Err(mut e) if e.jump.is_none() && mid != self.raise_sym => {
+                        e.backtrace.push(Place { label: self.method_label(owner, mid), line: None, base: usize::MAX });
+                        Err(e)
+                    }
+                    r => r,
+                }
             }
         }
     }
@@ -624,8 +683,20 @@ impl<'p> Vm<'p> {
     /// handler's register), or what the function returns.
     #[cold]
     #[inline(never)]
-    fn catch(&mut self, e: Box<RubyError>, id: FuncId, pc: usize, base: usize, fr: Frame) -> std::result::Result<usize, Result> {
-        match self.prog.codes[id.0 as usize].handler(pc) {
+    fn catch(&mut self, mut e: Box<RubyError>, id: FuncId, pc: usize, base: usize, fr: Frame) -> std::result::Result<usize, Result> {
+        let code = &self.prog.codes[id.0 as usize];
+        if e.jump.is_none() {
+            // The line of the builtins it came through, and this frame unless it is there from
+            // before (an exception rescued here and raised again keeps its first line).
+            let line = code.lines[pc];
+            for p in e.backtrace.iter_mut().rev().take_while(|p| p.line.is_none()) {
+                p.line = Some(line);
+            }
+            if !e.backtrace.iter().any(|p| p.base == base) {
+                e.backtrace.push(Place { label: self.frame_label(id, fr), line: Some(line), base });
+            }
+        }
+        match code.handler(pc) {
             Some(h) => {
                 let exc = self.exception_value(e);
                 self.regs[base + h.exc as usize] = exc;
@@ -750,10 +821,11 @@ impl<'p> Vm<'p> {
 
     fn define_builtins(&mut self) {
         let mut def = |class, name: &str, arity, f: Builtin| {
-            self.methods.insert((class, intern(name)), Method::Builtin(f, arity));
+            self.methods.insert((class, intern(name)), Method::Builtin(f, arity, class, intern(name)));
         };
         let object = ClassId::OBJECT;
-        def(object, "puts", -1, |vm, _, args, _| {
+        let kernel = ClassId::KERNEL;
+        def(kernel, "puts", -1, |vm, _, args, _| {
             if args.is_empty() {
                 writeln!(vm.out).ok();
             }
@@ -763,7 +835,7 @@ impl<'p> Vm<'p> {
             }
             Ok(Value::NIL)
         });
-        def(object, "p", -1, |vm, _, args, _| {
+        def(kernel, "p", -1, |vm, _, args, _| {
             for &a in args {
                 let s = vm.inspect(a);
                 writeln!(vm.out, "{s}").ok();
@@ -774,26 +846,26 @@ impl<'p> Vm<'p> {
                 _ => err(ClassId::NOT_IMPLEMENTED_ERROR, "p with several arguments returns an Array, which is not implemented"),
             }
         });
-        def(object, "raise", -1, |vm, _, args, _| match args {
+        def(kernel, "raise", -1, |vm, _, args, _| match args {
             [] => err(ClassId::RUNTIME_ERROR, ""),
             [e] => Err(vm.error_from(*e)),
             _ => err(ClassId::NOT_IMPLEMENTED_ERROR, "raise with a message needs String, which is not implemented"),
         });
         def(object, "==", 1, |_, s, a, _| Ok(Value::bool(s == a[0])));
-        def(object, "===", 1, |_, s, a, _| Ok(Value::bool(s == a[0])));
+        def(kernel, "===", 1, |_, s, a, _| Ok(Value::bool(s == a[0])));
         def(object, "!=", 1, |vm, s, a, _| {
             let eq = vm.send(s, BinaryOp::Eq.sym(), a, vm.builtin_top)?;
             Ok(Value::bool(!eq.truthy()))
         });
         def(object, "!", 0, |_, s, _, _| Ok(Value::bool(!s.truthy())));
-        def(object, "nil?", 0, |_, s, _, _| Ok(Value::bool(s == Value::NIL)));
-        def(object, "class", 0, |vm, s, _, _| Ok(Value::class(vm.real_class(vm.class_of(s)))));
+        def(kernel, "nil?", 0, |_, s, _, _| Ok(Value::bool(s == Value::NIL)));
+        def(kernel, "class", 0, |vm, s, _, _| Ok(Value::class(vm.real_class(vm.class_of(s)))));
         let is_a: Builtin = |vm, s, a, _| match a[0].kind() {
             Kind::Class(c) => Ok(Value::bool(vm.subclass_of(vm.class_of(s), c))),
             _ => err(ClassId::TYPE_ERROR, "class or module required"),
         };
-        def(object, "is_a?", 1, is_a);
-        def(object, "kind_of?", 1, is_a);
+        def(kernel, "is_a?", 1, is_a);
+        def(kernel, "kind_of?", 1, is_a);
 
         let module = ClassId::MODULE;
         def(module, "include", -1, |vm, s, a, _| {
@@ -874,7 +946,7 @@ impl<'p> Vm<'p> {
         });
         def(int, "upto", 1, |vm, s, a, blk| count(vm, s, a[0], blk, 1));
         def(int, "downto", 1, |vm, s, a, blk| count(vm, s, a[0], blk, -1));
-        def(object, "loop", 0, |vm, _, _, blk| {
+        def(kernel, "loop", 0, |vm, _, _, blk| {
             need_block(blk, "loop")?;
             loop {
                 vm.yield_block(blk, &[])?;
@@ -884,9 +956,9 @@ impl<'p> Vm<'p> {
             need_block(blk, "then")?;
             vm.yield_block(blk, &[s])
         };
-        def(object, "then", 0, then);
-        def(object, "yield_self", 0, then);
-        def(object, "tap", 0, |vm, s, _, blk| {
+        def(kernel, "then", 0, then);
+        def(kernel, "yield_self", 0, then);
+        def(kernel, "tap", 0, |vm, s, _, blk| {
             need_block(blk, "tap")?;
             vm.yield_block(blk, &[s])?;
             Ok(s)

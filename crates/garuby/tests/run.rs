@@ -25,12 +25,32 @@ fn ruby_programs() {
     assert!(n >= 8, "only {n} programs found");
 }
 
+/// tests/error/*.rb end with an exception nothing rescues: stderr must be CRuby's
+/// (`cd tests/error && ruby --disable-error_highlight x.rb 2> x.expected`).
+#[test]
+fn uncaught_exceptions() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/error");
+    let mut n = 0;
+    for e in std::fs::read_dir(dir).unwrap() {
+        let path = e.unwrap().path();
+        if path.extension().is_some_and(|x| x == "rb") {
+            let expected = std::fs::read_to_string(path.with_extension("expected")).unwrap();
+            let name = path.file_name().unwrap().to_str().unwrap();
+            let o = Command::new(env!("CARGO_BIN_EXE_garuby")).arg(name).current_dir(dir).output().unwrap();
+            assert!(!o.status.success(), "{name} succeeded");
+            assert_eq!(String::from_utf8(o.stderr).unwrap(), expected, "{name}");
+            n += 1;
+        }
+    }
+    assert!(n >= 5, "only {n} programs found");
+}
+
 #[test]
 fn errors() {
     for (src, msg) in [
-        ("foo", "undefined local variable or method 'foo' for main:Object (NameError)"),
-        ("foo()", "undefined method 'foo' for main:Object (NoMethodError)"),
-        ("raise", "unhandled exception (RuntimeError)"),
+        ("foo", "undefined local variable or method 'foo' for main (NameError)"),
+        ("foo()", "undefined method 'foo' for main (NoMethodError)"),
+        ("raise", "-e:1:in '<main>': unhandled exception"),
         ("begin; raise ArgumentError; ensure; p 1; end", "ArgumentError (ArgumentError)"),
         ("def f(a) a end; f", "wrong number of arguments (given 0, expected 1) (ArgumentError)"),
         ("p 1 / 0", "divided by 0 (ZeroDivisionError)"),

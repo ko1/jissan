@@ -337,7 +337,7 @@ fn verifier_rejects_bad_functions() {
     // v1 is used before its definition.
     let f = Func {
         name: "bad".into(),
-        blocks: vec![BlockData { params: vec![Value(0)], insts: vec![T::Add(Value(2), Value(0), Value(1)), T::Const(Value(1), 1)], term: Term::Return(Value(2)) }],
+        blocks: vec![BlockData { params: vec![Value(0)], insts: vec![T::Add(Value(2), Value(0), Value(1)), T::Const(Value(1), 1)], term: Term::Return(Value(2)), lines: vec![] }],
         pool: vec![],
         num_values: 3,
     };
@@ -347,9 +347,9 @@ fn verifier_rejects_bad_functions() {
     let f = Func {
         name: "bad".into(),
         blocks: vec![
-            BlockData { params: vec![Value(0)], insts: vec![], term: Term::Branch { cond: Value(0), to: [edge(1), edge(2)] } },
-            BlockData { params: vec![], insts: vec![T::Const(Value(1), 1)], term: Term::Jump(edge(2)) },
-            BlockData { params: vec![], insts: vec![], term: Term::Return(Value(1)) },
+            BlockData { params: vec![Value(0)], insts: vec![], term: Term::Branch { cond: Value(0), to: [edge(1), edge(2)] }, lines: vec![] },
+            BlockData { params: vec![], insts: vec![T::Const(Value(1), 1)], term: Term::Jump(edge(2)), lines: vec![] },
+            BlockData { params: vec![], insts: vec![], term: Term::Return(Value(1)), lines: vec![] },
         ],
         pool: vec![],
         num_values: 2,

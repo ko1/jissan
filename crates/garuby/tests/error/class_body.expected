@@ -1,0 +1,3 @@
+class_body.rb:3:in 'Util.check': undefined method 'nope' for an instance of Integer (NoMethodError)
+	from class_body.rb:8:in '<class:Config>'
+	from class_body.rb:7:in '<main>'

@@ -54,13 +54,29 @@ fn main() {
     }
     // One Ruby call is one native call of the interpreter, so MAX_DEPTH of them must fit in the
     // native stack: run on a thread with a large one.
+    let file_name = file.clone();
     let run = move || {
         let out = Box::new(std::io::BufWriter::new(std::io::stdout()));
-        vm::Vm::new(&prog, out).run_main()
+        vm::Vm::new(&prog, out).run_main(&file_name)
     };
     let r = std::thread::Builder::new().stack_size(1 << 30).spawn(run).unwrap().join().unwrap();
-    if let Err((class, msg)) = r {
-        die(&format!("{file}: {} ({class})", if msg.is_empty() { "unhandled exception" } else { &msg }));
+    if let Err(e) = r {
+        // As CRuby prints it: the innermost frame with the message, then the callers, the
+        // middle of a long backtrace left out.
+        let first = e.backtrace.first().cloned().unwrap_or_else(|| file.clone());
+        let mut out = if e.msg.is_empty() && e.class == "RuntimeError" { format!("{first}: unhandled exception") } else { format!("{first}: {} ({})", e.msg, e.class) };
+        let rest = e.backtrace.get(1..).unwrap_or(&[]);
+        let (head, tail) = if rest.len() > 12 { (&rest[..8], &rest[rest.len() - 4..]) } else { (rest, &rest[..0]) };
+        for b in head {
+            out += &format!("\n\tfrom {b}");
+        }
+        if !tail.is_empty() {
+            out += &format!("\n\t ... {} levels...", rest.len() - 12);
+            for b in tail {
+                out += &format!("\n\tfrom {b}");
+            }
+        }
+        die(&out);
     }
 }
 

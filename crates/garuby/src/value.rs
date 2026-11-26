@@ -12,7 +12,7 @@ pub struct Value(u64);
 pub struct ClassId(pub u32);
 
 /// The classes that exist at boot: (name, superclass).  `ClassId(i)` is entry `i`.
-pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 21] = [
+pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 22] = [
     ("Object", None),
     ("Class", Some(ClassId::MODULE)),
     ("Integer", Some(ClassId::OBJECT)),
@@ -35,7 +35,11 @@ pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 21] = [
     ("<jump>", None),
     ("Symbol", Some(ClassId::OBJECT)),
     ("Module", Some(ClassId::OBJECT)),
+    ("Kernel", None),
 ];
+
+/// The entries of `BUILTIN_CLASSES` that are modules.
+pub const BUILTIN_MODULES: [ClassId; 1] = [ClassId::KERNEL];
 
 impl ClassId {
     pub const OBJECT: ClassId = ClassId(0);
@@ -59,6 +63,7 @@ impl ClassId {
     pub const JUMP: ClassId = ClassId(18);
     pub const SYMBOL: ClassId = ClassId(19);
     pub const MODULE: ClassId = ClassId(20);
+    pub const KERNEL: ClassId = ClassId(21);
 }
 
 pub enum Kind {

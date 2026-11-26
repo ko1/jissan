@@ -27,6 +27,9 @@ pub struct FuncInfo {
     pub block: bool,
     /// The parameters before the first optional one.
     pub nrequired: u32,
+    /// How many blocks deep the function is (0: not a block).  A block's name is the name of
+    /// the method or body it is in.
+    pub block_level: u32,
 }
 
 /// A parameter: its name (`None` is `it`) and the default of an optional one.
@@ -65,7 +68,7 @@ pub fn compile(pr: &ParseResult) -> Result<Program> {
     let mut c = Compiler { pr, funcs: Vec::new(), ncaches: 0, envs: Vec::new() };
     let Kind::ProgramNode { locals, statements } = &pr.root.kind else { panic!("the root is not a ProgramNode") };
     let main = c.new_func();
-    let f = c.function("<main>", Scope::Method, Definee::Object, &[], locals, Some(statements))?;
+    let f = c.function("<main>", Scope::Method, 0, Definee::Object, &[], locals, Some(statements))?;
     c.funcs[main.0 as usize] = Some(f);
     let (funcs, infos): (Vec<Func<Insn>>, Vec<FuncInfo>) = c.funcs.into_iter().map(Option::unwrap).unzip();
     let mut tables = Tables { sites: vec![None; c.ncaches as usize], class_defs: Vec::new() };
@@ -130,6 +133,7 @@ struct Cx<'a> {
     it: Option<Var>,
     /// The parameters (for `super` without arguments).
     params: Vec<Option<Cst>>,
+    block_level: u32,
     vars: HashMap<Cst, Var>,
     next_var: u32,
     /// Enclosing `while` loops: (target of `next`, target of `break`).
@@ -194,7 +198,8 @@ impl<'a> Compiler<'a> {
     }
 
     /// Compiles a function.  `params` are its parameters after `self`.
-    fn function(&mut self, name: &str, scope: Scope, definee: Definee, params: &[Param<'a>], locals: &[Cst], body: Option<&'a Node>) -> Result<(Func<Insn>, FuncInfo)> {
+    #[allow(clippy::too_many_arguments)]
+    fn function(&mut self, name: &str, scope: Scope, block_level: u32, definee: Definee, params: &[Param<'a>], locals: &[Cst], body: Option<&'a Node>) -> Result<(Func<Insn>, FuncInfo)> {
         let outer = if scope == Scope::Method { std::mem::take(&mut self.envs) } else { Vec::new() };
         let mut env = HashMap::new();
         for c in captured(body) {
@@ -202,7 +207,7 @@ impl<'a> Compiler<'a> {
         }
         let nenv = if scope == Scope::Block || !env.is_empty() { env.len() as u32 + 1 } else { 0 };
         self.envs.push(env);
-        let r = self.function_body(name, scope, definee, params, locals, body);
+        let r = self.function_body(name, scope, block_level, definee, params, locals, body);
         self.envs.pop();
         if scope == Scope::Method {
             self.envs = outer;
@@ -212,11 +217,15 @@ impl<'a> Compiler<'a> {
             panic!("compiler bug: invalid BASSAN\n{}\n{f}", errs.join("\n"));
         }
         let nrequired = params.iter().take_while(|p| p.1.is_none()).count() as u32;
-        Ok((f, FuncInfo { nenv, block: scope == Scope::Block, nrequired }))
+        Ok((f, FuncInfo { nenv, block: scope == Scope::Block, nrequired, block_level }))
     }
 
-    fn function_body(&mut self, name: &str, scope: Scope, definee: Definee, params: &[Param<'a>], locals: &[Cst], body: Option<&'a Node>) -> Result<Func<Insn>> {
-        let b = Builder::new(name, 1 + params.len());
+    #[allow(clippy::too_many_arguments)]
+    fn function_body(&mut self, name: &str, scope: Scope, block_level: u32, definee: Definee, params: &[Param<'a>], locals: &[Cst], body: Option<&'a Node>) -> Result<Func<Insn>> {
+        let mut b = Builder::new(name, 1 + params.len());
+        if let Some(n) = body {
+            b.set_line(self.pr.line_of(n.loc.start));
+        }
         let mut cx = Cx {
             self_v: b.param(0),
             name: name.to_string(),
@@ -224,6 +233,7 @@ impl<'a> Compiler<'a> {
             definee,
             it: None,
             params: params.iter().map(|p| p.0).collect(),
+            block_level,
             b,
             vars: HashMap::new(),
             next_var: 0,
@@ -323,8 +333,7 @@ impl<'a> Compiler<'a> {
             Some(p) => return self.unsupported(p, pa::kind_name(&p.kind)),
         };
         let id = self.new_func();
-        let name = if cx.name.starts_with("block in ") { cx.name.clone() } else { format!("block in {}", cx.name) };
-        let f = self.function(&name, Scope::Block, cx.definee, &params, locals, body.as_deref())?;
+        let f = self.function(&cx.name, Scope::Block, cx.block_level + 1, cx.definee, &params, locals, body.as_deref())?;
         self.funcs[id.0 as usize] = Some(f);
         Ok(id)
     }
@@ -401,7 +410,15 @@ impl<'a> Compiler<'a> {
         Ok(cx.b.use_var(tmp))
     }
 
+    /// Compiles `n`; its instructions get its line.
     fn expr(&mut self, cx: &mut Cx<'a>, n: &'a Node) -> Result<Value> {
+        let outer = cx.b.set_line(self.pr.line_of(n.loc.start));
+        let v = self.expr_at_line(cx, n);
+        cx.b.set_line(outer);
+        v
+    }
+
+    fn expr_at_line(&mut self, cx: &mut Cx<'a>, n: &'a Node) -> Result<Value> {
         match &n.kind {
             Kind::StatementsNode { body } => {
                 let mut v = None;
@@ -458,7 +475,7 @@ impl<'a> Compiler<'a> {
                 }
                 let superclass = self.opt(cx, superclass.as_deref())?;
                 let id = self.new_func();
-                let f = self.function(self.name(*name), Scope::Method, Definee::SelfClass, &[], locals, body.as_deref())?;
+                let f = self.function(&format!("<class:{}>", self.name(*name)), Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref())?;
                 self.funcs[id.0 as usize] = Some(f);
                 let name = intern(self.name(*name));
                 Ok(cx.ins(|dst| Insn::DefineClass { dst, name, superclass, body: id, module: false }))
@@ -469,7 +486,7 @@ impl<'a> Compiler<'a> {
                 }
                 let superclass = cx.nil();
                 let id = self.new_func();
-                let f = self.function(self.name(*name), Scope::Method, Definee::SelfClass, &[], locals, body.as_deref())?;
+                let f = self.function(&format!("<module:{}>", self.name(*name)), Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref())?;
                 self.funcs[id.0 as usize] = Some(f);
                 let name = intern(self.name(*name));
                 Ok(cx.ins(|dst| Insn::DefineClass { dst, name, superclass, body: id, module: true }))
@@ -621,7 +638,7 @@ impl<'a> Compiler<'a> {
                     (Definee::Object, true) => return self.unsupported(n, "def self.x at the top level"),
                     (Definee::Unknown, _) => return self.unsupported(n, "def inside a method"),
                 };
-                let f = self.function(self.name(*name), Scope::Method, Definee::Unknown, &params, locals, body.as_deref())?;
+                let f = self.function(self.name(*name), Scope::Method, 0, Definee::Unknown, &params, locals, body.as_deref())?;
                 self.funcs[id.0 as usize] = Some(f);
                 let mid = intern(self.name(*name));
                 cx.push(Insn::DefineMethod { class, mid, func: id, singleton });

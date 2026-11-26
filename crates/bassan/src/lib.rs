@@ -129,6 +129,8 @@ pub struct BlockData<I> {
     pub params: Vec<Value>,
     pub insts: Vec<I>,
     pub term: Term<I>,
+    /// The source line of each instruction, then of the terminator; empty if not known.
+    pub lines: Vec<u32>,
 }
 
 #[derive(Clone, Debug)]

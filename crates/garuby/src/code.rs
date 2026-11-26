@@ -85,6 +85,8 @@ pub struct Handler {
 pub struct Code {
     pub name: String,
     pub ops: Vec<Op>,
+    /// The source line of each op.
+    pub lines: Vec<u32>,
     /// Sorted by `pc`.
     pub handlers: Vec<Handler>,
     pub nregs: u32,
@@ -97,6 +99,7 @@ pub struct Code {
     pub nrequired: u32,
     /// The function of a block (its arguments are not checked, it may `break`).
     pub block: bool,
+    pub block_level: u32,
 }
 
 impl Code {
@@ -116,11 +119,14 @@ enum Slot {
 struct Lower<'a> {
     f: &'a Func<Insn>,
     ops: Vec<Op>,
+    lines: Vec<u32>,
+    /// The line of the ops being emitted.
+    line: u32,
     handlers: Vec<Handler>,
     /// (slot, the block whose pc goes there)
     fixes: Vec<(Slot, usize)>,
-    /// Stubs to emit after the blocks: (slot that jumps to the stub, the edge, its `fixed`).
-    stubs: Vec<(Slot, &'a Edge, usize)>,
+    /// Stubs to emit after the blocks: (slot that jumps to the stub, the edge, its `fixed`, line).
+    stubs: Vec<(Slot, &'a Edge, usize, u32)>,
 }
 
 /// The tables of the program that the ops of all functions index.
@@ -132,29 +138,31 @@ pub struct Tables {
 }
 
 pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
-    let mut l = Lower { f, ops: Vec::new(), handlers: Vec::new(), fixes: Vec::new(), stubs: Vec::new() };
+    let mut l = Lower { f, ops: Vec::new(), lines: Vec::new(), line: 0, handlers: Vec::new(), fixes: Vec::new(), stubs: Vec::new() };
     let mut block_pc = Vec::with_capacity(f.blocks.len());
     for (bi, b) in f.blocks.iter().enumerate() {
         block_pc.push(l.ops.len() as u32);
-        for inst in &b.insts {
-            l.ops.push(op_of(inst, sites));
+        for (i, inst) in b.insts.iter().enumerate() {
+            l.line = b.lines.get(i).copied().unwrap_or(0);
+            l.push(op_of(inst, sites));
         }
+        l.line = b.lines.last().copied().unwrap_or(0);
         match &b.term {
-            Term::Return(v) => l.ops.push(Op::Return(v.0)),
-            Term::Unreachable => l.ops.push(Op::Unreachable),
+            Term::Return(v) => l.push(Op::Return(v.0)),
+            Term::Unreachable => l.push(Op::Unreachable),
             Term::Jump(e) => {
                 l.moves(e, 0);
                 l.jump(e.block.index(), bi);
             }
             Term::Branch { cond, to } => {
                 let at = l.ops.len();
-                l.ops.push(Op::Branch(cond.0, 0, 0));
+                l.push(Op::Branch(cond.0, 0, 0));
                 l.edge(Slot::BranchTrue(at), &to[0], 0);
                 l.edge(Slot::BranchFalse(at), &to[1], 0);
             }
             Term::Try { inst, to } => {
                 let pc = l.ops.len() as u32;
-                l.ops.push(op_of(inst, sites));
+                l.push(op_of(inst, sites));
                 let exc = f.blocks[to[1].block.index()].params[0].0;
                 l.handlers.push(Handler { pc, target: 0, exc });
                 l.edge(Slot::Handler(l.handlers.len() - 1), &to[1], 1);
@@ -163,7 +171,8 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
             }
         }
     }
-    for (slot, e, fixed) in std::mem::take(&mut l.stubs) {
+    for (slot, e, fixed, line) in std::mem::take(&mut l.stubs) {
+        l.line = line;
         let pc = l.ops.len() as u32;
         l.set(slot, pc);
         l.moves(e, fixed);
@@ -172,10 +181,15 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
     for (slot, block) in std::mem::take(&mut l.fixes) {
         l.set(slot, block_pc[block]);
     }
-    Code { name: f.name.clone(), ops: l.ops, handlers: l.handlers, nregs: f.num_values + 1, nenv: info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, block: info.block }
+    Code { name: f.name.clone(), ops: l.ops, lines: l.lines, block_level: info.block_level, handlers: l.handlers, nregs: f.num_values + 1, nenv: info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, block: info.block }
 }
 
 impl<'a> Lower<'a> {
+    fn push(&mut self, op: Op) {
+        self.ops.push(op);
+        self.lines.push(self.line);
+    }
+
     fn set(&mut self, slot: Slot, pc: u32) {
         match slot {
             Slot::Jump(i) => self.ops[i] = Op::Jump(pc),
@@ -195,7 +209,7 @@ impl<'a> Lower<'a> {
     fn jump(&mut self, block: usize, from: usize) {
         if block != from.wrapping_add(1) {
             self.fixes.push((Slot::Jump(self.ops.len()), block));
-            self.ops.push(Op::Jump(0));
+            self.push(Op::Jump(0));
         }
     }
 
@@ -204,7 +218,7 @@ impl<'a> Lower<'a> {
         if e.args.len == 0 {
             self.fixes.push((slot, e.block.index()));
         } else {
-            self.stubs.push((slot, e, fixed));
+            self.stubs.push((slot, e, fixed, self.line));
         }
     }
 
@@ -218,11 +232,11 @@ impl<'a> Lower<'a> {
             // A move whose destination no other pending move reads can go first.
             if let Some(i) = (0..pending.len()).find(|&i| pending.iter().all(|&(_, s)| s != pending[i].0)) {
                 let (d, s) = pending.remove(i);
-                self.ops.push(Op::Move(d, s));
+                self.push(Op::Move(d, s));
             } else {
                 // Only cycles are left: save one destination and read the copy instead.
                 let d = pending[0].0;
-                self.ops.push(Op::Move(scratch, d));
+                self.push(Op::Move(scratch, d));
                 for m in &mut pending {
                     if m.1 == d {
                         m.1 = scratch;

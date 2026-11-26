@@ -1,0 +1,4 @@
+zero_division.rb:2:in 'Integer#/': divided by 0 (ZeroDivisionError)
+	from zero_division.rb:2:in 'Object#average'
+	from zero_division.rb:6:in 'Object#report'
+	from zero_division.rb:9:in '<main>'

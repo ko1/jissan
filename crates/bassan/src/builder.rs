@@ -57,6 +57,8 @@ struct BBlock<I> {
     fixed: usize,
     insts: Vec<I>,
     term: Option<BTerm<I>>,
+    /// The line of each instruction, then of the terminator.
+    lines: Vec<u32>,
     /// (predecessor, index of the edge in its terminator)
     preds: Vec<(Block, usize)>,
     sealed: bool,
@@ -67,7 +69,7 @@ struct BBlock<I> {
 
 impl<I> BBlock<I> {
     fn new() -> Self {
-        BBlock { params: Vec::new(), fixed: 0, insts: Vec::new(), term: None, preds: Vec::new(), sealed: false, defs: HashMap::new(), incomplete: Vec::new() }
+        BBlock { params: Vec::new(), fixed: 0, lines: Vec::new(), insts: Vec::new(), term: None, preds: Vec::new(), sealed: false, defs: HashMap::new(), incomplete: Vec::new() }
     }
 }
 
@@ -77,12 +79,13 @@ pub struct Builder<I: Inst> {
     pool: Vec<Value>,
     next_value: u32,
     cur: Block,
+    line: u32,
 }
 
 impl<I: Inst> Builder<I> {
     /// Starts a function with `nparams` arguments, positioned in its (sealed) entry block.
     pub fn new(name: &str, nparams: usize) -> Self {
-        let mut b = Builder { name: name.to_string(), blocks: vec![BBlock::new()], pool: Vec::new(), next_value: 0, cur: Block(0) };
+        let mut b = Builder { name: name.to_string(), blocks: vec![BBlock::new()], pool: Vec::new(), next_value: 0, cur: Block(0), line: 0 };
         for _ in 0..nparams {
             let v = b.new_value();
             b.blocks[0].params.push(v);
@@ -116,13 +119,18 @@ impl<I: Inst> Builder<I> {
     }
 
     pub fn current(&self) -> Block { self.cur }
+
+    /// The source line of what is emitted from now on; returns the previous one.
+    pub fn set_line(&mut self, line: u32) -> u32 { std::mem::replace(&mut self.line, line) }
     pub fn switch_to(&mut self, b: Block) { self.cur = b; }
     pub fn is_terminated(&self) -> bool { self.blocks[self.cur.index()].term.is_some() }
 
     /// Appends an instruction that defines no value.
     pub fn push(&mut self, inst: I) {
         assert!(!self.is_terminated(), "{} is already terminated", self.cur);
-        self.blocks[self.cur.index()].insts.push(inst);
+        let b = &mut self.blocks[self.cur.index()];
+        b.insts.push(inst);
+        b.lines.push(self.line);
     }
 
     /// Appends an instruction that defines a new value, which `make` receives.
@@ -177,7 +185,9 @@ impl<I: Inst> Builder<I> {
             assert!(!target.sealed, "edge from {} to {}, which is sealed", self.cur, e.block);
             target.preds.push((self.cur, slot));
         }
-        self.blocks[self.cur.index()].term = Some(t);
+        let b = &mut self.blocks[self.cur.index()];
+        b.term = Some(t);
+        b.lines.push(self.line);
     }
 
     /// Declares that every edge into `b` has been emitted.
@@ -357,7 +367,7 @@ impl<I: Inst> Builder<I> {
                     Term::Try { inst, to: [edge(&t, &mut pool), edge(&e, &mut pool)] }
                 }
             };
-            blocks.push(BlockData { params, insts, term });
+            blocks.push(BlockData { params, insts, term, lines: blk.lines });
         }
         Func { name: self.name, blocks, pool, num_values: nv }
     }

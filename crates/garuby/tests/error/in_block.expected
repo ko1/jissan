@@ -1,0 +1,7 @@
+in_block.rb:10:in 'block in <main>': ArgumentError (ArgumentError)
+	from in_block.rb:4:in 'block (2 levels) in Object#each_pair'
+	from in_block.rb:3:in 'Integer#times'
+	from in_block.rb:3:in 'block in Object#each_pair'
+	from in_block.rb:2:in 'Integer#times'
+	from in_block.rb:2:in 'Object#each_pair'
+	from in_block.rb:9:in '<main>'

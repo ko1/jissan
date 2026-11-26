@@ -1,0 +1,3 @@
+reraise.rb:5:in 'Object#work': AppError (AppError)
+	from reraise.rb:9:in 'Object#wrapper'
+	from reraise.rb:17:in '<main>'
