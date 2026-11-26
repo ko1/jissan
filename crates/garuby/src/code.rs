@@ -173,9 +173,13 @@ pub struct Code {
     pub rest_or_post: bool,
     /// The last parameter takes the keyword arguments (counted in `nparams`).
     pub kw: bool,
-    /// The function of a block (its arguments are not checked, it may `break`).
-    pub block: bool,
-    pub block_level: u32,
+    /// A block's last parameter is `&b` (counted in `nparams`).
+    pub block_param: bool,
+    /// A block whose arguments `Vm::block_args` lays out (not only required, optional, `*rest`).
+    pub block_args_slow: bool,
+    /// How many blocks deep the function is (`FuncInfo::block_level`).  Narrow so that `Code`
+    /// stays 128 bytes: a larger size costs every call an instruction to index `codes`.
+    pub block_level: u16,
     /// The source file (`Program::files`).
     pub file: u32,
 }
@@ -259,7 +263,7 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
     for (slot, block) in std::mem::take(&mut l.fixes) {
         l.set(slot, block_pc[block]);
     }
-    Code { name: f.name.clone(), ops: l.ops, lines: l.lines, block_level: info.block_level, handlers: l.handlers, nregs: f.num_values + 1, nenv: info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, npost: info.npost, rest: info.rest, rest_or_post: info.rest || info.npost > 0, kw: info.kw, block: info.block, file: info.file }
+    Code { name: f.name.clone(), ops: l.ops, lines: l.lines, block_level: u16::try_from(info.block_level).expect("blocks nested too deep"), handlers: l.handlers, nregs: f.num_values + 1, nenv: info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, npost: info.npost, rest: info.rest, rest_or_post: info.rest || info.npost > 0, block_param: info.block_param, block_args_slow: info.npost > 0 || info.kw || info.block_param, kw: info.kw, file: info.file }
 }
 
 impl<'a> Lower<'a> {
@@ -491,5 +495,10 @@ mod tests {
     #[test]
     fn op_is_two_words() {
         assert_eq!(std::mem::size_of::<Op>(), 16);
+    }
+
+    #[test]
+    fn code_is_128_bytes() {
+        assert_eq!(std::mem::size_of::<Code>(), 128);
     }
 }

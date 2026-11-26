@@ -869,7 +869,7 @@ impl<'p> Vm<'p> {
     fn lay_out_params(&mut self, id: FuncId, at: usize, given: &[Value], keywords: Value) {
         let code = &self.prog.codes[id.0 as usize];
         let (nlead, npost) = ((code.nrequired - code.npost) as usize, code.npost as usize);
-        let nopt = code.nparams as usize - code.nrequired as usize - code.rest as usize - code.kw as usize;
+        let nopt = code.nparams as usize - code.nrequired as usize - code.rest as usize - code.kw as usize - code.block_param as usize;
         let (rest, kw, frame) = (code.rest, code.kw, (code.nregs + code.nenv) as usize);
         let n = given.len();
         let opts = (n - nlead - npost).min(nopt);
@@ -902,7 +902,8 @@ impl<'p> Vm<'p> {
 
     /// Calls the block `h`: missing arguments are nil, extra ones are dropped, and one Array
     /// given to a block of several parameters is its elements; a lambda checks them as a method.
-    fn invoke_block(&mut self, h: Blk, args: &[Value], top: usize) -> Result {
+    /// `blk` is the block given to the block (for its `&b`).
+    fn invoke_block(&mut self, h: Blk, args: &[Value], blk: Blk, top: usize) -> Result {
         if h == NO_BLOCK {
             return err(ClassId::LOCAL_JUMP_ERROR, "no block given (yield)");
         }
@@ -913,8 +914,8 @@ impl<'p> Vm<'p> {
             return self.send(recv, name, &rest, top);
         }
         let code = &self.prog.codes[br.func.0 as usize];
-        if code.npost > 0 {
-            self.block_args(br, args, top)?;
+        if code.block_args_slow {
+            self.block_args(br, args, blk, top)?;
             return self.run_block(h, br, top);
         }
         if br.lambda {
@@ -953,17 +954,20 @@ impl<'p> Vm<'p> {
     /// frame at `top`.  As in CRuby's vm_callee_setup_block_arg: a proc takes the elements of
     /// one Array, then is given nil for missing required arguments and drops extra ones.
     #[inline(never)]
-    fn block_args(&mut self, br: BlockRef, args: &[Value], top: usize) -> Result<()> {
+    fn block_args(&mut self, br: BlockRef, args: &[Value], blk: Blk, top: usize) -> Result<()> {
         let code = &self.prog.codes[br.func.0 as usize];
         let (min, rest) = (code.nrequired as usize, code.rest);
-        let nopt = code.nparams as usize - min - rest as usize - code.kw as usize;
+        let nopt = code.nparams as usize - min - rest as usize - code.kw as usize - code.block_param as usize;
         let max = if rest { usize::MAX } else { min + nopt };
         let mut given = args.to_vec();
         if br.lambda {
             Self::check_arity(given.len(), min as u32, max.min(u32::MAX as usize) as u32)?;
         } else {
+            // `|a, &b|` takes the Array as `a`, as `|a|` does.
+            let one_param = min == 1 && code.npost == 0 && nopt == 0 && !rest && !code.kw;
             if let [one] = given[..]
                 && (min > 0 || nopt > 1)
+                && !one_param
                 && let Some(a) = self.array(one)
             {
                 given = a.clone();
@@ -979,6 +983,12 @@ impl<'p> Vm<'p> {
         self.regs[top + 1..top + frame].fill(Value::NIL);
         self.regs[top + code.nregs as usize] = br.env;
         self.lay_out_params(br.func, top, &given, Value::UNDEF);
+        if code.block_param {
+            let outer = std::mem::replace(&mut self.sp, top + frame);
+            let p = self.block_to_proc(blk);
+            self.sp = outer;
+            self.regs[top + code.nparams as usize] = p;
+        }
         Ok(())
     }
 
@@ -999,7 +1009,7 @@ impl<'p> Vm<'p> {
     }
 
     /// `yield` from a builtin.
-    pub(crate) fn yield_block(&mut self, a: &Args, args: &[Value]) -> Result { self.invoke_block(a.blk, args, a.top()) }
+    pub(crate) fn yield_block(&mut self, a: &Args, args: &[Value]) -> Result { self.invoke_block(a.blk, args, NO_BLOCK, a.top()) }
 
     /// The block `h` as a Proc (the one it came from, if it was passed with `&`).
     pub(crate) fn block_to_proc(&mut self, h: Blk) -> Value {
@@ -1040,11 +1050,11 @@ impl<'p> Vm<'p> {
         self.call_proc_with(p, args, NO_BLOCK, top)
     }
 
-    pub(crate) fn call_proc_with(&mut self, p: Value, args: &[Value], _blk: Blk, top: usize) -> Result {
+    pub(crate) fn call_proc_with(&mut self, p: Value, args: &[Value], blk: Blk, top: usize) -> Result {
         let data = self.proc_data(p).expect("not a Proc");
         self.blocks.push(BlockRef::of_proc(&data));
         let h = self.blocks.len() as Blk - 1;
-        let v = self.invoke_block(h, args, top);
+        let v = self.invoke_block(h, args, blk, top);
         self.blocks.truncate(h as usize);
         match v {
             // `break` in a lambda leaves it; in a proc there is no call to leave.
@@ -1280,7 +1290,7 @@ impl<'p> Vm<'p> {
                 let mut argv = std::mem::take(&mut self.scratch);
                 argv.clear();
                 argv.extend(pool[start as usize..(start + len) as usize].iter().map(|a| reg!(a.0)));
-                let v = self.invoke_block(fr.blk, &argv, top);
+                let v = self.invoke_block(fr.blk, &argv, NO_BLOCK, top);
                 self.scratch = argv;
                 (d, v?)
             }

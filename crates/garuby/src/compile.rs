@@ -36,6 +36,8 @@ pub struct FuncInfo {
     pub rest: bool,
     /// The last parameter takes the keyword arguments (a Hash).
     pub kw: bool,
+    /// A block's `&b`: the last parameter, the Proc of the block given to the block (or nil).
+    pub block_param: bool,
     /// The source file (an index into `Program::files`).
     pub file: u32,
 }
@@ -62,7 +64,8 @@ enum ParamKind {
     Post,
     /// After the positional ones: the Hash of the keyword arguments (a hidden one).
     Keywords,
-    /// `&b`, last: not an argument of the function; `b` is the method's block as a Proc.
+    /// `&b`, last.  In a method it is not an argument of the function (`b` is the method's
+    /// block as a Proc); in a block it is the last one.
     Block,
 }
 
@@ -281,12 +284,15 @@ impl<'a> Compiler<'a> {
         let nrequired = params.iter().take_while(|p| p.default.is_none() && p.kind == ParamKind::Positional).count() as u32 + npost;
         let rest = params.iter().any(|p| p.kind == ParamKind::Rest);
         let kw = params.iter().any(|p| p.kind == ParamKind::Keywords);
-        Ok((f, FuncInfo { nenv, block: scope == Scope::Block, nrequired, npost, block_level, rest, kw, file: self.file }))
+        let block_param = scope == Scope::Block && params.last().is_some_and(|p| p.kind == ParamKind::Block);
+        Ok((f, FuncInfo { nenv, block: scope == Scope::Block, nrequired, npost, block_level, rest, kw, block_param, file: self.file }))
     }
 
     #[allow(clippy::too_many_arguments)]
     fn function_body(&mut self, name: &str, scope: Scope, block_level: u32, definee: Definee, params: &[Param<'a>], locals: &[Cst], body: Option<&'a Node>) -> Result<Func<Insn>> {
-        let mut b = Builder::new(name, 1 + params.iter().filter(|p| p.kind != ParamKind::Block).count());
+        // A method's `&b` is not one of its arguments.
+        let is_arg = |p: &Param| p.kind != ParamKind::Block || scope == Scope::Block;
+        let mut b = Builder::new(name, 1 + params.iter().filter(|p| is_arg(p)).count());
         if let Some(n) = body {
             b.set_line(self.pr.line_of(n.loc.start));
         }
@@ -320,7 +326,7 @@ impl<'a> Compiler<'a> {
             cx.it = Some(var);
         }
         for &l in locals {
-            let v = match params.iter().position(|p| p.name == Some(l) && !matches!(p.kind, ParamKind::Keywords | ParamKind::Block)) {
+            let v = match params.iter().position(|p| p.name == Some(l) && p.kind != ParamKind::Keywords && is_arg(p)) {
                 Some(i) => cx.b.param(1 + i),
                 None => nil,
             };
@@ -355,7 +361,9 @@ impl<'a> Compiler<'a> {
         if let Some(i) = params.iter().position(|p| p.kind == ParamKind::Keywords) {
             self.keywords(&mut cx, i, &params[i])?;
         }
-        if let Some(Param { name: Some(name), kind: ParamKind::Block, .. }) = params.last() {
+        if let Some(Param { name: Some(name), kind: ParamKind::Block, .. }) = params.last()
+            && scope == Scope::Method
+        {
             let b = cx.ins(Insn::BlockProc);
             let loc = self.local(&cx, *name);
             self.write(&mut cx, loc, b);
@@ -540,8 +548,8 @@ impl<'a> Compiler<'a> {
             Some(Node { kind: Kind::ItParametersNode, .. }) => vec![Param::positional(None, None)],
             Some(p) => return self.unsupported(p, pa::kind_name(&p.kind)),
         };
-        if params.iter().any(|p| matches!(p.kind, ParamKind::Keywords | ParamKind::Block)) {
-            return self.unsupported(n, "keyword or & parameters of a block");
+        if params.iter().any(|p| p.kind == ParamKind::Keywords) {
+            return self.unsupported(n, "keyword parameters of a block");
         }
         let id = self.new_func();
         let f = self.function(&cx.name, Scope::Block, cx.block_level + 1, cx.definee, &params, locals, body)?;
