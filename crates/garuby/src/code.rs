@@ -36,6 +36,8 @@ pub enum Op {
     /// (class, name, function)
     DefineMethod(u32, Sym, FuncId),
     DefineSingletonMethod(u32, Sym, FuncId),
+    /// (destination, target, body)
+    SingletonClass(u32, u32, FuncId),
     /// (destination, index into `Program::sites`): the name is the current method's.
     Super(u32, u32),
     /// (destination, superclass, index into `Program::class_defs`)
@@ -351,6 +353,7 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
         Insn::GetConstant(d, name) => Op::GetConstant(d.0, name),
         Insn::SetConstant(name, v) => Op::SetConstant(name, v.0),
         Insn::GetConstantFrom(d, scope, name) => Op::GetConstantFrom(d.0, scope.0, name),
+        Insn::SingletonClass { dst, target, body } => Op::SingletonClass(dst.0, target.0, body),
         Insn::SetConstantIn(scope, name, v) => Op::SetConstantIn(scope.0, name, v.0),
         Insn::GetGlobal(d, name) => Op::GetGlobal(d.0, name),
         Insn::SetGlobal(name, v) => Op::SetGlobal(name, v.0),
@@ -415,6 +418,7 @@ impl fmt::Display for Code {
                 Op::GetConstant(d, name) => write!(f, "v{d} = get_constant :{}", name.name())?,
                 Op::SetConstant(name, v) => write!(f, "set_constant :{}, v{v}", name.name())?,
                 Op::GetConstantFrom(d, scope, name) => write!(f, "v{d} = get_constant_from v{scope}, :{}", name.name())?,
+                Op::SingletonClass(d, target, body) => write!(f, "v{d} = singleton_class v{target}, func{}", body.0)?,
                 Op::SetConstantIn(scope, name, v) => write!(f, "set_constant_in v{scope}, :{}, v{v}", name.name())?,
                 Op::GetGlobal(d, name) => write!(f, "v{d} = get_global :{}", name.name())?,
                 Op::SetGlobal(name, v) => write!(f, "set_global :{}, v{v}", name.name())?,

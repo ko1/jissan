@@ -989,6 +989,13 @@ impl<'a> Compiler<'a> {
                 let name = intern(self.name(*name));
                 Ok(cx.ins(|dst| Insn::DefineClass { dst, name, superclass, body: id, module: true, under }))
             }
+            Kind::SingletonClassNode { locals, expression, body } => {
+                let target = self.expr(cx, expression)?;
+                let id = self.new_func();
+                let f = self.function("singleton class", Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref())?;
+                self.funcs[id.0 as usize] = Some(f);
+                Ok(cx.ins(|dst| Insn::SingletonClass { dst, target, body: id }))
+            }
             Kind::SuperNode { arguments, block } => {
                 let args = self.args(cx, arguments.as_deref())?;
                 self.super_(cx, &args, block.as_deref())
@@ -1120,22 +1127,19 @@ impl<'a> Compiler<'a> {
                 Ok(cx.ins(|d| Insn::InvokeBlock(d, args)))
             }
             Kind::DefNode { name, receiver, parameters, body, locals } => {
-                let singleton = match receiver.as_deref() {
-                    None => false,
-                    Some(Node { kind: Kind::SelfNode, .. }) => true,
-                    Some(r) => return self.unsupported(r, "def with a receiver other than self"),
-                };
                 let params = match parameters.as_deref() {
                     Some(p) => self.params(p)?,
                     None => Vec::new(),
                 };
-                let id = self.new_func();
-                let class = match (cx.definee, singleton) {
-                    (Definee::SelfClass, _) => cx.self_v,
-                    (Definee::Object, false) => cx.lit(V::class(ClassId::OBJECT)),
-                    (Definee::Object, true) => return self.unsupported(n, "def self.x at the top level"),
-                    (Definee::Unknown, _) => return self.unsupported(n, "def inside a method"),
+                let (class, singleton) = match receiver.as_deref() {
+                    Some(r) => (self.expr(cx, r)?, true),
+                    None => match cx.definee {
+                        Definee::SelfClass => (cx.self_v, false),
+                        Definee::Object => (cx.lit(V::class(ClassId::OBJECT)), false),
+                        Definee::Unknown => return self.unsupported(n, "def inside a method"),
+                    },
                 };
+                let id = self.new_func();
                 let f = self.function(self.name(*name), Scope::Method, 0, Definee::Unknown, &params, locals, body.as_deref())?;
                 self.funcs[id.0 as usize] = Some(f);
                 let mid = intern(self.name(*name));

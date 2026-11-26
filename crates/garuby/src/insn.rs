@@ -179,7 +179,10 @@ pub enum Insn {
     NonlocalReturn(Value),
     /// Defines the method `mid` of the class `class`; `singleton`: of its singleton class
     /// (`def self.mid` in a class body).
+    /// `def`: in `class`, or (`singleton`) in the singleton class of the object `class`.
     DefineMethod { class: Value, mid: Sym, func: FuncId, singleton: bool },
+    /// `class << target`: runs `body` with the singleton class as self.
+    SingletonClass { dst: Value, target: Value, body: FuncId },
     /// Opens the class `name` (creating it under `superclass`, which is nil if none is given)
     /// and runs `body` with the class as `self`; the value is the body's.  `module`: a module.
     /// `class name < superclass`; `under`: `class under::name` (the lexical scope if `None`).
@@ -209,7 +212,7 @@ impl Inst for Insn {
     fn def(&self) -> Option<Value> {
         match *self {
             Lit(d, _) | Binary(_, d, ..) | Not(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
-            GetConstantFrom(d, ..) => Some(d),
+            GetConstantFrom(d, ..) | SingletonClass { dst: d, .. } => Some(d),
             InvokeBlock(d, _) | BlockGiven(d) | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } => Some(d),
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
             NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | GetInstanceVariable(d, _) => Some(d),
@@ -220,7 +223,7 @@ impl Inst for Insn {
     fn def_mut(&mut self) -> Option<&mut Value> {
         match self {
             Lit(d, _) | Binary(_, d, ..) | Not(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
-            GetConstantFrom(d, ..) => Some(d),
+            GetConstantFrom(d, ..) | SingletonClass { dst: d, .. } => Some(d),
             InvokeBlock(d, _) | BlockGiven(d) | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } => Some(d),
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
             NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | GetInstanceVariable(d, _) => Some(d),
@@ -256,7 +259,7 @@ impl Inst for Insn {
                     f(u);
                 }
             }
-            GetConstantFrom(_, scope, _) => f(scope),
+            GetConstantFrom(_, scope, _) | SingletonClass { target: scope, .. } => f(scope),
             SetConstantIn(scope, _, v) => {
                 f(scope);
                 f(v);
@@ -328,6 +331,7 @@ impl Inst for Insn {
             GetConstant(d, name) => write!(f, "{d} = get_constant :{}", name.name()),
             SetConstant(name, v) => write!(f, "set_constant :{}, {v}", name.name()),
             GetConstantFrom(d, scope, name) => write!(f, "{d} = get_constant_from {scope}, :{}", name.name()),
+            SingletonClass { dst, target, body } => write!(f, "{dst} = singleton_class {target}, func{}", body.0),
             SetConstantIn(scope, name, v) => write!(f, "set_constant_in {scope}, :{}, {v}", name.name()),
             GetGlobal(d, name) => write!(f, "{d} = get_global :{}", name.name()),
             SetGlobal(name, v) => write!(f, "set_global :{}, {v}", name.name()),

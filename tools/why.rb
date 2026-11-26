@@ -7,7 +7,7 @@ q = Queue.new
 files.each { |f| q << f }
 res = {}
 m = Mutex.new
-Array.new(8) {
+Array.new(Integer(ENV.fetch("JOBS", "2"))) {
   Thread.new {
     while (f = (q.pop(true) rescue nil))
       out, err, st = Open3.capture3('timeout', '15', GARUBY, f)

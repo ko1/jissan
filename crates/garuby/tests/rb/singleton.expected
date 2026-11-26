@@ -1,0 +1,19 @@
+"hello from o"
+NoMethodError
+Object
+6
+3
+Point
+true
+:top
+"bye from o"
+"hello from o!"
+42
+"Config"
+3
+2
+:nil_single
+["boom", :extra]
+"hi there"
+"hi"
+"can't define singleton"

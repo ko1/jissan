@@ -1,0 +1,6 @@
+# The machine is shared and busy (user 2026-11-26): build with one job, run tests one at a time.
+[build]
+jobs = 1
+
+[env]
+RUST_TEST_THREADS = "1"

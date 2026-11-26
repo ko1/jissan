@@ -86,7 +86,14 @@
 - **Hash の default proc**: `Hash.new { }` と `[]` は対応。`fetch`・`default_proc=`・
   `to_proc` などは未対応。
 - **Hash のキーに使う String は複製するが freeze しない**（CRuby は freeze する）。
-- **`class << self`、`extend`、`prepend`、`alias`、`undef`、`private` などの可視性**。
+- **`extend`、`prepend`、`alias`、`undef`、`private` などの可視性**。
+- **特異クラスの残り**: 特異クラスの特異クラス（`class << self; class << self`）は
+  NotImplementedError。`singleton_class` / `define_singleton_method` /
+  `singleton_methods` は未実装。オブジェクトの特異クラスの名前が `#<Class:#<Object>>`
+  （CRuby はアドレス付き）。特異クラスを持ったオブジェクトは `class` が変わるので、
+  そのオブジェクトへの send の inline cache は外れる（cache は class で引く）。
+- **特異メソッドを Integer や Symbol に定義すると TypeError**（CRuby と同じ）。Float も
+  flonum にしたら同じ扱いにする。
 - **定数の探索に cache が無い**: `get_constant` のたびに cref（字句的なスコープ）の鎖を
   たどり、各クラスの HashMap を引き、見つからなければ ancestors を組み立てて探す。
   CRuby のように定数の serial と inline cache を入れる。

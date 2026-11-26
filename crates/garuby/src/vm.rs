@@ -374,12 +374,38 @@ impl<'p> Vm<'p> {
 
     pub(crate) fn class_name(&self, c: ClassId) -> &str { &self.classes[c.0 as usize].name }
 
-    /// `Owner#name`, or `Owner.name` for a singleton method.
+    /// `Owner#name`, `Owner.name` for a singleton method of a class, `name` for one of another object.
     fn method_label(&self, owner: ClassId, mid: Sym) -> String {
         let k = &self.classes[owner.0 as usize];
         match k.attached {
             Some(a) => format!("{}.{}", self.class_name(a), mid.name()),
+            None if k.is_singleton => mid.name(),
             None => format!("{}#{}", k.name, mid.name()),
+        }
+    }
+
+    /// The singleton class of `v`, made on first use (for an object other than a class).
+    pub(crate) fn singleton_class(&mut self, v: Value) -> Result<ClassId> {
+        match v.kind() {
+            Kind::Class(c) => match self.classes[c.0 as usize].meta {
+                Some(m) => Ok(m),
+                None => err(ClassId::NOT_IMPLEMENTED_ERROR, "the singleton class of a singleton class is not implemented"),
+            },
+            Kind::Nil => Ok(ClassId::NIL_CLASS),
+            Kind::True => Ok(ClassId::TRUE_CLASS),
+            Kind::False => Ok(ClassId::FALSE_CLASS),
+            Kind::Object(_) => {
+                let k = self.heap.get(v).class;
+                if self.classes[k.0 as usize].is_singleton {
+                    return Ok(k);
+                }
+                let s = ClassId(self.classes.len() as u32);
+                let name = format!("#<Class:{}>", self.any_to_s(v));
+                self.classes.push(Class { name, superclass: Some(k), meta: None, is_module: false, is_singleton: true, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new() });
+                self.heap.get_mut(v).class = s;
+                Ok(s)
+            }
+            _ => err(ClassId::TYPE_ERROR, "can't define singleton"),
         }
     }
 
@@ -678,7 +704,7 @@ impl<'p> Vm<'p> {
         if v.is_object()
             && let Body::Exception(d) = &self.heap.get(v).body
         {
-            return Box::new(RubyError { class: self.heap.get(v).class, msg: d.msg.clone(), obj: Some(v), jump: d.jump, backtrace: d.backtrace.clone() });
+            return Box::new(RubyError { class: self.real_class(self.heap.get(v).class), msg: d.msg.clone(), obj: Some(v), jump: d.jump, backtrace: d.backtrace.clone() });
         }
         Box::new(RubyError { class: ClassId::TYPE_ERROR, msg: "exception class/object expected".into(), obj: None, jump: None, backtrace: Vec::new() })
     }
@@ -1158,10 +1184,11 @@ impl<'p> Vm<'p> {
                 (d, self.alloc(Object::new(ClassId::PROC, Body::Proc(data))))
             }
             Op::DefineMethod(class, mid, func) | Op::DefineSingletonMethod(class, mid, func) => {
-                let Kind::Class(mut c) = reg!(class).kind() else { unreachable!("define_method on something that is not a class") };
-                if matches!(op, Op::DefineSingletonMethod(..)) {
-                    c = self.classes[c.0 as usize].meta.unwrap();
-                }
+                let c = match (op, reg!(class).kind()) {
+                    (Op::DefineSingletonMethod(..), _) => self.singleton_class(reg!(class))?,
+                    (_, Kind::Class(c)) => c,
+                    _ => unreachable!("define_method on something that is not a class"),
+                };
                 self.methods.insert((c, mid), Method::Func(func, c, mid, fr.cref));
                 self.serial += 1;
                 if c == ClassId::INTEGER && BinaryOp::from_sym(mid).is_some() {
@@ -1180,6 +1207,11 @@ impl<'p> Vm<'p> {
                 (d, self.call(Method::Func(def.body, NO_CLASS, def.name, cref), Value::class(c), &[], NO_BLOCK, top)?)
             }
             Op::GetConstant(d, name) => (d, self.lookup_const(fr.cref, name)?),
+            Op::SingletonClass(d, target, body) => {
+                let c = self.singleton_class(reg!(target))?;
+                let cref = self.cref_in(c, fr.cref);
+                (d, self.call(Method::Func(body, NO_CLASS, Sym(0), cref), Value::class(c), &[], NO_BLOCK, top)?)
+            }
             Op::SetConstant(name, v) => {
                 let c = self.crefs[fr.cref as usize].0;
                 self.classes[c.0 as usize].constants.insert(name, reg!(v));
