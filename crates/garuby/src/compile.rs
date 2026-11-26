@@ -1158,9 +1158,10 @@ impl<'a> Compiler<'a> {
                 Ok(cx.nil())
             }
             Kind::YieldNode { arguments } => {
+                let kw = matches!(arguments.as_deref(), Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) if arguments.last().is_some_and(|x| matches!(x.kind, Kind::KeywordHashNode { .. })));
                 let args = self.args(cx, arguments.as_deref())?;
                 let args = cx.b.list(&args);
-                Ok(cx.ins(|d| Insn::InvokeBlock(d, args)))
+                Ok(cx.ins(|d| Insn::InvokeBlock(d, args, kw)))
             }
             Kind::DefNode { name, receiver, parameters, body, locals } => {
                 let params = match parameters.as_deref() {

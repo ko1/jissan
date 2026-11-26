@@ -1292,11 +1292,11 @@ impl<'p> Vm<'p> {
                 let m = self.find_super(r, fr.method)?;
                 (d, self.call_site(m, r, s.args.get(pool), s.block, fr.blk, base, top, fr, false, false)?)
             }
-            Op::InvokeBlock(d, start, len) => {
+            Op::InvokeBlock(d, start, len, kw) => {
                 let mut argv = std::mem::take(&mut self.scratch);
                 argv.clear();
                 argv.extend(pool[start as usize..(start + len) as usize].iter().map(|a| reg!(a.0)));
-                let v = self.invoke_block(fr.blk, &argv, false, NO_BLOCK, top);
+                let v = self.invoke_block(fr.blk, &argv, kw, NO_BLOCK, top);
                 self.scratch = argv;
                 (d, v?)
             }

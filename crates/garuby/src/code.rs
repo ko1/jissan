@@ -54,8 +54,9 @@ pub enum Op {
     GetGlobal(u32, Sym),
     SetGlobal(Sym, u32),
     Raise(u32),
-    /// (destination, start and length of the arguments in the function's pool)
-    InvokeBlock(u32, u32, u32),
+    /// (destination, start and length of the arguments in the function's pool, the last one is
+    /// the keyword arguments' Hash)
+    InvokeBlock(u32, u32, u32, bool),
     BlockGiven(u32),
     /// (destination, what, the receiver, name)
     Defined(u32, DefinedType, u32, Sym),
@@ -372,7 +373,7 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
         Insn::SetConstantIn(scope, name, v) => Op::SetConstantIn(scope.0, name, v.0),
         Insn::GetGlobal(d, name) => Op::GetGlobal(d.0, name),
         Insn::SetGlobal(name, v) => Op::SetGlobal(name, v.0),
-        Insn::InvokeBlock(d, args) => Op::InvokeBlock(d.0, args.start, args.len),
+        Insn::InvokeBlock(d, args, kw) => Op::InvokeBlock(d.0, args.start, args.len, kw),
         Insn::BlockGiven(d) => Op::BlockGiven(d.0),
         Insn::Defined { dst, what, name, recv } => Op::Defined(dst.0, what, recv.0, name),
         Insn::GetLocal(d, env, hops, index) => Op::GetLocal(d.0, env.0, pack(hops, index)),
@@ -440,7 +441,7 @@ impl fmt::Display for Code {
                 Op::SetConstantIn(scope, name, v) => write!(f, "set_constant_in v{scope}, :{}, v{v}", name.name())?,
                 Op::GetGlobal(d, name) => write!(f, "v{d} = get_global :{}", name.name())?,
                 Op::SetGlobal(name, v) => write!(f, "set_global :{}, v{v}", name.name())?,
-                Op::InvokeBlock(d, start, len) => write!(f, "v{d} = invoke_block pool[{start}..{}]", start + len)?,
+                Op::InvokeBlock(d, start, len, kw) => write!(f, "v{d} = invoke_block pool[{start}..{}]{}", start + len, if kw { " keywords" } else { "" })?,
                 Op::BlockGiven(d) => write!(f, "v{d} = block_given")?,
                 Op::Defined(d, what, recv, name) => write!(f, "v{d} = defined {}, v{recv}, :{}", what.name(), name.name())?,
                 Op::GetLocal(d, env, p) => write!(f, "v{d} = get_local v{env}, {}, {}", p >> 24, p & 0xff_ffff)?,
