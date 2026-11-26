@@ -25,8 +25,10 @@ pub struct FuncInfo {
     /// The frame slots after the registers: 1 in a block (the environment it was made in).
     pub nenv: u32,
     pub block: bool,
-    /// The parameters before the first optional one.
+    /// The required parameters: those before the first optional one and those after
+    /// the optional ones or `*rest` (`npost`).
     pub nrequired: u32,
+    pub npost: u32,
     /// How many blocks deep the function is (0: not a block).  A block's name is the name of
     /// the method or body it is in.
     pub block_level: u32,
@@ -56,6 +58,8 @@ struct Param<'a> {
 enum ParamKind {
     Positional,
     Rest,
+    /// A required one after the optional ones or `*rest` (`def f(a, *r, b)`).
+    Post,
     /// After the positional ones: the Hash of the keyword arguments (a hidden one).
     Keywords,
     /// `&b`, last: not an argument of the function; `b` is the method's block as a Proc.
@@ -273,10 +277,11 @@ impl<'a> Compiler<'a> {
         if let Err(errs) = bassan::verify(&f) {
             panic!("compiler bug: invalid BASSAN\n{}\n{f}", errs.join("\n"));
         }
-        let nrequired = params.iter().take_while(|p| p.default.is_none() && p.kind == ParamKind::Positional).count() as u32;
+        let npost = params.iter().filter(|p| p.kind == ParamKind::Post).count() as u32;
+        let nrequired = params.iter().take_while(|p| p.default.is_none() && p.kind == ParamKind::Positional).count() as u32 + npost;
         let rest = params.iter().any(|p| p.kind == ParamKind::Rest);
         let kw = params.iter().any(|p| p.kind == ParamKind::Keywords);
-        Ok((f, FuncInfo { nenv, block: scope == Scope::Block, nrequired, block_level, rest, kw, file: self.file }))
+        Ok((f, FuncInfo { nenv, block: scope == Scope::Block, nrequired, npost, block_level, rest, kw, file: self.file }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -291,7 +296,7 @@ impl<'a> Compiler<'a> {
             scope,
             definee,
             it: None,
-            params: params.iter().filter(|p| p.kind == ParamKind::Positional).map(|p| p.name).collect(),
+            params: params.iter().filter(|p| matches!(p.kind, ParamKind::Positional | ParamKind::Post)).map(|p| p.name).collect(),
             env: Value(0),
             block_level,
             b,
@@ -430,14 +435,11 @@ impl<'a> Compiler<'a> {
     }
 
     /// The parameters of a method or block (`ParametersNode`): required ones, optional ones,
-    /// then `*rest`.
+    /// `*rest`, required ones again, the keywords, `&b`.
     fn params(&self, p: &'a Node) -> Result<Vec<Param<'a>>> {
         let Kind::ParametersNode { requireds, optionals, rest, posts, keywords, keyword_rest, block } = &p.kind else {
             return self.unsupported(p, pa::kind_name(&p.kind));
         };
-        if !posts.is_empty() {
-            return self.unsupported(p, "parameters after *rest");
-        }
         let mut out = Vec::new();
         for r in requireds {
             match &r.kind {
@@ -457,6 +459,12 @@ impl<'a> Compiler<'a> {
             // `|a, |`: the block takes the elements of one Array argument, as with `|a, *|`.
             Some(Node { kind: Kind::ImplicitRestNode, .. }) => out.push(Param::rest(None)),
             Some(r) => return self.unsupported(r, pa::kind_name(&r.kind)),
+        }
+        for r in posts {
+            match &r.kind {
+                Kind::RequiredParameterNode { name } => out.push(Param { kind: ParamKind::Post, ..Param::positional(Some(*name), None) }),
+                k => return self.unsupported(r, pa::kind_name(k)),
+            }
         }
         if !keywords.is_empty() || keyword_rest.is_some() {
             let mut kws = Vec::new();

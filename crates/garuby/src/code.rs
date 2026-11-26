@@ -163,10 +163,14 @@ pub struct Code {
     pub nenv: u32,
     /// Without `self`.
     pub nparams: u32,
-    /// The parameters before the first optional one.
+    /// The required parameters (the fewest arguments): those before the first optional one,
+    /// and the `npost` ones after the optional ones or `*rest`.
     pub nrequired: u32,
-    /// A parameter is `*rest` (counted in `nparams`): the last one, or the one before `kw`'s.
+    pub npost: u32,
+    /// A parameter is `*rest` (counted in `nparams`): after the optional ones.
     pub rest: bool,
+    /// `rest || npost > 0`: the arguments are not simply copied to the parameters in order.
+    pub rest_or_post: bool,
     /// The last parameter takes the keyword arguments (counted in `nparams`).
     pub kw: bool,
     /// The function of a block (its arguments are not checked, it may `break`).
@@ -255,7 +259,7 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
     for (slot, block) in std::mem::take(&mut l.fixes) {
         l.set(slot, block_pc[block]);
     }
-    Code { name: f.name.clone(), ops: l.ops, lines: l.lines, block_level: info.block_level, handlers: l.handlers, nregs: f.num_values + 1, nenv: info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, rest: info.rest, kw: info.kw, block: info.block, file: info.file }
+    Code { name: f.name.clone(), ops: l.ops, lines: l.lines, block_level: info.block_level, handlers: l.handlers, nregs: f.num_values + 1, nenv: info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, npost: info.npost, rest: info.rest, rest_or_post: info.rest || info.npost > 0, kw: info.kw, block: info.block, file: info.file }
 }
 
 impl<'a> Lower<'a> {
