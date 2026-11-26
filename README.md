@@ -14,19 +14,25 @@ https://claude.ai/artifact/AvPkGzbZbzpiRVoGPetK3T (republish it when instruction
 cargo build --release
 target/release/garuby prog.rb
 target/release/garuby -e 'p 1 + 2'
-target/release/garuby --dump prog.rb     # the BASSAN code
+target/release/garuby --dump prog.rb       # the BASSAN code
+target/release/garuby --dump-code prog.rb  # the linear code the interpreter runs
 cargo test
 ```
 
 ## What runs
 
 A small subset, to try the design: Fixnum arithmetic and comparison, `nil` / `true` / `false`,
-local variables, `if` / `unless` / `while` / `until` / `break` / `next` / `&&` / `||` / `return`,
-`def` with required parameters, method calls without blocks, `puts` and `p`, exceptions
-(`rescue` / `else` / `ensure` / `retry`, the built-in exception classes).
+local and global variables, constants, `if` / `unless` / `while` / `until` / `break` / `next` /
+`&&` / `||` / `!` / `return`, `def` with required parameters, method calls without blocks,
+`puts` and `p`, exceptions (`rescue` / `else` / `ensure` / `retry`), class definitions with
+methods (reopening built-in classes too).
 
-Not yet: heap objects (String, Array, ...) and therefore the GC, class definitions, blocks,
-Bignum, Float.  Exception objects and classes are entries of VM tables for now.  Anything unsupported is reported as `not supported yet: <prism node>`.
+Not yet: heap objects (String, Array, instances of user classes, ...) and therefore the GC,
+blocks, Bignum, Float.  Exception objects and classes are entries of VM tables for now, so the
+only instances a user class can have are exceptions.
+
+The interpreter does not walk BASSAN: each function is lowered once to a linear code
+(`src/code.rs`; `--dump-code` prints it).
 
 `crates/garuby/vendor/prism` and `src/prism*.rs` are copied from astrust's saruby;
 `tools/gen_prism_ast.rb` regenerates `src/prism_ast.rs` from `vendor/prism/config.yml`.
