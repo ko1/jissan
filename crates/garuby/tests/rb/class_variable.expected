@@ -1,0 +1,31 @@
+nil
+"class variable"
+1
+5
+1
+1
+1
+1
+10
+11
+:m
+:m
+"uninitialized class variable @@nope in D"
+"class variable access from toplevel"
+"class variable access from toplevel"
+nil
+[11]
+[11]
+99
+1
+"class variable"
+nil
+[1, 2, 3]
+[2, 4]
+[4, 2, 3]
+"uninitialized class variable @@missing in E"
+[:from_f, 2, 3]
+nil
+nil
+[1, "xxx"]
+50

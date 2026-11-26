@@ -12,7 +12,7 @@
 //! clauses run on the way and `rescue` clauses do not take them.
 
 use crate::code::{Code, SendSite, SiteBlock, Tables, lower};
-use crate::insn::{BinaryOp, BlockArg, DefinedType, FuncId, Insn, Sym, intern};
+use crate::insn::{BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, Sym, intern};
 use crate::prism::{Cst, ParseResult};
 use crate::prism_ast::{self as pa, Kind, Node};
 use crate::value::{ClassId, Value as V};
@@ -56,6 +56,8 @@ struct Param<'a> {
     keywords: Vec<(Cst, Option<&'a Node>)>,
     /// `Keywords`: `**name` (`Some(None)`: `**` without a name).
     keyword_rest: Option<Option<Cst>>,
+    /// A required parameter that is destructured (`def f((a, b))`): its `MultiTargetNode`.
+    pattern: Option<&'a Node>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -72,7 +74,7 @@ enum ParamKind {
 }
 
 impl<'a> Param<'a> {
-    fn positional(name: Option<Cst>, default: Option<&'a Node>) -> Self { Param { name, default, kind: ParamKind::Positional, keywords: Vec::new(), keyword_rest: None } }
+    fn positional(name: Option<Cst>, default: Option<&'a Node>) -> Self { Param { name, default, kind: ParamKind::Positional, keywords: Vec::new(), keyword_rest: None, pattern: None } }
     fn rest(name: Option<Cst>) -> Self { Param { kind: ParamKind::Rest, ..Param::positional(name, None) } }
 }
 
@@ -110,6 +112,11 @@ pub struct CompileError {
 }
 
 type Result<T> = std::result::Result<T, CompileError>;
+
+/// The hidden locals of the anonymous `*` and `**` parameters (and of `...`): names that are
+/// no constant of the parse.
+const ANON_REST: Cst = u32::MAX - 1;
+const ANON_KWREST: Cst = u32::MAX - 2;
 
 /// `Program::files` index of the prelude and of the script.
 pub const PRELUDE: u32 = 0;
@@ -163,6 +170,10 @@ enum Loc {
     Env(u32, u32),
     /// An instance variable of `self`.
     Ivar(Sym),
+    /// A class variable of the lexical scope.
+    Cvar(Sym),
+    /// A global variable.
+    Gvar(Sym),
 }
 
 /// An `ensure` clause the code being compiled is inside of.
@@ -194,8 +205,8 @@ struct Cx<'a> {
     definee: Definee,
     /// The parameter of a block that uses `it`.
     it: Option<Var>,
-    /// The parameters (for `super` without arguments).
-    params: Vec<Option<Cst>>,
+    /// The parameters but `&b` (for `super` without arguments).
+    params: Vec<Param<'a>>,
     /// The first environment of the chain this function sees (its own, or the one it was made
     /// in), or nil.
     env: Value,
@@ -268,7 +279,12 @@ impl<'a> Compiler<'a> {
     fn function(&mut self, name: &str, scope: Scope, block_level: u32, definee: Definee, params: &[Param<'a>], locals: &[Cst], body: Option<&'a Node>) -> Result<(Func<Insn>, FuncInfo)> {
         let outer = if scope == Scope::Method { std::mem::take(&mut self.envs) } else { Vec::new() };
         let mut env = HashMap::new();
+        // A hidden local of the anonymous `*` / `**` only in the function that has the parameter.
+        let declares = |c: Cst| params.iter().any(|p| p.name == Some(c) || p.keyword_rest == Some(Some(c)));
         for c in captured(body) {
+            if (c == ANON_REST || c == ANON_KWREST) && !declares(c) {
+                continue;
+            }
             env.insert(c, env.len() as u32);
         }
         let nenv = (scope == Scope::Block) as u32;
@@ -305,7 +321,7 @@ impl<'a> Compiler<'a> {
             scope,
             definee,
             it: None,
-            params: params.iter().filter(|p| matches!(p.kind, ParamKind::Positional | ParamKind::Post)).map(|p| p.name).collect(),
+            params: params.iter().filter(|p| p.kind != ParamKind::Block).cloned().collect(),
             env: Value(0),
             block_level,
             b,
@@ -322,13 +338,20 @@ impl<'a> Compiler<'a> {
         let outer = if scope == Scope::Block { cx.ins(Insn::OuterEnv) } else { nil };
         let size = self.envs.last().unwrap().len() as u32;
         cx.env = if size > 0 { cx.ins(|d| Insn::NewEnv(d, outer, size)) } else { outer };
-        if let Some(i) = params.iter().position(|p| p.name.is_none() && p.kind == ParamKind::Positional) {
+        if let Some(i) = params.iter().position(|p| p.name.is_none() && p.pattern.is_none() && p.kind == ParamKind::Positional) {
             let var = cx.temp();
             let p = cx.b.param(1 + i);
             cx.b.def_var(var, p);
             cx.it = Some(var);
         }
-        for &l in locals {
+        // The hidden locals of the anonymous `*` and `**`.
+        let hidden = params.iter().filter_map(|p| match p.kind {
+            ParamKind::Rest if p.name == Some(ANON_REST) => Some(ANON_REST),
+            ParamKind::Keywords if p.keyword_rest == Some(Some(ANON_KWREST)) => Some(ANON_KWREST),
+            _ => None,
+        });
+        let locals: Vec<Cst> = locals.iter().copied().chain(hidden).collect();
+        for &l in &locals {
             let v = match params.iter().position(|p| p.name == Some(l) && p.kind != ParamKind::Keywords && is_arg(p)) {
                 Some(i) => cx.b.param(1 + i),
                 None => nil,
@@ -370,6 +393,13 @@ impl<'a> Compiler<'a> {
             let b = cx.ins(Insn::BlockProc);
             let loc = self.local(&cx, *name);
             self.write(&mut cx, loc, b);
+        }
+        // `(a, b)` parameters, after the defaults (which see their variables nil, as in CRuby).
+        for (i, p) in params.iter().enumerate() {
+            let Some(Node { kind: Kind::MultiTargetNode { lefts, rest, rights }, .. }) = p.pattern else { continue };
+            let v = cx.b.param(1 + i);
+            let arr = cx.ins(|d| Insn::ToArray(d, v));
+            self.destructure(&mut cx, arr, lefts, rest.as_deref(), rights)?;
         }
         let v = self.opt(&mut cx, body)?;
         cx.b.ret(v);
@@ -434,13 +464,16 @@ impl<'a> Compiler<'a> {
             let loc = self.local(cx, name);
             self.write(cx, loc, v);
         }
-        if let Some(Some(rest)) = p.keyword_rest {
+        if let Some(rest) = p.keyword_rest {
             let names: Vec<Value> = p.keywords.iter().map(|k| sym(self, cx, k.0)).collect();
             let names = cx.b.list(&names);
             let names = cx.ins(|d| Insn::NewArray(d, names));
             let others = self.send(cx, kw, intern("__except"), &[names], false, false, BlockArg::None);
-            let loc = self.local(cx, rest);
-            self.write(cx, loc, others);
+            // `**` without a name has a hidden one (`params`); `**nil` none.
+            if let Some(rest) = rest {
+                let loc = self.local(cx, rest);
+                self.write(cx, loc, others);
+            }
         }
         Ok(())
     }
@@ -452,11 +485,13 @@ impl<'a> Compiler<'a> {
             return self.unsupported(p, pa::kind_name(&p.kind));
         };
         let mut out = Vec::new();
+        let required = |r: &'a Node, kind: ParamKind| match &r.kind {
+            Kind::RequiredParameterNode { name } => Ok(Param { kind, ..Param::positional(Some(*name), None) }),
+            Kind::MultiTargetNode { .. } => Ok(Param { kind, pattern: Some(r), ..Param::positional(None, None) }),
+            k => self.unsupported(r, pa::kind_name(k)),
+        };
         for r in requireds {
-            match &r.kind {
-                Kind::RequiredParameterNode { name } => out.push(Param::positional(Some(*name), None)),
-                k => return self.unsupported(r, pa::kind_name(k)),
-            }
+            out.push(required(r, ParamKind::Positional)?);
         }
         for o in optionals {
             match &o.kind {
@@ -464,18 +499,18 @@ impl<'a> Compiler<'a> {
                 k => return self.unsupported(o, pa::kind_name(k)),
             }
         }
+        // `...` is `*, **, &`.
+        let forwarding = matches!(keyword_rest.as_deref(), Some(Node { kind: Kind::ForwardingParameterNode, .. }));
         match rest.as_deref() {
+            None if forwarding => out.push(Param::rest(Some(ANON_REST))),
             None => {}
-            Some(Node { kind: Kind::RestParameterNode { name }, .. }) => out.push(Param::rest(*name)),
+            Some(Node { kind: Kind::RestParameterNode { name }, .. }) => out.push(Param::rest(Some(name.unwrap_or(ANON_REST)))),
             // `|a, |`: the block takes the elements of one Array argument, as with `|a, *|`.
             Some(Node { kind: Kind::ImplicitRestNode, .. }) => out.push(Param::rest(None)),
             Some(r) => return self.unsupported(r, pa::kind_name(&r.kind)),
         }
         for r in posts {
-            match &r.kind {
-                Kind::RequiredParameterNode { name } => out.push(Param { kind: ParamKind::Post, ..Param::positional(Some(*name), None) }),
-                k => return self.unsupported(r, pa::kind_name(k)),
-            }
+            out.push(required(r, ParamKind::Post)?);
         }
         if !keywords.is_empty() || keyword_rest.is_some() {
             let mut kws = Vec::new();
@@ -488,12 +523,14 @@ impl<'a> Compiler<'a> {
             }
             let keyword_rest = match keyword_rest.as_deref() {
                 None | Some(Node { kind: Kind::NoKeywordsParameterNode, .. }) => None,
-                Some(Node { kind: Kind::KeywordRestParameterNode { name }, .. }) => Some(*name),
+                Some(Node { kind: Kind::KeywordRestParameterNode { name }, .. }) => Some(Some(name.unwrap_or(ANON_KWREST))),
+                Some(Node { kind: Kind::ForwardingParameterNode, .. }) => Some(Some(ANON_KWREST)),
                 Some(r) => return self.unsupported(r, pa::kind_name(&r.kind)),
             };
-            out.push(Param { name: None, default: None, kind: ParamKind::Keywords, keywords: kws, keyword_rest });
+            out.push(Param { name: None, default: None, kind: ParamKind::Keywords, keywords: kws, keyword_rest, pattern: None });
         }
         match block.as_deref() {
+            None if forwarding => out.push(Param { kind: ParamKind::Block, ..Param::positional(None, None) }),
             None => {}
             // `&` without a name: `g(&)` passes the block on.
             Some(Node { kind: Kind::BlockParameterNode { name }, .. }) => out.push(Param { kind: ParamKind::Block, ..Param::positional(*name, None) }),
@@ -525,6 +562,20 @@ impl<'a> Compiler<'a> {
             Some(&index) => Loc::Env(0, index),
             None => Loc::Ssa(cx.vars[&name]),
         }
+    }
+
+    /// The hidden local `name` (`ANON_REST`, `ANON_KWREST`) of the method, from the function or
+    /// a block in it.
+    fn anonymous(&mut self, cx: &mut Cx<'a>, n: &Node, name: Cst) -> Result<Value> {
+        let loc = if cx.vars.contains_key(&name) || self.envs.last().unwrap().contains_key(&name) {
+            self.local(cx, name)
+        } else {
+            match (0..self.envs.len()).find(|&d| self.envs[self.envs.len() - 1 - d].contains_key(&name)) {
+                Some(depth) => self.var(cx, n, name, depth as u32)?,
+                None => return self.unsupported(n, "an anonymous parameter outside of the method that has it"),
+            }
+        };
+        Ok(self.read(cx, loc))
     }
 
     /// The block of a call: a block literal (`BlockNode`), compiled into a function of its own,
@@ -585,6 +636,8 @@ impl<'a> Compiler<'a> {
                 cx.ins(|d| Insn::GetLocal(d, env, hops, index))
             }
             Loc::Ivar(name) => cx.ins(|d| Insn::GetInstanceVariable(d, name)),
+            Loc::Cvar(name) => cx.ins(|d| Insn::GetClassVariable(d, name)),
+            Loc::Gvar(name) => cx.ins(|d| Insn::GetGlobal(d, name)),
         }
     }
 
@@ -596,6 +649,8 @@ impl<'a> Compiler<'a> {
                 cx.push(Insn::SetLocal(env, hops, index, v));
             }
             Loc::Ivar(name) => cx.push(Insn::SetInstanceVariable(name, v)),
+            Loc::Cvar(name) => cx.push(Insn::SetClassVariable(name, v)),
+            Loc::Gvar(name) => cx.push(Insn::SetGlobal(name, v)),
         }
     }
 
@@ -612,13 +667,28 @@ impl<'a> Compiler<'a> {
     }
 
     /// The arguments of a call: the values, or (`true`) one Array of them if one is `*x`; and
-    /// whether the last one is the Hash of keyword arguments (`f(a, k: 1)`).
+    /// whether the last one is the Hash of keyword arguments (`f(a, k: 1)`, `f(*a, k: 1)`).
     fn call_args(&mut self, cx: &mut Cx<'a>, a: Option<&'a Node>) -> Result<(Vec<Value>, bool, bool)> {
-        if let Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) = a {
-            if arguments.iter().any(|x| matches!(x.kind, Kind::SplatNode { .. })) {
-                return Ok((vec![self.array_of(cx, arguments)?], true, false));
+        if let Some(n @ Node { kind: Kind::ArgumentsNode { arguments }, .. }) = a {
+            // `g(a, ...)`: `g(a, *, **, &)`.
+            if let Some((Node { kind: Kind::ForwardingArgumentsNode, .. }, lead)) = arguments.split_last() {
+                let mut arr = self.array_of(cx, lead)?;
+                let rest = self.anonymous(cx, n, ANON_REST)?;
+                let rest = cx.ins(|d| Insn::SplatArray(d, rest));
+                arr = cx.ins(|d| Insn::ConcatArray(d, arr, rest));
+                let kwrest = self.anonymous(cx, n, ANON_KWREST)?;
+                let none = cx.b.list(&[]);
+                let h = cx.ins(|d| Insn::NewHash(d, none));
+                self.send(cx, h, intern("update"), &[kwrest], false, false, BlockArg::None);
+                let list = cx.b.list(&[h]);
+                let h = cx.ins(|d| Insn::NewArray(d, list));
+                arr = cx.ins(|d| Insn::ConcatArray(d, arr, h));
+                return Ok((vec![arr], true, true));
             }
             let kw = arguments.last().is_some_and(|x| matches!(x.kind, Kind::KeywordHashNode { .. }));
+            if arguments.iter().any(|x| matches!(x.kind, Kind::SplatNode { .. })) {
+                return Ok((vec![self.array_of(cx, arguments)?], true, kw));
+            }
             return Ok((self.args(cx, a)?, false, kw));
         }
         Ok((Vec::new(), false, false))
@@ -646,8 +716,11 @@ impl<'a> Compiler<'a> {
                     let v = self.expr(cx, value)?;
                     self.send(cx, h, intern("[]="), &[k, v], false, false, BlockArg::None);
                 }
-                Kind::AssocSplatNode { value: Some(v) } => {
-                    let v = self.expr(cx, v)?;
+                Kind::AssocSplatNode { value } => {
+                    let v = match value {
+                        Some(v) => self.expr(cx, v)?,
+                        None => self.anonymous(cx, e, ANON_KWREST)?,
+                    };
                     self.send(cx, h, intern("update"), &[v], false, false, BlockArg::None);
                 }
                 k => return self.unsupported(e, pa::kind_name(k)),
@@ -666,17 +739,19 @@ impl<'a> Compiler<'a> {
         };
         for e in elements {
             match &e.kind {
-                Kind::SplatNode { expression: Some(x) } => {
+                Kind::SplatNode { expression } => {
                     if !chunk.is_empty() {
                         let list = cx.b.list(&std::mem::take(&mut chunk));
                         let arr = cx.ins(|d| Insn::NewArray(d, list));
                         acc = Some(concat(cx, acc, arr));
                     }
-                    let v = self.expr(cx, x)?;
+                    let v = match expression {
+                        Some(x) => self.expr(cx, x)?,
+                        None => self.anonymous(cx, e, ANON_REST)?,
+                    };
                     let s = cx.ins(|d| Insn::SplatArray(d, v));
                     acc = Some(concat(cx, acc, s));
                 }
-                Kind::SplatNode { expression: None } => return self.unsupported(e, "an anonymous *"),
                 Kind::KeywordHashNode { elements } => chunk.push(self.hash_of(cx, elements)?),
                 Kind::BlockArgumentNode { .. } => return self.unsupported(e, pa::kind_name(&e.kind)),
                 _ => chunk.push(self.expr(cx, e)?),
@@ -691,22 +766,28 @@ impl<'a> Compiler<'a> {
     }
 
     /// Assigns the elements of the Array `arr` to the targets of a multiple assignment.
+    /// `a, *r, b = arr`: the targets after `*r` (`rights`) take the last elements, but not
+    /// those of the ones before it.
     fn destructure(&mut self, cx: &mut Cx<'a>, arr: Value, lefts: &'a [Node], rest: Option<&'a Node>, rights: &'a [Node]) -> Result<()> {
-        if let Some(r) = rights.first() {
-            return self.unsupported(r, "targets after *rest in a multiple assignment");
-        }
         for (i, t) in lefts.iter().enumerate() {
             let e = cx.ins(|d| Insn::ArrayElement(d, arr, i as u32));
             self.assign_target(cx, t, e)?;
         }
+        let (n, npost) = (lefts.len() as u32, rights.len() as u32);
         match rest {
             Some(Node { kind: Kind::SplatNode { expression: Some(t) }, .. }) => {
-                let n = lefts.len() as u32;
-                let r = cx.ins(|d| Insn::ArrayRest(d, arr, n));
+                let r = cx.ins(|d| Insn::ArrayRest(d, arr, n, npost));
                 self.assign_target(cx, t, r)?;
             }
             Some(Node { kind: Kind::SplatNode { expression: None } | Kind::ImplicitRestNode, .. }) | None => {}
             Some(r) => return self.unsupported(r, pa::kind_name(&r.kind)),
+        }
+        if !rights.is_empty() {
+            let post = cx.ins(|d| Insn::ArrayPost(d, arr, n, npost));
+            for (i, t) in rights.iter().enumerate() {
+                let e = cx.ins(|d| Insn::ArrayElement(d, post, i as u32));
+                self.assign_target(cx, t, e)?;
+            }
         }
         Ok(())
     }
@@ -717,7 +798,13 @@ impl<'a> Compiler<'a> {
                 let loc = self.var(cx, t, *name, *depth)?;
                 self.write(cx, loc, v);
             }
+            // In a destructured parameter, `def f((a, b))`.
+            Kind::RequiredParameterNode { name } => {
+                let loc = self.local(cx, *name);
+                self.write(cx, loc, v);
+            }
             Kind::InstanceVariableTargetNode { name } => self.write(cx, Loc::Ivar(intern(self.name(*name))), v),
+            Kind::ClassVariableTargetNode { name } => self.write(cx, Loc::Cvar(intern(self.name(*name))), v),
             Kind::GlobalVariableTargetNode { name } => cx.push(Insn::SetGlobal(intern(self.name(*name)), v)),
             Kind::MultiTargetNode { lefts, rest, rights } => {
                 let arr = cx.ins(|d| Insn::ToArray(d, v));
@@ -755,11 +842,16 @@ impl<'a> Compiler<'a> {
     }
 
     /// The value of `return x` / `break x` / `next x` (nil for none).
-    fn jump_value(&mut self, cx: &mut Cx<'a>, n: &Node, arguments: Option<&'a Node>) -> Result<Value> {
+    /// Several values or `*a` are an Array.
+    fn jump_value(&mut self, cx: &mut Cx<'a>, arguments: Option<&'a Node>) -> Result<Value> {
+        if let Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) = arguments
+            && (arguments.len() > 1 || arguments.iter().any(|x| matches!(x.kind, Kind::SplatNode { .. })))
+        {
+            return self.array_of(cx, arguments);
+        }
         match self.args(cx, arguments)?[..] {
-            [] => Ok(cx.nil()),
             [v] => Ok(v),
-            _ => self.unsupported(n, "several values (an Array)"),
+            _ => Ok(cx.nil()),
         }
     }
 
@@ -935,25 +1027,11 @@ impl<'a> Compiler<'a> {
                 self.destructure(cx, arr, lefts, rest.as_deref(), rights)?;
                 Ok(v)
             }
-            Kind::InterpolatedStringNode { parts } => {
-                let mut vals = Vec::with_capacity(parts.len());
-                for p in parts {
-                    vals.push(match &p.kind {
-                        Kind::StringNode { unescaped } => self.string(cx, unescaped),
-                        Kind::EmbeddedStatementsNode { statements } => {
-                            let v = self.opt(cx, statements.as_deref())?;
-                            cx.ins(|d| Insn::ToS(d, v))
-                        }
-                        Kind::EmbeddedVariableNode { variable } => {
-                            let v = self.expr(cx, variable)?;
-                            cx.ins(|d| Insn::ToS(d, v))
-                        }
-                        k => return self.unsupported(p, pa::kind_name(k)),
-                    });
-                }
-                let list = cx.b.list(&vals);
-                Ok(cx.ins(|d| Insn::ConcatStrings(d, list)))
+            Kind::InterpolatedSymbolNode { parts } => {
+                let s = self.interpolation(cx, parts)?;
+                Ok(cx.ins(|d| Insn::Intern(d, s)))
             }
+            Kind::InterpolatedStringNode { parts } => self.interpolation(cx, parts),
             Kind::InstanceVariableReadNode { name } => {
                 let name = intern(self.name(*name));
                 Ok(self.read(cx, Loc::Ivar(name)))
@@ -974,6 +1052,53 @@ impl<'a> Compiler<'a> {
             Kind::InstanceVariableAndWriteNode { name, value } | Kind::InstanceVariableOrWriteNode { name, value } => {
                 let loc = Loc::Ivar(intern(self.name(*name)));
                 self.logical_assign(cx, loc, value, matches!(n.kind, Kind::InstanceVariableAndWriteNode { .. }))
+            }
+            Kind::ClassVariableReadNode { name } => Ok(self.read(cx, Loc::Cvar(intern(self.name(*name))))),
+            Kind::ClassVariableWriteNode { name, value } => {
+                let v = self.expr(cx, value)?;
+                self.write(cx, Loc::Cvar(intern(self.name(*name))), v);
+                Ok(v)
+            }
+            Kind::ClassVariableOperatorWriteNode { name, value, binary_operator } => {
+                let loc = Loc::Cvar(intern(self.name(*name)));
+                let lhs = self.read(cx, loc);
+                let rhs = self.expr(cx, value)?;
+                let v = self.send(cx, lhs, intern(self.name(*binary_operator)), &[rhs], true, false, BlockArg::None);
+                self.write(cx, loc, v);
+                Ok(v)
+            }
+            Kind::GlobalVariableOperatorWriteNode { name, value, binary_operator } => {
+                let loc = Loc::Gvar(intern(self.name(*name)));
+                let lhs = self.read(cx, loc);
+                let rhs = self.expr(cx, value)?;
+                let v = self.send(cx, lhs, intern(self.name(*binary_operator)), &[rhs], true, false, BlockArg::None);
+                self.write(cx, loc, v);
+                Ok(v)
+            }
+            Kind::GlobalVariableAndWriteNode { name, value } | Kind::GlobalVariableOrWriteNode { name, value } => {
+                let loc = Loc::Gvar(intern(self.name(*name)));
+                self.logical_assign(cx, loc, value, matches!(n.kind, Kind::GlobalVariableAndWriteNode { .. }))
+            }
+            Kind::ClassVariableAndWriteNode { name, value } => self.logical_assign(cx, Loc::Cvar(intern(self.name(*name))), value, true),
+            // `@@x ||= v` does not read `@@x` if it is not defined (no NameError), as in CRuby.
+            Kind::ClassVariableOrWriteNode { name, value } => {
+                let name = intern(self.name(*name));
+                let tmp = cx.temp();
+                let self_v = cx.self_v;
+                let defined = cx.ins(|dst| Insn::Defined { dst, what: DefinedType::Cvar, name, recv: self_v });
+                let (get, join) = (cx.b.new_block(), cx.b.new_block());
+                let nil = cx.nil();
+                cx.b.def_var(tmp, nil);
+                cx.b.branch(defined, get, join);
+                cx.b.seal(get);
+                cx.b.switch_to(get);
+                let cur = self.read(cx, Loc::Cvar(name));
+                cx.b.def_var(tmp, cur);
+                cx.b.jump(join);
+                cx.b.seal(join);
+                cx.b.switch_to(join);
+                let cur = cx.b.use_var(tmp);
+                self.logical_write(cx, cur, value, false, |this, cx, v| this.write(cx, Loc::Cvar(name), v))
             }
             Kind::SymbolNode { unescaped } => match std::str::from_utf8(unescaped) {
                 Ok(name) => Ok(cx.lit(V::symbol(intern(name)))),
@@ -1036,21 +1161,64 @@ impl<'a> Compiler<'a> {
                 Ok(cx.ins(|dst| Insn::SingletonClass { dst, target, body: id }))
             }
             Kind::SuperNode { arguments, block } => {
-                let args = self.args(cx, arguments.as_deref())?;
-                self.super_(cx, &args, block.as_deref())
+                let (args, splat, kw) = self.call_args(cx, arguments.as_deref())?;
+                // `super(...)`: the method's block goes on, as without a block literal.
+                self.super_(cx, &args, block.as_deref(), splat, kw)
             }
             Kind::ForwardingSuperNode { block } => {
                 if cx.scope != Scope::Method || cx.definee != Definee::Unknown {
                     return self.unsupported(n, "super without arguments outside of a method body");
                 }
+                // The current values of the parameters, `*rest` spread and the keywords as keywords.
                 let params = cx.params.clone();
-                let mut args = Vec::new();
-                for p in params {
-                    let Some(p) = p else { return self.unsupported(n, "super without arguments with `it`") };
-                    let loc = self.local(cx, p);
-                    args.push(self.read(cx, loc));
+                let (mut args, mut arr, mut kw) = (Vec::new(), None, false);
+                let concat = |cx: &mut Cx<'a>, arr: Option<Value>, x: Value| match arr {
+                    None => x,
+                    Some(a) => cx.ins(|d| Insn::ConcatArray(d, a, x)),
+                };
+                for p in &params {
+                    let v = match (p.kind, p.name) {
+                        (ParamKind::Keywords, _) => {
+                            let mut pairs = Vec::new();
+                            for &(name, _) in &p.keywords {
+                                pairs.push(cx.lit(V::symbol(intern(self.name(name)))));
+                                let loc = self.local(cx, name);
+                                pairs.push(self.read(cx, loc));
+                            }
+                            let pairs = cx.b.list(&pairs);
+                            let h = cx.ins(|d| Insn::NewHash(d, pairs));
+                            if let Some(Some(rest)) = p.keyword_rest {
+                                let loc = self.local(cx, rest);
+                                let r = self.read(cx, loc);
+                                self.send(cx, h, intern("update"), &[r], false, false, BlockArg::None);
+                            }
+                            kw = true;
+                            h
+                        }
+                        (_, None) => return self.unsupported(n, "super without arguments with `it` or a destructured parameter"),
+                        (_, Some(name)) => {
+                            let loc = self.local(cx, name);
+                            self.read(cx, loc)
+                        }
+                    };
+                    if p.kind == ParamKind::Rest {
+                        let list = cx.b.list(&std::mem::take(&mut args));
+                        let lead = cx.ins(|d| Insn::NewArray(d, list));
+                        let a = concat(cx, arr, lead);
+                        let s = cx.ins(|d| Insn::SplatArray(d, v));
+                        arr = Some(concat(cx, Some(a), s));
+                    } else {
+                        args.push(v);
+                    }
                 }
-                self.super_(cx, &args, block.as_deref())
+                if arr.is_none() && !kw {
+                    return self.super_(cx, &args, block.as_deref(), false, false);
+                }
+                // As one Array, so that an empty Hash of keywords passes nothing.
+                let list = cx.b.list(&args);
+                let tail = cx.ins(|d| Insn::NewArray(d, list));
+                let a = concat(cx, arr, tail);
+                self.super_(cx, &[a], block.as_deref(), true, kw)
             }
             Kind::LocalVariableReadNode { name, depth } => {
                 let loc = self.var(cx, n, *name, *depth)?;
@@ -1121,7 +1289,7 @@ impl<'a> Compiler<'a> {
                 Ok(cx.nil())
             }
             Kind::ReturnNode { arguments } => {
-                let v = self.jump_value(cx, n, arguments.as_deref())?;
+                let v = self.jump_value(cx, arguments.as_deref())?;
                 if cx.scope == Scope::Block {
                     cx.push(Insn::NonlocalReturn(v));
                     cx.never_returns();
@@ -1148,7 +1316,7 @@ impl<'a> Compiler<'a> {
                 if cx.scope != Scope::Block {
                     return self.unsupported(n, "break / next outside of a loop or a block");
                 }
-                let v = self.jump_value(cx, n, arguments.as_deref())?;
+                let v = self.jump_value(cx, arguments.as_deref())?;
                 if is_break {
                     cx.push(Insn::Break(v));
                     cx.never_returns();
@@ -1161,10 +1329,9 @@ impl<'a> Compiler<'a> {
                 Ok(cx.nil())
             }
             Kind::YieldNode { arguments } => {
-                let kw = matches!(arguments.as_deref(), Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) if arguments.last().is_some_and(|x| matches!(x.kind, Kind::KeywordHashNode { .. })));
-                let args = self.args(cx, arguments.as_deref())?;
+                let (args, splat, kw) = self.call_args(cx, arguments.as_deref())?;
                 let args = cx.b.list(&args);
-                Ok(cx.ins(|d| Insn::InvokeBlock(d, args, kw)))
+                Ok(cx.ins(|d| Insn::InvokeBlock(d, args, kw, splat)))
             }
             Kind::DefNode { name, receiver, parameters, body, locals } => {
                 let params = match parameters.as_deref() {
@@ -1206,6 +1373,8 @@ impl<'a> Compiler<'a> {
         let (args, splat, kw) = self.call_args(cx, arguments.as_deref())?;
         let block = match block.as_deref() {
             Some(b) => self.block_arg(cx, b)?,
+            // `g(...)` passes the method's block on.
+            None if forwards(arguments.as_deref()) => BlockArg::Pass(cx.ins(Insn::BlockProc)),
             None => BlockArg::None,
         };
         let name = self.name(*name);
@@ -1222,6 +1391,27 @@ impl<'a> Compiler<'a> {
         }
         let vcall = n.flags & pa::CALL_NODE_FLAGS_VARIABLE_CALL != 0;
         Ok(self.send(cx, recv, intern(name), &args, receiver.is_some(), vcall, block))
+    }
+
+    /// A new String of the parts of an interpolation (`"a#{x}"`, `:"a#{x}"`).
+    fn interpolation(&mut self, cx: &mut Cx<'a>, parts: &'a [Node]) -> Result<Value> {
+        let mut vals = Vec::with_capacity(parts.len());
+        for p in parts {
+            vals.push(match &p.kind {
+                Kind::StringNode { unescaped } => self.string(cx, unescaped),
+                Kind::EmbeddedStatementsNode { statements } => {
+                    let v = self.opt(cx, statements.as_deref())?;
+                    cx.ins(|d| Insn::ToS(d, v))
+                }
+                Kind::EmbeddedVariableNode { variable } => {
+                    let v = self.expr(cx, variable)?;
+                    cx.ins(|d| Insn::ToS(d, v))
+                }
+                k => return self.unsupported(p, pa::kind_name(k)),
+            });
+        }
+        let list = cx.b.list(&vals);
+        Ok(cx.ins(|d| Insn::ConcatStrings(d, list)))
     }
 
     /// `defined?(n)`: a String naming what `n` is, or nil.  Nothing in `n` is evaluated but the
@@ -1381,7 +1571,12 @@ impl<'a> Compiler<'a> {
                 self.defined_call(cx, n, fail)?;
                 "method"
             }
-            Kind::ClassVariableReadNode { .. } | Kind::BackReferenceReadNode { .. } | Kind::NumberedReferenceReadNode { .. } => {
+            Kind::ClassVariableReadNode { name } => {
+                let self_v = cx.self_v;
+                self.defined_insn(cx, DefinedType::Cvar, sym(self, *name), self_v, fail);
+                "class variable"
+            }
+            Kind::BackReferenceReadNode { .. } | Kind::NumberedReferenceReadNode { .. } => {
                 return self.unsupported(n, &format!("defined?({})", pa::kind_name(&n.kind)));
             }
             _ => "expression",
@@ -1490,7 +1685,7 @@ impl<'a> Compiler<'a> {
         Ok(cx.b.use_var(tmp))
     }
 
-    fn super_(&mut self, cx: &mut Cx<'a>, args: &[Value], block: Option<&'a Node>) -> Result<Value> {
+    fn super_(&mut self, cx: &mut Cx<'a>, args: &[Value], block: Option<&'a Node>, splat: bool, kw: bool) -> Result<Value> {
         let block = match block {
             Some(b) => self.block_arg(cx, b)?,
             None => BlockArg::None,
@@ -1498,7 +1693,15 @@ impl<'a> Compiler<'a> {
         let args = cx.b.list(args);
         let cache = self.ncaches;
         self.ncaches += 1;
-        Ok(cx.ins(|dst| Insn::Super { dst, args, cache, block }))
+        Ok(cx.ins(|dst| Insn::Super { dst, args, cache, block, splat, kw }))
+    }
+
+    /// `when *list` / `rescue *list`: `target` matches an element of `list` (`splat`, a SplatNode).
+    fn check_match(&mut self, cx: &mut Cx<'a>, splat: &'a Node, target: Value, kind: CheckMatchType) -> Result<Value> {
+        let Kind::SplatNode { expression: Some(x) } = &splat.kind else { return self.unsupported(splat, "an anonymous *") };
+        let v = self.expr(cx, x)?;
+        let pattern = cx.ins(|d| Insn::SplatArray(d, v));
+        Ok(cx.ins(|dst| Insn::CheckMatch { dst, target, pattern, kind }))
     }
 
     /// `case subject; when a, b then ...; else ...; end` (without a subject: the first true `when`).
@@ -1513,13 +1716,19 @@ impl<'a> Compiler<'a> {
             let Kind::WhenNode { conditions, statements } = &w.kind else { return self.unsupported(w, pa::kind_name(&w.kind)) };
             let body = cx.b.new_block();
             for c in conditions {
-                if matches!(c.kind, Kind::SplatNode { .. }) {
-                    return self.unsupported(c, "when *list");
-                }
-                let v = self.expr(cx, c)?;
-                let test = match subject {
-                    Some(s) => self.send(cx, v, intern("==="), &[s], false, false, BlockArg::None),
-                    None => v,
+                let test = match (&c.kind, subject) {
+                    (Kind::SplatNode { .. }, _) => {
+                        let (kind, target) = match subject {
+                            Some(s) => (CheckMatchType::Case, s),
+                            None => (CheckMatchType::When, cx.nil()),
+                        };
+                        self.check_match(cx, c, target, kind)?
+                    }
+                    (_, Some(s)) => {
+                        let v = self.expr(cx, c)?;
+                        self.send(cx, v, intern("==="), &[s], false, false, BlockArg::None)
+                    }
+                    (_, None) => self.expr(cx, c)?,
                 };
                 let next = cx.b.new_block();
                 cx.b.branch(test, body, next);
@@ -1654,8 +1863,12 @@ impl<'a> Compiler<'a> {
                 cx.b.branch(m, hit, miss);
             }
             for (i, e) in exceptions.iter().enumerate() {
-                let class = self.expr(cx, e)?;
-                let m = self.send(cx, class, eqq, &[exc], false, false, BlockArg::None);
+                let m = if matches!(e.kind, Kind::SplatNode { .. }) {
+                    self.check_match(cx, e, exc, CheckMatchType::Rescue)?
+                } else {
+                    let class = self.expr(cx, e)?;
+                    self.send(cx, class, eqq, &[exc], false, false, BlockArg::None)
+                };
                 if i + 1 == exceptions.len() {
                     cx.b.branch(m, hit, miss);
                 } else {
@@ -1691,6 +1904,9 @@ impl<'a> Compiler<'a> {
     }
 }
 
+/// The arguments end with `...`.
+fn forwards(a: Option<&Node>) -> bool { matches!(a, Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) if matches!(arguments.last(), Some(Node { kind: Kind::ForwardingArgumentsNode, .. }))) }
+
 /// The block of a call or `super` is a block literal (not `&b`).
 fn block_literal(b: &Option<Box<Node>>) -> bool { matches!(b.as_deref(), Some(Node { kind: Kind::BlockNode { .. }, .. })) }
 
@@ -1723,6 +1939,19 @@ fn captured(body: Option<&Node>) -> Vec<Cst> {
                 if level > 0 && *depth == level && !out.contains(name) =>
             {
                 out.push(*name);
+            }
+            // `g(...)`, `g(*)`, `g(**)` in a block: the hidden locals of the method.
+            Kind::ForwardingArgumentsNode | Kind::SplatNode { expression: None } | Kind::AssocSplatNode { value: None } if level > 0 => {
+                let names: &[Cst] = match n.kind {
+                    Kind::ForwardingArgumentsNode => &[ANON_REST, ANON_KWREST],
+                    Kind::SplatNode { .. } => &[ANON_REST],
+                    _ => &[ANON_KWREST],
+                };
+                for &c in names {
+                    if !out.contains(&c) {
+                        out.push(c);
+                    }
+                }
             }
             _ => {}
         }

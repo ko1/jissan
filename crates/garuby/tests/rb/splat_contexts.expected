@@ -1,0 +1,42 @@
+[[1, 2], :blk]
+[[], nil]
+[[3], nil]
+[1, 5, [6], 0]
+[5, 6, [1], 0]
+[5, 6, [], 9]
+[1, 5, [6], 0]
+[1, 7, [], 0]
+[7, 1, [], 0]
+[7, 2, [], 9]
+[1, 7, [], 0]
+[1, 2]
+[1, 2]
+[]
+[1, [2, 3]]
+[1, 2]
+[[1], {}]
+[1]
+[1, 2, 3, 4]
+[1, 2]
+[1, 2, 3]
+[]
+[1, 2, 3]
+[[1, 2]]
+[5, 6]
+:int
+:str_or_zero
+:str_or_zero
+:string
+:other
+:no
+:yes
+[:listed, ArgumentError]
+[:listed, TypeError]
+[:other, ZeroDivisionError]
+[:other, NameError]
+:fine
+[:eqq, "x"]
+"class or module required for rescue clause"
+[nil, 0]
+[1, 2]
+[{k: 3}, 0]

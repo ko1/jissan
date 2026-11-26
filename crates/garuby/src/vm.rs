@@ -23,7 +23,7 @@
 use crate::code::{Op, SiteBlock};
 use crate::compile::Program;
 use crate::heap::{Body, ExceptionData, Heap, Jump, Object, Place, ProcData};
-use crate::insn::{BinaryOp, DefinedType, FuncId, Sym, intern};
+use crate::insn::{BinaryOp, CheckMatchType, DefinedType, FuncId, Sym, intern};
 use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
 use std::collections::HashMap;
 use std::io::Write;
@@ -150,6 +150,8 @@ pub struct Class {
     /// The instance variables of the class object itself.
     pub ivars: Vec<(Sym, Value)>,
     pub constants: HashMap<Sym, Value>,
+    /// Its class variables.
+    pub cvars: Vec<(Sym, Value)>,
 }
 
 /// A lexical scope: an index into `Vm::crefs`; 0 is the top level (Object).
@@ -238,7 +240,7 @@ impl<'p> Vm<'p> {
         };
         for (i, &(name, superclass)) in BUILTIN_CLASSES.iter().enumerate() {
             let is_module = BUILTIN_MODULES.contains(&ClassId(i as u32));
-            vm.classes.push(Class { name: name.to_string(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new() });
+            vm.classes.push(Class { name: name.to_string(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
         }
         for (i, &(name, _)) in BUILTIN_CLASSES.iter().enumerate() {
             if !name.starts_with('<') {
@@ -358,7 +360,7 @@ impl<'p> Vm<'p> {
             c.forward(v);
         }
         for class in &mut self.classes {
-            for (_, v) in &mut class.ivars {
+            for (_, v) in class.ivars.iter_mut().chain(class.cvars.iter_mut()) {
                 c.forward(v);
             }
         }
@@ -410,7 +412,7 @@ impl<'p> Vm<'p> {
                 }
                 let s = ClassId(self.classes.len() as u32);
                 let name = format!("#<Class:{}>", self.any_to_s(v));
-                self.classes.push(Class { name, superclass: Some(k), meta: None, is_module: false, is_singleton: true, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new() });
+                self.classes.push(Class { name, superclass: Some(k), meta: None, is_module: false, is_singleton: true, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
                 self.heap.get_mut(v).class = s;
                 Ok(s)
             }
@@ -443,7 +445,7 @@ impl<'p> Vm<'p> {
     fn add_meta(&mut self, c: ClassId) {
         let m = ClassId(self.classes.len() as u32);
         let name = format!("#<Class:{}>", self.class_name(c));
-        self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), attached: Some(c), ivars: Vec::new(), constants: HashMap::new() });
+        self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), attached: Some(c), ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
         self.classes[c.0 as usize].meta = Some(m);
     }
 
@@ -463,7 +465,7 @@ impl<'p> Vm<'p> {
     fn new_class(&mut self, under: ClassId, name: Sym, superclass: Option<ClassId>, is_module: bool) -> ClassId {
         let c = ClassId(self.classes.len() as u32);
         let full = if under == ClassId::OBJECT { name.name() } else { format!("{}::{}", self.class_name(under), name.name()) };
-        self.classes.push(Class { name: full, superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new() });
+        self.classes.push(Class { name: full, superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
         self.add_meta(c);
         self.link_meta(c);
         self.classes[under.0 as usize].constants.insert(name, Value::class(c));
@@ -700,6 +702,7 @@ impl<'p> Vm<'p> {
             },
             DefinedType::Method | DefinedType::Func => self.lookup(self.class_of(recv), name).is_some(),
             DefinedType::Super => self.find_super(recv, fr.method).is_ok(),
+            DefinedType::Cvar => self.cvar_base(fr.cref).is_ok_and(|c| self.cvar_owner(c, name).is_some()),
         }
     }
 
@@ -731,6 +734,46 @@ impl<'p> Vm<'p> {
                 let grown = ivars.capacity() - before;
                 self.heap.charge(grown * size_of::<(Sym, Value)>());
             }
+        }
+        Ok(())
+    }
+
+    // --- class variables
+
+    /// The class whose class variables the scope `cref` sees: its class, past singleton classes
+    /// (as CRuby's vm_get_cvar_base).
+    fn cvar_base(&self, mut cref: Cref) -> Result<ClassId> {
+        while cref != 0 && self.classes[self.crefs[cref as usize].0.0 as usize].is_singleton {
+            cref = self.crefs[cref as usize].1;
+        }
+        if cref == 0 {
+            return err(ClassId::RUNTIME_ERROR, "class variable access from toplevel");
+        }
+        Ok(self.crefs[cref as usize].0)
+    }
+
+    /// The first of the ancestors of `c` that has `@@name`.
+    fn cvar_owner(&self, c: ClassId, name: Sym) -> Option<ClassId> { self.ancestors(c).into_iter().find(|a| self.classes[a.0 as usize].cvars.iter().any(|(n, _)| *n == name)) }
+
+    #[cold]
+    #[inline(never)]
+    fn get_cvar(&self, cref: Cref, name: Sym) -> Result {
+        let c = self.cvar_base(cref)?;
+        match self.cvar_owner(c, name) {
+            Some(o) => Ok(self.classes[o.0 as usize].cvars.iter().find(|(n, _)| *n == name).unwrap().1),
+            None => err(ClassId::NAME_ERROR, format!("uninitialized class variable {} in {}", name.name(), self.class_name(c))),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn set_cvar(&mut self, cref: Cref, name: Sym, v: Value) -> Result<()> {
+        let c = self.cvar_base(cref)?;
+        let owner = self.cvar_owner(c, name).unwrap_or(c);
+        let cvars = &mut self.classes[owner.0 as usize].cvars;
+        match cvars.iter_mut().find(|(n, _)| *n == name) {
+            Some(slot) => slot.1 = v,
+            None => cvars.push((name, v)),
         }
         Ok(())
     }
@@ -1092,20 +1135,16 @@ impl<'p> Vm<'p> {
             SiteBlock::None => (pass, false),
         };
         // The receiver and the arguments go to the callee's frame (a builtin's `Args`).
-        let argc = if splat {
-            let elems = self.array(self.regs[base + args[0].index()]).expect("a splat that is not an Array").clone();
-            self.reserve(top + 1 + elems.len());
-            self.regs[top + 1..top + 1 + elems.len()].copy_from_slice(&elems);
-            elems.len()
+        let v = if splat {
+            self.invoke_splat(m, recv, self.regs[base + args[0].index()], blk, kw, top)
         } else {
             self.reserve(top + 1 + args.len());
             for (i, a) in args.iter().enumerate() {
                 self.regs[top + 1 + i] = self.regs[base + a.index()];
             }
-            args.len()
+            self.regs[top] = recv;
+            self.invoke(m, Args { at: top, argc: args.len(), blk, kw })
         };
-        self.regs[top] = recv;
-        let v = self.invoke(m, Args { at: top, argc, blk, kw });
         if !pushed {
             return v;
         }
@@ -1115,6 +1154,61 @@ impl<'p> Vm<'p> {
             Err(e) if e.jump.is_some_and(|j| j.is_break && j.tag == blk as usize) => Ok(e.jump.unwrap().value),
             v => v,
         }
+    }
+
+    /// `f(*a)`: calls `m` with the elements of the Array `arr` as the arguments (an empty `**h`
+    /// passes nothing).  Not inlined into `call_site`: it cost fib instructions a call.
+    #[inline(never)]
+    fn invoke_splat(&mut self, m: Method, recv: Value, arr: Value, blk: Blk, kw: bool, top: usize) -> Result {
+        let elems = self.array(arr).expect("a splat that is not an Array");
+        let mut n = elems.len();
+        let mut kw = kw && n > 0;
+        if kw && self.hash(elems[n - 1]).is_some_and(|h| h.is_empty()) {
+            n -= 1;
+            kw = false;
+        }
+        self.reserve(top + 1 + n);
+        let elems = self.array(arr).unwrap()[..n].to_vec();
+        self.regs[top + 1..top + 1 + n].copy_from_slice(&elems);
+        self.regs[top] = recv;
+        self.invoke(m, Args { at: top, argc: n, blk, kw })
+    }
+
+    /// `yield *a`: the elements of the Array `arr` are the arguments (an empty `**h` passes nothing).
+    #[cold]
+    #[inline(never)]
+    fn invoke_block_splat(&mut self, arr: Value, kw: bool, blk: Blk, top: usize) -> Result {
+        let mut argv = self.array(arr).expect("a splat that is not an Array").clone();
+        let mut kw = kw && !argv.is_empty();
+        if kw && self.hash(*argv.last().unwrap()).is_some_and(|h| h.is_empty()) {
+            argv.pop();
+            kw = false;
+        }
+        self.invoke_block(blk, &argv, kw, NO_BLOCK, top)
+    }
+
+    /// `checkmatch` of an Array: an element matches `target` (registers of the frame at `base`).
+    #[cold]
+    #[inline(never)]
+    fn check_match(&mut self, kind: CheckMatchType, target: usize, pattern: usize, top: usize) -> Result {
+        let mut i = 0;
+        // The Array and the target are read from their registers after each `===`.
+        while let Some(&e) = self.array(self.regs[pattern]).unwrap().get(i) {
+            let hit = match kind {
+                CheckMatchType::When => e.truthy(),
+                _ => {
+                    if kind == CheckMatchType::Rescue && !matches!(e.kind(), Kind::Class(_)) {
+                        return err(ClassId::TYPE_ERROR, "class or module required for rescue clause");
+                    }
+                    self.send(e, intern("==="), &[self.regs[target]], top)?.truthy()
+                }
+            };
+            if hit {
+                return Ok(Value::TRUE);
+            }
+            i += 1;
+        }
+        Ok(Value::FALSE)
     }
 
     // --- the interpreter
@@ -1292,9 +1386,10 @@ impl<'p> Vm<'p> {
                 let s = prog.sites[site as usize];
                 let r = reg!(0);
                 let m = self.find_super(r, fr.method)?;
-                (d, self.call_site(m, r, s.args.get(pool), s.block, fr.blk, base, top, fr, false, false)?)
+                (d, self.call_site(m, r, s.args.get(pool), s.block, fr.blk, base, top, fr, s.splat, s.kw)?)
             }
-            Op::InvokeBlock(d, start, len, kw) => {
+            Op::InvokeBlock(d, start, _, kw, true) => (d, self.invoke_block_splat(reg!(pool[start as usize].0), kw, fr.blk, top)?),
+            Op::InvokeBlock(d, start, len, kw, false) => {
                 let mut argv = std::mem::take(&mut self.scratch);
                 argv.clear();
                 argv.extend(pool[start as usize..(start + len) as usize].iter().map(|a| reg!(a.0)));
@@ -1303,6 +1398,7 @@ impl<'p> Vm<'p> {
                 (d, v?)
             }
             Op::BlockGiven(d) => (d, Value::bool(fr.blk != NO_BLOCK)),
+            Op::CheckMatch(d, t, p, kind) => (d, self.check_match(kind, base + t as usize, base + p as usize, top)?),
             Op::Defined(d, what, recv, name) => (d, Value::bool(self.defined(what, reg!(recv), name, fr))),
             Op::Break(v) => return jump(true, fr.own as usize, reg!(v)),
             Op::NonlocalReturn(v) => {
@@ -1393,6 +1489,10 @@ impl<'p> Vm<'p> {
                     if self.string_bytes(s).is_some() { (d, s) } else { (d, self.new_string(self.any_to_s(reg!(v)).into_bytes())) }
                 }
             }
+            Op::Intern(d, v) => {
+                let name = String::from_utf8_lossy(self.string_bytes(reg!(v)).expect("intern of something that is not a String"));
+                (d, Value::symbol(intern(&name)))
+            }
             Op::NewArray(d, start, len) => {
                 let elems = pool[start as usize..(start + len) as usize].iter().map(|a| reg!(a.0)).collect();
                 (d, self.new_array(elems))
@@ -1436,8 +1536,11 @@ impl<'p> Vm<'p> {
                 if self.array(x).is_some() { (d, x) } else { (d, self.new_array(vec![x])) }
             }
             Op::ArrayElement(d, v, i) => (d, self.array(reg!(v)).unwrap().get(i as usize).copied().unwrap_or(Value::NIL)),
-            Op::ArrayRest(d, v, i) => {
-                let elems = self.array(reg!(v)).unwrap().get(i as usize..).unwrap_or(&[]).to_vec();
+            Op::ArrayRest(d, v, p) | Op::ArrayPost(d, v, p) => {
+                let a = self.array(reg!(v)).unwrap();
+                let (before, after) = ((p >> 16) as usize, (p & 0xffff) as usize);
+                let split = a.len().saturating_sub(after).max(before).min(a.len());
+                let elems = if matches!(op, Op::ArrayRest(..)) { a.get(before..split).unwrap_or(&[]) } else { &a[split..] }.to_vec();
                 (d, self.new_array(elems))
             }
             Op::NewRange(d, b, e) | Op::NewRangeExclusive(d, b, e) => {
@@ -1451,6 +1554,11 @@ impl<'p> Vm<'p> {
             Op::GetInstanceVariable(d, name) => (d, self.get_ivar(reg!(0), name)),
             Op::SetInstanceVariable(name, v) => {
                 self.set_ivar(reg!(0), name, reg!(v))?;
+                return Ok(());
+            }
+            Op::GetClassVariable(d, name) => (d, self.get_cvar(fr.cref, name)?),
+            Op::SetClassVariable(name, v) => {
+                self.set_cvar(fr.cref, name, reg!(v))?;
                 return Ok(());
             }
             Op::Raise(v) => return Err(self.error_from(reg!(v))),

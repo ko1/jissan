@@ -10,7 +10,7 @@
 //!   the instruction raises.
 
 use crate::compile::FuncInfo;
-use crate::insn::{BinaryOp, BlockArg, DefinedType, FuncId, Insn, Sym};
+use crate::insn::{BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, Sym};
 use crate::value::Value as V;
 use bassan::{ArgList, Edge, Func, Term};
 use std::fmt;
@@ -55,8 +55,10 @@ pub enum Op {
     SetGlobal(Sym, u32),
     Raise(u32),
     /// (destination, start and length of the arguments in the function's pool, the last one is
-    /// the keyword arguments' Hash)
-    InvokeBlock(u32, u32, u32, bool),
+    /// the keyword arguments' Hash; the only argument is an Array of the arguments)
+    InvokeBlock(u32, u32, u32, bool, bool),
+    /// (destination, target, pattern Array, how)
+    CheckMatch(u32, u32, u32, CheckMatchType),
     BlockGiven(u32),
     /// (destination, what, the receiver, name)
     Defined(u32, DefinedType, u32, Sym),
@@ -82,15 +84,20 @@ pub enum Op {
     ToArray(u32, u32),
     /// (destination, array, index)
     ArrayElement(u32, u32, u32),
+    /// (destination, array, before << 16 | after): the counts of `ArrayRest` / `ArrayPost`
     ArrayRest(u32, u32, u32),
+    ArrayPost(u32, u32, u32),
     /// (destination, begin, end)
     NewRange(u32, u32, u32),
     NewRangeExclusive(u32, u32, u32),
     /// (destination, start and length of the parts in the pool)
     ConcatStrings(u32, u32, u32),
     ToS(u32, u32),
+    Intern(u32, u32),
     GetInstanceVariable(u32, Sym),
     SetInstanceVariable(Sym, u32),
+    GetClassVariable(u32, Sym),
+    SetClassVariable(Sym, u32),
     Break(u32),
     NonlocalReturn(u32),
     Move(u32, u32),
@@ -357,8 +364,8 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
         }
         Insn::DefineMethod { class, mid, func, singleton: false } => Op::DefineMethod(class.0, mid, func),
         Insn::DefineMethod { class, mid, func, singleton: true } => Op::DefineSingletonMethod(class.0, mid, func),
-        Insn::Super { dst, args, cache, block } => {
-            tables.sites[cache as usize] = Some(SendSite { mid: Sym(0), args, vcall: false, block: SiteBlock::of(block), splat: false, kw: false });
+        Insn::Super { dst, args, cache, block, splat, kw } => {
+            tables.sites[cache as usize] = Some(SendSite { mid: Sym(0), args, vcall: false, block: SiteBlock::of(block), splat, kw });
             Op::Super(dst.0, cache)
         }
         Insn::DefineClass { dst, name, superclass, body, module, under } => {
@@ -373,7 +380,8 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
         Insn::SetConstantIn(scope, name, v) => Op::SetConstantIn(scope.0, name, v.0),
         Insn::GetGlobal(d, name) => Op::GetGlobal(d.0, name),
         Insn::SetGlobal(name, v) => Op::SetGlobal(name, v.0),
-        Insn::InvokeBlock(d, args, kw) => Op::InvokeBlock(d.0, args.start, args.len, kw),
+        Insn::InvokeBlock(d, args, kw, splat) => Op::InvokeBlock(d.0, args.start, args.len, kw, splat),
+        Insn::CheckMatch { dst, target, pattern, kind } => Op::CheckMatch(dst.0, target.0, pattern.0, kind),
         Insn::BlockGiven(d) => Op::BlockGiven(d.0),
         Insn::Defined { dst, what, name, recv } => Op::Defined(dst.0, what, recv.0, name),
         Insn::GetLocal(d, env, hops, index) => Op::GetLocal(d.0, env.0, pack(hops, index)),
@@ -390,13 +398,17 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
         Insn::ConcatArray(d, a, b) => Op::ConcatArray(d.0, a.0, b.0),
         Insn::ToArray(d, v) => Op::ToArray(d.0, v.0),
         Insn::ArrayElement(d, v, i) => Op::ArrayElement(d.0, v.0, i),
-        Insn::ArrayRest(d, v, i) => Op::ArrayRest(d.0, v.0, i),
+        Insn::ArrayRest(d, v, i, n) => Op::ArrayRest(d.0, v.0, pack16(i, n)),
+        Insn::ArrayPost(d, v, i, n) => Op::ArrayPost(d.0, v.0, pack16(i, n)),
         Insn::NewRange { dst, begin, end, exclusive: false } => Op::NewRange(dst.0, begin.0, end.0),
         Insn::NewRange { dst, begin, end, exclusive: true } => Op::NewRangeExclusive(dst.0, begin.0, end.0),
         Insn::ConcatStrings(d, args) => Op::ConcatStrings(d.0, args.start, args.len),
         Insn::ToS(d, v) => Op::ToS(d.0, v.0),
+        Insn::Intern(d, v) => Op::Intern(d.0, v.0),
         Insn::GetInstanceVariable(d, name) => Op::GetInstanceVariable(d.0, name),
         Insn::SetInstanceVariable(name, v) => Op::SetInstanceVariable(name, v.0),
+        Insn::GetClassVariable(d, name) => Op::GetClassVariable(d.0, name),
+        Insn::SetClassVariable(name, v) => Op::SetClassVariable(name, v.0),
         Insn::Break(v) => Op::Break(v.0),
         Insn::NonlocalReturn(v) => Op::NonlocalReturn(v.0),
         Insn::Raise(v) => Op::Raise(v.0),
@@ -441,7 +453,8 @@ impl fmt::Display for Code {
                 Op::SetConstantIn(scope, name, v) => write!(f, "set_constant_in v{scope}, :{}, v{v}", name.name())?,
                 Op::GetGlobal(d, name) => write!(f, "v{d} = get_global :{}", name.name())?,
                 Op::SetGlobal(name, v) => write!(f, "set_global :{}, v{v}", name.name())?,
-                Op::InvokeBlock(d, start, len, kw) => write!(f, "v{d} = invoke_block pool[{start}..{}]{}", start + len, if kw { " keywords" } else { "" })?,
+                Op::InvokeBlock(d, start, len, kw, splat) => write!(f, "v{d} = invoke_block {}pool[{start}..{}]{}", if splat { "*" } else { "" }, start + len, if kw { " keywords" } else { "" })?,
+                Op::CheckMatch(d, t, p, kind) => write!(f, "v{d} = checkmatch v{t}, v{p}, {}, array", kind.name())?,
                 Op::BlockGiven(d) => write!(f, "v{d} = block_given")?,
                 Op::Defined(d, what, recv, name) => write!(f, "v{d} = defined {}, v{recv}, :{}", what.name(), name.name())?,
                 Op::GetLocal(d, env, p) => write!(f, "v{d} = get_local v{env}, {}, {}", p >> 24, p & 0xff_ffff)?,
@@ -458,13 +471,17 @@ impl fmt::Display for Code {
                 Op::ConcatArray(d, a, b) => write!(f, "v{d} = concat_array v{a}, v{b}")?,
                 Op::ToArray(d, v) => write!(f, "v{d} = to_array v{v}")?,
                 Op::ArrayElement(d, v, i) => write!(f, "v{d} = array_element v{v}, {i}")?,
-                Op::ArrayRest(d, v, i) => write!(f, "v{d} = array_rest v{v}, {i}")?,
+                Op::ArrayRest(d, v, p) => write!(f, "v{d} = array_rest v{v}, {}, {}", p >> 16, p & 0xffff)?,
+                Op::ArrayPost(d, v, p) => write!(f, "v{d} = array_post v{v}, {}, {}", p >> 16, p & 0xffff)?,
                 Op::NewRange(d, b, e) => write!(f, "v{d} = new_range v{b}, v{e}")?,
                 Op::NewRangeExclusive(d, b, e) => write!(f, "v{d} = new_range v{b}, v{e}, exclusive")?,
                 Op::ConcatStrings(d, start, len) => write!(f, "v{d} = concat_strings pool[{start}..{}]", start + len)?,
                 Op::ToS(d, v) => write!(f, "v{d} = to_s v{v}")?,
+                Op::Intern(d, v) => write!(f, "v{d} = intern v{v}")?,
                 Op::GetInstanceVariable(d, name) => write!(f, "v{d} = get_instance_variable :{}", name.name())?,
                 Op::SetInstanceVariable(name, v) => write!(f, "set_instance_variable :{}, v{v}", name.name())?,
+                Op::GetClassVariable(d, name) => write!(f, "v{d} = get_class_variable :{}", name.name())?,
+                Op::SetClassVariable(name, v) => write!(f, "set_class_variable :{}, v{v}", name.name())?,
                 Op::Break(v) => write!(f, "break v{v}")?,
                 Op::NonlocalReturn(v) => write!(f, "nonlocal_return v{v}")?,
                 Op::Raise(v) => write!(f, "raise v{v}")?,
@@ -481,6 +498,12 @@ impl fmt::Display for Code {
         }
         Ok(())
     }
+}
+
+/// `before << 16 | after` of `array_rest` / `array_post`.
+fn pack16(before: u32, after: u32) -> u32 {
+    assert!(before < 1 << 16 && after < 1 << 16, "too many targets in a multiple assignment");
+    before << 16 | after
 }
 
 /// `hops << 24 | index` of `get_local` / `set_local`.
