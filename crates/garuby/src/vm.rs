@@ -1,6 +1,7 @@
 //! The interpreter.  It runs the linear code of code.rs.  A frame is `nregs` slots of the
-//! register stack, the slot of an SSA value being its id; a callee's frame starts where the
-//! caller's ends.  One Ruby call is one call of `run` for now (no control frame stack).
+//! register stack, the slot of an SSA value being its id, then the environment; a callee's
+//! frame starts where the caller's ends.  One Ruby call is one call of `run` for now (no
+//! control frame stack).
 //!
 //! An exception is the `Err` of a `Result`.  It leaves `run` unless the op that raised has a
 //! handler (`Code::handlers`): then the exception goes to the handler's register and control
@@ -10,12 +11,19 @@
 //! outlive the call yet: no Proc).  Its environment is in the frame that made it, which is below
 //! on the register stack.  `break` and `return` out of a block are exceptions with a `Jump`:
 //! the call the block was given to, or the method the block is in, turns it into its value.
+//!
+//! Garbage collection (heap.rs, docs/gc.md): an allocation never collects; it only makes a
+//! collection due.  `run` collects after an op that is not one of its simple ones, when every
+//! value of every frame is in a register.  The roots are the registers of the frames, the
+//! blocks, constants, globals, the instance variables of classes and `Vm::roots`.  A builtin
+//! gets its receiver and arguments in registers (`Args`) and must read them again after it
+//! calls Ruby code (a call, `yield`), which may collect.
 
 use crate::code::Op;
 use crate::compile::Program;
+use crate::heap::{Body, ExceptionData, Heap, Jump, Object, Place};
 use crate::insn::{BinaryOp, FuncId, Sym, intern};
 use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
-use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::io::Write;
 
@@ -24,45 +32,25 @@ use std::io::Write;
 pub struct RubyError {
     pub class: ClassId,
     pub msg: String,
-    /// Its entry in `Vm::exceptions`, once it has been a Ruby value.
-    id: Option<u32>,
-    jump: Option<Jump>,
+    /// The exception object, once it has been a Ruby value.
+    obj: Option<Value>,
+    pub(crate) jump: Option<Jump>,
     /// The frames it has been through, innermost first.
     backtrace: Vec<Place>,
 }
 
-/// A frame in a backtrace: its label, its line (a builtin's is its caller's, filled in when
-/// the exception reaches the caller), and the base of the frame (`usize::MAX` for a builtin),
-/// which tells whether the frame is in the list already.
-#[derive(Clone, Debug)]
-struct Place {
-    label: String,
-    line: Option<u32>,
-    base: usize,
-}
+pub type Result<T = Value> = std::result::Result<T, Box<RubyError>>;
 
-/// `break` / `return` out of a block, passing through the frames between.
-#[derive(Clone, Copy, Debug)]
-struct Jump {
-    /// `break`: the handle of the block (its call returns `value`); `return`: the base of the
-    /// method's frame (the method returns `value`).
-    is_break: bool,
-    tag: usize,
-    value: Value,
-}
-
-type Result<T = Value> = std::result::Result<T, Box<RubyError>>;
-
-fn err<T>(class: ClassId, msg: impl Into<String>) -> Result<T> { Err(Box::new(RubyError { class, msg: msg.into(), id: None, jump: None, backtrace: Vec::new() })) }
+pub fn err<T>(class: ClassId, msg: impl Into<String>) -> Result<T> { Err(Box::new(RubyError { class, msg: msg.into(), obj: None, jump: None, backtrace: Vec::new() })) }
 
 fn jump<T>(is_break: bool, tag: usize, value: Value) -> Result<T> {
     let msg = if is_break { "break from proc-closure" } else { "unexpected return" };
-    Err(Box::new(RubyError { class: ClassId::JUMP, msg: msg.into(), id: None, jump: Some(Jump { is_break, tag, value }), backtrace: Vec::new() }))
+    Err(Box::new(RubyError { class: ClassId::JUMP, msg: msg.into(), obj: None, jump: Some(Jump { is_break, tag, value }), backtrace: Vec::new() }))
 }
 
 /// The handle of a block on `Vm::blocks`.
-type Blk = u32;
-const NO_BLOCK: Blk = u32::MAX;
+pub type Blk = u32;
+pub const NO_BLOCK: Blk = u32::MAX;
 
 /// A block given to a call that is running.
 #[derive(Clone, Copy)]
@@ -92,14 +80,32 @@ struct Frame {
     method: Option<(ClassId, Sym)>,
 }
 
-type Builtin = fn(&mut Vm, Value, &[Value], Blk) -> Result;
+/// A builtin's receiver and arguments: in registers `at` and `at + 1 ..`.  They are roots, so a
+/// builtin reads them with `Vm::recv` / `Vm::arg` (again after anything that may collect).
+#[derive(Clone, Copy)]
+pub struct Args {
+    pub at: usize,
+    pub argc: usize,
+    pub blk: Blk,
+}
+
+impl Args {
+    /// The first register free for the frames of what the builtin calls.
+    pub fn top(&self) -> usize { self.at + 1 + self.argc }
+}
+
+pub type Builtin = fn(&mut Vm, Args) -> Result;
 
 #[derive(Clone, Copy)]
-enum Method {
+pub enum Method {
     /// (function, the class or module it is defined in, its name)
     Func(FuncId, ClassId, Sym),
     /// (function, arity (-1 takes any number), the class or module it is defined in, its name)
     Builtin(Builtin, i32, ClassId, Sym),
+    /// `attr_reader`: (the instance variable)
+    AttrReader(Sym),
+    /// `attr_writer`: (the instance variable)
+    AttrWriter(Sym),
 }
 
 #[derive(Clone, Copy)]
@@ -110,26 +116,20 @@ struct Cache {
     method: Method,
 }
 
-struct Class {
-    name: String,
+pub struct Class {
+    pub name: String,
     /// For a module: `None`.
-    superclass: Option<ClassId>,
+    pub superclass: Option<ClassId>,
     /// The singleton class (every class and module has one; singleton classes have none).
-    meta: Option<ClassId>,
-    is_module: bool,
-    is_singleton: bool,
+    pub meta: Option<ClassId>,
+    pub is_module: bool,
+    pub is_singleton: bool,
     /// Included modules, the last included first in the method lookup.
-    includes: Vec<ClassId>,
+    pub includes: Vec<ClassId>,
     /// For a singleton class: the class or module it belongs to.
-    attached: Option<ClassId>,
-}
-
-/// An exception object, until there are heap objects.  Never freed.
-struct Exception {
-    class: ClassId,
-    msg: String,
-    jump: Option<Jump>,
-    backtrace: Vec<Place>,
+    pub attached: Option<ClassId>,
+    /// The instance variables of the class object itself.
+    pub ivars: Vec<(Sym, Value)>,
 }
 
 const MAX_DEPTH: usize = 10_000;
@@ -145,41 +145,45 @@ pub struct Uncaught {
 }
 
 pub struct Vm<'p> {
-    prog: &'p Program,
+    pub(crate) prog: &'p Program,
     /// The name of the script, for backtraces.
     file: String,
-    regs: Vec<Value>,
-    classes: Vec<Class>,
-    exceptions: Vec<Exception>,
-    constants: HashMap<Sym, Value>,
+    pub(crate) regs: Vec<Value>,
+    pub(crate) heap: Heap,
+    pub(crate) classes: Vec<Class>,
+    pub(crate) constants: HashMap<Sym, Value>,
     globals: HashMap<Sym, Value>,
+    /// The top-level `self`.
+    pub(crate) main: Value,
+    /// Values a builtin keeps across a call that may collect (push, read with `root`, pop).
+    pub(crate) roots: Vec<Value>,
     /// A method of Integer that an operator instruction handles itself was redefined: the
     /// instructions send instead.
     integer_redefined: bool,
-    methods: HashMap<(ClassId, Sym), Method>,
+    pub(crate) methods: HashMap<(ClassId, Sym), Method>,
     /// Incremented by every method definition: invalidates all inline caches.
-    serial: u64,
+    pub(crate) serial: u64,
     caches: Vec<Cache>,
     blocks: Vec<BlockRef>,
     depth: usize,
     raise_sym: Sym,
-    /// While a builtin runs: the first free register, for the frames of what it calls.
-    builtin_top: usize,
     scratch: Vec<Value>,
-    out: Box<dyn Write>,
+    pub(crate) out: Box<dyn Write>,
 }
 
 impl<'p> Vm<'p> {
     pub fn new(prog: &'p Program, out: Box<dyn Write>) -> Self {
-        let empty = Cache { serial: 0, class: ClassId::OBJECT, method: Method::Func(FuncId(0), ClassId::OBJECT, Sym(0)) };
+        let empty = Cache { serial: 0, class: ClassId::OBJECT, method: Method::AttrReader(Sym(0)) };
         let mut vm = Vm {
             prog,
             file: String::new(),
             regs: Vec::new(),
+            heap: Heap::new(),
             classes: Vec::new(),
-            exceptions: Vec::new(),
             constants: HashMap::new(),
             globals: HashMap::new(),
+            main: Value::NIL,
+            roots: Vec::new(),
             integer_redefined: false,
             methods: HashMap::new(),
             serial: 1,
@@ -187,13 +191,12 @@ impl<'p> Vm<'p> {
             blocks: Vec::new(),
             depth: 0,
             raise_sym: intern("raise"),
-            builtin_top: 0,
             scratch: Vec::new(),
             out,
         };
         for (i, &(name, superclass)) in BUILTIN_CLASSES.iter().enumerate() {
             let is_module = BUILTIN_MODULES.contains(&ClassId(i as u32));
-            vm.classes.push(Class { name: name.to_string(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None });
+            vm.classes.push(Class { name: name.to_string(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None, ivars: Vec::new() });
             if !name.starts_with('<') {
                 vm.constants.insert(intern(name), Value::class(ClassId(i as u32)));
             }
@@ -207,8 +210,17 @@ impl<'p> Vm<'p> {
             vm.link_meta(ClassId(i as u32));
         }
         vm.classes[ClassId::OBJECT.0 as usize].includes.push(ClassId::KERNEL);
-        vm.define_builtins();
+        vm.main = vm.heap.alloc(Object::new(ClassId::OBJECT, Body::Plain));
+        crate::builtins::define(&mut vm);
         vm
+    }
+
+    pub fn gc_collections(&self) -> u64 { self.heap.collections }
+    pub fn heap_len(&self) -> usize { self.heap.len() }
+
+    pub fn def(&mut self, class: ClassId, name: &str, arity: i32, f: Builtin) {
+        let mid = intern(name);
+        self.methods.insert((class, mid), Method::Builtin(f, arity, class, mid));
     }
 
     /// Runs the top level of the script `file`.
@@ -216,7 +228,7 @@ impl<'p> Vm<'p> {
         self.file = file.to_string();
         let code = &self.prog.codes[0];
         self.reserve((code.nregs + code.nenv) as usize);
-        self.regs[0] = Value::MAIN;
+        self.regs[0] = self.main;
         let r = self.run(FuncId(0), 0, Frame { blk: NO_BLOCK, home: 0, own: NO_BLOCK, method: None });
         self.out.flush().ok();
         r.map_err(|e| {
@@ -227,7 +239,7 @@ impl<'p> Vm<'p> {
     }
 
     #[inline]
-    fn reserve(&mut self, top: usize) {
+    pub(crate) fn reserve(&mut self, top: usize) {
         if self.regs.len() < top {
             self.grow(top);
         }
@@ -237,22 +249,58 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn grow(&mut self, top: usize) { self.regs.resize(top.next_power_of_two().max(1024), Value::NIL); }
 
-    #[inline]
-    fn class_of(&self, v: Value) -> ClassId {
+    // --- builtins' access to their arguments and roots
+
+    pub fn recv(&self, a: &Args) -> Value { self.regs[a.at] }
+    pub fn arg(&self, a: &Args, i: usize) -> Value { self.regs[a.at + 1 + i] }
+    pub fn push_root(&mut self, v: Value) -> usize {
+        self.roots.push(v);
+        self.roots.len() - 1
+    }
+    pub fn root(&self, i: usize) -> Value { self.roots[i] }
+    pub fn pop_root(&mut self) -> Value { self.roots.pop().expect("roots underflow") }
+
+    // --- garbage collection
+
+    /// Collects, with the frames below `top` as roots.
+    #[cold]
+    #[inline(never)]
+    fn collect(&mut self, top: usize) {
+        let mut c = self.heap.start();
+        for v in &mut self.regs[..top] {
+            c.forward(v);
+        }
+        for b in &mut self.blocks {
+            c.forward(&mut b.self_v);
+        }
+        for v in self.constants.values_mut().chain(self.globals.values_mut()).chain(self.roots.iter_mut()) {
+            c.forward(v);
+        }
+        for class in &mut self.classes {
+            for (_, v) in &mut class.ivars {
+                c.forward(v);
+            }
+        }
+        c.forward(&mut self.main);
+        self.heap.finish(c);
+    }
+
+    // --- classes
+
+    pub(crate) fn class_of(&self, v: Value) -> ClassId {
         match v.kind() {
             Kind::Fixnum => ClassId::INTEGER,
             Kind::Nil => ClassId::NIL_CLASS,
             Kind::True => ClassId::TRUE_CLASS,
             Kind::False => ClassId::FALSE_CLASS,
-            Kind::Main => ClassId::OBJECT,
             Kind::Class(c) => self.classes[c.0 as usize].meta.unwrap_or(ClassId::CLASS),
-            Kind::Exception(i) => self.exceptions[i as usize].class,
+            Kind::Object(_) => self.heap.get(v).class,
             Kind::Symbol(_) => ClassId::SYMBOL,
             Kind::Undef => unreachable!("an unset optional argument escaped"),
         }
     }
 
-    fn class_name(&self, c: ClassId) -> &str { &self.classes[c.0 as usize].name }
+    pub(crate) fn class_name(&self, c: ClassId) -> &str { &self.classes[c.0 as usize].name }
 
     /// `Owner#name`, or `Owner.name` for a singleton method.
     fn method_label(&self, owner: ClassId, mid: Sym) -> String {
@@ -278,7 +326,7 @@ impl<'p> Vm<'p> {
     }
 
     /// The class `c` is, past singleton classes (what `obj.class` returns).
-    fn real_class(&self, mut c: ClassId) -> ClassId {
+    pub(crate) fn real_class(&self, mut c: ClassId) -> ClassId {
         while self.classes[c.0 as usize].is_singleton {
             c = self.classes[c.0 as usize].superclass.unwrap();
         }
@@ -288,7 +336,7 @@ impl<'p> Vm<'p> {
     fn add_meta(&mut self, c: ClassId) {
         let m = ClassId(self.classes.len() as u32);
         let name = format!("#<Class:{}>", self.class_name(c));
-        self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), attached: Some(c) });
+        self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), attached: Some(c), ivars: Vec::new() });
         self.classes[c.0 as usize].meta = Some(m);
     }
 
@@ -306,7 +354,7 @@ impl<'p> Vm<'p> {
 
     fn new_class(&mut self, name: Sym, superclass: Option<ClassId>, is_module: bool) -> ClassId {
         let c = ClassId(self.classes.len() as u32);
-        self.classes.push(Class { name: name.name(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None });
+        self.classes.push(Class { name: name.name(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None, ivars: Vec::new() });
         self.add_meta(c);
         self.link_meta(c);
         self.constants.insert(name, Value::class(c));
@@ -326,7 +374,7 @@ impl<'p> Vm<'p> {
     }
 
     /// Is `c` the class or module `of`, or does it inherit or include it?
-    fn subclass_of(&self, c: ClassId, of: ClassId) -> bool {
+    pub(crate) fn subclass_of(&self, c: ClassId, of: ClassId) -> bool {
         let mut class = Some(c);
         while let Some(c) = class {
             if c == of || self.classes[c.0 as usize].includes.contains(&of) {
@@ -335,52 +383,6 @@ impl<'p> Vm<'p> {
             class = self.classes[c.0 as usize].superclass;
         }
         false
-    }
-
-    fn inspect(&self, v: Value) -> String {
-        match v.kind() {
-            Kind::Class(c) => self.class_name(c).to_string(),
-            Kind::Exception(i) => {
-                let e = &self.exceptions[i as usize];
-                if e.msg.is_empty() {
-                    return self.class_name(e.class).to_string();
-                }
-                format!("#<{}: {}>", self.class_name(e.class), e.msg)
-            }
-            _ => v.literal_inspect(),
-        }
-    }
-
-    /// What `puts` prints.
-    fn to_s(&self, v: Value) -> String {
-        match v.kind() {
-            Kind::Nil => String::new(),
-            Kind::Exception(i) => self.exceptions[i as usize].msg.clone(),
-            Kind::Symbol(s) => s.name(),
-            _ => self.inspect(v),
-        }
-    }
-
-    /// The exception as a Ruby value, for a handler.
-    fn exception_value(&mut self, e: Box<RubyError>) -> Value {
-        let id = e.id.unwrap_or_else(|| {
-            self.exceptions.push(Exception { class: e.class, msg: e.msg, jump: e.jump, backtrace: e.backtrace });
-            self.exceptions.len() as u32 - 1
-        });
-        Value::exception(id)
-    }
-
-    /// What `raise v` raises: `v` itself, or a new instance if `v` is an exception class.
-    fn error_from(&self, v: Value) -> Box<RubyError> {
-        let (class, msg, id, jump, backtrace) = match v.kind() {
-            Kind::Exception(i) => {
-                let e = &self.exceptions[i as usize];
-                (e.class, e.msg.clone(), Some(i), e.jump, e.backtrace.clone())
-            }
-            Kind::Class(c) if self.subclass_of(c, ClassId::EXCEPTION) => (c, self.class_name(c).to_string(), None, None, Vec::new()),
-            _ => (ClassId::TYPE_ERROR, "exception class/object expected".to_string(), None, None, Vec::new()),
-        };
-        Box::new(RubyError { class, msg, id, jump, backtrace })
     }
 
     /// `module name`: the module, new or existing.
@@ -414,31 +416,46 @@ impl<'p> Vm<'p> {
         }
     }
 
-    /// `vcall`: the call is a bare name (see `Insn::Send`).
-    fn find_method(&self, recv: Value, mid: Sym, vcall: bool) -> Result<Method> {
-        let mut class = Some(self.class_of(recv));
-        while let Some(c) = class {
-            if let Some(&m) = self.methods.get(&(c, mid)) {
-                return Ok(m);
-            }
-            for &i in self.classes[c.0 as usize].includes.iter().rev() {
-                if let Some(&m) = self.methods.get(&(i, mid)) {
-                    return Ok(m);
-                }
-            }
-            class = self.classes[c.0 as usize].superclass;
-        }
-        let whom = match recv.kind() {
-            Kind::Nil | Kind::True | Kind::False => self.inspect(recv),
-            Kind::Main => "main".into(),
+    /// How a receiver is named in a NoMethodError: `nil`, `main`, `class Foo`, `an instance of Foo`.
+    pub(crate) fn whom(&self, recv: Value) -> String {
+        match recv.kind() {
+            Kind::Nil => "nil".into(),
+            Kind::True => "true".into(),
+            Kind::False => "false".into(),
+            _ if recv == self.main => "main".into(),
             Kind::Class(c) if self.classes[c.0 as usize].is_module => format!("module {}", self.class_name(c)),
             Kind::Class(c) => format!("class {}", self.class_name(c)),
             _ => format!("an instance of {}", self.class_name(self.real_class(self.class_of(recv)))),
-        };
+        }
+    }
+
+    /// `vcall`: the call is a bare name (see `Insn::Send`).
+    pub(crate) fn find_method(&self, recv: Value, mid: Sym, vcall: bool) -> Result<Method> {
+        if let Some(m) = self.lookup(self.class_of(recv), mid) {
+            return Ok(m);
+        }
+        let whom = self.whom(recv);
         if vcall {
             return err(ClassId::NAME_ERROR, format!("undefined local variable or method '{}' for {whom}", mid.name()));
         }
         err(ClassId::NO_METHOD_ERROR, format!("undefined method '{}' for {whom}", mid.name()))
+    }
+
+    /// The method `mid` of instances of `c`.
+    pub(crate) fn lookup(&self, c: ClassId, mid: Sym) -> Option<Method> {
+        let mut class = Some(c);
+        while let Some(c) = class {
+            if let Some(&m) = self.methods.get(&(c, mid)) {
+                return Some(m);
+            }
+            for &i in self.classes[c.0 as usize].includes.iter().rev() {
+                if let Some(&m) = self.methods.get(&(i, mid)) {
+                    return Some(m);
+                }
+            }
+            class = self.classes[c.0 as usize].superclass;
+        }
+        None
     }
 
     #[inline]
@@ -483,25 +500,85 @@ impl<'p> Vm<'p> {
         err(ClassId::NO_METHOD_ERROR, format!("super: no superclass method '{}' for an instance of {whom}", mid.name()))
     }
 
+    // --- instance variables
+
+    pub(crate) fn get_ivar(&self, obj: Value, name: Sym) -> Value {
+        let ivars = match obj.kind() {
+            Kind::Object(_) => &self.heap.get(obj).ivars,
+            Kind::Class(c) => &self.classes[c.0 as usize].ivars,
+            _ => return Value::NIL,
+        };
+        ivars.iter().find(|(n, _)| *n == name).map_or(Value::NIL, |&(_, v)| v)
+    }
+
+    pub(crate) fn set_ivar(&mut self, obj: Value, name: Sym, v: Value) -> Result<()> {
+        let ivars = match obj.kind() {
+            Kind::Object(_) => &mut self.heap.get_mut(obj).ivars,
+            Kind::Class(c) => &mut self.classes[c.0 as usize].ivars,
+            _ => {
+                let class = self.class_name(self.class_of(obj)).to_string();
+                return err(ClassId::FROZEN_ERROR, format!("can't modify frozen {class}"));
+            }
+        };
+        match ivars.iter_mut().find(|(n, _)| *n == name) {
+            Some(slot) => slot.1 = v,
+            None => ivars.push((name, v)),
+        }
+        Ok(())
+    }
+
+    // --- exceptions
+
+    /// The exception as a Ruby value, for a handler.
+    fn exception_value(&mut self, e: RubyError) -> Value {
+        let RubyError { class, msg, obj, jump, backtrace } = e;
+        match obj {
+            Some(v) => {
+                if let Body::Exception(d) = &mut self.heap.get_mut(v).body {
+                    d.backtrace = backtrace;
+                }
+                v
+            }
+            None => self.heap.alloc(Object::new(class, Body::Exception(ExceptionData { msg, backtrace, jump }))),
+        }
+    }
+
+    /// What `raise v` raises: an exception object.
+    pub(crate) fn error_from(&self, v: Value) -> Box<RubyError> {
+        if v.is_object()
+            && let Body::Exception(d) = &self.heap.get(v).body
+        {
+            return Box::new(RubyError { class: self.heap.get(v).class, msg: d.msg.clone(), obj: Some(v), jump: d.jump, backtrace: d.backtrace.clone() });
+        }
+        Box::new(RubyError { class: ClassId::TYPE_ERROR, msg: "exception class/object expected".into(), obj: None, jump: None, backtrace: Vec::new() })
+    }
+
+    // --- calls
+
     /// Calls `m` with arguments that are not in registers; `top` is the first free slot.
-    fn call(&mut self, m: Method, recv: Value, args: &[Value], blk: Blk, top: usize) -> Result {
+    pub(crate) fn call(&mut self, m: Method, recv: Value, args: &[Value], blk: Blk, top: usize) -> Result {
+        self.reserve(top + 1 + args.len());
+        self.regs[top] = recv;
+        self.regs[top + 1..top + 1 + args.len()].copy_from_slice(args);
+        self.invoke(m, Args { at: top, argc: args.len(), blk })
+    }
+
+    /// Calls `m` on the receiver and arguments in registers `a.at ..`.
+    #[inline]
+    fn invoke(&mut self, m: Method, a: Args) -> Result {
         match m {
             Method::Func(id, owner, mid) => {
                 let code = &self.prog.codes[id.0 as usize];
-                Self::check_arity(args.len(), code.nrequired, code.nparams)?;
-                self.reserve(top + (code.nregs + code.nenv) as usize);
-                self.regs[top] = recv;
-                self.regs[top + 1..top + 1 + args.len()].copy_from_slice(args);
-                self.regs[top + 1 + args.len()..top + 1 + code.nparams as usize].fill(Value::UNDEF);
+                Self::check_arity(a.argc, code.nrequired, code.nparams)?;
                 self.enter()?;
-                let r = self.run(id, top, Frame { blk, home: top, own: NO_BLOCK, method: (owner != NO_CLASS).then_some((owner, mid)) });
+                self.reserve(a.at + (code.nregs + code.nenv) as usize);
+                self.regs[a.top()..a.at + 1 + code.nparams as usize].fill(Value::UNDEF);
+                let r = self.run(id, a.at, Frame { blk: a.blk, home: a.at, own: NO_BLOCK, method: (owner != NO_CLASS).then_some((owner, mid)) });
                 self.depth -= 1;
                 r
             }
             Method::Builtin(f, arity, owner, mid) => {
-                let outer = std::mem::replace(&mut self.builtin_top, top);
-                let r = if arity >= 0 { Self::check_arity(args.len(), arity as u32, arity as u32).and_then(|()| f(self, recv, args, blk)) } else { f(self, recv, args, blk) };
-                self.builtin_top = outer;
+                let r = if arity >= 0 { Self::check_arity(a.argc, arity as u32, arity as u32).and_then(|()| f(self, a)) } else { f(self, a) };
                 // A builtin is a frame of the backtrace too (`raise` is not).
                 match r {
                     Err(mut e) if e.jump.is_none() && mid != self.raise_sym => {
@@ -511,13 +588,29 @@ impl<'p> Vm<'p> {
                     r => r,
                 }
             }
+            Method::AttrReader(name) => {
+                Self::check_arity(a.argc, 0, 0)?;
+                Ok(self.get_ivar(self.regs[a.at], name))
+            }
+            Method::AttrWriter(name) => {
+                Self::check_arity(a.argc, 1, 1)?;
+                let v = self.regs[a.at + 1];
+                self.set_ivar(self.regs[a.at], name, v)?;
+                Ok(v)
+            }
         }
     }
 
-    /// A send without an inline cache (the slow path of the operator instructions).
-    fn send(&mut self, recv: Value, mid: Sym, args: &[Value], top: usize) -> Result {
+    /// A send without an inline cache.
+    pub(crate) fn send(&mut self, recv: Value, mid: Sym, args: &[Value], top: usize) -> Result {
         let m = self.find_method(recv, mid, false)?;
         self.call(m, recv, args, NO_BLOCK, top)
+    }
+
+    /// A send from a builtin, passing a block.
+    pub(crate) fn send_with_block(&mut self, recv: Value, mid: Sym, args: &[Value], blk: Blk, top: usize) -> Result {
+        let m = self.find_method(recv, mid, false)?;
+        self.call(m, recv, args, blk, top)
     }
 
     /// Calls the block `h`: missing arguments are nil, extra ones are dropped.
@@ -541,7 +634,7 @@ impl<'p> Vm<'p> {
     }
 
     /// `yield` from a builtin.
-    fn yield_block(&mut self, blk: Blk, args: &[Value]) -> Result { self.invoke_block(blk, args, self.builtin_top) }
+    pub(crate) fn yield_block(&mut self, a: &Args, args: &[Value]) -> Result { self.invoke_block(a.blk, args, a.top()) }
 
     /// A call from the frame at `base` (its environment at `env`, its first free slot `top`) of
     /// `m` on `recv`, with the arguments in the frame's registers `args`, and the block literal
@@ -556,32 +649,13 @@ impl<'p> Vm<'p> {
             }
             None => pass,
         };
-        let v = match m {
-            Method::Func(callee, owner, mid) => 'call: {
-                // Copy the arguments from the caller's registers into the callee's frame.
-                let cc = &self.prog.codes[callee.0 as usize];
-                if let Err(e) = Self::check_arity(args.len(), cc.nrequired, cc.nparams).and_then(|()| self.enter()) {
-                    break 'call Err(e);
-                }
-                self.reserve(top + (cc.nregs + cc.nenv) as usize);
-                self.regs[top] = recv;
-                for (i, a) in args.iter().enumerate() {
-                    self.regs[top + 1 + i] = self.regs[base + a.index()];
-                }
-                self.regs[top + 1 + args.len()..top + 1 + cc.nparams as usize].fill(Value::UNDEF);
-                let v = self.run(callee, top, Frame { blk, home: top, own: NO_BLOCK, method: Some((owner, mid)) });
-                self.depth -= 1;
-                v
-            }
-            Method::Builtin(..) => {
-                let mut argv = std::mem::take(&mut self.scratch);
-                argv.clear();
-                argv.extend(args.iter().map(|a| self.regs[base + a.index()]));
-                let v = self.call(m, recv, &argv, blk, top);
-                self.scratch = argv;
-                v
-            }
-        };
+        // The receiver and the arguments go to the callee's frame (a builtin's `Args`).
+        self.reserve(top + 1 + args.len());
+        self.regs[top] = recv;
+        for (i, a) in args.iter().enumerate() {
+            self.regs[top + 1 + i] = self.regs[base + a.index()];
+        }
+        let v = self.invoke(m, Args { at: top, argc: args.len(), blk });
         if block.is_none() {
             return v;
         }
@@ -592,6 +666,8 @@ impl<'p> Vm<'p> {
             v => v,
         }
     }
+
+    // --- the interpreter
 
     fn run(&mut self, id: FuncId, base: usize, fr: Frame) -> Result {
         let code = &self.prog.codes[id.0 as usize];
@@ -614,8 +690,8 @@ impl<'p> Vm<'p> {
                 }
             }};
         }
-        // The ops that run often and cannot raise are here; the others are in `slow_op`, so that
-        // this loop keeps its few variables in machine registers.
+        // The ops that run often and cannot raise or allocate are here; the others are in
+        // `slow_op`, so that this loop keeps its few variables in machine registers.
         loop {
             let op = ops[pc];
             pc += 1;
@@ -676,6 +752,10 @@ impl<'p> Vm<'p> {
                     Err(r) => return r,
                 }
             }
+            // A safepoint: every value of every frame is in a register.
+            if self.heap.due() {
+                self.collect(top);
+            }
         }
     }
 
@@ -698,7 +778,7 @@ impl<'p> Vm<'p> {
         }
         match code.handler(pc) {
             Some(h) => {
-                let exc = self.exception_value(e);
+                let exc = self.exception_value(*e);
                 self.regs[base + h.exc as usize] = exc;
                 Ok(h.target as usize)
             }
@@ -724,8 +804,11 @@ impl<'p> Vm<'p> {
             Op::Lt(d, a, b) | Op::Le(d, a, b) | Op::Gt(d, a, b) | Op::Ge(d, a, b) | Op::Eq(d, a, b) | Op::Neq(d, a, b) => (d, self.binary(op, a, b, base, top)?),
             Op::Not(d, a) => {
                 let x = reg!(a);
-                // Only an exception object can have a `!` of its own so far.
-                if matches!(x.kind(), Kind::Exception(_)) { (d, self.send(x, intern("!"), &[], top)?) } else { (d, Value::bool(!x.truthy())) }
+                // `!` is redefined only on objects that are not immediates (if at all).
+                match self.lookup(self.class_of(x), intern("!")) {
+                    Some(Method::Builtin(..)) | None => (d, Value::bool(!x.truthy())),
+                    Some(_) => (d, self.send(x, intern("!"), &[], top)?),
+                }
             }
             Op::Send(d, recv, site) => {
                 let r = reg!(recv);
@@ -788,6 +871,27 @@ impl<'p> Vm<'p> {
                 self.globals.insert(name, reg!(v));
                 return Ok(());
             }
+            Op::NewString(d, i) => (d, self.new_string(prog.strings[i as usize].clone())),
+            Op::ConcatStrings(d, start, len) => {
+                let mut bytes = Vec::new();
+                for a in &pool[start as usize..(start + len) as usize] {
+                    bytes.extend_from_slice(self.string_bytes(reg!(a.0)).expect("a part of an interpolation that is not a String"));
+                }
+                (d, self.new_string(bytes))
+            }
+            Op::ToS(d, v) => {
+                if self.string_bytes(reg!(v)).is_some() {
+                    (d, reg!(v))
+                } else {
+                    let s = self.send(reg!(v), intern("to_s"), &[], top)?;
+                    if self.string_bytes(s).is_some() { (d, s) } else { (d, self.new_string(self.any_to_s(reg!(v)).into_bytes())) }
+                }
+            }
+            Op::GetInstanceVariable(d, name) => (d, self.get_ivar(reg!(0), name)),
+            Op::SetInstanceVariable(name, v) => {
+                self.set_ivar(reg!(0), name, reg!(v))?;
+                return Ok(());
+            }
             Op::Raise(v) => return Err(self.error_from(reg!(v))),
             Op::Unreachable => unreachable!("{}: reached an unreachable op", code.name),
             Op::Lit(..) | Op::Move(..) | Op::Jump(_) | Op::Branch(..) | Op::Return(_) | Op::GetLocal(..) | Op::SetLocal(..) | Op::ArgumentMissing(..) => {
@@ -819,209 +923,20 @@ impl<'p> Vm<'p> {
         self.send(x, sym, &[y], top)
     }
 
-    fn define_builtins(&mut self) {
-        let mut def = |class, name: &str, arity, f: Builtin| {
-            self.methods.insert((class, intern(name)), Method::Builtin(f, arity, class, intern(name)));
-        };
-        let object = ClassId::OBJECT;
-        let kernel = ClassId::KERNEL;
-        def(kernel, "puts", -1, |vm, _, args, _| {
-            if args.is_empty() {
-                writeln!(vm.out).ok();
-            }
-            for &a in args {
-                let s = vm.to_s(a);
-                writeln!(vm.out, "{s}").ok();
-            }
-            Ok(Value::NIL)
-        });
-        def(kernel, "p", -1, |vm, _, args, _| {
-            for &a in args {
-                let s = vm.inspect(a);
-                writeln!(vm.out, "{s}").ok();
-            }
-            match args {
-                [] => Ok(Value::NIL),
-                [a] => Ok(*a),
-                _ => err(ClassId::NOT_IMPLEMENTED_ERROR, "p with several arguments returns an Array, which is not implemented"),
-            }
-        });
-        def(kernel, "raise", -1, |vm, _, args, _| match args {
-            [] => err(ClassId::RUNTIME_ERROR, ""),
-            [e] => Err(vm.error_from(*e)),
-            _ => err(ClassId::NOT_IMPLEMENTED_ERROR, "raise with a message needs String, which is not implemented"),
-        });
-        def(object, "==", 1, |_, s, a, _| Ok(Value::bool(s == a[0])));
-        def(kernel, "===", 1, |_, s, a, _| Ok(Value::bool(s == a[0])));
-        def(object, "!=", 1, |vm, s, a, _| {
-            let eq = vm.send(s, BinaryOp::Eq.sym(), a, vm.builtin_top)?;
-            Ok(Value::bool(!eq.truthy()))
-        });
-        def(object, "!", 0, |_, s, _, _| Ok(Value::bool(!s.truthy())));
-        def(kernel, "nil?", 0, |_, s, _, _| Ok(Value::bool(s == Value::NIL)));
-        def(kernel, "class", 0, |vm, s, _, _| Ok(Value::class(vm.real_class(vm.class_of(s)))));
-        let is_a: Builtin = |vm, s, a, _| match a[0].kind() {
-            Kind::Class(c) => Ok(Value::bool(vm.subclass_of(vm.class_of(s), c))),
-            _ => err(ClassId::TYPE_ERROR, "class or module required"),
-        };
-        def(kernel, "is_a?", 1, is_a);
-        def(kernel, "kind_of?", 1, is_a);
+    // --- objects that builtins and the interpreter share
 
-        let module = ClassId::MODULE;
-        def(module, "include", -1, |vm, s, a, _| {
-            let Kind::Class(c) = s.kind() else { unreachable!() };
-            for &m in a {
-                match m.kind() {
-                    Kind::Class(m) if vm.classes[m.0 as usize].is_module => {
-                        if !vm.subclass_of(c, m) {
-                            vm.classes[c.0 as usize].includes.push(m);
-                        }
-                    }
-                    _ => return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Module)", vm.operand_name(m))),
-                }
-            }
-            vm.serial += 1;
-            Ok(s)
-        });
-        def(module, "include?", 1, |vm, s, a, _| {
-            let (Kind::Class(c), Kind::Class(m)) = (s.kind(), a[0].kind()) else { return Ok(Value::FALSE) };
-            Ok(Value::bool(c != m && vm.classes[m.0 as usize].is_module && vm.subclass_of(c, m)))
-        });
-        def(module, "===", 1, |vm, s, a, _| {
-            let Kind::Class(c) = s.kind() else { unreachable!() };
-            Ok(Value::bool(vm.subclass_of(vm.class_of(a[0]), c)))
-        });
-        let class = ClassId::CLASS;
-        def(class, "===", 1, |vm, s, a, _| {
-            let Kind::Class(c) = s.kind() else { unreachable!() };
-            Ok(Value::bool(vm.subclass_of(vm.class_of(a[0]), c)))
-        });
-        def(class, "superclass", 0, |vm, s, _, _| {
-            let Kind::Class(c) = s.kind() else { unreachable!() };
-            Ok(vm.classes[c.0 as usize].superclass.map_or(Value::NIL, Value::class))
-        });
-        def(class, "new", 0, |vm, s, _, _| {
-            let Kind::Class(c) = s.kind() else { unreachable!() };
-            if !vm.subclass_of(c, ClassId::EXCEPTION) {
-                return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("{}.new: objects are not implemented", vm.class_name(c)));
-            }
-            let e = vm.error_from(s);
-            Ok(vm.exception_value(e))
-        });
+    pub(crate) fn new_string(&mut self, bytes: Vec<u8>) -> Value { self.heap.alloc(Object::new(ClassId::STRING, Body::String(bytes))) }
 
-        let int = ClassId::INTEGER;
-        def(int, "+", 1, |vm, s, a, _| vm.int_arith(s, a[0], "+", i64::checked_add));
-        def(int, "-", 1, |vm, s, a, _| vm.int_arith(s, a[0], "-", i64::checked_sub));
-        def(int, "*", 1, |vm, s, a, _| vm.int_arith(s, a[0], "*", i64::checked_mul));
-        def(int, "/", 1, |vm, s, a, _| vm.int_arith(s, a[0], "/", |x, y| Some(floor_div(x, y))));
-        def(int, "%", 1, |vm, s, a, _| vm.int_arith(s, a[0], "%", |x, y| Some(x - floor_div(x, y) * y)));
-        def(int, "-@", 0, |_, s, _, _| int_result(s.as_fixnum().checked_neg()));
-        def(int, "<", 1, |vm, s, a, _| vm.int_cmp(s, a[0], Ordering::is_lt));
-        def(int, "<=", 1, |vm, s, a, _| vm.int_cmp(s, a[0], Ordering::is_le));
-        def(int, ">", 1, |vm, s, a, _| vm.int_cmp(s, a[0], Ordering::is_gt));
-        def(int, ">=", 1, |vm, s, a, _| vm.int_cmp(s, a[0], Ordering::is_ge));
-        def(int, "<=>", 1, |_, s, a, _| Ok(if a[0].is_fixnum() { Value::fixnum(s.fix_cmp(a[0]) as i64).unwrap() } else { Value::NIL }));
-        def(int, "succ", 0, |_, s, _, _| int_result(s.as_fixnum().checked_add(1)));
-        def(int, "pred", 0, |_, s, _, _| int_result(s.as_fixnum().checked_sub(1)));
-        def(int, "abs", 0, |_, s, _, _| int_result(s.as_fixnum().checked_abs()));
-        def(int, "even?", 0, |_, s, _, _| Ok(Value::bool(s.as_fixnum() % 2 == 0)));
-        def(int, "odd?", 0, |_, s, _, _| Ok(Value::bool(s.as_fixnum() % 2 != 0)));
-        def(int, "zero?", 0, |_, s, _, _| Ok(Value::bool(s.as_fixnum() == 0)));
-        def(int, "to_i", 0, |_, s, _, _| Ok(s));
-        def(int, "**", 1, |vm, s, a, _| {
-            if !a[0].is_fixnum() || a[0].as_fixnum() < 0 {
-                return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Integer#** with {} (Float and Rational are not implemented)", vm.operand_name(a[0])));
-            }
-            int_result(u32::try_from(a[0].as_fixnum()).ok().and_then(|e| s.as_fixnum().checked_pow(e)))
-        });
-        def(ClassId::SYMBOL, "to_sym", 0, |_, s, _, _| Ok(s));
-        def(int, "times", 0, |vm, s, _, blk| {
-            need_block(blk, "times")?;
-            let mut i = 0;
-            while i < s.as_fixnum() {
-                vm.yield_block(blk, &[Value::fixnum(i).unwrap()])?;
-                i += 1;
-            }
-            Ok(s)
-        });
-        def(int, "upto", 1, |vm, s, a, blk| count(vm, s, a[0], blk, 1));
-        def(int, "downto", 1, |vm, s, a, blk| count(vm, s, a[0], blk, -1));
-        def(kernel, "loop", 0, |vm, _, _, blk| {
-            need_block(blk, "loop")?;
-            loop {
-                vm.yield_block(blk, &[])?;
-            }
-        });
-        let then: Builtin = |vm, s, _, blk| {
-            need_block(blk, "then")?;
-            vm.yield_block(blk, &[s])
-        };
-        def(kernel, "then", 0, then);
-        def(kernel, "yield_self", 0, then);
-        def(kernel, "tap", 0, |vm, s, _, blk| {
-            need_block(blk, "tap")?;
-            vm.yield_block(blk, &[s])?;
-            Ok(s)
-        });
-    }
-
-    /// How an operand of the wrong type is named in a TypeError / ArgumentError message.
-    fn operand_name(&self, v: Value) -> String {
-        match v.kind() {
-            Kind::Nil | Kind::True | Kind::False => self.inspect(v),
-            _ => self.class_name(self.real_class(self.class_of(v))).to_string(),
+    pub(crate) fn string_bytes(&self, v: Value) -> Option<&[u8]> {
+        if !v.is_object() {
+            return None;
+        }
+        match &self.heap.get(v).body {
+            Body::String(b) => Some(b),
+            _ => None,
         }
     }
 
-    fn int_arith(&self, a: Value, b: Value, op: &str, f: fn(i64, i64) -> Option<i64>) -> Result {
-        if !b.is_fixnum() {
-            return err(ClassId::TYPE_ERROR, format!("{} can't be coerced into Integer", self.operand_name(b)));
-        }
-        if matches!(op, "/" | "%") && b.as_fixnum() == 0 {
-            return err(ClassId::ZERO_DIVISION_ERROR, "divided by 0");
-        }
-        int_result(f(a.as_fixnum(), b.as_fixnum()))
-    }
-
-    fn int_cmp(&self, a: Value, b: Value, f: fn(Ordering) -> bool) -> Result {
-        if !b.is_fixnum() {
-            return err(ClassId::ARGUMENT_ERROR, format!("comparison of Integer with {} failed", self.operand_name(b)));
-        }
-        Ok(Value::bool(f(a.fix_cmp(b))))
-    }
-}
-
-/// Division rounding toward negative infinity, as Ruby's Integer#/.  `y` is not 0.
-fn floor_div(x: i64, y: i64) -> i64 {
-    let q = x / y;
-    if x % y != 0 && (x < 0) != (y < 0) { q - 1 } else { q }
-}
-
-fn int_result(r: Option<i64>) -> Result {
-    match r.and_then(Value::fixnum) {
-        Some(v) => Ok(v),
-        None => err(ClassId::NOT_IMPLEMENTED_ERROR, "the result is not a Fixnum (Bignum is not implemented)"),
-    }
-}
-
-/// A builtin that returns an Enumerator when it is called without a block.
-fn need_block(blk: Blk, name: &str) -> Result<()> {
-    if blk == NO_BLOCK {
-        return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("{name} without a block returns an Enumerator, which is not implemented"));
-    }
-    Ok(())
-}
-
-/// Integer#upto (`step` 1) and #downto (-1).
-fn count(vm: &mut Vm, from: Value, to: Value, blk: Blk, step: i64) -> Result {
-    need_block(blk, if step > 0 { "upto" } else { "downto" })?;
-    if !to.is_fixnum() {
-        return err(ClassId::ARGUMENT_ERROR, format!("comparison of Integer with {} failed", vm.operand_name(to)));
-    }
-    let (mut i, to) = (from.as_fixnum(), to.as_fixnum());
-    while (step > 0 && i <= to) || (step < 0 && i >= to) {
-        vm.yield_block(blk, &[Value::fixnum(i).unwrap()])?;
-        i += step;
-    }
-    Ok(from)
+    /// `#<Foo>`: what Kernel#to_s gives.
+    pub(crate) fn any_to_s(&self, v: Value) -> String { format!("#<{}>", self.class_name(self.real_class(self.class_of(v)))) }
 }

@@ -1,0 +1,675 @@
+//! The methods written in Rust.  A builtin gets its receiver and arguments in registers
+//! (`Args`); after anything that may run Ruby code (a call, `yield`) it reads them again, and it
+//! keeps other heap values in `Vm::roots` across such calls (vm.rs, docs/gc.md).
+
+use crate::heap::{Body, ExceptionData, Object};
+use crate::insn::{BinaryOp, Sym, intern};
+use crate::value::{ClassId, Kind, Value, symbol_inspect};
+use crate::vm::{Args, Builtin, Method, NO_BLOCK, Result, Vm, err};
+use std::cmp::Ordering;
+use std::io::Write;
+
+pub fn define(vm: &mut Vm) {
+    kernel(vm);
+    classes(vm);
+    integer(vm);
+    string(vm);
+    exception(vm);
+}
+
+fn kernel(vm: &mut Vm) {
+    let kernel = ClassId::KERNEL;
+    vm.def(kernel, "puts", -1, |vm, a| {
+        if a.argc == 0 {
+            writeln!(vm.out).ok();
+        }
+        for i in 0..a.argc {
+            let s = to_s(vm, vm.arg(&a, i), a.top())?;
+            let bytes = vm.string_bytes(s).unwrap().to_vec();
+            vm.out.write_all(&bytes).ok();
+            if !bytes.ends_with(b"\n") {
+                vm.out.write_all(b"\n").ok();
+            }
+        }
+        Ok(Value::NIL)
+    });
+    vm.def(kernel, "print", -1, |vm, a| {
+        for i in 0..a.argc {
+            let s = to_s(vm, vm.arg(&a, i), a.top())?;
+            let bytes = vm.string_bytes(s).unwrap().to_vec();
+            vm.out.write_all(&bytes).ok();
+        }
+        Ok(Value::NIL)
+    });
+    vm.def(kernel, "p", -1, |vm, a| {
+        for i in 0..a.argc {
+            let s = inspect(vm, vm.arg(&a, i), a.top())?;
+            let bytes = vm.string_bytes(s).unwrap().to_vec();
+            vm.out.write_all(&bytes).ok();
+            vm.out.write_all(b"\n").ok();
+        }
+        match a.argc {
+            0 => Ok(Value::NIL),
+            1 => Ok(vm.arg(&a, 0)),
+            _ => err(ClassId::NOT_IMPLEMENTED_ERROR, "p with several arguments returns an Array, which is not implemented"),
+        }
+    });
+    vm.def(kernel, "raise", -1, |vm, a| {
+        let e = match a.argc {
+            0 => return err(ClassId::RUNTIME_ERROR, ""),
+            1 => {
+                let x = vm.arg(&a, 0);
+                if let Some(msg) = vm.string_bytes(x) {
+                    return err(ClassId::RUNTIME_ERROR, String::from_utf8_lossy(msg));
+                }
+                match x.kind() {
+                    Kind::Class(_) => vm.send(x, intern("new"), &[], a.top())?,
+                    _ => x,
+                }
+            }
+            2 => {
+                let (class, msg) = (vm.arg(&a, 0), vm.arg(&a, 1));
+                vm.send(class, intern("new"), &[msg], a.top())?
+            }
+            _ => return err(ClassId::NOT_IMPLEMENTED_ERROR, "raise with a backtrace"),
+        };
+        Err(vm.error_from(e))
+    });
+    vm.def(kernel, "===", 1, |vm, a| equal(vm, &a));
+    vm.def(kernel, "nil?", 0, |vm, a| Ok(Value::bool(vm.recv(&a) == Value::NIL)));
+    vm.def(kernel, "class", 0, |vm, a| Ok(Value::class(vm.real_class(vm.class_of(vm.recv(&a))))));
+    let is_a: Builtin = |vm, a| match vm.arg(&a, 0).kind() {
+        Kind::Class(c) => Ok(Value::bool(vm.subclass_of(vm.class_of(vm.recv(&a)), c))),
+        _ => err(ClassId::TYPE_ERROR, "class or module required"),
+    };
+    vm.def(kernel, "is_a?", 1, is_a);
+    vm.def(kernel, "kind_of?", 1, is_a);
+    vm.def(kernel, "instance_of?", 1, |vm, a| match vm.arg(&a, 0).kind() {
+        Kind::Class(c) => Ok(Value::bool(vm.real_class(vm.class_of(vm.recv(&a))) == c)),
+        _ => err(ClassId::TYPE_ERROR, "class or module required"),
+    });
+    vm.def(kernel, "respond_to?", 1, |vm, a| {
+        let name = match vm.arg(&a, 0).kind() {
+            Kind::Symbol(s) => s,
+            _ => intern(&vm.str_arg(&a, 0)?),
+        };
+        Ok(Value::bool(vm.lookup(vm.class_of(vm.recv(&a)), name).is_some()))
+    });
+    vm.def(kernel, "to_s", 0, |vm, a| {
+        let s = vm.recv(&a);
+        let text = if s == vm.main { "main".to_string() } else { vm.any_to_s(s) };
+        Ok(vm.new_string(text.into_bytes()))
+    });
+    vm.def(kernel, "inspect", 0, |vm, a| {
+        let s = vm.recv(&a);
+        if s == vm.main {
+            return Ok(vm.new_string(b"main".to_vec()));
+        }
+        let text = object_inspect(vm, s, a.top())?;
+        Ok(vm.new_string(text.into_bytes()))
+    });
+    vm.def(kernel, "instance_variable_get", 1, |vm, a| {
+        let name = vm.name_arg(&a, 0)?;
+        Ok(vm.get_ivar(vm.recv(&a), name))
+    });
+    vm.def(kernel, "instance_variable_set", 2, |vm, a| {
+        let name = vm.name_arg(&a, 0)?;
+        let v = vm.arg(&a, 1);
+        vm.set_ivar(vm.recv(&a), name, v)?;
+        Ok(v)
+    });
+    vm.def(kernel, "freeze", 0, |vm, a| Ok(vm.recv(&a)));
+    vm.def(kernel, "loop", 0, |vm, a| {
+        need_block(&a, "loop")?;
+        loop {
+            vm.yield_block(&a, &[])?;
+        }
+    });
+    let then: Builtin = |vm, a| {
+        need_block(&a, "then")?;
+        let s = vm.recv(&a);
+        vm.yield_block(&a, &[s])
+    };
+    vm.def(kernel, "then", 0, then);
+    vm.def(kernel, "yield_self", 0, then);
+    vm.def(kernel, "tap", 0, |vm, a| {
+        need_block(&a, "tap")?;
+        let s = vm.recv(&a);
+        vm.yield_block(&a, &[s])?;
+        Ok(vm.recv(&a))
+    });
+
+    let object = ClassId::OBJECT;
+    vm.def(object, "initialize", 0, |_, _| Ok(Value::NIL));
+    vm.def(object, "==", 1, |vm, a| equal(vm, &a));
+    vm.def(object, "equal?", 1, |vm, a| Ok(Value::bool(vm.recv(&a) == vm.arg(&a, 0))));
+    vm.def(object, "eql?", 1, |vm, a| Ok(Value::bool(vm.recv(&a) == vm.arg(&a, 0))));
+    vm.def(object, "!=", 1, |vm, a| {
+        let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
+        let eq = vm.send(s, BinaryOp::Eq.sym(), &[o], a.top())?;
+        Ok(Value::bool(!eq.truthy()))
+    });
+    vm.def(object, "!", 0, |vm, a| Ok(Value::bool(!vm.recv(&a).truthy())));
+
+    let nil = ClassId::NIL_CLASS;
+    vm.def(nil, "to_s", 0, |vm, _| Ok(vm.new_string(Vec::new())));
+    vm.def(nil, "inspect", 0, |vm, _| Ok(vm.new_string(b"nil".to_vec())));
+    for (class, name) in [(ClassId::TRUE_CLASS, "true"), (ClassId::FALSE_CLASS, "false")] {
+        let f: Builtin = if name == "true" { |vm, _| Ok(vm.new_string(b"true".to_vec())) } else { |vm, _| Ok(vm.new_string(b"false".to_vec())) };
+        vm.def(class, "to_s", 0, f);
+        vm.def(class, "inspect", 0, f);
+    }
+    let symbol = ClassId::SYMBOL;
+    vm.def(symbol, "to_sym", 0, |vm, a| Ok(vm.recv(&a)));
+    vm.def(symbol, "to_s", 0, |vm, a| {
+        let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
+        Ok(vm.new_string(s.name().into_bytes()))
+    });
+    vm.def(symbol, "inspect", 0, |vm, a| {
+        let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
+        Ok(vm.new_string(symbol_inspect(&s.name()).into_bytes()))
+    });
+    vm.def(symbol, "size", 0, |vm, a| {
+        let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
+        Ok(Value::fixnum(s.name().chars().count() as i64).unwrap())
+    });
+}
+
+fn classes(vm: &mut Vm) {
+    let module = ClassId::MODULE;
+    vm.def(module, "include", -1, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        for i in 0..a.argc {
+            let m = vm.arg(&a, i);
+            match m.kind() {
+                Kind::Class(m) if vm.classes[m.0 as usize].is_module => {
+                    if !vm.subclass_of(c, m) {
+                        vm.classes[c.0 as usize].includes.push(m);
+                    }
+                }
+                _ => return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Module)", operand_name(vm, m))),
+            }
+        }
+        vm.serial += 1;
+        Ok(vm.recv(&a))
+    });
+    vm.def(module, "include?", 1, |vm, a| {
+        let (Kind::Class(c), Kind::Class(m)) = (vm.recv(&a).kind(), vm.arg(&a, 0).kind()) else { return Ok(Value::FALSE) };
+        Ok(Value::bool(c != m && vm.classes[m.0 as usize].is_module && vm.subclass_of(c, m)))
+    });
+    vm.def(module, "===", 1, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        Ok(Value::bool(vm.subclass_of(vm.class_of(vm.arg(&a, 0)), c)))
+    });
+    let name: Builtin = |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        Ok(vm.new_string(vm.class_name(c).as_bytes().to_vec()))
+    };
+    vm.def(module, "name", 0, name);
+    vm.def(module, "to_s", 0, name);
+    vm.def(module, "inspect", 0, name);
+    vm.def(module, "attr_reader", -1, |vm, a| attr(vm, &a, true, false));
+    vm.def(module, "attr_writer", -1, |vm, a| attr(vm, &a, false, true));
+    vm.def(module, "attr_accessor", -1, |vm, a| attr(vm, &a, true, true));
+    vm.def(module, "method_defined?", 1, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        let name = vm.name_arg(&a, 0)?;
+        Ok(Value::bool(vm.lookup(c, name).is_some()))
+    });
+
+    let class = ClassId::CLASS;
+    vm.def(class, "superclass", 0, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        Ok(vm.classes[c.0 as usize].superclass.map_or(Value::NIL, Value::class))
+    });
+    vm.def(class, "new", -1, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        let body = if vm.subclass_of(c, ClassId::EXCEPTION) {
+            Body::Exception(ExceptionData { msg: vm.class_name(c).to_string(), backtrace: Vec::new(), jump: None })
+        } else if vm.subclass_of(c, ClassId::STRING) {
+            Body::String(Vec::new())
+        } else if [ClassId::INTEGER, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS, ClassId::CLASS, ClassId::MODULE].iter().any(|&b| vm.subclass_of(c, b)) {
+            return err(ClassId::NO_METHOD_ERROR, format!("undefined method 'new' for class {}", vm.class_name(c)));
+        } else {
+            Body::Plain
+        };
+        let obj = vm.heap.alloc(Object::new(c, body));
+        let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+        vm.push_root(obj);
+        let r = vm.send_with_block(obj, intern("initialize"), &args, a.blk, a.top());
+        let obj = vm.pop_root();
+        r?;
+        Ok(obj)
+    });
+}
+
+/// attr_reader / attr_writer / attr_accessor
+fn attr(vm: &mut Vm, a: &Args, reader: bool, writer: bool) -> Result {
+    let Kind::Class(c) = vm.recv(a).kind() else { unreachable!() };
+    for i in 0..a.argc {
+        let name = vm.name_arg(a, i)?.name();
+        let ivar = intern(&format!("@{name}"));
+        if reader {
+            vm.methods.insert((c, intern(&name)), Method::AttrReader(ivar));
+        }
+        if writer {
+            vm.methods.insert((c, intern(&format!("{name}="))), Method::AttrWriter(ivar));
+        }
+    }
+    vm.serial += 1;
+    Ok(Value::NIL)
+}
+
+fn integer(vm: &mut Vm) {
+    let int = ClassId::INTEGER;
+    vm.def(int, "+", 1, |vm, a| int_arith(vm, &a, "+", i64::checked_add));
+    vm.def(int, "-", 1, |vm, a| int_arith(vm, &a, "-", i64::checked_sub));
+    vm.def(int, "*", 1, |vm, a| int_arith(vm, &a, "*", i64::checked_mul));
+    vm.def(int, "/", 1, |vm, a| int_arith(vm, &a, "/", |x, y| Some(floor_div(x, y))));
+    vm.def(int, "%", 1, |vm, a| int_arith(vm, &a, "%", |x, y| Some(x - floor_div(x, y) * y)));
+    vm.def(int, "-@", 0, |vm, a| int_result(vm.recv(&a).as_fixnum().checked_neg()));
+    vm.def(int, "<", 1, |vm, a| int_cmp(vm, &a, Ordering::is_lt));
+    vm.def(int, "<=", 1, |vm, a| int_cmp(vm, &a, Ordering::is_le));
+    vm.def(int, ">", 1, |vm, a| int_cmp(vm, &a, Ordering::is_gt));
+    vm.def(int, ">=", 1, |vm, a| int_cmp(vm, &a, Ordering::is_ge));
+    vm.def(int, "<=>", 1, |vm, a| {
+        let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
+        Ok(if o.is_fixnum() { Value::fixnum(s.fix_cmp(o) as i64).unwrap() } else { Value::NIL })
+    });
+    vm.def(int, "succ", 0, |vm, a| int_result(vm.recv(&a).as_fixnum().checked_add(1)));
+    vm.def(int, "pred", 0, |vm, a| int_result(vm.recv(&a).as_fixnum().checked_sub(1)));
+    vm.def(int, "abs", 0, |vm, a| int_result(vm.recv(&a).as_fixnum().checked_abs()));
+    vm.def(int, "even?", 0, |vm, a| Ok(Value::bool(vm.recv(&a).as_fixnum() % 2 == 0)));
+    vm.def(int, "odd?", 0, |vm, a| Ok(Value::bool(vm.recv(&a).as_fixnum() % 2 != 0)));
+    vm.def(int, "zero?", 0, |vm, a| Ok(Value::bool(vm.recv(&a).as_fixnum() == 0)));
+    vm.def(int, "to_i", 0, |vm, a| Ok(vm.recv(&a)));
+    vm.def(int, "**", 1, |vm, a| {
+        let (s, e) = (vm.recv(&a), vm.arg(&a, 0));
+        if !e.is_fixnum() || e.as_fixnum() < 0 {
+            return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Integer#** with {} (Float and Rational are not implemented)", operand_name(vm, e)));
+        }
+        int_result(u32::try_from(e.as_fixnum()).ok().and_then(|e| s.as_fixnum().checked_pow(e)))
+    });
+    let to_s: Builtin = |vm, a| {
+        let n = vm.recv(&a).as_fixnum();
+        let base = if a.argc > 0 { vm.arg(&a, 0) } else { Value::fixnum(10).unwrap() };
+        if !base.is_fixnum() || !(2..=36).contains(&base.as_fixnum()) {
+            return err(ClassId::ARGUMENT_ERROR, format!("invalid radix {}", base.as_fixnum()));
+        }
+        Ok(vm.new_string(radix(n, base.as_fixnum() as u32).into_bytes()))
+    };
+    vm.def(int, "to_s", -1, to_s);
+    vm.def(int, "inspect", 0, to_s);
+    vm.def(int, "times", 0, |vm, a| {
+        need_block(&a, "times")?;
+        let mut i = 0;
+        while i < vm.recv(&a).as_fixnum() {
+            vm.yield_block(&a, &[Value::fixnum(i).unwrap()])?;
+            i += 1;
+        }
+        Ok(vm.recv(&a))
+    });
+    vm.def(int, "upto", 1, |vm, a| count(vm, &a, 1));
+    vm.def(int, "downto", 1, |vm, a| count(vm, &a, -1));
+}
+
+fn string(vm: &mut Vm) {
+    let string = ClassId::STRING;
+    vm.def(string, "initialize", -1, |vm, a| {
+        if a.argc > 0 {
+            let b = vm.str_arg(&a, 0)?.into_bytes();
+            *string_mut(vm, vm.recv(&a)) = b;
+        }
+        Ok(Value::NIL)
+    });
+    let itself: Builtin = |vm, a| Ok(vm.recv(&a));
+    vm.def(string, "to_s", 0, itself);
+    vm.def(string, "to_str", 0, itself);
+    vm.def(string, "inspect", 0, |vm, a| {
+        let text = string_inspect(vm.string_bytes(vm.recv(&a)).unwrap());
+        Ok(vm.new_string(text.into_bytes()))
+    });
+    vm.def(string, "to_sym", 0, |vm, a| Ok(Value::symbol(intern(&String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap())))));
+    vm.def(string, "to_i", 0, |vm, a| {
+        let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap()).into_owned();
+        let t = s.trim_start();
+        let end = t.char_indices().take_while(|&(i, c)| c.is_ascii_digit() || (i == 0 && (c == '-' || c == '+'))).map(|(i, c)| i + c.len_utf8()).last().unwrap_or(0);
+        int_result(Some(t[..end].parse::<i64>().unwrap_or(0)))
+    });
+    let size: Builtin = |vm, a| Ok(Value::fixnum(String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap()).chars().count() as i64).unwrap());
+    vm.def(string, "size", 0, size);
+    vm.def(string, "length", 0, size);
+    vm.def(string, "bytesize", 0, |vm, a| Ok(Value::fixnum(vm.string_bytes(vm.recv(&a)).unwrap().len() as i64).unwrap()));
+    vm.def(string, "empty?", 0, |vm, a| Ok(Value::bool(vm.string_bytes(vm.recv(&a)).unwrap().is_empty())));
+    let eq: Builtin = |vm, a| Ok(Value::bool(vm.string_bytes(vm.arg(&a, 0)).is_some_and(|o| o == vm.string_bytes(vm.recv(&a)).unwrap())));
+    vm.def(string, "==", 1, eq);
+    vm.def(string, "===", 1, eq);
+    vm.def(string, "eql?", 1, eq);
+    vm.def(string, "<=>", 1, |vm, a| {
+        let Some(o) = vm.string_bytes(vm.arg(&a, 0)) else { return Ok(Value::NIL) };
+        Ok(Value::fixnum(vm.string_bytes(vm.recv(&a)).unwrap().cmp(o) as i64).unwrap())
+    });
+    vm.def(string, "+", 1, |vm, a| {
+        let o = vm.str_arg(&a, 0)?;
+        let mut b = vm.string_bytes(vm.recv(&a)).unwrap().to_vec();
+        b.extend_from_slice(o.as_bytes());
+        Ok(vm.new_string(b))
+    });
+    vm.def(string, "*", 1, |vm, a| {
+        let n = vm.arg(&a, 0);
+        if !n.is_fixnum() || n.as_fixnum() < 0 {
+            return err(ClassId::ARGUMENT_ERROR, "negative argument");
+        }
+        let b = vm.string_bytes(vm.recv(&a)).unwrap().repeat(n.as_fixnum() as usize);
+        Ok(vm.new_string(b))
+    });
+    let concat: Builtin = |vm, a| {
+        let o = vm.str_arg(&a, 0)?;
+        string_mut(vm, vm.recv(&a)).extend_from_slice(o.as_bytes());
+        Ok(vm.recv(&a))
+    };
+    vm.def(string, "<<", 1, concat);
+    vm.def(string, "concat", 1, concat);
+    fn map(vm: &mut Vm, a: &Args, f: fn(&str) -> String) -> Result {
+        let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(a)).unwrap()).into_owned();
+        Ok(vm.new_string(f(&s).into_bytes()))
+    }
+    vm.def(string, "upcase", 0, |vm, a| map(vm, &a, |s| s.to_uppercase()));
+    vm.def(string, "downcase", 0, |vm, a| map(vm, &a, |s| s.to_lowercase()));
+    vm.def(string, "capitalize", 0, |vm, a| {
+        map(vm, &a, |s| {
+            let mut c = s.chars();
+            c.next().map_or(String::new(), |f| f.to_uppercase().chain(c.flat_map(char::to_lowercase)).collect())
+        })
+    });
+    vm.def(string, "reverse", 0, |vm, a| map(vm, &a, |s| s.chars().rev().collect()));
+    vm.def(string, "strip", 0, |vm, a| map(vm, &a, |s| s.trim_matches(|c: char| c.is_ascii_whitespace() || c == '\0').to_string()));
+    vm.def(string, "include?", 1, |vm, a| {
+        let o = vm.str_arg(&a, 0)?;
+        let s = vm.string_bytes(vm.recv(&a)).unwrap();
+        Ok(Value::bool(o.is_empty() || s.windows(o.len()).any(|w| w == o.as_bytes())))
+    });
+    vm.def(string, "start_with?", 1, |vm, a| {
+        let o = vm.str_arg(&a, 0)?;
+        Ok(Value::bool(vm.string_bytes(vm.recv(&a)).unwrap().starts_with(o.as_bytes())))
+    });
+    vm.def(string, "end_with?", 1, |vm, a| {
+        let o = vm.str_arg(&a, 0)?;
+        Ok(Value::bool(vm.string_bytes(vm.recv(&a)).unwrap().ends_with(o.as_bytes())))
+    });
+    vm.def(string, "[]", 1, |vm, a| {
+        let i = vm.arg(&a, 0);
+        if !i.is_fixnum() {
+            return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("String#[] with {}", operand_name(vm, i)));
+        }
+        let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap()).into_owned();
+        let n = s.chars().count() as i64;
+        let i = if i.as_fixnum() < 0 { i.as_fixnum() + n } else { i.as_fixnum() };
+        match (0..n).contains(&i).then(|| s.chars().nth(i as usize).unwrap()) {
+            Some(c) => Ok(vm.new_string(c.to_string().into_bytes())),
+            None => Ok(Value::NIL),
+        }
+    });
+    for (name, left, right) in [("ljust", false, true), ("rjust", true, false), ("center", true, true)] {
+        let f: Builtin = match (left, right) {
+            (false, true) => |vm, a| pad(vm, &a, false, true),
+            (true, false) => |vm, a| pad(vm, &a, true, false),
+            _ => |vm, a| pad(vm, &a, true, true),
+        };
+        vm.def(string, name, -1, f);
+    }
+}
+
+/// String#ljust / rjust / center: pad on the left, the right or both to `width` characters.
+fn pad(vm: &mut Vm, a: &Args, left: bool, right: bool) -> Result {
+    let width = vm.arg(a, 0);
+    if !width.is_fixnum() {
+        return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, width)));
+    }
+    let fill: Vec<char> = if a.argc > 1 { vm.str_arg(a, 1)?.chars().collect() } else { vec![' '] };
+    if fill.is_empty() {
+        return err(ClassId::ARGUMENT_ERROR, "zero width padding");
+    }
+    let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(a)).unwrap()).into_owned();
+    let total = (width.as_fixnum() - s.chars().count() as i64).max(0) as usize;
+    let (l, r) = match (left, right) {
+        (true, true) => (total / 2, total - total / 2),
+        (true, false) => (total, 0),
+        _ => (0, total),
+    };
+    let out: String = fill.iter().cycle().take(l).chain(s.chars().collect::<Vec<_>>().iter()).chain(fill.iter().cycle().take(r)).collect();
+    Ok(vm.new_string(out.into_bytes()))
+}
+
+fn exception(vm: &mut Vm) {
+    let exc = ClassId::EXCEPTION;
+    vm.def(exc, "initialize", -1, |vm, a| {
+        if a.argc > 1 {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
+        }
+        if a.argc == 1 && vm.arg(&a, 0) != Value::NIL {
+            let m = to_s(vm, vm.arg(&a, 0), a.top())?;
+            let msg = String::from_utf8_lossy(vm.string_bytes(m).unwrap()).into_owned();
+            if let Body::Exception(d) = &mut vm.heap.get_mut(vm.recv(&a)).body {
+                d.msg = msg;
+            }
+        }
+        Ok(Value::NIL)
+    });
+    let message: Builtin = |vm, a| {
+        let msg = match &vm.heap.get(vm.recv(&a)).body {
+            Body::Exception(d) => d.msg.clone(),
+            _ => String::new(),
+        };
+        Ok(vm.new_string(msg.into_bytes()))
+    };
+    vm.def(exc, "message", 0, message);
+    vm.def(exc, "to_s", 0, message);
+    vm.def(exc, "inspect", 0, |vm, a| {
+        let s = vm.recv(&a);
+        let class = vm.class_name(vm.real_class(vm.class_of(s))).to_string();
+        let msg = match &vm.heap.get(s).body {
+            Body::Exception(d) => d.msg.clone(),
+            _ => String::new(),
+        };
+        let text = if msg.is_empty() { class } else { format!("#<{class}: {msg}>") };
+        Ok(vm.new_string(text.into_bytes()))
+    });
+}
+
+// --- helpers
+
+impl Vm<'_> {
+    /// Argument `i` as a Rust string; a TypeError if it is not a String.
+    pub(crate) fn str_arg(&self, a: &Args, i: usize) -> Result<String> {
+        let v = self.arg(a, i);
+        match self.string_bytes(v) {
+            Some(b) => Ok(String::from_utf8_lossy(b).into_owned()),
+            None => err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into String", operand_name(self, v))),
+        }
+    }
+
+    /// Argument `i` as a name: a Symbol or a String.
+    pub(crate) fn name_arg(&self, a: &Args, i: usize) -> Result<Sym> {
+        match self.arg(a, i).kind() {
+            Kind::Symbol(s) => Ok(s),
+            _ => match self.string_bytes(self.arg(a, i)) {
+                Some(b) => Ok(intern(&String::from_utf8_lossy(b))),
+                None => err(ClassId::TYPE_ERROR, format!("{} is not a symbol nor a string", inspect_plain(self, self.arg(a, i)))),
+            },
+        }
+    }
+}
+
+fn string_mut<'a>(vm: &'a mut Vm, v: Value) -> &'a mut Vec<u8> {
+    match &mut vm.heap.get_mut(v).body {
+        Body::String(b) => b,
+        _ => unreachable!("not a String"),
+    }
+}
+
+/// `v.to_s` as a String object (`#<Foo>` if `to_s` does not give a String).
+fn to_s(vm: &mut Vm, v: Value, top: usize) -> Result {
+    if vm.string_bytes(v).is_some() {
+        return Ok(v);
+    }
+    // `v` may move during the call: what is shown if `to_s` gives no String is made first.
+    let fallback = vm.any_to_s(v);
+    let s = vm.send(v, intern("to_s"), &[], top)?;
+    if vm.string_bytes(s).is_some() { Ok(s) } else { Ok(vm.new_string(fallback.into_bytes())) }
+}
+
+/// `v.inspect` as a String object.
+fn inspect(vm: &mut Vm, v: Value, top: usize) -> Result {
+    let s = vm.send(v, intern("inspect"), &[], top)?;
+    if vm.string_bytes(s).is_some() { Ok(s) } else { to_s(vm, s, top) }
+}
+
+/// Kernel#inspect: `#<Foo>`, or `#<Foo @a=1, @b=2>` with its instance variables.
+fn object_inspect(vm: &mut Vm, v: Value, top: usize) -> Result<String> {
+    let class = vm.class_name(vm.real_class(vm.class_of(v))).to_string();
+    let names: Vec<Sym> = match v.kind() {
+        Kind::Object(_) => vm.heap.get(v).ivars.iter().map(|(n, _)| *n).collect(),
+        _ => Vec::new(),
+    };
+    if names.is_empty() {
+        return Ok(format!("#<{class}>"));
+    }
+    vm.push_root(v);
+    let mut parts = Vec::new();
+    for n in names {
+        let x = vm.get_ivar(vm.roots[vm.roots.len() - 1], n);
+        let s = match inspect(vm, x, top) {
+            Ok(s) => s,
+            Err(e) => {
+                vm.pop_root();
+                return Err(e);
+            }
+        };
+        parts.push(format!("{}={}", n.name(), String::from_utf8_lossy(vm.string_bytes(s).unwrap())));
+    }
+    vm.pop_root();
+    Ok(format!("#<{class} {}>", parts.join(", ")))
+}
+
+/// How a value is shown in an error message without calling Ruby code.
+fn inspect_plain(vm: &Vm, v: Value) -> String {
+    match v.kind() {
+        Kind::Object(_) => match vm.string_bytes(v) {
+            Some(b) => string_inspect(b),
+            None => vm.any_to_s(v),
+        },
+        Kind::Class(c) => vm.class_name(c).to_string(),
+        _ => v.literal_inspect(),
+    }
+}
+
+/// String#inspect
+pub fn string_inspect(bytes: &[u8]) -> String {
+    let mut out = String::from("\"");
+    let s = String::from_utf8_lossy(bytes);
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '\x1b' => out.push_str("\\e"),
+            '\x07' => out.push_str("\\a"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            '\x0b' => out.push_str("\\v"),
+            '#' if matches!(chars.peek(), Some('{' | '$' | '@')) => out.push_str("\\#"),
+            c if (c as u32) < 0x20 || c == '\x7f' => out.push_str(&format!("\\u{:04X}", c as u32).replace("\\u00", "\\x")),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The receiver and the argument are the same object.
+fn equal(vm: &mut Vm, a: &Args) -> Result { Ok(Value::bool(vm.recv(a) == vm.arg(a, 0))) }
+
+/// A builtin that returns an Enumerator when it is called without a block.
+fn need_block(a: &Args, name: &str) -> Result<()> {
+    if a.blk == NO_BLOCK {
+        return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("{name} without a block returns an Enumerator, which is not implemented"));
+    }
+    Ok(())
+}
+
+/// Integer#upto (`step` 1) and #downto (-1).
+fn count(vm: &mut Vm, a: &Args, step: i64) -> Result {
+    need_block(a, if step > 0 { "upto" } else { "downto" })?;
+    let (from, to) = (vm.recv(a), vm.arg(a, 0));
+    if !to.is_fixnum() {
+        return err(ClassId::ARGUMENT_ERROR, format!("comparison of Integer with {} failed", operand_name(vm, to)));
+    }
+    let (mut i, to) = (from.as_fixnum(), to.as_fixnum());
+    while (step > 0 && i <= to) || (step < 0 && i >= to) {
+        vm.yield_block(a, &[Value::fixnum(i).unwrap()])?;
+        i += step;
+    }
+    Ok(vm.recv(a))
+}
+
+/// How an operand of the wrong type is named in a TypeError / ArgumentError message.
+pub fn operand_name(vm: &Vm, v: Value) -> String {
+    match v.kind() {
+        Kind::Nil => "nil".into(),
+        Kind::True => "true".into(),
+        Kind::False => "false".into(),
+        _ => vm.class_name(vm.real_class(vm.class_of(v))).to_string(),
+    }
+}
+
+fn int_arith(vm: &mut Vm, a: &Args, op: &str, f: fn(i64, i64) -> Option<i64>) -> Result {
+    let (x, y) = (vm.recv(a), vm.arg(a, 0));
+    if !y.is_fixnum() {
+        return err(ClassId::TYPE_ERROR, format!("{} can't be coerced into Integer", operand_name(vm, y)));
+    }
+    if matches!(op, "/" | "%") && y.as_fixnum() == 0 {
+        return err(ClassId::ZERO_DIVISION_ERROR, "divided by 0");
+    }
+    int_result(f(x.as_fixnum(), y.as_fixnum()))
+}
+
+fn int_cmp(vm: &mut Vm, a: &Args, f: fn(Ordering) -> bool) -> Result {
+    let (x, y) = (vm.recv(a), vm.arg(a, 0));
+    if !y.is_fixnum() {
+        return err(ClassId::ARGUMENT_ERROR, format!("comparison of Integer with {} failed", operand_name(vm, y)));
+    }
+    Ok(Value::bool(f(x.fix_cmp(y))))
+}
+
+/// Division rounding toward negative infinity, as Ruby's Integer#/.  `y` is not 0.
+fn floor_div(x: i64, y: i64) -> i64 {
+    let q = x / y;
+    if x % y != 0 && (x < 0) != (y < 0) { q - 1 } else { q }
+}
+
+fn int_result(r: Option<i64>) -> Result {
+    match r.and_then(Value::fixnum) {
+        Some(v) => Ok(v),
+        None => err(ClassId::NOT_IMPLEMENTED_ERROR, "the result is not a Fixnum (Bignum is not implemented)"),
+    }
+}
+
+fn radix(n: i64, base: u32) -> String {
+    if n == 0 {
+        return "0".into();
+    }
+    let mut digits = Vec::new();
+    let mut m = n.unsigned_abs();
+    while m > 0 {
+        digits.push(std::char::from_digit((m % base as u64) as u32, base).unwrap());
+        m /= base as u64;
+    }
+    if n < 0 {
+        digits.push('-');
+    }
+    digits.iter().rev().collect()
+}

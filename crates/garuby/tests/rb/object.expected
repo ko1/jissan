@@ -1,0 +1,66 @@
+11
+22
+(11, 22)
+c is (11, 22)
+true
+false
+true
+nil
+"first"
+1
+100
+Point
+true
+true
+false
+5
+7
+7
+#<ArgumentError: wrong number of arguments (given 1, expected 2)>
+#<ArgumentError: wrong number of arguments (given 1, expected 0)>
+42
+5
+"hello"
+hello
+5
+"hello world"
+"hellohellohello"
+"HELLO"
+"olleh"
+true
+false
+true
+true
+true
+"e"
+"o"
+nil
+-1
+"xyz"
+"multi\tline\n\"quoted\""
+"1+2=3"
+"sym: foo nil:  true: true"
+"foo"
+:bar
+"255"
+"ff"
+"11111111"
+43
+"pad"
+"ab..."
+"   ab"
+"**ab**"
+true
+"Ruby"
+"abc"
+#<ValidationError: invalid name>
+"invalid name"
+"name"
+"bad value"
+bad value
+#<RuntimeError: plain>
+RuntimeError
+"made"
+19000
+"node 19000"
+4498500

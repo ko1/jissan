@@ -57,7 +57,12 @@ fn main() {
     let file_name = file.clone();
     let run = move || {
         let out = Box::new(std::io::BufWriter::new(std::io::stdout()));
-        vm::Vm::new(&prog, out).run_main(&file_name)
+        let mut vm = vm::Vm::new(&prog, out);
+        let r = vm.run_main(&file_name);
+        if std::env::var("GARUBY_GC_STATS").is_ok_and(|v| v == "1") {
+            eprintln!("gc: {} collections, {} objects live at the end", vm.gc_collections(), vm.heap_len());
+        }
+        r
     };
     let r = std::thread::Builder::new().stack_size(1 << 30).spawn(run).unwrap().join().unwrap();
     if let Err(e) = r {

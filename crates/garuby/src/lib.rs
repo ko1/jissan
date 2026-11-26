@@ -1,8 +1,10 @@
 //! garuby: Grand Ancestor Ruby.  Ruby source -> prism AST -> BASSAN -> interpreter.
 #![deny(unsafe_code)]
 
+pub mod builtins;
 pub mod code;
 pub mod compile;
+pub mod heap;
 pub mod insn;
 #[allow(unsafe_code)] // the FFI to prism (C)
 pub mod prism;

@@ -1,6 +1,6 @@
-//! Tagged VALUE.  Only immediates exist so far: Fixnum (63 bits, low bit 1 as in CRuby), nil,
-//! true, false and the main object.  Heap objects come with the runtime; until then a class and
-//! an exception are an index into a table of the VM, tagged as an immediate.
+//! Tagged VALUE: Fixnum (63 bits, low bit 1 as in CRuby), nil, true, false, Symbol, a class (an
+//! index into the VM's class table, which does not move), or a reference to a heap object (its
+//! index in the heap and the epoch of the heap, see heap.rs).
 
 use crate::insn::Sym;
 
@@ -12,7 +12,7 @@ pub struct Value(u64);
 pub struct ClassId(pub u32);
 
 /// The classes that exist at boot: (name, superclass).  `ClassId(i)` is entry `i`.
-pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 22] = [
+pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 24] = [
     ("Object", None),
     ("Class", Some(ClassId::MODULE)),
     ("Integer", Some(ClassId::OBJECT)),
@@ -36,6 +36,8 @@ pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 22] = [
     ("Symbol", Some(ClassId::OBJECT)),
     ("Module", Some(ClassId::OBJECT)),
     ("Kernel", None),
+    ("String", Some(ClassId::OBJECT)),
+    ("FrozenError", Some(ClassId::RUNTIME_ERROR)),
 ];
 
 /// The entries of `BUILTIN_CLASSES` that are modules.
@@ -64,6 +66,8 @@ impl ClassId {
     pub const SYMBOL: ClassId = ClassId(19);
     pub const MODULE: ClassId = ClassId(20);
     pub const KERNEL: ClassId = ClassId(21);
+    pub const STRING: ClassId = ClassId(22);
+    pub const FROZEN_ERROR: ClassId = ClassId(23);
 }
 
 pub enum Kind {
@@ -71,25 +75,22 @@ pub enum Kind {
     Nil,
     True,
     False,
-    Main,
     Class(ClassId),
-    /// An index into the VM's exception table.
-    Exception(u32),
+    /// A heap object: its index (valid in the current epoch only).
+    Object(u32),
     Symbol(Sym),
     /// An optional argument that was not given (never a Ruby value).
     Undef,
 }
 
 const TAG_CLASS: u64 = 0x2c;
-const TAG_EXCEPTION: u64 = 0x3c;
+const TAG_OBJECT: u64 = 0x1c;
 const TAG_SYMBOL: u64 = 0x0c;
 
 impl Value {
     pub const FALSE: Value = Value(0x00);
     pub const NIL: Value = Value(0x04);
     pub const TRUE: Value = Value(0x14);
-    /// The top-level `self`, an immediate until there are heap objects.
-    pub const MAIN: Value = Value(0x24);
     /// What an optional parameter holds before its default is evaluated.
     pub const UNDEF: Value = Value(0x34);
 
@@ -101,7 +102,12 @@ impl Value {
     }
     pub fn bool(b: bool) -> Value { if b { Value::TRUE } else { Value::FALSE } }
     pub const fn class(id: ClassId) -> Value { Value((id.0 as u64) << 8 | TAG_CLASS) }
-    pub fn exception(index: u32) -> Value { Value((index as u64) << 8 | TAG_EXCEPTION) }
+    /// A reference to heap object `index` in heap epoch `epoch`.
+    pub fn object(index: u32, epoch: u16) -> Value { Value((index as u64) << 24 | (epoch as u64) << 8 | TAG_OBJECT) }
+    /// (index, epoch) of a reference.
+    #[inline]
+    pub fn object_parts(self) -> Option<(u32, u16)> { (self.0 & 0xff == TAG_OBJECT).then_some(((self.0 >> 24) as u32, (self.0 >> 8) as u16)) }
+    pub fn is_object(self) -> bool { self.0 & 0xff == TAG_OBJECT }
     pub fn symbol(s: Sym) -> Value { Value((s.0 as u64) << 8 | TAG_SYMBOL) }
 
     pub fn is_fixnum(self) -> bool { self.0 & 1 == 1 }
@@ -140,14 +146,14 @@ impl Value {
         }
         match self.0 & 0xff {
             TAG_CLASS => Kind::Class(ClassId((self.0 >> 8) as u32)),
-            TAG_EXCEPTION => Kind::Exception((self.0 >> 8) as u32),
+            TAG_OBJECT => Kind::Object((self.0 >> 24) as u32),
             TAG_SYMBOL => Kind::Symbol(Sym((self.0 >> 8) as u32)),
             _ => match self {
                 Value::NIL => Kind::Nil,
                 Value::TRUE => Kind::True,
                 Value::FALSE => Kind::False,
                 Value::UNDEF => Kind::Undef,
-                _ => Kind::Main,
+                _ => unreachable!("a broken value {:#x}", self.0),
             },
         }
     }
@@ -160,8 +166,7 @@ impl Value {
             Kind::True => "true".into(),
             Kind::False => "false".into(),
             Kind::Class(c) => BUILTIN_CLASSES.get(c.0 as usize).map_or_else(|| format!("class#{}", c.0), |c| c.0.to_string()),
-            Kind::Main => "main".into(),
-            Kind::Exception(i) => format!("exception#{i}"),
+            Kind::Object(i) => format!("object#{i}"),
             Kind::Symbol(s) => symbol_inspect(&s.name()),
             Kind::Undef => "undef".into(),
         }

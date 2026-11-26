@@ -45,6 +45,8 @@ pub struct Program {
     pub sites: Vec<SendSite>,
     /// (name, body, is a module) of each `define_class`.
     pub class_defs: Vec<(Sym, FuncId, bool)>,
+    /// The bytes of the string literals (`new_string`).
+    pub strings: Vec<Vec<u8>>,
 }
 
 impl std::fmt::Display for Program {
@@ -65,7 +67,7 @@ pub struct CompileError {
 type Result<T> = std::result::Result<T, CompileError>;
 
 pub fn compile(pr: &ParseResult) -> Result<Program> {
-    let mut c = Compiler { pr, funcs: Vec::new(), ncaches: 0, envs: Vec::new() };
+    let mut c = Compiler { pr, funcs: Vec::new(), ncaches: 0, envs: Vec::new(), strings: Vec::new() };
     let Kind::ProgramNode { locals, statements } = &pr.root.kind else { panic!("the root is not a ProgramNode") };
     let main = c.new_func();
     let f = c.function("<main>", Scope::Method, 0, Definee::Object, &[], locals, Some(statements))?;
@@ -75,7 +77,7 @@ pub fn compile(pr: &ParseResult) -> Result<Program> {
     let codes = funcs.iter().zip(&infos).map(|(f, i)| lower(f, i, &mut tables)).collect();
     // A send in code that nothing reaches was dropped by the builder: its site stays unused.
     let unused = SendSite { mid: Sym(0), args: Default::default(), vcall: false, block: None };
-    Ok(Program { funcs, infos, codes, sites: tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect(), class_defs: tables.class_defs })
+    Ok(Program { funcs, infos, codes, sites: tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect(), class_defs: tables.class_defs, strings: c.strings })
 }
 
 struct Compiler<'a> {
@@ -85,6 +87,7 @@ struct Compiler<'a> {
     /// The environments of the scopes around the code being compiled, innermost last: the
     /// index of each variable that lives there.  A method or class body starts a new list.
     envs: Vec<HashMap<Cst, u32>>,
+    strings: Vec<Vec<u8>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -100,6 +103,8 @@ enum Loc {
     Ssa(Var),
     /// (level, index) as in `get_local`
     Env(u32, u32),
+    /// An instance variable of `self`.
+    Ivar(Sym),
 }
 
 /// An `ensure` clause the code being compiled is inside of.
@@ -358,6 +363,7 @@ impl<'a> Compiler<'a> {
         match loc {
             Loc::Ssa(var) => cx.b.use_var(var),
             Loc::Env(level, index) => cx.ins(|d| Insn::GetLocal(d, level, index)),
+            Loc::Ivar(name) => cx.ins(|d| Insn::GetInstanceVariable(d, name)),
         }
     }
 
@@ -365,7 +371,20 @@ impl<'a> Compiler<'a> {
         match loc {
             Loc::Ssa(var) => cx.b.def_var(var, v),
             Loc::Env(level, index) => cx.push(Insn::SetLocal(level, index, v)),
+            Loc::Ivar(name) => cx.push(Insn::SetInstanceVariable(name, v)),
         }
+    }
+
+    /// A new String with the bytes of a literal.
+    fn string(&mut self, cx: &mut Cx, bytes: &[u8]) -> Value {
+        let i = match self.strings.iter().position(|s| s == bytes) {
+            Some(i) => i,
+            None => {
+                self.strings.push(bytes.to_vec());
+                self.strings.len() - 1
+            }
+        } as u32;
+        cx.ins(|d| Insn::NewString(d, i))
     }
 
     /// The values of an `ArgumentsNode` (`None`: no arguments).
@@ -445,6 +464,47 @@ impl<'a> Compiler<'a> {
                     Some(v) => Ok(cx.lit(v)),
                     None => self.unsupported(n, "an Integer literal that is not a Fixnum"),
                 }
+            }
+            Kind::StringNode { unescaped } => Ok(self.string(cx, unescaped)),
+            Kind::InterpolatedStringNode { parts } => {
+                let mut vals = Vec::with_capacity(parts.len());
+                for p in parts {
+                    vals.push(match &p.kind {
+                        Kind::StringNode { unescaped } => self.string(cx, unescaped),
+                        Kind::EmbeddedStatementsNode { statements } => {
+                            let v = self.opt(cx, statements.as_deref())?;
+                            cx.ins(|d| Insn::ToS(d, v))
+                        }
+                        Kind::EmbeddedVariableNode { variable } => {
+                            let v = self.expr(cx, variable)?;
+                            cx.ins(|d| Insn::ToS(d, v))
+                        }
+                        k => return self.unsupported(p, pa::kind_name(k)),
+                    });
+                }
+                let list = cx.b.list(&vals);
+                Ok(cx.ins(|d| Insn::ConcatStrings(d, list)))
+            }
+            Kind::InstanceVariableReadNode { name } => {
+                let name = intern(self.name(*name));
+                Ok(self.read(cx, Loc::Ivar(name)))
+            }
+            Kind::InstanceVariableWriteNode { name, value } => {
+                let v = self.expr(cx, value)?;
+                self.write(cx, Loc::Ivar(intern(self.name(*name))), v);
+                Ok(v)
+            }
+            Kind::InstanceVariableOperatorWriteNode { name, value, binary_operator } => {
+                let loc = Loc::Ivar(intern(self.name(*name)));
+                let lhs = self.read(cx, loc);
+                let rhs = self.expr(cx, value)?;
+                let v = self.send(cx, lhs, intern(self.name(*binary_operator)), &[rhs], true, false, None);
+                self.write(cx, loc, v);
+                Ok(v)
+            }
+            Kind::InstanceVariableAndWriteNode { name, value } | Kind::InstanceVariableOrWriteNode { name, value } => {
+                let loc = Loc::Ivar(intern(self.name(*name)));
+                self.logical_assign(cx, loc, value, matches!(n.kind, Kind::InstanceVariableAndWriteNode { .. }))
             }
             Kind::SymbolNode { unescaped } => match std::str::from_utf8(unescaped) {
                 Ok(name) => Ok(cx.lit(V::symbol(intern(name)))),

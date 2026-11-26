@@ -123,6 +123,16 @@ pub enum Insn {
     GetLocal(Value, u32, u32),
     /// (level, index, value)
     SetLocal(u32, u32, Value),
+    /// A new String with the bytes of literal `index` of the program.
+    NewString(Value, u32),
+    /// A new String of the Strings in the list (string interpolation).
+    ConcatStrings(Value, ArgList),
+    /// `v` if it is a String, else `v.to_s` (a String in any case): a part of an interpolation.
+    ToS(Value, Value),
+    /// `@name` of `self` (nil if it was never set).
+    GetInstanceVariable(Value, Sym),
+    /// `@name = v` on `self`.
+    SetInstanceVariable(Sym, Value),
     /// `dst = v` is an optional argument that was not given (its default must be evaluated).
     ArgumentMissing(Value, Value),
     /// `break v` in a block: the call the block was given to returns `v`.
@@ -156,14 +166,16 @@ impl Inst for Insn {
         match *self {
             Lit(d, _) | Binary(_, d, ..) | Not(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
             InvokeBlock(d, _) | BlockGiven(d) | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } => Some(d),
-            DefineMethod { .. } | SetConstant(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) => None,
+            NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | GetInstanceVariable(d, _) => Some(d),
+            DefineMethod { .. } | SetConstant(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) => None,
         }
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
         match self {
             Lit(d, _) | Binary(_, d, ..) | Not(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
             InvokeBlock(d, _) | BlockGiven(d) | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } => Some(d),
-            DefineMethod { .. } | SetConstant(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) => None,
+            NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | GetInstanceVariable(d, _) => Some(d),
+            DefineMethod { .. } | SetConstant(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) => None,
         }
     }
     fn operands(&self, f: &mut dyn FnMut(Value)) {
@@ -173,8 +185,9 @@ impl Inst for Insn {
                 f(b);
             }
             Not(_, v) | Send { recv: v, .. } | DefineMethod { class: v, .. } | DefineClass { superclass: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) => f(v),
-            SetLocal(_, _, v) | Break(v) | NonlocalReturn(v) | ArgumentMissing(_, v) => f(v),
+            SetLocal(_, _, v) | Break(v) | NonlocalReturn(v) | ArgumentMissing(_, v) | ToS(_, v) | SetInstanceVariable(_, v) => f(v),
             Lit(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | BlockGiven(_) | GetLocal(..) | Super { .. } => {}
+            NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) => {}
         }
     }
     fn operands_mut(&mut self, f: &mut dyn FnMut(&mut Value)) {
@@ -184,23 +197,24 @@ impl Inst for Insn {
                 f(b);
             }
             Not(_, v) | Send { recv: v, .. } | DefineMethod { class: v, .. } | DefineClass { superclass: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) => f(v),
-            SetLocal(_, _, v) | Break(v) | NonlocalReturn(v) | ArgumentMissing(_, v) => f(v),
+            SetLocal(_, _, v) | Break(v) | NonlocalReturn(v) | ArgumentMissing(_, v) | ToS(_, v) | SetInstanceVariable(_, v) => f(v),
             Lit(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | BlockGiven(_) | GetLocal(..) | Super { .. } => {}
+            NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) => {}
         }
     }
     fn arg_list(&self) -> Option<ArgList> {
         match *self {
-            Send { args, .. } | InvokeBlock(_, args) | Super { args, .. } => Some(args),
+            Send { args, .. } | InvokeBlock(_, args) | Super { args, .. } | ConcatStrings(_, args) => Some(args),
             _ => None,
         }
     }
     fn arg_list_mut(&mut self) -> Option<&mut ArgList> {
         match self {
-            Send { args, .. } | InvokeBlock(_, args) | Super { args, .. } => Some(args),
+            Send { args, .. } | InvokeBlock(_, args) | Super { args, .. } | ConcatStrings(_, args) => Some(args),
             _ => None,
         }
     }
-    fn can_raise(&self) -> bool { !matches!(self, Lit(..) | GetGlobal(..) | SetGlobal(..) | SetConstant(..) | BlockGiven(_) | GetLocal(..) | SetLocal(..) | ArgumentMissing(..)) }
+    fn can_raise(&self) -> bool { !matches!(self, Lit(..) | GetGlobal(..) | SetGlobal(..) | SetConstant(..) | BlockGiven(_) | GetLocal(..) | SetLocal(..) | ArgumentMissing(..) | NewString(..) | ConcatStrings(..) | GetInstanceVariable(..)) }
     fn print(&self, pool: &[Value], f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Lit(d, v) => write!(f, "{d} = lit {}", v.literal_inspect()),
@@ -218,6 +232,11 @@ impl Inst for Insn {
             GetLocal(d, level, index) => write!(f, "{d} = get_local {level}, {index}"),
             SetLocal(level, index, v) => write!(f, "set_local {level}, {index}, {v}"),
             ArgumentMissing(d, v) => write!(f, "{d} = argument_missing {v}"),
+            NewString(d, i) => write!(f, "{d} = new_string string{i}"),
+            ConcatStrings(d, args) => write!(f, "{d} = concat_strings {:?}", args.get(pool)),
+            ToS(d, v) => write!(f, "{d} = to_s {v}"),
+            GetInstanceVariable(d, name) => write!(f, "{d} = get_instance_variable :{}", name.name()),
+            SetInstanceVariable(name, v) => write!(f, "set_instance_variable :{}, {v}", name.name()),
             Break(v) => write!(f, "break {v}"),
             NonlocalReturn(v) => write!(f, "nonlocal_return {v}"),
             DefineMethod { class, mid, func, singleton } => {

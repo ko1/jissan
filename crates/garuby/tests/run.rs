@@ -3,26 +3,35 @@
 
 use std::process::Command;
 
-fn garuby(args: &[&str]) -> (String, String, bool) {
-    let o = Command::new(env!("CARGO_BIN_EXE_garuby")).args(args).output().unwrap();
+fn garuby(args: &[&str]) -> (String, String, bool) { garuby_env(args, &[]) }
+
+fn garuby_env(args: &[&str], env: &[(&str, &str)]) -> (String, String, bool) {
+    let o = Command::new(env!("CARGO_BIN_EXE_garuby")).args(args).envs(env.iter().copied()).output().unwrap();
     (String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap(), o.status.success())
 }
 
 #[test]
-fn ruby_programs() {
+fn ruby_programs() { run_programs(&[]) }
+
+/// The same with a collection at every safepoint: a heap value that a builtin or the
+/// interpreter keeps outside of the roots across a collection is found here (heap.rs).
+#[test]
+fn ruby_programs_under_gc_stress() { run_programs(&[("GARUBY_GC_STRESS", "1")]) }
+
+fn run_programs(env: &[(&str, &str)]) {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rb");
     let mut n = 0;
     for e in std::fs::read_dir(dir).unwrap() {
         let path = e.unwrap().path();
         if path.extension().is_some_and(|x| x == "rb") {
             let expected = std::fs::read_to_string(path.with_extension("expected")).unwrap();
-            let (out, err, ok) = garuby(&[path.to_str().unwrap()]);
+            let (out, err, ok) = garuby_env(&[path.to_str().unwrap()], env);
             assert!(ok, "{}: {err}", path.display());
             assert_eq!(out, expected, "{}", path.display());
             n += 1;
         }
     }
-    assert!(n >= 8, "only {n} programs found");
+    assert!(n >= 9, "only {n} programs found");
 }
 
 /// tests/error/*.rb end with an exception nothing rescues: stderr must be CRuby's
