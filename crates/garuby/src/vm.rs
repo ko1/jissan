@@ -187,6 +187,8 @@ impl<'p> Vm<'p> {
             Kind::Main => ClassId::OBJECT,
             Kind::Class(_) => ClassId::CLASS,
             Kind::Exception(i) => self.exceptions[i as usize].class,
+            Kind::Symbol(_) => ClassId::SYMBOL,
+            Kind::Undef => unreachable!("an unset optional argument escaped"),
         }
     }
 
@@ -224,6 +226,7 @@ impl<'p> Vm<'p> {
         match v.kind() {
             Kind::Nil => String::new(),
             Kind::Exception(i) => self.exceptions[i as usize].msg.clone(),
+            Kind::Symbol(s) => s.name(),
             _ => self.inspect(v),
         }
     }
@@ -298,8 +301,9 @@ impl<'p> Vm<'p> {
         err(ClassId::NO_METHOD_ERROR, format!("undefined method '{}' for {whom}", mid.name()))
     }
 
-    fn check_arity(given: usize, expected: usize) -> Result<()> {
-        if given != expected {
+    fn check_arity(given: usize, min: u32, max: u32) -> Result<()> {
+        if given < min as usize || given > max as usize {
+            let expected = if min == max { min.to_string() } else { format!("{min}..{max}") };
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {given}, expected {expected})"));
         }
         Ok(())
@@ -318,10 +322,11 @@ impl<'p> Vm<'p> {
         match m {
             Method::Func(id) => {
                 let code = &self.prog.codes[id.0 as usize];
-                Self::check_arity(args.len(), code.nparams as usize)?;
+                Self::check_arity(args.len(), code.nrequired, code.nparams)?;
                 self.reserve(top + (code.nregs + code.nenv) as usize);
                 self.regs[top] = recv;
                 self.regs[top + 1..top + 1 + args.len()].copy_from_slice(args);
+                self.regs[top + 1 + args.len()..top + 1 + code.nparams as usize].fill(Value::UNDEF);
                 self.enter()?;
                 let r = self.run(id, top, Frame { blk, home: top, own: NO_BLOCK });
                 self.depth -= 1;
@@ -329,7 +334,7 @@ impl<'p> Vm<'p> {
             }
             Method::Builtin(f, arity) => {
                 if arity >= 0 {
-                    Self::check_arity(args.len(), arity as usize)?;
+                    Self::check_arity(args.len(), arity as u32, arity as u32)?;
                 }
                 let outer = std::mem::replace(&mut self.builtin_top, top);
                 let r = f(self, recv, args, blk);
@@ -355,7 +360,8 @@ impl<'p> Vm<'p> {
         self.reserve(top + (code.nregs + code.nenv) as usize);
         self.regs[top] = br.self_v;
         for i in 0..code.nparams as usize {
-            self.regs[top + 1 + i] = args.get(i).copied().unwrap_or(Value::NIL);
+            let missing = if i < code.nrequired as usize { Value::NIL } else { Value::UNDEF };
+            self.regs[top + 1 + i] = args.get(i).copied().unwrap_or(missing);
         }
         self.regs[top + code.nregs as usize] = Value::fixnum(br.env as i64).unwrap();
         self.enter()?;
@@ -463,7 +469,7 @@ impl<'p> Vm<'p> {
                         Method::Func(callee) => 'call: {
                             // Copy the arguments from the caller's registers into the callee's frame.
                             let cc = &prog.codes[callee.0 as usize];
-                            if let Err(e) = Self::check_arity(args.len(), cc.nparams as usize).and_then(|()| self.enter()) {
+                            if let Err(e) = Self::check_arity(args.len(), cc.nrequired, cc.nparams).and_then(|()| self.enter()) {
                                 break 'call Err(e);
                             }
                             self.reserve(top + (cc.nregs + cc.nenv) as usize);
@@ -471,6 +477,7 @@ impl<'p> Vm<'p> {
                             for (i, a) in args.iter().enumerate() {
                                 self.regs[top + 1 + i] = reg!(a.0);
                             }
+                            self.regs[top + 1 + args.len()..top + 1 + cc.nparams as usize].fill(Value::UNDEF);
                             let v = self.run(callee, top, Frame { blk, home: top, own: NO_BLOCK });
                             self.depth -= 1;
                             v
@@ -520,6 +527,10 @@ impl<'p> Vm<'p> {
                         e = self.regs[e].as_fixnum() as usize;
                     }
                     self.regs[e + index as usize] = reg!(v);
+                    continue;
+                }
+                Op::ArgumentMissing(d, v) => {
+                    reg!(d) = Value::bool(reg!(v) == Value::UNDEF);
                     continue;
                 }
                 Op::Break(v) => jump(true, fr.own as usize, reg!(v)),
@@ -659,6 +670,21 @@ impl<'p> Vm<'p> {
         def(int, "<=", 1, |vm, s, a, _| vm.int_cmp(s, a[0], Ordering::is_le));
         def(int, ">", 1, |vm, s, a, _| vm.int_cmp(s, a[0], Ordering::is_gt));
         def(int, ">=", 1, |vm, s, a, _| vm.int_cmp(s, a[0], Ordering::is_ge));
+        def(int, "<=>", 1, |_, s, a, _| Ok(if a[0].is_fixnum() { Value::fixnum(s.fix_cmp(a[0]) as i64).unwrap() } else { Value::NIL }));
+        def(int, "succ", 0, |_, s, _, _| int_result(s.as_fixnum().checked_add(1)));
+        def(int, "pred", 0, |_, s, _, _| int_result(s.as_fixnum().checked_sub(1)));
+        def(int, "abs", 0, |_, s, _, _| int_result(s.as_fixnum().checked_abs()));
+        def(int, "even?", 0, |_, s, _, _| Ok(Value::bool(s.as_fixnum() % 2 == 0)));
+        def(int, "odd?", 0, |_, s, _, _| Ok(Value::bool(s.as_fixnum() % 2 != 0)));
+        def(int, "zero?", 0, |_, s, _, _| Ok(Value::bool(s.as_fixnum() == 0)));
+        def(int, "to_i", 0, |_, s, _, _| Ok(s));
+        def(int, "**", 1, |vm, s, a, _| {
+            if !a[0].is_fixnum() || a[0].as_fixnum() < 0 {
+                return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Integer#** with {} (Float and Rational are not implemented)", vm.operand_name(a[0])));
+            }
+            int_result(u32::try_from(a[0].as_fixnum()).ok().and_then(|e| s.as_fixnum().checked_pow(e)))
+        });
+        def(ClassId::SYMBOL, "to_sym", 0, |_, s, _, _| Ok(s));
         def(int, "times", 0, |vm, s, _, blk| {
             need_block(blk, "times")?;
             let mut i = 0;

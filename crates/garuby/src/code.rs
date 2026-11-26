@@ -9,6 +9,7 @@
 //! * A `Try` is its instruction and an entry of `handlers`: nothing is executed for it unless
 //!   the instruction raises.
 
+use crate::compile::FuncInfo;
 use crate::insn::{BinaryOp, FuncId, Insn, Sym};
 use crate::value::Value as V;
 use bassan::{ArgList, Edge, Func, Term};
@@ -48,6 +49,7 @@ pub enum Op {
     GetLocal(u32, u32, u32),
     /// (level, index, value)
     SetLocal(u32, u32, u32),
+    ArgumentMissing(u32, u32),
     Break(u32),
     NonlocalReturn(u32),
     Move(u32, u32),
@@ -88,6 +90,8 @@ pub struct Code {
     pub nenv: u32,
     /// Without `self`.
     pub nparams: u32,
+    /// The parameters before the first optional one.
+    pub nrequired: u32,
     /// The function of a block (its arguments are not checked, it may `break`).
     pub block: bool,
 }
@@ -124,7 +128,7 @@ pub struct Tables {
     pub class_defs: Vec<(Sym, FuncId)>,
 }
 
-pub fn lower(f: &Func<Insn>, nenv: u32, block: bool, sites: &mut Tables) -> Code {
+pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
     let mut l = Lower { f, ops: Vec::new(), handlers: Vec::new(), fixes: Vec::new(), stubs: Vec::new() };
     let mut block_pc = Vec::with_capacity(f.blocks.len());
     for (bi, b) in f.blocks.iter().enumerate() {
@@ -165,7 +169,7 @@ pub fn lower(f: &Func<Insn>, nenv: u32, block: bool, sites: &mut Tables) -> Code
     for (slot, block) in std::mem::take(&mut l.fixes) {
         l.set(slot, block_pc[block]);
     }
-    Code { name: f.name.clone(), ops: l.ops, handlers: l.handlers, nregs: f.num_values + 1, nenv, nparams: f.blocks[0].params.len() as u32 - 1, block }
+    Code { name: f.name.clone(), ops: l.ops, handlers: l.handlers, nregs: f.num_values + 1, nenv: info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, block: info.block }
 }
 
 impl<'a> Lower<'a> {
@@ -263,6 +267,7 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
         Insn::BlockGiven(d) => Op::BlockGiven(d.0),
         Insn::GetLocal(d, level, index) => Op::GetLocal(d.0, level, index),
         Insn::SetLocal(level, index, v) => Op::SetLocal(level, index, v.0),
+        Insn::ArgumentMissing(d, v) => Op::ArgumentMissing(d.0, v.0),
         Insn::Break(v) => Op::Break(v.0),
         Insn::NonlocalReturn(v) => Op::NonlocalReturn(v.0),
         Insn::Raise(v) => Op::Raise(v.0),
@@ -304,6 +309,7 @@ impl fmt::Display for Code {
                 Op::BlockGiven(d) => write!(f, "v{d} = block_given")?,
                 Op::GetLocal(d, level, index) => write!(f, "v{d} = get_local {level}, {index}")?,
                 Op::SetLocal(level, index, v) => write!(f, "set_local {level}, {index}, v{v}")?,
+                Op::ArgumentMissing(d, v) => write!(f, "v{d} = argument_missing v{v}")?,
                 Op::Break(v) => write!(f, "break v{v}")?,
                 Op::NonlocalReturn(v) => write!(f, "nonlocal_return v{v}")?,
                 Op::Raise(v) => write!(f, "raise v{v}")?,

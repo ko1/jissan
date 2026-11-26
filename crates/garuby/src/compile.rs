@@ -25,7 +25,12 @@ pub struct FuncInfo {
     /// The size of its environment (0: none).
     pub nenv: u32,
     pub block: bool,
+    /// The parameters before the first optional one.
+    pub nrequired: u32,
 }
+
+/// A parameter: its name (`None` is `it`) and the default of an optional one.
+type Param<'a> = (Option<Cst>, Option<&'a Node>);
 
 pub struct Program {
     /// `funcs[0]` is the top level.
@@ -64,7 +69,7 @@ pub fn compile(pr: &ParseResult) -> Result<Program> {
     c.funcs[main.0 as usize] = Some(f);
     let (funcs, infos): (Vec<Func<Insn>>, Vec<FuncInfo>) = c.funcs.into_iter().map(Option::unwrap).unzip();
     let mut tables = Tables { sites: vec![None; c.ncaches as usize], class_defs: Vec::new() };
-    let codes = funcs.iter().zip(&infos).map(|(f, i)| lower(f, i.nenv, i.block, &mut tables)).collect();
+    let codes = funcs.iter().zip(&infos).map(|(f, i)| lower(f, i, &mut tables)).collect();
     // A send in code that nothing reaches was dropped by the builder: its site stays unused.
     let unused = SendSite { mid: Sym(0), args: Default::default(), vcall: false, block: None };
     Ok(Program { funcs, infos, codes, sites: tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect(), class_defs: tables.class_defs })
@@ -186,8 +191,8 @@ impl<'a> Compiler<'a> {
         FuncId(self.funcs.len() as u32 - 1)
     }
 
-    /// Compiles a function.  `params` are its parameters after `self`; `None` is `it`.
-    fn function(&mut self, name: &str, scope: Scope, definee: Definee, params: &[Option<Cst>], locals: &[Cst], body: Option<&'a Node>) -> Result<(Func<Insn>, FuncInfo)> {
+    /// Compiles a function.  `params` are its parameters after `self`.
+    fn function(&mut self, name: &str, scope: Scope, definee: Definee, params: &[Param<'a>], locals: &[Cst], body: Option<&'a Node>) -> Result<(Func<Insn>, FuncInfo)> {
         let outer = if scope == Scope::Method { std::mem::take(&mut self.envs) } else { Vec::new() };
         let mut env = HashMap::new();
         for c in captured(body) {
@@ -204,10 +209,11 @@ impl<'a> Compiler<'a> {
         if let Err(errs) = bassan::verify(&f) {
             panic!("compiler bug: invalid BASSAN\n{}\n{f}", errs.join("\n"));
         }
-        Ok((f, FuncInfo { nenv, block: scope == Scope::Block }))
+        let nrequired = params.iter().take_while(|p| p.1.is_none()).count() as u32;
+        Ok((f, FuncInfo { nenv, block: scope == Scope::Block, nrequired }))
     }
 
-    fn function_body(&mut self, name: &str, scope: Scope, definee: Definee, params: &[Option<Cst>], locals: &[Cst], body: Option<&'a Node>) -> Result<Func<Insn>> {
+    fn function_body(&mut self, name: &str, scope: Scope, definee: Definee, params: &[Param<'a>], locals: &[Cst], body: Option<&'a Node>) -> Result<Func<Insn>> {
         let b = Builder::new(name, 1 + params.len());
         let mut cx = Cx {
             self_v: b.param(0),
@@ -224,14 +230,14 @@ impl<'a> Compiler<'a> {
             retry: None,
         };
         let nil = cx.nil();
-        if let Some(i) = params.iter().position(Option::is_none) {
+        if let Some(i) = params.iter().position(|p| p.0.is_none()) {
             let var = cx.temp();
             let p = cx.b.param(1 + i);
             cx.b.def_var(var, p);
             cx.it = Some(var);
         }
         for &l in locals {
-            let v = match params.iter().position(|&p| p == Some(l)) {
+            let v = match params.iter().position(|p| p.0 == Some(l)) {
                 Some(i) => cx.b.param(1 + i),
                 None => nil,
             };
@@ -244,26 +250,57 @@ impl<'a> Compiler<'a> {
                 }
             }
         }
+        // The default of each optional parameter that was not given, in order.
+        for (i, &(name, default)) in params.iter().enumerate() {
+            let (Some(name), Some(default)) = (name, default) else { continue };
+            let p = cx.b.param(1 + i);
+            let missing = cx.ins(|d| Insn::ArgumentMissing(d, p));
+            let (set, join) = (cx.b.new_block(), cx.b.new_block());
+            cx.b.branch(missing, set, join);
+            cx.b.seal(set);
+            cx.b.switch_to(set);
+            let v = self.expr(&mut cx, default)?;
+            let loc = self.local(&cx, name);
+            self.write(&mut cx, loc, v);
+            cx.b.jump(join);
+            cx.b.seal(join);
+            cx.b.switch_to(join);
+        }
         let v = self.opt(&mut cx, body)?;
         cx.b.ret(v);
         Ok(cx.b.finish())
     }
 
-    /// The parameters of a method or block (`ParametersNode`): only required ones so far.
-    fn required_params(&self, p: &Node) -> Result<Vec<Option<Cst>>> {
+    /// The parameters of a method or block (`ParametersNode`): required ones, then optional ones.
+    fn params(&self, p: &'a Node) -> Result<Vec<Param<'a>>> {
         let Kind::ParametersNode { requireds, optionals, rest, posts, keywords, keyword_rest, block } = &p.kind else {
             return self.unsupported(p, pa::kind_name(&p.kind));
         };
-        if !optionals.is_empty() || rest.is_some() || !posts.is_empty() || !keywords.is_empty() || keyword_rest.is_some() || block.is_some() {
-            return self.unsupported(p, "parameters other than required ones");
+        if rest.is_some() || !posts.is_empty() || !keywords.is_empty() || keyword_rest.is_some() || block.is_some() {
+            return self.unsupported(p, "parameters other than required and optional ones");
         }
-        requireds
-            .iter()
-            .map(|r| match &r.kind {
-                Kind::RequiredParameterNode { name } => Ok(Some(*name)),
-                k => self.unsupported(r, pa::kind_name(k)),
-            })
-            .collect()
+        let mut out = Vec::new();
+        for r in requireds {
+            match &r.kind {
+                Kind::RequiredParameterNode { name } => out.push((Some(*name), None)),
+                k => return self.unsupported(r, pa::kind_name(k)),
+            }
+        }
+        for o in optionals {
+            match &o.kind {
+                Kind::OptionalParameterNode { name, value } => out.push((Some(*name), Some(&**value))),
+                k => return self.unsupported(o, pa::kind_name(k)),
+            }
+        }
+        Ok(out)
+    }
+
+    /// A local variable of the function being compiled.
+    fn local(&self, cx: &Cx, name: Cst) -> Loc {
+        match self.envs.last().unwrap().get(&name) {
+            Some(&index) => Loc::Env(0, index),
+            None => Loc::Ssa(cx.vars[&name]),
+        }
     }
 
     /// Compiles a block literal (`BlockNode`) into a function of its own.
@@ -273,13 +310,13 @@ impl<'a> Compiler<'a> {
             None => Vec::new(),
             Some(Node { kind: Kind::BlockParametersNode { parameters, .. }, .. }) => match parameters.as_deref() {
                 None => Vec::new(),
-                Some(p) => self.required_params(p)?,
+                Some(p) => self.params(p)?,
             },
             Some(Node { kind: Kind::NumberedParametersNode { maximum }, .. }) => (1..=*maximum)
                 .map(|i| locals.iter().copied().find(|&l| self.name(l) == format!("_{i}")).expect("a numbered parameter that is not a local"))
-                .map(Some)
+                .map(|l| (Some(l), None))
                 .collect(),
-            Some(Node { kind: Kind::ItParametersNode, .. }) => vec![None],
+            Some(Node { kind: Kind::ItParametersNode, .. }) => vec![(None, None)],
             Some(p) => return self.unsupported(p, pa::kind_name(&p.kind)),
         };
         let id = self.new_func();
@@ -389,6 +426,11 @@ impl<'a> Compiler<'a> {
                     None => self.unsupported(n, "an Integer literal that is not a Fixnum"),
                 }
             }
+            Kind::SymbolNode { unescaped } => match std::str::from_utf8(unescaped) {
+                Ok(name) => Ok(cx.lit(V::symbol(intern(name)))),
+                Err(_) => self.unsupported(n, "a Symbol that is not UTF-8"),
+            },
+            Kind::CaseNode { predicate, conditions, else_clause } => self.case(cx, predicate.as_deref(), conditions, else_clause.as_deref()),
             Kind::ConstantReadNode { name } => {
                 let name = intern(self.name(*name));
                 Ok(cx.ins(|d| Insn::GetConstant(d, name)))
@@ -536,7 +578,7 @@ impl<'a> Compiler<'a> {
                     return self.unsupported(n, "def with a receiver");
                 }
                 let params = match parameters.as_deref() {
-                    Some(p) => self.required_params(p)?,
+                    Some(p) => self.params(p)?,
                     None => Vec::new(),
                 };
                 let id = self.new_func();
@@ -547,8 +589,9 @@ impl<'a> Compiler<'a> {
                 };
                 let f = self.function(self.name(*name), Scope::Method, Definee::Unknown, &params, locals, body.as_deref())?;
                 self.funcs[id.0 as usize] = Some(f);
-                cx.push(Insn::DefineMethod { class, mid: intern(self.name(*name)), func: id });
-                Ok(cx.nil()) // should be the Symbol of the name
+                let mid = intern(self.name(*name));
+                cx.push(Insn::DefineMethod { class, mid, func: id });
+                Ok(cx.lit(V::symbol(mid)))
             }
             Kind::CallNode { receiver, name, arguments, block, .. } => {
                 if n.flags & pa::CALL_NODE_FLAGS_SAFE_NAVIGATION != 0 {
@@ -627,10 +670,65 @@ impl<'a> Compiler<'a> {
         Ok(cx.b.use_var(tmp))
     }
 
-    /// `while` (`positive`) or `until`.
+    /// `case subject; when a, b then ...; else ...; end` (without a subject: the first true `when`).
+    fn case(&mut self, cx: &mut Cx<'a>, subject: Option<&'a Node>, whens: &'a [Node], els: Option<&'a Node>) -> Result<Value> {
+        let tmp = cx.temp();
+        let subject = match subject {
+            Some(s) => Some(self.expr(cx, s)?),
+            None => None,
+        };
+        let join = cx.b.new_block();
+        for w in whens {
+            let Kind::WhenNode { conditions, statements } = &w.kind else { return self.unsupported(w, pa::kind_name(&w.kind)) };
+            let body = cx.b.new_block();
+            for c in conditions {
+                if matches!(c.kind, Kind::SplatNode { .. }) {
+                    return self.unsupported(c, "when *list");
+                }
+                let v = self.expr(cx, c)?;
+                let test = match subject {
+                    Some(s) => self.send(cx, v, intern("==="), &[s], false, false, None),
+                    None => v,
+                };
+                let next = cx.b.new_block();
+                cx.b.branch(test, body, next);
+                cx.b.seal(next);
+                cx.b.switch_to(next);
+            }
+            let no_match = cx.b.current();
+            cx.b.seal(body);
+            cx.b.switch_to(body);
+            let v = self.opt(cx, statements.as_deref())?;
+            cx.b.def_var(tmp, v);
+            cx.b.jump(join);
+            cx.b.switch_to(no_match);
+        }
+        let v = self.opt(cx, els)?;
+        cx.b.def_var(tmp, v);
+        cx.b.jump(join);
+        cx.b.seal(join);
+        cx.b.switch_to(join);
+        Ok(cx.b.use_var(tmp))
+    }
+
+    /// `while` (`positive`) or `until`; `begin ... end while` runs the body first.
     fn while_(&mut self, cx: &mut Cx<'a>, n: &Node, pred: &'a Node, body: Option<&'a Node>, positive: bool) -> Result<Value> {
         if n.flags & pa::LOOP_FLAGS_BEGIN_MODIFIER != 0 {
-            return self.unsupported(n, "begin ... end while");
+            let (body_b, head, exit) = (cx.b.new_block(), cx.b.new_block(), cx.b.new_block());
+            cx.b.jump(body_b);
+            cx.b.switch_to(body_b);
+            cx.loops.push((head, exit));
+            self.opt(cx, body)?;
+            cx.loops.pop();
+            cx.b.jump(head);
+            cx.b.seal(head);
+            cx.b.switch_to(head);
+            let c = self.expr(cx, pred)?;
+            if positive { cx.b.branch(c, body_b, exit) } else { cx.b.branch(c, exit, body_b) }
+            cx.b.seal(body_b);
+            cx.b.seal(exit);
+            cx.b.switch_to(exit);
+            return Ok(cx.nil());
         }
         let (head, body_b, exit) = (cx.b.new_block(), cx.b.new_block(), cx.b.new_block());
         cx.b.jump(head);

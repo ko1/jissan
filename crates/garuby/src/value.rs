@@ -2,6 +2,8 @@
 //! true, false and the main object.  Heap objects come with the runtime; until then a class and
 //! an exception are an index into a table of the VM, tagged as an immediate.
 
+use crate::insn::Sym;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Value(u64);
 
@@ -10,7 +12,7 @@ pub struct Value(u64);
 pub struct ClassId(pub u32);
 
 /// The classes that exist at boot: (name, superclass).  `ClassId(i)` is entry `i`.
-pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 19] = [
+pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 20] = [
     ("Object", None),
     ("Class", Some(ClassId::OBJECT)),
     ("Integer", Some(ClassId::OBJECT)),
@@ -31,6 +33,7 @@ pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 19] = [
     ("LocalJumpError", Some(ClassId::STANDARD_ERROR)),
     // A `break` or `return` out of a block on its way (vm.rs `Jump`).  No `rescue` matches it.
     ("<jump>", None),
+    ("Symbol", Some(ClassId::OBJECT)),
 ];
 
 impl ClassId {
@@ -53,6 +56,7 @@ impl ClassId {
     pub const ZERO_DIVISION_ERROR: ClassId = ClassId(16);
     pub const LOCAL_JUMP_ERROR: ClassId = ClassId(17);
     pub const JUMP: ClassId = ClassId(18);
+    pub const SYMBOL: ClassId = ClassId(19);
 }
 
 pub enum Kind {
@@ -64,10 +68,14 @@ pub enum Kind {
     Class(ClassId),
     /// An index into the VM's exception table.
     Exception(u32),
+    Symbol(Sym),
+    /// An optional argument that was not given (never a Ruby value).
+    Undef,
 }
 
 const TAG_CLASS: u64 = 0x2c;
 const TAG_EXCEPTION: u64 = 0x3c;
+const TAG_SYMBOL: u64 = 0x0c;
 
 impl Value {
     pub const FALSE: Value = Value(0x00);
@@ -75,6 +83,8 @@ impl Value {
     pub const TRUE: Value = Value(0x14);
     /// The top-level `self`, an immediate until there are heap objects.
     pub const MAIN: Value = Value(0x24);
+    /// What an optional parameter holds before its default is evaluated.
+    pub const UNDEF: Value = Value(0x34);
 
     pub const FIXNUM_MAX: i64 = (1 << 62) - 1;
     pub const FIXNUM_MIN: i64 = -(1 << 62);
@@ -85,6 +95,7 @@ impl Value {
     pub fn bool(b: bool) -> Value { if b { Value::TRUE } else { Value::FALSE } }
     pub const fn class(id: ClassId) -> Value { Value((id.0 as u64) << 8 | TAG_CLASS) }
     pub fn exception(index: u32) -> Value { Value((index as u64) << 8 | TAG_EXCEPTION) }
+    pub fn symbol(s: Sym) -> Value { Value((s.0 as u64) << 8 | TAG_SYMBOL) }
 
     pub fn is_fixnum(self) -> bool { self.0 & 1 == 1 }
     pub fn both_fixnum(self, o: Value) -> bool { self.0 & o.0 & 1 == 1 }
@@ -123,10 +134,12 @@ impl Value {
         match self.0 & 0xff {
             TAG_CLASS => Kind::Class(ClassId((self.0 >> 8) as u32)),
             TAG_EXCEPTION => Kind::Exception((self.0 >> 8) as u32),
+            TAG_SYMBOL => Kind::Symbol(Sym((self.0 >> 8) as u32)),
             _ => match self {
                 Value::NIL => Kind::Nil,
                 Value::TRUE => Kind::True,
                 Value::FALSE => Kind::False,
+                Value::UNDEF => Kind::Undef,
                 _ => Kind::Main,
             },
         }
@@ -142,6 +155,20 @@ impl Value {
             Kind::Class(c) => BUILTIN_CLASSES.get(c.0 as usize).map_or_else(|| format!("class#{}", c.0), |c| c.0.to_string()),
             Kind::Main => "main".into(),
             Kind::Exception(i) => format!("exception#{i}"),
+            Kind::Symbol(s) => symbol_inspect(&s.name()),
+            Kind::Undef => "undef".into(),
         }
     }
+}
+
+/// `:name`, quoted when the name is not an identifier or an operator.
+pub fn symbol_inspect(name: &str) -> String {
+    const OPERATORS: [&str; 27] =
+        ["+", "-", "*", "/", "%", "**", "==", "!=", "<", "<=", ">", ">=", "<=>", "===", "=~", "!~", "!", "~", "+@", "-@", "[]", "[]=", "<<", ">>", "&", "|", "^"];
+    let ident = |s: &str| {
+        let s = s.strip_prefix("@@").or_else(|| s.strip_prefix('@')).or_else(|| s.strip_prefix('$')).unwrap_or(s);
+        let body = s.strip_suffix(['?', '!', '=']).unwrap_or(s);
+        !body.is_empty() && !body.starts_with(|c: char| c.is_ascii_digit()) && body.chars().all(|c| c.is_alphanumeric() || c == '_')
+    };
+    if ident(name) || OPERATORS.contains(&name) { format!(":{name}") } else { format!(":{name:?}") }
 }
