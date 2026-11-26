@@ -23,16 +23,23 @@ cargo test
 
 ## What runs
 
-A small subset, to try the design: Fixnum arithmetic and comparison, `nil` / `true` / `false`,
-local and global variables, constants, `if` / `unless` / `while` / `until` / `break` / `next` /
-`&&` / `||` / `!` / `return`, `def` with required parameters, method calls without blocks,
-`puts` and `p`, exceptions (`rescue` / `else` / `ensure` / `retry`), class definitions with
-methods (reopening built-in classes too), blocks (`yield`, captured variables, `break` / `next` /
-`return` in blocks, `it` and `_1`) and the iterators of Integer (`times`, `upto`, `downto`).
+A subset without heap objects, to try the design:
 
-Not yet: heap objects (String, Array, instances of user classes, ...) and therefore the GC,
-Proc, Bignum, Float.  Exception objects and classes are entries of VM tables for now, so the
-only instances a user class can have are exceptions.
+* Fixnum arithmetic and comparison, `nil` / `true` / `false`, Symbols
+* local and global variables, constants, `||=` / `&&=`
+* `if` / `unless` / `case` / `while` / `until` / `begin ... end while` / `break` / `next` /
+  `&&` / `||` / `!` / `return`
+* `def` with required and optional parameters, `def self.x`, method calls, `super`
+* classes (reopening built-in ones too), modules and `include`
+* blocks: `yield`, `block_given?`, captured variables, `break` / `next` / `return` in blocks,
+  `it` and `_1`; `times`, `upto`, `downto`, `loop`, `tap`, `then`
+* exceptions: `rescue` / `else` / `ensure` / `retry`, the built-in exception classes and
+  subclasses of them; an uncaught exception prints its backtrace as CRuby does
+* `puts` and `p`
+
+Not yet: heap objects (String, Array, Hash, instances of user classes, ...) and therefore the
+GC, Proc, Bignum, Float.  Exception objects are entries of a VM table for now, so the only
+instances a user class can have are exceptions.  See [docs/todo.md](docs/todo.md).
 
 The interpreter does not walk BASSAN: each function is lowered once to a linear code
 (`src/code.rs`; `--dump-code` prints it).

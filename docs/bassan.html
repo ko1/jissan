@@ -76,7 +76,7 @@ figure { margin: 0; }
 <header>
   <h1>BASSAN 命令リファレンス</h1>
   <p>BASSAN（Bytecode As Static Single Assignment Notation）は garuby が実行する SSA 形式のバイトコードです。このページは、いま実装されている命令と表記をまとめたものです。命令名は暫定で、変更の相談用に書いています。</p>
-  <div class="meta">jissan commit 69f1b1b (2026-11-26) / terminator 4 種 + 命令 27 種 /<span class="mono">garuby --dump prog.rb</span> で実物を表示</div>
+  <div class="meta">jissan commit 7a9f37f (2026-11-26) / terminator 5 種 + 命令 31 種 /<span class="mono">garuby --dump prog.rb</span> で実物を表示</div>
 </header>
 
 <section id="shape">
@@ -100,6 +100,7 @@ figure { margin: 0; }
     <tr><td class="name">branch</td><td class="form">branch v4, b1, b2(v0)</td><td>v4 が真なら 1 つ目、偽なら 2 つ目へ。garuby では <code>nil</code> と <code>false</code> だけが偽。行き先ごとに引数を持てる。</td></tr>
     <tr><td class="name">return</td><td class="form">return v12</td><td>関数の戻り値として v12 を返す。</td></tr>
     <tr><td class="name">（try）</td><td class="form">v9 = send :/, v1, [v2] -> b4, rescue b3</td><td>命令を 1 つ実行し、普通に終われば b4、例外が出れば handler の b3 へ。<code>-&gt;</code> の左は 3 章の命令そのもの。詳しくは 5 章。</td></tr>
+    <tr><td class="name">unreachable</td><td class="form">unreachable</td><td>ここには来ない。戻らない命令（<code>raise</code>、<code>break</code>、<code>nonlocal_return</code>）の後ろに置く。</td></tr>
   </table></div>
 </section>
 
@@ -109,7 +110,7 @@ figure { margin: 0; }
   <p><strong>演算子命令の名前は記号の名前で、YARV の <code>opt_*</code> と同じにします。</strong>何をするかはレシーバのオブジェクトが決めるので、<code>add</code> のような操作の名前は付けません。<code>+</code> plus、<code>-</code> minus、<code>*</code> mult、<code>&lt;</code> lt、<code>&lt;=</code> le、<code>&gt;</code> gt、<code>&gt;=</code> ge、<code>==</code> eq、<code>/</code> div、<code>%</code> mod、<code>!=</code> neq、<code>!</code> not。今後足すものも YARV に合わせます（<code>&lt;&lt;</code> ltlt、<code>[]</code> aref）。</p>
   <div class="scroll"><table>
     <tr><th>名前</th><th>書式</th><th>意味</th><th>メソッド呼び出し</th><th>例外</th></tr>
-    <tr><td class="name">lit</td><td class="form">v3 = lit 2</td><td>リテラル（即値）を置く。いまは Fixnum、<code>nil</code>、<code>true</code>、<code>false</code>、組み込みクラス。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+    <tr><td class="name">lit</td><td class="form">v3 = lit 2</td><td>リテラル（即値）を置く。いまは Fixnum、<code>nil</code>、<code>true</code>、<code>false</code>、Symbol、組み込みクラス。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
     <tr><td class="name">plus</td><td class="form">v11 = plus v7, v10</td><td rowspan="5">両方 Fixnum で桁あふれしなければ、その場で計算。それ以外は <code>+</code> / <code>-</code> / <code>*</code> の send と同じ。</td><td rowspan="5"><span class="tag yes">遅い経路で</span></td><td rowspan="5"><span class="tag yes">遅い経路で</span></td></tr>
     <tr><td class="name">minus</td><td class="form">v6 = minus v1, v5</td></tr>
     <tr><td class="name">mult</td><td class="form">v2 = mult v0, v1</td></tr>
@@ -129,8 +130,12 @@ figure { margin: 0; }
     <tr><td class="name">set_local</td><td class="form">set_local 1, 1, v4</td><td>環境の変数に書く。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
     <tr><td class="name">break</td><td class="form">break v3</td><td>ブロックの中の <code>break v3</code>。ブロックを渡した <code>send</code> が <code class="v">v3</code> を返す。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">必ず（内部用）</span></td></tr>
     <tr><td class="name">nonlocal_return</td><td class="form">nonlocal_return v3</td><td>ブロックの中の <code>return v3</code>。ブロックを書いたメソッドが <code class="v">v3</code> を返す。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">必ず（内部用）</span></td></tr>
+    <tr><td class="name">super</td><td class="form">v4 = super [v1]</td><td><code>super(v1)</code>。いまのメソッドと同じ名前のメソッドを、そのメソッドの定義元より後ろの ancestors から探して <code>self</code> に呼ぶ。ブロックリテラルが無ければメソッドのブロックを渡す。引数なしの <code>super</code> はコンパイラが仮引数を並べる。</td><td><span class="tag yes">する</span></td><td><span class="tag yes">出る</span></td></tr>
+    <tr><td class="name">argument_missing</td><td class="form">v5 = argument_missing v2</td><td>省略可能引数 <code class="v">v2</code> が渡されなかったか。関数の先頭で、渡されなかった引数に既定値を入れるのに使う。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
     <tr><td class="name">define_method</td><td class="form">define_method v2, :fib, func1</td><td><code>func1</code> をクラス <code class="v">v2</code> のメソッド <code>fib</code> として登録する。トップレベルでは Object、クラス本体ではそのクラス（<code>self</code>）。結果の値は無い。全 inline cache を無効にする。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+    <tr><td class="name">define_singleton_method</td><td class="form">define_singleton_method v0, :make, func3</td><td><code>def self.make</code>。クラス <code class="v">v0</code> の特異クラスにメソッドを定義する。すべてのクラスとモジュールが特異クラスを持つ。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
     <tr><td class="name">define_class</td><td class="form">v5 = define_class :Foo, v4, func2</td><td>クラス <code>Foo</code> を開く（無ければ <code class="v">v4</code> を親にして作る。親の指定が無いときは <code>nil</code>）。クラスを <code>self</code> にして本体 <code>func2</code> を実行し、その値が結果。</td><td><span class="tag yes">本体を実行</span></td><td><span class="tag yes">出る</span></td></tr>
+    <tr><td class="name">define_module</td><td class="form">v5 = define_module :M, v4, func2</td><td><code>module M</code>。<code>define_class</code> と同じで、開くのがモジュール（<code class="v">v4</code> は使わない <code>nil</code>）。線形コードでは <code>define_class</code> の表に印を付けている。</td><td><span class="tag yes">本体を実行</span></td><td><span class="tag yes">出る</span></td></tr>
     <tr><td class="name">get_constant</td><td class="form">v11 = get_constant :ZeroDivisionError</td><td>定数の値を読む。無ければ <code>NameError</code>。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">出る</span></td></tr>
     <tr><td class="name">set_constant</td><td class="form">set_constant :Limit, v3</td><td>定数に代入する。結果の値は無い。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
     <tr><td class="name">get_global</td><td class="form">v3 = get_global :$x</td><td>グローバル変数を読む。未代入なら <code>nil</code>。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
@@ -138,7 +143,7 @@ figure { margin: 0; }
     <tr><td class="name">raise</td><td class="form">raise v5</td><td>例外オブジェクト（または例外クラスの新しいインスタンス）を投げる。結果の値は無い。捕まえ直した例外の再送出に使う。Ruby の <code>raise</code> はメソッドなので <code>send :raise</code> になる。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">必ず</span></td></tr>
   </table></div>
   <div class="note">
-    いまの実装の穴: 演算子命令は、Integer の該当メソッドが再定義されると速い経路を使わなくなります（フラグ 1 個を毎回確認）。Fixnum の桁あふれは Bignum が無いので <code>NotImplementedError</code> になります。<code>def</code> 式の値は本来 Symbol ですが、<code>define_method</code> の後に <code>lit nil</code> を置いています。<code>send</code> の末尾に <code>vcall</code> と付くのは、ソースが引数も括弧もない名前だけの呼び出しという印で、メソッドが無いときの例外が <code>NameError</code> になります。
+    いまの実装の穴: 演算子命令は、Integer の該当メソッドが再定義されると速い経路を使わなくなります（フラグ 1 個を毎回確認）。Fixnum の桁あふれは Bignum が無いので <code>NotImplementedError</code> になります。<code>def</code> 式の値はメソッド名の Symbol（<code>define_method</code> の後の <code>lit :fib</code>）です。<code>send</code> の末尾に <code>vcall</code> と付くのは、ソースが引数も括弧もない名前だけの呼び出しという印で、メソッドが無いときの例外が <code>NameError</code> になります。
   </div>
   <p>「遅い経路」は、<code>-@</code> や <code>&lt;=&gt;</code> のように専用命令の無い演算子と同じく、メソッド探索を通ります。</p>
 </section>
@@ -326,6 +331,7 @@ func block in sum_to
   <h2>7. builder / verifier / liveness</h2>
   <h3>builder（変数から SSA を作る）</h3>
   <p>コンパイラは <code>def_var(var, value)</code> と <code>use_var(var)</code> で変数を読み書きするだけです。block パラメータは builder が必要な所に足します（Braun らの方式。支配木の計算は不要）。block への入り口が出そろったら <code>seal(block)</code> を呼ぶのが約束です。<code>finish()</code> は、届かない block と「いつも同じ値を運ぶだけのパラメータ」を消し、block と値の番号を詰め直します。</p>
+  <p><strong>行番号</strong>: <code>set_line(line)</code> で設定した行が、その後に出す命令と terminator に付きます（<code>BlockData::lines</code>、言語に依らない debug 情報）。garuby はこれを線形コードの命令ごとの行に引き継ぎ、捕まえられなかった例外の backtrace を CRuby と同じ形で出します。</p>
   <h3>verifier が見ること</h3>
   <ul>
     <li>jump / branch の行き先が存在し、入口 block ではないこと</li>
