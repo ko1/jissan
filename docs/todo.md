@@ -1,5 +1,11 @@
 # TODO
 
+- **user 依頼（2026-11-27）** `[P1][M]`: 「テスト中の異常な待ちは生産性を下げるので注意してください」
+  - 観測（2026-11-27、core-1 の agent のログ）: 1 機能ごとに関門を全部回して 28〜41 分（`make test` 6.5〜15 分、`make test STRESS=1` 17〜26 分）。約 2 時間半の作業のうち 2 時間強が関門の待ち。開発機は別 session の負荷で load 25〜30（16 コア）
+  - 原因の候補（どれがどれだけかは未計測）: (1) STRESS の全体を commit ごとに回した、(2) ハングするテストが timeout まで待つ（通常 4〜5 本 × 15 秒、STRESS 7 本 × 120 秒: `puts_recursive_array`、`range_huge_walk2_1125`、`range_minmax`、`range_minmax_endless`、`array_1124c`、`array_join_recursive`、`deep_nested_eq_stack_1124` など）、(3) `JOBS ?= 2`（16 コア）、(4) 落ちたテストのコアダンプを apport が処理する
+  - 済み: 関門の回し方を CLAUDE.md に書いた（commit ごとは触った範囲、全体と STRESS はまとめて 1 回）
+  - 残り: ハングする既知のテストを `SKIP_LIST` に入れるか STRESS の timeout を縮める。`JOBS` を上げた効果を測る。ハングそのもの（再帰した Array の `puts` / `join`、大きい Range）を直す
+
 積み残しの課題。分類ごとに、優先度順（P1 が先）。
 計測の記録は `~/ruby/src/trials/`、案の採否は `~/ruby/src/ideas/` にある。
 
