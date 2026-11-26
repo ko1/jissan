@@ -9,3 +9,6 @@ edition = "2024"
 
 [profile.release]
 debug = 1
+# one unit and LTO: the interpreter loop calls small functions of bassan (other crate)
+lto = true
+codegen-units = 1

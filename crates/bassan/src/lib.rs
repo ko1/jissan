@@ -36,9 +36,11 @@ pub struct Value(pub u32);
 pub struct Block(pub u32);
 
 impl Value {
+    #[inline]
     pub fn index(self) -> usize { self.0 as usize }
 }
 impl Block {
+    #[inline]
     pub fn index(self) -> usize { self.0 as usize }
 }
 impl fmt::Display for Value {
@@ -62,6 +64,7 @@ pub struct ArgList {
 }
 
 impl ArgList {
+    #[inline]
     pub fn get(self, pool: &[Value]) -> &[Value] {
         &pool[self.start as usize..(self.start + self.len) as usize]
     }
