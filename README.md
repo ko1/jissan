@@ -2,6 +2,9 @@
 
 A Ruby implementation on an SSA-based register VM, in Rust.  Design: [docs/design.md](docs/design.md).
 
+BASSAN instruction reference: [docs/bassan.html](docs/bassan.html), published at
+https://claude.ai/artifact/AvPkGzbZbzpiRVoGPetK3T (republish it when instructions change).
+
 | crate | what |
 |---|---|
 | `crates/bassan` | BASSAN, the SSA bytecode: functions, blocks with parameters, builder (variables to SSA), verifier, liveness, disassembler.  No `unsafe`. |
