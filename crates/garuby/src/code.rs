@@ -10,7 +10,7 @@
 //!   the instruction raises.
 
 use crate::compile::FuncInfo;
-use crate::insn::{BinaryOp, BlockArg, DefinedType, FuncId, Insn, Sym};
+use crate::insn::{BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, Sym};
 use crate::value::Value as V;
 use bassan::{ArgList, Edge, Func, Term};
 use std::fmt;
@@ -55,8 +55,10 @@ pub enum Op {
     SetGlobal(Sym, u32),
     Raise(u32),
     /// (destination, start and length of the arguments in the function's pool, the last one is
-    /// the keyword arguments' Hash)
-    InvokeBlock(u32, u32, u32, bool),
+    /// the keyword arguments' Hash; the only argument is an Array of the arguments)
+    InvokeBlock(u32, u32, u32, bool, bool),
+    /// (destination, target, pattern Array, how)
+    CheckMatch(u32, u32, u32, CheckMatchType),
     BlockGiven(u32),
     /// (destination, what, the receiver, name)
     Defined(u32, DefinedType, u32, Sym),
@@ -357,8 +359,8 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
         }
         Insn::DefineMethod { class, mid, func, singleton: false } => Op::DefineMethod(class.0, mid, func),
         Insn::DefineMethod { class, mid, func, singleton: true } => Op::DefineSingletonMethod(class.0, mid, func),
-        Insn::Super { dst, args, cache, block } => {
-            tables.sites[cache as usize] = Some(SendSite { mid: Sym(0), args, vcall: false, block: SiteBlock::of(block), splat: false, kw: false });
+        Insn::Super { dst, args, cache, block, splat, kw } => {
+            tables.sites[cache as usize] = Some(SendSite { mid: Sym(0), args, vcall: false, block: SiteBlock::of(block), splat, kw });
             Op::Super(dst.0, cache)
         }
         Insn::DefineClass { dst, name, superclass, body, module, under } => {
@@ -373,7 +375,8 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
         Insn::SetConstantIn(scope, name, v) => Op::SetConstantIn(scope.0, name, v.0),
         Insn::GetGlobal(d, name) => Op::GetGlobal(d.0, name),
         Insn::SetGlobal(name, v) => Op::SetGlobal(name, v.0),
-        Insn::InvokeBlock(d, args, kw) => Op::InvokeBlock(d.0, args.start, args.len, kw),
+        Insn::InvokeBlock(d, args, kw, splat) => Op::InvokeBlock(d.0, args.start, args.len, kw, splat),
+        Insn::CheckMatch { dst, target, pattern, kind } => Op::CheckMatch(dst.0, target.0, pattern.0, kind),
         Insn::BlockGiven(d) => Op::BlockGiven(d.0),
         Insn::Defined { dst, what, name, recv } => Op::Defined(dst.0, what, recv.0, name),
         Insn::GetLocal(d, env, hops, index) => Op::GetLocal(d.0, env.0, pack(hops, index)),
@@ -441,7 +444,8 @@ impl fmt::Display for Code {
                 Op::SetConstantIn(scope, name, v) => write!(f, "set_constant_in v{scope}, :{}, v{v}", name.name())?,
                 Op::GetGlobal(d, name) => write!(f, "v{d} = get_global :{}", name.name())?,
                 Op::SetGlobal(name, v) => write!(f, "set_global :{}, v{v}", name.name())?,
-                Op::InvokeBlock(d, start, len, kw) => write!(f, "v{d} = invoke_block pool[{start}..{}]{}", start + len, if kw { " keywords" } else { "" })?,
+                Op::InvokeBlock(d, start, len, kw, splat) => write!(f, "v{d} = invoke_block {}pool[{start}..{}]{}", if splat { "*" } else { "" }, start + len, if kw { " keywords" } else { "" })?,
+                Op::CheckMatch(d, t, p, kind) => write!(f, "v{d} = checkmatch v{t}, v{p}, {}, array", kind.name())?,
                 Op::BlockGiven(d) => write!(f, "v{d} = block_given")?,
                 Op::Defined(d, what, recv, name) => write!(f, "v{d} = defined {}, v{recv}, :{}", what.name(), name.name())?,
                 Op::GetLocal(d, env, p) => write!(f, "v{d} = get_local v{env}, {}, {}", p >> 24, p & 0xff_ffff)?,

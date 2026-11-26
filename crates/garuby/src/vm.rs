@@ -23,7 +23,7 @@
 use crate::code::{Op, SiteBlock};
 use crate::compile::Program;
 use crate::heap::{Body, ExceptionData, Heap, Jump, Object, Place, ProcData};
-use crate::insn::{BinaryOp, DefinedType, FuncId, Sym, intern};
+use crate::insn::{BinaryOp, CheckMatchType, DefinedType, FuncId, Sym, intern};
 use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
 use std::collections::HashMap;
 use std::io::Write;
@@ -1092,20 +1092,16 @@ impl<'p> Vm<'p> {
             SiteBlock::None => (pass, false),
         };
         // The receiver and the arguments go to the callee's frame (a builtin's `Args`).
-        let argc = if splat {
-            let elems = self.array(self.regs[base + args[0].index()]).expect("a splat that is not an Array").clone();
-            self.reserve(top + 1 + elems.len());
-            self.regs[top + 1..top + 1 + elems.len()].copy_from_slice(&elems);
-            elems.len()
+        let v = if splat {
+            self.invoke_splat(m, recv, self.regs[base + args[0].index()], blk, kw, top)
         } else {
             self.reserve(top + 1 + args.len());
             for (i, a) in args.iter().enumerate() {
                 self.regs[top + 1 + i] = self.regs[base + a.index()];
             }
-            args.len()
+            self.regs[top] = recv;
+            self.invoke(m, Args { at: top, argc: args.len(), blk, kw })
         };
-        self.regs[top] = recv;
-        let v = self.invoke(m, Args { at: top, argc, blk, kw });
         if !pushed {
             return v;
         }
@@ -1115,6 +1111,61 @@ impl<'p> Vm<'p> {
             Err(e) if e.jump.is_some_and(|j| j.is_break && j.tag == blk as usize) => Ok(e.jump.unwrap().value),
             v => v,
         }
+    }
+
+    /// `f(*a)`: calls `m` with the elements of the Array `arr` as the arguments (an empty `**h`
+    /// passes nothing).  Not inlined into `call_site`: it cost fib instructions a call.
+    #[inline(never)]
+    fn invoke_splat(&mut self, m: Method, recv: Value, arr: Value, blk: Blk, kw: bool, top: usize) -> Result {
+        let elems = self.array(arr).expect("a splat that is not an Array");
+        let mut n = elems.len();
+        let mut kw = kw && n > 0;
+        if kw && self.hash(elems[n - 1]).is_some_and(|h| h.is_empty()) {
+            n -= 1;
+            kw = false;
+        }
+        self.reserve(top + 1 + n);
+        let elems = self.array(arr).unwrap()[..n].to_vec();
+        self.regs[top + 1..top + 1 + n].copy_from_slice(&elems);
+        self.regs[top] = recv;
+        self.invoke(m, Args { at: top, argc: n, blk, kw })
+    }
+
+    /// `yield *a`: the elements of the Array `arr` are the arguments (an empty `**h` passes nothing).
+    #[cold]
+    #[inline(never)]
+    fn invoke_block_splat(&mut self, arr: Value, kw: bool, blk: Blk, top: usize) -> Result {
+        let mut argv = self.array(arr).expect("a splat that is not an Array").clone();
+        let mut kw = kw && !argv.is_empty();
+        if kw && self.hash(*argv.last().unwrap()).is_some_and(|h| h.is_empty()) {
+            argv.pop();
+            kw = false;
+        }
+        self.invoke_block(blk, &argv, kw, NO_BLOCK, top)
+    }
+
+    /// `checkmatch` of an Array: an element matches `target` (registers of the frame at `base`).
+    #[cold]
+    #[inline(never)]
+    fn check_match(&mut self, kind: CheckMatchType, target: usize, pattern: usize, top: usize) -> Result {
+        let mut i = 0;
+        // The Array and the target are read from their registers after each `===`.
+        while let Some(&e) = self.array(self.regs[pattern]).unwrap().get(i) {
+            let hit = match kind {
+                CheckMatchType::When => e.truthy(),
+                _ => {
+                    if kind == CheckMatchType::Rescue && !matches!(e.kind(), Kind::Class(_)) {
+                        return err(ClassId::TYPE_ERROR, "class or module required for rescue clause");
+                    }
+                    self.send(e, intern("==="), &[self.regs[target]], top)?.truthy()
+                }
+            };
+            if hit {
+                return Ok(Value::TRUE);
+            }
+            i += 1;
+        }
+        Ok(Value::FALSE)
     }
 
     // --- the interpreter
@@ -1292,9 +1343,10 @@ impl<'p> Vm<'p> {
                 let s = prog.sites[site as usize];
                 let r = reg!(0);
                 let m = self.find_super(r, fr.method)?;
-                (d, self.call_site(m, r, s.args.get(pool), s.block, fr.blk, base, top, fr, false, false)?)
+                (d, self.call_site(m, r, s.args.get(pool), s.block, fr.blk, base, top, fr, s.splat, s.kw)?)
             }
-            Op::InvokeBlock(d, start, len, kw) => {
+            Op::InvokeBlock(d, start, _, kw, true) => (d, self.invoke_block_splat(reg!(pool[start as usize].0), kw, fr.blk, top)?),
+            Op::InvokeBlock(d, start, len, kw, false) => {
                 let mut argv = std::mem::take(&mut self.scratch);
                 argv.clear();
                 argv.extend(pool[start as usize..(start + len) as usize].iter().map(|a| reg!(a.0)));
@@ -1303,6 +1355,7 @@ impl<'p> Vm<'p> {
                 (d, v?)
             }
             Op::BlockGiven(d) => (d, Value::bool(fr.blk != NO_BLOCK)),
+            Op::CheckMatch(d, t, p, kind) => (d, self.check_match(kind, base + t as usize, base + p as usize, top)?),
             Op::Defined(d, what, recv, name) => (d, Value::bool(self.defined(what, reg!(recv), name, fr))),
             Op::Break(v) => return jump(true, fr.own as usize, reg!(v)),
             Op::NonlocalReturn(v) => {
