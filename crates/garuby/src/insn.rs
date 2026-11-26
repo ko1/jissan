@@ -129,11 +129,16 @@ pub enum Insn {
     Break(Value),
     /// `return v` in a block: the method the block is in returns `v`.
     NonlocalReturn(Value),
-    /// Defines the method `mid` of the class `class`.
-    DefineMethod { class: Value, mid: Sym, func: FuncId },
+    /// Defines the method `mid` of the class `class`; `singleton`: of its singleton class
+    /// (`def self.mid` in a class body).
+    DefineMethod { class: Value, mid: Sym, func: FuncId, singleton: bool },
     /// Opens the class `name` (creating it under `superclass`, which is nil if none is given)
-    /// and runs `body` with the class as `self`; the value is the body's.
-    DefineClass { dst: Value, name: Sym, superclass: Value, body: FuncId },
+    /// and runs `body` with the class as `self`; the value is the body's.  `module`: a module.
+    DefineClass { dst: Value, name: Sym, superclass: Value, body: FuncId, module: bool },
+    /// `dst = super(args...) { block }`: the method of the same name after the current one's
+    /// owner, on `self`.  Without a block literal it passes the method's block.  `cache` is the
+    /// index of its call site, as for `Send`.
+    Super { dst: Value, args: ArgList, cache: u32, block: Option<FuncId> },
     /// The value of the constant `name` (NameError if there is none).
     GetConstant(Value, Sym),
     SetConstant(Sym, Value),
@@ -150,14 +155,14 @@ impl Inst for Insn {
     fn def(&self) -> Option<Value> {
         match *self {
             Lit(d, _) | Binary(_, d, ..) | Not(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
-            InvokeBlock(d, _) | BlockGiven(d) | GetLocal(d, ..) | ArgumentMissing(d, _) => Some(d),
+            InvokeBlock(d, _) | BlockGiven(d) | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } => Some(d),
             DefineMethod { .. } | SetConstant(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) => None,
         }
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
         match self {
             Lit(d, _) | Binary(_, d, ..) | Not(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
-            InvokeBlock(d, _) | BlockGiven(d) | GetLocal(d, ..) | ArgumentMissing(d, _) => Some(d),
+            InvokeBlock(d, _) | BlockGiven(d) | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } => Some(d),
             DefineMethod { .. } | SetConstant(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) => None,
         }
     }
@@ -169,7 +174,7 @@ impl Inst for Insn {
             }
             Not(_, v) | Send { recv: v, .. } | DefineMethod { class: v, .. } | DefineClass { superclass: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) => f(v),
             SetLocal(_, _, v) | Break(v) | NonlocalReturn(v) | ArgumentMissing(_, v) => f(v),
-            Lit(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | BlockGiven(_) | GetLocal(..) => {}
+            Lit(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | BlockGiven(_) | GetLocal(..) | Super { .. } => {}
         }
     }
     fn operands_mut(&mut self, f: &mut dyn FnMut(&mut Value)) {
@@ -180,18 +185,18 @@ impl Inst for Insn {
             }
             Not(_, v) | Send { recv: v, .. } | DefineMethod { class: v, .. } | DefineClass { superclass: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) => f(v),
             SetLocal(_, _, v) | Break(v) | NonlocalReturn(v) | ArgumentMissing(_, v) => f(v),
-            Lit(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | BlockGiven(_) | GetLocal(..) => {}
+            Lit(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | BlockGiven(_) | GetLocal(..) | Super { .. } => {}
         }
     }
     fn arg_list(&self) -> Option<ArgList> {
         match *self {
-            Send { args, .. } | InvokeBlock(_, args) => Some(args),
+            Send { args, .. } | InvokeBlock(_, args) | Super { args, .. } => Some(args),
             _ => None,
         }
     }
     fn arg_list_mut(&mut self) -> Option<&mut ArgList> {
         match self {
-            Send { args, .. } | InvokeBlock(_, args) => Some(args),
+            Send { args, .. } | InvokeBlock(_, args) | Super { args, .. } => Some(args),
             _ => None,
         }
     }
@@ -215,8 +220,16 @@ impl Inst for Insn {
             ArgumentMissing(d, v) => write!(f, "{d} = argument_missing {v}"),
             Break(v) => write!(f, "break {v}"),
             NonlocalReturn(v) => write!(f, "nonlocal_return {v}"),
-            DefineMethod { class, mid, func } => write!(f, "define_method {class}, :{}, func{}", mid.name(), func.0),
-            DefineClass { dst, name, superclass, body } => write!(f, "{dst} = define_class :{}, {superclass}, func{}", name.name(), body.0),
+            DefineMethod { class, mid, func, singleton } => {
+                write!(f, "define_{}method {class}, :{}, func{}", if singleton { "singleton_" } else { "" }, mid.name(), func.0)
+            }
+            DefineClass { dst, name, superclass, body, module } => {
+                write!(f, "{dst} = define_{} :{}, {superclass}, func{}", if module { "module" } else { "class" }, name.name(), body.0)
+            }
+            Super { dst, args, block, .. } => {
+                write!(f, "{dst} = super {:?}", args.get(pool))?;
+                if let Some(b) = block { write!(f, " block func{}", b.0) } else { Ok(()) }
+            }
             GetConstant(d, name) => write!(f, "{d} = get_constant :{}", name.name()),
             SetConstant(name, v) => write!(f, "set_constant :{}, {v}", name.name()),
             GetGlobal(d, name) => write!(f, "{d} = get_global :{}", name.name()),

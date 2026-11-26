@@ -40,8 +40,8 @@ pub struct Program {
     pub codes: Vec<Code>,
     /// One per send; also the number of inline caches.
     pub sites: Vec<SendSite>,
-    /// (name, body) of each `define_class`.
-    pub class_defs: Vec<(Sym, FuncId)>,
+    /// (name, body, is a module) of each `define_class`.
+    pub class_defs: Vec<(Sym, FuncId, bool)>,
 }
 
 impl std::fmt::Display for Program {
@@ -128,6 +128,8 @@ struct Cx<'a> {
     definee: Definee,
     /// The parameter of a block that uses `it`.
     it: Option<Var>,
+    /// The parameters (for `super` without arguments).
+    params: Vec<Option<Cst>>,
     vars: HashMap<Cst, Var>,
     next_var: u32,
     /// Enclosing `while` loops: (target of `next`, target of `break`).
@@ -221,6 +223,7 @@ impl<'a> Compiler<'a> {
             scope,
             definee,
             it: None,
+            params: params.iter().map(|p| p.0).collect(),
             b,
             vars: HashMap::new(),
             next_var: 0,
@@ -458,7 +461,35 @@ impl<'a> Compiler<'a> {
                 let f = self.function(self.name(*name), Scope::Method, Definee::SelfClass, &[], locals, body.as_deref())?;
                 self.funcs[id.0 as usize] = Some(f);
                 let name = intern(self.name(*name));
-                Ok(cx.ins(|dst| Insn::DefineClass { dst, name, superclass, body: id }))
+                Ok(cx.ins(|dst| Insn::DefineClass { dst, name, superclass, body: id, module: false }))
+            }
+            Kind::ModuleNode { locals, constant_path, body, name } => {
+                if !matches!(constant_path.kind, Kind::ConstantReadNode { .. }) {
+                    return self.unsupported(constant_path, "module with a scoped name (A::B)");
+                }
+                let superclass = cx.nil();
+                let id = self.new_func();
+                let f = self.function(self.name(*name), Scope::Method, Definee::SelfClass, &[], locals, body.as_deref())?;
+                self.funcs[id.0 as usize] = Some(f);
+                let name = intern(self.name(*name));
+                Ok(cx.ins(|dst| Insn::DefineClass { dst, name, superclass, body: id, module: true }))
+            }
+            Kind::SuperNode { arguments, block } => {
+                let args = self.args(cx, arguments.as_deref())?;
+                self.super_(cx, &args, block.as_deref())
+            }
+            Kind::ForwardingSuperNode { block } => {
+                if cx.scope != Scope::Method || cx.definee != Definee::Unknown {
+                    return self.unsupported(n, "super without arguments outside of a method body");
+                }
+                let params = cx.params.clone();
+                let mut args = Vec::new();
+                for p in params {
+                    let Some(p) = p else { return self.unsupported(n, "super without arguments with `it`") };
+                    let loc = self.local(cx, p);
+                    args.push(self.read(cx, loc));
+                }
+                self.super_(cx, &args, block.as_deref())
             }
             Kind::LocalVariableReadNode { name, depth } => {
                 let loc = self.var(cx, n, *name, *depth)?;
@@ -574,23 +605,26 @@ impl<'a> Compiler<'a> {
                 Ok(cx.ins(|d| Insn::InvokeBlock(d, args)))
             }
             Kind::DefNode { name, receiver, parameters, body, locals } => {
-                if receiver.is_some() {
-                    return self.unsupported(n, "def with a receiver");
-                }
+                let singleton = match receiver.as_deref() {
+                    None => false,
+                    Some(Node { kind: Kind::SelfNode, .. }) => true,
+                    Some(r) => return self.unsupported(r, "def with a receiver other than self"),
+                };
                 let params = match parameters.as_deref() {
                     Some(p) => self.params(p)?,
                     None => Vec::new(),
                 };
                 let id = self.new_func();
-                let class = match cx.definee {
-                    Definee::Object => cx.lit(V::class(ClassId::OBJECT)),
-                    Definee::SelfClass => cx.self_v,
-                    Definee::Unknown => return self.unsupported(n, "def inside a method"),
+                let class = match (cx.definee, singleton) {
+                    (Definee::SelfClass, _) => cx.self_v,
+                    (Definee::Object, false) => cx.lit(V::class(ClassId::OBJECT)),
+                    (Definee::Object, true) => return self.unsupported(n, "def self.x at the top level"),
+                    (Definee::Unknown, _) => return self.unsupported(n, "def inside a method"),
                 };
                 let f = self.function(self.name(*name), Scope::Method, Definee::Unknown, &params, locals, body.as_deref())?;
                 self.funcs[id.0 as usize] = Some(f);
                 let mid = intern(self.name(*name));
-                cx.push(Insn::DefineMethod { class, mid, func: id });
+                cx.push(Insn::DefineMethod { class, mid, func: id, singleton });
                 Ok(cx.lit(V::symbol(mid)))
             }
             Kind::CallNode { receiver, name, arguments, block, .. } => {
@@ -668,6 +702,17 @@ impl<'a> Compiler<'a> {
         cx.b.seal(join);
         cx.b.switch_to(join);
         Ok(cx.b.use_var(tmp))
+    }
+
+    fn super_(&mut self, cx: &mut Cx<'a>, args: &[Value], block: Option<&'a Node>) -> Result<Value> {
+        let block = match block {
+            Some(b) => Some(self.block(cx, b)?),
+            None => None,
+        };
+        let args = cx.b.list(args);
+        let cache = self.ncaches;
+        self.ncaches += 1;
+        Ok(cx.ins(|dst| Insn::Super { dst, args, cache, block }))
     }
 
     /// `case subject; when a, b then ...; else ...; end` (without a subject: the first true `when`).

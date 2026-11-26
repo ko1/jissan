@@ -1,0 +1,34 @@
+:base
+:derived
+10
+15
+Derived
+Class
+Base
+#<NoMethodError: undefined method 'nope' for class Integer>
+#<NoMethodError: undefined method 'nope' for class Base>
+1021
+15
+1031
+:a_create
+#<NoMethodError: super: no superclass method 'm' for an instance of D>
+1
+2
+3
+100
+200
+7
+70
+42
+true
+true
+false
+true
+false
+true
+Module
+Class
+Greet
+#<TypeError: superclass must be an instance of Class (given an instance of Module)>
+42
+9

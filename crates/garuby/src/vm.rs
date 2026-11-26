@@ -63,6 +63,8 @@ struct BlockRef {
     outer: Blk,
     /// The base of that method's frame, which `return` in the block leaves.
     home: usize,
+    /// That frame's method (for `super` in the block).
+    method: Option<(ClassId, Sym)>,
 }
 
 /// What a running function knows about its context.
@@ -74,13 +76,16 @@ struct Frame {
     home: usize,
     /// In a block: its own handle (`break` leaves the call it was given to).
     own: Blk,
+    /// The method running (its owner and name, for `super`); `None` in a class body or the top level.
+    method: Option<(ClassId, Sym)>,
 }
 
 type Builtin = fn(&mut Vm, Value, &[Value], Blk) -> Result;
 
 #[derive(Clone, Copy)]
 enum Method {
-    Func(FuncId),
+    /// (function, the class or module it is defined in, its name)
+    Func(FuncId, ClassId, Sym),
     /// (function, arity; -1 takes any number)
     Builtin(Builtin, i32),
 }
@@ -95,7 +100,14 @@ struct Cache {
 
 struct Class {
     name: String,
+    /// For a module: `None`.
     superclass: Option<ClassId>,
+    /// The singleton class (every class and module has one; singleton classes have none).
+    meta: Option<ClassId>,
+    is_module: bool,
+    is_singleton: bool,
+    /// Included modules, the last included first in the method lookup.
+    includes: Vec<ClassId>,
 }
 
 /// An exception object, until there are heap objects.  Never freed.
@@ -106,6 +118,9 @@ struct Exception {
 }
 
 const MAX_DEPTH: usize = 10_000;
+
+/// The owner of a function that is not a method (a class body).
+const NO_CLASS: ClassId = ClassId(u32::MAX);
 
 pub struct Vm<'p> {
     prog: &'p Program,
@@ -131,7 +146,7 @@ pub struct Vm<'p> {
 
 impl<'p> Vm<'p> {
     pub fn new(prog: &'p Program, out: Box<dyn Write>) -> Self {
-        let empty = Cache { serial: 0, class: ClassId::OBJECT, method: Method::Func(FuncId(0)) };
+        let empty = Cache { serial: 0, class: ClassId::OBJECT, method: Method::Func(FuncId(0), ClassId::OBJECT, Sym(0)) };
         let mut vm = Vm {
             prog,
             regs: Vec::new(),
@@ -150,10 +165,18 @@ impl<'p> Vm<'p> {
             out,
         };
         for (i, &(name, superclass)) in BUILTIN_CLASSES.iter().enumerate() {
-            vm.classes.push(Class { name: name.to_string(), superclass });
+            vm.classes.push(Class { name: name.to_string(), superclass, meta: None, is_module: false, is_singleton: false, includes: Vec::new() });
             if !name.starts_with('<') {
                 vm.constants.insert(intern(name), Value::class(ClassId(i as u32)));
             }
+        }
+        // The singleton classes: the superclass of a class's is its superclass's (some come later
+        // in the table, so all are made first).
+        for i in 0..BUILTIN_CLASSES.len() {
+            vm.add_meta(ClassId(i as u32));
+        }
+        for i in 0..BUILTIN_CLASSES.len() {
+            vm.link_meta(ClassId(i as u32));
         }
         vm.define_builtins();
         vm
@@ -164,7 +187,7 @@ impl<'p> Vm<'p> {
         let code = &self.prog.codes[0];
         self.reserve((code.nregs + code.nenv) as usize);
         self.regs[0] = Value::MAIN;
-        let r = self.run(FuncId(0), 0, Frame { blk: NO_BLOCK, home: 0, own: NO_BLOCK });
+        let r = self.run(FuncId(0), 0, Frame { blk: NO_BLOCK, home: 0, own: NO_BLOCK, method: None });
         self.out.flush().ok();
         r.map_err(|e| match e.jump {
             Some(_) => ("LocalJumpError".to_string(), e.msg),
@@ -185,7 +208,7 @@ impl<'p> Vm<'p> {
             Kind::True => ClassId::TRUE_CLASS,
             Kind::False => ClassId::FALSE_CLASS,
             Kind::Main => ClassId::OBJECT,
-            Kind::Class(_) => ClassId::CLASS,
+            Kind::Class(c) => self.classes[c.0 as usize].meta.unwrap_or(ClassId::CLASS),
             Kind::Exception(i) => self.exceptions[i as usize].class,
             Kind::Symbol(_) => ClassId::SYMBOL,
             Kind::Undef => unreachable!("an unset optional argument escaped"),
@@ -194,17 +217,64 @@ impl<'p> Vm<'p> {
 
     fn class_name(&self, c: ClassId) -> &str { &self.classes[c.0 as usize].name }
 
-    /// Is `c` the class `of` or one of its subclasses?
-    fn subclass_of(&self, mut c: ClassId, of: ClassId) -> bool {
-        loop {
-            if c == of {
+    /// The class `c` is, past singleton classes (what `obj.class` returns).
+    fn real_class(&self, mut c: ClassId) -> ClassId {
+        while self.classes[c.0 as usize].is_singleton {
+            c = self.classes[c.0 as usize].superclass.unwrap();
+        }
+        c
+    }
+
+    fn add_meta(&mut self, c: ClassId) {
+        let m = ClassId(self.classes.len() as u32);
+        let name = format!("#<Class:{}>", self.class_name(c));
+        self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new() });
+        self.classes[c.0 as usize].meta = Some(m);
+    }
+
+    /// Sets the superclass of `c`'s singleton class.
+    fn link_meta(&mut self, c: ClassId) {
+        let k = &self.classes[c.0 as usize];
+        let sup = match (k.is_module, k.superclass) {
+            (true, _) => ClassId::MODULE,
+            (false, Some(s)) => self.classes[s.0 as usize].meta.unwrap(),
+            (false, None) => ClassId::CLASS,
+        };
+        let m = k.meta.unwrap();
+        self.classes[m.0 as usize].superclass = Some(sup);
+    }
+
+    fn new_class(&mut self, name: Sym, superclass: Option<ClassId>, is_module: bool) -> ClassId {
+        let c = ClassId(self.classes.len() as u32);
+        self.classes.push(Class { name: name.name(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new() });
+        self.add_meta(c);
+        self.link_meta(c);
+        self.constants.insert(name, Value::class(c));
+        c
+    }
+
+    /// The classes and modules a method is looked up in for an instance of `c`, in order.
+    fn ancestors(&self, c: ClassId) -> Vec<ClassId> {
+        let mut out = Vec::new();
+        let mut class = Some(c);
+        while let Some(c) = class {
+            out.push(c);
+            out.extend(self.classes[c.0 as usize].includes.iter().rev());
+            class = self.classes[c.0 as usize].superclass;
+        }
+        out
+    }
+
+    /// Is `c` the class or module `of`, or does it inherit or include it?
+    fn subclass_of(&self, c: ClassId, of: ClassId) -> bool {
+        let mut class = Some(c);
+        while let Some(c) = class {
+            if c == of || self.classes[c.0 as usize].includes.contains(&of) {
                 return true;
             }
-            match self.classes[c.0 as usize].superclass {
-                Some(s) => c = s,
-                None => return false,
-            }
+            class = self.classes[c.0 as usize].superclass;
         }
+        false
     }
 
     fn inspect(&self, v: Value) -> String {
@@ -253,30 +323,34 @@ impl<'p> Vm<'p> {
         Box::new(RubyError { class, msg, id, jump })
     }
 
+    /// `module name`: the module, new or existing.
+    fn open_module(&mut self, name: Sym) -> Result<ClassId> {
+        match self.constants.get(&name).map(|v| v.kind()) {
+            Some(Kind::Class(c)) if self.classes[c.0 as usize].is_module => Ok(c),
+            Some(_) => err(ClassId::TYPE_ERROR, format!("{} is not a module", name.name())),
+            None => Ok(self.new_class(name, None, true)),
+        }
+    }
+
     /// `class name < superclass` (`superclass` is nil if none was written): the class, new or existing.
     fn open_class(&mut self, name: Sym, superclass: Value) -> Result<ClassId> {
         let sup = match superclass.kind() {
             Kind::Nil => None,
-            Kind::Class(c) => Some(c),
+            Kind::Class(c) if !self.classes[c.0 as usize].is_module => Some(c),
             _ => {
-                let given = self.class_name(self.class_of(superclass));
+                let given = self.class_name(self.real_class(self.class_of(superclass)));
                 return err(ClassId::TYPE_ERROR, format!("superclass must be an instance of Class (given an instance of {given})"));
             }
         };
         match self.constants.get(&name).map(|v| v.kind()) {
-            Some(Kind::Class(c)) => {
+            Some(Kind::Class(c)) if !self.classes[c.0 as usize].is_module => {
                 if sup.is_some() && sup != self.classes[c.0 as usize].superclass {
                     return err(ClassId::TYPE_ERROR, format!("superclass mismatch for class {}", name.name()));
                 }
                 Ok(c)
             }
             Some(_) => err(ClassId::TYPE_ERROR, format!("{} is not a class", name.name())),
-            None => {
-                let c = ClassId(self.classes.len() as u32);
-                self.classes.push(Class { name: name.name(), superclass: Some(sup.unwrap_or(ClassId::OBJECT)) });
-                self.constants.insert(name, Value::class(c));
-                Ok(c)
-            }
+            None => Ok(self.new_class(name, Some(sup.unwrap_or(ClassId::OBJECT)), false)),
         }
     }
 
@@ -287,13 +361,18 @@ impl<'p> Vm<'p> {
             if let Some(&m) = self.methods.get(&(c, mid)) {
                 return Ok(m);
             }
+            for &i in self.classes[c.0 as usize].includes.iter().rev() {
+                if let Some(&m) = self.methods.get(&(i, mid)) {
+                    return Ok(m);
+                }
+            }
             class = self.classes[c.0 as usize].superclass;
         }
         let whom = match recv.kind() {
             Kind::Nil | Kind::True | Kind::False => self.inspect(recv),
             Kind::Main => "main:Object".into(),
             Kind::Class(c) => format!("class {}", self.class_name(c)),
-            _ => format!("an instance of {}", self.class_name(self.class_of(recv))),
+            _ => format!("an instance of {}", self.class_name(self.real_class(self.class_of(recv)))),
         };
         if vcall {
             return err(ClassId::NAME_ERROR, format!("undefined local variable or method '{}' for {whom}", mid.name()));
@@ -317,10 +396,24 @@ impl<'p> Vm<'p> {
         Ok(())
     }
 
+    /// The method `super` in `method` (owner, name) calls on `recv`.
+    fn find_super(&self, recv: Value, method: Option<(ClassId, Sym)>) -> Result<Method> {
+        let Some((owner, mid)) = method else { return err(ClassId::RUNTIME_ERROR, "super called outside of method") };
+        let ancestors = self.ancestors(self.class_of(recv));
+        let after = ancestors.iter().position(|&c| c == owner).map_or(ancestors.len(), |i| i + 1);
+        for &c in &ancestors[after..] {
+            if let Some(&m) = self.methods.get(&(c, mid)) {
+                return Ok(m);
+            }
+        }
+        let whom = self.class_name(self.real_class(self.class_of(recv))).to_string();
+        err(ClassId::NO_METHOD_ERROR, format!("super: no superclass method '{}' for an instance of {whom}", mid.name()))
+    }
+
     /// Calls `m` with arguments that are not in registers; `top` is the first free slot.
     fn call(&mut self, m: Method, recv: Value, args: &[Value], blk: Blk, top: usize) -> Result {
         match m {
-            Method::Func(id) => {
+            Method::Func(id, owner, mid) => {
                 let code = &self.prog.codes[id.0 as usize];
                 Self::check_arity(args.len(), code.nrequired, code.nparams)?;
                 self.reserve(top + (code.nregs + code.nenv) as usize);
@@ -328,7 +421,7 @@ impl<'p> Vm<'p> {
                 self.regs[top + 1..top + 1 + args.len()].copy_from_slice(args);
                 self.regs[top + 1 + args.len()..top + 1 + code.nparams as usize].fill(Value::UNDEF);
                 self.enter()?;
-                let r = self.run(id, top, Frame { blk, home: top, own: NO_BLOCK });
+                let r = self.run(id, top, Frame { blk, home: top, own: NO_BLOCK, method: (owner != NO_CLASS).then_some((owner, mid)) });
                 self.depth -= 1;
                 r
             }
@@ -365,13 +458,63 @@ impl<'p> Vm<'p> {
         }
         self.regs[top + code.nregs as usize] = Value::fixnum(br.env as i64).unwrap();
         self.enter()?;
-        let r = self.run(br.func, top, Frame { blk: br.outer, home: br.home, own: h });
+        let r = self.run(br.func, top, Frame { blk: br.outer, home: br.home, own: h, method: br.method });
         self.depth -= 1;
         r
     }
 
     /// `yield` from a builtin.
     fn yield_block(&mut self, blk: Blk, args: &[Value]) -> Result { self.invoke_block(blk, args, self.builtin_top) }
+
+    /// A call from the frame at `base` (its environment at `env`, its first free slot `top`) of
+    /// `m` on `recv`, with the arguments in the frame's registers `args`, and the block literal
+    /// `block` or else the block `pass`.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn call_site(&mut self, m: Method, recv: Value, args: &[bassan::Value], block: Option<FuncId>, pass: Blk, base: usize, env: usize, top: usize, fr: Frame) -> Result {
+        let blk = match block {
+            Some(func) => {
+                self.blocks.push(BlockRef { func, self_v: self.regs[base], env, outer: fr.blk, home: fr.home, method: fr.method });
+                self.blocks.len() as Blk - 1
+            }
+            None => pass,
+        };
+        let v = match m {
+            Method::Func(callee, owner, mid) => 'call: {
+                // Copy the arguments from the caller's registers into the callee's frame.
+                let cc = &self.prog.codes[callee.0 as usize];
+                if let Err(e) = Self::check_arity(args.len(), cc.nrequired, cc.nparams).and_then(|()| self.enter()) {
+                    break 'call Err(e);
+                }
+                self.reserve(top + (cc.nregs + cc.nenv) as usize);
+                self.regs[top] = recv;
+                for (i, a) in args.iter().enumerate() {
+                    self.regs[top + 1 + i] = self.regs[base + a.index()];
+                }
+                self.regs[top + 1 + args.len()..top + 1 + cc.nparams as usize].fill(Value::UNDEF);
+                let v = self.run(callee, top, Frame { blk, home: top, own: NO_BLOCK, method: Some((owner, mid)) });
+                self.depth -= 1;
+                v
+            }
+            Method::Builtin(..) => {
+                let mut argv = std::mem::take(&mut self.scratch);
+                argv.clear();
+                argv.extend(args.iter().map(|a| self.regs[base + a.index()]));
+                let v = self.call(m, recv, &argv, blk, top);
+                self.scratch = argv;
+                v
+            }
+        };
+        if block.is_none() {
+            return v;
+        }
+        self.blocks.truncate(blk as usize);
+        // `break` in the block: the value of this call.
+        match v {
+            Err(e) if e.jump.is_some_and(|j| j.is_break && j.tag == blk as usize) => Ok(e.jump.unwrap().value),
+            v => v,
+        }
+    }
 
     fn run(&mut self, id: FuncId, base: usize, fr: Frame) -> Result {
         let prog = self.prog;
@@ -457,48 +600,14 @@ impl<'p> Vm<'p> {
                             Err(e) => break 'send Err(e),
                         }
                     };
-                    let args = s.args.get(pool);
-                    let blk = match s.block {
-                        Some(func) => {
-                            self.blocks.push(BlockRef { func, self_v: reg!(0), env, outer: fr.blk, home: fr.home });
-                            self.blocks.len() as Blk - 1
-                        }
-                        None => NO_BLOCK,
-                    };
-                    let v = match m {
-                        Method::Func(callee) => 'call: {
-                            // Copy the arguments from the caller's registers into the callee's frame.
-                            let cc = &prog.codes[callee.0 as usize];
-                            if let Err(e) = Self::check_arity(args.len(), cc.nrequired, cc.nparams).and_then(|()| self.enter()) {
-                                break 'call Err(e);
-                            }
-                            self.reserve(top + (cc.nregs + cc.nenv) as usize);
-                            self.regs[top] = r;
-                            for (i, a) in args.iter().enumerate() {
-                                self.regs[top + 1 + i] = reg!(a.0);
-                            }
-                            self.regs[top + 1 + args.len()..top + 1 + cc.nparams as usize].fill(Value::UNDEF);
-                            let v = self.run(callee, top, Frame { blk, home: top, own: NO_BLOCK });
-                            self.depth -= 1;
-                            v
-                        }
-                        Method::Builtin(..) => {
-                            let mut argv = std::mem::take(&mut self.scratch);
-                            argv.clear();
-                            argv.extend(args.iter().map(|a| reg!(a.0)));
-                            let v = self.call(m, r, &argv, blk, top);
-                            self.scratch = argv;
-                            v
-                        }
-                    };
-                    if blk == NO_BLOCK {
-                        break 'send v;
-                    }
-                    self.blocks.truncate(blk as usize);
-                    // `break` in the block: the value of this call.
-                    match v {
-                        Err(e) if e.jump.is_some_and(|j| j.is_break && j.tag == blk as usize) => Ok(e.jump.unwrap().value),
-                        v => v,
+                    self.call_site(m, r, s.args.get(pool), s.block, NO_BLOCK, base, env, top, fr)
+                }
+                Op::Super(_, site) => {
+                    let s = prog.sites[site as usize];
+                    let r = reg!(0);
+                    match self.find_super(r, fr.method) {
+                        Ok(m) => self.call_site(m, r, s.args.get(pool), s.block, fr.blk, base, env, top, fr),
+                        Err(e) => Err(e),
                     }
                 }
                 Op::InvokeBlock(_, start, len) => {
@@ -535,9 +644,12 @@ impl<'p> Vm<'p> {
                 }
                 Op::Break(v) => jump(true, fr.own as usize, reg!(v)),
                 Op::NonlocalReturn(v) => jump(false, fr.home, reg!(v)),
-                Op::DefineMethod(class, mid, func) => {
-                    let Kind::Class(c) = reg!(class).kind() else { unreachable!("define_method on something that is not a class") };
-                    self.methods.insert((c, mid), Method::Func(func));
+                Op::DefineMethod(class, mid, func) | Op::DefineSingletonMethod(class, mid, func) => {
+                    let Kind::Class(mut c) = reg!(class).kind() else { unreachable!("define_method on something that is not a class") };
+                    if matches!(op, Op::DefineSingletonMethod(..)) {
+                        c = self.classes[c.0 as usize].meta.unwrap();
+                    }
+                    self.methods.insert((c, mid), Method::Func(func, c, mid));
                     self.serial += 1;
                     if c == ClassId::INTEGER && BinaryOp::from_sym(mid).is_some() {
                         self.integer_redefined = true;
@@ -545,9 +657,10 @@ impl<'p> Vm<'p> {
                     continue;
                 }
                 Op::DefineClass(_, superclass, def) => {
-                    let (name, body) = prog.class_defs[def as usize];
-                    match self.open_class(name, reg!(superclass)) {
-                        Ok(c) => self.call(Method::Func(body), Value::class(c), &[], NO_BLOCK, top),
+                    let (name, body, module) = prog.class_defs[def as usize];
+                    let c = if module { self.open_module(name) } else { self.open_class(name, reg!(superclass)) };
+                    match c {
+                        Ok(c) => self.call(Method::Func(body, NO_CLASS, name), Value::class(c), &[], NO_BLOCK, top),
                         Err(e) => Err(e),
                     }
                 }
@@ -574,7 +687,7 @@ impl<'p> Vm<'p> {
                     let d = match op {
                         Op::Plus(d, ..) | Op::Minus(d, ..) | Op::Mult(d, ..) | Op::Div(d, ..) | Op::Mod(d, ..) => d,
                         Op::Lt(d, ..) | Op::Le(d, ..) | Op::Gt(d, ..) | Op::Ge(d, ..) | Op::Eq(d, ..) | Op::Neq(d, ..) | Op::Not(d, _) => d,
-                        Op::Send(d, ..) | Op::DefineClass(d, ..) | Op::GetConstant(d, _) | Op::InvokeBlock(d, ..) => d,
+                        Op::Send(d, ..) | Op::DefineClass(d, ..) | Op::GetConstant(d, _) | Op::InvokeBlock(d, ..) | Op::Super(d, _) => d,
                         _ => unreachable!(),
                     };
                     reg!(d) = v;
@@ -633,7 +746,7 @@ impl<'p> Vm<'p> {
         });
         def(object, "!", 0, |_, s, _, _| Ok(Value::bool(!s.truthy())));
         def(object, "nil?", 0, |_, s, _, _| Ok(Value::bool(s == Value::NIL)));
-        def(object, "class", 0, |vm, s, _, _| Ok(Value::class(vm.class_of(s))));
+        def(object, "class", 0, |vm, s, _, _| Ok(Value::class(vm.real_class(vm.class_of(s)))));
         let is_a: Builtin = |vm, s, a, _| match a[0].kind() {
             Kind::Class(c) => Ok(Value::bool(vm.subclass_of(vm.class_of(s), c))),
             _ => err(ClassId::TYPE_ERROR, "class or module required"),
@@ -641,6 +754,30 @@ impl<'p> Vm<'p> {
         def(object, "is_a?", 1, is_a);
         def(object, "kind_of?", 1, is_a);
 
+        let module = ClassId::MODULE;
+        def(module, "include", -1, |vm, s, a, _| {
+            let Kind::Class(c) = s.kind() else { unreachable!() };
+            for &m in a {
+                match m.kind() {
+                    Kind::Class(m) if vm.classes[m.0 as usize].is_module => {
+                        if !vm.subclass_of(c, m) {
+                            vm.classes[c.0 as usize].includes.push(m);
+                        }
+                    }
+                    _ => return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Module)", vm.operand_name(m))),
+                }
+            }
+            vm.serial += 1;
+            Ok(s)
+        });
+        def(module, "include?", 1, |vm, s, a, _| {
+            let (Kind::Class(c), Kind::Class(m)) = (s.kind(), a[0].kind()) else { return Ok(Value::FALSE) };
+            Ok(Value::bool(c != m && vm.classes[m.0 as usize].is_module && vm.subclass_of(c, m)))
+        });
+        def(module, "===", 1, |vm, s, a, _| {
+            let Kind::Class(c) = s.kind() else { unreachable!() };
+            Ok(Value::bool(vm.subclass_of(vm.class_of(a[0]), c)))
+        });
         let class = ClassId::CLASS;
         def(class, "===", 1, |vm, s, a, _| {
             let Kind::Class(c) = s.kind() else { unreachable!() };
@@ -719,7 +856,7 @@ impl<'p> Vm<'p> {
     fn operand_name(&self, v: Value) -> String {
         match v.kind() {
             Kind::Nil | Kind::True | Kind::False => self.inspect(v),
-            _ => self.class_name(self.class_of(v)).to_string(),
+            _ => self.class_name(self.real_class(self.class_of(v))).to_string(),
         }
     }
 

@@ -35,6 +35,9 @@ pub enum Op {
     Send(u32, u32, u32),
     /// (class, name, function)
     DefineMethod(u32, Sym, FuncId),
+    DefineSingletonMethod(u32, Sym, FuncId),
+    /// (destination, index into `Program::sites`): the name is the current method's.
+    Super(u32, u32),
     /// (destination, superclass, index into `Program::class_defs`)
     DefineClass(u32, u32, u32),
     GetConstant(u32, Sym),
@@ -124,8 +127,8 @@ struct Lower<'a> {
 pub struct Tables {
     /// `sites[i]` is filled for the send whose `cache` is `i`.
     pub sites: Vec<Option<SendSite>>,
-    /// (name, body) of each `define_class`.
-    pub class_defs: Vec<(Sym, FuncId)>,
+    /// (name, body, is a module) of each `define_class`.
+    pub class_defs: Vec<(Sym, FuncId, bool)>,
 }
 
 pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
@@ -254,9 +257,14 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
             tables.sites[cache as usize] = Some(SendSite { mid, args, vcall, block });
             Op::Send(dst.0, recv.0, cache)
         }
-        Insn::DefineMethod { class, mid, func } => Op::DefineMethod(class.0, mid, func),
-        Insn::DefineClass { dst, name, superclass, body } => {
-            tables.class_defs.push((name, body));
+        Insn::DefineMethod { class, mid, func, singleton: false } => Op::DefineMethod(class.0, mid, func),
+        Insn::DefineMethod { class, mid, func, singleton: true } => Op::DefineSingletonMethod(class.0, mid, func),
+        Insn::Super { dst, args, cache, block } => {
+            tables.sites[cache as usize] = Some(SendSite { mid: Sym(0), args, vcall: false, block });
+            Op::Super(dst.0, cache)
+        }
+        Insn::DefineClass { dst, name, superclass, body, module } => {
+            tables.class_defs.push((name, body, module));
             Op::DefineClass(dst.0, superclass.0, tables.class_defs.len() as u32 - 1)
         }
         Insn::GetConstant(d, name) => Op::GetConstant(d.0, name),
@@ -300,6 +308,8 @@ impl fmt::Display for Code {
                 Op::Not(d, a) => write!(f, "v{d} = not v{a}")?,
                 Op::Send(d, r, site) => write!(f, "v{d} = send v{r}, site{site}")?,
                 Op::DefineMethod(class, mid, func) => write!(f, "define_method v{class}, :{}, func{}", mid.name(), func.0)?,
+                Op::DefineSingletonMethod(class, mid, func) => write!(f, "define_singleton_method v{class}, :{}, func{}", mid.name(), func.0)?,
+                Op::Super(d, site) => write!(f, "v{d} = super site{site}")?,
                 Op::DefineClass(d, sup, def) => write!(f, "v{d} = define_class v{sup}, class_def{def}")?,
                 Op::GetConstant(d, name) => write!(f, "v{d} = get_constant :{}", name.name())?,
                 Op::SetConstant(name, v) => write!(f, "set_constant :{}, v{v}", name.name())?,
