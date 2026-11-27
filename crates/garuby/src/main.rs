@@ -2,7 +2,7 @@ use garuby::{compile, prism, vm};
 use std::os::unix::ffi::OsStringExt;
 use std::process::exit;
 
-const USAGE: &str = "usage: garuby [--dump | --dump-code] [--no-opt] (FILE | -e SOURCE) [ARGUMENT...]\n  --dump       print the BASSAN code instead of running it\n  --dump-code  print the linear code the interpreter runs\n  --no-opt     compile without the opt_* instructions: their sends instead (also GARUBY_NO_OPT=1)";
+const USAGE: &str = "usage: garuby [--dump | --dump-code] [--no-opt] [-I DIR]... (FILE | -e SOURCE) [ARGUMENT...]\n  -I DIR       put DIR before the others in $LOAD_PATH (as CRuby: -IDIR too, several in order)\n  --dump       print the BASSAN code instead of running it\n  --dump-code  print the linear code the interpreter runs\n  --no-opt     compile without the opt_* instructions: their sends instead (also GARUBY_NO_OPT=1)";
 
 fn main() {
     let (mut dump, mut dump_code, mut source) = (false, false, None);
@@ -12,6 +12,7 @@ fn main() {
     let mut args = std::env::args_os().skip(1);
     let mut script_args: Vec<Vec<u8>> = Vec::new();
     let mut options_done = false;
+    let mut includes: Vec<String> = Vec::new();
     while let Some(arg) = args.next() {
         let text = if options_done { None } else { arg.to_str() };
         match text {
@@ -26,6 +27,11 @@ fn main() {
                 let Some(src) = args.next().and_then(|s| s.into_string().ok()) else { die(USAGE) };
                 source = Some(("-e".to_string(), src.into_bytes()));
             }
+            Some("-I") => {
+                let Some(dir) = args.next().and_then(|s| s.into_string().ok()) else { die(USAGE) };
+                includes.push(dir);
+            }
+            Some(a) if a.starts_with("-I") => includes.push(a[2..].to_string()),
             Some("--") => options_done = true,
             _ => {
                 if source.is_none() {
@@ -43,39 +49,6 @@ fn main() {
     }
     let Some((file, src)) = source else { die(USAGE) };
 
-    let opts = prism::ParseOpts { filepath: file.as_bytes(), line: 1, scopes: vec![], main_script: true, frozen_string_literal: 0, encoding: b"" };
-    let pr = prism::parse(&src, &opts);
-    if let Some(e) = pr.errors.first() {
-        die(&format!("{file}:{}: {} (SyntaxError)", pr.line_of(e.loc.start), e.msg));
-    }
-    let prelude_opts = prism::ParseOpts { filepath: b"<internal:prelude>", line: 1, scopes: vec![], main_script: false, frozen_string_literal: 0, encoding: b"" };
-    let prelude = prism::parse(include_bytes!("prelude.rb"), &prelude_opts);
-    if let Some(e) = prelude.errors.first() {
-        panic!("<internal:prelude>:{}: {}", prelude.line_of(e.loc.start), e.msg);
-    }
-    let prog = match compile::compile(&prelude, &pr, &file, opt) {
-        Ok(p) => p,
-        Err((compile::PRELUDE, e)) => panic!("<internal:prelude>:{}: {}", e.line, e.msg),
-        Err((_, e)) => die(&format!("{file}:{}: {}", e.line, e.msg)),
-    };
-    if dump {
-        print!("{prog}");
-    }
-    if dump_code {
-        for (i, code) in prog.codes.iter().enumerate() {
-            println!("; func{i}\n{code}");
-        }
-        for (i, d) in prog.class_defs.iter().enumerate() {
-            let under = d.under.map(|u| format!(" under v{u}")).unwrap_or_default();
-            println!("; class_def{i}: {} :{}, func{}{under}", if d.module { "module" } else { "class" }, d.name.name(), d.body.0);
-        }
-        for (i, s) in prog.sites.iter().enumerate() {
-            println!("; site{i}: :{}, {} arguments{}", s.mid.name(), s.args.len, if s.vcall { ", vcall" } else { "" });
-        }
-    }
-    if dump || dump_code {
-        return;
-    }
     // A Ruby call from Ruby takes no native stack (docs/frames.md), but Rust calling Ruby (a
     // builtin's block, `to_s` in an interpolation, ...) nests the interpreter: up to MAX_FRAMES
     // deep, about 14 MB in a release build and 148 MB in a debug one (measured 2026-11-27).  The
@@ -84,17 +57,68 @@ fn main() {
     const STACK_BYTES: usize = 256 << 20;
     const NATIVE_MARGIN: usize = 32 << 20;
     let file_name = file.clone();
+    // On the thread of the large stack: the parse and the compilation too (and those of `require`).
     let run = move || {
+        let file = file_name;
+        let opts = prism::ParseOpts { filepath: file.as_bytes(), line: 1, scopes: vec![], main_script: true, frozen_string_literal: 0, encoding: b"" };
+        let pr = prism::parse(&src, &opts);
+        if let Some(e) = pr.errors.first() {
+            die(&format!("{file}:{}: {} (SyntaxError)", pr.line_of(e.loc.start), e.msg));
+        }
+        let prelude_opts = prism::ParseOpts { filepath: b"<internal:prelude>", line: 1, scopes: vec![], main_script: false, frozen_string_literal: 0, encoding: b"" };
+        let prelude_pr = prism::parse(include_bytes!("prelude.rb"), &prelude_opts);
+        if let Some(e) = prelude_pr.errors.first() {
+            panic!("<internal:prelude>:{}: {}", prelude_pr.line_of(e.loc.start), e.msg);
+        }
+        let mut st = compile::CompileState::new(opt);
+        let prelude = match compile::compile_unit(&mut st, &prelude_pr, compile::PRELUDE, "<internal:prelude>", "<main>") {
+            Ok(u) => u,
+            Err(e) => panic!("<internal:prelude>:{}: {}", e.line, e.msg),
+        };
+        let script = match compile::compile_unit(&mut st, &pr, compile::SCRIPT, &file, "<main>") {
+            Ok(u) => u,
+            Err(e) => die(&format!("{file}:{}: {}", e.line, e.msg)),
+        };
+        // The code lives as long as the process (docs/require.md 1.6): nothing frees it at the end.
+        let units: [&'static compile::Unit; 2] = [Box::leak(Box::new(prelude)), Box::leak(Box::new(script))];
+        if dump {
+            print!("{}", units[1]);
+        }
+        if dump_code {
+            for u in units {
+                for (i, code) in u.codes.iter().enumerate() {
+                    println!("; func{}\n{code}", u.first_func as usize + i);
+                }
+            }
+            for u in units {
+                for (i, d) in u.class_defs.iter().enumerate() {
+                    let under = d.under.map(|u| format!(" under v{u}")).unwrap_or_default();
+                    println!("; class_def{}: {} :{}, func{}{under}", u.first_class_def as usize + i, if d.module { "module" } else { "class" }, d.name.name(), d.body.0);
+                }
+            }
+            for u in units {
+                for (i, s) in u.sites.iter().enumerate() {
+                    println!("; site{}: :{}, {} arguments{}", u.first_site as usize + i, s.mid.name(), s.args.len, if s.vcall { ", vcall" } else { "" });
+                }
+            }
+        }
+        if dump || dump_code {
+            return Ok(());
+        }
         let out = Box::new(std::io::BufWriter::new(std::io::stdout()));
-        let mut vm = vm::Vm::new(&prog, out);
+        let mut vm = vm::Vm::new(st, out);
+        for u in units {
+            vm.add_unit(u);
+        }
         vm.set_argv(&script_args);
+        vm.set_includes(&includes);
         vm.set_native_limit(STACK_BYTES - NATIVE_MARGIN);
-        let r = vm.run_main(&file_name);
+        let r = vm.run_main(&file);
         if std::env::var("GARUBY_GC_STATS").is_ok_and(|v| v == "1") {
             let s = vm.gc_stats();
             eprintln!("gc: {} collections, {} bytes allocated, {} bytes live after the last one, {} objects at the end", s.collections, s.total_bytes, s.live_bytes, vm.heap_len());
         }
-        r
+        r.map(|_| ())
     };
     let r = std::thread::Builder::new().stack_size(STACK_BYTES).spawn(run).unwrap().join().unwrap();
     if let Err(e) = r {

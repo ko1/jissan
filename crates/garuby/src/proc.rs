@@ -9,8 +9,8 @@ use crate::vm::{Builtin, NO_BLOCK, Vm, err};
 /// keywords count as one, required if one of them is); -(min + 1) for a lambda that takes more
 /// than the fewest, and for a proc that takes any number.
 pub(crate) fn arity(vm: &Vm, func: FuncId, lambda: bool) -> i64 {
-    let code = &vm.prog.codes[func.0 as usize];
-    let kw_required = vm.prog.infos[func.0 as usize].kw_required;
+    let code = &vm.codes[func.0 as usize];
+    let kw_required = vm.infos[func.0 as usize].kw_required;
     let positional = code.nparams - code.kw as u32 - code.block_param as u32;
     let min = code.nrequired + kw_required as u32;
     let max = (!code.rest).then_some(positional + code.kw as u32);

@@ -17,6 +17,7 @@ pub mod method;
 pub mod prism;
 pub mod proc;
 pub mod regexp_stub;
+pub mod require;
 pub mod prism_ast;
 pub mod prism_generic;
 pub mod value;

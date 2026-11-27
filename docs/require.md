@@ -258,3 +258,63 @@ GC できるには「`run` が持つ `ops` の借用を `self` から切り離�
 - symlink、スレッド、`to_path`、`$LOADED_FEATURES` を Ruby で書き換えた時の CRuby の挙動。
 - Optcarrot の lib を読むコンパイルの費用（5 章は prelude からの見積もり）。
 - rubyharness が捕まえない SyntaxError の詳しい表示まで比べるか。
+
+## 10. 実装（req-1、2026-11-27 JST。基準 `ee8d314`）
+
+### 10.1 段 1: 単位と大域の表、`CodeRef` の 2 通り
+
+作ったもの（挙動は変えない）:
+- `compile::Unit`（1.3 のとおり。`path` も持つ）、`CompileState`（次の FuncId・site・class_def の数、文字列の表、`opt`）、`compile_unit(st, pr, file, path, label)`。`compile` と `Program` は消した。文字列の重複の判定は全単位で共有（`HashMap`、以前は prelude とスクリプトをまとめた列の線形探索）なので、`--dump` の `string{i}` の番号は前と同じ。
+- `Code::pool`（BASSAN の pool の写し）。`Code` は 152 バイト（テストの上限を 128 から直し、理由のコメントを付けた）。
+- `Vm::new(out)` と `Vm::add_unit(&'p Unit)`（`codes`・`infos`・`sites`・`class_defs`・`strings`・`sigs`・`files` に追記、`caches` を伸ばす）、`run_toplevel(main, base)`（`run_main` と require が使う。`default_visibility` は自分が積んだ分だけ外す: `end_default_visibility`）。`slow_op` は FuncId でなく `&Code` を受ける（`run_body` が持っているもの）。
+- main.rs: parse・コンパイル・`--dump` も 256 MiB のスタックのスレッドの中で行う（`Rc` の版は単位がスレッドをまたげない。require の parse もこのスレッドなので揃えた）。単位は `Box::leak`。
+- `CodeRef<'p>` / `UnitCode` / `unit_code` / `code_ref` / `share`（code.rs）が、コードを指す型の唯一の置き場所。leak の版は `&'p Code` / `Code`。
+
+`Rc<Code>` の版: 上の 5 つを `Rc<Code>` / `Rc::new` / `Rc::clone` にしただけでは fib +6.5 % だったので（`enter_func` が呼び出しごとに `Rc` を複製する）、`enter_func` が `Code` のフィールドを先に読んで `CodeRef` を持たない形（"rc2"）にして測った。その形は leak の版では fib +0.3 %（下の s1b）なので、leak の版には入れていない。
+
+命令数（release、開発機、`perf stat -e instructions:u`、各 3 回の最小〜最大。bench は `~/ruby/rubyharness/bench/*.rb`、空のスクリプトは 0 バイトのファイル）:
+
+| bench | 基準 `ee8d314` | leak（採用） | `Rc`（rc2） |
+|---|---:|---:|---:|
+| 空のスクリプト | 16,701,373〜16,712,452 | 16,445,580〜16,455,917 | 16,490,550〜16,499,359 |
+| fib | 15,198,221,384〜227,683 | 14,747,823,916〜832,969（−2.96 %） | 15,580,653,080〜665,299（+2.51 %） |
+| while | 12,866,797,697〜806,970 | 12,866,547,145〜559,658（−0.002 %） | 14,316,600,010〜609,847（+11.3 %） |
+| tak | 29,935,345,734〜351,086 | 28,927,511,268〜516,426（−3.37 %） | 30,255,747,000〜749,523（+1.07 %） |
+| gcd | 27,948,930,686〜957,331 | 27,132,699,704〜710,185（−2.92 %） | 28,366,993,737〜997,847（+1.50 %） |
+
+（参考: leak で `enter_func` だけ rc2 の形 = s1b は fib 14,792,834,903〜841,639、tak 29,019,103,795〜110,416、gcd 27,202,981,393〜27,298,978,825。最初の leak の版 = s1a、main.rs のスレッドの変更の前は fib 14,747,616,905〜622,667 で s1 と同じ。）
+
+- **推奨: leak のまま**。`Rc` は呼び出しの多い 3 本で基準より 1〜2.5 %、leak より 4〜6 % 多い。`while`（呼び出しなし）の +11 % は参照数の増減では説明できない（ループの中で `reload!` は走らない）。`run_body` の局所に `Rc` を持つと drop の後始末のためにコードの形が変わったと見ているが、**逆アセンブルしていないので確かめていない**。GC で単位を外す（8.2）なら、この差を払うか、`Rc` を `run_body` に持たない別の形（フレームの印で走っている単位を GC から守るなど）を考える必要がある。
+- leak の版で減った理由も確かめていない（1.4 の試作と同じ向き。見込みは 1.4 のとおり 128 バイトの `Code` の添字計算が消えたこと。`slow_op` が `&Code` を受けて表を引き直さないことも効いているかもしれない）。
+- `--dump` / `--dump-code` は tests/rb の全部と fib / tak / while / gcd で基準と同じ（162 通り、diff なし）。
+
+### 10.2 段 2・3: `require` / `require_relative` とエラー（1 commit にまとめた: 同じ builtin の中で分けられない）
+
+作ったもの（require.rs）:
+- `Kernel#require` / `#require_relative` / `#__dir__`（private）。`$LOADED_FEATURES` と `$"` は同じ Array、`$LOAD_PATH` と `$:`・`$-I` も同じ Array（globals なので GC の root。毎回の `require` が Array を読み直す）。
+- 3.2 からの変更（user の判断 3、8.1）: `$LOAD_PATH` は空でなく、照合先の `rubylibdir`（build.rs が照合先の ruby に聞く。`master` のリンクを通した名前 `~/ruby/install/master/lib/ruby/4.1.0+6`。`GARUBY_REF_RUBY` で照合先を、実行時の `GARUBY_RUBYLIBDIR` で場所を変えられる。空なら入れない）を 1 つ入れて始める。`.so` しか無いものは LoadError。
+- 起動時の `$LOADED_FEATURES`: CRuby master を `--disable-gems` で起動した時の、ディレクトリの無い 11 個（`enumerator.so monitor.so thread.rb fiber.so rational.so complex.so pathname.so ruby2_keywords.rb set.rb io/wait.rb io/wait.so`）。`require "set"`・`"set.rb"`・`"enumerator"`（`.rb` が見つからず `enumerator.so` がある）は false（master で確かめた。`--disable-gems` でも gems ありでも同じ）。**garuby は RubyGems を読まないので、CRuby が gems ありの起動で読む `rbconfig.rb`・`monitor.rb`・`rubygems.rb` などは入れていない**（CRuby の既定の起動では `require "rbconfig"` / `"monitor"` は false、garuby では `rbconfig` は LoadError（archdir を `$LOAD_PATH` に入れていない）、`monitor` は `rubylibdir/monitor.rb` を読む）。
+- 名前の探し方（CRuby の `rb_feature_p` と `search_required` を `.rb` だけにした形）: `.rb` で終わればそのまま、`.so` などの拡張子なら「ディレクトリの無い feature にあれば false、無ければ LoadError」、拡張子なしなら `.rb` を付ける。ディレクトリの無い feature（`set.rb`）にあれば false。絶対パス・`./`・`../` はそのまま、ほかは `$LOAD_PATH` の各要素（String のものだけ）の下。見つかったファイルの `canonicalize` が feature の名前で、`$LOADED_FEATURES` か読み込み中の表（`Vm::loading`）にあれば false。見つからず、拡張子なしで `name.so` が feature にあれば false。
+- `__FILE__` は feature の名前（実パス）。`require_relative` と `__dir__` の基準は、builtin を呼んだ Ruby のフレームの `Code::file` の実パスのディレクトリ。`-e` では `require_relative` はカレントディレクトリ、`__dir__` は `"."`（CRuby master と同じ）。
+- `LoadError`・`SyntaxError`（どちらも `ScriptError` の子、`BUILTIN_CLASSES` の最後に足した）。LoadError のメッセージは `cannot load such file -- name`（`require_relative` は絶対パス）。`LoadError#path` は作っていない。SyntaxError のメッセージは prism の `format_errors` の出力（`path:line: syntax errors found` と行の表示。CRuby の `e.message` と同じ形。捕まえない SyntaxError の CRuby の表示は syntax_suggest が加わるので合わせていない）。
+- 未対応の構文: `vm.out` を flush してから `path:line: not supported yet: …` を stderr に出して exit 1。
+- テスト: `tests/rb/require.rb`（と `tests/rb/require/` の読まれるファイル。`tests/run.rs` は `tests/rb/*.rb` だけを拾う）、`tests/error/require_raises.rb`・`require_missing.rb`（`tests/error/require/`）、`tests/run.rs` の `unsupported_in_a_required_file`。tests/error の比較は stderr から tests/error の実パスを除いて行う（`.expected` も除いて作る）。どれも CRuby master と 4.0.10 で同じ出力。
+
+命令数（s2、各 3 回の最小〜最大）: 空のスクリプト 16,489,113〜16,508,392（s1 から +約 4.5 万: 起動時の 2 つの Array と 11 個の String と builtin 3 つ）、fib 14,747,861,319〜880,218、while 12,866,596,263〜603,678、tak 28,927,546,622〜550,518、gcd 27,132,746,099〜749,663（s1 と同じ）。
+
+### 10.3 段 4: `load`、`-I`、Optcarrot
+
+- `Kernel#load(path, wrap = false)`（private）: 毎回読んで `true`、`$LOADED_FEATURES` に足さない、`.rb` は補わない。探し方は CRuby master で確かめたとおり: 絶対パス・`./`・`../` はそのまま（絶対パスにする）、ほかは `$LOAD_PATH` の各要素の下（見つかれば絶対パス）、無ければカレントディレクトリ（`__FILE__` は与えた形のまま）。`wrap` が真なら NotImplementedError。トップレベルの名前は `<top (required)>`（CRuby と同じ）。ループで `load` すると単位が漏れる（1.6、todo に積むのは lead）。
+- `-I DIR` / `-IDIR`（main.rs、複数可）: `$LOAD_PATH` の先頭に順に入れる。CRuby と同じく、相対パスは絶対パスにして `..` を除く（`./` で始まるものはそのまま: master で確かめた）。
+- **Optcarrot（bundling なし）**: `bin/optcarrot --benchmark -f 180 examples/Lan_Master.nes` を、garuby の起動を `garuby shim.rb bin/optcarrot …` にしただけで走らせ、**`checksum: 59662`**（CRuby master の `bin/optcarrot` と同じ）。Optcarrot のファイルは書き換えていない。`shim.rb`（scratch、repo の外）は `Struct` の代わりだけ:
+  ```ruby
+  # garuby has no Struct; Optcarrot makes one in opt.rb (MethodDef, used by --opt only).
+  class Struct
+    def self.new(*) = self
+  end
+  load ARGV.shift
+  ```
+  `-I` では「先に読ませる」ことができない（garuby に `-r` が無い）ので、`load` で `bin/optcarrot` を読む形にした（`require_relative "../lib/optcarrot"` の基準は `bin/optcarrot` 自身のファイル、ARGV は `--benchmark -f 180 …` のまま、`$0` だけが `shim.rb` になる）。shim なしでは `opt.rb:56: uninitialized constant Optcarrot::CodeOptimizationHelper::Struct (NameError)` で止まる。
+  - 時間（開発機、負荷 18 前後、1 回ずつ、比べるための値ではない）: garuby 21.5 s（`fps: 8.6`、GC 5 回、割り当て 313,768,461 バイト）、CRuby master 5.3 s（`fps: 37.8`）。
+  - lib を読むだけ（`require_relative "…/lib/optcarrot"`、26 feature）で 6,591,684,852 命令。`perf record` では大半が Ruby の実行（`run_body` 42 %、クラス本体で表を作る処理と見ている）で、parse・コンパイル（prism・bassan・compile の関数）は約 0.7 %（約 5,000 万命令、サンプルからの見積もり）。5 章の見積もり（1 億命令の桁）と同じ桁。
+- 命令数（s4、各 3 回）: 空のスクリプト 16,496,279〜16,505,944、fib 14,747,862,013〜876,927、while 12,866,590,625〜607,137、tak 28,927,541,704〜572,263、gcd 27,132,755,423〜27,204,745,422（最大は 1 回だけ外れた。最小は s1 と同じ）。

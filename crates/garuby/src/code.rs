@@ -208,12 +208,25 @@ pub struct Code {
     pub block_param: bool,
     /// A block whose arguments `Vm::block_args` lays out (not only required, optional, `*rest`).
     pub block_args_slow: bool,
-    /// How many blocks deep the function is (`FuncInfo::block_level`).  Narrow so that `Code`
-    /// stays 128 bytes: a larger size costs every call an instruction to index `codes`.
+    /// How many blocks deep the function is (`FuncInfo::block_level`).
     pub block_level: u16,
-    /// The source file (`Program::files`).
+    /// The source file (`Vm::files`).
     pub file: u32,
+    /// The argument lists of the ops (the BASSAN function's pool).
+    pub pool: Vec<bassan::Value>,
 }
+
+/// How the VM's table of functions (`Vm::codes`) refers to a function's code, and how a unit
+/// holds it: the only place that says so (docs/require.md 8.1, user 2026-11-27).  Leaked with
+/// the unit; `Rc<Code>` (`UnitCode = Rc<Code>`, `code_ref` = `Rc::clone`) was measured too
+/// (require.md 10.1), for a GC that would drop the code of a unit nothing reaches (8.2).
+pub type CodeRef<'p> = &'p Code;
+pub type UnitCode = Code;
+pub fn unit_code(c: Code) -> UnitCode { c }
+pub fn code_ref(c: &UnitCode) -> CodeRef<'_> { c }
+/// Another `CodeRef` to the same code.
+#[inline(always)]
+pub fn share<'p>(r: &CodeRef<'p>) -> CodeRef<'p> { r }
 
 impl Op {
     /// The operator of an `opt_*` op of two operands.
@@ -267,12 +280,18 @@ struct Lower<'a> {
     stubs: Vec<(Slot, &'a Edge, usize, u32)>,
 }
 
-/// The tables of the program that the ops of all functions index.
+/// The tables of a unit that its ops index (numbered from the `first_*`, docs/require.md 1.3).
 pub struct Tables {
-    /// `sites[i]` is filled for the send whose `cache` is `i`.
+    /// `sites[i]` is filled for the send whose `cache` is `first_site + i`.
+    pub first_site: u32,
     pub sites: Vec<Option<SendSite>>,
     /// (name, body, is a module) of each `define_class`.
+    pub first_class_def: u32,
     pub class_defs: Vec<ClassDef>,
+}
+
+impl Tables {
+    fn site(&mut self, cache: u32, s: SendSite) { self.sites[(cache - self.first_site) as usize] = Some(s); }
 }
 
 pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
@@ -319,7 +338,7 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
     for (slot, block) in std::mem::take(&mut l.fixes) {
         l.set(slot, block_pc[block]);
     }
-    Code { name: f.name.clone(), ops: l.ops, lines: l.lines, block_level: u16::try_from(info.block_level).expect("blocks nested too deep"), handlers: l.handlers, nregs: f.num_values + 1, nenv: info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, npost: info.npost, rest: info.rest, rest_or_post: info.rest || info.npost > 0, block_param: info.block_param, block_args_slow: info.npost > 0 || info.kw || info.block_param, kw: info.kw, file: info.file }
+    Code { name: f.name.clone(), ops: l.ops, lines: l.lines, block_level: u16::try_from(info.block_level).expect("blocks nested too deep"), handlers: l.handlers, nregs: f.num_values + 1, nenv: info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, npost: info.npost, rest: info.rest, rest_or_post: info.rest || info.npost > 0, block_param: info.block_param, block_args_slow: info.npost > 0 || info.kw || info.block_param, kw: info.kw, file: info.file, pool: f.pool.clone() }
 }
 
 impl<'a> Lower<'a> {
@@ -389,7 +408,7 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
     match *inst {
         Insn::Lit(d, v) => Op::Lit(d.0, v),
         Insn::Binary { op, dst, recv, arg, cache, fcall } => {
-            tables.sites[cache as usize] = Some(SendSite::opt(op.sym(), 1, fcall));
+            tables.site(cache, SendSite::opt(op.sym(), 1, fcall));
             let (d, a, b, s) = (dst.0, recv.0, arg.0, Site::new(cache));
             match op {
                 BinaryOp::Plus => Op::OptPlus(d, a, b, s),
@@ -406,23 +425,23 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
             }
         }
         Insn::Not { dst, recv, cache, fcall } => {
-            tables.sites[cache as usize] = Some(SendSite::opt(NOT, 0, fcall));
+            tables.site(cache, SendSite::opt(NOT, 0, fcall));
             Op::OptNot(dst.0, recv.0, cache)
         }
         Insn::NilP(d, a) => Op::NilP(d.0, a.0),
         Insn::Send { dst, recv, mid, args, cache, vcall, fcall, block, splat, kw } => {
-            tables.sites[cache as usize] = Some(SendSite { mid, args, vcall, fcall, block: SiteBlock::of(block), splat, kw });
+            tables.site(cache, SendSite { mid, args, vcall, fcall, block: SiteBlock::of(block), splat, kw });
             Op::Send(dst.0, recv.0, cache)
         }
         Insn::DefineMethod { mid, func } => Op::DefineMethod(mid, func),
         Insn::DefineSingletonMethod { obj, mid, func } => Op::DefineSingletonMethod(obj.0, mid, func),
         Insn::Super { dst, args, cache, block, splat, kw } => {
-            tables.sites[cache as usize] = Some(SendSite { mid: Sym(0), args, vcall: false, fcall: true, block: SiteBlock::of(block), splat, kw });
+            tables.site(cache, SendSite { mid: Sym(0), args, vcall: false, fcall: true, block: SiteBlock::of(block), splat, kw });
             Op::Super(dst.0, cache)
         }
         Insn::DefineClass { dst, name, superclass, body, module, under } => {
             tables.class_defs.push(ClassDef { name, body, module, under: under.map(|u| u.0) });
-            Op::DefineClass(dst.0, superclass.0, tables.class_defs.len() as u32 - 1)
+            Op::DefineClass(dst.0, superclass.0, tables.first_class_def + tables.class_defs.len() as u32 - 1)
         }
         Insn::GetConstant(d, name) => Op::GetConstant(d.0, name),
         Insn::SetConstant(name, v) => Op::SetConstant(name, v.0),
@@ -436,7 +455,7 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
         Insn::InvokeBlock(d, args, kw, splat) => Op::InvokeBlock(d.0, args.start, args.len, kw, splat),
         Insn::CheckMatch { dst, target, pattern, kind } => Op::CheckMatch(dst.0, target.0, pattern.0, kind),
         Insn::BlockGiven { dst, recv, cache } => {
-            tables.sites[cache as usize] = Some(SendSite::opt(BLOCK_GIVEN, 0, true));
+            tables.site(cache, SendSite::opt(BLOCK_GIVEN, 0, true));
             Op::OptBlockGiven(dst.0, recv.0, cache)
         }
         Insn::Defined { dst, what, name, recv } => Op::Defined(dst.0, what, recv.0, name),
@@ -571,8 +590,10 @@ mod tests {
         assert_eq!(std::mem::size_of::<SendSite>(), 28);
     }
 
+    /// No longer a limit of the call path: `Vm::codes` holds references (8 bytes), not `Code`s
+    /// (docs/require.md 1.3).  Kept to see a change of the size.
     #[test]
-    fn code_is_128_bytes() {
-        assert_eq!(std::mem::size_of::<Code>(), 128);
+    fn code_is_152_bytes() {
+        assert_eq!(std::mem::size_of::<Code>(), 152);
     }
 }
