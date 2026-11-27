@@ -1561,17 +1561,38 @@ impl<'p> Vm<'p> {
         }
     }
 
-    /// `$name = v` once there are aliases.
+    /// `$name = v`: through an alias, and with the checks of CRuby's hooked variables.
     #[cold]
     #[inline(never)]
-    fn set_global_aliased(&mut self, name: Sym, v: Value) -> Result<()> {
+    fn set_global_checked(&mut self, name: Sym, v: Value) -> Result<()> {
         let t = self.global_aliases.get(&name).copied().unwrap_or(name);
         let tn = t.name();
         if t == self.errinfo_sym || matches!(tn.as_bytes(), [b'$', b'&' | b'`' | b'\'' | b'+' | b'1'..=b'9']) {
             return err(ClassId::NAME_ERROR, format!("{} is a read-only variable", name.name()));
         }
+        self.check_special_global(&tn, v)?;
         self.globals.insert(t, v);
         Ok(())
+    }
+
+    /// The type a special global takes (CRuby's setters: io.c, string.c, re.c, ruby.c).
+    fn check_special_global(&self, name: &str, v: Value) -> Result<()> {
+        let is_string = || self.string_bytes(v).is_some();
+        let what = || crate::builtins::operand_name(self, v);
+        match name {
+            "$$" | "$?" | "$FILENAME" | "$LOAD_PATH" | "$:" | "$-I" | "$LOADED_FEATURES" | "$\"" => err(ClassId::NAME_ERROR, format!("{name} is a read-only variable")),
+            "$stdout" | "$stderr" | "$>" if self.lookup(self.class_of(v), intern("write")).is_none() => {
+                let class = self.class_name(self.real_class(self.class_of(v)));
+                err(ClassId::TYPE_ERROR, format!("{name} must have write method, {class} given"))
+            }
+            "$/" | "$-0" | "$," | "$\\" if v != Value::NIL && !is_string() => err(ClassId::TYPE_ERROR, format!("value of {name} must be String")),
+            "$;" | "$-F" if v != Value::NIL && !is_string() && !matches!(v.kind(), Kind::Object(_) if matches!(self.heap.get(v).body, Body::Regexp(_))) => err(ClassId::TYPE_ERROR, format!("value of {name} must be String or Regexp")),
+            "$0" | "$PROGRAM_NAME" if !is_string() => err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into String", what())),
+            "$~" if v != Value::NIL && !matches!(v.kind(), Kind::Object(_) if matches!(self.heap.get(v).body, Body::MatchData(_))) => {
+                err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected MatchData)", self.class_name(self.real_class(self.class_of(v)))))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// `alias $new $old`: `$new` reads and writes the entry `$old` does now.
@@ -1594,6 +1615,17 @@ impl<'p> Vm<'p> {
         }
         self.globals.remove(&new);
         self.global_aliases.insert(new, target);
+    }
+
+    /// `Kernel#global_variables`: the predefined ones, then those set or aliased (by name order
+    /// of interning; CRuby: its table's order).
+    pub(crate) fn global_names(&self) -> Vec<Sym> {
+        let mut out: Vec<Sym> = PREDEFINED_GLOBALS.iter().map(|n| intern(n)).collect();
+        let mut more: Vec<Sym> = self.globals.keys().chain(self.global_aliases.keys()).copied().filter(|s| !out.contains(s) && !s.name().contains('#')).collect();
+        more.sort_by_key(|s| s.0);
+        more.dedup();
+        out.extend(more);
+        out
     }
 
     /// `$name` is an alias: the name of its entry.
@@ -2560,11 +2592,7 @@ impl<'p> Vm<'p> {
                 return Ok(false);
             }
             Op::SetGlobal(name, v) => {
-                if self.global_aliases.is_empty() {
-                    self.globals.insert(name, reg!(v));
-                } else {
-                    self.set_global_aliased(name, reg!(v))?;
-                }
+                self.set_global_checked(name, reg!(v))?;
                 return Ok(false);
             }
             Op::NewString(d, i) => (d, self.new_string(self.strings[i as usize].to_vec())),

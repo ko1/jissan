@@ -67,6 +67,10 @@ fn kernel(vm: &mut Vm) {
         vm.alias_global(new, old);
         Ok(Value::NIL)
     });
+    vm.def_private(kernel, "global_variables", 0, |vm, _| {
+        let names = vm.global_names().into_iter().map(Value::symbol).collect();
+        Ok(vm.new_array(names))
+    });
     // A global function, as CRuby's: `Kernel.block_given?` too.
     let block_given = crate::insn::BLOCK_GIVEN;
     let m = vm.lookup(kernel, block_given).expect("Kernel#block_given?");

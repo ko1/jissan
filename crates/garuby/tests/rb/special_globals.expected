@@ -1,0 +1,35 @@
+[:stdout, TypeError, "$stdout must have write method, Integer given"]
+[:stderr, TypeError, "$stderr must have write method, NilClass given"]
+[:rs, TypeError, "value of $/ must be String"]
+[:rs_nil, :ok]
+[:ofs, TypeError, "value of $, must be String"]
+[:fs, TypeError, "value of $; must be String or Regexp"]
+[:fs_nil, :ok]
+[:ors, TypeError, "value of $\\ must be String"]
+[:ors_nil, :ok]
+[:zero, TypeError, "no implicit conversion of Integer into String"]
+[:pid, NameError, "$$ is a read-only variable"]
+[:match, TypeError, "wrong argument type Integer (expected MatchData)"]
+[:match_nil, :ok]
+[:filename, NameError, "$FILENAME is a read-only variable"]
+[:load_path, NameError, "$LOAD_PATH is a read-only variable"]
+[:loaded, NameError, "$LOADED_FEATURES is a read-only variable"]
+[:colon, NameError, "$: is a read-only variable"]
+[:dquote, NameError, "$\" is a read-only variable"]
+[:verbose, :ok]
+[:debug, :ok]
+[:stdin, :ok]
+[:status, NameError, "$? is a read-only variable"]
+[:lastline, :ok]
+"\n"
+nil
+nil
+nil
+true
+true
+true
+false
+false
+true
+true
+true
