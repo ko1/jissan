@@ -1,0 +1,17 @@
+const_reassign.rb:3: warning: already initialized constant X
+const_reassign.rb:2: warning: previous definition of X was here
+const_reassign.rb:5: warning: already initialized constant A::Y
+const_reassign.rb:4: warning: previous definition of Y was here
+const_reassign.rb:6: warning: already initialized constant A::Y
+const_reassign.rb:5: warning: previous definition of Y was here
+const_reassign.rb:11: warning: already initialized constant B
+const_reassign.rb:10: warning: previous definition of B was here
+const_reassign.rb:15: warning: already initialized constant W
+const_reassign.rb:14: warning: previous definition of W was here
+const_reassign.rb:17: warning: already initialized constant C2
+const_reassign.rb:16: warning: previous definition of C2 was here
+const_reassign.rb:18: warning: already initialized constant String
+const_reassign.rb:19: warning: already initialized constant Comparable
+const_reassign.rb:22: warning: already initialized constant M2::K
+const_reassign.rb:21: warning: previous definition of K was here
+const_reassign.rb:23:in '<main>': end (RuntimeError)

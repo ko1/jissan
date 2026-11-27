@@ -362,6 +362,8 @@ pub struct Vm<'p> {
     eval_scopes: HashMap<Cref, ClassId>,
     eval_index: HashMap<(ClassId, Cref), Cref>,
     globals: HashMap<Sym, Value>,
+    /// Where each constant set by a program was set: (file, line).
+    const_places: HashMap<(ClassId, Sym), (u32, u32)>,
     /// `alias $new $old`: the name of the entry each alias reads and writes (the entry of a
     /// name that is made an alias itself moves to a hidden name: CRuby binds to the entry).
     global_aliases: HashMap<Sym, Sym>,
@@ -420,6 +422,7 @@ impl<'p> Vm<'p> {
             eval_scopes: HashMap::new(),
             eval_index: HashMap::new(),
             globals: HashMap::new(),
+            const_places: HashMap::new(),
             global_aliases: HashMap::new(),
             main: Value::NIL,
             redefined: [0; NBOPS],
@@ -456,6 +459,9 @@ impl<'p> Vm<'p> {
             vm.link_meta(ClassId(i as u32));
         }
         vm.classes[ClassId::OBJECT.0 as usize].includes.push(ClassId::KERNEL);
+        for g in ["$VERBOSE", "$DEBUG"] {
+            vm.globals.insert(intern(g), Value::FALSE);
+        }
         vm.main = vm.alloc(Object::new(ClassId::OBJECT, Body::Plain));
         crate::builtins::define(&mut vm);
         crate::require::define(&mut vm);
@@ -795,7 +801,50 @@ impl<'p> Vm<'p> {
         self.add_meta(c);
         self.link_meta(c);
         self.classes[under.0 as usize].constants.insert(name, Value::class(c));
+        self.note_const_place(under, name);
         c
+    }
+
+    /// `name = v` in `c`: a constant set again warns, as CRuby's rb_const_set (unless `$VERBOSE`
+    /// is nil).
+    #[cold]
+    #[inline(never)]
+    fn set_constant(&mut self, c: ClassId, name: Sym, v: Value) {
+        if self.classes[c.0 as usize].constants.insert(name, v).is_some() && self.global(intern("$VERBOSE")) != Value::NIL {
+            self.resolve_anon_name(c);
+            let full = if c == ClassId::OBJECT { name.name() } else { format!("{}::{}", self.class_name(c), name.name()) };
+            let mut msg = String::new();
+            if let Some((file, line)) = self.here() {
+                msg += &format!("{}:{line}: ", self.files[file as usize]);
+            }
+            msg += &format!("warning: already initialized constant {full}\n");
+            if let Some(&(file, line)) = self.const_places.get(&(c, name)) {
+                msg += &format!("{}:{line}: warning: previous definition of {} was here\n", self.files[file as usize], name.name());
+            }
+            self.out.flush().ok();
+            std::io::stderr().write_all(msg.as_bytes()).ok();
+        }
+        self.note_const_place(c, name);
+    }
+
+    /// Where the constant `name` of `c` is set (for the warning above); not in the prelude, whose
+    /// constants are CRuby's builtin ones.
+    fn note_const_place(&mut self, c: ClassId, name: Sym) {
+        match self.here() {
+            Some((file, line)) if !self.files[file as usize].starts_with("<internal:") => {
+                self.const_places.insert((c, name), (file, line));
+            }
+            _ => {
+                self.const_places.remove(&(c, name));
+            }
+        }
+    }
+
+    /// The file and line of the Ruby frame nearest the top.
+    fn here(&self) -> Option<(u32, u32)> {
+        let f = self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0)?;
+        let code = &self.codes[f.func.0 as usize];
+        Some((code.file, code.lines[(f.pc as usize).saturating_sub(1)]))
     }
 
     /// The scope `(c, outer)`.
@@ -2566,7 +2615,7 @@ impl<'p> Vm<'p> {
             }
             Op::SetConstant(name, v) => {
                 let c = self.crefs[self.cur().cref as usize].0;
-                self.classes[c.0 as usize].constants.insert(name, reg!(v));
+                self.set_constant(c, name, reg!(v));
                 return Ok(false);
             }
             Op::GetConstantFrom(d, scope, name) => {
@@ -2579,7 +2628,7 @@ impl<'p> Vm<'p> {
             }
             Op::SetConstantIn(scope, name, v) => {
                 let c = self.scope_class(reg!(scope))?;
-                self.classes[c.0 as usize].constants.insert(name, reg!(v));
+                self.set_constant(c, name, reg!(v));
                 return Ok(false);
             }
             Op::GetGlobal(d, name) if name == self.errinfo_sym => (d, self.ec.errinfo),
