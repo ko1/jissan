@@ -707,6 +707,10 @@ impl<'p> Vm<'p> {
         }
         self.put_visibility(c, mid, vis);
         self.serial += 1;
+        // The operator instructions check the visibility only when they send.
+        if c == ClassId::INTEGER && BinaryOp::from_sym(mid).is_some() {
+            self.integer_redefined = true;
+        }
         Ok(())
     }
 
@@ -1808,7 +1812,22 @@ impl<'p> Vm<'p> {
         }
         .sym();
         let (x, y) = (self.regs[base + a as usize], self.regs[base + b as usize]);
-        self.send(x, sym, &[y], top)
+        let Some((m, vis, owner)) = self.lookup_entry(self.class_of(x), sym) else { return self.no_method(x, sym, false) };
+        if vis != Visibility::Public {
+            self.check_operator_visibility(x, sym, vis, owner, self.regs[base])?;
+        }
+        self.call(m, x, &[y], NO_BLOCK, top)
+    }
+
+    /// A private or protected operator: callable on `self` (the receiver is compared, not the
+    /// source, which the instruction does not keep), or a protected one from its class.
+    #[cold]
+    #[inline(never)]
+    fn check_operator_visibility(&self, recv: Value, mid: Sym, vis: Visibility, owner: ClassId, self_v: Value) -> Result<()> {
+        if recv == self_v || (vis == Visibility::Protected && self.subclass_of(self.class_of(self_v), owner)) {
+            return Ok(());
+        }
+        self.visibility_error(recv, mid, vis)
     }
 
     // --- objects that builtins and the interpreter share
