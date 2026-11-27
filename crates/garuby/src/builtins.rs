@@ -565,7 +565,7 @@ fn string(vm: &mut Vm) {
             _ if lower.len() > 1 && lower.starts_with('0') => (8, &lower[1..]),
             _ => (10, &lower[..]),
         };
-        if digits.is_empty() || digits.starts_with('_') || digits.ends_with('_') || digits.contains("__") {
+        if digits.is_empty() || digits.starts_with(['_', '-', '+']) || digits.ends_with('_') || digits.contains("__") {
             return bad();
         }
         match i64::from_str_radix(&digits.replace('_', ""), radix) {
