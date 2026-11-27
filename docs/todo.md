@@ -93,6 +93,18 @@
 
 ### P1
 
+- **core-6（2026-11-27、e5b92bc）の残り** `[P1][M]`: core-1〜5 の残りを片付けたときに残したもの（agent の報告と lead の監査）。
+  - `method_missing`: `def method_missing` を持つファイルが 61（grep）。core-N の残りに無かった大きな残り
+  - `$@`（`Exception#backtrace` が要る）、`raise` が `cause` を入れること
+  - ブロック引数の自動展開（`|a, b|` に Array でない値 1 つ）で `to_ary` を呼ぶこと（yield のホットパスなので見送った）
+  - 演算子の可視性は「レシーバが self と同じ値か」で判定している（`x = self; x + 1` も通る。CRuby は構文で `self` と書いたかを見る）
+  - `alias $a $b`（`$;` `$/` `$~` などの特殊なグローバルの表が要る）、`defined?($1)` / `defined?($&)`（Regexp）
+  - `$!` はふつうのグローバル変数として持つので、`$! = x` が代入できてしまう（CRuby は読み取り専用）（lead の監査）
+  - `get_constant` が参照のたびに `ancestors` の Vec を作る（gcd で目立つ。core-6 で gcd が −180M になったのはこの経路の判定が 1 つ減ったため）
+  - 起動時のコストは prelude の大きさにほぼ比例する（18 行で約 0.2M 命令）
+  - 上流の差: `to_ary` が Array 以外を返したときの TypeError の文面が master は "can't convert X into Array"、4.0.10 は "to Array"（garuby は master に合わせた）
+  - rubyharness の `t/hand/` に `syntax_check_warnings_tmp_*.rb` が 4 本残っていて、テストとして拾われている（共有の harness の話。先頭の user 依頼の ENOENT の件と同じ根）
+
 - **core-5（2026-11-27、1e98dda）の残り** `[P1][S]`: パターンマッチを入れたときに残したもの（agent の報告）。
   - rescue したときに `$!` が設定されない（`pattern_outer_bind_deconstruct_cache` はこれだけで落ちる。core-3 の残りの「`rescue` 修飾子などが `$!` を設定しない」と同じ）
   - `respond_to?` が `respond_to_missing?` を見ない（`pattern_respond_to_missing_1024`）
