@@ -173,6 +173,15 @@ fn kernel(vm: &mut Vm) {
         include_modules(vm, &a, c)?;
         Ok(vm.recv(&a))
     });
+    vm.def(kernel, "singleton_class", 0, |vm, a| Ok(Value::class(vm.singleton_class(vm.recv(&a))?)));
+    vm.def(kernel, "singleton_methods", -1, |vm, a| {
+        if a.argc > 1 {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
+        }
+        let all = a.argc == 0 || vm.arg(&a, 0).truthy();
+        let names = singleton_methods(vm, vm.class_of(vm.recv(&a)), all);
+        Ok(vm.new_array(names.into_iter().map(Value::symbol).collect()))
+    });
     vm.def(kernel, "nil?", 0,|vm, a| Ok(Value::bool(vm.recv(&a) == Value::NIL)));
     vm.def(kernel, "class", 0, |vm, a| Ok(Value::class(vm.real_class(vm.class_of(vm.recv(&a))))));
     let is_a: Builtin = |vm, a| match vm.arg(&a, 0).kind() {
@@ -312,6 +321,10 @@ fn classes(vm: &mut Vm) {
         let (Kind::Class(c), Kind::Class(m)) = (vm.recv(&a).kind(), vm.arg(&a, 0).kind()) else { return Ok(Value::FALSE) };
         Ok(Value::bool(c != m && vm.classes[m.0 as usize].is_module && vm.subclass_of(c, m)))
     });
+    vm.def(module, "singleton_class?", 0, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        Ok(Value::bool(vm.classes[c.0 as usize].is_singleton))
+    });
     vm.def(module, "===", 1, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         Ok(Value::bool(vm.subclass_of(vm.class_of(vm.arg(&a, 0)), c)))
@@ -399,6 +412,34 @@ fn classes(vm: &mut Vm) {
         Ok(vm.classes[c.0 as usize].superclass.map_or(Value::NIL, Value::class))
     });
     vm.def(class, "new", -1, class_new);
+}
+
+/// Kernel#singleton_methods of an object of class `c`: the public and protected methods of its
+/// singleton class, and (`all`) of the modules it includes and of the singleton classes it
+/// inherits (a class's superclasses' class methods), as CRuby's rb_obj_singleton_methods.  In
+/// the order the names were first interned (CRuby: the method tables' order).
+fn singleton_methods(vm: &Vm, mut c: ClassId, all: bool) -> Vec<Sym> {
+    let mut owners = Vec::new();
+    while vm.classes[c.0 as usize].is_singleton {
+        owners.push(c);
+        if !all {
+            break;
+        }
+        owners.extend(vm.classes[c.0 as usize].includes.iter().copied());
+        match vm.classes[c.0 as usize].superclass {
+            Some(s) => c = s,
+            None => break,
+        }
+    }
+    let mut names: Vec<Sym> = vm
+        .methods
+        .iter()
+        .filter(|&(&(k, mid), m)| owners.contains(&k) && !matches!(m, Method::Undef | Method::ZSuper) && vm.visibility.get(&(k, mid)) != Some(&Visibility::Private))
+        .map(|(&(_, mid), _)| mid)
+        .collect();
+    names.sort_by_key(|s| s.0);
+    names.dedup();
+    names
 }
 
 /// `include` the modules that are the arguments into `c` (`extend`: into a singleton class).
