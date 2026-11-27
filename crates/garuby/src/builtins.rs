@@ -27,6 +27,11 @@ pub fn define(vm: &mut Vm) {
 
 fn kernel(vm: &mut Vm) {
     let kernel = ClassId::KERNEL;
+    vm.def_private(kernel, "block_given?", 0, |vm, _| Ok(Value::bool(vm.caller_block_given())));
+    // A global function, as CRuby's: `Kernel.block_given?` too.
+    let block_given = crate::insn::BLOCK_GIVEN;
+    let m = vm.lookup(kernel, block_given).expect("Kernel#block_given?");
+    vm.module_function(kernel, block_given, m);
     vm.def_private(kernel, "puts", -1, |vm, a| {
         if a.argc == 0 {
             writeln!(vm.out).ok();
@@ -263,7 +268,7 @@ fn classes(vm: &mut Vm) {
                 _ => return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Module)", operand_name(vm, m))),
             }
         }
-        vm.serial += 1;
+        vm.methods_changed(None);
         Ok(vm.recv(&a))
     });
     vm.def(module, "include?", 1, |vm, a| {
@@ -301,7 +306,7 @@ fn classes(vm: &mut Vm) {
                 Some(_) => {
                     vm.methods.remove(&(c, name));
                     vm.visibility.remove(&(c, name));
-                    vm.serial += 1;
+                    vm.methods_changed(Some(name));
                 }
             }
         }

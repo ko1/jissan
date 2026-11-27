@@ -18,9 +18,9 @@ struct Interner {
 
 static SYMS: LazyLock<Mutex<Interner>> = LazyLock::new(|| {
     let mut t = Interner::default();
-    for (i, op) in BinaryOp::ALL.iter().enumerate() {
-        t.ids.insert(op.method().to_string(), i as u32);
-        t.names.push(op.method().to_string());
+    for (i, name) in BinaryOp::ALL.iter().map(|op| op.method()).chain(["!", "block_given?"]).enumerate() {
+        t.ids.insert(name.to_string(), i as u32);
+        t.names.push(name.to_string());
     }
     Mutex::new(t)
 });
@@ -54,6 +54,11 @@ pub enum BlockArg {
     Pass(Value),
 }
 
+/// `!`, interned after the operators of `BinaryOp::ALL`.
+pub const NOT: Sym = Sym(BinaryOp::ALL.len() as u32);
+/// `block_given?`, interned after `!`.
+pub const BLOCK_GIVEN: Sym = Sym(BinaryOp::ALL.len() as u32 + 1);
+
 /// The binary operators with an instruction of their own.  The names are YARV's (`opt_plus`, ...):
 /// the name of the symbol, since what it does depends on the receiver.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -78,17 +83,17 @@ impl BinaryOp {
     /// The instruction's name.
     pub fn name(self) -> &'static str {
         match self {
-            BinaryOp::Plus => "plus",
-            BinaryOp::Minus => "minus",
-            BinaryOp::Mult => "mult",
-            BinaryOp::Div => "div",
-            BinaryOp::Mod => "mod",
-            BinaryOp::Lt => "lt",
-            BinaryOp::Le => "le",
-            BinaryOp::Gt => "gt",
-            BinaryOp::Ge => "ge",
-            BinaryOp::Eq => "eq",
-            BinaryOp::Neq => "neq",
+            BinaryOp::Plus => "opt_plus",
+            BinaryOp::Minus => "opt_minus",
+            BinaryOp::Mult => "opt_mult",
+            BinaryOp::Div => "opt_div",
+            BinaryOp::Mod => "opt_mod",
+            BinaryOp::Lt => "opt_lt",
+            BinaryOp::Le => "opt_le",
+            BinaryOp::Gt => "opt_gt",
+            BinaryOp::Ge => "opt_ge",
+            BinaryOp::Eq => "opt_eq",
+            BinaryOp::Neq => "opt_neq",
         }
     }
     /// The method it calls.
@@ -127,6 +132,8 @@ pub enum DefinedType {
     Method,
     /// `name` without a receiver: a method of `recv` (self).
     Func,
+    /// `yield`: the method was given a block.
+    Yield,
     /// `super` in the method running on `recv` (self) would find a method.
     Super,
     /// `@@name` is set in the class of the lexical scope or its ancestors.
@@ -143,6 +150,7 @@ impl DefinedType {
             DefinedType::Method => "method",
             DefinedType::Func => "func",
             DefinedType::Super => "zsuper",
+            DefinedType::Yield => "yield",
             DefinedType::Cvar => "cvar",
         }
     }
@@ -173,11 +181,11 @@ impl CheckMatchType {
 pub enum Insn {
     /// A literal: a value known at compile time.
     Lit(Value, V),
-    /// `dst = a <op> b`.  Fixnum operands are handled in the instruction (unless Integer's
-    /// operators were redefined), the rest is a send.
-    Binary(BinaryOp, Value, Value, Value),
-    /// `dst = !a`
-    Not(Value, Value),
+    /// `dst = recv <op> arg`: a `Send` of the operator (`cache` and `fcall` as its), which the
+    /// instruction does itself when it can (two Fixnums, Integer's operator not redefined).
+    Binary { op: BinaryOp, dst: Value, recv: Value, arg: Value, cache: u32, fcall: bool },
+    /// `dst = !recv`: as `Binary`, for `!` (done itself when the method is the builtin one).
+    Not { dst: Value, recv: Value, cache: u32, fcall: bool },
     /// `dst = a` is nil (CRuby's `NIL_P`; no method is called): `a&.b` tests it.
     NilP(Value, Value),
     /// `dst = recv.mid(args...) { block }`; `cache` is the index of its inline cache.  `vcall`:
@@ -215,8 +223,9 @@ pub enum Insn {
     /// `dst = target` matches one of the elements of the Array `pattern` (`when *list`,
     /// `rescue *list`): YARV's `checkmatch` with VM_CHECKMATCH_ARRAY.
     CheckMatch { dst: Value, target: Value, pattern: Value, kind: CheckMatchType },
-    /// `dst = block_given?`
-    BlockGiven(Value),
+    /// `dst = block_given?` (without a receiver, so `recv` is self): a `Send` as `Binary`'s, done
+    /// itself when the method is the builtin `Kernel#block_given?`.
+    BlockGiven { dst: Value, recv: Value, cache: u32 },
     /// `defined?`: true if `what` of `name` (on `recv`) is defined; the compiler makes the String.
     Defined { dst: Value, what: DefinedType, name: Sym, recv: Value },
     /// `dst = env.parent^hops.vars[index]`: a local variable that a block uses lives in an
@@ -295,9 +304,9 @@ use Insn::*;
 impl Inst for Insn {
     fn def(&self) -> Option<Value> {
         match *self {
-            Lit(d, _) | Binary(_, d, ..) | Not(d, _) | NilP(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
+            Lit(d, _) | Binary { dst: d, .. } | Not { dst: d, .. } | NilP(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
             GetConstantFrom(d, ..) | SingletonClass { dst: d, .. } => Some(d),
-            InvokeBlock(d, ..) | BlockGiven(d) | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } | CheckMatch { dst: d, .. } => Some(d),
+            InvokeBlock(d, ..) | BlockGiven { dst: d, .. } | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } | CheckMatch { dst: d, .. } => Some(d),
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
             NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | Intern(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
             NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | ArrayPost(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
@@ -306,9 +315,9 @@ impl Inst for Insn {
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
         match self {
-            Lit(d, _) | Binary(_, d, ..) | Not(d, _) | NilP(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
+            Lit(d, _) | Binary { dst: d, .. } | Not { dst: d, .. } | NilP(d, _) | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
             GetConstantFrom(d, ..) | SingletonClass { dst: d, .. } => Some(d),
-            InvokeBlock(d, ..) | BlockGiven(d) | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } | CheckMatch { dst: d, .. } => Some(d),
+            InvokeBlock(d, ..) | BlockGiven { dst: d, .. } | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } | CheckMatch { dst: d, .. } => Some(d),
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
             NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | Intern(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
             NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | ArrayPost(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
@@ -321,7 +330,7 @@ impl Inst for Insn {
     }
     fn operands_mut(&mut self, f: &mut dyn FnMut(&mut Value)) {
         match self {
-            Binary(_, _, a, b) | ConcatArray(_, a, b) | NewRange { begin: a, end: b, .. } | CheckMatch { target: a, pattern: b, .. } => {
+            Binary { recv: a, arg: b, .. } | ConcatArray(_, a, b) | NewRange { begin: a, end: b, .. } | CheckMatch { target: a, pattern: b, .. } => {
                 f(a);
                 f(b);
             }
@@ -348,10 +357,10 @@ impl Inst for Insn {
                 f(scope);
                 f(v);
             }
-            Not(_, v) | NilP(_, v) | Defined { recv: v, .. } | DefineSingletonMethod { obj: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) | UndefMethod(v) => f(v),
+            Not { recv: v, .. } | BlockGiven { recv: v, .. } | NilP(_, v) | Defined { recv: v, .. } | DefineSingletonMethod { obj: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) | UndefMethod(v) => f(v),
             Break(v) | NonlocalReturn(v) | ArgumentMissing(_, v) | ToS(_, v) | Intern(_, v) | SetInstanceVariable(_, v) | SetClassVariable(_, v) => f(v),
             SplatArray(_, v) | ToArray(_, v) | ArrayElement(_, v, _) | ArrayRest(_, v, ..) | ArrayPost(_, v, ..) => f(v),
-            Lit(..) | DefineMethod { .. } | SetMethodAlias(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | BlockGiven(_) | Super { .. } | OuterEnv(_) | BlockProc(_) => {}
+            Lit(..) | DefineMethod { .. } | SetMethodAlias(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | Super { .. } | OuterEnv(_) | BlockProc(_) => {}
             NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | GetClassVariable(..) | NewArray(..) | NewHash(..) => {}
         }
     }
@@ -367,12 +376,12 @@ impl Inst for Insn {
             _ => None,
         }
     }
-    fn can_raise(&self) -> bool { !matches!(self, Lit(..) | NilP(..) | Defined { .. } | GetGlobal(..) | SetGlobal(..) | SetConstant(..) | BlockGiven(_) | GetLocal(..) | SetLocal(..) | OuterEnv(_) | BlockProc(_) | ArgumentMissing(..) | NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | NewArray(..) | SplatArray(..) | ConcatArray(..) | ArrayElement(..) | ArrayRest(..) | ArrayPost(..)) }
+    fn can_raise(&self) -> bool { !matches!(self, Lit(..) | NilP(..) | Defined { .. } | GetGlobal(..) | SetGlobal(..) | SetConstant(..) | GetLocal(..) | SetLocal(..) | OuterEnv(_) | BlockProc(_) | ArgumentMissing(..) | NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | NewArray(..) | SplatArray(..) | ConcatArray(..) | ArrayElement(..) | ArrayRest(..) | ArrayPost(..)) }
     fn print(&self, pool: &[Value], f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Lit(d, v) => write!(f, "{d} = lit {}", v.literal_inspect()),
-            Binary(op, d, a, b) => write!(f, "{d} = {} {a}, {b}", op.name()),
-            Not(d, a) => write!(f, "{d} = not {a}"),
+            Binary { op, dst, recv, arg, fcall, .. } => write!(f, "{dst} = {} {recv}, {arg}{}", op.name(), if fcall { " fcall" } else { "" }),
+            Not { dst, recv, fcall, .. } => write!(f, "{dst} = opt_not {recv}{}", if fcall { " fcall" } else { "" }),
             NilP(d, a) => write!(f, "{d} = nil_p {a}"),
             Send { dst, recv, mid, args, vcall, fcall, block, splat, kw, .. } => {
                 write!(f, "{dst} = send :{}, {recv}, {}{:?}{}", mid.name(), if splat { "*" } else { "" }, args.get(pool), if kw { " keywords" } else { "" })?;
@@ -387,7 +396,7 @@ impl Inst for Insn {
             }
             InvokeBlock(d, args, kw, splat) => write!(f, "{d} = invoke_block {}{:?}{}", if splat { "*" } else { "" }, args.get(pool), if kw { " keywords" } else { "" }),
             CheckMatch { dst, target, pattern, kind } => write!(f, "{dst} = checkmatch {target}, {pattern}, {}, array", kind.name()),
-            BlockGiven(d) => write!(f, "{d} = block_given"),
+            BlockGiven { dst, recv, .. } => write!(f, "{dst} = opt_block_given {recv}"),
             Defined { dst, what, name, recv } => write!(f, "{dst} = defined {}, {recv}, :{}", what.name(), name.name()),
             GetLocal(d, env, hops, index) => write!(f, "{d} = get_local {env}, {hops}, {index}"),
             SetLocal(env, hops, index, v) => write!(f, "set_local {env}, {hops}, {index}, {v}"),

@@ -122,9 +122,10 @@ const ANON_KWREST: Cst = u32::MAX - 2;
 pub const PRELUDE: u32 = 0;
 pub const SCRIPT: u32 = 1;
 
-/// Compiles the prelude and the script `file` into one program.
-pub fn compile(prelude: &ParseResult, script: &ParseResult, file: &str) -> std::result::Result<Program, (u32, CompileError)> {
-    let mut c = Compiler { pr: prelude, file: PRELUDE, funcs: Vec::new(), ncaches: 0, envs: Vec::new(), strings: Vec::new(), method_params: Vec::new(), redo_in_file: false };
+/// Compiles the prelude and the script `file` into one program.  `opt`: with the `opt_*`
+/// instructions; without, every operator, `!` and `block_given?` is a `send` (the same program).
+pub fn compile(prelude: &ParseResult, script: &ParseResult, file: &str, opt: bool) -> std::result::Result<Program, (u32, CompileError)> {
+    let mut c = Compiler { pr: prelude, file: PRELUDE, opt, funcs: Vec::new(), ncaches: 0, envs: Vec::new(), strings: Vec::new(), method_params: Vec::new(), redo_in_file: false };
     let mut mains = Vec::new();
     for (i, pr) in [prelude, script].into_iter().enumerate() {
         c.pr = pr;
@@ -149,6 +150,8 @@ struct Compiler<'a> {
     pr: &'a ParseResult,
     /// The file being compiled (`PRELUDE` or `SCRIPT`).
     file: u32,
+    /// Emit the `opt_*` instructions (`compile`).
+    opt: bool,
     funcs: Vec<Option<(Func<Insn>, FuncInfo)>>,
     ncaches: u32,
     /// The environments of the scopes around the code being compiled, innermost last: the
@@ -1535,19 +1538,18 @@ impl<'a> Compiler<'a> {
         if splat || kw {
             return Ok(self.send_full(cx, recv, intern(name), &args, false, false, block, splat, kw, fc));
         }
-        if block == BlockArg::None && args.is_empty() {
+        if self.opt && block == BlockArg::None && args.is_empty() {
             if receiver.is_some() && name == "!" {
-                return Ok(cx.ins(|d| Insn::Not(d, recv)));
+                let cache = self.new_cache();
+                return Ok(cx.ins(|dst| Insn::Not { dst, recv, cache, fcall: fc }));
             }
             if receiver.is_none() && name == "block_given?" {
-                return Ok(cx.ins(Insn::BlockGiven));
+                let cache = self.new_cache();
+                return Ok(cx.ins(|dst| Insn::BlockGiven { dst, recv, cache }));
             }
         }
         let vcall = n.flags & pa::CALL_NODE_FLAGS_VARIABLE_CALL != 0;
-        if fc && !(receiver.is_some() && BinaryOp::from_sym(intern(name)).is_some()) {
-            return Ok(self.send_full(cx, recv, intern(name), &args, false, vcall, block, false, false, true));
-        }
-        Ok(self.send(cx, recv, intern(name), &args, receiver.is_some(), vcall, block))
+        Ok(self.send_full(cx, recv, intern(name), &args, receiver.is_some(), vcall, block, false, false, fc))
     }
 
     /// A new String of the parts of an interpolation (`"a#{x}"`, `:"a#{x}"`).
@@ -1656,8 +1658,8 @@ impl<'a> Compiler<'a> {
                 "constant"
             }
             Kind::YieldNode { .. } => {
-                let given = cx.ins(Insn::BlockGiven);
-                self.defined_test(cx, given, fail);
+                let self_v = cx.self_v;
+                self.defined_insn(cx, DefinedType::Yield, Sym(0), self_v, fail);
                 "yield"
             }
             Kind::SuperNode { block, .. } if block_literal(block) => "expression",
@@ -1800,15 +1802,28 @@ impl<'a> Compiler<'a> {
     /// argument is the Hash of keyword arguments; `fcall`: as `Insn::Send`'s.
     #[allow(clippy::too_many_arguments)]
     fn send_full(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], binop: bool, vcall: bool, block: BlockArg, splat: bool, kw: bool, fcall: bool) -> Value {
-        if binop && block == BlockArg::None && args.len() == 1 && let Some(op) = BinaryOp::from_sym(mid) {
-            let (a, b) = (recv, args[0]);
-            return cx.ins(|d| Insn::Binary(op, d, a, b));
+        if binop && block == BlockArg::None && !splat && !kw && args.len() == 1 && let Some(op) = BinaryOp::from_sym(mid) {
+            return self.binop(cx, op, recv, args[0], fcall);
         }
         let args = cx.b.list(args);
-        let cache = self.ncaches;
-        self.ncaches += 1;
+        let cache = self.new_cache();
         let fcall = fcall || vcall;
         cx.ins(|dst| Insn::Send { dst, recv, mid, args, cache, vcall, fcall, block, splat, kw })
+    }
+
+    /// `recv <op> arg`.
+    fn binop(&mut self, cx: &mut Cx, op: BinaryOp, recv: Value, arg: Value, fcall: bool) -> Value {
+        if !self.opt {
+            return self.send_full(cx, recv, op.sym(), &[arg], false, false, BlockArg::None, false, false, fcall);
+        }
+        let cache = self.new_cache();
+        cx.ins(|dst| Insn::Binary { op, dst, recv, arg, cache, fcall })
+    }
+
+    /// The index of a new send site (and its inline cache).
+    fn new_cache(&mut self) -> u32 {
+        self.ncaches += 1;
+        self.ncaches - 1
     }
 
     fn and_or(&mut self, cx: &mut Cx<'a>, left: &'a Node, right: &'a Node, and: bool) -> Result<Value> {
@@ -1852,8 +1867,7 @@ impl<'a> Compiler<'a> {
             None => BlockArg::None,
         };
         let args = cx.b.list(args);
-        let cache = self.ncaches;
-        self.ncaches += 1;
+        let cache = self.new_cache();
         Ok(cx.ins(|dst| Insn::Super { dst, args, cache, block, splat, kw }))
     }
 
@@ -2105,7 +2119,7 @@ impl<'a> Compiler<'a> {
     fn pattern_length(&mut self, cx: &mut Cx<'a>, d: Value, min: usize, rest: bool, fail: Block, err: Option<PatternError>) -> Value {
         let len = self.send(cx, d, intern("length"), &[], false, false, BlockArg::None);
         let m = cx.lit(V::fixnum(min as i64).unwrap());
-        let ok = cx.ins(|dst| Insn::Binary(if rest { BinaryOp::Ge } else { BinaryOp::Eq }, dst, len, m));
+        let ok = self.binop(cx, if rest { BinaryOp::Ge } else { BinaryOp::Eq }, len, m, false);
         let expected = format!(", expected {min}{})", if rest { "+" } else { "" });
         self.pattern_test(cx, ok, true, fail, err, &[Part::Inspect(d), Part::Text(" length mismatch (given ".into()), Part::Inspect(len), Part::Text(expected)]);
         len
@@ -2157,7 +2171,7 @@ impl<'a> Compiler<'a> {
                 let d = self.deconstruct(cx, v, fail, err, cache);
                 let len = self.pattern_length(cx, d, requireds.len(), true, fail, err);
                 let n = cx.lit(V::fixnum(requireds.len() as i64).unwrap());
-                let limit = cx.ins(|dst| Insn::Binary(BinaryOp::Minus, dst, len, n));
+                let limit = self.binop(cx, BinaryOp::Minus, len, n, false);
                 // for i in 0..=limit: the requireds at d[i..], then the two rests.
                 let iv = cx.temp();
                 let zero = cx.lit(V::fixnum(0).unwrap());
@@ -2166,7 +2180,7 @@ impl<'a> Compiler<'a> {
                 cx.b.jump(head);
                 cx.b.switch_to(head);
                 let i = cx.b.use_var(iv);
-                let more = cx.ins(|dst| Insn::Binary(BinaryOp::Le, dst, i, limit));
+                let more = self.binop(cx, BinaryOp::Le, i, limit, false);
                 cx.b.branch(more, body, failed);
                 cx.b.seal(body);
                 cx.b.switch_to(body);
@@ -2176,7 +2190,7 @@ impl<'a> Compiler<'a> {
                         i
                     } else {
                         let jv = cx.lit(V::fixnum(j as i64).unwrap());
-                        cx.ins(|dst| Insn::Binary(BinaryOp::Plus, dst, i, jv))
+                        self.binop(cx, BinaryOp::Plus, i, jv, false)
                     };
                     let e = self.send(cx, d, aref, &[idx], false, false, BlockArg::None);
                     self.pattern(cx, r, e, next, err, None)?;
@@ -2187,7 +2201,7 @@ impl<'a> Compiler<'a> {
                             let args = if side == 0 {
                                 [zero, i]
                             } else {
-                                let start = cx.ins(|dst| Insn::Binary(BinaryOp::Plus, dst, i, n));
+                                let start = self.binop(cx, BinaryOp::Plus, i, n, false);
                                 [start, len]
                             };
                             let part = self.send(cx, d, aref, &args, false, false, BlockArg::None);
@@ -2201,7 +2215,7 @@ impl<'a> Compiler<'a> {
                 cx.b.seal(next);
                 cx.b.switch_to(next);
                 let one = cx.lit(V::fixnum(1).unwrap());
-                let i1 = cx.ins(|dst| Insn::Binary(BinaryOp::Plus, dst, i, one));
+                let i1 = self.binop(cx, BinaryOp::Plus, i, one, false);
                 cx.b.def_var(iv, i1);
                 cx.b.jump(head);
                 cx.b.seal(head);

@@ -1,0 +1,39 @@
+3
+2
+6
+3
+1
+true
+true
+true
+false
+true
+false
+3.5
+"ab"
+[1, 2]
+true
+true
+true
+false
+false
+"Foo+1"
+:eq
+false
+:not
+"mm - [3]"
+"mm < [4]"
+"private method '+' called for an instance of Bar"
+"protected method '-' called for an instance of Bar"
+"private+"
+"protected-"
+"nil can't be coerced into Integer"
+"in +"
+103
+3
+:int_eq
+false
+:float_plus
+:nil_not
+true
+"private method '-' called for an instance of Integer"

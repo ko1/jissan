@@ -50,6 +50,10 @@ fn ruby_programs_under_gc_stress() { run_programs(&[("GARUBY_GC_STRESS", "1")]) 
 #[test]
 fn ruby_programs_with_a_small_heap() { run_programs(&[("GARUBY_GC_THRESHOLD_MIN", "65536")]) }
 
+/// The same without the `opt_*` instructions (their sends instead): the output must not change.
+#[test]
+fn ruby_programs_without_opt() { run_programs(&[("GARUBY_NO_OPT", "1")]) }
+
 fn run_programs(env: &[(&str, &str)]) {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rb");
     let mut n = 0;
@@ -68,8 +72,15 @@ fn run_programs(env: &[(&str, &str)]) {
 
 /// tests/error/*.rb end with an exception nothing rescues: stderr must be CRuby's
 /// (`cd tests/error && ruby --disable-error_highlight x.rb 2> x.expected`).
+/// With and without the `opt_*` instructions.
 #[test]
 fn uncaught_exceptions() {
+    for no_opt in ["0", "1"] {
+        uncaught_exceptions_with(no_opt);
+    }
+}
+
+fn uncaught_exceptions_with(no_opt: &str) {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/error");
     let mut n = 0;
     for e in std::fs::read_dir(dir).unwrap() {
@@ -77,9 +88,9 @@ fn uncaught_exceptions() {
         if path.extension().is_some_and(|x| x == "rb") {
             let expected = std::fs::read_to_string(path.with_extension("expected")).unwrap();
             let name = path.file_name().unwrap().to_str().unwrap();
-            let o = output(Command::new(env!("CARGO_BIN_EXE_garuby")).arg(name).current_dir(dir));
+            let o = output(Command::new(env!("CARGO_BIN_EXE_garuby")).arg(name).current_dir(dir).env("GARUBY_NO_OPT", no_opt));
             assert!(!o.status.success(), "{name} succeeded");
-            assert_eq!(String::from_utf8(o.stderr).unwrap(), expected, "{name}");
+            assert_eq!(String::from_utf8(o.stderr).unwrap(), expected, "{name} (GARUBY_NO_OPT={no_opt})");
             n += 1;
         }
     }
