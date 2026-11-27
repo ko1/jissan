@@ -49,9 +49,11 @@ collection**: objects move.
 
 ## The roots
 
-* the registers below `Vm::sp`: the frames (`run` sets `sp` to the end of its frame and puts
-  it back when it returns), and the receiver and arguments of a builtin (`invoke` sets `sp` to
-  their end while the builtin runs);
+* the registers below `Vm::sp`: the frames (`run` sets `sp` to the end of the frame on top of
+  the control frame stack whenever it goes on in a frame, and a nested `run` puts it back when it
+  returns; docs/frames.md), and the receiver and arguments of a builtin (`invoke` sets `sp` to
+  their end while the builtin runs).  The control frame stack (`Vm::frames`) itself holds no
+  heap values;
 * the object being allocated (`Collector::forward_fields`, ASTrust's `pending`): the values
   inside it are not in any register;
 * the `self` of each block on `Vm::blocks`;
