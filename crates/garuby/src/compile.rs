@@ -1704,8 +1704,20 @@ impl<'a> Compiler<'a> {
     /// A new String of the parts of an interpolation (`"a#{x}"`, `:"a#{x}"`).
     fn interpolation(&mut self, cx: &mut Cx<'a>, parts: &'a [Node]) -> Result<Value> {
         let mut vals = Vec::with_capacity(parts.len());
+        self.interpolation_parts(cx, parts, &mut vals)?;
+        let list = cx.b.list(&vals);
+        Ok(cx.ins(|d| Insn::ConcatStrings(d, list)))
+    }
+
+    /// The Strings of `parts`, in order.  `"a#{x}" "b#{y}"` (literals next to each other) has
+    /// one part for each literal.
+    fn interpolation_parts(&mut self, cx: &mut Cx<'a>, parts: &'a [Node], vals: &mut Vec<Value>) -> Result<()> {
         for p in parts {
             vals.push(match &p.kind {
+                Kind::InterpolatedStringNode { parts } => {
+                    self.interpolation_parts(cx, parts, vals)?;
+                    continue;
+                }
                 Kind::StringNode { unescaped } => self.string(cx, unescaped),
                 Kind::EmbeddedStatementsNode { statements } => {
                     let v = self.opt(cx, statements.as_deref())?;
@@ -1718,8 +1730,7 @@ impl<'a> Compiler<'a> {
                 k => return self.unsupported(p, pa::kind_name(k)),
             });
         }
-        let list = cx.b.list(&vals);
-        Ok(cx.ins(|d| Insn::ConcatStrings(d, list)))
+        Ok(())
     }
 
     /// `defined?(n)`: a String naming what `n` is, or nil.  Nothing in `n` is evaluated but the
