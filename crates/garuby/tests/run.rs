@@ -1,12 +1,39 @@
 //! Runs tests/rb/*.rb and compares stdout with the .expected file next to it, which is CRuby's
 //! output (`ruby x.rb > x.expected`).
 
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+/// A hung garuby must fail the test, not stop `cargo test`.
+const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// `Command::output` with a timeout: the child is killed (by its PID) and the test fails.
+fn output(cmd: &mut Command) -> Output {
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    // Drained on threads, or a child that fills a pipe would look hung.
+    let drain = |mut r: Box<dyn Read + Send>| std::thread::spawn(move || { let mut v = Vec::new(); r.read_to_end(&mut v).ok(); v });
+    let (out, err) = (drain(Box::new(child.stdout.take().unwrap())), drain(Box::new(child.stderr.take().unwrap())));
+    let start = Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if start.elapsed() > TIMEOUT {
+            let pid = child.id();
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("{cmd:?} (pid {pid}) did not finish in {TIMEOUT:?}; killed");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    Output { status, stdout: out.join().unwrap(), stderr: err.join().unwrap() }
+}
 
 fn garuby(args: &[&str]) -> (String, String, bool) { garuby_env(args, &[]) }
 
 fn garuby_env(args: &[&str], env: &[(&str, &str)]) -> (String, String, bool) {
-    let o = Command::new(env!("CARGO_BIN_EXE_garuby")).args(args).envs(env.iter().copied()).output().unwrap();
+    let o = output(Command::new(env!("CARGO_BIN_EXE_garuby")).args(args).envs(env.iter().copied()));
     (String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap(), o.status.success())
 }
 
@@ -50,7 +77,7 @@ fn uncaught_exceptions() {
         if path.extension().is_some_and(|x| x == "rb") {
             let expected = std::fs::read_to_string(path.with_extension("expected")).unwrap();
             let name = path.file_name().unwrap().to_str().unwrap();
-            let o = Command::new(env!("CARGO_BIN_EXE_garuby")).arg(name).current_dir(dir).output().unwrap();
+            let o = output(Command::new(env!("CARGO_BIN_EXE_garuby")).arg(name).current_dir(dir));
             assert!(!o.status.success(), "{name} succeeded");
             assert_eq!(String::from_utf8(o.stderr).unwrap(), expected, "{name}");
             n += 1;
@@ -75,5 +102,34 @@ fn errors() {
     ] {
         let (_, err, ok) = garuby(&["-e", src]);
         assert!(!ok && err.contains(msg), "{src}: {err}");
+    }
+}
+
+/// What follows the script's path (or the -e source) is ARGV, options included; the options
+/// before it are garuby's.  The expected values are CRuby's.
+#[test]
+fn argv() {
+    let rb = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/argv.rb");
+    for (args, expected) in [
+        (vec![rb], "[]\n"),
+        (vec![rb, "a", "b c"], "[\"a\", \"b c\"]\n"),
+        (vec![rb, "--benchmark", "-f", "5", "x.nes"], "[\"--benchmark\", \"-f\", \"5\", \"x.nes\"]\n"),
+        (vec![rb, "--dump", "-e", "--"], "[\"--dump\", \"-e\", \"--\"]\n"),
+        (vec!["--", rb, "a"], "[\"a\"]\n"),
+        (vec![rb, "", "é"], "[\"\", \"é\"]\n"),
+    ] {
+        let (out, err, ok) = garuby(&args);
+        assert!(ok, "{args:?}: {err}");
+        assert_eq!(out, expected, "{args:?}");
+    }
+    for (args, expected) in [
+        (vec!["-e", "p ARGV", "a", "-b"], "[\"a\", \"-b\"]\n"),
+        (vec!["-e", "p ARGV", "--", "-b"], "[\"-b\"]\n"),
+        (vec!["-e", "p ARGV", "--", "--", "x"], "[\"--\", \"x\"]\n"),
+        (vec!["-e", "p ARGV.class, ARGV[0].class, ARGV.size", "1"], "Array\nString\n1\n"),
+    ] {
+        let (out, err, ok) = garuby(&args);
+        assert!(ok, "{args:?}: {err}");
+        assert_eq!(out, expected, "{args:?}");
     }
 }
