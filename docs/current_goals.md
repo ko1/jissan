@@ -16,23 +16,30 @@ design.md 3 の基本方針から:
 3. CRuby 互換（照合先は CRuby master）
 4. 性能（実測に基づいて足す、design.md 14）
 
-## いまの最優先: 言語の中核を広げる（ロードマップ Phase 3 の途中）
+## いまの目標（user 2026-11-27「builtin を増やさない方針の見直し 以外を全部やって」）
+
+lead が 3 つの候補（control frame stack / JIT なしで Optcarrot / builtin を増やさない方針の見直し）を出したのに対する答え。方針の見直しはしないので、builtin を増やさない方針（下）はそのまま。
+
+1. **control frame stack**（todo「インタプリタ」）: Ruby の 1 呼び出しを Rust の 1 再帰にしない。backtrace・非局所脱出・Fiber・deopt の土台。呼び出しの経路そのものに触るので、コンパイラ・インタプリタの中核の agent は同時に 1 本の決まりのとおり、ほかの中核の作業と重ねない
+2. **JIT なしで Optcarrot を動かす**（design.md 13、最初の実用的なマイルストーン）。`~/ruby/var/ruby-bench/benchmarks/optcarrot`。まず何で止まるかを順に調べ、言語の中核で止まるものから片付ける
+   - builtin: 方針は変えない。Optcarrot が要るものは「テストに要る最小限」として足す（lead の解釈。Optcarrot をそのテストとみなす）。範囲が大きくなりそうなら（Float・Regexp・IO の大半など）、足す前に user に相談する
+3. 言語の中核の残り（todo の「core-N の残り」）: 1 と 2 の合間に。`method_missing` は core-7 で作業中
+
+順序: control frame stack を先にし、Optcarrot の調べ（コードに触らない）はそれと並べて進める。Optcarrot のための中核の修正は、control frame stack のマージの後か、触る部分が重ならないことを確かめてから。
+
+## これまでの最優先（2026-11-26〜27、ほぼ済み）: 言語の中核を広げる
 
 - 2026-11-26 の方針（todo「Ruby の機能」）: builtin は増やさず、コンパイラと VM の言語の中核を進める。順は `docs/coverage.md` の rubyharness の集計による。
-- 次に効くもの（coverage.md、止まったファイル数）:
-  - 済み: `A::B`（306）、`def obj.x`（149）、`class << x`（59）（fde8655 / 1b807a3）、`&.`（37）、`defined?`（35）、`__FILE__`（31）、`alias`（27）（2c286b2）、ブロックのキーワード引数・`&b`（36）、`*rest` の後の必須引数（17）（845a1d1）、Splat（26）、ネストした多重代入・引数の分解（25）、クラス変数（22）、補間つき Symbol（20）、`...` の転送（12）（4a845e1）、`private` / `public`（17）、`def` の中の `def`（15）、`undef`（15）、`alias_method`（12）、ブロックの中の引数なし `super`（5）、Proc の中の `yield`（69be3eb）
-、`case ... in`（13）（1e98dda）
-  - 未（2026-11-27、core-5 の後）: coverage 順で残る言語の中核はほぼ無い。止まりどころの大半は範囲外の builtin（`define_method`、`extend`、`class_eval`、`method` など）か Regexp / Float。次の目標を user に相談中（control frame stack / Optcarrot / builtin の方針）
-  - 後回し: Regexp（266）と Float（249）。runtime の側で、ASTrust を待つ（Float の値の表現、flonum だけは garuby が持つ）
-- 中核の土台で、早めにやるもの: control frame stack（backtrace・非局所脱出・Fiber・deopt の土台、todo「インタプリタ」）
-- 最初の実用的なマイルストーン: JIT なしで Optcarrot を動かす（design.md 13）
+- 済み: `A::B`（306）、`def obj.x`（149）、`class << x`（59）（fde8655 / 1b807a3）、`&.`（37）、`defined?`（35）、`__FILE__`（31）、`alias`（27）（2c286b2）、ブロックのキーワード引数・`&b`（36）、`*rest` の後の必須引数（17）（845a1d1）、Splat（26）、ネストした多重代入・引数の分解（25）、クラス変数（22）、補間つき Symbol（20）、`...` の転送（12）（4a845e1）、`private` / `public`（17）、`def` の中の `def`（15）、`undef`（15）、`alias_method`（12）、ブロックの中の引数なし `super`（5）、Proc の中の `yield`（69be3eb）、`case ... in`（13）（1e98dda）、`$!` ほか core-1〜5 の残り（e5b92bc）
+- 2026-11-27 の coverage（docs/coverage.md）: 構文で止まるのは 32 ファイル。止まりどころの大半は範囲外の builtin（1158）と Regexp（399）・Float 系（376）
+- 後回し: Regexp と Float。runtime の側で、ASTrust を待つ（Float の値の表現、flonum だけは garuby が持つ）
 
 ## 低い優先度で続けるもの
 
-- カバレッジの集計を取り直す（照合先を master にして）。coverage.md を更新する
+- カバレッジの集計を取り直す（照合先は master。2026-11-27 に取り直した）。目標の区切りごとに coverage.md を更新する
 - 計測: sp4 で CRuby と並べて測る、ベンチを増やす（todo「計測」）
 
 ## まだ目標にしないもの
 
 - JIT（Phase 4 以降）
-- builtin の拡充（runtime を ASTrust と共有するかが決まってから）
+- builtin の拡充（runtime を ASTrust と共有するかが決まってから）。上の Optcarrot に要る最小限は別

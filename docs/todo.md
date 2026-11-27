@@ -1,5 +1,10 @@
 # TODO
 
+- **user 依頼（2026-11-27）** `[P1][L]`: 「builtin を増やさない方針の見直し 以外を全部やって」— lead の候補 3 つのうち、control frame stack と JIT なしで Optcarrot の 2 つ。`docs/current_goals.md` に順序と builtin の扱い（lead の解釈）を書いた
+  - [ ] Optcarrot で何が止まるかの調べ（コードに触らない）
+  - [ ] control frame stack（core-7 のマージの後に起動）
+  - [ ] Optcarrot を JIT なしで動かす
+
 - [x] **user 依頼（2026-11-27）** `[P1][S]`（済み 2026-11-27、core-4 のマージ 69be3eb の直後の commit）: 「うん、消していいよ」— feature `gc_at_safepoint`（safepoint で GC する比較用の変種）を消す。
   - 経緯: user「え、Gc safepoint じゃない実装にするんじゃなかった？」に、既定は割り当て時 GC で、feature は比較用の変種と答え、「比較をもうしないなら feature ごと消して関門からも外せる」と提案した返事
   - 済み: CLAUDE.md のビルド構成と関門から外した。走行中の core-4 の agent にも伝えた
