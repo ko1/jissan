@@ -134,6 +134,9 @@ const PUSHED: u32 = 4;
 /// A builtin's frame (`method` is the builtin, `func` is `NO_FUNC`), for backtraces and for
 /// what it asks about its caller.
 const BUILTIN: u32 = 8;
+/// The frame of a method `define_method` made of a block (`Method::Proc`): its `method` is the
+/// method's, for `super`; its backtrace label is that of the block (`Vm::blocks[own]`).
+const BMETHOD: u32 = 16;
 const NO_FUNC: FuncId = FuncId(u32::MAX);
 /// In the tag of a `break` from `Op::Break`: `unwind` has not found where it goes yet
 /// (`Vm::resolve_break`).
@@ -166,6 +169,9 @@ pub enum Method {
     Func(FuncId, ClassId, Sym, Cref),
     /// (function, arity (-1 takes any number), the class or module it is defined in, its name)
     Builtin(Builtin, i32, ClassId, Sym),
+    /// `define_method(:name) { }` (CRuby's bmethod): (the Proc's index in `Vm::bmethods`, the
+    /// class or module it is defined in, its name).  It runs as a lambda with the receiver as self.
+    Proc(u32, ClassId, Sym),
     /// `attr_reader`: (the instance variable)
     AttrReader(Sym),
     /// `attr_writer`: (the instance variable)
@@ -355,6 +361,9 @@ pub struct Vm<'p> {
     /// the bits (`*_FLAG`) of the classes whose instances do not find the builtin method.
     redefined: [u16; NBOPS],
     pub(crate) methods: HashMap<(ClassId, Sym), Method>,
+    /// The Procs of the `Method::Proc` methods (roots; never dropped, as the method entries
+    /// that a Method object or an inline cache may hold refer to them by index).
+    pub(crate) bmethods: Vec<Value>,
     /// The visibility of the methods of `methods` that are not public.
     pub(crate) visibility: HashMap<(ClassId, Sym), Visibility>,
     /// The default visibility of the frames (by their home serial) that changed it, and the
@@ -400,6 +409,7 @@ impl<'p> Vm<'p> {
             main: Value::NIL,
             redefined: [0; NBOPS],
             methods: HashMap::new(),
+            bmethods: Vec::new(),
             visibility: HashMap::new(),
             default_visibility: Vec::new(),
             serial: 1,
@@ -592,7 +602,7 @@ impl<'p> Vm<'p> {
                 c.forward(v);
             }
         }
-        for v in self.globals.values_mut().chain(self.ec.roots.iter_mut()) {
+        for v in self.globals.values_mut().chain(self.ec.roots.iter_mut()).chain(self.bmethods.iter_mut()) {
             c.forward(v);
         }
         c.forward(&mut self.ec.errinfo);
@@ -1084,6 +1094,7 @@ impl<'p> Vm<'p> {
         let m = match m {
             Method::Func(id, _, mid, cref) => Method::Func(id, meta, mid, cref),
             Method::Builtin(f, arity, _, mid) => Method::Builtin(f, arity, meta, mid),
+            Method::Proc(i, _, mid) => Method::Proc(i, meta, mid),
             m => m,
         };
         self.set_method(meta, mid, m, Visibility::Public);
@@ -1489,10 +1500,68 @@ impl<'p> Vm<'p> {
                 self.set_ivar(self.ec.regs[a.at], name, v)?;
                 Ok(v)
             }
+            Method::Proc(i, owner, mid) => self.invoke_bmethod(i, owner, mid, a),
             Method::Missing(mid, why) => self.invoke_missing(mid, why, a),
             Method::Undef | Method::ZSuper => unreachable!("a call of an entry that is not a method"),
         }
     }
+
+    /// `invoke` of `Method::Proc`: its Proc as a lambda with the receiver as self, given the
+    /// call's block (CRuby's vm_call_bmethod).
+    #[cold]
+    #[inline(never)]
+    fn invoke_bmethod(&mut self, i: u32, owner: ClassId, mid: Sym, a: Args) -> Result {
+        let p = self.proc_data(self.bmethods[i as usize]).expect("a bmethod without its Proc");
+        let args = self.ec.regs[a.at + 1..a.top()].to_vec();
+        let h = self.push_proc(&p);
+        if p.sym.is_some() {
+            // `define_method(:x, &:name)`: the first argument is the receiver of `name`.
+            let v = self.invoke_block(h, &args, a.kw, a.blk, a.top());
+            self.ec.blocks.truncate(h as usize);
+            return v;
+        }
+        let b = &mut self.ec.blocks[h as usize];
+        b.self_v = self.ec.regs[a.at];
+        b.lambda = true;
+        let v = match self.enter_block(h, &args, a.kw, a.blk, a.top(), 0, ENTRY | BMETHOD) {
+            Ok(Some(v)) => Ok(v),
+            Ok(None) => {
+                self.ec.frames.last_mut().unwrap().method = (owner, mid);
+                self.run()
+            }
+            Err(e) => Err(e),
+        };
+        self.ec.blocks.truncate(h as usize);
+        v
+    }
+
+    /// Adds a method that runs the Proc `p` (`Method::Proc`).
+    pub(crate) fn bmethod(&mut self, p: Value, owner: ClassId, mid: Sym) -> Method {
+        self.bmethods.push(p);
+        Method::Proc(self.bmethods.len() as u32 - 1, owner, mid)
+    }
+
+    /// `define_method` (a builtin) of `m` as `mid` in `c`: the default visibility of the caller
+    /// if it runs in `c` itself (its self is `c`; as CRuby's rb_vm_cref_in_context), else public.
+    pub(crate) fn define_method_from_builtin(&mut self, c: ClassId, mid: Sym, m: Method) {
+        let caller = self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0);
+        let default = match caller {
+            Some(f) if self.ec.regs[f.base as usize] == Value::class(c) => self.default_visibility(self.visibility_scope(f)),
+            _ => DefaultVisibility::Of(Visibility::Public),
+        };
+        let vis = match default {
+            DefaultVisibility::Of(v) => v,
+            DefaultVisibility::ModuleFunction => Visibility::Private,
+        };
+        self.set_method(c, mid, m, vis);
+        if default == DefaultVisibility::ModuleFunction {
+            self.module_function(c, mid, m);
+        }
+    }
+
+    /// The method of the Ruby frame nearest below the builtin running (None: a class body, the
+    /// top level; in a block, the method it is in).
+    pub(crate) fn caller_method(&self) -> Option<(ClassId, Sym)> { self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).and_then(|f| f.method()) }
 
     /// A send without an inline cache.
     pub(crate) fn send(&mut self, recv: Value, mid: Sym, args: &[Value], top: usize) -> Result { self.send_kw(recv, mid, args, NO_BLOCK, false, top) }
@@ -2084,7 +2153,8 @@ impl<'p> Vm<'p> {
             } else {
                 None
             };
-            places.push(Place { func, method: f.method(), at });
+            let method = if f.flags & BMETHOD != 0 { self.ec.blocks[f.own as usize].method } else { f.method() };
+            places.push(Place { func, method, at });
         }
         places.reverse();
         e.backtrace = places;

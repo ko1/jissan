@@ -1543,7 +1543,9 @@ impl<'a> Compiler<'a> {
             }
             Kind::ForwardingSuperNode { block } => {
                 if cx.definee != Definee::Unknown {
-                    return self.unsupported(n, "super without arguments outside of a method body");
+                    // A RuntimeError when it runs (vm.rs, as CRuby's): no method's parameters to pass.
+                    let s = cx.self_v;
+                    return Ok(self.send_full(cx, s, intern("__zsuper_outside"), &[], false, false, BlockArg::None, false, false, true));
                 }
                 // The current values of the method's parameters, `*rest` spread and the keywords
                 // as keywords.

@@ -1,0 +1,50 @@
+:bar
+[A, 1, 2]
+[A, 1, 3]
+[1, 2]
+"wrong number of arguments (given 2, expected 1)"
+"wrong number of arguments (given 0, expected 1..2)"
+NoMethodError
+1
+5
+7
+8
+6
+false
+20
+[1, 3]
+[2, 1]
+:str
+"ABC"
+"x"
+"base1!"
+"base2!"
+"implicit argument passing of super from method defined by define_method() is not supported. Specify all arguments explicitly."
+[NoMethodError]
+-2
+1
+A
+"undefined method 'nope' for class 'A'"
+"wrong argument type Integer (expected Proc/Method/UnboundMethod)"
+"tried to create Proc object without a block"
+"bind argument must be a subclass of A"
+:hi
+"hi 2 true"
+[A, 9, 2]
+11
+12
+12
+:top
+:top2
+[:top2, 0, Integer]
+[:top2, 1, Object]
+ArgumentError
+main
+Object
+"main"
+:mf
+:mf
+NoMethodError
+:in_new
+3
+3
