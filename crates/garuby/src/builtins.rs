@@ -82,6 +82,8 @@ fn kernel(vm: &mut Vm) {
     });
     vm.def_private(kernel, "raise", -1, |vm, a| {
         let e = match a.argc {
+            // `$!` again, or a RuntimeError ("unhandled exception", whose message CRuby leaves empty).
+            0 if vm.errinfo() != Value::NIL => vm.errinfo(),
             0 => return err(ClassId::RUNTIME_ERROR, ""),
             1 => {
                 let x = vm.arg(&a, 0);

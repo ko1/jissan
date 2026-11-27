@@ -971,6 +971,9 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// `$!`: the exception of the innermost `rescue` clause running, or nil.
+    pub(crate) fn errinfo(&self) -> Value { self.globals.get(&crate::compile::errinfo_sym()).copied().unwrap_or(Value::NIL) }
+
     /// What `raise v` raises: an exception object.
     pub(crate) fn error_from(&self, v: Value) -> Box<RubyError> {
         if v.is_object()

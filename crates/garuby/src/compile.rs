@@ -1,8 +1,8 @@
 //! The AST-to-BASSAN compiler.  Local variables become SSA values through the builder's
 //! variables; anything not supported yet is a `CompileError` naming the prism node.
 //!
-//! Exceptions need no run-time state: inside `begin ... rescue` every instruction that can raise
-//! is emitted as a `Try` with an edge to the handler block.  `ensure` is compiled several times:
+//! Exceptions need no run-time state but `$!`: inside `begin ... rescue` every instruction that
+//! can raise is emitted as a `Try` with an edge to the handler block.  `ensure` is compiled several times:
 //! after the body, in a handler that raises again, and before each `return` / `break` / `next`
 //! that leaves it.
 //!
@@ -179,10 +179,20 @@ enum Loc {
     Gvar(Sym),
 }
 
-/// An `ensure` clause the code being compiled is inside of.
+/// What leaving an `Ensure` runs.
+#[derive(Clone, Copy)]
+enum EnsureBody<'a> {
+    /// An `ensure` clause.
+    Clause(Option<&'a Node>),
+    /// The end of a `rescue` clause (or of an `ensure` clause run for an exception): `$!` is set
+    /// back to this value, what it was before.
+    Errinfo(Value),
+}
+
+/// An `ensure` clause (or a `rescue` clause, for `$!`) the code being compiled is inside of.
 #[derive(Clone, Copy)]
 struct Ensure<'a> {
-    body: Option<&'a Node>,
+    body: EnsureBody<'a>,
     /// The lengths of `Cx::handlers` and `Cx::loops` outside of its `begin`.
     handlers: usize,
     loops: usize,
@@ -1352,7 +1362,7 @@ impl<'a> Compiler<'a> {
                 cx.b.switch_to(miss);
                 cx.reraise(exc);
                 cx.b.switch_to(hit);
-                let v = self.expr(cx, rescue_expression)?;
+                let v = self.with_errinfo(cx, exc, |this, cx| this.expr(cx, rescue_expression))?;
                 cx.b.def_var(tmp, v);
                 cx.b.jump(join);
                 cx.b.seal(join);
@@ -2306,7 +2316,13 @@ impl<'a> Compiler<'a> {
             cx.ensures.extend_from_slice(&left[..i]);
             let handlers = cx.handlers.split_off(e.handlers);
             let loops = cx.loops.split_off(e.loops);
-            let r = self.opt(cx, e.body);
+            let r = match e.body {
+                EnsureBody::Clause(body) => self.opt(cx, body).map(|_| ()),
+                EnsureBody::Errinfo(old) => {
+                    cx.push(Insn::SetGlobal(errinfo_sym(), old));
+                    Ok(())
+                }
+            };
             cx.handlers.extend(handlers);
             cx.loops.extend(loops);
             cx.ensures.truncate(keep);
@@ -2322,7 +2338,7 @@ impl<'a> Compiler<'a> {
         let Kind::EnsureNode { statements } = &ensure.kind else { return self.unsupported(ensure, pa::kind_name(&ensure.kind)) };
         let ensure_body = statements.as_deref();
         let (handler, exc) = cx.b.new_handler_block();
-        cx.ensures.push(Ensure { body: ensure_body, handlers: cx.handlers.len(), loops: cx.loops.len() });
+        cx.ensures.push(Ensure { body: EnsureBody::Clause(ensure_body), handlers: cx.handlers.len(), loops: cx.loops.len() });
         cx.handlers.push(handler);
         let v = self.begin_rescue(cx, body, rescue, els);
         cx.handlers.pop();
@@ -2331,11 +2347,36 @@ impl<'a> Compiler<'a> {
         // No exception: the clause, then on with the value of the body.
         self.opt(cx, ensure_body)?;
         let after = cx.b.current();
-        // An exception: the clause, then the exception again.
+        // An exception: the clause, with the exception as `$!`, then the exception again.
         cx.b.seal(handler);
         cx.b.switch_to(handler);
-        self.opt(cx, ensure_body)?;
+        self.with_errinfo(cx, exc, |this, cx| this.opt(cx, ensure_body))?;
         cx.reraise(exc);
+        cx.b.switch_to(after);
+        Ok(v)
+    }
+
+    /// `body`, a `rescue` clause of `exc` (or an `ensure` clause run for it), with `exc` as `$!`.
+    /// `$!` is set back on every way out: at the end, by a jump (as an `ensure` clause) or by an
+    /// exception (a handler that raises it again).  So `$!` is the exception of the innermost
+    /// clause running, as CRuby finds it on the control frames (`errinfo_place`).
+    fn with_errinfo(&mut self, cx: &mut Cx<'a>, exc: Value, body: impl FnOnce(&mut Self, &mut Cx<'a>) -> Result<Value>) -> Result<Value> {
+        let name = errinfo_sym();
+        let old = cx.ins(|d| Insn::GetGlobal(d, name));
+        cx.push(Insn::SetGlobal(name, exc));
+        let (handler, raised) = cx.b.new_handler_block();
+        cx.ensures.push(Ensure { body: EnsureBody::Errinfo(old), handlers: cx.handlers.len(), loops: cx.loops.len() });
+        cx.handlers.push(handler);
+        let v = body(self, cx);
+        cx.handlers.pop();
+        cx.ensures.pop();
+        let v = v?;
+        cx.push(Insn::SetGlobal(name, old));
+        let after = cx.b.current();
+        cx.b.seal(handler);
+        cx.b.switch_to(handler);
+        cx.push(Insn::SetGlobal(name, old));
+        cx.reraise(raised);
         cx.b.switch_to(after);
         Ok(v)
     }
@@ -2400,7 +2441,7 @@ impl<'a> Compiler<'a> {
                 }
                 Some(r) => return self.unsupported(r, "rescue => (something other than a local variable)"),
             }
-            let v = self.opt(cx, statements.as_deref())?;
+            let v = self.with_errinfo(cx, exc, |this, cx| this.opt(cx, statements.as_deref()))?;
             cx.b.def_var(tmp, v);
             cx.b.jump(join);
             cx.b.switch_to(miss);
@@ -2414,6 +2455,9 @@ impl<'a> Compiler<'a> {
         Ok(cx.b.use_var(tmp))
     }
 }
+
+/// `$!`: a global variable the compiler sets around `rescue` clauses (`Compiler::with_errinfo`).
+pub fn errinfo_sym() -> Sym { intern("$!") }
 
 /// A call (`n`, of receiver `receiver`) that may call private methods: without a receiver, or
 /// with `self` (prism's IGNORE_VISIBILITY).
