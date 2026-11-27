@@ -1,0 +1,41 @@
+1
+3
+2
+K
+"K"
+Object
+:nameerr
+false
+nil
+true
+StandardError
+"d!"
+D
+"d!"
+5
+N
+Module
+Class
+Class
+nil
+"Named"
+Named
+20
+42
+2
+:private
+1
+:x
+11
+:a
+1
+:undef
+Inner
+MInner
+:pub
+2
+:nodeep
+[TypeError, "superclass must be an instance of Class (given an instance of Integer)"]
+[TypeError, "superclass must be an instance of Class (given an instance of Module)"]
+[TypeError, "can't make subclass of Class"]
+ArgumentError

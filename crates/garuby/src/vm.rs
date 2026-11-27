@@ -132,6 +132,8 @@ const PUSHED: u32 = 4;
 /// what it asks about its caller.
 const BUILTIN: u32 = 8;
 const NO_FUNC: FuncId = FuncId(u32::MAX);
+/// `Vm::visibility_scope` of an `eval` scope: this bit and the scope (no frame serial has it).
+const EVAL_SCOPE: u64 = 1 << 63;
 
 /// A builtin's receiver and arguments: in registers `at` and `at + 1 ..`.  They are roots, so a
 /// builtin reads them with `Vm::recv` / `Vm::arg` (again after anything that may collect).
@@ -332,6 +334,11 @@ pub struct Vm<'p> {
     /// The lexical scopes: (the class or module, the scope around it).  0 is Object's.
     crefs: Vec<(ClassId, Cref)>,
     cref_index: HashMap<(ClassId, Cref), Cref>,
+    /// The `eval` scopes, where a block runs by `class_exec` (`Class.new { }`; CRuby's
+    /// `CREF_PUSHED_BY_EVAL`): `def` defines in the class here, but constants and class
+    /// variables are those of the scope the block was made in, of which the entry of `crefs` is a copy.
+    eval_scopes: HashMap<Cref, ClassId>,
+    eval_index: HashMap<(ClassId, Cref), Cref>,
     globals: HashMap<Sym, Value>,
     /// The top-level `self`.
     pub(crate) main: Value,
@@ -377,6 +384,8 @@ impl<'p> Vm<'p> {
             classes: Vec::new(),
             crefs: vec![(ClassId::OBJECT, 0)],
             cref_index: HashMap::new(),
+            eval_scopes: HashMap::new(),
+            eval_index: HashMap::new(),
             globals: HashMap::new(),
             main: Value::NIL,
             redefined: [0; NBOPS],
@@ -687,9 +696,14 @@ impl<'p> Vm<'p> {
     }
 
     /// A class with no name yet (`resolve_anon_name`).
-    pub(crate) fn new_anon_class(&mut self, superclass: ClassId) -> ClassId {
+    pub(crate) fn new_anon_class(&mut self, superclass: ClassId) -> ClassId { self.new_anon(Some(superclass), false) }
+
+    /// `Module.new`: as `new_anon_class`.
+    pub(crate) fn new_anon_module(&mut self) -> ClassId { self.new_anon(None, true) }
+
+    fn new_anon(&mut self, superclass: Option<ClassId>, is_module: bool) -> ClassId {
         let c = ClassId(self.classes.len() as u32);
-        self.classes.push(Class { name: String::new(), superclass: Some(superclass), meta: None, is_module: false, is_singleton: false, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
+        self.classes.push(Class { name: String::new(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
         self.add_meta(c);
         self.link_meta(c);
         c
@@ -738,6 +752,22 @@ impl<'p> Vm<'p> {
         self.cref_index.insert((c, outer), r);
         r
     }
+
+    /// The `eval` scope of `c` in `lexical` (`Vm::eval_scopes`).
+    fn eval_scope(&mut self, c: ClassId, lexical: Cref) -> Cref {
+        if let Some(&r) = self.eval_index.get(&(c, lexical)) {
+            return r;
+        }
+        self.crefs.push(self.crefs[lexical as usize]);
+        let r = self.crefs.len() as Cref - 1;
+        self.eval_index.insert((c, lexical), r);
+        self.eval_scopes.insert(r, c);
+        r
+    }
+
+    /// The class `def`, `alias` and `undef` in the scope `cref` act on.
+    #[inline(never)]
+    fn definee(&self, cref: Cref) -> ClassId { self.eval_scopes.get(&cref).copied().unwrap_or(self.crefs[cref as usize].0) }
 
     /// The constant `name` of `c` or its ancestors (Object's too if `c` is a module).
     fn const_in_ancestors(&self, c: ClassId, name: Sym) -> Option<Value> {
@@ -953,7 +983,11 @@ impl<'p> Vm<'p> {
     pub(crate) fn set_global(&mut self, name: Sym, v: Value) { self.globals.insert(name, v); }
 
     /// The home of the frame that called the builtin running (a block's is its method's).
-    pub(crate) fn caller_home(&self) -> u64 { self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(0, |f| f.home) }
+    pub(crate) fn caller_home(&self) -> u64 { self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(0, |f| self.visibility_scope(f)) }
+
+    /// What the default visibility of `def` in the frame `f` is kept by: its method's frame, or
+    /// the `eval` scope it runs in (a `Class.new` block starts public, as a class body).
+    fn visibility_scope(&self, f: &Frame) -> u64 { if self.eval_scopes.contains_key(&f.cref) { EVAL_SCOPE | f.cref as u64 } else { f.home } }
 
     /// `private :mid` (and the others) in `c`: an inherited method gets an entry of its own
     /// (a module looks in Object too, as CRuby's rb_export_method).
@@ -1017,12 +1051,12 @@ impl<'p> Vm<'p> {
     /// The `Missing` of a call of a private or protected method.
     pub(crate) fn missing_of(vis: Visibility) -> Missing { if vis == Visibility::Private { Missing::Private } else { Missing::Protected } }
 
-    /// `def mid` (`singleton`: `def obj.mid`) in `c`, from the frame `home`.
+    /// `def mid` (`singleton`: `def obj.mid`) in `c`, from the frame running.
     #[cold]
     #[inline(never)]
-    fn define_method(&mut self, c: ClassId, mid: Sym, m: Method, home: u64, singleton: bool) {
+    fn define_method(&mut self, c: ClassId, mid: Sym, m: Method, singleton: bool) {
         const ALWAYS_PRIVATE: [&str; 5] = ["initialize", "initialize_copy", "initialize_clone", "initialize_dup", "respond_to_missing?"];
-        let default = if singleton { DefaultVisibility::Of(Visibility::Public) } else { self.default_visibility(home) };
+        let default = if singleton { DefaultVisibility::Of(Visibility::Public) } else { self.default_visibility(self.visibility_scope(self.cur())) };
         let vis = match default {
             _ if !singleton && ALWAYS_PRIVATE.contains(&mid.name().as_str()) => Visibility::Private,
             DefaultVisibility::Of(v) => v,
@@ -1599,6 +1633,36 @@ impl<'p> Vm<'p> {
     /// `yield` from a builtin.
     pub(crate) fn yield_block(&mut self, a: &Args, args: &[Value]) -> Result { self.invoke_block(a.blk, args, false, NO_BLOCK, a.top()) }
 
+    /// `yield` from a builtin with `self_v` as the block's self and `c` as the class its `def`
+    /// defines in (CRuby's yield_under: `class_exec`, `Class.new { }`).  `break` leaves the
+    /// builtin's call, as from `yield_block`.
+    pub(crate) fn yield_under(&mut self, a: &Args, self_v: Value, c: ClassId, args: &[Value]) -> Result {
+        if a.blk == NO_BLOCK {
+            return err(ClassId::LOCAL_JUMP_ERROR, "no block given (yield)");
+        }
+        let mut br = self.ec.blocks[a.blk as usize];
+        if br.sym.is_none() {
+            br.self_v = self_v;
+            br.cref = self.eval_scope(c, br.cref);
+        }
+        let h = self.ec.blocks.len() as Blk;
+        self.ec.blocks.push(br);
+        let v = self.invoke_block(h, args, false, NO_BLOCK, a.top());
+        self.ec.blocks.truncate(h as usize);
+        // `private` in the block lasts as long as it (the scope is used again by the next call).
+        let scope = EVAL_SCOPE | br.cref as u64;
+        if self.default_visibility.iter().any(|e| e.0 == scope) {
+            self.default_visibility.retain(|e| e.0 != scope);
+        }
+        match v {
+            Err(mut e) if e.jump.is_some_and(|j| j.is_break && j.tag == h as usize) => {
+                e.jump.as_mut().unwrap().tag = a.blk as usize;
+                Err(e)
+            }
+            v => v,
+        }
+    }
+
     /// The block `h` as a Proc; the block of its method (`yield` in it) is a Proc too.
     pub(crate) fn block_to_proc(&mut self, h: Blk) -> Value {
         if h == NO_BLOCK {
@@ -2085,9 +2149,9 @@ impl<'p> Vm<'p> {
             Op::DefineMethod(mid, func) | Op::DefineSingletonMethod(_, mid, func) => {
                 let c = match op {
                     Op::DefineSingletonMethod(obj, ..) => self.singleton_class(reg!(obj))?,
-                    _ => self.crefs[self.cur().cref as usize].0,
+                    _ => self.definee(self.cur().cref),
                 };
-                self.define_method(c, mid, Method::Func(func, c, mid, self.cur().cref), self.cur().home, matches!(op, Op::DefineSingletonMethod(..)));
+                self.define_method(c, mid, Method::Func(func, c, mid, self.cur().cref), matches!(op, Op::DefineSingletonMethod(..)));
                 return Ok(false);
             }
             Op::DefineClass(d, superclass, def) => {
@@ -2105,12 +2169,12 @@ impl<'p> Vm<'p> {
             }
             Op::GetConstant(d, name) => (d, self.lookup_const(self.cur().cref, name)?),
             Op::SetMethodAlias(new, old) => {
-                let c = self.crefs[self.cur().cref as usize].0;
+                let c = self.definee(self.cur().cref);
                 self.alias_method(c, new, old)?;
                 return Ok(false);
             }
             Op::UndefMethod(name) => {
-                let c = self.crefs[self.cur().cref as usize].0;
+                let c = self.definee(self.cur().cref);
                 let Kind::Symbol(mid) = reg!(name).kind() else { unreachable!("undef of something that is not a Symbol") };
                 self.undef_method(c, mid)?;
                 return Ok(false);
