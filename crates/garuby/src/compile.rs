@@ -2730,8 +2730,6 @@ fn param_names(params: &[Param]) -> Vec<Cst> {
     out
 }
 
-/// The local variables of the scope of `body` that a block in it uses, in order of appearance;
-/// `zsuper`: those that `super` without arguments in a block uses.
 /// `n` has a `redo` anywhere.
 fn any_redo(n: &Node) -> bool { matches!(n.kind, Kind::RedoNode) || n.children().into_iter().any(any_redo) }
 
@@ -2744,13 +2742,23 @@ fn has_redo(n: &Node) -> bool {
     }
 }
 
+/// The local variables of the scope of `body` that a block in it uses, in order of appearance;
+/// `zsuper`: those that `super` without arguments in a block uses.
 fn captured(body: Option<&Node>, zsuper: &[Cst]) -> Vec<Cst> {
     // `level`: how many blocks deep `n` is in the scope.
     fn walk(n: &Node, level: u32, zsuper: &[Cst], out: &mut Vec<Cst>) {
         match &n.kind {
             // A new scope: only what is evaluated outside of it belongs to this one.
-            Kind::DefNode { .. } | Kind::ModuleNode { .. } => return,
-            Kind::ClassNode { superclass, .. } => {
+            Kind::ModuleNode { constant_path, .. } => return walk(constant_path, level, zsuper, out),
+            // `def o.x`: `o` is evaluated in this scope.
+            Kind::DefNode { receiver, .. } => {
+                if let Some(r) = receiver {
+                    walk(r, level, zsuper, out);
+                }
+                return;
+            }
+            Kind::ClassNode { constant_path, superclass, .. } => {
+                walk(constant_path, level, zsuper, out);
                 if let Some(s) = superclass {
                     walk(s, level, zsuper, out);
                 }
