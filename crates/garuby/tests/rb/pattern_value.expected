@@ -1,0 +1,19 @@
+[:zero, :digit, :big, :big, :negative, :name, :name, :nil, :bool, :bool, :other]
+[:captured, 7]
+[:bound, 5]
+:pin
+:no
+:arr
+:ivar
+:gvar
+:expr
+:ad
+:high
+nil
+42
+true
+false
+[true, "x"]
+true
+3
+2

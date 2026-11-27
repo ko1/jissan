@@ -645,3 +645,13 @@ end
 class String
   include Comparable
 end
+
+# What a hash pattern of `=>` (or of a `case/in` with one clause) raises for a missing key.
+class NoMatchingPatternKeyError
+  def initialize(message = nil, matchee: nil, key: nil)
+    super(message)
+    @matchee = matchee
+    @key = key
+  end
+  attr_reader :matchee, :key
+end

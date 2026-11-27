@@ -210,6 +210,7 @@ fn array(vm: &mut Vm) {
     });
     vm.def(class, "to_a", 0, |vm, a| Ok(vm.recv(&a)));
     vm.def(class, "entries", 0, |vm, a| Ok(vm.recv(&a)));
+    vm.def(class, "deconstruct", 0, |vm, a| Ok(vm.recv(&a)));
     let dup: Builtin = |vm, a| {
         let e = elems(vm, &a);
         Ok(vm.new_array(e))

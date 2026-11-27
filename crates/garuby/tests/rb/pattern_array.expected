@@ -1,0 +1,23 @@
+:empty
+[:one, 1]
+[:zero_first, 9]
+[:ints, 3, 4]
+[:ends, "a", 1]
+[:ends, 1, 3]
+[:long, 1, [2, 3, 4]]
+:other
+[1, [2, 3, 4], 5]
+[[1, 2], 3]
+[1, 2, [3, 4]]
+:two
+[:trailing_comma, 1]
+:int_first
+[4, 5]
+[[1, 2], [4, 5]]
+["a", 1]
+:no
+:empty
+:single
+[:no_backtrack, 10]
+4
+[0, 1]

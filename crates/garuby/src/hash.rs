@@ -339,6 +339,7 @@ pub fn define(vm: &mut Vm) {
         Ok(vm.pop_root())
     });
     vm.def(class, "to_h", 0, |vm, a| Ok(vm.recv(&a)));
+    vm.def(class, "deconstruct_keys", 1, |vm, a| Ok(vm.recv(&a)));
     vm.def(class, "default", 0, |vm, a| Ok(vm.hash(vm.recv(&a)).unwrap().default));
     vm.def(class, "default=", 1, |vm, a| {
         let d = vm.arg(&a, 0);
