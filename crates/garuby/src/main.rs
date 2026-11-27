@@ -74,13 +74,19 @@ fn main() {
     if dump || dump_code {
         return;
     }
-    // One Ruby call is one native call of the interpreter, so MAX_DEPTH of them must fit in the
-    // native stack: run on a thread with a large one.
+    // A Ruby call from Ruby takes no native stack (docs/frames.md), but Rust calling Ruby (a
+    // builtin's block, `to_s` in an interpolation, ...) nests the interpreter: up to MAX_FRAMES
+    // deep, about 14 MB in a release build and 148 MB in a debug one (measured 2026-11-27).  The
+    // thread's stack is sized for that; the interpreter raises SystemStackError NATIVE_MARGIN
+    // before its end, for what a builtin uses past the check.
+    const STACK_BYTES: usize = 256 << 20;
+    const NATIVE_MARGIN: usize = 32 << 20;
     let file_name = file.clone();
     let run = move || {
         let out = Box::new(std::io::BufWriter::new(std::io::stdout()));
         let mut vm = vm::Vm::new(&prog, out);
         vm.set_argv(&script_args);
+        vm.set_native_limit(STACK_BYTES - NATIVE_MARGIN);
         let r = vm.run_main(&file_name);
         if std::env::var("GARUBY_GC_STATS").is_ok_and(|v| v == "1") {
             let s = vm.gc_stats();
@@ -88,7 +94,7 @@ fn main() {
         }
         r
     };
-    let r = std::thread::Builder::new().stack_size(1 << 30).spawn(run).unwrap().join().unwrap();
+    let r = std::thread::Builder::new().stack_size(STACK_BYTES).spawn(run).unwrap().join().unwrap();
     if let Err(e) = r {
         // As CRuby prints it: the innermost frame with the message, then the callers, the
         // middle of a long backtrace left out.
