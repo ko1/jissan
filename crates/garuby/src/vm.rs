@@ -809,7 +809,7 @@ impl<'p> Vm<'p> {
     /// is nil).
     #[cold]
     #[inline(never)]
-    fn set_constant(&mut self, c: ClassId, name: Sym, v: Value) {
+    pub(crate) fn set_constant(&mut self, c: ClassId, name: Sym, v: Value) {
         if self.classes[c.0 as usize].constants.insert(name, v).is_some() && self.global(intern("$VERBOSE")) != Value::NIL {
             self.resolve_anon_name(c);
             let full = if c == ClassId::OBJECT { name.name() } else { format!("{}::{}", self.class_name(c), name.name()) };

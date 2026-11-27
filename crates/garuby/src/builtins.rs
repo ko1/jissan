@@ -260,7 +260,7 @@ fn kernel(vm: &mut Vm) {
         let h = if vm.array(vm.recv(&a)).is_some() { vm.array_hash(vm.recv(&a), a.top())? } else { vm.key_hash(vm.recv(&a), a.top())? };
         Ok(Value::fixnum((h >> 2) as i64).unwrap())
     });
-    vm.def(kernel, "object_id", 0, |vm, a| {
+    let object_id: Builtin = |vm, a| {
         let s = vm.recv(&a);
         Ok(Value::fixnum(match s.kind() {
             Kind::Fixnum => 2 * s.as_fixnum() + 1,
@@ -268,7 +268,9 @@ fn kernel(vm: &mut Vm) {
             _ => s.raw() as i64 >> 1,
         })
         .unwrap())
-    });
+    };
+    vm.def(kernel, "object_id", 0, object_id);
+    vm.def(ClassId::BASIC_OBJECT, "__id__", 0, object_id);
     vm.def_private(kernel, "loop", 0, |vm, a| {
         need_block(&a, "loop")?;
         loop {
@@ -323,6 +325,10 @@ fn kernel(vm: &mut Vm) {
     vm.def(symbol, "inspect", 0, |vm, a| {
         let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
         Ok(vm.new_string(symbol_inspect(&s.name()).into_bytes()))
+    });
+    vm.def(symbol, "<=>", 1, |vm, a| {
+        let (Kind::Symbol(s), Kind::Symbol(o)) = (vm.recv(&a).kind(), vm.arg(&a, 0).kind()) else { return Ok(Value::NIL) };
+        Ok(Value::fixnum(s.name().as_bytes().cmp(o.name().as_bytes()) as i64).unwrap())
     });
     vm.def(symbol, "size", 0, |vm, a| {
         let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
@@ -1292,6 +1298,57 @@ fn module_const_get(vm: &mut Vm) {
         }
         Ok(m)
     });
+    vm.def(ClassId::MODULE, "const_set", 2, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        let name = vm.name_arg(&a, 0)?;
+        if !const_name_ok(&name.name()) {
+            return err(ClassId::NAME_ERROR, format!("wrong constant name {}", name.name()));
+        }
+        let v = vm.arg(&a, 1);
+        vm.set_constant(c, name, v);
+        Ok(v)
+    });
+    let list: Builtin = |vm, a| instance_methods(vm, &a, &[Visibility::Public, Visibility::Protected]);
+    vm.def(ClassId::MODULE, "instance_methods", -1, list);
+    vm.def(ClassId::MODULE, "public_instance_methods", -1, |vm, a| instance_methods(vm, &a, &[Visibility::Public]));
+    vm.def(ClassId::MODULE, "private_instance_methods", -1, |vm, a| instance_methods(vm, &a, &[Visibility::Private]));
+    vm.def(ClassId::MODULE, "protected_instance_methods", -1, |vm, a| instance_methods(vm, &a, &[Visibility::Protected]));
+}
+
+/// Module#instance_methods and the others (CRuby's class_instance_method_list): the names of
+/// the visibilities `vis`, each as the first entry in the ancestors has it (an undef hides it),
+/// of the module itself only if `inherit` is false.  By ancestor, then by name order of
+/// interning (CRuby: its method tables' order).  garuby's hidden `__` helpers are left out.
+fn instance_methods(vm: &mut Vm, a: &Args, vis: &[Visibility]) -> Result {
+    if a.argc > 1 {
+        return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
+    }
+    let Kind::Class(c) = vm.recv(a).kind() else { unreachable!() };
+    let inherit = a.argc == 0 || vm.arg(a, 0).truthy();
+    let owners = if inherit { vm.ancestor_list(c) } else { vec![c] };
+    const REAL: [&str; 5] = ["__send__", "__id__", "__method__", "__dir__", "__callee__"];
+    let mut seen: Vec<Sym> = Vec::new();
+    let mut out = Vec::new();
+    for k in owners {
+        let mut own: Vec<(Sym, Option<Visibility>)> = vm
+            .methods
+            .iter()
+            .filter(|&(&(o, _), _)| o == k)
+            .map(|(&(_, mid), m)| (mid, if matches!(m, Method::Undef) { None } else { Some(vm.visibility.get(&(k, mid)).copied().unwrap_or(Visibility::Public)) }))
+            .collect();
+        own.sort_by_key(|e| e.0.0);
+        for (mid, v) in own {
+            if seen.contains(&mid) {
+                continue;
+            }
+            seen.push(mid);
+            let n = mid.name();
+            if v.is_some_and(|v| vis.contains(&v)) && (!n.starts_with("__") || REAL.contains(&n.as_str())) {
+                out.push(Value::symbol(mid));
+            }
+        }
+    }
+    Ok(vm.new_array(out))
 }
 
 // --- File.basename, extname, binread: the prelude's File calls these (prelude.rb)
