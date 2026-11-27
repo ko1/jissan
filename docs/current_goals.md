@@ -12,7 +12,7 @@ user から直接頼まれたことは、todo に「user 依頼（日付・原�
 design.md 3 の基本方針から:
 
 1. 設計の原則: SSA を正準の内部表現にする、JISSAN に Ruby 固有の処理を入れない、Precise Moving GC を当初から、まず素直な処理系
-2. unsafe を増やさない（prism の FFI だけ）
+2. unsafe は最小限（user 2026-11-27「ゆるめましょう！　最小限、くらいにしましょう」。それまでは「prism の FFI だけ」。足し方の決まりは CLAUDE.md「安全性の指標」）
 3. CRuby 互換（照合先は CRuby master）
 4. 性能（実測に基づいて足す、design.md 14）
 
@@ -26,7 +26,7 @@ lead が 3 つの候補（control frame stack / JIT なしで Optcarrot / builti
 3. 言語の中核の残り（todo の「core-N の残り」）: 1 と 2 の合間に。`method_missing` は core-7 で作業中
 
 2026-11-27 の user の決定（lead の質問への回答）:
-- control frame stack の設計（docs/frames.md）: builtin の呼び出しでもフレームを積む、深さの上限 10,000 フレーム（builtin も数える）、止める線は fib / tak +2 %・while +1 %、Integer#step は Fiber の段で prelude に移す —「提案どおりでよい」。Fiber の作り方（(a) スレッド / (b) prelude）は未決（user「ASTrust/saruby どうしてる？」に lead が答えて再確認中）
+- control frame stack の設計（docs/frames.md）: builtin の呼び出しでもフレームを積む、深さの上限 10,000 フレーム（builtin も数える）、止める線は fib / tak +2 %・while +1 %、Integer#step は Fiber の段で prelude に移す —「提案どおりでよい」。Fiber の作り方は、user「ASTrust/saruby どうしてる？」→ lead「saruby は機械スタックを mmap して asm で切り替える（unsafe 23）。garuby は unsafe を prism だけにしているので同じ作りにできない」→ user「ゆるめましょう！　最小限、くらいにしましょう」。lead の判断: saruby と同じく Fiber ごとの機械スタックの切り替え（unsafe は 1 つのモジュールに閉じ込める）を第一案にし、Rust の builtin が呼んだブロックの中からも `Fiber.yield` できる形にする。設計は control frame stack の agent が docs/frames.md の Fiber の節を書き直し、lead が確認する
 - Float: 「最小限を入れる」= flonum の値の表現と、四則演算・比較・`floor` / `round`・`to_s`・`"%.2f"`・`Process.clock_gettime` だけ。ほかは ASTrust を待つ
 - File の `binread` / `basename` / `extname`、`require` / `require_relative` を実行時に読む作り（設計を先に docs に書いて確認、control frame stack の後）、ARGV:「3 つとも進める」
 

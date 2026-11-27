@@ -10,7 +10,7 @@ https://claude.ai/artifact/AvPkGzbZbzpiRVoGPetK3T (republish it when instruction
 | crate | what |
 |---|---|
 | `crates/bassan` | BASSAN, the SSA bytecode: functions, blocks with parameters, builder (variables to SSA), verifier, liveness, disassembler.  No `unsafe`. |
-| `crates/garuby` | garuby: prism (C, vendored) -> AST -> BASSAN -> interpreter.  `unsafe` only in the prism FFI (`src/prism.rs`). |
+| `crates/garuby` | garuby: prism (C, vendored) -> AST -> BASSAN -> interpreter.  `unsafe` kept to a minimum (the prism FFI, `src/prism.rs`; any other is listed in `docs/unsafe.md`). |
 
 ```sh
 cargo build --release

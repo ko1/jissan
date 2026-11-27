@@ -17,7 +17,7 @@
   - timeout まで待つだけの既知のテストは `tools/known-hangs.list`（STRESS は `tools/known-hangs-stress.list`）で飛ばす（Makefile の `SKIP_LIST` の既定）。直したら行を消す。新しく timeout するものは足さずに原因を見る
   - 回し方（待ちを増やさない、user 2026-11-27）: commit ごとは `cargo test` と触った範囲（`CAT=…`、自前のテスト）だけ。`make test` の全体と `STRESS=1` の全体は、ひとまとまりの最後に 1 回（全体 1 回で 6〜15 分、STRESS は 17〜26 分かかる）。timeout まで待つテストが増えたら、原因を見るか todo に入れる
   - `--dump` / `--dump-code` の出力が、触った命令で意図どおりか
-- 安全性の指標: `unsafe` は prism の FFI（`crates/garuby/src/prism.rs`）だけ。bassan は `unsafe` 無し。増やさない（`grep -rn unsafe crates/*/src` の数を前回のマージと比べる）
+- 安全性の指標: `unsafe` は最小限（user 2026-11-27「ゆるめましょう！　最小限、くらいにしましょう」。それまでは「prism の FFI だけ、増やさない」）。bassan は `unsafe` 無しのまま。garuby で足すときは、1 つずつ `docs/unsafe.md` に「場所・なぜ要るか・safe な代わりの案とその代償」を書き（ASTrust の `sample/saruby/docs/unsafe_catalog.md` の形）、`unsafe` は専用のモジュールに閉じ込めて、ほかのファイルは `#![deny(unsafe_code)]` にする。lead はマージのたびに `grep -rn unsafe crates/*/src` の数と `docs/unsafe.md` を前回と比べる
 - 計測機と排他: sp4（計測対象、専用）/ sp3（比較）。必ず `~/.local/bin/bench-lease claim / check / release`（sandbox の外で）。開発機では命令数だけ（時間は取らない）
   - ベンチ: fib / tak / loop / gcd（増やす予定、todo「計測」）。CRuby と並べてベンチごとに出す
 - 重いジョブのラッパー: `~/.local/bin/saruby-heavy`（空きメモリで入場）。lease を待つコマンドは包まない
