@@ -94,11 +94,12 @@ figure { margin: 0; }
 
 <section id="term">
   <h2>2. 制御（terminator）</h2>
-  <p>block の最後に必ず 1 つ置きます。これらは言語に依らず bassan crate が持っています。</p>
+  <p>block の最後に必ず 1 つ置きます。これらは bassan crate が持っています。bassan は Ruby 専用です（user 2026-11-28「Ruby 特化でいいや」）: <code>branch</code> の真偽と <code>branch_nil</code> の <code>nil</code> は Ruby のものです。</p>
   <div class="scroll"><table>
     <tr><th>名前</th><th>書式</th><th>意味</th></tr>
     <tr><td class="name">jump</td><td class="form">jump b1(v7, v5)</td><td>b1 へ移る。括弧内の値を b1 のパラメータへ渡す（引数が無ければ括弧も省略）。</td></tr>
     <tr><td class="name">branch</td><td class="form">branch v4, b1, b2(v0)</td><td>v4 が真なら 1 つ目、偽なら 2 つ目へ。garuby では <code>nil</code> と <code>false</code> だけが偽。行き先ごとに引数を持てる。</td></tr>
+    <tr><td class="name">branch_nil</td><td class="form">branch_nil v1, b2(v1), b1</td><td>v1 が <code>nil</code> なら 1 つ目、それ以外（<code>false</code> も）なら 2 つ目へ（YARV の <code>branchnil</code>）。メソッドは呼ばない（<code>nil?</code> や <code>==</code> を再定義しても同じ）。<code>a&amp;.b</code> と、パターンマッチの <code>deconstruct</code> の結果のキャッシュが使う。行き先ごとに引数を持てる。</td></tr>
     <tr><td class="name">return</td><td class="form">return v12</td><td>関数の戻り値として v12 を返す。</td></tr>
     <tr><td class="name">（try）</td><td class="form">v9 = send :/, v1, [v2] -> b4, rescue b3</td><td>命令を 1 つ実行し、普通に終われば b4、例外が出れば handler の b3 へ。<code>-&gt;</code> の左は 3 章の命令そのもの。詳しくは 5 章。</td></tr>
     <tr><td class="name">unreachable</td><td class="form">unreachable</td><td>ここには来ない。戻らない命令（<code>raise</code>、<code>break</code>、<code>nonlocal_return</code>）の後ろに置く。</td></tr>
@@ -109,7 +110,7 @@ figure { margin: 0; }
   <h2>3. 命令一覧</h2>
   <p>garuby の命令です（<code>crates/garuby/src/insn.rs</code> の <code>enum Insn</code>）。粒度は YARV と同程度で、<code>opt_plus</code> に当たる演算子専用命令があります。表は種類ごと（値・文字列 / 演算子 / 配列・ハッシュ・範囲・多重代入 / 変数 / メソッド呼び出しとブロック / 定義 / 問い合わせ / 制御・例外）に並べています。</p>
   <p><strong>演算子命令の名前は YARV の <code>opt_*</code> と同じで、記号の名前です。</strong>何をするかはレシーバのオブジェクトが決めるので、<code>add</code> のような操作の名前は付けません。<code>+</code> opt_plus、<code>-</code> opt_minus、<code>*</code> opt_mult、<code>&lt;</code> opt_lt、<code>&lt;=</code> opt_le、<code>&gt;</code> opt_gt、<code>&gt;=</code> opt_ge、<code>==</code> opt_eq、<code>/</code> opt_div、<code>%</code> opt_mod、<code>!=</code> opt_neq、<code>!</code> opt_not。今後足すものも YARV に合わせます（<code>&lt;&lt;</code> opt_ltlt、<code>[]</code> opt_aref）。</p>
-  <p><strong><code>opt_*</code> は「無くても動く」命令です。</strong>どれも同じ名前のメソッドの <code>send</code> と同じ結果になります（再定義・可視性・<code>method_missing</code>・backtrace も）。各 <code>opt_*</code> は <code>send</code> と同じ呼び出しの情報（名前・call site・inline cache。末尾の <code>fcall</code> も <code>send</code> と同じ）を持ち、速い経路が使えないときはその <code>send</code> そのものになります。速い経路は、受け手がその builtin のメソッドを見つけ、それが再定義されていないときだけです（YARV の <code>BOP_*</code> と <code>redefined_flag</code> に当たる、演算子ごと・クラスごとのフラグで見る）。<code>garuby --no-opt</code>（または <code>GARUBY_NO_OPT=1</code>）では <code>opt_*</code> を出さず、全部 <code>send</code> にします。メソッドでないもの（<code>nil_p</code>・<code>defined</code> など）には <code>opt_</code> を付けません。</p>
+  <p><strong><code>opt_*</code> は「無くても動く」命令です。</strong>どれも同じ名前のメソッドの <code>send</code> と同じ結果になります（再定義・可視性・<code>method_missing</code>・backtrace も）。各 <code>opt_*</code> は <code>send</code> と同じ呼び出しの情報（名前・call site・inline cache。末尾の <code>fcall</code> も <code>send</code> と同じ）を持ち、速い経路が使えないときはその <code>send</code> そのものになります。速い経路は、受け手がその builtin のメソッドを見つけ、それが再定義されていないときだけです（YARV の <code>BOP_*</code> と <code>redefined_flag</code> に当たる、演算子ごと・クラスごとのフラグで見る）。<code>garuby --no-opt</code>（または <code>GARUBY_NO_OPT=1</code>）では <code>opt_*</code> を出さず、全部 <code>send</code> にします。メソッドでないもの（<code>defined</code>・<code>branch_nil</code> など）には <code>opt_</code> を付けません。</p>
   <div class="scroll"><table>
     <tr><th>名前</th><th>書式</th><th>意味</th><th>メソッド呼び出し</th><th>例外</th></tr>
 
@@ -184,7 +185,6 @@ figure { margin: 0; }
     <tr><td class="name">undef_method</td><td class="form">undef_method v3</td><td><code>undef foo</code>。レキシカルスコープのクラスで、Symbol <code class="v">v3</code> の名前のメソッドを未定義にする（探索はそこで止まる。<code>super</code> も）。無ければ <code>NameError</code>（モジュールでも Object は探さない）。結果の値は無い。全 inline cache を無効にする。名前は YARV が呼ぶ <code>core#undef_method</code> から。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">出る</span></td></tr>
 
     <tr class="cat"><th colspan="5">問い合わせ</th></tr>
-    <tr><td class="name">nil_p</td><td class="form">v3 = nil_p v2</td><td><code class="v">v2</code> が <code>nil</code> か（CRuby の <code>NIL_P</code>。メソッドは呼ばない）。<code>a&amp;.b</code> はこれで分岐し、<code>nil</code> ならメソッドを呼ばずに <code>nil</code>（引数もブロックも評価しない）。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
     <tr><td class="name">defined</td><td class="form">v5 = defined method, v4, :foo</td><td><code>defined?</code> の問い合わせ。定義されていれば <code>true</code>。種類（YARV の <code>defined</code> の type）: <code>ivar</code>（<code>self</code> の <code>@foo</code> が設定済み）、<code>gvar</code>、<code>const</code>（レキシカルスコープ）、<code>const_from</code>（<code class="v">v4</code><code>::foo</code>。Object の定数は数えない）、<code>method</code>（<code class="v">v4</code><code>.foo</code>）、<code>func</code>（レシーバなし）、<code>yield</code>（メソッドにブロックが渡された。<code>block_given?</code> とは違い、メソッド呼び出しではない）、<code>zsuper</code>、<code>cvar</code>（レキシカルスコープのクラスかその ancestors に <code>@@foo</code> がある）。返す文字列（<code>"method"</code> など）と <code>nil</code> はコンパイラが分岐で作る。レシーバの評価中の例外は <code>defined?</code> が handler で捕まえて <code>nil</code> にする。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
     <tr><td class="name">argument_missing</td><td class="form">v5 = argument_missing v2</td><td>省略可能引数 <code class="v">v2</code> が渡されなかったか。関数の先頭で、渡されなかった引数に既定値を入れるのに使う。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
 
