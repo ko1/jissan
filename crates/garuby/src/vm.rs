@@ -387,6 +387,11 @@ pub struct Vm<'p> {
     frame_serial: u64,
     raise_sym: Sym,
     missing_sym: Sym,
+    /// `method_added`, `singleton_method_added`.
+    added_syms: [Sym; 2],
+    /// Has a method of a name in `added_syms` been defined (not the builtin ones)?  Until then
+    /// a definition calls no hook.
+    added_hook: bool,
     errinfo_sym: Sym,
     scratch: Vec<Value>,
     pub(crate) out: Box<dyn Write>,
@@ -427,6 +432,8 @@ impl<'p> Vm<'p> {
             frame_serial: 0,
             raise_sym: intern("raise"),
             missing_sym: intern("method_missing"),
+            added_syms: [intern("method_added"), intern("singleton_method_added")],
+            added_hook: false,
             errinfo_sym: crate::compile::errinfo_sym(),
             scratch: Vec::new(),
             out,
@@ -1000,6 +1007,30 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// A method `mid` was added to `c`: `c.method_added(:mid)`, or for a singleton class
+    /// `obj.singleton_method_added(:mid)` (CRuby's method_added in vm_method.c).  Nothing
+    /// before a program defines one of them.
+    #[inline]
+    pub(crate) fn method_added(&mut self, c: ClassId, mid: Sym, top: usize) -> Result<()> { if self.added_hook { self.call_method_added(c, mid, top) } else { Ok(()) } }
+
+    #[cold]
+    #[inline(never)]
+    fn call_method_added(&mut self, c: ClassId, mid: Sym, top: usize) -> Result<()> {
+        let k = &self.classes[c.0 as usize];
+        if !k.is_singleton {
+            return self.hook(Value::class(c), "method_added", Value::symbol(mid), top);
+        }
+        // An object's singleton class does not keep the object: the heap has the one of that class.
+        let attached = match k.attached {
+            Some(a) => Some(Value::class(a)),
+            None => self.heap.find_of_class(c),
+        };
+        match attached {
+            Some(obj) => self.hook(obj, "singleton_method_added", Value::symbol(mid), top),
+            None => Ok(()),
+        }
+    }
+
     /// How a receiver is named in a NoMethodError: `nil`, `main`, `class Foo`, `an instance of Foo`.
     pub(crate) fn whom(&self, recv: Value) -> String {
         match recv.kind() {
@@ -1125,18 +1156,23 @@ impl<'p> Vm<'p> {
     /// (a module looks in Object too, as CRuby's rb_export_method).
     #[cold]
     #[inline(never)]
-    pub(crate) fn set_visibility(&mut self, c: ClassId, mid: Sym, vis: Visibility) -> Result<()> {
+    pub(crate) fn set_visibility(&mut self, c: ClassId, mid: Sym, vis: Visibility, top: usize) -> Result<()> {
         let is_module = self.classes[c.0 as usize].is_module;
-        if self.lookup(c, mid).or_else(|| if is_module { self.lookup(ClassId::OBJECT, mid) } else { None }).is_none() {
+        let Some((_, old, _)) = self.lookup_entry(c, mid).or_else(|| if is_module { self.lookup_entry(ClassId::OBJECT, mid) } else { None }) else {
             let what = if is_module { "module" } else { "class" };
             return err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), self.class_name(c)));
-        }
-        if !self.methods.contains_key(&(c, mid)) {
+        };
+        let added = !self.methods.contains_key(&(c, mid));
+        if added {
             self.methods.insert((c, mid), Method::ZSuper);
         }
         self.put_visibility(c, mid, vis);
         // The fast paths of the `opt_*` ops do not check the visibility.
         self.methods_changed(Some(mid));
+        // CRuby adds an entry (and calls the hook) only for an inherited method of another visibility.
+        if added && old != vis {
+            self.method_added(c, mid, top)?;
+        }
         Ok(())
     }
 
@@ -1186,7 +1222,7 @@ impl<'p> Vm<'p> {
     /// `def mid` (`singleton`: `def obj.mid`) in `c`, from the frame running.
     #[cold]
     #[inline(never)]
-    fn define_method(&mut self, c: ClassId, mid: Sym, m: Method, singleton: bool) {
+    fn define_method(&mut self, c: ClassId, mid: Sym, m: Method, singleton: bool, top: usize) -> Result<()> {
         const ALWAYS_PRIVATE: [&str; 5] = ["initialize", "initialize_copy", "initialize_clone", "initialize_dup", "respond_to_missing?"];
         let default = if singleton { DefaultVisibility::Of(Visibility::Public) } else { self.default_visibility(self.visibility_scope(self.cur())) };
         let vis = match default {
@@ -1195,13 +1231,15 @@ impl<'p> Vm<'p> {
             DefaultVisibility::ModuleFunction => Visibility::Private,
         };
         self.set_method(c, mid, m, vis);
+        self.method_added(c, mid, top)?;
         if default == DefaultVisibility::ModuleFunction {
-            self.module_function(c, mid, m);
+            self.module_function(c, mid, m, top)?;
         }
+        Ok(())
     }
 
     /// The public copy of `m` (the method `mid` of the module `c`) in its singleton class.
-    pub(crate) fn module_function(&mut self, c: ClassId, mid: Sym, m: Method) {
+    pub(crate) fn module_function(&mut self, c: ClassId, mid: Sym, m: Method, top: usize) -> Result<()> {
         let meta = self.classes[c.0 as usize].meta.expect("a module without a singleton class");
         let m = match m {
             Method::Func(id, _, mid, cref) => Method::Func(id, meta, mid, cref),
@@ -1210,6 +1248,7 @@ impl<'p> Vm<'p> {
             m => m,
         };
         self.set_method(meta, mid, m, Visibility::Public);
+        self.method_added(meta, mid, top)
     }
 
     #[inline]
@@ -1252,14 +1291,14 @@ impl<'p> Vm<'p> {
     /// `alias new old` in `c`: the method `old` as it is now (a module also finds Object's).
     #[cold]
     #[inline(never)]
-    pub(crate) fn alias_method(&mut self, c: ClassId, new: Sym, old: Sym) -> Result<()> {
+    pub(crate) fn alias_method(&mut self, c: ClassId, new: Sym, old: Sym, top: usize) -> Result<()> {
         let is_module = self.classes[c.0 as usize].is_module;
         let Some((m, vis, _)) = self.lookup_entry(c, old).or_else(|| if is_module { self.lookup_entry(ClassId::OBJECT, old) } else { None }) else {
             let what = if is_module { "module" } else { "class" };
             return err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", old.name(), self.class_name(c)));
         };
         self.set_method(c, new, m, vis);
-        Ok(())
+        self.method_added(c, new, top)
     }
 
     /// `undef name` in `c` (a NameError if `c` has no such method; a module does not look in Object).
@@ -1276,6 +1315,9 @@ impl<'p> Vm<'p> {
 
     /// Puts `m` in the method table of `c` (invalidating the inline caches).
     pub(crate) fn set_method(&mut self, c: ClassId, mid: Sym, m: Method, vis: Visibility) {
+        if self.added_syms.contains(&mid) {
+            self.added_hook = true;
+        }
         self.methods.insert((c, mid), m);
         self.put_visibility(c, mid, vis);
         self.methods_changed(Some(mid));
@@ -1680,7 +1722,7 @@ impl<'p> Vm<'p> {
 
     /// `define_method` (a builtin) of `m` as `mid` in `c`: the default visibility of the caller
     /// if it runs in `c` itself (its self is `c`; as CRuby's rb_vm_cref_in_context), else public.
-    pub(crate) fn define_method_from_builtin(&mut self, c: ClassId, mid: Sym, m: Method) {
+    pub(crate) fn define_method_from_builtin(&mut self, c: ClassId, mid: Sym, m: Method, top: usize) -> Result<()> {
         let caller = self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0);
         let default = match caller {
             Some(f) if self.ec.regs[f.base as usize] == Value::class(c) => self.default_visibility(self.visibility_scope(f)),
@@ -1691,9 +1733,11 @@ impl<'p> Vm<'p> {
             DefaultVisibility::ModuleFunction => Visibility::Private,
         };
         self.set_method(c, mid, m, vis);
+        self.method_added(c, mid, top)?;
         if default == DefaultVisibility::ModuleFunction {
-            self.module_function(c, mid, m);
+            self.module_function(c, mid, m, top)?;
         }
+        Ok(())
     }
 
     /// The method of the Ruby frame nearest below the builtin running (None: a class body, the
@@ -2434,7 +2478,7 @@ impl<'p> Vm<'p> {
                     Op::DefineSingletonMethod(obj, ..) => self.singleton_class(reg!(obj))?,
                     _ => self.definee(self.cur().cref),
                 };
-                self.define_method(c, mid, Method::Func(func, c, mid, self.cur().cref), matches!(op, Op::DefineSingletonMethod(..)));
+                self.define_method(c, mid, Method::Func(func, c, mid, self.cur().cref), matches!(op, Op::DefineSingletonMethod(..)), top)?;
                 return Ok(false);
             }
             Op::DefineClass(d, superclass, def) => {
@@ -2453,7 +2497,7 @@ impl<'p> Vm<'p> {
             Op::GetConstant(d, name) => (d, self.lookup_const(self.cur().cref, name)?),
             Op::SetMethodAlias(new, old) => {
                 let c = self.definee(self.cur().cref);
-                self.alias_method(c, new, old)?;
+                self.alias_method(c, new, old, top)?;
                 return Ok(false);
             }
             Op::UndefMethod(name) => {

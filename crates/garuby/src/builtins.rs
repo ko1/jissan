@@ -70,7 +70,7 @@ fn kernel(vm: &mut Vm) {
     // A global function, as CRuby's: `Kernel.block_given?` too.
     let block_given = crate::insn::BLOCK_GIVEN;
     let m = vm.lookup(kernel, block_given).expect("Kernel#block_given?");
-    vm.module_function(kernel, block_given, m);
+    vm.module_function(kernel, block_given, m, 0).expect("no hook at boot");
     vm.def_private(kernel, "puts", -1, |vm, a| {
         if a.argc == 0 {
             writeln!(vm.out).ok();
@@ -353,9 +353,10 @@ fn classes(vm: &mut Vm) {
         include_modules(vm, &a, c, Mix::Prepend)?;
         Ok(vm.recv(&a))
     });
-    for name in ["included", "extended", "prepended"] {
+    for name in ["included", "extended", "prepended", "method_added"] {
         vm.def_private(module, name, 1, crate::vm::nop_hook);
     }
+    vm.def_private(ClassId::BASIC_OBJECT, "singleton_method_added", 1, crate::vm::nop_hook);
     vm.def_private(ClassId::CLASS, crate::vm::INHERITED, 1, crate::vm::nop_hook);
     vm.def(module, "ancestors", 0, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
@@ -430,7 +431,7 @@ fn classes(vm: &mut Vm) {
     vm.def(module, "alias_method", 2, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         let (new, old) = (vm.name_arg(&a, 0)?, vm.name_arg(&a, 1)?);
-        vm.alias_method(c, new, old)?;
+        vm.alias_method(c, new, old, a.top())?;
         Ok(Value::symbol(new))
     });
     vm.def_private(module, "public", -1, |vm, a| visibility(vm, &a, Visibility::Public));
@@ -448,8 +449,8 @@ fn classes(vm: &mut Vm) {
             let Some(m) = vm.lookup(c, name) else {
                 return err(ClassId::NAME_ERROR, format!("undefined method '{}' for module '{}'", name.name(), vm.class_name(c)));
             };
-            vm.module_function(c, name, m);
-            vm.set_visibility(c, name, Visibility::Private)?;
+            vm.module_function(c, name, m, a.top())?;
+            vm.set_visibility(c, name, Visibility::Private, a.top())?;
         }
         Ok(visibility_result(vm, &a))
     });
@@ -615,10 +616,14 @@ fn attr(vm: &mut Vm, a: &Args, reader: bool, writer: bool) -> Result {
         let name = vm.name_arg(a, i)?.name();
         let ivar = intern(&format!("@{name}"));
         if reader {
-            vm.set_method(c, intern(&name), Method::AttrReader(ivar), vis);
+            let mid = intern(&name);
+            vm.set_method(c, mid, Method::AttrReader(ivar), vis);
+            vm.method_added(c, mid, a.top())?;
         }
         if writer {
-            vm.set_method(c, intern(&format!("{name}=")), Method::AttrWriter(ivar), vis);
+            let mid = intern(&format!("{name}="));
+            vm.set_method(c, mid, Method::AttrWriter(ivar), vis);
+            vm.method_added(c, mid, a.top())?;
         }
     }
     Ok(Value::NIL)
@@ -666,7 +671,7 @@ fn visibility(vm: &mut Vm, a: &Args, vis: Visibility) -> Result {
         return Ok(Value::NIL);
     }
     for name in visibility_names(vm, a)? {
-        vm.set_visibility(c, name, vis)?;
+        vm.set_visibility(c, name, vis, a.top())?;
     }
     Ok(visibility_result(vm, a))
 }
@@ -676,7 +681,7 @@ fn class_method_visibility(vm: &mut Vm, a: &Args, vis: Visibility) -> Result {
     let recv = vm.recv(a);
     let meta = vm.singleton_class(recv)?;
     for name in visibility_names(vm, a)? {
-        vm.set_visibility(meta, name, vis)?;
+        vm.set_visibility(meta, name, vis, a.top())?;
     }
     Ok(vm.recv(a))
 }

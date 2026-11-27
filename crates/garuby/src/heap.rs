@@ -265,6 +265,9 @@ impl Heap {
         &mut self.objs[i]
     }
 
+    /// An object of the class `c` (a scan: for a singleton class's only instance, on a cold path).
+    pub fn find_of_class(&self, c: ClassId) -> Option<Value> { self.objs.iter().position(|o| o.class == c).map(|i| Value::object(i as u32, self.epoch)) }
+
     pub fn len(&self) -> usize { self.objs.len() }
     pub fn is_empty(&self) -> bool { self.objs.is_empty() }
 
