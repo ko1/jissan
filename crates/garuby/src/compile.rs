@@ -124,7 +124,7 @@ pub const SCRIPT: u32 = 1;
 
 /// Compiles the prelude and the script `file` into one program.
 pub fn compile(prelude: &ParseResult, script: &ParseResult, file: &str) -> std::result::Result<Program, (u32, CompileError)> {
-    let mut c = Compiler { pr: prelude, file: PRELUDE, funcs: Vec::new(), ncaches: 0, envs: Vec::new(), strings: Vec::new() };
+    let mut c = Compiler { pr: prelude, file: PRELUDE, funcs: Vec::new(), ncaches: 0, envs: Vec::new(), strings: Vec::new(), method_params: Vec::new() };
     let mut mains = Vec::new();
     for (i, pr) in [prelude, script].into_iter().enumerate() {
         c.pr = pr;
@@ -139,7 +139,7 @@ pub fn compile(prelude: &ParseResult, script: &ParseResult, file: &str) -> std::
     let mut tables = Tables { sites: vec![None; c.ncaches as usize], class_defs: Vec::new() };
     let codes = funcs.iter().zip(&infos).map(|(f, i)| lower(f, i, &mut tables)).collect();
     // A send in code that nothing reaches was dropped by the builder: its site stays unused.
-    let unused = SendSite { mid: Sym(0), args: Default::default(), vcall: false, block: SiteBlock::None, splat: false, kw: false };
+    let unused = SendSite { mid: Sym(0), args: Default::default(), vcall: false, fcall: false, block: SiteBlock::None, splat: false, kw: false };
     Ok(Program { funcs, mains, files: vec!["<internal:prelude>".to_string(), file.to_string()], infos, codes, sites: tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect(), class_defs: tables.class_defs, strings: c.strings })
 }
 
@@ -153,6 +153,9 @@ struct Compiler<'a> {
     /// index of each variable that lives there.  A method or class body starts a new list.
     envs: Vec<HashMap<Cst, u32>>,
     strings: Vec<Vec<u8>>,
+    /// The parameters of the method bodies (and other method scopes) around, innermost last:
+    /// what `super` without arguments in a block passes.
+    method_params: Vec<Vec<Param<'a>>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -185,14 +188,14 @@ struct Ensure<'a> {
     loops: usize,
 }
 
-/// Where a `def` in the function defines its method.
+/// What the function is: a method body (where `super` without arguments has parameters to pass) or not.
 #[derive(Clone, Copy, PartialEq)]
 enum Definee {
-    /// The top level: Object.
+    /// The top level.
     Object,
-    /// A class body: the class, which is `self`.
+    /// A class body.
     SelfClass,
-    /// A method body: not supported yet.
+    /// A method body.
     Unknown,
 }
 
@@ -205,8 +208,6 @@ struct Cx<'a> {
     definee: Definee,
     /// The parameter of a block that uses `it`.
     it: Option<Var>,
-    /// The parameters but `&b` (for `super` without arguments).
-    params: Vec<Param<'a>>,
     /// The first environment of the chain this function sees (its own, or the one it was made
     /// in), or nil.
     env: Value,
@@ -281,7 +282,9 @@ impl<'a> Compiler<'a> {
         let mut env = HashMap::new();
         // A hidden local of the anonymous `*` / `**` only in the function that has the parameter.
         let declares = |c: Cst| params.iter().any(|p| p.name == Some(c) || p.keyword_rest == Some(Some(c)));
-        for c in captured(body) {
+        // `super` without arguments in a block reads the method's parameters.
+        let zsuper: Vec<Cst> = if scope == Scope::Method && definee == Definee::Unknown { param_names(params) } else { Vec::new() };
+        for c in captured(body, &zsuper) {
             if (c == ANON_REST || c == ANON_KWREST) && !declares(c) {
                 continue;
             }
@@ -289,7 +292,13 @@ impl<'a> Compiler<'a> {
         }
         let nenv = (scope == Scope::Block) as u32;
         self.envs.push(env);
+        if scope == Scope::Method {
+            self.method_params.push(params.iter().filter(|p| p.kind != ParamKind::Block).cloned().collect());
+        }
         let r = self.function_body(name, scope, block_level, definee, params, locals, body);
+        if scope == Scope::Method {
+            self.method_params.pop();
+        }
         self.envs.pop();
         if scope == Scope::Method {
             self.envs = outer;
@@ -321,7 +330,6 @@ impl<'a> Compiler<'a> {
             scope,
             definee,
             it: None,
-            params: params.iter().filter(|p| p.kind != ParamKind::Block).cloned().collect(),
             env: Value(0),
             block_level,
             b,
@@ -562,6 +570,11 @@ impl<'a> Compiler<'a> {
             Some(&index) => Loc::Env(0, index),
             None => Loc::Ssa(cx.vars[&name]),
         }
+    }
+
+    /// The parameter `name` of the method, from the method or a block in it.
+    fn param_loc(&self, cx: &Cx, n: &Node, name: Cst) -> Result<Loc> {
+        if cx.scope == Scope::Method { Ok(self.local(cx, name)) } else { self.var(cx, n, name, cx.block_level) }
     }
 
     /// The hidden local `name` (`ANON_REST`, `ANON_KWREST`) of the method, from the function or
@@ -938,7 +951,8 @@ impl<'a> Compiler<'a> {
             Kind::StringNode { unescaped } => Ok(self.string(cx, unescaped)),
             Kind::SourceFileNode { filepath } => Ok(self.string(cx, filepath)),
             Kind::SourceLineNode => Ok(cx.lit(V::fixnum(self.pr.line_of(n.loc.start) as i64).unwrap())),
-            Kind::HashNode { elements } => self.hash_of(cx, elements),
+            // `[a, k: v]`: the keywords of an Array literal are a Hash element.
+            Kind::HashNode { elements } | Kind::KeywordHashNode { elements } => self.hash_of(cx, elements),
             Kind::LambdaNode { locals, parameters, body } => {
                 let id = self.block_func(cx, locals, parameters.as_deref(), body.as_deref())?;
                 let env = cx.env;
@@ -947,48 +961,52 @@ impl<'a> Compiler<'a> {
             // `r[args] op= v`, `r.x op= v`, and their `||=` / `&&=`: the receiver and the
             // arguments are evaluated once.
             Kind::IndexOperatorWriteNode { receiver, arguments, block: None, binary_operator, value } => {
+                let fc = fcall(n, receiver.as_deref());
                 let r = self.opt_receiver(cx, receiver.as_deref())?;
                 let args = self.args(cx, arguments.as_deref())?;
-                let cur = self.send(cx, r, intern("[]"), &args, false, false, BlockArg::None);
+                let cur = self.send_fc(cx, r, intern("[]"), &args, fc);
                 let rhs = self.expr(cx, value)?;
                 let v = self.send(cx, cur, intern(self.name(*binary_operator)), &[rhs], true, false, BlockArg::None);
                 let mut wargs = args;
                 wargs.push(v);
-                self.send(cx, r, intern("[]="), &wargs, false, false, BlockArg::None);
+                self.send_fc(cx, r, intern("[]="), &wargs, fc);
                 Ok(v)
             }
             Kind::IndexOrWriteNode { receiver, arguments, block: None, value } | Kind::IndexAndWriteNode { receiver, arguments, block: None, value } => {
                 let and = matches!(n.kind, Kind::IndexAndWriteNode { .. });
+                let fc = fcall(n, receiver.as_deref());
                 let r = self.opt_receiver(cx, receiver.as_deref())?;
                 let args = self.args(cx, arguments.as_deref())?;
-                let cur = self.send(cx, r, intern("[]"), &args, false, false, BlockArg::None);
+                let cur = self.send_fc(cx, r, intern("[]"), &args, fc);
                 self.logical_write(cx, cur, value, and, |this, cx, v| {
                     let mut wargs = args.clone();
                     wargs.push(v);
-                    this.send(cx, r, intern("[]="), &wargs, false, false, BlockArg::None);
+                    this.send_fc(cx, r, intern("[]="), &wargs, fc);
                 })
             }
             // `r.x op= v` and the rest: `r&.x op= v` does nothing if `r` is nil.
             Kind::CallOperatorWriteNode { receiver, read_name, write_name, binary_operator, value } => {
+                let fc = fcall(n, receiver.as_deref());
                 let r = self.opt_receiver(cx, receiver.as_deref())?;
                 let (read, op, write) = (intern(self.name(*read_name)), intern(self.name(*binary_operator)), intern(self.name(*write_name)));
                 let rest = move |this: &mut Self, cx: &mut Cx<'a>| {
-                    let cur = this.send(cx, r, read, &[], false, false, BlockArg::None);
+                    let cur = this.send_fc(cx, r, read, &[], fc);
                     let rhs = this.expr(cx, value)?;
                     let v = this.send(cx, cur, op, &[rhs], true, false, BlockArg::None);
-                    this.send(cx, r, write, &[v], false, false, BlockArg::None);
+                    this.send_fc(cx, r, write, &[v], fc);
                     Ok(v)
                 };
                 if n.flags & pa::CALL_NODE_FLAGS_SAFE_NAVIGATION != 0 { self.safe_navigation(cx, r, rest) } else { rest(self, cx) }
             }
             Kind::CallOrWriteNode { receiver, read_name, write_name, value } | Kind::CallAndWriteNode { receiver, read_name, write_name, value } => {
                 let and = matches!(n.kind, Kind::CallAndWriteNode { .. });
+                let fc = fcall(n, receiver.as_deref());
                 let r = self.opt_receiver(cx, receiver.as_deref())?;
                 let (read, write) = (intern(self.name(*read_name)), intern(self.name(*write_name)));
                 let rest = move |this: &mut Self, cx: &mut Cx<'a>| {
-                    let cur = this.send(cx, r, read, &[], false, false, BlockArg::None);
+                    let cur = this.send_fc(cx, r, read, &[], fc);
                     this.logical_write(cx, cur, value, and, |this, cx, v| {
-                        this.send(cx, r, write, &[v], false, false, BlockArg::None);
+                        this.send_fc(cx, r, write, &[v], fc);
                     })
                 };
                 if n.flags & pa::CALL_NODE_FLAGS_SAFE_NAVIGATION != 0 { self.safe_navigation(cx, r, rest) } else { rest(self, cx) }
@@ -1002,6 +1020,13 @@ impl<'a> Compiler<'a> {
                 };
                 let (Some(new), Some(old)) = (name(new_name), name(old_name)) else { return self.unsupported(n, "alias of an interpolated Symbol") };
                 cx.push(Insn::SetMethodAlias(new, old));
+                Ok(cx.nil())
+            }
+            Kind::UndefNode { names } => {
+                for name in names {
+                    let v = self.expr(cx, name)?;
+                    cx.push(Insn::UndefMethod(v));
+                }
                 Ok(cx.nil())
             }
             Kind::ArrayNode { elements } => {
@@ -1166,11 +1191,12 @@ impl<'a> Compiler<'a> {
                 self.super_(cx, &args, block.as_deref(), splat, kw)
             }
             Kind::ForwardingSuperNode { block } => {
-                if cx.scope != Scope::Method || cx.definee != Definee::Unknown {
+                if cx.definee != Definee::Unknown {
                     return self.unsupported(n, "super without arguments outside of a method body");
                 }
-                // The current values of the parameters, `*rest` spread and the keywords as keywords.
-                let params = cx.params.clone();
+                // The current values of the method's parameters, `*rest` spread and the keywords
+                // as keywords.
+                let params = self.method_params.last().unwrap().clone();
                 let (mut args, mut arr, mut kw) = (Vec::new(), None, false);
                 let concat = |cx: &mut Cx<'a>, arr: Option<Value>, x: Value| match arr {
                     None => x,
@@ -1182,13 +1208,13 @@ impl<'a> Compiler<'a> {
                             let mut pairs = Vec::new();
                             for &(name, _) in &p.keywords {
                                 pairs.push(cx.lit(V::symbol(intern(self.name(name)))));
-                                let loc = self.local(cx, name);
+                                let loc = self.param_loc(cx, n, name)?;
                                 pairs.push(self.read(cx, loc));
                             }
                             let pairs = cx.b.list(&pairs);
                             let h = cx.ins(|d| Insn::NewHash(d, pairs));
                             if let Some(Some(rest)) = p.keyword_rest {
-                                let loc = self.local(cx, rest);
+                                let loc = self.param_loc(cx, n, rest)?;
                                 let r = self.read(cx, loc);
                                 self.send(cx, h, intern("update"), &[r], false, false, BlockArg::None);
                             }
@@ -1197,7 +1223,7 @@ impl<'a> Compiler<'a> {
                         }
                         (_, None) => return self.unsupported(n, "super without arguments with `it` or a destructured parameter"),
                         (_, Some(name)) => {
-                            let loc = self.local(cx, name);
+                            let loc = self.param_loc(cx, n, name)?;
                             self.read(cx, loc)
                         }
                     };
@@ -1338,19 +1364,18 @@ impl<'a> Compiler<'a> {
                     Some(p) => self.params(p)?,
                     None => Vec::new(),
                 };
-                let (class, singleton) = match receiver.as_deref() {
-                    Some(r) => (self.expr(cx, r)?, true),
-                    None => match cx.definee {
-                        Definee::SelfClass => (cx.self_v, false),
-                        Definee::Object => (cx.lit(V::class(ClassId::OBJECT)), false),
-                        Definee::Unknown => return self.unsupported(n, "def inside a method"),
-                    },
+                let obj = match receiver.as_deref() {
+                    Some(r) => Some(self.expr(cx, r)?),
+                    None => None,
                 };
                 let id = self.new_func();
                 let f = self.function(self.name(*name), Scope::Method, 0, Definee::Unknown, &params, locals, body.as_deref())?;
                 self.funcs[id.0 as usize] = Some(f);
                 let mid = intern(self.name(*name));
-                cx.push(Insn::DefineMethod { class, mid, func: id, singleton });
+                cx.push(match obj {
+                    Some(obj) => Insn::DefineSingletonMethod { obj, mid, func: id },
+                    None => Insn::DefineMethod { mid, func: id },
+                });
                 Ok(cx.lit(V::symbol(mid)))
             }
             Kind::CallNode { receiver, .. } => {
@@ -1378,8 +1403,9 @@ impl<'a> Compiler<'a> {
             None => BlockArg::None,
         };
         let name = self.name(*name);
+        let fc = fcall(n, receiver.as_deref());
         if splat || kw {
-            return Ok(self.send_full(cx, recv, intern(name), &args, false, false, block, splat, kw));
+            return Ok(self.send_full(cx, recv, intern(name), &args, false, false, block, splat, kw, fc));
         }
         if block == BlockArg::None && args.is_empty() {
             if receiver.is_some() && name == "!" {
@@ -1390,6 +1416,9 @@ impl<'a> Compiler<'a> {
             }
         }
         let vcall = n.flags & pa::CALL_NODE_FLAGS_VARIABLE_CALL != 0;
+        if fc && !(receiver.is_some() && BinaryOp::from_sym(intern(name)).is_some()) {
+            return Ok(self.send_full(cx, recv, intern(name), &args, false, vcall, block, false, false, true));
+        }
         Ok(self.send(cx, recv, intern(name), &args, receiver.is_some(), vcall, block))
     }
 
@@ -1633,13 +1662,16 @@ impl<'a> Compiler<'a> {
     /// `recv.mid(args) { block }`; `binop`: an operator with its own instruction may use it.
     #[allow(clippy::too_many_arguments)]
     fn send(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], binop: bool, vcall: bool, block: BlockArg) -> Value {
-        self.send_full(cx, recv, mid, args, binop, vcall, block, false, false)
+        self.send_full(cx, recv, mid, args, binop, vcall, block, false, false, false)
     }
 
+    /// A send without a block; `fcall`: as `Insn::Send`'s.
+    fn send_fc(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], fcall: bool) -> Value { self.send_full(cx, recv, mid, args, false, false, BlockArg::None, false, false, fcall) }
+
     /// `send`; `splat`: `args` is one Array whose elements are the arguments; `kw`: the last
-    /// argument is the Hash of keyword arguments.
+    /// argument is the Hash of keyword arguments; `fcall`: as `Insn::Send`'s.
     #[allow(clippy::too_many_arguments)]
-    fn send_full(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], binop: bool, vcall: bool, block: BlockArg, splat: bool, kw: bool) -> Value {
+    fn send_full(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], binop: bool, vcall: bool, block: BlockArg, splat: bool, kw: bool, fcall: bool) -> Value {
         if binop && block == BlockArg::None && args.len() == 1 && let Some(op) = BinaryOp::from_sym(mid) {
             let (a, b) = (recv, args[0]);
             return cx.ins(|d| Insn::Binary(op, d, a, b));
@@ -1647,7 +1679,8 @@ impl<'a> Compiler<'a> {
         let args = cx.b.list(args);
         let cache = self.ncaches;
         self.ncaches += 1;
-        cx.ins(|dst| Insn::Send { dst, recv, mid, args, cache, vcall, block, splat, kw })
+        let fcall = fcall || vcall;
+        cx.ins(|dst| Insn::Send { dst, recv, mid, args, cache, vcall, fcall, block, splat, kw })
     }
 
     fn and_or(&mut self, cx: &mut Cx<'a>, left: &'a Node, right: &'a Node, and: bool) -> Result<Value> {
@@ -1904,29 +1937,47 @@ impl<'a> Compiler<'a> {
     }
 }
 
+/// A call (`n`, of receiver `receiver`) that may call private methods: without a receiver, or
+/// with `self` (prism's IGNORE_VISIBILITY).
+fn fcall(n: &Node, receiver: Option<&Node>) -> bool { receiver.is_none() || n.flags & pa::CALL_NODE_FLAGS_IGNORE_VISIBILITY != 0 }
+
 /// The arguments end with `...`.
 fn forwards(a: Option<&Node>) -> bool { matches!(a, Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) if matches!(arguments.last(), Some(Node { kind: Kind::ForwardingArgumentsNode, .. }))) }
 
 /// The block of a call or `super` is a block literal (not `&b`).
 fn block_literal(b: &Option<Box<Node>>) -> bool { matches!(b.as_deref(), Some(Node { kind: Kind::BlockNode { .. }, .. })) }
 
-/// The local variables of the scope of `body` that a block in it uses, in order of appearance.
-fn captured(body: Option<&Node>) -> Vec<Cst> {
+/// The names of the parameters (but `&b`) that `super` without arguments passes.
+fn param_names(params: &[Param]) -> Vec<Cst> {
+    let mut out = Vec::new();
+    for p in params.iter().filter(|p| p.kind != ParamKind::Block) {
+        out.extend(p.name);
+        out.extend(p.keywords.iter().map(|k| k.0));
+        if let Some(Some(r)) = p.keyword_rest {
+            out.push(r);
+        }
+    }
+    out
+}
+
+/// The local variables of the scope of `body` that a block in it uses, in order of appearance;
+/// `zsuper`: those that `super` without arguments in a block uses.
+fn captured(body: Option<&Node>, zsuper: &[Cst]) -> Vec<Cst> {
     // `level`: how many blocks deep `n` is in the scope.
-    fn walk(n: &Node, level: u32, out: &mut Vec<Cst>) {
+    fn walk(n: &Node, level: u32, zsuper: &[Cst], out: &mut Vec<Cst>) {
         match &n.kind {
             // A new scope: only what is evaluated outside of it belongs to this one.
             Kind::DefNode { .. } | Kind::ModuleNode { .. } => return,
             Kind::ClassNode { superclass, .. } => {
                 if let Some(s) = superclass {
-                    walk(s, level, out);
+                    walk(s, level, zsuper, out);
                 }
                 return;
             }
-            Kind::SingletonClassNode { expression, .. } => return walk(expression, level, out),
+            Kind::SingletonClassNode { expression, .. } => return walk(expression, level, zsuper, out),
             Kind::BlockNode { .. } | Kind::LambdaNode { .. } => {
                 for c in n.children() {
-                    walk(c, level + 1, out);
+                    walk(c, level + 1, zsuper, out);
                 }
                 return;
             }
@@ -1939,6 +1990,13 @@ fn captured(body: Option<&Node>) -> Vec<Cst> {
                 if level > 0 && *depth == level && !out.contains(name) =>
             {
                 out.push(*name);
+            }
+            Kind::ForwardingSuperNode { .. } if level > 0 => {
+                for &c in zsuper {
+                    if !out.contains(&c) {
+                        out.push(c);
+                    }
+                }
             }
             // `g(...)`, `g(*)`, `g(**)` in a block: the hidden locals of the method.
             Kind::ForwardingArgumentsNode | Kind::SplatNode { expression: None } | Kind::AssocSplatNode { value: None } if level > 0 => {
@@ -1956,12 +2014,12 @@ fn captured(body: Option<&Node>) -> Vec<Cst> {
             _ => {}
         }
         for c in n.children() {
-            walk(c, level, out);
+            walk(c, level, zsuper, out);
         }
     }
     let mut out = Vec::new();
     if let Some(b) = body {
-        walk(b, 0, &mut out);
+        walk(b, 0, zsuper, &mut out);
     }
     out
 }

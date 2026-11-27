@@ -182,10 +182,11 @@ pub enum Insn {
     NilP(Value, Value),
     /// `dst = recv.mid(args...) { block }`; `cache` is the index of its inline cache.  `vcall`:
     /// the source is a bare name, which could have been a local variable (a missing method is a
-    /// NameError).  `block` is the function of a block literal.
+    /// NameError).  `fcall`: without a receiver or with `self`, the call may call a private
+    /// method.  `block` is the function of a block literal.
     /// `splat`: the only argument is an Array whose elements are the arguments (`f(*a)`).
     /// `kw`: the last argument is the Hash of keyword arguments (`f(a, k: 1)`).
-    Send { dst: Value, recv: Value, mid: Sym, args: ArgList, cache: u32, vcall: bool, block: BlockArg, splat: bool, kw: bool },
+    Send { dst: Value, recv: Value, mid: Sym, args: ArgList, cache: u32, vcall: bool, fcall: bool, block: BlockArg, splat: bool, kw: bool },
     /// A new Array of the values in the list.
     NewArray(Value, ArgList),
     /// `*v` in a list: a new Array of the elements of `v` (an Array), `[]` for nil, else `[v]`.
@@ -254,12 +255,15 @@ pub enum Insn {
     Break(Value),
     /// `return v` in a block: the method the block is in returns `v`.
     NonlocalReturn(Value),
-    /// Defines the method `mid` of the class `class`; `singleton`: of its singleton class
-    /// (`def self.mid` in a class body).
-    /// `def`: in `class`, or (`singleton`) in the singleton class of the object `class`.
-    DefineMethod { class: Value, mid: Sym, func: FuncId, singleton: bool },
+    /// `def mid`: in the class of the lexical scope (Object at the top level, the class in its
+    /// body or in its methods), as YARV's `definemethod`.
+    DefineMethod { mid: Sym, func: FuncId },
+    /// `def obj.mid`: in the singleton class of `obj` (YARV's `definesmethod`).
+    DefineSingletonMethod { obj: Value, mid: Sym, func: FuncId },
     /// `alias new old` in the class of the lexical scope (YARV calls `core#set_method_alias`).
     SetMethodAlias(Sym, Sym),
+    /// `undef name` in the class of the lexical scope (YARV calls `core#undef_method`); `name` is a Symbol.
+    UndefMethod(Value),
     /// `class << target`: runs `body` with the singleton class as self.
     SingletonClass { dst: Value, target: Value, body: FuncId },
     /// Opens the class `name` (creating it under `superclass`, which is nil if none is given)
@@ -296,7 +300,7 @@ impl Inst for Insn {
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
             NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | Intern(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
             NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | ArrayPost(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
-            DefineMethod { .. } | SetMethodAlias(..) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) | SetClassVariable(..) => None,
+            DefineMethod { .. } | DefineSingletonMethod { .. } | SetMethodAlias(..) | UndefMethod(_) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) | SetClassVariable(..) => None,
         }
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
@@ -307,7 +311,7 @@ impl Inst for Insn {
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
             NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | Intern(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
             NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | ArrayPost(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
-            DefineMethod { .. } | SetMethodAlias(..) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) | SetClassVariable(..) => None,
+            DefineMethod { .. } | DefineSingletonMethod { .. } | SetMethodAlias(..) | UndefMethod(_) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) | SetClassVariable(..) => None,
         }
     }
     fn operands(&self, f: &mut dyn FnMut(Value)) {
@@ -343,10 +347,10 @@ impl Inst for Insn {
                 f(scope);
                 f(v);
             }
-            Not(_, v) | NilP(_, v) | Defined { recv: v, .. } | DefineMethod { class: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) => f(v),
+            Not(_, v) | NilP(_, v) | Defined { recv: v, .. } | DefineSingletonMethod { obj: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) | UndefMethod(v) => f(v),
             Break(v) | NonlocalReturn(v) | ArgumentMissing(_, v) | ToS(_, v) | Intern(_, v) | SetInstanceVariable(_, v) | SetClassVariable(_, v) => f(v),
             SplatArray(_, v) | ToArray(_, v) | ArrayElement(_, v, _) | ArrayRest(_, v, ..) | ArrayPost(_, v, ..) => f(v),
-            Lit(..) | SetMethodAlias(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | BlockGiven(_) | Super { .. } | OuterEnv(_) | BlockProc(_) => {}
+            Lit(..) | DefineMethod { .. } | SetMethodAlias(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | BlockGiven(_) | Super { .. } | OuterEnv(_) | BlockProc(_) => {}
             NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | GetClassVariable(..) | NewArray(..) | NewHash(..) => {}
         }
     }
@@ -369,10 +373,16 @@ impl Inst for Insn {
             Binary(op, d, a, b) => write!(f, "{d} = {} {a}, {b}", op.name()),
             Not(d, a) => write!(f, "{d} = not {a}"),
             NilP(d, a) => write!(f, "{d} = nil_p {a}"),
-            Send { dst, recv, mid, args, vcall, block, splat, kw, .. } => {
+            Send { dst, recv, mid, args, vcall, fcall, block, splat, kw, .. } => {
                 write!(f, "{dst} = send :{}, {recv}, {}{:?}{}", mid.name(), if splat { "*" } else { "" }, args.get(pool), if kw { " keywords" } else { "" })?;
                 print_block(f, block)?;
-                if vcall { f.write_str(" vcall") } else { Ok(()) }
+                if vcall {
+                    f.write_str(" vcall")
+                } else if fcall {
+                    f.write_str(" fcall")
+                } else {
+                    Ok(())
+                }
             }
             InvokeBlock(d, args, kw, splat) => write!(f, "{d} = invoke_block {}{:?}{}", if splat { "*" } else { "" }, args.get(pool), if kw { " keywords" } else { "" }),
             CheckMatch { dst, target, pattern, kind } => write!(f, "{dst} = checkmatch {target}, {pattern}, {}, array", kind.name()),
@@ -404,9 +414,8 @@ impl Inst for Insn {
             SetClassVariable(name, v) => write!(f, "set_class_variable :{}, {v}", name.name()),
             Break(v) => write!(f, "break {v}"),
             NonlocalReturn(v) => write!(f, "nonlocal_return {v}"),
-            DefineMethod { class, mid, func, singleton } => {
-                write!(f, "define_{}method {class}, :{}, func{}", if singleton { "singleton_" } else { "" }, mid.name(), func.0)
-            }
+            DefineMethod { mid, func } => write!(f, "define_method :{}, func{}", mid.name(), func.0),
+            DefineSingletonMethod { obj, mid, func } => write!(f, "define_singleton_method {obj}, :{}, func{}", mid.name(), func.0),
             DefineClass { dst, name, superclass, body, module, .. } => {
                 write!(f, "{dst} = define_{} :{}, {superclass}, func{}", if module { "module" } else { "class" }, name.name(), body.0)
             }
@@ -418,6 +427,7 @@ impl Inst for Insn {
             SetConstant(name, v) => write!(f, "set_constant :{}, {v}", name.name()),
             GetConstantFrom(d, scope, name) => write!(f, "{d} = get_constant_from {scope}, :{}", name.name()),
             SingletonClass { dst, target, body } => write!(f, "{dst} = singleton_class {target}, func{}", body.0),
+            UndefMethod(v) => write!(f, "undef_method {v}"),
             SetMethodAlias(new, old) => write!(f, "set_method_alias :{}, :{}", new.name(), old.name()),
             SetConstantIn(scope, name, v) => write!(f, "set_constant_in {scope}, :{}, {v}", name.name()),
             GetGlobal(d, name) => write!(f, "{d} = get_global :{}", name.name()),

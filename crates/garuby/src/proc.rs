@@ -7,13 +7,13 @@ use crate::vm::{Builtin, NO_BLOCK, Vm, err};
 
 pub fn define(vm: &mut Vm) {
     let kernel = ClassId::KERNEL;
-    vm.def(kernel, "proc", 0, |vm, a| {
+    vm.def_private(kernel, "proc", 0, |vm, a| {
         if a.blk == NO_BLOCK {
             return err(ClassId::ARGUMENT_ERROR, "tried to create Proc object without a block");
         }
         Ok(vm.block_to_proc(a.blk))
     });
-    vm.def(kernel, "lambda", 0, |vm, a| {
+    vm.def_private(kernel, "lambda", 0, |vm, a| {
         if a.blk == NO_BLOCK {
             return err(ClassId::ARGUMENT_ERROR, "tried to create Proc object without a block");
         }
@@ -68,7 +68,7 @@ pub fn define(vm: &mut Vm) {
 
     vm.def(ClassId::SYMBOL, "to_proc", 0, |vm, a| {
         let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
-        let data = ProcData { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, method: None, cref: 0, home: 0, lambda: true, sym: Some(s) };
+        let data = ProcData { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, method: None, cref: 0, home: 0, lambda: true, sym: Some(s), outer: Value::NIL };
         Ok(vm.alloc(Object::new(ClassId::PROC, Body::Proc(data))))
     });
 }

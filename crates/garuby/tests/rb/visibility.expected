@@ -1,0 +1,71 @@
+:a
+:a
+:pr
+3
+"NoMethodError: private method 'a' called for an instance of D"
+"NoMethodError: protected method 'pr' called for an instance of D"
+"NoMethodError: private method 'w=' called for an instance of D"
+nil
+"method"
+nil
+nil
+"method"
+"method"
+false
+true
+true
+false
+true
+true
+"NoMethodError: private method 'a' called for an instance of D"
+"NoMethodError: protected method 'pr' called for an instance of D"
+:a
+:a
+nil
+:x
+[:x, :y]
+[:x, :y]
+nil
+:y
+"NoMethodError: private method 'x' called for an instance of Q"
+"NoMethodError: protected method 'y' called for an instance of Q"
+"NoMethodError: private method 'private' called for class Q"
+"NameError: undefined method 'nope' for class 'Q'"
+"NoMethodError: private method 'top' called for an instance of Integer"
+:top
+"NoMethodError: private method 'initialize' called for an instance of D"
+"NoMethodError: private method 'puts' called for an instance of Integer"
+"NoMethodError: private method 'initialize' called for an instance of Init"
+1
+"NoMethodError: private method 'after' called for an instance of Z"
+"NoMethodError: private method 'inblock' called for an instance of Z"
+4
+5
+"NoMethodError: private method 'r' called for an instance of Z"
+6
+"NoMethodError: private method 'pp1' called for an instance of P2"
+1
+"NoMethodError: private method 'pp1' called for an instance of P2"
+:redef
+"NoMethodError: private method 'pp1' called for an instance of P3"
+:redef
+:redef
+true
+"NoMethodError: protected method 'v' called for an instance of Prot"
+7
+[1, 11]
+"NoMethodError: private method 'c' called for an instance of Opw"
+F
+"NoMethodError: private method 'k' called for class F"
+:k
+:k
+"NoMethodError: private method 'new' called for class G2"
+G2
+:f
+"NoMethodError: undefined method 'g' for module MF"
+:h
+:h
+:h
+"NoMethodError: private method 'h' called for an instance of UsesMF"
+"NoMethodError: private method 'pv2' called for an instance of Al"
+"NoMethodError: private method 'pv3' called for an instance of Al"

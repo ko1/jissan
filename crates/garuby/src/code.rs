@@ -34,13 +34,16 @@ pub enum Op {
     NilP(u32, u32),
     /// (destination, receiver, index into `Program::sites`)
     Send(u32, u32, u32),
-    /// (class, name, function)
-    DefineMethod(u32, Sym, FuncId),
+    /// (name, function)
+    DefineMethod(Sym, FuncId),
+    /// (object, name, function)
     DefineSingletonMethod(u32, Sym, FuncId),
     /// (destination, target, body)
     SingletonClass(u32, u32, FuncId),
     /// (new name, old name)
     SetMethodAlias(Sym, Sym),
+    /// (the name, a Symbol)
+    UndefMethod(u32),
     /// (destination, index into `Program::sites`): the name is the current method's.
     Super(u32, u32),
     /// (destination, superclass, index into `Program::class_defs`)
@@ -115,6 +118,8 @@ pub struct SendSite {
     pub mid: Sym,
     pub args: ArgList,
     pub vcall: bool,
+    /// The call may call a private method (`Insn::Send`'s `fcall`).
+    pub fcall: bool,
     pub block: SiteBlock,
     pub splat: bool,
     pub kw: bool,
@@ -358,14 +363,14 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
         }
         Insn::Not(d, a) => Op::Not(d.0, a.0),
         Insn::NilP(d, a) => Op::NilP(d.0, a.0),
-        Insn::Send { dst, recv, mid, args, cache, vcall, block, splat, kw } => {
-            tables.sites[cache as usize] = Some(SendSite { mid, args, vcall, block: SiteBlock::of(block), splat, kw });
+        Insn::Send { dst, recv, mid, args, cache, vcall, fcall, block, splat, kw } => {
+            tables.sites[cache as usize] = Some(SendSite { mid, args, vcall, fcall, block: SiteBlock::of(block), splat, kw });
             Op::Send(dst.0, recv.0, cache)
         }
-        Insn::DefineMethod { class, mid, func, singleton: false } => Op::DefineMethod(class.0, mid, func),
-        Insn::DefineMethod { class, mid, func, singleton: true } => Op::DefineSingletonMethod(class.0, mid, func),
+        Insn::DefineMethod { mid, func } => Op::DefineMethod(mid, func),
+        Insn::DefineSingletonMethod { obj, mid, func } => Op::DefineSingletonMethod(obj.0, mid, func),
         Insn::Super { dst, args, cache, block, splat, kw } => {
-            tables.sites[cache as usize] = Some(SendSite { mid: Sym(0), args, vcall: false, block: SiteBlock::of(block), splat, kw });
+            tables.sites[cache as usize] = Some(SendSite { mid: Sym(0), args, vcall: false, fcall: true, block: SiteBlock::of(block), splat, kw });
             Op::Super(dst.0, cache)
         }
         Insn::DefineClass { dst, name, superclass, body, module, under } => {
@@ -377,6 +382,7 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
         Insn::GetConstantFrom(d, scope, name) => Op::GetConstantFrom(d.0, scope.0, name),
         Insn::SingletonClass { dst, target, body } => Op::SingletonClass(dst.0, target.0, body),
         Insn::SetMethodAlias(new, old) => Op::SetMethodAlias(new, old),
+        Insn::UndefMethod(v) => Op::UndefMethod(v.0),
         Insn::SetConstantIn(scope, name, v) => Op::SetConstantIn(scope.0, name, v.0),
         Insn::GetGlobal(d, name) => Op::GetGlobal(d.0, name),
         Insn::SetGlobal(name, v) => Op::SetGlobal(name, v.0),
@@ -441,7 +447,7 @@ impl fmt::Display for Code {
                 Op::Not(d, a) => write!(f, "v{d} = not v{a}")?,
                 Op::NilP(d, a) => write!(f, "v{d} = nil_p v{a}")?,
                 Op::Send(d, r, site) => write!(f, "v{d} = send v{r}, site{site}")?,
-                Op::DefineMethod(class, mid, func) => write!(f, "define_method v{class}, :{}, func{}", mid.name(), func.0)?,
+                Op::DefineMethod(mid, func) => write!(f, "define_method :{}, func{}", mid.name(), func.0)?,
                 Op::DefineSingletonMethod(class, mid, func) => write!(f, "define_singleton_method v{class}, :{}, func{}", mid.name(), func.0)?,
                 Op::Super(d, site) => write!(f, "v{d} = super site{site}")?,
                 Op::DefineClass(d, sup, def) => write!(f, "v{d} = define_class v{sup}, class_def{def}")?,
@@ -449,6 +455,7 @@ impl fmt::Display for Code {
                 Op::SetConstant(name, v) => write!(f, "set_constant :{}, v{v}", name.name())?,
                 Op::GetConstantFrom(d, scope, name) => write!(f, "v{d} = get_constant_from v{scope}, :{}", name.name())?,
                 Op::SingletonClass(d, target, body) => write!(f, "v{d} = singleton_class v{target}, func{}", body.0)?,
+                Op::UndefMethod(v) => write!(f, "undef_method v{v}")?,
                 Op::SetMethodAlias(new, old) => write!(f, "set_method_alias :{}, :{}", new.name(), old.name())?,
                 Op::SetConstantIn(scope, name, v) => write!(f, "set_constant_in v{scope}, :{}, v{v}", name.name())?,
                 Op::GetGlobal(d, name) => write!(f, "v{d} = get_global :{}", name.name())?,
@@ -519,6 +526,12 @@ mod tests {
     #[test]
     fn op_is_two_words() {
         assert_eq!(std::mem::size_of::<Op>(), 16);
+    }
+
+    /// `Program::sites` is indexed on every send.
+    #[test]
+    fn send_site_is_28_bytes() {
+        assert_eq!(std::mem::size_of::<SendSite>(), 28);
     }
 
     #[test]
