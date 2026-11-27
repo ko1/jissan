@@ -122,9 +122,10 @@ const ANON_KWREST: Cst = u32::MAX - 2;
 pub const PRELUDE: u32 = 0;
 pub const SCRIPT: u32 = 1;
 
-/// Compiles the prelude and the script `file` into one program.
-pub fn compile(prelude: &ParseResult, script: &ParseResult, file: &str) -> std::result::Result<Program, (u32, CompileError)> {
-    let mut c = Compiler { pr: prelude, file: PRELUDE, funcs: Vec::new(), ncaches: 0, envs: Vec::new(), strings: Vec::new(), method_params: Vec::new(), redo_in_file: false };
+/// Compiles the prelude and the script `file` into one program.  `opt`: with the `opt_*`
+/// instructions; without, every operator, `!` and `block_given?` is a `send` (the same program).
+pub fn compile(prelude: &ParseResult, script: &ParseResult, file: &str, opt: bool) -> std::result::Result<Program, (u32, CompileError)> {
+    let mut c = Compiler { pr: prelude, file: PRELUDE, opt, funcs: Vec::new(), ncaches: 0, envs: Vec::new(), strings: Vec::new(), method_params: Vec::new(), redo_in_file: false };
     let mut mains = Vec::new();
     for (i, pr) in [prelude, script].into_iter().enumerate() {
         c.pr = pr;
@@ -149,6 +150,8 @@ struct Compiler<'a> {
     pr: &'a ParseResult,
     /// The file being compiled (`PRELUDE` or `SCRIPT`).
     file: u32,
+    /// Emit the `opt_*` instructions (`compile`).
+    opt: bool,
     funcs: Vec<Option<(Func<Insn>, FuncInfo)>>,
     ncaches: u32,
     /// The environments of the scopes around the code being compiled, innermost last: the
@@ -1535,7 +1538,7 @@ impl<'a> Compiler<'a> {
         if splat || kw {
             return Ok(self.send_full(cx, recv, intern(name), &args, false, false, block, splat, kw, fc));
         }
-        if block == BlockArg::None && args.is_empty() {
+        if self.opt && block == BlockArg::None && args.is_empty() {
             if receiver.is_some() && name == "!" {
                 let cache = self.new_cache();
                 return Ok(cx.ins(|dst| Insn::Not { dst, recv, cache, fcall: fc }));
@@ -1810,6 +1813,9 @@ impl<'a> Compiler<'a> {
 
     /// `recv <op> arg`.
     fn binop(&mut self, cx: &mut Cx, op: BinaryOp, recv: Value, arg: Value, fcall: bool) -> Value {
+        if !self.opt {
+            return self.send_full(cx, recv, op.sym(), &[arg], false, false, BlockArg::None, false, false, fcall);
+        }
         let cache = self.new_cache();
         cx.ins(|dst| Insn::Binary { op, dst, recv, arg, cache, fcall })
     }

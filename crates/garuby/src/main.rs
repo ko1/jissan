@@ -2,10 +2,11 @@ use garuby::{compile, prism, vm};
 use std::os::unix::ffi::OsStringExt;
 use std::process::exit;
 
-const USAGE: &str = "usage: garuby [--dump | --dump-code] (FILE | -e SOURCE) [ARGUMENT...]\n  --dump       print the BASSAN code instead of running it\n  --dump-code  print the linear code the interpreter runs";
+const USAGE: &str = "usage: garuby [--dump | --dump-code] [--no-opt] (FILE | -e SOURCE) [ARGUMENT...]\n  --dump       print the BASSAN code instead of running it\n  --dump-code  print the linear code the interpreter runs\n  --no-opt     compile without the opt_* instructions: their sends instead (also GARUBY_NO_OPT=1)";
 
 fn main() {
     let (mut dump, mut dump_code, mut source) = (false, false, None);
+    let mut opt = !std::env::var("GARUBY_NO_OPT").is_ok_and(|v| v == "1");
     // As CRuby: the options end at the script's path (or, with -e, at the first argument that is
     // not an option); what follows is ARGV.  `--` ends the options too.
     let mut args = std::env::args_os().skip(1);
@@ -16,6 +17,7 @@ fn main() {
         match text {
             Some("--dump") => dump = true,
             Some("--dump-code") => dump_code = true,
+            Some("--no-opt") => opt = false,
             Some("-h" | "--help") => {
                 println!("{USAGE}");
                 return;
@@ -51,7 +53,7 @@ fn main() {
     if let Some(e) = prelude.errors.first() {
         panic!("<internal:prelude>:{}: {}", prelude.line_of(e.loc.start), e.msg);
     }
-    let prog = match compile::compile(&prelude, &pr, &file) {
+    let prog = match compile::compile(&prelude, &pr, &file, opt) {
         Ok(p) => p,
         Err((compile::PRELUDE, e)) => panic!("<internal:prelude>:{}: {}", e.line, e.msg),
         Err((_, e)) => die(&format!("{file}:{}: {}", e.line, e.msg)),
