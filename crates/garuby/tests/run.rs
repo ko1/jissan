@@ -69,7 +69,8 @@ fn errors() {
         ("def f(a) a end; f", "wrong number of arguments (given 0, expected 1) (ArgumentError)"),
         ("p 1 / 0", "divided by 0 (ZeroDivisionError)"),
         ("def f(n) f(n) end; f(1)", "stack level too deep (SystemStackError)"),
-        ("def f = 1; undef f", "-e:1: not supported yet: UndefNode"),
+        ("def f = 1; undef f; f", "undefined local variable or method 'f' for main (NameError)"),
+        ("loop { redo }", "-e:1: not supported yet: RedoNode"),
         ("1 +", "(SyntaxError)"),
     ] {
         let (_, err, ok) = garuby(&["-e", src]);

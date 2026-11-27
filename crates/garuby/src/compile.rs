@@ -1004,6 +1004,13 @@ impl<'a> Compiler<'a> {
                 cx.push(Insn::SetMethodAlias(new, old));
                 Ok(cx.nil())
             }
+            Kind::UndefNode { names } => {
+                for name in names {
+                    let v = self.expr(cx, name)?;
+                    cx.push(Insn::UndefMethod(v));
+                }
+                Ok(cx.nil())
+            }
             Kind::ArrayNode { elements } => {
                 if n.flags & pa::ARRAY_NODE_FLAGS_CONTAINS_SPLAT != 0 {
                     return self.array_of(cx, elements);

@@ -42,6 +42,8 @@ pub enum Op {
     SingletonClass(u32, u32, FuncId),
     /// (new name, old name)
     SetMethodAlias(Sym, Sym),
+    /// (the name, a Symbol)
+    UndefMethod(u32),
     /// (destination, index into `Program::sites`): the name is the current method's.
     Super(u32, u32),
     /// (destination, superclass, index into `Program::class_defs`)
@@ -378,6 +380,7 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
         Insn::GetConstantFrom(d, scope, name) => Op::GetConstantFrom(d.0, scope.0, name),
         Insn::SingletonClass { dst, target, body } => Op::SingletonClass(dst.0, target.0, body),
         Insn::SetMethodAlias(new, old) => Op::SetMethodAlias(new, old),
+        Insn::UndefMethod(v) => Op::UndefMethod(v.0),
         Insn::SetConstantIn(scope, name, v) => Op::SetConstantIn(scope.0, name, v.0),
         Insn::GetGlobal(d, name) => Op::GetGlobal(d.0, name),
         Insn::SetGlobal(name, v) => Op::SetGlobal(name, v.0),
@@ -450,6 +453,7 @@ impl fmt::Display for Code {
                 Op::SetConstant(name, v) => write!(f, "set_constant :{}, v{v}", name.name())?,
                 Op::GetConstantFrom(d, scope, name) => write!(f, "v{d} = get_constant_from v{scope}, :{}", name.name())?,
                 Op::SingletonClass(d, target, body) => write!(f, "v{d} = singleton_class v{target}, func{}", body.0)?,
+                Op::UndefMethod(v) => write!(f, "undef_method v{v}")?,
                 Op::SetMethodAlias(new, old) => write!(f, "set_method_alias :{}, :{}", new.name(), old.name())?,
                 Op::SetConstantIn(scope, name, v) => write!(f, "set_constant_in v{scope}, :{}, v{v}", name.name())?,
                 Op::GetGlobal(d, name) => write!(f, "v{d} = get_global :{}", name.name())?,

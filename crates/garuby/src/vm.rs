@@ -125,6 +125,8 @@ pub enum Method {
     AttrReader(Sym),
     /// `attr_writer`: (the instance variable)
     AttrWriter(Sym),
+    /// `undef`: the lookup stops here, as if there were no method.
+    Undef,
 }
 
 #[derive(Clone, Copy)]
@@ -605,14 +607,15 @@ impl<'p> Vm<'p> {
 
     /// The method `mid` of instances of `c`.
     pub(crate) fn lookup(&self, c: ClassId, mid: Sym) -> Option<Method> {
+        let defined = |m: Method| if matches!(m, Method::Undef) { None } else { Some(m) };
         let mut class = Some(c);
         while let Some(c) = class {
             if let Some(&m) = self.methods.get(&(c, mid)) {
-                return Some(m);
+                return defined(m);
             }
             for &i in self.classes[c.0 as usize].includes.iter().rev() {
                 if let Some(&m) = self.methods.get(&(i, mid)) {
-                    return Some(m);
+                    return defined(m);
                 }
             }
             class = self.classes[c.0 as usize].superclass;
@@ -661,12 +664,29 @@ impl<'p> Vm<'p> {
             let what = if is_module { "module" } else { "class" };
             return err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", old.name(), self.class_name(c)));
         };
-        self.methods.insert((c, new), m);
+        self.set_method(c, new, m);
+        Ok(())
+    }
+
+    /// `undef name` in `c` (a NameError if `c` has no such method; a module does not look in Object).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn undef_method(&mut self, c: ClassId, mid: Sym) -> Result<()> {
+        if self.lookup(c, mid).is_none() {
+            let what = if self.classes[c.0 as usize].is_module { "module" } else { "class" };
+            return err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), self.class_name(c)));
+        }
+        self.set_method(c, mid, Method::Undef);
+        Ok(())
+    }
+
+    /// Puts `m` in the method table of `c` (invalidating the inline caches).
+    pub(crate) fn set_method(&mut self, c: ClassId, mid: Sym, m: Method) {
+        self.methods.insert((c, mid), m);
         self.serial += 1;
-        if c == ClassId::INTEGER && BinaryOp::from_sym(new).is_some() {
+        if c == ClassId::INTEGER && BinaryOp::from_sym(mid).is_some() {
             self.integer_redefined = true;
         }
-        Ok(())
     }
 
     /// The method `super` in `method` (owner, name) calls on `recv`.
@@ -675,8 +695,10 @@ impl<'p> Vm<'p> {
         let ancestors = self.ancestors(self.class_of(recv));
         let after = ancestors.iter().position(|&c| c == owner).map_or(ancestors.len(), |i| i + 1);
         for &c in &ancestors[after..] {
-            if let Some(&m) = self.methods.get(&(c, mid)) {
-                return Ok(m);
+            match self.methods.get(&(c, mid)) {
+                Some(Method::Undef) => break,
+                Some(&m) => return Ok(m),
+                None => {}
             }
         }
         let whom = self.class_name(self.real_class(self.class_of(recv))).to_string();
@@ -882,6 +904,7 @@ impl<'p> Vm<'p> {
                 self.set_ivar(self.regs[a.at], name, v)?;
                 Ok(v)
             }
+            Method::Undef => unreachable!("a call of an undefined method"),
         }
     }
 
@@ -1421,11 +1444,7 @@ impl<'p> Vm<'p> {
                     Op::DefineSingletonMethod(obj, ..) => self.singleton_class(reg!(obj))?,
                     _ => self.crefs[fr.cref as usize].0,
                 };
-                self.methods.insert((c, mid), Method::Func(func, c, mid, fr.cref));
-                self.serial += 1;
-                if c == ClassId::INTEGER && BinaryOp::from_sym(mid).is_some() {
-                    self.integer_redefined = true;
-                }
+                self.set_method(c, mid, Method::Func(func, c, mid, fr.cref));
                 return Ok(());
             }
             Op::DefineClass(d, superclass, def) => {
@@ -1442,6 +1461,12 @@ impl<'p> Vm<'p> {
             Op::SetMethodAlias(new, old) => {
                 let c = self.crefs[fr.cref as usize].0;
                 self.alias_method(c, new, old)?;
+                return Ok(());
+            }
+            Op::UndefMethod(name) => {
+                let c = self.crefs[fr.cref as usize].0;
+                let Kind::Symbol(mid) = reg!(name).kind() else { unreachable!("undef of something that is not a Symbol") };
+                self.undef_method(c, mid)?;
                 return Ok(());
             }
             Op::SingletonClass(d, target, body) => {

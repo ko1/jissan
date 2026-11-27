@@ -237,6 +237,28 @@ fn classes(vm: &mut Vm) {
     vm.def(module, "attr_reader", -1, |vm, a| attr(vm, &a, true, false));
     vm.def(module, "attr_writer", -1, |vm, a| attr(vm, &a, false, true));
     vm.def(module, "attr_accessor", -1, |vm, a| attr(vm, &a, true, true));
+    vm.def(module, "undef_method", -1, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        for i in 0..a.argc {
+            let name = vm.name_arg(&a, i)?;
+            vm.undef_method(c, name)?;
+        }
+        Ok(vm.recv(&a))
+    });
+    vm.def(module, "remove_method", -1, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        for i in 0..a.argc {
+            let name = vm.name_arg(&a, i)?;
+            match vm.methods.get(&(c, name)) {
+                Some(Method::Undef) | None => return err(ClassId::NAME_ERROR, format!("method '{}' not defined in {}", name.name(), vm.class_name(c))),
+                Some(_) => {
+                    vm.methods.remove(&(c, name));
+                    vm.serial += 1;
+                }
+            }
+        }
+        Ok(vm.recv(&a))
+    });
     vm.def(module, "method_defined?", 1, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         let name = vm.name_arg(&a, 0)?;

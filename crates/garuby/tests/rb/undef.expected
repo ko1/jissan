@@ -1,0 +1,17 @@
+"undefined method 'f' for an instance of B"
+1
+false
+false
+3
+:again
+false
+"undefined method 'nope' for class 'A'"
+"undefined method 'puts' for module 'M'"
+B
+true
+A
+"undefined method 'h' for an instance of B"
+"method 'zz' not defined in B"
+"super: no superclass method 'm' for an instance of C3"
+"undefined method '-' for an instance of Integer"
+7
