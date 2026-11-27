@@ -70,7 +70,7 @@ fn errors() {
         ("p 1 / 0", "divided by 0 (ZeroDivisionError)"),
         ("def f(n) f(n) end; f(1)", "stack level too deep (SystemStackError)"),
         ("def f = 1; undef f; f", "undefined local variable or method 'f' for main (NameError)"),
-        ("loop { redo }", "-e:1: not supported yet: RedoNode"),
+        ("END { }", "-e:1: not supported yet: PostExecutionNode"),
         ("1 +", "(SyntaxError)"),
     ] {
         let (_, err, ok) = garuby(&["-e", src]);

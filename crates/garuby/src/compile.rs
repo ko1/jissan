@@ -124,11 +124,13 @@ pub const SCRIPT: u32 = 1;
 
 /// Compiles the prelude and the script `file` into one program.
 pub fn compile(prelude: &ParseResult, script: &ParseResult, file: &str) -> std::result::Result<Program, (u32, CompileError)> {
-    let mut c = Compiler { pr: prelude, file: PRELUDE, funcs: Vec::new(), ncaches: 0, envs: Vec::new(), strings: Vec::new(), method_params: Vec::new() };
+    let mut c = Compiler { pr: prelude, file: PRELUDE, funcs: Vec::new(), ncaches: 0, envs: Vec::new(), strings: Vec::new(), method_params: Vec::new(), redo_in_file: false };
     let mut mains = Vec::new();
     for (i, pr) in [prelude, script].into_iter().enumerate() {
         c.pr = pr;
         c.file = i as u32;
+        // The prelude has no `redo`: looking for it there would cost every run.
+        c.redo_in_file = i as u32 == SCRIPT && any_redo(&pr.root);
         let Kind::ProgramNode { locals, statements } = &pr.root.kind else { panic!("the root is not a ProgramNode") };
         let main = c.new_func();
         let f = c.function("<main>", Scope::Method, 0, Definee::Object, &[], locals, Some(statements)).map_err(|e| (i as u32, e))?;
@@ -156,6 +158,8 @@ struct Compiler<'a> {
     /// The parameters of the method bodies (and other method scopes) around, innermost last:
     /// what `super` without arguments in a block passes.
     method_params: Vec<Vec<Param<'a>>>,
+    /// The file has a `redo` (a block's body gets a start to go back to only then).
+    redo_in_file: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -177,6 +181,16 @@ enum Loc {
     Cvar(Sym),
     /// A global variable.
     Gvar(Sym),
+}
+
+/// A `while` / `until` loop around the code being compiled: where `next`, `break` and `redo`
+/// go, and the variable of its value (`break v`).
+#[derive(Clone, Copy)]
+struct Loop {
+    next: Block,
+    brk: Block,
+    redo: Block,
+    value: Var,
 }
 
 /// What leaving an `Ensure` runs.
@@ -241,8 +255,10 @@ struct Cx<'a> {
     block_level: u32,
     vars: HashMap<Cst, Var>,
     next_var: u32,
-    /// Enclosing `while` loops: (target of `next`, target of `break`).
-    loops: Vec<(Block, Block)>,
+    /// Enclosing `while` loops.
+    loops: Vec<Loop>,
+    /// In a block: the start of its body, where `redo` outside of a loop goes.
+    redo: Option<Block>,
     /// Enclosing handler blocks; an instruction that can raise goes to the last one.
     handlers: Vec<Block>,
     ensures: Vec<Ensure<'a>>,
@@ -363,6 +379,7 @@ impl<'a> Compiler<'a> {
             vars: HashMap::new(),
             next_var: 0,
             loops: Vec::new(),
+            redo: None,
             handlers: Vec::new(),
             ensures: Vec::new(),
             retry: None,
@@ -436,8 +453,18 @@ impl<'a> Compiler<'a> {
             let arr = cx.ins(|d| Insn::ToArray(d, v));
             self.destructure(&mut cx, arr, lefts, rest.as_deref(), rights)?;
         }
+        // `redo` in a block runs its body again, with the parameters as they are.
+        if scope == Scope::Block && self.redo_in_file && body.is_some_and(has_redo) {
+            let start = cx.b.new_block();
+            cx.b.jump(start);
+            cx.b.switch_to(start);
+            cx.redo = Some(start);
+        }
         let v = self.opt(&mut cx, body)?;
         cx.b.ret(v);
+        if let Some(start) = cx.redo {
+            cx.b.seal(start);
+        }
         Ok(cx.b.finish())
     }
 
@@ -1371,6 +1398,18 @@ impl<'a> Compiler<'a> {
                 cx.b.switch_to(join);
                 Ok(cx.b.use_var(tmp))
             }
+            // `redo`: the body of the loop (without the condition), or of the block, again.
+            Kind::RedoNode => {
+                let (target, keep) = match (cx.loops.last(), cx.redo) {
+                    (Some(l), _) => (l.redo, cx.ensures.iter().take_while(|e| e.loops < cx.loops.len()).count()),
+                    (None, Some(start)) => (start, 0),
+                    (None, None) => return self.unsupported(n, "redo outside of a loop or a block"),
+                };
+                self.run_ensures(cx, keep)?;
+                cx.b.jump(target);
+                cx.dead_block();
+                Ok(cx.nil())
+            }
             Kind::RetryNode => {
                 let Some((body, ensures)) = cx.retry else { return self.unsupported(n, "retry outside of a rescue clause") };
                 self.run_ensures(cx, ensures)?;
@@ -1392,14 +1431,16 @@ impl<'a> Compiler<'a> {
             }
             Kind::BreakNode { arguments } | Kind::NextNode { arguments } => {
                 let is_break = matches!(n.kind, Kind::BreakNode { .. });
-                if let Some(&(next, brk)) = cx.loops.last() {
-                    if arguments.is_some() {
-                        return self.unsupported(n, "break / next with a value in a while loop");
-                    }
+                if let Some(&l) = cx.loops.last() {
+                    // `break v`: the value of the loop; `next v` evaluates `v` only.
+                    let v = self.jump_value(cx, arguments.as_deref())?;
                     // The ensure clauses entered inside the loop run first.
                     let keep = cx.ensures.iter().take_while(|e| e.loops < cx.loops.len()).count();
                     self.run_ensures(cx, keep)?;
-                    cx.b.jump(if is_break { brk } else { next });
+                    if is_break {
+                        cx.b.def_var(l.value, v);
+                    }
+                    cx.b.jump(if is_break { l.brk } else { l.next });
                     cx.dead_block();
                     return Ok(cx.nil());
                 }
@@ -2275,39 +2316,47 @@ impl<'a> Compiler<'a> {
     }
 
     /// `while` (`positive`) or `until`; `begin ... end while` runs the body first.
+    /// Its value is nil, or `v` of a `break v`; `redo` goes to the body.
     fn while_(&mut self, cx: &mut Cx<'a>, n: &Node, pred: &'a Node, body: Option<&'a Node>, positive: bool) -> Result<Value> {
+        let value = cx.temp();
+        // Made before the loop: the value when the condition ends it costs no instruction in it.
+        let nil = cx.nil();
         if n.flags & pa::LOOP_FLAGS_BEGIN_MODIFIER != 0 {
             let (body_b, head, exit) = (cx.b.new_block(), cx.b.new_block(), cx.b.new_block());
             cx.b.jump(body_b);
             cx.b.switch_to(body_b);
-            cx.loops.push((head, exit));
-            self.opt(cx, body)?;
+            cx.loops.push(Loop { next: head, brk: exit, redo: body_b, value });
+            let r = self.opt(cx, body);
             cx.loops.pop();
+            r?;
             cx.b.jump(head);
             cx.b.seal(head);
             cx.b.switch_to(head);
             let c = self.expr(cx, pred)?;
+            cx.b.def_var(value, nil);
             if positive { cx.b.branch(c, body_b, exit) } else { cx.b.branch(c, exit, body_b) }
             cx.b.seal(body_b);
             cx.b.seal(exit);
             cx.b.switch_to(exit);
-            return Ok(cx.nil());
+            return Ok(cx.b.use_var(value));
         }
         let (head, body_b, exit) = (cx.b.new_block(), cx.b.new_block(), cx.b.new_block());
         cx.b.jump(head);
         cx.b.switch_to(head);
         let c = self.expr(cx, pred)?;
+        cx.b.def_var(value, nil);
         if positive { cx.b.branch(c, body_b, exit) } else { cx.b.branch(c, exit, body_b) }
-        cx.b.seal(body_b);
         cx.b.switch_to(body_b);
-        cx.loops.push((head, exit));
-        self.opt(cx, body)?;
+        cx.loops.push(Loop { next: head, brk: exit, redo: body_b, value });
+        let r = self.opt(cx, body);
         cx.loops.pop();
+        r?;
         cx.b.jump(head);
         cx.b.seal(head);
+        cx.b.seal(body_b);
         cx.b.seal(exit);
         cx.b.switch_to(exit);
-        Ok(cx.nil())
+        Ok(cx.b.use_var(value))
     }
 
     /// Compiles the bodies of `ensures[keep..]`, innermost first, for a jump that leaves them.
@@ -2486,6 +2535,18 @@ fn param_names(params: &[Param]) -> Vec<Cst> {
 
 /// The local variables of the scope of `body` that a block in it uses, in order of appearance;
 /// `zsuper`: those that `super` without arguments in a block uses.
+/// `n` has a `redo` anywhere.
+fn any_redo(n: &Node) -> bool { matches!(n.kind, Kind::RedoNode) || n.children().into_iter().any(any_redo) }
+
+/// `n` has a `redo` of its own scope (not in a block, method or class body in it).
+fn has_redo(n: &Node) -> bool {
+    match &n.kind {
+        Kind::RedoNode => true,
+        Kind::DefNode { .. } | Kind::ClassNode { .. } | Kind::ModuleNode { .. } | Kind::SingletonClassNode { .. } | Kind::BlockNode { .. } | Kind::LambdaNode { .. } => false,
+        _ => n.children().into_iter().any(has_redo),
+    }
+}
+
 fn captured(body: Option<&Node>, zsuper: &[Cst]) -> Vec<Cst> {
     // `level`: how many blocks deep `n` is in the scope.
     fn walk(n: &Node, level: u32, zsuper: &[Cst], out: &mut Vec<Cst>) {
