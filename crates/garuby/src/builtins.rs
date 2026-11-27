@@ -170,7 +170,7 @@ fn kernel(vm: &mut Vm) {
             return err(ClassId::ARGUMENT_ERROR, "wrong number of arguments (given 0, expected 1+)");
         }
         let c = vm.singleton_class(vm.recv(&a))?;
-        include_modules(vm, &a, c)?;
+        include_modules(vm, &a, c, Mix::Extend)?;
         Ok(vm.recv(&a))
     });
     vm.def(kernel, "singleton_class", 0, |vm, a| Ok(Value::class(vm.singleton_class(vm.recv(&a))?)));
@@ -314,8 +314,27 @@ fn classes(vm: &mut Vm) {
     let module = ClassId::MODULE;
     vm.def(module, "include", -1, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
-        include_modules(vm, &a, c)?;
+        include_modules(vm, &a, c, Mix::Include)?;
         Ok(vm.recv(&a))
+    });
+    vm.def(module, "prepend", -1, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        include_modules(vm, &a, c, Mix::Prepend)?;
+        Ok(vm.recv(&a))
+    });
+    for name in ["included", "extended", "prepended"] {
+        vm.def_private(module, name, 1, crate::vm::nop_hook);
+    }
+    vm.def_private(ClassId::CLASS, crate::vm::INHERITED, 1, crate::vm::nop_hook);
+    vm.def(module, "ancestors", 0, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        let all = vm.ancestor_list(c).into_iter().map(Value::class).collect();
+        Ok(vm.new_array(all))
+    });
+    vm.def(module, "included_modules", 0, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        let all = vm.ancestor_list(c).into_iter().filter(|m| vm.classes[m.0 as usize].is_module).map(Value::class).collect();
+        Ok(vm.new_array(all))
     });
     vm.def(module, "include?", 1, |vm, a| {
         let (Kind::Class(c), Kind::Class(m)) = (vm.recv(&a).kind(), vm.arg(&a, 0).kind()) else { return Ok(Value::FALSE) };
@@ -425,7 +444,7 @@ fn singleton_methods(vm: &Vm, mut c: ClassId, all: bool) -> Vec<Sym> {
         if !all {
             break;
         }
-        owners.extend(vm.classes[c.0 as usize].includes.iter().copied());
+        owners.extend(vm.classes[c.0 as usize].includes.iter().chain(&vm.classes[c.0 as usize].prepends).copied());
         match vm.classes[c.0 as usize].superclass {
             Some(s) => c = s,
             None => break,
@@ -442,21 +461,45 @@ fn singleton_methods(vm: &Vm, mut c: ClassId, all: bool) -> Vec<Sym> {
     names
 }
 
-/// `include` the modules that are the arguments into `c` (`extend`: into a singleton class).
-fn include_modules(vm: &mut Vm, a: &Args, c: ClassId) -> Result<()> {
-    // The last first, so that the first comes first in the ancestors (as CRuby).
-    for i in (0..a.argc).rev() {
+#[derive(Clone, Copy, PartialEq)]
+enum Mix {
+    Include,
+    /// `include` into a singleton class.
+    Extend,
+    Prepend,
+}
+
+/// `include` (`prepend`, `extend`) the modules that are the arguments into `c`, each followed by
+/// its hook (`included(c)`, `prepended(c)`, `extended(obj)`) as CRuby's.
+fn include_modules(vm: &mut Vm, a: &Args, c: ClassId, mix: Mix) -> Result<()> {
+    if a.argc == 0 {
+        return err(ClassId::ARGUMENT_ERROR, "wrong number of arguments (given 0, expected 1+)");
+    }
+    for i in 0..a.argc {
         let m = vm.arg(a, i);
-        match m.kind() {
-            Kind::Class(m) if vm.classes[m.0 as usize].is_module => {
-                if !vm.subclass_of(c, m) {
-                    vm.classes[c.0 as usize].includes.push(m);
-                }
-            }
-            _ => return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Module)", operand_name(vm, m))),
+        if !matches!(m.kind(), Kind::Class(k) if vm.classes[k.0 as usize].is_module) {
+            return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Module)", operand_name(vm, m)));
         }
     }
-    vm.methods_changed(None);
+    // The last first, so that the first comes first in the ancestors (as CRuby).
+    for i in (0..a.argc).rev() {
+        let Kind::Class(m) = vm.arg(a, i).kind() else { unreachable!() };
+        if mix == Mix::Prepend {
+            let k = &mut vm.classes[c.0 as usize];
+            if !k.prepends.contains(&m) {
+                k.prepends.push(m);
+            }
+        } else if !vm.subclass_of(c, m) {
+            vm.classes[c.0 as usize].includes.push(m);
+        }
+        vm.methods_changed(None);
+        let (hook, to) = match mix {
+            Mix::Include => ("included", Value::class(c)),
+            Mix::Prepend => ("prepended", Value::class(c)),
+            Mix::Extend => ("extended", vm.recv(a)),
+        };
+        vm.hook(Value::class(m), hook, to, a.top())?;
+    }
     Ok(())
 }
 
@@ -502,7 +545,11 @@ fn new_class_object(vm: &mut Vm, a: Args, module: bool) -> Result {
         match sup.kind() {
             Kind::Class(s) if vm.classes[s.0 as usize].is_singleton => return err(ClassId::TYPE_ERROR, "can't make subclass of singleton class"),
             Kind::Class(ClassId::CLASS) => return err(ClassId::TYPE_ERROR, "can't make subclass of Class"),
-            Kind::Class(s) if !vm.classes[s.0 as usize].is_module => vm.new_anon_class(s),
+            Kind::Class(s) if !vm.classes[s.0 as usize].is_module => {
+                let c = vm.new_anon_class(s);
+                vm.hook(sup, crate::vm::INHERITED, Value::class(c), a.top())?;
+                c
+            }
             _ => return err(ClassId::TYPE_ERROR, format!("superclass must be an instance of Class (given an instance of {})", operand_name(vm, sup))),
         }
     };

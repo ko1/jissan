@@ -235,6 +235,8 @@ pub struct Class {
     pub is_singleton: bool,
     /// Included modules, the last included first in the method lookup.
     pub includes: Vec<ClassId>,
+    /// Prepended modules, before the class itself in the method lookup, the last prepended first.
+    pub prepends: Vec<ClassId>,
     /// For a singleton class: the class or module it belongs to.
     pub attached: Option<ClassId>,
     /// The instance variables of the class object itself.
@@ -257,6 +259,11 @@ const NBOPS: usize = BOP_NOT + 1;
 
 /// The bit of `c` in `Vm::redefined` (0 for a class it does not follow).
 fn bop_flag(c: ClassId) -> u16 { BOP_CLASSES.iter().position(|&k| k == c).map_or(0, |i| 1 << i) }
+
+/// The builtin hooks (`Class#inherited`, `Module#included`, ...): they do nothing, and `Vm::hook`
+/// does not call them.
+pub(crate) fn nop_hook(_: &mut Vm, _: Args) -> Result { Ok(Value::NIL) }
+pub(crate) const INHERITED: &str = "inherited";
 
 /// The most frames on the control frame stack (builtins' too): more is a SystemStackError.
 const MAX_FRAMES: usize = 10_000;
@@ -423,7 +430,7 @@ impl<'p> Vm<'p> {
         };
         for (i, &(name, superclass)) in BUILTIN_CLASSES.iter().enumerate() {
             let is_module = BUILTIN_MODULES.contains(&ClassId(i as u32));
-            vm.classes.push(Class { name: name.to_string(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
+            vm.classes.push(Class { name: name.to_string(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
         }
         for (i, &(name, _)) in BUILTIN_CLASSES.iter().enumerate() {
             if !name.starts_with('<') {
@@ -662,7 +669,7 @@ impl<'p> Vm<'p> {
                 }
                 let s = ClassId(self.classes.len() as u32);
                 let name = format!("#<Class:{}>", self.any_to_s(v));
-                self.classes.push(Class { name, superclass: Some(k), meta: None, is_module: false, is_singleton: true, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
+                self.classes.push(Class { name, superclass: Some(k), meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
                 self.heap.get_mut(v).class = s;
                 Ok(s)
             }
@@ -699,7 +706,7 @@ impl<'p> Vm<'p> {
     fn add_meta(&mut self, c: ClassId) {
         let m = ClassId(self.classes.len() as u32);
         let name = format!("#<Class:{}>", self.class_name(c));
-        self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), attached: Some(c), ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
+        self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: Some(c), ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
         self.classes[c.0 as usize].meta = Some(m);
     }
 
@@ -723,7 +730,7 @@ impl<'p> Vm<'p> {
 
     fn new_anon(&mut self, superclass: Option<ClassId>, is_module: bool) -> ClassId {
         let c = ClassId(self.classes.len() as u32);
-        self.classes.push(Class { name: String::new(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
+        self.classes.push(Class { name: String::new(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
         self.add_meta(c);
         self.link_meta(c);
         c
@@ -755,7 +762,7 @@ impl<'p> Vm<'p> {
     pub(crate) fn new_class(&mut self, under: ClassId, name: Sym, superclass: Option<ClassId>, is_module: bool) -> ClassId {
         let c = ClassId(self.classes.len() as u32);
         let full = if under == ClassId::OBJECT { name.name() } else { format!("{}::{}", self.class_name(under), name.name()) };
-        self.classes.push(Class { name: full, superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
+        self.classes.push(Class { name: full, superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
         self.add_meta(c);
         self.link_meta(c);
         self.classes[under.0 as usize].constants.insert(name, Value::class(c));
@@ -839,18 +846,24 @@ impl<'p> Vm<'p> {
         let mut out = Vec::new();
         let mut class = Some(c);
         while let Some(c) = class {
+            let k = &self.classes[c.0 as usize];
+            out.extend(k.prepends.iter().rev());
             out.push(c);
-            out.extend(self.classes[c.0 as usize].includes.iter().rev());
-            class = self.classes[c.0 as usize].superclass;
+            out.extend(k.includes.iter().rev());
+            class = k.superclass;
         }
         out
     }
 
-    /// Is `c` the class or module `of`, or does it inherit or include it?
+    /// `Module#ancestors`.
+    pub(crate) fn ancestor_list(&self, c: ClassId) -> Vec<ClassId> { self.ancestors(c) }
+
+    /// Is `c` the class or module `of`, or does it inherit, include or prepend it?
     pub(crate) fn subclass_of(&self, c: ClassId, of: ClassId) -> bool {
         let mut class = Some(c);
         while let Some(c) = class {
-            if c == of || self.classes[c.0 as usize].includes.contains(&of) {
+            let k = &self.classes[c.0 as usize];
+            if c == of || k.includes.contains(&of) || k.prepends.contains(&of) {
                 return true;
             }
             class = self.classes[c.0 as usize].superclass;
@@ -868,7 +881,10 @@ impl<'p> Vm<'p> {
     }
 
     /// `class name < superclass` (`superclass` is nil if none was written): the class, new or existing.
-    fn open_class(&mut self, under: ClassId, name: Sym, superclass: Value) -> Result<ClassId> {
+    /// A new one is given to its superclass's `inherited` (registers from `top` are free).
+    #[cold]
+    #[inline(never)]
+    fn open_class(&mut self, under: ClassId, name: Sym, superclass: Value, top: usize) -> Result<ClassId> {
         let sup = match superclass.kind() {
             Kind::Nil => None,
             Kind::Class(c) if !self.classes[c.0 as usize].is_module => Some(c),
@@ -885,7 +901,24 @@ impl<'p> Vm<'p> {
                 Ok(c)
             }
             Some(_) => err(ClassId::TYPE_ERROR, format!("{} is not a class", name.name())),
-            None => Ok(self.new_class(under, name, Some(sup.unwrap_or(ClassId::OBJECT)), false)),
+            None => {
+                let sup = sup.unwrap_or(ClassId::OBJECT);
+                let c = self.new_class(under, name, Some(sup), false);
+                self.hook(Value::class(sup), INHERITED, Value::class(c), top)?;
+                Ok(c)
+            }
+        }
+    }
+
+    /// `recv.name(arg)` of a hook (`inherited`, `included`, ...), unless it is the builtin that
+    /// does nothing.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn hook(&mut self, recv: Value, name: &str, arg: Value, top: usize) -> Result<()> {
+        match self.lookup(self.class_of(recv), intern(name)) {
+            Some(Method::Builtin(f, ..)) if std::ptr::fn_addr_eq(f, nop_hook as Builtin) => Ok(()),
+            Some(m) => self.call(m, recv, &[arg], NO_BLOCK, top).map(|_| ()),
+            None => Ok(()),
         }
     }
 
@@ -953,7 +986,8 @@ impl<'p> Vm<'p> {
         let mut vis = None;
         let mut class = Some(c);
         while let Some(c) = class {
-            for k in std::iter::once(c).chain(self.classes[c.0 as usize].includes.iter().rev().copied()) {
+            let kc = &self.classes[c.0 as usize];
+            for k in kc.prepends.iter().rev().copied().chain(std::iter::once(c)).chain(kc.includes.iter().rev().copied()) {
                 match self.methods.get(&(k, mid)) {
                     None => {}
                     Some(Method::Undef) => return None,
@@ -2308,7 +2342,7 @@ impl<'p> Vm<'p> {
                     Some(u) => self.scope_class(reg!(u))?,
                     None => self.crefs[self.cur().cref as usize].0,
                 };
-                let c = if def.module { self.open_module(under, def.name)? } else { self.open_class(under, def.name, reg!(superclass))? };
+                let c = if def.module { self.open_module(under, def.name)? } else { self.open_class(under, def.name, reg!(superclass), top)? };
                 let cref = self.cref_in(c, self.cur().cref);
                 let since = self.frame_serial;
                 let v = self.call(Method::Func(def.body, NO_CLASS, def.name, cref), Value::class(c), &[], NO_BLOCK, top);

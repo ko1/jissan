@@ -1,0 +1,18 @@
+"HELLO A!"
+[Loud, Greeter, Object]
+"HELLO B!HELLO B!"
+[Twice, Loud, Greeter, Object]
+true
+true
+true
+[Twice, Loud, Greeter, Object]
+"sub HELLO C!HELLO C!"
+[Sub, Twice, Loud, Greeter, Object]
+[M1, M2, Multi, Comparable]
+[M1, M2, Comparable]
+[:wrap, :late]
+[[:included, Host], [:prepended, Host], [:extended, Object]]
+[["Parent", "Child"], ["Child", "GrandChild"], ["Parent", nil]]
+"class hi from UsesHook"
+"wrong argument type Integer (expected Module)"
+"wrong number of arguments (given 0, expected 1+)"
