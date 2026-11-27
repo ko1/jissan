@@ -1,0 +1,33 @@
+NoMatchingPatternError: 5
+NoMatchingPatternError: [1, 2]
+NoMatchingPatternError: x
+NoMatchingPatternError: [1, 2, 3]: [1, 2, 3] length mismatch (given 3, expected 2)
+NoMatchingPatternError: [1, 2]: [1, 2] length mismatch (given 2, expected 3+)
+NoMatchingPatternKeyError: {a: 1}: key not found: :b
+[:b, {a: 1}]
+NoMatchingPatternError: 5: String === 5 does not return true
+NoMatchingPatternError: [1, 2]: 3 === 2 does not return true
+NoMatchingPatternError: {a: 1, b: 2}: 3 === 2 does not return true
+NoMatchingPatternError: [1, [2, 3]]: [2, 3] length mismatch (given 2, expected 1)
+NoMatchingPatternError: "x": Symbol === "x" does not return true
+NoMatchingPatternError: [1]: [1] length mismatch (given 1, expected 0)
+NoMatchingPatternError: nil: Integer === nil does not return true
+NoMatchingPatternError: 5: guard clause does not return true
+NoMatchingPatternError: 5: guard clause does not return true
+NoMatchingPatternError: [1, 2, 3]: [1, 2, 3] does not match to find pattern
+NoMatchingPatternError: 1: 1 does not respond to #deconstruct
+NoMatchingPatternError: 1: 1 does not respond to #deconstruct_keys
+NoMatchingPatternError: {a: 1}: {a: 1} is not empty
+NoMatchingPatternError: {a: 1, b: 2}: rest of {b: 2} is not empty
+NoMatchingPatternError: 5: 1 === 5 does not return true
+NoMatchingPatternError: [1, 2]: [1, 2] length mismatch (given 2, expected 1)
+NoMatchingPatternKeyError: {a: 1}: key not found: :b
+[:b, {a: 1}]
+NoMatchingPatternError: {a: {c: 1}}: 2 === 1 does not return true
+NoMatchingPatternKeyError: {a: {c: 1}}: key not found: :d
+[:d, {c: 1}]
+NoMatchingPatternError: 5: 4 === 5 does not return true
+{5 => Integer}
+StandardError
+NoMatchingPatternError
+:else_taken

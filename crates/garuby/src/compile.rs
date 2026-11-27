@@ -188,6 +188,23 @@ struct Ensure<'a> {
     loops: usize,
 }
 
+/// The variables of a pattern that tells why it did not match (`=>`, `case/in` with one clause
+/// and no `else`): the reason, and for a missing key (NoMatchingPatternKeyError) the Hash and
+/// the key.
+#[derive(Clone, Copy)]
+struct PatternError {
+    msg: Var,
+    key_error: Var,
+    matchee: Var,
+    key: Var,
+}
+
+/// A part of the message of a pattern that did not match.
+enum Part {
+    Text(String),
+    Inspect(Value),
+}
+
 /// What the function is: a method body (where `super` without arguments has parameters to pass) or not.
 #[derive(Clone, Copy, PartialEq)]
 enum Definee {
@@ -1130,6 +1147,41 @@ impl<'a> Compiler<'a> {
                 Err(_) => self.unsupported(n, "a Symbol that is not UTF-8"),
             },
             Kind::CaseNode { predicate, conditions, else_clause } => self.case(cx, predicate.as_deref(), conditions, else_clause.as_deref()),
+            Kind::CaseMatchNode { predicate, conditions, else_clause } => match predicate.as_deref() {
+                Some(subject) => self.case_match(cx, n, subject, conditions, else_clause.as_deref()),
+                None => self.unsupported(n, "case/in without a subject"),
+            },
+            Kind::MatchRequiredNode { value, pattern } => {
+                let err = self.pattern_error(cx);
+                let cache = self.deconstruct_cache(cx);
+                let v = self.expr(cx, value)?;
+                let fail = cx.b.new_block();
+                self.pattern(cx, pattern, v, fail, Some(err), Some(cache))?;
+                let matched = cx.b.current();
+                cx.b.seal(fail);
+                cx.b.switch_to(fail);
+                self.no_match(cx, n, v, Some(err));
+                cx.b.switch_to(matched);
+                Ok(cx.nil())
+            }
+            Kind::MatchPredicateNode { value, pattern } => {
+                let tmp = cx.temp();
+                let cache = self.deconstruct_cache(cx);
+                let v = self.expr(cx, value)?;
+                let (fail, join) = (cx.b.new_block(), cx.b.new_block());
+                self.pattern(cx, pattern, v, fail, None, Some(cache))?;
+                let t = cx.lit(V::TRUE);
+                cx.b.def_var(tmp, t);
+                cx.b.jump(join);
+                cx.b.seal(fail);
+                cx.b.switch_to(fail);
+                let f = cx.lit(V::FALSE);
+                cx.b.def_var(tmp, f);
+                cx.b.jump(join);
+                cx.b.seal(join);
+                cx.b.switch_to(join);
+                Ok(cx.b.use_var(tmp))
+            }
             Kind::ConstantReadNode { name } => {
                 let name = intern(self.name(*name));
                 Ok(cx.ins(|d| Insn::GetConstant(d, name)))
@@ -1782,6 +1834,432 @@ impl<'a> Compiler<'a> {
         cx.b.seal(join);
         cx.b.switch_to(join);
         Ok(cx.b.use_var(tmp))
+    }
+
+    /// `case subject; in pattern then ...; else ...; end`.  Without `else`, no match is a
+    /// NoMatchingPatternError; with one clause and no `else` it tells why, as `=>` does.
+    fn case_match(&mut self, cx: &mut Cx<'a>, n: &'a Node, subject: &'a Node, clauses: &'a [Node], els: Option<&'a Node>) -> Result<Value> {
+        let tmp = cx.temp();
+        let err = if els.is_none() && clauses.len() == 1 { Some(self.pattern_error(cx)) } else { None };
+        let cache = self.deconstruct_cache(cx);
+        let v = self.expr(cx, subject)?;
+        let join = cx.b.new_block();
+        for c in clauses {
+            let Kind::InNode { pattern, statements } = &c.kind else { return self.unsupported(c, pa::kind_name(&c.kind)) };
+            let fail = cx.b.new_block();
+            self.pattern(cx, pattern, v, fail, err, Some(cache))?;
+            let body = self.opt(cx, statements.as_deref())?;
+            cx.b.def_var(tmp, body);
+            cx.b.jump(join);
+            cx.b.seal(fail);
+            cx.b.switch_to(fail);
+        }
+        match els {
+            Some(e) => {
+                let v = self.expr(cx, e)?;
+                cx.b.def_var(tmp, v);
+                cx.b.jump(join);
+            }
+            None => self.no_match(cx, n, v, err),
+        }
+        cx.b.seal(join);
+        cx.b.switch_to(join);
+        Ok(cx.b.use_var(tmp))
+    }
+
+    /// The variables of a pattern that tells why it did not match (CRuby keeps them on the stack).
+    fn pattern_error(&mut self, cx: &mut Cx<'a>) -> PatternError {
+        let e = PatternError { msg: cx.temp(), key_error: cx.temp(), matchee: cx.temp(), key: cx.temp() };
+        let (nil, f) = (cx.nil(), cx.lit(V::FALSE));
+        for (var, v) in [(e.msg, nil), (e.key_error, f), (e.matchee, nil), (e.key, nil)] {
+            cx.b.def_var(var, v);
+        }
+        e
+    }
+
+    /// The variable of the deconstructed subject, nil until it is deconstructed.
+    fn deconstruct_cache(&mut self, cx: &mut Cx<'a>) -> Var {
+        let cache = cx.temp();
+        let nil = cx.nil();
+        cx.b.def_var(cache, nil);
+        cache
+    }
+
+    /// Raises for a subject `v` that no pattern of `n` matched (on the line of `n`).
+    fn no_match(&mut self, cx: &mut Cx<'a>, n: &Node, v: Value, err: Option<PatternError>) {
+        let outer = cx.b.set_line(self.pr.line_of(n.loc.start));
+        match err {
+            None => self.raise_new(cx, ClassId::NO_MATCHING_PATTERN_ERROR, &[v]),
+            Some(e) => {
+                // "%p: %s" of the subject and the reason.
+                let why = cx.b.use_var(e.msg);
+                let why = cx.ins(|d| Insn::ToS(d, why));
+                let msg = self.message(cx, &[Part::Inspect(v), Part::Text(": ".into())]);
+                let list = cx.b.list(&[msg, why]);
+                let msg = cx.ins(|d| Insn::ConcatStrings(d, list));
+                let key_error = cx.b.use_var(e.key_error);
+                let (key_b, plain) = (cx.b.new_block(), cx.b.new_block());
+                cx.b.branch(key_error, key_b, plain);
+                cx.b.seal(key_b);
+                cx.b.seal(plain);
+                cx.b.switch_to(plain);
+                self.raise_new(cx, ClassId::NO_MATCHING_PATTERN_ERROR, &[msg]);
+                cx.b.switch_to(key_b);
+                let (matchee, key) = (cx.b.use_var(e.matchee), cx.b.use_var(e.key));
+                let (k0, k1) = (cx.lit(V::symbol(intern("matchee"))), cx.lit(V::symbol(intern("key"))));
+                let pairs = cx.b.list(&[k0, matchee, k1, key]);
+                let kw = cx.ins(|d| Insn::NewHash(d, pairs));
+                let class = cx.lit(V::class(ClassId::NO_MATCHING_PATTERN_KEY_ERROR));
+                let exc = self.send_full(cx, class, intern("new"), &[msg, kw], false, false, BlockArg::None, false, true, false);
+                cx.reraise(exc);
+            }
+        }
+        cx.b.set_line(outer);
+    }
+
+    /// Raises `class.new(*args)`.
+    fn raise_new(&mut self, cx: &mut Cx<'a>, class: ClassId, args: &[Value]) {
+        let c = cx.lit(V::class(class));
+        let exc = self.send(cx, c, intern("new"), args, false, false, BlockArg::None);
+        cx.reraise(exc);
+    }
+
+    /// A new String of the parts.
+    fn message(&mut self, cx: &mut Cx<'a>, parts: &[Part]) -> Value {
+        let vals: Vec<Value> = parts
+            .iter()
+            .map(|p| match p {
+                Part::Text(t) => self.string(cx, t.as_bytes()),
+                Part::Inspect(v) => self.send(cx, *v, intern("inspect"), &[], false, false, BlockArg::None),
+            })
+            .collect();
+        let list = cx.b.list(&vals);
+        cx.ins(|d| Insn::ConcatStrings(d, list))
+    }
+
+    /// Goes on if `cond` (is false, `!positive`), else to `fail`; on the way there a pattern
+    /// that tells why it did not match keeps `msg` as the reason.
+    #[allow(clippy::too_many_arguments)]
+    fn pattern_test(&mut self, cx: &mut Cx<'a>, cond: Value, positive: bool, fail: Block, err: Option<PatternError>, msg: &[Part]) {
+        let ok = cx.b.new_block();
+        let no = match err {
+            Some(_) => cx.b.new_block(),
+            None => fail,
+        };
+        if positive { cx.b.branch(cond, ok, no) } else { cx.b.branch(cond, no, ok) }
+        if let Some(e) = err {
+            cx.b.seal(no);
+            cx.b.switch_to(no);
+            let m = self.message(cx, msg);
+            cx.b.def_var(e.msg, m);
+            let f = cx.lit(V::FALSE);
+            cx.b.def_var(e.key_error, f);
+            cx.b.jump(fail);
+        }
+        cx.b.seal(ok);
+        cx.b.switch_to(ok);
+    }
+
+    /// A TypeError unless `class === v`.
+    fn pattern_type_check(&mut self, cx: &mut Cx<'a>, class: ClassId, v: Value, msg: &str) {
+        let c = cx.lit(V::class(class));
+        let t = self.send(cx, c, intern("==="), &[v], false, false, BlockArg::None);
+        let (ok, bad) = (cx.b.new_block(), cx.b.new_block());
+        cx.b.branch(t, ok, bad);
+        cx.b.seal(ok);
+        cx.b.seal(bad);
+        cx.b.switch_to(bad);
+        let s = self.string(cx, msg.as_bytes());
+        self.raise_new(cx, ClassId::TYPE_ERROR, &[s]);
+        cx.b.switch_to(ok);
+    }
+
+    /// A value pattern (and the constant of `Const(...)`): `pattern === v`.
+    fn value_pattern(&mut self, cx: &mut Cx<'a>, p: &'a Node, v: Value, fail: Block, err: Option<PatternError>) -> Result<()> {
+        let pv = self.expr(cx, p)?;
+        let r = self.send(cx, pv, intern("==="), &[v], false, false, BlockArg::None);
+        self.pattern_test(cx, r, true, fail, err, &[Part::Inspect(pv), Part::Text(" === ".into()), Part::Inspect(v), Part::Text(" does not return true".into())]);
+        Ok(())
+    }
+
+    /// `v.deconstruct` (an Array) of an array or find pattern, or `fail` if `v` has no such method.
+    /// With `cache`, the first pattern that deconstructs the subject keeps the result there.
+    fn deconstruct(&mut self, cx: &mut Cx<'a>, v: Value, fail: Block, err: Option<PatternError>, cache: Option<Var>) -> Value {
+        let Some(cache) = cache else { return self.deconstruct_now(cx, v, fail, err, None) };
+        let tmp = cx.temp();
+        let cur = cx.b.use_var(cache);
+        let is_nil = cx.ins(|d| Insn::NilP(d, cur));
+        let (fresh, cached, hit, join) = (cx.b.new_block(), cx.b.new_block(), cx.b.new_block(), cx.b.new_block());
+        cx.b.branch(is_nil, fresh, cached);
+        cx.b.seal(fresh);
+        cx.b.seal(cached);
+        // false: it does not respond to #deconstruct.
+        cx.b.switch_to(cached);
+        cx.b.branch(cur, hit, fail);
+        cx.b.seal(hit);
+        cx.b.switch_to(hit);
+        cx.b.def_var(tmp, cur);
+        cx.b.jump(join);
+        cx.b.switch_to(fresh);
+        let d = self.deconstruct_now(cx, v, fail, err, Some(cache));
+        cx.b.def_var(tmp, d);
+        cx.b.jump(join);
+        cx.b.seal(join);
+        cx.b.switch_to(join);
+        cx.b.use_var(tmp)
+    }
+
+    fn deconstruct_now(&mut self, cx: &mut Cx<'a>, v: Value, fail: Block, err: Option<PatternError>, cache: Option<Var>) -> Value {
+        let name = cx.lit(V::symbol(intern("deconstruct")));
+        let rt = self.send(cx, v, intern("respond_to?"), &[name], false, false, BlockArg::None);
+        if let Some(c) = cache {
+            cx.b.def_var(c, rt);
+        }
+        self.pattern_test(cx, rt, true, fail, err, &[Part::Inspect(v), Part::Text(" does not respond to #deconstruct".into())]);
+        let d = self.send(cx, v, intern("deconstruct"), &[], false, false, BlockArg::None);
+        if let Some(c) = cache {
+            cx.b.def_var(c, d);
+        }
+        self.pattern_type_check(cx, ClassId::ARRAY, d, "deconstruct must return Array");
+        d
+    }
+
+    /// The length check of an array or find pattern on the deconstructed `d`: `min` elements,
+    /// or at least that many (`rest`).
+    fn pattern_length(&mut self, cx: &mut Cx<'a>, d: Value, min: usize, rest: bool, fail: Block, err: Option<PatternError>) -> Value {
+        let len = self.send(cx, d, intern("length"), &[], false, false, BlockArg::None);
+        let m = cx.lit(V::fixnum(min as i64).unwrap());
+        let ok = cx.ins(|dst| Insn::Binary(if rest { BinaryOp::Ge } else { BinaryOp::Eq }, dst, len, m));
+        let expected = format!(", expected {min}{})", if rest { "+" } else { "" });
+        self.pattern_test(cx, ok, true, fail, err, &[Part::Inspect(d), Part::Text(" length mismatch (given ".into()), Part::Inspect(len), Part::Text(expected)]);
+        len
+    }
+
+    /// Matches `v` against the pattern `p`: goes on if it matches, else jumps to `fail` (the
+    /// variables bound so far keep their values).  `cache`: see `deconstruct` (only at the top).
+    #[allow(clippy::too_many_arguments)]
+    fn pattern(&mut self, cx: &mut Cx<'a>, p: &'a Node, v: Value, fail: Block, err: Option<PatternError>, cache: Option<Var>) -> Result<()> {
+        let outer = cx.b.set_line(self.pr.line_of(p.loc.start));
+        let r = self.pattern_at_line(cx, p, v, fail, err, cache);
+        cx.b.set_line(outer);
+        r
+    }
+
+    fn pattern_at_line(&mut self, cx: &mut Cx<'a>, p: &'a Node, v: Value, fail: Block, err: Option<PatternError>, cache: Option<Var>) -> Result<()> {
+        match &p.kind {
+            Kind::ArrayPatternNode { constant, requireds, rest, posts } => {
+                if let Some(c) = constant {
+                    self.value_pattern(cx, c, v, fail, err)?;
+                }
+                let d = self.deconstruct(cx, v, fail, err, cache);
+                self.pattern_length(cx, d, requireds.len() + posts.len(), rest.is_some(), fail, err);
+                for (i, r) in requireds.iter().enumerate() {
+                    let e = cx.ins(|dst| Insn::ArrayElement(dst, d, i as u32));
+                    self.pattern(cx, r, e, fail, err, None)?;
+                }
+                let (n, npost) = (requireds.len() as u32, posts.len() as u32);
+                match rest.as_deref() {
+                    Some(Node { kind: Kind::SplatNode { expression: Some(t) }, .. }) => {
+                        let r = cx.ins(|dst| Insn::ArrayRest(dst, d, n, npost));
+                        self.pattern(cx, t, r, fail, err, None)?;
+                    }
+                    Some(Node { kind: Kind::SplatNode { expression: None } | Kind::ImplicitRestNode, .. }) | None => {}
+                    Some(r) => return self.unsupported(r, pa::kind_name(&r.kind)),
+                }
+                if !posts.is_empty() {
+                    let post = cx.ins(|dst| Insn::ArrayPost(dst, d, n, npost));
+                    for (i, t) in posts.iter().enumerate() {
+                        let e = cx.ins(|dst| Insn::ArrayElement(dst, post, i as u32));
+                        self.pattern(cx, t, e, fail, err, None)?;
+                    }
+                }
+            }
+            Kind::FindPatternNode { constant, left, requireds, right } => {
+                if let Some(c) = constant {
+                    self.value_pattern(cx, c, v, fail, err)?;
+                }
+                let d = self.deconstruct(cx, v, fail, err, cache);
+                let len = self.pattern_length(cx, d, requireds.len(), true, fail, err);
+                let n = cx.lit(V::fixnum(requireds.len() as i64).unwrap());
+                let limit = cx.ins(|dst| Insn::Binary(BinaryOp::Minus, dst, len, n));
+                // for i in 0..=limit: the requireds at d[i..], then the two rests.
+                let iv = cx.temp();
+                let zero = cx.lit(V::fixnum(0).unwrap());
+                cx.b.def_var(iv, zero);
+                let (head, body, next, failed, found) = (cx.b.new_block(), cx.b.new_block(), cx.b.new_block(), cx.b.new_block(), cx.b.new_block());
+                cx.b.jump(head);
+                cx.b.switch_to(head);
+                let i = cx.b.use_var(iv);
+                let more = cx.ins(|dst| Insn::Binary(BinaryOp::Le, dst, i, limit));
+                cx.b.branch(more, body, failed);
+                cx.b.seal(body);
+                cx.b.switch_to(body);
+                let aref = intern("[]");
+                for (j, r) in requireds.iter().enumerate() {
+                    let idx = if j == 0 {
+                        i
+                    } else {
+                        let jv = cx.lit(V::fixnum(j as i64).unwrap());
+                        cx.ins(|dst| Insn::Binary(BinaryOp::Plus, dst, i, jv))
+                    };
+                    let e = self.send(cx, d, aref, &[idx], false, false, BlockArg::None);
+                    self.pattern(cx, r, e, next, err, None)?;
+                }
+                for (side, s) in [(0, left), (1, right)] {
+                    match &s.kind {
+                        Kind::SplatNode { expression: Some(t) } => {
+                            let args = if side == 0 {
+                                [zero, i]
+                            } else {
+                                let start = cx.ins(|dst| Insn::Binary(BinaryOp::Plus, dst, i, n));
+                                [start, len]
+                            };
+                            let part = self.send(cx, d, aref, &args, false, false, BlockArg::None);
+                            self.pattern(cx, t, part, failed, err, None)?;
+                        }
+                        Kind::SplatNode { expression: None } => {}
+                        k => return self.unsupported(s, pa::kind_name(k)),
+                    }
+                }
+                cx.b.jump(found);
+                cx.b.seal(next);
+                cx.b.switch_to(next);
+                let one = cx.lit(V::fixnum(1).unwrap());
+                let i1 = cx.ins(|dst| Insn::Binary(BinaryOp::Plus, dst, i, one));
+                cx.b.def_var(iv, i1);
+                cx.b.jump(head);
+                cx.b.seal(head);
+                cx.b.seal(failed);
+                cx.b.switch_to(failed);
+                if let Some(e) = err {
+                    let m = self.message(cx, &[Part::Inspect(d), Part::Text(" does not match to find pattern".into())]);
+                    cx.b.def_var(e.msg, m);
+                    let f = cx.lit(V::FALSE);
+                    cx.b.def_var(e.key_error, f);
+                }
+                cx.b.jump(fail);
+                cx.b.seal(found);
+                cx.b.switch_to(found);
+            }
+            Kind::HashPatternNode { constant, elements, rest } => self.hash_pattern(cx, constant.as_deref(), elements, rest.as_deref(), v, fail, err)?,
+            Kind::CapturePatternNode { value, target } => {
+                self.pattern(cx, value, v, fail, err, cache)?;
+                self.pattern(cx, target, v, fail, err, None)?;
+            }
+            Kind::LocalVariableTargetNode { name, depth } => {
+                let loc = self.var(cx, p, *name, *depth)?;
+                self.write(cx, loc, v);
+            }
+            Kind::AlternationPatternNode { left, right } => {
+                let (matched, other) = (cx.b.new_block(), cx.b.new_block());
+                self.pattern(cx, left, v, other, err, cache)?;
+                cx.b.jump(matched);
+                cx.b.seal(other);
+                cx.b.switch_to(other);
+                self.pattern(cx, right, v, fail, err, cache)?;
+                cx.b.jump(matched);
+                cx.b.seal(matched);
+                cx.b.switch_to(matched);
+            }
+            Kind::ParenthesesNode { body: Some(body) } => match &body.kind {
+                Kind::StatementsNode { body } if body.len() == 1 => self.pattern(cx, &body[0], v, fail, err, cache)?,
+                _ => self.pattern(cx, body, v, fail, err, cache)?,
+            },
+            Kind::PinnedVariableNode { variable: x } | Kind::PinnedExpressionNode { expression: x } => self.value_pattern(cx, x, v, fail, err)?,
+            // A guard: `in pattern if cond`.
+            Kind::IfNode { predicate, statements: Some(s), subsequent: None } | Kind::UnlessNode { predicate, statements: Some(s), else_clause: None } => {
+                let Kind::StatementsNode { body } = &s.kind else { return self.unsupported(s, pa::kind_name(&s.kind)) };
+                let [pat] = &body[..] else { return self.unsupported(s, "a guard of several statements") };
+                self.pattern(cx, pat, v, fail, err, cache)?;
+                let c = self.expr(cx, predicate)?;
+                let positive = matches!(p.kind, Kind::IfNode { .. });
+                self.pattern_test(cx, c, positive, fail, err, &[Part::Text("guard clause does not return true".into())]);
+            }
+            _ => self.value_pattern(cx, p, v, fail, err)?,
+        }
+        Ok(())
+    }
+
+    /// `{k: pattern, **rest}` (as prism_compile.c): `deconstruct_keys` with the keys (nil with a
+    /// rest), every key there (`key?`), then the patterns of the values.
+    #[allow(clippy::too_many_arguments)]
+    fn hash_pattern(&mut self, cx: &mut Cx<'a>, constant: Option<&'a Node>, elements: &'a [Node], rest: Option<&'a Node>, v: Value, fail: Block, err: Option<PatternError>) -> Result<()> {
+        // `**` without a name is no rest.
+        let has_rest = !matches!(rest, None | Some(Node { kind: Kind::AssocSplatNode { value: None }, .. }));
+        let has_keys = !elements.is_empty() || rest.is_some();
+        let mut pairs = Vec::new();
+        for e in elements {
+            let Kind::AssocNode { key, value } = &e.kind else { return self.unsupported(e, pa::kind_name(&e.kind)) };
+            let Kind::SymbolNode { unescaped } = &key.kind else { return self.unsupported(key, pa::kind_name(&key.kind)) };
+            let Ok(name) = std::str::from_utf8(unescaped) else { return self.unsupported(key, "a Symbol that is not UTF-8") };
+            let value: &'a Node = match &value.kind {
+                Kind::ImplicitNode { value } => value,
+                _ => value,
+            };
+            pairs.push((intern(name), value));
+        }
+        if let Some(c) = constant {
+            self.value_pattern(cx, c, v, fail, err)?;
+        }
+        let name = cx.lit(V::symbol(intern("deconstruct_keys")));
+        let rt = self.send(cx, v, intern("respond_to?"), &[name], false, false, BlockArg::None);
+        self.pattern_test(cx, rt, true, fail, err, &[Part::Inspect(v), Part::Text(" does not respond to #deconstruct_keys".into())]);
+        let keys = if has_keys && !has_rest {
+            let syms: Vec<Value> = pairs.iter().map(|&(k, _)| cx.lit(V::symbol(k))).collect();
+            let list = cx.b.list(&syms);
+            cx.ins(|d| Insn::NewArray(d, list))
+        } else {
+            cx.nil()
+        };
+        let mut d = self.send(cx, v, intern("deconstruct_keys"), &[keys], false, false, BlockArg::None);
+        self.pattern_type_check(cx, ClassId::HASH, d, "deconstruct_keys must return Hash");
+        if has_rest {
+            d = self.send(cx, d, intern("dup"), &[], false, false, BlockArg::None);
+        }
+        if has_keys {
+            for &(k, _) in &pairs {
+                let key = cx.lit(V::symbol(k));
+                let has = self.send(cx, d, intern("key?"), &[key], false, false, BlockArg::None);
+                let ok = cx.b.new_block();
+                match err {
+                    None => cx.b.branch(has, ok, fail),
+                    Some(e) => {
+                        let no = cx.b.new_block();
+                        cx.b.branch(has, ok, no);
+                        cx.b.seal(no);
+                        cx.b.switch_to(no);
+                        let m = self.message(cx, &[Part::Text("key not found: ".into()), Part::Inspect(key)]);
+                        cx.b.def_var(e.msg, m);
+                        let t = cx.lit(V::TRUE);
+                        cx.b.def_var(e.key_error, t);
+                        cx.b.def_var(e.matchee, d);
+                        cx.b.def_var(e.key, key);
+                        cx.b.jump(fail);
+                    }
+                }
+                cx.b.seal(ok);
+                cx.b.switch_to(ok);
+            }
+            let get = intern(if has_rest { "delete" } else { "[]" });
+            for &(k, pat) in &pairs {
+                let key = cx.lit(V::symbol(k));
+                let e = self.send(cx, d, get, &[key], false, false, BlockArg::None);
+                self.pattern(cx, pat, e, fail, err, None)?;
+            }
+        } else {
+            let empty = self.send(cx, d, intern("empty?"), &[], false, false, BlockArg::None);
+            self.pattern_test(cx, empty, true, fail, err, &[Part::Inspect(d), Part::Text(" is not empty".into())]);
+        }
+        match rest {
+            Some(Node { kind: Kind::NoKeywordsParameterNode, .. }) => {
+                let empty = self.send(cx, d, intern("empty?"), &[], false, false, BlockArg::None);
+                self.pattern_test(cx, empty, true, fail, err, &[Part::Text("rest of ".into()), Part::Inspect(d), Part::Text(" is not empty".into())]);
+            }
+            Some(Node { kind: Kind::AssocSplatNode { value: Some(t) }, .. }) => self.pattern(cx, t, d, fail, err, None)?,
+            Some(Node { kind: Kind::AssocSplatNode { value: None }, .. }) | None => {}
+            Some(r) => return self.unsupported(r, pa::kind_name(&r.kind)),
+        }
+        Ok(())
     }
 
     /// `while` (`positive`) or `until`; `begin ... end while` runs the body first.

@@ -1,0 +1,16 @@
+:empty
+[:user, "bob"]
+:other
+[:admin, {level: 2, x: 1}]
+[:only_id, 5]
+[:id_and_more, 5]
+:other
+[1, {b: 2, c: 3}]
+2
+{a: 1, b: 2, c: 3}
+:one_or_two
+:ok
+true
+false
+[5, 2]
+[1, {b: 2}, {a: 1, b: 2}]

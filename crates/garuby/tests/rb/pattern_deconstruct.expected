@@ -1,0 +1,23 @@
+:origin
+[:deconstruct]
+[:x_axis, 5]
+[:deconstruct]
+[:point, 3, 4]
+[:deconstruct]
+[1, 2]
+[[:keys, [:x, :y]]]
+{y: 2}
+[[:keys, nil]]
+:extra
+[[:keys, nil]]
+:not_point
+:found
+8
+1
+:neither
+[TypeError, "deconstruct must return Array"]
+[TypeError, "deconstruct_keys must return Hash"]
+:singleton
+:singleton_keys
+[1]
+{a: 1}
