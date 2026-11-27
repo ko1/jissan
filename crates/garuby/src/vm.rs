@@ -2691,7 +2691,7 @@ impl<'p> Vm<'p> {
                     Some(a) => a.clone(),
                     None if x == Value::NIL => Vec::new(),
                     None => match &self.heap_body(x) {
-                        Some(Body::Range(..)) => self.range_to_vec(x)?,
+                        Some(Body::Range(..)) => self.range_to_a(x)?,
                         _ => vec![x],
                     },
                 };
@@ -2901,6 +2901,16 @@ impl<'p> Vm<'p> {
 
     /// The body of a heap object (`None` for an immediate).
     pub(crate) fn heap_body(&self, v: Value) -> Option<&Body> { v.is_object().then(|| &self.heap.get(v).body) }
+
+    /// Range#to_a (and a splat of a Range): an endless one is a RangeError, as CRuby's.
+    pub(crate) fn range_to_a(&self, r: Value) -> Result<Vec<Value>> {
+        if let Some(Body::Range(b, Value::NIL, _)) = self.heap_body(r)
+            && *b != Value::NIL
+        {
+            return err(ClassId::RANGE_ERROR, "cannot convert endless range to an array");
+        }
+        self.range_to_vec(r)
+    }
 
     /// The elements of a Range of Integers.
     pub(crate) fn range_to_vec(&self, r: Value) -> Result<Vec<Value>> {

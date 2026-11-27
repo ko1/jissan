@@ -1,0 +1,7 @@
+RangeError
+"cannot convert endless range to an array"
+"cannot convert endless range to an array"
+[1, 2, 3]
+[0, 1, 2, 3, 4]
+[1]
+#<RangeError: cannot convert endless range to an array>

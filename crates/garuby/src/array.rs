@@ -900,7 +900,7 @@ fn range(vm: &mut Vm) {
         Ok(vm.recv(&a))
     });
     let to_a: Builtin = |vm, a| {
-        let all = vm.range_to_vec(vm.recv(&a))?;
+        let all = vm.range_to_a(vm.recv(&a))?;
         Ok(vm.new_array(all))
     };
     vm.def(class, "to_a", 0, to_a);
