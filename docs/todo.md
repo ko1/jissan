@@ -2,7 +2,7 @@
 
 - **user 依頼（2026-11-27）** `[P1][L]`: 「builtin を増やさない方針の見直し 以外を全部やって」— lead の候補 3 つのうち、control frame stack と JIT なしで Optcarrot の 2 つ。`docs/current_goals.md` に順序と builtin の扱い（lead の解釈）を書いた
   - [x] Optcarrot で何が止まるかの調べ（コードに触らない）: `docs/optcarrot.md`（oc-1、2026-11-27）。止まった理由 20 個（中核 2・builtin 14・Float 1・Regexp 2・IO 1）。Ruby の shim と避け方を入れた 1 ファイルで、garuby は `-f 180` を CRuby と同じ checksum 59662 で完走した
-  - [ ] control frame stack（core-7 のマージの後に起動）。Optcarrot の `PPU#run` が `Fiber` を使う（ブロックの入れ子の中から中断）ので、Fiber の土台になる形で
+  - [ ] control frame stack（2026-11-27 起動。まず設計を `docs/frames.md` に書いて止まり、lead / user の確認の後に実装）。Optcarrot の `PPU#run` が `Fiber` を使う（ブロックの入れ子の中から中断）ので、Fiber の土台になる形で
   - [ ] Optcarrot を JIT なしで動かす。docs/optcarrot.md 4 節の分類で:
     - [ ] builtin（user の判断なしで足す分、Optcarrot に要る最小限）: Integer の `& | ^ ~ << >> []`・`step`、Array の `fill`・`uniq!`（ブロック）・`slice!(s, n)`・`[]=(s, n, ary)`・`rotate!`・`pack("C*")`、String の `split`・`tr`・`bytes`・`sum`、Hash の `compare_by_identity`、Module の `const_get`、Object の `method`（Method オブジェクト）
     - [ ] 中核: 定数への多重代入（ConstantTargetNode）、Fiber（上の control frame stack）
