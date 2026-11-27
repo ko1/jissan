@@ -7,6 +7,75 @@
 garuby はファイル全体を先にコンパイルするので、未対応の構文が 1 つあるとファイルの
 出力は全部なくなる。行単位の PASS 数は、ほとんど「コンパイルできたファイル」の数で決まる。
 
+## 2026-11-27（garuby 0073844、rubyharness b2ed08d、正解は CRuby master）
+
+- 照合先: `~/ruby/install/master/bin/ruby` = `ruby 4.1.0dev (2026-11-25T20:48:00Z HEAD 4282b7110c) +PRISM`（Makefile の `RUBY` の既定）
+- 方法は 2026-11-26 と同じ（`cargo build --release`、`make test`、`JOBS=2`、`ruby tools/why.rb`）。`make test STRESS=1` は回していない
+- 飛ばしたファイル（`tools/known-hangs.list`、6 件）: `array_1124c.rb` `array_join_recursive.rb` `puts_recursive_array.rb`（再帰する Array）、`range_huge_walk2_1125.rb` `range_minmax.rb` `range_minmax_endless.rb`（巨大な Range）
+- コーパスが前回と違う（rubyharness の commit が 4c81dce から b2ed08d に進み、why.rb の対象は 2247 → 2259 ファイル）。前後の数は「同じ入力の比較」ではない
+- 1 回目の `make test` は、他の作業が `t/hand` に一時ファイル（`toplevel_def_object_1103_w.tmp.rb`）を作って消したため、harness が ENOENT で中断した。集計は 2 回目のもの
+
+`run_specs.rb` の集計（単位は出力行）:
+
+| category | PASS | FAIL | WCRASH | TIMEO | REFTO |
+|---|---:|---:|---:|---:|---:|
+| cov | 0 | 3772 | 0 | 0 | 0 |
+| hand | 1827 | 77100 | 6 | 0 | 1 |
+| syntax | 35 | 10 | 0 | 0 | 0 |
+
+（前回: cov 0/5296、hand 683/76769（WCRASH 5、TIMEO 5、REFTO 10）、syntax 8/37。TIMEO が 0 なのは skip リストのため。）
+
+`tools/why.rb`（t/hand と t/syntax の 2259 ファイル）。前回の上位を、今回の数と並べる。
+「0」は今回の why.rb の出力（上位 60 件と、`not supported yet` の全件）に、その理由が出ていないこと。
+
+| 前回のファイル数 | 前回の理由 | 今回 |
+|---:|---|---:|
+| 306 | ConstantPathNode（`A::B`） | 0 |
+| 266 | RegularExpressionNode | 394（InterpolatedRegularExpressionNode は別に 5） |
+| 249 | FloatNode | 335（RationalNode 12、ImaginaryNode 4、Fixnum に収まらない整数 4 は別） |
+| 149 | `def obj.x` | 0 |
+| 76 | 最後まで走った | 143 |
+| 59 | SingletonClassNode | 0 |
+| 37 | `&.` | 0 |
+| 36 | ブロックの kw・`&b` | 0 |
+| 35 | DefinedNode | 0 |
+| 31 | SourceFileNode | 0 |
+| 27 | AliasMethodNode | 0 |
+| 21 | SplatNode | 0 |
+| 20 | MultiTargetNode | 0 |
+| 19 | トップレベルの `def self.x` | 0 |
+| 19 | クラス変数 | 0 |
+| 17 | `*rest` の後の必須引数 | 0 |
+
+`not supported yet` で止まるファイルは全部で 786（Regexp 399、Float 系 355 を含む）。残りの構文は
+RedoNode 5、XStringNode 5、ForNode 4、FlipFlopNode 3、SourceEncodingNode 2、PostExecutionNode 2、
+ConstantTargetNode 2、AliasGlobalVariableNode 2、ほか 1 件ずつ。
+
+ファイルは最初のエラーで止まるので、コンパイラの壁が取れたぶん、その先にあった
+実行時のエラー（未定義のメソッド・定数）が上に出てきた。止まった理由を分けると
+（分け方は私の推定。個々のメッセージの文字列で機械的に振った）:
+
+| 分類 | ファイル数 | 中身 |
+|---|---:|---|
+| 範囲外の builtin（`undefined method` / `uninitialized constant`） | 1158 | `require` 208、`new` 60、`Struct` 37、`File` 32、`method` 28、`message` 27、`define_method` 24、`refine` 23、`extend` 22、`IO` 20、`dup` 18 ほか |
+| Regexp | 399 | RegularExpressionNode 394、InterpolatedRegularExpressionNode 5 |
+| Float・Rational・Imaginary・Bignum | 376 | FloatNode 335 ほか |
+| その他（上のどれでもないエラー） | 117 | 引数の数の違い、`<internal:prelude>` 以外の例外など。中身は分けていない |
+| 最後まで走った（出力の一致は別） | 143 | |
+| 言語の中核（残りの構文ノード） | 32 | Redo、XString、For、FlipFlop ほか |
+| prelude の中（ブロックなしの Enumerable など） | 23 | `each_slice` / `each_with_index` / `select` / `each_cons` をブロックなしで呼ぶ、など |
+| 時間切れ・スタックオーバーフロー | 11 | `exit 124` 6、stack overflow 5 |
+
+読み取れること（推定）:
+- 言語の中核の構文は、上位から消えた（残りは 32 ファイル）。
+- 止まった理由の最大は「範囲外の builtin」。このうち `new`・`method`・`define_method`・`extend`・`refine`・`message` は
+  Class / Module / Kernel / Exception の基本のメソッドに見えるので、増やさない方針（todo「Ruby の機能」）の
+  対象外かもしれない。`require`・`Struct`・`File`・`IO` は範囲外のはず。どちらかは lead の判断。
+- Regexp と Float は、今回も runtime 待ち（件数はむしろ増えた。以前は別の理由で先に止まっていたファイルが、ここまで来た）。
+
+取れなかった値: 「`def obj.x` などの旧メッセージが今回 0 であること」は、why.rb の出力に出ていないことからの判断で、
+旧メッセージの文字列そのものでの grep はしていない（個別ファイルの確認もしていない）。
+
 ## 2026-11-26（garuby 7a52c63、rubyharness 4c81dce、正解は CRuby 4.0.10）
 
 `run_specs.rb` の集計（単位は出力行）:
