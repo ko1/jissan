@@ -102,6 +102,14 @@
 
 ### P1
 
+- **core-7（2026-11-27、752bb52）の残り** `[P1][S]`: `method_missing`・ブロック引数の `to_ary`・`$!` の読み取り専用を入れたときに残したもの（agent の報告）。
+  - **属性代入の式の値が違う**: `p(a.foo = 5)` と `p(a[1] = 2)` が setter の戻り値を出す（CRuby は 5 と 2）。コンパイラが `CALL_NODE_FLAGS_ATTRIBUTE_WRITE` を読んでいない。テストで多そう
+  - `alias $a $b`（AliasGlobalVariableNode、2 ファイル。どちらも `$0`・`$;` の特殊なグローバルの別名で、ふつうのグローバルだけ入れても通るファイルが無い。新しい命令が要る）
+  - `$@` の読み取り専用（`Exception#backtrace` が要る）
+  - `method_missing` を多用する負荷の時間は未計測（毎回 `send_miss` と `lookup` を通る）
+  - `tests/run.rs` は子プロセスを timeout なしで起動する。ハングすると `cargo test` が止まる（core-6 で 17 分止まった）。`timeout` で包むか `wait_timeout` を使う
+  - garuby に BasicObject のクラスが無いので、既定の `method_missing` は Kernel にある
+
 - **core-6（2026-11-27、e5b92bc）の残り** `[P1][M]`: core-1〜5 の残りを片付けたときに残したもの（agent の報告と lead の監査）。
   - `method_missing`: `def method_missing` を持つファイルが 61（grep）。core-N の残りに無かった大きな残り
   - `$@`（`Exception#backtrace` が要る）、`raise` が `cause` を入れること
