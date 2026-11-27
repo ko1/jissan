@@ -1,8 +1,5 @@
 # As known-hangs.list, for `make test STRESS=1` (GARUBY_GC_STRESS=1, 120 s timeout).
 # Keep the lines of known-hangs.list here too.
-array_1124c.rb
-array_join_recursive.rb
-puts_recursive_array.rb
 range_huge_walk2_1125.rb
 range_minmax.rb
 range_minmax_endless.rb

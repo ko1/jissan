@@ -5,6 +5,7 @@
 //! whose class defines `hash` / `eql?` is asked in Ruby, which may collect: the Hash and the key
 //! are on `Vm::roots` while that runs, and every entry is read again after it.
 
+use crate::builtins::{HashWalk, Rec, hash_rec_enter, hash_rec_leave, rec_enter, rec_leave};
 use crate::heap::{Body, Object};
 use crate::insn::intern;
 use crate::value::{ClassId, Kind, Value, symbol_inspect};
@@ -126,20 +127,35 @@ impl Vm<'_> {
             return Ok(bytes_hash(b));
         }
         if self.array(k).is_some() {
-            let r = self.push_root(k);
-            let mut h: u64 = 7;
-            let mut i = 0;
-            let result = loop {
-                let Some(&x) = self.array(self.root(r)).unwrap().get(i) else { break Ok(h) };
-                match self.key_hash(x, top) {
-                    Ok(xh) => h = h.wrapping_mul(31).wrapping_add(xh),
-                    Err(e) => break Err(e),
-                }
-                i += 1;
-            };
-            self.pop_root();
-            return result.map(mix);
+            let walk = hash_rec_enter(self, k);
+            if matches!(walk, HashWalk::Recursed) {
+                return Ok(mix(0));
+            }
+            let result = self.array_hash(k, top);
+            let recursed = hash_rec_leave(matches!(walk, HashWalk::Outermost));
+            return if recursed { Ok(mix(0)) } else { result };
         }
+        self.key_hash_other(k, top)
+    }
+
+    /// The hash of an Array from its elements (`Array#hash`; `key_hash` adds the recursion check).
+    pub(crate) fn array_hash(&mut self, k: Value, top: usize) -> Result<u64> {
+        let r = self.push_root(k);
+        let mut h: u64 = 7;
+        let mut i = 0;
+        let result = loop {
+            let Some(&x) = self.array(self.root(r)).unwrap().get(i) else { break Ok(h) };
+            match self.key_hash(x, top) {
+                Ok(xh) => h = h.wrapping_mul(31).wrapping_add(xh),
+                Err(e) => break Err(e),
+            }
+            i += 1;
+        };
+        self.pop_root();
+        result.map(mix)
+    }
+
+    fn key_hash_other(&mut self, k: Value, top: usize) -> Result<u64> {
         match self.lookup(self.class_of(k), intern("hash")) {
             Some(Method::Builtin(..)) | None => Ok(mix(self.heap.get(k).id)),
             Some(_) => {
@@ -171,6 +187,10 @@ impl Vm<'_> {
                 return Ok(false);
             }
             let n = x.len();
+            // Met again while comparing the same pair: equal (CRuby's recursive_eql).
+            if rec_enter(self, Rec::Eql, a, b) {
+                return Ok(true);
+            }
             let (ra, rb) = (self.push_root(a), self.push_root(b));
             let mut result = Ok(true);
             for i in 0..n {
@@ -185,6 +205,7 @@ impl Vm<'_> {
             }
             self.pop_root();
             self.pop_root();
+            rec_leave();
             return result;
         }
         match self.lookup(self.class_of(a), intern("eql?")) {
@@ -397,50 +418,12 @@ pub fn define(vm: &mut Vm) {
     vm.def(class, "each_key", 0, |vm, a| each(vm, &a, 1));
     vm.def(class, "each_value", 0, |vm, a| each(vm, &a, 2));
     let inspect: Builtin = |vm, a| {
-        let mut out = b"{".to_vec();
-        let mut i = 0;
-        let mut first = true;
-        loop {
-            let h = vm.hash(vm.recv(&a)).unwrap();
-            if i >= h.entries.len() {
-                break;
-            }
-            if let Some((k, _)) = h.entry(i) {
-                if !first {
-                    out.extend_from_slice(b", ");
-                }
-                first = false;
-                match k.kind() {
-                    // `name: v` if `name:` is a label, else `"+": v`.
-                    Kind::Symbol(s) => {
-                        let name = s.name();
-                        let ins = symbol_inspect(&name);
-                        let body = name.strip_suffix(['?', '!']).unwrap_or(&name);
-                        let label = !body.is_empty() && !body.starts_with(|c: char| c.is_ascii_digit()) && body.chars().all(|c| c.is_alphanumeric() || c == '_');
-                        if label {
-                            out.extend_from_slice(name.as_bytes());
-                        } else if let Some(q) = ins.strip_prefix(':').filter(|q| q.starts_with('"')) {
-                            out.extend_from_slice(q.as_bytes());
-                        } else {
-                            out.extend_from_slice(crate::builtins::string_inspect(name.as_bytes()).as_bytes());
-                        }
-                        out.extend_from_slice(b": ");
-                    }
-                    _ => {
-                        let s = vm.send(k, intern("inspect"), &[], a.top())?;
-                        out.extend_from_slice(vm.string_bytes(s).unwrap_or(b"?"));
-                        out.extend_from_slice(b" => ");
-                    }
-                }
-                // The value is read after the key's `inspect`, which may have moved it.
-                let v = vm.hash(vm.recv(&a)).unwrap().entry(i).map_or(Value::NIL, |e| e.1);
-                let s = vm.send(v, intern("inspect"), &[], a.top())?;
-                out.extend_from_slice(vm.string_bytes(s).unwrap_or(b"?"));
-            }
-            i += 1;
+        if rec_enter(vm, Rec::Inspect, vm.recv(&a), Value::NIL) {
+            return Ok(vm.new_string(b"{...}".to_vec()));
         }
-        out.push(b'}');
-        Ok(vm.new_string(out))
+        let r = inspect_entries(vm, a);
+        rec_leave();
+        r
     };
     vm.def(class, "inspect", 0, inspect);
     vm.def(class, "to_s", 0, inspect);
@@ -450,29 +433,16 @@ pub fn define(vm: &mut Vm) {
         if oh.len() != vm.hash(vm.recv(&a)).unwrap().len() {
             return Ok(Value::FALSE);
         }
-        let mut i = 0;
-        loop {
-            let h = vm.hash(vm.recv(&a)).unwrap();
-            if i >= h.entries.len() {
-                break;
-            }
-            if let Some((k, v)) = h.entry(i) {
-                let r = vm.push_root(v);
-                let other = vm.hash_get(vm.arg(&a, 0), k, a.top());
-                let v = vm.root(r);
-                vm.pop_root();
-                match other? {
-                    Some(w) => {
-                        if !crate::array::equal(vm, v, w, a.top())? {
-                            return Ok(Value::FALSE);
-                        }
-                    }
-                    None => return Ok(Value::FALSE),
-                }
-            }
-            i += 1;
+        if vm.recv(&a) == o {
+            return Ok(Value::TRUE);
         }
-        Ok(Value::TRUE)
+        // Met again while comparing the same pair: equal (CRuby's recursive_eql).
+        if rec_enter(vm, Rec::Eq, vm.recv(&a), o) {
+            return Ok(Value::TRUE);
+        }
+        let r = equal_entries(vm, a);
+        rec_leave();
+        r
     });
     let dup: Builtin = |vm, a| {
         let copy = vm.hash(vm.recv(&a)).unwrap().clone();
@@ -556,4 +526,77 @@ fn need_block(a: &Args) -> Result<()> {
         return err(ClassId::NOT_IMPLEMENTED_ERROR, "Hash iteration without a block returns an Enumerator, which is not implemented");
     }
     Ok(())
+}
+
+fn inspect_entries(vm: &mut Vm, a: Args) -> Result {
+    let mut out = b"{".to_vec();
+    let mut i = 0;
+    let mut first = true;
+    loop {
+        let h = vm.hash(vm.recv(&a)).unwrap();
+        if i >= h.entries.len() {
+            break;
+        }
+        if let Some((k, _)) = h.entry(i) {
+            if !first {
+                out.extend_from_slice(b", ");
+            }
+            first = false;
+            match k.kind() {
+                // `name: v` if `name:` is a label, else `"+": v`.
+                Kind::Symbol(s) => {
+                    let name = s.name();
+                    let ins = symbol_inspect(&name);
+                    let body = name.strip_suffix(['?', '!']).unwrap_or(&name);
+                    let label = !body.is_empty() && !body.starts_with(|c: char| c.is_ascii_digit()) && body.chars().all(|c| c.is_alphanumeric() || c == '_');
+                    if label {
+                        out.extend_from_slice(name.as_bytes());
+                    } else if let Some(q) = ins.strip_prefix(':').filter(|q| q.starts_with('"')) {
+                        out.extend_from_slice(q.as_bytes());
+                    } else {
+                        out.extend_from_slice(crate::builtins::string_inspect(name.as_bytes()).as_bytes());
+                    }
+                    out.extend_from_slice(b": ");
+                }
+                _ => {
+                    let s = vm.send(k, intern("inspect"), &[], a.top())?;
+                    out.extend_from_slice(vm.string_bytes(s).unwrap_or(b"?"));
+                    out.extend_from_slice(b" => ");
+                }
+            }
+            // The value is read after the key's `inspect`, which may have moved it.
+            let v = vm.hash(vm.recv(&a)).unwrap().entry(i).map_or(Value::NIL, |e| e.1);
+            let s = vm.send(v, intern("inspect"), &[], a.top())?;
+            out.extend_from_slice(vm.string_bytes(s).unwrap_or(b"?"));
+        }
+        i += 1;
+    }
+    out.push(b'}');
+    Ok(vm.new_string(out))
+}
+
+fn equal_entries(vm: &mut Vm, a: Args) -> Result {
+    let mut i = 0;
+    loop {
+        let h = vm.hash(vm.recv(&a)).unwrap();
+        if i >= h.entries.len() {
+            break;
+        }
+        if let Some((k, v)) = h.entry(i) {
+            let r = vm.push_root(v);
+            let other = vm.hash_get(vm.arg(&a, 0), k, a.top());
+            let v = vm.root(r);
+            vm.pop_root();
+            match other? {
+                Some(w) => {
+                    if !crate::array::equal(vm, v, w, a.top())? {
+                        return Ok(Value::FALSE);
+                    }
+                }
+                None => return Ok(Value::FALSE),
+            }
+        }
+        i += 1;
+    }
+    Ok(Value::TRUE)
 }

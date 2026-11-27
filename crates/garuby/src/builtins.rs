@@ -179,7 +179,8 @@ fn kernel(vm: &mut Vm) {
     });
     vm.def(kernel, "freeze", 0, |vm, a| Ok(vm.recv(&a)));
     vm.def(kernel, "hash", 0, |vm, a| {
-        let h = vm.key_hash(vm.recv(&a), a.top())?;
+        // Array#hash itself is not the recursion-checked walk: its elements are (CRuby's rb_ary_hash).
+        let h = if vm.array(vm.recv(&a)).is_some() { vm.array_hash(vm.recv(&a), a.top())? } else { vm.key_hash(vm.recv(&a), a.top())? };
         Ok(Value::fixnum((h >> 2) as i64).unwrap())
     });
     vm.def(kernel, "object_id", 0, |vm, a| {
@@ -1151,6 +1152,10 @@ impl Vm<'_> {
 /// Kernel#puts of one value: an Array is each of its elements (in order, read again after each).
 fn puts(vm: &mut Vm, x: Value, top: usize) -> Result<()> {
     if vm.array(x).is_some() {
+        if rec_enter(vm, Rec::Puts, x, Value::NIL) {
+            vm.out.write_all(b"[...]\n").ok();
+            return Ok(());
+        }
         vm.push_root(x);
         let mut i = 0;
         let r = loop {
@@ -1162,6 +1167,7 @@ fn puts(vm: &mut Vm, x: Value, top: usize) -> Result<()> {
             i += 1;
         };
         vm.pop_root();
+        rec_leave();
         return r;
     }
     let s = to_s(vm, x, top)?;
@@ -1200,6 +1206,9 @@ fn object_inspect(vm: &mut Vm, v: Value, top: usize) -> Result<String> {
     if names.is_empty() {
         return Ok(format!("#<{class}>"));
     }
+    if rec_enter(vm, Rec::Inspect, v, Value::NIL) {
+        return Ok(format!("#<{class} ...>"));
+    }
     vm.push_root(v);
     let mut parts = Vec::new();
     for n in names {
@@ -1208,12 +1217,14 @@ fn object_inspect(vm: &mut Vm, v: Value, top: usize) -> Result<String> {
             Ok(s) => s,
             Err(e) => {
                 vm.pop_root();
+                rec_leave();
                 return Err(e);
             }
         };
         parts.push(format!("{}={}", n.name(), String::from_utf8_lossy(vm.string_bytes(s).unwrap())));
     }
     vm.pop_root();
+    rec_leave();
     Ok(format!("#<{class} {}>", parts.join(", ")))
 }
 
@@ -1344,4 +1355,64 @@ fn radix(n: i64, base: u32) -> String {
         digits.push('-');
     }
     digits.iter().rev().collect()
+}
+
+/// What `rb_exec_recursive` is per operation: the objects (and, for `==`, the pair) being walked.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Rec {
+    Inspect,
+    Join,
+    Puts,
+    Eq,
+    Eql,
+    Hash,
+}
+
+thread_local! {
+    // Object ids (heap.rs: they do not change when objects move), not Values.
+    static WALKING: std::cell::RefCell<Vec<(Rec, u64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static HASH_RECURSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn oid(vm: &Vm, v: Value) -> u64 { if v.is_object() { vm.heap.get(v).id } else { 0 } }
+
+/// True if `op` is already walking `x` (with `y`); else records it, and the caller calls `rec_leave`.
+pub(crate) fn rec_enter(vm: &Vm, op: Rec, x: Value, y: Value) -> bool {
+    let key = (op, oid(vm, x), oid(vm, y));
+    WALKING.with_borrow_mut(|w| {
+        if w.contains(&key) {
+            return true;
+        }
+        w.push(key);
+        false
+    })
+}
+
+pub(crate) fn rec_leave() { WALKING.with_borrow_mut(|w| w.pop()); }
+
+/// The hash of an Array as in CRuby's `rb_exec_recursive_outer`: the outermost call gives a
+/// fixed value if the structure is recursive anywhere.
+pub(crate) enum HashWalk {
+    Recursed,
+    Outermost,
+    Inner,
+}
+
+pub(crate) fn hash_rec_enter(vm: &Vm, x: Value) -> HashWalk {
+    let id = oid(vm, x);
+    WALKING.with_borrow_mut(|w| {
+        let outermost = !w.iter().any(|e| e.0 == Rec::Hash);
+        if w.contains(&(Rec::Hash, id, 0)) {
+            HASH_RECURSED.set(true);
+            return HashWalk::Recursed;
+        }
+        w.push((Rec::Hash, id, 0));
+        if outermost { HashWalk::Outermost } else { HashWalk::Inner }
+    })
+}
+
+/// Leaves; for the outermost call, true if a recursion was met below it.
+pub(crate) fn hash_rec_leave(outermost: bool) -> bool {
+    WALKING.with_borrow_mut(|w| w.pop());
+    outermost && HASH_RECURSED.replace(false)
 }
