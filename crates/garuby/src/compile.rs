@@ -124,7 +124,7 @@ pub const SCRIPT: u32 = 1;
 
 /// Compiles the prelude and the script `file` into one program.
 pub fn compile(prelude: &ParseResult, script: &ParseResult, file: &str) -> std::result::Result<Program, (u32, CompileError)> {
-    let mut c = Compiler { pr: prelude, file: PRELUDE, funcs: Vec::new(), ncaches: 0, envs: Vec::new(), strings: Vec::new() };
+    let mut c = Compiler { pr: prelude, file: PRELUDE, funcs: Vec::new(), ncaches: 0, envs: Vec::new(), strings: Vec::new(), method_params: Vec::new() };
     let mut mains = Vec::new();
     for (i, pr) in [prelude, script].into_iter().enumerate() {
         c.pr = pr;
@@ -153,6 +153,9 @@ struct Compiler<'a> {
     /// index of each variable that lives there.  A method or class body starts a new list.
     envs: Vec<HashMap<Cst, u32>>,
     strings: Vec<Vec<u8>>,
+    /// The parameters of the method bodies (and other method scopes) around, innermost last:
+    /// what `super` without arguments in a block passes.
+    method_params: Vec<Vec<Param<'a>>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -205,8 +208,6 @@ struct Cx<'a> {
     definee: Definee,
     /// The parameter of a block that uses `it`.
     it: Option<Var>,
-    /// The parameters but `&b` (for `super` without arguments).
-    params: Vec<Param<'a>>,
     /// The first environment of the chain this function sees (its own, or the one it was made
     /// in), or nil.
     env: Value,
@@ -281,7 +282,9 @@ impl<'a> Compiler<'a> {
         let mut env = HashMap::new();
         // A hidden local of the anonymous `*` / `**` only in the function that has the parameter.
         let declares = |c: Cst| params.iter().any(|p| p.name == Some(c) || p.keyword_rest == Some(Some(c)));
-        for c in captured(body) {
+        // `super` without arguments in a block reads the method's parameters.
+        let zsuper: Vec<Cst> = if scope == Scope::Method && definee == Definee::Unknown { param_names(params) } else { Vec::new() };
+        for c in captured(body, &zsuper) {
             if (c == ANON_REST || c == ANON_KWREST) && !declares(c) {
                 continue;
             }
@@ -289,7 +292,13 @@ impl<'a> Compiler<'a> {
         }
         let nenv = (scope == Scope::Block) as u32;
         self.envs.push(env);
+        if scope == Scope::Method {
+            self.method_params.push(params.iter().filter(|p| p.kind != ParamKind::Block).cloned().collect());
+        }
         let r = self.function_body(name, scope, block_level, definee, params, locals, body);
+        if scope == Scope::Method {
+            self.method_params.pop();
+        }
         self.envs.pop();
         if scope == Scope::Method {
             self.envs = outer;
@@ -321,7 +330,6 @@ impl<'a> Compiler<'a> {
             scope,
             definee,
             it: None,
-            params: params.iter().filter(|p| p.kind != ParamKind::Block).cloned().collect(),
             env: Value(0),
             block_level,
             b,
@@ -562,6 +570,11 @@ impl<'a> Compiler<'a> {
             Some(&index) => Loc::Env(0, index),
             None => Loc::Ssa(cx.vars[&name]),
         }
+    }
+
+    /// The parameter `name` of the method, from the method or a block in it.
+    fn param_loc(&self, cx: &Cx, n: &Node, name: Cst) -> Result<Loc> {
+        if cx.scope == Scope::Method { Ok(self.local(cx, name)) } else { self.var(cx, n, name, cx.block_level) }
     }
 
     /// The hidden local `name` (`ANON_REST`, `ANON_KWREST`) of the method, from the function or
@@ -1177,11 +1190,12 @@ impl<'a> Compiler<'a> {
                 self.super_(cx, &args, block.as_deref(), splat, kw)
             }
             Kind::ForwardingSuperNode { block } => {
-                if cx.scope != Scope::Method || cx.definee != Definee::Unknown {
+                if cx.definee != Definee::Unknown {
                     return self.unsupported(n, "super without arguments outside of a method body");
                 }
-                // The current values of the parameters, `*rest` spread and the keywords as keywords.
-                let params = cx.params.clone();
+                // The current values of the method's parameters, `*rest` spread and the keywords
+                // as keywords.
+                let params = self.method_params.last().unwrap().clone();
                 let (mut args, mut arr, mut kw) = (Vec::new(), None, false);
                 let concat = |cx: &mut Cx<'a>, arr: Option<Value>, x: Value| match arr {
                     None => x,
@@ -1193,13 +1207,13 @@ impl<'a> Compiler<'a> {
                             let mut pairs = Vec::new();
                             for &(name, _) in &p.keywords {
                                 pairs.push(cx.lit(V::symbol(intern(self.name(name)))));
-                                let loc = self.local(cx, name);
+                                let loc = self.param_loc(cx, n, name)?;
                                 pairs.push(self.read(cx, loc));
                             }
                             let pairs = cx.b.list(&pairs);
                             let h = cx.ins(|d| Insn::NewHash(d, pairs));
                             if let Some(Some(rest)) = p.keyword_rest {
-                                let loc = self.local(cx, rest);
+                                let loc = self.param_loc(cx, n, rest)?;
                                 let r = self.read(cx, loc);
                                 self.send(cx, h, intern("update"), &[r], false, false, BlockArg::None);
                             }
@@ -1208,7 +1222,7 @@ impl<'a> Compiler<'a> {
                         }
                         (_, None) => return self.unsupported(n, "super without arguments with `it` or a destructured parameter"),
                         (_, Some(name)) => {
-                            let loc = self.local(cx, name);
+                            let loc = self.param_loc(cx, n, name)?;
                             self.read(cx, loc)
                         }
                     };
@@ -1932,23 +1946,37 @@ fn forwards(a: Option<&Node>) -> bool { matches!(a, Some(Node { kind: Kind::Argu
 /// The block of a call or `super` is a block literal (not `&b`).
 fn block_literal(b: &Option<Box<Node>>) -> bool { matches!(b.as_deref(), Some(Node { kind: Kind::BlockNode { .. }, .. })) }
 
-/// The local variables of the scope of `body` that a block in it uses, in order of appearance.
-fn captured(body: Option<&Node>) -> Vec<Cst> {
+/// The names of the parameters (but `&b`) that `super` without arguments passes.
+fn param_names(params: &[Param]) -> Vec<Cst> {
+    let mut out = Vec::new();
+    for p in params.iter().filter(|p| p.kind != ParamKind::Block) {
+        out.extend(p.name);
+        out.extend(p.keywords.iter().map(|k| k.0));
+        if let Some(Some(r)) = p.keyword_rest {
+            out.push(r);
+        }
+    }
+    out
+}
+
+/// The local variables of the scope of `body` that a block in it uses, in order of appearance;
+/// `zsuper`: those that `super` without arguments in a block uses.
+fn captured(body: Option<&Node>, zsuper: &[Cst]) -> Vec<Cst> {
     // `level`: how many blocks deep `n` is in the scope.
-    fn walk(n: &Node, level: u32, out: &mut Vec<Cst>) {
+    fn walk(n: &Node, level: u32, zsuper: &[Cst], out: &mut Vec<Cst>) {
         match &n.kind {
             // A new scope: only what is evaluated outside of it belongs to this one.
             Kind::DefNode { .. } | Kind::ModuleNode { .. } => return,
             Kind::ClassNode { superclass, .. } => {
                 if let Some(s) = superclass {
-                    walk(s, level, out);
+                    walk(s, level, zsuper, out);
                 }
                 return;
             }
-            Kind::SingletonClassNode { expression, .. } => return walk(expression, level, out),
+            Kind::SingletonClassNode { expression, .. } => return walk(expression, level, zsuper, out),
             Kind::BlockNode { .. } | Kind::LambdaNode { .. } => {
                 for c in n.children() {
-                    walk(c, level + 1, out);
+                    walk(c, level + 1, zsuper, out);
                 }
                 return;
             }
@@ -1961,6 +1989,13 @@ fn captured(body: Option<&Node>) -> Vec<Cst> {
                 if level > 0 && *depth == level && !out.contains(name) =>
             {
                 out.push(*name);
+            }
+            Kind::ForwardingSuperNode { .. } if level > 0 => {
+                for &c in zsuper {
+                    if !out.contains(&c) {
+                        out.push(c);
+                    }
+                }
             }
             // `g(...)`, `g(*)`, `g(**)` in a block: the hidden locals of the method.
             Kind::ForwardingArgumentsNode | Kind::SplatNode { expression: None } | Kind::AssocSplatNode { value: None } if level > 0 => {
@@ -1978,12 +2013,12 @@ fn captured(body: Option<&Node>) -> Vec<Cst> {
             _ => {}
         }
         for c in n.children() {
-            walk(c, level, out);
+            walk(c, level, zsuper, out);
         }
     }
     let mut out = Vec::new();
     if let Some(b) = body {
-        walk(b, 0, &mut out);
+        walk(b, 0, zsuper, &mut out);
     }
     out
 }
