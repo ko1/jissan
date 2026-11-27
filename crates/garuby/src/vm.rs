@@ -519,14 +519,19 @@ impl<'p> Vm<'p> {
         r
     }
 
-    /// The constant `name` of `c` or its ancestors (Object's too if `c` is a module and
-    /// `object`).
-    fn const_in_ancestors(&self, c: ClassId, name: Sym, object: bool) -> Option<Value> {
+    /// The constant `name` of `c` or its ancestors (Object's too if `c` is a module).
+    fn const_in_ancestors(&self, c: ClassId, name: Sym) -> Option<Value> {
         let found = self.ancestors(c).into_iter().find_map(|a| self.classes[a.0 as usize].constants.get(&name).copied());
-        if found.is_none() && object && self.classes[c.0 as usize].is_module {
+        if found.is_none() && self.classes[c.0 as usize].is_module {
             return self.classes[ClassId::OBJECT.0 as usize].constants.get(&name).copied();
         }
         found
+    }
+
+    /// `c::name`: the constant of `c` or its ancestors up to Object, past it only if `c` is
+    /// Object (CRuby's `exclude`: no top-level constant through `A::B`).
+    fn const_from(&self, c: ClassId, name: Sym) -> Option<Value> {
+        self.ancestors(c).into_iter().take_while(|&a| a != ClassId::OBJECT || c == ClassId::OBJECT).find_map(|a| self.classes[a.0 as usize].constants.get(&name).copied())
     }
 
     /// `name` in the scope `cref`: the classes around, innermost first, then the ancestors of
@@ -541,7 +546,7 @@ impl<'p> Vm<'p> {
             r = outer;
         }
         let head = self.crefs[cref as usize].0;
-        match self.const_in_ancestors(head, name, true) {
+        match self.const_in_ancestors(head, name) {
             Some(v) => Ok(v),
             None if head == ClassId::OBJECT => err(ClassId::NAME_ERROR, format!("uninitialized constant {}", name.name())),
             None => err(ClassId::NAME_ERROR, format!("uninitialized constant {}::{}", self.class_name(head), name.name())),
@@ -1651,7 +1656,7 @@ impl<'p> Vm<'p> {
             }
             Op::GetConstantFrom(d, scope, name) => {
                 let c = self.scope_class(reg!(scope))?;
-                match self.const_in_ancestors(c, name, false) {
+                match self.const_from(c, name) {
                     Some(v) => (d, v),
                     None if c == ClassId::OBJECT => return err(ClassId::NAME_ERROR, format!("uninitialized constant {}", name.name())),
                     None => return err(ClassId::NAME_ERROR, format!("uninitialized constant {}::{}", self.class_name(c), name.name())),
