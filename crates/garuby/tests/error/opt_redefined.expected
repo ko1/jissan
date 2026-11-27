@@ -1,0 +1,4 @@
+opt_redefined.rb:9:in 'Vec#check': undefined method '<' for nil (NoMethodError)
+	from opt_redefined.rb:5:in 'Vec#+'
+	from opt_redefined.rb:14:in 'Object#total'
+	from opt_redefined.rb:17:in '<main>'

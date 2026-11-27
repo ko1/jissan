@@ -10,7 +10,7 @@
 //!   the instruction raises.
 
 use crate::compile::FuncInfo;
-use crate::insn::{BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, Sym};
+use crate::insn::{BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, NOT, Sym};
 use crate::value::Value as V;
 use bassan::{ArgList, Edge, Func, Term};
 use std::fmt;
@@ -19,18 +19,20 @@ use std::fmt;
 #[derive(Clone, Copy, Debug)]
 pub enum Op {
     Lit(u32, V),
-    Plus(u32, u32, u32),
-    Minus(u32, u32, u32),
-    Mult(u32, u32, u32),
-    Div(u32, u32, u32),
-    Mod(u32, u32, u32),
-    Lt(u32, u32, u32),
-    Le(u32, u32, u32),
-    Gt(u32, u32, u32),
-    Ge(u32, u32, u32),
-    Eq(u32, u32, u32),
-    Neq(u32, u32, u32),
-    Not(u32, u32),
+    /// (destination, receiver, argument, the send site): its slow path is that send.
+    OptPlus(u32, u32, u32, Site),
+    OptMinus(u32, u32, u32, Site),
+    OptMult(u32, u32, u32, Site),
+    OptDiv(u32, u32, u32, Site),
+    OptMod(u32, u32, u32, Site),
+    OptLt(u32, u32, u32, Site),
+    OptLe(u32, u32, u32, Site),
+    OptGt(u32, u32, u32, Site),
+    OptGe(u32, u32, u32, Site),
+    OptEq(u32, u32, u32, Site),
+    OptNeq(u32, u32, u32, Site),
+    /// (destination, receiver, index into `Program::sites`)
+    OptNot(u32, u32, u32),
     NilP(u32, u32),
     /// (destination, receiver, index into `Program::sites`)
     Send(u32, u32, u32),
@@ -112,7 +114,22 @@ pub enum Op {
     Unreachable,
 }
 
-/// What a `send` needs besides its registers.  The arguments are a list in the function's pool.
+/// The index of a send site in the three bytes after an `Op`'s tag, so that an `opt_*` op with
+/// three registers stays 16 bytes.
+#[derive(Clone, Copy, Debug)]
+pub struct Site([u8; 3]);
+
+impl Site {
+    fn new(i: u32) -> Self {
+        assert!(i < 1 << 24, "more than 2^24 send sites");
+        let b = i.to_le_bytes();
+        Site([b[0], b[1], b[2]])
+    }
+    pub fn get(self) -> u32 { u32::from_le_bytes([self.0[0], self.0[1], self.0[2], 0]) }
+}
+
+/// What a `send` needs besides its registers.  The arguments are a list in the function's pool;
+/// an `opt_*` op's are in its registers (`args` only counts them).
 #[derive(Clone, Copy, Debug)]
 pub struct SendSite {
     pub mid: Sym,
@@ -195,6 +212,31 @@ pub struct Code {
     pub block_level: u16,
     /// The source file (`Program::files`).
     pub file: u32,
+}
+
+impl Op {
+    /// The operator of an `opt_*` op of two operands.
+    pub fn binary_op(self) -> Option<BinaryOp> {
+        Some(match self {
+            Op::OptPlus(..) => BinaryOp::Plus,
+            Op::OptMinus(..) => BinaryOp::Minus,
+            Op::OptMult(..) => BinaryOp::Mult,
+            Op::OptDiv(..) => BinaryOp::Div,
+            Op::OptMod(..) => BinaryOp::Mod,
+            Op::OptLt(..) => BinaryOp::Lt,
+            Op::OptLe(..) => BinaryOp::Le,
+            Op::OptGt(..) => BinaryOp::Gt,
+            Op::OptGe(..) => BinaryOp::Ge,
+            Op::OptEq(..) => BinaryOp::Eq,
+            Op::OptNeq(..) => BinaryOp::Neq,
+            _ => return None,
+        })
+    }
+}
+
+impl SendSite {
+    /// The site of an `opt_*` op: `argc` arguments in its registers, no block.
+    fn opt(mid: Sym, argc: u32, fcall: bool) -> Self { SendSite { mid, args: ArgList { start: 0, len: argc }, vcall: false, fcall, block: SiteBlock::None, splat: false, kw: false } }
 }
 
 impl Code {
@@ -345,23 +387,27 @@ impl<'a> Lower<'a> {
 fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
     match *inst {
         Insn::Lit(d, v) => Op::Lit(d.0, v),
-        Insn::Binary(op, d, a, b) => {
-            let (d, a, b) = (d.0, a.0, b.0);
+        Insn::Binary { op, dst, recv, arg, cache, fcall } => {
+            tables.sites[cache as usize] = Some(SendSite::opt(op.sym(), 1, fcall));
+            let (d, a, b, s) = (dst.0, recv.0, arg.0, Site::new(cache));
             match op {
-                BinaryOp::Plus => Op::Plus(d, a, b),
-                BinaryOp::Minus => Op::Minus(d, a, b),
-                BinaryOp::Mult => Op::Mult(d, a, b),
-                BinaryOp::Div => Op::Div(d, a, b),
-                BinaryOp::Mod => Op::Mod(d, a, b),
-                BinaryOp::Lt => Op::Lt(d, a, b),
-                BinaryOp::Le => Op::Le(d, a, b),
-                BinaryOp::Gt => Op::Gt(d, a, b),
-                BinaryOp::Ge => Op::Ge(d, a, b),
-                BinaryOp::Eq => Op::Eq(d, a, b),
-                BinaryOp::Neq => Op::Neq(d, a, b),
+                BinaryOp::Plus => Op::OptPlus(d, a, b, s),
+                BinaryOp::Minus => Op::OptMinus(d, a, b, s),
+                BinaryOp::Mult => Op::OptMult(d, a, b, s),
+                BinaryOp::Div => Op::OptDiv(d, a, b, s),
+                BinaryOp::Mod => Op::OptMod(d, a, b, s),
+                BinaryOp::Lt => Op::OptLt(d, a, b, s),
+                BinaryOp::Le => Op::OptLe(d, a, b, s),
+                BinaryOp::Gt => Op::OptGt(d, a, b, s),
+                BinaryOp::Ge => Op::OptGe(d, a, b, s),
+                BinaryOp::Eq => Op::OptEq(d, a, b, s),
+                BinaryOp::Neq => Op::OptNeq(d, a, b, s),
             }
         }
-        Insn::Not(d, a) => Op::Not(d.0, a.0),
+        Insn::Not { dst, recv, cache, fcall } => {
+            tables.sites[cache as usize] = Some(SendSite::opt(NOT, 0, fcall));
+            Op::OptNot(dst.0, recv.0, cache)
+        }
         Insn::NilP(d, a) => Op::NilP(d.0, a.0),
         Insn::Send { dst, recv, mid, args, cache, vcall, fcall, block, splat, kw } => {
             tables.sites[cache as usize] = Some(SendSite { mid, args, vcall, fcall, block: SiteBlock::of(block), splat, kw });
@@ -428,23 +474,10 @@ impl fmt::Display for Code {
             write!(f, "{pc:5}: ")?;
             match *op {
                 Op::Lit(d, v) => write!(f, "v{d} = lit {}", v.literal_inspect())?,
-                Op::Plus(d, a, b) | Op::Minus(d, a, b) | Op::Mult(d, a, b) | Op::Div(d, a, b) | Op::Mod(d, a, b) | Op::Lt(d, a, b) | Op::Le(d, a, b) | Op::Gt(d, a, b) | Op::Ge(d, a, b) | Op::Eq(d, a, b) | Op::Neq(d, a, b) => {
-                    let name = match op {
-                        Op::Plus(..) => "opt_plus",
-                        Op::Minus(..) => "opt_minus",
-                        Op::Mult(..) => "opt_mult",
-                        Op::Div(..) => "opt_div",
-                        Op::Mod(..) => "opt_mod",
-                        Op::Lt(..) => "opt_lt",
-                        Op::Le(..) => "opt_le",
-                        Op::Gt(..) => "opt_gt",
-                        Op::Ge(..) => "opt_ge",
-                        Op::Eq(..) => "opt_eq",
-                        _ => "opt_neq",
-                    };
-                    write!(f, "v{d} = {name} v{a}, v{b}")?
+                Op::OptPlus(d, a, b, s) | Op::OptMinus(d, a, b, s) | Op::OptMult(d, a, b, s) | Op::OptDiv(d, a, b, s) | Op::OptMod(d, a, b, s) | Op::OptLt(d, a, b, s) | Op::OptLe(d, a, b, s) | Op::OptGt(d, a, b, s) | Op::OptGe(d, a, b, s) | Op::OptEq(d, a, b, s) | Op::OptNeq(d, a, b, s) => {
+                    write!(f, "v{d} = {} v{a}, v{b}, site{}", op.binary_op().unwrap().name(), s.get())?
                 }
-                Op::Not(d, a) => write!(f, "v{d} = opt_not v{a}")?,
+                Op::OptNot(d, a, site) => write!(f, "v{d} = opt_not v{a}, site{site}")?,
                 Op::NilP(d, a) => write!(f, "v{d} = nil_p v{a}")?,
                 Op::Send(d, r, site) => write!(f, "v{d} = send v{r}, site{site}")?,
                 Op::DefineMethod(mid, func) => write!(f, "define_method :{}, func{}", mid.name(), func.0)?,

@@ -24,7 +24,7 @@
 use crate::code::{Op, SiteBlock};
 use crate::compile::Program;
 use crate::heap::{Body, ExceptionData, Heap, Jump, Object, Place, ProcData};
-use crate::insn::{BinaryOp, CheckMatchType, DefinedType, FuncId, Sym, intern};
+use crate::insn::{BinaryOp, CheckMatchType, DefinedType, FuncId, NOT, Sym, intern};
 use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
 use std::collections::HashMap;
 use std::io::Write;
@@ -1662,17 +1662,17 @@ impl<'p> Vm<'p> {
                     reload!();
                     continue;
                 }
-                Op::Plus(d, a, b) => binop!(d, a, b, |x, y| x.fix_add(y)),
-                Op::Minus(d, a, b) => binop!(d, a, b, |x, y| x.fix_sub(y)),
-                Op::Mult(d, a, b) => binop!(d, a, b, |x, y| x.fix_mul(y)),
-                Op::Div(d, a, b) => binop!(d, a, b, |x, y| x.fix_div(y)),
-                Op::Mod(d, a, b) => binop!(d, a, b, |x, y| x.fix_mod(y)),
-                Op::Lt(d, a, b) => binop!(d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_lt()))),
-                Op::Le(d, a, b) => binop!(d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_le()))),
-                Op::Gt(d, a, b) => binop!(d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_gt()))),
-                Op::Ge(d, a, b) => binop!(d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_ge()))),
-                Op::Eq(d, a, b) => binop!(d, a, b, |x, y| Some(Value::bool(x == y))),
-                Op::Neq(d, a, b) => binop!(d, a, b, |x, y| Some(Value::bool(x != y))),
+                Op::OptPlus(d, a, b, _) => binop!(d, a, b, |x, y| x.fix_add(y)),
+                Op::OptMinus(d, a, b, _) => binop!(d, a, b, |x, y| x.fix_sub(y)),
+                Op::OptMult(d, a, b, _) => binop!(d, a, b, |x, y| x.fix_mul(y)),
+                Op::OptDiv(d, a, b, _) => binop!(d, a, b, |x, y| x.fix_div(y)),
+                Op::OptMod(d, a, b, _) => binop!(d, a, b, |x, y| x.fix_mod(y)),
+                Op::OptLt(d, a, b, _) => binop!(d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_lt()))),
+                Op::OptLe(d, a, b, _) => binop!(d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_le()))),
+                Op::OptGt(d, a, b, _) => binop!(d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_gt()))),
+                Op::OptGe(d, a, b, _) => binop!(d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_ge()))),
+                Op::OptEq(d, a, b, _) => binop!(d, a, b, |x, y| Some(Value::bool(x == y))),
+                Op::OptNeq(d, a, b, _) => binop!(d, a, b, |x, y| Some(Value::bool(x != y))),
                 Op::GetLocal(d, e, p) => {
                     let e = self.env_at(reg!(e), p >> 24);
                     reg!(d) = self.env_vars(e)[(p & 0xff_ffff) as usize];
@@ -1816,16 +1816,7 @@ impl<'p> Vm<'p> {
             };
         }
         let (d, v) = match op {
-            Op::Plus(d, a, b) | Op::Minus(d, a, b) | Op::Mult(d, a, b) | Op::Div(d, a, b) | Op::Mod(d, a, b) => (d, self.binary(op, a, b, base, top)?),
-            Op::Lt(d, a, b) | Op::Le(d, a, b) | Op::Gt(d, a, b) | Op::Ge(d, a, b) | Op::Eq(d, a, b) | Op::Neq(d, a, b) => (d, self.binary(op, a, b, base, top)?),
-            Op::Not(d, a) => {
-                let x = reg!(a);
-                // `!` is redefined only on objects that are not immediates (if at all).
-                match self.lookup(self.class_of(x), intern("!")) {
-                    Some(Method::Builtin(..)) | None => (d, Value::bool(!x.truthy())),
-                    Some(_) => (d, self.send(x, intern("!"), &[], top)?),
-                }
-            }
+            Op::OptPlus(..) | Op::OptMinus(..) | Op::OptMult(..) | Op::OptDiv(..) | Op::OptMod(..) | Op::OptLt(..) | Op::OptLe(..) | Op::OptGt(..) | Op::OptGe(..) | Op::OptEq(..) | Op::OptNeq(..) | Op::OptNot(..) => return self.opt_send(op, base, top),
             Op::NilP(d, a) => (d, Value::bool(reg!(a) == Value::NIL)),
             Op::Send(d, recv, site) => {
                 let r = reg!(recv);
@@ -2077,37 +2068,34 @@ impl<'p> Vm<'p> {
         }
     }
 
-    /// A binary operator the fast path of `run` did not take: Fixnums whose result is not a
-    /// Fixnum, other receivers, or Integer's operators redefined.  The method is called.
-    fn binary(&mut self, op: Op, a: u32, b: u32, base: usize, top: usize) -> Result {
-        let sym = match op {
-            Op::Plus(..) => BinaryOp::Plus,
-            Op::Minus(..) => BinaryOp::Minus,
-            Op::Mult(..) => BinaryOp::Mult,
-            Op::Div(..) => BinaryOp::Div,
-            Op::Mod(..) => BinaryOp::Mod,
-            Op::Lt(..) => BinaryOp::Lt,
-            Op::Le(..) => BinaryOp::Le,
-            Op::Gt(..) => BinaryOp::Gt,
-            Op::Ge(..) => BinaryOp::Ge,
-            Op::Eq(..) => BinaryOp::Eq,
-            _ => BinaryOp::Neq,
-        }
-        .sym();
-        let (x, y) = (self.regs[base + a as usize], self.regs[base + b as usize]);
-        let Some((m, vis, owner)) = self.lookup_entry(self.class_of(x), sym) else { return self.method_missing(x, sym, &[y], NO_BLOCK, false, top, Missing::NoEntry) };
-        if vis != Visibility::Public && !self.operator_visible(x, vis, owner, self.regs[base]) {
-            return self.method_missing(x, sym, &[y], NO_BLOCK, false, top, Self::missing_of(vis));
-        }
-        self.call(m, x, &[y], NO_BLOCK, top)
+    /// The method the send site `site` calls on `r`, through its inline cache.
+    #[inline]
+    fn site_method(&mut self, r: Value, site: u32, base: usize) -> Method {
+        let class = self.class_of(r);
+        let c = self.caches[site as usize];
+        if c.serial == self.serial && c.class == class { c.method } else { self.send_miss(class, site, base) }
     }
 
-    /// A private or protected operator: callable on `self` (the receiver is compared, not the
-    /// source, which the instruction does not keep), or a protected one from its class.
-    #[cold]
+    /// An `opt_*` op whose fast path did not apply: its send, as `Op::Send`'s, the receiver and
+    /// the argument (if any) in its registers.  `opt_not` does it here if the method is the
+    /// builtin `!`.  Not inlined, and given the op whole: `slow_op` keeps its registers for
+    /// `Op::Send`.
     #[inline(never)]
-    fn operator_visible(&self, recv: Value, vis: Visibility, owner: ClassId, self_v: Value) -> bool {
-        recv == self_v || (vis == Visibility::Protected && self.subclass_of(self.class_of(self_v), owner))
+    fn opt_send(&mut self, op: Op, base: usize, top: usize) -> Result<bool> {
+        let (d, recv, arg, site) = match op {
+            Op::OptPlus(d, a, b, s) | Op::OptMinus(d, a, b, s) | Op::OptMult(d, a, b, s) | Op::OptDiv(d, a, b, s) | Op::OptMod(d, a, b, s) => (d, a, Some(b), s.get()),
+            Op::OptLt(d, a, b, s) | Op::OptLe(d, a, b, s) | Op::OptGt(d, a, b, s) | Op::OptGe(d, a, b, s) | Op::OptEq(d, a, b, s) | Op::OptNeq(d, a, b, s) => (d, a, Some(b), s.get()),
+            Op::OptNot(d, a, site) => (d, a, None, site),
+            _ => unreachable!("not an opt_* op"),
+        };
+        let r = self.regs[base + recv as usize];
+        let m = self.site_method(r, site, base);
+        if matches!(op, Op::OptNot(..)) && matches!(m, Method::Builtin(_, _, ClassId::OBJECT, NOT)) {
+            self.regs[base + d as usize] = Value::bool(!r.truthy());
+            return Ok(false);
+        }
+        let args = [bassan::Value(arg.unwrap_or(0))];
+        self.call_site(m, r, &args[..arg.is_some() as usize], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false)
     }
 
     // --- objects that builtins and the interpreter share
