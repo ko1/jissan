@@ -1,0 +1,26 @@
+[K, P0, C0, B, A, Object]
+"K+P0+C0+B+A"
+"A#a"
+"B#b"
+true
+true
+true
+1
+1
+1
+true
+[T, M3, M1, S, M2]
+[U, M3, M2, M1]
+[V, L1, L2]
+:l2
+[V, L3, L1, L2]
+:l3
+[B, A]
+"A#a"
+"cyclic include detected"
+"cyclic include detected"
+"cyclic prepend detected"
+[Y1]
+[Y2, Y1]
+[Q, W]
+[Z, R1, Comparable, Object]

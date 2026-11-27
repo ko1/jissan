@@ -799,7 +799,7 @@ impl<'p> Vm<'p> {
 
     /// The constant `name` of `c` or its ancestors (Object's too if `c` is a module).
     fn const_in_ancestors(&self, c: ClassId, name: Sym) -> Option<Value> {
-        let found = self.ancestors(c).into_iter().find_map(|a| self.classes[a.0 as usize].constants.get(&name).copied());
+        let found = self.const_ancestors(c).into_iter().find_map(|a| self.classes[a.0 as usize].constants.get(&name).copied());
         if found.is_none() && self.classes[c.0 as usize].is_module {
             return self.classes[ClassId::OBJECT.0 as usize].constants.get(&name).copied();
         }
@@ -809,7 +809,7 @@ impl<'p> Vm<'p> {
     /// `c::name`: the constant of `c` or its ancestors up to Object, past it only if `c` is
     /// Object (CRuby's `exclude`: no top-level constant through `A::B`).
     fn const_from(&self, c: ClassId, name: Sym) -> Option<Value> {
-        self.ancestors(c).into_iter().take_while(|&a| a != ClassId::OBJECT || c == ClassId::OBJECT).find_map(|a| self.classes[a.0 as usize].constants.get(&name).copied())
+        self.const_ancestors(c).into_iter().take_while(|&a| a != ClassId::OBJECT || c == ClassId::OBJECT).find_map(|a| self.classes[a.0 as usize].constants.get(&name).copied())
     }
 
     /// `name` in the scope `cref`: the classes around, innermost first, then the ancestors of
@@ -848,12 +848,86 @@ impl<'p> Vm<'p> {
         let mut class = Some(c);
         while let Some(c) = class {
             let k = &self.classes[c.0 as usize];
-            out.extend(k.prepends.iter().rev());
+            out.extend(&k.prepends);
             out.push(c);
-            out.extend(k.includes.iter().rev());
+            out.extend(&k.includes);
             class = k.superclass;
         }
         out
+    }
+
+    /// The classes and modules a constant is looked up in from `c`: a class before its prepends
+    /// (CRuby looks from the class, not its origin).
+    fn const_ancestors(&self, c: ClassId) -> Vec<ClassId> {
+        let mut out = Vec::new();
+        let mut class = Some(c);
+        while let Some(c) = class {
+            let k = &self.classes[c.0 as usize];
+            out.push(c);
+            out.extend(&k.prepends);
+            out.extend(&k.includes);
+            class = k.superclass;
+        }
+        out
+    }
+
+    /// The modules `m` brings when mixed in: its prepends, itself, its includes (all expanded).
+    fn mixin_chain(&self, m: ClassId) -> Vec<ClassId> {
+        let k = &self.classes[m.0 as usize];
+        k.prepends.iter().copied().chain(std::iter::once(m)).chain(k.includes.iter().copied()).collect()
+    }
+
+    /// `include m` (`prepend m`) into `c`, with the modules `m` mixes in, as CRuby's
+    /// include_modules_at: a module already in the ancestors (for prepend: already prepended) is
+    /// skipped; one already in `c`'s own list moves the insertion point after it.  A module that
+    /// gets `m` also gets it in what already mixes the module in (Ruby 3.0's propagation).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn mix_in(&mut self, c: ClassId, m: ClassId, prepend: bool) -> Result<()> {
+        let chain = self.mixin_chain(m);
+        if chain.contains(&c) {
+            return err(ClassId::ARGUMENT_ERROR, if prepend { "cyclic prepend detected" } else { "cyclic include detected" });
+        }
+        self.insert_mixins(c, &chain, 0, prepend);
+        if self.classes[c.0 as usize].is_module {
+            for k in 0..self.classes.len() {
+                let k = ClassId(k as u32);
+                if k == c {
+                    continue;
+                }
+                let kc = &self.classes[k.0 as usize];
+                if let Some(i) = kc.includes.iter().position(|&x| x == c) {
+                    let at = if prepend { i } else { i + 1 };
+                    self.insert_mixins(k, &chain, at, false);
+                } else if let Some(i) = kc.prepends.iter().position(|&x| x == c) {
+                    let at = if prepend { i } else { i + 1 };
+                    self.insert_mixins(k, &chain, at, true);
+                }
+            }
+        }
+        self.methods_changed(None);
+        Ok(())
+    }
+
+    /// Inserts `chain` into the includes (prepends) of `c` from the index `at`.
+    fn insert_mixins(&mut self, c: ClassId, chain: &[ClassId], mut at: usize, prepend: bool) {
+        let sup = self.classes[c.0 as usize].superclass;
+        let in_supers = |vm: &Self, x: ClassId| sup.is_some_and(|s| vm.subclass_of(s, x));
+        for &x in chain {
+            let k = &self.classes[c.0 as usize];
+            let (list, other) = if prepend { (&k.prepends, &k.includes) } else { (&k.includes, &k.prepends) };
+            if let Some(i) = list.iter().position(|&y| y == x) {
+                at = at.max(i + 1);
+                continue;
+            }
+            if !prepend && (other.contains(&x) || in_supers(self, x)) {
+                continue;
+            }
+            let k = &mut self.classes[c.0 as usize];
+            let list = if prepend { &mut k.prepends } else { &mut k.includes };
+            list.insert(at, x);
+            at += 1;
+        }
     }
 
     /// `Module#ancestors`.
@@ -988,7 +1062,7 @@ impl<'p> Vm<'p> {
         let mut class = Some(c);
         while let Some(c) = class {
             let kc = &self.classes[c.0 as usize];
-            for k in kc.prepends.iter().rev().copied().chain(std::iter::once(c)).chain(kc.includes.iter().rev().copied()) {
+            for k in kc.prepends.iter().copied().chain(std::iter::once(c)).chain(kc.includes.iter().copied()) {
                 match self.methods.get(&(k, mid)) {
                     None => {}
                     Some(Method::Undef) => return None,
@@ -1266,7 +1340,7 @@ impl<'p> Vm<'p> {
             }
             DefinedType::Const => self.lookup_const(fr.cref, name).is_ok(),
             DefinedType::ConstFrom => match recv.kind() {
-                Kind::Class(c) => self.ancestors(c).into_iter().any(|a| (a != ClassId::OBJECT || c == ClassId::OBJECT) && self.classes[a.0 as usize].constants.contains_key(&name)),
+                Kind::Class(c) => self.const_ancestors(c).into_iter().any(|a| (a != ClassId::OBJECT || c == ClassId::OBJECT) && self.classes[a.0 as usize].constants.contains_key(&name)),
                 _ => false,
             },
             DefinedType::Func => self.lookup(self.class_of(recv), name).is_some(),

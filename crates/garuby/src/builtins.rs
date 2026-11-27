@@ -537,15 +537,7 @@ fn include_modules(vm: &mut Vm, a: &Args, c: ClassId, mix: Mix) -> Result<()> {
     // The last first, so that the first comes first in the ancestors (as CRuby).
     for i in (0..a.argc).rev() {
         let Kind::Class(m) = vm.arg(a, i).kind() else { unreachable!() };
-        if mix == Mix::Prepend {
-            let k = &mut vm.classes[c.0 as usize];
-            if !k.prepends.contains(&m) {
-                k.prepends.push(m);
-            }
-        } else if !vm.subclass_of(c, m) {
-            vm.classes[c.0 as usize].includes.push(m);
-        }
-        vm.methods_changed(None);
+        vm.mix_in(c, m, mix == Mix::Prepend)?;
         let (hook, to) = match mix {
             Mix::Include => ("included", Value::class(c)),
             Mix::Prepend => ("prepended", Value::class(c)),
@@ -1365,22 +1357,10 @@ fn const_name_ok(s: &str) -> bool {
 /// Object's for a module, else (rb_const_get_from) not past Object unless `c` is Object.
 fn const_get_in(vm: &Vm, c: ClassId, name: &str, inherit: bool, first: bool) -> Result {
     let sym = intern(name);
-    // A class or module and what it includes (and those include), in CRuby's ancestors order.
-    // `seen` stops a cycle (garuby's `include` does not refuse one).
+    // A class or module, then its prepends and includes (already expanded), as rb_const_get.
     fn with_includes(vm: &Vm, k: ClassId, sym: Sym) -> Option<Value> {
-        let (mut todo, mut seen) = (vec![k], Vec::new());
-        while let Some(k) = todo.pop() {
-            if seen.contains(&k) {
-                continue;
-            }
-            seen.push(k);
-            let class = &vm.classes[k.0 as usize];
-            if let Some(&v) = class.constants.get(&sym) {
-                return Some(v);
-            }
-            todo.extend(class.includes.iter());
-        }
-        None
+        let class = &vm.classes[k.0 as usize];
+        std::iter::once(k).chain(class.prepends.iter().copied()).chain(class.includes.iter().copied()).find_map(|m| vm.classes[m.0 as usize].constants.get(&sym).copied())
     }
     let mut found = vm.classes[c.0 as usize].constants.get(&sym).copied();
     let mut class = vm.classes[c.0 as usize].superclass;
