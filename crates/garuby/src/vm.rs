@@ -1202,15 +1202,16 @@ impl<'p> Vm<'p> {
         if h == NO_BLOCK {
             return err(ClassId::LOCAL_JUMP_ERROR, "no block given (yield)");
         }
-        let br = self.blocks[h as usize];
+        let mut br = self.blocks[h as usize];
         if let Some(name) = br.sym {
             let Some((&recv, rest)) = args.split_first() else { return err(ClassId::ARGUMENT_ERROR, "no receiver given") };
             let rest = rest.to_vec();
             return self.send(recv, name, &rest, top);
         }
-        let code = &self.prog.codes[br.func.0 as usize];
+        let prog = self.prog;
+        let code = &prog.codes[br.func.0 as usize];
         if code.block_args_slow {
-            self.block_args(br, args, kw, blk, top)?;
+            self.block_args(h, args, kw, blk, top)?;
             return self.run_block(h, br, top);
         }
         if br.lambda {
@@ -1220,8 +1221,15 @@ impl<'p> Vm<'p> {
         let args = match args {
             // Not for `|a|`, `|*a|` or `|a = 1, *r|` (CRuby spreads it if a parameter is
             // required, or two are optional).
-            [one] if !br.lambda && code.nparams > 1 && (code.nrequired > 0 || code.nparams - code.rest as u32 > 1) && self.array(*one).is_some() => {
-                spread = self.array(*one).unwrap().clone();
+            [one] if !br.lambda && code.nparams > 1 && (code.nrequired > 0 || code.nparams - code.rest as u32 > 1) => {
+                spread = match self.array(*one) {
+                    Some(a) => a.clone(),
+                    None => {
+                        let v = self.block_arg0(*one, top)?;
+                        br = self.blocks[h as usize];
+                        v
+                    }
+                };
                 &spread[..]
             }
             _ => args,
@@ -1253,8 +1261,10 @@ impl<'p> Vm<'p> {
     /// and drops extra ones.  Keyword arguments (`kw`) go to the keyword parameters; to a block
     /// without them they are a positional Hash.
     #[inline(never)]
-    fn block_args(&mut self, br: BlockRef, args: &[Value], kw: bool, blk: Blk, top: usize) -> Result<()> {
-        let code = &self.prog.codes[br.func.0 as usize];
+    fn block_args(&mut self, h: Blk, args: &[Value], kw: bool, blk: Blk, top: usize) -> Result<()> {
+        let br = self.blocks[h as usize];
+        let prog = self.prog;
+        let code = &prog.codes[br.func.0 as usize];
         let (min, rest) = (code.nrequired as usize, code.rest);
         let nopt = code.nparams as usize - min - rest as usize - code.kw as usize - code.block_param as usize;
         let max = if rest { usize::MAX } else { min + nopt };
@@ -1269,15 +1279,19 @@ impl<'p> Vm<'p> {
                 && !kw
                 && (min > 0 || nopt > 1 || code.kw)
                 && !one_param
-                && let Some(a) = self.array(one)
             {
-                given = a.clone();
+                given = match self.array(one) {
+                    Some(a) => a.clone(),
+                    None => self.block_arg0(one, top)?,
+                };
             }
             if given.len() < min {
                 given.resize(min, Value::NIL);
             }
             given.truncate(max);
         }
+        // Read again: `block_arg0` may have collected.
+        let br = self.blocks[h as usize];
         let frame = (code.nregs + code.nenv) as usize;
         self.reserve(top + frame);
         self.regs[top] = br.self_v;
@@ -1840,16 +1854,38 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn to_ary(&mut self, r: usize, top: usize) -> Result {
-        let x = self.regs[r];
-        let mid = intern("to_ary");
-        let Some(m) = self.lookup(self.class_of(x), mid) else { return Ok(self.new_array(vec![x])) };
+        match self.check_array_type(self.regs[r], top)? {
+            Some(a) => Ok(a),
+            None => Ok(self.new_array(vec![self.regs[r]])),
+        }
+    }
+
+    /// The one argument `v` (not an Array) given to a block that spreads an Array: the elements
+    /// of its `to_ary`, else itself (CRuby's vm_callee_setup_block_arg_arg0_check).
+    #[cold]
+    #[inline(never)]
+    fn block_arg0(&mut self, v: Value, top: usize) -> Result<Vec<Value>> {
+        let r = self.push_root(v);
+        let a = self.check_array_type(v, top);
+        let v = self.root(r);
+        self.pop_root();
+        Ok(match a? {
+            Some(a) => self.array(a).unwrap().clone(),
+            None => vec![v],
+        })
+    }
+
+    /// `x.to_ary` if it has one that gives an Array (`None` if not, or nil): CRuby's
+    /// rb_check_array_type of something that is not an Array.  A GC point.
+    fn check_array_type(&mut self, x: Value, top: usize) -> Result<Option<Value>> {
+        let Some(m) = self.lookup(self.class_of(x), intern("to_ary")) else { return Ok(None) };
+        let c = self.class_name(self.real_class(self.class_of(x))).to_string();
         let a = self.call(m, x, &[], NO_BLOCK, top)?;
-        let x = self.regs[r];
         match a {
-            _ if self.array(a).is_some() => Ok(a),
-            _ if a == Value::NIL => Ok(self.new_array(vec![x])),
+            _ if self.array(a).is_some() => Ok(Some(a)),
+            _ if a == Value::NIL => Ok(None),
             _ => {
-                let (c, g) = (self.class_name(self.real_class(self.class_of(x))).to_string(), crate::builtins::operand_name(self, a));
+                let g = crate::builtins::operand_name(self, a);
                 err(ClassId::TYPE_ERROR, format!("can't convert {c} into Array ({c}#to_ary gives {g})"))
             }
         }
