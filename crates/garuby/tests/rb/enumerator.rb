@@ -62,3 +62,7 @@ def gen
 end
 ge = to_enum(:gen)
 p ge.next, ge.next, ge.to_a
+p [1, 2].zip(1.step), [:a, :b, :c].zip([1].each), [1, 2].zip([3, 4], 5.times)
+e = [7, 8].each
+e.next
+p [1, 2].zip(e), e.next

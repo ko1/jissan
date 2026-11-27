@@ -430,12 +430,24 @@ module Enumerable
   end
 
   def zip(*others)
-    lists = others.map { |o| o.to_a }
+    # An Enumerator is read with `next` of a new one (it may not end, as 1.step); nil after its end.
+    lists = others.map { |o| o.is_a?(Enumerator) ? o.to_enum(:each) : o.to_a }
     a = []
     i = 0
     each do |x|
       row = [x]
-      lists.each { |l| row << l[i] }
+      lists.each do |l|
+        if l.is_a?(Enumerator)
+          v = nil
+          begin
+            v = l.next
+          rescue StopIteration
+          end
+          row << v
+        else
+          row << l[i]
+        end
+      end
       a << row
       i += 1
     end
