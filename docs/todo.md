@@ -42,7 +42,7 @@
 
 ## 表現・命令
 
-- **`opt_*` を「無くても動く」ものにする** `[P1][M]`（user 2026-11-27「YARV で opt_ は、『なくても動く』（なぜならただのメソッドだから）、というのがあります。bassan でもそうしたいな。」。決まりは CLAUDE.md の特有の注意）。lead が見たいまの状態（2026-11-27、72135bb）:
+- [x] **`opt_*` を「無くても動く」ものにする** `[P1][M]`（済み 2026-11-27、opt-1、merge 39210fd。残り: fib / tak / gcd が 1 呼び出し約 1 命令（+0.15 %）増えた（`slow_op` の send の経路のレジスタ割り当て、callgrind で `run_body` は同じ）、`send(:block_given?)` と `method(:block_given?).call` は CRuby と比べていない、`defined yield` と super の site が `--dump` で仮の名前 `:+` を出す）（user 2026-11-27「YARV で opt_ は、『なくても動く』（なぜならただのメソッドだから）、というのがあります。bassan でもそうしたいな。」。決まりは CLAUDE.md の特有の注意）。lead が見たいまの状態（2026-11-27、72135bb）:
   - 演算子の 11 命令（`plus` 〜 `neq`）と `not`: 遅い経路は `Vm::binary` が `lookup_entry` でメソッドを引いて呼ぶ（可視性・`method_missing` は core-6 / core-7 で揃えた）。ただし inline cache が無く、send と同じ経路ではない。名前に `opt_` が付いていない
   - `block_given` 命令: 受け手なし・引数なしの `block_given?` を命令にしている。`block_given?` を再定義すると CRuby と違う（下の「`block_given?` を命令にしている」と同じ）。「無くても動く」にならない
   - Integer の再定義は `integer_redefined` のフラグ 1 つ（演算子ごと・クラスごとではない。Float の速い経路を足すときに要る）
@@ -298,7 +298,7 @@
 - **`return` の orphan 判定が線形** `[P3][S][推定]`: `Vm::homes` を後ろから探す。
   `Vm::homes`（走っているメソッド・lambda の serial）を
   後ろから探す。深い再帰の中で外れた Proc の `return` は遅い。
-- **`block_given?` を命令にしている** `[P3][M][推定]`: 再定義されると CRuby と違う。
+- [x] **`block_given?` を命令にしている**（済み 2026-11-27、opt-1: `opt_block_given` と builtin `Kernel#block_given?`） `[P3][M][推定]`: 再定義されると CRuby と違う。
   受け手なし・引数なしの `block_given?` は
   `block_given` 命令にコンパイルする（再定義されると違う）。`Kernel#block_given?` を
   呼ぶ側のフレームの block を見られるようにすれば send に戻せる。
