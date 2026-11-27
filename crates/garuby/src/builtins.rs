@@ -15,6 +15,7 @@ pub fn define(vm: &mut Vm) {
     crate::proc::define(vm);
     crate::fiber::define(vm);
     crate::method::define(vm);
+    crate::structs::define(vm);
     crate::regexp_stub::define(vm);
     kernel(vm);
     classes(vm);
@@ -286,13 +287,23 @@ fn classes(vm: &mut Vm) {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         Ok(Value::bool(vm.subclass_of(vm.class_of(vm.arg(&a, 0)), c)))
     });
-    let name: Builtin = |vm, a| {
+    vm.def(module, "name", 0, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        vm.resolve_anon_name(c);
+        if vm.class_name(c).is_empty() { Ok(Value::NIL) } else { Ok(vm.new_string(vm.class_name(c).as_bytes().to_vec())) }
+    });
+    // A class with no name yet (`Struct.new(...)` before `X = `) shows as `#<Class:0x...>`.
+    let to_s: Builtin = |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        vm.resolve_anon_name(c);
+        if vm.class_name(c).is_empty() {
+            let kind = if vm.classes[c.0 as usize].is_module { "Module" } else { "Class" };
+            return Ok(vm.new_string(format!("#<{kind}:0x{:016x}>", 0x1000 + 8 * c.0 as u64).into_bytes()));
+        }
         Ok(vm.new_string(vm.class_name(c).as_bytes().to_vec()))
     };
-    vm.def(module, "name", 0, name);
-    vm.def(module, "to_s", 0, name);
-    vm.def(module, "inspect", 0, name);
+    vm.def(module, "to_s", 0, to_s);
+    vm.def(module, "inspect", 0, to_s);
     vm.def(module, "attr_reader", -1, |vm, a| attr(vm, &a, true, false));
     vm.def(module, "attr_writer", -1, |vm, a| attr(vm, &a, false, true));
     vm.def(module, "attr_accessor", -1, |vm, a| attr(vm, &a, true, true));
@@ -358,29 +369,32 @@ fn classes(vm: &mut Vm) {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         Ok(vm.classes[c.0 as usize].superclass.map_or(Value::NIL, Value::class))
     });
-    vm.def(class, "new", -1, |vm, a| {
-        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
-        let body = if vm.subclass_of(c, ClassId::EXCEPTION) {
-            Body::Exception(ExceptionData { msg: vm.class_name(c).to_string(), backtrace: Vec::new(), jump: None })
-        } else if vm.subclass_of(c, ClassId::STRING) {
-            Body::String(Vec::new())
-        } else if vm.subclass_of(c, ClassId::ARRAY) {
-            Body::Array(Vec::new())
-        } else if vm.subclass_of(c, ClassId::HASH) {
-            Body::Hash(Box::default())
-        } else if [ClassId::INTEGER, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS, ClassId::CLASS, ClassId::MODULE, ClassId::RANGE].iter().any(|&b| vm.subclass_of(c, b)) {
-            return err(ClassId::NO_METHOD_ERROR, format!("undefined method 'new' for class {}", vm.class_name(c)));
-        } else {
-            Body::Plain
-        };
-        let obj = vm.alloc(Object::new(c, body));
-        let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
-        vm.push_root(obj);
-        let r = vm.send_passing(obj, intern("initialize"), &args, &a);
-        let obj = vm.pop_root();
+    vm.def(class, "new", -1, class_new);
+}
+
+/// Class#new: an instance of the receiver, then `initialize`.
+pub(crate) fn class_new(vm: &mut Vm, a: Args) -> Result {
+    let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+    let body = if vm.subclass_of(c, ClassId::EXCEPTION) {
+        Body::Exception(ExceptionData { msg: vm.class_name(c).to_string(), backtrace: Vec::new(), jump: None })
+    } else if vm.subclass_of(c, ClassId::STRING) {
+        Body::String(Vec::new())
+    } else if vm.subclass_of(c, ClassId::ARRAY) {
+        Body::Array(Vec::new())
+    } else if vm.subclass_of(c, ClassId::HASH) {
+        Body::Hash(Box::default())
+    } else if [ClassId::INTEGER, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS, ClassId::CLASS, ClassId::MODULE, ClassId::RANGE].iter().any(|&b| vm.subclass_of(c, b)) {
+        return err(ClassId::NO_METHOD_ERROR, format!("undefined method 'new' for class {}", vm.class_name(c)));
+    } else {
+        Body::Plain
+    };
+    let obj = vm.alloc(Object::new(c, body));
+    let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+    vm.push_root(obj);
+    let r = vm.send_passing(obj, intern("initialize"), &args, &a);
+    let obj = vm.pop_root();
         r?;
         Ok(obj)
-    });
 }
 
 /// attr_reader / attr_writer / attr_accessor: of the default visibility of the caller (as `def`).

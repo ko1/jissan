@@ -1,0 +1,33 @@
+[1, 2]
+"x"
+#<struct MethodDef params=[1, 2], body=:y>
+[[1, 2], :y]
+[:params, :body]
+[:params, :body]
+true
+false
+[1, 2]
+:y
+[1, 2]
+:y
+5
+#<struct MethodDef params=[1, 2], body=5>
+#<struct MethodDef params=[1, 2], body=5>
+"MethodDef"
+#<struct MethodDef params=1, body=nil>
+struct size differs
+offset 2 too large for struct(size:2)
+offset -3 too small for struct(size:2)
+no member 'zz' in struct
+#<struct P x=1, y=2>
+[2, 4]
+[1, 2]
+#<struct K a=1, b=2>
+wrong number of arguments (given 1, expected 0)
+unknown keywords: c
+#<struct Pt x=3, y=4>
+7
+[:x, :y]
+duplicate member: a
+#<struct Outer::Inner q=1>
+"#<struct z=1>"

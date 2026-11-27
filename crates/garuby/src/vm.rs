@@ -472,6 +472,13 @@ impl<'p> Vm<'p> {
         self.globals.insert(intern("$PROGRAM_NAME"), name);
         let mut r = Ok(Value::NIL);
         for i in 0..self.units.len() {
+            // After the prelude (unit 0), before the script.
+            if i == 1 {
+                r = self.run_requires();
+                if r.is_err() {
+                    break;
+                }
+            }
             r = self.run_toplevel(self.units[i].main, 0);
             if r.is_err() {
                 break;
@@ -485,7 +492,9 @@ impl<'p> Vm<'p> {
             let files = &self.files;
             let backtrace = e.backtrace.iter().map(|p| {
                 let (file, line) = p.at;
-                format!("{}:{line}:in '{}'", files[file as usize], self.frame_label(p))
+                // Line 0: no Ruby code (the `require` of `-r`), CRuby leaves the line out.
+                let line = if line == 0 { String::new() } else { format!("{line}:") };
+                format!("{}:{line}in '{}'", files[file as usize], self.frame_label(p))
             });
             let backtrace = backtrace.collect();
             Uncaught { class, msg: e.msg, backtrace }
@@ -677,8 +686,39 @@ impl<'p> Vm<'p> {
         self.classes[m.0 as usize].superclass = Some(sup);
     }
 
+    /// A class with no name yet (`resolve_anon_name`).
+    pub(crate) fn new_anon_class(&mut self, superclass: ClassId) -> ClassId {
+        let c = ClassId(self.classes.len() as u32);
+        self.classes.push(Class { name: String::new(), superclass: Some(superclass), meta: None, is_module: false, is_singleton: false, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
+        self.add_meta(c);
+        self.link_meta(c);
+        c
+    }
+
+    /// The name of a class made without one: the first constant found that holds it (CRuby
+    /// names it at the assignment; looking here keeps that out of the constant-set path).
+    pub(crate) fn resolve_anon_name(&mut self, c: ClassId) {
+        if !self.classes[c.0 as usize].name.is_empty() {
+            return;
+        }
+        let me = Value::class(c);
+        let found = (0..self.classes.len()).find_map(|u| {
+            let k = &self.classes[u];
+            if k.is_singleton {
+                return None;
+            }
+            k.constants.iter().find(|&(_, &v)| v == me).map(|(n, _)| if u == ClassId::OBJECT.0 as usize { n.name() } else { format!("{}::{}", k.name, n.name()) })
+        });
+        if let Some(full) = found {
+            if let Some(m) = self.classes[c.0 as usize].meta {
+                self.classes[m.0 as usize].name = format!("#<Class:{full}>");
+            }
+            self.classes[c.0 as usize].name = full;
+        }
+    }
+
     /// A new class or module, the constant `name` of `under`.
-    fn new_class(&mut self, under: ClassId, name: Sym, superclass: Option<ClassId>, is_module: bool) -> ClassId {
+    pub(crate) fn new_class(&mut self, under: ClassId, name: Sym, superclass: Option<ClassId>, is_module: bool) -> ClassId {
         let c = ClassId(self.classes.len() as u32);
         let full = if under == ClassId::OBJECT { name.name() } else { format!("{}::{}", self.class_name(under), name.name()) };
         self.classes.push(Class { name: full, superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });

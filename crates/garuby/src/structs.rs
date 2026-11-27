@@ -1,0 +1,85 @@
+//! `Struct.new(:a, :b, keyword_init: ...)`: a new class (no name until a constant gets it) with
+//! accessors on the instance variables `@a`, `@b`.  The rest of Struct is in prelude.rb.
+//! The members and the `keyword_init` are the class's `@__members` and `@__kw` (a subclass reads
+//! its superclass's).  Struct.new with a block and the `Struct.new("Name")` form are not here.
+//! The instance side is struct.rb, run at the first `Struct.new`.
+
+use crate::builtins::class_new;
+use crate::insn::intern;
+use crate::value::{ClassId, Kind, Value};
+use crate::vm::{Args, Method, NO_BLOCK, Result, Visibility, Vm, err};
+
+pub fn define(vm: &mut Vm) {
+    let st = vm.new_class(ClassId::OBJECT, intern("Struct"), Some(ClassId::OBJECT), false);
+    let meta = vm.classes[st.0 as usize].meta.unwrap();
+    vm.def(meta, "new", -1, struct_new);
+    vm.def(meta, "members", 0, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        let m = class_ivar(vm, c, "@__members");
+        if m == Value::NIL {
+            return err(ClassId::NO_METHOD_ERROR, "undefined method 'members' for class Struct");
+        }
+        let elems = vm.array(m).cloned().unwrap_or_default();
+        Ok(vm.new_array(elems))
+    });
+    vm.def(meta, "keyword_init?", 0, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        Ok(class_ivar(vm, c, "@__kw"))
+    });
+}
+
+/// The ivar `name` of `c` or the nearest superclass that has it (nil if none).
+fn class_ivar(vm: &Vm, mut c: ClassId, name: &str) -> Value {
+    let name = intern(name);
+    loop {
+        if let Some(&(_, v)) = vm.classes[c.0 as usize].ivars.iter().find(|(n, _)| *n == name) {
+            return v;
+        }
+        match vm.classes[c.0 as usize].superclass {
+            Some(s) => c = s,
+            None => return Value::NIL,
+        }
+    }
+}
+
+fn struct_new(vm: &mut Vm, a: Args) -> Result {
+    let Kind::Class(recv) = vm.recv(&a).kind() else { unreachable!() };
+    // `Foo.new(1, 2)` for a struct class `Foo`: an instance.
+    if vm.classes[recv.0 as usize].superclass != Some(ClassId::OBJECT) {
+        return class_new(vm, a);
+    }
+    // The instance side (struct.rb) is compiled at the first `Struct.new`, not at every start.
+    if vm.classes[recv.0 as usize].constants.get(&intern("__Loaded")).is_none() {
+        vm.classes[recv.0 as usize].constants.insert(intern("__Loaded"), Value::TRUE);
+        crate::require::load_source(vm, "<internal:struct>", include_bytes!("struct.rb"), a.top())?;
+    }
+    if a.blk != NO_BLOCK {
+        return err(ClassId::NOT_IMPLEMENTED_ERROR, "Struct.new with a block is not implemented");
+    }
+    let mut n = a.argc;
+    let mut kw_init = Value::NIL;
+    if a.kw {
+        n -= 1;
+        let h = vm.arg(&a, n);
+        kw_init = vm.hash_get(h, Value::symbol(intern("keyword_init")), a.top())?.unwrap_or(Value::NIL);
+    }
+    let mut members = Vec::with_capacity(n);
+    for i in 0..n {
+        let m = vm.name_arg(&a, i)?;
+        if members.contains(&m) {
+            return err(ClassId::ARGUMENT_ERROR, format!("duplicate member: {}", m.name()));
+        }
+        members.push(m);
+    }
+    let c = vm.new_anon_class(recv);
+    // No collection between the allocation and the store: the Array is reachable from the class.
+    let list = vm.new_array(members.iter().map(|&m| Value::symbol(m)).collect());
+    vm.set_ivar(Value::class(c), intern("@__members"), list)?;
+    vm.set_ivar(Value::class(c), intern("@__kw"), kw_init)?;
+    for m in members {
+        let ivar = intern(&format!("@{}", m.name()));
+        vm.set_method(c, m, Method::AttrReader(ivar), Visibility::Public);
+        vm.set_method(c, intern(&format!("{}=", m.name())), Method::AttrWriter(ivar), Visibility::Public);
+    }
+    Ok(Value::class(c))
+}
