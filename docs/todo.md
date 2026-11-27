@@ -58,6 +58,8 @@
 
 ## インタプリタ
 
+- **夢の選択肢: Rust から VM を一切起動しない** `[P3][L]`（user 2026-11-27「まぁつまんなくはあるんだよね。『絶対に Rust からの VM 起動を許さない』と extreme を狙うのはアリ。だけど、ASTrust と比較しづらくなるから、いいかな。TODO に夢的選択肢としてかいておいて。」）: builtin（Rust）が Ruby のメソッドやブロックを呼び直す経路を無くす（ブロックを呼ぶもの・callback を呼ぶものを Ruby で書くか、Lua の `lua_callk` のように VM に続きを返す形にする）。そうすれば Fiber の切り替えは VM の列の入れ替えだけになり、機械スタックの切り替えも unsafe も要らない（mruby に近い作り。mruby は C 関数をまたぐ yield をエラーにしている）。採らなかった理由: ASTrust（Fiber ごとの機械スタック）と比べにくくなる。今回は saruby 式を採った（docs/current_goals.md）
+
 - **control frame stack** `[P1][L]`: Ruby の 1 呼び出しが Rust の 1 再帰で、backtrace・非局所脱出・Fiber・deopt の土台がない。
   Ruby の 1 呼び出しが Rust の 1 再帰。深さ 10,000 で
   `SystemStackError`、1 GB のスタックのスレッドで動かしている。backtrace、非局所脱出、
