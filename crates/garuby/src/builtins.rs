@@ -132,8 +132,15 @@ fn kernel(vm: &mut Vm) {
             _ => intern(&vm.str_arg(&a, 0)?),
         };
         let all = a.argc == 2 && vm.arg(&a, 1).truthy();
-        Ok(Value::bool(vm.lookup_entry(vm.class_of(vm.recv(&a)), name).is_some_and(|(_, vis, _)| all || vis == Visibility::Public)))
+        if vm.lookup_entry(vm.class_of(vm.recv(&a)), name).is_some_and(|(_, vis, _)| all || vis == Visibility::Public) {
+            return Ok(Value::TRUE);
+        }
+        // Not found or not visible: as CRuby's basic_obj_respond_to, ask respond_to_missing?.
+        let m = vm.find_method(vm.recv(&a), intern("respond_to_missing?"), false)?;
+        let r = vm.call(m, vm.recv(&a), &[Value::symbol(name), Value::bool(all)], NO_BLOCK, a.top())?;
+        Ok(Value::bool(r.truthy()))
     });
+    vm.def_private(kernel, "respond_to_missing?", 2, |_, _| Ok(Value::FALSE));
     vm.def(kernel, "to_s", 0, |vm, a| {
         let s = vm.recv(&a);
         let text = if s == vm.main { "main".to_string() } else { vm.any_to_s(s) };
