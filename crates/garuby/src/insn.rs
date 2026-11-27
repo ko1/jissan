@@ -182,10 +182,11 @@ pub enum Insn {
     NilP(Value, Value),
     /// `dst = recv.mid(args...) { block }`; `cache` is the index of its inline cache.  `vcall`:
     /// the source is a bare name, which could have been a local variable (a missing method is a
-    /// NameError).  `block` is the function of a block literal.
+    /// NameError).  `fcall`: without a receiver or with `self`, the call may call a private
+    /// method.  `block` is the function of a block literal.
     /// `splat`: the only argument is an Array whose elements are the arguments (`f(*a)`).
     /// `kw`: the last argument is the Hash of keyword arguments (`f(a, k: 1)`).
-    Send { dst: Value, recv: Value, mid: Sym, args: ArgList, cache: u32, vcall: bool, block: BlockArg, splat: bool, kw: bool },
+    Send { dst: Value, recv: Value, mid: Sym, args: ArgList, cache: u32, vcall: bool, fcall: bool, block: BlockArg, splat: bool, kw: bool },
     /// A new Array of the values in the list.
     NewArray(Value, ArgList),
     /// `*v` in a list: a new Array of the elements of `v` (an Array), `[]` for nil, else `[v]`.
@@ -372,10 +373,16 @@ impl Inst for Insn {
             Binary(op, d, a, b) => write!(f, "{d} = {} {a}, {b}", op.name()),
             Not(d, a) => write!(f, "{d} = not {a}"),
             NilP(d, a) => write!(f, "{d} = nil_p {a}"),
-            Send { dst, recv, mid, args, vcall, block, splat, kw, .. } => {
+            Send { dst, recv, mid, args, vcall, fcall, block, splat, kw, .. } => {
                 write!(f, "{dst} = send :{}, {recv}, {}{:?}{}", mid.name(), if splat { "*" } else { "" }, args.get(pool), if kw { " keywords" } else { "" })?;
                 print_block(f, block)?;
-                if vcall { f.write_str(" vcall") } else { Ok(()) }
+                if vcall {
+                    f.write_str(" vcall")
+                } else if fcall {
+                    f.write_str(" fcall")
+                } else {
+                    Ok(())
+                }
             }
             InvokeBlock(d, args, kw, splat) => write!(f, "{d} = invoke_block {}{:?}{}", if splat { "*" } else { "" }, args.get(pool), if kw { " keywords" } else { "" }),
             CheckMatch { dst, target, pattern, kind } => write!(f, "{dst} = checkmatch {target}, {pattern}, {}, array", kind.name()),

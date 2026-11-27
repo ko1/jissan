@@ -118,6 +118,8 @@ pub struct SendSite {
     pub mid: Sym,
     pub args: ArgList,
     pub vcall: bool,
+    /// The call may call a private method (`Insn::Send`'s `fcall`).
+    pub fcall: bool,
     pub block: SiteBlock,
     pub splat: bool,
     pub kw: bool,
@@ -361,14 +363,14 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
         }
         Insn::Not(d, a) => Op::Not(d.0, a.0),
         Insn::NilP(d, a) => Op::NilP(d.0, a.0),
-        Insn::Send { dst, recv, mid, args, cache, vcall, block, splat, kw } => {
-            tables.sites[cache as usize] = Some(SendSite { mid, args, vcall, block: SiteBlock::of(block), splat, kw });
+        Insn::Send { dst, recv, mid, args, cache, vcall, fcall, block, splat, kw } => {
+            tables.sites[cache as usize] = Some(SendSite { mid, args, vcall, fcall, block: SiteBlock::of(block), splat, kw });
             Op::Send(dst.0, recv.0, cache)
         }
         Insn::DefineMethod { mid, func } => Op::DefineMethod(mid, func),
         Insn::DefineSingletonMethod { obj, mid, func } => Op::DefineSingletonMethod(obj.0, mid, func),
         Insn::Super { dst, args, cache, block, splat, kw } => {
-            tables.sites[cache as usize] = Some(SendSite { mid: Sym(0), args, vcall: false, block: SiteBlock::of(block), splat, kw });
+            tables.sites[cache as usize] = Some(SendSite { mid: Sym(0), args, vcall: false, fcall: true, block: SiteBlock::of(block), splat, kw });
             Op::Super(dst.0, cache)
         }
         Insn::DefineClass { dst, name, superclass, body, module, under } => {
@@ -524,6 +526,12 @@ mod tests {
     #[test]
     fn op_is_two_words() {
         assert_eq!(std::mem::size_of::<Op>(), 16);
+    }
+
+    /// `Program::sites` is indexed on every send.
+    #[test]
+    fn send_site_is_28_bytes() {
+        assert_eq!(std::mem::size_of::<SendSite>(), 28);
     }
 
     #[test]

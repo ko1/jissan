@@ -7,13 +7,13 @@ use crate::vm::{Builtin, NO_BLOCK, Vm, err};
 
 pub fn define(vm: &mut Vm) {
     let kernel = ClassId::KERNEL;
-    vm.def(kernel, "proc", 0, |vm, a| {
+    vm.def_private(kernel, "proc", 0, |vm, a| {
         if a.blk == NO_BLOCK {
             return err(ClassId::ARGUMENT_ERROR, "tried to create Proc object without a block");
         }
         Ok(vm.block_to_proc(a.blk))
     });
-    vm.def(kernel, "lambda", 0, |vm, a| {
+    vm.def_private(kernel, "lambda", 0, |vm, a| {
         if a.blk == NO_BLOCK {
             return err(ClassId::ARGUMENT_ERROR, "tried to create Proc object without a block");
         }

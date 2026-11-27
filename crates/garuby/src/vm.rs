@@ -127,6 +127,27 @@ pub enum Method {
     AttrWriter(Sym),
     /// `undef`: the lookup stops here, as if there were no method.
     Undef,
+    /// `private :m` (and the others) in a class that inherits `m`: only the visibility is this
+    /// entry's, the method is found further on (CRuby's ZSUPER method entry).
+    ZSuper,
+}
+
+/// The visibility of a method.  Not in `Method` (nor in the inline caches): a call site caches
+/// only what it may call (`Vm::send_miss`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Visibility {
+    Public,
+    Private,
+    Protected,
+}
+
+/// What `def` without a receiver gives a method: `private` and the others without arguments set
+/// it for the rest of the class body (or the top level).
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum DefaultVisibility {
+    Of(Visibility),
+    /// `module_function`: private, and a public copy in the singleton class.
+    ModuleFunction,
 }
 
 #[derive(Clone, Copy)]
@@ -198,6 +219,11 @@ pub struct Vm<'p> {
     /// instructions send instead.
     integer_redefined: bool,
     pub(crate) methods: HashMap<(ClassId, Sym), Method>,
+    /// The visibility of the methods of `methods` that are not public.
+    pub(crate) visibility: HashMap<(ClassId, Sym), Visibility>,
+    /// The default visibility of the frames (by their home serial) that changed it, innermost
+    /// last; a class body drops the entries made while it ran.
+    default_visibility: Vec<(u64, DefaultVisibility)>,
     /// Incremented by every method definition: invalidates all inline caches.
     pub(crate) serial: u64,
     caches: Vec<Cache>,
@@ -230,6 +256,8 @@ impl<'p> Vm<'p> {
             roots: Vec::new(),
             integer_redefined: false,
             methods: HashMap::new(),
+            visibility: HashMap::new(),
+            default_visibility: Vec::new(),
             serial: 1,
             caches: vec![empty; prog.sites.len()],
             blocks: Vec::new(),
@@ -271,6 +299,12 @@ impl<'p> Vm<'p> {
         self.methods.insert((class, mid), Method::Builtin(f, arity, class, mid));
     }
 
+    /// `def` of a private builtin (Kernel#puts, ...).
+    pub fn def_private(&mut self, class: ClassId, name: &str, arity: i32, f: Builtin) {
+        self.def(class, name, arity, f);
+        self.visibility.insert((class, intern(name)), Visibility::Private);
+    }
+
     /// Runs the top level of the script `file`.
     pub fn run_main(&mut self, file: &str) -> std::result::Result<Value, Uncaught> {
         self.file = file.to_string();
@@ -286,7 +320,10 @@ impl<'p> Vm<'p> {
             self.regs[0] = self.main;
             let home = self.next_frame();
             self.homes.push(home);
+            // A `def` at the top level is private.
+            self.default_visibility.push((home, DefaultVisibility::Of(Visibility::Private)));
             r = self.run(main, 0, Frame { blk: NO_BLOCK, home, is_home: true, own: NO_BLOCK, method: None, cref: 0 });
+            self.default_visibility.clear();
             self.homes.pop();
             if r.is_err() {
                 break;
@@ -598,6 +635,12 @@ impl<'p> Vm<'p> {
         if let Some(m) = self.lookup(self.class_of(recv), mid) {
             return Ok(m);
         }
+        self.no_method(recv, mid, vcall)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn no_method<T>(&self, recv: Value, mid: Sym, vcall: bool) -> Result<T> {
         let whom = self.whom(recv);
         if vcall {
             return err(ClassId::NAME_ERROR, format!("undefined local variable or method '{}' for {whom}", mid.name()));
@@ -606,21 +649,129 @@ impl<'p> Vm<'p> {
     }
 
     /// The method `mid` of instances of `c`.
-    pub(crate) fn lookup(&self, c: ClassId, mid: Sym) -> Option<Method> {
-        let defined = |m: Method| if matches!(m, Method::Undef) { None } else { Some(m) };
+    pub(crate) fn lookup(&self, c: ClassId, mid: Sym) -> Option<Method> { self.lookup_entry(c, mid).map(|e| e.0) }
+
+    /// The method `mid` of instances of `c`, its visibility, and the class or module whose
+    /// entry gave the visibility.
+    pub(crate) fn lookup_entry(&self, c: ClassId, mid: Sym) -> Option<(Method, Visibility, ClassId)> {
+        let mut vis = None;
         let mut class = Some(c);
         while let Some(c) = class {
-            if let Some(&m) = self.methods.get(&(c, mid)) {
-                return defined(m);
-            }
-            for &i in self.classes[c.0 as usize].includes.iter().rev() {
-                if let Some(&m) = self.methods.get(&(i, mid)) {
-                    return defined(m);
+            for k in std::iter::once(c).chain(self.classes[c.0 as usize].includes.iter().rev().copied()) {
+                match self.methods.get(&(k, mid)) {
+                    None => {}
+                    Some(Method::Undef) => return None,
+                    Some(&m) => {
+                        let v = *vis.get_or_insert_with(|| (self.visibility.get(&(k, mid)).copied().unwrap_or(Visibility::Public), k));
+                        if !matches!(m, Method::ZSuper) {
+                            return Some((m, v.0, v.1));
+                        }
+                    }
                 }
             }
             class = self.classes[c.0 as usize].superclass;
         }
         None
+    }
+
+    /// The default visibility of the frame `home`.
+    pub(crate) fn default_visibility(&self, home: u64) -> DefaultVisibility {
+        self.default_visibility.iter().rev().find(|e| e.0 == home).map_or(DefaultVisibility::Of(Visibility::Public), |e| e.1)
+    }
+
+    /// `private` (and the others) without arguments, called from the frame `home`.
+    pub(crate) fn set_default_visibility(&mut self, home: u64, v: DefaultVisibility) {
+        match self.default_visibility.iter_mut().rev().find(|e| e.0 == home) {
+            Some(e) => e.1 = v,
+            None => self.default_visibility.push((home, v)),
+        }
+    }
+
+    /// The home of the frame that called the builtin running (a block's is its method's).
+    pub(crate) fn caller_home(&self) -> u64 { self.homes.last().copied().unwrap_or(0) }
+
+    /// `private :mid` (and the others) in `c`: an inherited method gets an entry of its own
+    /// (a module looks in Object too, as CRuby's rb_export_method).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn set_visibility(&mut self, c: ClassId, mid: Sym, vis: Visibility) -> Result<()> {
+        let is_module = self.classes[c.0 as usize].is_module;
+        if self.lookup(c, mid).or_else(|| if is_module { self.lookup(ClassId::OBJECT, mid) } else { None }).is_none() {
+            let what = if is_module { "module" } else { "class" };
+            return err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), self.class_name(c)));
+        }
+        if !self.methods.contains_key(&(c, mid)) {
+            self.methods.insert((c, mid), Method::ZSuper);
+        }
+        self.put_visibility(c, mid, vis);
+        self.serial += 1;
+        Ok(())
+    }
+
+    fn put_visibility(&mut self, c: ClassId, mid: Sym, vis: Visibility) {
+        if vis == Visibility::Public {
+            self.visibility.remove(&(c, mid));
+        } else {
+            self.visibility.insert((c, mid), vis);
+        }
+    }
+
+    /// The method a send site calls when its inline cache misses: a private method only
+    /// without a receiver (or with `self`), a protected one only from an instance of its
+    /// class or module (not cached: that depends on `self`).
+    #[cold]
+    #[inline(never)]
+    fn send_miss(&mut self, recv: Value, class: ClassId, site: u32, base: usize) -> Result<Method> {
+        let s = self.prog.sites[site as usize];
+        let Some((m, vis, owner)) = self.lookup_entry(class, s.mid) else { return self.no_method(recv, s.mid, s.vcall) };
+        match vis {
+            Visibility::Private if !s.fcall => return self.visibility_error(recv, s.mid, vis),
+            Visibility::Protected if !s.fcall => {
+                if !self.subclass_of(self.class_of(self.regs[base]), owner) {
+                    return self.visibility_error(recv, s.mid, vis);
+                }
+                return Ok(m);
+            }
+            _ => {}
+        }
+        self.caches[site as usize] = Cache { serial: self.serial, class, method: m };
+        Ok(m)
+    }
+
+    /// The NoMethodError of a call of a private or protected method.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn visibility_error<T>(&self, recv: Value, mid: Sym, vis: Visibility) -> Result<T> {
+        let what = if vis == Visibility::Private { "private" } else { "protected" };
+        err(ClassId::NO_METHOD_ERROR, format!("{what} method '{}' called for {}", mid.name(), self.whom(recv)))
+    }
+
+    /// `def mid` (`singleton`: `def obj.mid`) in `c`, from the frame `home`.
+    #[cold]
+    #[inline(never)]
+    fn define_method(&mut self, c: ClassId, mid: Sym, m: Method, home: u64, singleton: bool) {
+        const ALWAYS_PRIVATE: [&str; 5] = ["initialize", "initialize_copy", "initialize_clone", "initialize_dup", "respond_to_missing?"];
+        let default = if singleton { DefaultVisibility::Of(Visibility::Public) } else { self.default_visibility(home) };
+        let vis = match default {
+            _ if !singleton && ALWAYS_PRIVATE.contains(&mid.name().as_str()) => Visibility::Private,
+            DefaultVisibility::Of(v) => v,
+            DefaultVisibility::ModuleFunction => Visibility::Private,
+        };
+        self.set_method(c, mid, m, vis);
+        if default == DefaultVisibility::ModuleFunction {
+            self.module_function(c, mid, m);
+        }
+    }
+
+    /// The public copy of `m` (the method `mid` of the module `c`) in its singleton class.
+    pub(crate) fn module_function(&mut self, c: ClassId, mid: Sym, m: Method) {
+        let meta = self.classes[c.0 as usize].meta.expect("a module without a singleton class");
+        let m = match m {
+            Method::Func(id, _, mid, cref) => Method::Func(id, meta, mid, cref),
+            Method::Builtin(f, arity, _, mid) => Method::Builtin(f, arity, meta, mid),
+            m => m,
+        };
+        self.set_method(meta, mid, m, Visibility::Public);
     }
 
     #[inline]
@@ -658,13 +809,13 @@ impl<'p> Vm<'p> {
     /// `alias new old` in `c`: the method `old` as it is now (a module also finds Object's).
     #[cold]
     #[inline(never)]
-    fn alias_method(&mut self, c: ClassId, new: Sym, old: Sym) -> Result<()> {
+    pub(crate) fn alias_method(&mut self, c: ClassId, new: Sym, old: Sym) -> Result<()> {
         let is_module = self.classes[c.0 as usize].is_module;
-        let Some(m) = self.lookup(c, old).or_else(|| if is_module { self.lookup(ClassId::OBJECT, old) } else { None }) else {
+        let Some((m, vis, _)) = self.lookup_entry(c, old).or_else(|| if is_module { self.lookup_entry(ClassId::OBJECT, old) } else { None }) else {
             let what = if is_module { "module" } else { "class" };
             return err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", old.name(), self.class_name(c)));
         };
-        self.set_method(c, new, m);
+        self.set_method(c, new, m, vis);
         Ok(())
     }
 
@@ -676,13 +827,14 @@ impl<'p> Vm<'p> {
             let what = if self.classes[c.0 as usize].is_module { "module" } else { "class" };
             return err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), self.class_name(c)));
         }
-        self.set_method(c, mid, Method::Undef);
+        self.set_method(c, mid, Method::Undef, Visibility::Public);
         Ok(())
     }
 
     /// Puts `m` in the method table of `c` (invalidating the inline caches).
-    pub(crate) fn set_method(&mut self, c: ClassId, mid: Sym, m: Method) {
+    pub(crate) fn set_method(&mut self, c: ClassId, mid: Sym, m: Method, vis: Visibility) {
         self.methods.insert((c, mid), m);
+        self.put_visibility(c, mid, vis);
         self.serial += 1;
         if c == ClassId::INTEGER && BinaryOp::from_sym(mid).is_some() {
             self.integer_redefined = true;
@@ -697,8 +849,8 @@ impl<'p> Vm<'p> {
         for &c in &ancestors[after..] {
             match self.methods.get(&(c, mid)) {
                 Some(Method::Undef) => break,
+                Some(Method::ZSuper) | None => {}
                 Some(&m) => return Ok(m),
-                None => {}
             }
         }
         let whom = self.class_name(self.real_class(self.class_of(recv))).to_string();
@@ -709,7 +861,7 @@ impl<'p> Vm<'p> {
     /// cost fib about 10 instructions a call (the registers of the send path).
     #[cold]
     #[inline(never)]
-    fn defined(&self, what: DefinedType, recv: Value, name: Sym, fr: Frame) -> bool {
+    fn defined(&self, what: DefinedType, recv: Value, name: Sym, self_v: Value, fr: Frame) -> bool {
         match what {
             DefinedType::Ivar => match recv.kind() {
                 Kind::Object(_) => self.heap.get(recv).ivars.iter().any(|(n, _)| *n == name),
@@ -722,7 +874,13 @@ impl<'p> Vm<'p> {
                 Kind::Class(c) => self.ancestors(c).into_iter().any(|a| (a != ClassId::OBJECT || c == ClassId::OBJECT) && self.classes[a.0 as usize].constants.contains_key(&name)),
                 _ => false,
             },
-            DefinedType::Method | DefinedType::Func => self.lookup(self.class_of(recv), name).is_some(),
+            DefinedType::Func => self.lookup(self.class_of(recv), name).is_some(),
+            // With a receiver (`self` too): public, or protected and asked from its class.
+            DefinedType::Method => match self.lookup_entry(self.class_of(recv), name) {
+                Some((_, Visibility::Public, _)) => true,
+                Some((_, Visibility::Protected, owner)) => self.subclass_of(self.class_of(self_v), owner),
+                _ => false,
+            },
             DefinedType::Super => self.find_super(recv, fr.method).is_ok(),
             DefinedType::Cvar => self.cvar_base(fr.cref).is_ok_and(|c| self.cvar_owner(c, name).is_some()),
         }
@@ -904,7 +1062,7 @@ impl<'p> Vm<'p> {
                 self.set_ivar(self.regs[a.at], name, v)?;
                 Ok(v)
             }
-            Method::Undef => unreachable!("a call of an undefined method"),
+            Method::Undef | Method::ZSuper => unreachable!("a call of an entry that is not a method"),
         }
     }
 
@@ -1396,13 +1554,7 @@ impl<'p> Vm<'p> {
                 let class = self.class_of(r);
                 let s = prog.sites[site as usize];
                 let c = self.caches[site as usize];
-                let m = if c.serial == self.serial && c.class == class {
-                    c.method
-                } else {
-                    let m = self.find_method(r, s.mid, s.vcall)?;
-                    self.caches[site as usize] = Cache { serial: self.serial, class, method: m };
-                    m
-                };
+                let m = if c.serial == self.serial && c.class == class { c.method } else { self.send_miss(r, class, site, base)? };
                 (d, self.call_site(m, r, s.args.get(pool), s.block, NO_BLOCK, base, top, fr, s.splat, s.kw)?)
             }
             Op::Super(d, site) => {
@@ -1422,7 +1574,7 @@ impl<'p> Vm<'p> {
             }
             Op::BlockGiven(d) => (d, Value::bool(fr.blk != NO_BLOCK)),
             Op::CheckMatch(d, t, p, kind) => (d, self.check_match(kind, base + t as usize, base + p as usize, top)?),
-            Op::Defined(d, what, recv, name) => (d, Value::bool(self.defined(what, reg!(recv), name, fr))),
+            Op::Defined(d, what, recv, name) => (d, Value::bool(self.defined(what, reg!(recv), name, reg!(0), fr))),
             Op::Break(v) => return jump(true, fr.own as usize, reg!(v)),
             Op::NonlocalReturn(v) => {
                 if !self.homes.iter().rev().any(|&h| h == fr.home) {
@@ -1444,7 +1596,7 @@ impl<'p> Vm<'p> {
                     Op::DefineSingletonMethod(obj, ..) => self.singleton_class(reg!(obj))?,
                     _ => self.crefs[fr.cref as usize].0,
                 };
-                self.set_method(c, mid, Method::Func(func, c, mid, fr.cref));
+                self.define_method(c, mid, Method::Func(func, c, mid, fr.cref), fr.home, matches!(op, Op::DefineSingletonMethod(..)));
                 return Ok(());
             }
             Op::DefineClass(d, superclass, def) => {
@@ -1455,7 +1607,10 @@ impl<'p> Vm<'p> {
                 };
                 let c = if def.module { self.open_module(under, def.name)? } else { self.open_class(under, def.name, reg!(superclass))? };
                 let cref = self.cref_in(c, fr.cref);
-                (d, self.call(Method::Func(def.body, NO_CLASS, def.name, cref), Value::class(c), &[], NO_BLOCK, top)?)
+                let n = self.default_visibility.len();
+                let v = self.call(Method::Func(def.body, NO_CLASS, def.name, cref), Value::class(c), &[], NO_BLOCK, top);
+                self.default_visibility.truncate(n);
+                (d, v?)
             }
             Op::GetConstant(d, name) => (d, self.lookup_const(fr.cref, name)?),
             Op::SetMethodAlias(new, old) => {
@@ -1472,7 +1627,10 @@ impl<'p> Vm<'p> {
             Op::SingletonClass(d, target, body) => {
                 let c = self.singleton_class(reg!(target))?;
                 let cref = self.cref_in(c, fr.cref);
-                (d, self.call(Method::Func(body, NO_CLASS, Sym(0), cref), Value::class(c), &[], NO_BLOCK, top)?)
+                let n = self.default_visibility.len();
+                let v = self.call(Method::Func(body, NO_CLASS, Sym(0), cref), Value::class(c), &[], NO_BLOCK, top);
+                self.default_visibility.truncate(n);
+                (d, v?)
             }
             Op::SetConstant(name, v) => {
                 let c = self.crefs[fr.cref as usize].0;

@@ -5,7 +5,7 @@
 use crate::heap::{Body, ExceptionData, Object};
 use crate::insn::{BinaryOp, Sym, intern};
 use crate::value::{ClassId, Kind, Value, symbol_inspect};
-use crate::vm::{Args, Builtin, Method, NO_BLOCK, Result, Vm, err};
+use crate::vm::{Args, Builtin, DefaultVisibility, Method, NO_BLOCK, Result, Visibility, Vm, err};
 use std::cmp::Ordering;
 use std::io::Write;
 
@@ -22,7 +22,7 @@ pub fn define(vm: &mut Vm) {
 
 fn kernel(vm: &mut Vm) {
     let kernel = ClassId::KERNEL;
-    vm.def(kernel, "puts", -1, |vm, a| {
+    vm.def_private(kernel, "puts", -1, |vm, a| {
         if a.argc == 0 {
             writeln!(vm.out).ok();
         }
@@ -32,7 +32,7 @@ fn kernel(vm: &mut Vm) {
         }
         Ok(Value::NIL)
     });
-    vm.def(kernel, "print", -1, |vm, a| {
+    vm.def_private(kernel, "print", -1, |vm, a| {
         for i in 0..a.argc {
             let s = to_s(vm, vm.arg(&a, i), a.top())?;
             let bytes = vm.string_bytes(s).unwrap().to_vec();
@@ -40,7 +40,7 @@ fn kernel(vm: &mut Vm) {
         }
         Ok(Value::NIL)
     });
-    vm.def(kernel, "p", -1, |vm, a| {
+    vm.def_private(kernel, "p", -1, |vm, a| {
         for i in 0..a.argc {
             let s = inspect(vm, vm.arg(&a, i), a.top())?;
             let bytes = vm.string_bytes(s).unwrap().to_vec();
@@ -66,8 +66,21 @@ fn kernel(vm: &mut Vm) {
     };
     vm.def(kernel, "send", -1, send);
     vm.def(kernel, "__send__", -1, send);
-    vm.def(kernel, "public_send", -1, send);
-    vm.def(kernel, "raise", -1, |vm, a| {
+    vm.def(kernel, "public_send", -1, |vm, a| {
+        if a.argc == 0 {
+            return err(ClassId::ARGUMENT_ERROR, "no method name given");
+        }
+        let name = vm.name_arg(&a, 0)?;
+        let recv = vm.recv(&a);
+        match vm.lookup_entry(vm.class_of(recv), name) {
+            Some((_, vis @ (Visibility::Private | Visibility::Protected), _)) => vm.visibility_error(recv, name, vis),
+            _ => {
+                let args: Vec<Value> = (1..a.argc).map(|i| vm.arg(&a, i)).collect();
+                vm.send_passing(recv, name, &args, &a)
+            }
+        }
+    });
+    vm.def_private(kernel, "raise", -1, |vm, a| {
         let e = match a.argc {
             0 => return err(ClassId::RUNTIME_ERROR, ""),
             1 => {
@@ -101,12 +114,16 @@ fn kernel(vm: &mut Vm) {
         Kind::Class(c) => Ok(Value::bool(vm.real_class(vm.class_of(vm.recv(&a))) == c)),
         _ => err(ClassId::TYPE_ERROR, "class or module required"),
     });
-    vm.def(kernel, "respond_to?", 1, |vm, a| {
+    vm.def(kernel, "respond_to?", -1, |vm, a| {
+        if !(1..=2).contains(&a.argc) {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..2)", a.argc));
+        }
         let name = match vm.arg(&a, 0).kind() {
             Kind::Symbol(s) => s,
             _ => intern(&vm.str_arg(&a, 0)?),
         };
-        Ok(Value::bool(vm.lookup(vm.class_of(vm.recv(&a)), name).is_some()))
+        let all = a.argc == 2 && vm.arg(&a, 1).truthy();
+        Ok(Value::bool(vm.lookup_entry(vm.class_of(vm.recv(&a)), name).is_some_and(|(_, vis, _)| all || vis == Visibility::Public)))
     });
     vm.def(kernel, "to_s", 0, |vm, a| {
         let s = vm.recv(&a);
@@ -145,7 +162,7 @@ fn kernel(vm: &mut Vm) {
         })
         .unwrap())
     });
-    vm.def(kernel, "loop", 0, |vm, a| {
+    vm.def_private(kernel, "loop", 0, |vm, a| {
         need_block(&a, "loop")?;
         loop {
             vm.yield_block(&a, &[])?;
@@ -166,7 +183,7 @@ fn kernel(vm: &mut Vm) {
     });
 
     let object = ClassId::OBJECT;
-    vm.def(object, "initialize", 0, |_, _| Ok(Value::NIL));
+    vm.def_private(object, "initialize", 0, |_, _| Ok(Value::NIL));
     vm.def(object, "==", 1, |vm, a| equal(vm, &a));
     vm.def(object, "equal?", 1, |vm, a| Ok(Value::bool(vm.recv(&a) == vm.arg(&a, 0))));
     vm.def(object, "eql?", 1, |vm, a| Ok(Value::bool(vm.recv(&a) == vm.arg(&a, 0))));
@@ -250,9 +267,10 @@ fn classes(vm: &mut Vm) {
         for i in 0..a.argc {
             let name = vm.name_arg(&a, i)?;
             match vm.methods.get(&(c, name)) {
-                Some(Method::Undef) | None => return err(ClassId::NAME_ERROR, format!("method '{}' not defined in {}", name.name(), vm.class_name(c))),
+                Some(Method::Undef | Method::ZSuper) | None => return err(ClassId::NAME_ERROR, format!("method '{}' not defined in {}", name.name(), vm.class_name(c))),
                 Some(_) => {
                     vm.methods.remove(&(c, name));
+                    vm.visibility.remove(&(c, name));
                     vm.serial += 1;
                 }
             }
@@ -262,8 +280,36 @@ fn classes(vm: &mut Vm) {
     vm.def(module, "method_defined?", 1, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         let name = vm.name_arg(&a, 0)?;
-        Ok(Value::bool(vm.lookup(c, name).is_some()))
+        Ok(Value::bool(vm.lookup_entry(c, name).is_some_and(|(_, vis, _)| vis != Visibility::Private)))
     });
+    vm.def(module, "alias_method", 2, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        let (new, old) = (vm.name_arg(&a, 0)?, vm.name_arg(&a, 1)?);
+        vm.alias_method(c, new, old)?;
+        Ok(Value::symbol(new))
+    });
+    vm.def_private(module, "public", -1, |vm, a| visibility(vm, &a, Visibility::Public));
+    vm.def_private(module, "private", -1, |vm, a| visibility(vm, &a, Visibility::Private));
+    vm.def_private(module, "protected", -1, |vm, a| visibility(vm, &a, Visibility::Protected));
+    vm.def(module, "public_class_method", -1, |vm, a| class_method_visibility(vm, &a, Visibility::Public));
+    vm.def(module, "private_class_method", -1, |vm, a| class_method_visibility(vm, &a, Visibility::Private));
+    vm.def_private(module, "module_function", -1, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        if a.argc == 0 {
+            vm.set_default_visibility(vm.caller_home(), DefaultVisibility::ModuleFunction);
+            return Ok(Value::NIL);
+        }
+        for name in visibility_names(vm, &a)? {
+            let Some(m) = vm.lookup(c, name) else {
+                return err(ClassId::NAME_ERROR, format!("undefined method '{}' for module '{}'", name.name(), vm.class_name(c)));
+            };
+            vm.module_function(c, name, m);
+            vm.set_visibility(c, name, Visibility::Private)?;
+        }
+        Ok(visibility_result(vm, &a))
+    });
+    // A class has no `module_function`.
+    vm.methods.insert((ClassId::CLASS, intern("module_function")), Method::Undef);
 
     let class = ClassId::CLASS;
     vm.def(class, "superclass", 0, |vm, a| {
@@ -295,21 +341,81 @@ fn classes(vm: &mut Vm) {
     });
 }
 
-/// attr_reader / attr_writer / attr_accessor
+/// attr_reader / attr_writer / attr_accessor: of the default visibility of the caller (as `def`).
 fn attr(vm: &mut Vm, a: &Args, reader: bool, writer: bool) -> Result {
     let Kind::Class(c) = vm.recv(a).kind() else { unreachable!() };
+    let vis = match vm.default_visibility(vm.caller_home()) {
+        DefaultVisibility::Of(v) => v,
+        DefaultVisibility::ModuleFunction => Visibility::Private,
+    };
     for i in 0..a.argc {
         let name = vm.name_arg(a, i)?.name();
         let ivar = intern(&format!("@{name}"));
         if reader {
-            vm.methods.insert((c, intern(&name)), Method::AttrReader(ivar));
+            vm.set_method(c, intern(&name), Method::AttrReader(ivar), vis);
         }
         if writer {
-            vm.methods.insert((c, intern(&format!("{name}="))), Method::AttrWriter(ivar));
+            vm.set_method(c, intern(&format!("{name}=")), Method::AttrWriter(ivar), vis);
         }
     }
-    vm.serial += 1;
     Ok(Value::NIL)
+}
+
+/// The names `private` and the others are given: Symbols or Strings, or one Array of them.
+fn visibility_names(vm: &Vm, a: &Args) -> Result<Vec<Sym>> {
+    if a.argc == 1
+        && let Some(names) = vm.array(vm.arg(a, 0))
+    {
+        let names = names.clone();
+        return names.iter().map(|&n| name_of(vm, n)).collect();
+    }
+    (0..a.argc).map(|i| vm.name_arg(a, i)).collect()
+}
+
+fn name_of(vm: &Vm, v: Value) -> Result<Sym> {
+    match v.kind() {
+        Kind::Symbol(s) => Ok(s),
+        _ => match vm.string_bytes(v) {
+            Some(b) => Ok(intern(&String::from_utf8_lossy(b))),
+            None => err(ClassId::TYPE_ERROR, format!("{} is not a symbol nor a string", inspect_plain(vm, v))),
+        },
+    }
+}
+
+/// What `private` and the others return: nil, the name, or an Array of the names.
+fn visibility_result(vm: &mut Vm, a: &Args) -> Value {
+    match a.argc {
+        0 => Value::NIL,
+        1 => vm.arg(a, 0),
+        n => {
+            let names = (0..n).map(|i| vm.arg(a, i)).collect();
+            vm.new_array(names)
+        }
+    }
+}
+
+/// Module#public / private / protected: without arguments, the default visibility of the
+/// caller's class body; with names, of those methods.
+fn visibility(vm: &mut Vm, a: &Args, vis: Visibility) -> Result {
+    let Kind::Class(c) = vm.recv(a).kind() else { unreachable!() };
+    if a.argc == 0 {
+        vm.set_default_visibility(vm.caller_home(), DefaultVisibility::Of(vis));
+        return Ok(Value::NIL);
+    }
+    for name in visibility_names(vm, a)? {
+        vm.set_visibility(c, name, vis)?;
+    }
+    Ok(visibility_result(vm, a))
+}
+
+/// Module#public_class_method / private_class_method: the methods of the singleton class.
+fn class_method_visibility(vm: &mut Vm, a: &Args, vis: Visibility) -> Result {
+    let recv = vm.recv(a);
+    let meta = vm.singleton_class(recv)?;
+    for name in visibility_names(vm, a)? {
+        vm.set_visibility(meta, name, vis)?;
+    }
+    Ok(vm.recv(a))
 }
 
 fn integer(vm: &mut Vm) {

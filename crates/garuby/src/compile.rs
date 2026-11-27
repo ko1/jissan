@@ -139,7 +139,7 @@ pub fn compile(prelude: &ParseResult, script: &ParseResult, file: &str) -> std::
     let mut tables = Tables { sites: vec![None; c.ncaches as usize], class_defs: Vec::new() };
     let codes = funcs.iter().zip(&infos).map(|(f, i)| lower(f, i, &mut tables)).collect();
     // A send in code that nothing reaches was dropped by the builder: its site stays unused.
-    let unused = SendSite { mid: Sym(0), args: Default::default(), vcall: false, block: SiteBlock::None, splat: false, kw: false };
+    let unused = SendSite { mid: Sym(0), args: Default::default(), vcall: false, fcall: false, block: SiteBlock::None, splat: false, kw: false };
     Ok(Program { funcs, mains, files: vec!["<internal:prelude>".to_string(), file.to_string()], infos, codes, sites: tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect(), class_defs: tables.class_defs, strings: c.strings })
 }
 
@@ -947,48 +947,52 @@ impl<'a> Compiler<'a> {
             // `r[args] op= v`, `r.x op= v`, and their `||=` / `&&=`: the receiver and the
             // arguments are evaluated once.
             Kind::IndexOperatorWriteNode { receiver, arguments, block: None, binary_operator, value } => {
+                let fc = fcall(n, receiver.as_deref());
                 let r = self.opt_receiver(cx, receiver.as_deref())?;
                 let args = self.args(cx, arguments.as_deref())?;
-                let cur = self.send(cx, r, intern("[]"), &args, false, false, BlockArg::None);
+                let cur = self.send_fc(cx, r, intern("[]"), &args, fc);
                 let rhs = self.expr(cx, value)?;
                 let v = self.send(cx, cur, intern(self.name(*binary_operator)), &[rhs], true, false, BlockArg::None);
                 let mut wargs = args;
                 wargs.push(v);
-                self.send(cx, r, intern("[]="), &wargs, false, false, BlockArg::None);
+                self.send_fc(cx, r, intern("[]="), &wargs, fc);
                 Ok(v)
             }
             Kind::IndexOrWriteNode { receiver, arguments, block: None, value } | Kind::IndexAndWriteNode { receiver, arguments, block: None, value } => {
                 let and = matches!(n.kind, Kind::IndexAndWriteNode { .. });
+                let fc = fcall(n, receiver.as_deref());
                 let r = self.opt_receiver(cx, receiver.as_deref())?;
                 let args = self.args(cx, arguments.as_deref())?;
-                let cur = self.send(cx, r, intern("[]"), &args, false, false, BlockArg::None);
+                let cur = self.send_fc(cx, r, intern("[]"), &args, fc);
                 self.logical_write(cx, cur, value, and, |this, cx, v| {
                     let mut wargs = args.clone();
                     wargs.push(v);
-                    this.send(cx, r, intern("[]="), &wargs, false, false, BlockArg::None);
+                    this.send_fc(cx, r, intern("[]="), &wargs, fc);
                 })
             }
             // `r.x op= v` and the rest: `r&.x op= v` does nothing if `r` is nil.
             Kind::CallOperatorWriteNode { receiver, read_name, write_name, binary_operator, value } => {
+                let fc = fcall(n, receiver.as_deref());
                 let r = self.opt_receiver(cx, receiver.as_deref())?;
                 let (read, op, write) = (intern(self.name(*read_name)), intern(self.name(*binary_operator)), intern(self.name(*write_name)));
                 let rest = move |this: &mut Self, cx: &mut Cx<'a>| {
-                    let cur = this.send(cx, r, read, &[], false, false, BlockArg::None);
+                    let cur = this.send_fc(cx, r, read, &[], fc);
                     let rhs = this.expr(cx, value)?;
                     let v = this.send(cx, cur, op, &[rhs], true, false, BlockArg::None);
-                    this.send(cx, r, write, &[v], false, false, BlockArg::None);
+                    this.send_fc(cx, r, write, &[v], fc);
                     Ok(v)
                 };
                 if n.flags & pa::CALL_NODE_FLAGS_SAFE_NAVIGATION != 0 { self.safe_navigation(cx, r, rest) } else { rest(self, cx) }
             }
             Kind::CallOrWriteNode { receiver, read_name, write_name, value } | Kind::CallAndWriteNode { receiver, read_name, write_name, value } => {
                 let and = matches!(n.kind, Kind::CallAndWriteNode { .. });
+                let fc = fcall(n, receiver.as_deref());
                 let r = self.opt_receiver(cx, receiver.as_deref())?;
                 let (read, write) = (intern(self.name(*read_name)), intern(self.name(*write_name)));
                 let rest = move |this: &mut Self, cx: &mut Cx<'a>| {
-                    let cur = this.send(cx, r, read, &[], false, false, BlockArg::None);
+                    let cur = this.send_fc(cx, r, read, &[], fc);
                     this.logical_write(cx, cur, value, and, |this, cx, v| {
-                        this.send(cx, r, write, &[v], false, false, BlockArg::None);
+                        this.send_fc(cx, r, write, &[v], fc);
                     })
                 };
                 if n.flags & pa::CALL_NODE_FLAGS_SAFE_NAVIGATION != 0 { self.safe_navigation(cx, r, rest) } else { rest(self, cx) }
@@ -1384,8 +1388,9 @@ impl<'a> Compiler<'a> {
             None => BlockArg::None,
         };
         let name = self.name(*name);
+        let fc = fcall(n, receiver.as_deref());
         if splat || kw {
-            return Ok(self.send_full(cx, recv, intern(name), &args, false, false, block, splat, kw));
+            return Ok(self.send_full(cx, recv, intern(name), &args, false, false, block, splat, kw, fc));
         }
         if block == BlockArg::None && args.is_empty() {
             if receiver.is_some() && name == "!" {
@@ -1396,6 +1401,9 @@ impl<'a> Compiler<'a> {
             }
         }
         let vcall = n.flags & pa::CALL_NODE_FLAGS_VARIABLE_CALL != 0;
+        if fc && !(receiver.is_some() && BinaryOp::from_sym(intern(name)).is_some()) {
+            return Ok(self.send_full(cx, recv, intern(name), &args, false, vcall, block, false, false, true));
+        }
         Ok(self.send(cx, recv, intern(name), &args, receiver.is_some(), vcall, block))
     }
 
@@ -1639,13 +1647,16 @@ impl<'a> Compiler<'a> {
     /// `recv.mid(args) { block }`; `binop`: an operator with its own instruction may use it.
     #[allow(clippy::too_many_arguments)]
     fn send(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], binop: bool, vcall: bool, block: BlockArg) -> Value {
-        self.send_full(cx, recv, mid, args, binop, vcall, block, false, false)
+        self.send_full(cx, recv, mid, args, binop, vcall, block, false, false, false)
     }
 
+    /// A send without a block; `fcall`: as `Insn::Send`'s.
+    fn send_fc(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], fcall: bool) -> Value { self.send_full(cx, recv, mid, args, false, false, BlockArg::None, false, false, fcall) }
+
     /// `send`; `splat`: `args` is one Array whose elements are the arguments; `kw`: the last
-    /// argument is the Hash of keyword arguments.
+    /// argument is the Hash of keyword arguments; `fcall`: as `Insn::Send`'s.
     #[allow(clippy::too_many_arguments)]
-    fn send_full(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], binop: bool, vcall: bool, block: BlockArg, splat: bool, kw: bool) -> Value {
+    fn send_full(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], binop: bool, vcall: bool, block: BlockArg, splat: bool, kw: bool, fcall: bool) -> Value {
         if binop && block == BlockArg::None && args.len() == 1 && let Some(op) = BinaryOp::from_sym(mid) {
             let (a, b) = (recv, args[0]);
             return cx.ins(|d| Insn::Binary(op, d, a, b));
@@ -1653,7 +1664,8 @@ impl<'a> Compiler<'a> {
         let args = cx.b.list(args);
         let cache = self.ncaches;
         self.ncaches += 1;
-        cx.ins(|dst| Insn::Send { dst, recv, mid, args, cache, vcall, block, splat, kw })
+        let fcall = fcall || vcall;
+        cx.ins(|dst| Insn::Send { dst, recv, mid, args, cache, vcall, fcall, block, splat, kw })
     }
 
     fn and_or(&mut self, cx: &mut Cx<'a>, left: &'a Node, right: &'a Node, and: bool) -> Result<Value> {
@@ -1909,6 +1921,10 @@ impl<'a> Compiler<'a> {
         Ok(cx.b.use_var(tmp))
     }
 }
+
+/// A call (`n`, of receiver `receiver`) that may call private methods: without a receiver, or
+/// with `self` (prism's IGNORE_VISIBILITY).
+fn fcall(n: &Node, receiver: Option<&Node>) -> bool { receiver.is_none() || n.flags & pa::CALL_NODE_FLAGS_IGNORE_VISIBILITY != 0 }
 
 /// The arguments end with `...`.
 fn forwards(a: Option<&Node>) -> bool { matches!(a, Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) if matches!(arguments.last(), Some(Node { kind: Kind::ForwardingArgumentsNode, .. }))) }
