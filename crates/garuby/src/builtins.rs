@@ -262,7 +262,7 @@ fn classes(vm: &mut Vm) {
                 _ => return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Module)", operand_name(vm, m))),
             }
         }
-        vm.serial += 1;
+        vm.methods_changed(None);
         Ok(vm.recv(&a))
     });
     vm.def(module, "include?", 1, |vm, a| {
@@ -300,7 +300,7 @@ fn classes(vm: &mut Vm) {
                 Some(_) => {
                     vm.methods.remove(&(c, name));
                     vm.visibility.remove(&(c, name));
-                    vm.serial += 1;
+                    vm.methods_changed(Some(name));
                 }
             }
         }

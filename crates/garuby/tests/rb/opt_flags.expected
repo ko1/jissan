@@ -1,0 +1,27 @@
+[9, 5, 14, 3, 1, false, false, true, true, false, true]
+[9, :minus, 14, 3, 1, false, false, true, true, false, true]
+[9, 5, 14, 3, 1, false, false, true, true, false, true]
+"undefined method '<' for an instance of Integer"
+true
+true
+true
+false
+false
+true
+false
+false
+true
+true
+:m_not
+true
+true
+:m_not
+:false_not
+true
+:object_neq
+:object_neq
+:object_neq
+"private method '+' called for an instance of Float"
+2.5
+5
+0

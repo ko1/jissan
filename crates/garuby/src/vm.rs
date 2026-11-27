@@ -221,6 +221,17 @@ pub struct Class {
 /// A lexical scope: an index into `Vm::crefs`; 0 is the top level (Object).
 pub type Cref = u32;
 
+/// The classes whose basic operators `Vm::redefined` follows, by bit (YARV's
+/// `*_REDEFINED_OP_FLAG`; String, Array, Hash and Symbol for the `opt_*` ops to come).
+const BOP_CLASSES: [ClassId; 9] = [ClassId::INTEGER, ClassId::FLOAT, ClassId::STRING, ClassId::ARRAY, ClassId::HASH, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS];
+const INTEGER_FLAG: u16 = 1;
+/// The operators of `Vm::redefined`: those of `BinaryOp` (by `as usize`), then `!`.
+const BOP_NOT: usize = BinaryOp::ALL.len();
+const NBOPS: usize = BOP_NOT + 1;
+
+/// The bit of `c` in `Vm::redefined` (0 for a class it does not follow).
+fn bop_flag(c: ClassId) -> u16 { BOP_CLASSES.iter().position(|&k| k == c).map_or(0, |i| 1 << i) }
+
 /// The most frames on the control frame stack (builtins' too): more is a SystemStackError.
 const MAX_FRAMES: usize = 10_000;
 
@@ -264,9 +275,9 @@ pub struct Vm<'p> {
     pub(crate) main: Value,
     /// Values a builtin keeps across a call that may collect (push, read with `root`, pop).
     pub(crate) roots: Vec<Value>,
-    /// A method of Integer that an operator instruction handles itself was redefined: the
-    /// instructions send instead.
-    integer_redefined: bool,
+    /// YARV's `ruby_vm_redefined_flag`: for each operator an `opt_*` op may do itself (`BOP_*`),
+    /// the bits (`*_FLAG`) of the classes whose instances do not find the builtin method.
+    redefined: [u16; NBOPS],
     pub(crate) methods: HashMap<(ClassId, Sym), Method>,
     /// The visibility of the methods of `methods` that are not public.
     pub(crate) visibility: HashMap<(ClassId, Sym), Visibility>,
@@ -309,7 +320,7 @@ impl<'p> Vm<'p> {
             globals: HashMap::new(),
             main: Value::NIL,
             roots: Vec::new(),
-            integer_redefined: false,
+            redefined: [0; NBOPS],
             methods: HashMap::new(),
             visibility: HashMap::new(),
             default_visibility: Vec::new(),
@@ -346,6 +357,7 @@ impl<'p> Vm<'p> {
         vm.classes[ClassId::OBJECT.0 as usize].includes.push(ClassId::KERNEL);
         vm.main = vm.alloc(Object::new(ClassId::OBJECT, Body::Plain));
         crate::builtins::define(&mut vm);
+        vm.update_redefined();
         vm
     }
 
@@ -799,11 +811,8 @@ impl<'p> Vm<'p> {
             self.methods.insert((c, mid), Method::ZSuper);
         }
         self.put_visibility(c, mid, vis);
-        self.serial += 1;
-        // The operator instructions check the visibility only when they send.
-        if c == ClassId::INTEGER && BinaryOp::from_sym(mid).is_some() {
-            self.integer_redefined = true;
-        }
+        // The fast paths of the `opt_*` ops do not check the visibility.
+        self.methods_changed(Some(mid));
         Ok(())
     }
 
@@ -944,10 +953,35 @@ impl<'p> Vm<'p> {
     pub(crate) fn set_method(&mut self, c: ClassId, mid: Sym, m: Method, vis: Visibility) {
         self.methods.insert((c, mid), m);
         self.put_visibility(c, mid, vis);
+        self.methods_changed(Some(mid));
+    }
+
+    /// A method table changed (the entry `mid`; None: any, as an `include`): invalidates the
+    /// inline caches and, for an operator of `redefined`, updates it.
+    pub(crate) fn methods_changed(&mut self, mid: Option<Sym>) {
         self.serial += 1;
-        if c == ClassId::INTEGER && BinaryOp::from_sym(mid).is_some() {
-            self.integer_redefined = true;
+        if mid.is_none_or(|m| m.0 < NBOPS as u32) {
+            self.update_redefined();
         }
+    }
+
+    /// Recomputes `redefined`: a class's bit is clear when its instances find a builtin method of
+    /// that name, public (only aliasing could make another builtin's entry of the name).  Unlike
+    /// YARV's flags, a bit clears again when the redefinition goes (`remove_method`).
+    #[cold]
+    #[inline(never)]
+    fn update_redefined(&mut self) {
+        for (i, mid) in BinaryOp::ALL.iter().map(|op| op.sym()).chain([NOT]).enumerate() {
+            let mut bits = 0;
+            for (j, &c) in BOP_CLASSES.iter().enumerate() {
+                if !matches!(self.lookup_entry(c, mid), Some((Method::Builtin(_, _, _, m), Visibility::Public, _)) if m == mid) {
+                    bits |= 1 << j;
+                }
+            }
+            self.redefined[i] = bits;
+        }
+        // The builtin `!=` is Object's, which sends `==`.
+        self.redefined[BinaryOp::Neq as usize] |= self.redefined[BinaryOp::Eq as usize];
     }
 
     /// The method `super` in `method` (owner, name) calls on `recv` (`Method::Missing` if none).
@@ -1624,9 +1658,9 @@ impl<'p> Vm<'p> {
         }
         // A binary operator on two Fixnums; anything else goes to `slow_op`.
         macro_rules! binop {
-            ($d:expr, $a:expr, $b:expr, |$x:ident, $y:ident| $fast:expr) => {{
+            ($op:ident, $d:expr, $a:expr, $b:expr, |$x:ident, $y:ident| $fast:expr) => {{
                 let ($x, $y) = (reg!($a), reg!($b));
-                if $x.both_fixnum($y) && !self.integer_redefined && let Some(v) = $fast {
+                if $x.both_fixnum($y) && self.redefined[BinaryOp::$op as usize] & INTEGER_FLAG == 0 && let Some(v) = $fast {
                     reg!($d) = v;
                     continue;
                 }
@@ -1662,17 +1696,17 @@ impl<'p> Vm<'p> {
                     reload!();
                     continue;
                 }
-                Op::OptPlus(d, a, b, _) => binop!(d, a, b, |x, y| x.fix_add(y)),
-                Op::OptMinus(d, a, b, _) => binop!(d, a, b, |x, y| x.fix_sub(y)),
-                Op::OptMult(d, a, b, _) => binop!(d, a, b, |x, y| x.fix_mul(y)),
-                Op::OptDiv(d, a, b, _) => binop!(d, a, b, |x, y| x.fix_div(y)),
-                Op::OptMod(d, a, b, _) => binop!(d, a, b, |x, y| x.fix_mod(y)),
-                Op::OptLt(d, a, b, _) => binop!(d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_lt()))),
-                Op::OptLe(d, a, b, _) => binop!(d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_le()))),
-                Op::OptGt(d, a, b, _) => binop!(d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_gt()))),
-                Op::OptGe(d, a, b, _) => binop!(d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_ge()))),
-                Op::OptEq(d, a, b, _) => binop!(d, a, b, |x, y| Some(Value::bool(x == y))),
-                Op::OptNeq(d, a, b, _) => binop!(d, a, b, |x, y| Some(Value::bool(x != y))),
+                Op::OptPlus(d, a, b, _) => binop!(Plus, d, a, b, |x, y| x.fix_add(y)),
+                Op::OptMinus(d, a, b, _) => binop!(Minus, d, a, b, |x, y| x.fix_sub(y)),
+                Op::OptMult(d, a, b, _) => binop!(Mult, d, a, b, |x, y| x.fix_mul(y)),
+                Op::OptDiv(d, a, b, _) => binop!(Div, d, a, b, |x, y| x.fix_div(y)),
+                Op::OptMod(d, a, b, _) => binop!(Mod, d, a, b, |x, y| x.fix_mod(y)),
+                Op::OptLt(d, a, b, _) => binop!(Lt, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_lt()))),
+                Op::OptLe(d, a, b, _) => binop!(Le, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_le()))),
+                Op::OptGt(d, a, b, _) => binop!(Gt, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_gt()))),
+                Op::OptGe(d, a, b, _) => binop!(Ge, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_ge()))),
+                Op::OptEq(d, a, b, _) => binop!(Eq, d, a, b, |x, y| Some(Value::bool(x == y))),
+                Op::OptNeq(d, a, b, _) => binop!(Neq, d, a, b, |x, y| Some(Value::bool(x != y))),
                 Op::GetLocal(d, e, p) => {
                     let e = self.env_at(reg!(e), p >> 24);
                     reg!(d) = self.env_vars(e)[(p & 0xff_ffff) as usize];
@@ -2089,6 +2123,11 @@ impl<'p> Vm<'p> {
             _ => unreachable!("not an opt_* op"),
         };
         let r = self.regs[base + recv as usize];
+        let not_flag = if matches!(op, Op::OptNot(..)) { bop_flag(self.class_of(r)) } else { 0 };
+        if not_flag != 0 && self.redefined[BOP_NOT] & not_flag == 0 {
+            self.regs[base + d as usize] = Value::bool(!r.truthy());
+            return Ok(false);
+        }
         let m = self.site_method(r, site, base);
         if matches!(op, Op::OptNot(..)) && matches!(m, Method::Builtin(_, _, ClassId::OBJECT, NOT)) {
             self.regs[base + d as usize] = Value::bool(!r.truthy());
