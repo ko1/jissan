@@ -177,8 +177,9 @@ pub enum Visibility {
 
 /// Why a call found no method it may call, so that it calls `method_missing` (CRuby's
 /// `enum method_missing_reason`); the default `method_missing` words its error by it.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Missing {
+    #[default]
     NoEntry,
     /// A bare name (`foo`): a NameError.
     Vcall,
@@ -279,6 +280,17 @@ pub(crate) struct Ctx {
     /// a nested `run` may start (0: no limit).
     native_base: usize,
     native_limit: usize,
+    /// Why the last call that called `method_missing` did (CRuby keeps it in the execution
+    /// context too): what the default one, reached by `super`, raises.
+    pub(crate) missing_reason: Missing,
+    /// `$!`: the exception of the innermost `rescue` clause running, or nil (not in
+    /// `Vm::globals`; CRuby keeps it in the execution context too).
+    errinfo: Value,
+    /// The objects that `inspect`, `==`, `hash`, ... are walking (builtins.rs `rec_enter`), in
+    /// the order of the Rust frames that do: those are on this context's native stack.
+    pub(crate) walking: std::cell::RefCell<Vec<(crate::builtins::Rec, u64, u64)>>,
+    /// A `hash` walk met a recursion (for its outermost call).
+    pub(crate) hash_recursed: std::cell::Cell<bool>,
 }
 
 impl Ctx {
@@ -309,9 +321,10 @@ pub struct Vm<'p> {
     pub(crate) methods: HashMap<(ClassId, Sym), Method>,
     /// The visibility of the methods of `methods` that are not public.
     pub(crate) visibility: HashMap<(ClassId, Sym), Visibility>,
-    /// The default visibility of the frames (by their home serial) that changed it, innermost
-    /// last; a class body drops the entries made while it ran.
-    default_visibility: Vec<(u64, DefaultVisibility)>,
+    /// The default visibility of the frames (by their home serial) that changed it, and the
+    /// fiber that did, innermost last; a class body drops the entries made while it ran.  Not
+    /// in `Ctx`: a block run in another fiber sees its frame's (as CRuby's, which is the cref's).
+    default_visibility: Vec<(u64, DefaultVisibility, usize)>,
     /// Incremented by every method definition: invalidates all inline caches.
     pub(crate) serial: u64,
     caches: Vec<Cache>,
@@ -319,9 +332,7 @@ pub struct Vm<'p> {
     frame_serial: u64,
     raise_sym: Sym,
     missing_sym: Sym,
-    /// Why the last call that called `method_missing` did (CRuby keeps it in the execution
-    /// context too): what the default one, reached by `super`, raises.
-    pub(crate) missing_reason: Missing,
+    errinfo_sym: Sym,
     scratch: Vec<Value>,
     pub(crate) out: Box<dyn Write>,
 }
@@ -349,7 +360,7 @@ impl<'p> Vm<'p> {
             frame_serial: 0,
             raise_sym: intern("raise"),
             missing_sym: intern("method_missing"),
-            missing_reason: Missing::NoEntry,
+            errinfo_sym: crate::compile::errinfo_sym(),
             scratch: Vec::new(),
             out,
         };
@@ -407,7 +418,7 @@ impl<'p> Vm<'p> {
             self.ec.regs[0] = self.main;
             let home = self.next_frame();
             // A `def` at the top level is private.
-            self.default_visibility.push((home, DefaultVisibility::Of(Visibility::Private)));
+            self.default_visibility.push((home, DefaultVisibility::Of(Visibility::Private), 0));
             self.ec.frames.push(Frame { func: main, base: 0, pc: 0, dst: 0, blk: NO_BLOCK, own: NO_BLOCK, cref: 0, flags: ENTRY | IS_HOME, method: (NO_CLASS, Sym(0)), home });
             r = self.run();
             self.default_visibility.clear();
@@ -485,6 +496,7 @@ impl<'p> Vm<'p> {
             for v in ec.regs[..ec.sp].iter_mut().chain(ec.roots.iter_mut()) {
                 c.forward(v);
             }
+            c.forward(&mut ec.errinfo);
             for b in &mut ec.blocks {
                 c.forward(&mut b.self_v);
                 c.forward(&mut b.env);
@@ -499,6 +511,7 @@ impl<'p> Vm<'p> {
         for v in self.globals.values_mut().chain(self.ec.roots.iter_mut()) {
             c.forward(v);
         }
+        c.forward(&mut self.ec.errinfo);
         for class in &mut self.classes {
             for (_, v) in class.ivars.iter_mut().chain(class.cvars.iter_mut()) {
                 c.forward(v);
@@ -771,7 +784,7 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn method_missing(&mut self, recv: Value, mid: Sym, args: &[Value], blk: Blk, kw: bool, top: usize, why: Missing) -> Result {
-        self.missing_reason = why;
+        self.ec.missing_reason = why;
         let mm = self.missing_sym;
         match self.lookup(self.class_of(recv), mm) {
             Some(m) if mid != mm && !matches!(m, Method::Builtin(_, _, ClassId::KERNEL, s) if s == mm) => {
@@ -819,8 +832,17 @@ impl<'p> Vm<'p> {
     pub(crate) fn set_default_visibility(&mut self, home: u64, v: DefaultVisibility) {
         match self.default_visibility.iter_mut().rev().find(|e| e.0 == home) {
             Some(e) => e.1 = v,
-            None => self.default_visibility.push((home, v)),
+            None => self.default_visibility.push((home, v, self.fibers.current())),
         }
+    }
+
+    /// A class body ended: drops the default visibilities of the frames made since the frame
+    /// serial was `since`.  Only those this fiber made: a class body may be suspended in another.
+    #[cold]
+    #[inline(never)]
+    fn end_default_visibility(&mut self, since: u64) {
+        let cur = self.fibers.current();
+        self.default_visibility.retain(|e| e.0 <= since || e.2 != cur);
     }
 
     /// `Kernel#block_given?`: the Ruby frame nearest below the builtin running was given a block
@@ -1163,7 +1185,7 @@ impl<'p> Vm<'p> {
     }
 
     /// `$!`: the exception of the innermost `rescue` clause running, or nil.
-    pub(crate) fn errinfo(&self) -> Value { self.globals.get(&crate::compile::errinfo_sym()).copied().unwrap_or(Value::NIL) }
+    pub(crate) fn errinfo(&self) -> Value { self.ec.errinfo }
 
     /// What `raise v` raises: an exception object.
     pub(crate) fn error_from(&self, v: Value) -> Box<RubyError> {
@@ -1947,9 +1969,9 @@ impl<'p> Vm<'p> {
                 };
                 let c = if def.module { self.open_module(under, def.name)? } else { self.open_class(under, def.name, reg!(superclass))? };
                 let cref = self.cref_in(c, self.cur().cref);
-                let n = self.default_visibility.len();
+                let since = self.frame_serial;
                 let v = self.call(Method::Func(def.body, NO_CLASS, def.name, cref), Value::class(c), &[], NO_BLOCK, top);
-                self.default_visibility.truncate(n);
+                self.end_default_visibility(since);
                 (d, v?)
             }
             Op::GetConstant(d, name) => (d, self.lookup_const(self.cur().cref, name)?),
@@ -1967,9 +1989,9 @@ impl<'p> Vm<'p> {
             Op::SingletonClass(d, target, body) => {
                 let c = self.singleton_class(reg!(target))?;
                 let cref = self.cref_in(c, self.cur().cref);
-                let n = self.default_visibility.len();
+                let since = self.frame_serial;
                 let v = self.call(Method::Func(body, NO_CLASS, Sym(0), cref), Value::class(c), &[], NO_BLOCK, top);
-                self.default_visibility.truncate(n);
+                self.end_default_visibility(since);
                 (d, v?)
             }
             Op::SetConstant(name, v) => {
@@ -1990,7 +2012,12 @@ impl<'p> Vm<'p> {
                 self.classes[c.0 as usize].constants.insert(name, reg!(v));
                 return Ok(false);
             }
+            Op::GetGlobal(d, name) if name == self.errinfo_sym => (d, self.ec.errinfo),
             Op::GetGlobal(d, name) => (d, self.globals.get(&name).copied().unwrap_or(Value::NIL)),
+            Op::SetGlobal(name, v) if name == self.errinfo_sym => {
+                self.ec.errinfo = reg!(v);
+                return Ok(false);
+            }
             Op::SetGlobal(name, v) => {
                 self.globals.insert(name, reg!(v));
                 return Ok(false);

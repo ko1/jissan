@@ -97,7 +97,7 @@ fn kernel(vm: &mut Vm) {
         let Kind::Symbol(name) = vm.arg(&a, 0).kind() else {
             return err(ClassId::ARGUMENT_ERROR, format!("method name must be a Symbol but {} is given", vm.class_name(vm.real_class(vm.class_of(vm.arg(&a, 0))))));
         };
-        vm.missing_error(vm.recv(&a), name, vm.missing_reason)
+        vm.missing_error(vm.recv(&a), name, vm.ec.missing_reason)
     });
     vm.def_private(kernel, "raise", -1, |vm, a| {
         let e = match a.argc {
@@ -1173,7 +1173,7 @@ fn puts(vm: &mut Vm, x: Value, top: usize) -> Result<()> {
             i += 1;
         };
         vm.pop_root();
-        rec_leave();
+        rec_leave(vm);
         return r;
     }
     let s = to_s(vm, x, top)?;
@@ -1223,14 +1223,14 @@ fn object_inspect(vm: &mut Vm, v: Value, top: usize) -> Result<String> {
             Ok(s) => s,
             Err(e) => {
                 vm.pop_root();
-                rec_leave();
+                rec_leave(vm);
                 return Err(e);
             }
         };
         parts.push(format!("{}={}", n.name(), String::from_utf8_lossy(vm.string_bytes(s).unwrap())));
     }
     vm.pop_root();
-    rec_leave();
+    rec_leave(vm);
     Ok(format!("#<{class} {}>", parts.join(", ")))
 }
 
@@ -1374,27 +1374,24 @@ pub(crate) enum Rec {
     Hash,
 }
 
-thread_local! {
-    // Object ids (heap.rs: they do not change when objects move), not Values.
-    static WALKING: std::cell::RefCell<Vec<(Rec, u64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
-    static HASH_RECURSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
+// The walks are in the execution context (`Ctx::walking`: a fiber has its own, as its Rust
+// frames are on its own native stack), by object id (heap.rs: ids do not change when objects
+// move), not by Value.
 
 fn oid(vm: &Vm, v: Value) -> u64 { if v.is_object() { vm.heap.get(v).id } else { 0 } }
 
 /// True if `op` is already walking `x` (with `y`); else records it, and the caller calls `rec_leave`.
 pub(crate) fn rec_enter(vm: &Vm, op: Rec, x: Value, y: Value) -> bool {
     let key = (op, oid(vm, x), oid(vm, y));
-    WALKING.with_borrow_mut(|w| {
-        if w.contains(&key) {
-            return true;
-        }
-        w.push(key);
-        false
-    })
+    let mut w = vm.ec.walking.borrow_mut();
+    if w.contains(&key) {
+        return true;
+    }
+    w.push(key);
+    false
 }
 
-pub(crate) fn rec_leave() { WALKING.with_borrow_mut(|w| w.pop()); }
+pub(crate) fn rec_leave(vm: &Vm) { vm.ec.walking.borrow_mut().pop(); }
 
 /// The hash of an Array as in CRuby's `rb_exec_recursive_outer`: the outermost call gives a
 /// fixed value if the structure is recursive anywhere.
@@ -1406,19 +1403,18 @@ pub(crate) enum HashWalk {
 
 pub(crate) fn hash_rec_enter(vm: &Vm, x: Value) -> HashWalk {
     let id = oid(vm, x);
-    WALKING.with_borrow_mut(|w| {
-        let outermost = !w.iter().any(|e| e.0 == Rec::Hash);
-        if w.contains(&(Rec::Hash, id, 0)) {
-            HASH_RECURSED.set(true);
-            return HashWalk::Recursed;
-        }
-        w.push((Rec::Hash, id, 0));
-        if outermost { HashWalk::Outermost } else { HashWalk::Inner }
-    })
+    let mut w = vm.ec.walking.borrow_mut();
+    let outermost = !w.iter().any(|e| e.0 == Rec::Hash);
+    if w.contains(&(Rec::Hash, id, 0)) {
+        vm.ec.hash_recursed.set(true);
+        return HashWalk::Recursed;
+    }
+    w.push((Rec::Hash, id, 0));
+    if outermost { HashWalk::Outermost } else { HashWalk::Inner }
 }
 
 /// Leaves; for the outermost call, true if a recursion was met below it.
-pub(crate) fn hash_rec_leave(outermost: bool) -> bool {
-    WALKING.with_borrow_mut(|w| w.pop());
-    outermost && HASH_RECURSED.replace(false)
+pub(crate) fn hash_rec_leave(vm: &Vm, outermost: bool) -> bool {
+    vm.ec.walking.borrow_mut().pop();
+    outermost && vm.ec.hash_recursed.replace(false)
 }

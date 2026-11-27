@@ -78,6 +78,9 @@ impl Fibers<'_> {
         self.xfer_err = None;
     }
 
+    /// The index of the fiber running.
+    pub(crate) fn current(&self) -> usize { self.cur }
+
     /// The contexts that do not run.
     pub(crate) fn contexts(&mut self) -> impl Iterator<Item = &mut Ctx> { self.list.iter_mut().map(|f| &mut f.ec) }
 

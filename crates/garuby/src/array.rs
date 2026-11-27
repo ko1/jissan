@@ -263,7 +263,7 @@ fn array(vm: &mut Vm) {
             return Ok(vm.new_string(b"[...]".to_vec()));
         }
         let r = inspect_elements(vm, a);
-        rec_leave();
+        rec_leave(vm);
         r
     };
     vm.def(class, "inspect", 0, inspect);
@@ -284,7 +284,7 @@ fn array(vm: &mut Vm) {
             return Ok(Value::TRUE);
         }
         let r = equal_elements(vm, a);
-        rec_leave();
+        rec_leave(vm);
         r
     });
     vm.def(class, "eql?", 1, |vm, a| {
@@ -649,7 +649,7 @@ fn join_into(vm: &mut Vm, arr: Value, sep: &[u8], top: usize, out: &mut Vec<u8>)
                 break err(ClassId::ARGUMENT_ERROR, "recursive array join");
             }
             let nested = join_into(vm, x, sep, top, out);
-            rec_leave();
+            rec_leave(vm);
             if let Err(e) = nested {
                 break Err(e);
             }

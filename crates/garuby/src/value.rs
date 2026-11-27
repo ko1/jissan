@@ -8,6 +8,10 @@ use crate::insn::Sym;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Value(u64);
 
+impl Default for Value {
+    fn default() -> Self { Value::NIL }
+}
+
 /// An index into the VM's class table.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct ClassId(pub u32);

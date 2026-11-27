@@ -132,7 +132,7 @@ impl Vm<'_> {
                 return Ok(mix(0));
             }
             let result = self.array_hash(k, top);
-            let recursed = hash_rec_leave(matches!(walk, HashWalk::Outermost));
+            let recursed = hash_rec_leave(self, matches!(walk, HashWalk::Outermost));
             return if recursed { Ok(mix(0)) } else { result };
         }
         self.key_hash_other(k, top)
@@ -205,7 +205,7 @@ impl Vm<'_> {
             }
             self.pop_root();
             self.pop_root();
-            rec_leave();
+            rec_leave(self);
             return result;
         }
         match self.lookup(self.class_of(a), intern("eql?")) {
@@ -422,7 +422,7 @@ pub fn define(vm: &mut Vm) {
             return Ok(vm.new_string(b"{...}".to_vec()));
         }
         let r = inspect_entries(vm, a);
-        rec_leave();
+        rec_leave(vm);
         r
     };
     vm.def(class, "inspect", 0, inspect);
@@ -441,7 +441,7 @@ pub fn define(vm: &mut Vm) {
             return Ok(Value::TRUE);
         }
         let r = equal_entries(vm, a);
-        rec_leave();
+        rec_leave(vm);
         r
     });
     let dup: Builtin = |vm, a| {
