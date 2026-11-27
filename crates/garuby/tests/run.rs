@@ -137,6 +137,18 @@ fn include_dirs() {
     assert_eq!(String::from_utf8(o.stdout).unwrap(), ":before_return\ntrue\ntrue\n\"./y\"\ntrue\n", "{}", String::from_utf8_lossy(&o.stderr));
 }
 
+/// `-r lib` (and `-rlib`) require before the script, in order, once each; a missing one ends the
+/// process with the LoadError.  The expected values are CRuby's.
+#[test]
+fn require_option() {
+    let run = |args: &[&str]| output(Command::new(env!("CARGO_BIN_EXE_garuby")).args(args).current_dir(env!("CARGO_MANIFEST_DIR")));
+    let o = run(&["-I", "tests/rb/require", "-rret", "-r", "ret", "-e", "p $LOADED_FEATURES.count { |f| f.end_with?('/ret.rb') }"]);
+    assert_eq!(String::from_utf8(o.stdout).unwrap(), ":before_return\n1\n", "{}", String::from_utf8_lossy(&o.stderr));
+    let o = run(&["-rnonexistent_zz", "-e", "p 1"]);
+    let (out, err) = (String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap());
+    assert!(!o.status.success() && out.is_empty() && err == "-e:in 'Kernel#require': cannot load such file -- nonexistent_zz (LoadError)\n", "{out}{err}");
+}
+
 /// What follows the script's path (or the -e source) is ARGV, options included; the options
 /// before it are garuby's.  The expected values are CRuby's.
 #[test]

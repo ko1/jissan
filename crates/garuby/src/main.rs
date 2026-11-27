@@ -2,7 +2,7 @@ use garuby::{compile, prism, vm};
 use std::os::unix::ffi::OsStringExt;
 use std::process::exit;
 
-const USAGE: &str = "usage: garuby [--dump | --dump-code] [--no-opt] [-I DIR]... (FILE | -e SOURCE) [ARGUMENT...]\n  -I DIR       put DIR before the others in $LOAD_PATH (as CRuby: -IDIR too, several in order)\n  --dump       print the BASSAN code instead of running it\n  --dump-code  print the linear code the interpreter runs\n  --no-opt     compile without the opt_* instructions: their sends instead (also GARUBY_NO_OPT=1)";
+const USAGE: &str = "usage: garuby [--dump | --dump-code] [--no-opt] [-I DIR]... [-r LIB]... (FILE | -e SOURCE) [ARGUMENT...]\n  -I DIR       put DIR before the others in $LOAD_PATH (as CRuby: -IDIR too, several in order)\n  -r LIB       require LIB before the script (as CRuby: -rLIB too, several in order)\n  --dump       print the BASSAN code instead of running it\n  --dump-code  print the linear code the interpreter runs\n  --no-opt     compile without the opt_* instructions: their sends instead (also GARUBY_NO_OPT=1)";
 
 fn main() {
     let (mut dump, mut dump_code, mut source) = (false, false, None);
@@ -13,6 +13,7 @@ fn main() {
     let mut script_args: Vec<Vec<u8>> = Vec::new();
     let mut options_done = false;
     let mut includes: Vec<String> = Vec::new();
+    let mut requires: Vec<String> = Vec::new();
     while let Some(arg) = args.next() {
         let text = if options_done { None } else { arg.to_str() };
         match text {
@@ -32,6 +33,11 @@ fn main() {
                 includes.push(dir);
             }
             Some(a) if a.starts_with("-I") => includes.push(a[2..].to_string()),
+            Some("-r") => {
+                let Some(lib) = args.next().and_then(|s| s.into_string().ok()) else { die(USAGE) };
+                requires.push(lib);
+            }
+            Some(a) if a.starts_with("-r") => requires.push(a[2..].to_string()),
             Some("--") => options_done = true,
             _ => {
                 if source.is_none() {
@@ -112,6 +118,7 @@ fn main() {
         }
         vm.set_argv(&script_args);
         vm.set_includes(&includes);
+        vm.set_requires(&requires);
         vm.set_native_limit(STACK_BYTES - NATIVE_MARGIN);
         let r = vm.run_main(&file);
         if std::env::var("GARUBY_GC_STATS").is_ok_and(|v| v == "1") {

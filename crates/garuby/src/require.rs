@@ -22,6 +22,11 @@ fn rubylibdir() -> Option<String> {
     (!dir.is_empty()).then_some(dir)
 }
 
+thread_local! {
+    /// `-r LIB`: required before the main script.
+    static REQUIRES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 pub fn define(vm: &mut Vm) {
     let features = vm.new_array(Vec::new());
     vm.set_global(intern("$LOADED_FEATURES"), features);
@@ -163,6 +168,17 @@ fn find_load(vm: &Vm, name: &str) -> Result<String> {
 }
 
 impl Vm<'_> {
+    /// `-r lib` (several, in order): `require`, as the script's first lines would.
+    pub fn set_requires(&mut self, libs: &[String]) { REQUIRES.with(|r| *r.borrow_mut() = libs.to_vec()); }
+
+    pub(crate) fn run_requires(&mut self) -> Result {
+        for lib in REQUIRES.with(|r| std::mem::take(&mut *r.borrow_mut())) {
+            let s = self.new_string(lib.into_bytes());
+            self.send(self.main, intern("require"), &[s], 0)?;
+        }
+        Ok(Value::NIL)
+    }
+
     /// `-I dir`: the directories go first in `$LOAD_PATH`, in order.  As CRuby, a relative one
     /// is made absolute (`..` taken out), unless it starts with `./`.
     pub fn set_includes(&mut self, dirs: &[String]) {
@@ -221,6 +237,14 @@ pub(crate) fn load_file(vm: &mut Vm, path: &str, top: usize) -> Result {
         Ok(s) => s,
         Err(_) => return err(ClassId::LOAD_ERROR, format!("cannot load such file -- {path}")),
     };
+    load_source(vm, path, &src, top)
+}
+
+/// Parses, compiles and runs `src` as the file `path` (also the Ruby half of a builtin class, structs.rs).
+#[cold]
+#[inline(never)]
+pub(crate) fn load_source(vm: &mut Vm, path: &str, src: &[u8], top: usize) -> Result {
+    let src = src.to_vec();
     let opts = prism::ParseOpts { filepath: path.as_bytes(), line: 1, scopes: vec![], main_script: false, frozen_string_literal: 0, encoding: b"" };
     let pr = prism::parse(&src, &opts);
     if !pr.errors.is_empty() {
