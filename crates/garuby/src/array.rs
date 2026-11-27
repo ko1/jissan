@@ -10,6 +10,7 @@ use std::cmp::Ordering;
 
 pub fn define(vm: &mut Vm) {
     array(vm);
+    array_more(vm);
     range(vm);
 }
 
@@ -89,7 +90,13 @@ fn array(vm: &mut Vm) {
             None => err(ClassId::INDEX_ERROR, format!("index {i} outside of array bounds: {}...{}", -(len(vm, s) as i64), len(vm, s))),
         }
     });
-    vm.def(class, "[]=", 2, |vm, a| {
+    vm.def(class, "[]=", -1, |vm, a| {
+        if !(2..=3).contains(&a.argc) {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 2..3)", a.argc));
+        }
+        if a.argc == 3 || matches!(vm.heap_body(vm.arg(&a, 0)), Some(Body::Range(..))) {
+            return aset_part(vm, &a);
+        }
         let (s, v) = (vm.recv(&a), vm.arg(&a, 1));
         let i = int(vm, vm.arg(&a, 0))?;
         let n = len(vm, s) as i64;
@@ -388,6 +395,202 @@ fn array(vm: &mut Vm) {
         }
         Ok(vm.pop_root())
     });
+}
+
+fn wrong_args(given: usize, expected: &str) -> Result { err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {given}, expected {expected})")) }
+
+/// The methods Optcarrot needs (docs/optcarrot.md 4).
+fn array_more(vm: &mut Vm) {
+    let class = ClassId::ARRAY;
+    vm.def(class, "fill", -1, |vm, a| {
+        if a.blk != NO_BLOCK {
+            return err(ClassId::NOT_IMPLEMENTED_ERROR, "Array#fill with a block");
+        }
+        if !(1..=3).contains(&a.argc) {
+            return wrong_args(a.argc, "1..3");
+        }
+        let n = len(vm, vm.recv(&a));
+        let (beg, count) = if a.argc == 2 && matches!(vm.heap_body(vm.arg(&a, 1)), Some(Body::Range(..))) {
+            let (b, c) = range_beg_len(vm, vm.arg(&a, 1), n, false)?.unwrap();
+            (b as i64, c as i64)
+        } else {
+            let n = n as i64;
+            let beg = if a.argc > 1 && vm.arg(&a, 1) != Value::NIL { int(vm, vm.arg(&a, 1))? } else { 0 };
+            let beg = if beg < 0 { (beg + n).max(0) } else { beg };
+            let count = if a.argc > 2 && vm.arg(&a, 2) != Value::NIL { int(vm, vm.arg(&a, 2))? } else { n - beg };
+            (beg, count)
+        };
+        if count <= 0 {
+            return Ok(vm.recv(&a));
+        }
+        let end = match beg.checked_add(count) {
+            Some(e) if e <= u32::MAX as i64 => e as usize,
+            _ => return err(ClassId::ARGUMENT_ERROR, "argument too big"),
+        };
+        let (s, v) = (vm.recv(&a), vm.arg(&a, 0));
+        vm.with_array(s, |arr| {
+            if end > arr.len() {
+                arr.resize(end, Value::NIL);
+            }
+            arr[beg as usize..end].fill(v);
+        });
+        Ok(s)
+    });
+    vm.def(class, "uniq!", 0, |vm, a| {
+        // The keys seen, in a Hash (hash / eql?, as CRuby).
+        let seen = vm.new_hash();
+        let rh = vm.push_root(seen);
+        let r = uniq_in_place(vm, &a, rh);
+        vm.roots.truncate(rh);
+        r
+    });
+    vm.def(class, "slice!", -1, |vm, a| {
+        if !(1..=2).contains(&a.argc) {
+            return wrong_args(a.argc, "1..2");
+        }
+        let s = vm.recv(&a);
+        let n = len(vm, s);
+        let (beg, count) = if a.argc == 2 {
+            let (b, c) = (int(vm, vm.arg(&a, 0))?, int(vm, vm.arg(&a, 1))?);
+            let b = if b < 0 { b + n as i64 } else { b };
+            if b < 0 || b > n as i64 || c < 0 {
+                return Ok(Value::NIL);
+            }
+            (b as usize, (c as u64).min((n - b as usize) as u64) as usize)
+        } else if matches!(vm.heap_body(vm.arg(&a, 0)), Some(Body::Range(..))) {
+            match range_beg_len(vm, vm.arg(&a, 0), n, true)? {
+                Some(p) => p,
+                None => return Ok(Value::NIL),
+            }
+        } else {
+            let i = int(vm, vm.arg(&a, 0))?;
+            return Ok(index(i, n).map_or(Value::NIL, |i| vm.with_array(s, |arr| arr.remove(i))));
+        };
+        let part: Vec<Value> = vm.with_array(s, |arr| arr.drain(beg..beg + count).collect());
+        Ok(vm.new_array(part))
+    });
+    vm.def(class, "rotate!", -1, |vm, a| {
+        if a.argc > 1 {
+            return wrong_args(a.argc, "0..1");
+        }
+        let k = if a.argc > 0 { int(vm, vm.arg(&a, 0))? } else { 1 };
+        let s = vm.recv(&a);
+        vm.with_array(s, |arr| {
+            if !arr.is_empty() {
+                let k = k.rem_euclid(arr.len() as i64) as usize;
+                arr.rotate_left(k);
+            }
+        });
+        Ok(s)
+    });
+    vm.def(class, "pack", -1, |vm, a| {
+        if a.kw {
+            return err(ClassId::NOT_IMPLEMENTED_ERROR, "Array#pack with keyword arguments");
+        }
+        if a.argc != 1 {
+            return wrong_args(a.argc, "1");
+        }
+        let f = vm.arg(&a, 0);
+        let Some(fmt) = vm.string_bytes(f) else {
+            return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into String", crate::builtins::operand_name(vm, f)));
+        };
+        if fmt != b"C*" {
+            return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Array#pack with {} (only \"C*\" is implemented)", crate::builtins::string_inspect(fmt)));
+        }
+        let mut out = Vec::with_capacity(len(vm, vm.recv(&a)));
+        for &x in vm.array(vm.recv(&a)).unwrap() {
+            if !x.is_fixnum() {
+                return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", crate::builtins::operand_name(vm, x)));
+            }
+            out.push(x.as_fixnum() as u8);
+        }
+        Ok(vm.new_string(out))
+    });
+}
+
+/// Array#uniq!: `rh` is the root of the Hash of the keys seen.
+fn uniq_in_place(vm: &mut Vm, a: &Args, rh: usize) -> Result {
+    let mut kept = Vec::new();
+    let mut i = 0;
+    while let Some(&x) = vm.array(vm.recv(a)).unwrap().get(i) {
+        let k = if a.blk != NO_BLOCK { vm.yield_block(a, &[x])? } else { x };
+        let rk = vm.push_root(k);
+        if vm.hash_get(vm.root(rh), vm.root(rk), a.top())?.is_none() {
+            vm.hash_set(vm.root(rh), vm.root(rk), Value::TRUE, a.top())?;
+            kept.push(i);
+        }
+        vm.pop_root();
+        i += 1;
+    }
+    let s = vm.recv(a);
+    if kept.len() == len(vm, s) {
+        return Ok(Value::NIL);
+    }
+    vm.with_array(s, |arr| {
+        let new = kept.iter().filter(|&&j| j < arr.len()).map(|&j| arr[j]).collect();
+        *arr = new;
+    });
+    Ok(s)
+}
+
+/// `arr[start, len] = v` and `arr[range] = v`: that part becomes the elements of `v` (an Array) or `v`.
+fn aset_part(vm: &mut Vm, a: &Args) -> Result {
+    let n = len(vm, vm.recv(a));
+    let (beg, count) = if a.argc == 3 {
+        let (st, c) = (int(vm, vm.arg(a, 0))?, int(vm, vm.arg(a, 1))?);
+        if c < 0 {
+            return err(ClassId::INDEX_ERROR, format!("negative length ({c})"));
+        }
+        let b = if st < 0 { st + n as i64 } else { st };
+        if b < 0 {
+            return err(ClassId::INDEX_ERROR, format!("index {st} too small for array; minimum: -{n}"));
+        }
+        (b as usize, c as usize)
+    } else {
+        range_beg_len(vm, vm.arg(a, 0), n, false)?.unwrap()
+    };
+    let v = vm.arg(a, a.argc - 1);
+    let rpl = match vm.array(v) {
+        Some(e) => e.clone(),
+        None => vec![v],
+    };
+    let s = vm.recv(a);
+    vm.with_array(s, |arr| {
+        if beg > arr.len() {
+            arr.resize(beg, Value::NIL);
+        }
+        let end = beg.saturating_add(count).min(arr.len());
+        arr.splice(beg..end, rpl);
+    });
+    Ok(v)
+}
+
+/// CRuby's rb_range_beg_len: (start, length) of Range `r` over `n` elements.  `clamp` (`slice!`):
+/// `None` if it starts out of the array, the length cut at its end; else a RangeError if it starts
+/// before the array.
+fn range_beg_len(vm: &Vm, r: Value, n: usize, clamp: bool) -> Result<Option<(usize, usize)>> {
+    let Some(&Body::Range(b, e, excl)) = vm.heap_body(r) else { unreachable!("not a Range") };
+    let n = n as i64;
+    let beg0 = if b == Value::NIL { 0 } else { int(vm, b)? };
+    let mut end = if e == Value::NIL { -1 } else { int(vm, e)? };
+    let beg = if beg0 < 0 { beg0 + n } else { beg0 };
+    if beg < 0 || (clamp && beg > n) {
+        if !clamp {
+            let show = |v: Value| if v == Value::NIL { String::new() } else { v.as_fixnum().to_string() };
+            return err(ClassId::RANGE_ERROR, format!("{}{}{} out of range", show(b), if excl { "..." } else { ".." }, show(e)));
+        }
+        return Ok(None);
+    }
+    if end < 0 {
+        end += n;
+    }
+    if !excl || e == Value::NIL {
+        end += 1;
+    }
+    if clamp {
+        end = end.min(n);
+    }
+    Ok(Some((beg as usize, (end - beg).max(0) as usize)))
 }
 
 /// `arr[start, count]`: nil if `start` is past the end.
