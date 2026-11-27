@@ -14,6 +14,7 @@
   - `cargo test`（bassan の verifier・builder、garuby）
   - rubyharness: `make test`（`CAT=…` で絞る）を master と比べる。PASS 行が減っていないこと、`ruby tools/why.rb` の上位の変化
   - GC: `make test STRESS=1`（`GARUBY_GC_STRESS=1`）。stress が効いていることを GC 回数で確かめてから
+  - timeout まで待つだけの既知のテストは `tools/known-hangs.list`（STRESS は `tools/known-hangs-stress.list`）で飛ばす（Makefile の `SKIP_LIST` の既定）。直したら行を消す。新しく timeout するものは足さずに原因を見る
   - 回し方（待ちを増やさない、user 2026-11-27）: commit ごとは `cargo test` と触った範囲（`CAT=…`、自前のテスト）だけ。`make test` の全体と `STRESS=1` の全体は、ひとまとまりの最後に 1 回（全体 1 回で 6〜15 分、STRESS は 17〜26 分かかる）。timeout まで待つテストが増えたら、原因を見るか todo に入れる
   - `--dump` / `--dump-code` の出力が、触った命令で意図どおりか
 - 安全性の指標: `unsafe` は prism の FFI（`crates/garuby/src/prism.rs`）だけ。bassan は `unsafe` 無し。増やさない（`grep -rn unsafe crates/*/src` の数を前回のマージと比べる）

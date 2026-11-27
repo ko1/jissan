@@ -1,0 +1,12 @@
+# rubyharness files that garuby runs until the timeout (15 s; 120 s with STRESS=1): not run by
+# `make test` (Makefile SKIP_LIST).  Each one is a todo item (docs/todo.md, the user request of
+# 2026-11-27 on test waits); remove its line when it is fixed.  Added 2026-11-27 from the
+# TIMEOUT lists of the merges 2c286b2..69be3eb (every run had them).
+# recursive Arrays: puts / join / inspect do not detect the recursion
+array_1124c.rb
+array_join_recursive.rb
+puts_recursive_array.rb
+# huge Ranges walked element by element
+range_huge_walk2_1125.rb
+range_minmax.rb
+range_minmax_endless.rb
