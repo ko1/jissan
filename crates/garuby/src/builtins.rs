@@ -27,6 +27,32 @@ pub fn define(vm: &mut Vm) {
     module_const_get(vm);
     file_helpers(vm);
     crate::float::define(vm);
+    ruby_constants(vm);
+}
+
+/// `RUBY_VERSION` and the others: the oracle's at build time (build.rs; none without it), but
+/// `RUBY_ENGINE` is garuby's own.
+fn ruby_constants(vm: &mut Vm) {
+    let version = env!("CARGO_PKG_VERSION");
+    let platform = option_env!("GARUBY_RUBY_PLATFORM");
+    let description = format!("garuby {version} ({}) [{}]", option_env!("GARUBY_RUBY_VERSION").unwrap_or("?"), platform.unwrap_or("?"));
+    let strings = [
+        ("RUBY_VERSION", option_env!("GARUBY_RUBY_VERSION").map(str::to_string)),
+        ("RUBY_PLATFORM", platform.map(str::to_string)),
+        ("RUBY_RELEASE_DATE", option_env!("GARUBY_RUBY_RELEASE_DATE").map(str::to_string)),
+        ("RUBY_ENGINE", Some("garuby".to_string())),
+        ("RUBY_ENGINE_VERSION", Some(version.to_string())),
+        ("RUBY_DESCRIPTION", Some(description)),
+    ];
+    for (name, v) in strings {
+        if let Some(v) = v {
+            let s = vm.new_string(v.into_bytes());
+            vm.classes[ClassId::OBJECT.0 as usize].constants.insert(intern(name), s);
+        }
+    }
+    if let Some(n) = option_env!("GARUBY_RUBY_PATCHLEVEL").and_then(|s| s.parse().ok()) {
+        vm.classes[ClassId::OBJECT.0 as usize].constants.insert(intern("RUBY_PATCHLEVEL"), Value::fixnum(n).unwrap());
+    }
 }
 
 fn kernel(vm: &mut Vm) {

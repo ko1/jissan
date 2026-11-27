@@ -10,17 +10,38 @@ fn main() {
     }
     build.compile("prism");
     rubylibdir();
+    ruby_constants();
     println!("cargo:rerun-if-changed=vendor/prism/src");
     println!("cargo:rerun-if-changed=vendor/prism/include");
     println!("cargo:rerun-if-changed=build.rs");
 }
 
-/// `GARUBY_RUBYLIBDIR` for require.rs: the pure-Ruby standard library of the oracle
-/// (`GARUBY_REF_RUBY`, else CRuby master as the Makefile's `RUBY`), as its `$LOAD_PATH` names it
-/// (through the `master` link, not the directory of one nightly build).  None if it does not run.
-fn rubylibdir() {
+/// The oracle: `GARUBY_REF_RUBY`, else CRuby master as the Makefile's `RUBY`.
+fn oracle() -> String {
     println!("cargo:rerun-if-env-changed=GARUBY_REF_RUBY");
-    let ruby = std::env::var("GARUBY_REF_RUBY").unwrap_or_else(|_| format!("{}/ruby/install/master/bin/ruby", std::env::var("HOME").unwrap_or_default()));
+    std::env::var("GARUBY_REF_RUBY").unwrap_or_else(|_| format!("{}/ruby/install/master/bin/ruby", std::env::var("HOME").unwrap_or_default()))
+}
+
+/// `GARUBY_RUBY_<NAME>` for vm.rs: the oracle's `RUBY_VERSION`, `RUBY_PLATFORM`,
+/// `RUBY_RELEASE_DATE` and `RUBY_PATCHLEVEL` (garuby claims the language version it is checked
+/// against).  None if it does not run.
+fn ruby_constants() {
+    let script = "print [RUBY_VERSION, RUBY_PLATFORM, RUBY_RELEASE_DATE, RUBY_PATCHLEVEL].join(10.chr)";
+    if let Ok(o) = std::process::Command::new(oracle()).args(["--disable-gems", "-e", script]).output()
+        && o.status.success()
+    {
+        let out = String::from_utf8_lossy(&o.stdout).to_string();
+        for (name, v) in ["VERSION", "PLATFORM", "RELEASE_DATE", "PATCHLEVEL"].iter().zip(out.split('\n')) {
+            println!("cargo:rustc-env=GARUBY_RUBY_{name}={v}");
+        }
+    }
+}
+
+/// `GARUBY_RUBYLIBDIR` for require.rs: the pure-Ruby standard library of the oracle, as its
+/// `$LOAD_PATH` names it (through the `master` link, not the directory of one nightly build).
+/// None if it does not run.
+fn rubylibdir() {
+    let ruby = oracle();
     let script = "require 'rbconfig'; d = File.realpath(RbConfig::CONFIG['rubylibdir']); print($LOAD_PATH.find { |x| File.realpath(x) == d rescue false } || d)";
     if let Ok(o) = std::process::Command::new(&ruby).args(["--disable-gems", "-e", script]).output()
         && o.status.success()
