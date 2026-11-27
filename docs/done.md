@@ -9,6 +9,8 @@
 
 ## Ruby の機能
 
+- 2026-11-27 Float の最小限（fl-1、merge 108236c）: flonum とヒープの Float、リテラル、Integer と混ぜた算術と比較、`floor` / `round` など、`format` / `String#%`、`Process.clock_gettime`（docs/float.md）
+- 2026-11-27 control frame stack（cfs、merge 72135bb）: docs/frames.md 段 1〜5
 - 2026-11-27 core-7（merge 752bb52）: `method_missing`（4fcd25b。inline cache が外れた経路だけで `Method::Missing` を返し、cache には入れない。builtin からの send・演算子の遅い経路・`super` も）、ブロックの引数 1 個が Array でないときの `to_ary`（71c0662）、`$!` の読み取り専用（a7945a9）。命令の追加なし、builtin は private な `Kernel#method_missing` だけ。残りは todo「core-7 の残り」
 - 2026-11-27 core-6（merge e5b92bc）: rescue / ensure の `$!` と引数なしの `raise`（3b14721）、`respond_to_missing?`（758877e）、空の `**h`（f33b345）、`to_array` が `to_ary` を呼ぶ（bc1c7f9）、`while` の `break v` / `next v` と `redo`（3c14d6b）、`NoMatchingPatternKeyError#key`（468bcfc）、`A::B` が Object の定数を見ない（ea16e47）、演算子の遅い経路の可視性（5520788）、クラス変数の "is overtaken"（6c21ba2）。命令の追加なし。残りは todo「core-6 の残り」
 - 2026-11-27 core-5（merge 1e98dda）: パターンマッチ `case/in`・`expr => pattern`・`expr in pattern`（9291161。既存の命令だけで展開、命令の追加なし。`Array#deconstruct`・`Hash#deconstruct_keys`・`NoMatchingPatternError`・`NoMatchingPatternKeyError` を足した）、`Kernel#===` を CRuby の `rb_equal` に（9c82523）。残りは todo「core-5 の残り」
