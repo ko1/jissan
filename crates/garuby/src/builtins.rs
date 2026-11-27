@@ -19,6 +19,7 @@ pub fn define(vm: &mut Vm) {
     string(vm);
     exception(vm);
     integer_bits(vm);
+    string_more(vm);
 }
 
 fn kernel(vm: &mut Vm) {
@@ -755,6 +756,182 @@ fn int_shift(n: i64, s: i64) -> Result {
         return Ok(Value::fixnum(0).unwrap());
     }
     int_result((s < 64).then(|| (n as i128) << s).and_then(|r| i64::try_from(r).ok()))
+}
+
+/// String#split (without a Regexp), #tr, #bytes and #sum.
+fn string_more(vm: &mut Vm) {
+    let string = ClassId::STRING;
+    vm.def(string, "split", -1, |vm, a| {
+        if a.blk != NO_BLOCK {
+            return err(ClassId::NOT_IMPLEMENTED_ERROR, "String#split with a block");
+        }
+        if a.argc > 2 {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..2)", a.argc));
+        }
+        let lim = if a.argc > 1 { int_arg(vm, vm.arg(&a, 1))? } else { 0 };
+        let sep = if a.argc > 0 { vm.arg(&a, 0) } else { Value::NIL };
+        // nil and " " split at runs of whitespace (awk); `$;` is not looked at.
+        let sep = match vm.string_bytes(sep) {
+            _ if sep == Value::NIL => None,
+            Some(b" ") => None,
+            Some(b) => Some(b.to_vec()),
+            None => return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Regexp)", operand_name(vm, sep))),
+        };
+        let pieces = split_bytes(vm.string_bytes(vm.recv(&a)).unwrap(), sep.as_deref(), lim);
+        let out = vm.new_array(Vec::new());
+        let r = vm.push_root(out);
+        for p in pieces {
+            let x = vm.new_string(p);
+            vm.with_array(vm.root(r), |o| o.push(x));
+        }
+        Ok(vm.pop_root())
+    });
+    vm.def(string, "tr", 2, |vm, a| {
+        let from: Vec<char> = vm.str_arg(&a, 0)?.chars().collect();
+        let to: Vec<char> = vm.str_arg(&a, 1)?.chars().collect();
+        let (negate, from) = if from.len() > 1 && from[0] == '^' { (true, &from[1..]) } else { (false, &from[..]) };
+        let (from, to) = (tr_expand(from)?, tr_expand(&to)?);
+        let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap()).into_owned();
+        let mut out = String::with_capacity(s.len());
+        for c in s.chars() {
+            // The last one wins when a character is in `from` twice (as CRuby's table).
+            let to_at = |k: usize| to.get(k.min(to.len().wrapping_sub(1))).copied();
+            match (negate, from.iter().rposition(|&f| f == c)) {
+                (false, None) | (true, Some(_)) => out.push(c),
+                (false, Some(k)) => out.extend(to_at(k)),
+                (true, None) => out.extend(to.last()),
+            }
+        }
+        Ok(vm.new_string(out.into_bytes()))
+    });
+    vm.def(string, "bytes", 0, |vm, a| {
+        if a.blk != NO_BLOCK {
+            return err(ClassId::NOT_IMPLEMENTED_ERROR, "String#bytes with a block");
+        }
+        let v = vm.string_bytes(vm.recv(&a)).unwrap().iter().map(|&b| Value::fixnum(b as i64).unwrap()).collect();
+        Ok(vm.new_array(v))
+    });
+    vm.def(string, "sum", -1, |vm, a| {
+        if a.argc > 1 {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
+        }
+        let bits = if a.argc > 0 { int_arg(vm, vm.arg(&a, 0))? } else { 16 };
+        let total: u64 = vm.string_bytes(vm.recv(&a)).unwrap().iter().map(|&b| b as u64).sum();
+        let r = if (1..63).contains(&bits) { total & ((1 << bits) - 1) } else { total };
+        int_result(i64::try_from(r).ok())
+    });
+}
+
+fn int_arg(vm: &Vm, v: Value) -> Result<i64> {
+    if !v.is_fixnum() {
+        return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, v)));
+    }
+    Ok(v.as_fixnum())
+}
+
+/// rb_str_split_m without a Regexp: `sep` None is awk-style (runs of ASCII whitespace), empty is
+/// by character.  `lim` > 0: at most that many pieces; 0: no trailing empty ones; < 0: all.
+fn split_bytes(s: &[u8], sep: Option<&[u8]>, lim: i64) -> Vec<Vec<u8>> {
+    if lim == 1 {
+        return if s.is_empty() { Vec::new() } else { vec![s.to_vec()] };
+    }
+    let limited = lim > 0;
+    let mut out = Vec::new();
+    let (mut i, mut beg) = (1, 0);
+    match sep {
+        None => {
+            let space = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r');
+            let (mut skip, mut end, mut p) = (true, 0, 0);
+            while p < s.len() {
+                let c = s[p];
+                p += 1;
+                if skip {
+                    if space(c) {
+                        beg = p;
+                    } else {
+                        end = p;
+                        skip = false;
+                        if limited && lim <= i {
+                            break;
+                        }
+                    }
+                } else if space(c) {
+                    out.push(s[beg..end].to_vec());
+                    skip = true;
+                    beg = p;
+                    i += 1;
+                } else {
+                    end = p;
+                }
+            }
+        }
+        Some([]) => {
+            let mut p = 0;
+            while p < s.len() {
+                let n = match s[p] {
+                    0xf0.. => 4,
+                    0xe0.. => 3,
+                    0xc0.. => 2,
+                    _ => 1,
+                }
+                .min(s.len() - p);
+                out.push(s[p..p + n].to_vec());
+                p += n;
+                i += 1;
+                if limited && lim <= i {
+                    break;
+                }
+            }
+            beg = p;
+        }
+        Some(sep) => {
+            let mut p = 0;
+            while p < s.len()
+                && let Some(off) = s[p..].windows(sep.len()).position(|w| w == sep)
+            {
+                out.push(s[p..p + off].to_vec());
+                p += off + sep.len();
+                i += 1;
+                if limited && lim <= i {
+                    break;
+                }
+            }
+            beg = p;
+        }
+    }
+    if !s.is_empty() && (limited || s.len() > beg || lim < 0) {
+        out.push(s[beg..].to_vec());
+    }
+    if lim == 0 {
+        while out.last().is_some_and(Vec::is_empty) {
+            out.pop();
+        }
+    }
+    out
+}
+
+/// The characters of a String#tr set: `a-z` ranges, `\` quotes the next one.
+fn tr_expand(s: &[char]) -> Result<Vec<char>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < s.len() {
+        if s[i] == '\\' && i + 1 < s.len() {
+            i += 1;
+        }
+        let c = s[i];
+        i += 1;
+        if i + 1 < s.len() && s[i] == '-' {
+            let c2 = s[i + 1];
+            i += 2;
+            if c > c2 {
+                return err(ClassId::ARGUMENT_ERROR, format!("invalid range \"{c}-{c2}\" in string transliteration"));
+            }
+            out.extend((c as u32..=c2 as u32).filter_map(char::from_u32));
+        } else {
+            out.push(c);
+        }
+    }
+    Ok(out)
 }
 
 // --- helpers
