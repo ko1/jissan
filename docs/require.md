@@ -230,7 +230,7 @@ garuby の推奨は、構造（実行時にコンパイルして leak、トッ�
 
 ### 8.1 user の判断（2026-11-27）
 
-- 1. Program の形: 未決。user「ん　gc可能にするには3しかない？」（3 = 上の A）。lead の答え（下の 8.2）を返して返事待ち
+- 1. Program の形: user「ん　gc可能にするには3しかない？」（3 = 上の A）→ lead の答え（8.2）に「おすすめでいきましょう」: **C（leak）で始め、段 1 でコードを指す型を 1 つの名前（`CodeRef`）に閉じ込めて、`&'p Code`（leak）と `Rc<Code>` の両方で命令数を測ってから決める**。`Rc` にするなら GC が単位を外す（8.2）
 - 2. `load`: 「最後の段で入れる (Recommended)」
 - 3. 標準ライブラリ: 「CRuby の Ruby 製 stdlib を読む」（c、saruby 式）。照合先の master の `rubylibdir` から読む。4 と合わせると、未対応の構文がある stdlib を require したプログラムはそこで終わる（未対応が見える）
 - 4. 未対応の構文: 「not supported yet で終了 (Recommended)」
