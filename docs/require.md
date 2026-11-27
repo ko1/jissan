@@ -228,6 +228,22 @@ garuby の推奨は、構造（実行時にコンパイルして leak、トッ�
 3. **標準ライブラリ**: (a) CRuby で最初から読まれている feature（`set` など）は false、ほかは LoadError（推奨）／(b) 知らないものは全部 false（koruby 式、why.rb は先へ進む）／(c) CRuby の pure-Ruby の標準ライブラリを読む（saruby 式）。
 4. **require したファイルに garuby の未対応の構文があるとき**: その場で `file:line: not supported yet: …` を出して終了（推奨。未対応が隠れない）／`LoadError` か `NotImplementedError` として投げる（`rescue` で先へ進めるが、Optcarrot の driver 選択のような `rescue LoadError` が黙って別の道を通る）。
 
+### 8.1 user の判断（2026-11-27）
+
+- 1. Program の形: 未決。user「ん　gc可能にするには3しかない？」（3 = 上の A）。lead の答え（下の 8.2）を返して返事待ち
+- 2. `load`: 「最後の段で入れる (Recommended)」
+- 3. 標準ライブラリ: 「CRuby の Ruby 製 stdlib を読む」（c、saruby 式）。照合先の master の `rubylibdir` から読む。4 と合わせると、未対応の構文がある stdlib を require したプログラムはそこで終わる（未対応が見える）
+- 4. 未対応の構文: 「not supported yet で終了 (Recommended)」
+
+### 8.2 コードを GC できる形（lead、2026-11-27。未計測の見込みを含む）
+
+GC できるには「`run` が持つ `ops` の借用を `self` から切り離したまま、単位を解放できる」ことが要る。safe に書けるのは参照数だけで、A の「Program を可変に」と一体ではない:
+
+- **C + `Rc`**: C の表のまま、要素を `Rc<Code>`（か `Rc<Unit>`）にする。`run` は今の関数の `Rc` を 1 つ局所に持ち、呼び出しと戻り（`reload!`）で取り替える（参照数の増減 2 回と、0 になったかの分岐。fib の 1 呼び出しは約 675 命令なので、増減が 10 命令なら 1.5 % ほどの見込み。未計測）。フレームは今どおり FuncId だけ持つ
+- 解放の判断は GC: メソッド表・Proc とブロック・Method オブジェクト・全 Fiber のフレーム・inline cache から届く FuncId に印を付け、印の無い単位を表から外す（走っているものは `run` の `Rc` が残す）。`load` のループでも漏れない
+- `unsafe` なら参照数は要らない（生ポインタの `ops`、「走っている単位は GC が外さない」を決まりとして守る）が、インタプリタの中核に `unsafe` を置くことになる
+- 段の分け方: 段 1 で表の要素の型を 1 つの名前（例: `CodeRef`）に閉じ込め、`&'p Code`（leak）と `Rc<Code>` の両方で命令数を測ってから決める、ができる
+
 ## 9. 確かめたことと確かめていないこと
 
 確かめた（実行した）:
