@@ -109,6 +109,23 @@ fn loaded(features: &[String], f: &str) -> bool { features.iter().any(|x| x == f
 enum Found {
     Loaded,
     File(String),
+    /// A library garuby carries (`EMBEDDED`): its source and the feature to record.
+    Embedded(&'static [u8], String),
+}
+
+/// Libraries `require` loads from garuby, not from `$LOAD_PATH` (the oracle's need C extensions
+/// or more than garuby has; monitor.rb and rbconfig.rb say why).
+const EMBEDDED: [(&str, &[u8]); 2] = [("monitor", include_bytes!("monitor.rb")), ("rbconfig", include_bytes!("rbconfig.rb"))];
+
+fn arch_name() -> &'static str { if cfg!(target_arch = "aarch64") { "aarch64-linux" } else { "x86_64-linux" } }
+
+/// The feature an embedded library is recorded as: where the oracle's file is.
+fn embedded_feature(name: &str) -> String {
+    match (rubylibdir(), name) {
+        (Some(d), "rbconfig") => format!("{d}/{}/rbconfig.rb", arch_name()),
+        (Some(d), _) => format!("{d}/{name}.rb"),
+        (None, _) => format!("{name}.rb"),
+    }
 }
 
 /// As CRuby's `require`, for what garuby can load (`.rb` only): `name` with `.rb` added unless it
@@ -122,6 +139,13 @@ fn find(vm: &Vm, name: &str, base: Option<PathBuf>) -> Result<Found> {
         Some(b) => b.join(name).to_string_lossy().into_owned(),
         None => name.to_string(),
     }));
+    if base.is_none() {
+        let stem = name.strip_suffix(".rb").unwrap_or(name);
+        if let Some(&(_, src)) = EMBEDDED.iter().find(|e| e.0 == stem) {
+            let feature = embedded_feature(stem);
+            return Ok(if loaded(&features, &feature) { Found::Loaded } else { Found::Embedded(src, feature) });
+        }
+    }
     let file = match ext {
         Some("rb") => name.to_string(),
         Some("so" | "o" | "dll" | "bundle" | "dylib") => return if base.is_none() && loaded(&features, name) { Ok(Found::Loaded) } else { not_found() },
@@ -215,17 +239,54 @@ fn require(vm: &mut Vm, name: &str, base: Option<PathBuf>, top: usize) -> Result
     let path = match find(vm, name, base)? {
         Found::Loaded => return Ok(Value::FALSE),
         Found::File(p) => p,
+        Found::Embedded(src, feature) => {
+            if feature.ends_with("rbconfig.rb") {
+                def_rbconfig_paths(vm);
+            }
+            load_source(vm, &feature, src, top)?;
+            push_feature(vm, feature);
+            return Ok(Value::TRUE);
+        }
     };
     vm.loading.push(path.clone());
     let r = load_file(vm, &path, top);
     vm.loading.pop();
     r?;
+    push_feature(vm, path);
+    Ok(Value::TRUE)
+}
+
+fn push_feature(vm: &mut Vm, path: String) {
     let s = vm.new_string(path.into_bytes());
     let features = vm.global(intern("$LOADED_FEATURES"));
     if vm.array(features).is_some() {
         vm.with_array(features, |a| a.push(s));
     }
-    Ok(Value::TRUE)
+}
+
+/// `__rbconfig_paths` for rbconfig.rb: [bindir, name, rubylibdir, its parent, arch, version] of
+/// garuby itself and the oracle (defined at the first require, so a start costs nothing).
+fn def_rbconfig_paths(vm: &mut Vm) {
+    vm.def_private(ClassId::KERNEL, "__rbconfig_paths", 0, |vm, _| {
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("garuby"));
+        let bindir = exe.parent().map_or_else(|| ".".to_string(), |p| p.to_string_lossy().into_owned());
+        let name = exe.file_name().map_or_else(|| "garuby".to_string(), |p| p.to_string_lossy().into_owned());
+        let lib = rubylibdir().unwrap_or_default();
+        let libprefix = Path::new(&lib).parent().map_or_else(String::new, |p| p.to_string_lossy().into_owned());
+        // The directory's name is `ruby_version` (`4.1.0+6` for a development build).
+        let ver = Path::new(&lib).file_name().and_then(|f| f.to_str()).filter(|v| v.split('.').count() == 3).unwrap_or("4.1.0").to_string();
+        let parts = [bindir, name, lib, libprefix, arch_name().to_string(), ver];
+        let ary = vm.new_array(Vec::new());
+        let root = vm.push_root(ary);
+        for s in parts {
+            let v = vm.new_string(s.into_bytes());
+            let ary = vm.root(root);
+            vm.with_array(ary, |a| a.push(v));
+        }
+        let ary = vm.root(root);
+        vm.pop_root();
+        Ok(ary)
+    });
 }
 
 /// Reads, parses and compiles the file `path` and runs its top level.  Code garuby cannot compile
