@@ -4,7 +4,8 @@
   - [x] Optcarrot で何が止まるかの調べ（コードに触らない）: `docs/optcarrot.md`（oc-1、2026-11-27）。止まった理由 20 個（中核 2・builtin 14・Float 1・Regexp 2・IO 1）。Ruby の shim と避け方を入れた 1 ファイルで、garuby は `-f 180` を CRuby と同じ checksum 59662 で完走した
   - [ ] control frame stack（2026-11-27 起動。まず設計を `docs/frames.md` に書いて止まり、lead / user の確認の後に実装）。Optcarrot の `PPU#run` が `Fiber` を使う（ブロックの入れ子の中から中断）ので、Fiber の土台になる形で
   - [ ] Optcarrot を JIT なしで動かす。docs/optcarrot.md 4 節の分類で:
-    - [ ] builtin（user の判断なしで足す分、Optcarrot に要る最小限）: Integer の `& | ^ ~ << >> []`・`step`、Array の `fill`・`uniq!`（ブロック）・`slice!(s, n)`・`[]=(s, n, ary)`・`rotate!`・`pack("C*")`、String の `split`・`tr`・`bytes`・`sum`、Hash の `compare_by_identity`、Module の `const_get`、Object の `method`（Method オブジェクト）
+    - bi-1（2026-11-27、merge は下の「済み」）の残り: `step` のブロックなし（Enumerator が要る）、`pack` は `"C*"` だけ（ほかの書式は NotImplementedError = ScriptError なので `rescue => e` で拾われない。`to_str_mismatch_1122.rb` が「最後まで走る」から外れた）、`Integer#[]` の 2 引数・Range、`fill` のブロック、`tr` は受け手を UTF-8 として読み直す（不正なバイトは置換文字）、Integer のビット演算の命令化（YARV の `opt_and` / `opt_or` / `opt_ltlt`。`run` に触る）。既存の不具合: `1 + :a` の文面（CRuby は ":a can't be coerced"）、`String#inspect` の `\0`（エンコーディングが無い）、`include` したモジュールが取り込んだモジュールを祖先に含めない（`const_get` の中だけ探す）、循環した `include` を拒まない。上流の差: `Numeric#step` の比較できない step / limit の文面、`String#tr` の引数 1 つ、nil を Integer にするときの文面（master と 4.0.10 で違う）
+    - [x] builtin（user の判断なしで足す分、Optcarrot に要る最小限。bi-1 で済み。`Object#method` だけ残り）: Integer の `& | ^ ~ << >> []`・`step`、Array の `fill`・`uniq!`（ブロック）・`slice!(s, n)`・`[]=(s, n, ary)`・`rotate!`・`pack("C*")`、String の `split`・`tr`・`bytes`・`sum`、Hash の `compare_by_identity`、Module の `const_get`、Object の `method`（Method オブジェクト）
     - [ ] 中核: 定数への多重代入（ConstantTargetNode）、Fiber（上の control frame stack）
     - [ ] Float の最小限（user 2026-11-27「最小限を入れる」: flonum、四則演算・比較・`floor` / `round`・`to_s`・`"%.2f"`・`Process.clock_gettime`）
     - [ ] File の `binread`・`basename`・`extname`、ARGV（user 2026-11-27「3 つとも進める」）
