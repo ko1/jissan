@@ -137,6 +137,9 @@ const BUILTIN: u32 = 8;
 /// The frame of a method `define_method` made of a block (`Method::Proc`): its `method` is the
 /// method's, for `super`; its backtrace label is that of the block (`Vm::blocks[own]`).
 const BMETHOD: u32 = 16;
+/// The bits above: which occurrence of its owner in the ancestors a method frame runs as
+/// (`Vm::super_skip`; 0 but for a module that is there more than once).
+const SUPER_SKIP_SHIFT: u32 = 8;
 const NO_FUNC: FuncId = FuncId(u32::MAX);
 /// In the tag of a `break` from `Op::Break`: `unwind` has not found where it goes yet
 /// (`Vm::resolve_break`).
@@ -1306,19 +1309,44 @@ impl<'p> Vm<'p> {
         self.redefined[BinaryOp::Neq as usize] |= self.redefined[BinaryOp::Eq as usize];
     }
 
-    /// The method `super` in `method` (owner, name) calls on `recv` (`Method::Missing` if none).
-    fn find_super(&self, recv: Value, method: Option<(ClassId, Sym)>) -> Result<Method> {
+    /// The method `super` in `method` (owner, name) calls on `recv` (`Method::Missing` if none),
+    /// resuming after the occurrence `skip` (0: the first) of the owner in the ancestors; and
+    /// which occurrence of its owner the method found is.
+    fn find_super(&self, recv: Value, method: Option<(ClassId, Sym)>, skip: u32) -> Result<(Method, u32)> {
         let Some((owner, mid)) = method else { return err(ClassId::RUNTIME_ERROR, "super called outside of method") };
         let ancestors = self.ancestors(self.class_of(recv));
-        let after = ancestors.iter().position(|&c| c == owner).map_or(ancestors.len(), |i| i + 1);
-        for &c in &ancestors[after..] {
+        let mut at = ancestors.iter().enumerate().filter(|&(_, &c)| c == owner).map(|(i, _)| i);
+        let first = at.next();
+        let after = at.nth((skip as usize).wrapping_sub(1)).or(first).map_or(ancestors.len(), |i| i + 1);
+        for (j, &c) in ancestors.iter().enumerate().skip(after) {
             match self.methods.get(&(c, mid)) {
                 Some(Method::Undef) => break,
                 Some(Method::ZSuper) | None => {}
-                Some(&m) => return Ok(m),
+                Some(&m) => return Ok((m, ancestors[..j].iter().filter(|&&a| a == c).count() as u32)),
             }
         }
-        Ok(Method::Missing(mid, Missing::Super))
+        Ok((Method::Missing(mid, Missing::Super), 0))
+    }
+
+    /// Which occurrence of its owner in the ancestors the method of the frame running is (its
+    /// method frame's, in a block): `super` resumes after that one, as CRuby's per-iclass.
+    fn super_skip(&self) -> u32 {
+        let f = self.cur();
+        self.ec.frames.iter().rev().find(|g| g.flags & IS_HOME != 0 && g.home == f.home).map_or(0, |g| g.flags >> SUPER_SKIP_SHIFT)
+    }
+
+    /// `super`: the call, and the occurrence of the method found on its frame (`super_skip`).
+    #[cold]
+    #[inline(never)]
+    fn op_super(&mut self, s: SendSite, args: &[bassan::Value], base: usize, top: usize, dst: usize) -> Result<bool> {
+        let r = self.ec.regs[base];
+        let (m, skip) = self.find_super(r, self.cur().method(), self.super_skip())?;
+        let n = self.ec.frames.len();
+        let v = self.call_site(m, r, args, s.block, self.cur().blk, base, top, dst, s.splat, s.kw);
+        if skip > 0 && v.is_ok() && self.ec.frames.len() > n && self.ec.frames[n].flags & IS_HOME != 0 {
+            self.ec.frames[n].flags |= skip << SUPER_SKIP_SHIFT;
+        }
+        v
     }
 
     /// `defined?`: never raises (an error looking is "not defined").  Not inlined: in `slow_op` it
@@ -1350,7 +1378,7 @@ impl<'p> Vm<'p> {
                 Some((_, Visibility::Protected, owner)) => self.subclass_of(self.class_of(self_v), owner),
                 _ => false,
             },
-            DefinedType::Super => self.find_super(recv, fr.method()).is_ok_and(|m| !matches!(m, Method::Missing(..))),
+            DefinedType::Super => self.find_super(recv, fr.method(), self.super_skip()).is_ok_and(|m| !matches!(m.0, Method::Missing(..))),
             DefinedType::Yield => fr.blk != NO_BLOCK,
             DefinedType::Cvar => self.cvar_base(fr.cref).is_ok_and(|c| self.cvar_owner(c, name).is_some()),
         }
@@ -2368,9 +2396,7 @@ impl<'p> Vm<'p> {
             }
             Op::Super(d, site) => {
                 let s = self.sites[site as usize];
-                let r = reg!(0);
-                let m = self.find_super(r, self.cur().method())?;
-                return self.call_site(m, r, s.args.get(pool), s.block, self.cur().blk, base, top, base + d as usize, s.splat, s.kw);
+                return self.op_super(s, s.args.get(pool), base, top, base + d as usize);
             }
             Op::InvokeBlock(d, start, _, kw, true) => return self.yield_splat(reg!(pool[start as usize].0), kw, self.cur().blk, top, base + d as usize),
             Op::InvokeBlock(d, start, len, kw, false) => {
