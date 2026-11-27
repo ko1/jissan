@@ -2062,9 +2062,8 @@ impl<'a> Compiler<'a> {
     fn safe_navigation(&mut self, cx: &mut Cx<'a>, recv: Value, rest: impl FnOnce(&mut Self, &mut Cx<'a>) -> Result<Value>) -> Result<Value> {
         let tmp = cx.temp();
         cx.b.def_var(tmp, recv);
-        let is_nil = cx.ins(|d| Insn::NilP(d, recv));
         let (call, join) = (cx.b.new_block(), cx.b.new_block());
-        cx.b.branch(is_nil, join, call);
+        cx.b.branch_nil(recv, join, call);
         cx.b.seal(call);
         cx.b.switch_to(call);
         let v = rest(self, cx)?;
@@ -2364,9 +2363,8 @@ impl<'a> Compiler<'a> {
         let Some(cache) = cache else { return self.deconstruct_now(cx, v, fail, err, None) };
         let tmp = cx.temp();
         let cur = cx.b.use_var(cache);
-        let is_nil = cx.ins(|d| Insn::NilP(d, cur));
         let (fresh, cached, hit, join) = (cx.b.new_block(), cx.b.new_block(), cx.b.new_block(), cx.b.new_block());
-        cx.b.branch(is_nil, fresh, cached);
+        cx.b.branch_nil(cur, fresh, cached);
         cx.b.seal(fresh);
         cx.b.seal(cached);
         // false: it does not respond to #deconstruct.

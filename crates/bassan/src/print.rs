@@ -45,8 +45,8 @@ impl<I: Inst> fmt::Display for Func<I> {
                     f.write_str("jump ")?;
                     edge(f, e, &self.pool)?;
                 }
-                Term::Branch { cond, to } => {
-                    write!(f, "branch {cond}, ")?;
+                Term::Branch { cond, to } | Term::BranchNil { cond, to } => {
+                    write!(f, "{} {cond}, ", if matches!(b.term, Term::Branch { .. }) { "branch" } else { "branch_nil" })?;
                     edge(f, &to[0], &self.pool)?;
                     f.write_str(", ")?;
                     edge(f, &to[1], &self.pool)?;

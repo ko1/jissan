@@ -28,6 +28,7 @@ struct BEdge {
 enum BTerm<I> {
     Jump(BEdge),
     Branch(Value, [BEdge; 2]),
+    BranchNil(Value, [BEdge; 2]),
     Return(Value),
     Try(I, [BEdge; 2]),
     Unreachable,
@@ -37,14 +38,14 @@ impl<I> BTerm<I> {
     fn edges(&self) -> &[BEdge] {
         match self {
             BTerm::Jump(e) => std::slice::from_ref(e),
-            BTerm::Branch(_, to) | BTerm::Try(_, to) => to,
+            BTerm::Branch(_, to) | BTerm::BranchNil(_, to) | BTerm::Try(_, to) => to,
             BTerm::Return(_) | BTerm::Unreachable => &[],
         }
     }
     fn edges_mut(&mut self) -> &mut [BEdge] {
         match self {
             BTerm::Jump(e) => std::slice::from_mut(e),
-            BTerm::Branch(_, to) | BTerm::Try(_, to) => to,
+            BTerm::Branch(_, to) | BTerm::BranchNil(_, to) | BTerm::Try(_, to) => to,
             BTerm::Return(_) | BTerm::Unreachable => &mut [],
         }
     }
@@ -171,6 +172,11 @@ impl<I: Inst> Builder<I> {
 
     pub fn branch(&mut self, cond: Value, then_to: Block, else_to: Block) {
         self.terminate(BTerm::Branch(cond, [BEdge { block: then_to, args: Vec::new() }, BEdge { block: else_to, args: Vec::new() }]));
+    }
+
+    /// To `nil_to` if `v` is `nil`, else to `else_to`.
+    pub fn branch_nil(&mut self, v: Value, nil_to: Block, else_to: Block) {
+        self.terminate(BTerm::BranchNil(v, [BEdge { block: nil_to, args: Vec::new() }, BEdge { block: else_to, args: Vec::new() }]));
     }
 
     pub fn ret(&mut self, v: Value) { self.terminate(BTerm::Return(v)); }
@@ -360,6 +366,7 @@ impl<I: Inst> Builder<I> {
             let term = match blk.term.unwrap() {
                 BTerm::Jump(e) => Term::Jump(edge(&e, &mut pool)),
                 BTerm::Branch(c, [t, e]) => Term::Branch { cond: map(c), to: [edge(&t, &mut pool), edge(&e, &mut pool)] },
+                BTerm::BranchNil(c, [t, e]) => Term::BranchNil { cond: map(c), to: [edge(&t, &mut pool), edge(&e, &mut pool)] },
                 BTerm::Return(v) => Term::Return(map(v)),
                 BTerm::Unreachable => Term::Unreachable,
                 BTerm::Try(mut inst, [t, e]) => {
