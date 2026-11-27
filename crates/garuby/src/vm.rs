@@ -83,11 +83,14 @@ struct BlockRef {
     lambda: bool,
     /// `&:name`.
     sym: Option<Sym>,
+    /// The block literal whose call `break` in it ends: itself, or the one a Proc was made of
+    /// while that call runs; `NO_BLOCK` for a Proc whose call has ended (LocalJumpError).
+    brk: Blk,
 }
 
 impl BlockRef {
     fn of_proc(p: &ProcData) -> Self {
-        BlockRef { func: p.func, self_v: p.self_v, env: p.env, outer: NO_BLOCK, home: p.home, method: p.method, cref: p.cref, lambda: p.lambda, sym: p.sym }
+        BlockRef { func: p.func, self_v: p.self_v, env: p.env, outer: NO_BLOCK, home: p.home, method: p.method, cref: p.cref, lambda: p.lambda, sym: p.sym, brk: p.brk }
     }
 }
 
@@ -132,6 +135,9 @@ const PUSHED: u32 = 4;
 /// what it asks about its caller.
 const BUILTIN: u32 = 8;
 const NO_FUNC: FuncId = FuncId(u32::MAX);
+/// In the tag of a `break` from `Op::Break`: `unwind` has not found where it goes yet
+/// (`Vm::resolve_break`).
+const UNRESOLVED_BREAK: usize = 1 << 63;
 /// `Vm::visibility_scope` of an `eval` scope: this bit and the scope (no frame serial has it).
 const EVAL_SCOPE: u64 = 1 << 63;
 
@@ -1710,13 +1716,7 @@ impl<'p> Vm<'p> {
         if self.default_visibility.iter().any(|e| e.0 == scope) {
             self.default_visibility.retain(|e| e.0 != scope);
         }
-        match v {
-            Err(mut e) if e.jump.is_some_and(|j| j.is_break && j.tag == h as usize) => {
-                e.jump.as_mut().unwrap().tag = a.blk as usize;
-                Err(e)
-            }
-            v => v,
-        }
+        v
     }
 
     /// The block `h` as a Proc; the block of its method (`yield` in it) is a Proc too.
@@ -1728,7 +1728,7 @@ impl<'p> Vm<'p> {
         // `blocks` are roots: `b` is read after the allocation of `outer`, which is a root
         // of the next one (the object being allocated).
         let b = self.ec.blocks[h as usize];
-        let data = ProcData { func: b.func, self_v: b.self_v, env: b.env, method: b.method, cref: b.cref, home: b.home, lambda: b.lambda, sym: b.sym, outer };
+        let data = ProcData { func: b.func, self_v: b.self_v, env: b.env, method: b.method, cref: b.cref, home: b.home, lambda: b.lambda, sym: b.sym, outer, brk: b.brk };
         self.alloc(Object::new(ClassId::PROC, Body::Proc(data)))
     }
 
@@ -1736,7 +1736,13 @@ impl<'p> Vm<'p> {
     /// truncating `blocks` to the handle drops both).
     fn push_proc(&mut self, p: &ProcData) -> Blk {
         let h = self.ec.blocks.len() as Blk;
-        self.ec.blocks.push(BlockRef::of_proc(p));
+        let mut b = BlockRef::of_proc(p);
+        // `break` ends the call of the block literal it was made of if that call still runs.
+        let live = self.ec.blocks.get(p.brk as usize).is_some_and(|o| o.func == p.func && o.home == p.home && o.env == p.env && o.self_v == p.self_v && o.brk == p.brk);
+        if !live {
+            b.brk = NO_BLOCK;
+        }
+        self.ec.blocks.push(b);
         if let Some(o) = self.proc_data(p.outer) {
             let outer = self.push_proc(&o);
             self.ec.blocks[h as usize].outer = outer;
@@ -1756,7 +1762,7 @@ impl<'p> Vm<'p> {
     fn push_passed_block(&mut self, v: Value) -> Result<Blk> {
         let b = match v.kind() {
             Kind::Nil => return Ok(NO_BLOCK),
-            Kind::Symbol(s) => BlockRef { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, outer: NO_BLOCK, home: 0, method: None, cref: 0, lambda: false, sym: Some(s) },
+            Kind::Symbol(s) => BlockRef { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, outer: NO_BLOCK, home: 0, method: None, cref: 0, lambda: false, sym: Some(s), brk: NO_BLOCK },
             _ => match self.proc_data(v) {
                 Some(p) => return Ok(self.push_proc(&p)),
                 None => return Ok(TO_PROC),
@@ -1797,12 +1803,25 @@ impl<'p> Vm<'p> {
         let h = self.push_proc(&data);
         let v = self.invoke_block(h, args, kw, blk, top);
         self.ec.blocks.truncate(h as usize);
-        match v {
-            // `break` in a lambda leaves it; in a proc there is no call to leave.
-            Err(e) if e.jump.is_some_and(|j| j.is_break && j.tag == h as usize) => {
-                if data.lambda { Ok(e.jump.unwrap().value) } else { err(ClassId::LOCAL_JUMP_ERROR, "break from proc-closure") }
-            }
-            v => v,
+        v
+    }
+
+    /// A `break` from `Op::Break` (its tag the handle of the block running, `UNRESOLVED_BREAK`
+    /// set), in the block's frame: in a lambda it leaves the lambda (as `return`); else it ends
+    /// the call the block literal was given to (`BlockRef::brk`), or is a LocalJumpError if that
+    /// call has ended (a Proc called later).
+    #[cold]
+    #[inline(never)]
+    fn resolve_break(&mut self, e: &mut Box<RubyError>) {
+        let j = e.jump.as_mut().unwrap();
+        let b = self.ec.blocks[j.tag & !UNRESOLVED_BREAK];
+        if b.lambda {
+            j.is_break = false;
+            j.tag = self.cur().home as usize;
+        } else if b.brk == NO_BLOCK {
+            *e = err::<()>(ClassId::LOCAL_JUMP_ERROR, "break from proc-closure").unwrap_err();
+        } else {
+            j.tag = b.brk as usize;
         }
     }
 
@@ -1816,7 +1835,7 @@ impl<'p> Vm<'p> {
         let (blk, pushed) = match block {
             SiteBlock::Literal(func, env) => {
                 let fr = self.cur();
-                let b = BlockRef { func, self_v: self.ec.regs[base], env: self.ec.regs[base + env as usize], outer: fr.blk, home: fr.home, method: fr.method(), cref: fr.cref, lambda: false, sym: None };
+                let b = BlockRef { func, self_v: self.ec.regs[base], env: self.ec.regs[base + env as usize], outer: fr.blk, home: fr.home, method: fr.method(), cref: fr.cref, lambda: false, sym: None, brk: self.ec.blocks.len() as Blk };
                 self.ec.blocks.push(b);
                 (self.ec.blocks.len() as Blk - 1, true)
             }
@@ -2103,6 +2122,9 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn unwind(&mut self, mut e: Box<RubyError>) -> std::result::Result<(), Result> {
+        if e.jump.is_some_and(|j| j.is_break && j.tag & UNRESOLVED_BREAK != 0) {
+            self.resolve_break(&mut e);
+        }
         // Raised here: the frames are still those it was raised in.  (One raised before, and
         // raised again, keeps its backtrace.)
         if e.jump.is_none() && e.backtrace.is_empty() {
@@ -2182,7 +2204,7 @@ impl<'p> Vm<'p> {
             }
             Op::CheckMatch(d, t, p, kind) => (d, self.check_match(kind, base + t as usize, base + p as usize, top)?),
             Op::Defined(d, what, recv, name) => (d, Value::bool(self.defined(what, reg!(recv), name, reg!(0)))),
-            Op::Break(v) => return jump(true, self.cur().own as usize, reg!(v)),
+            Op::Break(v) => return jump(true, self.cur().own as usize | UNRESOLVED_BREAK, reg!(v)),
             Op::NonlocalReturn(v) => {
                 let home = self.cur().home;
                 if !self.ec.frames.iter().rev().any(|f| f.flags & IS_HOME != 0 && f.home == home) {
@@ -2199,7 +2221,7 @@ impl<'p> Vm<'p> {
                 // `outer` is in the object being allocated (a root of that allocation); the
                 // registers are read after it was made.
                 let outer = self.block_to_proc(self.cur().blk);
-                let data = ProcData { func, self_v: reg!(0), env: reg!(e), method: self.cur().method(), cref: self.cur().cref, home: 0, lambda: true, sym: None, outer };
+                let data = ProcData { func, self_v: reg!(0), env: reg!(e), method: self.cur().method(), cref: self.cur().cref, home: 0, lambda: true, sym: None, outer, brk: NO_BLOCK };
                 (d, self.alloc(Object::new(ClassId::PROC, Body::Proc(data))))
             }
             Op::DefineMethod(mid, func) | Op::DefineSingletonMethod(_, mid, func) => {

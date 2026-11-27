@@ -67,6 +67,9 @@ pub struct ProcData {
     /// The block of the method it was made in, as a Proc (nil if none): what `yield` in it
     /// calls, also after the method returned (as CRuby's vm_block_handler_escape).
     pub outer: Value,
+    /// The handle (`Vm::blocks`) of the block literal it was made of, for `break` in it while
+    /// that call runs (`Vm::push_proc` checks the block there is still it); `NO_BLOCK` if none.
+    pub brk: u32,
 }
 
 /// A Method (`obj.method(:x)`) or, with `recv` UNDEF, an UnboundMethod: the entry found when it
