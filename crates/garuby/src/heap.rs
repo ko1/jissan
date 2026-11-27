@@ -19,15 +19,16 @@ use crate::hash::RHash;
 use crate::insn::Sym;
 use crate::value::{ClassId, Value};
 
-/// A frame in a backtrace: its label, its line (a builtin's is its caller's, filled in when the
-/// exception reaches the caller), and the base of the frame (`usize::MAX` for a builtin), which
-/// tells whether the frame is in the list already.
-#[derive(Clone, Debug)]
+/// A frame in a backtrace, as the control frame stack had it when the exception was raised; the
+/// label (`Object#foo`, `block in ...`) is made when it is shown.
+#[derive(Clone, Copy, Debug)]
 pub struct Place {
-    pub label: String,
+    /// The function of a Ruby frame; `None` for a builtin.
+    pub func: Option<crate::insn::FuncId>,
+    /// The method (its owner and name); `None` in a class body or the top level.
+    pub method: Option<(ClassId, Sym)>,
     /// (file, line); a builtin's is its caller's.
-    pub at: Option<(u32, u32)>,
-    pub base: usize,
+    pub at: (u32, u32),
 }
 
 /// `break` / `return` out of a block, passing through the frames between.

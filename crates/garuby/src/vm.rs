@@ -97,12 +97,17 @@ struct Frame {
     own: Blk,
     /// The lexical scope (for constants).
     cref: Cref,
-    /// `ENTRY`, `IS_HOME`, `PUSHED`.
+    /// `ENTRY`, `IS_HOME`, `PUSHED`, `BUILTIN`.
     flags: u32,
-    /// The method running (its owner and name, for `super`); `None` in a class body or the top level.
-    method: Option<(ClassId, Sym)>,
+    /// The method running (its owner and name, for `super`); the owner is `NO_CLASS` in a class
+    /// body or the top level.  Not an `Option`, so that a frame is 48 bytes.
+    method: (ClassId, Sym),
     /// The serial of the frame that `return` leaves: the method's, or a lambda's own.
     home: u64,
+}
+
+impl Frame {
+    fn method(&self) -> Option<(ClassId, Sym)> { (self.method.0 != NO_CLASS).then_some(self.method) }
 }
 
 /// The frame was entered from Rust: when it returns, `run` returns.
@@ -112,6 +117,10 @@ const IS_HOME: u32 = 2;
 /// Its caller pushed its block (`blk`) on `Vm::blocks`: returning drops it, and `break` in the
 /// block leaves this frame.
 const PUSHED: u32 = 4;
+/// A builtin's frame (`method` is the builtin, `func` is `NO_FUNC`), for backtraces and for
+/// what it asks about its caller.
+const BUILTIN: u32 = 8;
+const NO_FUNC: FuncId = FuncId(u32::MAX);
 
 /// A builtin's receiver and arguments: in registers `at` and `at + 1 ..`.  They are roots, so a
 /// builtin reads them with `Vm::recv` / `Vm::arg` (again after anything that may collect).
@@ -356,7 +365,7 @@ impl<'p> Vm<'p> {
             let home = self.next_frame();
             // A `def` at the top level is private.
             self.default_visibility.push((home, DefaultVisibility::Of(Visibility::Private)));
-            self.frames.push(Frame { func: main, base: 0, pc: 0, dst: 0, blk: NO_BLOCK, own: NO_BLOCK, cref: 0, flags: ENTRY | IS_HOME, method: None, home });
+            self.frames.push(Frame { func: main, base: 0, pc: 0, dst: 0, blk: NO_BLOCK, own: NO_BLOCK, cref: 0, flags: ENTRY | IS_HOME, method: (NO_CLASS, Sym(0)), home });
             r = self.run();
             self.default_visibility.clear();
             if r.is_err() {
@@ -368,8 +377,8 @@ impl<'p> Vm<'p> {
             let class = if e.jump.is_some() { "LocalJumpError".to_string() } else { self.classes[e.class.0 as usize].name.clone() };
             let files = &self.prog.files;
             let backtrace = e.backtrace.iter().map(|p| {
-                let (file, line) = p.at.unwrap_or((crate::compile::SCRIPT, 0));
-                format!("{}:{line}:in '{}'", files[file as usize], p.label)
+                let (file, line) = p.at;
+                format!("{}:{line}:in '{}'", files[file as usize], self.frame_label(p))
             });
             let backtrace = backtrace.collect();
             Uncaught { class, msg: e.msg, backtrace }
@@ -496,9 +505,13 @@ impl<'p> Vm<'p> {
     }
 
     /// The label of a frame in a backtrace: `Object#foo`, `block in Object#foo`, `<main>`, ...
-    fn frame_label(&self, fr: &Frame) -> String {
-        let code = &self.prog.codes[fr.func.0 as usize];
-        let home = match fr.method {
+    fn frame_label(&self, p: &Place) -> String {
+        let Some(func) = p.func else {
+            let (owner, mid) = p.method.expect("a builtin frame without its method");
+            return self.method_label(owner, mid);
+        };
+        let code = &self.prog.codes[func.0 as usize];
+        let home = match p.method {
             Some((owner, mid)) => self.method_label(owner, mid),
             None => code.name.clone(),
         };
@@ -753,7 +766,7 @@ impl<'p> Vm<'p> {
     }
 
     /// The home of the frame that called the builtin running (a block's is its method's).
-    pub(crate) fn caller_home(&self) -> u64 { self.frames.last().map_or(0, |f| f.home) }
+    pub(crate) fn caller_home(&self) -> u64 { self.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(0, |f| f.home) }
 
     /// `private :mid` (and the others) in `c`: an inherited method gets an entry of its own
     /// (a module looks in Object too, as CRuby's rb_export_method).
@@ -956,7 +969,7 @@ impl<'p> Vm<'p> {
                 Some((_, Visibility::Protected, owner)) => self.subclass_of(self.class_of(self_v), owner),
                 _ => false,
             },
-            DefinedType::Super => self.find_super(recv, fr.method).is_ok_and(|m| !matches!(m, Method::Missing(..))),
+            DefinedType::Super => self.find_super(recv, fr.method()).is_ok_and(|m| !matches!(m, Method::Missing(..))),
             DefinedType::Cvar => self.cvar_base(fr.cref).is_ok_and(|c| self.cvar_owner(c, name).is_some()),
         }
     }
@@ -1121,7 +1134,7 @@ impl<'p> Vm<'p> {
             }
         }
         let home = self.next_frame();
-        self.push_frame(Frame { func: id, base: a.at as u32, pc: 0, dst, blk: a.blk, own: NO_BLOCK, cref, flags: flags | IS_HOME, method: (owner != NO_CLASS).then_some((owner, mid)), home })
+        self.push_frame(Frame { func: id, base: a.at as u32, pc: 0, dst, blk: a.blk, own: NO_BLOCK, cref, flags: flags | IS_HOME, method: (owner, mid), home })
     }
 
     /// Calls `m` on the receiver and arguments in registers `a.at ..`, from Rust (a method runs
@@ -1134,19 +1147,22 @@ impl<'p> Vm<'p> {
                 self.run()
             }
             Method::Builtin(f, arity, owner, mid) => {
+                self.push_frame(Frame { func: NO_FUNC, base: a.at as u32, pc: 0, dst: 0, blk: a.blk, own: NO_BLOCK, cref: 0, flags: BUILTIN, method: (owner, mid), home: 0 })?;
                 // Its receiver and arguments are roots while it runs.
                 let outer = std::mem::replace(&mut self.sp, a.top());
                 let r = if arity >= 0 { Self::check_arity(a.argc, arity as u32, arity as u32).and_then(|()| f(self, a)) } else { f(self, a) };
                 self.sp = outer;
-                // A builtin is a frame of the backtrace too (`raise` is not).
-                match r {
-                    // Nor is the default `method_missing` (CRuby pops its frame).
-                    Err(mut e) if e.jump.is_none() && mid != self.raise_sym && mid != self.missing_sym => {
-                        e.backtrace.push(Place { label: self.method_label(owner, mid), at: None, base: usize::MAX });
+                let r = match r {
+                    // The backtrace from where it was raised: here, unless it is `raise` or the
+                    // default `method_missing` (CRuby pops its frame), which are not in it.
+                    Err(mut e) if e.jump.is_none() && e.backtrace.is_empty() => {
+                        self.fill_backtrace(&mut e, mid == self.raise_sym || mid == self.missing_sym);
                         Err(e)
                     }
                     r => r,
-                }
+                };
+                self.frames.pop();
+                r
             }
             Method::AttrReader(name) => {
                 Self::check_arity(a.argc, 0, 0)?;
@@ -1360,7 +1376,7 @@ impl<'p> Vm<'p> {
     #[inline]
     fn push_block_frame(&mut self, h: Blk, br: BlockRef, top: usize, dst: u32, flags: u32) -> Result<()> {
         let (home, flags) = if br.lambda { (self.next_frame(), flags | IS_HOME) } else { (br.home, flags) };
-        self.push_frame(Frame { func: br.func, base: top as u32, pc: 0, dst, blk: br.outer, own: h, cref: br.cref, flags, method: br.method, home })
+        self.push_frame(Frame { func: br.func, base: top as u32, pc: 0, dst, blk: br.outer, own: h, cref: br.cref, flags, method: br.method.unwrap_or((NO_CLASS, Sym(0))), home })
     }
 
     /// `yield` from a builtin.
@@ -1445,7 +1461,7 @@ impl<'p> Vm<'p> {
         let (blk, pushed) = match block {
             SiteBlock::Literal(func, env) => {
                 let fr = self.cur();
-                let b = BlockRef { func, self_v: self.regs[base], env: self.regs[base + env as usize], outer: fr.blk, home: fr.home, method: fr.method, cref: fr.cref, lambda: false, sym: None };
+                let b = BlockRef { func, self_v: self.regs[base], env: self.regs[base + env as usize], outer: fr.blk, home: fr.home, method: fr.method(), cref: fr.cref, lambda: false, sym: None };
                 self.blocks.push(b);
                 (self.blocks.len() as Blk - 1, true)
             }
@@ -1667,6 +1683,28 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// The backtrace of `e`, from the frames (innermost first; without the innermost if
+    /// `skip_top`).  A builtin's line is its caller's.
+    #[cold]
+    #[inline(never)]
+    fn fill_backtrace(&self, e: &mut RubyError, skip_top: bool) {
+        let frames = &self.frames[..self.frames.len() - skip_top as usize];
+        let mut at = (crate::compile::SCRIPT, 0);
+        let mut places = Vec::with_capacity(frames.len());
+        for f in frames {
+            let func = if f.flags & BUILTIN == 0 {
+                let code = &self.prog.codes[f.func.0 as usize];
+                at = (code.file, code.lines[(f.pc as usize).saturating_sub(1)]);
+                Some(f.func)
+            } else {
+                None
+            };
+            places.push(Place { func, method: f.method(), at });
+        }
+        places.reverse();
+        e.backtrace = places;
+    }
+
     /// Pops the frame running, which returns `x`: true if it was entered from Rust (`run`
     /// returns `x`), else `x` goes to its caller's register.
     #[inline]
@@ -1699,21 +1737,15 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn unwind(&mut self, mut e: Box<RubyError>) -> std::result::Result<(), Result> {
+        // Raised here: the frames are still those it was raised in.  (One raised before, and
+        // raised again, keeps its backtrace.)
+        if e.jump.is_none() && e.backtrace.is_empty() {
+            self.fill_backtrace(&mut e, false);
+        }
         loop {
             let fr = *self.cur();
             let code = &self.prog.codes[fr.func.0 as usize];
             let (pc, base) = (fr.pc as usize - 1, fr.base as usize);
-            if e.jump.is_none() {
-                // The line of the builtins it came through, and this frame unless it is there
-                // from before (an exception rescued here and raised again keeps its first line).
-                let at = Some((code.file, code.lines[pc]));
-                for p in e.backtrace.iter_mut().rev().take_while(|p| p.at.is_none()) {
-                    p.at = at;
-                }
-                if !e.backtrace.iter().any(|p| p.base == base) {
-                    e.backtrace.push(Place { label: self.frame_label(&fr), at, base });
-                }
-            }
             if let Some(h) = code.handler(pc) {
                 let exc = self.exception_value(*e);
                 self.regs[base + h.exc as usize] = exc;
@@ -1781,7 +1813,7 @@ impl<'p> Vm<'p> {
             Op::Super(d, site) => {
                 let s = prog.sites[site as usize];
                 let r = reg!(0);
-                let m = self.find_super(r, self.cur().method)?;
+                let m = self.find_super(r, self.cur().method())?;
                 return self.call_site(m, r, s.args.get(pool), s.block, self.cur().blk, base, top, base + d as usize, s.splat, s.kw);
             }
             Op::InvokeBlock(d, start, _, kw, true) => return self.yield_splat(reg!(pool[start as usize].0), kw, self.cur().blk, top, base + d as usize),
@@ -1813,7 +1845,7 @@ impl<'p> Vm<'p> {
                 // `outer` is in the object being allocated (a root of that allocation); the
                 // registers are read after it was made.
                 let outer = self.block_to_proc(self.cur().blk);
-                let data = ProcData { func, self_v: reg!(0), env: reg!(e), method: self.cur().method, cref: self.cur().cref, home: 0, lambda: true, sym: None, outer };
+                let data = ProcData { func, self_v: reg!(0), env: reg!(e), method: self.cur().method(), cref: self.cur().cref, home: 0, lambda: true, sym: None, outer };
                 (d, self.alloc(Object::new(ClassId::PROC, Body::Proc(data))))
             }
             Op::DefineMethod(mid, func) | Op::DefineSingletonMethod(_, mid, func) => {
@@ -2147,4 +2179,15 @@ impl<'p> Vm<'p> {
 
     /// `#<Foo>`: what Kernel#to_s gives.
     pub(crate) fn any_to_s(&self, v: Value) -> String { format!("#<{}>", self.class_name(self.real_class(self.class_of(v)))) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every call (a builtin's too) pushes one: a larger frame costs stores.
+    #[test]
+    fn frame_is_48_bytes() {
+        assert_eq!(std::mem::size_of::<Frame>(), 48);
+    }
 }

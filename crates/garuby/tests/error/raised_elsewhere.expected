@@ -1,0 +1,4 @@
+raised_elsewhere.rb:6:in 'block in Object#make': made in a block (ArgumentError)
+	from raised_elsewhere.rb:4:in 'Array#each'
+	from raised_elsewhere.rb:4:in 'Object#make'
+	from raised_elsewhere.rb:16:in '<main>'
