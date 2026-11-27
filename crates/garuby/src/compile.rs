@@ -1582,7 +1582,13 @@ impl<'a> Compiler<'a> {
         let name = self.name(*name);
         let fc = fcall(n, receiver.as_deref());
         if splat || kw {
-            return Ok(self.send_full(cx, recv, intern(name), &args, false, false, block, splat, kw, fc));
+            let r = self.send_full(cx, recv, intern(name), &args, false, false, block, splat, kw, fc);
+            if splat && n.flags & pa::CALL_NODE_FLAGS_ATTRIBUTE_WRITE != 0 {
+                // `a[*i] = v`: the last element of the arguments.
+                let post = cx.ins(|d| Insn::ArrayPost(d, args[0], 0, 1));
+                return Ok(cx.ins(|d| Insn::ArrayElement(d, post, 0)));
+            }
+            return Ok(r);
         }
         if self.opt && block == BlockArg::None && args.is_empty() {
             if receiver.is_some() && name == "!" {
@@ -1595,7 +1601,9 @@ impl<'a> Compiler<'a> {
             }
         }
         let vcall = n.flags & pa::CALL_NODE_FLAGS_VARIABLE_CALL != 0;
-        Ok(self.send_full(cx, recv, intern(name), &args, receiver.is_some(), vcall, block, false, false, fc))
+        let r = self.send_full(cx, recv, intern(name), &args, receiver.is_some(), vcall, block, false, false, fc);
+        // `a.x = v` and `a[i] = v` are `v`, whatever the setter returns.
+        Ok(if n.flags & pa::CALL_NODE_FLAGS_ATTRIBUTE_WRITE != 0 { *args.last().unwrap_or(&r) } else { r })
     }
 
     /// A new String of the parts of an interpolation (`"a#{x}"`, `:"a#{x}"`).
