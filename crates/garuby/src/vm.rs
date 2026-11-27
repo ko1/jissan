@@ -25,8 +25,8 @@
 //! being allocated.  Rust code reads a heap value again from its register or root after a GC
 //! point.
 
-use crate::code::{Op, SiteBlock};
-use crate::compile::Program;
+use crate::code::{ClassDef, Code, CodeRef, Op, SendSite, SiteBlock, code_ref};
+use crate::compile::{FuncInfo, Unit};
 use crate::heap::{Body, ExceptionData, Heap, Jump, Object, Place, ProcData};
 use crate::insn::{BLOCK_GIVEN, BinaryOp, CheckMatchType, DefinedType, FuncId, NOT, Sym, intern};
 use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
@@ -308,9 +308,17 @@ impl Ctx {
 }
 
 pub struct Vm<'p> {
-    pub(crate) prog: &'p Program,
-    /// The name of the script, for backtraces.
-    file: String,
+    /// The units added (`add_unit`): the prelude, the script, the files `require` read.
+    units: Vec<&'p Unit>,
+    /// The tables of all units, which the ops index (docs/require.md 1.3).
+    pub(crate) codes: Vec<CodeRef<'p>>,
+    pub(crate) infos: Vec<FuncInfo>,
+    sites: Vec<SendSite>,
+    class_defs: Vec<ClassDef>,
+    strings: Vec<&'p [u8]>,
+    pub(crate) sigs: HashMap<u32, (String, u32)>,
+    /// The source files, by `Code::file`.
+    pub(crate) files: Vec<String>,
     /// The context running.
     pub(crate) ec: Ctx,
     /// The fibers: the contexts that do not run (fiber.rs).
@@ -346,11 +354,17 @@ pub struct Vm<'p> {
 }
 
 impl<'p> Vm<'p> {
-    pub fn new(prog: &'p Program, out: Box<dyn Write>) -> Self {
-        let empty = Cache { serial: 0, class: ClassId::OBJECT, method: Method::AttrReader(Sym(0)) };
+    /// A VM without code: `add_unit` adds the prelude's and the script's.
+    pub fn new(out: Box<dyn Write>) -> Self {
         let mut vm = Vm {
-            prog,
-            file: String::new(),
+            units: Vec::new(),
+            codes: Vec::new(),
+            infos: Vec::new(),
+            sites: Vec::new(),
+            class_defs: Vec::new(),
+            strings: Vec::new(),
+            sigs: HashMap::new(),
+            files: Vec::new(),
             ec: Ctx::default(),
             fibers: crate::fiber::Fibers::new(),
             heap: Heap::new(),
@@ -364,7 +378,7 @@ impl<'p> Vm<'p> {
             visibility: HashMap::new(),
             default_visibility: Vec::new(),
             serial: 1,
-            caches: vec![empty; prog.sites.len()],
+            caches: Vec::new(),
             frame_serial: 0,
             raise_sym: intern("raise"),
             missing_sym: intern("method_missing"),
@@ -410,26 +424,48 @@ impl<'p> Vm<'p> {
         self.visibility.insert((class, intern(name)), Visibility::Private);
     }
 
-    /// Runs the top level of the script `file`.
+    /// Appends the tables of `u` (numbered after those there: one `CompileState` compiled all) to
+    /// the VM's.
+    pub fn add_unit(&mut self, u: &'p Unit) {
+        assert!(u.first_func as usize == self.codes.len() && u.first_site as usize == self.sites.len() && u.file as usize == self.files.len(), "a unit out of order");
+        self.units.push(u);
+        self.codes.extend(u.codes.iter().map(code_ref));
+        self.infos.extend_from_slice(&u.infos);
+        self.sites.extend_from_slice(&u.sites);
+        self.class_defs.extend_from_slice(&u.class_defs);
+        self.strings.extend(u.strings.iter().map(|s| &s[..]));
+        self.sigs.extend(u.sigs.iter().map(|(&k, v)| (k, v.clone())));
+        self.files.push(u.path.clone());
+        let empty = Cache { serial: 0, class: ClassId::OBJECT, method: Method::AttrReader(Sym(0)) };
+        self.caches.resize(self.sites.len(), empty);
+    }
+
+    /// Runs the top level `main` of a unit with its frame at register `base`: `self` is main,
+    /// a `def` is private, `return` leaves it (docs/require.md 4).
+    pub(crate) fn run_toplevel(&mut self, main: FuncId, base: usize) -> Result {
+        let code = &self.codes[main.0 as usize];
+        let size = (code.nregs + code.nenv) as usize;
+        self.reserve(base + size);
+        self.ec.regs[base + 1..base + size].fill(Value::NIL);
+        self.ec.regs[base] = self.main;
+        let since = self.frame_serial;
+        let home = self.next_frame();
+        self.push_frame(Frame { func: main, base: base as u32, pc: 0, dst: 0, blk: NO_BLOCK, own: NO_BLOCK, cref: 0, flags: ENTRY | IS_HOME, method: (NO_CLASS, Sym(0)), home })?;
+        self.default_visibility.push((home, DefaultVisibility::Of(Visibility::Private), self.fibers.current()));
+        let r = self.run();
+        self.end_default_visibility(since);
+        r
+    }
+
+    /// Runs the top levels of the units added (the prelude's, then the script `file`'s).
     pub fn run_main(&mut self, file: &str) -> std::result::Result<Value, Uncaught> {
-        self.file = file.to_string();
         self.ec.native_base = native_sp();
         let name = self.new_string(file.as_bytes().to_vec());
         self.globals.insert(intern("$0"), name);
         self.globals.insert(intern("$PROGRAM_NAME"), name);
         let mut r = Ok(Value::NIL);
-        for &main in &self.prog.mains {
-            let code = &self.prog.codes[main.0 as usize];
-            let size = (code.nregs + code.nenv) as usize;
-            self.reserve(size);
-            self.ec.regs[1..size].fill(Value::NIL);
-            self.ec.regs[0] = self.main;
-            let home = self.next_frame();
-            // A `def` at the top level is private.
-            self.default_visibility.push((home, DefaultVisibility::Of(Visibility::Private), 0));
-            self.ec.frames.push(Frame { func: main, base: 0, pc: 0, dst: 0, blk: NO_BLOCK, own: NO_BLOCK, cref: 0, flags: ENTRY | IS_HOME, method: (NO_CLASS, Sym(0)), home });
-            r = self.run();
-            self.default_visibility.clear();
+        for i in 0..self.units.len() {
+            r = self.run_toplevel(self.units[i].main, 0);
             if r.is_err() {
                 break;
             }
@@ -439,7 +475,7 @@ impl<'p> Vm<'p> {
         self.fibers.reset();
         r.map_err(|e| {
             let class = if e.jump.is_some() { "LocalJumpError".to_string() } else { self.classes[e.class.0 as usize].name.clone() };
-            let files = &self.prog.files;
+            let files = &self.files;
             let backtrace = e.backtrace.iter().map(|p| {
                 let (file, line) = p.at;
                 format!("{}:{line}:in '{}'", files[file as usize], self.frame_label(p))
@@ -459,6 +495,10 @@ impl<'p> Vm<'p> {
     /// The frame running.
     #[inline]
     fn cur(&self) -> &Frame { self.ec.frames.last().expect("no frame") }
+
+    /// The code of the function `id`, to hold across what borrows the Vm.
+    #[inline]
+    fn code(&self, id: FuncId) -> CodeRef<'p> { crate::code::share(&self.codes[id.0 as usize]) }
 
     #[cold]
     #[inline(never)]
@@ -591,7 +631,7 @@ impl<'p> Vm<'p> {
             let (owner, mid) = p.method.expect("a builtin frame without its method");
             return self.method_label(owner, mid);
         };
-        let code = &self.prog.codes[func.0 as usize];
+        let code = &self.codes[func.0 as usize];
         let home = match p.method {
             Some((owner, mid)) => self.method_label(owner, mid),
             None => code.name.clone(),
@@ -896,7 +936,7 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn send_miss(&mut self, class: ClassId, site: u32, base: usize) -> Method {
-        let s = self.prog.sites[site as usize];
+        let s = self.sites[site as usize];
         let Some((m, vis, owner)) = self.lookup_entry(class, s.mid) else { return Method::Missing(s.mid, if s.vcall { Missing::Vcall } else { Missing::NoEntry }) };
         match vis {
             Visibility::Private if !s.fcall => return Method::Missing(s.mid, Missing::Private),
@@ -1231,7 +1271,7 @@ impl<'p> Vm<'p> {
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
     fn enter_func(&mut self, id: FuncId, owner: ClassId, mid: Sym, cref: Cref, a: Args, dst: u32, flags: u32) -> Result<()> {
-        let code = &self.prog.codes[id.0 as usize];
+        let code = self.code(id);
         let frame = (code.nregs + code.nenv) as usize;
         self.reserve(a.at + frame);
         // The keyword arguments go to the last parameter of a method that takes them;
@@ -1329,7 +1369,7 @@ impl<'p> Vm<'p> {
     /// The registers of the frame must hold values: they are roots for the Array.
     #[inline(never)]
     fn lay_out_params(&mut self, id: FuncId, at: usize, given: &[Value], keywords: Value) {
-        let code = &self.prog.codes[id.0 as usize];
+        let code = &self.codes[id.0 as usize];
         let (nlead, npost) = ((code.nrequired - code.npost) as usize, code.npost as usize);
         let nopt = code.nparams as usize - code.nrequired as usize - code.rest as usize - code.kw as usize - code.block_param as usize;
         let (rest, kw, frame) = (code.rest, code.kw, (code.nregs + code.nenv) as usize);
@@ -1399,8 +1439,7 @@ impl<'p> Vm<'p> {
             let rest = rest.to_vec();
             return self.send(recv, name, &rest, top).map(Some);
         }
-        let prog = self.prog;
-        let code = &prog.codes[br.func.0 as usize];
+        let code = self.code(br.func);
         if code.block_args_slow {
             self.block_args(h, args, kw, blk, top)?;
             return self.push_block_frame(h, br, top, dst, flags).map(|()| None);
@@ -1454,8 +1493,7 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn block_args(&mut self, h: Blk, args: &[Value], kw: bool, blk: Blk, top: usize) -> Result<()> {
         let br = self.ec.blocks[h as usize];
-        let prog = self.prog;
-        let code = &prog.codes[br.func.0 as usize];
+        let code = self.code(br.func);
         let (min, rest) = (code.nrequired as usize, code.rest);
         let nopt = code.nparams as usize - min - rest as usize - code.kw as usize - code.block_param as usize;
         let max = if rest { usize::MAX } else { min + nopt };
@@ -1733,14 +1771,13 @@ impl<'p> Vm<'p> {
 
     #[inline]
     fn run_body(&mut self) -> Result {
-        let prog = self.prog;
-        let (mut id, mut base, mut pc, mut ops, mut env, mut top): (FuncId, usize, usize, &[Op], usize, usize);
+        let (mut code, mut base, mut pc, mut ops, mut env, mut top): (CodeRef<'p>, usize, usize, &[Op], usize, usize);
         // Continues the frame on top of `frames`.
         macro_rules! reload {
             () => {{
                 let f = self.cur();
-                (id, base, pc) = (f.func, f.base as usize, f.pc as usize);
-                let code = &prog.codes[id.0 as usize];
+                (base, pc) = (f.base as usize, f.pc as usize);
+                code = self.code(f.func);
                 ops = &code.ops[..];
                 env = base + code.nregs as usize;
                 top = env + code.nenv as usize;
@@ -1828,7 +1865,7 @@ impl<'p> Vm<'p> {
                 }
                 _ => {}
             }
-            match self.slow_op(op, id, base, top, pc) {
+            match self.slow_op(op, &code, base, top, pc) {
                 Ok(false) => {}
                 Ok(true) => reload!(),
                 Err(e) => match self.unwind(e) {
@@ -1849,7 +1886,7 @@ impl<'p> Vm<'p> {
         let mut places = Vec::with_capacity(frames.len());
         for f in frames {
             let func = if f.flags & BUILTIN == 0 {
-                let code = &self.prog.codes[f.func.0 as usize];
+                let code = &self.codes[f.func.0 as usize];
                 at = (code.file, code.lines[(f.pc as usize).saturating_sub(1)]);
                 Some(f.func)
             } else {
@@ -1900,9 +1937,9 @@ impl<'p> Vm<'p> {
         }
         loop {
             let fr = *self.cur();
-            let code = &self.prog.codes[fr.func.0 as usize];
+            let code = &self.codes[fr.func.0 as usize];
             let (pc, base) = (fr.pc as usize - 1, fr.base as usize);
-            if let Some(h) = code.handler(pc) {
+            if let Some(&h) = code.handler(pc) {
                 let exc = self.exception_value(*e);
                 self.ec.regs[base + h.exc as usize] = exc;
                 self.ec.frames.last_mut().unwrap().pc = h.target;
@@ -1933,14 +1970,12 @@ impl<'p> Vm<'p> {
     /// The ops that `run` does not do itself: it writes the destination register, or pushes the
     /// frame of a call (true: `run` continues in the frame on top).
     #[inline(never)]
-    fn slow_op(&mut self, op: Op, id: FuncId, base: usize, top: usize, pc: usize) -> Result<bool> {
+    fn slow_op(&mut self, op: Op, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
         // For the backtrace of what it calls, and the call's return.
         if let Some(f) = self.ec.frames.last_mut() {
             f.pc = pc as u32;
         }
-        let prog = self.prog;
-        let code = &prog.codes[id.0 as usize];
-        let pool = &prog.funcs[id.0 as usize].pool;
+        let pool = &code.pool[..];
         macro_rules! reg {
             ($v:expr) => {
                 self.ec.regs[base + $v as usize]
@@ -1952,13 +1987,13 @@ impl<'p> Vm<'p> {
             Op::Send(d, recv, site) => {
                 let r = reg!(recv);
                 let class = self.class_of(r);
-                let s = prog.sites[site as usize];
+                let s = self.sites[site as usize];
                 let c = self.caches[site as usize];
                 let m = if c.serial == self.serial && c.class == class { c.method } else { self.send_miss(class, site, base) };
                 return self.call_site(m, r, s.args.get(pool), s.block, NO_BLOCK, base, top, base + d as usize, s.splat, s.kw);
             }
             Op::Super(d, site) => {
-                let s = prog.sites[site as usize];
+                let s = self.sites[site as usize];
                 let r = reg!(0);
                 let m = self.find_super(r, self.cur().method())?;
                 return self.call_site(m, r, s.args.get(pool), s.block, self.cur().blk, base, top, base + d as usize, s.splat, s.kw);
@@ -2003,7 +2038,7 @@ impl<'p> Vm<'p> {
                 return Ok(false);
             }
             Op::DefineClass(d, superclass, def) => {
-                let def = prog.class_defs[def as usize];
+                let def = self.class_defs[def as usize];
                 let under = match def.under {
                     Some(u) => self.scope_class(reg!(u))?,
                     None => self.crefs[self.cur().cref as usize].0,
@@ -2066,7 +2101,7 @@ impl<'p> Vm<'p> {
                 self.globals.insert(name, reg!(v));
                 return Ok(false);
             }
-            Op::NewString(d, i) => (d, self.new_string(prog.strings[i as usize].clone())),
+            Op::NewString(d, i) => (d, self.new_string(self.strings[i as usize].to_vec())),
             Op::ConcatStrings(d, start, len) => {
                 let mut bytes = Vec::new();
                 for a in &pool[start as usize..(start + len) as usize] {

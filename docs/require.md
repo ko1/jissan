@@ -258,3 +258,32 @@ GC できるには「`run` が持つ `ops` の借用を `self` から切り離�
 - symlink、スレッド、`to_path`、`$LOADED_FEATURES` を Ruby で書き換えた時の CRuby の挙動。
 - Optcarrot の lib を読むコンパイルの費用（5 章は prelude からの見積もり）。
 - rubyharness が捕まえない SyntaxError の詳しい表示まで比べるか。
+
+## 10. 実装（req-1、2026-11-27 JST。基準 `ee8d314`）
+
+### 10.1 段 1: 単位と大域の表、`CodeRef` の 2 通り
+
+作ったもの（挙動は変えない）:
+- `compile::Unit`（1.3 のとおり。`path` も持つ）、`CompileState`（次の FuncId・site・class_def の数、文字列の表、`opt`）、`compile_unit(st, pr, file, path, label)`。`compile` と `Program` は消した。文字列の重複の判定は全単位で共有（`HashMap`、以前は prelude とスクリプトをまとめた列の線形探索）なので、`--dump` の `string{i}` の番号は前と同じ。
+- `Code::pool`（BASSAN の pool の写し）。`Code` は 152 バイト（テストの上限を 128 から直し、理由のコメントを付けた）。
+- `Vm::new(out)` と `Vm::add_unit(&'p Unit)`（`codes`・`infos`・`sites`・`class_defs`・`strings`・`sigs`・`files` に追記、`caches` を伸ばす）、`run_toplevel(main, base)`（`run_main` と require が使う。`default_visibility` は自分が積んだ分だけ外す: `end_default_visibility`）。`slow_op` は FuncId でなく `&Code` を受ける（`run_body` が持っているもの）。
+- main.rs: parse・コンパイル・`--dump` も 256 MiB のスタックのスレッドの中で行う（`Rc` の版は単位がスレッドをまたげない。require の parse もこのスレッドなので揃えた）。単位は `Box::leak`。
+- `CodeRef<'p>` / `UnitCode` / `unit_code` / `code_ref` / `share`（code.rs）が、コードを指す型の唯一の置き場所。leak の版は `&'p Code` / `Code`。
+
+`Rc<Code>` の版: 上の 5 つを `Rc<Code>` / `Rc::new` / `Rc::clone` にしただけでは fib +6.5 % だったので（`enter_func` が呼び出しごとに `Rc` を複製する）、`enter_func` が `Code` のフィールドを先に読んで `CodeRef` を持たない形（"rc2"）にして測った。その形は leak の版では fib +0.3 %（下の s1b）なので、leak の版には入れていない。
+
+命令数（release、開発機、`perf stat -e instructions:u`、各 3 回の最小〜最大。bench は `~/ruby/rubyharness/bench/*.rb`、空のスクリプトは 0 バイトのファイル）:
+
+| bench | 基準 `ee8d314` | leak（採用） | `Rc`（rc2） |
+|---|---:|---:|---:|
+| 空のスクリプト | 16,701,373〜16,712,452 | 16,445,580〜16,455,917 | 16,490,550〜16,499,359 |
+| fib | 15,198,221,384〜227,683 | 14,747,823,916〜832,969（−2.96 %） | 15,580,653,080〜665,299（+2.51 %） |
+| while | 12,866,797,697〜806,970 | 12,866,547,145〜559,658（−0.002 %） | 14,316,600,010〜609,847（+11.3 %） |
+| tak | 29,935,345,734〜351,086 | 28,927,511,268〜516,426（−3.37 %） | 30,255,747,000〜749,523（+1.07 %） |
+| gcd | 27,948,930,686〜957,331 | 27,132,699,704〜710,185（−2.92 %） | 28,366,993,737〜997,847（+1.50 %） |
+
+（参考: leak で `enter_func` だけ rc2 の形 = s1b は fib 14,792,834,903〜841,639、tak 29,019,103,795〜110,416、gcd 27,202,981,393〜27,298,978,825。最初の leak の版 = s1a、main.rs のスレッドの変更の前は fib 14,747,616,905〜622,667 で s1 と同じ。）
+
+- **推奨: leak のまま**。`Rc` は呼び出しの多い 3 本で基準より 1〜2.5 %、leak より 4〜6 % 多い。`while`（呼び出しなし）の +11 % は参照数の増減では説明できない（ループの中で `reload!` は走らない）。`run_body` の局所に `Rc` を持つと drop の後始末のためにコードの形が変わったと見ているが、**逆アセンブルしていないので確かめていない**。GC で単位を外す（8.2）なら、この差を払うか、`Rc` を `run_body` に持たない別の形（フレームの印で走っている単位を GC から守るなど）を考える必要がある。
+- leak の版で減った理由も確かめていない（1.4 の試作と同じ向き。見込みは 1.4 のとおり 128 バイトの `Code` の添字計算が消えたこと。`slow_op` が `&Code` を受けて表を引き直さないことも効いているかもしれない）。
+- `--dump` / `--dump-code` は tests/rb の全部と fib / tak / while / gcd で基準と同じ（162 通り、diff なし）。

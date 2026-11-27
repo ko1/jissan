@@ -11,7 +11,7 @@
 //! a block are instructions that leave through the handlers like an exception, so `ensure`
 //! clauses run on the way and `rescue` clauses do not take them.
 
-use crate::code::{Code, SendSite, SiteBlock, Tables, lower};
+use crate::code::{SendSite, SiteBlock, Tables, UnitCode, lower, unit_code};
 use crate::insn::{BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, Sym, intern};
 use crate::prism::{Cst, ParseResult};
 use crate::prism_ast::{self as pa, Kind, Node};
@@ -78,33 +78,56 @@ impl<'a> Param<'a> {
     fn rest(name: Option<Cst>) -> Self { Param { kind: ParamKind::Rest, ..Param::positional(name, None) } }
 }
 
-pub struct Program {
+/// One source file compiled (the prelude, the script, a file `require` read): docs/require.md 1.3.
+/// Its function ids, send sites, class definitions and strings are numbered after those of the
+/// units before it (`CompileState`), so that the VM appends its tables to its own.
+pub struct Unit {
+    /// The source file: its index in `Vm::files`, and its name there.
+    pub file: u32,
+    pub path: String,
+    /// The top level.
+    pub main: FuncId,
+    /// Its functions are `first_func ..`; `funcs` is for `--dump` only.
+    pub first_func: u32,
     pub funcs: Vec<Func<Insn>>,
-    /// The top levels to run, in order: the prelude's, then the script's.
-    pub mains: Vec<FuncId>,
-    /// The source files: the prelude, then the script.
-    pub files: Vec<String>,
     pub infos: Vec<FuncInfo>,
     /// `codes[i]` is the executable form of `funcs[i]`.
-    pub codes: Vec<Code>,
-    /// One per send; also the number of inline caches.
+    pub codes: Vec<UnitCode>,
+    /// One per send (site `first_site + i`); also the number of inline caches.
+    pub first_site: u32,
     pub sites: Vec<SendSite>,
-    /// (name, body, is a module) of each `define_class`.
+    /// (name, body, is a module) of each `define_class` (`first_class_def + i`).
+    pub first_class_def: u32,
     pub class_defs: Vec<crate::code::ClassDef>,
-    /// The bytes of the string literals (`new_string`).
+    /// The bytes of the string literals new in this unit (`new_string`, `first_string + i`).
+    pub first_string: u32,
     pub strings: Vec<Vec<u8>>,
     /// Of each `def`'s function: its parameters as `Method#inspect` shows them, and its line.
     pub sigs: HashMap<u32, (String, u32)>,
 }
 
-impl std::fmt::Display for Program {
+impl std::fmt::Display for Unit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // The script's functions (not the prelude's).
-        for (i, (func, info)) in self.funcs.iter().zip(&self.infos).enumerate().filter(|(_, (_, info))| info.file == SCRIPT) {
-            writeln!(f, "; func{i}: {} values, environment {}\n{func}", func.num_values, info.nenv)?;
+        for (i, (func, info)) in self.funcs.iter().zip(&self.infos).enumerate() {
+            writeln!(f, "; func{}: {} values, environment {}\n{func}", self.first_func as usize + i, func.num_values, info.nenv)?;
         }
         Ok(())
     }
+}
+
+/// What the compilation of one unit leaves to the next (docs/require.md 2): the numbers given
+/// so far, the string literals (shared by all units), and `opt`.
+pub struct CompileState {
+    /// Emit the `opt_*` instructions.
+    pub opt: bool,
+    next_func: u32,
+    nsites: u32,
+    nclass_defs: u32,
+    strings: HashMap<Vec<u8>, u32>,
+}
+
+impl CompileState {
+    pub fn new(opt: bool) -> Self { CompileState { opt, next_func: 0, nsites: 0, nclass_defs: 0, strings: HashMap::new() } }
 }
 
 #[derive(Debug)]
@@ -120,46 +143,57 @@ type Result<T> = std::result::Result<T, CompileError>;
 const ANON_REST: Cst = u32::MAX - 1;
 const ANON_KWREST: Cst = u32::MAX - 2;
 
-/// `Program::files` index of the prelude and of the script.
+/// `Vm::files` index of the prelude and of the script.
 pub const PRELUDE: u32 = 0;
 pub const SCRIPT: u32 = 1;
 
-/// Compiles the prelude and the script `file` into one program.  `opt`: with the `opt_*`
-/// instructions; without, every operator, `!` and `block_given?` is a `send` (the same program).
-pub fn compile(prelude: &ParseResult, script: &ParseResult, file: &str, opt: bool) -> std::result::Result<Program, (u32, CompileError)> {
-    let mut c = Compiler { pr: prelude, file: PRELUDE, opt, funcs: Vec::new(), ncaches: 0, envs: Vec::new(), strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new() };
-    let mut mains = Vec::new();
-    for (i, pr) in [prelude, script].into_iter().enumerate() {
-        c.pr = pr;
-        c.file = i as u32;
-        // The prelude has no `redo`: looking for it there would cost every run.
-        c.redo_in_file = i as u32 == SCRIPT && any_redo(&pr.root);
-        let Kind::ProgramNode { locals, statements } = &pr.root.kind else { panic!("the root is not a ProgramNode") };
-        let main = c.new_func();
-        let f = c.function("<main>", Scope::Method, 0, Definee::Object, &[], locals, Some(statements)).map_err(|e| (i as u32, e))?;
-        c.funcs[main.0 as usize] = Some(f);
-        mains.push(main);
-    }
+/// The name of the top level of a file that `require` or `load` reads (in backtraces).
+pub const TOP_REQUIRED: &str = "<top (required)>";
+
+/// Compiles the parsed file `path` (`Vm::files` index `file`) into a unit, its top level named
+/// `label`.  Without `st.opt` every operator, `!` and `block_given?` is a `send` (the same program).
+pub fn compile_unit(st: &mut CompileState, pr: &ParseResult, file: u32, path: &str, label: &str) -> Result<Unit> {
+    let first_func = st.next_func;
+    let first_string = st.strings.len() as u32;
+    let mut c = Compiler { pr, file, opt: st.opt, first_func, funcs: Vec::new(), ncaches: st.nsites, envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new() };
+    // The prelude has no `redo`: looking for it there would cost every run.
+    c.redo_in_file = file != PRELUDE && any_redo(&pr.root);
+    let Kind::ProgramNode { locals, statements } = &pr.root.kind else { panic!("the root is not a ProgramNode") };
+    let main = c.new_func();
+    let r = c.function(label, Scope::Method, 0, Definee::Object, &[], locals, Some(statements));
+    st.strings = std::mem::take(&mut c.strings);
+    let f = r?;
+    c.put_func(main, f);
+    assert!(c.envs.is_empty() && c.method_params.is_empty(), "compiler state left after a top level");
     let (funcs, infos): (Vec<Func<Insn>>, Vec<FuncInfo>) = c.funcs.into_iter().map(Option::unwrap).unzip();
-    let mut tables = Tables { sites: vec![None; c.ncaches as usize], class_defs: Vec::new() };
-    let codes = funcs.iter().zip(&infos).map(|(f, i)| lower(f, i, &mut tables)).collect();
+    let first_site = st.nsites;
+    let mut tables = Tables { first_site, sites: vec![None; (c.ncaches - first_site) as usize], first_class_def: st.nclass_defs, class_defs: Vec::new() };
+    let codes = funcs.iter().zip(&infos).map(|(f, i)| unit_code(lower(f, i, &mut tables))).collect();
+    st.next_func = first_func + funcs.len() as u32;
+    st.nsites = c.ncaches;
+    st.nclass_defs += tables.class_defs.len() as u32;
     // A send in code that nothing reaches was dropped by the builder: its site stays unused.
     let unused = SendSite { mid: Sym(0), args: Default::default(), vcall: false, fcall: false, block: SiteBlock::None, splat: false, kw: false };
-    Ok(Program { funcs, mains, files: vec!["<internal:prelude>".to_string(), file.to_string()], infos, codes, sites: tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect(), class_defs: tables.class_defs, strings: c.strings, sigs: c.sigs })
+    let sites = tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect();
+    Ok(Unit { file, path: path.to_string(), main, first_func, funcs, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_string, strings: c.new_strings, sigs: c.sigs })
 }
 
 struct Compiler<'a> {
     pr: &'a ParseResult,
-    /// The file being compiled (`PRELUDE` or `SCRIPT`).
+    /// The file being compiled (its index in `Vm::files`).
     file: u32,
-    /// Emit the `opt_*` instructions (`compile`).
+    /// Emit the `opt_*` instructions (`compile_unit`).
     opt: bool,
+    /// The functions of this unit: `funcs[i]` is `FuncId(first_func + i)`.
+    first_func: u32,
     funcs: Vec<Option<(Func<Insn>, FuncInfo)>>,
     ncaches: u32,
     /// The environments of the scopes around the code being compiled, innermost last: the
     /// index of each variable that lives there.  A method or class body starts a new list.
     envs: Vec<HashMap<Cst, u32>>,
-    strings: Vec<Vec<u8>>,
+    /// The index of each string literal of all units so far; those new in this one.
+    strings: HashMap<Vec<u8>, u32>,
+    new_strings: Vec<Vec<u8>>,
     /// The parameters of the method bodies (and other method scopes) around, innermost last:
     /// what `super` without arguments in a block passes.
     method_params: Vec<Vec<Param<'a>>>,
@@ -324,8 +358,10 @@ impl<'a> Compiler<'a> {
     /// Reserves a function id; the function is put there when it is compiled.
     fn new_func(&mut self) -> FuncId {
         self.funcs.push(None);
-        FuncId(self.funcs.len() as u32 - 1)
+        FuncId(self.first_func + self.funcs.len() as u32 - 1)
     }
+
+    fn put_func(&mut self, id: FuncId, f: (Func<Insn>, FuncInfo)) { self.funcs[(id.0 - self.first_func) as usize] = Some(f); }
 
     /// Compiles a function.  `params` are its parameters after `self`.
     #[allow(clippy::too_many_arguments)]
@@ -715,7 +751,7 @@ impl<'a> Compiler<'a> {
         };
         let id = self.new_func();
         let f = self.function(&cx.name, Scope::Block, cx.block_level + 1, cx.definee, &params, locals, body)?;
-        self.funcs[id.0 as usize] = Some(f);
+        self.put_func(id, f);
         Ok(id)
     }
 
@@ -785,13 +821,15 @@ impl<'a> Compiler<'a> {
     }
 
     fn string(&mut self, cx: &mut Cx, bytes: &[u8]) -> Value {
-        let i = match self.strings.iter().position(|s| s == bytes) {
-            Some(i) => i,
+        let i = match self.strings.get(bytes) {
+            Some(&i) => i,
             None => {
-                self.strings.push(bytes.to_vec());
-                self.strings.len() - 1
+                let i = self.strings.len() as u32;
+                self.strings.insert(bytes.to_vec(), i);
+                self.new_strings.push(bytes.to_vec());
+                i
             }
-        } as u32;
+        };
         cx.ins(|d| Insn::NewString(d, i))
     }
 
@@ -1384,7 +1422,7 @@ impl<'a> Compiler<'a> {
                 let superclass = self.opt(cx, superclass.as_deref())?;
                 let id = self.new_func();
                 let f = self.function(&format!("<class:{}>", self.name(*name)), Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref())?;
-                self.funcs[id.0 as usize] = Some(f);
+                self.put_func(id, f);
                 let name = intern(self.name(*name));
                 Ok(cx.ins(|dst| Insn::DefineClass { dst, name, superclass, body: id, module: false, under }))
             }
@@ -1393,7 +1431,7 @@ impl<'a> Compiler<'a> {
                 let superclass = cx.nil();
                 let id = self.new_func();
                 let f = self.function(&format!("<module:{}>", self.name(*name)), Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref())?;
-                self.funcs[id.0 as usize] = Some(f);
+                self.put_func(id, f);
                 let name = intern(self.name(*name));
                 Ok(cx.ins(|dst| Insn::DefineClass { dst, name, superclass, body: id, module: true, under }))
             }
@@ -1401,7 +1439,7 @@ impl<'a> Compiler<'a> {
                 let target = self.expr(cx, expression)?;
                 let id = self.new_func();
                 let f = self.function("singleton class", Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref())?;
-                self.funcs[id.0 as usize] = Some(f);
+                self.put_func(id, f);
                 Ok(cx.ins(|dst| Insn::SingletonClass { dst, target, body: id }))
             }
             Kind::SuperNode { arguments, block } => {
@@ -1603,7 +1641,7 @@ impl<'a> Compiler<'a> {
                 };
                 let id = self.new_func();
                 let f = self.function(self.name(*name), Scope::Method, 0, Definee::Unknown, &params, locals, body.as_deref())?;
-                self.funcs[id.0 as usize] = Some(f);
+                self.put_func(id, f);
                 self.sigs.insert(id.0, (self.signature(&params), self.pr.line_of(n.loc.start)));
                 let mid = intern(self.name(*name));
                 cx.push(match obj {
