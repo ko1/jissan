@@ -1,5 +1,9 @@
 # TODO
 
+- **user 依頼（2026-11-28）** `[P1][M]`: 「CRuby (yjit, zjit) との比較を入れておいてね。」「ベンチマークは sp4 でやってね（sp3 でもいいけど）」— fib / tak / loop / gcd と Optcarrot を garuby・CRuby master（インタプリタ・YJIT・ZJIT）で sp4 で、ベンチごとに。bench-1 に渡した
+- **user 依頼（2026-11-28）** `[P1][S]`: 「BASSAN 命令リファレンスは最新？　命令の順番がバラバラなので、カテゴリごとにまとめてほしい。」— lead の確認: 最新でない。`enum Insn` のうち 17 命令（`new_array` / `splat_array` / `concat_array` / `new_hash` / `new_range` / `new_env` / `outer_env` / `block_proc` / `new_lambda` / `new_string` / `concat_strings` / `to_s` / `get_instance_variable` / `set_instance_variable` / `singleton_class` / `get_constant_from` / `set_constant_in`）に表の行が無い。doc-1 に渡した
+- **user 依頼（2026-11-28）** `[P1][M]`: 「nil_p 命令っているの？　nil ならジャンプ、みたいな命令のほうがよくない？」— lead の調べ: `nil_p` を出すのは `a&.b`（compile.rs `safe_navigation`）と pattern の `deconstruct` の cache の 2 か所だけで、どちらも直後が `branch`。線形コードでは `NilP` は `slow_op` にあり、`a&.b` 1 回で `slow_op` を 1 回通る。YARV は `branchnil`。lead の案は user の返事待ち（会話）。コンパイラと `run` に触るので core-10 の後
+
 - **user 依頼（2026-11-27）** `[P1][L]`: 「builtin を増やさない方針の見直し 以外を全部やって」— lead の候補 3 つのうち、control frame stack と JIT なしで Optcarrot の 2 つ。`docs/current_goals.md` に順序と builtin の扱い（lead の解釈）を書いた
   - [x] Optcarrot で何が止まるかの調べ（コードに触らない）: `docs/optcarrot.md`（oc-1、2026-11-27）。止まった理由 20 個（中核 2・builtin 14・Float 1・Regexp 2・IO 1）。Ruby の shim と避け方を入れた 1 ファイルで、garuby は `-f 180` を CRuby と同じ checksum 59662 で完走した
   - [x] control frame stack（cfs、merge 72135bb。段 1〜5: フレームの列、Ruby から Ruby への send / super / yield で Rust が再帰しない、`unwind`、builtin のフレームと raise の時点の backtrace、`MAX_FRAMES` = 10,000 とネイティブスタックの検査、スレッドのスタック 1 GB → 256 MB。命令数 fib −3.7 %・while −6.5 %・tak −3.0 %・gcd −2.7 %（agent の計測）。残り: クラス本体・`binary`・`ToS`・`checkmatch`・`method_missing`・`call_proc` はまだ入れ子の `run`、Rust だけの再帰（`flatten`、入れ子の Array の `inspect`）に深さの検査が無い、`default_visibility` / `missing_reason` を Fiber ごとにするかは Fiber の段で、prelude のメソッドの段の backtrace を CRuby の `<internal:...>` と比べていない、SystemStackError の段数の表示が CRuby と違う）
