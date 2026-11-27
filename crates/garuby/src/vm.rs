@@ -2445,11 +2445,16 @@ impl<'p> Vm<'p> {
     /// returns `x`), else `x` goes to its caller's register.
     #[inline]
     fn leave(&mut self, x: Value) -> bool {
-        let f = self.ec.frames.pop().expect("no frame");
-        if f.flags & (ENTRY | PUSHED) != 0 {
+        // Reads two fields and truncates: popping would copy the whole frame.
+        let f = self.cur();
+        let (flags, dst) = (f.flags, f.dst);
+        if flags & (ENTRY | PUSHED) != 0 {
+            let f = self.ec.frames.pop().expect("no frame");
             return self.leave_rare(f, x);
         }
-        self.ec.regs[f.dst as usize] = x;
+        let n = self.ec.frames.len() - 1;
+        self.ec.frames.truncate(n);
+        self.ec.regs[dst as usize] = x;
         false
     }
 
