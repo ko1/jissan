@@ -2,6 +2,7 @@
 //! that calls Ruby code (`yield`, `==`, `<=>`, `inspect`) reads the receiver again after each
 //! call, and keeps other heap values in `Vm::roots` (docs/gc.md).
 
+use crate::builtins::{Rec, rec_enter, rec_leave};
 use crate::heap::{Body, Object};
 use crate::insn::intern;
 use crate::value::{ClassId, Value};
@@ -258,18 +259,12 @@ fn array(vm: &mut Vm) {
         join(vm, &a, &sep)
     });
     let inspect: Builtin = |vm, a| {
-        let mut out = b"[".to_vec();
-        let mut i = 0;
-        while let Some(&x) = vm.array(vm.recv(&a)).unwrap().get(i) {
-            if i > 0 {
-                out.extend_from_slice(b", ");
-            }
-            let s = vm.send(x, intern("inspect"), &[], a.top())?;
-            out.extend_from_slice(vm.string_bytes(s).unwrap_or(b"?"));
-            i += 1;
+        if rec_enter(vm, Rec::Inspect, vm.recv(&a), Value::NIL) {
+            return Ok(vm.new_string(b"[...]".to_vec()));
         }
-        out.push(b']');
-        Ok(vm.new_string(out))
+        let r = inspect_elements(vm, a);
+        rec_leave();
+        r
     };
     vm.def(class, "inspect", 0, inspect);
     vm.def(class, "to_s", 0, inspect);
@@ -278,18 +273,19 @@ fn array(vm: &mut Vm) {
         if vm.array(o).is_none() {
             return Ok(Value::FALSE);
         }
+        if vm.recv(&a) == o {
+            return Ok(Value::TRUE);
+        }
         if len(vm, vm.recv(&a)) != len(vm, o) {
             return Ok(Value::FALSE);
         }
-        let mut i = 0;
-        while i < len(vm, vm.recv(&a)).min(len(vm, vm.arg(&a, 0))) {
-            let (x, y) = (vm.array(vm.recv(&a)).unwrap()[i], vm.array(vm.arg(&a, 0)).unwrap()[i]);
-            if !equal(vm, x, y, a.top())? {
-                return Ok(Value::FALSE);
-            }
-            i += 1;
+        // Met again while comparing the same pair: equal (CRuby's recursive_equal).
+        if rec_enter(vm, Rec::Eq, vm.recv(&a), o) {
+            return Ok(Value::TRUE);
         }
-        Ok(Value::bool(len(vm, vm.recv(&a)) == len(vm, vm.arg(&a, 0))))
+        let r = equal_elements(vm, a);
+        rec_leave();
+        r
     });
     vm.def(class, "eql?", 1, |vm, a| {
         let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
@@ -363,7 +359,7 @@ fn array(vm: &mut Vm) {
     vm.def(class, "flatten", -1, |vm, a| {
         let depth = if a.argc > 0 { int(vm, vm.arg(&a, 0))? } else { -1 };
         let mut out = Vec::new();
-        flatten(vm, vm.recv(&a), depth, &mut out);
+        flatten(vm, vm.recv(&a), depth, &mut Vec::new(), &mut out)?;
         Ok(vm.new_array(out))
     });
     vm.def(class, "uniq", 0, |vm, a| {
@@ -606,6 +602,33 @@ fn slice(vm: &mut Vm, s: Value, start: i64, count: i64) -> Value {
     vm.new_array(part)
 }
 
+fn inspect_elements(vm: &mut Vm, a: Args) -> Result {
+    let mut out = b"[".to_vec();
+    let mut i = 0;
+    while let Some(&x) = vm.array(vm.recv(&a)).unwrap().get(i) {
+        if i > 0 {
+            out.extend_from_slice(b", ");
+        }
+        let s = vm.send(x, intern("inspect"), &[], a.top())?;
+        out.extend_from_slice(vm.string_bytes(s).unwrap_or(b"?"));
+        i += 1;
+    }
+    out.push(b']');
+    Ok(vm.new_string(out))
+}
+
+fn equal_elements(vm: &mut Vm, a: Args) -> Result {
+    let mut i = 0;
+    while i < len(vm, vm.recv(&a)).min(len(vm, vm.arg(&a, 0))) {
+        let (x, y) = (vm.array(vm.recv(&a)).unwrap()[i], vm.array(vm.arg(&a, 0)).unwrap()[i]);
+        if !equal(vm, x, y, a.top())? {
+            return Ok(Value::FALSE);
+        }
+        i += 1;
+    }
+    Ok(Value::bool(len(vm, vm.recv(&a)) == len(vm, vm.arg(&a, 0))))
+}
+
 fn join(vm: &mut Vm, a: &Args, sep: &[u8]) -> Result {
     let mut out = Vec::new();
     join_into(vm, vm.recv(a), sep, a.top(), &mut out)?;
@@ -622,7 +645,12 @@ fn join_into(vm: &mut Vm, arr: Value, sep: &[u8], top: usize, out: &mut Vec<u8>)
             out.extend_from_slice(sep);
         }
         if vm.array(x).is_some() {
-            if let Err(e) = join_into(vm, x, sep, top, out) {
+            if x == vm.root(r) || rec_enter(vm, Rec::Join, x, Value::NIL) {
+                break err(ClassId::ARGUMENT_ERROR, "recursive array join");
+            }
+            let nested = join_into(vm, x, sep, top, out);
+            rec_leave();
+            if let Err(e) = nested {
                 break Err(e);
             }
         } else if let Some(b) = vm.string_bytes(x) {
@@ -639,14 +667,21 @@ fn join_into(vm: &mut Vm, arr: Value, sep: &[u8], top: usize, out: &mut Vec<u8>)
     result
 }
 
-fn flatten(vm: &Vm, v: Value, depth: i64, out: &mut Vec<Value>) {
+/// `path`: the Arrays being flattened; met again is an error without a depth limit (CRuby's memo).
+fn flatten(vm: &Vm, v: Value, depth: i64, path: &mut Vec<Value>, out: &mut Vec<Value>) -> Result<()> {
+    path.push(v);
     for &x in vm.array(v).unwrap() {
         if depth != 0 && vm.array(x).is_some() {
-            flatten(vm, x, depth - 1, out);
+            if depth < 0 && path.contains(&x) {
+                return err(ClassId::ARGUMENT_ERROR, "tried to flatten recursive array");
+            }
+            flatten(vm, x, depth - 1, path, out)?;
         } else {
             out.push(x);
         }
     }
+    path.pop();
+    Ok(())
 }
 
 /// The index of the first element `==` to the argument.
@@ -679,7 +714,10 @@ pub fn equal(vm: &mut Vm, x: Value, y: Value, top: usize) -> Result<bool> {
 }
 
 /// `eql?` without calling Ruby code: immediates and objects by identity, Strings and Arrays by contents.
-pub fn eql(vm: &Vm, x: Value, y: Value) -> bool {
+pub fn eql(vm: &Vm, x: Value, y: Value) -> bool { eql_in(vm, x, y, &mut Vec::new()) }
+
+/// `path`: the pairs of Arrays being compared; met again is equal (CRuby's recursive_eql).
+fn eql_in(vm: &Vm, x: Value, y: Value, path: &mut Vec<(Value, Value)>) -> bool {
     if x == y {
         return true;
     }
@@ -687,7 +725,16 @@ pub fn eql(vm: &Vm, x: Value, y: Value) -> bool {
         return a == b;
     }
     if let (Some(a), Some(b)) = (vm.array(x), vm.array(y)) {
-        return a.len() == b.len() && a.iter().zip(b).all(|(p, q)| eql(vm, *p, *q));
+        if a.len() != b.len() {
+            return false;
+        }
+        if path.contains(&(x, y)) {
+            return true;
+        }
+        path.push((x, y));
+        let r = a.iter().zip(b).all(|(p, q)| eql_in(vm, *p, *q, path));
+        path.pop();
+        return r;
     }
     matches!((vm.float_of(x), vm.float_of(y)), (Some(a), Some(b)) if a == b)
 }
