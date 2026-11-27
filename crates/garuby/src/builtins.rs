@@ -202,7 +202,11 @@ fn kernel(vm: &mut Vm) {
     vm.def_private(kernel, "loop", 0, |vm, a| {
         need_block(&a, "loop")?;
         loop {
-            vm.yield_block(&a, &[])?;
+            match vm.yield_block(&a, &[]) {
+                // StopIteration (an Enumerator's `next` at its end) ends it; its `result` is not kept.
+                Err(e) if e.jump.is_none() && vm.subclass_of(e.class, ClassId::STOP_ITERATION) => return Ok(Value::NIL),
+                r => r?,
+            };
         }
     });
     let then: Builtin = |vm, a| {
@@ -503,7 +507,10 @@ fn integer(vm: &mut Vm) {
     vm.def(int, "to_s", -1, to_s);
     vm.def(int, "inspect", 0, to_s);
     vm.def(int, "times", 0, |vm, a| {
-        need_block(&a, "times")?;
+        if a.blk == NO_BLOCK {
+            let n = Value::fixnum(vm.recv(&a).as_fixnum().max(0)).unwrap();
+            return enumerator(vm, &a, "times", n);
+        }
         let mut i = 0;
         while i < vm.recv(&a).as_fixnum() {
             vm.yield_block(&a, &[Value::fixnum(i).unwrap()])?;
@@ -721,9 +728,19 @@ fn integer_bits(vm: &mut Vm) {
         if a.argc > 2 {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..2)", a.argc));
         }
-        need_block(&a, "step")?;
         let limit = if a.argc > 0 { vm.arg(&a, 0) } else { Value::NIL };
         let step = if a.argc > 1 { vm.arg(&a, 1) } else { Value::fixnum(1).unwrap() };
+        if a.blk == NO_BLOCK {
+            // Its size, of Fixnums (nil otherwise: CRuby's is Infinity without a limit).
+            let n = match (limit.kind(), step.kind()) {
+                (Kind::Fixnum, Kind::Fixnum) if step.as_fixnum() != 0 => {
+                    let (from, l, s) = (vm.recv(&a).as_fixnum(), limit.as_fixnum(), step.as_fixnum());
+                    Value::fixnum(if (s > 0 && from > l) || (s < 0 && from < l) { 0 } else { (l - from) / s + 1 }).unwrap()
+                }
+                _ => Value::NIL,
+            };
+            return enumerator(vm, &a, "step", n);
+        }
         let step = match step.kind() {
             Kind::Fixnum => step.as_fixnum(),
             Kind::Nil => return err(ClassId::TYPE_ERROR, "step must be numeric"),
@@ -1278,6 +1295,17 @@ pub fn string_inspect(bytes: &[u8]) -> String {
 fn equal(vm: &mut Vm, a: &Args) -> Result { Ok(Value::bool(vm.recv(a) == vm.arg(a, 0))) }
 
 /// A builtin that returns an Enumerator when it is called without a block.
+/// What an iterator called without a block returns: an Enumerator of the same call
+/// (`recv.__enum(:name, size, *args)`, prelude.rb).  `size`: an Integer, nil, or `:size` (the
+/// receiver's `size` when asked).
+#[cold]
+#[inline(never)]
+pub(crate) fn enumerator(vm: &mut Vm, a: &Args, name: &str, size: Value) -> Result {
+    let mut args = vec![Value::symbol(intern(name)), size];
+    args.extend((0..a.argc).map(|i| vm.arg(a, i)));
+    vm.send(vm.recv(a), intern("__enum"), &args, a.top())
+}
+
 fn need_block(a: &Args, name: &str) -> Result<()> {
     if a.blk == NO_BLOCK {
         return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("{name} without a block returns an Enumerator, which is not implemented"));
@@ -1287,8 +1315,11 @@ fn need_block(a: &Args, name: &str) -> Result<()> {
 
 /// Integer#upto (`step` 1) and #downto (-1).
 fn count(vm: &mut Vm, a: &Args, step: i64) -> Result {
-    need_block(a, if step > 0 { "upto" } else { "downto" })?;
     let (from, to) = (vm.recv(a), vm.arg(a, 0));
+    if a.blk == NO_BLOCK {
+        let n = if to.is_fixnum() { Value::fixnum(((to.as_fixnum() - from.as_fixnum()) * step + 1).max(0)).unwrap() } else { Value::NIL };
+        return enumerator(vm, a, if step > 0 { "upto" } else { "downto" }, n);
+    }
     if !to.is_fixnum() {
         return err(ClassId::ARGUMENT_ERROR, format!("comparison of Integer with {} failed", operand_name(vm, to)));
     }
