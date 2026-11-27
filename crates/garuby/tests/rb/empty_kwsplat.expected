@@ -1,0 +1,14 @@
+[]
+[1]
+[1]
+:none
+:default
+{}
+[{a: 1}]
+[1, {a: 1}]
+{a: 1}
+"wrong number of arguments (given 0, expected 1)"
+[1, 2]
+[{a: 2}]
+[]
+[]

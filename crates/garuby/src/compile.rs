@@ -726,7 +726,9 @@ impl<'a> Compiler<'a> {
                 return Ok((vec![arr], true, true));
             }
             let kw = arguments.last().is_some_and(|x| matches!(x.kind, Kind::KeywordHashNode { .. }));
-            if arguments.iter().any(|x| matches!(x.kind, Kind::SplatNode { .. })) {
+            // `f(**h)` passes nothing if `h` is empty: as `f(*[**h])`, whose empty Hash `invoke_splat` drops.
+            let kw_splat = matches!(arguments.last(), Some(Node { kind: Kind::KeywordHashNode { elements }, .. }) if elements.iter().any(|e| matches!(e.kind, Kind::AssocSplatNode { .. })));
+            if kw_splat || arguments.iter().any(|x| matches!(x.kind, Kind::SplatNode { .. })) {
                 return Ok((vec![self.array_of(cx, arguments)?], true, kw));
             }
             return Ok((self.args(cx, a)?, false, kw));
