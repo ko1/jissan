@@ -78,17 +78,17 @@ impl BinaryOp {
     /// The instruction's name.
     pub fn name(self) -> &'static str {
         match self {
-            BinaryOp::Plus => "plus",
-            BinaryOp::Minus => "minus",
-            BinaryOp::Mult => "mult",
-            BinaryOp::Div => "div",
-            BinaryOp::Mod => "mod",
-            BinaryOp::Lt => "lt",
-            BinaryOp::Le => "le",
-            BinaryOp::Gt => "gt",
-            BinaryOp::Ge => "ge",
-            BinaryOp::Eq => "eq",
-            BinaryOp::Neq => "neq",
+            BinaryOp::Plus => "opt_plus",
+            BinaryOp::Minus => "opt_minus",
+            BinaryOp::Mult => "opt_mult",
+            BinaryOp::Div => "opt_div",
+            BinaryOp::Mod => "opt_mod",
+            BinaryOp::Lt => "opt_lt",
+            BinaryOp::Le => "opt_le",
+            BinaryOp::Gt => "opt_gt",
+            BinaryOp::Ge => "opt_ge",
+            BinaryOp::Eq => "opt_eq",
+            BinaryOp::Neq => "opt_neq",
         }
     }
     /// The method it calls.
@@ -372,7 +372,7 @@ impl Inst for Insn {
         match *self {
             Lit(d, v) => write!(f, "{d} = lit {}", v.literal_inspect()),
             Binary(op, d, a, b) => write!(f, "{d} = {} {a}, {b}", op.name()),
-            Not(d, a) => write!(f, "{d} = not {a}"),
+            Not(d, a) => write!(f, "{d} = opt_not {a}"),
             NilP(d, a) => write!(f, "{d} = nil_p {a}"),
             Send { dst, recv, mid, args, vcall, fcall, block, splat, kw, .. } => {
                 write!(f, "{dst} = send :{}, {recv}, {}{:?}{}", mid.name(), if splat { "*" } else { "" }, args.get(pool), if kw { " keywords" } else { "" })?;

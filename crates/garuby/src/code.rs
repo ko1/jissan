@@ -430,21 +430,21 @@ impl fmt::Display for Code {
                 Op::Lit(d, v) => write!(f, "v{d} = lit {}", v.literal_inspect())?,
                 Op::Plus(d, a, b) | Op::Minus(d, a, b) | Op::Mult(d, a, b) | Op::Div(d, a, b) | Op::Mod(d, a, b) | Op::Lt(d, a, b) | Op::Le(d, a, b) | Op::Gt(d, a, b) | Op::Ge(d, a, b) | Op::Eq(d, a, b) | Op::Neq(d, a, b) => {
                     let name = match op {
-                        Op::Plus(..) => "plus",
-                        Op::Minus(..) => "minus",
-                        Op::Mult(..) => "mult",
-                        Op::Div(..) => "div",
-                        Op::Mod(..) => "mod",
-                        Op::Lt(..) => "lt",
-                        Op::Le(..) => "le",
-                        Op::Gt(..) => "gt",
-                        Op::Ge(..) => "ge",
-                        Op::Eq(..) => "eq",
-                        _ => "neq",
+                        Op::Plus(..) => "opt_plus",
+                        Op::Minus(..) => "opt_minus",
+                        Op::Mult(..) => "opt_mult",
+                        Op::Div(..) => "opt_div",
+                        Op::Mod(..) => "opt_mod",
+                        Op::Lt(..) => "opt_lt",
+                        Op::Le(..) => "opt_le",
+                        Op::Gt(..) => "opt_gt",
+                        Op::Ge(..) => "opt_ge",
+                        Op::Eq(..) => "opt_eq",
+                        _ => "opt_neq",
                     };
                     write!(f, "v{d} = {name} v{a}, v{b}")?
                 }
-                Op::Not(d, a) => write!(f, "v{d} = not v{a}")?,
+                Op::Not(d, a) => write!(f, "v{d} = opt_not v{a}")?,
                 Op::NilP(d, a) => write!(f, "v{d} = nil_p v{a}")?,
                 Op::Send(d, r, site) => write!(f, "v{d} = send v{r}, site{site}")?,
                 Op::DefineMethod(mid, func) => write!(f, "define_method :{}, func{}", mid.name(), func.0)?,

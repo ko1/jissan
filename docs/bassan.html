@@ -107,22 +107,22 @@ figure { margin: 0; }
 <section id="insn">
   <h2>3. 命令一覧</h2>
   <p>garuby の命令です（<code>crates/garuby/src/insn.rs</code> の <code>enum Insn</code>）。粒度は YARV と同程度で、<code>opt_plus</code> に当たる演算子専用命令があります。</p>
-  <p><strong>演算子命令の名前は記号の名前で、YARV の <code>opt_*</code> と同じにします。</strong>何をするかはレシーバのオブジェクトが決めるので、<code>add</code> のような操作の名前は付けません。<code>+</code> plus、<code>-</code> minus、<code>*</code> mult、<code>&lt;</code> lt、<code>&lt;=</code> le、<code>&gt;</code> gt、<code>&gt;=</code> ge、<code>==</code> eq、<code>/</code> div、<code>%</code> mod、<code>!=</code> neq、<code>!</code> not。今後足すものも YARV に合わせます（<code>&lt;&lt;</code> ltlt、<code>[]</code> aref）。</p>
+  <p><strong>演算子命令の名前は YARV の <code>opt_*</code> と同じで、記号の名前です。</strong>何をするかはレシーバのオブジェクトが決めるので、<code>add</code> のような操作の名前は付けません。<code>+</code> opt_plus、<code>-</code> opt_minus、<code>*</code> opt_mult、<code>&lt;</code> opt_lt、<code>&lt;=</code> opt_le、<code>&gt;</code> opt_gt、<code>&gt;=</code> opt_ge、<code>==</code> opt_eq、<code>/</code> opt_div、<code>%</code> opt_mod、<code>!=</code> opt_neq、<code>!</code> opt_not。今後足すものも YARV に合わせます（<code>&lt;&lt;</code> opt_ltlt、<code>[]</code> opt_aref）。</p>
   <div class="scroll"><table>
     <tr><th>名前</th><th>書式</th><th>意味</th><th>メソッド呼び出し</th><th>例外</th></tr>
     <tr><td class="name">lit</td><td class="form">v3 = lit 2</td><td>リテラル（即値）を置く。いまは Fixnum、<code>nil</code>、<code>true</code>、<code>false</code>、Symbol、組み込みクラス。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
-    <tr><td class="name">plus</td><td class="form">v11 = plus v7, v10</td><td rowspan="5">両方 Fixnum で桁あふれしなければ、その場で計算。それ以外は <code>+</code> / <code>-</code> / <code>*</code> の send と同じ。</td><td rowspan="5"><span class="tag yes">遅い経路で</span></td><td rowspan="5"><span class="tag yes">遅い経路で</span></td></tr>
-    <tr><td class="name">minus</td><td class="form">v6 = minus v1, v5</td></tr>
-    <tr><td class="name">mult</td><td class="form">v2 = mult v0, v1</td></tr>
-    <tr><td class="name">div</td><td class="form">v2 = div v0, v1</td></tr>
-    <tr><td class="name">mod</td><td class="form">v2 = mod v0, v1</td></tr>
-    <tr><td class="name">lt</td><td class="form">v4 = lt v1, v3</td><td rowspan="4">両方 Fixnum なら比較して <code>true</code> / <code>false</code>。それ以外は <code>&lt;</code> / <code>&lt;=</code> / <code>&gt;</code> / <code>&gt;=</code> の send と同じ。</td><td rowspan="4"><span class="tag yes">遅い経路で</span></td><td rowspan="4"><span class="tag yes">遅い経路で</span></td></tr>
-    <tr><td class="name">le</td><td class="form">v4 = le v1, v3</td></tr>
-    <tr><td class="name">gt</td><td class="form">v4 = gt v1, v3</td></tr>
-    <tr><td class="name">ge</td><td class="form">v4 = ge v1, v3</td></tr>
-    <tr><td class="name">eq</td><td class="form">v4 = eq v1, v3</td><td>両方 Fixnum なら一致を見る。それ以外は <code>==</code> の send と同じ。</td><td><span class="tag yes">遅い経路で</span></td><td><span class="tag yes">遅い経路で</span></td></tr>
-    <tr><td class="name">neq</td><td class="form">v4 = neq v1, v3</td><td>両方 Fixnum なら不一致を見る。それ以外は <code>!=</code> の send と同じ（<code>Object#!=</code> は <code>==</code> を呼んで反転する）。</td><td><span class="tag yes">遅い経路で</span></td><td><span class="tag yes">遅い経路で</span></td></tr>
-    <tr><td class="name">not</td><td class="form">v4 = not v1</td><td><code>!v1</code>。<code>nil</code> と <code>false</code> なら <code>true</code>、それ以外は <code>false</code>。自前の <code>!</code> を持ち得るオブジェクトでは <code>!</code> の send。</td><td><span class="tag yes">遅い経路で</span></td><td><span class="tag yes">遅い経路で</span></td></tr>
+    <tr><td class="name">opt_plus</td><td class="form">v11 = opt_plus v7, v10</td><td rowspan="5">両方 Fixnum で桁あふれしなければ、その場で計算。それ以外は <code>+</code> / <code>-</code> / <code>*</code> の send と同じ。</td><td rowspan="5"><span class="tag yes">遅い経路で</span></td><td rowspan="5"><span class="tag yes">遅い経路で</span></td></tr>
+    <tr><td class="name">opt_minus</td><td class="form">v6 = opt_minus v1, v5</td></tr>
+    <tr><td class="name">opt_mult</td><td class="form">v2 = opt_mult v0, v1</td></tr>
+    <tr><td class="name">opt_div</td><td class="form">v2 = opt_div v0, v1</td></tr>
+    <tr><td class="name">opt_mod</td><td class="form">v2 = opt_mod v0, v1</td></tr>
+    <tr><td class="name">opt_lt</td><td class="form">v4 = opt_lt v1, v3</td><td rowspan="4">両方 Fixnum なら比較して <code>true</code> / <code>false</code>。それ以外は <code>&lt;</code> / <code>&lt;=</code> / <code>&gt;</code> / <code>&gt;=</code> の send と同じ。</td><td rowspan="4"><span class="tag yes">遅い経路で</span></td><td rowspan="4"><span class="tag yes">遅い経路で</span></td></tr>
+    <tr><td class="name">opt_le</td><td class="form">v4 = opt_le v1, v3</td></tr>
+    <tr><td class="name">opt_gt</td><td class="form">v4 = opt_gt v1, v3</td></tr>
+    <tr><td class="name">opt_ge</td><td class="form">v4 = opt_ge v1, v3</td></tr>
+    <tr><td class="name">opt_eq</td><td class="form">v4 = opt_eq v1, v3</td><td>両方 Fixnum なら一致を見る。それ以外は <code>==</code> の send と同じ。</td><td><span class="tag yes">遅い経路で</span></td><td><span class="tag yes">遅い経路で</span></td></tr>
+    <tr><td class="name">opt_neq</td><td class="form">v4 = opt_neq v1, v3</td><td>両方 Fixnum なら不一致を見る。それ以外は <code>!=</code> の send と同じ（<code>Object#!=</code> は <code>==</code> を呼んで反転する）。</td><td><span class="tag yes">遅い経路で</span></td><td><span class="tag yes">遅い経路で</span></td></tr>
+    <tr><td class="name">opt_not</td><td class="form">v4 = opt_not v1</td><td><code>!v1</code>。<code>nil</code> と <code>false</code> なら <code>true</code>、それ以外は <code>false</code>。自前の <code>!</code> を持ち得るオブジェクトでは <code>!</code> の send。</td><td><span class="tag yes">遅い経路で</span></td><td><span class="tag yes">遅い経路で</span></td></tr>
     <tr><td class="name">nil_p</td><td class="form">v3 = nil_p v2</td><td><code class="v">v2</code> が <code>nil</code> か（CRuby の <code>NIL_P</code>。メソッドは呼ばない）。<code>a&amp;.b</code> はこれで分岐し、<code>nil</code> ならメソッドを呼ばずに <code>nil</code>（引数もブロックも評価しない）。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
     <tr><td class="name">send</td><td class="form">v7 = send :fib, v0, [v6] fcall</td><td>メソッド呼び出し。<code>v0</code> がレシーバ、<code>[...]</code> が引数（任意の値の列）。命令ごとに inline cache を 1 つ持つ。末尾の <code>fcall</code> はレシーバが無いか <code>self</code> の呼び出しで、private のメソッドも呼べる（無いものは private / protected を検査する。検査は inline cache が外れたときだけで、呼べるものだけを cache に入れる。protected は <code>self</code> によるので cache に入れない）。ブロックを渡すときは末尾に <code>block func2</code> のようにブロックの関数を書く。</td><td><span class="tag yes">する</span></td><td><span class="tag yes">出る</span></td></tr>
     <tr><td class="name">invoke_block</td><td class="form">v4 = invoke_block [v1, v2]</td><td><code>yield v1, v2</code>。メソッドに渡されたブロックを呼ぶ。ブロックが無ければ <code>LocalJumpError</code>。<code>yield 1, k: 2</code> のように最後の引数がキーワード引数の Hash なら、<code>send</code> と同じく末尾に <code>keywords</code> が付く（ブロックのキーワード引数に渡る）。<code>yield *a</code> は <code>send</code> の <code>*</code> と同じく、引数の並び全体が Array 1 個になり <code>invoke_block *[v3]</code> と書く（空の <code>**h</code> は何も渡さない）。</td><td><span class="tag yes">する</span></td><td><span class="tag yes">出る</span></td></tr>
@@ -176,18 +176,18 @@ end</code></pre></figure>
 <span class="b">b0</span>(<span class="v">v0</span>, <span class="v">v1</span>):              <span class="c">; v0 = self, v1 = n</span>
     <span class="v">v2</span> = <span class="o">lit</span> nil
     <span class="v">v3</span> = <span class="o">lit</span> 2
-    <span class="v">v4</span> = <span class="o">lt</span> <span class="v">v1</span>, <span class="v">v3</span>
+    <span class="v">v4</span> = <span class="o">opt_lt</span> <span class="v">v1</span>, <span class="v">v3</span>
     <span class="o">branch</span> <span class="v">v4</span>, <span class="b">b1</span>, <span class="b">b2</span>
 <span class="b">b1</span>:
     <span class="o">jump</span> <span class="b">b3</span>(<span class="v">v1</span>)
 <span class="b">b2</span>:
     <span class="v">v5</span> = <span class="o">lit</span> 1
-    <span class="v">v6</span> = <span class="o">minus</span> <span class="v">v1</span>, <span class="v">v5</span>
+    <span class="v">v6</span> = <span class="o">opt_minus</span> <span class="v">v1</span>, <span class="v">v5</span>
     <span class="v">v7</span> = <span class="o">send</span> :fib, <span class="v">v0</span>, [<span class="v">v6</span>]
     <span class="v">v8</span> = <span class="o">lit</span> 2
-    <span class="v">v9</span> = <span class="o">minus</span> <span class="v">v1</span>, <span class="v">v8</span>
+    <span class="v">v9</span> = <span class="o">opt_minus</span> <span class="v">v1</span>, <span class="v">v8</span>
     <span class="v">v10</span> = <span class="o">send</span> :fib, <span class="v">v0</span>, [<span class="v">v9</span>]
-    <span class="v">v11</span> = <span class="o">plus</span> <span class="v">v7</span>, <span class="v">v10</span>
+    <span class="v">v11</span> = <span class="o">opt_plus</span> <span class="v">v7</span>, <span class="v">v10</span>
     <span class="o">jump</span> <span class="b">b3</span>(<span class="v">v11</span>)
 <span class="b">b3</span>(<span class="v">v12</span>):                 <span class="c">; if 式の値</span>
     <span class="o">return</span> <span class="v">v12</span></code></pre></figure>
@@ -199,12 +199,12 @@ end</code></pre></figure>
     <span class="v">v1</span> = <span class="o">lit</span> 0
     <span class="o">jump</span> <span class="b">b1</span>(<span class="v">v1</span>, <span class="v">v1</span>)
 <span class="b">b1</span>(<span class="v">v2</span>, <span class="v">v3</span>):             <span class="c">; v2 = i, v3 = s</span>
-    <span class="v">v4</span> = <span class="o">lt</span> <span class="v">v2</span>, <span class="v">v0</span>
+    <span class="v">v4</span> = <span class="o">opt_lt</span> <span class="v">v2</span>, <span class="v">v0</span>
     <span class="o">branch</span> <span class="v">v4</span>, <span class="b">b2</span>, <span class="b">b3</span>
 <span class="b">b2</span>:
-    <span class="v">v5</span> = <span class="o">plus</span> <span class="v">v3</span>, <span class="v">v2</span>
+    <span class="v">v5</span> = <span class="o">opt_plus</span> <span class="v">v3</span>, <span class="v">v2</span>
     <span class="v">v6</span> = <span class="o">lit</span> 1
-    <span class="v">v7</span> = <span class="o">plus</span> <span class="v">v2</span>, <span class="v">v6</span>
+    <span class="v">v7</span> = <span class="o">opt_plus</span> <span class="v">v2</span>, <span class="v">v6</span>
     <span class="o">jump</span> <span class="b">b1</span>(<span class="v">v7</span>, <span class="v">v5</span>)        <span class="c">; back edge: 次の i と s</span>
 <span class="b">b3</span>:
     <span class="o">return</span> <span class="v">v3</span></code></pre>
@@ -305,7 +305,7 @@ func block in sum_to
 <span class="b">b0</span>(<span class="v">v0</span>, <span class="v">v1</span>):             <span class="c">; v1 = i</span>
     <span class="v">v2</span> = <span class="o">lit</span> nil
     <span class="v">v3</span> = <span class="o">get_local</span> 1, 1        <span class="c">; 1 段外の s</span>
-    <span class="v">v4</span> = <span class="o">plus</span> <span class="v">v3</span>, <span class="v">v1</span>
+    <span class="v">v4</span> = <span class="o">opt_plus</span> <span class="v">v3</span>, <span class="v">v1</span>
     <span class="o">set_local</span> 1, 1, <span class="v">v4</span>
     <span class="o">return</span> <span class="v">v4</span></code></pre></figure>
   </div>
@@ -322,11 +322,11 @@ func block in sum_to
   </ul>
 <pre><code><span class="c">; 4 章のループ（i = v4, s = v5）</span>
     5: <span class="v">v6</span> = <span class="o">lit</span> 50000000
-    6: <span class="v">v7</span> = <span class="o">lt</span> <span class="v">v4</span>, <span class="v">v6</span>
+    6: <span class="v">v7</span> = <span class="o">opt_lt</span> <span class="v">v4</span>, <span class="v">v6</span>
     7: <span class="o">branch</span> <span class="v">v7</span>, 8, 14
-    8: <span class="v">v8</span> = <span class="o">plus</span> <span class="v">v5</span>, <span class="v">v4</span>
+    8: <span class="v">v8</span> = <span class="o">opt_plus</span> <span class="v">v5</span>, <span class="v">v4</span>
     9: <span class="v">v9</span> = <span class="o">lit</span> 1
-   10: <span class="v">v10</span> = <span class="o">plus</span> <span class="v">v4</span>, <span class="v">v9</span>
+   10: <span class="v">v10</span> = <span class="o">opt_plus</span> <span class="v">v4</span>, <span class="v">v9</span>
    11: <span class="v">v4</span> = <span class="o">move</span> <span class="v">v10</span>          <span class="c">; jump b1(v10, v8) の引数</span>
    12: <span class="v">v5</span> = <span class="o">move</span> <span class="v">v8</span>
    13: <span class="o">jump</span> 5</code></pre>
