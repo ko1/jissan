@@ -93,6 +93,8 @@ pub struct Program {
     pub class_defs: Vec<crate::code::ClassDef>,
     /// The bytes of the string literals (`new_string`).
     pub strings: Vec<Vec<u8>>,
+    /// Of each `def`'s function: its parameters as `Method#inspect` shows them, and its line.
+    pub sigs: HashMap<u32, (String, u32)>,
 }
 
 impl std::fmt::Display for Program {
@@ -125,7 +127,7 @@ pub const SCRIPT: u32 = 1;
 /// Compiles the prelude and the script `file` into one program.  `opt`: with the `opt_*`
 /// instructions; without, every operator, `!` and `block_given?` is a `send` (the same program).
 pub fn compile(prelude: &ParseResult, script: &ParseResult, file: &str, opt: bool) -> std::result::Result<Program, (u32, CompileError)> {
-    let mut c = Compiler { pr: prelude, file: PRELUDE, opt, funcs: Vec::new(), ncaches: 0, envs: Vec::new(), strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, pre_targets: HashMap::new() };
+    let mut c = Compiler { pr: prelude, file: PRELUDE, opt, funcs: Vec::new(), ncaches: 0, envs: Vec::new(), strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new() };
     let mut mains = Vec::new();
     for (i, pr) in [prelude, script].into_iter().enumerate() {
         c.pr = pr;
@@ -143,7 +145,7 @@ pub fn compile(prelude: &ParseResult, script: &ParseResult, file: &str, opt: boo
     let codes = funcs.iter().zip(&infos).map(|(f, i)| lower(f, i, &mut tables)).collect();
     // A send in code that nothing reaches was dropped by the builder: its site stays unused.
     let unused = SendSite { mid: Sym(0), args: Default::default(), vcall: false, fcall: false, block: SiteBlock::None, splat: false, kw: false };
-    Ok(Program { funcs, mains, files: vec!["<internal:prelude>".to_string(), file.to_string()], infos, codes, sites: tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect(), class_defs: tables.class_defs, strings: c.strings })
+    Ok(Program { funcs, mains, files: vec!["<internal:prelude>".to_string(), file.to_string()], infos, codes, sites: tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect(), class_defs: tables.class_defs, strings: c.strings, sigs: c.sigs })
 }
 
 struct Compiler<'a> {
@@ -166,6 +168,7 @@ struct Compiler<'a> {
     /// The receivers and arguments (or constant scope) of the targets of a multiple assignment,
     /// by node id: CRuby evaluates them before the value, left to right.
     pre_targets: HashMap<u32, (Value, Vec<Value>)>,
+    sigs: HashMap<u32, (String, u32)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -605,6 +608,38 @@ impl<'a> Compiler<'a> {
             Some(b) => return self.unsupported(b, pa::kind_name(&b.kind)),
         }
         Ok(out)
+    }
+
+    /// The parameters as CRuby's `Method#inspect` shows them: `a, b=..., *c, d, e:, f: ..., **g, &h`
+    /// (`*, **, &` without names is `...`).
+    fn signature(&self, params: &[Param]) -> String {
+        let name = |c: Option<Cst>| match c {
+            Some(c) if c != ANON_REST && c != ANON_KWREST => self.name(c).to_string(),
+            _ => String::new(),
+        };
+        let mut out: Vec<String> = Vec::new();
+        for p in params {
+            match p.kind {
+                ParamKind::Positional | ParamKind::Post if p.pattern.is_some() => out.push("_".into()),
+                ParamKind::Positional if p.default.is_some() => out.push(format!("{}=...", name(p.name))),
+                ParamKind::Positional | ParamKind::Post => out.push(name(p.name)),
+                ParamKind::Rest => out.push(format!("*{}", name(p.name))),
+                ParamKind::Keywords => {
+                    for (k, default) in &p.keywords {
+                        out.push(if default.is_some() { format!("{}: ...", self.name(*k)) } else { format!("{}:", self.name(*k)) });
+                    }
+                    if let Some(r) = p.keyword_rest {
+                        out.push(format!("**{}", name(r)));
+                    }
+                }
+                ParamKind::Block => out.push(format!("&{}", name(p.name))),
+            }
+        }
+        if out.len() >= 3 && out[out.len() - 3..] == ["*", "**", "&"] {
+            out.truncate(out.len() - 3);
+            out.push("...".into());
+        }
+        out.join(", ")
     }
 
     /// The scope of `scope::name`; `::name` is Object's.
@@ -1548,6 +1583,7 @@ impl<'a> Compiler<'a> {
                 let id = self.new_func();
                 let f = self.function(self.name(*name), Scope::Method, 0, Definee::Unknown, &params, locals, body.as_deref())?;
                 self.funcs[id.0 as usize] = Some(f);
+                self.sigs.insert(id.0, (self.signature(&params), self.pr.line_of(n.loc.start)));
                 let mid = intern(self.name(*name));
                 cx.push(match obj {
                     Some(obj) => Insn::DefineSingletonMethod { obj, mid, func: id },

@@ -5,6 +5,20 @@ use crate::insn::FuncId;
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Builtin, NO_BLOCK, Vm, err};
 
+/// As CRuby's rb_proc_arity (and a method's, as a lambda's): the fewest and most arguments (the
+/// keywords count as one, required if one of them is); -(min + 1) for a lambda that takes more
+/// than the fewest, and for a proc that takes any number.
+pub(crate) fn arity(vm: &Vm, func: FuncId, lambda: bool) -> i64 {
+    let code = &vm.prog.codes[func.0 as usize];
+    let kw_required = vm.prog.infos[func.0 as usize].kw_required;
+    let positional = code.nparams - code.kw as u32 - code.block_param as u32;
+    let min = code.nrequired + kw_required as u32;
+    let max = (!code.rest).then_some(positional + code.kw as u32);
+    let fixed = if lambda { max == Some(min) } else { max.is_some() };
+    let n = min as i64;
+    if fixed { n } else { -(n + 1) }
+}
+
 pub fn define(vm: &mut Vm) {
     let kernel = ClassId::KERNEL;
     vm.def_private(kernel, "proc", 0, |vm, a| {
@@ -46,17 +60,7 @@ pub fn define(vm: &mut Vm) {
         if p.sym.is_some() {
             return Ok(Value::fixnum(if p.lambda { -2 } else { -1 }).unwrap());
         }
-        // As CRuby's rb_proc_arity: the fewest and most arguments (the keywords count as one,
-        // required if one of them is); -(min + 1) for a lambda that takes more than the
-        // fewest, and for a proc that takes any number.
-        let code = &vm.prog.codes[p.func.0 as usize];
-        let kw_required = vm.prog.infos[p.func.0 as usize].kw_required;
-        let positional = code.nparams - code.kw as u32 - code.block_param as u32;
-        let min = code.nrequired + kw_required as u32;
-        let max = (!code.rest).then_some(positional + code.kw as u32);
-        let fixed = if p.lambda { max == Some(min) } else { max.is_some() };
-        let n = min as i64;
-        Ok(Value::fixnum(if fixed { n } else { -(n + 1) }).unwrap())
+        Ok(Value::fixnum(arity(vm, p.func, p.lambda)).unwrap())
     });
     let inspect: Builtin = |vm, a| {
         let p = vm.proc_data(vm.recv(&a)).unwrap();

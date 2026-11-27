@@ -17,7 +17,7 @@ impl Default for Value {
 pub struct ClassId(pub u32);
 
 /// The classes that exist at boot: (name, superclass).  `ClassId(i)` is entry `i`.
-pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 39] = [
+pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 41] = [
     ("Object", None),
     ("Class", Some(ClassId::MODULE)),
     ("Integer", Some(ClassId::OBJECT)),
@@ -58,6 +58,8 @@ pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 39] = [
     ("FloatDomainError", Some(ClassId::RANGE_ERROR)),
     ("Fiber", Some(ClassId::OBJECT)),
     ("FiberError", Some(ClassId::STANDARD_ERROR)),
+    ("Method", Some(ClassId::OBJECT)),
+    ("UnboundMethod", Some(ClassId::OBJECT)),
 ];
 
 /// The entries of `BUILTIN_CLASSES` that are modules.
@@ -104,6 +106,8 @@ impl ClassId {
     pub const FLOAT_DOMAIN_ERROR: ClassId = ClassId(36);
     pub const FIBER: ClassId = ClassId(37);
     pub const FIBER_ERROR: ClassId = ClassId(38);
+    pub const METHOD: ClassId = ClassId(39);
+    pub const UNBOUND_METHOD: ClassId = ClassId(40);
 }
 
 pub enum Kind {

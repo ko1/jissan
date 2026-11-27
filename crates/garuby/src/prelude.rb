@@ -715,3 +715,11 @@ module Process
     __clock_monotonic
   end
 end
+
+class Method
+  # A lambda that calls the method (its arity is -1, not the method's as in CRuby).
+  def to_proc
+    m = self
+    lambda { |*a, **kw, &b| m.call(*a, **kw, &b) }
+  end
+end
