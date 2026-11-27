@@ -18,6 +18,7 @@ pub fn define(vm: &mut Vm) {
     integer(vm);
     string(vm);
     exception(vm);
+    integer_bits(vm);
 }
 
 fn kernel(vm: &mut Vm) {
@@ -651,6 +652,109 @@ fn exception(vm: &mut Vm) {
         let text = if msg.is_empty() { class } else { format!("#<{class}: {msg}>") };
         Ok(vm.new_string(text.into_bytes()))
     });
+}
+
+// --- builtins Optcarrot needs (docs/optcarrot.md 4)
+
+/// Integer's bit operations and #step.  Fixnums only: a result past them is a NotImplementedError.
+fn integer_bits(vm: &mut Vm) {
+    let int = ClassId::INTEGER;
+    vm.def(int, "&", 1, |vm, a| int_bitop(vm, &a, |x, y| x & y));
+    vm.def(int, "|", 1, |vm, a| int_bitop(vm, &a, |x, y| x | y));
+    vm.def(int, "^", 1, |vm, a| int_bitop(vm, &a, |x, y| x ^ y));
+    vm.def(int, "~", 0, |vm, a| Ok(Value::fixnum(!vm.recv(&a).as_fixnum()).unwrap()));
+    vm.def(int, "<<", 1, |vm, a| {
+        let s = shift_width(vm, &a)?;
+        int_shift(vm.recv(&a).as_fixnum(), s)
+    });
+    vm.def(int, ">>", 1, |vm, a| {
+        let s = shift_width(vm, &a)?;
+        int_shift(vm.recv(&a).as_fixnum(), -s)
+    });
+    vm.def(int, "[]", -1, |vm, a| {
+        if a.argc != 1 {
+            return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Integer#[] with {} arguments", a.argc));
+        }
+        let i = vm.arg(&a, 0);
+        if !i.is_fixnum() {
+            if vm.heap_body(i).is_some_and(|b| matches!(b, Body::Range(..))) {
+                return err(ClassId::NOT_IMPLEMENTED_ERROR, "Integer#[] with a Range");
+            }
+            return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, i)));
+        }
+        let (n, i) = (vm.recv(&a).as_fixnum(), i.as_fixnum());
+        // Two's complement, infinitely sign-extended.
+        let bit = if i < 0 { 0 } else { (n >> i.min(63)) & 1 };
+        Ok(Value::fixnum(bit).unwrap())
+    });
+    vm.def(int, "step", -1, |vm, a| {
+        if a.kw {
+            return err(ClassId::NOT_IMPLEMENTED_ERROR, "Integer#step with keyword arguments");
+        }
+        if a.argc > 2 {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..2)", a.argc));
+        }
+        need_block(&a, "step")?;
+        let limit = if a.argc > 0 { vm.arg(&a, 0) } else { Value::NIL };
+        let step = if a.argc > 1 { vm.arg(&a, 1) } else { Value::fixnum(1).unwrap() };
+        let step = match step.kind() {
+            Kind::Fixnum => step.as_fixnum(),
+            Kind::Nil => return err(ClassId::TYPE_ERROR, "step must be numeric"),
+            // CRuby compares it with 0 (its messages differ between 4.0 and master).
+            _ => return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Integer#step by {}", operand_name(vm, step))),
+        };
+        if step == 0 {
+            return err(ClassId::ARGUMENT_ERROR, "step can't be 0");
+        }
+        let limit = match limit.kind() {
+            Kind::Nil => None,
+            Kind::Fixnum => Some(limit.as_fixnum()),
+            _ => return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Integer#step to {}", operand_name(vm, limit))),
+        };
+        let mut i = vm.recv(&a).as_fixnum();
+        while limit.is_none_or(|l| if step > 0 { i <= l } else { i >= l }) {
+            vm.yield_block(&a, &[Value::fixnum(i).unwrap()])?;
+            i = match i.checked_add(step).filter(|&n| Value::fixnum(n).is_some()) {
+                Some(n) => n,
+                None if limit.is_some() => break,
+                None => return int_result(None),
+            };
+        }
+        Ok(vm.recv(&a))
+    });
+}
+
+/// `&` `|` `^` of two Fixnums (the result is one too).
+fn int_bitop(vm: &mut Vm, a: &Args, f: fn(i64, i64) -> i64) -> Result {
+    let (x, y) = (vm.recv(a), vm.arg(a, 0));
+    if !y.is_fixnum() {
+        // CRuby's coerce_failed: special constants by inspect, other objects by class.
+        let shown = match y.kind() {
+            Kind::Symbol(s) => symbol_inspect(&s.name()),
+            _ => operand_name(vm, y),
+        };
+        return err(ClassId::TYPE_ERROR, format!("{shown} can't be coerced into Integer"));
+    }
+    Ok(Value::fixnum(f(x.as_fixnum(), y.as_fixnum())).unwrap())
+}
+
+fn shift_width(vm: &Vm, a: &Args) -> Result<i64> {
+    let s = vm.arg(a, 0);
+    if !s.is_fixnum() {
+        return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, s)));
+    }
+    Ok(s.as_fixnum())
+}
+
+/// `n << s` (a right shift if `s` is negative), rounding toward negative infinity.
+fn int_shift(n: i64, s: i64) -> Result {
+    if s <= 0 {
+        return Ok(Value::fixnum(n >> s.unsigned_abs().min(63)).unwrap());
+    }
+    if n == 0 {
+        return Ok(Value::fixnum(0).unwrap());
+    }
+    int_result((s < 64).then(|| (n as i128) << s).and_then(|r| i64::try_from(r).ok()))
 }
 
 // --- helpers
