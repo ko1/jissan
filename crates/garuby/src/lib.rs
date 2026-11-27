@@ -5,6 +5,9 @@ pub mod array;
 pub mod builtins;
 pub mod code;
 pub mod compile;
+pub mod fiber;
+#[allow(unsafe_code)] // the native stacks of fibers and the switch (docs/unsafe.md)
+pub mod fiber_os;
 pub mod float;
 pub mod hash;
 pub mod heap;

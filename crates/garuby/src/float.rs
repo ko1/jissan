@@ -245,7 +245,7 @@ pub fn define(vm: &mut Vm) {
             return err(ClassId::ARGUMENT_ERROR, "too few arguments");
         }
         let fmt = vm.bytes_arg(&a, 0)?;
-        let base = vm.roots.len();
+        let base = vm.ec.roots.len();
         for i in 1..a.argc {
             vm.push_root(vm.arg(&a, i));
         }
@@ -255,7 +255,7 @@ pub fn define(vm: &mut Vm) {
     vm.def_private(ClassId::KERNEL, "sprintf", -1, format);
     vm.def(ClassId::STRING, "%", 1, |vm, a| {
         let fmt = vm.string_bytes(vm.recv(&a)).unwrap().to_vec();
-        let base = vm.roots.len();
+        let base = vm.ec.roots.len();
         let x = vm.arg(&a, 0);
         match vm.array(x) {
             Some(elems) => {
@@ -274,10 +274,10 @@ pub fn define(vm: &mut Vm) {
 
 static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
-/// `format(fmt, *args)` with the arguments in `vm.roots[base..]`, which it pops.
+/// `format(fmt, *args)` with the arguments in `vm.ec.roots[base..]`, which it pops.
 fn sprintf_rooted(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result {
     let r = sprintf(vm, fmt, base, top);
-    vm.roots.truncate(base);
+    vm.ec.roots.truncate(base);
     let out = r?;
     Ok(vm.new_string(out))
 }
@@ -323,7 +323,7 @@ impl Spec {
 /// Kernel#format for the conversions `d i u f e E s p x X o b c %` with the flags `- 0 + space`,
 /// a width and a precision (numbers or `*`).
 fn sprintf(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result<Vec<u8>> {
-    let nargs = vm.roots.len() - base;
+    let nargs = vm.ec.roots.len() - base;
     let mut next = 0;
     let mut take = |vm: &Vm| -> Result {
         if next >= nargs {

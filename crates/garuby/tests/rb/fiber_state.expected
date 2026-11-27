@@ -1,0 +1,39 @@
+:b_done
+:a_done
+[:public, :private, :public, :public, :private, :private, :public]
+[:private, :public]
+["inspect 1", "inspect 1", "inspect 2", "inspect 2", "[E1, [E2], [...]]", "[E1, [E2], [...]]"]
+[1, [2, 3], [...]]
+"inspect 2"
+"[E1, [E2], [...]]"
+"to_s 3"
+"1-2-3"
+"to_s 4"
+"e3,e4"
+"== 1"
+true
+true
+"== 2"
+true
+"hash 7"
+true
+true
+"hash 8"
+Integer
+"missing hidden"
+"missing nothing"
+"private method 'hidden' called for an instance of Miss"
+"undefined method 'nothing' for an instance of Miss"
+"missing hidden"
+NameError
+"private method 'hidden' called for an instance of Miss"
+nil
+"in fiber"
+"in root"
+nil
+"in fiber"
+"in fiber"
+nil
+:ef_done
+"in root again"
+nil

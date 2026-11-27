@@ -14,6 +14,10 @@
 //! on the register stack.  `break` and `return` out of a block are exceptions with a `Jump`:
 //! the call the block was given to, or the method the block is in, turns it into its value.
 //!
+//! The registers, the frames, the blocks and the roots are those of the execution context
+//! running (`Vm::ec`, a `Ctx`; "`Vm::frames`" and the like below are its fields).  A fiber has a
+//! context of its own, which a switch puts in `Vm::ec` (fiber.rs, docs/frames.md 8).
+//!
 //! Garbage collection (heap.rs, docs/gc.md): an allocation (`Vm::alloc`) collects when a
 //! collection is due, as in ASTro and ASTrust; every allocation and every call is a GC point.
 //! The roots are the registers below `Vm::sp` (the frames, and a builtin's arguments), the
@@ -39,6 +43,11 @@ pub struct RubyError {
     pub(crate) jump: Option<Jump>,
     /// The frames it has been through, innermost first.
     backtrace: Vec<Place>,
+}
+
+impl RubyError {
+    /// Forgets where it was raised: the next frames it leaves are its backtrace.
+    pub(crate) fn clear_backtrace(&mut self) { self.backtrace.clear(); }
 }
 
 pub type Result<T = Value> = std::result::Result<T, Box<RubyError>>;
@@ -172,8 +181,9 @@ pub enum Visibility {
 
 /// Why a call found no method it may call, so that it calls `method_missing` (CRuby's
 /// `enum method_missing_reason`); the default `method_missing` words its error by it.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Missing {
+    #[default]
     NoEntry,
     /// A bare name (`foo`): a NameError.
     Vcall,
@@ -258,13 +268,49 @@ pub struct Uncaught {
     pub backtrace: Vec<String>,
 }
 
+/// An execution context (CRuby's `rb_execution_context_t`): what a fiber has of its own, besides
+/// its native stack (docs/frames.md 8.1).  `Vm::ec` is the one running.
+#[derive(Default)]
+pub(crate) struct Ctx {
+    pub(crate) regs: Vec<Value>,
+    /// The registers below this are roots: the frame running, and the arguments of a builtin.
+    sp: usize,
+    blocks: Vec<BlockRef>,
+    /// The control frame stack, innermost last.
+    frames: Vec<Frame>,
+    /// Values a builtin keeps across a call that may collect (push, read with `root`, pop).
+    pub(crate) roots: Vec<Value>,
+    /// The top of the native stack it runs on (where `run_main` started), and how far below it
+    /// a nested `run` may start (0: no limit).
+    native_base: usize,
+    native_limit: usize,
+    /// Why the last call that called `method_missing` did (CRuby keeps it in the execution
+    /// context too): what the default one, reached by `super`, raises.
+    pub(crate) missing_reason: Missing,
+    /// `$!`: the exception of the innermost `rescue` clause running, or nil (not in
+    /// `Vm::globals`; CRuby keeps it in the execution context too).
+    errinfo: Value,
+    /// The objects that `inspect`, `==`, `hash`, ... are walking (builtins.rs `rec_enter`), in
+    /// the order of the Rust frames that do: those are on this context's native stack.
+    pub(crate) walking: std::cell::RefCell<Vec<(crate::builtins::Rec, u64, u64)>>,
+    /// A `hash` walk met a recursion (for its outermost call).
+    pub(crate) hash_recursed: std::cell::Cell<bool>,
+}
+
+impl Ctx {
+    /// The context of a fiber whose native stack ends at `base`: a nested `run` may start down
+    /// to `limit` bytes below it.
+    pub(crate) fn on_stack(base: usize, limit: usize) -> Self { Ctx { native_base: base, native_limit: limit, ..Ctx::default() } }
+}
+
 pub struct Vm<'p> {
     pub(crate) prog: &'p Program,
     /// The name of the script, for backtraces.
     file: String,
-    pub(crate) regs: Vec<Value>,
-    /// The registers below this are roots: the frame running, and the arguments of a builtin.
-    sp: usize,
+    /// The context running.
+    pub(crate) ec: Ctx,
+    /// The fibers: the contexts that do not run (fiber.rs).
+    pub(crate) fibers: crate::fiber::Fibers<'p>,
     pub(crate) heap: Heap,
     pub(crate) classes: Vec<Class>,
     /// The lexical scopes: (the class or module, the scope around it).  0 is Object's.
@@ -273,34 +319,24 @@ pub struct Vm<'p> {
     globals: HashMap<Sym, Value>,
     /// The top-level `self`.
     pub(crate) main: Value,
-    /// Values a builtin keeps across a call that may collect (push, read with `root`, pop).
-    pub(crate) roots: Vec<Value>,
     /// YARV's `ruby_vm_redefined_flag`: for each operator an `opt_*` op may do itself (`BOP_*`),
     /// the bits (`*_FLAG`) of the classes whose instances do not find the builtin method.
     redefined: [u16; NBOPS],
     pub(crate) methods: HashMap<(ClassId, Sym), Method>,
     /// The visibility of the methods of `methods` that are not public.
     pub(crate) visibility: HashMap<(ClassId, Sym), Visibility>,
-    /// The default visibility of the frames (by their home serial) that changed it, innermost
-    /// last; a class body drops the entries made while it ran.
-    default_visibility: Vec<(u64, DefaultVisibility)>,
+    /// The default visibility of the frames (by their home serial) that changed it, and the
+    /// fiber that did, innermost last; a class body drops the entries made while it ran.  Not
+    /// in `Ctx`: a block run in another fiber sees its frame's (as CRuby's, which is the cref's).
+    default_visibility: Vec<(u64, DefaultVisibility, usize)>,
     /// Incremented by every method definition: invalidates all inline caches.
     pub(crate) serial: u64,
     caches: Vec<Cache>,
-    blocks: Vec<BlockRef>,
-    /// The control frame stack, innermost last.
-    frames: Vec<Frame>,
     /// The serial of the last frame of a method or lambda (`Frame::home`).
     frame_serial: u64,
     raise_sym: Sym,
     missing_sym: Sym,
-    /// Why the last call that called `method_missing` did (CRuby keeps it in the execution
-    /// context too): what the default one, reached by `super`, raises.
-    pub(crate) missing_reason: Missing,
-    /// The native stack where `run_main` started, and how far below it a nested `run` may start
-    /// (0: no limit).  A fiber will have its own (docs/frames.md 8).
-    native_base: usize,
-    native_limit: usize,
+    errinfo_sym: Sym,
     scratch: Vec<Value>,
     pub(crate) out: Box<dyn Write>,
 }
@@ -311,29 +347,24 @@ impl<'p> Vm<'p> {
         let mut vm = Vm {
             prog,
             file: String::new(),
-            regs: Vec::new(),
-            sp: 0,
+            ec: Ctx::default(),
+            fibers: crate::fiber::Fibers::new(),
             heap: Heap::new(),
             classes: Vec::new(),
             crefs: vec![(ClassId::OBJECT, 0)],
             cref_index: HashMap::new(),
             globals: HashMap::new(),
             main: Value::NIL,
-            roots: Vec::new(),
             redefined: [0; NBOPS],
             methods: HashMap::new(),
             visibility: HashMap::new(),
             default_visibility: Vec::new(),
             serial: 1,
             caches: vec![empty; prog.sites.len()],
-            blocks: Vec::new(),
-            frames: Vec::new(),
             frame_serial: 0,
             raise_sym: intern("raise"),
             missing_sym: intern("method_missing"),
-            missing_reason: Missing::NoEntry,
-            native_base: 0,
-            native_limit: 0,
+            errinfo_sym: crate::compile::errinfo_sym(),
             scratch: Vec::new(),
             out,
         };
@@ -378,7 +409,7 @@ impl<'p> Vm<'p> {
     /// Runs the top level of the script `file`.
     pub fn run_main(&mut self, file: &str) -> std::result::Result<Value, Uncaught> {
         self.file = file.to_string();
-        self.native_base = native_sp();
+        self.ec.native_base = native_sp();
         let name = self.new_string(file.as_bytes().to_vec());
         self.globals.insert(intern("$0"), name);
         self.globals.insert(intern("$PROGRAM_NAME"), name);
@@ -387,12 +418,12 @@ impl<'p> Vm<'p> {
             let code = &self.prog.codes[main.0 as usize];
             let size = (code.nregs + code.nenv) as usize;
             self.reserve(size);
-            self.regs[1..size].fill(Value::NIL);
-            self.regs[0] = self.main;
+            self.ec.regs[1..size].fill(Value::NIL);
+            self.ec.regs[0] = self.main;
             let home = self.next_frame();
             // A `def` at the top level is private.
-            self.default_visibility.push((home, DefaultVisibility::Of(Visibility::Private)));
-            self.frames.push(Frame { func: main, base: 0, pc: 0, dst: 0, blk: NO_BLOCK, own: NO_BLOCK, cref: 0, flags: ENTRY | IS_HOME, method: (NO_CLASS, Sym(0)), home });
+            self.default_visibility.push((home, DefaultVisibility::Of(Visibility::Private), 0));
+            self.ec.frames.push(Frame { func: main, base: 0, pc: 0, dst: 0, blk: NO_BLOCK, own: NO_BLOCK, cref: 0, flags: ENTRY | IS_HOME, method: (NO_CLASS, Sym(0)), home });
             r = self.run();
             self.default_visibility.clear();
             if r.is_err() {
@@ -400,6 +431,8 @@ impl<'p> Vm<'p> {
             }
         }
         self.out.flush().ok();
+        // No code suspended in a fiber outlives this borrow of the Vm (docs/unsafe.md 2.1).
+        self.fibers.reset();
         r.map_err(|e| {
             let class = if e.jump.is_some() { "LocalJumpError".to_string() } else { self.classes[e.class.0 as usize].name.clone() };
             let files = &self.prog.files;
@@ -414,29 +447,29 @@ impl<'p> Vm<'p> {
 
     #[inline]
     pub(crate) fn reserve(&mut self, top: usize) {
-        if self.regs.len() < top {
+        if self.ec.regs.len() < top {
             self.grow(top);
         }
     }
 
     /// The frame running.
     #[inline]
-    fn cur(&self) -> &Frame { self.frames.last().expect("no frame") }
+    fn cur(&self) -> &Frame { self.ec.frames.last().expect("no frame") }
 
     #[cold]
     #[inline(never)]
-    fn grow(&mut self, top: usize) { self.regs.resize(top.next_power_of_two().max(1024), Value::NIL); }
+    fn grow(&mut self, top: usize) { self.ec.regs.resize(top.next_power_of_two().max(1024), Value::NIL); }
 
     // --- builtins' access to their arguments and roots
 
-    pub fn recv(&self, a: &Args) -> Value { self.regs[a.at] }
-    pub fn arg(&self, a: &Args, i: usize) -> Value { self.regs[a.at + 1 + i] }
+    pub fn recv(&self, a: &Args) -> Value { self.ec.regs[a.at] }
+    pub fn arg(&self, a: &Args, i: usize) -> Value { self.ec.regs[a.at + 1 + i] }
     pub fn push_root(&mut self, v: Value) -> usize {
-        self.roots.push(v);
-        self.roots.len() - 1
+        self.ec.roots.push(v);
+        self.ec.roots.len() - 1
     }
-    pub fn root(&self, i: usize) -> Value { self.roots[i] }
-    pub fn pop_root(&mut self) -> Value { self.roots.pop().expect("roots underflow") }
+    pub fn root(&self, i: usize) -> Value { self.ec.roots[i] }
+    pub fn pop_root(&mut self) -> Value { self.ec.roots.pop().expect("roots underflow") }
 
     // --- garbage collection
 
@@ -454,22 +487,35 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn collect(&mut self, pending: &mut Object) {
         let mut c = self.heap.start();
-        for v in &mut self.regs[..self.sp] {
+        for v in &mut self.ec.regs[..self.ec.sp] {
             c.forward(v);
         }
         c.forward_fields(pending);
-        for b in &mut self.blocks {
+        for b in &mut self.ec.blocks {
             c.forward(&mut b.self_v);
             c.forward(&mut b.env);
         }
+        // The fibers that do not run: their contexts as this one's, not their native stacks.
+        for ec in self.fibers.contexts() {
+            for v in ec.regs[..ec.sp].iter_mut().chain(ec.roots.iter_mut()) {
+                c.forward(v);
+            }
+            c.forward(&mut ec.errinfo);
+            for b in &mut ec.blocks {
+                c.forward(&mut b.self_v);
+                c.forward(&mut b.env);
+            }
+        }
+        self.fibers.each_root(|v| c.forward(v));
         for k in &mut self.classes {
             for v in k.constants.values_mut() {
                 c.forward(v);
             }
         }
-        for v in self.globals.values_mut().chain(self.roots.iter_mut()) {
+        for v in self.globals.values_mut().chain(self.ec.roots.iter_mut()) {
             c.forward(v);
         }
+        c.forward(&mut self.ec.errinfo);
         for class in &mut self.classes {
             for (_, v) in class.ivars.iter_mut().chain(class.cvars.iter_mut()) {
                 c.forward(v);
@@ -742,7 +788,7 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn method_missing(&mut self, recv: Value, mid: Sym, args: &[Value], blk: Blk, kw: bool, top: usize, why: Missing) -> Result {
-        self.missing_reason = why;
+        self.ec.missing_reason = why;
         let mm = self.missing_sym;
         match self.lookup(self.class_of(recv), mm) {
             Some(m) if mid != mm && !matches!(m, Method::Builtin(_, _, ClassId::KERNEL, s) if s == mm) => {
@@ -790,16 +836,25 @@ impl<'p> Vm<'p> {
     pub(crate) fn set_default_visibility(&mut self, home: u64, v: DefaultVisibility) {
         match self.default_visibility.iter_mut().rev().find(|e| e.0 == home) {
             Some(e) => e.1 = v,
-            None => self.default_visibility.push((home, v)),
+            None => self.default_visibility.push((home, v, self.fibers.current())),
         }
+    }
+
+    /// A class body ended: drops the default visibilities of the frames made since the frame
+    /// serial was `since`.  Only those this fiber made: a class body may be suspended in another.
+    #[cold]
+    #[inline(never)]
+    fn end_default_visibility(&mut self, since: u64) {
+        let cur = self.fibers.current();
+        self.default_visibility.retain(|e| e.0 <= since || e.2 != cur);
     }
 
     /// `Kernel#block_given?`: the Ruby frame nearest below the builtin running was given a block
     /// (in a block, its method was; CRuby's rb_f_block_given_p).
-    pub(crate) fn caller_block_given(&self) -> bool { self.frames.iter().rev().skip(1).find(|f| f.flags & BUILTIN == 0).is_some_and(|f| f.blk != NO_BLOCK) }
+    pub(crate) fn caller_block_given(&self) -> bool { self.ec.frames.iter().rev().skip(1).find(|f| f.flags & BUILTIN == 0).is_some_and(|f| f.blk != NO_BLOCK) }
 
     /// The home of the frame that called the builtin running (a block's is its method's).
-    pub(crate) fn caller_home(&self) -> u64 { self.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(0, |f| f.home) }
+    pub(crate) fn caller_home(&self) -> u64 { self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(0, |f| f.home) }
 
     /// `private :mid` (and the others) in `c`: an inherited method gets an entry of its own
     /// (a module looks in Object too, as CRuby's rb_export_method).
@@ -840,7 +895,7 @@ impl<'p> Vm<'p> {
         match vis {
             Visibility::Private if !s.fcall => return Method::Missing(s.mid, Missing::Private),
             Visibility::Protected if !s.fcall => {
-                if !self.subclass_of(self.class_of(self.regs[base]), owner) {
+                if !self.subclass_of(self.class_of(self.ec.regs[base]), owner) {
                     return Method::Missing(s.mid, Missing::Protected);
                 }
                 return m;
@@ -856,8 +911,8 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn invoke_missing(&mut self, mid: Sym, why: Missing, a: Args) -> Result {
-        let args = self.regs[a.at + 1..a.top()].to_vec();
-        self.method_missing(self.regs[a.at], mid, &args, a.blk, a.kw, a.at, why)
+        let args = self.ec.regs[a.at + 1..a.top()].to_vec();
+        self.method_missing(self.ec.regs[a.at], mid, &args, a.blk, a.kw, a.at, why)
     }
 
     /// The `Missing` of a call of a private or protected method.
@@ -913,10 +968,10 @@ impl<'p> Vm<'p> {
     /// Pushes a frame, unless there are too many.
     #[inline]
     fn push_frame(&mut self, f: Frame) -> Result<()> {
-        if self.frames.len() >= MAX_FRAMES {
+        if self.ec.frames.len() >= MAX_FRAMES {
             return Self::stack_too_deep();
         }
-        self.frames.push(f);
+        self.ec.frames.push(f);
         Ok(())
     }
 
@@ -926,7 +981,7 @@ impl<'p> Vm<'p> {
 
     /// Rust calling Ruby nests a `run` on the native stack: a SystemStackError before it runs out
     /// (`native_limit` bytes below where `run_main` started).
-    pub fn set_native_limit(&mut self, bytes: usize) { self.native_limit = bytes; }
+    pub fn set_native_limit(&mut self, bytes: usize) { self.ec.native_limit = bytes; }
 
     /// `alias new old` in `c`: the method `old` as it is now (a module also finds Object's).
     #[cold]
@@ -1134,7 +1189,7 @@ impl<'p> Vm<'p> {
     }
 
     /// `$!`: the exception of the innermost `rescue` clause running, or nil.
-    pub(crate) fn errinfo(&self) -> Value { self.globals.get(&crate::compile::errinfo_sym()).copied().unwrap_or(Value::NIL) }
+    pub(crate) fn errinfo(&self) -> Value { self.ec.errinfo }
 
     /// What `raise v` raises: an exception object.
     pub(crate) fn error_from(&self, v: Value) -> Box<RubyError> {
@@ -1154,8 +1209,8 @@ impl<'p> Vm<'p> {
     /// `call`; `kw`: the last argument is the Hash of keyword arguments.
     pub(crate) fn call_kw(&mut self, m: Method, recv: Value, args: &[Value], blk: Blk, kw: bool, top: usize) -> Result {
         self.reserve(top + 1 + args.len());
-        self.regs[top] = recv;
-        self.regs[top + 1..top + 1 + args.len()].copy_from_slice(args);
+        self.ec.regs[top] = recv;
+        self.ec.regs[top + 1..top + 1 + args.len()].copy_from_slice(args);
         self.invoke(m, Args { at: top, argc: args.len(), blk, kw })
     }
 
@@ -1173,7 +1228,7 @@ impl<'p> Vm<'p> {
         let mut argc = a.argc;
         let keywords = if code.kw && a.kw && argc > 0 {
             argc -= 1;
-            self.regs[a.at + 1 + argc]
+            self.ec.regs[a.at + 1 + argc]
         } else {
             Value::UNDEF
         };
@@ -1183,14 +1238,14 @@ impl<'p> Vm<'p> {
         // The registers past the arguments start nil: a value left by an earlier frame is
         // no root.  This comes before the allocation of `*rest`, when the frame is a root.
         // (More arguments than registers, for `*rest`: they are past the frame.)
-        self.regs[a.top().max(a.at + 1 + code.nparams as usize).min(a.at + frame)..a.at + frame].fill(Value::NIL);
+        self.ec.regs[a.top().max(a.at + 1 + code.nparams as usize).min(a.at + frame)..a.at + frame].fill(Value::NIL);
         if code.rest_or_post {
-            let given = self.regs[a.at + 1..end].to_vec();
+            let given = self.ec.regs[a.at + 1..end].to_vec();
             self.lay_out_params(id, a.at, &given, keywords);
         } else {
-            self.regs[end..a.at + 1 + npos].fill(Value::UNDEF);
+            self.ec.regs[end..a.at + 1 + npos].fill(Value::UNDEF);
             if code.kw {
-                self.regs[a.at + 1 + npos] = keywords;
+                self.ec.regs[a.at + 1 + npos] = keywords;
             }
         }
         let home = self.next_frame();
@@ -1209,9 +1264,9 @@ impl<'p> Vm<'p> {
             Method::Builtin(f, arity, owner, mid) => {
                 self.push_frame(Frame { func: NO_FUNC, base: a.at as u32, pc: 0, dst: 0, blk: a.blk, own: NO_BLOCK, cref: 0, flags: BUILTIN, method: (owner, mid), home: 0 })?;
                 // Its receiver and arguments are roots while it runs.
-                let outer = std::mem::replace(&mut self.sp, a.top());
+                let outer = std::mem::replace(&mut self.ec.sp, a.top());
                 let r = if arity >= 0 { Self::check_arity(a.argc, arity as u32, arity as u32).and_then(|()| f(self, a)) } else { f(self, a) };
-                self.sp = outer;
+                self.ec.sp = outer;
                 let r = match r {
                     // The backtrace from where it was raised: here, unless it is `raise` or the
                     // default `method_missing` (CRuby pops its frame), which are not in it.
@@ -1221,17 +1276,17 @@ impl<'p> Vm<'p> {
                     }
                     r => r,
                 };
-                self.frames.pop();
+                self.ec.frames.pop();
                 r
             }
             Method::AttrReader(name) => {
                 Self::check_arity(a.argc, 0, 0)?;
-                Ok(self.get_ivar(self.regs[a.at], name))
+                Ok(self.get_ivar(self.ec.regs[a.at], name))
             }
             Method::AttrWriter(name) => {
                 Self::check_arity(a.argc, 1, 1)?;
-                let v = self.regs[a.at + 1];
-                self.set_ivar(self.regs[a.at], name, v)?;
+                let v = self.ec.regs[a.at + 1];
+                self.set_ivar(self.ec.regs[a.at], name, v)?;
                 Ok(v)
             }
             Method::Missing(mid, why) => self.invoke_missing(mid, why, a),
@@ -1270,24 +1325,24 @@ impl<'p> Vm<'p> {
         let n = given.len();
         let opts = (n - nlead - npost).min(nopt);
         let p = at + 1;
-        self.regs[p..p + nlead].copy_from_slice(&given[..nlead]);
-        self.regs[p + nlead..p + nlead + opts].copy_from_slice(&given[nlead..nlead + opts]);
-        self.regs[p + nlead + opts..p + nlead + nopt].fill(Value::UNDEF);
+        self.ec.regs[p..p + nlead].copy_from_slice(&given[..nlead]);
+        self.ec.regs[p + nlead..p + nlead + opts].copy_from_slice(&given[nlead..nlead + opts]);
+        self.ec.regs[p + nlead + opts..p + nlead + nopt].fill(Value::UNDEF);
         let mut q = p + nlead + nopt;
         if rest {
-            self.regs[q] = Value::NIL;
+            self.ec.regs[q] = Value::NIL;
             q += 1;
         }
-        self.regs[q..q + npost].copy_from_slice(&given[n - npost..]);
+        self.ec.regs[q..q + npost].copy_from_slice(&given[n - npost..]);
         if kw {
-            self.regs[q + npost] = keywords;
+            self.ec.regs[q + npost] = keywords;
         }
         if rest {
             let extra = given[nlead + opts..n - npost].to_vec();
-            let outer = std::mem::replace(&mut self.sp, at + frame);
+            let outer = std::mem::replace(&mut self.ec.sp, at + frame);
             let arr = self.new_array(extra);
-            self.sp = outer;
-            self.regs[p + nlead + nopt] = arr;
+            self.ec.sp = outer;
+            self.ec.regs[p + nlead + nopt] = arr;
         }
     }
 
@@ -1313,7 +1368,7 @@ impl<'p> Vm<'p> {
     fn yield_op(&mut self, h: Blk, args: &[Value], kw: bool, top: usize, dst: usize) -> Result<bool> {
         match self.enter_block(h, args, kw, NO_BLOCK, top, dst as u32, 0)? {
             Some(v) => {
-                self.regs[dst] = v;
+                self.ec.regs[dst] = v;
                 Ok(false)
             }
             None => Ok(true),
@@ -1327,7 +1382,7 @@ impl<'p> Vm<'p> {
         if h == NO_BLOCK {
             return err(ClassId::LOCAL_JUMP_ERROR, "no block given (yield)");
         }
-        let mut br = self.blocks[h as usize];
+        let mut br = self.ec.blocks[h as usize];
         if let Some(name) = br.sym {
             let Some((&recv, rest)) = args.split_first() else { return err(ClassId::ARGUMENT_ERROR, "no receiver given") };
             let rest = rest.to_vec();
@@ -1351,7 +1406,7 @@ impl<'p> Vm<'p> {
                     Some(a) => a.clone(),
                     None => {
                         let v = self.block_arg0(*one, top)?;
-                        br = self.blocks[h as usize];
+                        br = self.ec.blocks[h as usize];
                         v
                     }
                 };
@@ -1361,21 +1416,21 @@ impl<'p> Vm<'p> {
         };
         let frame = (code.nregs + code.nenv) as usize;
         self.reserve(top + frame);
-        self.regs[top] = br.self_v;
+        self.ec.regs[top] = br.self_v;
         let fixed = code.nparams as usize - code.rest as usize;
         for i in 0..fixed {
             let missing = if i < code.nrequired as usize { Value::NIL } else { Value::UNDEF };
-            self.regs[top + 1 + i] = args.get(i).copied().unwrap_or(missing);
+            self.ec.regs[top + 1 + i] = args.get(i).copied().unwrap_or(missing);
         }
-        self.regs[top + 1 + fixed..top + frame].fill(Value::NIL);
-        self.regs[top + code.nregs as usize] = br.env;
+        self.ec.regs[top + 1 + fixed..top + frame].fill(Value::NIL);
+        self.ec.regs[top + code.nregs as usize] = br.env;
         if code.rest {
             // The frame is a root during the allocation; `extra` is in the new Array.
             let extra = args.get(fixed..).unwrap_or(&[]).to_vec();
-            let outer = std::mem::replace(&mut self.sp, top + frame);
+            let outer = std::mem::replace(&mut self.ec.sp, top + frame);
             let arr = self.new_array(extra);
-            self.sp = outer;
-            self.regs[top + 1 + fixed] = arr;
+            self.ec.sp = outer;
+            self.ec.regs[top + 1 + fixed] = arr;
         }
         self.push_block_frame(h, br, top, dst, flags).map(|()| None)
     }
@@ -1387,7 +1442,7 @@ impl<'p> Vm<'p> {
     /// without them they are a positional Hash.
     #[inline(never)]
     fn block_args(&mut self, h: Blk, args: &[Value], kw: bool, blk: Blk, top: usize) -> Result<()> {
-        let br = self.blocks[h as usize];
+        let br = self.ec.blocks[h as usize];
         let prog = self.prog;
         let code = &prog.codes[br.func.0 as usize];
         let (min, rest) = (code.nrequired as usize, code.rest);
@@ -1416,18 +1471,18 @@ impl<'p> Vm<'p> {
             given.truncate(max);
         }
         // Read again: `block_arg0` may have collected.
-        let br = self.blocks[h as usize];
+        let br = self.ec.blocks[h as usize];
         let frame = (code.nregs + code.nenv) as usize;
         self.reserve(top + frame);
-        self.regs[top] = br.self_v;
-        self.regs[top + 1..top + frame].fill(Value::NIL);
-        self.regs[top + code.nregs as usize] = br.env;
+        self.ec.regs[top] = br.self_v;
+        self.ec.regs[top + 1..top + frame].fill(Value::NIL);
+        self.ec.regs[top + code.nregs as usize] = br.env;
         self.lay_out_params(br.func, top, &given, keywords);
         if code.block_param {
-            let outer = std::mem::replace(&mut self.sp, top + frame);
+            let outer = std::mem::replace(&mut self.ec.sp, top + frame);
             let p = self.block_to_proc(blk);
-            self.sp = outer;
-            self.regs[top + code.nparams as usize] = p;
+            self.ec.sp = outer;
+            self.ec.regs[top + code.nparams as usize] = p;
         }
         Ok(())
     }
@@ -1447,10 +1502,10 @@ impl<'p> Vm<'p> {
         if h == NO_BLOCK {
             return Value::NIL;
         }
-        let outer = self.block_to_proc(self.blocks[h as usize].outer);
+        let outer = self.block_to_proc(self.ec.blocks[h as usize].outer);
         // `blocks` are roots: `b` is read after the allocation of `outer`, which is a root
         // of the next one (the object being allocated).
-        let b = self.blocks[h as usize];
+        let b = self.ec.blocks[h as usize];
         let data = ProcData { func: b.func, self_v: b.self_v, env: b.env, method: b.method, cref: b.cref, home: b.home, lambda: b.lambda, sym: b.sym, outer };
         self.alloc(Object::new(ClassId::PROC, Body::Proc(data)))
     }
@@ -1458,11 +1513,11 @@ impl<'p> Vm<'p> {
     /// Pushes the Proc `p` as a block, and the block of its method above it (so that
     /// truncating `blocks` to the handle drops both).
     fn push_proc(&mut self, p: &ProcData) -> Blk {
-        let h = self.blocks.len() as Blk;
-        self.blocks.push(BlockRef::of_proc(p));
+        let h = self.ec.blocks.len() as Blk;
+        self.ec.blocks.push(BlockRef::of_proc(p));
         if let Some(o) = self.proc_data(p.outer) {
             let outer = self.push_proc(&o);
-            self.blocks[h as usize].outer = outer;
+            self.ec.blocks[h as usize].outer = outer;
         }
         h
     }
@@ -1487,8 +1542,8 @@ impl<'p> Vm<'p> {
                 }
             },
         };
-        self.blocks.push(b);
-        Ok(self.blocks.len() as Blk - 1)
+        self.ec.blocks.push(b);
+        Ok(self.ec.blocks.len() as Blk - 1)
     }
 
     /// `p.call(*args)` from Rust; a lambda's `break` is its value.
@@ -1501,7 +1556,7 @@ impl<'p> Vm<'p> {
         let data = self.proc_data(p).expect("not a Proc");
         let h = self.push_proc(&data);
         let v = self.invoke_block(h, args, kw, blk, top);
-        self.blocks.truncate(h as usize);
+        self.ec.blocks.truncate(h as usize);
         match v {
             // `break` in a lambda leaves it; in a proc there is no call to leave.
             Err(e) if e.jump.is_some_and(|j| j.is_break && j.tag == h as usize) => {
@@ -1521,38 +1576,38 @@ impl<'p> Vm<'p> {
         let (blk, pushed) = match block {
             SiteBlock::Literal(func, env) => {
                 let fr = self.cur();
-                let b = BlockRef { func, self_v: self.regs[base], env: self.regs[base + env as usize], outer: fr.blk, home: fr.home, method: fr.method(), cref: fr.cref, lambda: false, sym: None };
-                self.blocks.push(b);
-                (self.blocks.len() as Blk - 1, true)
+                let b = BlockRef { func, self_v: self.ec.regs[base], env: self.ec.regs[base + env as usize], outer: fr.blk, home: fr.home, method: fr.method(), cref: fr.cref, lambda: false, sym: None };
+                self.ec.blocks.push(b);
+                (self.ec.blocks.len() as Blk - 1, true)
             }
             SiteBlock::Pass(r) => {
-                let h = self.push_passed_block(self.regs[base + r as usize])?;
+                let h = self.push_passed_block(self.ec.regs[base + r as usize])?;
                 (h, h != NO_BLOCK)
             }
             SiteBlock::None => (pass, false),
         };
         // The receiver and the arguments go to the callee's frame (a builtin's `Args`).
         let a = if splat {
-            self.splat_args(recv, self.regs[base + args[0].index()], blk, kw, top)
+            self.splat_args(recv, self.ec.regs[base + args[0].index()], blk, kw, top)
         } else {
             self.reserve(top + 1 + args.len());
             for (i, a) in args.iter().enumerate() {
-                self.regs[top + 1 + i] = self.regs[base + a.index()];
+                self.ec.regs[top + 1 + i] = self.ec.regs[base + a.index()];
             }
-            self.regs[top] = recv;
+            self.ec.regs[top] = recv;
             Args { at: top, argc: args.len(), blk, kw }
         };
         if let Method::Func(id, owner, mid, cref) = m {
             let r = self.enter_func(id, owner, mid, cref, a, dst as u32, if pushed { PUSHED } else { 0 });
             if r.is_err() && pushed {
-                self.blocks.truncate(blk as usize);
+                self.ec.blocks.truncate(blk as usize);
             }
             r?;
             return Ok(true);
         }
         let v = self.invoke(m, a);
         let v = if pushed { self.after_block_call(v, blk) } else { v };
-        self.regs[dst] = v?;
+        self.ec.regs[dst] = v?;
         Ok(false)
     }
 
@@ -1561,7 +1616,7 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn after_block_call(&mut self, v: Result, blk: Blk) -> Result {
-        self.blocks.truncate(blk as usize);
+        self.ec.blocks.truncate(blk as usize);
         match v {
             Err(e) if e.jump.is_some_and(|j| j.is_break && j.tag == blk as usize) => Ok(e.jump.unwrap().value),
             v => v,
@@ -1581,8 +1636,8 @@ impl<'p> Vm<'p> {
         }
         self.reserve(top + 1 + n);
         let elems = self.array(arr).unwrap()[..n].to_vec();
-        self.regs[top + 1..top + 1 + n].copy_from_slice(&elems);
-        self.regs[top] = recv;
+        self.ec.regs[top + 1..top + 1 + n].copy_from_slice(&elems);
+        self.ec.regs[top] = recv;
         Args { at: top, argc: n, blk, kw }
     }
 
@@ -1606,14 +1661,14 @@ impl<'p> Vm<'p> {
     fn check_match(&mut self, kind: CheckMatchType, target: usize, pattern: usize, top: usize) -> Result {
         let mut i = 0;
         // The Array and the target are read from their registers after each `===`.
-        while let Some(&e) = self.array(self.regs[pattern]).unwrap().get(i) {
+        while let Some(&e) = self.array(self.ec.regs[pattern]).unwrap().get(i) {
             let hit = match kind {
                 CheckMatchType::When => e.truthy(),
                 _ => {
                     if kind == CheckMatchType::Rescue && !matches!(e.kind(), Kind::Class(_)) {
                         return err(ClassId::TYPE_ERROR, "class or module required for rescue clause");
                     }
-                    self.send(e, intern("==="), &[self.regs[target]], top)?.truthy()
+                    self.send(e, intern("==="), &[self.ec.regs[target]], top)?.truthy()
                 }
             };
             if hit {
@@ -1629,13 +1684,13 @@ impl<'p> Vm<'p> {
     /// Runs the frame on top of `frames` (pushed with `ENTRY`) until it returns, and pops it.
     /// The registers of the frames are roots meanwhile.
     fn run(&mut self) -> Result {
-        if self.native_limit != 0 && self.native_base.saturating_sub(native_sp()) > self.native_limit {
-            self.frames.pop();
+        if self.ec.native_limit != 0 && self.ec.native_base.saturating_sub(native_sp()) > self.ec.native_limit {
+            self.ec.frames.pop();
             return Self::stack_too_deep();
         }
-        let outer = self.sp;
+        let outer = self.ec.sp;
         let r = self.run_body();
-        self.sp = outer;
+        self.ec.sp = outer;
         r
     }
 
@@ -1652,13 +1707,13 @@ impl<'p> Vm<'p> {
                 ops = &code.ops[..];
                 env = base + code.nregs as usize;
                 top = env + code.nenv as usize;
-                self.sp = top;
+                self.ec.sp = top;
             }};
         }
         reload!();
         macro_rules! reg {
             ($v:expr) => {
-                self.regs[base + $v as usize]
+                self.ec.regs[base + $v as usize]
             };
         }
         // A binary operator on two Fixnums; anything else goes to `slow_op`.
@@ -1727,7 +1782,7 @@ impl<'p> Vm<'p> {
                     continue;
                 }
                 Op::OuterEnv(d) => {
-                    reg!(d) = self.regs[env];
+                    reg!(d) = self.ec.regs[env];
                     continue;
                 }
                 Op::ArgumentMissing(d, v) => {
@@ -1752,7 +1807,7 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn fill_backtrace(&self, e: &mut RubyError, skip_top: bool) {
-        let frames = &self.frames[..self.frames.len() - skip_top as usize];
+        let frames = &self.ec.frames[..self.ec.frames.len() - skip_top as usize];
         let mut at = (crate::compile::SCRIPT, 0);
         let mut places = Vec::with_capacity(frames.len());
         for f in frames {
@@ -1773,11 +1828,11 @@ impl<'p> Vm<'p> {
     /// returns `x`), else `x` goes to its caller's register.
     #[inline]
     fn leave(&mut self, x: Value) -> bool {
-        let f = self.frames.pop().expect("no frame");
+        let f = self.ec.frames.pop().expect("no frame");
         if f.flags & (ENTRY | PUSHED) != 0 {
             return self.leave_rare(f, x);
         }
-        self.regs[f.dst as usize] = x;
+        self.ec.regs[f.dst as usize] = x;
         false
     }
 
@@ -1785,12 +1840,12 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn leave_rare(&mut self, f: Frame, x: Value) -> bool {
         if f.flags & PUSHED != 0 {
-            self.blocks.truncate(f.blk as usize);
+            self.ec.blocks.truncate(f.blk as usize);
         }
         if f.flags & ENTRY != 0 {
             return true;
         }
-        self.regs[f.dst as usize] = x;
+        self.ec.regs[f.dst as usize] = x;
         false
     }
 
@@ -1812,13 +1867,13 @@ impl<'p> Vm<'p> {
             let (pc, base) = (fr.pc as usize - 1, fr.base as usize);
             if let Some(h) = code.handler(pc) {
                 let exc = self.exception_value(*e);
-                self.regs[base + h.exc as usize] = exc;
-                self.frames.last_mut().unwrap().pc = h.target;
+                self.ec.regs[base + h.exc as usize] = exc;
+                self.ec.frames.last_mut().unwrap().pc = h.target;
                 return Ok(());
             }
-            self.frames.pop();
+            self.ec.frames.pop();
             if fr.flags & PUSHED != 0 {
-                self.blocks.truncate(fr.blk as usize);
+                self.ec.blocks.truncate(fr.blk as usize);
             }
             // `return` in a block of this method or in this lambda; `break` in its block.
             let value = match e.jump {
@@ -1829,7 +1884,7 @@ impl<'p> Vm<'p> {
             match value {
                 Some(v) if fr.flags & ENTRY != 0 => return Err(Ok(v)),
                 Some(v) => {
-                    self.regs[fr.dst as usize] = v;
+                    self.ec.regs[fr.dst as usize] = v;
                     return Ok(());
                 }
                 None if fr.flags & ENTRY != 0 => return Err(Err(e)),
@@ -1843,7 +1898,7 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn slow_op(&mut self, op: Op, id: FuncId, base: usize, top: usize, pc: usize) -> Result<bool> {
         // For the backtrace of what it calls, and the call's return.
-        if let Some(f) = self.frames.last_mut() {
+        if let Some(f) = self.ec.frames.last_mut() {
             f.pc = pc as u32;
         }
         let prog = self.prog;
@@ -1851,7 +1906,7 @@ impl<'p> Vm<'p> {
         let pool = &prog.funcs[id.0 as usize].pool;
         macro_rules! reg {
             ($v:expr) => {
-                self.regs[base + $v as usize]
+                self.ec.regs[base + $v as usize]
             };
         }
         let (d, v) = match op {
@@ -1885,7 +1940,7 @@ impl<'p> Vm<'p> {
             Op::Break(v) => return jump(true, self.cur().own as usize, reg!(v)),
             Op::NonlocalReturn(v) => {
                 let home = self.cur().home;
-                if !self.frames.iter().rev().any(|f| f.flags & IS_HOME != 0 && f.home == home) {
+                if !self.ec.frames.iter().rev().any(|f| f.flags & IS_HOME != 0 && f.home == home) {
                     return err(ClassId::LOCAL_JUMP_ERROR, "unexpected return");
                 }
                 return jump(false, self.cur().home as usize, reg!(v));
@@ -1918,9 +1973,9 @@ impl<'p> Vm<'p> {
                 };
                 let c = if def.module { self.open_module(under, def.name)? } else { self.open_class(under, def.name, reg!(superclass))? };
                 let cref = self.cref_in(c, self.cur().cref);
-                let n = self.default_visibility.len();
+                let since = self.frame_serial;
                 let v = self.call(Method::Func(def.body, NO_CLASS, def.name, cref), Value::class(c), &[], NO_BLOCK, top);
-                self.default_visibility.truncate(n);
+                self.end_default_visibility(since);
                 (d, v?)
             }
             Op::GetConstant(d, name) => (d, self.lookup_const(self.cur().cref, name)?),
@@ -1938,9 +1993,9 @@ impl<'p> Vm<'p> {
             Op::SingletonClass(d, target, body) => {
                 let c = self.singleton_class(reg!(target))?;
                 let cref = self.cref_in(c, self.cur().cref);
-                let n = self.default_visibility.len();
+                let since = self.frame_serial;
                 let v = self.call(Method::Func(body, NO_CLASS, Sym(0), cref), Value::class(c), &[], NO_BLOCK, top);
-                self.default_visibility.truncate(n);
+                self.end_default_visibility(since);
                 (d, v?)
             }
             Op::SetConstant(name, v) => {
@@ -1961,7 +2016,12 @@ impl<'p> Vm<'p> {
                 self.classes[c.0 as usize].constants.insert(name, reg!(v));
                 return Ok(false);
             }
+            Op::GetGlobal(d, name) if name == self.errinfo_sym => (d, self.ec.errinfo),
             Op::GetGlobal(d, name) => (d, self.globals.get(&name).copied().unwrap_or(Value::NIL)),
+            Op::SetGlobal(name, v) if name == self.errinfo_sym => {
+                self.ec.errinfo = reg!(v);
+                return Ok(false);
+            }
             Op::SetGlobal(name, v) => {
                 self.globals.insert(name, reg!(v));
                 return Ok(false);
@@ -2069,9 +2129,9 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn to_ary(&mut self, r: usize, top: usize) -> Result {
-        match self.check_array_type(self.regs[r], top)? {
+        match self.check_array_type(self.ec.regs[r], top)? {
             Some(a) => Ok(a),
-            None => Ok(self.new_array(vec![self.regs[r]])),
+            None => Ok(self.new_array(vec![self.ec.regs[r]])),
         }
     }
 
@@ -2126,19 +2186,19 @@ impl<'p> Vm<'p> {
             Op::OptNot(d, a, site) | Op::OptBlockGiven(d, a, site) => (d, a, None, site),
             _ => unreachable!("not an opt_* op"),
         };
-        let r = self.regs[base + recv as usize];
+        let r = self.ec.regs[base + recv as usize];
         let not_flag = if matches!(op, Op::OptNot(..)) { bop_flag(self.class_of(r)) } else { 0 };
         if not_flag != 0 && self.redefined[BOP_NOT] & not_flag == 0 {
-            self.regs[base + d as usize] = Value::bool(!r.truthy());
+            self.ec.regs[base + d as usize] = Value::bool(!r.truthy());
             return Ok(false);
         }
         let m = self.site_method(r, site, base);
         if matches!(op, Op::OptNot(..)) && matches!(m, Method::Builtin(_, _, ClassId::OBJECT, NOT)) {
-            self.regs[base + d as usize] = Value::bool(!r.truthy());
+            self.ec.regs[base + d as usize] = Value::bool(!r.truthy());
             return Ok(false);
         }
         if matches!(op, Op::OptBlockGiven(..)) && matches!(m, Method::Builtin(_, _, ClassId::KERNEL, BLOCK_GIVEN)) {
-            self.regs[base + d as usize] = Value::bool(self.cur().blk != NO_BLOCK);
+            self.ec.regs[base + d as usize] = Value::bool(self.cur().blk != NO_BLOCK);
             return Ok(false);
         }
         let args = [bassan::Value(arg.unwrap_or(0))];

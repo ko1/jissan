@@ -84,6 +84,8 @@ pub enum Body {
     Env { parent: Value, vars: Vec<Value> },
     Proc(ProcData),
     Exception(ExceptionData),
+    /// A Fiber: its index in the table of fibers (fiber.rs), which does not move.
+    Fiber(u32),
     /// During a collection: the object was copied to this index.
     Moved(u32),
 }
@@ -128,7 +130,7 @@ impl Object {
                     f(&mut j.value);
                 }
             }
-            Body::Plain | Body::String(_) | Body::Float(_) | Body::Moved(_) => {}
+            Body::Plain | Body::String(_) | Body::Float(_) | Body::Fiber(_) | Body::Moved(_) => {}
         }
     }
 }
@@ -174,7 +176,7 @@ fn object_bytes(o: &Object) -> usize {
         Body::Exception(e) => e.msg.capacity() + e.backtrace.capacity() * size_of::<Place>(),
         Body::Hash(h) => size_of::<crate::hash::RHash>() + h.bytes(),
         Body::Env { vars, .. } => vars.capacity() * size_of::<Value>(),
-        Body::Plain | Body::Float(_) | Body::Range(..) | Body::Moved(_) | Body::Proc(_) => 0,
+        Body::Plain | Body::Float(_) | Body::Range(..) | Body::Moved(_) | Body::Proc(_) | Body::Fiber(_) => 0,
     };
     size_of::<Object>() + o.ivars.capacity() * size_of::<(Sym, Value)>() + payload
 }
