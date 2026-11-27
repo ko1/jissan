@@ -1095,6 +1095,51 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    /// `name op= value` (`op`), else `name &&= value` (`and`) or `name ||= value`, of the constant
+    /// `name` of the lexical scope or of `scope::`.  `||=` reads it only if it is defined.
+    #[allow(clippy::too_many_arguments)]
+    fn constant_op_write(&mut self, cx: &mut Cx<'a>, scope: Option<Value>, name: Cst, value: &'a Node, op: Option<Cst>, and: bool) -> Result<Value> {
+        let name = intern(self.name(name));
+        let read = |cx: &mut Cx<'a>| match scope {
+            None => cx.ins(|d| Insn::GetConstant(d, name)),
+            Some(s) => cx.ins(|d| Insn::GetConstantFrom(d, s, name)),
+        };
+        let write = |_: &mut Self, cx: &mut Cx<'a>, v: Value| match scope {
+            None => cx.push(Insn::SetConstant(name, v)),
+            Some(s) => cx.push(Insn::SetConstantIn(s, name, v)),
+        };
+        if let Some(op) = op {
+            let cur = read(cx);
+            let rhs = self.expr(cx, value)?;
+            let v = self.send(cx, cur, intern(self.name(op)), &[rhs], true, false, BlockArg::None);
+            write(self, cx, v);
+            return Ok(v);
+        }
+        if and {
+            let cur = read(cx);
+            return self.logical_write(cx, cur, value, true, write);
+        }
+        let tmp = cx.temp();
+        let (what, recv) = match scope {
+            None => (DefinedType::Const, cx.self_v),
+            Some(s) => (DefinedType::ConstFrom, s),
+        };
+        let defined = cx.ins(|dst| Insn::Defined { dst, what, name, recv });
+        let (get, join) = (cx.b.new_block(), cx.b.new_block());
+        let nil = cx.nil();
+        cx.b.def_var(tmp, nil);
+        cx.b.branch(defined, get, join);
+        cx.b.seal(get);
+        cx.b.switch_to(get);
+        let cur = read(cx);
+        cx.b.def_var(tmp, cur);
+        cx.b.jump(join);
+        cx.b.seal(join);
+        cx.b.switch_to(join);
+        let cur = cx.b.use_var(tmp);
+        self.logical_write(cx, cur, value, false, write)
+    }
+
     /// `||=` (`and` false) or `&&=` on a value `cur` already read: if it decides, `value` is
     /// evaluated and given to `write`.  The result is the value of the expression.
     fn logical_write(&mut self, cx: &mut Cx<'a>, cur: Value, value: &'a Node, and: bool, write: impl FnOnce(&mut Self, &mut Cx<'a>, Value)) -> Result<Value> {
@@ -1429,6 +1474,22 @@ impl<'a> Compiler<'a> {
                 cx.push(Insn::SetConstantIn(scope, intern(self.name(*name)), v));
                 Ok(v)
             }
+            // `X op= v`, `X ||= v`, `X &&= v`, and the same of `A::X` (`A` evaluated once).
+            Kind::ConstantOperatorWriteNode { name, value, binary_operator } => self.constant_op_write(cx, None, *name, value, Some(*binary_operator), false),
+            Kind::ConstantOrWriteNode { name, value } | Kind::ConstantAndWriteNode { name, value } => {
+                self.constant_op_write(cx, None, *name, value, None, matches!(n.kind, Kind::ConstantAndWriteNode { .. }))
+            }
+            Kind::ConstantPathOperatorWriteNode { target, value, .. } | Kind::ConstantPathOrWriteNode { target, value } | Kind::ConstantPathAndWriteNode { target, value } => {
+                let Kind::ConstantPathNode { parent, name: Some(name) } = &target.kind else { return self.unsupported(target, pa::kind_name(&target.kind)) };
+                let scope = self.constant_scope(cx, parent.as_deref())?;
+                let op = match n.kind {
+                    Kind::ConstantPathOperatorWriteNode { binary_operator, .. } => Some(binary_operator),
+                    _ => None,
+                };
+                self.constant_op_write(cx, Some(scope), *name, value, op, matches!(n.kind, Kind::ConstantPathAndWriteNode { .. }))
+            }
+            // `# shareable_constant_value:`: the values are not made shareable (frozen) yet.
+            Kind::ShareableConstantNode { write } => self.expr(cx, write),
             Kind::GlobalVariableReadNode { name } => {
                 let name = intern(self.name(*name));
                 Ok(cx.ins(|d| Insn::GetGlobal(d, name)))

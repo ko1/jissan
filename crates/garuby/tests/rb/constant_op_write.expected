@@ -1,0 +1,13 @@
+1
+:set
+false
+5
+[1]
+[1]
+15
+6
+2
+3
+:in_class
+[NameError, "uninitialized constant Missing"]
+[NameError, "uninitialized constant M::Missing2"]
