@@ -25,6 +25,11 @@ lead が 3 つの候補（control frame stack / JIT なしで Optcarrot / builti
    - builtin: 方針は変えない。Optcarrot が要るものは「テストに要る最小限」として足す（lead の解釈。Optcarrot をそのテストとみなす）。範囲が大きくなりそうなら（Float・Regexp・IO の大半など）、足す前に user に相談する
 3. 言語の中核の残り（todo の「core-N の残り」）: 1 と 2 の合間に。`method_missing` は core-7 で作業中
 
+2026-11-27 の user の決定（lead の質問への回答）:
+- control frame stack の設計（docs/frames.md）: builtin の呼び出しでもフレームを積む、深さの上限 10,000 フレーム（builtin も数える）、止める線は fib / tak +2 %・while +1 %、Integer#step は Fiber の段で prelude に移す —「提案どおりでよい」。Fiber の作り方（(a) スレッド / (b) prelude）は未決（user「ASTrust/saruby どうしてる？」に lead が答えて再確認中）
+- Float: 「最小限を入れる」= flonum の値の表現と、四則演算・比較・`floor` / `round`・`to_s`・`"%.2f"`・`Process.clock_gettime` だけ。ほかは ASTrust を待つ
+- File の `binread` / `basename` / `extname`、`require` / `require_relative` を実行時に読む作り（設計を先に docs に書いて確認、control frame stack の後）、ARGV:「3 つとも進める」
+
 順序: control frame stack を先にし、Optcarrot の調べ（コードに触らない）はそれと並べて進める。Optcarrot のための中核の修正は、control frame stack のマージの後か、触る部分が重ならないことを確かめてから。
 
 ## これまでの最優先（2026-11-26〜27、ほぼ済み）: 言語の中核を広げる

@@ -6,7 +6,9 @@
   - [ ] Optcarrot を JIT なしで動かす。docs/optcarrot.md 4 節の分類で:
     - [ ] builtin（user の判断なしで足す分、Optcarrot に要る最小限）: Integer の `& | ^ ~ << >> []`・`step`、Array の `fill`・`uniq!`（ブロック）・`slice!(s, n)`・`[]=(s, n, ary)`・`rotate!`・`pack("C*")`、String の `split`・`tr`・`bytes`・`sum`、Hash の `compare_by_identity`、Module の `const_get`、Object の `method`（Method オブジェクト）
     - [ ] 中核: 定数への多重代入（ConstantTargetNode）、Fiber（上の control frame stack）
-    - [ ] user に相談中: Float（既定の起動でも palette 生成と fps の表示に要る）、File（`basename`・`extname`・`binread`）、`require` / `require_relative` の作り（コンパイラが全部を先にコンパイルする作りとの関係、docs/optcarrot.md 5 節）、ARGV
+    - [ ] Float の最小限（user 2026-11-27「最小限を入れる」: flonum、四則演算・比較・`floor` / `round`・`to_s`・`"%.2f"`・`Process.clock_gettime`）
+    - [ ] File の `binread`・`basename`・`extname`、ARGV（user 2026-11-27「3 つとも進める」）
+    - [ ] `require` / `require_relative` を実行時に読んでコンパイルする作り（同上。設計を先に docs に書いて確認。control frame stack の後。docs/optcarrot.md 5 節）
     - Regexp は既定の起動では通らない（`--opt` と、コマンドラインの `-bf` 形の解析だけ。`config.rb:138`）
 
 - [x] **user 依頼（2026-11-27）** `[P1][S]`（済み 2026-11-27、core-4 のマージ 69be3eb の直後の commit）: 「うん、消していいよ」— feature `gc_at_safepoint`（safepoint で GC する比較用の変種）を消す。
