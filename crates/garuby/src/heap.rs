@@ -217,7 +217,7 @@ impl Heap {
     /// The statistics, the allocation since the last collection included.
     pub fn stats(&self) -> GcStats { GcStats { total_bytes: self.stats.total_bytes + self.bytes_since_gc, ..self.stats } }
 
-    /// Should the next safepoint collect?
+    /// Should the next allocation collect?
     #[inline]
     pub fn due(&self) -> bool { self.bytes_since_gc > self.threshold || (self.stress > 0 && self.allocs_since_gc >= self.stress) }
 

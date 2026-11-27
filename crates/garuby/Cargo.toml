@@ -11,8 +11,6 @@ bassan = { path = "../bassan" }
 [features]
 # Check in a release build too that no reference from before a collection is used (heap.rs).
 gc_check = []
-# Collect at the next safepoint instead of in the allocation (for comparison; vm.rs).
-gc_at_safepoint = []
 
 [build-dependencies]
 cc = "1"

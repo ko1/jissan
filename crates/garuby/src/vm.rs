@@ -17,8 +17,7 @@
 //! The roots are the registers below `Vm::sp` (the frames, and a builtin's arguments), the
 //! blocks, constants, globals, the instance variables of classes, `Vm::roots`, and the object
 //! being allocated.  Rust code reads a heap value again from its register or root after a GC
-//! point.  With the `gc_at_safepoint` feature an allocation only makes a collection due, and
-//! `run` collects after its next slow op (for comparison: ideas/idea/gc-at-safepoint-not-alloc.md).
+//! point.
 
 use crate::code::{Op, SiteBlock};
 use crate::compile::Program;
@@ -369,8 +368,8 @@ impl<'p> Vm<'p> {
     /// An allocation: it collects first if a collection is due (`obj` is a root meanwhile).
     #[inline]
     pub(crate) fn alloc(&mut self, mut obj: Object) -> Value {
-        if !cfg!(feature = "gc_at_safepoint") && self.heap.due() {
-            self.collect(Some(&mut obj));
+        if self.heap.due() {
+            self.collect(&mut obj);
         }
         self.heap.place(obj)
     }
@@ -378,14 +377,12 @@ impl<'p> Vm<'p> {
     /// Collects, with the registers below `sp` as roots, and the fields of `pending`.
     #[cold]
     #[inline(never)]
-    fn collect(&mut self, pending: Option<&mut Object>) {
+    fn collect(&mut self, pending: &mut Object) {
         let mut c = self.heap.start();
         for v in &mut self.regs[..self.sp] {
             c.forward(v);
         }
-        if let Some(o) = pending {
-            c.forward_fields(o);
-        }
+        c.forward_fields(pending);
         for b in &mut self.blocks {
             c.forward(&mut b.self_v);
             c.forward(&mut b.env);
@@ -1502,11 +1499,6 @@ impl<'p> Vm<'p> {
                     Ok(handler) => pc = handler,
                     Err(r) => return r,
                 }
-            }
-            // With `gc_at_safepoint`, a collection that an allocation made due happens here,
-            // where every value of every frame is in a register.
-            if cfg!(feature = "gc_at_safepoint") && self.heap.due() {
-                self.collect(None);
             }
         }
     }

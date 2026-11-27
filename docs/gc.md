@@ -2,7 +2,7 @@
 
 A precise, moving collector in safe Rust: Cheney's copying GC on two semispaces, with the
 trigger policy of ASTro's `copy` backend (as koruby_precise builds it), so that the two can be
-compared.  Code: `crates/garuby/src/heap.rs`, the roots and safepoints in `src/vm.rs`, the
+compared.  Code: `crates/garuby/src/heap.rs`, the roots and the collection in `src/vm.rs`, the
 builtin ABI in `src/builtins.rs`.
 
 ## The heap
@@ -42,10 +42,10 @@ collection**: objects move.
 * **It collects in the allocation**, as ASTro and ASTrust do: `Vm::alloc` checks the threshold
   and collects before it puts the new object in the heap.  So **every allocation is a GC
   point**, and so is every call (a method, `yield`, `send`), since the callee may allocate.
-* With `--features garuby/gc_at_safepoint` an allocation only makes a collection due, and `run`
-  collects after its next slow op instead (kept to measure the difference later:
-  `~/ruby/src/ideas/idea/gc-at-safepoint-not-alloc.md`).  Code that follows the rule below is
-  correct both ways.
+* Collecting at a safepoint instead (an allocation only makes a collection due) was the
+  feature `gc_at_safepoint` until 2026-11-27; it was removed (the idea:
+  `~/ruby/src/ideas/idea/gc-at-safepoint-not-alloc.md`, the code: the git history before its
+  removal).
 
 ## The roots
 
@@ -97,8 +97,7 @@ A **GC point** is any allocation (`vm.alloc`, `new_string`, `new_array`, `new_ha
   hides it).  With `N=1` every allocation collects, so a value that some Rust code keeps
   outside of the roots across one is stale at its next use.
 * The tests run every program of `tests/rb` three ways: as it is, with `GARUBY_GC_STRESS=1`, and
-  with `GARUBY_GC_THRESHOLD_MIN=65536`; they are debug builds, so the GC count is checked.  (They
-  pass with `gc_at_safepoint` too.)
+  with `GARUBY_GC_THRESHOLD_MIN=65536`; they are debug builds, so the GC count is checked.
 * `GARUBY_GC_STATS=1` prints the collections, the bytes allocated, the live bytes after the last
   collection and the objects at the end.
 
@@ -113,7 +112,7 @@ A **GC point** is any allocation (`vm.alloc`, `new_string`, `new_array`, `new_ha
 | trigger | bytes since the last GC + external bytes + this allocation > threshold | bytes since the last GC > threshold (no external bytes yet) |
 | threshold | `max(MIN, live × 2)`, MIN 16 MiB (koruby_precise: 4 MiB) | `max(4 MiB, live × 2)` |
 | payload growth | charged (`gc_realloc`) | charged (`Heap::charge`) |
-| where it collects | in the allocation (`aro_gc_alloc`) | the same (`Vm::alloc`); `gc_at_safepoint`: at the next safepoint |
+| where it collects | in the allocation (`aro_gc_alloc`) | the same (`Vm::alloc`) |
 | heap size | 64 GiB virtual per semispace, no growth | Rust `Vec`s, grow as needed, kept for the next cycle |
 | stress | `ASTRO_GC_STRESS=N`: every N allocations | `GARUBY_GC_STRESS=N`: the same |
 | stale references | `ASTRO_GC_PURGE=1`: retired planes are PROT_NONE (SEGV) | the GC count check (debug builds, `gc_check`) |

@@ -8,7 +8,7 @@
 - 常時の agent 数: 下限 1 本（下回ったら起動する）。上限は資源と重なりで決める。コンパイラ（AST → BASSAN）とインタプリタの中核に触る作業は同時に 1 本まで。それと重ならない作業（計測・カバレッジの集計・docs など）は足してよい（user 2026-11-27）
 - 照合先（oracle）: CRuby master `~/ruby/install/master/bin/ruby`（Makefile の `RUBY`。saruby / koruby と同じ。nightly が毎朝更新）。二番目の確認は 4.0.10
   - docs/coverage.md の 2026-11-26 の集計は 4.0.10 が正解だった。次の集計から master で取る
-- ビルド構成: `cargo build --release`（release は LTO）。GC は割り当ての中で行う（ASTro / ASTrust と同じ）。safepoint で GC する比較用の feature `gc_at_safepoint` は消す（user 2026-11-27「うん、消していいよ」、todo の先頭）
+- ビルド構成: `cargo build --release`（release は LTO）。GC は割り当ての中で行う（ASTro / ASTrust と同じ）。safepoint で GC する比較用の feature `gc_at_safepoint` は消した（user 2026-11-27「うん、消していいよ」）
 - 関門（コマンド）:
   - 警告: `cargo build --release` と `cargo test` の警告 0
   - `cargo test`（bassan の verifier・builder、garuby）

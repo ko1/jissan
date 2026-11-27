@@ -1,6 +1,6 @@
 # TODO
 
-- **user 依頼（2026-11-27）** `[P1][S]`: 「うん、消していいよ」— feature `gc_at_safepoint`（safepoint で GC する比較用の変種）を消す。
+- [x] **user 依頼（2026-11-27）** `[P1][S]`（済み 2026-11-27、core-4 のマージ 69be3eb の直後の commit）: 「うん、消していいよ」— feature `gc_at_safepoint`（safepoint で GC する比較用の変種）を消す。
   - 経緯: user「え、Gc safepoint じゃない実装にするんじゃなかった？」に、既定は割り当て時 GC で、feature は比較用の変種と答え、「比較をもうしないなら feature ごと消して関門からも外せる」と提案した返事
   - 済み: CLAUDE.md のビルド構成と関門から外した。走行中の core-4 の agent にも伝えた
   - 残り（core-4 のマージ後に lead が行う。`vm.rs` が重なるため）: `crates/garuby/Cargo.toml` の feature、`vm.rs` の `cfg!(feature = "gc_at_safepoint")` の 2 か所と冒頭のコメント、`docs/gc.md` の記述、下の「GC」節の「safepoint 方式との比較」の項目を閉じる、`~/ruby/src/ideas/idea/gc-at-safepoint-not-alloc.md` に garuby 側で変種を消したことを書く
@@ -262,7 +262,7 @@
   呼び出しのたびに
   `nregs + nenv - nparams` 個の store。性能が問題になったら liveness による root map
   （7.3、案 2）に替える。
-- **safepoint 方式との比較** `[P3][L]`: `gc_at_safepoint` feature の速さを測る。
+- [x] **safepoint 方式との比較** `[P3][L]`（閉じた 2026-11-27: user の判断で feature `gc_at_safepoint` を消した。案は ideas に未計測のまま残す。下の「ファイルが無い」は誤り: `~/ruby/src/ideas/idea/gc-at-safepoint-not-alloc.md` はある）: `gc_at_safepoint` feature の速さを測る。
   既定は ASTro / ASTrust と同じ割り当て時 GC。`gc_at_safepoint`
   feature で safepoint 方式にできる（builtin は両方で正しい規約で書く）。どれだけ速くなるかを
   将来測る（`~/ruby/src/ideas/idea/gc-at-safepoint-not-alloc.md`）。
