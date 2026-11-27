@@ -173,7 +173,19 @@ fn kernel(vm: &mut Vm) {
         include_modules(vm, &a, c, Mix::Extend)?;
         Ok(vm.recv(&a))
     });
-    vm.def(kernel, "singleton_class", 0, |vm, a| Ok(Value::class(vm.singleton_class(vm.recv(&a))?)));
+    // self is the receiver; `def` defines in its singleton class (its class for an Integer, ...).
+    vm.def(kernel, "instance_eval", -1, |vm, a| {
+        need_eval_block(&a)?;
+        let (s, c) = eval_target(vm, &a);
+        vm.yield_under(&a, s, c, &[s])
+    });
+    vm.def(kernel, "instance_exec", -1, |vm, a| {
+        need_exec_block(&a)?;
+        let (s, c) = eval_target(vm, &a);
+        let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+        vm.yield_under(&a, s, c, &args)
+    });
+    vm.def(kernel, "singleton_class", 0,|vm, a| Ok(Value::class(vm.singleton_class(vm.recv(&a))?)));
     vm.def(kernel, "singleton_methods", -1, |vm, a| {
         if a.argc > 1 {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
@@ -317,6 +329,21 @@ fn classes(vm: &mut Vm) {
         include_modules(vm, &a, c, Mix::Include)?;
         Ok(vm.recv(&a))
     });
+    // With a block only (no String eval).  `class_eval` passes the module, `class_exec` its arguments.
+    let class_eval: Builtin = |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        need_eval_block(&a)?;
+        vm.yield_under(&a, Value::class(c), c, &[Value::class(c)])
+    };
+    let class_exec: Builtin = |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        need_exec_block(&a)?;
+        let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+        vm.yield_under(&a, Value::class(c), c, &args)
+    };
+    for (name, f) in [("class_eval", class_eval), ("module_eval", class_eval), ("class_exec", class_exec), ("module_exec", class_exec)] {
+        vm.def(module, name, -1, f);
+    }
     vm.def(module, "prepend", -1, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         include_modules(vm, &a, c, Mix::Prepend)?;
@@ -459,6 +486,28 @@ fn singleton_methods(vm: &Vm, mut c: ClassId, all: bool) -> Vec<Sym> {
     names.sort_by_key(|s| s.0);
     names.dedup();
     names
+}
+
+/// `class_eval` / `instance_eval`: a block, not a String (no `eval`).
+fn need_eval_block(a: &Args) -> Result<()> {
+    match (a.argc, a.blk) {
+        (0, NO_BLOCK) => err(ClassId::ARGUMENT_ERROR, "wrong number of arguments (given 0, expected 1..3)"),
+        (0, _) => Ok(()),
+        (n, NO_BLOCK) if n <= 3 => err(ClassId::NOT_IMPLEMENTED_ERROR, "eval of a String is not implemented"),
+        (n, NO_BLOCK) => err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {n}, expected 1..3)")),
+        (n, _) => err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {n}, expected 0)")),
+    }
+}
+
+fn need_exec_block(a: &Args) -> Result<()> { if a.blk == NO_BLOCK { err(ClassId::LOCAL_JUMP_ERROR, "no block given") } else { Ok(()) } }
+
+/// The self and the class `def` defines in of `instance_eval` / `instance_exec` (CRuby's
+/// singleton_class_for_eval): the receiver's singleton class, or its class for one that cannot
+/// have one.
+fn eval_target(vm: &mut Vm, a: &Args) -> (Value, ClassId) {
+    let s = vm.recv(a);
+    let c = vm.singleton_class(s).unwrap_or_else(|_| vm.class_of(s));
+    (s, c)
 }
 
 #[derive(Clone, Copy, PartialEq)]
