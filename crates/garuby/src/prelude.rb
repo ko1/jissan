@@ -648,10 +648,20 @@ end
 
 # What a hash pattern of `=>` (or of a `case/in` with one clause) raises for a missing key.
 class NoMatchingPatternKeyError
-  def initialize(message = nil, matchee: nil, key: nil)
+  # (`key:` and `matchee:` not given are not nil: #key and #matchee raise)
+  def initialize(message = nil, matchee: (no_matchee = true), key: (no_key = true))
     super(message)
-    @matchee = matchee
-    @key = key
+    @matchee = matchee unless no_matchee
+    @key = key unless no_key
   end
-  attr_reader :matchee, :key
+
+  def matchee
+    raise ArgumentError, "no matchee is available" unless defined?(@matchee)
+    @matchee
+  end
+
+  def key
+    raise ArgumentError, "no key is available" unless defined?(@key)
+    @key
+  end
 end
