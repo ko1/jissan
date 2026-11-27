@@ -63,6 +63,9 @@ pub struct ProcData {
     pub lambda: bool,
     /// `&:name`: calls `name` on its first argument.
     pub sym: Option<Sym>,
+    /// The block of the method it was made in, as a Proc (nil if none): what `yield` in it
+    /// calls, also after the method returned (as CRuby's vm_block_handler_escape).
+    pub outer: Value,
 }
 
 #[derive(Debug)]
@@ -115,6 +118,7 @@ impl Object {
             Body::Proc(p) => {
                 f(&mut p.self_v);
                 f(&mut p.env);
+                f(&mut p.outer);
             }
             Body::Exception(e) => {
                 if let Some(j) = &mut e.jump {

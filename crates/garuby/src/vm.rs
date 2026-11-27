@@ -1242,14 +1242,29 @@ impl<'p> Vm<'p> {
     /// `yield` from a builtin.
     pub(crate) fn yield_block(&mut self, a: &Args, args: &[Value]) -> Result { self.invoke_block(a.blk, args, false, NO_BLOCK, a.top()) }
 
-    /// The block `h` as a Proc (the one it came from, if it was passed with `&`).
+    /// The block `h` as a Proc; the block of its method (`yield` in it) is a Proc too.
     pub(crate) fn block_to_proc(&mut self, h: Blk) -> Value {
         if h == NO_BLOCK {
             return Value::NIL;
         }
+        let outer = self.block_to_proc(self.blocks[h as usize].outer);
+        // `blocks` are roots: `b` is read after the allocation of `outer`, which is a root
+        // of the next one (the object being allocated).
         let b = self.blocks[h as usize];
-        let data = ProcData { func: b.func, self_v: b.self_v, env: b.env, method: b.method, cref: b.cref, home: b.home, lambda: b.lambda, sym: b.sym };
+        let data = ProcData { func: b.func, self_v: b.self_v, env: b.env, method: b.method, cref: b.cref, home: b.home, lambda: b.lambda, sym: b.sym, outer };
         self.alloc(Object::new(ClassId::PROC, Body::Proc(data)))
+    }
+
+    /// Pushes the Proc `p` as a block, and the block of its method above it (so that
+    /// truncating `blocks` to the handle drops both).
+    fn push_proc(&mut self, p: &ProcData) -> Blk {
+        let h = self.blocks.len() as Blk;
+        self.blocks.push(BlockRef::of_proc(p));
+        if let Some(o) = self.proc_data(p.outer) {
+            let outer = self.push_proc(&o);
+            self.blocks[h as usize].outer = outer;
+        }
+        h
     }
 
     pub(crate) fn proc_data(&self, v: Value) -> Option<ProcData> {
@@ -1265,7 +1280,7 @@ impl<'p> Vm<'p> {
             Kind::Nil => return Ok(NO_BLOCK),
             Kind::Symbol(s) => BlockRef { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, outer: NO_BLOCK, home: 0, method: None, cref: 0, lambda: false, sym: Some(s) },
             _ => match self.proc_data(v) {
-                Some(p) => BlockRef::of_proc(&p),
+                Some(p) => return Ok(self.push_proc(&p)),
                 None => {
                     let class = self.class_name(self.real_class(self.class_of(v))).to_string();
                     return err(ClassId::TYPE_ERROR, format!("wrong argument type {class} (expected Proc)"));
@@ -1284,8 +1299,7 @@ impl<'p> Vm<'p> {
     /// `kw`: the last argument is the Hash of keyword arguments.
     pub(crate) fn call_proc_with(&mut self, p: Value, args: &[Value], kw: bool, blk: Blk, top: usize) -> Result {
         let data = self.proc_data(p).expect("not a Proc");
-        self.blocks.push(BlockRef::of_proc(&data));
-        let h = self.blocks.len() as Blk - 1;
+        let h = self.push_proc(&data);
         let v = self.invoke_block(h, args, kw, blk, top);
         self.blocks.truncate(h as usize);
         match v {
@@ -1588,7 +1602,10 @@ impl<'p> Vm<'p> {
             }
             Op::BlockProc(d) => (d, self.block_to_proc(fr.blk)),
             Op::NewLambda(d, e, func) => {
-                let data = ProcData { func, self_v: reg!(0), env: reg!(e), method: fr.method, cref: fr.cref, home: 0, lambda: true, sym: None };
+                // `outer` is in the object being allocated (a root of that allocation); the
+                // registers are read after it was made.
+                let outer = self.block_to_proc(fr.blk);
+                let data = ProcData { func, self_v: reg!(0), env: reg!(e), method: fr.method, cref: fr.cref, home: 0, lambda: true, sym: None, outer };
                 (d, self.alloc(Object::new(ClassId::PROC, Body::Proc(data))))
             }
             Op::DefineMethod(mid, func) | Op::DefineSingletonMethod(_, mid, func) => {

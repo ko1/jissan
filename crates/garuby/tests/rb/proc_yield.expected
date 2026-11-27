@@ -1,0 +1,10 @@
+102
+20
+true
+false
+:now
+[3, 6]
+:passed
+[5, 10]
+[[1], {k: 2}, :blk]
+"no block given (yield)"
