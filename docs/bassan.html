@@ -44,6 +44,7 @@ table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
 th, td { text-align: left; vertical-align: top; padding: .55rem .75rem; border-bottom: 1px solid var(--line); }
 tr:last-child td { border-bottom: none; }
 th { font-size: 12px; color: var(--muted); font-weight: 600; white-space: nowrap; background: var(--bg); }
+tr.cat th { background: var(--accent-soft); color: var(--accent); font-size: 13px; padding: .4rem .75rem; }
 td.name { font-family: var(--font-mono); font-weight: 700; white-space: nowrap; color: var(--accent); }
 td.form { font-family: var(--font-mono); white-space: nowrap; }
 .tag { display: inline-block; font-size: 11.5px; padding: 0 .5em; border-radius: 3px; white-space: nowrap; line-height: 1.6; }
@@ -76,7 +77,7 @@ figure { margin: 0; }
 <header>
   <h1>BASSAN 命令リファレンス</h1>
   <p>BASSAN（Bytecode As Static Single Assignment Notation）は garuby が実行する SSA 形式のバイトコードです。このページは、いま実装されている命令と表記をまとめたものです。命令名は暫定で、変更の相談用に書いています。</p>
-  <div class="meta">jissan commit 7a9f37f (2026-11-26) / terminator 5 種 + 命令 31 種 /<span class="mono">garuby --dump prog.rb</span> で実物を表示</div>
+  <div class="meta">jissan commit 0fd35bc (2026-11-28) / terminator 5 種 + 命令 60 種 /<span class="mono">garuby --dump prog.rb</span> で実物を表示</div>
 </header>
 
 <section id="shape">
@@ -106,12 +107,20 @@ figure { margin: 0; }
 
 <section id="insn">
   <h2>3. 命令一覧</h2>
-  <p>garuby の命令です（<code>crates/garuby/src/insn.rs</code> の <code>enum Insn</code>）。粒度は YARV と同程度で、<code>opt_plus</code> に当たる演算子専用命令があります。</p>
+  <p>garuby の命令です（<code>crates/garuby/src/insn.rs</code> の <code>enum Insn</code>）。粒度は YARV と同程度で、<code>opt_plus</code> に当たる演算子専用命令があります。表は種類ごと（値・文字列 / 演算子 / 配列・ハッシュ・範囲・多重代入 / 変数 / メソッド呼び出しとブロック / 定義 / 問い合わせ / 制御・例外）に並べています。</p>
   <p><strong>演算子命令の名前は YARV の <code>opt_*</code> と同じで、記号の名前です。</strong>何をするかはレシーバのオブジェクトが決めるので、<code>add</code> のような操作の名前は付けません。<code>+</code> opt_plus、<code>-</code> opt_minus、<code>*</code> opt_mult、<code>&lt;</code> opt_lt、<code>&lt;=</code> opt_le、<code>&gt;</code> opt_gt、<code>&gt;=</code> opt_ge、<code>==</code> opt_eq、<code>/</code> opt_div、<code>%</code> opt_mod、<code>!=</code> opt_neq、<code>!</code> opt_not。今後足すものも YARV に合わせます（<code>&lt;&lt;</code> opt_ltlt、<code>[]</code> opt_aref）。</p>
   <p><strong><code>opt_*</code> は「無くても動く」命令です。</strong>どれも同じ名前のメソッドの <code>send</code> と同じ結果になります（再定義・可視性・<code>method_missing</code>・backtrace も）。各 <code>opt_*</code> は <code>send</code> と同じ呼び出しの情報（名前・call site・inline cache。末尾の <code>fcall</code> も <code>send</code> と同じ）を持ち、速い経路が使えないときはその <code>send</code> そのものになります。速い経路は、受け手がその builtin のメソッドを見つけ、それが再定義されていないときだけです（YARV の <code>BOP_*</code> と <code>redefined_flag</code> に当たる、演算子ごと・クラスごとのフラグで見る）。<code>garuby --no-opt</code>（または <code>GARUBY_NO_OPT=1</code>）では <code>opt_*</code> を出さず、全部 <code>send</code> にします。メソッドでないもの（<code>nil_p</code>・<code>defined</code> など）には <code>opt_</code> を付けません。</p>
   <div class="scroll"><table>
     <tr><th>名前</th><th>書式</th><th>意味</th><th>メソッド呼び出し</th><th>例外</th></tr>
+
+    <tr class="cat"><th colspan="5">値・リテラル・文字列</th></tr>
     <tr><td class="name">lit</td><td class="form">v3 = lit 2</td><td>リテラル（即値）を置く。いまは Fixnum、<code>nil</code>、<code>true</code>、<code>false</code>、Symbol、組み込みクラス。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+    <tr><td class="name">new_string</td><td class="form">v12 = new_string string25</td><td>プログラムの文字列リテラル（番号 25）のバイト列から、新しい String を作る（実行のたびに別のオブジェクト）。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+    <tr><td class="name">to_s</td><td class="form">v13 = to_s v1</td><td>文字列の補間 <code>#{x}</code> の 1 つ分。<code class="v">v1</code> が String ならそのもの。そうでなければ <code>to_s</code> を呼び、String が返らなければ <code>#&lt;クラス名&gt;</code> の String にする（CRuby の <code>rb_obj_as_string</code> に当たる）。</td><td><span class="tag yes">String でないとき</span></td><td><span class="tag yes">String でないとき</span></td></tr>
+    <tr><td class="name">concat_strings</td><td class="form">v14 = concat_strings [v12, v13]</td><td>並べた String をつないだ新しい String（文字列の補間）。部分はコンパイラが <code>new_string</code> か <code>to_s</code> の結果にしておく。VM は String でない部分を内部エラー（panic）にする。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+    <tr><td class="name">intern</td><td class="form">v6 = intern v5</td><td>String <code class="v">v5</code> の Symbol（YARV の <code>intern</code>）。<code>:"a#{x}"</code> は文字列の補間（<code>concat_strings</code>）の後にこれ。Symbol は即値でヒープに置かない。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+
+    <tr class="cat"><th colspan="5">演算子（<code>opt_*</code>）</th></tr>
     <tr><td class="name">opt_plus</td><td class="form">v11 = opt_plus v7, v10</td><td rowspan="5">両方 Fixnum で桁あふれせず、Integer のその演算子が再定義されていなければ、その場で計算。それ以外はその演算子の send。</td><td rowspan="5"><span class="tag yes">遅い経路で</span></td><td rowspan="5"><span class="tag yes">遅い経路で</span></td></tr>
     <tr><td class="name">opt_minus</td><td class="form">v6 = opt_minus v1, v5</td></tr>
     <tr><td class="name">opt_mult</td><td class="form">v2 = opt_mult v0, v1</td></tr>
@@ -124,37 +133,67 @@ figure { margin: 0; }
     <tr><td class="name">opt_eq</td><td class="form">v4 = opt_eq v1, v3</td><td>両方 Fixnum で <code>Integer#==</code> が再定義されていなければ一致を見る。それ以外は <code>==</code> の send。</td><td><span class="tag yes">遅い経路で</span></td><td><span class="tag yes">遅い経路で</span></td></tr>
     <tr><td class="name">opt_neq</td><td class="form">v4 = opt_neq v1, v3</td><td>両方 Fixnum で、Integer の <code>!=</code>（builtin は <code>Object#!=</code>）も <code>==</code> も再定義されていなければ不一致を見る。それ以外は <code>!=</code> の send（<code>Object#!=</code> は <code>==</code> を呼んで反転する）。</td><td><span class="tag yes">遅い経路で</span></td><td><span class="tag yes">遅い経路で</span></td></tr>
     <tr><td class="name">opt_not</td><td class="form">v4 = opt_not v1</td><td><code>!v1</code>。<code>nil</code> / <code>true</code> / <code>false</code> でそのクラスの <code>!</code> が再定義されていないとき、または inline cache で見つけたメソッドが builtin の <code>Object#!</code> のときはその場で（<code>nil</code> と <code>false</code> なら <code>true</code>）。それ以外は <code>!</code> の send。</td><td><span class="tag yes">遅い経路で</span></td><td><span class="tag yes">遅い経路で</span></td></tr>
-    <tr><td class="name">nil_p</td><td class="form">v3 = nil_p v2</td><td><code class="v">v2</code> が <code>nil</code> か（CRuby の <code>NIL_P</code>。メソッドは呼ばない）。<code>a&amp;.b</code> はこれで分岐し、<code>nil</code> ならメソッドを呼ばずに <code>nil</code>（引数もブロックも評価しない）。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
-    <tr><td class="name">send</td><td class="form">v7 = send :fib, v0, [v6] fcall</td><td>メソッド呼び出し。<code>v0</code> がレシーバ、<code>[...]</code> が引数（任意の値の列）。命令ごとに inline cache を 1 つ持つ。末尾の <code>fcall</code> はレシーバが無いか <code>self</code> の呼び出しで、private のメソッドも呼べる（無いものは private / protected を検査する。検査は inline cache が外れたときだけで、呼べるものだけを cache に入れる。protected は <code>self</code> によるので cache に入れない）。ブロックを渡すときは末尾に <code>block func2</code> のようにブロックの関数を書く。</td><td><span class="tag yes">する</span></td><td><span class="tag yes">出る</span></td></tr>
-    <tr><td class="name">invoke_block</td><td class="form">v4 = invoke_block [v1, v2]</td><td><code>yield v1, v2</code>。メソッドに渡されたブロックを呼ぶ。ブロックが無ければ <code>LocalJumpError</code>。<code>yield 1, k: 2</code> のように最後の引数がキーワード引数の Hash なら、<code>send</code> と同じく末尾に <code>keywords</code> が付く（ブロックのキーワード引数に渡る）。<code>yield *a</code> は <code>send</code> の <code>*</code> と同じく、引数の並び全体が Array 1 個になり <code>invoke_block *[v3]</code> と書く（空の <code>**h</code> は何も渡さない）。</td><td><span class="tag yes">する</span></td><td><span class="tag yes">出る</span></td></tr>
-    <tr><td class="name">checkmatch</td><td class="form">v5 = checkmatch v2, v4, case, array</td><td><code>when *list</code> / <code>rescue *list</code>。Array <code class="v">v4</code> の要素のどれかが <code class="v">v2</code> に合うか（YARV の <code>checkmatch</code> の VM_CHECKMATCH_ARRAY）。<code>case</code>: <code>要素 === v2</code>、<code>rescue</code>: 同じく、ただし要素がクラスかモジュールでなければ <code>TypeError</code>、<code>when</code>: 主語の無い <code>case</code> で要素が真か。<code>*</code> の無い <code>when</code> / <code>rescue</code> は <code>send :===</code> のまま。</td><td><span class="tag yes">する</span></td><td><span class="tag yes">出る</span></td></tr>
-    <tr><td class="name">opt_block_given</td><td class="form">v3 = opt_block_given v0</td><td>受け手も引数も無い <code>block_given?</code>（<code>Kernel</code> の private メソッド）。inline cache で <code class="v">v0</code>（self）が見つけたメソッドが builtin の <code>Kernel#block_given?</code> なら、その場でメソッドにブロックが渡されたかを見る。それ以外は <code>block_given?</code> の send（fcall）。</td><td><span class="tag yes">遅い経路で</span></td><td><span class="tag yes">遅い経路で</span></td></tr>
-    <tr><td class="name">defined</td><td class="form">v5 = defined method, v4, :foo</td><td><code>defined?</code> の問い合わせ。定義されていれば <code>true</code>。種類（YARV の <code>defined</code> の type）: <code>ivar</code>（<code>self</code> の <code>@foo</code> が設定済み）、<code>gvar</code>、<code>const</code>（レキシカルスコープ）、<code>const_from</code>（<code class="v">v4</code><code>::foo</code>。Object の定数は数えない）、<code>method</code>（<code class="v">v4</code><code>.foo</code>）、<code>func</code>（レシーバなし）、<code>yield</code>（メソッドにブロックが渡された。<code>block_given?</code> とは違い、メソッド呼び出しではない）、<code>zsuper</code>、<code>cvar</code>（レキシカルスコープのクラスかその ancestors に <code>@@foo</code> がある）。返す文字列（<code>"method"</code> など）と <code>nil</code> はコンパイラが分岐で作る。レシーバの評価中の例外は <code>defined?</code> が handler で捕まえて <code>nil</code> にする。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
-    <tr><td class="name">get_local</td><td class="form">v3 = get_local 1, 1</td><td>環境（environment）の変数を読む。最初の数が何段外のスコープか（0 が自分）、次が環境内の位置。YARV の <code>getlocal</code> に当たる。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
-    <tr><td class="name">set_local</td><td class="form">set_local 1, 1, v4</td><td>環境の変数に書く。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
-    <tr><td class="name">break</td><td class="form">break v3</td><td>ブロックの中の <code>break v3</code>。ブロックを渡した <code>send</code> が <code class="v">v3</code> を返す。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">必ず（内部用）</span></td></tr>
-    <tr><td class="name">nonlocal_return</td><td class="form">nonlocal_return v3</td><td>ブロックの中の <code>return v3</code>。ブロックを書いたメソッドが <code class="v">v3</code> を返す。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">必ず（内部用）</span></td></tr>
-    <tr><td class="name">super</td><td class="form">v4 = super [v1]</td><td><code>super(v1)</code>。いまのメソッドと同じ名前のメソッドを、そのメソッドの定義元より後ろの ancestors から探して <code>self</code> に呼ぶ。ブロックリテラルが無ければメソッドのブロックを渡す。引数なしの <code>super</code> はコンパイラが仮引数のいまの値を並べる（<code>*rest</code> は <code>*</code> で、キーワードは <code>keywords</code> の Hash で。<code>...</code> も同じ）。<code>super(*a)</code> と <code>super(k: 1)</code> は <code>send</code> と同じく <code>*</code> と <code>keywords</code> が付く。</td><td><span class="tag yes">する</span></td><td><span class="tag yes">出る</span></td></tr>
-    <tr><td class="name">argument_missing</td><td class="form">v5 = argument_missing v2</td><td>省略可能引数 <code class="v">v2</code> が渡されなかったか。関数の先頭で、渡されなかった引数に既定値を入れるのに使う。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
-    <tr><td class="name">define_method</td><td class="form">define_method :fib, func1</td><td><code>func1</code> をレキシカルスコープのクラスのメソッド <code>fib</code> として登録する（YARV の <code>definemethod</code>）。トップレベルでは Object、クラス本体とそのメソッドの中ではそのクラス（<code>def</code> の中の <code>def</code> も）。結果の値は無い。全 inline cache を無効にする。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
-    <tr><td class="name">define_singleton_method</td><td class="form">define_singleton_method v0, :make, func3</td><td><code>def self.make</code>、<code>def obj.make</code>。<code class="v">v0</code> の特異クラスにメソッドを定義する（YARV の <code>definesmethod</code>）。すべてのクラスとモジュールが特異クラスを持つ。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
-    <tr><td class="name">set_method_alias</td><td class="form">set_method_alias :hi, :hello</td><td><code>alias hi hello</code>。レキシカルスコープのクラス（トップレベルでは Object）に、<code>hello</code> のいまのメソッドを <code>hi</code> として登録する（モジュールでは Object のメソッドも探す）。無ければ <code>NameError</code>。結果の値は無い。全 inline cache を無効にする。名前は YARV が呼ぶ <code>core#set_method_alias</code> から。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">出る</span></td></tr>
-    <tr><td class="name">undef_method</td><td class="form">undef_method v3</td><td><code>undef foo</code>。レキシカルスコープのクラスで、Symbol <code class="v">v3</code> の名前のメソッドを未定義にする（探索はそこで止まる。<code>super</code> も）。無ければ <code>NameError</code>（モジュールでも Object は探さない）。結果の値は無い。全 inline cache を無効にする。名前は YARV が呼ぶ <code>core#undef_method</code> から。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">出る</span></td></tr>
-    <tr><td class="name">define_class</td><td class="form">v5 = define_class :Foo, v4, func2</td><td>クラス <code>Foo</code> を開く（無ければ <code class="v">v4</code> を親にして作る。親の指定が無いときは <code>nil</code>）。クラスを <code>self</code> にして本体 <code>func2</code> を実行し、その値が結果。</td><td><span class="tag yes">本体を実行</span></td><td><span class="tag yes">出る</span></td></tr>
-    <tr><td class="name">define_module</td><td class="form">v5 = define_module :M, v4, func2</td><td><code>module M</code>。<code>define_class</code> と同じで、開くのがモジュール（<code class="v">v4</code> は使わない <code>nil</code>）。線形コードでは <code>define_class</code> の表に印を付けている。</td><td><span class="tag yes">本体を実行</span></td><td><span class="tag yes">出る</span></td></tr>
-    <tr><td class="name">get_constant</td><td class="form">v11 = get_constant :ZeroDivisionError</td><td>定数の値を読む。無ければ <code>NameError</code>。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">出る</span></td></tr>
-    <tr><td class="name">set_constant</td><td class="form">set_constant :Limit, v3</td><td>定数に代入する。結果の値は無い。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
-    <tr><td class="name">intern</td><td class="form">v6 = intern v5</td><td>String <code class="v">v5</code> の Symbol（YARV の <code>intern</code>）。<code>:"a#{x}"</code> は文字列の補間（<code>concat_strings</code>）の後にこれ。Symbol は即値でヒープに置かない。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
-    <tr><td class="name">get_class_variable</td><td class="form">v3 = get_class_variable :@@x</td><td>クラス変数を読む。探すのはレキシカルスコープのクラス（特異クラスは飛ばす。CRuby の vm_get_cvar_base）とその ancestors。無ければ <code>NameError</code>（<code>uninitialized class variable @@x in A</code>）、トップレベルなら <code>RuntimeError</code>（<code>class variable access from toplevel</code>）。<code>@@x ||= v</code> は先に <code>defined cvar</code> で確かめる。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">出る</span></td></tr>
-    <tr><td class="name">set_class_variable</td><td class="form">set_class_variable :@@x, v3</td><td>クラス変数に代入する。ancestors のどこかにあればそこ、無ければレキシカルスコープのクラスに作る。トップレベルなら <code>RuntimeError</code>。結果の値は無い。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">出る</span></td></tr>
-    <tr><td class="name">get_global</td><td class="form">v3 = get_global :$x</td><td>グローバル変数を読む。未代入なら <code>nil</code>。<code>alias $new $old</code> の別名なら元の変数を読む（<code>alias</code> は隠しメソッド <code>__alias_global</code> の send にコンパイルする。YARV の <code>core#set_variable_alias</code>）。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
-    <tr><td class="name">set_global</td><td class="form">set_global :$x, v3</td><td>グローバル変数に代入する。結果の値は無い。<code>alias $new $old</code> の別名なら元の変数に代入する。読み取り専用の変数（<code>$!</code>、<code>$&amp;</code> など）の別名への代入は <code>NameError</code>。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">出る</span></td></tr>
+
+    <tr class="cat"><th colspan="5">配列・ハッシュ・範囲・多重代入</th></tr>
+    <tr><td class="name">new_array</td><td class="form">v4 = new_array [v3, v5]</td><td><code>[v3, v5]</code>。列の値を並べた新しい Array。<code>[1, *a]</code> は <code>new_array</code>、<code>splat_array</code>、<code>concat_array</code> の組み合わせ。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+    <tr><td class="name">splat_array</td><td class="form">v5 = splat_array v1</td><td>リストの中の <code>*v1</code>。Array ならその要素の新しい Array、<code>nil</code> なら <code>[]</code>、Range ならその要素（Integer の範囲だけ。それ以外の Range は <code>TypeError</code>）、それ以外は <code>[v1]</code>。<code>to_a</code> は呼ばない（CRuby と違う）。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">Range のとき</span></td></tr>
+    <tr><td class="name">concat_array</td><td class="form">v6 = concat_array v4, v5</td><td>2 つの Array の要素をつないだ新しい Array。どちらも Array であることをコンパイラが保証する（VM は Array でなければ内部エラー）。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+    <tr><td class="name">new_hash</td><td class="form">v9 = new_hash [v7, v8]</td><td><code>{a: 1}</code>。列は <code>[k0, v0, k1, v1, ...]</code> の順で、新しい Hash に 1 組ずつ入れる。キーの <code>hash</code> / <code>eql?</code> が Ruby のメソッドなら呼ぶ。</td><td><span class="tag yes">キーによる</span></td><td><span class="tag yes">キーによる</span></td></tr>
+    <tr><td class="name">new_range</td><td class="form">v11 = new_range v10, v1<br>v11 = new_range v10, v1, exclusive</td><td><code>a..b</code>、<code>a...b</code>（末尾に <code>exclusive</code>）。端が Fixnum・<code>nil</code>・String でなく、同じクラスのオブジェクトの組でもなければ <code>ArgumentError</code>（<code>bad value for range</code>）。<code>&lt;=&gt;</code> は呼ばない。線形コードでは <code>NewRangeExclusive</code> が別の命令になる。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">出る</span></td></tr>
     <tr><td class="name">to_array</td><td class="form">v3 = to_array v2</td><td>多重代入・分解する仮引数（<code>def f((a, b))</code>、<code>|(a, b)|</code>）の右辺: Array ならそのもの、そうでなければ <code>to_ary</code> があればそれを呼んで Array を、なければ（<code>nil</code> を返したら） <code>[v2]</code>（CRuby の <code>rb_check_array_type</code>）。Array でも <code>nil</code> でもなければ TypeError。</td><td><span class="tag yes">Array でないとき</span></td><td><span class="tag yes">Array でないとき</span></td></tr>
     <tr><td class="name">array_element</td><td class="form">v4 = array_element v3, 0</td><td>Array の要素（範囲外は <code>nil</code>）。多重代入の 1 個の左辺。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
     <tr><td class="name">array_rest</td><td class="form">v5 = array_rest v3, 1, 2</td><td><code>a, *r, b, c = v3</code> の <code>*r</code>: 前の 1 個と後ろの 2 個を除いた新しい Array（<code>v3[1 ... max(1, size - 2)]</code>）。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
     <tr><td class="name">array_post</td><td class="form">v6 = array_post v3, 1, 2</td><td>同じく <code>*r</code> の後ろの左辺の分: <code>v3[max(1, size - 2) ..]</code> の新しい Array（短ければ 2 個より少ない。各左辺は <code>array_element</code> で取り、足りなければ <code>nil</code>）。前の左辺の要素は取らない（<code>*a, b, c = [1]</code> は <code>b = 1, c = nil</code>）。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+
+    <tr class="cat"><th colspan="5">変数: 局所変数（環境）</th></tr>
+    <tr><td class="name">get_local</td><td class="form">v3 = get_local v2, 1, 1</td><td>環境（environment）の変数を読む。<code class="v">v2</code> が関数の見る環境（<code>new_env</code> か <code>outer_env</code> の値）、次の数が何段外か（0 が自分）、最後が環境内の位置。YARV の <code>getlocal</code> に当たる。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+    <tr><td class="name">set_local</td><td class="form">set_local v2, 1, 1, v4</td><td>環境の変数に書く（引数は <code>get_local</code> と同じ並びで、最後が書く値）。結果の値は無い。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+    <tr><td class="name">new_env</td><td class="form">v3 = new_env v2, 1</td><td>変数 N 個（最後の数。全部 <code>nil</code>）の新しい環境を、ヒープに作る。親は <code class="v">v2</code>（外のスコープの環境。無ければ <code>nil</code>）。ブロックから見える局所変数を持つ関数の先頭に置く。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+    <tr><td class="name">outer_env</td><td class="form">v3 = outer_env</td><td>このブロックが作られたときの環境（ブロックの関数が見る環境の先頭。外に環境が無ければ <code>nil</code>）。ブロックの関数の先頭に置く。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+
+    <tr class="cat"><th colspan="5">変数: インスタンス変数・クラス変数・グローバル変数</th></tr>
+    <tr><td class="name">get_instance_variable</td><td class="form">v3 = get_instance_variable :@x</td><td><code>self</code> の <code>@x</code>。未設定なら <code>nil</code>。<code>self</code> はいつも <code>v0</code> なので operand に書かない。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+    <tr><td class="name">set_instance_variable</td><td class="form">set_instance_variable :@x, v6</td><td><code>self</code> の <code>@x</code> に代入する。結果の値は無い。<code>self</code> がヒープオブジェクトでもクラスでもない値（Fixnum、Symbol など）なら <code>FrozenError</code>。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">出る</span></td></tr>
+    <tr><td class="name">get_class_variable</td><td class="form">v3 = get_class_variable :@@x</td><td>クラス変数を読む。探すのはレキシカルスコープのクラス（特異クラスは飛ばす。CRuby の vm_get_cvar_base）とその ancestors。無ければ <code>NameError</code>（<code>uninitialized class variable @@x in A</code>）、トップレベルなら <code>RuntimeError</code>（<code>class variable access from toplevel</code>）。<code>@@x ||= v</code> は先に <code>defined cvar</code> で確かめる。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">出る</span></td></tr>
+    <tr><td class="name">set_class_variable</td><td class="form">set_class_variable :@@x, v3</td><td>クラス変数に代入する。ancestors のどこかにあればそこ、無ければレキシカルスコープのクラスに作る。トップレベルなら <code>RuntimeError</code>。結果の値は無い。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">出る</span></td></tr>
+    <tr><td class="name">get_global</td><td class="form">v3 = get_global :$x</td><td>グローバル変数を読む。未代入なら <code>nil</code>。<code>alias $new $old</code> の別名なら元の変数を読む（<code>alias</code> は隠しメソッド <code>__alias_global</code> の send にコンパイルする。YARV の <code>core#set_variable_alias</code>）。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+    <tr><td class="name">set_global</td><td class="form">set_global :$x, v3</td><td>グローバル変数に代入する。結果の値は無い。<code>alias $new $old</code> の別名なら元の変数に代入する。読み取り専用の変数（<code>$!</code>、<code>$&amp;</code> など）の別名への代入は <code>NameError</code>。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">出る</span></td></tr>
+
+    <tr class="cat"><th colspan="5">変数: 定数</th></tr>
+    <tr><td class="name">get_constant</td><td class="form">v11 = get_constant :ZeroDivisionError</td><td>定数の値を読む（レキシカルスコープ、次にその最も内側のクラスの ancestors）。無ければ <code>NameError</code>。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">出る</span></td></tr>
+    <tr><td class="name">get_constant_from</td><td class="form">v10 = get_constant_from v6, :Bar</td><td><code>v6::Bar</code>。<code class="v">v6</code> のクラス / モジュールから探す。<code class="v">v6</code> がクラスでもモジュールでもなければ <code>TypeError</code>、無ければ <code>NameError</code>。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">出る</span></td></tr>
+    <tr><td class="name">set_constant</td><td class="form">set_constant :Limit, v3</td><td>レキシカルスコープのクラスの定数に代入する。結果の値は無い。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+    <tr><td class="name">set_constant_in</td><td class="form">set_constant_in v14, :Z, v15</td><td><code>v14::Z = v15</code>。<code class="v">v14</code> のクラス / モジュールの定数に代入する。<code class="v">v14</code> がクラスでもモジュールでもなければ <code>TypeError</code>。結果の値は無い。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">出る</span></td></tr>
+
+    <tr class="cat"><th colspan="5">メソッド呼び出しとブロック</th></tr>
+    <tr><td class="name">send</td><td class="form">v7 = send :fib, v0, [v6] fcall</td><td>メソッド呼び出し。<code>v0</code> がレシーバ、<code>[...]</code> が引数（任意の値の列）。命令ごとに inline cache を 1 つ持つ。末尾の <code>fcall</code> はレシーバが無いか <code>self</code> の呼び出しで、private のメソッドも呼べる（無いものは private / protected を検査する。検査は inline cache が外れたときだけで、呼べるものだけを cache に入れる。protected は <code>self</code> によるので cache に入れない）。ブロックを渡すときは、リテラルなら <code>block func2, v3</code>（ブロックの関数と、それが見る環境。環境が無ければ <code>nil</code> の値）、<code>&amp;blk</code> なら <code>&amp;v4</code>（Proc、Symbol、<code>nil</code>）を付ける。<code>f(*a)</code> は引数の並び全体が Array 1 個になり <code>[...]</code> の前に <code>*</code>、<code>f(k: 1)</code> のように最後がキーワード引数の Hash なら末尾に <code>keywords</code>。</td><td><span class="tag yes">する</span></td><td><span class="tag yes">出る</span></td></tr>
+    <tr><td class="name">opt_block_given</td><td class="form">v3 = opt_block_given v0</td><td>受け手も引数も無い <code>block_given?</code>（<code>Kernel</code> の private メソッド）。inline cache で <code class="v">v0</code>（self）が見つけたメソッドが builtin の <code>Kernel#block_given?</code> なら、その場でメソッドにブロックが渡されたかを見る。それ以外は <code>block_given?</code> の send（fcall）。</td><td><span class="tag yes">遅い経路で</span></td><td><span class="tag yes">遅い経路で</span></td></tr>
+    <tr><td class="name">invoke_block</td><td class="form">v4 = invoke_block [v1, v2]</td><td><code>yield v1, v2</code>。メソッドに渡されたブロックを呼ぶ。ブロックが無ければ <code>LocalJumpError</code>。<code>yield 1, k: 2</code> のように最後の引数がキーワード引数の Hash なら、<code>send</code> と同じく末尾に <code>keywords</code> が付く（ブロックのキーワード引数に渡る）。<code>yield *a</code> は <code>send</code> の <code>*</code> と同じく、引数の並び全体が Array 1 個になり <code>invoke_block *[v3]</code> と書く（空の <code>**h</code> は何も渡さない）。</td><td><span class="tag yes">する</span></td><td><span class="tag yes">出る</span></td></tr>
+    <tr><td class="name">super</td><td class="form">v4 = super [v1]</td><td><code>super(v1)</code>。いまのメソッドと同じ名前のメソッドを、そのメソッドの定義元より後ろの ancestors から探して <code>self</code> に呼ぶ。ブロックリテラルが無ければメソッドのブロックを渡す。引数なしの <code>super</code> はコンパイラが仮引数のいまの値を並べる（<code>*rest</code> は <code>*</code> で、キーワードは <code>keywords</code> の Hash で。<code>...</code> も同じ）。<code>super(*a)</code> と <code>super(k: 1)</code> は <code>send</code> と同じく <code>*</code> と <code>keywords</code> が付き、ブロックも <code>send</code> と同じ書式（<code>block func2, v3</code> / <code>&amp;v4</code>）。</td><td><span class="tag yes">する</span></td><td><span class="tag yes">出る</span></td></tr>
+    <tr><td class="name">block_proc</td><td class="form">v3 = block_proc</td><td>メソッドに渡されたブロックを Proc にして返す（<code>&amp;b</code> 仮引数、<code>f(&amp;)</code> の転送）。ブロックが無ければ <code>nil</code>。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+    <tr><td class="name">new_lambda</td><td class="form">v4 = new_lambda func219, v2</td><td><code>-&gt; { }</code>。関数 <code>func219</code> の lambda（Proc）を作る。<code class="v">v2</code> はそれが見る環境。<code>self</code>、メソッド、レキシカルスコープ、メソッドのブロックを覚える。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+    <tr><td class="name">checkmatch</td><td class="form">v5 = checkmatch v2, v4, case, array</td><td><code>when *list</code> / <code>rescue *list</code>。Array <code class="v">v4</code> の要素のどれかが <code class="v">v2</code> に合うか（YARV の <code>checkmatch</code> の VM_CHECKMATCH_ARRAY）。<code>case</code>: <code>要素 === v2</code>、<code>rescue</code>: 同じく、ただし要素がクラスかモジュールでなければ <code>TypeError</code>、<code>when</code>: 主語の無い <code>case</code> で要素が真か。<code>*</code> の無い <code>when</code> / <code>rescue</code> は <code>send :===</code> のまま。</td><td><span class="tag yes">する</span></td><td><span class="tag yes">出る</span></td></tr>
+
+    <tr class="cat"><th colspan="5">定義</th></tr>
+    <tr><td class="name">define_method</td><td class="form">define_method :fib, func1</td><td><code>func1</code> をレキシカルスコープのクラスのメソッド <code>fib</code> として登録する（YARV の <code>definemethod</code>）。トップレベルでは Object、クラス本体とそのメソッドの中ではそのクラス（<code>def</code> の中の <code>def</code> も）。結果の値は無い。全 inline cache を無効にする。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+    <tr><td class="name">define_singleton_method</td><td class="form">define_singleton_method v0, :make, func3</td><td><code>def self.make</code>、<code>def obj.make</code>。<code class="v">v0</code> の特異クラスにメソッドを定義する（YARV の <code>definesmethod</code>）。すべてのクラスとモジュールが特異クラスを持つ。特異クラスを持てない値（Float など）は <code>TypeError</code>。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">出る</span></td></tr>
+    <tr><td class="name">define_class</td><td class="form">v5 = define_class :Foo, v4, func2</td><td>クラス <code>Foo</code> を開く（無ければ <code class="v">v4</code> を親にして作る。親の指定が無いときは <code>nil</code>）。クラスを <code>self</code> にして本体 <code>func2</code> を実行し、その値が結果。<code>class A::Foo</code> の <code>A</code> は命令の中に持ち、<code>--dump</code> には出ない。</td><td><span class="tag yes">本体を実行</span></td><td><span class="tag yes">出る</span></td></tr>
+    <tr><td class="name">define_module</td><td class="form">v5 = define_module :M, v4, func2</td><td><code>module M</code>。<code>define_class</code> と同じで、開くのがモジュール（<code class="v">v4</code> は使わない <code>nil</code>）。線形コードでは <code>define_class</code> の表に印を付けている。</td><td><span class="tag yes">本体を実行</span></td><td><span class="tag yes">出る</span></td></tr>
+    <tr><td class="name">singleton_class</td><td class="form">v5 = singleton_class v0, func217</td><td><code>class &lt;&lt; v0</code>。<code class="v">v0</code> の特異クラスを開き、それを <code>self</code> にして本体 <code>func217</code> を実行する。その値が結果。特異クラスを持てない値（Float など）は <code>TypeError</code>、特異クラスの特異クラスは <code>NotImplementedError</code>。</td><td><span class="tag yes">本体を実行</span></td><td><span class="tag yes">出る</span></td></tr>
+    <tr><td class="name">set_method_alias</td><td class="form">set_method_alias :hi, :hello</td><td><code>alias hi hello</code>。レキシカルスコープのクラス（トップレベルでは Object）に、<code>hello</code> のいまのメソッドを <code>hi</code> として登録する（モジュールでは Object のメソッドも探す）。無ければ <code>NameError</code>。結果の値は無い。全 inline cache を無効にする。名前は YARV が呼ぶ <code>core#set_method_alias</code> から。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">出る</span></td></tr>
+    <tr><td class="name">undef_method</td><td class="form">undef_method v3</td><td><code>undef foo</code>。レキシカルスコープのクラスで、Symbol <code class="v">v3</code> の名前のメソッドを未定義にする（探索はそこで止まる。<code>super</code> も）。無ければ <code>NameError</code>（モジュールでも Object は探さない）。結果の値は無い。全 inline cache を無効にする。名前は YARV が呼ぶ <code>core#undef_method</code> から。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">出る</span></td></tr>
+
+    <tr class="cat"><th colspan="5">問い合わせ</th></tr>
+    <tr><td class="name">nil_p</td><td class="form">v3 = nil_p v2</td><td><code class="v">v2</code> が <code>nil</code> か（CRuby の <code>NIL_P</code>。メソッドは呼ばない）。<code>a&amp;.b</code> はこれで分岐し、<code>nil</code> ならメソッドを呼ばずに <code>nil</code>（引数もブロックも評価しない）。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+    <tr><td class="name">defined</td><td class="form">v5 = defined method, v4, :foo</td><td><code>defined?</code> の問い合わせ。定義されていれば <code>true</code>。種類（YARV の <code>defined</code> の type）: <code>ivar</code>（<code>self</code> の <code>@foo</code> が設定済み）、<code>gvar</code>、<code>const</code>（レキシカルスコープ）、<code>const_from</code>（<code class="v">v4</code><code>::foo</code>。Object の定数は数えない）、<code>method</code>（<code class="v">v4</code><code>.foo</code>）、<code>func</code>（レシーバなし）、<code>yield</code>（メソッドにブロックが渡された。<code>block_given?</code> とは違い、メソッド呼び出しではない）、<code>zsuper</code>、<code>cvar</code>（レキシカルスコープのクラスかその ancestors に <code>@@foo</code> がある）。返す文字列（<code>"method"</code> など）と <code>nil</code> はコンパイラが分岐で作る。レシーバの評価中の例外は <code>defined?</code> が handler で捕まえて <code>nil</code> にする。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+    <tr><td class="name">argument_missing</td><td class="form">v5 = argument_missing v2</td><td>省略可能引数 <code class="v">v2</code> が渡されなかったか。関数の先頭で、渡されなかった引数に既定値を入れるのに使う。</td><td><span class="tag no">しない</span></td><td><span class="tag no">出ない</span></td></tr>
+
+    <tr class="cat"><th colspan="5">制御・例外</th></tr>
+    <tr><td class="name">break</td><td class="form">break v3</td><td>ブロックの中の <code>break v3</code>。ブロックを渡した <code>send</code> が <code class="v">v3</code> を返す。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">必ず（内部用）</span></td></tr>
+    <tr><td class="name">nonlocal_return</td><td class="form">nonlocal_return v3</td><td>ブロックの中の <code>return v3</code>。ブロックを書いたメソッドが <code class="v">v3</code> を返す。メソッドが既に終わっていれば <code>LocalJumpError</code>（<code>unexpected return</code>）。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">必ず（内部用）</span></td></tr>
     <tr><td class="name">raise</td><td class="form">raise v5</td><td>例外オブジェクト（または例外クラスの新しいインスタンス）を投げる。結果の値は無い。捕まえ直した例外の再送出に使う。Ruby の <code>raise</code> はメソッドなので <code>send :raise</code> になる。</td><td><span class="tag no">しない</span></td><td><span class="tag yes">必ず</span></td></tr>
   </table></div>
+  <p><strong>線形コード（<code>--dump-code</code>）との違い</strong>: 命令の名前は同じで、値は <code>v3</code>、引数の列は <code>pool[3..5]</code> の形になります。<code>send</code>・<code>super</code>・<code>opt_*</code>・<code>opt_block_given</code> は inline cache の番号を <code>site7</code> で持ちます。<code>define_class</code> と <code>define_module</code> は同じ命令で、種類は <code>class_def</code> の表にあります。<code>new_range ..., exclusive</code> は別の命令 <code>NewRangeExclusive</code> です。block 引数を渡す辺の手前に <code>v4 = move v10</code> が入ります（6 章）。</p>
   <div class="note">
     いまの実装の穴: 演算子命令は、Integer の該当メソッドが再定義されると速い経路を使わなくなります（フラグ 1 個を毎回確認）。Fixnum の桁あふれは Bignum が無いので <code>NotImplementedError</code> になります。<code>def</code> 式の値はメソッド名の Symbol（<code>define_method</code> の後の <code>lit :fib</code>）です。<code>send</code> の末尾に <code>vcall</code> と付くのは、ソースが引数も括弧もない名前だけの呼び出しという印で、メソッドが無いときの例外が <code>NameError</code> になります（<code>fcall</code> でもある）。
   </div>
@@ -215,7 +254,7 @@ end</code></pre></figure>
   <h2>5. 例外</h2>
   <p>例外の行き先は IR の辺です。実行時に handler の表やスタックは持ちません。</p>
   <ul>
-    <li><code>begin ... rescue</code> の中では、例外を出し得る命令（<code>lit</code> と <code>define_method</code> 以外）を block の最後に置き、行き先を 2 つ持たせます（try 形式）。</li>
+    <li><code>begin ... rescue</code> の中では、例外を出し得る命令（<code>Inst::can_raise</code> が真のもの。<code>lit</code>、<code>get_local</code>、<code>new_array</code>、<code>new_string</code> などは偽）を block の最後に置き、行き先を 2 つ持たせます（try 形式）。</li>
     <li><strong>handler block</strong> の最初のパラメータが例外オブジェクトです。残りのパラメータは普通の block と同じく、辺が渡します。</li>
     <li>handler の中で見える局所変数は、<strong>例外を出した命令の時点の値</strong>です。命令ごとに辺があるので、SSA のまま表せます。</li>
     <li>try の命令が作る値（下の <code class="v">v9</code>）は、普通に終わった側の block でだけ使えます。verifier がこれを検査します。</li>
@@ -280,8 +319,8 @@ end</code></pre></figure>
   <ul>
     <li>ブロックは独立した関数としてコンパイルし、<code>send</code> に付けて渡します。ブロックの関数も <code class="v">v0</code> が <code>self</code>、<code class="v">v1</code> 以降がブロック引数です。引数が足りなければ <code>nil</code>、余れば捨てます。</li>
     <li><strong>ブロックが使う局所変数だけ</strong>を環境（environment）に置き、<code>get_local</code> / <code>set_local</code> で読み書きします。ブロックから見えない変数は SSA の値のままです。どれを環境に置くかはコンパイル前に本体を走査して決めます。</li>
-    <li>環境はフレームのレジスタの後ろにあります。位置 0 は 1 段外の環境の場所で、<code>get_local 2, i</code> はこれを 2 回たどります。</li>
-    <li>ブロックは渡した呼び出しの間だけ生きる前提です（Proc はまだ無い）。だから環境をヒープに置かず、レジスタスタック上に置けます。</li>
+    <li>環境はヒープのオブジェクトで、メソッド側が <code>new_env</code> で作り、ブロックの関数は先頭の <code>outer_env</code> でそれを受け取ります。環境は親（1 段外の環境）を持ち、<code>get_local env, 2, i</code> は親を 2 回たどります。ブロックを渡す <code>send</code> は、末尾の <code>block func2, v3</code> でブロックの関数と環境 <code>v3</code> を渡します。</li>
+    <li>Proc / lambda は、<code>block_proc</code>（<code>&amp;b</code> 仮引数）と <code>new_lambda</code>（<code>-&gt; { }</code>）で作ります。環境がヒープにあるので、Proc は作った呼び出しより長く生きられます。</li>
     <li><code>next v</code> はブロックの関数の <code>return</code> です。<code>break</code> とブロック内の <code>return</code> は、例外と同じ経路（handler 表）を通る内部用の脱出です。<code>ensure</code> は通り、どの <code>rescue</code> にも当たりません。ブロックを渡した <code>send</code>（<code>break</code>）か、ブロックを書いたメソッド（<code>return</code>）が受け取って値にします。</li>
   </ul>
   <div class="two">
@@ -295,22 +334,24 @@ end</code></pre></figure>
 <pre><code>func sum_to
 <span class="b">b0</span>(<span class="v">v0</span>, <span class="v">v1</span>):
     <span class="v">v2</span> = <span class="o">lit</span> nil
-    <span class="o">set_local</span> 0, 1, <span class="v">v2</span>        <span class="c">; s は環境の 1 番</span>
-    <span class="v">v3</span> = <span class="o">lit</span> 0
-    <span class="o">set_local</span> 0, 1, <span class="v">v3</span>
-    <span class="v">v4</span> = <span class="o">send</span> :times, <span class="v">v1</span>, [] block func2
-    <span class="v">v5</span> = <span class="o">get_local</span> 0, 1
-    <span class="o">return</span> <span class="v">v5</span>
+    <span class="v">v3</span> = <span class="o">new_env</span> <span class="v">v2</span>, 1          <span class="c">; 変数 1 個の環境（s）</span>
+    <span class="o">set_local</span> <span class="v">v3</span>, 0, 0, <span class="v">v2</span>
+    <span class="v">v4</span> = <span class="o">lit</span> 0
+    <span class="o">set_local</span> <span class="v">v3</span>, 0, 0, <span class="v">v4</span>
+    <span class="v">v5</span> = <span class="o">send</span> :times, <span class="v">v1</span>, [] block func2, <span class="v">v3</span>
+    <span class="v">v6</span> = <span class="o">get_local</span> <span class="v">v3</span>, 0, 0
+    <span class="o">return</span> <span class="v">v6</span>
 
 func block in sum_to
 <span class="b">b0</span>(<span class="v">v0</span>, <span class="v">v1</span>):             <span class="c">; v1 = i</span>
     <span class="v">v2</span> = <span class="o">lit</span> nil
-    <span class="v">v3</span> = <span class="o">get_local</span> 1, 1        <span class="c">; 1 段外の s</span>
-    <span class="v">v4</span> = <span class="o">opt_plus</span> <span class="v">v3</span>, <span class="v">v1</span>
-    <span class="o">set_local</span> 1, 1, <span class="v">v4</span>
-    <span class="o">return</span> <span class="v">v4</span></code></pre></figure>
+    <span class="v">v3</span> = <span class="o">outer_env</span>          <span class="c">; 呼び出し側の環境</span>
+    <span class="v">v4</span> = <span class="o">get_local</span> <span class="v">v3</span>, 0, 0
+    <span class="v">v5</span> = <span class="o">opt_plus</span> <span class="v">v4</span>, <span class="v">v1</span>
+    <span class="o">set_local</span> <span class="v">v3</span>, 0, 0, <span class="v">v5</span>
+    <span class="o">return</span> <span class="v">v5</span></code></pre></figure>
   </div>
-  <div class="note">未対応: Proc / lambda / <code>&amp;blk</code>（環境をヒープに移す必要がある）、<code>redo</code>、ブロック引数の分解、省略可能引数。受け手も引数も無い <code>block_given?</code> は <code>opt_block_given</code> 命令です（遅い経路は <code>send</code>）。</div>
+  <div class="note">受け手も引数も無い <code>block_given?</code> は <code>opt_block_given</code> 命令です（遅い経路は <code>send</code>）。</div>
 </section>
 
 <section id="exec">
@@ -366,21 +407,14 @@ func block in sum_to
     <tr><td class="name">Term / Edge</td><td>bassan</td><td><code>Jump(Edge)</code>、<code>Branch { cond, to: [Edge; 2] }</code>、<code>Return(Value)</code>、<code>Try { inst, to: [Edge; 2] }</code>。<code>Edge</code> は行き先と <code>ArgList</code>。</td></tr>
     <tr><td class="name">Func&lt;I&gt;</td><td>bassan</td><td><code>name</code>、<code>blocks</code>、<code>pool</code>、<code>num_values</code>。<code>I</code> が言語の命令型。</td></tr>
     <tr><td class="name">trait Inst</td><td>bassan</td><td>言語の命令が実装する。定義する値、読む値、引数リスト、1 行の表示を答える。verifier や liveness はこれだけを見る。</td></tr>
-    <tr><td class="name">enum Insn</td><td>garuby</td><td>3 章の 13 命令。operand は variant の中に直接持つ（例 <code>Plus(dst, a, b)</code>）。</td></tr>
+    <tr><td class="name">enum Insn</td><td>garuby</td><td>3 章の 60 種の命令（<code>opt_*</code> 11 種は <code>Binary { op, dst, recv, arg, .. }</code> 1 つの variant）。operand は variant の中に直接持つ。</td></tr>
   </table></div>
   <p>命令は Rust の enum をそのまま <code>Vec</code> に並べています。バイナリ形式の encoding は決めていません。</p>
 </section>
 
 <section id="todo">
   <h2>9. まだ無い命令</h2>
-  <p>design.md 5.3 の候補のうち、実装済みは <code>const</code>（<code>lit</code> に改名）、<code>send</code>、<code>get_constant</code>、<code>get_global</code>、<code>set_global</code>、<code>raise</code>、<code>invoke_block</code>、環境操作（<code>get_local</code> / <code>set_local</code> に改名）、<code>jump</code>、<code>branch</code>、<code>return</code> です。残りは次のとおりです。</p>
-  <div class="scroll"><table>
-    <tr><th>分類</th><th>候補（design.md）</th><th>要るもの</th></tr>
-    <tr><td>リテラル</td><td class="form">new_string, new_array, new_hash</td><td>ヒープオブジェクトと GC</td></tr>
-    <tr><td>メソッド呼び出し</td><td class="form">super</td><td>メソッドの定義元クラスの情報</td></tr>
-    <tr><td>オブジェクト操作</td><td class="form">get_ivar, set_ivar</td><td>ヒープオブジェクト</td></tr>
-    <tr><td>ブロック</td><td class="form">make_block</td><td>Proc（ブロックを値として持ち出す）。いまは send に直接付けている</td></tr>
-  </table></div>
+  <p>design.md 5.3 の候補は、<code>make_block</code> 以外が実装済みです（<code>const</code> は <code>lit</code>、<code>get_ivar</code> / <code>set_ivar</code> は <code>get_instance_variable</code> / <code>set_instance_variable</code> に改名）。<code>make_block</code> に当たる命令は無く、ブロックリテラルは <code>send</code> / <code>super</code> に直接付けます。ブロックを値として持ち出すときは <code>block_proc</code> と <code>new_lambda</code> を使います。</p>
 </section>
 </main>
 </div>
