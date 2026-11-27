@@ -38,6 +38,7 @@
   - 呼び出しの経路は機能を足すたびに重くなっている（fib で 1 呼び出し約 100 命令増）。呼び出しに触る変更は命令数を測る
   - builtin の rooting: 割り当て・呼び出しをまたいでヒープ値を Rust の変数に持たない（docs/gc.md）
   - 命令名は YARV の `opt_*` に合わせる
+  - `opt_*` 命令は「無くても動く」（user 2026-11-27「YARV で opt_ は、『なくても動く』（なぜならただのメソッドだから）、というのがあります。bassan でもそうしたいな。」）: どの `opt_*` も、同じ名前のメソッドの `send` に置き換えて同じ結果になること（再定義・可視性・`method_missing`・backtrace も）。速い経路は「受け手がその builtin のメソッドを持ち、再定義されていない」ときだけ。コンパイラは `opt_*` を出さずに全部 `send` にする切り替えを持ち、テストを両方で流す。メソッドでないもの（`nil_p`・`defined` など）は `opt_` を付けない
   - BASSAN の命令を変えたら docs/bassan.html を作り直して artifact を republish する（README の URL）
   - 安いモデルの agent に渡さないもの: BASSAN の命令設計、インタプリタの `run` と呼び出しの経路、GC の rooting の設計
   - この機械では sandbox が起動しない（nested user namespace）。sandbox の外で走らせる

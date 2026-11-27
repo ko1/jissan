@@ -41,6 +41,13 @@
 
 ## 表現・命令
 
+- **`opt_*` を「無くても動く」ものにする** `[P1][M]`（user 2026-11-27「YARV で opt_ は、『なくても動く』（なぜならただのメソッドだから）、というのがあります。bassan でもそうしたいな。」。決まりは CLAUDE.md の特有の注意）。lead が見たいまの状態（2026-11-27、72135bb）:
+  - 演算子の 11 命令（`plus` 〜 `neq`）と `not`: 遅い経路は `Vm::binary` が `lookup_entry` でメソッドを引いて呼ぶ（可視性・`method_missing` は core-6 / core-7 で揃えた）。ただし inline cache が無く、send と同じ経路ではない。名前に `opt_` が付いていない
+  - `block_given` 命令: 受け手なし・引数なしの `block_given?` を命令にしている。`block_given?` を再定義すると CRuby と違う（下の「`block_given?` を命令にしている」と同じ）。「無くても動く」にならない
+  - Integer の再定義は `integer_redefined` のフラグ 1 つ（演算子ごと・クラスごとではない。Float の速い経路を足すときに要る）
+  - やること: 名前を `opt_plus` などに、各 `opt_*` に send と同じ呼び出しの情報（名前・call site・inline cache）を持たせて遅い経路を send にする、コンパイラに `opt_*` を出さない切り替え（例: `--no-opt` か環境変数）を入れて `cargo test` と `make test` を両方で流す、`block_given` を `opt_block_given` 相当にする（`Kernel#block_given?` が再定義されていなければ速い経路）か send に戻す、再定義のフラグを演算子ごと・クラスごとにする
+  - この後に足す `opt_and` / `opt_or` / `opt_ltlt` / `opt_aref` / `opt_aset` などは、この形で足す
+
 - **命令名**: 演算子は YARV の `opt_*` に合わせる方針。今後足す `ltlt`、`aref`、`aset`、
   `length`、`size`、`empty_p`、`succ` なども YARV の名前で。（方針）
 - **命令定義の DSL** `[P3][M][推定]`: `Insn`・`Op`・`Inst` 実装・disassembler の手書きの重複を生成にしたい。
