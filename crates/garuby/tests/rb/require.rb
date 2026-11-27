@@ -88,3 +88,17 @@ p $".select { |f| f.end_with?("/require/syntax_error.rb") }.size
 p require("set")
 p require("set.rb")
 p require("enumerator")
+
+# load: every time, not a feature, no .rb added; $LOAD_PATH first.
+p load(__dir__ + "/require/loaded.rb")
+p load(__dir__ + "/require/loaded.rb")
+p defined?(loaded_local)
+p $".select { |f| f.end_with?("/require/loaded.rb") }.size
+$LOAD_PATH.unshift(__dir__ + "/require")
+p load("loaded.rb")
+p require("ret")
+begin
+  load("loaded")
+rescue LoadError => e
+  p e.message
+end

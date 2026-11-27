@@ -301,3 +301,20 @@ GC できるには「`run` が持つ `ops` の借用を `self` から切り離�
 - テスト: `tests/rb/require.rb`（と `tests/rb/require/` の読まれるファイル。`tests/run.rs` は `tests/rb/*.rb` だけを拾う）、`tests/error/require_raises.rb`・`require_missing.rb`（`tests/error/require/`）、`tests/run.rs` の `unsupported_in_a_required_file`。tests/error の比較は stderr から tests/error の実パスを除いて行う（`.expected` も除いて作る）。どれも CRuby master と 4.0.10 で同じ出力。
 
 命令数（s2、各 3 回の最小〜最大）: 空のスクリプト 16,489,113〜16,508,392（s1 から +約 4.5 万: 起動時の 2 つの Array と 11 個の String と builtin 3 つ）、fib 14,747,861,319〜880,218、while 12,866,596,263〜603,678、tak 28,927,546,622〜550,518、gcd 27,132,746,099〜749,663（s1 と同じ）。
+
+### 10.3 段 4: `load`、`-I`、Optcarrot
+
+- `Kernel#load(path, wrap = false)`（private）: 毎回読んで `true`、`$LOADED_FEATURES` に足さない、`.rb` は補わない。探し方は CRuby master で確かめたとおり: 絶対パス・`./`・`../` はそのまま（絶対パスにする）、ほかは `$LOAD_PATH` の各要素の下（見つかれば絶対パス）、無ければカレントディレクトリ（`__FILE__` は与えた形のまま）。`wrap` が真なら NotImplementedError。トップレベルの名前は `<top (required)>`（CRuby と同じ）。ループで `load` すると単位が漏れる（1.6、todo に積むのは lead）。
+- `-I DIR` / `-IDIR`（main.rs、複数可）: `$LOAD_PATH` の先頭に順に入れる。CRuby と同じく、相対パスは絶対パスにして `..` を除く（`./` で始まるものはそのまま: master で確かめた）。
+- **Optcarrot（bundling なし）**: `bin/optcarrot --benchmark -f 180 examples/Lan_Master.nes` を、garuby の起動を `garuby shim.rb bin/optcarrot …` にしただけで走らせ、**`checksum: 59662`**（CRuby master の `bin/optcarrot` と同じ）。Optcarrot のファイルは書き換えていない。`shim.rb`（scratch、repo の外）は `Struct` の代わりだけ:
+  ```ruby
+  # garuby has no Struct; Optcarrot makes one in opt.rb (MethodDef, used by --opt only).
+  class Struct
+    def self.new(*) = self
+  end
+  load ARGV.shift
+  ```
+  `-I` では「先に読ませる」ことができない（garuby に `-r` が無い）ので、`load` で `bin/optcarrot` を読む形にした（`require_relative "../lib/optcarrot"` の基準は `bin/optcarrot` 自身のファイル、ARGV は `--benchmark -f 180 …` のまま、`$0` だけが `shim.rb` になる）。shim なしでは `opt.rb:56: uninitialized constant Optcarrot::CodeOptimizationHelper::Struct (NameError)` で止まる。
+  - 時間（開発機、負荷 18 前後、1 回ずつ、比べるための値ではない）: garuby 21.5 s（`fps: 8.6`、GC 5 回、割り当て 313,768,461 バイト）、CRuby master 5.3 s（`fps: 37.8`）。
+  - lib を読むだけ（`require_relative "…/lib/optcarrot"`、26 feature）で 6,591,684,852 命令。`perf record` では大半が Ruby の実行（`run_body` 42 %、クラス本体で表を作る処理と見ている）で、parse・コンパイル（prism・bassan・compile の関数）は約 0.7 %（約 5,000 万命令、サンプルからの見積もり）。5 章の見積もり（1 億命令の桁）と同じ桁。
+- 命令数（s4、各 3 回）: 空のスクリプト 16,496,279〜16,505,944、fib 14,747,862,013〜876,927、while 12,866,590,625〜607,137、tak 28,927,541,704〜572,263、gcd 27,132,755,423〜27,204,745,422（最大は 1 回だけ外れた。最小は s1 と同じ）。

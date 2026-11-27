@@ -49,3 +49,13 @@ true
 false
 false
 false
+[:loaded, 1, "loaded.rb"]
+true
+[:loaded, 2, "loaded.rb"]
+true
+nil
+0
+[:loaded, 3, "loaded.rb"]
+true
+false
+"cannot load such file -- loaded"

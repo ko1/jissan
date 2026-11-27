@@ -128,6 +128,15 @@ fn unsupported_in_a_required_file() {
     assert!(!o.status.success() && out == "1\n" && err.ends_with("/tests/rb/require/unsupported.rb:2: not supported yet: PostExecutionNode\n"), "{out}{err}");
 }
 
+/// `-I dir` (and `-Idir`) put dir first in `$LOAD_PATH`, in order; relative ones made absolute
+/// (unless `./`).  The expected values are CRuby's.
+#[test]
+fn include_dirs() {
+    let src = "p $:[0].start_with?('/'), $:[0].end_with?('/tests/rb/require'), $:[1], require('ret')";
+    let o = output(Command::new(env!("CARGO_BIN_EXE_garuby")).args(["-I", "x/../tests/rb/require", "-I./y", "-e", src]).current_dir(env!("CARGO_MANIFEST_DIR")));
+    assert_eq!(String::from_utf8(o.stdout).unwrap(), ":before_return\ntrue\ntrue\n\"./y\"\ntrue\n", "{}", String::from_utf8_lossy(&o.stderr));
+}
+
 /// What follows the script's path (or the -e source) is ARGV, options included; the options
 /// before it are garuby's.  The expected values are CRuby's.
 #[test]

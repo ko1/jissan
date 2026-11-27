@@ -50,6 +50,18 @@ pub fn define(vm: &mut Vm) {
         let base = caller_dir(vm);
         require(vm, &name, Some(base), a.top())
     });
+    vm.def_private(kernel, "load", -1, |vm, a| {
+        if !(1..=2).contains(&a.argc) {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..2)", a.argc));
+        }
+        if a.argc == 2 && vm.arg(&a, 1).truthy() {
+            return err(ClassId::NOT_IMPLEMENTED_ERROR, "load with wrap is not implemented");
+        }
+        let name = path_arg(vm, &a)?;
+        let path = find_load(vm, &name)?;
+        load_file(vm, &path, a.top())?;
+        Ok(Value::TRUE)
+    });
     vm.def_private(kernel, "__dir__", 0, |vm, _| match vm.caller_file().map(|f| vm.files[f as usize].clone()) {
         Some(f) if f == "-e" => Ok(vm.new_string(b".".to_vec())),
         Some(f) if !f.starts_with('<') => {
@@ -131,6 +143,53 @@ fn find(vm: &Vm, name: &str, base: Option<PathBuf>) -> Result<Found> {
         return Ok(Found::Loaded);
     }
     not_found()
+}
+
+/// The file `load name` reads, as CRuby names it (its `__FILE__`): a path given as absolute, or
+/// starting with `./` or `../`, made absolute; else the first directory of `$LOAD_PATH` that has
+/// it (absolute), else the current directory's (as given).  No `.rb` is added.
+fn find_load(vm: &Vm, name: &str) -> Result<String> {
+    let p = Path::new(name);
+    let found = if p.is_absolute() || name.starts_with("./") || name.starts_with("../") {
+        p.is_file().then(|| expand(p))
+    } else {
+        let mut dirs = string_list(vm, "$LOAD_PATH").into_iter().map(|d| Path::new(&d).join(name));
+        dirs.find(|c| c.is_file()).map(|c| expand(&c)).or_else(|| p.is_file().then(|| name.to_string()))
+    };
+    match found {
+        Some(f) => Ok(f),
+        None => err(ClassId::LOAD_ERROR, format!("cannot load such file -- {name}")),
+    }
+}
+
+impl Vm<'_> {
+    /// `-I dir`: the directories go first in `$LOAD_PATH`, in order.  As CRuby, a relative one
+    /// is made absolute (`..` taken out), unless it starts with `./`.
+    pub fn set_includes(&mut self, dirs: &[String]) {
+        for (i, d) in dirs.iter().enumerate() {
+            let d = if d.starts_with("./") { d.clone() } else { expand(Path::new(d)) };
+            let s = self.new_string(d.into_bytes());
+            let path = self.global(intern("$LOAD_PATH"));
+            if self.array(path).is_some() {
+                self.with_array(path, |a| a.insert(i, s));
+            }
+        }
+    }
+}
+
+/// `p` absolute, without `.` and `..` (lexically, as File.expand_path).
+fn expand(p: &Path) -> String {
+    let mut out = PathBuf::new();
+    for c in std::env::current_dir().unwrap_or_default().join(p).components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out.to_string_lossy().into_owned()
 }
 
 /// `require` / `require_relative` (`base`): true if it loaded the file, false if it was loaded
