@@ -15,6 +15,7 @@ pub fn define(vm: &mut Vm) {
     crate::proc::define(vm);
     crate::fiber::define(vm);
     crate::method::define(vm);
+    crate::regexp_stub::define(vm);
     kernel(vm);
     classes(vm);
     integer(vm);
@@ -540,6 +541,38 @@ fn string(vm: &mut Vm) {
         Ok(vm.new_string(text.into_bytes()))
     });
     vm.def(string, "to_sym", 0, |vm, a| Ok(Value::symbol(intern(&String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap())))));
+    // Kernel#Integer(str): decimal or 0x / 0b / 0o / 0 prefixed, `_` between digits; no Float, no base.
+    vm.def_private(ClassId::KERNEL, "Integer", -1, |vm, a| {
+        let x = vm.arg(&a, 0);
+        if x.is_fixnum() {
+            return Ok(x);
+        }
+        let Some(b) = vm.string_bytes(x) else {
+            return if x == Value::NIL { err(ClassId::TYPE_ERROR, "can't convert nil into Integer") } else { vm.send(x, intern("to_i"), &[], a.top()) };
+        };
+        let text = String::from_utf8_lossy(b).into_owned();
+        let bad = || err(ClassId::ARGUMENT_ERROR, format!("invalid value for Integer(): {}", string_inspect(text.as_bytes())));
+        let t = text.trim_matches(|c: char| c.is_ascii_whitespace());
+        let (neg, t) = match t.strip_prefix('-') {
+            Some(r) => (true, r),
+            None => (false, t.strip_prefix('+').unwrap_or(t)),
+        };
+        let lower = t.to_ascii_lowercase();
+        let (radix, digits) = match lower.get(..2) {
+            Some("0x") => (16, &lower[2..]),
+            Some("0b") => (2, &lower[2..]),
+            Some("0o") => (8, &lower[2..]),
+            _ if lower.len() > 1 && lower.starts_with('0') => (8, &lower[1..]),
+            _ => (10, &lower[..]),
+        };
+        if digits.is_empty() || digits.starts_with(['_', '-', '+']) || digits.ends_with('_') || digits.contains("__") {
+            return bad();
+        }
+        match i64::from_str_radix(&digits.replace('_', ""), radix) {
+            Ok(n) => int_result(Some(if neg { -n } else { n })),
+            Err(_) => bad(),
+        }
+    });
     vm.def(string, "to_i", 0, |vm, a| {
         let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap()).into_owned();
         let t = s.trim_start();

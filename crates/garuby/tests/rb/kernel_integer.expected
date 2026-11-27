@@ -1,0 +1,19 @@
+180
+-42
+7
+31
+5
+15
+15
+1000
+5
+0
+invalid value for Integer(): ""
+invalid value for Integer(): "abc"
+invalid value for Integer(): "1__0"
+invalid value for Integer(): "_1"
+invalid value for Integer(): "1_"
+invalid value for Integer(): "12x"
+invalid value for Integer(): "0x"
+invalid value for Integer(): "--1"
+can't convert nil into Integer

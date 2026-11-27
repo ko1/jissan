@@ -776,6 +776,14 @@ impl<'a> Compiler<'a> {
     }
 
     /// A new String with the bytes of a literal.
+    /// A Regexp literal: `Regexp.new(source, flags)` (regexp_stub.rs; its programs are cached).
+    fn regexp_new(&mut self, cx: &mut Cx, source: Value, prism_flags: u32) -> Value {
+        // prism's IGNORE_CASE 4, EXTENDED 8, MULTI_LINE 16 are Ruby's 1, 2, 4.
+        let flags = cx.lit(V::fixnum(i64::from(prism_flags >> 2 & 7)).unwrap());
+        let class = cx.lit(V::class(ClassId::REGEXP));
+        self.send(cx, class, intern("new"), &[source, flags], false, false, BlockArg::None)
+    }
+
     fn string(&mut self, cx: &mut Cx, bytes: &[u8]) -> Value {
         let i = match self.strings.iter().position(|s| s == bytes) {
             Some(i) => i,
@@ -1111,6 +1119,19 @@ impl<'a> Compiler<'a> {
                 }
             },
             Kind::StringNode { unescaped } => Ok(self.string(cx, unescaped)),
+            Kind::RegularExpressionNode { unescaped } => {
+                let s = self.string(cx, unescaped);
+                Ok(self.regexp_new(cx, s, n.flags))
+            }
+            Kind::InterpolatedRegularExpressionNode { parts } => {
+                let s = self.interpolation(cx, parts)?;
+                Ok(self.regexp_new(cx, s, n.flags))
+            }
+            Kind::NumberedReferenceReadNode { number } => Ok(cx.ins(|d| Insn::GetGlobal(d, intern(&format!("${number}"))))),
+            Kind::BackReferenceReadNode { name } => {
+                let name = intern(self.name(*name));
+                Ok(cx.ins(|d| Insn::GetGlobal(d, name)))
+            }
             Kind::SourceFileNode { filepath } => Ok(self.string(cx, filepath)),
             Kind::SourceLineNode => Ok(cx.lit(V::fixnum(self.pr.line_of(n.loc.start) as i64).unwrap())),
             // `[a, k: v]`: the keywords of an Array literal are a Hash element.
