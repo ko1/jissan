@@ -105,6 +105,11 @@ pub struct Prog {
 }
 
 const UNSET: usize = usize::MAX;
+const STEP_LIMIT: u64 = 200_000_000;
+
+thread_local! {
+    static STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 
 fn decode(s: &[u8], pos: usize) -> Option<(char, usize)> {
     let b = *s.get(pos)?;
@@ -732,6 +737,13 @@ impl Prog {
         let mut stack: Vec<Bt> = Vec::new();
         let (mut pc, mut pos) = (pc0, pos0);
         loop {
+            if STEPS.with(|c| {
+                let n = c.get();
+                c.set(n.saturating_sub(1));
+                n <= 1
+            }) {
+                return None;
+            }
             let ok = match &self.insts[pc] {
                 Inst::Char(c, ic) => match decode(s, pos) {
                     Some((x, l)) if (if *ic { fold(x) } else { x }) == *c => {
@@ -836,6 +848,17 @@ impl Prog {
                 }
             }
         }
+    }
+
+    /// `search`, but a pattern that runs over the step limit is a RegexpError (CRuby has none,
+    /// but this engine is exponential where Onigmo's optimizations are not).
+    pub fn search_checked(&self, s: &[u8], from: usize) -> Result<Option<Vec<Option<(usize, usize)>>>> {
+        STEPS.with(|c| c.set(STEP_LIMIT));
+        let r = self.search(s, from);
+        if r.is_none() && STEPS.with(|c| c.get()) == 0 {
+            return err(ClassId::REGEXP_ERROR, "regexp too complex for the stopgap engine (step limit)");
+        }
+        Ok(r)
     }
 
     /// The first match at or after byte `from`: (start, end) of the whole match and of each group.
@@ -962,17 +985,17 @@ fn byte_index(s: &[u8], chars: i64) -> Option<usize> {
 }
 
 /// Matches and sets `$~`; the MatchData (nil if none) and the match's start in bytes.  A GC point.
-fn do_match(vm: &mut Vm, prog: &Arc<Prog>, s: Vec<u8>, from: usize) -> (Value, usize) {
-    match prog.search(&s, from) {
+fn do_match(vm: &mut Vm, prog: &Arc<Prog>, s: Vec<u8>, from: usize) -> Result<(Value, usize)> {
+    match prog.search_checked(&s, from)? {
         Some(caps) => {
             let start = caps[0].unwrap().0;
             let md = vm.alloc(Object::new(ClassId::MATCH_DATA, Body::MatchData(Box::new(MatchDataData { string: s, caps, names: prog.clone() }))));
             vm.ec.last_match = md;
-            (md, start)
+            Ok((md, start))
         }
         None => {
             vm.ec.last_match = Value::NIL;
-            (Value::NIL, 0)
+            Ok((Value::NIL, 0))
         }
     }
 }
@@ -1192,7 +1215,7 @@ pub fn define(vm: &mut Vm) {
     vm.def(re, "eql?", 1, eq);
     vm.def(re, "=~", 1, |vm, a| {
         let Some((prog, s, from)) = match_args(vm, &a, true, None)? else { return Ok(Value::NIL) };
-        let (m, start) = do_match(vm, &prog, s, from);
+        let (m, start) = do_match(vm, &prog, s, from)?;
         if m == Value::NIL {
             return Ok(m);
         }
@@ -1207,11 +1230,11 @@ pub fn define(vm: &mut Vm) {
             return Ok(Value::FALSE);
         }
         let Some((prog, s, from)) = match_args(vm, &a, true, None)? else { return Ok(Value::FALSE) };
-        Ok(Value::bool(do_match(vm, &prog, s, from).0 != Value::NIL))
+        Ok(Value::bool(do_match(vm, &prog, s, from)?.0 != Value::NIL))
     });
     vm.def(re, "match", -1, |vm, a| {
         let Some((prog, s, from)) = match_args(vm, &a, true, Some(1))? else { return Ok(Value::NIL) };
-        Ok(do_match(vm, &prog, s, from).0)
+        Ok(do_match(vm, &prog, s, from)?.0)
     });
     vm.def(re, "match?", -1, |vm, a| {
         let (r, x) = (vm.recv(&a), vm.arg(&a, 0));
@@ -1224,7 +1247,7 @@ pub fn define(vm: &mut Vm) {
                 None => return Ok(Value::FALSE),
             }
         }
-        Ok(Value::bool(prog.search(&s, from).is_some()))
+        Ok(Value::bool(prog.search_checked(&s, from)?.is_some()))
     });
 
     let string = ClassId::STRING;
@@ -1233,7 +1256,7 @@ pub fn define(vm: &mut Vm) {
             return err(ClassId::TYPE_ERROR, "type mismatch: String given");
         }
         let Some((prog, s, from)) = match_args(vm, &a, false, None)? else { return Ok(Value::NIL) };
-        let (m, start) = do_match(vm, &prog, s, from);
+        let (m, start) = do_match(vm, &prog, s, from)?;
         if m == Value::NIL {
             return Ok(m);
         }
@@ -1242,7 +1265,7 @@ pub fn define(vm: &mut Vm) {
     });
     vm.def(string, "match", -1, |vm, a| {
         let Some((prog, s, from)) = match_args(vm, &a, false, Some(1))? else { return Ok(Value::NIL) };
-        Ok(do_match(vm, &prog, s, from).0)
+        Ok(do_match(vm, &prog, s, from)?.0)
     });
     vm.def(string, "match?", -1, |vm, a| {
         let x = vm.arg(&a, 0);
@@ -1258,7 +1281,7 @@ pub fn define(vm: &mut Vm) {
                 None => return Ok(Value::FALSE),
             }
         }
-        Ok(Value::bool(prog.search(&s, from).is_some()))
+        Ok(Value::bool(prog.search_checked(&s, from)?.is_some()))
     });
     vm.def(ClassId::NIL_CLASS, "=~", 1, |_, _| Ok(Value::NIL));
     vm.def(ClassId::KERNEL, "!~", 1, |vm, a| {
