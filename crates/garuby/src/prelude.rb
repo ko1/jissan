@@ -665,3 +665,41 @@ class NoMatchingPatternKeyError
     @key
   end
 end
+
+class SystemCallError < StandardError
+end
+
+module Errno
+  class ENOENT < SystemCallError
+    Errno = 2
+
+    # As CRuby: ENOENT.new("path", "rb_sysopen") is "No such file or directory @ rb_sysopen - path".
+    def initialize(message = nil, func = nil)
+      m = "No such file or directory"
+      m += " @ #{func}" if func
+      m += " - #{message}" if message
+      super(m)
+    end
+  end
+end
+
+class IO
+end
+
+# Only basename, extname and binread (user, 2026-11-27: no other File or IO methods).
+class File < IO
+  def self.basename(path, suffix = nil)
+    __file_basename(path, suffix)
+  end
+
+  def self.extname(path)
+    __file_extname(path)
+  end
+
+  def self.binread(path)
+    r = __file_binread(path)
+    return r if r.is_a?(String)
+    raise Errno::ENOENT.new(path, "rb_sysopen") if r[0] == 2
+    raise SystemCallError, "#{r[1]} @ rb_sysopen - #{path}"
+  end
+end

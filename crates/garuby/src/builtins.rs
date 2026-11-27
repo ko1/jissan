@@ -21,6 +21,7 @@ pub fn define(vm: &mut Vm) {
     integer_bits(vm);
     string_more(vm);
     module_const_get(vm);
+    file_helpers(vm);
 }
 
 fn kernel(vm: &mut Vm) {
@@ -982,6 +983,69 @@ fn module_const_get(vm: &mut Vm) {
     });
 }
 
+// --- File.basename, extname, binread: the prelude's File calls these (prelude.rb)
+
+fn file_helpers(vm: &mut Vm) {
+    vm.def_private(ClassId::KERNEL, "__file_basename", 2, |vm, a| {
+        let path = vm.bytes_arg(&a, 0)?;
+        let suffix = if vm.arg(&a, 1) == Value::NIL { Vec::new() } else { vm.bytes_arg(&a, 1)? };
+        Ok(vm.new_string(path_basename(&path, &suffix).to_vec()))
+    });
+    vm.def_private(ClassId::KERNEL, "__file_extname", 1, |vm, a| {
+        let path = vm.bytes_arg(&a, 0)?;
+        Ok(vm.new_string(path_extname(path_base(&path)).to_vec()))
+    });
+    // The contents, or [errno, message] if the file cannot be read.
+    vm.def_private(ClassId::KERNEL, "__file_binread", 1, |vm, a| {
+        let path = vm.bytes_arg(&a, 0)?;
+        use std::os::unix::ffi::OsStrExt;
+        match std::fs::read(std::ffi::OsStr::from_bytes(&path)) {
+            Ok(bytes) => Ok(vm.new_string(bytes)),
+            Err(e) => {
+                let msg = e.to_string();
+                let msg = msg.split(" (os error").next().unwrap_or("").as_bytes().to_vec();
+                let errno = Value::fixnum(e.raw_os_error().unwrap_or(0) as i64).unwrap();
+                // The String is a root while the Array is allocated (a pending object's fields are).
+                let msg = vm.new_string(msg);
+                Ok(vm.new_array(vec![errno, msg]))
+            }
+        }
+    });
+}
+
+/// The last component of a path without its trailing slashes ("/" for a path of slashes).
+fn path_base(p: &[u8]) -> &[u8] {
+    if p.is_empty() {
+        return p;
+    }
+    let t = &p[..p.iter().rposition(|&c| c != b'/').map_or(0, |i| i + 1)];
+    if t.is_empty() {
+        return b"/";
+    }
+    &t[t.iter().rposition(|&c| c == b'/').map_or(0, |i| i + 1)..]
+}
+
+/// The extension of a base name: from its last dot, leaving out the dots it starts with.
+fn path_extname(base: &[u8]) -> &[u8] {
+    let s = &base[base.iter().position(|&c| c != b'.').unwrap_or(base.len())..];
+    s.iter().rposition(|&c| c == b'.').map_or(&[][..], |i| &s[i..])
+}
+
+fn path_basename<'a>(p: &'a [u8], suffix: &[u8]) -> &'a [u8] {
+    let base = path_base(p);
+    if base == b"/" {
+        return base;
+    }
+    let cut = if suffix == b".*" {
+        path_extname(base).len()
+    } else if !suffix.is_empty() && base.len() > suffix.len() && base.ends_with(suffix) {
+        suffix.len()
+    } else {
+        0
+    };
+    &base[..base.len() - cut]
+}
+
 fn const_name_ok(s: &str) -> bool {
     let mut cs = s.chars();
     cs.next().is_some_and(char::is_uppercase) && cs.all(|x| x.is_alphanumeric() || x == '_')
@@ -1056,6 +1120,12 @@ impl Vm<'_> {
             Some(b) => Ok(String::from_utf8_lossy(b).into_owned()),
             None => err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into String", operand_name(self, v))),
         }
+    }
+
+    /// The bytes of argument `i`, a String (a TypeError otherwise).
+    pub(crate) fn bytes_arg(&self, a: &Args, i: usize) -> Result<Vec<u8>> {
+        self.str_arg(a, i)?;
+        Ok(self.string_bytes(self.arg(a, i)).unwrap().to_vec())
     }
 
     /// Argument `i` as a name: a Symbol or a String.
