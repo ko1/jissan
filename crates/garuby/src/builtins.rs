@@ -20,6 +20,7 @@ pub fn define(vm: &mut Vm) {
     exception(vm);
     integer_bits(vm);
     string_more(vm);
+    module_const_get(vm);
 }
 
 fn kernel(vm: &mut Vm) {
@@ -932,6 +933,95 @@ fn tr_expand(s: &[char]) -> Result<Vec<char>> {
         }
     }
     Ok(out)
+}
+
+/// Module#const_get: a Symbol, or a String that may be a path (`A::B`, `::A`), as rb_mod_const_get.
+fn module_const_get(vm: &mut Vm) {
+    vm.def(ClassId::MODULE, "const_get", -1, |vm, a| {
+        if !(1..=2).contains(&a.argc) {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..2)", a.argc));
+        }
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        let inherit = a.argc < 2 || vm.arg(&a, 1).truthy();
+        let name = vm.arg(&a, 0);
+        if let Kind::Symbol(s) = name.kind() {
+            let n = s.name();
+            if !const_name_ok(&n) {
+                return err(ClassId::NAME_ERROR, format!("wrong constant name {n}"));
+            }
+            return const_get_in(vm, c, &n, inherit, true);
+        }
+        let path = vm.str_arg(&a, 0)?;
+        let wrong = || err(ClassId::NAME_ERROR, format!("wrong constant name {path}"));
+        let (mut m, rest, mut first) = match path.strip_prefix("::") {
+            Some(r) => (Value::class(ClassId::OBJECT), r, false),
+            None => (vm.recv(&a), path.as_str(), true),
+        };
+        for seg in rest.split("::") {
+            if seg.is_empty() {
+                return wrong();
+            }
+            let Kind::Class(k) = m.kind() else {
+                return err(ClassId::TYPE_ERROR, format!("{path} does not refer to class/module"));
+            };
+            if !const_name_ok(seg) {
+                return err(ClassId::NAME_ERROR, format!("wrong constant name {seg}"));
+            }
+            m = const_get_in(vm, k, seg, inherit, first)?;
+            first = false;
+        }
+        Ok(m)
+    });
+}
+
+fn const_name_ok(s: &str) -> bool {
+    let mut cs = s.chars();
+    cs.next().is_some_and(char::is_uppercase) && cs.all(|x| x.is_alphanumeric() || x == '_')
+}
+
+/// The constant `name` of `c`: with `inherit`, of its ancestors too; `first` (rb_const_get) also
+/// Object's for a module, else (rb_const_get_from) not past Object unless `c` is Object.
+fn const_get_in(vm: &Vm, c: ClassId, name: &str, inherit: bool, first: bool) -> Result {
+    let sym = intern(name);
+    // A class or module and what it includes (and those include), in CRuby's ancestors order.
+    // `seen` stops a cycle (garuby's `include` does not refuse one).
+    fn with_includes(vm: &Vm, k: ClassId, sym: Sym) -> Option<Value> {
+        let (mut todo, mut seen) = (vec![k], Vec::new());
+        while let Some(k) = todo.pop() {
+            if seen.contains(&k) {
+                continue;
+            }
+            seen.push(k);
+            let class = &vm.classes[k.0 as usize];
+            if let Some(&v) = class.constants.get(&sym) {
+                return Some(v);
+            }
+            todo.extend(class.includes.iter());
+        }
+        None
+    }
+    let mut found = vm.classes[c.0 as usize].constants.get(&sym).copied();
+    let mut class = vm.classes[c.0 as usize].superclass;
+    if inherit {
+        found = with_includes(vm, c, sym);
+        while found.is_none()
+            && let Some(k) = class
+        {
+            if !first && k == ClassId::OBJECT {
+                break;
+            }
+            found = with_includes(vm, k, sym);
+            class = vm.classes[k.0 as usize].superclass;
+        }
+        if found.is_none() && first && vm.classes[c.0 as usize].is_module {
+            found = vm.classes[ClassId::OBJECT.0 as usize].constants.get(&sym).copied();
+        }
+    }
+    match found {
+        Some(v) => Ok(v),
+        None if c == ClassId::OBJECT => err(ClassId::NAME_ERROR, format!("uninitialized constant {name}")),
+        None => err(ClassId::NAME_ERROR, format!("uninitialized constant {}::{name}", vm.class_name(c))),
+    }
 }
 
 // --- helpers
