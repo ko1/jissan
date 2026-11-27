@@ -92,6 +92,15 @@
 
 ### P1
 
+- **core-5（2026-11-27、1e98dda）の残り** `[P1][S]`: パターンマッチを入れたときに残したもの（agent の報告）。
+  - rescue したときに `$!` が設定されない（`pattern_outer_bind_deconstruct_cache` はこれだけで落ちる。core-3 の残りの「`rescue` 修飾子などが `$!` を設定しない」と同じ）
+  - `respond_to?` が `respond_to_missing?` を見ない（`pattern_respond_to_missing_1024`）
+  - `NoMatchingPatternKeyError#key` は key が無いとき nil を返す（CRuby は ArgumentError）
+  - 対象なしの `case/in` は unsupported
+  - パターンの要素は deconstruct した Array に `array_element` などで触る（CRuby は `[]` を send。`[]` を再定義した Array の subclass でだけ違う）
+  - パターンのファイルの次の止まりどころ（範囲外）: Struct / Data、Float、Regexp、refinements、`Exception#backtrace`、`detailed_message`、`Module.new`、`Class#<`
+  - 命令数の測定で、gcd の 1 回が +78M 命令になった。agent の推測は定数の表（std の `HashMap`、プロセスごとに hash の seed が変わる）の衝突で、確かめていない。決まった seed の hasher にすれば命令数の比較が安定するはず
+
 - **core-4（2026-11-27、69be3eb）の残り** `[P1][M]`: `def` の中の `def`・`undef`・可視性・`alias_method`・Proc の中の `yield`・ブロックの中の引数なし `super` を入れたときに残したもの（agent の報告と lead の監査）。
   - 可視性は二項演算子の遅い経路と、builtin からの `Vm::send` では検査しない（CRuby は `+` なども検査する）
   - メソッドの中で引数なしの `private` を呼ぶと、使われない default visibility の項目が残る（害はないが CRuby と違う）
