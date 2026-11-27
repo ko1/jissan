@@ -1309,6 +1309,18 @@ impl<'a> Compiler<'a> {
                 cx.push(Insn::SetMethodAlias(new, old));
                 Ok(cx.nil())
             }
+            // `alias $new $old`: as YARV's `core#set_variable_alias`, a call of a hidden method.
+            Kind::AliasGlobalVariableNode { new_name, old_name } => {
+                let name = |this: &Self, g: &Node| match &g.kind {
+                    Kind::GlobalVariableReadNode { name } | Kind::BackReferenceReadNode { name } => Ok(intern(this.name(*name))),
+                    k => this.unsupported(g, pa::kind_name(k)),
+                };
+                let (new, old) = (name(self, new_name)?, name(self, old_name)?);
+                let (new, old) = (cx.lit(V::symbol(new)), cx.lit(V::symbol(old)));
+                let s = cx.self_v;
+                self.send_fc(cx, s, intern("__alias_global"), &[new, old], true);
+                Ok(cx.nil())
+            }
             Kind::UndefNode { names } => {
                 for name in names {
                     let v = self.expr(cx, name)?;

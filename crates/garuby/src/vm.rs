@@ -340,6 +340,9 @@ pub struct Vm<'p> {
     eval_scopes: HashMap<Cref, ClassId>,
     eval_index: HashMap<(ClassId, Cref), Cref>,
     globals: HashMap<Sym, Value>,
+    /// `alias $new $old`: the name of the entry each alias reads and writes (the entry of a
+    /// name that is made an alias itself moves to a hidden name: CRuby binds to the entry).
+    global_aliases: HashMap<Sym, Sym>,
     /// The top-level `self`.
     pub(crate) main: Value,
     /// YARV's `ruby_vm_redefined_flag`: for each operator an `opt_*` op may do itself (`BOP_*`),
@@ -387,6 +390,7 @@ impl<'p> Vm<'p> {
             eval_scopes: HashMap::new(),
             eval_index: HashMap::new(),
             globals: HashMap::new(),
+            global_aliases: HashMap::new(),
             main: Value::NIL,
             redefined: [0; NBOPS],
             methods: HashMap::new(),
@@ -1203,7 +1207,11 @@ impl<'p> Vm<'p> {
                 Kind::Class(c) => self.classes[c.0 as usize].ivars.iter().any(|(n, _)| *n == name),
                 _ => false,
             },
-            DefinedType::Gvar => self.globals.contains_key(&name) || PREDEFINED_GLOBALS.contains(&name.name().as_str()),
+            DefinedType::Gvar => {
+                let e = self.global_entry(name);
+                // An alias of a match variable is defined even without a match (CRuby).
+                self.globals.contains_key(&e) || PREDEFINED_GLOBALS.contains(&e.name().as_str()) || (e != name && matches!(e.name().as_bytes(), [b'$', b'&' | b'`' | b'\'' | b'+' | b'1'..=b'9']))
+            }
             DefinedType::Const => self.lookup_const(fr.cref, name).is_ok(),
             DefinedType::ConstFrom => match recv.kind() {
                 Kind::Class(c) => self.ancestors(c).into_iter().any(|a| (a != ClassId::OBJECT || c == ClassId::OBJECT) && self.classes[a.0 as usize].constants.contains_key(&name)),
@@ -1324,10 +1332,58 @@ impl<'p> Vm<'p> {
     /// `$!`: the exception of the innermost `rescue` clause running, or nil.
     pub(crate) fn errinfo(&self) -> Value { self.ec.errinfo }
 
-    /// A global nothing set: nil, or one of the match variables (`$~`, `$1`, ...).
+    /// A global nothing set: nil, one of the match variables (`$~`, `$1`, ...), or an alias
+    /// (whose name is never set itself).
     #[cold]
     #[inline(never)]
-    fn global_miss(&mut self, name: Sym) -> Value { crate::regexp_stub::special_global(self, name).unwrap_or(Value::NIL) }
+    fn global_miss(&mut self, name: Sym) -> Value {
+        match self.global_aliases.get(&name) {
+            Some(&t) if t == self.errinfo_sym => self.ec.errinfo,
+            Some(&t) => match self.globals.get(&t) {
+                Some(&v) => v,
+                None => crate::regexp_stub::special_global(self, t).unwrap_or(Value::NIL),
+            },
+            None => crate::regexp_stub::special_global(self, name).unwrap_or(Value::NIL),
+        }
+    }
+
+    /// `$name = v` once there are aliases.
+    #[cold]
+    #[inline(never)]
+    fn set_global_aliased(&mut self, name: Sym, v: Value) -> Result<()> {
+        let t = self.global_aliases.get(&name).copied().unwrap_or(name);
+        let tn = t.name();
+        if t == self.errinfo_sym || matches!(tn.as_bytes(), [b'$', b'&' | b'`' | b'\'' | b'+' | b'1'..=b'9']) {
+            return err(ClassId::NAME_ERROR, format!("{} is a read-only variable", name.name()));
+        }
+        self.globals.insert(t, v);
+        Ok(())
+    }
+
+    /// `alias $new $old`: `$new` reads and writes the entry `$old` does now.
+    pub(crate) fn alias_global(&mut self, new: Sym, old: Sym) {
+        let target = self.global_aliases.get(&old).copied().unwrap_or(old);
+        if target == new {
+            return;
+        }
+        // The aliases bound to `new`'s entry keep it, under a name no program can write.
+        if self.global_aliases.values().any(|&t| t == new) {
+            let hidden = intern(&format!("{}#{}", new.name(), self.global_aliases.len()));
+            if let Some(v) = self.globals.remove(&new) {
+                self.globals.insert(hidden, v);
+            }
+            for t in self.global_aliases.values_mut() {
+                if *t == new {
+                    *t = hidden;
+                }
+            }
+        }
+        self.globals.remove(&new);
+        self.global_aliases.insert(new, target);
+    }
+
+    /// `$name` is an alias: the name of its entry.
+    fn global_entry(&self, name: Sym) -> Sym { self.global_aliases.get(&name).copied().unwrap_or(name) }
 
     /// What `raise v` raises: an exception object.
     pub(crate) fn error_from(&self, v: Value) -> Box<RubyError> {
@@ -2215,7 +2271,11 @@ impl<'p> Vm<'p> {
                 return Ok(false);
             }
             Op::SetGlobal(name, v) => {
-                self.globals.insert(name, reg!(v));
+                if self.global_aliases.is_empty() {
+                    self.globals.insert(name, reg!(v));
+                } else {
+                    self.set_global_aliased(name, reg!(v))?;
+                }
                 return Ok(false);
             }
             Op::NewString(d, i) => (d, self.new_string(self.strings[i as usize].to_vec())),

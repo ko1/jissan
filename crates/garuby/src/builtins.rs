@@ -32,6 +32,12 @@ pub fn define(vm: &mut Vm) {
 fn kernel(vm: &mut Vm) {
     let kernel = ClassId::KERNEL;
     vm.def_private(kernel, "block_given?", 0, |vm, _| Ok(Value::bool(vm.caller_block_given())));
+    // `alias $new $old` (compile.rs), YARV's core#set_variable_alias.
+    vm.def_private(kernel, "__alias_global", 2, |vm, a| {
+        let (Kind::Symbol(new), Kind::Symbol(old)) = (vm.arg(&a, 0).kind(), vm.arg(&a, 1).kind()) else { unreachable!() };
+        vm.alias_global(new, old);
+        Ok(Value::NIL)
+    });
     // A global function, as CRuby's: `Kernel.block_given?` too.
     let block_given = crate::insn::BLOCK_GIVEN;
     let m = vm.lookup(kernel, block_given).expect("Kernel#block_given?");
