@@ -1,27 +1,42 @@
 use garuby::{compile, prism, vm};
+use std::os::unix::ffi::OsStringExt;
 use std::process::exit;
 
-const USAGE: &str = "usage: garuby [--dump | --dump-code] (FILE | -e SOURCE)\n  --dump       print the BASSAN code instead of running it\n  --dump-code  print the linear code the interpreter runs";
+const USAGE: &str = "usage: garuby [--dump | --dump-code] (FILE | -e SOURCE) [ARGUMENT...]\n  --dump       print the BASSAN code instead of running it\n  --dump-code  print the linear code the interpreter runs";
 
 fn main() {
     let (mut dump, mut dump_code, mut source) = (false, false, None);
-    let mut args = std::env::args().skip(1);
-    while let Some(a) = args.next() {
-        match a.as_str() {
-            "--dump" => dump = true,
-            "--dump-code" => dump_code = true,
-            "-h" | "--help" => {
+    // As CRuby: the options end at the script's path (or, with -e, at the first argument that is
+    // not an option); what follows is ARGV.  `--` ends the options too.
+    let mut args = std::env::args_os().skip(1);
+    let mut script_args: Vec<Vec<u8>> = Vec::new();
+    let mut options_done = false;
+    while let Some(arg) = args.next() {
+        let text = if options_done { None } else { arg.to_str() };
+        match text {
+            Some("--dump") => dump = true,
+            Some("--dump-code") => dump_code = true,
+            Some("-h" | "--help") => {
                 println!("{USAGE}");
                 return;
             }
-            "-e" => {
-                let Some(src) = args.next() else { die(USAGE) };
+            Some("-e") => {
+                let Some(src) = args.next().and_then(|s| s.into_string().ok()) else { die(USAGE) };
                 source = Some(("-e".to_string(), src.into_bytes()));
             }
-            file => match std::fs::read(file) {
-                Ok(src) => source = Some((file.to_string(), src)),
-                Err(e) => die(&format!("garuby: {file}: {e}")),
-            },
+            Some("--") => options_done = true,
+            _ => {
+                if source.is_none() {
+                    let Some(file) = arg.to_str() else { die("garuby: the script's path is not UTF-8") };
+                    match std::fs::read(file) {
+                        Ok(src) => source = Some((file.to_string(), src)),
+                        Err(e) => die(&format!("garuby: {file}: {e}")),
+                    }
+                } else {
+                    script_args.push(arg.into_vec());
+                }
+                script_args.extend(args.by_ref().map(|a| a.into_vec()));
+            }
         }
     }
     let Some((file, src)) = source else { die(USAGE) };
@@ -65,6 +80,7 @@ fn main() {
     let run = move || {
         let out = Box::new(std::io::BufWriter::new(std::io::stdout()));
         let mut vm = vm::Vm::new(&prog, out);
+        vm.set_argv(&script_args);
         let r = vm.run_main(&file_name);
         if std::env::var("GARUBY_GC_STATS").is_ok_and(|v| v == "1") {
             let s = vm.gc_stats();

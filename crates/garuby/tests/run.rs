@@ -104,3 +104,32 @@ fn errors() {
         assert!(!ok && err.contains(msg), "{src}: {err}");
     }
 }
+
+/// What follows the script's path (or the -e source) is ARGV, options included; the options
+/// before it are garuby's.  The expected values are CRuby's.
+#[test]
+fn argv() {
+    let rb = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/argv.rb");
+    for (args, expected) in [
+        (vec![rb], "[]\n"),
+        (vec![rb, "a", "b c"], "[\"a\", \"b c\"]\n"),
+        (vec![rb, "--benchmark", "-f", "5", "x.nes"], "[\"--benchmark\", \"-f\", \"5\", \"x.nes\"]\n"),
+        (vec![rb, "--dump", "-e", "--"], "[\"--dump\", \"-e\", \"--\"]\n"),
+        (vec!["--", rb, "a"], "[\"a\"]\n"),
+        (vec![rb, "", "é"], "[\"\", \"é\"]\n"),
+    ] {
+        let (out, err, ok) = garuby(&args);
+        assert!(ok, "{args:?}: {err}");
+        assert_eq!(out, expected, "{args:?}");
+    }
+    for (args, expected) in [
+        (vec!["-e", "p ARGV", "a", "-b"], "[\"a\", \"-b\"]\n"),
+        (vec!["-e", "p ARGV", "--", "-b"], "[\"-b\"]\n"),
+        (vec!["-e", "p ARGV", "--", "--", "x"], "[\"--\", \"x\"]\n"),
+        (vec!["-e", "p ARGV.class, ARGV[0].class, ARGV.size", "1"], "Array\nString\n1\n"),
+    ] {
+        let (out, err, ok) = garuby(&args);
+        assert!(ok, "{args:?}: {err}");
+        assert_eq!(out, expected, "{args:?}");
+    }
+}

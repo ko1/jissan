@@ -1035,6 +1035,20 @@ fn const_get_in(vm: &Vm, c: ClassId, name: &str, inherit: bool, first: bool) -> 
 // --- helpers
 
 impl Vm<'_> {
+    /// Defines the constant ARGV: the script's arguments as Strings.
+    pub fn set_argv(&mut self, args: &[Vec<u8>]) {
+        // The Array is a root (a constant) before the first String is allocated.
+        let argv = self.new_array(Vec::new());
+        self.classes[ClassId::OBJECT.0 as usize].constants.insert(intern("ARGV"), argv);
+        for a in args {
+            let s = self.new_string(a.clone());
+            let argv = self.classes[ClassId::OBJECT.0 as usize].constants[&intern("ARGV")];
+            if let Body::Array(v) = &mut self.heap.get_mut(argv).body {
+                v.push(s);
+            }
+        }
+    }
+
     /// Argument `i` as a Rust string; a TypeError if it is not a String.
     pub(crate) fn str_arg(&self, a: &Args, i: usize) -> Result<String> {
         let v = self.arg(a, i);
