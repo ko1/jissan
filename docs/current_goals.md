@@ -25,6 +25,8 @@ lead が 3 つの候補（control frame stack / JIT なしで Optcarrot / builti
    - builtin: 方針は変えない。Optcarrot が要るものは「テストに要る最小限」として足す（lead の解釈。Optcarrot をそのテストとみなす）。範囲が大きくなりそうなら（Float・Regexp・IO の大半など）、足す前に user に相談する
 3. 言語の中核の残り（todo の「core-N の残り」）: 1 と 2 の合間に。`method_missing` は core-7 で作業中
 
+進み（2026-11-27）: 1 は済み（cfs、72135bb）。2 は済み（oc-3、26be0d1: `garuby bin/optcarrot --benchmark -f 180 examples/Lan_Master.nes` が何も手を入れずに checksum 59662）。残りは 3 と、各段の「残り」の項目
+
 2026-11-27 の user の決定（lead の質問への回答）:
 - control frame stack の設計（docs/frames.md）: builtin の呼び出しでもフレームを積む、深さの上限 10,000 フレーム（builtin も数える）、止める線は fib / tak +2 %・while +1 %、Integer#step は Fiber の段で prelude に移す —「提案どおりでよい」。Fiber の作り方は、user「ASTrust/saruby どうしてる？」→ lead「saruby は機械スタックを mmap して asm で切り替える（unsafe 23）。garuby は unsafe を prism だけにしているので同じ作りにできない」→ user「ゆるめましょう！　最小限、くらいにしましょう」→（lead が一度 saruby 式を第一案にした後）user「Rust の call をしない限り、Fiber 切り替えは VM のスタック切り替えになるから一切のマシン制御要らないって理論だよね」。→ lead「ブロックを呼ぶ builtin だけ Ruby で書き、`<=>` などの callback は Rust のまま」→ user「一般論として callback method を呼ぶと任意の Ruby が走るでしょう。…これらが Fiber.yield を呼ばない、というのはナイーブすぎる仮定」→ lead が 3 案（1. saruby 式の Fiber ごとの機械スタック / 2. Lua の `lua_callk` 式に builtin を再開できる形に / 3. Fiber ごとに OS のスレッド）を出し、user「まぁつまんなくはあるんだよね。『絶対に Rust からの VM 起動を許さない』と extreme を狙うのはアリ。だけど、ASTrust と比較しづらくなるから、いいかな。TODO に夢的選択肢としてかいておいて。で、1 でいきましょう。」
 決まり（2026-11-27）: **Fiber は 1 = saruby 式**。Fiber ごとに機械スタックと VM の列（フレームの列・レジスタの列）を持ち、切り替えでは両方を入れ替える。Rust の builtin がどこで VM を呼び直していても `Fiber.yield` できる。unsafe は専用のモジュールに閉じ込めて docs/unsafe.md に記録する（CLAUDE.md「安全性の指標」）。設計は control frame stack の agent が docs/frames.md の Fiber の節に書き、lead が確認してから実装する。「Rust から VM を起動しない」極端な作りは todo の夢の選択肢
