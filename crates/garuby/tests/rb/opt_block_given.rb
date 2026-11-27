@@ -28,3 +28,5 @@ module Kernel
   alias block_given? orig_block_given?
 end
 p m, m {}
+def kq = Kernel.block_given?
+p kq, kq {}
