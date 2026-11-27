@@ -1,11 +1,13 @@
 //! The interpreter.  It runs the linear code of code.rs.  A frame is `nregs` slots of the
 //! register stack, the slot of an SSA value being its id, then the environment; a callee's
-//! frame starts where the caller's ends.  One Ruby call is one call of `run` for now (no
-//! control frame stack).
+//! frame starts where the caller's ends.  The frames are also on the control frame stack
+//! (`Vm::frames`, docs/frames.md): a call from Ruby to Ruby (a method, a block) pushes a frame
+//! and `run` goes on in it, and its return pops it; Rust calling Ruby (a builtin) nests a `run`,
+//! whose first frame is marked `ENTRY`.
 //!
-//! An exception is the `Err` of a `Result`.  It leaves `run` unless the op that raised has a
-//! handler (`Code::handlers`): then the exception goes to the handler's register and control
-//! to its target.
+//! An exception is the `Err` of a `Result`.  `unwind` takes it through the frames: to the
+//! handler (`Code::handlers`) of the op that raised, or of the call op in a caller, which gets
+//! the exception in the handler's register; past an `ENTRY` frame it leaves `run`.
 //!
 //! A block given to a call is a `BlockRef` on `Vm::blocks` while the call runs (blocks do not
 //! outlive the call yet: no Proc).  Its environment is in the frame that made it, which is below
@@ -87,6 +89,8 @@ struct Frame {
     base: u32,
     /// While it waits for a call: the pc of the op after the call.
     pc: u32,
+    /// The register (of `regs`) that gets its value when it returns to a caller in the same `run`.
+    dst: u32,
     /// The block of the method (for `yield`).
     blk: Blk,
     /// In a block: its own handle (`break` leaves the call it was given to).
@@ -105,6 +109,9 @@ struct Frame {
 const ENTRY: u32 = 1;
 /// The frame is a method's or a lambda's: `return` in its blocks leaves it.
 const IS_HOME: u32 = 2;
+/// Its caller pushed its block (`blk`) on `Vm::blocks`: returning drops it, and `break` in the
+/// block leaves this frame.
+const PUSHED: u32 = 4;
 
 /// A builtin's receiver and arguments: in registers `at` and `at + 1 ..`.  They are roots, so a
 /// builtin reads them with `Vm::recv` / `Vm::arg` (again after anything that may collect).
@@ -349,7 +356,7 @@ impl<'p> Vm<'p> {
             let home = self.next_frame();
             // A `def` at the top level is private.
             self.default_visibility.push((home, DefaultVisibility::Of(Visibility::Private)));
-            self.frames.push(Frame { func: main, base: 0, pc: 0, blk: NO_BLOCK, own: NO_BLOCK, cref: 0, flags: ENTRY | IS_HOME, method: None, home });
+            self.frames.push(Frame { func: main, base: 0, pc: 0, dst: 0, blk: NO_BLOCK, own: NO_BLOCK, cref: 0, flags: ENTRY | IS_HOME, method: None, home });
             r = self.run();
             self.default_visibility.clear();
             if r.is_err() {
@@ -1079,41 +1086,51 @@ impl<'p> Vm<'p> {
         self.invoke(m, Args { at: top, argc: args.len(), blk, kw })
     }
 
-    /// Calls `m` on the receiver and arguments in registers `a.at ..`.
+    /// Pushes the frame of a call of the method `id` on the receiver and arguments in registers
+    /// `a.at ..`, its parameters laid out.  `dst` and `flags` are the frame's.  Inlined: a call
+    /// of it cost fib about 20 instructions a call.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn enter_func(&mut self, id: FuncId, owner: ClassId, mid: Sym, cref: Cref, a: Args, dst: u32, flags: u32) -> Result<()> {
+        let code = &self.prog.codes[id.0 as usize];
+        let frame = (code.nregs + code.nenv) as usize;
+        self.reserve(a.at + frame);
+        // The keyword arguments go to the last parameter of a method that takes them;
+        // to one that does not, they are a positional Hash.
+        let mut argc = a.argc;
+        let keywords = if code.kw && a.kw && argc > 0 {
+            argc -= 1;
+            self.regs[a.at + 1 + argc]
+        } else {
+            Value::UNDEF
+        };
+        let npos = code.nparams as usize - code.kw as usize;
+        let end = a.at + 1 + argc;
+        Self::check_arity(argc, code.nrequired, if code.rest { u32::MAX } else { npos as u32 })?;
+        // The registers past the arguments start nil: a value left by an earlier frame is
+        // no root.  This comes before the allocation of `*rest`, when the frame is a root.
+        // (More arguments than registers, for `*rest`: they are past the frame.)
+        self.regs[a.top().max(a.at + 1 + code.nparams as usize).min(a.at + frame)..a.at + frame].fill(Value::NIL);
+        if code.rest_or_post {
+            let given = self.regs[a.at + 1..end].to_vec();
+            self.lay_out_params(id, a.at, &given, keywords);
+        } else {
+            self.regs[end..a.at + 1 + npos].fill(Value::UNDEF);
+            if code.kw {
+                self.regs[a.at + 1 + npos] = keywords;
+            }
+        }
+        let home = self.next_frame();
+        self.push_frame(Frame { func: id, base: a.at as u32, pc: 0, dst, blk: a.blk, own: NO_BLOCK, cref, flags: flags | IS_HOME, method: (owner != NO_CLASS).then_some((owner, mid)), home })
+    }
+
+    /// Calls `m` on the receiver and arguments in registers `a.at ..`, from Rust (a method runs
+    /// in a `run` of its own).
     #[inline]
     fn invoke(&mut self, m: Method, a: Args) -> Result {
         match m {
             Method::Func(id, owner, mid, cref) => {
-                let code = &self.prog.codes[id.0 as usize];
-                let frame = (code.nregs + code.nenv) as usize;
-                self.reserve(a.at + frame);
-                // The keyword arguments go to the last parameter of a method that takes them;
-                // to one that does not, they are a positional Hash.
-                let mut argc = a.argc;
-                let keywords = if code.kw && a.kw && argc > 0 {
-                    argc -= 1;
-                    self.regs[a.at + 1 + argc]
-                } else {
-                    Value::UNDEF
-                };
-                let npos = code.nparams as usize - code.kw as usize;
-                let end = a.at + 1 + argc;
-                Self::check_arity(argc, code.nrequired, if code.rest { u32::MAX } else { npos as u32 })?;
-                // The registers past the arguments start nil: a value left by an earlier frame is
-                // no root.  This comes before the allocation of `*rest`, when the frame is a root.
-                // (More arguments than registers, for `*rest`: they are past the frame.)
-                self.regs[a.top().max(a.at + 1 + code.nparams as usize).min(a.at + frame)..a.at + frame].fill(Value::NIL);
-                if code.rest_or_post {
-                    let given = self.regs[a.at + 1..end].to_vec();
-                    self.lay_out_params(id, a.at, &given, keywords);
-                } else {
-                    self.regs[end..a.at + 1 + npos].fill(Value::UNDEF);
-                    if code.kw {
-                        self.regs[a.at + 1 + npos] = keywords;
-                    }
-                }
-                let home = self.next_frame();
-                self.push_frame(Frame { func: id, base: a.at as u32, pc: 0, blk: a.blk, own: NO_BLOCK, cref, flags: ENTRY | IS_HOME, method: (owner != NO_CLASS).then_some((owner, mid)), home })?;
+                self.enter_func(id, owner, mid, cref, a, 0, ENTRY)?;
                 self.run()
             }
             Method::Builtin(f, arity, owner, mid) => {
@@ -1206,8 +1223,31 @@ impl<'p> Vm<'p> {
     /// Calls the block `h`: missing arguments are nil, extra ones are dropped, and one Array
     /// given to a block of several parameters is its elements; a lambda checks them as a method.
     /// `blk` is the block given to the block (for its `&b`).
-    /// `kw`: the last argument is the Hash of keyword arguments.
+    /// `kw`: the last argument is the Hash of keyword arguments.  From Rust: the block runs in a
+    /// `run` of its own.
     fn invoke_block(&mut self, h: Blk, args: &[Value], kw: bool, blk: Blk, top: usize) -> Result {
+        match self.enter_block(h, args, kw, blk, top, 0, ENTRY)? {
+            Some(v) => Ok(v),
+            None => self.run(),
+        }
+    }
+
+    /// `yield` from the interpreter, into register `dst`: true if it pushed the block's frame.
+    #[inline]
+    fn yield_op(&mut self, h: Blk, args: &[Value], kw: bool, top: usize, dst: usize) -> Result<bool> {
+        match self.enter_block(h, args, kw, NO_BLOCK, top, dst as u32, 0)? {
+            Some(v) => {
+                self.regs[dst] = v;
+                Ok(false)
+            }
+            None => Ok(true),
+        }
+    }
+
+    /// Pushes the frame of a call of the block `h` at `top` (`dst` and `flags` are the frame's),
+    /// or calls it if it is `&:name` (its value).
+    #[allow(clippy::too_many_arguments)]
+    fn enter_block(&mut self, h: Blk, args: &[Value], kw: bool, blk: Blk, top: usize, dst: u32, flags: u32) -> Result<Option<Value>> {
         if h == NO_BLOCK {
             return err(ClassId::LOCAL_JUMP_ERROR, "no block given (yield)");
         }
@@ -1215,13 +1255,13 @@ impl<'p> Vm<'p> {
         if let Some(name) = br.sym {
             let Some((&recv, rest)) = args.split_first() else { return err(ClassId::ARGUMENT_ERROR, "no receiver given") };
             let rest = rest.to_vec();
-            return self.send(recv, name, &rest, top);
+            return self.send(recv, name, &rest, top).map(Some);
         }
         let prog = self.prog;
         let code = &prog.codes[br.func.0 as usize];
         if code.block_args_slow {
             self.block_args(h, args, kw, blk, top)?;
-            return self.run_block(h, br, top);
+            return self.push_block_frame(h, br, top, dst, flags).map(|()| None);
         }
         if br.lambda {
             Self::check_arity(args.len(), code.nrequired, if code.rest { u32::MAX } else { code.nparams })?;
@@ -1261,7 +1301,7 @@ impl<'p> Vm<'p> {
             self.sp = outer;
             self.regs[top + 1 + fixed] = arr;
         }
-        self.run_block(h, br, top)
+        self.push_block_frame(h, br, top, dst, flags).map(|()| None)
     }
 
     /// The arguments of a block whose parameters `invoke_block` does not lay out itself, in its
@@ -1316,12 +1356,11 @@ impl<'p> Vm<'p> {
         Ok(())
     }
 
-    /// Runs the block `h` (`br`) in the frame at `top`, which holds its arguments.
+    /// Pushes the frame of the block `h` (`br`) at `top`, which holds its arguments.
     #[inline]
-    fn run_block(&mut self, h: Blk, br: BlockRef, top: usize) -> Result {
-        let (home, flags) = if br.lambda { (self.next_frame(), ENTRY | IS_HOME) } else { (br.home, ENTRY) };
-        self.push_frame(Frame { func: br.func, base: top as u32, pc: 0, blk: br.outer, own: h, cref: br.cref, flags, method: br.method, home })?;
-        self.run()
+    fn push_block_frame(&mut self, h: Blk, br: BlockRef, top: usize, dst: u32, flags: u32) -> Result<()> {
+        let (home, flags) = if br.lambda { (self.next_frame(), flags | IS_HOME) } else { (br.home, flags) };
+        self.push_frame(Frame { func: br.func, base: top as u32, pc: 0, dst, blk: br.outer, own: h, cref: br.cref, flags, method: br.method, home })
     }
 
     /// `yield` from a builtin.
@@ -1398,10 +1437,11 @@ impl<'p> Vm<'p> {
 
     /// A call from the frame at `base` (its environment at `env`, its first free slot `top`) of
     /// `m` on `recv`, with the arguments in the frame's registers `args`, and the block literal
-    /// `block` or else the block `pass`.
+    /// `block` or else the block `pass`; its value goes to register `dst`.  A method's frame is
+    /// pushed (true: `run` continues in it); anything else is called here.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    fn call_site(&mut self, m: Method, recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, splat: bool, kw: bool) -> Result {
+    fn call_site(&mut self, m: Method, recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: bool, kw: bool) -> Result<bool> {
         let (blk, pushed) = match block {
             SiteBlock::Literal(func, env) => {
                 let fr = self.cur();
@@ -1416,31 +1456,46 @@ impl<'p> Vm<'p> {
             SiteBlock::None => (pass, false),
         };
         // The receiver and the arguments go to the callee's frame (a builtin's `Args`).
-        let v = if splat {
-            self.invoke_splat(m, recv, self.regs[base + args[0].index()], blk, kw, top)
+        let a = if splat {
+            self.splat_args(recv, self.regs[base + args[0].index()], blk, kw, top)
         } else {
             self.reserve(top + 1 + args.len());
             for (i, a) in args.iter().enumerate() {
                 self.regs[top + 1 + i] = self.regs[base + a.index()];
             }
             self.regs[top] = recv;
-            self.invoke(m, Args { at: top, argc: args.len(), blk, kw })
+            Args { at: top, argc: args.len(), blk, kw }
         };
-        if !pushed {
-            return v;
+        if let Method::Func(id, owner, mid, cref) = m {
+            let r = self.enter_func(id, owner, mid, cref, a, dst as u32, if pushed { PUSHED } else { 0 });
+            if r.is_err() && pushed {
+                self.blocks.truncate(blk as usize);
+            }
+            r?;
+            return Ok(true);
         }
+        let v = self.invoke(m, a);
+        let v = if pushed { self.after_block_call(v, blk) } else { v };
+        self.regs[dst] = v?;
+        Ok(false)
+    }
+
+    /// After a call that was given the block `blk` it pushed: drops the block; `break` in it is
+    /// the value of the call.
+    #[cold]
+    #[inline(never)]
+    fn after_block_call(&mut self, v: Result, blk: Blk) -> Result {
         self.blocks.truncate(blk as usize);
-        // `break` in the block: the value of this call.
         match v {
             Err(e) if e.jump.is_some_and(|j| j.is_break && j.tag == blk as usize) => Ok(e.jump.unwrap().value),
             v => v,
         }
     }
 
-    /// `f(*a)`: calls `m` with the elements of the Array `arr` as the arguments (an empty `**h`
+    /// `f(*a)`: puts the elements of the Array `arr` as the arguments at `top` (an empty `**h`
     /// passes nothing).  Not inlined into `call_site`: it cost fib instructions a call.
     #[inline(never)]
-    fn invoke_splat(&mut self, m: Method, recv: Value, arr: Value, blk: Blk, kw: bool, top: usize) -> Result {
+    fn splat_args(&mut self, recv: Value, arr: Value, blk: Blk, kw: bool, top: usize) -> Args {
         let elems = self.array(arr).expect("a splat that is not an Array");
         let mut n = elems.len();
         let mut kw = kw && n > 0;
@@ -1452,20 +1507,21 @@ impl<'p> Vm<'p> {
         let elems = self.array(arr).unwrap()[..n].to_vec();
         self.regs[top + 1..top + 1 + n].copy_from_slice(&elems);
         self.regs[top] = recv;
-        self.invoke(m, Args { at: top, argc: n, blk, kw })
+        Args { at: top, argc: n, blk, kw }
     }
 
-    /// `yield *a`: the elements of the Array `arr` are the arguments (an empty `**h` passes nothing).
+    /// `yield *a` into register `dst`: the elements of the Array `arr` are the arguments (an
+    /// empty `**h` passes nothing).
     #[cold]
     #[inline(never)]
-    fn invoke_block_splat(&mut self, arr: Value, kw: bool, blk: Blk, top: usize) -> Result {
+    fn yield_splat(&mut self, arr: Value, kw: bool, blk: Blk, top: usize, dst: usize) -> Result<bool> {
         let mut argv = self.array(arr).expect("a splat that is not an Array").clone();
         let mut kw = kw && !argv.is_empty();
         if kw && self.hash(*argv.last().unwrap()).is_some_and(|h| h.is_empty()) {
             argv.pop();
             kw = false;
         }
-        self.invoke_block(blk, &argv, kw, NO_BLOCK, top)
+        self.yield_op(blk, &argv, kw, top, dst)
     }
 
     /// `checkmatch` of an Array: an element matches `target` (registers of the frame at `base`).
@@ -1505,14 +1561,21 @@ impl<'p> Vm<'p> {
 
     #[inline]
     fn run_body(&mut self) -> Result {
-        let f = self.cur();
-        let (id, base) = (f.func, f.base as usize);
-        let code = &self.prog.codes[id.0 as usize];
-        let ops = &code.ops[..];
-        let env = base + code.nregs as usize;
-        let top = env + code.nenv as usize;
-        self.sp = top;
-        let mut pc = 0usize;
+        let prog = self.prog;
+        let (mut id, mut base, mut pc, mut ops, mut env, mut top): (FuncId, usize, usize, &[Op], usize, usize);
+        // Continues the frame on top of `frames`.
+        macro_rules! reload {
+            () => {{
+                let f = self.cur();
+                (id, base, pc) = (f.func, f.base as usize, f.pc as usize);
+                let code = &prog.codes[id.0 as usize];
+                ops = &code.ops[..];
+                env = base + code.nregs as usize;
+                top = env + code.nenv as usize;
+                self.sp = top;
+            }};
+        }
+        reload!();
         macro_rules! reg {
             ($v:expr) => {
                 self.regs[base + $v as usize]
@@ -1551,8 +1614,12 @@ impl<'p> Vm<'p> {
                     continue;
                 }
                 Op::Return(v) => {
-                    self.frames.pop();
-                    return Ok(reg!(v));
+                    let x = reg!(v);
+                    if self.leave(x) {
+                        return Ok(x);
+                    }
+                    reload!();
+                    continue;
                 }
                 Op::Plus(d, a, b) => binop!(d, a, b, |x, y| x.fix_add(y)),
                 Op::Minus(d, a, b) => binop!(d, a, b, |x, y| x.fix_sub(y)),
@@ -1589,51 +1656,96 @@ impl<'p> Vm<'p> {
                 }
                 _ => {}
             }
-            if let Err(e) = self.slow_op(op, id, base, top, pc) {
-                match self.catch(e, id, pc - 1, base) {
-                    Ok(handler) => pc = handler,
-                    Err(r) => {
-                        self.frames.pop();
-                        return r;
-                    }
-                }
+            match self.slow_op(op, id, base, top, pc) {
+                Ok(false) => {}
+                Ok(true) => reload!(),
+                Err(e) => match self.unwind(e) {
+                    Ok(()) => reload!(),
+                    Err(r) => return r,
+                },
             }
         }
     }
 
-    /// An exception out of the op at `pc`: the pc of its handler (the exception is in the
-    /// handler's register), or what the function returns.
+    /// Pops the frame running, which returns `x`: true if it was entered from Rust (`run`
+    /// returns `x`), else `x` goes to its caller's register.
+    #[inline]
+    fn leave(&mut self, x: Value) -> bool {
+        let f = self.frames.pop().expect("no frame");
+        if f.flags & (ENTRY | PUSHED) != 0 {
+            return self.leave_rare(f, x);
+        }
+        self.regs[f.dst as usize] = x;
+        false
+    }
+
     #[cold]
     #[inline(never)]
-    fn catch(&mut self, mut e: Box<RubyError>, id: FuncId, pc: usize, base: usize) -> std::result::Result<usize, Result> {
-        let code = &self.prog.codes[id.0 as usize];
-        let fr = *self.cur();
-        if e.jump.is_none() {
-            // The line of the builtins it came through, and this frame unless it is there from
-            // before (an exception rescued here and raised again keeps its first line).
-            let at = Some((code.file, code.lines[pc]));
-            for p in e.backtrace.iter_mut().rev().take_while(|p| p.at.is_none()) {
-                p.at = at;
-            }
-            if !e.backtrace.iter().any(|p| p.base == base) {
-                e.backtrace.push(Place { label: self.frame_label(&fr), at, base });
-            }
+    fn leave_rare(&mut self, f: Frame, x: Value) -> bool {
+        if f.flags & PUSHED != 0 {
+            self.blocks.truncate(f.blk as usize);
         }
-        match code.handler(pc) {
-            Some(h) => {
+        if f.flags & ENTRY != 0 {
+            return true;
+        }
+        self.regs[f.dst as usize] = x;
+        false
+    }
+
+    /// An exception out of the op before the pc of the frame running: it goes to the handler of
+    /// that op (Ok: `run` continues there), else the frame is left and its caller's call op is
+    /// tried, and so on.  `return` and `break` (a `Jump`) stop at the frame they leave and give
+    /// its caller the value.  Err: what `run` returns, its `ENTRY` frame having been left.
+    #[cold]
+    #[inline(never)]
+    fn unwind(&mut self, mut e: Box<RubyError>) -> std::result::Result<(), Result> {
+        loop {
+            let fr = *self.cur();
+            let code = &self.prog.codes[fr.func.0 as usize];
+            let (pc, base) = (fr.pc as usize - 1, fr.base as usize);
+            if e.jump.is_none() {
+                // The line of the builtins it came through, and this frame unless it is there
+                // from before (an exception rescued here and raised again keeps its first line).
+                let at = Some((code.file, code.lines[pc]));
+                for p in e.backtrace.iter_mut().rev().take_while(|p| p.at.is_none()) {
+                    p.at = at;
+                }
+                if !e.backtrace.iter().any(|p| p.base == base) {
+                    e.backtrace.push(Place { label: self.frame_label(&fr), at, base });
+                }
+            }
+            if let Some(h) = code.handler(pc) {
                 let exc = self.exception_value(*e);
                 self.regs[base + h.exc as usize] = exc;
-                Ok(h.target as usize)
+                self.frames.last_mut().unwrap().pc = h.target;
+                return Ok(());
             }
-            // `return` in a block of this method, or in this lambda.
-            None if fr.flags & IS_HOME != 0 && e.jump.is_some_and(|j| !j.is_break && j.tag == fr.home as usize) => Err(Ok(e.jump.unwrap().value)),
-            None => Err(Err(e)),
+            self.frames.pop();
+            if fr.flags & PUSHED != 0 {
+                self.blocks.truncate(fr.blk as usize);
+            }
+            // `return` in a block of this method or in this lambda; `break` in its block.
+            let value = match e.jump {
+                Some(j) if !j.is_break && fr.flags & IS_HOME != 0 && j.tag == fr.home as usize => Some(j.value),
+                Some(j) if j.is_break && fr.flags & PUSHED != 0 && j.tag == fr.blk as usize => Some(j.value),
+                _ => None,
+            };
+            match value {
+                Some(v) if fr.flags & ENTRY != 0 => return Err(Ok(v)),
+                Some(v) => {
+                    self.regs[fr.dst as usize] = v;
+                    return Ok(());
+                }
+                None if fr.flags & ENTRY != 0 => return Err(Err(e)),
+                None => {}
+            }
         }
     }
 
-    /// The ops that `run` does not do itself: it writes the destination register.
+    /// The ops that `run` does not do itself: it writes the destination register, or pushes the
+    /// frame of a call (true: `run` continues in the frame on top).
     #[inline(never)]
-    fn slow_op(&mut self, op: Op, id: FuncId, base: usize, top: usize, pc: usize) -> Result<()> {
+    fn slow_op(&mut self, op: Op, id: FuncId, base: usize, top: usize, pc: usize) -> Result<bool> {
         // For the backtrace of what it calls, and the call's return.
         if let Some(f) = self.frames.last_mut() {
             f.pc = pc as u32;
@@ -1664,22 +1776,22 @@ impl<'p> Vm<'p> {
                 let s = prog.sites[site as usize];
                 let c = self.caches[site as usize];
                 let m = if c.serial == self.serial && c.class == class { c.method } else { self.send_miss(class, site, base) };
-                (d, self.call_site(m, r, s.args.get(pool), s.block, NO_BLOCK, base, top, s.splat, s.kw)?)
+                return self.call_site(m, r, s.args.get(pool), s.block, NO_BLOCK, base, top, base + d as usize, s.splat, s.kw);
             }
             Op::Super(d, site) => {
                 let s = prog.sites[site as usize];
                 let r = reg!(0);
                 let m = self.find_super(r, self.cur().method)?;
-                (d, self.call_site(m, r, s.args.get(pool), s.block, self.cur().blk, base, top, s.splat, s.kw)?)
+                return self.call_site(m, r, s.args.get(pool), s.block, self.cur().blk, base, top, base + d as usize, s.splat, s.kw);
             }
-            Op::InvokeBlock(d, start, _, kw, true) => (d, self.invoke_block_splat(reg!(pool[start as usize].0), kw, self.cur().blk, top)?),
+            Op::InvokeBlock(d, start, _, kw, true) => return self.yield_splat(reg!(pool[start as usize].0), kw, self.cur().blk, top, base + d as usize),
             Op::InvokeBlock(d, start, len, kw, false) => {
                 let mut argv = std::mem::take(&mut self.scratch);
                 argv.clear();
                 argv.extend(pool[start as usize..(start + len) as usize].iter().map(|a| reg!(a.0)));
-                let v = self.invoke_block(self.cur().blk, &argv, kw, NO_BLOCK, top);
+                let r = self.yield_op(self.cur().blk, &argv, kw, top, base + d as usize);
                 self.scratch = argv;
-                (d, v?)
+                return r;
             }
             Op::BlockGiven(d) => (d, Value::bool(self.cur().blk != NO_BLOCK)),
             Op::CheckMatch(d, t, p, kind) => (d, self.check_match(kind, base + t as usize, base + p as usize, top)?),
@@ -1710,7 +1822,7 @@ impl<'p> Vm<'p> {
                     _ => self.crefs[self.cur().cref as usize].0,
                 };
                 self.define_method(c, mid, Method::Func(func, c, mid, self.cur().cref), self.cur().home, matches!(op, Op::DefineSingletonMethod(..)));
-                return Ok(());
+                return Ok(false);
             }
             Op::DefineClass(d, superclass, def) => {
                 let def = prog.class_defs[def as usize];
@@ -1729,13 +1841,13 @@ impl<'p> Vm<'p> {
             Op::SetMethodAlias(new, old) => {
                 let c = self.crefs[self.cur().cref as usize].0;
                 self.alias_method(c, new, old)?;
-                return Ok(());
+                return Ok(false);
             }
             Op::UndefMethod(name) => {
                 let c = self.crefs[self.cur().cref as usize].0;
                 let Kind::Symbol(mid) = reg!(name).kind() else { unreachable!("undef of something that is not a Symbol") };
                 self.undef_method(c, mid)?;
-                return Ok(());
+                return Ok(false);
             }
             Op::SingletonClass(d, target, body) => {
                 let c = self.singleton_class(reg!(target))?;
@@ -1748,7 +1860,7 @@ impl<'p> Vm<'p> {
             Op::SetConstant(name, v) => {
                 let c = self.crefs[self.cur().cref as usize].0;
                 self.classes[c.0 as usize].constants.insert(name, reg!(v));
-                return Ok(());
+                return Ok(false);
             }
             Op::GetConstantFrom(d, scope, name) => {
                 let c = self.scope_class(reg!(scope))?;
@@ -1761,12 +1873,12 @@ impl<'p> Vm<'p> {
             Op::SetConstantIn(scope, name, v) => {
                 let c = self.scope_class(reg!(scope))?;
                 self.classes[c.0 as usize].constants.insert(name, reg!(v));
-                return Ok(());
+                return Ok(false);
             }
             Op::GetGlobal(d, name) => (d, self.globals.get(&name).copied().unwrap_or(Value::NIL)),
             Op::SetGlobal(name, v) => {
                 self.globals.insert(name, reg!(v));
-                return Ok(());
+                return Ok(false);
             }
             Op::NewString(d, i) => (d, self.new_string(prog.strings[i as usize].clone())),
             Op::ConcatStrings(d, start, len) => {
@@ -1849,12 +1961,12 @@ impl<'p> Vm<'p> {
             Op::GetInstanceVariable(d, name) => (d, self.get_ivar(reg!(0), name)),
             Op::SetInstanceVariable(name, v) => {
                 self.set_ivar(reg!(0), name, reg!(v))?;
-                return Ok(());
+                return Ok(false);
             }
             Op::GetClassVariable(d, name) => (d, self.get_cvar(self.cur().cref, name)?),
             Op::SetClassVariable(name, v) => {
                 self.set_cvar(self.cur().cref, name, reg!(v))?;
-                return Ok(());
+                return Ok(false);
             }
             Op::Raise(v) => return Err(self.error_from(reg!(v))),
             Op::Unreachable => unreachable!("{}: reached an unreachable op", code.name),
@@ -1863,7 +1975,7 @@ impl<'p> Vm<'p> {
             }
         };
         reg!(d) = v;
-        Ok(())
+        Ok(false)
     }
 
     /// `to_array` of the value in register `r`, not an Array: its `to_ary` if it has one that

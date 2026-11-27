@@ -1,0 +1,24 @@
+3000
+[SystemStackError, "stack level too deep"]
+10
+"bottom"
+[ArgumentError, "deep"]
+["x", 501]
+:broke
+:broken
+200
+:returned
+:ensure_on_return
+:from_each
+:ensure_on_break
+[:b, :after]
+9
+7
+42
+[1, 20, 30]
+300
+"in each 1"
+5
+:a
+[1, 2, [3, 4], 0]
+[1, 2, [], 3]
