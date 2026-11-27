@@ -34,6 +34,7 @@
   - 2026-11-27 11:1x JST: user「30分まわりっぱなしだけど意図的？」（STRESS の関門で `array_1124c.rb` が 120 秒の timeout まで回っていた）を受けて、timeout まで待つだけの既知の 6 本（STRESS は 7 本）を `tools/known-hangs.list` / `tools/known-hangs-stress.list` に入れ、Makefile の `SKIP_LIST` の既定にした（`make test SKIP_LIST=` で全部走る）。直したら行を消す
   - [x] （2026-11-27 20:32 JST 済み、user「まあいいよ」で rubyharness f5d95a2、ローカル commit のみ）`tools/run_specs.rb` が `*.tmp.rb` と `*_tmp_<pid>.rb` を集めない。**訂正**: 下で「別の実行が作った」と書いたのは違い、`toplevel_def_object_1103.rb` 自身が `__dir__` に書いて消すファイルで、並行する別の実行がそれを拾っていた。クラッシュした実行の残り（`syntax_check_warnings_tmp_*.rb` 7 本）もテストとして流れていた（計 8 本が外れるので、PASS の数は前後で比べるとき注意）。`t/hand` に残っている `argf_*` / `io_tmp_*` / `rp_tmp_*` は `.rb` でないので集まらない（消していない）
   - 2026-11-27 11:16 JST（core-5 のマージ後の関門）: `make test` の通常の実行が、集計の前に rubyharness の `run_specs.rb:78` の `Errno::ENOENT` で落ちた。読もうとした `t/hand/toplevel_def_object_1103_w.tmp.rb` は corpus の外から現れた一時ファイルで、別の実行（同じ `t/` を共有する他の session か agent）が作って消したものとみられる（未確認）。いまも 1 つ残っているが、lead が作ったものではないので消していない。rubyharness の側で、一時ファイルを corpus の外に置くか、glob から外す必要がある（上流の harness の話なので user に報告）
+  - `uniprop_forms_1125p2.rb` の TIMEOUT（m13 の `--no-opt`、m14 の通常と `--no-opt` で 1 本）は garuby ではなく CRuby master の照合の実行が遅い（2026-11-27 lead が 1 回測って 102.9 s。garuby は 28 行目の RegularExpressionNode で 0 s で止まる）。Regexp が入って garuby がその先へ進むと、garuby の側も遅くなるか確かめる
   - 残り: ハングする既知のテストを `SKIP_LIST` に入れるか STRESS の timeout を縮める。ハングそのもの（再帰した Array の `puts` / `join`、大きい Range）を直す
 
 積み残しの課題。分類ごとに、優先度順（P1 が先）。
