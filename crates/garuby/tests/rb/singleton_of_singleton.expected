@@ -1,0 +1,16 @@
+#<Class:#<Class:B>>
+#<Class:#<Class:A>>
+#<Class:#<Class:Object>>
+true
+#<Class:#<Class:#<Class:B>>>
+#<Class:#<Class:#<Class:A>>>
+Class
+Class
+[#<Class:#<Class:B>>, #<Class:#<Class:A>>, #<Class:#<Class:Object>>, #<Class:#<Class:BasicObject>>]
+:deep
+:on_meta
+[:deep, :on_meta]
+true
+true
+1
+#<Class:Class>

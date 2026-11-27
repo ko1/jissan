@@ -667,7 +667,7 @@ impl<'p> Vm<'p> {
         match v.kind() {
             Kind::Class(c) => match self.classes[c.0 as usize].meta {
                 Some(m) => Ok(m),
-                None => err(ClassId::NOT_IMPLEMENTED_ERROR, "the singleton class of a singleton class is not implemented"),
+                None => Ok(self.meta_of_singleton(c)),
             },
             Kind::Nil => Ok(ClassId::NIL_CLASS),
             Kind::True => Ok(ClassId::TRUE_CLASS),
@@ -719,6 +719,24 @@ impl<'p> Vm<'p> {
         let name = format!("#<Class:{}>", self.class_name(c));
         self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: Some(c), ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
         self.classes[c.0 as usize].meta = Some(m);
+    }
+
+    /// The singleton class of the singleton class `c`, made on first use: its superclass is the
+    /// singleton class of `c`'s superclass (as CRuby's make_metaclass).
+    #[cold]
+    #[inline(never)]
+    fn meta_of_singleton(&mut self, c: ClassId) -> ClassId {
+        if let Some(m) = self.classes[c.0 as usize].meta {
+            return m;
+        }
+        let sup = match self.classes[c.0 as usize].superclass {
+            Some(s) => self.meta_of_singleton(s),
+            None => ClassId::CLASS,
+        };
+        self.add_meta(c);
+        let m = self.classes[c.0 as usize].meta.unwrap();
+        self.classes[m.0 as usize].superclass = Some(sup);
+        m
     }
 
     /// Sets the superclass of `c`'s singleton class.
