@@ -101,7 +101,14 @@ fn kernel(vm: &mut Vm) {
         };
         Err(vm.error_from(e))
     });
-    vm.def(kernel, "===", 1, |vm, a| equal(vm, &a));
+    // rb_equal: the same object, or `==` (Integer#=== does not call a redefined #==).
+    vm.def(kernel, "===", 1, |vm, a| {
+        let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
+        if s == o || (s.is_fixnum() && o.is_fixnum()) {
+            return Ok(Value::bool(s == o));
+        }
+        Ok(Value::bool(vm.send(s, BinaryOp::Eq.sym(), &[o], a.top())?.truthy()))
+    });
     vm.def(kernel, "nil?", 0, |vm, a| Ok(Value::bool(vm.recv(&a) == Value::NIL)));
     vm.def(kernel, "class", 0, |vm, a| Ok(Value::class(vm.real_class(vm.class_of(vm.recv(&a))))));
     let is_a: Builtin = |vm, a| match vm.arg(&a, 0).kind() {
