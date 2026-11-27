@@ -11,6 +11,7 @@
   - 済み: 関門の回し方を CLAUDE.md に書いた（commit ごとは触った範囲、全体と STRESS はまとめて 1 回）
   - `JOBS=8` で 1 回測った（2026-11-27 05:47〜05:59 JST、2c286b2、load 21〜37、core-2 の agent と同時）: `make test` 4 分 02 秒、`make test STRESS=1` 8 分 20 秒。`JOBS=2` のときは 6.5〜15 分と 17〜26 分（別の時刻・別の負荷で、反復なし）。→ user 2026-11-27「並列度は他のセッションも走ってるから低く行きましょう」: `JOBS` は 2 のまま、上げて回さない
   - 2026-11-27 11:1x JST: user「30分まわりっぱなしだけど意図的？」（STRESS の関門で `array_1124c.rb` が 120 秒の timeout まで回っていた）を受けて、timeout まで待つだけの既知の 6 本（STRESS は 7 本）を `tools/known-hangs.list` / `tools/known-hangs-stress.list` に入れ、Makefile の `SKIP_LIST` の既定にした（`make test SKIP_LIST=` で全部走る）。直したら行を消す
+  - 2026-11-27 11:16 JST（core-5 のマージ後の関門）: `make test` の通常の実行が、集計の前に rubyharness の `run_specs.rb:78` の `Errno::ENOENT` で落ちた。読もうとした `t/hand/toplevel_def_object_1103_w.tmp.rb` は corpus の外から現れた一時ファイルで、別の実行（同じ `t/` を共有する他の session か agent）が作って消したものとみられる（未確認）。いまも 1 つ残っているが、lead が作ったものではないので消していない。rubyharness の側で、一時ファイルを corpus の外に置くか、glob から外す必要がある（上流の harness の話なので user に報告）
   - 残り: ハングする既知のテストを `SKIP_LIST` に入れるか STRESS の timeout を縮める。ハングそのもの（再帰した Array の `puts` / `join`、大きい Range）を直す
 
 積み残しの課題。分類ごとに、優先度順（P1 が先）。
