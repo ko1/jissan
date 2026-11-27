@@ -114,7 +114,7 @@ fn kernel(vm: &mut Vm) {
         vm.send_passing(vm.recv(&a), name, &args, &a)
     };
     vm.def(kernel, "send", -1, send);
-    vm.def(kernel, "__send__", -1, send);
+    vm.def(ClassId::BASIC_OBJECT, "__send__", -1, send);
     vm.def(kernel, "public_send", -1, |vm, a| {
         if a.argc == 0 {
             return err(ClassId::ARGUMENT_ERROR, "no method name given");
@@ -128,7 +128,7 @@ fn kernel(vm: &mut Vm) {
         }
     });
     // The default (BasicObject's in CRuby): the error of the call that found no method.
-    vm.def_private(kernel, "method_missing", -1, |vm, a| {
+    vm.def_private(ClassId::BASIC_OBJECT, "method_missing", -1, |vm, a| {
         if a.argc == 0 {
             return err(ClassId::ARGUMENT_ERROR, "no method name given");
         }
@@ -177,12 +177,12 @@ fn kernel(vm: &mut Vm) {
         Ok(vm.recv(&a))
     });
     // self is the receiver; `def` defines in its singleton class (its class for an Integer, ...).
-    vm.def(kernel, "instance_eval", -1, |vm, a| {
+    vm.def(ClassId::BASIC_OBJECT, "instance_eval", -1, |vm, a| {
         need_eval_block(&a)?;
         let (s, c) = eval_target(vm, &a);
         vm.yield_under(&a, s, c, &[s])
     });
-    vm.def(kernel, "instance_exec", -1, |vm, a| {
+    vm.def(ClassId::BASIC_OBJECT, "instance_exec", -1, |vm, a| {
         need_exec_block(&a)?;
         let (s, c) = eval_target(vm, &a);
         let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
@@ -289,17 +289,18 @@ fn kernel(vm: &mut Vm) {
         Ok(vm.recv(&a))
     });
 
-    let object = ClassId::OBJECT;
-    vm.def_private(object, "initialize", 0, |_, _| Ok(Value::NIL));
-    vm.def(object, "==", 1, |vm, a| equal(vm, &a));
-    vm.def(object, "equal?", 1, |vm, a| Ok(Value::bool(vm.recv(&a) == vm.arg(&a, 0))));
-    vm.def(object, "eql?", 1, |vm, a| Ok(Value::bool(vm.recv(&a) == vm.arg(&a, 0))));
-    vm.def(object, "!=", 1, |vm, a| {
+    // BasicObject's (CRuby's): what an instance of `class X < BasicObject` has.
+    let basic = ClassId::BASIC_OBJECT;
+    vm.def_private(basic, "initialize", 0, |_, _| Ok(Value::NIL));
+    vm.def(basic, "==", 1, |vm, a| equal(vm, &a));
+    vm.def(basic, "equal?", 1, |vm, a| Ok(Value::bool(vm.recv(&a) == vm.arg(&a, 0))));
+    vm.def(ClassId::KERNEL, "eql?", 1, |vm, a| Ok(Value::bool(vm.recv(&a) == vm.arg(&a, 0))));
+    vm.def(basic, "!=", 1, |vm, a| {
         let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
         let eq = vm.send(s, BinaryOp::Eq.sym(), &[o], a.top())?;
         Ok(Value::bool(!eq.truthy()))
     });
-    vm.def(object, "!", 0, |vm, a| Ok(Value::bool(!vm.recv(&a).truthy())));
+    vm.def(basic, "!", 0, |vm, a| Ok(Value::bool(!vm.recv(&a).truthy())));
 
     let nil = ClassId::NIL_CLASS;
     vm.def(nil, "to_s", 0, |vm, _| Ok(vm.new_string(Vec::new())));

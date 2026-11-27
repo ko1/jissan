@@ -968,7 +968,7 @@ impl<'p> Vm<'p> {
         self.ec.missing_reason = why;
         let mm = self.missing_sym;
         match self.lookup(self.class_of(recv), mm) {
-            Some(m) if mid != mm && !matches!(m, Method::Builtin(_, _, ClassId::KERNEL, s) if s == mm) => {
+            Some(m) if mid != mm && !matches!(m, Method::Builtin(_, _, ClassId::BASIC_OBJECT, s) if s == mm) => {
                 let mut argv = Vec::with_capacity(args.len() + 1);
                 argv.push(Value::symbol(mid));
                 argv.extend_from_slice(args);
