@@ -38,7 +38,7 @@ lead が 3 つの候補（control frame stack / JIT なしで Optcarrot / builti
 - 2026-11-26 の方針（todo「Ruby の機能」）: builtin は増やさず、コンパイラと VM の言語の中核を進める。順は `docs/coverage.md` の rubyharness の集計による。
 - 済み: `A::B`（306）、`def obj.x`（149）、`class << x`（59）（fde8655 / 1b807a3）、`&.`（37）、`defined?`（35）、`__FILE__`（31）、`alias`（27）（2c286b2）、ブロックのキーワード引数・`&b`（36）、`*rest` の後の必須引数（17）（845a1d1）、Splat（26）、ネストした多重代入・引数の分解（25）、クラス変数（22）、補間つき Symbol（20）、`...` の転送（12）（4a845e1）、`private` / `public`（17）、`def` の中の `def`（15）、`undef`（15）、`alias_method`（12）、ブロックの中の引数なし `super`（5）、Proc の中の `yield`（69be3eb）、`case ... in`（13）（1e98dda）、`$!` ほか core-1〜5 の残り（e5b92bc）
 - 2026-11-27 の coverage（docs/coverage.md）: 構文で止まるのは 32 ファイル。止まりどころの大半は範囲外の builtin（1158）と Regexp（399）・Float 系（376）
-- 後回し: Regexp と Float。runtime の側で、ASTrust を待つ（Float の値の表現、flonum だけは garuby が持つ）
+- 後回し: Regexp と Float。runtime の側で、ASTrust を待つ（Float の値の表現、flonum だけは garuby が持つ）。Float は 2026-11-27 に最小限を入れた。Regexp は user 2026-11-27「もうちょっと待とうか」「間に合わせるためにインチキ実装くらい作ろうか」: 本物は ASTrust を待ち、Optcarrot に要る分だけ間に合わせを作る（ASTrust のものが来たら置き換える）
 
 ## 低い優先度で続けるもの
 
