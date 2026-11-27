@@ -519,14 +519,19 @@ impl<'p> Vm<'p> {
         r
     }
 
-    /// The constant `name` of `c` or its ancestors (Object's too if `c` is a module and
-    /// `object`).
-    fn const_in_ancestors(&self, c: ClassId, name: Sym, object: bool) -> Option<Value> {
+    /// The constant `name` of `c` or its ancestors (Object's too if `c` is a module).
+    fn const_in_ancestors(&self, c: ClassId, name: Sym) -> Option<Value> {
         let found = self.ancestors(c).into_iter().find_map(|a| self.classes[a.0 as usize].constants.get(&name).copied());
-        if found.is_none() && object && self.classes[c.0 as usize].is_module {
+        if found.is_none() && self.classes[c.0 as usize].is_module {
             return self.classes[ClassId::OBJECT.0 as usize].constants.get(&name).copied();
         }
         found
+    }
+
+    /// `c::name`: the constant of `c` or its ancestors up to Object, past it only if `c` is
+    /// Object (CRuby's `exclude`: no top-level constant through `A::B`).
+    fn const_from(&self, c: ClassId, name: Sym) -> Option<Value> {
+        self.ancestors(c).into_iter().take_while(|&a| a != ClassId::OBJECT || c == ClassId::OBJECT).find_map(|a| self.classes[a.0 as usize].constants.get(&name).copied())
     }
 
     /// `name` in the scope `cref`: the classes around, innermost first, then the ancestors of
@@ -541,7 +546,7 @@ impl<'p> Vm<'p> {
             r = outer;
         }
         let head = self.crefs[cref as usize].0;
-        match self.const_in_ancestors(head, name, true) {
+        match self.const_in_ancestors(head, name) {
             Some(v) => Ok(v),
             None if head == ClassId::OBJECT => err(ClassId::NAME_ERROR, format!("uninitialized constant {}", name.name())),
             None => err(ClassId::NAME_ERROR, format!("uninitialized constant {}::{}", self.class_name(head), name.name())),
@@ -702,6 +707,10 @@ impl<'p> Vm<'p> {
         }
         self.put_visibility(c, mid, vis);
         self.serial += 1;
+        // The operator instructions check the visibility only when they send.
+        if c == ClassId::INTEGER && BinaryOp::from_sym(mid).is_some() {
+            self.integer_redefined = true;
+        }
         Ok(())
     }
 
@@ -932,11 +941,22 @@ impl<'p> Vm<'p> {
     /// The first of the ancestors of `c` that has `@@name`.
     fn cvar_owner(&self, c: ClassId, name: Sym) -> Option<ClassId> { self.ancestors(c).into_iter().find(|a| self.classes[a.0 as usize].cvars.iter().any(|(n, _)| *n == name)) }
 
+    /// `cvar_owner`, which must also be the last ancestor that has it: else it was set in a
+    /// subclass first and later in an ancestor, which "overtakes" it (CRuby's cvar_overtaken_check).
+    fn cvar_owner_checked(&self, c: ClassId, name: Sym) -> Result<Option<ClassId>> {
+        let mut has = self.ancestors(c).into_iter().filter(|a| self.classes[a.0 as usize].cvars.iter().any(|(n, _)| *n == name));
+        let Some(front) = has.next() else { return Ok(None) };
+        match has.last() {
+            Some(target) if target != front => err(ClassId::RUNTIME_ERROR, format!("class variable {} of {} is overtaken by {}", name.name(), self.class_name(front), self.class_name(target))),
+            _ => Ok(Some(front)),
+        }
+    }
+
     #[cold]
     #[inline(never)]
     fn get_cvar(&self, cref: Cref, name: Sym) -> Result {
         let c = self.cvar_base(cref)?;
-        match self.cvar_owner(c, name) {
+        match self.cvar_owner_checked(c, name)? {
             Some(o) => Ok(self.classes[o.0 as usize].cvars.iter().find(|(n, _)| *n == name).unwrap().1),
             None => err(ClassId::NAME_ERROR, format!("uninitialized class variable {} in {}", name.name(), self.class_name(c))),
         }
@@ -946,7 +966,7 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn set_cvar(&mut self, cref: Cref, name: Sym, v: Value) -> Result<()> {
         let c = self.cvar_base(cref)?;
-        let owner = self.cvar_owner(c, name).unwrap_or(c);
+        let owner = self.cvar_owner_checked(c, name)?.unwrap_or(c);
         let cvars = &mut self.classes[owner.0 as usize].cvars;
         match cvars.iter_mut().find(|(n, _)| *n == name) {
             Some(slot) => slot.1 = v,
@@ -970,6 +990,9 @@ impl<'p> Vm<'p> {
             None => self.alloc(Object::new(class, Body::Exception(ExceptionData { msg, backtrace, jump }))),
         }
     }
+
+    /// `$!`: the exception of the innermost `rescue` clause running, or nil.
+    pub(crate) fn errinfo(&self) -> Value { self.globals.get(&crate::compile::errinfo_sym()).copied().unwrap_or(Value::NIL) }
 
     /// What `raise v` raises: an exception object.
     pub(crate) fn error_from(&self, v: Value) -> Box<RubyError> {
@@ -1648,7 +1671,7 @@ impl<'p> Vm<'p> {
             }
             Op::GetConstantFrom(d, scope, name) => {
                 let c = self.scope_class(reg!(scope))?;
-                match self.const_in_ancestors(c, name, false) {
+                match self.const_from(c, name) {
                     Some(v) => (d, v),
                     None if c == ClassId::OBJECT => return err(ClassId::NAME_ERROR, format!("uninitialized constant {}", name.name())),
                     None => return err(ClassId::NAME_ERROR, format!("uninitialized constant {}::{}", self.class_name(c), name.name())),
@@ -1724,7 +1747,7 @@ impl<'p> Vm<'p> {
             }
             Op::ToArray(d, v) => {
                 let x = reg!(v);
-                if self.array(x).is_some() { (d, x) } else { (d, self.new_array(vec![x])) }
+                if self.array(x).is_some() { (d, x) } else { (d, self.to_ary(base + v as usize, top)?) }
             }
             Op::ArrayElement(d, v, i) => (d, self.array(reg!(v)).unwrap().get(i as usize).copied().unwrap_or(Value::NIL)),
             Op::ArrayRest(d, v, p) | Op::ArrayPost(d, v, p) => {
@@ -1762,6 +1785,26 @@ impl<'p> Vm<'p> {
         Ok(())
     }
 
+    /// `to_array` of the value in register `r`, not an Array: its `to_ary` if it has one that
+    /// gives an Array, else `[v]` (CRuby's rb_check_array_type).
+    #[cold]
+    #[inline(never)]
+    fn to_ary(&mut self, r: usize, top: usize) -> Result {
+        let x = self.regs[r];
+        let mid = intern("to_ary");
+        let Some(m) = self.lookup(self.class_of(x), mid) else { return Ok(self.new_array(vec![x])) };
+        let a = self.call(m, x, &[], NO_BLOCK, top)?;
+        let x = self.regs[r];
+        match a {
+            _ if self.array(a).is_some() => Ok(a),
+            _ if a == Value::NIL => Ok(self.new_array(vec![x])),
+            _ => {
+                let (c, g) = (self.class_name(self.real_class(self.class_of(x))).to_string(), crate::builtins::operand_name(self, a));
+                err(ClassId::TYPE_ERROR, format!("can't convert {c} into Array ({c}#to_ary gives {g})"))
+            }
+        }
+    }
+
     /// A binary operator the fast path of `run` did not take: Fixnums whose result is not a
     /// Fixnum, other receivers, or Integer's operators redefined.  The method is called.
     fn binary(&mut self, op: Op, a: u32, b: u32, base: usize, top: usize) -> Result {
@@ -1780,7 +1823,22 @@ impl<'p> Vm<'p> {
         }
         .sym();
         let (x, y) = (self.regs[base + a as usize], self.regs[base + b as usize]);
-        self.send(x, sym, &[y], top)
+        let Some((m, vis, owner)) = self.lookup_entry(self.class_of(x), sym) else { return self.no_method(x, sym, false) };
+        if vis != Visibility::Public {
+            self.check_operator_visibility(x, sym, vis, owner, self.regs[base])?;
+        }
+        self.call(m, x, &[y], NO_BLOCK, top)
+    }
+
+    /// A private or protected operator: callable on `self` (the receiver is compared, not the
+    /// source, which the instruction does not keep), or a protected one from its class.
+    #[cold]
+    #[inline(never)]
+    fn check_operator_visibility(&self, recv: Value, mid: Sym, vis: Visibility, owner: ClassId, self_v: Value) -> Result<()> {
+        if recv == self_v || (vis == Visibility::Protected && self.subclass_of(self.class_of(self_v), owner)) {
+            return Ok(());
+        }
+        self.visibility_error(recv, mid, vis)
     }
 
     // --- objects that builtins and the interpreter share

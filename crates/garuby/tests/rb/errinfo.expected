@@ -1,0 +1,37 @@
+top: nil
+in_rescue: #<RuntimeError: a>
+nested: #<ArgumentError: b>
+after_nested: #<RuntimeError: a>
+after: nil
+#<RuntimeError: m>
+after_modifier: nil
+#<RuntimeError: c>
+ensure: #<RuntimeError: d>
+outer: #<RuntimeError: d>
+ensure_no_exception: nil
+true
+g: #<RuntimeError: h>
+after_g: nil
+block: #<RuntimeError: i1>
+block: #<RuntimeError: i2>
+after_next: nil
+#<RuntimeError: brk>
+after_block_break: nil
+k: #<RuntimeError: k>
+#<RuntimeError: j>
+after_break: nil
+#<RuntimeError: n>
+after_return: nil
+#<RuntimeError: n2>
+after_return_from_block: nil
+retry: #<RuntimeError: retry1>
+retry: #<RuntimeError: retry2>
+after_retries: nil
+after_retry: nil
+#<RuntimeError: o>
+RuntimeError
+#<RuntimeError: q>
+after_inner_modifier: #<RuntimeError: p>
+ensure2: #<RuntimeError: r>
+raised_in_rescue: #<RuntimeError: u>
+end: nil

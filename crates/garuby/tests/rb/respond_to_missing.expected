@@ -1,0 +1,16 @@
+respond_to_missing?(:ghost_a, false)
+true
+respond_to_missing?(:other, false)
+false
+true
+respond_to_missing?(:hidden, false)
+false
+true
+respond_to_missing?(:ghost_b, true)
+true
+false
+false
+true
+false
+asked :deconstruct
+:no

@@ -1,0 +1,16 @@
+5
+nil
+nil
+nil
+[1, 2]
+nil
+ensure
+:in_ensure
+3
+6
+[1, 2, :redo, 3]
+3
+[:until, 2]
+[[1, 2], [2, 3]]
+[:block, 3]
+1..1

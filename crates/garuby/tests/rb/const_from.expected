@@ -1,0 +1,10 @@
+#<NameError: uninitialized constant String::Comparable>
+#<NameError: uninitialized constant Comparable::String>
+String
+#<NameError: uninitialized constant M::String>
+1
+nil
+"constant"
+"constant"
+2
+#<NameError: uninitialized constant Sub::Y>

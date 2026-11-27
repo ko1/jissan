@@ -1,0 +1,9 @@
+#<ArgumentError: no key is available>
+#<ArgumentError: no matchee is available>
+nil
+nil
+1
+#<ArgumentError: no matchee is available>
+"NoMatchingPatternKeyError"
+:b
+{a: 1}
