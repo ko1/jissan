@@ -1727,7 +1727,7 @@ impl<'p> Vm<'p> {
             }
             Op::ToArray(d, v) => {
                 let x = reg!(v);
-                if self.array(x).is_some() { (d, x) } else { (d, self.new_array(vec![x])) }
+                if self.array(x).is_some() { (d, x) } else { (d, self.to_ary(base + v as usize, top)?) }
             }
             Op::ArrayElement(d, v, i) => (d, self.array(reg!(v)).unwrap().get(i as usize).copied().unwrap_or(Value::NIL)),
             Op::ArrayRest(d, v, p) | Op::ArrayPost(d, v, p) => {
@@ -1763,6 +1763,26 @@ impl<'p> Vm<'p> {
         };
         reg!(d) = v;
         Ok(())
+    }
+
+    /// `to_array` of the value in register `r`, not an Array: its `to_ary` if it has one that
+    /// gives an Array, else `[v]` (CRuby's rb_check_array_type).
+    #[cold]
+    #[inline(never)]
+    fn to_ary(&mut self, r: usize, top: usize) -> Result {
+        let x = self.regs[r];
+        let mid = intern("to_ary");
+        let Some(m) = self.lookup(self.class_of(x), mid) else { return Ok(self.new_array(vec![x])) };
+        let a = self.call(m, x, &[], NO_BLOCK, top)?;
+        let x = self.regs[r];
+        match a {
+            _ if self.array(a).is_some() => Ok(a),
+            _ if a == Value::NIL => Ok(self.new_array(vec![x])),
+            _ => {
+                let (c, g) = (self.class_name(self.real_class(self.class_of(x))).to_string(), crate::builtins::operand_name(self, a));
+                err(ClassId::TYPE_ERROR, format!("can't convert {c} into Array ({c}#to_ary gives {g})"))
+            }
+        }
     }
 
     /// A binary operator the fast path of `run` did not take: Fixnums whose result is not a

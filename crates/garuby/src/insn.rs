@@ -193,7 +193,8 @@ pub enum Insn {
     SplatArray(Value, Value),
     /// A new Array of the elements of two Arrays.
     ConcatArray(Value, Value, Value),
-    /// The right side of a multiple assignment: `v` if it is an Array, else `[v]`.
+    /// The right side of a multiple assignment: `v` if it is an Array, else its `to_ary` (an Array),
+    /// or `[v]` if it has none (or it gives nil).
     ToArray(Value, Value),
     /// `arr[i]` (nil past the end) of an Array, for a multiple assignment.
     ArrayElement(Value, Value, u32),
@@ -366,7 +367,7 @@ impl Inst for Insn {
             _ => None,
         }
     }
-    fn can_raise(&self) -> bool { !matches!(self, Lit(..) | NilP(..) | Defined { .. } | GetGlobal(..) | SetGlobal(..) | SetConstant(..) | BlockGiven(_) | GetLocal(..) | SetLocal(..) | OuterEnv(_) | BlockProc(_) | ArgumentMissing(..) | NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | NewArray(..) | SplatArray(..) | ConcatArray(..) | ToArray(..) | ArrayElement(..) | ArrayRest(..) | ArrayPost(..)) }
+    fn can_raise(&self) -> bool { !matches!(self, Lit(..) | NilP(..) | Defined { .. } | GetGlobal(..) | SetGlobal(..) | SetConstant(..) | BlockGiven(_) | GetLocal(..) | SetLocal(..) | OuterEnv(_) | BlockProc(_) | ArgumentMissing(..) | NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | NewArray(..) | SplatArray(..) | ConcatArray(..) | ArrayElement(..) | ArrayRest(..) | ArrayPost(..)) }
     fn print(&self, pool: &[Value], f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Lit(d, v) => write!(f, "{d} = lit {}", v.literal_inspect()),
