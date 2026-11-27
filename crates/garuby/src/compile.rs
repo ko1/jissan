@@ -125,7 +125,7 @@ pub const SCRIPT: u32 = 1;
 /// Compiles the prelude and the script `file` into one program.  `opt`: with the `opt_*`
 /// instructions; without, every operator, `!` and `block_given?` is a `send` (the same program).
 pub fn compile(prelude: &ParseResult, script: &ParseResult, file: &str, opt: bool) -> std::result::Result<Program, (u32, CompileError)> {
-    let mut c = Compiler { pr: prelude, file: PRELUDE, opt, funcs: Vec::new(), ncaches: 0, envs: Vec::new(), strings: Vec::new(), method_params: Vec::new(), redo_in_file: false };
+    let mut c = Compiler { pr: prelude, file: PRELUDE, opt, funcs: Vec::new(), ncaches: 0, envs: Vec::new(), strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, pre_targets: HashMap::new() };
     let mut mains = Vec::new();
     for (i, pr) in [prelude, script].into_iter().enumerate() {
         c.pr = pr;
@@ -163,6 +163,9 @@ struct Compiler<'a> {
     method_params: Vec<Vec<Param<'a>>>,
     /// The file has a `redo` (a block's body gets a start to go back to only then).
     redo_in_file: bool,
+    /// The receivers and arguments (or constant scope) of the targets of a multiple assignment,
+    /// by node id: CRuby evaluates them before the value, left to right.
+    pre_targets: HashMap<u32, (Value, Vec<Value>)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -895,17 +898,59 @@ impl<'a> Compiler<'a> {
                 let arr = cx.ins(|d| Insn::ToArray(d, v));
                 self.destructure(cx, arr, lefts, rest.as_deref(), rights)?;
             }
-            Kind::CallTargetNode { receiver, name } => {
-                let recv = self.expr(cx, receiver)?;
-                self.send(cx, recv, intern(self.name(*name)), &[v], false, false, BlockArg::None);
+            Kind::CallTargetNode { name, .. } => {
+                let (recv, _) = self.target_operands(cx, t)?;
+                let fc = t.flags & pa::CALL_NODE_FLAGS_IGNORE_VISIBILITY != 0;
+                self.send_fc(cx, recv, intern(self.name(*name)), &[v], fc);
             }
-            Kind::IndexTargetNode { receiver, arguments, block: None } => {
-                let recv = self.expr(cx, receiver)?;
-                let mut args = self.args(cx, arguments.as_deref())?;
+            Kind::IndexTargetNode { block: None, .. } => {
+                let (recv, mut args) = self.target_operands(cx, t)?;
                 args.push(v);
-                self.send(cx, recv, intern("[]="), &args, false, false, BlockArg::None);
+                let fc = t.flags & pa::CALL_NODE_FLAGS_IGNORE_VISIBILITY != 0;
+                self.send_fc(cx, recv, intern("[]="), &args, fc);
+            }
+            Kind::ConstantTargetNode { name } => cx.push(Insn::SetConstant(intern(self.name(*name)), v)),
+            Kind::ConstantPathTargetNode { name: Some(name), .. } => {
+                let (scope, _) = self.target_operands(cx, t)?;
+                cx.push(Insn::SetConstantIn(scope, intern(self.name(*name)), v));
             }
             k => return self.unsupported(t, pa::kind_name(k)),
+        }
+        Ok(())
+    }
+
+    /// The receiver and arguments (the scope for `A::B`) of the target `t`: those `pre_evaluate`
+    /// evaluated, or evaluated now.
+    fn target_operands(&mut self, cx: &mut Cx<'a>, t: &'a Node) -> Result<(Value, Vec<Value>)> {
+        if let Some(ops) = self.pre_targets.remove(&t.id) {
+            return Ok(ops);
+        }
+        match &t.kind {
+            Kind::CallTargetNode { receiver, .. } => Ok((self.expr(cx, receiver)?, Vec::new())),
+            Kind::IndexTargetNode { receiver, arguments, .. } => {
+                let recv = self.expr(cx, receiver)?;
+                Ok((recv, self.args(cx, arguments.as_deref())?))
+            }
+            Kind::ConstantPathTargetNode { parent, .. } => Ok((self.constant_scope(cx, parent.as_deref())?, Vec::new())),
+            k => self.unsupported(t, pa::kind_name(k)),
+        }
+    }
+
+    /// Evaluates the operands of the targets of `lefts, *rest, rights = value`, nested ones too.
+    fn pre_evaluate(&mut self, cx: &mut Cx<'a>, lefts: &'a [Node], rest: Option<&'a Node>, rights: &'a [Node]) -> Result<()> {
+        let rest = match rest {
+            Some(Node { kind: Kind::SplatNode { expression: Some(t) }, .. }) => Some(&**t),
+            _ => None,
+        };
+        for t in lefts.iter().chain(rest).chain(rights) {
+            match &t.kind {
+                Kind::MultiTargetNode { lefts, rest, rights } => self.pre_evaluate(cx, lefts, rest.as_deref(), rights)?,
+                Kind::CallTargetNode { .. } | Kind::IndexTargetNode { .. } | Kind::ConstantPathTargetNode { .. } => {
+                    let ops = self.target_operands(cx, t)?;
+                    self.pre_targets.insert(t.id, ops);
+                }
+                _ => {}
+            }
         }
         Ok(())
     }
@@ -1129,6 +1174,7 @@ impl<'a> Compiler<'a> {
                 Ok(cx.ins(|dst| Insn::NewRange { dst, begin, end, exclusive }))
             }
             Kind::MultiWriteNode { lefts, rest, rights, value } => {
+                self.pre_evaluate(cx, lefts, rest.as_deref(), rights)?;
                 let v = self.expr(cx, value)?;
                 let arr = cx.ins(|d| Insn::ToArray(d, v));
                 self.destructure(cx, arr, lefts, rest.as_deref(), rights)?;
