@@ -2407,7 +2407,7 @@ impl<'p> Vm<'p> {
                 }
                 _ => {}
             }
-            match self.slow_op(op, &code, base, top, pc) {
+            match self.slow_op(&code, base, top, pc) {
                 Ok(false) => {}
                 Ok(true) => reload!(),
                 Err(e) => match self.unwind(e) {
@@ -2514,9 +2514,11 @@ impl<'p> Vm<'p> {
     }
 
     /// The ops that `run` does not do itself: it writes the destination register, or pushes the
-    /// frame of a call (true: `run` continues in the frame on top).
+    /// frame of a call (true: `run` continues in the frame on top).  The op is `code.ops[pc - 1]`,
+    /// read again here: an `Op` argument would make `run` keep each op in memory.
     #[inline(never)]
-    fn slow_op(&mut self, op: Op, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
+    fn slow_op(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
+        let op = code.ops[pc - 1];
         // For the backtrace of what it calls, and the call's return.
         if let Some(f) = self.ec.frames.last_mut() {
             f.pc = pc as u32;
