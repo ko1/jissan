@@ -1,9 +1,13 @@
 # TODO
 
 - **user 依頼（2026-11-27）** `[P1][L]`: 「builtin を増やさない方針の見直し 以外を全部やって」— lead の候補 3 つのうち、control frame stack と JIT なしで Optcarrot の 2 つ。`docs/current_goals.md` に順序と builtin の扱い（lead の解釈）を書いた
-  - [ ] Optcarrot で何が止まるかの調べ（コードに触らない）
-  - [ ] control frame stack（core-7 のマージの後に起動）
-  - [ ] Optcarrot を JIT なしで動かす
+  - [x] Optcarrot で何が止まるかの調べ（コードに触らない）: `docs/optcarrot.md`（oc-1、2026-11-27）。止まった理由 20 個（中核 2・builtin 14・Float 1・Regexp 2・IO 1）。Ruby の shim と避け方を入れた 1 ファイルで、garuby は `-f 180` を CRuby と同じ checksum 59662 で完走した
+  - [ ] control frame stack（core-7 のマージの後に起動）。Optcarrot の `PPU#run` が `Fiber` を使う（ブロックの入れ子の中から中断）ので、Fiber の土台になる形で
+  - [ ] Optcarrot を JIT なしで動かす。docs/optcarrot.md 4 節の分類で:
+    - [ ] builtin（user の判断なしで足す分、Optcarrot に要る最小限）: Integer の `& | ^ ~ << >> []`・`step`、Array の `fill`・`uniq!`（ブロック）・`slice!(s, n)`・`[]=(s, n, ary)`・`rotate!`・`pack("C*")`、String の `split`・`tr`・`bytes`・`sum`、Hash の `compare_by_identity`、Module の `const_get`、Object の `method`（Method オブジェクト）
+    - [ ] 中核: 定数への多重代入（ConstantTargetNode）、Fiber（上の control frame stack）
+    - [ ] user に相談中: Float（既定の起動でも palette 生成と fps の表示に要る）、File（`basename`・`extname`・`binread`）、`require` / `require_relative` の作り（コンパイラが全部を先にコンパイルする作りとの関係、docs/optcarrot.md 5 節）、ARGV
+    - Regexp は既定の起動では通らない（`--opt` と、コマンドラインの `-bf` 形の解析だけ。`config.rb:138`）
 
 - [x] **user 依頼（2026-11-27）** `[P1][S]`（済み 2026-11-27、core-4 のマージ 69be3eb の直後の commit）: 「うん、消していいよ」— feature `gc_at_safepoint`（safepoint で GC する比較用の変種）を消す。
   - 経緯: user「え、Gc safepoint じゃない実装にするんじゃなかった？」に、既定は割り当て時 GC で、feature は比較用の変種と答え、「比較をもうしないなら feature ごと消して関門からも外せる」と提案した返事
