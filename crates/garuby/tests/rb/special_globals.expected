@@ -1,5 +1,3 @@
-[:stdout, TypeError, "$stdout must have write method, Integer given"]
-[:stderr, TypeError, "$stderr must have write method, NilClass given"]
 [:rs, TypeError, "value of $/ must be String"]
 [:rs_nil, :ok]
 [:ofs, TypeError, "value of $, must be String"]

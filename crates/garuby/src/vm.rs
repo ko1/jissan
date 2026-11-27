@@ -1624,16 +1624,13 @@ impl<'p> Vm<'p> {
         Ok(())
     }
 
-    /// The type a special global takes (CRuby's setters: io.c, string.c, re.c, ruby.c).
+    /// The type a special global takes (CRuby's setters: string.c, re.c, ruby.c).  Not
+    /// `$stdout`'s "must have write method": garuby's `$stdout` is nil, `$stderr = $stdout` must work.
     fn check_special_global(&self, name: &str, v: Value) -> Result<()> {
         let is_string = || self.string_bytes(v).is_some();
         let what = || crate::builtins::operand_name(self, v);
         match name {
             "$$" | "$?" | "$FILENAME" | "$LOAD_PATH" | "$:" | "$-I" | "$LOADED_FEATURES" | "$\"" => err(ClassId::NAME_ERROR, format!("{name} is a read-only variable")),
-            "$stdout" | "$stderr" | "$>" if self.lookup(self.class_of(v), intern("write")).is_none() => {
-                let class = self.class_name(self.real_class(self.class_of(v)));
-                err(ClassId::TYPE_ERROR, format!("{name} must have write method, {class} given"))
-            }
             "$/" | "$-0" | "$," | "$\\" if v != Value::NIL && !is_string() => err(ClassId::TYPE_ERROR, format!("value of {name} must be String")),
             "$;" | "$-F" if v != Value::NIL && !is_string() && !matches!(v.kind(), Kind::Object(_) if matches!(self.heap.get(v).body, Body::Regexp(_))) => err(ClassId::TYPE_ERROR, format!("value of {name} must be String or Regexp")),
             "$0" | "$PROGRAM_NAME" if !is_string() => err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into String", what())),

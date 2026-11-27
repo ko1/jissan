@@ -5,8 +5,6 @@ def try(name)
 rescue => e
   p [name, e.class, e.message]
 end
-try(:stdout) { $stdout = 1 }
-try(:stderr) { $stderr = nil }
 try(:rs) { $/ = 3 }
 try(:rs_nil) { $/ = nil; $/ = "\n" }
 try(:ofs) { $, = 3 }
