@@ -1,0 +1,6 @@
+2
+[RuntimeError, "class variable @@x of B is overtaken by A"]
+[RuntimeError, "class variable @@x of B is overtaken by A"]
+2
+:m
+:m

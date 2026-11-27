@@ -941,11 +941,22 @@ impl<'p> Vm<'p> {
     /// The first of the ancestors of `c` that has `@@name`.
     fn cvar_owner(&self, c: ClassId, name: Sym) -> Option<ClassId> { self.ancestors(c).into_iter().find(|a| self.classes[a.0 as usize].cvars.iter().any(|(n, _)| *n == name)) }
 
+    /// `cvar_owner`, which must also be the last ancestor that has it: else it was set in a
+    /// subclass first and later in an ancestor, which "overtakes" it (CRuby's cvar_overtaken_check).
+    fn cvar_owner_checked(&self, c: ClassId, name: Sym) -> Result<Option<ClassId>> {
+        let mut has = self.ancestors(c).into_iter().filter(|a| self.classes[a.0 as usize].cvars.iter().any(|(n, _)| *n == name));
+        let Some(front) = has.next() else { return Ok(None) };
+        match has.last() {
+            Some(target) if target != front => err(ClassId::RUNTIME_ERROR, format!("class variable {} of {} is overtaken by {}", name.name(), self.class_name(front), self.class_name(target))),
+            _ => Ok(Some(front)),
+        }
+    }
+
     #[cold]
     #[inline(never)]
     fn get_cvar(&self, cref: Cref, name: Sym) -> Result {
         let c = self.cvar_base(cref)?;
-        match self.cvar_owner(c, name) {
+        match self.cvar_owner_checked(c, name)? {
             Some(o) => Ok(self.classes[o.0 as usize].cvars.iter().find(|(n, _)| *n == name).unwrap().1),
             None => err(ClassId::NAME_ERROR, format!("uninitialized class variable {} in {}", name.name(), self.class_name(c))),
         }
@@ -955,7 +966,7 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn set_cvar(&mut self, cref: Cref, name: Sym, v: Value) -> Result<()> {
         let c = self.cvar_base(cref)?;
-        let owner = self.cvar_owner(c, name).unwrap_or(c);
+        let owner = self.cvar_owner_checked(c, name)?.unwrap_or(c);
         let cvars = &mut self.classes[owner.0 as usize].cvars;
         match cvars.iter_mut().find(|(n, _)| *n == name) {
             Some(slot) => slot.1 = v,
