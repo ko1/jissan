@@ -49,16 +49,22 @@ collection**: objects move.
 
 ## The roots
 
-* the registers below `Vm::sp`: the frames (`run` sets `sp` to the end of the frame on top of
-  the control frame stack whenever it goes on in a frame, and a nested `run` puts it back when it
-  returns; docs/frames.md), and the receiver and arguments of a builtin (`invoke` sets `sp` to
-  their end while the builtin runs).  The control frame stack (`Vm::frames`) itself holds no
+* the registers below `sp` of the execution context running (`Vm::ec`, a `Ctx`: `regs`, `sp`,
+  `blocks`, `frames`, `roots`, `$!`): the frames (`run` sets `sp` to the end of the frame on top
+  of the control frame stack whenever it goes on in a frame, and a nested `run` puts it back
+  when it returns; docs/frames.md), and the receiver and arguments of a builtin (`invoke` sets
+  `sp` to their end while the builtin runs).  The control frame stack (`frames`) itself holds no
   heap values;
+* the same of every fiber that does not run (the contexts in `Vm::fibers`, fiber.rs): its
+  registers below its `sp`, its blocks, its roots, its `$!`; and of each fiber that has not ended
+  its Fiber object and its block (a Proc), and the values a switch is passing.  **The native
+  stack of a suspended fiber is not a root**: the rule below holds across a switch as across any
+  call, so Rust code suspended there uses no heap value it read before (docs/frames.md 8.3);
 * the object being allocated (`Collector::forward_fields`, ASTrust's `pending`): the values
   inside it are not in any register;
-* the `self` of each block on `Vm::blocks`;
+* the `self` and the environment of each block on the context's `blocks`;
 * constants, global variables, the instance variables of classes, the top-level `self`;
-* `Vm::roots`, where builtins keep values across calls.
+* the context's `roots` (`Vm::push_root`), where builtins keep values across calls.
 
 A frame's registers start nil (`Vm::invoke`, `Vm::invoke_block`, `run_main`; design.md 7.2),
 before anything in the frame's setup allocates (the Array of `*rest`): a register the frame has
@@ -70,15 +76,18 @@ if filling the registers costs too much).
 
 A **GC point** is any allocation (`vm.alloc`, `new_string`, `new_array`, `new_hash`,
 `hash_set` of a String key, ...) and anything that may reach one: a call (`vm.send`,
-`vm.yield_block`, `inspect` / `to_s` / `hash` / `eql?` of an arbitrary object, ...).
+`vm.yield_block`, `inspect` / `to_s` / `hash` / `eql?` of an arbitrary object, ...).  A call may
+also switch fibers (`Fiber.yield`, `resume`): other fibers run, allocate and collect before it
+returns.
 
 * A heap value held in a Rust local is **stale after a GC point**.  Values the code needs
   after one live in a root and are read again from it:
   * a builtin gets its receiver and arguments **in registers** (`Args`: `at`, `argc`): read them
     with `vm.recv(&a)` / `vm.arg(&a, i)` after each GC point (design.md 7.4's slots ABI); the
     frames of what it calls start after its arguments (`Args::top`);
-  * anything else goes on `Vm::roots` (`push_root`, then `root(i)`, `pop_root()` on every
-    path, the error path too).
+  * anything else goes on the context's roots (`push_root`, then `root(i)`, `pop_root()` on
+    every path, the error path too).  They are a stack along the Rust frames, so each fiber has
+    its own.
 * An argument of an allocation is safe: the values inside the object being allocated are
   forwarded by the collector (a `Vec` of elements passed to `new_array`).
 * Loop over a heap object by index and read the element (and the object, from its root) in
@@ -100,6 +109,8 @@ A **GC point** is any allocation (`vm.alloc`, `new_string`, `new_array`, `new_ha
   outside of the roots across one is stale at its next use.
 * The tests run every program of `tests/rb` three ways: as it is, with `GARUBY_GC_STRESS=1`, and
   with `GARUBY_GC_THRESHOLD_MIN=65536`; they are debug builds, so the GC count is checked.
+  `tests/rb/fiber_builtin.rb` suspends fibers inside builtins (their blocks and callbacks) while
+  the other side allocates.
 * `GARUBY_GC_STATS=1` prints the collections, the bytes allocated, the live bytes after the last
   collection and the objects at the end.
 
@@ -126,4 +137,6 @@ A **GC point** is any allocation (`vm.alloc`, `new_string`, `new_array`, `new_ha
 * External bytes (memory outside the heap that should make a collection due).
 * Liveness-based root maps (dead registers are roots).
 * A generational collector, write barriers.
+* Collecting a suspended fiber that nothing refers to (its Fiber object and block are roots
+  until it ends; docs/frames.md 8.7).
 * Whether this runtime is replaced by astrust's (saruby's) when that has precise moving GC.

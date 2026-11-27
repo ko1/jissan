@@ -59,3 +59,4 @@ saruby（Fiber 関係 23）から持ち込まなかったもの（docs/frames.md
 
 - `fiber_os.rs` の単体テスト（`cargo test -p garuby --lib fiber_os`）: 2 つのスタックの間の往復（新しいスタックの上で 1,000 段の再帰をして下のページに触れる）、drop したスタックの写像が pool から使い回されること、走っていないスタックからの切り替えと走っているスタックへの切り替えが panic になること。
 - Miri では流していない（naked asm と `mmap` は Miri の外）。
+- Fiber のテスト（`tests/rb/fiber*.rb`、`tests/error/fiber_*.rb`）と、切り替えの費用・メモリの値は docs/frames.md 8.7。safe な口の検査（`RUNNING` の thread-local の読み書き、`assert!` 3 つ）は切り替え 1 回ごとに走る。その費用だけを分けては測っていない（`fiber_os::switch` は `fiber_switch_raw` に inline されていて、`perf record` で `fiber_switch_raw` 全体が往復の 10 %）。

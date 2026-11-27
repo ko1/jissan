@@ -102,8 +102,13 @@ impl<'p> Host for Vm<'p> {
     fn fiber_main(&mut self) -> ! {
         self.fiber_reap();
         let me = self.fibers.cur;
-        let args = std::mem::take(&mut self.fibers.xfer);
-        let r = match self.call_proc_with(self.fibers.list[me].block, &args, false, NO_BLOCK, 0) {
+        debug_assert!(self.fibers.xfer_err.is_none(), "an exception passed to a fiber that has not run");
+        // Nothing that owns memory is left in this frame at the last switch: it never returns.
+        let r = {
+            let args = std::mem::take(&mut self.fibers.xfer);
+            self.call_proc_with(self.fibers.list[me].block, &args, false, NO_BLOCK, 0)
+        };
+        let r = match r {
             // `break` or `return` out of the block: there is nothing to leave.
             Err(e) if e.jump.is_some() => err(ClassId::LOCAL_JUMP_ERROR, e.msg),
             r => r,

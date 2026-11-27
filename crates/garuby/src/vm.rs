@@ -14,6 +14,10 @@
 //! on the register stack.  `break` and `return` out of a block are exceptions with a `Jump`:
 //! the call the block was given to, or the method the block is in, turns it into its value.
 //!
+//! The registers, the frames, the blocks and the roots are those of the execution context
+//! running (`Vm::ec`, a `Ctx`; "`Vm::frames`" and the like below are its fields).  A fiber has a
+//! context of its own, which a switch puts in `Vm::ec` (fiber.rs, docs/frames.md 8).
+//!
 //! Garbage collection (heap.rs, docs/gc.md): an allocation (`Vm::alloc`) collects when a
 //! collection is due, as in ASTro and ASTrust; every allocation and every call is a GC point.
 //! The roots are the registers below `Vm::sp` (the frames, and a builtin's arguments), the

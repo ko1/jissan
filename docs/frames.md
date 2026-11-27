@@ -4,7 +4,7 @@
 
 control frame stack は garuby の VM のもの（JISSAN / BASSAN には何も足さない。BASSAN の命令も変えない）。
 
-状態（2026-11-27）: 設計は lead / user が確認した（13 章。Fiber は 8 章の saruby 式に決まった。Fiber の実装はまだ）。実装は 12 章の段 1〜5 が済み（段 2 と 3 は 1 つの commit）。段 4 の builtin のフレームの費用は見積もりを超えたが、user の判断でそのまま（3.2、13 章の 6）。
+状態（2026-11-27）: 設計は lead / user が確認した（13 章。Fiber は 8 章の saruby 式に決まり、fiber-1 で実装した: 8.7）。実装は 12 章の段 1〜5 が済み（段 2 と 3 は 1 つの commit）。段 4 の builtin のフレームの費用は見積もりを超えたが、user の判断でそのまま（3.2、13 章の 6）。
 
 この文書の `CFrame` はコードでは `Frame`（`vm.rs`、旧 `Frame` を置き換えた）。
 
@@ -225,7 +225,7 @@ raise の時点の cfs から作れる。
 - `GARUBY_GC_STRESS=1` で、深い再帰・例外・`break`・`ensure`・builtin から block への入れ子を流して確かめる（各段の自前テスト）。
 - docs/gc.md は、`run` が `sp` を上げ下げする書き方（「the frames (`run` sets `sp` ...)」）を、設計が確認された後に直す。
 
-## 8. Fiber（今回は実装しない。決まった作り: saruby 式）
+## 8. Fiber（saruby 式。8.1〜8.6 は設計、8.7 が実装の記録）
 
 **決定（user 2026-11-27「1 でいきましょう」）**: saruby と同じく、Fiber ごとに**機械スタック**と **VM の列**（フレームの列・レジスタの列ほか）を持ち、切り替えでは両方を入れ替える。Rust の builtin がどこで VM を呼び直していても（`Integer#step` のブロックの中、`<=>`・`hash`・`to_s`・`initialize` のような callback の中でも）`Fiber.yield` できる。「Rust のフレームを挟まない」という仮定は置かない。
 
@@ -243,7 +243,7 @@ Optcarrot（docs/optcarrot.md #19）: `PPU#run` が `Fiber.new { main_loop }` �
 | `blocks`（積んだブロック） | Fiber ごと（呼び出しの出入りで push / truncate するので、Fiber 間で混ぜられない） | 同じく swap |
 | `roots`（builtin が呼び出しをまたいで持つ値） | Fiber ごと（`push_root` / `pop_root` は Rust のフレームの入れ子に沿った LIFO なので、別の機械スタックの builtin と混ぜると壊れる） | 同じく swap |
 | 機械スタックの範囲（SystemStackError の検査に使う） | Fiber ごと | 同じく swap |
-| `default_visibility`・`missing_reason`・`scratch` | 当面は `Vm` に 1 つ（クラス本体の途中や `method_missing` の途中で切り替わる場合だけ混ざる。実装の段で Fiber ごとに移すかを決める） | — |
+| `default_visibility`・`missing_reason`・`scratch` | 設計の時点では「当面は `Vm` に 1 つ、実装の段で決める」。決着は 8.7（`missing_reason` は Fiber ごと、ほかの 2 つは `Vm` のまま。`$!` と再帰の guard の表も Fiber ごと） | — |
 
 - 切り替える文脈は `Vm` の中の 1 つの構造体（CRuby の `rb_execution_context_t`、saruby の `Ctx` にあたる。名前は実装の段で決める）にまとめ、`Vm` の中の「いまの文脈」と Fiber の表の項目を swap する。いまの `Vm::regs` / `frames` / `blocks` / `sp` / `roots` をこの構造体に移すのは Fiber の段の最初の機械的な変更（builtin は `vm.recv(&a)` などを通すだけで、これらを直接触っていない: grep で確認）。
 - 各 Fiber のフレームの列の底は `ENTRY` のフレーム（Fiber の本体のブロック。Fiber の機械スタックの上の `fiber_main` が入れ子の `run` を始める）。
@@ -284,6 +284,8 @@ saruby の Fiber 関係は 23（fiber_os.rs 22、fiber.rs 1）。garuby の見�
 
 `unsafe` は Fiber の機械側のモジュールだけ。`vm.rs`・`builtins` などは `#![deny(unsafe_code)]`。
 
+実装の結果（fiber-1）: `fiber_os.rs` に操作 10（キーワード 11）。内訳は docs/unsafe.md。上の表との違い: libc の宣言の `unsafe extern` が 1 つ増え、`switch` の包みは safe な関数にした（`fiber.rs` に `unsafe` を置かないため。代わりに使い方を実行時に検査する: docs/unsafe.md 2.1）。
+
 ### 8.5 比べた候補（記録）
 
 | | saruby 式（決定） | (a) Fiber ごとに OS のスレッド | (b) VM の列だけ入れ替え（block を呼ぶ builtin を prelude に） |
@@ -299,6 +301,86 @@ saruby の Fiber 関係は 23（fiber_os.rs 22、fiber.rs 1）。garuby の見�
 lead の指示（2026-11-27）どおり、Fiber の作りが決まる前から、次の 2 つを壊さない形にした:
 1. フレームの列とレジスタの列を Fiber ごとに持てる形: `frames` / `regs` / `blocks` / `sp` / `roots` は `Vm` のフィールドで、インタプリタと builtin はそれらを `Vm` を通してだけ使う（静的な場所や Rust の局所変数に、フレームの列の中を指す参照を持たない）。`run` は毎回 `frames.last()` から読み直す（`reload!`）ので、`frames` を入れ替えれば別の Fiber の続きを走る。
 2. 入れ子の `run` の境目（`ENTRY`）を、機械スタックを分ける単位にできる形: Rust から Ruby に入る所は `invoke` / `invoke_block`（`enter_func` / `enter_block` に `ENTRY` を付けて `run`）の 2 つに集めた。Fiber の本体も、Fiber の機械スタックの上でこの道を通って始まる。
+
+### 8.7 実装（fiber-1、2026-11-27）
+
+コード: `vm.rs` の `Ctx` と `Vm::ec`、`fiber.rs`（意味論、safe）、`fiber_os.rs`（機械スタックと切り替え、`unsafe` はここだけ: docs/unsafe.md）。
+
+**文脈（`Ctx`）**: `regs`・`sp`・`blocks`・`frames`・`roots`・`native_base` / `native_limit`・`missing_reason`・`errinfo`（`$!`）・`walking` / `hash_recursed`（再帰した構造の guard）。走っている文脈は `Vm::ec`（`Vm` に埋め込んだ構造体で、`Box` ではない。`self.ec.regs` は `self.regs` と同じく `Vm` からの固定のオフセットなので、間接は増えない: 命令数は下の表）。走っていない Fiber の文脈は Fiber の表（`Vm::fibers`、添字 0 が root = スレッド自身のスタック）にあり、切り替えは `Vm::ec` と表の項目の `std::mem::replace` と、`fiber_os::switch`（機械スタック）。
+
+**Fiber ごとにしたもの・しなかったもの**（8.1 の表の最後の行の決着）:
+
+| 状態 | 置き場所 | 理由 |
+|---|---|---|
+| 再帰の guard のたどり中の表（rec-1 の thread-local `WALKING` と `HASH_RECURSED`） | `Ctx`（Fiber ごと） | 表は「いま `inspect` / `==` / `hash` / `join` の途中にいる Rust のフレーム」の列で、そのフレームは Fiber の機械スタックにある。共有だと、ある Fiber が `inspect` の途中で中断している Array を別の Fiber が `inspect` した時に再帰と誤認し（`[...]`）、pop の順も崩れる。`tests/rb/fiber_state.rb` が、移す前は落ちることを確かめた |
+| `missing_reason` | `Ctx`（Fiber ごと） | 「`method_missing` を呼んだ理由」を、ユーザの `method_missing` が `super` するまで覚えておく値。その間に任意の Ruby が走る（切り替わりうる）。CRuby も ec に持つ |
+| `$!`（`errinfo`） | `Ctx`（Fiber ごと）。`Vm::globals` から外した | CRuby は ec に持つ（Fiber ごと）。共有だと、`rescue` の途中で中断した Fiber の `$!` が resume した側に見え、引数なしの `raise` が別の Fiber の例外を投げ直す。`GetGlobal` / `SetGlobal` が名前を比べて `Ctx` を読む（ハッシュ表を引かなくなった） |
+| `default_visibility`（引数なしの `private` など） | `Vm` に 1 つのまま。項目に「積んだ Fiber」を足した | 値は「フレーム（home の serial）ごとの既定の可視性」で、CRuby では cref が持つ（Fiber ごとではない）。クラス本体の中で作った Fiber のブロックが `def` すると、クラス本体の `private` が効く（CRuby master で確かめた。Fiber ごとにすると効かなくなる）。直したのはクラス本体の終わりの後始末だけ: 「入った時の長さまで切り詰める」だと、別の Fiber で中断しているクラス本体の項目を消してしまうので、「このクラス本体が始まった後の serial で、この Fiber が積んだ項目」だけを消す |
+| `scratch`（`yield` の引数の作業用 `Vec`） | `Vm` に 1 つのまま | `take` して使い、終わったら戻す形なので、途中で別の Fiber（や入れ子の `yield`）が使っても壊れない（その間は空の `Vec` を新しく確保するだけ） |
+| `frame_serial`・inline cache・`redefined`・メソッド表・ヒープ | `Vm` に 1 つ | 全 Fiber で共有するもの |
+
+**Fiber の状態と規則**は CRuby の `cont.c` と同じ（`prev` / `resuming` / `yielding`、エラーの文言と判定の順）。入れたのは `Fiber.new`・`#resume`・`Fiber.yield`・`#alive?`・`#transfer`・`#raise`・`Fiber.current`。入れていない: `#kill`、`Fiber[]` / `#storage`、`blocking:`、scheduler、`#inspect` の CRuby の形、Enumerator（外部イテレータ）。
+
+**値の受け渡し**: `resume` / `yield` / `transfer` の引数とブロックの値は `Vm::fibers` の `xfer`（root）、投げる例外は `xfer_err` に置いてから切り替える（機械のレジスタでは渡さない）。Fiber の中で捕まえなかった例外は、そのまま（Fiber の中の backtrace のまま）`resume` した側の `Err` になる。ブロックの `break` と、メソッドの外へ出る `return` は LocalJumpError（CRuby と同じ）。
+
+**機械スタック**: 最初の `resume` で確保し、終わった次の切り替えの直後に（自分のスタックの上では返せないので、次に走る側が）pool に戻す。大きさは 16 MiB（`MAP_NORESERVE`、触れたページだけ実メモリ）+ ガード 1 ページ。入れ子の `run` は終わりの 1 MiB 手前で SystemStackError（main は 256 MB の 32 MiB 手前: 6 章）。Fiber の中の Ruby から Ruby の呼び出しは機械スタックを使わないので、release では多くの道で先に `MAX_FRAMES`（Fiber ごとに 10,000）に当たる。debug は入れ子 1 段が約 15 KB なので約 1,000 段で機械スタックの検査に当たる。
+
+**GC**: 設計（8.3）のとおり。root は走っている文脈に加えて、表の各文脈の `regs[..sp]`・`blocks`・`roots`・`errinfo` と、終わっていない Fiber の「Fiber のオブジェクト」と「ブロック（Proc）」、受け渡し中の値。中断中の機械スタックは見ない。**止める条件（中断中の機械スタックを root にしないと正しくならない経路）には当たらなかった**: `tests/rb/fiber_builtin.rb`（`Integer#step` / `times` / `upto`、`Array#each` / `map` / `sort`（ブロックと `<=>`）/ `index` / `include?` / `==` / `join` / `inspect`、`Hash` の `hash` / `eql?` / `each` / `inspect`、補間の `to_s`、`initialize`、`method_missing`、`Proc#call`、prelude の Enumerable の中から `Fiber.yield` し、resume した側が割り当てる）が `GARUBY_GC_STRESS=1` の debug ビルド（古い参照の検査つき）で 19,156 回の GC を通る。検査が効いていることは、表の文脈を root から外すと同じテストが「a stale reference」で落ちることで確かめた。
+
+**回収していないもの**: 終わっていない Fiber は、どこからも参照されなくなっても回収しない（表が Fiber のオブジェクトを root にしている）。その機械スタック（仮想 16 MiB、実メモリは触れた分）と文脈は `run_main` の終わりまで残る。終わった Fiber は機械スタックと文脈を返し、表の項目だけが残る（添字を使い回していない。下の表の RSS からの見積もりで 1 本あたり約 360 バイト）。回収するには「Fiber のオブジェクトが生きている時だけ、その文脈を root として走査する」ephemeron 風の繰り返しが collector に要る（todo）。
+
+測ったもの（開発機、release、2026-11-27。時間は負荷のある開発機なので命令数を主に）:
+
+| | 値 |
+|---|---|
+| resume + `Fiber.yield` の 1 往復（`f.resume` を 100 万回のループから、同じループで `f.alive?` を呼ぶものを引いた差。各 3 回） | garuby 1,485 命令・約 550〜565 cycles、CRuby master 1,028 命令・約 285〜305 cycles |
+| うち Fiber のコード（`perf record` の `fiber_*`・builtin の閉包・`switch_stack` の割合 28.4 %、1 回） | 約 570 命令（切り替え 2 回分）。残りは Fiber の中のループと、定数 `Fiber` の検索（inline cache が無く、毎回 `ancestors` の `Vec` を作る: 約 270 命令）、builtin の呼び出し 2 回 |
+| 中断中の Fiber を 10,000 / 30,000 本持つ（1 回ずつ） | 最大 RSS 139 MB / 404 MB（1 本あたり約 13 KB: レジスタの列 8 KB と機械スタックの触れたページ）。CRuby master は 10,000 本で 145 MB |
+| 終わった Fiber を 100,000 本（1 回） | 最大 RSS 41 MB（表の項目が残る分） |
+
+命令数（instructions:u、開発機、各 3 回の最小〜最大。fiber-1 の前は 1b17650）:
+
+| bench | 1b17650 | 段 1: `Ctx` にまとめる（919138b） | 段 3: Fiber（13ee842） | 段 4: Fiber ごとの状態（86e734d） |
+|---|---:|---:|---:|---:|
+| fib | 15,216,944,165〜946,286 | 15,216,942,539〜956,581 | 15,216,956,328〜961,999 | 15,194,429,517〜433,061（−0.15 %） |
+| while | 12,862,999,596〜3,005,034 | 12,863,002,137〜010,739 | 12,863,015,363〜018,410 | 12,862,997,115〜3,000,222 |
+| tak | 29,977,343,068〜345,458 | 29,977,342,494〜358,888 | 29,977,359,468〜360,208 | 29,931,540,714〜543,749（−0.15 %） |
+| gcd | 27,944,280,288〜283,762 | 27,944,279,010〜28,040,284,513 | 27,944,294,311〜299,480 | 27,939,131,559〜138,732 |
+
+（段 1 は同じ命令数。段 3 の +1.4 万は起動時のクラスと builtin の登録。段 4 の減りは `slow_op` の `GetGlobal` / `SetGlobal` に腕が増えたことによるコード配置の変化と見ているが、内訳は調べていない。段 1 の gcd の最大値 1 回だけ +0.34 % の外れ値があった（同じバイナリの残り 2 回は基準と同じ。原因は調べていない）。）
+
+往復の費用を測ったプログラム（scratch に置いて流した。`perf stat -e instructions:u,cycles:u`）:
+
+```ruby
+# sw_switch.rb: 1,000,000 round trips (resume + Fiber.yield)
+f = Fiber.new { while true; Fiber.yield; end }
+i = 0
+while i < 1_000_000
+  f.resume        # sw_none.rb: この行だけ f.alive? にしたもの
+  i += 1
+end
+```
+
+rubyharness（`make test`、86e734d の release、1 回。基準は同じ手順を 1b17650 のバイナリで 1 回）:
+
+| | PASS | FAIL | CRASH | WCRASH | TIMEOUT | REFTO |
+|---|---:|---:|---:|---:|---:|---:|
+| 1b17650 | 2,552 | 80,553 | 0 | 1 | 0 | 3 |
+| fiber-1（86e734d） | 2,611 | 80,494 | 0 | 1 | 0 | 3 |
+
+- PASS +59。harness は PASS した行の一覧を出さないので、別に t/hand と t/syntax の 2,267 ファイル（`tools/known-hangs.list` を除く）を両方のバイナリで流して stdout と終了コードを比べた: 違ったのは 8 ファイルで、すべて Fiber を使うもの（`builtin_subclass_proc_fiber`・`errinfo_restore_1122b`・`fiber_resume_multi_values`・`fiber_resume_transferring_1124`・`fiber_semantics_1121`・`fiber_stack_reuse_1120`・`fiber_switch_fpctl_1120`・`fiber_transfer_chain`）。t/cov は比べていない。
+- `tools/why.rb`（最初のエラーの集計、2,270 ファイル）: `ok` が 198 → 200。変わったのは「uninitialized constant Fiber」だった 9 ファイルだけ（次の理由に進んだ: `GC`・`Thread`・`Fiber#blocking?`・`Fiber.scheduler`・ブロックなしの `times` の Enumerator など）。
+- WCRASH の 1 つ（`range_huge_fixnum_walk_1125.rb`）は基準でも同じ（巨大な Range を 1 要素ずつ歩く。Fiber と関係しない）。
+- Fiber に触れる 64 ファイルを先に 1 つずつ流して、TIMEOUT と signal での終了が無いことを確かめた（PASS 6、残りは Regexp・Thread・`GC`・Enumerator など別の理由で DIFF）。
+
+Optcarrot（docs/optcarrot.md の #19）: 付録 A のまとめファイルに、Fiber の避け方を**入れずに**（`PPU#run` の `Fiber.new { main_loop }`・`resume`・`Fiber.yield` は元のまま）、ほかの避け方のうち #2・#4（Regexp）、#3（定数への多重代入）、#7（オプションを Hash で渡す）、#9（`method` の shim）、#18（ブロックなしの `step` だけ Array を返す shim。ブロックつきは builtin を呼ぶ）を入れて（#7 がまだ要るかは確かめていない。ほかの 5 つは、入れる前の garuby のエラーを見て足した。#1・#5・#6・#8・#10〜#17・#20 は入れずに動いた。うち #6 の `split` はコマンドラインの解析の中で、#7 のために通っていない）、garuby（release）の `-f 180` が `checksum: 59662`（CRuby master と同じ）。debug ビルドで `GARUBY_GC_STRESS=2000`（2,000 回の割り当てごとに GC、422 回）の `-f 40` も CRuby と同じ `checksum: 60838`。`341.step(589, 8) do … end` は builtin の `Integer#step` のままで、その中のブロックから `Fiber.yield` している。
+
+入れた shim（1 行目に `; ` でつないで差し込む。#3・#4 の書き換えは docs/optcarrot.md の表のとおり、#2 は 3 つのクラス / モジュールの本体を空行にして `OPTIONS = []` を残す）:
+
+```ruby
+class Object; def method(name); o = self; lambda { |*a| o.__send__(name, *a) }; end; end
+class Integer; alias __step step; def step(lim, st = 1, &b); return __step(lim, st, &b) if b; res = []; i = self; while i <= lim; res << i; i += st; end; res; end; end
+```
 ## 9. deopt
 
 `CFrame` は `(func, pc, base)` とレジスタの組で、JIT のコードが side exit で interpreter のフレームを作り直す（design.md 9 の `DeoptPoint { resume_pc, live_values, frames }`）時は、レジスタに値を書いて `CFrame` を積み、`run` に入るだけになる。インライン化したメソッドのフレームを作り直すのは、複数の `CFrame` を積むこと。
@@ -369,6 +451,6 @@ lead の指示（2026-11-27）どおり、Fiber の作りが決まる前から�
 
 確かめていない:
 - 2.2 の見積もりの内訳（合計の命令数だけ測った）。時間（sp4 では測っていない）。
-- 8 章の Fiber の見込み全部（`unsafe` の数、切り替えの費用、中断中の機械スタックを root にしない前提が STRESS で破れないこと）。
+- （fiber-1 で確かめた: 8.7。）8 章の Fiber の見込みのうち残るもの: 切り替えの時間（sp4 では測っていない。開発機の命令数と cycles だけ）、中断中の機械スタックを root にしない前提は「通った経路だけ」の確認であること（8.3）、何からも参照されない中断中の Fiber の回収（していない）。
 - いまの garuby が prelude のメソッドの段を backtrace にどう出しているか（CRuby の `<internal:...>` と比べていない）。
 - `make test`（rubyharness の全体）。全部の段が終わってから 1 回だけ回す決まりで、まだ回していない。
