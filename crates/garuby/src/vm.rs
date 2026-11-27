@@ -26,7 +26,7 @@
 //! point.
 
 use crate::code::{ClassDef, Code, CodeRef, Op, SendSite, SiteBlock, code_ref};
-use crate::compile::{FuncInfo, Unit};
+use crate::compile::{CompileState, FuncInfo, Unit};
 use crate::heap::{Body, ExceptionData, Heap, Jump, Object, Place, ProcData};
 use crate::insn::{BLOCK_GIVEN, BinaryOp, CheckMatchType, DefinedType, FuncId, NOT, Sym, intern};
 use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
@@ -319,6 +319,10 @@ pub struct Vm<'p> {
     pub(crate) sigs: HashMap<u32, (String, u32)>,
     /// The source files, by `Code::file`.
     pub(crate) files: Vec<String>,
+    /// What the compilation of the next unit goes on from (require.rs).
+    pub(crate) compile: CompileState,
+    /// The features being loaded (their paths), innermost last: a `require` of one is circular.
+    pub(crate) loading: Vec<String>,
     /// The context running.
     pub(crate) ec: Ctx,
     /// The fibers: the contexts that do not run (fiber.rs).
@@ -355,7 +359,7 @@ pub struct Vm<'p> {
 
 impl<'p> Vm<'p> {
     /// A VM without code: `add_unit` adds the prelude's and the script's.
-    pub fn new(out: Box<dyn Write>) -> Self {
+    pub fn new(compile: CompileState, out: Box<dyn Write>) -> Self {
         let mut vm = Vm {
             units: Vec::new(),
             codes: Vec::new(),
@@ -365,6 +369,8 @@ impl<'p> Vm<'p> {
             strings: Vec::new(),
             sigs: HashMap::new(),
             files: Vec::new(),
+            compile,
+            loading: Vec::new(),
             ec: Ctx::default(),
             fibers: crate::fiber::Fibers::new(),
             heap: Heap::new(),
@@ -406,6 +412,7 @@ impl<'p> Vm<'p> {
         vm.classes[ClassId::OBJECT.0 as usize].includes.push(ClassId::KERNEL);
         vm.main = vm.alloc(Object::new(ClassId::OBJECT, Body::Plain));
         crate::builtins::define(&mut vm);
+        crate::require::define(&mut vm);
         vm.update_redefined();
         vm
     }
@@ -898,6 +905,12 @@ impl<'p> Vm<'p> {
     /// `Kernel#block_given?`: the Ruby frame nearest below the builtin running was given a block
     /// (in a block, its method was; CRuby's rb_f_block_given_p).
     pub(crate) fn caller_block_given(&self) -> bool { self.ec.frames.iter().rev().skip(1).find(|f| f.flags & BUILTIN == 0).is_some_and(|f| f.blk != NO_BLOCK) }
+
+    /// The source file (`Vm::files`) of the Ruby frame nearest below the builtin running.
+    pub(crate) fn caller_file(&self) -> Option<u32> { self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map(|f| self.codes[f.func.0 as usize].file) }
+
+    pub(crate) fn global(&self, name: Sym) -> Value { self.globals.get(&name).copied().unwrap_or(Value::NIL) }
+    pub(crate) fn set_global(&mut self, name: Sym, v: Value) { self.globals.insert(name, v); }
 
     /// The home of the frame that called the builtin running (a block's is its method's).
     pub(crate) fn caller_home(&self) -> u64 { self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(0, |f| f.home) }

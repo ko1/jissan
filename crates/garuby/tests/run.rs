@@ -71,7 +71,8 @@ fn run_programs(env: &[(&str, &str)]) {
 }
 
 /// tests/error/*.rb end with an exception nothing rescues: stderr must be CRuby's
-/// (`cd tests/error && ruby --disable-error_highlight x.rb 2> x.expected`).
+/// (`cd tests/error && ruby --disable-error_highlight x.rb 2> x.expected`), the directory
+/// tests/error left out (the absolute paths of required files: `sed "s|$(realpath .)/||g"`).
 /// With and without the `opt_*` instructions.
 #[test]
 fn uncaught_exceptions() {
@@ -82,6 +83,7 @@ fn uncaught_exceptions() {
 
 fn uncaught_exceptions_with(no_opt: &str) {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/error");
+    let real = format!("{}/", std::fs::canonicalize(dir).unwrap().display());
     let mut n = 0;
     for e in std::fs::read_dir(dir).unwrap() {
         let path = e.unwrap().path();
@@ -90,7 +92,7 @@ fn uncaught_exceptions_with(no_opt: &str) {
             let name = path.file_name().unwrap().to_str().unwrap();
             let o = output(Command::new(env!("CARGO_BIN_EXE_garuby")).arg(name).current_dir(dir).env("GARUBY_NO_OPT", no_opt));
             assert!(!o.status.success(), "{name} succeeded");
-            assert_eq!(String::from_utf8(o.stderr).unwrap(), expected, "{name} (GARUBY_NO_OPT={no_opt})");
+            assert_eq!(String::from_utf8(o.stderr).unwrap().replace(&real, ""), expected, "{name} (GARUBY_NO_OPT={no_opt})");
             n += 1;
         }
     }
@@ -114,6 +116,16 @@ fn errors() {
         let (_, err, ok) = garuby(&["-e", src]);
         assert!(!ok && err.contains(msg), "{src}: {err}");
     }
+}
+
+/// A required file that garuby cannot compile yet ends the process as the script would, after
+/// what was printed (docs/require.md 8.1, 4).
+#[test]
+fn unsupported_in_a_required_file() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rb/require");
+    let o = output(Command::new(env!("CARGO_BIN_EXE_garuby")).args(["-e", "p 1; require_relative 'unsupported'; p 2"]).current_dir(dir));
+    let (out, err) = (String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap());
+    assert!(!o.status.success() && out == "1\n" && err.ends_with("/tests/rb/require/unsupported.rb:2: not supported yet: PostExecutionNode\n"), "{out}{err}");
 }
 
 /// What follows the script's path (or the -e source) is ARGV, options included; the options

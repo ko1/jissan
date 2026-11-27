@@ -1,0 +1,7 @@
+require/raises.rb:2:in 'block in Object#rr': in a block of a required file (ArgumentError)
+	from require/raises.rb:2:in 'Array#each'
+	from require/raises.rb:2:in 'Object#rr'
+	from require/raises.rb:5:in '<top (required)>'
+	from require_raises.rb:4:in 'Kernel#require_relative'
+	from require_raises.rb:4:in 'Object#go'
+	from require_raises.rb:6:in '<main>'

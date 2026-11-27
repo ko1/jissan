@@ -1,0 +1,186 @@
+//! `require`, `require_relative`, `load`: a file is read, parsed and compiled when it is
+//! required, into a unit of its own (compile.rs), whose top level runs in a nested `run`
+//! (docs/require.md).  `$LOADED_FEATURES` and `$LOAD_PATH` are Ruby Arrays (globals, so roots),
+//! read again at every `require` as CRuby does.  The standard library is the oracle's pure-Ruby
+//! one (its `rubylibdir`, last in `$LOAD_PATH`); an extension (`.so`) is a LoadError.
+
+use crate::compile::{TOP_REQUIRED, compile_unit};
+use crate::insn::intern;
+use crate::prism;
+use crate::value::{ClassId, Value};
+use crate::vm::{Args, Result, Vm, err};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+/// The features of `$LOADED_FEATURES` that CRuby (master, `--disable-gems`) has at boot without
+/// a directory: `require` of them is false.  (garuby has no RubyGems: what it loads at boot is not here.)
+const BOOT_FEATURES: [&str; 11] = ["enumerator.so", "monitor.so", "thread.rb", "fiber.so", "rational.so", "complex.so", "pathname.so", "ruby2_keywords.rb", "set.rb", "io/wait.rb", "io/wait.so"];
+
+/// The oracle's `rubylibdir` (build.rs), unless `GARUBY_RUBYLIBDIR` says otherwise (empty: none).
+fn rubylibdir() -> Option<String> {
+    let dir = std::env::var("GARUBY_RUBYLIBDIR").ok().or_else(|| option_env!("GARUBY_RUBYLIBDIR").map(str::to_string))?;
+    (!dir.is_empty()).then_some(dir)
+}
+
+pub fn define(vm: &mut Vm) {
+    let features = vm.new_array(Vec::new());
+    vm.set_global(intern("$LOADED_FEATURES"), features);
+    vm.set_global(intern("$\""), features);
+    for f in BOOT_FEATURES {
+        let s = vm.new_string(f.as_bytes().to_vec());
+        let features = vm.global(intern("$LOADED_FEATURES"));
+        vm.with_array(features, |a| a.push(s));
+    }
+    let path = vm.new_array(Vec::new());
+    vm.set_global(intern("$LOAD_PATH"), path);
+    vm.set_global(intern("$:"), path);
+    vm.set_global(intern("$-I"), path);
+    if let Some(dir) = rubylibdir() {
+        let s = vm.new_string(dir.into_bytes());
+        let path = vm.global(intern("$LOAD_PATH"));
+        vm.with_array(path, |a| a.push(s));
+    }
+    let kernel = ClassId::KERNEL;
+    vm.def_private(kernel, "require", 1, |vm, a| {
+        let name = path_arg(vm, &a)?;
+        require(vm, &name, None, a.top())
+    });
+    vm.def_private(kernel, "require_relative", 1, |vm, a| {
+        let name = path_arg(vm, &a)?;
+        let base = caller_dir(vm);
+        require(vm, &name, Some(base), a.top())
+    });
+    vm.def_private(kernel, "__dir__", 0, |vm, _| match vm.caller_file().map(|f| vm.files[f as usize].clone()) {
+        Some(f) if f == "-e" => Ok(vm.new_string(b".".to_vec())),
+        Some(f) if !f.starts_with('<') => {
+            let dir = caller_dir(vm);
+            Ok(vm.new_string(dir.into_os_string().into_encoded_bytes()))
+        }
+        _ => Ok(Value::NIL),
+    });
+}
+
+/// The path a `require` is given (a String; no `to_path` / `to_str` yet).
+fn path_arg(vm: &Vm, a: &Args) -> Result<String> {
+    let v = vm.arg(a, 0);
+    match vm.string_bytes(v) {
+        Some(b) => Ok(String::from_utf8_lossy(b).into_owned()),
+        None => err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into String", crate::builtins::operand_name(vm, v))),
+    }
+}
+
+/// The directory of the file of the Ruby code that called the builtin (CRuby: its real path);
+/// with `-e`, the current directory.
+fn caller_dir(vm: &Vm) -> PathBuf {
+    let file = vm.caller_file().map(|f| vm.files[f as usize].clone()).unwrap_or_default();
+    if file == "-e" || file.starts_with('<') {
+        return std::env::current_dir().unwrap_or_default();
+    }
+    let real = std::fs::canonicalize(&file).unwrap_or_else(|_| PathBuf::from(&file));
+    real.parent().map(Path::to_path_buf).unwrap_or_default()
+}
+
+/// The Strings of the global Array `name` (other elements are left out).
+fn string_list(vm: &Vm, name: &str) -> Vec<String> {
+    let v = vm.global(intern(name));
+    vm.array(v).map(|a| a.iter().filter_map(|&e| vm.string_bytes(e).map(|b| String::from_utf8_lossy(b).into_owned())).collect()).unwrap_or_default()
+}
+
+fn loaded(features: &[String], f: &str) -> bool { features.iter().any(|x| x == f) }
+
+/// What `require name` finds: a file to load, or that it is loaded (or being loaded).
+enum Found {
+    Loaded,
+    File(String),
+}
+
+/// As CRuby's `require`, for what garuby can load (`.rb` only): `name` with `.rb` added unless it
+/// has it, under `base` (`require_relative`), as a path (absolute, `./`, `../`), or in each
+/// directory of `$LOAD_PATH`.  A loaded feature of the name without a directory (`set.rb`, and
+/// `x.so` for `x` that has no `.rb`) counts as loaded.
+fn find(vm: &Vm, name: &str, base: Option<PathBuf>) -> Result<Found> {
+    let features = string_list(vm, "$LOADED_FEATURES");
+    let ext = Path::new(name).extension().and_then(|e| e.to_str());
+    let not_found = || err(ClassId::LOAD_ERROR, format!("cannot load such file -- {}", match &base {
+        Some(b) => b.join(name).to_string_lossy().into_owned(),
+        None => name.to_string(),
+    }));
+    let file = match ext {
+        Some("rb") => name.to_string(),
+        Some("so" | "o" | "dll" | "bundle" | "dylib") => return if base.is_none() && loaded(&features, name) { Ok(Found::Loaded) } else { not_found() },
+        _ => format!("{name}.rb"),
+    };
+    if base.is_none() && loaded(&features, &file) {
+        return Ok(Found::Loaded);
+    }
+    let candidates: Vec<PathBuf> = match &base {
+        Some(b) => vec![b.join(&file)],
+        None if Path::new(&file).is_absolute() || file.starts_with("./") || file.starts_with("../") => vec![PathBuf::from(&file)],
+        None => string_list(vm, "$LOAD_PATH").iter().map(|d| Path::new(d).join(&file)).collect(),
+    };
+    for c in candidates {
+        if c.is_file() {
+            let real = std::fs::canonicalize(&c).unwrap_or(c).to_string_lossy().into_owned();
+            if loaded(&features, &real) || vm.loading.contains(&real) {
+                return Ok(Found::Loaded);
+            }
+            return Ok(Found::File(real));
+        }
+    }
+    if base.is_none() && ext.is_none() && loaded(&features, &format!("{name}.so")) {
+        return Ok(Found::Loaded);
+    }
+    not_found()
+}
+
+/// `require` / `require_relative` (`base`): true if it loaded the file, false if it was loaded
+/// (or is being loaded: a circular require).  The feature is added after the file ran without
+/// an exception.  `top` is the first free register.
+fn require(vm: &mut Vm, name: &str, base: Option<PathBuf>, top: usize) -> Result {
+    let path = match find(vm, name, base)? {
+        Found::Loaded => return Ok(Value::FALSE),
+        Found::File(p) => p,
+    };
+    vm.loading.push(path.clone());
+    let r = load_file(vm, &path, top);
+    vm.loading.pop();
+    r?;
+    let s = vm.new_string(path.into_bytes());
+    let features = vm.global(intern("$LOADED_FEATURES"));
+    if vm.array(features).is_some() {
+        vm.with_array(features, |a| a.push(s));
+    }
+    Ok(Value::TRUE)
+}
+
+/// Reads, parses and compiles the file `path` and runs its top level.  Code garuby cannot compile
+/// yet ends the process, as in the script (docs/require.md 8.1, 4).
+#[cold]
+#[inline(never)]
+pub(crate) fn load_file(vm: &mut Vm, path: &str, top: usize) -> Result {
+    let src = match std::fs::read(path) {
+        Ok(s) => s,
+        Err(_) => return err(ClassId::LOAD_ERROR, format!("cannot load such file -- {path}")),
+    };
+    let opts = prism::ParseOpts { filepath: path.as_bytes(), line: 1, scopes: vec![], main_script: false, frozen_string_literal: 0, encoding: b"" };
+    let pr = prism::parse(&src, &opts);
+    if !pr.errors.is_empty() {
+        // `path:line: syntax errors found` and the lines, as CRuby's message.
+        let (_, msg, _) = prism::format_errors(&src, &opts, 1);
+        return err(ClassId::SYNTAX_ERROR, String::from_utf8_lossy(&msg).into_owned());
+    }
+    let file = vm.files.len() as u32;
+    let unit = match compile_unit(&mut vm.compile, &pr, file, path, TOP_REQUIRED) {
+        Ok(u) => u,
+        Err(e) => {
+            vm.out.flush().ok();
+            eprintln!("{path}:{}: {}", e.line, e.msg);
+            std::process::exit(1);
+        }
+    };
+    drop(pr);
+    // The code lives as long as the process, as the script's (docs/require.md 1.6).
+    let unit = Box::leak(Box::new(unit));
+    vm.add_unit(unit);
+    vm.run_toplevel(unit.main, top)
+}

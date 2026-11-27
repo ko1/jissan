@@ -1,0 +1,2 @@
+require_missing.rb:3:in 'Kernel#require_relative': cannot load such file -- require/no_such_file (LoadError)
+	from require_missing.rb:3:in '<main>'

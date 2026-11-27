@@ -287,3 +287,17 @@ GC できるには「`run` が持つ `ops` の借用を `self` から切り離�
 - **推奨: leak のまま**。`Rc` は呼び出しの多い 3 本で基準より 1〜2.5 %、leak より 4〜6 % 多い。`while`（呼び出しなし）の +11 % は参照数の増減では説明できない（ループの中で `reload!` は走らない）。`run_body` の局所に `Rc` を持つと drop の後始末のためにコードの形が変わったと見ているが、**逆アセンブルしていないので確かめていない**。GC で単位を外す（8.2）なら、この差を払うか、`Rc` を `run_body` に持たない別の形（フレームの印で走っている単位を GC から守るなど）を考える必要がある。
 - leak の版で減った理由も確かめていない（1.4 の試作と同じ向き。見込みは 1.4 のとおり 128 バイトの `Code` の添字計算が消えたこと。`slow_op` が `&Code` を受けて表を引き直さないことも効いているかもしれない）。
 - `--dump` / `--dump-code` は tests/rb の全部と fib / tak / while / gcd で基準と同じ（162 通り、diff なし）。
+
+### 10.2 段 2・3: `require` / `require_relative` とエラー（1 commit にまとめた: 同じ builtin の中で分けられない）
+
+作ったもの（require.rs）:
+- `Kernel#require` / `#require_relative` / `#__dir__`（private）。`$LOADED_FEATURES` と `$"` は同じ Array、`$LOAD_PATH` と `$:`・`$-I` も同じ Array（globals なので GC の root。毎回の `require` が Array を読み直す）。
+- 3.2 からの変更（user の判断 3、8.1）: `$LOAD_PATH` は空でなく、照合先の `rubylibdir`（build.rs が照合先の ruby に聞く。`master` のリンクを通した名前 `~/ruby/install/master/lib/ruby/4.1.0+6`。`GARUBY_REF_RUBY` で照合先を、実行時の `GARUBY_RUBYLIBDIR` で場所を変えられる。空なら入れない）を 1 つ入れて始める。`.so` しか無いものは LoadError。
+- 起動時の `$LOADED_FEATURES`: CRuby master を `--disable-gems` で起動した時の、ディレクトリの無い 11 個（`enumerator.so monitor.so thread.rb fiber.so rational.so complex.so pathname.so ruby2_keywords.rb set.rb io/wait.rb io/wait.so`）。`require "set"`・`"set.rb"`・`"enumerator"`（`.rb` が見つからず `enumerator.so` がある）は false（master で確かめた。`--disable-gems` でも gems ありでも同じ）。**garuby は RubyGems を読まないので、CRuby が gems ありの起動で読む `rbconfig.rb`・`monitor.rb`・`rubygems.rb` などは入れていない**（CRuby の既定の起動では `require "rbconfig"` / `"monitor"` は false、garuby では `rbconfig` は LoadError（archdir を `$LOAD_PATH` に入れていない）、`monitor` は `rubylibdir/monitor.rb` を読む）。
+- 名前の探し方（CRuby の `rb_feature_p` と `search_required` を `.rb` だけにした形）: `.rb` で終わればそのまま、`.so` などの拡張子なら「ディレクトリの無い feature にあれば false、無ければ LoadError」、拡張子なしなら `.rb` を付ける。ディレクトリの無い feature（`set.rb`）にあれば false。絶対パス・`./`・`../` はそのまま、ほかは `$LOAD_PATH` の各要素（String のものだけ）の下。見つかったファイルの `canonicalize` が feature の名前で、`$LOADED_FEATURES` か読み込み中の表（`Vm::loading`）にあれば false。見つからず、拡張子なしで `name.so` が feature にあれば false。
+- `__FILE__` は feature の名前（実パス）。`require_relative` と `__dir__` の基準は、builtin を呼んだ Ruby のフレームの `Code::file` の実パスのディレクトリ。`-e` では `require_relative` はカレントディレクトリ、`__dir__` は `"."`（CRuby master と同じ）。
+- `LoadError`・`SyntaxError`（どちらも `ScriptError` の子、`BUILTIN_CLASSES` の最後に足した）。LoadError のメッセージは `cannot load such file -- name`（`require_relative` は絶対パス）。`LoadError#path` は作っていない。SyntaxError のメッセージは prism の `format_errors` の出力（`path:line: syntax errors found` と行の表示。CRuby の `e.message` と同じ形。捕まえない SyntaxError の CRuby の表示は syntax_suggest が加わるので合わせていない）。
+- 未対応の構文: `vm.out` を flush してから `path:line: not supported yet: …` を stderr に出して exit 1。
+- テスト: `tests/rb/require.rb`（と `tests/rb/require/` の読まれるファイル。`tests/run.rs` は `tests/rb/*.rb` だけを拾う）、`tests/error/require_raises.rb`・`require_missing.rb`（`tests/error/require/`）、`tests/run.rs` の `unsupported_in_a_required_file`。tests/error の比較は stderr から tests/error の実パスを除いて行う（`.expected` も除いて作る）。どれも CRuby master と 4.0.10 で同じ出力。
+
+命令数（s2、各 3 回の最小〜最大）: 空のスクリプト 16,489,113〜16,508,392（s1 から +約 4.5 万: 起動時の 2 つの Array と 11 個の String と builtin 3 つ）、fib 14,747,861,319〜880,218、while 12,866,596,263〜603,678、tak 28,927,546,622〜550,518、gcd 27,132,746,099〜749,663（s1 と同じ）。

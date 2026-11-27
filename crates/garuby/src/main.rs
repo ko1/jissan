@@ -100,7 +100,7 @@ fn main() {
             return Ok(());
         }
         let out = Box::new(std::io::BufWriter::new(std::io::stdout()));
-        let mut vm = vm::Vm::new(out);
+        let mut vm = vm::Vm::new(st, out);
         for u in units {
             vm.add_unit(u);
         }
