@@ -1,0 +1,14 @@
+true
+"hi from a"
+false
+true
+false
+"HI FROM A!"
+"c"
+8
+"own"
+[TypeError, "wrong argument type Integer (expected Module)"]
+ArgumentError
+TypeError
+:a
+:a
