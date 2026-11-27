@@ -72,13 +72,21 @@ fn kernel(vm: &mut Vm) {
         }
         let name = vm.name_arg(&a, 0)?;
         let recv = vm.recv(&a);
+        let args: Vec<Value> = (1..a.argc).map(|i| vm.arg(&a, i)).collect();
         match vm.lookup_entry(vm.class_of(recv), name) {
-            Some((_, vis @ (Visibility::Private | Visibility::Protected), _)) => vm.visibility_error(recv, name, vis),
-            _ => {
-                let args: Vec<Value> = (1..a.argc).map(|i| vm.arg(&a, i)).collect();
-                vm.send_passing(recv, name, &args, &a)
-            }
+            Some((_, vis @ (Visibility::Private | Visibility::Protected), _)) => vm.method_missing(recv, name, &args, a.blk, a.kw, a.top(), Vm::missing_of(vis)),
+            _ => vm.send_passing(recv, name, &args, &a),
         }
+    });
+    // The default (BasicObject's in CRuby): the error of the call that found no method.
+    vm.def_private(kernel, "method_missing", -1, |vm, a| {
+        if a.argc == 0 {
+            return err(ClassId::ARGUMENT_ERROR, "no method name given");
+        }
+        let Kind::Symbol(name) = vm.arg(&a, 0).kind() else {
+            return err(ClassId::ARGUMENT_ERROR, format!("method name must be a Symbol but {} is given", vm.class_name(vm.real_class(vm.class_of(vm.arg(&a, 0))))));
+        };
+        vm.missing_error(vm.recv(&a), name, vm.missing_reason)
     });
     vm.def_private(kernel, "raise", -1, |vm, a| {
         let e = match a.argc {
@@ -136,7 +144,7 @@ fn kernel(vm: &mut Vm) {
             return Ok(Value::TRUE);
         }
         // Not found or not visible: as CRuby's basic_obj_respond_to, ask respond_to_missing?.
-        let m = vm.find_method(vm.recv(&a), intern("respond_to_missing?"), false)?;
+        let m = vm.find_method(vm.recv(&a), intern("respond_to_missing?"))?;
         let r = vm.call(m, vm.recv(&a), &[Value::symbol(name), Value::bool(all)], NO_BLOCK, a.top())?;
         Ok(Value::bool(r.truthy()))
     });

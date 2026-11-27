@@ -129,6 +129,9 @@ pub enum Method {
     /// `private :m` (and the others) in a class that inherits `m`: only the visibility is this
     /// entry's, the method is found further on (CRuby's ZSUPER method entry).
     ZSuper,
+    /// What a call that found no method calls: `method_missing` (the name called, why).  Only
+    /// `send_miss` and `find_super` give it, and it is never cached.
+    Missing(Sym, Missing),
 }
 
 /// The visibility of a method.  Not in `Method` (nor in the inline caches): a call site caches
@@ -138,6 +141,18 @@ pub enum Visibility {
     Public,
     Private,
     Protected,
+}
+
+/// Why a call found no method it may call, so that it calls `method_missing` (CRuby's
+/// `enum method_missing_reason`); the default `method_missing` words its error by it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Missing {
+    NoEntry,
+    /// A bare name (`foo`): a NameError.
+    Vcall,
+    Private,
+    Protected,
+    Super,
 }
 
 /// What `def` without a receiver gives a method: `private` and the others without arguments set
@@ -234,6 +249,10 @@ pub struct Vm<'p> {
     homes: Vec<u64>,
     depth: usize,
     raise_sym: Sym,
+    missing_sym: Sym,
+    /// Why the last call that called `method_missing` did (CRuby keeps it in the execution
+    /// context too): what the default one, reached by `super`, raises.
+    pub(crate) missing_reason: Missing,
     scratch: Vec<Value>,
     pub(crate) out: Box<dyn Write>,
 }
@@ -264,6 +283,8 @@ impl<'p> Vm<'p> {
             homes: Vec::new(),
             depth: 0,
             raise_sym: intern("raise"),
+            missing_sym: intern("method_missing"),
+            missing_reason: Missing::NoEntry,
             scratch: Vec::new(),
             out,
         };
@@ -632,22 +653,46 @@ impl<'p> Vm<'p> {
         }
     }
 
-    /// `vcall`: the call is a bare name (see `Insn::Send`).
-    pub(crate) fn find_method(&self, recv: Value, mid: Sym, vcall: bool) -> Result<Method> {
+    /// The method `mid` of `recv`, or the NoMethodError (no `method_missing`).
+    pub(crate) fn find_method(&self, recv: Value, mid: Sym) -> Result<Method> {
         if let Some(m) = self.lookup(self.class_of(recv), mid) {
             return Ok(m);
         }
-        self.no_method(recv, mid, vcall)
+        self.missing_error(recv, mid, Missing::NoEntry)
     }
 
+    /// The error of the default `method_missing` (CRuby's raise_method_missing).
     #[cold]
     #[inline(never)]
-    fn no_method<T>(&self, recv: Value, mid: Sym, vcall: bool) -> Result<T> {
-        let whom = self.whom(recv);
-        if vcall {
-            return err(ClassId::NAME_ERROR, format!("undefined local variable or method '{}' for {whom}", mid.name()));
+    pub(crate) fn missing_error<T>(&self, recv: Value, mid: Sym, why: Missing) -> Result<T> {
+        let (name, whom) = (mid.name(), self.whom(recv));
+        match why {
+            Missing::Vcall => err(ClassId::NAME_ERROR, format!("undefined local variable or method '{name}' for {whom}")),
+            Missing::NoEntry => err(ClassId::NO_METHOD_ERROR, format!("undefined method '{name}' for {whom}")),
+            Missing::Private => err(ClassId::NO_METHOD_ERROR, format!("private method '{name}' called for {whom}")),
+            Missing::Protected => err(ClassId::NO_METHOD_ERROR, format!("protected method '{name}' called for {whom}")),
+            Missing::Super => err(ClassId::NO_METHOD_ERROR, format!("super: no superclass method '{name}' for {whom}")),
         }
-        err(ClassId::NO_METHOD_ERROR, format!("undefined method '{}' for {whom}", mid.name()))
+    }
+
+    /// A call of `mid` on `recv` that found no method it may call: `recv.method_missing(:mid,
+    /// *args, &blk)`, or the error if that is the default one (CRuby's method_missing in
+    /// vm_eval.c).  Never cached: the method may be defined by the next call.
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn method_missing(&mut self, recv: Value, mid: Sym, args: &[Value], blk: Blk, kw: bool, top: usize, why: Missing) -> Result {
+        self.missing_reason = why;
+        let mm = self.missing_sym;
+        match self.lookup(self.class_of(recv), mm) {
+            Some(m) if mid != mm && !matches!(m, Method::Builtin(_, _, ClassId::KERNEL, s) if s == mm) => {
+                let mut argv = Vec::with_capacity(args.len() + 1);
+                argv.push(Value::symbol(mid));
+                argv.extend_from_slice(args);
+                self.call_kw(m, recv, &argv, blk, kw, top)
+            }
+            _ => self.missing_error(recv, mid, why),
+        }
     }
 
     /// The method `mid` of instances of `c`.
@@ -724,33 +769,38 @@ impl<'p> Vm<'p> {
 
     /// The method a send site calls when its inline cache misses: a private method only
     /// without a receiver (or with `self`), a protected one only from an instance of its
-    /// class or module (not cached: that depends on `self`).
+    /// class or module (not cached: that depends on `self`).  None: `Method::Missing`, not
+    /// cached either.
     #[cold]
     #[inline(never)]
-    fn send_miss(&mut self, recv: Value, class: ClassId, site: u32, base: usize) -> Result<Method> {
+    fn send_miss(&mut self, class: ClassId, site: u32, base: usize) -> Method {
         let s = self.prog.sites[site as usize];
-        let Some((m, vis, owner)) = self.lookup_entry(class, s.mid) else { return self.no_method(recv, s.mid, s.vcall) };
+        let Some((m, vis, owner)) = self.lookup_entry(class, s.mid) else { return Method::Missing(s.mid, if s.vcall { Missing::Vcall } else { Missing::NoEntry }) };
         match vis {
-            Visibility::Private if !s.fcall => return self.visibility_error(recv, s.mid, vis),
+            Visibility::Private if !s.fcall => return Method::Missing(s.mid, Missing::Private),
             Visibility::Protected if !s.fcall => {
                 if !self.subclass_of(self.class_of(self.regs[base]), owner) {
-                    return self.visibility_error(recv, s.mid, vis);
+                    return Method::Missing(s.mid, Missing::Protected);
                 }
-                return Ok(m);
+                return m;
             }
             _ => {}
         }
         self.caches[site as usize] = Cache { serial: self.serial, class, method: m };
-        Ok(m)
+        m
     }
 
-    /// The NoMethodError of a call of a private or protected method.
+    /// `invoke` of `Method::Missing`: `method_missing` with the receiver, arguments and block
+    /// of the call (in registers `a.at ..`).
     #[cold]
     #[inline(never)]
-    pub(crate) fn visibility_error<T>(&self, recv: Value, mid: Sym, vis: Visibility) -> Result<T> {
-        let what = if vis == Visibility::Private { "private" } else { "protected" };
-        err(ClassId::NO_METHOD_ERROR, format!("{what} method '{}' called for {}", mid.name(), self.whom(recv)))
+    fn invoke_missing(&mut self, mid: Sym, why: Missing, a: Args) -> Result {
+        let args = self.regs[a.at + 1..a.top()].to_vec();
+        self.method_missing(self.regs[a.at], mid, &args, a.blk, a.kw, a.at, why)
     }
+
+    /// The `Missing` of a call of a private or protected method.
+    pub(crate) fn missing_of(vis: Visibility) -> Missing { if vis == Visibility::Private { Missing::Private } else { Missing::Protected } }
 
     /// `def mid` (`singleton`: `def obj.mid`) in `c`, from the frame `home`.
     #[cold]
@@ -847,7 +897,7 @@ impl<'p> Vm<'p> {
         }
     }
 
-    /// The method `super` in `method` (owner, name) calls on `recv`.
+    /// The method `super` in `method` (owner, name) calls on `recv` (`Method::Missing` if none).
     fn find_super(&self, recv: Value, method: Option<(ClassId, Sym)>) -> Result<Method> {
         let Some((owner, mid)) = method else { return err(ClassId::RUNTIME_ERROR, "super called outside of method") };
         let ancestors = self.ancestors(self.class_of(recv));
@@ -859,8 +909,7 @@ impl<'p> Vm<'p> {
                 Some(&m) => return Ok(m),
             }
         }
-        let whom = self.class_name(self.real_class(self.class_of(recv))).to_string();
-        err(ClassId::NO_METHOD_ERROR, format!("super: no superclass method '{}' for an instance of {whom}", mid.name()))
+        Ok(Method::Missing(mid, Missing::Super))
     }
 
     /// `defined?`: never raises (an error looking is "not defined").  Not inlined: in `slow_op` it
@@ -887,7 +936,7 @@ impl<'p> Vm<'p> {
                 Some((_, Visibility::Protected, owner)) => self.subclass_of(self.class_of(self_v), owner),
                 _ => false,
             },
-            DefinedType::Super => self.find_super(recv, fr.method).is_ok(),
+            DefinedType::Super => self.find_super(recv, fr.method).is_ok_and(|m| !matches!(m, Method::Missing(..))),
             DefinedType::Cvar => self.cvar_base(fr.cref).is_ok_and(|c| self.cvar_owner(c, name).is_some()),
         }
     }
@@ -1065,7 +1114,8 @@ impl<'p> Vm<'p> {
                 self.sp = outer;
                 // A builtin is a frame of the backtrace too (`raise` is not).
                 match r {
-                    Err(mut e) if e.jump.is_none() && mid != self.raise_sym => {
+                    // Nor is the default `method_missing` (CRuby pops its frame).
+                    Err(mut e) if e.jump.is_none() && mid != self.raise_sym && mid != self.missing_sym => {
                         e.backtrace.push(Place { label: self.method_label(owner, mid), at: None, base: usize::MAX });
                         Err(e)
                     }
@@ -1082,26 +1132,26 @@ impl<'p> Vm<'p> {
                 self.set_ivar(self.regs[a.at], name, v)?;
                 Ok(v)
             }
+            Method::Missing(mid, why) => self.invoke_missing(mid, why, a),
             Method::Undef | Method::ZSuper => unreachable!("a call of an entry that is not a method"),
         }
     }
 
     /// A send without an inline cache.
-    pub(crate) fn send(&mut self, recv: Value, mid: Sym, args: &[Value], top: usize) -> Result {
-        let m = self.find_method(recv, mid, false)?;
-        self.call(m, recv, args, NO_BLOCK, top)
-    }
+    pub(crate) fn send(&mut self, recv: Value, mid: Sym, args: &[Value], top: usize) -> Result { self.send_kw(recv, mid, args, NO_BLOCK, false, top) }
 
     /// A send from a builtin, passing a block.
-    pub(crate) fn send_with_block(&mut self, recv: Value, mid: Sym, args: &[Value], blk: Blk, top: usize) -> Result {
-        let m = self.find_method(recv, mid, false)?;
-        self.call(m, recv, args, blk, top)
-    }
+    pub(crate) fn send_with_block(&mut self, recv: Value, mid: Sym, args: &[Value], blk: Blk, top: usize) -> Result { self.send_kw(recv, mid, args, blk, false, top) }
 
     /// A send from a builtin that passes on its own arguments' keywords (`Class#new`, `send`).
-    pub(crate) fn send_passing(&mut self, recv: Value, mid: Sym, args: &[Value], a: &Args) -> Result {
-        let m = self.find_method(recv, mid, false)?;
-        self.call_kw(m, recv, args, a.blk, a.kw, a.top())
+    pub(crate) fn send_passing(&mut self, recv: Value, mid: Sym, args: &[Value], a: &Args) -> Result { self.send_kw(recv, mid, args, a.blk, a.kw, a.top()) }
+
+    /// A send from a builtin, which may call a private method; `method_missing` if there is none.
+    pub(crate) fn send_kw(&mut self, recv: Value, mid: Sym, args: &[Value], blk: Blk, kw: bool, top: usize) -> Result {
+        match self.lookup(self.class_of(recv), mid) {
+            Some(m) => self.call_kw(m, recv, args, blk, kw, top),
+            None => self.method_missing(recv, mid, args, blk, kw, top, Missing::NoEntry),
+        }
     }
 
     /// Puts the positional arguments `given` (as many as the parameters of `id` take) in the
@@ -1583,7 +1633,7 @@ impl<'p> Vm<'p> {
                 let class = self.class_of(r);
                 let s = prog.sites[site as usize];
                 let c = self.caches[site as usize];
-                let m = if c.serial == self.serial && c.class == class { c.method } else { self.send_miss(r, class, site, base)? };
+                let m = if c.serial == self.serial && c.class == class { c.method } else { self.send_miss(class, site, base) };
                 (d, self.call_site(m, r, s.args.get(pool), s.block, NO_BLOCK, base, top, fr, s.splat, s.kw)?)
             }
             Op::Super(d, site) => {
@@ -1823,9 +1873,9 @@ impl<'p> Vm<'p> {
         }
         .sym();
         let (x, y) = (self.regs[base + a as usize], self.regs[base + b as usize]);
-        let Some((m, vis, owner)) = self.lookup_entry(self.class_of(x), sym) else { return self.no_method(x, sym, false) };
-        if vis != Visibility::Public {
-            self.check_operator_visibility(x, sym, vis, owner, self.regs[base])?;
+        let Some((m, vis, owner)) = self.lookup_entry(self.class_of(x), sym) else { return self.method_missing(x, sym, &[y], NO_BLOCK, false, top, Missing::NoEntry) };
+        if vis != Visibility::Public && !self.operator_visible(x, vis, owner, self.regs[base]) {
+            return self.method_missing(x, sym, &[y], NO_BLOCK, false, top, Self::missing_of(vis));
         }
         self.call(m, x, &[y], NO_BLOCK, top)
     }
@@ -1834,11 +1884,8 @@ impl<'p> Vm<'p> {
     /// source, which the instruction does not keep), or a protected one from its class.
     #[cold]
     #[inline(never)]
-    fn check_operator_visibility(&self, recv: Value, mid: Sym, vis: Visibility, owner: ClassId, self_v: Value) -> Result<()> {
-        if recv == self_v || (vis == Visibility::Protected && self.subclass_of(self.class_of(self_v), owner)) {
-            return Ok(());
-        }
-        self.visibility_error(recv, mid, vis)
+    fn operator_visible(&self, recv: Value, vis: Visibility, owner: ClassId, self_v: Value) -> bool {
+        recv == self_v || (vis == Visibility::Protected && self.subclass_of(self.class_of(self_v), owner))
     }
 
     // --- objects that builtins and the interpreter share
