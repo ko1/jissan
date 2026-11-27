@@ -20,6 +20,7 @@
 - 安全性の指標: `unsafe` は最小限（user 2026-11-27「ゆるめましょう！　最小限、くらいにしましょう」。それまでは「prism の FFI だけ、増やさない」）。bassan は `unsafe` 無しのまま。garuby で足すときは、1 つずつ `docs/unsafe.md` に「場所・なぜ要るか・safe な代わりの案とその代償」を書き（ASTrust の `sample/saruby/docs/unsafe_catalog.md` の形）、`unsafe` は専用のモジュールに閉じ込めて、ほかのファイルは `#![deny(unsafe_code)]` にする。lead はマージのたびに `grep -rn unsafe crates/*/src` の数と `docs/unsafe.md` を前回と比べる
 - 計測機と排他: sp4（計測対象、専用）/ sp3（比較）。必ず `~/.local/bin/bench-lease claim / check / release`（sandbox の外で）。開発機では命令数だけ（時間は取らない）
   - ベンチ: fib / tak / loop / gcd（増やす予定、todo「計測」）。CRuby と並べてベンチごとに出す
+  - 命令数だけでは見えない遅れがある（658ca62: 命令数 −7.5 % で cycles +10〜20 %、perf-1）。それでも merge ごとの関門に cycles は足さない。ときどき（目標の区切りや呼び出しの経路を変えた後）sp4 で時間を測る（user 2026-11-28「まぁ、時々 sp4 などでちゃんと計ってってやればいいよ。そんなに毎回厳密にはからないでも。時間かかるしね。」）。比べるのは直前の版だけでなく、11-26 の binary（`~/ruby/src/trials/2026-11-26-garuby-first-interp/garuby`）とも
 - scratch: agent も lead も、session の scratchpad の中に自分専用のサブディレクトリを作って使い、片付けもそのサブディレクトリだけにする（2026-11-27、control frame stack の agent が scratchpad ごと `rm -rf` して、走っていた別の agent の binary と結果を消した）
 - 重いジョブのラッパー: `~/.local/bin/saruby-heavy`（空きメモリで入場）。lease を待つコマンドは包まない
   - Makefile の `JOBS ?= 2`（rubyharness の `make test` の並行度の既定値）は 2 のまま（user 2026-11-27「まぁ2でいいのでは？」「並列度は他のセッションも走ってるから低く行きましょう」）。agent も lead も `JOBS` を上げて回さない。待ちは並列度ではなく、回す回数とハングするテストを減らして縮める
