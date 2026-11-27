@@ -72,7 +72,7 @@ pub fn define(vm: &mut Vm) {
 
     vm.def(ClassId::SYMBOL, "to_proc", 0, |vm, a| {
         let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
-        let data = ProcData { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, method: None, cref: 0, home: 0, lambda: true, sym: Some(s), outer: Value::NIL };
+        let data = ProcData { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, method: None, cref: 0, home: 0, lambda: true, sym: Some(s), outer: Value::NIL, brk: NO_BLOCK };
         Ok(vm.alloc(Object::new(ClassId::PROC, Body::Proc(data))))
     });
 }

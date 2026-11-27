@@ -32,6 +32,12 @@ pub fn define(vm: &mut Vm) {
 fn kernel(vm: &mut Vm) {
     let kernel = ClassId::KERNEL;
     vm.def_private(kernel, "block_given?", 0, |vm, _| Ok(Value::bool(vm.caller_block_given())));
+    // `alias $new $old` (compile.rs), YARV's core#set_variable_alias.
+    vm.def_private(kernel, "__alias_global", 2, |vm, a| {
+        let (Kind::Symbol(new), Kind::Symbol(old)) = (vm.arg(&a, 0).kind(), vm.arg(&a, 1).kind()) else { unreachable!() };
+        vm.alias_global(new, old);
+        Ok(Value::NIL)
+    });
     // A global function, as CRuby's: `Kernel.block_given?` too.
     let block_given = crate::insn::BLOCK_GIVEN;
     let m = vm.lookup(kernel, block_given).expect("Kernel#block_given?");
@@ -133,7 +139,15 @@ fn kernel(vm: &mut Vm) {
         }
         Ok(Value::bool(vm.send(s, BinaryOp::Eq.sym(), &[o], a.top())?.truthy()))
     });
-    vm.def(kernel, "nil?", 0, |vm, a| Ok(Value::bool(vm.recv(&a) == Value::NIL)));
+    vm.def(kernel, "extend", -1, |vm, a| {
+        if a.argc == 0 {
+            return err(ClassId::ARGUMENT_ERROR, "wrong number of arguments (given 0, expected 1+)");
+        }
+        let c = vm.singleton_class(vm.recv(&a))?;
+        include_modules(vm, &a, c)?;
+        Ok(vm.recv(&a))
+    });
+    vm.def(kernel, "nil?", 0,|vm, a| Ok(Value::bool(vm.recv(&a) == Value::NIL)));
     vm.def(kernel, "class", 0, |vm, a| Ok(Value::class(vm.real_class(vm.class_of(vm.recv(&a))))));
     let is_a: Builtin = |vm, a| match vm.arg(&a, 0).kind() {
         Kind::Class(c) => Ok(Value::bool(vm.subclass_of(vm.class_of(vm.recv(&a)), c))),
@@ -265,18 +279,7 @@ fn classes(vm: &mut Vm) {
     let module = ClassId::MODULE;
     vm.def(module, "include", -1, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
-        for i in 0..a.argc {
-            let m = vm.arg(&a, i);
-            match m.kind() {
-                Kind::Class(m) if vm.classes[m.0 as usize].is_module => {
-                    if !vm.subclass_of(c, m) {
-                        vm.classes[c.0 as usize].includes.push(m);
-                    }
-                }
-                _ => return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Module)", operand_name(vm, m))),
-            }
-        }
-        vm.methods_changed(None);
+        include_modules(vm, &a, c)?;
         Ok(vm.recv(&a))
     });
     vm.def(module, "include?", 1, |vm, a| {
@@ -372,9 +375,30 @@ fn classes(vm: &mut Vm) {
     vm.def(class, "new", -1, class_new);
 }
 
+/// `include` the modules that are the arguments into `c` (`extend`: into a singleton class).
+fn include_modules(vm: &mut Vm, a: &Args, c: ClassId) -> Result<()> {
+    // The last first, so that the first comes first in the ancestors (as CRuby).
+    for i in (0..a.argc).rev() {
+        let m = vm.arg(a, i);
+        match m.kind() {
+            Kind::Class(m) if vm.classes[m.0 as usize].is_module => {
+                if !vm.subclass_of(c, m) {
+                    vm.classes[c.0 as usize].includes.push(m);
+                }
+            }
+            _ => return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Module)", operand_name(vm, m))),
+        }
+    }
+    vm.methods_changed(None);
+    Ok(())
+}
+
 /// Class#new: an instance of the receiver, then `initialize`.
 pub(crate) fn class_new(vm: &mut Vm, a: Args) -> Result {
     let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+    if c == ClassId::CLASS || c == ClassId::MODULE {
+        return new_class_object(vm, a, c == ClassId::MODULE);
+    }
     let body = if vm.subclass_of(c, ClassId::EXCEPTION) {
         Body::Exception(ExceptionData { msg: vm.class_name(c).to_string(), backtrace: Vec::new(), jump: None })
     } else if vm.subclass_of(c, ClassId::STRING) {
@@ -395,6 +419,30 @@ pub(crate) fn class_new(vm: &mut Vm, a: Args) -> Result {
     let obj = vm.pop_root();
         r?;
         Ok(obj)
+}
+
+/// `Class.new(superclass = Object) { |c| }` and `Module.new { |m| }`: a class or module with no
+/// name until a constant gets it; the block runs with it as self and as where `def` defines.
+fn new_class_object(vm: &mut Vm, a: Args, module: bool) -> Result {
+    let max = if module { 0 } else { 1 };
+    if a.argc > max {
+        return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..{max})", a.argc));
+    }
+    let c = if module {
+        vm.new_anon_module()
+    } else {
+        let sup = if a.argc == 1 { vm.arg(&a, 0) } else { Value::class(ClassId::OBJECT) };
+        match sup.kind() {
+            Kind::Class(s) if vm.classes[s.0 as usize].is_singleton => return err(ClassId::TYPE_ERROR, "can't make subclass of singleton class"),
+            Kind::Class(ClassId::CLASS) => return err(ClassId::TYPE_ERROR, "can't make subclass of Class"),
+            Kind::Class(s) if !vm.classes[s.0 as usize].is_module => vm.new_anon_class(s),
+            _ => return err(ClassId::TYPE_ERROR, format!("superclass must be an instance of Class (given an instance of {})", operand_name(vm, sup))),
+        }
+    };
+    if a.blk != NO_BLOCK {
+        vm.yield_under(&a, Value::class(c), c, &[Value::class(c)])?;
+    }
+    Ok(Value::class(c))
 }
 
 /// attr_reader / attr_writer / attr_accessor: of the default visibility of the caller (as `def`).

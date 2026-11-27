@@ -1,0 +1,17 @@
+[LocalJumpError, "break from proc-closure"]
+[LocalJumpError, "break from proc-closure"]
+[LocalJumpError, "break from proc-closure"]
+[LocalJumpError, "break from proc-closure"]
+:lb
+[1, 2]
+5
+6
+10
+:early
+[2, 4]
+LocalJumpError
+[:broke, "x"]
+[LocalJumpError, "break from proc-closure"]
+[1]
+[:before, :after]
+42

@@ -1,0 +1,26 @@
+[:before, nil]
+[:after, 10]
+nil
+nil
+10
+[20, 20]
+[22, 22]
+[nil, nil, nil]
+["global-variable", 3]
+[2, 2]
+[:e, :e, :e]
+[:e1, :e1, :e0]
+[:e1, :e1, :w]
+1
+true
+["b", "b", "a", "c", "global-variable"]
+"$mm is a read-only variable"
+"boom"
+nil
+"$ei is a read-only variable"
+1
+2
+3
+[0, 3]
+[1, 2]
+[2, 2]

@@ -83,11 +83,14 @@ struct BlockRef {
     lambda: bool,
     /// `&:name`.
     sym: Option<Sym>,
+    /// The block literal whose call `break` in it ends: itself, or the one a Proc was made of
+    /// while that call runs; `NO_BLOCK` for a Proc whose call has ended (LocalJumpError).
+    brk: Blk,
 }
 
 impl BlockRef {
     fn of_proc(p: &ProcData) -> Self {
-        BlockRef { func: p.func, self_v: p.self_v, env: p.env, outer: NO_BLOCK, home: p.home, method: p.method, cref: p.cref, lambda: p.lambda, sym: p.sym }
+        BlockRef { func: p.func, self_v: p.self_v, env: p.env, outer: NO_BLOCK, home: p.home, method: p.method, cref: p.cref, lambda: p.lambda, sym: p.sym, brk: p.brk }
     }
 }
 
@@ -132,6 +135,11 @@ const PUSHED: u32 = 4;
 /// what it asks about its caller.
 const BUILTIN: u32 = 8;
 const NO_FUNC: FuncId = FuncId(u32::MAX);
+/// In the tag of a `break` from `Op::Break`: `unwind` has not found where it goes yet
+/// (`Vm::resolve_break`).
+const UNRESOLVED_BREAK: usize = 1 << 63;
+/// `Vm::visibility_scope` of an `eval` scope: this bit and the scope (no frame serial has it).
+const EVAL_SCOPE: u64 = 1 << 63;
 
 /// A builtin's receiver and arguments: in registers `at` and `at + 1 ..`.  They are roots, so a
 /// builtin reads them with `Vm::recv` / `Vm::arg` (again after anything that may collect).
@@ -332,7 +340,15 @@ pub struct Vm<'p> {
     /// The lexical scopes: (the class or module, the scope around it).  0 is Object's.
     crefs: Vec<(ClassId, Cref)>,
     cref_index: HashMap<(ClassId, Cref), Cref>,
+    /// The `eval` scopes, where a block runs by `class_exec` (`Class.new { }`; CRuby's
+    /// `CREF_PUSHED_BY_EVAL`): `def` defines in the class here, but constants and class
+    /// variables are those of the scope the block was made in, of which the entry of `crefs` is a copy.
+    eval_scopes: HashMap<Cref, ClassId>,
+    eval_index: HashMap<(ClassId, Cref), Cref>,
     globals: HashMap<Sym, Value>,
+    /// `alias $new $old`: the name of the entry each alias reads and writes (the entry of a
+    /// name that is made an alias itself moves to a hidden name: CRuby binds to the entry).
+    global_aliases: HashMap<Sym, Sym>,
     /// The top-level `self`.
     pub(crate) main: Value,
     /// YARV's `ruby_vm_redefined_flag`: for each operator an `opt_*` op may do itself (`BOP_*`),
@@ -377,7 +393,10 @@ impl<'p> Vm<'p> {
             classes: Vec::new(),
             crefs: vec![(ClassId::OBJECT, 0)],
             cref_index: HashMap::new(),
+            eval_scopes: HashMap::new(),
+            eval_index: HashMap::new(),
             globals: HashMap::new(),
+            global_aliases: HashMap::new(),
             main: Value::NIL,
             redefined: [0; NBOPS],
             methods: HashMap::new(),
@@ -687,9 +706,14 @@ impl<'p> Vm<'p> {
     }
 
     /// A class with no name yet (`resolve_anon_name`).
-    pub(crate) fn new_anon_class(&mut self, superclass: ClassId) -> ClassId {
+    pub(crate) fn new_anon_class(&mut self, superclass: ClassId) -> ClassId { self.new_anon(Some(superclass), false) }
+
+    /// `Module.new`: as `new_anon_class`.
+    pub(crate) fn new_anon_module(&mut self) -> ClassId { self.new_anon(None, true) }
+
+    fn new_anon(&mut self, superclass: Option<ClassId>, is_module: bool) -> ClassId {
         let c = ClassId(self.classes.len() as u32);
-        self.classes.push(Class { name: String::new(), superclass: Some(superclass), meta: None, is_module: false, is_singleton: false, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
+        self.classes.push(Class { name: String::new(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
         self.add_meta(c);
         self.link_meta(c);
         c
@@ -738,6 +762,22 @@ impl<'p> Vm<'p> {
         self.cref_index.insert((c, outer), r);
         r
     }
+
+    /// The `eval` scope of `c` in `lexical` (`Vm::eval_scopes`).
+    fn eval_scope(&mut self, c: ClassId, lexical: Cref) -> Cref {
+        if let Some(&r) = self.eval_index.get(&(c, lexical)) {
+            return r;
+        }
+        self.crefs.push(self.crefs[lexical as usize]);
+        let r = self.crefs.len() as Cref - 1;
+        self.eval_index.insert((c, lexical), r);
+        self.eval_scopes.insert(r, c);
+        r
+    }
+
+    /// The class `def`, `alias` and `undef` in the scope `cref` act on.
+    #[inline(never)]
+    fn definee(&self, cref: Cref) -> ClassId { self.eval_scopes.get(&cref).copied().unwrap_or(self.crefs[cref as usize].0) }
 
     /// The constant `name` of `c` or its ancestors (Object's too if `c` is a module).
     fn const_in_ancestors(&self, c: ClassId, name: Sym) -> Option<Value> {
@@ -953,7 +993,11 @@ impl<'p> Vm<'p> {
     pub(crate) fn set_global(&mut self, name: Sym, v: Value) { self.globals.insert(name, v); }
 
     /// The home of the frame that called the builtin running (a block's is its method's).
-    pub(crate) fn caller_home(&self) -> u64 { self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(0, |f| f.home) }
+    pub(crate) fn caller_home(&self) -> u64 { self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(0, |f| self.visibility_scope(f)) }
+
+    /// What the default visibility of `def` in the frame `f` is kept by: its method's frame, or
+    /// the `eval` scope it runs in (a `Class.new` block starts public, as a class body).
+    fn visibility_scope(&self, f: &Frame) -> u64 { if self.eval_scopes.contains_key(&f.cref) { EVAL_SCOPE | f.cref as u64 } else { f.home } }
 
     /// `private :mid` (and the others) in `c`: an inherited method gets an entry of its own
     /// (a module looks in Object too, as CRuby's rb_export_method).
@@ -1017,12 +1061,12 @@ impl<'p> Vm<'p> {
     /// The `Missing` of a call of a private or protected method.
     pub(crate) fn missing_of(vis: Visibility) -> Missing { if vis == Visibility::Private { Missing::Private } else { Missing::Protected } }
 
-    /// `def mid` (`singleton`: `def obj.mid`) in `c`, from the frame `home`.
+    /// `def mid` (`singleton`: `def obj.mid`) in `c`, from the frame running.
     #[cold]
     #[inline(never)]
-    fn define_method(&mut self, c: ClassId, mid: Sym, m: Method, home: u64, singleton: bool) {
+    fn define_method(&mut self, c: ClassId, mid: Sym, m: Method, singleton: bool) {
         const ALWAYS_PRIVATE: [&str; 5] = ["initialize", "initialize_copy", "initialize_clone", "initialize_dup", "respond_to_missing?"];
-        let default = if singleton { DefaultVisibility::Of(Visibility::Public) } else { self.default_visibility(home) };
+        let default = if singleton { DefaultVisibility::Of(Visibility::Public) } else { self.default_visibility(self.visibility_scope(self.cur())) };
         let vis = match default {
             _ if !singleton && ALWAYS_PRIVATE.contains(&mid.name().as_str()) => Visibility::Private,
             DefaultVisibility::Of(v) => v,
@@ -1169,7 +1213,11 @@ impl<'p> Vm<'p> {
                 Kind::Class(c) => self.classes[c.0 as usize].ivars.iter().any(|(n, _)| *n == name),
                 _ => false,
             },
-            DefinedType::Gvar => self.globals.contains_key(&name) || PREDEFINED_GLOBALS.contains(&name.name().as_str()),
+            DefinedType::Gvar => {
+                let e = self.global_entry(name);
+                // An alias of a match variable is defined even without a match (CRuby).
+                self.globals.contains_key(&e) || PREDEFINED_GLOBALS.contains(&e.name().as_str()) || (e != name && matches!(e.name().as_bytes(), [b'$', b'&' | b'`' | b'\'' | b'+' | b'1'..=b'9']))
+            }
             DefinedType::Const => self.lookup_const(fr.cref, name).is_ok(),
             DefinedType::ConstFrom => match recv.kind() {
                 Kind::Class(c) => self.ancestors(c).into_iter().any(|a| (a != ClassId::OBJECT || c == ClassId::OBJECT) && self.classes[a.0 as usize].constants.contains_key(&name)),
@@ -1290,10 +1338,58 @@ impl<'p> Vm<'p> {
     /// `$!`: the exception of the innermost `rescue` clause running, or nil.
     pub(crate) fn errinfo(&self) -> Value { self.ec.errinfo }
 
-    /// A global nothing set: nil, or one of the match variables (`$~`, `$1`, ...).
+    /// A global nothing set: nil, one of the match variables (`$~`, `$1`, ...), or an alias
+    /// (whose name is never set itself).
     #[cold]
     #[inline(never)]
-    fn global_miss(&mut self, name: Sym) -> Value { crate::regexp_stub::special_global(self, name).unwrap_or(Value::NIL) }
+    fn global_miss(&mut self, name: Sym) -> Value {
+        match self.global_aliases.get(&name) {
+            Some(&t) if t == self.errinfo_sym => self.ec.errinfo,
+            Some(&t) => match self.globals.get(&t) {
+                Some(&v) => v,
+                None => crate::regexp_stub::special_global(self, t).unwrap_or(Value::NIL),
+            },
+            None => crate::regexp_stub::special_global(self, name).unwrap_or(Value::NIL),
+        }
+    }
+
+    /// `$name = v` once there are aliases.
+    #[cold]
+    #[inline(never)]
+    fn set_global_aliased(&mut self, name: Sym, v: Value) -> Result<()> {
+        let t = self.global_aliases.get(&name).copied().unwrap_or(name);
+        let tn = t.name();
+        if t == self.errinfo_sym || matches!(tn.as_bytes(), [b'$', b'&' | b'`' | b'\'' | b'+' | b'1'..=b'9']) {
+            return err(ClassId::NAME_ERROR, format!("{} is a read-only variable", name.name()));
+        }
+        self.globals.insert(t, v);
+        Ok(())
+    }
+
+    /// `alias $new $old`: `$new` reads and writes the entry `$old` does now.
+    pub(crate) fn alias_global(&mut self, new: Sym, old: Sym) {
+        let target = self.global_aliases.get(&old).copied().unwrap_or(old);
+        if target == new {
+            return;
+        }
+        // The aliases bound to `new`'s entry keep it, under a name no program can write.
+        if self.global_aliases.values().any(|&t| t == new) {
+            let hidden = intern(&format!("{}#{}", new.name(), self.global_aliases.len()));
+            if let Some(v) = self.globals.remove(&new) {
+                self.globals.insert(hidden, v);
+            }
+            for t in self.global_aliases.values_mut() {
+                if *t == new {
+                    *t = hidden;
+                }
+            }
+        }
+        self.globals.remove(&new);
+        self.global_aliases.insert(new, target);
+    }
+
+    /// `$name` is an alias: the name of its entry.
+    fn global_entry(&self, name: Sym) -> Sym { self.global_aliases.get(&name).copied().unwrap_or(name) }
 
     /// What `raise v` raises: an exception object.
     pub(crate) fn error_from(&self, v: Value) -> Box<RubyError> {
@@ -1599,6 +1695,30 @@ impl<'p> Vm<'p> {
     /// `yield` from a builtin.
     pub(crate) fn yield_block(&mut self, a: &Args, args: &[Value]) -> Result { self.invoke_block(a.blk, args, false, NO_BLOCK, a.top()) }
 
+    /// `yield` from a builtin with `self_v` as the block's self and `c` as the class its `def`
+    /// defines in (CRuby's yield_under: `class_exec`, `Class.new { }`).  `break` leaves the
+    /// builtin's call, as from `yield_block`.
+    pub(crate) fn yield_under(&mut self, a: &Args, self_v: Value, c: ClassId, args: &[Value]) -> Result {
+        if a.blk == NO_BLOCK {
+            return err(ClassId::LOCAL_JUMP_ERROR, "no block given (yield)");
+        }
+        let mut br = self.ec.blocks[a.blk as usize];
+        if br.sym.is_none() {
+            br.self_v = self_v;
+            br.cref = self.eval_scope(c, br.cref);
+        }
+        let h = self.ec.blocks.len() as Blk;
+        self.ec.blocks.push(br);
+        let v = self.invoke_block(h, args, false, NO_BLOCK, a.top());
+        self.ec.blocks.truncate(h as usize);
+        // `private` in the block lasts as long as it (the scope is used again by the next call).
+        let scope = EVAL_SCOPE | br.cref as u64;
+        if self.default_visibility.iter().any(|e| e.0 == scope) {
+            self.default_visibility.retain(|e| e.0 != scope);
+        }
+        v
+    }
+
     /// The block `h` as a Proc; the block of its method (`yield` in it) is a Proc too.
     pub(crate) fn block_to_proc(&mut self, h: Blk) -> Value {
         if h == NO_BLOCK {
@@ -1608,7 +1728,7 @@ impl<'p> Vm<'p> {
         // `blocks` are roots: `b` is read after the allocation of `outer`, which is a root
         // of the next one (the object being allocated).
         let b = self.ec.blocks[h as usize];
-        let data = ProcData { func: b.func, self_v: b.self_v, env: b.env, method: b.method, cref: b.cref, home: b.home, lambda: b.lambda, sym: b.sym, outer };
+        let data = ProcData { func: b.func, self_v: b.self_v, env: b.env, method: b.method, cref: b.cref, home: b.home, lambda: b.lambda, sym: b.sym, outer, brk: b.brk };
         self.alloc(Object::new(ClassId::PROC, Body::Proc(data)))
     }
 
@@ -1616,7 +1736,13 @@ impl<'p> Vm<'p> {
     /// truncating `blocks` to the handle drops both).
     fn push_proc(&mut self, p: &ProcData) -> Blk {
         let h = self.ec.blocks.len() as Blk;
-        self.ec.blocks.push(BlockRef::of_proc(p));
+        let mut b = BlockRef::of_proc(p);
+        // `break` ends the call of the block literal it was made of if that call still runs.
+        let live = self.ec.blocks.get(p.brk as usize).is_some_and(|o| o.func == p.func && o.home == p.home && o.env == p.env && o.self_v == p.self_v && o.brk == p.brk);
+        if !live {
+            b.brk = NO_BLOCK;
+        }
+        self.ec.blocks.push(b);
         if let Some(o) = self.proc_data(p.outer) {
             let outer = self.push_proc(&o);
             self.ec.blocks[h as usize].outer = outer;
@@ -1636,7 +1762,7 @@ impl<'p> Vm<'p> {
     fn push_passed_block(&mut self, v: Value) -> Result<Blk> {
         let b = match v.kind() {
             Kind::Nil => return Ok(NO_BLOCK),
-            Kind::Symbol(s) => BlockRef { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, outer: NO_BLOCK, home: 0, method: None, cref: 0, lambda: false, sym: Some(s) },
+            Kind::Symbol(s) => BlockRef { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, outer: NO_BLOCK, home: 0, method: None, cref: 0, lambda: false, sym: Some(s), brk: NO_BLOCK },
             _ => match self.proc_data(v) {
                 Some(p) => return Ok(self.push_proc(&p)),
                 None => return Ok(TO_PROC),
@@ -1677,12 +1803,25 @@ impl<'p> Vm<'p> {
         let h = self.push_proc(&data);
         let v = self.invoke_block(h, args, kw, blk, top);
         self.ec.blocks.truncate(h as usize);
-        match v {
-            // `break` in a lambda leaves it; in a proc there is no call to leave.
-            Err(e) if e.jump.is_some_and(|j| j.is_break && j.tag == h as usize) => {
-                if data.lambda { Ok(e.jump.unwrap().value) } else { err(ClassId::LOCAL_JUMP_ERROR, "break from proc-closure") }
-            }
-            v => v,
+        v
+    }
+
+    /// A `break` from `Op::Break` (its tag the handle of the block running, `UNRESOLVED_BREAK`
+    /// set), in the block's frame: in a lambda it leaves the lambda (as `return`); else it ends
+    /// the call the block literal was given to (`BlockRef::brk`), or is a LocalJumpError if that
+    /// call has ended (a Proc called later).
+    #[cold]
+    #[inline(never)]
+    fn resolve_break(&mut self, e: &mut Box<RubyError>) {
+        let j = e.jump.as_mut().unwrap();
+        let b = self.ec.blocks[j.tag & !UNRESOLVED_BREAK];
+        if b.lambda {
+            j.is_break = false;
+            j.tag = self.cur().home as usize;
+        } else if b.brk == NO_BLOCK {
+            *e = err::<()>(ClassId::LOCAL_JUMP_ERROR, "break from proc-closure").unwrap_err();
+        } else {
+            j.tag = b.brk as usize;
         }
     }
 
@@ -1696,7 +1835,7 @@ impl<'p> Vm<'p> {
         let (blk, pushed) = match block {
             SiteBlock::Literal(func, env) => {
                 let fr = self.cur();
-                let b = BlockRef { func, self_v: self.ec.regs[base], env: self.ec.regs[base + env as usize], outer: fr.blk, home: fr.home, method: fr.method(), cref: fr.cref, lambda: false, sym: None };
+                let b = BlockRef { func, self_v: self.ec.regs[base], env: self.ec.regs[base + env as usize], outer: fr.blk, home: fr.home, method: fr.method(), cref: fr.cref, lambda: false, sym: None, brk: self.ec.blocks.len() as Blk };
                 self.ec.blocks.push(b);
                 (self.ec.blocks.len() as Blk - 1, true)
             }
@@ -1983,6 +2122,9 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn unwind(&mut self, mut e: Box<RubyError>) -> std::result::Result<(), Result> {
+        if e.jump.is_some_and(|j| j.is_break && j.tag & UNRESOLVED_BREAK != 0) {
+            self.resolve_break(&mut e);
+        }
         // Raised here: the frames are still those it was raised in.  (One raised before, and
         // raised again, keeps its backtrace.)
         if e.jump.is_none() && e.backtrace.is_empty() {
@@ -2062,7 +2204,7 @@ impl<'p> Vm<'p> {
             }
             Op::CheckMatch(d, t, p, kind) => (d, self.check_match(kind, base + t as usize, base + p as usize, top)?),
             Op::Defined(d, what, recv, name) => (d, Value::bool(self.defined(what, reg!(recv), name, reg!(0)))),
-            Op::Break(v) => return jump(true, self.cur().own as usize, reg!(v)),
+            Op::Break(v) => return jump(true, self.cur().own as usize | UNRESOLVED_BREAK, reg!(v)),
             Op::NonlocalReturn(v) => {
                 let home = self.cur().home;
                 if !self.ec.frames.iter().rev().any(|f| f.flags & IS_HOME != 0 && f.home == home) {
@@ -2079,15 +2221,15 @@ impl<'p> Vm<'p> {
                 // `outer` is in the object being allocated (a root of that allocation); the
                 // registers are read after it was made.
                 let outer = self.block_to_proc(self.cur().blk);
-                let data = ProcData { func, self_v: reg!(0), env: reg!(e), method: self.cur().method(), cref: self.cur().cref, home: 0, lambda: true, sym: None, outer };
+                let data = ProcData { func, self_v: reg!(0), env: reg!(e), method: self.cur().method(), cref: self.cur().cref, home: 0, lambda: true, sym: None, outer, brk: NO_BLOCK };
                 (d, self.alloc(Object::new(ClassId::PROC, Body::Proc(data))))
             }
             Op::DefineMethod(mid, func) | Op::DefineSingletonMethod(_, mid, func) => {
                 let c = match op {
                     Op::DefineSingletonMethod(obj, ..) => self.singleton_class(reg!(obj))?,
-                    _ => self.crefs[self.cur().cref as usize].0,
+                    _ => self.definee(self.cur().cref),
                 };
-                self.define_method(c, mid, Method::Func(func, c, mid, self.cur().cref), self.cur().home, matches!(op, Op::DefineSingletonMethod(..)));
+                self.define_method(c, mid, Method::Func(func, c, mid, self.cur().cref), matches!(op, Op::DefineSingletonMethod(..)));
                 return Ok(false);
             }
             Op::DefineClass(d, superclass, def) => {
@@ -2105,12 +2247,12 @@ impl<'p> Vm<'p> {
             }
             Op::GetConstant(d, name) => (d, self.lookup_const(self.cur().cref, name)?),
             Op::SetMethodAlias(new, old) => {
-                let c = self.crefs[self.cur().cref as usize].0;
+                let c = self.definee(self.cur().cref);
                 self.alias_method(c, new, old)?;
                 return Ok(false);
             }
             Op::UndefMethod(name) => {
-                let c = self.crefs[self.cur().cref as usize].0;
+                let c = self.definee(self.cur().cref);
                 let Kind::Symbol(mid) = reg!(name).kind() else { unreachable!("undef of something that is not a Symbol") };
                 self.undef_method(c, mid)?;
                 return Ok(false);
@@ -2151,7 +2293,11 @@ impl<'p> Vm<'p> {
                 return Ok(false);
             }
             Op::SetGlobal(name, v) => {
-                self.globals.insert(name, reg!(v));
+                if self.global_aliases.is_empty() {
+                    self.globals.insert(name, reg!(v));
+                } else {
+                    self.set_global_aliased(name, reg!(v))?;
+                }
                 return Ok(false);
             }
             Op::NewString(d, i) => (d, self.new_string(self.strings[i as usize].to_vec())),
