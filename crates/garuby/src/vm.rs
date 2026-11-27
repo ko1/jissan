@@ -2535,7 +2535,7 @@ impl<'p> Vm<'p> {
                 let r = reg!(recv);
                 let class = self.class_of(r);
                 let s = self.sites[site as usize];
-                let c = self.caches[site as usize];
+                let c = &self.caches[site as usize];
                 let m = if c.serial == self.serial && c.class == class { c.method } else { self.send_miss(class, site, base) };
                 return self.call_site(m, r, s.args.get(pool), s.block, NO_BLOCK, base, top, base + d as usize, s.splat, s.kw);
             }
@@ -2790,7 +2790,7 @@ impl<'p> Vm<'p> {
     #[inline]
     fn site_method(&mut self, r: Value, site: u32, base: usize) -> Method {
         let class = self.class_of(r);
-        let c = self.caches[site as usize];
+        let c = &self.caches[site as usize];
         if c.serial == self.serial && c.class == class { c.method } else { self.send_miss(class, site, base) }
     }
 
