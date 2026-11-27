@@ -9,6 +9,8 @@
 
 ## Ruby の機能
 
+- 2026-11-27 core-4（merge 69be3eb）: `def` の中の `def`（f3aa320。`define_method` は字句的なスコープのクラスに定義、`def obj.x` は `define_singleton_method`）、`undef` / `undef_method` / `remove_method`（900caeb、命令 `undef_method`）、`private` / `public` / `protected` / `private_class_method` / `module_function` / `alias_method`（d9d0d48、8b9ab58。可視性は inline cache が外れたときだけ `Vm::send_miss` で検査、send に `fcall` の印）、Proc の中の `yield` と `block_given?`（bc4bbea、`ProcData::outer`）、ブロックの中の引数なし `super`（082a2d5）、`[a, k: v]`（bf92dc4）。残りは todo「core-4 の残り」
+- 2026-11-27: feature `gc_at_safepoint` を消した（58dc1ee、user「うん、消していいよ」）。GC は割り当ての中だけで行う
 - [x] **メソッド・ブロックの引数の残り** `[P1][M]`（済み 2026-11-27、core-2、845a1d1）: `*rest` の後の必須引数（17 ファイル）とブロックの kw・`&b`（36 ファイル）が通らない。
   （「メソッドの引数」と、「Proc の残り」の中の『ブロックの `&b` 引数とキーワード引数』の重複をまとめた。
   `docs/coverage.md` 2026-11-26 の「36 ブロックのキーワード引数・`&b` 引数」「17 `*rest` の後の必須引数」）

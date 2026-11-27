@@ -20,8 +20,8 @@ design.md 3 の基本方針から:
 
 - 2026-11-26 の方針（todo「Ruby の機能」）: builtin は増やさず、コンパイラと VM の言語の中核を進める。順は `docs/coverage.md` の rubyharness の集計による。
 - 次に効くもの（coverage.md、止まったファイル数）:
-  - 済み: `A::B`（306）、`def obj.x`（149）、`class << x`（59）（fde8655 / 1b807a3）、`&.`（37）、`defined?`（35）、`__FILE__`（31）、`alias`（27）（2c286b2）、ブロックのキーワード引数・`&b`（36）、`*rest` の後の必須引数（17）（845a1d1）、Splat（26）、ネストした多重代入・引数の分解（25）、クラス変数（22）、補間つき Symbol（20）、`...` の転送（12）（4a845e1）
-  - 未（2026-11-27 の why.rb、core-3 の後）: `private` / `public`（17）、`def` の中の `def`（15）、`undef`（15）、`case ... in`（CaseMatchNode、13）、KeywordHashNode（13）、`alias_method`（12）、ブロックの中の引数なし `super`（5）、Proc の中の `yield`
+  - 済み: `A::B`（306）、`def obj.x`（149）、`class << x`（59）（fde8655 / 1b807a3）、`&.`（37）、`defined?`（35）、`__FILE__`（31）、`alias`（27）（2c286b2）、ブロックのキーワード引数・`&b`（36）、`*rest` の後の必須引数（17）（845a1d1）、Splat（26）、ネストした多重代入・引数の分解（25）、クラス変数（22）、補間つき Symbol（20）、`...` の転送（12）（4a845e1）、`private` / `public`（17）、`def` の中の `def`（15）、`undef`（15）、`alias_method`（12）、ブロックの中の引数なし `super`（5）、Proc の中の `yield`（69be3eb）
+  - 未（2026-11-27 の why.rb、core-4 の後）: `case ... in`（CaseMatchNode、13）。これより下は、範囲外の builtin（`define_method`、`extend`、`class_eval`、`method` など）か Regexp / Float で止まるものが大半
   - 後回し: Regexp（266）と Float（249）。runtime の側で、ASTrust を待つ（Float の値の表現、flonum だけは garuby が持つ）
 - 中核の土台で、早めにやるもの: control frame stack（backtrace・非局所脱出・Fiber・deopt の土台、todo「インタプリタ」）
 - 最初の実用的なマイルストーン: JIT なしで Optcarrot を動かす（design.md 13）

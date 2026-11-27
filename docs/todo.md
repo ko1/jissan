@@ -91,6 +91,17 @@
 
 ### P1
 
+- **core-4（2026-11-27、69be3eb）の残り** `[P1][M]`: `def` の中の `def`・`undef`・可視性・`alias_method`・Proc の中の `yield`・ブロックの中の引数なし `super` を入れたときに残したもの（agent の報告と lead の監査）。
+  - 可視性は二項演算子の遅い経路と、builtin からの `Vm::send` では検査しない（CRuby は `+` なども検査する）
+  - メソッドの中で引数なしの `private` を呼ぶと、使われない default visibility の項目が残る（害はないが CRuby と違う）
+  - protected なメソッドは inline cache に入れない（`self` で答えが変わるため）。呼ぶたびに探索する（lead の監査、未計測）
+  - ブロックを持つメソッドの中で Proc / lambda を作るたびに、メソッドのブロックも Proc にして `ProcData::outer` に持つ（`block_to_proc` が再帰で割り当てる）。同じブロックから作るたびに別の Proc になる（CRuby は環境を逃がすのは 1 回）（lead の監査、未計測）
+  - 特異クラスを持つオブジェクトのエラー文面が "an instance of X"（CRuby は `#<X:0x…>`）
+  - `module_function` と、その区間の `attr_*` は CRuby と一部違う
+  - KeywordHashNode の 11 ファイルは `IO.popen([..., err: …])` で、次は Regexp と IO で止まる
+  - この辺りのテストの次の止まりどころは範囲外の builtin: `private_instance_methods`、`public_method_defined?`、`instance_method`、`method`、`define_method`、`extend`、`class_eval`、`NoMethodError#name`、`$!`
+  - why.rb の上位（core-4 の後）: Regexp 393、Float 332、CaseMatchNode 13
+
 - **core-3（2026-11-27、4a845e1）の残り** `[P1][M]`: Splat・分解・クラス変数・補間つき Symbol・`...` を入れたときに残したもの（agent の報告と lead の監査）。
   - メソッドの中で作った Proc の中の `yield` / `g(...)` からメソッドのブロックが見えない（`ProcData` が外側のブロックを持たない。下の P2「外に出た Proc の中の `yield`」と同じ）
     - 重複: 外に出た Proc の中の `yield`（P2）
