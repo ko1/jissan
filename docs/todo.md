@@ -1,5 +1,10 @@
 # TODO
 
+- **user 依頼（2026-11-27）** `[P1][S]`: 「うん、消していいよ」— feature `gc_at_safepoint`（safepoint で GC する比較用の変種）を消す。
+  - 経緯: user「え、Gc safepoint じゃない実装にするんじゃなかった？」に、既定は割り当て時 GC で、feature は比較用の変種と答え、「比較をもうしないなら feature ごと消して関門からも外せる」と提案した返事
+  - 済み: CLAUDE.md のビルド構成と関門から外した。走行中の core-4 の agent にも伝えた
+  - 残り（core-4 のマージ後に lead が行う。`vm.rs` が重なるため）: `crates/garuby/Cargo.toml` の feature、`vm.rs` の `cfg!(feature = "gc_at_safepoint")` の 2 か所と冒頭のコメント、`docs/gc.md` の記述、下の「GC」節の「safepoint 方式との比較」の項目を閉じる、`~/ruby/src/ideas/idea/gc-at-safepoint-not-alloc.md` に garuby 側で変種を消したことを書く
+
 - **user 依頼（2026-11-27）** `[P1][M]`: 「テスト中の異常な待ちは生産性を下げるので注意してください」
   - 観測（2026-11-27、core-1 の agent のログ）: 1 機能ごとに関門を全部回して 28〜41 分（`make test` 6.5〜15 分、`make test STRESS=1` 17〜26 分）。約 2 時間半の作業のうち 2 時間強が関門の待ち。開発機は別 session の負荷で load 25〜30（16 コア）
   - 原因の候補（どれがどれだけかは未計測）: (1) STRESS の全体を commit ごとに回した、(2) ハングするテストが timeout まで待つ（通常 4〜5 本 × 15 秒、STRESS 7 本 × 120 秒: `puts_recursive_array`、`range_huge_walk2_1125`、`range_minmax`、`range_minmax_endless`、`array_1124c`、`array_join_recursive`、`deep_nested_eq_stack_1124` など）、(3) `JOBS ?= 2`（16 コア）、(4) 落ちたテストのコアダンプを apport が処理する
