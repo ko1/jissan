@@ -26,7 +26,7 @@ lead が 3 つの候補（control frame stack / JIT なしで Optcarrot / builti
 3. 言語の中核の残り（todo の「core-N の残り」）: 1 と 2 の合間に。`method_missing` は core-7 で作業中
 
 2026-11-27 の user の決定（lead の質問への回答）:
-- control frame stack の設計（docs/frames.md）: builtin の呼び出しでもフレームを積む、深さの上限 10,000 フレーム（builtin も数える）、止める線は fib / tak +2 %・while +1 %、Integer#step は Fiber の段で prelude に移す —「提案どおりでよい」。Fiber の作り方は、user「ASTrust/saruby どうしてる？」→ lead「saruby は機械スタックを mmap して asm で切り替える（unsafe 23）。garuby は unsafe を prism だけにしているので同じ作りにできない」→ user「ゆるめましょう！　最小限、くらいにしましょう」。lead の判断: saruby と同じく Fiber ごとの機械スタックの切り替え（unsafe は 1 つのモジュールに閉じ込める）を第一案にし、Rust の builtin が呼んだブロックの中からも `Fiber.yield` できる形にする。設計は control frame stack の agent が docs/frames.md の Fiber の節を書き直し、lead が確認する
+- control frame stack の設計（docs/frames.md）: builtin の呼び出しでもフレームを積む、深さの上限 10,000 フレーム（builtin も数える）、止める線は fib / tak +2 %・while +1 %、Integer#step は Fiber の段で prelude に移す —「提案どおりでよい」。Fiber の作り方は、user「ASTrust/saruby どうしてる？」→ lead「saruby は機械スタックを mmap して asm で切り替える（unsafe 23）。garuby は unsafe を prism だけにしているので同じ作りにできない」→ user「ゆるめましょう！　最小限、くらいにしましょう」→（lead が一度 saruby 式を第一案にした後）user「Rust の call をしない限り、Fiber 切り替えは VM のスタック切り替えになるから一切のマシン制御要らないって理論だよね」。決まり: Fiber の切り替えは VM のフレームの列とレジスタの列の入れ替えだけ（機械の制御なし、unsafe なし）。Rust の builtin を挟んだ `Fiber.yield` は、ブロックを呼ぶ builtin を Fiber の中で使われるものから順に prelude（Ruby）で書いて減らし、それでも要るときだけ saruby 式の機械スタックの切り替えを足す（そのときは unsafe を docs/unsafe.md に記録）。当面は挟んだまま yield されたら FiberError。設計は control frame stack の agent が docs/frames.md の Fiber の節に書き、lead が確認する
 - Float: 「最小限を入れる」= flonum の値の表現と、四則演算・比較・`floor` / `round`・`to_s`・`"%.2f"`・`Process.clock_gettime` だけ。ほかは ASTrust を待つ
 - File の `binread` / `basename` / `extname`、`require` / `require_relative` を実行時に読む作り（設計を先に docs に書いて確認、control frame stack の後）、ARGV:「3 つとも進める」
 
