@@ -88,60 +88,75 @@
 
 - **core-3（2026-11-27、4a845e1）の残り** `[P1][M]`: Splat・分解・クラス変数・補間つき Symbol・`...` を入れたときに残したもの（agent の報告と lead の監査）。
   - メソッドの中で作った Proc の中の `yield` / `g(...)` からメソッドのブロックが見えない（`ProcData` が外側のブロックを持たない。下の P2「外に出た Proc の中の `yield`」と同じ）
+    - 重複: 外に出た Proc の中の `yield`（P2）
   - ブロックの中の引数なし `super`（5 ファイル）。引数なし `super` と、分解する仮引数 / `it` の組み合わせ
+    - 重複: 引数なしの `super` はメソッド本体の中だけ（P2）
   - splat でない `f(**h)` で `h` が空のとき、`{}` を位置引数として渡す（CRuby は何も渡さない。splat の経路だけ直した）
   - 多重代入・仮引数の分解の右辺に `to_ary` を呼ばない
   - クラス変数の "is overtaken" の RuntimeError が無い
   - `rescue` 修飾子などが `$!` を設定しない
   - `alias $a $b`（該当 2 ファイルは `$0`、`$;` の別名で、特殊なグローバルの別名の表が要る）
+    - 重複: core-1 の残りの `alias $a $b`
   - `intern` 命令は UTF-8 でないバイト列を置換文字に変えてしまう（`String::from_utf8_lossy`、lead の監査）
   - 多重代入の `*rest` の前後の左辺は各 65,535 個まで（超えるとコンパイラが panic、`pack16`）
   - why.rb の次の上位（core-3 の後）: `def` の中の `def` 15、`undef` 15、CaseMatchNode 13、KeywordHashNode 13
+    - 重複: `def` の中の `def`（P2）、`extend`、`prepend`、`alias`、`undef`、`private` などの可視性（`undef`）、多重代入、文字列補間、`when *list`、`case ... in`（CaseMatchNode）
 
 - **core-2（2026-11-27、845a1d1）の残り** `[P1][M]`: 引数まわりを入れたときに残したもの（agent の報告）。
   - `super` からのキーワード引数、`f(*a, k: 1)`、ブロックの `**{}`（CRuby は空の Hash を落とす）はまだ正しくない
+    - 重複: キーワード引数は Ruby 2 に近い形（P2）
+    - 要確認（stale?）: `f(*a, k: 1)` は core-3 の 0bfd225、`super` のキーワードは 9c6a003 で入った（`docs/done.md`）。ブロックの `**{}` は未確認
   - `&:sym` で渡したブロックはキーワード引数を位置引数で渡す
   - 引数の分解（`|a, (b, c)|`、`def f(*a, (b, c))`、MultiTargetNode、25 ファイル）、`...` の転送（ForwardingParameterNode、12 ファイル）、匿名の `*` / `**` 引数
+    - 要確認（stale?）: 引数の分解は b6df9eb、`...` の転送は 9c6a003、匿名の `*` / `**` は 0bfd225 で core-3 に入った（`docs/done.md`、`docs/current_goals.md` の「済み」）
   - `def` の中の `def`（12 ファイル。下の P2 の項目と同じ）
+    - 重複: `def` の中の `def`（P2）
   - `g(&)` は呼ぶたびに Proc を作る
   - `Code::block_level` を u16 にした（`Code` を 128 バイトに保つため）。ブロックの入れ子が 65,536 を超えるとコンパイラが panic する
   - 命令数はベンチ 4 本（fib / while / tak / gcd）だけ測った。ブロック呼び出しと `*rest` を持つメソッドの呼び出しは未計測
 
 - **core-1（2026-11-27、2c286b2）の残り** `[P1][S]`: `&.`・`defined?`・`__FILE__`・`alias` を入れたときに残したもの（agent の報告。ファイル数は `why.tsv` の grep）。
   - `private` / `public`（17 ファイル）と `alias_method`（12 ファイル）。可視性が無いので、private な `m` への `defined?(obj.m)` が "method" になる（CRuby は nil）
+    - 重複: `extend`、`prepend`、`alias`、`undef`、`private` などの可視性（P1）
   - `alias $a $b`（2 ファイル）、`__dir__`（約 17 ファイル。CRuby ではメソッド）、`$x += 1`（GlobalVariableOperatorWriteNode、7 ファイル）
+    - 重複: core-3 の残りの `alias $a $b`
+    - 要確認（stale?）: `$x += 1` は f818ba4（core-3、`$x op= v`）で入った（`docs/done.md`）
   - `defined?(@@x)`、`defined?($1)`、`defined?($&)` は unsupported のまま
   - `String::Comparable`（GetConstantFrom）が Object 経由で見つかる（CRuby は NameError）。`defined?` の側だけ Object を除いている
   - `defined?` と `__FILE__` の String を毎回作る（CRuby の `defined?` は frozen な String を返す）
   - `alias` のシンボルが補間のとき（`alias :"a#{x}" b`）は unsupported
   - `docs/bassan.html` の表に `singleton_class` と `get_constant_from` が無い（core-1 より前から）。見出しの「jissan commit 7a9f37f / 命令 31 種」と、5 章・5b 章・9 章の「まだ無い」の記述（Proc、ヒープ、`raise "msg"`）も古い（2026-11-27 の republish で確認）
 - **STRESS でだけ timeout するテスト** `[P1][M]`: `deep_nested_eq_stack_1124.rb` は通常は ok、`GARUBY_GC_STRESS=1` では 300 秒を超える（core-1 の agent、load 30〜60 のとき）。出力が正しいかは未確認。先頭の「テスト中の異常な待ち」の一部
-- **gcd の命令数 +0.17 %** `[P3][S]`: core-1 の前後（d43596a → 5d515a7）で gcd だけ残った増加。agent の推測は `slow_op` のコード配置（`Op` の tag が 1 バイト読みになった）で、未確認
 
-- [x] **メソッド・ブロックの引数の残り** `[P1][M]`（済み 2026-11-27、core-2、845a1d1）: `*rest` の後の必須引数（17 ファイル）とブロックの kw・`&b`（36 ファイル）が通らない。
-  （「メソッドの引数」と、「Proc の残り」の中の『ブロックの `&b` 引数とキーワード引数』の重複をまとめた。
-  `docs/coverage.md` 2026-11-26 の「36 ブロックのキーワード引数・`&b` 引数」「17 `*rest` の後の必須引数」）
-  - 元の「メソッドの引数」: 後置必須引数（`def f(*a, b)`）、ブロックのキーワード引数。
-  - 元の「Proc の残り」の一部: ブロックの `&b` 引数とキーワード引数、匿名の `&`（`def f(&) = g(&)`）。
-  - 2026-11-27 に確認: `def f(a, *r, b)` は garuby が `not supported yet: parameters after *rest`。
 - **`extend`、`prepend`、`alias`、`undef`、`private` などの可視性** `[P1][M]`: `alias new old` は済み（1afa0f8）。残りは未対応。
   （2026-11-27 に確認: `alias` は `not supported yet: AliasMethodNode`、`undef` は `UndefNode`、`extend` / `private` は
   NoMethodError。`prepend` は Array のものだけ）
+  （要確認（stale?）: `alias` は `docs/current_goals.md` の「済み」と `docs/done.md` の core-1（1afa0f8）で済み。上の「`alias` は
+  `not supported yet`」の確認は core-1 より前。残りは `undef`・`extend`・`prepend`・可視性。
+  重複: 「core-1 の残り」の `private` / `public`・`alias_method`）
 - **ブロックの残り** `[P1][M]`: `redo`、引数の分解、省略可能引数・`*rest` を持つブロック、`while` の値付き `break` / `next` が無い。
   `redo`、引数の分解（`|a, (b, c)|`）、省略可能引数・`*rest` を持つブロック、
   配列 1 個の自動展開（Array が要る）、`while` の `break` / `next` に値を付けること。
   （要確認（stale?）: 「配列 1 個の自動展開」は `27f2e2e`「block argument spreading」で入っているはず。
   `|(a, b)|` は MultiTargetNode で未対応 → 20 ファイル）
+  （要確認（stale?）: `docs/current_goals.md` の「済み」に「ネストした多重代入・引数の分解」（core-3、b6df9eb）と
+  省略可能引数・`*rest` だけのブロックの Array 展開（core-2、67b1a8c）がある。`|(a, b)|` の「未対応」と、
+  省略可能引数・`*rest` を持つブロックは済んでいそう。`redo`、`while` の値付き `break` / `next` は未確認）
 - **多重代入、文字列補間、`when *list`、`case ... in`（パターンマッチ）** `[P1][M]`: 一部は済みの疑い。
   （要確認（stale?）: 多重代入（`a, b = b, a`、`x, *y = ...`）と文字列補間（`"a#{1+1}b"`）は 2026-11-27 に CRuby master と
   出力が一致した（`27f2e2e`、`compile.rs` の `MultiWriteNode` / `InterpolatedStringNode`）。`*z, w = ...` は
   `targets after *rest` で未対応。`when *list` は `not supported yet: when *list`、`case ... in` は未対応）
+  （要確認（stale?）: `*r` の後の左辺は b6df9eb（命令 `array_post`）、`when *list` は 0bfd225（命令 `checkmatch`）で
+  core-3 に入った（`docs/done.md`）。残りは `case ... in`（CaseMatchNode、13 ファイル）だけのはず）
+
 ### P2
 
 - **`def` の中の `def`** `[P2][S][推定]`: いまはコンパイルエラーにしている（定義先のクラスが静的に決まらない）。
+  重複: 「core-2 の残り」「core-3 の残り」の `def` の中の `def`
 - **外に出た Proc の中の `yield`** `[P2][M][推定]`: `proc { yield }` が LocalJumpError になる（CRuby は呼び出し元メソッドの block を呼ぶ）。
   Proc に作られたメソッドの block を持たせていないので、
   `proc { yield }` を呼ぶと LocalJumpError になる（CRuby はそのメソッドの block を呼ぶ）。
+  重複: 「core-3 の残り」の外に出た Proc の中の `yield`
 - **Proc の残り** `[P2][M][推定]`: `define_method`、`instance_exec`、`curry`、`Method` など多数が無い。
   `define_method`、`instance_exec` / `instance_eval`、`curry`、`>>` / `<<`、
   `Method` オブジェクト（`method(:f)`）、`Proc#parameters`、`Proc#==`、
@@ -153,6 +168,9 @@
   呼び出し側の `k: v` は末尾の Hash 引数（Args.kw の印つき）
   で、受ける側は隠れた最後の引数で受けて先頭で分配する。`super` と `yield` からの
   キーワード引数、`f(*a, k: 1)`（splat と併用）は印が付かず、位置引数の Hash になる。
+  重複: 「core-2 の残り」の `super` からのキーワード引数・`f(*a, k: 1)`
+  （要確認（stale?）: `yield` は e2b941d（core-2）、`f(*a, k: 1)` は 0bfd225、`super` は 9c6a003（core-3）で入った（`docs/done.md`）。
+  どれも CRuby と一致するかは未確認）
 - **特異クラスの残り** `[P2][M][推定]`: 特異クラスの特異クラス、`singleton_class` などが無い。
   特異クラスの特異クラス（`class << self; class << self`）は
   NotImplementedError。`singleton_class` / `define_singleton_method` /
@@ -167,6 +185,7 @@
   `X = Class.new` で名前が付くこと。
 - **引数なしの `super` はメソッド本体の中だけ** `[P2][M][推定]`: ブロックの中では未対応。
   （ブロックの中では未対応）
+  重複: 「core-3 の残り」のブロックの中の引数なし `super`
 - **`raise "msg"`、`e.message`、`e.backtrace`** `[P2][M]`: `e.backtrace` が無い。
   String と backtrace が要る。
   （要確認（stale?）: `raise "boom"` と `e.message` は 2026-11-27 に CRuby master と一致した（String は `c879b0d` で
@@ -194,6 +213,7 @@
 
 ### P3
 
+- **gcd の命令数 +0.17 %** `[P3][S]`: core-1 の前後（d43596a → 5d515a7）で gcd だけ残った増加。agent の推測は `slow_op` のコード配置（`Op` の tag が 1 バイト読みになった）で、未確認
 - **Float** `[P3][L]`: flonum の値表現は garuby が持つ（runtime を共有しても値の表現は要る）。
   算術以外のメソッドは最小限に。（`docs/current_goals.md` で後回し。coverage.md の 249 ファイル）
 - **Regexp** `[P3][L]`: runtime の側。ASTrust を待つ。（coverage.md の 266 ファイル、後回し）
