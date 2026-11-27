@@ -895,6 +895,21 @@ fn exception(vm: &mut Vm) {
         let text = if msg.is_empty() { class } else { format!("#<{class}: {msg}>") };
         Ok(vm.new_string(text.into_bytes()))
     });
+    // nil until it is raised.  Made anew each call (CRuby keeps the Array).
+    vm.def(exc, "backtrace", 0, |vm, a| {
+        let lines: Vec<String> = match &vm.heap.get(vm.recv(&a)).body {
+            Body::Exception(d) if !d.backtrace.is_empty() => d.backtrace.iter().map(|p| vm.place_string(p)).collect(),
+            _ => return Ok(Value::NIL),
+        };
+        let arr = vm.new_array(Vec::with_capacity(lines.len()));
+        let r = vm.push_root(arr);
+        for l in lines {
+            let s = vm.new_string(l.into_bytes());
+            let arr = vm.root(r);
+            vm.array_mut(arr).push(s);
+        }
+        Ok(vm.pop_root())
+    });
 }
 
 // --- builtins Optcarrot needs (docs/optcarrot.md 4)

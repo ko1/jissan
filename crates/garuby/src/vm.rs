@@ -525,16 +525,17 @@ impl<'p> Vm<'p> {
         self.fibers.reset();
         r.map_err(|e| {
             let class = if e.jump.is_some() { "LocalJumpError".to_string() } else { self.classes[e.class.0 as usize].name.clone() };
-            let files = &self.files;
-            let backtrace = e.backtrace.iter().map(|p| {
-                let (file, line) = p.at;
-                // Line 0: no Ruby code (the `require` of `-r`), CRuby leaves the line out.
-                let line = if line == 0 { String::new() } else { format!("{line}:") };
-                format!("{}:{line}in '{}'", files[file as usize], self.frame_label(p))
-            });
-            let backtrace = backtrace.collect();
+            let backtrace = e.backtrace.iter().map(|p| self.place_string(p)).collect();
             Uncaught { class, msg: e.msg, backtrace }
         })
+    }
+
+    /// A line of a backtrace: "file:line:in 'label'".
+    pub(crate) fn place_string(&self, p: &Place) -> String {
+        let (file, line) = p.at;
+        // Line 0: no Ruby code (the `require` of `-r`), CRuby leaves the line out.
+        let line = if line == 0 { String::new() } else { format!("{line}:") };
+        format!("{}:{line}in '{}'", self.files[file as usize], self.frame_label(p))
     }
 
     #[inline]
@@ -2606,7 +2607,7 @@ impl<'p> Vm<'p> {
         }
     }
 
-    fn array_mut(&mut self, v: Value) -> &mut Vec<Value> {
+    pub(crate) fn array_mut(&mut self, v: Value) -> &mut Vec<Value> {
         match &mut self.heap.get_mut(v).body {
             Body::Array(a) => a,
             _ => unreachable!("not an Array"),
