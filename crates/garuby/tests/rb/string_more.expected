@@ -1,0 +1,95 @@
+["one", "two", "three"]
+["one", "two", "three"]
+["one", "two", "three"]
+["one", "two", "three"]
+["one", "two  three  "]
+["one", "two", "three  "]
+["one", "two", "three", ""]
+["one", "two", "three", ""]
+["  one two  three  "]
+["one", "two", "three", ""]
+["one", "two", "three  "]
+[[97], [98], [99], [100], [101], [102, 0, 103]]
+[]
+[""]
+["a", "b", "", "c"]
+["a", "b", "", "c", "", ""]
+["a", "b,,c,,"]
+["a", "b", ",c,,"]
+["a,b,,c,,"]
+["a", "b", "", "c"]
+["a", "b", "", "c", "", ""]
+["", "a"]
+["a", "b=c"]
+["a", "b", "c"]
+["a", "bc"]
+["a", "b", "c", ""]
+["a", "b", "c", ""]
+[]
+[]
+[]
+[]
+[]
+[]
+["", ""]
+["a", "b", "c"]
+"NES"
+[]
+["", "a"]
+["", "a"]
+["h", "é", "l", "l", "o", " ", "w", "ö", "r", "l", "d"]
+["héllo w", "rld"]
+TypeError: wrong argument type Integer (expected Regexp)
+TypeError: no implicit conversion of String into Integer
+ArgumentError: wrong number of arguments (given 3, expected 0..2)
+"--frames"
+"180"
+[:a, :b, :c]
+"yy"
+"c"
+"abc"
+"ifmmp"
+ArgumentError: invalid range "z-a" in string transliteration
+ArgumentError: invalid range "z-a" in string transliteration
+"**ll*"
+"ll"
+"hello"
+"*^*"
+"a_b"
+"__b"
+"a_b"
+"a/b"
+"hippo"
+"HELLO"
+"hexxy"
+"hello"
+"hełło"
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Integer into String
+"ABB"
+"Bbc"
+"xyz"
+""
+"sprite-limit"
+false
+"abc"
+[97, 98, 99]
+[78, 69, 83, 26]
+[195, 169]
+[]
+[1, 2, 255, 0, 255]
+294
+0
+38
+0
+294
+294
+294
+58392
+0
+255000
+TypeError: no implicit conversion of String into Integer
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+131
+37470
+4096

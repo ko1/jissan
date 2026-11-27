@@ -20,10 +20,12 @@ pub struct RHash {
     pub default: Value,
     /// `Hash.new { |h, k| }`: a Proc called for a missing key (nil if none).
     pub default_proc: Value,
+    /// `compare_by_identity`: keys are the same object, not `eql?`.
+    pub identity: bool,
 }
 
 impl Default for RHash {
-    fn default() -> Self { RHash { entries: Vec::new(), index: HashMap::new(), live: 0, default: Value::NIL, default_proc: Value::NIL } }
+    fn default() -> Self { RHash { entries: Vec::new(), index: HashMap::new(), live: 0, default: Value::NIL, default_proc: Value::NIL, identity: false } }
 }
 
 impl RHash {
@@ -193,7 +195,16 @@ impl Vm<'_> {
         result
     }
 
+    /// The hash of a key in a `compare_by_identity` Hash (no Ruby code runs).
+    fn identity_hash(&self, k: Value) -> u64 { if k.is_object() { mix(self.heap.get(k).id) } else { mix(k.raw()) } }
+
     fn hash_find_rooted(&mut self, rh: usize, rk: usize, top: usize) -> Result<Option<usize>> {
+        if self.hash(self.root(rh)).unwrap().identity {
+            let k = self.root(rk);
+            let kh = self.identity_hash(k);
+            let h = self.hash(self.root(rh)).unwrap();
+            return Ok(h.index.get(&kh).and_then(|l| l.iter().map(|&i| i as usize).find(|&i| h.entry(i).is_some_and(|e| e.0 == k))));
+        }
         let kh = self.key_hash(self.root(rk), top)?;
         let candidates = self.hash(self.root(rh)).unwrap().index.get(&kh).cloned().unwrap_or_default();
         for i in candidates {
@@ -222,13 +233,14 @@ impl Vm<'_> {
                 self.hash_mut(self.root(rh)).entries[i].1 = v;
                 return Ok(());
             }
-            let kh = self.key_hash(self.root(rk), top)?;
+            let identity = self.hash(self.root(rh)).unwrap().identity;
+            let kh = if identity { self.identity_hash(self.root(rk)) } else { self.key_hash(self.root(rk), top)? };
             let key = match self.string_bytes(self.root(rk)) {
-                Some(b) => {
+                Some(b) if !identity => {
                     let b = b.to_vec();
                     self.new_string(b)
                 }
-                None => self.root(rk),
+                _ => self.root(rk),
             };
             let v = self.root(rv);
             let h = self.hash_mut(self.root(rh));
@@ -514,6 +526,22 @@ pub fn define(vm: &mut Vm) {
         }
         Ok(vm.pop_root())
     });
+    // Optcarrot needs these (docs/optcarrot.md 4).
+    vm.def(class, "compare_by_identity", 0, |vm, a| {
+        let h = vm.recv(&a);
+        let hashes: Vec<u64> = vm.hash(h).unwrap().entries.iter().map(|e| if e.0 == Value::UNDEF { 0 } else { vm.identity_hash(e.0) }).collect();
+        let rh = vm.hash_mut(h);
+        rh.identity = true;
+        rh.index.clear();
+        for (i, (e, kh)) in rh.entries.iter_mut().zip(hashes).enumerate() {
+            if e.0 != Value::UNDEF {
+                e.2 = kh;
+                rh.index.entry(kh).or_default().push(i as u32);
+            }
+        }
+        Ok(h)
+    });
+    vm.def(class, "compare_by_identity?", 0, |vm, a| Ok(Value::bool(vm.hash(vm.recv(&a)).unwrap().identity)));
 }
 
 fn need_block(a: &Args) -> Result<()> {

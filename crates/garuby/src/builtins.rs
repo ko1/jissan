@@ -18,6 +18,9 @@ pub fn define(vm: &mut Vm) {
     integer(vm);
     string(vm);
     exception(vm);
+    integer_bits(vm);
+    string_more(vm);
+    module_const_get(vm);
 }
 
 fn kernel(vm: &mut Vm) {
@@ -659,6 +662,374 @@ fn exception(vm: &mut Vm) {
         let text = if msg.is_empty() { class } else { format!("#<{class}: {msg}>") };
         Ok(vm.new_string(text.into_bytes()))
     });
+}
+
+// --- builtins Optcarrot needs (docs/optcarrot.md 4)
+
+/// Integer's bit operations and #step.  Fixnums only: a result past them is a NotImplementedError.
+fn integer_bits(vm: &mut Vm) {
+    let int = ClassId::INTEGER;
+    vm.def(int, "&", 1, |vm, a| int_bitop(vm, &a, |x, y| x & y));
+    vm.def(int, "|", 1, |vm, a| int_bitop(vm, &a, |x, y| x | y));
+    vm.def(int, "^", 1, |vm, a| int_bitop(vm, &a, |x, y| x ^ y));
+    vm.def(int, "~", 0, |vm, a| Ok(Value::fixnum(!vm.recv(&a).as_fixnum()).unwrap()));
+    vm.def(int, "<<", 1, |vm, a| {
+        let s = shift_width(vm, &a)?;
+        int_shift(vm.recv(&a).as_fixnum(), s)
+    });
+    vm.def(int, ">>", 1, |vm, a| {
+        let s = shift_width(vm, &a)?;
+        int_shift(vm.recv(&a).as_fixnum(), -s)
+    });
+    vm.def(int, "[]", -1, |vm, a| {
+        if a.argc != 1 {
+            return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Integer#[] with {} arguments", a.argc));
+        }
+        let i = vm.arg(&a, 0);
+        if !i.is_fixnum() {
+            if vm.heap_body(i).is_some_and(|b| matches!(b, Body::Range(..))) {
+                return err(ClassId::NOT_IMPLEMENTED_ERROR, "Integer#[] with a Range");
+            }
+            return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, i)));
+        }
+        let (n, i) = (vm.recv(&a).as_fixnum(), i.as_fixnum());
+        // Two's complement, infinitely sign-extended.
+        let bit = if i < 0 { 0 } else { (n >> i.min(63)) & 1 };
+        Ok(Value::fixnum(bit).unwrap())
+    });
+    vm.def(int, "step", -1, |vm, a| {
+        if a.kw {
+            return err(ClassId::NOT_IMPLEMENTED_ERROR, "Integer#step with keyword arguments");
+        }
+        if a.argc > 2 {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..2)", a.argc));
+        }
+        need_block(&a, "step")?;
+        let limit = if a.argc > 0 { vm.arg(&a, 0) } else { Value::NIL };
+        let step = if a.argc > 1 { vm.arg(&a, 1) } else { Value::fixnum(1).unwrap() };
+        let step = match step.kind() {
+            Kind::Fixnum => step.as_fixnum(),
+            Kind::Nil => return err(ClassId::TYPE_ERROR, "step must be numeric"),
+            // CRuby compares it with 0 (its messages differ between 4.0 and master).
+            _ => return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Integer#step by {}", operand_name(vm, step))),
+        };
+        if step == 0 {
+            return err(ClassId::ARGUMENT_ERROR, "step can't be 0");
+        }
+        let limit = match limit.kind() {
+            Kind::Nil => None,
+            Kind::Fixnum => Some(limit.as_fixnum()),
+            _ => return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Integer#step to {}", operand_name(vm, limit))),
+        };
+        let mut i = vm.recv(&a).as_fixnum();
+        while limit.is_none_or(|l| if step > 0 { i <= l } else { i >= l }) {
+            vm.yield_block(&a, &[Value::fixnum(i).unwrap()])?;
+            i = match i.checked_add(step).filter(|&n| Value::fixnum(n).is_some()) {
+                Some(n) => n,
+                None if limit.is_some() => break,
+                None => return int_result(None),
+            };
+        }
+        Ok(vm.recv(&a))
+    });
+}
+
+/// `&` `|` `^` of two Fixnums (the result is one too).
+fn int_bitop(vm: &mut Vm, a: &Args, f: fn(i64, i64) -> i64) -> Result {
+    let (x, y) = (vm.recv(a), vm.arg(a, 0));
+    if !y.is_fixnum() {
+        // CRuby's coerce_failed: special constants by inspect, other objects by class.
+        let shown = match y.kind() {
+            Kind::Symbol(s) => symbol_inspect(&s.name()),
+            _ => operand_name(vm, y),
+        };
+        return err(ClassId::TYPE_ERROR, format!("{shown} can't be coerced into Integer"));
+    }
+    Ok(Value::fixnum(f(x.as_fixnum(), y.as_fixnum())).unwrap())
+}
+
+fn shift_width(vm: &Vm, a: &Args) -> Result<i64> {
+    let s = vm.arg(a, 0);
+    if !s.is_fixnum() {
+        return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, s)));
+    }
+    Ok(s.as_fixnum())
+}
+
+/// `n << s` (a right shift if `s` is negative), rounding toward negative infinity.
+fn int_shift(n: i64, s: i64) -> Result {
+    if s <= 0 {
+        return Ok(Value::fixnum(n >> s.unsigned_abs().min(63)).unwrap());
+    }
+    if n == 0 {
+        return Ok(Value::fixnum(0).unwrap());
+    }
+    int_result((s < 64).then(|| (n as i128) << s).and_then(|r| i64::try_from(r).ok()))
+}
+
+/// String#split (without a Regexp), #tr, #bytes and #sum.
+fn string_more(vm: &mut Vm) {
+    let string = ClassId::STRING;
+    vm.def(string, "split", -1, |vm, a| {
+        if a.blk != NO_BLOCK {
+            return err(ClassId::NOT_IMPLEMENTED_ERROR, "String#split with a block");
+        }
+        if a.argc > 2 {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..2)", a.argc));
+        }
+        let lim = if a.argc > 1 { int_arg(vm, vm.arg(&a, 1))? } else { 0 };
+        let sep = if a.argc > 0 { vm.arg(&a, 0) } else { Value::NIL };
+        // nil and " " split at runs of whitespace (awk); `$;` is not looked at.
+        let sep = match vm.string_bytes(sep) {
+            _ if sep == Value::NIL => None,
+            Some(b" ") => None,
+            Some(b) => Some(b.to_vec()),
+            None => return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Regexp)", operand_name(vm, sep))),
+        };
+        let pieces = split_bytes(vm.string_bytes(vm.recv(&a)).unwrap(), sep.as_deref(), lim);
+        let out = vm.new_array(Vec::new());
+        let r = vm.push_root(out);
+        for p in pieces {
+            let x = vm.new_string(p);
+            vm.with_array(vm.root(r), |o| o.push(x));
+        }
+        Ok(vm.pop_root())
+    });
+    vm.def(string, "tr", 2, |vm, a| {
+        let from: Vec<char> = vm.str_arg(&a, 0)?.chars().collect();
+        let to: Vec<char> = vm.str_arg(&a, 1)?.chars().collect();
+        let (negate, from) = if from.len() > 1 && from[0] == '^' { (true, &from[1..]) } else { (false, &from[..]) };
+        let (from, to) = (tr_expand(from)?, tr_expand(&to)?);
+        let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap()).into_owned();
+        let mut out = String::with_capacity(s.len());
+        for c in s.chars() {
+            // The last one wins when a character is in `from` twice (as CRuby's table).
+            let to_at = |k: usize| to.get(k.min(to.len().wrapping_sub(1))).copied();
+            match (negate, from.iter().rposition(|&f| f == c)) {
+                (false, None) | (true, Some(_)) => out.push(c),
+                (false, Some(k)) => out.extend(to_at(k)),
+                (true, None) => out.extend(to.last()),
+            }
+        }
+        Ok(vm.new_string(out.into_bytes()))
+    });
+    vm.def(string, "bytes", 0, |vm, a| {
+        if a.blk != NO_BLOCK {
+            return err(ClassId::NOT_IMPLEMENTED_ERROR, "String#bytes with a block");
+        }
+        let v = vm.string_bytes(vm.recv(&a)).unwrap().iter().map(|&b| Value::fixnum(b as i64).unwrap()).collect();
+        Ok(vm.new_array(v))
+    });
+    vm.def(string, "sum", -1, |vm, a| {
+        if a.argc > 1 {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
+        }
+        let bits = if a.argc > 0 { int_arg(vm, vm.arg(&a, 0))? } else { 16 };
+        let total: u64 = vm.string_bytes(vm.recv(&a)).unwrap().iter().map(|&b| b as u64).sum();
+        let r = if (1..63).contains(&bits) { total & ((1 << bits) - 1) } else { total };
+        int_result(i64::try_from(r).ok())
+    });
+}
+
+fn int_arg(vm: &Vm, v: Value) -> Result<i64> {
+    if !v.is_fixnum() {
+        return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, v)));
+    }
+    Ok(v.as_fixnum())
+}
+
+/// rb_str_split_m without a Regexp: `sep` None is awk-style (runs of ASCII whitespace), empty is
+/// by character.  `lim` > 0: at most that many pieces; 0: no trailing empty ones; < 0: all.
+fn split_bytes(s: &[u8], sep: Option<&[u8]>, lim: i64) -> Vec<Vec<u8>> {
+    if lim == 1 {
+        return if s.is_empty() { Vec::new() } else { vec![s.to_vec()] };
+    }
+    let limited = lim > 0;
+    let mut out = Vec::new();
+    let (mut i, mut beg) = (1, 0);
+    match sep {
+        None => {
+            let space = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r');
+            let (mut skip, mut end, mut p) = (true, 0, 0);
+            while p < s.len() {
+                let c = s[p];
+                p += 1;
+                if skip {
+                    if space(c) {
+                        beg = p;
+                    } else {
+                        end = p;
+                        skip = false;
+                        if limited && lim <= i {
+                            break;
+                        }
+                    }
+                } else if space(c) {
+                    out.push(s[beg..end].to_vec());
+                    skip = true;
+                    beg = p;
+                    i += 1;
+                } else {
+                    end = p;
+                }
+            }
+        }
+        Some([]) => {
+            let mut p = 0;
+            while p < s.len() {
+                let n = match s[p] {
+                    0xf0.. => 4,
+                    0xe0.. => 3,
+                    0xc0.. => 2,
+                    _ => 1,
+                }
+                .min(s.len() - p);
+                out.push(s[p..p + n].to_vec());
+                p += n;
+                i += 1;
+                if limited && lim <= i {
+                    break;
+                }
+            }
+            beg = p;
+        }
+        Some(sep) => {
+            let mut p = 0;
+            while p < s.len()
+                && let Some(off) = s[p..].windows(sep.len()).position(|w| w == sep)
+            {
+                out.push(s[p..p + off].to_vec());
+                p += off + sep.len();
+                i += 1;
+                if limited && lim <= i {
+                    break;
+                }
+            }
+            beg = p;
+        }
+    }
+    if !s.is_empty() && (limited || s.len() > beg || lim < 0) {
+        out.push(s[beg..].to_vec());
+    }
+    if lim == 0 {
+        while out.last().is_some_and(Vec::is_empty) {
+            out.pop();
+        }
+    }
+    out
+}
+
+/// The characters of a String#tr set: `a-z` ranges, `\` quotes the next one.
+fn tr_expand(s: &[char]) -> Result<Vec<char>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < s.len() {
+        if s[i] == '\\' && i + 1 < s.len() {
+            i += 1;
+        }
+        let c = s[i];
+        i += 1;
+        if i + 1 < s.len() && s[i] == '-' {
+            let c2 = s[i + 1];
+            i += 2;
+            if c > c2 {
+                return err(ClassId::ARGUMENT_ERROR, format!("invalid range \"{c}-{c2}\" in string transliteration"));
+            }
+            out.extend((c as u32..=c2 as u32).filter_map(char::from_u32));
+        } else {
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
+
+/// Module#const_get: a Symbol, or a String that may be a path (`A::B`, `::A`), as rb_mod_const_get.
+fn module_const_get(vm: &mut Vm) {
+    vm.def(ClassId::MODULE, "const_get", -1, |vm, a| {
+        if !(1..=2).contains(&a.argc) {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..2)", a.argc));
+        }
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        let inherit = a.argc < 2 || vm.arg(&a, 1).truthy();
+        let name = vm.arg(&a, 0);
+        if let Kind::Symbol(s) = name.kind() {
+            let n = s.name();
+            if !const_name_ok(&n) {
+                return err(ClassId::NAME_ERROR, format!("wrong constant name {n}"));
+            }
+            return const_get_in(vm, c, &n, inherit, true);
+        }
+        let path = vm.str_arg(&a, 0)?;
+        let wrong = || err(ClassId::NAME_ERROR, format!("wrong constant name {path}"));
+        let (mut m, rest, mut first) = match path.strip_prefix("::") {
+            Some(r) => (Value::class(ClassId::OBJECT), r, false),
+            None => (vm.recv(&a), path.as_str(), true),
+        };
+        for seg in rest.split("::") {
+            if seg.is_empty() {
+                return wrong();
+            }
+            let Kind::Class(k) = m.kind() else {
+                return err(ClassId::TYPE_ERROR, format!("{path} does not refer to class/module"));
+            };
+            if !const_name_ok(seg) {
+                return err(ClassId::NAME_ERROR, format!("wrong constant name {seg}"));
+            }
+            m = const_get_in(vm, k, seg, inherit, first)?;
+            first = false;
+        }
+        Ok(m)
+    });
+}
+
+fn const_name_ok(s: &str) -> bool {
+    let mut cs = s.chars();
+    cs.next().is_some_and(char::is_uppercase) && cs.all(|x| x.is_alphanumeric() || x == '_')
+}
+
+/// The constant `name` of `c`: with `inherit`, of its ancestors too; `first` (rb_const_get) also
+/// Object's for a module, else (rb_const_get_from) not past Object unless `c` is Object.
+fn const_get_in(vm: &Vm, c: ClassId, name: &str, inherit: bool, first: bool) -> Result {
+    let sym = intern(name);
+    // A class or module and what it includes (and those include), in CRuby's ancestors order.
+    // `seen` stops a cycle (garuby's `include` does not refuse one).
+    fn with_includes(vm: &Vm, k: ClassId, sym: Sym) -> Option<Value> {
+        let (mut todo, mut seen) = (vec![k], Vec::new());
+        while let Some(k) = todo.pop() {
+            if seen.contains(&k) {
+                continue;
+            }
+            seen.push(k);
+            let class = &vm.classes[k.0 as usize];
+            if let Some(&v) = class.constants.get(&sym) {
+                return Some(v);
+            }
+            todo.extend(class.includes.iter());
+        }
+        None
+    }
+    let mut found = vm.classes[c.0 as usize].constants.get(&sym).copied();
+    let mut class = vm.classes[c.0 as usize].superclass;
+    if inherit {
+        found = with_includes(vm, c, sym);
+        while found.is_none()
+            && let Some(k) = class
+        {
+            if !first && k == ClassId::OBJECT {
+                break;
+            }
+            found = with_includes(vm, k, sym);
+            class = vm.classes[k.0 as usize].superclass;
+        }
+        if found.is_none() && first && vm.classes[c.0 as usize].is_module {
+            found = vm.classes[ClassId::OBJECT.0 as usize].constants.get(&sym).copied();
+        }
+    }
+    match found {
+        Some(v) => Ok(v),
+        None if c == ClassId::OBJECT => err(ClassId::NAME_ERROR, format!("uninitialized constant {name}")),
+        None => err(ClassId::NAME_ERROR, format!("uninitialized constant {}::{name}", vm.class_name(c))),
+    }
 }
 
 // --- helpers
