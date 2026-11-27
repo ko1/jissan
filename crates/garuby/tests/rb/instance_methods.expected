@@ -1,0 +1,33 @@
+[:a_prot, :a_pub, :acc, :acc=, :gone]
+[:a_pub, :acc, :acc=, :gone]
+[:a_priv]
+[:a_prot]
+[:a_prot, :a_pub, :acc, :acc=, :gone, :m_pub]
+[:a_prot, :acc, :acc=, :b_pub, :m_priv, :m_pub]
+[:a_priv, :a_pub]
+[:acc, :acc=, :b_pub, :m_priv, :m_pub]
+[:b_pub, :m_priv]
+[:a_pub]
+[:m_pub]
+[:m_priv]
+[:m_pub]
+false
+true
+[:<, :<=, :==, :>, :>=, :between?, :clamp]
+B
+true
+true
+true
+true
+-1
+1
+0
+nil
+1
+[:a, :b, :c]
+:b
+1
+1
+"wrong constant name lower"
+:s
+:s

@@ -137,6 +137,9 @@ const BUILTIN: u32 = 8;
 /// The frame of a method `define_method` made of a block (`Method::Proc`): its `method` is the
 /// method's, for `super`; its backtrace label is that of the block (`Vm::blocks[own]`).
 const BMETHOD: u32 = 16;
+/// The bits above: which occurrence of its owner in the ancestors a method frame runs as
+/// (`Vm::super_skip`; 0 but for a module that is there more than once).
+const SUPER_SKIP_SHIFT: u32 = 8;
 const NO_FUNC: FuncId = FuncId(u32::MAX);
 /// In the tag of a `break` from `Op::Break`: `unwind` has not found where it goes yet
 /// (`Vm::resolve_break`).
@@ -359,6 +362,8 @@ pub struct Vm<'p> {
     eval_scopes: HashMap<Cref, ClassId>,
     eval_index: HashMap<(ClassId, Cref), Cref>,
     globals: HashMap<Sym, Value>,
+    /// Where each constant set by a program was set: (file, line).
+    const_places: HashMap<(ClassId, Sym), (u32, u32)>,
     /// `alias $new $old`: the name of the entry each alias reads and writes (the entry of a
     /// name that is made an alias itself moves to a hidden name: CRuby binds to the entry).
     global_aliases: HashMap<Sym, Sym>,
@@ -384,6 +389,11 @@ pub struct Vm<'p> {
     frame_serial: u64,
     raise_sym: Sym,
     missing_sym: Sym,
+    /// `method_added`, `singleton_method_added`.
+    added_syms: [Sym; 2],
+    /// Has a method of a name in `added_syms` been defined (not the builtin ones)?  Until then
+    /// a definition calls no hook.
+    added_hook: bool,
     errinfo_sym: Sym,
     scratch: Vec<Value>,
     pub(crate) out: Box<dyn Write>,
@@ -412,6 +422,7 @@ impl<'p> Vm<'p> {
             eval_scopes: HashMap::new(),
             eval_index: HashMap::new(),
             globals: HashMap::new(),
+            const_places: HashMap::new(),
             global_aliases: HashMap::new(),
             main: Value::NIL,
             redefined: [0; NBOPS],
@@ -424,6 +435,8 @@ impl<'p> Vm<'p> {
             frame_serial: 0,
             raise_sym: intern("raise"),
             missing_sym: intern("method_missing"),
+            added_syms: [intern("method_added"), intern("singleton_method_added")],
+            added_hook: false,
             errinfo_sym: crate::compile::errinfo_sym(),
             scratch: Vec::new(),
             out,
@@ -446,6 +459,9 @@ impl<'p> Vm<'p> {
             vm.link_meta(ClassId(i as u32));
         }
         vm.classes[ClassId::OBJECT.0 as usize].includes.push(ClassId::KERNEL);
+        for g in ["$VERBOSE", "$DEBUG"] {
+            vm.globals.insert(intern(g), Value::FALSE);
+        }
         vm.main = vm.alloc(Object::new(ClassId::OBJECT, Body::Plain));
         crate::builtins::define(&mut vm);
         crate::require::define(&mut vm);
@@ -657,7 +673,7 @@ impl<'p> Vm<'p> {
         match v.kind() {
             Kind::Class(c) => match self.classes[c.0 as usize].meta {
                 Some(m) => Ok(m),
-                None => err(ClassId::NOT_IMPLEMENTED_ERROR, "the singleton class of a singleton class is not implemented"),
+                None => Ok(self.meta_of_singleton(c)),
             },
             Kind::Nil => Ok(ClassId::NIL_CLASS),
             Kind::True => Ok(ClassId::TRUE_CLASS),
@@ -709,6 +725,24 @@ impl<'p> Vm<'p> {
         let name = format!("#<Class:{}>", self.class_name(c));
         self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: Some(c), ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
         self.classes[c.0 as usize].meta = Some(m);
+    }
+
+    /// The singleton class of the singleton class `c`, made on first use: its superclass is the
+    /// singleton class of `c`'s superclass (as CRuby's make_metaclass).
+    #[cold]
+    #[inline(never)]
+    fn meta_of_singleton(&mut self, c: ClassId) -> ClassId {
+        if let Some(m) = self.classes[c.0 as usize].meta {
+            return m;
+        }
+        let sup = match self.classes[c.0 as usize].superclass {
+            Some(s) => self.meta_of_singleton(s),
+            None => ClassId::CLASS,
+        };
+        self.add_meta(c);
+        let m = self.classes[c.0 as usize].meta.unwrap();
+        self.classes[m.0 as usize].superclass = Some(sup);
+        m
     }
 
     /// Sets the superclass of `c`'s singleton class.
@@ -767,7 +801,50 @@ impl<'p> Vm<'p> {
         self.add_meta(c);
         self.link_meta(c);
         self.classes[under.0 as usize].constants.insert(name, Value::class(c));
+        self.note_const_place(under, name);
         c
+    }
+
+    /// `name = v` in `c`: a constant set again warns, as CRuby's rb_const_set (unless `$VERBOSE`
+    /// is nil).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn set_constant(&mut self, c: ClassId, name: Sym, v: Value) {
+        if self.classes[c.0 as usize].constants.insert(name, v).is_some() && self.global(intern("$VERBOSE")) != Value::NIL {
+            self.resolve_anon_name(c);
+            let full = if c == ClassId::OBJECT { name.name() } else { format!("{}::{}", self.class_name(c), name.name()) };
+            let mut msg = String::new();
+            if let Some((file, line)) = self.here() {
+                msg += &format!("{}:{line}: ", self.files[file as usize]);
+            }
+            msg += &format!("warning: already initialized constant {full}\n");
+            if let Some(&(file, line)) = self.const_places.get(&(c, name)) {
+                msg += &format!("{}:{line}: warning: previous definition of {} was here\n", self.files[file as usize], name.name());
+            }
+            self.out.flush().ok();
+            std::io::stderr().write_all(msg.as_bytes()).ok();
+        }
+        self.note_const_place(c, name);
+    }
+
+    /// Where the constant `name` of `c` is set (for the warning above); not in the prelude, whose
+    /// constants are CRuby's builtin ones.
+    fn note_const_place(&mut self, c: ClassId, name: Sym) {
+        match self.here() {
+            Some((file, line)) if !self.files[file as usize].starts_with("<internal:") => {
+                self.const_places.insert((c, name), (file, line));
+            }
+            _ => {
+                self.const_places.remove(&(c, name));
+            }
+        }
+    }
+
+    /// The file and line of the Ruby frame nearest the top.
+    fn here(&self) -> Option<(u32, u32)> {
+        let f = self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0)?;
+        let code = &self.codes[f.func.0 as usize];
+        Some((code.file, code.lines[(f.pc as usize).saturating_sub(1)]))
     }
 
     /// The scope `(c, outer)`.
@@ -799,7 +876,7 @@ impl<'p> Vm<'p> {
 
     /// The constant `name` of `c` or its ancestors (Object's too if `c` is a module).
     fn const_in_ancestors(&self, c: ClassId, name: Sym) -> Option<Value> {
-        let found = self.ancestors(c).into_iter().find_map(|a| self.classes[a.0 as usize].constants.get(&name).copied());
+        let found = self.const_ancestors(c).into_iter().find_map(|a| self.classes[a.0 as usize].constants.get(&name).copied());
         if found.is_none() && self.classes[c.0 as usize].is_module {
             return self.classes[ClassId::OBJECT.0 as usize].constants.get(&name).copied();
         }
@@ -809,7 +886,7 @@ impl<'p> Vm<'p> {
     /// `c::name`: the constant of `c` or its ancestors up to Object, past it only if `c` is
     /// Object (CRuby's `exclude`: no top-level constant through `A::B`).
     fn const_from(&self, c: ClassId, name: Sym) -> Option<Value> {
-        self.ancestors(c).into_iter().take_while(|&a| a != ClassId::OBJECT || c == ClassId::OBJECT).find_map(|a| self.classes[a.0 as usize].constants.get(&name).copied())
+        self.const_ancestors(c).into_iter().take_while(|&a| a != ClassId::OBJECT || c == ClassId::OBJECT).find_map(|a| self.classes[a.0 as usize].constants.get(&name).copied())
     }
 
     /// `name` in the scope `cref`: the classes around, innermost first, then the ancestors of
@@ -848,12 +925,86 @@ impl<'p> Vm<'p> {
         let mut class = Some(c);
         while let Some(c) = class {
             let k = &self.classes[c.0 as usize];
-            out.extend(k.prepends.iter().rev());
+            out.extend(&k.prepends);
             out.push(c);
-            out.extend(k.includes.iter().rev());
+            out.extend(&k.includes);
             class = k.superclass;
         }
         out
+    }
+
+    /// The classes and modules a constant is looked up in from `c`: a class before its prepends
+    /// (CRuby looks from the class, not its origin).
+    fn const_ancestors(&self, c: ClassId) -> Vec<ClassId> {
+        let mut out = Vec::new();
+        let mut class = Some(c);
+        while let Some(c) = class {
+            let k = &self.classes[c.0 as usize];
+            out.push(c);
+            out.extend(&k.prepends);
+            out.extend(&k.includes);
+            class = k.superclass;
+        }
+        out
+    }
+
+    /// The modules `m` brings when mixed in: its prepends, itself, its includes (all expanded).
+    fn mixin_chain(&self, m: ClassId) -> Vec<ClassId> {
+        let k = &self.classes[m.0 as usize];
+        k.prepends.iter().copied().chain(std::iter::once(m)).chain(k.includes.iter().copied()).collect()
+    }
+
+    /// `include m` (`prepend m`) into `c`, with the modules `m` mixes in, as CRuby's
+    /// include_modules_at: a module already in the ancestors (for prepend: already prepended) is
+    /// skipped; one already in `c`'s own list moves the insertion point after it.  A module that
+    /// gets `m` also gets it in what already mixes the module in (Ruby 3.0's propagation).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn mix_in(&mut self, c: ClassId, m: ClassId, prepend: bool) -> Result<()> {
+        let chain = self.mixin_chain(m);
+        if chain.contains(&c) {
+            return err(ClassId::ARGUMENT_ERROR, if prepend { "cyclic prepend detected" } else { "cyclic include detected" });
+        }
+        self.insert_mixins(c, &chain, 0, prepend);
+        if self.classes[c.0 as usize].is_module {
+            for k in 0..self.classes.len() {
+                let k = ClassId(k as u32);
+                if k == c {
+                    continue;
+                }
+                let kc = &self.classes[k.0 as usize];
+                if let Some(i) = kc.includes.iter().position(|&x| x == c) {
+                    let at = if prepend { i } else { i + 1 };
+                    self.insert_mixins(k, &chain, at, false);
+                } else if let Some(i) = kc.prepends.iter().position(|&x| x == c) {
+                    let at = if prepend { i } else { i + 1 };
+                    self.insert_mixins(k, &chain, at, true);
+                }
+            }
+        }
+        self.methods_changed(None);
+        Ok(())
+    }
+
+    /// Inserts `chain` into the includes (prepends) of `c` from the index `at`.
+    fn insert_mixins(&mut self, c: ClassId, chain: &[ClassId], mut at: usize, prepend: bool) {
+        let sup = self.classes[c.0 as usize].superclass;
+        let in_supers = |vm: &Self, x: ClassId| sup.is_some_and(|s| vm.subclass_of(s, x));
+        for &x in chain {
+            let k = &self.classes[c.0 as usize];
+            let (list, other) = if prepend { (&k.prepends, &k.includes) } else { (&k.includes, &k.prepends) };
+            if let Some(i) = list.iter().position(|&y| y == x) {
+                at = at.max(i + 1);
+                continue;
+            }
+            if !prepend && (other.contains(&x) || in_supers(self, x)) {
+                continue;
+            }
+            let k = &mut self.classes[c.0 as usize];
+            let list = if prepend { &mut k.prepends } else { &mut k.includes };
+            list.insert(at, x);
+            at += 1;
+        }
     }
 
     /// `Module#ancestors`.
@@ -923,6 +1074,30 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// A method `mid` was added to `c`: `c.method_added(:mid)`, or for a singleton class
+    /// `obj.singleton_method_added(:mid)` (CRuby's method_added in vm_method.c).  Nothing
+    /// before a program defines one of them.
+    #[inline]
+    pub(crate) fn method_added(&mut self, c: ClassId, mid: Sym, top: usize) -> Result<()> { if self.added_hook { self.call_method_added(c, mid, top) } else { Ok(()) } }
+
+    #[cold]
+    #[inline(never)]
+    fn call_method_added(&mut self, c: ClassId, mid: Sym, top: usize) -> Result<()> {
+        let k = &self.classes[c.0 as usize];
+        if !k.is_singleton {
+            return self.hook(Value::class(c), "method_added", Value::symbol(mid), top);
+        }
+        // An object's singleton class does not keep the object: the heap has the one of that class.
+        let attached = match k.attached {
+            Some(a) => Some(Value::class(a)),
+            None => self.heap.find_of_class(c),
+        };
+        match attached {
+            Some(obj) => self.hook(obj, "singleton_method_added", Value::symbol(mid), top),
+            None => Ok(()),
+        }
+    }
+
     /// How a receiver is named in a NoMethodError: `nil`, `main`, `class Foo`, `an instance of Foo`.
     pub(crate) fn whom(&self, recv: Value) -> String {
         match recv.kind() {
@@ -988,7 +1163,7 @@ impl<'p> Vm<'p> {
         let mut class = Some(c);
         while let Some(c) = class {
             let kc = &self.classes[c.0 as usize];
-            for k in kc.prepends.iter().rev().copied().chain(std::iter::once(c)).chain(kc.includes.iter().rev().copied()) {
+            for k in kc.prepends.iter().copied().chain(std::iter::once(c)).chain(kc.includes.iter().copied()) {
                 match self.methods.get(&(k, mid)) {
                     None => {}
                     Some(Method::Undef) => return None,
@@ -1048,18 +1223,23 @@ impl<'p> Vm<'p> {
     /// (a module looks in Object too, as CRuby's rb_export_method).
     #[cold]
     #[inline(never)]
-    pub(crate) fn set_visibility(&mut self, c: ClassId, mid: Sym, vis: Visibility) -> Result<()> {
+    pub(crate) fn set_visibility(&mut self, c: ClassId, mid: Sym, vis: Visibility, top: usize) -> Result<()> {
         let is_module = self.classes[c.0 as usize].is_module;
-        if self.lookup(c, mid).or_else(|| if is_module { self.lookup(ClassId::OBJECT, mid) } else { None }).is_none() {
+        let Some((_, old, _)) = self.lookup_entry(c, mid).or_else(|| if is_module { self.lookup_entry(ClassId::OBJECT, mid) } else { None }) else {
             let what = if is_module { "module" } else { "class" };
             return err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), self.class_name(c)));
-        }
-        if !self.methods.contains_key(&(c, mid)) {
+        };
+        let added = !self.methods.contains_key(&(c, mid));
+        if added {
             self.methods.insert((c, mid), Method::ZSuper);
         }
         self.put_visibility(c, mid, vis);
         // The fast paths of the `opt_*` ops do not check the visibility.
         self.methods_changed(Some(mid));
+        // CRuby adds an entry (and calls the hook) only for an inherited method of another visibility.
+        if added && old != vis {
+            self.method_added(c, mid, top)?;
+        }
         Ok(())
     }
 
@@ -1109,7 +1289,7 @@ impl<'p> Vm<'p> {
     /// `def mid` (`singleton`: `def obj.mid`) in `c`, from the frame running.
     #[cold]
     #[inline(never)]
-    fn define_method(&mut self, c: ClassId, mid: Sym, m: Method, singleton: bool) {
+    fn define_method(&mut self, c: ClassId, mid: Sym, m: Method, singleton: bool, top: usize) -> Result<()> {
         const ALWAYS_PRIVATE: [&str; 5] = ["initialize", "initialize_copy", "initialize_clone", "initialize_dup", "respond_to_missing?"];
         let default = if singleton { DefaultVisibility::Of(Visibility::Public) } else { self.default_visibility(self.visibility_scope(self.cur())) };
         let vis = match default {
@@ -1118,13 +1298,15 @@ impl<'p> Vm<'p> {
             DefaultVisibility::ModuleFunction => Visibility::Private,
         };
         self.set_method(c, mid, m, vis);
+        self.method_added(c, mid, top)?;
         if default == DefaultVisibility::ModuleFunction {
-            self.module_function(c, mid, m);
+            self.module_function(c, mid, m, top)?;
         }
+        Ok(())
     }
 
     /// The public copy of `m` (the method `mid` of the module `c`) in its singleton class.
-    pub(crate) fn module_function(&mut self, c: ClassId, mid: Sym, m: Method) {
+    pub(crate) fn module_function(&mut self, c: ClassId, mid: Sym, m: Method, top: usize) -> Result<()> {
         let meta = self.classes[c.0 as usize].meta.expect("a module without a singleton class");
         let m = match m {
             Method::Func(id, _, mid, cref) => Method::Func(id, meta, mid, cref),
@@ -1133,6 +1315,7 @@ impl<'p> Vm<'p> {
             m => m,
         };
         self.set_method(meta, mid, m, Visibility::Public);
+        self.method_added(meta, mid, top)
     }
 
     #[inline]
@@ -1175,14 +1358,14 @@ impl<'p> Vm<'p> {
     /// `alias new old` in `c`: the method `old` as it is now (a module also finds Object's).
     #[cold]
     #[inline(never)]
-    pub(crate) fn alias_method(&mut self, c: ClassId, new: Sym, old: Sym) -> Result<()> {
+    pub(crate) fn alias_method(&mut self, c: ClassId, new: Sym, old: Sym, top: usize) -> Result<()> {
         let is_module = self.classes[c.0 as usize].is_module;
         let Some((m, vis, _)) = self.lookup_entry(c, old).or_else(|| if is_module { self.lookup_entry(ClassId::OBJECT, old) } else { None }) else {
             let what = if is_module { "module" } else { "class" };
             return err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", old.name(), self.class_name(c)));
         };
         self.set_method(c, new, m, vis);
-        Ok(())
+        self.method_added(c, new, top)
     }
 
     /// `undef name` in `c` (a NameError if `c` has no such method; a module does not look in Object).
@@ -1199,6 +1382,9 @@ impl<'p> Vm<'p> {
 
     /// Puts `m` in the method table of `c` (invalidating the inline caches).
     pub(crate) fn set_method(&mut self, c: ClassId, mid: Sym, m: Method, vis: Visibility) {
+        if self.added_syms.contains(&mid) {
+            self.added_hook = true;
+        }
         self.methods.insert((c, mid), m);
         self.put_visibility(c, mid, vis);
         self.methods_changed(Some(mid));
@@ -1232,19 +1418,44 @@ impl<'p> Vm<'p> {
         self.redefined[BinaryOp::Neq as usize] |= self.redefined[BinaryOp::Eq as usize];
     }
 
-    /// The method `super` in `method` (owner, name) calls on `recv` (`Method::Missing` if none).
-    fn find_super(&self, recv: Value, method: Option<(ClassId, Sym)>) -> Result<Method> {
+    /// The method `super` in `method` (owner, name) calls on `recv` (`Method::Missing` if none),
+    /// resuming after the occurrence `skip` (0: the first) of the owner in the ancestors; and
+    /// which occurrence of its owner the method found is.
+    fn find_super(&self, recv: Value, method: Option<(ClassId, Sym)>, skip: u32) -> Result<(Method, u32)> {
         let Some((owner, mid)) = method else { return err(ClassId::RUNTIME_ERROR, "super called outside of method") };
         let ancestors = self.ancestors(self.class_of(recv));
-        let after = ancestors.iter().position(|&c| c == owner).map_or(ancestors.len(), |i| i + 1);
-        for &c in &ancestors[after..] {
+        let mut at = ancestors.iter().enumerate().filter(|&(_, &c)| c == owner).map(|(i, _)| i);
+        let first = at.next();
+        let after = at.nth((skip as usize).wrapping_sub(1)).or(first).map_or(ancestors.len(), |i| i + 1);
+        for (j, &c) in ancestors.iter().enumerate().skip(after) {
             match self.methods.get(&(c, mid)) {
                 Some(Method::Undef) => break,
                 Some(Method::ZSuper) | None => {}
-                Some(&m) => return Ok(m),
+                Some(&m) => return Ok((m, ancestors[..j].iter().filter(|&&a| a == c).count() as u32)),
             }
         }
-        Ok(Method::Missing(mid, Missing::Super))
+        Ok((Method::Missing(mid, Missing::Super), 0))
+    }
+
+    /// Which occurrence of its owner in the ancestors the method of the frame running is (its
+    /// method frame's, in a block): `super` resumes after that one, as CRuby's per-iclass.
+    fn super_skip(&self) -> u32 {
+        let f = self.cur();
+        self.ec.frames.iter().rev().find(|g| g.flags & IS_HOME != 0 && g.home == f.home).map_or(0, |g| g.flags >> SUPER_SKIP_SHIFT)
+    }
+
+    /// `super`: the call, and the occurrence of the method found on its frame (`super_skip`).
+    #[cold]
+    #[inline(never)]
+    fn op_super(&mut self, s: SendSite, args: &[bassan::Value], base: usize, top: usize, dst: usize) -> Result<bool> {
+        let r = self.ec.regs[base];
+        let (m, skip) = self.find_super(r, self.cur().method(), self.super_skip())?;
+        let n = self.ec.frames.len();
+        let v = self.call_site(m, r, args, s.block, self.cur().blk, base, top, dst, s.splat, s.kw);
+        if skip > 0 && v.is_ok() && self.ec.frames.len() > n && self.ec.frames[n].flags & IS_HOME != 0 {
+            self.ec.frames[n].flags |= skip << SUPER_SKIP_SHIFT;
+        }
+        v
     }
 
     /// `defined?`: never raises (an error looking is "not defined").  Not inlined: in `slow_op` it
@@ -1266,7 +1477,7 @@ impl<'p> Vm<'p> {
             }
             DefinedType::Const => self.lookup_const(fr.cref, name).is_ok(),
             DefinedType::ConstFrom => match recv.kind() {
-                Kind::Class(c) => self.ancestors(c).into_iter().any(|a| (a != ClassId::OBJECT || c == ClassId::OBJECT) && self.classes[a.0 as usize].constants.contains_key(&name)),
+                Kind::Class(c) => self.const_ancestors(c).into_iter().any(|a| (a != ClassId::OBJECT || c == ClassId::OBJECT) && self.classes[a.0 as usize].constants.contains_key(&name)),
                 _ => false,
             },
             DefinedType::Func => self.lookup(self.class_of(recv), name).is_some(),
@@ -1276,7 +1487,7 @@ impl<'p> Vm<'p> {
                 Some((_, Visibility::Protected, owner)) => self.subclass_of(self.class_of(self_v), owner),
                 _ => false,
             },
-            DefinedType::Super => self.find_super(recv, fr.method()).is_ok_and(|m| !matches!(m, Method::Missing(..))),
+            DefinedType::Super => self.find_super(recv, fr.method(), self.super_skip()).is_ok_and(|m| !matches!(m.0, Method::Missing(..))),
             DefinedType::Yield => fr.blk != NO_BLOCK,
             DefinedType::Cvar => self.cvar_base(fr.cref).is_ok_and(|c| self.cvar_owner(c, name).is_some()),
         }
@@ -1399,17 +1610,35 @@ impl<'p> Vm<'p> {
         }
     }
 
-    /// `$name = v` once there are aliases.
+    /// `$name = v`: through an alias, and with the checks of CRuby's hooked variables.
     #[cold]
     #[inline(never)]
-    fn set_global_aliased(&mut self, name: Sym, v: Value) -> Result<()> {
+    fn set_global_checked(&mut self, name: Sym, v: Value) -> Result<()> {
         let t = self.global_aliases.get(&name).copied().unwrap_or(name);
         let tn = t.name();
         if t == self.errinfo_sym || matches!(tn.as_bytes(), [b'$', b'&' | b'`' | b'\'' | b'+' | b'1'..=b'9']) {
             return err(ClassId::NAME_ERROR, format!("{} is a read-only variable", name.name()));
         }
+        self.check_special_global(&tn, v)?;
         self.globals.insert(t, v);
         Ok(())
+    }
+
+    /// The type a special global takes (CRuby's setters: string.c, re.c, ruby.c).  Not
+    /// `$stdout`'s "must have write method": garuby's `$stdout` is nil, `$stderr = $stdout` must work.
+    fn check_special_global(&self, name: &str, v: Value) -> Result<()> {
+        let is_string = || self.string_bytes(v).is_some();
+        let what = || crate::builtins::operand_name(self, v);
+        match name {
+            "$$" | "$?" | "$FILENAME" | "$LOAD_PATH" | "$:" | "$-I" | "$LOADED_FEATURES" | "$\"" => err(ClassId::NAME_ERROR, format!("{name} is a read-only variable")),
+            "$/" | "$-0" | "$," | "$\\" if v != Value::NIL && !is_string() => err(ClassId::TYPE_ERROR, format!("value of {name} must be String")),
+            "$;" | "$-F" if v != Value::NIL && !is_string() && !matches!(v.kind(), Kind::Object(_) if matches!(self.heap.get(v).body, Body::Regexp(_))) => err(ClassId::TYPE_ERROR, format!("value of {name} must be String or Regexp")),
+            "$0" | "$PROGRAM_NAME" if !is_string() => err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into String", what())),
+            "$~" if v != Value::NIL && !matches!(v.kind(), Kind::Object(_) if matches!(self.heap.get(v).body, Body::MatchData(_))) => {
+                err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected MatchData)", self.class_name(self.real_class(self.class_of(v)))))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// `alias $new $old`: `$new` reads and writes the entry `$old` does now.
@@ -1432,6 +1661,17 @@ impl<'p> Vm<'p> {
         }
         self.globals.remove(&new);
         self.global_aliases.insert(new, target);
+    }
+
+    /// `Kernel#global_variables`: the predefined ones, then those set or aliased (by name order
+    /// of interning; CRuby: its table's order).
+    pub(crate) fn global_names(&self) -> Vec<Sym> {
+        let mut out: Vec<Sym> = PREDEFINED_GLOBALS.iter().map(|n| intern(n)).collect();
+        let mut more: Vec<Sym> = self.globals.keys().chain(self.global_aliases.keys()).copied().filter(|s| !out.contains(s) && !s.name().contains('#')).collect();
+        more.sort_by_key(|s| s.0);
+        more.dedup();
+        out.extend(more);
+        out
     }
 
     /// `$name` is an alias: the name of its entry.
@@ -1578,7 +1818,7 @@ impl<'p> Vm<'p> {
 
     /// `define_method` (a builtin) of `m` as `mid` in `c`: the default visibility of the caller
     /// if it runs in `c` itself (its self is `c`; as CRuby's rb_vm_cref_in_context), else public.
-    pub(crate) fn define_method_from_builtin(&mut self, c: ClassId, mid: Sym, m: Method) {
+    pub(crate) fn define_method_from_builtin(&mut self, c: ClassId, mid: Sym, m: Method, top: usize) -> Result<()> {
         let caller = self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0);
         let default = match caller {
             Some(f) if self.ec.regs[f.base as usize] == Value::class(c) => self.default_visibility(self.visibility_scope(f)),
@@ -1589,9 +1829,11 @@ impl<'p> Vm<'p> {
             DefaultVisibility::ModuleFunction => Visibility::Private,
         };
         self.set_method(c, mid, m, vis);
+        self.method_added(c, mid, top)?;
         if default == DefaultVisibility::ModuleFunction {
-            self.module_function(c, mid, m);
+            self.module_function(c, mid, m, top)?;
         }
+        Ok(())
     }
 
     /// The method of the Ruby frame nearest below the builtin running (None: a class body, the
@@ -2294,9 +2536,7 @@ impl<'p> Vm<'p> {
             }
             Op::Super(d, site) => {
                 let s = self.sites[site as usize];
-                let r = reg!(0);
-                let m = self.find_super(r, self.cur().method())?;
-                return self.call_site(m, r, s.args.get(pool), s.block, self.cur().blk, base, top, base + d as usize, s.splat, s.kw);
+                return self.op_super(s, s.args.get(pool), base, top, base + d as usize);
             }
             Op::InvokeBlock(d, start, _, kw, true) => return self.yield_splat(reg!(pool[start as usize].0), kw, self.cur().blk, top, base + d as usize),
             Op::InvokeBlock(d, start, len, kw, false) => {
@@ -2334,7 +2574,7 @@ impl<'p> Vm<'p> {
                     Op::DefineSingletonMethod(obj, ..) => self.singleton_class(reg!(obj))?,
                     _ => self.definee(self.cur().cref),
                 };
-                self.define_method(c, mid, Method::Func(func, c, mid, self.cur().cref), matches!(op, Op::DefineSingletonMethod(..)));
+                self.define_method(c, mid, Method::Func(func, c, mid, self.cur().cref), matches!(op, Op::DefineSingletonMethod(..)), top)?;
                 return Ok(false);
             }
             Op::DefineClass(d, superclass, def) => {
@@ -2353,7 +2593,7 @@ impl<'p> Vm<'p> {
             Op::GetConstant(d, name) => (d, self.lookup_const(self.cur().cref, name)?),
             Op::SetMethodAlias(new, old) => {
                 let c = self.definee(self.cur().cref);
-                self.alias_method(c, new, old)?;
+                self.alias_method(c, new, old, top)?;
                 return Ok(false);
             }
             Op::UndefMethod(name) => {
@@ -2372,7 +2612,7 @@ impl<'p> Vm<'p> {
             }
             Op::SetConstant(name, v) => {
                 let c = self.crefs[self.cur().cref as usize].0;
-                self.classes[c.0 as usize].constants.insert(name, reg!(v));
+                self.set_constant(c, name, reg!(v));
                 return Ok(false);
             }
             Op::GetConstantFrom(d, scope, name) => {
@@ -2385,7 +2625,7 @@ impl<'p> Vm<'p> {
             }
             Op::SetConstantIn(scope, name, v) => {
                 let c = self.scope_class(reg!(scope))?;
-                self.classes[c.0 as usize].constants.insert(name, reg!(v));
+                self.set_constant(c, name, reg!(v));
                 return Ok(false);
             }
             Op::GetGlobal(d, name) if name == self.errinfo_sym => (d, self.ec.errinfo),
@@ -2398,11 +2638,7 @@ impl<'p> Vm<'p> {
                 return Ok(false);
             }
             Op::SetGlobal(name, v) => {
-                if self.global_aliases.is_empty() {
-                    self.globals.insert(name, reg!(v));
-                } else {
-                    self.set_global_aliased(name, reg!(v))?;
-                }
+                self.set_global_checked(name, reg!(v))?;
                 return Ok(false);
             }
             Op::NewString(d, i) => (d, self.new_string(self.strings[i as usize].to_vec())),
@@ -2452,7 +2688,7 @@ impl<'p> Vm<'p> {
                     Some(a) => a.clone(),
                     None if x == Value::NIL => Vec::new(),
                     None => match &self.heap_body(x) {
-                        Some(Body::Range(..)) => self.range_to_vec(x)?,
+                        Some(Body::Range(..)) => self.range_to_a(x)?,
                         _ => vec![x],
                     },
                 };
@@ -2662,6 +2898,16 @@ impl<'p> Vm<'p> {
 
     /// The body of a heap object (`None` for an immediate).
     pub(crate) fn heap_body(&self, v: Value) -> Option<&Body> { v.is_object().then(|| &self.heap.get(v).body) }
+
+    /// Range#to_a (and a splat of a Range): an endless one is a RangeError, as CRuby's.
+    pub(crate) fn range_to_a(&self, r: Value) -> Result<Vec<Value>> {
+        if let Some(Body::Range(b, Value::NIL, _)) = self.heap_body(r)
+            && *b != Value::NIL
+        {
+            return err(ClassId::RANGE_ERROR, "cannot convert endless range to an array");
+        }
+        self.range_to_vec(r)
+    }
 
     /// The elements of a Range of Integers.
     pub(crate) fn range_to_vec(&self, r: Value) -> Result<Vec<Value>> {

@@ -38,7 +38,7 @@ pub fn define(vm: &mut Vm) {
     vm.def(ClassId::MODULE, "define_method", -1, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         let (mid, m) = method_body(vm, &a, c)?;
-        vm.define_method_from_builtin(c, mid, m);
+        vm.define_method_from_builtin(c, mid, m, a.top())?;
         Ok(Value::symbol(mid))
     });
     // main's (private): a public method of Object (main is not the class: no default visibility).
@@ -46,12 +46,14 @@ pub fn define(vm: &mut Vm) {
     vm.def_private(main_class, "define_method", -1, |vm, a| {
         let (mid, m) = method_body(vm, &a, ClassId::OBJECT)?;
         vm.set_method(ClassId::OBJECT, mid, m, Visibility::Public);
+        vm.method_added(ClassId::OBJECT, mid, a.top())?;
         Ok(Value::symbol(mid))
     });
     vm.def(ClassId::KERNEL, "define_singleton_method", -1, |vm, a| {
         let c = vm.singleton_class(vm.recv(&a))?;
         let (mid, m) = method_body(vm, &a, c)?;
         vm.set_method(c, mid, m, Visibility::Public);
+        vm.method_added(c, mid, a.top())?;
         Ok(Value::symbol(mid))
     });
     // `super` without arguments outside of a `def` (compile.rs): only in a block, which a

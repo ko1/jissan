@@ -1,0 +1,35 @@
+singleton added singleton_method_added to C
+added a to C
+added b to C
+added c to C
+added c= to C
+added d to C
+added e to C
+added f= to C
+added g to C
+added h to C
+added i to C
+added foo to C
+singleton added k to C
+singleton added l to C
+singleton added m to C
+singleton added n to C
+singleton added o to C
+added p0 to D
+added q to C
+M singleton added singleton_method_added
+M added r
+M added s
+M singleton added s
+M added t
+M singleton added t
+obj singleton added singleton_method_added
+obj singleton added u
+obj singleton added v
+obj singleton added w
+obj singleton added x
+E added bad
+"stop"
+true
+Object added top
+:done

@@ -67,10 +67,14 @@ fn kernel(vm: &mut Vm) {
         vm.alias_global(new, old);
         Ok(Value::NIL)
     });
+    vm.def_private(kernel, "global_variables", 0, |vm, _| {
+        let names = vm.global_names().into_iter().map(Value::symbol).collect();
+        Ok(vm.new_array(names))
+    });
     // A global function, as CRuby's: `Kernel.block_given?` too.
     let block_given = crate::insn::BLOCK_GIVEN;
     let m = vm.lookup(kernel, block_given).expect("Kernel#block_given?");
-    vm.module_function(kernel, block_given, m);
+    vm.module_function(kernel, block_given, m, 0).expect("no hook at boot");
     vm.def_private(kernel, "puts", -1, |vm, a| {
         if a.argc == 0 {
             writeln!(vm.out).ok();
@@ -256,7 +260,7 @@ fn kernel(vm: &mut Vm) {
         let h = if vm.array(vm.recv(&a)).is_some() { vm.array_hash(vm.recv(&a), a.top())? } else { vm.key_hash(vm.recv(&a), a.top())? };
         Ok(Value::fixnum((h >> 2) as i64).unwrap())
     });
-    vm.def(kernel, "object_id", 0, |vm, a| {
+    let object_id: Builtin = |vm, a| {
         let s = vm.recv(&a);
         Ok(Value::fixnum(match s.kind() {
             Kind::Fixnum => 2 * s.as_fixnum() + 1,
@@ -264,7 +268,9 @@ fn kernel(vm: &mut Vm) {
             _ => s.raw() as i64 >> 1,
         })
         .unwrap())
-    });
+    };
+    vm.def(kernel, "object_id", 0, object_id);
+    vm.def(ClassId::BASIC_OBJECT, "__id__", 0, object_id);
     vm.def_private(kernel, "loop", 0, |vm, a| {
         need_block(&a, "loop")?;
         loop {
@@ -320,6 +326,10 @@ fn kernel(vm: &mut Vm) {
         let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
         Ok(vm.new_string(symbol_inspect(&s.name()).into_bytes()))
     });
+    vm.def(symbol, "<=>", 1, |vm, a| {
+        let (Kind::Symbol(s), Kind::Symbol(o)) = (vm.recv(&a).kind(), vm.arg(&a, 0).kind()) else { return Ok(Value::NIL) };
+        Ok(Value::fixnum(s.name().as_bytes().cmp(o.name().as_bytes()) as i64).unwrap())
+    });
     vm.def(symbol, "size", 0, |vm, a| {
         let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
         Ok(Value::fixnum(s.name().chars().count() as i64).unwrap())
@@ -353,9 +363,10 @@ fn classes(vm: &mut Vm) {
         include_modules(vm, &a, c, Mix::Prepend)?;
         Ok(vm.recv(&a))
     });
-    for name in ["included", "extended", "prepended"] {
+    for name in ["included", "extended", "prepended", "method_added"] {
         vm.def_private(module, name, 1, crate::vm::nop_hook);
     }
+    vm.def_private(ClassId::BASIC_OBJECT, "singleton_method_added", 1, crate::vm::nop_hook);
     vm.def_private(ClassId::CLASS, crate::vm::INHERITED, 1, crate::vm::nop_hook);
     vm.def(module, "ancestors", 0, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
@@ -430,7 +441,7 @@ fn classes(vm: &mut Vm) {
     vm.def(module, "alias_method", 2, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         let (new, old) = (vm.name_arg(&a, 0)?, vm.name_arg(&a, 1)?);
-        vm.alias_method(c, new, old)?;
+        vm.alias_method(c, new, old, a.top())?;
         Ok(Value::symbol(new))
     });
     vm.def_private(module, "public", -1, |vm, a| visibility(vm, &a, Visibility::Public));
@@ -448,8 +459,8 @@ fn classes(vm: &mut Vm) {
             let Some(m) = vm.lookup(c, name) else {
                 return err(ClassId::NAME_ERROR, format!("undefined method '{}' for module '{}'", name.name(), vm.class_name(c)));
             };
-            vm.module_function(c, name, m);
-            vm.set_visibility(c, name, Visibility::Private)?;
+            vm.module_function(c, name, m, a.top())?;
+            vm.set_visibility(c, name, Visibility::Private, a.top())?;
         }
         Ok(visibility_result(vm, &a))
     });
@@ -537,15 +548,7 @@ fn include_modules(vm: &mut Vm, a: &Args, c: ClassId, mix: Mix) -> Result<()> {
     // The last first, so that the first comes first in the ancestors (as CRuby).
     for i in (0..a.argc).rev() {
         let Kind::Class(m) = vm.arg(a, i).kind() else { unreachable!() };
-        if mix == Mix::Prepend {
-            let k = &mut vm.classes[c.0 as usize];
-            if !k.prepends.contains(&m) {
-                k.prepends.push(m);
-            }
-        } else if !vm.subclass_of(c, m) {
-            vm.classes[c.0 as usize].includes.push(m);
-        }
-        vm.methods_changed(None);
+        vm.mix_in(c, m, mix == Mix::Prepend)?;
         let (hook, to) = match mix {
             Mix::Include => ("included", Value::class(c)),
             Mix::Prepend => ("prepended", Value::class(c)),
@@ -623,10 +626,14 @@ fn attr(vm: &mut Vm, a: &Args, reader: bool, writer: bool) -> Result {
         let name = vm.name_arg(a, i)?.name();
         let ivar = intern(&format!("@{name}"));
         if reader {
-            vm.set_method(c, intern(&name), Method::AttrReader(ivar), vis);
+            let mid = intern(&name);
+            vm.set_method(c, mid, Method::AttrReader(ivar), vis);
+            vm.method_added(c, mid, a.top())?;
         }
         if writer {
-            vm.set_method(c, intern(&format!("{name}=")), Method::AttrWriter(ivar), vis);
+            let mid = intern(&format!("{name}="));
+            vm.set_method(c, mid, Method::AttrWriter(ivar), vis);
+            vm.method_added(c, mid, a.top())?;
         }
     }
     Ok(Value::NIL)
@@ -674,7 +681,7 @@ fn visibility(vm: &mut Vm, a: &Args, vis: Visibility) -> Result {
         return Ok(Value::NIL);
     }
     for name in visibility_names(vm, a)? {
-        vm.set_visibility(c, name, vis)?;
+        vm.set_visibility(c, name, vis, a.top())?;
     }
     Ok(visibility_result(vm, a))
 }
@@ -684,7 +691,7 @@ fn class_method_visibility(vm: &mut Vm, a: &Args, vis: Visibility) -> Result {
     let recv = vm.recv(a);
     let meta = vm.singleton_class(recv)?;
     for name in visibility_names(vm, a)? {
-        vm.set_visibility(meta, name, vis)?;
+        vm.set_visibility(meta, name, vis, a.top())?;
     }
     Ok(vm.recv(a))
 }
@@ -1291,6 +1298,57 @@ fn module_const_get(vm: &mut Vm) {
         }
         Ok(m)
     });
+    vm.def(ClassId::MODULE, "const_set", 2, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        let name = vm.name_arg(&a, 0)?;
+        if !const_name_ok(&name.name()) {
+            return err(ClassId::NAME_ERROR, format!("wrong constant name {}", name.name()));
+        }
+        let v = vm.arg(&a, 1);
+        vm.set_constant(c, name, v);
+        Ok(v)
+    });
+    let list: Builtin = |vm, a| instance_methods(vm, &a, &[Visibility::Public, Visibility::Protected]);
+    vm.def(ClassId::MODULE, "instance_methods", -1, list);
+    vm.def(ClassId::MODULE, "public_instance_methods", -1, |vm, a| instance_methods(vm, &a, &[Visibility::Public]));
+    vm.def(ClassId::MODULE, "private_instance_methods", -1, |vm, a| instance_methods(vm, &a, &[Visibility::Private]));
+    vm.def(ClassId::MODULE, "protected_instance_methods", -1, |vm, a| instance_methods(vm, &a, &[Visibility::Protected]));
+}
+
+/// Module#instance_methods and the others (CRuby's class_instance_method_list): the names of
+/// the visibilities `vis`, each as the first entry in the ancestors has it (an undef hides it),
+/// of the module itself only if `inherit` is false.  By ancestor, then by name order of
+/// interning (CRuby: its method tables' order).  garuby's hidden `__` helpers are left out.
+fn instance_methods(vm: &mut Vm, a: &Args, vis: &[Visibility]) -> Result {
+    if a.argc > 1 {
+        return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
+    }
+    let Kind::Class(c) = vm.recv(a).kind() else { unreachable!() };
+    let inherit = a.argc == 0 || vm.arg(a, 0).truthy();
+    let owners = if inherit { vm.ancestor_list(c) } else { vec![c] };
+    const REAL: [&str; 5] = ["__send__", "__id__", "__method__", "__dir__", "__callee__"];
+    let mut seen: Vec<Sym> = Vec::new();
+    let mut out = Vec::new();
+    for k in owners {
+        let mut own: Vec<(Sym, Option<Visibility>)> = vm
+            .methods
+            .iter()
+            .filter(|&(&(o, _), _)| o == k)
+            .map(|(&(_, mid), m)| (mid, if matches!(m, Method::Undef) { None } else { Some(vm.visibility.get(&(k, mid)).copied().unwrap_or(Visibility::Public)) }))
+            .collect();
+        own.sort_by_key(|e| e.0.0);
+        for (mid, v) in own {
+            if seen.contains(&mid) {
+                continue;
+            }
+            seen.push(mid);
+            let n = mid.name();
+            if v.is_some_and(|v| vis.contains(&v)) && (!n.starts_with("__") || REAL.contains(&n.as_str())) {
+                out.push(Value::symbol(mid));
+            }
+        }
+    }
+    Ok(vm.new_array(out))
 }
 
 // --- File.basename, extname, binread: the prelude's File calls these (prelude.rb)
@@ -1365,22 +1423,10 @@ fn const_name_ok(s: &str) -> bool {
 /// Object's for a module, else (rb_const_get_from) not past Object unless `c` is Object.
 fn const_get_in(vm: &Vm, c: ClassId, name: &str, inherit: bool, first: bool) -> Result {
     let sym = intern(name);
-    // A class or module and what it includes (and those include), in CRuby's ancestors order.
-    // `seen` stops a cycle (garuby's `include` does not refuse one).
+    // A class or module, then its prepends and includes (already expanded), as rb_const_get.
     fn with_includes(vm: &Vm, k: ClassId, sym: Sym) -> Option<Value> {
-        let (mut todo, mut seen) = (vec![k], Vec::new());
-        while let Some(k) = todo.pop() {
-            if seen.contains(&k) {
-                continue;
-            }
-            seen.push(k);
-            let class = &vm.classes[k.0 as usize];
-            if let Some(&v) = class.constants.get(&sym) {
-                return Some(v);
-            }
-            todo.extend(class.includes.iter());
-        }
-        None
+        let class = &vm.classes[k.0 as usize];
+        std::iter::once(k).chain(class.prepends.iter().copied()).chain(class.includes.iter().copied()).find_map(|m| vm.classes[m.0 as usize].constants.get(&sym).copied())
     }
     let mut found = vm.classes[c.0 as usize].constants.get(&sym).copied();
     let mut class = vm.classes[c.0 as usize].superclass;
