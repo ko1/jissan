@@ -8,7 +8,8 @@
     - [x] builtin（user の判断なしで足す分、Optcarrot に要る最小限。bi-1 で済み。`Object#method` だけ残り）: Integer の `& | ^ ~ << >> []`・`step`、Array の `fill`・`uniq!`（ブロック）・`slice!(s, n)`・`[]=(s, n, ary)`・`rotate!`・`pack("C*")`、String の `split`・`tr`・`bytes`・`sum`、Hash の `compare_by_identity`、Module の `const_get`、Object の `method`（Method オブジェクト）
     - [ ] 中核: 定数への多重代入（ConstantTargetNode）、Fiber（上の control frame stack）
     - [ ] Float の最小限（user 2026-11-27「最小限を入れる」: flonum、四則演算・比較・`floor` / `round`・`to_s`・`"%.2f"`・`Process.clock_gettime`）
-    - [ ] File の `binread`・`basename`・`extname`、ARGV（user 2026-11-27「3 つとも進める」）
+    - [x] File の `binread`・`basename`・`extname`、ARGV（user 2026-11-27「3 つとも進める」。fa-1、efe33b1 で済み）。残り: ENOENT 以外の errno は `Errno::EACCES` などではなく `SystemCallError`、`File` は prelude の 3 つだけで実処理は Kernel の private な `__file_*`、スクリプトのパスは UTF-8 だけ。`docs/optcarrot.md` 2 節の「ARGV を渡す口が無い」は古くなった。上流の差: `File.basename(nil, 1)` の TypeError を master は suffix、4.0.10 は path から検査する（garuby は 4.0.10 と同じ）。Optcarrot は ARGV を読んだうえで、次は `FloatNode` で止まる
+    - [x] `tests/run.rs` の子プロセスに 60 秒の timeout（fa-1、e3fcc7b）
     - [ ] `require` / `require_relative` を実行時に読んでコンパイルする作り（同上。設計を先に docs に書いて確認。control frame stack の後。docs/optcarrot.md 5 節）
     - Regexp は既定の起動では通らない（`--opt` と、コマンドラインの `-bf` 形の解析だけ。`config.rb:138`）
 

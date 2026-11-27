@@ -15,6 +15,7 @@ https://claude.ai/artifact/AvPkGzbZbzpiRVoGPetK3T (republish it when instruction
 ```sh
 cargo build --release
 target/release/garuby prog.rb
+target/release/garuby prog.rb a b        # ARGV == ["a", "b"] (everything after the script)
 target/release/garuby -e 'p 1 + 2'
 target/release/garuby --dump prog.rb       # the BASSAN code
 target/release/garuby --dump-code prog.rb  # the linear code the interpreter runs
