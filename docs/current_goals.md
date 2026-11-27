@@ -11,7 +11,7 @@ user から直接頼まれたことは、todo に「user 依頼（日付・原�
 
 design.md 3 の基本方針から:
 
-1. 設計の原則: SSA を正準の内部表現にする、JISSAN に Ruby 固有の処理を入れない、Precise Moving GC を当初から、まず素直な処理系
+1. 設計の原則: SSA を正準の内部表現にする、Precise Moving GC を当初から、まず素直な処理系（「JISSAN に Ruby 固有の処理を入れない」は 2026-11-28 に取り下げ: user「ん－、Ruby 特化でいいや。別言語作る余裕無さそうだから。」、design.md 2）
 2. unsafe は最小限（user 2026-11-27「ゆるめましょう！　最小限、くらいにしましょう」。それまでは「prism の FFI だけ」。足し方の決まりは CLAUDE.md「安全性の指標」）
 3. CRuby 互換（照合先は CRuby master）
 4. 性能（実測に基づいて足す、design.md 14）

@@ -32,7 +32,7 @@
 - 比べたい兄弟の実装: saruby（ASTrust、`~/ruby/astrust`）と koruby（ASTro）。prism と `src/prism*.rs` は saruby からの写し（`tools/gen_prism_ast.rb` で再生成）。ただし design.md 14「設計を ASTro との比較実験に限定しない」
 - タイムゾーン: JST（マシンは UTC）
 - このプロジェクト特有の注意:
-  - JISSAN は Ruby 固有の処理を含まないフレームワーク（design.md 2）。Ruby 固有のものは garuby に置く
+  - JISSAN / BASSAN は Ruby 特化でよい（user 2026-11-28「ん－、Ruby 特化でいいや。別言語作る余裕無さそうだから。」、design.md 2）。それまでの「Ruby 固有の処理を含まない」は取り下げ。crate の分け方はいまのまま
   - builtin（Array・Hash・String のメソッド、prelude）は増やさない。テストに要る最小限だけ（2026-11-26 の方針、todo「Ruby の機能」）。runtime を ASTrust と共有するかは、ASTrust の moving GC ができてから決める
   - インタプリタの `run` には単純な命令だけを置き、ほかは `slow_op` に出す（`run` が大きくなるとホットな変数がスタックに落ちる、6c1d403 で loop +9 %）
   - 呼び出しの経路は機能を足すたびに重くなっている（fib で 1 呼び出し約 100 命令増）。呼び出しに触る変更は命令数を測る

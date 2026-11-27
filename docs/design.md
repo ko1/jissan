@@ -26,7 +26,9 @@ ASTro 系との対応関係は以下の通り。
 | プログラム表現 | AST | BASSAN |
 | Ruby 処理系 | koruby / saruby | garuby |
 
-JISSAN は Ruby 固有の処理を含まない、汎用的なフレームワークを目指す。
+~~JISSAN は Ruby 固有の処理を含まない、汎用的なフレームワークを目指す。~~
+
+2026-11-28 に取り下げ: JISSAN / BASSAN は Ruby 特化でよい（user「ん－、Ruby 特化でいいや。別言語作る余裕無さそうだから。」）。きっかけは `nil_p` + `branch` を「nil ならジャンプ」の 1 命令にする案（YARV の `branchnil`）で、`nil` という Ruby の値を bassan の terminator に入れてよいか、という lead の問い。bassan crate と garuby crate の分け方はいまのまま（分けたままにするかは決めていない）。
 
 ## 3. 基本設計方針
 
