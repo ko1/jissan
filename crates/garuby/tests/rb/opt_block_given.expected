@@ -1,0 +1,18 @@
+false
+true
+[false]
+[true]
+false
+true
+nil
+"yield"
+"private method 'block_given?' called for an instance of Object"
+:foo_given
+:foo_given
+"yield"
+true
+:kernel_given
+:kernel_given
+"yield"
+false
+true

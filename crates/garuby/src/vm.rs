@@ -24,7 +24,7 @@
 use crate::code::{Op, SiteBlock};
 use crate::compile::Program;
 use crate::heap::{Body, ExceptionData, Heap, Jump, Object, Place, ProcData};
-use crate::insn::{BinaryOp, CheckMatchType, DefinedType, FuncId, NOT, Sym, intern};
+use crate::insn::{BLOCK_GIVEN, BinaryOp, CheckMatchType, DefinedType, FuncId, NOT, Sym, intern};
 use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
 use std::collections::HashMap;
 use std::io::Write;
@@ -794,6 +794,10 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// `Kernel#block_given?`: the Ruby frame nearest below the builtin running was given a block
+    /// (in a block, its method was; CRuby's rb_f_block_given_p).
+    pub(crate) fn caller_block_given(&self) -> bool { self.frames.iter().rev().skip(1).find(|f| f.flags & BUILTIN == 0).is_some_and(|f| f.blk != NO_BLOCK) }
+
     /// The home of the frame that called the builtin running (a block's is its method's).
     pub(crate) fn caller_home(&self) -> u64 { self.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(0, |f| f.home) }
 
@@ -1025,6 +1029,7 @@ impl<'p> Vm<'p> {
                 _ => false,
             },
             DefinedType::Super => self.find_super(recv, fr.method()).is_ok_and(|m| !matches!(m, Method::Missing(..))),
+            DefinedType::Yield => fr.blk != NO_BLOCK,
             DefinedType::Cvar => self.cvar_base(fr.cref).is_ok_and(|c| self.cvar_owner(c, name).is_some()),
         }
     }
@@ -1850,7 +1855,7 @@ impl<'p> Vm<'p> {
             };
         }
         let (d, v) = match op {
-            Op::OptPlus(..) | Op::OptMinus(..) | Op::OptMult(..) | Op::OptDiv(..) | Op::OptMod(..) | Op::OptLt(..) | Op::OptLe(..) | Op::OptGt(..) | Op::OptGe(..) | Op::OptEq(..) | Op::OptNeq(..) | Op::OptNot(..) => return self.opt_send(op, base, top),
+            Op::OptPlus(..) | Op::OptMinus(..) | Op::OptMult(..) | Op::OptDiv(..) | Op::OptMod(..) | Op::OptLt(..) | Op::OptLe(..) | Op::OptGt(..) | Op::OptGe(..) | Op::OptEq(..) | Op::OptNeq(..) | Op::OptNot(..) | Op::OptBlockGiven(..) => return self.opt_send(op, base, top),
             Op::NilP(d, a) => (d, Value::bool(reg!(a) == Value::NIL)),
             Op::Send(d, recv, site) => {
                 let r = reg!(recv);
@@ -1875,7 +1880,6 @@ impl<'p> Vm<'p> {
                 self.scratch = argv;
                 return r;
             }
-            Op::BlockGiven(d) => (d, Value::bool(self.cur().blk != NO_BLOCK)),
             Op::CheckMatch(d, t, p, kind) => (d, self.check_match(kind, base + t as usize, base + p as usize, top)?),
             Op::Defined(d, what, recv, name) => (d, Value::bool(self.defined(what, reg!(recv), name, reg!(0)))),
             Op::Break(v) => return jump(true, self.cur().own as usize, reg!(v)),
@@ -2119,7 +2123,7 @@ impl<'p> Vm<'p> {
         let (d, recv, arg, site) = match op {
             Op::OptPlus(d, a, b, s) | Op::OptMinus(d, a, b, s) | Op::OptMult(d, a, b, s) | Op::OptDiv(d, a, b, s) | Op::OptMod(d, a, b, s) => (d, a, Some(b), s.get()),
             Op::OptLt(d, a, b, s) | Op::OptLe(d, a, b, s) | Op::OptGt(d, a, b, s) | Op::OptGe(d, a, b, s) | Op::OptEq(d, a, b, s) | Op::OptNeq(d, a, b, s) => (d, a, Some(b), s.get()),
-            Op::OptNot(d, a, site) => (d, a, None, site),
+            Op::OptNot(d, a, site) | Op::OptBlockGiven(d, a, site) => (d, a, None, site),
             _ => unreachable!("not an opt_* op"),
         };
         let r = self.regs[base + recv as usize];
@@ -2131,6 +2135,10 @@ impl<'p> Vm<'p> {
         let m = self.site_method(r, site, base);
         if matches!(op, Op::OptNot(..)) && matches!(m, Method::Builtin(_, _, ClassId::OBJECT, NOT)) {
             self.regs[base + d as usize] = Value::bool(!r.truthy());
+            return Ok(false);
+        }
+        if matches!(op, Op::OptBlockGiven(..)) && matches!(m, Method::Builtin(_, _, ClassId::KERNEL, BLOCK_GIVEN)) {
+            self.regs[base + d as usize] = Value::bool(self.cur().blk != NO_BLOCK);
             return Ok(false);
         }
         let args = [bassan::Value(arg.unwrap_or(0))];

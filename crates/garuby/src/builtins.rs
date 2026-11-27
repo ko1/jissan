@@ -27,6 +27,7 @@ pub fn define(vm: &mut Vm) {
 
 fn kernel(vm: &mut Vm) {
     let kernel = ClassId::KERNEL;
+    vm.def_private(kernel, "block_given?", 0, |vm, _| Ok(Value::bool(vm.caller_block_given())));
     vm.def_private(kernel, "puts", -1, |vm, a| {
         if a.argc == 0 {
             writeln!(vm.out).ok();

@@ -10,7 +10,7 @@
 //!   the instruction raises.
 
 use crate::compile::FuncInfo;
-use crate::insn::{BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, NOT, Sym};
+use crate::insn::{BLOCK_GIVEN, BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, NOT, Sym};
 use crate::value::Value as V;
 use bassan::{ArgList, Edge, Func, Term};
 use std::fmt;
@@ -64,7 +64,8 @@ pub enum Op {
     InvokeBlock(u32, u32, u32, bool, bool),
     /// (destination, target, pattern Array, how)
     CheckMatch(u32, u32, u32, CheckMatchType),
-    BlockGiven(u32),
+    /// (destination, receiver, index into `Program::sites`)
+    OptBlockGiven(u32, u32, u32),
     /// (destination, what, the receiver, name)
     Defined(u32, DefinedType, u32, Sym),
     /// (destination, environment, hops << 24 | index)
@@ -434,7 +435,10 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
         Insn::SetGlobal(name, v) => Op::SetGlobal(name, v.0),
         Insn::InvokeBlock(d, args, kw, splat) => Op::InvokeBlock(d.0, args.start, args.len, kw, splat),
         Insn::CheckMatch { dst, target, pattern, kind } => Op::CheckMatch(dst.0, target.0, pattern.0, kind),
-        Insn::BlockGiven(d) => Op::BlockGiven(d.0),
+        Insn::BlockGiven { dst, recv, cache } => {
+            tables.sites[cache as usize] = Some(SendSite::opt(BLOCK_GIVEN, 0, true));
+            Op::OptBlockGiven(dst.0, recv.0, cache)
+        }
         Insn::Defined { dst, what, name, recv } => Op::Defined(dst.0, what, recv.0, name),
         Insn::GetLocal(d, env, hops, index) => Op::GetLocal(d.0, env.0, pack(hops, index)),
         Insn::SetLocal(env, hops, index, v) => Op::SetLocal(env.0, pack(hops, index), v.0),
@@ -495,7 +499,7 @@ impl fmt::Display for Code {
                 Op::SetGlobal(name, v) => write!(f, "set_global :{}, v{v}", name.name())?,
                 Op::InvokeBlock(d, start, len, kw, splat) => write!(f, "v{d} = invoke_block {}pool[{start}..{}]{}", if splat { "*" } else { "" }, start + len, if kw { " keywords" } else { "" })?,
                 Op::CheckMatch(d, t, p, kind) => write!(f, "v{d} = checkmatch v{t}, v{p}, {}, array", kind.name())?,
-                Op::BlockGiven(d) => write!(f, "v{d} = block_given")?,
+                Op::OptBlockGiven(d, r, site) => write!(f, "v{d} = opt_block_given v{r}, site{site}")?,
                 Op::Defined(d, what, recv, name) => write!(f, "v{d} = defined {}, v{recv}, :{}", what.name(), name.name())?,
                 Op::GetLocal(d, env, p) => write!(f, "v{d} = get_local v{env}, {}, {}", p >> 24, p & 0xff_ffff)?,
                 Op::SetLocal(env, p, v) => write!(f, "set_local v{env}, {}, {}, v{v}", p >> 24, p & 0xff_ffff)?,

@@ -1541,7 +1541,8 @@ impl<'a> Compiler<'a> {
                 return Ok(cx.ins(|dst| Insn::Not { dst, recv, cache, fcall: fc }));
             }
             if receiver.is_none() && name == "block_given?" {
-                return Ok(cx.ins(Insn::BlockGiven));
+                let cache = self.new_cache();
+                return Ok(cx.ins(|dst| Insn::BlockGiven { dst, recv, cache }));
             }
         }
         let vcall = n.flags & pa::CALL_NODE_FLAGS_VARIABLE_CALL != 0;
@@ -1654,8 +1655,8 @@ impl<'a> Compiler<'a> {
                 "constant"
             }
             Kind::YieldNode { .. } => {
-                let given = cx.ins(Insn::BlockGiven);
-                self.defined_test(cx, given, fail);
+                let self_v = cx.self_v;
+                self.defined_insn(cx, DefinedType::Yield, Sym(0), self_v, fail);
                 "yield"
             }
             Kind::SuperNode { block, .. } if block_literal(block) => "expression",
