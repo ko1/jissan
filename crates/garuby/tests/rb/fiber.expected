@@ -1,0 +1,71 @@
+true
+[:start, 10, 20]
+30
+[:got, :x]
+[1, 2]
+[:got2, :y, :z]
+nil
+true
+[:got3, :last]
+:done
+false
+42
+[1, 2, 3]
+[1, 2]
+[1, 2]
+[0, 1, 4]
+FiberError: attempt to resume a terminated fiber
+FiberError: attempt to yield on a not resumed fiber
+FiberError: attempt to resume the current fiber
+FiberError: attempt to resume the current fiber
+:self_done
+StandardError
+ArgumentError: tried to create Proc object without a block
+FiberError: attempt to resume a resumed fiber (double resume)
+[:a_got, :b_yielded]
+:a_done
+:b_done
+FiberError: attempt to resume a terminated fiber
+FiberError: attempt to resume a resumed fiber (double resume)
+:d_done
+FiberError: attempt to resume a resuming fiber
+1
+1
+[:rescued, "boom", false]
+FiberError: attempt to resume a terminated fiber
+ensure in fiber
+"inner"
+["x", :after]
+LocalJumpError: break from proc-closure
+LocalJumpError: unexpected return
+42
+7
+20
+:inner1
+:inner2
+:outer_done
+Fiber
+true
+true
+true
+:bottom
+105
+[1, 2, 3]
+[:t1, :first]
+[:t2, :to_t2]
+[:t1_back, :to_t1]
+:t1_done
+false
+true
+FiberError: attempt to resume a transferring fiber
+FiberError: attempt to transfer to a yielding fiber
+:same
+FiberError: dead fiber called
+:waiting
+[:raised_in, RuntimeError, "hello"]
+[:came_back, "typed", false]
+FiberError: cannot raise exception on unborn fiber
+"self"
+1498500
+19900
+[:end]

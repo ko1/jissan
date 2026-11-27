@@ -13,6 +13,7 @@ pub fn define(vm: &mut Vm) {
     crate::array::define(vm);
     crate::hash::define(vm);
     crate::proc::define(vm);
+    crate::fiber::define(vm);
     kernel(vm);
     classes(vm);
     integer(vm);

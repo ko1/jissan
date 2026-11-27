@@ -1,0 +1,6 @@
+fiber_uncaught.rb:3:in 'Object#work': in the fiber (ArgumentError)
+	from fiber_uncaught.rb:4:in 'Object#work'
+	from fiber_uncaught.rb:4:in 'Object#work'
+	from fiber_uncaught.rb:10:in 'block (2 levels) in Object#start'
+	from fiber_uncaught.rb:10:in 'Array#each'
+	from fiber_uncaught.rb:10:in 'block in Object#start'

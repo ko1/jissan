@@ -1,0 +1,3 @@
+fiber_raise.rb:2:in 'Fiber.yield': from outside (RuntimeError)
+	from fiber_raise.rb:2:in 'Object#wait'
+	from fiber_raise.rb:3:in 'block in <main>'

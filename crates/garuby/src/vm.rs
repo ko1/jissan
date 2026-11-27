@@ -41,6 +41,11 @@ pub struct RubyError {
     backtrace: Vec<Place>,
 }
 
+impl RubyError {
+    /// Forgets where it was raised: the next frames it leaves are its backtrace.
+    pub(crate) fn clear_backtrace(&mut self) { self.backtrace.clear(); }
+}
+
 pub type Result<T = Value> = std::result::Result<T, Box<RubyError>>;
 
 pub fn err<T>(class: ClassId, msg: impl Into<String>) -> Result<T> { Err(Box::new(RubyError { class, msg: msg.into(), obj: None, jump: None, backtrace: Vec::new() })) }
@@ -276,12 +281,20 @@ pub(crate) struct Ctx {
     native_limit: usize,
 }
 
+impl Ctx {
+    /// The context of a fiber whose native stack ends at `base`: a nested `run` may start down
+    /// to `limit` bytes below it.
+    pub(crate) fn on_stack(base: usize, limit: usize) -> Self { Ctx { native_base: base, native_limit: limit, ..Ctx::default() } }
+}
+
 pub struct Vm<'p> {
     pub(crate) prog: &'p Program,
     /// The name of the script, for backtraces.
     file: String,
     /// The context running.
     pub(crate) ec: Ctx,
+    /// The fibers: the contexts that do not run (fiber.rs).
+    pub(crate) fibers: crate::fiber::Fibers<'p>,
     pub(crate) heap: Heap,
     pub(crate) classes: Vec<Class>,
     /// The lexical scopes: (the class or module, the scope around it).  0 is Object's.
@@ -320,6 +333,7 @@ impl<'p> Vm<'p> {
             prog,
             file: String::new(),
             ec: Ctx::default(),
+            fibers: crate::fiber::Fibers::new(),
             heap: Heap::new(),
             classes: Vec::new(),
             crefs: vec![(ClassId::OBJECT, 0)],
@@ -402,6 +416,8 @@ impl<'p> Vm<'p> {
             }
         }
         self.out.flush().ok();
+        // No code suspended in a fiber outlives this borrow of the Vm (docs/unsafe.md 2.1).
+        self.fibers.reset();
         r.map_err(|e| {
             let class = if e.jump.is_some() { "LocalJumpError".to_string() } else { self.classes[e.class.0 as usize].name.clone() };
             let files = &self.prog.files;
@@ -464,6 +480,17 @@ impl<'p> Vm<'p> {
             c.forward(&mut b.self_v);
             c.forward(&mut b.env);
         }
+        // The fibers that do not run: their contexts as this one's, not their native stacks.
+        for ec in self.fibers.contexts() {
+            for v in ec.regs[..ec.sp].iter_mut().chain(ec.roots.iter_mut()) {
+                c.forward(v);
+            }
+            for b in &mut ec.blocks {
+                c.forward(&mut b.self_v);
+                c.forward(&mut b.env);
+            }
+        }
+        self.fibers.each_root(|v| c.forward(v));
         for k in &mut self.classes {
             for v in k.constants.values_mut() {
                 c.forward(v);

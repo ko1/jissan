@@ -1,0 +1,2 @@
+fiber_dead.rb:4:in 'Fiber#resume': attempt to resume a terminated fiber (FiberError)
+	from fiber_dead.rb:4:in '<main>'
