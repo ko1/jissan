@@ -1,0 +1,49 @@
+["O#foo(a, b=..., *c, d, e:, f: ..., **g, &h)", 3]
+["O#bar()", 4]
+["O.cm(x)", 5]
+["P(O)#bar()", 4]
+["O#anon(...)", 9]
+["O#fwd(...)", 10]
+["O#opt1(a=...)", 11]
+["O#bar()", 4]
+#<Method: Integer#+(_)>
+#<Method: Array#push(*)>
+#<Method: O#mm(*)>
+[-4, 0, -1, -1, 1, -1, -1]
+8
+10
+12
+2
+7
+1
+30
+[:mm, [1, 2]]
+NameError
+"undefined method 'nothing' for class 'O'"
+"undefined method 'nothing' for class 'Integer'"
+"wrong number of arguments (given 1, expected 0)"
+:+
+Integer
+2
+true
+false
+false
+[3, 6]
+true
+12
+9
+Object
+1
+2
+#<UnboundMethod: Integer#+(_)>
+:+
+Integer
+6
+:bar
+"bind argument must be an instance of O"
+[0, 42, 0, 0, 400, 500, 600, 700]
+[101, 102]
+"no implicit conversion of Object into Proc"
+TypeError
+2003000
+2000

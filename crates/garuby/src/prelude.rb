@@ -53,18 +53,21 @@ module Enumerable
   end
 
   def map
+    return __enum(:map, :size) unless block_given?
     a = []
     each { |x| a << yield(x) }
     a
   end
 
   def collect
+    return __enum(:collect, :size) unless block_given?
     a = []
     each { |x| a << yield(x) }
     a
   end
 
   def flat_map
+    return __enum(:flat_map, :size) unless block_given?
     a = []
     each do |x|
       r = yield(x)
@@ -78,24 +81,28 @@ module Enumerable
   end
 
   def select
+    return __enum(:select, :size) unless block_given?
     a = []
     each { |x| a << x if yield(x) }
     a
   end
 
   def filter
+    return __enum(:filter, :size) unless block_given?
     a = []
     each { |x| a << x if yield(x) }
     a
   end
 
   def reject
+    return __enum(:reject, :size) unless block_given?
     a = []
     each { |x| a << x unless yield(x) }
     a
   end
 
   def partition
+    return __enum(:partition, :size) unless block_given?
     t = []
     f = []
     each { |x| yield(x) ? t << x : f << x }
@@ -103,6 +110,7 @@ module Enumerable
   end
 
   def filter_map
+    return __enum(:filter_map, :size) unless block_given?
     a = []
     each do |x|
       r = yield(x)
@@ -177,6 +185,7 @@ module Enumerable
   end
 
   def each_with_index
+    return __enum(:each_with_index, :size) unless block_given?
     i = 0
     each do |x|
       yield x, i
@@ -186,16 +195,19 @@ module Enumerable
   end
 
   def each_with_object(memo)
+    return __enum(:each_with_object, :size, memo) unless block_given?
     each { |x| yield x, memo }
     memo
   end
 
   def find
+    return __enum(:find, nil) unless block_given?
     each { |x| return x if yield(x) }
     nil
   end
 
   def detect
+    return __enum(:detect, nil) unless block_given?
     each { |x| return x if yield(x) }
     nil
   end
@@ -334,6 +346,7 @@ module Enumerable
   end
 
   def min_by
+    return __enum(:min_by, :size) unless block_given?
     m = nil
     mk = nil
     first = true
@@ -349,6 +362,7 @@ module Enumerable
   end
 
   def max_by
+    return __enum(:max_by, :size) unless block_given?
     m = nil
     mk = nil
     first = true
@@ -376,6 +390,7 @@ module Enumerable
   end
 
   def sort_by
+    return __enum(:sort_by, :size) unless block_given?
     map { |x| [yield(x), x] }.sort { |a, b| a[0] <=> b[0] }.map { |pair| pair[1] }
   end
 
@@ -384,11 +399,13 @@ module Enumerable
   end
 
   def reverse_each
+    return __enum(:reverse_each, :size) unless block_given?
     to_a.reverse.each { |x| yield x }
     self
   end
 
   def each_slice(n)
+    return __enum(:each_slice, ->(k) { __slices(k) }, n) unless block_given?
     slice = []
     each do |x|
       slice << x
@@ -402,6 +419,7 @@ module Enumerable
   end
 
   def each_cons(n)
+    return __enum(:each_cons, ->(k) { __conses(k) }, n) unless block_given?
     window = []
     each do |x|
       window << x
@@ -412,12 +430,24 @@ module Enumerable
   end
 
   def zip(*others)
-    lists = others.map { |o| o.to_a }
+    # An Enumerator is read with `next` of a new one (it may not end, as 1.step); nil after its end.
+    lists = others.map { |o| o.is_a?(Enumerator) ? o.to_enum(:each) : o.to_a }
     a = []
     i = 0
     each do |x|
       row = [x]
-      lists.each { |l| row << l[i] }
+      lists.each do |l|
+        if l.is_a?(Enumerator)
+          v = nil
+          begin
+            v = l.next
+          rescue StopIteration
+          end
+          row << v
+        else
+          row << l[i]
+        end
+      end
       a << row
       i += 1
     end
@@ -430,6 +460,7 @@ module Enumerable
   end
 
   def group_by
+    return __enum(:group_by, :size) unless block_given?
     h = {}
     each do |x|
       k = yield(x)
@@ -462,8 +493,20 @@ module Enumerable
   end
 
   def each_entry
+    return __enum(:each_entry, :size) unless block_given?
     each { |x| yield x }
     self
+  end
+
+  # The sizes of the Enumerators of each_slice(n) and each_cons(n) (nil without a size).
+  def __slices(n)
+    respond_to?(:size) ? (size + n - 1) / n : nil
+  end
+
+  def __conses(n)
+    return nil unless respond_to?(:size)
+    s = size - n + 1
+    s < 0 ? 0 : s
   end
 end
 
@@ -500,46 +543,54 @@ class Hash
   end
 
   def select
+    return __enum(:select, :size) unless block_given?
     h = {}
     each { |k, v| h[k] = v if yield(k, v) }
     h
   end
 
   def filter
+    return __enum(:filter, :size) unless block_given?
     h = {}
     each { |k, v| h[k] = v if yield(k, v) }
     h
   end
 
   def reject
+    return __enum(:reject, :size) unless block_given?
     h = {}
     each { |k, v| h[k] = v unless yield(k, v) }
     h
   end
 
   def delete_if
+    return __enum(:delete_if, :size) unless block_given?
     keys.each { |k| delete(k) if yield(k, self[k]) }
     self
   end
 
   def keep_if
+    return __enum(:keep_if, :size) unless block_given?
     keys.each { |k| delete(k) unless yield(k, self[k]) }
     self
   end
 
   def transform_values
+    return __enum(:transform_values, :size) unless block_given?
     h = {}
     each { |k, v| h[k] = yield(v) }
     h
   end
 
   def transform_keys
+    return __enum(:transform_keys, :size) unless block_given?
     h = {}
     each { |k, v| h[yield(k)] = v }
     h
   end
 
   def filter_map
+    return __enum(:filter_map, :size) unless block_given?
     a = []
     each do |k, v|
       r = yield(k, v)
@@ -600,23 +651,28 @@ class Hash
   end
 
   def sort_by
+    return __enum(:sort_by, :size) unless block_given?
     to_a.sort_by { |pair| yield(pair[0], pair[1]) }
   end
 
   def min_by
+    return __enum(:min_by, :size) unless block_given?
     to_a.min_by { |pair| yield(pair[0], pair[1]) }
   end
 
   def max_by
+    return __enum(:max_by, :size) unless block_given?
     to_a.max_by { |pair| yield(pair[0], pair[1]) }
   end
 
   def find
+    return __enum(:find, nil) unless block_given?
     each { |k, v| return [k, v] if yield(k, v) }
     nil
   end
 
   def each_with_index
+    return __enum(:each_with_index, :size) unless block_given?
     i = 0
     each do |k, v|
       yield [k, v], i
@@ -713,5 +769,97 @@ module Process
       raise NotImplementedError, "Process.clock_gettime(#{id.inspect}, #{unit.inspect}) is not implemented"
     end
     __clock_monotonic
+  end
+end
+
+module Kernel
+  def to_enum(meth = :each, *args, &size)
+    Enumerator.new(self, meth, args, size)
+  end
+
+  def enum_for(meth = :each, *args, &size)
+    Enumerator.new(self, meth, args, size)
+  end
+
+  # What an iterator called without a block returns (builtins.rs `enumerator`): `size` is an
+  # Integer, nil, a Proc of the arguments, or :size (the receiver's size when asked).
+  def __enum(meth, size, *args)
+    Enumerator.new(self, meth, args, size)
+  end
+end
+
+# An external iterator over `recv.meth(*args)`.  Only the form `to_enum` makes (not
+# `Enumerator.new { |y| ... }`); `next` / `peek` run `each` in a Fiber.
+class Enumerator
+  include Enumerable
+
+  def initialize(*a, &gen)
+    raise NotImplementedError, "Enumerator.new with a block (Enumerator::Yielder) is not implemented" if gen
+    raise ArgumentError, "wrong number of arguments (given #{a.size}, expected 0)" unless a.size == 4
+    @recv, @meth, @args, @size = a
+  end
+
+  # Several values yielded at once are one Array to the block (as CRuby's Enumerable sees
+  # them; a block of several parameters takes it apart).
+  def each
+    return self unless block_given?
+    @recv.__send__(@meth, *@args) { |*xs| yield(xs.size <= 1 ? xs[0] : xs) }
+  end
+
+  def size
+    s = @size
+    return(@recv.respond_to?(:size) ? @recv.size : nil) if s == :size
+    s.is_a?(Proc) ? s.call(*@args) : s
+  end
+
+  def with_index(offset = 0)
+    return __enum(:with_index, :size, offset) unless block_given?
+    i = offset - 1
+    each do |*xs|
+      i += 1
+      yield(xs.size <= 1 ? xs[0] : xs, i)
+    end
+  end
+
+  def next
+    v = peek
+    @peeked = false
+    v
+  end
+
+  def peek
+    return @buffer if @peeked
+    raise StopIteration, "iteration reached an end" if @done
+    @fiber ||= Fiber.new do
+      each { |*xs| Fiber.yield(xs.size <= 1 ? xs[0] : xs) }
+      @done = true
+      nil
+    end
+    v = @fiber.resume
+    raise StopIteration, "iteration reached an end" if @done
+    @buffer = v
+    @peeked = true
+    v
+  end
+
+  # (A fiber left suspended is not collected: docs/frames.md 8.7.)
+  def rewind
+    @fiber = nil
+    @done = false
+    @peeked = false
+    self
+  end
+
+  def inspect
+    a = @args.empty? ? "" : "(#{@args.map(&:inspect).join(", ")})"
+    "#<Enumerator: #{@recv.inspect}:#{@meth}#{a}>"
+  end
+end
+
+class Method
+  # A lambda that calls the method (its arity is -1, not the method's as in CRuby).
+  def to_proc
+    m = self
+    lambda { |*a, **kw, &b| m.call(*a, **kw, &b) }
   end
 end

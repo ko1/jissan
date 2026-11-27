@@ -62,6 +62,8 @@ fn jump<T>(is_break: bool, tag: usize, value: Value) -> Result<T> {
 /// The handle of a block on `Vm::blocks`.
 pub type Blk = u32;
 pub const NO_BLOCK: Blk = u32::MAX;
+/// `push_passed_block`: the value passed is no Proc, so its `to_proc` is called.
+const TO_PROC: Blk = u32::MAX - 1;
 
 /// A block given to a call that is running (a block literal, or a Proc passed with `&`).
 #[derive(Clone, Copy)]
@@ -1530,20 +1532,38 @@ impl<'p> Vm<'p> {
     }
 
     /// Pushes the block that `&v` passes: a Proc, a Symbol (`&:name`), or none for nil.
+    /// `TO_PROC` for anything else (`push_to_proc`).
     fn push_passed_block(&mut self, v: Value) -> Result<Blk> {
         let b = match v.kind() {
             Kind::Nil => return Ok(NO_BLOCK),
             Kind::Symbol(s) => BlockRef { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, outer: NO_BLOCK, home: 0, method: None, cref: 0, lambda: false, sym: Some(s) },
             _ => match self.proc_data(v) {
                 Some(p) => return Ok(self.push_proc(&p)),
-                None => {
-                    let class = self.class_name(self.real_class(self.class_of(v))).to_string();
-                    return err(ClassId::TYPE_ERROR, format!("wrong argument type {class} (expected Proc)"));
-                }
+                None => return Ok(TO_PROC),
             },
         };
         self.ec.blocks.push(b);
         Ok(self.ec.blocks.len() as Blk - 1)
+    }
+
+    /// `&v` of a `v` that is no Proc: pushes what `v.to_proc` gives (CRuby's vm_to_proc).  A
+    /// Ruby call: the receiver of the call being made is rooted across it, and given back.
+    #[cold]
+    #[inline(never)]
+    fn push_to_proc(&mut self, v: Value, recv: Value, top: usize) -> Result<(Blk, Value)> {
+        let class = self.class_name(self.real_class(self.class_of(v))).to_string();
+        let Some(m) = self.lookup(self.class_of(v), intern("to_proc")) else {
+            return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {class} into Proc"));
+        };
+        self.push_root(recv);
+        let p = self.call(m, v, &[], NO_BLOCK, top);
+        let recv = self.pop_root();
+        let p = p?;
+        let Some(d) = self.proc_data(p) else {
+            let got = self.class_name(self.real_class(self.class_of(p))).to_string();
+            return err(ClassId::TYPE_ERROR, format!("can't convert {class} into Proc ({class}#to_proc gives {got})"));
+        };
+        Ok((self.push_proc(&d), recv))
     }
 
     /// `p.call(*args)` from Rust; a lambda's `break` is its value.
@@ -1572,7 +1592,7 @@ impl<'p> Vm<'p> {
     /// pushed (true: `run` continues in it); anything else is called here.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    fn call_site(&mut self, m: Method, recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: bool, kw: bool) -> Result<bool> {
+    fn call_site(&mut self, m: Method, mut recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: bool, kw: bool) -> Result<bool> {
         let (blk, pushed) = match block {
             SiteBlock::Literal(func, env) => {
                 let fr = self.cur();
@@ -1581,7 +1601,15 @@ impl<'p> Vm<'p> {
                 (self.ec.blocks.len() as Blk - 1, true)
             }
             SiteBlock::Pass(r) => {
-                let h = self.push_passed_block(self.ec.regs[base + r as usize])?;
+                let v = self.ec.regs[base + r as usize];
+                let h = match self.push_passed_block(v)? {
+                    TO_PROC => {
+                        let (h, r) = self.push_to_proc(v, recv, top)?;
+                        recv = r;
+                        h
+                    }
+                    h => h,
+                };
                 (h, h != NO_BLOCK)
             }
             SiteBlock::None => (pass, false),

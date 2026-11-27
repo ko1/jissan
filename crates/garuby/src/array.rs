@@ -183,7 +183,7 @@ fn array(vm: &mut Vm) {
         Ok(vm.new_array(e[e.len().saturating_sub(n)..].to_vec()))
     });
     vm.def(class, "each", 0, |vm, a| {
-        need_block(&a, "each")?;
+        if a.blk == NO_BLOCK { return sized_enumerator(vm, &a, "each"); }
         let mut i = 0;
         while let Some(&x) = vm.array(vm.recv(&a)).unwrap().get(i) {
             vm.yield_block(&a, &[x])?;
@@ -192,7 +192,7 @@ fn array(vm: &mut Vm) {
         Ok(vm.recv(&a))
     });
     vm.def(class, "each_index", 0, |vm, a| {
-        need_block(&a, "each_index")?;
+        if a.blk == NO_BLOCK { return sized_enumerator(vm, &a, "each_index"); }
         let mut i = 0;
         while i < len(vm, vm.recv(&a)) {
             vm.yield_block(&a, &[Value::fixnum(i as i64).unwrap()])?;
@@ -201,7 +201,7 @@ fn array(vm: &mut Vm) {
         Ok(vm.recv(&a))
     });
     vm.def(class, "map", 0, |vm, a| {
-        need_block(&a, "map")?;
+        if a.blk == NO_BLOCK { return sized_enumerator(vm, &a, "map"); }
         let out = vm.new_array(Vec::new());
         let r = vm.push_root(out);
         let mut i = 0;
@@ -812,6 +812,9 @@ fn merge_sort(vm: &mut Vm, a: &Args, root: usize, v: &mut [usize], buf: &mut [us
     Ok(())
 }
 
+/// The Enumerator of `name` without a block, whose size is the receiver's.
+fn sized_enumerator(vm: &mut Vm, a: &Args, name: &str) -> Result { crate::builtins::enumerator(vm, a, name, Value::symbol(intern("size"))) }
+
 fn need_block(a: &Args, name: &str) -> Result<()> {
     if a.blk == NO_BLOCK {
         return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("{name} without a block returns an Enumerator, which is not implemented"));
@@ -859,7 +862,7 @@ fn range(vm: &mut Vm) {
     });
     vm.def(class, "exclude_end?", 0, |vm, a| Ok(Value::bool(range_parts(vm, vm.recv(&a)).2)));
     vm.def(class, "each", 0, |vm, a| {
-        need_block(&a, "each")?;
+        if a.blk == NO_BLOCK { return sized_enumerator(vm, &a, "each"); }
         let (b, e, excl) = range_parts(vm, vm.recv(&a));
         if !b.is_fixnum() || !(e.is_fixnum() || e == Value::NIL) {
             return err(ClassId::TYPE_ERROR, format!("can't iterate from {}", crate::builtins::operand_name(vm, b)));
@@ -875,7 +878,7 @@ fn range(vm: &mut Vm) {
         Ok(vm.recv(&a))
     });
     vm.def(class, "reverse_each", 0, |vm, a| {
-        need_block(&a, "reverse_each")?;
+        if a.blk == NO_BLOCK { return sized_enumerator(vm, &a, "reverse_each"); }
         let all = vm.range_to_vec(vm.recv(&a))?;
         for x in all.into_iter().rev() {
             vm.yield_block(&a, &[x])?;
@@ -883,7 +886,7 @@ fn range(vm: &mut Vm) {
         Ok(vm.recv(&a))
     });
     vm.def(class, "step", 1, |vm, a| {
-        need_block(&a, "step")?;
+        if a.blk == NO_BLOCK { return crate::builtins::enumerator(vm, &a, "step", Value::NIL); }
         let (b, e, excl) = range_parts(vm, vm.recv(&a));
         let step = int(vm, vm.arg(&a, 0))?;
         if step <= 0 {

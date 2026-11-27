@@ -69,6 +69,20 @@ pub struct ProcData {
     pub outer: Value,
 }
 
+/// A Method (`obj.method(:x)`) or, with `recv` UNDEF, an UnboundMethod: the entry found when it
+/// was made, so a later redefinition does not change what it calls (as CRuby).
+#[derive(Clone, Copy)]
+pub struct MethodData {
+    pub recv: Value,
+    pub entry: crate::vm::Method,
+    pub owner: ClassId,
+    pub mid: Sym,
+}
+
+impl std::fmt::Debug for MethodData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "Method({:?}, {:?}#{})", self.recv, self.owner, self.mid.name()) }
+}
+
 #[derive(Debug)]
 pub enum Body {
     /// An instance of a class written in Ruby: only instance variables.
@@ -86,6 +100,7 @@ pub enum Body {
     Exception(ExceptionData),
     /// A Fiber: its index in the table of fibers (fiber.rs), which does not move.
     Fiber(u32),
+    Method(MethodData),
     /// During a collection: the object was copied to this index.
     Moved(u32),
 }
@@ -125,6 +140,7 @@ impl Object {
                 f(&mut p.env);
                 f(&mut p.outer);
             }
+            Body::Method(m) => f(&mut m.recv),
             Body::Exception(e) => {
                 if let Some(j) = &mut e.jump {
                     f(&mut j.value);
@@ -176,7 +192,7 @@ fn object_bytes(o: &Object) -> usize {
         Body::Exception(e) => e.msg.capacity() + e.backtrace.capacity() * size_of::<Place>(),
         Body::Hash(h) => size_of::<crate::hash::RHash>() + h.bytes(),
         Body::Env { vars, .. } => vars.capacity() * size_of::<Value>(),
-        Body::Plain | Body::Float(_) | Body::Range(..) | Body::Moved(_) | Body::Proc(_) | Body::Fiber(_) => 0,
+        Body::Plain | Body::Float(_) | Body::Range(..) | Body::Moved(_) | Body::Proc(_) | Body::Fiber(_) | Body::Method(_) => 0,
     };
     size_of::<Object>() + o.ivars.capacity() * size_of::<(Sym, Value)>() + payload
 }

@@ -93,6 +93,8 @@ pub struct Program {
     pub class_defs: Vec<crate::code::ClassDef>,
     /// The bytes of the string literals (`new_string`).
     pub strings: Vec<Vec<u8>>,
+    /// Of each `def`'s function: its parameters as `Method#inspect` shows them, and its line.
+    pub sigs: HashMap<u32, (String, u32)>,
 }
 
 impl std::fmt::Display for Program {
@@ -125,7 +127,7 @@ pub const SCRIPT: u32 = 1;
 /// Compiles the prelude and the script `file` into one program.  `opt`: with the `opt_*`
 /// instructions; without, every operator, `!` and `block_given?` is a `send` (the same program).
 pub fn compile(prelude: &ParseResult, script: &ParseResult, file: &str, opt: bool) -> std::result::Result<Program, (u32, CompileError)> {
-    let mut c = Compiler { pr: prelude, file: PRELUDE, opt, funcs: Vec::new(), ncaches: 0, envs: Vec::new(), strings: Vec::new(), method_params: Vec::new(), redo_in_file: false };
+    let mut c = Compiler { pr: prelude, file: PRELUDE, opt, funcs: Vec::new(), ncaches: 0, envs: Vec::new(), strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new() };
     let mut mains = Vec::new();
     for (i, pr) in [prelude, script].into_iter().enumerate() {
         c.pr = pr;
@@ -143,7 +145,7 @@ pub fn compile(prelude: &ParseResult, script: &ParseResult, file: &str, opt: boo
     let codes = funcs.iter().zip(&infos).map(|(f, i)| lower(f, i, &mut tables)).collect();
     // A send in code that nothing reaches was dropped by the builder: its site stays unused.
     let unused = SendSite { mid: Sym(0), args: Default::default(), vcall: false, fcall: false, block: SiteBlock::None, splat: false, kw: false };
-    Ok(Program { funcs, mains, files: vec!["<internal:prelude>".to_string(), file.to_string()], infos, codes, sites: tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect(), class_defs: tables.class_defs, strings: c.strings })
+    Ok(Program { funcs, mains, files: vec!["<internal:prelude>".to_string(), file.to_string()], infos, codes, sites: tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect(), class_defs: tables.class_defs, strings: c.strings, sigs: c.sigs })
 }
 
 struct Compiler<'a> {
@@ -163,6 +165,10 @@ struct Compiler<'a> {
     method_params: Vec<Vec<Param<'a>>>,
     /// The file has a `redo` (a block's body gets a start to go back to only then).
     redo_in_file: bool,
+    /// The receivers and arguments (or constant scope) of the targets of a multiple assignment,
+    /// by node id: CRuby evaluates them before the value, left to right.
+    pre_targets: HashMap<u32, (Value, Vec<Value>)>,
+    sigs: HashMap<u32, (String, u32)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -604,6 +610,38 @@ impl<'a> Compiler<'a> {
         Ok(out)
     }
 
+    /// The parameters as CRuby's `Method#inspect` shows them: `a, b=..., *c, d, e:, f: ..., **g, &h`
+    /// (`*, **, &` without names is `...`).
+    fn signature(&self, params: &[Param]) -> String {
+        let name = |c: Option<Cst>| match c {
+            Some(c) if c != ANON_REST && c != ANON_KWREST => self.name(c).to_string(),
+            _ => String::new(),
+        };
+        let mut out: Vec<String> = Vec::new();
+        for p in params {
+            match p.kind {
+                ParamKind::Positional | ParamKind::Post if p.pattern.is_some() => out.push("_".into()),
+                ParamKind::Positional if p.default.is_some() => out.push(format!("{}=...", name(p.name))),
+                ParamKind::Positional | ParamKind::Post => out.push(name(p.name)),
+                ParamKind::Rest => out.push(format!("*{}", name(p.name))),
+                ParamKind::Keywords => {
+                    for (k, default) in &p.keywords {
+                        out.push(if default.is_some() { format!("{}: ...", self.name(*k)) } else { format!("{}:", self.name(*k)) });
+                    }
+                    if let Some(r) = p.keyword_rest {
+                        out.push(format!("**{}", name(r)));
+                    }
+                }
+                ParamKind::Block => out.push(format!("&{}", name(p.name))),
+            }
+        }
+        if out.len() >= 3 && out[out.len() - 3..] == ["*", "**", "&"] {
+            out.truncate(out.len() - 3);
+            out.push("...".into());
+        }
+        out.join(", ")
+    }
+
     /// The scope of `scope::name`; `::name` is Object's.
     fn constant_scope(&mut self, cx: &mut Cx<'a>, parent: Option<&'a Node>) -> Result<Value> {
         match parent {
@@ -895,17 +933,59 @@ impl<'a> Compiler<'a> {
                 let arr = cx.ins(|d| Insn::ToArray(d, v));
                 self.destructure(cx, arr, lefts, rest.as_deref(), rights)?;
             }
-            Kind::CallTargetNode { receiver, name } => {
-                let recv = self.expr(cx, receiver)?;
-                self.send(cx, recv, intern(self.name(*name)), &[v], false, false, BlockArg::None);
+            Kind::CallTargetNode { name, .. } => {
+                let (recv, _) = self.target_operands(cx, t)?;
+                let fc = t.flags & pa::CALL_NODE_FLAGS_IGNORE_VISIBILITY != 0;
+                self.send_fc(cx, recv, intern(self.name(*name)), &[v], fc);
             }
-            Kind::IndexTargetNode { receiver, arguments, block: None } => {
-                let recv = self.expr(cx, receiver)?;
-                let mut args = self.args(cx, arguments.as_deref())?;
+            Kind::IndexTargetNode { block: None, .. } => {
+                let (recv, mut args) = self.target_operands(cx, t)?;
                 args.push(v);
-                self.send(cx, recv, intern("[]="), &args, false, false, BlockArg::None);
+                let fc = t.flags & pa::CALL_NODE_FLAGS_IGNORE_VISIBILITY != 0;
+                self.send_fc(cx, recv, intern("[]="), &args, fc);
+            }
+            Kind::ConstantTargetNode { name } => cx.push(Insn::SetConstant(intern(self.name(*name)), v)),
+            Kind::ConstantPathTargetNode { name: Some(name), .. } => {
+                let (scope, _) = self.target_operands(cx, t)?;
+                cx.push(Insn::SetConstantIn(scope, intern(self.name(*name)), v));
             }
             k => return self.unsupported(t, pa::kind_name(k)),
+        }
+        Ok(())
+    }
+
+    /// The receiver and arguments (the scope for `A::B`) of the target `t`: those `pre_evaluate`
+    /// evaluated, or evaluated now.
+    fn target_operands(&mut self, cx: &mut Cx<'a>, t: &'a Node) -> Result<(Value, Vec<Value>)> {
+        if let Some(ops) = self.pre_targets.remove(&t.id) {
+            return Ok(ops);
+        }
+        match &t.kind {
+            Kind::CallTargetNode { receiver, .. } => Ok((self.expr(cx, receiver)?, Vec::new())),
+            Kind::IndexTargetNode { receiver, arguments, .. } => {
+                let recv = self.expr(cx, receiver)?;
+                Ok((recv, self.args(cx, arguments.as_deref())?))
+            }
+            Kind::ConstantPathTargetNode { parent, .. } => Ok((self.constant_scope(cx, parent.as_deref())?, Vec::new())),
+            k => self.unsupported(t, pa::kind_name(k)),
+        }
+    }
+
+    /// Evaluates the operands of the targets of `lefts, *rest, rights = value`, nested ones too.
+    fn pre_evaluate(&mut self, cx: &mut Cx<'a>, lefts: &'a [Node], rest: Option<&'a Node>, rights: &'a [Node]) -> Result<()> {
+        let rest = match rest {
+            Some(Node { kind: Kind::SplatNode { expression: Some(t) }, .. }) => Some(&**t),
+            _ => None,
+        };
+        for t in lefts.iter().chain(rest).chain(rights) {
+            match &t.kind {
+                Kind::MultiTargetNode { lefts, rest, rights } => self.pre_evaluate(cx, lefts, rest.as_deref(), rights)?,
+                Kind::CallTargetNode { .. } | Kind::IndexTargetNode { .. } | Kind::ConstantPathTargetNode { .. } => {
+                    let ops = self.target_operands(cx, t)?;
+                    self.pre_targets.insert(t.id, ops);
+                }
+                _ => {}
+            }
         }
         Ok(())
     }
@@ -1129,6 +1209,7 @@ impl<'a> Compiler<'a> {
                 Ok(cx.ins(|dst| Insn::NewRange { dst, begin, end, exclusive }))
             }
             Kind::MultiWriteNode { lefts, rest, rights, value } => {
+                self.pre_evaluate(cx, lefts, rest.as_deref(), rights)?;
                 let v = self.expr(cx, value)?;
                 let arr = cx.ins(|d| Insn::ToArray(d, v));
                 self.destructure(cx, arr, lefts, rest.as_deref(), rights)?;
@@ -1502,6 +1583,7 @@ impl<'a> Compiler<'a> {
                 let id = self.new_func();
                 let f = self.function(self.name(*name), Scope::Method, 0, Definee::Unknown, &params, locals, body.as_deref())?;
                 self.funcs[id.0 as usize] = Some(f);
+                self.sigs.insert(id.0, (self.signature(&params), self.pr.line_of(n.loc.start)));
                 let mid = intern(self.name(*name));
                 cx.push(match obj {
                     Some(obj) => Insn::DefineSingletonMethod { obj, mid, func: id },
@@ -1536,7 +1618,13 @@ impl<'a> Compiler<'a> {
         let name = self.name(*name);
         let fc = fcall(n, receiver.as_deref());
         if splat || kw {
-            return Ok(self.send_full(cx, recv, intern(name), &args, false, false, block, splat, kw, fc));
+            let r = self.send_full(cx, recv, intern(name), &args, false, false, block, splat, kw, fc);
+            if splat && n.flags & pa::CALL_NODE_FLAGS_ATTRIBUTE_WRITE != 0 {
+                // `a[*i] = v`: the last element of the arguments.
+                let post = cx.ins(|d| Insn::ArrayPost(d, args[0], 0, 1));
+                return Ok(cx.ins(|d| Insn::ArrayElement(d, post, 0)));
+            }
+            return Ok(r);
         }
         if self.opt && block == BlockArg::None && args.is_empty() {
             if receiver.is_some() && name == "!" {
@@ -1549,7 +1637,9 @@ impl<'a> Compiler<'a> {
             }
         }
         let vcall = n.flags & pa::CALL_NODE_FLAGS_VARIABLE_CALL != 0;
-        Ok(self.send_full(cx, recv, intern(name), &args, receiver.is_some(), vcall, block, false, false, fc))
+        let r = self.send_full(cx, recv, intern(name), &args, receiver.is_some(), vcall, block, false, false, fc);
+        // `a.x = v` and `a[i] = v` are `v`, whatever the setter returns.
+        Ok(if n.flags & pa::CALL_NODE_FLAGS_ATTRIBUTE_WRITE != 0 { *args.last().unwrap_or(&r) } else { r })
     }
 
     /// A new String of the parts of an interpolation (`"a#{x}"`, `:"a#{x}"`).

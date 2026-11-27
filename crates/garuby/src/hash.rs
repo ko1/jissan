@@ -392,7 +392,10 @@ pub fn define(vm: &mut Vm) {
     });
     // Iteration: entry by entry, the Hash read again after each `yield`.
     fn each(vm: &mut Vm, a: &Args, what: u8) -> Result {
-        need_block(a)?;
+        if a.blk == NO_BLOCK {
+            let name = ["each", "each_key", "each_value"][what as usize];
+            return crate::builtins::enumerator(vm, a, name, Value::symbol(intern("size")));
+        }
         let mut i = 0;
         loop {
             let h = vm.hash(vm.recv(a)).unwrap();
@@ -521,12 +524,6 @@ pub fn define(vm: &mut Vm) {
     vm.def(class, "compare_by_identity?", 0, |vm, a| Ok(Value::bool(vm.hash(vm.recv(&a)).unwrap().identity)));
 }
 
-fn need_block(a: &Args) -> Result<()> {
-    if a.blk == NO_BLOCK {
-        return err(ClassId::NOT_IMPLEMENTED_ERROR, "Hash iteration without a block returns an Enumerator, which is not implemented");
-    }
-    Ok(())
-}
 
 fn inspect_entries(vm: &mut Vm, a: Args) -> Result {
     let mut out = b"{".to_vec();
