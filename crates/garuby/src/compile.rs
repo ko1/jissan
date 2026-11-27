@@ -994,6 +994,11 @@ impl<'a> Compiler<'a> {
                 let arr = cx.ins(|d| Insn::ToArray(d, v));
                 self.destructure(cx, arr, lefts, rest.as_deref(), rights)?;
             }
+            // `for *a in c` (prism's index): each element as `*a = x`.
+            Kind::SplatNode { .. } => {
+                let arr = cx.ins(|d| Insn::ToArray(d, v));
+                self.destructure(cx, arr, &[], Some(t), &[])?;
+            }
             Kind::CallTargetNode { name, .. } => {
                 let (recv, _) = self.target_operands(cx, t)?;
                 let fc = t.flags & pa::CALL_NODE_FLAGS_IGNORE_VISIBILITY != 0;
@@ -1543,7 +1548,9 @@ impl<'a> Compiler<'a> {
             }
             Kind::ForwardingSuperNode { block } => {
                 if cx.definee != Definee::Unknown {
-                    return self.unsupported(n, "super without arguments outside of a method body");
+                    // A RuntimeError when it runs (vm.rs, as CRuby's): no method's parameters to pass.
+                    let s = cx.self_v;
+                    return Ok(self.send_full(cx, s, intern("__zsuper_outside"), &[], false, false, BlockArg::None, false, false, true));
                 }
                 // The current values of the method's parameters, `*rest` spread and the keywords
                 // as keywords.
@@ -1726,9 +1733,6 @@ impl<'a> Compiler<'a> {
                 let target = |kind: ParamKind, t: &'a Node| Param { kind, pattern: Some(t), ..Param::positional(None, None) };
                 let params = match &index.kind {
                     Kind::MultiTargetNode { lefts, rest, rights } => {
-                        if lefts.is_empty() && rights.is_empty() {
-                            return self.unsupported(index, "for *a in c");
-                        }
                         let mut ps: Vec<Param<'a>> = lefts.iter().map(|t| target(ParamKind::Positional, t)).collect();
                         match rest.as_deref() {
                             Some(Node { kind: Kind::SplatNode { expression: Some(t) }, .. }) => ps.push(target(ParamKind::Rest, t)),

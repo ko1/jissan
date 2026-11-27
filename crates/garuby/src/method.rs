@@ -7,8 +7,9 @@
 use crate::builtins::inspect;
 use crate::heap::{Body, MethodData, Object};
 use crate::insn::intern;
-use crate::value::{ClassId, Value};
-use crate::vm::{Args, Builtin, Method, Missing, NO_BLOCK, Result, Vm, err};
+use crate::insn::Sym;
+use crate::value::{ClassId, Kind, Value};
+use crate::vm::{Args, Builtin, Method, Missing, NO_BLOCK, Result, Visibility, Vm, err};
 
 pub fn define(vm: &mut Vm) {
     vm.def(ClassId::KERNEL, "method", 1, |vm, a| {
@@ -18,13 +19,46 @@ pub fn define(vm: &mut Vm) {
             None => {
                 let rtm = vm.find_method(vm.recv(&a), intern("respond_to_missing?"))?;
                 if !vm.call(rtm, vm.recv(&a), &[Value::symbol(mid), Value::TRUE], NO_BLOCK, a.top())?.truthy() {
-                    return undefined(vm, vm.recv(&a), mid);
+                    return undefined(vm, vm.recv(&a), mid, false);
                 }
                 (Method::Missing(mid, Missing::NoEntry), vm.real_class(vm.class_of(vm.recv(&a))))
             }
         };
         let data = MethodData { recv: vm.recv(&a), entry, owner, mid };
         Ok(vm.alloc(Object::new(ClassId::METHOD, Body::Method(data))))
+    });
+
+    vm.def(ClassId::MODULE, "instance_method", 1, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        let mid = vm.name_arg(&a, 0)?;
+        let Some((entry, _, owner)) = vm.lookup_entry(c, mid) else { return undefined(vm, Value::class(c), mid, true) };
+        let data = MethodData { recv: Value::UNDEF, entry, owner, mid };
+        Ok(vm.alloc(Object::new(ClassId::UNBOUND_METHOD, Body::Method(data))))
+    });
+    vm.def(ClassId::MODULE, "define_method", -1, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        let (mid, m) = method_body(vm, &a, c)?;
+        vm.define_method_from_builtin(c, mid, m);
+        Ok(Value::symbol(mid))
+    });
+    // main's (private): a public method of Object (main is not the class: no default visibility).
+    let main_class = vm.singleton_class(vm.main).expect("main's singleton class");
+    vm.def_private(main_class, "define_method", -1, |vm, a| {
+        let (mid, m) = method_body(vm, &a, ClassId::OBJECT)?;
+        vm.set_method(ClassId::OBJECT, mid, m, Visibility::Public);
+        Ok(Value::symbol(mid))
+    });
+    vm.def(ClassId::KERNEL, "define_singleton_method", -1, |vm, a| {
+        let c = vm.singleton_class(vm.recv(&a))?;
+        let (mid, m) = method_body(vm, &a, c)?;
+        vm.set_method(c, mid, m, Visibility::Public);
+        Ok(Value::symbol(mid))
+    });
+    // `super` without arguments outside of a `def` (compile.rs): only in a block, which a
+    // `define_method` may have made a method of.
+    vm.def_private(ClassId::KERNEL, "__zsuper_outside", 0, |vm, _| match vm.caller_method() {
+        Some(_) => err(ClassId::RUNTIME_ERROR, "implicit argument passing of super from method defined by define_method() is not supported. Specify all arguments explicitly."),
+        None => err(ClassId::RUNTIME_ERROR, "super called outside of method"),
     });
 
     let class = ClassId::METHOD;
@@ -64,6 +98,10 @@ pub fn define(vm: &mut Vm) {
             let n = match data(vm, &a).entry {
                 Method::Func(id, ..) => crate::proc::arity(vm, id, true),
                 Method::Builtin(_, n, ..) => n as i64,
+                Method::Proc(i, ..) => match vm.proc_data(vm.bmethods[i as usize]).unwrap() {
+                    p if p.sym.is_some() => -2,
+                    p => crate::proc::arity(vm, p.func, true),
+                },
                 Method::AttrReader(_) => 0,
                 Method::AttrWriter(_) => 1,
                 Method::Missing(..) | Method::Undef | Method::ZSuper => -1,
@@ -91,16 +129,50 @@ fn same_entry(x: Method, y: Method) -> bool {
     match (x, y) {
         (Method::Func(a, ..), Method::Func(b, ..)) => a == b,
         (Method::Builtin(a, ..), Method::Builtin(b, ..)) => std::ptr::fn_addr_eq(a, b),
+        (Method::Proc(a, ..), Method::Proc(b, ..)) => a == b,
         (Method::AttrReader(a), Method::AttrReader(b)) | (Method::AttrWriter(a), Method::AttrWriter(b)) => a == b,
         (Method::Missing(a, _), Method::Missing(b, _)) => a == b,
         _ => false,
     }
 }
 
-/// The NameError of `method(:mid)` for a name `recv` has no method of (CRuby's form).
+/// What `define_method(mid, body)` / `define_method(mid) { }` defines in `c`: a Proc's
+/// `Method::Proc`, or the entry of a Method / UnboundMethod (as `alias_method`).
+fn method_body(vm: &mut Vm, a: &Args, c: ClassId) -> Result<(Sym, Method)> {
+    if !(1..=2).contains(&a.argc) {
+        return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..2)", a.argc));
+    }
+    let mid = vm.name_arg(a, 0)?;
+    if a.argc == 1 {
+        if a.blk == NO_BLOCK {
+            return err(ClassId::ARGUMENT_ERROR, "tried to create Proc object without a block");
+        }
+        let p = vm.block_to_proc(a.blk);
+        return Ok((mid, vm.bmethod(p, c, mid)));
+    }
+    let body = vm.arg(a, 1);
+    match vm.heap_body(body) {
+        Some(Body::Proc(_)) => Ok((mid, vm.bmethod(body, c, mid))),
+        Some(Body::Method(d)) => {
+            let d = *d;
+            if !vm.classes[d.owner.0 as usize].is_module && !vm.subclass_of(c, d.owner) {
+                let what = if vm.classes[d.owner.0 as usize].is_singleton { "can't bind singleton method to a different class".to_string() } else { format!("bind argument must be a subclass of {}", vm.class_name(d.owner)) };
+                return err(ClassId::TYPE_ERROR, what);
+            }
+            Ok((mid, d.entry))
+        }
+        _ => err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Proc/Method/UnboundMethod)", crate::builtins::operand_name(vm, body))),
+    }
+}
+
+/// The NameError of `method(:mid)` for a name `recv` has no method of (CRuby's form; `of_class`:
+/// `instance_method`, where `recv` is the class itself).
 #[cold]
-fn undefined<T>(vm: &Vm, recv: Value, mid: crate::insn::Sym) -> Result<T> {
-    let c = vm.real_class(vm.class_of(recv));
+fn undefined<T>(vm: &Vm, recv: Value, mid: crate::insn::Sym, of_class: bool) -> Result<T> {
+    let c = match recv.kind() {
+        Kind::Class(c) if of_class => c,
+        _ => vm.real_class(vm.class_of(recv)),
+    };
     let what = if vm.classes[c.0 as usize].is_module { "module" } else { "class" };
     err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), vm.class_name(c)))
 }

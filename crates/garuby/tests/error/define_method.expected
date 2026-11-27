@@ -1,0 +1,3 @@
+define_method.rb:2:in 'block in <class:A>': boom 1 (RuntimeError)
+	from define_method.rb:4:in 'Object#call_it'
+	from define_method.rb:5:in '<main>'

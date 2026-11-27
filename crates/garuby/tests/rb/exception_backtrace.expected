@@ -1,0 +1,9 @@
+nil
+["3:in 'Object#inner'", "4:in 'block in Object#outer'", "4:in 'Array#each'", "4:in 'Object#outer'", "8:in '<main>'"]
+Array
+5
+["15:in 'Integer#/'", "15:in 'Thing#go'", "16:in 'Thing.make'", "19:in '<main>'"]
+"3:in 'Object#inner'"
+true
+["35:in 'Hash#fetch'", "35:in 'block in <class:Thing>'", "38:in '<main>'"]
+["43:in '<main>'"]

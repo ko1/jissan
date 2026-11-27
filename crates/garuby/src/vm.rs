@@ -134,6 +134,9 @@ const PUSHED: u32 = 4;
 /// A builtin's frame (`method` is the builtin, `func` is `NO_FUNC`), for backtraces and for
 /// what it asks about its caller.
 const BUILTIN: u32 = 8;
+/// The frame of a method `define_method` made of a block (`Method::Proc`): its `method` is the
+/// method's, for `super`; its backtrace label is that of the block (`Vm::blocks[own]`).
+const BMETHOD: u32 = 16;
 const NO_FUNC: FuncId = FuncId(u32::MAX);
 /// In the tag of a `break` from `Op::Break`: `unwind` has not found where it goes yet
 /// (`Vm::resolve_break`).
@@ -166,6 +169,9 @@ pub enum Method {
     Func(FuncId, ClassId, Sym, Cref),
     /// (function, arity (-1 takes any number), the class or module it is defined in, its name)
     Builtin(Builtin, i32, ClassId, Sym),
+    /// `define_method(:name) { }` (CRuby's bmethod): (the Proc's index in `Vm::bmethods`, the
+    /// class or module it is defined in, its name).  It runs as a lambda with the receiver as self.
+    Proc(u32, ClassId, Sym),
     /// `attr_reader`: (the instance variable)
     AttrReader(Sym),
     /// `attr_writer`: (the instance variable)
@@ -229,6 +235,8 @@ pub struct Class {
     pub is_singleton: bool,
     /// Included modules, the last included first in the method lookup.
     pub includes: Vec<ClassId>,
+    /// Prepended modules, before the class itself in the method lookup, the last prepended first.
+    pub prepends: Vec<ClassId>,
     /// For a singleton class: the class or module it belongs to.
     pub attached: Option<ClassId>,
     /// The instance variables of the class object itself.
@@ -251,6 +259,11 @@ const NBOPS: usize = BOP_NOT + 1;
 
 /// The bit of `c` in `Vm::redefined` (0 for a class it does not follow).
 fn bop_flag(c: ClassId) -> u16 { BOP_CLASSES.iter().position(|&k| k == c).map_or(0, |i| 1 << i) }
+
+/// The builtin hooks (`Class#inherited`, `Module#included`, ...): they do nothing, and `Vm::hook`
+/// does not call them.
+pub(crate) fn nop_hook(_: &mut Vm, _: Args) -> Result { Ok(Value::NIL) }
+pub(crate) const INHERITED: &str = "inherited";
 
 /// The most frames on the control frame stack (builtins' too): more is a SystemStackError.
 const MAX_FRAMES: usize = 10_000;
@@ -355,6 +368,9 @@ pub struct Vm<'p> {
     /// the bits (`*_FLAG`) of the classes whose instances do not find the builtin method.
     redefined: [u16; NBOPS],
     pub(crate) methods: HashMap<(ClassId, Sym), Method>,
+    /// The Procs of the `Method::Proc` methods (roots; never dropped, as the method entries
+    /// that a Method object or an inline cache may hold refer to them by index).
+    pub(crate) bmethods: Vec<Value>,
     /// The visibility of the methods of `methods` that are not public.
     pub(crate) visibility: HashMap<(ClassId, Sym), Visibility>,
     /// The default visibility of the frames (by their home serial) that changed it, and the
@@ -400,6 +416,7 @@ impl<'p> Vm<'p> {
             main: Value::NIL,
             redefined: [0; NBOPS],
             methods: HashMap::new(),
+            bmethods: Vec::new(),
             visibility: HashMap::new(),
             default_visibility: Vec::new(),
             serial: 1,
@@ -413,7 +430,7 @@ impl<'p> Vm<'p> {
         };
         for (i, &(name, superclass)) in BUILTIN_CLASSES.iter().enumerate() {
             let is_module = BUILTIN_MODULES.contains(&ClassId(i as u32));
-            vm.classes.push(Class { name: name.to_string(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
+            vm.classes.push(Class { name: name.to_string(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
         }
         for (i, &(name, _)) in BUILTIN_CLASSES.iter().enumerate() {
             if !name.starts_with('<') {
@@ -508,16 +525,17 @@ impl<'p> Vm<'p> {
         self.fibers.reset();
         r.map_err(|e| {
             let class = if e.jump.is_some() { "LocalJumpError".to_string() } else { self.classes[e.class.0 as usize].name.clone() };
-            let files = &self.files;
-            let backtrace = e.backtrace.iter().map(|p| {
-                let (file, line) = p.at;
-                // Line 0: no Ruby code (the `require` of `-r`), CRuby leaves the line out.
-                let line = if line == 0 { String::new() } else { format!("{line}:") };
-                format!("{}:{line}in '{}'", files[file as usize], self.frame_label(p))
-            });
-            let backtrace = backtrace.collect();
+            let backtrace = e.backtrace.iter().map(|p| self.place_string(p)).collect();
             Uncaught { class, msg: e.msg, backtrace }
         })
+    }
+
+    /// A line of a backtrace: "file:line:in 'label'".
+    pub(crate) fn place_string(&self, p: &Place) -> String {
+        let (file, line) = p.at;
+        // Line 0: no Ruby code (the `require` of `-r`), CRuby leaves the line out.
+        let line = if line == 0 { String::new() } else { format!("{line}:") };
+        format!("{}:{line}in '{}'", self.files[file as usize], self.frame_label(p))
     }
 
     #[inline]
@@ -592,7 +610,7 @@ impl<'p> Vm<'p> {
                 c.forward(v);
             }
         }
-        for v in self.globals.values_mut().chain(self.ec.roots.iter_mut()) {
+        for v in self.globals.values_mut().chain(self.ec.roots.iter_mut()).chain(self.bmethods.iter_mut()) {
             c.forward(v);
         }
         c.forward(&mut self.ec.errinfo);
@@ -652,7 +670,7 @@ impl<'p> Vm<'p> {
                 }
                 let s = ClassId(self.classes.len() as u32);
                 let name = format!("#<Class:{}>", self.any_to_s(v));
-                self.classes.push(Class { name, superclass: Some(k), meta: None, is_module: false, is_singleton: true, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
+                self.classes.push(Class { name, superclass: Some(k), meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
                 self.heap.get_mut(v).class = s;
                 Ok(s)
             }
@@ -689,7 +707,7 @@ impl<'p> Vm<'p> {
     fn add_meta(&mut self, c: ClassId) {
         let m = ClassId(self.classes.len() as u32);
         let name = format!("#<Class:{}>", self.class_name(c));
-        self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), attached: Some(c), ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
+        self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: Some(c), ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
         self.classes[c.0 as usize].meta = Some(m);
     }
 
@@ -713,7 +731,7 @@ impl<'p> Vm<'p> {
 
     fn new_anon(&mut self, superclass: Option<ClassId>, is_module: bool) -> ClassId {
         let c = ClassId(self.classes.len() as u32);
-        self.classes.push(Class { name: String::new(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
+        self.classes.push(Class { name: String::new(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
         self.add_meta(c);
         self.link_meta(c);
         c
@@ -745,7 +763,7 @@ impl<'p> Vm<'p> {
     pub(crate) fn new_class(&mut self, under: ClassId, name: Sym, superclass: Option<ClassId>, is_module: bool) -> ClassId {
         let c = ClassId(self.classes.len() as u32);
         let full = if under == ClassId::OBJECT { name.name() } else { format!("{}::{}", self.class_name(under), name.name()) };
-        self.classes.push(Class { name: full, superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
+        self.classes.push(Class { name: full, superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
         self.add_meta(c);
         self.link_meta(c);
         self.classes[under.0 as usize].constants.insert(name, Value::class(c));
@@ -829,18 +847,24 @@ impl<'p> Vm<'p> {
         let mut out = Vec::new();
         let mut class = Some(c);
         while let Some(c) = class {
+            let k = &self.classes[c.0 as usize];
+            out.extend(k.prepends.iter().rev());
             out.push(c);
-            out.extend(self.classes[c.0 as usize].includes.iter().rev());
-            class = self.classes[c.0 as usize].superclass;
+            out.extend(k.includes.iter().rev());
+            class = k.superclass;
         }
         out
     }
 
-    /// Is `c` the class or module `of`, or does it inherit or include it?
+    /// `Module#ancestors`.
+    pub(crate) fn ancestor_list(&self, c: ClassId) -> Vec<ClassId> { self.ancestors(c) }
+
+    /// Is `c` the class or module `of`, or does it inherit, include or prepend it?
     pub(crate) fn subclass_of(&self, c: ClassId, of: ClassId) -> bool {
         let mut class = Some(c);
         while let Some(c) = class {
-            if c == of || self.classes[c.0 as usize].includes.contains(&of) {
+            let k = &self.classes[c.0 as usize];
+            if c == of || k.includes.contains(&of) || k.prepends.contains(&of) {
                 return true;
             }
             class = self.classes[c.0 as usize].superclass;
@@ -858,7 +882,10 @@ impl<'p> Vm<'p> {
     }
 
     /// `class name < superclass` (`superclass` is nil if none was written): the class, new or existing.
-    fn open_class(&mut self, under: ClassId, name: Sym, superclass: Value) -> Result<ClassId> {
+    /// A new one is given to its superclass's `inherited` (registers from `top` are free).
+    #[cold]
+    #[inline(never)]
+    fn open_class(&mut self, under: ClassId, name: Sym, superclass: Value, top: usize) -> Result<ClassId> {
         let sup = match superclass.kind() {
             Kind::Nil => None,
             Kind::Class(c) if !self.classes[c.0 as usize].is_module => Some(c),
@@ -875,7 +902,24 @@ impl<'p> Vm<'p> {
                 Ok(c)
             }
             Some(_) => err(ClassId::TYPE_ERROR, format!("{} is not a class", name.name())),
-            None => Ok(self.new_class(under, name, Some(sup.unwrap_or(ClassId::OBJECT)), false)),
+            None => {
+                let sup = sup.unwrap_or(ClassId::OBJECT);
+                let c = self.new_class(under, name, Some(sup), false);
+                self.hook(Value::class(sup), INHERITED, Value::class(c), top)?;
+                Ok(c)
+            }
+        }
+    }
+
+    /// `recv.name(arg)` of a hook (`inherited`, `included`, ...), unless it is the builtin that
+    /// does nothing.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn hook(&mut self, recv: Value, name: &str, arg: Value, top: usize) -> Result<()> {
+        match self.lookup(self.class_of(recv), intern(name)) {
+            Some(Method::Builtin(f, ..)) if std::ptr::fn_addr_eq(f, nop_hook as Builtin) => Ok(()),
+            Some(m) => self.call(m, recv, &[arg], NO_BLOCK, top).map(|_| ()),
+            None => Ok(()),
         }
     }
 
@@ -924,7 +968,7 @@ impl<'p> Vm<'p> {
         self.ec.missing_reason = why;
         let mm = self.missing_sym;
         match self.lookup(self.class_of(recv), mm) {
-            Some(m) if mid != mm && !matches!(m, Method::Builtin(_, _, ClassId::KERNEL, s) if s == mm) => {
+            Some(m) if mid != mm && !matches!(m, Method::Builtin(_, _, ClassId::BASIC_OBJECT, s) if s == mm) => {
                 let mut argv = Vec::with_capacity(args.len() + 1);
                 argv.push(Value::symbol(mid));
                 argv.extend_from_slice(args);
@@ -943,7 +987,8 @@ impl<'p> Vm<'p> {
         let mut vis = None;
         let mut class = Some(c);
         while let Some(c) = class {
-            for k in std::iter::once(c).chain(self.classes[c.0 as usize].includes.iter().rev().copied()) {
+            let kc = &self.classes[c.0 as usize];
+            for k in kc.prepends.iter().rev().copied().chain(std::iter::once(c)).chain(kc.includes.iter().rev().copied()) {
                 match self.methods.get(&(k, mid)) {
                     None => {}
                     Some(Method::Undef) => return None,
@@ -1084,6 +1129,7 @@ impl<'p> Vm<'p> {
         let m = match m {
             Method::Func(id, _, mid, cref) => Method::Func(id, meta, mid, cref),
             Method::Builtin(f, arity, _, mid) => Method::Builtin(f, arity, meta, mid),
+            Method::Proc(i, _, mid) => Method::Proc(i, meta, mid),
             m => m,
         };
         self.set_method(meta, mid, m, Visibility::Public);
@@ -1489,10 +1535,68 @@ impl<'p> Vm<'p> {
                 self.set_ivar(self.ec.regs[a.at], name, v)?;
                 Ok(v)
             }
+            Method::Proc(i, owner, mid) => self.invoke_bmethod(i, owner, mid, a),
             Method::Missing(mid, why) => self.invoke_missing(mid, why, a),
             Method::Undef | Method::ZSuper => unreachable!("a call of an entry that is not a method"),
         }
     }
+
+    /// `invoke` of `Method::Proc`: its Proc as a lambda with the receiver as self, given the
+    /// call's block (CRuby's vm_call_bmethod).
+    #[cold]
+    #[inline(never)]
+    fn invoke_bmethod(&mut self, i: u32, owner: ClassId, mid: Sym, a: Args) -> Result {
+        let p = self.proc_data(self.bmethods[i as usize]).expect("a bmethod without its Proc");
+        let args = self.ec.regs[a.at + 1..a.top()].to_vec();
+        let h = self.push_proc(&p);
+        if p.sym.is_some() {
+            // `define_method(:x, &:name)`: the first argument is the receiver of `name`.
+            let v = self.invoke_block(h, &args, a.kw, a.blk, a.top());
+            self.ec.blocks.truncate(h as usize);
+            return v;
+        }
+        let b = &mut self.ec.blocks[h as usize];
+        b.self_v = self.ec.regs[a.at];
+        b.lambda = true;
+        let v = match self.enter_block(h, &args, a.kw, a.blk, a.top(), 0, ENTRY | BMETHOD) {
+            Ok(Some(v)) => Ok(v),
+            Ok(None) => {
+                self.ec.frames.last_mut().unwrap().method = (owner, mid);
+                self.run()
+            }
+            Err(e) => Err(e),
+        };
+        self.ec.blocks.truncate(h as usize);
+        v
+    }
+
+    /// Adds a method that runs the Proc `p` (`Method::Proc`).
+    pub(crate) fn bmethod(&mut self, p: Value, owner: ClassId, mid: Sym) -> Method {
+        self.bmethods.push(p);
+        Method::Proc(self.bmethods.len() as u32 - 1, owner, mid)
+    }
+
+    /// `define_method` (a builtin) of `m` as `mid` in `c`: the default visibility of the caller
+    /// if it runs in `c` itself (its self is `c`; as CRuby's rb_vm_cref_in_context), else public.
+    pub(crate) fn define_method_from_builtin(&mut self, c: ClassId, mid: Sym, m: Method) {
+        let caller = self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0);
+        let default = match caller {
+            Some(f) if self.ec.regs[f.base as usize] == Value::class(c) => self.default_visibility(self.visibility_scope(f)),
+            _ => DefaultVisibility::Of(Visibility::Public),
+        };
+        let vis = match default {
+            DefaultVisibility::Of(v) => v,
+            DefaultVisibility::ModuleFunction => Visibility::Private,
+        };
+        self.set_method(c, mid, m, vis);
+        if default == DefaultVisibility::ModuleFunction {
+            self.module_function(c, mid, m);
+        }
+    }
+
+    /// The method of the Ruby frame nearest below the builtin running (None: a class body, the
+    /// top level; in a block, the method it is in).
+    pub(crate) fn caller_method(&self) -> Option<(ClassId, Sym)> { self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).and_then(|f| f.method()) }
 
     /// A send without an inline cache.
     pub(crate) fn send(&mut self, recv: Value, mid: Sym, args: &[Value], top: usize) -> Result { self.send_kw(recv, mid, args, NO_BLOCK, false, top) }
@@ -2084,7 +2188,8 @@ impl<'p> Vm<'p> {
             } else {
                 None
             };
-            places.push(Place { func, method: f.method(), at });
+            let method = if f.flags & BMETHOD != 0 { self.ec.blocks[f.own as usize].method } else { f.method() };
+            places.push(Place { func, method, at });
         }
         places.reverse();
         e.backtrace = places;
@@ -2238,7 +2343,7 @@ impl<'p> Vm<'p> {
                     Some(u) => self.scope_class(reg!(u))?,
                     None => self.crefs[self.cur().cref as usize].0,
                 };
-                let c = if def.module { self.open_module(under, def.name)? } else { self.open_class(under, def.name, reg!(superclass))? };
+                let c = if def.module { self.open_module(under, def.name)? } else { self.open_class(under, def.name, reg!(superclass), top)? };
                 let cref = self.cref_in(c, self.cur().cref);
                 let since = self.frame_serial;
                 let v = self.call(Method::Func(def.body, NO_CLASS, def.name, cref), Value::class(c), &[], NO_BLOCK, top);
@@ -2502,7 +2607,7 @@ impl<'p> Vm<'p> {
         }
     }
 
-    fn array_mut(&mut self, v: Value) -> &mut Vec<Value> {
+    pub(crate) fn array_mut(&mut self, v: Value) -> &mut Vec<Value> {
         match &mut self.heap.get_mut(v).body {
             Body::Array(a) => a,
             _ => unreachable!("not an Array"),

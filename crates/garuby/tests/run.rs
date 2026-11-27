@@ -112,6 +112,8 @@ fn errors() {
         ("def f = 1; undef f; f", "undefined local variable or method 'f' for main (NameError)"),
         ("END { }", "-e:1: not supported yet: PostExecutionNode"),
         ("1 +", "(SyntaxError)"),
+        // garuby's own hidden method (no CRuby to compare): a TypeError, not a panic.
+        ("send(:__alias_global, 1, 2)", "__alias_global takes two Symbols (TypeError)"),
     ] {
         let (_, err, ok) = garuby(&["-e", src]);
         assert!(!ok && err.contains(msg), "{src}: {err}");

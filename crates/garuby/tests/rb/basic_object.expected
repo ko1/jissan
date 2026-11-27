@@ -1,0 +1,30 @@
+BasicObject
+nil
+Class
+[Object, Kernel, BasicObject]
+[Class, Module, Object, Kernel, BasicObject]
+[Comparable]
+true
+true
+BasicObject
+3
+true
+false
+false
+true
+3
+3
+7
+[:missing, :foo, [1]]
+[:missing, :inspect, []]
+[Bare, BasicObject]
+BasicObject
+"undefined method 'foo' for an instance of Bare2"
+"undefined method 'inspect' for an instance of Bare2"
+Kernel
+"uninitialized constant Bare3::String"
+true
+true
+true
+"wrong number of arguments (given 1, expected 0)"
+"'BasicObject#initialize'"

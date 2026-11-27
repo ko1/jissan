@@ -27,6 +27,32 @@ pub fn define(vm: &mut Vm) {
     module_const_get(vm);
     file_helpers(vm);
     crate::float::define(vm);
+    ruby_constants(vm);
+}
+
+/// `RUBY_VERSION` and the others: the oracle's at build time (build.rs; none without it), but
+/// `RUBY_ENGINE` is garuby's own.
+fn ruby_constants(vm: &mut Vm) {
+    let version = env!("CARGO_PKG_VERSION");
+    let platform = option_env!("GARUBY_RUBY_PLATFORM");
+    let description = format!("garuby {version} ({}) [{}]", option_env!("GARUBY_RUBY_VERSION").unwrap_or("?"), platform.unwrap_or("?"));
+    let strings = [
+        ("RUBY_VERSION", option_env!("GARUBY_RUBY_VERSION").map(str::to_string)),
+        ("RUBY_PLATFORM", platform.map(str::to_string)),
+        ("RUBY_RELEASE_DATE", option_env!("GARUBY_RUBY_RELEASE_DATE").map(str::to_string)),
+        ("RUBY_ENGINE", Some("garuby".to_string())),
+        ("RUBY_ENGINE_VERSION", Some(version.to_string())),
+        ("RUBY_DESCRIPTION", Some(description)),
+    ];
+    for (name, v) in strings {
+        if let Some(v) = v {
+            let s = vm.new_string(v.into_bytes());
+            vm.classes[ClassId::OBJECT.0 as usize].constants.insert(intern(name), s);
+        }
+    }
+    if let Some(n) = option_env!("GARUBY_RUBY_PATCHLEVEL").and_then(|s| s.parse().ok()) {
+        vm.classes[ClassId::OBJECT.0 as usize].constants.insert(intern("RUBY_PATCHLEVEL"), Value::fixnum(n).unwrap());
+    }
 }
 
 fn kernel(vm: &mut Vm) {
@@ -34,7 +60,10 @@ fn kernel(vm: &mut Vm) {
     vm.def_private(kernel, "block_given?", 0, |vm, _| Ok(Value::bool(vm.caller_block_given())));
     // `alias $new $old` (compile.rs), YARV's core#set_variable_alias.
     vm.def_private(kernel, "__alias_global", 2, |vm, a| {
-        let (Kind::Symbol(new), Kind::Symbol(old)) = (vm.arg(&a, 0).kind(), vm.arg(&a, 1).kind()) else { unreachable!() };
+        // Only compile.rs passes Symbols; `send(:__alias_global, ...)` may not.
+        let (Kind::Symbol(new), Kind::Symbol(old)) = (vm.arg(&a, 0).kind(), vm.arg(&a, 1).kind()) else {
+            return err(ClassId::TYPE_ERROR, "__alias_global takes two Symbols");
+        };
         vm.alias_global(new, old);
         Ok(Value::NIL)
     });
@@ -85,7 +114,7 @@ fn kernel(vm: &mut Vm) {
         vm.send_passing(vm.recv(&a), name, &args, &a)
     };
     vm.def(kernel, "send", -1, send);
-    vm.def(kernel, "__send__", -1, send);
+    vm.def(ClassId::BASIC_OBJECT, "__send__", -1, send);
     vm.def(kernel, "public_send", -1, |vm, a| {
         if a.argc == 0 {
             return err(ClassId::ARGUMENT_ERROR, "no method name given");
@@ -99,7 +128,7 @@ fn kernel(vm: &mut Vm) {
         }
     });
     // The default (BasicObject's in CRuby): the error of the call that found no method.
-    vm.def_private(kernel, "method_missing", -1, |vm, a| {
+    vm.def_private(ClassId::BASIC_OBJECT, "method_missing", -1, |vm, a| {
         if a.argc == 0 {
             return err(ClassId::ARGUMENT_ERROR, "no method name given");
         }
@@ -144,8 +173,29 @@ fn kernel(vm: &mut Vm) {
             return err(ClassId::ARGUMENT_ERROR, "wrong number of arguments (given 0, expected 1+)");
         }
         let c = vm.singleton_class(vm.recv(&a))?;
-        include_modules(vm, &a, c)?;
+        include_modules(vm, &a, c, Mix::Extend)?;
         Ok(vm.recv(&a))
+    });
+    // self is the receiver; `def` defines in its singleton class (its class for an Integer, ...).
+    vm.def(ClassId::BASIC_OBJECT, "instance_eval", -1, |vm, a| {
+        need_eval_block(&a)?;
+        let (s, c) = eval_target(vm, &a);
+        vm.yield_under(&a, s, c, &[s])
+    });
+    vm.def(ClassId::BASIC_OBJECT, "instance_exec", -1, |vm, a| {
+        need_exec_block(&a)?;
+        let (s, c) = eval_target(vm, &a);
+        let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+        vm.yield_under(&a, s, c, &args)
+    });
+    vm.def(kernel, "singleton_class", 0,|vm, a| Ok(Value::class(vm.singleton_class(vm.recv(&a))?)));
+    vm.def(kernel, "singleton_methods", -1, |vm, a| {
+        if a.argc > 1 {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
+        }
+        let all = a.argc == 0 || vm.arg(&a, 0).truthy();
+        let names = singleton_methods(vm, vm.class_of(vm.recv(&a)), all);
+        Ok(vm.new_array(names.into_iter().map(Value::symbol).collect()))
     });
     vm.def(kernel, "nil?", 0,|vm, a| Ok(Value::bool(vm.recv(&a) == Value::NIL)));
     vm.def(kernel, "class", 0, |vm, a| Ok(Value::class(vm.real_class(vm.class_of(vm.recv(&a))))));
@@ -239,17 +289,18 @@ fn kernel(vm: &mut Vm) {
         Ok(vm.recv(&a))
     });
 
-    let object = ClassId::OBJECT;
-    vm.def_private(object, "initialize", 0, |_, _| Ok(Value::NIL));
-    vm.def(object, "==", 1, |vm, a| equal(vm, &a));
-    vm.def(object, "equal?", 1, |vm, a| Ok(Value::bool(vm.recv(&a) == vm.arg(&a, 0))));
-    vm.def(object, "eql?", 1, |vm, a| Ok(Value::bool(vm.recv(&a) == vm.arg(&a, 0))));
-    vm.def(object, "!=", 1, |vm, a| {
+    // BasicObject's (CRuby's): what an instance of `class X < BasicObject` has.
+    let basic = ClassId::BASIC_OBJECT;
+    vm.def_private(basic, "initialize", 0, |_, _| Ok(Value::NIL));
+    vm.def(basic, "==", 1, |vm, a| equal(vm, &a));
+    vm.def(basic, "equal?", 1, |vm, a| Ok(Value::bool(vm.recv(&a) == vm.arg(&a, 0))));
+    vm.def(ClassId::KERNEL, "eql?", 1, |vm, a| Ok(Value::bool(vm.recv(&a) == vm.arg(&a, 0))));
+    vm.def(basic, "!=", 1, |vm, a| {
         let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
         let eq = vm.send(s, BinaryOp::Eq.sym(), &[o], a.top())?;
         Ok(Value::bool(!eq.truthy()))
     });
-    vm.def(object, "!", 0, |vm, a| Ok(Value::bool(!vm.recv(&a).truthy())));
+    vm.def(basic, "!", 0, |vm, a| Ok(Value::bool(!vm.recv(&a).truthy())));
 
     let nil = ClassId::NIL_CLASS;
     vm.def(nil, "to_s", 0, |vm, _| Ok(vm.new_string(Vec::new())));
@@ -279,12 +330,50 @@ fn classes(vm: &mut Vm) {
     let module = ClassId::MODULE;
     vm.def(module, "include", -1, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
-        include_modules(vm, &a, c)?;
+        include_modules(vm, &a, c, Mix::Include)?;
         Ok(vm.recv(&a))
+    });
+    // With a block only (no String eval).  `class_eval` passes the module, `class_exec` its arguments.
+    let class_eval: Builtin = |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        need_eval_block(&a)?;
+        vm.yield_under(&a, Value::class(c), c, &[Value::class(c)])
+    };
+    let class_exec: Builtin = |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        need_exec_block(&a)?;
+        let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+        vm.yield_under(&a, Value::class(c), c, &args)
+    };
+    for (name, f) in [("class_eval", class_eval), ("module_eval", class_eval), ("class_exec", class_exec), ("module_exec", class_exec)] {
+        vm.def(module, name, -1, f);
+    }
+    vm.def(module, "prepend", -1, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        include_modules(vm, &a, c, Mix::Prepend)?;
+        Ok(vm.recv(&a))
+    });
+    for name in ["included", "extended", "prepended"] {
+        vm.def_private(module, name, 1, crate::vm::nop_hook);
+    }
+    vm.def_private(ClassId::CLASS, crate::vm::INHERITED, 1, crate::vm::nop_hook);
+    vm.def(module, "ancestors", 0, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        let all = vm.ancestor_list(c).into_iter().map(Value::class).collect();
+        Ok(vm.new_array(all))
+    });
+    vm.def(module, "included_modules", 0, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        let all = vm.ancestor_list(c).into_iter().filter(|m| vm.classes[m.0 as usize].is_module).map(Value::class).collect();
+        Ok(vm.new_array(all))
     });
     vm.def(module, "include?", 1, |vm, a| {
         let (Kind::Class(c), Kind::Class(m)) = (vm.recv(&a).kind(), vm.arg(&a, 0).kind()) else { return Ok(Value::FALSE) };
         Ok(Value::bool(c != m && vm.classes[m.0 as usize].is_module && vm.subclass_of(c, m)))
+    });
+    vm.def(module, "singleton_class?", 0, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        Ok(Value::bool(vm.classes[c.0 as usize].is_singleton))
     });
     vm.def(module, "===", 1, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
@@ -375,21 +464,95 @@ fn classes(vm: &mut Vm) {
     vm.def(class, "new", -1, class_new);
 }
 
-/// `include` the modules that are the arguments into `c` (`extend`: into a singleton class).
-fn include_modules(vm: &mut Vm, a: &Args, c: ClassId) -> Result<()> {
-    // The last first, so that the first comes first in the ancestors (as CRuby).
-    for i in (0..a.argc).rev() {
-        let m = vm.arg(a, i);
-        match m.kind() {
-            Kind::Class(m) if vm.classes[m.0 as usize].is_module => {
-                if !vm.subclass_of(c, m) {
-                    vm.classes[c.0 as usize].includes.push(m);
-                }
-            }
-            _ => return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Module)", operand_name(vm, m))),
+/// Kernel#singleton_methods of an object of class `c`: the public and protected methods of its
+/// singleton class, and (`all`) of the modules it includes and of the singleton classes it
+/// inherits (a class's superclasses' class methods), as CRuby's rb_obj_singleton_methods.  In
+/// the order the names were first interned (CRuby: the method tables' order).
+fn singleton_methods(vm: &Vm, mut c: ClassId, all: bool) -> Vec<Sym> {
+    let mut owners = Vec::new();
+    while vm.classes[c.0 as usize].is_singleton {
+        owners.push(c);
+        if !all {
+            break;
+        }
+        owners.extend(vm.classes[c.0 as usize].includes.iter().chain(&vm.classes[c.0 as usize].prepends).copied());
+        match vm.classes[c.0 as usize].superclass {
+            Some(s) => c = s,
+            None => break,
         }
     }
-    vm.methods_changed(None);
+    let mut names: Vec<Sym> = vm
+        .methods
+        .iter()
+        .filter(|&(&(k, mid), m)| owners.contains(&k) && !matches!(m, Method::Undef | Method::ZSuper) && vm.visibility.get(&(k, mid)) != Some(&Visibility::Private))
+        .map(|(&(_, mid), _)| mid)
+        .collect();
+    names.sort_by_key(|s| s.0);
+    names.dedup();
+    names
+}
+
+/// `class_eval` / `instance_eval`: a block, not a String (no `eval`).
+fn need_eval_block(a: &Args) -> Result<()> {
+    match (a.argc, a.blk) {
+        (0, NO_BLOCK) => err(ClassId::ARGUMENT_ERROR, "wrong number of arguments (given 0, expected 1..3)"),
+        (0, _) => Ok(()),
+        (n, NO_BLOCK) if n <= 3 => err(ClassId::NOT_IMPLEMENTED_ERROR, "eval of a String is not implemented"),
+        (n, NO_BLOCK) => err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {n}, expected 1..3)")),
+        (n, _) => err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {n}, expected 0)")),
+    }
+}
+
+fn need_exec_block(a: &Args) -> Result<()> { if a.blk == NO_BLOCK { err(ClassId::LOCAL_JUMP_ERROR, "no block given") } else { Ok(()) } }
+
+/// The self and the class `def` defines in of `instance_eval` / `instance_exec` (CRuby's
+/// singleton_class_for_eval): the receiver's singleton class, or its class for one that cannot
+/// have one.
+fn eval_target(vm: &mut Vm, a: &Args) -> (Value, ClassId) {
+    let s = vm.recv(a);
+    let c = vm.singleton_class(s).unwrap_or_else(|_| vm.class_of(s));
+    (s, c)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mix {
+    Include,
+    /// `include` into a singleton class.
+    Extend,
+    Prepend,
+}
+
+/// `include` (`prepend`, `extend`) the modules that are the arguments into `c`, each followed by
+/// its hook (`included(c)`, `prepended(c)`, `extended(obj)`) as CRuby's.
+fn include_modules(vm: &mut Vm, a: &Args, c: ClassId, mix: Mix) -> Result<()> {
+    if a.argc == 0 {
+        return err(ClassId::ARGUMENT_ERROR, "wrong number of arguments (given 0, expected 1+)");
+    }
+    for i in 0..a.argc {
+        let m = vm.arg(a, i);
+        if !matches!(m.kind(), Kind::Class(k) if vm.classes[k.0 as usize].is_module) {
+            return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Module)", operand_name(vm, m)));
+        }
+    }
+    // The last first, so that the first comes first in the ancestors (as CRuby).
+    for i in (0..a.argc).rev() {
+        let Kind::Class(m) = vm.arg(a, i).kind() else { unreachable!() };
+        if mix == Mix::Prepend {
+            let k = &mut vm.classes[c.0 as usize];
+            if !k.prepends.contains(&m) {
+                k.prepends.push(m);
+            }
+        } else if !vm.subclass_of(c, m) {
+            vm.classes[c.0 as usize].includes.push(m);
+        }
+        vm.methods_changed(None);
+        let (hook, to) = match mix {
+            Mix::Include => ("included", Value::class(c)),
+            Mix::Prepend => ("prepended", Value::class(c)),
+            Mix::Extend => ("extended", vm.recv(a)),
+        };
+        vm.hook(Value::class(m), hook, to, a.top())?;
+    }
     Ok(())
 }
 
@@ -435,7 +598,11 @@ fn new_class_object(vm: &mut Vm, a: Args, module: bool) -> Result {
         match sup.kind() {
             Kind::Class(s) if vm.classes[s.0 as usize].is_singleton => return err(ClassId::TYPE_ERROR, "can't make subclass of singleton class"),
             Kind::Class(ClassId::CLASS) => return err(ClassId::TYPE_ERROR, "can't make subclass of Class"),
-            Kind::Class(s) if !vm.classes[s.0 as usize].is_module => vm.new_anon_class(s),
+            Kind::Class(s) if !vm.classes[s.0 as usize].is_module => {
+                let c = vm.new_anon_class(s);
+                vm.hook(sup, crate::vm::INHERITED, Value::class(c), a.top())?;
+                c
+            }
             _ => return err(ClassId::TYPE_ERROR, format!("superclass must be an instance of Class (given an instance of {})", operand_name(vm, sup))),
         }
     };
@@ -780,6 +947,21 @@ fn exception(vm: &mut Vm) {
         };
         let text = if msg.is_empty() { class } else { format!("#<{class}: {msg}>") };
         Ok(vm.new_string(text.into_bytes()))
+    });
+    // nil until it is raised.  Made anew each call (CRuby keeps the Array).
+    vm.def(exc, "backtrace", 0, |vm, a| {
+        let lines: Vec<String> = match &vm.heap.get(vm.recv(&a)).body {
+            Body::Exception(d) if !d.backtrace.is_empty() => d.backtrace.iter().map(|p| vm.place_string(p)).collect(),
+            _ => return Ok(Value::NIL),
+        };
+        let arr = vm.new_array(Vec::with_capacity(lines.len()));
+        let r = vm.push_root(arr);
+        for l in lines {
+            let s = vm.new_string(l.into_bytes());
+            let arr = vm.root(r);
+            vm.array_mut(arr).push(s);
+        }
+        Ok(vm.pop_root())
     });
 }
 

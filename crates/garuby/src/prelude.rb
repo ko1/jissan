@@ -744,6 +744,10 @@ end
 
 # Only basename, extname and binread (user, 2026-11-27: no other File or IO methods).
 class File < IO
+  SEPARATOR = Separator = "/"
+  ALT_SEPARATOR = nil
+  PATH_SEPARATOR = ":"
+
   def self.basename(path, suffix = nil)
     __file_basename(path, suffix)
   end

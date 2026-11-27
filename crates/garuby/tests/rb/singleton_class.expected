@@ -1,0 +1,25 @@
+true
+true
+false
+false
+[:hi]
+true
+["ext", "hi"]
+[:hi]
+["a1", "a2"]
+["a1", "a2", "b1"]
+[:b1]
+true
+true
+true
+NilClass
+TrueClass
+FalseClass
+"can't define singleton"
+"can't define singleton"
+[]
+[]
+:a4
+:a4
+true
+true
