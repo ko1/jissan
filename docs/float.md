@@ -27,9 +27,14 @@ CRuby の 64 ビットの `FLONUM_P` と同じ。`Value` の下位ビット:
 ## 演算
 
 - 演算命令（`opt_plus` など）の速い経路は Fixnum 同士だけのまま（`run` には触らない）。Float が来ると遅い経路（`binary`）から `Float#+` などのメソッドが呼ばれる。速い経路への Float の追加は todo。
-- Integer の演算子は、引数が Float なら Float にして計算する（`3 * 0.5`、`1 / 2.0`、`1 < 1.5`）。Integer の `/ 0`・`% 0` は ZeroDivisionError のまま。Float の 0 割りは IEEE（Infinity・NaN）。
-- `Integer#**` は負の指数を Float（`2 ** -1` → 0.5）。`Float#**` は Integer と Float の指数（Float の指数で底が負なら Complex になるので NotImplementedError）。
+- Integer の演算子は、引数が Float なら Float にして計算する（`3 * 0.5`、`1 / 2.0`、`1 < 1.5`）。Integer の `/ 0`・`% 0` は ZeroDivisionError のまま。Float の `/` の 0 割りは IEEE（Infinity・NaN）、`%` の 0 は ZeroDivisionError（CRuby と同じ）。
+- `Float#**` と `Integer#** Float` は Float（`x ** -1` も）。底が負で指数が整数でない Float なら Complex になるので NotImplementedError。`Integer#**` の負の Integer の指数は Rational なので、これまでどおり NotImplementedError。
 - 結果が Fixnum に入らない `floor` などは、Integer と同じく NotImplementedError（Bignum は無い）。NaN・Infinity は FloatDomainError。
+
+## そのほか
+
+- `Process.clock_gettime(Process::CLOCK_MONOTONIC)` は prelude の `Process` から Kernel の private な `__clock_monotonic` を呼ぶ。値は garuby の起動からの秒（`std::time::Instant`。CRuby は OS の CLOCK_MONOTONIC の値そのもの。差を取る使い方では同じ）。
+- `format` / `sprintf` / `String#%` は `d i u f e E s p x X o b c %`、フラグ `- 0 + space`、幅と精度（数か `*`）だけ。`%g` `%a` `%<name>` `%{name}` は NotImplementedError。
 
 ## 範囲外
 
