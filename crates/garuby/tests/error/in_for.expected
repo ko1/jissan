@@ -1,0 +1,4 @@
+in_for.rb:3:in 'block in Object#m': bad 2 (ArgumentError)
+	from in_for.rb:2:in 'Array#each'
+	from in_for.rb:2:in 'Object#m'
+	from in_for.rb:6:in '<main>'

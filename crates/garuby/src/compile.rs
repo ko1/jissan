@@ -56,7 +56,8 @@ struct Param<'a> {
     keywords: Vec<(Cst, Option<&'a Node>)>,
     /// `Keywords`: `**name` (`Some(None)`: `**` without a name).
     keyword_rest: Option<Option<Cst>>,
-    /// A required parameter that is destructured (`def f((a, b))`): its `MultiTargetNode`.
+    /// A required parameter that is destructured (`def f((a, b))`): its `MultiTargetNode`.  In
+    /// the block of `for t in c`: the target `t` (or each of `for a, *b in c`), assigned the argument.
     pattern: Option<&'a Node>,
 }
 
@@ -155,12 +156,12 @@ pub const TOP_REQUIRED: &str = "<top (required)>";
 pub fn compile_unit(st: &mut CompileState, pr: &ParseResult, file: u32, path: &str, label: &str) -> Result<Unit> {
     let first_func = st.next_func;
     let first_string = st.strings.len() as u32;
-    let mut c = Compiler { pr, file, opt: st.opt, first_func, funcs: Vec::new(), ncaches: st.nsites, envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new() };
+    let mut c = Compiler { pr, file, opt: st.opt, first_func, funcs: Vec::new(), ncaches: st.nsites, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new() };
     // The prelude has no `redo`: looking for it there would cost every run.
     c.redo_in_file = file != PRELUDE && any_redo(&pr.root);
     let Kind::ProgramNode { locals, statements } = &pr.root.kind else { panic!("the root is not a ProgramNode") };
     let main = c.new_func();
-    let r = c.function(label, Scope::Method, 0, Definee::Object, &[], locals, Some(statements));
+    let r = c.function(label, Scope::Method, 0, Definee::Object, &[], locals, Some(statements), false);
     st.strings = std::mem::take(&mut c.strings);
     let f = r?;
     c.put_func(main, f);
@@ -191,6 +192,9 @@ struct Compiler<'a> {
     /// The environments of the scopes around the code being compiled, innermost last: the
     /// index of each variable that lives there.  A method or class body starts a new list.
     envs: Vec<HashMap<Cst, u32>>,
+    /// Of each of `envs`: it is the block of a `for` loop, which prism does not count in the
+    /// depth of a variable.
+    for_envs: Vec<bool>,
     /// The index of each string literal of all units so far; those new in this one.
     strings: HashMap<Vec<u8>, u32>,
     new_strings: Vec<Vec<u8>>,
@@ -363,16 +367,17 @@ impl<'a> Compiler<'a> {
 
     fn put_func(&mut self, id: FuncId, f: (Func<Insn>, FuncInfo)) { self.funcs[(id.0 - self.first_func) as usize] = Some(f); }
 
-    /// Compiles a function.  `params` are its parameters after `self`.
+    /// Compiles a function.  `params` are its parameters after `self`.  `for_body`: the block of
+    /// a `for` loop, which is no scope of its own (its variables are those of the scope around).
     #[allow(clippy::too_many_arguments)]
-    fn function(&mut self, name: &str, scope: Scope, block_level: u32, definee: Definee, params: &[Param<'a>], locals: &[Cst], body: Option<&'a Node>) -> Result<(Func<Insn>, FuncInfo)> {
-        let outer = if scope == Scope::Method { std::mem::take(&mut self.envs) } else { Vec::new() };
+    fn function(&mut self, name: &str, scope: Scope, block_level: u32, definee: Definee, params: &[Param<'a>], locals: &[Cst], body: Option<&'a Node>, for_body: bool) -> Result<(Func<Insn>, FuncInfo)> {
+        let outer = if scope == Scope::Method { (std::mem::take(&mut self.envs), std::mem::take(&mut self.for_envs)) } else { Default::default() };
         let mut env = HashMap::new();
         // A hidden local of the anonymous `*` / `**` only in the function that has the parameter.
         let declares = |c: Cst| params.iter().any(|p| p.name == Some(c) || p.keyword_rest == Some(Some(c)));
         // `super` without arguments in a block reads the method's parameters.
         let zsuper: Vec<Cst> = if scope == Scope::Method && definee == Definee::Unknown { param_names(params) } else { Vec::new() };
-        for c in captured(body, &zsuper) {
+        for c in if for_body { Vec::new() } else { captured(body, &zsuper) } {
             if (c == ANON_REST || c == ANON_KWREST) && !declares(c) {
                 continue;
             }
@@ -380,6 +385,7 @@ impl<'a> Compiler<'a> {
         }
         let nenv = (scope == Scope::Block) as u32;
         self.envs.push(env);
+        self.for_envs.push(for_body);
         if scope == Scope::Method {
             self.method_params.push(params.iter().filter(|p| p.kind != ParamKind::Block).cloned().collect());
         }
@@ -388,8 +394,9 @@ impl<'a> Compiler<'a> {
             self.method_params.pop();
         }
         self.envs.pop();
+        self.for_envs.pop();
         if scope == Scope::Method {
-            self.envs = outer;
+            (self.envs, self.for_envs) = outer;
         }
         let f = r?;
         if let Err(errs) = bassan::verify(&f) {
@@ -492,11 +499,11 @@ impl<'a> Compiler<'a> {
             self.write(&mut cx, loc, b);
         }
         // `(a, b)` parameters, after the defaults (which see their variables nil, as in CRuby).
+        // The targets of a `for` loop are parameters with a pattern too.
         for (i, p) in params.iter().enumerate() {
-            let Some(Node { kind: Kind::MultiTargetNode { lefts, rest, rights }, .. }) = p.pattern else { continue };
+            let Some(t) = p.pattern else { continue };
             let v = cx.b.param(1 + i);
-            let arr = cx.ins(|d| Insn::ToArray(d, v));
-            self.destructure(&mut cx, arr, lefts, rest.as_deref(), rights)?;
+            self.assign_target(&mut cx, t, v)?;
         }
         // `redo` in a block runs its body again, with the parameters as they are.
         if scope == Scope::Block && self.redo_in_file && body.is_some_and(has_redo) {
@@ -704,8 +711,8 @@ impl<'a> Compiler<'a> {
     }
 
     /// The parameter `name` of the method, from the method or a block in it.
-    fn param_loc(&self, cx: &Cx, n: &Node, name: Cst) -> Result<Loc> {
-        if cx.scope == Scope::Method { Ok(self.local(cx, name)) } else { self.var(cx, n, name, cx.block_level) }
+    fn param_loc(&self, cx: &Cx, name: Cst) -> Loc {
+        if cx.scope == Scope::Method { self.local(cx, name) } else { self.var_in(cx, 0, name) }
     }
 
     /// The hidden local `name` (`ANON_REST`, `ANON_KWREST`) of the method, from the function or
@@ -714,8 +721,8 @@ impl<'a> Compiler<'a> {
         let loc = if cx.vars.contains_key(&name) || self.envs.last().unwrap().contains_key(&name) {
             self.local(cx, name)
         } else {
-            match (0..self.envs.len()).find(|&d| self.envs[self.envs.len() - 1 - d].contains_key(&name)) {
-                Some(depth) => self.var(cx, n, name, depth as u32)?,
+            match (0..self.envs.len()).rev().find(|&s| self.envs[s].contains_key(&name)) {
+                Some(scope) => self.var_in(cx, scope, name),
                 None => return self.unsupported(n, "an anonymous parameter outside of the method that has it"),
             }
         };
@@ -750,7 +757,7 @@ impl<'a> Compiler<'a> {
             Some(p) => return self.unsupported(p, pa::kind_name(&p.kind)),
         };
         let id = self.new_func();
-        let f = self.function(&cx.name, Scope::Block, cx.block_level + 1, cx.definee, &params, locals, body)?;
+        let f = self.function(&cx.name, Scope::Block, cx.block_level + 1, cx.definee, &params, locals, body, false)?;
         self.put_func(id, f);
         Ok(id)
     }
@@ -762,12 +769,20 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    /// The local `name` of the scope `depth` out (prism's depth: the block of a `for` is no scope).
     fn var(&self, cx: &Cx, n: &Node, name: Cst, depth: u32) -> Result<Loc> {
-        let Some(scope) = self.envs.len().checked_sub(1 + depth as usize) else { return self.unsupported(n, "a variable of a scope outside of the method") };
+        let Some(scope) = (0..self.envs.len()).rev().filter(|&s| !self.for_envs[s]).nth(depth as usize) else {
+            return self.unsupported(n, "a variable of a scope outside of the method");
+        };
+        Ok(self.var_in(cx, scope, name))
+    }
+
+    /// The local `name` of `envs[scope]`.
+    fn var_in(&self, cx: &Cx, scope: usize, name: Cst) -> Loc {
         match self.envs[scope].get(&name) {
             // The environments between: those of the scopes inside `scope` that have one.
-            Some(&index) => Ok(Loc::Env((scope + 1..self.envs.len()).filter(|&s| !self.envs[s].is_empty()).count() as u32, index)),
-            None if depth == 0 => Ok(Loc::Ssa(cx.vars[&name])),
+            Some(&index) => Loc::Env((scope + 1..self.envs.len()).filter(|&s| !self.envs[s].is_empty()).count() as u32, index),
+            None if scope + 1 == self.envs.len() => Loc::Ssa(cx.vars[&name]),
             None => panic!("compiler bug: {} of an outer scope is not in its environment", self.name(name)),
         }
     }
@@ -982,7 +997,13 @@ impl<'a> Compiler<'a> {
             Kind::CallTargetNode { name, .. } => {
                 let (recv, _) = self.target_operands(cx, t)?;
                 let fc = t.flags & pa::CALL_NODE_FLAGS_IGNORE_VISIBILITY != 0;
-                self.send_fc(cx, recv, intern(self.name(*name)), &[v], fc);
+                let mid = intern(self.name(*name));
+                // `for o&.x in c`
+                if t.flags & pa::CALL_NODE_FLAGS_SAFE_NAVIGATION != 0 {
+                    self.safe_navigation(cx, recv, |this, cx| Ok(this.send_fc(cx, recv, mid, &[v], fc)))?;
+                } else {
+                    self.send_fc(cx, recv, mid, &[v], fc);
+                }
             }
             Kind::IndexTargetNode { block: None, .. } => {
                 let (recv, mut args) = self.target_operands(cx, t)?;
@@ -1421,7 +1442,7 @@ impl<'a> Compiler<'a> {
                 let under = self.class_under(cx, constant_path)?;
                 let superclass = self.opt(cx, superclass.as_deref())?;
                 let id = self.new_func();
-                let f = self.function(&format!("<class:{}>", self.name(*name)), Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref())?;
+                let f = self.function(&format!("<class:{}>", self.name(*name)), Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref(), false)?;
                 self.put_func(id, f);
                 let name = intern(self.name(*name));
                 Ok(cx.ins(|dst| Insn::DefineClass { dst, name, superclass, body: id, module: false, under }))
@@ -1430,7 +1451,7 @@ impl<'a> Compiler<'a> {
                 let under = self.class_under(cx, constant_path)?;
                 let superclass = cx.nil();
                 let id = self.new_func();
-                let f = self.function(&format!("<module:{}>", self.name(*name)), Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref())?;
+                let f = self.function(&format!("<module:{}>", self.name(*name)), Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref(), false)?;
                 self.put_func(id, f);
                 let name = intern(self.name(*name));
                 Ok(cx.ins(|dst| Insn::DefineClass { dst, name, superclass, body: id, module: true, under }))
@@ -1438,7 +1459,7 @@ impl<'a> Compiler<'a> {
             Kind::SingletonClassNode { locals, expression, body } => {
                 let target = self.expr(cx, expression)?;
                 let id = self.new_func();
-                let f = self.function("singleton class", Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref())?;
+                let f = self.function("singleton class", Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref(), false)?;
                 self.put_func(id, f);
                 Ok(cx.ins(|dst| Insn::SingletonClass { dst, target, body: id }))
             }
@@ -1465,13 +1486,13 @@ impl<'a> Compiler<'a> {
                             let mut pairs = Vec::new();
                             for &(name, _) in &p.keywords {
                                 pairs.push(cx.lit(V::symbol(intern(self.name(name)))));
-                                let loc = self.param_loc(cx, n, name)?;
+                                let loc = self.param_loc(cx, name);
                                 pairs.push(self.read(cx, loc));
                             }
                             let pairs = cx.b.list(&pairs);
                             let h = cx.ins(|d| Insn::NewHash(d, pairs));
                             if let Some(Some(rest)) = p.keyword_rest {
-                                let loc = self.param_loc(cx, n, rest)?;
+                                let loc = self.param_loc(cx, rest);
                                 let r = self.read(cx, loc);
                                 self.send(cx, h, intern("update"), &[r], false, false, BlockArg::None);
                             }
@@ -1480,7 +1501,7 @@ impl<'a> Compiler<'a> {
                         }
                         (_, None) => return self.unsupported(n, "super without arguments with `it` or a destructured parameter"),
                         (_, Some(name)) => {
-                            let loc = self.param_loc(cx, n, name)?;
+                            let loc = self.param_loc(cx, name);
                             self.read(cx, loc)
                         }
                     };
@@ -1625,6 +1646,34 @@ impl<'a> Compiler<'a> {
                 }
                 Ok(cx.nil())
             }
+            // `for x in c; body; end`: `c.each { |x| body }` with `x` and the variables of `body`
+            // those of this scope.  `for a, *b in c`: `c.each { |a, *b| }` (CRuby assigns
+            // `a, *b = (v.size == 1 ? v[0] : v)` of `|*v|`, the same but for `for *b in c`).
+            Kind::ForNode { index, collection, statements } => {
+                let target = |kind: ParamKind, t: &'a Node| Param { kind, pattern: Some(t), ..Param::positional(None, None) };
+                let params = match &index.kind {
+                    Kind::MultiTargetNode { lefts, rest, rights } => {
+                        if lefts.is_empty() && rights.is_empty() {
+                            return self.unsupported(index, "for *a in c");
+                        }
+                        let mut ps: Vec<Param<'a>> = lefts.iter().map(|t| target(ParamKind::Positional, t)).collect();
+                        match rest.as_deref() {
+                            Some(Node { kind: Kind::SplatNode { expression: Some(t) }, .. }) => ps.push(target(ParamKind::Rest, t)),
+                            Some(_) => ps.push(Param::rest(None)),
+                            None => {}
+                        }
+                        ps.extend(rights.iter().map(|t| target(ParamKind::Post, t)));
+                        ps
+                    }
+                    _ => vec![target(ParamKind::Positional, index)],
+                };
+                let c = self.expr(cx, collection)?;
+                let id = self.new_func();
+                let f = self.function(&cx.name, Scope::Block, cx.block_level + 1, cx.definee, &params, &[], statements.as_deref(), true)?;
+                self.put_func(id, f);
+                let env = cx.env;
+                Ok(self.send(cx, c, intern("each"), &[], false, false, BlockArg::Literal(id, env)))
+            }
             Kind::YieldNode { arguments } => {
                 let (args, splat, kw) = self.call_args(cx, arguments.as_deref())?;
                 let args = cx.b.list(&args);
@@ -1640,7 +1689,7 @@ impl<'a> Compiler<'a> {
                     None => None,
                 };
                 let id = self.new_func();
-                let f = self.function(self.name(*name), Scope::Method, 0, Definee::Unknown, &params, locals, body.as_deref())?;
+                let f = self.function(self.name(*name), Scope::Method, 0, Definee::Unknown, &params, locals, body.as_deref(), false)?;
                 self.put_func(id, f);
                 self.sigs.insert(id.0, (self.signature(&params), self.pr.line_of(n.loc.start)));
                 let mid = intern(self.name(*name));
@@ -2745,29 +2794,38 @@ fn has_redo(n: &Node) -> bool {
 /// The local variables of the scope of `body` that a block in it uses, in order of appearance;
 /// `zsuper`: those that `super` without arguments in a block uses.
 fn captured(body: Option<&Node>, zsuper: &[Cst]) -> Vec<Cst> {
-    // `level`: how many blocks deep `n` is in the scope.
-    fn walk(n: &Node, level: u32, zsuper: &[Cst], out: &mut Vec<Cst>) {
+    // `level`: how many blocks deep `n` is in the scope; `scopes`: those of them that are scopes
+    // (not the block of a `for`), prism's depth of the scope's variables there.
+    fn walk(n: &Node, level: u32, scopes: u32, zsuper: &[Cst], out: &mut Vec<Cst>) {
         match &n.kind {
             // A new scope: only what is evaluated outside of it belongs to this one.
-            Kind::ModuleNode { constant_path, .. } => return walk(constant_path, level, zsuper, out),
+            Kind::ModuleNode { constant_path, .. } => return walk(constant_path, level, scopes, zsuper, out),
             // `def o.x`: `o` is evaluated in this scope.
             Kind::DefNode { receiver, .. } => {
                 if let Some(r) = receiver {
-                    walk(r, level, zsuper, out);
+                    walk(r, level, scopes, zsuper, out);
                 }
                 return;
             }
             Kind::ClassNode { constant_path, superclass, .. } => {
-                walk(constant_path, level, zsuper, out);
+                walk(constant_path, level, scopes, zsuper, out);
                 if let Some(s) = superclass {
-                    walk(s, level, zsuper, out);
+                    walk(s, level, scopes, zsuper, out);
                 }
                 return;
             }
-            Kind::SingletonClassNode { expression, .. } => return walk(expression, level, zsuper, out),
+            Kind::SingletonClassNode { expression, .. } => return walk(expression, level, scopes, zsuper, out),
             Kind::BlockNode { .. } | Kind::LambdaNode { .. } => {
                 for c in n.children() {
-                    walk(c, level + 1, zsuper, out);
+                    walk(c, level + 1, scopes + 1, zsuper, out);
+                }
+                return;
+            }
+            Kind::ForNode { index, collection, statements } => {
+                walk(collection, level, scopes, zsuper, out);
+                walk(index, level + 1, scopes, zsuper, out);
+                if let Some(s) = statements {
+                    walk(s, level + 1, scopes, zsuper, out);
                 }
                 return;
             }
@@ -2777,7 +2835,7 @@ fn captured(body: Option<&Node>, zsuper: &[Cst]) -> Vec<Cst> {
             | Kind::LocalVariableOperatorWriteNode { name, depth, .. }
             | Kind::LocalVariableAndWriteNode { name, depth, .. }
             | Kind::LocalVariableOrWriteNode { name, depth, .. }
-                if level > 0 && *depth == level && !out.contains(name) =>
+                if level > 0 && *depth == scopes && !out.contains(name) =>
             {
                 out.push(*name);
             }
@@ -2804,12 +2862,12 @@ fn captured(body: Option<&Node>, zsuper: &[Cst]) -> Vec<Cst> {
             _ => {}
         }
         for c in n.children() {
-            walk(c, level, zsuper, out);
+            walk(c, level, scopes, zsuper, out);
         }
     }
     let mut out = Vec::new();
     if let Some(b) = body {
-        walk(b, 0, zsuper, &mut out);
+        walk(b, 0, 0, zsuper, &mut out);
     }
     out
 }
