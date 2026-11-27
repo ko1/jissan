@@ -334,7 +334,7 @@ lead の指示（2026-11-27）どおり、Fiber の作りが決まる前から�
 | | 値 |
 |---|---|
 | resume + `Fiber.yield` の 1 往復（`f.resume` を 100 万回のループから、同じループで `f.alive?` を呼ぶものを引いた差。各 3 回） | garuby 1,485 命令・約 550〜565 cycles、CRuby master 1,028 命令・約 285〜305 cycles |
-| うち Fiber のコード（`perf record` の `fiber_*`・builtin の閉包・`switch_stack` の割合 28.4 %、1 回） | 約 570 命令（切り替え 2 回分）。残りは Fiber の中のループと、定数 `Fiber` の検索（inline cache が無く、毎回 `ancestors` の `Vec` を作る: 約 270 命令）、builtin の呼び出し 2 回 |
+| うち Fiber のコード（`perf record` の `fiber_*`・builtin の閉包・`switch_stack` の割合 28.4 %、1 回） | 約 570 命令（切り替え 2 回分）。残りは Fiber の中のループと、定数 `Fiber` の検索（inline cache が無く、毎回 `ancestors` の `Vec` を作る: 約 170 命令、往復の約 11 %。最初に約 270 と書いたのを agent の報告で訂正、2026-11-27）、builtin の呼び出し 2 回 |
 | 中断中の Fiber を 10,000 / 30,000 本持つ（1 回ずつ） | 最大 RSS 139 MB / 404 MB（1 本あたり約 13 KB: レジスタの列 8 KB と機械スタックの触れたページ）。CRuby master は 10,000 本で 145 MB |
 | 終わった Fiber を 100,000 本（1 回） | 最大 RSS 41 MB（表の項目が残る分） |
 

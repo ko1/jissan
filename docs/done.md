@@ -9,6 +9,8 @@
 
 ## Ruby の機能
 
+- 2026-11-27 Fiber（fiber-1、merge 39f4ad9）: saruby 式の機械スタックの切り替え、`Vm::ec`、Fiber ごとの状態（再帰の guard・`missing_reason`・`$!`）。`unsafe` は `fiber_os.rs` だけ（docs/unsafe.md）
+- 2026-11-27 `opt_*` を無くても動く形に（opt-1、merge 39210fd）、再帰した構造（rec-1、merge 7a7add9）
 - 2026-11-27 Float の最小限（fl-1、merge 108236c）: flonum とヒープの Float、リテラル、Integer と混ぜた算術と比較、`floor` / `round` など、`format` / `String#%`、`Process.clock_gettime`（docs/float.md）
 - 2026-11-27 control frame stack（cfs、merge 72135bb）: docs/frames.md 段 1〜5
 - 2026-11-27 core-7（merge 752bb52）: `method_missing`（4fcd25b。inline cache が外れた経路だけで `Method::Missing` を返し、cache には入れない。builtin からの send・演算子の遅い経路・`super` も）、ブロックの引数 1 個が Array でないときの `to_ary`（71c0662）、`$!` の読み取り専用（a7945a9）。命令の追加なし、builtin は private な `Kernel#method_missing` だけ。残りは todo「core-7 の残り」
