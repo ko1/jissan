@@ -472,6 +472,7 @@ impl<'p> Vm<'p> {
     pub(crate) fn class_of(&self, v: Value) -> ClassId {
         match v.kind() {
             Kind::Fixnum => ClassId::INTEGER,
+            Kind::Flonum => ClassId::FLOAT,
             Kind::Nil => ClassId::NIL_CLASS,
             Kind::True => ClassId::TRUE_CLASS,
             Kind::False => ClassId::FALSE_CLASS,
@@ -504,6 +505,7 @@ impl<'p> Vm<'p> {
             Kind::Nil => Ok(ClassId::NIL_CLASS),
             Kind::True => Ok(ClassId::TRUE_CLASS),
             Kind::False => Ok(ClassId::FALSE_CLASS),
+            Kind::Object(_) if matches!(self.heap.get(v).body, Body::Float(_)) => err(ClassId::TYPE_ERROR, "can't define singleton"),
             Kind::Object(_) => {
                 let k = self.heap.get(v).class;
                 if self.classes[k.0 as usize].is_singleton {

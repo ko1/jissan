@@ -669,6 +669,9 @@ pub fn equal(vm: &mut Vm, x: Value, y: Value, top: usize) -> Result<bool> {
     if let (Some(a), Some(b)) = (vm.string_bytes(x), vm.string_bytes(y)) {
         return Ok(a == b);
     }
+    if let Some(r) = crate::float::num_eq(vm, x, y) {
+        return Ok(r);
+    }
     if !x.is_object() {
         return Ok(false);
     }
@@ -686,7 +689,7 @@ pub fn eql(vm: &Vm, x: Value, y: Value) -> bool {
     if let (Some(a), Some(b)) = (vm.array(x), vm.array(y)) {
         return a.len() == b.len() && a.iter().zip(b).all(|(p, q)| eql(vm, *p, *q));
     }
-    false
+    matches!((vm.float_of(x), vm.float_of(y)), (Some(a), Some(b)) if a == b)
 }
 
 /// `x <=> y`, calling it unless both are Integers or Strings; an ArgumentError if it is nil.
