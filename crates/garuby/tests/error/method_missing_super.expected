@@ -1,0 +1,2 @@
+method_missing_super.rb:4:in 'Ghost#method_missing': undefined method 'unknown' for an instance of Ghost (NoMethodError)
+	from method_missing_super.rb:10:in '<main>'

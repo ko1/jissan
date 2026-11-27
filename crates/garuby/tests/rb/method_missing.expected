@@ -1,0 +1,48 @@
+[:g_one, [], nil]
+[:g_two, [1, 2], :blk]
+true
+false
+NoMethodError: undefined method 'nope' for an instance of Ghost
+NoMethodError: private method 'secret' called for an instance of Ghost
+NoMethodError: protected method 'prot' called for an instance of Ghost
+NoMethodError: private method 'method_missing' called for an instance of Integer
+NameError: undefined local variable or method 'nope_vcall' for main
+NoMethodError: undefined method 'nope_fcall' for main
+NoMethodError: undefined method 'nope_self' for main
+NoMethodError: undefined method 'nope' for nil
+false
+[:foo, [1], {a: 2}]
+[:bar, [3], {}]
+[:bar, [], {k: 1}]
+[:baz, [4], {}]
+[:+, [1], {}]
+[:[], [1, 2], {}]
+[:foo, [1, 2], {}]
+[:foo, [], {}]
+[[:quux, [], {}]]
+:base_hello
+[:mm, :nothing, [1, 2], nil]
+[:mm, :zsuper, [3, 4], nil]
+[:mm, :with_block, [], :b]
+[:priv_mm, :priv, []]
+[:priv_mm, :prot, []]
+[:priv_mm, :-, [1]]
+1
+[:priv_mm, :priv, []]
+[1, 2, 3]
+[[:vc, :undefined_thing, []], [:vc, :undefined_call, [1]]]
+NoMethodError: undefined method 'foo' for an instance of Q
+NoMethodError: undefined method 'bar' for an instance of Q
+NameError: undefined local variable or method 'zzz' for an instance of Q
+NoMethodError: private method 'hidden' called for an instance of Q
+NoMethodError: super: no superclass method 'sup' for an instance of Q
+[:made, [1]]
+NoMethodError: undefined method 'other' for class Klass
+[1, 2, 3]
+[6, 2, 4]
+3
+NoMethodError: undefined method 'later' for an instance of Late
+[:late, :later]
+400
+["s0", "b0", "s1", "b1"]
+"b199"

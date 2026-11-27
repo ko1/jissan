@@ -708,7 +708,7 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    fn write(&self, cx: &mut Cx, loc: Loc, v: Value) {
+    fn write(&mut self, cx: &mut Cx, loc: Loc, v: Value) {
         match loc {
             Loc::Ssa(var) => cx.b.def_var(var, v),
             Loc::Env(hops, index) => {
@@ -717,8 +717,21 @@ impl<'a> Compiler<'a> {
             }
             Loc::Ivar(name) => cx.push(Insn::SetInstanceVariable(name, v)),
             Loc::Cvar(name) => cx.push(Insn::SetClassVariable(name, v)),
-            Loc::Gvar(name) => cx.push(Insn::SetGlobal(name, v)),
+            Loc::Gvar(name) => self.set_global(cx, name, v),
         }
+    }
+
+    /// `$name = v` in the program.  `$!` is read-only (only `with_errinfo` sets it): a NameError,
+    /// as CRuby's rb_gvar_readonly_setter, after `v` is evaluated.
+    fn set_global(&mut self, cx: &mut Cx, name: Sym, v: Value) {
+        if name != errinfo_sym() {
+            cx.push(Insn::SetGlobal(name, v));
+            return;
+        }
+        let class = cx.lit(V::class(ClassId::NAME_ERROR));
+        let msg = self.string(cx, b"$! is a read-only variable");
+        let exc = self.send(cx, class, intern("new"), &[msg], false, false, BlockArg::None);
+        cx.reraise(exc);
     }
 
     /// A new String with the bytes of a literal.
@@ -874,7 +887,7 @@ impl<'a> Compiler<'a> {
             }
             Kind::InstanceVariableTargetNode { name } => self.write(cx, Loc::Ivar(intern(self.name(*name))), v),
             Kind::ClassVariableTargetNode { name } => self.write(cx, Loc::Cvar(intern(self.name(*name))), v),
-            Kind::GlobalVariableTargetNode { name } => cx.push(Insn::SetGlobal(intern(self.name(*name)), v)),
+            Kind::GlobalVariableTargetNode { name } => self.write(cx, Loc::Gvar(intern(self.name(*name))), v),
             Kind::MultiTargetNode { lefts, rest, rights } => {
                 let arr = cx.ins(|d| Insn::ToArray(d, v));
                 self.destructure(cx, arr, lefts, rest.as_deref(), rights)?;
@@ -1248,7 +1261,7 @@ impl<'a> Compiler<'a> {
             }
             Kind::GlobalVariableWriteNode { name, value } => {
                 let v = self.expr(cx, value)?;
-                cx.push(Insn::SetGlobal(intern(self.name(*name)), v));
+                self.write(cx, Loc::Gvar(intern(self.name(*name))), v);
                 Ok(v)
             }
             Kind::ClassNode { locals, constant_path, superclass, body, name } => {
