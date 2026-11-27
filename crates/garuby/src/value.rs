@@ -1,6 +1,7 @@
-//! Tagged VALUE: Fixnum (63 bits, low bit 1 as in CRuby), nil, true, false, Symbol, a class (an
-//! index into the VM's class table, which does not move), or a reference to a heap object (its
-//! index in the heap and the epoch of the heap, see heap.rs).
+//! Tagged VALUE: Fixnum (63 bits, low bit 1 as in CRuby), flonum (low bits 10, CRuby's encoding,
+//! docs/float.md), nil, true, false, Symbol, a class (an index into the VM's class table, which
+//! does not move), or a reference to a heap object (its index in the heap and the epoch of the
+//! heap, see heap.rs).
 
 use crate::insn::Sym;
 
@@ -12,7 +13,7 @@ pub struct Value(u64);
 pub struct ClassId(pub u32);
 
 /// The classes that exist at boot: (name, superclass).  `ClassId(i)` is entry `i`.
-pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 35] = [
+pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 37] = [
     ("Object", None),
     ("Class", Some(ClassId::MODULE)),
     ("Integer", Some(ClassId::OBJECT)),
@@ -49,6 +50,8 @@ pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 35] = [
     ("NoMatchingPatternError", Some(ClassId::STANDARD_ERROR)),
     ("NoMatchingPatternKeyError", Some(ClassId::NO_MATCHING_PATTERN_ERROR)),
     ("<env>", None),
+    ("Float", Some(ClassId::OBJECT)),
+    ("FloatDomainError", Some(ClassId::RANGE_ERROR)),
 ];
 
 /// The entries of `BUILTIN_CLASSES` that are modules.
@@ -91,10 +94,14 @@ impl ClassId {
     pub const NO_MATCHING_PATTERN_KEY_ERROR: ClassId = ClassId(33);
     /// Environments are heap objects but not Ruby values; they have a class of their own.
     pub const ENV: ClassId = ClassId(34);
+    pub const FLOAT: ClassId = ClassId(35);
+    pub const FLOAT_DOMAIN_ERROR: ClassId = ClassId(36);
 }
 
 pub enum Kind {
     Fixnum,
+    /// A Float in the value itself (other Floats are heap objects).
+    Flonum,
     Nil,
     True,
     False,
@@ -165,6 +172,26 @@ impl Value {
     /// Signed order of two Fixnums (the tag does not change it).
     pub fn fix_cmp(self, o: Value) -> std::cmp::Ordering { (self.0 as i64).cmp(&(o.0 as i64)) }
 
+    /// The flonum of `d`, if it has one (CRuby's rb_float_new_inline).
+    pub fn flonum(d: f64) -> Option<Value> {
+        let b = d.to_bits();
+        if b != 0x3000_0000_0000_0000 && (b >> 60 & 7).wrapping_sub(3) & !1 == 0 {
+            Some(Value(b.rotate_left(3) & !1 | 2))
+        } else if b == 0 {
+            Some(Value(0x8000_0000_0000_0002))
+        } else {
+            None
+        }
+    }
+    pub fn is_flonum(self) -> bool { self.0 & 3 == 2 }
+    /// The double of a flonum (CRuby's rb_float_flonum_value).
+    pub fn as_flonum(self) -> f64 {
+        if self.0 == 0x8000_0000_0000_0002 {
+            return 0.0;
+        }
+        f64::from_bits((2 - (self.0 >> 63) | self.0 & !3).rotate_right(3))
+    }
+
     pub fn kind(self) -> Kind {
         if self.is_fixnum() {
             return Kind::Fixnum;
@@ -173,6 +200,8 @@ impl Value {
             TAG_CLASS => Kind::Class(ClassId((self.0 >> 8) as u32)),
             TAG_OBJECT => Kind::Object((self.0 >> 24) as u32),
             TAG_SYMBOL => Kind::Symbol(Sym((self.0 >> 8) as u32)),
+            // After the tags of objects, so that `class_of` of an object (each send) does not test it.
+            _ if self.is_flonum() => Kind::Flonum,
             _ => match self {
                 Value::NIL => Kind::Nil,
                 Value::TRUE => Kind::True,
@@ -187,6 +216,7 @@ impl Value {
     pub fn literal_inspect(self) -> String {
         match self.kind() {
             Kind::Fixnum => self.as_fixnum().to_string(),
+            Kind::Flonum => crate::float::to_s(self.as_flonum()),
             Kind::Nil => "nil".into(),
             Kind::True => "true".into(),
             Kind::False => "false".into(),

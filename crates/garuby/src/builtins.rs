@@ -22,6 +22,7 @@ pub fn define(vm: &mut Vm) {
     string_more(vm);
     module_const_get(vm);
     file_helpers(vm);
+    crate::float::define(vm);
 }
 
 fn kernel(vm: &mut Vm) {
@@ -460,7 +461,11 @@ fn integer(vm: &mut Vm) {
     vm.def(int, ">=", 1, |vm, a| int_cmp(vm, &a, Ordering::is_ge));
     vm.def(int, "<=>", 1, |vm, a| {
         let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
-        Ok(if o.is_fixnum() { Value::fixnum(s.fix_cmp(o) as i64).unwrap() } else { Value::NIL })
+        Ok(if o.is_fixnum() {
+            Value::fixnum(s.fix_cmp(o) as i64).unwrap()
+        } else {
+            vm.float_of(o).and_then(|f| crate::float::cmp_int_float(s.as_fixnum(), f)).map_or(Value::NIL, |c| Value::fixnum(c as i64).unwrap())
+        })
     });
     vm.def(int, "succ", 0, |vm, a| int_result(vm.recv(&a).as_fixnum().checked_add(1)));
     vm.def(int, "pred", 0, |vm, a| int_result(vm.recv(&a).as_fixnum().checked_sub(1)));
@@ -471,6 +476,9 @@ fn integer(vm: &mut Vm) {
     vm.def(int, "to_i", 0, |vm, a| Ok(vm.recv(&a)));
     vm.def(int, "**", 1, |vm, a| {
         let (s, e) = (vm.recv(&a), vm.arg(&a, 0));
+        if let Some(f) = vm.float_of(e) {
+            return crate::float::arith(vm, "**", s.as_fixnum() as f64, f);
+        }
         if !e.is_fixnum() || e.as_fixnum() < 0 {
             return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Integer#** with {} (Float and Rational are not implemented)", operand_name(vm, e)));
         }
@@ -1166,7 +1174,7 @@ fn puts(vm: &mut Vm, x: Value, top: usize) -> Result<()> {
 }
 
 /// `v.to_s` as a String object (`#<Foo>` if `to_s` does not give a String).
-fn to_s(vm: &mut Vm, v: Value, top: usize) -> Result {
+pub(crate) fn to_s(vm: &mut Vm, v: Value, top: usize) -> Result {
     if vm.string_bytes(v).is_some() {
         return Ok(v);
     }
@@ -1177,7 +1185,7 @@ fn to_s(vm: &mut Vm, v: Value, top: usize) -> Result {
 }
 
 /// `v.inspect` as a String object.
-fn inspect(vm: &mut Vm, v: Value, top: usize) -> Result {
+pub(crate) fn inspect(vm: &mut Vm, v: Value, top: usize) -> Result {
     let s = vm.send(v, intern("inspect"), &[], top)?;
     if vm.string_bytes(s).is_some() { Ok(s) } else { to_s(vm, s, top) }
 }
@@ -1212,9 +1220,10 @@ fn object_inspect(vm: &mut Vm, v: Value, top: usize) -> Result<String> {
 /// How a value is shown in an error message without calling Ruby code.
 pub(crate) fn inspect_plain(vm: &Vm, v: Value) -> String {
     match v.kind() {
-        Kind::Object(_) => match vm.string_bytes(v) {
-            Some(b) => string_inspect(b),
-            None => vm.any_to_s(v),
+        Kind::Object(_) => match (vm.string_bytes(v), vm.float_of(v)) {
+            (Some(b), _) => string_inspect(b),
+            (_, Some(d)) => crate::float::to_s(d),
+            _ => vm.any_to_s(v),
         },
         Kind::Class(c) => vm.class_name(c).to_string(),
         _ => v.literal_inspect(),
@@ -1285,6 +1294,9 @@ pub fn operand_name(vm: &Vm, v: Value) -> String {
 
 fn int_arith(vm: &mut Vm, a: &Args, op: &str, f: fn(i64, i64) -> Option<i64>) -> Result {
     let (x, y) = (vm.recv(a), vm.arg(a, 0));
+    if let Some(f) = vm.float_of(y) {
+        return crate::float::arith(vm, op, x.as_fixnum() as f64, f);
+    }
     if !y.is_fixnum() {
         return err(ClassId::TYPE_ERROR, format!("{} can't be coerced into Integer", operand_name(vm, y)));
     }
@@ -1296,6 +1308,9 @@ fn int_arith(vm: &mut Vm, a: &Args, op: &str, f: fn(i64, i64) -> Option<i64>) ->
 
 fn int_cmp(vm: &mut Vm, a: &Args, f: fn(Ordering) -> bool) -> Result {
     let (x, y) = (vm.recv(a), vm.arg(a, 0));
+    if let Some(d) = vm.float_of(y) {
+        return Ok(Value::bool(crate::float::cmp_int_float(x.as_fixnum(), d).is_some_and(f)));
+    }
     if !y.is_fixnum() {
         return err(ClassId::ARGUMENT_ERROR, format!("comparison of Integer with {} failed", operand_name(vm, y)));
     }

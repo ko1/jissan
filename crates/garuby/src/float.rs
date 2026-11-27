@@ -1,0 +1,495 @@
+//! The minimal Float (docs/float.md): a flonum or a heap `Body::Float`, the arithmetic and the
+//! comparisons with Floats and Integers, a few methods, `format` / `String#%`, and the monotonic
+//! clock that `Process.clock_gettime` reads.
+
+use crate::builtins::{inspect, operand_name};
+use crate::heap::{Body, Object};
+use crate::value::{ClassId, Value};
+use crate::vm::{Args, Builtin, Result, Vm, err};
+use std::cmp::Ordering;
+
+impl Vm<'_> {
+    /// The double of a Float, `None` if `v` is not one.
+    pub(crate) fn float_of(&self, v: Value) -> Option<f64> {
+        if v.is_flonum() {
+            return Some(v.as_flonum());
+        }
+        match self.heap_body(v) {
+            Some(Body::Float(d)) => Some(*d),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn new_float(&mut self, d: f64) -> Value {
+        match Value::flonum(d) {
+            Some(v) => v,
+            None => self.alloc(Object::new(ClassId::FLOAT, Body::Float(d))),
+        }
+    }
+
+    /// An Integer or a Float as a double.
+    fn num_of(&self, v: Value) -> Option<f64> { if v.is_fixnum() { Some(v.as_fixnum() as f64) } else { self.float_of(v) } }
+}
+
+/// Float#to_s: the shortest digits that read back the same, as CRuby's flo_to_s lays them out.
+pub fn to_s(d: f64) -> String {
+    if d.is_nan() {
+        return "NaN".into();
+    }
+    if d.is_infinite() {
+        return if d > 0.0 { "Infinity" } else { "-Infinity" }.into();
+    }
+    // `{:e}` gives the shortest round-trip digits: "d.ddde-x".
+    let e = format!("{:e}", d.abs());
+    let (mant, exp) = e.split_once('e').unwrap();
+    let digits: String = mant.chars().filter(|c| *c != '.').collect();
+    let decpt = exp.parse::<i32>().unwrap() + 1;
+    let n = digits.len() as i32;
+    let mut s = String::from(if d.is_sign_negative() { "-" } else { "" });
+    if decpt > 0 && decpt < n {
+        s.push_str(&digits[..decpt as usize]);
+        s.push('.');
+        s.push_str(&digits[decpt as usize..]);
+    } else if decpt > 0 && decpt <= 15 {
+        s.push_str(&digits);
+        s.push_str(&"0".repeat((decpt - n) as usize));
+        s.push_str(".0");
+    } else if decpt <= 0 && decpt > -4 {
+        s.push_str("0.");
+        s.push_str(&"0".repeat(-decpt as usize));
+        s.push_str(&digits);
+    } else {
+        s.push_str(&digits[..1]);
+        s.push('.');
+        s.push_str(if n > 1 { &digits[1..] } else { "0" });
+        s.push_str(&format!("e{}{:02}", if decpt - 1 < 0 { '-' } else { '+' }, (decpt - 1).abs()));
+    }
+    s
+}
+
+/// The order of an Integer and a Float, exactly (no rounding of the Integer); `None` for NaN.
+pub fn cmp_int_float(i: i64, f: f64) -> Option<Ordering> {
+    if f.is_nan() {
+        return None;
+    }
+    if f >= 9223372036854775808.0 {
+        return Some(Ordering::Less);
+    }
+    if f < -9223372036854775808.0 {
+        return Some(Ordering::Greater);
+    }
+    let t = f.trunc();
+    match i.cmp(&(t as i64)) {
+        Ordering::Equal => 0.0.partial_cmp(&(f - t)),
+        o => Some(o),
+    }
+}
+
+/// The order of two numbers when one is a Float (`None` if not both are numbers, or NaN).
+fn num_cmp(vm: &Vm, x: Value, y: Value) -> Option<Ordering> {
+    match (x.is_fixnum(), y.is_fixnum()) {
+        (true, _) => cmp_int_float(x.as_fixnum(), vm.float_of(y)?),
+        (_, true) => cmp_int_float(y.as_fixnum(), vm.float_of(x)?).map(Ordering::reverse),
+        _ => vm.float_of(x)?.partial_cmp(&vm.float_of(y)?),
+    }
+}
+
+/// `x == y` when one of them is a Float and the other a number; `None` otherwise.
+pub fn num_eq(vm: &Vm, x: Value, y: Value) -> Option<bool> {
+    let (fx, fy) = (vm.float_of(x), vm.float_of(y));
+    if fx.is_none() && fy.is_none() || !(x.is_fixnum() || fx.is_some()) || !(y.is_fixnum() || fy.is_some()) {
+        return None;
+    }
+    Some(num_cmp(vm, x, y) == Some(Ordering::Equal))
+}
+
+/// Float#% (CRuby's flodivmod): the sign of the divisor.
+fn float_mod(x: f64, y: f64) -> Result<f64> {
+    if y == 0.0 {
+        return err(ClassId::ZERO_DIVISION_ERROR, "divided by 0");
+    }
+    let m = if y.is_infinite() && !x.is_infinite() { x } else { x % y };
+    Ok(if y * m < 0.0 { m + y } else { m })
+}
+
+/// `x op y` in doubles, for Float's operators and Integer's with a Float.
+pub fn arith(vm: &mut Vm, op: &str, x: f64, y: f64) -> Result {
+    let r = match op {
+        "+" => x + y,
+        "-" => x - y,
+        "*" => x * y,
+        "/" => x / y,
+        "%" => float_mod(x, y)?,
+        _ => pow(x, y)?,
+    };
+    Ok(vm.new_float(r))
+}
+
+fn pow(x: f64, y: f64) -> Result<f64> {
+    if x < 0.0 && y != y.round() {
+        return err(ClassId::NOT_IMPLEMENTED_ERROR, "a negative number to a fractional power is a Complex (not implemented)");
+    }
+    Ok(x.powf(y))
+}
+
+fn recv_f(vm: &Vm, a: &Args) -> f64 { vm.float_of(vm.recv(a)).unwrap() }
+
+fn float_arith(vm: &mut Vm, a: &Args, op: &str) -> Result {
+    let (x, y) = (recv_f(vm, a), vm.arg(a, 0));
+    match vm.num_of(y) {
+        Some(y) => arith(vm, op, x, y),
+        None => err(ClassId::TYPE_ERROR, format!("{} can't be coerced into Float", operand_name(vm, y))),
+    }
+}
+
+fn float_cmp(vm: &mut Vm, a: &Args, f: fn(Ordering) -> bool) -> Result {
+    let (x, y) = (vm.recv(a), vm.arg(a, 0));
+    if !y.is_fixnum() && vm.float_of(y).is_none() {
+        return err(ClassId::ARGUMENT_ERROR, format!("comparison of Float with {} failed", crate::builtins::inspect_plain(vm, y)));
+    }
+    Ok(Value::bool(num_cmp(vm, x, y).is_some_and(f)))
+}
+
+/// A Float as an Integer (after rounding it), as Integer's: a Fixnum or NotImplementedError.
+pub fn to_integer(d: f64) -> Result {
+    if d.is_nan() {
+        return err(ClassId::FLOAT_DOMAIN_ERROR, "NaN");
+    }
+    if d.is_infinite() {
+        return err(ClassId::FLOAT_DOMAIN_ERROR, if d > 0.0 { "Infinity" } else { "-Infinity" });
+    }
+    if (Value::FIXNUM_MIN as f64..(Value::FIXNUM_MAX as f64 + 1.0)).contains(&d) {
+        return Ok(Value::fixnum(d as i64).unwrap());
+    }
+    err(ClassId::NOT_IMPLEMENTED_ERROR, "the result is not a Fixnum (Bignum is not implemented)")
+}
+
+pub fn define(vm: &mut Vm) {
+    let float = ClassId::FLOAT;
+    vm.def(float, "+", 1, |vm, a| float_arith(vm, &a, "+"));
+    vm.def(float, "-", 1, |vm, a| float_arith(vm, &a, "-"));
+    vm.def(float, "*", 1, |vm, a| float_arith(vm, &a, "*"));
+    vm.def(float, "/", 1, |vm, a| float_arith(vm, &a, "/"));
+    vm.def(float, "%", 1, |vm, a| float_arith(vm, &a, "%"));
+    vm.def(float, "**", 1, |vm, a| float_arith(vm, &a, "**"));
+    vm.def(float, "-@", 0, |vm, a| {
+        let x = recv_f(vm, &a);
+        Ok(vm.new_float(-x))
+    });
+    vm.def(float, "<", 1, |vm, a| float_cmp(vm, &a, Ordering::is_lt));
+    vm.def(float, "<=", 1, |vm, a| float_cmp(vm, &a, Ordering::is_le));
+    vm.def(float, ">", 1, |vm, a| float_cmp(vm, &a, Ordering::is_gt));
+    vm.def(float, ">=", 1, |vm, a| float_cmp(vm, &a, Ordering::is_ge));
+    vm.def(float, "==", 1, |vm, a| Ok(Value::bool(num_eq(vm, vm.recv(&a), vm.arg(&a, 0)) == Some(true))));
+    vm.def(float, "<=>", 1, |vm, a| Ok(num_cmp(vm, vm.recv(&a), vm.arg(&a, 0)).map_or(Value::NIL, |o| Value::fixnum(o as i64).unwrap())));
+    vm.def(float, "eql?", 1, |vm, a| {
+        let (x, y) = (recv_f(vm, &a), vm.float_of(vm.arg(&a, 0)));
+        Ok(Value::bool(y == Some(x)))
+    });
+    vm.def(float, "floor", 0, |vm, a| to_integer(recv_f(vm, &a).floor()));
+    vm.def(float, "ceil", 0, |vm, a| to_integer(recv_f(vm, &a).ceil()));
+    // C's round(): half away from zero, as CRuby's round_half_up for no digits.
+    vm.def(float, "round", 0, |vm, a| to_integer(recv_f(vm, &a).round()));
+    let trunc: Builtin = |vm, a| to_integer(recv_f(vm, &a).trunc());
+    vm.def(float, "to_i", 0, trunc);
+    vm.def(float, "to_int", 0, trunc);
+    vm.def(float, "truncate", 0, trunc);
+    vm.def(float, "to_f", 0, |vm, a| Ok(vm.recv(&a)));
+    let to_s: Builtin = |vm, a| Ok(vm.new_string(to_s(recv_f(vm, &a)).into_bytes()));
+    vm.def(float, "to_s", 0, to_s);
+    vm.def(float, "inspect", 0, to_s);
+    vm.def(float, "nan?", 0, |vm, a| Ok(Value::bool(recv_f(vm, &a).is_nan())));
+    vm.def(float, "finite?", 0, |vm, a| Ok(Value::bool(recv_f(vm, &a).is_finite())));
+    vm.def(float, "infinite?", 0, |vm, a| {
+        let x = recv_f(vm, &a);
+        Ok(if x.is_infinite() { Value::fixnum(x.signum() as i64).unwrap() } else { Value::NIL })
+    });
+    vm.def(float, "zero?", 0, |vm, a| Ok(Value::bool(recv_f(vm, &a) == 0.0)));
+    vm.def(float, "abs", 0, |vm, a| {
+        let x = recv_f(vm, &a);
+        Ok(vm.new_float(x.abs()))
+    });
+
+    let int = ClassId::INTEGER;
+    vm.def(int, "to_f", 0, |vm, a| {
+        let x = vm.recv(&a).as_fixnum() as f64;
+        Ok(vm.new_float(x))
+    });
+    vm.def(int, "fdiv", 1, |vm, a| {
+        let (x, y) = (vm.recv(&a).as_fixnum() as f64, vm.arg(&a, 0));
+        match vm.num_of(y) {
+            Some(y) => arith(vm, "/", x, y),
+            None => err(ClassId::TYPE_ERROR, format!("{} can't be coerced into Float", operand_name(vm, y))),
+        }
+    });
+    vm.def(int, "==", 1, |vm, a| {
+        let (x, y) = (vm.recv(&a), vm.arg(&a, 0));
+        Ok(Value::bool(num_eq(vm, x, y).unwrap_or(x == y)))
+    });
+
+    // The numbers of Process.clock_gettime(Process::CLOCK_MONOTONIC) count from the boot of garuby.
+    let start = std::time::Instant::now();
+    let _ = START.set(start);
+    vm.def_private(ClassId::KERNEL, "__clock_monotonic", 0, |vm, _| {
+        let t = START.get().unwrap().elapsed().as_secs_f64();
+        Ok(vm.new_float(t))
+    });
+
+    vm.def_private(ClassId::KERNEL, "__float_bits", 2, |vm, a| {
+        let (hi, lo) = (vm.arg(&a, 0).as_fixnum() as u64, vm.arg(&a, 1).as_fixnum() as u64);
+        Ok(vm.new_float(f64::from_bits(hi << 32 | lo)))
+    });
+
+    let format: Builtin = |vm, a| {
+        if a.argc == 0 {
+            return err(ClassId::ARGUMENT_ERROR, "too few arguments");
+        }
+        let fmt = vm.bytes_arg(&a, 0)?;
+        let base = vm.roots.len();
+        for i in 1..a.argc {
+            vm.push_root(vm.arg(&a, i));
+        }
+        sprintf_rooted(vm, &fmt, base, a.top())
+    };
+    vm.def_private(ClassId::KERNEL, "format", -1, format);
+    vm.def_private(ClassId::KERNEL, "sprintf", -1, format);
+    vm.def(ClassId::STRING, "%", 1, |vm, a| {
+        let fmt = vm.string_bytes(vm.recv(&a)).unwrap().to_vec();
+        let base = vm.roots.len();
+        let x = vm.arg(&a, 0);
+        match vm.array(x) {
+            Some(elems) => {
+                let elems = elems.clone();
+                for e in elems {
+                    vm.push_root(e);
+                }
+            }
+            None => {
+                vm.push_root(x);
+            }
+        }
+        sprintf_rooted(vm, &fmt, base, a.top())
+    });
+}
+
+static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// `format(fmt, *args)` with the arguments in `vm.roots[base..]`, which it pops.
+fn sprintf_rooted(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result {
+    let r = sprintf(vm, fmt, base, top);
+    vm.roots.truncate(base);
+    let out = r?;
+    Ok(vm.new_string(out))
+}
+
+#[derive(Default)]
+struct Spec {
+    minus: bool,
+    zero: bool,
+    plus: bool,
+    space: bool,
+    width: usize,
+    prec: Option<usize>,
+}
+
+impl Spec {
+    /// `body` (after the sign) padded to the width, with the sign of `neg` and the flags.
+    fn pad_num(&self, neg: bool, body: &str, zero_ok: bool) -> String {
+        let sign = if neg { "-" } else if self.plus { "+" } else if self.space { " " } else { "" };
+        let len = sign.len() + body.len();
+        if len >= self.width {
+            return format!("{sign}{body}");
+        }
+        let fill = self.width - len;
+        if self.minus {
+            format!("{sign}{body}{}", " ".repeat(fill))
+        } else if self.zero && zero_ok {
+            format!("{sign}{}{body}", "0".repeat(fill))
+        } else {
+            format!("{}{sign}{body}", " ".repeat(fill))
+        }
+    }
+
+    fn pad(&self, s: &[u8]) -> Vec<u8> {
+        let n = String::from_utf8_lossy(s).chars().count();
+        if n >= self.width {
+            return s.to_vec();
+        }
+        let fill = vec![b' '; self.width - n];
+        if self.minus { [s, &fill].concat() } else { [&fill[..], s].concat() }
+    }
+}
+
+/// Kernel#format for the conversions `d i u f e E s p x X o b c %` with the flags `- 0 + space`,
+/// a width and a precision (numbers or `*`).
+fn sprintf(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result<Vec<u8>> {
+    let nargs = vm.roots.len() - base;
+    let mut next = 0;
+    let mut take = |vm: &Vm| -> Result {
+        if next >= nargs {
+            return err(ClassId::ARGUMENT_ERROR, "too few arguments");
+        }
+        next += 1;
+        Ok(vm.root(base + next - 1))
+    };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < fmt.len() {
+        let c = fmt[i];
+        i += 1;
+        if c != b'%' {
+            out.push(c);
+            continue;
+        }
+        let mut spec = Spec::default();
+        let start = i - 1;
+        loop {
+            match fmt.get(i) {
+                Some(b'-') => spec.minus = true,
+                Some(b'0') => spec.zero = true,
+                Some(b'+') => spec.plus = true,
+                Some(b' ') => spec.space = true,
+                _ => break,
+            }
+            i += 1;
+        }
+        let mut number = |i: &mut usize, vm: &Vm| -> Result<usize> {
+            if fmt.get(*i) == Some(&b'*') {
+                *i += 1;
+                let v = take(vm)?;
+                return if v.is_fixnum() { Ok(v.as_fixnum().unsigned_abs() as usize) } else { err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, v))) };
+            }
+            let mut n = 0;
+            while let Some(d) = fmt.get(*i).filter(|d| d.is_ascii_digit()) {
+                n = n * 10 + (d - b'0') as usize;
+                *i += 1;
+            }
+            Ok(n)
+        };
+        spec.width = number(&mut i, vm)?;
+        if fmt.get(i) == Some(&b'.') {
+            i += 1;
+            spec.prec = Some(number(&mut i, vm)?);
+        }
+        let Some(&conv) = fmt.get(i) else {
+            return err(ClassId::ARGUMENT_ERROR, "incomplete format specifier; use %% (double %) instead");
+        };
+        i += 1;
+        match conv {
+            b'%' if i - start == 2 => out.push(b'%'),
+            b'd' | b'i' | b'u' => {
+                let n = int_operand(vm, take(vm)?)?;
+                let mut digits = n.unsigned_abs().to_string();
+                if let Some(p) = spec.prec {
+                    digits = format!("{digits:0>p$}");
+                }
+                out.extend_from_slice(spec.pad_num(n < 0, &digits, spec.prec.is_none()).as_bytes());
+            }
+            b'x' | b'X' | b'o' | b'b' => {
+                let n = int_operand(vm, take(vm)?)?;
+                let bits = match conv {
+                    b'o' => 3,
+                    b'b' => 1,
+                    _ => 4,
+                };
+                let mut digits = if n < 0 && !spec.plus && !spec.space { twos_complement(n, bits) } else { radix_pow2(n.unsigned_abs(), bits) };
+                if conv == b'X' {
+                    digits = digits.to_ascii_uppercase();
+                }
+                if let Some(p) = spec.prec {
+                    digits = format!("{digits:0>p$}");
+                }
+                let neg = n < 0 && (spec.plus || spec.space);
+                out.extend_from_slice(spec.pad_num(neg, &digits, spec.prec.is_none() && n >= 0).as_bytes());
+            }
+            b'f' | b'e' | b'E' => {
+                let v = take(vm)?;
+                let Some(d) = vm.num_of(v) else {
+                    return err(ClassId::TYPE_ERROR, format!("can't convert {} into Float", operand_name(vm, v)));
+                };
+                let p = spec.prec.unwrap_or(6);
+                let body = if d.is_nan() {
+                    "NaN".to_string()
+                } else if d.is_infinite() {
+                    "Inf".to_string()
+                } else if conv == b'f' {
+                    format!("{:.*}", p, d.abs())
+                } else {
+                    let s = format!("{:.*e}", p, d.abs());
+                    let (m, e) = s.split_once('e').unwrap();
+                    let e: i32 = e.parse().unwrap();
+                    let s = format!("{m}e{}{:02}", if e < 0 { '-' } else { '+' }, e.abs());
+                    if conv == b'E' { s.to_ascii_uppercase() } else { s }
+                };
+                let neg = d.is_sign_negative() && !d.is_nan();
+                out.extend_from_slice(spec.pad_num(neg, &body, d.is_finite()).as_bytes());
+            }
+            b's' | b'p' => {
+                let v = take(vm)?;
+                let s = if conv == b's' { crate::builtins::to_s(vm, v, top)? } else { inspect(vm, v, top)? };
+                let mut bytes = vm.string_bytes(s).unwrap().to_vec();
+                if let Some(p) = spec.prec {
+                    bytes = String::from_utf8_lossy(&bytes).chars().take(p).collect::<String>().into_bytes();
+                }
+                out.extend(spec.pad(&bytes));
+            }
+            b'c' => {
+                let v = take(vm)?;
+                let bytes = match vm.string_bytes(v) {
+                    Some(b) => String::from_utf8_lossy(b).chars().next().map(String::from).unwrap_or_default().into_bytes(),
+                    None => {
+                        let n = int_operand(vm, v)?;
+                        match u32::try_from(n).ok().and_then(char::from_u32) {
+                            Some(ch) => ch.to_string().into_bytes(),
+                            None => return err(ClassId::RANGE_ERROR, format!("{n} out of char range")),
+                        }
+                    }
+                };
+                out.extend(spec.pad(&bytes));
+            }
+            b'g' | b'G' | b'a' | b'A' | b'B' | b'<' | b'{' => {
+                return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("format of %{} is not implemented", conv as char));
+            }
+            _ => return err(ClassId::ARGUMENT_ERROR, format!("malformed format string - %{}", String::from_utf8_lossy(&fmt[i - 1..i]))),
+        }
+    }
+    Ok(out)
+}
+
+/// An argument of `%d` and the like: an Integer, or a Float truncated.
+fn int_operand(vm: &Vm, v: Value) -> Result<i64> {
+    if v.is_fixnum() {
+        return Ok(v.as_fixnum());
+    }
+    match vm.float_of(v) {
+        Some(d) => Ok(to_integer(d.trunc())?.as_fixnum()),
+        None => err(ClassId::TYPE_ERROR, format!("can't convert {} into Integer", operand_name(vm, v))),
+    }
+}
+
+fn radix_pow2(mut n: u64, bits: u32) -> String {
+    let mut digits = Vec::new();
+    loop {
+        digits.push(std::char::from_digit((n & ((1 << bits) - 1)) as u32, 1 << bits).unwrap());
+        n >>= bits;
+        if n == 0 {
+            break;
+        }
+    }
+    digits.iter().rev().collect()
+}
+
+/// A negative number in base 2^bits as CRuby shows it without a sign: `..f01` for -255.
+fn twos_complement(mut n: i64, bits: u32) -> String {
+    let max = std::char::from_digit((1 << bits) - 1, 1 << bits).unwrap();
+    let mut digits = Vec::new();
+    while n != -1 {
+        digits.push(std::char::from_digit((n & ((1 << bits) - 1)) as u32, 1 << bits).unwrap());
+        n >>= bits;
+    }
+    while digits.last() == Some(&max) {
+        digits.pop();
+    }
+    digits.push(max);
+    format!("..{}", digits.iter().rev().collect::<String>())
+}

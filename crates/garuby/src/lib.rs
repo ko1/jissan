@@ -5,6 +5,7 @@ pub mod array;
 pub mod builtins;
 pub mod code;
 pub mod compile;
+pub mod float;
 pub mod hash;
 pub mod heap;
 pub mod insn;

@@ -73,6 +73,8 @@ pub enum Body {
     /// An instance of a class written in Ruby: only instance variables.
     Plain,
     String(Vec<u8>),
+    /// A Float that is not a flonum (docs/float.md).
+    Float(f64),
     Array(Vec<Value>),
     /// (begin, end, the end is excluded)
     Range(Value, Value, bool),
@@ -125,7 +127,7 @@ impl Object {
                     f(&mut j.value);
                 }
             }
-            Body::Plain | Body::String(_) | Body::Moved(_) => {}
+            Body::Plain | Body::String(_) | Body::Float(_) | Body::Moved(_) => {}
         }
     }
 }
@@ -171,7 +173,7 @@ fn object_bytes(o: &Object) -> usize {
         Body::Exception(e) => e.msg.capacity() + e.backtrace.capacity() * size_of::<Place>(),
         Body::Hash(h) => size_of::<crate::hash::RHash>() + h.bytes(),
         Body::Env { vars, .. } => vars.capacity() * size_of::<Value>(),
-        Body::Plain | Body::Range(..) | Body::Moved(_) | Body::Proc(_) => 0,
+        Body::Plain | Body::Float(_) | Body::Range(..) | Body::Moved(_) | Body::Proc(_) => 0,
     };
     size_of::<Object>() + o.ivars.capacity() * size_of::<(Sym, Value)>() + payload
 }

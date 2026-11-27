@@ -1,0 +1,37 @@
+"15.97"
+"0.00"
+"0.12"
+"0.38"
+"2"
+"4"
+"0.2"
+"1.000000"
+"-0.000000"
+"1.00"
+"10000000000.000"
+"-1.50"
+"  3.1|2.50  |+1.0| 2.0|-003.142"
+"ff FF 10 101 07   ab cd  | sym \"q\" %"
+"1 -2 3 +4  5     6 7    | -0008 009"
+"..f01 ..f ..70 ..1011 -ff"
+"ab   |   7"
+"Ab"
+"ab"
+"1.234568e+04"
+"1.23E-04"
+"1"
+"-1"
+"[1, 2]"
+""
+"1.5 and -0.0"
+"Inf -Inf NaN"
+"  NaN"
+"PC:C000 A:0A CYC:  7 : (1, 2)"
+"no args"
+"%"
+TypeError: can't convert nil into Integer
+TypeError: can't convert nil into Float
+ArgumentError: too few arguments
+ArgumentError: too few arguments
+ArgumentError: too few arguments
+ArgumentError: malformed format string - %z

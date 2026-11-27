@@ -115,6 +115,10 @@ impl Vm<'_> {
 
     /// The hash of a key, as `Hash` uses it (and `#hash` returns).
     pub(crate) fn key_hash(&mut self, k: Value, top: usize) -> Result<u64> {
+        // A Float by its value, -0.0 as 0.0 (they are eql?).
+        if let Some(d) = self.float_of(k) {
+            return Ok(mix((d + 0.0).to_bits()));
+        }
         if !k.is_object() {
             return Ok(mix(k.raw()));
         }
@@ -152,6 +156,9 @@ impl Vm<'_> {
     pub(crate) fn key_eql(&mut self, a: Value, b: Value, top: usize) -> Result<bool> {
         if a == b {
             return Ok(true);
+        }
+        if let (Some(x), Some(y)) = (self.float_of(a), self.float_of(b)) {
+            return Ok(x == y);
         }
         if !a.is_object() || !b.is_object() {
             return Ok(false);

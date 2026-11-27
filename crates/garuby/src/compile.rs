@@ -1017,6 +1017,16 @@ impl<'a> Compiler<'a> {
                     None => self.unsupported(n, "an Integer literal that is not a Fixnum"),
                 }
             }
+            // A flonum is a `lit`; another Float is made at run time from its bits (docs/float.md).
+            Kind::FloatNode { value } => match V::flonum(*value) {
+                Some(v) => Ok(cx.lit(v)),
+                None => {
+                    let b = value.to_bits();
+                    let (hi, lo) = (cx.lit(V::fixnum((b >> 32) as i64).unwrap()), cx.lit(V::fixnum((b & 0xffff_ffff) as i64).unwrap()));
+                    let s = cx.self_v;
+                    Ok(self.send_fc(cx, s, intern("__float_bits"), &[hi, lo], true))
+                }
+            },
             Kind::StringNode { unescaped } => Ok(self.string(cx, unescaped)),
             Kind::SourceFileNode { filepath } => Ok(self.string(cx, filepath)),
             Kind::SourceLineNode => Ok(cx.lit(V::fixnum(self.pr.line_of(n.loc.start) as i64).unwrap())),

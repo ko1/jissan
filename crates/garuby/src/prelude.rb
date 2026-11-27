@@ -703,3 +703,15 @@ class File < IO
     raise SystemCallError, "#{r[1]} @ rb_sysopen - #{path}"
   end
 end
+
+# Only CLOCK_MONOTONIC in Float seconds (user, 2026-11-27); its zero is the boot of garuby.
+module Process
+  CLOCK_MONOTONIC = 1
+
+  def self.clock_gettime(id, unit = :float_second)
+    unless id == CLOCK_MONOTONIC && unit == :float_second
+      raise NotImplementedError, "Process.clock_gettime(#{id.inspect}, #{unit.inspect}) is not implemented"
+    end
+    __clock_monotonic
+  end
+end
