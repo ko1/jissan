@@ -278,7 +278,7 @@ impl Vm<'_> {
             self.heap.charge(grown);
             Ok(())
         })();
-        self.roots.truncate(rh);
+        self.ec.roots.truncate(rh);
         result
     }
 

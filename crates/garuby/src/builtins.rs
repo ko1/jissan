@@ -1164,7 +1164,7 @@ fn puts(vm: &mut Vm, x: Value, top: usize) -> Result<()> {
         vm.push_root(x);
         let mut i = 0;
         let r = loop {
-            let arr = vm.roots[vm.roots.len() - 1];
+            let arr = vm.ec.roots[vm.ec.roots.len() - 1];
             let Some(&e) = vm.array(arr).unwrap().get(i) else { break Ok(()) };
             if let Err(e) = puts(vm, e, top) {
                 break Err(e);
@@ -1217,7 +1217,7 @@ fn object_inspect(vm: &mut Vm, v: Value, top: usize) -> Result<String> {
     vm.push_root(v);
     let mut parts = Vec::new();
     for n in names {
-        let x = vm.get_ivar(vm.roots[vm.roots.len() - 1], n);
+        let x = vm.get_ivar(vm.ec.roots[vm.ec.roots.len() - 1], n);
         let s = match inspect(vm, x, top) {
             Ok(s) => s,
             Err(e) => {

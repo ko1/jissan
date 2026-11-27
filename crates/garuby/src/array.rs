@@ -437,7 +437,7 @@ fn array_more(vm: &mut Vm) {
         let seen = vm.new_hash();
         let rh = vm.push_root(seen);
         let r = uniq_in_place(vm, &a, rh);
-        vm.roots.truncate(rh);
+        vm.ec.roots.truncate(rh);
         r
     });
     vm.def(class, "slice!", -1, |vm, a| {
