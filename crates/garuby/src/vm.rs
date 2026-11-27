@@ -292,6 +292,8 @@ pub(crate) struct Ctx {
     /// `$!`: the exception of the innermost `rescue` clause running, or nil (not in
     /// `Vm::globals`; CRuby keeps it in the execution context too).
     errinfo: Value,
+    /// `$~`: the last match of this fiber (regexp_stub.rs; CRuby keeps it per method frame).
+    pub(crate) last_match: Value,
     /// The objects that `inspect`, `==`, `hash`, ... are walking (builtins.rs `rec_enter`), in
     /// the order of the Rust frames that do: those are on this context's native stack.
     pub(crate) walking: std::cell::RefCell<Vec<(crate::builtins::Rec, u64, u64)>>,
@@ -503,6 +505,7 @@ impl<'p> Vm<'p> {
                 c.forward(v);
             }
             c.forward(&mut ec.errinfo);
+            c.forward(&mut ec.last_match);
             for b in &mut ec.blocks {
                 c.forward(&mut b.self_v);
                 c.forward(&mut b.env);
@@ -518,6 +521,7 @@ impl<'p> Vm<'p> {
             c.forward(v);
         }
         c.forward(&mut self.ec.errinfo);
+        c.forward(&mut self.ec.last_match);
         for class in &mut self.classes {
             for (_, v) in class.ivars.iter_mut().chain(class.cvars.iter_mut()) {
                 c.forward(v);
@@ -1192,6 +1196,11 @@ impl<'p> Vm<'p> {
 
     /// `$!`: the exception of the innermost `rescue` clause running, or nil.
     pub(crate) fn errinfo(&self) -> Value { self.ec.errinfo }
+
+    /// A global nothing set: nil, or one of the match variables (`$~`, `$1`, ...).
+    #[cold]
+    #[inline(never)]
+    fn global_miss(&mut self, name: Sym) -> Value { crate::regexp_stub::special_global(self, name).unwrap_or(Value::NIL) }
 
     /// What `raise v` raises: an exception object.
     pub(crate) fn error_from(&self, v: Value) -> Box<RubyError> {
@@ -2045,7 +2054,10 @@ impl<'p> Vm<'p> {
                 return Ok(false);
             }
             Op::GetGlobal(d, name) if name == self.errinfo_sym => (d, self.ec.errinfo),
-            Op::GetGlobal(d, name) => (d, self.globals.get(&name).copied().unwrap_or(Value::NIL)),
+            Op::GetGlobal(d, name) => match self.globals.get(&name) {
+                Some(&v) => (d, v),
+                None => (d, self.global_miss(name)),
+            },
             Op::SetGlobal(name, v) if name == self.errinfo_sym => {
                 self.ec.errinfo = reg!(v);
                 return Ok(false);

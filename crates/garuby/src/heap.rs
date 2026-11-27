@@ -101,6 +101,9 @@ pub enum Body {
     /// A Fiber: its index in the table of fibers (fiber.rs), which does not move.
     Fiber(u32),
     Method(MethodData),
+    /// A Regexp / MatchData of the stopgap (regexp_stub.rs): no heap values inside.
+    Regexp(Box<crate::regexp_stub::RegexpData>),
+    MatchData(Box<crate::regexp_stub::MatchDataData>),
     /// During a collection: the object was copied to this index.
     Moved(u32),
 }
@@ -146,7 +149,7 @@ impl Object {
                     f(&mut j.value);
                 }
             }
-            Body::Plain | Body::String(_) | Body::Float(_) | Body::Fiber(_) | Body::Moved(_) => {}
+            Body::Plain | Body::String(_) | Body::Float(_) | Body::Fiber(_) | Body::Regexp(_) | Body::MatchData(_) | Body::Moved(_) => {}
         }
     }
 }
@@ -192,6 +195,8 @@ fn object_bytes(o: &Object) -> usize {
         Body::Exception(e) => e.msg.capacity() + e.backtrace.capacity() * size_of::<Place>(),
         Body::Hash(h) => size_of::<crate::hash::RHash>() + h.bytes(),
         Body::Env { vars, .. } => vars.capacity() * size_of::<Value>(),
+        Body::Regexp(r) => size_of::<crate::regexp_stub::RegexpData>() + r.bytes(),
+        Body::MatchData(m) => size_of::<crate::regexp_stub::MatchDataData>() + m.bytes(),
         Body::Plain | Body::Float(_) | Body::Range(..) | Body::Moved(_) | Body::Proc(_) | Body::Fiber(_) | Body::Method(_) => 0,
     };
     size_of::<Object>() + o.ivars.capacity() * size_of::<(Sym, Value)>() + payload

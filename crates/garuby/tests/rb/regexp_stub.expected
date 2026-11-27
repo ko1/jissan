@@ -1,0 +1,100 @@
+0
+"bf"
+#<MatchData "-bf" 1:"bf">
+nil
+nil
+nil
+nil
+2
+"bbb"
+"aa"
+"cc"
+["b", nil, "b"]
+[nil, "b"]
+"2026"
+"11"
+"2026-11"
+"on "
+" ok"
+["y", "m"]
+3
+10
+#<MatchData "2026-11" y:"2026" m:"11">
+nil
+nil
+true
+false
+true
+true
+false
+true
+false
+2
+2
+nil
+3
+1
+nil
+2
+nil
+2
+"abcabc"
+"xyz"
+"1 2"
+"CD"
+"aa"
+"aaaa"
+"aa"
+"a"
+"x{"
+"<a><b>"
+"<a>"
+"<a>"
+"cc"
+["abcd", "a", "bcd", ""]
+"foo"
+7
+"ababab"
+"aaab"
+"aaa"
+"abc"
+"Ab"
+"AB"
+nil
+"/"
+"/a\\/b/"
+"/a/mix"
+"(?i-mx:a)"
+"(?-mix:a)"
+"(?mix:a)"
+1
+true
+1
+"a\\.b\\*c"
+1
+0
+nil
+true
+false
+1
+1
+"日"
+2
+false
+true
+[:hi, "w"]
+4
+4
+"y"
+nil
+nil
+nil
+nil
+0
+"q"
+"12"
+nil
+"z"
+"x"
+RegexpError
+"type mismatch: String given"

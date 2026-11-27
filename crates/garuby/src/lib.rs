@@ -16,6 +16,7 @@ pub mod method;
 #[allow(unsafe_code)] // the FFI to prism (C)
 pub mod prism;
 pub mod proc;
+pub mod regexp_stub;
 pub mod prism_ast;
 pub mod prism_generic;
 pub mod value;
