@@ -70,6 +70,9 @@ impl Inst for T {
     }
 }
 
+/// The `nil` of the test language, for `branch_nil`.
+const NIL: i64 = i64::MIN;
+
 /// `Err` is an exception that no handler of the function took.
 fn try_eval(f: &Func<T>, args: &[i64]) -> Result<i64, i64> {
     let mut regs = vec![0i64; f.num_values as usize];
@@ -108,6 +111,7 @@ fn try_eval(f: &Func<T>, args: &[i64]) -> Result<i64, i64> {
             Term::Unreachable => unreachable!("reached an unreachable terminator"),
             Term::Jump(e) => (e, None),
             Term::Branch { cond, to } => (&to[(regs[cond.index()] == 0) as usize], None),
+            Term::BranchNil { cond, to } => (&to[(regs[cond.index()] != NIL) as usize], None),
             Term::Try { inst, to } => match exec(f, &mut regs, inst) {
                 Ok(()) => (&to[0], None),
                 Err(x) => (&to[1], Some(x)),
@@ -421,6 +425,55 @@ fn rescue_sees_variables_at_the_raise() {
     let mut g = f.clone();
     g.blocks[3].term = Term::Jump(Edge { block: Block(1), args: ArgList::default() });
     assert!(verify(&g).unwrap_err().join("\n").contains("both as a handler"));
+}
+
+/// x = p&.+(1) (nil stays nil); x < 10.  Each edge of the branch_nil passes its own x to the join.
+#[test]
+fn branch_nil_with_edge_arguments() {
+    let x = Var(0);
+    let mut b = Builder::<T>::new("n", 1);
+    let p = b.param(0);
+    let (add_b, join) = (b.new_block(), b.new_block());
+    b.def_var(x, p);
+    b.branch_nil(p, join, add_b);
+    b.seal(add_b);
+    b.switch_to(add_b);
+    let one = b.ins(|d| T::Const(d, 1));
+    let s = b.ins(|d| T::Add(d, p, one));
+    b.def_var(x, s);
+    b.jump(join);
+    b.seal(join);
+    b.switch_to(join);
+    let xv = b.use_var(x);
+    let ten = b.ins(|d| T::Const(d, 10));
+    let r = b.ins(|d| T::Lt(d, xv, ten));
+    b.ret(r);
+    let f = checked(b.finish());
+    assert_eq!(
+        f.to_string(),
+        "func n\n\
+         b0(v0):\n    branch_nil v0, b2(v0), b1\n\
+         b1:\n    v1 = const 1\n    v2 = add v0, v1\n    jump b2(v2)\n\
+         b2(v3):\n    v4 = const 10\n    v5 = lt v3, v4\n    return v5\n"
+    );
+    assert_eq!(eval(&f, &[NIL]), 1); // nil < 10 in this language: the nil edge skipped the add
+    assert_eq!(eval(&f, &[9]), 0);
+    assert_eq!(eval(&f, &[8]), 1);
+
+    let cfg = Cfg::new(&f);
+    let lv = Liveness::new(&f, &cfg);
+    assert_eq!(live(&lv.live_out[0]), [0]); // the condition and the nil edge's argument
+    assert_eq!(live(&lv.live_in[1]), [0]);
+    assert!(cfg.dominates(Block(0), Block(2)) && !cfg.dominates(Block(1), Block(2)));
+
+    // A value of one side used after the join, and an edge with too few arguments, are rejected.
+    let mut g = f.clone();
+    g.blocks[2].insts[1] = T::Lt(Value(5), Value(3), Value(2));
+    assert!(verify(&g).unwrap_err().join("\n").contains("does not dominate"));
+    let mut g = f.clone();
+    let Term::BranchNil { to, .. } = &mut g.blocks[0].term else { unreachable!() };
+    to[0].args = ArgList::default();
+    assert!(verify(&g).unwrap_err().join("\n").contains("0 values for 1 parameters"));
 }
 
 /// An exception without a handler leaves the function; a caller's handler takes it.

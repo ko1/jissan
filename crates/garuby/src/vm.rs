@@ -2360,6 +2360,10 @@ impl<'p> Vm<'p> {
                     pc = if reg!(c).truthy() { t } else { f } as usize;
                     continue;
                 }
+                Op::BranchNil(c, t, f) => {
+                    pc = if reg!(c) == Value::NIL { t } else { f } as usize;
+                    continue;
+                }
                 Op::Return(v) => {
                     let x = reg!(v);
                     if self.leave(x) {
@@ -2525,7 +2529,6 @@ impl<'p> Vm<'p> {
         }
         let (d, v) = match op {
             Op::OptPlus(..) | Op::OptMinus(..) | Op::OptMult(..) | Op::OptDiv(..) | Op::OptMod(..) | Op::OptLt(..) | Op::OptLe(..) | Op::OptGt(..) | Op::OptGe(..) | Op::OptEq(..) | Op::OptNeq(..) | Op::OptNot(..) | Op::OptBlockGiven(..) => return self.opt_send(op, base, top),
-            Op::NilP(d, a) => (d, Value::bool(reg!(a) == Value::NIL)),
             Op::Send(d, recv, site) => {
                 let r = reg!(recv);
                 let class = self.class_of(r);
@@ -2731,7 +2734,7 @@ impl<'p> Vm<'p> {
             }
             Op::Raise(v) => return Err(self.error_from(reg!(v))),
             Op::Unreachable => unreachable!("{}: reached an unreachable op", code.name),
-            Op::Lit(..) | Op::Move(..) | Op::Jump(_) | Op::Branch(..) | Op::Return(_) | Op::GetLocal(..) | Op::SetLocal(..) | Op::OuterEnv(_) | Op::ArgumentMissing(..) => {
+            Op::Lit(..) | Op::Move(..) | Op::Jump(_) | Op::Branch(..) | Op::BranchNil(..) | Op::Return(_) | Op::GetLocal(..) | Op::SetLocal(..) | Op::OuterEnv(_) | Op::ArgumentMissing(..) => {
                 unreachable!("{op:?} is done by run")
             }
         };

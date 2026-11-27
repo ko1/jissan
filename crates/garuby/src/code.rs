@@ -33,7 +33,6 @@ pub enum Op {
     OptNeq(u32, u32, u32, Site),
     /// (destination, receiver, index into `Program::sites`)
     OptNot(u32, u32, u32),
-    NilP(u32, u32),
     /// (destination, receiver, index into `Program::sites`)
     Send(u32, u32, u32),
     /// (name, function)
@@ -111,6 +110,8 @@ pub enum Op {
     Jump(u32),
     /// (condition, pc if true, pc if false)
     Branch(u32, u32, u32),
+    /// (value, pc if nil, pc if not)
+    BranchNil(u32, u32, u32),
     Return(u32),
     Unreachable,
 }
@@ -311,9 +312,9 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
                 l.moves(e, 0);
                 l.jump(e.block.index(), bi);
             }
-            Term::Branch { cond, to } => {
+            Term::Branch { cond, to } | Term::BranchNil { cond, to } => {
                 let at = l.ops.len();
-                l.push(Op::Branch(cond.0, 0, 0));
+                l.push(if matches!(b.term, Term::Branch { .. }) { Op::Branch(cond.0, 0, 0) } else { Op::BranchNil(cond.0, 0, 0) });
                 l.edge(Slot::BranchTrue(at), &to[0], 0);
                 l.edge(Slot::BranchFalse(at), &to[1], 0);
             }
@@ -350,14 +351,14 @@ impl<'a> Lower<'a> {
     fn set(&mut self, slot: Slot, pc: u32) {
         match slot {
             Slot::Jump(i) => self.ops[i] = Op::Jump(pc),
-            Slot::BranchTrue(i) => {
-                let Op::Branch(c, _, f) = self.ops[i] else { unreachable!() };
-                self.ops[i] = Op::Branch(c, pc, f);
-            }
-            Slot::BranchFalse(i) => {
-                let Op::Branch(c, t, _) = self.ops[i] else { unreachable!() };
-                self.ops[i] = Op::Branch(c, t, pc);
-            }
+            Slot::BranchTrue(i) => match &mut self.ops[i] {
+                Op::Branch(_, t, _) | Op::BranchNil(_, t, _) => *t = pc,
+                _ => unreachable!(),
+            },
+            Slot::BranchFalse(i) => match &mut self.ops[i] {
+                Op::Branch(_, _, f) | Op::BranchNil(_, _, f) => *f = pc,
+                _ => unreachable!(),
+            },
             Slot::Handler(i) => self.handlers[i].target = pc,
         }
     }
@@ -428,7 +429,6 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
             tables.site(cache, SendSite::opt(NOT, 0, fcall));
             Op::OptNot(dst.0, recv.0, cache)
         }
-        Insn::NilP(d, a) => Op::NilP(d.0, a.0),
         Insn::Send { dst, recv, mid, args, cache, vcall, fcall, block, splat, kw } => {
             tables.site(cache, SendSite { mid, args, vcall, fcall, block: SiteBlock::of(block), splat, kw });
             Op::Send(dst.0, recv.0, cache)
@@ -501,7 +501,6 @@ impl fmt::Display for Code {
                     write!(f, "v{d} = {} v{a}, v{b}, site{}", op.binary_op().unwrap().name(), s.get())?
                 }
                 Op::OptNot(d, a, site) => write!(f, "v{d} = opt_not v{a}, site{site}")?,
-                Op::NilP(d, a) => write!(f, "v{d} = nil_p v{a}")?,
                 Op::Send(d, r, site) => write!(f, "v{d} = send v{r}, site{site}")?,
                 Op::DefineMethod(mid, func) => write!(f, "define_method :{}, func{}", mid.name(), func.0)?,
                 Op::DefineSingletonMethod(class, mid, func) => write!(f, "define_singleton_method v{class}, :{}, func{}", mid.name(), func.0)?,
@@ -551,6 +550,7 @@ impl fmt::Display for Code {
                 Op::Move(d, s) => write!(f, "v{d} = move v{s}")?,
                 Op::Jump(t) => write!(f, "jump {t}")?,
                 Op::Branch(c, t, e) => write!(f, "branch v{c}, {t}, {e}")?,
+                Op::BranchNil(c, t, e) => write!(f, "branch_nil v{c}, {t}, {e}")?,
                 Op::Return(v) => write!(f, "return v{v}")?,
                 Op::Unreachable => f.write_str("unreachable")?,
             }

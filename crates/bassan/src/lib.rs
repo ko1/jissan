@@ -3,7 +3,8 @@
 //! A function is a list of basic blocks.  A block has parameters (the SSA phi functions),
 //! instructions and one terminator.  Block 0 is the entry; its parameters are the function's
 //! arguments.  The instruction set is supplied by the language as a type implementing [`Inst`];
-//! control flow ([`Term`]) belongs to the framework.
+//! control flow ([`Term`]) belongs to the framework.  It is Ruby's: `branch` tests Ruby's truth,
+//! `branch_nil` tests for `nil` (user 2026-11-28).
 //!
 //! Exceptions are edges.  An instruction that may raise inside a protected region ends its block
 //! as [`Term::Try`]: control continues at `to[0]`, or at the handler `to[1]` if it raises.  A
@@ -100,6 +101,8 @@ pub enum Term<I> {
     Jump(Edge),
     /// `to[0]` if `cond` is true in the language's sense, else `to[1]`.
     Branch { cond: Value, to: [Edge; 2] },
+    /// `to[0]` if `cond` is `nil`, else `to[1]` (YARV's `branchnil`, without a method call).
+    BranchNil { cond: Value, to: [Edge; 2] },
     Return(Value),
     /// Runs `inst`: on to `to[0]`, or to the handler `to[1]` if it raises.
     Try { inst: I, to: [Edge; 2] },
@@ -111,7 +114,7 @@ impl<I> Term<I> {
     pub fn edges(&self) -> &[Edge] {
         match self {
             Term::Jump(e) => std::slice::from_ref(e),
-            Term::Branch { to, .. } | Term::Try { to, .. } => to,
+            Term::Branch { to, .. } | Term::BranchNil { to, .. } | Term::Try { to, .. } => to,
             Term::Return(_) | Term::Unreachable => &[],
         }
     }
@@ -152,7 +155,7 @@ impl<I: Inst> Func<I> {
     /// Every value `term` reads: its operand or its instruction's, then the edge arguments.
     pub fn term_uses(&self, term: &Term<I>, f: &mut dyn FnMut(Value)) {
         match term {
-            Term::Branch { cond: v, .. } | Term::Return(v) => f(*v),
+            Term::Branch { cond: v, .. } | Term::BranchNil { cond: v, .. } | Term::Return(v) => f(*v),
             Term::Try { inst, .. } => self.inst_uses(inst, f),
             Term::Jump(_) | Term::Unreachable => {}
         }
