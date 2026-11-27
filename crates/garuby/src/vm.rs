@@ -221,7 +221,15 @@ pub struct Class {
 /// A lexical scope: an index into `Vm::crefs`; 0 is the top level (Object).
 pub type Cref = u32;
 
-const MAX_DEPTH: usize = 10_000;
+/// The most frames on the control frame stack (builtins' too): more is a SystemStackError.
+const MAX_FRAMES: usize = 10_000;
+
+/// Where the CPU's stack is now (the address of a local).
+#[inline(always)]
+fn native_sp() -> usize {
+    let probe = 0u8;
+    std::hint::black_box(&probe) as *const u8 as usize
+}
 
 /// The global variables that CRuby defines (`defined?` says so before they are assigned).
 const PREDEFINED_GLOBALS: [&str; 30] = [
@@ -278,6 +286,10 @@ pub struct Vm<'p> {
     /// Why the last call that called `method_missing` did (CRuby keeps it in the execution
     /// context too): what the default one, reached by `super`, raises.
     pub(crate) missing_reason: Missing,
+    /// The native stack where `run_main` started, and how far below it a nested `run` may start
+    /// (0: no limit).  A fiber will have its own (docs/frames.md 8).
+    native_base: usize,
+    native_limit: usize,
     scratch: Vec<Value>,
     pub(crate) out: Box<dyn Write>,
 }
@@ -309,6 +321,8 @@ impl<'p> Vm<'p> {
             raise_sym: intern("raise"),
             missing_sym: intern("method_missing"),
             missing_reason: Missing::NoEntry,
+            native_base: 0,
+            native_limit: 0,
             scratch: Vec::new(),
             out,
         };
@@ -352,6 +366,7 @@ impl<'p> Vm<'p> {
     /// Runs the top level of the script `file`.
     pub fn run_main(&mut self, file: &str) -> std::result::Result<Value, Uncaught> {
         self.file = file.to_string();
+        self.native_base = native_sp();
         let name = self.new_string(file.as_bytes().to_vec());
         self.globals.insert(intern("$0"), name);
         self.globals.insert(intern("$PROGRAM_NAME"), name);
@@ -883,7 +898,7 @@ impl<'p> Vm<'p> {
     /// Pushes a frame, unless there are too many.
     #[inline]
     fn push_frame(&mut self, f: Frame) -> Result<()> {
-        if self.frames.len() > MAX_DEPTH {
+        if self.frames.len() >= MAX_FRAMES {
             return Self::stack_too_deep();
         }
         self.frames.push(f);
@@ -892,7 +907,11 @@ impl<'p> Vm<'p> {
 
     #[cold]
     #[inline(never)]
-    fn stack_too_deep() -> Result<()> { err(ClassId::SYSTEM_STACK_ERROR, "stack level too deep") }
+    fn stack_too_deep<T>() -> Result<T> { err(ClassId::SYSTEM_STACK_ERROR, "stack level too deep") }
+
+    /// Rust calling Ruby nests a `run` on the native stack: a SystemStackError before it runs out
+    /// (`native_limit` bytes below where `run_main` started).
+    pub fn set_native_limit(&mut self, bytes: usize) { self.native_limit = bytes; }
 
     /// `alias new old` in `c`: the method `old` as it is now (a module also finds Object's).
     #[cold]
@@ -1569,6 +1588,10 @@ impl<'p> Vm<'p> {
     /// Runs the frame on top of `frames` (pushed with `ENTRY`) until it returns, and pops it.
     /// The registers of the frames are roots meanwhile.
     fn run(&mut self) -> Result {
+        if self.native_limit != 0 && self.native_base.saturating_sub(native_sp()) > self.native_limit {
+            self.frames.pop();
+            return Self::stack_too_deep();
+        }
         let outer = self.sp;
         let r = self.run_body();
         self.sp = outer;

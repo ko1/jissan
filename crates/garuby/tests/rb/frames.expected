@@ -1,6 +1,9 @@
 3000
 [SystemStackError, "stack level too deep"]
 10
+[SystemStackError, "stack level too deep"]
+[SystemStackError, "stack level too deep"]
+10
 "bottom"
 [ArgumentError, "deep"]
 ["x", 501]

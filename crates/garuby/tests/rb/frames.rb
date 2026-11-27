@@ -12,6 +12,24 @@ rescue SystemStackError => e
 end
 p f(10) # the stack is usable again
 
+# too deep through Rust (a builtin calling the block, and `to_s` in an interpolation, nest a
+# `run` at every level): the same error, not a crash; how deep differs from CRuby
+def nest_times = 1.times { nest_times }
+begin
+  nest_times
+rescue SystemStackError => e
+  p [e.class, e.message]
+end
+class DeepToS
+  def to_s = "#{DeepToS.new}"
+end
+begin
+  "#{DeepToS.new}"
+rescue SystemStackError => e
+  p [e.class, e.message]
+end
+p f(10)
+
 def raise_at(n) = n == 0 ? raise("bottom") : raise_at(n - 1)
 begin
   raise_at(1_000)
