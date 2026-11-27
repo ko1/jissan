@@ -951,7 +951,8 @@ impl<'a> Compiler<'a> {
             Kind::StringNode { unescaped } => Ok(self.string(cx, unescaped)),
             Kind::SourceFileNode { filepath } => Ok(self.string(cx, filepath)),
             Kind::SourceLineNode => Ok(cx.lit(V::fixnum(self.pr.line_of(n.loc.start) as i64).unwrap())),
-            Kind::HashNode { elements } => self.hash_of(cx, elements),
+            // `[a, k: v]`: the keywords of an Array literal are a Hash element.
+            Kind::HashNode { elements } | Kind::KeywordHashNode { elements } => self.hash_of(cx, elements),
             Kind::LambdaNode { locals, parameters, body } => {
                 let id = self.block_func(cx, locals, parameters.as_deref(), body.as_deref())?;
                 let env = cx.env;
