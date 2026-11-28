@@ -129,13 +129,29 @@ fn array(vm: &mut Vm) {
     vm.def(class, "push", -1, push);
     vm.def(class, "append", -1, push);
     vm.def(class, "<<", 1, push);
-    vm.def(class, "pop", 0, |vm, a| {
+    vm.def(class, "pop", -1, |vm, a| {
         let s = vm.recv(&a);
-        Ok(vm.with_array(s, |arr| arr.pop()).unwrap_or(Value::NIL))
+        if a.argc == 0 {
+            return Ok(vm.with_array(s, |arr| arr.pop()).unwrap_or(Value::NIL));
+        }
+        if a.argc > 1 {
+            return wrong_args(a.argc, "0..1");
+        }
+        let n = count_arg(vm, vm.arg(&a, 0))?;
+        let tail = vm.with_array(s, |arr| arr.split_off(arr.len() - n.min(arr.len())));
+        Ok(vm.new_array(tail))
     });
-    vm.def(class, "shift", 0, |vm, a| {
+    vm.def(class, "shift", -1, |vm, a| {
         let s = vm.recv(&a);
-        Ok(vm.with_array(s, |arr| if arr.is_empty() { Value::NIL } else { arr.remove(0) }))
+        if a.argc == 0 {
+            return Ok(vm.with_array(s, |arr| if arr.is_empty() { Value::NIL } else { arr.remove(0) }));
+        }
+        if a.argc > 1 {
+            return wrong_args(a.argc, "0..1");
+        }
+        let n = count_arg(vm, vm.arg(&a, 0))?;
+        let head: Vec<Value> = vm.with_array(s, |arr| arr.drain(..n.min(arr.len())).collect());
+        Ok(vm.new_array(head))
     });
     let unshift: Builtin = |vm, a| {
         let vals: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
@@ -450,6 +466,12 @@ fn array(vm: &mut Vm) {
         }
         Ok(vm.pop_root())
     });
+}
+
+/// The count of `pop(n)` / `shift(n)`: a non-negative Integer.
+fn count_arg(vm: &Vm, v: Value) -> Result<usize> {
+    let n = int(vm, v)?;
+    usize::try_from(n).or_else(|_| err(ClassId::ARGUMENT_ERROR, "negative array size"))
 }
 
 fn wrong_args(given: usize, expected: &str) -> Result { err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {given}, expected {expected})")) }

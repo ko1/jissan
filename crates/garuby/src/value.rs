@@ -17,10 +17,10 @@ impl Default for Value {
 pub struct ClassId(pub u32);
 
 /// The classes that exist at boot: (name, superclass).  `ClassId(i)` is entry `i`.
-pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 47] = [
+pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 48] = [
     ("Object", Some(ClassId::BASIC_OBJECT)),
     ("Class", Some(ClassId::MODULE)),
-    ("Integer", Some(ClassId::OBJECT)),
+    ("Integer", Some(ClassId::NUMERIC)),
     ("NilClass", Some(ClassId::OBJECT)),
     ("TrueClass", Some(ClassId::OBJECT)),
     ("FalseClass", Some(ClassId::OBJECT)),
@@ -54,7 +54,7 @@ pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 47] = [
     ("NoMatchingPatternError", Some(ClassId::STANDARD_ERROR)),
     ("NoMatchingPatternKeyError", Some(ClassId::NO_MATCHING_PATTERN_ERROR)),
     ("<env>", None),
-    ("Float", Some(ClassId::OBJECT)),
+    ("Float", Some(ClassId::NUMERIC)),
     ("FloatDomainError", Some(ClassId::RANGE_ERROR)),
     ("Fiber", Some(ClassId::OBJECT)),
     ("FiberError", Some(ClassId::STANDARD_ERROR)),
@@ -66,6 +66,7 @@ pub const BUILTIN_CLASSES: [(&str, Option<ClassId>); 47] = [
     ("LoadError", Some(ClassId::SCRIPT_ERROR)),
     ("SyntaxError", Some(ClassId::SCRIPT_ERROR)),
     ("BasicObject", None),
+    ("Numeric", Some(ClassId::OBJECT)),
 ];
 
 /// The entries of `BUILTIN_CLASSES` that are modules.
@@ -120,6 +121,7 @@ impl ClassId {
     pub const LOAD_ERROR: ClassId = ClassId(44);
     pub const SYNTAX_ERROR: ClassId = ClassId(45);
     pub const BASIC_OBJECT: ClassId = ClassId(46);
+    pub const NUMERIC: ClassId = ClassId(47);
 }
 
 pub enum Kind {

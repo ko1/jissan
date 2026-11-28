@@ -1,0 +1,23 @@
+1.2
+1.01
+2.68
+3.142
+-3.142
+1
+2
+-3
+12300
+0
+20
+-20
+2
+1.23456
+1.0e+300
+0.1
+100.0
+Float
+Integer
+Integer
+Infinity
+"Infinity"
+"no implicit conversion of String into Integer"
