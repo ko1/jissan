@@ -6,3 +6,5 @@
 range_huge_walk2_1125.rb
 range_minmax.rb
 range_minmax_endless.rb
+# no Thread: Thread.new never runs its block, `n += 1 until done` spins (core-22, 2026-11-29)
+timeslice_busy_main_1123t.rb
