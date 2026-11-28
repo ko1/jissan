@@ -1,0 +1,8 @@
+W<"F:6: warning: already initialized constant X\nF:5: warning: previous definition of X was here\n" {}>
+W<"F:8: warning: already initialized constant A::Y\nF:7: warning: previous definition of Y was here\n" {}>
+W<"F:9: warning: already initialized constant A::Y\nF:8: warning: previous definition of Y was here\n" {}>
+W<"F:10: warning: already initialized constant String\n" {}>
+W<"F:14: warning: already initialized constant X\nF:12: warning: previous definition of X was here\n" {}>
+#<RuntimeError: from warn>
+7
+#<RuntimeError: from warn>

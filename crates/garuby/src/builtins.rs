@@ -1388,7 +1388,7 @@ fn module_const_get(vm: &mut Vm) {
             return err(ClassId::NAME_ERROR, format!("wrong constant name {}", name.name()));
         }
         let v = vm.arg(&a, 1);
-        vm.set_constant(c, name, v);
+        vm.set_constant(c, name, v, a.top())?;
         Ok(v)
     });
     vm.def(ClassId::MODULE, "const_source_location", -1, |vm, a| {

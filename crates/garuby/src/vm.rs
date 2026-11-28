@@ -826,7 +826,8 @@ impl<'p> Vm<'p> {
     /// is nil).
     #[cold]
     #[inline(never)]
-    pub(crate) fn set_constant(&mut self, c: ClassId, name: Sym, v: Value) {
+    pub(crate) fn set_constant(&mut self, c: ClassId, name: Sym, v: Value, top: usize) -> Result<()> {
+        let mut warned = None;
         if self.classes[c.0 as usize].constants.insert(name, v).is_some() && self.global(intern("$VERBOSE")) != Value::NIL {
             self.resolve_anon_name(c);
             let full = if c == ClassId::OBJECT { name.name() } else { format!("{}::{}", self.class_name(c), name.name()) };
@@ -838,10 +839,22 @@ impl<'p> Vm<'p> {
             if let Some(&(file, line)) = self.const_places.get(&(c, name)) {
                 msg += &format!("{}:{line}: warning: previous definition of {} was here\n", self.files[file as usize], name.name());
             }
-            self.out.flush().ok();
-            std::io::stderr().write_all(msg.as_bytes()).ok();
+            warned = Some(msg);
         }
         self.note_const_place(c, name);
+        if let Some(msg) = warned {
+            self.warning_warn(msg, top)?;
+        }
+        Ok(())
+    }
+
+    /// `Warning.warn(msg)`, so a user-defined `Warning.warn` sees it.
+    pub(crate) fn warning_warn(&mut self, msg: String, top: usize) -> Result<()> {
+        let msg = self.new_string(msg.into_bytes());
+        if let Some(w) = self.classes[ClassId::OBJECT.0 as usize].constants.get(&intern("Warning")).copied() {
+            self.send(w, intern("warn"), &[msg], top)?;
+        }
+        Ok(())
     }
 
     /// Where the constant `name` of `c` is set (for the warning above); not in the prelude, whose
@@ -1643,10 +1656,7 @@ impl<'p> Vm<'p> {
                 msg += &format!("{}:{line}: ", self.files[file as usize]);
             }
             msg += &format!("warning: global variable '{}' not initialized\n", name.name());
-            let msg = self.new_string(msg.into_bytes());
-            if let Some(w) = self.classes[ClassId::OBJECT.0 as usize].constants.get(&intern("Warning")).copied() {
-                self.send(w, intern("warn"), &[msg], top)?;
-            }
+            self.warning_warn(msg, top)?;
         }
         Ok(self.global_miss_value(name))
     }
@@ -2702,7 +2712,7 @@ impl<'p> Vm<'p> {
             }
             Op::SetConstant(name, v) => {
                 let c = self.crefs[self.cur().cref as usize].0;
-                self.set_constant(c, name, reg!(v));
+                self.set_constant(c, name, reg!(v), top)?;
                 return Ok(false);
             }
             Op::GetConstantFrom(d, scope, name) => {
@@ -2715,7 +2725,7 @@ impl<'p> Vm<'p> {
             }
             Op::SetConstantIn(scope, name, v) => {
                 let c = self.scope_class(reg!(scope))?;
-                self.set_constant(c, name, reg!(v));
+                self.set_constant(c, name, reg!(v), top)?;
                 return Ok(false);
             }
             Op::GetGlobal(d, name) if name == self.errinfo_sym => (d, self.ec.errinfo),
