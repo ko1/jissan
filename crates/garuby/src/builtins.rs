@@ -278,6 +278,32 @@ fn kernel(vm: &mut Vm) {
         Ok(v)
     });
     vm.def(kernel, "freeze", 0, |vm, a| Ok(vm.recv(&a)));
+    vm.def_private(kernel, "initialize_copy", 1, |vm, a| Ok(vm.recv(&a)));
+    // Plain objects, Strings and Ranges (Array and Hash have their own); no frozen state or singleton class is carried over.
+    let dup: Builtin = |vm, a| {
+        let r = vm.recv(&a);
+        if !r.is_object() {
+            return if matches!(r.kind(), Kind::Class(_)) { err(ClassId::TYPE_ERROR, "dup of a Class or Module is not supported yet") } else { Ok(r) };
+        }
+        let o = vm.heap.get(r);
+        let body = match &o.body {
+            Body::Plain => Body::Plain,
+            Body::String(s) => Body::String(s.clone()),
+            Body::Range(b, e, x) => Body::Range(*b, *e, *x),
+            Body::Float(_) => return Ok(r),
+            _ => return err(ClassId::TYPE_ERROR, format!("can't dup {}", vm.class_name(vm.real_class(o.class)))),
+        };
+        let mut copy = Object::new(vm.real_class(o.class), body);
+        copy.ivars = o.ivars.clone();
+        let copy = vm.alloc(copy);
+        vm.push_root(copy);
+        let r = vm.send(copy, intern("initialize_copy"), &[vm.recv(&a)], a.top());
+        let copy = vm.pop_root();
+        r?;
+        Ok(copy)
+    };
+    vm.def(kernel, "dup", 0, dup);
+    vm.def(kernel, "clone", 0, dup);
     vm.def(kernel, "hash", 0, |vm, a| {
         // Array#hash itself is not the recursion-checked walk: its elements are (CRuby's rb_ary_hash).
         let h = if vm.array(vm.recv(&a)).is_some() { vm.array_hash(vm.recv(&a), a.top())? } else { vm.key_hash(vm.recv(&a), a.top())? };
@@ -881,7 +907,10 @@ fn string(vm: &mut Vm) {
         let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(a)).unwrap()).into_owned();
         Ok(vm.new_string(f(&s).into_bytes()))
     }
-    vm.def(string, "upcase", 0, |vm, a| map(vm, &a, |s| s.to_uppercase()));
+    // Nothing is ever frozen here (Kernel#freeze is a no-op), so both give the receiver back.
+    vm.def(string, "+@", 0, |vm, a| Ok(vm.recv(&a)));
+    vm.def(string, "-@", 0, |vm, a| Ok(vm.recv(&a)));
+    vm.def(string, "upcase", 0,|vm, a| map(vm, &a, |s| s.to_uppercase()));
     vm.def(string, "downcase", 0, |vm, a| map(vm, &a, |s| s.to_lowercase()));
     vm.def(string, "capitalize", 0, |vm, a| {
         map(vm, &a, |s| {
