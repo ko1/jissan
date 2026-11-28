@@ -216,6 +216,19 @@ fn array(vm: &mut Vm) {
         let out = vm.pop_root();
         result.map(|()| out)
     });
+    let map_bang: Builtin = |vm, a| {
+        if a.blk == NO_BLOCK { return sized_enumerator(vm, &a, "map!"); }
+        let mut i = 0;
+        // Elements stay in the receiver (a root) until the block's result replaces them.
+        while let Some(&x) = vm.array(vm.recv(&a)).unwrap().get(i) {
+            let v = vm.yield_block(&a, &[x])?;
+            vm.with_array(vm.recv(&a), |arr| if let Some(slot) = arr.get_mut(i) { *slot = v });
+            i += 1;
+        }
+        Ok(vm.recv(&a))
+    };
+    vm.def(class, "map!", 0, map_bang);
+    vm.def(class, "collect!", 0, map_bang);
     vm.def(class, "to_a", 0, |vm, a| Ok(vm.recv(&a)));
     vm.def(class, "entries", 0, |vm, a| Ok(vm.recv(&a)));
     vm.def(class, "deconstruct", 0, |vm, a| Ok(vm.recv(&a)));
