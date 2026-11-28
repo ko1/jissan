@@ -933,19 +933,8 @@ fn string(vm: &mut Vm) {
         let o = vm.str_arg(&a, 0)?;
         Ok(Value::bool(vm.string_bytes(vm.recv(&a)).unwrap().ends_with(o.as_bytes())))
     });
-    vm.def(string, "[]", 1, |vm, a| {
-        let i = vm.arg(&a, 0);
-        if !i.is_fixnum() {
-            return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("String#[] with {}", operand_name(vm, i)));
-        }
-        let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap()).into_owned();
-        let n = s.chars().count() as i64;
-        let i = if i.as_fixnum() < 0 { i.as_fixnum() + n } else { i.as_fixnum() };
-        match (0..n).contains(&i).then(|| s.chars().nth(i as usize).unwrap()) {
-            Some(c) => Ok(vm.new_string(c.to_string().into_bytes())),
-            None => Ok(Value::NIL),
-        }
-    });
+    vm.def(string, "[]", -1, string_aref);
+    vm.def(string, "slice", -1, string_aref);
     for (name, left, right) in [("ljust", false, true), ("rjust", true, false), ("center", true, true)] {
         let f: Builtin = match (left, right) {
             (false, true) => |vm, a| pad(vm, &a, false, true),
@@ -953,6 +942,46 @@ fn string(vm: &mut Vm) {
             _ => |vm, a| pad(vm, &a, true, true),
         };
         vm.def(string, name, -1, f);
+    }
+}
+
+/// String#[] / slice: (index), (start, length), (range) or (substring); Regexp is not supported yet.
+fn string_aref(vm: &mut Vm, a: Args) -> Result {
+    if a.argc == 0 || a.argc > 2 {
+        return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..2)", a.argc));
+    }
+    let i = vm.arg(&a, 0);
+    let int = |vm: &Vm, v: Value| -> Result<i64> {
+        if v.is_fixnum() { Ok(v.as_fixnum()) } else { err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, v))) }
+    };
+    let text = String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap()).into_owned();
+    let n = text.chars().count() as i64;
+    // The characters [start, start + len), or None (nil).
+    let span: Option<(i64, i64)> = if a.argc == 2 {
+        let (start, len) = (int(vm, i)?, int(vm, vm.arg(&a, 1))?);
+        let start = if start < 0 { start + n } else { start };
+        (len >= 0 && (0..=n).contains(&start)).then(|| (start, len.min(n - start)))
+    } else if let Some(Body::Range(b, e, excl)) = vm.heap_body(i) {
+        let (b, e, excl) = (*b, *e, *excl);
+        let start = if b == Value::NIL { 0 } else { int(vm, b)? };
+        let start = if start < 0 { start + n } else { start };
+        let end = if e == Value::NIL { n } else { int(vm, e)? };
+        let end = if e == Value::NIL { end } else { (if end < 0 { end + n } else { end }) + (!excl) as i64 };
+        (0..=n).contains(&start).then(|| (start, (end.min(n) - start).max(0)))
+    } else if vm.string_bytes(i).is_some() {
+        let o = vm.str_arg(&a, 0)?;
+        return Ok(if text.contains(o.as_str()) { vm.new_string(o.into_bytes()) } else { Value::NIL });
+    } else if i.is_fixnum() {
+        let k = if i.as_fixnum() < 0 { i.as_fixnum() + n } else { i.as_fixnum() };
+        (0..n).contains(&k).then_some((k, 1))
+    } else if matches!(vm.heap_body(i), Some(Body::Regexp(_))) {
+        return err(ClassId::NOT_IMPLEMENTED_ERROR, "String#[] with a Regexp");
+    } else {
+        return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, i)));
+    };
+    match span {
+        Some((s, l)) => Ok(vm.new_string(text.chars().skip(s as usize).take(l as usize).collect::<String>().into_bytes())),
+        None => Ok(Value::NIL),
     }
 }
 
