@@ -406,6 +406,9 @@ pub struct Vm<'p> {
     /// The globals `set_global_checked` has to look at by name; any other is a plain store.
     special_globals: Vec<Sym>,
     scratch: Vec<Value>,
+    /// The module `Warning`, and whether each of its categories is on (`Warning[]`).
+    pub(crate) warning: ClassId,
+    pub(crate) warn_cats: [bool; 4],
     pub(crate) out: Box<dyn Write>,
 }
 
@@ -451,6 +454,8 @@ impl<'p> Vm<'p> {
             backtrace_gvar: intern("$@"),
             special_globals: SPECIAL_GLOBALS.iter().map(|n| intern(n)).chain([crate::compile::errinfo_sym()]).collect(),
             scratch: Vec::new(),
+            warning: ClassId::OBJECT,
+            warn_cats: [false; 4],
             out,
         };
         for (i, &(name, superclass)) in BUILTIN_CLASSES.iter().enumerate() {
@@ -860,11 +865,7 @@ impl<'p> Vm<'p> {
     /// `Warning.warn("file:line: warning: msg\n", category: :deprecated)` when that category is on.
     fn warn_deprecated(&mut self, msg: String, top: usize) -> Result<()> {
         let place = self.here().map_or(String::new(), |(file, line)| format!("{}:{line}: ", self.files[file as usize]));
-        let msg = self.new_string(format!("{place}warning: {msg}\n").into_bytes());
-        if let Some(w) = self.classes[ClassId::OBJECT.0 as usize].constants.get(&intern("Warning")).copied() {
-            self.send(w, intern("__cat_warn"), &[msg, Value::symbol(intern("deprecated"))], top)?;
-        }
-        Ok(())
+        crate::builtins::warning_cat_warn(self, format!("{place}warning: {msg}\n").into_bytes(), Some(crate::builtins::DEPRECATED), top)
     }
 
     /// Where the constant `name` of `c` is set (for the warning above); not in the prelude, whose
