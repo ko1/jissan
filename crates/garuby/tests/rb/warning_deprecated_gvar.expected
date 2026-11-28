@@ -1,0 +1,9 @@
+W<"F:14: warning: non-nil '$/' is deprecated\n" :deprecated>
+W<"F:16: warning: non-nil '$/' is deprecated\n" :deprecated>
+W<"F:17: warning: non-nil '$,' is deprecated\n" :deprecated>
+W<"F:18: warning: non-nil '$;' is deprecated\n" :deprecated>
+W<"F:21: warning: non-nil '$-0' is deprecated\n" :deprecated>
+W<"F:24: warning: non-nil '$-F' is deprecated\n" :deprecated>
+W<"F:27: warning: non-nil '$foo' is deprecated\n" :deprecated>
+#<TypeError: value of $/ must be String>
+nil
