@@ -26,6 +26,7 @@ pub fn define(vm: &mut Vm) {
     string_more(vm);
     module_const_get(vm);
     file_helpers(vm);
+    warning(vm);
     crate::float::define(vm);
     ruby_constants(vm);
 }
@@ -1481,21 +1482,6 @@ fn file_helpers(vm: &mut Vm) {
         let path = vm.bytes_arg(&a, 0)?;
         Ok(vm.new_string(path_extname(path_base(&path)).to_vec()))
     });
-    // Warning.warn's default: the message to the process's stderr.
-    vm.def_private(ClassId::KERNEL, "__warn_write", 1, |vm, a| {
-        let msg = vm.bytes_arg(&a, 0)?;
-        vm.flush_out();
-        std::io::Write::write_all(&mut std::io::stderr(), &msg).ok();
-        Ok(Value::NIL)
-    });
-    // "file:line" of the nth Ruby caller (the prelude's `warn uplevel:`), or nil.
-    vm.def_private(ClassId::KERNEL, "__warn_place", 1, |vm, a| {
-        let n = int_arg(vm, vm.arg(&a, 0))?;
-        match usize::try_from(n).ok().and_then(|n| vm.user_place(n)) {
-            Some(s) => Ok(vm.new_string(s.into_bytes())),
-            None => Ok(Value::NIL),
-        }
-    });
     // The contents, or [errno, message] if the file cannot be read.
     vm.def_private(ClassId::KERNEL, "__file_binread", 1, |vm, a| {
         let path = vm.bytes_arg(&a, 0)?;
@@ -1512,6 +1498,195 @@ fn file_helpers(vm: &mut Vm) {
             }
         }
     });
+}
+
+// --- Warning and Kernel#warn
+
+const WARN_CATEGORIES: [&str; 4] = ["deprecated", "experimental", "performance", "strict_unused_block"];
+const WARN_DEFAULTS: [bool; 4] = [false, true, false, false];
+/// The index of `:deprecated` in the categories.
+pub(crate) const DEPRECATED: usize = 0;
+
+fn warn_category(vm: &Vm, c: Value) -> Result<usize> {
+    let Kind::Symbol(s) = c.kind() else {
+        return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Symbol)", operand_name(vm, c)));
+    };
+    let n = s.name();
+    match WARN_CATEGORIES.iter().position(|&k| k == n) {
+        Some(i) => Ok(i),
+        None => err(ClassId::ARGUMENT_ERROR, format!("unknown category: {n}")),
+    }
+}
+
+/// The number of positional arguments; the keyword arguments (the last one) must be in `known`.
+fn keyword_args(vm: &Vm, a: &Args, known: &[&str]) -> Result<usize> {
+    if !a.kw || a.argc == 0 {
+        return Ok(a.argc);
+    }
+    let argc = a.argc - 1;
+    let unknown: Vec<String> = vm.hash(vm.arg(a, argc)).map(|h| h.pairs().filter(|&(k, _)| !matches!(k.kind(), Kind::Symbol(s) if known.contains(&s.name().as_str()))).map(|(k, _)| inspect_plain(vm, k)).collect()).unwrap_or_default();
+    if !unknown.is_empty() {
+        let s = if unknown.len() > 1 { "s" } else { "" };
+        return err(ClassId::ARGUMENT_ERROR, format!("unknown keyword{s}: {}", unknown.join(", ")));
+    }
+    Ok(argc)
+}
+
+/// The keyword argument `name` (nil if not given), read from the argument registers.
+fn keyword_arg(vm: &Vm, a: &Args, name: &str) -> Value {
+    if !a.kw || a.argc == 0 {
+        return Value::NIL;
+    }
+    let want = Value::symbol(intern(name));
+    vm.hash(vm.arg(a, a.argc - 1)).and_then(|h| h.pairs().find(|&(k, _)| k == want).map(|(_, v)| v)).unwrap_or(Value::NIL)
+}
+
+/// `puts`'s text of `x` appended to `out`.
+fn puts_text(vm: &mut Vm, x: Value, top: usize, out: &mut Vec<u8>) -> Result<()> {
+    if vm.array(x).is_some() {
+        if rec_enter(vm, Rec::Puts, x, Value::NIL) {
+            out.extend_from_slice(b"[...]\n");
+            return Ok(());
+        }
+        vm.push_root(x);
+        let mut i = 0;
+        let r = loop {
+            let arr = vm.ec.roots[vm.ec.roots.len() - 1];
+            let Some(&e) = vm.array(arr).unwrap().get(i) else { break Ok(()) };
+            if let Err(e) = puts_text(vm, e, top, out) {
+                break Err(e);
+            }
+            i += 1;
+        };
+        vm.pop_root();
+        rec_leave(vm);
+        return r;
+    }
+    let s = to_s(vm, x, top)?;
+    let bytes = vm.string_bytes(s).unwrap();
+    out.extend_from_slice(bytes);
+    if !bytes.ends_with(b"\n") {
+        out.push(b'\n');
+    }
+    Ok(())
+}
+
+fn root_top(vm: &Vm) -> Value { vm.ec.roots[vm.ec.roots.len() - 1] }
+
+/// `Warning.warn(text)` (with `category:` if that is on and the program's `warn` takes it).
+pub(crate) fn warning_cat_warn(vm: &mut Vm, text: Vec<u8>, cat: Option<usize>, top: usize) -> Result<()> {
+    if cat.is_some_and(|i| !vm.warn_cats[i]) {
+        return Ok(());
+    }
+    let warn = intern("warn");
+    let w = Value::class(vm.warning);
+    let s = vm.new_string(text);
+    vm.push_root(s);
+    let r = match cat {
+        None => vm.send(w, warn, &[s], top).map(drop),
+        Some(i) => {
+            let h = vm.new_hash();
+            vm.push_root(h);
+            let k = Value::symbol(intern("category"));
+            let r = vm.hash_set(h, k, Value::symbol(intern(WARN_CATEGORIES[i])), top).and_then(|()| {
+                let (s, h) = (vm.ec.roots[vm.ec.roots.len() - 2], root_top(vm));
+                vm.send_kw(w, warn, &[s, h], NO_BLOCK, true, top)
+            });
+            vm.pop_root();
+            match r {
+                // No Method#parameters: a `warn(msg)` of the program takes no category:.
+                Err(e) if vm.subclass_of(e.class, ClassId::ARGUMENT_ERROR) && e.msg == "wrong number of arguments (given 2, expected 1)" => {
+                    let s = root_top(vm);
+                    vm.send(w, warn, &[s], top).map(drop)
+                }
+                r => r.map(drop),
+            }
+        }
+    };
+    vm.pop_root();
+    r
+}
+
+fn warning(vm: &mut Vm) {
+    let w = vm.new_class(ClassId::OBJECT, intern("Warning"), None, true);
+    vm.warning = w;
+    vm.warn_cats = WARN_DEFAULTS;
+    let meta = vm.classes[w.0 as usize].meta.expect("Warning's singleton class");
+    vm.mix_in(meta, w, false).expect("Warning extends itself");
+    vm.def(meta, "categories", 0, |vm, _| {
+        let v = WARN_CATEGORIES.iter().map(|n| Value::symbol(intern(n))).collect();
+        Ok(vm.new_array(v))
+    });
+    vm.def(meta, "[]", 1, |vm, a| {
+        let i = warn_category(vm, vm.arg(&a, 0))?;
+        Ok(Value::bool(vm.warn_cats[i]))
+    });
+    vm.def(meta, "[]=", 2, |vm, a| {
+        let i = warn_category(vm, vm.arg(&a, 0))?;
+        let v = vm.arg(&a, 1);
+        vm.warn_cats[i] = v.truthy();
+        Ok(v)
+    });
+    // The default: the message to the process's stderr.
+    vm.def(w, "warn", -1, |vm, a| {
+        let argc = keyword_args(vm, &a, &["category"])?;
+        if argc != 1 {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {argc}, expected 1)"));
+        }
+        let msg = vm.arg(&a, 0);
+        let Some(bytes) = vm.string_bytes(msg) else {
+            return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected String)", operand_name(vm, msg)));
+        };
+        let bytes = bytes.to_vec();
+        let cat = keyword_arg(vm, &a, "category");
+        if cat.truthy() && !vm.warn_cats[warn_category(vm, cat)?] {
+            return Ok(Value::NIL);
+        }
+        vm.flush_out();
+        std::io::Write::write_all(&mut std::io::stderr(), &bytes).ok();
+        Ok(Value::NIL)
+    });
+    let kernel = ClassId::KERNEL;
+    vm.def_private(kernel, "warn", -1, |vm, a| {
+        let argc = keyword_args(vm, &a, &["uplevel", "category"])?;
+        if argc == 0 || vm.global(intern("$VERBOSE")) == Value::NIL {
+            return Ok(Value::NIL);
+        }
+        let mut out = Vec::new();
+        let mut uplevel = keyword_arg(vm, &a, "uplevel");
+        if uplevel.truthy() {
+            if vm.float_of(uplevel).is_some() {
+                uplevel = vm.send(uplevel, intern("to_i"), &[], a.top())?;
+            }
+            if uplevel.is_fixnum() && uplevel.as_fixnum() < 0 {
+                return err(ClassId::ARGUMENT_ERROR, format!("negative level ({})", uplevel.as_fixnum()));
+            }
+            let n = int_arg(vm, uplevel)?;
+            match usize::try_from(n).ok().and_then(|n| vm.user_place(n)) {
+                Some(p) => out.extend_from_slice(format!("{p}: warning: ").as_bytes()),
+                None => out.extend_from_slice(b"warning: "),
+            }
+        }
+        for i in 0..argc {
+            puts_text(vm, vm.arg(&a, i), a.top(), &mut out)?;
+        }
+        let mut cat = None;
+        let c = keyword_arg(vm, &a, "category");
+        if c.truthy() {
+            let c = match vm.string_bytes(c) {
+                Some(b) => Value::symbol(intern(&String::from_utf8_lossy(b))),
+                None => c,
+            };
+            if !matches!(c.kind(), Kind::Symbol(_)) {
+                return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Symbol", operand_name(vm, c)));
+            }
+            cat = Some(warn_category(vm, c)?);
+        }
+        warning_cat_warn(vm, out, cat, a.top())?;
+        Ok(Value::NIL)
+    });
+    let m = vm.lookup(kernel, intern("warn")).expect("Kernel#warn");
+    vm.module_function(kernel, intern("warn"), m, 0).expect("no hook at boot");
 }
 
 /// The last component of a path without its trailing slashes ("/" for a path of slashes).
