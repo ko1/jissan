@@ -27,6 +27,7 @@ pub fn define(vm: &mut Vm) {
     module_const_get(vm);
     file_helpers(vm);
     warning(vm);
+    gc_module(vm);
     backtrace_location(vm);
     crate::float::define(vm);
     ruby_constants(vm);
@@ -1909,6 +1910,17 @@ pub(crate) fn warning_cat_warn(vm: &mut Vm, text: Vec<u8>, cat: Option<usize>, t
     };
     vm.pop_root();
     r
+}
+
+fn gc_module(vm: &mut Vm) {
+    let gc = vm.new_class(ClassId::OBJECT, intern("GC"), None, true);
+    let meta = vm.classes[gc.0 as usize].meta.expect("GC's singleton class");
+    // The collection runs in the next allocation (collections happen only there, docs/gc.md).
+    vm.def(meta, "start", -1, |vm, _| {
+        vm.heap.request_collection();
+        Ok(Value::NIL)
+    });
+    vm.def(meta, "count", 0, |vm, _| Ok(Value::fixnum(vm.heap.stats().collections as i64).unwrap()));
 }
 
 fn warning(vm: &mut Vm) {

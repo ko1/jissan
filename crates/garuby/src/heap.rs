@@ -246,6 +246,9 @@ impl Heap {
     /// The statistics, the allocation since the last collection included.
     pub fn stats(&self) -> GcStats { GcStats { total_bytes: self.stats.total_bytes + self.bytes_since_gc, ..self.stats } }
 
+    /// Makes the next allocation collect (`GC.start`; the threshold is recomputed by that collection).
+    pub fn request_collection(&mut self) { self.threshold = 0; }
+
     /// Should the next allocation collect?
     #[inline]
     pub fn due(&self) -> bool { self.bytes_since_gc > self.threshold || (self.stress > 0 && self.allocs_since_gc >= self.stress) }
