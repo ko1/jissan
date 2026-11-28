@@ -1472,6 +1472,11 @@ impl<'p> Vm<'p> {
             },
             DefinedType::Gvar => {
                 let e = self.global_entry(name);
+                if e == name {
+                    if let Some(d) = crate::regexp_stub::special_defined(self, e) {
+                        return d;
+                    }
+                }
                 // An alias of a match variable is defined even without a match (CRuby).
                 self.globals.contains_key(&e) || PREDEFINED_GLOBALS.contains(&e.name().as_str()) || (e != name && matches!(e.name().as_bytes(), [b'$', b'&' | b'`' | b'\'' | b'+' | b'1'..=b'9']))
             }

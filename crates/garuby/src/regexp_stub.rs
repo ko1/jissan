@@ -1375,6 +1375,25 @@ fn offset(vm: &mut Vm, a: &Args, end: bool) -> Result {
 
 // ---------------------------------------------------------------- `$~` and the variables made of it
 
+/// `defined?($~)` etc.: `Some(defined)` for a match variable (`$~` always, the others only
+/// when the last match has the group), `None` for any other name.
+pub fn special_defined(vm: &Vm, name: Sym) -> Option<bool> {
+    let n = name.name();
+    let b = n.as_bytes();
+    if b.len() != 2 || b[0] != b'$' || !matches!(b[1], b'~' | b'&' | b'`' | b'\'' | b'+' | b'1'..=b'9') {
+        return None;
+    }
+    if b[1] == b'~' {
+        return Some(true);
+    }
+    let Some(d) = md_of(vm, vm.ec.last_match) else { return Some(false) };
+    Some(match b[1] {
+        b'&' | b'`' | b'\'' => true,
+        b'+' => d.caps.iter().skip(1).any(|c| c.is_some()),
+        k => d.caps.get((k - b'0') as usize).is_some_and(|c| c.is_some()),
+    })
+}
+
 /// The special globals `$~ $& $` $' $+ $1..$9` (from the last match of the running fiber), by
 /// `GetGlobal` when no global has the name.  `None`: not one of them.
 #[cold]
