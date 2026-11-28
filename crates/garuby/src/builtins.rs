@@ -745,6 +745,8 @@ fn integer(vm: &mut Vm) {
     vm.def(int, "even?", 0, |vm, a| Ok(Value::bool(vm.recv(&a).as_fixnum() % 2 == 0)));
     vm.def(int, "odd?", 0, |vm, a| Ok(Value::bool(vm.recv(&a).as_fixnum() % 2 != 0)));
     vm.def(int, "zero?", 0, |vm, a| Ok(Value::bool(vm.recv(&a).as_fixnum() == 0)));
+    vm.def(int, "positive?", 0, |vm, a| Ok(Value::bool(vm.recv(&a).as_fixnum() > 0)));
+    vm.def(int, "negative?", 0, |vm, a| Ok(Value::bool(vm.recv(&a).as_fixnum() < 0)));
     vm.def(int, "to_i", 0, |vm, a| Ok(vm.recv(&a)));
     vm.def(int, "**", 1, |vm, a| {
         let (s, e) = (vm.recv(&a), vm.arg(&a, 0));
@@ -1047,12 +1049,12 @@ fn loc_syms() -> [Sym; 3] { [intern("__path"), intern("__lineno"), intern("__lab
 /// `exc.backtrace_locations`: nil until raised, and nil when `set_backtrace` gave the Strings.
 pub(crate) fn exc_backtrace_locations(vm: &mut Vm, exc: Value) -> Value {
     let cache = intern("__backtrace_locations");
-    if vm.heap.get(exc).ivars.iter().any(|(n, _)| *n == backtrace_sym()) {
-        return Value::NIL;
-    }
     let cached = vm.get_ivar(exc, cache);
     if cached != Value::NIL {
         return cached;
+    }
+    if vm.heap.get(exc).ivars.iter().any(|(n, _)| *n == backtrace_sym()) {
+        return Value::NIL;
     }
     let parts: Vec<(String, u32, String)> = match &vm.heap.get(exc).body {
         Body::Exception(d) if !d.backtrace.is_empty() => d.backtrace.iter().map(|p| vm.place_parts(p)).collect(),
@@ -1216,11 +1218,7 @@ fn backtrace_location(vm: &mut Vm) {
         }
     });
     vm.def(loc, "to_s", 0, |vm, a| {
-        let o = vm.recv(&a);
-        let text = |v: Value| vm.string_bytes(v).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
-        let line = vm.get_ivar(o, loc_syms()[1]).as_fixnum();
-        let at = if line == 0 { String::new() } else { format!("{line}:") };
-        let s = format!("{}:{at}in '{}'", text(vm.get_ivar(o, loc_syms()[0])), text(vm.get_ivar(o, loc_syms()[2])));
+        let s = location_string(vm, vm.recv(&a));
         Ok(vm.new_string(s.into_bytes()))
     });
     vm.def(loc, "inspect", 0, |vm, a| {
@@ -1229,8 +1227,39 @@ fn backtrace_location(vm: &mut Vm) {
     });
 }
 
-/// `exc.set_backtrace(v)`: nil, a String or an Array of Strings.
+fn location_string(vm: &Vm, o: Value) -> String {
+    let text = |v: Value| vm.string_bytes(v).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+    let line = vm.get_ivar(o, loc_syms()[1]).as_fixnum();
+    let at = if line == 0 { String::new() } else { format!("{line}:") };
+    format!("{}:{at}in '{}'", text(vm.get_ivar(o, loc_syms()[0])), text(vm.get_ivar(o, loc_syms()[2])))
+}
+
+fn is_location(vm: &Vm, x: Value) -> bool {
+    vm.heap_body(x).is_some() && vm.heap.get(x).ivars.iter().any(|(n, _)| *n == loc_syms()[1])
+}
+
+/// `exc.set_backtrace(v)`: nil, a String, an Array of Strings or an Array of Locations (then
+/// `backtrace` is their Strings and `backtrace_locations` the Array itself).
 pub(crate) fn exc_set_backtrace(vm: &mut Vm, exc: Value, v: Value) -> Result {
+    let cache = intern("__backtrace_locations");
+    if vm.array(v).is_some_and(|a| !a.is_empty() && a.iter().all(|&x| is_location(vm, x))) {
+        let lines: Vec<String> = vm.array(v).unwrap().iter().map(|&x| location_string(vm, x)).collect();
+        vm.push_root(exc);
+        vm.push_root(v);
+        let arr = vm.new_array(Vec::with_capacity(lines.len()));
+        let ra = vm.push_root(arr);
+        for l in lines {
+            let s = vm.new_string(l.into_bytes());
+            let arr = vm.root(ra);
+            vm.array_mut(arr).push(s);
+        }
+        let arr = vm.pop_root();
+        let v = vm.pop_root();
+        let exc = vm.pop_root();
+        vm.set_ivar(exc, cache, v)?;
+        vm.set_ivar(exc, backtrace_sym(), arr)?;
+        return Ok(arr);
+    }
     let bt = if v == Value::NIL || vm.array(v).is_some_and(|a| a.iter().all(|&x| vm.string_bytes(x).is_some())) {
         v
     } else if vm.string_bytes(v).is_some() {
@@ -1622,6 +1651,16 @@ fn module_const_get(vm: &mut Vm) {
     vm.def(ClassId::MODULE, "public_instance_methods", -1, |vm, a| instance_methods(vm, &a, &[Visibility::Public]));
     vm.def(ClassId::MODULE, "private_instance_methods", -1, |vm, a| instance_methods(vm, &a, &[Visibility::Private]));
     vm.def(ClassId::MODULE, "protected_instance_methods", -1, |vm, a| instance_methods(vm, &a, &[Visibility::Protected]));
+    vm.def(ClassId::KERNEL, "methods", -1, |vm, a| {
+        if a.argc == 1 && !vm.arg(&a, 0).truthy() {
+            let names = singleton_methods(vm, vm.class_of(vm.recv(&a)), true);
+            return Ok(vm.new_array(names.into_iter().map(Value::symbol).collect()));
+        }
+        object_methods(vm, &a, &[Visibility::Public, Visibility::Protected])
+    });
+    vm.def(ClassId::KERNEL, "public_methods", -1, |vm, a| object_methods(vm, &a, &[Visibility::Public]));
+    vm.def(ClassId::KERNEL, "private_methods", -1, |vm, a| object_methods(vm, &a, &[Visibility::Private]));
+    vm.def(ClassId::KERNEL, "protected_methods", -1, |vm, a| object_methods(vm, &a, &[Visibility::Protected]));
 }
 
 /// Module#instance_methods and the others (CRuby's class_instance_method_list): the names of
@@ -1635,10 +1674,30 @@ fn instance_methods(vm: &mut Vm, a: &Args, vis: &[Visibility]) -> Result {
     let Kind::Class(c) = vm.recv(a).kind() else { unreachable!() };
     let inherit = a.argc == 0 || vm.arg(a, 0).truthy();
     let owners = if inherit { vm.ancestor_list(c) } else { vec![c] };
+    Ok(method_list(vm, &owners, vis))
+}
+
+/// Kernel#public_methods and friends: `all` false stops after the object's real class.
+fn object_methods(vm: &mut Vm, a: &Args, vis: &[Visibility]) -> Result {
+    if a.argc > 1 {
+        return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
+    }
+    let c = vm.class_of(vm.recv(a));
+    let mut owners = vm.ancestor_list(c);
+    if a.argc == 1 && !vm.arg(a, 0).truthy() {
+        let real = vm.real_class(c);
+        if let Some(i) = owners.iter().position(|&k| k == real) {
+            owners.truncate(i + 1);
+        }
+    }
+    Ok(method_list(vm, &owners, vis))
+}
+
+fn method_list(vm: &mut Vm, owners: &[ClassId], vis: &[Visibility]) -> Value {
     const REAL: [&str; 5] = ["__send__", "__id__", "__method__", "__dir__", "__callee__"];
     let mut seen: Vec<Sym> = Vec::new();
     let mut out = Vec::new();
-    for k in owners {
+    for &k in owners {
         let mut own: Vec<(Sym, Option<Visibility>)> = vm
             .methods
             .iter()
@@ -1657,7 +1716,7 @@ fn instance_methods(vm: &mut Vm, a: &Args, vis: &[Visibility]) -> Result {
             }
         }
     }
-    Ok(vm.new_array(out))
+    vm.new_array(out)
 }
 
 // --- File.basename, extname, binread: the prelude's File calls these (prelude.rb)

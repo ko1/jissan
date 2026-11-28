@@ -1,0 +1,12 @@
+nil
+[String]
+[Thread::Backtrace::Location]
+true
+true
+true
+["a:1"]
+["exception_set_backtrace_locations.rb:1:in 'Object#pos'", "exception_set_backtrace_locations.rb:5:in '<main>'"]
+nil
+["exception_set_backtrace_locations.rb:1:in 'Object#pos'", "exception_set_backtrace_locations.rb:12:in '<main>'"]
+backtrace must be an Array of String or an Array of Thread::Backtrace::Location
+backtrace must be an Array of String or an Array of Thread::Backtrace::Location
