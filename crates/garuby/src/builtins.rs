@@ -801,7 +801,9 @@ fn string(vm: &mut Vm) {
         let text = string_inspect(vm.string_bytes(vm.recv(&a)).unwrap());
         Ok(vm.new_string(text.into_bytes()))
     });
-    vm.def(string, "to_sym", 0, |vm, a| Ok(Value::symbol(intern(&String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap())))));
+    let to_sym: Builtin = |vm, a| Ok(Value::symbol(intern(&String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap()))));
+    vm.def(string, "to_sym", 0, to_sym);
+    vm.def(string, "intern", 0, to_sym);
     // Kernel#Integer(str): decimal or 0x / 0b / 0o / 0 prefixed, `_` between digits; no Float, no base.
     vm.def_private(ClassId::KERNEL, "Integer", -1, |vm, a| {
         let x = vm.arg(&a, 0);
