@@ -1,0 +1,23 @@
+RuntimeError: a cause=nil
+RuntimeError: inner cause=#<RuntimeError: outer>
+TypeError: tm cause=#<RuntimeError: outer>
+TypeError: obj cause=#<RuntimeError: outer>
+RuntimeError: explicit cause=nil
+RuntimeError: explicit2 cause=#<RuntimeError: given>
+TypeError: exception object expected cause=#<RuntimeError: outer>
+ArgumentError: only cause is given with no arguments cause=#<RuntimeError: outer>
+TypeError: k cause=#<RuntimeError: outer>
+RuntimeError: outer cause=nil
+RuntimeError: outer cause=nil
+nil
+"A"
+true
+nil
+#<RuntimeError: X>
+#<RuntimeError: ens1>
+nil
+"first"
+nil
+"exception object expected"
+TypeError: exception object expected cause=nil
+ArgumentError: only cause is given with no arguments cause=nil
