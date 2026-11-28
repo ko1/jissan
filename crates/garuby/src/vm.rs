@@ -140,6 +140,8 @@ const BMETHOD: u32 = 16;
 /// The bits above: which occurrence of its owner in the ancestors a method frame runs as
 /// (`Vm::super_skip`; 0 but for a module that is there more than once).
 const SUPER_SKIP_SHIFT: u32 = 8;
+// A flag at or above the shift would collide with the skip count.
+const _: () = assert!((ENTRY | IS_HOME | PUSHED | BUILTIN | BMETHOD) < 1 << SUPER_SKIP_SHIFT);
 const NO_FUNC: FuncId = FuncId(u32::MAX);
 /// In the tag of a `break` from `Op::Break`: `unwind` has not found where it goes yet
 /// (`Vm::resolve_break`).
