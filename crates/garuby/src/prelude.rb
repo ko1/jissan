@@ -200,16 +200,16 @@ module Enumerable
     memo
   end
 
-  def find
+  def find(ifnone = nil)
     return __enum(:find, nil) unless block_given?
     each { |x| return x if yield(x) }
-    nil
+    ifnone&.call
   end
 
-  def detect
+  def detect(ifnone = nil)
     return __enum(:detect, nil) unless block_given?
     each { |x| return x if yield(x) }
-    nil
+    ifnone&.call
   end
 
   def find_index(*args)
@@ -317,7 +317,8 @@ module Enumerable
     a
   end
 
-  def min
+  def min(n = nil)
+    return (block_given? ? sort { |a, b| yield(a, b) } : sort).first(n) if n
     m = nil
     first = true
     each do |x|
@@ -331,7 +332,8 @@ module Enumerable
     m
   end
 
-  def max
+  def max(n = nil)
+    return (block_given? ? sort { |a, b| yield(b, a) } : sort { |a, b| b <=> a }).first(n) if n
     m = nil
     first = true
     each do |x|
@@ -345,8 +347,9 @@ module Enumerable
     m
   end
 
-  def min_by
+  def min_by(n = nil)
     return __enum(:min_by, :size) unless block_given?
+    return sort_by { |x| yield(x) }.first(n) if n
     m = nil
     mk = nil
     first = true
@@ -361,8 +364,9 @@ module Enumerable
     m
   end
 
-  def max_by
+  def max_by(n = nil)
     return __enum(:max_by, :size) unless block_given?
+    return sort_by { |x| yield(x) }.reverse.first(n) if n
     m = nil
     mk = nil
     first = true
@@ -473,8 +477,7 @@ module Enumerable
     h
   end
 
-  def tally
-    h = {}
+  def tally(h = {})
     each { |x| h[x] = h.fetch(x, 0) + 1 }
     h
   end
@@ -665,10 +668,10 @@ class Hash
     to_a.max_by { |pair| yield(pair[0], pair[1]) }
   end
 
-  def find
+  def find(ifnone = nil)
     return __enum(:find, nil) unless block_given?
     each { |k, v| return [k, v] if yield(k, v) }
-    nil
+    ifnone&.call
   end
 
   def each_with_index
