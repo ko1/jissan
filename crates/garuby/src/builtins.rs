@@ -27,6 +27,7 @@ pub fn define(vm: &mut Vm) {
     module_const_get(vm);
     file_helpers(vm);
     warning(vm);
+    backtrace_location(vm);
     crate::float::define(vm);
     ruby_constants(vm);
 }
@@ -979,6 +980,7 @@ fn exception(vm: &mut Vm) {
     });
     // nil until it is raised.  Made anew each call (CRuby keeps the Array), unless `set_backtrace` gave one.
     vm.def(exc, "backtrace", 0, |vm, a| Ok(exc_backtrace(vm, vm.recv(&a))));
+    vm.def(exc, "backtrace_locations", 0, |vm, a| Ok(exc_backtrace_locations(vm, vm.recv(&a))));
     vm.def(exc, "cause", 0, |vm, a| Ok(vm.get_ivar(vm.recv(&a), cause_sym())));
     vm.def(exc, "set_backtrace", 1, |vm, a| exc_set_backtrace(vm, vm.recv(&a), vm.arg(&a, 0)));
 }
@@ -1037,6 +1039,194 @@ pub(crate) fn exc_backtrace(vm: &mut Vm, exc: Value) -> Value {
         vm.array_mut(arr).push(s);
     }
     vm.pop_root()
+}
+
+/// The hidden ivars (no `@`) of a `Thread::Backtrace::Location`, and of the Array an exception caches.
+fn loc_syms() -> [Sym; 3] { [intern("__path"), intern("__lineno"), intern("__label")] }
+
+/// `exc.backtrace_locations`: nil until raised, and nil when `set_backtrace` gave the Strings.
+pub(crate) fn exc_backtrace_locations(vm: &mut Vm, exc: Value) -> Value {
+    let cache = intern("__backtrace_locations");
+    if vm.heap.get(exc).ivars.iter().any(|(n, _)| *n == backtrace_sym()) {
+        return Value::NIL;
+    }
+    let cached = vm.get_ivar(exc, cache);
+    if cached != Value::NIL {
+        return cached;
+    }
+    let parts: Vec<(String, u32, String)> = match &vm.heap.get(exc).body {
+        Body::Exception(d) if !d.backtrace.is_empty() => d.backtrace.iter().map(|p| vm.place_parts(p)).collect(),
+        _ => return Value::NIL,
+    };
+    vm.push_root(exc);
+    let arr = new_locations(vm, parts);
+    let exc = vm.pop_root();
+    if arr != Value::NIL {
+        let _ = vm.set_ivar(exc, cache, arr);
+    }
+    arr
+}
+
+/// An Array of `Thread::Backtrace::Location` for (file, line, label).
+fn new_locations(vm: &mut Vm, parts: Vec<(String, u32, String)>) -> Value {
+    let find = |vm: &Vm, under: ClassId, n: &str| match vm.classes[under.0 as usize].constants.get(&intern(n)).map(|v| v.kind()) {
+        Some(Kind::Class(c)) => Some(c),
+        _ => None,
+    };
+    let Some(class) = find(vm, ClassId::OBJECT, "Thread").and_then(|t| find(vm, t, "Backtrace")).and_then(|b| find(vm, b, "Location")) else {
+        return Value::NIL;
+    };
+    let [path_s, lineno_s, label_s] = loc_syms();
+    let arr = vm.new_array(Vec::with_capacity(parts.len()));
+    let ra = vm.push_root(arr);
+    for (file, line, label) in parts {
+        let obj = vm.alloc(Object::new(class, Body::Plain));
+        let ro = vm.push_root(obj);
+        for (sym, text) in [(path_s, file), (label_s, label)] {
+            let s = vm.new_string(text.into_bytes());
+            let obj = vm.root(ro);
+            let _ = vm.set_ivar(obj, sym, s);
+        }
+        let obj = vm.root(ro);
+        let _ = vm.set_ivar(obj, lineno_s, Value::fixnum(line as i64).unwrap());
+        let obj = vm.pop_root();
+        let arr = vm.root(ra);
+        vm.array_mut(arr).push(obj);
+    }
+    vm.pop_root()
+}
+
+/// The (start, count) of `caller(start = 1, length = nil)` / `caller(range)` over `n` frames; None: nil.
+fn caller_range(vm: &Vm, a: &Args, n: usize) -> std::result::Result<Option<(usize, usize)>, String> {
+    let n = n as i64;
+    let first = if a.argc > 0 { vm.arg(a, 0) } else { Value::fixnum(1).unwrap() };
+    let (start, len) = if let Some(Body::Range(b, e, excl)) = vm.heap_body(first) {
+        if a.argc > 1 {
+            return Err("wrong number of arguments (given 2, expected 0..1)".into());
+        }
+        let b = if *b == Value::NIL { 0 } else if b.is_fixnum() { b.as_fixnum() } else { return Err("no implicit conversion into Integer".into()) };
+        if b < 0 {
+            return Err(format!("negative level ({b})"));
+        }
+        let excl = *excl && *e != Value::NIL;
+        let mut e = if *e == Value::NIL { -1 } else if e.is_fixnum() { e.as_fixnum() } else { return Err("no implicit conversion into Integer".into()) };
+        if e < 0 {
+            e += n;
+        }
+        if excl {
+            e -= 1;
+        }
+        (b, (e - b + 1).max(0))
+    } else {
+        if !first.is_fixnum() {
+            return Err("no implicit conversion into Integer".into());
+        }
+        let s = first.as_fixnum();
+        if s < 0 {
+            return Err(format!("negative level ({s})"));
+        }
+        let l = if a.argc > 1 && vm.arg(a, 1) != Value::NIL {
+            let l = vm.arg(a, 1);
+            if !l.is_fixnum() {
+                return Err("no implicit conversion into Integer".into());
+            }
+            if l.as_fixnum() < 0 {
+                return Err(format!("negative size ({})", l.as_fixnum()));
+            }
+            l.as_fixnum()
+        } else {
+            i64::MAX
+        };
+        (s, l)
+    };
+    if start > n {
+        return Ok(None);
+    }
+    Ok(Some((start as usize, len.min(n - start) as usize)))
+}
+
+/// `caller` / `caller_locations`: the frames of the calling code, `locations` or Strings.
+fn caller(vm: &mut Vm, a: &Args, locations: bool) -> Result {
+    let places = vm.frame_places(true);
+    match caller_range(vm, a, places.len()) {
+        Err(m) => err(ClassId::ARGUMENT_ERROR, m),
+        Ok(None) => Ok(Value::NIL),
+        Ok(Some((start, count))) => {
+            let chosen = &places[start..start + count];
+            if locations {
+                let parts = chosen.iter().map(|p| vm.place_parts(p)).collect();
+                return Ok(new_locations(vm, parts));
+            }
+            let lines: Vec<String> = chosen.iter().map(|p| vm.place_string(p)).collect();
+            let arr = vm.new_array(Vec::with_capacity(lines.len()));
+            let r = vm.push_root(arr);
+            for l in lines {
+                let s = vm.new_string(l.into_bytes());
+                let arr = vm.root(r);
+                vm.array_mut(arr).push(s);
+            }
+            Ok(vm.pop_root())
+        }
+    }
+}
+
+/// `label` without its `block in ` prefix and its class (`block in Object#foo` -> `foo`).
+fn base_label(label: &str) -> &str {
+    let mut s = label;
+    while let Some(rest) = s.strip_prefix("block in ") {
+        s = rest;
+    }
+    if let Some(rest) = s.strip_prefix("block (") {
+        if let Some((_, rest)) = rest.split_once(" levels) in ") {
+            s = rest;
+        }
+    }
+    if s.starts_with('<') {
+        return s;
+    }
+    // An anonymous class's name has a `#` in it: look past its `>`.
+    let from = if s.starts_with("#<") { s.find('>').unwrap_or(0) } else { 0 };
+    match s[from..].find(['#', '.']) {
+        Some(i) => &s[from + i + 1..],
+        None => s,
+    }
+}
+
+/// `Thread::Backtrace::Location`: made only by `backtrace_locations`.
+fn backtrace_location(vm: &mut Vm) {
+    let thread = vm.new_class(ClassId::OBJECT, intern("Thread"), Some(ClassId::OBJECT), false);
+    let bt = vm.new_class(thread, intern("Backtrace"), Some(ClassId::OBJECT), false);
+    let loc = vm.new_class(bt, intern("Location"), Some(ClassId::OBJECT), false);
+    let meta = vm.classes[loc.0 as usize].meta.expect("Location's singleton class");
+    vm.set_method(meta, intern("new"), Method::Undef, Visibility::Public);
+    vm.def_private(ClassId::KERNEL, "caller", -1, |vm, a| caller(vm, &a, false));
+    vm.def_private(ClassId::KERNEL, "caller_locations", -1, |vm, a| caller(vm, &a, true));
+    vm.def(loc, "path", 0, |vm, a| Ok(vm.get_ivar(vm.recv(&a), loc_syms()[0])));
+    vm.def(loc, "lineno", 0, |vm, a| Ok(vm.get_ivar(vm.recv(&a), loc_syms()[1])));
+    vm.def(loc, "label", 0, |vm, a| Ok(vm.get_ivar(vm.recv(&a), loc_syms()[2])));
+    vm.def(loc, "base_label", 0, |vm, a| {
+        let l = vm.string_bytes(vm.get_ivar(vm.recv(&a), loc_syms()[2])).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+        Ok(vm.new_string(base_label(&l).as_bytes().to_vec()))
+    });
+    vm.def(loc, "absolute_path", 0, |vm, a| {
+        let p = vm.string_bytes(vm.get_ivar(vm.recv(&a), loc_syms()[0])).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+        match std::fs::canonicalize(&p) {
+            Ok(r) => Ok(vm.new_string(r.to_string_lossy().into_owned().into_bytes())),
+            Err(_) => Ok(Value::NIL),
+        }
+    });
+    vm.def(loc, "to_s", 0, |vm, a| {
+        let o = vm.recv(&a);
+        let text = |v: Value| vm.string_bytes(v).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+        let line = vm.get_ivar(o, loc_syms()[1]).as_fixnum();
+        let at = if line == 0 { String::new() } else { format!("{line}:") };
+        let s = format!("{}:{at}in '{}'", text(vm.get_ivar(o, loc_syms()[0])), text(vm.get_ivar(o, loc_syms()[2])));
+        Ok(vm.new_string(s.into_bytes()))
+    });
+    vm.def(loc, "inspect", 0, |vm, a| {
+        let s = vm.send(vm.recv(&a), intern("to_s"), &[], a.top())?;
+        vm.send(s, intern("inspect"), &[], a.top())
+    });
 }
 
 /// `exc.set_backtrace(v)`: nil, a String or an Array of Strings.

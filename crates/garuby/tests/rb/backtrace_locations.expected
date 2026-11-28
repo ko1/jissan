@@ -1,0 +1,22 @@
+nil
+Array
+4
+Thread::Backtrace::Location
+[["backtrace_locations.rb", 2, "block in C#boom", "boom", "backtrace_locations.rb", "backtrace_locations.rb:2:in 'block in C#boom'"], ["backtrace_locations.rb", 2, "Array#each", "each", "backtrace_locations.rb", "backtrace_locations.rb:2:in 'Array#each'"], ["backtrace_locations.rb", 2, "C#boom", "boom", "backtrace_locations.rb", "backtrace_locations.rb:2:in 'C#boom'"], ["backtrace_locations.rb", 12, "<main>", "<main>", "backtrace_locations.rb", "backtrace_locations.rb:12:in '<main>'"]]
+true
+true
+true
+["C.s", "M.m", "<main>"]
+["s", "m", "<main>"]
+["block in <class:D>", "<main>"]
+["<class:C>", "<main>"]
+[[23, "Kernel#Integer"], [23, "<main>"]]
+nil
+["a:1"]
+false
+[Thread::Backtrace::Location, Object]
+[2, 2, 2, 12]
+[[["backtrace_locations.rb", 32, "Object#b", "b", "backtrace_locations.rb", "backtrace_locations.rb:32:in 'Object#b'"], ["backtrace_locations.rb", 31, "Object#a", "a", "backtrace_locations.rb", "backtrace_locations.rb:31:in 'Object#a'"], ["backtrace_locations.rb", 34, "<main>", "<main>", "backtrace_locations.rb", "backtrace_locations.rb:34:in '<main>'"]], ["Object#a"], ["Object#a", "<main>"], [], nil, ["backtrace_locations.rb:33:in 'Object#b'", "backtrace_locations.rb:31:in 'Object#a'", "backtrace_locations.rb:34:in '<main>'"], ["backtrace_locations.rb:31:in 'Object#a'"], ["backtrace_locations.rb:34:in '<main>'"]]
+[["block in <main>", "Array#map", "<main>"]]
+"negative level (-1)"
+"negative size (-1)"
