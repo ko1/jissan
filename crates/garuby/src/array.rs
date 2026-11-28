@@ -33,6 +33,9 @@ fn index(i: i64, len: usize) -> Option<usize> {
     (0..len as i64).contains(&i).then_some(i as usize)
 }
 
+/// Largest element count a builtin materializes at once (above it: ArgumentError, not an allocator abort).
+pub(crate) const MAX_ALLOC_ELEMS: i64 = 1 << 32;
+
 fn array(vm: &mut Vm) {
     let class = ClassId::ARRAY;
     vm.def(class, "initialize", -1, |vm, a| {
@@ -49,6 +52,10 @@ fn array(vm: &mut Vm) {
                 }
             }
         } else {
+            // CRuby raises NoMemoryError here (not defined in garuby); don't abort in the allocator
+            if n > MAX_ALLOC_ELEMS {
+                return err(ClassId::ARGUMENT_ERROR, "array size too big");
+            }
             let fill = if a.argc > 1 { vm.arg(&a, 1) } else { Value::NIL };
             let s = vm.recv(&a);
             vm.with_array(s, |arr| *arr = vec![fill; n as usize]);
@@ -417,6 +424,13 @@ fn array(vm: &mut Vm) {
         Ok(vm.new_array(out))
     });
     vm.def(class, "sort", 0, |vm, a| sort(vm, &a, false));
+    // Enumerable#min/max/min_by/max_by(n) call this on `to_a`: (n, dir, by)
+    vm.def(class, "__nbest", 3, |vm, a| {
+        let n = int(vm, vm.arg(&a, 0))?;
+        let dir = if int(vm, vm.arg(&a, 1))? < 0 { -1 } else { 1 };
+        let by = vm.arg(&a, 2).truthy();
+        nbest(vm, &a, Src::Array, n, dir, by)
+    });
     vm.def(class, "sort!", 0, |vm, a| sort(vm, &a, true));
     vm.def(class, "transpose", 0, |vm, a| {
         let rows: Vec<Vec<Value>> = elems(vm, &a).into_iter().map(|r| vm.array(r).cloned().unwrap_or_default()).collect();
@@ -857,6 +871,229 @@ fn merge_sort(vm: &mut Vm, a: &Args, root: usize, v: &mut [usize], buf: &mut [us
     Ok(())
 }
 
+/// Where the n-best loop reads its elements: the receiver Array, or an Integer range (lo, hi inclusive).
+#[derive(Clone, Copy)]
+enum Src {
+    Array,
+    Range(i64, i64),
+}
+
+fn src_get(vm: &Vm, a: &Args, s: Src, i: usize) -> Option<Value> {
+    match s {
+        Src::Array => vm.array(vm.recv(a)).and_then(|v| v.get(i).copied()),
+        Src::Range(lo, hi) => {
+            let x = lo.checked_add(i as i64)?;
+            (x <= hi).then(|| Value::fixnum(x).unwrap())
+        }
+    }
+}
+
+/// A comparator block's result as an Ordering (nil and non-numbers raise).
+fn blk_ord(vm: &Vm, r: Value, x: Value, y: Value) -> Result<Ordering> {
+    if r.is_fixnum() {
+        return Ok(r.as_fixnum().cmp(&0));
+    }
+    if let Some(o) = vm.float_of(r).and_then(|f| f.partial_cmp(&0.0)) {
+        return Ok(o);
+    }
+    if r == Value::NIL {
+        let ys = if y.is_fixnum() { y.as_fixnum().to_string() } else { crate::builtins::operand_name(vm, y) };
+        return err(ClassId::ARGUMENT_ERROR, format!("comparison of {} with {ys} failed: comparator returned nil", crate::builtins::operand_name(vm, x)));
+    }
+    err(ClassId::ARGUMENT_ERROR, "comparison failed (the block did not return an Integer)")
+}
+
+/// Compare two candidates (the keys when `by`): with the block as comparator, or by `<=>`.
+fn nb_cmp(vm: &mut Vm, a: &Args, by: bool, x: Value, y: Value) -> Result<Ordering> {
+    if !by && a.blk != NO_BLOCK {
+        let r = vm.yield_block(a, &[x, y])?;
+        return blk_ord(vm, r, x, y);
+    }
+    compare(vm, x, y, a.top())
+}
+
+/// The rooted buffer (root `r`) holds the candidates, `s` slots each (key, value when `by`).
+fn nb_at(vm: &Vm, r: usize, i: usize) -> Value { vm.array(vm.root(r)).unwrap()[i] }
+
+fn nb_msort(vm: &mut Vm, a: &Args, r: usize, by: bool, dir: i32, v: &mut [usize], buf: &mut [usize]) -> Result<()> {
+    let n = v.len();
+    if n < 2 {
+        return Ok(());
+    }
+    let s = 1 + by as usize;
+    let mid = n / 2;
+    nb_msort(vm, a, r, by, dir, &mut v[..mid], &mut buf[..mid])?;
+    nb_msort(vm, a, r, by, dir, &mut v[mid..], &mut buf[mid..])?;
+    let (mut i, mut j, mut k) = (0, mid, 0);
+    while i < mid && j < n {
+        let (x, y) = (nb_at(vm, r, v[i] * s), nb_at(vm, r, v[j] * s));
+        let mut c = nb_cmp(vm, a, by, x, y)?;
+        if dir < 0 {
+            c = c.reverse();
+        }
+        if c == Ordering::Greater {
+            buf[k] = v[j];
+            j += 1;
+        } else {
+            buf[k] = v[i];
+            i += 1;
+        }
+        k += 1;
+    }
+    buf[k..k + mid - i].copy_from_slice(&v[i..mid]);
+    let k = k + mid - i;
+    buf[k..k + n - j].copy_from_slice(&v[j..n]);
+    v.copy_from_slice(&buf[..n]);
+    Ok(())
+}
+
+/// Sort the buffer's candidates (smallest first; largest first when `dir` < 0) and keep `n`.
+fn nb_trim(vm: &mut Vm, a: &Args, r: usize, by: bool, dir: i32, n: usize) -> Result<()> {
+    let s = 1 + by as usize;
+    let cnt = vm.array(vm.root(r)).unwrap().len() / s;
+    let mut order: Vec<usize> = (0..cnt).collect();
+    let mut tmp = vec![0; cnt];
+    nb_msort(vm, a, r, by, dir, &mut order, &mut tmp)?;
+    let sorted: Vec<Value> = {
+        let src = vm.array(vm.root(r)).unwrap();
+        order.iter().take(n).flat_map(|&i| (0..s).map(move |k| (i, k))).map(|(i, k)| src[i * s + k]).collect()
+    };
+    let buf = vm.root(r);
+    vm.with_array(buf, |b| *b = sorted);
+    Ok(())
+}
+
+/// The n best of a source without sorting all of it: candidates collect in a rooted Array, and once
+/// 4n are there they are sorted and cut to n, which then gives a threshold that rejects most later ones.
+fn nb_loop(vm: &mut Vm, a: &Args, src: Src, n: usize, dir: i32, by: bool, r: usize) -> Result<()> {
+    let s = 1 + by as usize;
+    let lim = if n < 2 { 8 } else { n.saturating_mul(4) };
+    let mut full = false;
+    let mut i = 0;
+    while let Some(x) = src_get(vm, a, src, i) {
+        i += 1;
+        let key = if by { vm.yield_block(a, &[x])? } else { x };
+        // the block ran: read the element again; the key goes into the buffer before any further call
+        let Some(x) = src_get(vm, a, src, i - 1) else { break };
+        let buf = vm.root(r);
+        vm.with_array(buf, |b| {
+            if by {
+                b.push(key);
+            }
+            b.push(x);
+        });
+        let len = vm.array(vm.root(r)).unwrap().len();
+        if full {
+            let (cx, thr) = (nb_at(vm, r, len - s), nb_at(vm, r, (n - 1) * s));
+            let mut c = nb_cmp(vm, a, by, cx, thr)?;
+            if dir < 0 {
+                c = c.reverse();
+            }
+            if c != Ordering::Less {
+                let buf = vm.root(r);
+                vm.with_array(buf, |b| b.truncate(len - s));
+                continue;
+            }
+        }
+        if len / s >= lim {
+            nb_trim(vm, a, r, by, dir, n)?;
+            full = true;
+        }
+    }
+    nb_trim(vm, a, r, by, dir, n)
+}
+
+fn nbest(vm: &mut Vm, a: &Args, src: Src, n: i64, dir: i32, by: bool) -> Result {
+    if n < 0 {
+        return err(ClassId::ARGUMENT_ERROR, format!("negative size ({n})"));
+    }
+    if n == 0 {
+        return Ok(vm.new_array(vec![]));
+    }
+    let buf = vm.new_array(vec![]);
+    let r = vm.push_root(buf);
+    let res = nb_loop(vm, a, src, n as usize, dir, by, r);
+    let buf = vm.pop_root();
+    res?;
+    let s = 1 + by as usize;
+    let out: Vec<Value> = vm.array(buf).unwrap().iter().skip(s - 1).step_by(s).copied().collect();
+    Ok(vm.new_array(out))
+}
+
+/// Range#min / #max: endless and beginless ranges raise as CRuby's do; a block or n iterates the Integers.
+fn range_minmax(vm: &mut Vm, a: &Args, is_max: bool) -> Result {
+    let (b, e, excl) = range_parts(vm, vm.recv(a));
+    let has_blk = a.blk != NO_BLOCK;
+    let top = a.top();
+    let generic = if is_max {
+        if e == Value::NIL {
+            return err(ClassId::RANGE_ERROR, "cannot get the maximum of endless range");
+        }
+        let g = has_blk || a.argc > 0 || (excl && !(e.is_fixnum() || vm.float_of(e).is_some()));
+        if g && has_blk && b == Value::NIL {
+            return err(ClassId::RANGE_ERROR, "cannot get the maximum of beginless range with custom comparison method");
+        }
+        g
+    } else {
+        if b == Value::NIL {
+            return err(ClassId::RANGE_ERROR, "cannot get the minimum of beginless range");
+        }
+        if has_blk && e == Value::NIL {
+            return err(ClassId::RANGE_ERROR, "cannot get the minimum of endless range with custom comparison method");
+        }
+        if !has_blk && a.argc > 0 {
+            let n = vm.arg(a, 0);
+            let recv = vm.recv(a);
+            return vm.send(recv, intern("first"), &[n], top);
+        }
+        has_blk
+    };
+    if !generic {
+        if !is_max {
+            let c = if e == Value::NIL { Ordering::Less } else { compare(vm, b, e, top)? };
+            return Ok(if c == Ordering::Greater || (c == Ordering::Equal && excl) { Value::NIL } else { b });
+        }
+        let c = if b == Value::NIL { Ordering::Less } else { compare(vm, b, e, top)? };
+        if c == Ordering::Greater {
+            return Ok(Value::NIL);
+        }
+        if !excl {
+            return Ok(e);
+        }
+        if !e.is_fixnum() {
+            return err(ClassId::TYPE_ERROR, "cannot exclude non Integer end value");
+        }
+        if c == Ordering::Equal {
+            return Ok(Value::NIL);
+        }
+        if !b.is_fixnum() {
+            return err(ClassId::TYPE_ERROR, "cannot exclude end value with non Integer begin value");
+        }
+        return Ok(Value::fixnum(e.as_fixnum() - 1).unwrap());
+    }
+    if !(b.is_fixnum() && e.is_fixnum()) {
+        return err(ClassId::TYPE_ERROR, format!("can't iterate from {}", crate::builtins::operand_name(vm, b)));
+    }
+    let (lo, hi) = (b.as_fixnum(), e.as_fixnum() - excl as i64);
+    if a.argc > 0 {
+        let n = int(vm, vm.arg(a, 0))?;
+        return nbest(vm, a, Src::Range(lo, hi), n, if is_max { -1 } else { 1 }, false);
+    }
+    if lo > hi {
+        return Ok(Value::NIL);
+    }
+    let mut best = lo;
+    for x in lo + 1..=hi {
+        let (xv, bv) = (Value::fixnum(x).unwrap(), Value::fixnum(best).unwrap());
+        let r = vm.yield_block(a, &[xv, bv])?;
+        let o = blk_ord(vm, r, xv, bv)?;
+        if o == if is_max { Ordering::Greater } else { Ordering::Less } {
+            best = x;
+        }
+    }
+    Ok(Value::fixnum(best).unwrap())
+}
+
 /// The Enumerator of `name` without a block, whose size is the receiver's.
 fn sized_enumerator(vm: &mut Vm, a: &Args, name: &str) -> Result { crate::builtins::enumerator(vm, a, name, Value::symbol(intern("size"))) }
 
@@ -888,9 +1125,23 @@ fn range(vm: &mut Vm) {
     });
     let first: Builtin = |vm, a| {
         if a.argc == 1 {
-            let n = int(vm, vm.arg(&a, 0))?.max(0) as usize;
+            let n = int(vm, vm.arg(&a, 0))?;
+            if n < 0 {
+                return err(ClassId::ARGUMENT_ERROR, "negative array size (or size too big)");
+            }
+            let (b, e, excl) = range_parts(vm, vm.recv(&a));
+            if b.is_fixnum() && (e.is_fixnum() || e == Value::NIL) {
+                // only the first n: a huge range must not be materialized
+                let hi = if e == Value::NIL { i64::MAX } else { e.as_fixnum() - excl as i64 };
+                let cnt = hi.saturating_sub(b.as_fixnum()).saturating_add(1).clamp(0, n);
+                if cnt >= MAX_ALLOC_ELEMS {
+                    return err(ClassId::ARGUMENT_ERROR, "array size too big");
+                }
+                let v = (0..cnt).map(|k| Value::fixnum(b.as_fixnum() + k).unwrap()).collect();
+                return Ok(vm.new_array(v));
+            }
             let all = vm.range_to_vec(vm.recv(&a))?;
-            return Ok(vm.new_array(all.into_iter().take(n).collect()));
+            return Ok(vm.new_array(all.into_iter().take(n as usize).collect()));
         }
         Ok(range_parts(vm, vm.recv(&a)).0)
     };
@@ -899,12 +1150,27 @@ fn range(vm: &mut Vm) {
     vm.def(class, "end", 0, |vm, a| Ok(range_parts(vm, vm.recv(&a)).1));
     vm.def(class, "last", -1, |vm, a| {
         if a.argc == 1 {
-            let n = int(vm, vm.arg(&a, 0))?.max(0) as usize;
+            let n = int(vm, vm.arg(&a, 0))?;
+            if n < 0 {
+                return err(ClassId::ARGUMENT_ERROR, "negative array size");
+            }
+            let (b, e, excl) = range_parts(vm, vm.recv(&a));
+            if b.is_fixnum() && e.is_fixnum() {
+                let hi = e.as_fixnum() - excl as i64;
+                let cnt = (hi - b.as_fixnum() + 1).clamp(0, n);
+                if cnt >= MAX_ALLOC_ELEMS {
+                    return err(ClassId::ARGUMENT_ERROR, "array size too big");
+                }
+                let v = (0..cnt).map(|k| Value::fixnum(hi - cnt + 1 + k).unwrap()).collect();
+                return Ok(vm.new_array(v));
+            }
             let all = vm.range_to_vec(vm.recv(&a))?;
-            return Ok(vm.new_array(all[all.len().saturating_sub(n)..].to_vec()));
+            return Ok(vm.new_array(all[all.len().saturating_sub(n as usize)..].to_vec()));
         }
         Ok(range_parts(vm, vm.recv(&a)).1)
     });
+    vm.def(class, "min", -1, |vm, a| range_minmax(vm, &a, false));
+    vm.def(class, "max", -1, |vm, a| range_minmax(vm, &a, true));
     vm.def(class, "exclude_end?", 0, |vm, a| Ok(Value::bool(range_parts(vm, vm.recv(&a)).2)));
     vm.def(class, "each", 0, |vm, a| {
         if a.blk == NO_BLOCK { return sized_enumerator(vm, &a, "each"); }

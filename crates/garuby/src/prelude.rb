@@ -318,7 +318,7 @@ module Enumerable
   end
 
   def min(n = nil, &b)
-    return sort(&b).first(n) if n
+    return to_a.__nbest(n, 1, false, &b) if n
     m = nil
     first = true
     each do |x|
@@ -333,7 +333,7 @@ module Enumerable
   end
 
   def max(n = nil, &b)
-    return sort(&b).reverse.first(n) if n
+    return to_a.__nbest(n, -1, false, &b) if n
     m = nil
     first = true
     each do |x|
@@ -349,7 +349,7 @@ module Enumerable
 
   def min_by(n = nil, &b)
     return __enum(:min_by, :size) unless block_given?
-    return sort_by(&b).first(n) if n
+    return to_a.__nbest(n, 1, true, &b) if n
     m = nil
     mk = nil
     first = true
@@ -366,7 +366,7 @@ module Enumerable
 
   def max_by(n = nil, &b)
     return __enum(:max_by, :size) unless block_given?
-    return sort_by(&b).reverse.first(n) if n
+    return to_a.__nbest(n, -1, true, &b) if n
     m = nil
     mk = nil
     first = true
@@ -381,8 +381,8 @@ module Enumerable
     m
   end
 
-  def minmax
-    [min, max]
+  def minmax(&b)
+    [min(&b), max(&b)]
   end
 
   def sort

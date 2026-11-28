@@ -3063,6 +3063,9 @@ impl<'p> Vm<'p> {
             return err(ClassId::TYPE_ERROR, "can't iterate a Range of something other than Integers (not implemented)");
         }
         let end = e.as_fixnum() - *excl as i64;
+        if end.saturating_sub(b.as_fixnum()) >= crate::array::MAX_ALLOC_ELEMS {
+            return err(ClassId::ARGUMENT_ERROR, "array size too big");
+        }
         Ok((b.as_fixnum()..=end).map(|i| Value::fixnum(i).unwrap()).collect())
     }
 
