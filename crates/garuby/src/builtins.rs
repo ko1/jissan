@@ -955,21 +955,48 @@ fn exception(vm: &mut Vm) {
         let text = if msg.is_empty() { class } else { format!("#<{class}: {msg}>") };
         Ok(vm.new_string(text.into_bytes()))
     });
-    // nil until it is raised.  Made anew each call (CRuby keeps the Array).
-    vm.def(exc, "backtrace", 0, |vm, a| {
-        let lines: Vec<String> = match &vm.heap.get(vm.recv(&a)).body {
-            Body::Exception(d) if !d.backtrace.is_empty() => d.backtrace.iter().map(|p| vm.place_string(p)).collect(),
-            _ => return Ok(Value::NIL),
-        };
-        let arr = vm.new_array(Vec::with_capacity(lines.len()));
-        let r = vm.push_root(arr);
-        for l in lines {
-            let s = vm.new_string(l.into_bytes());
-            let arr = vm.root(r);
-            vm.array_mut(arr).push(s);
-        }
-        Ok(vm.pop_root())
-    });
+    // nil until it is raised.  Made anew each call (CRuby keeps the Array), unless `set_backtrace` gave one.
+    vm.def(exc, "backtrace", 0, |vm, a| Ok(exc_backtrace(vm, vm.recv(&a))));
+    vm.def(exc, "set_backtrace", 1, |vm, a| exc_set_backtrace(vm, vm.recv(&a), vm.arg(&a, 0)));
+}
+
+/// The hidden instance variable `set_backtrace` keeps its value in (no `@`: no program can reach it).
+fn backtrace_sym() -> Sym { intern("__backtrace__") }
+
+/// `exc.backtrace`.
+pub(crate) fn exc_backtrace(vm: &mut Vm, exc: Value) -> Value {
+    if vm.heap.get(exc).ivars.iter().any(|(n, _)| *n == backtrace_sym()) {
+        return vm.get_ivar(exc, backtrace_sym());
+    }
+    let lines: Vec<String> = match &vm.heap.get(exc).body {
+        Body::Exception(d) if !d.backtrace.is_empty() => d.backtrace.iter().map(|p| vm.place_string(p)).collect(),
+        _ => return Value::NIL,
+    };
+    let arr = vm.new_array(Vec::with_capacity(lines.len()));
+    let r = vm.push_root(arr);
+    for l in lines {
+        let s = vm.new_string(l.into_bytes());
+        let arr = vm.root(r);
+        vm.array_mut(arr).push(s);
+    }
+    vm.pop_root()
+}
+
+/// `exc.set_backtrace(v)`: nil, a String or an Array of Strings.
+pub(crate) fn exc_set_backtrace(vm: &mut Vm, exc: Value, v: Value) -> Result {
+    let bt = if v == Value::NIL || vm.array(v).is_some_and(|a| a.iter().all(|&x| vm.string_bytes(x).is_some())) {
+        v
+    } else if vm.string_bytes(v).is_some() {
+        // The new Array may move the objects: `exc` is rooted across it, and `v` is its element.
+        vm.push_root(exc);
+        let arr = vm.new_array(vec![v]);
+        let exc = vm.pop_root();
+        return vm.set_ivar(exc, backtrace_sym(), arr).map(|()| arr);
+    } else {
+        return err(ClassId::TYPE_ERROR, "backtrace must be an Array of String or an Array of Thread::Backtrace::Location");
+    };
+    vm.set_ivar(exc, backtrace_sym(), bt)?;
+    Ok(bt)
 }
 
 // --- builtins Optcarrot needs (docs/optcarrot.md 4)

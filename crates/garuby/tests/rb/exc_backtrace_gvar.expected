@@ -1,0 +1,24 @@
+nil
+Array
+true
+nil
+["a:1", "b:2"]
+["a:1", "b:2"]
+TypeError
+"backtrace must be an Array of String or an Array of Thread::Backtrace::Location"
+["str"]
+ArgumentError
+"$! not set"
+ArgumentError
+"$! not set"
+nil
+["s"]
+["s"]
+["a", "b"]
+["a", "b"]
+nil
+nil
+TypeError
+"backtrace must be an Array of String or an Array of Thread::Backtrace::Location"
+true
+nil
