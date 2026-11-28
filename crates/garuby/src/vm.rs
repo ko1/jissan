@@ -2407,7 +2407,7 @@ impl<'p> Vm<'p> {
                 }
                 _ => {}
             }
-            match self.slow_op(op, &code, base, top, pc) {
+            match self.slow_op(&code, base, top, pc) {
                 Ok(false) => {}
                 Ok(true) => reload!(),
                 Err(e) => match self.unwind(e) {
@@ -2445,11 +2445,16 @@ impl<'p> Vm<'p> {
     /// returns `x`), else `x` goes to its caller's register.
     #[inline]
     fn leave(&mut self, x: Value) -> bool {
-        let f = self.ec.frames.pop().expect("no frame");
-        if f.flags & (ENTRY | PUSHED) != 0 {
+        // Reads two fields and truncates: popping would copy the whole frame.
+        let f = self.cur();
+        let (flags, dst) = (f.flags, f.dst);
+        if flags & (ENTRY | PUSHED) != 0 {
+            let f = self.ec.frames.pop().expect("no frame");
             return self.leave_rare(f, x);
         }
-        self.ec.regs[f.dst as usize] = x;
+        let n = self.ec.frames.len() - 1;
+        self.ec.frames.truncate(n);
+        self.ec.regs[dst as usize] = x;
         false
     }
 
@@ -2514,9 +2519,11 @@ impl<'p> Vm<'p> {
     }
 
     /// The ops that `run` does not do itself: it writes the destination register, or pushes the
-    /// frame of a call (true: `run` continues in the frame on top).
+    /// frame of a call (true: `run` continues in the frame on top).  The op is `code.ops[pc - 1]`,
+    /// read again here: an `Op` argument would make `run` keep each op in memory.
     #[inline(never)]
-    fn slow_op(&mut self, op: Op, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
+    fn slow_op(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
+        let op = code.ops[pc - 1];
         // For the backtrace of what it calls, and the call's return.
         if let Some(f) = self.ec.frames.last_mut() {
             f.pc = pc as u32;
@@ -2533,7 +2540,7 @@ impl<'p> Vm<'p> {
                 let r = reg!(recv);
                 let class = self.class_of(r);
                 let s = self.sites[site as usize];
-                let c = self.caches[site as usize];
+                let c = &self.caches[site as usize];
                 let m = if c.serial == self.serial && c.class == class { c.method } else { self.send_miss(class, site, base) };
                 return self.call_site(m, r, s.args.get(pool), s.block, NO_BLOCK, base, top, base + d as usize, s.splat, s.kw);
             }
@@ -2788,7 +2795,7 @@ impl<'p> Vm<'p> {
     #[inline]
     fn site_method(&mut self, r: Value, site: u32, base: usize) -> Method {
         let class = self.class_of(r);
-        let c = self.caches[site as usize];
+        let c = &self.caches[site as usize];
         if c.serial == self.serial && c.class == class { c.method } else { self.send_miss(class, site, base) }
     }
 
