@@ -576,6 +576,11 @@ impl<'p> Vm<'p> {
         format!("{}:{line}in '{}'", self.files[file as usize], self.frame_label(p))
     }
 
+    /// A frame of a backtrace as (file, line, label), for `Thread::Backtrace::Location`.
+    pub(crate) fn place_parts(&self, p: &Place) -> (String, u32, String) {
+        (self.files[p.at.0 as usize].clone(), p.at.1, self.frame_label(p))
+    }
+
     #[inline]
     pub(crate) fn reserve(&mut self, top: usize) {
         if self.ec.regs.len() < top {
@@ -2549,7 +2554,12 @@ impl<'p> Vm<'p> {
     /// `skip_top`).  A builtin's line is its caller's.
     #[cold]
     #[inline(never)]
-    fn fill_backtrace(&self, e: &mut RubyError, skip_top: bool) {
+    fn fill_backtrace(&self, e: &mut RubyError, skip_top: bool) { e.backtrace = self.frame_places(skip_top); }
+
+    /// The places of the frames now, innermost first (`Kernel#caller_locations`, `fill_backtrace`).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn frame_places(&self, skip_top: bool) -> Vec<Place> {
         let frames = &self.ec.frames[..self.ec.frames.len() - skip_top as usize];
         let mut at = (crate::compile::SCRIPT, 0);
         let mut places = Vec::with_capacity(frames.len());
@@ -2565,7 +2575,7 @@ impl<'p> Vm<'p> {
             places.push(Place { func, method, at });
         }
         places.reverse();
-        e.backtrace = places;
+        places
     }
 
     /// Pops the frame running, which returns `x`: true if it was entered from Rust (`run`
