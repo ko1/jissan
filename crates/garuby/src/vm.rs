@@ -947,6 +947,17 @@ impl<'p> Vm<'p> {
         out
     }
 
+    /// `Module#const_source_location`: `None` if there is no such constant, `Some(None)` for a
+    /// builtin one (no place), else the file and line of its (last) assignment.
+    pub(crate) fn const_source_location(&self, c: ClassId, name: Sym, inherit: bool) -> Option<Option<(String, u32)>> {
+        let mut from = if inherit { self.const_ancestors(c) } else { vec![c] };
+        if inherit && self.classes[c.0 as usize].is_module {
+            from.push(ClassId::OBJECT);
+        }
+        let k = from.into_iter().find(|&a| self.classes[a.0 as usize].constants.contains_key(&name))?;
+        Some(self.const_places.get(&(k, name)).map(|&(file, line)| (self.files[file as usize].clone(), line)))
+    }
+
     /// The classes and modules a constant is looked up in from `c`: a class before its prepends
     /// (CRuby looks from the class, not its origin).
     fn const_ancestors(&self, c: ClassId) -> Vec<ClassId> {
