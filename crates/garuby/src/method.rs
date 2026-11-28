@@ -110,6 +110,27 @@ pub fn define(vm: &mut Vm) {
             };
             Ok(Value::fixnum(n).unwrap())
         });
+        vm.def(class, "parameters", 0, |vm, a| {
+            let list: Vec<(&str, String)> = match data(vm, &a).entry {
+                Method::Func(id, ..) => parameter_list(vm.sigs.get(&id.0).map_or("", |s| &s.0)),
+                Method::Builtin(_, n, ..) if n >= 0 => (0..n).map(|_| ("req", String::new())).collect(),
+                Method::AttrWriter(_) => vec![("req", String::new())],
+                Method::AttrReader(_) => Vec::new(),
+                _ => vec![("rest", String::new())],
+            };
+            // Each pair is an allocation, which may move the result: it is rooted.
+            let out = vm.new_array(Vec::new());
+            let r = vm.push_root(out);
+            for (kind, name) in list {
+                let mut pair = vec![Value::symbol(intern(kind))];
+                if !name.is_empty() {
+                    pair.push(Value::symbol(intern(&name)));
+                }
+                let p = vm.new_array(pair);
+                vm.with_array(vm.root(r), |o| o.push(p));
+            }
+            Ok(vm.pop_root())
+        });
         let inspect: Builtin = |vm, a| {
             let s = method_inspect(vm, &a)?;
             Ok(vm.new_string(s.into_bytes()))
@@ -117,6 +138,25 @@ pub fn define(vm: &mut Vm) {
         vm.def(class, "inspect", 0, inspect);
         vm.def(class, "to_s", 0, inspect);
     }
+}
+
+/// `Method#parameters` from the signature text the compiler keeps (`a, b=..., *r, k:, o: ..., **kw, &blk`).
+fn parameter_list(sig: &str) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    for p in sig.split(", ").filter(|p| !p.is_empty()) {
+        match p {
+            "..." => out.extend([("rest", "*".to_string()), ("keyrest", "**".into()), ("block", "&".into())]),
+            "_" => out.push(("req", String::new())),
+            _ if p.starts_with("**") => out.push(("keyrest", if p == "**" { "**".into() } else { p[2..].to_string() })),
+            _ if p.starts_with('*') => out.push(("rest", if p == "*" { "*".into() } else { p[1..].to_string() })),
+            _ if p.starts_with('&') => out.push(("block", if p == "&" { "&".into() } else { p[1..].to_string() })),
+            _ if p.ends_with(": ...") => out.push(("key", p[..p.len() - 5].to_string())),
+            _ if p.ends_with(':') => out.push(("keyreq", p[..p.len() - 1].to_string())),
+            _ if p.ends_with("=...") => out.push(("opt", p[..p.len() - 4].to_string())),
+            _ => out.push(("req", p.to_string())),
+        }
+    }
+    out
 }
 
 /// The Method or UnboundMethod that is the receiver.
