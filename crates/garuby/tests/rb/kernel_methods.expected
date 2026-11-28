@@ -1,0 +1,28 @@
+true
+true
+false
+true
+true
+true
+[:single]
+false
+true
+true
+true
+true
+[:prot]
+true
+false
+true
+false
+[]
+false
+[]
+[:cm]
+true
+true
+true
+true
+true
+[:from_m, :own, :prot, :pub, :single]
+wrong number of arguments (given 2, expected 0..1)

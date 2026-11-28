@@ -205,6 +205,8 @@ pub fn define(vm: &mut Vm) {
         Ok(if x.is_infinite() { Value::fixnum(x.signum() as i64).unwrap() } else { Value::NIL })
     });
     vm.def(float, "zero?", 0, |vm, a| Ok(Value::bool(recv_f(vm, &a) == 0.0)));
+    vm.def(float, "positive?", 0, |vm, a| Ok(Value::bool(recv_f(vm, &a) > 0.0)));
+    vm.def(float, "negative?", 0, |vm, a| Ok(Value::bool(recv_f(vm, &a) < 0.0)));
     vm.def(float, "abs", 0, |vm, a| {
         let x = recv_f(vm, &a);
         Ok(vm.new_float(x.abs()))
