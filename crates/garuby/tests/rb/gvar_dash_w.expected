@@ -1,0 +1,6 @@
+1
+0
+2
+"global-variable"
+1
+#<NameError: $-W is a read-only variable>
