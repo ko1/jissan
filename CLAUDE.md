@@ -5,7 +5,8 @@
 ## プロジェクト profile
 
 - 目標と優先度: `docs/current_goals.md`（作業は todo から、この優先度で選ぶ）
-- 常時の agent 数: 下限 1 本（下回ったら起動する）。上限は資源と重なりで決める。コンパイラ（AST → BASSAN）とインタプリタの中核に触る作業は同時に 1 本まで。それと重ならない作業（計測・カバレッジの集計・docs など）は足してよい（user 2026-11-27）
+- **token を節約する（user 2026-11-28「token 制限が厳しいんで sonnet でできる簡単な作業だけにしてください。」）**: 新しく起こす agent は sonnet だけ、照合先がはっきりした簡単な作業（todo の `[S]`）だけ。opus が要る作業（BASSAN の命令設計・`run` と呼び出しの経路・GC の rooting・性能の調べ）は起こさず todo に残す。解除は user が言ったとき
+- 常時の agent 数: 下限 1 本（下回ったら起動する。上の token の決まりの間は、sonnet でできる作業が無ければ 0 本でよい）。上限は資源と重なりで決める。コンパイラ（AST → BASSAN）とインタプリタの中核に触る作業は同時に 1 本まで。それと重ならない作業（計測・カバレッジの集計・docs など）は足してよい（user 2026-11-27）
 - 照合先（oracle）: CRuby master `~/ruby/install/master/bin/ruby`（Makefile の `RUBY`。saruby / koruby と同じ。nightly が毎朝更新）。二番目の確認は 4.0.10
   - docs/coverage.md の 2026-11-26 の集計は 4.0.10 が正解だった。次の集計から master で取る
 - ビルド構成: `cargo build --release`（release は LTO）。GC は割り当ての中で行う（ASTro / ASTrust と同じ）。safepoint で GC する比較用の feature `gc_at_safepoint` は消した（user 2026-11-27「うん、消していいよ」）
