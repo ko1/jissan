@@ -1481,6 +1481,13 @@ fn file_helpers(vm: &mut Vm) {
         let path = vm.bytes_arg(&a, 0)?;
         Ok(vm.new_string(path_extname(path_base(&path)).to_vec()))
     });
+    // Warning.warn's default: the message to the process's stderr.
+    vm.def_private(ClassId::KERNEL, "__warn_write", 1, |vm, a| {
+        let msg = vm.bytes_arg(&a, 0)?;
+        vm.flush_out();
+        std::io::Write::write_all(&mut std::io::stderr(), &msg).ok();
+        Ok(Value::NIL)
+    });
     // The contents, or [errno, message] if the file cannot be read.
     vm.def_private(ClassId::KERNEL, "__file_binread", 1, |vm, a| {
         let path = vm.bytes_arg(&a, 0)?;

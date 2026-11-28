@@ -1405,9 +1405,29 @@ impl<'a> Compiler<'a> {
                 self.write(cx, loc, v);
                 Ok(v)
             }
-            Kind::GlobalVariableAndWriteNode { name, value } | Kind::GlobalVariableOrWriteNode { name, value } => {
+            Kind::GlobalVariableAndWriteNode { name, value } => {
                 let loc = Loc::Gvar(intern(self.name(*name)));
-                self.logical_assign(cx, loc, value, matches!(n.kind, Kind::GlobalVariableAndWriteNode { .. }))
+                self.logical_assign(cx, loc, value, true)
+            }
+            // `$x ||= v` does not read `$x` if it is not defined (no -w "not initialized" warning).
+            Kind::GlobalVariableOrWriteNode { name, value } => {
+                let name = intern(self.name(*name));
+                let tmp = cx.temp();
+                let self_v = cx.self_v;
+                let defined = cx.ins(|dst| Insn::Defined { dst, what: DefinedType::Gvar, name, recv: self_v });
+                let (get, join) = (cx.b.new_block(), cx.b.new_block());
+                let nil = cx.nil();
+                cx.b.def_var(tmp, nil);
+                cx.b.branch(defined, get, join);
+                cx.b.seal(get);
+                cx.b.switch_to(get);
+                let cur = self.read(cx, Loc::Gvar(name));
+                cx.b.def_var(tmp, cur);
+                cx.b.jump(join);
+                cx.b.seal(join);
+                cx.b.switch_to(join);
+                let cur = cx.b.use_var(tmp);
+                self.logical_write(cx, cur, value, false, |this, cx, v| this.write(cx, Loc::Gvar(name), v))
             }
             Kind::ClassVariableAndWriteNode { name, value } => self.logical_assign(cx, Loc::Cvar(intern(self.name(*name))), value, true),
             // `@@x ||= v` does not read `@@x` if it is not defined (no NameError), as in CRuby.

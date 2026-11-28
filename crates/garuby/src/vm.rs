@@ -1622,6 +1622,9 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// Writes out what `$stdout` has buffered (before something goes to stderr).
+    pub(crate) fn flush_out(&mut self) { self.out.flush().ok(); }
+
     /// `$!`: the exception of the innermost `rescue` clause running, or nil.
     pub(crate) fn errinfo(&self) -> Value { self.ec.errinfo }
 
@@ -1629,7 +1632,25 @@ impl<'p> Vm<'p> {
     /// (whose name is never set itself).
     #[cold]
     #[inline(never)]
-    fn global_miss(&mut self, name: Sym) -> Value {
+    fn global_miss(&mut self, name: Sym, top: usize) -> Result {
+        // `$VERBOSE = true`: reading a global that is not defined warns (CRuby -w).
+        if self.global(intern("$VERBOSE")) == Value::TRUE && !self.defined(DefinedType::Gvar, Value::NIL, name, Value::NIL) {
+            let mut msg = String::new();
+            if let Some((file, line)) = self.here() {
+                msg += &format!("{}:{line}: ", self.files[file as usize]);
+            }
+            msg += &format!("warning: global variable '{}' not initialized\n", name.name());
+            let msg = self.new_string(msg.into_bytes());
+            if let Some(w) = self.classes[ClassId::OBJECT.0 as usize].constants.get(&intern("Warning")).copied() {
+                self.send(w, intern("warn"), &[msg], top)?;
+            }
+        }
+        Ok(self.global_miss_value(name))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn global_miss_value(&mut self, name: Sym) -> Value {
         if self.global_entry(name) == self.backtrace_gvar {
             return if self.ec.errinfo == Value::NIL { Value::NIL } else { crate::builtins::exc_backtrace(self, self.ec.errinfo) };
         }
@@ -2685,7 +2706,7 @@ impl<'p> Vm<'p> {
             Op::GetGlobal(d, name) if name == self.errinfo_sym => (d, self.ec.errinfo),
             Op::GetGlobal(d, name) => match self.globals.get(&name) {
                 Some(&v) => (d, v),
-                None => (d, self.global_miss(name)),
+                None => (d, self.global_miss(name, top)?),
             },
             Op::SetGlobal(name, v) if name == self.errinfo_sym => {
                 self.ec.errinfo = reg!(v);
