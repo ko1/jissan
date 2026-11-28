@@ -142,18 +142,32 @@ fn kernel(vm: &mut Vm) {
         vm.missing_error(vm.recv(&a), name, vm.ec.missing_reason)
     });
     vm.def_private(kernel, "raise", -1, |vm, a| {
-        let e = match a.argc {
+        let mut argc = a.argc;
+        let mut has_cause = false;
+        if a.kw && argc > 0 {
+            let pairs: Vec<(Value, Value)> = vm.hash(vm.arg(&a, argc - 1)).map(|h| h.pairs().collect()).unwrap_or_default();
+            if pairs.iter().any(|&(k, _)| k != Value::symbol(cause_sym())) {
+                return err(ClassId::NOT_IMPLEMENTED_ERROR, "raise with keyword arguments other than cause:");
+            }
+            has_cause = !pairs.is_empty();
+            argc -= 1;
+        }
+        if argc == 0 && has_cause {
+            return raise_caused(vm, ClassId::ARGUMENT_ERROR, "only cause is given with no arguments", a.top());
+        }
+        let e = match argc {
             // `$!` again, or a RuntimeError ("unhandled exception", whose message CRuby leaves empty).
-            0 if vm.errinfo() != Value::NIL => vm.errinfo(),
+            0 if vm.errinfo() != Value::NIL => return Err(vm.error_from(vm.errinfo())),
             0 => return err(ClassId::RUNTIME_ERROR, ""),
             1 => {
                 let x = vm.arg(&a, 0);
-                if let Some(msg) = vm.string_bytes(x) {
-                    return err(ClassId::RUNTIME_ERROR, String::from_utf8_lossy(msg));
-                }
-                match x.kind() {
-                    Kind::Class(_) => vm.send(x, intern("new"), &[], a.top())?,
-                    _ => x,
+                if vm.string_bytes(x).is_some() {
+                    vm.send(Value::class(ClassId::RUNTIME_ERROR), intern("new"), &[x], a.top())?
+                } else {
+                    match x.kind() {
+                        Kind::Class(_) => vm.send(x, intern("new"), &[], a.top())?,
+                        _ => x,
+                    }
                 }
             }
             2 => {
@@ -162,6 +176,13 @@ fn kernel(vm: &mut Vm) {
             }
             _ => return err(ClassId::NOT_IMPLEMENTED_ERROR, "raise with a backtrace"),
         };
+        if vm.heap_body(e).is_some_and(|b| matches!(b, Body::Exception(_))) {
+            // Read after the `new` above: a collection moves the objects.
+            let cause = if has_cause { vm.hash(vm.arg(&a, argc)).and_then(|h| h.pairs().next()).map(|(_, v)| v) } else { None };
+            if let Err(bad) = set_cause(vm, e, cause) {
+                return raise_caused(vm, ClassId::TYPE_ERROR, &bad, a.top());
+            }
+        }
         Err(vm.error_from(e))
     });
     // rb_equal: the same object, or `==` (Integer#=== does not call a redefined #==).
@@ -955,21 +976,83 @@ fn exception(vm: &mut Vm) {
         let text = if msg.is_empty() { class } else { format!("#<{class}: {msg}>") };
         Ok(vm.new_string(text.into_bytes()))
     });
-    // nil until it is raised.  Made anew each call (CRuby keeps the Array).
-    vm.def(exc, "backtrace", 0, |vm, a| {
-        let lines: Vec<String> = match &vm.heap.get(vm.recv(&a)).body {
-            Body::Exception(d) if !d.backtrace.is_empty() => d.backtrace.iter().map(|p| vm.place_string(p)).collect(),
-            _ => return Ok(Value::NIL),
-        };
-        let arr = vm.new_array(Vec::with_capacity(lines.len()));
-        let r = vm.push_root(arr);
-        for l in lines {
-            let s = vm.new_string(l.into_bytes());
-            let arr = vm.root(r);
-            vm.array_mut(arr).push(s);
+    // nil until it is raised.  Made anew each call (CRuby keeps the Array), unless `set_backtrace` gave one.
+    vm.def(exc, "backtrace", 0, |vm, a| Ok(exc_backtrace(vm, vm.recv(&a))));
+    vm.def(exc, "cause", 0, |vm, a| Ok(vm.get_ivar(vm.recv(&a), cause_sym())));
+    vm.def(exc, "set_backtrace", 1, |vm, a| exc_set_backtrace(vm, vm.recv(&a), vm.arg(&a, 0)));
+}
+
+/// The hidden instance variable `set_backtrace` keeps its value in (no `@`: no program can reach it).
+fn backtrace_sym() -> Sym { intern("__backtrace__") }
+
+/// The hidden instance variable (no `@`) and keyword for `Exception#cause`.
+fn cause_sym() -> Sym { intern("cause") }
+
+/// What `raise` does with the cause: `given` (`cause:`), else `$!` unless `e` has one already.
+fn set_cause(vm: &mut Vm, e: Value, given: Option<Value>) -> std::result::Result<(), String> {
+    let is_exc = |vm: &Vm, v: Value| vm.heap_body(v).is_some_and(|b| matches!(b, Body::Exception(_)));
+    let c = match given {
+        Some(c) if c != Value::NIL && !is_exc(vm, c) => return Err("exception object expected".into()),
+        Some(c) => c,
+        None if vm.errinfo() != Value::NIL && !vm.heap.get(e).ivars.iter().any(|(n, _)| *n == cause_sym()) => vm.errinfo(),
+        None => return Ok(()),
+    };
+    // Not itself, and not a cause whose chain leads back to `e` (CRuby copies `e` then).
+    let mut x = c;
+    for _ in 0..1000 {
+        if x == e {
+            return Ok(());
         }
-        Ok(vm.pop_root())
-    });
+        if x == Value::NIL {
+            break;
+        }
+        x = vm.get_ivar(x, cause_sym());
+    }
+    vm.set_ivar(e, cause_sym(), c).map_err(|_| String::new())
+}
+
+/// Raises an error made by `raise` itself: it has `$!` as its cause too.
+fn raise_caused(vm: &mut Vm, class: ClassId, msg: &str, top: usize) -> Result {
+    let m = vm.new_string(msg.as_bytes().to_vec());
+    let e = vm.send(Value::class(class), intern("new"), &[m], top)?;
+    let _ = set_cause(vm, e, None);
+    Err(vm.error_from(e))
+}
+
+/// `exc.backtrace`.
+pub(crate) fn exc_backtrace(vm: &mut Vm, exc: Value) -> Value {
+    if vm.heap.get(exc).ivars.iter().any(|(n, _)| *n == backtrace_sym()) {
+        return vm.get_ivar(exc, backtrace_sym());
+    }
+    let lines: Vec<String> = match &vm.heap.get(exc).body {
+        Body::Exception(d) if !d.backtrace.is_empty() => d.backtrace.iter().map(|p| vm.place_string(p)).collect(),
+        _ => return Value::NIL,
+    };
+    let arr = vm.new_array(Vec::with_capacity(lines.len()));
+    let r = vm.push_root(arr);
+    for l in lines {
+        let s = vm.new_string(l.into_bytes());
+        let arr = vm.root(r);
+        vm.array_mut(arr).push(s);
+    }
+    vm.pop_root()
+}
+
+/// `exc.set_backtrace(v)`: nil, a String or an Array of Strings.
+pub(crate) fn exc_set_backtrace(vm: &mut Vm, exc: Value, v: Value) -> Result {
+    let bt = if v == Value::NIL || vm.array(v).is_some_and(|a| a.iter().all(|&x| vm.string_bytes(x).is_some())) {
+        v
+    } else if vm.string_bytes(v).is_some() {
+        // The new Array may move the objects: `exc` is rooted across it, and `v` is its element.
+        vm.push_root(exc);
+        let arr = vm.new_array(vec![v]);
+        let exc = vm.pop_root();
+        return vm.set_ivar(exc, backtrace_sym(), arr).map(|()| arr);
+    } else {
+        return err(ClassId::TYPE_ERROR, "backtrace must be an Array of String or an Array of Thread::Backtrace::Location");
+    };
+    vm.set_ivar(exc, backtrace_sym(), bt)?;
+    Ok(bt)
 }
 
 // --- builtins Optcarrot needs (docs/optcarrot.md 4)

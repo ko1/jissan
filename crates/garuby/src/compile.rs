@@ -2022,7 +2022,14 @@ impl<'a> Compiler<'a> {
                 "class variable"
             }
             Kind::BackReferenceReadNode { .. } | Kind::NumberedReferenceReadNode { .. } => {
-                return self.unsupported(n, &format!("defined?({})", pa::kind_name(&n.kind)));
+                let name = match &n.kind {
+                    Kind::BackReferenceReadNode { name } => intern(self.name(*name)),
+                    Kind::NumberedReferenceReadNode { number } => intern(&format!("${number}")),
+                    _ => unreachable!(),
+                };
+                let self_v = cx.self_v;
+                self.defined_insn(cx, DefinedType::Gvar, name, self_v, fail);
+                "global-variable"
             }
             _ => "expression",
         })

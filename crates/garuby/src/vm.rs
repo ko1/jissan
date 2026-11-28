@@ -395,6 +395,7 @@ pub struct Vm<'p> {
     /// a definition calls no hook.
     added_hook: bool,
     errinfo_sym: Sym,
+    backtrace_gvar: Sym,
     scratch: Vec<Value>,
     pub(crate) out: Box<dyn Write>,
 }
@@ -438,6 +439,7 @@ impl<'p> Vm<'p> {
             added_syms: [intern("method_added"), intern("singleton_method_added")],
             added_hook: false,
             errinfo_sym: crate::compile::errinfo_sym(),
+            backtrace_gvar: intern("$@"),
             scratch: Vec::new(),
             out,
         };
@@ -1472,6 +1474,11 @@ impl<'p> Vm<'p> {
             },
             DefinedType::Gvar => {
                 let e = self.global_entry(name);
+                if e == name {
+                    if let Some(d) = crate::regexp_stub::special_defined(self, e) {
+                        return d;
+                    }
+                }
                 // An alias of a match variable is defined even without a match (CRuby).
                 self.globals.contains_key(&e) || PREDEFINED_GLOBALS.contains(&e.name().as_str()) || (e != name && matches!(e.name().as_bytes(), [b'$', b'&' | b'`' | b'\'' | b'+' | b'1'..=b'9']))
             }
@@ -1600,6 +1607,9 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn global_miss(&mut self, name: Sym) -> Value {
+        if self.global_entry(name) == self.backtrace_gvar {
+            return if self.ec.errinfo == Value::NIL { Value::NIL } else { crate::builtins::exc_backtrace(self, self.ec.errinfo) };
+        }
         match self.global_aliases.get(&name) {
             Some(&t) if t == self.errinfo_sym => self.ec.errinfo,
             Some(&t) => match self.globals.get(&t) {
@@ -1618,6 +1628,13 @@ impl<'p> Vm<'p> {
         let tn = t.name();
         if t == self.errinfo_sym || matches!(tn.as_bytes(), [b'$', b'&' | b'`' | b'\'' | b'+' | b'1'..=b'9']) {
             return err(ClassId::NAME_ERROR, format!("{} is a read-only variable", name.name()));
+        }
+        if tn.as_str() == "$@" {
+            if self.ec.errinfo == Value::NIL {
+                return err(ClassId::ARGUMENT_ERROR, "$! not set");
+            }
+            crate::builtins::exc_set_backtrace(self, self.ec.errinfo, v)?;
+            return Ok(());
         }
         self.check_special_global(&tn, v)?;
         self.globals.insert(t, v);
