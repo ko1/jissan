@@ -870,6 +870,13 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// "file:line" of the `level`th Ruby frame from the top, not counting the prelude's (`warn uplevel:`).
+    pub(crate) fn user_place(&self, level: usize) -> Option<String> {
+        let f = self.ec.frames.iter().rev().filter(|f| f.flags & BUILTIN == 0 && !self.files[self.codes[f.func.0 as usize].file as usize].starts_with("<internal:")).nth(level)?;
+        let code = &self.codes[f.func.0 as usize];
+        Some(format!("{}:{}", self.files[code.file as usize], code.lines[(f.pc as usize).saturating_sub(1)]))
+    }
+
     /// The file and line of the Ruby frame nearest the top.
     fn here(&self) -> Option<(u32, u32)> {
         let f = self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0)?;

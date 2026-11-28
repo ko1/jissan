@@ -1488,6 +1488,14 @@ fn file_helpers(vm: &mut Vm) {
         std::io::Write::write_all(&mut std::io::stderr(), &msg).ok();
         Ok(Value::NIL)
     });
+    // "file:line" of the nth Ruby caller (the prelude's `warn uplevel:`), or nil.
+    vm.def_private(ClassId::KERNEL, "__warn_place", 1, |vm, a| {
+        let n = int_arg(vm, vm.arg(&a, 0))?;
+        match usize::try_from(n).ok().and_then(|n| vm.user_place(n)) {
+            Some(s) => Ok(vm.new_string(s.into_bytes())),
+            None => Ok(Value::NIL),
+        }
+    });
     // The contents, or [errno, message] if the file cannot be read.
     vm.def_private(ClassId::KERNEL, "__file_binread", 1, |vm, a| {
         let path = vm.bytes_arg(&a, 0)?;
