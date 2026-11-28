@@ -33,6 +33,9 @@ fn index(i: i64, len: usize) -> Option<usize> {
     (0..len as i64).contains(&i).then_some(i as usize)
 }
 
+/// Largest element count a builtin materializes at once (above it: ArgumentError, not an allocator abort).
+pub(crate) const MAX_ALLOC_ELEMS: i64 = 1 << 32;
+
 fn array(vm: &mut Vm) {
     let class = ClassId::ARRAY;
     vm.def(class, "initialize", -1, |vm, a| {
@@ -49,6 +52,10 @@ fn array(vm: &mut Vm) {
                 }
             }
         } else {
+            // CRuby raises NoMemoryError here (not defined in garuby); don't abort in the allocator
+            if n > MAX_ALLOC_ELEMS {
+                return err(ClassId::ARGUMENT_ERROR, "array size too big");
+            }
             let fill = if a.argc > 1 { vm.arg(&a, 1) } else { Value::NIL };
             let s = vm.recv(&a);
             vm.with_array(s, |arr| *arr = vec![fill; n as usize]);
@@ -888,9 +895,23 @@ fn range(vm: &mut Vm) {
     });
     let first: Builtin = |vm, a| {
         if a.argc == 1 {
-            let n = int(vm, vm.arg(&a, 0))?.max(0) as usize;
+            let n = int(vm, vm.arg(&a, 0))?;
+            if n < 0 {
+                return err(ClassId::ARGUMENT_ERROR, "negative array size (or size too big)");
+            }
+            let (b, e, excl) = range_parts(vm, vm.recv(&a));
+            if b.is_fixnum() && (e.is_fixnum() || e == Value::NIL) {
+                // only the first n: a huge range must not be materialized
+                let hi = if e == Value::NIL { i64::MAX } else { e.as_fixnum() - excl as i64 };
+                let cnt = hi.saturating_sub(b.as_fixnum()).saturating_add(1).clamp(0, n);
+                if cnt >= MAX_ALLOC_ELEMS {
+                    return err(ClassId::ARGUMENT_ERROR, "array size too big");
+                }
+                let v = (0..cnt).map(|k| Value::fixnum(b.as_fixnum() + k).unwrap()).collect();
+                return Ok(vm.new_array(v));
+            }
             let all = vm.range_to_vec(vm.recv(&a))?;
-            return Ok(vm.new_array(all.into_iter().take(n).collect()));
+            return Ok(vm.new_array(all.into_iter().take(n as usize).collect()));
         }
         Ok(range_parts(vm, vm.recv(&a)).0)
     };
@@ -899,9 +920,22 @@ fn range(vm: &mut Vm) {
     vm.def(class, "end", 0, |vm, a| Ok(range_parts(vm, vm.recv(&a)).1));
     vm.def(class, "last", -1, |vm, a| {
         if a.argc == 1 {
-            let n = int(vm, vm.arg(&a, 0))?.max(0) as usize;
+            let n = int(vm, vm.arg(&a, 0))?;
+            if n < 0 {
+                return err(ClassId::ARGUMENT_ERROR, "negative array size");
+            }
+            let (b, e, excl) = range_parts(vm, vm.recv(&a));
+            if b.is_fixnum() && e.is_fixnum() {
+                let hi = e.as_fixnum() - excl as i64;
+                let cnt = (hi - b.as_fixnum() + 1).clamp(0, n);
+                if cnt >= MAX_ALLOC_ELEMS {
+                    return err(ClassId::ARGUMENT_ERROR, "array size too big");
+                }
+                let v = (0..cnt).map(|k| Value::fixnum(hi - cnt + 1 + k).unwrap()).collect();
+                return Ok(vm.new_array(v));
+            }
             let all = vm.range_to_vec(vm.recv(&a))?;
-            return Ok(vm.new_array(all[all.len().saturating_sub(n)..].to_vec()));
+            return Ok(vm.new_array(all[all.len().saturating_sub(n as usize)..].to_vec()));
         }
         Ok(range_parts(vm, vm.recv(&a)).1)
     });

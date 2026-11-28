@@ -318,7 +318,7 @@ module Enumerable
   end
 
   def min(n = nil, &b)
-    return sort(&b).first(n) if n
+    return __nbest(n, 1, false, &b) if n
     m = nil
     first = true
     each do |x|
@@ -333,7 +333,7 @@ module Enumerable
   end
 
   def max(n = nil, &b)
-    return sort(&b).reverse.first(n) if n
+    return __nbest(n, -1, false, &b) if n
     m = nil
     first = true
     each do |x|
@@ -349,7 +349,7 @@ module Enumerable
 
   def min_by(n = nil, &b)
     return __enum(:min_by, :size) unless block_given?
-    return sort_by(&b).first(n) if n
+    return __nbest(n, 1, true, &b) if n
     m = nil
     mk = nil
     first = true
@@ -366,7 +366,7 @@ module Enumerable
 
   def max_by(n = nil, &b)
     return __enum(:max_by, :size) unless block_given?
-    return sort_by(&b).reverse.first(n) if n
+    return __nbest(n, -1, true, &b) if n
     m = nil
     mk = nil
     first = true
@@ -381,8 +381,37 @@ module Enumerable
     m
   end
 
-  def minmax
-    [min, max]
+  def minmax(&b)
+    [min(&b), max(&b)]
+  end
+
+  # n smallest (dir 1) / largest (dir -1), streaming: keeps at most 4n
+  def __nbest(n, dir, by, &b)
+    raise ArgumentError, "negative size (#{n})" if n < 0
+    return [] if n == 0
+    kf = b
+    b = by ? proc { |x, y| x[0] <=> y[0] } : (kf || proc { |x, y| x <=> y })
+    cmp = proc { |x, y| ((b.call(x, y) or raise ArgumentError, "comparison of #{x.class} with #{y.inspect} failed: comparator returned nil") <=> 0) * dir }
+    buf = []
+    lim = n < 2 ? 8 : n * 4
+    thr = nil
+    full = false
+    each do |x|
+      x = [kf.call(x), x] if by
+      if full
+        c = b.call(x, thr)
+        raise ArgumentError, "comparison of #{x.class} with #{thr.inspect} failed: comparator returned nil" if c.nil?
+        next if dir > 0 ? c >= 0 : c <= 0
+      end
+      buf << x
+      if buf.size >= lim
+        buf = buf.sort { |p, q| cmp.call(p, q) }.first(n)
+        thr = buf[n - 1]
+        full = true
+      end
+    end
+    buf = buf.sort { |p, q| cmp.call(p, q) }.first(n)
+    by ? buf.map { |pair| pair[1] } : buf
   end
 
   def sort
