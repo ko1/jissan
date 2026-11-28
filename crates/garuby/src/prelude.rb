@@ -728,6 +728,33 @@ end
 
 class Range
   include Enumerable
+
+  def min(*a, &b)
+    raise RangeError, "cannot get the minimum of beginless range" if self.begin.nil?
+    if b
+      raise RangeError, "cannot get the minimum of endless range with custom comparison method" if self.end.nil?
+      return super
+    end
+    return first(*a) unless a.empty?
+    c = self.end.nil? ? -1 : (self.begin <=> self.end)
+    c > 0 || (c == 0 && exclude_end?) ? nil : self.begin
+  end
+
+  def max(*a, &b)
+    e = self.end
+    raise RangeError, "cannot get the maximum of endless range" if e.nil?
+    if b || !a.empty? || (exclude_end? && !(Integer === e || Float === e))
+      raise RangeError, "cannot get the maximum of beginless range with custom comparison method" if self.begin.nil? && b
+      return super
+    end
+    c = self.begin.nil? ? -1 : (self.begin <=> e)
+    return nil if c > 0
+    return e unless exclude_end?
+    raise TypeError, "cannot exclude non Integer end value" unless Integer === e
+    return nil if c == 0
+    raise TypeError, "cannot exclude end value with non Integer begin value" unless Integer === self.begin
+    e - 1
+  end
 end
 
 class String
