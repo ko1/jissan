@@ -1,0 +1,16 @@
+["const_source_location.rb", 10]
+["const_source_location.rb", 3]
+["const_source_location.rb", 4]
+["const_source_location.rb", 3]
+["const_source_location.rb", 4]
+["const_source_location.rb", 3]
+nil
+["const_source_location.rb", 8]
+["const_source_location.rb", 10]
+[]
+nil
+["const_source_location.rb", 2]
+NameError
+"wrong constant name x"
+TypeError
+"X::Y does not refer to class/module"

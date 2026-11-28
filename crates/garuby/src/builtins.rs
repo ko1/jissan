@@ -1391,6 +1391,41 @@ fn module_const_get(vm: &mut Vm) {
         vm.set_constant(c, name, v);
         Ok(v)
     });
+    vm.def(ClassId::MODULE, "const_source_location", -1, |vm, a| {
+        if !(1..=2).contains(&a.argc) {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..2)", a.argc));
+        }
+        let Kind::Class(mut c) = vm.recv(&a).kind() else { unreachable!() };
+        let inherit = a.argc < 2 || vm.arg(&a, 1).truthy();
+        let path = match vm.arg(&a, 0).kind() {
+            Kind::Symbol(s) => s.name(),
+            _ => vm.str_arg(&a, 0)?,
+        };
+        let (mut segs, mut name) = (path.split("::").peekable(), path.as_str());
+        if let Some(r) = path.strip_prefix("::") {
+            (c, segs) = (ClassId::OBJECT, r.split("::").peekable());
+        }
+        while let Some(seg) = segs.next() {
+            if !const_name_ok(seg) {
+                return err(ClassId::NAME_ERROR, format!("wrong constant name {path}"));
+            }
+            name = seg;
+            if segs.peek().is_some() {
+                match const_get_in(vm, c, seg, inherit, true)?.kind() {
+                    Kind::Class(k) => c = k,
+                    _ => return err(ClassId::TYPE_ERROR, format!("{path} does not refer to class/module")),
+                }
+            }
+        }
+        match vm.const_source_location(c, intern(name), inherit) {
+            None => Ok(Value::NIL),
+            Some(None) => Ok(vm.new_array(Vec::new())),
+            Some(Some((file, line))) => {
+                let file = vm.new_string(file.into_bytes());
+                Ok(vm.new_array(vec![file, Value::fixnum(line as i64).unwrap()]))
+            }
+        }
+    });
     let list: Builtin = |vm, a| instance_methods(vm, &a, &[Visibility::Public, Visibility::Protected]);
     vm.def(ClassId::MODULE, "instance_methods", -1, list);
     vm.def(ClassId::MODULE, "public_instance_methods", -1, |vm, a| instance_methods(vm, &a, &[Visibility::Public]));
@@ -1445,6 +1480,13 @@ fn file_helpers(vm: &mut Vm) {
     vm.def_private(ClassId::KERNEL, "__file_extname", 1, |vm, a| {
         let path = vm.bytes_arg(&a, 0)?;
         Ok(vm.new_string(path_extname(path_base(&path)).to_vec()))
+    });
+    // Warning.warn's default: the message to the process's stderr.
+    vm.def_private(ClassId::KERNEL, "__warn_write", 1, |vm, a| {
+        let msg = vm.bytes_arg(&a, 0)?;
+        vm.flush_out();
+        std::io::Write::write_all(&mut std::io::stderr(), &msg).ok();
+        Ok(Value::NIL)
     });
     // The contents, or [errno, message] if the file cannot be read.
     vm.def_private(ClassId::KERNEL, "__file_binread", 1, |vm, a| {

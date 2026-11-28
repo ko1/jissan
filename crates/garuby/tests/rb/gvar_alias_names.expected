@@ -1,0 +1,11 @@
+[TypeError, "value of $sep must be String"]
+[TypeError, "value of $cm must be String"]
+[TypeError, "value of $fs must be String or Regexp"]
+[TypeError, "wrong argument type Integer (expected MatchData)"]
+[TypeError, "value of $-0 must be String"]
+[TypeError, "value of $-F must be String or Regexp"]
+[TypeError, "value of $/ must be String"]
+["x", "x", true]
+["-", true]
+nil
+["global-variable", "global-variable", true]

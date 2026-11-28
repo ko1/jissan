@@ -1,0 +1,15 @@
+1
+TypeError: no implicit conversion of String into Integer
+7
+5
+NameError: $* is a read-only variable
+NameError: $-a is a read-only variable
+NameError: $-l is a read-only variable
+NameError: $-p is a read-only variable
+NameError: $< is a read-only variable
+NameError: $-W is a read-only variable
+TypeError: no implicit conversion of Integer into String
+"x"
+1
+true
+1

@@ -145,7 +145,7 @@ const _: () = assert!((ENTRY | IS_HOME | PUSHED | BUILTIN | BMETHOD) < 1 << SUPE
 /// The globals `set_global_checked` and `check_special_global` treat by name (and `$!`).
 const SPECIAL_GLOBALS: &[&str] = &[
     "$&", "$`", "$'", "$+", "$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "$@", "$$", "$?", "$FILENAME", "$LOAD_PATH", "$:", "$-I", "$LOADED_FEATURES", "$\"", "$/", "$-0", "$,",
-    "$\\", "$;", "$-F", "$0", "$PROGRAM_NAME", "$~",
+    "$\\", "$;", "$-F", "$0", "$PROGRAM_NAME", "$~", "$*", "$-a", "$-l", "$-p", "$<", "$-W", "$-i", "$VERBOSE", "$.",
 ];
 const NO_FUNC: FuncId = FuncId(u32::MAX);
 /// In the tag of a `break` from `Op::Break`: `unwind` has not found where it goes yet
@@ -474,6 +474,11 @@ impl<'p> Vm<'p> {
         for g in ["$VERBOSE", "$DEBUG"] {
             vm.globals.insert(intern(g), Value::FALSE);
         }
+        vm.global_aliases.insert(intern("$-0"), intern("$/"));
+        vm.global_aliases.insert(intern("$-F"), intern("$;"));
+        vm.global_aliases.insert(intern("$-d"), intern("$DEBUG"));
+        vm.global_aliases.insert(intern("$-v"), intern("$VERBOSE"));
+        vm.global_aliases.insert(intern("$-w"), intern("$VERBOSE"));
         vm.main = vm.alloc(Object::new(ClassId::OBJECT, Body::Plain));
         crate::builtins::define(&mut vm);
         crate::require::define(&mut vm);
@@ -943,6 +948,17 @@ impl<'p> Vm<'p> {
             class = k.superclass;
         }
         out
+    }
+
+    /// `Module#const_source_location`: `None` if there is no such constant, `Some(None)` for a
+    /// builtin one (no place), else the file and line of its (last) assignment.
+    pub(crate) fn const_source_location(&self, c: ClassId, name: Sym, inherit: bool) -> Option<Option<(String, u32)>> {
+        let mut from = if inherit { self.const_ancestors(c) } else { vec![c] };
+        if inherit && self.classes[c.0 as usize].is_module {
+            from.push(ClassId::OBJECT);
+        }
+        let k = from.into_iter().find(|&a| self.classes[a.0 as usize].constants.contains_key(&name))?;
+        Some(self.const_places.get(&(k, name)).map(|&(file, line)| (self.files[file as usize].clone(), line)))
     }
 
     /// The classes and modules a constant is looked up in from `c`: a class before its prepends
@@ -1609,6 +1625,9 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// Writes out what `$stdout` has buffered (before something goes to stderr).
+    pub(crate) fn flush_out(&mut self) { self.out.flush().ok(); }
+
     /// `$!`: the exception of the innermost `rescue` clause running, or nil.
     pub(crate) fn errinfo(&self) -> Value { self.ec.errinfo }
 
@@ -1616,7 +1635,25 @@ impl<'p> Vm<'p> {
     /// (whose name is never set itself).
     #[cold]
     #[inline(never)]
-    fn global_miss(&mut self, name: Sym) -> Value {
+    fn global_miss(&mut self, name: Sym, top: usize) -> Result {
+        // `$VERBOSE = true`: reading a global that is not defined warns (CRuby -w).
+        if self.global(intern("$VERBOSE")) == Value::TRUE && !self.defined(DefinedType::Gvar, Value::NIL, name, Value::NIL) {
+            let mut msg = String::new();
+            if let Some((file, line)) = self.here() {
+                msg += &format!("{}:{line}: ", self.files[file as usize]);
+            }
+            msg += &format!("warning: global variable '{}' not initialized\n", name.name());
+            let msg = self.new_string(msg.into_bytes());
+            if let Some(w) = self.classes[ClassId::OBJECT.0 as usize].constants.get(&intern("Warning")).copied() {
+                self.send(w, intern("warn"), &[msg], top)?;
+            }
+        }
+        Ok(self.global_miss_value(name))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn global_miss_value(&mut self, name: Sym) -> Value {
         if self.global_entry(name) == self.backtrace_gvar {
             return if self.ec.errinfo == Value::NIL { Value::NIL } else { crate::builtins::exc_backtrace(self, self.ec.errinfo) };
         }
@@ -1633,7 +1670,7 @@ impl<'p> Vm<'p> {
     /// `$name = v`: through an alias, and with the checks of CRuby's hooked variables.
     #[cold]
     #[inline(never)]
-    fn set_global_checked(&mut self, name: Sym, v: Value) -> Result<()> {
+    fn set_global_checked(&mut self, name: Sym, v: Value, top: usize) -> Result<()> {
         let t = self.global_aliases.get(&name).copied().unwrap_or(name);
         if !self.special_globals.contains(&t) {
             self.globals.insert(t, v);
@@ -1650,25 +1687,37 @@ impl<'p> Vm<'p> {
             crate::builtins::exc_set_backtrace(self, self.ec.errinfo, v)?;
             return Ok(());
         }
-        self.check_special_global(&tn, v)?;
+        let v = self.check_special_global(&tn, &name.name(), v, top)?;
         self.globals.insert(t, v);
         Ok(())
     }
 
     /// The type a special global takes (CRuby's setters: string.c, re.c, ruby.c).  Not
     /// `$stdout`'s "must have write method": garuby's `$stdout` is nil, `$stderr = $stdout` must work.
-    fn check_special_global(&self, name: &str, v: Value) -> Result<()> {
+    /// The value to store: `$.` is made an Integer, `$VERBOSE` true, false or nil.
+    fn check_special_global(&mut self, target: &str, name: &str, v: Value, top: usize) -> Result {
         let is_string = || self.string_bytes(v).is_some();
         let what = || crate::builtins::operand_name(self, v);
-        match name {
-            "$$" | "$?" | "$FILENAME" | "$LOAD_PATH" | "$:" | "$-I" | "$LOADED_FEATURES" | "$\"" => err(ClassId::NAME_ERROR, format!("{name} is a read-only variable")),
-            "$/" | "$-0" | "$," | "$\\" if v != Value::NIL && !is_string() => err(ClassId::TYPE_ERROR, format!("value of {name} must be String")),
-            "$;" | "$-F" if v != Value::NIL && !is_string() && !matches!(v.kind(), Kind::Object(_) if matches!(self.heap.get(v).body, Body::Regexp(_))) => err(ClassId::TYPE_ERROR, format!("value of {name} must be String or Regexp")),
+        match target {
+            "$$" | "$?" | "$FILENAME" | "$LOAD_PATH" | "$:" | "$-I" | "$LOADED_FEATURES" | "$\"" | "$*" | "$-a" | "$-l" | "$-p" | "$<" | "$-W" => err(ClassId::NAME_ERROR, format!("{name} is a read-only variable")),
+            "$/" | "$," | "$\\" if v != Value::NIL && !is_string() => err(ClassId::TYPE_ERROR, format!("value of {name} must be String")),
+            "$;" if v != Value::NIL && !is_string() && !matches!(v.kind(), Kind::Object(_) if matches!(self.heap.get(v).body, Body::Regexp(_))) => err(ClassId::TYPE_ERROR, format!("value of {name} must be String or Regexp")),
             "$0" | "$PROGRAM_NAME" if !is_string() => err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into String", what())),
             "$~" if v != Value::NIL && !matches!(v.kind(), Kind::Object(_) if matches!(self.heap.get(v).body, Body::MatchData(_))) => {
                 err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected MatchData)", self.class_name(self.real_class(self.class_of(v)))))
             }
-            _ => Ok(()),
+            "$-i" if v != Value::NIL && !is_string() => err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into String", what())),
+            "$VERBOSE" => Ok(if v == Value::NIL || v == Value::FALSE { v } else { Value::TRUE }),
+            "$." if v.is_fixnum() => Ok(v),
+            "$." => match self.float_of(v) {
+                Some(d) => crate::float::to_integer(d.trunc()),
+                None if v != Value::NIL && self.lookup(self.class_of(v), intern("to_int")).is_some() => {
+                    let i = self.send(v, intern("to_int"), &[], top)?;
+                    if i.is_fixnum() { Ok(i) } else { err(ClassId::TYPE_ERROR, format!("can't convert {} to Integer", crate::builtins::operand_name(self, v))) }
+                }
+                None => err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", what())),
+            },
+            _ => Ok(v),
         }
     }
 
@@ -2672,14 +2721,14 @@ impl<'p> Vm<'p> {
             Op::GetGlobal(d, name) if name == self.errinfo_sym => (d, self.ec.errinfo),
             Op::GetGlobal(d, name) => match self.globals.get(&name) {
                 Some(&v) => (d, v),
-                None => (d, self.global_miss(name)),
+                None => (d, self.global_miss(name, top)?),
             },
             Op::SetGlobal(name, v) if name == self.errinfo_sym => {
                 self.ec.errinfo = reg!(v);
                 return Ok(false);
             }
             Op::SetGlobal(name, v) => {
-                self.set_global_checked(name, reg!(v))?;
+                self.set_global_checked(name, reg!(v), top)?;
                 return Ok(false);
             }
             Op::NewString(d, i) => (d, self.new_string(self.strings[i as usize].to_vec())),

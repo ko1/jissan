@@ -867,3 +867,9 @@ class Method
     lambda { |*a, **kw, &b| m.call(*a, **kw, &b) }
   end
 end
+
+module Warning
+  def self.warn(msg, category: nil)
+    __warn_write(msg)
+  end
+end
