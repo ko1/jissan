@@ -371,6 +371,32 @@ fn array(vm: &mut Vm) {
         }
         Ok(vm.new_array(out))
     });
+    vm.def(class, "&", 1, |vm, a| {
+        let other = match vm.array(vm.arg(&a, 0)) {
+            Some(o) => o.clone(),
+            None => return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Array", crate::builtins::operand_name(vm, vm.arg(&a, 0)))),
+        };
+        let mut out: Vec<Value> = Vec::new();
+        for x in elems(vm, &a) {
+            if other.iter().any(|&y| eql(vm, x, y)) && !out.iter().any(|&y| eql(vm, x, y)) {
+                out.push(x);
+            }
+        }
+        Ok(vm.new_array(out))
+    });
+    vm.def(class, "|", 1, |vm, a| {
+        let other = match vm.array(vm.arg(&a, 0)) {
+            Some(o) => o.clone(),
+            None => return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Array", crate::builtins::operand_name(vm, vm.arg(&a, 0)))),
+        };
+        let mut out: Vec<Value> = Vec::new();
+        for x in elems(vm, &a).into_iter().chain(other) {
+            if !out.iter().any(|&y| eql(vm, x, y)) {
+                out.push(x);
+            }
+        }
+        Ok(vm.new_array(out))
+    });
     vm.def(class, "sort", 0, |vm, a| sort(vm, &a, false));
     vm.def(class, "sort!", 0, |vm, a| sort(vm, &a, true));
     vm.def(class, "transpose", 0, |vm, a| {
