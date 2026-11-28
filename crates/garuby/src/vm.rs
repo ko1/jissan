@@ -140,6 +140,13 @@ const BMETHOD: u32 = 16;
 /// The bits above: which occurrence of its owner in the ancestors a method frame runs as
 /// (`Vm::super_skip`; 0 but for a module that is there more than once).
 const SUPER_SKIP_SHIFT: u32 = 8;
+// A flag at or above the shift would collide with the skip count.
+const _: () = assert!((ENTRY | IS_HOME | PUSHED | BUILTIN | BMETHOD) < 1 << SUPER_SKIP_SHIFT);
+/// The globals `set_global_checked` and `check_special_global` treat by name (and `$!`).
+const SPECIAL_GLOBALS: &[&str] = &[
+    "$&", "$`", "$'", "$+", "$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "$@", "$$", "$?", "$FILENAME", "$LOAD_PATH", "$:", "$-I", "$LOADED_FEATURES", "$\"", "$/", "$-0", "$,",
+    "$\\", "$;", "$-F", "$0", "$PROGRAM_NAME", "$~",
+];
 const NO_FUNC: FuncId = FuncId(u32::MAX);
 /// In the tag of a `break` from `Op::Break`: `unwind` has not found where it goes yet
 /// (`Vm::resolve_break`).
@@ -396,6 +403,8 @@ pub struct Vm<'p> {
     added_hook: bool,
     errinfo_sym: Sym,
     backtrace_gvar: Sym,
+    /// The globals `set_global_checked` has to look at by name; any other is a plain store.
+    special_globals: Vec<Sym>,
     scratch: Vec<Value>,
     pub(crate) out: Box<dyn Write>,
 }
@@ -440,6 +449,7 @@ impl<'p> Vm<'p> {
             added_hook: false,
             errinfo_sym: crate::compile::errinfo_sym(),
             backtrace_gvar: intern("$@"),
+            special_globals: SPECIAL_GLOBALS.iter().map(|n| intern(n)).chain([crate::compile::errinfo_sym()]).collect(),
             scratch: Vec::new(),
             out,
         };
@@ -1625,6 +1635,10 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn set_global_checked(&mut self, name: Sym, v: Value) -> Result<()> {
         let t = self.global_aliases.get(&name).copied().unwrap_or(name);
+        if !self.special_globals.contains(&t) {
+            self.globals.insert(t, v);
+            return Ok(());
+        }
         let tn = t.name();
         if t == self.errinfo_sym || matches!(tn.as_bytes(), [b'$', b'&' | b'`' | b'\'' | b'+' | b'1'..=b'9']) {
             return err(ClassId::NAME_ERROR, format!("{} is a read-only variable", name.name()));
