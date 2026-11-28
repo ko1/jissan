@@ -318,7 +318,7 @@ module Enumerable
   end
 
   def min(n = nil, &b)
-    return __nbest(n, 1, false, &b) if n
+    return to_a.__nbest(n, 1, false, &b) if n
     m = nil
     first = true
     each do |x|
@@ -333,7 +333,7 @@ module Enumerable
   end
 
   def max(n = nil, &b)
-    return __nbest(n, -1, false, &b) if n
+    return to_a.__nbest(n, -1, false, &b) if n
     m = nil
     first = true
     each do |x|
@@ -349,7 +349,7 @@ module Enumerable
 
   def min_by(n = nil, &b)
     return __enum(:min_by, :size) unless block_given?
-    return __nbest(n, 1, true, &b) if n
+    return to_a.__nbest(n, 1, true, &b) if n
     m = nil
     mk = nil
     first = true
@@ -366,7 +366,7 @@ module Enumerable
 
   def max_by(n = nil, &b)
     return __enum(:max_by, :size) unless block_given?
-    return __nbest(n, -1, true, &b) if n
+    return to_a.__nbest(n, -1, true, &b) if n
     m = nil
     mk = nil
     first = true
@@ -383,35 +383,6 @@ module Enumerable
 
   def minmax(&b)
     [min(&b), max(&b)]
-  end
-
-  # n smallest (dir 1) / largest (dir -1), streaming: keeps at most 4n
-  def __nbest(n, dir, by, &b)
-    raise ArgumentError, "negative size (#{n})" if n < 0
-    return [] if n == 0
-    kf = b
-    b = by ? proc { |x, y| x[0] <=> y[0] } : (kf || proc { |x, y| x <=> y })
-    cmp = proc { |x, y| ((b.call(x, y) or raise ArgumentError, "comparison of #{x.class} with #{y.inspect} failed: comparator returned nil") <=> 0) * dir }
-    buf = []
-    lim = n < 2 ? 8 : n * 4
-    thr = nil
-    full = false
-    each do |x|
-      x = [kf.call(x), x] if by
-      if full
-        c = b.call(x, thr)
-        raise ArgumentError, "comparison of #{x.class} with #{thr.inspect} failed: comparator returned nil" if c.nil?
-        next if dir > 0 ? c >= 0 : c <= 0
-      end
-      buf << x
-      if buf.size >= lim
-        buf = buf.sort { |p, q| cmp.call(p, q) }.first(n)
-        thr = buf[n - 1]
-        full = true
-      end
-    end
-    buf = buf.sort { |p, q| cmp.call(p, q) }.first(n)
-    by ? buf.map { |pair| pair[1] } : buf
   end
 
   def sort
@@ -728,33 +699,6 @@ end
 
 class Range
   include Enumerable
-
-  def min(*a, &b)
-    raise RangeError, "cannot get the minimum of beginless range" if self.begin.nil?
-    if b
-      raise RangeError, "cannot get the minimum of endless range with custom comparison method" if self.end.nil?
-      return super
-    end
-    return first(*a) unless a.empty?
-    c = self.end.nil? ? -1 : (self.begin <=> self.end)
-    c > 0 || (c == 0 && exclude_end?) ? nil : self.begin
-  end
-
-  def max(*a, &b)
-    e = self.end
-    raise RangeError, "cannot get the maximum of endless range" if e.nil?
-    if b || !a.empty? || (exclude_end? && !(Integer === e || Float === e))
-      raise RangeError, "cannot get the maximum of beginless range with custom comparison method" if self.begin.nil? && b
-      return super
-    end
-    c = self.begin.nil? ? -1 : (self.begin <=> e)
-    return nil if c > 0
-    return e unless exclude_end?
-    raise TypeError, "cannot exclude non Integer end value" unless Integer === e
-    return nil if c == 0
-    raise TypeError, "cannot exclude end value with non Integer begin value" unless Integer === self.begin
-    e - 1
-  end
 end
 
 class String
