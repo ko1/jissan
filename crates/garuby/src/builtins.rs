@@ -863,11 +863,33 @@ fn string(vm: &mut Vm) {
             Err(_) => bad(),
         }
     });
-    vm.def(string, "to_i", 0, |vm, a| {
+    vm.def(string, "to_i", -1, |vm, a| {
+        if a.argc > 1 {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
+        }
+        let base = if a.argc == 1 { int_arg(vm, vm.arg(&a, 0))? } else { 10 };
+        if !(2..=36).contains(&base) {
+            return err(ClassId::ARGUMENT_ERROR, format!("invalid radix {base}"));
+        }
         let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap()).into_owned();
         let t = s.trim_start();
-        let end = t.char_indices().take_while(|&(i, c)| c.is_ascii_digit() || (i == 0 && (c == '-' || c == '+'))).map(|(i, c)| i + c.len_utf8()).last().unwrap_or(0);
-        int_result(Some(t[..end].parse::<i64>().unwrap_or(0)))
+        let (neg, t) = match t.as_bytes().first() {
+            Some(b'-') => (true, &t[1..]),
+            Some(b'+') => (false, &t[1..]),
+            _ => (false, t),
+        };
+        // A prefix that matches the base is skipped (`"0x1f".to_i(16)`).
+        let low = t.to_ascii_lowercase();
+        let t = match (base, low.get(..2)) {
+            (16, Some("0x")) | (2, Some("0b")) | (8, Some("0o")) => &t[2..],
+            _ => t,
+        };
+        let end = t.char_indices().take_while(|&(_, c)| c.to_digit(36).is_some_and(|d| (d as i64) < base)).map(|(i, c)| i + c.len_utf8()).last().unwrap_or(0);
+        match i64::from_str_radix(&t[..end], base as u32) {
+            Ok(n) => int_result(Some(if neg { -n } else { n })),
+            Err(_) if end == 0 => int_result(Some(0)),
+            Err(_) => int_result(None),
+        }
     });
     let size: Builtin = |vm, a| Ok(Value::fixnum(String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap()).chars().count() as i64).unwrap());
     vm.def(string, "size", 0, size);
