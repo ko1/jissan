@@ -374,7 +374,7 @@ impl Inst for Insn {
             _ => None,
         }
     }
-    fn can_raise(&self) -> bool { !matches!(self, Lit(..) | Defined { .. } | GetGlobal(..) | SetConstant(..) | GetLocal(..) | SetLocal(..) | OuterEnv(_) | BlockProc(_) | ArgumentMissing(..) | NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | NewArray(..) | ConcatArray(..) | ArrayElement(..) | ArrayRest(..) | ArrayPost(..)) }
+    fn can_raise(&self) -> bool { !matches!(self, Lit(..) | Defined { .. } | GetLocal(..) | SetLocal(..) | OuterEnv(_) | BlockProc(_) | ArgumentMissing(..) | NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | NewArray(..) | ConcatArray(..) | ArrayElement(..) | ArrayRest(..) | ArrayPost(..)) }
     fn print(&self, pool: &[Value], f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Lit(d, v) => write!(f, "{d} = lit {}", v.literal_inspect()),

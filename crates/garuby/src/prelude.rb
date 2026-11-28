@@ -869,7 +869,36 @@ class Method
 end
 
 module Warning
-  def self.warn(msg, category: nil)
+  @string, @symbol = String, Symbol # the program may set String = 1
+  @categories = { deprecated: false, experimental: true, performance: false, strict_unused_block: false }
+
+  def self.__category(c)
+    unless c.is_a?(@symbol)
+      raise TypeError, "wrong argument type #{c.nil? || c == true || c == false ? c.inspect : c.class} (expected Symbol)"
+    end
+    raise ArgumentError, "unknown category: #{c}" unless @categories.key?(c)
+    c
+  end
+
+  def self.__string?(s) = s.is_a?(@string)
+
+  def self.categories
+    @categories.keys
+  end
+
+  def self.[](c)
+    @categories[__category(c)]
+  end
+
+  def self.[]=(c, v)
+    @categories[__category(c)] = v ? true : false
+    v
+  end
+
+  def warn(msg, category: nil)
+    raise TypeError, "wrong argument type #{msg.nil? || msg == true || msg == false ? msg.inspect : msg.class} (expected String)" unless Warning.__string?(msg)
+    return nil if category && !Warning[category]
     __warn_write(msg)
   end
+  extend self
 end

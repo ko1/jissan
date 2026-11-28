@@ -1,0 +1,8 @@
+#<TypeError: can't convert A into String (A#to_str gives Integer)>
+#<TypeError: no implicit conversion of C into String>
+#<TypeError: no implicit conversion of nil into String>
+"bb"
+"bb"
+"x"
+#<TypeError: no implicit conversion of Symbol into String>
+#<TypeError: no implicit conversion of Integer into String>

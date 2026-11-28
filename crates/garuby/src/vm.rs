@@ -286,9 +286,9 @@ fn native_sp() -> usize {
 }
 
 /// The global variables that CRuby defines (`defined?` says so before they are assigned).
-const PREDEFINED_GLOBALS: [&str; 30] = [
+const PREDEFINED_GLOBALS: [&str; 31] = [
     "$stdout", "$stderr", "$stdin", "$0", "$PROGRAM_NAME", "$~", "$!", "$@", "$_", "$;", "$,", "$/", "$\\", "$<", "$>", "$.", "$*", "$$", "$?", "$:",
-    "$\"", "$LOAD_PATH", "$LOADED_FEATURES", "$DEBUG", "$VERBOSE", "$FILENAME", "$-0", "$-F", "$-v", "$-w",
+    "$\"", "$LOAD_PATH", "$LOADED_FEATURES", "$DEBUG", "$VERBOSE", "$FILENAME", "$-0", "$-F", "$-v", "$-w", "$-W",
 ];
 
 /// The owner of a function that is not a method (a class body).
@@ -479,6 +479,7 @@ impl<'p> Vm<'p> {
         vm.global_aliases.insert(intern("$-d"), intern("$DEBUG"));
         vm.global_aliases.insert(intern("$-v"), intern("$VERBOSE"));
         vm.global_aliases.insert(intern("$-w"), intern("$VERBOSE"));
+        vm.global_aliases.insert(intern("$PROGRAM_NAME"), intern("$0"));
         vm.main = vm.alloc(Object::new(ClassId::OBJECT, Body::Plain));
         crate::builtins::define(&mut vm);
         crate::require::define(&mut vm);
@@ -538,7 +539,6 @@ impl<'p> Vm<'p> {
         self.ec.native_base = native_sp();
         let name = self.new_string(file.as_bytes().to_vec());
         self.globals.insert(intern("$0"), name);
-        self.globals.insert(intern("$PROGRAM_NAME"), name);
         let mut r = Ok(Value::NIL);
         for i in 0..self.units.len() {
             // After the prelude (unit 0), before the script.
@@ -826,7 +826,8 @@ impl<'p> Vm<'p> {
     /// is nil).
     #[cold]
     #[inline(never)]
-    pub(crate) fn set_constant(&mut self, c: ClassId, name: Sym, v: Value) {
+    pub(crate) fn set_constant(&mut self, c: ClassId, name: Sym, v: Value, top: usize) -> Result<()> {
+        let mut warned = None;
         if self.classes[c.0 as usize].constants.insert(name, v).is_some() && self.global(intern("$VERBOSE")) != Value::NIL {
             self.resolve_anon_name(c);
             let full = if c == ClassId::OBJECT { name.name() } else { format!("{}::{}", self.class_name(c), name.name()) };
@@ -838,10 +839,22 @@ impl<'p> Vm<'p> {
             if let Some(&(file, line)) = self.const_places.get(&(c, name)) {
                 msg += &format!("{}:{line}: warning: previous definition of {} was here\n", self.files[file as usize], name.name());
             }
-            self.out.flush().ok();
-            std::io::stderr().write_all(msg.as_bytes()).ok();
+            warned = Some(msg);
         }
         self.note_const_place(c, name);
+        if let Some(msg) = warned {
+            self.warning_warn(msg, top)?;
+        }
+        Ok(())
+    }
+
+    /// `Warning.warn(msg)`, so a user-defined `Warning.warn` sees it.
+    pub(crate) fn warning_warn(&mut self, msg: String, top: usize) -> Result<()> {
+        let msg = self.new_string(msg.into_bytes());
+        if let Some(w) = self.classes[ClassId::OBJECT.0 as usize].constants.get(&intern("Warning")).copied() {
+            self.send(w, intern("warn"), &[msg], top)?;
+        }
+        Ok(())
     }
 
     /// Where the constant `name` of `c` is set (for the warning above); not in the prelude, whose
@@ -1643,10 +1656,7 @@ impl<'p> Vm<'p> {
                 msg += &format!("{}:{line}: ", self.files[file as usize]);
             }
             msg += &format!("warning: global variable '{}' not initialized\n", name.name());
-            let msg = self.new_string(msg.into_bytes());
-            if let Some(w) = self.classes[ClassId::OBJECT.0 as usize].constants.get(&intern("Warning")).copied() {
-                self.send(w, intern("warn"), &[msg], top)?;
-            }
+            self.warning_warn(msg, top)?;
         }
         Ok(self.global_miss_value(name))
     }
@@ -1656,6 +1666,11 @@ impl<'p> Vm<'p> {
     fn global_miss_value(&mut self, name: Sym) -> Value {
         if self.global_entry(name) == self.backtrace_gvar {
             return if self.ec.errinfo == Value::NIL { Value::NIL } else { crate::builtins::exc_backtrace(self, self.ec.errinfo) };
+        }
+        if name.name() == "$-W" {
+            // 0 for nil, 1 for false, 2 for true.
+            let v = self.global(intern("$VERBOSE"));
+            return Value::fixnum(if v == Value::NIL { 0 } else if v == Value::FALSE { 1 } else { 2 }).unwrap();
         }
         match self.global_aliases.get(&name) {
             Some(&t) if t == self.errinfo_sym => self.ec.errinfo,
@@ -1702,7 +1717,17 @@ impl<'p> Vm<'p> {
             "$$" | "$?" | "$FILENAME" | "$LOAD_PATH" | "$:" | "$-I" | "$LOADED_FEATURES" | "$\"" | "$*" | "$-a" | "$-l" | "$-p" | "$<" | "$-W" => err(ClassId::NAME_ERROR, format!("{name} is a read-only variable")),
             "$/" | "$," | "$\\" if v != Value::NIL && !is_string() => err(ClassId::TYPE_ERROR, format!("value of {name} must be String")),
             "$;" if v != Value::NIL && !is_string() && !matches!(v.kind(), Kind::Object(_) if matches!(self.heap.get(v).body, Body::Regexp(_))) => err(ClassId::TYPE_ERROR, format!("value of {name} must be String or Regexp")),
-            "$0" | "$PROGRAM_NAME" if !is_string() => err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into String", what())),
+            "$0" | "$PROGRAM_NAME" if !is_string() => {
+                if v == Value::NIL || self.lookup(self.class_of(v), intern("to_str")).is_none() {
+                    return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into String", what()));
+                }
+                let s = self.send(v, intern("to_str"), &[], top)?;
+                if self.string_bytes(s).is_none() {
+                    let (from, got) = (crate::builtins::operand_name(self, v), self.class_name(self.real_class(self.class_of(s))).to_string());
+                    return err(ClassId::TYPE_ERROR, format!("can't convert {from} into String ({from}#to_str gives {got})"));
+                }
+                Ok(s)
+            }
             "$~" if v != Value::NIL && !matches!(v.kind(), Kind::Object(_) if matches!(self.heap.get(v).body, Body::MatchData(_))) => {
                 err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected MatchData)", self.class_name(self.real_class(self.class_of(v)))))
             }
@@ -2702,7 +2727,7 @@ impl<'p> Vm<'p> {
             }
             Op::SetConstant(name, v) => {
                 let c = self.crefs[self.cur().cref as usize].0;
-                self.set_constant(c, name, reg!(v));
+                self.set_constant(c, name, reg!(v), top)?;
                 return Ok(false);
             }
             Op::GetConstantFrom(d, scope, name) => {
@@ -2715,7 +2740,7 @@ impl<'p> Vm<'p> {
             }
             Op::SetConstantIn(scope, name, v) => {
                 let c = self.scope_class(reg!(scope))?;
-                self.set_constant(c, name, reg!(v));
+                self.set_constant(c, name, reg!(v), top)?;
                 return Ok(false);
             }
             Op::GetGlobal(d, name) if name == self.errinfo_sym => (d, self.ec.errinfo),

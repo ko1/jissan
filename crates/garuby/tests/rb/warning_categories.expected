@@ -1,0 +1,26 @@
+[:deprecated, :experimental, :performance, :strict_unused_block]
+[:deprecated, false]
+[:experimental, true]
+[:performance, false]
+[:strict_unused_block, false]
+#<ArgumentError: unknown category: foo>
+#<TypeError: wrong argument type String (expected Symbol)>
+#<TypeError: wrong argument type nil (expected Symbol)>
+#<TypeError: wrong argument type Integer (expected Symbol)>
+#<ArgumentError: unknown category: foo>
+#<TypeError: wrong argument type Integer (expected Symbol)>
+1
+true
+:x
+true
+false
+false
+#<TypeError: wrong argument type Integer (expected String)>
+#<TypeError: wrong argument type nil (expected String)>
+#<ArgumentError: unknown category: foo>
+#<TypeError: wrong argument type String (expected Symbol)>
+nil
+nil
+#<ArgumentError: wrong number of arguments (given 0, expected 1)>
+true
+true
