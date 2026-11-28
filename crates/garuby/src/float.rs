@@ -189,7 +189,43 @@ pub fn define(vm: &mut Vm) {
     vm.def(float, "floor", 0, |vm, a| to_integer(recv_f(vm, &a).floor()));
     vm.def(float, "ceil", 0, |vm, a| to_integer(recv_f(vm, &a).ceil()));
     // C's round(): half away from zero, as CRuby's round_half_up for no digits.
-    vm.def(float, "round", 0, |vm, a| to_integer(recv_f(vm, &a).round()));
+    vm.def(float, "round", -1, |vm, a| {
+        let x = recv_f(vm, &a);
+        if a.argc > 1 {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
+        }
+        let nd = if a.argc == 1 {
+            let v = vm.arg(&a, 0);
+            if !v.is_fixnum() {
+                return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", crate::builtins::operand_name(vm, v)));
+            }
+            v.as_fixnum()
+        } else {
+            0
+        };
+        if nd > 0 {
+            // CRuby's round_half_up(x, s) / s; too many digits leave the float as it is.
+            if !x.is_finite() || nd >= 17 {
+                return Ok(vm.recv(&a));
+            }
+            let s = 10f64.powi(nd as i32);
+            let mut f = (x * s).round();
+            if x > 0.0 && (f + 0.5) / s <= x {
+                f += 1.0;
+            } else if x < 0.0 && (f - 0.5) / s >= x {
+                f -= 1.0;
+            }
+            return Ok(vm.new_float(f / s));
+        }
+        if nd == 0 {
+            return to_integer(x.round());
+        }
+        if !x.is_finite() {
+            return to_integer(x);
+        }
+        let s = 10f64.powi((-nd).min(400) as i32);
+        to_integer((x / s).round() * s)
+    });
     let trunc: Builtin = |vm, a| to_integer(recv_f(vm, &a).trunc());
     vm.def(float, "to_i", 0, trunc);
     vm.def(float, "to_int", 0, trunc);
