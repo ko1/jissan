@@ -96,20 +96,7 @@ pub fn define(vm: &mut Vm) {
     for class in [ClassId::METHOD, ClassId::UNBOUND_METHOD] {
         vm.def(class, "name", 0, |vm, a| Ok(Value::symbol(data(vm, &a).mid)));
         vm.def(class, "owner", 0, |vm, a| Ok(Value::class(data(vm, &a).owner)));
-        vm.def(class, "arity", 0, |vm, a| {
-            let n = match data(vm, &a).entry {
-                Method::Func(id, ..) => crate::proc::arity(vm, id, true),
-                Method::Builtin(_, n, ..) => n as i64,
-                Method::Proc(i, ..) => match vm.proc_data(vm.bmethods[i as usize]).unwrap() {
-                    p if p.sym.is_some() => -2,
-                    p => crate::proc::arity(vm, p.func, true),
-                },
-                Method::AttrReader(_) => 0,
-                Method::AttrWriter(_) => 1,
-                Method::Missing(..) | Method::Undef | Method::ZSuper => -1,
-            };
-            Ok(Value::fixnum(n).unwrap())
-        });
+        vm.def(class, "arity", 0, |vm, a| Ok(Value::fixnum(entry_arity(vm, data(vm, &a).entry)).unwrap()));
         vm.def(class, "parameters", 0, |vm, a| {
             let list: Vec<(&str, String)> = match data(vm, &a).entry {
                 Method::Func(id, ..) => parameter_list(vm.sigs.get(&id.0).map_or("", |s| &s.0)),
@@ -137,6 +124,21 @@ pub fn define(vm: &mut Vm) {
         };
         vm.def(class, "inspect", 0, inspect);
         vm.def(class, "to_s", 0, inspect);
+    }
+}
+
+/// `Method#arity` of a method entry.
+pub(crate) fn entry_arity(vm: &Vm, entry: Method) -> i64 {
+    match entry {
+        Method::Func(id, ..) => crate::proc::arity(vm, id, true),
+        Method::Builtin(_, n, ..) => n as i64,
+        Method::Proc(i, ..) => match vm.proc_data(vm.bmethods[i as usize]).unwrap() {
+            p if p.sym.is_some() => -2,
+            p => crate::proc::arity(vm, p.func, true),
+        },
+        Method::AttrReader(_) => 0,
+        Method::AttrWriter(_) => 1,
+        Method::Missing(..) | Method::Undef | Method::ZSuper => -1,
     }
 }
 

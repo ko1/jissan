@@ -801,7 +801,9 @@ fn string(vm: &mut Vm) {
         let text = string_inspect(vm.string_bytes(vm.recv(&a)).unwrap());
         Ok(vm.new_string(text.into_bytes()))
     });
-    vm.def(string, "to_sym", 0, |vm, a| Ok(Value::symbol(intern(&String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap())))));
+    let to_sym: Builtin = |vm, a| Ok(Value::symbol(intern(&String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap()))));
+    vm.def(string, "to_sym", 0, to_sym);
+    vm.def(string, "intern", 0, to_sym);
     // Kernel#Integer(str): decimal or 0x / 0b / 0o / 0 prefixed, `_` between digits; no Float, no base.
     vm.def_private(ClassId::KERNEL, "Integer", -1, |vm, a| {
         let x = vm.arg(&a, 0);
@@ -1831,9 +1833,10 @@ pub(crate) fn warning_cat_warn(vm: &mut Vm, text: Vec<u8>, cat: Option<usize>, t
     let w = Value::class(vm.warning);
     let s = vm.new_string(text);
     vm.push_root(s);
+    // As CRuby: a redefined `Warning.warn` whose arity is not 1 gets `category:`.
+    let takes_cat = cat.is_some() && vm.lookup(vm.class_of(w), warn).is_some_and(|m| crate::method::entry_arity(vm, m) != 1);
     let r = match cat {
-        None => vm.send(w, warn, &[s], top).map(drop),
-        Some(i) => {
+        Some(i) if takes_cat => {
             let h = vm.new_hash();
             vm.push_root(h);
             let k = Value::symbol(intern("category"));
@@ -1842,15 +1845,9 @@ pub(crate) fn warning_cat_warn(vm: &mut Vm, text: Vec<u8>, cat: Option<usize>, t
                 vm.send_kw(w, warn, &[s, h], NO_BLOCK, true, top)
             });
             vm.pop_root();
-            match r {
-                // No Method#parameters: a `warn(msg)` of the program takes no category:.
-                Err(e) if vm.subclass_of(e.class, ClassId::ARGUMENT_ERROR) && e.msg == "wrong number of arguments (given 2, expected 1)" => {
-                    let s = root_top(vm);
-                    vm.send(w, warn, &[s], top).map(drop)
-                }
-                r => r.map(drop),
-            }
+            r.map(drop)
         }
+        _ => vm.send(w, warn, &[s], top).map(drop),
     };
     vm.pop_root();
     r

@@ -369,6 +369,12 @@ fn array(vm: &mut Vm) {
         let e: Vec<Value> = elems(vm, &a).into_iter().filter(|&x| x != Value::NIL).collect();
         Ok(vm.new_array(e))
     });
+    vm.def(class, "compact!", 0, |vm, a| {
+        let s = vm.recv(&a);
+        let n = vm.array(s).unwrap().len();
+        vm.with_array(s, |arr| arr.retain(|&x| x != Value::NIL));
+        Ok(if vm.array(s).unwrap().len() == n { Value::NIL } else { s })
+    });
     vm.def(class, "flatten", -1, |vm, a| {
         let depth = if a.argc > 0 { int(vm, vm.arg(&a, 0))? } else { -1 };
         let mut out = Vec::new();
