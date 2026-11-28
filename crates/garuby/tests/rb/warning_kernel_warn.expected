@@ -1,0 +1,38 @@
+nil
+W<"a\n" nil>
+nil
+W<"a\nb\nc\nd\n\n1\ns\n" nil>
+nil
+W<"" nil>
+nil
+W<"\n" nil>
+nil
+nil
+nil
+W<"dep\n" :deprecated>
+nil
+W<"exp\n" :experimental>
+nil
+W<"n\n" nil>
+nil
+W<"s\n" :deprecated>
+nil
+W<"F:17: warning: up0\n" nil>
+W<"F:20: warning: up1\n" nil>
+W<"warning: up\n" nil>
+W<"F:22: warning: fl\n" nil>
+W<"F:23: warning: blk\n" nil>
+#<ArgumentError: negative level (-1)>
+#<TypeError: no implicit conversion of String into Integer>
+#<ArgumentError: unknown category: foo>
+#<TypeError: no implicit conversion of Integer into Symbol>
+#<ArgumentError: unknown keyword: :nope>
+W<"kw\n" nil>
+nil
+W<"F:38: warning: multi\nline\n" nil>
+W<"F:39: warning: a\nb\n" nil>
+W<"in foo\n" nil>
+#<NoMethodError: private method 'warn' called for an instance of Foo>
+W1 old
+W1 old
+W1 old

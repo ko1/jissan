@@ -895,10 +895,63 @@ module Warning
     v
   end
 
-  def warn(msg, category: nil)
+  def warn(*args, category: nil) # arity -1 as CRuby's
+    raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1)" unless args.size == 1
+    msg = args[0]
     raise TypeError, "wrong argument type #{msg.nil? || msg == true || msg == false ? msg.inspect : msg.class} (expected String)" unless Warning.__string?(msg)
     return nil if category && !Warning[category]
     __warn_write(msg)
   end
   extend self
+
+  # `Warning.warn(str)` if the category is on; with `category:` only if `warn` takes it.
+  def self.__cat_warn(str, cat)
+    return nil if cat && !@categories[cat]
+    if cat
+      begin
+        warn(str, category: cat)
+      rescue ArgumentError => e # no Method#parameters: a `warn(msg)` of the program takes no category:
+        raise unless e.message == "wrong number of arguments (given 2, expected 1)"
+        warn(str)
+      end
+    else
+      warn(str)
+    end
+    nil
+  end
+
+  # `puts`'s text of `a` appended to `out`.
+  def self.__puts(a, out)
+    a.each do |x|
+      if x.is_a?(Array)
+        __puts(x, out)
+      else
+        s = x.to_s
+        s = "#<#{x.class}>" unless s.is_a?(@string)
+        out << s
+        out << "\n" unless s.end_with?("\n")
+      end
+    end
+  end
+end
+
+module Kernel
+  def warn(*msgs, uplevel: nil, category: nil)
+    return nil if msgs.empty? || $VERBOSE.nil?
+    str = ""
+    if uplevel
+      uplevel = uplevel.to_i if uplevel.is_a?(Float)
+      raise ArgumentError, "negative level (#{uplevel})" if uplevel.is_a?(Integer) && uplevel < 0
+      place = __warn_place(uplevel)
+      str << (place ? "#{place}: warning: " : "warning: ")
+    end
+    Warning.__puts(msgs, str)
+    if category
+      category = category.to_sym if category.is_a?(String)
+      raise TypeError, "no implicit conversion of #{category == true || category == false ? category : category.class} into Symbol" unless category.is_a?(Symbol)
+      Warning.__category(category)
+    end
+    Warning.__cat_warn(str, category)
+  end
+  module_function :warn
 end

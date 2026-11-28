@@ -857,6 +857,16 @@ impl<'p> Vm<'p> {
         Ok(())
     }
 
+    /// `Warning.warn("file:line: warning: msg\n", category: :deprecated)` when that category is on.
+    fn warn_deprecated(&mut self, msg: String, top: usize) -> Result<()> {
+        let place = self.here().map_or(String::new(), |(file, line)| format!("{}:{line}: ", self.files[file as usize]));
+        let msg = self.new_string(format!("{place}warning: {msg}\n").into_bytes());
+        if let Some(w) = self.classes[ClassId::OBJECT.0 as usize].constants.get(&intern("Warning")).copied() {
+            self.send(w, intern("__cat_warn"), &[msg, Value::symbol(intern("deprecated"))], top)?;
+        }
+        Ok(())
+    }
+
     /// Where the constant `name` of `c` is set (for the warning above); not in the prelude, whose
     /// constants are CRuby's builtin ones.
     fn note_const_place(&mut self, c: ClassId, name: Sym) {
@@ -868,6 +878,13 @@ impl<'p> Vm<'p> {
                 self.const_places.remove(&(c, name));
             }
         }
+    }
+
+    /// "file:line" of the `level`th Ruby frame from the top, not counting the prelude's (`warn uplevel:`).
+    pub(crate) fn user_place(&self, level: usize) -> Option<String> {
+        let f = self.ec.frames.iter().rev().filter(|f| f.flags & BUILTIN == 0 && !self.files[self.codes[f.func.0 as usize].file as usize].starts_with("<internal:")).nth(level)?;
+        let code = &self.codes[f.func.0 as usize];
+        Some(format!("{}:{}", self.files[code.file as usize], code.lines[(f.pc as usize).saturating_sub(1)]))
     }
 
     /// The file and line of the Ruby frame nearest the top.
@@ -1703,7 +1720,11 @@ impl<'p> Vm<'p> {
             return Ok(());
         }
         let v = self.check_special_global(&tn, &name.name(), v, top)?;
+        // Stored first, as CRuby: the warning's own `print` sees `$\`.
         self.globals.insert(t, v);
+        if v != Value::NIL && matches!(tn.as_str(), "$/" | "$," | "$\\" | "$;") {
+            self.warn_deprecated(format!("non-nil '{}' is deprecated", name.name()), top)?;
+        }
         Ok(())
     }
 

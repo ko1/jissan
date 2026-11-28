@@ -1,0 +1,8 @@
+-1
+-1
+#<ArgumentError: wrong number of arguments (given 0, expected 1)>
+#<ArgumentError: wrong number of arguments (given 2, expected 1)>
+#<ArgumentError: unknown category: zzz>
+#<ArgumentError: unknown keyword: :foo>
+#<TypeError: wrong argument type Integer (expected String)>
+nil
