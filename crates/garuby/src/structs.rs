@@ -100,6 +100,15 @@ pub fn define_set(vm: &mut Vm) {
     vm.def(meta, "[]", -1, |vm, a| set_stub(vm, a, "[]"));
     let e = vm.new_class(ClassId::OBJECT, intern("Enumerable"), None, true);
     vm.def(e, "to_set", -1, |vm, a| set_stub(vm, a, "to_set"));
+    vm.def(e, "lazy", 0, lazy_stub);
+}
+
+/// `Enumerable#lazy` loads lazy.rb, which replaces this stub.
+fn lazy_stub(vm: &mut Vm, a: Args) -> Result {
+    crate::require::load_source(vm, "<internal:lazy>", include_bytes!("lazy.rb"), a.top())?;
+    // Read after the load (a GC point): the receiver stays rooted in the args until then.
+    let recv = vm.recv(&a);
+    vm.send_kw(recv, intern("lazy"), &[], a.blk, a.kw, a.top())
 }
 
 /// `Enumerator::Yielder`: like Set, only the class and a `new` stub that loads yielder.rb (which removes the stub) exist at start.
