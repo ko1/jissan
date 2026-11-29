@@ -3,6 +3,7 @@
 //! The members and the `keyword_init` are the class's `@__members` and `@__kw` (a subclass reads
 //! its superclass's).  Struct.new with a block and the `Struct.new("Name")` form are not here.
 //! The instance side is struct.rb, run at the first `Struct.new`.
+//! `Data` is the same: data.rb (all in Ruby) is run at the first `Data.define`.
 
 use crate::builtins::class_new;
 use crate::insn::intern;
@@ -82,4 +83,26 @@ fn struct_new(vm: &mut Vm, a: Args) -> Result {
         vm.set_method(c, intern(&format!("{}=", m.name())), Method::AttrWriter(ivar), Visibility::Public);
     }
     Ok(Value::class(c))
+}
+
+/// `Data`: only the class and the stubs that load data.rb (which replaces them) exist at start.
+pub fn define_data(vm: &mut Vm) {
+    let d = vm.new_class(ClassId::OBJECT, intern("Data"), Some(ClassId::OBJECT), false);
+    let meta = vm.classes[d.0 as usize].meta.unwrap();
+    vm.def(meta, "define", -1, |vm, a| data_stub(vm, a, "define"));
+    vm.def(meta, "new", -1, |vm, a| data_stub(vm, a, "new"));
+    vm.def(meta, "members", 0, |vm, a| data_stub(vm, a, "members"));
+}
+
+fn data_stub(vm: &mut Vm, a: Args, name: &str) -> Result {
+    let Kind::Class(recv) = vm.recv(&a).kind() else { unreachable!() };
+    let data = vm.classes[ClassId::OBJECT.0 as usize].constants.get(&intern("Data")).and_then(|v| if let Kind::Class(c) = v.kind() { Some(c) } else { None }).unwrap();
+    // The stubs are replaced by data.rb; reaching one again would loop.
+    if vm.classes[data.0 as usize].constants.get(&intern("__Loaded")).is_some() {
+        return err(ClassId::NOT_IMPLEMENTED_ERROR, "Data is not loaded");
+    }
+    vm.classes[data.0 as usize].constants.insert(intern("__Loaded"), Value::TRUE);
+    crate::require::load_source(vm, "<internal:data>", include_bytes!("data.rb"), a.top())?;
+    let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+    vm.send_kw(Value::class(recv), intern(&format!("__{name}")), &args, a.blk, a.kw, a.top())
 }
