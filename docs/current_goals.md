@@ -42,6 +42,10 @@ lead が 3 つの候補（control frame stack / JIT なしで Optcarrot / builti
 - 2026-11-27 の coverage（docs/coverage.md）: 構文で止まるのは 32 ファイル。止まりどころの大半は範囲外の builtin（1158）と Regexp（399）・Float 系（376）
 - 後回し: Regexp と Float。runtime の側で、ASTrust を待つ（Float の値の表現、flonum だけは garuby が持つ）。Float は 2026-11-27 に最小限を入れた。Regexp は user 2026-11-27「もうちょっと待とうか」「間に合わせるためにインチキ実装くらい作ろうか」: 本物は ASTrust を待ち、Optcarrot に要る分だけ間に合わせを作る（ASTrust のものが来たら置き換える）
 
+## builtin の足し方（user 2026-11-30「じゃあ最小限で」）
+
+lead が「rubyharness で止まるファイルの多い順に sonnet で builtin を足し続けるか」と聞いた答え（2026-11-29 に 8 本で builtin を足し、起動の命令数 +1.7 %、1 本あたり PASS +100〜+240 と減ってきていた）。lead の解釈: builtin は「テストに要る最小限」のまま。rubyharness の止まりどころを理由に builtin を足す agent は起こさない。言語の中核（コンパイラ・VM）の作業で要る builtin は、そのつど最小限だけ足す。
+
 ## 低い優先度で続けるもの
 
 - カバレッジの集計を取り直す（照合先は master。2026-11-27 に取り直した）。目標の区切りごとに coverage.md を更新する
