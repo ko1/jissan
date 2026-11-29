@@ -25,19 +25,24 @@ module Comparable
   end
 
   def between?(min, max)
-    self >= min && self <= max
+    __compare(min) >= 0 && __compare(max) <= 0
   end
 
-  def clamp(min, max)
-    return min if self < min
-    return max if self > max
+  # (a Range as the only argument gives the bounds; an exclusive Range is not rejected)
+  def clamp(min, max = (r = min; min = r.begin; r.end))
+    if !min.nil? && !max.nil? && min.__cmpint(min <=> max, max) > 0
+      raise ArgumentError, "min argument must be less than or equal to max argument"
+    end
+    unless min.nil?
+      c = __compare(min)
+      return c == 0 ? self : min if c <= 0
+    end
+    return max if !max.nil? && __compare(max) > 0
     self
   end
 
   def __compare(other)
-    c = (self <=> other)
-    raise ArgumentError, "comparison of #{self.class} with #{other.inspect} failed" if c.nil?
-    c
+    __cmpint(self <=> other, other)
   end
 end
 
@@ -325,7 +330,7 @@ module Enumerable
       if first
         m = x
         first = false
-      elsif block_given? ? yield(x, m) < 0 : (x <=> m) < 0
+      elsif x.__cmpint(block_given? ? yield(x, m) : (x <=> m), m) < 0
         m = x
       end
     end
@@ -340,7 +345,7 @@ module Enumerable
       if first
         m = x
         first = false
-      elsif block_given? ? yield(x, m) > 0 : (x <=> m) > 0
+      elsif x.__cmpint(block_given? ? yield(x, m) : (x <=> m), m) > 0
         m = x
       end
     end
@@ -355,7 +360,7 @@ module Enumerable
     first = true
     each do |x|
       k = yield(x)
-      if first || (k <=> mk) < 0
+      if first || k.__cmpint(k <=> mk, mk) < 0
         m = x
         mk = k
         first = false
@@ -372,7 +377,7 @@ module Enumerable
     first = true
     each do |x|
       k = yield(x)
-      if first || (k <=> mk) > 0
+      if first || k.__cmpint(k <=> mk, mk) > 0
         m = x
         mk = k
         first = false
@@ -403,7 +408,7 @@ module Enumerable
 
   def sort_by
     return __enum(:sort_by, :size) unless block_given?
-    map { |x| [yield(x), x] }.sort { |a, b| a[0] <=> b[0] }.map { |pair| pair[1] }
+    map { |x| [yield(x), x] }.sort { |a, b| a[0].__cmpint(a[0] <=> b[0], b[0]) }.map { |pair| pair[1] }
   end
 
   # (with a block: walks #each; a huge Range whose block breaks must not be materialized)
@@ -702,6 +707,10 @@ class String
   include Comparable
 end
 
+class Numeric
+  include Comparable
+end
+
 # What a hash pattern of `=>` (or of a `case/in` with one clause) raises for a missing key.
 class NoMatchingPatternKeyError
   # (`key:` and `matchee:` not given are not nil: #key and #matchee raise)
@@ -777,6 +786,15 @@ module Process
 end
 
 module Kernel
+  # rb_cmpint's nil check: the error rb_cmperr raises (`other` by inspect when immediate or Float).
+  def __cmpint(c, other)
+    if c.nil?
+      o = (other.nil? || other == true || other == false || Integer === other || Symbol === other || Float === other) ? other.inspect : other.class
+      raise ArgumentError, "comparison of #{self.class} with #{o} failed: comparator returned nil"
+    end
+    c
+  end
+
   def to_enum(meth = :each, *args, &size)
     Enumerator.new(self, meth, args, size)
   end
