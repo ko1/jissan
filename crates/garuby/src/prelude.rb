@@ -737,17 +737,8 @@ class SystemCallError < StandardError
   end
 end
 
-# Only the errnos File.binread can give (Linux values).
+# The classes (only the errnos File.binread can give) are made in builtins.rs (errno_classes).
 module Errno
-  class EPERM < SystemCallError; Errno = 1; end
-  class ENOENT < SystemCallError; Errno = 2; end
-  class EACCES < SystemCallError; Errno = 13; end
-  class EEXIST < SystemCallError; Errno = 17; end
-  class ENOTDIR < SystemCallError; Errno = 20; end
-  class EISDIR < SystemCallError; Errno = 21; end
-  class EINVAL < SystemCallError; Errno = 22; end
-  class ENAMETOOLONG < SystemCallError; Errno = 36; end
-  class ELOOP < SystemCallError; Errno = 40; end
   def self.__class_of(n) = [EPERM, ENOENT, EACCES, EEXIST, ENOTDIR, EISDIR, EINVAL, ENAMETOOLONG, ELOOP].find { |k| k::Errno == n }
 end
 

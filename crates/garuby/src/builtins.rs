@@ -17,6 +17,7 @@ pub fn define(vm: &mut Vm) {
     crate::method::define(vm);
     crate::structs::define(vm);
     crate::structs::define_data(vm);
+    errno_classes(vm);
     crate::regexp_stub::define(vm);
     kernel(vm);
     classes(vm);
@@ -2182,6 +2183,18 @@ impl Vm<'_> {
                 None => err(ClassId::TYPE_ERROR, format!("{} is not a symbol nor a string", inspect_plain(self, self.arg(a, i)))),
             },
         }
+    }
+}
+
+/// SystemCallError and the Errno classes File.binread can give (Linux values); made here because each
+/// one in the prelude cost about 35K startup instructions.  Their methods are in the prelude.
+fn errno_classes(vm: &mut Vm) {
+    const ERRNOS: [(&str, i64); 9] = [("EPERM", 1), ("ENOENT", 2), ("EACCES", 13), ("EEXIST", 17), ("ENOTDIR", 20), ("EISDIR", 21), ("EINVAL", 22), ("ENAMETOOLONG", 36), ("ELOOP", 40)];
+    let sce = vm.new_class(ClassId::OBJECT, intern("SystemCallError"), Some(ClassId::STANDARD_ERROR), false);
+    let errno = vm.new_class(ClassId::OBJECT, intern("Errno"), None, true);
+    for (name, n) in ERRNOS {
+        let c = vm.new_class(errno, intern(name), Some(sce), false);
+        vm.classes[c.0 as usize].constants.insert(intern("Errno"), Value::fixnum(n).unwrap());
     }
 }
 
