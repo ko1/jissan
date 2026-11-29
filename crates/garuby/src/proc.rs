@@ -62,6 +62,21 @@ pub fn define(vm: &mut Vm) {
         }
         Ok(Value::fixnum(arity(vm, p.func, p.lambda)).unwrap())
     });
+    // The same block, self and environment (CRuby's rb_proc_eq); a copy (`dup`) is equal to its source.
+    let eq: Builtin = |vm, a| {
+        let y = vm.arg(&a, 0);
+        let (Some(p), Some(q)) = (vm.proc_data(vm.recv(&a)), vm.proc_data(y)) else { return Ok(Value::FALSE) };
+        Ok(Value::bool(p.func == q.func && p.self_v == q.self_v && p.env == q.env && p.lambda == q.lambda && p.sym == q.sym && p.home == q.home && p.cref == q.cref))
+    };
+    vm.def(class, "==", 1, eq);
+    vm.def(class, "eql?", 1, eq);
+    // Equal Procs hash alike: made of what `==` compares (a heap object by its id, which never changes).
+    vm.def(class, "hash", 0, |vm, a| {
+        let p = vm.proc_data(vm.recv(&a)).unwrap();
+        let key = |v: Value| if v.is_object() { vm.heap.get(v).id } else { v.raw() as u64 };
+        let h = [p.func.0 as u64, key(p.self_v), key(p.env), p.home, p.lambda as u64, p.sym.map_or(0, |s| s.0 as u64 + 1)].iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ x).wrapping_mul(0x100_0000_01b3));
+        Ok(Value::fixnum((h >> 4) as i64).unwrap())
+    });
     let inspect: Builtin = |vm, a| {
         let p = vm.proc_data(vm.recv(&a)).unwrap();
         let text = if p.lambda { "#<Proc (lambda)>" } else { "#<Proc>" };

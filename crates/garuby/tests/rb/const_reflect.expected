@@ -1,0 +1,39 @@
+[:A, :Inner, :K, :Z]
+[:Deep, :Y]
+[:B0, :B1, :D0, :D1, :MX]
+[:D0, :D1]
+[:B0, :B1, :MX]
+[:MX]
+[]
+[:A, :Inner, :K, :LATE, :Z]
+true
+true
+true
+true
+false
+true
+true
+false
+true
+false
+true
+true
+false
+true
+false
+true
+true
+TypeError
+"Z::Q does not refer to class/module"
+["", [NameError, "wrong constant name "]]
+["foo", [NameError, "wrong constant name foo"]]
+["Nx::", [NameError, "wrong constant name Nx::"]]
+["::", [NameError, "wrong constant name ::"]]
+["Nx::::B", false]
+["::Nx", false]
+["Foo:Bar", [NameError, "wrong constant name Foo:Bar"]]
+["Foo::bar", false]
+"wrong constant name lower"
+:lower
+"wrong number of arguments (given 0, expected 1..2)"
+"no implicit conversion of Integer into String"

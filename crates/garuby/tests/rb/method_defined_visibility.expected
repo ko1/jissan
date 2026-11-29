@@ -1,0 +1,29 @@
+A pub true false false
+A pub true false false
+A pro false true false
+A pro false true false
+A pri false false true
+A pri false false true
+A own false false false
+A own false false false
+A undefd false false false
+A undefd false false false
+A nope false false false
+A nope false false false
+B pub false false true
+B pub false false true
+B pro false true false
+B pro false false false
+B pri true false false
+B pri true false false
+B own true false false
+B own true false false
+B undefd false false false
+B undefd false false false
+B nope false false false
+B nope false false false
+true
+true
+true
+wrong number of arguments (given 0, expected 1..2)
+1 is not a symbol nor a string
