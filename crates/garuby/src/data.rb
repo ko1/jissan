@@ -62,7 +62,15 @@ class Data
 
   def to_h(&blk)
     return @__v.dup unless blk
-    @__v.map(&blk).to_h
+    h = {}
+    @__v.each do |k, v|
+      r = blk.call(k, v)
+      a = r.is_a?(Array) ? r : (r.respond_to?(:to_ary) ? r.to_ary : nil)
+      raise TypeError, "wrong element type #{r.class} (expected array)" unless a.is_a?(Array)
+      raise ArgumentError, "element has wrong array length (expected 2, was #{a.size})" unless a.size == 2
+      h[a[0]] = a[1]
+    end
+    h
   end
 
   def with(*args, **kw)
