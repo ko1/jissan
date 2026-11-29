@@ -415,6 +415,8 @@ fn array(vm: &mut Vm) {
                 let mut i = 0;
                 while let Some(&x) = vm.array(vm.recv(&a)).unwrap().get(i) {
                     i += 1;
+                    // x goes in the result first, so that it stays rooted while the block runs
+                    vm.with_array(vm.root(ro), |v| v.push(x));
                     let k = vm.yield_block(&a, &[x])?;
                     // k is rooted (pushed) before any comparison; each key is read again from the root
                     vm.with_array(vm.root(rk), |v| v.push(k));
@@ -429,9 +431,9 @@ fn array(vm: &mut Vm) {
                     }
                     if dup {
                         vm.with_array(vm.root(rk), |v| v.truncate(last));
-                    } else {
-                        let x = vm.array(vm.recv(&a)).unwrap().get(i - 1).copied().unwrap_or(x);
-                        vm.with_array(vm.root(ro), |v| v.push(x));
+                        vm.with_array(vm.root(ro), |v| {
+                            v.pop();
+                        });
                     }
                 }
                 Ok(())
