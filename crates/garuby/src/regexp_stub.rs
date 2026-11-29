@@ -1432,3 +1432,173 @@ pub fn special_global(vm: &mut Vm, name: Sym) -> Option<Value> {
         _ => return None,
     })
 }
+
+// ---------------------------------------------------------------- String#sub / gsub
+
+/// A String pattern is searched as the Regexp of its escaped text (as CRuby does).
+fn literal_prog(b: &[u8]) -> Result<Arc<Prog>> {
+    let mut src = Vec::with_capacity(b.len() + 4);
+    for &c in b {
+        if b".*?+^$|\\()[]{}-#".contains(&c) {
+            src.push(b'\\');
+        }
+        src.push(c);
+    }
+    compile_cached(&src, 0)
+}
+
+/// `rb_reg_regsub`: the replacement String `rep` with `\0 \& \1..\9 \+ \k<name> \` \' \\` expanded.
+fn expand_replacement(rep: &[u8], s: &[u8], caps: &[Option<(usize, usize)>], prog: &Prog, out: &mut Vec<u8>) -> Result<()> {
+    let group = |k: usize, out: &mut Vec<u8>| {
+        if let Some(Some((a, b))) = caps.get(k) {
+            out.extend_from_slice(&s[*a..*b]);
+        }
+    };
+    let mut i = 0;
+    while i < rep.len() {
+        let c = rep[i];
+        if c != b'\\' || i + 1 == rep.len() {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        let d = rep[i + 1];
+        i += 2;
+        match d {
+            b'0'..=b'9' => group((d - b'0') as usize, out),
+            b'&' => group(0, out),
+            b'`' => out.extend_from_slice(&s[..caps[0].unwrap().0]),
+            b'\'' => out.extend_from_slice(&s[caps[0].unwrap().1..]),
+            b'\\' => out.push(b'\\'),
+            b'+' => {
+                if let Some(k) = (1..caps.len()).rev().find(|&k| caps[k].is_some()) {
+                    group(k, out);
+                }
+            }
+            b'k' if rep.get(i) == Some(&b'<') => {
+                let Some(len) = rep[i + 1..].iter().position(|&x| x == b'>') else {
+                    return err(ClassId::RUNTIME_ERROR, "invalid group name reference format");
+                };
+                let name = String::from_utf8_lossy(&rep[i + 1..i + 1 + len]).into_owned();
+                let k = prog.names.iter().rev().find(|(n, k)| *n == name && caps.get(*k).is_some_and(|c| c.is_some())).or_else(|| prog.names.iter().find(|(n, _)| *n == name));
+                match k {
+                    Some((_, k)) => group(*k, out),
+                    None => return err(ClassId::INDEX_ERROR, format!("undefined group name reference: {name}")),
+                }
+                i += len + 2;
+            }
+            _ => {
+                out.push(b'\\');
+                out.push(d);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The text of a block's / Hash's result (`to_s` if it is not a String).
+fn result_bytes(vm: &mut Vm, r: Value, top: usize) -> Result<Vec<u8>> {
+    if let Some(b) = vm.string_bytes(r) {
+        return Ok(b.to_vec());
+    }
+    let t = vm.send(r, intern("to_s"), &[], top)?;
+    Ok(vm.string_bytes(t).map(<[u8]>::to_vec).unwrap_or_default())
+}
+
+/// `sub` / `gsub` / `sub!` / `gsub!`.
+fn sub_gsub(vm: &mut Vm, a: &Args, global: bool, bang: bool) -> Result {
+    let name = match (global, bang) {
+        (false, false) => "sub",
+        (false, true) => "sub!",
+        (true, false) => "gsub",
+        (true, true) => "gsub!",
+    };
+    let has_block = a.blk != crate::vm::NO_BLOCK;
+    if a.argc == 1 && !has_block {
+        if global {
+            return crate::builtins::enumerator(vm, a, name, Value::NIL);
+        }
+        return err(ClassId::ARGUMENT_ERROR, "wrong number of arguments (given 1, expected 2)");
+    }
+    if a.argc == 0 || a.argc > 2 {
+        return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..2)", a.argc));
+    }
+    let pat = vm.arg(a, 0);
+    let prog = match regexp_of(vm, pat) {
+        Some((p, _)) => p,
+        None => match vm.string_bytes(pat) {
+            Some(b) => literal_prog(&b.to_vec())?,
+            None => return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Regexp)", crate::builtins::operand_name(vm, pat))),
+        },
+    };
+    // The replacement: a String, a Hash (re-read from its register at each match), or the block.
+    let mut rep: Option<Vec<u8>> = None;
+    let mut hash = false;
+    if a.argc == 2 {
+        let r = vm.arg(a, 1);
+        if let Some(b) = vm.string_bytes(r) {
+            rep = Some(b.to_vec());
+        } else if matches!(vm.heap_body(r), Some(Body::Hash(_))) {
+            hash = true;
+        } else {
+            return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into String", crate::builtins::operand_name(vm, r)));
+        }
+    }
+    let s = vm.string_bytes(vm.recv(a)).unwrap().to_vec();
+    let mut out = Vec::with_capacity(s.len());
+    let (mut pos, mut copied) = (0, 0);
+    let mut last = None;
+    while pos <= s.len() {
+        let Some(caps) = prog.search_checked(&s, pos)? else { break };
+        let (b, e) = caps[0].unwrap();
+        out.extend_from_slice(&s[copied..b]);
+        if let Some(rep) = &rep {
+            expand_replacement(rep, &s, &caps, &prog, &mut out)?;
+        } else {
+            // `$~` is the match while the block (or the Hash's default proc) runs.
+            let md = vm.alloc(Object::new(ClassId::MATCH_DATA, Body::MatchData(Box::new(MatchDataData { string: s.clone(), caps: caps.clone(), names: prog.clone() }))));
+            vm.ec.last_match = md;
+            let m = vm.new_string(s[b..e].to_vec());
+            let r = if hash { vm.send(vm.arg(a, 1), intern("[]"), &[m], a.top())? } else { vm.yield_block(a, &[m])? };
+            out.extend(result_bytes(vm, r, a.top())?);
+        }
+        copied = e;
+        last = Some(caps);
+        if !global {
+            break;
+        }
+        if e == b {
+            // An empty match consumes one character of the input.
+            if e >= s.len() {
+                break;
+            }
+            let w = match s[e] { 0xc0..=0xdf => 2, 0xe0..=0xef => 3, 0xf0..=0xf7 => 4, _ => 1 }.min(s.len() - e);
+            out.extend_from_slice(&s[e..e + w]);
+            copied = e + w;
+            pos = e + w;
+        } else {
+            pos = e;
+        }
+    }
+    let Some(caps) = last else {
+        vm.ec.last_match = Value::NIL;
+        return Ok(if bang { Value::NIL } else { vm.new_string(s) });
+    };
+    out.extend_from_slice(&s[copied..]);
+    let md = vm.alloc(Object::new(ClassId::MATCH_DATA, Body::MatchData(Box::new(MatchDataData { string: s, caps, names: prog }))));
+    vm.ec.last_match = md;
+    if bang {
+        let r = vm.recv(a);
+        vm.with_string(r, |b| *b = out);
+        return Ok(r);
+    }
+    Ok(vm.new_string(out))
+}
+
+pub fn define_sub(vm: &mut Vm) {
+    let string = ClassId::STRING;
+    vm.def(string, "sub", -1, |vm, a| sub_gsub(vm, &a, false, false));
+    vm.def(string, "gsub", -1, |vm, a| sub_gsub(vm, &a, true, false));
+    vm.def(string, "sub!", -1, |vm, a| sub_gsub(vm, &a, false, true));
+    vm.def(string, "gsub!", -1, |vm, a| sub_gsub(vm, &a, true, true));
+}
