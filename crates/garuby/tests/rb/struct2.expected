@@ -35,3 +35,7 @@ true
 [ArgumentError, "unknown keyword: :b"]
 [ArgumentError, "duplicate member: a"]
 [TypeError, "no implicit conversion of Integer into String"]
+#<struct KJ a=1, b=2>
+[ArgumentError, "wrong number of arguments (given 2, expected 0)"]
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[ArgumentError, "unknown keywords: c"]

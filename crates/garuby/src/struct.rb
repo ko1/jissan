@@ -51,8 +51,11 @@ class Struct
   def initialize(*args, **kw)
     ms = self.class.members
     ki = self.class.keyword_init?
+    if ki && args.size == 1 && kw.empty? && args[0].is_a?(Hash)
+      kw = args.shift
+    end
     if ki || (ki.nil? && args.empty? && !kw.empty?)
-      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0)" unless args.empty?
+      raise ArgumentError, "wrong number of arguments (given #{args.size + (kw.empty? ? 0 : 1)}, expected 0)" unless args.empty?
       bad = kw.keys - ms
       raise ArgumentError, "unknown keywords: #{bad.join(', ')}" unless bad.empty?
       ms.each { |m| instance_variable_set("@#{m}", kw[m]) }

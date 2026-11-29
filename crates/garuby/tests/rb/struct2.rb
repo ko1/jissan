@@ -43,3 +43,8 @@ p KI, KI.keyword_init?
 t { Struct.new(:a, b: 1) }
 t { Struct.new(:a, :a) }
 t { Struct.new(1) }
+KJ = Struct.new(:a, :b, keyword_init: true)
+p KJ.new({ a: 1, b: 2 })
+t { KJ.new(1, b: 2) }
+t { KJ.new(1) }
+t { KJ.new(c: 1) }
