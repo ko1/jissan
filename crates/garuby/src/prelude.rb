@@ -726,20 +726,29 @@ class NoMatchingPatternKeyError
 end
 
 class SystemCallError < StandardError
+  def errno
+    self.class == SystemCallError ? nil : self.class::Errno
+  end
+
+  # As CRuby: ENOENT.new("path", "rb_sysopen") is "No such file or directory @ rb_sysopen - path".
+  # (Only the Errno subclasses: SystemCallError.new(...) is not CRuby's yet.)
+  def initialize(message = nil, func = nil)
+    super(__syscall_message(errno, message, func))
+  end
 end
 
+# Only the errnos File.binread can give (Linux values).
 module Errno
-  class ENOENT < SystemCallError
-    Errno = 2
-
-    # As CRuby: ENOENT.new("path", "rb_sysopen") is "No such file or directory @ rb_sysopen - path".
-    def initialize(message = nil, func = nil)
-      m = "No such file or directory"
-      m += " @ #{func}" if func
-      m += " - #{message}" if message
-      super(m)
-    end
-  end
+  class EPERM < SystemCallError; Errno = 1; end
+  class ENOENT < SystemCallError; Errno = 2; end
+  class EACCES < SystemCallError; Errno = 13; end
+  class EEXIST < SystemCallError; Errno = 17; end
+  class ENOTDIR < SystemCallError; Errno = 20; end
+  class EISDIR < SystemCallError; Errno = 21; end
+  class EINVAL < SystemCallError; Errno = 22; end
+  class ENAMETOOLONG < SystemCallError; Errno = 36; end
+  class ELOOP < SystemCallError; Errno = 40; end
+  def self.__class_of(n) = [EPERM, ENOENT, EACCES, EEXIST, ENOTDIR, EISDIR, EINVAL, ENAMETOOLONG, ELOOP].find { |k| k::Errno == n }
 end
 
 class IO
@@ -762,8 +771,8 @@ class File < IO
   def self.binread(path)
     r = __file_binread(path)
     return r if r.is_a?(String)
-    raise Errno::ENOENT.new(path, "rb_sysopen") if r[0] == 2
-    raise SystemCallError, "#{r[1]} @ rb_sysopen - #{path}"
+    # EISDIR comes from the read, as CRuby (io_fread); the others from the open.
+    raise (Errno.__class_of(r[0]) || SystemCallError).new(path, r[0] == 21 ? "io_fread" : "rb_sysopen")
   end
 end
 

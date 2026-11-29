@@ -1,0 +1,47 @@
+["upcase", [], "ABÄÉ"]
+["downcase", [], "abäé"]
+["capitalize", [], "Abäé"]
+["upcase", [:ascii], "ABÄé"]
+["downcase", [:ascii], "abÄé"]
+["capitalize", [:ascii], "AbÄé"]
+["upcase", [:turkic], "ABÄÉ"]
+["downcase", [:turkic], "abäé"]
+["capitalize", [:turkic], "Abäé"]
+["upcase", [:lithuanian], "ABÄÉ"]
+["downcase", [:lithuanian], "abäé"]
+["capitalize", [:lithuanian], "Abäé"]
+ArgumentError: option :fold only allowed for downcasing
+["downcase", [:fold], "abäé"]
+ArgumentError: option :fold only allowed for downcasing
+ArgumentError: invalid option
+ArgumentError: invalid option
+ArgumentError: invalid option
+ArgumentError: invalid option
+ArgumentError: invalid option
+ArgumentError: invalid option
+["upcase", [:turkic, :lithuanian], "ABÄÉ"]
+["downcase", [:turkic, :lithuanian], "abäé"]
+["capitalize", [:turkic, :lithuanian], "Abäé"]
+["upcase", [:lithuanian, :turkic], "ABÄÉ"]
+["downcase", [:lithuanian, :turkic], "abäé"]
+["capitalize", [:lithuanian, :turkic], "Abäé"]
+ArgumentError: invalid second option
+ArgumentError: invalid second option
+ArgumentError: invalid second option
+ArgumentError: invalid second option
+ArgumentError: invalid second option
+ArgumentError: invalid second option
+ArgumentError: invalid second option
+ArgumentError: invalid second option
+ArgumentError: invalid second option
+ArgumentError: too many options
+ArgumentError: too many options
+ArgumentError: too many options
+ArgumentError: too many options
+ArgumentError: too many options
+ArgumentError: too many options
+ArgumentError: too many options
+ArgumentError: too many options
+ArgumentError: too many options
+"éabÄ"
+"abcdef"

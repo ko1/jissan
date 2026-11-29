@@ -90,10 +90,24 @@ fn kernel(vm: &mut Vm) {
         Ok(Value::NIL)
     });
     vm.def_private(kernel, "print", -1, |vm, a| {
-        for i in 0..a.argc {
-            let s = to_s(vm, vm.arg(&a, i), a.top())?;
+        // As rb_io_print: no argument prints `$_`; `$,` goes between, `$\` after.  The globals are
+        // read again after each to_s (a GC point).
+        let (fs, rs, last) = (intern("$,"), intern("$\\"), intern("$_"));
+        for i in 0..a.argc.max(1) {
+            if i > 0 {
+                if let Some(b) = vm.string_bytes(vm.global(fs)) {
+                    let b = b.to_vec();
+                    vm.out.write_all(&b).ok();
+                }
+            }
+            let x = if a.argc == 0 { vm.global(last) } else { vm.arg(&a, i) };
+            let s = to_s(vm, x, a.top())?;
             let bytes = vm.string_bytes(s).unwrap().to_vec();
             vm.out.write_all(&bytes).ok();
+        }
+        if let Some(b) = vm.string_bytes(vm.global(rs)) {
+            let b = b.to_vec();
+            vm.out.write_all(&b).ok();
         }
         Ok(Value::NIL)
     });
@@ -934,9 +948,19 @@ fn string(vm: &mut Vm) {
     // Nothing is ever frozen here (Kernel#freeze is a no-op), so both give the receiver back.
     vm.def(string, "+@", 0, |vm, a| Ok(vm.recv(&a)));
     vm.def(string, "-@", 0, |vm, a| Ok(vm.recv(&a)));
-    vm.def(string, "upcase", 0,|vm, a| map(vm, &a, |s| s.to_uppercase()));
-    vm.def(string, "downcase", 0, |vm, a| map(vm, &a, |s| s.to_lowercase()));
-    vm.def(string, "capitalize", 0, |vm, a| {
+    vm.def(string, "upcase", -1, |vm, a| {
+        if case_ascii(vm, &a, false)? { map(vm, &a, |s| s.to_ascii_uppercase()) } else { map(vm, &a, |s| s.to_uppercase()) }
+    });
+    vm.def(string, "downcase", -1, |vm, a| {
+        if case_ascii(vm, &a, true)? { map(vm, &a, |s| s.to_ascii_lowercase()) } else { map(vm, &a, |s| s.to_lowercase()) }
+    });
+    vm.def(string, "capitalize", -1, |vm, a| {
+        if case_ascii(vm, &a, false)? {
+            return map(vm, &a, |s| {
+                let mut c = s.chars();
+                c.next().map_or(String::new(), |f| f.to_ascii_uppercase().to_string() + &c.as_str().to_ascii_lowercase())
+            });
+        }
         map(vm, &a, |s| {
             let mut c = s.chars();
             c.next().map_or(String::new(), |f| f.to_uppercase().chain(c.flat_map(char::to_lowercase)).collect())
@@ -1816,6 +1840,24 @@ fn file_helpers(vm: &mut Vm) {
         Ok(vm.new_string(path_extname(path_base(&path)).to_vec()))
     });
     // The contents, or [errno, message] if the file cannot be read.
+    // The message of a SystemCallError: "<strerror> @ <func> - <message>" (errno nil: "unknown error").
+    vm.def_private(ClassId::KERNEL, "__syscall_message", 3, |vm, a| {
+        let n = vm.arg(&a, 0);
+        let mut m = if n.is_fixnum() {
+            let s = std::io::Error::from_raw_os_error(n.as_fixnum() as i32).to_string();
+            s.split(" (os error").next().unwrap_or("").to_string()
+        } else {
+            "unknown error".to_string()
+        };
+        let (func, msg) = (vm.string_bytes(vm.arg(&a, 2)).map(|b| b.to_vec()), vm.string_bytes(vm.arg(&a, 1)).map(|b| b.to_vec()));
+        if let Some(f) = func.filter(|_| n.is_fixnum()) {
+            m += &format!(" @ {}", String::from_utf8_lossy(&f));
+        }
+        if let Some(s) = msg {
+            m += &format!(" - {}", String::from_utf8_lossy(&s));
+        }
+        Ok(vm.new_string(m.into_bytes()))
+    });
     vm.def_private(ClassId::KERNEL, "__file_binread", 1, |vm, a| {
         let path = vm.bytes_arg(&a, 0)?;
         use std::os::unix::ffi::OsStrExt;
@@ -2140,6 +2182,32 @@ impl Vm<'_> {
                 None => err(ClassId::TYPE_ERROR, format!("{} is not a symbol nor a string", inspect_plain(self, self.arg(a, i)))),
             },
         }
+    }
+}
+
+/// The options of `upcase` / `downcase` / `capitalize` (CRuby's `rb_str_check_case_options`): true for
+/// `:ascii`.  `:turkic`, `:lithuanian` and `:fold` are accepted and give the default mapping.
+fn case_ascii(vm: &Vm, a: &Args, downcase: bool) -> Result<bool> {
+    let sym = |i| match vm.arg(a, i).kind() {
+        Kind::Symbol(s) => Some(s),
+        _ => None,
+    };
+    let (ascii, turkic, lithuanian, fold) = (intern("ascii"), intern("turkic"), intern("lithuanian"), intern("fold"));
+    match a.argc {
+        0 => Ok(false),
+        1 => match sym(0) {
+            Some(s) if s == ascii => Ok(true),
+            Some(s) if s == turkic || s == lithuanian => Ok(false),
+            Some(s) if s == fold && downcase => Ok(false),
+            Some(s) if s == fold => err(ClassId::ARGUMENT_ERROR, "option :fold only allowed for downcasing"),
+            _ => err(ClassId::ARGUMENT_ERROR, "invalid option"),
+        },
+        2 => match (sym(0), sym(1)) {
+            (Some(x), Some(y)) if (x == turkic && y == lithuanian) || (x == lithuanian && y == turkic) => Ok(false),
+            (Some(x), _) if x == turkic || x == lithuanian => err(ClassId::ARGUMENT_ERROR, "invalid second option"),
+            _ => err(ClassId::ARGUMENT_ERROR, "too many options"),
+        },
+        _ => err(ClassId::ARGUMENT_ERROR, "too many options"),
     }
 }
 

@@ -1,0 +1,28 @@
+Errno::EISDIR [Errno::EISDIR, SystemCallError, StandardError]: Is a directory @ io_fread - /
+Errno::ENOTDIR [Errno::ENOTDIR, SystemCallError, StandardError]: Not a directory @ rb_sysopen - /etc/passwd/x
+Errno::ENOENT [Errno::ENOENT, SystemCallError, StandardError]: No such file or directory @ rb_sysopen - /nonexistent-garuby-test
+Errno::ENAMETOOLONG [Errno::ENAMETOOLONG, SystemCallError, StandardError]: File name too long @ rb_sysopen - aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+1
+2
+13
+17
+20
+21
+22
+40
+36
+SystemCallError
+"Permission denied"
+"Permission denied - x"
+"Permission denied @ f - x"
+21
+2
+"File exists"
+"Invalid argument"
+"Operation not permitted"
+"Too many levels of symbolic links"
+"File name too long"
+Errno::ENOENT [Errno::ENOENT, SystemCallError, StandardError]: No such file or directory - q
+Errno::ENOENT [Errno::ENOENT, SystemCallError, StandardError]: No such file or directory
+Errno::EISDIR
+21
