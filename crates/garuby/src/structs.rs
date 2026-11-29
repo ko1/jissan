@@ -91,6 +91,30 @@ pub fn define_data(vm: &mut Vm) {
     vm.def(meta, "members", 0, |vm, a| data_stub(vm, a, "members"));
 }
 
+/// `Set`: like Data, only the class and the stubs that load set.rb (which removes or replaces them) exist at start.
+/// `Enumerable#to_set` is a stub too (the prelude reopens the module).
+pub fn define_set(vm: &mut Vm) {
+    let s = vm.new_class(ClassId::OBJECT, intern("Set"), Some(ClassId::OBJECT), false);
+    let meta = vm.classes[s.0 as usize].meta.unwrap();
+    vm.def(meta, "new", -1, |vm, a| set_stub(vm, a, "new"));
+    vm.def(meta, "[]", -1, |vm, a| set_stub(vm, a, "[]"));
+    let e = vm.new_class(ClassId::OBJECT, intern("Enumerable"), None, true);
+    vm.def(e, "to_set", -1, |vm, a| set_stub(vm, a, "to_set"));
+}
+
+fn set_stub(vm: &mut Vm, a: Args, name: &str) -> Result {
+    let set = vm.classes[ClassId::OBJECT.0 as usize].constants.get(&intern("Set")).and_then(|v| if let Kind::Class(c) = v.kind() { Some(c) } else { None }).unwrap();
+    // set.rb replaces the stubs; reaching one again would loop.
+    if vm.classes[set.0 as usize].constants.get(&intern("__Loaded")).is_some() {
+        return err(ClassId::NOT_IMPLEMENTED_ERROR, "Set is not loaded");
+    }
+    vm.classes[set.0 as usize].constants.insert(intern("__Loaded"), Value::TRUE);
+    crate::require::load_source(vm, "<internal:set>", include_bytes!("set.rb"), a.top())?;
+    let recv = vm.recv(&a);
+    let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+    vm.send_kw(recv, intern(name), &args, a.blk, a.kw, a.top())
+}
+
 fn data_stub(vm: &mut Vm, a: Args, name: &str) -> Result {
     let Kind::Class(recv) = vm.recv(&a).kind() else { unreachable!() };
     let data = vm.classes[ClassId::OBJECT.0 as usize].constants.get(&intern("Data")).and_then(|v| if let Kind::Class(c) = v.kind() { Some(c) } else { None }).unwrap();
