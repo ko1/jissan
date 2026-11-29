@@ -1,0 +1,48 @@
+1: "heLlo"
+2: "heLLo"
+3: "he<l><l>o"
+4: "he[llll]o"
+5: "he<l>lo"
+6: "he\\lo"
+7: "hehe|lohel|oo"
+8: "hello"
+9: IndexError: undefined group name reference: oops
+10: RuntimeError: invalid group name reference format
+11: "a\\k"
+12: "he11o"
+13: "heo"
+14: "heLLo"
+15: "he108108o"
+16: "hel!lo"
+17: "heL2L3o"
+18: "-h-e-l-l-o-"
+19: "-h-e-l-l-o-"
+20: "-h-é-l-l-o-"
+21: "-a-b-c-"
+22: "-a--c-"
+23: "-a-"
+24: "a-b-c"
+25: "hello"
+26: TypeError: wrong argument type Integer (expected Regexp)
+27: TypeError: no implicit conversion of Integer into String
+28: ArgumentError: wrong number of arguments (given 0, expected 1..2)
+29: ArgumentError: wrong number of arguments (given 3, expected 1..2)
+30: ArgumentError: wrong number of arguments (given 1, expected 2)
+31: ["l", "l"]
+32: ["L", "L"]
+33: "012"
+34: ["heLlo", "heLlo"]
+35: ["heLLo", "heLLo"]
+36: [nil, "hello", nil]
+37: [nil, "hello"]
+38: ["heLLo", "l", "hel"]
+39: #<MatchData "l">
+40: nil
+41: "he77o"
+42: "a2b4c6"
+43: :broke
+44: "あいいう"
+45: "a[]b"
+50: [141, "aB1caB2caB3c", 30]
+51: 120
+52: "ZbZbZbZb"

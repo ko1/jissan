@@ -19,6 +19,7 @@ pub fn define(vm: &mut Vm) {
     crate::structs::define_data(vm);
     errno_classes(vm);
     crate::regexp_stub::define(vm);
+    crate::regexp_stub::define_sub(vm);
     kernel(vm);
     classes(vm);
     integer(vm);
