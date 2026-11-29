@@ -398,8 +398,22 @@ module Enumerable
     map { |x| [yield(x), x] }.sort { |a, b| a[0] <=> b[0] }.map { |pair| pair[1] }
   end
 
-  def uniq
-    to_a.uniq
+  def uniq(&b)
+    return to_a.uniq unless b
+    __uniq_by(&b)
+  end
+
+  # Walks #each (a huge Range with a block that breaks must not be materialized).
+  def __uniq_by
+    seen = {}
+    out = []
+    each do |x|
+      k = yield(x)
+      next if seen.key?(k)
+      seen[k] = true
+      out << x
+    end
+    out
   end
 
   def reverse_each
@@ -658,14 +672,14 @@ class Hash
     to_a.sort_by { |pair| yield(pair[0], pair[1]) }
   end
 
-  def min_by
-    return __enum(:min_by, :size) unless block_given?
-    to_a.min_by { |pair| yield(pair[0], pair[1]) }
+  def min_by(n = nil)
+    return __enum(:min_by, :size, *n) unless block_given?
+    to_a.min_by(n) { |pair| yield(pair[0], pair[1]) }
   end
 
-  def max_by
-    return __enum(:max_by, :size) unless block_given?
-    to_a.max_by { |pair| yield(pair[0], pair[1]) }
+  def max_by(n = nil)
+    return __enum(:max_by, :size, *n) unless block_given?
+    to_a.max_by(n) { |pair| yield(pair[0], pair[1]) }
   end
 
   def find(ifnone = nil)

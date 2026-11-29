@@ -2,9 +2,7 @@
 # `make test` (Makefile SKIP_LIST).  Each one is a todo item (docs/todo.md, the user request of
 # 2026-11-27 on test waits); remove its line when it is fixed.  Added 2026-11-27 from the
 # TIMEOUT lists of the merges 2c286b2..69be3eb (every run had them).
-# huge Ranges walked element by element
+# (1..2**64).min { break 7 }: a Bignum Range end (Bignum is not implemented); no longer a hang, it fails fast
 range_huge_walk2_1125.rb
-range_minmax.rb
-range_minmax_endless.rb
 # no Thread: Thread.new never runs its block, `n += 1 until done` spins (core-22, 2026-11-29)
 timeslice_busy_main_1123t.rb

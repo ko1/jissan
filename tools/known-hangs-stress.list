@@ -1,8 +1,6 @@
 # As known-hangs.list, for `make test STRESS=1` (GARUBY_GC_STRESS=1, 120 s timeout).
 # Keep the lines of known-hangs.list here too.
 range_huge_walk2_1125.rb
-range_minmax.rb
-range_minmax_endless.rb
 # ok without stress; over 300 s with a collection at every allocation (deep recursion)
 deep_nested_eq_stack_1124.rb
 # no Thread: Thread.new never runs its block, `n += 1 until done` spins (core-22, 2026-11-29)
