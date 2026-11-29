@@ -381,6 +381,14 @@ module Enumerable
     m
   end
 
+  def minmax_by
+    return __enum(:minmax_by, :size) unless block_given?
+    xs = []
+    ks = []
+    each { |x| xs << x; ks << yield(x) }
+    __minmax_by(xs, ks)
+  end
+
   def minmax(&b)
     [min(&b), max(&b)]
   end
