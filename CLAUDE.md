@@ -26,6 +26,8 @@
 - 重いジョブのラッパー: `~/.local/bin/saruby-heavy`（空きメモリで入場）。lease を待つコマンドは包まない
   - Makefile の `JOBS ?= 2`（rubyharness の `make test` の並行度の既定値）は 2 のまま（user 2026-11-27「まぁ2でいいのでは？」「並列度は他のセッションも走ってるから低く行きましょう」）。agent も lead も `JOBS` を上げて回さない。待ちは並列度ではなく、回す回数とハングするテストを減らして縮める
 - todo: `docs/todo.md`
+  - 済んだら本文に「**済み**」と書くだけにしない。`- [x]` にしてその場で `docs/done.md` へ移し、残りは別の `- [ ]` 項目にする。後の作業の残りを、済んだ user 依頼の下にぶら下げない（2026-11-29、lead が 3 つの user 依頼で付け忘れ、user「こういう管理ミス起こさないように」）
+  - lead は定期チェックとマージのたびに `ruby tools/check_todo.rb` を流し、0 件にしてから報告する（「**済み**」のまま残った項目、todo に残った `[x]`、未解決の「要確認（stale?）」を出す）。「要確認（stale?）」は整理の agent が付けた疑いで、lead がその日のうちに事実（commit・コード・照合先との比較）を確かめて、移すか印を外す
 - 済みの記録（done）: `docs/done.md`（todo の整理で作る）
 - 実験と台帳: `~/ruby/src/trials/yyyy-mm-dd-garuby-…/`、`~/ruby/src/ideas/`（slug は `garuby-…`）
 - 上流の不具合の記録: CRuby のものは `~/ruby/src/trials/2026-11-24-cruby-oddities/`（ASTrust と共有）
