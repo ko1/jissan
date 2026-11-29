@@ -75,6 +75,7 @@
 
 ## Ruby の機能
 
+- [x] （misc-1、merge 6b82274、2026-11-29）core-23 の残りの「wrong number of arguments」のうち `Hash#default(key)`・`String#downcase(:ascii)`（`upcase` / `capitalize` の option も）・`Proc#call`（lambda の arity の文面は前から CRuby と同じだった）、core-15 の残りの「`print` が `$\` を見ない」（`$,`・引数なしで `$_` も）、fa-1 の残りの「ENOENT 以外の errno は `Errno::EACCES` などではなく `SystemCallError`」（`File.binread` の EPERM / EACCES / EEXIST / ENOTDIR / EISDIR / EINVAL / ENAMETOOLONG / ELOOP）。lead: 起動 +2.1 % だったので Errno のクラスを prelude から Rust に移した（59ceff7、18.22M → 17.95M、misc-1 の前は 17.83M）。関門は lead が debug の `cargo test`・新しいテスト 4 本を GC stress で確かめた。rubyharness の PASS は agent の報告（corpus が実行中に変わったので参考値）
 - [x] `alias $a $b`（AliasGlobalVariableNode、2 ファイル。どちらも `$0`・`$;` の特殊なグローバルの別名で、ふつうのグローバルだけ入れても通るファイルが無い。新しい命令が要る） 要確認（stale?）: `alias $a $b` は core-8（b2e5526）で入った（done.md） 確認 2026-11-29: `alias $a $b` が master と同じ（`$a1 = 5; alias $b1 $a1; $b1`、`alias $semi $;` も、b1・c22）。b2e5526（core-8）。
 - [x] `$@` の読み取り専用（`Exception#backtrace` が要る） 要確認（stale?）: `Exception#backtrace` は core-9（fe2846d）で入った。`$@` の読み取り専用は未確認 確認 2026-11-29: `begin; raise "q"; rescue; $@.class; end` と `$@ = ["x"]; $!.backtrace` が master と同じ（b2, b3）。
 - [x] `tests/run.rs` は子プロセスを timeout なしで起動する。ハングすると `cargo test` が止まる（core-6 で 17 分止まった）。`timeout` で包むか `wait_timeout` を使う 要確認（stale?）: 子プロセスの 60 秒の timeout は fa-1（e3fcc7b）で入った（done.md）。ファイルは crates/garuby/tests/run.rs 確認 2026-11-29: crates/garuby/tests/run.rs:9 `const TIMEOUT: Duration = Duration::from_secs(60)`、11 行目に timeout 付きの子プロセスの起動（kill by PID）。e3fcc7b。
