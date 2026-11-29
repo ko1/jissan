@@ -75,6 +75,7 @@
 
 ## Ruby の機能
 
+- [x] （small-4、merge 2ccce7b、2026-11-30）`Array#<=>`（`rb_ary_cmp`、再帰は長さで）、`Array.[]` / `Hash.[]`（受け手のクラスで、`initialize` を呼ばない）、`Class#allocate`（`class_new` と本体の選び方を共有、値のクラスは "allocator undefined"）、`NilClass#to_a`。`nil.to_f` は止まるファイル 0 本で見送り。agent の報告: PASS 18004 → 18421、STRESS 17983 → 18400、起動 +0.03 %。lead: `Hash.[]` のエラー文が `to_ary` の後に前の要素を使う所を直し、GC stress で CRuby と比べた。マージ後に警告 0・`cargo test`・起動 18.15M・`unsafe` 29
 - [x] （small-3、merge 2026-11-30）`UnboundMethod#bind_call`（`bind` と検査を共有、`call_kw` で呼ぶ）。lead の brief にあった `grep` / `lines` / `scan` / `ord` は、いまの master で最初に止まるファイルが 0 本なので足していない（brief の本数は sub-1 より前の集計だった）。agent の報告: PASS 16987 → 17072、STRESS 16966 → 17051。lead: 差分を読み、マージ後に警告 0・`cargo test`
 - [x] （lead、2026-11-30）why.rb の結果に残っていた Rust の panic 2 つ: `Array#*` に巨大な回数（`[0,0,0,0] * 2**61`、`array_bounds_1018.rb`）で `repeat` の容量があふれた → CRuby の ARY_MAX_SIZE の検査で "argument too big"、`String#*` も同じ形。非 UTF-8 の名前（`# encoding: euc-jp`、`symbol_source_encoding_1123e.rb`）でコンパイラの `name()` が `expect` で落ちた → コンパイルの入口で "not supported yet" にした（prelude では見ない）。`tests/rb/repeat_big.rb`
 - [x] （lead、2026-11-30）`Float.new` / `Method.new` が Rust の panic（`float.rs:135` / `method.rs:168` の `unwrap`、中身の無い Float や Method を作っていた）。`class_new` の「new を持たないクラス」に Float・Method・UnboundMethod・MatchData を足した（`tests/rb/value_class_new.rb`）。set-1 が `cov_mixed11_1128.rb` で見つけた

@@ -369,6 +369,8 @@ fn hash_s_create(vm: &mut Vm, a: Args) -> Result {
                 while let Some(&e) = vm.array(vm.root(ra)).unwrap().get(i) {
                     let pair = if vm.array(e).is_some() { Some(e) } else { vm.check_array_type(e, a.top())? };
                     let Some(pair) = pair else {
+                        // read again: the to_ary call may have moved it
+                        let e = vm.array(vm.root(ra)).unwrap().get(i).copied().unwrap_or(Value::NIL);
                         let n = crate::builtins::operand_name(vm, e);
                         return err(ClassId::ARGUMENT_ERROR, format!("wrong element type {n} at {i} (expected array)"));
                     };
