@@ -388,6 +388,7 @@ fn kernel(vm: &mut Vm) {
     vm.def(nil, "to_s", 0, |vm, _| Ok(vm.new_string(Vec::new())));
     vm.def(nil, "inspect", 0, |vm, _| Ok(vm.new_string(b"nil".to_vec())));
     vm.def(nil, "to_i", 0, |_, _| Ok(Value::fixnum(0).unwrap()));
+    vm.def(nil, "to_a", 0, |vm, _| Ok(vm.new_array(Vec::new())));
     for (class, name) in [(ClassId::TRUE_CLASS, "true"), (ClassId::FALSE_CLASS, "false")] {
         let f: Builtin = if name == "true" { |vm, _| Ok(vm.new_string(b"true".to_vec())) } else { |vm, _| Ok(vm.new_string(b"false".to_vec())) };
         vm.def(class, "to_s", 0, f);
@@ -586,6 +587,7 @@ fn classes(vm: &mut Vm) {
         Ok(vm.new_array(subs))
     });
     vm.def(class, "new", -1, class_new);
+    vm.def(class, "allocate", 0, class_allocate);
 }
 
 /// Kernel#singleton_methods of an object of class `c`: the public and protected methods of its
@@ -678,18 +680,9 @@ pub(crate) fn class_new(vm: &mut Vm, a: Args) -> Result {
     if c == ClassId::CLASS || c == ClassId::MODULE {
         return new_class_object(vm, a, c == ClassId::MODULE);
     }
-    let body = if vm.subclass_of(c, ClassId::EXCEPTION) {
-        Body::Exception(ExceptionData { msg: vm.class_name(c).to_string(), backtrace: Vec::new(), jump: None })
-    } else if vm.subclass_of(c, ClassId::STRING) {
-        Body::String(Vec::new())
-    } else if vm.subclass_of(c, ClassId::ARRAY) {
-        Body::Array(Vec::new())
-    } else if vm.subclass_of(c, ClassId::HASH) {
-        Body::Hash(Box::default())
-    } else if [ClassId::INTEGER, ClassId::FLOAT, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS, ClassId::CLASS, ClassId::MODULE, ClassId::RANGE, ClassId::METHOD, ClassId::UNBOUND_METHOD, ClassId::MATCH_DATA].iter().any(|&b| vm.subclass_of(c, b)) {
-        return err(ClassId::NO_METHOD_ERROR, format!("undefined method 'new' for class {}", vm.class_name(c)));
-    } else {
-        Body::Plain
+    let body = match alloc_body(vm, c) {
+        Some(b) => b,
+        None => return err(ClassId::NO_METHOD_ERROR, format!("undefined method 'new' for class {}", vm.class_name(c))),
     };
     let obj = vm.alloc(Object::new(c, body));
     let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
@@ -698,6 +691,39 @@ pub(crate) fn class_new(vm: &mut Vm, a: Args) -> Result {
     let obj = vm.pop_root();
         r?;
         Ok(obj)
+}
+
+/// The body of a new instance of `c` (`Class#new`, `Class#allocate`); `None` for the classes that have no instances to make.
+fn alloc_body(vm: &Vm, c: ClassId) -> Option<Body> {
+    Some(if vm.subclass_of(c, ClassId::EXCEPTION) {
+        Body::Exception(ExceptionData { msg: vm.class_name(c).to_string(), backtrace: Vec::new(), jump: None })
+    } else if vm.subclass_of(c, ClassId::STRING) {
+        Body::String(Vec::new())
+    } else if vm.subclass_of(c, ClassId::ARRAY) {
+        Body::Array(Vec::new())
+    } else if vm.subclass_of(c, ClassId::HASH) {
+        Body::Hash(Box::default())
+    } else if [ClassId::INTEGER, ClassId::FLOAT, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS, ClassId::CLASS, ClassId::MODULE, ClassId::RANGE, ClassId::METHOD, ClassId::UNBOUND_METHOD, ClassId::MATCH_DATA].iter().any(|&b| vm.subclass_of(c, b)) {
+        return None;
+    } else {
+        Body::Plain
+    })
+}
+
+/// `Class#allocate`: an instance without `initialize`; the classes with no allocator are TypeErrors as CRuby's.
+fn class_allocate(vm: &mut Vm, a: Args) -> Result {
+    let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+    if vm.classes[c.0 as usize].is_singleton {
+        return err(ClassId::TYPE_ERROR, "can't create instance of singleton class");
+    }
+    // These have an allocator in CRuby, but need a payload that garuby does not make without arguments.
+    if [ClassId::CLASS, ClassId::MODULE, ClassId::RANGE, ClassId::REGEXP, ClassId::FIBER].iter().any(|&b| vm.subclass_of(c, b)) {
+        return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("{}.allocate is not implemented", vm.class_name(c)));
+    }
+    let Some(body) = alloc_body(vm, c).filter(|_| !vm.subclass_of(c, ClassId::PROC)) else {
+        return err(ClassId::TYPE_ERROR, format!("allocator undefined for {}", vm.class_name(c)));
+    };
+    Ok(vm.alloc(Object::new(c, body)))
 }
 
 /// `Class.new(superclass = Object) { |c| }` and `Module.new { |m| }`: a class or module with no
@@ -2744,6 +2770,7 @@ pub(crate) enum Rec {
     Puts,
     Eq,
     Eql,
+    Cmp,
     Hash,
 }
 

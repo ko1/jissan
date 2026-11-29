@@ -5,7 +5,7 @@
 use crate::builtins::{Rec, rec_enter, rec_leave};
 use crate::heap::{Body, Object};
 use crate::insn::intern;
-use crate::value::{ClassId, Value};
+use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Args, Builtin, NO_BLOCK, Result, Vm, err};
 use std::cmp::Ordering;
 
@@ -330,6 +330,38 @@ fn array(vm: &mut Vm) {
         let r = equal_elements(vm, a);
         rec_leave(vm);
         r
+    });
+    // `Array[1, 2]`: an Array of the receiver's class, `initialize` not called.
+    let meta = vm.classes[class.0 as usize].meta.unwrap();
+    vm.def(meta, "[]", -1, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        let all = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+        Ok(vm.alloc(Object::new(c, Body::Array(all))))
+    });
+    vm.def(class, "<=>", 1, |vm, a| {
+        let mut o = vm.arg(&a, 0);
+        if vm.array(o).is_none() {
+            let Some(c) = vm.check_array_type(o, a.top())? else { return Ok(Value::NIL) };
+            o = c;
+        }
+        if vm.recv(&a) == o {
+            return Ok(Value::fixnum(0).unwrap());
+        }
+        let r = vm.push_root(o);
+        // Met again while comparing the same pair: go on to the lengths (CRuby's recursive_cmp).
+        let walked = if rec_enter(vm, Rec::Cmp, vm.recv(&a), o) {
+            Ok(None)
+        } else {
+            let w = cmp_elements(vm, &a, r);
+            rec_leave(vm);
+            w
+        };
+        let o = vm.pop_root();
+        if let Some(v) = walked? {
+            return Ok(v);
+        }
+        let ord = len(vm, vm.recv(&a)).cmp(&len(vm, o));
+        Ok(Value::fixnum(ord as i64).unwrap())
     });
     vm.def(class, "dig", -1, |vm, a| crate::hash::dig(vm, &a, "at"));
     vm.def(class, "eql?", 1, |vm, a| {
@@ -730,6 +762,20 @@ fn equal_elements(vm: &mut Vm, a: Args) -> Result {
         i += 1;
     }
     Ok(Value::bool(len(vm, vm.recv(&a)) == len(vm, vm.arg(&a, 0))))
+}
+
+/// The first element pair whose `<=>` is not 0 (its result as is), over the shorter length; `o` is root `r`.
+fn cmp_elements(vm: &mut Vm, a: &Args, r: usize) -> Result<Option<Value>> {
+    let mut i = 0;
+    while i < len(vm, vm.recv(a)).min(len(vm, vm.root(r))) {
+        let (x, y) = (vm.array(vm.recv(a)).unwrap()[i], vm.array(vm.root(r)).unwrap()[i]);
+        let c = vm.send(x, intern("<=>"), &[y], a.top())?;
+        if c != Value::fixnum(0).unwrap() {
+            return Ok(Some(c));
+        }
+        i += 1;
+    }
+    Ok(None)
 }
 
 fn join(vm: &mut Vm, a: &Args, sep: &[u8]) -> Result {

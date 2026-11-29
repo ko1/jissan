@@ -1,0 +1,48 @@
+-1
+0
+1
+-1
+1
+-1
+0
+-1
+nil
+nil
+nil
+0
+1
+0
+0
+[1, 2]
+[]
+["a", [3]]
+SA
+[3]
+{1 => 2, 3 => 4}
+{}
+{a: 1, b: nil}
+{x: 1}
+{k: 1, own: true}
+SH
+{a: 2, own: true}
+nil
+{z: 1}
+"ArgumentError: odd number of arguments for Hash"
+"ArgumentError: wrong element type Integer at 1 (expected array)"
+"ArgumentError: invalid number of elements (3 for 1..2)"
+"ArgumentError: invalid number of elements (0 for 1..2)"
+"ArgumentError: wrong element type nil at 0 (expected array)"
+{5 => 6, 7 => 8}
+Plain
+nil
+SS
+""
+SE
+{}
+[]
+"TypeError: allocator undefined for Integer"
+"TypeError: allocator undefined for Symbol"
+"TypeError: allocator undefined for NilClass"
+"TypeError: can't create instance of singleton class"
+"TypeError: allocator undefined for Proc"
+[]

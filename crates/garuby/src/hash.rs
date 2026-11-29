@@ -350,8 +350,60 @@ fn elem_pair(vm: &mut Vm, e: Value, top: usize, at: Option<usize>) -> Result<(Va
     Ok((p[0], p[1]))
 }
 
+/// `Hash[h]`, `Hash[[[k, v], ...]]`, `Hash[k, v, ...]`: a Hash of the receiver's class, `initialize` not called.
+fn hash_s_create(vm: &mut Vm, a: Args) -> Result {
+    let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+    if a.argc == 1 {
+        let o = vm.arg(&a, 0);
+        if let Some(src) = vm.hash(o) {
+            let copy = RHash { default: Value::NIL, default_proc: Value::NIL, ..src.clone() };
+            return Ok(vm.alloc(Object::new(c, Body::Hash(Box::new(copy)))));
+        }
+        let arr = if vm.array(o).is_some() { Some(o) } else { vm.check_array_type(o, a.top())? };
+        if let Some(arr) = arr {
+            let ra = vm.push_root(arr);
+            let h = vm.alloc(Object::new(c, Body::Hash(Box::default())));
+            let rh = vm.push_root(h);
+            let r = (|| {
+                let mut i = 0;
+                while let Some(&e) = vm.array(vm.root(ra)).unwrap().get(i) {
+                    let pair = if vm.array(e).is_some() { Some(e) } else { vm.check_array_type(e, a.top())? };
+                    let Some(pair) = pair else {
+                        let n = crate::builtins::operand_name(vm, e);
+                        return err(ClassId::ARGUMENT_ERROR, format!("wrong element type {n} at {i} (expected array)"));
+                    };
+                    let p = vm.array(pair).unwrap();
+                    let (k, v) = match p.len() {
+                        1 => (p[0], Value::NIL),
+                        2 => (p[0], p[1]),
+                        n => return err(ClassId::ARGUMENT_ERROR, format!("invalid number of elements ({n} for 1..2)")),
+                    };
+                    vm.hash_set(vm.root(rh), k, v, a.top())?;
+                    i += 1;
+                }
+                Ok(())
+            })();
+            let h = vm.root(rh);
+            vm.ec.roots.truncate(ra);
+            r?;
+            return Ok(h);
+        }
+    }
+    if a.argc % 2 == 1 {
+        return err(ClassId::ARGUMENT_ERROR, "odd number of arguments for Hash");
+    }
+    let h = vm.alloc(Object::new(c, Body::Hash(Box::default())));
+    let rh = vm.push_root(h);
+    let r = (0..a.argc).step_by(2).try_for_each(|i| vm.hash_set(vm.root(rh), vm.arg(&a, i), vm.arg(&a, i + 1), a.top()));
+    let h = vm.pop_root();
+    r?;
+    Ok(h)
+}
+
 pub fn define(vm: &mut Vm) {
     let class = ClassId::HASH;
+    let meta = vm.classes[class.0 as usize].meta.unwrap();
+    vm.def(meta, "[]", -1, hash_s_create);
     vm.def(class, "initialize", -1, |vm, a| {
         if a.blk != NO_BLOCK {
             let p = vm.block_to_proc(a.blk);
