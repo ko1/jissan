@@ -121,8 +121,9 @@ pub fn define_yielder(vm: &mut Vm) {
 }
 
 fn yielder_stub(vm: &mut Vm, a: Args) -> Result {
-    let recv = vm.recv(&a);
     crate::require::load_source(vm, "<internal:yielder>", include_bytes!("yielder.rb"), a.top())?;
+    // Read after the load (a GC point), as lazy_stub
+    let recv = vm.recv(&a);
     let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
     // The stub was called as `new` on Yielder or as `__gen_init` on an Enumerator.
     let name = if matches!(recv.kind(), Kind::Class(_)) { "new" } else { "__gen_init" };
