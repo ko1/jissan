@@ -309,6 +309,27 @@ fn to_h_block(vm: &mut Vm, a: &Args, rh: usize) -> Result<()> {
     }
 }
 
+/// `Array#dig` / `Hash#dig` (`getter` reads the first key): the rest goes to `dig` of the value; a TypeError if it has none.
+pub(crate) fn dig(vm: &mut Vm, a: &Args, getter: &str) -> Result {
+    if a.argc == 0 {
+        return err(ClassId::ARGUMENT_ERROR, "wrong number of arguments (given 0, expected 1+)");
+    }
+    let key = vm.arg(a, 0);
+    let v = vm.send(vm.recv(a), intern(getter), &[key], a.top())?;
+    if a.argc == 1 || v == Value::NIL {
+        return Ok(v);
+    }
+    let rest: Vec<Value> = (1..a.argc).map(|i| vm.arg(a, i)).collect();
+    // A value with no `dig` but a `method_missing` of its own gets the call (CRuby's rb_check_funcall).
+    let dig = intern("dig");
+    let c = vm.class_of(v);
+    if vm.lookup(c, dig).is_none() && matches!(vm.lookup(c, intern("method_missing")), Some(Method::Builtin(..)) | None) {
+        let n = vm.class_name(vm.real_class(c)).to_string();
+        return err(ClassId::TYPE_ERROR, format!("{n} does not have #dig method"));
+    }
+    vm.send(v, dig, &rest, a.top())
+}
+
 /// The key and value of `e` as a pair (an Array or its `to_ary`); `at` is the index in the messages of Enumerable#to_h.
 /// No allocation after the values are read: the caller uses them at once.
 fn elem_pair(vm: &mut Vm, e: Value, top: usize, at: Option<usize>) -> Result<(Value, Value)> {
@@ -434,6 +455,7 @@ pub fn define(vm: &mut Vm) {
         vm.ec.roots.truncate(rh);
         r.map(|()| h)
     });
+    vm.def(class, "dig", -1, |vm, a| dig(vm, &a, "[]"));
     // Enumerable#to_h's per-element step (hidden): `self[e[0]] = e[1]`, `e` as CRuby's rb_check_array_type gives it.
     vm.def(class, "__add_pair", 2, |vm, a| {
         let (e, at) = (vm.arg(&a, 0), vm.arg(&a, 1).as_fixnum() as usize);

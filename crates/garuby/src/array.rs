@@ -323,6 +323,7 @@ fn array(vm: &mut Vm) {
         rec_leave(vm);
         r
     });
+    vm.def(class, "dig", -1, |vm, a| crate::hash::dig(vm, &a, "at"));
     vm.def(class, "eql?", 1, |vm, a| {
         // Elements by their own eql? (a user's too), as Hash keys are.
         let (s, o) = (vm.recv(&a), vm.arg(&a, 0));

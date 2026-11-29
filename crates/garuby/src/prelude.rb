@@ -621,17 +621,6 @@ class Hash
     keys.map { |k| fetch(k) }
   end
 
-  def dig(key, *rest)
-    v = self[key]
-    return v if rest.empty? || v.nil?
-    begin
-      v.dig(*rest)
-    rescue NoMethodError => e
-      raise unless e.name == :dig && e.receiver.equal?(v)
-      raise TypeError, "#{v.class} does not have #dig method", cause: nil
-    end
-  end
-
   def compact
     reject { |k, v| v.nil? }
   end
@@ -691,16 +680,6 @@ class Hash
 end
 
 class Array
-  def dig(i, *rest)
-    v = self[i]
-    return v if rest.empty? || v.nil?
-    begin
-      v.dig(*rest)
-    rescue NoMethodError => e
-      raise unless e.name == :dig && e.receiver.equal?(v)
-      raise TypeError, "#{v.class} does not have #dig method", cause: nil
-    end
-  end
 end
 
 class Array
