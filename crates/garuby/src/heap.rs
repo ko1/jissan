@@ -363,7 +363,9 @@ mod tests {
         assert_eq!(elems[1], Value::fixnum(1).unwrap());
         assert!(h.stats.live_bytes > 0 && h.threshold == h.threshold_min);
         // A reference from before the collection that was not a root is stale (a debug build checks).
-        assert!(std::panic::catch_unwind(|| h.get(garbage).class).is_err());
+        if cfg!(debug_assertions) {
+            assert!(std::panic::catch_unwind(|| h.get(garbage).class).is_err());
+        }
         // The semispaces alternate: the next collection copies into the first one's table.
         let mut c = h.start();
         c.forward(&mut a);
