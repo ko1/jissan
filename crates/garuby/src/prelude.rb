@@ -733,13 +733,7 @@ class SystemCallError < StandardError
   # As CRuby: ENOENT.new("path", "rb_sysopen") is "No such file or directory @ rb_sysopen - path".
   # (Only the Errno subclasses: SystemCallError.new(...) is not CRuby's yet.)
   def initialize(message = nil, func = nil)
-    if errno.nil?
-      return super(message.nil? ? "unknown error" : "unknown error - #{message}")
-    end
-    m = __strerror(errno)
-    m += " @ #{func}" if func
-    m += " - #{message}" if message
-    super(m)
+    super(__syscall_message(errno, message, func))
   end
 end
 
@@ -754,6 +748,7 @@ module Errno
   class EINVAL < SystemCallError; Errno = 22; end
   class ENAMETOOLONG < SystemCallError; Errno = 36; end
   class ELOOP < SystemCallError; Errno = 40; end
+  def self.__class_of(n) = [EPERM, ENOENT, EACCES, EEXIST, ENOTDIR, EISDIR, EINVAL, ENAMETOOLONG, ELOOP].find { |k| k::Errno == n }
 end
 
 class IO
@@ -777,19 +772,7 @@ class File < IO
     r = __file_binread(path)
     return r if r.is_a?(String)
     # EISDIR comes from the read, as CRuby (io_fread); the others from the open.
-    func = r[0] == 21 ? "io_fread" : "rb_sysopen"
-    case r[0]
-    when 1 then raise Errno::EPERM.new(path, func)
-    when 2 then raise Errno::ENOENT.new(path, func)
-    when 13 then raise Errno::EACCES.new(path, func)
-    when 17 then raise Errno::EEXIST.new(path, func)
-    when 20 then raise Errno::ENOTDIR.new(path, func)
-    when 21 then raise Errno::EISDIR.new(path, func)
-    when 22 then raise Errno::EINVAL.new(path, func)
-    when 36 then raise Errno::ENAMETOOLONG.new(path, func)
-    when 40 then raise Errno::ELOOP.new(path, func)
-    end
-    raise SystemCallError, "#{r[1]} @ #{func} - #{path}"
+    raise (Errno.__class_of(r[0]) || SystemCallError).new(path, r[0] == 21 ? "io_fread" : "rb_sysopen")
   end
 end
 

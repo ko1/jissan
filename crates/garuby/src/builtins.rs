@@ -1839,13 +1839,23 @@ fn file_helpers(vm: &mut Vm) {
         Ok(vm.new_string(path_extname(path_base(&path)).to_vec()))
     });
     // The contents, or [errno, message] if the file cannot be read.
-    vm.def_private(ClassId::KERNEL, "__strerror", 1, |vm, a| {
+    // The message of a SystemCallError: "<strerror> @ <func> - <message>" (errno nil: "unknown error").
+    vm.def_private(ClassId::KERNEL, "__syscall_message", 3, |vm, a| {
         let n = vm.arg(&a, 0);
-        if !n.is_fixnum() {
-            return err(ClassId::TYPE_ERROR, "errno must be an Integer");
+        let mut m = if n.is_fixnum() {
+            let s = std::io::Error::from_raw_os_error(n.as_fixnum() as i32).to_string();
+            s.split(" (os error").next().unwrap_or("").to_string()
+        } else {
+            "unknown error".to_string()
+        };
+        let (func, msg) = (vm.string_bytes(vm.arg(&a, 2)).map(|b| b.to_vec()), vm.string_bytes(vm.arg(&a, 1)).map(|b| b.to_vec()));
+        if let Some(f) = func.filter(|_| n.is_fixnum()) {
+            m += &format!(" @ {}", String::from_utf8_lossy(&f));
         }
-        let msg = std::io::Error::from_raw_os_error(n.as_fixnum() as i32).to_string();
-        Ok(vm.new_string(msg.split(" (os error").next().unwrap_or("").as_bytes().to_vec()))
+        if let Some(s) = msg {
+            m += &format!(" - {}", String::from_utf8_lossy(&s));
+        }
+        Ok(vm.new_string(m.into_bytes()))
     });
     vm.def_private(ClassId::KERNEL, "__file_binread", 1, |vm, a| {
         let path = vm.bytes_arg(&a, 0)?;
