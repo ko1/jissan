@@ -424,6 +424,10 @@ fn kernel(vm: &mut Vm) {
         let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
         Ok(vm.new_string(symbol_inspect(&s.name()).into_bytes()))
     });
+    // Their own `==` (identity), as CRuby: a module mixed into Object must not come before it
+    for c in [symbol, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS] {
+        vm.def(c, "==", 1, |vm, a| Ok(Value::bool(vm.recv(&a) == vm.arg(&a, 0))));
+    }
     vm.def(symbol, "<=>", 1, |vm, a| {
         let (Kind::Symbol(s), Kind::Symbol(o)) = (vm.recv(&a).kind(), vm.arg(&a, 0).kind()) else { return Ok(Value::NIL) };
         Ok(Value::fixnum(s.name().as_bytes().cmp(o.name().as_bytes()) as i64).unwrap())
