@@ -389,6 +389,20 @@ fn kernel(vm: &mut Vm) {
     vm.def(nil, "inspect", 0, |vm, _| Ok(vm.new_string(b"nil".to_vec())));
     vm.def(nil, "to_i", 0, |_, _| Ok(Value::fixnum(0).unwrap()));
     vm.def(nil, "to_a", 0, |vm, _| Ok(vm.new_array(Vec::new())));
+    // Kernel#<=> (rb_obj_cmp): 0 when the same object or `==`, else nil.  Met again for the same pair
+    // (Comparable#== with no own <=>): nil, as CRuby's recursion guard in Comparable#== gives false
+    vm.def(ClassId::KERNEL, "<=>", 1, |vm, a| {
+        let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
+        if s == o {
+            return Ok(Value::fixnum(0).unwrap());
+        }
+        if rec_enter(vm, Rec::ObjCmp, s, o) {
+            return Ok(Value::NIL);
+        }
+        let eq = vm.send(s, intern("=="), &[o], a.top());
+        rec_leave(vm);
+        Ok(if eq?.truthy() { Value::fixnum(0).unwrap() } else { Value::NIL })
+    });
     for (class, name) in [(ClassId::TRUE_CLASS, "true"), (ClassId::FALSE_CLASS, "false")] {
         let f: Builtin = if name == "true" { |vm, _| Ok(vm.new_string(b"true".to_vec())) } else { |vm, _| Ok(vm.new_string(b"false".to_vec())) };
         vm.def(class, "to_s", 0, f);
@@ -2771,6 +2785,7 @@ pub(crate) enum Rec {
     Eq,
     Eql,
     Cmp,
+    ObjCmp,
     Hash,
 }
 
