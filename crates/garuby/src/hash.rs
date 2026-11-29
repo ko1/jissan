@@ -380,7 +380,19 @@ pub fn define(vm: &mut Vm) {
     });
     vm.def(class, "to_h", 0, |vm, a| Ok(vm.recv(&a)));
     vm.def(class, "deconstruct_keys", 1, |vm, a| Ok(vm.recv(&a)));
-    vm.def(class, "default", 0, |vm, a| Ok(vm.hash(vm.recv(&a)).unwrap().default));
+    vm.def(class, "default", -1, |vm, a| {
+        if a.argc > 1 {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
+        }
+        let h = vm.recv(&a);
+        let p = vm.hash(h).unwrap().default_proc;
+        // With a key, the default proc (if any) is called as `Hash#[]` would.
+        if a.argc == 1 && p != Value::NIL {
+            let k = vm.arg(&a, 0);
+            return vm.call_proc(p, &[h, k], a.top());
+        }
+        Ok(vm.hash(h).unwrap().default)
+    });
     vm.def(class, "default=", 1, |vm, a| {
         let d = vm.arg(&a, 0);
         vm.hash_mut(vm.recv(&a)).default = d;

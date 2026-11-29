@@ -1,0 +1,6 @@
+5
+5
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+nil
+"zzzz"
+0
