@@ -1,0 +1,12 @@
+[B, 1, 10, [], 0, nil]
+[A, 1, 2, [3, 4], 5, 2]
+[B, "xxx", [1, 2], [], 0, "xxxyxxxy"]
+[TypeError, "bind argument must be an instance of A"]
+ArgumentError
+String
+Symbol
+["s1s1", "s2s2", "s3s3"]
+400
+[199]
+true
+TypeError
