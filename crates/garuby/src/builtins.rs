@@ -1000,6 +1000,14 @@ fn string(vm: &mut Vm) {
         if !n.is_fixnum() || n.as_fixnum() < 0 {
             return err(ClassId::ARGUMENT_ERROR, "negative argument");
         }
+        // CRuby: "argument too big" when the length overflows a long; below that, a size garuby will not allocate
+        let len = vm.string_bytes(vm.recv(&a)).unwrap().len() as i64;
+        if len > 0 && n.as_fixnum() > i64::MAX / len {
+            return err(ClassId::ARGUMENT_ERROR, "argument too big");
+        }
+        if len * n.as_fixnum() > crate::array::MAX_ALLOC_ELEMS {
+            return err(ClassId::ARGUMENT_ERROR, "string size too big");
+        }
         let b = vm.string_bytes(vm.recv(&a)).unwrap().repeat(n.as_fixnum() as usize);
         Ok(vm.new_string(b))
     });

@@ -287,6 +287,14 @@ fn array(vm: &mut Vm) {
         if n < 0 {
             return err(ClassId::ARGUMENT_ERROR, "negative argument");
         }
+        // CRuby's check against ARY_MAX_SIZE (2**60); below it, a size garuby will not allocate (as Array.new)
+        let len = len(vm, vm.recv(&a)) as i64;
+        if len > 0 && n > (1i64 << 60) / len {
+            return err(ClassId::ARGUMENT_ERROR, "argument too big");
+        }
+        if len * n > MAX_ALLOC_ELEMS {
+            return err(ClassId::ARGUMENT_ERROR, "array size too big");
+        }
         let e = elems(vm, &a).repeat(n as usize);
         Ok(vm.new_array(e))
     });

@@ -154,6 +154,10 @@ pub const TOP_REQUIRED: &str = "<top (required)>";
 /// Compiles the parsed file `path` (`Vm::files` index `file`) into a unit, its top level named
 /// `label`.  Without `st.opt` every operator, `!` and `block_given?` is a `send` (the same program).
 pub fn compile_unit(st: &mut CompileState, pr: &ParseResult, file: u32, path: &str, label: &str) -> Result<Unit> {
+    // `name` assumes UTF-8 names (the source encoding is not kept); refuse others here, not with a panic
+    if file != PRELUDE && pr.constants.iter().any(|b| std::str::from_utf8(b).is_err()) {
+        return Err(CompileError { line: 1, msg: "not supported yet: a name that is not UTF-8 (source encoding)".into() });
+    }
     let first_func = st.next_func;
     let first_string = st.strings.len() as u32;
     let mut c = Compiler { pr, file, opt: st.opt, first_func, funcs: Vec::new(), ncaches: st.nsites, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new() };

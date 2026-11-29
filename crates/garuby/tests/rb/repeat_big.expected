@@ -1,0 +1,6 @@
+[ArgumentError, "argument too big"]
+0
+[1, 2, 1, 2, 1, 2]
+[ArgumentError, "negative argument"]
+0
+"abab"
