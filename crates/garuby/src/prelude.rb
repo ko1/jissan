@@ -798,7 +798,7 @@ class Enumerator
   include Enumerable
 
   def initialize(*a, &gen)
-    raise NotImplementedError, "Enumerator.new with a block (Enumerator::Yielder) is not implemented" if gen
+    return __gen_init(a, &gen) if gen
     raise ArgumentError, "wrong number of arguments (given #{a.size}, expected 0)" unless a.size == 4
     @recv, @meth, @args, @size = a
   end
