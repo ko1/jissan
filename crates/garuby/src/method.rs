@@ -86,12 +86,18 @@ pub fn define(vm: &mut Vm) {
     });
     vm.def(ClassId::UNBOUND_METHOD, "bind", 1, |vm, a| {
         let d = data(vm, &a);
-        let obj = vm.arg(&a, 0);
-        if !vm.classes[d.owner.0 as usize].is_module && !vm.subclass_of(vm.class_of(obj), d.owner) {
-            let name = vm.class_name(d.owner).to_string();
-            return err(ClassId::TYPE_ERROR, format!("bind argument must be an instance of {name}"));
+        check_bind(vm, d, vm.arg(&a, 0))?;
+        Ok(vm.alloc(Object::new(ClassId::METHOD, Body::Method(MethodData { recv: vm.arg(&a, 0), ..d }))))
+    });
+    vm.def(ClassId::UNBOUND_METHOD, "bind_call", -1, |vm, a| {
+        if a.argc == 0 {
+            return err(ClassId::ARGUMENT_ERROR, "wrong number of arguments (given 0, expected 1+)");
         }
-        Ok(vm.alloc(Object::new(ClassId::METHOD, Body::Method(MethodData { recv: obj, ..d }))))
+        let d = data(vm, &a);
+        let obj = vm.arg(&a, 0);
+        check_bind(vm, d, obj)?;
+        let args: Vec<Value> = (1..a.argc).map(|i| vm.arg(&a, i)).collect();
+        vm.call_kw(d.entry, obj, &args, a.blk, a.kw, a.top())
     });
     for class in [ClassId::METHOD, ClassId::UNBOUND_METHOD] {
         vm.def(class, "name", 0, |vm, a| Ok(Value::symbol(data(vm, &a).mid)));
@@ -159,6 +165,14 @@ fn parameter_list(sig: &str) -> Vec<(&'static str, String)> {
         }
     }
     out
+}
+
+/// `bind` / `bind_call`: the object must be an instance of the method's owner (any object for a module's).
+fn check_bind(vm: &Vm, d: MethodData, obj: Value) -> Result<()> {
+    if !vm.classes[d.owner.0 as usize].is_module && !vm.subclass_of(vm.class_of(obj), d.owner) {
+        return err(ClassId::TYPE_ERROR, format!("bind argument must be an instance of {}", vm.class_name(d.owner)));
+    }
+    Ok(())
 }
 
 /// The Method or UnboundMethod that is the receiver.
