@@ -1,0 +1,206 @@
+# Enumerator::Lazy (minimal), loaded at the first Enumerable#lazy (the stub is in structs.rs).
+# Each stage is an Enumerator.new-style generator over its parent's #each; the stages stream one element at a time.
+class Enumerator
+  class Lazy < Enumerator
+    def self.new(obj, size = nil, &blk)
+      raise ArgumentError, "tried to call lazy new without a block" unless blk
+      l = allocate
+      l.__lazy_init(obj, nil, [], size, proc { |y| obj.each { |*v| blk.call(y, *v) } })
+      l
+    end
+
+    def __lazy_init(src, name, args, size, gen)
+      __gen_init([], &gen)
+      @lsrc = src
+      @lname = name
+      @largs = args
+      @lsize = size
+    end
+
+    def __op(name, args = [], size = nil, &body)
+      src = self
+      l = Lazy.allocate
+      l.__lazy_init(src, name, args, size, proc { |y| body.call(y, src) })
+      l
+    end
+
+    def __pack(v) = v.size <= 1 ? v[0] : v
+
+    def __need(name, blk)
+      raise ArgumentError, "tried to call lazy #{name} without a block" unless blk
+    end
+
+    def inspect
+      return "#<Enumerator::Lazy: #{@lsrc.inspect}>" unless @lname
+      a = @largs.empty? ? "" : "(#{@largs.map(&:inspect).join(', ')})"
+      "#<Enumerator::Lazy: #{@lsrc.inspect}:#{@lname}#{a}>"
+    end
+
+    def size
+      case @lsize
+      when :keep then @lsrc.size
+      when Proc then @lsize.call
+      else @lsize
+      end
+    end
+
+    def lazy = self
+    def eager = to_enum(:each)
+    def force(*a) = to_a(*a)
+
+    def first(*a)
+      return super if a.empty?
+      take(a[0]).to_a
+    end
+
+    %i[map collect].each do |n|
+      define_method(n) do |&blk|
+        __need(n, blk)
+        __op(n, [], :keep) { |y, src| src.each { |*v| y << blk.call(__pack(v)) } }
+      end
+    end
+
+    %i[select filter find_all].each do |n|
+      define_method(n) do |&blk|
+        __need(n, blk)
+        __op(n) { |y, src| src.each { |*v| x = __pack(v); y << x if blk.call(x) } }
+      end
+    end
+
+    def reject(&blk)
+      __need(:reject, blk)
+      __op(:reject) { |y, src| src.each { |*v| x = __pack(v); y << x unless blk.call(x) } }
+    end
+
+    def filter_map(&blk)
+      __need(:filter_map, blk)
+      __op(:filter_map) { |y, src| src.each { |*v| r = blk.call(__pack(v)); y << r if r } }
+    end
+
+    %i[flat_map collect_concat].each do |n|
+      define_method(n) do |&blk|
+        __need(n, blk)
+        __op(n) do |y, src|
+          src.each do |*v|
+            r = blk.call(__pack(v))
+            if r.is_a?(Array) || (r.respond_to?(:force) && r.respond_to?(:each))
+              r.each { |e| y << e }
+            else
+              y << r
+            end
+          end
+        end
+      end
+    end
+
+    def take_while(&blk)
+      __need(:take_while, blk)
+      __op(:take_while) { |y, src| src.each { |*v| x = __pack(v); break unless blk.call(x); y << x } }
+    end
+
+    def drop_while(&blk)
+      __need(:drop_while, blk)
+      __op(:drop_while) do |y, src|
+        dropping = true
+        src.each do |*v|
+          x = __pack(v)
+          dropping = false if dropping && !blk.call(x)
+          y << x unless dropping
+        end
+      end
+    end
+
+    def take(n)
+      n = Integer(n)
+      raise ArgumentError, "attempt to take negative size" if n < 0
+      __op(:take, [n], proc { (s = size) && [s, n].min }) do |y, src|
+        next if n == 0
+        c = 0
+        src.each { |*v| y << __pack(v); c += 1; break if c >= n }
+      end
+    end
+
+    def drop(n)
+      n = Integer(n)
+      raise ArgumentError, "attempt to drop negative size" if n < 0
+      __op(:drop, [n]) do |y, src|
+        c = 0
+        src.each { |*v| c < n ? c += 1 : y << __pack(v) }
+      end
+    end
+
+    def compact
+      __op(:compact) { |y, src| src.each { |*v| x = __pack(v); y << x unless x.nil? } }
+    end
+
+    def uniq(&blk)
+      __op(:uniq) do |y, src|
+        seen = {}
+        src.each do |*v|
+          x = __pack(v)
+          k = blk ? blk.call(x) : x
+          next if seen.key?(k)
+          seen[k] = true
+          y << x
+        end
+      end
+    end
+
+    def grep(pat, &blk)
+      __op(:grep, [pat]) { |y, src| src.each { |*v| x = __pack(v); y << (blk ? blk.call(x) : x) if pat === x } }
+    end
+
+    def grep_v(pat, &blk)
+      __op(:grep_v, [pat]) { |y, src| src.each { |*v| x = __pack(v); y << (blk ? blk.call(x) : x) unless pat === x } }
+    end
+
+    def zip(*others, &blk)
+      return super if blk
+      __op(:zip, others, :keep) do |y, src|
+        srcs = others.map { |o| o.is_a?(Array) ? o : o.each_entry }
+        i = 0
+        src.each do |*v|
+          row = [__pack(v)]
+          srcs.each do |s|
+            if s.is_a?(Array)
+              row << s[i]
+            else
+              row << (begin; s.next; rescue StopIteration; nil; end)
+            end
+          end
+          i += 1
+          y << row
+        end
+      end
+    end
+
+    %i[with_index each_with_index].each do |n|
+      define_method(n) do |off = 0, &blk|
+        off = off.nil? ? 0 : Integer(off)
+        __op(n, [off], :keep) do |y, src|
+          i = off
+          src.each do |*v|
+            x = __pack(v)
+            if blk
+              blk.call(x, i)
+              y << x
+            else
+              y << [x, i]
+            end
+            i += 1
+          end
+        end
+      end
+    end
+  end
+end
+
+module Enumerable
+  def lazy
+    src = self
+    sz = proc { src.respond_to?(:size) ? src.size : nil }
+    l = Enumerator::Lazy.allocate
+    l.__lazy_init(src, nil, [], sz, proc { |y| src.each { |*v| y.yield(*v) } })
+    l
+  end
+end
