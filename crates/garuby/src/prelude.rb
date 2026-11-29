@@ -493,15 +493,12 @@ module Enumerable
     h
   end
 
-  def to_h
+  def to_h(*args, &blk)
     h = {}
-    if block_given?
-      each do |x|
-        pair = yield(x)
-        h[pair[0]] = pair[1]
-      end
-    else
-      each { |pair| h[pair[0]] = pair[1] }
+    i = 0
+    each(*args) do |*x|
+      h.__add_pair(blk ? blk.call(*x) : (x.size <= 1 ? x[0] : x), i)
+      i += 1
     end
     h
   end
@@ -632,12 +629,6 @@ class Hash
     keys.map { |k| fetch(k) }
   end
 
-  def dig(key, *rest)
-    v = self[key]
-    return v if rest.empty? || v.nil?
-    v.dig(*rest)
-  end
-
   def compact
     reject { |k, v| v.nil? }
   end
@@ -697,11 +688,6 @@ class Hash
 end
 
 class Array
-  def dig(i, *rest)
-    v = self[i]
-    return v if rest.empty? || v.nil?
-    v.dig(*rest)
-  end
 end
 
 class Array

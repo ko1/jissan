@@ -2964,7 +2964,7 @@ impl<'p> Vm<'p> {
 
     /// `x.to_ary` if it has one that gives an Array (`None` if not, or nil): CRuby's
     /// rb_check_array_type of something that is not an Array.  A GC point.
-    fn check_array_type(&mut self, x: Value, top: usize) -> Result<Option<Value>> {
+    pub(crate) fn check_array_type(&mut self, x: Value, top: usize) -> Result<Option<Value>> {
         let Some(m) = self.lookup(self.class_of(x), intern("to_ary")) else { return Ok(None) };
         let c = self.class_name(self.real_class(self.class_of(x))).to_string();
         let a = self.call(m, x, &[], NO_BLOCK, top)?;

@@ -1,0 +1,24 @@
+0
+"a"
+"1"
+""
+"a"
+"[1, \"a\"]"
+"ts"
+"s2"
+TypeError: can't convert TS3 into String (TS3#to_str gives Integer)
+TypeError: can't convert TS4 into String (TS4#to_s gives Integer)
+TypeError: can't convert TS5 into String (TS5#to_s gives nil)
+TypeError: can't convert TS6 into String
+"b"
+TypeError: can't convert TS8 into String
+RuntimeError: x
+true
+SS
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+"1.5"
+"Object"
+"1..2"
+"7"
+false

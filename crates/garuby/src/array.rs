@@ -323,9 +323,11 @@ fn array(vm: &mut Vm) {
         rec_leave(vm);
         r
     });
+    vm.def(class, "dig", -1, |vm, a| crate::hash::dig(vm, &a, "at"));
     vm.def(class, "eql?", 1, |vm, a| {
+        // Elements by their own eql? (a user's too), as Hash keys are.
         let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
-        Ok(Value::bool(eql(vm, s, o)))
+        Ok(Value::bool(vm.key_eql(s, o, a.top())?))
     });
     vm.def(class, "include?", 1, |vm, a| Ok(Value::bool(find(vm, &a)?.is_some())));
     vm.def(class, "index", -1, |vm, a| {
