@@ -18,6 +18,7 @@ pub fn define(vm: &mut Vm) {
     crate::structs::define(vm);
     crate::structs::define_data(vm);
     crate::structs::define_set(vm);
+    crate::structs::define_yielder(vm);
     errno_classes(vm);
     crate::regexp_stub::define(vm);
     crate::regexp_stub::define_sub(vm);

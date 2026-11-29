@@ -102,6 +102,24 @@ pub fn define_set(vm: &mut Vm) {
     vm.def(e, "to_set", -1, |vm, a| set_stub(vm, a, "to_set"));
 }
 
+/// `Enumerator::Yielder`: like Set, only the class and a `new` stub that loads yielder.rb (which removes the stub) exist at start.
+pub fn define_yielder(vm: &mut Vm) {
+    let e = vm.new_class(ClassId::OBJECT, intern("Enumerator"), Some(ClassId::OBJECT), false);
+    let y = vm.new_class(e, intern("Yielder"), Some(ClassId::OBJECT), false);
+    let meta = vm.classes[y.0 as usize].meta.unwrap();
+    vm.def(meta, "new", -1, yielder_stub);
+    vm.def(e, "__gen_init", -1, yielder_stub);
+}
+
+fn yielder_stub(vm: &mut Vm, a: Args) -> Result {
+    let recv = vm.recv(&a);
+    crate::require::load_source(vm, "<internal:yielder>", include_bytes!("yielder.rb"), a.top())?;
+    let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+    // The stub was called as `new` on Yielder or as `__gen_init` on an Enumerator.
+    let name = if matches!(recv.kind(), Kind::Class(_)) { "new" } else { "__gen_init" };
+    vm.send_kw(recv, intern(name), &args, a.blk, a.kw, a.top())
+}
+
 fn set_stub(vm: &mut Vm, a: Args, name: &str) -> Result {
     let set = vm.classes[ClassId::OBJECT.0 as usize].constants.get(&intern("Set")).and_then(|v| if let Kind::Class(c) = v.kind() { Some(c) } else { None }).unwrap();
     // set.rb replaces the stubs; reaching one again would loop.
