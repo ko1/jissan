@@ -1,5 +1,7 @@
 # TODO
 
+- [ ] **user 依頼（2026-11-29 21:4x JST）** `[P1]`: 「おまかせします。sonnet で解決する todo をじゃんじゃか解決しちゃって。」— token の決まり（CLAUDE.md）の範囲で、sonnet でできる `[S]` の項目を順に agent に出す。2026-11-29 に出したもの: stale-1（要確認の印の確認、merge 済み）、range-1（Range のハングと `max(n)`）、misc-1（arity の文面・`print` と `$\`・File の errno）、data-1（`Data.define`）
+
 - bench-1 の残り（user 依頼 2026-11-28「CRuby (yjit, zjit) との比較」は済み → done.md の「user 依頼」）:
   - [ ] `[P3][L][推定]` **fib / tak が 11-26 の版より遅い**（bench-1 が見つけた）: sp4 の時間で fib 0.652 → 1.245 s、tak 2.014 → 3.820 s（b2bf1f5 の binary と 32b976b の binary、同じ日に同じ機械で）、gcd は 1.166 → 0.754 s と速くなった。lead が開発機で命令数を確かめた: fib 13.69G → 19.32G（+41 %）。~~merge ごとの命令数は前の merge とだけ比べていたので、積み重なった分を見落とした~~（lead の推測、perf-1 で**撤回**: 増えたのは agent の手順の前、2026-11-26〜27 の直接の commit で、1 呼び出し 437 → 705.5 命令の頂点は 1b807a3。agent の merge はどれも ±0 か減らした）。perf-1（`~/ruby/src/trials/2026-11-28-garuby-call-path-regression/`）の結論:
     - 命令数の主な段: 69f1b1b ブロック（+78 / 呼び出し）、c879b0d heap と GC（+50、`class_of` が関数呼び出しに・`Heap::get`）、c28a06e 呼ばれる側のレジスタを毎回 nil で埋める（+37、外す実験で 51 減る）、6c1d403（`class_of` 20）、`check_arity` が関数呼び出し（22）。LTO の効果は小さい（master で 0〜2 %）
