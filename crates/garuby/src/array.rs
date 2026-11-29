@@ -405,13 +405,15 @@ fn array(vm: &mut Vm) {
         Ok(vm.new_array(out))
     });
     vm.def(class, "uniq", 0, |vm, a| {
-        let mut out: Vec<Value> = Vec::new();
-        for x in elems(vm, &a) {
-            if !out.iter().any(|&y| eql(vm, x, y)) {
-                out.push(x);
-            }
-        }
-        Ok(vm.new_array(out))
+        // A copy, uniq! on it (so the keys are compared with hash / eql?, as CRuby).
+        let copy = vm.new_array(elems(vm, &a));
+        let rs = vm.push_root(copy);
+        let seen = vm.new_hash();
+        let rh = vm.push_root(seen);
+        let r = uniq_in_place(vm, &a, rs, rh);
+        let copy = vm.root(rs);
+        vm.ec.roots.truncate(rs);
+        r.map(|_| copy)
     });
     vm.def(class, "&", 1, |vm, a| {
         let other = match vm.array(vm.arg(&a, 0)) {
@@ -515,10 +517,11 @@ fn array_more(vm: &mut Vm) {
     });
     vm.def(class, "uniq!", 0, |vm, a| {
         // The keys seen, in a Hash (hash / eql?, as CRuby).
+        let rs = vm.push_root(vm.recv(&a));
         let seen = vm.new_hash();
         let rh = vm.push_root(seen);
-        let r = uniq_in_place(vm, &a, rh);
-        vm.ec.roots.truncate(rh);
+        let r = uniq_in_place(vm, &a, rs, rh);
+        vm.ec.roots.truncate(rs);
         r
     });
     vm.def(class, "slice!", -1, |vm, a| {
@@ -585,11 +588,11 @@ fn array_more(vm: &mut Vm) {
     });
 }
 
-/// Array#uniq!: `rh` is the root of the Hash of the keys seen.
-fn uniq_in_place(vm: &mut Vm, a: &Args, rh: usize) -> Result {
+/// Array#uniq!: `rs` is the root of the Array, `rh` of the Hash of the keys seen.
+fn uniq_in_place(vm: &mut Vm, a: &Args, rs: usize, rh: usize) -> Result {
     let mut kept = Vec::new();
     let mut i = 0;
-    while let Some(&x) = vm.array(vm.recv(a)).unwrap().get(i) {
+    while let Some(&x) = vm.array(vm.root(rs)).unwrap().get(i) {
         let k = if a.blk != NO_BLOCK { vm.yield_block(a, &[x])? } else { x };
         let rk = vm.push_root(k);
         if vm.hash_get(vm.root(rh), vm.root(rk), a.top())?.is_none() {
@@ -599,7 +602,7 @@ fn uniq_in_place(vm: &mut Vm, a: &Args, rh: usize) -> Result {
         vm.pop_root();
         i += 1;
     }
-    let s = vm.recv(a);
+    let s = vm.root(rs);
     if kept.len() == len(vm, s) {
         return Ok(Value::NIL);
     }

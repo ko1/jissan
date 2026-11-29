@@ -1,6 +1,52 @@
-# The instance side of Struct (the class side, `Struct.new`, is structs.rs).
+# Struct, all but the class creation proper (`__build` and the instance fast path are in structs.rs).
+# `Struct.new` (structs.rs) loads this at its first call and sends `__create`.
 class Struct
   include Enumerable
+
+  @__guard = []
+
+  def self.__create(*args, **kw, &blk)
+    ki = nil
+    kw.each do |k, v|
+      raise ArgumentError, "unknown keyword: #{k.inspect}" unless k == :keyword_init
+      ki = v
+    end
+    ki = ki ? true : false unless ki.nil?
+    name = nil
+    unless args.empty? || args[0].is_a?(Symbol)
+      n = args.shift
+      unless n.nil?
+        unless n.is_a?(String)
+          unless n.respond_to?(:to_str)
+            raise TypeError, "no implicit conversion of #{n.nil? ? 'nil' : n.class} into String"
+          end
+          n = n.to_str
+        end
+        name = n
+      end
+    end
+    ms = args.map do |m|
+      raise TypeError, "#{m.inspect} is not a symbol nor a string" unless m.is_a?(Symbol) || m.is_a?(String)
+      m = m.to_sym
+      raise ArgumentError, "invalid struct member: #{m}" if m.to_s =~ /\A[A-Za-z_]\w*=\z/
+      m
+    end
+    ms.each_with_index do |m, i|
+      raise ArgumentError, "duplicate member: #{m}" if ms.index(m) != i
+    end
+    k = __build(ms, ki)
+    const_set(name, k) if name
+    inherited(k)
+    k.class_eval(&blk) if blk
+    k
+  end
+
+  def self.[](*args, **kw, &blk) = new(*args, **kw, &blk)
+
+  def self.inspect
+    s = super
+    keyword_init? == true ? "#{s}(keyword_init: true)" : s
+  end
 
   def initialize(*args, **kw)
     ms = self.class.members
@@ -25,13 +71,102 @@ class Struct
   alias length size
 
   def each
-    return to_enum(:each) unless block_given?
+    return to_enum(:each) { size } unless block_given?
     to_a.each { |v| yield v }
     self
   end
 
+  def each_pair
+    return to_enum(:each_pair) { size } unless block_given?
+    self.class.members.each { |m| yield [m, send(m)] }
+    self
+  end
+
+  def to_h
+    h = {}
+    self.class.members.each do |m|
+      if block_given?
+        r = yield m, send(m)
+        a = r.is_a?(Array) ? r : (r.respond_to?(:to_ary) ? r.to_ary : nil)
+        raise TypeError, "wrong element type #{r.class} (expected array)" unless a.is_a?(Array)
+        raise ArgumentError, "element has wrong array length (expected 2, was #{a.size})" unless a.size == 2
+        h[a[0]] = a[1]
+      else
+        h[m] = send(m)
+      end
+    end
+    h
+  end
+
+  def values_at(*idx)
+    idx.flat_map do |i|
+      if i.is_a?(Range)
+        to_a.values_at(i)
+      else
+        [self[i]]
+      end
+    end
+  end
+
+  def dig(key, *rest)
+    v = begin
+      self[key]
+    rescue NameError, IndexError
+      nil
+    end
+    return v if rest.empty? || v.nil?
+    raise TypeError, "#{v.class} does not have #dig method" unless v.respond_to?(:dig)
+    v.dig(*rest)
+  end
+
+  def deconstruct_keys(keys)
+    return to_h if keys.nil?
+    raise TypeError, "wrong argument type #{keys.class} (expected Array or nil)" unless keys.is_a?(Array)
+    return {} if keys.size > self.class.members.size
+    h = {}
+    keys.each do |k|
+      v = begin
+        self[k]
+      rescue NameError, IndexError, TypeError
+        return h
+      end
+      h[k] = v
+    end
+    h
+  end
+
+  def __guarded(kind, other)
+    g = Struct.instance_variable_get(:@__guard)
+    return true if g.any? { |e| e[0] == kind && e[1].equal?(self) && e[2].equal?(other) }
+    g << [kind, self, other]
+    begin
+      yield
+    ensure
+      g.pop
+    end
+  end
+
   def ==(other)
-    other.class == self.class && to_a == other.to_a
+    return true if equal?(other)
+    return false unless other.class == self.class
+    __guarded(:eq, other) { to_a == other.to_a }
+  end
+
+  def eql?(other)
+    return true if equal?(other)
+    return false unless other.class == self.class
+    __guarded(:eql, other) { to_a.eql?(other.to_a) }
+  end
+
+  def hash
+    g = Struct.instance_variable_get(:@__guard)
+    return 0 if g.any? { |e| e[0] == :hash && e[1].equal?(self) }
+    g << [:hash, self, nil]
+    begin
+      [self.class, to_a].hash
+    ensure
+      g.pop
+    end
   end
 
   def [](k) = send(self.class.members[__index(k)])
@@ -47,6 +182,10 @@ class Struct
       raise NameError, "no member '#{k}' in struct" unless i
       return i
     end
+    unless k.is_a?(Integer)
+      raise TypeError, "no implicit conversion of #{k.nil? ? 'nil' : k.class} into Integer" unless k.respond_to?(:to_int)
+      k = k.to_int
+    end
     n = ms.size
     raise IndexError, "offset #{k} too large for struct(size:#{n})" if k >= n
     raise IndexError, "offset #{k} too small for struct(size:#{n})" if k < -n
@@ -55,8 +194,15 @@ class Struct
 
   def inspect
     name = self.class.name
-    fields = self.class.members.map { |m| "#{m}=#{send(m).inspect}" }.join(", ")
-    "#<struct #{name ? name + ' ' : ''}#{fields}>"
+    g = Struct.instance_variable_get(:@__guard)
+    return "#<struct #{name ? name + ':' : ''}...>" if g.any? { |e| e[0] == :inspect && e[1].equal?(self) }
+    g << [:inspect, self, nil]
+    begin
+      fields = self.class.members.map { |m| "#{m}=#{send(m).inspect}" }.join(", ")
+      "#<struct #{name ? name + ' ' : ''}#{fields}>"
+    ensure
+      g.pop
+    end
   end
   alias to_s inspect
 end

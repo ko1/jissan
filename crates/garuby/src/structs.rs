@@ -8,12 +8,13 @@
 use crate::builtins::class_new;
 use crate::insn::intern;
 use crate::value::{ClassId, Kind, Value};
-use crate::vm::{Args, Method, NO_BLOCK, Result, Visibility, Vm, err};
+use crate::vm::{Args, Method, Result, Visibility, Vm, err};
 
 pub fn define(vm: &mut Vm) {
     let st = vm.new_class(ClassId::OBJECT, intern("Struct"), Some(ClassId::OBJECT), false);
     let meta = vm.classes[st.0 as usize].meta.unwrap();
     vm.def(meta, "new", -1, struct_new);
+    vm.def(meta, "__build", 2, struct_build);
     vm.def(meta, "members", 0, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         let m = class_ivar(vm, c, "@__members");
@@ -45,33 +46,29 @@ fn class_ivar(vm: &Vm, mut c: ClassId, name: &str) -> Value {
 
 fn struct_new(vm: &mut Vm, a: Args) -> Result {
     let Kind::Class(recv) = vm.recv(&a).kind() else { unreachable!() };
-    // `Foo.new(1, 2)` for a struct class `Foo`: an instance.
-    if vm.classes[recv.0 as usize].superclass != Some(ClassId::OBJECT) {
+    // `Foo.new(1, 2)` for a struct class `Foo` (it has members): an instance.
+    if class_ivar(vm, recv, "@__members") != Value::NIL {
         return class_new(vm, a);
     }
-    // The instance side (struct.rb) is compiled at the first `Struct.new`, not at every start.
-    if vm.classes[recv.0 as usize].constants.get(&intern("__Loaded")).is_none() {
-        vm.classes[recv.0 as usize].constants.insert(intern("__Loaded"), Value::TRUE);
+    // struct.rb (the instance side and `__create`) is compiled at the first `Struct.new`, not at every start.
+    let st = struct_class(vm);
+    if vm.classes[st.0 as usize].constants.get(&intern("__Loaded")).is_none() {
+        vm.classes[st.0 as usize].constants.insert(intern("__Loaded"), Value::TRUE);
         crate::require::load_source(vm, "<internal:struct>", include_bytes!("struct.rb"), a.top())?;
     }
-    if a.blk != NO_BLOCK {
-        return err(ClassId::NOT_IMPLEMENTED_ERROR, "Struct.new with a block is not implemented");
-    }
-    let mut n = a.argc;
-    let mut kw_init = Value::NIL;
-    if a.kw {
-        n -= 1;
-        let h = vm.arg(&a, n);
-        kw_init = vm.hash_get(h, Value::symbol(intern("keyword_init")), a.top())?.unwrap_or(Value::NIL);
-    }
-    let mut members = Vec::with_capacity(n);
-    for i in 0..n {
-        let m = vm.name_arg(&a, i)?;
-        if members.contains(&m) {
-            return err(ClassId::ARGUMENT_ERROR, format!("duplicate member: {}", m.name()));
-        }
-        members.push(m);
-    }
+    let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+    vm.send_kw(Value::class(recv), intern("__create"), &args, a.blk, a.kw, a.top())
+}
+
+fn struct_class(vm: &Vm) -> ClassId {
+    vm.classes[ClassId::OBJECT.0 as usize].constants.get(&intern("Struct")).and_then(|v| if let Kind::Class(c) = v.kind() { Some(c) } else { None }).unwrap()
+}
+
+/// `Struct.__build(members, keyword_init)`: the new class; the members are checked in struct.rb.
+fn struct_build(vm: &mut Vm, a: Args) -> Result {
+    let Kind::Class(recv) = vm.recv(&a).kind() else { unreachable!() };
+    let kw_init = vm.arg(&a, 1);
+    let members: Vec<_> = vm.array(vm.arg(&a, 0)).cloned().unwrap_or_default().iter().filter_map(|v| if let Kind::Symbol(s) = v.kind() { Some(s) } else { None }).collect();
     let c = vm.new_anon_class(recv);
     // No collection between the allocation and the store: the Array is reachable from the class.
     let list = vm.new_array(members.iter().map(|&m| Value::symbol(m)).collect());
