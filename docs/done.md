@@ -4,6 +4,21 @@
 
 ## user 依頼
 
+- [x] （core-10 の残り の一部）`Exception#backtrace_locations`（8 ファイル）、終わりの無い Range の `first(n)`、`Integer#positive?`・`Module#methods`（85 の fileutils）、`$x = v` が毎回 `set_global_checked` を通り、変数名の `String` を作って照合する（グローバル変数を多く書く負荷で遅い、未計測）。`SUPER_SKIP_SHIFT` = 8 はフレームの flags（いまは 16 まで）と重ならないことを compile 時に検査していない。 確認 2026-11-29: master と garuby の出力が一致: `begin; raise; rescue => e; e.backtrace_locations.class; end`、`[1.positive?, -1.negative?, 1.5.positive?]`、`Object.new.methods.class`、`(1..).first(3)`。`$x = v` の名前の String と `SUPER_SKIP_SHIFT` の検査は d93f28e（merge core-12）で、vm.rs:144 に `const _: () = assert!(...)`。
+- [x] （core-21 の残り の一部）新しい TIMEOUT `range_min_super_bt_label_1019`（終わりの無い Range の `max` / `min` にブロック） 確認 2026-11-29: rubyharness t/hand/range_min_super_bt_label_1019.rb を garuby で走らせると 0.04 s で `undefined method 'set_temporary_name'`（NoMethodError）で止まり、timeout でない（20 s の上限内）。CRuby は完走。1551446（core-22）。
+- [x] （core-17 の残り の一部）`set_backtrace` に Location の Array を渡すと TypeError（CRuby は受ける、`exception_backtrace_from_locations.rb`） 確認 2026-11-29: `e2.set_backtrace(e.backtrace_locations)` の `[e2.backtrace.class, e2.backtrace_locations.class]` が master と同じ（スニペット a5）。929f4aa（core-18）。
+- [x] （core-15 の残り の一部）`Warning.__cat_warn` は `Method#parameters` が無いので、プログラムの `warn(msg)` が `category:` を取らないことを ArgumentError の文面で見分けて呼び直している（壊れやすい）、`Method#parameters` が無い（`StringIO` / `Method#parameters` / `private_method_defined?` が無い の一部）、**起動の費用がまた増えた**: 空のスクリプト 18.2M → 19.6M 命令（+7.6 %）。core-14 と合わせて 17.3M → 19.6M（+13 %）。prelude の `Warning.__puts` などを Rust に移せば減る（agent の案） 確認 2026-11-29: `def mm(a, b = 1, *c, d:, e: 2, **f, &g)` の `method(:mm).parameters` が master と同じ（a10）。`__cat_warn` は 3a74cd3（merge core-20）で `Warning.warn` の arity を見る形になり crates に無い。起動の費用は done.md の core-16（空のスクリプト 19.6M → 17.30M 命令）、これは読んだだけで再測定していない。
+- [x] （core-22 の残り の一部）`Numeric` が無い 確認 2026-11-29: `[Integer.superclass, Float.superclass, Numeric.superclass]` が master と同じ（a9）。108bbb1（core-23）。
+- [x] （core-8 の残り の一部）`extended` hook と `prepend`（21 ファイル）、特別なグローバル変数の型検査（`$stdout = 1`、`$/ = 3` の TypeError）・`global_variables`・`English`、定数の `already initialized constant` の警告と `shareable_constant_value` で freeze しない 確認 2026-11-29: スニペットが master と一致: `extend` + `extended` hook（a16, a18）、`prepend`（a17）、`global_variables.include?(:$stdout)`（a7）、`$/ = 3` の TypeError（d2）、`require "English"; $ERROR_INFO`（d3）、`$VERBOSE = false; CR1 = 1; CR1 = 2` の警告（c23 / t4）。b2e5526・fe2846d・983875e。`$stdout = 1` の型検査は除く（未済）。
+- [x] （core-9 の残り の一部）`method_added` hook を呼ばない、特異クラスの特異クラスは NotImplementedError、`Symbol#<=>`、`BasicObject#__id__`、`set_backtrace` / `backtrace_locations` 確認 2026-11-29: スニペットが master と一致: `method_added`（a11）、`o.singleton_class.singleton_class.class`（a14）、`[:a <=> :b, 1.__id__.class]`（a12）、`set_backtrace` / `backtrace_locations`（a1, a5）。983875e・929f4aa・7c0d870。
+- [x] （rbc-1 の残り の一部）`RUBY_VERSION` / `RUBY_ENGINE` などの定数が無い 確認 2026-11-29: `[RUBY_VERSION.class, RUBY_ENGINE.class, RUBY_PLATFORM.class]` が master と同じ（a15）。fe2846d（core-9）。
+- [x] （core-9 のマージで lead の m20 が新しく timeout した 2 つ の一部）`super_duplicate_module.rb` は素でも `W#initialize` の `super` が自分を呼び続けて SystemStackError（同じモジュールが ancestors に 2 回あるとき、`super` が最初の出現の後から探す。CRuby は iclass ごと。prepend が入って届くようになった。core-10 の項目 1 に渡した）。 確認 2026-11-29: rubyharness t/hand/super_duplicate_module.rb を garuby で素と `GARUBY_GC_STRESS=1` で走らせて、どちらも rc=0・約 0.03 s、出力は master と同じ（STRESS は先頭に banner 1 行）。983875e（core-10）。
+- [x] `[P2][M][推定]` Optcarrot を JIT なしで動かす。docs/optcarrot.md 4 節の分類で: 要確認（stale?）: oc-3（26be0d1）で Optcarrot は素のまま `-f 180` が checksum 59662 で動く（done.md）。下の子項目は bi-1 の残りだけが open 確認 2026-11-29: garuby は `bin/optcarrot --benchmark -f 20 examples/Lan_Master.nes` を素のまま走らせて checksum 38895、CRuby master も同じ 38895（fps は garuby 10.3、master 40.2、負荷のある開発機で参考値）。`Struct.new(:a, :b).new(1, 2).to_a` が master と同じ（a19）。26be0d1（oc-3）。子項目は todo.md に残す。
+- [x] （bi-1 の残り の一部）`step` のブロックなし（Enumerator が要る）、`include` したモジュールが取り込んだモジュールを祖先に含めない（`const_get` の中だけ探す）、循環した `include` を拒まない 確認 2026-11-29: スニペットが master と一致: `1.step(10, 3)` はブロックなしで Enumerator を返す（クラスは ArithmeticSequence と違う、a20）、`IC.ancestors.take(3)`（a21）、`CI1.include(CI2)` の循環（c34）。74542a6（oc-2）・983875e（core-10）。
+- [x] （fl-1 の残り の一部）`round(n)` 確認 2026-11-29: `3.14159.round(2)` が master と同じ（c10）。108bbb1（core-23）。`floor(n)` は未済。
+- [x] （fa-1 の残り の一部）Optcarrot は ARGV を読んだうえで、次は `FloatNode` で止まる 確認 2026-11-29: Optcarrot が素のまま `-f 20` で checksum 38895（master と同じ）で走る（33 行目の項の確認と同じ）。26be0d1。
+- [x] 2026-11-27 11:16 JST（core-5 のマージ後の関門）: `make test` の通常の実行が、集計の前に rubyharness の `run_specs.rb:78` の `Errno::ENOENT` で落ちた。読もうとした `t/hand/toplevel_def_object_1103_w.tmp.rb` は corpus の外から現れた一時ファイルで、別の実行（同じ `t/` を共有する他の session か agent）が作って消したものとみられる（未確認）。いまも 1 つ残っているが、lead が作ったものではないので消していない。rubyharness の側で、一時ファイルを corpus の外に置くか、glob から外す必要がある（上流の harness の話なので user に報告） 要確認（stale?）: 同じ根の `run_specs.rb` の修正は rubyharness f5d95a2（done.md、上の済みの項） 確認 2026-11-29: rubyharness の `tools/run_specs.rb:56` が `files.reject! { |f| f.match?(/(\.tmp|_tmp_\d+)\.rb\z/) }` で一時ファイルを除いている（`~/ruby/rubyharness` の commit f5d95a2 が存在: 「run_specs: skip *.tmp.rb ...」）。`t/hand/` に `syntax_check_warnings_tmp_*.rb` は 9 本残っているがこの regexp で除かれる。
+- [x] （「テスト中の異常な待ち」の残り の一部）ハングする既知のテストを `SKIP_LIST` に入れるか STRESS の timeout を縮める。 確認 2026-11-29: Makefile:12 `SKIP_LIST ?= $(if $(STRESS),tools/known-hangs-stress.list,tools/known-hangs.list)`、`tools/known-hangs.list` が存在。
 - [x] **user 依頼（2026-11-28）** `[P1][M]`: 「nil_p 命令っているの？　nil ならジャンプ、みたいな命令のほうがよくない？」— lead の調べ: `nil_p` を出すのは `a&.b`（compile.rs `safe_navigation`）と pattern の `deconstruct` の cache の 2 か所だけで、どちらも直後が `branch`。線形コードでは `NilP` は `slow_op` にあり、`a&.b` 1 回で `slow_op` を 1 回通る。YARV は `branchnil`。lead は「A: SSA は `nil_p` + `branch` のまま、線形コードで `branch_nil` にまとめる（JISSAN を Ruby から離しておくため）/ B: bassan の terminator に `branch_nil` を足して `nil_p` を消す」を出し、user「ん－、Ruby 特化でいいや。別言語作る余裕無さそうだから。」→ **B**（JISSAN は Ruby 特化でよい、design.md 2）。コンパイラと `run` に触るので core-10 の後。`branch_nil` は `run` に置く単純な命令、命令数を測る、bassan.html と `tools/check_bassan_doc.rb` を通す。**済み**（nil-1、merge fa937dd）: bassan の `Term::BranchNil`、`nil_p` は消した。agent の報告: nil の `a&.b` 1 回で −81 命令、fib / tak −0.15 %。lead の m22（rubyharness da30995）: PASS 5134 / STRESS 5128 / no-opt 5134、WCRASH 1・STRESS の timeout 1（`fiber_pool_reuse`）はもとから。（2026-11-29 lead が確認して移した: merge fa937dd がある、crates に `NilP` が 0 件。`[x]` を付け忘れていた）
 - [x] **user 依頼（2026-11-28）** `[P1][S]`: 「BASSAN 命令リファレンスは最新？　命令の順番がバラバラなので、カテゴリごとにまとめてほしい。」— lead の確認: 最新でない。`enum Insn` のうち 17 命令（`new_array` / `splat_array` / `concat_array` / `new_hash` / `new_range` / `new_env` / `outer_env` / `block_proc` / `new_lambda` / `new_string` / `concat_strings` / `to_s` / `get_instance_variable` / `set_instance_variable` / `singleton_class` / `get_constant_from` / `set_constant_in`）に表の行が無い。**済み**（doc-1、merge 2d3f149）: 60 命令すべてに行、8 つの種類ごとの表、古い記述（`get_local` の書式、5b 章の環境、8・9 章）を直した。マージのたびに `ruby tools/check_bassan_doc.rb` で抜けを見る。（2026-11-29 lead が確認して移した: merge 2d3f149 がある、`check_bassan_doc.rb` は 59 / 59、artifact は version 16。`[x]` を付け忘れていた）
 - [x] **user 依頼（2026-11-28）** `[P1][M]`: 「CRuby (yjit, zjit) との比較を入れておいてね。」「ベンチマークは sp4 でやってね（sp3 でもいいけど）」— fib / tak / loop / gcd と Optcarrot を garuby・CRuby master（インタプリタ・YJIT・ZJIT）で sp4 で、ベンチごとに。**済み**（bench-1、`~/ruby/src/trials/2026-11-28-garuby-vs-cruby-jit/`、artifact https://claude.ai/artifact/3ge35JXhQykJ9sMQfNiuy2）。Optcarrot `-f 180` の fps 中央値: garuby 14.2、CRuby 59.5、YJIT 305、ZJIT 322（n = 5）。（2026-11-29 lead が確認して移した: trials の README がある。残りは todo.md の「bench-1 の残り」。`[x]` を付け忘れていた）
@@ -60,6 +75,102 @@
 
 ## Ruby の機能
 
+- [x] `alias $a $b`（AliasGlobalVariableNode、2 ファイル。どちらも `$0`・`$;` の特殊なグローバルの別名で、ふつうのグローバルだけ入れても通るファイルが無い。新しい命令が要る） 要確認（stale?）: `alias $a $b` は core-8（b2e5526）で入った（done.md） 確認 2026-11-29: `alias $a $b` が master と同じ（`$a1 = 5; alias $b1 $a1; $b1`、`alias $semi $;` も、b1・c22）。b2e5526（core-8）。
+- [x] `$@` の読み取り専用（`Exception#backtrace` が要る） 要確認（stale?）: `Exception#backtrace` は core-9（fe2846d）で入った。`$@` の読み取り専用は未確認 確認 2026-11-29: `begin; raise "q"; rescue; $@.class; end` と `$@ = ["x"]; $!.backtrace` が master と同じ（b2, b3）。
+- [x] `tests/run.rs` は子プロセスを timeout なしで起動する。ハングすると `cargo test` が止まる（core-6 で 17 分止まった）。`timeout` で包むか `wait_timeout` を使う 要確認（stale?）: 子プロセスの 60 秒の timeout は fa-1（e3fcc7b）で入った（done.md）。ファイルは crates/garuby/tests/run.rs 確認 2026-11-29: crates/garuby/tests/run.rs:9 `const TIMEOUT: Duration = Duration::from_secs(60)`、11 行目に timeout 付きの子プロセスの起動（kill by PID）。e3fcc7b。
+- [x] garuby に BasicObject のクラスが無いので、既定の `method_missing` は Kernel にある 要確認（stale?）: BasicObject は core-9（fe2846d）で入った（done.md） 確認 2026-11-29: `[Object.superclass, BasicObject.superclass]` が master と同じ（b12）、`BasicObject.private_instance_methods(false).include?(:method_missing)` と Kernel の方も master と同じ（d5）。fe2846d（core-9）。
+- [x] `method_missing`: `def method_missing` を持つファイルが 61（grep）。core-N の残りに無かった大きな残り 要確認（stale?）: `method_missing` は core-7（752bb52）で済み（done.md） 確認 2026-11-29: `class MM1; def method_missing(n, *a); [n, a]; end; end; MM1.new.zork(1)` が master と同じ（b13）。752bb52（core-7）。
+- [x] `$@`（`Exception#backtrace` が要る）、`raise` が `cause` を入れること 要確認（stale?）: `Exception#backtrace` は core-9 で入った。`$@` と `raise` の `cause` は未確認 確認 2026-11-29: `$@`（b2, b3）、`raise "b"` を rescue の中で（b4）と `cause:`（b5）の `e.cause.message` が master と同じ。fe2846d・66b1574（core-11）。
+- [x] ブロック引数の自動展開（`|a, b|` に Array でない値 1 つ）で `to_ary` を呼ぶこと（yield のホットパスなので見送った） 要確認（stale?）: ブロック引数の `to_ary` は core-7（71c0662）で済み（done.md） 確認 2026-11-29: `o.to_ary` を持つ object 1 個を `[o].each { |a, b| }` に渡すと展開（b6）が master と同じ。71c0662（core-7）。
+- [x] `alias $a $b`（`$;` `$/` `$~` などの特殊なグローバルの表が要る）、`defined?($1)` / `defined?($&)`（Regexp） 要確認（stale?）: `alias $a $b` は core-8（b2e5526）で済み。`defined?($1)` / `defined?($&)` は未確認 確認 2026-11-29: `alias $a $b`（b1）と `[defined?($1), defined?($&), defined?($~)]`（b15）が master と同じ。b2e5526・66b1574（core-11）。
+- [x] `$!` はふつうのグローバル変数として持つので、`$! = x` が代入できてしまう（CRuby は読み取り専用）（lead の監査） 要確認（stale?）: `$!` の読み取り専用は core-7（a7945a9）で済み（done.md） 確認 2026-11-29: `begin; $! = 1; rescue Exception => e; e.class; end` が master と同じ（b7）。a7945a9（core-7）。
+- [x] rubyharness の `t/hand/` に `syntax_check_warnings_tmp_*.rb` が 4 本残っていて、テストとして拾われている（共有の harness の話。先頭の user 依頼の ENOENT の件と同じ根） 要確認（stale?）: `run_specs.rb` の修正は rubyharness f5d95a2（先頭の user 依頼の項、done.md）。`syntax_check_warnings_tmp_*.rb` が今も集まるかは未確認 確認 2026-11-29: rubyharness の `tools/run_specs.rb:56` が `_tmp_\d+.rb` を除く（47 行目の項と同じ確認）。`t/hand` に 9 本は残るが拾われない。f5d95a2（rubyharness の commit）。
+- [x] rescue したときに `$!` が設定されない（`pattern_outer_bind_deconstruct_cache` はこれだけで落ちる。core-3 の残りの「`rescue` 修飾子などが `$!` を設定しない」と同じ） 要確認（stale?）: rescue の `$!` は core-6（3b14721）で済み（done.md） 確認 2026-11-29: `begin; raise "z"; rescue; $!.message; end` と `(raise "m" rescue $!.message)` が master と同じ（b8, b21）。3b14721（core-6）。
+- [x] `respond_to?` が `respond_to_missing?` を見ない（`pattern_respond_to_missing_1024`） 要確認（stale?）: `respond_to_missing?` は core-6（758877e）で済み（done.md） 確認 2026-11-29: `def o.respond_to_missing?` を持つ object の `respond_to?(:foo)` が master と同じ（b9）。758877e（core-6）。
+- [x] `NoMatchingPatternKeyError#key` は key が無いとき nil を返す（CRuby は ArgumentError） 要確認（stale?）: `NoMatchingPatternKeyError#key` は core-6（468bcfc）で済み（done.md） 確認 2026-11-29: `{a: 1} => {b:}` の `NoMatchingPatternKeyError#key`（b10）と `NoMatchingPatternKeyError.new("x").key` の ArgumentError（b11）が master と同じ。468bcfc（core-6）。
+- [x] （core-5 の残り の一部）パターンのファイルの次の止まりどころ（範囲外）: Struct、Float、Regexp、`Exception#backtrace`、`Module.new` 確認 2026-11-29: Struct（a19）、Float の `round(2)`（c10）、Regexp の `"abc" =~ /b/`（a30）、`e.backtrace`（b50）、`Module.new { def zz; 1; end }.instance_methods`（c42）が master と同じ。
+- [x] （core-4 の残り の一部）可視性は二項演算子の遅い経路 確認 2026-11-29: private な `+` を持つクラスの `V1.new + 1` の NoMethodError の文面が master と同じ（b14）。5520788（core-6）。
+- [x] （core-4 の残り の一部）この辺りのテストの次の止まりどころは範囲外の builtin: `private_instance_methods`、`instance_method`、`method`、`define_method`、`extend`、`class_eval`、`$!` 確認 2026-11-29: スニペットが master と一致（a13, c18, b59, b57, a16, c19, b8）。
+- [x] メソッドの中で作った Proc の中の `yield` / `g(...)` からメソッドのブロックが見えない（`ProcData` が外側のブロックを持たない。下の P2「外に出た Proc の中の `yield`」と同じ） 要確認（stale?）: Proc の中の `yield` は core-4（bc4bbea）で済み（done.md）
+  - 重複: 外に出た Proc の中の `yield`（P2） 確認 2026-11-29: `def py; proc { yield }; end; py { 7 }.call` が master と同じ（b24）。bc4bbea（core-4）。
+- [x] ブロックの中の引数なし `super`（5 ファイル）。引数なし `super` と、分解する仮引数 / `it` の組み合わせ 要確認（stale?）: ブロックの中の引数なし `super` は core-4（082a2d5）で済み（done.md）
+  - 重複: 引数なしの `super` はメソッド本体の中だけ（P2） 確認 2026-11-29: `class ZB < ZA; def m(x); [1].map { super }; end; end` の `ZB.new.m(4)` が master と同じ（b25）。082a2d5（core-4）。
+- [x] splat でない `f(**h)` で `h` が空のとき、`{}` を位置引数として渡す（CRuby は何も渡さない。splat の経路だけ直した） 要確認（stale?）: 空の `**h` は core-6（f33b345）で済み（done.md） 確認 2026-11-29: `def ek(*a); a; end; ek(**{})` と `def ek2(a = 5, **k)` に `**{}`（b17, b18）が master と同じ。f33b345（core-6）。
+- [x] 多重代入・仮引数の分解の右辺に `to_ary` を呼ばない 要確認（stale?）: `to_array` が `to_ary` を呼ぶのは core-6（bc1c7f9）で済み（done.md） 確認 2026-11-29: `a, b = o`（`o.to_ary` を持つ object）が master と同じ（b19）。bc1c7f9（core-6）。
+- [x] クラス変数の "is overtaken" の RuntimeError が無い 要確認（stale?）: クラス変数の 'is overtaken' は core-6（6c21ba2）で済み（done.md） 確認 2026-11-29: `class CV2 < CV1; @@z = 1; end; class CV1; @@z = 2; end; CV2.z` が master と同じ（b20）。6c21ba2（core-6）。
+- [x] `rescue` 修飾子などが `$!` を設定しない 要確認（stale?）: `$!` の設定は core-6（3b14721）で済み（done.md） 確認 2026-11-29: `(raise "m" rescue $!.message)` が master と同じ（b21）。3b14721（core-6）。
+- [x] `alias $a $b`（該当 2 ファイルは `$0`、`$;` の別名で、特殊なグローバルの別名の表が要る） 要確認（stale?）: `alias $a $b` は core-8（b2e5526）で済み（done.md）
+  - 重複: core-1 の残りの `alias $a $b` 確認 2026-11-29: `alias $b1 $a1` が master と同じ（b1）。b2e5526（core-8）。
+- [x] （core-3 の残り の一部）why.rb の次の上位（core-3 の後）: `def` の中の `def` 15、`undef` 15、CaseMatchNode 13 確認 2026-11-29: `def a; def b; 9; end; end`（b26）、`undef x`（b27）、`case [1, 2]; in [a, b]`（b40）が master と同じ。f3aa320・900caeb・9291161。
+- [x] `super` からのキーワード引数、`f(*a, k: 1)`、ブロックの `**{}`（CRuby は空の Hash を落とす）はまだ正しくない
+  - 重複: キーワード引数は Ruby 2 に近い形（P2）
+  - 要確認（stale?）: `f(*a, k: 1)` は core-3 の 0bfd225、`super` のキーワードは 9c6a003 で入った（`docs/done.md`）。ブロックの `**{}` は未確認 確認 2026-11-29: `fk(*[1, 2], k: 1)`（b30）、`super` からのキーワード（b31）、ブロックの `yield({})` と `yield(**h)` を `|*a, **kw|` / `|*a|` で受ける（b33, b34）が master と同じ。0bfd225・9c6a003（core-3）。
+- [x] 引数の分解（`|a, (b, c)|`、`def f(*a, (b, c))`、MultiTargetNode、25 ファイル）、`...` の転送（ForwardingParameterNode、12 ファイル）、匿名の `*` / `**` 引数
+  - 要確認（stale?）: 引数の分解は b6df9eb、`...` の転送は 9c6a003、匿名の `*` / `**` は 0bfd225 で core-3 に入った（`docs/done.md`、`docs/current_goals.md` の「済み」） 確認 2026-11-29: `|a, (b, c)|`（b35）、`def fw(...); fk(...); end`（b36）、`def an(*, **); fk(*, **); end`（b37）が master と同じ。b6df9eb・9c6a003・0bfd225（core-3）。
+- [x] `def` の中の `def`（12 ファイル。下の P2 の項目と同じ） 要確認（stale?）: `def` の中の `def` は core-4（f3aa320）で済み（done.md）
+  - 重複: `def` の中の `def`（P2） 確認 2026-11-29: `class DD; def a; def b; 9; end; end; end; d = DD.new; d.a; d.b` が master と同じ（b26）。f3aa320（core-4）。
+- [x] `private` / `public`（17 ファイル）と `alias_method`（12 ファイル）。可視性が無いので、private な `m` への `defined?(obj.m)` が "method" になる（CRuby は nil） 要確認（stale?）: `private` / `public` / `alias_method` は core-4（d9d0d48、8b9ab58）で済み（done.md）
+  - 重複: `extend`、`prepend`、`alias`、`undef`、`private` などの可視性（P1） 確認 2026-11-29: `private` / `alias_method`（b28, b29）と private な `m` への `defined?(DP.new.m)`（d6）が master と同じ。d9d0d48・8b9ab58（core-4）。
+- [x] `alias $a $b`（2 ファイル）、`__dir__`（約 17 ファイル。CRuby ではメソッド）、`$x += 1`（GlobalVariableOperatorWriteNode、7 ファイル） 要確認（stale?）: `__dir__` は req-1（65669b8）で入り、`alias $a $b` は core-8（b2e5526）で済み（done.md）
+  - 重複: core-3 の残りの `alias $a $b`
+  - 要確認（stale?）: `$x += 1` は f818ba4（core-3、`$x op= v`）で入った（`docs/done.md`） 確認 2026-11-29: `alias $b1 $a1`（b1）、`__dir__.class`（b39）、`$g7 += 1`（b38）が master と同じ。b2e5526・65669b8（req-1）・f818ba4（core-3）。
+- [x] （core-1 の残り の一部）`docs/bassan.html` の表に `singleton_class` と `get_constant_from` が無い（core-1 より前から）。見出しの「jissan commit 7a9f37f / 命令 31 種」 確認 2026-11-29: docs/bassan.html に両方の行がある（165, 183 行）、「7a9f37f」「31 種」は grep 0 件、`ruby tools/check_bassan_doc.rb` は instructions in code: 59, rows in doc: 59。2d3f149（doc-1）。
+- [x] **`extend`、`prepend`、`alias`、`undef`、`private` などの可視性** `[P1][M]`: `alias new old` は済み（1afa0f8）。残りは未対応。
+  （2026-11-27 に確認: `alias` は `not supported yet: AliasMethodNode`、`undef` は `UndefNode`、`extend` / `private` は
+  NoMethodError。`prepend` は Array のものだけ）
+  （要確認（stale?）: `alias` は `docs/current_goals.md` の「済み」と `docs/done.md` の core-1（1afa0f8）で済み。上の「`alias` は
+  `not supported yet`」の確認は core-1 より前。残りは `undef`・`extend`・`prepend`・可視性。
+  重複: 「core-1 の残り」の `private` / `public`・`alias_method`）
+  （要確認（stale?）: `undef`・可視性は core-4（merge 69be3eb）、`extend` は core-8（b2e5526）、`prepend` は core-9（fe2846d）で入った（done.md）。全部済みの疑い） 確認 2026-11-29: `undef`（b27）、`private`（b28）、`alias_method`（b29）、`extend`（a16）、`prepend`（a17）、`alias $b1 $a1`（b1）が master と同じ。
+- [x] **ブロックの残り** `[P1][M]`: `redo`、引数の分解、省略可能引数・`*rest` を持つブロック、`while` の値付き `break` / `next` が無い。
+  `redo`、引数の分解（`|a, (b, c)|`）、省略可能引数・`*rest` を持つブロック、
+  配列 1 個の自動展開（Array が要る）、`while` の `break` / `next` に値を付けること。
+  （要確認（stale?）: 「配列 1 個の自動展開」は `27f2e2e`「block argument spreading」で入っているはず。
+  `|(a, b)|` は MultiTargetNode で未対応 → 20 ファイル）
+  （要確認（stale?）: `while` の `break v` / `next v` と `redo` は core-6（merge e5b92bc、3c14d6b）で入った（done.md）。全部済みの疑い）
+  （要確認（stale?）: `docs/current_goals.md` の「済み」に「ネストした多重代入・引数の分解」（core-3、b6df9eb）と
+  省略可能引数・`*rest` だけのブロックの Array 展開（core-2、67b1a8c）がある。`|(a, b)|` の「未対応」と、
+  省略可能引数・`*rest` を持つブロックは済んでいそう。`redo`、`while` の値付き `break` / `next` は未確認） 確認 2026-11-29: `redo`（d7）、`|a, (b, c)|`（b35）、`|a, b = 3|` と `|*a|`（b45, b46）、`while` の `break i`（b41）が master と同じ。3c14d6b・b6df9eb・67b1a8c。
+- [x] **多重代入、文字列補間、`when *list`、`case ... in`（パターンマッチ）** `[P1][M]`: 一部は済みの疑い。
+  （要確認（stale?）: 多重代入（`a, b = b, a`、`x, *y = ...`）と文字列補間（`"a#{1+1}b"`）は 2026-11-27 に CRuby master と
+  出力が一致した（`27f2e2e`、`compile.rs` の `MultiWriteNode` / `InterpolatedStringNode`）。`*z, w = ...` は
+  `targets after *rest` で未対応。`when *list` は `not supported yet: when *list`、`case ... in` は未対応）
+  （要確認（stale?）: `*r` の後の左辺は b6df9eb（命令 `array_post`）、`when *list` は 0bfd225（命令 `checkmatch`）で
+  core-3 に入った（`docs/done.md`）。残りは `case ... in`（CaseMatchNode、13 ファイル）だけのはず）
+  （要確認（stale?）: `case ... in` は core-5（merge 1e98dda、9291161）で入った（done.md）。全部済みの疑い） 確認 2026-11-29: `a, b = b, a; x, *y = ...; *z, w = ...`（b43）、`"a2b"`（b44）、`when *l`（b42）、`case [1, 2]; in [a, b]`（b40）が master と同じ。
+- [x] **`def` の中の `def`** `[P2][S][推定]`: いまはコンパイルエラーにしている（定義先のクラスが静的に決まらない）。
+  重複: 「core-2 の残り」「core-3 の残り」の `def` の中の `def` 要確認（stale?）: `def` の中の `def` は core-4（f3aa320）で済み（done.md） 確認 2026-11-29: `def a; def b; 9; end; end` が master と同じ（b26）。f3aa320（core-4）。
+- [x] **外に出た Proc の中の `yield`** `[P2][M][推定]`: `proc { yield }` が LocalJumpError になる（CRuby は呼び出し元メソッドの block を呼ぶ）。
+  Proc に作られたメソッドの block を持たせていないので、
+  `proc { yield }` を呼ぶと LocalJumpError になる（CRuby はそのメソッドの block を呼ぶ）。
+  重複: 「core-3 の残り」の外に出た Proc の中の `yield` 要確認（stale?）: Proc の中の `yield` は core-4（bc4bbea）で済み（done.md） 確認 2026-11-29: `def py; proc { yield }; end; py { 7 }.call` が master と同じ（b24）。bc4bbea（core-4）。
+- [x] （Proc の残り の一部）`define_method`、`instance_exec` / `instance_eval`、`Method` オブジェクト（`method(:f)`） 確認 2026-11-29: `class DM; define_method(:q) { 5 }; end`（b57）、`3.instance_exec(2) { |x| self + x }`（b58）、`1.instance_eval { self + 1 }`（t9）、`1.method(:+).call(2)`（b59）が master と同じ。fe2846d・74542a6。
+- [x] **キーワード引数は Ruby 2 に近い形** `[P2][L][推定]`: `super`・`yield`・`f(*a, k: 1)` のキーワード引数が位置引数の Hash になる。
+  呼び出し側の `k: v` は末尾の Hash 引数（Args.kw の印つき）
+  で、受ける側は隠れた最後の引数で受けて先頭で分配する。`super` と `yield` からの
+  キーワード引数、`f(*a, k: 1)`（splat と併用）は印が付かず、位置引数の Hash になる。
+  重複: 「core-2 の残り」の `super` からのキーワード引数・`f(*a, k: 1)`
+  （要確認（stale?）: `yield` は e2b941d（core-2）、`f(*a, k: 1)` は 0bfd225、`super` は 9c6a003（core-3）で入った（`docs/done.md`）。
+  どれも CRuby と一致するかは未確認） 確認 2026-11-29: `fk(*[1, 2], k: 1)`（b30）、`super` のキーワード（b31）、`yield 1, k: 2` を `|a, k: 0|` で受ける（b32）が master と同じ。e2b941d・0bfd225・9c6a003。
+- [x] （特異クラスの残り の一部）元の見出し「特異クラスの特異クラス、`singleton_class` などが無い。」のうち 特異クラスの特異クラス（`class << self; class << self`）は NotImplementedError。`singleton_class` / `define_singleton_method` / `singleton_methods` は未実装。 確認 2026-11-29: `o.singleton_class.singleton_class.class`（a14）と `[o.singleton_methods, o.singleton_class.class]`（b60）が master と同じ。fe2846d・983875e。
+- [x] （定数の残り の一部）元の見出し「`const_get` 系、`A::B ||= v` などが無い。」のうち `Module#const_get` / `const_set`、`A::B ||= v` などの演算代入（ConstantPath*WriteNode）、多重代入の `A::B` 先（ConstantPathTargetNode）、定数の再代入の警告、`X = Class.new` で名前が付くこと。 確認 2026-11-29: `Object.const_get(:String)`（b61）、`const_set`（b62）、`AB1::Q ||= 3`（b63）、`AB2::A, AB2::B = 1, 2`（b64）、`XC = Class.new; XC.name`（b65）、`$VERBOSE = false` での再代入の警告（c23）が master と同じ。b2e5526・oc-2・oc-3・983875e。
+- [x] **引数なしの `super` はメソッド本体の中だけ** `[P2][M][推定]`: ブロックの中では未対応。
+  （ブロックの中では未対応）
+  重複: 「core-3 の残り」のブロックの中の引数なし `super` 要確認（stale?）: ブロックの中の引数なし `super` は core-4（082a2d5）で済み（done.md） 確認 2026-11-29: `class ZB < ZA; def m(x); [1].map { super }; end; end` の `ZB.new.m(4)` が master と同じ（b25）。082a2d5（core-4）。
+- [x] **`raise "msg"`、`e.message`、`e.backtrace`** `[P2][M]`: `e.backtrace` が無い。
+  String と backtrace が要る。
+  （要確認（stale?）: `raise "boom"` と `e.message` は 2026-11-27 に CRuby master と一致した（String は `c879b0d` で
+  入っている）。`e.backtrace` は NoMethodError のまま。「例外の表示」の最後の項目と対） 要確認（stale?）: `Exception#backtrace` は core-9（fe2846d）で入った（done.md） 確認 2026-11-29: `begin; raise "boom"; rescue => e; [e.message, e.backtrace.class]; end` が master と同じ（b50）。fe2846d（core-9）。
+- [x] （ヒープオブジェクトと GC の一部）元の見出し「残りは Symbol（動的）・Float・Bignum。」、本文「String、Array、Hash、Symbol（動的）、Float、Bignum。」のうち String、Array、Hash、Float。元の括弧書き: （要確認（stale?）: String・Array・Hash は入っている（`c879b0d`、`27f2e2e`、`6bac514`、`crates/garuby/src/heap.rs` / `array.rs` / `hash.rs`）。GC も `c28a06e`、`e395e39` で入っている。残るのは Symbol（動的）・Float・Bignum。 `2**100` は `Bignum is not implemented` の NotImplementedError、`1.0` は FloatNode で未対応） 確認 2026-11-29: `class UP; attr_accessor :a ...; UP.new(3).a`（b48）、`1.5e300`（c14）が master と同じ。`crates/garuby/src/heap.rs` / `array.rs` / `hash.rs`、c879b0d・27f2e2e・6bac514・fl-1（108236c）。
+- [x] **ユーザ定義クラスのインスタンス** `[P2][S]`: 要確認（stale?）。
+  ヒープが要る。いまインスタンスを持てるのは
+  例外クラスだけ。
+  （要確認（stale?）: `c879b0d` でインスタンス変数・`attr_*` を持つオブジェクトがヒープに入り、2026-11-27 に
+  `class P; attr_accessor :a; def initialize(a) ...` が CRuby master と一致した） 確認 2026-11-29: `class UP; attr_accessor :a; def initialize(a); @a = a; end; end; UP.new(3).a` が master と同じ（b48）。c879b0d。
+- [x] （Hash の default proc の一部）`fetch`。 確認 2026-11-29: `{a: 1}.fetch(:a)` が master と同じ（b49）。crates/garuby/src/hash.rs:287。
+- [x] **`p` に複数引数** `[P2][S]`: 要確認（stale?）。
+  Array を返すので未対応。
+  （要確認（stale?）: `p a, b` は 2026-11-27 に CRuby master と一致した。Array は入っている） 確認 2026-11-29: `p 1, 2` が master と同じ（b47）。
 - [x] （oc-2 で済み）**属性代入の式の値が違う**: `p(a.foo = 5)` と `p(a[1] = 2)` が setter の戻り値を出す（CRuby は 5 と 2）。コンパイラが `CALL_NODE_FLAGS_ATTRIBUTE_WRITE` を読んでいない。テストで多そう
 - [x] **`block_given?` を命令にしている**（済み 2026-11-27、opt-1: `opt_block_given` と builtin `Kernel#block_given?`） `[P3][M][推定]`: 再定義されると CRuby と違う。
   受け手なし・引数なしの `block_given?` は
@@ -102,6 +213,38 @@
   （2026-11-27 に確認: `~/ruby/src/ideas/idea/` に `gc-at-safepoint-not-alloc.md` は無い。`ideas/` 以下に `garuby-*` は
   `measuring/garuby-release-lto.md` と `shipped/garuby-linear-code.md` だけ。要確認（stale?））
 
+## インタプリタ
+
+- [x] **control frame stack** `[P1][L]`: Ruby の 1 呼び出しが Rust の 1 再帰で、backtrace・非局所脱出・Fiber・deopt の土台がない。
+  Ruby の 1 呼び出しが Rust の 1 再帰。深さ 10,000 で
+  `SystemStackError`、1 GB のスタックのスレッドで動かしている。backtrace、非局所脱出、
+  Fiber、deopt の土台になるので早めに。 要確認（stale?）: control frame stack は cfs（merge 72135bb）で済み（done.md）。残りの項目は上の「control frame stack の残り」 確認 2026-11-29: `Vm::frames` 相当のフレームの列（`self.ec.frames`）と `MAX_FRAMES = 10_000`（crates/garuby/src/vm.rs:279、1407 で検査）がある。raise 後の backtrace がスクリプトの再 raise でも CRuby と同じ（t4）。72135bb（merge cfs）。残りの項目は todo.md の「control frame stack の残り」に別にある。
+- [x] **builtin からの呼び出し** `[P3][S][推定]`: 要確認（stale?）。
+  `Object#!=` が `==` を呼ぶときのフレーム位置を
+  `builtin_top` で渡している。control frame stack を入れるときに整理する。
+  （要確認（stale?）: `grep builtin_top crates/garuby/src` が 0 件。名前が変わったか、もう無い） 確認 2026-11-29: `grep -rn builtin_top crates` が 0 件。`class X; def ==(o); raise "q"; end; end; X.new != 1` の backtrace が master と同じ（t6）。cfs（72135bb）の後の形。
+- [x] **例外オブジェクトの表が解放されない** `[P3][S][推定]`: 要確認（stale?）。
+  `Vm::exceptions` は増える一方。
+  ヒープオブジェクトにするまでの仮置き。ブロックからの `break` / `return` も、`ensure` を
+  通るたびに 1 項目増える（`ensure` の handler が値として受け取るため）。
+  （要確認（stale?）: `Vm::exceptions` というフィールドが `crates/garuby/src/vm.rs` に無い。`c879b0d` で例外は
+  ヒープ上（`heap.rs` の `Body::Exception`）になっている） 確認 2026-11-29: `Vm::exceptions` は crates/garuby/src/vm.rs に無く（grep はコメント 1 行のみ）、例外は `heap.rs` の `Body::Exception`（150 行・198 行）でヒープ上にある。c879b0d。GC で解放されるかを増える一方の負荷で測ってはいない。
+
+## 例外の表示
+
+- [x] **backtrace は例外が抜けてきたフレームだけ** `[P2][L]`: CRuby は raise の時点のスタック全体で、rescue して別フレームで raise し直すと違う。
+  CRuby は raise の時点のスタック全体。
+  rescue して変数に入れておき、別のフレームで raise し直すと違いが出る。`e.backtrace` は
+  Array / String が要るので未対応。
+  （要確認（stale?）: Array / String は入っている。`e.backtrace` 自体は未対応のまま（2026-11-27 に確認）。
+  「Ruby の機能」の `e.backtrace` の項目と対） 要確認（stale?）: raise の時点の backtrace は cfs（72135bb）で入り、`Exception#backtrace` は core-9 で入った（done.md） 確認 2026-11-29: `def r1; raise "a"; end; def r2; r1; end` を rescue で保存して別のメソッドで raise し直した backtrace が master と同じ（t4。`[r1, r2, <main>:4]`）。72135bb（cfs）。
+
+## 計測
+
+- [x] **sp4 での計測** `[P3][M]`: 例外対応・線形コード・命令追加の版を CRuby と並べて測る。
+  例外対応・線形コード・命令追加の版を、sp4 で CRuby と並べて測る。
+  これまでの時間は sp3（garuby 同士）と開発機の命令数だけ。 要確認（stale?）: CRuby との sp4 の比較は bench-1（`~/ruby/src/trials/2026-11-28-garuby-vs-cruby-jit/`）で取った（先頭の user 依頼の項）。例外対応・線形コードの版の個別の比較かは未確認 確認 2026-11-29: `~/ruby/src/trials/2026-11-28-garuby-vs-cruby-jit/README.md` が「Measured by agent bench-1 on sp4」と書き、garuby と CRuby master（インタプリタ・YJIT・ZJIT）を fib / tak / loop / gcd / Optcarrot で並べている。「例外対応・線形コードの版」を個別の版として並べた測定かは未確認。
+
 ## 2026-11-27 の整理（初回）
 
 `[x]` の項目、または本文で「済み」と明記された項目は、`docs/todo.md` に無かった。移したものは 0 件。
@@ -109,3 +252,308 @@
 （例: ユーザ定義クラスのインスタンス、ヒープオブジェクトと GC、`p` に複数引数、`Vm::exceptions`）。
 ロードマップ上の済み（`A::B`、`def obj.x`、`class << x`）は `docs/current_goals.md` と
 `docs/coverage.md` にあり、fde8655 / 1b807a3。
+
+## 2026-11-29 の stale 確認で使ったスニペット
+
+上の「確認 2026-11-29」の記号（a1・b30・c23・d4・t4 など）は、次のファイルの label。master（`~/ruby/install/master/bin/ruby`）と garuby（`target/release/garuby`）で同じファイルを走らせて出力を比べた（`t(label) { ... }` は例外も文字列にして `label: 値` を出す）。garuby の側が master と違った label は上の確認で「未済」と書いた。
+
+### t1.rb
+
+```ruby
+def t(label)
+  r = begin
+    yield
+  rescue Exception => e
+    "EXC #{e.class}: #{e.message}"
+  end
+  puts "#{label}: #{r.inspect}"
+end
+
+def raiser; raise "x"; end
+
+t("a1 backtrace_locations") { begin; raiser; rescue => e; e.backtrace_locations.class; end }
+t("a2 positive?") { [1.positive?, -1.negative?, 1.5.positive?] }
+t("a3 methods") { Object.new.methods.class }
+t("a4 endless first") { (1..).first(3) }
+t("a5 set_backtrace locs") { begin; raiser; rescue => e; l = e.backtrace_locations; e2 = RuntimeError.new("y"); e2.set_backtrace(l); [e2.backtrace.class, e2.backtrace_locations.class]; end }
+t("a6 stdout=1") { $stdout = 1 }
+t("a7 global_variables") { global_variables.include?(:$stdout) }
+t("a8 const reinit") { $VERBOSE = nil; X1 = 1; X1 = 2; X1 }
+t("a9 Numeric") { [Integer.superclass, Float.superclass, Numeric.superclass] }
+t("a10 Method#parameters") { def mm(a, b = 1, *c, d:, e: 2, **f, &g); end; method(:mm).parameters }
+t("a11 method_added") { class MA; def self.method_added(n); $ma = n; end; def foo; end; end; $ma }
+t("a12 Symbol <=>") { [:a <=> :b, 1.__id__.class] }
+t("a13 priv inst methods") { class PI; private def x; end; end; PI.private_instance_methods(false) }
+t("a14 singleton of singleton") { o = Object.new; o.singleton_class.singleton_class.class }
+t("a15 RUBY consts") { [RUBY_VERSION.class, RUBY_ENGINE.class, RUBY_PLATFORM.class] }
+t("a16 extend") { o = Object.new; module EM; def hi; 1; end; end; o.extend(EM); o.hi }
+t("a17 prepend") { module PM; def v; [:p, super]; end; end; class PC; def v; 1; end; prepend PM; end; PC.new.v }
+t("a18 extended hook") { module EH; def self.extended(b); $eh = b.class; end; end; Object.new.extend(EH); $eh }
+t("a19 Struct") { S1 = Struct.new(:a, :b); S1.new(1, 2).to_a }
+t("a20 step noblock") { 1.step(10, 3).class }
+t("a21 include chain") { module IA; end; module IB; include IA; end; class IC; include IB; end; IC.ancestors.take(3) }
+t("a22 float") { [Float::INFINITY, Float::NAN.nan?, Float::MAX.class, Math.sqrt(4), 3.14159.round(2), 3.14159.floor(2), Float("1.5")] }
+t("a23 rational") { 2 ** -1 }
+t("a24 divmod") { 7.5.divmod(2) }
+t("a25 fdiv") { 1.fdiv(2) }
+t("a26 format g") { format("%g", 1.5) }
+t("a27 coerce") { 1.coerce(2.5) }
+t("a28 File") { [File.basename("/a/b.rb", ".rb"), File.extname("x.rb")] }
+t("a29 errno") { File.read("/nonexistent") }
+t("a30 Regexp") { "abc" =~ /b/ }
+```
+
+### t2.rb
+
+```ruby
+def t(label)
+  r = begin
+    yield
+  rescue Exception => e
+    "EXC #{e.class}: #{e.message}"
+  end
+  puts "#{label}: #{r.inspect}"
+end
+
+t("b1 alias gvar") { $a1 = 5; alias $b1 $a1; $b1 }
+t("b2 $@ readonly") { begin; raise "q"; rescue; $@.class; end }
+t("b3 $@ assign") { begin; raise "q"; rescue; $@ = ["x"]; $!.backtrace; end }
+t("b4 raise cause") { begin; begin; raise "a"; rescue; raise "b"; end; rescue => e; e.cause.message; end }
+t("b5 cause kw") { begin; raise "b", cause: RuntimeError.new("c"); rescue => e; e.cause.message; end }
+t("b6 block to_ary") { o = Object.new; def o.to_ary; [1, 2]; end; r = nil; [o].each { |a, b| r = [a, b] }; r }
+t("b7 $! readonly") { begin; $! = 1; rescue Exception => e; e.class; end }
+t("b8 $! in rescue") { begin; raise "z"; rescue; $!.message; end }
+t("b9 respond_to_missing") { o = Object.new; def o.respond_to_missing?(n, p = false); n == :foo; end; o.respond_to?(:foo) }
+t("b10 NoMatchingPatternKeyError#key") { begin; {a: 1} => {b:}; rescue NoMatchingPatternKeyError => e; e.key; end }
+t("b11 NMPKE new key") { NoMatchingPatternKeyError.new("x").key }
+t("b12 BasicObject") { [Object.superclass, BasicObject.superclass] }
+t("b13 method_missing") { class MM1; def method_missing(n, *a); [n, a]; end; end; MM1.new.zork(1) }
+t("b14 priv via send op") { class V1; def +(o); 1; end; private :+; end; begin; V1.new + 1; rescue NoMethodError => e; e.message; end }
+t("b15 defined $1") { "ab" =~ /(a)/; [defined?($1), defined?($&), defined?($~)] }
+t("b16 defined @@x") { class DV; @@x = 1; def self.d; defined?(@@x); end; end; DV.d }
+t("b17 empty **h") { def ek(*a); a; end; h = {}; ek(**h) }
+t("b18 empty **h kw") { def ek2(a = 5, **k); [a, k]; end; h = {}; ek2(**h) }
+t("b19 to_ary masgn") { o = Object.new; def o.to_ary; [1, 2]; end; a, b = o; [a, b] }
+t("b20 cvar overtaken") { class CV1; end; class CV2 < CV1; @@z = 1; end; class CV1; @@z = 2; end; class CV2; def self.z; @@z; end; end; CV2.z }
+t("b21 rescue mod $!") { x = (raise "m" rescue $!.message); x }
+t("b22 visibility via Vm::send builtin") { class VB; def to_s; "s"; end; private :to_s; end; "#{VB.new}" }
+t("b23 visibility builtin send") { class VB2; private def ==(o); true; end; end; [VB2.new].include?(VB2.new) }
+t("b24 Proc yield") { def py; proc { yield }; end; py { 7 }.call }
+t("b25 zsuper block") { class ZA; def m(x); x; end; end; class ZB < ZA; def m(x); [1].map { super }; end; end; ZB.new.m(4) }
+t("b26 def in def") { class DD; def a; def b; 9; end; end; end; d = DD.new; d.a; d.b }
+t("b27 undef") { class UD; def x; end; undef x; end; UD.new.respond_to?(:x) }
+t("b28 private") { class PV; private; def pp1; end; end; PV.new.pp1 }
+t("b29 alias_method") { class AM; def a; 1; end; alias_method :b, :a; end; AM.new.b }
+t("b30 f(*a, k:1)") { def fk(*a, k: 0); [a, k]; end; fk(*[1, 2], k: 1) }
+t("b31 super kw") { class SK1; def m(a, k: 0); [a, k]; end; end; class SK2 < SK1; def m(a, k: 0); super; end; end; SK2.new.m(1, k: 2) }
+t("b32 yield kw") { def yk; yield 1, k: 2; end; yk { |a, k: 0| [a, k] } }
+t("b33 block **{}") { def bk; yield({}); end; bk { |*a, **kw| [a, kw] } }
+t("b34 block **{} 2") { def bk2(**h); yield(**h); end; bk2 { |*a| a } }
+t("b35 destruct") { [[1, [2, 3]]].map { |a, (b, c)| [a, b, c] } }
+t("b36 fwd") { def fw(...); fk(...); end; fw(1, k: 3) }
+t("b37 anon splat") { def an(*, **); fk(*, **); end; an(1, k: 4) }
+t("b38 gvar op=") { $g7 = 1; $g7 += 1; $g7 }
+t("b39 __dir__") { __dir__.class }
+t("b40 case in") { case [1, 2]; in [a, b] then a + b; end }
+t("b41 redo/while break v") { i = 0; x = while true; i += 1; break i if i > 2; end; x }
+t("b42 when *list") { l = [1, 2]; case 2; when *l then :hit; end }
+t("b43 masgn") { a, b = 1, 2; a, b = b, a; x, *y = 1, 2, 3; *z, w = 1, 2, 3; [a, b, x, y, z, w] }
+t("b44 interp") { "a#{1 + 1}b" }
+t("b45 block spread opt") { [[1, 2]].map { |a, b = 3| [a, b] } }
+t("b46 block splat") { [[1, 2]].map { |*a| a } }
+t("b47 p multiple") { p 1, 2 }
+t("b48 user instance") { class UP; attr_accessor :a; def initialize(a); @a = a; end; end; UP.new(3).a }
+t("b49 hash fetch") { {a: 1}.fetch(:a) }
+t("b50 raise msg") { begin; raise "boom"; rescue => e; [e.message, e.backtrace.class]; end }
+t("b51 Hash default_proc=") { h = {}; h.default_proc = proc { |hh, k| k }; h[3] }
+t("b52 Hash to_proc") { {a: 1}.to_proc.call(:a) }
+t("b53 curry") { proc { |a, b| a + b }.curry[1][2] }
+t("b54 >> <<") { f = proc { |x| x + 1 } >> proc { |x| x * 2 }; f.call(1) }
+t("b55 Proc#parameters") { proc { |a, b| }.parameters }
+t("b56 Proc#==") { pr = proc {}; pr == pr.dup }
+t("b57 define_method") { class DM; define_method(:q) { 5 }; end; DM.new.q }
+t("b58 instance_exec") { 3.instance_exec(2) { |x| self + x } }
+t("b59 method obj") { 1.method(:+).call(2) }
+t("b60 singleton") { o = Object.new; def o.sx; 1; end; [o.singleton_methods, o.singleton_class.class] }
+t("b61 const_get") { Object.const_get(:String) }
+t("b62 const_set") { Object.const_set(:CS1, 5); CS1 }
+t("b63 A::B ||=") { module AB1; end; AB1::Q ||= 3; AB1::Q }
+t("b64 Const target masgn") { module AB2; end; AB2::A, AB2::B = 1, 2; AB2::B }
+t("b65 Class.new name") { XC = Class.new; XC.name }
+t("b66 Module.nesting") { Module.nesting }
+t("b67 private_constant") { class PCn; Z = 1; private_constant :Z; end; PCn::Z }
+t("b68 const_missing") { class CMi; def self.const_missing(n); n; end; end; CMi::Foo }
+t("b69 const_defined") { Object.const_defined?(:String) }
+t("b70 constants") { module CM1; A = 1; end; CM1.constants }
+```
+
+### t3.rb
+
+```ruby
+def t(label)
+  r = begin
+    yield
+  rescue Exception => e
+    "EXC #{e.class}: #{e.message}"
+  end
+  puts "#{label}: #{r.inspect}"
+end
+
+t("c1 range max endless") { (1..).max }
+t("c2 range min endless") { (1..).min }
+t("c3 min(n)") { [5, 3, 9, 1].min(2) }
+t("c4 range max(n)") { (1..10).max(2) }
+t("c5 beginless max2") { (..5).max(2) }
+t("c6 Float::INFINITY") { Float::INFINITY }
+t("c7 Math") { Math.sqrt(4) }
+t("c8 Float()") { Float("1.5") }
+t("c9 floor(n)") { 3.14159.floor(2) }
+t("c10 round(n)") { 3.14159.round(2) }
+t("c11 singleton name") { Object.new.singleton_class.inspect.gsub(/0x\h+/, "0xX") }
+t("c12 bignum") { 2**100 }
+t("c13 dyn symbol") { "a#{1}".to_sym }
+t("c14 big float") { 1.5e300 }
+t("c15 private <=> sort") { class VC; include Comparable; attr_reader :v; def initialize(v); @v = v; end; def <=>(o); v <=> o.v; end; private :<=>; end; [VC.new(2), VC.new(1)].sort.map(&:v) }
+t("c16 public_method_defined?") { String.public_method_defined?(:upcase) }
+t("c17 NoMethodError#name") { begin; 1.zork; rescue NoMethodError => e; e.name; end }
+t("c18 instance_method") { String.instance_method(:upcase).class }
+t("c19 class_eval blk") { String.class_eval { 1 } }
+t("c20 backtrace reraise") do
+  def r1; raise "a"; end
+  def r2; r1; end
+  begin
+    begin; r2; rescue => e; $saved = e; end
+    def r3; raise $saved; end
+    r3
+  rescue => e2
+    e2.backtrace.map { |l| l.sub(/^.*:(\d+)/, 'F:\1') }
+  end
+end
+t("c21 SystemStackError") do
+  def deep(n); deep(n + 1); end
+  begin; deep(0); rescue SystemStackError => e; e.class; end
+end
+t("c22 alias gvar $;") { alias $semi $;; $semi }
+t("c23 const reinit warn") { $VERBOSE = false; CR1 = 1; CR1 = 2; CR1 }
+t("c24 hash default") { Hash.new { |h, k| k * 2 }[4] }
+t("c25 Hash.new proc fetch") { h = {a: 1}; h.fetch(:b, 9) }
+t("c26 Struct features") { S2 = Struct.new(:a); s = S2.new(1); [s.to_h, s == S2.new(1), s.dup.a, s.hash == S2.new(1).hash] }
+t("c27 pack") { [1, 2].pack("C*") }
+t("c28 pack other") { [1].pack("N") }
+t("c29 Integer#[]") { [5[0], 5[0, 2], 5[0..1]] }
+t("c30 fill blk") { [1, 2, 3].fill { |i| i * 2 } }
+t("c31 tr") { "hello".tr("el", "ip") }
+t("c32 1 + :a") { 1 + :a }
+t("c33 \\0 inspect") { "a\0b".inspect }
+t("c34 circular include") { module CI1; end; module CI2; include CI1; end; CI1.include(CI2) }
+t("c35 opt_and") { [5 & 3, 5 | 3, 1 << 3] }
+t("c36 warn category") { warn "w", category: :deprecated; 1 }
+t("c37 print $\\") { $\ = nil; 1 }
+t("c38 StringIO") { require "stringio"; StringIO.new("a").read }
+t("c39 private_method_defined?") { String.private_method_defined?(:puts) }
+t("c40 const_source_location") { Object.const_source_location(:String) }
+t("c41 ancestors prepend") { class PA1; end; module PA2; end; PA1.prepend(PA2); PA1.ancestors.take(2) }
+t("c42 Module.new blk") { Module.new { def zz; 1; end }.instance_methods }
+t("c43 Class.new inherited") { class CIh; def self.inherited(k); $inh = true; end; end; Class.new(CIh); $inh }
+t("c44 instance_eval string") { 1.instance_eval("self + 1") }
+t("c45 eval string") { eval("1 + 1") }
+t("c46 Proc break") { pr = proc { break 1 }; begin; pr.call; rescue LocalJumpError => e; e.class; end }
+t("c47 Comparable Numeric") { Numeric.include?(Comparable) }
+t("c48 wrong args") { {}.default(1, 2) }
+t("c49 Data") { Data.define(:a).new(a: 1).a }
+t("c50 Set") { require "set"; Set.new([1]).size }
+```
+
+### t4.rb
+
+```ruby
+def r1; raise "a"; end
+def r2; r1; end
+begin
+  begin; r2; rescue => e; $saved = e; end
+  def r3; raise $saved; end
+  r3
+rescue => e2
+  puts e2.backtrace
+  puts e2.backtrace.size
+end
+o = Object.new
+puts o.singleton_class.inspect.size > 0
+puts o.singleton_class.inspect.size > 0
+def deep(n); deep(n + 1); end
+begin; deep(0); rescue SystemStackError => e; puts e.class, e.message; end
+$VERBOSE = false
+CR1 = 1
+CR1 = 2
+```
+
+### t5.rb
+
+```ruby
+o = Object.new
+puts o.singleton_class.inspect
+puts [3,1].max(2).inspect
+```
+
+### t6.rb
+
+```ruby
+class X; def ==(o); raise "q"; end; end
+begin; X.new != 1; rescue => e; puts e.backtrace; end
+```
+
+### t7.rb
+
+```ruby
+def t(label)
+  r = begin
+    yield
+  rescue Exception => e
+    "EXC #{e.class}: #{e.message}"
+  end
+  puts "#{label}: #{r.inspect}"
+end
+
+t("d1 print $\\") { $VERBOSE = nil; $\ = "X\n"; print "a"; $\ = nil; 1 }
+t("d2 $/ = 3") { $/ = 3 }
+t("d3 English") { require "English"; $ERROR_INFO.inspect }
+t("d4 MonitorMixin extend") { require "monitor"; o = Object.new; o.extend(MonitorMixin); o.mon_synchronize { 5 } }
+t("d5 BasicObject mm") { BasicObject.private_instance_methods(false).include?(:method_missing) }
+t("d5b Kernel mm") { Kernel.private_instance_methods(false).include?(:method_missing) }
+t("d6 defined private") { class DP; private def m; end; end; defined?(DP.new.m) }
+t("d7 redo") { n = 0; r = []; [1].each { |x| n += 1; r << n; redo if n < 3 }; r }
+t("d8 detailed_message") { RuntimeError.new("x").detailed_message }
+t("d9 Class#<") { Integer < Numeric }
+t("d10 depth") do
+  $d = 0
+  def dd; $d += 1; dd; end
+  begin; dd; rescue SystemStackError; end
+  $d > 9000 && $d < 20000
+end
+t("d11 3-arg raise") { begin; raise RuntimeError, "m", ["a:1"]; rescue => e; e.backtrace; end }
+t("d12 dyn sym") { "foo#{1}".to_sym.inspect }
+t("d13 Module#name anon") { Module.new.name }
+t("d14 module_function") { module MF; module_function; def mf; 1; end; end; MF.mf }
+t("d15 for splat") { r = nil; for *a in [[1, 2]]; r = a; end; r }
+t("d16 inherited") { class IH; def self.inherited(k); $ih = k.superclass; end; end; Class.new(IH); $ih }
+t("d17 cvar in block") { class CB; @@a = 1; def self.g; [1].map { @@a }; end; end; CB.g }
+t("d18 __alias_global") { send(:__alias_global, 1, 2) }
+t("d19 Warning.warn") { Warning.respond_to?(:warn) }
+t("d20 Hash#default") { Hash.new(5).default }
+```
+
+### t8.rb
+
+```ruby
+def dd(n); $d = n; dd(n+1); end
+begin; dd(0); rescue SystemStackError; end
+puts $d
+```
+
+### t9.rb
+
+```ruby
+p 1.instance_eval { self + 1 }
+p String.instance_method(:upcase).class
+puts [1,2].sum
+```
