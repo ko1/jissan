@@ -406,7 +406,40 @@ fn array(vm: &mut Vm) {
     });
     vm.def(class, "uniq", 0, |vm, a| {
         if a.blk != NO_BLOCK {
-            return vm.send_with_block(vm.recv(&a), intern("__uniq_by"), &[], a.blk, a.top());
+            // the keys and the result are rooted; the receiver is read again after each yield
+            let keys = vm.new_array(vec![]);
+            let rk = vm.push_root(keys);
+            let out = vm.new_array(vec![]);
+            let ro = vm.push_root(out);
+            let res: Result<()> = (|| {
+                let mut i = 0;
+                while let Some(&x) = vm.array(vm.recv(&a)).unwrap().get(i) {
+                    i += 1;
+                    let k = vm.yield_block(&a, &[x])?;
+                    // k is rooted (pushed) before any comparison; each key is read again from the root
+                    vm.with_array(vm.root(rk), |v| v.push(k));
+                    let last = vm.array(vm.root(rk)).unwrap().len() - 1;
+                    let mut dup = false;
+                    for j in 0..last {
+                        let (k, y) = (vm.array(vm.root(rk)).unwrap()[last], vm.array(vm.root(rk)).unwrap()[j]);
+                        if eql(vm, k, y) {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if dup {
+                        vm.with_array(vm.root(rk), |v| v.truncate(last));
+                    } else {
+                        let x = vm.array(vm.recv(&a)).unwrap().get(i - 1).copied().unwrap_or(x);
+                        vm.with_array(vm.root(ro), |v| v.push(x));
+                    }
+                }
+                Ok(())
+            })();
+            let out = vm.pop_root();
+            vm.pop_root();
+            res?;
+            return Ok(out);
         }
         let mut out: Vec<Value> = Vec::new();
         for x in elems(vm, &a) {

@@ -398,22 +398,11 @@ module Enumerable
     map { |x| [yield(x), x] }.sort { |a, b| a[0] <=> b[0] }.map { |pair| pair[1] }
   end
 
-  def uniq(&b)
-    return to_a.uniq unless b
-    __uniq_by(&b)
-  end
-
-  # Walks #each (a huge Range with a block that breaks must not be materialized).
-  def __uniq_by
+  # (with a block: walks #each; a huge Range whose block breaks must not be materialized)
+  def uniq
+    return to_a.uniq unless block_given?
     seen = {}
-    out = []
-    each do |x|
-      k = yield(x)
-      next if seen.key?(k)
-      seen[k] = true
-      out << x
-    end
-    out
+    select { |x| !seen.key?(k = yield(x)) && (seen[k] = true) }
   end
 
   def reverse_each
