@@ -5,7 +5,7 @@
 use crate::heap::{Body, ExceptionData, Object};
 use crate::insn::{BinaryOp, Sym, intern};
 use crate::value::{ClassId, Kind, Value, symbol_inspect};
-use crate::vm::{Args, Builtin, DefaultVisibility, Method, NO_BLOCK, Result, Visibility, Vm, err};
+use crate::vm::{Args, Builtin, DefaultVisibility, Method, NO_BLOCK, Result, Visibility, Vm, err, err_named};
 use std::cmp::Ordering;
 use std::io::Write;
 
@@ -25,6 +25,7 @@ pub fn define(vm: &mut Vm) {
     integer_bits(vm);
     string_more(vm);
     module_const_get(vm);
+    module_const_defined(vm);
     file_helpers(vm);
     warning(vm);
     gc_module(vm);
@@ -1089,6 +1090,35 @@ fn exception(vm: &mut Vm) {
     vm.def(exc, "backtrace_locations", 0, |vm, a| Ok(exc_backtrace_locations(vm, vm.recv(&a))));
     vm.def(exc, "cause", 0, |vm, a| Ok(vm.get_ivar(vm.recv(&a), cause_sym())));
     vm.def(exc, "set_backtrace", 1, |vm, a| exc_set_backtrace(vm, vm.recv(&a), vm.arg(&a, 0)));
+
+    // `name` and `receiver` are hidden instance variables (no `@`), set where the error is made (`err_named`).
+    let ne = ClassId::NAME_ERROR;
+    vm.def(ne, "initialize", -1, |vm, a| {
+        if a.argc > 2 {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..2)", a.argc));
+        }
+        if a.argc >= 1 && vm.arg(&a, 0) != Value::NIL {
+            let m = to_s(vm, vm.arg(&a, 0), a.top())?;
+            let msg = String::from_utf8_lossy(vm.string_bytes(m).unwrap()).into_owned();
+            if let Body::Exception(d) = &mut vm.heap.get_mut(vm.recv(&a)).body {
+                d.msg = msg;
+            }
+        }
+        if a.argc == 2 {
+            let (r, n) = (vm.recv(&a), vm.arg(&a, 1));
+            vm.set_ivar(r, intern("name"), n)?;
+        }
+        Ok(Value::NIL)
+    });
+    vm.def(ne, "name", 0, |vm, a| Ok(vm.get_ivar(vm.recv(&a), intern("name"))));
+    vm.def(ne, "receiver", 0, |vm, a| {
+        let r = vm.recv(&a);
+        if vm.heap.get(r).ivars.iter().any(|(n, _)| *n == intern("receiver")) {
+            Ok(vm.get_ivar(r, intern("receiver")))
+        } else {
+            err(ClassId::ARGUMENT_ERROR, "no receiver is available")
+        }
+    });
 }
 
 /// The hidden instance variable `set_backtrace` keeps its value in (no `@`: no program can reach it).
@@ -1668,6 +1698,77 @@ fn tr_expand(s: &[char]) -> Result<Vec<char>> {
     Ok(out)
 }
 
+/// Module#const_defined?: as rb_mod_const_defined (a path stops with false at the first segment that is not defined).
+fn module_const_defined(vm: &mut Vm) {
+    vm.def(ClassId::MODULE, "const_defined?", -1, |vm, a| {
+        if !(1..=2).contains(&a.argc) {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..2)", a.argc));
+        }
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        let inherit = a.argc < 2 || vm.arg(&a, 1).truthy();
+        let wrong = |n: &str| err_named(ClassId::NAME_ERROR, format!("wrong constant name {n}"), intern(n), Value::class(c));
+        if let Kind::Symbol(s) = vm.arg(&a, 0).kind() {
+            let n = s.name();
+            if !const_name_ok(&n) {
+                return wrong(&n);
+            }
+            return Ok(Value::bool(const_lookup(vm, c, s, inherit, true).is_some()));
+        }
+        let path = vm.str_arg(&a, 0)?;
+        if path.is_empty() {
+            return wrong(&path);
+        }
+        let (mut m, mut rest, mut first) = (vm.recv(&a), path.as_str(), true);
+        if path.len() > 2 && path.starts_with("::") {
+            (m, rest, first) = (Value::class(ClassId::OBJECT), &path[2..], false);
+        }
+        loop {
+            let (part, tail) = match rest.find(':') {
+                None => (rest, None),
+                Some(i) => {
+                    let after = &rest[i..];
+                    if after.len() <= 2 || !after.starts_with("::") {
+                        return wrong(&path);
+                    }
+                    (&rest[..i], Some(&after[2..]))
+                }
+            };
+            if !const_name_ok(part) {
+                return wrong(&path);
+            }
+            let Kind::Class(k) = m.kind() else { unreachable!() };
+            let Some(v) = const_lookup(vm, k, intern(part), inherit, first) else { return Ok(Value::FALSE) };
+            let Some(t) = tail else { return Ok(Value::TRUE) };
+            if !matches!(v.kind(), Kind::Class(_)) {
+                return err(ClassId::TYPE_ERROR, format!("{path} does not refer to class/module"));
+            }
+            (m, rest, first) = (v, t, false);
+        }
+    });
+    // The names of `c` (and, with `inherit`, of its ancestors but Object, as rb_mod_const_of), in definition order.
+    vm.def(ClassId::MODULE, "constants", -1, |vm, a| {
+        if a.argc > 1 {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
+        }
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        let inherit = a.argc == 0 || vm.arg(&a, 0).truthy();
+        let chain = if inherit { vm.const_ancestors(c) } else { vec![c] };
+        let mut seen = std::collections::HashSet::new();
+        let mut names = Vec::new();
+        for k in chain {
+            if k == ClassId::OBJECT && c != ClassId::OBJECT && inherit {
+                break;
+            }
+            for &n in vm.classes[k.0 as usize].constants.names() {
+                if const_name_ok(&n.name()) && seen.insert(n) {
+                    names.push(Value::symbol(n));
+                }
+            }
+        }
+        Ok(vm.new_array(names))
+    });
+}
+
 /// Module#const_get: a Symbol, or a String that may be a path (`A::B`, `::A`), as rb_mod_const_get.
 fn module_const_get(vm: &mut Vm) {
     vm.def(ClassId::MODULE, "const_get", -1, |vm, a| {
@@ -1680,7 +1781,7 @@ fn module_const_get(vm: &mut Vm) {
         if let Kind::Symbol(s) = name.kind() {
             let n = s.name();
             if !const_name_ok(&n) {
-                return err(ClassId::NAME_ERROR, format!("wrong constant name {n}"));
+                return err_named(ClassId::NAME_ERROR, format!("wrong constant name {n}"), s, Value::class(c));
             }
             return const_get_in(vm, c, &n, inherit, true);
         }
@@ -1709,7 +1810,7 @@ fn module_const_get(vm: &mut Vm) {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         let name = vm.name_arg(&a, 0)?;
         if !const_name_ok(&name.name()) {
-            return err(ClassId::NAME_ERROR, format!("wrong constant name {}", name.name()));
+            return err_named(ClassId::NAME_ERROR, format!("wrong constant name {}", name.name()), name, Value::class(c));
         }
         let v = vm.arg(&a, 1);
         vm.set_constant(c, name, v, a.top())?;
@@ -1720,6 +1821,7 @@ fn module_const_get(vm: &mut Vm) {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..2)", a.argc));
         }
         let Kind::Class(mut c) = vm.recv(&a).kind() else { unreachable!() };
+        let orig = c;
         let inherit = a.argc < 2 || vm.arg(&a, 1).truthy();
         let path = match vm.arg(&a, 0).kind() {
             Kind::Symbol(s) => s.name(),
@@ -1731,7 +1833,7 @@ fn module_const_get(vm: &mut Vm) {
         }
         while let Some(seg) = segs.next() {
             if !const_name_ok(seg) {
-                return err(ClassId::NAME_ERROR, format!("wrong constant name {path}"));
+                return err_named(ClassId::NAME_ERROR, format!("wrong constant name {path}"), intern(&path), Value::class(orig));
             }
             name = seg;
             if segs.peek().is_some() {
@@ -2088,8 +2190,7 @@ fn const_name_ok(s: &str) -> bool {
 
 /// The constant `name` of `c`: with `inherit`, of its ancestors too; `first` (rb_const_get) also
 /// Object's for a module, else (rb_const_get_from) not past Object unless `c` is Object.
-fn const_get_in(vm: &Vm, c: ClassId, name: &str, inherit: bool, first: bool) -> Result {
-    let sym = intern(name);
+fn const_lookup(vm: &Vm, c: ClassId, sym: Sym, inherit: bool, first: bool) -> Option<Value> {
     // A class or module, then its prepends and includes (already expanded), as rb_const_get.
     fn with_includes(vm: &Vm, k: ClassId, sym: Sym) -> Option<Value> {
         let class = &vm.classes[k.0 as usize];
@@ -2112,10 +2213,14 @@ fn const_get_in(vm: &Vm, c: ClassId, name: &str, inherit: bool, first: bool) -> 
             found = vm.classes[ClassId::OBJECT.0 as usize].constants.get(&sym).copied();
         }
     }
-    match found {
+    found
+}
+
+fn const_get_in(vm: &Vm, c: ClassId, name: &str, inherit: bool, first: bool) -> Result {
+    match const_lookup(vm, c, intern(name), inherit, first) {
         Some(v) => Ok(v),
-        None if c == ClassId::OBJECT => err(ClassId::NAME_ERROR, format!("uninitialized constant {name}")),
-        None => err(ClassId::NAME_ERROR, format!("uninitialized constant {}::{name}", vm.class_name(c))),
+        None if c == ClassId::OBJECT => err_named(ClassId::NAME_ERROR, format!("uninitialized constant {name}"), intern(name), Value::class(c)),
+        None => err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}::{name}", vm.class_name(c)), intern(name), Value::class(c)),
     }
 }
 

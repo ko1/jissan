@@ -33,6 +33,34 @@ use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
 use std::collections::HashMap;
 use std::io::Write;
 
+/// A class's constants: a map, and the names in definition order (`Module#constants`).
+#[derive(Debug, Default)]
+pub struct ConstTable {
+    map: HashMap<Sym, Value>,
+    order: Vec<Sym>,
+}
+
+impl ConstTable {
+    pub fn get(&self, name: &Sym) -> Option<&Value> { self.map.get(name) }
+    pub fn contains_key(&self, name: &Sym) -> bool { self.map.contains_key(name) }
+    pub fn insert(&mut self, name: Sym, v: Value) -> Option<Value> {
+        let old = self.map.insert(name, v);
+        if old.is_none() {
+            self.order.push(name);
+        }
+        old
+    }
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> { self.map.values_mut() }
+    pub fn iter(&self) -> impl Iterator<Item = (&Sym, &Value)> { self.map.iter() }
+    /// The names in the order they were first defined.
+    pub fn names(&self) -> &[Sym] { &self.order }
+}
+
+impl std::ops::Index<&Sym> for ConstTable {
+    type Output = Value;
+    fn index(&self, name: &Sym) -> &Value { &self.map[name] }
+}
+
 /// An exception in flight.
 #[derive(Debug)]
 pub struct RubyError {
@@ -40,6 +68,8 @@ pub struct RubyError {
     pub msg: String,
     /// The exception object, once it has been a Ruby value.
     obj: Option<Value>,
+    /// NameError#name and #receiver, set on the object when it is made (no GC point in between).
+    extra: Option<(Sym, Value)>,
     pub(crate) jump: Option<Jump>,
     /// The frames it has been through, innermost first.
     backtrace: Vec<Place>,
@@ -52,11 +82,16 @@ impl RubyError {
 
 pub type Result<T = Value> = std::result::Result<T, Box<RubyError>>;
 
-pub fn err<T>(class: ClassId, msg: impl Into<String>) -> Result<T> { Err(Box::new(RubyError { class, msg: msg.into(), obj: None, jump: None, backtrace: Vec::new() })) }
+pub fn err<T>(class: ClassId, msg: impl Into<String>) -> Result<T> { Err(Box::new(RubyError { class, msg: msg.into(), obj: None, extra: None, jump: None, backtrace: Vec::new() })) }
+
+/// A NameError / NoMethodError with its `name` and `receiver`.
+pub fn err_named<T>(class: ClassId, msg: impl Into<String>, name: Sym, recv: Value) -> Result<T> {
+    Err(Box::new(RubyError { class, msg: msg.into(), obj: None, extra: Some((name, recv)), jump: None, backtrace: Vec::new() }))
+}
 
 fn jump<T>(is_break: bool, tag: usize, value: Value) -> Result<T> {
     let msg = if is_break { "break from proc-closure" } else { "unexpected return" };
-    Err(Box::new(RubyError { class: ClassId::JUMP, msg: msg.into(), obj: None, jump: Some(Jump { is_break, tag, value }), backtrace: Vec::new() }))
+    Err(Box::new(RubyError { class: ClassId::JUMP, msg: msg.into(), obj: None, extra: None, jump: Some(Jump { is_break, tag, value }), backtrace: Vec::new() }))
 }
 
 /// The handle of a block on `Vm::blocks`.
@@ -251,7 +286,7 @@ pub struct Class {
     pub attached: Option<ClassId>,
     /// The instance variables of the class object itself.
     pub ivars: Vec<(Sym, Value)>,
-    pub constants: HashMap<Sym, Value>,
+    pub constants: ConstTable,
     /// Its class variables.
     pub cvars: Vec<(Sym, Value)>,
 }
@@ -460,7 +495,7 @@ impl<'p> Vm<'p> {
         };
         for (i, &(name, superclass)) in BUILTIN_CLASSES.iter().enumerate() {
             let is_module = BUILTIN_MODULES.contains(&ClassId(i as u32));
-            vm.classes.push(Class { name: name.to_string(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
+            vm.classes.push(Class { name: name.to_string(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new() });
         }
         for (i, &(name, _)) in BUILTIN_CLASSES.iter().enumerate() {
             if !name.starts_with('<') {
@@ -713,7 +748,7 @@ impl<'p> Vm<'p> {
                 }
                 let s = ClassId(self.classes.len() as u32);
                 let name = format!("#<Class:{}>", self.any_to_s(v));
-                self.classes.push(Class { name, superclass: Some(k), meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
+                self.classes.push(Class { name, superclass: Some(k), meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new() });
                 self.heap.get_mut(v).class = s;
                 Ok(s)
             }
@@ -750,7 +785,7 @@ impl<'p> Vm<'p> {
     fn add_meta(&mut self, c: ClassId) {
         let m = ClassId(self.classes.len() as u32);
         let name = format!("#<Class:{}>", self.class_name(c));
-        self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: Some(c), ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
+        self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: Some(c), ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new() });
         self.classes[c.0 as usize].meta = Some(m);
     }
 
@@ -792,7 +827,7 @@ impl<'p> Vm<'p> {
 
     fn new_anon(&mut self, superclass: Option<ClassId>, is_module: bool) -> ClassId {
         let c = ClassId(self.classes.len() as u32);
-        self.classes.push(Class { name: String::new(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
+        self.classes.push(Class { name: String::new(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new() });
         self.add_meta(c);
         self.link_meta(c);
         c
@@ -824,7 +859,7 @@ impl<'p> Vm<'p> {
     pub(crate) fn new_class(&mut self, under: ClassId, name: Sym, superclass: Option<ClassId>, is_module: bool) -> ClassId {
         let c = ClassId(self.classes.len() as u32);
         let full = if under == ClassId::OBJECT { name.name() } else { format!("{}::{}", self.class_name(under), name.name()) };
-        self.classes.push(Class { name: full, superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: HashMap::new(), cvars: Vec::new() });
+        self.classes.push(Class { name: full, superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new() });
         self.add_meta(c);
         self.link_meta(c);
         self.classes[under.0 as usize].constants.insert(name, Value::class(c));
@@ -956,8 +991,8 @@ impl<'p> Vm<'p> {
         let head = self.crefs[cref as usize].0;
         match self.const_in_ancestors(head, name) {
             Some(v) => Ok(v),
-            None if head == ClassId::OBJECT => err(ClassId::NAME_ERROR, format!("uninitialized constant {}", name.name())),
-            None => err(ClassId::NAME_ERROR, format!("uninitialized constant {}::{}", self.class_name(head), name.name())),
+            None if head == ClassId::OBJECT => err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}", name.name()), name, Value::class(head)),
+            None => err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}::{}", self.class_name(head), name.name()), name, Value::class(head)),
         }
     }
 
@@ -999,7 +1034,7 @@ impl<'p> Vm<'p> {
 
     /// The classes and modules a constant is looked up in from `c`: a class before its prepends
     /// (CRuby looks from the class, not its origin).
-    fn const_ancestors(&self, c: ClassId) -> Vec<ClassId> {
+    pub(crate) fn const_ancestors(&self, c: ClassId) -> Vec<ClassId> {
         let mut out = Vec::new();
         let mut class = Some(c);
         while let Some(c) = class {
@@ -1189,11 +1224,11 @@ impl<'p> Vm<'p> {
     pub(crate) fn missing_error<T>(&self, recv: Value, mid: Sym, why: Missing) -> Result<T> {
         let (name, whom) = (mid.name(), self.whom(recv));
         match why {
-            Missing::Vcall => err(ClassId::NAME_ERROR, format!("undefined local variable or method '{name}' for {whom}")),
-            Missing::NoEntry => err(ClassId::NO_METHOD_ERROR, format!("undefined method '{name}' for {whom}")),
-            Missing::Private => err(ClassId::NO_METHOD_ERROR, format!("private method '{name}' called for {whom}")),
-            Missing::Protected => err(ClassId::NO_METHOD_ERROR, format!("protected method '{name}' called for {whom}")),
-            Missing::Super => err(ClassId::NO_METHOD_ERROR, format!("super: no superclass method '{name}' for {whom}")),
+            Missing::Vcall => err_named(ClassId::NAME_ERROR, format!("undefined local variable or method '{name}' for {whom}"), mid, recv),
+            Missing::NoEntry => err_named(ClassId::NO_METHOD_ERROR, format!("undefined method '{name}' for {whom}"), mid, recv),
+            Missing::Private => err_named(ClassId::NO_METHOD_ERROR, format!("private method '{name}' called for {whom}"), mid, recv),
+            Missing::Protected => err_named(ClassId::NO_METHOD_ERROR, format!("protected method '{name}' called for {whom}"), mid, recv),
+            Missing::Super => err_named(ClassId::NO_METHOD_ERROR, format!("super: no superclass method '{name}' for {whom}"), mid, recv),
         }
     }
 
@@ -1649,7 +1684,7 @@ impl<'p> Vm<'p> {
 
     /// The exception as a Ruby value, for a handler.
     fn exception_value(&mut self, e: RubyError) -> Value {
-        let RubyError { class, msg, obj, jump, backtrace } = e;
+        let RubyError { class, msg, obj, extra, jump, backtrace } = e;
         match obj {
             Some(v) => {
                 if let Body::Exception(d) = &mut self.heap.get_mut(v).body {
@@ -1657,7 +1692,15 @@ impl<'p> Vm<'p> {
                 }
                 v
             }
-            None => self.alloc(Object::new(class, Body::Exception(ExceptionData { msg, backtrace, jump }))),
+            None => {
+                let mut o = Object::new(class, Body::Exception(ExceptionData { msg, backtrace, jump }));
+                // In the object before the allocation: the collector forwards what it holds.
+                if let Some((name, recv)) = extra {
+                    o.ivars.push((intern("name"), Value::symbol(name)));
+                    o.ivars.push((intern("receiver"), recv));
+                }
+                self.alloc(o)
+            }
         }
     }
 
@@ -1814,9 +1857,9 @@ impl<'p> Vm<'p> {
         if v.is_object()
             && let Body::Exception(d) = &self.heap.get(v).body
         {
-            return Box::new(RubyError { class: self.real_class(self.heap.get(v).class), msg: d.msg.clone(), obj: Some(v), jump: d.jump, backtrace: d.backtrace.clone() });
+            return Box::new(RubyError { class: self.real_class(self.heap.get(v).class), msg: d.msg.clone(), obj: Some(v), extra: None, jump: d.jump, backtrace: d.backtrace.clone() });
         }
-        Box::new(RubyError { class: ClassId::TYPE_ERROR, msg: "exception class/object expected".into(), obj: None, jump: None, backtrace: Vec::new() })
+        Box::new(RubyError { class: ClassId::TYPE_ERROR, msg: "exception class/object expected".into(), obj: None, extra: None, jump: None, backtrace: Vec::new() })
     }
 
     // --- calls
@@ -2766,8 +2809,8 @@ impl<'p> Vm<'p> {
                 let c = self.scope_class(reg!(scope))?;
                 match self.const_from(c, name) {
                     Some(v) => (d, v),
-                    None if c == ClassId::OBJECT => return err(ClassId::NAME_ERROR, format!("uninitialized constant {}", name.name())),
-                    None => return err(ClassId::NAME_ERROR, format!("uninitialized constant {}::{}", self.class_name(c), name.name())),
+                    None if c == ClassId::OBJECT => return err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}", name.name()), name, Value::class(c)),
+                    None => return err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}::{}", self.class_name(c), name.name()), name, Value::class(c)),
                 }
             }
             Op::SetConstantIn(scope, name, v) => {

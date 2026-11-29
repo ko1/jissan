@@ -1,0 +1,31 @@
+:no_such
+true
+NoMethodError
+:priv
+Foo
+"private method 'priv' called for an instance of Foo"
+:prot
+:zork
+nil
+:zork_var
+"main"
+NameError
+:Bar
+Object
+"uninitialized constant Bar"
+:Baz
+Foo
+"uninitialized constant Foo::Baz"
+:Qux
+Foo
+:"a-b"
+Foo
+"wrong constant name a-b"
+:lower
+"wrong constant name lower"
+:nm
+"msg"
+"no receiver is available"
+nil
+[1]
+:zork
