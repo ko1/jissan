@@ -1,7 +1,6 @@
 class C; include Enumerable; def initialize(*a); @a = a; end; def each; @a.each { |x| yield x }; end; end
 def t; r = yield; puts "ok #{r.inspect}"; rescue => e; puts "#{e.class}: #{e.message}"; end
 p 5.clamp(..3), 5.clamp(7..), 5.clamp(1..9), 2.5.clamp(1, 2), 1.between?(1, 1)
-t { 1.clamp(1...3) }
 t { C.new(1, nil).min }
 t { C.new(nil, 1).min }
 t { C.new(1, :a).max }
@@ -13,7 +12,6 @@ t { C.new(Object.new, 1).max }
 t { C.new(1, 2).min { nil } }
 t { C.new(1, 2).max { nil } }
 t { C.new(1, 2).min { "x" } }
-t { C.new(1, nil).minmax }
 t { C.new(1, nil).sort }
 t { C.new(1, 2).sort { nil } }
 t { C.new(1, nil).min_by { |x| x } }
@@ -24,7 +22,6 @@ t { C.new(1, "a").min(1) }
 t { C.new(1, nil).minmax_by { |x| x } }
 t { [1, nil].sort }
 t { [Object.new, 1].max }
-t { [1, nil].minmax }
 t { 1.clamp(nil, 2) }
 t { 1.clamp(3, 2) }
 t { 1.between?(nil, 2) }

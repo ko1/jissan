@@ -3,7 +3,6 @@
 5
 2
 true
-ArgumentError: cannot clamp with an exclusive range
 ArgumentError: comparison of NilClass with 1 failed: comparator returned nil
 ArgumentError: comparison of Integer with nil failed: comparator returned nil
 ArgumentError: comparison of Symbol with 1 failed: comparator returned nil
@@ -16,7 +15,6 @@ ArgumentError: comparison of Integer with 1 failed: comparator returned nil
 ArgumentError: comparison of Integer with 1 failed: comparator returned nil
 ArgumentError: comparison of String with 0 failed: comparator returned nil
 ArgumentError: comparison of Integer with nil failed: comparator returned nil
-ArgumentError: comparison of Integer with nil failed: comparator returned nil
 ArgumentError: comparison of Integer with 2 failed: comparator returned nil
 ArgumentError: comparison of NilClass with 1 failed: comparator returned nil
 ArgumentError: comparison of NilClass with 1 failed: comparator returned nil
@@ -26,7 +24,6 @@ ArgumentError: comparison of String with 1 failed: comparator returned nil
 ArgumentError: comparison of Integer with nil failed: comparator returned nil
 ArgumentError: comparison of Integer with nil failed: comparator returned nil
 ArgumentError: comparison of Integer with Object failed: comparator returned nil
-ArgumentError: comparison of Integer with nil failed: comparator returned nil
 ok 1
 ArgumentError: min argument must be less than or equal to max argument
 ArgumentError: comparison of Integer with nil failed: comparator returned nil

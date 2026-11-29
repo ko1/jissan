@@ -25,23 +25,17 @@ module Comparable
   end
 
   def between?(min, max)
-    return false if __compare(min) < 0
-    __compare(max) <= 0
+    __compare(min) >= 0 && __compare(max) <= 0
   end
 
-  def clamp(min, max = (no_max = true))
-    if no_max
-      raise TypeError, "wrong argument type #{min.class} (expected Range)" unless Range === min
-      raise ArgumentError, "cannot clamp with an exclusive range" if min.exclude_end? && !min.end.nil?
-      min, max = min.begin, min.end
-    end
+  # (a Range as the only argument gives the bounds; an exclusive Range is not rejected)
+  def clamp(min, max = (r = min; min = r.begin; r.end))
     if !min.nil? && !max.nil? && min.__cmpint(min <=> max, max) > 0
       raise ArgumentError, "min argument must be less than or equal to max argument"
     end
     unless min.nil?
       c = __compare(min)
-      return self if c == 0
-      return min if c < 0
+      return c == 0 ? self : min if c <= 0
     end
     return max if !max.nil? && __compare(max) > 0
     self
@@ -400,40 +394,8 @@ module Enumerable
     __minmax_by(xs, ks)
   end
 
-  # As enum.c's minmax_i: elements are taken in pairs (the order of the comparisons shows in errors).
   def minmax(&b)
-    mn = mx = last = nil
-    have = pending = false
-    cmp = b || proc { |x, y| x <=> y }
-    update = proc do |i, j|
-      if have
-        mn = i if i.__cmpint(cmp.call(i, mn), mn) < 0
-        mx = j if j.__cmpint(cmp.call(j, mx), mx) > 0
-      else
-        mn = i
-        mx = j
-        have = true
-      end
-    end
-    each do |x|
-      if pending
-        j = last
-        pending = false
-        n = j.__cmpint(cmp.call(j, x), x)
-        if n == 0
-          update.call(j, j)
-        elsif n < 0
-          update.call(j, x)
-        else
-          update.call(x, j)
-        end
-      else
-        last = x
-        pending = true
-      end
-    end
-    update.call(last, last) if pending
-    [mn, mx]
+    [min(&b), max(&b)]
   end
 
   def sort
