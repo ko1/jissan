@@ -293,6 +293,7 @@ fn kernel(vm: &mut Vm) {
             Body::String(s) => Body::String(s.clone()),
             Body::Range(b, e, x) => Body::Range(*b, *e, *x),
             Body::Float(_) => return Ok(r),
+            Body::Proc(d) => Body::Proc(*d),
             _ => return err(ClassId::TYPE_ERROR, format!("can't dup {}", vm.class_name(vm.real_class(o.class)))),
         };
         let mut copy = Object::new(vm.real_class(o.class), body);
