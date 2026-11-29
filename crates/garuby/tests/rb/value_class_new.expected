@@ -1,0 +1,9 @@
+Float: undefined method 'new' for class Float
+Integer: undefined method 'new' for class Integer
+Symbol: undefined method 'new' for class Symbol
+NilClass: undefined method 'new' for class NilClass
+TrueClass: undefined method 'new' for class TrueClass
+FalseClass: undefined method 'new' for class FalseClass
+Method: undefined method 'new' for class Method
+UnboundMethod: undefined method 'new' for class UnboundMethod
+MatchData: undefined method 'new' for class MatchData

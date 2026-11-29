@@ -686,7 +686,7 @@ pub(crate) fn class_new(vm: &mut Vm, a: Args) -> Result {
         Body::Array(Vec::new())
     } else if vm.subclass_of(c, ClassId::HASH) {
         Body::Hash(Box::default())
-    } else if [ClassId::INTEGER, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS, ClassId::CLASS, ClassId::MODULE, ClassId::RANGE].iter().any(|&b| vm.subclass_of(c, b)) {
+    } else if [ClassId::INTEGER, ClassId::FLOAT, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS, ClassId::CLASS, ClassId::MODULE, ClassId::RANGE, ClassId::METHOD, ClassId::UNBOUND_METHOD, ClassId::MATCH_DATA].iter().any(|&b| vm.subclass_of(c, b)) {
         return err(ClassId::NO_METHOD_ERROR, format!("undefined method 'new' for class {}", vm.class_name(c)));
     } else {
         Body::Plain
