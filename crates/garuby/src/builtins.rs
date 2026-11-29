@@ -488,6 +488,27 @@ fn classes(vm: &mut Vm) {
         let name = vm.name_arg(&a, 0)?;
         Ok(Value::bool(vm.lookup_entry(c, name).is_some_and(|(_, vis, _)| vis != Visibility::Private)))
     });
+    // `inherit` false looks at the class's own method table only (CRuby's check_definition).
+    fn defined_with(vm: &mut Vm, a: &Args, want: Visibility) -> Result<Value> {
+        let Kind::Class(c) = vm.recv(a).kind() else { unreachable!() };
+        if !(1..=2).contains(&a.argc) {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..2)", a.argc));
+        }
+        let name = vm.name_arg(a, 0)?;
+        let inherit = a.argc < 2 || vm.arg(a, 1).truthy();
+        let vis = if inherit {
+            vm.lookup_entry(c, name).map(|(_, v, _)| v)
+        } else {
+            match vm.methods.get(&(c, name)) {
+                None | Some(Method::Undef) => None,
+                Some(_) => Some(vm.visibility.get(&(c, name)).copied().unwrap_or(Visibility::Public)),
+            }
+        };
+        Ok(Value::bool(vis == Some(want)))
+    }
+    vm.def(module, "public_method_defined?", -1, |vm, a| defined_with(vm, &a, Visibility::Public));
+    vm.def(module, "private_method_defined?", -1, |vm, a| defined_with(vm, &a, Visibility::Private));
+    vm.def(module, "protected_method_defined?", -1, |vm, a| defined_with(vm, &a, Visibility::Protected));
     vm.def(module, "alias_method", 2, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         let (new, old) = (vm.name_arg(&a, 0)?, vm.name_arg(&a, 1)?);
