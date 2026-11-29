@@ -1,0 +1,74 @@
+NoMethodError: undefined method 'new' for class Data
+NoMethodError: undefined method 'members' for class Data
+"#<data D a=1, b=2>"
+[:a, :b]
+true
+true
+false
+true
+false
+{a: 1, b: 2}
+{"a" => 2, "b" => 4}
+#<data D a=1, b=2>
+#<data D a=5, b=2>
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: unknown keyword: :c
+[:a, :b]
+[:a, :b]
+#<data a=1, b=2>
+"#<data a=1>"
+#<data>
+"#<data>"
+[:a]
+ArgumentError: duplicate member: a
+#<data :a?=1>
+1
+[1, 2]
+{a: 1, b: 2}
+{a: 1}
+{a: 1}
+{}
+TypeError: wrong argument type Integer (expected Array or nil)
+false
+2
+[D, Data, Object]
+"#<data D a=[1], b=2>"
+[1, 2]
+[1, 2]
+[1, 2]
+[1, 2]
+:else
+ArgumentError: wrong number of arguments (given 3, expected 0..2)
+ArgumentError: missing keyword: :b
+ArgumentError: missing keywords: :a, :b
+ArgumentError: missing keyword: :b
+ArgumentError: wrong number of arguments (given 2, expected 0)
+ArgumentError: unknown keyword: :c
+ArgumentError: missing keyword: :b
+ArgumentError: unknown keyword: "zz"
+ArgumentError: wrong number of arguments (given 3, expected 0)
+#<data D a=1, b=2>
+#<data D a=1, b={b: 2}>
+#<data D a=1, b=2>
+#<data D a=1, b=2>
+[:a, :b]
+0
+6
+#<data E x=3>
+[:x]
+"#<data a=1>"
+nil
+TypeError: 1 is not a symbol nor a string
+ArgumentError: invalid data member: a=
+1
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 2, expected 0)
+#<data V uids="1", earlier=true>
+#<data V uids="1", earlier=false>
+ArgumentError: missing keyword: :earlier
+[#<data W a=1, b=9>, #<data W a=1, b=2>]
+ArgumentError: wrong number of arguments (given 3, expected 0..2)
+ArgumentError: wrong number of arguments (given 2, expected 0)
+[CS, :auth, [A, CS, Data], [:x]]
+[DD, #<data C z=1>]

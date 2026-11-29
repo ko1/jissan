@@ -16,6 +16,7 @@ pub fn define(vm: &mut Vm) {
     crate::fiber::define(vm);
     crate::method::define(vm);
     crate::structs::define(vm);
+    crate::structs::define_data(vm);
     crate::regexp_stub::define(vm);
     kernel(vm);
     classes(vm);
