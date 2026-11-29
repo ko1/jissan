@@ -932,6 +932,8 @@ fn string(vm: &mut Vm) {
         }
         let c = vm.class_name(vm.real_class(vm.class_of(x))).to_string();
         for (name, nil_ok) in [("to_str", true), ("to_s", false)] {
+            // read again: the to_str call before may have moved it
+            let x = vm.arg(&a, 0);
             let Some(m) = vm.lookup(vm.class_of(x), intern(name)) else { continue };
             let r = vm.call(m, x, &[], NO_BLOCK, a.top())?;
             if vm.string_bytes(r).is_some() {
