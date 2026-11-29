@@ -1,0 +1,38 @@
+"AbC"
+"SS"
+"àbÇ"
+"HELLO wÖrld"
+[ArgumentError, "option :fold only allowed for downcasing"]
+"AbC"
+[ArgumentError, "invalid option"]
+[ArgumentError, "too many options"]
+["ABCÉ É", "ABCÉ É"]
+["ABC", "ABC"]
+[nil, "ABC"]
+[nil, "1 2"]
+[nil, ""]
+["ÀBÉ", "ÀBÉ"]
+[ArgumentError, "invalid option"]
+["abcé é", "abcé é"]
+[nil, "abc"]
+["abc", "abc"]
+[nil, "1 2"]
+[nil, ""]
+[nil, "ÀbÉ"]
+[ArgumentError, "invalid option"]
+["Abcé é", "Abcé é"]
+["Abc", "Abc"]
+["Abc", "Abc"]
+[nil, "1 2"]
+[nil, ""]
+[nil, "ÀbÉ"]
+[ArgumentError, "invalid option"]
+["AbCé É", "AbCé É"]
+["ABC", "ABC"]
+["abc", "abc"]
+[nil, "1 2"]
+[nil, ""]
+["ÀBÉ", "ÀBÉ"]
+[ArgumentError, "invalid option"]
+true
+"XyZ"

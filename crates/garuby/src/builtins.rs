@@ -64,6 +64,12 @@ fn ruby_constants(vm: &mut Vm) {
 fn kernel(vm: &mut Vm) {
     let kernel = ClassId::KERNEL;
     vm.def_private(kernel, "block_given?", 0, |vm, _| Ok(Value::bool(vm.caller_block_given())));
+    // Enumerable#minmax_by's pairing over the elements and their block values (CRuby's minmax_by_i).
+    vm.def_private(kernel, "__minmax_by", 2, minmax_by);
+    vm.def_private(kernel, "iterator?", 0, |vm, a| {
+        vm.warn_deprecated("iterator? is deprecated; use block_given? instead".into(), a.top())?;
+        Ok(Value::bool(vm.caller_block_given()))
+    });
     // `alias $new $old` (compile.rs), YARV's core#set_variable_alias.
     vm.def_private(kernel, "__alias_global", 2, |vm, a| {
         // Only compile.rs passes Symbols; `send(:__alias_global, ...)` may not.
@@ -387,6 +393,11 @@ fn kernel(vm: &mut Vm) {
     let symbol = ClassId::SYMBOL;
     vm.def(symbol, "to_sym", 0, |vm, a| Ok(vm.recv(&a)));
     vm.def(symbol, "to_s", 0, |vm, a| {
+        let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
+        Ok(vm.new_string(s.name().into_bytes()))
+    });
+    // A new string each time: there is no frozen / shared string to give back yet.
+    vm.def(symbol, "name", 0, |vm, a| {
         let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
         Ok(vm.new_string(s.name().into_bytes()))
     });
@@ -972,24 +983,23 @@ fn string(vm: &mut Vm) {
     // Nothing is ever frozen here (Kernel#freeze is a no-op), so both give the receiver back.
     vm.def(string, "+@", 0, |vm, a| Ok(vm.recv(&a)));
     vm.def(string, "-@", 0, |vm, a| Ok(vm.recv(&a)));
-    vm.def(string, "upcase", -1, |vm, a| {
-        if case_ascii(vm, &a, false)? { map(vm, &a, |s| s.to_ascii_uppercase()) } else { map(vm, &a, |s| s.to_uppercase()) }
-    });
-    vm.def(string, "downcase", -1, |vm, a| {
-        if case_ascii(vm, &a, true)? { map(vm, &a, |s| s.to_ascii_lowercase()) } else { map(vm, &a, |s| s.to_lowercase()) }
-    });
-    vm.def(string, "capitalize", -1, |vm, a| {
-        if case_ascii(vm, &a, false)? {
-            return map(vm, &a, |s| {
-                let mut c = s.chars();
-                c.next().map_or(String::new(), |f| f.to_ascii_uppercase().to_string() + &c.as_str().to_ascii_lowercase())
-            });
-        }
-        map(vm, &a, |s| {
-            let mut c = s.chars();
-            c.next().map_or(String::new(), |f| f.to_uppercase().chain(c.flat_map(char::to_lowercase)).collect())
-        })
-    });
+    // upcase / downcase / capitalize / swapcase and their bang forms (nil when nothing changed).
+    for (name, kind) in [("upcase", 0u8), ("downcase", 1), ("capitalize", 2), ("swapcase", 3)] {
+        let f: Builtin = match kind {
+            0 => |vm, a| case_map(vm, &a, 0),
+            1 => |vm, a| case_map(vm, &a, 1),
+            2 => |vm, a| case_map(vm, &a, 2),
+            _ => |vm, a| case_map(vm, &a, 3),
+        };
+        let fb: Builtin = match kind {
+            0 => |vm, a| case_bang(vm, &a, 0),
+            1 => |vm, a| case_bang(vm, &a, 1),
+            2 => |vm, a| case_bang(vm, &a, 2),
+            _ => |vm, a| case_bang(vm, &a, 3),
+        };
+        vm.def(string, name, -1, f);
+        vm.def(string, &format!("{name}!"), -1, fb);
+    }
     vm.def(string, "reverse", 0, |vm, a| map(vm, &a, |s| s.chars().rev().collect()));
     vm.def(string, "strip", 0, |vm, a| map(vm, &a, |s| s.trim_matches(|c: char| c.is_ascii_whitespace() || c == '\0').to_string()));
     vm.def(string, "include?", 1, |vm, a| {
@@ -1772,6 +1782,19 @@ fn module_const_defined(vm: &mut Vm) {
             (m, rest, first) = (v, t, false);
         }
     });
+    // Only the module's own constant (CRuby's rb_const_remove).
+    vm.def_private(ClassId::MODULE, "remove_const", 1, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        let name = vm.name_arg(&a, 0)?;
+        if !const_name_ok(&name.name()) {
+            return err_named(ClassId::NAME_ERROR, format!("'{}' is not allowed as a constant variable name", name.name()), name, Value::class(c));
+        }
+        let Some(v) = vm.classes[c.0 as usize].constants.remove(&name) else {
+            return err_named(ClassId::NAME_ERROR, format!("constant {}::{} not defined", vm.class_name(c), name.name()), name, Value::class(c));
+        };
+        vm.forget_const_place(c, name);
+        Ok(v)
+    });
     // The names of `c` (and, with `inherit`, of its ancestors but Object, as rb_mod_const_of), in definition order.
     vm.def(ClassId::MODULE, "constants", -1, |vm, a| {
         if a.argc > 1 {
@@ -2323,6 +2346,103 @@ fn errno_classes(vm: &mut Vm) {
         let c = vm.new_class(errno, intern(name), Some(sce), false);
         vm.classes[c.0 as usize].constants.insert(intern("Errno"), Value::fixnum(n).unwrap());
     }
+}
+
+/// `ks[i] <=> ks[j]` as OPTIMIZED_CMP; the error is rb_cmperr's (y by inspect when immediate or Float, else by class).
+fn key_cmp(vm: &mut Vm, a: &Args, i: usize, j: usize) -> Result<i64> {
+    let key = |vm: &Vm, i| vm.array(vm.arg(a, 1)).unwrap()[i];
+    let (x, y) = (key(vm, i), key(vm, j));
+    let c = vm.send(x, intern("<=>"), &[y], a.top())?;
+    if c.is_fixnum() {
+        return Ok(c.as_fixnum().signum());
+    }
+    let (x, y) = (key(vm, i), key(vm, j));
+    let by_class = matches!(y.kind(), Kind::Object(_) | Kind::Class(_)) && vm.float_of(y).is_none();
+    let ys = if by_class { vm.class_name(vm.real_class(vm.class_of(y))).to_string() } else { inspect_plain(vm, y) };
+    err(ClassId::ARGUMENT_ERROR, format!("comparison of {} with {ys} failed: comparator returned nil", vm.class_name(vm.real_class(vm.class_of(x)))))
+}
+
+/// `__minmax_by(xs, ks)`: [min, max] of `xs` by `ks`, in CRuby's pair order (an equal pair gives its earlier element for both).
+fn minmax_by(vm: &mut Vm, a: Args) -> Result {
+    let n = vm.array(vm.arg(&a, 0)).unwrap().len();
+    // Indices only: the arrays are arguments (roots), re-read after every call.
+    let (mut mn, mut mx, mut have, mut last) = (0, 0, false, None);
+    for i in 0..n {
+        let Some(j) = last.take() else {
+            last = Some(i);
+            continue;
+        };
+        let c = key_cmp(vm, &a, j, i)?;
+        let (lo, hi) = if c == 0 { (j, j) } else if c < 0 { (j, i) } else { (i, j) };
+        if !have {
+            (mn, mx, have) = (lo, hi, true);
+            continue;
+        }
+        if key_cmp(vm, &a, lo, mn)? < 0 {
+            mn = lo;
+        }
+        if key_cmp(vm, &a, hi, mx)? > 0 {
+            mx = hi;
+        }
+    }
+    if let Some(l) = last {
+        if !have {
+            (mn, mx) = (l, l);
+        } else {
+            if key_cmp(vm, &a, l, mn)? < 0 {
+                mn = l;
+            }
+            if key_cmp(vm, &a, l, mx)? > 0 {
+                mx = l;
+            }
+        }
+    }
+    let xs = vm.array(vm.arg(&a, 0)).unwrap();
+    let pair = if n == 0 { vec![Value::NIL; 2] } else { vec![xs[mn], xs[mx]] };
+    Ok(vm.new_array(pair))
+}
+
+/// The new bytes of `upcase` (0) / `downcase` (1) / `capitalize` (2) / `swapcase` (3) of the receiver.
+fn case_conv(vm: &Vm, a: &Args, kind: u8) -> Result<Vec<u8>> {
+    let ascii = case_ascii(vm, a, kind == 1)?;
+    let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(a)).unwrap()).into_owned();
+    let out: String = if ascii {
+        match kind {
+            0 => s.to_ascii_uppercase(),
+            1 => s.to_ascii_lowercase(),
+            2 => {
+                let mut c = s.chars();
+                c.next().map_or(String::new(), |f| f.to_ascii_uppercase().to_string() + &c.as_str().to_ascii_lowercase())
+            }
+            _ => s.chars().map(|c| if c.is_ascii_lowercase() { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() }).collect(),
+        }
+    } else {
+        match kind {
+            0 => s.to_uppercase(),
+            1 => s.to_lowercase(),
+            2 => {
+                let mut c = s.chars();
+                c.next().map_or(String::new(), |f| f.to_uppercase().chain(c.flat_map(char::to_lowercase)).collect())
+            }
+            _ => s.chars().flat_map(|c| if c.is_lowercase() { c.to_uppercase().collect::<Vec<_>>() } else { c.to_lowercase().collect() }).collect(),
+        }
+    };
+    Ok(out.into_bytes())
+}
+
+fn case_map(vm: &mut Vm, a: &Args, kind: u8) -> Result {
+    let b = case_conv(vm, a, kind)?;
+    Ok(vm.new_string(b))
+}
+
+fn case_bang(vm: &mut Vm, a: &Args, kind: u8) -> Result {
+    let b = case_conv(vm, a, kind)?;
+    let s = vm.recv(a);
+    if vm.string_bytes(s).unwrap() == b.as_slice() {
+        return Ok(Value::NIL);
+    }
+    vm.with_string(s, |v| *v = b);
+    Ok(s)
 }
 
 /// The options of `upcase` / `downcase` / `capitalize` (CRuby's `rb_str_check_case_options`): true for

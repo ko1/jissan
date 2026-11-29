@@ -1,0 +1,20 @@
+[NoMethodError, "private method 'remove_const' called for module M", :remove_const, M]
+1
+false
+[:Z]
+5
+[NameError, "'foo' is not allowed as a constant variable name", :foo, M]
+[TypeError, "1 is not a symbol nor a string", nil, nil]
+[ArgumentError, "wrong number of arguments (given 0, expected 1)", nil, nil]
+[NameError, "constant Object::Nope not defined", :Nope, Object]
+[NameError, "constant C::Z not defined", :Z, C]
+2
+true
+10
+[NameError, "uninitialized constant D::A", :A, D]
+false
+11
+true
+false
+"abc"
+true

@@ -50,6 +50,11 @@ impl ConstTable {
         }
         old
     }
+    pub fn remove(&mut self, name: &Sym) -> Option<Value> {
+        let v = self.map.remove(name)?;
+        self.order.retain(|n| n != name);
+        Some(v)
+    }
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> { self.map.values_mut() }
     pub fn iter(&self) -> impl Iterator<Item = (&Sym, &Value)> { self.map.iter() }
     /// The names in the order they were first defined.
@@ -903,10 +908,12 @@ impl<'p> Vm<'p> {
     }
 
     /// `Warning.warn("file:line: warning: msg\n", category: :deprecated)` when that category is on.
-    fn warn_deprecated(&mut self, msg: String, top: usize) -> Result<()> {
+    pub(crate) fn warn_deprecated(&mut self, msg: String, top: usize) -> Result<()> {
         let place = self.here().map_or(String::new(), |(file, line)| format!("{}:{line}: ", self.files[file as usize]));
         crate::builtins::warning_cat_warn(self, format!("{place}warning: {msg}\n").into_bytes(), Some(crate::builtins::DEPRECATED), top)
     }
+
+    pub(crate) fn forget_const_place(&mut self, c: ClassId, name: Sym) { self.const_places.remove(&(c, name)); }
 
     /// Where the constant `name` of `c` is set (for the warning above); not in the prelude, whose
     /// constants are CRuby's builtin ones.
