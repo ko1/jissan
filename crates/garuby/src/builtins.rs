@@ -475,6 +475,14 @@ fn classes(vm: &mut Vm) {
         let all = vm.ancestor_list(c).into_iter().filter(|m| vm.classes[m.0 as usize].is_module).map(Value::class).collect();
         Ok(vm.new_array(all))
     });
+    vm.def(module, "<=>", 1, |vm, a| {
+        let (Kind::Class(c), Kind::Class(o)) = (vm.recv(&a).kind(), vm.arg(&a, 0).kind()) else { return Ok(Value::NIL) };
+        Ok(match mod_order(vm, c, o) { Some(n) => Value::fixnum(n).unwrap(), None => Value::NIL })
+    });
+    vm.def(module, "<", 1, |vm, a| mod_rel(vm, &a, false, false));
+    vm.def(module, "<=", 1, |vm, a| mod_rel(vm, &a, true, false));
+    vm.def(module, ">", 1, |vm, a| mod_rel(vm, &a, false, true));
+    vm.def(module, ">=", 1, |vm, a| mod_rel(vm, &a, true, true));
     vm.def(module, "include?", 1, |vm, a| {
         let (Kind::Class(c), Kind::Class(m)) = (vm.recv(&a).kind(), vm.arg(&a, 0).kind()) else { return Ok(Value::FALSE) };
         Ok(Value::bool(c != m && vm.classes[m.0 as usize].is_module && vm.subclass_of(c, m)))
@@ -2431,6 +2439,32 @@ fn errno_classes(vm: &mut Vm) {
     }
 }
 
+/// `c <=> o` of Modules: 0 if the same, -1 if `c` inherits `o`, 1 if `o` inherits `c`, else nil.
+fn mod_order(vm: &Vm, c: ClassId, o: ClassId) -> Option<i64> {
+    if c == o { Some(0) } else if vm.subclass_of(c, o) { Some(-1) } else if vm.subclass_of(o, c) { Some(1) } else { None }
+}
+
+/// Module#< (`or_eq`: <=; `flip`: > and >=).
+fn mod_rel(vm: &Vm, a: &Args, or_eq: bool, flip: bool) -> Result {
+    let Kind::Class(c) = vm.recv(a).kind() else { unreachable!() };
+    let Kind::Class(o) = vm.arg(a, 0).kind() else { return err(ClassId::TYPE_ERROR, "compared with non class/module") };
+    Ok(match mod_order(vm, c, o) {
+        None => Value::NIL,
+        Some(0) => Value::bool(or_eq),
+        Some(n) => Value::bool((n < 0) != flip),
+    })
+}
+
+/// rb_cmperr's message: x by class, y by inspect when immediate or Float, else by class.
+pub(crate) fn cmp_failed_msg(vm: &Vm, x: Value, y: Value) -> String { format!("{}: comparator returned nil", cmp_failed_head(vm, x, y)) }
+
+/// `comparison of X with Y failed` (no reason).
+pub(crate) fn cmp_failed_head(vm: &Vm, x: Value, y: Value) -> String {
+    let by_class = matches!(y.kind(), Kind::Object(_) | Kind::Class(_)) && vm.float_of(y).is_none();
+    let ys = if by_class { vm.class_name(vm.real_class(vm.class_of(y))).to_string() } else { inspect_plain(vm, y) };
+    format!("comparison of {} with {ys} failed", vm.class_name(vm.real_class(vm.class_of(x))))
+}
+
 /// `ks[i] <=> ks[j]` as OPTIMIZED_CMP; the error is rb_cmperr's (y by inspect when immediate or Float, else by class).
 fn key_cmp(vm: &mut Vm, a: &Args, i: usize, j: usize) -> Result<i64> {
     let key = |vm: &Vm, i| vm.array(vm.arg(a, 1)).unwrap()[i];
@@ -2440,9 +2474,7 @@ fn key_cmp(vm: &mut Vm, a: &Args, i: usize, j: usize) -> Result<i64> {
         return Ok(c.as_fixnum().signum());
     }
     let (x, y) = (key(vm, i), key(vm, j));
-    let by_class = matches!(y.kind(), Kind::Object(_) | Kind::Class(_)) && vm.float_of(y).is_none();
-    let ys = if by_class { vm.class_name(vm.real_class(vm.class_of(y))).to_string() } else { inspect_plain(vm, y) };
-    err(ClassId::ARGUMENT_ERROR, format!("comparison of {} with {ys} failed: comparator returned nil", vm.class_name(vm.real_class(vm.class_of(x)))))
+    err(ClassId::ARGUMENT_ERROR, cmp_failed_msg(vm, x, y))
 }
 
 /// `__minmax_by(xs, ks)`: [min, max] of `xs` by `ks`, in CRuby's pair order (an equal pair gives its earlier element for both).
@@ -2742,7 +2774,7 @@ fn int_cmp(vm: &mut Vm, a: &Args, f: fn(Ordering) -> bool) -> Result {
         return Ok(Value::bool(crate::float::cmp_int_float(x.as_fixnum(), d).is_some_and(f)));
     }
     if !y.is_fixnum() {
-        return err(ClassId::ARGUMENT_ERROR, format!("comparison of Integer with {} failed", operand_name(vm, y)));
+        return err(ClassId::ARGUMENT_ERROR, format!("{}: coercion was not possible", cmp_failed_head(vm, x, y)));
     }
     Ok(Value::bool(f(x.fix_cmp(y))))
 }

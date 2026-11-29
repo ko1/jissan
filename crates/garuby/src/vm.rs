@@ -1088,7 +1088,8 @@ impl<'p> Vm<'p> {
                 }
             }
         }
-        self.methods_changed(None);
+        self.serial += 1;
+        self.update_redefined_for(c, &chain);
         Ok(())
     }
 
@@ -1511,17 +1512,45 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn update_redefined(&mut self) {
-        for (i, mid) in BinaryOp::ALL.iter().map(|op| op.sym()).chain([NOT]).enumerate() {
-            let mut bits = 0;
-            for (j, &c) in BOP_CLASSES.iter().enumerate() {
-                if !matches!(self.lookup_entry(c, mid), Some((Method::Builtin(_, _, _, m), Visibility::Public, _)) if m == mid) {
-                    bits |= 1 << j;
+        for i in 0..NBOPS {
+            self.recompute_redefined(i, u16::MAX);
+        }
+    }
+
+    /// `update_redefined` after `chain` was mixed into `c`: only the operators the modules define,
+    /// for the classes that inherit `c` (an include costs ~150K instructions otherwise).
+    fn update_redefined_for(&mut self, c: ClassId, chain: &[ClassId]) {
+        let classes = BOP_CLASSES.iter().enumerate().filter(|&(_, &k)| self.subclass_of(k, c)).fold(0u16, |m, (j, _)| m | 1 << j);
+        for i in 0..NBOPS {
+            if classes != 0 && chain.iter().any(|&m| self.methods.contains_key(&(m, Sym(i as u32)))) {
+                self.recompute_redefined(i, classes);
+                if i == BinaryOp::Eq as usize {
+                    self.recompute_redefined(BinaryOp::Neq as usize, classes);
                 }
             }
-            self.redefined[i] = bits;
         }
-        // The builtin `!=` is Object's, which sends `==`.
-        self.redefined[BinaryOp::Neq as usize] |= self.redefined[BinaryOp::Eq as usize];
+    }
+
+    /// Recomputes the bits `classes` of `redefined[i]`.
+    fn recompute_redefined(&mut self, i: usize, classes: u16) {
+        let mid = |i: usize| BinaryOp::ALL.get(i).map_or(NOT, |op| op.sym());
+        let builtin = |vm: &Self, c: ClassId, mid: Sym| matches!(vm.lookup_entry(c, mid), Some((Method::Builtin(_, _, _, m), Visibility::Public, _)) if m == mid);
+        for (j, &c) in BOP_CLASSES.iter().enumerate() {
+            let bit = 1 << j;
+            if classes & bit == 0 {
+                continue;
+            }
+            let mut redefined = !builtin(self, c, mid(i));
+            // The builtin `!=` is Object's, which sends `==`.
+            if i == BinaryOp::Neq as usize {
+                redefined |= !builtin(self, c, mid(BinaryOp::Eq as usize));
+            }
+            if redefined {
+                self.redefined[i] |= bit;
+            } else {
+                self.redefined[i] &= !bit;
+            }
+        }
     }
 
     /// The method `super` in `method` (owner, name) calls on `recv` (`Method::Missing` if none),

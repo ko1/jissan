@@ -1,0 +1,71 @@
+3
+7
+5
+2
+true
+ArgumentError: cannot clamp with an exclusive range
+ArgumentError: comparison of NilClass with 1 failed: comparator returned nil
+ArgumentError: comparison of Integer with nil failed: comparator returned nil
+ArgumentError: comparison of Symbol with 1 failed: comparator returned nil
+ArgumentError: comparison of String with 1 failed: comparator returned nil
+ArgumentError: comparison of Integer with String failed: comparator returned nil
+ArgumentError: comparison of Object with 2.5 failed: comparator returned nil
+ArgumentError: comparison of Object with 1 failed: comparator returned nil
+ArgumentError: comparison of Integer with Object failed: comparator returned nil
+ArgumentError: comparison of Integer with 1 failed: comparator returned nil
+ArgumentError: comparison of Integer with 1 failed: comparator returned nil
+ArgumentError: comparison of String with 0 failed: comparator returned nil
+ArgumentError: comparison of Integer with nil failed: comparator returned nil
+ArgumentError: comparison of Integer with nil failed: comparator returned nil
+ArgumentError: comparison of Integer with 2 failed: comparator returned nil
+ArgumentError: comparison of NilClass with 1 failed: comparator returned nil
+ArgumentError: comparison of NilClass with 1 failed: comparator returned nil
+ArgumentError: comparison of Integer with nil failed: comparator returned nil
+ArgumentError: comparison of Integer with String failed: comparator returned nil
+ArgumentError: comparison of String with 1 failed: comparator returned nil
+ArgumentError: comparison of Integer with nil failed: comparator returned nil
+ArgumentError: comparison of Integer with nil failed: comparator returned nil
+ArgumentError: comparison of Integer with Object failed: comparator returned nil
+ArgumentError: comparison of Integer with nil failed: comparator returned nil
+ok 1
+ArgumentError: min argument must be less than or equal to max argument
+ArgumentError: comparison of Integer with nil failed: comparator returned nil
+ArgumentError: comparison of Integer with nil failed: coercion was not possible
+ArgumentError: comparison of Float with String failed: coercion was not possible
+ArgumentError: comparison of String with 1 failed: comparator returned nil
+ArgumentError: comparison of Object with 1 failed: comparator returned nil
+-1
+1
+-1
+1
+0
+nil
+nil
+0
+-1
+nil
+true
+true
+true
+nil
+true
+[Integer, Numeric, Comparable, Object, Kernel, BasicObject]
+[Float, Numeric, Comparable, Object, Kernel, BasicObject]
+true
+3
+2
+true
+true
+true
+true
+true
+:redef
+3
+true
+:m
+false
+:eq
+4
+:m
+:redef
+:cmpl

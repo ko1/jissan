@@ -896,10 +896,10 @@ pub fn compare(vm: &mut Vm, x: Value, y: Value, top: usize) -> Result<Ordering> 
     if let (Some(a), Some(b)) = (vm.string_bytes(x), vm.string_bytes(y)) {
         return Ok(a.cmp(b));
     }
-    let (xs, ys) = (crate::builtins::operand_name(vm, x), crate::builtins::operand_name(vm, y));
+    let msg = crate::builtins::cmp_failed_msg(vm, x, y);
     let c = vm.send(x, intern("<=>"), &[y], top)?;
     if !c.is_fixnum() {
-        return err(ClassId::ARGUMENT_ERROR, format!("comparison of {xs} with {ys} failed"));
+        return err(ClassId::ARGUMENT_ERROR, msg);
     }
     Ok(c.as_fixnum().cmp(&0))
 }
@@ -938,10 +938,8 @@ fn merge_sort(vm: &mut Vm, a: &Args, root: usize, v: &mut [usize], buf: &mut [us
         let (x, y) = (vm.array(vm.root(root)).unwrap()[v[i]], vm.array(vm.root(root)).unwrap()[v[j]]);
         let c = if a.blk != NO_BLOCK {
             let r = vm.yield_block(a, &[x, y])?;
-            if !r.is_fixnum() {
-                return err(ClassId::ARGUMENT_ERROR, "comparison failed (the block did not return an Integer)");
-            }
-            r.as_fixnum().cmp(&0)
+            let (x, y) = (vm.array(vm.root(root)).unwrap()[v[i]], vm.array(vm.root(root)).unwrap()[v[j]]);
+            blk_ord(vm, r, x, y)?
         } else {
             compare(vm, x, y, a.top())?
         };
@@ -987,8 +985,7 @@ fn blk_ord(vm: &Vm, r: Value, x: Value, y: Value) -> Result<Ordering> {
         return Ok(o);
     }
     if r == Value::NIL {
-        let ys = if y.is_fixnum() { y.as_fixnum().to_string() } else { crate::builtins::operand_name(vm, y) };
-        return err(ClassId::ARGUMENT_ERROR, format!("comparison of {} with {ys} failed: comparator returned nil", crate::builtins::operand_name(vm, x)));
+        return err(ClassId::ARGUMENT_ERROR, crate::builtins::cmp_failed_msg(vm, x, y));
     }
     err(ClassId::ARGUMENT_ERROR, "comparison failed (the block did not return an Integer)")
 }

@@ -145,7 +145,7 @@ fn float_arith(vm: &mut Vm, a: &Args, op: &str) -> Result {
 fn float_cmp(vm: &mut Vm, a: &Args, f: fn(Ordering) -> bool) -> Result {
     let (x, y) = (vm.recv(a), vm.arg(a, 0));
     if !y.is_fixnum() && vm.float_of(y).is_none() {
-        return err(ClassId::ARGUMENT_ERROR, format!("comparison of Float with {} failed", crate::builtins::inspect_plain(vm, y)));
+        return err(ClassId::ARGUMENT_ERROR, format!("{}: coercion was not possible", crate::builtins::cmp_failed_head(vm, x, y)));
     }
     Ok(Value::bool(num_cmp(vm, x, y).is_some_and(f)))
 }
