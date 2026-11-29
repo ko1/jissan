@@ -379,6 +379,7 @@ fn kernel(vm: &mut Vm) {
     let nil = ClassId::NIL_CLASS;
     vm.def(nil, "to_s", 0, |vm, _| Ok(vm.new_string(Vec::new())));
     vm.def(nil, "inspect", 0, |vm, _| Ok(vm.new_string(b"nil".to_vec())));
+    vm.def(nil, "to_i", 0, |_, _| Ok(Value::fixnum(0).unwrap()));
     for (class, name) in [(ClassId::TRUE_CLASS, "true"), (ClassId::FALSE_CLASS, "false")] {
         let f: Builtin = if name == "true" { |vm, _| Ok(vm.new_string(b"true".to_vec())) } else { |vm, _| Ok(vm.new_string(b"false".to_vec())) };
         vm.def(class, "to_s", 0, f);
@@ -560,6 +561,16 @@ fn classes(vm: &mut Vm) {
     vm.def(class, "superclass", 0, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         Ok(vm.classes[c.0 as usize].superclass.map_or(Value::NIL, Value::class))
+    });
+    vm.def(class, "subclasses", 0, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        // In creation order (as CRuby master); singleton classes are not listed.
+        let subs = (0..vm.classes.len()).filter(|&i| {
+            let k = &vm.classes[i];
+            k.superclass == Some(c) && !k.is_singleton && !k.is_module
+        });
+        let subs: Vec<Value> = subs.map(|i| Value::class(ClassId(i as u32))).collect();
+        Ok(vm.new_array(subs))
     });
     vm.def(class, "new", -1, class_new);
 }
@@ -901,6 +912,26 @@ fn string(vm: &mut Vm) {
             Ok(n) => int_result(Some(if neg { -n } else { n })),
             Err(_) => bad(),
         }
+    });
+    // Kernel#String: `to_str`, then `to_s` (CRuby's rb_String).
+    vm.def_private(ClassId::KERNEL, "String", 1, |vm, a| {
+        let x = vm.arg(&a, 0);
+        if vm.string_bytes(x).is_some() {
+            return Ok(x);
+        }
+        let c = vm.class_name(vm.real_class(vm.class_of(x))).to_string();
+        for (name, nil_ok) in [("to_str", true), ("to_s", false)] {
+            let Some(m) = vm.lookup(vm.class_of(x), intern(name)) else { continue };
+            let r = vm.call(m, x, &[], NO_BLOCK, a.top())?;
+            if vm.string_bytes(r).is_some() {
+                return Ok(r);
+            }
+            if nil_ok && r == Value::NIL {
+                continue;
+            }
+            return err(ClassId::TYPE_ERROR, format!("can't convert {c} into String ({c}#{name} gives {})", operand_name(vm, r)));
+        }
+        err(ClassId::TYPE_ERROR, format!("can't convert {c} into String"))
     });
     vm.def(string, "to_i", -1, |vm, a| {
         if a.argc > 1 {

@@ -161,7 +161,8 @@ impl Vm<'_> {
             Some(_) => {
                 let h = self.send(k, intern("hash"), &[], top)?;
                 if !h.is_fixnum() {
-                    return err(ClassId::TYPE_ERROR, "hash must return an Integer");
+                    let m = if h == Value::NIL { "no implicit conversion from nil to integer".to_string() } else { format!("no implicit conversion of {} into Integer", crate::builtins::operand_name(self, h)) };
+                    return err(ClassId::TYPE_ERROR, m);
                 }
                 Ok(mix(h.as_fixnum() as u64))
             }
@@ -291,6 +292,43 @@ impl Vm<'_> {
     }
 }
 
+/// `Hash#to_h { |k, v| [k2, v2] }` into the Hash at root `rh`.
+fn to_h_block(vm: &mut Vm, a: &Args, rh: usize) -> Result<()> {
+    let mut i = 0;
+    loop {
+        let h = vm.hash(vm.recv(a)).unwrap();
+        if i >= h.entries.len() {
+            return Ok(());
+        }
+        if let Some((k, v)) = h.entry(i) {
+            let e = vm.yield_block(a, &[k, v])?;
+            let (k, v) = elem_pair(vm, e, a.top(), None)?;
+            vm.hash_set(vm.root(rh), k, v, a.top())?;
+        }
+        i += 1;
+    }
+}
+
+/// The key and value of `e` as a pair (an Array or its `to_ary`); `at` is the index in the messages of Enumerable#to_h.
+/// No allocation after the values are read: the caller uses them at once.
+fn elem_pair(vm: &mut Vm, e: Value, top: usize, at: Option<usize>) -> Result<(Value, Value)> {
+    let arr = if vm.array(e).is_some() { Some(e) } else { vm.check_array_type(e, top)? };
+    let Some(arr) = arr else {
+        let c = vm.class_name(vm.real_class(vm.class_of(e))).to_string();
+        let w = at.map(|i| format!(" at {i}")).unwrap_or_default();
+        return err(ClassId::TYPE_ERROR, format!("wrong element type {c}{w} (expected array)"));
+    };
+    let p = vm.array(arr).unwrap();
+    if p.len() != 2 {
+        let n = p.len();
+        return match at {
+            Some(i) => err(ClassId::ARGUMENT_ERROR, format!("wrong array length at {i} (expected 2, was {n})")),
+            None => err(ClassId::ARGUMENT_ERROR, format!("element has wrong array length (expected 2, was {n})")),
+        };
+    }
+    Ok((p[0], p[1]))
+}
+
 pub fn define(vm: &mut Vm) {
     let class = ClassId::HASH;
     vm.def(class, "initialize", -1, |vm, a| {
@@ -378,7 +416,31 @@ pub fn define(vm: &mut Vm) {
         }
         Ok(vm.pop_root())
     });
-    vm.def(class, "to_h", 0, |vm, a| Ok(vm.recv(&a)));
+    vm.def(class, "to_h", 0, |vm, a| {
+        if a.blk == NO_BLOCK {
+            let s = vm.recv(&a);
+            if vm.real_class(vm.class_of(s)) == ClassId::HASH {
+                return Ok(s);
+            }
+            // A subclass (or a Hash with a singleton class): a plain Hash with the same entries and defaults.
+            let body = vm.hash(s).unwrap().clone();
+            return Ok(vm.alloc(Object::new(ClassId::HASH, Body::Hash(Box::new(body)))));
+        }
+        // The Hash being built is a root; the receiver is read again after each yield.
+        let h = vm.new_hash();
+        let rh = vm.push_root(h);
+        let r = to_h_block(vm, &a, rh);
+        let h = vm.root(rh);
+        vm.ec.roots.truncate(rh);
+        r.map(|()| h)
+    });
+    // Enumerable#to_h's per-element step (hidden): `self[e[0]] = e[1]`, `e` as CRuby's rb_check_array_type gives it.
+    vm.def(class, "__add_pair", 2, |vm, a| {
+        let (e, at) = (vm.arg(&a, 0), vm.arg(&a, 1).as_fixnum() as usize);
+        let (k, v) = elem_pair(vm, e, a.top(), Some(at))?;
+        vm.hash_set(vm.recv(&a), k, v, a.top())?;
+        Ok(Value::NIL)
+    });
     vm.def(class, "deconstruct_keys", 1, |vm, a| Ok(vm.recv(&a)));
     vm.def(class, "default", -1, |vm, a| {
         if a.argc > 1 {

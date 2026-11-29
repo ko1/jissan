@@ -1,0 +1,10 @@
+TypeError: Integer does not have #dig method
+TypeError: Integer does not have #dig method
+TypeError: Integer does not have #dig method
+1
+nil
+TypeError: Object does not have #dig method
+[:dug, [1, 2]]
+[:dig, [5]]
+ArgumentError: wrong number of arguments (given 0, expected 1+)
+0

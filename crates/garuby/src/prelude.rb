@@ -485,15 +485,12 @@ module Enumerable
     h
   end
 
-  def to_h
+  def to_h(*args, &blk)
     h = {}
-    if block_given?
-      each do |x|
-        pair = yield(x)
-        h[pair[0]] = pair[1]
-      end
-    else
-      each { |pair| h[pair[0]] = pair[1] }
+    i = 0
+    each(*args) do |*x|
+      h.__add_pair(blk ? blk.call(*x) : (x.size <= 1 ? x[0] : x), i)
+      i += 1
     end
     h
   end
@@ -627,7 +624,12 @@ class Hash
   def dig(key, *rest)
     v = self[key]
     return v if rest.empty? || v.nil?
-    v.dig(*rest)
+    begin
+      v.dig(*rest)
+    rescue NoMethodError => e
+      raise unless e.name == :dig && e.receiver.equal?(v)
+      raise TypeError, "#{v.class} does not have #dig method", cause: nil
+    end
   end
 
   def compact
@@ -692,7 +694,12 @@ class Array
   def dig(i, *rest)
     v = self[i]
     return v if rest.empty? || v.nil?
-    v.dig(*rest)
+    begin
+      v.dig(*rest)
+    rescue NoMethodError => e
+      raise unless e.name == :dig && e.receiver.equal?(v)
+      raise TypeError, "#{v.class} does not have #dig method", cause: nil
+    end
   end
 end
 
