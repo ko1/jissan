@@ -64,12 +64,7 @@ module Enumerable
     a
   end
 
-  def collect
-    return __enum(:collect, :size) unless block_given?
-    a = []
-    each { |x| a << yield(x) }
-    a
-  end
+  def collect(&b) = b ? map(&b) : __enum(:collect, :size)
 
   def flat_map
     return __enum(:flat_map, :size) unless block_given?
@@ -92,12 +87,7 @@ module Enumerable
     a
   end
 
-  def filter
-    return __enum(:filter, :size) unless block_given?
-    a = []
-    each { |x| a << x if yield(x) }
-    a
-  end
+  def filter(&b) = b ? select(&b) : __enum(:filter, :size)
 
   def reject
     return __enum(:reject, :size) unless block_given?
@@ -190,11 +180,7 @@ module Enumerable
     ifnone&.call
   end
 
-  def detect(ifnone = nil)
-    return __enum(:detect, nil) unless block_given?
-    each { |x| return x if yield(x) }
-    ifnone&.call
-  end
+  def detect(ifnone = nil, &b) = b ? find(ifnone, &b) : __enum(:detect, nil)
 
   def find_index(*args)
     return __enum(:find_index, nil) if args.empty? && !block_given?
@@ -534,12 +520,7 @@ class Hash
     h
   end
 
-  def filter
-    return __enum(:filter, :size) unless block_given?
-    h = {}
-    each { |k, v| h[k] = v if yield(k, v) }
-    h
-  end
+  def filter(&b) = b ? select(&b) : __enum(:filter, :size)
 
   def reject
     return __enum(:reject, :size) unless block_given?
