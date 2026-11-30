@@ -40,6 +40,8 @@ pub struct ConstTable {
     order: Vec<Sym>,
     /// `private_constant`: the names `A::B` may not name.
     private: Vec<Sym>,
+    /// `deprecate_constant`: reading them warns (a redefinition or `remove_const` clears it).
+    deprecated: Vec<Sym>,
 }
 
 impl ConstTable {
@@ -55,6 +57,7 @@ impl ConstTable {
     pub fn remove(&mut self, name: &Sym) -> Option<Value> {
         let v = self.map.remove(name)?;
         self.order.retain(|n| n != name);
+        self.deprecated.retain(|n| n != name);
         Some(v)
     }
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> { self.map.values_mut() }
@@ -67,6 +70,12 @@ impl ConstTable {
         }
     }
     pub fn private_names(&self) -> &[Sym] { &self.private }
+    pub fn is_deprecated(&self, name: Sym) -> bool { self.deprecated.contains(&name) }
+    pub fn set_deprecated(&mut self, name: Sym) {
+        if !self.deprecated.contains(&name) {
+            self.deprecated.push(name);
+        }
+    }
     /// The names in the order they were first defined.
     pub fn names(&self) -> &[Sym] { &self.order }
 }
@@ -464,6 +473,7 @@ pub struct Vm<'p> {
     pub(crate) out: Box<dyn Write>,
     /// Has `private_constant` been called?  Until then `A::B` checks nothing.
     pub(crate) any_private_consts: bool,
+    pub(crate) any_deprecated_consts: bool,
 }
 
 impl<'p> Vm<'p> {
@@ -513,6 +523,7 @@ impl<'p> Vm<'p> {
             warn_cats: [false; 4],
             out,
             any_private_consts: false,
+            any_deprecated_consts: false,
         };
         for (i, &(name, superclass)) in BUILTIN_CLASSES.iter().enumerate() {
             let is_module = BUILTIN_MODULES.contains(&ClassId(i as u32));
@@ -1004,6 +1015,55 @@ impl<'p> Vm<'p> {
     /// Object (CRuby's `exclude`: no top-level constant through `A::B`).
     fn const_from(&self, c: ClassId, name: Sym) -> Option<Value> {
         self.const_ancestors(c).into_iter().take_while(|&a| a != ClassId::OBJECT || c == ClassId::OBJECT).find_map(|a| self.classes[a.0 as usize].constants.get(&name).copied())
+    }
+
+    /// The class whose constant `name` a lexical reference in `cref` finds.
+    #[cold]
+    #[inline(never)]
+    fn lexical_const_owner(&self, cref: Cref, name: Sym) -> Option<ClassId> {
+        let mut r = cref;
+        while r != 0 {
+            let (c, outer) = self.crefs[r as usize];
+            if self.classes[c.0 as usize].constants.contains_key(&name) {
+                return Some(c);
+            }
+            r = outer;
+        }
+        self.const_owner_from(self.crefs[cref as usize].0, name, false)
+    }
+
+    /// The class whose constant `name` is found from `c`: its ancestors (`strict`: up to Object, as `c::name`), and Object's for a module.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn const_owner_from(&self, c: ClassId, name: Sym, strict: bool) -> Option<ClassId> {
+        let mut chain = self.const_ancestors(c);
+        if strict {
+            chain.truncate(chain.iter().position(|&a| a == ClassId::OBJECT && c != ClassId::OBJECT).unwrap_or(chain.len()));
+        } else if self.classes[c.0 as usize].is_module {
+            chain.push(ClassId::OBJECT);
+        }
+        chain.into_iter().find(|&a| self.classes[a.0 as usize].constants.contains_key(&name))
+    }
+
+    /// CRuby's rb_const_warn_if_deprecated: "constant A::B is deprecated" (category :deprecated); `site`: a syntactic reference.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn warn_deprecated_const(&mut self, owner: Option<ClassId>, name: Sym, site: bool, top: usize) -> Result<()> {
+        let Some(o) = owner else { return Ok(()) };
+        if !self.classes[o.0 as usize].constants.is_deprecated(name) || !self.warn_cats[crate::builtins::DEPRECATED] {
+            return Ok(());
+        }
+        // CRuby warns once per call site (its inline constant cache, invalidated per name), which garuby has no cache to follow.
+        if site {
+            return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("warning of a deprecated constant ({}) at a constant reference with Warning[:deprecated] on", name.name()));
+        }
+        self.resolve_anon_name(o);
+        let owner = match self.class_name(o) {
+            "" => format!("#<{}:0x{:016x}>", if self.classes[o.0 as usize].is_module { "Module" } else { "Class" }, 0x1000 + 8 * o.0 as u64),
+            n => n.to_string(),
+        };
+        let text = if o == ClassId::OBJECT { format!("::{}", name.name()) } else { format!("{owner}::{}", name.name()) };
+        self.warn_deprecated(format!("constant {text} is deprecated"), top)
     }
 
     /// The class holding `name` as a private constant, if `c::name` finds one.
@@ -2906,7 +2966,14 @@ impl<'p> Vm<'p> {
                 self.end_default_visibility(since);
                 (d, v?)
             }
-            Op::GetConstant(d, name) => (d, self.lookup_const(self.cur().cref, name)?),
+            Op::GetConstant(d, name) => {
+                // The warning calls into Ruby: read the constant after it (the value may move).
+                if self.any_deprecated_consts {
+                    self.lookup_const(self.cur().cref, name)?;
+                    self.warn_deprecated_const(self.lexical_const_owner(self.cur().cref, name), name, true, top)?;
+                }
+                (d, self.lookup_const(self.cur().cref, name)?)
+            }
             Op::SetMethodAlias(new, old) => {
                 let c = self.definee(self.cur().cref);
                 self.alias_method(c, new, old, top)?;
@@ -2935,6 +3002,9 @@ impl<'p> Vm<'p> {
                 let c = self.scope_class(reg!(scope))?;
                 if self.any_private_consts {
                     self.check_private_const(c, name)?;
+                }
+                if self.any_deprecated_consts && self.const_from(c, name).is_some() {
+                    self.warn_deprecated_const(self.const_owner_from(c, name, true), name, true, top)?;
                 }
                 match self.const_from(c, name) {
                     Some(v) => (d, v),

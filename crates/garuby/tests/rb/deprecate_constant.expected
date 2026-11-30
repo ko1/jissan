@@ -1,0 +1,32 @@
+1
+true
+"constant M0::Nope not defined"
+:Nope
+1
+2
+2
+1
+1
+2
+1
+W[:deprecated]: F:25: warning: constant M::Y is deprecated
+1
+W[:deprecated]: F:26: warning: constant M::Y is deprecated
+1
+W[:deprecated]: F:27: warning: constant M::Y is deprecated
+1
+W[:deprecated]: F:28: warning: constant M::Z is deprecated
+2
+W[:deprecated]: F:29: warning: constant M::Y is deprecated
+1
+true
+[:Y, :Z]
+Array
+W[:deprecated]: F:33: warning: constant N::Y is deprecated
+1
+2
+W[nil]: F:37: warning: already initialized constant N::Y
+F:34: warning: previous definition of Y was here
+W[:deprecated]: F:38: warning: constant N::Y is deprecated
+3
+1
