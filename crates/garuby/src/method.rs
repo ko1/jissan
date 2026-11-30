@@ -56,6 +56,7 @@ pub fn define(vm: &mut Vm) {
         vm.method_added(c, mid, a.top())?;
         Ok(Value::symbol(mid))
     });
+    vm.def_private(ClassId::KERNEL, "__method__", 0, |vm, _| Ok(vm.caller_method().map_or(Value::NIL, |(_, m)| Value::symbol(m))));
     // `super` without arguments outside of a `def` (compile.rs): only in a block, which a
     // `define_method` may have made a method of.
     vm.def_private(ClassId::KERNEL, "__zsuper_outside", 0, |vm, _| match vm.caller_method() {

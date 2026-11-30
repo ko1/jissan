@@ -1,0 +1,22 @@
+[2, 4, 6]
+[2, 3]
+2
+:none
+Enumerator
+Enumerator
+Enumerator
+"collect>"
+"filter>"
+"detect>"
+nil
+nil
+nil
+:b
+:b2
+:b3
+[0, 2, 6]
+{b: 2}
+"#<Enumerator: {a: 1, b: 2}:filter>"
+2
+:hb
+:ret

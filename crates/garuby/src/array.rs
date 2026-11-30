@@ -2,7 +2,7 @@
 //! that calls Ruby code (`yield`, `==`, `<=>`, `inspect`) reads the receiver again after each
 //! call, and keeps other heap values in `Vm::roots` (docs/gc.md).
 
-use crate::builtins::{Rec, rec_enter, rec_leave};
+use crate::builtins::{Rec, int_at, rec_enter, rec_leave};
 use crate::heap::{Body, Object};
 use crate::insn::intern;
 use crate::value::{ClassId, Kind, Value};
@@ -39,7 +39,21 @@ pub(crate) const MAX_ALLOC_ELEMS: i64 = 1 << 32;
 fn array(vm: &mut Vm) {
     let class = ClassId::ARRAY;
     vm.def(class, "initialize", -1, |vm, a| {
-        let n = if a.argc > 0 { int(vm, vm.arg(&a, 0))? } else { 0 };
+        if a.argc > 2 {
+            return wrong_args(a.argc, "0..2");
+        }
+        // Array.new(ary): a copy
+        if a.argc == 1 && !vm.arg(&a, 0).is_fixnum() {
+            let x = vm.arg(&a, 0);
+            let src = if vm.array(x).is_some() { Some(x) } else { vm.check_array_type(x, a.top())? };
+            if let Some(src) = src {
+                let src = vm.array(src).unwrap().clone();
+                let s = vm.recv(&a);
+                vm.with_array(s, |arr| *arr = src);
+                return Ok(Value::NIL);
+            }
+        }
+        let n = if a.argc > 0 { int_at(vm, &a, 0)? } else { 0 };
         if n < 0 {
             return err(ClassId::ARGUMENT_ERROR, "negative array size");
         }
@@ -71,8 +85,8 @@ fn array(vm: &mut Vm) {
         let n = len(vm, s);
         let i = vm.arg(&a, 0);
         if a.argc == 2 {
-            let (start, count) = (int(vm, i)?, int(vm, vm.arg(&a, 1))?);
-            return Ok(slice(vm, s, start, count));
+            let (start, count) = (int_at(vm, &a, 0)?, int_at(vm, &a, 1)?);
+            return Ok(slice(vm, vm.recv(&a), start, count));
         }
         if let Some(Body::Range(b, e, excl)) = vm.heap_body(i) {
             let (b, e, excl) = (int(vm, *b)?, *e, *excl);
@@ -81,19 +95,23 @@ fn array(vm: &mut Vm) {
             let e = if e < 0 { e + n as i64 } else { e } - excl as i64;
             return Ok(slice(vm, s, b, e - b + 1));
         }
-        Ok(index(int(vm, i)?, n).map_or(Value::NIL, |i| vm.array(s).unwrap()[i]))
+        let i = int_at(vm, &a, 0)?;
+        let s = vm.recv(&a);
+        Ok(index(i, len(vm, s)).map_or(Value::NIL, |i| vm.array(s).unwrap()[i]))
     };
     vm.def(class, "[]", -1, aref);
     vm.def(class, "slice", -1, aref);
     vm.def(class, "at", 1, |vm, a| {
+        let i = int_at(vm, &a, 0)?;
         let s = vm.recv(&a);
-        Ok(index(int(vm, vm.arg(&a, 0))?, len(vm, s)).map_or(Value::NIL, |i| vm.array(s).unwrap()[i]))
+        Ok(index(i, len(vm, s)).map_or(Value::NIL, |i| vm.array(s).unwrap()[i]))
     });
     vm.def(class, "fetch", -1, |vm, a| {
+        let i = int_at(vm, &a, 0)?;
         let s = vm.recv(&a);
-        let i = int(vm, vm.arg(&a, 0))?;
         match index(i, len(vm, s)) {
             Some(i) => Ok(vm.array(s).unwrap()[i]),
+            None if a.blk != NO_BLOCK => vm.yield_block(&a, &[vm.arg(&a, 0)]),
             None if a.argc > 1 => Ok(vm.arg(&a, 1)),
             None => err(ClassId::INDEX_ERROR, format!("index {i} outside of array bounds: {}...{}", -(len(vm, s) as i64), len(vm, s))),
         }
@@ -164,9 +182,12 @@ fn array(vm: &mut Vm) {
     vm.def(class, "unshift", -1, unshift);
     vm.def(class, "prepend", -1, unshift);
     vm.def(class, "insert", -1, |vm, a| {
+        let i = int_at(vm, &a, 0)?;
         let s = vm.recv(&a);
-        let i = int(vm, vm.arg(&a, 0))?;
         let n = len(vm, s) as i64;
+        if a.argc > 1 && i < -n - 1 {
+            return err(ClassId::INDEX_ERROR, format!("index {i} too small for array; minimum: -{}", n + 1));
+        }
         let at = if i < 0 { i + n + 1 } else { i }.clamp(0, n.max(i)) as usize;
         let vals: Vec<Value> = (1..a.argc).map(|k| vm.arg(&a, k)).collect();
         vm.with_array(s, |arr| {
@@ -190,19 +211,19 @@ fn array(vm: &mut Vm) {
         Ok(s)
     });
     vm.def(class, "first", -1, |vm, a| {
+        let n = if a.argc == 0 { 0 } else { int_at(vm, &a, 0)?.max(0) as usize };
         let e = elems(vm, &a);
         if a.argc == 0 {
             return Ok(e.first().copied().unwrap_or(Value::NIL));
         }
-        let n = int(vm, vm.arg(&a, 0))?.max(0) as usize;
         Ok(vm.new_array(e[..n.min(e.len())].to_vec()))
     });
     vm.def(class, "last", -1, |vm, a| {
+        let n = if a.argc == 0 { 0 } else { int_at(vm, &a, 0)?.max(0) as usize };
         let e = elems(vm, &a);
         if a.argc == 0 {
             return Ok(e.last().copied().unwrap_or(Value::NIL));
         }
-        let n = int(vm, vm.arg(&a, 0))?.max(0) as usize;
         Ok(vm.new_array(e[e.len().saturating_sub(n)..].to_vec()))
     });
     vm.def(class, "each", 0, |vm, a| {
@@ -384,6 +405,22 @@ fn array(vm: &mut Vm) {
         }
         Ok(find(vm, &a)?.map_or(Value::NIL, |i| Value::fixnum(i as i64).unwrap()))
     });
+    // rindex(obj) / rindex { } (no `offset:` yet); the receiver may shrink in a block or ==.
+    vm.def(class, "rindex", -1, |vm, a| {
+        if a.argc == 0 {
+            need_block(&a, "rindex")?;
+        }
+        let mut i = len(vm, vm.recv(&a));
+        while i > 0 {
+            i -= 1;
+            let Some(&x) = vm.array(vm.recv(&a)).unwrap().get(i) else { i = len(vm, vm.recv(&a)); continue };
+            let hit = if a.argc == 0 { vm.yield_block(&a, &[x])?.truthy() } else { equal(vm, x, vm.arg(&a, 0), a.top())? };
+            if hit {
+                return Ok(Value::fixnum(i as i64).unwrap());
+            }
+        }
+        Ok(Value::NIL)
+    });
     vm.def(class, "delete", 1, |vm, a| {
         let x = vm.arg(&a, 0);
         let before = len(vm, vm.recv(&a));
@@ -394,8 +431,9 @@ fn array(vm: &mut Vm) {
         Ok(if removed { x } else { Value::NIL })
     });
     vm.def(class, "delete_at", 1, |vm, a| {
+        let i = int_at(vm, &a, 0)?;
         let s = vm.recv(&a);
-        match index(int(vm, vm.arg(&a, 0))?, len(vm, s)) {
+        match index(i, len(vm, s)) {
             Some(i) => Ok(vm.with_array(s, |arr| arr.remove(i))),
             None => Ok(Value::NIL),
         }
@@ -422,8 +460,8 @@ fn array(vm: &mut Vm) {
         Ok(s)
     });
     vm.def(class, "rotate", -1, |vm, a| {
+        let n = if a.argc > 0 { int_at(vm, &a, 0)? } else { 1 };
         let mut e = elems(vm, &a);
-        let n = if a.argc > 0 { int(vm, vm.arg(&a, 0))? } else { 1 };
         if !e.is_empty() {
             let k = n.rem_euclid(e.len() as i64) as usize;
             e.rotate_left(k);
@@ -441,7 +479,7 @@ fn array(vm: &mut Vm) {
         Ok(if vm.array(s).unwrap().len() == n { Value::NIL } else { s })
     });
     vm.def(class, "flatten", -1, |vm, a| {
-        let depth = if a.argc > 0 { int(vm, vm.arg(&a, 0))? } else { -1 };
+        let depth = if a.argc > 0 { int_at(vm, &a, 0)? } else { -1 };
         let mut out = Vec::new();
         flatten(vm, vm.recv(&a), depth, &mut Vec::new(), &mut out)?;
         Ok(vm.new_array(out))
@@ -573,10 +611,15 @@ fn array_more(vm: &mut Vm) {
         if !(1..=2).contains(&a.argc) {
             return wrong_args(a.argc, "1..2");
         }
+        // Integer arguments are converted before the receiver is read (to_int is a call).
+        let ints = match a.argc {
+            2 => Some((int_at(vm, &a, 0)?, int_at(vm, &a, 1)?)),
+            1 if !matches!(vm.heap_body(vm.arg(&a, 0)), Some(Body::Range(..))) => Some((int_at(vm, &a, 0)?, 0)),
+            _ => None,
+        };
         let s = vm.recv(&a);
         let n = len(vm, s);
-        let (beg, count) = if a.argc == 2 {
-            let (b, c) = (int(vm, vm.arg(&a, 0))?, int(vm, vm.arg(&a, 1))?);
+        let (beg, count) = if let (2, Some((b, c))) = (a.argc, ints) {
             let b = if b < 0 { b + n as i64 } else { b };
             if b < 0 || b > n as i64 || c < 0 {
                 return Ok(Value::NIL);
@@ -588,7 +631,7 @@ fn array_more(vm: &mut Vm) {
                 None => return Ok(Value::NIL),
             }
         } else {
-            let i = int(vm, vm.arg(&a, 0))?;
+            let i = ints.map_or(0, |p| p.0);
             return Ok(index(i, n).map_or(Value::NIL, |i| vm.with_array(s, |arr| arr.remove(i))));
         };
         let part: Vec<Value> = vm.with_array(s, |arr| arr.drain(beg..beg + count).collect());
@@ -598,7 +641,7 @@ fn array_more(vm: &mut Vm) {
         if a.argc > 1 {
             return wrong_args(a.argc, "0..1");
         }
-        let k = if a.argc > 0 { int(vm, vm.arg(&a, 0))? } else { 1 };
+        let k = if a.argc > 0 { int_at(vm, &a, 0)? } else { 1 };
         let s = vm.recv(&a);
         vm.with_array(s, |arr| {
             if !arr.is_empty() {

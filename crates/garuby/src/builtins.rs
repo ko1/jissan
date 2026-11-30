@@ -19,6 +19,7 @@ pub fn define(vm: &mut Vm) {
     crate::structs::define_data(vm);
     crate::structs::define_set(vm);
     crate::structs::define_yielder(vm);
+    crate::strings::define(vm);
     crate::binding::define(vm);
     errno_classes(vm);
     crate::regexp_stub::define(vm);
@@ -76,9 +77,9 @@ fn kernel(vm: &mut Vm) {
     vm.def_private(kernel, "__conv", 2, |vm, a| {
         let kind = vm.arg(&a, 1).as_fixnum() as usize;
         if kind == 4 {
-            return implicit(vm, &a, "to_hash", "Hash");
+            return implicit(vm, &a, 0, "to_hash", "Hash");
         }
-        let n = implicit(vm, &a, "to_int", "Integer")?;
+        let n = implicit(vm, &a, 0, "to_int", "Integer")?;
         let (min, msg) = [(0, "attempt to take negative size"), (0, "attempt to drop negative size"), (1, "invalid slice size"), (1, "invalid size")][kind & 3];
         if n.as_fixnum() < min {
             return err(ClassId::ARGUMENT_ERROR, msg);
@@ -313,6 +314,14 @@ fn kernel(vm: &mut Vm) {
     vm.def(kernel, "instance_variable_get", 1, |vm, a| {
         let name = vm.name_arg(&a, 0)?;
         Ok(vm.get_ivar(vm.recv(&a), name))
+    });
+    vm.def(kernel, "instance_variables", 0, |vm, a| {
+        let names = vm.ivar_names(vm.recv(&a)).into_iter().map(Value::symbol).collect();
+        Ok(vm.new_array(names))
+    });
+    vm.def(kernel, "instance_variable_defined?", 1, |vm, a| {
+        let name = vm.name_arg(&a, 0)?;
+        Ok(Value::bool(vm.ivar_names(vm.recv(&a)).contains(&name)))
     });
     vm.def(kernel, "instance_variable_set", 2, |vm, a| {
         let name = vm.name_arg(&a, 0)?;
@@ -1004,6 +1013,20 @@ fn string(vm: &mut Vm) {
         }
     });
     // Kernel#String: `to_str`, then `to_s` (CRuby's rb_String).
+    // Array(x): x itself, x.to_ary, x.to_a, or [x]; nil is [].
+    vm.def_private(ClassId::KERNEL, "Array", 1, |vm, a| {
+        let x = vm.arg(&a, 0);
+        if vm.array(x).is_some() {
+            return Ok(x);
+        }
+        if x != Value::NIL {
+            if let Some(r) = vm.check_array_type(x, a.top())? {
+                return Ok(r);
+            }
+        }
+        let v = if x == Value::NIL { Vec::new() } else { vm.splat_to_a(vm.arg(&a, 0), a.top())? };
+        Ok(vm.new_array(v))
+    });
     vm.def_private(ClassId::KERNEL, "String", 1, |vm, a| {
         let x = vm.arg(&a, 0);
         if vm.string_bytes(x).is_some() {
@@ -1029,7 +1052,7 @@ fn string(vm: &mut Vm) {
         if a.argc > 1 {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
         }
-        let base = if a.argc == 1 { int_arg(vm, vm.arg(&a, 0))? } else { 10 };
+        let base = if a.argc == 1 { int_at(vm, &a, 0)? } else { 10 };
         if !(2..=36).contains(&base) {
             return err(ClassId::ARGUMENT_ERROR, format!("invalid radix {base}"));
         }
@@ -1160,7 +1183,7 @@ fn string_aref(vm: &mut Vm, a: Args) -> Result {
     let n = text.chars().count() as i64;
     // The characters [start, start + len), or None (nil).
     let span: Option<(i64, i64)> = if a.argc == 2 {
-        let (start, len) = (int(vm, i)?, int(vm, vm.arg(&a, 1))?);
+        let (start, len) = (int_at(vm, &a, 0)?, int_at(vm, &a, 1)?);
         let start = if start < 0 { start + n } else { start };
         (len >= 0 && (0..=n).contains(&start)).then(|| (start, len.min(n - start)))
     } else if let Some(Body::Range(b, e, excl)) = vm.heap_body(i) {
@@ -1179,7 +1202,9 @@ fn string_aref(vm: &mut Vm, a: Args) -> Result {
     } else if matches!(vm.heap_body(i), Some(Body::Regexp(_))) {
         return err(ClassId::NOT_IMPLEMENTED_ERROR, "String#[] with a Regexp");
     } else {
-        return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, i)));
+        let k = int_at(vm, &a, 0)?;
+        let k = if k < 0 { k + n } else { k };
+        (0..n).contains(&k).then_some((k, 1))
     };
     match span {
         Some((s, l)) => Ok(vm.new_string(text.chars().skip(s as usize).take(l as usize).collect::<String>().into_bytes())),
@@ -1189,16 +1214,13 @@ fn string_aref(vm: &mut Vm, a: Args) -> Result {
 
 /// String#ljust / rjust / center: pad on the left, the right or both to `width` characters.
 fn pad(vm: &mut Vm, a: &Args, left: bool, right: bool) -> Result {
-    let width = vm.arg(a, 0);
-    if !width.is_fixnum() {
-        return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, width)));
-    }
+    let width = int_at(vm, a, 0)?;
     let fill: Vec<char> = if a.argc > 1 { vm.str_arg(a, 1)?.chars().collect() } else { vec![' '] };
     if fill.is_empty() {
         return err(ClassId::ARGUMENT_ERROR, "zero width padding");
     }
     let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(a)).unwrap()).into_owned();
-    let total = (width.as_fixnum() - s.chars().count() as i64).max(0) as usize;
+    let total = (width - s.chars().count() as i64).max(0) as usize;
     let (l, r) = match (left, right) {
         (true, true) => (total / 2, total - total / 2),
         (true, false) => (total, 0),
@@ -2513,8 +2535,17 @@ fn key_cmp(vm: &mut Vm, a: &Args, i: usize, j: usize) -> Result<i64> {
 
 /// `__minmax_by(xs, ks)`: [min, max] of `xs` by `ks`, in CRuby's pair order (an equal pair gives its earlier element for both).
 /// `x` itself if it is already an Integer / Hash, else its `to_int` / `to_hash` (TypeError if it has none or gives another class).
-fn implicit(vm: &mut Vm, a: &Args, name: &str, target: &str) -> Result {
-    let x = vm.arg(a, 0);
+/// An Integer argument as a fixnum, with `to_int` (CRuby's NUM2LONG).  A conversion can call Ruby: read the receiver and other arguments again afterwards.
+pub(crate) fn int_at(vm: &mut Vm, a: &Args, i: usize) -> Result<i64> {
+    let x = vm.arg(a, i);
+    if x.is_fixnum() {
+        return Ok(x.as_fixnum());
+    }
+    Ok(implicit(vm, a, i, "to_int", "Integer")?.as_fixnum())
+}
+
+fn implicit(vm: &mut Vm, a: &Args, i: usize, name: &str, target: &str) -> Result {
+    let x = vm.arg(a, i);
     if (target == "Integer" && x.is_fixnum()) || (target == "Hash" && vm.hash(x).is_some()) {
         return Ok(x);
     }
