@@ -46,6 +46,8 @@ lead が 3 つの候補（control frame stack / JIT なしで Optcarrot / builti
 
 lead が sp4 で性能を測り（`~/ruby/src/trials/2026-11-30-garuby-sp4-perf/`）、fib / tak がまだ 11-26 の版より遅い理由を話した直後の指示。決まり: 性能の作業（todo「fib / tak が 11-26 の版より遅い」ほか）はいまは起こさない。互換性は runtime（builtin のメソッド・クラス）の外、つまりコンパイラと VM の言語の機能から進める（todo「構文だけで止まるファイル」の項など）。builtin は下の「最小限」の決まりのまま（lead の解釈: 禁止ではなく、重点を言語の機能に置く）。設計の作業（文字列の `eval` など）を opus で進めるかは user「2 は、もうちょっと待とうか」（2026-11-30）で待つ
 
+2026-11-30 16:5x JST: lead が次の重点を A（文字列の `eval`）/ B（環境の捕まえ方・Binding・`END`・`catch`/`throw`、opus）/ C（Rational・Bignum）/ D（待つ、sonnet で builtin の不具合直し）で聞いた答え、user「D かな。上限にもう到達しそう。つらい。」。決まり: D。token の上限が近いので、走っている fix-4 を終わらせたら新しい agent は起こさない（user が再開を言うまで）。定期チェックは変化が無ければ報告を短くする
+
 ## builtin の足し方（user 2026-11-30「じゃあ最小限で」）
 
 lead が「rubyharness で止まるファイルの多い順に sonnet で builtin を足し続けるか」と聞いた答え（2026-11-29 に 8 本で builtin を足し、起動の命令数 +1.7 %、1 本あたり PASS +100〜+240 と減ってきていた）。lead は最初「足さない」と読み違え、user「ああいや、最小限の追加なら認めますって意味」で訂正。決まり: rubyharness で止まるファイルの多い順に builtin を足してよい。ただし 1 つずつ最小限（止まっているファイルが要る形だけ。周りのメソッドや option を先回りして揃えない）。起動の命令数を増やさない（Rust で書くか、Data / Struct のように初めて使うときに読む。prelude に足すのは避ける）。Float・Regexp・Bignum・Rational の本体は ASTrust を待つ（2026-11-27 の決定のまま）
