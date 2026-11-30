@@ -1316,6 +1316,23 @@ impl<'p> Vm<'p> {
     /// The source file (`Vm::files`) of the Ruby frame nearest below the builtin running.
     pub(crate) fn caller_file(&self) -> Option<u32> { self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map(|f| self.codes[f.func.0 as usize].file) }
 
+    /// `Module.nesting`: the lexical scopes of the Ruby frame nearest below the builtin running,
+    /// innermost first (not the top level).
+    pub(crate) fn caller_nesting(&self) -> Vec<ClassId> {
+        let mut r = self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(0, |f| f.cref);
+        let mut v = Vec::new();
+        // An `eval` scope (`class_eval { }`) copies the lexical one it runs in: nesting is that one's.
+        while self.eval_scopes.contains_key(&r) {
+            r = self.eval_index.iter().find(|&(_, &e)| e == r).map_or(0, |(&(_, lexical), _)| lexical);
+        }
+        while r != 0 {
+            let (c, outer) = self.crefs[r as usize];
+            v.push(c);
+            r = outer;
+        }
+        v
+    }
+
     pub(crate) fn global(&self, name: Sym) -> Value { self.globals.get(&name).copied().unwrap_or(Value::NIL) }
     pub(crate) fn set_global(&mut self, name: Sym, v: Value) { self.globals.insert(name, v); }
 
