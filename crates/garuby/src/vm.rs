@@ -429,12 +429,12 @@ pub struct Vm<'p> {
     /// YARV's `ruby_vm_redefined_flag`: for each operator an `opt_*` op may do itself (`BOP_*`),
     /// the bits (`*_FLAG`) of the classes whose instances do not find the builtin method.
     redefined: [u16; NBOPS],
-    pub(crate) methods: HashMap<(ClassId, Sym), Method>,
+    pub(crate) methods: crate::insn::FxMap<(ClassId, Sym), Method>,
     /// The Procs of the `Method::Proc` methods (roots; never dropped, as the method entries
     /// that a Method object or an inline cache may hold refer to them by index).
     pub(crate) bmethods: Vec<Value>,
     /// The visibility of the methods of `methods` that are not public.
-    pub(crate) visibility: HashMap<(ClassId, Sym), Visibility>,
+    pub(crate) visibility: crate::insn::FxMap<(ClassId, Sym), Visibility>,
     /// The default visibility of the frames (by their home serial) that changed it, and the
     /// fiber that did, innermost last; a class body drops the entries made while it ran.  Not
     /// in `Ctx`: a block run in another fiber sees its frame's (as CRuby's, which is the cref's).
@@ -493,9 +493,9 @@ impl<'p> Vm<'p> {
             global_aliases: HashMap::new(),
             main: Value::NIL,
             redefined: [0; NBOPS],
-            methods: HashMap::new(),
+            methods: Default::default(),
             bmethods: Vec::new(),
-            visibility: HashMap::new(),
+            visibility: Default::default(),
             default_visibility: Vec::new(),
             serial: 1,
             caches: Vec::new(),
