@@ -465,6 +465,15 @@ pub fn define(vm: &mut Vm) {
         let (h, k) = (vm.recv(&a), vm.arg(&a, 0));
         Ok(vm.hash_delete(h, k, a.top())?.unwrap_or(Value::NIL))
     });
+    vm.def(class, "shift", 0, |vm, a| {
+        // By the entry's position: no #hash / #eql? call, so no Ruby runs between the read and the remove.
+        let h = vm.hash(vm.recv(&a)).unwrap();
+        let Some(i) = h.entries.iter().position(|e| e.0 != Value::UNDEF) else { return Ok(Value::NIL) };
+        let (k, v) = (h.entries[i].0, h.entries[i].1);
+        let pair = vm.new_array(vec![k, v]);
+        vm.hash_mut(vm.recv(&a)).remove(i);
+        Ok(pair)
+    });
     let size: Builtin = |vm, a| Ok(Value::fixnum(vm.hash(vm.recv(&a)).unwrap().len() as i64).unwrap());
     vm.def(class, "size", 0, size);
     vm.def(class, "length", 0, size);

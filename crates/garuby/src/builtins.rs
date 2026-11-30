@@ -316,6 +316,14 @@ fn kernel(vm: &mut Vm) {
         let name = vm.name_arg(&a, 0)?;
         Ok(vm.get_ivar(vm.recv(&a), name))
     });
+    vm.def(kernel, "instance_variables", 0, |vm, a| {
+        let names = vm.ivar_names(vm.recv(&a)).into_iter().map(Value::symbol).collect();
+        Ok(vm.new_array(names))
+    });
+    vm.def(kernel, "instance_variable_defined?", 1, |vm, a| {
+        let name = vm.name_arg(&a, 0)?;
+        Ok(Value::bool(vm.ivar_names(vm.recv(&a)).contains(&name)))
+    });
     vm.def(kernel, "instance_variable_set", 2, |vm, a| {
         let name = vm.name_arg(&a, 0)?;
         let v = vm.arg(&a, 1);

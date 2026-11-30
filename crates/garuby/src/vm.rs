@@ -1671,6 +1671,16 @@ impl<'p> Vm<'p> {
         ivars.iter().find(|(n, _)| *n == name).map_or(Value::NIL, |&(_, v)| v)
     }
 
+    /// The names of the instance variables of `obj` that a program made (`@x`; not the interpreter's own).
+    pub(crate) fn ivar_names(&self, obj: Value) -> Vec<Sym> {
+        let ivars = match obj.kind() {
+            Kind::Object(_) => &self.heap.get(obj).ivars,
+            Kind::Class(c) => &self.classes[c.0 as usize].ivars,
+            _ => return Vec::new(),
+        };
+        ivars.iter().map(|&(n, _)| n).filter(|n| { let s = n.name(); s.starts_with('@') && !s.starts_with("@__") }).collect()
+    }
+
     pub(crate) fn set_ivar(&mut self, obj: Value, name: Sym, v: Value) -> Result<()> {
         let ivars = match obj.kind() {
             Kind::Object(_) => &mut self.heap.get_mut(obj).ivars,
