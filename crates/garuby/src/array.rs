@@ -39,7 +39,21 @@ pub(crate) const MAX_ALLOC_ELEMS: i64 = 1 << 32;
 fn array(vm: &mut Vm) {
     let class = ClassId::ARRAY;
     vm.def(class, "initialize", -1, |vm, a| {
-        let n = if a.argc > 0 { int(vm, vm.arg(&a, 0))? } else { 0 };
+        if a.argc > 2 {
+            return wrong_args(a.argc, "0..2");
+        }
+        // Array.new(ary): a copy
+        if a.argc == 1 && !vm.arg(&a, 0).is_fixnum() {
+            let x = vm.arg(&a, 0);
+            let src = if vm.array(x).is_some() { Some(x) } else { vm.check_array_type(x, a.top())? };
+            if let Some(src) = src {
+                let src = vm.array(src).unwrap().clone();
+                let s = vm.recv(&a);
+                vm.with_array(s, |arr| *arr = src);
+                return Ok(Value::NIL);
+            }
+        }
+        let n = if a.argc > 0 { int_at(vm, &a, 0)? } else { 0 };
         if n < 0 {
             return err(ClassId::ARGUMENT_ERROR, "negative array size");
         }

@@ -1006,6 +1006,20 @@ fn string(vm: &mut Vm) {
         }
     });
     // Kernel#String: `to_str`, then `to_s` (CRuby's rb_String).
+    // Array(x): x itself, x.to_ary, x.to_a, or [x]; nil is [].
+    vm.def_private(ClassId::KERNEL, "Array", 1, |vm, a| {
+        let x = vm.arg(&a, 0);
+        if vm.array(x).is_some() {
+            return Ok(x);
+        }
+        if x != Value::NIL {
+            if let Some(r) = vm.check_array_type(x, a.top())? {
+                return Ok(r);
+            }
+        }
+        let v = if x == Value::NIL { Vec::new() } else { vm.splat_to_a(vm.arg(&a, 0), a.top())? };
+        Ok(vm.new_array(v))
+    });
     vm.def_private(ClassId::KERNEL, "String", 1, |vm, a| {
         let x = vm.arg(&a, 0);
         if vm.string_bytes(x).is_some() {

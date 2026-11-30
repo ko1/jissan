@@ -3007,7 +3007,7 @@ impl<'p> Vm<'p> {
     /// rb_check_to_array), else `[x]`.  A GC point; `x` is rooted by the caller's register.
     #[cold]
     #[inline(never)]
-    fn splat_to_a(&mut self, x: Value, top: usize) -> Result<Vec<Value>> {
+    pub(crate) fn splat_to_a(&mut self, x: Value, top: usize) -> Result<Vec<Value>> {
         let Some(m) = self.lookup(self.class_of(x), intern("to_a")) else { return Ok(vec![x]) };
         let c = self.class_name(self.real_class(self.class_of(x))).to_string();
         let r = self.push_root(x);

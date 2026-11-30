@@ -1,0 +1,25 @@
+[1, [2], 3]
+false
+true
+[0, 2]
+[:x, :x]
+[]
+[]
+[1, 2]
+MyArr
+[1, 2]
+"negative array size"
+"no implicit conversion of String into Integer"
+[0, 0]
+[]
+[1]
+[1]
+["a\nb"]
+[[:a, 1]]
+[1, 2, 3]
+[:s]
+[7, 8]
+[9]
+true
+"can't convert TC into Array (TC#to_ary gives Integer)"
+[7, 8]
