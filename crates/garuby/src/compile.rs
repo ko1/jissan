@@ -1209,6 +1209,18 @@ impl<'a> Compiler<'a> {
         match &n.kind {
             Kind::StatementsNode { body } => {
                 let mut v = None;
+                // `BEGIN { }` (only at the top level) runs before everything else.
+                let is_begin = |s: &Node| matches!(s.kind, Kind::PreExecutionNode { .. });
+                if body.iter().any(is_begin) {
+                    for s in body.iter().filter(|s| is_begin(s)) {
+                        let Kind::PreExecutionNode { statements } = &s.kind else { unreachable!() };
+                        self.opt(cx, statements.as_deref())?;
+                    }
+                    for s in body.iter().filter(|s| !is_begin(s)) {
+                        v = Some(self.expr(cx, s)?);
+                    }
+                    return Ok(v.unwrap_or_else(|| cx.nil()));
+                }
                 for s in body {
                     v = Some(self.expr(cx, s)?);
                 }

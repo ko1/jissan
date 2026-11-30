@@ -1,0 +1,7 @@
+begin 1
+begin 2
+main 1
+main 2 6
+5
+"local-variable"
+[7, 8]
