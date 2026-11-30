@@ -1,0 +1,32 @@
+[NameError, "local variable 'zz' is not defined for #<Binding:X>", :zz, Binding]
+[NameError, "wrong local variable name 'A' for #<Binding:X>", :A, Binding]
+[NameError, "wrong local variable name 'a b' for #<Binding:X>", :"a b", Binding]
+[NameError, "wrong local variable name '@a' for #<Binding:X>", :@a, Binding]
+[NameError, "wrong local variable name '$a' for #<Binding:X>", :$a, Binding]
+[NameError, "wrong local variable name 'A' for #<Binding:X>", :A, Binding]
+TypeError
+"1 is not a symbol nor a string"
+1
+"#<Binding:X>"
+"#<Binding:X>"
+[:a, :b, :x, :b2, :kb, :inc, :cb, :y]
+[:q, :a, :b, :x, :b2, :kb, :inc, :cb, :y]
+3
+true
+main
+["binding_locals.rb", 2]
+true
+"undefined method 'new' for class Binding"
+10
+11
+11
+[:i, :sh, :z, :p1, :p2, :r, :k, :blk, :l]
+[]
+main
+K
+9
+10
+2
+101
+[:u, :w, :a, :b, :x, :b2, :kb, :inc, :cb, :y]
+[:u, :w, :a, :b, :x, :b2, :kb, :inc, :cb, :y]
