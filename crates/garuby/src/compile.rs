@@ -404,7 +404,7 @@ impl<'a> Compiler<'a> {
         let declares = |c: Cst| params.iter().any(|p| p.name == Some(c) || p.keyword_rest == Some(Some(c)));
         // `super` without arguments in a block reads the method's parameters.
         let zsuper: Vec<Cst> = if scope == Scope::Method && definee == Definee::Unknown { param_names(params) } else { Vec::new() };
-        for c in if for_body { Vec::new() } else { captured(body, &zsuper) } {
+        for c in if for_body { Vec::new() } else { captured(params, body, &zsuper) } {
             if (c == ANON_REST || c == ANON_KWREST) && !declares(c) {
                 continue;
             }
@@ -3040,7 +3040,7 @@ fn flip_flops(body: Option<&Node>) -> Vec<Cst> {
 
 /// The local variables of the scope of `body` that a block in it uses, in order of appearance;
 /// `zsuper`: those that `super` without arguments in a block uses.
-fn captured(body: Option<&Node>, zsuper: &[Cst]) -> Vec<Cst> {
+fn captured(params: &[Param], body: Option<&Node>, zsuper: &[Cst]) -> Vec<Cst> {
     // `level`: how many blocks deep `n` is in the scope; `scopes`: those of them that are scopes
     // (not the block of a `for`), prism's depth of the scope's variables there.
     fn walk(n: &Node, level: u32, scopes: u32, zsuper: &[Cst], out: &mut Vec<Cst>) {
@@ -3113,6 +3113,12 @@ fn captured(body: Option<&Node>, zsuper: &[Cst]) -> Vec<Cst> {
         }
     }
     let mut out = Vec::new();
+    // The defaults of the parameters are evaluated in the function itself.
+    for p in params {
+        for d in p.default.into_iter().chain(p.keywords.iter().filter_map(|k| k.1)) {
+            walk(d, 0, 0, zsuper, &mut out);
+        }
+    }
     if let Some(b) = body {
         walk(b, 0, 0, zsuper, &mut out);
     }
