@@ -1192,7 +1192,6 @@ fn string(vm: &mut Vm) {
         vm.def(string, &format!("{name}!"), -1, fb);
     }
     vm.def(string, "reverse", 0, |vm, a| map(vm, &a, |s| s.chars().rev().collect()));
-    vm.def(string, "strip", 0, |vm, a| map(vm, &a, |s| s.trim_matches(|c: char| c.is_ascii_whitespace() || c == '\0').to_string()));
     vm.def(string, "include?", 1, |vm, a| {
         let o = vm.str_arg(&a, 0)?;
         let s = vm.string_bytes(vm.recv(&a)).unwrap();
@@ -2612,9 +2611,20 @@ pub(crate) fn int_at(vm: &mut Vm, a: &Args, i: usize) -> Result<i64> {
     Ok(implicit(vm, a, i, "to_int", "Integer")?.as_fixnum())
 }
 
+/// The bytes of argument `i`, a String or what has `to_str` (a TypeError otherwise).
+pub(crate) fn str_bytes_at(vm: &mut Vm, a: &Args, i: usize) -> Result<Vec<u8>> {
+    let x = if vm.string_bytes(vm.arg(a, i)).is_some() { vm.arg(a, i) } else { implicit(vm, a, i, "to_str", "String")? };
+    Ok(vm.string_bytes(x).unwrap().to_vec())
+}
+
 fn implicit(vm: &mut Vm, a: &Args, i: usize, name: &str, target: &str) -> Result {
     let x = vm.arg(a, i);
-    if (target == "Integer" && x.is_fixnum()) || (target == "Hash" && vm.hash(x).is_some()) {
+    let is = |vm: &Vm, v: Value| match target {
+        "Integer" => v.is_fixnum(),
+        "Hash" => vm.hash(v).is_some(),
+        _ => vm.string_bytes(v).is_some(),
+    };
+    if is(vm, x) {
         return Ok(x);
     }
     if target == "Integer" {
@@ -2627,7 +2637,7 @@ fn implicit(vm: &mut Vm, a: &Args, i: usize, name: &str, target: &str) -> Result
         return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {from} into {target}"));
     };
     let r = vm.call(m, x, &[], NO_BLOCK, a.top())?;
-    if (target == "Integer" && r.is_fixnum()) || (target == "Hash" && vm.hash(r).is_some()) {
+    if is(vm, r) {
         return Ok(r);
     }
     err(ClassId::TYPE_ERROR, format!("can't convert {from} into {target} ({from}#{name} gives {})", operand_name(vm, r)))
