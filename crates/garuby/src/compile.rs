@@ -144,6 +144,11 @@ type Result<T> = std::result::Result<T, CompileError>;
 const ANON_REST: Cst = u32::MAX - 1;
 const ANON_KWREST: Cst = u32::MAX - 2;
 
+/// The hidden local of the state of the flip-flop node `id` (`flip_flop_name`): names that are no
+/// constant of the parse.
+const FLIP_FLOP_BASE: Cst = u32::MAX - 16;
+fn flip_flop_name(id: u32) -> Cst { FLIP_FLOP_BASE - id }
+
 /// `Vm::files` index of the prelude and of the script.
 pub const PRELUDE: u32 = 0;
 pub const SCRIPT: u32 = 1;
@@ -160,10 +165,12 @@ pub fn compile_unit(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
     }
     let first_func = st.next_func;
     let first_string = st.strings.len() as u32;
-    let mut c = Compiler { pr, file, opt: st.opt, first_func, funcs: Vec::new(), ncaches: st.nsites, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new() };
+    let mut c = Compiler { pr, file, opt: st.opt, first_func, funcs: Vec::new(), ncaches: st.nsites, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, flip_flop_in_file: false, begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new() };
     // The prelude has no `redo`: looking for it there would cost every run.
     c.redo_in_file = file != PRELUDE && any_redo(&pr.root);
+    c.flip_flop_in_file = file != PRELUDE && any_flip_flop(&pr.root);
     let Kind::ProgramNode { locals, statements } = &pr.root.kind else { panic!("the root is not a ProgramNode") };
+    c.begin_in_file = file != PRELUDE && matches!(&statements.kind, Kind::StatementsNode { body } if body.iter().any(|s| matches!(s.kind, Kind::PreExecutionNode { .. })));
     let main = c.new_func();
     let r = c.function(label, Scope::Method, 0, Definee::Object, &[], locals, Some(statements), false);
     st.strings = std::mem::take(&mut c.strings);
@@ -207,6 +214,10 @@ struct Compiler<'a> {
     method_params: Vec<Vec<Param<'a>>>,
     /// The file has a `redo` (a block's body gets a start to go back to only then).
     redo_in_file: bool,
+    /// The file has a flip-flop (the prelude has none: looking for it there would cost every run).
+    flip_flop_in_file: bool,
+    /// The top level has a `BEGIN { }` (the prelude has none).
+    begin_in_file: bool,
     /// The receivers and arguments (or constant scope) of the targets of a multiple assignment,
     /// by node id: CRuby evaluates them before the value, left to right.
     pre_targets: HashMap<u32, (Value, Vec<Value>)>,
@@ -377,6 +388,15 @@ impl<'a> Compiler<'a> {
     fn function(&mut self, name: &str, scope: Scope, block_level: u32, definee: Definee, params: &[Param<'a>], locals: &[Cst], body: Option<&'a Node>, for_body: bool) -> Result<(Func<Insn>, FuncInfo)> {
         let outer = if scope == Scope::Method { (std::mem::take(&mut self.envs), std::mem::take(&mut self.for_envs)) } else { Default::default() };
         let mut env = HashMap::new();
+        // The state of each flip-flop of a method (a block's too) lives in the method's environment.
+        let flip_flops = if scope == Scope::Method && self.flip_flop_in_file { flip_flops(body) } else { Vec::new() };
+        let with_flip_flops: Vec<Cst>;
+        let locals = if flip_flops.is_empty() {
+            locals
+        } else {
+            with_flip_flops = locals.iter().copied().chain(flip_flops.iter().copied()).collect();
+            &with_flip_flops[..]
+        };
         // A hidden local of the anonymous `*` / `**` only in the function that has the parameter.
         let declares = |c: Cst| params.iter().any(|p| p.name == Some(c) || p.keyword_rest == Some(Some(c)));
         // `super` without arguments in a block reads the method's parameters.
@@ -385,6 +405,9 @@ impl<'a> Compiler<'a> {
             if (c == ANON_REST || c == ANON_KWREST) && !declares(c) {
                 continue;
             }
+            env.insert(c, env.len() as u32);
+        }
+        for &c in &flip_flops {
             env.insert(c, env.len() as u32);
         }
         let nenv = (scope == Scope::Block) as u32;
@@ -1197,6 +1220,18 @@ impl<'a> Compiler<'a> {
         match &n.kind {
             Kind::StatementsNode { body } => {
                 let mut v = None;
+                // `BEGIN { }` (only at the top level) runs before everything else.
+                let is_begin = |s: &Node| matches!(s.kind, Kind::PreExecutionNode { .. });
+                if self.begin_in_file && body.iter().any(is_begin) {
+                    for s in body.iter().filter(|s| is_begin(s)) {
+                        let Kind::PreExecutionNode { statements } = &s.kind else { unreachable!() };
+                        self.opt(cx, statements.as_deref())?;
+                    }
+                    for s in body.iter().filter(|s| !is_begin(s)) {
+                        v = Some(self.expr(cx, s)?);
+                    }
+                    return Ok(v.unwrap_or_else(|| cx.nil()));
+                }
                 for s in body {
                     v = Some(self.expr(cx, s)?);
                 }
@@ -1654,6 +1689,7 @@ impl<'a> Compiler<'a> {
                 let loc = self.var(cx, n, *name, *depth)?;
                 self.logical_assign(cx, loc, value, matches!(n.kind, Kind::LocalVariableAndWriteNode { .. }))
             }
+            Kind::FlipFlopNode { left, right } => self.flip_flop(cx, n, left.as_deref(), right.as_deref()),
             Kind::AndNode { left, right } => self.and_or(cx, left, right, true),
             Kind::OrNode { left, right } => self.and_or(cx, left, right, false),
             Kind::IfNode { predicate, statements, subsequent } => self.if_(cx, predicate, statements.as_deref(), subsequent.as_deref(), true),
@@ -2156,6 +2192,84 @@ impl<'a> Compiler<'a> {
         cx.b.seal(join);
         cx.b.switch_to(join);
         Ok(cx.b.use_var(tmp))
+    }
+
+    /// The condition `a` or `b` of a flip-flop: an Integer literal is compared with `$.`.
+    fn flip_flop_cond(&mut self, cx: &mut Cx<'a>, c: Option<&'a Node>) -> Result<Value> {
+        match c {
+            Some(c @ Node { kind: Kind::IntegerNode { .. }, .. }) => {
+                let n = self.expr(cx, c)?;
+                let line = cx.ins(|d| Insn::GetGlobal(d, intern("$.")));
+                Ok(self.send(cx, line, intern("=="), &[n], false, false, BlockArg::None))
+            }
+            c => self.opt(cx, c),
+        }
+    }
+
+    /// `a..b` / `a...b` as a condition: true from when `a` is true until `b` is (the state is a
+    /// hidden local of the method, so it lives across the calls of a block).
+    fn flip_flop(&mut self, cx: &mut Cx<'a>, n: &'a Node, left: Option<&'a Node>, right: Option<&'a Node>) -> Result<Value> {
+        let name = flip_flop_name(n.id);
+        let loc = if cx.vars.contains_key(&name) || self.envs.last().unwrap().contains_key(&name) {
+            self.local(cx, name)
+        } else {
+            match self.envs.first().filter(|e| e.contains_key(&name)) {
+                Some(_) => self.var_in(cx, 0, name),
+                None => return self.unsupported(n, "a flip-flop outside of the body of a method"),
+            }
+        };
+        let exclusive = n.flags & pa::RANGE_FLAGS_EXCLUDE_END != 0;
+        let (t, f) = (cx.lit(V::TRUE), cx.lit(V::FALSE));
+        let res = cx.temp();
+        let (off, on, join) = (cx.b.new_block(), cx.b.new_block(), cx.b.new_block());
+        let state = self.read(cx, loc);
+        cx.b.branch(state, on, off);
+        cx.b.seal(on);
+        cx.b.seal(off);
+        // Off: starts when `a` is true; `a..b` looks at `b` at once, `a...b` at the next time.
+        cx.b.switch_to(off);
+        let a = self.flip_flop_cond(cx, left)?;
+        let (start, no) = (cx.b.new_block(), cx.b.new_block());
+        cx.b.branch(a, start, no);
+        cx.b.seal(start);
+        cx.b.seal(no);
+        cx.b.switch_to(no);
+        cx.b.def_var(res, f);
+        cx.b.jump(join);
+        cx.b.switch_to(start);
+        cx.b.def_var(res, t);
+        if exclusive {
+            self.write(cx, loc, t);
+            cx.b.jump(join);
+        } else {
+            let b = self.flip_flop_cond(cx, right)?;
+            let (stay, stop) = (cx.b.new_block(), cx.b.new_block());
+            cx.b.branch(b, stop, stay);
+            cx.b.seal(stay);
+            cx.b.seal(stop);
+            cx.b.switch_to(stay);
+            self.write(cx, loc, t);
+            cx.b.jump(join);
+            cx.b.switch_to(stop);
+            self.write(cx, loc, f);
+            cx.b.jump(join);
+        }
+        // On: true, and ends when `b` is true.
+        cx.b.switch_to(on);
+        cx.b.def_var(res, t);
+        let b = self.flip_flop_cond(cx, right)?;
+        let (keep, end) = (cx.b.new_block(), cx.b.new_block());
+        cx.b.branch(b, end, keep);
+        cx.b.seal(keep);
+        cx.b.seal(end);
+        cx.b.switch_to(end);
+        self.write(cx, loc, f);
+        cx.b.jump(join);
+        cx.b.switch_to(keep);
+        cx.b.jump(join);
+        cx.b.seal(join);
+        cx.b.switch_to(join);
+        Ok(cx.b.use_var(res))
     }
 
     /// `if` (`positive`) or `unless`.
@@ -2836,13 +2950,8 @@ impl<'a> Compiler<'a> {
             cx.b.seal(hit);
             cx.b.seal(miss);
             cx.b.switch_to(hit);
-            match reference.as_deref() {
-                None => {}
-                Some(r @ Node { kind: Kind::LocalVariableTargetNode { name, depth }, .. }) => {
-                    let loc = self.var(cx, r, *name, *depth)?;
-                    self.write(cx, loc, exc);
-                }
-                Some(r) => return self.unsupported(r, "rescue => (something other than a local variable)"),
+            if let Some(r) = reference.as_deref() {
+                self.assign_target(cx, r, exc)?;
             }
             let v = self.with_errinfo(cx, exc, |this, cx| this.opt(cx, statements.as_deref()))?;
             cx.b.def_var(tmp, v);
@@ -2888,6 +2997,9 @@ fn param_names(params: &[Param]) -> Vec<Cst> {
 /// `n` has a `redo` anywhere.
 fn any_redo(n: &Node) -> bool { matches!(n.kind, Kind::RedoNode) || n.children().into_iter().any(any_redo) }
 
+/// `n` has a flip-flop anywhere.
+fn any_flip_flop(n: &Node) -> bool { matches!(n.kind, Kind::FlipFlopNode { .. }) || n.children().into_iter().any(any_flip_flop) }
+
 /// `n` has a `redo` of its own scope (not in a block, method or class body in it).
 fn has_redo(n: &Node) -> bool {
     match &n.kind {
@@ -2895,6 +3007,25 @@ fn has_redo(n: &Node) -> bool {
         Kind::DefNode { .. } | Kind::ClassNode { .. } | Kind::ModuleNode { .. } | Kind::SingletonClassNode { .. } | Kind::BlockNode { .. } | Kind::LambdaNode { .. } => false,
         _ => n.children().into_iter().any(has_redo),
     }
+}
+
+/// The hidden locals of the flip-flops in `body`, in the scope (blocks in it too, not a method or class body).
+fn flip_flops(body: Option<&Node>) -> Vec<Cst> {
+    fn walk(n: &Node, out: &mut Vec<Cst>) {
+        match &n.kind {
+            Kind::DefNode { .. } | Kind::ClassNode { .. } | Kind::ModuleNode { .. } | Kind::SingletonClassNode { .. } => return,
+            Kind::FlipFlopNode { .. } => out.push(flip_flop_name(n.id)),
+            _ => {}
+        }
+        for c in n.children() {
+            walk(c, out);
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(b) = body {
+        walk(b, &mut out);
+    }
+    out
 }
 
 /// The local variables of the scope of `body` that a block in it uses, in order of appearance;
