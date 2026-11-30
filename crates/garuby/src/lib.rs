@@ -18,6 +18,7 @@ pub mod method;
 pub mod prism;
 pub mod proc;
 pub mod regexp_stub;
+pub mod cvar;
 pub mod env;
 pub mod stdio;
 pub mod strings;
