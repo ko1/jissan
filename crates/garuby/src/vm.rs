@@ -916,6 +916,12 @@ impl<'p> Vm<'p> {
         crate::builtins::warning_cat_warn(self, format!("{place}warning: {msg}\n").into_bytes(), Some(crate::builtins::DEPRECATED), top)
     }
 
+    /// `Class#dup`: the copy's constants are defined where the source's were.
+    pub(crate) fn copy_const_places(&mut self, from: ClassId, to: ClassId) {
+        let places: Vec<(Sym, (u32, u32))> = self.const_places.iter().filter(|((c, _), _)| *c == from).map(|(&(_, n), &p)| (n, p)).collect();
+        self.const_places.extend(places.into_iter().map(|(n, p)| ((to, n), p)));
+    }
+
     pub(crate) fn forget_const_place(&mut self, c: ClassId, name: Sym) { self.const_places.remove(&(c, name)); }
 
     /// Where the constant `name` of `c` is set (for the warning above); not in the prelude, whose

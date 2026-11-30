@@ -1,0 +1,28 @@
+"B"
+Base
+[:hello, :orig]
+:mixed
+[:a, :base]
+1
+5
+7
+3
+NoMethodError
+true
+false
+false
+[:hello, :orig]
+:changed
+true
+[:mixed]
+nil
+1
+String
+Base
+"can't copy singleton class"
+A
+:changed
+43: warning: already initialized constant B::X
+5: warning: previous definition of X was here
+2
+1
