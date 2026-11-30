@@ -1,0 +1,54 @@
+Object
+"ENV"
+true
+nil
+"alpha"
+"beta"
+true
+false
+true
+true
+"alpha"
+"dflt"
+"FIX4_C!"
+"key not found: \"FIX4_C\""
+"beta"
+nil
+"no FIX4_B"
+nil
+nil
+false
+true
+true
+"19"
+"2"
+true
+false
+true
+true
+"2"
+"2"
+Hash
+true
+[["FIX4_Y", "2"]]
+[["FIX4_Y", "2"]]
+true
+true
+true
+false
+nil
+"FIX4_Y"
+["FIX4_Y", "2"]
+["FIX4_Y", "2"]
+nil
+true
+false
+false
+"bad environment variable name: contains null byte"
+"bad environment variable value: contains null byte"
+"no implicit conversion of Integer into String"
+"no implicit conversion of Integer into String"
+"cannot freeze ENV"
+NoMethodError
+{"FIX4_ONLY" => "1"}
+"{\"FIX4_ONLY\" => \"1\"}"

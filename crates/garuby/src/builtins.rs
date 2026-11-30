@@ -37,6 +37,7 @@ pub fn define(vm: &mut Vm) {
     warning(vm);
     gc_module(vm);
     crate::stdio::define(vm);
+    crate::env::define(vm);
     backtrace_location(vm);
     crate::float::define(vm);
     ruby_constants(vm);
