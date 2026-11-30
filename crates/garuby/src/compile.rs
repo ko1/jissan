@@ -2836,13 +2836,8 @@ impl<'a> Compiler<'a> {
             cx.b.seal(hit);
             cx.b.seal(miss);
             cx.b.switch_to(hit);
-            match reference.as_deref() {
-                None => {}
-                Some(r @ Node { kind: Kind::LocalVariableTargetNode { name, depth }, .. }) => {
-                    let loc = self.var(cx, r, *name, *depth)?;
-                    self.write(cx, loc, exc);
-                }
-                Some(r) => return self.unsupported(r, "rescue => (something other than a local variable)"),
+            if let Some(r) = reference.as_deref() {
+                self.assign_target(cx, r, exc)?;
             }
             let v = self.with_errinfo(cx, exc, |this, cx| this.opt(cx, statements.as_deref()))?;
             cx.b.def_var(tmp, v);
