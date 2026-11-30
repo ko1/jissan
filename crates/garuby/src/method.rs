@@ -106,23 +106,13 @@ pub fn define(vm: &mut Vm) {
         vm.def(class, "parameters", 0, |vm, a| {
             let list: Vec<(&str, String)> = match data(vm, &a).entry {
                 Method::Func(id, ..) => parameter_list(vm.sigs.get(&id.0).map_or("", |s| &s.0)),
+                Method::Proc(i, ..) => crate::proc::proc_parameter_list(vm, vm.proc_data(vm.bmethods[i as usize]).unwrap(), true),
                 Method::Builtin(_, n, ..) if n >= 0 => (0..n).map(|_| ("req", String::new())).collect(),
                 Method::AttrWriter(_) => vec![("req", String::new())],
                 Method::AttrReader(_) => Vec::new(),
                 _ => vec![("rest", String::new())],
             };
-            // Each pair is an allocation, which may move the result: it is rooted.
-            let out = vm.new_array(Vec::new());
-            let r = vm.push_root(out);
-            for (kind, name) in list {
-                let mut pair = vec![Value::symbol(intern(kind))];
-                if !name.is_empty() {
-                    pair.push(Value::symbol(intern(&name)));
-                }
-                let p = vm.new_array(pair);
-                vm.with_array(vm.root(r), |o| o.push(p));
-            }
-            Ok(vm.pop_root())
+            Ok(parameters_array(vm, list))
         });
         let inspect: Builtin = |vm, a| {
             let s = method_inspect(vm, &a)?;
@@ -149,12 +139,28 @@ pub(crate) fn entry_arity(vm: &Vm, entry: Method) -> i64 {
 }
 
 /// `Method#parameters` from the signature text the compiler keeps (`a, b=..., *r, k:, o: ..., **kw, &blk`).
-fn parameter_list(sig: &str) -> Vec<(&'static str, String)> {
+/// The Array of `[kind, name]` pairs of `Method#parameters` / `Proc#parameters`.
+pub(crate) fn parameters_array(vm: &mut Vm, list: Vec<(&str, String)>) -> Value {
+    // Each pair is an allocation, which may move the result: it is rooted.
+    let out = vm.new_array(Vec::new());
+    let r = vm.push_root(out);
+    for (kind, name) in list {
+        let mut pair = vec![Value::symbol(intern(kind))];
+        if !name.is_empty() {
+            pair.push(Value::symbol(intern(&name)));
+        }
+        let p = vm.new_array(pair);
+        vm.with_array(vm.root(r), |o| o.push(p));
+    }
+    vm.pop_root()
+}
+
+pub(crate) fn parameter_list(sig: &str) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     for p in sig.split(", ").filter(|p| !p.is_empty()) {
         match p {
             "..." => out.extend([("rest", "*".to_string()), ("keyrest", "**".into()), ("block", "&".into())]),
-            "_" => out.push(("req", String::new())),
+            "\u{1}" => out.push(("req", String::new())),
             _ if p.starts_with("**") => out.push(("keyrest", if p == "**" { "**".into() } else { p[2..].to_string() })),
             _ if p.starts_with('*') => out.push(("rest", if p == "*" { "*".into() } else { p[1..].to_string() })),
             _ if p.starts_with('&') => out.push(("block", if p == "&" { "&".into() } else { p[1..].to_string() })),
@@ -264,5 +270,5 @@ fn method_inspect(vm: &mut Vm, a: &Args) -> Result<String> {
         Method::AttrReader(_) => (String::new(), String::new()),
         _ => ("*".into(), String::new()),
     };
-    Ok(format!("{s}({params}){place}>"))
+    Ok(format!("{s}({}){place}>", params.replace('\u{1}', "_")))
 }

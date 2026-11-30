@@ -149,6 +149,9 @@ const ANON_KWREST: Cst = u32::MAX - 2;
 const FLIP_FLOP_BASE: Cst = u32::MAX - 16;
 fn flip_flop_name(id: u32) -> Cst { FLIP_FLOP_BASE - id }
 
+/// A parameter without a name in a signature (`|(a, b)|`, `it`); not "_", a real name.
+const PATTERN_PARAM: &str = "\u{1}";
+
 /// `Vm::files` index of the prelude and of the script.
 pub const PRELUDE: u32 = 0;
 pub const SCRIPT: u32 = 1;
@@ -690,9 +693,11 @@ impl<'a> Compiler<'a> {
         let mut out: Vec<String> = Vec::new();
         for p in params {
             match p.kind {
-                ParamKind::Positional | ParamKind::Post if p.pattern.is_some() => out.push("_".into()),
+                ParamKind::Positional | ParamKind::Post if p.pattern.is_some() => out.push(PATTERN_PARAM.into()),
                 ParamKind::Positional if p.default.is_some() => out.push(format!("{}=...", name(p.name))),
                 ParamKind::Positional | ParamKind::Post => out.push(name(p.name)),
+                // `|a, |`: the implicit rest is no parameter.
+                ParamKind::Rest if p.name.is_none() => {}
                 ParamKind::Rest => out.push(format!("*{}", name(p.name))),
                 ParamKind::Keywords => {
                     for (k, default) in &p.keywords {
@@ -786,6 +791,11 @@ impl<'a> Compiler<'a> {
         let id = self.new_func();
         let f = self.function(&cx.name, Scope::Block, cx.block_level + 1, cx.definee, &params, locals, body, false)?;
         self.put_func(id, f);
+        // Not the prelude's blocks: nobody asks, and the strings cost every run (+157K instructions).
+        if self.file != PRELUDE {
+            let sig = if matches!(parameters, Some(Node { kind: Kind::ItParametersNode, .. })) { PATTERN_PARAM.to_string() } else { self.signature(&params) };
+            self.sigs.insert(id.0, (sig, 0));
+        }
         Ok(id)
     }
 

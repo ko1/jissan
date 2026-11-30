@@ -19,6 +19,24 @@ pub(crate) fn arity(vm: &Vm, func: FuncId, lambda: bool) -> i64 {
     if fixed { n } else { -(n + 1) }
 }
 
+/// `Proc#parameters`: the signature the compiler keeps, with `:req` read as `:opt` for a proc
+/// (not a lambda).
+pub(crate) fn proc_parameter_list(vm: &Vm, p: ProcData, lambda: bool) -> Vec<(&'static str, String)> {
+    if p.sym.is_some() {
+        return vec![(if lambda { "req" } else { "opt" }, String::new()), ("rest", String::new())];
+    }
+    let sig = vm.sigs.get(&p.func.0).map_or("", |s| &s.0);
+    let mut list = crate::method::parameter_list(sig);
+    if !lambda {
+        for (kind, _) in list.iter_mut() {
+            if *kind == "req" {
+                *kind = "opt";
+            }
+        }
+    }
+    list
+}
+
 pub fn define(vm: &mut Vm) {
     let kernel = ClassId::KERNEL;
     vm.def_private(kernel, "proc", 0, |vm, a| {
@@ -61,6 +79,19 @@ pub fn define(vm: &mut Vm) {
             return Ok(Value::fixnum(if p.lambda { -2 } else { -1 }).unwrap());
         }
         Ok(Value::fixnum(arity(vm, p.func, p.lambda)).unwrap())
+    });
+    vm.def(class, "parameters", -1, |vm, a| {
+        let n = crate::builtins::keyword_args(vm, &a, &["lambda"])?;
+        if n != 0 {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {n}, expected 0)"));
+        }
+        let p = vm.proc_data(vm.recv(&a)).unwrap();
+        let lambda = match crate::builtins::keyword_arg(vm, &a, "lambda") {
+            Value::NIL => p.lambda,
+            v => v != Value::FALSE,
+        };
+        let list = proc_parameter_list(vm, p, lambda);
+        Ok(crate::method::parameters_array(vm, list))
     });
     // The same block, self and environment (CRuby's rb_proc_eq); a copy (`dup`) is equal to its source.
     let eq: Builtin = |vm, a| {
