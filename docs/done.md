@@ -4,6 +4,7 @@
 
 ## user 依頼
 
+- [x] （syn-2 の残り の一部、syn-4 2026-11-30）`Module.nesting`（呼び出し元の字句スコープ。`class_eval { }` のブロックでは変わらず、`class << self` の中は特異クラス込み）、`Kernel#binding`（受け手なしの呼び出しだけ: `local_variable_get/set/defined?`・`local_variables`・`receiver`・`source_location`。`binding` を含む関数は全ローカルを環境に置き、呼び出しの前に環境と名前表を隠しグローバルに置く。`binding.rb` などの `eval` 以外の所が通る: op_send_link_break_1124・nesting_namespace が通った）、`def m(**nil)`（`parameters` が `[[:nokey]]`、キーワードを渡すと ArgumentError「no keywords accepted」、`arity`、`params_nokey.rb`）。テスト `tests/rb/module_nesting.rb`・`binding_locals.rb`・`params_nokey.rb`。t/hand の PASS 26497 → 26557。
 - [x] （syn-1（2026-11-30）の残り の一部、merge 7c44cb4）`rescue => @iv / $g / Const / a.b / a[i]`（`assign_target` を使う、481cd58）、フリップフロップ（隠しローカルが method の環境にあり、ブロックから共有、19cac7b）、`BEGIN { }`（トップレベルで先に実行、a910dd3）。
 - [x] （syn-2 の残り の cov_fn99_1130、syn-3 2026-11-30）パラメータの既定値（`def f(a: (b = 3; ->{ b }))`・`def f(a = (b = 1; [1].map { b }))`）の中のブロックが捕まえる変数が、環境に入らず compile.rs の `var_in` で panic。`captured` が既定値も見る。テスト `tests/rb/param_default_blocks.rb`。
 - [x] （syn-3 2026-11-30）t/hand の panic `fix3_aseq_big_1129.rb`: `Range#size` / `count` の結果が Fixnum を超えると `unwrap` で panic → NotImplementedError（Bignum が無い）。テスト `tests/rb/range_size_bignum.rb`。

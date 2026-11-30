@@ -19,6 +19,7 @@ pub fn define(vm: &mut Vm) {
     crate::structs::define_data(vm);
     crate::structs::define_set(vm);
     crate::structs::define_yielder(vm);
+    crate::binding::define(vm);
     errno_classes(vm);
     crate::regexp_stub::define(vm);
     crate::regexp_stub::define_sub(vm);
@@ -1890,6 +1891,11 @@ fn module_const_defined(vm: &mut Vm) {
         };
         vm.forget_const_place(c, name);
         Ok(v)
+    });
+    let module_meta = vm.singleton_class(Value::class(ClassId::MODULE)).expect("Module's singleton class");
+    vm.def(module_meta, "nesting", 0, |vm, _| {
+        let v = vm.caller_nesting().into_iter().map(Value::class).collect();
+        Ok(vm.new_array(v))
     });
     // The names of `c` (and, with `inherit`, of its ancestors but Object, as rb_mod_const_of), in definition order.
     vm.def(ClassId::MODULE, "constants", -1, |vm, a| {

@@ -2,6 +2,7 @@
 #![deny(unsafe_code)]
 
 pub mod array;
+pub mod binding;
 pub mod builtins;
 pub mod code;
 pub mod compile;

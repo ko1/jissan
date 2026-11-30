@@ -448,6 +448,8 @@ pub struct Vm<'p> {
     scratch: Vec<Value>,
     /// The module `Warning`, and whether each of its categories is on (`Warning[]`).
     pub(crate) warning: ClassId,
+    /// `Binding` (binding.rs).
+    pub(crate) binding_class: ClassId,
     pub(crate) warn_cats: [bool; 4],
     pub(crate) out: Box<dyn Write>,
 }
@@ -495,6 +497,7 @@ impl<'p> Vm<'p> {
             special_globals: SPECIAL_GLOBALS.iter().map(|n| intern(n)).chain([crate::compile::errinfo_sym()]).collect(),
             scratch: Vec::new(),
             warning: ClassId::OBJECT,
+            binding_class: ClassId::OBJECT,
             warn_cats: [false; 4],
             out,
         };
@@ -1315,6 +1318,30 @@ impl<'p> Vm<'p> {
 
     /// The source file (`Vm::files`) of the Ruby frame nearest below the builtin running.
     pub(crate) fn caller_file(&self) -> Option<u32> { self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map(|f| self.codes[f.func.0 as usize].file) }
+
+    /// `Kernel#binding`: the self, file and line of the Ruby frame nearest below the builtin running.
+    pub(crate) fn caller_place(&self) -> Option<(Value, u32, u32)> {
+        let f = self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0)?;
+        let code = &self.codes[f.func.0 as usize];
+        Some((self.ec.regs[f.base as usize], code.file, code.lines[(f.pc as usize).saturating_sub(1)]))
+    }
+
+    /// `Module.nesting`: the lexical scopes of the Ruby frame nearest below the builtin running,
+    /// innermost first (not the top level).
+    pub(crate) fn caller_nesting(&self) -> Vec<ClassId> {
+        let mut r = self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(0, |f| f.cref);
+        let mut v = Vec::new();
+        // An `eval` scope (`class_eval { }`) copies the lexical one it runs in: nesting is that one's.
+        while self.eval_scopes.contains_key(&r) {
+            r = self.eval_index.iter().find(|&(_, &e)| e == r).map_or(0, |(&(_, lexical), _)| lexical);
+        }
+        while r != 0 {
+            let (c, outer) = self.crefs[r as usize];
+            v.push(c);
+            r = outer;
+        }
+        v
+    }
 
     pub(crate) fn global(&self, name: Sym) -> Value { self.globals.get(&name).copied().unwrap_or(Value::NIL) }
     pub(crate) fn set_global(&mut self, name: Sym, v: Value) { self.globals.insert(name, v); }
@@ -3137,7 +3164,7 @@ impl<'p> Vm<'p> {
     }
 
     #[inline]
-    fn env_vars(&self, e: Value) -> &[Value] {
+    pub(crate) fn env_vars(&self, e: Value) -> &[Value] {
         match &self.heap.get(e).body {
             Body::Env { vars, .. } => vars,
             _ => unreachable!("not an environment"),

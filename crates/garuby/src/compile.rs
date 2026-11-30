@@ -168,10 +168,11 @@ pub fn compile_unit(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
     }
     let first_func = st.next_func;
     let first_string = st.strings.len() as u32;
-    let mut c = Compiler { pr, file, opt: st.opt, first_func, funcs: Vec::new(), ncaches: st.nsites, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, flip_flop_in_file: false, begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new() };
+    let mut c = Compiler { pr, file, opt: st.opt, first_func, funcs: Vec::new(), ncaches: st.nsites, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, flip_flop_in_file: false, binding_cst: None, begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new() };
     // The prelude has no `redo`: looking for it there would cost every run.
     c.redo_in_file = file != PRELUDE && any_redo(&pr.root);
     c.flip_flop_in_file = file != PRELUDE && any_flip_flop(&pr.root);
+    c.binding_cst = if file == PRELUDE { None } else { pr.constants.iter().position(|b| b == b"binding").map(|i| i as Cst) };
     let Kind::ProgramNode { locals, statements } = &pr.root.kind else { panic!("the root is not a ProgramNode") };
     c.begin_in_file = file != PRELUDE && matches!(&statements.kind, Kind::StatementsNode { body } if body.iter().any(|s| matches!(s.kind, Kind::PreExecutionNode { .. })));
     let main = c.new_func();
@@ -219,6 +220,9 @@ struct Compiler<'a> {
     redo_in_file: bool,
     /// The file has a flip-flop (the prelude has none: looking for it there would cost every run).
     flip_flop_in_file: bool,
+    /// The name `binding`, if the file has it (the prelude does not): a function with a call of
+    /// it keeps all its locals in its environment (binding.rs).
+    binding_cst: Option<Cst>,
     /// The top level has a `BEGIN { }` (the prelude has none).
     begin_in_file: bool,
     /// The receivers and arguments (or constant scope) of the targets of a multiple assignment,
@@ -404,14 +408,26 @@ impl<'a> Compiler<'a> {
         let declares = |c: Cst| params.iter().any(|p| p.name == Some(c) || p.keyword_rest == Some(Some(c)));
         // `super` without arguments in a block reads the method's parameters.
         let zsuper: Vec<Cst> = if scope == Scope::Method && definee == Definee::Unknown { param_names(params) } else { Vec::new() };
+        // `binding` in it (or in a block in it) sees every local, in the order of the scope's table.
+        let binds = !for_body && self.binding_cst.is_some_and(|b| body.is_some_and(|n| has_binding(n, b)));
+        if binds {
+            for &c in locals {
+                if !env.contains_key(&c) {
+                    env.insert(c, env.len() as u32);
+                }
+            }
+        }
         for c in if for_body { Vec::new() } else { captured(params, body, &zsuper) } {
-            if (c == ANON_REST || c == ANON_KWREST) && !declares(c) {
+            // (Only after `binds` can it be there already; a lookup costs every function of the prelude.)
+            if (c == ANON_REST || c == ANON_KWREST) && !declares(c) || binds && env.contains_key(&c) {
                 continue;
             }
             env.insert(c, env.len() as u32);
         }
         for &c in &flip_flops {
-            env.insert(c, env.len() as u32);
+            if !binds || !env.contains_key(&c) {
+                env.insert(c, env.len() as u32);
+            }
         }
         let nenv = (scope == Scope::Block) as u32;
         self.envs.push(env);
@@ -569,6 +585,18 @@ impl<'a> Compiler<'a> {
         cx.b.seal(join);
         cx.b.switch_to(join);
         let kw = cx.b.use_var(var);
+        if p.keyword_rest == Some(None) {
+            let empty = self.send(cx, kw, intern("empty?"), &[], false, false, BlockArg::None);
+            let (ok, bad) = (cx.b.new_block(), cx.b.new_block());
+            cx.b.branch(empty, ok, bad);
+            cx.b.seal(ok);
+            cx.b.seal(bad);
+            cx.b.switch_to(bad);
+            let s = self.string(cx, b"no keywords accepted");
+            self.raise_new(cx, ClassId::ARGUMENT_ERROR, &[s]);
+            cx.b.switch_to(ok);
+            return Ok(());
+        }
         let sym = |this: &Self, cx: &mut Cx, name: Cst| cx.lit(V::symbol(intern(this.name(name))));
         let required: Vec<Value> = p.keywords.iter().filter(|k| k.1.is_none()).map(|k| sym(self, cx, k.0)).collect();
         let required = cx.b.list(&required);
@@ -666,7 +694,9 @@ impl<'a> Compiler<'a> {
                 }
             }
             let keyword_rest = match keyword_rest.as_deref() {
-                None | Some(Node { kind: Kind::NoKeywordsParameterNode, .. }) => None,
+                None => None,
+                // `**nil`: no keywords at all (`keywords`).
+                Some(Node { kind: Kind::NoKeywordsParameterNode, .. }) => Some(None),
                 Some(Node { kind: Kind::KeywordRestParameterNode { name }, .. }) => Some(Some(name.unwrap_or(ANON_KWREST))),
                 Some(Node { kind: Kind::ForwardingParameterNode, .. }) => Some(Some(ANON_KWREST)),
                 Some(r) => return self.unsupported(r, pa::kind_name(&r.kind)),
@@ -704,7 +734,7 @@ impl<'a> Compiler<'a> {
                         out.push(if default.is_some() { format!("{}: ...", self.name(*k)) } else { format!("{}:", self.name(*k)) });
                     }
                     if let Some(r) = p.keyword_rest {
-                        out.push(format!("**{}", name(r)));
+                        out.push(if r.is_none() { "**nil".to_string() } else { format!("**{}", name(r)) });
                     }
                 }
                 ParamKind::Block => out.push(format!("&{}", name(p.name))),
@@ -1881,6 +1911,9 @@ impl<'a> Compiler<'a> {
             }
             return Ok(r);
         }
+        if receiver.is_none() && block == BlockArg::None && args.is_empty() && self.binding_cst.is_some_and(|b| is_binding_call(n, b)) {
+            self.binding_setup(cx);
+        }
         if self.opt && block == BlockArg::None && args.is_empty() {
             if receiver.is_some() && name == "!" {
                 let cache = self.new_cache();
@@ -1895,6 +1928,26 @@ impl<'a> Compiler<'a> {
         let r = self.send_full(cx, recv, intern(name), &args, receiver.is_some(), vcall, block, false, false, fc);
         // `a.x = v` and `a[i] = v` are `v`, whatever the setter returns.
         Ok(if n.flags & pa::CALL_NODE_FLAGS_ATTRIBUTE_WRITE != 0 { *args.last().unwrap_or(&r) } else { r })
+    }
+
+    /// Before a `binding` call: the environment and the names in it for `Kernel#binding` (binding.rs).
+    fn binding_setup(&mut self, cx: &mut Cx<'a>) {
+        let mut levels: Vec<String> = Vec::new();
+        for env in self.envs.iter().rev().filter(|e| !e.is_empty()) {
+            let mut names = vec![String::new(); env.len()];
+            for (&c, &i) in env {
+                if (c as usize) < self.pr.constants.len() {
+                    names[i as usize] = self.name(c).to_string();
+                }
+            }
+            levels.push(names.join(","));
+        }
+        let table = levels.join("\n");
+        let (env_g, names_g) = (intern(crate::binding::ENV_GLOBAL), intern(crate::binding::NAMES_GLOBAL));
+        let env = cx.env;
+        cx.push(Insn::SetGlobal(env_g, env));
+        let names = self.string(cx, table.as_bytes());
+        cx.push(Insn::SetGlobal(names_g, names));
     }
 
     /// A new String of the parts of an interpolation (`"a#{x}"`, `:"a#{x}"`).
@@ -3009,6 +3062,17 @@ fn any_redo(n: &Node) -> bool { matches!(n.kind, Kind::RedoNode) || n.children()
 
 /// `n` has a flip-flop anywhere.
 fn any_flip_flop(n: &Node) -> bool { matches!(n.kind, Kind::FlipFlopNode { .. }) || n.children().into_iter().any(any_flip_flop) }
+
+/// `n` is `binding` without a receiver, arguments or block (`binding`: the name's constant).
+fn is_binding_call(n: &Node, binding: Cst) -> bool { matches!(&n.kind, Kind::CallNode { receiver: None, name, arguments: None, block: None, .. } if *name == binding) }
+
+/// `n` has a call of `binding` in its scope or in a block in it (not in a method or class body in it).
+fn has_binding(n: &Node, binding: Cst) -> bool {
+    match &n.kind {
+        Kind::DefNode { .. } | Kind::ClassNode { .. } | Kind::ModuleNode { .. } | Kind::SingletonClassNode { .. } => false,
+        _ => is_binding_call(n, binding) || n.children().into_iter().any(|c| has_binding(c, binding)),
+    }
+}
 
 /// `n` has a `redo` of its own scope (not in a block, method or class body in it).
 fn has_redo(n: &Node) -> bool {

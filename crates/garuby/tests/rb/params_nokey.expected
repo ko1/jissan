@@ -1,0 +1,27 @@
+[[:req, :a], [:nokey]]
+1
+[1]
+[{x: 1}]
+ArgumentError: no keywords accepted
+ArgumentError: no keywords accepted
+[1]
+[[:nokey]]
+0
+:n
+ArgumentError: no keywords accepted
+ArgumentError: wrong number of arguments (given 1, expected 0)
+[[:opt, :a], [:rest, :r], [:req, :b], [:nokey], [:block, :blk]]
+-2
+[1, [], 2]
+[1, [2, 3], 4]
+ArgumentError: no keywords accepted
+[[:nokey]]
+[[:req, :x], [:nokey]]
+1
+1
+5
+ArgumentError: no keywords accepted
+[[:nokey]]
+:d
+ArgumentError: no keywords accepted
+"#<Method: Object#m(a, **nil)>"
