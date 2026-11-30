@@ -28,7 +28,61 @@ impl Vm<'_> {
     }
 
     /// An Integer or a Float as a double.
-    fn num_of(&self, v: Value) -> Option<f64> { if v.is_fixnum() { Some(v.as_fixnum() as f64) } else { self.float_of(v) } }
+    pub(crate) fn num_of(&self, v: Value) -> Option<f64> { if v.is_fixnum() { Some(v.as_fixnum() as f64) } else { self.float_of(v) } }
+
+    /// `(b..e)` with a Float bound: the other is a number or nil, and no NaN (CRuby's `<=>` check).
+    pub(crate) fn float_range_ok(&self, b: Value, e: Value) -> bool {
+        let n = |v: Value| v == Value::NIL || self.num_of(v).is_some_and(|d| !d.is_nan());
+        (self.float_of(b).is_some() || self.float_of(e).is_some()) && n(b) && n(e)
+    }
+
+    /// The last Integer a Range of Integers up to `e` reaches: `Some(None)` is no limit (nil or
+    /// Infinity), `None` is an `e` that is not an Integer, a Float or nil.
+    pub(crate) fn range_hi(&self, e: Value, excl: bool) -> Option<Option<i64>> {
+        if e == Value::NIL {
+            return Some(None);
+        }
+        if e.is_fixnum() {
+            return Some(Some(e.as_fixnum() - excl as i64));
+        }
+        let f = self.float_of(e)?;
+        Some(if f == f64::INFINITY {
+            None
+        } else if f.is_nan() || f == f64::NEG_INFINITY {
+            Some(i64::MIN / 2)
+        } else {
+            let fl = f.floor();
+            Some((fl as i64).saturating_sub((excl && fl == f) as i64))
+        })
+    }
+}
+
+/// The number of steps of a Float `Range#step` (CRuby's ruby_float_step_size).
+pub(crate) fn float_step_size(beg: f64, end: f64, unit: f64, excl: bool) -> f64 {
+    let n = (end - beg) / unit;
+    let err = ((beg.abs() + end.abs() + (end - beg).abs()) / unit.abs() * f64::EPSILON).min(0.5);
+    if unit == 0.0 {
+        return f64::INFINITY;
+    }
+    if end.is_infinite() {
+        return if unit > 0.0 { if end > 0.0 { f64::INFINITY } else { 0.0 } } else if end < 0.0 { f64::INFINITY } else { 0.0 };
+    }
+    if excl {
+        if n <= 0.0 {
+            return 0.0;
+        }
+        let k = if n < 1.0 { 0.0 } else { (n - err).floor() };
+        let d = (k + 1.0) * unit + beg;
+        let k = if beg < end && d < end || beg > end && d > end { k + 1.0 } else { k };
+        k + 1.0
+    } else {
+        if n < 0.0 {
+            return 0.0;
+        }
+        let k = (n + err).floor();
+        let d = (k + 1.0) * unit + beg;
+        (if beg < end && d <= end || beg > end && d >= end { k + 1.0 } else { k }) + 1.0
+    }
 }
 
 /// Float#to_s: the shortest digits that read back the same, as CRuby's flo_to_s lays them out.
