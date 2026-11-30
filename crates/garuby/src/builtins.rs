@@ -70,6 +70,21 @@ fn kernel(vm: &mut Vm) {
     vm.def_private(kernel, "block_given?", 0, |vm, _| Ok(Value::bool(vm.caller_block_given())));
     // Enumerable#minmax_by's pairing over the elements and their block values (CRuby's minmax_by_i).
     vm.def_private(kernel, "__minmax_by", 2, minmax_by);
+    // Implicit conversions for the Ruby-written builtins (CRuby's NUM2LONG / rb_convert_type).
+    // `__conv(x, kind)`: kind 0..3 = x as an Integer with the size check of Enumerable#take / drop / each_slice / each_cons; 4 = x as a Hash.
+    // One method: every Kernel method costs startup instructions.
+    vm.def_private(kernel, "__conv", 2, |vm, a| {
+        let kind = vm.arg(&a, 1).as_fixnum() as usize;
+        if kind == 4 {
+            return implicit(vm, &a, "to_hash", "Hash");
+        }
+        let n = implicit(vm, &a, "to_int", "Integer")?;
+        let (min, msg) = [(0, "attempt to take negative size"), (0, "attempt to drop negative size"), (1, "invalid slice size"), (1, "invalid size")][kind & 3];
+        if n.as_fixnum() < min {
+            return err(ClassId::ARGUMENT_ERROR, msg);
+        }
+        Ok(n)
+    });
     vm.def_private(kernel, "iterator?", 0, |vm, a| {
         vm.warn_deprecated("iterator? is deprecated; use block_given? instead".into(), a.top())?;
         Ok(Value::bool(vm.caller_block_given()))
@@ -910,6 +925,14 @@ fn integer(vm: &mut Vm) {
         }
         Ok(vm.new_string(radix(n, base.as_fixnum() as u32).into_bytes()))
     };
+    // The one-byte form only (no encoding argument; strings carry no encoding yet).
+    vm.def(int, "chr", 0, |vm, a| {
+        let r = vm.recv(&a);
+        match u8::try_from(if r.is_fixnum() { r.as_fixnum() } else { -1 }) {
+            Ok(b) => Ok(vm.new_string(vec![b])),
+            Err(_) => err(ClassId::RANGE_ERROR, format!("{} out of char range", if r.is_fixnum() { r.as_fixnum().to_string() } else { "bignum".into() })),
+        }
+    });
     vm.def(int, "to_s", -1, to_s);
     vm.def(int, "inspect", 0, to_s);
     vm.def(int, "times", 0, |vm, a| {
@@ -2489,6 +2512,28 @@ fn key_cmp(vm: &mut Vm, a: &Args, i: usize, j: usize) -> Result<i64> {
 }
 
 /// `__minmax_by(xs, ks)`: [min, max] of `xs` by `ks`, in CRuby's pair order (an equal pair gives its earlier element for both).
+/// `x` itself if it is already an Integer / Hash, else its `to_int` / `to_hash` (TypeError if it has none or gives another class).
+fn implicit(vm: &mut Vm, a: &Args, name: &str, target: &str) -> Result {
+    let x = vm.arg(a, 0);
+    if (target == "Integer" && x.is_fixnum()) || (target == "Hash" && vm.hash(x).is_some()) {
+        return Ok(x);
+    }
+    if target == "Integer" {
+        if let Some(v) = vm.float_of(x).filter(|f| f.abs() < 1e15).and_then(|f| Value::fixnum(f as i64)) {
+            return Ok(v);
+        }
+    }
+    let from = operand_name(vm, x);
+    let Some(m) = vm.lookup(vm.class_of(x), intern(name)) else {
+        return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {from} into {target}"));
+    };
+    let r = vm.call(m, x, &[], NO_BLOCK, a.top())?;
+    if (target == "Integer" && r.is_fixnum()) || (target == "Hash" && vm.hash(r).is_some()) {
+        return Ok(r);
+    }
+    err(ClassId::TYPE_ERROR, format!("can't convert {from} into {target} ({from}#{name} gives {})", operand_name(vm, r)))
+}
+
 fn minmax_by(vm: &mut Vm, a: Args) -> Result {
     let n = vm.array(vm.arg(&a, 0)).unwrap().len();
     // Indices only: the arrays are arguments (roots), re-read after every call.

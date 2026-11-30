@@ -125,32 +125,15 @@ module Enumerable
   end
 
   def inject(*args)
-    if args.size == 2
-      acc = args[0]
-      op = args[1]
-      each { |x| acc = acc.send(op, x) }
-      return acc
-    end
-    if args.size == 1 && !block_given?
-      op = args[0]
-      first = true
-      acc = nil
-      each do |x|
-        if first
-          acc = x
-          first = false
-        else
-          acc = acc.send(op, x)
-        end
-      end
-      return acc
-    end
+    op = args.pop if args.size == 2 || !block_given?
     first = args.empty?
     acc = args[0]
     each do |x|
       if first
         acc = x
         first = false
+      elsif op
+        acc = acc.send(op, x)
       else
         acc = yield(acc, x)
       end
@@ -158,12 +141,8 @@ module Enumerable
     acc
   end
 
-  def reduce(*args)
-    if block_given?
-      inject(*args) { |acc, x| yield(acc, x) }
-    else
-      inject(*args)
-    end
+  def reduce(*args, &b)
+    inject(*args, &b)
   end
 
   def sum(init = 0)
@@ -218,18 +197,9 @@ module Enumerable
   end
 
   def find_index(*args)
-    i = 0
-    if args.size == 1
-      each do |x|
-        return i if x == args[0]
-        i += 1
-      end
-    else
-      each do |x|
-        return i if yield(x)
-        i += 1
-      end
-    end
+    return __enum(:find_index, nil) if args.empty? && !block_given?
+    i = -1
+    each { |x| return i if (i += 1) && (args.empty? ? yield(x) : x == args[0]) }
     nil
   end
 
@@ -285,7 +255,7 @@ module Enumerable
 
   def take(n)
     a = []
-    return a if n <= 0
+    return a if (n = __conv(n, 0)) == 0
     each do |x|
       a << x
       return a if a.size == n
@@ -304,11 +274,8 @@ module Enumerable
 
   def drop(n)
     a = []
-    i = 0
-    each do |x|
-      a << x if i >= n
-      i += 1
-    end
+    n = __conv(n, 1)
+    each { |x| a << x if (n -= 1) < 0 }
     a
   end
 
@@ -425,6 +392,7 @@ module Enumerable
   end
 
   def each_slice(n)
+    n = __conv(n, 2)
     return __enum(:each_slice, ->(k) { __slices(k) }, n) unless block_given?
     slice = []
     each do |x|
@@ -439,6 +407,7 @@ module Enumerable
   end
 
   def each_cons(n)
+    n = __conv(n, 3)
     return __enum(:each_cons, ->(k) { __conses(k) }, n) unless block_given?
     window = []
     each do |x|
@@ -531,7 +500,7 @@ class Hash
 
   def update(*others)
     others.each do |other|
-      other.each do |k, v|
+      __conv(other, 4).each do |k, v|
         if block_given? && key?(k)
           self[k] = yield(k, self[k], v)
         else
