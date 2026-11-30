@@ -252,6 +252,7 @@
 
 ## GC（docs/gc.md）
 
+- **STRESS で新しく timeout する 2 本** `[P2][S]`（lead 2026-12-01、master 1315658、rubyharness e5f029c 前後）: `cov_enum114_1130.rb`（通常は 15 秒以内に終わり 2944 行を出す。STRESS では 120 秒を超える。STRESS の PASS が通常より 2062 行少ないのは主にこれと推定、未確認）と `gc_remset_overflow_1030.rb`（通常は 3 行で exit 0）。どちらも 11-29 以降に rubyharness に足されたファイル。遅いだけか、止まっているかは未確認。既知の 2 本（fiber_pool_reuse_1122・fiber_suspended_weak_1120）は前からのもの
 - **builtin の rooting は目で確かめている** `[P2][L]`: 通らない経路の漏れが残りうる。
   割り当て・呼び出しをまたいでヒープ値を Rust の
   変数に持たない。`GARUBY_GC_STRESS=1` と GC 回数の照合で、テストが通る経路だけは検査される。
@@ -274,6 +275,7 @@
 
 ## 計測
 
+- **Optcarrot が 11-30 の版より約 5 % 遅い** `[P3][M]`（lead 2026-12-01、sp4）: master 1315658 は 15.52 fps（15.45–15.63）、8ae61c8 は 16.30（16.12–16.35）、範囲は重ならない。fib / tak / loop / gcd は変わらない。間のマージは syn-1〜4・frange-1・fix-1〜4 の 9 本。原因は未調査（`~/ruby/src/trials/2026-12-01-garuby-sp4-perf/`）。性能の作業は user 2026-11-30「今は性能よりも互換性拡充」で後回し
 - **ベンチを増やす** `[P3][M]`: fib / tak / loop / gcd の 4 本は全部 Fixnum と呼び出しだけ。
   いまは fib / tak / loop / gcd の 4 本で、全部 Fixnum と呼び出し。
   例外を実際に投げるもの、クラスとメソッド探索が効くもの、ブロック（`times` の中で捕捉変数を
