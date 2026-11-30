@@ -1315,9 +1315,9 @@ fn range(vm: &mut Vm) {
                 return err(ClassId::ARGUMENT_ERROR, "negative array size (or size too big)");
             }
             let (b, e, excl) = range_parts(vm, vm.recv(&a));
-            if b.is_fixnum() && (e.is_fixnum() || e == Value::NIL) {
+            if let (true, Some(hi)) = (b.is_fixnum(), vm.range_hi(e, excl)) {
                 // only the first n: a huge range must not be materialized
-                let hi = if e == Value::NIL { i64::MAX } else { e.as_fixnum() - excl as i64 };
+                let hi = hi.unwrap_or(i64::MAX);
                 let cnt = hi.saturating_sub(b.as_fixnum()).saturating_add(1).clamp(0, n);
                 if cnt >= MAX_ALLOC_ELEMS {
                     return err(ClassId::ARGUMENT_ERROR, "array size too big");
@@ -1368,12 +1368,13 @@ fn range(vm: &mut Vm) {
     vm.def(class, "each", 0, |vm, a| {
         if a.blk == NO_BLOCK { return sized_enumerator(vm, &a, "each"); }
         let (b, e, excl) = range_parts(vm, vm.recv(&a));
-        if !b.is_fixnum() || !(e.is_fixnum() || e == Value::NIL) {
+        let hi = vm.range_hi(e, excl).filter(|_| b.is_fixnum());
+        let Some(hi) = hi else {
             return err(ClassId::TYPE_ERROR, format!("can't iterate from {}", class_label(vm, b)));
-        }
+        };
         let mut i = b.as_fixnum();
         loop {
-            if e != Value::NIL && (i > e.as_fixnum() || (excl && i == e.as_fixnum())) {
+            if hi.is_some_and(|h| i > h) {
                 break;
             }
             vm.yield_block(&a, &[Value::fixnum(i).unwrap()])?;
@@ -1414,7 +1415,33 @@ fn range(vm: &mut Vm) {
                 err(ClassId::TYPE_ERROR, "nil can't be coerced into Integer")
             };
         }
-        let step = int(vm, vm.arg(&a, 0))?;
+        let st = vm.arg(&a, 0);
+        let fl = |v: Value| vm.float_of(v).is_some();
+        if fl(b) || fl(e) || fl(st) {
+            // Float stepping (ruby_float_step): the values are Floats
+            let (Some(bf), Some(sf)) = (vm.num_of(b), vm.num_of(st)) else { return err(ClassId::TYPE_ERROR, "step: not a number (not implemented)") };
+            let ef = if e == Value::NIL { if sf < 0.0 { f64::NEG_INFINITY } else { f64::INFINITY } } else {
+                let Some(x) = vm.num_of(e) else { return err(ClassId::TYPE_ERROR, "step: not a number (not implemented)") };
+                x
+            };
+            if sf == 0.0 {
+                return err(ClassId::ARGUMENT_ERROR, "step can't be 0");
+            }
+            if a.blk == NO_BLOCK { return crate::builtins::enumerator(vm, &a, "step", Value::NIL); }
+            let n = crate::float::float_step_size(bf, ef, sf, excl);
+            let mut k = 0.0;
+            while k < n {
+                let mut d = k * sf + bf;
+                if if sf >= 0.0 { ef < d } else { d < ef } {
+                    d = ef;
+                }
+                let x = vm.new_float(d);
+                vm.yield_block(&a, &[x])?;
+                k += 1.0;
+            }
+            return Ok(vm.recv(&a));
+        }
+        let step = int(vm, st)?;
         if step == 0 {
             return err(ClassId::ARGUMENT_ERROR, "step can't be 0");
         }
@@ -1444,13 +1471,11 @@ fn range(vm: &mut Vm) {
     let size: Builtin = |vm, a| {
         let (b, e, excl) = range_parts(vm, vm.recv(&a));
         if b.is_fixnum() {
-            if e.is_fixnum() {
-                return Ok(Value::fixnum((e.as_fixnum() - b.as_fixnum() + 1 - excl as i64).max(0)).unwrap());
-            }
-            if e == Value::NIL {
-                return Ok(vm.new_float(f64::INFINITY));
-            }
-            return Ok(Value::NIL);
+            return match vm.range_hi(e, excl) {
+                Some(None) => Ok(vm.new_float(f64::INFINITY)),
+                Some(Some(h)) => Ok(Value::fixnum(h.saturating_sub(b.as_fixnum()).saturating_add(1).max(0)).unwrap()),
+                None => Ok(Value::NIL),
+            };
         }
         if b == Value::NIL || vm.float_of(b).is_some() {
             return err(ClassId::TYPE_ERROR, format!("can't iterate from {}", class_label(vm, b)));

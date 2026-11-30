@@ -3138,10 +3138,12 @@ impl<'p> Vm<'p> {
     /// The elements of a Range of Integers.
     pub(crate) fn range_to_vec(&self, r: Value) -> Result<Vec<Value>> {
         let Some(Body::Range(b, e, excl)) = self.heap_body(r) else { unreachable!() };
-        if !b.is_fixnum() || !e.is_fixnum() {
-            return err(ClassId::TYPE_ERROR, "can't iterate a Range of something other than Integers (not implemented)");
-        }
-        let end = e.as_fixnum() - *excl as i64;
+        let hi = self.range_hi(*e, *excl).filter(|_| b.is_fixnum() && *e != Value::NIL);
+        let Some(end) = hi else {
+            let cls = self.class_name(self.real_class(self.class_of(*b)));
+            return err(ClassId::TYPE_ERROR, format!("can't iterate from {cls}"));
+        };
+        let Some(end) = end else { return err(ClassId::RANGE_ERROR, "cannot convert endless range to an array") };
         if end.saturating_sub(b.as_fixnum()) >= crate::array::MAX_ALLOC_ELEMS {
             return err(ClassId::ARGUMENT_ERROR, "array size too big");
         }
@@ -3149,7 +3151,9 @@ impl<'p> Vm<'p> {
     }
 
     /// A Range of objects: both must be of one class (that has `<=>`, which is not checked).
-    fn object_ranges_ok(&self, b: Value, e: Value) -> bool { b.is_object() && e.is_object() && self.class_of(b) == self.class_of(e) }
+    fn object_ranges_ok(&self, b: Value, e: Value) -> bool {
+        self.float_range_ok(b, e) || b.is_object() && e.is_object() && self.class_of(b) == self.class_of(e)
+    }
 
     /// `#<Foo>`: what Kernel#to_s gives.
     pub(crate) fn any_to_s(&self, v: Value) -> String { format!("#<{}>", self.class_name(self.real_class(self.class_of(v)))) }
