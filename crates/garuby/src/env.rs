@@ -1,6 +1,6 @@
 //! `ENV`: a plain Object whose methods are Ruby (env.rb), loaded at the first call.  Only two stubs
 //! exist at start.  The table is a copy of the process environment taken then; `ENV[]=` does not
-//! change the process's own environment (std's `set_var` is unsafe; garuby starts no child process).
+//! change the process's own environment (std's `set_var` needs an escape hatch from the language's checks; garuby starts no child process).
 
 use crate::insn::intern;
 use crate::heap::{Body, Object};
