@@ -1,0 +1,10 @@
+:whoami
+:outer
+nil
+:foo
+:foo
+:baz
+:cm
+nil
+[[:deep]]
+true

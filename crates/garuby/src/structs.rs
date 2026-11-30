@@ -111,6 +111,19 @@ fn lazy_stub(vm: &mut Vm, a: Args) -> Result {
     vm.send_kw(recv, intern("lazy"), &[], a.blk, a.kw, a.top())
 }
 
+/// `Kernel#catch` / `throw`: catch.rb (which replaces these stubs) is loaded at the first call.
+pub fn define_catch(vm: &mut Vm) {
+    vm.def_private(ClassId::KERNEL, "catch", -1, |vm, a| catch_stub(vm, a, "catch"));
+    vm.def_private(ClassId::KERNEL, "throw", -1, |vm, a| catch_stub(vm, a, "throw"));
+}
+
+fn catch_stub(vm: &mut Vm, a: Args, name: &str) -> Result {
+    crate::require::load_source(vm, "<internal:catch>", include_bytes!("catch.rb"), a.top())?;
+    let recv = vm.recv(&a);
+    let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+    vm.send_kw(recv, intern(name), &args, a.blk, a.kw, a.top())
+}
+
 /// `Enumerator::Yielder`: like Set, only the class and a `new` stub that loads yielder.rb (which removes the stub) exist at start.
 pub fn define_yielder(vm: &mut Vm) {
     let e = vm.new_class(ClassId::OBJECT, intern("Enumerator"), Some(ClassId::OBJECT), false);
