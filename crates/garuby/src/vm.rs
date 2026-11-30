@@ -2915,7 +2915,7 @@ impl<'p> Vm<'p> {
                     None if x == Value::NIL => Vec::new(),
                     None => match &self.heap_body(x) {
                         Some(Body::Range(..)) => self.range_to_a(x)?,
-                        _ => vec![x],
+                        _ => self.splat_to_a(x, top)?,
                     },
                 };
                 (d, self.new_array(elems))
@@ -2973,6 +2973,28 @@ impl<'p> Vm<'p> {
         match self.check_array_type(self.ec.regs[r], top)? {
             Some(a) => Ok(a),
             None => Ok(self.new_array(vec![self.ec.regs[r]])),
+        }
+    }
+
+    /// `*x` of something that is not an Array or nil: its `to_a` if it has one (CRuby's
+    /// rb_check_to_array), else `[x]`.  A GC point; `x` is rooted by the caller's register.
+    #[cold]
+    #[inline(never)]
+    fn splat_to_a(&mut self, x: Value, top: usize) -> Result<Vec<Value>> {
+        let Some(m) = self.lookup(self.class_of(x), intern("to_a")) else { return Ok(vec![x]) };
+        let c = self.class_name(self.real_class(self.class_of(x))).to_string();
+        let r = self.push_root(x);
+        let a = self.call(m, x, &[], NO_BLOCK, top);
+        let x = self.root(r);
+        self.pop_root();
+        let a = a?;
+        match a {
+            _ if self.array(a).is_some() => Ok(self.array(a).unwrap().clone()),
+            _ if a == Value::NIL => Ok(vec![x]),
+            _ => {
+                let g = crate::builtins::operand_name(self, a);
+                err(ClassId::TYPE_ERROR, format!("can't convert {c} into Array ({c}#to_a gives {g})"))
+            }
         }
     }
 
