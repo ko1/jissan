@@ -161,6 +161,7 @@ pub(crate) fn parameter_list(sig: &str) -> Vec<(&'static str, String)> {
         match p {
             "..." => out.extend([("rest", "*".to_string()), ("keyrest", "**".into()), ("block", "&".into())]),
             "\u{1}" => out.push(("req", String::new())),
+            "**nil" => out.push(("nokey", String::new())),
             _ if p.starts_with("**") => out.push(("keyrest", if p == "**" { "**".into() } else { p[2..].to_string() })),
             _ if p.starts_with('*') => out.push(("rest", if p == "*" { "*".into() } else { p[1..].to_string() })),
             _ if p.starts_with('&') => out.push(("block", if p == "&" { "&".into() } else { p[1..].to_string() })),

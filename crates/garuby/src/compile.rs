@@ -418,13 +418,14 @@ impl<'a> Compiler<'a> {
             }
         }
         for c in if for_body { Vec::new() } else { captured(params, body, &zsuper) } {
-            if (c == ANON_REST || c == ANON_KWREST) && !declares(c) || env.contains_key(&c) {
+            // (Only after `binds` can it be there already; a lookup costs every function of the prelude.)
+            if (c == ANON_REST || c == ANON_KWREST) && !declares(c) || binds && env.contains_key(&c) {
                 continue;
             }
             env.insert(c, env.len() as u32);
         }
         for &c in &flip_flops {
-            if !env.contains_key(&c) {
+            if !binds || !env.contains_key(&c) {
                 env.insert(c, env.len() as u32);
             }
         }
@@ -584,6 +585,18 @@ impl<'a> Compiler<'a> {
         cx.b.seal(join);
         cx.b.switch_to(join);
         let kw = cx.b.use_var(var);
+        if p.keyword_rest == Some(None) {
+            let empty = self.send(cx, kw, intern("empty?"), &[], false, false, BlockArg::None);
+            let (ok, bad) = (cx.b.new_block(), cx.b.new_block());
+            cx.b.branch(empty, ok, bad);
+            cx.b.seal(ok);
+            cx.b.seal(bad);
+            cx.b.switch_to(bad);
+            let s = self.string(cx, b"no keywords accepted");
+            self.raise_new(cx, ClassId::ARGUMENT_ERROR, &[s]);
+            cx.b.switch_to(ok);
+            return Ok(());
+        }
         let sym = |this: &Self, cx: &mut Cx, name: Cst| cx.lit(V::symbol(intern(this.name(name))));
         let required: Vec<Value> = p.keywords.iter().filter(|k| k.1.is_none()).map(|k| sym(self, cx, k.0)).collect();
         let required = cx.b.list(&required);
@@ -681,7 +694,9 @@ impl<'a> Compiler<'a> {
                 }
             }
             let keyword_rest = match keyword_rest.as_deref() {
-                None | Some(Node { kind: Kind::NoKeywordsParameterNode, .. }) => None,
+                None => None,
+                // `**nil`: no keywords at all (`keywords`).
+                Some(Node { kind: Kind::NoKeywordsParameterNode, .. }) => Some(None),
                 Some(Node { kind: Kind::KeywordRestParameterNode { name }, .. }) => Some(Some(name.unwrap_or(ANON_KWREST))),
                 Some(Node { kind: Kind::ForwardingParameterNode, .. }) => Some(Some(ANON_KWREST)),
                 Some(r) => return self.unsupported(r, pa::kind_name(&r.kind)),
@@ -719,7 +734,7 @@ impl<'a> Compiler<'a> {
                         out.push(if default.is_some() { format!("{}: ...", self.name(*k)) } else { format!("{}:", self.name(*k)) });
                     }
                     if let Some(r) = p.keyword_rest {
-                        out.push(format!("**{}", name(r)));
+                        out.push(if r.is_none() { "**nil".to_string() } else { format!("**{}", name(r)) });
                     }
                 }
                 ParamKind::Block => out.push(format!("&{}", name(p.name))),

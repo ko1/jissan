@@ -13,7 +13,9 @@ pub(crate) fn arity(vm: &Vm, func: FuncId, lambda: bool) -> i64 {
     let kw_required = vm.infos[func.0 as usize].kw_required;
     let positional = code.nparams - code.kw as u32 - code.block_param as u32;
     let min = code.nrequired + kw_required as u32;
-    let max = (!code.rest).then_some(positional + code.kw as u32);
+    // `**nil` has a hidden Hash parameter that is no argument.
+    let nokey = code.kw && vm.sigs.get(&func.0).is_some_and(|s| s.0.ends_with("**nil") || s.0.contains("**nil, "));
+    let max = (!code.rest).then_some(positional + (code.kw && !nokey) as u32);
     let fixed = if lambda { max == Some(min) } else { max.is_some() };
     let n = min as i64;
     if fixed { n } else { -(n + 1) }
