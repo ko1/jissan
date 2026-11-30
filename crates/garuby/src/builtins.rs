@@ -2138,7 +2138,7 @@ fn warn_category(vm: &Vm, c: Value) -> Result<usize> {
 }
 
 /// The number of positional arguments; the keyword arguments (the last one) must be in `known`.
-fn keyword_args(vm: &Vm, a: &Args, known: &[&str]) -> Result<usize> {
+pub(crate) fn keyword_args(vm: &Vm, a: &Args, known: &[&str]) -> Result<usize> {
     if !a.kw || a.argc == 0 {
         return Ok(a.argc);
     }
@@ -2152,7 +2152,7 @@ fn keyword_args(vm: &Vm, a: &Args, known: &[&str]) -> Result<usize> {
 }
 
 /// The keyword argument `name` (nil if not given), read from the argument registers.
-fn keyword_arg(vm: &Vm, a: &Args, name: &str) -> Value {
+pub(crate) fn keyword_arg(vm: &Vm, a: &Args, name: &str) -> Value {
     if !a.kw || a.argc == 0 {
         return Value::NIL;
     }
