@@ -165,10 +165,12 @@ pub fn compile_unit(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
     }
     let first_func = st.next_func;
     let first_string = st.strings.len() as u32;
-    let mut c = Compiler { pr, file, opt: st.opt, first_func, funcs: Vec::new(), ncaches: st.nsites, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new() };
+    let mut c = Compiler { pr, file, opt: st.opt, first_func, funcs: Vec::new(), ncaches: st.nsites, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, flip_flop_in_file: false, begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new() };
     // The prelude has no `redo`: looking for it there would cost every run.
     c.redo_in_file = file != PRELUDE && any_redo(&pr.root);
+    c.flip_flop_in_file = file != PRELUDE && any_flip_flop(&pr.root);
     let Kind::ProgramNode { locals, statements } = &pr.root.kind else { panic!("the root is not a ProgramNode") };
+    c.begin_in_file = file != PRELUDE && matches!(&statements.kind, Kind::StatementsNode { body } if body.iter().any(|s| matches!(s.kind, Kind::PreExecutionNode { .. })));
     let main = c.new_func();
     let r = c.function(label, Scope::Method, 0, Definee::Object, &[], locals, Some(statements), false);
     st.strings = std::mem::take(&mut c.strings);
@@ -212,6 +214,10 @@ struct Compiler<'a> {
     method_params: Vec<Vec<Param<'a>>>,
     /// The file has a `redo` (a block's body gets a start to go back to only then).
     redo_in_file: bool,
+    /// The file has a flip-flop (the prelude has none: looking for it there would cost every run).
+    flip_flop_in_file: bool,
+    /// The top level has a `BEGIN { }` (the prelude has none).
+    begin_in_file: bool,
     /// The receivers and arguments (or constant scope) of the targets of a multiple assignment,
     /// by node id: CRuby evaluates them before the value, left to right.
     pre_targets: HashMap<u32, (Value, Vec<Value>)>,
@@ -383,9 +389,14 @@ impl<'a> Compiler<'a> {
         let outer = if scope == Scope::Method { (std::mem::take(&mut self.envs), std::mem::take(&mut self.for_envs)) } else { Default::default() };
         let mut env = HashMap::new();
         // The state of each flip-flop of a method (a block's too) lives in the method's environment.
-        let flip_flops = if scope == Scope::Method { flip_flops(body) } else { Vec::new() };
-        let locals: Vec<Cst> = locals.iter().copied().chain(flip_flops.iter().copied()).collect();
-        let locals = &locals[..];
+        let flip_flops = if scope == Scope::Method && self.flip_flop_in_file { flip_flops(body) } else { Vec::new() };
+        let with_flip_flops: Vec<Cst>;
+        let locals = if flip_flops.is_empty() {
+            locals
+        } else {
+            with_flip_flops = locals.iter().copied().chain(flip_flops.iter().copied()).collect();
+            &with_flip_flops[..]
+        };
         // A hidden local of the anonymous `*` / `**` only in the function that has the parameter.
         let declares = |c: Cst| params.iter().any(|p| p.name == Some(c) || p.keyword_rest == Some(Some(c)));
         // `super` without arguments in a block reads the method's parameters.
@@ -1211,7 +1222,7 @@ impl<'a> Compiler<'a> {
                 let mut v = None;
                 // `BEGIN { }` (only at the top level) runs before everything else.
                 let is_begin = |s: &Node| matches!(s.kind, Kind::PreExecutionNode { .. });
-                if body.iter().any(is_begin) {
+                if self.begin_in_file && body.iter().any(is_begin) {
                     for s in body.iter().filter(|s| is_begin(s)) {
                         let Kind::PreExecutionNode { statements } = &s.kind else { unreachable!() };
                         self.opt(cx, statements.as_deref())?;
@@ -2985,6 +2996,9 @@ fn param_names(params: &[Param]) -> Vec<Cst> {
 
 /// `n` has a `redo` anywhere.
 fn any_redo(n: &Node) -> bool { matches!(n.kind, Kind::RedoNode) || n.children().into_iter().any(any_redo) }
+
+/// `n` has a flip-flop anywhere.
+fn any_flip_flop(n: &Node) -> bool { matches!(n.kind, Kind::FlipFlopNode { .. }) || n.children().into_iter().any(any_flip_flop) }
 
 /// `n` has a `redo` of its own scope (not in a block, method or class body in it).
 fn has_redo(n: &Node) -> bool {
