@@ -4,6 +4,7 @@
 
 ## user 依頼
 
+- [x] （syn-1（2026-11-30）の残り の一部、merge 7c44cb4）`rescue => @iv / $g / Const / a.b / a[i]`（`assign_target` を使う、481cd58）、フリップフロップ（隠しローカルが method の環境にあり、ブロックから共有、19cac7b）、`BEGIN { }`（トップレベルで先に実行、a910dd3）。
 - [x] （syn-2 の残り の cov_fn99_1130、syn-3 2026-11-30）パラメータの既定値（`def f(a: (b = 3; ->{ b }))`・`def f(a = (b = 1; [1].map { b }))`）の中のブロックが捕まえる変数が、環境に入らず compile.rs の `var_in` で panic。`captured` が既定値も見る。テスト `tests/rb/param_default_blocks.rb`。
 - [x] （syn-3 2026-11-30）t/hand の panic `fix3_aseq_big_1129.rb`: `Range#size` / `count` の結果が Fixnum を超えると `unwrap` で panic → NotImplementedError（Bignum が無い）。テスト `tests/rb/range_size_bignum.rb`。
 - [x] （struct-1 の残り の一部、syn-2 2026-11-30）`a, b = *obj`・`[*obj]`・`f(*obj)`・`case/when *obj` が Array でないものの `to_a` を呼ぶ（nil を返せば `[obj]`、Array 以外は TypeError「can't convert X into Array (X#to_a gives Y)」）。vm.rs の `splat_to_a`、テスト `tests/rb/splat_to_a.rb`。
