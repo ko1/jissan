@@ -391,6 +391,22 @@ fn array(vm: &mut Vm) {
         }
         Ok(find(vm, &a)?.map_or(Value::NIL, |i| Value::fixnum(i as i64).unwrap()))
     });
+    // rindex(obj) / rindex { } (no `offset:` yet); the receiver may shrink in a block or ==.
+    vm.def(class, "rindex", -1, |vm, a| {
+        if a.argc == 0 {
+            need_block(&a, "rindex")?;
+        }
+        let mut i = len(vm, vm.recv(&a));
+        while i > 0 {
+            i -= 1;
+            let Some(&x) = vm.array(vm.recv(&a)).unwrap().get(i) else { i = len(vm, vm.recv(&a)); continue };
+            let hit = if a.argc == 0 { vm.yield_block(&a, &[x])?.truthy() } else { equal(vm, x, vm.arg(&a, 0), a.top())? };
+            if hit {
+                return Ok(Value::fixnum(i as i64).unwrap());
+            }
+        }
+        Ok(Value::NIL)
+    });
     vm.def(class, "delete", 1, |vm, a| {
         let x = vm.arg(&a, 0);
         let before = len(vm, vm.recv(&a));

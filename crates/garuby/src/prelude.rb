@@ -89,6 +89,10 @@ module Enumerable
 
   def filter(&b) = b ? select(&b) : __enum(:filter, :size)
 
+  def grep(pat, &b) = (r = select { |x| pat === x }; b ? r.map(&b) : r)
+
+  def grep_v(pat, &b) = (r = reject { |x| pat === x }; b ? r.map(&b) : r)
+
   def reject
     return __enum(:reject, :size) unless block_given?
     a = []
