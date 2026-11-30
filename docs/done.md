@@ -4,6 +4,8 @@
 
 ## user 依頼
 
+- [x] （syn-2 の残り の cov_fn99_1130、syn-3 2026-11-30）パラメータの既定値（`def f(a: (b = 3; ->{ b }))`・`def f(a = (b = 1; [1].map { b }))`）の中のブロックが捕まえる変数が、環境に入らず compile.rs の `var_in` で panic。`captured` が既定値も見る。テスト `tests/rb/param_default_blocks.rb`。
+- [x] （syn-3 2026-11-30）t/hand の panic `fix3_aseq_big_1129.rb`: `Range#size` / `count` の結果が Fixnum を超えると `unwrap` で panic → NotImplementedError（Bignum が無い）。テスト `tests/rb/range_size_bignum.rb`。
 - [x] （struct-1 の残り の一部、syn-2 2026-11-30）`a, b = *obj`・`[*obj]`・`f(*obj)`・`case/when *obj` が Array でないものの `to_a` を呼ぶ（nil を返せば `[obj]`、Array 以外は TypeError「can't convert X into Array (X#to_a gives Y)」）。vm.rs の `splat_to_a`、テスト `tests/rb/splat_to_a.rb`。
 - [x] （refl-1 の残り の一部、syn-2 2026-11-30）`Proc#parameters`（`lambda:` 付き）と、`define_method` のブロックの `Method#parameters`。コンパイラが prelude 以外のブロックの signature を `sigs` に持つ。テスト `tests/rb/proc_parameters.rb`。
 - [x] **user 依頼（2026-11-30 10:5x JST）**「性能評価を sp4 で出来る範囲でやってくれる？」: lead が sp4 で 01:53–02:00 UTC に測った（`~/ruby/src/trials/2026-11-30-garuby-sp4-perf/README.md`）。garuby 8ae61c8・11-28 の版・11-26 の版・CRuby の interp / YJIT / ZJIT、micro 5 本 × 10 回と Optcarrot `-f 180` × 5 回。結果は todo の「fib / tak が 11-26 の版より遅い」の項。

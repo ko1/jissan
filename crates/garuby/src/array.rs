@@ -1473,7 +1473,7 @@ fn range(vm: &mut Vm) {
         if b.is_fixnum() {
             return match vm.range_hi(e, excl) {
                 Some(None) => Ok(vm.new_float(f64::INFINITY)),
-                Some(Some(h)) => Ok(Value::fixnum(h.saturating_sub(b.as_fixnum()).saturating_add(1).max(0)).unwrap()),
+                Some(Some(h)) => Value::fixnum(h.saturating_sub(b.as_fixnum()).saturating_add(1).max(0)).ok_or(()).or_else(|()| err(ClassId::NOT_IMPLEMENTED_ERROR, "Bignum is not implemented")),
                 None => Ok(Value::NIL),
             };
         }
@@ -1500,7 +1500,7 @@ fn range(vm: &mut Vm) {
         if a.argc == 0 && a.blk == NO_BLOCK {
             let (b, e, excl) = range_parts(vm, vm.recv(&a));
             if b.is_fixnum() && e.is_fixnum() {
-                return Ok(Value::fixnum((e.as_fixnum() - b.as_fixnum() + 1 - excl as i64).max(0)).unwrap());
+                return Value::fixnum((e.as_fixnum() - b.as_fixnum() + 1 - excl as i64).max(0)).ok_or(()).or_else(|()| err(ClassId::NOT_IMPLEMENTED_ERROR, "Bignum is not implemented"));
             }
             if b == Value::NIL || e == Value::NIL {
                 return Ok(vm.new_float(f64::INFINITY));
