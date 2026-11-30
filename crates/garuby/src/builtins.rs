@@ -36,6 +36,7 @@ pub fn define(vm: &mut Vm) {
     file_helpers(vm);
     warning(vm);
     gc_module(vm);
+    crate::stdio::define(vm);
     backtrace_location(vm);
     crate::float::define(vm);
     ruby_constants(vm);
@@ -2212,7 +2213,7 @@ pub(crate) fn keyword_arg(vm: &Vm, a: &Args, name: &str) -> Value {
 }
 
 /// `puts`'s text of `x` appended to `out`.
-fn puts_text(vm: &mut Vm, x: Value, top: usize, out: &mut Vec<u8>) -> Result<()> {
+pub(crate) fn puts_text(vm: &mut Vm, x: Value, top: usize, out: &mut Vec<u8>) -> Result<()> {
     if vm.array(x).is_some() {
         if rec_enter(vm, Rec::Puts, x, Value::NIL) {
             out.extend_from_slice(b"[...]\n");

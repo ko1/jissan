@@ -1,0 +1,12 @@
+true
+false
+"undefined method 'nope' for an instance of IO"
+true
+true
+via method
+ps
+"undefined method 'nope2' for an instance of IO"
+:nope2
+IO
+true
+gc ok
