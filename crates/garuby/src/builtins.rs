@@ -36,6 +36,7 @@ pub fn define(vm: &mut Vm) {
     file_helpers(vm);
     warning(vm);
     gc_module(vm);
+    crate::stdio::define(vm);
     backtrace_location(vm);
     crate::float::define(vm);
     ruby_constants(vm);
@@ -64,6 +65,53 @@ fn ruby_constants(vm: &mut Vm) {
     if let Some(n) = option_env!("GARUBY_RUBY_PATCHLEVEL").and_then(|s| s.parse().ok()) {
         vm.classes[ClassId::OBJECT.0 as usize].constants.insert(intern("RUBY_PATCHLEVEL"), Value::fixnum(n).unwrap());
     }
+}
+
+/// `Class#dup` / `Module#dup` (CRuby's rb_mod_init_copy): an unnamed class with the same superclass,
+/// modules, methods (and those of the singleton class), constants, class variables and instance variables.
+fn dup_class(vm: &mut Vm, c: ClassId, top: usize) -> Result {
+    let k = &vm.classes[c.0 as usize];
+    if k.is_singleton {
+        return err(ClassId::TYPE_ERROR, "can't copy singleton class");
+    }
+    let (sup, is_module) = (k.superclass, k.is_module);
+    let n = if is_module { vm.new_anon_module() } else { vm.new_anon_class(sup.unwrap_or(ClassId::OBJECT)) };
+    let k = &vm.classes[c.0 as usize];
+    let (includes, prepends, ivars, cvars) = (k.includes.clone(), k.prepends.clone(), k.ivars.clone(), k.cvars.clone());
+    let consts: Vec<(Sym, Value)> = k.constants.names().iter().map(|&s| (s, k.constants[&s])).collect();
+    let (meta, nmeta) = (k.meta, vm.classes[n.0 as usize].meta);
+    let nk = &mut vm.classes[n.0 as usize];
+    (nk.includes, nk.prepends, nk.ivars, nk.cvars) = (includes, prepends, ivars, cvars);
+    for (s, v) in consts {
+        nk.constants.insert(s, v);
+    }
+    // The copies belong to the new class (`super` and `owner` follow it).
+    let mut pairs = vec![(c, n)];
+    pairs.extend(meta.zip(nmeta));
+    for (from, to) in pairs {
+        let copies: Vec<(Sym, Method)> = vm.methods.iter().filter(|((k, _), _)| *k == from).map(|((_, m), v)| (*m, *v)).collect();
+        for (m, v) in copies {
+            let v = match v {
+                Method::Func(f, _, name, cref) => Method::Func(f, to, name, cref),
+                Method::Builtin(f, arity, _, name) => Method::Builtin(f, arity, to, name),
+                Method::Proc(i, _, name) => Method::Proc(i, to, name),
+                v => v,
+            };
+            vm.methods.insert((to, m), v);
+            if let Some(&vis) = vm.visibility.get(&(from, m)) {
+                vm.visibility.insert((to, m), vis);
+            }
+        }
+    }
+    vm.copy_const_places(c, n);
+    let private = vm.classes[c.0 as usize].constants.private_names().to_vec();
+    for s in private {
+        vm.classes[n.0 as usize].constants.set_private(s, true);
+    }
+    vm.serial += 1;
+    let copy = Value::class(n);
+    vm.send(copy, intern("initialize_copy"), &[Value::class(c)], top)?;
+    Ok(copy)
 }
 
 fn kernel(vm: &mut Vm) {
@@ -335,7 +383,7 @@ fn kernel(vm: &mut Vm) {
     let dup: Builtin = |vm, a| {
         let r = vm.recv(&a);
         if !r.is_object() {
-            return if matches!(r.kind(), Kind::Class(_)) { err(ClassId::TYPE_ERROR, "dup of a Class or Module is not supported yet") } else { Ok(r) };
+            return if let Kind::Class(c) = r.kind() { dup_class(vm, c, a.top()) } else { Ok(r) };
         }
         let o = vm.heap.get(r);
         let body = match &o.body {
@@ -1957,13 +2005,33 @@ fn module_const_defined(vm: &mut Vm) {
                 break;
             }
             for &n in vm.classes[k.0 as usize].constants.names() {
-                if const_name_ok(&n.name()) && seen.insert(n) {
+                if const_name_ok(&n.name()) && !vm.classes[k.0 as usize].constants.is_private(n) && seen.insert(n) {
                     names.push(Value::symbol(n));
                 }
             }
         }
         Ok(vm.new_array(names))
     });
+    // `private_constant` / `public_constant`: only `A::B` (and `defined?`, `constants`) see it; `const_get` does not.
+    let private: Builtin = |vm, a| set_constant_visibility(vm, a, true);
+    vm.def(ClassId::MODULE, "private_constant", -1, private);
+}
+
+/// `public_constant` is defined by the first `private_constant` (it is a no-op before; one more method costs startup).
+fn set_constant_visibility(vm: &mut Vm, a: Args, private: bool) -> Result {
+    if private && !vm.any_private_consts {
+        vm.def(ClassId::MODULE, "public_constant", -1, |vm, a| set_constant_visibility(vm, a, false));
+    }
+    let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+    for i in 0..a.argc {
+        let name = vm.name_arg(&a, i)?;
+        if !vm.classes[c.0 as usize].constants.contains_key(&name) {
+            return err_named(ClassId::NAME_ERROR, format!("constant {}::{} not defined", vm.class_name(c), name.name()), name, Value::class(c));
+        }
+        vm.classes[c.0 as usize].constants.set_private(name, private);
+        vm.any_private_consts |= private;
+    }
+    Ok(vm.recv(&a))
 }
 
 /// Module#const_get: a Symbol, or a String that may be a path (`A::B`, `::A`), as rb_mod_const_get.
@@ -2212,7 +2280,7 @@ pub(crate) fn keyword_arg(vm: &Vm, a: &Args, name: &str) -> Value {
 }
 
 /// `puts`'s text of `x` appended to `out`.
-fn puts_text(vm: &mut Vm, x: Value, top: usize, out: &mut Vec<u8>) -> Result<()> {
+pub(crate) fn puts_text(vm: &mut Vm, x: Value, top: usize, out: &mut Vec<u8>) -> Result<()> {
     if vm.array(x).is_some() {
         if rec_enter(vm, Rec::Puts, x, Value::NIL) {
             out.extend_from_slice(b"[...]\n");
