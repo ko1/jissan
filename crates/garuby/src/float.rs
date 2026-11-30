@@ -166,7 +166,12 @@ pub fn to_integer(d: f64) -> Result {
 
 pub fn define(vm: &mut Vm) {
     let float = ClassId::FLOAT;
-    vm.def(float, "+", 1, |vm, a| float_arith(vm, &a, "+"));
+    // Only the constants the stopping rubyharness files use (user 2026-11-30); each is stored right after its allocation.
+    for (name, d) in [("INFINITY", f64::INFINITY), ("NAN", f64::NAN), ("MAX", f64::MAX)] {
+        let v = vm.new_float(d);
+        vm.classes[float.0 as usize].constants.insert(crate::insn::intern(name), v);
+    }
+    vm.def(float, "+", 1,|vm, a| float_arith(vm, &a, "+"));
     vm.def(float, "-", 1, |vm, a| float_arith(vm, &a, "-"));
     vm.def(float, "*", 1, |vm, a| float_arith(vm, &a, "*"));
     vm.def(float, "/", 1, |vm, a| float_arith(vm, &a, "/"));
