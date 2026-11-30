@@ -40,6 +40,94 @@ pub fn define(vm: &mut Vm) {
         let b = vm.string_bytes(vm.recv(&a)).unwrap().to_vec();
         Ok(vm.new_string(b))
     });
+    // chomp / chop and the whitespace strips (no character-selector arguments yet).  Nothing is frozen here.
+    vm.def(string, "chomp", -1, |vm, a| edit(vm, &a, false, Edit::Chomp));
+    vm.def(string, "chomp!", -1, |vm, a| edit(vm, &a, true, Edit::Chomp));
+    vm.def(string, "chop", 0, |vm, a| edit(vm, &a, false, Edit::Chop));
+    vm.def(string, "chop!", 0, |vm, a| edit(vm, &a, true, Edit::Chop));
+    vm.def(string, "strip", -1, |vm, a| edit(vm, &a, false, Edit::Strip(true, true)));
+    vm.def(string, "strip!", -1, |vm, a| edit(vm, &a, true, Edit::Strip(true, true)));
+    vm.def(string, "lstrip", -1, |vm, a| edit(vm, &a, false, Edit::Strip(true, false)));
+    vm.def(string, "lstrip!", -1, |vm, a| edit(vm, &a, true, Edit::Strip(true, false)));
+    vm.def(string, "rstrip", -1, |vm, a| edit(vm, &a, false, Edit::Strip(false, true)));
+    vm.def(string, "rstrip!", -1, |vm, a| edit(vm, &a, true, Edit::Strip(false, true)));
+}
+
+#[derive(Clone, Copy)]
+enum Edit {
+    Chomp,
+    Chop,
+    /// (left, right)
+    Strip(bool, bool),
+}
+
+/// How many bytes of `s` an `Edit` keeps (a prefix `[from, to)`), as CRuby's chompped_length / rb_str_chop / strip.
+fn edit(vm: &mut Vm, a: &Args, bang: bool, how: Edit) -> Result {
+    let argc = a.argc;
+    if matches!(how, Edit::Strip(..)) && argc > 0 {
+        return err(ClassId::NOT_IMPLEMENTED_ERROR, "String#strip with character selectors");
+    }
+    if argc > 1 {
+        return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {argc}, expected 0..1)"));
+    }
+    let sep: Option<Vec<u8>> = match (how, argc) {
+        (Edit::Chomp, 0) => Some(b"\n".to_vec()),
+        (Edit::Chomp, _) if vm.arg(a, 0) == Value::NIL => None,
+        (Edit::Chomp, _) => Some(crate::builtins::str_bytes_at(vm, a, 0)?),
+        _ => None,
+    };
+    let s = vm.recv(a);
+    let b = vm.string_bytes(s).unwrap();
+    let (from, to) = match how {
+        Edit::Chomp => (0, match &sep {
+            None => b.len(),
+            Some(sep) if sep.is_empty() => {
+                // paragraph mode: every trailing "\n" or "\r\n"
+                let mut n = b.len();
+                while n > 0 && b[n - 1] == b'\n' {
+                    n -= if n >= 2 && b[n - 2] == b'\r' { 2 } else { 1 };
+                }
+                n
+            }
+            Some(sep) if sep == b"\n" => match b {
+                [.., b'\r', b'\n'] => b.len() - 2,
+                [.., b'\n'] | [.., b'\r'] => b.len() - 1,
+                _ => b.len(),
+            },
+            Some(sep) => if b.ends_with(sep) { b.len() - sep.len() } else { b.len() },
+        }),
+        Edit::Chop => (0, match b {
+            [] => 0,
+            [.., b'\r', b'\n'] => b.len() - 2,
+            _ => {
+                // the last character: a UTF-8 sequence if the tail is one, else one byte
+                let mut start = b.len() - 1;
+                while start > 0 && b.len() - start < 4 && b[start] & 0xC0 == 0x80 {
+                    start -= 1;
+                }
+                if std::str::from_utf8(&b[start..]).is_ok_and(|t| t.chars().count() == 1) { start } else { b.len() - 1 }
+            }
+        }),
+        Edit::Strip(left, right) => {
+            let ws = |c: &u8| matches!(c, b'\0' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r' | b' ');
+            let from = if left { b.iter().position(|c| !ws(c)).unwrap_or(b.len()) } else { 0 };
+            let to = if right { b.iter().rposition(|c| !ws(c)).map_or(from, |i| i + 1).max(from) } else { b.len() };
+            (from, to)
+        }
+    };
+    let changed = (from, to) != (0, b.len());
+    if !bang {
+        let piece = b[from..to].to_vec();
+        return Ok(vm.new_string(piece));
+    }
+    if !changed {
+        return Ok(Value::NIL);
+    }
+    vm.with_string(s, |b| {
+        b.truncate(to);
+        b.drain(..from);
+    });
+    Ok(s)
 }
 
 fn to_array(vm: &mut Vm, pieces: Vec<Vec<u8>>) -> Value {

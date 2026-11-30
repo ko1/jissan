@@ -1,0 +1,56 @@
+[:@@b, :@@m, :@@a]
+[:@@b]
+[:@@m]
+[:@@a]
+[NameError, "'x' is not allowed as a class variable name"]
+[NameError, "'x' is not allowed as a class variable name"]
+[NameError, "'x' is not allowed as a class variable name"]
+[NameError, "'@x' is not allowed as a class variable name"]
+[NameError, "'@x' is not allowed as a class variable name"]
+[NameError, "'@x' is not allowed as a class variable name"]
+[NameError, "'@@' is not allowed as a class variable name"]
+[NameError, "'@@' is not allowed as a class variable name"]
+[NameError, "'@@' is not allowed as a class variable name"]
+[NameError, "'@@1' is not allowed as a class variable name"]
+[NameError, "'@@1' is not allowed as a class variable name"]
+[NameError, "'@@1' is not allowed as a class variable name"]
+[NameError, "'@@a b' is not allowed as a class variable name"]
+[NameError, "'@@a b' is not allowed as a class variable name"]
+[NameError, "'@@a b' is not allowed as a class variable name"]
+[NameError, "uninitialized class variable @@ok in A"]
+false
+1
+[TypeError, "1 is not a symbol nor a string"]
+[TypeError, "1 is not a symbol nor a string"]
+[TypeError, "1 is not a symbol nor a string"]
+[TypeError, "nil is not a symbol nor a string"]
+[TypeError, "nil is not a symbol nor a string"]
+[TypeError, "nil is not a symbol nor a string"]
+5
+5
+"uninitialized class variable @@zz in A"
+:@@zz
+A
+3
+"class variable @@b not defined for B"
+"cannot remove @@a for B"
+true
+true
+2
+[:@@a, :@@ok, :@@q]
+true
+3
+[:@@z]
+true
+9
+[]
+[:@@x, :@@z]
+[:@@x]
+[:@@z]
+1
+false
+[:@@q]
+false
+2
+1
+2

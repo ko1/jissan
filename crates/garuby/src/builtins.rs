@@ -37,6 +37,8 @@ pub fn define(vm: &mut Vm) {
     warning(vm);
     gc_module(vm);
     crate::stdio::define(vm);
+    crate::env::define(vm);
+    crate::cvar::define(vm);
     backtrace_location(vm);
     crate::float::define(vm);
     ruby_constants(vm);
@@ -1192,7 +1194,6 @@ fn string(vm: &mut Vm) {
         vm.def(string, &format!("{name}!"), -1, fb);
     }
     vm.def(string, "reverse", 0, |vm, a| map(vm, &a, |s| s.chars().rev().collect()));
-    vm.def(string, "strip", 0, |vm, a| map(vm, &a, |s| s.trim_matches(|c: char| c.is_ascii_whitespace() || c == '\0').to_string()));
     vm.def(string, "include?", 1, |vm, a| {
         let o = vm.str_arg(&a, 0)?;
         let s = vm.string_bytes(vm.recv(&a)).unwrap();
@@ -1979,6 +1980,9 @@ fn module_const_defined(vm: &mut Vm) {
         if !const_name_ok(&name.name()) {
             return err_named(ClassId::NAME_ERROR, format!("'{}' is not allowed as a constant variable name", name.name()), name, Value::class(c));
         }
+        if vm.any_deprecated_consts && vm.classes[c.0 as usize].constants.contains_key(&name) {
+            vm.warn_deprecated_const(Some(c), name, false, a.top())?;
+        }
         let Some(v) = vm.classes[c.0 as usize].constants.remove(&name) else {
             return err_named(ClassId::NAME_ERROR, format!("constant {}::{} not defined", vm.class_name(c), name.name()), name, Value::class(c));
         };
@@ -2015,6 +2019,19 @@ fn module_const_defined(vm: &mut Vm) {
     // `private_constant` / `public_constant`: only `A::B` (and `defined?`, `constants`) see it; `const_get` does not.
     let private: Builtin = |vm, a| set_constant_visibility(vm, a, true);
     vm.def(ClassId::MODULE, "private_constant", -1, private);
+    // Reading a deprecated constant warns (Warning[:deprecated], off by default): the hooks are in vm.rs and const_get.
+    vm.def(ClassId::MODULE, "deprecate_constant", -1, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        for i in 0..a.argc {
+            let name = vm.name_arg(&a, i)?;
+            if !vm.classes[c.0 as usize].constants.contains_key(&name) {
+                return err_named(ClassId::NAME_ERROR, format!("constant {}::{} not defined", vm.class_name(c), name.name()), name, Value::class(c));
+            }
+            vm.classes[c.0 as usize].constants.set_deprecated(name);
+            vm.any_deprecated_consts = true;
+        }
+        Ok(vm.recv(&a))
+    });
 }
 
 /// `public_constant` is defined by the first `private_constant` (it is a no-op before; one more method costs startup).
@@ -2048,6 +2065,8 @@ fn module_const_get(vm: &mut Vm) {
             if !const_name_ok(&n) {
                 return err_named(ClassId::NAME_ERROR, format!("wrong constant name {n}"), s, Value::class(c));
             }
+            const_get_in(vm, c, &n, inherit, true)?;
+            warn_deprecated_get(vm, c, &n, inherit, true, a.top())?;
             return const_get_in(vm, c, &n, inherit, true);
         }
         let path = vm.str_arg(&a, 0)?;
@@ -2066,6 +2085,8 @@ fn module_const_get(vm: &mut Vm) {
             if !const_name_ok(seg) {
                 return err(ClassId::NAME_ERROR, format!("wrong constant name {seg}"));
             }
+            const_get_in(vm, k, seg, inherit, first)?;
+            warn_deprecated_get(vm, k, seg, inherit, first, a.top())?;
             m = const_get_in(vm, k, seg, inherit, first)?;
             first = false;
         }
@@ -2499,6 +2520,16 @@ fn const_lookup(vm: &Vm, c: ClassId, sym: Sym, inherit: bool, first: bool) -> Op
     found
 }
 
+/// The warning of a deprecated constant read by `const_get` (it calls into Ruby: the caller reads the value after it).
+fn warn_deprecated_get(vm: &mut Vm, c: ClassId, name: &str, inherit: bool, first: bool, top: usize) -> Result<()> {
+    if !vm.any_deprecated_consts {
+        return Ok(());
+    }
+    let sym = intern(name);
+    let owner = if inherit { vm.const_owner_from(c, sym, !first) } else { Some(c) };
+    vm.warn_deprecated_const(owner, sym, false, top)
+}
+
 fn const_get_in(vm: &Vm, c: ClassId, name: &str, inherit: bool, first: bool) -> Result {
     match const_lookup(vm, c, intern(name), inherit, first) {
         Some(v) => Ok(v),
@@ -2612,9 +2643,20 @@ pub(crate) fn int_at(vm: &mut Vm, a: &Args, i: usize) -> Result<i64> {
     Ok(implicit(vm, a, i, "to_int", "Integer")?.as_fixnum())
 }
 
+/// The bytes of argument `i`, a String or what has `to_str` (a TypeError otherwise).
+pub(crate) fn str_bytes_at(vm: &mut Vm, a: &Args, i: usize) -> Result<Vec<u8>> {
+    let x = if vm.string_bytes(vm.arg(a, i)).is_some() { vm.arg(a, i) } else { implicit(vm, a, i, "to_str", "String")? };
+    Ok(vm.string_bytes(x).unwrap().to_vec())
+}
+
 fn implicit(vm: &mut Vm, a: &Args, i: usize, name: &str, target: &str) -> Result {
     let x = vm.arg(a, i);
-    if (target == "Integer" && x.is_fixnum()) || (target == "Hash" && vm.hash(x).is_some()) {
+    let is = |vm: &Vm, v: Value| match target {
+        "Integer" => v.is_fixnum(),
+        "Hash" => vm.hash(v).is_some(),
+        _ => vm.string_bytes(v).is_some(),
+    };
+    if is(vm, x) {
         return Ok(x);
     }
     if target == "Integer" {
@@ -2627,7 +2669,7 @@ fn implicit(vm: &mut Vm, a: &Args, i: usize, name: &str, target: &str) -> Result
         return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {from} into {target}"));
     };
     let r = vm.call(m, x, &[], NO_BLOCK, a.top())?;
-    if (target == "Integer" && r.is_fixnum()) || (target == "Hash" && vm.hash(r).is_some()) {
+    if is(vm, r) {
         return Ok(r);
     }
     err(ClassId::TYPE_ERROR, format!("can't convert {from} into {target} ({from}#{name} gives {})", operand_name(vm, r)))

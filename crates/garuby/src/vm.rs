@@ -40,6 +40,8 @@ pub struct ConstTable {
     order: Vec<Sym>,
     /// `private_constant`: the names `A::B` may not name.
     private: Vec<Sym>,
+    /// `deprecate_constant`: reading them warns (a redefinition or `remove_const` clears it).
+    deprecated: Vec<Sym>,
 }
 
 impl ConstTable {
@@ -55,6 +57,7 @@ impl ConstTable {
     pub fn remove(&mut self, name: &Sym) -> Option<Value> {
         let v = self.map.remove(name)?;
         self.order.retain(|n| n != name);
+        self.deprecated.retain(|n| n != name);
         Some(v)
     }
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> { self.map.values_mut() }
@@ -67,6 +70,12 @@ impl ConstTable {
         }
     }
     pub fn private_names(&self) -> &[Sym] { &self.private }
+    pub fn is_deprecated(&self, name: Sym) -> bool { self.deprecated.contains(&name) }
+    pub fn set_deprecated(&mut self, name: Sym) {
+        if !self.deprecated.contains(&name) {
+            self.deprecated.push(name);
+        }
+    }
     /// The names in the order they were first defined.
     pub fn names(&self) -> &[Sym] { &self.order }
 }
@@ -429,12 +438,12 @@ pub struct Vm<'p> {
     /// YARV's `ruby_vm_redefined_flag`: for each operator an `opt_*` op may do itself (`BOP_*`),
     /// the bits (`*_FLAG`) of the classes whose instances do not find the builtin method.
     redefined: [u16; NBOPS],
-    pub(crate) methods: HashMap<(ClassId, Sym), Method>,
+    pub(crate) methods: crate::insn::FxMap<(ClassId, Sym), Method>,
     /// The Procs of the `Method::Proc` methods (roots; never dropped, as the method entries
     /// that a Method object or an inline cache may hold refer to them by index).
     pub(crate) bmethods: Vec<Value>,
     /// The visibility of the methods of `methods` that are not public.
-    pub(crate) visibility: HashMap<(ClassId, Sym), Visibility>,
+    pub(crate) visibility: crate::insn::FxMap<(ClassId, Sym), Visibility>,
     /// The default visibility of the frames (by their home serial) that changed it, and the
     /// fiber that did, innermost last; a class body drops the entries made while it ran.  Not
     /// in `Ctx`: a block run in another fiber sees its frame's (as CRuby's, which is the cref's).
@@ -464,6 +473,7 @@ pub struct Vm<'p> {
     pub(crate) out: Box<dyn Write>,
     /// Has `private_constant` been called?  Until then `A::B` checks nothing.
     pub(crate) any_private_consts: bool,
+    pub(crate) any_deprecated_consts: bool,
 }
 
 impl<'p> Vm<'p> {
@@ -493,9 +503,9 @@ impl<'p> Vm<'p> {
             global_aliases: HashMap::new(),
             main: Value::NIL,
             redefined: [0; NBOPS],
-            methods: HashMap::new(),
+            methods: Default::default(),
             bmethods: Vec::new(),
-            visibility: HashMap::new(),
+            visibility: Default::default(),
             default_visibility: Vec::new(),
             serial: 1,
             caches: Vec::new(),
@@ -513,6 +523,7 @@ impl<'p> Vm<'p> {
             warn_cats: [false; 4],
             out,
             any_private_consts: false,
+            any_deprecated_consts: false,
         };
         for (i, &(name, superclass)) in BUILTIN_CLASSES.iter().enumerate() {
             let is_module = BUILTIN_MODULES.contains(&ClassId(i as u32));
@@ -1006,6 +1017,55 @@ impl<'p> Vm<'p> {
         self.const_ancestors(c).into_iter().take_while(|&a| a != ClassId::OBJECT || c == ClassId::OBJECT).find_map(|a| self.classes[a.0 as usize].constants.get(&name).copied())
     }
 
+    /// The class whose constant `name` a lexical reference in `cref` finds.
+    #[cold]
+    #[inline(never)]
+    fn lexical_const_owner(&self, cref: Cref, name: Sym) -> Option<ClassId> {
+        let mut r = cref;
+        while r != 0 {
+            let (c, outer) = self.crefs[r as usize];
+            if self.classes[c.0 as usize].constants.contains_key(&name) {
+                return Some(c);
+            }
+            r = outer;
+        }
+        self.const_owner_from(self.crefs[cref as usize].0, name, false)
+    }
+
+    /// The class whose constant `name` is found from `c`: its ancestors (`strict`: up to Object, as `c::name`), and Object's for a module.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn const_owner_from(&self, c: ClassId, name: Sym, strict: bool) -> Option<ClassId> {
+        let mut chain = self.const_ancestors(c);
+        if strict {
+            chain.truncate(chain.iter().position(|&a| a == ClassId::OBJECT && c != ClassId::OBJECT).unwrap_or(chain.len()));
+        } else if self.classes[c.0 as usize].is_module {
+            chain.push(ClassId::OBJECT);
+        }
+        chain.into_iter().find(|&a| self.classes[a.0 as usize].constants.contains_key(&name))
+    }
+
+    /// CRuby's rb_const_warn_if_deprecated: "constant A::B is deprecated" (category :deprecated); `site`: a syntactic reference.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn warn_deprecated_const(&mut self, owner: Option<ClassId>, name: Sym, site: bool, top: usize) -> Result<()> {
+        let Some(o) = owner else { return Ok(()) };
+        if !self.classes[o.0 as usize].constants.is_deprecated(name) || !self.warn_cats[crate::builtins::DEPRECATED] {
+            return Ok(());
+        }
+        // CRuby warns once per call site (its inline constant cache, invalidated per name), which garuby has no cache to follow.
+        if site {
+            return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("warning of a deprecated constant ({}) at a constant reference with Warning[:deprecated] on", name.name()));
+        }
+        self.resolve_anon_name(o);
+        let owner = match self.class_name(o) {
+            "" => format!("#<{}:0x{:016x}>", if self.classes[o.0 as usize].is_module { "Module" } else { "Class" }, 0x1000 + 8 * o.0 as u64),
+            n => n.to_string(),
+        };
+        let text = if o == ClassId::OBJECT { format!("::{}", name.name()) } else { format!("{owner}::{}", name.name()) };
+        self.warn_deprecated(format!("constant {text} is deprecated"), top)
+    }
+
     /// The class holding `name` as a private constant, if `c::name` finds one.
     #[cold]
     #[inline(never)]
@@ -1057,7 +1117,7 @@ impl<'p> Vm<'p> {
     }
 
     /// The classes and modules a method is looked up in for an instance of `c`, in order.
-    fn ancestors(&self, c: ClassId) -> Vec<ClassId> {
+    pub(crate) fn ancestors(&self, c: ClassId) -> Vec<ClassId> {
         let mut out = Vec::new();
         let mut class = Some(c);
         while let Some(c) = class {
@@ -1756,7 +1816,7 @@ impl<'p> Vm<'p> {
     }
 
     /// The first of the ancestors of `c` that has `@@name`.
-    fn cvar_owner(&self, c: ClassId, name: Sym) -> Option<ClassId> { self.ancestors(c).into_iter().find(|a| self.classes[a.0 as usize].cvars.iter().any(|(n, _)| *n == name)) }
+    pub(crate) fn cvar_owner(&self, c: ClassId, name: Sym) -> Option<ClassId> { self.ancestors(c).into_iter().find(|a| self.classes[a.0 as usize].cvars.iter().any(|(n, _)| *n == name)) }
 
     /// `cvar_owner`, which must also be the last ancestor that has it: else it was set in a
     /// subclass first and later in an ancestor, which "overtakes" it (CRuby's cvar_overtaken_check).
@@ -1773,6 +1833,13 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn get_cvar(&self, cref: Cref, name: Sym) -> Result {
         let c = self.cvar_base(cref)?;
+        self.get_cvar_in(c, name)
+    }
+
+    /// `@@name` as seen from the class `c` (Module#class_variable_get).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn get_cvar_in(&self, c: ClassId, name: Sym) -> Result {
         match self.cvar_owner_checked(c, name)? {
             Some(o) => Ok(self.classes[o.0 as usize].cvars.iter().find(|(n, _)| *n == name).unwrap().1),
             None => err(ClassId::NAME_ERROR, format!("uninitialized class variable {} in {}", name.name(), self.class_name(c))),
@@ -1783,6 +1850,13 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn set_cvar(&mut self, cref: Cref, name: Sym, v: Value) -> Result<()> {
         let c = self.cvar_base(cref)?;
+        self.set_cvar_in(c, name, v)
+    }
+
+    /// `@@name = v` in the class `c` (Module#class_variable_set).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn set_cvar_in(&mut self, c: ClassId, name: Sym, v: Value) -> Result<()> {
         let owner = self.cvar_owner_checked(c, name)?.unwrap_or(c);
         let cvars = &mut self.classes[owner.0 as usize].cvars;
         match cvars.iter_mut().find(|(n, _)| *n == name) {
@@ -2892,7 +2966,14 @@ impl<'p> Vm<'p> {
                 self.end_default_visibility(since);
                 (d, v?)
             }
-            Op::GetConstant(d, name) => (d, self.lookup_const(self.cur().cref, name)?),
+            Op::GetConstant(d, name) => {
+                // The warning calls into Ruby: read the constant after it (the value may move).
+                if self.any_deprecated_consts {
+                    self.lookup_const(self.cur().cref, name)?;
+                    self.warn_deprecated_const(self.lexical_const_owner(self.cur().cref, name), name, true, top)?;
+                }
+                (d, self.lookup_const(self.cur().cref, name)?)
+            }
             Op::SetMethodAlias(new, old) => {
                 let c = self.definee(self.cur().cref);
                 self.alias_method(c, new, old, top)?;
@@ -2921,6 +3002,9 @@ impl<'p> Vm<'p> {
                 let c = self.scope_class(reg!(scope))?;
                 if self.any_private_consts {
                     self.check_private_const(c, name)?;
+                }
+                if self.any_deprecated_consts && self.const_from(c, name).is_some() {
+                    self.warn_deprecated_const(self.const_owner_from(c, name, true), name, true, top)?;
                 }
                 match self.const_from(c, name) {
                     Some(v) => (d, v),
