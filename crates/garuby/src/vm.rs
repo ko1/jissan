@@ -38,6 +38,8 @@ use std::io::Write;
 pub struct ConstTable {
     map: HashMap<Sym, Value>,
     order: Vec<Sym>,
+    /// `private_constant`: the names `A::B` may not name.
+    private: Vec<Sym>,
 }
 
 impl ConstTable {
@@ -57,6 +59,14 @@ impl ConstTable {
     }
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> { self.map.values_mut() }
     pub fn iter(&self) -> impl Iterator<Item = (&Sym, &Value)> { self.map.iter() }
+    pub fn is_private(&self, name: Sym) -> bool { self.private.contains(&name) }
+    pub fn set_private(&mut self, name: Sym, private: bool) {
+        self.private.retain(|&n| n != name);
+        if private {
+            self.private.push(name);
+        }
+    }
+    pub fn private_names(&self) -> &[Sym] { &self.private }
     /// The names in the order they were first defined.
     pub fn names(&self) -> &[Sym] { &self.order }
 }
@@ -452,6 +462,8 @@ pub struct Vm<'p> {
     pub(crate) binding_class: ClassId,
     pub(crate) warn_cats: [bool; 4],
     pub(crate) out: Box<dyn Write>,
+    /// Has `private_constant` been called?  Until then `A::B` checks nothing.
+    pub(crate) any_private_consts: bool,
 }
 
 impl<'p> Vm<'p> {
@@ -500,6 +512,7 @@ impl<'p> Vm<'p> {
             binding_class: ClassId::OBJECT,
             warn_cats: [false; 4],
             out,
+            any_private_consts: false,
         };
         for (i, &(name, superclass)) in BUILTIN_CLASSES.iter().enumerate() {
             let is_module = BUILTIN_MODULES.contains(&ClassId(i as u32));
@@ -991,6 +1004,26 @@ impl<'p> Vm<'p> {
     /// Object (CRuby's `exclude`: no top-level constant through `A::B`).
     fn const_from(&self, c: ClassId, name: Sym) -> Option<Value> {
         self.const_ancestors(c).into_iter().take_while(|&a| a != ClassId::OBJECT || c == ClassId::OBJECT).find_map(|a| self.classes[a.0 as usize].constants.get(&name).copied())
+    }
+
+    /// The class holding `name` as a private constant, if `c::name` finds one.
+    #[cold]
+    #[inline(never)]
+    fn private_const_owner(&self, c: ClassId, name: Sym) -> Option<ClassId> {
+        let owner = self.const_ancestors(c).into_iter().take_while(|&a| a != ClassId::OBJECT || c == ClassId::OBJECT).find(|&a| self.classes[a.0 as usize].constants.contains_key(&name))?;
+        self.classes[owner.0 as usize].constants.is_private(name).then_some(owner)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn check_private_const(&mut self, c: ClassId, name: Sym) -> Result<()> {
+        match self.private_const_owner(c, name) {
+            Some(o) => {
+                self.resolve_anon_name(o);
+                err_named(ClassId::NAME_ERROR, format!("private constant {}::{} referenced", crate::builtins::inspect_plain(self, Value::class(o)), name.name()), name, Value::class(o))
+            }
+            None => Ok(()),
+        }
     }
 
     /// `name` in the scope `cref`: the classes around, innermost first, then the ancestors of
@@ -1650,7 +1683,7 @@ impl<'p> Vm<'p> {
             }
             DefinedType::Const => self.lookup_const(fr.cref, name).is_ok(),
             DefinedType::ConstFrom => match recv.kind() {
-                Kind::Class(c) => self.const_ancestors(c).into_iter().any(|a| (a != ClassId::OBJECT || c == ClassId::OBJECT) && self.classes[a.0 as usize].constants.contains_key(&name)),
+                Kind::Class(c) => (!self.any_private_consts || self.private_const_owner(c, name).is_none()) && self.const_ancestors(c).into_iter().any(|a| (a != ClassId::OBJECT || c == ClassId::OBJECT) && self.classes[a.0 as usize].constants.contains_key(&name)),
                 _ => false,
             },
             DefinedType::Func => self.lookup(self.class_of(recv), name).is_some(),
@@ -2886,6 +2919,9 @@ impl<'p> Vm<'p> {
             }
             Op::GetConstantFrom(d, scope, name) => {
                 let c = self.scope_class(reg!(scope))?;
+                if self.any_private_consts {
+                    self.check_private_const(c, name)?;
+                }
                 match self.const_from(c, name) {
                     Some(v) => (d, v),
                     None if c == ClassId::OBJECT => return err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}", name.name()), name, Value::class(c)),

@@ -104,6 +104,10 @@ fn dup_class(vm: &mut Vm, c: ClassId, top: usize) -> Result {
         }
     }
     vm.copy_const_places(c, n);
+    let private = vm.classes[c.0 as usize].constants.private_names().to_vec();
+    for s in private {
+        vm.classes[n.0 as usize].constants.set_private(s, true);
+    }
     vm.serial += 1;
     let copy = Value::class(n);
     vm.send(copy, intern("initialize_copy"), &[Value::class(c)], top)?;
@@ -2001,13 +2005,33 @@ fn module_const_defined(vm: &mut Vm) {
                 break;
             }
             for &n in vm.classes[k.0 as usize].constants.names() {
-                if const_name_ok(&n.name()) && seen.insert(n) {
+                if const_name_ok(&n.name()) && !vm.classes[k.0 as usize].constants.is_private(n) && seen.insert(n) {
                     names.push(Value::symbol(n));
                 }
             }
         }
         Ok(vm.new_array(names))
     });
+    // `private_constant` / `public_constant`: only `A::B` (and `defined?`, `constants`) see it; `const_get` does not.
+    let private: Builtin = |vm, a| set_constant_visibility(vm, a, true);
+    vm.def(ClassId::MODULE, "private_constant", -1, private);
+}
+
+/// `public_constant` is defined by the first `private_constant` (it is a no-op before; one more method costs startup).
+fn set_constant_visibility(vm: &mut Vm, a: Args, private: bool) -> Result {
+    if private && !vm.any_private_consts {
+        vm.def(ClassId::MODULE, "public_constant", -1, |vm, a| set_constant_visibility(vm, a, false));
+    }
+    let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+    for i in 0..a.argc {
+        let name = vm.name_arg(&a, i)?;
+        if !vm.classes[c.0 as usize].constants.contains_key(&name) {
+            return err_named(ClassId::NAME_ERROR, format!("constant {}::{} not defined", vm.class_name(c), name.name()), name, Value::class(c));
+        }
+        vm.classes[c.0 as usize].constants.set_private(name, private);
+        vm.any_private_consts |= private;
+    }
+    Ok(vm.recv(&a))
 }
 
 /// Module#const_get: a Symbol, or a String that may be a path (`A::B`, `::A`), as rb_mod_const_get.

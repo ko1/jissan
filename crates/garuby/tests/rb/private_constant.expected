@@ -1,0 +1,24 @@
+1
+1
+[NameError, "private constant A::B referenced", :B, A]
+[NameError, "private constant A::B referenced", :B, A]
+[NameError, "private constant A::B referenced", :B, A]
+2
+1
+1
+[:C, :In]
+true
+A
+[NameError, "constant A::Nope not defined", :Nope, A]
+[NameError, "private constant A::M referenced", :M, A]
+NameError
+1
+[:B, :In]
+[NameError, "constant A::Nope not defined", :Nope, A]
+[NameError, "private constant A::C referenced", :C, A]
+A
+[NameError, "private constant A::E referenced", :E, A]
+nil
+"constant"
+[NameError, "private constant Q::C referenced", :C, Q]
+[:B, :In]

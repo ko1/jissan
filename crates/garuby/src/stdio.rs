@@ -30,9 +30,11 @@ pub fn define(vm: &mut Vm) {
         let name = vm.name_arg(&a, 0)?;
         Ok(Value::bool(NAMES.contains(&name.name().as_str())))
     });
+    let fd_sym = intern("@__fd");
     for (name, gname, fd) in [("STDOUT", "$stdout", 1), ("STDERR", "$stderr", 2)] {
-        let o = vm.alloc(Object::new(io, Body::Plain));
-        vm.set_ivar(o, intern("@__fd"), Value::fixnum(fd).unwrap()).expect("a heap object");
+        let mut o = Object::new(io, Body::Plain);
+        o.ivars.push((fd_sym, Value::fixnum(fd).unwrap()));
+        let o = vm.alloc(o);
         vm.classes[ClassId::OBJECT.0 as usize].constants.insert(intern(name), o);
         vm.set_global(intern(gname), o);
     }
