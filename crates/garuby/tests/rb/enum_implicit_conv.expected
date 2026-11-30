@@ -1,0 +1,42 @@
+[3, 4]
+[1, 2]
+[2, 3, 4]
+[1]
+[[1, 2], [3, 4]]
+[[1, 2], [2, 3], [3, 4]]
+[TypeError, "no implicit conversion of Object into Integer"]
+[TypeError, "no implicit conversion of nil into Integer"]
+[TypeError, "no implicit conversion of String into Integer"]
+[TypeError, "can't convert BadInt into Integer (BadInt#to_int gives String)"]
+[ArgumentError, "attempt to take negative size"]
+[ArgumentError, "attempt to drop negative size"]
+[ArgumentError, "invalid slice size"]
+[ArgumentError, "invalid size"]
+nil
+{a: 1, x: 9}
+{a: 1, x: 9, b: 2}
+[TypeError, "no implicit conversion of Integer into Hash"]
+[TypeError, "no implicit conversion of nil into Hash"]
+[TypeError, "can't convert BadH into Hash (BadH#to_hash gives Integer)"]
+2
+1
+Enumerator
+3
+"A"
+"\x00"
+[255]
+[RangeError, "256 out of char range"]
+[RangeError, "-1 out of char range"]
+10
+20
+24
+48
+24
+-5
+-8
+11
+3
+4
+10
+24
+11
