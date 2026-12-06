@@ -61,7 +61,7 @@ pub fn define(vm: &mut Vm) {
     // `define_method` may have made a method of.
     vm.def_private(ClassId::KERNEL, "__zsuper_outside", 0, |vm, _| match vm.caller_method() {
         Some(_) => err(ClassId::RUNTIME_ERROR, "implicit argument passing of super from method defined by define_method() is not supported. Specify all arguments explicitly."),
-        None => err(ClassId::RUNTIME_ERROR, "super called outside of method"),
+        None => err(ClassId::NO_METHOD_ERROR, "super called outside of method"),
     });
 
     let class = ClassId::METHOD;

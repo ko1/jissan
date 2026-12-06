@@ -440,6 +440,8 @@ pub struct Vm<'p> {
     /// class body's, but with a default visibility of their own.
     string_scopes: HashMap<Cref, StringScope>,
     string_index: HashMap<(ClassId, Cref, bool), Cref>,
+    /// The code of each `eval` compiled (docs/eval.md 3.5): no heap values in it, so it runs again.
+    pub(crate) eval_cache: HashMap<crate::binding::EvalKey, (&'static Unit, u32)>,
     globals: HashMap<Sym, Value>,
     /// Where each constant set by a program was set: (file, line).
     const_places: HashMap<(ClassId, Sym), (u32, u32)>,
@@ -515,6 +517,7 @@ impl<'p> Vm<'p> {
             eval_index: HashMap::new(),
             string_scopes: HashMap::new(),
             string_index: HashMap::new(),
+            eval_cache: HashMap::new(),
             globals: HashMap::new(),
             const_places: HashMap::new(),
             global_aliases: HashMap::new(),
@@ -1526,8 +1529,9 @@ impl<'p> Vm<'p> {
 
     /// The locals of `func` for `binding` (none for the prelude's functions).
     pub(crate) fn scope_info(&self, func: FuncId) -> Option<&crate::compile::ScopeInfo> {
-        // `units` are in the order of their functions.
-        self.units.iter().rev().find(|u| u.first_func <= func.0)?.scopes.get(&func.0)
+        // `units` are in the order of their functions (a binary search: eval adds many).
+        let i = self.units.partition_point(|u| u.first_func <= func.0);
+        self.units[i.checked_sub(1)?].scopes.get(&func.0)
     }
 
     /// `Kernel#binding`: what a Binding keeps of the Ruby frame nearest below the builtin running

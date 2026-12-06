@@ -103,7 +103,9 @@ fn eval(vm: &mut Vm, a: &Args, src: Vec<u8>, w: Where, file_at: usize, under: Op
     let line = if a.argc > file_at + 1 { int_at(vm, a, file_at + 1)? } else { 1 };
     // From here to the allocation of the new environment nothing allocates: `d` holds.
     let d = binding_at(vm, a, w, under).expect("eval is called from Ruby code");
-    let path = file.unwrap_or_else(|| format!("(eval at {}:{})", vm.files[d.file as usize], d.line));
+    // The default name is of the place of the eval, not of the Binding (CRuby's eval_default_path).
+    let at = if w == Where::Caller { Some(d) } else { vm.caller_binding() };
+    let path = file.unwrap_or_else(|| at.map_or_else(|| "(eval)".to_string(), |at| format!("(eval at {}:{})", vm.files[at.file as usize], at.line)));
     let (unit, size) = compile_in(vm, &d, &src, &path, line, Vec::new())?;
     if size == 0 {
         return vm.run_eval(a, unit.main, &d, d.env, w == Where::Caller);
@@ -130,20 +132,38 @@ fn eval(vm: &mut Vm, a: &Args, src: Vec<u8>, w: Where, file_at: usize, under: Op
     v
 }
 
+/// The key of `Vm::eval_cache`: the source, file name and line, the function of the Binding (the
+/// names around: `ScopeInfo` does not change) and the names the top level has already.
+pub(crate) type EvalKey = (Vec<u8>, String, i64, u32, Vec<Vec<u8>>);
+
 /// Compiles `src` in the scope of `d` (`own`: names its top level has already, as
-/// `local_variable_set`'s); also returns the size of the top level's environment.
+/// `local_variable_set`'s), once for each key (docs/eval.md 3.5); also returns the size of the
+/// top level's environment.
 fn compile_in(vm: &mut Vm, d: &BindingData, src: &[u8], path: &str, line: i64, own: Vec<Vec<u8>>) -> Result<(&'static crate::compile::Unit, u32)> {
+    let key = (src.to_vec(), path.to_string(), line, d.func.0, own.clone());
+    if let Some(&hit) = vm.eval_cache.get(&key) {
+        return Ok(hit);
+    }
     let mut layers = Vec::new();
+    let mut zsuper = None;
     let mut f = Some(d.func);
     while let Some(info) = f.and_then(|f| vm.scope_info(f)) {
         if !info.for_body {
             layers.push((info.locals.clone(), info.env_reg.is_some() || info.own_env));
         }
+        zsuper = info.zsuper.clone();
         f = info.parent;
     }
     layers.reverse();
     // prism's innermost scope is the code's own (its new locals).
-    let scopes = layers.iter().map(|(l, _)| l.iter().map(|(n, _)| n.name().as_bytes().to_vec()).collect()).chain([own]).collect();
+    // The anonymous `*` / `**` / `&` of a method are prism's forwarding flags (`prism_opts.rs`).
+    let fwd = |n: &str| match n {
+        "*" => b"__fwd_rest".to_vec(),
+        "**" => b"__fwd_kw".to_vec(),
+        "&" => b"__fwd_blk".to_vec(),
+        n => n.as_bytes().to_vec(),
+    };
+    let scopes = layers.iter().map(|(l, _)| l.iter().map(|(n, _)| fwd(&n.name())).collect()).chain([own]).collect();
     let opts = ParseOpts { filepath: path.as_bytes(), line: line as i32, scopes, main_script: false, frozen_string_literal: 0, encoding: b"" };
     let pr = prism::parse(src, &opts);
     if !pr.errors.is_empty() {
@@ -151,7 +171,7 @@ fn compile_in(vm: &mut Vm, d: &BindingData, src: &[u8], path: &str, line: i64, o
         return err(ClassId::SYNTAX_ERROR, String::from_utf8_lossy(&msg).into_owned());
     }
     let code = &vm.codes[d.func.0 as usize];
-    let outer = EvalOuter { layers, parent: d.func, name: code.name.clone(), block_level: code.block_level as u32, label: vm.func_label(d.func, d.method) };
+    let outer = EvalOuter { layers, parent: d.func, name: code.name.clone(), block_level: code.block_level as u32, label: vm.func_label(d.func, d.method), zsuper };
     let file_index = vm.files.len() as u32;
     let (unit, size) = match compile_eval(&mut vm.compile, &pr, file_index, path, &outer) {
         Ok(u) => u,
@@ -163,6 +183,7 @@ fn compile_in(vm: &mut Vm, d: &BindingData, src: &[u8], path: &str, line: i64, o
     // The code lives as long as the process, as a required file's (docs/require.md 1.6).
     let unit: &'static _ = Box::leak(Box::new(unit));
     vm.add_unit(unit);
+    vm.eval_cache.insert(key, (unit, size));
     Ok((unit, size))
 }
 
@@ -324,7 +345,7 @@ fn lookup(vm: &Vm, b: Value, name: Sym) -> Option<Place> {
 }
 
 fn in_register<T>(name: Sym) -> Result<T> {
-    err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Binding cannot see local variable '{}': it is kept in a register (call binding directly, not through send or an alias)", name.name()))
+    err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Binding cannot see local variable '{}': it is kept in a register (only a function that calls binding or eval directly keeps all its locals where a Binding sees them: not send(:binding), Proc#binding of a block that does not use it, or TOPLEVEL_BINDING of a script that does not name it)", name.name()))
 }
 
 /// The names of the locals of `func` and the functions around it, innermost first (names only:
@@ -350,8 +371,8 @@ fn kernel_local_variables(vm: &mut Vm, _a: Args) -> Result {
     Ok(local_variables(vm, f))
 }
 
-/// What `local_variables` lists: not a numbered parameter.
-fn listed(n: &str) -> bool { !matches!(n.as_bytes(), [b'_', b'1'..=b'9']) }
+/// What `local_variables` lists: not a numbered parameter, nor the anonymous `*` / `**` / `&`.
+fn listed(n: &str) -> bool { !matches!(n.as_bytes(), [b'_', b'1'..=b'9'] | [b'*', ..] | [b'&']) }
 
 /// The name of argument 0, checked as a local variable's.
 fn local_name(vm: &Vm, a: &Args) -> Result<Sym> {

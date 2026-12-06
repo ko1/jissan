@@ -1,0 +1,26 @@
+[[1, 3, 4, 5, 6], {z: 8, k: 7}, :blk]
+[[1, 2, 9], {k: 1}, nil]
+[:base_one, :x]
+10
+[:in_block, 2]
+[:nested, 3]
+:given
+:none
+5
+[:via_binding, 6]
+[NoMethodError, "super called outside of method"]
+[NoMethodError, "super called outside of method"]
+[:M, 42]
+[[:base_one, 1], [:base_one, 2], [:base_one, 3], [:base_one, 4], [:base_one, 5]]
+[:base_one, :after_gc]
+[:dyn, 7]
+[:anon, [8, 9]]
+NoMethodError
+[[1, 2], {}, nil]
+[[], {a: 1}, nil]
+[[], {}, :b]
+[[1], {k: 2}, :c]
+[[0, 1], {z: 3}, nil]
+[[5, 6], {}, nil]
+[]
+[:kws, [1], {q: 2}]
