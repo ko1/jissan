@@ -1,0 +1,62 @@
+nil
+true
+false
+"ab1cdexyl1\nl2\nl3\n4\n\n007|zA"
+26
+26
+"ab1"
+"cd"
+"e"
+120
+"yl1\n"
+1
+false
+"l2\nl3\n4\n\n007|zA"
+""
+nil
+""
+true
+"a\n"
+"bb"
+"\n"
+"ccc"
+nil
+["a\n", "bb\n", "\n", "ccc"]
+["a", "bb", "", "ccc"]
+"a\nbb\n\nccc"
+nil
+"a\n"
+"b"
+"b\n\n"
+"p1\n\n\n"
+"p2\nx\n\n"
+nil
+["h", "é", "l", "l", "o"]
+6
+[104, 195, 169]
+"é"
+3
+"lo"
+"aZZZZ"
+"aZ"
+"Xhello"
+0
+"XYello"
+"Yello"
+"abcd"
+""
+"not opened for writing"
+"not opened for reading"
+true
+false
+true
+"end of file reached"
+["a", "b"]
+"q"
+"new"
+false
+true
+"out\n1\nprint:sym\n\"s\"\ndirect\n"
+"w1\n"
+"in1\n"
+"in2\n"
