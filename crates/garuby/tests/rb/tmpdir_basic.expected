@@ -34,3 +34,9 @@ true
 "/"
 "/a"
 "x"
+false
+true
+Errno::ENOENT
+Errno::ENOENT
+true
+false

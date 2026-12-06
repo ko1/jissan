@@ -486,6 +486,8 @@ pub struct Vm<'p> {
     pub(crate) out: Box<dyn Write>,
     /// Has `private_constant` been called?  Until then `A::B` checks nothing.
     pub(crate) any_private_consts: bool,
+    /// Time, Dir and Random are made (at the first reference, `lazy_names`).
+    lazy_made: bool,
     pub(crate) any_deprecated_consts: bool,
 }
 
@@ -538,6 +540,7 @@ impl<'p> Vm<'p> {
             warn_cats: [false; 4],
             out,
             any_private_consts: false,
+            lazy_made: false,
             any_deprecated_consts: false,
         };
         for (i, &(name, superclass)) in BUILTIN_CLASSES.iter().enumerate() {
@@ -632,7 +635,6 @@ impl<'p> Vm<'p> {
             // After the prelude (unit 0), before the script.
             if i == 1 {
                 crate::builtins::file_stub(self);
-                crate::builtins::time_stub(self);
                 r = self.run_requires();
                 if r.is_err() {
                     break;
@@ -1135,11 +1137,35 @@ impl<'p> Vm<'p> {
         }
     }
 
-    /// A constant made at its first reference, else the error `e`: only `TOPLEVEL_BINDING` (the
-    /// Binding class is not made at boot, docs/eval.md 8 E4).
+    /// Makes Time, Dir and Random (with their stubs) if `name` is one of them: startup does not pay for them.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn lazy_names(&mut self, name: Sym) -> bool {
+        if self.lazy_made || !matches!(name.name().as_str(), "Time" | "Dir" | "Random") {
+            return false;
+        }
+        self.make_lazy_classes();
+        true
+    }
+
+    /// All three at once, for `constants` / `const_get` and friends.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn make_lazy_classes(&mut self) {
+        if !self.lazy_made {
+            self.lazy_made = true;
+            crate::builtins::time_stub(self);
+        }
+    }
+
+    /// A constant made at its first reference, else the error `e`: `TOPLEVEL_BINDING` (the Binding
+    /// class is not made at boot, docs/eval.md 8 E4), Time, Dir, Random.
     #[cold]
     #[inline(never)]
     fn lazy_const(&mut self, name: Sym, e: Box<RubyError>) -> Result {
+        if self.lazy_names(name) {
+            return self.classes[ClassId::OBJECT.0 as usize].constants.get(&name).copied().ok_or(e);
+        }
         if name.name() != "TOPLEVEL_BINDING" {
             return Err(e);
         }
@@ -1316,6 +1342,9 @@ impl<'p> Vm<'p> {
                 return err(ClassId::TYPE_ERROR, format!("superclass must be an instance of Class (given an instance of {given})"));
             }
         };
+        if under == ClassId::OBJECT {
+            self.lazy_names(name);
+        }
         match self.classes[under.0 as usize].constants.get(&name).map(|v| v.kind()) {
             Some(Kind::Class(c)) if !self.classes[c.0 as usize].is_module => {
                 if sup.is_some() && sup != self.classes[c.0 as usize].superclass {
@@ -1821,7 +1850,7 @@ impl<'p> Vm<'p> {
     /// cost fib about 10 instructions a call (the registers of the send path).
     #[cold]
     #[inline(never)]
-    fn defined(&self, what: DefinedType, recv: Value, name: Sym, self_v: Value) -> bool {
+    fn defined(&mut self, what: DefinedType, recv: Value, name: Sym, self_v: Value) -> bool {
         let fr = self.cur();
         match what {
             DefinedType::Ivar => match recv.kind() {
@@ -1839,8 +1868,9 @@ impl<'p> Vm<'p> {
                 // An alias of a match variable is defined even without a match (CRuby).
                 self.globals.contains_key(&e) || PREDEFINED_GLOBALS.contains(&e.name().as_str()) || (e != name && matches!(e.name().as_bytes(), [b'$', b'&' | b'`' | b'\'' | b'+' | b'1'..=b'9']))
             }
-            DefinedType::Const => self.lookup_const(fr.cref, name).is_ok() || name.name() == "TOPLEVEL_BINDING",
+            DefinedType::Const => self.lookup_const(fr.cref, name).is_ok() || name.name() == "TOPLEVEL_BINDING" || self.lazy_names(name),
             DefinedType::ConstFrom => match recv.kind() {
+                Kind::Class(ClassId::OBJECT) if self.lazy_names(name) => self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&name),
                 Kind::Class(c) => (!self.any_private_consts || self.private_const_owner(c, name).is_none()) && self.const_ancestors(c).into_iter().any(|a| (a != ClassId::OBJECT || c == ClassId::OBJECT) && self.classes[a.0 as usize].constants.contains_key(&name)),
                 _ => false,
             },

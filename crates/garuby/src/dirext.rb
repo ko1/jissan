@@ -7,10 +7,23 @@ class Dir
     0
   end
 
+  # The encoding: option is ignored.
+  def self.children(path, **)
+    path = File.path(path)
+    r = __dir_children(path)
+    raise (Errno.__class_of(r) || SystemCallError).new(path, "dir_initialize") if r.is_a?(Integer)
+    r
+  end
+
   def self.rmdir(path)
     path = File.path(path)
     r = __dir_rmdir(path)
     raise (Errno.__class_of(r) || SystemCallError).new(path, "dir_s_rmdir") if r
     0
   end
+end
+
+# There is no Encoding class: FileUtils::Entry_#entries only passes `path.encoding` on to Dir.children (which ignores it).
+class String
+  def encoding = nil
 end

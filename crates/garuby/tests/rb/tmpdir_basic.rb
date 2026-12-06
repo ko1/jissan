@@ -54,3 +54,21 @@ p File.dirname("a//b//")
 p File.dirname("/")
 p File.dirname("/a/b/c", 2)
 p File.path("x")
+
+# remove_entry (the block's end) removes the directory with what is in it.
+d = nil
+Dir.mktmpdir("gb") { |x| d = x; Dir.mkdir(x + "/sub"); Dir.mkdir(x + "/sub/in") }
+p File.exist?(d)
+p Dir.children("/").include?("tmp")
+begin
+  Dir.children("/no/such/dir")
+rescue SystemCallError => e
+  p e.class
+end
+begin
+  File.lstat("/no/such")
+rescue SystemCallError => e
+  p e.class
+end
+p File.lstat("/tmp").directory?
+p File.lstat("/tmp").symlink?
