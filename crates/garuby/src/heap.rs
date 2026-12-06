@@ -78,6 +78,8 @@ pub struct BindingData {
     /// The environment the frame saw (nil if none); its locals in registers are lost.
     pub env: Value,
     pub self_v: Value,
+    /// The frame's block as a Proc (nil if none): what `yield` in `Binding#eval` calls.
+    pub blk: Value,
     /// The function of the frame: where its names start (`Vm::scope_info`).
     pub func: crate::insn::FuncId,
     pub cref: u32,
@@ -166,6 +168,7 @@ impl Object {
             Body::Binding(b) => {
                 f(&mut b.env);
                 f(&mut b.self_v);
+                f(&mut b.blk);
             }
             Body::Exception(e) => {
                 if let Some(j) = &mut e.jump {

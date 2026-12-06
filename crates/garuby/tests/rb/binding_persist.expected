@@ -1,0 +1,11 @@
+[[:z, :b], 1, 1, true, [:v, :w, :z, :b, :r], [3, 2, 1], nil, nil, 10, 11, 11]
+[false, true, false, 2, false, Binding, true]
+[5, :if]
+[2, nil, 3]
+42
+3
+false
+:outer
+LocalJumpError
+[31, "s0", "s29", "s3s4"]
+"wrong local variable name 'Foo' for #<Binding:XX>"

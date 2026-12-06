@@ -417,6 +417,8 @@ fn kernel(vm: &mut Vm) {
             Body::Range(b, e, x) => Body::Range(*b, *e, *x),
             Body::Float(_) => return Ok(r),
             Body::Proc(d) => Body::Proc(*d),
+            // The same environment: a new local of one (`local_variable_set`, eval) is a new layer of its own.
+            Body::Binding(d) => Body::Binding(*d),
             _ => return err(ClassId::TYPE_ERROR, format!("can't dup {}", vm.class_name(vm.real_class(o.class)))),
         };
         let mut copy = Object::new(vm.real_class(o.class), body);

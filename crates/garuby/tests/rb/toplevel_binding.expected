@@ -1,0 +1,14 @@
+"constant"
+Binding
+true
+main
+[:a, :t, :later]
+1
+[2, 3, "main"]
+2
+9
+9
+true
+true
+NameError
+:ok

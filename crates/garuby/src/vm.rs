@@ -1132,6 +1132,19 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// A constant made at its first reference, else the error `e`: only `TOPLEVEL_BINDING` (the
+    /// Binding class is not made at boot, docs/eval.md 8 E4).
+    #[cold]
+    #[inline(never)]
+    fn lazy_const(&mut self, name: Sym, e: Box<RubyError>) -> Result {
+        if name.name() != "TOPLEVEL_BINDING" {
+            return Err(e);
+        }
+        let v = crate::binding::toplevel(self);
+        self.classes[ClassId::OBJECT.0 as usize].constants.insert(name, v);
+        Ok(v)
+    }
+
     /// `name` in the scope `cref`: the classes around, innermost first, then the ancestors of
     /// the innermost.
     fn lookup_const(&self, cref: Cref, name: Sym) -> Result {
@@ -1473,8 +1486,26 @@ impl<'p> Vm<'p> {
 
     /// `Kernel#binding`: what a Binding keeps of the Ruby frame nearest below the builtin running
     /// (docs/eval.md 3.2).
-    pub(crate) fn caller_binding(&self) -> Option<crate::heap::BindingData> {
-        let f = self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0)?;
+    /// Its `blk` is nil: `caller_block` is the frame's block, to make a Proc of.
+    pub(crate) fn caller_binding(&self) -> Option<crate::heap::BindingData> { Some(self.frame_binding(self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0)?)) }
+
+    /// The block of the Ruby frame nearest below the builtin running (`block_to_proc` makes it a Proc).
+    pub(crate) fn caller_block(&self) -> Blk { self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(NO_BLOCK, |f| f.blk) }
+
+    /// `TOPLEVEL_BINDING` (docs/eval.md 8 E4): the main script's top level.  Its frame, if it
+    /// runs in this context; else (before the script, in a Fiber) no environment, only the names.
+    pub(crate) fn toplevel_binding(&self) -> crate::heap::BindingData {
+        let main = self.units.iter().find(|u| u.file == crate::compile::SCRIPT).map(|u| u.main);
+        match self.ec.frames.iter().find(|f| Some(f.func) == main) {
+            Some(f) => crate::heap::BindingData { home: 0, line: 0, ..self.frame_binding(f) },
+            None => {
+                let func = main.unwrap_or(self.units[0].main);
+                crate::heap::BindingData { env: Value::NIL, self_v: self.main, blk: Value::NIL, func, cref: 0, method: None, home: 0, file: self.codes[func.0 as usize].file, line: 0 }
+            }
+        }
+    }
+
+    fn frame_binding(&self, f: &Frame) -> crate::heap::BindingData {
         let code = &self.codes[f.func.0 as usize];
         let env = match self.scope_info(f.func).and_then(|s| s.env_reg) {
             Some(r) => self.ec.regs[f.base as usize + r as usize],
@@ -1483,7 +1514,7 @@ impl<'p> Vm<'p> {
             None => Value::NIL,
         };
         let line = code.lines[(f.pc as usize).saturating_sub(1)];
-        Some(crate::heap::BindingData { env, self_v: self.ec.regs[f.base as usize], func: f.func, cref: f.cref, method: f.method(), home: f.home, file: code.file, line })
+        crate::heap::BindingData { env, self_v: self.ec.regs[f.base as usize], blk: Value::NIL, func: f.func, cref: f.cref, method: f.method(), home: f.home, file: code.file, line }
     }
 
     /// `Module.nesting`: the lexical scopes of the Ruby frame nearest below the builtin running,
@@ -1804,7 +1835,7 @@ impl<'p> Vm<'p> {
                 // An alias of a match variable is defined even without a match (CRuby).
                 self.globals.contains_key(&e) || PREDEFINED_GLOBALS.contains(&e.name().as_str()) || (e != name && matches!(e.name().as_bytes(), [b'$', b'&' | b'`' | b'\'' | b'+' | b'1'..=b'9']))
             }
-            DefinedType::Const => self.lookup_const(fr.cref, name).is_ok(),
+            DefinedType::Const => self.lookup_const(fr.cref, name).is_ok() || name.name() == "TOPLEVEL_BINDING",
             DefinedType::ConstFrom => match recv.kind() {
                 Kind::Class(c) => (!self.any_private_consts || self.private_const_owner(c, name).is_none()) && self.const_ancestors(c).into_iter().any(|a| (a != ClassId::OBJECT || c == ClassId::OBJECT) && self.classes[a.0 as usize].constants.contains_key(&name)),
                 _ => false,
@@ -2465,13 +2496,19 @@ impl<'p> Vm<'p> {
     /// Runs eval's top level `func` (docs/eval.md 3.4) as a block of the frame the Binding `d`
     /// was made of, in the environment `env`.  `implicit`: that frame is the caller's, and
     /// `yield` in the code calls its block.
+    /// Otherwise the Binding's block (a Proc) is.
     pub(crate) fn run_eval(&mut self, a: &Args, func: FuncId, d: &crate::heap::BindingData, env: Value, implicit: bool) -> Result {
-        let outer = if implicit { self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(NO_BLOCK, |f| f.blk) } else { NO_BLOCK };
+        let mark = self.ec.blocks.len();
+        let outer = match self.proc_data(d.blk) {
+            _ if implicit => self.caller_block(),
+            Some(p) => self.push_proc(&p),
+            None => NO_BLOCK,
+        };
         let br = BlockRef { func, self_v: d.self_v, env, outer, home: d.home, method: d.method, cref: d.cref, lambda: false, sym: None, brk: NO_BLOCK };
         let h = self.ec.blocks.len() as Blk;
         self.ec.blocks.push(br);
         let v = self.invoke_block(h, &[], false, NO_BLOCK, a.top());
-        self.ec.blocks.truncate(h as usize);
+        self.ec.blocks.truncate(mark);
         v
     }
 
@@ -3048,7 +3085,10 @@ impl<'p> Vm<'p> {
                     self.lookup_const(self.cur().cref, name)?;
                     self.warn_deprecated_const(self.lexical_const_owner(self.cur().cref, name), name, true, top)?;
                 }
-                (d, self.lookup_const(self.cur().cref, name)?)
+                match self.lookup_const(self.cur().cref, name) {
+                    Ok(v) => (d, v),
+                    Err(e) => (d, self.lazy_const(name, e)?),
+                }
             }
             Op::SetMethodAlias(new, old) => {
                 let c = self.definee(self.cur().cref)?;
@@ -3086,7 +3126,10 @@ impl<'p> Vm<'p> {
                 }
                 match self.const_from(c, name) {
                     Some(v) => (d, v),
-                    None if c == ClassId::OBJECT => return err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}", name.name()), name, Value::class(c)),
+                    None if c == ClassId::OBJECT => match err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}", name.name()), name, Value::class(c)) {
+                        Err(e) => (d, self.lazy_const(name, e)?),
+                        Ok(v) => (d, v),
+                    },
                     None => return err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}::{}", self.class_name(c), name.name()), name, Value::class(c)),
                 }
             }

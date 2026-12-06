@@ -116,6 +116,10 @@ fn errors() {
         ("send(:__alias_global, 1, 2)", "__alias_global takes two Symbols (TypeError)"),
         // A local in a register, through a Binding the caller was not compiled for (docs/eval.md 2.4).
         ("def m; a = 1; send(:binding).local_variable_get(:a); end; m", "Binding cannot see local variable 'a': it is kept in a register"),
+        // `Proc#binding` of a local the block does not use (docs/eval.md 7 question 2 (b)).
+        ("def mk; a = 1; q = 2; proc { a }; end; mk.binding.local_variable_get(:q)", "Binding cannot see local variable 'q': it is kept in a register"),
+        // `TOPLEVEL_BINDING` from code of a script that does not name it (docs/eval.md 7 question 3 (a)).
+        ("a = 1; send(:eval, 'TOPLEVEL_BINDING').local_variable_get(:a)", "Binding cannot see local variable 'a': it is kept in a register"),
     ] {
         let (_, err, ok) = garuby(&["-e", src]);
         assert!(!ok && err.contains(msg), "{src}: {err}");
