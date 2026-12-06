@@ -1,0 +1,7 @@
+[[:a, :c, :f, :b], true, 3, true, true, 30, 30, true]
+[[:x, :b], 8, false]
+[[:fresh, :b], 9]
+[:inner, :q, :outer, 1]
+[1, 1]
+4
+Binding

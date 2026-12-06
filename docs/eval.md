@@ -248,13 +248,28 @@ struct BindingData {
 
 各段の関門: CLAUDE.md の「関門」（警告 0、`cargo test`、`CAT=…` の rubyharness、触った命令の `--dump-code`）と 5 章の命令数。テストは `crates/garuby/tests/rb/*.rb` に足し、`.expected` は CRuby master で作る。各段の後で 1.1 の手順で数え直し、抜けた本数と次の止まりを todo に書く。
 
-### E1 メタデータと印、`binding` の作り直し（中核・コンパイラ）
+### E1 メタデータと印、`binding` の作り直し（中核・コンパイラ）— 済み（eval-2、下の記録）
 
 1. コンパイラが `ScopeInfo`（3.1）を prelude 以外の関数ごとに残し、`Vm::scopes` に入れる
 2. 印の条件を 2.3 に広げる（`binding_cst` を名前の集合に）
 3. `Body::Binding`（3.2）と、フレームとメタデータから作る `Kernel#binding`。`binding_setup` と隠しのグローバルを消す。`send(:binding)`・`Kernel.binding` は 2.4 の決まり
 - テスト: 既存の `binding_locals.rb` がそのまま通る、`binding_send.rb`（`send(:binding)` で環境にある変数は読め、レジスタの変数は `NotImplementedError`、`local_variables` は全部の名前）、`binding_gc.rb` を STRESS で
 - 測る: fib / tak / loop / gcd の `--dump-code` が同じ、命令数、EMPTY.rb
+
+**E1 の記録（eval-2、2026-12-06 JST、基準 `e0c0ecc`）**: 入った。BASSAN の命令・`run`・`CFrame` / `invoke` / `FuncInfo` には触っていない。`unsafe` は増えていない。
+- 設計から変えた所:
+  - `ScopeInfo` は `Vm::scopes` に写さず `Unit::scopes` に置き、`Vm::scope_info(func)` が `units` から引く（`add_unit` で写す費用を起動に足さない）。`Slot` / `ScopeInfo` は compile.rs。
+  - `env_reg` は `new_env` の値だけ（関数の入口のブロックの命令から、`finish` の後の番号で取る）。自分の環境が無いブロックは 3.1 のとおりフレームの外の環境の slot（`regs[base + nregs]`）を読む（`Vm::caller_binding`）。
+  - `BindingData` は E1 では `env`・`self_v`・`func`・`cref`・`method`・`home`・`file`・`line` だけ。`blk` と `dyn_levels` は E4（`local_variable_set` の新しい名前は前と同じ隠しの ivar `#extra`）。
+  - レジスタの変数の文面は `Binding cannot see local variable 'x': it is kept in a register (call binding directly, not through send or an alias)`（2.4 の「of Object#m」は付けていない。label を作る道が builtin から無いため。E2 で eval の文面と揃えるときに足す）。`local_variable_defined?` は名前だけで true。
+  - `Kernel.binding` は起動で Kernel の特異クラスに 1 つ足した（`send(:binding)` は private の Kernel#binding に届く）。
+  - 印（2.3）: `binding`（受け手・引数・ブロック無し）、`eval` / `instance_eval` / `class_eval` / `module_eval`（引数あり、受け手は問わない）。名前の集合は `MARK_NAMES`、ファイルの定数表に無ければ走査しない（前の `binding_cst` と同じ）。
+- 関門（この worktree の release、2026-12-06 JST）:
+  - 警告 0（`cargo build --release`・`cargo test`）。`cargo test`（debug と release）通る。`tests/rb/binding_send.rb`・`binding_gc.rb` を足した（`.expected` は CRuby master。レジスタの変数は `reg` で「CRuby の値か NotImplementedError」を true にし、文面は `tests/run.rs` の `errors`）。3 本とも `GARUBY_GC_STRESS=1` でも通る。
+  - `--dump-code`: fib / tak / loop / gcd / empty とも前後で同じ（diff 空）。
+  - 命令数（`perf stat -e instructions:u`、bench は `~/ruby/src/trials/2026-12-01-garuby-sp4-perf/bench/`、各 -r 3、empty は -r 5、ばらつき 0.00 %）: fib 18,918,729,051 → 18,918,731,684、tak 61,030,627,456 → 61,030,632,759、loop 12,416,870,908 → 12,416,874,426、gcd 10,839,440,250 → 10,839,446,653（どれも +0.0001 % 未満）。起動（empty.rb）16,779,354 → 16,783,210（+3.9K、+0.02 %。主のスクリプトの関数の `ScopeInfo` と `Kernel.binding`）。
+  - rubyharness `make test CAT=binding`（t/hand の 10 本）: PASS 行 18 → 24（FAIL 142 → 136）。`CAT=eval`: 1 → 1（変わらず）。
+- 確かめていないこと: `make test` の全体と STRESS の全体（回していない）。t/hand の 1.1 の数え直し（E1 だけでは数は増えない見込みのため、していない）。
 
 ### E2 eval の核と `Kernel#eval`（中核）
 

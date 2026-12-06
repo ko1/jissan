@@ -105,6 +105,28 @@ pub struct Unit {
     pub strings: Vec<Vec<u8>>,
     /// Of each `def`'s function: its parameters as `Method#inspect` shows them, and its line.
     pub sigs: HashMap<u32, (String, u32)>,
+    /// Of each function but the prelude's: its locals, for `binding` (docs/eval.md 3.1).
+    pub scopes: HashMap<u32, ScopeInfo>,
+}
+
+/// Where a local variable of a function lives: the slot of its own environment, or a register.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Slot {
+    Env(u32),
+    Reg,
+}
+
+/// A function's locals for `binding` and `eval` (docs/eval.md 3.1): a side table, not `FuncInfo`,
+/// which the call path reads.
+#[derive(Debug)]
+pub struct ScopeInfo {
+    /// The function around a block; None for a method, class body or top level.
+    pub parent: Option<FuncId>,
+    /// Its named locals in the order of prism's table (not the hidden ones).
+    pub locals: Vec<(Sym, Slot)>,
+    /// The register of its own environment (the `new_env` value, written in the entry block).
+    /// A register is an SSA value id: a register allocator must keep this one where it is.
+    pub env_reg: Option<u32>,
 }
 
 impl std::fmt::Display for Unit {
@@ -168,15 +190,17 @@ pub fn compile_unit(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
     }
     let first_func = st.next_func;
     let first_string = st.strings.len() as u32;
-    let mut c = Compiler { pr, file, opt: st.opt, first_func, funcs: Vec::new(), ncaches: st.nsites, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, flip_flop_in_file: false, binding_cst: None, begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new() };
+    let mut c = Compiler { pr, file, opt: st.opt, first_func, funcs: Vec::new(), ncaches: st.nsites, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new(), scopes: HashMap::new(), scope_ids: Vec::new() };
     // The prelude has no `redo`: looking for it there would cost every run.
     c.redo_in_file = file != PRELUDE && any_redo(&pr.root);
     c.flip_flop_in_file = file != PRELUDE && any_flip_flop(&pr.root);
-    c.binding_cst = if file == PRELUDE { None } else { pr.constants.iter().position(|b| b == b"binding").map(|i| i as Cst) };
+    if file != PRELUDE {
+        c.marks = pr.constants.iter().enumerate().filter(|(_, b)| MARK_NAMES.contains(&&b[..])).map(|(i, _)| i as Cst).collect();
+    }
     let Kind::ProgramNode { locals, statements } = &pr.root.kind else { panic!("the root is not a ProgramNode") };
     c.begin_in_file = file != PRELUDE && matches!(&statements.kind, Kind::StatementsNode { body } if body.iter().any(|s| matches!(s.kind, Kind::PreExecutionNode { .. })));
     let main = c.new_func();
-    let r = c.function(label, Scope::Method, 0, Definee::Object, &[], locals, Some(statements), false);
+    let r = c.function(main, label, Scope::Method, 0, Definee::Object, &[], locals, Some(statements), false);
     st.strings = std::mem::take(&mut c.strings);
     let f = r?;
     c.put_func(main, f);
@@ -191,7 +215,7 @@ pub fn compile_unit(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
     // A send in code that nothing reaches was dropped by the builder: its site stays unused.
     let unused = SendSite { mid: Sym(0), args: Default::default(), vcall: false, fcall: false, block: SiteBlock::None, splat: false, kw: false };
     let sites = tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect();
-    Ok(Unit { file, path: path.to_string(), main, first_func, funcs, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_string, strings: c.new_strings, sigs: c.sigs })
+    Ok(Unit { file, path: path.to_string(), main, first_func, funcs, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_string, strings: c.new_strings, sigs: c.sigs, scopes: c.scopes })
 }
 
 struct Compiler<'a> {
@@ -220,16 +244,23 @@ struct Compiler<'a> {
     redo_in_file: bool,
     /// The file has a flip-flop (the prelude has none: looking for it there would cost every run).
     flip_flop_in_file: bool,
-    /// The name `binding`, if the file has it (the prelude does not): a function with a call of
-    /// it keeps all its locals in its environment (binding.rs).
-    binding_cst: Option<Cst>,
+    /// The names of `MARK_NAMES` the file has (the prelude: none): a function with such a call
+    /// keeps all its locals in its environment (docs/eval.md 2.3).
+    marks: Vec<Cst>,
     /// The top level has a `BEGIN { }` (the prelude has none).
     begin_in_file: bool,
     /// The receivers and arguments (or constant scope) of the targets of a multiple assignment,
     /// by node id: CRuby evaluates them before the value, left to right.
     pre_targets: HashMap<u32, (Value, Vec<Value>)>,
     sigs: HashMap<u32, (String, u32)>,
+    scopes: HashMap<u32, ScopeInfo>,
+    /// The functions being compiled, innermost last.
+    scope_ids: Vec<FuncId>,
 }
+
+/// Calls that see the caller's locals: `binding` without a receiver or arguments, and the
+/// others with arguments (any receiver).
+const MARK_NAMES: [&[u8]; 5] = [b"binding", b"eval", b"instance_eval", b"class_eval", b"module_eval"];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Scope {
@@ -392,7 +423,7 @@ impl<'a> Compiler<'a> {
     /// Compiles a function.  `params` are its parameters after `self`.  `for_body`: the block of
     /// a `for` loop, which is no scope of its own (its variables are those of the scope around).
     #[allow(clippy::too_many_arguments)]
-    fn function(&mut self, name: &str, scope: Scope, block_level: u32, definee: Definee, params: &[Param<'a>], locals: &[Cst], body: Option<&'a Node>, for_body: bool) -> Result<(Func<Insn>, FuncInfo)> {
+    fn function(&mut self, id: FuncId, name: &str, scope: Scope, block_level: u32, definee: Definee, params: &[Param<'a>], locals: &[Cst], body: Option<&'a Node>, for_body: bool) -> Result<(Func<Insn>, FuncInfo)> {
         let outer = if scope == Scope::Method { (std::mem::take(&mut self.envs), std::mem::take(&mut self.for_envs)) } else { Default::default() };
         let mut env = HashMap::new();
         // The state of each flip-flop of a method (a block's too) lives in the method's environment.
@@ -408,8 +439,8 @@ impl<'a> Compiler<'a> {
         let declares = |c: Cst| params.iter().any(|p| p.name == Some(c) || p.keyword_rest == Some(Some(c)));
         // `super` without arguments in a block reads the method's parameters.
         let zsuper: Vec<Cst> = if scope == Scope::Method && definee == Definee::Unknown { param_names(params) } else { Vec::new() };
-        // `binding` in it (or in a block in it) sees every local, in the order of the scope's table.
-        let binds = !for_body && self.binding_cst.is_some_and(|b| body.is_some_and(|n| has_binding(n, b)));
+        // `binding` or `eval` in it (or in a block in it) sees every local, in the order of the scope's table.
+        let binds = !for_body && !self.marks.is_empty() && body.is_some_and(|n| self.has_mark(n));
         if binds {
             for &c in locals {
                 if !env.contains_key(&c) {
@@ -435,7 +466,12 @@ impl<'a> Compiler<'a> {
         if scope == Scope::Method {
             self.method_params.push(params.iter().filter(|p| p.kind != ParamKind::Block).cloned().collect());
         }
+        let parent = if scope == Scope::Block { self.scope_ids.last().copied() } else { None };
+        self.scope_ids.push(id);
         let r = self.function_body(name, scope, block_level, definee, params, locals, body);
+        self.scope_ids.pop();
+        // (Not the prelude's: the names cost every run.)
+        let named = if self.file != PRELUDE { self.scope_locals(locals) } else { Vec::new() };
         if scope == Scope::Method {
             self.method_params.pop();
         }
@@ -447,6 +483,14 @@ impl<'a> Compiler<'a> {
         let f = r?;
         if let Err(errs) = bassan::verify(&f) {
             panic!("compiler bug: invalid BASSAN\n{}\n{f}", errs.join("\n"));
+        }
+        if self.file != PRELUDE {
+            // The `new_env` of `function_body` is in the entry block.
+            let env_reg = f.blocks[0].insts.iter().find_map(|i| match i {
+                Insn::NewEnv(d, ..) => Some(d.index() as u32),
+                _ => None,
+            });
+            self.scopes.insert(id.0, ScopeInfo { parent, locals: named, env_reg });
         }
         let npost = params.iter().filter(|p| p.kind == ParamKind::Post).count() as u32;
         let nrequired = params.iter().take_while(|p| p.default.is_none() && p.kind == ParamKind::Positional).count() as u32 + npost;
@@ -764,6 +808,26 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    /// The named locals of the function being compiled and where each lives (`ScopeInfo`).
+    fn scope_locals(&self, locals: &[Cst]) -> Vec<(Sym, Slot)> {
+        let env = self.envs.last().unwrap();
+        let named = locals.iter().filter(|&&c| (c as usize) < self.pr.constants.len());
+        named.map(|&c| (intern(self.name(c)), env.get(&c).map_or(Slot::Reg, |&i| Slot::Env(i)))).collect()
+    }
+
+    /// `n` has a call that sees the caller's locals (`MARK_NAMES`) in its scope or in a block in
+    /// it (not in a method or class body in it).
+    fn has_mark(&self, n: &Node) -> bool {
+        match &n.kind {
+            Kind::DefNode { .. } | Kind::ClassNode { .. } | Kind::ModuleNode { .. } | Kind::SingletonClassNode { .. } => false,
+            Kind::CallNode { receiver, name, arguments, block, .. } if self.marks.contains(name) => {
+                let marked = if self.pr.constants[*name as usize] == *b"binding" { receiver.is_none() && arguments.is_none() && block.is_none() } else { arguments.is_some() };
+                marked || n.children().into_iter().any(|c| self.has_mark(c))
+            }
+            _ => n.children().into_iter().any(|c| self.has_mark(c)),
+        }
+    }
+
     /// A local variable of the function being compiled.
     fn local(&self, cx: &Cx, name: Cst) -> Loc {
         match self.envs.last().unwrap().get(&name) {
@@ -819,7 +883,7 @@ impl<'a> Compiler<'a> {
             Some(p) => return self.unsupported(p, pa::kind_name(&p.kind)),
         };
         let id = self.new_func();
-        let f = self.function(&cx.name, Scope::Block, cx.block_level + 1, cx.definee, &params, locals, body, false)?;
+        let f = self.function(id, &cx.name, Scope::Block, cx.block_level + 1, cx.definee, &params, locals, body, false)?;
         self.put_func(id, f);
         // Not the prelude's blocks: nobody asks, and the strings cost every run (+157K instructions).
         if self.file != PRELUDE {
@@ -1619,7 +1683,7 @@ impl<'a> Compiler<'a> {
                 let under = self.class_under(cx, constant_path)?;
                 let superclass = self.opt(cx, superclass.as_deref())?;
                 let id = self.new_func();
-                let f = self.function(&format!("<class:{}>", self.name(*name)), Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref(), false)?;
+                let f = self.function(id, &format!("<class:{}>", self.name(*name)), Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref(), false)?;
                 self.put_func(id, f);
                 let name = intern(self.name(*name));
                 Ok(cx.ins(|dst| Insn::DefineClass { dst, name, superclass, body: id, module: false, under }))
@@ -1628,7 +1692,7 @@ impl<'a> Compiler<'a> {
                 let under = self.class_under(cx, constant_path)?;
                 let superclass = cx.nil();
                 let id = self.new_func();
-                let f = self.function(&format!("<module:{}>", self.name(*name)), Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref(), false)?;
+                let f = self.function(id, &format!("<module:{}>", self.name(*name)), Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref(), false)?;
                 self.put_func(id, f);
                 let name = intern(self.name(*name));
                 Ok(cx.ins(|dst| Insn::DefineClass { dst, name, superclass, body: id, module: true, under }))
@@ -1636,7 +1700,7 @@ impl<'a> Compiler<'a> {
             Kind::SingletonClassNode { locals, expression, body } => {
                 let target = self.expr(cx, expression)?;
                 let id = self.new_func();
-                let f = self.function("singleton class", Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref(), false)?;
+                let f = self.function(id, "singleton class", Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref(), false)?;
                 self.put_func(id, f);
                 Ok(cx.ins(|dst| Insn::SingletonClass { dst, target, body: id }))
             }
@@ -1846,7 +1910,7 @@ impl<'a> Compiler<'a> {
                 };
                 let c = self.expr(cx, collection)?;
                 let id = self.new_func();
-                let f = self.function(&cx.name, Scope::Block, cx.block_level + 1, cx.definee, &params, &[], statements.as_deref(), true)?;
+                let f = self.function(id, &cx.name, Scope::Block, cx.block_level + 1, cx.definee, &params, &[], statements.as_deref(), true)?;
                 self.put_func(id, f);
                 let env = cx.env;
                 Ok(self.send(cx, c, intern("each"), &[], false, false, BlockArg::Literal(id, env)))
@@ -1866,7 +1930,7 @@ impl<'a> Compiler<'a> {
                     None => None,
                 };
                 let id = self.new_func();
-                let f = self.function(self.name(*name), Scope::Method, 0, Definee::Unknown, &params, locals, body.as_deref(), false)?;
+                let f = self.function(id, self.name(*name), Scope::Method, 0, Definee::Unknown, &params, locals, body.as_deref(), false)?;
                 self.put_func(id, f);
                 self.sigs.insert(id.0, (self.signature(&params), self.pr.line_of(n.loc.start)));
                 let mid = intern(self.name(*name));
@@ -1911,9 +1975,6 @@ impl<'a> Compiler<'a> {
             }
             return Ok(r);
         }
-        if receiver.is_none() && block == BlockArg::None && args.is_empty() && self.binding_cst.is_some_and(|b| is_binding_call(n, b)) {
-            self.binding_setup(cx);
-        }
         if self.opt && block == BlockArg::None && args.is_empty() {
             if receiver.is_some() && name == "!" {
                 let cache = self.new_cache();
@@ -1928,26 +1989,6 @@ impl<'a> Compiler<'a> {
         let r = self.send_full(cx, recv, intern(name), &args, receiver.is_some(), vcall, block, false, false, fc);
         // `a.x = v` and `a[i] = v` are `v`, whatever the setter returns.
         Ok(if n.flags & pa::CALL_NODE_FLAGS_ATTRIBUTE_WRITE != 0 { *args.last().unwrap_or(&r) } else { r })
-    }
-
-    /// Before a `binding` call: the environment and the names in it for `Kernel#binding` (binding.rs).
-    fn binding_setup(&mut self, cx: &mut Cx<'a>) {
-        let mut levels: Vec<String> = Vec::new();
-        for env in self.envs.iter().rev().filter(|e| !e.is_empty()) {
-            let mut names = vec![String::new(); env.len()];
-            for (&c, &i) in env {
-                if (c as usize) < self.pr.constants.len() {
-                    names[i as usize] = self.name(c).to_string();
-                }
-            }
-            levels.push(names.join(","));
-        }
-        let table = levels.join("\n");
-        let (env_g, names_g) = (intern(crate::binding::ENV_GLOBAL), intern(crate::binding::NAMES_GLOBAL));
-        let env = cx.env;
-        cx.push(Insn::SetGlobal(env_g, env));
-        let names = self.string(cx, table.as_bytes());
-        cx.push(Insn::SetGlobal(names_g, names));
     }
 
     /// A new String of the parts of an interpolation (`"a#{x}"`, `:"a#{x}"`).
@@ -3063,16 +3104,6 @@ fn any_redo(n: &Node) -> bool { matches!(n.kind, Kind::RedoNode) || n.children()
 /// `n` has a flip-flop anywhere.
 fn any_flip_flop(n: &Node) -> bool { matches!(n.kind, Kind::FlipFlopNode { .. }) || n.children().into_iter().any(any_flip_flop) }
 
-/// `n` is `binding` without a receiver, arguments or block (`binding`: the name's constant).
-fn is_binding_call(n: &Node, binding: Cst) -> bool { matches!(&n.kind, Kind::CallNode { receiver: None, name, arguments: None, block: None, .. } if *name == binding) }
-
-/// `n` has a call of `binding` in its scope or in a block in it (not in a method or class body in it).
-fn has_binding(n: &Node, binding: Cst) -> bool {
-    match &n.kind {
-        Kind::DefNode { .. } | Kind::ClassNode { .. } | Kind::ModuleNode { .. } | Kind::SingletonClassNode { .. } => false,
-        _ => is_binding_call(n, binding) || n.children().into_iter().any(|c| has_binding(c, binding)),
-    }
-}
 
 /// `n` has a `redo` of its own scope (not in a block, method or class body in it).
 fn has_redo(n: &Node) -> bool {
