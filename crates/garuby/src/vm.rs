@@ -794,8 +794,13 @@ impl<'p> Vm<'p> {
             let (owner, mid) = p.method.expect("a builtin frame without its method");
             return self.method_label(owner, mid);
         };
+        self.func_label(func, p.method)
+    }
+
+    /// The label of the function `func` running as `method` (a block: as a block of it).
+    pub(crate) fn func_label(&self, func: FuncId, method: Option<(ClassId, Sym)>) -> String {
         let code = &self.codes[func.0 as usize];
-        let home = match p.method {
+        let home = match method {
             Some((owner, mid)) => self.method_label(owner, mid),
             None => code.name.clone(),
         };
@@ -2412,6 +2417,19 @@ impl<'p> Vm<'p> {
     fn push_block_frame(&mut self, h: Blk, br: BlockRef, top: usize, dst: u32, flags: u32) -> Result<()> {
         let (home, flags) = if br.lambda { (self.next_frame(), flags | IS_HOME) } else { (br.home, flags) };
         self.push_frame(Frame { func: br.func, base: top as u32, pc: 0, dst, blk: br.outer, own: h, cref: br.cref, flags, method: br.method.unwrap_or((NO_CLASS, Sym(0))), home })
+    }
+
+    /// Runs eval's top level `func` (docs/eval.md 3.4) as a block of the frame the Binding `d`
+    /// was made of, in the environment `env`.  `implicit`: that frame is the caller's, and
+    /// `yield` in the code calls its block.
+    pub(crate) fn run_eval(&mut self, a: &Args, func: FuncId, d: &crate::heap::BindingData, env: Value, implicit: bool) -> Result {
+        let outer = if implicit { self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(NO_BLOCK, |f| f.blk) } else { NO_BLOCK };
+        let br = BlockRef { func, self_v: d.self_v, env, outer, home: d.home, method: d.method, cref: d.cref, lambda: false, sym: None, brk: NO_BLOCK };
+        let h = self.ec.blocks.len() as Blk;
+        self.ec.blocks.push(br);
+        let v = self.invoke_block(h, &[], false, NO_BLOCK, a.top());
+        self.ec.blocks.truncate(h as usize);
+        v
     }
 
     /// `yield` from a builtin.

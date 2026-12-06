@@ -17,7 +17,7 @@ use crate::prism::{Cst, ParseResult};
 use crate::prism_ast::{self as pa, Kind, Node};
 use crate::value::{ClassId, Value as V};
 use bassan::{Block, Builder, Func, Inst, Value, Var};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// What the interpreter needs to know of a function besides its code.
 #[derive(Clone, Copy, Debug)]
@@ -127,6 +127,10 @@ pub struct ScopeInfo {
     /// The register of its own environment (the `new_env` value, written in the entry block).
     /// A register is an SSA value id: a register allocator must keep this one where it is.
     pub env_reg: Option<u32>,
+    /// Its environment is the one it is given, not one it makes (eval's top level with locals).
+    pub own_env: bool,
+    /// The block of a `for` loop: no scope of prism's.
+    pub for_body: bool,
 }
 
 impl std::fmt::Display for Unit {
@@ -188,15 +192,8 @@ pub fn compile_unit(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
     if file != PRELUDE && pr.constants.iter().any(|b| std::str::from_utf8(b).is_err()) {
         return Err(CompileError { line: 1, msg: "not supported yet: a name that is not UTF-8 (source encoding)".into() });
     }
-    let first_func = st.next_func;
     let first_string = st.strings.len() as u32;
-    let mut c = Compiler { pr, file, opt: st.opt, first_func, funcs: Vec::new(), ncaches: st.nsites, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new(), scopes: HashMap::new(), scope_ids: Vec::new() };
-    // The prelude has no `redo`: looking for it there would cost every run.
-    c.redo_in_file = file != PRELUDE && any_redo(&pr.root);
-    c.flip_flop_in_file = file != PRELUDE && any_flip_flop(&pr.root);
-    if file != PRELUDE {
-        c.marks = pr.constants.iter().enumerate().filter(|(_, b)| MARK_NAMES.contains(&&b[..])).map(|(i, _)| i as Cst).collect();
-    }
+    let mut c = Compiler::new(st, pr, file);
     let Kind::ProgramNode { locals, statements } = &pr.root.kind else { panic!("the root is not a ProgramNode") };
     c.begin_in_file = file != PRELUDE && matches!(&statements.kind, Kind::StatementsNode { body } if body.iter().any(|s| matches!(s.kind, Kind::PreExecutionNode { .. })));
     let main = c.new_func();
@@ -205,17 +202,101 @@ pub fn compile_unit(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
     let f = r?;
     c.put_func(main, f);
     assert!(c.envs.is_empty() && c.method_params.is_empty(), "compiler state left after a top level");
-    let (funcs, infos): (Vec<Func<Insn>>, Vec<FuncInfo>) = c.funcs.into_iter().map(Option::unwrap).unzip();
-    let first_site = st.nsites;
-    let mut tables = Tables { first_site, sites: vec![None; (c.ncaches - first_site) as usize], first_class_def: st.nclass_defs, class_defs: Vec::new() };
-    let codes = funcs.iter().zip(&infos).map(|(f, i)| unit_code(lower(f, i, &mut tables))).collect();
-    st.next_func = first_func + funcs.len() as u32;
-    st.nsites = c.ncaches;
-    st.nclass_defs += tables.class_defs.len() as u32;
-    // A send in code that nothing reaches was dropped by the builder: its site stays unused.
-    let unused = SendSite { mid: Sym(0), args: Default::default(), vcall: false, fcall: false, block: SiteBlock::None, splat: false, kw: false };
-    let sites = tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect();
-    Ok(Unit { file, path: path.to_string(), main, first_func, funcs, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_string, strings: c.new_strings, sigs: c.sigs, scopes: c.scopes })
+    Ok(c.finish(st, path, main, first_string))
+}
+
+/// The scopes around the code of an `eval` (docs/eval.md 3.3).
+pub struct EvalOuter {
+    /// Outermost first: each scope's named locals and whether it has an environment (a step of
+    /// the chain).  No `for` blocks (prism does not count them).
+    pub layers: Vec<(Vec<(Sym, Slot)>, bool)>,
+    /// The function the Binding is of: the parent of eval's top level.
+    pub parent: FuncId,
+    /// The caller's function name and block level: eval's top level has its label (docs/eval.md 4.3).
+    pub name: String,
+    pub block_level: u32,
+    /// The caller's label, for the message of a local kept in a register.
+    pub label: String,
+}
+
+/// Compiles the parsed code of an `eval`: its top level is a block whose environment (all its
+/// locals) the caller makes, the Binding's as its parent.  Also returns that environment's size
+/// (0: the top level runs in the Binding's).
+pub fn compile_eval(st: &mut CompileState, pr: &ParseResult, file: u32, path: &str, outer: &EvalOuter) -> Result<(Unit, u32)> {
+    if pr.constants.iter().any(|b| std::str::from_utf8(b).is_err()) {
+        return Err(CompileError { line: 1, msg: "not supported yet: a name that is not UTF-8 (source encoding)".into() });
+    }
+    let first_string = st.strings.len() as u32;
+    let mut c = Compiler::new(st, pr, file);
+    let csts: HashMap<&[u8], Cst> = pr.constants.iter().enumerate().map(|(i, b)| (&b[..], i as Cst)).collect();
+    for (names, has_env) in &outer.layers {
+        let (mut env, mut regs) = (HashMap::new(), HashSet::new());
+        for &(n, slot) in names {
+            let Some(&c) = csts.get(n.name().as_bytes()) else { continue };
+            match slot {
+                Slot::Env(i) => {
+                    env.insert(c, i);
+                }
+                Slot::Reg => {
+                    regs.insert(c);
+                }
+            }
+        }
+        // `var_in` counts the scopes with a non-empty map as the steps of the chain.
+        if *has_env && env.is_empty() {
+            env.insert(EVAL_STEP, 0);
+        }
+        c.envs.push(env);
+        c.for_envs.push(false);
+        c.eval_regs.push(regs);
+    }
+    c.eval_top = true;
+    c.eval_label = outer.label.clone();
+    let Kind::ProgramNode { locals, statements } = &pr.root.kind else { panic!("the root is not a ProgramNode") };
+    let main = c.new_func();
+    let r = c.function(main, &outer.name, Scope::Block, outer.block_level, Definee::Unknown, &[], locals, Some(statements), false);
+    st.strings = std::mem::take(&mut c.strings);
+    // The program goes on after an error: forget the strings of the unit that will not be.
+    let f = r.inspect_err(|_| st.strings.retain(|_, i| *i < first_string))?;
+    c.put_func(main, f);
+    let info = c.scopes.get_mut(&main.0).expect("eval's top level has its ScopeInfo");
+    info.parent = Some(outer.parent);
+    let size = info.locals.len() as u32;
+    info.own_env = size > 0;
+    c.envs.clear();
+    c.for_envs.clear();
+    Ok((c.finish(st, path, main, first_string), size))
+}
+
+impl<'a> Compiler<'a> {
+    fn new(st: &mut CompileState, pr: &'a ParseResult, file: u32) -> Self {
+        let first_func = st.next_func;
+        let mut c = Compiler { pr, file, opt: st.opt, first_func, funcs: Vec::new(), ncaches: st.nsites, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new(), scopes: HashMap::new(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new() };
+        // The prelude has no `redo`: looking for it there would cost every run.
+        c.redo_in_file = file != PRELUDE && any_redo(&pr.root);
+        c.flip_flop_in_file = file != PRELUDE && any_flip_flop(&pr.root);
+        if file != PRELUDE {
+            c.marks = pr.constants.iter().enumerate().filter(|(_, b)| MARK_NAMES.contains(&&b[..])).map(|(i, _)| i as Cst).collect();
+        }
+        c
+    }
+
+    /// The unit of the functions compiled, `main` its top level.
+    fn finish(self, st: &mut CompileState, path: &str, main: FuncId, first_string: u32) -> Unit {
+        let (file, first_func) = (self.file, self.first_func);
+        let c = self;
+        let (funcs, infos): (Vec<Func<Insn>>, Vec<FuncInfo>) = c.funcs.into_iter().map(Option::unwrap).unzip();
+        let first_site = st.nsites;
+        let mut tables = Tables { first_site, sites: vec![None; (c.ncaches - first_site) as usize], first_class_def: st.nclass_defs, class_defs: Vec::new() };
+        let codes = funcs.iter().zip(&infos).map(|(f, i)| unit_code(lower(f, i, &mut tables))).collect();
+        st.next_func = first_func + funcs.len() as u32;
+        st.nsites = c.ncaches;
+        st.nclass_defs += tables.class_defs.len() as u32;
+        // A send in code that nothing reaches was dropped by the builder: its site stays unused.
+        let unused = SendSite { mid: Sym(0), args: Default::default(), vcall: false, fcall: false, block: SiteBlock::None, splat: false, kw: false };
+        let sites = tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect();
+        Unit { file, path: path.to_string(), main, first_func, funcs, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_string, strings: c.new_strings, sigs: c.sigs, scopes: c.scopes }
+    }
 }
 
 struct Compiler<'a> {
@@ -256,7 +337,17 @@ struct Compiler<'a> {
     scopes: HashMap<u32, ScopeInfo>,
     /// The functions being compiled, innermost last.
     scope_ids: Vec<FuncId>,
+    /// The next function is eval's top level (`compile_eval`).
+    eval_top: bool,
+    /// Of each of `envs` around an eval's code: the caller's locals kept in registers, which
+    /// the code cannot see (docs/eval.md 2.4), and the caller's label for that message.
+    eval_regs: Vec<HashSet<Cst>>,
+    eval_label: String,
 }
+
+/// A name that is no constant of the parse: it makes the map of an eval's outer scope that has an
+/// environment but no variable the code names non-empty (a step of the chain).
+const EVAL_STEP: Cst = u32::MAX - 3;
 
 /// Calls that see the caller's locals: `binding` without a receiver or arguments, and the
 /// others with arguments (any receiver).
@@ -440,7 +531,9 @@ impl<'a> Compiler<'a> {
         // `super` without arguments in a block reads the method's parameters.
         let zsuper: Vec<Cst> = if scope == Scope::Method && definee == Definee::Unknown { param_names(params) } else { Vec::new() };
         // `binding` or `eval` in it (or in a block in it) sees every local, in the order of the scope's table.
-        let binds = !for_body && !self.marks.is_empty() && body.is_some_and(|n| self.has_mark(n));
+        // eval's top level: all its locals in the environment the caller makes (to keep on a Binding).
+        let eval_top = std::mem::take(&mut self.eval_top);
+        let binds = eval_top || !for_body && !self.marks.is_empty() && body.is_some_and(|n| self.has_mark(n));
         if binds {
             for &c in locals {
                 if !env.contains_key(&c) {
@@ -468,7 +561,7 @@ impl<'a> Compiler<'a> {
         }
         let parent = if scope == Scope::Block { self.scope_ids.last().copied() } else { None };
         self.scope_ids.push(id);
-        let r = self.function_body(name, scope, block_level, definee, params, locals, body);
+        let r = self.function_body(name, scope, block_level, definee, params, locals, body, eval_top);
         self.scope_ids.pop();
         // (Not the prelude's: the names cost every run.)
         let named = if self.file != PRELUDE { self.scope_locals(locals) } else { Vec::new() };
@@ -490,7 +583,7 @@ impl<'a> Compiler<'a> {
                 Insn::NewEnv(d, ..) => Some(d.index() as u32),
                 _ => None,
             });
-            self.scopes.insert(id.0, ScopeInfo { parent, locals: named, env_reg });
+            self.scopes.insert(id.0, ScopeInfo { parent, locals: named, env_reg, own_env: false, for_body });
         }
         let npost = params.iter().filter(|p| p.kind == ParamKind::Post).count() as u32;
         let nrequired = params.iter().take_while(|p| p.default.is_none() && p.kind == ParamKind::Positional).count() as u32 + npost;
@@ -502,7 +595,7 @@ impl<'a> Compiler<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn function_body(&mut self, name: &str, scope: Scope, block_level: u32, definee: Definee, params: &[Param<'a>], locals: &[Cst], body: Option<&'a Node>) -> Result<Func<Insn>> {
+    fn function_body(&mut self, name: &str, scope: Scope, block_level: u32, definee: Definee, params: &[Param<'a>], locals: &[Cst], body: Option<&'a Node>, eval_top: bool) -> Result<Func<Insn>> {
         // A method's `&b` is not one of its arguments.
         let is_arg = |p: &Param| p.kind != ParamKind::Block || scope == Scope::Block;
         let mut b = Builder::new(name, 1 + params.iter().filter(|p| is_arg(p)).count());
@@ -531,7 +624,8 @@ impl<'a> Compiler<'a> {
         // a block uses adds its own.
         let outer = if scope == Scope::Block { cx.ins(Insn::OuterEnv) } else { nil };
         let size = self.envs.last().unwrap().len() as u32;
-        cx.env = if size > 0 { cx.ins(|d| Insn::NewEnv(d, outer, size)) } else { outer };
+        // eval's top level is given its own environment (`compile_eval`).
+        cx.env = if size > 0 && !eval_top { cx.ins(|d| Insn::NewEnv(d, outer, size)) } else { outer };
         if let Some(i) = params.iter().position(|p| p.name.is_none() && p.pattern.is_none() && p.kind == ParamKind::Positional) {
             let var = cx.temp();
             let p = cx.b.param(1 + i);
@@ -905,6 +999,10 @@ impl<'a> Compiler<'a> {
         let Some(scope) = (0..self.envs.len()).rev().filter(|&s| !self.for_envs[s]).nth(depth as usize) else {
             return self.unsupported(n, "a variable of a scope outside of the method");
         };
+        if self.eval_regs.get(scope).is_some_and(|r| r.contains(&name)) {
+            let msg = format!("eval cannot see local variable '{}' of {}: it is kept in a register (call eval directly, not through send or an alias)", self.name(name), self.eval_label);
+            return Err(CompileError { line: 0, msg });
+        }
         Ok(self.var_in(cx, scope, name))
     }
 
@@ -1710,6 +1808,9 @@ impl<'a> Compiler<'a> {
                 self.super_(cx, &args, block.as_deref(), splat, kw)
             }
             Kind::ForwardingSuperNode { block } => {
+                if self.method_params.is_empty() {
+                    return self.unsupported(n, "super without arguments in eval");
+                }
                 if cx.definee != Definee::Unknown {
                     // A RuntimeError when it runs (vm.rs, as CRuby's): no method's parameters to pass.
                     let s = cx.self_v;
