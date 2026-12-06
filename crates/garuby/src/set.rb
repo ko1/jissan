@@ -378,3 +378,10 @@ end
 module Enumerable
   def to_set(klass = Set, *args, &block) = klass.new(self, *args, &block)
 end
+
+class Range
+  def to_set(klass = Set, *args, &block)
+    raise RangeError, "cannot convert endless range to a set" if self.end.nil? && block.nil? && args.empty?
+    klass.new(self, *args, &block)
+  end
+end

@@ -4,6 +4,7 @@
 
 ## user 依頼
 
+- [x] （fix-5 2026-12-06、todo「新しく timeout する 3 本」の 1 本）`(1..).to_set` / `(1...).to_set` が終わらずメモリを食う件: `Range#to_set`（`set.rb`）が終端の無い Range に block・引数が無いとき `RangeError "cannot convert endless range to a set"`（master と同じ文言）。
 - [x] **user 依頼（2026-11-30 10:5x JST）** `[P1]`: 「2 は、もうちょっと待とうか」（lead の問い「設計の作業（文字列の `eval` など）を opus で進めてよいか」への返事）。user が言うまで opus の agent は起こさない — 2026-12-06 user「Opus つかっていいよ」で解除（todo の user 依頼 2026-12-06）
 - [x] （fx-2 2026-12-06、tmpdir の止まり 91 本を `Tmpname.create` から先へ。残りは todo「tmpdir を読むファイルの残り」）`String.try_convert` / `String#delete`（`tr` の集合）/ `String#unpack1`（整数の指示子だけ）/ `Random.urandom` / `$$` / 最小の `Time`（`timeext.rb`、UTC 固定、最初の `Time.now` / `Time.at` で読む）/ `Dir.mkdir` / `Dir.rmdir`（`dirext.rb`、最初の呼び出しで読む）/ `File.path` / `File.join` / `File.dirname`（`fileext.rb`）。`File.method_missing` の読み込みを `lazy_load` に共通化。起動 16,779.4K → 16,794.1K（+14.7K、+0.09 %）。`CAT=file` の PASS 15 → 35、`CAT=time` 0 → 18、`CAT=string` 279 → 280
 - [x] （fx-3 2026-12-06）`Dir.mktmpdir { }` が自分のディレクトリを消す: `FileUtils.remove_entry` の経路 `File.lstat`（`Stat#symlink?`）/ `File.unlink`（fileext.rb）、`Dir.children`（dirext.rb、`__dir_children` は Rust）、`String#encoding`（nil、dirext.rb）。Time / Dir / Random は最初の参照（定数の参照・`class Dir` の再オープン・`defined?`・`const_get` / `const_defined?` / `constants`）で作る（`Vm::lazy_names`）。テスト: tmpdir_basic（消えたことの確認を追加）、lazy_core_classes / lazy_core_classes2。
