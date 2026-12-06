@@ -264,6 +264,7 @@
 
 ## 例外の表示
 
+- [ ] `[P2][S]` 要旨: 捕まらなかった例外の message が複数行のとき、`(Class)` を最後の行の後に付ける（CRuby は 1 行目の後）。 lead 2026-12-06 が E2 のマージの確かめで見つけた: `eval("1 +")` の SyntaxError（`(eval at f.rb:7):1: syntax errors found (SyntaxError)` の後に prism の行が続くのが CRuby、garuby は prism の行の後に ` (SyntaxError)`）。eval に限らず複数行の message 全部（rb_ec_error_print の形）
 - **SystemStackError の深さ** `[P3][S][推定]`: garuby は 10,000 段で打ち切る。
   garuby は 10,000 段で打ち切る（CRuby は約 10,900 段、
   ネイティブスタックの大きさで決まる）。control frame stack を入れるときに見直す。 確認 2026-11-29: 未済（cfs で `MAX_FRAMES` = 10,000 のフレーム数の上限になった（crates/garuby/src/vm.rs:279）。`def dd(n); $d = n; dd(n+1); end` を SystemStackError まで再帰させた深さは garuby 9998、CRuby master 10919（t8）。メッセージ「stack level too deep」は同じ）
