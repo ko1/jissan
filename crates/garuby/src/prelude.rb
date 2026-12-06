@@ -719,6 +719,9 @@ class File < IO
     __file_extname(path)
   end
 
+  # expand_path, absolute_path, stat, exist?, directory?, file? and writable? are in fileext.rb, loaded at the
+  # first call by File.method_missing (builtins.rs `file_stub`, defined after the prelude: a line here costs ~40K).
+
   def self.binread(path)
     r = __file_binread(path)
     return r if r.is_a?(String)

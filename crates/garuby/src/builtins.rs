@@ -2286,6 +2286,61 @@ fn file_helpers(vm: &mut Vm) {
     });
 }
 
+/// `File.method_missing`, defined after the prelude made File (vm.rs `run_main`; in the prelude the
+/// line costs ~40K startup instructions): loads fileext.rb, removes itself and calls the method again.
+pub(crate) fn file_stub(vm: &mut Vm) {
+    let file = vm.classes[ClassId::OBJECT.0 as usize].constants[&intern("File")];
+    let sc = vm.singleton_class(file).expect("File has a singleton class");
+    vm.def_private(sc, "method_missing", -1, |vm, a| {
+        let Kind::Symbol(name) = vm.arg(&a, 0).kind() else { return err(ClassId::ARGUMENT_ERROR, "no method name given") };
+        fileext_helpers(vm);
+        crate::require::load_source(vm, "<internal:fileext>", include_bytes!("fileext.rb"), a.top())?;
+        let file = vm.classes[ClassId::OBJECT.0 as usize].constants[&intern("File")];
+        let sc = vm.singleton_class(file)?;
+        vm.methods.remove(&(sc, intern("method_missing")));
+        vm.visibility.remove(&(sc, intern("method_missing")));
+        // Read after the load (a GC point): the receiver and block stay rooted in the args.
+        let recv = vm.recv(&a);
+        let args: Vec<Value> = (1..a.argc).map(|i| vm.arg(&a, i)).collect();
+        vm.send_kw(recv, name, &args, a.blk, a.kw, a.top())
+    });
+}
+
+/// The helpers of fileext.rb; defined when it is loaded (not at start, for the startup cost).
+fn fileext_helpers(vm: &mut Vm) {
+    // [mode, size, uid, gid], or the errno.
+    vm.def_private(ClassId::KERNEL, "__file_stat", 1, |vm, a| {
+        let path = vm.bytes_arg(&a, 0)?;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::MetadataExt;
+        match std::fs::metadata(std::ffi::OsStr::from_bytes(&path)) {
+            Ok(m) => {
+                let f = |n: u64| Value::fixnum(n as i64).unwrap();
+                Ok(vm.new_array(vec![f(m.mode() as u64), f(m.size()), f(m.uid() as u64), f(m.gid() as u64)]))
+            }
+            Err(e) => Ok(Value::fixnum(e.raw_os_error().unwrap_or(0) as i64).unwrap()),
+        }
+    });
+    // [uid, gid] of the process (the owner of /proc/self).
+    vm.def_private(ClassId::KERNEL, "__file_ids", 0, |vm, _a| {
+        use std::os::unix::fs::MetadataExt;
+        let m = match std::fs::metadata("/proc/self") {
+            Ok(m) => m,
+            Err(e) => return err(ClassId::RUNTIME_ERROR, e.to_string()),
+        };
+        let f = |n: u32| Value::fixnum(n as i64).unwrap();
+        Ok(vm.new_array(vec![f(m.uid()), f(m.gid())]))
+    });
+    vm.def_private(ClassId::KERNEL, "__file_expand_path", 2, |vm, a| {
+        let path = vm.bytes_arg(&a, 0)?;
+        let dir = if vm.arg(&a, 1) == Value::NIL { None } else { Some(vm.bytes_arg(&a, 1)?) };
+        match expand_path(&path, dir.as_deref(), 0) {
+            Ok(r) => Ok(vm.new_string(r)),
+            Err(m) => err(ClassId::ARGUMENT_ERROR, m),
+        }
+    });
+}
+
 // --- Warning and Kernel#warn
 
 const WARN_CATEGORIES: [&str; 4] = ["deprecated", "experimental", "performance", "strict_unused_block"];
@@ -2510,6 +2565,54 @@ fn path_base(p: &[u8]) -> &[u8] {
 }
 
 /// The extension of a base name: from its last dot, leaving out the dots it starts with.
+/// File.expand_path: `~` is HOME (`~user` is not supported); a relative `path` is under `dir` (default: the cwd).
+fn expand_path(path: &[u8], dir: Option<&[u8]>, depth: u32) -> std::result::Result<Vec<u8>, String> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut full: Vec<u8> = Vec::new();
+    if path.first() == Some(&b'~') {
+        let end = path.iter().position(|&c| c == b'/').unwrap_or(path.len());
+        if end > 1 {
+            return Err(format!("user {} doesn't exist", String::from_utf8_lossy(&path[1..end])));
+        }
+        let Some(home) = std::env::var_os("HOME") else {
+            return Err("couldn't find HOME environment -- expanding '~'".into());
+        };
+        if home.as_bytes().first() != Some(&b'/') {
+            return Err("non-absolute home".into());
+        }
+        full.extend_from_slice(home.as_bytes());
+        full.extend_from_slice(&path[end..]);
+    } else if path.first() == Some(&b'/') {
+        full.extend_from_slice(path);
+    } else {
+        match dir {
+            Some(d) if depth == 0 => full = expand_path(d, None, 1)?,
+            _ => full = std::env::current_dir().map(|p| p.as_os_str().as_bytes().to_vec()).unwrap_or_else(|_| b"/".to_vec()),
+        }
+        full.push(b'/');
+        full.extend_from_slice(path);
+    }
+    let mut parts: Vec<&[u8]> = Vec::new();
+    for c in full.split(|&c| c == b'/') {
+        match c {
+            b"" | b"." => {}
+            b".." => {
+                parts.pop();
+            }
+            _ => parts.push(c),
+        }
+    }
+    let mut out = Vec::new();
+    for p in &parts {
+        out.push(b'/');
+        out.extend_from_slice(p);
+    }
+    if out.is_empty() {
+        out.push(b'/');
+    }
+    Ok(out)
+}
+
 fn path_extname(base: &[u8]) -> &[u8] {
     let s = &base[base.iter().position(|&c| c != b'.').unwrap_or(base.len())..];
     s.iter().rposition(|&c| c == b'.').map_or(&[][..], |i| &s[i..])
