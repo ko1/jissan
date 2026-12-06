@@ -626,11 +626,13 @@ impl<'p> Vm<'p> {
         self.ec.native_base = native_sp();
         let name = self.new_string(file.as_bytes().to_vec());
         self.globals.insert(intern("$0"), name);
+        self.globals.insert(intern("$$"), Value::fixnum(std::process::id() as i64).unwrap());
         let mut r = Ok(Value::NIL);
         for i in 0..self.units.len() {
             // After the prelude (unit 0), before the script.
             if i == 1 {
                 crate::builtins::file_stub(self);
+                crate::builtins::time_stub(self);
                 r = self.run_requires();
                 if r.is_err() {
                     break;

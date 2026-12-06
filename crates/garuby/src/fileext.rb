@@ -23,6 +23,50 @@ class File
     __file_expand_path(path, dir)
   end
 
+  def self.path(path)
+    return path if path.is_a?(String)
+    path = path.to_path if path.respond_to?(:to_path)
+    String.try_convert(path) or raise TypeError, "no implicit conversion of #{path.nil? ? "nil" : path.class} into String"
+  end
+
+  def self.dirname(path, level = 1)
+    raise ArgumentError, "negative level: #{level}" if level < 0
+    p = path(path)
+    level.times do
+      s = p
+      s = s[0...-1] while s.size > 1 && s.end_with?("/")
+      i = s.size - 1
+      i -= 1 while i >= 0 && s[i] != "/"
+      return(s.start_with?("/") ? "/" : ".") if i < 0 || (i == 0 && s.size == 1)
+      s = s[0...i]
+      s = s[0...-1] while s.size > 1 && s.end_with?("/")
+      p = s.empty? ? "/" : s
+    end
+    p.dup
+  end
+
+  # Arrays are joined recursively; one separator between two parts (the extra ones in the next part are dropped).
+  def self.join(*parts)
+    r = +""
+    first = true
+    parts.each do |p|
+      if p.is_a?(Array)
+        s = join(*p)
+      else
+        s = path(p)
+      end
+      if first
+        r << s
+        first = false
+        next
+      end
+      s = s[1..] while s.start_with?("/")
+      r << "/" unless r.end_with?("/")
+      r << s
+    end
+    r
+  end
+
   def self.absolute_path(path, dir = nil)
     path = path.to_path if !path.is_a?(String) && path.respond_to?(:to_path)
     dir = dir.to_path if dir && !dir.is_a?(String) && dir.respond_to?(:to_path)

@@ -1,0 +1,36 @@
+true
+true
+true
+true
+Errno::EEXIST
+false
+false
+"a"
+nil
+"x"
+"helloworld-1.5_x~"
+"heo"
+"ello"
+1
+1
+-1
+4
+19700101 00:00:00 +0000
+2001-09-09 01:46:40 01  9 %
+500
+6.0
+15
+true
+8
+"a/b"
+"a/b"
+"/b"
+"a/b/c"
+""
+"/a/b"
+"."
+"/"
+"a"
+"/"
+"/a"
+"x"
