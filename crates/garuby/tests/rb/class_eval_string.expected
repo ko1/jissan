@@ -1,0 +1,55 @@
+true
+[Foo]
+1
+[Foo]
+1
+5
+4
+7
+#<TypeError: can't define singleton>
+9
+["zz.rb", 40]
+["(eval at class_eval_string.rb:27)", 1]
+["(eval at class_eval_string.rb:28)", 1]
+["(eval at class_eval_string.rb:29):1:in '<main>'", "class_eval_string.rb:29:in 'Module#module_eval'", "class_eval_string.rb:29:in '<main>'"]
+["(eval at class_eval_string.rb:30):1:in '<main>'", "class_eval_string.rb:30:in 'BasicObject#instance_eval'", "class_eval_string.rb:30:in '<main>'"]
+Foo
+false
+true
+true
+2
+#<TypeError: no implicit conversion of Integer into String>
+#<ArgumentError: wrong number of arguments (given 4, expected 1..3)>
+#<ArgumentError: wrong number of arguments (given 1, expected 0)>
+3
+3
+true
+[Foo, Outer::Bar, Outer]
+2
+[Foo, Outer::Bar, Outer]
+[Object, Outer::Bar, Outer]
+[Integer, Outer::Bar, Outer]
+2
+true
+5
+true
+false
+6
+true
+#<TypeError: can't define singleton>
+Foo
+:cm
+:cm2
+[]
+[]
+1
+:q2
+"nil"
+:mm
+[:cp, [1, 2], {a: 3, verbose: true}]
+["class_eval_string.rb", 95]
+11
+[Foo, 10]
+"se.rb:7: syntax errors found\n"
+49
+10

@@ -320,7 +320,9 @@ fn kernel(vm: &mut Vm) {
     });
     // self is the receiver; `def` defines in its singleton class (its class for an Integer, ...).
     vm.def(ClassId::BASIC_OBJECT, "instance_eval", -1, |vm, a| {
-        need_eval_block(&a)?;
+        if need_eval_block(&a)? {
+            return crate::binding::string_eval_under(vm, &a, true);
+        }
         let (s, c) = eval_target(vm, &a);
         vm.yield_under(&a, s, c, &[s])
     });
@@ -541,10 +543,12 @@ fn classes(vm: &mut Vm) {
         include_modules(vm, &a, c, Mix::Include)?;
         Ok(vm.recv(&a))
     });
-    // With a block only (no String eval).  `class_eval` passes the module, `class_exec` its arguments.
+    // `class_eval` passes the module, `class_exec` its arguments; a String is binding.rs's.
     let class_eval: Builtin = |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
-        need_eval_block(&a)?;
+        if need_eval_block(&a)? {
+            return crate::binding::string_eval_under(vm, &a, false);
+        }
         vm.yield_under(&a, Value::class(c), c, &[Value::class(c)])
     };
     let class_exec: Builtin = |vm, a| {
@@ -741,12 +745,12 @@ fn singleton_methods(vm: &Vm, mut c: ClassId, all: bool) -> Vec<Sym> {
     names
 }
 
-/// `class_eval` / `instance_eval`: a block, not a String (no `eval`).
-fn need_eval_block(a: &Args) -> Result<()> {
+/// `class_eval` / `instance_eval`: a block, or (true) a String with a file and a line.
+fn need_eval_block(a: &Args) -> Result<bool> {
     match (a.argc, a.blk) {
         (0, NO_BLOCK) => err(ClassId::ARGUMENT_ERROR, "wrong number of arguments (given 0, expected 1..3)"),
-        (0, _) => Ok(()),
-        (n, NO_BLOCK) if n <= 3 => err(ClassId::NOT_IMPLEMENTED_ERROR, "eval of a String is not implemented"),
+        (0, _) => Ok(false),
+        (n, NO_BLOCK) if n <= 3 => Ok(true),
         (n, NO_BLOCK) => err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {n}, expected 1..3)")),
         (n, _) => err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {n}, expected 0)")),
     }

@@ -299,12 +299,26 @@ struct BindingData {
 - 確かめていないこと: `make test` の全体と STRESS の全体（回していない）。
 - 次の一手: E3（文字列の `module_eval` / `class_eval` / `instance_eval`。核は `binding.rs` の `eval` に Binding の self / cref を差し替える引数を足せば使える）。
 
-### E3 文字列の `module_eval` / `class_eval` / `instance_eval`（中核）
+### E3 文字列の `module_eval` / `class_eval` / `instance_eval`（中核）— 済み（eval-4、下の記録）
 
 1. `need_eval_block` の文字列の腕を eval の核につなぐ。`module_eval` は cref を字句的に積む（`eval_scope` ではなく `class` 本体と同じ `cref_index`）、定義先はモジュール、可視性は public から。`instance_eval` は特異クラス（作れない値は `TypeError: can't define singleton`）
 2. file / line の引数（fileutils の `__FILE__, __LINE__ + 1`）
 - テスト: `class_eval_string.rb`（4.2 の例、fileutils と同じ形: ブロックの中の `module_eval(<<-EOS, __FILE__, __LINE__ + 1)` で `def` と引数ありの `super`）
 - rubyharness: fileutils の 118 本と 43 本の数え直し
+
+**E3 の記録（eval-4、2026-12-06 JST、基準 `10e75e8`、commit `a459ba5`）**: 入った。BASSAN の命令・`run`・`CFrame` / `invoke` / `FuncInfo` / 呼び出しの経路には触っていない。`unsafe` は 29 のまま。
+- 作り（8 章の E3 から変えた所と理由）:
+  - eval の核（`binding.rs` の `eval`）に `under: Option<Cref>` を足しただけ。呼び出し元の Binding を作り、self を受け手に、cref を `under` に差し替えて同じ道で走らせる（`string_eval_under`）。`home`・`method`・`outer`（`yield`）・label は呼び出し元のまま（CRuby も `return` はメソッドから戻り、`yield` は呼び出し元のブロックを呼び、backtrace の段は呼び出し元の label + `in 'Module#module_eval'` / `in 'BasicObject#instance_eval'`。照合先で確かめた）。
+  - cref は `cref_in`（`class` 本体の表）を使わず、新しい表 `Vm::string_scopes` / `string_index`（キー: クラス・外の cref・instance かどうか）で別の番号を作る。理由: 既定の可視性を `class` 本体と同じ `home` で持つと、呼び出し元（`private` の後のクラス本体など）の可視性が入ってしまう（CRuby は public から）。`visibility_scope` がこの cref を `EVAL_SCOPE | cref` にし、走り終わったらその分を消す（`end_string_eval`、`yield_under` と同じ）。`crefs` の項は `(クラス, 外の cref)` なので、`Module.nesting`・定数の探索・定数の定義・クラス変数は `class` 本体と同じ道で動く。
+  - `instance_eval` の cref のクラスは受け手の特異クラス（定数の定義と `def` の先、定数の探索は特異クラスの祖先から＝受け手のクラスの定数が見える）。`Module.nesting` は CRuby に合わせて受け手のクラス（特異クラスを作る前の `class_of`）を見せる（`StringScope::nest`）。特異クラスを作れない値（Integer・Float・Symbol）は cref のクラスを受け手のクラスにし、`def` と定数の定義を `TypeError: can't define singleton` にする（`StringScope::no_def`、`definee` が `Result` を返すようにした。`string_scopes` が空なら HashMap を引かない）。
+- テスト: `tests/rb/class_eval_string.rb`（4.2 の例、可視性〔クラス本体の `private` の後でも public、文字列の中の `private`〕、`return` / `yield` / `__method__`、file / line、backtrace、SyntaxError のファイル名と行、引数の検査、クラス変数、`module_function`、`alias`、fileutils と同じ形のブロックの中の `module_eval(<<-EOS, __FILE__, __LINE__ + 1)` と引数ありの `super`、50 回の `class_eval`）。`.expected` は CRuby master。`GARUBY_GC_STRESS=1` でも同じ出力。パスは `rel` で相対にした（`tests/run.rs` はフルパスで走らせる）。
+- 関門（この worktree の release、2026-12-06 JST）:
+  - 警告 0（`cargo build --release`・`cargo test`）。`cargo test` 通る（10 本、171 秒）。
+  - `--dump-code`: fib / tak / loop / gcd / empty とも `10e75e8` と同じ（diff 空）。
+  - 命令数（`perf stat -e instructions:u`、各 -r 3、empty は -r 5、ばらつき 0.00 %。前 = `10e75e8` の release を scratchpad で作ったもの）: fib 18,918,814,429 → 18,888,883,388（−0.16 %）、tak 61,030,636,371 → 60,931,433,985（−0.16 %）、loop 12,416,880,985 → 12,416,887,100（+6K）、gcd 10,839,450,039 → 10,836,456,021（−0.03 %）。fib / tak / gcd の減りは `--dump-code` が同じなのでコードの配置か `slow_op` の生成の違いと見ている（原因は確かめていない。改善とは言わない）。起動（empty.rb）16,775,091 → 16,780,363（+5.3K、+0.03 %。足したのは空の HashMap 2 つだけで、差の中身は確かめていない）。
+  - rubyharness（`JOBS=2`、前 = `10e75e8`）: `make test CAT=eval` PASS 54 → 109（FAIL 211 → 156）、`CAT=class` 313 → 340（145 → 118）、`CAT=instance` 24 → 97（137 → 64）、`CAT=module` 274 → 282（193 → 185）。fileutils を使うファイルは大半が `cov_*` で、下の数え直しで見た。
+  - 1.1 の数え直し（`tools/why.rb`、`JOBS=2`、t/hand と t/syntax の 2829 本、各 1 回）: ok 854 → 889（ok から落ちたもの 0、ok になったもの 35）。文字列の `*_eval` の止まり 176 → 0。そのうち fileutils.rb:2666 の 126 本は ok 1、89 本が次の `tmpdir.rb:30` の `File.expand_path`（`Dir.tmpdir`）で止まる（新しい最大の止まり、RationalNode 231 に次ぐ 2 位）。ほかの 50 本は 34 本が ok、残りは `Binding#dup`・`method_defined?` の 2 引数・`frozen?`・Bignum・`TOPLEVEL_BINDING`（E4）・`b.eval("yield")`（E4）など eval の外の次の止まり。
+- 確かめていないこと: `make test` の全体と STRESS の全体（回していない）。特異クラスをもう持つ受け手の `instance_eval` の `Module.nesting`（CRuby の CLASS_OF は特異クラスを返すはず。garuby は `class_of` が特異クラスを返すのでたぶん同じだが、照合していない）。
 
 ### E4 Binding の持続・`Proc#binding`・`TOPLEVEL_BINDING`
 
@@ -335,5 +349,5 @@ struct BindingData {
 - 5 章の「命令数が変わらない」「起動 +数 K 以内」は見込み。E1 で測る
 - prism の `scopes` で、匿名の `*` / `**` / `&` / `...` を含む外のスコープの扱い（転送の印の渡し方）
 - eval の中の `Fiber.yield`（4.5）、eval の label の作り方（`block_level` を写すだけで CRuby と同じ文字列になるか）
-- `instance_eval` の文字列で `Module.nesting` が `[Foo]` になる理由（CRuby の cref の積み方）。garuby で同じ値を出す作り方
+- ~~`instance_eval` の文字列で `Module.nesting` が `[Foo]` になる理由~~ → E3 で `StringScope::nest`（受け手のクラス）を見せる形にした（8 章の E3 の記録）
 - koruby の作り
