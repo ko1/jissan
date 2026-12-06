@@ -293,3 +293,8 @@
 
 - **Bash の sandbox が動かない** `[P3][L][推定]`: `apply-seccomp: ... Permission denied`（nested userns の制限）。
   作業はすべて sandbox を外して実行している。
+- [ ] **timeout したテストの garuby が孤児で残る** `[P2][S]`（2026-12-06 gate-1）: rubyharness が timeout にしたファイルの garuby が親無しで走り続け（1 本は 38 分）、全体の scope のメモリを食う。12-06 の `make test STRESS=1` が 12G の上限で OOM になったのは、1 本の暴走ではなくこれの積み重ねの見込み（プロセスごと 2G で流し直すと、1G を超えたのは下の `endless_limits_1122` だけ）。lead も gate-1 の後に 4 本（`cov_itmut342_1201`・`fix24_clamp_set_1201` を新旧の binary で）を PID で止めた。run_specs.rb の timeout が子を殺せているかを見る（rubyharness 側の可能性）。
+- [ ] **新しく timeout する 3 本**（2026-12-06 全体の関門、master ea9728f）`[P2][S]`: 12-01 の binary でも同じなので今日の後退ではない（gate-1）。
+  - `hand/endless_limits_1122.rb`: `(1..).to_set`（`(1...)` も）が終わらずメモリが増え続ける（2G に 32 秒）。CRuby の振る舞いに合わせる。
+  - `hand/cov_itmut342_1201.rb`・`hand/fix24_clamp_set_1201.rb`: 2G 上限の下で 5〜17 秒で rc=143。原因は未調査。
+  - STRESS では `cov_lazy59_1129`・`cov_lz278_1130` も timeout したが、単独では 34 秒・47 秒で通る（負荷 28 のときの遅さ）。
