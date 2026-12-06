@@ -56,3 +56,4 @@ def m6
 end
 p m6
 p Kernel.binding.class
+p((Binding.allocate rescue [$!.class, $!.message]))

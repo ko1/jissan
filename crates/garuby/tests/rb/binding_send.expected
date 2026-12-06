@@ -5,3 +5,4 @@
 [1, 1]
 4
 Binding
+[TypeError, "allocator undefined for Binding"]

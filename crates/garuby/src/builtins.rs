@@ -843,7 +843,9 @@ fn class_allocate(vm: &mut Vm, a: Args) -> Result {
     if [ClassId::CLASS, ClassId::MODULE, ClassId::RANGE, ClassId::REGEXP, ClassId::FIBER].iter().any(|&b| vm.subclass_of(c, b)) {
         return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("{}.allocate is not implemented", vm.class_name(c)));
     }
-    let Some(body) = alloc_body(vm, c).filter(|_| !vm.subclass_of(c, ClassId::PROC)) else {
+    // Binding: `vm.binding_class` is OBJECT until its first `binding` call.
+    let binding = vm.binding_class != ClassId::OBJECT && vm.subclass_of(c, vm.binding_class);
+    let Some(body) = alloc_body(vm, c).filter(|_| !vm.subclass_of(c, ClassId::PROC) && !binding) else {
         return err(ClassId::TYPE_ERROR, format!("allocator undefined for {}", vm.class_name(c)));
     };
     Ok(vm.alloc(Object::new(c, body)))
