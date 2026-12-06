@@ -2250,20 +2250,6 @@ fn file_helpers(vm: &mut Vm) {
         let path = vm.bytes_arg(&a, 0)?;
         Ok(vm.new_string(path_extname(path_base(&path)).to_vec()))
     });
-    // File.method_missing (the prelude's stub): loads fileext.rb, removes the stub and calls the method again.
-    vm.def_private(ClassId::KERNEL, "__fileext_missing", -1, |vm, a| {
-        let Kind::Symbol(name) = vm.arg(&a, 0).kind() else { return err(ClassId::ARGUMENT_ERROR, "no method name given") };
-        fileext_helpers(vm);
-        crate::require::load_source(vm, "<internal:fileext>", include_bytes!("fileext.rb"), a.top())?;
-        let file = vm.classes[ClassId::OBJECT.0 as usize].constants[&intern("File")];
-        let sc = vm.singleton_class(file)?;
-        vm.methods.remove(&(sc, intern("method_missing")));
-        vm.visibility.remove(&(sc, intern("method_missing")));
-        // Read after the load (a GC point): the receiver and block stay rooted in the args.
-        let recv = vm.recv(&a);
-        let args: Vec<Value> = (1..a.argc).map(|i| vm.arg(&a, i)).collect();
-        vm.send_kw(recv, name, &args, a.blk, a.kw, a.top())
-    });
     // The contents, or [errno, message] if the file cannot be read.
     // The message of a SystemCallError: "<strerror> @ <func> - <message>" (errno nil: "unknown error").
     vm.def_private(ClassId::KERNEL, "__syscall_message", 3, |vm, a| {
@@ -2297,6 +2283,26 @@ fn file_helpers(vm: &mut Vm) {
                 Ok(vm.new_array(vec![errno, msg]))
             }
         }
+    });
+}
+
+/// `File.method_missing`, defined after the prelude made File (vm.rs `run_main`; in the prelude the
+/// line costs ~40K startup instructions): loads fileext.rb, removes itself and calls the method again.
+pub(crate) fn file_stub(vm: &mut Vm) {
+    let file = vm.classes[ClassId::OBJECT.0 as usize].constants[&intern("File")];
+    let sc = vm.singleton_class(file).expect("File has a singleton class");
+    vm.def_private(sc, "method_missing", -1, |vm, a| {
+        let Kind::Symbol(name) = vm.arg(&a, 0).kind() else { return err(ClassId::ARGUMENT_ERROR, "no method name given") };
+        fileext_helpers(vm);
+        crate::require::load_source(vm, "<internal:fileext>", include_bytes!("fileext.rb"), a.top())?;
+        let file = vm.classes[ClassId::OBJECT.0 as usize].constants[&intern("File")];
+        let sc = vm.singleton_class(file)?;
+        vm.methods.remove(&(sc, intern("method_missing")));
+        vm.visibility.remove(&(sc, intern("method_missing")));
+        // Read after the load (a GC point): the receiver and block stay rooted in the args.
+        let recv = vm.recv(&a);
+        let args: Vec<Value> = (1..a.argc).map(|i| vm.arg(&a, i)).collect();
+        vm.send_kw(recv, name, &args, a.blk, a.kw, a.top())
     });
 }
 

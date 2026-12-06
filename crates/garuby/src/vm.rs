@@ -630,6 +630,7 @@ impl<'p> Vm<'p> {
         for i in 0..self.units.len() {
             // After the prelude (unit 0), before the script.
             if i == 1 {
+                crate::builtins::file_stub(self);
                 r = self.run_requires();
                 if r.is_err() {
                     break;
