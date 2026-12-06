@@ -72,6 +72,21 @@ pub struct ProcData {
     pub brk: u32,
 }
 
+/// A Binding (binding.rs): the frame it was made of, as far as it outlives the frame.
+#[derive(Debug, Clone, Copy)]
+pub struct BindingData {
+    /// The environment the frame saw (nil if none); its locals in registers are lost.
+    pub env: Value,
+    pub self_v: Value,
+    /// The function of the frame: where its names start (`Vm::scope_info`).
+    pub func: crate::insn::FuncId,
+    pub cref: u32,
+    pub method: Option<(ClassId, Sym)>,
+    pub home: u64,
+    pub file: u32,
+    pub line: u32,
+}
+
 /// A Method (`obj.method(:x)`) or, with `recv` UNDEF, an UnboundMethod: the entry found when it
 /// was made, so a later redefinition does not change what it calls (as CRuby).
 #[derive(Clone, Copy)]
@@ -104,6 +119,7 @@ pub enum Body {
     /// A Fiber: its index in the table of fibers (fiber.rs), which does not move.
     Fiber(u32),
     Method(MethodData),
+    Binding(BindingData),
     /// A Regexp / MatchData of the stopgap (regexp_stub.rs): no heap values inside.
     Regexp(Box<crate::regexp_stub::RegexpData>),
     MatchData(Box<crate::regexp_stub::MatchDataData>),
@@ -147,6 +163,10 @@ impl Object {
                 f(&mut p.outer);
             }
             Body::Method(m) => f(&mut m.recv),
+            Body::Binding(b) => {
+                f(&mut b.env);
+                f(&mut b.self_v);
+            }
             Body::Exception(e) => {
                 if let Some(j) = &mut e.jump {
                     f(&mut j.value);
@@ -200,7 +220,7 @@ fn object_bytes(o: &Object) -> usize {
         Body::Env { vars, .. } => vars.capacity() * size_of::<Value>(),
         Body::Regexp(r) => size_of::<crate::regexp_stub::RegexpData>() + r.bytes(),
         Body::MatchData(m) => size_of::<crate::regexp_stub::MatchDataData>() + m.bytes(),
-        Body::Plain | Body::Float(_) | Body::Range(..) | Body::Moved(_) | Body::Proc(_) | Body::Fiber(_) | Body::Method(_) => 0,
+        Body::Plain | Body::Float(_) | Body::Range(..) | Body::Moved(_) | Body::Proc(_) | Body::Fiber(_) | Body::Method(_) | Body::Binding(_) => 0,
     };
     size_of::<Object>() + o.ivars.capacity() * size_of::<(Sym, Value)>() + payload
 }

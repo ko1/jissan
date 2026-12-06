@@ -1418,11 +1418,26 @@ impl<'p> Vm<'p> {
     /// The source file (`Vm::files`) of the Ruby frame nearest below the builtin running.
     pub(crate) fn caller_file(&self) -> Option<u32> { self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map(|f| self.codes[f.func.0 as usize].file) }
 
-    /// `Kernel#binding`: the self, file and line of the Ruby frame nearest below the builtin running.
-    pub(crate) fn caller_place(&self) -> Option<(Value, u32, u32)> {
+
+    /// The locals of `func` for `binding` (none for the prelude's functions).
+    pub(crate) fn scope_info(&self, func: FuncId) -> Option<&crate::compile::ScopeInfo> {
+        // `units` are in the order of their functions.
+        self.units.iter().rev().find(|u| u.first_func <= func.0)?.scopes.get(&func.0)
+    }
+
+    /// `Kernel#binding`: what a Binding keeps of the Ruby frame nearest below the builtin running
+    /// (docs/eval.md 3.2).
+    pub(crate) fn caller_binding(&self) -> Option<crate::heap::BindingData> {
         let f = self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0)?;
         let code = &self.codes[f.func.0 as usize];
-        Some((self.ec.regs[f.base as usize], code.file, code.lines[(f.pc as usize).saturating_sub(1)]))
+        let env = match self.scope_info(f.func).and_then(|s| s.env_reg) {
+            Some(r) => self.ec.regs[f.base as usize + r as usize],
+            // A block without its own environment sees the one it was made in (`invoke_block`).
+            None if code.nenv > 0 => self.ec.regs[(f.base + code.nregs) as usize],
+            None => Value::NIL,
+        };
+        let line = code.lines[(f.pc as usize).saturating_sub(1)];
+        Some(crate::heap::BindingData { env, self_v: self.ec.regs[f.base as usize], func: f.func, cref: f.cref, method: f.method(), home: f.home, file: code.file, line })
     }
 
     /// `Module.nesting`: the lexical scopes of the Ruby frame nearest below the builtin running,
