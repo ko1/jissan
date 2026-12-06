@@ -1,0 +1,304 @@
+# 文字列の `eval` と Binding（設計）
+
+eval-1（2026-12-06 JST）。基準は `72595bb`。**設計だけ**で、コードは変えていない。user 依頼（2026-12-06「Opus つかっていいよ」）で、lead が確かめてから実装する。
+照合先は CRuby master（`~/ruby/install/master/bin/ruby`、2026-12-06 にこの機械で実行した結果を 4 章に書いた）。
+
+## 0. 要約（推奨）
+
+- **局所変数の置き場は、いまの `binding` と同じく「呼び出し位置の名前で印を付けた関数だけ、局所変数を全部環境（`Body::Env`）に置く」**。印の条件を `eval` / `instance_eval` / `class_eval` / `module_eval`（引数あり、受け手は問わない）と受け手なしの `binding` に広げる。saruby も同じ作り（`compile.rs` の `mark_all_captured`）。印の無い関数のコードは 1 命令も変わらない。
+- **名前の表は静的なメタデータにする**: コンパイラが関数ごと（prelude を除く）に「親の関数・局所変数の名前と置き場（環境の何番目か／レジスタか）・環境の入ったレジスタ」を side table（`sigs` と同じ形）に残す。`binding` / `eval` は呼び出し元のフレーム（`ec.frames` の builtin でない一番上）の `func` と `base` からそれを引く。いまの `binding` の間に合わせ（呼ぶ直前に隠しのグローバル `$#binding_env` / `$#binding_names` に置く）は消す。これで `send(:binding)`・`Kernel.binding`・`Proc#binding` も同じ道で作れる。
+- **印の無い関数に別の道（`send(:eval)`・`alias`・`method(:eval).call`）で来た `eval` は、文字列が「レジスタに置かれた局所変数」を読み書きするときだけ `NotImplementedError` にする**（変数名を出す）。それ以外（環境にある変数、自分の新しい変数、メソッド呼び出しだけのコード）は正しく走る。黙って見えないことにはしない（saruby はそう。間違った結果になる）。
+- eval のコードは、Binding の名前の層を prism の `scopes` に渡して parse し、外の層をコンパイラの `envs` に前もって入れてコンパイルする。eval の最上位は「ブロック」として、呼び出し元の self・cref・メソッド・`home`・ブロックを持つ `BlockRef` を積んで走らせる（`yield_under` と同じ道）。**BASSAN の命令は足さない・変えない**。`unsafe` は要らない。
+- eval の中の新しい局所変数は、builtin が走らせる前に作る新しい環境（親 = Binding の環境）に置く。Binding オブジェクトに対する eval なら、その後 Binding がこの環境と名前の層を持つ（CRuby と同じく、同じ Binding の次の eval から見える。暗黙の Binding の eval では消える）。
+- 最初の実装の段は **E1: メタデータと印の拡張、`binding` の作り直し**（`eval` の本体はまだ）。そのあと E2（eval の核と `Kernel#eval`）、E3（文字列の `module_eval` / `class_eval` / `instance_eval`、fileutils の 118 本）と進める（8 章）。
+- eval しない関数への影響: 実行時 0（呼び出しの経路・フレーム・`FuncInfo` に触らない）。コンパイル時は、名前を持つファイルだけ本体を 1 回余計に走査する（いまの `binding` と同じ）。fib / tak / loop / gcd は名前を持たないので `--dump-code` が同じになることと命令数で、各段で確かめる（5 章）。
+
+## 1. 範囲と順序
+
+### 1.1 数え方
+
+- `cargo build --release`（この worktree、`72595bb`）の garuby で `tools/why.rb` を流した（`JOBS=2`、2026-12-06 JST、rubyharness の t/hand と t/syntax の 2814 本、1 本 15 秒）。各ファイルの stderr の最初のエラー行を数える（why.rb の正規化のまま）。ok 817。
+- その最初のエラー行を正規表現で分類した（scratchpad の `count.rb`。分類は下の表の左の列）。**最初の止まりだけ**を数えているので、eval を入れたあと次の止まりで止まるファイルがある。抜けた数は各段のあとに同じ手順で数え直す。
+- 参考に、ソースにその形を含むファイルの数（上限、grep）も出した。
+
+### 1.2 結果
+
+| 最初のエラー行 | 本数 | 段 |
+|---|---:|---|
+| 文字列の `module_eval` / `class_eval` / `instance_eval`（`eval of a String is not implemented`） | 161（うち fileutils.rb:2666 の `module_eval` 118） | E3 |
+| `Kernel#eval`（`undefined method eval`、Binding のものを含む） | 51 | E2 |
+| `TOPLEVEL_BINDING` | 5 | E4 |
+| Binding のほかのメソッド（`implicit_parameters`・`irb`・`source_location` など） | 13 | E4 以降・範囲外 |
+| 上のどれか（eval / binding を含む行） | 235 | |
+
+| ソースに含む形（grep、上限） | ファイル数 |
+|---|---:|
+| 受け手なしの `eval(` / `eval "` | 310 |
+| `instance_eval` に文字列 | 87 |
+| `class_eval` / `module_eval` に文字列 | 103 |
+| 受け手なしの `binding` | 170 |
+| `.binding`（`Proc#binding` ほか） | 48 |
+| `TOPLEVEL_BINDING` | 43 |
+| `send(:eval` / `method(:eval` | 9 |
+| `require 'fileutils'` | 41 |
+
+### 1.3 順序
+
+1. **E1** メタデータと印、`binding` の作り直し（土台。これだけでは数は増えない。`send(:binding)` / `Kernel.binding` の 1〜2 本）
+2. **E2** eval の核 + `Kernel#eval(str [, binding, file, line])` + `Binding#eval`（51 本）
+3. **E3** 文字列の `module_eval` / `class_eval` / `instance_eval`（161 本。核の上の薄い層なので E2 の直後）
+4. **E4** Binding の持続（eval の新しい変数・`local_variable_set` の新しい名前）、`Proc#binding`、`TOPLEVEL_BINDING`（5 + syn-4 の 4 本）
+5. **E5** eval のコードの cache（ループの eval で unit が漏れ続けるのを抑える）、引数なし `super` を eval の中で
+
+本数だけなら E3 が最大だが、E3 は E2 の核（文字列をコンパイルして呼び出し元の文脈で走らせる）をそのまま使うので、核を先に作る。E2 と E3 は 1 回の agent で続けてもよい大きさ（E3 は cref と self の違いだけ）。
+
+## 2. 中心の問題: SSA レジスタにある局所変数
+
+### 2.1 いまの形
+
+- 関数の局所変数は、ふつう SSA の値（`Loc::Ssa`）。レジスタは SSA の値の番号そのもの（`code.rs`、使い回さない）。ブロックが使う変数（`captured`）とフリップフロップの状態だけが、関数の環境（`NewEnv` で作る `Body::Env { parent, vars }`）に置かれ、`GetLocal` / `SetLocal(env, hops, index)` で読み書きされる。
+- syn-4 の `binding`: ファイルの定数表に `binding` があれば、受け手・引数・ブロックの無い `binding` の呼び出しを含む関数（とそれを囲む関数、ブロックの中も）の局所変数を全部環境に置き（`binds`）、呼ぶ直前に環境と名前の文字列を隠しのグローバルに置く（`binding_setup`）。
+
+### 2.2 案
+
+| 案 | 中身 | eval しないコードの費用 | 互換 |
+|---|---|---|---|
+| A. 呼び出し位置の名前で印（推奨） | `eval` 系・`binding` の呼び出しを含む関数だけ全部の局所変数を環境に | 0（印の付いた関数だけ遅くなる） | 別名・`send` で来た eval は、レジスタの変数に触れない（2.4） |
+| B. いつも環境 | ブロックを作る関数や全部の関数で、局所変数を環境に | 大きい: `GetLocal` / `SetLocal` はヒープの読み書き。loop ベンチはトップレベルの `while` なので直撃する | 完全 |
+| C. deopt 風の実体化 | pc ごとの「名前 → レジスタ」の表を持ち、eval のときにレジスタから読む | 0（表の大きさだけ） | 読むだけ。書き戻しは、呼び出しのあとの SSA の値を差し替えられないので不可。逃げた Binding が後の書き込みを見られない |
+| D. eval の前後だけ spill / fill | 呼び出しの直前に環境へ書き、直後に読み戻す | 印の関数のホットな所は速いまま | `binding` や eval の中で作ったブロックが逃げると、後の書き込みが見えず結果が違う。`eval` だけの関数でも `eval("proc { x }")` で壊れる |
+
+推奨は **A**。saruby も A（`compile.rs` の `analyze_rec` が `eval`・`binding`・`local_variables`・文字列の `*_eval` で `mark_all_captured`）。C は 2.4 の「別の道で来た eval」の読みだけを救う将来の上乗せとして記録する（いまはしない）。D は正しさを落とすので採らない。
+
+### 2.3 印の条件
+
+ファイルの定数表に次の名前のどれかがあるときだけ走査する（prelude は走査しない。いまの `binding_cst` と同じ考え）:
+
+- 呼び出しの名前が `eval` / `instance_eval` / `class_eval` / `module_eval` で、**引数が 1 つ以上**（受け手は問わない: `Kernel.eval(s)`・`b.eval(s)`・`Foo.class_eval(s)` も）。ブロック形（引数 0）は印にしない（`Class.new { }`・`class_eval do … end` は多いので、ここで費用を出さない）
+- 受け手なし・引数なしの `binding`
+
+印の付いた関数と、それを囲む関数（ブロックの外のメソッド・トップレベル。`def` / `class` の中は別）の局所変数を全部環境に置く（いまの `has_binding` / `binds` を一般化）。
+
+CRuby では文字列の `instance_eval` / `class_eval` も呼び出し元の局所変数を読める（4 章）ので、これも印に入れる。`b.eval(s)`（Binding が明示）は呼び出し元の変数を要らないが、静的には区別できないので印にする（その関数が少し遅くなるだけで、結果は変わらない）。
+
+### 2.4 別の道で来た eval / binding（互換を落とす所）
+
+`send(:eval, s)`・`__send__`・`public_send`・`alias e eval`・`method(:eval).call(s)`・`send(:binding)`・`Proc#binding`・`TOPLEVEL_BINDING`（印の無いトップレベル）では、呼び出し元の関数に印が無く、局所変数の一部はレジスタにある。
+
+決まり（推奨、7 章の問い 1）:
+
+- Binding の名前の層は**全部の名前**を持つ（メタデータにレジスタの変数も名前だけは載る）。prism にも全部の名前を渡すので、parse の結果（局所変数か、メソッド呼び出しか）は CRuby と同じになる。
+- eval のコンパイラは、外の層の変数を読む・書くノードに来て、その変数がレジスタにあれば、コンパイルを止めて `NotImplementedError`（例: `eval cannot see local variable 'x' of Object#m: it is kept in a register (call eval directly, not through send or an alias)`）。走らせる前なので副作用は無い。
+- `Binding#local_variable_get` / `set` も同じ変数で同じ `NotImplementedError`。`local_variables` / `local_variable_defined?` は名前だけで答えられるので CRuby と同じ。
+- 環境にある変数（ブロックが使っている変数）・eval の中の新しい変数・メソッドや定数だけのコードは正しく走る。
+
+照合先で確かめた（4 章）: CRuby では `send(:eval, "x = 2")` も呼び出し元の `x` を書き換える。garuby はここを `NotImplementedError` にする。t/hand でこの形は 9 本（grep の上限）。
+
+## 3. 作り
+
+### 3.1 コンパイラが残すメタデータ（`ScopeInfo`、side table）
+
+prelude 以外の関数ごとに `Vm::scopes: HashMap<u32 /* FuncId */, ScopeInfo>`（`sigs` と同じ置き方。`FuncInfo` は呼び出しの経路で読むので太らせない）:
+
+```rust
+struct ScopeInfo {
+    parent: Option<FuncId>,          // 字句的に外の関数（ブロックの外のメソッドなど）。メソッド・クラス本体・トップレベルは None
+    locals: Vec<(Sym, Slot)>,        // prism の局所変数の表の順。隠しの名前（フリップフロップ・匿名 * / **）は除くか印を付ける
+    env_reg: Option<u32>,            // 自分の環境（NewEnv の値）のレジスタ。無ければ None
+    for_body: bool,                  // for のブロック（prism の深さに数えない）
+}
+enum Slot { Env(u32), Reg }          // 自分の環境の何番目か / レジスタ
+```
+
+- レジスタは SSA の値の番号なので、`NewEnv` の値のレジスタは関数の中で 1 つに決まり、入口のブロックで書かれる（eval / binding の呼び出しより前）。**将来レジスタ割り付け（design.md 6.5）を入れるときは、この値を動かさないか、フレームの固定の位置に置く**（その段の注意として残す）。
+- 自分の環境が無いブロックの「見える環境」は、フレームの外の環境の slot（`regs[base + nregs]`、`invoke_block` が `br.env` を書く所）。メソッドで環境が無ければ nil。
+- 名前の層（Binding が持つ）は、`func` から `parent` をたどり、各関数の `locals` を集めたもの。`hops` は「環境を持つ関数」だけ数える（いまの `var_in` と同じ数え方）。
+
+### 3.2 Binding
+
+`Body::Binding(BindingData)` を足す（いまは `Body::Plain` に隠しの ivar `#env` / `#names` / `#self` / `#extra`）:
+
+```rust
+struct BindingData {
+    env: Value,            // いちばん内側の環境（eval の層があればそれ）
+    self_v: Value,
+    blk: Value,            // 呼び出し元のフレームのブロックを Proc にしたもの、または nil（E4。eval の中の yield 用）
+    func: FuncId,          // 名前の層の起点（呼び出し元の関数）
+    dyn_levels: Vec<Vec<Sym>>, // この Binding への eval・local_variable_set で足した層、内側が先。各層が env の鎖の 1 段
+    cref: Cref, method: (ClassId, Sym), home: u64,
+    file: u32, line: u32,
+}
+```
+
+- GC: `env`・`self_v`・`blk` をコレクタが forward する（heap.rs の `forward_fields` に 1 腕）。ほかはヒープの値でない。
+- `Kernel#binding`（受け手なし）は、呼び出し元のフレーム（`ec.frames` で builtin でない一番上、`caller_place` と同じ探し方）の `func`・`base`・`cref`・`method`・`home` と、`ScopeInfo::env_reg` から作る。コンパイラの `binding_setup` と隠しのグローバルは消す。
+- `local_variable_set` の新しい名前（いまの `#extra`）は `dyn_levels` の一番内側の層に足す（その層の `Body::Env` の `vars` を伸ばす。コンパイル済みのコードは添字で読むので、末尾に足すのは安全。eval のコードの cache は層の形をキーに入れる、3.5）。
+
+### 3.3 eval のコンパイル
+
+1. 文字列を取る（`to_str`、無ければ `TypeError: no implicit conversion of X into String`）。Binding の引数は Binding か nil（ほかは `TypeError: wrong argument type X (expected binding)`）。
+2. 名前の層を作る: 明示の Binding ならそれ、無ければ呼び出し元のフレームから（3.2 と同じ）。
+3. prism に `ParseOpts { scopes: 層の名前（外が先）, filepath, line }` で parse（`prism_opts.rs` に `scopes` がもうある）。エラーは `load_source` と同じ `format_errors` で `SyntaxError`（ファイル名は 4.3）。
+4. `compile_eval`（`compile_unit` の兄弟）: `Compiler::envs` / `for_envs` に外の層を前もって入れる（この parse の定数表の `Cst` に名前で引き直す。レジスタの変数は「触れたらエラー」の印で入れる）。最上位の関数は `Scope::Block`、局所変数は全部自分の層（`binds` と同じ）。**自分の層の環境は builtin が走らせる前に作って、外の環境の slot に渡す**（最上位の関数は `NewEnv` を出さず、`OuterEnv` を自分の環境として使う。コンパイラに 1 つ印を足すだけで、命令は増えない）。こうすると builtin が戻ったあと、その環境を Binding に渡せる。
+5. `CompileError` は `load_source` のように process を終わらせず、`NotImplementedError` として raise する（eval は `rescue` されうる）。
+6. 出来た unit を `add_unit`（`require` と同じ、docs/require.md 1.3）。
+
+### 3.4 走らせ方
+
+`yield_under`（vm.rs、`class_exec` の道）と同じく `BlockRef` を積んで `invoke_block` で走らせる:
+
+| `BlockRef` | 値 |
+|---|---|
+| `func` | eval の最上位 |
+| `self_v` | 呼び出し元 / Binding の self（`instance_eval` は受け手） |
+| `env` | 3.3 の 4 で作った新しい層（新しい変数が無ければ Binding の環境そのもの） |
+| `outer` | 呼び出し元のフレームの `blk`（eval の中の `yield`） |
+| `home` | 呼び出し元のフレームの `home`（eval の中の `return` がメソッドから戻る） |
+| `method` | 呼び出し元のフレームのメソッド（`__method__`、引数ありの `super`） |
+| `cref` | 呼び出し元の cref（`module_eval` / `instance_eval` は 4.2） |
+| `lambda` | false |
+
+フレームの形・呼び出しの経路は変えない（eval は Rust から入る入れ子の `run`、docs/frames.md 3.1）。
+
+### 3.5 コードの寿命
+
+- unit は `Box::leak`（docs/require.md 1.6）。eval は呼ぶたびに unit・関数の番号・send の site・ファイルの番号を足すので、`100_000.times { eval("1") }` で伸び続ける。
+- E5 で cache を入れる: キーは（ソースのバイト列, ファイル名, 行, 種類〔eval / module_eval / instance_eval〕, `func`, `dyn_levels`）。同じ場所の同じ文字列は 1 回だけコンパイルする。違う文字列が続く場合は漏れが残る（コードの GC は require.md 8.2 の項、範囲外）。E2 の段では cache 無しで、テストを有限の回数にする。
+
+## 4. 意味論（CRuby master、2026-12-06 にこの機械で確かめた）
+
+### 4.1 変数
+
+- `def m; eval("x = 1"); eval("defined?(x)"); end` → nil（暗黙の Binding は毎回新しい。新しい変数は残らない）
+- `b = binding; b.eval("x = 1"); b.eval("x")` → 1、`b.local_variables` → `[:x, :b]`（同じ Binding では残る、新しい層が先）
+- `b.eval("qq = 1")` のあと呼び出し元の `defined?(qq)` → nil
+- `eval("y = 7")` は呼び出し元の `y` を書き換える。ブロックの中の `eval("a += i")` もメソッドの `a` を書き換える
+- `local_variable_set` で既存の変数は呼び出し元に書かれる
+- `send(:eval, "x")` / `Kernel.eval("x")` / `method(:eval).call("x")` / `send(:binding)` も呼び出し元の変数を読み書きする（garuby は 2.4）
+- `Proc#binding.local_variable_get(:x)` は Proc を作ったスコープの変数（捕まえていない変数も）を読む
+
+### 4.2 self・cref・定義先
+
+- `eval`: self・cref・定義先・既定の可視性は呼び出し元のまま（クラス本体で `private` の後に `eval("def pv; end")` → private）。`Module.nesting` も呼び出し元
+- 文字列の `class_eval` / `module_eval`: self と定義先はそのモジュール。**cref はそのモジュールを字句的に積む**（`Foo.class_eval("Module.nesting")` → `[Foo]`、`Foo.class_eval("Z")` で Foo の定数が見える。ブロック形は `[]`、いまの `eval_scope` と違う）。既定の可視性は public から
+- 文字列の `instance_eval`: self は受け手、`def` は特異メソッド（`1.instance_eval("def im; end")` → `TypeError: can't define singleton`）、定数は受け手のクラスから（`Foo.new.instance_eval("Module.nesting")` → `[Foo]`、`K` が見える）
+- `eval` は `to_str` を呼ぶ。`eval("")` → nil
+
+### 4.3 ファイル・行・backtrace
+
+- 既定のファイル名は `(eval at FILE:LINE)`（呼び出し元の場所）、`__LINE__` は 1 から。引数の file / line を与えればそれ（`eval("[__FILE__, __LINE__]", nil, "foo.rb", 10)` → `["foo.rb", 10]`）
+- backtrace の段: `(eval at oracle.rb:27):1:in 'Object#m9'`、その下に `oracle.rb:27:in 'Kernel#eval'`、`oracle.rb:27:in 'Object#m9'`。label は**呼び出し元の label**（ブロックなら `block (2 levels) in <main>`、クラス本体なら `<class:Foo>`）。`module_eval` は `mf.rb:7:in 'block in <main>'`・`in 'Module#module_eval'`、`instance_eval` は `in 'BasicObject#instance_eval'`
+- garuby: eval の最上位の関数の名前・`block_level` は呼び出し元の関数から写す（cache のキーに `func` があるので一意）。`"block in"` を前に足さない印を `ScopeInfo` か `Code` に 1 つ
+- SyntaxError の文面: `(eval at F:L):1: syntax errors found` と prism の行（`load_source` の `format_errors` と同じ。line を与えればその行）
+
+### 4.4 脱出
+
+- `eval("return 3")` はメソッドから 3 で戻る（`home` を呼び出し元のものにすれば、Proc の `return` と同じ道で Kernel#eval の builtin のフレームを越えて戻る）
+- `eval("next 1")` / `eval("break 1")` は SyntaxError（`Invalid next` / `Invalid break`。prism が出す）。eval の中のループの `break` は普通に動く
+- `eval("yield")` は呼び出し元のメソッドのブロックを呼ぶ（`outer`）
+- `eval("super")`（引数なし）も CRuby では動く。garuby は E5 まで `NotImplementedError`（コンパイラの `method_params` が要る。メタデータの `sigs` から作り直せる）
+
+### 4.5 Fiber
+
+- eval は今のコンテキスト（`ec`）の入れ子の `run` で走るので、eval の中の `Fiber.yield` は saruby 式の切り替え（docs/frames.md 8）でそのまま動く見込み。E2 のテストに入れる
+- Binding は環境を持つふつうのヒープのオブジェクト。別の Fiber で `b.eval` しても、層の環境を読むだけ（フレームのレジスタは読まない）。ただし**暗黙の Binding・`Kernel#binding` は呼び出し元のフレームのレジスタ（`env_reg`）を読む**ので、今のコンテキストのフレームだけを見る（`ec.frames`）。これは正しい（呼び出し元は同じ Fiber にいる）
+
+### 4.6 GC の rooting（docs/gc.md の決まり）
+
+- 文字列は先に Rust の `Vec<u8>` に写す（parse とコンパイルの間はヒープの値を持たない）。コンパイルはヒープに割り当てないが、SyntaxError は割り当てるので、その後に読むものは引数のレジスタ（`vm.arg(&a, i)`）から読み直す
+- 新しい層の環境は、親（Binding の環境）を割り当ての引数として渡す（割り当て中のオブジェクトの中身はコレクタが forward する）。作った後は `push_root` し、`BlockRef` に入れるときに root から読む。走り終わったら Binding（引数のレジスタにある）に書いてから `pop_root`
+- `BlockRef` の `self` と環境は `blocks` にあるので root（docs/gc.md）
+- 呼び出し元のフレームの環境・self は `ec.regs`（root）から、割り当ての後に読み直す
+
+## 5. eval しない関数への影響
+
+- **実行時: 0**。`CFrame`・`invoke`・`run`・`FuncInfo` に触らない。`ScopeInfo` は side table で、`binding` / `eval` のときだけ読む。BASSAN の命令は増えない（いまの `binding_setup` の `SetGlobal` 2 つは無くなる）。
+- **コンパイル: 名前を持つファイルだけ**。定数表に 2.3 の名前が無ければ走査しない（fileutils.rb は `module_eval` を持つので、読み込むときに 1 回走査が増える）。`ScopeInfo` を作るのは prelude 以外の関数（起動に効くのは主のスクリプトの関数の数だけ）。
+- **確かめ方（各段の関門）**: fib / tak / loop / gcd（perf-1 の trials の版）は 2.3 の名前を持たないので、`--dump-code` が段の前と同じであること（diff が空）と、`perf stat -e instructions:u -r 3` が段の前と ±0.01 % に入ること。起動は EMPTY.rb（`nil`）で `-r 5`、`ScopeInfo` で増えるのは数 K 命令以内の見込み（未計測、E1 で測る）。
+- 印の付いた関数は遅くなる（全部の局所変数がヒープの環境）。これは CRuby との互換の費用で、ベンチには出ない。t/hand で eval を使うファイルは速さを測らない。
+
+## 6. `unsafe`
+
+要らない。Binding は `Body` の 1 つ（safe な enum の腕）、環境は既存の `Body::Env`、コードは既存の `add_unit`。prism の parse は既存の FFI の道（`prism.rs`）を通るだけで、`unsafe` の数は増えない。
+
+## 7. user への問い
+
+1. **別の道（`send(:eval)`・`alias`・`method(:eval)`）で来た eval が、印の無い関数のレジスタにある局所変数に触れたとき、`NotImplementedError` にしてよいか**（はい / いいえ）。
+   - 何が起きるか: 印は呼び出し位置の名前で付けるので、名前の違う呼び出しでは呼び出し元の変数の一部がレジスタにあり、eval から読み書きできない。t/hand では最大 9 本。
+   - 選択肢: (a) 変数名を出して `NotImplementedError`（走らせる前に止まる。rescue されれば次へ進む）/ (b) saruby のように見えないことにする（`NameError` か、書き込みが黙って消える＝間違った結果）/ (c) 定数表に `:eval` がある（Symbol を含む）ファイルの、`send` 系を呼ぶ関数も全部印にする（そのファイルだけ遅くなる、`send` は多いので広く効く）。
+   - おすすめ: (a)。黙って違う結果にならず、費用も 0。(c) は後から足せる。
+   - 返事が無い間: (a) で作る。
+2. **`Proc#binding` のために、`.binding` を含むファイルでは、ブロックを作る関数の局所変数を全部環境に置いてよいか**（はい / いいえ）。
+   - 何が起きるか: ブロックが捕まえていない外の変数は、ブロックを作ったフレームのレジスタにあり、`Proc#binding` から読めない（syn-4 の 4 本: `proc_binding_locals` ほか）。
+   - 選択肢: (a) はい: そのファイルだけ、ブロックを作る関数が遅くなる（ベンチには `.binding` が無いので影響なし）/ (b) いいえ: 捕まえた変数だけ読め、ほかは 2.4 と同じ `NotImplementedError`。
+   - おすすめ: (a)。費用がそのファイルに閉じ、`Proc#binding` の互換が CRuby と同じになる。
+   - 返事が無い間: E4 までは関係しない。E4 の agent には (b) で作らせ、(a) は印の条件を 1 つ足すだけなので返事の後で足す。
+3. **`TOPLEVEL_BINDING` は、主のスクリプトが `TOPLEVEL_BINDING` の名前を持つときだけトップレベルの局所変数を全部環境に置く、でよいか**（はい / いいえ）。
+   - 何が起きるか: いつも置くと、トップレベルの `while` で回る loop ベンチがヒープの読み書きになって遅くなる。名前を持つときだけなら、ほかのファイル（erb・irb など）から `TOPLEVEL_BINDING` で主のスクリプトの変数に触れたときだけ 2.4 の `NotImplementedError` になる。
+   - 選択肢: (a) 名前を持つときだけ（ベンチは変わらない）/ (b) いつも（互換は完全、loop が遅くなる。どれだけかは未計測）。
+   - おすすめ: (a)。t/hand の 5 本は主のスクリプトに名前がある形。
+   - 返事が無い間: (a) で作る。
+4. **eval のコードは、E5 の cache（同じ場所の同じ文字列を使い回す）を入れたうえで、違う文字列のコードは漏れたままにしてよいか**（はい / いいえ）。
+   - 何が起きるか: unit は `Box::leak` で解放されない（require と同じ）。`eval("x#{i}")` のように毎回違う文字列だと、コードと関数の表が伸び続ける。
+   - 選択肢: (a) cache だけ（漏れは残る。rubyharness のテストの回数なら問題ない見込み）/ (b) コードを GC できる形（require.md 8.2）をいま設計する（大きい作業、呼び出しの経路の表に触る）。
+   - おすすめ: (a)。漏れは todo に記録し、長く走るプログラムで問題になってから (b)。
+   - 返事が無い間: (a) で作る。
+
+## 8. 実装の段（1 段 = agent 1 回、各段 1〜3 項目）
+
+各段の関門: CLAUDE.md の「関門」（警告 0、`cargo test`、`CAT=…` の rubyharness、触った命令の `--dump-code`）と 5 章の命令数。テストは `crates/garuby/tests/rb/*.rb` に足し、`.expected` は CRuby master で作る。各段の後で 1.1 の手順で数え直し、抜けた本数と次の止まりを todo に書く。
+
+### E1 メタデータと印、`binding` の作り直し（中核・コンパイラ）
+
+1. コンパイラが `ScopeInfo`（3.1）を prelude 以外の関数ごとに残し、`Vm::scopes` に入れる
+2. 印の条件を 2.3 に広げる（`binding_cst` を名前の集合に）
+3. `Body::Binding`（3.2）と、フレームとメタデータから作る `Kernel#binding`。`binding_setup` と隠しのグローバルを消す。`send(:binding)`・`Kernel.binding` は 2.4 の決まり
+- テスト: 既存の `binding_locals.rb` がそのまま通る、`binding_send.rb`（`send(:binding)` で環境にある変数は読め、レジスタの変数は `NotImplementedError`、`local_variables` は全部の名前）、`binding_gc.rb` を STRESS で
+- 測る: fib / tak / loop / gcd の `--dump-code` が同じ、命令数、EMPTY.rb
+
+### E2 eval の核と `Kernel#eval`（中核）
+
+1. `compile_eval`（3.3）: prism の `scopes`、`envs` の前詰め、レジスタの変数のエラー、自分の層の環境を外から受ける最上位、`CompileError` を `NotImplementedError` に
+2. `Kernel#eval(str [, binding, file, line])` と `Binding#eval`（3.4 の `BlockRef`）、引数の型の検査、ファイル名と行、SyntaxError の文面、backtrace の label（4.3）
+3. eval の新しい変数の層を明示の Binding に残す（4.1 の最初の 3 つ。E4 の `local_variable_set` の統一の前でも、eval の層だけは入れる）
+- テスト: `eval_basic.rb`（4.1・4.3・4.4 の例をそのまま。`return`・`yield`・`next` の SyntaxError・入れ子の eval・ブロックの中の eval）、`eval_fiber.rb`（eval の中の `Fiber.yield`）、`eval_dynamic.rb`（`send(:eval)` の `NotImplementedError` と、変数に触れない場合は動くこと）
+- rubyharness: 51 本の数え直し
+
+### E3 文字列の `module_eval` / `class_eval` / `instance_eval`（中核）
+
+1. `need_eval_block` の文字列の腕を eval の核につなぐ。`module_eval` は cref を字句的に積む（`eval_scope` ではなく `class` 本体と同じ `cref_index`）、定義先はモジュール、可視性は public から。`instance_eval` は特異クラス（作れない値は `TypeError: can't define singleton`）
+2. file / line の引数（fileutils の `__FILE__, __LINE__ + 1`）
+- テスト: `class_eval_string.rb`（4.2 の例、fileutils と同じ形: ブロックの中の `module_eval(<<-EOS, __FILE__, __LINE__ + 1)` で `def` と引数ありの `super`）
+- rubyharness: fileutils の 118 本と 43 本の数え直し
+
+### E4 Binding の持続・`Proc#binding`・`TOPLEVEL_BINDING`
+
+1. `local_variable_set` の新しい名前を `dyn_levels` に統一（`#extra` を消す）、Binding に呼び出し元のブロック（`blk`）を Proc にして持たせる（`b.eval("yield")`）
+2. `Proc#binding`（`ProcData` の `env` と `func` の `parent` から。7 章の問い 2）
+3. `TOPLEVEL_BINDING`（7 章の問い 3。定数は最初の参照で作る: 起動で Binding のクラスを作らない、いまの `define_class` の考え）
+- テスト: `binding_persist.rb`、`proc_binding.rb`、`toplevel_binding.rb`
+
+### E5 cache と残り
+
+1. eval のコードの cache（3.5）。`100_000.times { eval("1") }` の RSS と時間を cache の前後で
+2. eval の中の引数なし `super`（`sigs` から `method_params` を作る）
+3. （範囲外にしたもの: `Binding#implicit_parameters`・`irb`・`source_location` の細部、`binding.of_caller` は CRuby にも無い）
+
+## 9. 兄弟の実装
+
+- **saruby**（`~/ruby/astrust/sample/saruby/src/builtins/binding.rs`・`compile.rs`）: 同じ「名前で印 → 全部を環境」（`eval`・`binding`・`local_variables`・文字列の `*_eval`）。`RBinding { self_, env, names: Vec<Vec<(Sym, hops, idx)>>, cref, me, file, line, blk, … }`、iseq ごとの `local_names`（環境の添字か -1）と `parent` から名前の層を作る（3.1 とほぼ同じ）。**印の無いフレームでは環境にない変数を名前の層に入れない**ので、`send(:eval, "x")` は `x` をメソッド呼び出しとして NameError にする（2.4 で garuby は採らない形）。`TOPLEVEL_BINDING` は主のスクリプトが名前を持たないとき空の環境で作る
+- **koruby**（`~/ruby/astro/sample/koruby`）: 読んでいない（時間の都合で saruby だけ見た）
+
+## 10. 確かめたこと / 確かめていないこと
+
+確かめた:
+- 1.2 の数（この worktree の release、`tools/why.rb`、2026-12-06 JST、1 回）
+- 4 章の CRuby master の振る舞い（scratchpad の `oracle.rb` / `oracle2.rb`、1 回ずつ）
+- コード: 局所変数の置き場（`compile.rs` の `function` / `captured` / `var_in`）、レジスタ = SSA の値の番号（`code.rs` の冒頭）、ブロックの外の環境の slot（`vm.rs` の `invoke_block`）、`yield_under`、prism の `scopes` の option（`prism_opts.rs`）、いまの `binding`（`binding.rs`）
+
+確かめていない（実装の段で）:
+- 5 章の「命令数が変わらない」「起動 +数 K 以内」は見込み。E1 で測る
+- prism の `scopes` で、匿名の `*` / `**` / `&` / `...` を含む外のスコープの扱い（転送の印の渡し方）
+- eval の中の `Fiber.yield`（4.5）、eval の label の作り方（`block_level` を写すだけで CRuby と同じ文字列になるか）
+- `instance_eval` の文字列で `Module.nesting` が `[Foo]` になる理由（CRuby の cref の積み方）。garuby で同じ値を出す作り方
+- koruby の作り
