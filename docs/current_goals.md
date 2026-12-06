@@ -50,6 +50,8 @@ lead が sp4 で性能を測り（`~/ruby/src/trials/2026-11-30-garuby-sp4-perf/
 
 2026-12-06 11:4x JST: lead が「sonnet の agent を 1 本再開して `[S]` を片付けてよいか」と聞いた答え、user「Opus つかっていいよ」。決まり: D を解き、設計の作業（A の文字列の `eval` から）を opus で再開する。agent は同時に 2 本まで・中核は 1 本までのまま。lead の解釈: 重点は 11-30 の「互換性拡充（runtime 以外）」のまま、性能の作業はまだ起こさない
 
+2026-12-06 16:3x JST: user「token が復活したので、token 消費を節約するモードに入ってください。」。決まり（lead の解釈）: agent は sonnet で同時に 1 本まで、`[S]` だけ。opus の作業は待つ。重点は同じ
+
 ## builtin の足し方（user 2026-11-30「じゃあ最小限で」）
 
 lead が「rubyharness で止まるファイルの多い順に sonnet で builtin を足し続けるか」と聞いた答え（2026-11-29 に 8 本で builtin を足し、起動の命令数 +1.7 %、1 本あたり PASS +100〜+240 と減ってきていた）。lead は最初「足さない」と読み違え、user「ああいや、最小限の追加なら認めますって意味」で訂正。決まり: rubyharness で止まるファイルの多い順に builtin を足してよい。ただし 1 つずつ最小限（止まっているファイルが要る形だけ。周りのメソッドや option を先回りして揃えない）。起動の命令数を増やさない（Rust で書くか、Data / Struct のように初めて使うときに読む。prelude に足すのは避ける）。Float・Regexp・Bignum・Rational の本体は ASTrust を待つ（2026-11-27 の決定のまま）
