@@ -1,6 +1,6 @@
 # TODO
 
-- [ ] **user 依頼（2026-11-30 10:5x JST）** `[P1]`: 「2 は、もうちょっと待とうか」（lead の問い「設計の作業（文字列の `eval` など）を opus で進めてよいか」への返事）。user が言うまで opus の agent は起こさない
+- [ ] **user 依頼（2026-12-06 11:4x JST）** `[P1][L]`: 「Opus つかっていいよ」（lead の問い「sonnet の agent を 1 本再開して `[S]` を片付けてよいか」への返事。11-30 の「2 は、もうちょっと待とうか」の解除）— 文字列の `eval`（Kernel#eval・Binding、todo の syn-4 / fileutils / syn-1 の項）を opus で。まず設計を docs/eval.md に書き、lead が確かめてから実装する。eval-1 が設計
 - [ ] **user 依頼（2026-11-29 21:4x JST）** `[P1]`: 「おまかせします。sonnet で解決する todo をじゃんじゃか解決しちゃって。」— token の決まり（CLAUDE.md）の範囲で、sonnet でできる `[S]` の項目を順に agent に出す。2026-11-29 に出したもの: stale-1（要確認の印の確認、merge 済み）、range-1（Range のハングと `max(n)`）、misc-1（arity の文面・`print` と `$\`・File の errno）、data-1（`Data.define`）
 
 - bench-1 の残り（user 依頼 2026-11-28「CRuby (yjit, zjit) との比較」は済み → done.md の「user 依頼」）:
