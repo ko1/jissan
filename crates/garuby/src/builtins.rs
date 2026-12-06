@@ -158,6 +158,10 @@ fn kernel(vm: &mut Vm) {
     let m = vm.lookup(kernel, block_given).expect("Kernel#block_given?");
     vm.module_function(kernel, block_given, m, 0).expect("no hook at boot");
     vm.def_private(kernel, "puts", -1, |vm, a| {
+        if let Some(o) = redirected(vm, "$stdout") {
+            let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+            return vm.send(o, intern("puts"), &args, a.top());
+        }
         if a.argc == 0 {
             writeln!(vm.out).ok();
         }
@@ -168,6 +172,10 @@ fn kernel(vm: &mut Vm) {
         Ok(Value::NIL)
     });
     vm.def_private(kernel, "print", -1, |vm, a| {
+        if let Some(o) = redirected(vm, "$stdout") {
+            let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+            return vm.send(o, intern("print"), &args, a.top());
+        }
         // As rb_io_print: no argument prints `$_`; `$,` goes between, `$\` after.  The globals are
         // read again after each to_s (a GC point).
         let (fs, rs, last) = (intern("$,"), intern("$\\"), intern("$_"));
@@ -190,8 +198,21 @@ fn kernel(vm: &mut Vm) {
         Ok(Value::NIL)
     });
     vm.def_private(kernel, "p", -1, |vm, a| {
+        let redirect = redirected(vm, "$stdout");
         for i in 0..a.argc {
             let s = inspect(vm, vm.arg(&a, i), a.top())?;
+            if redirect.is_some() {
+                vm.push_root(s);
+                let nl = vm.new_string(b"\n".to_vec());
+                let s = root_top(vm);
+                vm.push_root(nl);
+                let o = redirected(vm, "$stdout").unwrap_or(Value::NIL); // the GC moves objects: read again
+                let r = vm.send(o, intern("write"), &[s, nl], a.top());
+                vm.pop_root();
+                vm.pop_root();
+                r?;
+                continue;
+            }
             let bytes = vm.string_bytes(s).unwrap().to_vec();
             vm.out.write_all(&bytes).ok();
             vm.out.write_all(b"\n").ok();
@@ -2330,6 +2351,13 @@ pub(crate) fn puts_text(vm: &mut Vm, x: Value, top: usize, out: &mut Vec<u8>) ->
     Ok(())
 }
 
+/// The object `$stdout` / `$stderr` was set to, if it is not garuby's own IO (those carry `@__fd`):
+/// `Kernel#puts` and friends then call its methods, as `$stdout = StringIO.new` capture needs.
+fn redirected(vm: &Vm, name: &str) -> Option<Value> {
+    let v = vm.global(intern(name));
+    (matches!(v.kind(), Kind::Object(_)) && vm.get_ivar(v, intern("@__fd")) == Value::NIL).then_some(v)
+}
+
 fn root_top(vm: &Vm) -> Value { vm.ec.roots[vm.ec.roots.len() - 1] }
 
 /// `Warning.warn(text)` (with `category:` if that is on and the program's `warn` takes it).
@@ -2405,6 +2433,15 @@ fn warning(vm: &mut Vm) {
         let bytes = bytes.to_vec();
         let cat = keyword_arg(vm, &a, "category");
         if cat.truthy() && !vm.warn_cats[warn_category(vm, cat)?] {
+            return Ok(Value::NIL);
+        }
+        if redirected(vm, "$stderr").is_some() {
+            let s = vm.new_string(bytes);
+            vm.push_root(s);
+            let o = redirected(vm, "$stderr").unwrap_or(Value::NIL); // the GC moves objects: read again
+            let r = vm.send(o, intern("write"), &[s], a.top());
+            vm.pop_root();
+            r?;
             return Ok(Value::NIL);
         }
         vm.flush_out();
