@@ -61,7 +61,7 @@ struct Param<'a> {
     pattern: Option<&'a Node>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum ParamKind {
     Positional,
     Rest,
@@ -131,6 +131,18 @@ pub struct ScopeInfo {
     pub own_env: bool,
     /// The block of a `for` loop: no scope of prism's.
     pub for_body: bool,
+    /// A method's parameters by name (not `&b`), for `super` without arguments in an eval of it.
+    pub zsuper: Option<Vec<ZsuperParam>>,
+}
+
+/// A parameter of a method as `ScopeInfo::zsuper` keeps it: the anonymous `*` / `**` by those
+/// names (`hidden_name`); a name of None is no name.
+#[derive(Debug, Clone)]
+pub struct ZsuperParam {
+    kind: ParamKind,
+    name: Option<Sym>,
+    keywords: Vec<Sym>,
+    keyword_rest: Option<Option<Sym>>,
 }
 
 impl std::fmt::Display for Unit {
@@ -217,6 +229,28 @@ pub struct EvalOuter {
     pub block_level: u32,
     /// The caller's label, for the message of a local kept in a register.
     pub label: String,
+    /// The parameters of the method the scopes are in (None: not in a method).
+    pub zsuper: Option<Vec<ZsuperParam>>,
+}
+
+/// The constant of the name `n` of an outer scope in an eval's parse; the anonymous `*` / `**` are
+/// the hidden locals (`&` is no local).
+fn eval_cst(csts: &HashMap<&[u8], Cst>, n: Sym) -> Option<Cst> {
+    match &*n.name() {
+        "*" => Some(ANON_REST),
+        "**" => Some(ANON_KWREST),
+        "&" => None,
+        name => csts.get(name.as_bytes()).copied(),
+    }
+}
+
+/// The name of a hidden local in `ScopeInfo` (CRuby's local table has these).
+fn hidden_name(c: Cst) -> Option<&'static str> {
+    match c {
+        ANON_REST => Some("*"),
+        ANON_KWREST => Some("**"),
+        _ => None,
+    }
 }
 
 /// Compiles the parsed code of an `eval`: its top level is a block whose environment (all its
@@ -232,7 +266,7 @@ pub fn compile_eval(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
     for (names, has_env) in &outer.layers {
         let (mut env, mut regs) = (HashMap::new(), HashSet::new());
         for &(n, slot) in names {
-            let Some(&c) = csts.get(n.name().as_bytes()) else { continue };
+            let Some(c) = eval_cst(&csts, n) else { continue };
             match slot {
                 Slot::Env(i) => {
                     env.insert(c, i);
@@ -252,6 +286,25 @@ pub fn compile_eval(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
     }
     c.eval_top = true;
     c.eval_label = outer.label.clone();
+    // `super` without arguments passes the method's parameters: by the names of this parse.
+    if let Some(ps) = &outer.zsuper {
+        let cst = |n: Option<Sym>| n.and_then(|n| eval_cst(&csts, n));
+        let mut params = Vec::new();
+        for p in ps {
+            let (name, keyword_rest) = (cst(p.name), p.keyword_rest.map(cst));
+            let keywords: Vec<(Cst, Option<&Node>)> = p.keywords.iter().filter_map(|&k| cst(Some(k))).map(|k| (k, None)).collect();
+            let lost = p.name.is_some() != name.is_some() || keywords.len() != p.keywords.len() || p.keyword_rest.is_some_and(|r| r.is_some() != keyword_rest.flatten().is_some());
+            if lost || p.kind != ParamKind::Keywords && name.is_none() {
+                c.eval_zsuper = Some("super without arguments in eval of a method with a destructured parameter");
+                params.clear();
+                break;
+            }
+            params.push(Param { name, default: None, kind: p.kind, keywords, keyword_rest, pattern: None });
+        }
+        if c.eval_zsuper.is_none() {
+            c.method_params.push(params);
+        }
+    }
     let Kind::ProgramNode { locals, statements } = &pr.root.kind else { panic!("the root is not a ProgramNode") };
     let main = c.new_func();
     let r = c.function(main, &outer.name, Scope::Block, outer.block_level, Definee::Unknown, &[], locals, Some(statements), false);
@@ -265,13 +318,14 @@ pub fn compile_eval(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
     info.own_env = size > 0;
     c.envs.clear();
     c.for_envs.clear();
+    c.method_params.clear();
     Ok((c.finish(st, path, main, first_string), size))
 }
 
 impl<'a> Compiler<'a> {
     fn new(st: &mut CompileState, pr: &'a ParseResult, file: u32) -> Self {
         let first_func = st.next_func;
-        let mut c = Compiler { pr, file, opt: st.opt, first_func, funcs: Vec::new(), ncaches: st.nsites, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new(), scopes: HashMap::new(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new(), toplevel_binding: false, proc_binding: false };
+        let mut c = Compiler { pr, file, opt: st.opt, first_func, funcs: Vec::new(), ncaches: st.nsites, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new(), scopes: HashMap::new(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new(), eval_zsuper: None, toplevel_binding: false, proc_binding: false };
         // The prelude has no `redo`: looking for it there would cost every run.
         c.redo_in_file = file != PRELUDE && any_redo(&pr.root);
         c.flip_flop_in_file = file != PRELUDE && any_flip_flop(&pr.root);
@@ -346,6 +400,8 @@ struct Compiler<'a> {
     /// the code cannot see (docs/eval.md 2.4), and the caller's label for that message.
     eval_regs: Vec<HashSet<Cst>>,
     eval_label: String,
+    /// Why `super` without arguments in this eval's code cannot pass the method's parameters.
+    eval_zsuper: Option<&'static str>,
     /// The main script names `TOPLEVEL_BINDING`: its top level keeps all its locals in its
     /// environment (docs/eval.md 7 question 3).
     toplevel_binding: bool,
@@ -564,7 +620,8 @@ impl<'a> Compiler<'a> {
             || self.toplevel_binding && scope == Scope::Method && self.scope_ids.is_empty()
             || self.proc_binding && !for_body && body.is_some_and(has_block);
         if binds {
-            for &c in locals {
+            // (The anonymous `*` / `**` too: an eval's code may forward them.)
+            for &c in locals.iter().chain([ANON_REST, ANON_KWREST].iter().filter(|&&c| declares(c))) {
                 if !env.contains_key(&c) {
                     env.insert(c, env.len() as u32);
                 }
@@ -593,7 +650,7 @@ impl<'a> Compiler<'a> {
         let r = self.function_body(name, scope, block_level, definee, params, locals, body, eval_top);
         self.scope_ids.pop();
         // (Not the prelude's: the names cost every run.)
-        let named = if self.file != PRELUDE { self.scope_locals(locals) } else { Vec::new() };
+        let named = if self.file != PRELUDE { self.scope_locals(locals, params) } else { Vec::new() };
         if scope == Scope::Method {
             self.method_params.pop();
         }
@@ -612,7 +669,8 @@ impl<'a> Compiler<'a> {
                 Insn::NewEnv(d, ..) => Some(d.index() as u32),
                 _ => None,
             });
-            self.scopes.insert(id.0, ScopeInfo { parent, locals: named, env_reg, own_env: false, for_body });
+            let zsuper = (scope == Scope::Method && definee == Definee::Unknown).then(|| params.iter().filter(|p| p.kind != ParamKind::Block).map(|p| self.zsuper_param(p)).collect());
+            self.scopes.insert(id.0, ScopeInfo { parent, locals: named, env_reg, own_env: false, for_body, zsuper });
         }
         let npost = params.iter().filter(|p| p.kind == ParamKind::Post).count() as u32;
         let nrequired = params.iter().take_while(|p| p.default.is_none() && p.kind == ParamKind::Positional).count() as u32 + npost;
@@ -932,10 +990,24 @@ impl<'a> Compiler<'a> {
     }
 
     /// The named locals of the function being compiled and where each lives (`ScopeInfo`).
-    fn scope_locals(&self, locals: &[Cst]) -> Vec<(Sym, Slot)> {
+    /// `p` by its names (a hidden one, as the anonymous `*`'s, has none).
+    fn zsuper_param(&self, p: &Param) -> ZsuperParam {
+        let sym = |c: Cst| if (c as usize) < self.pr.constants.len() { Some(intern(self.name(c))) } else { hidden_name(c).map(intern) };
+        ZsuperParam { kind: p.kind, name: p.name.and_then(sym), keywords: p.keywords.iter().filter_map(|k| sym(k.0)).collect(), keyword_rest: p.keyword_rest.map(|r| r.and_then(sym)) }
+    }
+
+    /// The named locals and the anonymous `*`, `**` (and `&`, no local: for prism's forwarding).
+    fn scope_locals(&self, locals: &[Cst], params: &[Param]) -> Vec<(Sym, Slot)> {
         let env = self.envs.last().unwrap();
-        let named = locals.iter().filter(|&&c| (c as usize) < self.pr.constants.len());
-        named.map(|&c| (intern(self.name(c)), env.get(&c).map_or(Slot::Reg, |&i| Slot::Env(i)))).collect()
+        let slot = |c: &Cst| env.get(c).map_or(Slot::Reg, |&i| Slot::Env(i));
+        let named = locals.iter().filter(|&&c| (c as usize) < self.pr.constants.len()).map(|c| (intern(self.name(*c)), slot(c)));
+        let hidden = params.iter().flat_map(|p| match p.kind {
+            ParamKind::Rest if p.name == Some(ANON_REST) => Some((intern("*"), slot(&ANON_REST))),
+            ParamKind::Keywords if p.keyword_rest == Some(Some(ANON_KWREST)) => Some((intern("**"), slot(&ANON_KWREST))),
+            ParamKind::Block if p.name.is_none() => Some((intern("&"), Slot::Reg)),
+            _ => None,
+        });
+        named.chain(hidden).collect()
     }
 
     /// `n` has a call that sees the caller's locals (`MARK_NAMES`) in its scope or in a block in
@@ -960,6 +1032,14 @@ impl<'a> Compiler<'a> {
     }
 
     /// The parameter `name` of the method, from the method or a block in it.
+    /// The method's parameter `name` for `super` without arguments (in an eval: not in a register).
+    fn zsuper_loc(&self, cx: &Cx, name: Cst) -> Result<Loc> {
+        if self.eval_regs.first().is_some_and(|r| r.contains(&name)) {
+            return Err(CompileError { line: 0, msg: self.in_register(name) });
+        }
+        Ok(self.param_loc(cx, name))
+    }
+
     fn param_loc(&self, cx: &Cx, name: Cst) -> Loc {
         if cx.scope == Scope::Method { self.local(cx, name) } else { self.var_in(cx, 0, name) }
     }
@@ -972,6 +1052,7 @@ impl<'a> Compiler<'a> {
         } else {
             match (0..self.envs.len()).rev().find(|&s| self.envs[s].contains_key(&name)) {
                 Some(scope) => self.var_in(cx, scope, name),
+                None if self.eval_regs.iter().any(|r| r.contains(&name)) => return Err(CompileError { line: 0, msg: self.in_register(name) }),
                 None => return self.unsupported(n, "an anonymous parameter outside of the method that has it"),
             }
         };
@@ -1029,10 +1110,14 @@ impl<'a> Compiler<'a> {
             return self.unsupported(n, "a variable of a scope outside of the method");
         };
         if self.eval_regs.get(scope).is_some_and(|r| r.contains(&name)) {
-            let msg = format!("eval cannot see local variable '{}' of {}: it is kept in a register (call eval directly, not through send or an alias)", self.name(name), self.eval_label);
-            return Err(CompileError { line: 0, msg });
+            return Err(CompileError { line: 0, msg: self.in_register(name) });
         }
         Ok(self.var_in(cx, scope, name))
+    }
+
+    fn in_register(&self, name: Cst) -> String {
+        let n = hidden_name(name).unwrap_or_else(|| self.name(name));
+        format!("eval cannot see local variable '{n}' of {}: it is kept in a register (call eval directly, not through send or an alias)", self.eval_label)
     }
 
     /// The local `name` of `envs[scope]`.
@@ -1837,10 +1922,10 @@ impl<'a> Compiler<'a> {
                 self.super_(cx, &args, block.as_deref(), splat, kw)
             }
             Kind::ForwardingSuperNode { block } => {
-                if self.method_params.is_empty() {
-                    return self.unsupported(n, "super without arguments in eval");
+                if let (true, Some(why)) = (self.method_params.is_empty(), self.eval_zsuper) {
+                    return self.unsupported(n, why);
                 }
-                if cx.definee != Definee::Unknown {
+                if self.method_params.is_empty() || cx.definee != Definee::Unknown {
                     // A RuntimeError when it runs (vm.rs, as CRuby's): no method's parameters to pass.
                     let s = cx.self_v;
                     return Ok(self.send_full(cx, s, intern("__zsuper_outside"), &[], false, false, BlockArg::None, false, false, true));
@@ -1859,22 +1944,23 @@ impl<'a> Compiler<'a> {
                             let mut pairs = Vec::new();
                             for &(name, _) in &p.keywords {
                                 pairs.push(cx.lit(V::symbol(intern(self.name(name)))));
-                                let loc = self.param_loc(cx, name);
+                                let loc = self.zsuper_loc(cx, name)?;
                                 pairs.push(self.read(cx, loc));
                             }
                             let pairs = cx.b.list(&pairs);
-                            let h = cx.ins(|d| Insn::NewHash(d, pairs));
+                            let mut h = cx.ins(|d| Insn::NewHash(d, pairs));
                             if let Some(Some(rest)) = p.keyword_rest {
-                                let loc = self.param_loc(cx, rest);
+                                // CRuby's order: the `**rest` ones first.
+                                let loc = self.zsuper_loc(cx, rest)?;
                                 let r = self.read(cx, loc);
-                                self.send(cx, h, intern("update"), &[r], false, false, BlockArg::None);
+                                h = self.send(cx, r, intern("merge"), &[h], false, false, BlockArg::None);
                             }
                             kw = true;
                             h
                         }
                         (_, None) => return self.unsupported(n, "super without arguments with `it` or a destructured parameter"),
                         (_, Some(name)) => {
-                            let loc = self.param_loc(cx, name);
+                            let loc = self.zsuper_loc(cx, name)?;
                             self.read(cx, loc)
                         }
                     };

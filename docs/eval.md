@@ -346,11 +346,40 @@ struct BindingData {
   - 1.1 の数え直し（`tools/why.rb`、`JOBS=2`、2829 本、各 1 回。最後の 2 つの直し〔`Kernel#local_variables`、`TOPLEVEL_BINDING` の home〕の前の版）: ok 889 → 898（ok から落ちたもの 0）。止まりが変わったのは 19 本（うち 9 本が ok。ほかに差があるのはパニックのスレッド番号と行番号だけの 4 本）: `TOPLEVEL_BINDING` 8 本・private の `binding`（= `Proc#binding`）7 本・`b.eval("yield")` 2 本・`Binding#dup` 1 本・`local_variable_set` の新しい名前を eval から読む 1 本（binding.rb）が抜けた。その後の 2 つの直しで `eval_return_toplevel_binding_1107`・`proc_binding_in_eval_1025` も CRuby と同じ出力になった（全体は数え直していない）。抜けた先の止まり: `srand`（binding_cref_sdef_srand_seed）、`ruby2_keywords`（def_cref_and_binding）、`String#scrub`（cov_procar212）、prelude の `Method#to_proc` の eval の中の定数（`Method::D`、dm_super_escaped_proc）、トップレベルの eval の中の `private`（main_only_vis、下）、レジスタの変数（proc_binding_locals は問い 2 の (b)、binding_eval_backref_arity は `local_variable_set`）、入れ子の eval の `yield` が SyntaxError でなく LocalJumpError（gem_w19_eval_yield）。全体の上位は変わらず RationalNode 231、`Dir.tmpdir` の `File.expand_path` 89。
 - 確かめていないこと / 残り: `make test` の全体と STRESS の全体（回していない）。トップレベルの eval の中の `private` / `public`（`eval("private; def x = 1")` も NameError。E2 から。main の `private` はコンパイラか呼び出しの側の特別扱いらしく、どこかは見ていない）。`Object.const_get(:TOPLEVEL_BINDING)` は最初の参照の前だと NameError（hook は `GetConstant`・`Object::`・`defined?` だけ）。`TOPLEVEL_BINDING.source_location` は CRuby が `["<main>", 0]`、garuby はスクリプトのパスと 0。Fiber の中で最初に参照したときは環境なし。レジスタの変数の文面は `Proc#binding` / `TOPLEVEL_BINDING` でも「call binding directly」で、合っていない。
 
-### E5 cache と残り
+### E5 cache と残り — 済み（eval-6、下の記録）
 
 1. eval のコードの cache（3.5）。`100_000.times { eval("1") }` の RSS と時間を cache の前後で
 2. eval の中の引数なし `super`（`sigs` から `method_params` を作る）
 3. （範囲外にしたもの: `Binding#implicit_parameters`・`irb`・`source_location` の細部、`binding.of_caller` は CRuby にも無い）
+
+**E5 の記録（eval-6、2026-12-06 JST、基準 `76bc086`）**: 入った。BASSAN の命令・`run`・`CFrame` / `invoke` / `FuncInfo` / 呼び出しの経路には触っていない。`unsafe` は 29 のまま。7 章の問い 4 は返事が無いので既定 (a)（cache だけ。違う文字列のコードは漏れたまま）。
+- 作り（3.5 から変えた所と理由）:
+  - cache は `Vm::eval_cache`（キー `binding::EvalKey` =（ソースのバイト列, ファイル名, 行, Binding の `func`, 最上位が前から持つ名前〔`local_variable_set` の層〕）→（unit, 環境の大きさ））。`binding.rs` の `compile_in` の入口で引き、コンパイルに成功したときだけ入れる（SyntaxError・レジスタの変数の NotImplementedError は入れない。毎回同じ例外を出し直す）。
+  - 3.5 の「種類（eval / module_eval / instance_eval）」はキーに入れなかった。コンパイルの結果は種類に依らない（cref・self・定義先は走らせるときの `BlockRef` と `string_eval_scope` で決まり、コードには入らない）。`dyn_levels` は E2 / E4 で作らなかったので、その役は `func`（層 = eval の最上位の関数の `ScopeInfo`、静的）と `own` がする。label の材料の `d.method` はレジスタの変数のエラー文にしか使わないので、成功したコードのキーには要らない。
+  - 使い回してよい理由（docs/gc.md）: コレクタは動かす（moving）ので、コードはもともとヒープの値を持たない（文字列リテラルは `vm.strings` の番号で、走るたびに新しい String を作る。定数・メソッドは site の inline cache で、serial で確かめる）。`tests/rb/eval_cache.rb` で、文字列を書き換えた後の再実行・2 つのメソッド / ブロック / Binding で同じ文字列・`__FILE__` / `__LINE__`・間でのメソッドの再定義と定数の定義・`class_eval` / `instance_eval` を別の受け手で・SyntaxError の繰り返し・2000 回 + `GC.start` を CRuby と比べた（`GARUBY_GC_STRESS=1` でも同じ）。
+  - ついでに `Vm::scope_info` を `units` の後ろからの線形探索から二分探索にした（eval が unit を足すたびに、スクリプトの関数の探索が長くなっていた。違う文字列が続くときの時間の大半）。
+  - ついでに直したもの（E5 の照合で見つけた、CRuby と違った所）: (1) `Binding#eval` / `eval(s, b)` の既定のファイル名は Binding の場所でなく **eval を呼んだ場所**（CRuby の eval_default_path。前は `(eval at` + Binding を作った行）。(2) 引数なし `super` の `**rest` 付きの Hash の順は CRuby と同じく `**rest` が先（`rest.merge(キーワード)`。eval の外も同じコード）。(3) メソッドの外の `super` は `NoMethodError: super called outside of method`（前は RuntimeError。define_method の方は RuntimeError のまま、CRuby と同じ）。
+- 引数なし `super`: `ScopeInfo::zsuper`（`def` の関数だけ、引数の名前と種類、`&b` を除く。prelude は作らない）を足した。eval のコンパイルは Binding の層の一番外（メソッド）の `zsuper` を eval の parse の定数に引き直して `method_params` に入れ、あとは eval の外と同じ `ForwardingSuperNode` の道。メソッドの外（トップレベル・クラス本体）は `__zsuper_outside`。引数がレジスタにある（`send(:eval, "super")`）ときは 2.4 の NotImplementedError（`zsuper_loc`）。分割代入の引数（`def m((a, b))`）は未対応のまま（eval の外も同じ）。
+- 匿名の `*` / `**` / `&` / `...` の転送（E2 の残り）: `ScopeInfo::locals` に `*` / `**`（隠しの局所変数 `ANON_REST` / `ANON_KWREST`）と `&`（局所変数でない、prism の印だけ）を CRuby の局所変数の表と同じ名前で載せ、`compile_in` が prism の scope に `__fwd_rest` / `__fwd_kw` / `__fwd_blk`（`prism_opts.rs` の転送の印）として渡す。印の付いた関数（2.3）では隠しの `*` / `**` も環境に置く（ベンチは印が無いので変わらない）。`local_variables` は `*` / `**` / `&` を出さない。匿名の引数を持つメソッドの eval の引数なし `super` もこれで動く。
+- レジスタの変数の Binding の文面（E4 の残り）: `Proc#binding` / `TOPLEVEL_BINDING` / `send(:binding)` のどれにも合うように、括弧の中を「binding / eval を直接呼ぶ関数だけが全部の局所変数を Binding から見える所に置く（`send(:binding)`・それを使わないブロックの `Proc#binding`・名前を持たないスクリプトの `TOPLEVEL_BINDING` は違う）」にした（前は「call binding directly」だけ）。
+- 測ったもの（この worktree の release、前 = `76bc086` の release。`/usr/bin/time`、1 回ずつ、開発機）:
+
+  | プログラム | 前 | 後 | CRuby master |
+  |---|---|---|---|
+  | `100_000.times { eval("1") }` | 68.09 s / 197,548 KB | 0.11 s / 14,852 KB | 0.56 s / 24,068 KB |
+  | `100_000.times { \|i\| binding.local_variable_set(:zz, i) }`（毎回新しい Binding に新しい名前） | 120.84 s / 212,852 KB | 0.16 s / 14,148 KB | 0.45 s / 24,620 KB |
+  | `20_000.times { \|i\| eval("#{i}") }`（違う文字列、cache が効かない） | 2.05 s / 50,900 KB | 0.34 s / 57,852 KB | （測っていない） |
+
+  前の 68 s の大半は時間が eval の回数の 2 乗で伸びる `scope_info` の線形探索。違う文字列では漏れは残り（1 回あたり約 2.5 KB、cache のキーの分だけ前より増える）、時間は二分探索で減った。
+- テスト: `tests/rb/eval_cache.rb`、`tests/rb/eval_zsuper.rb`（位置・省略可能・`*rest`・後置・キーワード・`**kw`・ブロックを渡す・書き換えた引数・ブロックの中・入れ子の eval・`binding.eval("super")`・メソッドの外・fileutils の形の `module_eval` の `super`・匿名の `*` / `**` / `&` / `...` の転送と `local_variables`・`send(:eval, "super")` のレジスタの引数は「CRuby の値か NotImplementedError」）。`.expected` は CRuby master。両方 `GARUBY_GC_STRESS=1` で同じ出力。
+- 関門（この worktree の release、2026-12-06 JST、前 = `76bc086` の release を scratchpad で作ったもの）:
+  - 警告 0（`cargo build --release`・`cargo test`）。`cargo test` 通る（10 本、175 秒）。
+  - `--dump-code`: fib / tak / loop / gcd / empty とも前と同じ（diff 空）。
+  - 命令数（`perf stat -e instructions:u`、各 -r 3、empty は -r 5、ばらつき 0.00 %）: fib 18,888,901,852 → 18,888,904,882、tak 60,931,460,665 → 60,931,463,039、loop 12,416,906,325 → 12,416,909,382、gcd 10,836,482,111 → 10,836,485,504（どれも +3.4K 以下、起動の差）。起動（empty.rb）16,795,934 → 16,799,392（+3.5K、+0.02 %。足したのは空の HashMap 1 つ・`ScopeInfo` の 1 項・二分探索で、差の中身は確かめていない）。
+  - rubyharness（`JOBS=2`、PASS 行 前 → 後）: `CAT=eval` 115 → 148（FAIL 150 → 117）、`CAT=binding` 90 → 92（87 → 85）、`CAT=super` 209 → 210（104 → 103）。新しく落ちたファイルは無い（FAIL の行が変わった 2 本 `eval_super_1124b`・`super_case_misc_1124l` は前も落ちていて、落ちる行が減った）。
+  - `unsafe` 29 → 29。
+
+**eval の全体で残っているもの（E5 の後）**: (1) 違う文字列の eval のコードは漏れる（問い 4 の (a)。コードの GC は require.md 8.2、`Vm::eval_cache` もそれと一緒に消す形にする）。(2) 別の道（`send(:eval)`・alias・`method(:eval)`）で来た eval・`Proc#binding`・`TOPLEVEL_BINDING` がレジスタの変数に触れると NotImplementedError（問い 1〜3 の既定）。(3) トップレベルの `private` / `public`（eval の外でも NameError: main の特異メソッドの `public` / `private` が無い。eval の問題ではないので todo の別の項にした）。(4) 入れ子の eval の `yield` が SyntaxError でなく LocalJumpError、prelude の `Method#to_proc` の eval の中の定数、`Object.const_get(:TOPLEVEL_BINDING)`、`TOPLEVEL_BINDING.source_location`（E4 の残り、todo）。(5) eval の中の `__ENCODING__`（コンパイラ全体で未対応）。(6) 分割代入の引数を持つメソッドの eval の引数なし `super`。(7) 範囲外: `Binding#implicit_parameters`・`irb`。
 
 ## 9. 兄弟の実装
 
