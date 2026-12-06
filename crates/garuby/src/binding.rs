@@ -43,7 +43,29 @@ fn kernel_eval(vm: &mut Vm, a: Args) -> Result {
     if b != Value::NIL && !is_binding(vm, b) {
         return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected binding)", operand_name(vm, b)));
     }
-    eval(vm, &a, src, if b == Value::NIL { Where::Caller } else { Where::Arg(1) }, 2)
+    eval(vm, &a, src, if b == Value::NIL { Where::Caller } else { Where::Arg(1) }, 2, None)
+}
+
+/// String `module_eval` / `class_eval` (`instance` false) and `instance_eval(src [, file [, line]])`
+/// (docs/eval.md 4.2): the caller's locals, the receiver as self, and a lexical scope of the
+/// module (`instance_eval`: of the receiver's singleton class) pushed on the caller's.
+pub(crate) fn string_eval_under(vm: &mut Vm, a: &Args, instance: bool) -> Result {
+    let src = str_bytes_at(vm, a, 0)?;
+    let lexical = vm.caller_binding().expect("eval is called from Ruby code").cref;
+    let s = vm.recv(a);
+    let nest = vm.class_of(s);
+    let (c, no_def) = match s.kind() {
+        Kind::Class(c) if !instance => (c, false),
+        _ => match vm.singleton_class(s) {
+            Ok(c) => (c, false),
+            Err(_) => (nest, true),
+        },
+    };
+    let nest = if instance { nest } else { c };
+    let cref = vm.string_eval_scope(c, lexical, instance, nest, no_def);
+    let v = eval(vm, a, src, Where::Caller, 1, Some(cref));
+    vm.end_string_eval(cref);
+    v
 }
 
 /// `Binding#eval(src [, file [, line]])`.
@@ -52,26 +74,33 @@ fn binding_eval(vm: &mut Vm, a: Args) -> Result {
         return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..3)", a.argc));
     }
     let src = str_bytes_at(vm, &a, 0)?;
-    eval(vm, &a, src, Where::Recv, 1)
+    eval(vm, &a, src, Where::Recv, 1, None)
 }
 
 fn is_binding(vm: &Vm, v: Value) -> bool { v.is_object() && matches!(vm.heap.get(v).body, Body::Binding(_)) }
 
-fn binding_at(vm: &Vm, a: &Args, w: Where) -> Option<BindingData> {
-    match w {
+/// The Binding at `w`; with `under` (a String `module_eval` / `instance_eval`), the receiver is
+/// self and `under` the scope.
+fn binding_at(vm: &Vm, a: &Args, w: Where, under: Option<u32>) -> Option<BindingData> {
+    let mut d = match w {
         Where::Caller => vm.caller_binding(),
         Where::Recv => Some(data(vm, vm.recv(a))),
         Where::Arg(i) => Some(data(vm, vm.arg(a, i))),
+    }?;
+    if let Some(cref) = under {
+        d.self_v = vm.recv(a);
+        d.cref = cref;
     }
+    Some(d)
 }
 
 /// Compiles `src` in the scope of the Binding at `w` and runs it there; the file name and line
 /// are the arguments `file_at`, `file_at + 1` if given.  New locals stay on an explicit Binding.
-fn eval(vm: &mut Vm, a: &Args, src: Vec<u8>, w: Where, file_at: usize) -> Result {
+fn eval(vm: &mut Vm, a: &Args, src: Vec<u8>, w: Where, file_at: usize, under: Option<u32>) -> Result {
     let file = if a.argc > file_at && vm.arg(a, file_at) != Value::NIL { Some(String::from_utf8_lossy(&str_bytes_at(vm, a, file_at)?).into_owned()) } else { None };
     let line = if a.argc > file_at + 1 { int_at(vm, a, file_at + 1)? } else { 1 };
     // From here to the allocation of the new environment nothing allocates: `d` holds.
-    let d = binding_at(vm, a, w).expect("eval is called from Ruby code");
+    let d = binding_at(vm, a, w, under).expect("eval is called from Ruby code");
     let path = file.unwrap_or_else(|| format!("(eval at {}:{})", vm.files[d.file as usize], d.line));
     let mut layers = Vec::new();
     let mut f = Some(d.func);
@@ -109,7 +138,7 @@ fn eval(vm: &mut Vm, a: &Args, src: Vec<u8>, w: Where, file_at: usize) -> Result
     // The parent is an operand of the allocation; the frame and the arguments are roots.
     let env = vm.alloc(Object::new(ClassId::ENV, Body::Env { parent: d.env, vars: vec![Value::NIL; size as usize] }));
     let r = vm.push_root(env);
-    let d = binding_at(vm, a, w).expect("eval is called from Ruby code");
+    let d = binding_at(vm, a, w, under).expect("eval is called from Ruby code");
     let v = vm.run_eval(a, unit.main, &d, env, w == Where::Caller);
     // An explicit Binding keeps the new locals (docs/eval.md 4.1), even when the code raised.
     let b = match w {

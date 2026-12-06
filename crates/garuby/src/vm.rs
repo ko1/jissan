@@ -213,6 +213,15 @@ const UNRESOLVED_BREAK: usize = 1 << 63;
 /// `Vm::visibility_scope` of an `eval` scope: this bit and the scope (no frame serial has it).
 const EVAL_SCOPE: u64 = 1 << 63;
 
+/// A scope of a String `module_eval` / `instance_eval` (`Vm::string_scopes`).
+#[derive(Clone, Copy)]
+struct StringScope {
+    /// What `Module.nesting` shows (`instance_eval`: the receiver's class, not its singleton class).
+    nest: ClassId,
+    /// `def` raises TypeError (the receiver can have no singleton class).
+    no_def: bool,
+}
+
 /// A builtin's receiver and arguments: in registers `at` and `at + 1 ..`.  They are roots, so a
 /// builtin reads them with `Vm::recv` / `Vm::arg` (again after anything that may collect).
 #[derive(Clone, Copy)]
@@ -427,6 +436,10 @@ pub struct Vm<'p> {
     /// variables are those of the scope the block was made in, of which the entry of `crefs` is a copy.
     eval_scopes: HashMap<Cref, ClassId>,
     eval_index: HashMap<(ClassId, Cref), Cref>,
+    /// The scopes of String `module_eval` / `instance_eval` (docs/eval.md 4.2): lexical, as a
+    /// class body's, but with a default visibility of their own.
+    string_scopes: HashMap<Cref, StringScope>,
+    string_index: HashMap<(ClassId, Cref, bool), Cref>,
     globals: HashMap<Sym, Value>,
     /// Where each constant set by a program was set: (file, line).
     const_places: HashMap<(ClassId, Sym), (u32, u32)>,
@@ -498,6 +511,8 @@ impl<'p> Vm<'p> {
             cref_index: HashMap::new(),
             eval_scopes: HashMap::new(),
             eval_index: HashMap::new(),
+            string_scopes: HashMap::new(),
+            string_index: HashMap::new(),
             globals: HashMap::new(),
             const_places: HashMap::new(),
             global_aliases: HashMap::new(),
@@ -1003,9 +1018,35 @@ impl<'p> Vm<'p> {
         r
     }
 
+    /// The scope of a String `module_eval` (`instance` false: `c` is the module) or
+    /// `instance_eval` (`c` the receiver's singleton class, or its class if it has none:
+    /// `def` raises) in `lexical` (docs/eval.md 4.2).  `nest` is what `Module.nesting` shows.
+    pub(crate) fn string_eval_scope(&mut self, c: ClassId, lexical: Cref, instance: bool, nest: ClassId, no_def: bool) -> Cref {
+        if let Some(&r) = self.string_index.get(&(c, lexical, instance)) {
+            return r;
+        }
+        self.crefs.push((c, lexical));
+        let r = self.crefs.len() as Cref - 1;
+        self.string_index.insert((c, lexical, instance), r);
+        self.string_scopes.insert(r, StringScope { nest, no_def });
+        r
+    }
+
+    /// Forgets the default visibility set in the String eval scope `cref` (the next call starts public).
+    pub(crate) fn end_string_eval(&mut self, cref: Cref) {
+        let scope = EVAL_SCOPE | cref as u64;
+        self.default_visibility.retain(|e| e.0 != scope);
+    }
+
     /// The class `def`, `alias` and `undef` in the scope `cref` act on.
     #[inline(never)]
-    fn definee(&self, cref: Cref) -> ClassId { self.eval_scopes.get(&cref).copied().unwrap_or(self.crefs[cref as usize].0) }
+    fn definee(&self, cref: Cref) -> Result<ClassId> {
+        // An Integer's `instance_eval` (CRuby: no singleton class for it).
+        if !self.string_scopes.is_empty() && self.string_scopes.get(&cref).is_some_and(|s| s.no_def) {
+            return err(ClassId::TYPE_ERROR, "can't define singleton");
+        }
+        Ok(self.eval_scopes.get(&cref).copied().unwrap_or(self.crefs[cref as usize].0))
+    }
 
     /// The constant `name` of `c` or its ancestors (Object's too if `c` is a module).
     fn const_in_ancestors(&self, c: ClassId, name: Sym) -> Option<Value> {
@@ -1456,7 +1497,7 @@ impl<'p> Vm<'p> {
         }
         while r != 0 {
             let (c, outer) = self.crefs[r as usize];
-            v.push(c);
+            v.push(self.string_scopes.get(&r).map_or(c, |s| s.nest));
             r = outer;
         }
         v
@@ -1470,7 +1511,9 @@ impl<'p> Vm<'p> {
 
     /// What the default visibility of `def` in the frame `f` is kept by: its method's frame, or
     /// the `eval` scope it runs in (a `Class.new` block starts public, as a class body).
-    fn visibility_scope(&self, f: &Frame) -> u64 { if self.eval_scopes.contains_key(&f.cref) { EVAL_SCOPE | f.cref as u64 } else { f.home } }
+    fn visibility_scope(&self, f: &Frame) -> u64 {
+        if self.eval_scopes.contains_key(&f.cref) || (!self.string_scopes.is_empty() && self.string_scopes.contains_key(&f.cref)) { EVAL_SCOPE | f.cref as u64 } else { f.home }
+    }
 
     /// `private :mid` (and the others) in `c`: an inherited method gets an entry of its own
     /// (a module looks in Object too, as CRuby's rb_export_method).
@@ -2981,7 +3024,7 @@ impl<'p> Vm<'p> {
             Op::DefineMethod(mid, func) | Op::DefineSingletonMethod(_, mid, func) => {
                 let c = match op {
                     Op::DefineSingletonMethod(obj, ..) => self.singleton_class(reg!(obj))?,
-                    _ => self.definee(self.cur().cref),
+                    _ => self.definee(self.cur().cref)?,
                 };
                 self.define_method(c, mid, Method::Func(func, c, mid, self.cur().cref), matches!(op, Op::DefineSingletonMethod(..)), top)?;
                 return Ok(false);
@@ -3008,12 +3051,12 @@ impl<'p> Vm<'p> {
                 (d, self.lookup_const(self.cur().cref, name)?)
             }
             Op::SetMethodAlias(new, old) => {
-                let c = self.definee(self.cur().cref);
+                let c = self.definee(self.cur().cref)?;
                 self.alias_method(c, new, old, top)?;
                 return Ok(false);
             }
             Op::UndefMethod(name) => {
-                let c = self.definee(self.cur().cref);
+                let c = self.definee(self.cur().cref)?;
                 let Kind::Symbol(mid) = reg!(name).kind() else { unreachable!("undef of something that is not a Symbol") };
                 self.undef_method(c, mid)?;
                 return Ok(false);
@@ -3027,6 +3070,8 @@ impl<'p> Vm<'p> {
                 (d, v?)
             }
             Op::SetConstant(name, v) => {
+                // An Integer's String `instance_eval`: TypeError as `def`.
+                self.definee(self.cur().cref)?;
                 let c = self.crefs[self.cur().cref as usize].0;
                 self.set_constant(c, name, reg!(v), top)?;
                 return Ok(false);
