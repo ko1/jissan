@@ -271,13 +271,33 @@ struct BindingData {
   - rubyharness `make test CAT=binding`（t/hand の 10 本）: PASS 行 18 → 24（FAIL 142 → 136）。`CAT=eval`: 1 → 1（変わらず）。
 - 確かめていないこと: `make test` の全体と STRESS の全体（回していない）。t/hand の 1.1 の数え直し（E1 だけでは数は増えない見込みのため、していない）。
 
-### E2 eval の核と `Kernel#eval`（中核）
+### E2 eval の核と `Kernel#eval`（中核）— 済み（eval-3、下の記録）
 
 1. `compile_eval`（3.3）: prism の `scopes`、`envs` の前詰め、レジスタの変数のエラー、自分の層の環境を外から受ける最上位、`CompileError` を `NotImplementedError` に
 2. `Kernel#eval(str [, binding, file, line])` と `Binding#eval`（3.4 の `BlockRef`）、引数の型の検査、ファイル名と行、SyntaxError の文面、backtrace の label（4.3）
 3. eval の新しい変数の層を明示の Binding に残す（4.1 の最初の 3 つ。E4 の `local_variable_set` の統一の前でも、eval の層だけは入れる）
 - テスト: `eval_basic.rb`（4.1・4.3・4.4 の例をそのまま。`return`・`yield`・`next` の SyntaxError・入れ子の eval・ブロックの中の eval）、`eval_fiber.rb`（eval の中の `Fiber.yield`）、`eval_dynamic.rb`（`send(:eval)` の `NotImplementedError` と、変数に触れない場合は動くこと）
 - rubyharness: 51 本の数え直し
+
+**E2 の記録（eval-3、2026-12-06 JST、基準 `2ecae90`）**: 入った。BASSAN の命令・`run`・`CFrame` / `invoke` / `FuncInfo` / 呼び出しの経路には触っていない（vm.rs に足したのは builtin から呼ぶ `run_eval` と、`frame_label` から切り出した `func_label` だけ）。`unsafe` は 29 のまま。7 章の問い 1 は (a)、問い 4 は E2 では cache 無し。
+- 作り（3.3 / 3.4 から変えた所と理由）:
+  - `dyn_levels` は作らなかった。eval の最上位の関数の `ScopeInfo`（`parent` = Binding の `func`、`locals` = 新しい変数、`own_env` = true）がその層の役をする。明示の Binding への eval の後は、Binding の `env` を新しい層の環境に、`func` を eval の最上位に置き換える。名前の層は `func` から `parent` をたどるだけで、`local_variables`（新しい層が先）・`local_variable_get` もそのまま動く。
+  - `ScopeInfo` に 2 つ足した: `own_env`（環境を自分で作らず渡される＝eval の最上位。鎖の 1 段に数える）、`for_body`（prism の scope に数えない）。
+  - prism の `scopes` は外が先で、**一番内側の scope が eval のコード自身の scope**（空を 1 つ足して渡す。saruby と同じ）。足さないと外の変数の深さが 1 つずれる。
+  - コンパイラ: `compile_unit` の前後を `Compiler::new` / `finish` に分け、`compile_eval` が使う。外の層は `envs` に前詰め（環境の変数だけ。環境を持つが参照される名前が無い層には鎖の段を数えるための隠しの名前 `EVAL_STEP` を 1 つ入れる）。レジスタの変数は `eval_regs` に入れ、`var()` が見つけたら `CompileError`（line 0 = 文面そのまま）→ `NotImplementedError: eval cannot see local variable 'x' of Object#m: it is kept in a register (call eval directly, not through send or an alias)`。eval の最上位は印が無くても全部の局所変数を環境に置き、`NewEnv` を出さず `OuterEnv` を自分の環境として使う（命令は増えない）。
+  - 引数なし `super` は eval の中では `method_params` が空なので `not supported yet: super without arguments in eval`（E5）。
+  - コンパイルに失敗したときは、その unit の新しい文字列を `CompileState::strings` から消す（eval は rescue されてプログラムが続くので、後の unit が存在しない番号を使わないように）。
+  - label: eval の最上位の名前・`block_level` は Binding の関数のものを写す（`(eval at f.rb:53):1:in 'Object#m9'`、下に `in 'Kernel#eval'`。CRuby と同じ文字列になった）。
+  - `Kernel.eval`（Kernel の特異クラス）も起動で定義した。`Binding#eval` は Binding のクラスを作るときに定義する。
+- テスト: `tests/rb/eval_basic.rb`（4.1・4.3・4.4、引数の検査、`to_str`、入れ子の eval、ブロックの中、クラス本体の `private` の後の `def`）、`eval_fiber.rb`（eval の中の `Fiber.yield`、別の Fiber で明示の Binding に eval、50 回の eval の GC）、`eval_dynamic.rb`（`send(:eval)`・`alias`・`method(:eval)`: レジスタの変数は `reg` で「CRuby の値か NotImplementedError」、環境にある変数と変数に触れないコードは動く）。`.expected` は CRuby master。3 本とも `GARUBY_GC_STRESS=1` で同じ出力。garuby だけの文面は出していないので `tests/run.rs` の `errors` は変えていない。
+- 関門（この worktree の release、2026-12-06 JST）:
+  - 警告 0（`cargo build --release`・`cargo test`）。`cargo test`（debug と release）通る。
+  - `--dump-code`: fib / tak / loop / gcd / empty とも `2ecae90` と同じ（diff 空）。
+  - 命令数（`perf stat -e instructions:u`、各 -r 3、empty は -r 5、ばらつき 0.00 %。前 = `2ecae90` の release を scratchpad で作ったもの）: fib 18,918,733,226 → 18,918,739,527、tak 61,030,632,748 → 61,030,639,750、loop 12,416,875,069 → 12,416,881,739、gcd 10,839,446,940 → 10,839,450,772（どれも +7K 以下、起動の差）。起動（empty.rb）16,783,055 → 16,786,690（+3.6K、+0.02 %。`Kernel#eval` / `Kernel.eval` の定義）。
+  - rubyharness（`JOBS=2`）: `make test CAT=eval` PASS 行 1 → 54（FAIL 264 → 211）、`CAT=binding` 24 → 46（136 → 114）。
+  - 1.1 の数え直し（`tools/why.rb`、`JOBS=2`、t/hand と t/syntax の 2824 本、前 = `2ecae90`、各 1 回）: ok 837 → 853（ok から落ちたもの 0、ok になったもの 16）。`Kernel#eval` の止まり 51 → 0: 15 本が ok、36 本は次の止まりへ。そのうち eval に関わるもの: Binding / Proc の `binding` が private（`Proc#binding` など、E4）3、文字列の `instance_eval`（E3）2、レジスタの変数の `NotImplementedError`（問い 1 の (a) のとおり。`kw_static_default_1019`・`symproc_eval_caller_locals_1123`）2、`b.eval("yield")`（E4 の `blk`）2、`SourceEncodingNode`（`__ENCODING__`）1、eval の中の引数なし `super`（E5）1、外の匿名の `*` / `**` / `...` の転送（prism の scope に転送の印を渡していない）1。ほかは eval と関係ない次の止まり（`frozen?`・`encoding`・`set_trace_func`・Regexp の stopgap など）。全体の上位は RationalNode 231、fileutils の `module_eval` 125（E3）、date / socket の require。
+- 確かめていないこと: `make test` の全体と STRESS の全体（回していない）。
+- 次の一手: E3（文字列の `module_eval` / `class_eval` / `instance_eval`。核は `binding.rs` の `eval` に Binding の self / cref を差し替える引数を足せば使える）。
 
 ### E3 文字列の `module_eval` / `class_eval` / `instance_eval`（中核）
 
