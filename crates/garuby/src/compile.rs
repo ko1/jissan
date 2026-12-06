@@ -271,12 +271,15 @@ pub fn compile_eval(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
 impl<'a> Compiler<'a> {
     fn new(st: &mut CompileState, pr: &'a ParseResult, file: u32) -> Self {
         let first_func = st.next_func;
-        let mut c = Compiler { pr, file, opt: st.opt, first_func, funcs: Vec::new(), ncaches: st.nsites, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new(), scopes: HashMap::new(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new() };
+        let mut c = Compiler { pr, file, opt: st.opt, first_func, funcs: Vec::new(), ncaches: st.nsites, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new(), scopes: HashMap::new(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new(), toplevel_binding: false, proc_binding: false };
         // The prelude has no `redo`: looking for it there would cost every run.
         c.redo_in_file = file != PRELUDE && any_redo(&pr.root);
         c.flip_flop_in_file = file != PRELUDE && any_flip_flop(&pr.root);
         if file != PRELUDE {
             c.marks = pr.constants.iter().enumerate().filter(|(_, b)| MARK_NAMES.contains(&&b[..])).map(|(i, _)| i as Cst).collect();
+            // The switches of docs/eval.md 7 questions 3 and 2.
+            c.toplevel_binding = file == SCRIPT && (TOPLEVEL_BINDING_ALWAYS || pr.constants.iter().any(|b| b == b"TOPLEVEL_BINDING"));
+            c.proc_binding = PROC_BINDING_ALL_LOCALS && pr.constants.iter().any(|b| b == b"binding");
         }
         c
     }
@@ -343,6 +346,29 @@ struct Compiler<'a> {
     /// the code cannot see (docs/eval.md 2.4), and the caller's label for that message.
     eval_regs: Vec<HashSet<Cst>>,
     eval_label: String,
+    /// The main script names `TOPLEVEL_BINDING`: its top level keeps all its locals in its
+    /// environment (docs/eval.md 7 question 3).
+    toplevel_binding: bool,
+    /// `PROC_BINDING_ALL_LOCALS` and the file names `binding`: a function that makes a block keeps
+    /// all its locals in its environment.
+    proc_binding: bool,
+}
+
+/// docs/eval.md 7 question 3: false = (a), only a main script that names `TOPLEVEL_BINDING` keeps
+/// its top-level locals in its environment; true = (b), every main script (the loop bench slows).
+const TOPLEVEL_BINDING_ALWAYS: bool = false;
+/// docs/eval.md 7 question 2: false = (b), `Proc#binding` reads only the locals the block
+/// captured (others: NotImplementedError); true = (a), in a file that names `binding`, a function
+/// that makes a block keeps all its locals in its environment.
+const PROC_BINDING_ALL_LOCALS: bool = false;
+
+/// `n` makes a block (not in a method or class body in it).
+fn has_block(n: &Node) -> bool {
+    match &n.kind {
+        Kind::DefNode { .. } | Kind::ClassNode { .. } | Kind::ModuleNode { .. } | Kind::SingletonClassNode { .. } => false,
+        Kind::BlockNode { .. } | Kind::LambdaNode { .. } => true,
+        _ => n.children().into_iter().any(has_block),
+    }
 }
 
 /// A name that is no constant of the parse: it makes the map of an eval's outer scope that has an
@@ -533,7 +559,10 @@ impl<'a> Compiler<'a> {
         // `binding` or `eval` in it (or in a block in it) sees every local, in the order of the scope's table.
         // eval's top level: all its locals in the environment the caller makes (to keep on a Binding).
         let eval_top = std::mem::take(&mut self.eval_top);
-        let binds = eval_top || !for_body && !self.marks.is_empty() && body.is_some_and(|n| self.has_mark(n));
+        let binds = eval_top
+            || !for_body && !self.marks.is_empty() && body.is_some_and(|n| self.has_mark(n))
+            || self.toplevel_binding && scope == Scope::Method && self.scope_ids.is_empty()
+            || self.proc_binding && !for_body && body.is_some_and(has_block);
         if binds {
             for &c in locals {
                 if !env.contains_key(&c) {

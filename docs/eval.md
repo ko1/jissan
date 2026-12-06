@@ -320,12 +320,31 @@ struct BindingData {
   - 1.1 の数え直し（`tools/why.rb`、`JOBS=2`、t/hand と t/syntax の 2829 本、各 1 回）: ok 854 → 889（ok から落ちたもの 0、ok になったもの 35）。文字列の `*_eval` の止まり 176 → 0。そのうち fileutils.rb:2666 の 126 本は ok 1、89 本が次の `tmpdir.rb:30` の `File.expand_path`（`Dir.tmpdir`）で止まる（新しい最大の止まり、RationalNode 231 に次ぐ 2 位）。ほかの 50 本は 34 本が ok、残りは `Binding#dup`・`method_defined?` の 2 引数・`frozen?`・Bignum・`TOPLEVEL_BINDING`（E4）・`b.eval("yield")`（E4）など eval の外の次の止まり。
 - 確かめていないこと: `make test` の全体と STRESS の全体（回していない）。特異クラスをもう持つ受け手の `instance_eval` の `Module.nesting`（CRuby の CLASS_OF は特異クラスを返すはず。garuby は `class_of` が特異クラスを返すのでたぶん同じだが、照合していない）。
 
-### E4 Binding の持続・`Proc#binding`・`TOPLEVEL_BINDING`
+### E4 Binding の持続・`Proc#binding`・`TOPLEVEL_BINDING` — 済み（eval-5、下の記録）
 
 1. `local_variable_set` の新しい名前を `dyn_levels` に統一（`#extra` を消す）、Binding に呼び出し元のブロック（`blk`）を Proc にして持たせる（`b.eval("yield")`）
 2. `Proc#binding`（`ProcData` の `env` と `func` の `parent` から。7 章の問い 2）
 3. `TOPLEVEL_BINDING`（7 章の問い 3。定数は最初の参照で作る: 起動で Binding のクラスを作らない、いまの `define_class` の考え）
 - テスト: `binding_persist.rb`、`proc_binding.rb`、`toplevel_binding.rb`
+
+**E4 の記録（eval-5、2026-12-06 JST、基準 `adfd835`）**: 入った。BASSAN の命令・`run`・`CFrame` / `invoke` / `FuncInfo` / 呼び出しの経路には触っていない（`slow_op` の `GetConstant` / `GetConstantFrom` の見つからない腕と `defined?` に `TOPLEVEL_BINDING` の分岐を足しただけ）。`unsafe` は 29 のまま。7 章の問い 2・3 は返事が無いので既定（問い 2 は (b)、問い 3 は (a)）。
+- 作り（8 章の E4 から変えた所と理由）:
+  - `dyn_levels` は作らなかった（E2 と同じ考え）。`local_variable_set` の新しい名前は、空のコードをその名前を持つ層として `compile_eval` し（prism の一番内側の scope にその名前を渡す。`ProgramNode` の局所変数になる）、1 変数の新しい環境（親 = Binding の環境）を作って Binding の `env` / `func` をそれに置き換える。eval の新しい変数と同じ「層 = eval の最上位の関数の `ScopeInfo`」なので、`lookup`・`local_variables`・後の `eval` は何も変えずに動く。名前ごとに層が 1 つ（CRuby の rb_binding_add_dynavars と同じ）なので、`dup` した Binding の片方に足しても他方は変わらない。`#extra` の ivar と `Place::Extra` は消した。費用: 新しい名前ごとに unit が 1 つ漏れる（eval と同じ、3.5）。キーワードの名前（`:if`）も CRuby と同じく使える（ソースを書かないので parse に通る）。
+  - `BindingData` に `blk`（呼び出し元のフレームのブロックを `block_to_proc` した Proc、または nil）を足した。GC は `each_value_mut` で forward。`run_eval` は明示の Binding のとき `blk` を `push_proc` して `outer` にする（暗黙のときは今までどおりフレームのブロック）。
+  - `Proc#binding`（Proc のクラスに起動で 1 つ定義）: `func` = Proc の関数の `ScopeInfo::parent`（ブロックを作った関数）、`env` = Proc の `env`、self / cref / method / home / `blk`（= `outer`）は Proc から。`&:sym` の Proc は CRuby と同じ `ArgumentError: Can't create Binding from C level Proc`。
+  - `TOPLEVEL_BINDING`: `Vm::lazy_const`（cold）が最初の参照で作り、Object の定数に入れる。主のスクリプト（`compile::SCRIPT`）の最上位のフレームをこのコンテキストの `ec.frames` から探し、その環境・self・home（`return` でスクリプトが終わる、CRuby と同じ）で作る。見つからない（スクリプトの前、Fiber の中）ときは環境なし・名前だけ。`defined?(TOPLEVEL_BINDING)` は作る前から "constant"。
+  - `Kernel#local_variables`（呼び出し元の関数の名前の層）を足した（`pr.binding.eval("local_variables")` の次の止まり）。
+  - `Binding#dup` / `clone`: `Kernel#dup` の腕に `Body::Binding` を足した（同じ環境を共有する。新しい名前は層を足すので互いに見えない）。
+  - `binding` が private の件: E2 / E3 の数え直しの 3 本（`binding_eval_backref_arity_1019`・`dm_super_escaped_proc_1019`・`eval_def_exec_binding_1028`）はどれも `Proc#binding` を呼んでいて、Kernel#binding（private）に落ちていただけ。Proc#binding を入れて解消した。
+- **既定の切り替え（それぞれ 1 つの条件）**: `compile.rs` の定数 `PROC_BINDING_ALL_LOCALS`（問い 2。false = (b)、true = (a): `binding` の名前を持つファイルで、ブロックを作る関数の局所変数を全部環境に置く〔`has_block`〕）と `TOPLEVEL_BINDING_ALWAYS`（問い 3。false = (a)、true = (b): 主のスクリプトの最上位をいつも全部環境に）。どちらも `Compiler::new` で `proc_binding` / `toplevel_binding` を決め、`function` の `binds` の 1 項になる。両方 true にした別のビルドで、(a) の `Proc#binding` が捕まえていない変数を読めること（`proc_binding.rb` が CRuby と同じ出力）、(b) の `TOPLEVEL_BINDING` が名前を持たないスクリプトの変数を読めること、そのとき loop ベンチの `--dump-code` が変わること（既定では変わらない）を確かめた。
+- テスト: `tests/rb/binding_persist.rb`（新しい名前の層・eval との混在・`dup` / `clone`・キーワードの名前・`b.eval("yield")`・30 個の新しい名前と `GC.start`）、`proc_binding.rb`（捕まえた変数の読み書き、捕まえていない変数は `reg`、入れ子のブロック、eval の中で作った Proc、`Kernel#local_variables`、`&:sym`）、`toplevel_binding.rb`（参照の後で定義した変数、メソッドの中からの読み書きと eval、`return` でスクリプトが終わる）。`.expected` は CRuby master。3 本とも `GARUBY_GC_STRESS=1` で同じ出力。`tests/run.rs` の `errors` に `Proc#binding` と名前を持たないスクリプトの `TOPLEVEL_BINDING` の NotImplementedError を足した。
+- 関門（この worktree の release、2026-12-06 JST、前 = `adfd835` の release を scratchpad で作ったもの）:
+  - 警告 0（`cargo build --release`・`cargo test`）。`cargo test` 通る。
+  - `--dump-code`: fib / tak / loop / gcd / empty とも前と同じ（diff 空）。
+  - 命令数（`perf stat -e instructions:u`、各 -r 3、empty は -r 5、ばらつき 0.00 %）: fib 18,888,882,790 → 18,888,884,221、tak 60,931,431,444 → 60,931,433,091、loop 12,416,887,061 → 12,416,888,029、gcd 10,836,455,525 → 10,836,461,360（どれも +6K 以下、起動の差）。起動（empty.rb）16,780,239 → 16,783,058（+2.8K、+0.017 %。`Proc#binding` と `Kernel#local_variables` の定義）。
+  - rubyharness（`JOBS=2`、PASS 行 前 → 後）: `CAT=binding` 61 → 90（FAIL 116 → 87）、`CAT=eval` 109 → 115（156 → 150）、`CAT=proc`（`Proc#binding` の範囲）133 → 156（856 → 833）、`CAT=toplevel` 74 → 74（変わらず。`TOPLEVEL_BINDING` を使うファイルは名前が `binding*` / `cov_*` などに散っているので下の数え直しで見た）。
+  - 1.1 の数え直し（`tools/why.rb`、`JOBS=2`、2829 本、各 1 回。最後の 2 つの直し〔`Kernel#local_variables`、`TOPLEVEL_BINDING` の home〕の前の版）: ok 889 → 898（ok から落ちたもの 0）。止まりが変わったのは 19 本（うち 9 本が ok。ほかに差があるのはパニックのスレッド番号と行番号だけの 4 本）: `TOPLEVEL_BINDING` 8 本・private の `binding`（= `Proc#binding`）7 本・`b.eval("yield")` 2 本・`Binding#dup` 1 本・`local_variable_set` の新しい名前を eval から読む 1 本（binding.rb）が抜けた。その後の 2 つの直しで `eval_return_toplevel_binding_1107`・`proc_binding_in_eval_1025` も CRuby と同じ出力になった（全体は数え直していない）。抜けた先の止まり: `srand`（binding_cref_sdef_srand_seed）、`ruby2_keywords`（def_cref_and_binding）、`String#scrub`（cov_procar212）、prelude の `Method#to_proc` の eval の中の定数（`Method::D`、dm_super_escaped_proc）、トップレベルの eval の中の `private`（main_only_vis、下）、レジスタの変数（proc_binding_locals は問い 2 の (b)、binding_eval_backref_arity は `local_variable_set`）、入れ子の eval の `yield` が SyntaxError でなく LocalJumpError（gem_w19_eval_yield）。全体の上位は変わらず RationalNode 231、`Dir.tmpdir` の `File.expand_path` 89。
+- 確かめていないこと / 残り: `make test` の全体と STRESS の全体（回していない）。トップレベルの eval の中の `private` / `public`（`eval("private; def x = 1")` も NameError。E2 から。main の `private` はコンパイラか呼び出しの側の特別扱いらしく、どこかは見ていない）。`Object.const_get(:TOPLEVEL_BINDING)` は最初の参照の前だと NameError（hook は `GetConstant`・`Object::`・`defined?` だけ）。`TOPLEVEL_BINDING.source_location` は CRuby が `["<main>", 0]`、garuby はスクリプトのパスと 0。Fiber の中で最初に参照したときは環境なし。レジスタの変数の文面は `Proc#binding` / `TOPLEVEL_BINDING` でも「call binding directly」で、合っていない。
 
 ### E5 cache と残り
 

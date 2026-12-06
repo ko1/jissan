@@ -1,0 +1,24 @@
+Binding
+[:a, :q]
+1
+true
+main
+10
+11
+3
+true
+false
+C
+7
+10
+false
+[:a, :b]
+1
+2
+3
+:given
+Binding
+"Can't create Binding from C level Proc"
+Binding
+[[:a, :b, :pr], 0, "0", [:a, :b, :pr]]
+[[:x, :y, :pr, :b, :pb, :nb, :e]]
