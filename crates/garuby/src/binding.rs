@@ -3,11 +3,14 @@
 //! ones around it.  A function with a call of `binding` (or `eval`, docs/eval.md 2.3) keeps all
 //! its locals in its environment.  Another way to the builtin (`send(:binding)`,
 //! `Kernel.binding`) may find some in registers: their names are listed, but reading or writing
-//! them raises NotImplementedError (docs/eval.md 2.4).
+//! them raises NotImplementedError (docs/eval.md 2.4).  `Kernel#eval` and `Binding#eval` compile
+//! the code with those names around it and run it as a block of that frame (docs/eval.md 3.3, 3.4).
 
-use crate::compile::Slot;
+use crate::builtins::{int_at, operand_name, str_bytes_at};
+use crate::compile::{EvalOuter, Slot, compile_eval};
 use crate::heap::{BindingData, Body, Object};
 use crate::insn::{Sym, intern};
+use crate::prism::{self, ParseOpts};
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Args, Method, Result, Visibility, Vm, err, err_named};
 
@@ -15,8 +18,114 @@ use crate::vm::{Args, Method, Result, Visibility, Vm, err, err_named};
 /// the first call makes the rest.
 pub fn define(vm: &mut Vm) {
     vm.def_private(ClassId::KERNEL, "binding", 0, kernel_binding);
+    vm.def_private(ClassId::KERNEL, "eval", -1, kernel_eval);
     let meta = vm.classes[ClassId::KERNEL.0 as usize].meta.expect("Kernel's singleton class");
     vm.def(meta, "binding", 0, kernel_binding);
+    vm.def(meta, "eval", -1, kernel_eval);
+}
+
+/// Where the Binding of an `eval` is.
+#[derive(Clone, Copy, PartialEq)]
+enum Where {
+    /// None: the caller's frame.
+    Caller,
+    Recv,
+    Arg(usize),
+}
+
+/// `Kernel#eval(src [, binding [, file [, line]]])` (docs/eval.md 3.3, 3.4).
+fn kernel_eval(vm: &mut Vm, a: Args) -> Result {
+    if !(1..=4).contains(&a.argc) {
+        return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..4)", a.argc));
+    }
+    let src = str_bytes_at(vm, &a, 0)?;
+    let b = if a.argc > 1 { vm.arg(&a, 1) } else { Value::NIL };
+    if b != Value::NIL && !is_binding(vm, b) {
+        return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected binding)", operand_name(vm, b)));
+    }
+    eval(vm, &a, src, if b == Value::NIL { Where::Caller } else { Where::Arg(1) }, 2)
+}
+
+/// `Binding#eval(src [, file [, line]])`.
+fn binding_eval(vm: &mut Vm, a: Args) -> Result {
+    if !(1..=3).contains(&a.argc) {
+        return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..3)", a.argc));
+    }
+    let src = str_bytes_at(vm, &a, 0)?;
+    eval(vm, &a, src, Where::Recv, 1)
+}
+
+fn is_binding(vm: &Vm, v: Value) -> bool { v.is_object() && matches!(vm.heap.get(v).body, Body::Binding(_)) }
+
+fn binding_at(vm: &Vm, a: &Args, w: Where) -> Option<BindingData> {
+    match w {
+        Where::Caller => vm.caller_binding(),
+        Where::Recv => Some(data(vm, vm.recv(a))),
+        Where::Arg(i) => Some(data(vm, vm.arg(a, i))),
+    }
+}
+
+/// Compiles `src` in the scope of the Binding at `w` and runs it there; the file name and line
+/// are the arguments `file_at`, `file_at + 1` if given.  New locals stay on an explicit Binding.
+fn eval(vm: &mut Vm, a: &Args, src: Vec<u8>, w: Where, file_at: usize) -> Result {
+    let file = if a.argc > file_at && vm.arg(a, file_at) != Value::NIL { Some(String::from_utf8_lossy(&str_bytes_at(vm, a, file_at)?).into_owned()) } else { None };
+    let line = if a.argc > file_at + 1 { int_at(vm, a, file_at + 1)? } else { 1 };
+    // From here to the allocation of the new environment nothing allocates: `d` holds.
+    let d = binding_at(vm, a, w).expect("eval is called from Ruby code");
+    let path = file.unwrap_or_else(|| format!("(eval at {}:{})", vm.files[d.file as usize], d.line));
+    let mut layers = Vec::new();
+    let mut f = Some(d.func);
+    while let Some(info) = f.and_then(|f| vm.scope_info(f)) {
+        if !info.for_body {
+            layers.push((info.locals.clone(), info.env_reg.is_some() || info.own_env));
+        }
+        f = info.parent;
+    }
+    layers.reverse();
+    // prism's innermost scope is the code's own (empty: its new locals).
+    let scopes = layers.iter().map(|(l, _)| l.iter().map(|(n, _)| n.name().as_bytes().to_vec()).collect()).chain([Vec::new()]).collect();
+    let opts = ParseOpts { filepath: path.as_bytes(), line: line as i32, scopes, main_script: false, frozen_string_literal: 0, encoding: b"" };
+    let pr = prism::parse(&src, &opts);
+    if !pr.errors.is_empty() {
+        let (_, msg, _) = prism::format_errors(&src, &opts, 1);
+        return err(ClassId::SYNTAX_ERROR, String::from_utf8_lossy(&msg).into_owned());
+    }
+    let code = &vm.codes[d.func.0 as usize];
+    let outer = EvalOuter { layers, parent: d.func, name: code.name.clone(), block_level: code.block_level as u32, label: vm.func_label(d.func, d.method) };
+    let file_index = vm.files.len() as u32;
+    let (unit, size) = match compile_eval(&mut vm.compile, &pr, file_index, &path, &outer) {
+        Ok(u) => u,
+        // A local in a register (docs/eval.md 2.4): the message is all.
+        Err(e) if e.line == 0 => return err(ClassId::NOT_IMPLEMENTED_ERROR, e.msg),
+        Err(e) => return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("{path}:{}: {}", e.line, e.msg)),
+    };
+    drop(pr);
+    // The code lives as long as the process, as a required file's (docs/require.md 1.6).
+    let unit: &'static _ = Box::leak(Box::new(unit));
+    vm.add_unit(unit);
+    if size == 0 {
+        return vm.run_eval(a, unit.main, &d, d.env, w == Where::Caller);
+    }
+    // The parent is an operand of the allocation; the frame and the arguments are roots.
+    let env = vm.alloc(Object::new(ClassId::ENV, Body::Env { parent: d.env, vars: vec![Value::NIL; size as usize] }));
+    let r = vm.push_root(env);
+    let d = binding_at(vm, a, w).expect("eval is called from Ruby code");
+    let v = vm.run_eval(a, unit.main, &d, env, w == Where::Caller);
+    // An explicit Binding keeps the new locals (docs/eval.md 4.1), even when the code raised.
+    let b = match w {
+        Where::Caller => None,
+        Where::Recv => Some(vm.recv(a)),
+        Where::Arg(i) => Some(vm.arg(a, i)),
+    };
+    if let Some(b) = b {
+        let env = vm.root(r);
+        if let Body::Binding(d) = &mut vm.heap.get_mut(b).body {
+            d.env = env;
+            d.func = unit.main;
+        }
+    }
+    vm.pop_root();
+    v
 }
 
 fn define_class(vm: &mut Vm) {
@@ -89,7 +198,8 @@ fn define_class(vm: &mut Vm) {
         let v = names.into_iter().map(Value::symbol).collect();
         Ok(vm.new_array(v))
     });
-    vm.def(b, "receiver", 0, |vm, a| Ok(data(vm, vm.recv(&a)).self_v));
+    vm.def(b, "eval", -1, binding_eval);
+    vm.def(b, "receiver", 0,|vm, a| Ok(data(vm, vm.recv(&a)).self_v));
     vm.def(b, "source_location", 0, |vm, a| {
         let d = data(vm, vm.recv(&a));
         let path = vm.files[d.file as usize].clone();
@@ -160,7 +270,7 @@ fn lookup(vm: &Vm, b: Value, name: Sym) -> Option<Place> {
                 Slot::Reg => Place::Reg,
             });
         }
-        if info.env_reg.is_some() {
+        if info.env_reg.is_some() || info.own_env {
             e = match &vm.heap.get(e).body {
                 Body::Env { parent, .. } => *parent,
                 _ => unreachable!("not an environment"),

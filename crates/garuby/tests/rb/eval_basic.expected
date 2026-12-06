@@ -1,0 +1,35 @@
+3
+nil
+nil
+[1, [:x, :b], 1, true]
+nil
+7
+6
+[9, 9]
+["foo.rb", 10]
+1
+"(eval at eval_basic.rb:N)"
+["(eval at eval_basic.rb:53):1:in 'Object#m9'", "eval_basic.rb:53:in 'Kernel#eval'", "eval_basic.rb:53:in 'Object#m9'"]
+3
+SyntaxError
+"(eval at eval_basic.rb:66):1: syntax error found\n"
+SyntaxError
+10
+2
+[21]
+[3, 6]
+11
+23
+2
+[:pv]
+Foo
+[Foo]
+(eval at eval_basic.rb:111):1: syntax errors found
+"no implicit conversion of Integer into String"
+"wrong argument type Integer (expected binding)"
+"wrong number of arguments (given 0, expected 1..4)"
+42
+[3, [:n2, :n1, :b]]
+[4, 5]
+42
+2
