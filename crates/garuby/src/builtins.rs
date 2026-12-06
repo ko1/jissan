@@ -2018,6 +2018,7 @@ fn tr_expand(s: &[char]) -> Result<Vec<char>> {
 /// Module#const_defined?: as rb_mod_const_defined (a path stops with false at the first segment that is not defined).
 fn module_const_defined(vm: &mut Vm) {
     vm.def(ClassId::MODULE, "const_defined?", -1, |vm, a| {
+        vm.make_lazy_classes();
         if !(1..=2).contains(&a.argc) {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..2)", a.argc));
         }
@@ -2085,6 +2086,7 @@ fn module_const_defined(vm: &mut Vm) {
     });
     // The names of `c` (and, with `inherit`, of its ancestors but Object, as rb_mod_const_of), in definition order.
     vm.def(ClassId::MODULE, "constants", -1, |vm, a| {
+        vm.make_lazy_classes();
         if a.argc > 1 {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
         }
@@ -2143,6 +2145,7 @@ fn set_constant_visibility(vm: &mut Vm, a: Args, private: bool) -> Result {
 /// Module#const_get: a Symbol, or a String that may be a path (`A::B`, `::A`), as rb_mod_const_get.
 fn module_const_get(vm: &mut Vm) {
     vm.def(ClassId::MODULE, "const_get", -1, |vm, a| {
+        vm.make_lazy_classes();
         if !(1..=2).contains(&a.argc) {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..2)", a.argc));
         }
@@ -2395,6 +2398,28 @@ pub(crate) fn time_stub(vm: &mut Vm) {
                 Err(e) => Ok(Value::fixnum(e.raw_os_error().unwrap_or(0) as i64).unwrap()),
             }
         });
+        // The names (no "." / ".."), or the errno.
+        vm.def_private(ClassId::KERNEL, "__dir_children", 1, |vm, a| {
+            use std::os::unix::ffi::OsStrExt;
+            let path = vm.bytes_arg(&a, 0)?;
+            let rd = match std::fs::read_dir(std::ffi::OsStr::from_bytes(&path)) {
+                Ok(rd) => rd,
+                Err(e) => return Ok(Value::fixnum(e.raw_os_error().unwrap_or(0) as i64).unwrap()),
+            };
+            let mut names = Vec::new();
+            for ent in rd.flatten() {
+                names.push(ent.file_name().as_bytes().to_vec());
+            }
+            let mark = vm.ec.roots.len();
+            for n in names {
+                let v = vm.new_string(n);
+                vm.push_root(v);
+            }
+            let elems: Vec<Value> = vm.ec.roots[mark..].to_vec();
+            let arr = vm.new_array(elems);
+            vm.ec.roots.truncate(mark);
+            Ok(arr)
+        });
         vm.def_private(ClassId::KERNEL, "__dir_rmdir", 1, |vm, a| {
             use std::os::unix::ffi::OsStrExt;
             let path = vm.bytes_arg(&a, 0)?;
@@ -2433,15 +2458,33 @@ fn lazy_load(vm: &mut Vm, a: &Args, cname: &str, path: &str, src: &[u8]) -> Resu
 /// The helpers of fileext.rb; defined when it is loaded (not at start, for the startup cost).
 fn fileext_helpers(vm: &mut Vm) {
     // [mode, size, uid, gid], or the errno.
-    vm.def_private(ClassId::KERNEL, "__file_stat", 1, |vm, a| {
-        let path = vm.bytes_arg(&a, 0)?;
-        use std::os::unix::ffi::OsStrExt;
+    fn stat_result(vm: &mut Vm, r: std::io::Result<std::fs::Metadata>) -> Result {
         use std::os::unix::fs::MetadataExt;
-        match std::fs::metadata(std::ffi::OsStr::from_bytes(&path)) {
+        match r {
             Ok(m) => {
                 let f = |n: u64| Value::fixnum(n as i64).unwrap();
                 Ok(vm.new_array(vec![f(m.mode() as u64), f(m.size()), f(m.uid() as u64), f(m.gid() as u64)]))
             }
+            Err(e) => Ok(Value::fixnum(e.raw_os_error().unwrap_or(0) as i64).unwrap()),
+        }
+    }
+    vm.def_private(ClassId::KERNEL, "__file_stat", 1, |vm, a| {
+        use std::os::unix::ffi::OsStrExt;
+        let path = vm.bytes_arg(&a, 0)?;
+        stat_result(vm, std::fs::metadata(std::ffi::OsStr::from_bytes(&path)))
+    });
+    // Like __file_stat, without following a symbolic link.
+    vm.def_private(ClassId::KERNEL, "__file_lstat", 1, |vm, a| {
+        use std::os::unix::ffi::OsStrExt;
+        let path = vm.bytes_arg(&a, 0)?;
+        stat_result(vm, std::fs::symlink_metadata(std::ffi::OsStr::from_bytes(&path)))
+    });
+    // nil, or the errno.
+    vm.def_private(ClassId::KERNEL, "__file_unlink", 1, |vm, a| {
+        use std::os::unix::ffi::OsStrExt;
+        let path = vm.bytes_arg(&a, 0)?;
+        match std::fs::remove_file(std::ffi::OsStr::from_bytes(&path)) {
+            Ok(()) => Ok(Value::NIL),
             Err(e) => Ok(Value::fixnum(e.raw_os_error().unwrap_or(0) as i64).unwrap()),
         }
     });

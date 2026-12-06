@@ -2,10 +2,10 @@
 # Loaded at the first call of one of them (File.method_missing in prelude.rb).  The errors are the Errno that File.binread knows.
 class File
   class Stat
-    def initialize(path)
+    def initialize(path, follow = true)
       path = path.to_path if !path.is_a?(String) && path.respond_to?(:to_path)
-      r = __file_stat(path)
-      raise (Errno.__class_of(r) || SystemCallError).new(path, "rb_file_s_stat") if r.is_a?(Integer)
+      r = follow ? __file_stat(path) : __file_lstat(path)
+      raise (Errno.__class_of(r) || SystemCallError).new(path, follow ? "rb_file_s_stat" : "rb_file_s_lstat") if r.is_a?(Integer)
       @mode, @size, @uid, @gid = r
     end
 
@@ -13,6 +13,7 @@ class File
 
     def directory? = @mode & 0o170000 == 0o040000
     def file? = @mode & 0o170000 == 0o100000
+    def symlink? = @mode & 0o170000 == 0o120000
     def sticky? = @mode & 0o1000 != 0
     def world_writable? = @mode & 0o002 != 0 ? @mode & 0o777 : nil
   end
@@ -82,6 +83,16 @@ class File
   def self.writable?(path) = (__load_stat; writable?(path))
 
   def self.stat(path) = Stat.new(path)
+  def self.lstat(path) = Stat.new(path, false)
+
+  def self.unlink(*paths)
+    paths.each do |path|
+      path = path(path)
+      r = __file_unlink(path)
+      raise (Errno.__class_of(r) || SystemCallError).new(path, "apply2files") if r
+    end
+    paths.size
+  end
 
   def self.__stat_or_nil(path)
     path = path.to_path if !path.is_a?(String) && path.respond_to?(:to_path)
