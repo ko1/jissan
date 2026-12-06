@@ -930,6 +930,10 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     pub(crate) fn set_constant(&mut self, c: ClassId, name: Sym, v: Value, top: usize) -> Result<()> {
         let mut warned = None;
+        // `Time = x` replaces CRuby's Time (with the warning): make ours first.
+        if c == ClassId::OBJECT && !self.lazy_made {
+            self.lazy_names(name);
+        }
         if self.classes[c.0 as usize].constants.insert(name, v).is_some() && self.global(intern("$VERBOSE")) != Value::NIL {
             self.resolve_anon_name(c);
             let full = if c == ClassId::OBJECT { name.name() } else { format!("{}::{}", self.class_name(c), name.name()) };
@@ -1154,7 +1158,17 @@ impl<'p> Vm<'p> {
     pub(crate) fn make_lazy_classes(&mut self) {
         if !self.lazy_made {
             self.lazy_made = true;
+            // A program's own constant of the name (`Time = ...` before any lookup made ours) stays.
+            let names = [intern("Time"), intern("Dir"), intern("Random")];
+            let own: Vec<(Sym, Value)> = names.iter().filter_map(|n| self.classes[ClassId::OBJECT.0 as usize].constants.get(n).map(|&v| (*n, v))).collect();
             crate::builtins::time_stub(self);
+            // Built-in classes have no "previous definition" place (the line that happened to make them).
+            for n in names {
+                self.const_places.remove(&(ClassId::OBJECT, n));
+            }
+            for (n, v) in own {
+                self.classes[ClassId::OBJECT.0 as usize].constants.insert(n, v);
+            }
         }
     }
 
