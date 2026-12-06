@@ -17,3 +17,12 @@ p Object::TOPLEVEL_BINDING.equal?(t), Object.const_defined?(:TOPLEVEL_BINDING)
 [1].each { |i| p TOPLEVEL_BINDING.eval("a + i") rescue p $!.class }
 TOPLEVEL_BINDING.eval("def from_top = :ok")
 p from_top
+
+# `return` in its eval ends the script, wherever the eval runs.
+def m2
+  eval("return 1", TOPLEVEL_BINDING)
+  p :not_reached_in_m2
+end
+p :before
+m2
+p :not_reached

@@ -20,3 +20,5 @@ false
 Binding
 "Can't create Binding from C level Proc"
 Binding
+[[:a, :b, :pr], 0, "0", [:a, :b, :pr]]
+[[:x, :y, :pr, :b, :pb, :nb, :e]]

@@ -53,3 +53,13 @@ rescue ArgumentError => e
   p e.message
 end
 p method(:mk).to_proc.binding.class
+
+# A Proc made in an eval: its binding has the eval's scope.  `Kernel#local_variables`.
+def t
+  a, = 0, a
+  b = binding
+  pr = b.eval "Proc.new { String(a) }"
+  [pr.binding.eval("local_variables"), pr.binding.eval("a"), pr.call, local_variables]
+end
+p t
+p [1].map { |x| y = x; local_variables }

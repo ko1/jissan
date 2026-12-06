@@ -9,7 +9,7 @@
 use crate::builtins::{int_at, operand_name, str_bytes_at};
 use crate::compile::{EvalOuter, Slot, compile_eval};
 use crate::heap::{BindingData, Body, Object};
-use crate::insn::{Sym, intern};
+use crate::insn::{FuncId, Sym, intern};
 use crate::prism::{self, ParseOpts};
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Args, Method, Result, Visibility, Vm, err, err_named};
@@ -23,6 +23,7 @@ pub fn define(vm: &mut Vm) {
     vm.def(meta, "binding", 0, kernel_binding);
     vm.def(meta, "eval", -1, kernel_eval);
     vm.def(ClassId::PROC, "binding", 0, proc_binding);
+    vm.def_private(ClassId::KERNEL, "local_variables", 0, kernel_local_variables);
 }
 
 /// Where the Binding of an `eval` is.
@@ -202,19 +203,8 @@ fn define_class(vm: &mut Vm) {
         Ok(v)
     });
     vm.def(b, "local_variables", 0, |vm, a| {
-        let b = vm.recv(&a);
-        let mut names: Vec<Sym> = Vec::new();
-        let mut func = Some(data(vm, b).func);
-        while let Some(info) = func.and_then(|f| vm.scope_info(f)) {
-            for &(n, _) in &info.locals {
-                if listed(&n.name()) && !names.contains(&n) {
-                    names.push(n);
-                }
-            }
-            func = info.parent;
-        }
-        let v = names.into_iter().map(Value::symbol).collect();
-        Ok(vm.new_array(v))
+        let f = data(vm, vm.recv(&a)).func;
+        Ok(local_variables(vm, f))
     });
     vm.def(b, "eval", -1, binding_eval);
     vm.def(b, "receiver", 0,|vm, a| Ok(data(vm, vm.recv(&a)).self_v));
@@ -335,6 +325,29 @@ fn lookup(vm: &Vm, b: Value, name: Sym) -> Option<Place> {
 
 fn in_register<T>(name: Sym) -> Result<T> {
     err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Binding cannot see local variable '{}': it is kept in a register (call binding directly, not through send or an alias)", name.name()))
+}
+
+/// The names of the locals of `func` and the functions around it, innermost first (names only:
+/// those in registers too).
+fn local_variables(vm: &mut Vm, func: FuncId) -> Value {
+    let mut names: Vec<Sym> = Vec::new();
+    let mut func = Some(func);
+    while let Some(info) = func.and_then(|f| vm.scope_info(f)) {
+        for &(n, _) in &info.locals {
+            if listed(&n.name()) && !names.contains(&n) {
+                names.push(n);
+            }
+        }
+        func = info.parent;
+    }
+    let v = names.into_iter().map(Value::symbol).collect();
+    vm.new_array(v)
+}
+
+/// `Kernel#local_variables`: of the Ruby frame below this builtin.
+fn kernel_local_variables(vm: &mut Vm, _a: Args) -> Result {
+    let f = vm.caller_binding().expect("local_variables is called from Ruby code").func;
+    Ok(local_variables(vm, f))
 }
 
 /// What `local_variables` lists: not a numbered parameter.

@@ -1497,7 +1497,8 @@ impl<'p> Vm<'p> {
     pub(crate) fn toplevel_binding(&self) -> crate::heap::BindingData {
         let main = self.units.iter().find(|u| u.file == crate::compile::SCRIPT).map(|u| u.main);
         match self.ec.frames.iter().find(|f| Some(f.func) == main) {
-            Some(f) => crate::heap::BindingData { home: 0, line: 0, ..self.frame_binding(f) },
+            // `return` in its eval ends the script (CRuby too).
+            Some(f) => crate::heap::BindingData { line: 0, ..self.frame_binding(f) },
             None => {
                 let func = main.unwrap_or(self.units[0].main);
                 crate::heap::BindingData { env: Value::NIL, self_v: self.main, blk: Value::NIL, func, cref: 0, method: None, home: 0, file: self.codes[func.0 as usize].file, line: 0 }
