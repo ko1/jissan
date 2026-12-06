@@ -2250,40 +2250,19 @@ fn file_helpers(vm: &mut Vm) {
         let path = vm.bytes_arg(&a, 0)?;
         Ok(vm.new_string(path_extname(path_base(&path)).to_vec()))
     });
-    vm.def_private(ClassId::KERNEL, "__load_stat", 0, |vm, a| {
-        crate::require::load_source(vm, "<internal:stat>", include_bytes!("stat.rb"), a.top())?;
-        Ok(Value::NIL)
-    });
-    // [mode, size, uid, gid], or the errno.
-    vm.def_private(ClassId::KERNEL, "__file_stat", 1, |vm, a| {
-        let path = vm.bytes_arg(&a, 0)?;
-        use std::os::unix::ffi::OsStrExt;
-        use std::os::unix::fs::MetadataExt;
-        match std::fs::metadata(std::ffi::OsStr::from_bytes(&path)) {
-            Ok(m) => {
-                let f = |n: u64| Value::fixnum(n as i64).unwrap();
-                Ok(vm.new_array(vec![f(m.mode() as u64), f(m.size()), f(m.uid() as u64), f(m.gid() as u64)]))
-            }
-            Err(e) => Ok(Value::fixnum(e.raw_os_error().unwrap_or(0) as i64).unwrap()),
-        }
-    });
-    // [uid, gid] of the process (the owner of /proc/self).
-    vm.def_private(ClassId::KERNEL, "__file_ids", 0, |vm, _a| {
-        use std::os::unix::fs::MetadataExt;
-        let m = match std::fs::metadata("/proc/self") {
-            Ok(m) => m,
-            Err(e) => return err(ClassId::RUNTIME_ERROR, e.to_string()),
-        };
-        let f = |n: u32| Value::fixnum(n as i64).unwrap();
-        Ok(vm.new_array(vec![f(m.uid()), f(m.gid())]))
-    });
-    vm.def_private(ClassId::KERNEL, "__file_expand_path", 2, |vm, a| {
-        let path = vm.bytes_arg(&a, 0)?;
-        let dir = if vm.arg(&a, 1) == Value::NIL { None } else { Some(vm.bytes_arg(&a, 1)?) };
-        match expand_path(&path, dir.as_deref(), 0) {
-            Ok(r) => Ok(vm.new_string(r)),
-            Err(m) => err(ClassId::ARGUMENT_ERROR, m),
-        }
+    // File.method_missing (the prelude's stub): loads fileext.rb, removes the stub and calls the method again.
+    vm.def_private(ClassId::KERNEL, "__fileext_missing", -1, |vm, a| {
+        let Kind::Symbol(name) = vm.arg(&a, 0).kind() else { return err(ClassId::ARGUMENT_ERROR, "no method name given") };
+        fileext_helpers(vm);
+        crate::require::load_source(vm, "<internal:fileext>", include_bytes!("fileext.rb"), a.top())?;
+        let file = vm.classes[ClassId::OBJECT.0 as usize].constants[&intern("File")];
+        let sc = vm.singleton_class(file)?;
+        vm.methods.remove(&(sc, intern("method_missing")));
+        vm.visibility.remove(&(sc, intern("method_missing")));
+        // Read after the load (a GC point): the receiver and block stay rooted in the args.
+        let recv = vm.recv(&a);
+        let args: Vec<Value> = (1..a.argc).map(|i| vm.arg(&a, i)).collect();
+        vm.send_kw(recv, name, &args, a.blk, a.kw, a.top())
     });
     // The contents, or [errno, message] if the file cannot be read.
     // The message of a SystemCallError: "<strerror> @ <func> - <message>" (errno nil: "unknown error").
@@ -2317,6 +2296,41 @@ fn file_helpers(vm: &mut Vm) {
                 let msg = vm.new_string(msg);
                 Ok(vm.new_array(vec![errno, msg]))
             }
+        }
+    });
+}
+
+/// The helpers of fileext.rb; defined when it is loaded (not at start, for the startup cost).
+fn fileext_helpers(vm: &mut Vm) {
+    // [mode, size, uid, gid], or the errno.
+    vm.def_private(ClassId::KERNEL, "__file_stat", 1, |vm, a| {
+        let path = vm.bytes_arg(&a, 0)?;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::MetadataExt;
+        match std::fs::metadata(std::ffi::OsStr::from_bytes(&path)) {
+            Ok(m) => {
+                let f = |n: u64| Value::fixnum(n as i64).unwrap();
+                Ok(vm.new_array(vec![f(m.mode() as u64), f(m.size()), f(m.uid() as u64), f(m.gid() as u64)]))
+            }
+            Err(e) => Ok(Value::fixnum(e.raw_os_error().unwrap_or(0) as i64).unwrap()),
+        }
+    });
+    // [uid, gid] of the process (the owner of /proc/self).
+    vm.def_private(ClassId::KERNEL, "__file_ids", 0, |vm, _a| {
+        use std::os::unix::fs::MetadataExt;
+        let m = match std::fs::metadata("/proc/self") {
+            Ok(m) => m,
+            Err(e) => return err(ClassId::RUNTIME_ERROR, e.to_string()),
+        };
+        let f = |n: u32| Value::fixnum(n as i64).unwrap();
+        Ok(vm.new_array(vec![f(m.uid()), f(m.gid())]))
+    });
+    vm.def_private(ClassId::KERNEL, "__file_expand_path", 2, |vm, a| {
+        let path = vm.bytes_arg(&a, 0)?;
+        let dir = if vm.arg(&a, 1) == Value::NIL { None } else { Some(vm.bytes_arg(&a, 1)?) };
+        match expand_path(&path, dir.as_deref(), 0) {
+            Ok(r) => Ok(vm.new_string(r)),
+            Err(m) => err(ClassId::ARGUMENT_ERROR, m),
         }
     });
 }
