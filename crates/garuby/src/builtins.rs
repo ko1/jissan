@@ -1839,6 +1839,66 @@ fn string_more(vm: &mut Vm) {
         let r = if (1..63).contains(&bits) { total & ((1 << bits) - 1) } else { total };
         int_result(i64::try_from(r).ok())
     });
+    // The characters in all of the sets (each as `tr`'s: `^` negates, ranges).
+    vm.def(string, "delete", -1, |vm, a| {
+        if a.argc == 0 {
+            return err(ClassId::ARGUMENT_ERROR, "wrong number of arguments (given 0, expected 1+)");
+        }
+        let mut sets = Vec::new();
+        for i in 0..a.argc {
+            let set: Vec<char> = vm.str_arg(&a, i)?.chars().collect();
+            let (negate, body) = if set.len() > 1 && set[0] == '^' { (true, &set[1..]) } else { (false, &set[..]) };
+            sets.push((negate, tr_expand(body)?));
+        }
+        let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap()).into_owned();
+        let out: String = s.chars().filter(|c| !sets.iter().all(|(neg, set)| set.contains(c) != *neg)).collect();
+        Ok(vm.new_string(out.into_bytes()))
+    });
+    // Only one directive of the native (little endian) integers: C c S s L l Q q, N n V v.
+    vm.def(string, "unpack1", 1, |vm, a| {
+        let fmt = vm.str_arg(&a, 0)?;
+        let (size, signed, big) = match fmt.as_str() {
+            "C" => (1, false, false),
+            "c" => (1, true, false),
+            "S" | "v" => (2, false, false),
+            "s" => (2, true, false),
+            "n" => (2, false, true),
+            "L" | "V" => (4, false, false),
+            "l" => (4, true, false),
+            "N" => (4, false, true),
+            "Q" => (8, false, false),
+            "q" => (8, true, false),
+            _ => return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("String#unpack1({fmt:?}) is not implemented")),
+        };
+        let b = vm.string_bytes(vm.recv(&a)).unwrap();
+        if b.len() < size {
+            return Ok(Value::NIL);
+        }
+        let mut buf = [0u8; 8];
+        buf[..size].copy_from_slice(&b[..size]);
+        if big {
+            buf[..size].reverse();
+        }
+        let u = u64::from_le_bytes(buf);
+        let v = if signed { (u << (64 - 8 * size)) as i64 >> (64 - 8 * size) } else { u as i64 };
+        int_result(if size == 8 && !signed && v < 0 { None } else { Some(v) })
+    });
+    let meta = vm.singleton_class(Value::class(string)).expect("String's singleton class");
+    vm.def(meta, "try_convert", 1, |vm, a| {
+        let x = vm.arg(&a, 0);
+        if vm.string_bytes(x).is_some() {
+            return Ok(x);
+        }
+        if vm.lookup(vm.class_of(x), intern("to_str")).is_none() {
+            return Ok(Value::NIL);
+        }
+        let r = vm.send(x, intern("to_str"), &[], a.top())?;
+        if r != Value::NIL && vm.string_bytes(r).is_none() {
+            let (from, got) = (operand_name(vm, x), vm.class_name(vm.real_class(vm.class_of(r))).to_string());
+            return err(ClassId::TYPE_ERROR, format!("can't convert {from} to String ({from}#to_str gives {got})"));
+        }
+        Ok(r)
+    });
 }
 
 fn int_arg(vm: &Vm, v: Value) -> Result<i64> {
@@ -2292,18 +2352,80 @@ pub(crate) fn file_stub(vm: &mut Vm) {
     let file = vm.classes[ClassId::OBJECT.0 as usize].constants[&intern("File")];
     let sc = vm.singleton_class(file).expect("File has a singleton class");
     vm.def_private(sc, "method_missing", -1, |vm, a| {
-        let Kind::Symbol(name) = vm.arg(&a, 0).kind() else { return err(ClassId::ARGUMENT_ERROR, "no method name given") };
         fileext_helpers(vm);
-        crate::require::load_source(vm, "<internal:fileext>", include_bytes!("fileext.rb"), a.top())?;
-        let file = vm.classes[ClassId::OBJECT.0 as usize].constants[&intern("File")];
-        let sc = vm.singleton_class(file)?;
-        vm.methods.remove(&(sc, intern("method_missing")));
-        vm.visibility.remove(&(sc, intern("method_missing")));
-        // Read after the load (a GC point): the receiver and block stay rooted in the args.
-        let recv = vm.recv(&a);
-        let args: Vec<Value> = (1..a.argc).map(|i| vm.arg(&a, i)).collect();
-        vm.send_kw(recv, name, &args, a.blk, a.kw, a.top())
+        lazy_load(vm, &a, "File", "<internal:fileext>", include_bytes!("fileext.rb"))
     });
+}
+
+/// `Time`, a class with no methods until the first call of one of its class methods (`Time.now` /
+/// `Time.at`), which loads timeext.rb the way `File.method_missing` loads fileext.rb.
+pub(crate) fn time_stub(vm: &mut Vm) {
+    // Random has `urandom` only (tmpdir's names).
+    let random = vm.new_class(ClassId::OBJECT, intern("Random"), Some(ClassId::OBJECT), false);
+    let rsc = vm.singleton_class(Value::class(random)).expect("Random has a singleton class");
+    vm.def(rsc, "urandom", 1, |vm, a| {
+        let n = vm.arg(&a, 0);
+        if !n.is_fixnum() || !(0..=1 << 20).contains(&n.as_fixnum()) {
+            return err(ClassId::ARGUMENT_ERROR, "urandom needs an Integer of 0..1048576");
+        }
+        let mut buf = vec![0u8; n.as_fixnum() as usize];
+        let read = std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut buf));
+        if let Err(e) = read {
+            return err(ClassId::RUNTIME_ERROR, e.to_string());
+        }
+        Ok(vm.new_string(buf))
+    });
+    let dir = vm.new_class(ClassId::OBJECT, intern("Dir"), Some(ClassId::OBJECT), false);
+    let dsc = vm.singleton_class(Value::class(dir)).expect("Dir has a singleton class");
+    vm.def_private(dsc, "method_missing", -1, |vm, a| {
+        // nil, or the errno.
+        vm.def_private(ClassId::KERNEL, "__dir_mkdir", 2, |vm, a| {
+            use std::os::unix::{ffi::OsStrExt, fs::DirBuilderExt};
+            let path = vm.bytes_arg(&a, 0)?;
+            let mode = vm.arg(&a, 1);
+            if !mode.is_fixnum() {
+                return err(ClassId::TYPE_ERROR, "no implicit conversion into Integer");
+            }
+            let mut b = std::fs::DirBuilder::new();
+            b.mode(mode.as_fixnum() as u32);
+            match b.create(std::ffi::OsStr::from_bytes(&path)) {
+                Ok(()) => Ok(Value::NIL),
+                Err(e) => Ok(Value::fixnum(e.raw_os_error().unwrap_or(0) as i64).unwrap()),
+            }
+        });
+        vm.def_private(ClassId::KERNEL, "__dir_rmdir", 1, |vm, a| {
+            use std::os::unix::ffi::OsStrExt;
+            let path = vm.bytes_arg(&a, 0)?;
+            match std::fs::remove_dir(std::ffi::OsStr::from_bytes(&path)) {
+                Ok(()) => Ok(Value::NIL),
+                Err(e) => Ok(Value::fixnum(e.raw_os_error().unwrap_or(0) as i64).unwrap()),
+            }
+        });
+        lazy_load(vm, &a, "Dir", "<internal:dirext>", include_bytes!("dirext.rb"))
+    });
+    let time = vm.new_class(ClassId::OBJECT, intern("Time"), Some(ClassId::OBJECT), false);
+    let sc = vm.singleton_class(Value::class(time)).expect("Time has a singleton class");
+    vm.def_private(sc, "method_missing", -1, |vm, a| {
+        vm.def_private(ClassId::KERNEL, "__time_now", 0, |vm, _a| {
+            let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+            Ok(vm.new_array(vec![Value::fixnum(d.as_secs() as i64).unwrap(), Value::fixnum(d.subsec_nanos() as i64).unwrap()]))
+        });
+        lazy_load(vm, &a, "Time", "<internal:timeext>", include_bytes!("timeext.rb"))
+    });
+}
+
+/// Loads `src`, removes the calling `method_missing` of the class `cname` and calls the method again.
+fn lazy_load(vm: &mut Vm, a: &Args, cname: &str, path: &str, src: &[u8]) -> Result {
+    let Kind::Symbol(name) = vm.arg(a, 0).kind() else { return err(ClassId::ARGUMENT_ERROR, "no method name given") };
+    crate::require::load_source(vm, path, src, a.top())?;
+    let class = vm.classes[ClassId::OBJECT.0 as usize].constants[&intern(cname)];
+    let sc = vm.singleton_class(class)?;
+    vm.methods.remove(&(sc, intern("method_missing")));
+    vm.visibility.remove(&(sc, intern("method_missing")));
+    // Read after the load (a GC point): the receiver and block stay rooted in the args.
+    let recv = vm.recv(a);
+    let args: Vec<Value> = (1..a.argc).map(|i| vm.arg(a, i)).collect();
+    vm.send_kw(recv, name, &args, a.blk, a.kw, a.top())
 }
 
 /// The helpers of fileext.rb; defined when it is loaded (not at start, for the startup cost).
