@@ -19,7 +19,11 @@ fn main() {
 /// The oracle: `GARUBY_REF_RUBY`, else CRuby master as the Makefile's `RUBY`.
 fn oracle() -> String {
     println!("cargo:rerun-if-env-changed=GARUBY_REF_RUBY");
-    std::env::var("GARUBY_REF_RUBY").unwrap_or_else(|_| format!("{}/ruby/install/master/bin/ruby", std::env::var("HOME").unwrap_or_default()))
+    let ruby = std::env::var("GARUBY_REF_RUBY").unwrap_or_else(|_| format!("{}/ruby/install/master/bin/ruby", std::env::var("HOME").unwrap_or_default()));
+    // The nightly replaces it, and its rubylibdir can move (2026-12-06: 4.1.0+6 -> 4.1.0+8, every
+    // `require` of the standard library failed until build.rs ran again).
+    println!("cargo:rerun-if-changed={ruby}");
+    ruby
 }
 
 /// `GARUBY_RUBY_<NAME>` for vm.rs: the oracle's `RUBY_VERSION`, `RUBY_PLATFORM`,
