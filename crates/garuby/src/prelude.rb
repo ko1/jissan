@@ -732,6 +732,13 @@ class File < IO
     __file_expand_path("./" + path, dir)
   end
 
+  # stat.rb is loaded at the first of these.
+  def self.stat(path) = (__load_stat; stat(path))
+  def self.exist?(path) = (__load_stat; exist?(path))
+  def self.directory?(path) = (__load_stat; directory?(path))
+  def self.file?(path) = (__load_stat; file?(path))
+  def self.writable?(path) = (__load_stat; writable?(path))
+
   def self.binread(path)
     r = __file_binread(path)
     return r if r.is_a?(String)
