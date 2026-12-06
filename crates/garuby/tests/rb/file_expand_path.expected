@@ -1,0 +1,19 @@
+"/a/c/d/e"
+"/"
+"/"
+"/a/b/c"
+"/a/b"
+"/c/b"
+true
+true
+true
+"/a/b"
+"/a/b"
+"/a/b"
+"/a/~x"
+"no implicit conversion of Integer into String"
+"no implicit conversion of nil into String"
+"/y"
+"user nosuchuser_zz doesn't exist"
+true
+true

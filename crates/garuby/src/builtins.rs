@@ -2250,6 +2250,14 @@ fn file_helpers(vm: &mut Vm) {
         let path = vm.bytes_arg(&a, 0)?;
         Ok(vm.new_string(path_extname(path_base(&path)).to_vec()))
     });
+    vm.def_private(ClassId::KERNEL, "__file_expand_path", 2, |vm, a| {
+        let path = vm.bytes_arg(&a, 0)?;
+        let dir = if vm.arg(&a, 1) == Value::NIL { None } else { Some(vm.bytes_arg(&a, 1)?) };
+        match expand_path(&path, dir.as_deref(), 0) {
+            Ok(r) => Ok(vm.new_string(r)),
+            Err(m) => err(ClassId::ARGUMENT_ERROR, m),
+        }
+    });
     // The contents, or [errno, message] if the file cannot be read.
     // The message of a SystemCallError: "<strerror> @ <func> - <message>" (errno nil: "unknown error").
     vm.def_private(ClassId::KERNEL, "__syscall_message", 3, |vm, a| {
@@ -2510,6 +2518,54 @@ fn path_base(p: &[u8]) -> &[u8] {
 }
 
 /// The extension of a base name: from its last dot, leaving out the dots it starts with.
+/// File.expand_path: `~` is HOME (`~user` is not supported); a relative `path` is under `dir` (default: the cwd).
+fn expand_path(path: &[u8], dir: Option<&[u8]>, depth: u32) -> std::result::Result<Vec<u8>, String> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut full: Vec<u8> = Vec::new();
+    if path.first() == Some(&b'~') {
+        let end = path.iter().position(|&c| c == b'/').unwrap_or(path.len());
+        if end > 1 {
+            return Err(format!("user {} doesn't exist", String::from_utf8_lossy(&path[1..end])));
+        }
+        let Some(home) = std::env::var_os("HOME") else {
+            return Err("couldn't find HOME environment -- expanding '~'".into());
+        };
+        if home.as_bytes().first() != Some(&b'/') {
+            return Err("non-absolute home".into());
+        }
+        full.extend_from_slice(home.as_bytes());
+        full.extend_from_slice(&path[end..]);
+    } else if path.first() == Some(&b'/') {
+        full.extend_from_slice(path);
+    } else {
+        match dir {
+            Some(d) if depth == 0 => full = expand_path(d, None, 1)?,
+            _ => full = std::env::current_dir().map(|p| p.as_os_str().as_bytes().to_vec()).unwrap_or_else(|_| b"/".to_vec()),
+        }
+        full.push(b'/');
+        full.extend_from_slice(path);
+    }
+    let mut parts: Vec<&[u8]> = Vec::new();
+    for c in full.split(|&c| c == b'/') {
+        match c {
+            b"" | b"." => {}
+            b".." => {
+                parts.pop();
+            }
+            _ => parts.push(c),
+        }
+    }
+    let mut out = Vec::new();
+    for p in &parts {
+        out.push(b'/');
+        out.extend_from_slice(p);
+    }
+    if out.is_empty() {
+        out.push(b'/');
+    }
+    Ok(out)
+}
+
 fn path_extname(base: &[u8]) -> &[u8] {
     let s = &base[base.iter().position(|&c| c != b'.').unwrap_or(base.len())..];
     s.iter().rposition(|&c| c == b'.').map_or(&[][..], |i| &s[i..])

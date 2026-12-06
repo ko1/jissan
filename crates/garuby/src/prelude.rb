@@ -719,6 +719,19 @@ class File < IO
     __file_extname(path)
   end
 
+  def self.expand_path(path, dir = nil)
+    path = path.to_path if !path.is_a?(String) && path.respond_to?(:to_path)
+    dir = dir.to_path if dir && !dir.is_a?(String) && dir.respond_to?(:to_path)
+    __file_expand_path(path, dir)
+  end
+
+  def self.absolute_path(path, dir = nil)
+    path = path.to_path if !path.is_a?(String) && path.respond_to?(:to_path)
+    dir = dir.to_path if dir && !dir.is_a?(String) && dir.respond_to?(:to_path)
+    return __file_expand_path(path, dir) unless path.start_with?("~")
+    __file_expand_path("./" + path, dir)
+  end
+
   def self.binread(path)
     r = __file_binread(path)
     return r if r.is_a?(String)
