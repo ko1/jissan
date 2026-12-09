@@ -16,6 +16,14 @@ design.md 3 の基本方針から:
 3. CRuby 互換（照合先は CRuby master）
 4. 性能（実測に基づいて足す、design.md 14）
 
+## いまの最優先（user 2026-12-09 夜 JST「とりあえず optcarrot で CRuby に勝ちたいねえ」）
+
+11-30 の「今は性能よりも互換性拡充」を置き換える。lead の解釈: 相手は CRuby master のインタプリタ（JIT なし。JIT はまだ目標にしない）、指標は sp4 の `bin/optcarrot --benchmark -f 180 examples/Lan_Master.nes` の fps（checksum 59662 のまま）。出発点は garuby 15.5 fps・CRuby 59.5 fps（sp4、11-28 / 12-01）で、約 4 倍の差。
+
+- 進め方: プロファイルで大きいものから。`opt_*` は「無くても動く」の決まり（CLAUDE.md）を守る。ベンチ専用の細工はしない（Optcarrot だけが速くなる形にしない）
+- lead の最初の profile（2026-12-09、開発機、`perf record -e instructions:u`、863ad83）: `slow_op` 30.2 %・`run_body` 28.5 %・`get_ivar` 19.8 %・`set_ivar` 5.6 %・`invoke` 4.7 %・Array の builtin 3.6 %・`class_of` 1.9 %。ivar は `(Sym, Value)` の Vec の線形探索、`send` と ivar の命令は `slow_op`、`[]` / `[]=` / `&` / `|` / `<<` / `>>` は `opt_*` が無く普通の呼び出し
+- 互換性の作業は止めないが、中核の agent 1 本の枠はこちらを先にする
+
 ## いまの目標（user 2026-11-27「builtin を増やさない方針の見直し 以外を全部やって」）
 
 lead が 3 つの候補（control frame stack / JIT なしで Optcarrot / builtin を増やさない方針の見直し）を出したのに対する答え。方針の見直しはしないので、builtin を増やさない方針（下）はそのまま。

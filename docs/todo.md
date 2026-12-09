@@ -283,6 +283,11 @@
 
 ## 計測
 
+- [ ] **user 依頼（2026-12-09 夜 JST）** `[P1][L]`: 「とりあえず optcarrot で CRuby に勝ちたいねえ」— sp4 の Optcarrot `-f 180` で CRuby master のインタプリタ（59.5 fps）を超える（current_goals.md の最優先）。出発点 15.5 fps
+  - [ ] `[P1][M]` ivar を shape（または class ごとの index の表）と inline cache にし、`getinstancevariable` / `setinstancevariable` を `run` の速い経路に（lead の profile で `get_ivar` + `set_ivar` が命令数の 25 %）。agent ivar-1
+  - [ ] `[P1][S]` Optcarrot の動的な命令の頻度・呼ばれるメソッドの頻度（受け手のクラス別）・`slow_op` に落ちる命令の内訳を取り、次の手の順を決める表にする。sp4 で CRuby master の現在の fps も取り直す。agent ocprof-1
+  - [ ] `[P1][L]` 次の候補（ocprof-1 の表で順を決める）: `opt_aref` / `opt_aset` / `opt_and` / `opt_or` / `opt_ltlt`（YARV の名前）と `>>` の扱い、`send` の速い経路を `run` に、呼び出しの経路の重さ（todo「fib / tak が 11-26 の版より遅い」）
+
 - **Optcarrot が 11-30 の版より約 5 % 遅い** `[P3][M]`（lead 2026-12-01、sp4）: master 1315658 は 15.52 fps（15.45–15.63）、8ae61c8 は 16.30（16.12–16.35）、範囲は重ならない。fib / tak / loop / gcd は変わらない。間のマージは syn-1〜4・frange-1・fix-1〜4 の 9 本。原因は未調査（`~/ruby/src/trials/2026-12-01-garuby-sp4-perf/`）。性能の作業は user 2026-11-30「今は性能よりも互換性拡充」で後回し
 - **ベンチを増やす** `[P3][M]`: fib / tak / loop / gcd の 4 本は全部 Fixnum と呼び出しだけ。
   いまは fib / tak / loop / gcd の 4 本で、全部 Fixnum と呼び出し。
