@@ -599,3 +599,5 @@ p 1.instance_eval { self + 1 }
 p String.instance_method(:upcase).class
 puts [1,2].sum
 ```
+
+- [x] `[P2][S]` fix-9（2026-12-09、sonnet）: `String#succ` / `next` / `succ!` / `next!`（ASCII）、String の Range（`each` / `to_a` / `min(n)` / `max(n)` / `first` / `count` / `sum` / `reverse_each`）、`String#scan`（String / Regexp、ブロックあり・なし、`$~`）、`Proc#>>` / `<<` / `curry` と Method の同名（`procext.rb` を最初の呼び出しで読む）、`Kernel#frozen?`（frozen の状態が無いので、即値・Float・Range だけ true、ほかは false）。テスト `fix9_succ_scan_compose`。起動 +9K 命令（16,797K → 16,806K）。

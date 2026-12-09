@@ -1,9 +1,9 @@
 //! Proc: `proc { }`, `lambda { }`, `-> { }`, `&b`, `&:name`, and calling them.
 
 use crate::heap::{Body, Object, ProcData};
-use crate::insn::FuncId;
+use crate::insn::{FuncId, intern};
 use crate::value::{ClassId, Kind, Value};
-use crate::vm::{Builtin, NO_BLOCK, Vm, err};
+use crate::vm::{Args, Builtin, NO_BLOCK, Result, Vm, err};
 
 /// As CRuby's rb_proc_arity (and a method's, as a lambda's): the fewest and most arguments (the
 /// keywords count as one, required if one of them is); -(min + 1) for a lambda that takes more
@@ -74,6 +74,13 @@ pub fn define(vm: &mut Vm) {
         vm.def(class, name, -1, call);
     }
     vm.def(class, "to_proc", 0, |vm, a| Ok(vm.recv(&a)));
+    vm.def(class, ">>", -1, |vm, a| ext_stub(vm, a, ">>"));
+    vm.def(ClassId::METHOD, ">>", -1, |vm, a| ext_stub(vm, a, ">>"));
+    vm.def(class, "<<", -1, |vm, a| ext_stub(vm, a, "<<"));
+    vm.def(ClassId::METHOD, "<<", -1, |vm, a| ext_stub(vm, a, "<<"));
+    vm.def(class, "curry", -1, |vm, a| ext_stub(vm, a, "curry"));
+    vm.def(ClassId::METHOD, "curry", -1, |vm, a| ext_stub(vm, a, "curry"));
+
     vm.def(class, "lambda?", 0, |vm, a| Ok(Value::bool(vm.proc_data(vm.recv(&a)).unwrap().lambda)));
     vm.def(class, "arity", 0, |vm, a| {
         let p = vm.proc_data(vm.recv(&a)).unwrap();
@@ -123,4 +130,13 @@ pub fn define(vm: &mut Vm) {
         let data = ProcData { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, method: None, cref: 0, home: 0, lambda: true, sym: Some(s), outer: Value::NIL, brk: NO_BLOCK };
         Ok(vm.alloc(Object::new(ClassId::PROC, Body::Proc(data))))
     });
+}
+
+/// Proc#>> / #<< / #curry (and Method's) load procext.rb, which replaces these stubs.
+fn ext_stub(vm: &mut Vm, a: Args, name: &str) -> Result {
+    crate::require::load_source(vm, "<internal:procext>", include_bytes!("procext.rb"), a.top())?;
+    // Read after the load (a GC point): the receiver and block stay rooted in the args.
+    let recv = vm.recv(&a);
+    let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+    vm.send_kw(recv, intern(name), &args, a.blk, a.kw, a.top())
 }

@@ -29,6 +29,26 @@ pub fn define(vm: &mut Vm) {
         }
         each_piece(vm, &a, pieces)
     });
+    vm.def(string, "succ", 0, |vm, a| {
+        let b = succ_bytes(vm.string_bytes(vm.recv(&a)).unwrap());
+        Ok(vm.new_string(b))
+    });
+    vm.def(string, "next", 0, |vm, a| {
+        let b = succ_bytes(vm.string_bytes(vm.recv(&a)).unwrap());
+        Ok(vm.new_string(b))
+    });
+    vm.def(string, "succ!", 0, |vm, a| {
+        let s = vm.recv(&a);
+        let b = succ_bytes(vm.string_bytes(s).unwrap());
+        vm.with_string(s, |x| *x = b);
+        Ok(s)
+    });
+    vm.def(string, "next!", 0, |vm, a| {
+        let s = vm.recv(&a);
+        let b = succ_bytes(vm.string_bytes(s).unwrap());
+        vm.with_string(s, |x| *x = b);
+        Ok(s)
+    });
     vm.def(string, "replace", 1, |vm, a| {
         let o = vm.bytes_arg(&a, 0)?;
         let s = vm.recv(&a);
@@ -188,6 +208,81 @@ fn lines(vm: &Vm, a: &Args) -> Result<Vec<Vec<u8>>> {
         }
         out.push(line.to_vec());
         rest = next;
+    }
+    Ok(out)
+}
+
+/// String#succ for ASCII (the rightmost alphanumeric is incremented, carrying leftwards over the other
+/// alphanumerics; with none, the last byte is, carrying with 0x01 prepended).
+pub(crate) fn succ_bytes(s: &[u8]) -> Vec<u8> {
+    let mut b = s.to_vec();
+    if b.is_empty() {
+        return b;
+    }
+    let Some(mut i) = b.iter().rposition(u8::is_ascii_alphanumeric) else {
+        let mut k = b.len();
+        while k > 0 {
+            k -= 1;
+            if b[k] != 0xff {
+                b[k] += 1;
+                return b;
+            }
+            b[k] = 0;
+        }
+        b.insert(0, 1);
+        return b;
+    };
+    loop {
+        let carry = match b[i] {
+            b'z' => { b[i] = b'a'; b'a' }
+            b'Z' => { b[i] = b'A'; b'A' }
+            b'9' => { b[i] = b'0'; b'1' }
+            c => {
+                b[i] = c + 1;
+                return b;
+            }
+        };
+        match b[..i].iter().rposition(u8::is_ascii_alphanumeric) {
+            Some(j) => i = j,
+            None => {
+                b.insert(i, carry);
+                return b;
+            }
+        }
+    }
+}
+
+/// The Strings of `b..e` (`b...e` when `excl`) as Range#each yields them (CRuby's rb_str_upto_each).
+pub(crate) fn str_upto(b: &[u8], e: &[u8], excl: bool) -> Result<Vec<Vec<u8>>> {
+    const MAX: usize = 1 << 24;
+    let mut out = Vec::new();
+    if let ([x], [y]) = (b, e)
+        && x.is_ascii() && y.is_ascii()
+    {
+        let end = if excl { (*y as i32) - 1 } else { *y as i32 };
+        out.extend((*x as i32..=end).map(|c| vec![c as u8]));
+        return Ok(out);
+    }
+    let n = b.cmp(e);
+    if n.is_gt() || (excl && n.is_eq()) {
+        return Ok(out);
+    }
+    let mut cur = b.to_vec();
+    loop {
+        out.push(cur.clone());
+        if out.len() >= MAX {
+            return err(ClassId::ARGUMENT_ERROR, "array size too big");
+        }
+        if !excl && cur == e {
+            break;
+        }
+        cur = succ_bytes(&cur);
+        if excl && cur == e {
+            break;
+        }
+        if cur.len() > e.len() || cur.is_empty() {
+            break;
+        }
     }
     Ok(out)
 }

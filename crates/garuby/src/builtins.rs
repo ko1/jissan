@@ -403,6 +403,15 @@ fn kernel(vm: &mut Vm) {
         Ok(v)
     });
     vm.def(kernel, "freeze", 0, |vm, a| Ok(vm.recv(&a)));
+    // There is no frozen state yet (freeze is a no-op): true only for what CRuby always freezes.
+    vm.def(kernel, "frozen?", 0, |vm, a| {
+        let v = vm.recv(&a);
+        Ok(Value::bool(match v.kind() {
+            Kind::Class(_) => false,
+            Kind::Object(_) => vm.float_of(v).is_some() || matches!(vm.heap_body(v), Some(Body::Range(..))),
+            _ => true,
+        }))
+    });
     vm.def_private(kernel, "initialize_copy", 1, |vm, a| Ok(vm.recv(&a)));
     // Plain objects, Strings and Ranges (Array and Hash have their own); no frozen state or singleton class is carried over.
     let dup: Builtin = |vm, a| {
