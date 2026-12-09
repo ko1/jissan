@@ -65,3 +65,5 @@ lead が「rubyharness で止まるファイルの多い順に sonnet で builti
 
 - JIT（Phase 4 以降）
 - builtin の拡充（runtime を ASTrust と共有するかが決まってから）。上の Optcarrot に要る最小限は別
+
+2026-12-09 21:4x JST: user「いいよ。余裕ができたので、節約もしないで大丈夫。」（lead の問い「Rational を入れてよいか」「fiber_deep_nest の SEGV を opus で直してよいか」への返事）。節約モードを解く。agent は同時に 2 本まで・中核は 1 本までのまま
