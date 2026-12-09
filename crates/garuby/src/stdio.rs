@@ -33,7 +33,7 @@ pub fn define(vm: &mut Vm) {
     let fd_sym = intern("@__fd");
     for (name, gname, fd) in [("STDOUT", "$stdout", 1), ("STDERR", "$stderr", 2)] {
         let mut o = Object::new(io, Body::Plain);
-        o.ivars.push((fd_sym, Value::fixnum(fd).unwrap()));
+        vm.shapes.set(&mut o, fd_sym, Value::fixnum(fd).unwrap());
         let o = vm.alloc(o);
         vm.classes[ClassId::OBJECT.0 as usize].constants.insert(intern(name), o);
         vm.set_global(intern(gname), o);

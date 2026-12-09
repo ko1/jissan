@@ -100,6 +100,9 @@ pub struct Unit {
     /// (name, body, is a module) of each `define_class` (`first_class_def + i`).
     pub first_class_def: u32,
     pub class_defs: Vec<crate::code::ClassDef>,
+    /// Its `get/set_instance_variable` caches are `first_ivc ..` (`nivcs` of them).
+    pub first_ivc: u32,
+    pub nivcs: u32,
     /// The bytes of the string literals new in this unit (`new_string`, `first_string + i`).
     pub first_string: u32,
     pub strings: Vec<Vec<u8>>,
@@ -162,11 +165,12 @@ pub struct CompileState {
     next_func: u32,
     nsites: u32,
     nclass_defs: u32,
+    nivcs: u32,
     strings: HashMap<Vec<u8>, u32>,
 }
 
 impl CompileState {
-    pub fn new(opt: bool) -> Self { CompileState { opt, next_func: 0, nsites: 0, nclass_defs: 0, strings: HashMap::new() } }
+    pub fn new(opt: bool) -> Self { CompileState { opt, next_func: 0, nsites: 0, nclass_defs: 0, nivcs: 0, strings: HashMap::new() } }
 }
 
 #[derive(Debug)]
@@ -344,15 +348,16 @@ impl<'a> Compiler<'a> {
         let c = self;
         let (funcs, infos): (Vec<Func<Insn>>, Vec<FuncInfo>) = c.funcs.into_iter().map(Option::unwrap).unzip();
         let first_site = st.nsites;
-        let mut tables = Tables { first_site, sites: vec![None; (c.ncaches - first_site) as usize], first_class_def: st.nclass_defs, class_defs: Vec::new() };
+        let mut tables = Tables { first_site, sites: vec![None; (c.ncaches - first_site) as usize], first_class_def: st.nclass_defs, class_defs: Vec::new(), first_ivc: st.nivcs, nivcs: 0 };
         let codes = funcs.iter().zip(&infos).map(|(f, i)| unit_code(lower(f, i, &mut tables))).collect();
         st.next_func = first_func + funcs.len() as u32;
         st.nsites = c.ncaches;
         st.nclass_defs += tables.class_defs.len() as u32;
+        st.nivcs += tables.nivcs;
         // A send in code that nothing reaches was dropped by the builder: its site stays unused.
         let unused = SendSite { mid: Sym(0), args: Default::default(), vcall: false, fcall: false, block: SiteBlock::None, splat: false, kw: false };
         let sites = tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect();
-        Unit { file, path: path.to_string(), main, first_func, funcs, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_string, strings: c.new_strings, sigs: c.sigs, scopes: c.scopes }
+        Unit { file, path: path.to_string(), main, first_func, funcs, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string, strings: c.new_strings, sigs: c.sigs, scopes: c.scopes }
     }
 }
 

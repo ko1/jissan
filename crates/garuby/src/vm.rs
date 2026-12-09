@@ -27,6 +27,7 @@
 
 use crate::code::{ClassDef, Code, CodeRef, Op, SendSite, SiteBlock, code_ref};
 use crate::compile::{CompileState, FuncInfo, Unit};
+use crate::shape::{ShapeId, Shapes};
 use crate::heap::{Body, ExceptionData, Heap, Jump, Object, Place, ProcData};
 use crate::insn::{BLOCK_GIVEN, BinaryOp, CheckMatchType, DefinedType, FuncId, NOT, Sym, intern};
 use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
@@ -295,6 +296,16 @@ pub(crate) enum DefaultVisibility {
     ModuleFunction,
 }
 
+/// The inline cache of a `get/set_instance_variable` (docs/ivar.md): for an object of `shape`,
+/// the slot (`u32::MAX`: not set, for a get), and the shape after the set (`next != shape`: the
+/// set adds the slot).
+#[derive(Clone, Copy)]
+struct IvarCache {
+    shape: ShapeId,
+    index: u32,
+    next: ShapeId,
+}
+
 #[derive(Clone, Copy)]
 struct Cache {
     /// `Vm::serial` when it was filled; 0 is empty.
@@ -466,6 +477,9 @@ pub struct Vm<'p> {
     /// Incremented by every method definition: invalidates all inline caches.
     pub(crate) serial: u64,
     caches: Vec<Cache>,
+    /// By the third operand of `get/set_instance_variable`.
+    ivcs: Vec<IvarCache>,
+    pub(crate) shapes: Shapes,
     /// The serial of the last frame of a method or lambda (`Frame::home`).
     frame_serial: u64,
     raise_sym: Sym,
@@ -529,6 +543,8 @@ impl<'p> Vm<'p> {
             default_visibility: Vec::new(),
             serial: 1,
             caches: Vec::new(),
+            ivcs: Vec::new(),
+            shapes: Shapes::new(),
             frame_serial: 0,
             raise_sym: intern("raise"),
             missing_sym: intern("method_missing"),
@@ -608,6 +624,8 @@ impl<'p> Vm<'p> {
         self.files.push(u.path.clone());
         let empty = Cache { serial: 0, class: ClassId::OBJECT, method: Method::AttrReader(Sym(0)) };
         self.caches.resize(self.sites.len(), empty);
+        assert!(u.first_ivc as usize == self.ivcs.len(), "a unit out of order");
+        self.ivcs.resize(self.ivcs.len() + u.nivcs as usize, IvarCache { shape: crate::shape::NO_SHAPE, index: 0, next: crate::shape::NO_SHAPE });
     }
 
     /// Runs the top level `main` of a unit with its frame at register `base`: `self` is main,
@@ -1879,8 +1897,7 @@ impl<'p> Vm<'p> {
         let fr = self.cur();
         match what {
             DefinedType::Ivar => match recv.kind() {
-                Kind::Object(_) => self.heap.get(recv).ivars.iter().any(|(n, _)| *n == name),
-                Kind::Class(c) => self.classes[c.0 as usize].ivars.iter().any(|(n, _)| *n == name),
+                Kind::Object(_) | Kind::Class(_) => self.has_ivar(recv, name),
                 _ => false,
             },
             DefinedType::Gvar => {
@@ -1914,43 +1931,95 @@ impl<'p> Vm<'p> {
 
     // --- instance variables
 
-    pub(crate) fn get_ivar(&self, obj: Value, name: Sym) -> Value {
-        let ivars = match obj.kind() {
-            Kind::Object(_) => &self.heap.get(obj).ivars,
-            Kind::Class(c) => &self.classes[c.0 as usize].ivars,
-            _ => return Value::NIL,
-        };
-        ivars.iter().find(|(n, _)| *n == name).map_or(Value::NIL, |&(_, v)| v)
+    fn try_get_ivar(&self, obj: Value, name: Sym) -> Option<Value> {
+        match obj.kind() {
+            Kind::Object(_) => self.shapes.get(self.heap.get(obj), name),
+            Kind::Class(c) => self.classes[c.0 as usize].ivars.iter().find(|(n, _)| *n == name).map(|&(_, v)| v),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn get_ivar(&self, obj: Value, name: Sym) -> Value { self.try_get_ivar(obj, name).unwrap_or(Value::NIL) }
+
+    pub(crate) fn has_ivar(&self, obj: Value, name: Sym) -> bool { self.try_get_ivar(obj, name).is_some() }
+
+    /// The names of all the instance variables of `obj`, the interpreter's own too, in the order they were first set.
+    pub(crate) fn all_ivar_names(&self, obj: Value) -> Vec<Sym> {
+        match obj.kind() {
+            Kind::Object(_) => self.shapes.names(self.heap.get(obj).shape),
+            Kind::Class(c) => self.classes[c.0 as usize].ivars.iter().map(|&(n, _)| n).collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// The names of the instance variables of `obj` that a program made (`@x`; not the interpreter's own).
     pub(crate) fn ivar_names(&self, obj: Value) -> Vec<Sym> {
-        let ivars = match obj.kind() {
-            Kind::Object(_) => &self.heap.get(obj).ivars,
-            Kind::Class(c) => &self.classes[c.0 as usize].ivars,
-            _ => return Vec::new(),
-        };
-        ivars.iter().map(|&(n, _)| n).filter(|n| { let s = n.name(); s.starts_with('@') && !s.starts_with("@__") }).collect()
+        let mut v = self.all_ivar_names(obj);
+        v.retain(|n| { let s = n.name(); s.starts_with('@') && !s.starts_with("@__") });
+        v
     }
 
     pub(crate) fn set_ivar(&mut self, obj: Value, name: Sym, v: Value) -> Result<()> {
-        let ivars = match obj.kind() {
-            Kind::Object(_) => &mut self.heap.get_mut(obj).ivars,
-            Kind::Class(c) => &mut self.classes[c.0 as usize].ivars,
+        match obj.kind() {
+            Kind::Object(_) => {
+                let grown = self.shapes.set(self.heap.get_mut(obj), name, v);
+                self.heap.charge(grown);
+            }
+            Kind::Class(c) => {
+                let ivars = &mut self.classes[c.0 as usize].ivars;
+                match ivars.iter_mut().find(|(n, _)| *n == name) {
+                    Some(slot) => slot.1 = v,
+                    None => {
+                        let before = ivars.capacity();
+                        ivars.push((name, v));
+                        let grown = ivars.capacity() - before;
+                        self.heap.charge(grown * size_of::<(Sym, Value)>());
+                    }
+                }
+            }
             _ => {
                 let class = self.class_name(self.class_of(obj)).to_string();
                 return err(ClassId::FROZEN_ERROR, format!("can't modify frozen {class}"));
             }
-        };
-        match ivars.iter_mut().find(|(n, _)| *n == name) {
-            Some(slot) => slot.1 = v,
-            None => {
-                let before = ivars.capacity();
-                ivars.push((name, v));
-                let grown = ivars.capacity() - before;
-                self.heap.charge(grown * size_of::<(Sym, Value)>());
-            }
         }
+        Ok(())
+    }
+
+    /// `remove_instance_variable`: the value, or None if `obj` has no `name`.
+    pub(crate) fn remove_ivar(&mut self, obj: Value, name: Sym) -> Option<Value> {
+        match obj.kind() {
+            Kind::Object(_) => self.shapes.remove(self.heap.get_mut(obj), name),
+            Kind::Class(c) => {
+                let ivars = &mut self.classes[c.0 as usize].ivars;
+                let i = ivars.iter().position(|(n, _)| *n == name)?;
+                Some(ivars.remove(i).1)
+            }
+            _ => None,
+        }
+    }
+
+    /// `get_instance_variable` past its inline cache: the value, and the cache filled for `obj`.
+    #[inline(never)]
+    fn get_ivar_miss(&mut self, obj: Value, name: Sym, ic: u32) -> Value {
+        if let Kind::Object(_) = obj.kind() {
+            let shape = self.heap.get(obj).shape;
+            let index = self.shapes.index(shape, name).unwrap_or(u32::MAX);
+            self.ivcs[ic as usize] = IvarCache { shape, index, next: shape };
+        }
+        self.get_ivar(obj, name)
+    }
+
+    /// `set_instance_variable` past its inline cache; fills it for the shape `obj` had.
+    #[inline(never)]
+    fn set_ivar_miss(&mut self, obj: Value, name: Sym, v: Value, ic: u32) -> Result<()> {
+        let shape = match obj.kind() {
+            Kind::Object(_) => self.heap.get(obj).shape,
+            _ => return self.set_ivar(obj, name, v),
+        };
+        self.set_ivar(obj, name, v)?;
+        let next = self.heap.get(obj).shape;
+        let index = self.shapes.index(next, name).expect("just set");
+        self.ivcs[ic as usize] = IvarCache { shape, index, next };
         Ok(())
     }
 
@@ -2035,8 +2104,8 @@ impl<'p> Vm<'p> {
                 let mut o = Object::new(class, Body::Exception(ExceptionData { msg, backtrace, jump }));
                 // In the object before the allocation: the collector forwards what it holds.
                 if let Some((name, recv)) = extra {
-                    o.ivars.push((intern("name"), Value::symbol(name)));
-                    o.ivars.push((intern("receiver"), recv));
+                    self.shapes.set(&mut o, intern("name"), Value::symbol(name));
+                    self.shapes.set(&mut o, intern("receiver"), recv);
                 }
                 self.alloc(o)
             }
@@ -2938,6 +3007,26 @@ impl<'p> Vm<'p> {
                     reg!(d) = Value::bool(reg!(v) == Value::UNDEF);
                     continue;
                 }
+                Op::GetInstanceVariable(d, _, ic) => {
+                    let (s, c) = (reg!(0), self.ivcs[ic as usize]);
+                    if s.is_object() {
+                        let o = self.heap.get(s);
+                        if o.shape == c.shape {
+                            reg!(d) = o.ivars.get(c.index as usize).copied().unwrap_or(Value::NIL);
+                            continue;
+                        }
+                    }
+                }
+                Op::SetInstanceVariable(_, v, ic) => {
+                    let (s, x, c) = (reg!(0), reg!(v), self.ivcs[ic as usize]);
+                    if s.is_object() && c.shape == c.next {
+                        let o = self.heap.get_mut(s);
+                        if o.shape == c.shape {
+                            o.ivars[c.index as usize] = x;
+                            continue;
+                        }
+                    }
+                }
                 _ => {}
             }
             match self.slow_op(&code, base, top, pc) {
@@ -3288,9 +3377,20 @@ impl<'p> Vm<'p> {
                 }
                 (d, self.alloc(Object::new(ClassId::RANGE, Body::Range(b, e, matches!(op, Op::NewRangeExclusive(..))))))
             }
-            Op::GetInstanceVariable(d, name) => (d, self.get_ivar(reg!(0), name)),
-            Op::SetInstanceVariable(name, v) => {
-                self.set_ivar(reg!(0), name, reg!(v))?;
+            // `run` did the cache hits but the set that adds a slot.
+            Op::GetInstanceVariable(d, name, ic) => (d, self.get_ivar_miss(reg!(0), name, ic)),
+            Op::SetInstanceVariable(name, v, ic) => {
+                let (s, x, c) = (reg!(0), reg!(v), self.ivcs[ic as usize]);
+                if s.is_object() && self.heap.get(s).shape == c.shape {
+                    let o = self.heap.get_mut(s);
+                    let before = o.ivars.capacity();
+                    o.ivars.push(x);
+                    o.shape = c.next;
+                    let grown = o.ivars.capacity() - before;
+                    self.heap.charge(grown * size_of::<Value>());
+                } else {
+                    self.set_ivar_miss(s, name, x, ic)?;
+                }
                 return Ok(false);
             }
             Op::GetClassVariable(d, name) => (d, self.get_cvar(self.cur().cref, name)?),
