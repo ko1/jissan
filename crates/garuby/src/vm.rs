@@ -1152,7 +1152,7 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     pub(crate) fn lazy_names(&mut self, name: Sym) -> bool {
-        if self.lazy_made || !matches!(name.name().as_str(), "Time" | "Dir" | "Random") {
+        if self.lazy_made || !matches!(name.name().as_str(), "Time" | "Dir" | "Random" | "Rational") {
             return false;
         }
         self.make_lazy_classes();
@@ -1166,7 +1166,7 @@ impl<'p> Vm<'p> {
         if !self.lazy_made {
             self.lazy_made = true;
             // A program's own constant of the name (`Time = ...` before any lookup made ours) stays.
-            let names = [intern("Time"), intern("Dir"), intern("Random")];
+            let names = [intern("Time"), intern("Dir"), intern("Random"), intern("Rational")];
             let own: Vec<(Sym, Value)> = names.iter().filter_map(|n| self.classes[ClassId::OBJECT.0 as usize].constants.get(n).map(|&v| (*n, v))).collect();
             crate::builtins::time_stub(self);
             // Built-in classes have no "previous definition" place (the line that happened to make them).

@@ -192,13 +192,19 @@ fn float_arith(vm: &mut Vm, a: &Args, op: &str) -> Result {
     let (x, y) = (recv_f(vm, a), vm.arg(a, 0));
     match vm.num_of(y) {
         Some(y) => arith(vm, op, x, y),
-        None => err(ClassId::TYPE_ERROR, format!("{} can't be coerced into Float", operand_name(vm, y))),
+        None => match crate::builtins::coerce_op(vm, a, op) {
+            Some(r) => r,
+            None => err(ClassId::TYPE_ERROR, format!("{} can't be coerced into Float", operand_name(vm, y))),
+        },
     }
 }
 
-fn float_cmp(vm: &mut Vm, a: &Args, f: fn(Ordering) -> bool) -> Result {
+fn float_cmp(vm: &mut Vm, a: &Args, op: &str, f: fn(Ordering) -> bool) -> Result {
     let (x, y) = (vm.recv(a), vm.arg(a, 0));
     if !y.is_fixnum() && vm.float_of(y).is_none() {
+        if let Some(r) = crate::builtins::coerce_op(vm, a, op) {
+            return r;
+        }
         return err(ClassId::ARGUMENT_ERROR, format!("{}: coercion was not possible", crate::builtins::cmp_failed_head(vm, x, y)));
     }
     Ok(Value::bool(num_cmp(vm, x, y).is_some_and(f)))
@@ -235,12 +241,21 @@ pub fn define(vm: &mut Vm) {
         let x = recv_f(vm, &a);
         Ok(vm.new_float(-x))
     });
-    vm.def(float, "<", 1, |vm, a| float_cmp(vm, &a, Ordering::is_lt));
-    vm.def(float, "<=", 1, |vm, a| float_cmp(vm, &a, Ordering::is_le));
-    vm.def(float, ">", 1, |vm, a| float_cmp(vm, &a, Ordering::is_gt));
-    vm.def(float, ">=", 1, |vm, a| float_cmp(vm, &a, Ordering::is_ge));
-    vm.def(float, "==", 1, |vm, a| Ok(Value::bool(num_eq(vm, vm.recv(&a), vm.arg(&a, 0)) == Some(true))));
-    vm.def(float, "<=>", 1, |vm, a| Ok(num_cmp(vm, vm.recv(&a), vm.arg(&a, 0)).map_or(Value::NIL, |o| Value::fixnum(o as i64).unwrap())));
+    vm.def(float, "<", 1, |vm, a| float_cmp(vm, &a, "<", Ordering::is_lt));
+    vm.def(float, "<=", 1, |vm, a| float_cmp(vm, &a, "<=", Ordering::is_le));
+    vm.def(float, ">", 1, |vm, a| float_cmp(vm, &a, ">", Ordering::is_gt));
+    vm.def(float, ">=", 1, |vm, a| float_cmp(vm, &a, ">=", Ordering::is_ge));
+    vm.def(float, "==", 1, |vm, a| match num_eq(vm, vm.recv(&a), vm.arg(&a, 0)) {
+        Some(b) => Ok(Value::bool(b)),
+        None => crate::builtins::coerce_eq(vm, &a),
+    });
+    vm.def(float, "<=>", 1, |vm, a| {
+        let y = vm.arg(&a, 0);
+        if !y.is_fixnum() && vm.float_of(y).is_none() {
+            return crate::builtins::coerce_op(vm, &a, "<=>").unwrap_or(Ok(Value::NIL));
+        }
+        Ok(num_cmp(vm, vm.recv(&a), y).map_or(Value::NIL, |o| Value::fixnum(o as i64).unwrap()))
+    });
     vm.def(float, "eql?", 1, |vm, a| {
         let (x, y) = (recv_f(vm, &a), vm.float_of(vm.arg(&a, 0)));
         Ok(Value::bool(y == Some(x)))
@@ -316,12 +331,15 @@ pub fn define(vm: &mut Vm) {
         let (x, y) = (vm.recv(&a).as_fixnum() as f64, vm.arg(&a, 0));
         match vm.num_of(y) {
             Some(y) => arith(vm, "/", x, y),
-            None => err(ClassId::TYPE_ERROR, format!("{} can't be coerced into Float", operand_name(vm, y))),
+            None => crate::builtins::coerce_op(vm, &a, "fdiv").unwrap_or_else(|| err(ClassId::TYPE_ERROR, format!("{} can't be coerced into Float", operand_name(vm, y)))),
         }
     });
     vm.def(int, "==", 1, |vm, a| {
         let (x, y) = (vm.recv(&a), vm.arg(&a, 0));
-        Ok(Value::bool(num_eq(vm, x, y).unwrap_or(x == y)))
+        match num_eq(vm, x, y) {
+            Some(b) => Ok(Value::bool(b)),
+            None => crate::builtins::coerce_eq(vm, &a),
+        }
     });
 
     // The numbers of Process.clock_gettime(Process::CLOCK_MONOTONIC) count from the boot of garuby.
