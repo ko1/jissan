@@ -142,6 +142,7 @@
 
 ## Ruby の機能
 
+- [ ] `[P2][S]` 要旨: rat-1（Rational、2026-12-09）の残り。 Bignum が無いので分子・分母が Fixnum を超えると NotImplementedError（`1e-5.rationalize`、`rational_exp_1018` / `rational_str_vanish_exp_1121` の大きな指数の文字列、`Integer#**` で止まる 30 本）。Rational のファイル 149 本の次の止まり: ImaginaryNode（Complex）32、Bignum 30、`Time#utc` 6、`at_exit` 6。ほか: `Rational(1,2).instance_variables` が `[:@numerator, :@denominator]`（CRuby は `[]`）、`Rational.allocate` が通る、`frozen?` は Rational#frozen? の上書き（凍結の状態が無い）、`Integer#coerce` が無い（`rational_coerce_real`）、`Marshal` の Rational、`Rational.convert` の subclass（`rational_subclass_1123`）、`Math`（`rational_sort`）、`(-1r) ** (1/2r)` は Complex で NotImplementedError、`Range#%` / `Numeric#step` の ArithmeticSequence（`arith_seq_rational`）、`Time.at(Rational)`（timeext.rb）、backtrace に `<internal:rational>` が出る。to_f は `numerator.fdiv(denominator)`（2**53 を超える分子で CRuby と丸めが違いうる）。起動 +6.9K 命令（stub 8 つ、1 つ約 0.8K）
 - **方針（2026-11-26）**: builtin（Array・Hash・String のメソッド、prelude）は増やさない。
   runtime を ASTrust と共有するかは、ASTrust の moving GC ができてから決めるので、それまでは
   テストに要る最小限だけにする。進めるのは言語の中核（コンパイラ・VM）。優先順は

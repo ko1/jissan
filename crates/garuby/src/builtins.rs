@@ -27,6 +27,7 @@ pub fn define(vm: &mut Vm) {
     kernel(vm);
     classes(vm);
     integer(vm);
+    rational_stubs(vm);
     string(vm);
     exception(vm);
     integer_bits(vm);
@@ -983,16 +984,18 @@ fn integer(vm: &mut Vm) {
     vm.def(int, "/", 1, |vm, a| int_arith(vm, &a, "/", |x, y| Some(floor_div(x, y))));
     vm.def(int, "%", 1, |vm, a| int_arith(vm, &a, "%", |x, y| Some(x - floor_div(x, y) * y)));
     vm.def(int, "-@", 0, |vm, a| int_result(vm.recv(&a).as_fixnum().checked_neg()));
-    vm.def(int, "<", 1, |vm, a| int_cmp(vm, &a, Ordering::is_lt));
-    vm.def(int, "<=", 1, |vm, a| int_cmp(vm, &a, Ordering::is_le));
-    vm.def(int, ">", 1, |vm, a| int_cmp(vm, &a, Ordering::is_gt));
-    vm.def(int, ">=", 1, |vm, a| int_cmp(vm, &a, Ordering::is_ge));
+    vm.def(int, "<", 1, |vm, a| int_cmp(vm, &a, "<", Ordering::is_lt));
+    vm.def(int, "<=", 1, |vm, a| int_cmp(vm, &a, "<=", Ordering::is_le));
+    vm.def(int, ">", 1, |vm, a| int_cmp(vm, &a, ">", Ordering::is_gt));
+    vm.def(int, ">=", 1, |vm, a| int_cmp(vm, &a, ">=", Ordering::is_ge));
     vm.def(int, "<=>", 1, |vm, a| {
         let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
         Ok(if o.is_fixnum() {
             Value::fixnum(s.fix_cmp(o) as i64).unwrap()
+        } else if let Some(f) = vm.float_of(o) {
+            crate::float::cmp_int_float(s.as_fixnum(), f).map_or(Value::NIL, |c| Value::fixnum(c as i64).unwrap())
         } else {
-            vm.float_of(o).and_then(|f| crate::float::cmp_int_float(s.as_fixnum(), f)).map_or(Value::NIL, |c| Value::fixnum(c as i64).unwrap())
+            return coerce_op(vm, &a, "<=>").unwrap_or(Ok(Value::NIL));
         })
     });
     vm.def(int, "succ", 0, |vm, a| int_result(vm.recv(&a).as_fixnum().checked_add(1)));
@@ -1009,8 +1012,16 @@ fn integer(vm: &mut Vm) {
         if let Some(f) = vm.float_of(e) {
             return crate::float::arith(vm, "**", s.as_fixnum() as f64, f);
         }
-        if !e.is_fixnum() || e.as_fixnum() < 0 {
-            return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Integer#** with {} (Float and Rational are not implemented)", operand_name(vm, e)));
+        if e.is_fixnum() && e.as_fixnum() < 0 {
+            // A Rational, as CRuby's.
+            let r = vm.send(s, intern("to_r"), &[], a.top())?;
+            return vm.send(r, intern("**"), &[e], a.top());
+        }
+        if !e.is_fixnum() {
+            if let Some(r) = coerce_op(vm, &a, "**") {
+                return r;
+            }
+            return err(ClassId::TYPE_ERROR, format!("{} can't be coerced into Integer", operand_name(vm, e)));
         }
         int_result(u32::try_from(e.as_fixnum()).ok().and_then(|e| s.as_fixnum().checked_pow(e)))
     });
@@ -2448,6 +2459,66 @@ pub(crate) fn time_stub(vm: &mut Vm) {
         });
         lazy_load(vm, &a, "Time", "<internal:timeext>", include_bytes!("timeext.rb"))
     });
+    // Empty until the first Rational loads rational.rb (`rational_stubs`).
+    vm.new_class(ClassId::OBJECT, intern("Rational"), Some(ClassId::NUMERIC), false);
+}
+
+/// The methods that make the first Rational: each loads rational.rb (which redefines them all) and calls itself again.
+fn rational_stubs(vm: &mut Vm) {
+    vm.def_private(ClassId::KERNEL, "Rational", -1, |vm, a| rational_load(vm, &a, "Rational"));
+    // A `3r` literal (compile.rs); not `Rational`, which a program may redefine.
+    vm.def_private(ClassId::KERNEL, "__rational", 2, |vm, a| rational_load(vm, &a, "__rational"));
+    vm.def(ClassId::INTEGER, "to_r", 0, |vm, a| rational_load(vm, &a, "to_r"));
+    vm.def(ClassId::INTEGER, "rationalize", -1, |vm, a| rational_load(vm, &a, "rationalize"));
+    vm.def(ClassId::INTEGER, "quo", 1, |vm, a| rational_load(vm, &a, "quo"));
+    vm.def(ClassId::FLOAT, "to_r", 0, |vm, a| rational_load(vm, &a, "to_r"));
+    vm.def(ClassId::FLOAT, "rationalize", -1, |vm, a| rational_load(vm, &a, "rationalize"));
+    vm.def(ClassId::STRING, "to_r", 0, |vm, a| rational_load(vm, &a, "to_r"));
+}
+
+#[cold]
+#[inline(never)]
+fn rational_load(vm: &mut Vm, a: &Args, name: &str) -> Result {
+    crate::require::load_source(vm, "<internal:rational>", include_bytes!("rational.rb"), a.top())?;
+    // Read after the load (a GC point): the receiver and block stay rooted in the args.
+    let recv = vm.recv(a);
+    let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(a, i)).collect();
+    vm.send_kw(recv, intern(name), &args, a.blk, a.kw, a.top())
+}
+
+/// rb_num_coerce_bin / relop for an Integer or Float `x op y` whose `y` is neither: `y.coerce(x)` gives
+/// [x', y'], then `x' op y'`. None when `y` has no `coerce` (the caller raises its own error).
+#[cold]
+#[inline(never)]
+pub(crate) fn coerce_op(vm: &mut Vm, a: &Args, op: &str) -> Option<Result> {
+    let (x, y) = (vm.recv(a), vm.arg(a, 0));
+    vm.find_method(y, intern("coerce")).ok()?;
+    let r = (|| {
+        let pair = vm.send(y, intern("coerce"), &[x], a.top())?;
+        let Some((p, q)) = vm.array(pair).and_then(|v| (v.len() == 2).then(|| (v[0], v[1]))) else {
+            return err(ClassId::TYPE_ERROR, "coerce must return [x, y]");
+        };
+        let r = vm.send(p, intern(op), &[q], a.top())?;
+        if r == Value::NIL && matches!(op, "<" | "<=" | ">" | ">=") {
+            // Read again after the calls (GC points).
+            let (x, y) = (vm.recv(a), vm.arg(a, 0));
+            return err(ClassId::ARGUMENT_ERROR, format!("{}: comparator returned nil", cmp_failed_head(vm, x, y)));
+        }
+        Ok(r)
+    })();
+    Some(r)
+}
+
+/// Integer#== / Float#== with a `y` of another class that has `coerce` (a Rational): `y == x`, as num_equal.
+#[cold]
+#[inline(never)]
+pub(crate) fn coerce_eq(vm: &mut Vm, a: &Args) -> Result {
+    let (x, y) = (vm.recv(a), vm.arg(a, 0));
+    if vm.find_method(y, intern("coerce")).is_err() {
+        return Ok(Value::bool(x == y));
+    }
+    let r = vm.send(y, intern("=="), &[x], a.top())?;
+    Ok(Value::bool(r.truthy()))
 }
 
 /// Loads `src`, removes the calling `method_missing` of the class `cname` and calls the method again.
@@ -3292,6 +3363,9 @@ fn int_arith(vm: &mut Vm, a: &Args, op: &str, f: fn(i64, i64) -> Option<i64>) ->
         return crate::float::arith(vm, op, x.as_fixnum() as f64, f);
     }
     if !y.is_fixnum() {
+        if let Some(r) = coerce_op(vm, a, op) {
+            return r;
+        }
         return err(ClassId::TYPE_ERROR, format!("{} can't be coerced into Integer", operand_name(vm, y)));
     }
     if matches!(op, "/" | "%") && y.as_fixnum() == 0 {
@@ -3300,12 +3374,15 @@ fn int_arith(vm: &mut Vm, a: &Args, op: &str, f: fn(i64, i64) -> Option<i64>) ->
     int_result(f(x.as_fixnum(), y.as_fixnum()))
 }
 
-fn int_cmp(vm: &mut Vm, a: &Args, f: fn(Ordering) -> bool) -> Result {
+fn int_cmp(vm: &mut Vm, a: &Args, op: &str, f: fn(Ordering) -> bool) -> Result {
     let (x, y) = (vm.recv(a), vm.arg(a, 0));
     if let Some(d) = vm.float_of(y) {
         return Ok(Value::bool(crate::float::cmp_int_float(x.as_fixnum(), d).is_some_and(f)));
     }
     if !y.is_fixnum() {
+        if let Some(r) = coerce_op(vm, a, op) {
+            return r;
+        }
         return err(ClassId::ARGUMENT_ERROR, format!("{}: coercion was not possible", cmp_failed_head(vm, x, y)));
     }
     Ok(Value::bool(f(x.fix_cmp(y))))

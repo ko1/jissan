@@ -1559,19 +1559,19 @@ impl<'a> Compiler<'a> {
             Kind::TrueNode => Ok(cx.lit(V::TRUE)),
             Kind::FalseNode => Ok(cx.lit(V::FALSE)),
             Kind::SelfNode => Ok(cx.self_v),
-            Kind::IntegerNode { value } => {
-                let fix = match value.words[..] {
-                    [] => Some(0),
-                    [lo] => Some(lo as i64),
-                    [lo, hi] => i64::try_from((hi as u64) << 32 | lo as u64).ok(),
-                    _ => None,
+            Kind::IntegerNode { value } => match pint_fixnum(value) {
+                Some(v) => Ok(cx.lit(v)),
+                None => self.unsupported(n, "an Integer literal that is not a Fixnum"),
+            },
+            // `3r`, `1.5r`: a call of a private Kernel method (rational.rb), as `__float_bits`.
+            Kind::RationalNode { numerator, denominator } => match (pint_fixnum(numerator), pint_fixnum(denominator)) {
+                (Some(num), Some(den)) => {
+                    let (num, den) = (cx.lit(num), cx.lit(den));
+                    let s = cx.self_v;
+                    Ok(self.send_fc(cx, s, intern("__rational"), &[num, den], true))
                 }
-                .and_then(|m| V::fixnum(if value.neg { -m } else { m }));
-                match fix {
-                    Some(v) => Ok(cx.lit(v)),
-                    None => self.unsupported(n, "an Integer literal that is not a Fixnum"),
-                }
-            }
+                _ => self.unsupported(n, "a Rational literal that is not of Fixnums"),
+            },
             // A flonum is a `lit`; another Float is made at run time from its bits (docs/float.md).
             Kind::FloatNode { value } => match V::flonum(*value) {
                 Some(v) => Ok(cx.lit(v)),
@@ -3293,6 +3293,17 @@ pub fn errinfo_sym() -> Sym { intern("$!") }
 
 /// A call (`n`, of receiver `receiver`) that may call private methods: without a receiver, or
 /// with `self` (prism's IGNORE_VISIBILITY).
+/// The Fixnum of an Integer literal, or None (a Bignum).
+fn pint_fixnum(value: &crate::prism::PInt) -> Option<V> {
+    match value.words[..] {
+        [] => Some(0),
+        [lo] => Some(lo as i64),
+        [lo, hi] => i64::try_from((hi as u64) << 32 | lo as u64).ok(),
+        _ => None,
+    }
+    .and_then(|m| V::fixnum(if value.neg { -m } else { m }))
+}
+
 fn fcall(n: &Node, receiver: Option<&Node>) -> bool { receiver.is_none() || n.flags & pa::CALL_NODE_FLAGS_IGNORE_VISIBILITY != 0 }
 
 /// The arguments end with `...`.
