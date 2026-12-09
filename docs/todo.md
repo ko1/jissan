@@ -284,7 +284,10 @@
 ## 計測
 
 - [ ] **user 依頼（2026-12-09 夜 JST）** `[P1][L]`: 「とりあえず optcarrot で CRuby に勝ちたいねえ」— sp4 の Optcarrot `-f 180` で CRuby master のインタプリタ（59.5 fps）を超える（current_goals.md の最優先）。出発点 15.5 fps
-  - [ ] `[P1][M]` `opt_aref` / `opt_aset` / `opt_ltlt` / `opt_and` / `opt_or`（YARV の名前）を足し、Array / Integer の速い経路を持つ（ocprof-1: Array#[] 44.3M・Array#<< 13.6M・Integer#& 8.0M・Integer#| 6.2M・Array#[]= 2.2M 回 / 180 フレーム、命令数の約 13 % に当たる推定）。`opt_*` は「無くても動く」の決まり（CLAUDE.md）
+  - [ ] `[P1][M]` opt-1（ac65963）の関門の残り: rubyharness の `make test`（関係する CAT と全体）を master と比べる、`make test STRESS=1`（GC 回数で stress を確かめて）、`cargo test`（debug）の警告 0。opt-1 で流したのは `cargo test --release`（全部 ok）と `cargo build --release` の警告 0 だけ。引き継ぎは opt-1 の scratch の handoff.md
+  - [ ] `[P2][M]` opt-1 で fib / tak の命令数が +2.4 %（fib 18.89G → 19.34G、tak 60.94G → 62.42G、loop −0.4 %・gcd ±0。expected: ±0）。`run_body` の機械語は基準と同じ（offset だけ違う）で、fib の線形コードも同じ。`slow_op` の機械語が変わった（inline の判断: `alloc` / `array` / `pop_root` / `yield_op` が外に出て、`Send` の経路のスタックへの退避が増えた）。新しい速い経路を `run_body` から全部抜いても 19.34–19.37G で、原因は opt の速い経路そのものではない。切り分けの候補: 新しい `Op` の variant を足しただけの版、`opt_send` の変更だけの版
+  - [ ] `[P3][S]` opt-1 の残り: `opt_aset` の速い経路を `run_body` に置くと 1 回 87 命令（いまは `opt_send` で 190、CRuby 177）だが、loop +3 %・fib +4 % だった（`run_body` のレジスタが足りず、dispatch の表の `lea` が毎回出る）。`opt_ltlt` も同じ理由で `opt_send`。Integer#[] は send のまま。`freeze` が入ったら `opt_aset` / `opt_ltlt` の速い経路に凍結の検査が要る（いまの Array#[]= / << の builtin も見ていない）
+  - [ ] `[P3][S]` opt-1 のテストで見つけた builtin の穴（opt とは無関係、基準でも同じ）: `true & false` / `nil | 1`（TrueClass#& など）が NoMethodError。`1 & 1.5` の TypeError の文面が「Float can't be coerced into Integer」（CRuby は flonum を inspect して「1.5 can't …」）
   - [ ] `[P1][L]` Ruby のメソッド呼び出しを軽くする（ocprof-1: 1 呼び出し garuby 423・CRuby 199 命令。`send` は `slow_op` を通る）。todo「fib / tak が 11-26 の版より遅い」と同じ所
   - [ ] `[P2][M]` 1〜3 が CRuby 並みになっても約 590M 命令 / フレームで CRuby（313.6M）の約 1.9 倍（ocprof-1 の推定）。命令の数を減らす（`Lit` 18 %・`Move` 12 %: 即値の operand など）か 1 命令を軽くする（単純な命令 1 つ約 26 命令）
   - [ ] `[P2][S]` ivar-1（shape と inline cache、docs/ivar.md）の時間を sp4 で測る（命令数は Optcarrot −45 %、時間は開発機の命令数だけ）。
