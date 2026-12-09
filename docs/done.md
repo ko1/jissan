@@ -3,6 +3,7 @@
 `docs/todo.md` の整理で、済みの項目をここへ移す（文面は変えない。元の節見出しの下に、新しい順）。
 
 ## user 依頼
+- [x] fix-8（2026-12-09）: `Data` の `frozen?`（常に true）と `instance_variables`（`@__v` を隠す）、`(1..2**40).min(2)` 系の master との一致を確認しテスト化（`data_frozen_ivars.rb`、`range_nbest_huge.rb`）
 
 - [x] （fix-7 2026-12-09）misc-1 の残り・struct-1 の残り・core-23 の残りの一部: `capitalize` の先頭が titlecase（`"ǆ".capitalize` → "ǅ"、`ß` → "Ss"、builtins.rs `title_case`）、keyword_init でない・ある Struct の Integer キー（`S.new(0 => 1)` は添字扱い、struct.rb）、Struct / Data の `initialize` の「wrong number of arguments」は master で既に CRuby と同じ。tests/rb/fix7_misc。
 - [x] （fix-6 2026-12-09）捕まらなかった例外の複数行 message で `(Class)` を 1 行目の後に（main.rs。CRuby と stderr 一致、tests/error/multiline_message）。struct-1 の残り: 名前の無いクラスの NoMethodError の文面が、定数に入った後でも空だった（`whom` が遅延の名前付けを見ていなかった、vm.rs `find_anon_name`、tests/rb/anon_class_nomethod）。`Hash#to_h` のブロック・`Array#dig` の TypeError・`Array#eql?` のユーザの `eql?` は master で既に CRuby と同じ（確認済み）。
