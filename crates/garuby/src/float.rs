@@ -480,23 +480,36 @@ fn sprintf(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result<Vec<u8>> 
             }
             i += 1;
         }
-        let mut number = |i: &mut usize, vm: &Vm| -> Result<usize> {
-            if fmt.get(*i) == Some(&b'*') {
+        // Past INT_MAX is an ArgumentError, as CRuby's sprintf.c (a width of 10^20 tried to allocate it).
+        let mut number = |i: &mut usize, vm: &Vm, what: &str| -> Result<usize> {
+            let n = if fmt.get(*i) == Some(&b'*') {
                 *i += 1;
                 let v = take(vm)?;
-                return if v.is_fixnum() { Ok(v.as_fixnum().unsigned_abs() as usize) } else { err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, v))) };
-            }
-            let mut n = 0;
-            while let Some(d) = fmt.get(*i).filter(|d| d.is_ascii_digit()) {
-                n = n * 10 + (d - b'0') as usize;
-                *i += 1;
+                if !v.is_fixnum() {
+                    return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, v)));
+                }
+                if i32::try_from(v.as_fixnum()).is_err() {
+                    let side = if v.as_fixnum() < 0 { "small" } else { "big" };
+                    return err(ClassId::RANGE_ERROR, format!("integer {} too {side} to convert to 'int'", v.as_fixnum()));
+                }
+                v.as_fixnum().unsigned_abs() as usize
+            } else {
+                let mut n = 0usize;
+                while let Some(d) = fmt.get(*i).filter(|d| d.is_ascii_digit()) {
+                    n = n.saturating_mul(10).saturating_add((d - b'0') as usize);
+                    *i += 1;
+                }
+                n
+            };
+            if n > i32::MAX as usize {
+                return err(ClassId::ARGUMENT_ERROR, format!("{what} too big"));
             }
             Ok(n)
         };
-        spec.width = number(&mut i, vm)?;
+        spec.width = number(&mut i, vm, "width")?;
         if fmt.get(i) == Some(&b'.') {
             i += 1;
-            spec.prec = Some(number(&mut i, vm)?);
+            spec.prec = Some(number(&mut i, vm, "precision")?);
         }
         let Some(&conv) = fmt.get(i) else {
             return err(ClassId::ARGUMENT_ERROR, "incomplete format specifier; use %% (double %) instead");

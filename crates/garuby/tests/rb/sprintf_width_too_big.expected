@@ -1,0 +1,5 @@
+#<ArgumentError: width too big>
+#<ArgumentError: width too big>
+#<ArgumentError: precision too big>
+#<RangeError: integer 2147483648 too big to convert to 'int'>
+"  1.2|"
