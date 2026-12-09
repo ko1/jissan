@@ -4,6 +4,7 @@
 
 ## user 依頼
 
+- [x] （fix-7 2026-12-09）misc-1 の残り・struct-1 の残り・core-23 の残りの一部: `capitalize` の先頭が titlecase（`"ǆ".capitalize` → "ǅ"、`ß` → "Ss"、builtins.rs `title_case`）、keyword_init でない・ある Struct の Integer キー（`S.new(0 => 1)` は添字扱い、struct.rb）、Struct / Data の `initialize` の「wrong number of arguments」は master で既に CRuby と同じ。tests/rb/fix7_misc。
 - [x] （fix-6 2026-12-09）捕まらなかった例外の複数行 message で `(Class)` を 1 行目の後に（main.rs。CRuby と stderr 一致、tests/error/multiline_message）。struct-1 の残り: 名前の無いクラスの NoMethodError の文面が、定数に入った後でも空だった（`whom` が遅延の名前付けを見ていなかった、vm.rs `find_anon_name`、tests/rb/anon_class_nomethod）。`Hash#to_h` のブロック・`Array#dig` の TypeError・`Array#eql?` のユーザの `eql?` は master で既に CRuby と同じ（確認済み）。
 - [x] （fix-5 2026-12-06、todo「新しく timeout する 3 本」の 1 本）`(1..).to_set` / `(1...).to_set` が終わらずメモリを食う件: `Range#to_set`（`set.rb`）が終端の無い Range に block・引数が無いとき `RangeError "cannot convert endless range to a set"`（master と同じ文言）。
 - [x] **user 依頼（2026-11-30 10:5x JST）** `[P1]`: 「2 は、もうちょっと待とうか」（lead の問い「設計の作業（文字列の `eval` など）を opus で進めてよいか」への返事）。user が言うまで opus の agent は起こさない — 2026-12-06 user「Opus つかっていいよ」で解除（todo の user 依頼 2026-12-06）
