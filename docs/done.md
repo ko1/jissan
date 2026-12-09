@@ -4,6 +4,7 @@
 
 ## user 依頼
 
+- [x] （fix-6 2026-12-09）捕まらなかった例外の複数行 message で `(Class)` を 1 行目の後に（main.rs。CRuby と stderr 一致、tests/error/multiline_message）。struct-1 の残り: 名前の無いクラスの NoMethodError の文面が、定数に入った後でも空だった（`whom` が遅延の名前付けを見ていなかった、vm.rs `find_anon_name`、tests/rb/anon_class_nomethod）。`Hash#to_h` のブロック・`Array#dig` の TypeError・`Array#eql?` のユーザの `eql?` は master で既に CRuby と同じ（確認済み）。
 - [x] （fix-5 2026-12-06、todo「新しく timeout する 3 本」の 1 本）`(1..).to_set` / `(1...).to_set` が終わらずメモリを食う件: `Range#to_set`（`set.rb`）が終端の無い Range に block・引数が無いとき `RangeError "cannot convert endless range to a set"`（master と同じ文言）。
 - [x] **user 依頼（2026-11-30 10:5x JST）** `[P1]`: 「2 は、もうちょっと待とうか」（lead の問い「設計の作業（文字列の `eval` など）を opus で進めてよいか」への返事）。user が言うまで opus の agent は起こさない — 2026-12-06 user「Opus つかっていいよ」で解除（todo の user 依頼 2026-12-06）
 - [x] （fx-2 2026-12-06、tmpdir の止まり 91 本を `Tmpname.create` から先へ。残りは todo「tmpdir を読むファイルの残り」）`String.try_convert` / `String#delete`（`tr` の集合）/ `String#unpack1`（整数の指示子だけ）/ `Random.urandom` / `$$` / 最小の `Time`（`timeext.rb`、UTC 固定、最初の `Time.now` / `Time.at` で読む）/ `Dir.mkdir` / `Dir.rmdir`（`dirext.rb`、最初の呼び出しで読む）/ `File.path` / `File.join` / `File.dirname`（`fileext.rb`）。`File.method_missing` の読み込みを `lazy_load` に共通化。起動 16,779.4K → 16,794.1K（+14.7K、+0.09 %）。`CAT=file` の PASS 15 → 35、`CAT=time` 0 → 18、`CAT=string` 279 → 280

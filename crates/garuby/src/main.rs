@@ -132,7 +132,12 @@ fn main() {
         // As CRuby prints it: the innermost frame with the message, then the callers, the
         // middle of a long backtrace left out.
         let first = e.backtrace.first().cloned().unwrap_or_else(|| file.clone());
-        let mut out = if e.msg.is_empty() && e.class == "RuntimeError" { format!("{first}: unhandled exception") } else { format!("{first}: {} ({})", e.msg, e.class) };
+        let mut out = if e.msg.is_empty() && e.class == "RuntimeError" { format!("{first}: unhandled exception") } else { {
+            // CRuby puts "(Class)" after the first line of a multi-line message.
+            let (line1, more) = e.msg.split_once('\n').unwrap_or((&e.msg, ""));
+            let more = more.strip_suffix('\n').unwrap_or(more);
+            if more.is_empty() { format!("{first}: {line1} ({})", e.class) } else { format!("{first}: {line1} ({})\n{more}", e.class) }
+        } };
         let rest = e.backtrace.get(1..).unwrap_or(&[]);
         let (head, tail) = if rest.len() > 12 { (&rest[..8], &rest[rest.len() - 4..]) } else { (rest, &rest[..0]) };
         for b in head {

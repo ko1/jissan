@@ -1,0 +1,3 @@
+multiline_message.rb:1:in '<main>': a (RuntimeError)
+b
+c
