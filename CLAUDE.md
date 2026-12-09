@@ -39,7 +39,7 @@
 - このプロジェクト特有の注意:
   - JISSAN / BASSAN は Ruby 特化でよい（user 2026-11-28「ん－、Ruby 特化でいいや。別言語作る余裕無さそうだから。」、design.md 2）。それまでの「Ruby 固有の処理を含まない」は取り下げ。crate の分け方はいまのまま
   - builtin（Array・Hash・String のメソッド、prelude）は増やさない。テストに要る最小限だけ（2026-11-26 の方針、todo「Ruby の機能」）。runtime は自前で持つ（ASTrust と共有しない。user 2026-12-09「じゃあ 1 で。実装に困ったら koruby/saruby を参考にする程度でお願いします。」。ASTrust の moving GC は 12-05 に既定になったが、組み込みは saruby の `Ctx`・フレームと結び付き、`unsafe` も約 1,100 か所で、そのままは使えない）
-  - koruby / saruby のバグを見つけたら、CRuby のバグと同様に報告する（user 2026-12-09「もし、それらにバグが見つかれば、CRuby のバグを指摘するのと同様に、それらにバグ報告しておいてください」）: 相手の todo（koruby `~/ruby/astro/sample/koruby/docs/todo.md`、saruby `~/ruby/astrust/sample/saruby/docs/todo.md`）に「（jissan から、日付）」と再現・CRuby の出力を付けて足し、その 1 ファイルだけを commit する。相手の todo に未コミットの変更があるときは触らず、`~/ruby/src/trials/2026-11-24-cruby-oddities/` の横に置く記録と同じ形で lead に報告して保留する。push はしない
+  - koruby / saruby のバグを見つけたら、CRuby のバグと同様に報告する（user 2026-12-09「もし、それらにバグが見つかれば、CRuby のバグを指摘するのと同様に、それらにバグ報告しておいてください」）: 相手の todo（koruby `~/ruby/astro/sample/koruby/docs/todo.md`、saruby `~/ruby/astrust/sample/saruby/docs/todo.md`）に「（jissan から、日付）」と再現・CRuby の出力を付けて足し、その 1 ファイルだけを commit する。相手の lead セッションが生きていれば（`ListAgents` で見る）、書いたこと（ファイルと項目の見出し）を `SendMessage` で短く伝える（user 2026-12-09）。相手の todo に未コミットの変更があるときは触らず、`~/ruby/src/trials/2026-11-24-cruby-oddities/` の横に置く記録と同じ形で lead に報告して保留する。push はしない
   - インタプリタの `run` には単純な命令だけを置き、ほかは `slow_op` に出す（`run` が大きくなるとホットな変数がスタックに落ちる、6c1d403 で loop +9 %）
   - 呼び出しの経路は機能を足すたびに重くなっている（fib で 1 呼び出し約 100 命令増）。呼び出しに触る変更は命令数を測る
   - builtin の rooting: 割り当て・呼び出しをまたいでヒープ値を Rust の変数に持たない（docs/gc.md）
