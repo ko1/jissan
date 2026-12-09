@@ -29,15 +29,20 @@ class Rational < Numeric
     end
 
     # Kernel#Rational's conversion of one argument: an Integer or a Rational.
-    def __conv(a)
+    def __conv(a, single)
       case a
       when Integer, Rational then a
       when Float then a.to_r
       when String then __parse(a, true)
       when nil then raise TypeError, "can't convert nil into Rational"
       else
-        raise TypeError, "can't convert #{a.class} into Rational" unless a.respond_to?(:to_r)
-        a.to_r
+        if a.respond_to?(:to_r)
+          r = a.to_r
+          raise TypeError, "can't convert #{a.class} into Rational (#{a.class}#to_r gives #{r.class})" unless r.is_a?(Rational)
+          return r
+        end
+        return a.to_int if a.respond_to?(:to_int)
+        raise TypeError, single ? "can't convert #{a.class} into Rational" : "not an integer"
       end
     end
 
@@ -260,6 +265,7 @@ class Rational < Numeric
   def positive? = @numerator > 0
   def negative? = @numerator < 0
   def integer? = false
+  def real? = true
   def finite? = true
   def infinite? = nil
   def abs = @numerator < 0 ? -self : self
@@ -389,9 +395,9 @@ module Kernel
   def Rational(a, b = (no_b = true), exception: true)
     begin
       raise TypeError, "can't convert nil into Rational" if a.nil? || (!no_b && b.nil?)
-      x = Rational.__conv(a)
+      x = Rational.__conv(a, no_b)
       return (x.is_a?(Integer) ? Rational.__new(x, 1) : x) if no_b
-      y = Rational.__conv(b)
+      y = Rational.__conv(b, false)
     rescue ArgumentError, TypeError
       raise if exception
       return nil
