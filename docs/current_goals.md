@@ -67,3 +67,5 @@ lead が「rubyharness で止まるファイルの多い順に sonnet で builti
 - builtin の拡充（runtime を ASTrust と共有するかが決まってから）。上の Optcarrot に要る最小限は別
 
 2026-12-09 21:4x JST: user「いいよ。余裕ができたので、節約もしないで大丈夫。」（lead の問い「Rational を入れてよいか」「fiber_deep_nest の SEGV を opus で直してよいか」への返事）。節約モードを解く。agent は同時に 2 本まで・中核は 1 本までのまま
+
+2026-12-09 22:0x JST: user「今すぐじゃないけど、ひと段落して落ち着いたら agent を増やすのをやめてください。リスタートします。」。決まり: いま走っている rat-1（Rational、opus、worktree agent-a4726502fa01bd8cb）と hit-1（Hash の反復中の追加、opus、worktree agent-ab795932ad4fde63b）を終わらせてマージしたら、新しい agent は起こさない（fiber_deep_nest の SEGV も起こさず todo に置く）。リスタートで agent が止まっていたら、worktree の commit と scratchpad の rat1/ hit1/ の handoff を見て、マージするか未マージとして記録する
