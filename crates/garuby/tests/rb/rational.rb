@@ -35,3 +35,6 @@ class Meters
 end
 p 1 + Meters.new(2), 1.5 + Meters.new(2), 1 <=> Meters.new(2), 1.0 <=> Meters.new(2), 1 == Meters.new(2), 2.0 == Meters.new(2)
 p((1 < Meters.new(2) rescue $!), (1 + Object.new rescue $!.class), (1.0 < Object.new rescue $!.class), 1 <=> Object.new, 1 == Object.new)
+# flo_cmp: an infinite Float against an object answering infinite? (no coerce needed)
+inf = Class.new(Numeric) { def initialize(s) = @s = s; def infinite? = @s; def coerce(o) = [o, 0.0] }
+p [1, -1, nil, 0].map { |s| [Float::INFINITY <=> inf.new(s), -Float::INFINITY <=> inf.new(s)] }, 1.0 <=> inf.new(1)

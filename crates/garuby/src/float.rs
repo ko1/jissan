@@ -252,6 +252,18 @@ pub fn define(vm: &mut Vm) {
     vm.def(float, "<=>", 1, |vm, a| {
         let y = vm.arg(&a, 0);
         if !y.is_fixnum() && vm.float_of(y).is_none() {
+            // flo_cmp: an infinite self against an object answering infinite? compares by the signs.
+            let x = recv_f(vm, &a);
+            if x.is_infinite() && vm.find_method(y, crate::insn::intern("infinite?")).is_ok() {
+                let i = vm.send(y, crate::insn::intern("infinite?"), &[], a.top())?;
+                let s = if !i.truthy() { 0 } else if i.is_fixnum() { i.as_fixnum().signum() } else { 1 };
+                let j = match (x > 0.0, s) {
+                    (true, 1) | (false, -1) => 0,
+                    (true, _) => 1,
+                    (false, _) => -1,
+                };
+                return Ok(Value::fixnum(j).unwrap());
+            }
             return crate::builtins::coerce_op(vm, &a, "<=>").unwrap_or(Ok(Value::NIL));
         }
         Ok(num_cmp(vm, vm.recv(&a), y).map_or(Value::NIL, |o| Value::fixnum(o as i64).unwrap()))
