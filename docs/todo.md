@@ -287,7 +287,7 @@
   - [ ] `[P1][M]` `opt_aref` / `opt_aset` / `opt_ltlt` / `opt_and` / `opt_or`（YARV の名前）を足し、Array / Integer の速い経路を持つ（ocprof-1: Array#[] 44.3M・Array#<< 13.6M・Integer#& 8.0M・Integer#| 6.2M・Array#[]= 2.2M 回 / 180 フレーム、命令数の約 13 % に当たる推定）。`opt_*` は「無くても動く」の決まり（CLAUDE.md）
   - [ ] `[P1][L]` Ruby のメソッド呼び出しを軽くする（ocprof-1: 1 呼び出し garuby 423・CRuby 199 命令。`send` は `slow_op` を通る）。todo「fib / tak が 11-26 の版より遅い」と同じ所
   - [ ] `[P2][M]` 1〜3 が CRuby 並みになっても約 590M 命令 / フレームで CRuby（313.6M）の約 1.9 倍（ocprof-1 の推定）。命令の数を減らす（`Lit` 18 %・`Move` 12 %: 即値の operand など）か 1 命令を軽くする（単純な命令 1 つ約 26 命令）
-  - [ ] `[P2][S]` ivar-1（shape と inline cache、docs/ivar.md）の時間を sp4 で測る（命令数は Optcarrot −45 %、時間は開発機の命令数だけ）。
+  - [ ] `[P2][M]` **while が ivar-1 で sp4 の時間 +13 %**（bench-iv1 2026-12-09: c8471b4 0.437 s〔0.435–0.457〕→ 54e772b 0.494 s〔0.494–0.522〕、n = 5、範囲は重ならない）。命令数は ±0.00 %（ivar-1 の報告）なので、`run_body` に ivar の腕を足したことによる配置かレジスタの割り当ての変化と推定（未確認）。perf で cycles と命令あたりの差を見る。fib / tak / gcd は変わらない（範囲が重なる）
   - [ ] `[P3][S]` STRESS の `t/hand/const_owner_weak_1120.rb` が timeout の境目（ivar-1 の全体の STRESS で 1 回だけ timeout。単独では基準 c8471b4 45.4 s・ivar-1 43.9 s で出力は同じ、開発機が混んでいた）。速くするか known-hangs-stress.list に入れるかを決める
   - [ ] `[P3][S]` ivar-1 の残り（docs/ivar.md 2「Not done」）: クラスの ivar（`Kind::Class`）は線形探索のまま・cache は毎回外れる（Optcarrot の profile で `try_get_ivar` 0.36 %、呼び手は未確認）。`freeze` が入ったら set の hit に凍結の検査（CRuby の frozen shape）が要る。名前を作り続けるプログラムで shape の表が際限なく伸びる（CRuby の too complex に当たるものが無い）。
 
