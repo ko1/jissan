@@ -286,6 +286,7 @@
 
 ## 計測
 
+- [x] `[P1][M]` ivar を shape と inline cache にし、`get/set_instance_variable` の hit を `run` に（lead の profile で `get_ivar` + `set_ivar` が命令数の 25 %）。agent ivar-1、2026-12-09。docs/ivar.md。Optcarrot `-f 180` の命令数 −45.48 %（checksum 59662）、fib / tak / while / gcd は ±0.00 %、`Kernel#remove_instance_variable` を足した（rubyharness CAT=ivar PASS 50 → 87）。全体の `make test` PASS 121958 → 122044、STRESS PASS 117852 → 117920（GC.count 332 で stress が効いていることを確かめた）。STRESS の timeout は 6 → 7（`const_owner_weak_1120.rb` が境目、todo へ）。
 - [x] **sp4 での計測** `[P3][M]`: 例外対応・線形コード・命令追加の版を CRuby と並べて測る。
   例外対応・線形コード・命令追加の版を、sp4 で CRuby と並べて測る。
   これまでの時間は sp3（garuby 同士）と開発機の命令数だけ。 要確認（stale?）: CRuby との sp4 の比較は bench-1（`~/ruby/src/trials/2026-11-28-garuby-vs-cruby-jit/`）で取った（先頭の user 依頼の項）。例外対応・線形コードの版の個別の比較かは未確認 確認 2026-11-29: `~/ruby/src/trials/2026-11-28-garuby-vs-cruby-jit/README.md` が「Measured by agent bench-1 on sp4」と書き、garuby と CRuby master（インタプリタ・YJIT・ZJIT）を fib / tak / loop / gcd / Optcarrot で並べている。「例外対応・線形コードの版」を個別の版として並べた測定かは未確認。

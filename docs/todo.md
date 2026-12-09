@@ -284,7 +284,9 @@
 ## 計測
 
 - [ ] **user 依頼（2026-12-09 夜 JST）** `[P1][L]`: 「とりあえず optcarrot で CRuby に勝ちたいねえ」— sp4 の Optcarrot `-f 180` で CRuby master のインタプリタ（59.5 fps）を超える（current_goals.md の最優先）。出発点 15.5 fps
-  - [ ] `[P1][M]` ivar を shape（または class ごとの index の表）と inline cache にし、`getinstancevariable` / `setinstancevariable` を `run` の速い経路に（lead の profile で `get_ivar` + `set_ivar` が命令数の 25 %）。agent ivar-1
+  - [ ] `[P2][S]` ivar-1（shape と inline cache、docs/ivar.md）の時間を sp4 で測る（命令数は Optcarrot −45 %、時間は開発機の命令数だけ）。
+  - [ ] `[P3][S]` STRESS の `t/hand/const_owner_weak_1120.rb` が timeout の境目（ivar-1 の全体の STRESS で 1 回だけ timeout。単独では基準 c8471b4 45.4 s・ivar-1 43.9 s で出力は同じ、開発機が混んでいた）。速くするか known-hangs-stress.list に入れるかを決める
+  - [ ] `[P3][S]` ivar-1 の残り（docs/ivar.md 2「Not done」）: クラスの ivar（`Kind::Class`）は線形探索のまま・cache は毎回外れる（Optcarrot の profile で `try_get_ivar` 0.36 %、呼び手は未確認）。`freeze` が入ったら set の hit に凍結の検査（CRuby の frozen shape）が要る。名前を作り続けるプログラムで shape の表が際限なく伸びる（CRuby の too complex に当たるものが無い）。
   - [ ] `[P1][S]` Optcarrot の動的な命令の頻度・呼ばれるメソッドの頻度（受け手のクラス別）・`slow_op` に落ちる命令の内訳を取り、次の手の順を決める表にする。sp4 で CRuby master の現在の fps も取り直す。agent ocprof-1
   - [ ] `[P1][L]` 次の候補（ocprof-1 の表で順を決める）: `opt_aref` / `opt_aset` / `opt_and` / `opt_or` / `opt_ltlt`（YARV の名前）と `>>` の扱い、`send` の速い経路を `run` に、呼び出しの経路の重さ（todo「fib / tak が 11-26 の版より遅い」）
 
