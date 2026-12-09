@@ -896,23 +896,27 @@ impl<'p> Vm<'p> {
     /// The name of a class made without one: the first constant found that holds it (CRuby
     /// names it at the assignment; looking here keeps that out of the constant-set path).
     pub(crate) fn resolve_anon_name(&mut self, c: ClassId) {
-        if !self.classes[c.0 as usize].name.is_empty() {
-            return;
-        }
-        let me = Value::class(c);
-        let found = (0..self.classes.len()).find_map(|u| {
-            let k = &self.classes[u];
-            if k.is_singleton {
-                return None;
-            }
-            k.constants.iter().find(|&(_, &v)| v == me).map(|(n, _)| if u == ClassId::OBJECT.0 as usize { n.name() } else { format!("{}::{}", k.name, n.name()) })
-        });
-        if let Some(full) = found {
+        if let Some(full) = self.find_anon_name(c) {
             if let Some(m) = self.classes[c.0 as usize].meta {
                 self.classes[m.0 as usize].name = format!("#<Class:{full}>");
             }
             self.classes[c.0 as usize].name = full;
         }
+    }
+
+    /// The constant path holding `c`, when `c` has no name yet.
+    fn find_anon_name(&self, c: ClassId) -> Option<String> {
+        if !self.classes[c.0 as usize].name.is_empty() {
+            return None;
+        }
+        let me = Value::class(c);
+        (0..self.classes.len()).find_map(|u| {
+            let k = &self.classes[u];
+            if k.is_singleton {
+                return None;
+            }
+            k.constants.iter().find(|&(_, &v)| v == me).map(|(n, _)| if u == ClassId::OBJECT.0 as usize { n.name() } else { format!("{}::{}", k.name, n.name()) })
+        })
     }
 
     /// A new class or module, the constant `name` of `under`.
@@ -1424,7 +1428,10 @@ impl<'p> Vm<'p> {
             _ if recv == self.main => "main".into(),
             Kind::Class(c) if self.classes[c.0 as usize].is_module => format!("module {}", self.class_name(c)),
             Kind::Class(c) => format!("class {}", self.class_name(c)),
-            _ => format!("an instance of {}", self.class_name(self.real_class(self.class_of(recv)))),
+            _ => {
+                let c = self.real_class(self.class_of(recv));
+                format!("an instance of {}", self.find_anon_name(c).unwrap_or_else(|| self.class_name(c).to_string()))
+            }
         }
     }
 
