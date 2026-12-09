@@ -1,0 +1,77 @@
+# Instance variables: shapes and inline caches
+
+2026-12-09, ivar-1.  For the Optcarrot goal (docs/current_goals.md): the lead's profile of
+863ad83 had `get_ivar` 19.8 % and `set_ivar` 5.6 % of the instructions.
+
+## 1. What it was
+
+Each heap object had `ivars: Vec<(Sym, Value)>` in the order the names were first set, and
+`get_instance_variable` / `set_instance_variable` scanned it in `slow_op`.  Optcarrot's PPU and
+CPU objects have tens of ivars, so each access scanned tens of pairs.
+
+## 2. Design
+
+- **Shapes** (shape.rs), as CRuby since 3.2 and koruby (`korb_shape`): a shape is the list of
+  names in the order they were first set, a tree from the root (no ivars) with one edge per
+  added name.  An object holds `shape: u32` (in the padding next to `class`; `Object` did not
+  grow) and `ivars: Vec<Value>`, the values in the shape's order.  The table is in `Vm`, outside
+  the heap, and holds no `Value`: the collector does not see it, and moving an object keeps its
+  shape.  `Object::each_value_mut` visits the slots as before.
+- **Inline cache** per `get/set_instance_variable` op: `IvarCache { shape, index, next }` in
+  `Vm::ivcs`, indexed by the op's third operand.  The operands are numbered at lowering
+  (`Tables::ivc`, `first_ivc` / `nivcs` in `Unit`, as the send sites), so `Op` stays 16 bytes and
+  BASSAN (`Insn`) does not change.
+  - get: hit if `self` is a heap object whose shape is `shape`; the value is `ivars[index]`, or
+    nil when `index` is `u32::MAX` (the shape has no such name; the bounds check of `get` gives
+    that without a branch of its own).
+  - set: `next == shape` is a set of an existing slot; `next != shape` adds the slot (`push`, the
+    shape becomes `next`).
+  - A miss walks the shape's parents (`Shapes::index`) and fills the cache (`get_ivar_miss`,
+    `set_ivar_miss`, `#[inline(never)]`).
+- **Where**: the hits of get and of the set of an existing slot are in `run_body` (a shape
+  compare and a load or store; no call, no allocation, cannot raise).  The set that adds a slot
+  (it can grow the `Vec` and charges the heap) and the misses are in `slow_op`.  fib / tak /
+  while / gcd did not change in instructions (3.), so the larger `run_body` did not spill its
+  variables (cf. 6c1d403).
+- **Not done**:
+  - Class-level ivars (`Kind::Class`, `@x` in a class body or a class method) keep the
+    `Vec<(Sym, Value)>` in `Class` and the linear scan (the cache misses for them, every time).
+  - Immediates (Integer, Symbol, ...) still have no ivars (FrozenError on set, nil on get).
+  - There is no frozen state (`freeze` is a no-op), so the cache has no frozen check.  When
+    `freeze` comes, a frozen object needs a shape of its own (CRuby's frozen shape bit) or a check
+    on the set hit.
+  - No "too complex" shape: a program that makes many different names (`instance_variable_set`
+    with generated names) grows the table without limit (CRuby falls back to a hash table per
+    object then).
+- **Why shapes and not a per-class index table** (saruby's `ivar_index` per class, CRuby's
+  pre-3.2 `iv_index_tbl`): a per-class table orders `instance_variables` by the class's first
+  sight of each name, not the object's (CRuby before 3.2 had that), and keys the cache by class,
+  so a subclass misses on its parent's methods.  With shapes objects of different classes with the
+  same names in the same order share the cache entry, and `instance_variables` keeps each
+  object's order.
+- `remove_instance_variable` (new; there was none): removes the slot and rebuilds the shape of the
+  remaining names from the root, so the order of the rest is kept and objects that set the same
+  names again meet the same shape.  `dup` copies the shape and the slots.
+
+## 3. Measurements
+
+Instruction counts (`perf stat -e instructions:u`, release, dev machine, 3 runs each, min and the
+spread max - min; base c8471b4 = master 863ad83 + docs).  Benches are
+`~/ruby/rubyharness/bench/*.rb`; optcarrot is
+`bin/optcarrot --benchmark -f 180 examples/Lan_Master.nes` in
+`~/ruby/var/ruby-bench/benchmarks/optcarrot` (checksum 59662 in both).
+
+| bench | base | shapes + IC |
+|---|---:|---:|
+| fib | 14,241,365,509 .. +848 | 14,241,368,630 .. +1,067 (+0.00 %) |
+| tak | 28,137,425,142 .. +962 | 28,137,429,248 .. +707 (+0.00 %) |
+| while | 12,416,495,207 .. +419 | 12,416,498,853 .. +934 (+0.00 %) |
+| gcd | 26,722,982,465 .. +842 | 26,722,986,843 .. +214 (+0.00 %) |
+| ivar | 29,141,635,506 .. +547 | 24,149,583,997 .. +149 (−17.13 %) |
+| optcarrot -f 180 | 196,849,944,334 .. +17,892 | 107,314,273,724 .. +4,658 (−45.48 %) |
+
+Profile of optcarrot after (`perf record -e instructions:u`, 1 run): `run_body` 45.9 %,
+`slow_op` 29.0 %, `invoke` 5.8 %, Array builtin 4.3 %, `class_of` 2.7 %; the only ivar function
+left is `try_get_ivar` 0.36 % (the slow path: class-level ivars, `defined?(@x)`, the builtins; which of them was not checked); `get_ivar_miss` 0.00 %,
+`set_ivar_miss` not sampled.  The hits are inside `run_body` and not separated by symbol.
+Time was not measured (no sp4 run).

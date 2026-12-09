@@ -284,10 +284,12 @@
 ## 計測
 
 - [ ] **user 依頼（2026-12-09 夜 JST）** `[P1][L]`: 「とりあえず optcarrot で CRuby に勝ちたいねえ」— sp4 の Optcarrot `-f 180` で CRuby master のインタプリタ（59.5 fps）を超える（current_goals.md の最優先）。出発点 15.5 fps
-  - [ ] `[P1][M]` ivar を shape（または class ごとの index の表）と inline cache にし、`getinstancevariable` / `setinstancevariable` を `run` の速い経路に（lead の profile で `get_ivar` + `set_ivar` が命令数の 25 %）。agent ivar-1
-- [ ] `[P1][M]` `opt_aref` / `opt_aset` / `opt_ltlt` / `opt_and` / `opt_or`（YARV の名前）を足し、Array / Integer の速い経路を持つ（ocprof-1: Array#[] 44.3M・Array#<< 13.6M・Integer#& 8.0M・Integer#| 6.2M・Array#[]= 2.2M 回 / 180 フレーム、命令数の約 13 % に当たる推定）。`opt_*` は「無くても動く」の決まり（CLAUDE.md）
-- [ ] `[P1][L]` Ruby のメソッド呼び出しを軽くする（ocprof-1: 1 呼び出し garuby 423・CRuby 199 命令。`send` は `slow_op` を通る）。todo「fib / tak が 11-26 の版より遅い」と同じ所
-- [ ] `[P2][M]` 1〜3 が CRuby 並みになっても約 590M 命令 / フレームで CRuby（313.6M）の約 1.9 倍（ocprof-1 の推定）。命令の数を減らす（`Lit` 18 %・`Move` 12 %: 即値の operand など）か 1 命令を軽くする（単純な命令 1 つ約 26 命令）
+  - [ ] `[P1][M]` `opt_aref` / `opt_aset` / `opt_ltlt` / `opt_and` / `opt_or`（YARV の名前）を足し、Array / Integer の速い経路を持つ（ocprof-1: Array#[] 44.3M・Array#<< 13.6M・Integer#& 8.0M・Integer#| 6.2M・Array#[]= 2.2M 回 / 180 フレーム、命令数の約 13 % に当たる推定）。`opt_*` は「無くても動く」の決まり（CLAUDE.md）
+  - [ ] `[P1][L]` Ruby のメソッド呼び出しを軽くする（ocprof-1: 1 呼び出し garuby 423・CRuby 199 命令。`send` は `slow_op` を通る）。todo「fib / tak が 11-26 の版より遅い」と同じ所
+  - [ ] `[P2][M]` 1〜3 が CRuby 並みになっても約 590M 命令 / フレームで CRuby（313.6M）の約 1.9 倍（ocprof-1 の推定）。命令の数を減らす（`Lit` 18 %・`Move` 12 %: 即値の operand など）か 1 命令を軽くする（単純な命令 1 つ約 26 命令）
+  - [ ] `[P2][S]` ivar-1（shape と inline cache、docs/ivar.md）の時間を sp4 で測る（命令数は Optcarrot −45 %、時間は開発機の命令数だけ）。
+  - [ ] `[P3][S]` STRESS の `t/hand/const_owner_weak_1120.rb` が timeout の境目（ivar-1 の全体の STRESS で 1 回だけ timeout。単独では基準 c8471b4 45.4 s・ivar-1 43.9 s で出力は同じ、開発機が混んでいた）。速くするか known-hangs-stress.list に入れるかを決める
+  - [ ] `[P3][S]` ivar-1 の残り（docs/ivar.md 2「Not done」）: クラスの ivar（`Kind::Class`）は線形探索のまま・cache は毎回外れる（Optcarrot の profile で `try_get_ivar` 0.36 %、呼び手は未確認）。`freeze` が入ったら set の hit に凍結の検査（CRuby の frozen shape）が要る。名前を作り続けるプログラムで shape の表が際限なく伸びる（CRuby の too complex に当たるものが無い）。
 
 - **Optcarrot が 11-30 の版より約 5 % 遅い** `[P3][M]`（lead 2026-12-01、sp4）: master 1315658 は 15.52 fps（15.45–15.63）、8ae61c8 は 16.30（16.12–16.35）、範囲は重ならない。fib / tak / loop / gcd は変わらない。間のマージは syn-1〜4・frange-1・fix-1〜4 の 9 本。原因は未調査（`~/ruby/src/trials/2026-12-01-garuby-sp4-perf/`）。性能の作業は user 2026-11-30「今は性能よりも互換性拡充」で後回し
 - **ベンチを増やす** `[P3][M]`: fib / tak / loop / gcd の 4 本は全部 Fixnum と呼び出しだけ。

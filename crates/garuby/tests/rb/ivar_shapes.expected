@@ -1,0 +1,38 @@
+["@a@a", "@b@b", "@c@c", [:@a, :@b, :@c]]
+["@a@a", "@b@b", "@c@c", [:@c, :@b, :@a]]
+[nil, "@b@b", nil, [:@b]]
+[nil, nil, nil, []]
+["@a@a", nil, nil, [:@a]]
+[1, [:@a, :@b, :@c]]
+[1, [:@c, :@b, :@a]]
+[1, [:@b, :@a]]
+[1, [:@a]]
+[1, [:@a]]
+"s129"
+30
+21200
+2
+[:@x, :@z]
+nil
+3
+"method"
+[:@x, :@z, :@y]
+22
+3
+NameError
+"instance variable @nope not defined"
+:@nope
+2
+[:@x, :@y, :@z]
+2
+3
+9
+[:@s, :@x, :@y, :@z, :@t]
+[2, 2, 2]
+nil
+nil
+:g
+"instance-variable"
+[:@s, :@x, :@y, :@z, :@t]
+9
+["n250", "n200", "n150", "n100", "n50", "n0"]

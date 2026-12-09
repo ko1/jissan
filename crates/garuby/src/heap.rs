@@ -132,22 +132,22 @@ pub enum Body {
 #[derive(Debug)]
 pub struct Object {
     pub class: ClassId,
+    /// Which instance variable is in which slot of `ivars` (shape.rs).
+    pub shape: crate::shape::ShapeId,
     /// Assigned at allocation, never reused, and unchanged when the object moves: what
     /// `object_id` and identity hashes are made of.
     pub id: u64,
-    /// Instance variables in the order they were first set.
-    pub ivars: Vec<(Sym, Value)>,
+    /// The values of the instance variables, in the order of `shape`.
+    pub ivars: Vec<Value>,
     pub body: Body,
 }
 
 impl Object {
-    pub fn new(class: ClassId, body: Body) -> Self { Object { class, id: 0, ivars: Vec::new(), body } }
+    pub fn new(class: ClassId, body: Body) -> Self { Object { class, shape: crate::shape::ROOT, id: 0, ivars: Vec::new(), body } }
 
     /// Every reference the object holds.
     fn each_value_mut(&mut self, f: &mut impl FnMut(&mut Value)) {
-        for (_, v) in &mut self.ivars {
-            f(v);
-        }
+        self.ivars.iter_mut().for_each(&mut *f);
         match &mut self.body {
             Body::Array(a) => a.iter_mut().for_each(f),
             Body::Range(b, e, _) => {
@@ -225,7 +225,7 @@ fn object_bytes(o: &Object) -> usize {
         Body::MatchData(m) => size_of::<crate::regexp_stub::MatchDataData>() + m.bytes(),
         Body::Plain | Body::Float(_) | Body::Range(..) | Body::Moved(_) | Body::Proc(_) | Body::Fiber(_) | Body::Method(_) | Body::Binding(_) => 0,
     };
-    size_of::<Object>() + o.ivars.capacity() * size_of::<(Sym, Value)>() + payload
+    size_of::<Object>() + o.ivars.capacity() * size_of::<Value>() + payload
 }
 
 impl Heap {

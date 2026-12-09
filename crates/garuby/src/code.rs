@@ -99,8 +99,10 @@ pub enum Op {
     ConcatStrings(u32, u32, u32),
     ToS(u32, u32),
     Intern(u32, u32),
-    GetInstanceVariable(u32, Sym),
-    SetInstanceVariable(Sym, u32),
+    /// (destination, name, index into `Vm::ivcs`)
+    GetInstanceVariable(u32, Sym, u32),
+    /// (name, value, index into `Vm::ivcs`)
+    SetInstanceVariable(Sym, u32, u32),
     GetClassVariable(u32, Sym),
     SetClassVariable(Sym, u32),
     Break(u32),
@@ -289,10 +291,17 @@ pub struct Tables {
     /// (name, body, is a module) of each `define_class`.
     pub first_class_def: u32,
     pub class_defs: Vec<ClassDef>,
+    /// The inline caches of `get/set_instance_variable` are `first_ivc ..`, `nivcs` of them.
+    pub first_ivc: u32,
+    pub nivcs: u32,
 }
 
 impl Tables {
     fn site(&mut self, cache: u32, s: SendSite) { self.sites[(cache - self.first_site) as usize] = Some(s); }
+    fn ivc(&mut self) -> u32 {
+        self.nivcs += 1;
+        self.first_ivc + self.nivcs - 1
+    }
 }
 
 pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
@@ -480,8 +489,8 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
         Insn::ConcatStrings(d, args) => Op::ConcatStrings(d.0, args.start, args.len),
         Insn::ToS(d, v) => Op::ToS(d.0, v.0),
         Insn::Intern(d, v) => Op::Intern(d.0, v.0),
-        Insn::GetInstanceVariable(d, name) => Op::GetInstanceVariable(d.0, name),
-        Insn::SetInstanceVariable(name, v) => Op::SetInstanceVariable(name, v.0),
+        Insn::GetInstanceVariable(d, name) => Op::GetInstanceVariable(d.0, name, tables.ivc()),
+        Insn::SetInstanceVariable(name, v) => Op::SetInstanceVariable(name, v.0, tables.ivc()),
         Insn::GetClassVariable(d, name) => Op::GetClassVariable(d.0, name),
         Insn::SetClassVariable(name, v) => Op::SetClassVariable(name, v.0),
         Insn::Break(v) => Op::Break(v.0),
@@ -540,8 +549,8 @@ impl fmt::Display for Code {
                 Op::ConcatStrings(d, start, len) => write!(f, "v{d} = concat_strings pool[{start}..{}]", start + len)?,
                 Op::ToS(d, v) => write!(f, "v{d} = to_s v{v}")?,
                 Op::Intern(d, v) => write!(f, "v{d} = intern v{v}")?,
-                Op::GetInstanceVariable(d, name) => write!(f, "v{d} = get_instance_variable :{}", name.name())?,
-                Op::SetInstanceVariable(name, v) => write!(f, "set_instance_variable :{}, v{v}", name.name())?,
+                Op::GetInstanceVariable(d, name, _) => write!(f, "v{d} = get_instance_variable :{}", name.name())?,
+                Op::SetInstanceVariable(name, v, _) => write!(f, "set_instance_variable :{}, v{v}", name.name())?,
                 Op::GetClassVariable(d, name) => write!(f, "v{d} = get_class_variable :{}", name.name())?,
                 Op::SetClassVariable(name, v) => write!(f, "set_class_variable :{}, v{v}", name.name())?,
                 Op::Break(v) => write!(f, "break v{v}")?,

@@ -403,6 +403,13 @@ fn kernel(vm: &mut Vm) {
         vm.set_ivar(vm.recv(&a), name, v)?;
         Ok(v)
     });
+    vm.def(kernel, "remove_instance_variable", 1, |vm, a| {
+        let (recv, name) = (vm.recv(&a), vm.name_arg(&a, 0)?);
+        match vm.remove_ivar(recv, name) {
+            Some(v) => Ok(v),
+            None => err_named(ClassId::NAME_ERROR, format!("instance variable {} not defined", name.name()), name, recv),
+        }
+    });
     vm.def(kernel, "freeze", 0, |vm, a| Ok(vm.recv(&a)));
     // There is no frozen state yet (freeze is a no-op): true only for what CRuby always freezes.
     vm.def(kernel, "frozen?", 0, |vm, a| {
@@ -432,7 +439,7 @@ fn kernel(vm: &mut Vm) {
             _ => return err(ClassId::TYPE_ERROR, format!("can't dup {}", vm.class_name(vm.real_class(o.class)))),
         };
         let mut copy = Object::new(vm.real_class(o.class), body);
-        copy.ivars = o.ivars.clone();
+        (copy.shape, copy.ivars) = (o.shape, o.ivars.clone());
         let copy = vm.alloc(copy);
         vm.push_root(copy);
         let r = vm.send(copy, intern("initialize_copy"), &[vm.recv(&a)], a.top());
@@ -1390,7 +1397,7 @@ fn exception(vm: &mut Vm) {
     vm.def(ne, "name", 0, |vm, a| Ok(vm.get_ivar(vm.recv(&a), intern("name"))));
     vm.def(ne, "receiver", 0, |vm, a| {
         let r = vm.recv(&a);
-        if vm.heap.get(r).ivars.iter().any(|(n, _)| *n == intern("receiver")) {
+        if vm.has_ivar(r, intern("receiver")) {
             Ok(vm.get_ivar(r, intern("receiver")))
         } else {
             err(ClassId::ARGUMENT_ERROR, "no receiver is available")
@@ -1410,7 +1417,7 @@ fn set_cause(vm: &mut Vm, e: Value, given: Option<Value>) -> std::result::Result
     let c = match given {
         Some(c) if c != Value::NIL && !is_exc(vm, c) => return Err("exception object expected".into()),
         Some(c) => c,
-        None if vm.errinfo() != Value::NIL && !vm.heap.get(e).ivars.iter().any(|(n, _)| *n == cause_sym()) => vm.errinfo(),
+        None if vm.errinfo() != Value::NIL && !vm.has_ivar(e, cause_sym()) => vm.errinfo(),
         None => return Ok(()),
     };
     // Not itself, and not a cause whose chain leads back to `e` (CRuby copies `e` then).
@@ -1437,7 +1444,7 @@ fn raise_caused(vm: &mut Vm, class: ClassId, msg: &str, top: usize) -> Result {
 
 /// `exc.backtrace`.
 pub(crate) fn exc_backtrace(vm: &mut Vm, exc: Value) -> Value {
-    if vm.heap.get(exc).ivars.iter().any(|(n, _)| *n == backtrace_sym()) {
+    if vm.has_ivar(exc, backtrace_sym()) {
         return vm.get_ivar(exc, backtrace_sym());
     }
     let lines: Vec<String> = match &vm.heap.get(exc).body {
@@ -1464,7 +1471,7 @@ pub(crate) fn exc_backtrace_locations(vm: &mut Vm, exc: Value) -> Value {
     if cached != Value::NIL {
         return cached;
     }
-    if vm.heap.get(exc).ivars.iter().any(|(n, _)| *n == backtrace_sym()) {
+    if vm.has_ivar(exc, backtrace_sym()) {
         return Value::NIL;
     }
     let parts: Vec<(String, u32, String)> = match &vm.heap.get(exc).body {
@@ -1646,7 +1653,7 @@ fn location_string(vm: &Vm, o: Value) -> String {
 }
 
 fn is_location(vm: &Vm, x: Value) -> bool {
-    vm.heap_body(x).is_some() && vm.heap.get(x).ivars.iter().any(|(n, _)| *n == loc_syms()[1])
+    vm.heap_body(x).is_some() && vm.has_ivar(x, loc_syms()[1])
 }
 
 /// `exc.set_backtrace(v)`: nil, a String, an Array of Strings or an Array of Locations (then
@@ -3240,7 +3247,7 @@ pub(crate) fn inspect(vm: &mut Vm, v: Value, top: usize) -> Result {
 fn object_inspect(vm: &mut Vm, v: Value, top: usize) -> Result<String> {
     let class = vm.class_name(vm.real_class(vm.class_of(v))).to_string();
     let names: Vec<Sym> = match v.kind() {
-        Kind::Object(_) => vm.heap.get(v).ivars.iter().map(|(n, _)| *n).collect(),
+        Kind::Object(_) => vm.all_ivar_names(v),
         _ => Vec::new(),
     };
     if names.is_empty() {
