@@ -3291,8 +3291,6 @@ impl<'a> Compiler<'a> {
 /// `$!`: a global variable the compiler sets around `rescue` clauses (`Compiler::with_errinfo`).
 pub fn errinfo_sym() -> Sym { intern("$!") }
 
-/// A call (`n`, of receiver `receiver`) that may call private methods: without a receiver, or
-/// with `self` (prism's IGNORE_VISIBILITY).
 /// The Fixnum of an Integer literal, or None (a Bignum).
 fn pint_fixnum(value: &crate::prism::PInt) -> Option<V> {
     match value.words[..] {
@@ -3304,6 +3302,8 @@ fn pint_fixnum(value: &crate::prism::PInt) -> Option<V> {
     .and_then(|m| V::fixnum(if value.neg { -m } else { m }))
 }
 
+/// A call (`n`, of receiver `receiver`) that may call private methods: without a receiver, or
+/// with `self` (prism's IGNORE_VISIBILITY).
 fn fcall(n: &Node, receiver: Option<&Node>) -> bool { receiver.is_none() || n.flags & pa::CALL_NODE_FLAGS_IGNORE_VISIBILITY != 0 }
 
 /// The arguments end with `...`.
