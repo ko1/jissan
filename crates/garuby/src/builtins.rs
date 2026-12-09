@@ -3027,7 +3027,6 @@ fn minmax_by(vm: &mut Vm, a: Args) -> Result {
     Ok(vm.new_array(pair))
 }
 
-/// The new bytes of `upcase` (0) / `downcase` (1) / `capitalize` (2) / `swapcase` (3) of the receiver.
 /// The titlecase of `c`: only the digraphs (DŽ, LJ, NJ, DZ) and ß differ from the uppercase (no titlecase table in Rust).
 fn title_case(c: char) -> Box<dyn Iterator<Item = char>> {
     let (a, b) = match c {
@@ -3041,6 +3040,7 @@ fn title_case(c: char) -> Box<dyn Iterator<Item = char>> {
     Box::new(std::iter::once(a).chain(b))
 }
 
+/// The new bytes of `upcase` (0) / `downcase` (1) / `capitalize` (2) / `swapcase` (3) of the receiver.
 fn case_conv(vm: &Vm, a: &Args, kind: u8) -> Result<Vec<u8>> {
     let ascii = case_ascii(vm, a, kind == 1)?;
     let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(a)).unwrap()).into_owned();
