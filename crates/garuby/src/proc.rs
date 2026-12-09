@@ -74,12 +74,9 @@ pub fn define(vm: &mut Vm) {
         vm.def(class, name, -1, call);
     }
     vm.def(class, "to_proc", 0, |vm, a| Ok(vm.recv(&a)));
-    vm.def(class, ">>", -1, |vm, a| ext_stub(vm, a, ">>"));
-    vm.def(ClassId::METHOD, ">>", -1, |vm, a| ext_stub(vm, a, ">>"));
-    vm.def(class, "<<", -1, |vm, a| ext_stub(vm, a, "<<"));
-    vm.def(ClassId::METHOD, "<<", -1, |vm, a| ext_stub(vm, a, "<<"));
-    vm.def(class, "curry", -1, |vm, a| ext_stub(vm, a, "curry"));
-    vm.def(ClassId::METHOD, "curry", -1, |vm, a| ext_stub(vm, a, "curry"));
+    for c in [class, ClassId::METHOD] {
+        vm.def_private(c, "method_missing", -1, ext_stub);
+    }
 
     vm.def(class, "lambda?", 0, |vm, a| Ok(Value::bool(vm.proc_data(vm.recv(&a)).unwrap().lambda)));
     vm.def(class, "arity", 0, |vm, a| {
@@ -132,11 +129,17 @@ pub fn define(vm: &mut Vm) {
     });
 }
 
-/// Proc#>> / #<< / #curry (and Method's) load procext.rb, which replaces these stubs.
-fn ext_stub(vm: &mut Vm, a: Args, name: &str) -> Result {
+/// Proc#method_missing / Method#method_missing: the first call of `>>`, `<<` or `curry` (either class) loads
+/// procext.rb, which defines them; the stubs remove themselves and the call is resent.
+fn ext_stub(vm: &mut Vm, a: Args) -> Result {
+    let Kind::Symbol(name) = vm.arg(&a, 0).kind() else { return err(ClassId::ARGUMENT_ERROR, "no method name given") };
     crate::require::load_source(vm, "<internal:procext>", include_bytes!("procext.rb"), a.top())?;
+    for c in [ClassId::PROC, ClassId::METHOD] {
+        vm.methods.remove(&(c, intern("method_missing")));
+        vm.visibility.remove(&(c, intern("method_missing")));
+    }
     // Read after the load (a GC point): the receiver and block stay rooted in the args.
     let recv = vm.recv(&a);
-    let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
-    vm.send_kw(recv, intern(name), &args, a.blk, a.kw, a.top())
+    let args: Vec<Value> = (1..a.argc).map(|i| vm.arg(&a, i)).collect();
+    vm.send_kw(recv, name, &args, a.blk, a.kw, a.top())
 }
