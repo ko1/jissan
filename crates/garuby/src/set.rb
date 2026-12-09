@@ -94,6 +94,7 @@ class Set
 
   def replace(enum)
     __modify
+    raise RuntimeError, "cannot replace set during iteration" if __h.__iterating?
     if enum.is_a?(Set)
       @hash = enum.instance_variable_get(:@hash).dup
     else
@@ -186,7 +187,7 @@ class Set
 
   def add(o)
     __modify
-    __h[o] = true
+    __h.__set_add(o)
     self
   end
   alias << add
@@ -204,14 +205,14 @@ class Set
   def delete_if(&block)
     return enum_for(:delete_if) { size } unless block
     __modify
-    to_a.each { |o| __h.delete(o) if block.call(o) }
+    __h.each_key { |o| __h.delete(o) if block.call(o) }
     self
   end
 
   def keep_if(&block)
     return enum_for(:keep_if) { size } unless block
     __modify
-    to_a.each { |o| __h.delete(o) unless block.call(o) }
+    __h.each_key { |o| __h.delete(o) unless block.call(o) }
     self
   end
 
@@ -233,7 +234,9 @@ class Set
   def collect!(&block)
     return enum_for(:collect!) { size } unless block
     __modify
-    ary = to_a.map(&block)
+    ary = __h.__iter { to_a.map(&block) }
+    __modify
+    raise RuntimeError, "cannot replace set during iteration" if __h.__iterating?
     __h.clear
     ary.each { |o| @hash[o] = true }
     self
@@ -242,9 +245,10 @@ class Set
 
   def merge(*enums)
     __modify
+    raise RuntimeError, "cannot add to set during iteration" if __h.__iterating?
     enums.each do |e|
       if e.is_a?(Set)
-        e.each { |o| __h[o] = true }
+        e.each { |o| __h.__set_add(o) }
       else
         __each_of(e) { |o| add(o) }
       end
@@ -311,6 +315,7 @@ class Set
 
   def reset
     __modify
+    raise RuntimeError, "reset during iteration" if __h.__iterating?
     h = {}
     h.compare_by_identity if compare_by_identity?
     to_a.each { |o| h[o] = true }

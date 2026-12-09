@@ -1,0 +1,65 @@
+add: RuntimeError: can't add a new key into hash during iteration
+update existing: ok {1 => 2}
+after add: ok {1 => 2, 5 => 5}
+delete: ok {}
+delete then add: RuntimeError: can't add a new key into hash during iteration
+break: ok 9
+after break: ok {1 => 1, 2 => 2, 3 => 3}
+raise: ok {1 => 1, 2 => 2, 3 => 3, 4 => 4}
+return: ok 1
+after return: ok 5
+next: ok 6
+nested: RuntimeError: can't add a new key into hash during iteration
+nested2: RuntimeError: can't add a new key into hash during iteration
+after nested: ok 7
+each_key: RuntimeError: can't add a new key into hash during iteration
+each_value: RuntimeError: can't add a new key into hash during iteration
+each_pair: RuntimeError: can't add a new key into hash during iteration
+map: RuntimeError: can't add a new key into hash during iteration
+any?: RuntimeError: can't add a new key into hash during iteration
+count: RuntimeError: can't add a new key into hash during iteration
+find: RuntimeError: can't add a new key into hash during iteration
+store: RuntimeError: can't add a new key into hash during iteration
+merge!: RuntimeError: can't add a new key into hash during iteration
+to_h blk: RuntimeError: can't add a new key into hash during iteration
+delete_if: RuntimeError: can't add a new key into hash during iteration
+delete_if del: ok {2 => 2}
+keep_if: ok {1 => 1, 3 => 3}
+select: ok {1 => 1}
+reject: ok {1 => 1}
+transform_values: ok 9
+transform_keys: RuntimeError: can't add a new key into hash during iteration
+other hash: ok {a: 1, b: 1}
+rehash: RuntimeError: rehash during iteration
+rehash after: ok [nil, 1]
+cbi: RuntimeError: compare_by_identity during iteration
+clear: ok {}
+clear then add: RuntimeError: can't add a new key into hash during iteration
+dup in each: ok {1 => 1}
+final: ok 10
+set add: RuntimeError: can't add a new item into set during iteration
+set add?: RuntimeError: can't add a new item into set during iteration
+set existing: ok Set[1]
+set delete: ok Set[]
+set break: ok Set[1, 2, 3]
+set raise: ok Set[1, 2, 3, 4]
+set merge: RuntimeError: cannot add to set during iteration
+set merge existing: RuntimeError: cannot add to set during iteration
+set select!: RuntimeError: can't add a new item into set during iteration
+set delete_if: ok Set[1, 3]
+set cbi: RuntimeError: compare_by_identity during iteration
+set final: ok Set[1, 3]
+[:b, 2]
+[:a, 1]
+[:c, 3]
+[:a, 1]
+[:c, 3]
+[[:c, 3], [:b, 2], [:a, 1]]
+[[:a, 1], [:b, 2]]
+[[:c, 3], [:b, 2]]
+[[:a, 1], [:b, 2], [:c, 3]]
+3
+[[:b, 2], [:c, 3]]
+[1, 3]
+min_by add: RuntimeError: can't add a new key into hash during iteration
+sort_by add: RuntimeError: can't add a new key into hash during iteration

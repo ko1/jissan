@@ -23,10 +23,20 @@ pub struct RHash {
     pub default_proc: Value,
     /// `compare_by_identity`: keys are the same object, not `eql?`.
     pub identity: bool,
+    /// How many iterations (`each` and the like) run over it (CRuby's iter_lev): a new key is then an error.
+    iter_lev: IterLev,
+}
+
+/// A copy of a Hash is not being iterated.
+#[derive(Debug, Default)]
+struct IterLev(u32);
+
+impl Clone for IterLev {
+    fn clone(&self) -> Self { IterLev(0) }
 }
 
 impl Default for RHash {
-    fn default() -> Self { RHash { entries: Vec::new(), index: HashMap::new(), live: 0, default: Value::NIL, default_proc: Value::NIL, identity: false } }
+    fn default() -> Self { RHash { entries: Vec::new(), index: HashMap::new(), live: 0, default: Value::NIL, default_proc: Value::NIL, identity: false, iter_lev: IterLev(0) } }
 }
 
 impl RHash {
@@ -35,6 +45,7 @@ impl RHash {
 
     pub fn len(&self) -> usize { self.live }
     pub fn is_empty(&self) -> bool { self.live == 0 }
+    pub fn iterating(&self) -> bool { self.iter_lev.0 > 0 }
 
     /// The live entries, in order.
     pub fn pairs(&self) -> impl Iterator<Item = (Value, Value)> + '_ { self.entries.iter().filter(|e| e.0 != Value::UNDEF).map(|e| (e.0, e.1)) }
@@ -80,6 +91,10 @@ impl RHash {
         self.live = 0;
     }
 }
+
+#[cold]
+#[inline(never)]
+fn adding_while_iterating(set: bool) -> Result<()> { err(ClassId::RUNTIME_ERROR, if set { "can't add a new item into set during iteration" } else { "can't add a new key into hash during iteration" }) }
 
 fn mix(mut x: u64) -> u64 {
     // splitmix64
@@ -254,7 +269,11 @@ impl Vm<'_> {
     }
 
     /// `h[k] = v`; a String key is copied (as CRuby does, without freezing it).
-    pub(crate) fn hash_set(&mut self, h: Value, k: Value, v: Value, top: usize) -> Result<()> {
+    pub(crate) fn hash_set(&mut self, h: Value, k: Value, v: Value, top: usize) -> Result<()> { self.hash_set_as::<true, false>(h, k, v, top) }
+
+    /// `COPY`: a String key is copied; `SET`: Set's message for a new key during iteration.
+    /// Const parameters: plain arguments cost `Hash#[]=` about 10 instructions (not inlined).
+    pub(crate) fn hash_set_as<const COPY: bool, const SET: bool>(&mut self, h: Value, k: Value, v: Value, top: usize) -> Result<()> {
         let (rh, rk, rv) = (self.push_root(h), self.push_root(k), self.push_root(v));
         let result = (|| {
             if let Some(i) = self.hash_find_rooted(rh, rk, top)? {
@@ -265,7 +284,7 @@ impl Vm<'_> {
             let identity = self.hash(self.root(rh)).unwrap().identity;
             let kh = if identity { self.identity_hash(self.root(rk)) } else { self.key_hash(self.root(rk), top)? };
             let key = match self.string_bytes(self.root(rk)) {
-                Some(b) if !identity => {
+                Some(b) if COPY && !identity => {
                     let b = b.to_vec();
                     self.new_string(b)
                 }
@@ -273,6 +292,10 @@ impl Vm<'_> {
             };
             let v = self.root(rv);
             let h = self.hash_mut(self.root(rh));
+            // Checked here, not before the hashing: no second lookup of the Hash on this path.
+            if h.iterating() {
+                return adding_while_iterating(SET);
+            }
             let before = h.bytes();
             h.insert(key, v, kh);
             let grown = h.bytes().saturating_sub(before);
@@ -513,7 +536,9 @@ pub fn define(vm: &mut Vm) {
         // The Hash being built is a root; the receiver is read again after each yield.
         let h = vm.new_hash();
         let rh = vm.push_root(h);
+        vm.hash_mut(vm.recv(&a)).iter_lev.0 += 1;
         let r = to_h_block(vm, &a, rh);
+        vm.hash_mut(vm.recv(&a)).iter_lev.0 -= 1;
         let h = vm.root(rh);
         vm.ec.roots.truncate(rh);
         r.map(|()| h)
@@ -549,12 +574,20 @@ pub fn define(vm: &mut Vm) {
         vm.hash_mut(vm.recv(&a)).clear();
         Ok(vm.recv(&a))
     });
-    // Iteration: entry by entry, the Hash read again after each `yield`.
+    // Iteration: entry by entry, the Hash read again after each `yield`.  Every exit (break,
+    // throw, an exception) comes back here as an Err, so the level always goes down again.
     fn each(vm: &mut Vm, a: &Args, what: u8) -> Result {
         if a.blk == NO_BLOCK {
             let name = ["each", "each_key", "each_value"][what as usize];
             return crate::builtins::enumerator(vm, a, name, Value::symbol(intern("size")));
         }
+        vm.hash_mut(vm.recv(a)).iter_lev.0 += 1;
+        let r = each_entries(vm, a, what);
+        vm.hash_mut(vm.recv(a)).iter_lev.0 -= 1;
+        r
+    }
+    #[inline(always)]
+    fn each_entries(vm: &mut Vm, a: &Args, what: u8) -> Result {
         let mut i = 0;
         loop {
             let h = vm.hash(vm.recv(a)).unwrap();
@@ -579,6 +612,39 @@ pub fn define(vm: &mut Vm) {
     vm.def(class, "each_pair", 0, |vm, a| each(vm, &a, 0));
     vm.def(class, "each_key", 0, |vm, a| each(vm, &a, 1));
     vm.def(class, "each_value", 0, |vm, a| each(vm, &a, 2));
+    vm.def(class, "rehash", 0, |vm, a| {
+        if vm.hash(vm.recv(&a)).unwrap().iterating() {
+            return err(ClassId::RUNTIME_ERROR, "rehash during iteration");
+        }
+        // The entries in a rooted Array while `hash` / `eql?` may run; the keys are kept, not copied.
+        let flat: Vec<Value> = vm.hash(vm.recv(&a)).unwrap().pairs().flat_map(|(k, v)| [k, v]).collect();
+        let n = flat.len();
+        let list = vm.new_array(flat);
+        let r = vm.push_root(list);
+        vm.hash_mut(vm.recv(&a)).clear();
+        let result = (|| {
+            for i in (0..n).step_by(2) {
+                let (k, v) = { let l = vm.array(vm.root(r)).unwrap(); (l[i], l[i + 1]) };
+                vm.hash_set_as::<false, false>(vm.recv(&a), k, v, a.top())?;
+            }
+            Ok(vm.recv(&a))
+        })();
+        vm.pop_root();
+        result
+    });
+    vm.def(class, "__iterating?", 0, |vm, a| Ok(Value::bool(vm.hash(vm.recv(&a)).unwrap().iterating())));
+    // `__iter { }`: the block runs as if inside `each` (for methods that iterate a snapshot, prelude.rb / set.rb).
+    vm.def(class, "__iter", 0, |vm, a| {
+        vm.hash_mut(vm.recv(&a)).iter_lev.0 += 1;
+        let r = vm.yield_block(&a, &[]);
+        vm.hash_mut(vm.recv(&a)).iter_lev.0 -= 1;
+        r
+    });
+    // Set#add (set.rb), with CRuby's message for a Set.
+    vm.def(class, "__set_add", 1, |vm, a| {
+        vm.hash_set_as::<true, true>(vm.recv(&a), vm.arg(&a, 0), Value::TRUE, a.top())?;
+        Ok(Value::NIL)
+    });
     let inspect: Builtin = |vm, a| {
         if rec_enter(vm, Rec::Inspect, vm.recv(&a), Value::NIL) {
             return Ok(vm.new_string(b"{...}".to_vec()));
@@ -668,6 +734,13 @@ pub fn define(vm: &mut Vm) {
     // Optcarrot needs these (docs/optcarrot.md 4).
     vm.def(class, "compare_by_identity", 0, |vm, a| {
         let h = vm.recv(&a);
+        let rh = vm.hash(h).unwrap();
+        if rh.identity {
+            return Ok(h);
+        }
+        if rh.iterating() {
+            return err(ClassId::RUNTIME_ERROR, "compare_by_identity during iteration");
+        }
         let hashes: Vec<u64> = vm.hash(h).unwrap().entries.iter().map(|e| if e.0 == Value::UNDEF { 0 } else { vm.identity_hash(e.0) }).collect();
         let rh = vm.hash_mut(h);
         rh.identity = true;

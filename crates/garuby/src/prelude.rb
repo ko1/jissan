@@ -89,6 +89,9 @@ module Enumerable
 
   def filter(&b) = b ? select(&b) : __enum(:filter, :size)
 
+  # Enumerable's select (an Array) even where Hash#select returns a Hash.
+  alias find_all select
+
   def grep(pat, &b) = (r = select { |x| pat === x }; b ? r.map(&b) : r)
 
   def grep_v(pat, &b) = (r = reject { |x| pat === x }; b ? r.map(&b) : r)
@@ -520,7 +523,8 @@ class Hash
   def select
     return __enum(:select, :size) unless block_given?
     h = {}
-    each { |k, v| h[k] = v if yield(k, v) }
+    # Over a copy, as CRuby: the block may add keys to self.
+    dup.each { |k, v| h[k] = v if yield(k, v) }
     h
   end
 
@@ -529,26 +533,26 @@ class Hash
   def reject
     return __enum(:reject, :size) unless block_given?
     h = {}
-    each { |k, v| h[k] = v unless yield(k, v) }
+    dup.each { |k, v| h[k] = v unless yield(k, v) }
     h
   end
 
   def delete_if
     return __enum(:delete_if, :size) unless block_given?
-    keys.each { |k| delete(k) if yield(k, self[k]) }
+    each { |k, v| delete(k) if yield(k, v) }
     self
   end
 
   def keep_if
     return __enum(:keep_if, :size) unless block_given?
-    keys.each { |k| delete(k) unless yield(k, self[k]) }
+    each { |k, v| delete(k) unless yield(k, v) }
     self
   end
 
   def transform_values
     return __enum(:transform_values, :size) unless block_given?
     h = {}
-    each { |k, v| h[k] = yield(v) }
+    dup.each { |k, v| h[k] = yield(v) }
     h
   end
 
@@ -612,21 +616,6 @@ class Hash
     acc = init
     each { |k, v| acc += yield(k, v) }
     acc
-  end
-
-  def sort_by
-    return __enum(:sort_by, :size) unless block_given?
-    to_a.sort_by { |pair| yield(pair[0], pair[1]) }
-  end
-
-  def min_by(n = nil)
-    return __enum(:min_by, :size, *n) unless block_given?
-    to_a.min_by(n) { |pair| yield(pair[0], pair[1]) }
-  end
-
-  def max_by(n = nil)
-    return __enum(:max_by, :size, *n) unless block_given?
-    to_a.max_by(n) { |pair| yield(pair[0], pair[1]) }
   end
 
   def find(ifnone = nil)
