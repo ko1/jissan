@@ -56,6 +56,7 @@ class Struct
     end
     if ki || (ki.nil? && args.empty? && !kw.empty?)
       raise ArgumentError, "wrong number of arguments (given #{args.size + (kw.empty? ? 0 : 1)}, expected 0)" unless args.empty?
+      kw = kw.to_h { |k, v| [k.is_a?(Integer) && k >= 0 && k < ms.size ? ms[k] : k, v] } if kw.keys.any?(Integer)
       bad = kw.keys - ms
       raise ArgumentError, "unknown keywords: #{bad.join(', ')}" unless bad.empty?
       ms.each { |m| instance_variable_set("@#{m}", kw[m]) }

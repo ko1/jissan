@@ -3028,6 +3028,19 @@ fn minmax_by(vm: &mut Vm, a: Args) -> Result {
 }
 
 /// The new bytes of `upcase` (0) / `downcase` (1) / `capitalize` (2) / `swapcase` (3) of the receiver.
+/// The titlecase of `c`: only the digraphs (DŽ, LJ, NJ, DZ) and ß differ from the uppercase (no titlecase table in Rust).
+fn title_case(c: char) -> Box<dyn Iterator<Item = char>> {
+    let (a, b) = match c {
+        '\u{1C4}'..='\u{1C6}' => ('\u{1C5}', None),
+        '\u{1C7}'..='\u{1C9}' => ('\u{1C8}', None),
+        '\u{1CA}'..='\u{1CC}' => ('\u{1CB}', None),
+        '\u{1F1}'..='\u{1F3}' => ('\u{1F2}', None),
+        'ß' => ('S', Some('s')),
+        _ => return Box::new(c.to_uppercase()),
+    };
+    Box::new(std::iter::once(a).chain(b))
+}
+
 fn case_conv(vm: &Vm, a: &Args, kind: u8) -> Result<Vec<u8>> {
     let ascii = case_ascii(vm, a, kind == 1)?;
     let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(a)).unwrap()).into_owned();
@@ -3047,7 +3060,7 @@ fn case_conv(vm: &Vm, a: &Args, kind: u8) -> Result<Vec<u8>> {
             1 => s.to_lowercase(),
             2 => {
                 let mut c = s.chars();
-                c.next().map_or(String::new(), |f| f.to_uppercase().chain(c.flat_map(char::to_lowercase)).collect())
+                c.next().map_or(String::new(), |f| title_case(f).chain(c.flat_map(char::to_lowercase)).collect())
             }
             _ => s.chars().flat_map(|c| if c.is_lowercase() { c.to_uppercase().collect::<Vec<_>>() } else { c.to_lowercase().collect() }).collect(),
         }
