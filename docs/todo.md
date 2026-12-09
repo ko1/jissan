@@ -296,3 +296,5 @@
 - [ ] **新しく timeout する 3 本**（2026-12-06 全体の関門、master ea9728f）`[P2][S]`: 12-01 の binary でも同じなので今日の後退ではない（gate-1）。
   - `hand/cov_itmut342_1201.rb`・`hand/fix24_clamp_set_1201.rb`（fix-5 が原因を特定）: 反復中の Hash / Set への新しいキーの追加が止まらない。`h = {1=>1}; h.each { |k,v| h[k+10] = 1 }` が終わらずメモリが増える（2G の cap で rc=143）。CRuby は `RuntimeError: can't add a new key into hash during iteration`。Hash に反復の深さ（iter_lev）が無い。直すには Hash の each 系すべてに深さの出し入れ（break・例外でも戻す）と挿入側の検査が要る `[M]`（節約モードの間は待つ）。
   - STRESS では `cov_lazy59_1129`・`cov_lz278_1130` も timeout したが、単独では 34 秒・47 秒で通る（負荷 28 のときの遅さ）。
+
+- [ ] `[P2][S]` fix-9 の残り: (1) `Kernel#frozen?` は仮（frozen の状態が無く、`freeze` した String / Array / Hash も false）。本物は frozen の状態が VM に要る（run / 呼び出しの経路に触る）。(2) `String#succ` は ASCII だけ（UTF-8 の文字・Unicode の繰り上がりは未対応）、Range の String は両端が String のときだけ（`Range#step` / `%`・`cover?` 以外の Rust 側の Range のメソッドで String の Range を `succ` で歩くものは `first` / `count` / `sum` / `reverse_each` 以外は未確認）。(3) `String#scan` の引数の `to_str` 変換は無い。(4) `ENV.keys.all?(&:frozen?)`（env_fixes_1017）は `frozen?` が入って進むが、ENV の値の String が frozen かは (1) 待ち。

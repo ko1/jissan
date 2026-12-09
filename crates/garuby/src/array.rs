@@ -1225,6 +1225,37 @@ fn nbest(vm: &mut Vm, a: &Args, src: Src, n: i64, dir: i32, by: bool) -> Result 
     Ok(vm.new_array(out))
 }
 
+/// The pieces of a Range of Strings (both ends Strings), or None for any other Range.
+fn string_range(vm: &Vm, b: Value, e: Value, excl: bool) -> Result<Option<Vec<Vec<u8>>>> {
+    match (vm.string_bytes(b), vm.string_bytes(e)) {
+        (Some(x), Some(y)) => crate::strings::str_upto(x, y, excl).map(Some),
+        _ => Ok(None),
+    }
+}
+
+/// For a Range of Strings: the same method sent to the Array of its elements (None for any other Range).
+fn via_array(vm: &mut Vm, a: &Args, name: &str) -> Result<Option<Value>> {
+    let (b, e, excl) = range_parts(vm, vm.recv(a));
+    let Some(pieces) = string_range(vm, b, e, excl)? else { return Ok(None) };
+    let arr = strings_array(vm, pieces);
+    let r = vm.push_root(arr);
+    let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(a, i)).collect();
+    let res = vm.send_kw(vm.root(r), intern(name), &args, a.blk, a.kw, a.top());
+    vm.pop_root();
+    res.map(Some)
+}
+
+/// An Array of new Strings (each allocated while the Array is rooted).
+fn strings_array(vm: &mut Vm, pieces: Vec<Vec<u8>>) -> Value {
+    let out = vm.new_array(Vec::new());
+    let r = vm.push_root(out);
+    for p in pieces {
+        let x = vm.new_string(p);
+        vm.with_array(vm.root(r), |o| o.push(x));
+    }
+    vm.pop_root()
+}
+
 /// Range#min / #max: endless and beginless ranges raise as CRuby's do; a block or n iterates the Integers.
 fn range_minmax(vm: &mut Vm, a: &Args, is_max: bool) -> Result {
     let (b, e, excl) = range_parts(vm, vm.recv(a));
@@ -1253,6 +1284,16 @@ fn range_minmax(vm: &mut Vm, a: &Args, is_max: bool) -> Result {
         }
         has_blk
     };
+    if !has_blk && a.argc > 0 && let Some(pieces) = string_range(vm, b, e, excl)? {
+        let n = int(vm, vm.arg(a, 0))?;
+        if n < 0 {
+            return err(ClassId::ARGUMENT_ERROR, "negative array size (or size too big)");
+        }
+        let mut v = pieces;
+        if is_max { v.reverse(); }
+        v.truncate(n as usize);
+        return Ok(strings_array(vm, v));
+    }
     if !generic && is_max && a.argc > 0 {
         // max(n) is the first n of #reverse_each (no block)
         let n = int(vm, vm.arg(a, 0))?;
@@ -1349,6 +1390,9 @@ fn range(vm: &mut Vm) {
         Ok(vm.alloc(Object::new(ClassId::RANGE, Body::Range(b, e, excl))))
     });
     let first: Builtin = |vm, a| {
+        if let Some(r) = via_array(vm, &a, "first")? {
+            return Ok(r);
+        }
         if range_parts(vm, vm.recv(&a)).0 == Value::NIL {
             return err(ClassId::RANGE_ERROR, "cannot get the first element of beginless range");
         }
@@ -1411,6 +1455,13 @@ fn range(vm: &mut Vm) {
     vm.def(class, "each", 0, |vm, a| {
         if a.blk == NO_BLOCK { return sized_enumerator(vm, &a, "each"); }
         let (b, e, excl) = range_parts(vm, vm.recv(&a));
+        if let Some(pieces) = string_range(vm, b, e, excl)? {
+            for p in pieces {
+                let x = vm.new_string(p);
+                vm.yield_block(&a, &[x])?;
+            }
+            return Ok(vm.recv(&a));
+        }
         let hi = vm.range_hi(e, excl).filter(|_| b.is_fixnum());
         let Some(hi) = hi else {
             return err(ClassId::TYPE_ERROR, format!("can't iterate from {}", class_label(vm, b)));
@@ -1427,6 +1478,9 @@ fn range(vm: &mut Vm) {
     });
     vm.def(class, "reverse_each", 0, |vm, a| {
         if a.blk == NO_BLOCK { return sized_enumerator(vm, &a, "reverse_each"); }
+        if let Some(r) = via_array(vm, &a, "reverse_each")? {
+            return Ok(r);
+        }
         let (b, e, excl) = range_parts(vm, vm.recv(&a));
         if e == Value::NIL {
             return err(ClassId::TYPE_ERROR, "can't iterate from NilClass");
@@ -1506,6 +1560,10 @@ fn range(vm: &mut Vm) {
         if b == Value::NIL {
             return err(ClassId::TYPE_ERROR, "can't iterate from NilClass");
         }
+        let (b, e, excl) = range_parts(vm, vm.recv(&a));
+        if let Some(pieces) = string_range(vm, b, e, excl)? {
+            return Ok(strings_array(vm, pieces));
+        }
         let all = vm.range_to_a(vm.recv(&a))?;
         Ok(vm.new_array(all))
     };
@@ -1540,6 +1598,9 @@ fn range(vm: &mut Vm) {
         Ok(vm.new_array(if max_first { vec![y, x] } else { vec![x, y] }))
     });
     vm.def(class, "count", -1, |vm, a| {
+        if let Some(r) = via_array(vm, &a, "count")? {
+            return Ok(r);
+        }
         if a.argc == 0 && a.blk == NO_BLOCK {
             let (b, e, excl) = range_parts(vm, vm.recv(&a));
             if b.is_fixnum() && e.is_fixnum() {
@@ -1602,6 +1663,9 @@ fn range(vm: &mut Vm) {
         Ok(Value::bool(p.2 == q.2 && eql(vm, p.0, q.0) && eql(vm, p.1, q.1)))
     });
     vm.def(class, "sum", -1, |vm, a| {
+        if let Some(r) = via_array(vm, &a, "sum")? {
+            return Ok(r);
+        }
         let (b, e, excl) = range_parts(vm, vm.recv(&a));
         if b == Value::NIL {
             return err(ClassId::TYPE_ERROR, "can't iterate from NilClass");

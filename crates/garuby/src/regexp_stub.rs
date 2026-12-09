@@ -1595,10 +1595,79 @@ fn sub_gsub(vm: &mut Vm, a: &Args, global: bool, bang: bool) -> Result {
     Ok(vm.new_string(out))
 }
 
+/// `String#scan`: the matches (or, with groups, arrays of the groups); with a block, yields each and returns self.
+fn scan(vm: &mut Vm, a: &Args) -> Result {
+    let pat = vm.arg(a, 0);
+    let prog = match regexp_of(vm, pat) {
+        Some((p, _)) => p,
+        None => match vm.string_bytes(pat) {
+            Some(b) => literal_prog(&b.to_vec())?,
+            None => return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Regexp)", crate::builtins::operand_name(vm, pat))),
+        },
+    };
+    let s = vm.string_bytes(vm.recv(a)).unwrap().to_vec();
+    let has_block = a.blk != crate::vm::NO_BLOCK;
+    let out = vm.new_array(Vec::new());
+    let ro = vm.push_root(out);
+    let mut pos = 0;
+    let mut last = None;
+    while pos <= s.len() {
+        let found = match prog.search_checked(&s, pos) {
+            Ok(f) => f,
+            Err(e) => {
+                vm.pop_root();
+                return Err(e);
+            }
+        };
+        let Some(caps) = found else { break };
+        let (b, e) = caps[0].unwrap();
+        let item = if caps.len() == 1 {
+            vm.new_string(s[b..e].to_vec())
+        } else {
+            let arr = vm.new_array(Vec::new());
+            let ra = vm.push_root(arr);
+            for c in &caps[1..] {
+                let x = match c { Some((x, y)) => vm.new_string(s[*x..*y].to_vec()), None => Value::NIL };
+                vm.with_array(vm.root(ra), |o| o.push(x));
+            }
+            vm.pop_root()
+        };
+        pos = if e == b {
+            // An empty match consumes one character of the input.
+            e + match s.get(e) { Some(0xc0..=0xdf) => 2, Some(0xe0..=0xef) => 3, Some(0xf0..=0xf7) => 4, _ => 1 }.min(s.len() - e).max(1)
+        } else { e };
+        if has_block {
+            let ri = vm.push_root(item);
+            let md = vm.alloc(Object::new(ClassId::MATCH_DATA, Body::MatchData(Box::new(MatchDataData { string: s.clone(), caps: caps.clone(), names: prog.clone() }))));
+            vm.ec.last_match = md;
+            let y = vm.yield_block(a, &[vm.root(ri)]);
+            vm.pop_root();
+            if y.is_err() {
+                vm.pop_root();
+                return y;
+            }
+        } else {
+            vm.with_array(vm.root(ro), |o| o.push(item));
+        }
+        last = Some(caps);
+    }
+    match last {
+        Some(caps) => {
+            let md = vm.alloc(Object::new(ClassId::MATCH_DATA, Body::MatchData(Box::new(MatchDataData { string: s, caps, names: prog }))));
+            vm.ec.last_match = md;
+        }
+        None => vm.ec.last_match = Value::NIL,
+    }
+    // Re-read: a collection may have moved the Array.
+    let out = vm.pop_root();
+    Ok(if has_block { vm.recv(a) } else { out })
+}
+
 pub fn define_sub(vm: &mut Vm) {
     let string = ClassId::STRING;
     vm.def(string, "sub", -1, |vm, a| sub_gsub(vm, &a, false, false));
     vm.def(string, "gsub", -1, |vm, a| sub_gsub(vm, &a, true, false));
+    vm.def(string, "scan", 1, |vm, a| scan(vm, &a));
     vm.def(string, "sub!", -1, |vm, a| sub_gsub(vm, &a, false, true));
     vm.def(string, "gsub!", -1, |vm, a| sub_gsub(vm, &a, true, true));
 }
