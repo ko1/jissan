@@ -102,6 +102,22 @@ pub fn define(vm: &mut Vm) {
     });
     for class in [ClassId::METHOD, ClassId::UNBOUND_METHOD] {
         vm.def(class, "name", 0, |vm, a| Ok(Value::symbol(data(vm, &a).mid)));
+        // [file, line] of a `def`; nil for a builtin (as in CRuby).
+        vm.def(class, "source_location", 0, |vm, a| {
+            let Method::Func(id, ..) = data(vm, &a).entry else { return Ok(Value::NIL) };
+            let Some(&(_, line)) = vm.sigs.get(&id.0) else { return Ok(Value::NIL) };
+            if line == 0 {
+                return Ok(Value::NIL);
+            }
+            let path = vm.files[vm.infos[id.0 as usize].file as usize].clone();
+            let s = vm.new_string(path.into_bytes());
+            let r = vm.push_root(s);
+            let arr = vm.new_array(vec![Value::NIL, Value::fixnum(line as i64).unwrap()]);
+            let s = vm.root(r);
+            vm.array_mut(arr)[0] = s;
+            vm.pop_root();
+            Ok(arr)
+        });
         vm.def(class, "owner", 0, |vm, a| Ok(Value::class(data(vm, &a).owner)));
         vm.def(class, "arity", 0, |vm, a| Ok(Value::fixnum(entry_arity(vm, data(vm, &a).entry)).unwrap()));
         vm.def(class, "parameters", 0, |vm, a| {
