@@ -339,12 +339,15 @@ pub struct Class {
 pub type Cref = u32;
 
 /// The classes whose basic operators `Vm::redefined` follows, by bit (YARV's
-/// `*_REDEFINED_OP_FLAG`; String, Array, Hash and Symbol for the `opt_*` ops to come).
+/// `*_REDEFINED_OP_FLAG`; String, Hash and Symbol for the `opt_*` ops to come).
 const BOP_CLASSES: [ClassId; 9] = [ClassId::INTEGER, ClassId::FLOAT, ClassId::STRING, ClassId::ARRAY, ClassId::HASH, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS];
 const INTEGER_FLAG: u16 = 1;
-/// The operators of `Vm::redefined`: those of `BinaryOp` (by `as usize`), then `!`.
+const ARRAY_FLAG: u16 = 1 << 3;
+/// The operators of `Vm::redefined`, by the number of their name (insn.rs): those of `BinaryOp`
+/// (by `as usize`), then `!` and `[]=`.
 const BOP_NOT: usize = BinaryOp::ALL.len();
-const NBOPS: usize = BOP_NOT + 1;
+const BOP_ASET: usize = BOP_NOT + 1;
+const NBOPS: usize = BOP_ASET + 1;
 
 /// The bit of `c` in `Vm::redefined` (0 for a class it does not follow).
 fn bop_flag(c: ClassId) -> u16 { BOP_CLASSES.iter().position(|&k| k == c).map_or(0, |i| 1 << i) }
@@ -1829,7 +1832,7 @@ impl<'p> Vm<'p> {
 
     /// Recomputes the bits `classes` of `redefined[i]`.
     fn recompute_redefined(&mut self, i: usize, classes: u16) {
-        let mid = |i: usize| BinaryOp::ALL.get(i).map_or(NOT, |op| op.sym());
+        let mid = |i: usize| Sym(i as u32);
         let builtin = |vm: &Self, c: ClassId, mid: Sym| matches!(vm.lookup_entry(c, mid), Some((Method::Builtin(_, _, _, m), Visibility::Public, _)) if m == mid);
         for (j, &c) in BOP_CLASSES.iter().enumerate() {
             let bit = 1 << j;
@@ -2985,6 +2988,20 @@ impl<'p> Vm<'p> {
                 Op::OptGe(d, a, b, _) => binop!(Ge, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_ge()))),
                 Op::OptEq(d, a, b, _) => binop!(Eq, d, a, b, |x, y| Some(Value::bool(x == y))),
                 Op::OptNeq(d, a, b, _) => binop!(Neq, d, a, b, |x, y| Some(Value::bool(x != y))),
+                Op::OptAnd(d, a, b, _) => binop!(And, d, a, b, |x, y| Some(x.fix_and(y))),
+                Op::OptOr(d, a, b, _) => binop!(Or, d, a, b, |x, y| Some(x.fix_or(y))),
+                Op::OptAref(d, a, b, _) => {
+                    let (x, i) = (reg!(a), reg!(b));
+                    if i.is_fixnum() && x.is_object() && self.redefined[BinaryOp::Aref as usize] & ARRAY_FLAG == 0 {
+                        let o = self.heap.get(x);
+                        if o.class == ClassId::ARRAY && let Body::Array(v) = &o.body {
+                            let i = i.as_fixnum();
+                            let i = if i < 0 { i.wrapping_add(v.len() as i64) } else { i };
+                            reg!(d) = v.get(i as usize).copied().unwrap_or(Value::NIL);
+                            continue;
+                        }
+                    }
+                }
                 Op::GetLocal(d, e, p) => {
                     let e = self.env_at(reg!(e), p >> 24);
                     reg!(d) = self.env_vars(e)[(p & 0xff_ffff) as usize];
@@ -3162,7 +3179,7 @@ impl<'p> Vm<'p> {
             };
         }
         let (d, v) = match op {
-            Op::OptPlus(..) | Op::OptMinus(..) | Op::OptMult(..) | Op::OptDiv(..) | Op::OptMod(..) | Op::OptLt(..) | Op::OptLe(..) | Op::OptGt(..) | Op::OptGe(..) | Op::OptEq(..) | Op::OptNeq(..) | Op::OptNot(..) | Op::OptBlockGiven(..) => return self.opt_send(op, base, top),
+            Op::OptPlus(..) | Op::OptMinus(..) | Op::OptMult(..) | Op::OptDiv(..) | Op::OptMod(..) | Op::OptLt(..) | Op::OptLe(..) | Op::OptGt(..) | Op::OptGe(..) | Op::OptEq(..) | Op::OptNeq(..) | Op::OptAref(..) | Op::OptLtlt(..) | Op::OptAnd(..) | Op::OptOr(..) | Op::OptAset(..) | Op::OptNot(..) | Op::OptBlockGiven(..) => return self.opt_send(op, base, top),
             Op::Send(d, recv, site) => {
                 let r = reg!(recv);
                 let class = self.class_of(r);
@@ -3483,17 +3500,47 @@ impl<'p> Vm<'p> {
     /// An `opt_*` op whose fast path did not apply: its send, as `Op::Send`'s, the receiver and
     /// the argument (if any) in its registers.  `opt_not` does it here if the method is the
     /// builtin `!`.  Not inlined, and given the op whole: `slow_op` keeps its registers for
-    /// `Op::Send`.
+    /// `Op::Send`.  `opt_aset`'s send returns into the scratch register.
     #[inline(never)]
     fn opt_send(&mut self, op: Op, base: usize, top: usize) -> Result<bool> {
         let (d, recv, arg, site) = match op {
             Op::OptPlus(d, a, b, s) | Op::OptMinus(d, a, b, s) | Op::OptMult(d, a, b, s) | Op::OptDiv(d, a, b, s) | Op::OptMod(d, a, b, s) => (d, a, Some(b), s.get()),
             Op::OptLt(d, a, b, s) | Op::OptLe(d, a, b, s) | Op::OptGt(d, a, b, s) | Op::OptGe(d, a, b, s) | Op::OptEq(d, a, b, s) | Op::OptNeq(d, a, b, s) => (d, a, Some(b), s.get()),
+            Op::OptAref(d, a, b, s) | Op::OptLtlt(d, a, b, s) | Op::OptAnd(d, a, b, s) | Op::OptOr(d, a, b, s) => (d, a, Some(b), s.get()),
             Op::OptNot(d, a, site) | Op::OptBlockGiven(d, a, site) => (d, a, None, site),
+            Op::OptAset(a, i, v, s) => {
+                let (r, x, y) = (self.ec.regs[base + a as usize], self.ec.regs[base + i as usize], self.ec.regs[base + v as usize]);
+                if x.is_fixnum() && r.is_object() && self.redefined[BOP_ASET] & ARRAY_FLAG == 0 {
+                    let o = self.heap.get_mut(r);
+                    if o.class == ClassId::ARRAY && let Body::Array(elems) = &mut o.body {
+                        let x = x.as_fixnum();
+                        let x = if x < 0 { x.wrapping_add(elems.len() as i64) } else { x };
+                        // Past the end (filling with nil) and the errors are the builtin's.
+                        if let Some(e) = elems.get_mut(x as usize) {
+                            *e = y;
+                            return Ok(false);
+                        }
+                    }
+                }
+                let m = self.site_method(r, s.get(), base);
+                let scratch = base + self.code(self.cur().func).nregs as usize - 1;
+                return self.call_site(m, r, &[bassan::Value(i), bassan::Value(v)], SiteBlock::None, NO_BLOCK, base, top, scratch, false, false);
+            }
             _ => unreachable!("not an opt_* op"),
         };
         let r = self.ec.regs[base + recv as usize];
-        let not_flag = if matches!(op, Op::OptNot(..)) { bop_flag(self.class_of(r)) } else { 0 };
+        // `opt_ltlt`'s fast path is here, not in `run`: a push may call the allocator.
+        if let Op::OptLtlt(..) = op
+            && r.is_object()
+            && self.redefined[BinaryOp::Ltlt as usize] & ARRAY_FLAG == 0
+            && self.heap.get(r).class == ClassId::ARRAY
+        {
+            let x = self.ec.regs[base + arg.unwrap() as usize];
+            self.with_array(r, |v| v.push(x));
+            self.ec.regs[base + d as usize] = r;
+            return Ok(false);
+        }
+        let not_flag =if matches!(op, Op::OptNot(..)) { bop_flag(self.class_of(r)) } else { 0 };
         if not_flag != 0 && self.redefined[BOP_NOT] & not_flag == 0 {
             self.ec.regs[base + d as usize] = Value::bool(!r.truthy());
             return Ok(false);

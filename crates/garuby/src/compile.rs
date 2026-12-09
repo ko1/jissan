@@ -1362,7 +1362,7 @@ impl<'a> Compiler<'a> {
                 let (recv, mut args) = self.target_operands(cx, t)?;
                 args.push(v);
                 let fc = t.flags & pa::CALL_NODE_FLAGS_IGNORE_VISIBILITY != 0;
-                self.send_fc(cx, recv, intern("[]="), &args, fc);
+                self.aset(cx, recv, &args, fc);
             }
             Kind::ConstantTargetNode { name } => cx.push(Insn::SetConstant(intern(self.name(*name)), v)),
             Kind::ConstantPathTargetNode { name: Some(name), .. } => {
@@ -1616,12 +1616,12 @@ impl<'a> Compiler<'a> {
                 let fc = fcall(n, receiver.as_deref());
                 let r = self.opt_receiver(cx, receiver.as_deref())?;
                 let args = self.args(cx, arguments.as_deref())?;
-                let cur = self.send_fc(cx, r, intern("[]"), &args, fc);
+                let cur = self.aref(cx, r, &args, fc);
                 let rhs = self.expr(cx, value)?;
                 let v = self.send(cx, cur, intern(self.name(*binary_operator)), &[rhs], true, false, BlockArg::None);
                 let mut wargs = args;
                 wargs.push(v);
-                self.send_fc(cx, r, intern("[]="), &wargs, fc);
+                self.aset(cx, r, &wargs, fc);
                 Ok(v)
             }
             Kind::IndexOrWriteNode { receiver, arguments, block: None, value } | Kind::IndexAndWriteNode { receiver, arguments, block: None, value } => {
@@ -1629,11 +1629,11 @@ impl<'a> Compiler<'a> {
                 let fc = fcall(n, receiver.as_deref());
                 let r = self.opt_receiver(cx, receiver.as_deref())?;
                 let args = self.args(cx, arguments.as_deref())?;
-                let cur = self.send_fc(cx, r, intern("[]"), &args, fc);
+                let cur = self.aref(cx, r, &args, fc);
                 self.logical_write(cx, cur, value, and, |this, cx, v| {
                     let mut wargs = args.clone();
                     wargs.push(v);
-                    this.send_fc(cx, r, intern("[]="), &wargs, fc);
+                    this.aset(cx, r, &wargs, fc);
                 })
             }
             // `r.x op= v` and the rest: `r&.x op= v` does nothing if `r` is nil.
@@ -2206,6 +2206,10 @@ impl<'a> Compiler<'a> {
                 return Ok(cx.ins(|dst| Insn::BlockGiven { dst, recv, cache }));
             }
         }
+        if block == BlockArg::None && n.flags & pa::CALL_NODE_FLAGS_ATTRIBUTE_WRITE != 0 && name == "[]=" && args.len() == 2 {
+            self.aset(cx, recv, &args, fc);
+            return Ok(args[1]);
+        }
         let vcall = n.flags & pa::CALL_NODE_FLAGS_VARIABLE_CALL != 0;
         let r = self.send_full(cx, recv, intern(name), &args, receiver.is_some(), vcall, block, false, false, fc);
         // `a.x = v` and `a[i] = v` are `v`, whatever the setter returns.
@@ -2496,6 +2500,19 @@ impl<'a> Compiler<'a> {
         let cache = self.new_cache();
         cx.ins(|dst| Insn::Binary { op, dst, recv, arg, cache, fcall })
     }
+
+    /// `recv[args] = v` (`v` the last of `args`), its value unused: `opt_aset` for one index.
+    fn aset(&mut self, cx: &mut Cx, recv: Value, args: &[Value], fcall: bool) {
+        if !self.opt || args.len() != 2 {
+            self.send_fc(cx, recv, intern("[]="), args, fcall);
+            return;
+        }
+        let cache = self.new_cache();
+        cx.push(Insn::Aset { recv, idx: args[0], val: args[1], cache, fcall });
+    }
+
+    /// `recv[args]`: `opt_aref` for one index.
+    fn aref(&mut self, cx: &mut Cx, recv: Value, args: &[Value], fcall: bool) -> Value { self.send_full(cx, recv, BinaryOp::Aref.sym(), args, true, false, BlockArg::None, false, false, fcall) }
 
     /// The index of a new send site (and its inline cache).
     fn new_cache(&mut self) -> u32 {

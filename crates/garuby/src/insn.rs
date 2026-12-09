@@ -56,7 +56,7 @@ struct Interner {
 
 static SYMS: LazyLock<Mutex<Interner>> = LazyLock::new(|| {
     let mut t = Interner::default();
-    for (i, name) in BinaryOp::ALL.iter().map(|op| op.method()).chain(["!", "block_given?"]).enumerate() {
+    for (i, name) in BinaryOp::ALL.iter().map(|op| op.method()).chain(["!", "[]=", "block_given?"]).enumerate() {
         t.ids.insert(name.to_string(), i as u32);
         t.names.push(name.to_string());
     }
@@ -94,8 +94,10 @@ pub enum BlockArg {
 
 /// `!`, interned after the operators of `BinaryOp::ALL`.
 pub const NOT: Sym = Sym(BinaryOp::ALL.len() as u32);
-/// `block_given?`, interned after `!`.
-pub const BLOCK_GIVEN: Sym = Sym(BinaryOp::ALL.len() as u32 + 1);
+/// `[]=`, interned after `!`.
+pub const ASET: Sym = Sym(BinaryOp::ALL.len() as u32 + 1);
+/// `block_given?`, interned after `[]=`.
+pub const BLOCK_GIVEN: Sym = Sym(BinaryOp::ALL.len() as u32 + 2);
 
 /// The binary operators with an instruction of their own.  The names are YARV's (`opt_plus`, ...):
 /// the name of the symbol, since what it does depends on the receiver.
@@ -112,11 +114,31 @@ pub enum BinaryOp {
     Ge,
     Eq,
     Neq,
+    /// `recv[arg]`
+    Aref,
+    Ltlt,
+    And,
+    Or,
 }
 
 impl BinaryOp {
-    pub const ALL: [BinaryOp; 11] =
-        [BinaryOp::Plus, BinaryOp::Minus, BinaryOp::Mult, BinaryOp::Div, BinaryOp::Mod, BinaryOp::Lt, BinaryOp::Le, BinaryOp::Gt, BinaryOp::Ge, BinaryOp::Eq, BinaryOp::Neq];
+    pub const ALL: [BinaryOp; 15] = [
+        BinaryOp::Plus,
+        BinaryOp::Minus,
+        BinaryOp::Mult,
+        BinaryOp::Div,
+        BinaryOp::Mod,
+        BinaryOp::Lt,
+        BinaryOp::Le,
+        BinaryOp::Gt,
+        BinaryOp::Ge,
+        BinaryOp::Eq,
+        BinaryOp::Neq,
+        BinaryOp::Aref,
+        BinaryOp::Ltlt,
+        BinaryOp::And,
+        BinaryOp::Or,
+    ];
 
     /// The instruction's name.
     pub fn name(self) -> &'static str {
@@ -132,6 +154,10 @@ impl BinaryOp {
             BinaryOp::Ge => "opt_ge",
             BinaryOp::Eq => "opt_eq",
             BinaryOp::Neq => "opt_neq",
+            BinaryOp::Aref => "opt_aref",
+            BinaryOp::Ltlt => "opt_ltlt",
+            BinaryOp::And => "opt_and",
+            BinaryOp::Or => "opt_or",
         }
     }
     /// The method it calls.
@@ -148,6 +174,10 @@ impl BinaryOp {
             BinaryOp::Ge => ">=",
             BinaryOp::Eq => "==",
             BinaryOp::Neq => "!=",
+            BinaryOp::Aref => "[]",
+            BinaryOp::Ltlt => "<<",
+            BinaryOp::And => "&",
+            BinaryOp::Or => "|",
         }
     }
     /// The method's name: these are interned first, in the order of `ALL`.
@@ -222,6 +252,9 @@ pub enum Insn {
     /// `dst = recv <op> arg`: a `Send` of the operator (`cache` and `fcall` as its), which the
     /// instruction does itself when it can (two Fixnums, Integer's operator not redefined).
     Binary { op: BinaryOp, dst: Value, recv: Value, arg: Value, cache: u32, fcall: bool },
+    /// `recv[idx] = val` (the expression's value is `val`): a `Send` of `[]=` as `Binary`'s, done
+    /// itself for an Array (`[]=` not redefined) and an index in it.
+    Aset { recv: Value, idx: Value, val: Value, cache: u32, fcall: bool },
     /// `dst = !recv`: as `Binary`, for `!` (done itself when the method is the builtin one).
     Not { dst: Value, recv: Value, cache: u32, fcall: bool },
     /// `dst = recv.mid(args...) { block }`; `cache` is the index of its inline cache.  `vcall`:
@@ -346,7 +379,7 @@ impl Inst for Insn {
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
             NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | Intern(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
             NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | ArrayPost(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
-            DefineMethod { .. } | DefineSingletonMethod { .. } | SetMethodAlias(..) | UndefMethod(_) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) | SetClassVariable(..) => None,
+            Aset { .. } | DefineMethod { .. } | DefineSingletonMethod { .. } | SetMethodAlias(..) | UndefMethod(_) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) | SetClassVariable(..) => None,
         }
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
@@ -357,7 +390,7 @@ impl Inst for Insn {
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
             NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | Intern(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
             NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | ArrayPost(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
-            DefineMethod { .. } | DefineSingletonMethod { .. } | SetMethodAlias(..) | UndefMethod(_) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) | SetClassVariable(..) => None,
+            Aset { .. } | DefineMethod { .. } | DefineSingletonMethod { .. } | SetMethodAlias(..) | UndefMethod(_) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) | SetClassVariable(..) => None,
         }
     }
     fn operands(&self, f: &mut dyn FnMut(Value)) {
@@ -369,6 +402,11 @@ impl Inst for Insn {
             Binary { recv: a, arg: b, .. } | ConcatArray(_, a, b) | NewRange { begin: a, end: b, .. } | CheckMatch { target: a, pattern: b, .. } => {
                 f(a);
                 f(b);
+            }
+            Aset { recv, idx, val, .. } => {
+                f(recv);
+                f(idx);
+                f(val);
             }
             Send { recv, block, .. } => {
                 f(recv);
@@ -417,6 +455,7 @@ impl Inst for Insn {
         match *self {
             Lit(d, v) => write!(f, "{d} = lit {}", v.literal_inspect()),
             Binary { op, dst, recv, arg, fcall, .. } => write!(f, "{dst} = {} {recv}, {arg}{}", op.name(), if fcall { " fcall" } else { "" }),
+            Aset { recv, idx, val, fcall, .. } => write!(f, "opt_aset {recv}, {idx}, {val}{}", if fcall { " fcall" } else { "" }),
             Not { dst, recv, fcall, .. } => write!(f, "{dst} = opt_not {recv}{}", if fcall { " fcall" } else { "" }),
             Send { dst, recv, mid, args, vcall, fcall, block, splat, kw, .. } => {
                 write!(f, "{dst} = send :{}, {recv}, {}{:?}{}", mid.name(), if splat { "*" } else { "" }, args.get(pool), if kw { " keywords" } else { "" })?;

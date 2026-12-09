@@ -1,0 +1,77 @@
+10
+30
+nil
+30
+10
+nil
+[20, 30]
+[20, 30]
+20
+nil
+nil
+"no implicit conversion of String into Integer"
+:b
+[10, :b, 30]
+:c
+[10, :b, :c]
+:f
+[10, :b, :c, nil, nil, :f]
+"index -10 too small for array; minimum: -6"
+:g
+[10, :g, :c, nil, nil, :f]
+[9, 2, 8]
+[9, 2, 8, 4]
+42
+[1, 2]
+[1, [2]]
+2
+7
+12
+-7
+4611686018427387902
+-4611686018427387903
+"String can't be coerced into Integer"
+nil
+:one
+nil
+:three
+{1 => :one, 3 => :three}
+"b"
+"abcd"
+my[1]=2
+"my[1]"
+2
+"my<<3"
+"single 0"
+1
+10
+1
+[1]
+4
+5
+aset 0 1
+"aref 0"
+1
+"ltlt 1"
+"and 4"
+"or 4"
+aset 0 3
+"aref 0"
+3
+"ltlt 4"
+"and 6"
+"or 6"
+1
+1
+[1]
+4
+5
+"spy 7"
+["priv 1", "priv<< 2"]
+"private method '[]' called for an instance of Priv"
+"mm [] [1]"
+2
+"mm << [3]"
+"mm & [4]"
+"undefined method '[]' for an instance of Object"
+"spy 124:in 'Object#bad'"
