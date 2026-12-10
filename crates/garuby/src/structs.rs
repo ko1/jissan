@@ -101,6 +101,7 @@ pub fn define_set(vm: &mut Vm) {
     let e = vm.new_class(ClassId::OBJECT, intern("Enumerable"), None, true);
     vm.def(e, "to_set", -1, |vm, a| set_stub(vm, a, "to_set"));
     vm.def(e, "lazy", 0, lazy_stub);
+    vm.def(e, "minmax", 0, crate::array::enum_minmax);
 }
 
 /// `Enumerable#lazy` loads lazy.rb, which replaces this stub.

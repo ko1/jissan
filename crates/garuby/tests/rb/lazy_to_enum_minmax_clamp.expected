@@ -1,0 +1,45 @@
+#<Enumerator::Lazy: #<Enumerator::Lazy: 1..5>:_enumerable_take_while>
+#<Enumerator::Lazy: #<Enumerator::Lazy: 1..5>:_enumerable_map>
+#<Enumerator::Lazy: #<Enumerator::Lazy: 1..5>:_enumerable_select>
+#<Enumerator::Lazy: #<Enumerator::Lazy: 1..5>:_enumerable_zip>
+#<Enumerator::Lazy: #<Enumerator::Lazy: 1..5>:_enumerable_take>
+#<Enumerator::Lazy: #<Enumerator::Lazy: 1..5>:_enumerable_with_index>
+#<Enumerator::Lazy: #<Enumerator::Lazy: 1..5>:each_slice>
+#<Enumerator::Lazy: #<Enumerator::Lazy: 1..5>:foo>
+#<Enumerator::Lazy: #<Enumerator::Lazy: 1..5>:each>
+#<Enumerator::Lazy: #<Enumerator::Lazy: 1..5>:_enumerable_take_while>
+#<Enumerator::Lazy: #<Enumerator::Lazy: 1..5>:each_slice(2)>
+nil
+7
+[1, 2]
+[2, 4, 6]
+[2, 4]
+[1, 2, 3]
+[[1, 2], [3]]
+[1, 2]
+[TypeError, "1 is not a symbol nor a string"]
+Enumerator
+[ArgumentError, "comparison of Integer with nil failed: comparator returned nil"]
+[ArgumentError, "comparison of NilClass with 1 failed: comparator returned nil"]
+[ArgumentError, "comparison of Integer with String failed: comparator returned nil"]
+[3, 1]
+[1, 4]
+[5, 5]
+[nil, nil]
+[[:a, 1], [:b, 2]]
+[1, 3]
+[ArgumentError, "comparison of Integer with 2 failed: comparator returned nil"]
+[TypeError, "wrong argument type Integer (expected Range)"]
+[TypeError, "wrong argument type String (expected Range)"]
+[TypeError, "wrong argument type nil (expected Range)"]
+[ArgumentError, "cannot clamp with an exclusive range"]
+[ArgumentError, "cannot clamp with an exclusive range"]
+5
+3
+5
+[ArgumentError, "cannot clamp with an exclusive range"]
+3
+[ArgumentError, "min argument must be less than or equal to max argument"]
+[ArgumentError, "wrong number of arguments (given 3, expected 1..2)"]
+[ArgumentError, "cannot clamp with an exclusive range"]
+"b"

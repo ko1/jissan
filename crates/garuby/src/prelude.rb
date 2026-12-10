@@ -28,8 +28,8 @@ module Comparable
     __compare(min) >= 0 && __compare(max) <= 0
   end
 
-  # (a Range as the only argument gives the bounds; an exclusive Range is not rejected)
-  def clamp(min, max = (r = min; min = r.begin; r.end))
+  # (a Range as the only argument gives the bounds)
+  def clamp(min, max = (r = min; min = __clamp_range(r); r.end))
     if !min.nil? && !max.nil? && min.__cmpint(min <=> max, max) > 0
       raise ArgumentError, "min argument must be less than or equal to max argument"
     end
@@ -352,10 +352,6 @@ module Enumerable
     ks = []
     each { |x| xs << x; ks << yield(x) }
     __minmax_by(xs, ks)
-  end
-
-  def minmax(&b)
-    [min(&b), max(&b)]
   end
 
   def sort

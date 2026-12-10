@@ -1013,6 +1013,69 @@ fn ary_best(vm: &mut Vm, a: &Args, min: bool) -> Result {
     r
 }
 
+/// `x <=> y` (or the block's value for the pair) as an Ordering; nil raises "comparison of X with Y failed" (CRuby's rb_cmpint).
+fn pair_cmp(vm: &mut Vm, a: &Args, x: Value, y: Value) -> Result<Ordering> {
+    if a.blk == NO_BLOCK {
+        return match compare_or_none(vm, x, y, a.top())? {
+            Some(o) => Ok(o),
+            None => err(ClassId::ARGUMENT_ERROR, crate::builtins::cmp_failed_msg(vm, x, y)),
+        };
+    }
+    let c = vm.yield_block(a, &[x, y])?;
+    if c.is_fixnum() {
+        return Ok(c.as_fixnum().cmp(&0));
+    }
+    if c == Value::NIL {
+        return err(ClassId::ARGUMENT_ERROR, crate::builtins::cmp_failed_msg(vm, x, y));
+    }
+    let zero = [Value::fixnum(0).unwrap()];
+    if vm.send(c, intern(">"), &zero, a.top())?.truthy() {
+        return Ok(Ordering::Greater);
+    }
+    Ok(if vm.send(c, intern("<"), &zero, a.top())?.truthy() { Ordering::Less } else { Ordering::Equal })
+}
+
+/// Enumerable#minmax: CRuby's pairwise scan (minmax_i), so the failing comparison names the same operands.
+/// The elements are collected with `to_a` first (the scan itself never re-enters `each`).
+pub(crate) fn enum_minmax(vm: &mut Vm, a: Args) -> Result {
+    let xs = vm.send(vm.recv(&a), intern("to_a"), &[], a.top())?;
+    let Some(n) = vm.array(xs).map(Vec::len) else { return Ok(Value::NIL) };
+    let ro = vm.push_root(xs);
+    let r = (|| -> Result<(usize, usize)> {
+        let at = |vm: &Vm, k: usize| vm.array(vm.root(ro)).unwrap()[k];
+        let (mut mn, mut mx) = (usize::MAX, usize::MAX);
+        let mut k = 0;
+        while k < n {
+            let (mut i, mut j) = if k + 1 < n { (k + 1, k) } else { (k, k) };
+            if k + 1 < n {
+                match pair_cmp(vm, &a, at(vm, j), at(vm, i))? {
+                    Ordering::Equal => i = j,
+                    Ordering::Less => std::mem::swap(&mut i, &mut j),
+                    Ordering::Greater => {}
+                }
+            }
+            if mn == usize::MAX {
+                (mn, mx) = (i, j);
+            } else {
+                if pair_cmp(vm, &a, at(vm, i), at(vm, mn))? == Ordering::Less {
+                    mn = i;
+                }
+                if pair_cmp(vm, &a, at(vm, j), at(vm, mx))? == Ordering::Greater {
+                    mx = j;
+                }
+            }
+            k += 2;
+        }
+        Ok((mn, mx))
+    })();
+    let r = r.map(|(mn, mx)| if n == 0 { (Value::NIL, Value::NIL) } else { (at_end(vm, ro, mn), at_end(vm, ro, mx)) });
+    vm.pop_root();
+    let (lo, hi) = r?;
+    Ok(vm.new_array(vec![lo, hi]))
+}
+
+fn at_end(vm: &Vm, ro: usize, k: usize) -> Value { vm.array(vm.root(ro)).unwrap()[k] }
+
 /// Array#sort / sort!: a merge sort of indices into a rooted copy, since a comparison may run
 /// Ruby code (and collect).
 fn sort(vm: &mut Vm, a: &Args, in_place: bool) -> Result {
