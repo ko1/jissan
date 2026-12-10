@@ -2914,7 +2914,8 @@ impl<'p> Vm<'p> {
 
     #[inline]
     fn run_body(&mut self) -> Result {
-        let (mut code, mut base, mut pc, mut ops, mut env, mut top): (CodeRef<'p>, usize, usize, &[Op], usize, usize);
+        // The frame's top is `self.ec.sp`, not a local: one fewer value to keep in a register.
+        let (mut code, mut base, mut pc, mut ops): (CodeRef<'p>, usize, usize, &[Op]);
         // Continues the frame on top of `frames`.
         macro_rules! reload {
             () => {{
@@ -2922,9 +2923,7 @@ impl<'p> Vm<'p> {
                 (base, pc) = (f.base as usize, f.pc as usize);
                 code = self.code(f.func);
                 ops = &code.ops[..];
-                env = base + code.nregs as usize;
-                top = env + code.nenv as usize;
-                self.ec.sp = top;
+                self.ec.sp = base + code.nregs as usize + code.nenv as usize;
             }};
         }
         reload!();
@@ -3030,7 +3029,7 @@ impl<'p> Vm<'p> {
                     continue;
                 }
                 Op::OuterEnv(d) => {
-                    reg!(d) = self.ec.regs[env];
+                    reg!(d) = self.ec.regs[base + code.nregs as usize];
                     continue;
                 }
                 Op::ArgumentMissing(d, v) => {
@@ -3057,9 +3056,18 @@ impl<'p> Vm<'p> {
                         }
                     }
                 }
-                _ => {}
+                // Listed, not `_`: an exhaustive match drops the tag range check before the jump
+                // table (2 instructions an op).
+                Op::OptLtlt(..) | Op::OptAset(..) | Op::OptNot(..) | Op::Send(..) | Op::DefineMethod(..) | Op::DefineSingletonMethod(..)
+                | Op::SingletonClass(..) | Op::SetMethodAlias(..) | Op::UndefMethod(..) | Op::Super(..) | Op::DefineClass(..)
+                | Op::GetConstant(..) | Op::SetConstant(..) | Op::GetConstantFrom(..) | Op::SetConstantIn(..) | Op::GetGlobal(..)
+                | Op::SetGlobal(..) | Op::Raise(..) | Op::InvokeBlock(..) | Op::CheckMatch(..) | Op::OptBlockGiven(..) | Op::Defined(..)
+                | Op::NewEnv(..) | Op::BlockProc(..) | Op::NewLambda(..) | Op::NewString(..) | Op::NewArray(..) | Op::SplatArray(..)
+                | Op::NewHash(..) | Op::ConcatArray(..) | Op::ToArray(..) | Op::ArrayElement(..) | Op::ArrayRest(..) | Op::ArrayPost(..)
+                | Op::NewRange(..) | Op::NewRangeExclusive(..) | Op::ConcatStrings(..) | Op::ToS(..) | Op::Intern(..)
+                | Op::GetClassVariable(..) | Op::SetClassVariable(..) | Op::Break(..) | Op::NonlocalReturn(..) | Op::Unreachable => {}
             }
-            resume!(self.slow_op(&code, base, top, pc));
+            resume!(self.slow_op(&code, base, pc));
         }
     }
 
@@ -3220,7 +3228,8 @@ impl<'p> Vm<'p> {
     /// frame of a call (true: `run` continues in the frame on top).  The op is `code.ops[pc - 1]`,
     /// read again here: an `Op` argument would make `run` keep each op in memory.
     #[inline(never)]
-    fn slow_op(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
+    fn slow_op(&mut self, code: &Code, base: usize, pc: usize) -> Result<bool> {
+        let top = self.ec.sp;
         // `send_op` is called from here, not from `run`: a second call site cost `run` a
         // register (the jump table's base: 1 instruction an op on `while`).  This function is
         // small so that it saves no registers before it jumps to either.
