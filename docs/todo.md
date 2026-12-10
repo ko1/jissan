@@ -294,6 +294,7 @@
   - [ ] `[P1][M]` （ops-study 2026-12-10、`~/ruby/src/trials/2026-12-10-garuby-op-count-study/`）efb8b97 で 490.2M 命令 / フレーム（CRuby 313.6M の 1.56 倍、開発機 1 回）。命令の数はホットな 20 メソッドで YARV の約 1.26 倍、1 命令あたりの機械語が garuby 約 64・YARV 約 45〜48 で、差の主は 1 命令の重さ。下の案（見積もりは ops-study の推定、どれも unsafe なし）を中核 1 本の枠で順に:
   - [ ] `[P1][M]` 案 6・2（コンパイラ）: 死んだ `lit nil` を消す（各メソッドの頭 5.7 % ほか、約 9〜12M）、phi の copy をまとめる・jump の先の jump / return をたどる・使わない `if` の値に phi を作らない（約 20〜27M）
   - [ ] `[P1][L]` 案 1 の残り: レジスタの窓を境界検査なしで持つ（u8 のレジスタと `&mut [Value; 256]`）。小さい段（slice を局所に持つ）は run-1 で済み → done.md。コンパイラは SSA の値ごとに 1 レジスタなので 256 を超えるメソッドがある: 先にレジスタ割り当てか、広い operand の逃げ道が要る
+  - [ ] `[P3][S]` run-1 の全体の STRESS（2026-12-10、開発機の負荷 20〜35）で `cov_succ192_1130`・`weak_side_tables` が timeout。単独では 6070436 と 04d040d のどちらも約 100 s で出力は同じ（weak_side_tables の命令数 337.81G / 337.82G）。この変更のせいではなく timeout の境目。速くするか known-hangs-stress.list に入れるかを決める
   - [ ] `[P2][S]` run-1 が見つけた: `run_body` の dispatch の頭で pc が 2 つのレジスタの間を行き来する（`mov %r13,%rdi` / `mov %rdi,%r13`、Branch / Jump が新しい pc を `%rdi` で作るため）。順に進む命令で +2 命令。網羅の match の後は jump 表の基点も毎回 `lea`（+1）。`~/ruby/src/trials/2026-12-10-garuby-run-dispatch/` 2 節
   - [ ] `[P2][M]` 案 4・8・5: opt 命令の整数即値（`opt_plus v, v, 1`、約 12M）、比較と分岐の融合（約 7M）、ivar の読みと分岐の融合（約 11M）。案 7: ivar の cache を命令の中に（約 8M）
   - [ ] `[P2][M]` **while が ivar-1 で sp4 の時間 +13 %**（bench-iv1 2026-12-09: c8471b4 0.437 s〔0.435–0.457〕→ 54e772b 0.494 s〔0.494–0.522〕、n = 5、範囲は重ならない）。命令数は ±0.00 %（ivar-1 の報告）なので、`run_body` に ivar の腕を足したことによる配置かレジスタの割り当ての変化と推定（未確認）。perf で cycles と命令あたりの差を見る。fib / tak / gcd は変わらない（範囲が重なる）
