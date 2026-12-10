@@ -3694,6 +3694,17 @@ impl<'p> Vm<'p> {
             self.ec.regs[base + d as usize] = r;
             return Ok(false);
         }
+        // `Integer#[]` with a Fixnum index (the builtin's result); Optcarrot ~7M a run.
+        if let Op::OptAref(..) = op
+            && r.is_fixnum()
+            && self.redefined[BinaryOp::Aref as usize] & INTEGER_FLAG == 0
+            && let i = self.ec.regs[base + arg.unwrap() as usize]
+            && i.is_fixnum()
+        {
+            let (n, i) = (r.as_fixnum(), i.as_fixnum());
+            self.ec.regs[base + d as usize] = Value::fixnum(if i < 0 { 0 } else { (n >> i.min(63)) & 1 }).unwrap();
+            return Ok(false);
+        }
         let not_flag =if matches!(op, Op::OptNot(..)) { bop_flag(self.class_of(r)) } else { 0 };
         if not_flag != 0 && self.redefined[BOP_NOT] & not_flag == 0 {
             self.ec.regs[base + d as usize] = Value::bool(!r.truthy());
