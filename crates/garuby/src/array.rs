@@ -275,6 +275,16 @@ fn array(vm: &mut Vm) {
     vm.def(class, "map!", 0, map_bang);
     vm.def(class, "collect!", 0, map_bang);
     vm.def(class, "to_a", 0, |vm, a| Ok(vm.recv(&a)));
+    vm.def(class, "min", -1, |vm, a| ary_best(vm, &a, true));
+    vm.def(class, "max", -1, |vm, a| ary_best(vm, &a, false));
+    vm.def(class, "minmax", 0, |vm, a| {
+        let lo = ary_best(vm, &a, true)?;
+        vm.push_root(lo);
+        let hi = ary_best(vm, &a, false);
+        let lo = vm.pop_root();
+        let hi = hi?;
+        Ok(vm.new_array(vec![lo, hi]))
+    });
     vm.def(class, "entries", 0, |vm, a| Ok(vm.recv(&a)));
     vm.def(class, "deconstruct", 0, |vm, a| Ok(vm.recv(&a)));
     let dup: Builtin = |vm, a| {
@@ -946,6 +956,49 @@ pub fn compare(vm: &mut Vm, x: Value, y: Value, top: usize) -> Result<Ordering> 
         return err(ClassId::ARGUMENT_ERROR, msg);
     }
     Ok(c.as_fixnum().cmp(&0))
+}
+
+/// Array#min / max: `best <=> v` (CRuby's ary_min_generic; Enumerable's is `v <=> best`, so the error names differ).
+fn ary_best(vm: &mut Vm, a: &Args, min: bool) -> Result {
+    if a.argc > 0 && vm.arg(a, 0) != Value::NIL {
+        let args = [vm.arg(a, 0), Value::fixnum(if min { 1 } else { -1 }).unwrap(), Value::FALSE];
+        return vm.send_with_block(vm.recv(a), intern("__nbest"), &args, a.blk, a.top());
+    }
+    let Some(&first) = vm.array(vm.recv(a)).unwrap().first() else { return Ok(Value::NIL) };
+    let slot = vm.push_root(first);
+    let mut i = 1;
+    let r = loop {
+        let Some(&v) = vm.array(vm.recv(a)).unwrap().get(i) else { break Ok(vm.root(slot)) };
+        i += 1;
+        let best = vm.root(slot);
+        let replace = if a.blk == NO_BLOCK {
+            compare(vm, best, v, a.top()).map(|o| o == if min { Ordering::Greater } else { Ordering::Less })
+        } else {
+            vm.push_root(v);
+            let c = vm.yield_block(a, &[v, best]);
+            let v = vm.pop_root();
+            c.and_then(|c| {
+                if c.is_fixnum() {
+                    return Ok(if min { c.as_fixnum() < 0 } else { c.as_fixnum() > 0 });
+                }
+                if c == Value::NIL {
+                    return err(ClassId::ARGUMENT_ERROR, crate::builtins::cmp_failed_msg(vm, v, best));
+                }
+                let op = intern(if min { "<" } else { ">" });
+                Ok(vm.send(c, op, &[Value::fixnum(0).unwrap()], a.top())?.truthy())
+            })
+        };
+        match replace {
+            Err(e) => break Err(e),
+            Ok(true) => {
+                vm.pop_root();
+                vm.push_root(v);
+            }
+            Ok(false) => {}
+        }
+    };
+    vm.pop_root();
+    r
 }
 
 /// Array#sort / sort!: a merge sort of indices into a rooted copy, since a comparison may run

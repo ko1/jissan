@@ -507,6 +507,7 @@ fn kernel(vm: &mut Vm) {
     vm.def(nil, "inspect", 0, |vm, _| Ok(vm.new_string(b"nil".to_vec())));
     vm.def(nil, "to_i", 0, |_, _| Ok(Value::fixnum(0).unwrap()));
     vm.def(nil, "to_a", 0, |vm, _| Ok(vm.new_array(Vec::new())));
+    vm.def(nil, "to_f", 0, |vm, _| Ok(vm.new_float(0.0)));
     // Kernel#<=> (rb_obj_cmp): 0 when the same object or `==`, else nil.  Met again for the same pair
     // (Comparable#== with no own <=>): nil, as CRuby's recursion guard in Comparable#== gives false
     vm.def(ClassId::KERNEL, "<=>", 1, |vm, a| {
@@ -1163,6 +1164,10 @@ fn string(vm: &mut Vm) {
         }
         err(ClassId::TYPE_ERROR, format!("can't convert {c} into String"))
     });
+    for name in ["Integer", "Array", "String"] {
+        let m = vm.lookup(ClassId::KERNEL, intern(name)).expect("Kernel conversion function");
+        vm.module_function(ClassId::KERNEL, intern(name), m, 0).expect("no hook at boot");
+    }
     vm.def(string, "to_i", -1, |vm, a| {
         if a.argc > 1 {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));

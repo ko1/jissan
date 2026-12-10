@@ -150,7 +150,45 @@ impl Vm<'_> {
             let recursed = hash_rec_leave(self, matches!(walk, HashWalk::Outermost));
             return if recursed { Ok(mix(0)) } else { result };
         }
+        if self.hash(k).is_some() {
+            let walk = hash_rec_enter(self, k);
+            if matches!(walk, HashWalk::Recursed) {
+                return Ok(mix(0));
+            }
+            let result = self.hash_contents_hash(k, top);
+            let recursed = hash_rec_leave(self, matches!(walk, HashWalk::Outermost));
+            return if recursed { Ok(mix(0)) } else { result };
+        }
         self.key_hash_other(k, top)
+    }
+
+    /// `Hash#hash`: the sum of the entries' hashes, so that the order does not matter.
+    fn hash_contents_hash(&mut self, k: Value, top: usize) -> Result<u64> {
+        let r = self.push_root(k);
+        let mut h: u64 = self.hash(k).unwrap().len() as u64;
+        let mut i = 0;
+        let result = loop {
+            let hh = self.hash(self.root(r)).unwrap();
+            if i >= hh.entries.len() {
+                break Ok(h);
+            }
+            let entry = hh.entry(i);
+            i += 1;
+            let Some((key, val)) = entry else { continue };
+            let rv = self.push_root(val);
+            let kh = self.key_hash(key, top);
+            let vh = match kh {
+                Ok(_) => self.key_hash(self.root(rv), top),
+                Err(_) => Ok(0),
+            };
+            self.pop_root();
+            match (kh, vh) {
+                (Ok(kh), Ok(vh)) => h = h.wrapping_add(mix(kh.wrapping_mul(31).wrapping_add(vh))),
+                (Err(e), _) | (_, Err(e)) => break Err(e),
+            }
+        };
+        self.pop_root();
+        result.map(mix)
     }
 
     /// The hash of an Array from its elements (`Array#hash`; `key_hash` adds the recursion check).
@@ -224,10 +262,51 @@ impl Vm<'_> {
             rec_leave(self);
             return result;
         }
+        if let (Some(x), Some(y)) = (self.hash(a), self.hash(b)) {
+            if x.len() != y.len() {
+                return Ok(false);
+            }
+            if rec_enter(self, Rec::Eql, a, b) {
+                return Ok(true);
+            }
+            let r = self.hash_eql_entries(a, b, top);
+            rec_leave(self);
+            return r;
+        }
         match self.lookup(self.class_of(a), intern("eql?")) {
             Some(Method::Builtin(..)) | None => Ok(false),
             Some(_) => Ok(self.send(a, intern("eql?"), &[b], top)?.truthy()),
         }
+    }
+
+    /// Every entry of `a` is in `b` with an `eql?` value.
+    fn hash_eql_entries(&mut self, a: Value, b: Value, top: usize) -> Result<bool> {
+        let (ra, rb) = (self.push_root(a), self.push_root(b));
+        let mut i = 0;
+        let result = loop {
+            let h = self.hash(self.root(ra)).unwrap();
+            if i >= h.entries.len() {
+                break Ok(true);
+            }
+            let entry = h.entry(i);
+            i += 1;
+            let Some((k, v)) = entry else { continue };
+            let rv = self.push_root(v);
+            let other = self.hash_get(self.root(rb), k, top);
+            let v = self.root(rv);
+            self.pop_root();
+            match other {
+                Ok(Some(w)) => match self.key_eql(v, w, top) {
+                    Ok(true) => {}
+                    r => break r,
+                },
+                Ok(None) => break Ok(false),
+                Err(e) => break Err(e),
+            }
+        };
+        self.pop_root();
+        self.pop_root();
+        result
     }
 
     /// The position of the entry of `k` in Hash `h`.
@@ -671,6 +750,17 @@ pub fn define(vm: &mut Vm) {
         let r = equal_entries(vm, a);
         rec_leave(vm);
         r
+    });
+    vm.def(class, "eql?", 1, |vm, a| {
+        let o = vm.arg(&a, 0);
+        if vm.hash(o).is_none() {
+            return Ok(Value::FALSE);
+        }
+        Ok(Value::bool(vm.key_eql(vm.recv(&a), o, a.top())?))
+    });
+    vm.def(class, "hash", 0, |vm, a| {
+        let h = vm.key_hash(vm.recv(&a), a.top())?;
+        Ok(Value::fixnum((h >> 2) as i64).unwrap())
     });
     let dup: Builtin = |vm, a| {
         let copy = vm.hash(vm.recv(&a)).unwrap().clone();
