@@ -1300,7 +1300,7 @@ fn string(vm: &mut Vm) {
     }
 }
 
-/// String#[] / slice: (index), (start, length), (range) or (substring); Regexp is not supported yet.
+/// String#[] / slice: (index), (start, length), (range) or (substring) or (Regexp[, capture]).
 fn string_aref(vm: &mut Vm, a: Args) -> Result {
     if a.argc == 0 || a.argc > 2 {
         return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..2)", a.argc));
@@ -1309,6 +1309,15 @@ fn string_aref(vm: &mut Vm, a: Args) -> Result {
     let int = |vm: &Vm, v: Value| -> Result<i64> {
         if v.is_fixnum() { Ok(v.as_fixnum()) } else { err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, v))) }
     };
+    if matches!(vm.heap_body(i), Some(Body::Regexp(_))) {
+        // Regexp#match sets `$~`; the capture is a number or a name, as MatchData#[].
+        let m = vm.send(i, intern("match"), &[vm.recv(&a)], a.top())?;
+        if m == Value::NIL {
+            return Ok(m);
+        }
+        let cap = if a.argc == 2 { vm.arg(&a, 1) } else { Value::fixnum(0).unwrap() };
+        return vm.send(m, intern("[]"), &[cap], a.top());
+    }
     let text = String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap()).into_owned();
     let n = text.chars().count() as i64;
     // The characters [start, start + len), or None (nil).
@@ -1329,8 +1338,6 @@ fn string_aref(vm: &mut Vm, a: Args) -> Result {
     } else if i.is_fixnum() {
         let k = if i.as_fixnum() < 0 { i.as_fixnum() + n } else { i.as_fixnum() };
         (0..n).contains(&k).then_some((k, 1))
-    } else if matches!(vm.heap_body(i), Some(Body::Regexp(_))) {
-        return err(ClassId::NOT_IMPLEMENTED_ERROR, "String#[] with a Regexp");
     } else {
         let k = int_at(vm, &a, 0)?;
         let k = if k < 0 { k + n } else { k };
@@ -1637,9 +1644,19 @@ fn base_label(label: &str) -> &str {
     }
 }
 
+thread_local! { static REPORT_ON_EXCEPTION: std::cell::Cell<bool> = const { std::cell::Cell::new(true) }; }
+
 /// `Thread::Backtrace::Location`: made only by `backtrace_locations`.
 fn backtrace_location(vm: &mut Vm) {
     let thread = vm.new_class(ClassId::OBJECT, intern("Thread"), Some(ClassId::OBJECT), false);
+    // No threads here: only the setting is kept (a user-visible flag, as the default of new threads).
+    let tsc = vm.classes[thread.0 as usize].meta.expect("Thread's singleton class");
+    vm.def(tsc, "report_on_exception", 0, |_vm, _a| Ok(Value::bool(REPORT_ON_EXCEPTION.with(|c| c.get()))));
+    vm.def(tsc, "report_on_exception=", 1, |vm, a| {
+        let v = vm.arg(&a, 0);
+        REPORT_ON_EXCEPTION.with(|c| c.set(v.truthy()));
+        Ok(v)
+    });
     let bt = vm.new_class(thread, intern("Backtrace"), Some(ClassId::OBJECT), false);
     let loc = vm.new_class(bt, intern("Location"), Some(ClassId::OBJECT), false);
     let meta = vm.classes[loc.0 as usize].meta.expect("Location's singleton class");
@@ -2599,6 +2616,21 @@ fn fileext_helpers(vm: &mut Vm) {
         use std::os::unix::ffi::OsStrExt;
         let path = vm.bytes_arg(&a, 0)?;
         match std::fs::remove_file(std::ffi::OsStr::from_bytes(&path)) {
+            Ok(()) => Ok(Value::NIL),
+            Err(e) => Ok(Value::fixnum(e.raw_os_error().unwrap_or(0) as i64).unwrap()),
+        }
+    });
+    // nil, or the errno.  `append` opens with O_APPEND; the file is created (0666 & ~umask) when it is missing.
+    vm.def_private(ClassId::KERNEL, "__file_write", 3, |vm, a| {
+        use std::io::Write;
+        use std::os::unix::ffi::OsStrExt;
+        let path = vm.bytes_arg(&a, 0)?;
+        let Some(data) = vm.string_bytes(vm.arg(&a, 1)).map(|b| b.to_vec()) else { return err(ClassId::TYPE_ERROR, "no implicit conversion into String") };
+        let append = vm.arg(&a, 2).truthy();
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create(true);
+        if append { o.append(true); } else { o.truncate(true); }
+        match o.open(std::ffi::OsStr::from_bytes(&path)).and_then(|mut f| f.write_all(&data)) {
             Ok(()) => Ok(Value::NIL),
             Err(e) => Ok(Value::fixnum(e.raw_os_error().unwrap_or(0) as i64).unwrap()),
         }

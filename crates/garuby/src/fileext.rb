@@ -112,4 +112,16 @@ class File
     m = s.mode
     (s.uid == uid ? m & 0o200 : s.gid == gid ? m & 0o020 : m & 0o002) != 0
   end
+
+  # Only the whole-file forms: write(path, data, mode: "a" or nil) and read(path).
+  def self.write(path, data, mode: nil)
+    path = path(path)
+    data = data.to_s
+    r = __file_write(path, data, mode.to_s.start_with?("a"))
+    raise (Errno.__class_of(r) || SystemCallError).new(path, "rb_sysopen") if r
+    data.bytesize
+  end
+
+  def self.binwrite(path, data, mode: nil) = write(path, data, mode: mode)
+  def self.read(path) = binread(path(path))
 end
