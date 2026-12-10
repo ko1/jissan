@@ -155,6 +155,8 @@ SSA は静的な性質であり、ループの反復に伴って同じ VM regist
 
 BASSAN は言語の意味論に近い high-level SSA とし、JIT compilation 時に低レベル化する。
 
+instance variable の読みの転送（2026-12-10）: compiler が同じ block の中で、前の `get_instance_variable :@x` の値か `set_instance_variable :@x, v` の `v` を、間の命令がすべて Ruby のコードを走らせず ivar を変えないもの（`Insn::keeps_ivars`）なら、次の `@x` の読みに使う（命令を出さない）。send・`opt_*`・yield・super・定数・global などを挟めば読み直す。規則と理由は docs/ivar.md 2.「Forwarding」。
+
 ### 5.4 命令定義
 
 インタプリタの命令実装は、通常の Rust コードとして記述する。

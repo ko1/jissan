@@ -375,6 +375,15 @@ pub enum Insn {
 
 use Insn::*;
 
+impl Insn {
+    /// Runs no Ruby code and sets no instance variable but its own `SetInstanceVariable`: an
+    /// instance variable of self read before it is still the same after it (docs/ivar.md).
+    pub fn keeps_ivars(&self) -> bool {
+        matches!(self, Lit(..) | GetLocal(..) | SetLocal(..) | OuterEnv(_) | ArgumentMissing(..) | GetInstanceVariable(..) | SetInstanceVariable(..)
+            | NewString(..) | NewArray(..) | NewEnv(..) | NewLambda(..) | BlockProc(_))
+    }
+}
+
 impl Inst for Insn {
     fn def(&self) -> Option<Value> {
         match *self {

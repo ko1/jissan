@@ -53,6 +53,22 @@ CPU objects have tens of ivars, so each access scanned tens of pairs.
   remaining names from the root, so the order of the rest is kept and objects that set the same
   names again meet the same shape.  `dup` copies the shape and the slots.
 
+- **Forwarding** (2026-12-10, ivar-2; `Compiler::known_ivar`, `Insn::keeps_ivars`): a read of
+  `@x` uses the value of an earlier `get_instance_variable :@x` or `set_instance_variable :@x, v`
+  (its `v`) in the same JISSAN block when every instruction between keeps ivars: `lit`,
+  `get/set_local`, `outer_env`, `argument_missing`, `get/set_instance_variable` (of other names;
+  a set of the same name is itself the newer source), `new_string`, `new_array`, `new_env`,
+  `new_lambda`, `block_proc`.  These run no Ruby code (no call, no `to_*`, no hook) and set no
+  ivar of self; anything else (send, `opt_*` (may call), yield, super, `define_*`, constants and
+  globals (autoload, hooks), `new_hash` / `new_range` (`hash`, `<=>`)) ends the search, as does
+  the start of the block (a raising op inside a `rescue` region ends its block, `Try`).  The
+  search is backwards over the block's instructions so far, at most 32.  Why it keeps the
+  semantics: `self` is fixed in a frame; an unset ivar reads nil each time without a warning
+  (3.x); GC moves objects but changes no ivar; frozen does not affect a read, and a set that
+  raises does not reach the read.  There are no threads or finalizers that run between ops.
+  Optcarrot's `wait_one_clock` (`@hclk += 1; Fiber.yield if @hclk_target <= @hclk`) loses its
+  second read of `@hclk`.
+
 ## 3. Measurements
 
 Instruction counts (`perf stat -e instructions:u`, release, dev machine, 3 runs each, min and the
