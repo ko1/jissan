@@ -526,6 +526,15 @@ fn kernel(vm: &mut Vm) {
         vm.def(class, "to_s", 0, f);
         vm.def(class, "inspect", 0, f);
     }
+    // `&` `|` `^` take any object, by truthiness
+    vm.def(ClassId::TRUE_CLASS, "&", 1, |vm, a| Ok(Value::bool(vm.arg(&a, 0).truthy())));
+    vm.def(ClassId::TRUE_CLASS, "|", 1, |_, _| Ok(Value::TRUE));
+    vm.def(ClassId::TRUE_CLASS, "^", 1, |vm, a| Ok(Value::bool(!vm.arg(&a, 0).truthy())));
+    for c in [ClassId::FALSE_CLASS, ClassId::NIL_CLASS] {
+        vm.def(c, "&", 1, |_, _| Ok(Value::FALSE));
+        vm.def(c, "|", 1, |vm, a| Ok(Value::bool(vm.arg(&a, 0).truthy())));
+        vm.def(c, "^", 1, |vm, a| Ok(Value::bool(vm.arg(&a, 0).truthy())));
+    }
     let symbol = ClassId::SYMBOL;
     vm.def(symbol, "to_sym", 0, |vm, a| Ok(vm.recv(&a)));
     vm.def(symbol, "to_s", 0, |vm, a| {
@@ -1780,7 +1789,10 @@ fn int_bitop(vm: &mut Vm, a: &Args, f: fn(i64, i64) -> i64) -> Result {
         // CRuby's coerce_failed: special constants by inspect, other objects by class.
         let shown = match y.kind() {
             Kind::Symbol(s) => symbol_inspect(&s.name()),
-            _ => operand_name(vm, y),
+            _ => match vm.float_of(y) {
+                Some(d) => crate::float::to_s(d),
+                None => operand_name(vm, y),
+            },
         };
         return err(ClassId::TYPE_ERROR, format!("{shown} can't be coerced into Integer"));
     }

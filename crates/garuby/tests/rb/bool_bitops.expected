@@ -1,0 +1,40 @@
+false
+true
+false
+true
+true
+false
+true
+false
+false
+false
+true
+false
+true
+true
+false
+false
+false
+true
+false
+true
+false
+true
+false
+1
+true
+2
+1
+NilClass
+FalseClass
+TypeError: 1.5 can't be coerced into Integer
+TypeError: 2.5 can't be coerced into Integer
+TypeError: -0.25 can't be coerced into Integer
+TypeError: 1.0e+300 can't be coerced into Integer
+TypeError: 1.0e-300 can't be coerced into Integer
+TypeError: nil can't be coerced into Integer
+TypeError: true can't be coerced into Integer
+TypeError: :a can't be coerced into Integer
+TypeError: String can't be coerced into Integer
+TypeError: Array can't be coerced into Integer
+TypeError: Rational can't be coerced into Integer
