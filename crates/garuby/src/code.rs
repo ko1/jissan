@@ -218,6 +218,10 @@ pub struct Code {
     pub block_param: bool,
     /// A block whose arguments `Vm::block_args` lays out (not only required, optional, `*rest`).
     pub block_args_slow: bool,
+    /// Only required parameters (no optional, `*rest`, post, keyword or `&b`), and the frame
+    /// holds them: a call with that many plain arguments copies them and pushes the frame
+    /// (`Vm::send_op`).
+    pub simple: bool,
     /// How many blocks deep the function is (`FuncInfo::block_level`).
     pub block_level: u16,
     /// The source file (`Vm::files`).
@@ -321,6 +325,12 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
     for (bi, b) in f.blocks.iter().enumerate() {
         block_pc.push(l.ops.len() as u32);
         for (i, inst) in b.insts.iter().enumerate() {
+            // Its register is nil already: a frame starts with the registers past its arguments
+            // nil (`Vm::enter_func`, `Vm::enter_block`, the main frame), and only this op writes
+            // the register of its value.  (`def m = nil` and each method's leading nil.)
+            if let Insn::Lit(_, v) = inst && *v == crate::value::Value::NIL {
+                continue;
+            }
             l.line = b.lines.get(i).copied().unwrap_or(0);
             l.push(op_of(inst, sites));
         }
@@ -359,7 +369,7 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
     for (slot, block) in std::mem::take(&mut l.fixes) {
         l.set(slot, block_pc[block]);
     }
-    Code { name: f.name.clone(), ops: l.ops, lines: l.lines, block_level: u16::try_from(info.block_level).expect("blocks nested too deep"), handlers: l.handlers, nregs: f.num_values + 1, nenv: info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, npost: info.npost, rest: info.rest, rest_or_post: info.rest || info.npost > 0, block_param: info.block_param, block_args_slow: info.npost > 0 || info.kw || info.block_param, kw: info.kw, file: info.file, pool: f.pool.clone() }
+    Code { name: f.name.clone(), ops: l.ops, lines: l.lines, block_level: u16::try_from(info.block_level).expect("blocks nested too deep"), handlers: l.handlers, nregs: f.num_values + 1, nenv: info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, npost: info.npost, rest: info.rest, rest_or_post: info.rest || info.npost > 0, block_param: info.block_param, block_args_slow: info.npost > 0 || info.kw || info.block_param, kw: info.kw, simple: !info.rest && info.npost == 0 && !info.kw && !info.block_param && info.nrequired == f.blocks[0].params.len() as u32 - 1 && f.num_values + 1 + info.nenv >= f.blocks[0].params.len() as u32, file: info.file, pool: f.pool.clone() }
 }
 
 impl<'a> Lower<'a> {

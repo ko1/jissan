@@ -2943,6 +2943,19 @@ impl<'p> Vm<'p> {
                 }
             }};
         }
+        // After an op done out of this loop: true, it pushed or left a frame.
+        macro_rules! resume {
+            ($r:expr) => {
+                match $r {
+                    Ok(false) => {}
+                    Ok(true) => reload!(),
+                    Err(e) => match self.unwind(e) {
+                        Ok(()) => reload!(),
+                        Err(r) => return r,
+                    },
+                }
+            };
+        }
         // The ops that run often and cannot raise or allocate are here; the others are in
         // `slow_op`, so that this loop keeps its few variables in machine registers.
         loop {
@@ -3046,14 +3059,7 @@ impl<'p> Vm<'p> {
                 }
                 _ => {}
             }
-            match self.slow_op(&code, base, top, pc) {
-                Ok(false) => {}
-                Ok(true) => reload!(),
-                Err(e) => match self.unwind(e) {
-                    Ok(()) => reload!(),
-                    Err(r) => return r,
-                },
-            }
+            resume!(self.slow_op(&code, base, top, pc));
         }
     }
 
@@ -3162,11 +3168,68 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// `Op::Send` (`code.ops[pc - 1]`), from `run`.  A call that hits its cache, of a method that
+    /// takes only required parameters (`Code::simple`), with as many plain arguments and no
+    /// block, pushes the frame here (as `enter_func`); the others go to `send_slow`.  Not in
+    /// `slow_op`: its prologue and dispatch cost a call about 40 instructions.
+    #[inline(never)]
+    fn send_op(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
+        let Op::Send(d, recv, site) = code.ops[pc - 1] else { unreachable!("not a send") };
+        // For the backtrace of what it calls, and the call's return.
+        if let Some(f) = self.ec.frames.last_mut() {
+            f.pc = pc as u32;
+        }
+        let r = self.ec.regs[base + recv as usize];
+        let class = if r.is_object() { self.heap.get(r).class } else { self.class_of(r) };
+        let c = &self.caches[site as usize];
+        if c.serial == self.serial && c.class == class && let Method::Func(id, owner, mid, cref) = c.method {
+            let s = &self.sites[site as usize];
+            let args = s.args.get(&code.pool);
+            let callee = self.code(id);
+            if callee.simple && callee.nparams as usize == args.len() && matches!(s.block, SiteBlock::None) && !s.splat && !s.kw {
+                let frame = (callee.nregs + callee.nenv) as usize;
+                self.reserve(top + frame);
+                for (i, a) in args.iter().enumerate() {
+                    self.ec.regs[top + 1 + i] = self.ec.regs[base + a.index()];
+                }
+                self.ec.regs[top] = r;
+                // The registers past the arguments start nil (no root left by an earlier frame).
+                self.ec.regs[top + 1 + args.len()..top + frame].fill(Value::NIL);
+                if self.ec.frames.len() >= MAX_FRAMES {
+                    return Self::stack_too_deep();
+                }
+                let home = self.next_frame();
+                self.ec.frames.push(Frame { func: id, base: top as u32, pc: 0, dst: (base + d as usize) as u32, blk: NO_BLOCK, own: NO_BLOCK, cref, flags: IS_HOME, method: (owner, mid), home });
+                return Ok(true);
+            }
+        }
+        self.send_slow(code, base, top, d, r, class, site)
+    }
+
+    /// `send_op` but for its fast case: the cache missed, or the call or the method is not simple.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn send_slow(&mut self, code: &Code, base: usize, top: usize, d: u32, r: Value, class: ClassId, site: u32) -> Result<bool> {
+        let s = self.sites[site as usize];
+        let c = &self.caches[site as usize];
+        let m = if c.serial == self.serial && c.class == class { c.method } else { self.send_miss(class, site, base) };
+        self.call_site(m, r, s.args.get(&code.pool), s.block, NO_BLOCK, base, top, base + d as usize, s.splat, s.kw)
+    }
+
     /// The ops that `run` does not do itself: it writes the destination register, or pushes the
     /// frame of a call (true: `run` continues in the frame on top).  The op is `code.ops[pc - 1]`,
     /// read again here: an `Op` argument would make `run` keep each op in memory.
     #[inline(never)]
     fn slow_op(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
+        // `send_op` is called from here, not from `run`: a second call site cost `run` a
+        // register (the jump table's base: 1 instruction an op on `while`).  This function is
+        // small so that it saves no registers before it jumps to either.
+        if let Op::Send(..) = code.ops[pc - 1] { self.send_op(code, base, top, pc) } else { self.other_op(code, base, top, pc) }
+    }
+
+    /// `slow_op` but for `Op::Send`.
+    #[inline(never)]
+    fn other_op(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
         let op = code.ops[pc - 1];
         // For the backtrace of what it calls, and the call's return.
         if let Some(f) = self.ec.frames.last_mut() {
@@ -3180,14 +3243,6 @@ impl<'p> Vm<'p> {
         }
         let (d, v) = match op {
             Op::OptPlus(..) | Op::OptMinus(..) | Op::OptMult(..) | Op::OptDiv(..) | Op::OptMod(..) | Op::OptLt(..) | Op::OptLe(..) | Op::OptGt(..) | Op::OptGe(..) | Op::OptEq(..) | Op::OptNeq(..) | Op::OptAref(..) | Op::OptLtlt(..) | Op::OptAnd(..) | Op::OptOr(..) | Op::OptAset(..) | Op::OptNot(..) | Op::OptBlockGiven(..) => return self.opt_send(op, base, top),
-            Op::Send(d, recv, site) => {
-                let r = reg!(recv);
-                let class = self.class_of(r);
-                let s = self.sites[site as usize];
-                let c = &self.caches[site as usize];
-                let m = if c.serial == self.serial && c.class == class { c.method } else { self.send_miss(class, site, base) };
-                return self.call_site(m, r, s.args.get(pool), s.block, NO_BLOCK, base, top, base + d as usize, s.splat, s.kw);
-            }
             Op::Super(d, site) => {
                 let s = self.sites[site as usize];
                 return self.op_super(s, s.args.get(pool), base, top, base + d as usize);
@@ -3417,7 +3472,7 @@ impl<'p> Vm<'p> {
             }
             Op::Raise(v) => return Err(self.error_from(reg!(v))),
             Op::Unreachable => unreachable!("{}: reached an unreachable op", code.name),
-            Op::Lit(..) | Op::Move(..) | Op::Jump(_) | Op::Branch(..) | Op::BranchNil(..) | Op::Return(_) | Op::GetLocal(..) | Op::SetLocal(..) | Op::OuterEnv(_) | Op::ArgumentMissing(..) => {
+            Op::Lit(..) | Op::Move(..) | Op::Jump(_) | Op::Branch(..) | Op::BranchNil(..) | Op::Return(_) | Op::Send(..) | Op::GetLocal(..) | Op::SetLocal(..) | Op::OuterEnv(_) | Op::ArgumentMissing(..) => {
                 unreachable!("{op:?} is done by run")
             }
         };
