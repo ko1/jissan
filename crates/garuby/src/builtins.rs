@@ -3024,22 +3024,26 @@ fn errno_classes(vm: &mut Vm) {
     let esc = vm.singleton_class(Value::class(sce)).expect("SystemCallError's singleton class");
     vm.def(esc, "new", -1, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
-        let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
         // new(errno) or new(msg, errno [, func]) on SystemCallError itself gives the Errno class of the number.
-        let (msg, n) = match args.as_slice() {
-            [n] if c == const_class(vm, ClassId::OBJECT, "SystemCallError").unwrap() && n.is_fixnum() => (Value::NIL, Some(*n)),
-            [m, n, ..] if c == const_class(vm, ClassId::OBJECT, "SystemCallError").unwrap() && n.is_fixnum() => (*m, Some(*n)),
-            _ => (Value::NIL, None),
-        };
-        let Some(n) = n else { return class_new(vm, a) };
-        let k = errno_class_of(vm, n.as_fixnum()).unwrap_or(c);
-        let obj = vm.alloc(Object::new(k, Body::Exception(ExceptionData { msg: vm.class_name(k).to_string(), backtrace: Vec::new(), jump: None })));
+        let msg_at = if a.argc == 1 { None } else { Some(0) };
+        if a.argc == 0 || c != const_class(vm, ClassId::OBJECT, "SystemCallError").unwrap() || !vm.arg(&a, a.argc.min(2) - 1).is_fixnum() {
+            return class_new(vm, a);
+        }
+        let n = vm.arg(&a, a.argc.min(2) - 1);
+        let n = n.as_fixnum();
+        let k = errno_class_of(vm, n).unwrap_or(c);
+        let body = Body::Exception(ExceptionData { msg: vm.class_name(k).to_string(), backtrace: Vec::new(), jump: None });
+        let obj = vm.alloc(Object::new(k, body));
         vm.push_root(obj);
-        let r = if k == c {
-            vm.set_ivar(obj, intern("@errno"), n).and_then(|_| vm.send_passing(obj, intern("initialize"), &[msg, args.get(2).copied().unwrap_or(Value::NIL)], &a))
-        } else {
-            vm.send_passing(obj, intern("initialize"), &[msg, args.get(2).copied().unwrap_or(Value::NIL)], &a)
-        };
+        // Values are read after the allocations: a collection moves them.
+        let r = (|| {
+            if k == c {
+                vm.set_ivar(obj, intern("@errno"), Value::fixnum(n).unwrap())?;
+            }
+            let msg = msg_at.map_or(Value::NIL, |i| vm.arg(&a, i));
+            let func = if a.argc > 2 { vm.arg(&a, 2) } else { Value::NIL };
+            vm.send_passing(obj, intern("initialize"), &[msg, func], &a)
+        })();
         let obj = vm.pop_root();
         r?;
         Ok(obj)
