@@ -41,3 +41,21 @@ p [B.new, C2.new, B.new, C2.new].map(&:m)
 s = Struct.new(:a)
 class Object; def iv = @iv; end
 p 1.iv, :s.iv, nil.iv, s.new(1).iv, "str".iv
+
+# set_instance_variable: a set of an existing slot is cached in the op, one that adds the slot
+# in Vm::ivcs.
+class P
+  def initialize(a, b) = (@a = a; @b = b)
+  def seta(v) = @a = v
+  def setc(v) = @c = v
+  def all = [@a, @b, @c]
+end
+ps = 4.times.map { |i| P.new(i, -i) }
+ps.each_with_index { |q, i| q.seta(i * 10) }
+ps[1].setc(:c)
+ps.each_with_index { |q, i| q.seta(i * 100) }
+ps.each { |q| q.setc(:d) }
+ps[2].remove_instance_variable(:@a)
+ps.each_with_index { |q, i| q.seta(i) }
+p ps.map(&:all), ps.map(&:instance_variables)
+p P.new(1, 2).all, P.new(3, 4).setc(5)

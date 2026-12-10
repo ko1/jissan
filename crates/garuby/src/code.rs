@@ -138,12 +138,15 @@ pub enum Op {
     /// (destination, and the inline cache: the shape and the slot of the last object read,
     /// `NO_SHAPE` before).  The VM writes the cache into the op (`Code::ops` are `Cell`s), so a
     /// hit indexes no table; the name is in `Code::ivar_names`.  Until `Code` is made, the slot
-    /// holds the name (`lower`).
+    /// holds the name (`lower`, `take_ivar_names`).
     GetInstanceVariable(u32, u32, u32),
     /// `GetInstanceVariable` followed by a `Branch` on its value (`fuse_branches`).
     GetInstanceVariableBranch(u32, u32, u32),
     /// (name, value, index into `Vm::ivcs`)
-    SetInstanceVariable(Sym, u32, u32),
+    /// (value, and the inline cache of a set of a slot the object has: its shape and the slot,
+    /// as `GetInstanceVariable`'s).  The name, and the `Vm::ivcs` index of the cache of a set
+    /// that adds the slot, are in `Code::ivar_names`.
+    SetInstanceVariable(u32, u32, u32),
     GetClassVariable(u32, Sym),
     SetClassVariable(Sym, u32),
     Break(u32),
@@ -229,8 +232,9 @@ pub struct Code {
     pub name: String,
     /// In `Cell`s: the VM writes the inline caches of `GetInstanceVariable` into them.
     pub ops: Vec<std::cell::Cell<Op>>,
-    /// The names of the `GetInstanceVariable(Branch)` ops, by pc (sorted).
-    pub ivar_names: Vec<(u32, Sym)>,
+    /// The names of the `Get/SetInstanceVariable(Branch)` ops by pc (sorted), and the index of
+    /// a set's cache in `Vm::ivcs` (0 for a get).
+    pub ivar_names: Vec<(u32, Sym, u32)>,
     /// The source line of each op.
     pub lines: Vec<u32>,
     /// Sorted by `pc`.
@@ -363,24 +367,31 @@ impl Op {
     }
 }
 
-/// The names that `op_of` left in the slot of the `GetInstanceVariable(Branch)` ops, which get
-/// an empty cache (`NO_SHAPE`, slot 0).
-fn take_ivar_names(ops: &mut [Op]) -> Vec<(u32, Sym)> {
+/// The names that `op_of` left in the slot of the `Get/SetInstanceVariable(Branch)` ops, which
+/// get an empty cache (`NO_SHAPE`, slot 0); a set gets its `Vm::ivcs` entry.
+fn take_ivar_names(ops: &mut [Op], tables: &mut Tables) -> Vec<(u32, Sym, u32)> {
     let mut names = Vec::new();
     for (pc, op) in ops.iter_mut().enumerate() {
-        if let Op::GetInstanceVariable(_, _, i) | Op::GetInstanceVariableBranch(_, _, i) = op {
-            names.push((pc as u32, Sym(*i)));
-            *i = 0;
+        match op {
+            Op::GetInstanceVariable(_, _, i) | Op::GetInstanceVariableBranch(_, _, i) => {
+                names.push((pc as u32, Sym(*i), 0));
+                *i = 0;
+            }
+            Op::SetInstanceVariable(_, _, i) => {
+                names.push((pc as u32, Sym(*i), tables.ivc()));
+                *i = 0;
+            }
+            _ => {}
         }
     }
     names
 }
 
 impl Code {
-    /// The name of the `GetInstanceVariable(Branch)` at `pc`.
-    pub fn ivar_name(&self, pc: usize) -> Sym {
-        let i = self.ivar_names.binary_search_by_key(&(pc as u32), |&(p, _)| p).expect("not get_instance_variable");
-        self.ivar_names[i].1
+    /// The name of the `Get/SetInstanceVariable(Branch)` at `pc`, and a set's `Vm::ivcs` index.
+    pub fn ivar_name(&self, pc: usize) -> (Sym, u32) {
+        let i = self.ivar_names.binary_search_by_key(&(pc as u32), |&(p, ..)| p).expect("not an instance variable op");
+        (self.ivar_names[i].1, self.ivar_names[i].2)
     }
 }
 
@@ -540,7 +551,7 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> (Code, Vec<
     fuse_branches(&mut l.ops);
     let nregs = a.n + 1;
     let pool = f.pool.iter().map(|v| bassan::Value(l.reg[v.index()])).collect();
-    let ivar_names = take_ivar_names(&mut l.ops);
+    let ivar_names = take_ivar_names(&mut l.ops, sites);
     let code = Code { name: f.name.clone(), ops: l.ops.into_iter().map(std::cell::Cell::new).collect(), ivar_names, lines: l.lines, block_level: u16::try_from(info.block_level).expect("blocks nested too deep"), handlers: l.handlers, nregs, nenv: info.nenv, frame: nregs + info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, npost: info.npost, rest: info.rest, rest_or_post: info.rest || info.npost > 0, block_param: info.block_param, block_args_slow: info.npost > 0 || info.kw || info.block_param, kw: info.kw, simple: !info.rest && info.npost == 0 && !info.kw && !info.block_param && info.nrequired == f.blocks[0].params.len() as u32 - 1 && nregs + info.nenv >= f.blocks[0].params.len() as u32, file: info.file, pool };
     (code, l.reg)
 }
@@ -1241,7 +1252,7 @@ fn op_of(inst: &Insn, tables: &mut Tables, imm: Option<i32>) -> Op {
         Insn::Intern(d, v) => Op::Intern(d.0, v.0),
         // The name in the slot until `take_ivar_names`.
         Insn::GetInstanceVariable(d, name) => Op::GetInstanceVariable(d.0, crate::shape::NO_SHAPE, name.0),
-        Insn::SetInstanceVariable(name, v) => Op::SetInstanceVariable(name, v.0, tables.ivc()),
+        Insn::SetInstanceVariable(name, v) => Op::SetInstanceVariable(v.0, crate::shape::NO_SHAPE, name.0),
         Insn::GetClassVariable(d, name) => Op::GetClassVariable(d.0, name),
         Insn::SetClassVariable(name, v) => Op::SetClassVariable(name, v.0),
         Insn::Break(v) => Op::Break(v.0),
@@ -1312,9 +1323,9 @@ impl fmt::Display for Code {
                 Op::ConcatStrings(d, start, len) => write!(f, "v{d} = concat_strings pool[{start}..{}]", start + len)?,
                 Op::ToS(d, v) => write!(f, "v{d} = to_s v{v}")?,
                 Op::Intern(d, v) => write!(f, "v{d} = intern v{v}")?,
-                Op::GetInstanceVariable(d, ..) => write!(f, "v{d} = get_instance_variable :{}", self.ivar_name(pc).name())?,
-                Op::GetInstanceVariableBranch(d, ..) => write!(f, "v{d} = {}_branch :{}", "get_instance_variable", self.ivar_name(pc).name())?,
-                Op::SetInstanceVariable(name, v, _) => write!(f, "set_instance_variable :{}, v{v}", name.name())?,
+                Op::GetInstanceVariable(d, ..) => write!(f, "v{d} = get_instance_variable :{}", self.ivar_name(pc).0.name())?,
+                Op::GetInstanceVariableBranch(d, ..) => write!(f, "v{d} = {}_branch :{}", "get_instance_variable", self.ivar_name(pc).0.name())?,
+                Op::SetInstanceVariable(v, ..) => write!(f, "set_instance_variable :{}, v{v}", self.ivar_name(pc).0.name())?,
                 Op::GetClassVariable(d, name) => write!(f, "v{d} = get_class_variable :{}", name.name())?,
                 Op::SetClassVariable(name, v) => write!(f, "set_class_variable :{}, v{v}", name.name())?,
                 Op::Break(v) => write!(f, "break v{v}")?,
