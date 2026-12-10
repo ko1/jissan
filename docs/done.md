@@ -3,6 +3,7 @@
 `docs/todo.md` の整理で、済みの項目をここへ移す（文面は変えない。元の節見出しの下に、新しい順）。
 
 ## user 依頼
+- [x] disp-1 の sp4（2026-12-10、`~/ruby/src/trials/2026-12-10-garuby-disp1/`、n = 5 の中央値と範囲）: master ffbfa10 の Optcarrot fps は並び 3 通りで 55.17（54.91–55.28）/ 54.97（54.49–55.35）/ 55.08（53.26–55.49）、同じ場の CRuby master 54.07（53.62–54.62）。素の build では範囲も離れて CRuby を上回った。並びによる揺れは Optcarrot では 0.4 %、while では 9.7 %
 - [x] bench-c3（2026-12-10）: sp4（`~/ruby/src/trials/2026-12-10-garuby-call3-sp4/`、n = 5 の中央値と範囲）。Optcarrot fps: be55e67 52.38 → a9b22dd 54.67（53.92–54.74）、CRuby master d15bd43be5 54.71（53.29–55.21）で並んだ（25 組中 CRuby が上 16）。fib 0.560（CRuby 0.656）、tak 1.790（2.038）、gcd 0.503（0.769）。while は 0.392 → 0.483（+23 %、範囲は離れる。CRuby 0.571）で、命令数は変わっていないので cycles の問題（todo）
 - [x] bench-c2（2026-12-10）: sp4（`~/ruby/src/trials/2026-12-10-garuby-comp2-sp4/`、n = 5 の中央値と範囲）。Optcarrot fps: 890830e 44.87 → be55e67 52.37（51.71–52.44）、CRuby master d15bd43be5 54.04（51.19–55.00、5 回中 4 回が garuby の全部より上）。fib 0.584（CRuby 0.663）、tak 1.871（1.994）、while 0.392（0.625）、gcd 0.504（0.764）で、この 4 本は CRuby より速い
 - [x] （fix-14 2026-12-10、tmpdir を使うファイルの止まり）`File.write` / `File.binwrite`（`mode: "a"` と省略だけ、書いたバイト数を返す）と `File.read`（`binread` と同じ。どちらも fileext.rb、最初の呼び出しで読む）、`Thread.report_on_exception` / `=`（フラグだけ、スレッドは無い）、`String#[]` / `slice` の Regexp（`[/re/]` と `[/re/, n_or_name]`、`$~` を設定。`Regexp#match` と `MatchData#[]` に委譲）。テスト `file_write_read`・`string_aref_regexp`（.expected は CRuby master）。起動 +3.0K 命令（Thread の singleton 2 つ、16,222,428 → 16,225,455）。why.rb（t/hand + t/syntax 2978 本）の ok 1060 → 1080。
