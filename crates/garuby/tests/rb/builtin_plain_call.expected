@@ -1,0 +1,14 @@
+[[2, 3, 1], 3, [2, 3], [3, 1, 2], 3, [3, 1], [1, 2, 3], 3, [1, 2], [2, 3, 1], 3, [2, 3], [3, 1, 2], 3, [3, 1]]
+wrong number of arguments (given 2, expected 0..1)
+in 'Array#rotate!'
+in 'Object#bad'
+{0 => 0, 1 => 2, 2 => 4}
+2
+key not found: 9
+:redefined
+3
+"abcccc"
+6
+[2, 4, 6]
+[[3, 1], [2]]
+[42, 3, 42]

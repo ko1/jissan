@@ -33,6 +33,11 @@ CPU objects have tens of ivars, so each access scanned tens of pairs.
     `Code::ivar_names` (`Tables::ivc`, `first_ivc` / `nivcs` in `Unit`, as the send sites).
 - A miss walks the shape's parents (`Shapes::index`) and fills the cache (`get_ivar_miss`,
     `set_ivar_miss`, `#[inline(never)]`).
+- **`attr_reader`** (opt-8, 2026-12-10): the call site's `Cache` holds the shape in `args` and
+  the slot in `nargs` (`u16::MAX`: the shape has no such name, nil) when the method is
+  `Method::AttrReader`.  `send_miss` leaves `args = NO_SHAPE`; `send_slow` fills it for the
+  receiver's shape (`fill_attr_cache`).  `send_op_other` (past `send_op`'s fast call) serves a hit
+  for a heap object of the cached class and shape without `send_slow`.
 - **Where**: the hits of get and of the set of an existing slot are in `run_body` (a shape
   compare and a load or store; no call, no allocation, cannot raise).  The set that adds a slot
   (it can grow the `Vec` and charges the heap) and the misses are in `slow_op`.  fib / tak /

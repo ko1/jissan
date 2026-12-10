@@ -1,0 +1,14 @@
+[["@a", "@b", nil], ["@a", "@b", nil], [nil, nil, "@c"], [nil, nil, nil], ["@a", "@b", nil]]
+[["@a", "@b", nil], ["@a", "@b", nil], [nil, nil, "@c"], [nil, nil, nil], ["@a", "@b", nil]]
+[["@a", "@b", nil], ["@a", "@b", nil], [nil, nil, "@c"], [nil, nil, nil], ["@a", "@b", nil]]
+[["@a", "@b", :later], ["@a", "@b", :later]]
+[[nil, "@b", :later], [nil, "@b", :later]]
+[["method a", "@b", :later], ["method a", "@b", nil], ["method a", nil, "@c"], ["method a", nil, nil], ["method a", "@b", nil]]
+[["@a", nil, nil], ["method a", "@b", nil], ["@a", nil, nil]]
+1
+private method 'x' called for an instance of R
+2
+protected method 'y' called for an instance of S
+45150
+[:end, :end]
+[:end, "method a"]

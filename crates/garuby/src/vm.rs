@@ -35,8 +35,9 @@ use std::collections::HashMap;
 use std::io::Write;
 
 /// Bumped whenever a lexical constant reference may find another value: a constant set or
-/// removed or deprecated, a module included or prepended, a superclass set, a collection (the
-/// caches hold values the collector does not update).  Global, not per `Vm`: `ConstTable`
+/// removed or deprecated, a module included or prepended, a superclass set; and by a collection
+/// after a cache was filled with a heap object (`Vm::const_cache_objects`: the caches hold
+/// values the collector does not update).  Global, not per `Vm`: `ConstTable`
 /// has no `Vm` (several `Vm`s in one process only invalidate each other's caches).
 static CONST_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -320,6 +321,17 @@ struct IvarCache {
     next: ShapeId,
 }
 
+/// An entry of `Vm::send_cache`.
+#[derive(Clone, Copy)]
+struct SendCache {
+    serial: u64,
+    class: ClassId,
+    name: Sym,
+    method: Option<Method>,
+}
+/// The entries of `Vm::send_cache` (a power of two).
+const SEND_CACHE: usize = 256;
+
 /// The inline cache of a `get_constant`: its value in `cref` while `CONST_SERIAL` is `serial`.
 #[derive(Clone, Copy)]
 struct ConstCache {
@@ -338,7 +350,9 @@ struct Cache {
     /// plain arguments), and this is the callee's frame size (registers and environment).
     fast: u16,
     /// The site's arguments in the pool (`SendSite::args`), so that the fast call does not
-    /// read the site (`Cache` 40 -> 48 bytes; a call -10 instructions).
+    /// read the site (`Cache` 40 -> 48 bytes; a call -10 instructions).  For `Method::AttrReader`:
+    /// `args` is a shape and `nargs` the slot of the instance variable in it (u16::MAX: not
+    /// set, nil), which `send_op` reads itself; `NO_SHAPE` until `send_slow` fills them.
     nargs: u16,
     args: u32,
 }
@@ -524,6 +538,9 @@ pub struct Vm<'p> {
     missing_sym: Sym,
     /// `Kernel#send`, `BasicObject#__send__` (`call_site` calls what they name itself).
     send_syms: [Sym; 2],
+    /// `lookup` for `send(:name)` (`through_send_slow`), direct-mapped by (class, name), valid
+    /// while `serial` is the entry's.
+    send_cache: Vec<SendCache>,
     /// `method_added`, `singleton_method_added`.
     added_syms: [Sym; 2],
     /// Has a method of a name in `added_syms` been defined (not the builtin ones)?  Until then
@@ -545,6 +562,8 @@ pub struct Vm<'p> {
     /// Time, Dir and Random are made (at the first reference, `lazy_names`).
     lazy_made: bool,
     pub(crate) any_deprecated_consts: bool,
+    /// A `get_constant` cache was filled with a heap object since the last collection.
+    const_cache_objects: bool,
 }
 
 impl<'p> Vm<'p> {
@@ -590,6 +609,7 @@ impl<'p> Vm<'p> {
             raise_sym: intern("raise"),
             missing_sym: intern("method_missing"),
             send_syms: [intern("send"), intern("__send__")],
+            send_cache: vec![SendCache { serial: 0, class: NO_CLASS, name: Sym(0), method: None }; SEND_CACHE],
             added_syms: [intern("method_added"), intern("singleton_method_added")],
             added_hook: false,
             errinfo_sym: crate::compile::errinfo_sym(),
@@ -603,6 +623,7 @@ impl<'p> Vm<'p> {
             any_private_consts: false,
             lazy_made: false,
             any_deprecated_consts: false,
+            const_cache_objects: false,
         };
         for (i, &(name, superclass)) in BUILTIN_CLASSES.iter().enumerate() {
             let is_module = BUILTIN_MODULES.contains(&ClassId(i as u32));
@@ -778,7 +799,20 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn collect(&mut self, pending: &mut Object) {
-        const_changed();
+        // The caches hold values the collector does not move: they go if one is a heap object.
+        // (Forwarding the valid caches instead cost GC stress +0.64 % on cov_enum114_1130:
+        // every collection walked all of them.)
+        if self.const_cache_objects {
+            const_changed();
+            self.const_cache_objects = false;
+        }
+        self.collect_heap(pending);
+    }
+
+    /// `collect` but for the constant caches.  Apart: with the test in the same function the
+    /// copying loop kept one variable fewer in a register (GC stress +0.49 % on array.rb).
+    #[inline(never)]
+    fn collect_heap(&mut self, pending: &mut Object) {
         let mut c = self.heap.start();
         for v in &mut self.ec.regs[..self.ec.sp] {
             c.forward(v);
@@ -1727,13 +1761,17 @@ impl<'p> Vm<'p> {
                 let simple = callee.simple && callee.nparams as usize == s.args.len as usize && matches!(s.block, SiteBlock::None) && !s.splat && !s.kw;
                 if simple { u16::try_from(callee.nregs + callee.nenv).unwrap_or(0) } else { 0 }
             }
+            // A builtin called plainly (not `send`): `send_op_other` calls it itself.
+            Method::Builtin(..) => (matches!(s.block, SiteBlock::None) && !s.splat && !s.kw && !self.is_send(m)) as u16,
             _ => 0,
         };
         let (fast, nargs) = match u16::try_from(s.args.len) {
             Ok(n) => (fast, n),
             Err(_) => (0, 0),
         };
-        self.caches[site as usize] = Cache { serial: self.serial, class, method: m, fast, nargs, args: s.args.start };
+        // An `attr_reader`'s cache starts without its instance variable (`send_slow` fills it).
+        let args = if let Method::AttrReader(_) = m { crate::shape::NO_SHAPE } else { s.args.start };
+        self.caches[site as usize] = Cache { serial: self.serial, class, method: m, fast, nargs, args };
         m
     }
 
@@ -2558,6 +2596,9 @@ impl<'p> Vm<'p> {
     /// `kw`: the last argument is the Hash of keyword arguments.  From Rust: the block runs in a
     /// `run` of its own.
     fn invoke_block(&mut self, h: Blk, args: &[Value], kw: bool, blk: Blk, top: usize) -> Result {
+        if self.enter_block_fast(h, args, top, 0, ENTRY) {
+            return self.run();
+        }
         match self.enter_block(h, args, kw, blk, top, 0, ENTRY)? {
             Some(v) => Ok(v),
             None => self.run(),
@@ -2574,6 +2615,56 @@ impl<'p> Vm<'p> {
             }
             None => Ok(true),
         }
+    }
+
+    /// `enter_block` of a plain block (not `&:name`, not a lambda) whose parameters are only
+    /// required or optional ones, given at least as many arguments (extra ones are dropped; so
+    /// one Array is not spread), whose frame has at most SMALL_FRAME registers and fits in
+    /// `regs` as it is: pushes the frame, true.  Else false, nothing done.
+    #[inline(always)]
+    fn enter_block_fast(&mut self, h: Blk, args: &[Value], top: usize, dst: u32, flags: u32) -> bool {
+        let Some(br) = self.ec.blocks.get(h as usize) else { return false };
+        // `&:name` has no function.
+        if br.sym.is_some() || br.lambda {
+            return false;
+        }
+        let code = crate::code::share(&self.codes[br.func.0 as usize]);
+        let n = code.nparams as usize;
+        if code.block_args_slow || code.rest || args.len() < n || code.frame as usize > SMALL_FRAME || self.ec.frames.len() >= MAX_FRAMES {
+            return false;
+        }
+        let Some(callee) = self.ec.regs.get_mut(top..).and_then(|r| r.first_chunk_mut::<SMALL_FRAME>()) else { return false };
+        // As `send_op`: SMALL_FRAME nils in fixed stores, past the frame is unused.
+        callee[0] = br.self_v;
+        callee[1..].fill(Value::NIL);
+        callee[1..=n].copy_from_slice(&args[..n]);
+        callee[code.nregs as usize] = br.env;
+        let f = Frame { func: br.func, base: top as u32, pc: 0, dst, blk: br.outer, own: h, cref: br.cref, flags, method: br.method.unwrap_or((NO_CLASS, Sym(0))), home: br.home };
+        self.ec.frames.push(f);
+        true
+    }
+
+    /// `yield` of plain arguments (`Op::InvokeBlock`) to a block `enter_block_fast` takes; the
+    /// others go to `other_op`.
+    #[inline(never)]
+    fn invoke_block_op(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
+        let Op::InvokeBlock(d, start, len, _, false) = code.ops[pc - 1].get() else { unreachable!("not a plain yield") };
+        if let Some(f) = self.ec.frames.last_mut()
+            && let Some(args) = code.pool.get(start as usize..(start + len) as usize)
+            && args.len() < SMALL_FRAME
+        {
+            // For the backtrace of what it calls, and the call's return.
+            f.pc = pc as u32;
+            let h = f.blk;
+            let mut argv = [Value::NIL; SMALL_FRAME - 1];
+            for (x, a) in argv.iter_mut().zip(args) {
+                *x = self.ec.regs[base + a.index()];
+            }
+            if self.enter_block_fast(h, &argv[..args.len()], top, (base + d as usize) as u32, 0) {
+                return Ok(true);
+            }
+        }
+        self.other_op(code, base, top, pc)
     }
 
     /// Pushes the frame of a call of the block `h` at `top` (`dst` and `flags` are the frame's),
@@ -2904,8 +2995,7 @@ impl<'p> Vm<'p> {
     /// Else (no method: `method_missing`; a String; keywords) the builtin does it.
     #[inline(always)]
     fn through_send(&mut self, m: Method, a: Args) -> (Method, Args) {
-        if let Method::Builtin(_, _, owner, mid) = m
-            && ((owner == ClassId::KERNEL && mid == self.send_syms[0]) || (owner == ClassId::BASIC_OBJECT && mid == self.send_syms[1]))
+        if self.is_send(m)
             && a.argc > 0
             && !a.kw
         {
@@ -2914,10 +3004,70 @@ impl<'p> Vm<'p> {
         (m, a)
     }
 
+    /// `lookup` through `send_cache`.  Optcarrot's CPU sends a Symbol a few times per instruction
+    /// (`send(*DISPATCH[op])`, `send(mode, ...)`).
+    #[inline]
+    fn send_lookup(&mut self, class: ClassId, name: Sym) -> Option<Method> {
+        let i = (class.0.wrapping_mul(0x9e37_79b9) ^ name.0) as usize & (SEND_CACHE - 1);
+        let e = self.send_cache[i];
+        if e.serial == self.serial && e.class == class && e.name == name {
+            return e.method;
+        }
+        let method = self.lookup(class, name);
+        self.send_cache[i] = SendCache { serial: self.serial, class, name, method };
+        method
+    }
+
+    /// Is `m` the builtin `send` / `__send__`?
+    #[inline]
+    fn is_send(&self, m: Method) -> bool {
+        matches!(m, Method::Builtin(_, _, owner, mid) if (owner == ClassId::KERNEL && mid == self.send_syms[0]) || (owner == ClassId::BASIC_OBJECT && mid == self.send_syms[1]))
+    }
+
+    /// `send_slow` of `send(:name, args)` or `send(*array)` without a block or keywords, naming a
+    /// method `send_op` would call itself (`Code::simple`, as many arguments, a small frame that
+    /// fits): pushes its frame as `send_op` does, true.  Else false, nothing done (`call_site`).
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn send_symbol(&mut self, code: &Code, base: usize, top: usize, d: u32, r: Value, s: SendSite) -> bool {
+        let mut argv = [Value::NIL; SMALL_FRAME];
+        let args = s.args.get(&code.pool);
+        let n = if s.splat {
+            let arr = self.ec.regs[base + args[0].index()];
+            if !arr.is_object() {
+                return false;
+            }
+            let Body::Array(v) = &self.heap.get(arr).body else { return false };
+            let Some(x) = argv.get_mut(..v.len()) else { return false };
+            x.copy_from_slice(v);
+            v.len()
+        } else {
+            let Some(x) = argv.get_mut(..args.len()) else { return false };
+            for (x, a) in x.iter_mut().zip(args) {
+                *x = self.ec.regs[base + a.index()];
+            }
+            args.len()
+        };
+        let Kind::Symbol(name) = argv[0].kind() else { return false };
+        let class = if r.is_object() { self.heap.get(r).class } else { self.class_of(r) };
+        let Some(Method::Func(id, owner, mid, cref)) = self.send_lookup(class, name) else { return false };
+        let callee = &self.codes[id.0 as usize];
+        if !callee.simple || callee.nparams as usize + 1 != n || callee.frame as usize > SMALL_FRAME || self.ec.frames.len() >= MAX_FRAMES {
+            return false;
+        }
+        let Some(frame) = self.ec.regs.get_mut(top..).and_then(|x| x.first_chunk_mut::<SMALL_FRAME>()) else { return false };
+        // `argv` is nil past the arguments: the registers past them start nil.
+        frame[0] = r;
+        frame[1..].copy_from_slice(&argv[1..]);
+        let home = self.next_frame();
+        self.ec.frames.push(Frame { func: id, base: top as u32, pc: 0, dst: (base + d as usize) as u32, blk: NO_BLOCK, own: NO_BLOCK, cref, flags: IS_HOME, method: (owner, mid), home });
+        true
+    }
+
     #[inline(never)]
     fn through_send_slow(&mut self, m: Method, a: Args) -> (Method, Args) {
         let Kind::Symbol(name) = self.ec.regs[a.at + 1].kind() else { return (m, a) };
-        let Some(target) = self.lookup(self.class_of(self.ec.regs[a.at]), name) else { return (m, a) };
+        let Some(target) = self.send_lookup(self.class_of(self.ec.regs[a.at]), name) else { return (m, a) };
         self.ec.regs.copy_within(a.at + 2..a.top(), a.at + 1);
         (target, Args { argc: a.argc - 1, ..a })
     }
@@ -2946,8 +3096,9 @@ impl<'p> Vm<'p> {
             kw = false;
         }
         self.reserve(top + 1 + n);
-        let elems = self.array(arr).unwrap()[..n].to_vec();
-        self.ec.regs[top + 1..top + 1 + n].copy_from_slice(&elems);
+        // Straight from the heap (no copy in a Vec): `reserve` does not collect.
+        let Body::Array(elems) = &self.heap.get(arr).body else { unreachable!("not an Array") };
+        self.ec.regs[top + 1..top + 1 + n].copy_from_slice(&elems[..n]);
         self.ec.regs[top] = recv;
         Args { at: top, argc: n, blk, kw }
     }
@@ -3398,8 +3549,44 @@ impl<'p> Vm<'p> {
             }
             return self.send_op_full(code, base, top, pc);
         }
+        self.send_op_other(code, base, top, pc, d, r, class, site)
+    }
+
+    /// `send_op` of a heap object past its fast call: an `attr_reader` whose instance variable
+    /// is cached for the object's shape is read here, a builtin called plainly (`Cache::fast`)
+    /// is called here; the others go to `send_slow`.  Not in `send_op`: there it cost fib
+    /// +2.0 % (the fast call's registers).
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn send_op_other(&mut self, code: &Code, base: usize, top: usize, pc: usize, d: u32, r: Value, class: ClassId, site: u32) -> Result<bool> {
+        let c = &self.caches[site as usize];
+        if let Method::AttrReader(_) = c.method
+            && c.serial == self.serial
+            && c.class == class
+            && let o = self.heap.get(r)
+            && o.shape == c.args
+        {
+            self.ec.regs[base + d as usize] = o.ivars.get(c.nargs as usize).copied().unwrap_or(Value::NIL);
+            return Ok(false);
+        }
         if let Some(f) = self.ec.frames.last_mut() {
             f.pc = pc as u32;
+        }
+        if let m @ Method::Builtin(..) = c.method
+            && c.fast != 0
+            && c.serial == self.serial
+            && c.class == class
+        {
+            // As `call_site`: the receiver and the arguments at `top`, the builtin's `Args`.
+            let args = &code.pool[c.args as usize..][..c.nargs as usize];
+            self.reserve(top + 1 + args.len());
+            for (i, a) in args.iter().enumerate() {
+                self.ec.regs[top + 1 + i] = self.ec.regs[base + a.index()];
+            }
+            self.ec.regs[top] = r;
+            let v = self.invoke(m, Args { at: top, argc: args.len(), blk: NO_BLOCK, kw: false })?;
+            self.ec.regs[base + d as usize] = v;
+            return Ok(false);
         }
         self.send_slow(code, base, top, d, r, class, site)
     }
@@ -3460,6 +3647,7 @@ impl<'p> Vm<'p> {
         if matches!(s.block, SiteBlock::None) && !s.splat && !s.kw {
             match (m, s.args.len) {
                 (Method::AttrReader(name), 0) => {
+                    self.fill_attr_cache(site, class, r, name);
                     self.ec.regs[base + d as usize] = self.get_ivar(r, name);
                     return Ok(false);
                 }
@@ -3473,7 +3661,30 @@ impl<'p> Vm<'p> {
                 _ => {}
             }
         }
+        if matches!(s.block, SiteBlock::None) && !s.kw && self.is_send(m) && self.send_symbol(code, base, top, d, r, s) {
+            return Ok(true);
+        }
         self.call_site(m, r, s.args.get(&code.pool), s.block, NO_BLOCK, base, top, base + d as usize, s.splat, s.kw)
+    }
+
+    /// The instance variable of an `attr_reader` in the cache of `site` (valid for `class`), for
+    /// the shape of `r` (`Cache::args`), so that `send_op` reads it itself.
+    fn fill_attr_cache(&mut self, site: u32, class: ClassId, r: Value, name: Sym) {
+        if !r.is_object() {
+            return;
+        }
+        let shape = self.heap.get(r).shape;
+        let slot = match self.shapes.index(shape, name) {
+            None => u16::MAX,
+            Some(i) => match u16::try_from(i) {
+                Ok(i) if i != u16::MAX => i,
+                _ => return,
+            },
+        };
+        let c = &mut self.caches[site as usize];
+        if c.serial == self.serial && c.class == class && matches!(c.method, Method::AttrReader(n) if n == name) {
+            (c.args, c.nargs) = (shape, slot);
+        }
     }
 
     /// The ops that `run` does not do itself: it writes the destination register, or pushes the
@@ -3502,6 +3713,7 @@ impl<'p> Vm<'p> {
             Op::OptAref(..) => self.opt_plain(code, base, top, pc),
             Op::OptAset(..) => self.opt_aset(code, base, top, pc),
             Op::GetConstant(..) => self.get_constant(code, base, top, pc),
+            Op::InvokeBlock(.., false) => self.invoke_block_op(code, base, top, pc),
             _ => self.other_op(code, base, top, pc),
         }
     }
@@ -3640,6 +3852,7 @@ impl<'p> Vm<'p> {
                         if !self.any_deprecated_consts {
                             let serial = CONST_SERIAL.load(std::sync::atomic::Ordering::Relaxed);
                             self.const_caches[ic as usize] = ConstCache { serial, cref: self.cur().cref, value: v };
+                            self.const_cache_objects |= v.is_object();
                         }
                         (d, v)
                     }
@@ -3748,7 +3961,9 @@ impl<'p> Vm<'p> {
                 result?;
                 (d, h)
             }
-            Op::SplatArray(d, v) => {
+            // The lone `*x` argument of a send: an Array is only read (CRuby's `splatarray false`).
+            Op::SplatArray(d, v, 1) if self.array(reg!(v)).is_some() => (d, reg!(v)),
+            Op::SplatArray(d, v, _) => {
                 let x = reg!(v);
                 let elems = match self.array(x) {
                     Some(a) => a.clone(),
