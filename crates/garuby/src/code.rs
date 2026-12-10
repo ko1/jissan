@@ -963,7 +963,7 @@ impl fmt::Display for Code {
                 Op::ToS(d, v) => write!(f, "v{d} = to_s v{v}")?,
                 Op::Intern(d, v) => write!(f, "v{d} = intern v{v}")?,
                 Op::GetInstanceVariable(d, name, _) => write!(f, "v{d} = get_instance_variable :{}", name.name())?,
-                Op::GetInstanceVariableBranch(d, name, _) => write!(f, "v{d} = get_instance_variable_branch :{}", name.name())?,
+                Op::GetInstanceVariableBranch(d, name, _) => write!(f, "v{d} = {}_branch :{}", "get_instance_variable", name.name())?,
                 Op::SetInstanceVariable(name, v, _) => write!(f, "set_instance_variable :{}, v{v}", name.name())?,
                 Op::GetClassVariable(d, name) => write!(f, "v{d} = get_class_variable :{}", name.name())?,
                 Op::SetClassVariable(name, v) => write!(f, "set_class_variable :{}, v{v}", name.name())?,
