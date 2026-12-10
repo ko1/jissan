@@ -660,6 +660,17 @@ struct Alloc {
     count: Vec<u32>,
 }
 
+/// Past this many interfering pairs a function keeps one register per value.
+const MAX_PAIRS: usize = 4 << 20;
+
+impl Alloc {
+    /// The register of a value is its id (as before the allocator; the entry's parameters are
+    /// `0..n`, the builder numbers them first).
+    fn one_per_value(f: &Func<Insn>) -> Alloc {
+        Alloc { reg: (0..f.num_values).collect(), n: f.num_values, count: vec![1; f.num_values as usize] }
+    }
+}
+
 /// The values `inst` reads: an `opt_*_imm` op's literal argument is not one.
 fn reads(f: &Func<Insn>, inst: &Insn, imm: &[Option<i32>], g: &mut dyn FnMut(bassan::Value)) {
     match *inst {
@@ -747,11 +758,16 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
     // Interference.  A definition is apart from what is live after it, not from its own
     // operands (an op reads them before it writes its result).
     let mut adj: Vec<Vec<u32>> = vec![Vec::new(); nv];
+    // A function with very many values live at once (a 17,720-pair Hash literal: 20 s, 6 GB)
+    // keeps one register per value.
+    let mut pairs = 0usize;
     let mut add = |a: usize, b: usize| {
         if a != b {
             adj[a].push(b as u32);
             adj[b].push(a as u32);
+            pairs += 1;
         }
+        pairs > MAX_PAIRS
     };
     for (bi, b) in f.blocks.iter().enumerate() {
         let mut now = live_out[bi].clone();
@@ -762,22 +778,26 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
             let exc = f.blocks[to[1].block.index()].params[0].index();
             let d = inst.def().map(|d| d.index());
             for x in now.iter() {
-                d.inspect(|&d| add(d, x));
-                add(exc, x);
+                if d.is_some_and(|d| add(d, x)) || add(exc, x) {
+                    return Alloc::one_per_value(f);
+                }
             }
-            d.inspect(|&d| add(d, exc));
+            d.inspect(|&d| _ = add(d, exc));
         }
         for inst in b.insts.iter().rev() {
             if let Some(d) = writes(inst, lit_read) {
                 now.remove(d.index());
-                now.iter().for_each(|x| add(d.index(), x));
+                if now.iter().any(|x| add(d.index(), x)) {
+                    return Alloc::one_per_value(f);
+                }
             }
             reads(f, inst, imm, &mut |v| now.insert(v.index()));
         }
         let defined: Vec<usize> = b.params.iter().map(|p| p.index()).filter(|&p| live[p]).collect();
         for &p in &defined {
-            now.iter().for_each(|x| add(p, x));
-            defined.iter().for_each(|&q| add(p, q));
+            if now.iter().chain(defined.iter().copied()).any(|x| add(p, x)) {
+                return Alloc::one_per_value(f);
+            }
         }
     }
     // Pins: the entry's parameters are where the VM puts them; `self` (register 0, which the
