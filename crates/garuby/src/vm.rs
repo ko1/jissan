@@ -2963,6 +2963,16 @@ impl<'p> Vm<'p> {
                 }
             }};
         }
+        // The same with a literal Integer argument.
+        macro_rules! binop_imm {
+            ($op:ident, $d:expr, $a:expr, $i:expr, |$x:ident, $y:ident| $fast:expr) => {{
+                let ($x, $y) = (reg!($a), Value::from_i32($i));
+                if $x.is_fixnum() && self.redefined[BinaryOp::$op as usize] & INTEGER_FLAG == 0 && let Some(v) = $fast {
+                    reg!($d) = v;
+                    continue;
+                }
+            }};
+        }
         // After an op done out of this loop: true, it pushed or left a frame.
         macro_rules! resume {
             ($r:expr) => {
@@ -3023,6 +3033,16 @@ impl<'p> Vm<'p> {
                 Op::OptNeq(d, a, b, _) => binop!(Neq, d, a, b, |x, y| Some(Value::bool(x != y))),
                 Op::OptAnd(d, a, b, _) => binop!(And, d, a, b, |x, y| Some(x.fix_and(y))),
                 Op::OptOr(d, a, b, _) => binop!(Or, d, a, b, |x, y| Some(x.fix_or(y))),
+                Op::OptPlusImm(d, a, i, _) => binop_imm!(Plus, d, a, i, |x, y| x.fix_add(y)),
+                Op::OptMinusImm(d, a, i, _) => binop_imm!(Minus, d, a, i, |x, y| x.fix_sub(y)),
+                Op::OptLtImm(d, a, i, _) => binop_imm!(Lt, d, a, i, |x, y| Some(Value::bool(x.fix_cmp(y).is_lt()))),
+                Op::OptLeImm(d, a, i, _) => binop_imm!(Le, d, a, i, |x, y| Some(Value::bool(x.fix_cmp(y).is_le()))),
+                Op::OptGtImm(d, a, i, _) => binop_imm!(Gt, d, a, i, |x, y| Some(Value::bool(x.fix_cmp(y).is_gt()))),
+                Op::OptGeImm(d, a, i, _) => binop_imm!(Ge, d, a, i, |x, y| Some(Value::bool(x.fix_cmp(y).is_ge()))),
+                Op::OptEqImm(d, a, i, _) => binop_imm!(Eq, d, a, i, |x, y| Some(Value::bool(x == y))),
+                Op::OptNeqImm(d, a, i, _) => binop_imm!(Neq, d, a, i, |x, y| Some(Value::bool(x != y))),
+                Op::OptAndImm(d, a, i, _) => binop_imm!(And, d, a, i, |x, y| Some(x.fix_and(y))),
+                Op::OptOrImm(d, a, i, _) => binop_imm!(Or, d, a, i, |x, y| Some(x.fix_or(y))),
                 Op::OptAref(d, a, b, _) => {
                     let (x, i) = (reg!(a), reg!(b));
                     if i.is_fixnum() && x.is_object() && self.redefined[BinaryOp::Aref as usize] & ARRAY_FLAG == 0 {
@@ -3274,6 +3294,7 @@ impl<'p> Vm<'p> {
             };
         }
         let (d, v) = match op {
+            Op::OptPlusImm(..) | Op::OptMinusImm(..) | Op::OptLtImm(..) | Op::OptLeImm(..) | Op::OptGtImm(..) | Op::OptGeImm(..) | Op::OptEqImm(..) | Op::OptNeqImm(..) | Op::OptAndImm(..) | Op::OptOrImm(..) => return self.opt_send(op, base, top),
             Op::OptPlus(..) | Op::OptMinus(..) | Op::OptMult(..) | Op::OptDiv(..) | Op::OptMod(..) | Op::OptLt(..) | Op::OptLe(..) | Op::OptGt(..) | Op::OptGe(..) | Op::OptEq(..) | Op::OptNeq(..) | Op::OptAref(..) | Op::OptLtlt(..) | Op::OptAnd(..) | Op::OptOr(..) | Op::OptAset(..) | Op::OptNot(..) | Op::OptBlockGiven(..) => return self.opt_send(op, base, top),
             Op::Super(d, site) => {
                 let s = self.sites[site as usize];
@@ -3594,6 +3615,12 @@ impl<'p> Vm<'p> {
             Op::OptPlus(d, a, b, s) | Op::OptMinus(d, a, b, s) | Op::OptMult(d, a, b, s) | Op::OptDiv(d, a, b, s) | Op::OptMod(d, a, b, s) => (d, a, Some(b), s.get()),
             Op::OptLt(d, a, b, s) | Op::OptLe(d, a, b, s) | Op::OptGt(d, a, b, s) | Op::OptGe(d, a, b, s) | Op::OptEq(d, a, b, s) | Op::OptNeq(d, a, b, s) => (d, a, Some(b), s.get()),
             Op::OptAref(d, a, b, s) | Op::OptLtlt(d, a, b, s) | Op::OptAnd(d, a, b, s) | Op::OptOr(d, a, b, s) => (d, a, Some(b), s.get()),
+            Op::OptPlusImm(d, a, i, s) | Op::OptMinusImm(d, a, i, s) | Op::OptLtImm(d, a, i, s) | Op::OptLeImm(d, a, i, s) | Op::OptGtImm(d, a, i, s) | Op::OptGeImm(d, a, i, s) | Op::OptEqImm(d, a, i, s) | Op::OptNeqImm(d, a, i, s) | Op::OptAndImm(d, a, i, s) | Op::OptOrImm(d, a, i, s) => {
+                // The argument goes to the scratch register: the send reads its arguments there.
+                let scratch = self.code(self.cur().func).nregs - 1;
+                self.ec.regs[base + scratch as usize] = Value::from_i32(i);
+                (d, a, Some(scratch), s.get())
+            }
             Op::OptNot(d, a, site) | Op::OptBlockGiven(d, a, site) => (d, a, None, site),
             Op::OptAset(a, i, v, s) => {
                 let (r, x, y) = (self.ec.regs[base + a as usize], self.ec.regs[base + i as usize], self.ec.regs[base + v as usize]);

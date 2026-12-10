@@ -1,0 +1,12 @@
+[4, 2, true, true, false, false, false, true]
+[9, 7, false, true, false, true, true, false]
+[3.5, 1.5, true, true, false, false, false, true]
+[52, 4788]
+[255, -1]
+[[:+, [1]], [:-, [1]], [:<, [8]], [:<=, [8]], [:>, [8]], [:>=, [8]], false, true]
+[[:&, [255]], [:|, [128]]]
+"undefined method '+' for nil"
+["plus(1)", 2, :lt, true, false, false, false, true]
+"plus(1)"
+[4, 2, true, true, false, false, false, true]
+42
