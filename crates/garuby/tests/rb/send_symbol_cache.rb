@@ -53,3 +53,32 @@ ops = [[:m, 9], [:priv], [:m]]
 x = A.new
 ops.each { |op| puts x.send(*op) }
 p 1.send(:+, 2), "ab".send(:upcase), [3, 1].send(:sort)
+# The frame of a simple method pushed by send_slow itself (Vm::send_symbol).
+class D
+  def two(a, b) = [a, b]
+  def none = :none
+  def boom(a) = raise(ArgumentError, "boom #{a}")
+  def down(n) = n == 0 ? caller.size : send(:down, n - 1)
+  def run
+    r = [send(:two, 1, 2), send(*[:two, 3, 4]), send(:none), __send__(:two, 5, 6), send("two", 7, 8)]
+    begin
+      send(:two, 1)
+    rescue ArgumentError => e
+      r << e.message
+    end
+    begin
+      send(*[:two, 1, 2, 3])
+    rescue ArgumentError => e
+      r << e.message
+    end
+    begin
+      send(:boom, 9)
+    rescue ArgumentError => e
+      r << e.message << e.backtrace[0][/in .*/]
+    end
+    r << (send(:two, 1, 2) { :blk })
+    r << send(:down, 20) - send(:down, 0)
+    r
+  end
+end
+p D.new.run

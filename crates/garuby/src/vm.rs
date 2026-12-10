@@ -2989,8 +2989,7 @@ impl<'p> Vm<'p> {
     /// Else (no method: `method_missing`; a String; keywords) the builtin does it.
     #[inline(always)]
     fn through_send(&mut self, m: Method, a: Args) -> (Method, Args) {
-        if let Method::Builtin(_, _, owner, mid) = m
-            && ((owner == ClassId::KERNEL && mid == self.send_syms[0]) || (owner == ClassId::BASIC_OBJECT && mid == self.send_syms[1]))
+        if self.is_send(m)
             && a.argc > 0
             && !a.kw
         {
@@ -2999,21 +2998,70 @@ impl<'p> Vm<'p> {
         (m, a)
     }
 
+    /// `lookup` through `send_cache`.  Optcarrot's CPU sends a Symbol a few times per instruction
+    /// (`send(*DISPATCH[op])`, `send(mode, ...)`).
+    #[inline]
+    fn send_lookup(&mut self, class: ClassId, name: Sym) -> Option<Method> {
+        let i = (class.0.wrapping_mul(0x9e37_79b9) ^ name.0) as usize & (SEND_CACHE - 1);
+        let e = self.send_cache[i];
+        if e.serial == self.serial && e.class == class && e.name == name {
+            return e.method;
+        }
+        let method = self.lookup(class, name);
+        self.send_cache[i] = SendCache { serial: self.serial, class, name, method };
+        method
+    }
+
+    /// Is `m` the builtin `send` / `__send__`?
+    #[inline]
+    fn is_send(&self, m: Method) -> bool {
+        matches!(m, Method::Builtin(_, _, owner, mid) if (owner == ClassId::KERNEL && mid == self.send_syms[0]) || (owner == ClassId::BASIC_OBJECT && mid == self.send_syms[1]))
+    }
+
+    /// `send_slow` of `send(:name, args)` or `send(*array)` without a block or keywords, naming a
+    /// method `send_op` would call itself (`Code::simple`, as many arguments, a small frame that
+    /// fits): pushes its frame as `send_op` does, true.  Else false, nothing done (`call_site`).
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn send_symbol(&mut self, code: &Code, base: usize, top: usize, d: u32, r: Value, s: SendSite) -> bool {
+        let mut argv = [Value::NIL; SMALL_FRAME];
+        let args = s.args.get(&code.pool);
+        let n = if s.splat {
+            let arr = self.ec.regs[base + args[0].index()];
+            if !arr.is_object() {
+                return false;
+            }
+            let Body::Array(v) = &self.heap.get(arr).body else { return false };
+            let Some(x) = argv.get_mut(..v.len()) else { return false };
+            x.copy_from_slice(v);
+            v.len()
+        } else {
+            let Some(x) = argv.get_mut(..args.len()) else { return false };
+            for (x, a) in x.iter_mut().zip(args) {
+                *x = self.ec.regs[base + a.index()];
+            }
+            args.len()
+        };
+        let Kind::Symbol(name) = argv[0].kind() else { return false };
+        let class = if r.is_object() { self.heap.get(r).class } else { self.class_of(r) };
+        let Some(Method::Func(id, owner, mid, cref)) = self.send_lookup(class, name) else { return false };
+        let callee = &self.codes[id.0 as usize];
+        if !callee.simple || callee.nparams as usize + 1 != n || callee.frame as usize > SMALL_FRAME || self.ec.frames.len() >= MAX_FRAMES {
+            return false;
+        }
+        let Some(frame) = self.ec.regs.get_mut(top..).and_then(|x| x.first_chunk_mut::<SMALL_FRAME>()) else { return false };
+        // `argv` is nil past the arguments: the registers past them start nil.
+        frame[0] = r;
+        frame[1..].copy_from_slice(&argv[1..]);
+        let home = self.next_frame();
+        self.ec.frames.push(Frame { func: id, base: top as u32, pc: 0, dst: (base + d as usize) as u32, blk: NO_BLOCK, own: NO_BLOCK, cref, flags: IS_HOME, method: (owner, mid), home });
+        true
+    }
+
     #[inline(never)]
     fn through_send_slow(&mut self, m: Method, a: Args) -> (Method, Args) {
         let Kind::Symbol(name) = self.ec.regs[a.at + 1].kind() else { return (m, a) };
-        let class = self.class_of(self.ec.regs[a.at]);
-        // Optcarrot's CPU sends a Symbol a few times per instruction (`send(*DISPATCH[op])`).
-        let i = (class.0.wrapping_mul(0x9e37_79b9) ^ name.0) as usize & (SEND_CACHE - 1);
-        let e = self.send_cache[i];
-        let target = if e.serial == self.serial && e.class == class && e.name == name {
-            e.method
-        } else {
-            let method = self.lookup(class, name);
-            self.send_cache[i] = SendCache { serial: self.serial, class, name, method };
-            method
-        };
-        let Some(target) = target else { return (m, a) };
+        let Some(target) = self.send_lookup(self.class_of(self.ec.regs[a.at]), name) else { return (m, a) };
         self.ec.regs.copy_within(a.at + 2..a.top(), a.at + 1);
         (target, Args { argc: a.argc - 1, ..a })
     }
@@ -3569,6 +3617,9 @@ impl<'p> Vm<'p> {
                 }
                 _ => {}
             }
+        }
+        if matches!(s.block, SiteBlock::None) && !s.kw && self.is_send(m) && self.send_symbol(code, base, top, d, r, s) {
+            return Ok(true);
         }
         self.call_site(m, r, s.args.get(&code.pool), s.block, NO_BLOCK, base, top, base + d as usize, s.splat, s.kw)
     }
