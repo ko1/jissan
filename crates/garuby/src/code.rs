@@ -47,6 +47,20 @@ pub enum Op {
     OptNeqImm(u32, u32, i32, Site),
     OptAndImm(u32, u32, i32, Site),
     OptOrImm(u32, u32, i32, Site),
+    /// `opt_lt` etc. (and `_imm`) followed by a `Branch` on its destination (`fuse_branches`):
+    /// the fast path also takes that branch; the slow path is the op's, then the `Branch` runs.
+    OptLtBranch(u32, u32, u32, Site),
+    OptLeBranch(u32, u32, u32, Site),
+    OptGtBranch(u32, u32, u32, Site),
+    OptGeBranch(u32, u32, u32, Site),
+    OptEqBranch(u32, u32, u32, Site),
+    OptNeqBranch(u32, u32, u32, Site),
+    OptLtImmBranch(u32, u32, i32, Site),
+    OptLeImmBranch(u32, u32, i32, Site),
+    OptGtImmBranch(u32, u32, i32, Site),
+    OptGeImmBranch(u32, u32, i32, Site),
+    OptEqImmBranch(u32, u32, i32, Site),
+    OptNeqImmBranch(u32, u32, i32, Site),
     /// (receiver, index, value, the send site): no destination, the send's value goes to the
     /// scratch register.
     OptAset(u32, u32, u32, Site),
@@ -283,8 +297,67 @@ impl Op {
             Op::OptNeqImm(..) => BinaryOp::Neq,
             Op::OptAndImm(..) => BinaryOp::And,
             Op::OptOrImm(..) => BinaryOp::Or,
+            Op::OptLtBranch(..) | Op::OptLtImmBranch(..) => BinaryOp::Lt,
+            Op::OptLeBranch(..) | Op::OptLeImmBranch(..) => BinaryOp::Le,
+            Op::OptGtBranch(..) | Op::OptGtImmBranch(..) => BinaryOp::Gt,
+            Op::OptGeBranch(..) | Op::OptGeImmBranch(..) => BinaryOp::Ge,
+            Op::OptEqBranch(..) | Op::OptEqImmBranch(..) => BinaryOp::Eq,
+            Op::OptNeqBranch(..) | Op::OptNeqImmBranch(..) => BinaryOp::Neq,
             _ => return None,
         })
+    }
+
+    /// The op without its branch: what a fused op's slow path does.
+    pub fn unfused(self) -> Op {
+        match self {
+            Op::OptLtBranch(d, a, b, s) => Op::OptLt(d, a, b, s),
+            Op::OptLeBranch(d, a, b, s) => Op::OptLe(d, a, b, s),
+            Op::OptGtBranch(d, a, b, s) => Op::OptGt(d, a, b, s),
+            Op::OptGeBranch(d, a, b, s) => Op::OptGe(d, a, b, s),
+            Op::OptEqBranch(d, a, b, s) => Op::OptEq(d, a, b, s),
+            Op::OptNeqBranch(d, a, b, s) => Op::OptNeq(d, a, b, s),
+            Op::OptLtImmBranch(d, a, i, s) => Op::OptLtImm(d, a, i, s),
+            Op::OptLeImmBranch(d, a, i, s) => Op::OptLeImm(d, a, i, s),
+            Op::OptGtImmBranch(d, a, i, s) => Op::OptGtImm(d, a, i, s),
+            Op::OptGeImmBranch(d, a, i, s) => Op::OptGeImm(d, a, i, s),
+            Op::OptEqImmBranch(d, a, i, s) => Op::OptEqImm(d, a, i, s),
+            Op::OptNeqImmBranch(d, a, i, s) => Op::OptNeqImm(d, a, i, s),
+            op => op,
+        }
+    }
+
+    /// The fused op of a comparison followed by a branch on its value.
+    fn fused(self) -> Option<Op> {
+        Some(match self {
+            Op::OptLt(d, a, b, s) => Op::OptLtBranch(d, a, b, s),
+            Op::OptLe(d, a, b, s) => Op::OptLeBranch(d, a, b, s),
+            Op::OptGt(d, a, b, s) => Op::OptGtBranch(d, a, b, s),
+            Op::OptGe(d, a, b, s) => Op::OptGeBranch(d, a, b, s),
+            Op::OptEq(d, a, b, s) => Op::OptEqBranch(d, a, b, s),
+            Op::OptNeq(d, a, b, s) => Op::OptNeqBranch(d, a, b, s),
+            Op::OptLtImm(d, a, i, s) => Op::OptLtImmBranch(d, a, i, s),
+            Op::OptLeImm(d, a, i, s) => Op::OptLeImmBranch(d, a, i, s),
+            Op::OptGtImm(d, a, i, s) => Op::OptGtImmBranch(d, a, i, s),
+            Op::OptGeImm(d, a, i, s) => Op::OptGeImmBranch(d, a, i, s),
+            Op::OptEqImm(d, a, i, s) => Op::OptEqImmBranch(d, a, i, s),
+            Op::OptNeqImm(d, a, i, s) => Op::OptNeqImmBranch(d, a, i, s),
+            _ => return None,
+        })
+    }
+}
+
+/// A comparison whose next op branches on its value becomes the fused op (the `Branch` stays,
+/// for the slow path and for jumps to it).
+fn fuse_branches(ops: &mut [Op]) {
+    for i in 0..ops.len().saturating_sub(1) {
+        let d = match ops[i] {
+            Op::OptLt(d, ..) | Op::OptLe(d, ..) | Op::OptGt(d, ..) | Op::OptGe(d, ..) | Op::OptEq(d, ..) | Op::OptNeq(d, ..) => d,
+            Op::OptLtImm(d, ..) | Op::OptLeImm(d, ..) | Op::OptGtImm(d, ..) | Op::OptGeImm(d, ..) | Op::OptEqImm(d, ..) | Op::OptNeqImm(d, ..) => d,
+            _ => continue,
+        };
+        if let Op::Branch(c, ..) = ops[i + 1] && c == d && let Some(f) = ops[i].fused() {
+            ops[i] = f;
+        }
     }
 }
 
@@ -415,6 +488,7 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
     }
     thread_jumps(&mut l.ops);
     compact(&mut l.ops, &mut l.lines, &mut l.handlers);
+    fuse_branches(&mut l.ops);
     Code { name: f.name.clone(), ops: l.ops, lines: l.lines, block_level: u16::try_from(info.block_level).expect("blocks nested too deep"), handlers: l.handlers, nregs: f.num_values + 1, nenv: info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, npost: info.npost, rest: info.rest, rest_or_post: info.rest || info.npost > 0, block_param: info.block_param, block_args_slow: info.npost > 0 || info.kw || info.block_param, kw: info.kw, simple: !info.rest && info.npost == 0 && !info.kw && !info.block_param && info.nrequired == f.blocks[0].params.len() as u32 - 1 && f.num_values + 1 + info.nenv >= f.blocks[0].params.len() as u32, file: info.file, pool: f.pool.clone() }
 }
 
@@ -835,6 +909,12 @@ impl fmt::Display for Code {
                 Op::OptAref(d, a, b, s) | Op::OptLtlt(d, a, b, s) | Op::OptAnd(d, a, b, s) | Op::OptOr(d, a, b, s) => write!(f, "v{d} = {} v{a}, v{b}, site{}", op.binary_op().unwrap().name(), s.get())?,
                 Op::OptPlusImm(d, a, i, s) | Op::OptMinusImm(d, a, i, s) | Op::OptLtImm(d, a, i, s) | Op::OptLeImm(d, a, i, s) | Op::OptGtImm(d, a, i, s) | Op::OptGeImm(d, a, i, s) | Op::OptEqImm(d, a, i, s) | Op::OptNeqImm(d, a, i, s) | Op::OptAndImm(d, a, i, s) | Op::OptOrImm(d, a, i, s) => {
                     write!(f, "v{d} = {}_imm v{a}, {i}, site{}", op.binary_op().unwrap().name(), s.get())?
+                }
+                Op::OptLtBranch(d, a, b, s) | Op::OptLeBranch(d, a, b, s) | Op::OptGtBranch(d, a, b, s) | Op::OptGeBranch(d, a, b, s) | Op::OptEqBranch(d, a, b, s) | Op::OptNeqBranch(d, a, b, s) => {
+                    write!(f, "v{d} = {}_branch v{a}, v{b}, site{}", op.binary_op().unwrap().name(), s.get())?
+                }
+                Op::OptLtImmBranch(d, a, i, s) | Op::OptLeImmBranch(d, a, i, s) | Op::OptGtImmBranch(d, a, i, s) | Op::OptGeImmBranch(d, a, i, s) | Op::OptEqImmBranch(d, a, i, s) | Op::OptNeqImmBranch(d, a, i, s) => {
+                    write!(f, "v{d} = {}_imm_branch v{a}, {i}, site{}", op.binary_op().unwrap().name(), s.get())?
                 }
                 Op::OptAset(r, i, v, s) => write!(f, "opt_aset v{r}, v{i}, v{v}, site{}", s.get())?,
                 Op::OptNot(d, a, site) => write!(f, "v{d} = opt_not v{a}, site{site}")?,
