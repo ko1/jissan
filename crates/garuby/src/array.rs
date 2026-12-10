@@ -958,8 +958,20 @@ pub fn compare(vm: &mut Vm, x: Value, y: Value, top: usize) -> Result<Ordering> 
     Ok(c.as_fixnum().cmp(&0))
 }
 
+/// `best <=> v`; the error names the pair as master prints it: `v` first when either is a heap object, else `best` first.
+fn ary_cmp(vm: &mut Vm, best: Value, v: Value, top: usize) -> Result<Ordering> {
+    if let Some(o) = compare_or_none(vm, best, v, top)? {
+        return Ok(o);
+    }
+    let (x, y) = if v.is_object() || best.is_object() { (v, best) } else { (best, v) };
+    err(ClassId::ARGUMENT_ERROR, crate::builtins::cmp_failed_msg(vm, x, y))
+}
+
 /// Array#min / max: `best <=> v` (CRuby's ary_min_generic; Enumerable's is `v <=> best`, so the error names differ).
 fn ary_best(vm: &mut Vm, a: &Args, min: bool) -> Result {
+    if a.argc > 1 {
+        return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
+    }
     if a.argc > 0 && vm.arg(a, 0) != Value::NIL {
         let args = [vm.arg(a, 0), Value::fixnum(if min { 1 } else { -1 }).unwrap(), Value::FALSE];
         return vm.send_with_block(vm.recv(a), intern("__nbest"), &args, a.blk, a.top());
@@ -972,7 +984,7 @@ fn ary_best(vm: &mut Vm, a: &Args, min: bool) -> Result {
         i += 1;
         let best = vm.root(slot);
         let replace = if a.blk == NO_BLOCK {
-            compare(vm, best, v, a.top()).map(|o| o == if min { Ordering::Greater } else { Ordering::Less })
+            ary_cmp(vm, best, v, a.top()).map(|o| o == if min { Ordering::Greater } else { Ordering::Less })
         } else {
             vm.push_root(v);
             let c = vm.yield_block(a, &[v, best]);

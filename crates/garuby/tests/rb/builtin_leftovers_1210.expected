@@ -27,3 +27,14 @@ Integer
 2
 3
 false
+ArgumentError: comparison of Integer with Object failed: comparator returned nil
+ArgumentError: comparison of Integer with Object failed: comparator returned nil
+ArgumentError: comparison of Object with 1 failed: comparator returned nil
+ArgumentError: comparison of Object with 1 failed: comparator returned nil
+ArgumentError: comparison of NilClass with 1 failed: comparator returned nil
+ArgumentError: comparison of NilClass with 1 failed: comparator returned nil
+ArgumentError: comparison of Integer with nil failed: comparator returned nil
+ArgumentError: comparison of Integer with nil failed: comparator returned nil
+ArgumentError: comparison of Symbol with 1 failed: comparator returned nil
+ArgumentError: comparison of Integer with :a failed: comparator returned nil
+ArgumentError: comparison of Integer with Object failed: comparator returned nil

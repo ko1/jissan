@@ -28,3 +28,15 @@ t { {a: 1}.hash.class }
 t { {{a: 1} => 2}[{a: 1}] }
 t { {[{b: 1}] => 3}[[{b: 1}]] }
 t { {a: 1}.eql?([[:a, 1]]) }
+o = Object.new
+t { [o, 1].max }
+t { [o, 1].min }
+t { [1, o].max }
+t { [1, o].min }
+t { [nil, 1].max }
+t { [nil, 1].min }
+t { [1, nil].max }
+t { [1, nil].min }
+t { [:a, 1].max }
+t { [1, :a].min }
+t { [o, 1, 2].max }
