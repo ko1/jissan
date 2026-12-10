@@ -312,6 +312,9 @@ struct Cache {
     serial: u64,
     class: ClassId,
     method: Method,
+    /// Not 0: `send_op` pushes the frame itself (a `Code::simple` method, called with as many
+    /// plain arguments), and this is the callee's frame size (registers and environment).
+    fast: u32,
 }
 
 pub struct Class {
@@ -625,7 +628,7 @@ impl<'p> Vm<'p> {
         self.strings.extend(u.strings.iter().map(|s| &s[..]));
         self.sigs.extend(u.sigs.iter().map(|(&k, v)| (k, v.clone())));
         self.files.push(u.path.clone());
-        let empty = Cache { serial: 0, class: ClassId::OBJECT, method: Method::AttrReader(Sym(0)) };
+        let empty = Cache { serial: 0, class: ClassId::OBJECT, method: Method::AttrReader(Sym(0)), fast: 0 };
         self.caches.resize(self.sites.len(), empty);
         assert!(u.first_ivc as usize == self.ivcs.len(), "a unit out of order");
         self.ivcs.resize(self.ivcs.len() + u.nivcs as usize, IvarCache { shape: crate::shape::NO_SHAPE, index: 0, next: crate::shape::NO_SHAPE });
@@ -1676,7 +1679,15 @@ impl<'p> Vm<'p> {
             }
             _ => {}
         }
-        self.caches[site as usize] = Cache { serial: self.serial, class, method: m };
+        let fast = match m {
+            Method::Func(id, ..) => {
+                let callee = &self.codes[id.0 as usize];
+                let simple = callee.simple && callee.nparams as usize == s.args.len as usize && matches!(s.block, SiteBlock::None) && !s.splat && !s.kw;
+                if simple { callee.nregs + callee.nenv } else { 0 }
+            }
+            _ => 0,
+        };
+        self.caches[site as usize] = Cache { serial: self.serial, class, method: m, fast };
         m
     }
 
@@ -2914,7 +2925,17 @@ impl<'p> Vm<'p> {
 
     #[inline]
     fn run_body(&mut self) -> Result {
-        let (mut code, mut base, mut pc, mut ops, mut env, mut top): (CodeRef<'p>, usize, usize, &[Op], usize, usize);
+        // The frame's top is `self.ec.sp`, not a local: one fewer value to keep in a register.
+        let (mut code, mut base, mut pc, mut ops): (CodeRef<'p>, usize, usize, &[Op]);
+        // The frame's registers, so that an access does not reload `regs`' pointer and length.
+        // Taken again after anything that may grow `regs` or move what is in it (GC): every
+        // call out of this loop is followed by `reload!` or `window!`.
+        let mut r: &mut [Value];
+        macro_rules! window {
+            () => {
+                r = &mut self.ec.regs[base..self.ec.sp]
+            };
+        }
         // Continues the frame on top of `frames`.
         macro_rules! reload {
             () => {{
@@ -2922,15 +2943,14 @@ impl<'p> Vm<'p> {
                 (base, pc) = (f.base as usize, f.pc as usize);
                 code = self.code(f.func);
                 ops = &code.ops[..];
-                env = base + code.nregs as usize;
-                top = env + code.nenv as usize;
-                self.ec.sp = top;
+                self.ec.sp = base + code.nregs as usize + code.nenv as usize;
+                window!();
             }};
         }
         reload!();
         macro_rules! reg {
             ($v:expr) => {
-                self.ec.regs[base + $v as usize]
+                r[$v as usize]
             };
         }
         // A binary operator on two Fixnums; anything else goes to `slow_op`.
@@ -2947,7 +2967,7 @@ impl<'p> Vm<'p> {
         macro_rules! resume {
             ($r:expr) => {
                 match $r {
-                    Ok(false) => {}
+                    Ok(false) => window!(),
                     Ok(true) => reload!(),
                     Err(e) => match self.unwind(e) {
                         Ok(()) => reload!(),
@@ -3016,12 +3036,15 @@ impl<'p> Vm<'p> {
                     }
                 }
                 Op::GetLocal(d, e, p) => {
-                    let e = self.env_at(reg!(e), p >> 24);
-                    reg!(d) = self.env_vars(e)[(p & 0xff_ffff) as usize];
+                    let e = Self::env_in(&self.heap, reg!(e), p >> 24);
+                    reg!(d) = match &self.heap.get(e).body {
+                        Body::Env { vars, .. } => vars[(p & 0xff_ffff) as usize],
+                        _ => unreachable!("not an environment"),
+                    };
                     continue;
                 }
                 Op::SetLocal(e, p, v) => {
-                    let e = self.env_at(reg!(e), p >> 24);
+                    let e = Self::env_in(&self.heap, reg!(e), p >> 24);
                     let x = reg!(v);
                     match &mut self.heap.get_mut(e).body {
                         Body::Env { vars, .. } => vars[(p & 0xff_ffff) as usize] = x,
@@ -3030,7 +3053,7 @@ impl<'p> Vm<'p> {
                     continue;
                 }
                 Op::OuterEnv(d) => {
-                    reg!(d) = self.ec.regs[env];
+                    reg!(d) = reg!(code.nregs);
                     continue;
                 }
                 Op::ArgumentMissing(d, v) => {
@@ -3057,9 +3080,18 @@ impl<'p> Vm<'p> {
                         }
                     }
                 }
-                _ => {}
+                // Listed, not `_`: an exhaustive match drops the tag range check before the jump
+                // table (2 instructions an op).
+                Op::OptLtlt(..) | Op::OptAset(..) | Op::OptNot(..) | Op::Send(..) | Op::DefineMethod(..) | Op::DefineSingletonMethod(..)
+                | Op::SingletonClass(..) | Op::SetMethodAlias(..) | Op::UndefMethod(..) | Op::Super(..) | Op::DefineClass(..)
+                | Op::GetConstant(..) | Op::SetConstant(..) | Op::GetConstantFrom(..) | Op::SetConstantIn(..) | Op::GetGlobal(..)
+                | Op::SetGlobal(..) | Op::Raise(..) | Op::InvokeBlock(..) | Op::CheckMatch(..) | Op::OptBlockGiven(..) | Op::Defined(..)
+                | Op::NewEnv(..) | Op::BlockProc(..) | Op::NewLambda(..) | Op::NewString(..) | Op::NewArray(..) | Op::SplatArray(..)
+                | Op::NewHash(..) | Op::ConcatArray(..) | Op::ToArray(..) | Op::ArrayElement(..) | Op::ArrayRest(..) | Op::ArrayPost(..)
+                | Op::NewRange(..) | Op::NewRangeExclusive(..) | Op::ConcatStrings(..) | Op::ToS(..) | Op::Intern(..)
+                | Op::GetClassVariable(..) | Op::SetClassVariable(..) | Op::Break(..) | Op::NonlocalReturn(..) | Op::Unreachable => {}
             }
-            resume!(self.slow_op(&code, base, top, pc));
+            resume!(self.slow_op(&code, base, pc));
         }
     }
 
@@ -3182,12 +3214,11 @@ impl<'p> Vm<'p> {
         let r = self.ec.regs[base + recv as usize];
         let class = if r.is_object() { self.heap.get(r).class } else { self.class_of(r) };
         let c = &self.caches[site as usize];
-        if c.serial == self.serial && c.class == class && let Method::Func(id, owner, mid, cref) = c.method {
-            let s = &self.sites[site as usize];
-            let args = s.args.get(&code.pool);
-            let callee = self.code(id);
-            if callee.simple && callee.nparams as usize == args.len() && matches!(s.block, SiteBlock::None) && !s.splat && !s.kw {
-                let frame = (callee.nregs + callee.nenv) as usize;
+        // `fast` was decided when the cache was filled (`send_miss`).
+        if c.serial == self.serial && c.class == class && c.fast != 0 && let Method::Func(id, owner, mid, cref) = c.method {
+            let frame = c.fast as usize;
+            let args = self.sites[site as usize].args.get(&code.pool);
+            {
                 self.reserve(top + frame);
                 for (i, a) in args.iter().enumerate() {
                     self.ec.regs[top + 1 + i] = self.ec.regs[base + a.index()];
@@ -3220,7 +3251,8 @@ impl<'p> Vm<'p> {
     /// frame of a call (true: `run` continues in the frame on top).  The op is `code.ops[pc - 1]`,
     /// read again here: an `Op` argument would make `run` keep each op in memory.
     #[inline(never)]
-    fn slow_op(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
+    fn slow_op(&mut self, code: &Code, base: usize, pc: usize) -> Result<bool> {
+        let top = self.ec.sp;
         // `send_op` is called from here, not from `run`: a second call site cost `run` a
         // register (the jump table's base: 1 instruction an op on `while`).  This function is
         // small so that it saves no registers before it jumps to either.
@@ -3671,9 +3703,9 @@ impl<'p> Vm<'p> {
 
     /// The environment `hops` parents out from `e`.
     #[inline]
-    fn env_at(&self, mut e: Value, hops: u32) -> Value {
+    fn env_in(heap: &Heap, mut e: Value, hops: u32) -> Value {
         for _ in 0..hops {
-            e = match &self.heap.get(e).body {
+            e = match &heap.get(e).body {
                 Body::Env { parent, .. } => *parent,
                 _ => unreachable!("not an environment"),
             };
