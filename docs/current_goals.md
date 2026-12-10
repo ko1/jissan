@@ -24,6 +24,7 @@ design.md 3 の基本方針から:
 - lead の最初の profile（2026-12-09、開発機、`perf record -e instructions:u`、863ad83）: `slow_op` 30.2 %・`run_body` 28.5 %・`get_ivar` 19.8 %・`set_ivar` 5.6 %・`invoke` 4.7 %・Array の builtin 3.6 %・`class_of` 1.9 %。ivar は `(Sym, Value)` の Vec の線形探索、`send` と ivar の命令は `slow_op`、`[]` / `[]=` / `&` / `|` / `<<` / `>>` は `opt_*` が無く普通の呼び出し
 - 互換性の作業は止めないが、中核の agent 1 本の枠はこちらを先にする
 - user 2026-12-10 0x JST「止まらずにどんどん他のことでも進めてね」: lead は返事を待って止まらない。決めかねる点は問いを出したうえで、返事を待たずに別の作業（中核と重ならないもの）を進める。同じ返事で opt-1 の fib 約 +3 % を受け入れた（「いいよ」）
+- user 2026-12-10 夕 JST「お任せします。打倒 CRuby!」: sp4 で master ffbfa10 が CRuby master を約 2 % 上回った（55.1 vs 54.1 fps）後、差を広げる。次の構造的な一歩はレジスタ割り当て（phi のコピーの合併を含む、ra-1）。nil 埋めをなくす root map はその後（docs/gc.md、design.md 7.3）
 
 ## いまの目標（user 2026-11-27「builtin を増やさない方針の見直し 以外を全部やって」）
 
