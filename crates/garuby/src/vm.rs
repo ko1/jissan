@@ -3260,6 +3260,22 @@ impl<'p> Vm<'p> {
                 }
                 Op::Return(v) => {
                     let x = reg!(v);
+                    // A plain return to a caller in this `run`: one length check covers both
+                    // frames, and the caller's fields are read before the pop.
+                    if let [.., caller, callee] = &self.ec.frames[..]
+                        && callee.flags & (ENTRY | PUSHED) == 0
+                    {
+                        let (dst, func) = (callee.dst as usize, caller.func);
+                        (base, pc) = (caller.base as usize, caller.pc as usize);
+                        let n = self.ec.frames.len() - 1;
+                        self.ec.frames.truncate(n);
+                        self.ec.regs[dst] = x;
+                        code = self.code(func);
+                        ops = &code.ops[..];
+                        self.ec.sp = base + code.frame as usize;
+                        window!();
+                        continue;
+                    }
                     if self.leave(x) {
                         return Ok(x);
                     }
