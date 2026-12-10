@@ -1526,22 +1526,18 @@ fn sub_gsub(vm: &mut Vm, a: &Args, global: bool, bang: bool) -> Result {
     let pat = vm.arg(a, 0);
     let prog = match regexp_of(vm, pat) {
         Some((p, _)) => p,
-        None => match vm.string_bytes(pat) {
-            Some(b) => literal_prog(&b.to_vec())?,
-            None => return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Regexp)", crate::builtins::operand_name(vm, pat))),
-        },
+        None if vm.string_bytes(pat).is_some() || vm.lookup(vm.class_of(pat), intern("to_str")).is_some() => literal_prog(&crate::builtins::str_bytes_at(vm, a, 0)?)?,
+        None => return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Regexp)", crate::builtins::operand_name(vm, pat))),
     };
     // The replacement: a String, a Hash (re-read from its register at each match), or the block.
     let mut rep: Option<Vec<u8>> = None;
     let mut hash = false;
     if a.argc == 2 {
         let r = vm.arg(a, 1);
-        if let Some(b) = vm.string_bytes(r) {
-            rep = Some(b.to_vec());
-        } else if matches!(vm.heap_body(r), Some(Body::Hash(_))) {
+        if matches!(vm.heap_body(r), Some(Body::Hash(_))) {
             hash = true;
         } else {
-            return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into String", crate::builtins::operand_name(vm, r)));
+            rep = Some(crate::builtins::str_bytes_at(vm, a, 1)?);
         }
     }
     let s = vm.string_bytes(vm.recv(a)).unwrap().to_vec();
@@ -1561,6 +1557,10 @@ fn sub_gsub(vm: &mut Vm, a: &Args, global: bool, bang: bool) -> Result {
             let m = vm.new_string(s[b..e].to_vec());
             let r = if hash { vm.send(vm.arg(a, 1), intern("[]"), &[m], a.top())? } else { vm.yield_block(a, &[m])? };
             out.extend(result_bytes(vm, r, a.top())?);
+            // CRuby's str_mod_check (non-bang `sub` works on a copy, so it has none); only the length is visible here.
+            if (global || bang) && vm.string_bytes(vm.recv(a)).map(<[u8]>::len) != Some(s.len()) {
+                return err(ClassId::RUNTIME_ERROR, "string modified");
+            }
         }
         copied = e;
         last = Some(caps);

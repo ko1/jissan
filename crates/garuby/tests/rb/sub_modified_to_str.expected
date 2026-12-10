@@ -1,0 +1,8 @@
+[RuntimeError, "string modified"]
+[RuntimeError, "string modified"]
+"a1cabc"
+"he_lo"
+"heLLo"
+"heLLo"
+[TypeError, "no implicit conversion of Integer into String"]
+[TypeError, "wrong argument type Integer (expected Regexp)"]

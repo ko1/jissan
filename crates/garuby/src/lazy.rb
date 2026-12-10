@@ -24,6 +24,28 @@ class Enumerator
       l
     end
 
+    # CRuby aliases the eager Enumerable methods before defining the lazy ones; to_enum(:map) etc. use them.
+    SUPER_METHODS = {}
+    %i[map collect flat_map collect_concat select find_all filter filter_map reject grep grep_v zip take
+       take_while drop drop_while uniq with_index each_with_index].each do |n|
+      next unless method_defined?(n)
+      s = :"_enumerable_#{n}"
+      alias_method s, n
+      private s
+      SUPER_METHODS[n] = s
+    end
+
+    def to_enum(meth = :each, *args, &size)
+      raise TypeError, "#{meth.inspect} is not a symbol nor a string" unless meth.is_a?(Symbol) || meth.is_a?(String)
+      meth = meth.to_sym
+      meth = SUPER_METHODS.fetch(meth, meth)
+      src = self
+      l = Lazy.allocate
+      l.__lazy_init(src, meth, args, size && proc { size.call(*args) }, proc { |y| src.__send__(meth, *args) { |*v| y.yield(*v) } })
+      l
+    end
+    alias enum_for to_enum
+
     def __pack(v) = v.size <= 1 ? v[0] : v
 
     def __need(name, blk)
@@ -45,7 +67,7 @@ class Enumerator
     end
 
     def lazy = self
-    def eager = to_enum(:each)
+    def eager = Kernel.instance_method(:to_enum).bind(self).call(:each)
     def force(*a) = to_a(*a)
 
     def first(*a)

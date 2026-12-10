@@ -122,6 +122,17 @@ fn kernel(vm: &mut Vm) {
     vm.def_private(kernel, "block_given?", 0, |vm, _| Ok(Value::bool(vm.caller_block_given())));
     // Enumerable#minmax_by's pairing over the elements and their block values (CRuby's minmax_by_i).
     vm.def_private(kernel, "__minmax_by", 2, minmax_by);
+    // `__clamp_range(r)`: Comparable#clamp's single argument as its begin (CRuby's cmp_clamp checks).
+    vm.def_private(kernel, "__clamp_range", 1, |vm, a| {
+        let r = vm.arg(&a, 0);
+        let Some(&Body::Range(b, e, excl)) = vm.heap_body(r) else {
+            return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Range)", operand_name(vm, r)));
+        };
+        if excl && e != Value::NIL {
+            return err(ClassId::ARGUMENT_ERROR, "cannot clamp with an exclusive range");
+        }
+        Ok(b)
+    });
     // Implicit conversions for the Ruby-written builtins (CRuby's NUM2LONG / rb_convert_type).
     // `__conv(x, kind)`: kind 0..3 = x as an Integer with the size check of Enumerable#take / drop / each_slice / each_cons; 4 = x as a Hash.
     // One method: every Kernel method costs startup instructions.
