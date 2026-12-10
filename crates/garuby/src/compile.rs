@@ -2636,12 +2636,33 @@ impl<'a> Compiler<'a> {
         Ok(cx.b.use_var(res))
     }
 
+    /// Branches to `t` if `pred` is true, else to `f`.  `a && b`, `a || b` and `(x)` branch on
+    /// their parts: the value of the whole is not made (render_pixel's `if @sp_active && (sprite =
+    /// @sp_map[@hclk])` lost a `move` and a second `branch` on the false path).  The blocks
+    /// `t` and `f` are left for the caller to seal.
+    fn cond(&mut self, cx: &mut Cx<'a>, pred: &'a Node, t: Block, f: Block) -> Result<()> {
+        match &pred.kind {
+            Kind::AndNode { left, right } | Kind::OrNode { left, right } => {
+                let rhs = cx.b.new_block();
+                if matches!(pred.kind, Kind::AndNode { .. }) { self.cond(cx, left, rhs, f)? } else { self.cond(cx, left, t, rhs)? }
+                cx.b.seal(rhs);
+                cx.b.switch_to(rhs);
+                self.cond(cx, right, t, f)
+            }
+            Kind::ParenthesesNode { body: Some(body) } if let Kind::StatementsNode { body } = &body.kind && let [x] = &body[..] => self.cond(cx, x, t, f),
+            _ => {
+                let c = self.expr(cx, pred)?;
+                cx.b.branch(c, t, f);
+                Ok(())
+            }
+        }
+    }
+
     /// `if` (`positive`) or `unless`.
     fn if_(&mut self, cx: &mut Cx<'a>, pred: &'a Node, then: Option<&'a Node>, els: Option<&'a Node>, positive: bool) -> Result<Value> {
         let tmp = cx.temp();
-        let c = self.expr(cx, pred)?;
         let (then_b, else_b, join) = (cx.b.new_block(), cx.b.new_block(), cx.b.new_block());
-        if positive { cx.b.branch(c, then_b, else_b) } else { cx.b.branch(c, else_b, then_b) }
+        if positive { self.cond(cx, pred, then_b, else_b)? } else { self.cond(cx, pred, else_b, then_b)? }
         cx.b.seal(then_b);
         cx.b.seal(else_b);
         for (blk, body) in [(then_b, then), (else_b, els)] {
