@@ -3541,6 +3541,10 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn send_op(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
         let Op::Send(d, recv, site) = code.ops[pc - 1].get() else { unreachable!("not a send") };
+        // For the backtrace of what it calls, and the call's return (on every path).
+        if let Some(f) = self.ec.frames.last_mut() {
+            f.pc = pc as u32;
+        }
         let r = self.ec.regs[base + recv as usize];
         // Not a heap object (`class_of`, a call): `send_op_full`.
         if !r.is_object() {
@@ -3573,10 +3577,6 @@ impl<'p> Vm<'p> {
                     for (x, a) in callee[1..].iter_mut().zip(args) {
                         *x = caller[a.index()];
                     }
-                }
-                // For the backtrace of what it calls, and the call's return.
-                if let Some(f) = ec.frames.last_mut() {
-                    f.pc = pc as u32;
                 }
                 self.frame_serial += 1;
                 ec.frames.push(Frame { func: id, base: top as u32, pc: 0, dst: (base + d as usize) as u32, blk: NO_BLOCK, own: NO_BLOCK, cref, flags: IS_HOME, method: (owner, mid), home: self.frame_serial });
