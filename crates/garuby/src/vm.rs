@@ -3329,6 +3329,23 @@ impl<'p> Vm<'p> {
         let s = self.sites[site as usize];
         let c = &self.caches[site as usize];
         let m = if c.serial == self.serial && c.class == class { c.method } else { self.send_miss(class, site, base) };
+        // `attr_reader` / `attr_writer` called plainly: `invoke`'s, without `call_site`'s setup.
+        if matches!(s.block, SiteBlock::None) && !s.splat && !s.kw {
+            match (m, s.args.len) {
+                (Method::AttrReader(name), 0) => {
+                    self.ec.regs[base + d as usize] = self.get_ivar(r, name);
+                    return Ok(false);
+                }
+                (Method::AttrWriter(name), 1) => {
+                    let at = base + s.args.get(&code.pool)[0].index();
+                    self.set_ivar(r, name, self.ec.regs[at])?;
+                    // Read again: the register is the root if setting it collected.
+                    self.ec.regs[base + d as usize] = self.ec.regs[at];
+                    return Ok(false);
+                }
+                _ => {}
+            }
+        }
         self.call_site(m, r, s.args.get(&code.pool), s.block, NO_BLOCK, base, top, base + d as usize, s.splat, s.kw)
     }
 
