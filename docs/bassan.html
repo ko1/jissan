@@ -382,7 +382,7 @@ func block in sum_to
    10: <span class="v">v5</span> = <span class="o">move</span> <span class="v">v8</span>
    11: <span class="o">jump</span> 5</code></pre>
   <ul>
-    <li><strong>レジスタ</strong>: 値の番号がそのままレジスタ番号です。<code class="v">v7</code> は <code>regs[base + 7]</code>。関数のフレームは <code>num_values + 1</code> 個（最後の 1 個は <code>move</code> の作業用）で、slot の再利用はしません。</li>
+    <li><strong>レジスタ</strong>: <code>lower</code> が値にレジスタを割り当てます（design.md 6.6: liveness・干渉・block 引数の coalescing）。<code>--dump-code</code> の <code class="v">v7</code> はレジスタ 7、<code>regs[base + 7]</code>。<code>self</code> は 0、引数は 1 から、自前の環境は専用のレジスタ。最後の 1 個は作業用（<code>move</code> の循環、<code>opt_*_imm</code> の fallback）。</li>
     <li><strong>呼び出し</strong>: 呼ばれる側のフレームは呼ぶ側のフレームの直後に置きます。<code>send</code> はレシーバを相手の <code class="v">v0</code> へ、引数を <code class="v">v1</code> 以降へコピーします。引数は連続したレジスタにある必要はありません。</li>
     <li><strong>例外</strong>: Rust の <code>Result</code> の <code>Err</code> として戻ります。投げた命令に handler があればそこへ、無ければ関数を抜けます。</li>
     <li><strong>inline cache</strong>: <code>send</code> ごとに（レシーバのクラス、メソッド表の世代、メソッド）を覚えます。<code>define_method</code> が世代を進めます。</li>

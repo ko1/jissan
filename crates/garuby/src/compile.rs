@@ -128,7 +128,7 @@ pub struct ScopeInfo {
     /// Its named locals in the order of prism's table (not the hidden ones).
     pub locals: Vec<(Sym, Slot)>,
     /// The register of its own environment (the `new_env` value, written in the entry block).
-    /// A register is an SSA value id: a register allocator must keep this one where it is.
+    /// `lower` keeps it in this register while the frame lives (docs/design.md 6.6).
     pub env_reg: Option<u32>,
     /// Its environment is the one it is given, not one it makes (eval's top level with locals).
     pub own_env: bool,
@@ -349,7 +349,15 @@ impl<'a> Compiler<'a> {
         let (funcs, infos): (Vec<Func<Insn>>, Vec<FuncInfo>) = c.funcs.into_iter().map(Option::unwrap).unzip();
         let first_site = st.nsites;
         let mut tables = Tables { first_site, sites: vec![None; (c.ncaches - first_site) as usize], first_class_def: st.nclass_defs, class_defs: Vec::new(), first_ivc: st.nivcs, nivcs: 0 };
-        let codes = funcs.iter().zip(&infos).map(|(f, i)| unit_code(lower(f, i, &mut tables))).collect();
+        let mut scopes = c.scopes;
+        let codes = funcs.iter().zip(&infos).enumerate().map(|(k, (f, i))| {
+            let (code, reg) = lower(f, i, &mut tables);
+            // `env_reg` was the value of the `new_env`: now its register.
+            if let Some(s) = scopes.get_mut(&(first_func + k as u32)) && let Some(r) = s.env_reg {
+                s.env_reg = Some(reg[r as usize]);
+            }
+            unit_code(code)
+        }).collect();
         st.next_func = first_func + funcs.len() as u32;
         st.nsites = c.ncaches;
         st.nclass_defs += tables.class_defs.len() as u32;
@@ -357,7 +365,7 @@ impl<'a> Compiler<'a> {
         // A send in code that nothing reaches was dropped by the builder: its site stays unused.
         let unused = SendSite { mid: Sym(0), args: Default::default(), vcall: false, fcall: false, block: SiteBlock::None, splat: false, kw: false };
         let sites = tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect();
-        Unit { file, path: path.to_string(), main, first_func, funcs, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string, strings: c.new_strings, sigs: c.sigs, scopes: c.scopes }
+        Unit { file, path: path.to_string(), main, first_func, funcs, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string, strings: c.new_strings, sigs: c.sigs, scopes }
     }
 }
 

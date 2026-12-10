@@ -285,6 +285,26 @@ VM register 数には machine register のような厳しい固定上限がな�
 
 SSA form は JIT compiler 用の正準表現として保持する。
 
+### 6.6 Register allocation（2026-12-10、user 合意「打倒 CRuby」の次の段）
+
+それまで register は SSA value id そのもの（`nregs = num_values + 1`）で、frame が大きく（fib 14、5 行の while の `<main>` 11）、`send_op` の nil 埋めと、loop の back edge ごとの phi copy（`move` + `jump`、Optcarrot 1 回で 35.8M）が残っていた。BASSAN は SSA のまま、`lower`（code.rs）が value → register の表を作り、op・pool・site の register をその表で書き換える。
+
+1. **Liveness**（JISSAN 上、`lower` の中）: 使用は命令の operand、terminator の operand、edge の引数（行き先の parameter が読まれるものだけ）。`opt_*_imm` になる引数の `lit` は使用に数えない（その `lit` は出さない）。定義は命令の値、block の parameter（block の入口）、`Try` の値。
+2. **Interference**: 命令の定義はその直後に live な値と干渉する（自分の operand とは干渉しない: `v8 = opt_plus_imm v4, 1` は v4 と同じ register になれる。op は operand を読んでから結果を書く）。block の parameter は互いに、入口で live な値と干渉する。例外の経路は保守的に: `Try` の値と handler の例外の parameter（VM が unwind で書く）は、`Try` の時点で live な値（edge の引数を含む）すべてと干渉する。
+3. **Coalescing**: 各 edge の (parameter, 引数) を、二つの class が干渉しなければ一つにする（union-find、class の隣接を合わせる）。同じ register になった move は出さない。
+4. **割り当て**: 固定するもの: entry block の parameter（self と引数、VM が `1..` に並べる）は register `0..n`。`binding` が frame からいつでも読む自前の environment（entry の `new_env`、`ScopeInfo::env_reg`）は専用の register にして、どの値とも共有しない（`lower` が新しい番号を返し、`ScopeInfo` を書き換える）。`self`（register 0）も同じく専用: VM が instance variable・block・`binding` のために `regs[base]` をいつでも読む。残りは定義順に greedy（干渉する class の色を避ける最小の番号）。edge でまだ copy される値は、その edge の parameter の register をできれば避ける（copy に循環を作らない: gcd の `a, b = b, a % b` が scratch 経由の 3 move でなく 2 move）。scratch は最後の 1 個（`nregs - 1`、`opt_*_imm` の fallback の引数・`opt_aset` の結果・move の循環）。
+5. **残った phi の move**: これまでどおり並列コピーを順に並べ、循環は scratch を通す。
+
+「1 値 1 register」に頼っていたものと扱い:
+
+- 落とす `lit nil`（frame は nil で始まり、その op しか書かない）: その register を使う値がその 1 つだけのときに限り落とす。ほかは `lit nil` を出す。
+- binding / local_variables / eval: register の local は名前だけで値を読まない（`Slot::Reg`）。読むのは environment の register だけ（上の専用 register）。backtrace は pc と line だけ。`--dump-code` は register 番号を `v` で出す。
+- 捕まえた変数: environment の中（register ではない）。block literal の environment は send の operand なので、その send までは生きている。`BlockRef` は値を写す。
+- send の引数: pool の番号を register に書き換える（`Code::pool`）。`SiteBlock`・`ClassDef::under` も。結果の register が引数と同じでもよい（引数は frame を積むときに写し、結果は戻りで書く）。
+- block の parameter: entry と同じ固定。handler: `Handler::exc` は割り当てた register、stub の move はその後。
+- Fiber: frame の形は同じ（ctx ごとの regs）。
+- GC: frame は push のときに nil で埋めたまま（root map は 7.3、次の段）。register は書かれた Value しか持たない（op の結果・引数・move・scratch の Fixnum）ので、死んだ値が残っても有効な参照で、moving GC はそれも更新する。古い値を残すのは今と同じ（死んだ値の object を生かしておくだけ）。
+
 ## 7. Garbage Collection
 
 ### 7.1 要件
