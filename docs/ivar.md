@@ -81,6 +81,9 @@ CPU objects have tens of ivars, so each access scanned tens of pairs.
   finalizers and signal traps, which CRuby defers to those checks.  TracePoint (`:line` and other
   events between statements, none in garuby yet) would break it: a hook may set the ivar between
   the two reads, so enabling one must stop forwarding (recompile, as YJIT discards its code).
+  A loop's back edge enters a block (its header), so it already ends the search: a signal trap
+  run at a back-edge check (none in garuby yet) cannot fall inside a range.  Forwarding across
+  blocks, if added, must keep back edges (and calls) as boundaries.
   Optcarrot's `wait_one_clock` (`@hclk += 1; Fiber.yield if @hclk_target <= @hclk`) loses its
   second read of `@hclk`.
 
