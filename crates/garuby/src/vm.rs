@@ -3370,7 +3370,33 @@ impl<'p> Vm<'p> {
         // `send_op` is called from here, not from `run`: a second call site cost `run` a
         // register (the jump table's base: 1 instruction an op on `while`).  This function is
         // small so that it saves no registers before it jumps to either.
-        if let Op::Send(..) = code.ops[pc - 1] { self.send_op(code, base, top, pc) } else { self.other_op(code, base, top, pc) }
+        match code.ops[pc - 1] {
+            Op::Send(..) => self.send_op(code, base, top, pc),
+            Op::OptLtlt(..) => self.opt_ltlt(code, base, top, pc),
+            _ => self.other_op(code, base, top, pc),
+        }
+    }
+
+    /// `opt_ltlt` on an Array (the builtin's push); the others go to `other_op`.  Not in `run`:
+    /// a push may call the allocator.  Before `other_op`: its prologue and dispatch cost a push
+    /// about 100 instructions (Optcarrot ~14M a run).
+    #[inline(never)]
+    fn opt_ltlt(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
+        let Op::OptLtlt(d, a, b, _) = code.ops[pc - 1] else { unreachable!("not opt_ltlt") };
+        let r = self.ec.regs[base + a as usize];
+        if r.is_object() && self.redefined[BinaryOp::Ltlt as usize] & ARRAY_FLAG == 0 {
+            let x = self.ec.regs[base + b as usize];
+            let o = self.heap.get_mut(r);
+            if o.class == ClassId::ARRAY && let Body::Array(v) = &mut o.body {
+                let before = v.capacity();
+                v.push(x);
+                let grown = v.capacity() - before;
+                self.heap.charge(grown * size_of::<Value>());
+                self.ec.regs[base + d as usize] = r;
+                return Ok(false);
+            }
+        }
+        self.other_op(code, base, top, pc)
     }
 
     /// `slow_op` but for `Op::Send`.
