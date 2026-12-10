@@ -125,6 +125,8 @@ impl<I: Inst> Builder<I> {
     pub fn set_line(&mut self, line: u32) -> u32 { std::mem::replace(&mut self.line, line) }
     pub fn switch_to(&mut self, b: Block) { self.cur = b; }
     pub fn is_terminated(&self) -> bool { self.blocks[self.cur.index()].term.is_some() }
+    /// The instructions of the current block so far.
+    pub fn current_insts(&self) -> &[I] { &self.blocks[self.cur.index()].insts }
 
     /// Appends an instruction that defines no value.
     pub fn push(&mut self, inst: I) {

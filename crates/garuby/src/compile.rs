@@ -1150,10 +1150,24 @@ impl<'a> Compiler<'a> {
                 let env = cx.env;
                 cx.ins(|d| Insn::GetLocal(d, env, hops, index))
             }
-            Loc::Ivar(name) => cx.ins(|d| Insn::GetInstanceVariable(d, name)),
+            Loc::Ivar(name) => Self::known_ivar(cx, name).unwrap_or_else(|| cx.ins(|d| Insn::GetInstanceVariable(d, name))),
             Loc::Cvar(name) => cx.ins(|d| Insn::GetClassVariable(d, name)),
             Loc::Gvar(name) => cx.ins(|d| Insn::GetGlobal(d, name)),
         }
+    }
+
+    /// `@name` of self as an earlier read or write in the same block left it, if nothing between
+    /// can run Ruby code or set it (docs/ivar.md "Forwarding").
+    fn known_ivar(cx: &Cx, name: Sym) -> Option<Value> {
+        for i in cx.b.current_insts().iter().rev().take(32) {
+            match *i {
+                Insn::GetInstanceVariable(d, n) if n == name => return Some(d),
+                Insn::SetInstanceVariable(n, v) if n == name => return Some(v),
+                ref i if i.keeps_ivars() => {}
+                _ => return None,
+            }
+        }
+        None
     }
 
     fn write(&mut self, cx: &mut Cx, loc: Loc, v: Value) {
