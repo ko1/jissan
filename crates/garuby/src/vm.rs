@@ -3961,7 +3961,9 @@ impl<'p> Vm<'p> {
                 result?;
                 (d, h)
             }
-            Op::SplatArray(d, v) => {
+            // The lone `*x` argument of a send: an Array is only read (CRuby's `splatarray false`).
+            Op::SplatArray(d, v, 1) if self.array(reg!(v)).is_some() => (d, reg!(v)),
+            Op::SplatArray(d, v, _) => {
                 let x = reg!(v);
                 let elems = match self.array(x) {
                     Some(a) => a.clone(),

@@ -118,7 +118,9 @@ pub enum Op {
     NewString(u32, u32),
     /// (destination, start and length of the elements in the pool)
     NewArray(u32, u32, u32),
-    SplatArray(u32, u32),
+    /// (destination, value, 1 if its only use is the lone `*x` argument of a send: an Array is
+    /// then passed as it is, not copied, as CRuby's `splatarray false`)
+    SplatArray(u32, u32, u32),
     /// (destination, start and length of the keys and values in the pool)
     NewHash(u32, u32, u32),
     ConcatArray(u32, u32, u32),
@@ -491,6 +493,7 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> (Code, Vec<
     let live = live_values(f);
     let (imm, lit_read) = immediates(f);
     let a = allocate(f, &live, &imm, &lit_read);
+    let lone = lone_splats(f);
     let mut l = Lower { f, ops: Vec::new(), lines: Vec::new(), line: 0, handlers: Vec::new(), fixes: Vec::new(), stubs: Vec::new(), live, handler: f.handler_blocks(), local: local_params(f), reg: a.reg, scratch: a.n };
     let mut block_pc = Vec::with_capacity(f.blocks.len());
     for (bi, b) in f.blocks.iter().enumerate() {
@@ -504,7 +507,10 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> (Code, Vec<
                 continue;
             }
             l.line = b.lines.get(i).copied().unwrap_or(0);
-            let op = op_of(&l.rename(inst), sites, imm_arg(inst, &imm));
+            let op = match op_of(&l.rename(inst), sites, imm_arg(inst, &imm)) {
+                Op::SplatArray(d, v, _) if let Insn::SplatArray(x, _) = inst && lone[x.index()] => Op::SplatArray(d, v, 1),
+                op => op,
+            };
             l.push(op);
         }
         l.line = b.lines.last().copied().unwrap_or(0);
@@ -965,6 +971,54 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
 
 /// Which values are read: by an instruction or terminator, or copied into a parameter that is.
 /// The entry block's parameters and a handler's exception are the VM's to read.
+/// The values of `splat_array` whose only use is the lone argument of a send with `*x`
+/// (`send(*DISPATCH[op])`): the send only reads the elements, so the Array need not be copied.
+fn lone_splats(f: &Func<Insn>) -> Vec<bool> {
+    let mut uses = vec![0u32; f.num_values as usize];
+    let mut lone = vec![false; f.num_values as usize];
+    let mut count = |v: bassan::Value| uses[v.0 as usize] += 1;
+    for b in &f.blocks {
+        let insts = b.insts.iter().chain(match &b.term {
+            Term::Try { inst, .. } => Some(inst),
+            _ => None,
+        });
+        for inst in insts {
+            f.inst_uses(inst, &mut count);
+            // Not with `&b`: its `to_proc` runs before the call and may change the Array.
+            if let Insn::Send { args, splat: true, kw: false, block, .. } = inst
+                && !matches!(block, BlockArg::Pass(_))
+                && let [a] = args.get(&f.pool)
+            {
+                lone[a.0 as usize] = true;
+            }
+        }
+        match &b.term {
+            Term::Branch { cond: v, .. } | Term::BranchNil { cond: v, .. } | Term::Return(v) => count(*v),
+            Term::Try { .. } | Term::Jump(_) | Term::Unreachable => {}
+        }
+        for e in b.term.edges() {
+            e.args.get(&f.pool).iter().for_each(|&v| count(v));
+        }
+    }
+    for b in &f.blocks {
+        for inst in &b.insts {
+            if let Insn::SplatArray(d, _) = inst {
+                lone[d.0 as usize] &= uses[d.0 as usize] == 1;
+            }
+        }
+    }
+    // Only `splat_array` values: the others stay false.
+    let mut out = vec![false; f.num_values as usize];
+    for b in &f.blocks {
+        for inst in &b.insts {
+            if let Insn::SplatArray(d, _) = inst {
+                out[d.0 as usize] = lone[d.0 as usize];
+            }
+        }
+    }
+    out
+}
+
 fn live_values(f: &Func<Insn>) -> Vec<bool> {
     let mut live = vec![false; f.num_values as usize];
     let mut mark = |v: bassan::Value| live[v.0 as usize] = true;
@@ -1238,7 +1292,7 @@ fn op_of(inst: &Insn, tables: &mut Tables, imm: Option<i32>) -> Op {
         Insn::ArgumentMissing(d, v) => Op::ArgumentMissing(d.0, v.0),
         Insn::NewString(d, i) => Op::NewString(d.0, i),
         Insn::NewArray(d, args) => Op::NewArray(d.0, args.start, args.len),
-        Insn::SplatArray(d, v) => Op::SplatArray(d.0, v.0),
+        Insn::SplatArray(d, v) => Op::SplatArray(d.0, v.0, 0),
         Insn::NewHash(d, args) => Op::NewHash(d.0, args.start, args.len),
         Insn::ConcatArray(d, a, b) => Op::ConcatArray(d.0, a.0, b.0),
         Insn::ToArray(d, v) => Op::ToArray(d.0, v.0),
@@ -1311,7 +1365,8 @@ impl fmt::Display for Code {
                 Op::ArgumentMissing(d, v) => write!(f, "v{d} = argument_missing v{v}")?,
                 Op::NewString(d, i) => write!(f, "v{d} = new_string string{i}")?,
                 Op::NewArray(d, start, len) => write!(f, "v{d} = new_array pool[{start}..{}]", start + len)?,
-                Op::SplatArray(d, v) => write!(f, "v{d} = splat_array v{v}")?,
+                Op::SplatArray(d, v, 0) => write!(f, "v{d} = splat_array v{v}")?,
+                Op::SplatArray(d, v, _) => write!(f, "v{d} = splat_array v{v} (not copied)")?,
                 Op::NewHash(d, start, len) => write!(f, "v{d} = new_hash pool[{start}..{}]", start + len)?,
                 Op::ConcatArray(d, a, b) => write!(f, "v{d} = concat_array v{a}, v{b}")?,
                 Op::ToArray(d, v) => write!(f, "v{d} = to_array v{v}")?,
