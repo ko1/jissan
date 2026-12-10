@@ -292,7 +292,7 @@ SSA form は JIT compiler 用の正準表現として保持する。
 1. **Liveness**（JISSAN 上、`lower` の中）: 使用は命令の operand、terminator の operand、edge の引数（行き先の parameter が読まれるものだけ）。`opt_*_imm` になる引数の `lit` は使用に数えない（その `lit` は出さない）。定義は命令の値、block の parameter（block の入口）、`Try` の値。
 2. **Interference**: 命令の定義はその直後に live な値と干渉する（自分の operand とは干渉しない: `v8 = opt_plus_imm v4, 1` は v4 と同じ register になれる。op は operand を読んでから結果を書く）。block の parameter は互いに、入口で live な値と干渉する。例外の経路は保守的に: `Try` の値と handler の例外の parameter（VM が unwind で書く）は、`Try` の時点で live な値（edge の引数を含む）すべてと干渉する。
 3. **Coalescing**: 各 edge の (parameter, 引数) を、二つの class が干渉しなければ一つにする（union-find、class の隣接を合わせる）。同じ register になった move は出さない。
-4. **割り当て**: 固定するもの: entry block の parameter（self と引数、VM が `1..` に並べる）は register `0..n`。`binding` が frame からいつでも読む自前の environment（entry の `new_env`、`ScopeInfo::env_reg`）は専用の register にして、どの値とも共有しない（`lower` が新しい番号を返し、`ScopeInfo` を書き換える）。残りは定義順に greedy（干渉する class の色を避ける最小の番号）。scratch は最後の 1 個（`nregs - 1`、`opt_*_imm` の fallback の引数・`opt_aset` の結果・move の循環）。
+4. **割り当て**: 固定するもの: entry block の parameter（self と引数、VM が `1..` に並べる）は register `0..n`。`binding` が frame からいつでも読む自前の environment（entry の `new_env`、`ScopeInfo::env_reg`）は専用の register にして、どの値とも共有しない（`lower` が新しい番号を返し、`ScopeInfo` を書き換える）。`self`（register 0）も同じく専用: VM が instance variable・block・`binding` のために `regs[base]` をいつでも読む。残りは定義順に greedy（干渉する class の色を避ける最小の番号）。edge でまだ copy される値は、その edge の parameter の register をできれば避ける（copy に循環を作らない: gcd の `a, b = b, a % b` が scratch 経由の 3 move でなく 2 move）。scratch は最後の 1 個（`nregs - 1`、`opt_*_imm` の fallback の引数・`opt_aset` の結果・move の循環）。
 5. **残った phi の move**: これまでどおり並列コピーを順に並べ、循環は scratch を通す。
 
 「1 値 1 register」に頼っていたものと扱い:

@@ -12,7 +12,7 @@
 use crate::compile::FuncInfo;
 use crate::insn::{ASET, BLOCK_GIVEN, BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, NOT, Sym};
 use crate::value::Value as V;
-use bassan::{ArgList, Edge, Func, Term};
+use bassan::{ArgList, Edge, Func, Inst, Term};
 use std::fmt;
 
 /// Operands are registers unless said otherwise; the first is the destination.
@@ -420,6 +420,10 @@ struct Lower<'a> {
     /// `local[b]`: block `b`'s parameters are read only by its terminator, so that an edge may
     /// go past it without setting them.
     local: Vec<bool>,
+    /// The register of each value (`Alloc::reg`).
+    reg: Vec<u32>,
+    /// The scratch register (`nregs - 1`).
+    scratch: u32,
 }
 
 /// The tables of a unit that its ops index (numbered from the `first_*`, docs/require.md 1.3).
@@ -443,25 +447,29 @@ impl Tables {
     }
 }
 
-pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
-    let mut l = Lower { f, ops: Vec::new(), lines: Vec::new(), line: 0, handlers: Vec::new(), fixes: Vec::new(), stubs: Vec::new(), live: live_values(f), handler: f.handler_blocks(), local: local_params(f) };
+/// The code of `f`, and the register of each of its values (`Alloc::reg`).
+pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> (Code, Vec<u32>) {
+    let live = live_values(f);
     let (imm, lit_read) = immediates(f);
+    let a = allocate(f, &live, &imm, &lit_read);
+    let mut l = Lower { f, ops: Vec::new(), lines: Vec::new(), line: 0, handlers: Vec::new(), fixes: Vec::new(), stubs: Vec::new(), live, handler: f.handler_blocks(), local: local_params(f), reg: a.reg, scratch: a.n };
     let mut block_pc = Vec::with_capacity(f.blocks.len());
     for (bi, b) in f.blocks.iter().enumerate() {
         block_pc.push(l.ops.len() as u32);
         for (i, inst) in b.insts.iter().enumerate() {
-            // Its register is nil already: a frame starts with the registers past its arguments
-            // nil (`Vm::enter_func`, `Vm::enter_block`, the main frame), and only this op writes
-            // the register of its value.  (`def m = nil` and each method's leading nil.)
-            if let Insn::Lit(d, v) = inst && (*v == crate::value::Value::NIL || !lit_read[d.0 as usize]) {
+            // A `lit nil` alone in its register: it is nil already, a frame starts with the
+            // registers past its arguments nil (`Vm::enter_func`, `Vm::enter_block`, the main
+            // frame).  (`def m = nil` and each method's leading nil.)
+            if let Insn::Lit(d, v) = inst && (*v == crate::value::Value::NIL && a.count[l.reg[d.index()] as usize] == 1 || !lit_read[d.0 as usize]) {
                 continue;
             }
             l.line = b.lines.get(i).copied().unwrap_or(0);
-            l.push(op_of(inst, sites, &imm));
+            let op = op_of(&l.rename(inst), sites, imm_arg(inst, &imm));
+            l.push(op);
         }
         l.line = b.lines.last().copied().unwrap_or(0);
         match &b.term {
-            Term::Return(v) => l.push(Op::Return(v.0)),
+            Term::Return(v) => l.push(Op::Return(l.reg[v.index()])),
             Term::Unreachable => l.push(Op::Unreachable),
             Term::Jump(e) => {
                 let d = l.resolve(e, 0, None);
@@ -475,8 +483,9 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
             }
             Term::Try { inst, to } => {
                 let pc = l.ops.len() as u32;
-                l.push(op_of(inst, sites, &imm));
-                let exc = f.blocks[to[1].block.index()].params[0].0;
+                let op = op_of(&l.rename(inst), sites, imm_arg(inst, &imm));
+                l.push(op);
+                let exc = l.reg[f.blocks[to[1].block.index()].params[0].index()];
                 l.handlers.push(Handler { pc, target: 0, exc });
                 let h = l.resolve(&to[1], 1, None);
                 l.arm(Slot::Handler(l.handlers.len() - 1), h);
@@ -500,10 +509,30 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
     thread_jumps(&mut l.ops);
     compact(&mut l.ops, &mut l.lines, &mut l.handlers);
     fuse_branches(&mut l.ops);
-    Code { name: f.name.clone(), ops: l.ops, lines: l.lines, block_level: u16::try_from(info.block_level).expect("blocks nested too deep"), handlers: l.handlers, nregs: f.num_values + 1, nenv: info.nenv, frame: f.num_values + 1 + info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, npost: info.npost, rest: info.rest, rest_or_post: info.rest || info.npost > 0, block_param: info.block_param, block_args_slow: info.npost > 0 || info.kw || info.block_param, kw: info.kw, simple: !info.rest && info.npost == 0 && !info.kw && !info.block_param && info.nrequired == f.blocks[0].params.len() as u32 - 1 && f.num_values + 1 + info.nenv >= f.blocks[0].params.len() as u32, file: info.file, pool: f.pool.clone() }
+    let nregs = a.n + 1;
+    let pool = f.pool.iter().map(|v| bassan::Value(l.reg[v.index()])).collect();
+    let code = Code { name: f.name.clone(), ops: l.ops, lines: l.lines, block_level: u16::try_from(info.block_level).expect("blocks nested too deep"), handlers: l.handlers, nregs, nenv: info.nenv, frame: nregs + info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, npost: info.npost, rest: info.rest, rest_or_post: info.rest || info.npost > 0, block_param: info.block_param, block_args_slow: info.npost > 0 || info.kw || info.block_param, kw: info.kw, simple: !info.rest && info.npost == 0 && !info.kw && !info.block_param && info.nrequired == f.blocks[0].params.len() as u32 - 1 && nregs + info.nenv >= f.blocks[0].params.len() as u32, file: info.file, pool };
+    (code, l.reg)
+}
+
+/// The literal argument of an instruction that becomes an `opt_*_imm` op (`op_of`).
+fn imm_arg(inst: &Insn, imm: &[Option<i32>]) -> Option<i32> {
+    match *inst {
+        Insn::Binary { arg, .. } => imm[arg.index()],
+        _ => None,
+    }
 }
 
 impl<'a> Lower<'a> {
+    /// `inst` with registers for its values.
+    fn rename(&self, inst: &Insn) -> Insn {
+        let mut i = inst.clone();
+        let r = |v: &mut bassan::Value| *v = bassan::Value(self.reg[v.index()]);
+        i.def_mut().map(r);
+        i.operands_mut(&mut |v| r(v));
+        i
+    }
+
     fn push(&mut self, op: Op) {
         self.ops.push(op);
         self.lines.push(self.line);
@@ -569,7 +598,8 @@ impl<'a> Lower<'a> {
                 _ => {}
             }
         }
-        Dest::Block(b, sub.into_iter().filter(|&(p, a)| p != a && self.live[p as usize]).collect())
+        let r = |v: u32| self.reg[v as usize];
+        Dest::Block(b, sub.into_iter().filter(|&(p, _)| self.live[p as usize]).map(|(p, a)| (r(p), r(a))).filter(|&(p, a)| p != a).collect())
     }
 
     /// The ops that go to `d` from here, the end of block `from` (`usize::MAX` for a stub).
@@ -579,9 +609,9 @@ impl<'a> Lower<'a> {
                 self.moves(moves);
                 self.jump(b, from);
             }
-            Dest::Return(v) => self.push(Op::Return(v)),
+            Dest::Return(v) => self.push(Op::Return(self.reg[v as usize])),
             Dest::Branch(nil, c, t, f) => {
-                let at = self.ops.len();
+                let (at, c) = (self.ops.len(), self.reg[c as usize]);
                 self.push(if nil { Op::BranchNil(c, 0, 0) } else { Op::Branch(c, 0, 0) });
                 self.arm(Slot::BranchTrue(at), *t);
                 self.arm(Slot::BranchFalse(at), *f);
@@ -599,7 +629,7 @@ impl<'a> Lower<'a> {
 
     /// The parallel copy of (destination, source) pairs.
     fn moves(&mut self, mut pending: Vec<(u32, u32)>) {
-        let scratch = self.f.num_values;
+        let scratch = self.scratch;
         while !pending.is_empty() {
             // A move whose destination no other pending move reads can go first.
             if let Some(i) = (0..pending.len()).find(|&i| pending.iter().all(|&(_, s)| s != pending[i].0)) {
@@ -617,6 +647,235 @@ impl<'a> Lower<'a> {
             }
         }
     }
+}
+
+/// The registers of a function's values (docs/design.md 6.6): liveness on the SSA, interference,
+/// block arguments coalesced with their parameters, then greedy colors.
+struct Alloc {
+    /// The register of each value (0 for one that is neither defined nor read).
+    reg: Vec<u32>,
+    /// The registers but the scratch one.
+    n: u32,
+    /// How many values have each register: a `lit nil` alone in its register is not emitted.
+    count: Vec<u32>,
+}
+
+/// The values `inst` reads: an `opt_*_imm` op's literal argument is not one.
+fn reads(f: &Func<Insn>, inst: &Insn, imm: &[Option<i32>], g: &mut dyn FnMut(bassan::Value)) {
+    match *inst {
+        Insn::Binary { op, recv, arg, .. } if imm[arg.index()].is_some() && imm_op(op, 0, 0, 0, Site::new(0)).is_some() => g(recv),
+        _ => f.inst_uses(inst, g),
+    }
+}
+
+/// The value an instruction writes when emitted (a `lit` read only as an `opt_*_imm` argument
+/// is not emitted).
+fn writes(inst: &Insn, lit_read: &[bool]) -> Option<bassan::Value> {
+    match inst {
+        Insn::Lit(d, _) if !lit_read[d.index()] => None,
+        _ => inst.def(),
+    }
+}
+
+/// The (parameter, argument) pairs of each edge of `b` whose parameter is read (a handler's
+/// exception is not passed).
+fn edge_pairs<'f>(f: &'f Func<Insn>, b: &'f bassan::BlockData<Insn>, live: &'f [bool]) -> impl Iterator<Item = (usize, usize)> + 'f {
+    let is_try = matches!(b.term, Term::Try { .. });
+    b.term.edges().iter().enumerate().flat_map(move |(k, e)| {
+        let fixed = (is_try && k == 1) as usize;
+        f.blocks[e.block.index()].params[fixed..].iter().zip(e.args.get(&f.pool)).map(|(p, a)| (p.index(), a.index()))
+    }).filter(move |&(p, _)| live[p])
+}
+
+fn find(parent: &mut [u32], mut v: usize) -> usize {
+    while parent[v] as usize != v {
+        parent[v] = parent[parent[v] as usize];
+        v = parent[v] as usize;
+    }
+    v
+}
+
+fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool]) -> Alloc {
+    use bassan::BitSet;
+    let nv = f.num_values as usize;
+    let nb = f.blocks.len();
+    let term_reads = |b: &bassan::BlockData<Insn>, g: &mut dyn FnMut(bassan::Value)| {
+        match &b.term {
+            Term::Branch { cond: v, .. } | Term::BranchNil { cond: v, .. } | Term::Return(v) => g(*v),
+            Term::Try { inst, .. } => reads(f, inst, imm, g),
+            Term::Jump(_) | Term::Unreachable => {}
+        }
+        edge_pairs(f, b, live).for_each(|(_, a)| g(bassan::Value(a as u32)));
+    };
+    // Liveness: a `Try`'s value is defined on entry to its `to[0]`, like a parameter.
+    let mut kills = vec![BitSet::new(nv); nb];
+    for b in &f.blocks {
+        if let Term::Try { inst, to } = &b.term && let Some(d) = inst.def() {
+            kills[to[0].block.index()].insert(d.index());
+        }
+    }
+    let mut live_in = Vec::with_capacity(nb);
+    for (bi, b) in f.blocks.iter().enumerate() {
+        let mut g = BitSet::new(nv);
+        term_reads(b, &mut |v| g.insert(v.index()));
+        for inst in b.insts.iter().rev() {
+            if let Some(d) = writes(inst, lit_read) {
+                g.remove(d.index());
+                kills[bi].insert(d.index());
+            }
+            reads(f, inst, imm, &mut |v| g.insert(v.index()));
+        }
+        b.params.iter().for_each(|p| kills[bi].insert(p.index()));
+        g.subtract(&kills[bi]);
+        live_in.push(g);
+    }
+    let mut live_out = vec![BitSet::new(nv); nb];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for bi in (0..nb).rev() {
+            let mut out = BitSet::new(nv);
+            for e in f.blocks[bi].term.edges() {
+                out.union_with(&live_in[e.block.index()]);
+            }
+            let mut inn = out.clone();
+            inn.subtract(&kills[bi]);
+            live_out[bi] = out;
+            changed |= live_in[bi].union_with(&inn);
+        }
+    }
+    // Interference.  A definition is apart from what is live after it, not from its own
+    // operands (an op reads them before it writes its result).
+    let mut adj: Vec<Vec<u32>> = vec![Vec::new(); nv];
+    let mut add = |a: usize, b: usize| {
+        if a != b {
+            adj[a].push(b as u32);
+            adj[b].push(a as u32);
+        }
+    };
+    for (bi, b) in f.blocks.iter().enumerate() {
+        let mut now = live_out[bi].clone();
+        term_reads(b, &mut |v| now.insert(v.index()));
+        if let Term::Try { inst, to } = &b.term {
+            // The exception path, conservatively: the value, and the exception the VM writes
+            // when unwinding, are apart from everything live at the `Try`.
+            let exc = f.blocks[to[1].block.index()].params[0].index();
+            let d = inst.def().map(|d| d.index());
+            for x in now.iter() {
+                d.inspect(|&d| add(d, x));
+                add(exc, x);
+            }
+            d.inspect(|&d| add(d, exc));
+        }
+        for inst in b.insts.iter().rev() {
+            if let Some(d) = writes(inst, lit_read) {
+                now.remove(d.index());
+                now.iter().for_each(|x| add(d.index(), x));
+            }
+            reads(f, inst, imm, &mut |v| now.insert(v.index()));
+        }
+        let defined: Vec<usize> = b.params.iter().map(|p| p.index()).filter(|&p| live[p]).collect();
+        for &p in &defined {
+            now.iter().for_each(|x| add(p, x));
+            defined.iter().for_each(|&q| add(p, q));
+        }
+    }
+    // Pins: the entry's parameters are where the VM puts them; `self` (register 0, which the
+    // VM reads for instance variables, blocks, `binding`) and the environment `binding` reads
+    // (`ScopeInfo::env_reg`) keep their registers to themselves while the frame lives.
+    let entry = &f.blocks[0].params;
+    let mut pin: Vec<Option<u32>> = vec![None; nv];
+    for (i, p) in entry.iter().enumerate() {
+        pin[p.index()] = Some(i as u32);
+    }
+    let env = f.blocks[0].insts.iter().find_map(|i| match i {
+        Insn::NewEnv(d, ..) => Some(d.index()),
+        _ => None,
+    });
+    let env_reg = entry.len() as u32;
+    if let Some(e) = env {
+        pin[e] = Some(env_reg);
+    }
+    let solo = |v: usize| v == entry[0].index() || Some(v) == env;
+    // Coalescing.
+    let mut parent: Vec<u32> = (0..nv as u32).collect();
+    let mut members: Vec<Vec<u32>> = (0..nv as u32).map(|v| vec![v]).collect();
+    for b in &f.blocks {
+        for (p, a) in edge_pairs(f, b, live) {
+            if solo(p) || solo(a) {
+                continue;
+            }
+            let (x, y) = (find(&mut parent, p), find(&mut parent, a));
+            if x == y || pin[x].is_some() && pin[y].is_some() {
+                continue;
+            }
+            let (small, big) = if members[x].len() < members[y].len() { (x, y) } else { (y, x) };
+            if members[small].iter().any(|&m| adj[m as usize].iter().any(|&n| find(&mut parent, n as usize) == big)) {
+                continue;
+            }
+            parent[small] = big as u32;
+            let moved = std::mem::take(&mut members[small]);
+            members[big].extend(moved);
+            pin[big] = pin[big].or(pin[small]);
+        }
+    }
+    // Colors: the pinned classes', then the others' in the order they are first defined.
+    let mut order = Vec::new();
+    let mut defined = vec![false; nv];
+    let mut visit = |v: bassan::Value, parent: &mut [u32]| {
+        if !defined[v.index()] {
+            defined[v.index()] = true;
+            order.push(find(parent, v.index()));
+        }
+    };
+    for b in &f.blocks {
+        b.params.iter().for_each(|&p| visit(p, &mut parent));
+        for inst in &b.insts {
+            writes(inst, lit_read).inspect(|&d| visit(d, &mut parent));
+        }
+        Func::<Insn>::term_def(&b.term).inspect(|&d| visit(d, &mut parent));
+    }
+    let mut color: Vec<u32> = vec![u32::MAX; nv];
+    for &r in &order {
+        if let Some(c) = pin[r] {
+            color[r] = c;
+        }
+    }
+    // A value still copied on an edge avoids the registers of that edge's parameters if it
+    // can, so that the copy has no cycle (gcd's `a, b = b, a % b`: 2 moves, not 3 through
+    // the scratch register).
+    let mut copied_to: Vec<Vec<u32>> = vec![Vec::new(); nv];
+    for b in &f.blocks {
+        let pairs: Vec<(usize, usize)> = edge_pairs(f, b, live).collect();
+        for &(p, a) in &pairs {
+            if find(&mut parent, p) != find(&mut parent, a) {
+                copied_to[a].extend(pairs.iter().map(|&(q, _)| q as u32));
+            }
+        }
+    }
+    for &r in &order {
+        if color[r] != u32::MAX {
+            continue;
+        }
+        let mut used: Vec<u32> = members[r].iter().flat_map(|&m| adj[m as usize].clone()).map(|n| color[find(&mut parent, n as usize)]).filter(|&c| c != u32::MAX).collect();
+        used.sort_unstable();
+        let mut avoid: Vec<u32> = members[r].iter().flat_map(|&m| copied_to[m as usize].clone()).map(|p| color[find(&mut parent, p as usize)]).filter(|&c| c != u32::MAX).collect();
+        avoid.sort_unstable();
+        let free = |c: u32, avoid: &[u32]| used.binary_search(&c).is_err() && avoid.binary_search(&c).is_err() && !(env.is_some() && c == env_reg);
+        let limit = used.len() as u32 + avoid.len() as u32 + env_reg + 2;
+        color[r] = (1..limit).find(|&c| free(c, &avoid)).unwrap_or_else(|| (1..).find(|&c| free(c, &[])).unwrap());
+    }
+    let mut reg = vec![0u32; nv];
+    let mut n = env_reg + env.is_some() as u32;
+    for v in 0..nv {
+        if defined[v] {
+            reg[v] = color[find(&mut parent, v)];
+            n = n.max(reg[v] + 1);
+        }
+    }
+    let mut count = vec![0u32; n as usize];
+    (0..nv).filter(|&v| defined[v]).for_each(|v| count[reg[v] as usize] += 1);
+    Alloc { reg, n, count }
 }
 
 /// Which values are read: by an instruction or terminator, or copied into a parameter that is.
@@ -818,13 +1077,14 @@ fn immediates(f: &Func<Insn>) -> (Vec<Option<i32>>, Vec<bool>) {
     (imm, read)
 }
 
-fn op_of(inst: &Insn, tables: &mut Tables, imm: &[Option<i32>]) -> Op {
+/// The op of `inst`, whose values are registers (`Lower::rename`); `imm` is its literal argument.
+fn op_of(inst: &Insn, tables: &mut Tables, imm: Option<i32>) -> Op {
     match *inst {
         Insn::Lit(d, v) => Op::Lit(d.0, v),
         Insn::Binary { op, dst, recv, arg, cache, fcall } => {
             tables.site(cache, SendSite::opt(op.sym(), 1, fcall));
             let (d, a, b, s) = (dst.0, recv.0, arg.0, Site::new(cache));
-            if let Some(i) = imm[b as usize] && let Some(op) = imm_op(op, d, a, i, s) {
+            if let Some(i) = imm && let Some(op) = imm_op(op, d, a, i, s) {
                 return op;
             }
             match op {
