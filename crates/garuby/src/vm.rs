@@ -2573,6 +2573,9 @@ impl<'p> Vm<'p> {
     /// `kw`: the last argument is the Hash of keyword arguments.  From Rust: the block runs in a
     /// `run` of its own.
     fn invoke_block(&mut self, h: Blk, args: &[Value], kw: bool, blk: Blk, top: usize) -> Result {
+        if self.enter_block_fast(h, args, top, 0, ENTRY) {
+            return self.run();
+        }
         match self.enter_block(h, args, kw, blk, top, 0, ENTRY)? {
             Some(v) => Ok(v),
             None => self.run(),
@@ -2589,6 +2592,56 @@ impl<'p> Vm<'p> {
             }
             None => Ok(true),
         }
+    }
+
+    /// `enter_block` of a plain block (not `&:name`, not a lambda) whose parameters are only
+    /// required or optional ones, given at least as many arguments (extra ones are dropped; so
+    /// one Array is not spread), whose frame has at most SMALL_FRAME registers and fits in
+    /// `regs` as it is: pushes the frame, true.  Else false, nothing done.
+    #[inline(always)]
+    fn enter_block_fast(&mut self, h: Blk, args: &[Value], top: usize, dst: u32, flags: u32) -> bool {
+        let Some(br) = self.ec.blocks.get(h as usize) else { return false };
+        // `&:name` has no function.
+        if br.sym.is_some() || br.lambda {
+            return false;
+        }
+        let code = crate::code::share(&self.codes[br.func.0 as usize]);
+        let n = code.nparams as usize;
+        if code.block_args_slow || code.rest || args.len() < n || code.frame as usize > SMALL_FRAME || self.ec.frames.len() >= MAX_FRAMES {
+            return false;
+        }
+        let Some(callee) = self.ec.regs.get_mut(top..).and_then(|r| r.first_chunk_mut::<SMALL_FRAME>()) else { return false };
+        // As `send_op`: SMALL_FRAME nils in fixed stores, past the frame is unused.
+        callee[0] = br.self_v;
+        callee[1..].fill(Value::NIL);
+        callee[1..=n].copy_from_slice(&args[..n]);
+        callee[code.nregs as usize] = br.env;
+        let f = Frame { func: br.func, base: top as u32, pc: 0, dst, blk: br.outer, own: h, cref: br.cref, flags, method: br.method.unwrap_or((NO_CLASS, Sym(0))), home: br.home };
+        self.ec.frames.push(f);
+        true
+    }
+
+    /// `yield` of plain arguments (`Op::InvokeBlock`) to a block `enter_block_fast` takes; the
+    /// others go to `other_op`.
+    #[inline(never)]
+    fn invoke_block_op(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
+        let Op::InvokeBlock(d, start, len, _, false) = code.ops[pc - 1].get() else { unreachable!("not a plain yield") };
+        if let Some(f) = self.ec.frames.last_mut()
+            && let Some(args) = code.pool.get(start as usize..(start + len) as usize)
+            && args.len() < SMALL_FRAME
+        {
+            // For the backtrace of what it calls, and the call's return.
+            f.pc = pc as u32;
+            let h = f.blk;
+            let mut argv = [Value::NIL; SMALL_FRAME - 1];
+            for (x, a) in argv.iter_mut().zip(args) {
+                *x = self.ec.regs[base + a.index()];
+            }
+            if self.enter_block_fast(h, &argv[..args.len()], top, (base + d as usize) as u32, 0) {
+                return Ok(true);
+            }
+        }
+        self.other_op(code, base, top, pc)
     }
 
     /// Pushes the frame of a call of the block `h` at `top` (`dst` and `flags` are the frame's),
@@ -3529,6 +3582,7 @@ impl<'p> Vm<'p> {
             Op::OptAref(..) => self.opt_plain(code, base, top, pc),
             Op::OptAset(..) => self.opt_aset(code, base, top, pc),
             Op::GetConstant(..) => self.get_constant(code, base, top, pc),
+            Op::InvokeBlock(.., false) => self.invoke_block_op(code, base, top, pc),
             _ => self.other_op(code, base, top, pc),
         }
     }
