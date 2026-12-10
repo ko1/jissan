@@ -182,6 +182,25 @@ impl Value {
     /// `&` / `|` of two tagged Fixnums is the tagged result.
     pub fn fix_and(self, o: Value) -> Value { Value(self.0 & o.0) }
     pub fn fix_or(self, o: Value) -> Value { Value(self.0 | o.0) }
+    /// `x << y` / `x >> y` as Integer#<< / #>> for `y >= 0`; `None` for `y < 0` or past a Fixnum.
+    pub fn fix_shl(self, o: Value) -> Option<Value> {
+        let (x, y) = (self.as_fixnum(), o.as_fixnum());
+        if !(0..63).contains(&y) {
+            return None;
+        }
+        let r = x << y;
+        if r >> y != x {
+            return None;
+        }
+        Value::fixnum(r)
+    }
+    pub fn fix_shr(self, o: Value) -> Option<Value> {
+        let (x, y) = (self.as_fixnum(), o.as_fixnum());
+        if y < 0 {
+            return None;
+        }
+        Value::fixnum(x >> y.min(63))
+    }
     /// Integer#[] with a Fixnum index: bit `i` of the two's complement (0 for `i < 0`).
     pub fn fix_aref(self, i: Value) -> Value {
         let (n, i) = (self.as_fixnum(), i.as_fixnum());

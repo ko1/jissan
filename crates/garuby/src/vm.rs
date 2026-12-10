@@ -3075,6 +3075,7 @@ impl<'p> Vm<'p> {
                 Op::OptNeq(d, a, b, _) => binop!(Neq, d, a, b, |x, y| Some(Value::bool(x != y))),
                 Op::OptAnd(d, a, b, _) => binop!(And, d, a, b, |x, y| Some(x.fix_and(y))),
                 Op::OptOr(d, a, b, _) => binop!(Or, d, a, b, |x, y| Some(x.fix_or(y))),
+                Op::OptGtgt(d, a, b, _) => binop!(Gtgt, d, a, b, |x, y| x.fix_shr(y)),
                 Op::OptPlusImm(d, a, i, _) => binop_imm!(Plus, d, a, i, |x, y| x.fix_add(y)),
                 Op::OptMinusImm(d, a, i, _) => binop_imm!(Minus, d, a, i, |x, y| x.fix_sub(y)),
                 Op::OptLtImm(d, a, i, _) => binop_imm!(Lt, d, a, i, |x, y| Some(Value::bool(x.fix_cmp(y).is_lt()))),
@@ -3414,6 +3415,13 @@ impl<'p> Vm<'p> {
                 self.ec.regs[base + d as usize] = r;
                 return Ok(false);
             }
+        } else if let x = self.ec.regs[base + b as usize]
+            && r.both_fixnum(x)
+            && self.redefined[BinaryOp::Ltlt as usize] & INTEGER_FLAG == 0
+            && let Some(v) = r.fix_shl(x)
+        {
+            self.ec.regs[base + d as usize] = v;
+            return Ok(false);
         }
         self.opt_plain(code, base, top, pc)
     }
@@ -3436,7 +3444,7 @@ impl<'p> Vm<'p> {
             Op::OptPlusImm(..) | Op::OptMinusImm(..) | Op::OptLtImm(..) | Op::OptLeImm(..) | Op::OptGtImm(..) | Op::OptGeImm(..) | Op::OptEqImm(..) | Op::OptNeqImm(..) | Op::OptAndImm(..) | Op::OptOrImm(..) => return self.opt_send(op, base, top),
             Op::OptLtBranch(..) | Op::OptLeBranch(..) | Op::OptGtBranch(..) | Op::OptGeBranch(..) | Op::OptEqBranch(..) | Op::OptNeqBranch(..) => return self.opt_send(op.unfused(), base, top),
             Op::OptLtImmBranch(..) | Op::OptLeImmBranch(..) | Op::OptGtImmBranch(..) | Op::OptGeImmBranch(..) | Op::OptEqImmBranch(..) | Op::OptNeqImmBranch(..) => return self.opt_send(op.unfused(), base, top),
-            Op::OptPlus(..) | Op::OptMinus(..) | Op::OptMult(..) | Op::OptDiv(..) | Op::OptMod(..) | Op::OptLt(..) | Op::OptLe(..) | Op::OptGt(..) | Op::OptGe(..) | Op::OptEq(..) | Op::OptNeq(..) | Op::OptAnd(..) | Op::OptOr(..) => return self.opt_send(op, base, top),
+            Op::OptPlus(..) | Op::OptMinus(..) | Op::OptMult(..) | Op::OptDiv(..) | Op::OptMod(..) | Op::OptLt(..) | Op::OptLe(..) | Op::OptGt(..) | Op::OptGe(..) | Op::OptEq(..) | Op::OptNeq(..) | Op::OptAnd(..) | Op::OptOr(..) | Op::OptGtgt(..) => return self.opt_send(op, base, top),
             // `slow_op` sends the first three to their fallbacks itself.
             Op::OptAref(..) => return self.opt_plain(code, base, top, pc),
             Op::OptLtlt(..) => return self.opt_ltlt(code, base, top, pc),
@@ -3762,7 +3770,7 @@ impl<'p> Vm<'p> {
         let (d, recv, arg, site) = match op {
             Op::OptPlus(d, a, b, s) | Op::OptMinus(d, a, b, s) | Op::OptMult(d, a, b, s) | Op::OptDiv(d, a, b, s) | Op::OptMod(d, a, b, s) => (d, a, Some(b), s.get()),
             Op::OptLt(d, a, b, s) | Op::OptLe(d, a, b, s) | Op::OptGt(d, a, b, s) | Op::OptGe(d, a, b, s) | Op::OptEq(d, a, b, s) | Op::OptNeq(d, a, b, s) => (d, a, Some(b), s.get()),
-            Op::OptAref(d, a, b, s) | Op::OptLtlt(d, a, b, s) | Op::OptAnd(d, a, b, s) | Op::OptOr(d, a, b, s) => (d, a, Some(b), s.get()),
+            Op::OptAref(d, a, b, s) | Op::OptLtlt(d, a, b, s) | Op::OptAnd(d, a, b, s) | Op::OptOr(d, a, b, s) | Op::OptGtgt(d, a, b, s) => (d, a, Some(b), s.get()),
             Op::OptPlusImm(d, a, i, s) | Op::OptMinusImm(d, a, i, s) | Op::OptLtImm(d, a, i, s) | Op::OptLeImm(d, a, i, s) | Op::OptGtImm(d, a, i, s) | Op::OptGeImm(d, a, i, s) | Op::OptEqImm(d, a, i, s) | Op::OptNeqImm(d, a, i, s) | Op::OptAndImm(d, a, i, s) | Op::OptOrImm(d, a, i, s) => {
                 // The argument goes to the scratch register: the send reads its arguments there.
                 let scratch = self.code(self.cur().func).nregs - 1;

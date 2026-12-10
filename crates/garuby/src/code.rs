@@ -34,6 +34,7 @@ pub enum Op {
     OptAref(u32, u32, u32, Site),
     OptLtlt(u32, u32, u32, Site),
     OptAnd(u32, u32, u32, Site),
+    OptGtgt(u32, u32, u32, Site),
     OptOr(u32, u32, u32, Site),
     /// (destination, receiver, an Integer, the send site): `opt_*` with a literal argument.
     /// Its slow path sends the method with that Integer (in the scratch register).
@@ -290,6 +291,7 @@ impl Op {
             Op::OptAref(..) => BinaryOp::Aref,
             Op::OptLtlt(..) => BinaryOp::Ltlt,
             Op::OptAnd(..) => BinaryOp::And,
+            Op::OptGtgt(..) => BinaryOp::Gtgt,
             Op::OptOr(..) => BinaryOp::Or,
             Op::OptPlusImm(..) => BinaryOp::Plus,
             Op::OptMinusImm(..) => BinaryOp::Minus,
@@ -832,6 +834,7 @@ fn op_of(inst: &Insn, tables: &mut Tables, imm: &[Option<i32>]) -> Op {
                 BinaryOp::Ltlt => Op::OptLtlt(d, a, b, s),
                 BinaryOp::And => Op::OptAnd(d, a, b, s),
                 BinaryOp::Or => Op::OptOr(d, a, b, s),
+                BinaryOp::Gtgt => Op::OptGtgt(d, a, b, s),
             }
         }
         Insn::Aset { recv, idx, val, cache, fcall } => {
@@ -913,7 +916,7 @@ impl fmt::Display for Code {
                 Op::OptPlus(d, a, b, s) | Op::OptMinus(d, a, b, s) | Op::OptMult(d, a, b, s) | Op::OptDiv(d, a, b, s) | Op::OptMod(d, a, b, s) | Op::OptLt(d, a, b, s) | Op::OptLe(d, a, b, s) | Op::OptGt(d, a, b, s) | Op::OptGe(d, a, b, s) | Op::OptEq(d, a, b, s) | Op::OptNeq(d, a, b, s) => {
                     write!(f, "v{d} = {} v{a}, v{b}, site{}", op.binary_op().unwrap().name(), s.get())?
                 }
-                Op::OptAref(d, a, b, s) | Op::OptLtlt(d, a, b, s) | Op::OptAnd(d, a, b, s) | Op::OptOr(d, a, b, s) => write!(f, "v{d} = {} v{a}, v{b}, site{}", op.binary_op().unwrap().name(), s.get())?,
+                Op::OptAref(d, a, b, s) | Op::OptLtlt(d, a, b, s) | Op::OptAnd(d, a, b, s) | Op::OptOr(d, a, b, s) | Op::OptGtgt(d, a, b, s) => write!(f, "v{d} = {} v{a}, v{b}, site{}", op.binary_op().unwrap().name(), s.get())?,
                 Op::OptPlusImm(d, a, i, s) | Op::OptMinusImm(d, a, i, s) | Op::OptLtImm(d, a, i, s) | Op::OptLeImm(d, a, i, s) | Op::OptGtImm(d, a, i, s) | Op::OptGeImm(d, a, i, s) | Op::OptEqImm(d, a, i, s) | Op::OptNeqImm(d, a, i, s) | Op::OptAndImm(d, a, i, s) | Op::OptOrImm(d, a, i, s) => {
                     write!(f, "v{d} = {}_imm v{a}, {i}, site{}", op.binary_op().unwrap().name(), s.get())?
                 }

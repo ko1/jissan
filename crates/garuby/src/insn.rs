@@ -119,10 +119,12 @@ pub enum BinaryOp {
     Ltlt,
     And,
     Or,
+    /// `recv >> arg` (no YARV instruction; named as `opt_ltlt`)
+    Gtgt,
 }
 
 impl BinaryOp {
-    pub const ALL: [BinaryOp; 15] = [
+    pub const ALL: [BinaryOp; 16] = [
         BinaryOp::Plus,
         BinaryOp::Minus,
         BinaryOp::Mult,
@@ -138,6 +140,7 @@ impl BinaryOp {
         BinaryOp::Ltlt,
         BinaryOp::And,
         BinaryOp::Or,
+        BinaryOp::Gtgt,
     ];
 
     /// The instruction's name.
@@ -158,6 +161,7 @@ impl BinaryOp {
             BinaryOp::Ltlt => "opt_ltlt",
             BinaryOp::And => "opt_and",
             BinaryOp::Or => "opt_or",
+            BinaryOp::Gtgt => "opt_gtgt",
         }
     }
     /// The method it calls.
@@ -178,6 +182,7 @@ impl BinaryOp {
             BinaryOp::Ltlt => "<<",
             BinaryOp::And => "&",
             BinaryOp::Or => "|",
+            BinaryOp::Gtgt => ">>",
         }
     }
     /// The method's name: these are interned first, in the order of `ALL`.
