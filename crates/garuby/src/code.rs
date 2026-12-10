@@ -10,7 +10,7 @@
 //!   the instruction raises.
 
 use crate::compile::FuncInfo;
-use crate::insn::{BLOCK_GIVEN, BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, NOT, Sym};
+use crate::insn::{ASET, BLOCK_GIVEN, BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, NOT, Sym};
 use crate::value::Value as V;
 use bassan::{ArgList, Edge, Func, Term};
 use std::fmt;
@@ -31,6 +31,13 @@ pub enum Op {
     OptGe(u32, u32, u32, Site),
     OptEq(u32, u32, u32, Site),
     OptNeq(u32, u32, u32, Site),
+    OptAref(u32, u32, u32, Site),
+    OptLtlt(u32, u32, u32, Site),
+    OptAnd(u32, u32, u32, Site),
+    OptOr(u32, u32, u32, Site),
+    /// (receiver, index, value, the send site): no destination, the send's value goes to the
+    /// scratch register.
+    OptAset(u32, u32, u32, Site),
     /// (destination, receiver, index into `Program::sites`)
     OptNot(u32, u32, u32),
     /// (destination, receiver, index into `Program::sites`)
@@ -246,6 +253,10 @@ impl Op {
             Op::OptGe(..) => BinaryOp::Ge,
             Op::OptEq(..) => BinaryOp::Eq,
             Op::OptNeq(..) => BinaryOp::Neq,
+            Op::OptAref(..) => BinaryOp::Aref,
+            Op::OptLtlt(..) => BinaryOp::Ltlt,
+            Op::OptAnd(..) => BinaryOp::And,
+            Op::OptOr(..) => BinaryOp::Or,
             _ => return None,
         })
     }
@@ -432,7 +443,15 @@ fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
                 BinaryOp::Ge => Op::OptGe(d, a, b, s),
                 BinaryOp::Eq => Op::OptEq(d, a, b, s),
                 BinaryOp::Neq => Op::OptNeq(d, a, b, s),
+                BinaryOp::Aref => Op::OptAref(d, a, b, s),
+                BinaryOp::Ltlt => Op::OptLtlt(d, a, b, s),
+                BinaryOp::And => Op::OptAnd(d, a, b, s),
+                BinaryOp::Or => Op::OptOr(d, a, b, s),
             }
+        }
+        Insn::Aset { recv, idx, val, cache, fcall } => {
+            tables.site(cache, SendSite::opt(ASET, 2, fcall));
+            Op::OptAset(recv.0, idx.0, val.0, Site::new(cache))
         }
         Insn::Not { dst, recv, cache, fcall } => {
             tables.site(cache, SendSite::opt(NOT, 0, fcall));
@@ -509,6 +528,8 @@ impl fmt::Display for Code {
                 Op::OptPlus(d, a, b, s) | Op::OptMinus(d, a, b, s) | Op::OptMult(d, a, b, s) | Op::OptDiv(d, a, b, s) | Op::OptMod(d, a, b, s) | Op::OptLt(d, a, b, s) | Op::OptLe(d, a, b, s) | Op::OptGt(d, a, b, s) | Op::OptGe(d, a, b, s) | Op::OptEq(d, a, b, s) | Op::OptNeq(d, a, b, s) => {
                     write!(f, "v{d} = {} v{a}, v{b}, site{}", op.binary_op().unwrap().name(), s.get())?
                 }
+                Op::OptAref(d, a, b, s) | Op::OptLtlt(d, a, b, s) | Op::OptAnd(d, a, b, s) | Op::OptOr(d, a, b, s) => write!(f, "v{d} = {} v{a}, v{b}, site{}", op.binary_op().unwrap().name(), s.get())?,
+                Op::OptAset(r, i, v, s) => write!(f, "opt_aset v{r}, v{i}, v{v}, site{}", s.get())?,
                 Op::OptNot(d, a, site) => write!(f, "v{d} = opt_not v{a}, site{site}")?,
                 Op::Send(d, r, site) => write!(f, "v{d} = send v{r}, site{site}")?,
                 Op::DefineMethod(mid, func) => write!(f, "define_method :{}, func{}", mid.name(), func.0)?,

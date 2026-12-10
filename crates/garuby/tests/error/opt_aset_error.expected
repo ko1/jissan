@@ -1,0 +1,3 @@
+opt_aset_error.rb:3:in 'Array#[]=': no implicit conversion of String into Integer (TypeError)
+	from opt_aset_error.rb:3:in 'Object#set'
+	from opt_aset_error.rb:6:in '<main>'

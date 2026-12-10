@@ -123,8 +123,9 @@ fn array(vm: &mut Vm) {
         if a.argc == 3 || matches!(vm.heap_body(vm.arg(&a, 0)), Some(Body::Range(..))) {
             return aset_part(vm, &a);
         }
+        // `to_int` may run first (a Float index), so the receiver is read after it.
+        let i = int_at(vm, &a, 0)?;
         let (s, v) = (vm.recv(&a), vm.arg(&a, 1));
-        let i = int(vm, vm.arg(&a, 0))?;
         let n = len(vm, s) as i64;
         let i = if i < 0 { i + n } else { i };
         if i < 0 {
