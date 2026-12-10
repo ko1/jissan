@@ -461,7 +461,7 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> (Code, Vec<
             // registers past its arguments nil (`Vm::enter_func`, `Vm::enter_block`, the main
             // frame).  (`def m = nil` and each method's leading nil.)
             // Nor one never read (an argument only of edges to parameters not read: `live`).
-            if let Insn::Lit(d, v) = inst && (*v == crate::value::Value::NIL && a.count[l.reg[d.index()] as usize] == 1 || !lit_read[d.0 as usize] || !l.live[d.index()]) {
+            if let Insn::Lit(d, v) = inst && (*v == crate::value::Value::NIL && a.nil_only[l.reg[d.index()] as usize] || !lit_read[d.0 as usize] || !l.live[d.index()]) {
                 continue;
             }
             l.line = b.lines.get(i).copied().unwrap_or(0);
@@ -657,8 +657,8 @@ struct Alloc {
     reg: Vec<u32>,
     /// The registers but the scratch one.
     n: u32,
-    /// How many values have each register: a `lit nil` alone in its register is not emitted.
-    count: Vec<u32>,
+    /// The registers that only `lit nil`s write: those are not emitted.
+    nil_only: Vec<bool>,
 }
 
 /// Past this many interfering pairs a function keeps one register per value.
@@ -668,8 +668,21 @@ impl Alloc {
     /// The register of a value is its id (as before the allocator; the entry's parameters are
     /// `0..n`, the builder numbers them first).
     fn one_per_value(f: &Func<Insn>) -> Alloc {
-        Alloc { reg: (0..f.num_values).collect(), n: f.num_values, count: vec![1; f.num_values as usize] }
+        Alloc { reg: (0..f.num_values).collect(), n: f.num_values, nil_only: nil_lits(f) }
     }
+}
+
+/// `nil_lits(f)[v]`: the value `v` is a `lit nil`.
+fn nil_lits(f: &Func<Insn>) -> Vec<bool> {
+    let mut nil = vec![false; f.num_values as usize];
+    for b in &f.blocks {
+        for inst in &b.insts {
+            if let Insn::Lit(d, v) = inst && *v == crate::value::Value::NIL {
+                nil[d.index()] = true;
+            }
+        }
+    }
+    nil
 }
 
 /// The values `inst` reads: an `opt_*_imm` op's literal argument is not one.
@@ -818,12 +831,14 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
         pin[e] = Some(env_reg);
     }
     let solo = |v: usize| v == entry[0].index() || Some(v) == env;
-    // Coalescing.
+    // Coalescing.  A `lit nil` stays apart: it gets the register of the `nil`s below, and the
+    // edge copies it (a `move` for the `lit`, or nothing when the edge reaches a `return`).
+    let is_nil = nil_lits(f);
     let mut parent: Vec<u32> = (0..nv as u32).collect();
     let mut members: Vec<Vec<u32>> = (0..nv as u32).map(|v| vec![v]).collect();
     for b in &f.blocks {
         for (p, a) in edge_pairs(f, b, live) {
-            if solo(p) || solo(a) {
+            if solo(p) || solo(a) || is_nil[a] {
                 continue;
             }
             let (x, y) = (find(&mut parent, p), find(&mut parent, a));
@@ -874,8 +889,11 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
             }
         }
     }
+    // The `lit nil`s share one register that nothing else writes, so that none
+    // of them is emitted (`wait_one_clock`'s `nil` return).
+    let shared_nil = |r: usize| members[r].len() == 1 && is_nil[r] && pin[r].is_none();
     for &r in &order {
-        if color[r] != u32::MAX {
+        if color[r] != u32::MAX || shared_nil(r) {
             continue;
         }
         let mut used: Vec<u32> = members[r].iter().flat_map(|&m| adj[m as usize].clone()).map(|n| color[find(&mut parent, n as usize)]).filter(|&c| c != u32::MAX).collect();
@@ -886,6 +904,12 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
         let limit = used.len() as u32 + avoid.len() as u32 + env_reg + 2;
         color[r] = (1..limit).find(|&c| free(c, &avoid)).unwrap_or_else(|| (1..).find(|&c| free(c, &[])).unwrap());
     }
+    if order.iter().any(|&r| shared_nil(r)) {
+        let mut taken: Vec<u32> = order.iter().map(|&r| color[r]).filter(|&c| c != u32::MAX).collect();
+        taken.sort_unstable();
+        let nil_reg = (1..).find(|&c| taken.binary_search(&c).is_err() && !(env.is_some() && c == env_reg)).unwrap();
+        order.iter().filter(|&&r| shared_nil(r)).for_each(|&r| color[r] = nil_reg);
+    }
     let mut reg = vec![0u32; nv];
     let mut n = env_reg + env.is_some() as u32;
     for v in 0..nv {
@@ -894,9 +918,9 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
             n = n.max(reg[v] + 1);
         }
     }
-    let mut count = vec![0u32; n as usize];
-    (0..nv).filter(|&v| defined[v]).for_each(|v| count[reg[v] as usize] += 1);
-    Alloc { reg, n, count }
+    let mut nil_only = vec![true; n as usize];
+    (0..nv).filter(|&v| defined[v] && !is_nil[v]).for_each(|v| nil_only[reg[v] as usize] = false);
+    Alloc { reg, n, nil_only }
 }
 
 /// Which values are read: by an instruction or terminator, or copied into a parameter that is.
