@@ -460,7 +460,8 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> (Code, Vec<
             // A `lit nil` alone in its register: it is nil already, a frame starts with the
             // registers past its arguments nil (`Vm::enter_func`, `Vm::enter_block`, the main
             // frame).  (`def m = nil` and each method's leading nil.)
-            if let Insn::Lit(d, v) = inst && (*v == crate::value::Value::NIL && a.count[l.reg[d.index()] as usize] == 1 || !lit_read[d.0 as usize]) {
+            // Nor one never read (an argument only of edges to parameters not read: `live`).
+            if let Insn::Lit(d, v) = inst && (*v == crate::value::Value::NIL && a.count[l.reg[d.index()] as usize] == 1 || !lit_read[d.0 as usize] || !l.live[d.index()]) {
                 continue;
             }
             l.line = b.lines.get(i).copied().unwrap_or(0);

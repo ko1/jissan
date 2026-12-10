@@ -301,6 +301,7 @@
 
 ## 計測
 
+- [x] `[P1][S]` opt-6（2026-12-10、`~/ruby/src/trials/2026-12-10-garuby-opt6/`）: 25af58d で Optcarrot を数え直し、f74eec4 で `lower` が読まれない `lit`（読まれない parameter への edge の引数だけのもの。render_pixel の `if` の値の `lit nil` 10.7M）を出さないようにした。Optcarrot `-f 180` 60.22G → 59.58G 命令（−1.05 %）、ほかのベンチは ±0.01 % 以内。関門（旧と新を同じ harness で続けて）は README。残りは todo.md の opt-6 の項
 - [x] `[P1][M]` ivar を shape と inline cache にし、`get/set_instance_variable` の hit を `run` に（lead の profile で `get_ivar` + `set_ivar` が命令数の 25 %）。agent ivar-1、2026-12-09。docs/ivar.md。Optcarrot `-f 180` の命令数 −45.48 %（checksum 59662）、fib / tak / while / gcd は ±0.00 %、`Kernel#remove_instance_variable` を足した（rubyharness CAT=ivar PASS 50 → 87）。全体の `make test` PASS 121958 → 122044、STRESS PASS 117852 → 117920（GC.count 332 で stress が効いていることを確かめた）。STRESS の timeout は 6 → 7（`const_owner_weak_1120.rb` が境目、todo へ）。
 - [x] **sp4 での計測** `[P3][M]`: 例外対応・線形コード・命令追加の版を CRuby と並べて測る。
   例外対応・線形コード・命令追加の版を、sp4 で CRuby と並べて測る。
