@@ -2916,6 +2916,15 @@ impl<'p> Vm<'p> {
     fn run_body(&mut self) -> Result {
         // The frame's top is `self.ec.sp`, not a local: one fewer value to keep in a register.
         let (mut code, mut base, mut pc, mut ops): (CodeRef<'p>, usize, usize, &[Op]);
+        // The frame's registers, so that an access does not reload `regs`' pointer and length.
+        // Taken again after anything that may grow `regs` or move what is in it (GC): every
+        // call out of this loop is followed by `reload!` or `window!`.
+        let mut r: &mut [Value];
+        macro_rules! window {
+            () => {
+                r = &mut self.ec.regs[base..self.ec.sp]
+            };
+        }
         // Continues the frame on top of `frames`.
         macro_rules! reload {
             () => {{
@@ -2924,12 +2933,13 @@ impl<'p> Vm<'p> {
                 code = self.code(f.func);
                 ops = &code.ops[..];
                 self.ec.sp = base + code.nregs as usize + code.nenv as usize;
+                window!();
             }};
         }
         reload!();
         macro_rules! reg {
             ($v:expr) => {
-                self.ec.regs[base + $v as usize]
+                r[$v as usize]
             };
         }
         // A binary operator on two Fixnums; anything else goes to `slow_op`.
@@ -2946,7 +2956,7 @@ impl<'p> Vm<'p> {
         macro_rules! resume {
             ($r:expr) => {
                 match $r {
-                    Ok(false) => {}
+                    Ok(false) => window!(),
                     Ok(true) => reload!(),
                     Err(e) => match self.unwind(e) {
                         Ok(()) => reload!(),
@@ -3015,12 +3025,15 @@ impl<'p> Vm<'p> {
                     }
                 }
                 Op::GetLocal(d, e, p) => {
-                    let e = self.env_at(reg!(e), p >> 24);
-                    reg!(d) = self.env_vars(e)[(p & 0xff_ffff) as usize];
+                    let e = Self::env_in(&self.heap, reg!(e), p >> 24);
+                    reg!(d) = match &self.heap.get(e).body {
+                        Body::Env { vars, .. } => vars[(p & 0xff_ffff) as usize],
+                        _ => unreachable!("not an environment"),
+                    };
                     continue;
                 }
                 Op::SetLocal(e, p, v) => {
-                    let e = self.env_at(reg!(e), p >> 24);
+                    let e = Self::env_in(&self.heap, reg!(e), p >> 24);
                     let x = reg!(v);
                     match &mut self.heap.get_mut(e).body {
                         Body::Env { vars, .. } => vars[(p & 0xff_ffff) as usize] = x,
@@ -3029,7 +3042,7 @@ impl<'p> Vm<'p> {
                     continue;
                 }
                 Op::OuterEnv(d) => {
-                    reg!(d) = self.ec.regs[base + code.nregs as usize];
+                    reg!(d) = reg!(code.nregs);
                     continue;
                 }
                 Op::ArgumentMissing(d, v) => {
@@ -3680,9 +3693,9 @@ impl<'p> Vm<'p> {
 
     /// The environment `hops` parents out from `e`.
     #[inline]
-    fn env_at(&self, mut e: Value, hops: u32) -> Value {
+    fn env_in(heap: &Heap, mut e: Value, hops: u32) -> Value {
         for _ in 0..hops {
-            e = match &self.heap.get(e).body {
+            e = match &heap.get(e).body {
                 Body::Env { parent, .. } => *parent,
                 _ => unreachable!("not an environment"),
             };
