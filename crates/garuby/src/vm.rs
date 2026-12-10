@@ -35,8 +35,9 @@ use std::collections::HashMap;
 use std::io::Write;
 
 /// Bumped whenever a lexical constant reference may find another value: a constant set or
-/// removed or deprecated, a module included or prepended, a superclass set, a collection (the
-/// caches hold values the collector does not update).  Global, not per `Vm`: `ConstTable`
+/// removed or deprecated, a module included or prepended, a superclass set; and by a collection
+/// after a cache was filled with a heap object (`Vm::const_cache_objects`: the caches hold
+/// values the collector does not update).  Global, not per `Vm`: `ConstTable`
 /// has no `Vm` (several `Vm`s in one process only invalidate each other's caches).
 static CONST_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -559,6 +560,8 @@ pub struct Vm<'p> {
     /// Time, Dir and Random are made (at the first reference, `lazy_names`).
     lazy_made: bool,
     pub(crate) any_deprecated_consts: bool,
+    /// A `get_constant` cache was filled with a heap object since the last collection.
+    const_cache_objects: bool,
 }
 
 impl<'p> Vm<'p> {
@@ -618,6 +621,7 @@ impl<'p> Vm<'p> {
             any_private_consts: false,
             lazy_made: false,
             any_deprecated_consts: false,
+            const_cache_objects: false,
         };
         for (i, &(name, superclass)) in BUILTIN_CLASSES.iter().enumerate() {
             let is_module = BUILTIN_MODULES.contains(&ClassId(i as u32));
@@ -793,7 +797,13 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn collect(&mut self, pending: &mut Object) {
-        const_changed();
+        // The caches hold values the collector does not move: they go if one is a heap object.
+        // (Forwarding the valid caches instead cost GC stress +0.64 % on cov_enum114_1130:
+        // every collection walked all of them.)
+        if self.const_cache_objects {
+            const_changed();
+            self.const_cache_objects = false;
+        }
         let mut c = self.heap.start();
         for v in &mut self.ec.regs[..self.ec.sp] {
             c.forward(v);
@@ -3721,6 +3731,7 @@ impl<'p> Vm<'p> {
                         if !self.any_deprecated_consts {
                             let serial = CONST_SERIAL.load(std::sync::atomic::Ordering::Relaxed);
                             self.const_caches[ic as usize] = ConstCache { serial, cref: self.cur().cref, value: v };
+                            self.const_cache_objects |= v.is_object();
                         }
                         (d, v)
                     }
