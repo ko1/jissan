@@ -2637,7 +2637,14 @@ impl<'p> Vm<'p> {
         // As `send_op`: SMALL_FRAME nils in fixed stores, past the frame is unused.
         callee[0] = br.self_v;
         callee[1..].fill(Value::NIL);
-        callee[1..=n].copy_from_slice(&args[..n]);
+        // The usual counts by fixed stores: `copy_from_slice` (and a loop, which LLVM turns into
+        // one) called `index_mut` and `memcpy`, about 55 instructions a call.
+        match (n, args) {
+            (0, _) => {}
+            (1, [a, ..]) => callee[1] = *a,
+            (2, [a, b, ..]) => (callee[1], callee[2]) = (*a, *b),
+            _ => callee[1..=n].copy_from_slice(&args[..n]),
+        }
         callee[code.nregs as usize] = br.env;
         let f = Frame { func: br.func, base: top as u32, pc: 0, dst, blk: br.outer, own: h, cref: br.cref, flags, method: br.method.unwrap_or((NO_CLASS, Sym(0))), home: br.home };
         self.ec.frames.push(f);
