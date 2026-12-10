@@ -3555,7 +3555,7 @@ impl<'p> Vm<'p> {
                     Some(a) => a.clone(),
                     None if x == Value::NIL => Vec::new(),
                     None => match &self.heap_body(x) {
-                        Some(Body::Range(..)) => self.range_to_a(x)?,
+                        Some(Body::Range(b, ..)) if b.is_fixnum() || *b == Value::NIL => self.range_to_a(x)?,
                         _ => self.splat_to_a(x, top)?,
                     },
                 };
