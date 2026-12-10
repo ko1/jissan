@@ -47,6 +47,7 @@ pub enum Op {
     OptEqImm(u32, u32, i32, Site),
     OptNeqImm(u32, u32, i32, Site),
     OptAndImm(u32, u32, i32, Site),
+    OptModImm(u32, u32, i32, Site),
     OptOrImm(u32, u32, i32, Site),
     /// `opt_lt` etc. (and `_imm`) followed by a `Branch` on its destination (`fuse_branches`):
     /// the fast path also takes that branch; the slow path is the op's, then the `Branch` runs.
@@ -302,6 +303,7 @@ impl Op {
             Op::OptEqImm(..) => BinaryOp::Eq,
             Op::OptNeqImm(..) => BinaryOp::Neq,
             Op::OptAndImm(..) => BinaryOp::And,
+            Op::OptModImm(..) => BinaryOp::Mod,
             Op::OptOrImm(..) => BinaryOp::Or,
             Op::OptLtBranch(..) | Op::OptLtImmBranch(..) => BinaryOp::Lt,
             Op::OptLeBranch(..) | Op::OptLeImmBranch(..) => BinaryOp::Le,
@@ -696,7 +698,13 @@ fn thread_jumps(ops: &mut [Op]) {
         match ops[i] {
             Op::Jump(t) => {
                 let t = target(ops, t);
-                ops[i] = if let Op::Return(v) = ops[t as usize] { Op::Return(v) } else { Op::Jump(t) };
+                // A jump to a branch is that branch: one dispatch fewer (Optcarrot 12M a run).
+                ops[i] = match ops[t as usize] {
+                    Op::Return(v) => Op::Return(v),
+                    Op::Branch(c, x, y) => Op::Branch(c, target(ops, x), target(ops, y)),
+                    Op::BranchNil(c, x, y) => Op::BranchNil(c, target(ops, x), target(ops, y)),
+                    _ => Op::Jump(t),
+                };
             }
             Op::Branch(c, t, f) => ops[i] = Op::Branch(c, target(ops, t), target(ops, f)),
             Op::BranchNil(c, t, f) => ops[i] = Op::BranchNil(c, target(ops, t), target(ops, f)),
@@ -771,6 +779,7 @@ fn imm_op(op: BinaryOp, d: u32, a: u32, i: i32, s: Site) -> Option<Op> {
         BinaryOp::Eq => Op::OptEqImm(d, a, i, s),
         BinaryOp::Neq => Op::OptNeqImm(d, a, i, s),
         BinaryOp::And => Op::OptAndImm(d, a, i, s),
+        BinaryOp::Mod => Op::OptModImm(d, a, i, s),
         BinaryOp::Or => Op::OptOrImm(d, a, i, s),
         _ => return None,
     })
@@ -917,7 +926,7 @@ impl fmt::Display for Code {
                     write!(f, "v{d} = {} v{a}, v{b}, site{}", op.binary_op().unwrap().name(), s.get())?
                 }
                 Op::OptAref(d, a, b, s) | Op::OptLtlt(d, a, b, s) | Op::OptAnd(d, a, b, s) | Op::OptOr(d, a, b, s) | Op::OptGtgt(d, a, b, s) => write!(f, "v{d} = {} v{a}, v{b}, site{}", op.binary_op().unwrap().name(), s.get())?,
-                Op::OptPlusImm(d, a, i, s) | Op::OptMinusImm(d, a, i, s) | Op::OptLtImm(d, a, i, s) | Op::OptLeImm(d, a, i, s) | Op::OptGtImm(d, a, i, s) | Op::OptGeImm(d, a, i, s) | Op::OptEqImm(d, a, i, s) | Op::OptNeqImm(d, a, i, s) | Op::OptAndImm(d, a, i, s) | Op::OptOrImm(d, a, i, s) => {
+                Op::OptPlusImm(d, a, i, s) | Op::OptMinusImm(d, a, i, s) | Op::OptLtImm(d, a, i, s) | Op::OptLeImm(d, a, i, s) | Op::OptGtImm(d, a, i, s) | Op::OptGeImm(d, a, i, s) | Op::OptEqImm(d, a, i, s) | Op::OptNeqImm(d, a, i, s) | Op::OptAndImm(d, a, i, s) | Op::OptOrImm(d, a, i, s) | Op::OptModImm(d, a, i, s) => {
                     write!(f, "v{d} = {}_imm v{a}, {i}, site{}", op.binary_op().unwrap().name(), s.get())?
                 }
                 Op::OptLtBranch(d, a, b, s) | Op::OptLeBranch(d, a, b, s) | Op::OptGtBranch(d, a, b, s) | Op::OptGeBranch(d, a, b, s) | Op::OptEqBranch(d, a, b, s) | Op::OptNeqBranch(d, a, b, s) => {
