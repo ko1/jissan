@@ -34,10 +34,18 @@ use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
 use std::collections::HashMap;
 use std::io::Write;
 
+/// Bumped whenever a lexical constant reference may find another value: a constant set or
+/// removed or deprecated, a module included or prepended, a superclass set, a collection (the
+/// caches hold values the collector does not update).  Global, not per `Vm`: `ConstTable`
+/// has no `Vm` (several `Vm`s in one process only invalidate each other's caches).
+static CONST_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn const_changed() { CONST_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
+
 /// A class's constants: a map, and the names in definition order (`Module#constants`).
 #[derive(Debug, Default)]
 pub struct ConstTable {
-    map: HashMap<Sym, Value>,
+    map: crate::insn::FxMap<Sym, Value>,
     order: Vec<Sym>,
     /// `private_constant`: the names `A::B` may not name.
     private: Vec<Sym>,
@@ -49,6 +57,7 @@ impl ConstTable {
     pub fn get(&self, name: &Sym) -> Option<&Value> { self.map.get(name) }
     pub fn contains_key(&self, name: &Sym) -> bool { self.map.contains_key(name) }
     pub fn insert(&mut self, name: Sym, v: Value) -> Option<Value> {
+        const_changed();
         let old = self.map.insert(name, v);
         if old.is_none() {
             self.order.push(name);
@@ -56,15 +65,20 @@ impl ConstTable {
         old
     }
     pub fn remove(&mut self, name: &Sym) -> Option<Value> {
+        const_changed();
         let v = self.map.remove(name)?;
         self.order.retain(|n| n != name);
         self.deprecated.retain(|n| n != name);
         Some(v)
     }
-    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> { self.map.values_mut() }
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> {
+        const_changed();
+        self.map.values_mut()
+    }
     pub fn iter(&self) -> impl Iterator<Item = (&Sym, &Value)> { self.map.iter() }
     pub fn is_private(&self, name: Sym) -> bool { self.private.contains(&name) }
     pub fn set_private(&mut self, name: Sym, private: bool) {
+        const_changed();
         self.private.retain(|&n| n != name);
         if private {
             self.private.push(name);
@@ -73,6 +87,7 @@ impl ConstTable {
     pub fn private_names(&self) -> &[Sym] { &self.private }
     pub fn is_deprecated(&self, name: Sym) -> bool { self.deprecated.contains(&name) }
     pub fn set_deprecated(&mut self, name: Sym) {
+        const_changed();
         if !self.deprecated.contains(&name) {
             self.deprecated.push(name);
         }
@@ -296,14 +311,21 @@ pub(crate) enum DefaultVisibility {
     ModuleFunction,
 }
 
-/// The inline cache of a `get/set_instance_variable` (docs/ivar.md): for an object of `shape`,
-/// the slot (`u32::MAX`: not set, for a get), and the shape after the set (`next != shape`: the
-/// set adds the slot).
+/// The cache of a `set_instance_variable` that adds the slot (docs/ivar.md): for an object of
+/// `shape`, the shape after the set (`next == shape`: a set of a slot it has, which the op caches
+/// itself).
 #[derive(Clone, Copy)]
 struct IvarCache {
     shape: ShapeId,
-    index: u32,
     next: ShapeId,
+}
+
+/// The inline cache of a `get_constant`: its value in `cref` while `CONST_SERIAL` is `serial`.
+#[derive(Clone, Copy)]
+struct ConstCache {
+    serial: u64,
+    cref: Cref,
+    value: Value,
 }
 
 #[derive(Clone, Copy)]
@@ -314,8 +336,14 @@ struct Cache {
     method: Method,
     /// Not 0: `send_op` pushes the frame itself (a `Code::simple` method, called with as many
     /// plain arguments), and this is the callee's frame size (registers and environment).
-    fast: u32,
+    fast: u16,
+    /// The site's arguments in the pool (`SendSite::args`), so that the fast call does not
+    /// read the site (`Cache` 40 -> 48 bytes; a call -10 instructions).
+    nargs: u16,
+    args: u32,
 }
+
+const _: () = assert!(size_of::<Cache>() == 48);
 
 pub struct Class {
     pub name: String,
@@ -485,8 +513,10 @@ pub struct Vm<'p> {
     /// Incremented by every method definition: invalidates all inline caches.
     pub(crate) serial: u64,
     caches: Vec<Cache>,
-    /// By the third operand of `get/set_instance_variable`.
+    /// By the index of a `set_instance_variable` in `Code::ivar_names`.
     ivcs: Vec<IvarCache>,
+    /// By the third operand of `get_constant` (numbered with `ivcs`).
+    const_caches: Vec<ConstCache>,
     pub(crate) shapes: Shapes,
     /// The serial of the last frame of a method or lambda (`Frame::home`).
     frame_serial: u64,
@@ -554,6 +584,7 @@ impl<'p> Vm<'p> {
             serial: 1,
             caches: Vec::new(),
             ivcs: Vec::new(),
+            const_caches: Vec::new(),
             shapes: Shapes::new(),
             frame_serial: 0,
             raise_sym: intern("raise"),
@@ -591,6 +622,7 @@ impl<'p> Vm<'p> {
             vm.link_meta(ClassId(i as u32));
         }
         vm.classes[ClassId::OBJECT.0 as usize].includes.push(ClassId::KERNEL);
+        const_changed();
         for g in ["$VERBOSE", "$DEBUG"] {
             vm.globals.insert(intern(g), Value::FALSE);
         }
@@ -633,10 +665,11 @@ impl<'p> Vm<'p> {
         self.strings.extend(u.strings.iter().map(|s| &s[..]));
         self.sigs.extend(u.sigs.iter().map(|(&k, v)| (k, v.clone())));
         self.files.push(u.path.clone());
-        let empty = Cache { serial: 0, class: ClassId::OBJECT, method: Method::AttrReader(Sym(0)), fast: 0 };
+        let empty = Cache { serial: 0, class: ClassId::OBJECT, method: Method::AttrReader(Sym(0)), fast: 0, nargs: 0, args: 0 };
         self.caches.resize(self.sites.len(), empty);
         assert!(u.first_ivc as usize == self.ivcs.len(), "a unit out of order");
-        self.ivcs.resize(self.ivcs.len() + u.nivcs as usize, IvarCache { shape: crate::shape::NO_SHAPE, index: 0, next: crate::shape::NO_SHAPE });
+        self.ivcs.resize(self.ivcs.len() + u.nivcs as usize, IvarCache { shape: crate::shape::NO_SHAPE, next: crate::shape::NO_SHAPE });
+        self.const_caches.resize(self.ivcs.len(), ConstCache { serial: 0, cref: 0, value: Value::NIL });
     }
 
     /// Runs the top level `main` of a unit with its frame at register `base`: `self` is main,
@@ -745,6 +778,7 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn collect(&mut self, pending: &mut Object) {
+        const_changed();
         let mut c = self.heap.start();
         for v in &mut self.ec.regs[..self.ec.sp] {
             c.forward(v);
@@ -893,6 +927,7 @@ impl<'p> Vm<'p> {
         self.add_meta(c);
         let m = self.classes[c.0 as usize].meta.unwrap();
         self.classes[m.0 as usize].superclass = Some(sup);
+        const_changed();
         m
     }
 
@@ -906,6 +941,7 @@ impl<'p> Vm<'p> {
         };
         let m = k.meta.unwrap();
         self.classes[m.0 as usize].superclass = Some(sup);
+        const_changed();
     }
 
     /// A class with no name yet (`resolve_anon_name`).
@@ -1350,6 +1386,7 @@ impl<'p> Vm<'p> {
             let k = &mut self.classes[c.0 as usize];
             let list = if prepend { &mut k.prepends } else { &mut k.includes };
             list.insert(at, x);
+            const_changed();
             at += 1;
         }
     }
@@ -1688,11 +1725,15 @@ impl<'p> Vm<'p> {
             Method::Func(id, ..) => {
                 let callee = &self.codes[id.0 as usize];
                 let simple = callee.simple && callee.nparams as usize == s.args.len as usize && matches!(s.block, SiteBlock::None) && !s.splat && !s.kw;
-                if simple { callee.nregs + callee.nenv } else { 0 }
+                if simple { u16::try_from(callee.nregs + callee.nenv).unwrap_or(0) } else { 0 }
             }
             _ => 0,
         };
-        self.caches[site as usize] = Cache { serial: self.serial, class, method: m, fast };
+        let (fast, nargs) = match u16::try_from(s.args.len) {
+            Ok(n) => (fast, n),
+            Err(_) => (0, 0),
+        };
+        self.caches[site as usize] = Cache { serial: self.serial, class, method: m, fast, nargs, args: s.args.start };
         m
     }
 
@@ -2019,18 +2060,24 @@ impl<'p> Vm<'p> {
 
     /// `get_instance_variable` past its inline cache: the value, and the cache filled for `obj`.
     #[inline(never)]
-    fn get_ivar_miss(&mut self, obj: Value, name: Sym, ic: u32) -> Value {
+    fn get_ivar_miss(&mut self, code: &Code, pc: usize, obj: Value) -> Value {
+        let name = code.ivar_name(pc - 1).0;
         if let Kind::Object(_) = obj.kind() {
             let shape = self.heap.get(obj).shape;
             let index = self.shapes.index(shape, name).unwrap_or(u32::MAX);
-            self.ivcs[ic as usize] = IvarCache { shape, index, next: shape };
+            let at = code.ops.get(pc - 1).expect("the op");
+            at.set(match at.get() {
+                Op::GetInstanceVariable(d, ..) => Op::GetInstanceVariable(d, shape, index),
+                Op::GetInstanceVariableBranch(d, ..) => Op::GetInstanceVariableBranch(d, shape, index),
+                op => unreachable!("not get_instance_variable: {op:?}"),
+            });
         }
         self.get_ivar(obj, name)
     }
 
     /// `set_instance_variable` past its inline cache; fills it for the shape `obj` had.
     #[inline(never)]
-    fn set_ivar_miss(&mut self, obj: Value, name: Sym, v: Value, ic: u32) -> Result<()> {
+    fn set_ivar_miss(&mut self, code: &Code, pc: usize, obj: Value, name: Sym, v: Value, ic: u32) -> Result<()> {
         let shape = match obj.kind() {
             Kind::Object(_) => self.heap.get(obj).shape,
             _ => return self.set_ivar(obj, name, v),
@@ -2038,7 +2085,13 @@ impl<'p> Vm<'p> {
         self.set_ivar(obj, name, v)?;
         let next = self.heap.get(obj).shape;
         let index = self.shapes.index(next, name).expect("just set");
-        self.ivcs[ic as usize] = IvarCache { shape, index, next };
+        self.ivcs[ic as usize] = IvarCache { shape, next };
+        if next == shape {
+            let at = code.ops.get(pc - 1).expect("the op");
+            if let Op::SetInstanceVariable(v, ..) = at.get() {
+                at.set(Op::SetInstanceVariable(v, shape, index));
+            }
+        }
         Ok(())
     }
 
@@ -2955,7 +3008,7 @@ impl<'p> Vm<'p> {
     #[inline]
     fn run_body(&mut self) -> Result {
         // The frame's top is `self.ec.sp`, not a local: one fewer value to keep in a register.
-        let (mut code, mut base, mut pc, mut ops): (CodeRef<'p>, usize, usize, &[Op]);
+        let (mut code, mut base, mut pc, mut ops): (CodeRef<'p>, usize, usize, &[std::cell::Cell<Op>]);
         // The frame's registers, so that an access does not reload `regs`' pointer and length.
         // Taken again after anything that may grow `regs` or move what is in it (GC): every
         // call out of this loop is followed by `reload!` or `window!`.
@@ -3009,7 +3062,7 @@ impl<'p> Vm<'p> {
                 if $fix && self.redefined[BinaryOp::$op as usize] & INTEGER_FLAG == 0 {
                     let c = $cmp;
                     reg!($d) = Value::bool(c);
-                    let Op::Branch(_, t, f) = ops[pc] else { unreachable!("no branch after a fused op") };
+                    let Op::Branch(_, t, f) = ops[pc].get() else { unreachable!("no branch after a fused op") };
                     pc = if c { t } else { f } as usize;
                     continue;
                 }
@@ -3031,7 +3084,7 @@ impl<'p> Vm<'p> {
         // The ops that run often and cannot raise or allocate are here; the others are in
         // `slow_op`, so that this loop keeps its few variables in machine registers.
         loop {
-            let op = ops[pc];
+            let op = ops[pc].get();
             pc += 1;
             match op {
                 Op::Lit(d, v) => {
@@ -3142,39 +3195,39 @@ impl<'p> Vm<'p> {
                     reg!(d) = Value::bool(reg!(v) == Value::UNDEF);
                     continue;
                 }
-                Op::GetInstanceVariable(d, _, ic) => {
+                Op::GetInstanceVariable(d, shape, index) => {
                     // `r[..=d]` first: its one bounds check covers `r[0]` and the store to `r[d]`.
-                    let (s, c) = (r[..=d as usize][0], self.ivcs[ic as usize]);
+                    let s = r[..=d as usize][0];
                     if s.is_object() {
                         let o = self.heap.get(s);
-                        if o.shape == c.shape {
-                            reg!(d) = o.ivars.get(c.index as usize).copied().unwrap_or(Value::NIL);
+                        if o.shape == shape {
+                            reg!(d) = o.ivars.get(index as usize).copied().unwrap_or(Value::NIL);
                             continue;
                         }
                     }
                 }
-                Op::GetInstanceVariableBranch(d, _, ic) => {
+                Op::GetInstanceVariableBranch(d, shape, index) => {
                     // `r[..=d]` first: its one bounds check covers `r[0]` and the store to `r[d]`.
-                    let (s, c) = (r[..=d as usize][0], self.ivcs[ic as usize]);
+                    let s = r[..=d as usize][0];
                     if s.is_object() {
                         let o = self.heap.get(s);
-                        if o.shape == c.shape {
-                            let x = o.ivars.get(c.index as usize).copied().unwrap_or(Value::NIL);
+                        if o.shape == shape {
+                            let x = o.ivars.get(index as usize).copied().unwrap_or(Value::NIL);
                             reg!(d) = x;
-                            let Op::Branch(_, t, f) = ops[pc] else { unreachable!("no branch after a fused op") };
+                            let Op::Branch(_, t, f) = ops[pc].get() else { unreachable!("no branch after a fused op") };
                             pc = if x.truthy() { t } else { f } as usize;
                             continue;
                         }
                     }
                 }
-                Op::SetInstanceVariable(_, v, ic) => {
+                Op::SetInstanceVariable(v, shape, index) => {
                     // One bounds check for `r[0]` and `r[v]`.
                     let w = &r[..=v as usize];
-                    let (s, x, c) = (w[0], w[v as usize], self.ivcs[ic as usize]);
-                    if s.is_object() && c.shape == c.next {
+                    let (s, x) = (w[0], w[v as usize]);
+                    if s.is_object() {
                         let o = self.heap.get_mut(s);
-                        if o.shape == c.shape {
-                            o.ivars[c.index as usize] = x;
+                        if o.shape == shape {
+                            o.ivars[index as usize] = x;
                             continue;
                         }
                     }
@@ -3302,11 +3355,61 @@ impl<'p> Vm<'p> {
 
     /// `Op::Send` (`code.ops[pc - 1]`), from `run`.  A call that hits its cache, of a method that
     /// takes only required parameters (`Code::simple`), with as many plain arguments and no
-    /// block, pushes the frame here (as `enter_func`); the others go to `send_slow`.  Not in
-    /// `slow_op`: its prologue and dispatch cost a call about 40 instructions.
+    /// block, pushes the frame here (as `enter_func`) when the frame has at most SMALL_FRAME
+    /// registers and fits in `regs` and `frames` as they are (no call to grow them); such a call
+    /// that does not fit goes to `send_op_full`, the others to `send_slow`.  Not in `slow_op`:
+    /// its prologue and dispatch cost a call about 40 instructions.
     #[inline(never)]
     fn send_op(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
-        let Op::Send(d, recv, site) = code.ops[pc - 1] else { unreachable!("not a send") };
+        let Op::Send(d, recv, site) = code.ops[pc - 1].get() else { unreachable!("not a send") };
+        let r = self.ec.regs[base + recv as usize];
+        // Not a heap object (`class_of`, a call): `send_op_full`.
+        if !r.is_object() {
+            return self.send_op_full(code, base, top, pc);
+        }
+        let class = self.heap.get(r).class;
+        let c = &self.caches[site as usize];
+        // `fast` was decided when the cache was filled (`send_miss`).
+        if c.serial == self.serial && c.class == class && c.fast != 0 && let Method::Func(id, owner, mid, cref) = c.method {
+            let frame = c.fast as usize;
+            let ec = &mut self.ec;
+            if frame <= SMALL_FRAME
+                && ec.frames.len() < MAX_FRAMES
+                && let Some((caller, rest)) = ec.regs.split_at_mut_checked(top)
+                && let Some(callee) = rest.first_chunk_mut::<SMALL_FRAME>()
+            {
+                let args = &code.pool[c.args as usize..][..c.nargs as usize];
+                // The registers past the arguments start nil (no root left by an earlier frame):
+                // SMALL_FRAME of them in fixed stores, past the frame is unused.
+                callee[0] = r;
+                callee[1..].fill(Value::NIL);
+                // At most frame - 1 arguments: the zip does not stop early.
+                let caller = &caller[base..];
+                for (x, a) in callee[1..].iter_mut().zip(args) {
+                    *x = caller[a.index()];
+                }
+                // For the backtrace of what it calls, and the call's return.
+                if let Some(f) = ec.frames.last_mut() {
+                    f.pc = pc as u32;
+                }
+                self.frame_serial += 1;
+                ec.frames.push(Frame { func: id, base: top as u32, pc: 0, dst: (base + d as usize) as u32, blk: NO_BLOCK, own: NO_BLOCK, cref, flags: IS_HOME, method: (owner, mid), home: self.frame_serial });
+                return Ok(true);
+            }
+            return self.send_op_full(code, base, top, pc);
+        }
+        if let Some(f) = self.ec.frames.last_mut() {
+            f.pc = pc as u32;
+        }
+        self.send_slow(code, base, top, d, r, class, site)
+    }
+
+    /// `send_op` for a receiver that is not a heap object, and for a call of the fast kind that
+    /// does not fit as they are: a frame of over SMALL_FRAME registers, `regs` or `frames` to
+    /// grow, too deep.
+    #[inline(never)]
+    fn send_op_full(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
+        let Op::Send(d, recv, site) = code.ops[pc - 1].get() else { unreachable!("not a send") };
         // For the backtrace of what it calls, and the call's return.
         if let Some(f) = self.ec.frames.last_mut() {
             f.pc = pc as u32;
@@ -3385,7 +3488,7 @@ impl<'p> Vm<'p> {
         // Only `Op::Send` tested here, the rest in `opt_op`: with the opt ops' arms here the
         // `match` became a jump table (call0 +4 instructions a call), and with `OptLtlt` alone
         // tested here too call0 was +3 a call, Optcarrot +0.23 % (opt-4).
-        if let Op::Send(..) = code.ops[pc - 1] {
+        if let Op::Send(..) = code.ops[pc - 1].get() {
             return self.send_op(code, base, top, pc);
         }
         self.opt_op(code, base, top, pc)
@@ -3394,12 +3497,25 @@ impl<'p> Vm<'p> {
     /// `slow_op` but for `Op::Send`: the opt ops with a fallback of their own, then `other_op`.
     #[inline(never)]
     fn opt_op(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
-        match code.ops[pc - 1] {
+        match code.ops[pc - 1].get() {
             Op::OptLtlt(..) => self.opt_ltlt(code, base, top, pc),
             Op::OptAref(..) => self.opt_plain(code, base, top, pc),
             Op::OptAset(..) => self.opt_aset(code, base, top, pc),
+            Op::GetConstant(..) => self.get_constant(code, base, top, pc),
             _ => self.other_op(code, base, top, pc),
         }
+    }
+
+    /// `get_constant` whose cache holds its value in this scope; the others go to `other_op`.
+    #[inline(never)]
+    fn get_constant(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
+        let Op::GetConstant(d, _, ic) = code.ops[pc - 1].get() else { unreachable!("not get_constant") };
+        let c = self.const_caches[ic as usize];
+        if c.serial == CONST_SERIAL.load(std::sync::atomic::Ordering::Relaxed) && c.cref == self.cur().cref {
+            self.ec.regs[base + d as usize] = c.value;
+            return Ok(false);
+        }
+        self.other_op(code, base, top, pc)
     }
 
     /// `opt_ltlt` on an Array (the builtin's push); the others go to `opt_send`.  Not in `run`:
@@ -3407,7 +3523,7 @@ impl<'p> Vm<'p> {
     /// push about 100 instructions (Optcarrot ~14M a run).
     #[inline(never)]
     fn opt_ltlt(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
-        let Op::OptLtlt(d, a, b, _) = code.ops[pc - 1] else { unreachable!("not opt_ltlt") };
+        let Op::OptLtlt(d, a, b, _) = code.ops[pc - 1].get() else { unreachable!("not opt_ltlt") };
         let r = self.ec.regs[base + a as usize];
         if r.is_object() && self.redefined[BinaryOp::Ltlt as usize] & ARRAY_FLAG == 0 {
             let x = self.ec.regs[base + b as usize];
@@ -3434,7 +3550,7 @@ impl<'p> Vm<'p> {
     /// `opt_op` but for the opt ops with a fallback of their own.
     #[inline(never)]
     fn other_op(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
-        let op = code.ops[pc - 1];
+        let op = code.ops[pc - 1].get();
         // For the backtrace of what it calls, and the call's return.
         if let Some(f) = self.ec.frames.last_mut() {
             f.pc = pc as u32;
@@ -3512,14 +3628,21 @@ impl<'p> Vm<'p> {
                 self.end_default_visibility(since);
                 (d, v?)
             }
-            Op::GetConstant(d, name) => {
+            Op::GetConstant(d, name, ic) => {
                 // The warning calls into Ruby: read the constant after it (the value may move).
                 if self.any_deprecated_consts {
                     self.lookup_const(self.cur().cref, name)?;
                     self.warn_deprecated_const(self.lexical_const_owner(self.cur().cref, name), name, true, top)?;
                 }
                 match self.lookup_const(self.cur().cref, name) {
-                    Ok(v) => (d, v),
+                    Ok(v) => {
+                        // Not while a constant is deprecated: each read warns.
+                        if !self.any_deprecated_consts {
+                            let serial = CONST_SERIAL.load(std::sync::atomic::Ordering::Relaxed);
+                            self.const_caches[ic as usize] = ConstCache { serial, cref: self.cur().cref, value: v };
+                        }
+                        (d, v)
+                    }
                     Err(e) => (d, self.lazy_const(name, e)?),
                 }
             }
@@ -3663,10 +3786,12 @@ impl<'p> Vm<'p> {
                 (d, self.alloc(Object::new(ClassId::RANGE, Body::Range(b, e, matches!(op, Op::NewRangeExclusive(..))))))
             }
             // `run` did the cache hits but the set that adds a slot.
-            Op::GetInstanceVariable(d, name, ic) | Op::GetInstanceVariableBranch(d, name, ic) => (d, self.get_ivar_miss(reg!(0), name, ic)),
-            Op::SetInstanceVariable(name, v, ic) => {
+            Op::GetInstanceVariable(d, ..) | Op::GetInstanceVariableBranch(d, ..) => (d, self.get_ivar_miss(code, pc, reg!(0))),
+            Op::SetInstanceVariable(v, ..) => {
+                let (name, ic) = code.ivar_name(pc - 1);
                 let (s, x, c) = (reg!(0), reg!(v), self.ivcs[ic as usize]);
-                if s.is_object() && self.heap.get(s).shape == c.shape {
+                // A set that adds the slot (one of an existing slot whose op missed fills the op).
+                if s.is_object() && c.shape != c.next && self.heap.get(s).shape == c.shape {
                     let o = self.heap.get_mut(s);
                     let before = o.ivars.capacity();
                     o.ivars.push(x);
@@ -3674,7 +3799,7 @@ impl<'p> Vm<'p> {
                     let grown = o.ivars.capacity() - before;
                     self.heap.charge(grown * size_of::<Value>());
                 } else {
-                    self.set_ivar_miss(s, name, x, ic)?;
+                    self.set_ivar_miss(code, pc, s, name, x, ic)?;
                 }
                 return Ok(false);
             }
@@ -3795,14 +3920,14 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn opt_plain(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
         self.set_pc(pc);
-        self.opt_send(code.ops[pc - 1], base, top)
+        self.opt_send(code.ops[pc - 1].get(), base, top)
     }
 
     /// `opt_aset` on an Array with a Fixnum index inside it; the others are its send (into the
     /// scratch register: `recv[i] = v` is `v`).
     #[inline(never)]
     fn opt_aset(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
-        let Op::OptAset(a, i, v, s) = code.ops[pc - 1] else { unreachable!("not opt_aset") };
+        let Op::OptAset(a, i, v, s) = code.ops[pc - 1].get() else { unreachable!("not opt_aset") };
         let (r, x, y) = (self.ec.regs[base + a as usize], self.ec.regs[base + i as usize], self.ec.regs[base + v as usize]);
         if x.is_fixnum() && r.is_object() && self.redefined[BOP_ASET] & ARRAY_FLAG == 0 {
             let o = self.heap.get_mut(r);

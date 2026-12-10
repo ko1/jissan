@@ -17,16 +17,21 @@ CPU objects have tens of ivars, so each access scanned tens of pairs.
   grow) and `ivars: Vec<Value>`, the values in the shape's order.  The table is in `Vm`, outside
   the heap, and holds no `Value`: the collector does not see it, and moving an object keeps its
   shape.  `Object::each_value_mut` visits the slots as before.
-- **Inline cache** per `get/set_instance_variable` op: `IvarCache { shape, index, next }` in
-  `Vm::ivcs`, indexed by the op's third operand.  The operands are numbered at lowering
-  (`Tables::ivc`, `first_ivc` / `nivcs` in `Unit`, as the send sites), so `Op` stays 16 bytes and
-  BASSAN (`Insn`) does not change.
+- **Inline cache** in the op itself (opt-7, 2026-12-10): `Code::ops` are `Cell<Op>`s, and
+  `get_instance_variable(dest, shape, index)` / `set_instance_variable(value, shape, index)`
+  carry the cache; the miss path writes it back (`Cell::set`, no `unsafe`).  The name, needed
+  only on a miss and by `--dump-code`, is in `Code::ivar_names` (sorted by pc; `lower` leaves
+  it in the slot operand until the `Code` is made, `take_ivar_names`).  `Op` stays 16 bytes and
+  BASSAN (`Insn`) does not change.  Before opt-7 the cache was `IvarCache` in `Vm::ivcs`, indexed
+  by an operand: a hit paid the operand, the table's bounds check and the entry load.
   - get: hit if `self` is a heap object whose shape is `shape`; the value is `ivars[index]`, or
     nil when `index` is `u32::MAX` (the shape has no such name; the bounds check of `get` gives
     that without a branch of its own).
-  - set: `next == shape` is a set of an existing slot; `next != shape` adds the slot (`push`, the
-    shape becomes `next`).
-  - A miss walks the shape's parents (`Shapes::index`) and fills the cache (`get_ivar_miss`,
+  - set of a slot the object has: hit as the get, a store.  The op is filled only by a set that
+    did not change the shape.
+  - set that adds the slot: `IvarCache { shape, next }` in `Vm::ivcs`, by the index kept in
+    `Code::ivar_names` (`Tables::ivc`, `first_ivc` / `nivcs` in `Unit`, as the send sites).
+- A miss walks the shape's parents (`Shapes::index`) and fills the cache (`get_ivar_miss`,
     `set_ivar_miss`, `#[inline(never)]`).
 - **Where**: the hits of get and of the set of an existing slot are in `run_body` (a shape
   compare and a load or store; no call, no allocation, cannot raise).  The set that adds a slot

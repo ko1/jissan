@@ -84,7 +84,8 @@ pub enum Op {
     Super(u32, u32),
     /// (destination, superclass, index into `Program::class_defs`)
     DefineClass(u32, u32, u32),
-    GetConstant(u32, Sym),
+    /// (destination, name, index into `Vm::const_caches`: the numbers of the ivar caches)
+    GetConstant(u32, Sym, u32),
     SetConstant(Sym, u32),
     /// (destination, scope, name)
     GetConstantFrom(u32, u32, Sym),
@@ -134,12 +135,18 @@ pub enum Op {
     ConcatStrings(u32, u32, u32),
     ToS(u32, u32),
     Intern(u32, u32),
-    /// (destination, name, index into `Vm::ivcs`)
-    GetInstanceVariable(u32, Sym, u32),
+    /// (destination, and the inline cache: the shape and the slot of the last object read,
+    /// `NO_SHAPE` before).  The VM writes the cache into the op (`Code::ops` are `Cell`s), so a
+    /// hit indexes no table; the name is in `Code::ivar_names`.  Until `Code` is made, the slot
+    /// holds the name (`lower`, `take_ivar_names`).
+    GetInstanceVariable(u32, u32, u32),
     /// `GetInstanceVariable` followed by a `Branch` on its value (`fuse_branches`).
-    GetInstanceVariableBranch(u32, Sym, u32),
+    GetInstanceVariableBranch(u32, u32, u32),
     /// (name, value, index into `Vm::ivcs`)
-    SetInstanceVariable(Sym, u32, u32),
+    /// (value, and the inline cache of a set of a slot the object has: its shape and the slot,
+    /// as `GetInstanceVariable`'s).  The name, and the `Vm::ivcs` index of the cache of a set
+    /// that adds the slot, are in `Code::ivar_names`.
+    SetInstanceVariable(u32, u32, u32),
     GetClassVariable(u32, Sym),
     SetClassVariable(Sym, u32),
     Break(u32),
@@ -223,7 +230,11 @@ pub struct Handler {
 #[derive(Debug)]
 pub struct Code {
     pub name: String,
-    pub ops: Vec<Op>,
+    /// In `Cell`s: the VM writes the inline caches of `GetInstanceVariable` into them.
+    pub ops: Vec<std::cell::Cell<Op>>,
+    /// The names of the `Get/SetInstanceVariable(Branch)` ops by pc (sorted), and the index of
+    /// a set's cache in `Vm::ivcs` (0 for a get).
+    pub ivar_names: Vec<(u32, Sym, u32)>,
     /// The source line of each op.
     pub lines: Vec<u32>,
     /// Sorted by `pc`.
@@ -330,7 +341,7 @@ impl Op {
             Op::OptGeImmBranch(d, a, i, s) => Op::OptGeImm(d, a, i, s),
             Op::OptEqImmBranch(d, a, i, s) => Op::OptEqImm(d, a, i, s),
             Op::OptNeqImmBranch(d, a, i, s) => Op::OptNeqImm(d, a, i, s),
-            Op::GetInstanceVariableBranch(d, n, c) => Op::GetInstanceVariable(d, n, c),
+            Op::GetInstanceVariableBranch(d, s, i) => Op::GetInstanceVariable(d, s, i),
             op => op,
         }
     }
@@ -350,9 +361,37 @@ impl Op {
             Op::OptGeImm(d, a, i, s) => Op::OptGeImmBranch(d, a, i, s),
             Op::OptEqImm(d, a, i, s) => Op::OptEqImmBranch(d, a, i, s),
             Op::OptNeqImm(d, a, i, s) => Op::OptNeqImmBranch(d, a, i, s),
-            Op::GetInstanceVariable(d, n, c) => Op::GetInstanceVariableBranch(d, n, c),
+            Op::GetInstanceVariable(d, s, i) => Op::GetInstanceVariableBranch(d, s, i),
             _ => return None,
         })
+    }
+}
+
+/// The names that `op_of` left in the slot of the `Get/SetInstanceVariable(Branch)` ops, which
+/// get an empty cache (`NO_SHAPE`, slot 0); a set gets its `Vm::ivcs` entry.
+fn take_ivar_names(ops: &mut [Op], tables: &mut Tables) -> Vec<(u32, Sym, u32)> {
+    let mut names = Vec::new();
+    for (pc, op) in ops.iter_mut().enumerate() {
+        match op {
+            Op::GetInstanceVariable(_, _, i) | Op::GetInstanceVariableBranch(_, _, i) => {
+                names.push((pc as u32, Sym(*i), 0));
+                *i = 0;
+            }
+            Op::SetInstanceVariable(_, _, i) => {
+                names.push((pc as u32, Sym(*i), tables.ivc()));
+                *i = 0;
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
+impl Code {
+    /// The name of the `Get/SetInstanceVariable(Branch)` at `pc`, and a set's `Vm::ivcs` index.
+    pub fn ivar_name(&self, pc: usize) -> (Sym, u32) {
+        let i = self.ivar_names.binary_search_by_key(&(pc as u32), |&(p, ..)| p).expect("not an instance variable op");
+        (self.ivar_names[i].1, self.ivar_names[i].2)
     }
 }
 
@@ -461,7 +500,7 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> (Code, Vec<
             // registers past its arguments nil (`Vm::enter_func`, `Vm::enter_block`, the main
             // frame).  (`def m = nil` and each method's leading nil.)
             // Nor one never read (an argument only of edges to parameters not read: `live`).
-            if let Insn::Lit(d, v) = inst && (*v == crate::value::Value::NIL && a.count[l.reg[d.index()] as usize] == 1 || !lit_read[d.0 as usize] || !l.live[d.index()]) {
+            if let Insn::Lit(d, v) = inst && (*v == crate::value::Value::NIL && a.nil_only[l.reg[d.index()] as usize] || !lit_read[d.0 as usize] || !l.live[d.index()]) {
                 continue;
             }
             l.line = b.lines.get(i).copied().unwrap_or(0);
@@ -512,7 +551,8 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> (Code, Vec<
     fuse_branches(&mut l.ops);
     let nregs = a.n + 1;
     let pool = f.pool.iter().map(|v| bassan::Value(l.reg[v.index()])).collect();
-    let code = Code { name: f.name.clone(), ops: l.ops, lines: l.lines, block_level: u16::try_from(info.block_level).expect("blocks nested too deep"), handlers: l.handlers, nregs, nenv: info.nenv, frame: nregs + info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, npost: info.npost, rest: info.rest, rest_or_post: info.rest || info.npost > 0, block_param: info.block_param, block_args_slow: info.npost > 0 || info.kw || info.block_param, kw: info.kw, simple: !info.rest && info.npost == 0 && !info.kw && !info.block_param && info.nrequired == f.blocks[0].params.len() as u32 - 1 && nregs + info.nenv >= f.blocks[0].params.len() as u32, file: info.file, pool };
+    let ivar_names = take_ivar_names(&mut l.ops, sites);
+    let code = Code { name: f.name.clone(), ops: l.ops.into_iter().map(std::cell::Cell::new).collect(), ivar_names, lines: l.lines, block_level: u16::try_from(info.block_level).expect("blocks nested too deep"), handlers: l.handlers, nregs, nenv: info.nenv, frame: nregs + info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, npost: info.npost, rest: info.rest, rest_or_post: info.rest || info.npost > 0, block_param: info.block_param, block_args_slow: info.npost > 0 || info.kw || info.block_param, kw: info.kw, simple: !info.rest && info.npost == 0 && !info.kw && !info.block_param && info.nrequired == f.blocks[0].params.len() as u32 - 1 && nregs + info.nenv >= f.blocks[0].params.len() as u32, file: info.file, pool };
     (code, l.reg)
 }
 
@@ -657,8 +697,8 @@ struct Alloc {
     reg: Vec<u32>,
     /// The registers but the scratch one.
     n: u32,
-    /// How many values have each register: a `lit nil` alone in its register is not emitted.
-    count: Vec<u32>,
+    /// The registers that only `lit nil`s write: those are not emitted.
+    nil_only: Vec<bool>,
 }
 
 /// Past this many interfering pairs a function keeps one register per value.
@@ -668,8 +708,21 @@ impl Alloc {
     /// The register of a value is its id (as before the allocator; the entry's parameters are
     /// `0..n`, the builder numbers them first).
     fn one_per_value(f: &Func<Insn>) -> Alloc {
-        Alloc { reg: (0..f.num_values).collect(), n: f.num_values, count: vec![1; f.num_values as usize] }
+        Alloc { reg: (0..f.num_values).collect(), n: f.num_values, nil_only: nil_lits(f) }
     }
+}
+
+/// `nil_lits(f)[v]`: the value `v` is a `lit nil`.
+fn nil_lits(f: &Func<Insn>) -> Vec<bool> {
+    let mut nil = vec![false; f.num_values as usize];
+    for b in &f.blocks {
+        for inst in &b.insts {
+            if let Insn::Lit(d, v) = inst && *v == crate::value::Value::NIL {
+                nil[d.index()] = true;
+            }
+        }
+    }
+    nil
 }
 
 /// The values `inst` reads: an `opt_*_imm` op's literal argument is not one.
@@ -818,12 +871,14 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
         pin[e] = Some(env_reg);
     }
     let solo = |v: usize| v == entry[0].index() || Some(v) == env;
-    // Coalescing.
+    // Coalescing.  A `lit nil` stays apart: it gets the register of the `nil`s below, and the
+    // edge copies it (a `move` for the `lit`, or nothing when the edge reaches a `return`).
+    let is_nil = nil_lits(f);
     let mut parent: Vec<u32> = (0..nv as u32).collect();
     let mut members: Vec<Vec<u32>> = (0..nv as u32).map(|v| vec![v]).collect();
     for b in &f.blocks {
         for (p, a) in edge_pairs(f, b, live) {
-            if solo(p) || solo(a) {
+            if solo(p) || solo(a) || is_nil[a] {
                 continue;
             }
             let (x, y) = (find(&mut parent, p), find(&mut parent, a));
@@ -874,8 +929,11 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
             }
         }
     }
+    // The `lit nil`s share one register that nothing else writes, so that none
+    // of them is emitted (`wait_one_clock`'s `nil` return).
+    let shared_nil = |r: usize| members[r].len() == 1 && is_nil[r] && pin[r].is_none();
     for &r in &order {
-        if color[r] != u32::MAX {
+        if color[r] != u32::MAX || shared_nil(r) {
             continue;
         }
         let mut used: Vec<u32> = members[r].iter().flat_map(|&m| adj[m as usize].clone()).map(|n| color[find(&mut parent, n as usize)]).filter(|&c| c != u32::MAX).collect();
@@ -886,6 +944,12 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
         let limit = used.len() as u32 + avoid.len() as u32 + env_reg + 2;
         color[r] = (1..limit).find(|&c| free(c, &avoid)).unwrap_or_else(|| (1..).find(|&c| free(c, &[])).unwrap());
     }
+    if order.iter().any(|&r| shared_nil(r)) {
+        let mut taken: Vec<u32> = order.iter().map(|&r| color[r]).filter(|&c| c != u32::MAX).collect();
+        taken.sort_unstable();
+        let nil_reg = (1..).find(|&c| taken.binary_search(&c).is_err() && !(env.is_some() && c == env_reg)).unwrap();
+        order.iter().filter(|&&r| shared_nil(r)).for_each(|&r| color[r] = nil_reg);
+    }
     let mut reg = vec![0u32; nv];
     let mut n = env_reg + env.is_some() as u32;
     for v in 0..nv {
@@ -894,9 +958,9 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
             n = n.max(reg[v] + 1);
         }
     }
-    let mut count = vec![0u32; n as usize];
-    (0..nv).filter(|&v| defined[v]).for_each(|v| count[reg[v] as usize] += 1);
-    Alloc { reg, n, count }
+    let mut nil_only = vec![true; n as usize];
+    (0..nv).filter(|&v| defined[v] && !is_nil[v]).for_each(|v| nil_only[reg[v] as usize] = false);
+    Alloc { reg, n, nil_only }
 }
 
 /// Which values are read: by an instruction or terminator, or copied into a parameter that is.
@@ -1149,7 +1213,7 @@ fn op_of(inst: &Insn, tables: &mut Tables, imm: Option<i32>) -> Op {
             tables.class_defs.push(ClassDef { name, body, module, under: under.map(|u| u.0) });
             Op::DefineClass(dst.0, superclass.0, tables.first_class_def + tables.class_defs.len() as u32 - 1)
         }
-        Insn::GetConstant(d, name) => Op::GetConstant(d.0, name),
+        Insn::GetConstant(d, name) => Op::GetConstant(d.0, name, tables.ivc()),
         Insn::SetConstant(name, v) => Op::SetConstant(name, v.0),
         Insn::GetConstantFrom(d, scope, name) => Op::GetConstantFrom(d.0, scope.0, name),
         Insn::SingletonClass { dst, target, body } => Op::SingletonClass(dst.0, target.0, body),
@@ -1186,8 +1250,9 @@ fn op_of(inst: &Insn, tables: &mut Tables, imm: Option<i32>) -> Op {
         Insn::ConcatStrings(d, args) => Op::ConcatStrings(d.0, args.start, args.len),
         Insn::ToS(d, v) => Op::ToS(d.0, v.0),
         Insn::Intern(d, v) => Op::Intern(d.0, v.0),
-        Insn::GetInstanceVariable(d, name) => Op::GetInstanceVariable(d.0, name, tables.ivc()),
-        Insn::SetInstanceVariable(name, v) => Op::SetInstanceVariable(name, v.0, tables.ivc()),
+        // The name in the slot until `take_ivar_names`.
+        Insn::GetInstanceVariable(d, name) => Op::GetInstanceVariable(d.0, crate::shape::NO_SHAPE, name.0),
+        Insn::SetInstanceVariable(name, v) => Op::SetInstanceVariable(v.0, crate::shape::NO_SHAPE, name.0),
         Insn::GetClassVariable(d, name) => Op::GetClassVariable(d.0, name),
         Insn::SetClassVariable(name, v) => Op::SetClassVariable(name, v.0),
         Insn::Break(v) => Op::Break(v.0),
@@ -1200,8 +1265,9 @@ impl fmt::Display for Code {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "code {} ({} registers, environment {})", self.name, self.nregs, self.nenv)?;
         for (pc, op) in self.ops.iter().enumerate() {
+            let op = op.get();
             write!(f, "{pc:5}: ")?;
-            match *op {
+            match op {
                 Op::Lit(d, v) => write!(f, "v{d} = lit {}", v.literal_inspect())?,
                 Op::OptPlus(d, a, b, s) | Op::OptMinus(d, a, b, s) | Op::OptMult(d, a, b, s) | Op::OptDiv(d, a, b, s) | Op::OptMod(d, a, b, s) | Op::OptLt(d, a, b, s) | Op::OptLe(d, a, b, s) | Op::OptGt(d, a, b, s) | Op::OptGe(d, a, b, s) | Op::OptEq(d, a, b, s) | Op::OptNeq(d, a, b, s) => {
                     write!(f, "v{d} = {} v{a}, v{b}, site{}", op.binary_op().unwrap().name(), s.get())?
@@ -1223,7 +1289,7 @@ impl fmt::Display for Code {
                 Op::DefineSingletonMethod(class, mid, func) => write!(f, "define_singleton_method v{class}, :{}, func{}", mid.name(), func.0)?,
                 Op::Super(d, site) => write!(f, "v{d} = super site{site}")?,
                 Op::DefineClass(d, sup, def) => write!(f, "v{d} = define_class v{sup}, class_def{def}")?,
-                Op::GetConstant(d, name) => write!(f, "v{d} = get_constant :{}", name.name())?,
+                Op::GetConstant(d, name, _) => write!(f, "v{d} = get_constant :{}", name.name())?,
                 Op::SetConstant(name, v) => write!(f, "set_constant :{}, v{v}", name.name())?,
                 Op::GetConstantFrom(d, scope, name) => write!(f, "v{d} = get_constant_from v{scope}, :{}", name.name())?,
                 Op::SingletonClass(d, target, body) => write!(f, "v{d} = singleton_class v{target}, func{}", body.0)?,
@@ -1257,9 +1323,9 @@ impl fmt::Display for Code {
                 Op::ConcatStrings(d, start, len) => write!(f, "v{d} = concat_strings pool[{start}..{}]", start + len)?,
                 Op::ToS(d, v) => write!(f, "v{d} = to_s v{v}")?,
                 Op::Intern(d, v) => write!(f, "v{d} = intern v{v}")?,
-                Op::GetInstanceVariable(d, name, _) => write!(f, "v{d} = get_instance_variable :{}", name.name())?,
-                Op::GetInstanceVariableBranch(d, name, _) => write!(f, "v{d} = {}_branch :{}", "get_instance_variable", name.name())?,
-                Op::SetInstanceVariable(name, v, _) => write!(f, "set_instance_variable :{}, v{v}", name.name())?,
+                Op::GetInstanceVariable(d, ..) => write!(f, "v{d} = get_instance_variable :{}", self.ivar_name(pc).0.name())?,
+                Op::GetInstanceVariableBranch(d, ..) => write!(f, "v{d} = {}_branch :{}", "get_instance_variable", self.ivar_name(pc).0.name())?,
+                Op::SetInstanceVariable(v, ..) => write!(f, "set_instance_variable :{}, v{v}", self.ivar_name(pc).0.name())?,
                 Op::GetClassVariable(d, name) => write!(f, "v{d} = get_class_variable :{}", name.name())?,
                 Op::SetClassVariable(name, v) => write!(f, "set_class_variable :{}, v{v}", name.name())?,
                 Op::Break(v) => write!(f, "break v{v}")?,
@@ -1309,9 +1375,9 @@ mod tests {
     }
 
     /// No longer a limit of the call path: `Vm::codes` holds references (8 bytes), not `Code`s
-    /// (docs/require.md 1.3).  Kept to see a change of the size.
+    /// (docs/require.md 1.3).  Kept to see a change of the size (+24 for `ivar_names`, opt-7).
     #[test]
-    fn code_is_160_bytes() {
-        assert_eq!(std::mem::size_of::<Code>(), 160);
+    fn code_is_184_bytes() {
+        assert_eq!(std::mem::size_of::<Code>(), 184);
     }
 }

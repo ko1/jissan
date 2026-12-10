@@ -1,0 +1,21 @@
+[1, 1, 1, 2, NameError, "sss", "sss"]
+NameError
+:top
+:m
+:k
+:m
+:p
+:outer
+:inner
+:none
+:none
+:none
+1
+2
+NameError
+:w
+5
+5
+5
+:base
+:sub
