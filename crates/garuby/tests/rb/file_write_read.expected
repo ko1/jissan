@@ -1,0 +1,15 @@
+6
+"hello\n"
+2
+"hello\nab"
+3
+"123"
+3
+"xyz"
+Errno::ENOENT
+"No such file or directory @ rb_sysopen - D/no/x"
+Errno::ENOENT
+true
+false
+1
+true
