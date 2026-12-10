@@ -3075,6 +3075,7 @@ impl<'p> Vm<'p> {
                 Op::OptNeq(d, a, b, _) => binop!(Neq, d, a, b, |x, y| Some(Value::bool(x != y))),
                 Op::OptAnd(d, a, b, _) => binop!(And, d, a, b, |x, y| Some(x.fix_and(y))),
                 Op::OptOr(d, a, b, _) => binop!(Or, d, a, b, |x, y| Some(x.fix_or(y))),
+                Op::OptGtgt(d, a, b, _) => binop!(Gtgt, d, a, b, |x, y| x.fix_shr(y)),
                 Op::OptPlusImm(d, a, i, _) => binop_imm!(Plus, d, a, i, |x, y| x.fix_add(y)),
                 Op::OptMinusImm(d, a, i, _) => binop_imm!(Minus, d, a, i, |x, y| x.fix_sub(y)),
                 Op::OptLtImm(d, a, i, _) => binop_imm!(Lt, d, a, i, |x, y| Some(Value::bool(x.fix_cmp(y).is_lt()))),
@@ -3099,12 +3100,18 @@ impl<'p> Vm<'p> {
                 Op::OptNeqImmBranch(d, a, i, _) => cmp_branch!(Neq, d, reg!(a), Value::from_i32(i), x.is_fixnum(), |x, y| x != y),
                 Op::OptAref(d, a, b, _) => {
                     let (x, i) = (reg!(a), reg!(b));
-                    if i.is_fixnum() && x.is_object() && self.redefined[BinaryOp::Aref as usize] & ARRAY_FLAG == 0 {
-                        let o = self.heap.get(x);
-                        if o.class == ClassId::ARRAY && let Body::Array(v) = &o.body {
-                            let i = i.as_fixnum();
-                            let i = if i < 0 { i.wrapping_add(v.len() as i64) } else { i };
-                            reg!(d) = v.get(i as usize).copied().unwrap_or(Value::NIL);
+                    if i.is_fixnum() {
+                        let redefined = self.redefined[BinaryOp::Aref as usize];
+                        if x.is_object() {
+                            let o = self.heap.get(x);
+                            if redefined & ARRAY_FLAG == 0 && o.class == ClassId::ARRAY && let Body::Array(v) = &o.body {
+                                let i = i.as_fixnum();
+                                let i = if i < 0 { i.wrapping_add(v.len() as i64) } else { i };
+                                reg!(d) = v.get(i as usize).copied().unwrap_or(Value::NIL);
+                                continue;
+                            }
+                        } else if x.is_fixnum() && redefined & INTEGER_FLAG == 0 {
+                            reg!(d) = x.fix_aref(i);
                             continue;
                         }
                     }
@@ -3370,16 +3377,29 @@ impl<'p> Vm<'p> {
         // `send_op` is called from here, not from `run`: a second call site cost `run` a
         // register (the jump table's base: 1 instruction an op on `while`).  This function is
         // small so that it saves no registers before it jumps to either.
+        // Only `Op::Send` tested here, the rest in `opt_op`: with the opt ops' arms here the
+        // `match` became a jump table (call0 +4 instructions a call), and with `OptLtlt` alone
+        // tested here too call0 was +3 a call, Optcarrot +0.23 % (opt-4).
+        if let Op::Send(..) = code.ops[pc - 1] {
+            return self.send_op(code, base, top, pc);
+        }
+        self.opt_op(code, base, top, pc)
+    }
+
+    /// `slow_op` but for `Op::Send`: the opt ops with a fallback of their own, then `other_op`.
+    #[inline(never)]
+    fn opt_op(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
         match code.ops[pc - 1] {
-            Op::Send(..) => self.send_op(code, base, top, pc),
             Op::OptLtlt(..) => self.opt_ltlt(code, base, top, pc),
+            Op::OptAref(..) => self.opt_plain(code, base, top, pc),
+            Op::OptAset(..) => self.opt_aset(code, base, top, pc),
             _ => self.other_op(code, base, top, pc),
         }
     }
 
-    /// `opt_ltlt` on an Array (the builtin's push); the others go to `other_op`.  Not in `run`:
-    /// a push may call the allocator.  Before `other_op`: its prologue and dispatch cost a push
-    /// about 100 instructions (Optcarrot ~14M a run).
+    /// `opt_ltlt` on an Array (the builtin's push); the others go to `opt_send`.  Not in `run`:
+    /// a push may call the allocator.  Not through `other_op`: its prologue and dispatch cost a
+    /// push about 100 instructions (Optcarrot ~14M a run).
     #[inline(never)]
     fn opt_ltlt(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
         let Op::OptLtlt(d, a, b, _) = code.ops[pc - 1] else { unreachable!("not opt_ltlt") };
@@ -3395,11 +3415,18 @@ impl<'p> Vm<'p> {
                 self.ec.regs[base + d as usize] = r;
                 return Ok(false);
             }
+        } else if let x = self.ec.regs[base + b as usize]
+            && r.both_fixnum(x)
+            && self.redefined[BinaryOp::Ltlt as usize] & INTEGER_FLAG == 0
+            && let Some(v) = r.fix_shl(x)
+        {
+            self.ec.regs[base + d as usize] = v;
+            return Ok(false);
         }
-        self.other_op(code, base, top, pc)
+        self.opt_plain(code, base, top, pc)
     }
 
-    /// `slow_op` but for `Op::Send`.
+    /// `opt_op` but for the opt ops with a fallback of their own.
     #[inline(never)]
     fn other_op(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
         let op = code.ops[pc - 1];
@@ -3417,7 +3444,13 @@ impl<'p> Vm<'p> {
             Op::OptPlusImm(..) | Op::OptMinusImm(..) | Op::OptLtImm(..) | Op::OptLeImm(..) | Op::OptGtImm(..) | Op::OptGeImm(..) | Op::OptEqImm(..) | Op::OptNeqImm(..) | Op::OptAndImm(..) | Op::OptOrImm(..) => return self.opt_send(op, base, top),
             Op::OptLtBranch(..) | Op::OptLeBranch(..) | Op::OptGtBranch(..) | Op::OptGeBranch(..) | Op::OptEqBranch(..) | Op::OptNeqBranch(..) => return self.opt_send(op.unfused(), base, top),
             Op::OptLtImmBranch(..) | Op::OptLeImmBranch(..) | Op::OptGtImmBranch(..) | Op::OptGeImmBranch(..) | Op::OptEqImmBranch(..) | Op::OptNeqImmBranch(..) => return self.opt_send(op.unfused(), base, top),
-            Op::OptPlus(..) | Op::OptMinus(..) | Op::OptMult(..) | Op::OptDiv(..) | Op::OptMod(..) | Op::OptLt(..) | Op::OptLe(..) | Op::OptGt(..) | Op::OptGe(..) | Op::OptEq(..) | Op::OptNeq(..) | Op::OptAref(..) | Op::OptLtlt(..) | Op::OptAnd(..) | Op::OptOr(..) | Op::OptAset(..) | Op::OptNot(..) | Op::OptBlockGiven(..) => return self.opt_send(op, base, top),
+            Op::OptPlus(..) | Op::OptMinus(..) | Op::OptMult(..) | Op::OptDiv(..) | Op::OptMod(..) | Op::OptLt(..) | Op::OptLe(..) | Op::OptGt(..) | Op::OptGe(..) | Op::OptEq(..) | Op::OptNeq(..) | Op::OptAnd(..) | Op::OptOr(..) | Op::OptGtgt(..) => return self.opt_send(op, base, top),
+            // `slow_op` sends the first three to their fallbacks itself.
+            Op::OptAref(..) => return self.opt_plain(code, base, top, pc),
+            Op::OptLtlt(..) => return self.opt_ltlt(code, base, top, pc),
+            Op::OptAset(..) => return self.opt_aset(code, base, top, pc),
+            Op::OptNot(d, a, site) => return self.opt_not(d, a, site, base, top),
+            Op::OptBlockGiven(d, a, site) => return self.opt_block_given(d, a, site, base, top),
             Op::Super(d, site) => {
                 let s = self.sites[site as usize];
                 return self.op_super(s, s.args.get(pool), base, top, base + d as usize);
@@ -3728,81 +3761,96 @@ impl<'p> Vm<'p> {
     }
 
     /// An `opt_*` op whose fast path did not apply: its send, as `Op::Send`'s, the receiver and
-    /// the argument (if any) in its registers.  `opt_not` does it here if the method is the
-    /// builtin `!`.  Not inlined, and given the op whole: `slow_op` keeps its registers for
-    /// `Op::Send`.  `opt_aset`'s send returns into the scratch register.
+    /// the argument (if any) in its registers.  No type cases here (user 2026-12-10): an op's
+    /// own cases are in its own fallback (`opt_ltlt`, `opt_aset`, `opt_not`,
+    /// `opt_block_given`), which ends here or in `call_site`.  Given the op whole: `slow_op`
+    /// keeps its registers for `Op::Send`.
     #[inline(never)]
     fn opt_send(&mut self, op: Op, base: usize, top: usize) -> Result<bool> {
         let (d, recv, arg, site) = match op {
             Op::OptPlus(d, a, b, s) | Op::OptMinus(d, a, b, s) | Op::OptMult(d, a, b, s) | Op::OptDiv(d, a, b, s) | Op::OptMod(d, a, b, s) => (d, a, Some(b), s.get()),
             Op::OptLt(d, a, b, s) | Op::OptLe(d, a, b, s) | Op::OptGt(d, a, b, s) | Op::OptGe(d, a, b, s) | Op::OptEq(d, a, b, s) | Op::OptNeq(d, a, b, s) => (d, a, Some(b), s.get()),
-            Op::OptAref(d, a, b, s) | Op::OptLtlt(d, a, b, s) | Op::OptAnd(d, a, b, s) | Op::OptOr(d, a, b, s) => (d, a, Some(b), s.get()),
+            Op::OptAref(d, a, b, s) | Op::OptLtlt(d, a, b, s) | Op::OptAnd(d, a, b, s) | Op::OptOr(d, a, b, s) | Op::OptGtgt(d, a, b, s) => (d, a, Some(b), s.get()),
             Op::OptPlusImm(d, a, i, s) | Op::OptMinusImm(d, a, i, s) | Op::OptLtImm(d, a, i, s) | Op::OptLeImm(d, a, i, s) | Op::OptGtImm(d, a, i, s) | Op::OptGeImm(d, a, i, s) | Op::OptEqImm(d, a, i, s) | Op::OptNeqImm(d, a, i, s) | Op::OptAndImm(d, a, i, s) | Op::OptOrImm(d, a, i, s) => {
                 // The argument goes to the scratch register: the send reads its arguments there.
                 let scratch = self.code(self.cur().func).nregs - 1;
                 self.ec.regs[base + scratch as usize] = Value::from_i32(i);
                 (d, a, Some(scratch), s.get())
             }
-            Op::OptNot(d, a, site) | Op::OptBlockGiven(d, a, site) => (d, a, None, site),
-            Op::OptAset(a, i, v, s) => {
-                let (r, x, y) = (self.ec.regs[base + a as usize], self.ec.regs[base + i as usize], self.ec.regs[base + v as usize]);
-                if x.is_fixnum() && r.is_object() && self.redefined[BOP_ASET] & ARRAY_FLAG == 0 {
-                    let o = self.heap.get_mut(r);
-                    if o.class == ClassId::ARRAY && let Body::Array(elems) = &mut o.body {
-                        let x = x.as_fixnum();
-                        let x = if x < 0 { x.wrapping_add(elems.len() as i64) } else { x };
-                        // Past the end (filling with nil) and the errors are the builtin's.
-                        if let Some(e) = elems.get_mut(x as usize) {
-                            *e = y;
-                            return Ok(false);
-                        }
-                    }
-                }
-                let m = self.site_method(r, s.get(), base);
-                let scratch = base + self.code(self.cur().func).nregs as usize - 1;
-                return self.call_site(m, r, &[bassan::Value(i), bassan::Value(v)], SiteBlock::None, NO_BLOCK, base, top, scratch, false, false);
-            }
-            _ => unreachable!("not an opt_* op"),
+            _ => unreachable!("not a binary opt_* op"),
         };
         let r = self.ec.regs[base + recv as usize];
-        // `opt_ltlt`'s fast path is here, not in `run`: a push may call the allocator.
-        if let Op::OptLtlt(..) = op
-            && r.is_object()
-            && self.redefined[BinaryOp::Ltlt as usize] & ARRAY_FLAG == 0
-            && self.heap.get(r).class == ClassId::ARRAY
-        {
-            let x = self.ec.regs[base + arg.unwrap() as usize];
-            self.with_array(r, |v| v.push(x));
-            self.ec.regs[base + d as usize] = r;
-            return Ok(false);
+        let m = self.site_method(r, site, base);
+        let args = [bassan::Value(arg.unwrap_or(0))];
+        self.call_site(m, r, &args[..arg.is_some() as usize], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false)
+    }
+
+    /// The send of `code.ops[pc - 1]`, an opt op whose own cases did not apply (`opt_aref`'s
+    /// Integer and Array cases are in `run`).
+    #[inline(never)]
+    fn opt_plain(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
+        self.set_pc(pc);
+        self.opt_send(code.ops[pc - 1], base, top)
+    }
+
+    /// `opt_aset` on an Array with a Fixnum index inside it; the others are its send (into the
+    /// scratch register: `recv[i] = v` is `v`).
+    #[inline(never)]
+    fn opt_aset(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
+        let Op::OptAset(a, i, v, s) = code.ops[pc - 1] else { unreachable!("not opt_aset") };
+        let (r, x, y) = (self.ec.regs[base + a as usize], self.ec.regs[base + i as usize], self.ec.regs[base + v as usize]);
+        if x.is_fixnum() && r.is_object() && self.redefined[BOP_ASET] & ARRAY_FLAG == 0 {
+            let o = self.heap.get_mut(r);
+            if o.class == ClassId::ARRAY && let Body::Array(elems) = &mut o.body {
+                let x = x.as_fixnum();
+                let x = if x < 0 { x.wrapping_add(elems.len() as i64) } else { x };
+                // Past the end (filling with nil) and the errors are the builtin's.
+                if let Some(e) = elems.get_mut(x as usize) {
+                    *e = y;
+                    return Ok(false);
+                }
+            }
         }
-        // `Integer#[]` with a Fixnum index (the builtin's result); Optcarrot ~7M a run.
-        if let Op::OptAref(..) = op
-            && r.is_fixnum()
-            && self.redefined[BinaryOp::Aref as usize] & INTEGER_FLAG == 0
-            && let i = self.ec.regs[base + arg.unwrap() as usize]
-            && i.is_fixnum()
-        {
-            let (n, i) = (r.as_fixnum(), i.as_fixnum());
-            self.ec.regs[base + d as usize] = Value::fixnum(if i < 0 { 0 } else { (n >> i.min(63)) & 1 }).unwrap();
-            return Ok(false);
-        }
-        let not_flag =if matches!(op, Op::OptNot(..)) { bop_flag(self.class_of(r)) } else { 0 };
-        if not_flag != 0 && self.redefined[BOP_NOT] & not_flag == 0 {
+        self.set_pc(pc);
+        let m = self.site_method(r, s.get(), base);
+        let scratch = base + code.nregs as usize - 1;
+        self.call_site(m, r, &[bassan::Value(i), bassan::Value(v)], SiteBlock::None, NO_BLOCK, base, top, scratch, false, false)
+    }
+
+    /// `opt_not`: `!` without a call while it is the builtin's.
+    #[inline(never)]
+    fn opt_not(&mut self, d: u32, a: u32, site: u32, base: usize, top: usize) -> Result<bool> {
+        let r = self.ec.regs[base + a as usize];
+        let flag = bop_flag(self.class_of(r));
+        if flag != 0 && self.redefined[BOP_NOT] & flag == 0 {
             self.ec.regs[base + d as usize] = Value::bool(!r.truthy());
             return Ok(false);
         }
         let m = self.site_method(r, site, base);
-        if matches!(op, Op::OptNot(..)) && matches!(m, Method::Builtin(_, _, ClassId::OBJECT, NOT)) {
+        if matches!(m, Method::Builtin(_, _, ClassId::OBJECT, NOT)) {
             self.ec.regs[base + d as usize] = Value::bool(!r.truthy());
             return Ok(false);
         }
-        if matches!(op, Op::OptBlockGiven(..)) && matches!(m, Method::Builtin(_, _, ClassId::KERNEL, BLOCK_GIVEN)) {
+        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false)
+    }
+
+    /// `opt_block_given`: the frame's block, without a call while it is the builtin's.
+    #[inline(never)]
+    fn opt_block_given(&mut self, d: u32, a: u32, site: u32, base: usize, top: usize) -> Result<bool> {
+        let r = self.ec.regs[base + a as usize];
+        let m = self.site_method(r, site, base);
+        if matches!(m, Method::Builtin(_, _, ClassId::KERNEL, BLOCK_GIVEN)) {
             self.ec.regs[base + d as usize] = Value::bool(self.cur().blk != NO_BLOCK);
             return Ok(false);
         }
-        let args = [bassan::Value(arg.unwrap_or(0))];
-        self.call_site(m, r, &args[..arg.is_some() as usize], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false)
+        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false)
+    }
+
+    /// For the backtrace of what an op calls, and the call's return.
+    fn set_pc(&mut self, pc: usize) {
+        if let Some(f) = self.ec.frames.last_mut() {
+            f.pc = pc as u32;
+        }
     }
 
     // --- objects that builtins and the interpreter share
