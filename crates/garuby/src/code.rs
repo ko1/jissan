@@ -285,6 +285,18 @@ enum Slot {
     Handler(usize),
 }
 
+/// Where an edge leads once empty blocks are looked through (`Lower::follow`).
+enum Dest {
+    /// The block, after the parallel copy (destination, source) into its live parameters.
+    Block(usize, Vec<(u32, u32)>),
+    Return(u32),
+    /// An empty block's `branch` (or `branchnil` if true) on a register, with both arms.
+    Branch(bool, u32, Box<Dest>, Box<Dest>),
+}
+
+/// What is known on an edge: (register, the test was `branchnil`, it went to `to[0]`).
+type Known = Option<(u32, bool, bool)>;
+
 struct Lower<'a> {
     f: &'a Func<Insn>,
     ops: Vec<Op>,
@@ -294,8 +306,14 @@ struct Lower<'a> {
     handlers: Vec<Handler>,
     /// (slot, the block whose pc goes there)
     fixes: Vec<(Slot, usize)>,
-    /// Stubs to emit after the blocks: (slot that jumps to the stub, the edge, its `fixed`, line).
-    stubs: Vec<(Slot, &'a Edge, usize, u32)>,
+    /// Stubs to emit after the blocks: (slot that jumps to the stub, where it leads, line).
+    stubs: Vec<(Slot, Dest, u32)>,
+    /// `live[v]`: the value is read (block parameters that are only copied on are not).
+    live: Vec<bool>,
+    handler: Vec<bool>,
+    /// `local[b]`: block `b`'s parameters are read only by its terminator, so that an edge may
+    /// go past it without setting them.
+    local: Vec<bool>,
 }
 
 /// The tables of a unit that its ops index (numbered from the `first_*`, docs/require.md 1.3).
@@ -320,7 +338,7 @@ impl Tables {
 }
 
 pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
-    let mut l = Lower { f, ops: Vec::new(), lines: Vec::new(), line: 0, handlers: Vec::new(), fixes: Vec::new(), stubs: Vec::new() };
+    let mut l = Lower { f, ops: Vec::new(), lines: Vec::new(), line: 0, handlers: Vec::new(), fixes: Vec::new(), stubs: Vec::new(), live: live_values(f), handler: f.handler_blocks(), local: local_params(f) };
     let mut block_pc = Vec::with_capacity(f.blocks.len());
     for (bi, b) in f.blocks.iter().enumerate() {
         block_pc.push(l.ops.len() as u32);
@@ -339,36 +357,41 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
             Term::Return(v) => l.push(Op::Return(v.0)),
             Term::Unreachable => l.push(Op::Unreachable),
             Term::Jump(e) => {
-                l.moves(e, 0);
-                l.jump(e.block.index(), bi);
+                let d = l.resolve(e, 0, None);
+                l.emit(d, bi);
             }
             Term::Branch { cond, to } | Term::BranchNil { cond, to } => {
-                let at = l.ops.len();
-                l.push(if matches!(b.term, Term::Branch { .. }) { Op::Branch(cond.0, 0, 0) } else { Op::BranchNil(cond.0, 0, 0) });
-                l.edge(Slot::BranchTrue(at), &to[0], 0);
-                l.edge(Slot::BranchFalse(at), &to[1], 0);
+                let nil = matches!(b.term, Term::BranchNil { .. });
+                let t = l.resolve(&to[0], 0, Some((cond.0, nil, true)));
+                let e = l.resolve(&to[1], 0, Some((cond.0, nil, false)));
+                l.emit(Dest::Branch(nil, cond.0, Box::new(t), Box::new(e)), bi);
             }
             Term::Try { inst, to } => {
                 let pc = l.ops.len() as u32;
                 l.push(op_of(inst, sites));
                 let exc = f.blocks[to[1].block.index()].params[0].0;
                 l.handlers.push(Handler { pc, target: 0, exc });
-                l.edge(Slot::Handler(l.handlers.len() - 1), &to[1], 1);
+                let h = l.resolve(&to[1], 1, None);
+                l.arm(Slot::Handler(l.handlers.len() - 1), h);
                 assert!(to[0].args.len == 0, "the normal edge of a try passes arguments");
-                l.jump(to[0].block.index(), bi);
+                let d = l.resolve(&to[0], 0, None);
+                l.emit(d, bi);
             }
         }
     }
-    for (slot, e, fixed, line) in std::mem::take(&mut l.stubs) {
-        l.line = line;
-        let pc = l.ops.len() as u32;
-        l.set(slot, pc);
-        l.moves(e, fixed);
-        l.jump(e.block.index(), usize::MAX);
+    while !l.stubs.is_empty() {
+        for (slot, d, line) in std::mem::take(&mut l.stubs) {
+            l.line = line;
+            let pc = l.ops.len() as u32;
+            l.set(slot, pc);
+            l.emit(d, usize::MAX);
+        }
     }
     for (slot, block) in std::mem::take(&mut l.fixes) {
         l.set(slot, block_pc[block]);
     }
+    thread_jumps(&mut l.ops);
+    compact(&mut l.ops, &mut l.lines, &mut l.handlers);
     Code { name: f.name.clone(), ops: l.ops, lines: l.lines, block_level: u16::try_from(info.block_level).expect("blocks nested too deep"), handlers: l.handlers, nregs: f.num_values + 1, nenv: info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, npost: info.npost, rest: info.rest, rest_or_post: info.rest || info.npost > 0, block_param: info.block_param, block_args_slow: info.npost > 0 || info.kw || info.block_param, kw: info.kw, simple: !info.rest && info.npost == 0 && !info.kw && !info.block_param && info.nrequired == f.blocks[0].params.len() as u32 - 1 && f.num_values + 1 + info.nenv >= f.blocks[0].params.len() as u32, file: info.file, pool: f.pool.clone() }
 }
 
@@ -401,21 +424,74 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// Makes `slot` lead to the target of `e`: directly, or through a stub if `e` passes arguments.
-    fn edge(&mut self, slot: Slot, e: &'a Edge, fixed: usize) {
-        if e.args.len == 0 {
-            self.fixes.push((slot, e.block.index()));
-        } else {
-            self.stubs.push((slot, e, fixed, self.line));
+    /// Where `e` leads: its target's parameters (after the first `fixed`) get its arguments.
+    fn resolve(&self, e: &Edge, fixed: usize, known: Known) -> Dest {
+        let params = &self.f.blocks[e.block.index()].params[fixed..];
+        let sub = params.iter().zip(e.args.get(&self.f.pool)).map(|(p, a)| (p.0, a.0)).collect();
+        self.follow(e.block.index(), sub, known, 0)
+    }
+
+    /// Looks through an empty block (no instructions): its `return`, its `jump`, or its
+    /// `branch`, decided if the edge into it tested the same register the same way.  `sub`
+    /// maps the block's parameters to the registers that hold them.
+    fn follow(&self, b: usize, sub: Vec<(u32, u32)>, known: Known, depth: u32) -> Dest {
+        let bd = &self.f.blocks[b];
+        let s = |v: bassan::Value| sub.iter().find(|&&(p, _)| p == v.0).map_or(v.0, |&(_, a)| a);
+        if depth < 4 && b != 0 && bd.insts.is_empty() && !self.handler[b] && self.local[b] {
+            let next = |e: &Edge| -> Vec<(u32, u32)> { e.args.get(&self.f.pool).iter().zip(&self.f.blocks[e.block.index()].params).map(|(a, p)| (p.0, s(*a))).collect() };
+            match &bd.term {
+                Term::Return(v) => return Dest::Return(s(*v)),
+                Term::Jump(e) => return self.follow(e.block.index(), next(e), known, depth + 1),
+                Term::Branch { cond, to } | Term::BranchNil { cond, to } => {
+                    let (c, nil) = (s(*cond), matches!(bd.term, Term::BranchNil { .. }));
+                    if let Some((k, knil, taken)) = known
+                        && k == c
+                        && knil == nil
+                    {
+                        let e = &to[if taken { 0 } else { 1 }];
+                        return self.follow(e.block.index(), next(e), known, depth + 1);
+                    }
+                    // A copy of the branch, so that each arm knows which way it went.
+                    if depth < 2 {
+                        let t = self.follow(to[0].block.index(), next(&to[0]), Some((c, nil, true)), depth + 1);
+                        let f = self.follow(to[1].block.index(), next(&to[1]), Some((c, nil, false)), depth + 1);
+                        return Dest::Branch(nil, c, Box::new(t), Box::new(f));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Dest::Block(b, sub.into_iter().filter(|&(p, a)| p != a && self.live[p as usize]).collect())
+    }
+
+    /// The ops that go to `d` from here, the end of block `from` (`usize::MAX` for a stub).
+    fn emit(&mut self, d: Dest, from: usize) {
+        match d {
+            Dest::Block(b, moves) => {
+                self.moves(moves);
+                self.jump(b, from);
+            }
+            Dest::Return(v) => self.push(Op::Return(v)),
+            Dest::Branch(nil, c, t, f) => {
+                let at = self.ops.len();
+                self.push(if nil { Op::BranchNil(c, 0, 0) } else { Op::Branch(c, 0, 0) });
+                self.arm(Slot::BranchTrue(at), *t);
+                self.arm(Slot::BranchFalse(at), *f);
+            }
         }
     }
 
-    /// The parallel copy of `e`'s arguments into its target's parameters (after the first `fixed`).
-    fn moves(&mut self, e: &Edge, fixed: usize) {
-        let params = &self.f.blocks[e.block.index()].params[fixed..];
-        let args = e.args.get(&self.f.pool);
+    /// Makes `slot` lead to `d`: straight to a block if nothing is copied, else through a stub.
+    fn arm(&mut self, slot: Slot, d: Dest) {
+        match d {
+            Dest::Block(b, moves) if moves.is_empty() => self.fixes.push((slot, b)),
+            d => self.stubs.push((slot, d, self.line)),
+        }
+    }
+
+    /// The parallel copy of (destination, source) pairs.
+    fn moves(&mut self, mut pending: Vec<(u32, u32)>) {
         let scratch = self.f.num_values;
-        let mut pending: Vec<(u32, u32)> = params.iter().zip(args).map(|(p, a)| (p.0, a.0)).filter(|(d, s)| d != s).collect();
         while !pending.is_empty() {
             // A move whose destination no other pending move reads can go first.
             if let Some(i) = (0..pending.len()).find(|&i| pending.iter().all(|&(_, s)| s != pending[i].0)) {
@@ -433,6 +509,122 @@ impl<'a> Lower<'a> {
             }
         }
     }
+}
+
+/// Which values are read: by an instruction or terminator, or copied into a parameter that is.
+/// The entry block's parameters and a handler's exception are the VM's to read.
+fn live_values(f: &Func<Insn>) -> Vec<bool> {
+    let mut live = vec![false; f.num_values as usize];
+    let mut mark = |v: bassan::Value| live[v.0 as usize] = true;
+    for (bi, b) in f.blocks.iter().enumerate() {
+        if bi == 0 {
+            b.params.iter().for_each(|&p| mark(p));
+        }
+        for inst in &b.insts {
+            f.inst_uses(inst, &mut mark);
+        }
+        match &b.term {
+            Term::Branch { cond: v, .. } | Term::BranchNil { cond: v, .. } | Term::Return(v) => mark(*v),
+            Term::Try { inst, to } => {
+                f.inst_uses(inst, &mut mark);
+                mark(f.blocks[to[1].block.index()].params[0]);
+            }
+            Term::Jump(_) | Term::Unreachable => {}
+        }
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for b in &f.blocks {
+            for e in b.term.edges() {
+                for (p, a) in f.blocks[e.block.index()].params.iter().zip(e.args.get(&f.pool)) {
+                    if live[p.0 as usize] && !live[a.0 as usize] {
+                        live[a.0 as usize] = true;
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    live
+}
+
+/// A jump to a `jump` goes to its target; a jump to a `return` is that `return`.
+fn thread_jumps(ops: &mut [Op]) {
+    let target = |ops: &[Op], mut t: u32| {
+        for _ in 0..8 {
+            match ops[t as usize] {
+                Op::Jump(u) if u != t => t = u,
+                _ => break,
+            }
+        }
+        t
+    };
+    for i in 0..ops.len() {
+        match ops[i] {
+            Op::Jump(t) => {
+                let t = target(ops, t);
+                ops[i] = if let Op::Return(v) = ops[t as usize] { Op::Return(v) } else { Op::Jump(t) };
+            }
+            Op::Branch(c, t, f) => ops[i] = Op::Branch(c, target(ops, t), target(ops, f)),
+            Op::BranchNil(c, t, f) => ops[i] = Op::BranchNil(c, target(ops, t), target(ops, f)),
+            _ => {}
+        }
+    }
+}
+
+/// Drops the ops that nothing reaches and the jumps to the op after them, then renumbers the pcs.
+fn compact(ops: &mut Vec<Op>, lines: &mut Vec<u32>, handlers: &mut Vec<Handler>) {
+    let n = ops.len();
+    let mut keep = vec![false; n];
+    let mut work = vec![0u32];
+    while let Some(pc) = work.pop() {
+        let pc = pc as usize;
+        if pc >= n || keep[pc] {
+            continue;
+        }
+        keep[pc] = true;
+        match ops[pc] {
+            Op::Jump(t) => work.push(t),
+            Op::Branch(_, t, f) | Op::BranchNil(_, t, f) => work.extend([t, f]),
+            Op::Return(_) | Op::Unreachable => {}
+            _ => {
+                if let Some(h) = handlers.iter().find(|h| h.pc as usize == pc) {
+                    work.push(h.target);
+                }
+                work.push(pc as u32 + 1);
+            }
+        }
+    }
+    // A jump to the next kept op falls through instead.
+    for i in (0..n).rev() {
+        if keep[i] && let Op::Jump(t) = ops[i] && (i + 1..t as usize).all(|j| !keep[j]) && t as usize > i {
+            keep[i] = false;
+        }
+    }
+    let mut new_pc = vec![0u32; n + 1];
+    let mut k = 0;
+    for i in 0..n {
+        new_pc[i] = k;
+        k += keep[i] as u32;
+    }
+    new_pc[n] = k;
+    let map = |t: u32| new_pc[t as usize];
+    let (mut o, mut l) = (Vec::with_capacity(k as usize), Vec::with_capacity(k as usize));
+    for i in (0..n).filter(|&i| keep[i]) {
+        o.push(match ops[i] {
+            Op::Jump(t) => Op::Jump(map(t)),
+            Op::Branch(c, t, f) => Op::Branch(c, map(t), map(f)),
+            Op::BranchNil(c, t, f) => Op::BranchNil(c, map(t), map(f)),
+            op => op,
+        });
+        l.push(lines[i]);
+    }
+    handlers.retain(|h| keep[h.pc as usize]);
+    for h in handlers.iter_mut() {
+        (h.pc, h.target) = (map(h.pc), map(h.target));
+    }
+    (*ops, *lines) = (o, l);
 }
 
 fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
