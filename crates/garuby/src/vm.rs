@@ -490,6 +490,8 @@ pub struct Vm<'p> {
     frame_serial: u64,
     raise_sym: Sym,
     missing_sym: Sym,
+    /// `Kernel#send`, `BasicObject#__send__` (`call_site` calls what they name itself).
+    send_syms: [Sym; 2],
     /// `method_added`, `singleton_method_added`.
     added_syms: [Sym; 2],
     /// Has a method of a name in `added_syms` been defined (not the builtin ones)?  Until then
@@ -554,6 +556,7 @@ impl<'p> Vm<'p> {
             frame_serial: 0,
             raise_sym: intern("raise"),
             missing_sym: intern("method_missing"),
+            send_syms: [intern("send"), intern("__send__")],
             added_syms: [intern("method_added"), intern("singleton_method_added")],
             added_hook: false,
             errinfo_sym: crate::compile::errinfo_sym(),
@@ -2826,6 +2829,7 @@ impl<'p> Vm<'p> {
             self.ec.regs[top] = recv;
             Args { at: top, argc: args.len(), blk, kw }
         };
+        let (m, a) = self.through_send(m, a);
         if let Method::Func(id, owner, mid, cref) = m {
             let r = self.enter_func(id, owner, mid, cref, a, dst as u32, if pushed { PUSHED } else { 0 });
             if r.is_err() && pushed {
@@ -2838,6 +2842,29 @@ impl<'p> Vm<'p> {
         let v = if pushed { self.after_block_call(v, blk) } else { v };
         self.ec.regs[dst] = v?;
         Ok(false)
+    }
+
+    /// A call of the builtin `send` / `__send__` with a Symbol naming a method: that method, its
+    /// arguments shifted down over the name (as CRuby's vm_call_opt_send, no frame of `send`).
+    /// Else (no method: `method_missing`; a String; keywords) the builtin does it.
+    #[inline(always)]
+    fn through_send(&mut self, m: Method, a: Args) -> (Method, Args) {
+        if let Method::Builtin(_, _, owner, mid) = m
+            && ((owner == ClassId::KERNEL && mid == self.send_syms[0]) || (owner == ClassId::BASIC_OBJECT && mid == self.send_syms[1]))
+            && a.argc > 0
+            && !a.kw
+        {
+            return self.through_send_slow(m, a);
+        }
+        (m, a)
+    }
+
+    #[inline(never)]
+    fn through_send_slow(&mut self, m: Method, a: Args) -> (Method, Args) {
+        let Kind::Symbol(name) = self.ec.regs[a.at + 1].kind() else { return (m, a) };
+        let Some(target) = self.lookup(self.class_of(self.ec.regs[a.at]), name) else { return (m, a) };
+        self.ec.regs.copy_within(a.at + 2..a.top(), a.at + 1);
+        (target, Args { argc: a.argc - 1, ..a })
     }
 
     /// After a call that was given the block `blk` it pushed: drops the block; `break` in it is
@@ -3302,6 +3329,23 @@ impl<'p> Vm<'p> {
         let s = self.sites[site as usize];
         let c = &self.caches[site as usize];
         let m = if c.serial == self.serial && c.class == class { c.method } else { self.send_miss(class, site, base) };
+        // `attr_reader` / `attr_writer` called plainly: `invoke`'s, without `call_site`'s setup.
+        if matches!(s.block, SiteBlock::None) && !s.splat && !s.kw {
+            match (m, s.args.len) {
+                (Method::AttrReader(name), 0) => {
+                    self.ec.regs[base + d as usize] = self.get_ivar(r, name);
+                    return Ok(false);
+                }
+                (Method::AttrWriter(name), 1) => {
+                    let at = base + s.args.get(&code.pool)[0].index();
+                    self.set_ivar(r, name, self.ec.regs[at])?;
+                    // Read again: the register is the root if setting it collected.
+                    self.ec.regs[base + d as usize] = self.ec.regs[at];
+                    return Ok(false);
+                }
+                _ => {}
+            }
+        }
         self.call_site(m, r, s.args.get(&code.pool), s.block, NO_BLOCK, base, top, base + d as usize, s.splat, s.kw)
     }
 
@@ -3692,6 +3736,17 @@ impl<'p> Vm<'p> {
             let x = self.ec.regs[base + arg.unwrap() as usize];
             self.with_array(r, |v| v.push(x));
             self.ec.regs[base + d as usize] = r;
+            return Ok(false);
+        }
+        // `Integer#[]` with a Fixnum index (the builtin's result); Optcarrot ~7M a run.
+        if let Op::OptAref(..) = op
+            && r.is_fixnum()
+            && self.redefined[BinaryOp::Aref as usize] & INTEGER_FLAG == 0
+            && let i = self.ec.regs[base + arg.unwrap() as usize]
+            && i.is_fixnum()
+        {
+            let (n, i) = (r.as_fixnum(), i.as_fixnum());
+            self.ec.regs[base + d as usize] = Value::fixnum(if i < 0 { 0 } else { (n >> i.min(63)) & 1 }).unwrap();
             return Ok(false);
         }
         let not_flag =if matches!(op, Op::OptNot(..)) { bop_flag(self.class_of(r)) } else { 0 };
