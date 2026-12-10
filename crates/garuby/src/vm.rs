@@ -1761,6 +1761,8 @@ impl<'p> Vm<'p> {
                 let simple = callee.simple && callee.nparams as usize == s.args.len as usize && matches!(s.block, SiteBlock::None) && !s.splat && !s.kw;
                 if simple { u16::try_from(callee.nregs + callee.nenv).unwrap_or(0) } else { 0 }
             }
+            // A builtin called plainly (not `send`): `send_op_other` calls it itself.
+            Method::Builtin(..) => (matches!(s.block, SiteBlock::None) && !s.splat && !s.kw && !self.is_send(m)) as u16,
             _ => 0,
         };
         let (fast, nargs) = match u16::try_from(s.args.len) {
@@ -3551,8 +3553,9 @@ impl<'p> Vm<'p> {
     }
 
     /// `send_op` of a heap object past its fast call: an `attr_reader` whose instance variable
-    /// is cached for the object's shape is read here; the others go to `send_slow`.  Not in
-    /// `send_op`: there it cost fib +2.0 % (the fast call's registers).
+    /// is cached for the object's shape is read here, a builtin called plainly (`Cache::fast`)
+    /// is called here; the others go to `send_slow`.  Not in `send_op`: there it cost fib
+    /// +2.0 % (the fast call's registers).
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn send_op_other(&mut self, code: &Code, base: usize, top: usize, pc: usize, d: u32, r: Value, class: ClassId, site: u32) -> Result<bool> {
@@ -3568,6 +3571,22 @@ impl<'p> Vm<'p> {
         }
         if let Some(f) = self.ec.frames.last_mut() {
             f.pc = pc as u32;
+        }
+        if let m @ Method::Builtin(..) = c.method
+            && c.fast != 0
+            && c.serial == self.serial
+            && c.class == class
+        {
+            // As `call_site`: the receiver and the arguments at `top`, the builtin's `Args`.
+            let args = &code.pool[c.args as usize..][..c.nargs as usize];
+            self.reserve(top + 1 + args.len());
+            for (i, a) in args.iter().enumerate() {
+                self.ec.regs[top + 1 + i] = self.ec.regs[base + a.index()];
+            }
+            self.ec.regs[top] = r;
+            let v = self.invoke(m, Args { at: top, argc: args.len(), blk: NO_BLOCK, kw: false })?;
+            self.ec.regs[base + d as usize] = v;
+            return Ok(false);
         }
         self.send_slow(code, base, top, d, r, class, site)
     }
