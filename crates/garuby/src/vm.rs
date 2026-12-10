@@ -3069,8 +3069,17 @@ impl<'p> Vm<'p> {
                 return false;
             }
             let Body::Array(v) = &self.heap.get(arr).body else { return false };
-            let Some(x) = argv.get_mut(..v.len()) else { return false };
-            x.copy_from_slice(v);
+            // Up to 4 (Optcarrot's `send(*DISPATCH[op])`) by fixed stores, not `memcpy`.
+            match **v {
+                [a] => argv[0] = a,
+                [a, b] => argv[..2].copy_from_slice(&[a, b]),
+                [a, b, c] => argv[..3].copy_from_slice(&[a, b, c]),
+                [a, b, c, d] => argv[..4].copy_from_slice(&[a, b, c, d]),
+                _ => {
+                    let Some(x) = argv.get_mut(..v.len()) else { return false };
+                    x.copy_from_slice(v);
+                }
+            }
             v.len()
         } else {
             let Some(x) = argv.get_mut(..args.len()) else { return false };
