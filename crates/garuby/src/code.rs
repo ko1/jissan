@@ -554,6 +554,7 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> (Code, Vec<
     }
     thread_jumps(&mut l.ops);
     compact(&mut l.ops, &mut l.lines, &mut l.handlers);
+    copy_tails(&mut l.ops, &mut l.lines, &mut l.handlers);
     fuse_branches(&mut l.ops);
     let nregs = a.n + 1;
     let pool = f.pool.iter().map(|v| bassan::Value(l.reg[v.index()])).collect();
@@ -1109,6 +1110,61 @@ fn thread_jumps(ops: &mut [Op]) {
             _ => {}
         }
     }
+}
+
+/// A jump to a short tail (up to two `lit` / `move` / `get_instance_variable`, then a branch,
+/// `return` or jump) becomes a copy of that tail: one dispatch fewer.  (Optcarrot's
+/// `render_pixel`, `@sp_active && ...` after the `?:`: 10.7M jumps a run.)  None of these ops
+/// raises, so no handler covers a copy.
+fn copy_tails(ops: &mut Vec<Op>, lines: &mut Vec<u32>, handlers: &mut [Handler]) {
+    let tail = |t: usize| -> Option<usize> {
+        for k in 0..3 {
+            match ops.get(t + k)? {
+                Op::Branch(..) | Op::BranchNil(..) | Op::Return(_) | Op::Jump(_) => return Some(k + 1),
+                Op::Lit(..) | Op::Move(..) | Op::GetInstanceVariable(..) => {}
+                _ => return None,
+            }
+        }
+        None
+    };
+    let copies: Vec<Option<(usize, usize)>> = ops
+        .iter()
+        .enumerate()
+        .map(|(i, op)| match *op {
+            Op::Jump(t) if t as usize != i => tail(t as usize).map(|len| (t as usize, len)),
+            _ => None,
+        })
+        .collect();
+    if copies.iter().all(Option::is_none) {
+        return;
+    }
+    let n = ops.len();
+    let mut new_pc = vec![0u32; n + 1];
+    let mut k = 0;
+    for i in 0..n {
+        new_pc[i] = k;
+        k += copies[i].map_or(1, |(_, len)| len) as u32;
+    }
+    new_pc[n] = k;
+    let map = |t: u32| new_pc[t as usize];
+    let fix = |op: Op| match op {
+        Op::Jump(t) => Op::Jump(map(t)),
+        Op::Branch(c, t, f) => Op::Branch(c, map(t), map(f)),
+        Op::BranchNil(c, t, f) => Op::BranchNil(c, map(t), map(f)),
+        op => op,
+    };
+    let (mut o, mut l) = (Vec::with_capacity(k as usize), Vec::with_capacity(k as usize));
+    for (i, c) in copies.iter().enumerate() {
+        let (from, len) = c.unwrap_or((i, 1));
+        for j in from..from + len {
+            o.push(fix(ops[j]));
+            l.push(lines[j]);
+        }
+    }
+    for h in handlers.iter_mut() {
+        (h.pc, h.target) = (map(h.pc), map(h.target));
+    }
+    (*ops, *lines) = (o, l);
 }
 
 /// Drops the ops that nothing reaches and the jumps to the op after them, then renumbers the pcs.
