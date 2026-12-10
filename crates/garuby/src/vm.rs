@@ -3115,6 +3115,19 @@ impl<'p> Vm<'p> {
                         }
                     }
                 }
+                Op::GetInstanceVariableBranch(d, _, ic) => {
+                    let (s, c) = (reg!(0), self.ivcs[ic as usize]);
+                    if s.is_object() {
+                        let o = self.heap.get(s);
+                        if o.shape == c.shape {
+                            let x = o.ivars.get(c.index as usize).copied().unwrap_or(Value::NIL);
+                            reg!(d) = x;
+                            let Op::Branch(_, t, f) = ops[pc] else { unreachable!("no branch after a fused op") };
+                            pc = if x.truthy() { t } else { f } as usize;
+                            continue;
+                        }
+                    }
+                }
                 Op::SetInstanceVariable(_, v, ic) => {
                     let (s, x, c) = (reg!(0), reg!(v), self.ivcs[ic as usize]);
                     if s.is_object() && c.shape == c.next {
@@ -3530,7 +3543,7 @@ impl<'p> Vm<'p> {
                 (d, self.alloc(Object::new(ClassId::RANGE, Body::Range(b, e, matches!(op, Op::NewRangeExclusive(..))))))
             }
             // `run` did the cache hits but the set that adds a slot.
-            Op::GetInstanceVariable(d, name, ic) => (d, self.get_ivar_miss(reg!(0), name, ic)),
+            Op::GetInstanceVariable(d, name, ic) | Op::GetInstanceVariableBranch(d, name, ic) => (d, self.get_ivar_miss(reg!(0), name, ic)),
             Op::SetInstanceVariable(name, v, ic) => {
                 let (s, x, c) = (reg!(0), reg!(v), self.ivcs[ic as usize]);
                 if s.is_object() && self.heap.get(s).shape == c.shape {

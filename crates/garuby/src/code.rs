@@ -134,6 +134,8 @@ pub enum Op {
     Intern(u32, u32),
     /// (destination, name, index into `Vm::ivcs`)
     GetInstanceVariable(u32, Sym, u32),
+    /// `GetInstanceVariable` followed by a `Branch` on its value (`fuse_branches`).
+    GetInstanceVariableBranch(u32, Sym, u32),
     /// (name, value, index into `Vm::ivcs`)
     SetInstanceVariable(Sym, u32, u32),
     GetClassVariable(u32, Sym),
@@ -322,6 +324,7 @@ impl Op {
             Op::OptGeImmBranch(d, a, i, s) => Op::OptGeImm(d, a, i, s),
             Op::OptEqImmBranch(d, a, i, s) => Op::OptEqImm(d, a, i, s),
             Op::OptNeqImmBranch(d, a, i, s) => Op::OptNeqImm(d, a, i, s),
+            Op::GetInstanceVariableBranch(d, n, c) => Op::GetInstanceVariable(d, n, c),
             op => op,
         }
     }
@@ -341,18 +344,20 @@ impl Op {
             Op::OptGeImm(d, a, i, s) => Op::OptGeImmBranch(d, a, i, s),
             Op::OptEqImm(d, a, i, s) => Op::OptEqImmBranch(d, a, i, s),
             Op::OptNeqImm(d, a, i, s) => Op::OptNeqImmBranch(d, a, i, s),
+            Op::GetInstanceVariable(d, n, c) => Op::GetInstanceVariableBranch(d, n, c),
             _ => return None,
         })
     }
 }
 
-/// A comparison whose next op branches on its value becomes the fused op (the `Branch` stays,
+/// A comparison or an instance variable read whose next op branches on its value becomes the fused op (the `Branch` stays,
 /// for the slow path and for jumps to it).
 fn fuse_branches(ops: &mut [Op]) {
     for i in 0..ops.len().saturating_sub(1) {
         let d = match ops[i] {
             Op::OptLt(d, ..) | Op::OptLe(d, ..) | Op::OptGt(d, ..) | Op::OptGe(d, ..) | Op::OptEq(d, ..) | Op::OptNeq(d, ..) => d,
             Op::OptLtImm(d, ..) | Op::OptLeImm(d, ..) | Op::OptGtImm(d, ..) | Op::OptGeImm(d, ..) | Op::OptEqImm(d, ..) | Op::OptNeqImm(d, ..) => d,
+            Op::GetInstanceVariable(d, ..) => d,
             _ => continue,
         };
         if let Op::Branch(c, ..) = ops[i + 1] && c == d && let Some(f) = ops[i].fused() {
@@ -958,6 +963,7 @@ impl fmt::Display for Code {
                 Op::ToS(d, v) => write!(f, "v{d} = to_s v{v}")?,
                 Op::Intern(d, v) => write!(f, "v{d} = intern v{v}")?,
                 Op::GetInstanceVariable(d, name, _) => write!(f, "v{d} = get_instance_variable :{}", name.name())?,
+                Op::GetInstanceVariableBranch(d, name, _) => write!(f, "v{d} = get_instance_variable_branch :{}", name.name())?,
                 Op::SetInstanceVariable(name, v, _) => write!(f, "set_instance_variable :{}, v{v}", name.name())?,
                 Op::GetClassVariable(d, name) => write!(f, "v{d} = get_class_variable :{}", name.name())?,
                 Op::SetClassVariable(name, v) => write!(f, "set_class_variable :{}, v{v}", name.name())?,

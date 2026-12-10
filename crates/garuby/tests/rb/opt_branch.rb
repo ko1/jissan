@@ -44,3 +44,11 @@ class Integer
   alias == old_eq
 end
 p b(3, 8), loop_to(3)
+class Iv
+  def initialize(a, b = nil) = (b ? (@b = b; @a = a) : @a = a)
+  def t = @a ? :t : :f
+  def u = (@c ? 1 : 2)
+end
+p [Iv.new(1).t, Iv.new(nil).t, Iv.new(false, 1).t, Iv.new(1, 2).t, Iv.new(1).u]
+module Kernel; def mt = @zz ? :t : :f; end
+p [1.mt, :s.mt, "s".mt]
