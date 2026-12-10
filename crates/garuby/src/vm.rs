@@ -3099,12 +3099,18 @@ impl<'p> Vm<'p> {
                 Op::OptNeqImmBranch(d, a, i, _) => cmp_branch!(Neq, d, reg!(a), Value::from_i32(i), x.is_fixnum(), |x, y| x != y),
                 Op::OptAref(d, a, b, _) => {
                     let (x, i) = (reg!(a), reg!(b));
-                    if i.is_fixnum() && x.is_object() && self.redefined[BinaryOp::Aref as usize] & ARRAY_FLAG == 0 {
-                        let o = self.heap.get(x);
-                        if o.class == ClassId::ARRAY && let Body::Array(v) = &o.body {
-                            let i = i.as_fixnum();
-                            let i = if i < 0 { i.wrapping_add(v.len() as i64) } else { i };
-                            reg!(d) = v.get(i as usize).copied().unwrap_or(Value::NIL);
+                    if i.is_fixnum() {
+                        let redefined = self.redefined[BinaryOp::Aref as usize];
+                        if x.is_object() {
+                            let o = self.heap.get(x);
+                            if redefined & ARRAY_FLAG == 0 && o.class == ClassId::ARRAY && let Body::Array(v) = &o.body {
+                                let i = i.as_fixnum();
+                                let i = if i < 0 { i.wrapping_add(v.len() as i64) } else { i };
+                                reg!(d) = v.get(i as usize).copied().unwrap_or(Value::NIL);
+                                continue;
+                            }
+                        } else if x.is_fixnum() && redefined & INTEGER_FLAG == 0 {
+                            reg!(d) = x.fix_aref(i);
                             continue;
                         }
                     }
@@ -3384,7 +3390,7 @@ impl<'p> Vm<'p> {
     fn opt_op(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
         match code.ops[pc - 1] {
             Op::OptLtlt(..) => self.opt_ltlt(code, base, top, pc),
-            Op::OptAref(..) => self.opt_aref(code, base, top, pc),
+            Op::OptAref(..) => self.opt_plain(code, base, top, pc),
             Op::OptAset(..) => self.opt_aset(code, base, top, pc),
             _ => self.other_op(code, base, top, pc),
         }
@@ -3409,8 +3415,7 @@ impl<'p> Vm<'p> {
                 return Ok(false);
             }
         }
-        self.set_pc(pc);
-        self.opt_send(code.ops[pc - 1], base, top)
+        self.opt_plain(code, base, top, pc)
     }
 
     /// `opt_op` but for the opt ops with a fallback of their own.
@@ -3433,7 +3438,7 @@ impl<'p> Vm<'p> {
             Op::OptLtImmBranch(..) | Op::OptLeImmBranch(..) | Op::OptGtImmBranch(..) | Op::OptGeImmBranch(..) | Op::OptEqImmBranch(..) | Op::OptNeqImmBranch(..) => return self.opt_send(op.unfused(), base, top),
             Op::OptPlus(..) | Op::OptMinus(..) | Op::OptMult(..) | Op::OptDiv(..) | Op::OptMod(..) | Op::OptLt(..) | Op::OptLe(..) | Op::OptGt(..) | Op::OptGe(..) | Op::OptEq(..) | Op::OptNeq(..) | Op::OptAnd(..) | Op::OptOr(..) => return self.opt_send(op, base, top),
             // `slow_op` sends the first three to their fallbacks itself.
-            Op::OptAref(..) => return self.opt_aref(code, base, top, pc),
+            Op::OptAref(..) => return self.opt_plain(code, base, top, pc),
             Op::OptLtlt(..) => return self.opt_ltlt(code, base, top, pc),
             Op::OptAset(..) => return self.opt_aset(code, base, top, pc),
             Op::OptNot(d, a, site) => return self.opt_not(d, a, site, base, top),
@@ -3749,7 +3754,7 @@ impl<'p> Vm<'p> {
 
     /// An `opt_*` op whose fast path did not apply: its send, as `Op::Send`'s, the receiver and
     /// the argument (if any) in its registers.  No type cases here (user 2026-12-10): an op's
-    /// own cases are in its own fallback (`opt_ltlt`, `opt_aref`, `opt_aset`, `opt_not`,
+    /// own cases are in its own fallback (`opt_ltlt`, `opt_aset`, `opt_not`,
     /// `opt_block_given`), which ends here or in `call_site`.  Given the op whole: `slow_op`
     /// keeps its registers for `Op::Send`.
     #[inline(never)]
@@ -3772,19 +3777,12 @@ impl<'p> Vm<'p> {
         self.call_site(m, r, &args[..arg.is_some() as usize], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false)
     }
 
-    /// `opt_aref` on a Fixnum with a Fixnum index (`Integer#[]`'s result; Optcarrot ~7M a run);
-    /// the others go to `opt_send`.
+    /// The send of `code.ops[pc - 1]`, an opt op whose own cases did not apply (`opt_aref`'s
+    /// Integer and Array cases are in `run`).
     #[inline(never)]
-    fn opt_aref(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
-        let op = code.ops[pc - 1];
-        let Op::OptAref(d, a, b, _) = op else { unreachable!("not opt_aref") };
-        let (r, i) = (self.ec.regs[base + a as usize], self.ec.regs[base + b as usize]);
-        if r.both_fixnum(i) && self.redefined[BinaryOp::Aref as usize] & INTEGER_FLAG == 0 {
-            self.ec.regs[base + d as usize] = r.fix_aref(i);
-            return Ok(false);
-        }
+    fn opt_plain(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
         self.set_pc(pc);
-        self.opt_send(op, base, top)
+        self.opt_send(code.ops[pc - 1], base, top)
     }
 
     /// `opt_aset` on an Array with a Fixnum index inside it; the others are its send (into the
