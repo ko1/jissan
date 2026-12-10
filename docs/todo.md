@@ -288,6 +288,11 @@
   - [ ] `[P3][S]` opt-1 の残り: `opt_aset` の速い経路を `run_body` に置くと 1 回 87 命令（いまは `opt_send` で 190、CRuby 177）だが、loop +3 %・fib +4 % だった（`run_body` のレジスタが足りず、dispatch の表の `lea` が毎回出る）。`opt_ltlt` も同じ理由で `opt_send`。Integer#[] は send のまま。`freeze` が入ったら `opt_aset` / `opt_ltlt` の速い経路に凍結の検査が要る（いまの Array#[]= / << の builtin も見ていない）
   - [ ] `[P1][L]` Ruby のメソッド呼び出しを軽くする（ocprof-1: 1 呼び出し garuby 423・CRuby 199 命令。`send` は `slow_op` を通る）。todo「fib / tak が 11-26 の版より遅い」と同じ所
   - [ ] `[P2][M]` 1〜3 が CRuby 並みになっても約 590M 命令 / フレームで CRuby（313.6M）の約 1.9 倍（ocprof-1 の推定）。命令の数を減らす（`Lit` 18 %・`Move` 12 %: 即値の operand など）か 1 命令を軽くする（単純な命令 1 つ約 26 命令）
+  - [ ] `[P1][M]` （ops-study 2026-12-10、`~/ruby/src/trials/2026-12-10-garuby-op-count-study/`）efb8b97 で 490.2M 命令 / フレーム（CRuby 313.6M の 1.56 倍、開発機 1 回）。命令の数はホットな 20 メソッドで YARV の約 1.26 倍、1 命令あたりの機械語が garuby 約 64・YARV 約 45〜48 で、差の主は 1 命令の重さ。下の案（見積もりは ops-study の推定、どれも unsafe なし）を中核 1 本の枠で順に:
+  - [ ] `[P1][S]` 案 3: `run_body` の match を網羅にして `_ =>` の tag の範囲検査を消す（約 15M / フレーム、未試行）
+  - [ ] `[P1][M]` 案 6・2（コンパイラ）: 死んだ `lit nil` を消す（各メソッドの頭 5.7 % ほか、約 9〜12M）、phi の copy をまとめる・jump の先の jump / return をたどる・使わない `if` の値に phi を作らない（約 20〜27M）
+  - [ ] `[P1][L]` 案 1: レジスタの窓を境界検査なしで持つ（u8 のレジスタと `&mut [Value; 256]` を `reload!` で取り直す。小さい段は regs の slice を局所に持つ、約 12M）。約 40M
+  - [ ] `[P2][M]` 案 4・8・5: opt 命令の整数即値（`opt_plus v, v, 1`、約 12M）、比較と分岐の融合（約 7M）、ivar の読みと分岐の融合（約 11M）。案 7: ivar の cache を命令の中に（約 8M）
   - [ ] `[P2][M]` **while が ivar-1 で sp4 の時間 +13 %**（bench-iv1 2026-12-09: c8471b4 0.437 s〔0.435–0.457〕→ 54e772b 0.494 s〔0.494–0.522〕、n = 5、範囲は重ならない）。命令数は ±0.00 %（ivar-1 の報告）なので、`run_body` に ivar の腕を足したことによる配置かレジスタの割り当ての変化と推定（未確認）。perf で cycles と命令あたりの差を見る。fib / tak / gcd は変わらない（範囲が重なる）
   - [ ] `[P3][S]` STRESS の `t/hand/const_owner_weak_1120.rb` が timeout の境目（ivar-1 の全体の STRESS で 1 回だけ timeout。単独では基準 c8471b4 45.4 s・ivar-1 43.9 s で出力は同じ、開発機が混んでいた）。速くするか known-hangs-stress.list に入れるかを決める
   - [ ] `[P3][S]` ivar-1 の残り（docs/ivar.md 2「Not done」）: クラスの ivar（`Kind::Class`）は線形探索のまま・cache は毎回外れる（Optcarrot の profile で `try_get_ivar` 0.36 %、呼び手は未確認）。`freeze` が入ったら set の hit に凍結の検査（CRuby の frozen shape）が要る。名前を作り続けるプログラムで shape の表が際限なく伸びる（CRuby の too complex に当たるものが無い）。
