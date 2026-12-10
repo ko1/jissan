@@ -337,8 +337,14 @@ struct Cache {
     method: Method,
     /// Not 0: `send_op` pushes the frame itself (a `Code::simple` method, called with as many
     /// plain arguments), and this is the callee's frame size (registers and environment).
-    fast: u32,
+    fast: u16,
+    /// The site's arguments in the pool (`SendSite::args`), so that the fast call does not
+    /// read the site (`Cache` 40 -> 48 bytes; a call -10 instructions).
+    nargs: u16,
+    args: u32,
 }
+
+const _: () = assert!(size_of::<Cache>() == 48);
 
 pub struct Class {
     pub name: String,
@@ -660,7 +666,7 @@ impl<'p> Vm<'p> {
         self.strings.extend(u.strings.iter().map(|s| &s[..]));
         self.sigs.extend(u.sigs.iter().map(|(&k, v)| (k, v.clone())));
         self.files.push(u.path.clone());
-        let empty = Cache { serial: 0, class: ClassId::OBJECT, method: Method::AttrReader(Sym(0)), fast: 0 };
+        let empty = Cache { serial: 0, class: ClassId::OBJECT, method: Method::AttrReader(Sym(0)), fast: 0, nargs: 0, args: 0 };
         self.caches.resize(self.sites.len(), empty);
         assert!(u.first_ivc as usize == self.ivcs.len(), "a unit out of order");
         self.ivcs.resize(self.ivcs.len() + u.nivcs as usize, IvarCache { shape: crate::shape::NO_SHAPE, index: 0, next: crate::shape::NO_SHAPE });
@@ -1720,11 +1726,15 @@ impl<'p> Vm<'p> {
             Method::Func(id, ..) => {
                 let callee = &self.codes[id.0 as usize];
                 let simple = callee.simple && callee.nparams as usize == s.args.len as usize && matches!(s.block, SiteBlock::None) && !s.splat && !s.kw;
-                if simple { callee.nregs + callee.nenv } else { 0 }
+                if simple { u16::try_from(callee.nregs + callee.nenv).unwrap_or(0) } else { 0 }
             }
             _ => 0,
         };
-        self.caches[site as usize] = Cache { serial: self.serial, class, method: m, fast };
+        let (fast, nargs) = match u16::try_from(s.args.len) {
+            Ok(n) => (fast, n),
+            Err(_) => (0, 0),
+        };
+        self.caches[site as usize] = Cache { serial: self.serial, class, method: m, fast, nargs, args: s.args.start };
         m
     }
 
@@ -3334,10 +3344,60 @@ impl<'p> Vm<'p> {
 
     /// `Op::Send` (`code.ops[pc - 1]`), from `run`.  A call that hits its cache, of a method that
     /// takes only required parameters (`Code::simple`), with as many plain arguments and no
-    /// block, pushes the frame here (as `enter_func`); the others go to `send_slow`.  Not in
-    /// `slow_op`: its prologue and dispatch cost a call about 40 instructions.
+    /// block, pushes the frame here (as `enter_func`) when the frame has at most SMALL_FRAME
+    /// registers and fits in `regs` and `frames` as they are (no call to grow them); such a call
+    /// that does not fit goes to `send_op_full`, the others to `send_slow`.  Not in `slow_op`:
+    /// its prologue and dispatch cost a call about 40 instructions.
     #[inline(never)]
     fn send_op(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
+        let Op::Send(d, recv, site) = code.ops[pc - 1] else { unreachable!("not a send") };
+        let r = self.ec.regs[base + recv as usize];
+        // Not a heap object (`class_of`, a call): `send_op_full`.
+        if !r.is_object() {
+            return self.send_op_full(code, base, top, pc);
+        }
+        let class = self.heap.get(r).class;
+        let c = &self.caches[site as usize];
+        // `fast` was decided when the cache was filled (`send_miss`).
+        if c.serial == self.serial && c.class == class && c.fast != 0 && let Method::Func(id, owner, mid, cref) = c.method {
+            let frame = c.fast as usize;
+            let ec = &mut self.ec;
+            if frame <= SMALL_FRAME
+                && ec.frames.len() < MAX_FRAMES
+                && let Some((caller, rest)) = ec.regs.split_at_mut_checked(top)
+                && let Some(callee) = rest.first_chunk_mut::<SMALL_FRAME>()
+            {
+                let args = &code.pool[c.args as usize..][..c.nargs as usize];
+                // The registers past the arguments start nil (no root left by an earlier frame):
+                // SMALL_FRAME of them in fixed stores, past the frame is unused.
+                callee[0] = r;
+                callee[1..].fill(Value::NIL);
+                // At most frame - 1 arguments: the zip does not stop early.
+                let caller = &caller[base..];
+                for (x, a) in callee[1..].iter_mut().zip(args) {
+                    *x = caller[a.index()];
+                }
+                // For the backtrace of what it calls, and the call's return.
+                if let Some(f) = ec.frames.last_mut() {
+                    f.pc = pc as u32;
+                }
+                self.frame_serial += 1;
+                ec.frames.push(Frame { func: id, base: top as u32, pc: 0, dst: (base + d as usize) as u32, blk: NO_BLOCK, own: NO_BLOCK, cref, flags: IS_HOME, method: (owner, mid), home: self.frame_serial });
+                return Ok(true);
+            }
+            return self.send_op_full(code, base, top, pc);
+        }
+        if let Some(f) = self.ec.frames.last_mut() {
+            f.pc = pc as u32;
+        }
+        self.send_slow(code, base, top, d, r, class, site)
+    }
+
+    /// `send_op` for a receiver that is not a heap object, and for a call of the fast kind that
+    /// does not fit as they are: a frame of over SMALL_FRAME registers, `regs` or `frames` to
+    /// grow, too deep.
+    #[inline(never)]
+    fn send_op_full(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
         let Op::Send(d, recv, site) = code.ops[pc - 1] else { unreachable!("not a send") };
         // For the backtrace of what it calls, and the call's return.
         if let Some(f) = self.ec.frames.last_mut() {
