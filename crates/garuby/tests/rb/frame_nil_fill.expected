@@ -34,3 +34,15 @@
 14
 [:x, nil]
 [:z, nil]
+[1, 2, nil, nil, nil]
+[1, 2, nil, nil, nil, nil, nil, nil, nil, nil]
+[[3, nil, nil], [4, nil, nil]]
+14
+[1, 2, 0, 0, 0]
+[1, 2, 0, 0, 0, 0, 0, 0, 0, 0]
+[[3, nil, nil], [4, nil, nil]]
+14
+[1, 2, nil, nil, nil]
+[1, 2, nil, nil, nil, nil, nil, nil, nil, nil]
+[[3, 0, 0], [4, 0, 0]]
+14

@@ -2641,7 +2641,11 @@ impl<'p> Vm<'p> {
         let Some(callee) = self.ec.regs.get_mut(top..).and_then(|r| r.first_chunk_mut::<SMALL_FRAME>()) else { return false };
         // As `send_op`: SMALL_FRAME nils in fixed stores, past the frame is unused.
         callee[0] = br.self_v;
-        callee[1..].fill(Value::NIL);
+        if code.frame <= 8 {
+            callee[1..8].fill(Value::NIL);
+        } else {
+            callee[1..].fill(Value::NIL);
+        }
         // The usual counts by fixed stores: `copy_from_slice` (and a loop, which LLVM turns into
         // one) called `index_mut` and `memcpy`, about 55 instructions a call.
         match (n, args) {
@@ -2668,11 +2672,26 @@ impl<'p> Vm<'p> {
             // For the backtrace of what it calls, and the call's return.
             f.pc = pc as u32;
             let h = f.blk;
-            let mut argv = [Value::NIL; SMALL_FRAME - 1];
-            for (x, a) in argv.iter_mut().zip(args) {
-                *x = self.ec.regs[base + a.index()];
-            }
-            if self.enter_block_fast(h, &argv[..args.len()], top, (base + d as usize) as u32, 0) {
+            let dst = (base + d as usize) as u32;
+            // One or two arguments (the usual) staged in two, not SMALL_FRAME - 1, values.
+            let pushed = if let Some(two) = args.first_chunk::<2>() {
+                if args.len() == 2 {
+                    let argv = [self.ec.regs[base + two[0].index()], self.ec.regs[base + two[1].index()]];
+                    self.enter_block_fast(h, &argv, top, dst, 0)
+                } else {
+                    let mut argv = [Value::NIL; SMALL_FRAME - 1];
+                    for (x, a) in argv.iter_mut().zip(args) {
+                        *x = self.ec.regs[base + a.index()];
+                    }
+                    self.enter_block_fast(h, &argv[..args.len()], top, dst, 0)
+                }
+            } else if let Some(a) = args.first() {
+                let argv = [self.ec.regs[base + a.index()]];
+                self.enter_block_fast(h, &argv, top, dst, 0)
+            } else {
+                self.enter_block_fast(h, &[], top, dst, 0)
+            };
+            if pushed {
                 return Ok(true);
             }
         }

@@ -42,3 +42,11 @@ end
   p dirty(*(1..14).to_a)
   p one(t == 1, :x), one(false, :z)
 end
+# The same for a block's frame (enter_block_fast: yield and builtin block calls).
+def y2(a, b) = yield(a, b)
+3.times do |t|
+  p y2(1, 2) { |x, y| a = b = c = 0 if t == 1; [x, y, a, b, c] }
+  p y2(1, 2) { |x, y| a = b = c = d = e = f = g = h = 0 if t == 1; [x, y, a, b, c, d, e, f, g, h] }
+  p [3, 4].map { |x| a = b = c = d = e = f = g = h = 0 if t == 2; [x, a, h] }
+  p dirty(*(1..14).to_a)
+end
