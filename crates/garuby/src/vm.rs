@@ -2061,11 +2061,17 @@ impl<'p> Vm<'p> {
 
     /// `get_instance_variable` past its inline cache: the value, and the cache filled for `obj`.
     #[inline(never)]
-    fn get_ivar_miss(&mut self, obj: Value, name: Sym, ic: u32) -> Value {
+    fn get_ivar_miss(&mut self, code: &Code, pc: usize, obj: Value) -> Value {
+        let name = code.ivar_name(pc - 1);
         if let Kind::Object(_) = obj.kind() {
             let shape = self.heap.get(obj).shape;
             let index = self.shapes.index(shape, name).unwrap_or(u32::MAX);
-            self.ivcs[ic as usize] = IvarCache { shape, index, next: shape };
+            let at = code.ops.get(pc - 1).expect("the op");
+            at.set(match at.get() {
+                Op::GetInstanceVariable(d, ..) => Op::GetInstanceVariable(d, shape, index),
+                Op::GetInstanceVariableBranch(d, ..) => Op::GetInstanceVariableBranch(d, shape, index),
+                op => unreachable!("not get_instance_variable: {op:?}"),
+            });
         }
         self.get_ivar(obj, name)
     }
@@ -2997,7 +3003,7 @@ impl<'p> Vm<'p> {
     #[inline]
     fn run_body(&mut self) -> Result {
         // The frame's top is `self.ec.sp`, not a local: one fewer value to keep in a register.
-        let (mut code, mut base, mut pc, mut ops): (CodeRef<'p>, usize, usize, &[Op]);
+        let (mut code, mut base, mut pc, mut ops): (CodeRef<'p>, usize, usize, &[std::cell::Cell<Op>]);
         // The frame's registers, so that an access does not reload `regs`' pointer and length.
         // Taken again after anything that may grow `regs` or move what is in it (GC): every
         // call out of this loop is followed by `reload!` or `window!`.
@@ -3051,7 +3057,7 @@ impl<'p> Vm<'p> {
                 if $fix && self.redefined[BinaryOp::$op as usize] & INTEGER_FLAG == 0 {
                     let c = $cmp;
                     reg!($d) = Value::bool(c);
-                    let Op::Branch(_, t, f) = ops[pc] else { unreachable!("no branch after a fused op") };
+                    let Op::Branch(_, t, f) = ops[pc].get() else { unreachable!("no branch after a fused op") };
                     pc = if c { t } else { f } as usize;
                     continue;
                 }
@@ -3073,7 +3079,7 @@ impl<'p> Vm<'p> {
         // The ops that run often and cannot raise or allocate are here; the others are in
         // `slow_op`, so that this loop keeps its few variables in machine registers.
         loop {
-            let op = ops[pc];
+            let op = ops[pc].get();
             pc += 1;
             match op {
                 Op::Lit(d, v) => {
@@ -3184,26 +3190,26 @@ impl<'p> Vm<'p> {
                     reg!(d) = Value::bool(reg!(v) == Value::UNDEF);
                     continue;
                 }
-                Op::GetInstanceVariable(d, _, ic) => {
+                Op::GetInstanceVariable(d, shape, index) => {
                     // `r[..=d]` first: its one bounds check covers `r[0]` and the store to `r[d]`.
-                    let (s, c) = (r[..=d as usize][0], self.ivcs[ic as usize]);
+                    let s = r[..=d as usize][0];
                     if s.is_object() {
                         let o = self.heap.get(s);
-                        if o.shape == c.shape {
-                            reg!(d) = o.ivars.get(c.index as usize).copied().unwrap_or(Value::NIL);
+                        if o.shape == shape {
+                            reg!(d) = o.ivars.get(index as usize).copied().unwrap_or(Value::NIL);
                             continue;
                         }
                     }
                 }
-                Op::GetInstanceVariableBranch(d, _, ic) => {
+                Op::GetInstanceVariableBranch(d, shape, index) => {
                     // `r[..=d]` first: its one bounds check covers `r[0]` and the store to `r[d]`.
-                    let (s, c) = (r[..=d as usize][0], self.ivcs[ic as usize]);
+                    let s = r[..=d as usize][0];
                     if s.is_object() {
                         let o = self.heap.get(s);
-                        if o.shape == c.shape {
-                            let x = o.ivars.get(c.index as usize).copied().unwrap_or(Value::NIL);
+                        if o.shape == shape {
+                            let x = o.ivars.get(index as usize).copied().unwrap_or(Value::NIL);
                             reg!(d) = x;
-                            let Op::Branch(_, t, f) = ops[pc] else { unreachable!("no branch after a fused op") };
+                            let Op::Branch(_, t, f) = ops[pc].get() else { unreachable!("no branch after a fused op") };
                             pc = if x.truthy() { t } else { f } as usize;
                             continue;
                         }
@@ -3350,7 +3356,7 @@ impl<'p> Vm<'p> {
     /// its prologue and dispatch cost a call about 40 instructions.
     #[inline(never)]
     fn send_op(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
-        let Op::Send(d, recv, site) = code.ops[pc - 1] else { unreachable!("not a send") };
+        let Op::Send(d, recv, site) = code.ops[pc - 1].get() else { unreachable!("not a send") };
         let r = self.ec.regs[base + recv as usize];
         // Not a heap object (`class_of`, a call): `send_op_full`.
         if !r.is_object() {
@@ -3398,7 +3404,7 @@ impl<'p> Vm<'p> {
     /// grow, too deep.
     #[inline(never)]
     fn send_op_full(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
-        let Op::Send(d, recv, site) = code.ops[pc - 1] else { unreachable!("not a send") };
+        let Op::Send(d, recv, site) = code.ops[pc - 1].get() else { unreachable!("not a send") };
         // For the backtrace of what it calls, and the call's return.
         if let Some(f) = self.ec.frames.last_mut() {
             f.pc = pc as u32;
@@ -3477,7 +3483,7 @@ impl<'p> Vm<'p> {
         // Only `Op::Send` tested here, the rest in `opt_op`: with the opt ops' arms here the
         // `match` became a jump table (call0 +4 instructions a call), and with `OptLtlt` alone
         // tested here too call0 was +3 a call, Optcarrot +0.23 % (opt-4).
-        if let Op::Send(..) = code.ops[pc - 1] {
+        if let Op::Send(..) = code.ops[pc - 1].get() {
             return self.send_op(code, base, top, pc);
         }
         self.opt_op(code, base, top, pc)
@@ -3486,7 +3492,7 @@ impl<'p> Vm<'p> {
     /// `slow_op` but for `Op::Send`: the opt ops with a fallback of their own, then `other_op`.
     #[inline(never)]
     fn opt_op(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
-        match code.ops[pc - 1] {
+        match code.ops[pc - 1].get() {
             Op::OptLtlt(..) => self.opt_ltlt(code, base, top, pc),
             Op::OptAref(..) => self.opt_plain(code, base, top, pc),
             Op::OptAset(..) => self.opt_aset(code, base, top, pc),
@@ -3498,7 +3504,7 @@ impl<'p> Vm<'p> {
     /// `get_constant` whose cache holds its value in this scope; the others go to `other_op`.
     #[inline(never)]
     fn get_constant(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
-        let Op::GetConstant(d, _, ic) = code.ops[pc - 1] else { unreachable!("not get_constant") };
+        let Op::GetConstant(d, _, ic) = code.ops[pc - 1].get() else { unreachable!("not get_constant") };
         let c = self.const_caches[ic as usize];
         if c.serial == CONST_SERIAL.load(std::sync::atomic::Ordering::Relaxed) && c.cref == self.cur().cref {
             self.ec.regs[base + d as usize] = c.value;
@@ -3512,7 +3518,7 @@ impl<'p> Vm<'p> {
     /// push about 100 instructions (Optcarrot ~14M a run).
     #[inline(never)]
     fn opt_ltlt(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
-        let Op::OptLtlt(d, a, b, _) = code.ops[pc - 1] else { unreachable!("not opt_ltlt") };
+        let Op::OptLtlt(d, a, b, _) = code.ops[pc - 1].get() else { unreachable!("not opt_ltlt") };
         let r = self.ec.regs[base + a as usize];
         if r.is_object() && self.redefined[BinaryOp::Ltlt as usize] & ARRAY_FLAG == 0 {
             let x = self.ec.regs[base + b as usize];
@@ -3539,7 +3545,7 @@ impl<'p> Vm<'p> {
     /// `opt_op` but for the opt ops with a fallback of their own.
     #[inline(never)]
     fn other_op(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
-        let op = code.ops[pc - 1];
+        let op = code.ops[pc - 1].get();
         // For the backtrace of what it calls, and the call's return.
         if let Some(f) = self.ec.frames.last_mut() {
             f.pc = pc as u32;
@@ -3775,7 +3781,7 @@ impl<'p> Vm<'p> {
                 (d, self.alloc(Object::new(ClassId::RANGE, Body::Range(b, e, matches!(op, Op::NewRangeExclusive(..))))))
             }
             // `run` did the cache hits but the set that adds a slot.
-            Op::GetInstanceVariable(d, name, ic) | Op::GetInstanceVariableBranch(d, name, ic) => (d, self.get_ivar_miss(reg!(0), name, ic)),
+            Op::GetInstanceVariable(d, ..) | Op::GetInstanceVariableBranch(d, ..) => (d, self.get_ivar_miss(code, pc, reg!(0))),
             Op::SetInstanceVariable(name, v, ic) => {
                 let (s, x, c) = (reg!(0), reg!(v), self.ivcs[ic as usize]);
                 if s.is_object() && self.heap.get(s).shape == c.shape {
@@ -3907,14 +3913,14 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn opt_plain(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
         self.set_pc(pc);
-        self.opt_send(code.ops[pc - 1], base, top)
+        self.opt_send(code.ops[pc - 1].get(), base, top)
     }
 
     /// `opt_aset` on an Array with a Fixnum index inside it; the others are its send (into the
     /// scratch register: `recv[i] = v` is `v`).
     #[inline(never)]
     fn opt_aset(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
-        let Op::OptAset(a, i, v, s) = code.ops[pc - 1] else { unreachable!("not opt_aset") };
+        let Op::OptAset(a, i, v, s) = code.ops[pc - 1].get() else { unreachable!("not opt_aset") };
         let (r, x, y) = (self.ec.regs[base + a as usize], self.ec.regs[base + i as usize], self.ec.regs[base + v as usize]);
         if x.is_fixnum() && r.is_object() && self.redefined[BOP_ASET] & ARRAY_FLAG == 0 {
             let o = self.heap.get_mut(r);

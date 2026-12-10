@@ -1,0 +1,26 @@
+["@x", "@x", nil, nil, "@x"]
+["@y", "@y", "@y", nil, nil]
+[["@x", "@y"], ["@x", "@y"], [nil, "@y"], [nil, nil], ["@x", nil]]
+["@x", "@x", nil, nil, "@x"]
+["@y", "@y", "@y", nil, nil]
+[["@x", "@y"], ["@x", "@y"], [nil, "@y"], [nil, nil], ["@x", nil]]
+["@x", "@x", nil, nil, "@x"]
+["@y", "@y", "@y", nil, nil]
+[["@x", "@y"], ["@x", "@y"], [nil, "@y"], [nil, nil], ["@x", nil]]
+nil
+"@y"
+"@x"
+5
+[5, "@y"]
+[:no, :no, :no, :no, :no]
+[:no, :no, :no, :yes, :no]
+[[5, "@y"], ["@x", "@y"], [nil, "@y"], [nil, nil], ["@x", nil]]
+:class_level
+:class_level
+nil
+[:b, :c, :b, :c]
+nil
+nil
+nil
+nil
+nil

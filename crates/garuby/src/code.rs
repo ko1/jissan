@@ -135,10 +135,13 @@ pub enum Op {
     ConcatStrings(u32, u32, u32),
     ToS(u32, u32),
     Intern(u32, u32),
-    /// (destination, name, index into `Vm::ivcs`)
-    GetInstanceVariable(u32, Sym, u32),
+    /// (destination, and the inline cache: the shape and the slot of the last object read,
+    /// `NO_SHAPE` before).  The VM writes the cache into the op (`Code::ops` are `Cell`s), so a
+    /// hit indexes no table; the name is in `Code::ivar_names`.  Until `Code` is made, the slot
+    /// holds the name (`lower`).
+    GetInstanceVariable(u32, u32, u32),
     /// `GetInstanceVariable` followed by a `Branch` on its value (`fuse_branches`).
-    GetInstanceVariableBranch(u32, Sym, u32),
+    GetInstanceVariableBranch(u32, u32, u32),
     /// (name, value, index into `Vm::ivcs`)
     SetInstanceVariable(Sym, u32, u32),
     GetClassVariable(u32, Sym),
@@ -224,7 +227,10 @@ pub struct Handler {
 #[derive(Debug)]
 pub struct Code {
     pub name: String,
-    pub ops: Vec<Op>,
+    /// In `Cell`s: the VM writes the inline caches of `GetInstanceVariable` into them.
+    pub ops: Vec<std::cell::Cell<Op>>,
+    /// The names of the `GetInstanceVariable(Branch)` ops, by pc (sorted).
+    pub ivar_names: Vec<(u32, Sym)>,
     /// The source line of each op.
     pub lines: Vec<u32>,
     /// Sorted by `pc`.
@@ -331,7 +337,7 @@ impl Op {
             Op::OptGeImmBranch(d, a, i, s) => Op::OptGeImm(d, a, i, s),
             Op::OptEqImmBranch(d, a, i, s) => Op::OptEqImm(d, a, i, s),
             Op::OptNeqImmBranch(d, a, i, s) => Op::OptNeqImm(d, a, i, s),
-            Op::GetInstanceVariableBranch(d, n, c) => Op::GetInstanceVariable(d, n, c),
+            Op::GetInstanceVariableBranch(d, s, i) => Op::GetInstanceVariable(d, s, i),
             op => op,
         }
     }
@@ -351,9 +357,30 @@ impl Op {
             Op::OptGeImm(d, a, i, s) => Op::OptGeImmBranch(d, a, i, s),
             Op::OptEqImm(d, a, i, s) => Op::OptEqImmBranch(d, a, i, s),
             Op::OptNeqImm(d, a, i, s) => Op::OptNeqImmBranch(d, a, i, s),
-            Op::GetInstanceVariable(d, n, c) => Op::GetInstanceVariableBranch(d, n, c),
+            Op::GetInstanceVariable(d, s, i) => Op::GetInstanceVariableBranch(d, s, i),
             _ => return None,
         })
+    }
+}
+
+/// The names that `op_of` left in the slot of the `GetInstanceVariable(Branch)` ops, which get
+/// an empty cache (`NO_SHAPE`, slot 0).
+fn take_ivar_names(ops: &mut [Op]) -> Vec<(u32, Sym)> {
+    let mut names = Vec::new();
+    for (pc, op) in ops.iter_mut().enumerate() {
+        if let Op::GetInstanceVariable(_, _, i) | Op::GetInstanceVariableBranch(_, _, i) = op {
+            names.push((pc as u32, Sym(*i)));
+            *i = 0;
+        }
+    }
+    names
+}
+
+impl Code {
+    /// The name of the `GetInstanceVariable(Branch)` at `pc`.
+    pub fn ivar_name(&self, pc: usize) -> Sym {
+        let i = self.ivar_names.binary_search_by_key(&(pc as u32), |&(p, _)| p).expect("not get_instance_variable");
+        self.ivar_names[i].1
     }
 }
 
@@ -513,7 +540,8 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> (Code, Vec<
     fuse_branches(&mut l.ops);
     let nregs = a.n + 1;
     let pool = f.pool.iter().map(|v| bassan::Value(l.reg[v.index()])).collect();
-    let code = Code { name: f.name.clone(), ops: l.ops, lines: l.lines, block_level: u16::try_from(info.block_level).expect("blocks nested too deep"), handlers: l.handlers, nregs, nenv: info.nenv, frame: nregs + info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, npost: info.npost, rest: info.rest, rest_or_post: info.rest || info.npost > 0, block_param: info.block_param, block_args_slow: info.npost > 0 || info.kw || info.block_param, kw: info.kw, simple: !info.rest && info.npost == 0 && !info.kw && !info.block_param && info.nrequired == f.blocks[0].params.len() as u32 - 1 && nregs + info.nenv >= f.blocks[0].params.len() as u32, file: info.file, pool };
+    let ivar_names = take_ivar_names(&mut l.ops);
+    let code = Code { name: f.name.clone(), ops: l.ops.into_iter().map(std::cell::Cell::new).collect(), ivar_names, lines: l.lines, block_level: u16::try_from(info.block_level).expect("blocks nested too deep"), handlers: l.handlers, nregs, nenv: info.nenv, frame: nregs + info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, npost: info.npost, rest: info.rest, rest_or_post: info.rest || info.npost > 0, block_param: info.block_param, block_args_slow: info.npost > 0 || info.kw || info.block_param, kw: info.kw, simple: !info.rest && info.npost == 0 && !info.kw && !info.block_param && info.nrequired == f.blocks[0].params.len() as u32 - 1 && nregs + info.nenv >= f.blocks[0].params.len() as u32, file: info.file, pool };
     (code, l.reg)
 }
 
@@ -1211,7 +1239,8 @@ fn op_of(inst: &Insn, tables: &mut Tables, imm: Option<i32>) -> Op {
         Insn::ConcatStrings(d, args) => Op::ConcatStrings(d.0, args.start, args.len),
         Insn::ToS(d, v) => Op::ToS(d.0, v.0),
         Insn::Intern(d, v) => Op::Intern(d.0, v.0),
-        Insn::GetInstanceVariable(d, name) => Op::GetInstanceVariable(d.0, name, tables.ivc()),
+        // The name in the slot until `take_ivar_names`.
+        Insn::GetInstanceVariable(d, name) => Op::GetInstanceVariable(d.0, crate::shape::NO_SHAPE, name.0),
         Insn::SetInstanceVariable(name, v) => Op::SetInstanceVariable(name, v.0, tables.ivc()),
         Insn::GetClassVariable(d, name) => Op::GetClassVariable(d.0, name),
         Insn::SetClassVariable(name, v) => Op::SetClassVariable(name, v.0),
@@ -1225,8 +1254,9 @@ impl fmt::Display for Code {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "code {} ({} registers, environment {})", self.name, self.nregs, self.nenv)?;
         for (pc, op) in self.ops.iter().enumerate() {
+            let op = op.get();
             write!(f, "{pc:5}: ")?;
-            match *op {
+            match op {
                 Op::Lit(d, v) => write!(f, "v{d} = lit {}", v.literal_inspect())?,
                 Op::OptPlus(d, a, b, s) | Op::OptMinus(d, a, b, s) | Op::OptMult(d, a, b, s) | Op::OptDiv(d, a, b, s) | Op::OptMod(d, a, b, s) | Op::OptLt(d, a, b, s) | Op::OptLe(d, a, b, s) | Op::OptGt(d, a, b, s) | Op::OptGe(d, a, b, s) | Op::OptEq(d, a, b, s) | Op::OptNeq(d, a, b, s) => {
                     write!(f, "v{d} = {} v{a}, v{b}, site{}", op.binary_op().unwrap().name(), s.get())?
@@ -1282,8 +1312,8 @@ impl fmt::Display for Code {
                 Op::ConcatStrings(d, start, len) => write!(f, "v{d} = concat_strings pool[{start}..{}]", start + len)?,
                 Op::ToS(d, v) => write!(f, "v{d} = to_s v{v}")?,
                 Op::Intern(d, v) => write!(f, "v{d} = intern v{v}")?,
-                Op::GetInstanceVariable(d, name, _) => write!(f, "v{d} = get_instance_variable :{}", name.name())?,
-                Op::GetInstanceVariableBranch(d, name, _) => write!(f, "v{d} = {}_branch :{}", "get_instance_variable", name.name())?,
+                Op::GetInstanceVariable(d, ..) => write!(f, "v{d} = get_instance_variable :{}", self.ivar_name(pc).name())?,
+                Op::GetInstanceVariableBranch(d, ..) => write!(f, "v{d} = {}_branch :{}", "get_instance_variable", self.ivar_name(pc).name())?,
                 Op::SetInstanceVariable(name, v, _) => write!(f, "set_instance_variable :{}, v{v}", name.name())?,
                 Op::GetClassVariable(d, name) => write!(f, "v{d} = get_class_variable :{}", name.name())?,
                 Op::SetClassVariable(name, v) => write!(f, "set_class_variable :{}, v{v}", name.name())?,
@@ -1334,9 +1364,9 @@ mod tests {
     }
 
     /// No longer a limit of the call path: `Vm::codes` holds references (8 bytes), not `Code`s
-    /// (docs/require.md 1.3).  Kept to see a change of the size.
+    /// (docs/require.md 1.3).  Kept to see a change of the size (+24 for `ivar_names`, opt-7).
     #[test]
-    fn code_is_160_bytes() {
-        assert_eq!(std::mem::size_of::<Code>(), 160);
+    fn code_is_184_bytes() {
+        assert_eq!(std::mem::size_of::<Code>(), 184);
     }
 }
