@@ -325,6 +325,12 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
     for (bi, b) in f.blocks.iter().enumerate() {
         block_pc.push(l.ops.len() as u32);
         for (i, inst) in b.insts.iter().enumerate() {
+            // Its register is nil already: a frame starts with the registers past its arguments
+            // nil (`Vm::enter_func`, `Vm::enter_block`, the main frame), and only this op writes
+            // the register of its value.  (`def m = nil` and each method's leading nil.)
+            if let Insn::Lit(_, v) = inst && *v == crate::value::Value::NIL {
+                continue;
+            }
             l.line = b.lines.get(i).copied().unwrap_or(0);
             l.push(op_of(inst, sites));
         }
