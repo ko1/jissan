@@ -2973,6 +2973,19 @@ impl<'p> Vm<'p> {
                 }
             }};
         }
+        // A comparison of two Fixnums and the `Branch` after it (`Op::OptLtBranch` etc.).
+        macro_rules! cmp_branch {
+            ($op:ident, $d:expr, $x:expr, $y:expr, $fix:expr, |$a:ident, $b:ident| $cmp:expr) => {{
+                let ($a, $b) = ($x, $y);
+                if $fix && self.redefined[BinaryOp::$op as usize] & INTEGER_FLAG == 0 {
+                    let c = $cmp;
+                    reg!($d) = Value::bool(c);
+                    let Op::Branch(_, t, f) = ops[pc] else { unreachable!("no branch after a fused op") };
+                    pc = if c { t } else { f } as usize;
+                    continue;
+                }
+            }};
+        }
         // After an op done out of this loop: true, it pushed or left a frame.
         macro_rules! resume {
             ($r:expr) => {
@@ -3043,6 +3056,18 @@ impl<'p> Vm<'p> {
                 Op::OptNeqImm(d, a, i, _) => binop_imm!(Neq, d, a, i, |x, y| Some(Value::bool(x != y))),
                 Op::OptAndImm(d, a, i, _) => binop_imm!(And, d, a, i, |x, y| Some(x.fix_and(y))),
                 Op::OptOrImm(d, a, i, _) => binop_imm!(Or, d, a, i, |x, y| Some(x.fix_or(y))),
+                Op::OptLtBranch(d, a, b, _) => cmp_branch!(Lt, d, reg!(a), reg!(b), x.both_fixnum(y), |x, y| x.fix_cmp(y).is_lt()),
+                Op::OptLeBranch(d, a, b, _) => cmp_branch!(Le, d, reg!(a), reg!(b), x.both_fixnum(y), |x, y| x.fix_cmp(y).is_le()),
+                Op::OptGtBranch(d, a, b, _) => cmp_branch!(Gt, d, reg!(a), reg!(b), x.both_fixnum(y), |x, y| x.fix_cmp(y).is_gt()),
+                Op::OptGeBranch(d, a, b, _) => cmp_branch!(Ge, d, reg!(a), reg!(b), x.both_fixnum(y), |x, y| x.fix_cmp(y).is_ge()),
+                Op::OptEqBranch(d, a, b, _) => cmp_branch!(Eq, d, reg!(a), reg!(b), x.both_fixnum(y), |x, y| x == y),
+                Op::OptNeqBranch(d, a, b, _) => cmp_branch!(Neq, d, reg!(a), reg!(b), x.both_fixnum(y), |x, y| x != y),
+                Op::OptLtImmBranch(d, a, i, _) => cmp_branch!(Lt, d, reg!(a), Value::from_i32(i), x.is_fixnum(), |x, y| x.fix_cmp(y).is_lt()),
+                Op::OptLeImmBranch(d, a, i, _) => cmp_branch!(Le, d, reg!(a), Value::from_i32(i), x.is_fixnum(), |x, y| x.fix_cmp(y).is_le()),
+                Op::OptGtImmBranch(d, a, i, _) => cmp_branch!(Gt, d, reg!(a), Value::from_i32(i), x.is_fixnum(), |x, y| x.fix_cmp(y).is_gt()),
+                Op::OptGeImmBranch(d, a, i, _) => cmp_branch!(Ge, d, reg!(a), Value::from_i32(i), x.is_fixnum(), |x, y| x.fix_cmp(y).is_ge()),
+                Op::OptEqImmBranch(d, a, i, _) => cmp_branch!(Eq, d, reg!(a), Value::from_i32(i), x.is_fixnum(), |x, y| x == y),
+                Op::OptNeqImmBranch(d, a, i, _) => cmp_branch!(Neq, d, reg!(a), Value::from_i32(i), x.is_fixnum(), |x, y| x != y),
                 Op::OptAref(d, a, b, _) => {
                     let (x, i) = (reg!(a), reg!(b));
                     if i.is_fixnum() && x.is_object() && self.redefined[BinaryOp::Aref as usize] & ARRAY_FLAG == 0 {
@@ -3086,6 +3111,19 @@ impl<'p> Vm<'p> {
                         let o = self.heap.get(s);
                         if o.shape == c.shape {
                             reg!(d) = o.ivars.get(c.index as usize).copied().unwrap_or(Value::NIL);
+                            continue;
+                        }
+                    }
+                }
+                Op::GetInstanceVariableBranch(d, _, ic) => {
+                    let (s, c) = (reg!(0), self.ivcs[ic as usize]);
+                    if s.is_object() {
+                        let o = self.heap.get(s);
+                        if o.shape == c.shape {
+                            let x = o.ivars.get(c.index as usize).copied().unwrap_or(Value::NIL);
+                            reg!(d) = x;
+                            let Op::Branch(_, t, f) = ops[pc] else { unreachable!("no branch after a fused op") };
+                            pc = if x.truthy() { t } else { f } as usize;
                             continue;
                         }
                     }
@@ -3295,6 +3333,8 @@ impl<'p> Vm<'p> {
         }
         let (d, v) = match op {
             Op::OptPlusImm(..) | Op::OptMinusImm(..) | Op::OptLtImm(..) | Op::OptLeImm(..) | Op::OptGtImm(..) | Op::OptGeImm(..) | Op::OptEqImm(..) | Op::OptNeqImm(..) | Op::OptAndImm(..) | Op::OptOrImm(..) => return self.opt_send(op, base, top),
+            Op::OptLtBranch(..) | Op::OptLeBranch(..) | Op::OptGtBranch(..) | Op::OptGeBranch(..) | Op::OptEqBranch(..) | Op::OptNeqBranch(..) => return self.opt_send(op.unfused(), base, top),
+            Op::OptLtImmBranch(..) | Op::OptLeImmBranch(..) | Op::OptGtImmBranch(..) | Op::OptGeImmBranch(..) | Op::OptEqImmBranch(..) | Op::OptNeqImmBranch(..) => return self.opt_send(op.unfused(), base, top),
             Op::OptPlus(..) | Op::OptMinus(..) | Op::OptMult(..) | Op::OptDiv(..) | Op::OptMod(..) | Op::OptLt(..) | Op::OptLe(..) | Op::OptGt(..) | Op::OptGe(..) | Op::OptEq(..) | Op::OptNeq(..) | Op::OptAref(..) | Op::OptLtlt(..) | Op::OptAnd(..) | Op::OptOr(..) | Op::OptAset(..) | Op::OptNot(..) | Op::OptBlockGiven(..) => return self.opt_send(op, base, top),
             Op::Super(d, site) => {
                 let s = self.sites[site as usize];
@@ -3503,7 +3543,7 @@ impl<'p> Vm<'p> {
                 (d, self.alloc(Object::new(ClassId::RANGE, Body::Range(b, e, matches!(op, Op::NewRangeExclusive(..))))))
             }
             // `run` did the cache hits but the set that adds a slot.
-            Op::GetInstanceVariable(d, name, ic) => (d, self.get_ivar_miss(reg!(0), name, ic)),
+            Op::GetInstanceVariable(d, name, ic) | Op::GetInstanceVariableBranch(d, name, ic) => (d, self.get_ivar_miss(reg!(0), name, ic)),
             Op::SetInstanceVariable(name, v, ic) => {
                 let (s, x, c) = (reg!(0), reg!(v), self.ivcs[ic as usize]);
                 if s.is_object() && self.heap.get(s).shape == c.shape {
