@@ -3557,15 +3557,22 @@ impl<'p> Vm<'p> {
                 && let Some((caller, rest)) = ec.regs.split_at_mut_checked(top)
                 && let Some(callee) = rest.first_chunk_mut::<SMALL_FRAME>()
             {
-                let args = &code.pool[c.args as usize..][..c.nargs as usize];
                 // The registers past the arguments start nil (no root left by an earlier frame):
-                // SMALL_FRAME of them in fixed stores, past the frame is unused.
+                // 8 or SMALL_FRAME of them in fixed stores, past the frame is unused.
                 callee[0] = r;
-                callee[1..].fill(Value::NIL);
-                // At most frame - 1 arguments: the zip does not stop early.
-                let caller = &caller[base..];
-                for (x, a) in callee[1..].iter_mut().zip(args) {
-                    *x = caller[a.index()];
+                if frame <= 8 {
+                    callee[1..8].fill(Value::NIL);
+                } else {
+                    callee[1..].fill(Value::NIL);
+                }
+                // Most calls pass none: the pool is not sliced then.
+                if c.nargs != 0 {
+                    let args = &code.pool[c.args as usize..][..c.nargs as usize];
+                    // At most frame - 1 arguments: the zip does not stop early.
+                    let caller = &caller[base..];
+                    for (x, a) in callee[1..].iter_mut().zip(args) {
+                        *x = caller[a.index()];
+                    }
                 }
                 // For the backtrace of what it calls, and the call's return.
                 if let Some(f) = ec.frames.last_mut() {
