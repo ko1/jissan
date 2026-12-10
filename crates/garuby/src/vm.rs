@@ -358,6 +358,8 @@ struct Cache {
 }
 
 const _: () = assert!(size_of::<Cache>() == 48);
+/// `Cache::fast` of a call of the builtin `send` / `__send__` without a block or keywords.
+const SEND_SYMBOL: u16 = 2;
 
 pub struct Class {
     pub name: String,
@@ -1761,8 +1763,11 @@ impl<'p> Vm<'p> {
                 let simple = callee.simple && callee.nparams as usize == s.args.len as usize && matches!(s.block, SiteBlock::None) && !s.splat && !s.kw;
                 if simple { u16::try_from(callee.nregs + callee.nenv).unwrap_or(0) } else { 0 }
             }
-            // A builtin called plainly (not `send`): `send_op_other` calls it itself.
-            Method::Builtin(..) => (matches!(s.block, SiteBlock::None) && !s.splat && !s.kw && !self.is_send(m)) as u16,
+            // A builtin called plainly (not `send`): `send_op_other` calls it itself (1).
+            // `send` / `__send__` without a block or keywords: `send_op_other` tries
+            // `send_symbol` (2).
+            Method::Builtin(..) if self.is_send(m) => if matches!(s.block, SiteBlock::None) && !s.kw { SEND_SYMBOL } else { 0 },
+            Method::Builtin(..) => (matches!(s.block, SiteBlock::None) && !s.splat && !s.kw) as u16,
             _ => 0,
         };
         let (fast, nargs) = match u16::try_from(s.args.len) {
@@ -3600,6 +3605,13 @@ impl<'p> Vm<'p> {
             && c.serial == self.serial
             && c.class == class
         {
+            if c.fast == SEND_SYMBOL {
+                let s = self.sites[site as usize];
+                if self.send_symbol(code, base, top, d, r, s) {
+                    return Ok(true);
+                }
+                return self.send_slow(code, base, top, d, r, class, site);
+            }
             // As `call_site`: the receiver and the arguments at `top`, the builtin's `Args`.
             let args = &code.pool[c.args as usize..][..c.nargs as usize];
             self.reserve(top + 1 + args.len());

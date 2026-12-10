@@ -1,0 +1,33 @@
+1
+-1
+"priv -1"
+6
+6
+0
+1
+-1
+"priv -1"
+6
+6
+11
+11
+11
+3
+3
+3
+2
+"priv 2"
+undefined method 'nope' for an instance of A
+wrong number of arguments (given 0, expected 1)
+4
+"own send [:add, 1]"
+5
+6
+"sym"
+2
+6
+"sym"
+2
+6
+"sym"
+2
