@@ -156,6 +156,9 @@ impl Value {
     pub fn fixnum(n: i64) -> Option<Value> {
         (Self::FIXNUM_MIN..=Self::FIXNUM_MAX).contains(&n).then_some(Value(((n as u64) << 1) | 1))
     }
+    /// A Fixnum (every `i32` is one).
+    #[inline]
+    pub fn from_i32(n: i32) -> Value { Value(((n as i64 as u64) << 1) | 1) }
     pub fn bool(b: bool) -> Value { if b { Value::TRUE } else { Value::FALSE } }
     pub const fn class(id: ClassId) -> Value { Value((id.0 as u64) << 8 | TAG_CLASS) }
     /// A reference to heap object `index` in heap epoch `epoch`.

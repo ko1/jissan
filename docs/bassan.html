@@ -366,17 +366,19 @@ func block in sum_to
     <li>block は順番に並べ、辺は <code>jump</code> / <code>branch</code> の行き先 pc になります。直後の block への <code>jump</code> は出しません。</li>
     <li>block 引数は、辺の手前の <code>move</code> になります。並行コピーなので順序を並べ替え、循環（入れ替え）は作業用レジスタ 1 本を経由します。</li>
     <li>try は命令そのものと「pc → handler の pc、例外を入れるレジスタ」の表になります。例外が出ない限り、何も実行しません。</li>
+    <li>どこからも読まれない block 引数（使わない <code>if</code> の値など、次の block 引数へ渡すだけのものを含む）へのコピーは出しません。</li>
+    <li>命令の無い block（handler を除く。引数を読むのがその block の終端だけのもの）は通り抜けます: 辺はその <code>return</code>・<code>jump</code> の先へ直接行き、<code>branch</code> は同じレジスタを同じ向きに調べた辺なら行き先が決まり、そうでなければ <code>branch</code> を写します（<code>a &amp;&amp; b</code> の値をもう一度調べない）。</li>
+    <li>そのあと <code>jump</code> の先が <code>jump</code> ならその先へ、<code>return</code> なら <code>return</code> にし、届かない命令と直後への <code>jump</code> を消して pc を詰めます。</li>
+    <li>右辺が <code>i32</code> に入る Integer の <code>lit</code> の <code>opt_plus</code>・<code>opt_minus</code>・<code>opt_lt</code>・<code>opt_le</code>・<code>opt_gt</code>・<code>opt_ge</code>・<code>opt_eq</code>・<code>opt_neq</code>・<code>opt_and</code>・<code>opt_or</code> は、その数を命令に持つ <code>opt_*_imm</code>（例 <code>v10 = opt_plus_imm v4, 1, site3</code>）になり、ほかに読まれない <code>lit</code> は出しません。遅い経路は同じ Integer を作業用レジスタに置いて、同じメソッドを send します（<code>--no-opt</code> では出ません）。</li>
   </ul>
 <pre><code><span class="c">; 4 章のループ（i = v4, s = v5）</span>
-    5: <span class="v">v6</span> = <span class="o">lit</span> 50000000
-    6: <span class="v">v7</span> = <span class="o">opt_lt</span> <span class="v">v4</span>, <span class="v">v6</span>
-    7: <span class="o">branch</span> <span class="v">v7</span>, 8, 14
-    8: <span class="v">v8</span> = <span class="o">opt_plus</span> <span class="v">v5</span>, <span class="v">v4</span>
-    9: <span class="v">v9</span> = <span class="o">lit</span> 1
-   10: <span class="v">v10</span> = <span class="o">opt_plus</span> <span class="v">v4</span>, <span class="v">v9</span>
-   11: <span class="v">v4</span> = <span class="o">move</span> <span class="v">v10</span>          <span class="c">; jump b1(v10, v8) の引数</span>
-   12: <span class="v">v5</span> = <span class="o">move</span> <span class="v">v8</span>
-   13: <span class="o">jump</span> 5</code></pre>
+    5: <span class="v">v7</span> = <span class="o">opt_lt_imm</span> <span class="v">v4</span>, 50000000
+    6: <span class="o">branch</span> <span class="v">v7</span>, 7, 12
+    7: <span class="v">v8</span> = <span class="o">opt_plus</span> <span class="v">v5</span>, <span class="v">v4</span>
+    8: <span class="v">v10</span> = <span class="o">opt_plus_imm</span> <span class="v">v4</span>, 1
+    9: <span class="v">v4</span> = <span class="o">move</span> <span class="v">v10</span>          <span class="c">; jump b1(v10, v8) の引数</span>
+   10: <span class="v">v5</span> = <span class="o">move</span> <span class="v">v8</span>
+   11: <span class="o">jump</span> 5</code></pre>
   <ul>
     <li><strong>レジスタ</strong>: 値の番号がそのままレジスタ番号です。<code class="v">v7</code> は <code>regs[base + 7]</code>。関数のフレームは <code>num_values + 1</code> 個（最後の 1 個は <code>move</code> の作業用）で、slot の再利用はしません。</li>
     <li><strong>呼び出し</strong>: 呼ばれる側のフレームは呼ぶ側のフレームの直後に置きます。<code>send</code> はレシーバを相手の <code class="v">v0</code> へ、引数を <code class="v">v1</code> 以降へコピーします。引数は連続したレジスタにある必要はありません。</li>

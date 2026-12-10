@@ -35,6 +35,18 @@ pub enum Op {
     OptLtlt(u32, u32, u32, Site),
     OptAnd(u32, u32, u32, Site),
     OptOr(u32, u32, u32, Site),
+    /// (destination, receiver, an Integer, the send site): `opt_*` with a literal argument.
+    /// Its slow path sends the method with that Integer (in the scratch register).
+    OptPlusImm(u32, u32, i32, Site),
+    OptMinusImm(u32, u32, i32, Site),
+    OptLtImm(u32, u32, i32, Site),
+    OptLeImm(u32, u32, i32, Site),
+    OptGtImm(u32, u32, i32, Site),
+    OptGeImm(u32, u32, i32, Site),
+    OptEqImm(u32, u32, i32, Site),
+    OptNeqImm(u32, u32, i32, Site),
+    OptAndImm(u32, u32, i32, Site),
+    OptOrImm(u32, u32, i32, Site),
     /// (receiver, index, value, the send site): no destination, the send's value goes to the
     /// scratch register.
     OptAset(u32, u32, u32, Site),
@@ -261,6 +273,16 @@ impl Op {
             Op::OptLtlt(..) => BinaryOp::Ltlt,
             Op::OptAnd(..) => BinaryOp::And,
             Op::OptOr(..) => BinaryOp::Or,
+            Op::OptPlusImm(..) => BinaryOp::Plus,
+            Op::OptMinusImm(..) => BinaryOp::Minus,
+            Op::OptLtImm(..) => BinaryOp::Lt,
+            Op::OptLeImm(..) => BinaryOp::Le,
+            Op::OptGtImm(..) => BinaryOp::Gt,
+            Op::OptGeImm(..) => BinaryOp::Ge,
+            Op::OptEqImm(..) => BinaryOp::Eq,
+            Op::OptNeqImm(..) => BinaryOp::Neq,
+            Op::OptAndImm(..) => BinaryOp::And,
+            Op::OptOrImm(..) => BinaryOp::Or,
             _ => return None,
         })
     }
@@ -339,6 +361,7 @@ impl Tables {
 
 pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
     let mut l = Lower { f, ops: Vec::new(), lines: Vec::new(), line: 0, handlers: Vec::new(), fixes: Vec::new(), stubs: Vec::new(), live: live_values(f), handler: f.handler_blocks(), local: local_params(f) };
+    let (imm, lit_read) = immediates(f);
     let mut block_pc = Vec::with_capacity(f.blocks.len());
     for (bi, b) in f.blocks.iter().enumerate() {
         block_pc.push(l.ops.len() as u32);
@@ -346,11 +369,11 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
             // Its register is nil already: a frame starts with the registers past its arguments
             // nil (`Vm::enter_func`, `Vm::enter_block`, the main frame), and only this op writes
             // the register of its value.  (`def m = nil` and each method's leading nil.)
-            if let Insn::Lit(_, v) = inst && *v == crate::value::Value::NIL {
+            if let Insn::Lit(d, v) = inst && (*v == crate::value::Value::NIL || !lit_read[d.0 as usize]) {
                 continue;
             }
             l.line = b.lines.get(i).copied().unwrap_or(0);
-            l.push(op_of(inst, sites));
+            l.push(op_of(inst, sites, &imm));
         }
         l.line = b.lines.last().copied().unwrap_or(0);
         match &b.term {
@@ -368,7 +391,7 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
             }
             Term::Try { inst, to } => {
                 let pc = l.ops.len() as u32;
-                l.push(op_of(inst, sites));
+                l.push(op_of(inst, sites, &imm));
                 let exc = f.blocks[to[1].block.index()].params[0].0;
                 l.handlers.push(Handler { pc, target: 0, exc });
                 let h = l.resolve(&to[1], 1, None);
@@ -549,6 +572,32 @@ fn live_values(f: &Func<Insn>) -> Vec<bool> {
     live
 }
 
+/// Which blocks' parameters are read only by the block's own terminator.
+fn local_params(f: &Func<Insn>) -> Vec<bool> {
+    let mut owner = vec![usize::MAX; f.num_values as usize];
+    for (bi, b) in f.blocks.iter().enumerate() {
+        b.params.iter().for_each(|p| owner[p.0 as usize] = bi);
+    }
+    let mut local = vec![true; f.blocks.len()];
+    for (bi, b) in f.blocks.iter().enumerate() {
+        let mut out = |v: bassan::Value| {
+            if let Some(&o) = owner.get(v.0 as usize) && o != usize::MAX {
+                local[o] = false;
+            }
+        };
+        for inst in &b.insts {
+            f.inst_uses(inst, &mut out);
+        }
+        f.term_uses(&b.term, &mut |v| {
+            let o = owner[v.0 as usize];
+            if o != usize::MAX && o != bi {
+                local[o] = false;
+            }
+        });
+    }
+    local
+}
+
 /// A jump to a `jump` goes to its target; a jump to a `return` is that `return`.
 fn thread_jumps(ops: &mut [Op]) {
     let target = |ops: &[Op], mut t: u32| {
@@ -627,12 +676,65 @@ fn compact(ops: &mut Vec<Op>, lines: &mut Vec<u32>, handlers: &mut Vec<Handler>)
     (*ops, *lines) = (o, l);
 }
 
-fn op_of(inst: &Insn, tables: &mut Tables) -> Op {
+/// The `opt_*_imm` op of `op` with the literal argument `i`, if there is one.
+fn imm_op(op: BinaryOp, d: u32, a: u32, i: i32, s: Site) -> Option<Op> {
+    Some(match op {
+        BinaryOp::Plus => Op::OptPlusImm(d, a, i, s),
+        BinaryOp::Minus => Op::OptMinusImm(d, a, i, s),
+        BinaryOp::Lt => Op::OptLtImm(d, a, i, s),
+        BinaryOp::Le => Op::OptLeImm(d, a, i, s),
+        BinaryOp::Gt => Op::OptGtImm(d, a, i, s),
+        BinaryOp::Ge => Op::OptGeImm(d, a, i, s),
+        BinaryOp::Eq => Op::OptEqImm(d, a, i, s),
+        BinaryOp::Neq => Op::OptNeqImm(d, a, i, s),
+        BinaryOp::And => Op::OptAndImm(d, a, i, s),
+        BinaryOp::Or => Op::OptOrImm(d, a, i, s),
+        _ => return None,
+    })
+}
+
+/// The Integer literal (that fits in an `i32`) each value is, and whether each value is read
+/// other than as the argument of an `opt_*_imm` op (else its `lit` is not emitted).
+fn immediates(f: &Func<Insn>) -> (Vec<Option<i32>>, Vec<bool>) {
+    let mut imm = vec![None; f.num_values as usize];
+    for b in &f.blocks {
+        for inst in &b.insts {
+            if let Insn::Lit(d, v) = inst && v.is_fixnum() && let Ok(i) = i32::try_from(v.as_fixnum()) {
+                imm[d.0 as usize] = Some(i);
+            }
+        }
+    }
+    let mut read = vec![false; f.num_values as usize];
+    let uses = |inst: &Insn, read: &mut Vec<bool>| match *inst {
+        Insn::Binary { op, recv, arg, .. } if imm[arg.0 as usize].is_some() && imm_op(op, 0, 0, 0, Site::new(0)).is_some() => read[recv.0 as usize] = true,
+        _ => f.inst_uses(inst, &mut |v| read[v.0 as usize] = true),
+    };
+    for b in &f.blocks {
+        for inst in &b.insts {
+            uses(inst, &mut read);
+        }
+        match &b.term {
+            Term::Try { inst, to } => {
+                uses(inst, &mut read);
+                for e in to {
+                    e.args.get(&f.pool).iter().for_each(|v| read[v.0 as usize] = true);
+                }
+            }
+            t => f.term_uses(t, &mut |v| read[v.0 as usize] = true),
+        }
+    }
+    (imm, read)
+}
+
+fn op_of(inst: &Insn, tables: &mut Tables, imm: &[Option<i32>]) -> Op {
     match *inst {
         Insn::Lit(d, v) => Op::Lit(d.0, v),
         Insn::Binary { op, dst, recv, arg, cache, fcall } => {
             tables.site(cache, SendSite::opt(op.sym(), 1, fcall));
             let (d, a, b, s) = (dst.0, recv.0, arg.0, Site::new(cache));
+            if let Some(i) = imm[b as usize] && let Some(op) = imm_op(op, d, a, i, s) {
+                return op;
+            }
             match op {
                 BinaryOp::Plus => Op::OptPlus(d, a, b, s),
                 BinaryOp::Minus => Op::OptMinus(d, a, b, s),
@@ -731,6 +833,9 @@ impl fmt::Display for Code {
                     write!(f, "v{d} = {} v{a}, v{b}, site{}", op.binary_op().unwrap().name(), s.get())?
                 }
                 Op::OptAref(d, a, b, s) | Op::OptLtlt(d, a, b, s) | Op::OptAnd(d, a, b, s) | Op::OptOr(d, a, b, s) => write!(f, "v{d} = {} v{a}, v{b}, site{}", op.binary_op().unwrap().name(), s.get())?,
+                Op::OptPlusImm(d, a, i, s) | Op::OptMinusImm(d, a, i, s) | Op::OptLtImm(d, a, i, s) | Op::OptLeImm(d, a, i, s) | Op::OptGtImm(d, a, i, s) | Op::OptGeImm(d, a, i, s) | Op::OptEqImm(d, a, i, s) | Op::OptNeqImm(d, a, i, s) | Op::OptAndImm(d, a, i, s) | Op::OptOrImm(d, a, i, s) => {
+                    write!(f, "v{d} = {}_imm v{a}, {i}, site{}", op.binary_op().unwrap().name(), s.get())?
+                }
                 Op::OptAset(r, i, v, s) => write!(f, "opt_aset v{r}, v{i}, v{v}, site{}", s.get())?,
                 Op::OptNot(d, a, site) => write!(f, "v{d} = opt_not v{a}, site{site}")?,
                 Op::Send(d, r, site) => write!(f, "v{d} = send v{r}, site{site}")?,
