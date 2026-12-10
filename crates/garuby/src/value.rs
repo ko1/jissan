@@ -182,6 +182,11 @@ impl Value {
     /// `&` / `|` of two tagged Fixnums is the tagged result.
     pub fn fix_and(self, o: Value) -> Value { Value(self.0 & o.0) }
     pub fn fix_or(self, o: Value) -> Value { Value(self.0 | o.0) }
+    /// Integer#[] with a Fixnum index: bit `i` of the two's complement (0 for `i < 0`).
+    pub fn fix_aref(self, i: Value) -> Value {
+        let (n, i) = (self.as_fixnum(), i.as_fixnum());
+        Value(if i < 0 { 1 } else { ((n >> i.min(63)) & 1) as u64 * 2 + 1 })
+    }
     pub fn fix_sub(self, o: Value) -> Option<Value> { (self.0 as i64).checked_sub(o.0 as i64 - 1).map(|r| Value(r as u64)) }
     pub fn fix_mul(self, o: Value) -> Option<Value> { self.as_fixnum().checked_mul(o.as_fixnum()).and_then(Value::fixnum) }
     /// Floor division and modulo as Integer#/ and Integer#%; `None` if the divisor is 0.
