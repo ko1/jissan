@@ -1,0 +1,10 @@
+ArgumentError
+"unknown keywords: 5"
+ArgumentError
+"unknown keywords: -3"
+IndexError
+"offset 5 too large for struct(size:2)"
+IndexError
+"offset -3 too small for struct(size:2)"
+Struct::Foo
+Struct::Foo

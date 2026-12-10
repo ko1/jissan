@@ -35,7 +35,13 @@ class Struct
       raise ArgumentError, "duplicate member: #{m}" if ms.index(m) != i
     end
     k = __build(ms, ki)
-    const_set(name, k) if name
+    if name
+      if const_defined?(name, false)
+        $stderr.puts("#{caller(2, 1)[0].split(":in ")[0]}: warning: redefining constant #{self}::#{name}")
+        __send__(:remove_const, name)
+      end
+      const_set(name, k)
+    end
     inherited(k)
     k.class_eval(&blk) if blk
     k

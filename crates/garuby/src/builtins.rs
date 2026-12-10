@@ -3020,6 +3020,60 @@ fn errno_classes(vm: &mut Vm) {
         let c = vm.new_class(errno, intern(name), Some(sce), false);
         vm.classes[c.0 as usize].constants.insert(intern("Errno"), Value::fixnum(n).unwrap());
     }
+    // Errno::X for the others (Linux names) is made when an errno asks for it.
+    let esc = vm.singleton_class(Value::class(sce)).expect("SystemCallError's singleton class");
+    vm.def(esc, "new", -1, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+        // new(errno) or new(msg, errno [, func]) on SystemCallError itself gives the Errno class of the number.
+        let (msg, n) = match args.as_slice() {
+            [n] if c == const_class(vm, ClassId::OBJECT, "SystemCallError").unwrap() && n.is_fixnum() => (Value::NIL, Some(*n)),
+            [m, n, ..] if c == const_class(vm, ClassId::OBJECT, "SystemCallError").unwrap() && n.is_fixnum() => (*m, Some(*n)),
+            _ => (Value::NIL, None),
+        };
+        let Some(n) = n else { return class_new(vm, a) };
+        let k = errno_class_of(vm, n.as_fixnum()).unwrap_or(c);
+        let obj = vm.alloc(Object::new(k, Body::Exception(ExceptionData { msg: vm.class_name(k).to_string(), backtrace: Vec::new(), jump: None })));
+        vm.push_root(obj);
+        let r = if k == c {
+            vm.set_ivar(obj, intern("@errno"), n).and_then(|_| vm.send_passing(obj, intern("initialize"), &[msg, args.get(2).copied().unwrap_or(Value::NIL)], &a))
+        } else {
+            vm.send_passing(obj, intern("initialize"), &[msg, args.get(2).copied().unwrap_or(Value::NIL)], &a)
+        };
+        let obj = vm.pop_root();
+        r?;
+        Ok(obj)
+    });
+    let emeta = vm.singleton_class(Value::class(errno)).expect("Errno's singleton class");
+    vm.def(emeta, "__class_of", 1, |vm, a| {
+        let n = vm.arg(&a, 0);
+        Ok(if n.is_fixnum() { errno_class_of(vm, n.as_fixnum()).map_or(Value::NIL, Value::class) } else { Value::NIL })
+    });
+}
+
+/// The class or module in constant `name` of `owner`, if any.
+fn const_class(vm: &Vm, owner: ClassId, name: &str) -> Option<ClassId> {
+    match vm.classes[owner.0 as usize].constants.get(&intern(name))?.kind() {
+        Kind::Class(c) => Some(c),
+        _ => None,
+    }
+}
+
+/// The Errno class with `Errno::<name> == n` (made if it is in the table and not yet there).
+fn errno_class_of(vm: &mut Vm, n: i64) -> Option<ClassId> {
+    const NAMES: [&str; 40] = ["", "EPERM", "ENOENT", "ESRCH", "EINTR", "EIO", "ENXIO", "E2BIG", "ENOEXEC", "EBADF", "ECHILD", "EAGAIN", "ENOMEM", "EACCES", "EFAULT", "ENOTBLK", "EBUSY", "EEXIST", "EXDEV", "ENODEV", "ENOTDIR", "EISDIR", "EINVAL", "ENFILE", "EMFILE", "ENOTTY", "ETXTBSY", "EFBIG", "ENOSPC", "ESPIPE", "EROFS", "EMLINK", "EPIPE", "EDOM", "ERANGE", "EDEADLK", "ENAMETOOLONG", "ENOLCK", "ENOSYS", "ENOTEMPTY"];
+    let name = *usize::try_from(n).ok().and_then(|i| NAMES.get(i))?;
+    if name.is_empty() {
+        return None;
+    }
+    let errno = const_class(vm, ClassId::OBJECT, "Errno")?;
+    if let Some(k) = const_class(vm, errno, name) {
+        return Some(k);
+    }
+    let sce = const_class(vm, ClassId::OBJECT, "SystemCallError")?;
+    let k = vm.new_class(errno, intern(name), Some(sce), false);
+    vm.classes[k.0 as usize].constants.insert(intern("Errno"), Value::fixnum(n).unwrap());
+    Some(k)
 }
 
 /// `c <=> o` of Modules: 0 if the same, -1 if `c` inherits `o`, 1 if `o` inherits `c`, else nil.

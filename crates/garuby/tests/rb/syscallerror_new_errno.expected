@@ -1,0 +1,22 @@
+Errno::ENOENT
+"No such file or directory"
+2
+Errno::EBADF
+"Bad file descriptor - foo"
+9
+Errno::EPIPE
+"Broken pipe - x"
+32
+Errno::ENOTEMPTY
+"Directory not empty"
+39
+SystemCallError
+"Unknown error 99999 - foo"
+99999
+SystemCallError
+"unknown error - plain"
+nil
+"Bad file descriptor - a"
+9
+"No such file or directory @ func - f"
+true

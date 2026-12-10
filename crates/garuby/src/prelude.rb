@@ -672,20 +672,17 @@ end
 
 class SystemCallError < StandardError
   def errno
-    self.class == SystemCallError ? nil : self.class::Errno
+    self.class == SystemCallError ? @errno : self.class::Errno
   end
 
   # As CRuby: ENOENT.new("path", "rb_sysopen") is "No such file or directory @ rb_sysopen - path".
-  # (Only the Errno subclasses: SystemCallError.new(...) is not CRuby's yet.)
+  # (SystemCallError.new(msg, errno) is in builtins.rs: it gives the Errno class.)
   def initialize(message = nil, func = nil)
     super(__syscall_message(errno, message, func))
   end
 end
 
-# The classes (only the errnos File.binread can give) are made in builtins.rs (errno_classes).
-module Errno
-  def self.__class_of(n) = [EPERM, ENOENT, EACCES, EEXIST, ENOTDIR, EISDIR, EINVAL, ENAMETOOLONG, ELOOP].find { |k| k::Errno == n }
-end
+# The classes (9 at startup, the others at the first use) and Errno.__class_of are in builtins.rs (errno_classes).
 
 class IO
 end
