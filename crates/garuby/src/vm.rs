@@ -804,6 +804,13 @@ impl<'p> Vm<'p> {
             const_changed();
             self.const_cache_objects = false;
         }
+        self.collect_heap(pending);
+    }
+
+    /// `collect` but for the constant caches.  Apart: with the test in the same function the
+    /// copying loop kept one variable fewer in a register (GC stress +0.49 % on array.rb).
+    #[inline(never)]
+    fn collect_heap(&mut self, pending: &mut Object) {
         let mut c = self.heap.start();
         for v in &mut self.ec.regs[..self.ec.sp] {
             c.forward(v);
