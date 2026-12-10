@@ -312,6 +312,9 @@ struct Cache {
     serial: u64,
     class: ClassId,
     method: Method,
+    /// Not 0: `send_op` pushes the frame itself (a `Code::simple` method, called with as many
+    /// plain arguments), and this is the callee's frame size (registers and environment).
+    fast: u32,
 }
 
 pub struct Class {
@@ -625,7 +628,7 @@ impl<'p> Vm<'p> {
         self.strings.extend(u.strings.iter().map(|s| &s[..]));
         self.sigs.extend(u.sigs.iter().map(|(&k, v)| (k, v.clone())));
         self.files.push(u.path.clone());
-        let empty = Cache { serial: 0, class: ClassId::OBJECT, method: Method::AttrReader(Sym(0)) };
+        let empty = Cache { serial: 0, class: ClassId::OBJECT, method: Method::AttrReader(Sym(0)), fast: 0 };
         self.caches.resize(self.sites.len(), empty);
         assert!(u.first_ivc as usize == self.ivcs.len(), "a unit out of order");
         self.ivcs.resize(self.ivcs.len() + u.nivcs as usize, IvarCache { shape: crate::shape::NO_SHAPE, index: 0, next: crate::shape::NO_SHAPE });
@@ -1676,7 +1679,15 @@ impl<'p> Vm<'p> {
             }
             _ => {}
         }
-        self.caches[site as usize] = Cache { serial: self.serial, class, method: m };
+        let fast = match m {
+            Method::Func(id, ..) => {
+                let callee = &self.codes[id.0 as usize];
+                let simple = callee.simple && callee.nparams as usize == s.args.len as usize && matches!(s.block, SiteBlock::None) && !s.splat && !s.kw;
+                if simple { callee.nregs + callee.nenv } else { 0 }
+            }
+            _ => 0,
+        };
+        self.caches[site as usize] = Cache { serial: self.serial, class, method: m, fast };
         m
     }
 
@@ -3203,12 +3214,11 @@ impl<'p> Vm<'p> {
         let r = self.ec.regs[base + recv as usize];
         let class = if r.is_object() { self.heap.get(r).class } else { self.class_of(r) };
         let c = &self.caches[site as usize];
-        if c.serial == self.serial && c.class == class && let Method::Func(id, owner, mid, cref) = c.method {
-            let s = &self.sites[site as usize];
-            let args = s.args.get(&code.pool);
-            let callee = self.code(id);
-            if callee.simple && callee.nparams as usize == args.len() && matches!(s.block, SiteBlock::None) && !s.splat && !s.kw {
-                let frame = (callee.nregs + callee.nenv) as usize;
+        // `fast` was decided when the cache was filled (`send_miss`).
+        if c.serial == self.serial && c.class == class && c.fast != 0 && let Method::Func(id, owner, mid, cref) = c.method {
+            let frame = c.fast as usize;
+            let args = self.sites[site as usize].args.get(&code.pool);
+            {
                 self.reserve(top + frame);
                 for (i, a) in args.iter().enumerate() {
                     self.ec.regs[top + 1 + i] = self.ec.regs[base + a.index()];
