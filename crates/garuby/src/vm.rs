@@ -350,7 +350,9 @@ struct Cache {
     /// plain arguments), and this is the callee's frame size (registers and environment).
     fast: u16,
     /// The site's arguments in the pool (`SendSite::args`), so that the fast call does not
-    /// read the site (`Cache` 40 -> 48 bytes; a call -10 instructions).
+    /// read the site (`Cache` 40 -> 48 bytes; a call -10 instructions).  For `Method::AttrReader`:
+    /// `args` is a shape and `nargs` the slot of the instance variable in it (u16::MAX: not
+    /// set, nil), which `send_op` reads itself; `NO_SHAPE` until `send_slow` fills them.
     nargs: u16,
     args: u32,
 }
@@ -1765,7 +1767,9 @@ impl<'p> Vm<'p> {
             Ok(n) => (fast, n),
             Err(_) => (0, 0),
         };
-        self.caches[site as usize] = Cache { serial: self.serial, class, method: m, fast, nargs, args: s.args.start };
+        // An `attr_reader`'s cache starts without its instance variable (`send_slow` fills it).
+        let args = if let Method::AttrReader(_) = m { crate::shape::NO_SHAPE } else { s.args.start };
+        self.caches[site as usize] = Cache { serial: self.serial, class, method: m, fast, nargs, args };
         m
     }
 
@@ -3543,6 +3547,25 @@ impl<'p> Vm<'p> {
             }
             return self.send_op_full(code, base, top, pc);
         }
+        self.send_op_other(code, base, top, pc, d, r, class, site)
+    }
+
+    /// `send_op` of a heap object past its fast call: an `attr_reader` whose instance variable
+    /// is cached for the object's shape is read here; the others go to `send_slow`.  Not in
+    /// `send_op`: there it cost fib +2.0 % (the fast call's registers).
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn send_op_other(&mut self, code: &Code, base: usize, top: usize, pc: usize, d: u32, r: Value, class: ClassId, site: u32) -> Result<bool> {
+        let c = &self.caches[site as usize];
+        if let Method::AttrReader(_) = c.method
+            && c.serial == self.serial
+            && c.class == class
+            && let o = self.heap.get(r)
+            && o.shape == c.args
+        {
+            self.ec.regs[base + d as usize] = o.ivars.get(c.nargs as usize).copied().unwrap_or(Value::NIL);
+            return Ok(false);
+        }
         if let Some(f) = self.ec.frames.last_mut() {
             f.pc = pc as u32;
         }
@@ -3605,6 +3628,7 @@ impl<'p> Vm<'p> {
         if matches!(s.block, SiteBlock::None) && !s.splat && !s.kw {
             match (m, s.args.len) {
                 (Method::AttrReader(name), 0) => {
+                    self.fill_attr_cache(site, class, r, name);
                     self.ec.regs[base + d as usize] = self.get_ivar(r, name);
                     return Ok(false);
                 }
@@ -3622,6 +3646,26 @@ impl<'p> Vm<'p> {
             return Ok(true);
         }
         self.call_site(m, r, s.args.get(&code.pool), s.block, NO_BLOCK, base, top, base + d as usize, s.splat, s.kw)
+    }
+
+    /// The instance variable of an `attr_reader` in the cache of `site` (valid for `class`), for
+    /// the shape of `r` (`Cache::args`), so that `send_op` reads it itself.
+    fn fill_attr_cache(&mut self, site: u32, class: ClassId, r: Value, name: Sym) {
+        if !r.is_object() {
+            return;
+        }
+        let shape = self.heap.get(r).shape;
+        let slot = match self.shapes.index(shape, name) {
+            None => u16::MAX,
+            Some(i) => match u16::try_from(i) {
+                Ok(i) if i != u16::MAX => i,
+                _ => return,
+            },
+        };
+        let c = &mut self.caches[site as usize];
+        if c.serial == self.serial && c.class == class && matches!(c.method, Method::AttrReader(n) if n == name) {
+            (c.args, c.nargs) = (shape, slot);
+        }
     }
 
     /// The ops that `run` does not do itself: it writes the destination register, or pushes the
