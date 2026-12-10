@@ -362,6 +362,8 @@ pub(crate) const INHERITED: &str = "inherited";
 
 /// The most frames on the control frame stack (builtins' too): more is a SystemStackError.
 const MAX_FRAMES: usize = 10_000;
+/// `send_op` nil-fills a frame up to this size with fixed stores.
+const SMALL_FRAME: usize = 16;
 
 /// Where the CPU's stack is now (the address of a local).
 #[inline(always)]
@@ -641,7 +643,7 @@ impl<'p> Vm<'p> {
     /// a `def` is private, `return` leaves it (docs/require.md 4).
     pub(crate) fn run_toplevel(&mut self, main: FuncId, base: usize) -> Result {
         let code = &self.codes[main.0 as usize];
-        let size = (code.nregs + code.nenv) as usize;
+        let size = code.frame as usize;
         self.reserve(base + size);
         self.ec.regs[base + 1..base + size].fill(Value::NIL);
         self.ec.regs[base] = self.main;
@@ -2307,7 +2309,7 @@ impl<'p> Vm<'p> {
     #[allow(clippy::too_many_arguments)]
     fn enter_func(&mut self, id: FuncId, owner: ClassId, mid: Sym, cref: Cref, a: Args, dst: u32, flags: u32) -> Result<()> {
         let code = self.code(id);
-        let frame = (code.nregs + code.nenv) as usize;
+        let frame = code.frame as usize;
         self.reserve(a.at + frame);
         // The keyword arguments go to the last parameter of a method that takes them;
         // to one that does not, they are a positional Hash.
@@ -2467,7 +2469,7 @@ impl<'p> Vm<'p> {
         let code = &self.codes[id.0 as usize];
         let (nlead, npost) = ((code.nrequired - code.npost) as usize, code.npost as usize);
         let nopt = code.nparams as usize - code.nrequired as usize - code.rest as usize - code.kw as usize - code.block_param as usize;
-        let (rest, kw, frame) = (code.rest, code.kw, (code.nregs + code.nenv) as usize);
+        let (rest, kw, frame) = (code.rest, code.kw, code.frame as usize);
         let n = given.len();
         let opts = (n - nlead - npost).min(nopt);
         let p = at + 1;
@@ -2559,7 +2561,7 @@ impl<'p> Vm<'p> {
             }
             _ => args,
         };
-        let frame = (code.nregs + code.nenv) as usize;
+        let frame = code.frame as usize;
         self.reserve(top + frame);
         self.ec.regs[top] = br.self_v;
         let fixed = code.nparams as usize - code.rest as usize;
@@ -2616,7 +2618,7 @@ impl<'p> Vm<'p> {
         }
         // Read again: `block_arg0` may have collected.
         let br = self.ec.blocks[h as usize];
-        let frame = (code.nregs + code.nenv) as usize;
+        let frame = code.frame as usize;
         self.reserve(top + frame);
         self.ec.regs[top] = br.self_v;
         self.ec.regs[top + 1..top + frame].fill(Value::NIL);
@@ -2970,7 +2972,7 @@ impl<'p> Vm<'p> {
                 (base, pc) = (f.base as usize, f.pc as usize);
                 code = self.code(f.func);
                 ops = &code.ops[..];
-                self.ec.sp = base + code.nregs as usize + code.nenv as usize;
+                self.ec.sp = base + code.frame as usize;
                 window!();
             }};
         }
@@ -3219,9 +3221,10 @@ impl<'p> Vm<'p> {
             let f = self.ec.frames.pop().expect("no frame");
             return self.leave_rare(f, x);
         }
+        // The register first: then `reload!` need not read the frame count again.
+        self.ec.regs[dst as usize] = x;
         let n = self.ec.frames.len() - 1;
         self.ec.frames.truncate(n);
-        self.ec.regs[dst as usize] = x;
         false
     }
 
@@ -3304,15 +3307,24 @@ impl<'p> Vm<'p> {
             let frame = c.fast as usize;
             let args = self.sites[site as usize].args.get(&code.pool);
             {
-                self.reserve(top + frame);
-                for (i, a) in args.iter().enumerate() {
-                    self.ec.regs[top + 1 + i] = self.ec.regs[base + a.index()];
-                }
-                self.ec.regs[top] = r;
-                // The registers past the arguments start nil (no root left by an earlier frame).
-                self.ec.regs[top + 1 + args.len()..top + frame].fill(Value::NIL);
                 if self.ec.frames.len() >= MAX_FRAMES {
                     return Self::stack_too_deep();
+                }
+                // The registers past the arguments start nil (no root left by an earlier frame).
+                // A small frame gets 8 or SMALL_FRAME nils in fixed stores: past the frame is unused.
+                self.reserve(top + frame.max(SMALL_FRAME));
+                let (caller, callee) = self.ec.regs.split_at_mut(top);
+                if frame <= 8 {
+                    callee[..8].copy_from_slice(&[Value::NIL; 8]);
+                } else if frame <= SMALL_FRAME {
+                    callee[..SMALL_FRAME].copy_from_slice(&[Value::NIL; SMALL_FRAME]);
+                } else {
+                    callee[..frame].fill(Value::NIL);
+                }
+                let (caller, callee) = (&caller[base..], &mut callee[..=args.len()]);
+                callee[0] = r;
+                for (x, a) in callee[1..].iter_mut().zip(args) {
+                    *x = caller[a.index()];
                 }
                 let home = self.next_frame();
                 self.ec.frames.push(Frame { func: id, base: top as u32, pc: 0, dst: (base + d as usize) as u32, blk: NO_BLOCK, own: NO_BLOCK, cref, flags: IS_HOME, method: (owner, mid), home });
@@ -3358,7 +3370,33 @@ impl<'p> Vm<'p> {
         // `send_op` is called from here, not from `run`: a second call site cost `run` a
         // register (the jump table's base: 1 instruction an op on `while`).  This function is
         // small so that it saves no registers before it jumps to either.
-        if let Op::Send(..) = code.ops[pc - 1] { self.send_op(code, base, top, pc) } else { self.other_op(code, base, top, pc) }
+        match code.ops[pc - 1] {
+            Op::Send(..) => self.send_op(code, base, top, pc),
+            Op::OptLtlt(..) => self.opt_ltlt(code, base, top, pc),
+            _ => self.other_op(code, base, top, pc),
+        }
+    }
+
+    /// `opt_ltlt` on an Array (the builtin's push); the others go to `other_op`.  Not in `run`:
+    /// a push may call the allocator.  Before `other_op`: its prologue and dispatch cost a push
+    /// about 100 instructions (Optcarrot ~14M a run).
+    #[inline(never)]
+    fn opt_ltlt(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
+        let Op::OptLtlt(d, a, b, _) = code.ops[pc - 1] else { unreachable!("not opt_ltlt") };
+        let r = self.ec.regs[base + a as usize];
+        if r.is_object() && self.redefined[BinaryOp::Ltlt as usize] & ARRAY_FLAG == 0 {
+            let x = self.ec.regs[base + b as usize];
+            let o = self.heap.get_mut(r);
+            if o.class == ClassId::ARRAY && let Body::Array(v) = &mut o.body {
+                let before = v.capacity();
+                v.push(x);
+                let grown = v.capacity() - before;
+                self.heap.charge(grown * size_of::<Value>());
+                self.ec.regs[base + d as usize] = r;
+                return Ok(false);
+            }
+        }
+        self.other_op(code, base, top, pc)
     }
 
     /// `slow_op` but for `Op::Send`.

@@ -230,6 +230,8 @@ pub struct Code {
     /// The size of the environment, after the registers in the frame (0 if there is none).
     /// In a block it is 1: the slot holds the environment the block was made in (`outer_env`).
     pub nenv: u32,
+    /// `nregs + nenv`: the frame size (`run` reloads it on every call and return).
+    pub frame: u32,
     /// Without `self`.
     pub nparams: u32,
     /// The required parameters (the fewest arguments): those before the first optional one,
@@ -494,7 +496,7 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> Code {
     thread_jumps(&mut l.ops);
     compact(&mut l.ops, &mut l.lines, &mut l.handlers);
     fuse_branches(&mut l.ops);
-    Code { name: f.name.clone(), ops: l.ops, lines: l.lines, block_level: u16::try_from(info.block_level).expect("blocks nested too deep"), handlers: l.handlers, nregs: f.num_values + 1, nenv: info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, npost: info.npost, rest: info.rest, rest_or_post: info.rest || info.npost > 0, block_param: info.block_param, block_args_slow: info.npost > 0 || info.kw || info.block_param, kw: info.kw, simple: !info.rest && info.npost == 0 && !info.kw && !info.block_param && info.nrequired == f.blocks[0].params.len() as u32 - 1 && f.num_values + 1 + info.nenv >= f.blocks[0].params.len() as u32, file: info.file, pool: f.pool.clone() }
+    Code { name: f.name.clone(), ops: l.ops, lines: l.lines, block_level: u16::try_from(info.block_level).expect("blocks nested too deep"), handlers: l.handlers, nregs: f.num_values + 1, nenv: info.nenv, frame: f.num_values + 1 + info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, npost: info.npost, rest: info.rest, rest_or_post: info.rest || info.npost > 0, block_param: info.block_param, block_args_slow: info.npost > 0 || info.kw || info.block_param, kw: info.kw, simple: !info.rest && info.npost == 0 && !info.kw && !info.block_param && info.nrequired == f.blocks[0].params.len() as u32 - 1 && f.num_values + 1 + info.nenv >= f.blocks[0].params.len() as u32, file: info.file, pool: f.pool.clone() }
 }
 
 impl<'a> Lower<'a> {
@@ -1016,7 +1018,7 @@ mod tests {
     /// No longer a limit of the call path: `Vm::codes` holds references (8 bytes), not `Code`s
     /// (docs/require.md 1.3).  Kept to see a change of the size.
     #[test]
-    fn code_is_152_bytes() {
-        assert_eq!(std::mem::size_of::<Code>(), 152);
+    fn code_is_160_bytes() {
+        assert_eq!(std::mem::size_of::<Code>(), 160);
     }
 }
