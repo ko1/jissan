@@ -84,7 +84,8 @@ pub enum Op {
     Super(u32, u32),
     /// (destination, superclass, index into `Program::class_defs`)
     DefineClass(u32, u32, u32),
-    GetConstant(u32, Sym),
+    /// (destination, name, index into `Vm::const_caches`: the numbers of the ivar caches)
+    GetConstant(u32, Sym, u32),
     SetConstant(Sym, u32),
     /// (destination, scope, name)
     GetConstantFrom(u32, u32, Sym),
@@ -1173,7 +1174,7 @@ fn op_of(inst: &Insn, tables: &mut Tables, imm: Option<i32>) -> Op {
             tables.class_defs.push(ClassDef { name, body, module, under: under.map(|u| u.0) });
             Op::DefineClass(dst.0, superclass.0, tables.first_class_def + tables.class_defs.len() as u32 - 1)
         }
-        Insn::GetConstant(d, name) => Op::GetConstant(d.0, name),
+        Insn::GetConstant(d, name) => Op::GetConstant(d.0, name, tables.ivc()),
         Insn::SetConstant(name, v) => Op::SetConstant(name, v.0),
         Insn::GetConstantFrom(d, scope, name) => Op::GetConstantFrom(d.0, scope.0, name),
         Insn::SingletonClass { dst, target, body } => Op::SingletonClass(dst.0, target.0, body),
@@ -1247,7 +1248,7 @@ impl fmt::Display for Code {
                 Op::DefineSingletonMethod(class, mid, func) => write!(f, "define_singleton_method v{class}, :{}, func{}", mid.name(), func.0)?,
                 Op::Super(d, site) => write!(f, "v{d} = super site{site}")?,
                 Op::DefineClass(d, sup, def) => write!(f, "v{d} = define_class v{sup}, class_def{def}")?,
-                Op::GetConstant(d, name) => write!(f, "v{d} = get_constant :{}", name.name())?,
+                Op::GetConstant(d, name, _) => write!(f, "v{d} = get_constant :{}", name.name())?,
                 Op::SetConstant(name, v) => write!(f, "set_constant :{}, v{v}", name.name())?,
                 Op::GetConstantFrom(d, scope, name) => write!(f, "v{d} = get_constant_from v{scope}, :{}", name.name())?,
                 Op::SingletonClass(d, target, body) => write!(f, "v{d} = singleton_class v{target}, func{}", body.0)?,

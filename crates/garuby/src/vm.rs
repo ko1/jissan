@@ -34,10 +34,18 @@ use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
 use std::collections::HashMap;
 use std::io::Write;
 
+/// Bumped whenever a lexical constant reference may find another value: a constant set or
+/// removed or deprecated, a module included or prepended, a superclass set, a collection (the
+/// caches hold values the collector does not update).  Global, not per `Vm`: `ConstTable`
+/// has no `Vm` (several `Vm`s in one process only invalidate each other's caches).
+static CONST_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn const_changed() { CONST_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
+
 /// A class's constants: a map, and the names in definition order (`Module#constants`).
 #[derive(Debug, Default)]
 pub struct ConstTable {
-    map: HashMap<Sym, Value>,
+    map: crate::insn::FxMap<Sym, Value>,
     order: Vec<Sym>,
     /// `private_constant`: the names `A::B` may not name.
     private: Vec<Sym>,
@@ -49,6 +57,7 @@ impl ConstTable {
     pub fn get(&self, name: &Sym) -> Option<&Value> { self.map.get(name) }
     pub fn contains_key(&self, name: &Sym) -> bool { self.map.contains_key(name) }
     pub fn insert(&mut self, name: Sym, v: Value) -> Option<Value> {
+        const_changed();
         let old = self.map.insert(name, v);
         if old.is_none() {
             self.order.push(name);
@@ -56,15 +65,20 @@ impl ConstTable {
         old
     }
     pub fn remove(&mut self, name: &Sym) -> Option<Value> {
+        const_changed();
         let v = self.map.remove(name)?;
         self.order.retain(|n| n != name);
         self.deprecated.retain(|n| n != name);
         Some(v)
     }
-    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> { self.map.values_mut() }
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> {
+        const_changed();
+        self.map.values_mut()
+    }
     pub fn iter(&self) -> impl Iterator<Item = (&Sym, &Value)> { self.map.iter() }
     pub fn is_private(&self, name: Sym) -> bool { self.private.contains(&name) }
     pub fn set_private(&mut self, name: Sym, private: bool) {
+        const_changed();
         self.private.retain(|&n| n != name);
         if private {
             self.private.push(name);
@@ -73,6 +87,7 @@ impl ConstTable {
     pub fn private_names(&self) -> &[Sym] { &self.private }
     pub fn is_deprecated(&self, name: Sym) -> bool { self.deprecated.contains(&name) }
     pub fn set_deprecated(&mut self, name: Sym) {
+        const_changed();
         if !self.deprecated.contains(&name) {
             self.deprecated.push(name);
         }
@@ -306,6 +321,14 @@ struct IvarCache {
     next: ShapeId,
 }
 
+/// The inline cache of a `get_constant`: its value in `cref` while `CONST_SERIAL` is `serial`.
+#[derive(Clone, Copy)]
+struct ConstCache {
+    serial: u64,
+    cref: Cref,
+    value: Value,
+}
+
 #[derive(Clone, Copy)]
 struct Cache {
     /// `Vm::serial` when it was filled; 0 is empty.
@@ -487,6 +510,8 @@ pub struct Vm<'p> {
     caches: Vec<Cache>,
     /// By the third operand of `get/set_instance_variable`.
     ivcs: Vec<IvarCache>,
+    /// By the third operand of `get_constant` (numbered with `ivcs`).
+    const_caches: Vec<ConstCache>,
     pub(crate) shapes: Shapes,
     /// The serial of the last frame of a method or lambda (`Frame::home`).
     frame_serial: u64,
@@ -554,6 +579,7 @@ impl<'p> Vm<'p> {
             serial: 1,
             caches: Vec::new(),
             ivcs: Vec::new(),
+            const_caches: Vec::new(),
             shapes: Shapes::new(),
             frame_serial: 0,
             raise_sym: intern("raise"),
@@ -591,6 +617,7 @@ impl<'p> Vm<'p> {
             vm.link_meta(ClassId(i as u32));
         }
         vm.classes[ClassId::OBJECT.0 as usize].includes.push(ClassId::KERNEL);
+        const_changed();
         for g in ["$VERBOSE", "$DEBUG"] {
             vm.globals.insert(intern(g), Value::FALSE);
         }
@@ -637,6 +664,7 @@ impl<'p> Vm<'p> {
         self.caches.resize(self.sites.len(), empty);
         assert!(u.first_ivc as usize == self.ivcs.len(), "a unit out of order");
         self.ivcs.resize(self.ivcs.len() + u.nivcs as usize, IvarCache { shape: crate::shape::NO_SHAPE, index: 0, next: crate::shape::NO_SHAPE });
+        self.const_caches.resize(self.ivcs.len(), ConstCache { serial: 0, cref: 0, value: Value::NIL });
     }
 
     /// Runs the top level `main` of a unit with its frame at register `base`: `self` is main,
@@ -745,6 +773,7 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn collect(&mut self, pending: &mut Object) {
+        const_changed();
         let mut c = self.heap.start();
         for v in &mut self.ec.regs[..self.ec.sp] {
             c.forward(v);
@@ -893,6 +922,7 @@ impl<'p> Vm<'p> {
         self.add_meta(c);
         let m = self.classes[c.0 as usize].meta.unwrap();
         self.classes[m.0 as usize].superclass = Some(sup);
+        const_changed();
         m
     }
 
@@ -906,6 +936,7 @@ impl<'p> Vm<'p> {
         };
         let m = k.meta.unwrap();
         self.classes[m.0 as usize].superclass = Some(sup);
+        const_changed();
     }
 
     /// A class with no name yet (`resolve_anon_name`).
@@ -1350,6 +1381,7 @@ impl<'p> Vm<'p> {
             let k = &mut self.classes[c.0 as usize];
             let list = if prepend { &mut k.prepends } else { &mut k.includes };
             list.insert(at, x);
+            const_changed();
             at += 1;
         }
     }
@@ -3398,8 +3430,21 @@ impl<'p> Vm<'p> {
             Op::OptLtlt(..) => self.opt_ltlt(code, base, top, pc),
             Op::OptAref(..) => self.opt_plain(code, base, top, pc),
             Op::OptAset(..) => self.opt_aset(code, base, top, pc),
+            Op::GetConstant(..) => self.get_constant(code, base, top, pc),
             _ => self.other_op(code, base, top, pc),
         }
+    }
+
+    /// `get_constant` whose cache holds its value in this scope; the others go to `other_op`.
+    #[inline(never)]
+    fn get_constant(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
+        let Op::GetConstant(d, _, ic) = code.ops[pc - 1] else { unreachable!("not get_constant") };
+        let c = self.const_caches[ic as usize];
+        if c.serial == CONST_SERIAL.load(std::sync::atomic::Ordering::Relaxed) && c.cref == self.cur().cref {
+            self.ec.regs[base + d as usize] = c.value;
+            return Ok(false);
+        }
+        self.other_op(code, base, top, pc)
     }
 
     /// `opt_ltlt` on an Array (the builtin's push); the others go to `opt_send`.  Not in `run`:
@@ -3512,14 +3557,21 @@ impl<'p> Vm<'p> {
                 self.end_default_visibility(since);
                 (d, v?)
             }
-            Op::GetConstant(d, name) => {
+            Op::GetConstant(d, name, ic) => {
                 // The warning calls into Ruby: read the constant after it (the value may move).
                 if self.any_deprecated_consts {
                     self.lookup_const(self.cur().cref, name)?;
                     self.warn_deprecated_const(self.lexical_const_owner(self.cur().cref, name), name, true, top)?;
                 }
                 match self.lookup_const(self.cur().cref, name) {
-                    Ok(v) => (d, v),
+                    Ok(v) => {
+                        // Not while a constant is deprecated: each read warns.
+                        if !self.any_deprecated_consts {
+                            let serial = CONST_SERIAL.load(std::sync::atomic::Ordering::Relaxed);
+                            self.const_caches[ic as usize] = ConstCache { serial, cref: self.cur().cref, value: v };
+                        }
+                        (d, v)
+                    }
                     Err(e) => (d, self.lazy_const(name, e)?),
                 }
             }
