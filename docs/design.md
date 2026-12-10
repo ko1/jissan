@@ -299,7 +299,7 @@ SSA form は JIT compiler 用の正準表現として保持する。
 
 「1 値 1 register」に頼っていたものと扱い:
 
-- 落とす `lit nil`（frame は nil で始まり、その op しか書かない）: その register を使う値がその 1 つだけのときに限り落とす。ほかは `lit nil` を出す。
+- 落とす `lit nil`（frame は nil で始まり、その op しか書かない）: その register にあるのが `lit nil` の値だけのときに限り落とす。`lit nil` の値は coalesce せず、ほかの値が使わない 1 つの register を共有させる（opt-7、440f886）。
 - binding / local_variables / eval: register の local は名前だけで値を読まない（`Slot::Reg`）。読むのは environment の register だけ（上の専用 register）。backtrace は pc と line だけ。`--dump-code` は register 番号を `v` で出す。
 - 捕まえた変数: environment の中（register ではない）。block literal の environment は send の operand なので、その send までは生きている。`BlockRef` は値を写す。
 - send の引数: pool の番号を register に書き換える（`Code::pool`）。`SiteBlock`・`ClassDef::under` も。結果の register が引数と同じでもよい（引数は frame を積むときに写し、結果は戻りで書く）。
