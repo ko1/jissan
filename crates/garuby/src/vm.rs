@@ -320,6 +320,17 @@ struct IvarCache {
     next: ShapeId,
 }
 
+/// An entry of `Vm::send_cache`.
+#[derive(Clone, Copy)]
+struct SendCache {
+    serial: u64,
+    class: ClassId,
+    name: Sym,
+    method: Option<Method>,
+}
+/// The entries of `Vm::send_cache` (a power of two).
+const SEND_CACHE: usize = 256;
+
 /// The inline cache of a `get_constant`: its value in `cref` while `CONST_SERIAL` is `serial`.
 #[derive(Clone, Copy)]
 struct ConstCache {
@@ -524,6 +535,9 @@ pub struct Vm<'p> {
     missing_sym: Sym,
     /// `Kernel#send`, `BasicObject#__send__` (`call_site` calls what they name itself).
     send_syms: [Sym; 2],
+    /// `lookup` for `send(:name)` (`through_send_slow`), direct-mapped by (class, name), valid
+    /// while `serial` is the entry's.
+    send_cache: Vec<SendCache>,
     /// `method_added`, `singleton_method_added`.
     added_syms: [Sym; 2],
     /// Has a method of a name in `added_syms` been defined (not the builtin ones)?  Until then
@@ -590,6 +604,7 @@ impl<'p> Vm<'p> {
             raise_sym: intern("raise"),
             missing_sym: intern("method_missing"),
             send_syms: [intern("send"), intern("__send__")],
+            send_cache: vec![SendCache { serial: 0, class: NO_CLASS, name: Sym(0), method: None }; SEND_CACHE],
             added_syms: [intern("method_added"), intern("singleton_method_added")],
             added_hook: false,
             errinfo_sym: crate::compile::errinfo_sym(),
@@ -2917,7 +2932,18 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn through_send_slow(&mut self, m: Method, a: Args) -> (Method, Args) {
         let Kind::Symbol(name) = self.ec.regs[a.at + 1].kind() else { return (m, a) };
-        let Some(target) = self.lookup(self.class_of(self.ec.regs[a.at]), name) else { return (m, a) };
+        let class = self.class_of(self.ec.regs[a.at]);
+        // Optcarrot's CPU sends a Symbol a few times per instruction (`send(*DISPATCH[op])`).
+        let i = (class.0.wrapping_mul(0x9e37_79b9) ^ name.0) as usize & (SEND_CACHE - 1);
+        let e = self.send_cache[i];
+        let target = if e.serial == self.serial && e.class == class && e.name == name {
+            e.method
+        } else {
+            let method = self.lookup(class, name);
+            self.send_cache[i] = SendCache { serial: self.serial, class, name, method };
+            method
+        };
+        let Some(target) = target else { return (m, a) };
         self.ec.regs.copy_within(a.at + 2..a.top(), a.at + 1);
         (target, Args { argc: a.argc - 1, ..a })
     }
@@ -2946,8 +2972,9 @@ impl<'p> Vm<'p> {
             kw = false;
         }
         self.reserve(top + 1 + n);
-        let elems = self.array(arr).unwrap()[..n].to_vec();
-        self.ec.regs[top + 1..top + 1 + n].copy_from_slice(&elems);
+        // Straight from the heap (no copy in a Vec): `reserve` does not collect.
+        let Body::Array(elems) = &self.heap.get(arr).body else { unreachable!("not an Array") };
+        self.ec.regs[top + 1..top + 1 + n].copy_from_slice(&elems[..n]);
         self.ec.regs[top] = recv;
         Args { at: top, argc: n, blk, kw }
     }
