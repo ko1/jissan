@@ -1,0 +1,8 @@
+true
+false
+#<MatchData "b">
+2
+true
+"a\\.b"
+"x"
+"a\\ b"

@@ -1150,7 +1150,10 @@ pub fn define(vm: &mut Vm) {
     vm.def(meta, "new", -1, new);
     vm.def(meta, "compile", -1, new);
     let escape: Builtin = |vm, a| {
-        let s = vm.bytes_arg(&a, 0)?;
+        let s = match vm.arg(&a, 0).kind() {
+            Kind::Symbol(sym) => sym.name().as_bytes().to_vec(),
+            _ => vm.bytes_arg(&a, 0)?,
+        };
         let mut out = Vec::new();
         for &b in &s {
             match b {
@@ -1283,6 +1286,10 @@ pub fn define(vm: &mut Vm) {
         }
         Ok(Value::bool(prog.search_checked(&s, from)?.is_some()))
     });
+    // Symbol#match / match? / =~ are String's on `to_s`.
+    vm.def(ClassId::SYMBOL, "match", -1, |vm, a| symbol_via_string(vm, &a, "match"));
+    vm.def(ClassId::SYMBOL, "match?", -1, |vm, a| symbol_via_string(vm, &a, "match?"));
+    vm.def(ClassId::SYMBOL, "=~", 1, |vm, a| symbol_via_string(vm, &a, "=~"));
     vm.def(ClassId::NIL_CLASS, "=~", 1, |_, _| Ok(Value::NIL));
     vm.def(ClassId::KERNEL, "!~", 1, |vm, a| {
         let r = vm.send(vm.recv(&a), intern("=~"), &[vm.arg(&a, 0)], a.top())?;
@@ -1670,4 +1677,10 @@ pub fn define_sub(vm: &mut Vm) {
     vm.def(string, "scan", 1, |vm, a| scan(vm, &a));
     vm.def(string, "sub!", -1, |vm, a| sub_gsub(vm, &a, false, true));
     vm.def(string, "gsub!", -1, |vm, a| sub_gsub(vm, &a, true, true));
+}
+
+fn symbol_via_string(vm: &mut Vm, a: &Args, name: &str) -> Result<Value> {
+    let s = vm.send(vm.recv(a), intern("to_s"), &[], a.top())?;
+    let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(a, i)).collect();
+    vm.send(s, intern(name), &args, a.top())
 }

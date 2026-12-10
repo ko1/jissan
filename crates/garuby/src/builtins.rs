@@ -1657,6 +1657,34 @@ fn backtrace_location(vm: &mut Vm) {
         REPORT_ON_EXCEPTION.with(|c| c.set(v.truthy()));
         Ok(v)
     });
+    // `Thread.current[:k]`: fiber-local storage of the one (main) thread, in a Hash kept in a global.
+    vm.def(tsc, "current", 0, |vm, a| {
+        let Kind::Class(thread) = vm.recv(&a).kind() else { unreachable!() };
+        let cur = intern("$__thread_current");
+        let t = vm.global(cur);
+        if t != Value::NIL {
+            return Ok(t);
+        }
+        let t = vm.alloc(Object::new(thread, Body::Plain));
+        // Rooted (as a global) before the Hash is allocated.
+        vm.set_global(cur, t);
+        // The collector moves objects: `t` is read again from the global after the allocation.
+        let h = vm.new_hash();
+        let t = vm.global(cur);
+        vm.set_ivar(t, intern("@__locals"), h)?;
+        Ok(t)
+    });
+    vm.def(thread, "[]", 1, |vm, a| {
+        let k = Value::symbol(vm.name_arg(&a, 0)?);
+        let h = vm.get_ivar(vm.recv(&a), intern("@__locals"));
+        Ok(vm.hash_get(h, k, a.top())?.unwrap_or(Value::NIL))
+    });
+    vm.def(thread, "[]=", 2, |vm, a| {
+        let k = Value::symbol(vm.name_arg(&a, 0)?);
+        let (v, h) = (vm.arg(&a, 1), vm.get_ivar(vm.recv(&a), intern("@__locals")));
+        vm.hash_set(h, k, v, a.top())?;
+        Ok(v)
+    });
     let bt = vm.new_class(thread, intern("Backtrace"), Some(ClassId::OBJECT), false);
     let loc = vm.new_class(bt, intern("Location"), Some(ClassId::OBJECT), false);
     let meta = vm.classes[loc.0 as usize].meta.expect("Location's singleton class");
@@ -2182,6 +2210,8 @@ fn module_const_defined(vm: &mut Vm) {
     // `private_constant` / `public_constant`: only `A::B` (and `defined?`, `constants`) see it; `const_get` does not.
     let private: Builtin = |vm, a| set_constant_visibility(vm, a, true);
     vm.def(ClassId::MODULE, "private_constant", -1, private);
+    // No keyword-splat flagging here: `ruby2_keywords` only has to exist (delegate.rb calls it).
+    vm.def_private(ClassId::MODULE, "ruby2_keywords", -1, |_vm, _a| Ok(Value::NIL));
     // Reading a deprecated constant warns (Warning[:deprecated], off by default): the hooks are in vm.rs and const_get.
     vm.def(ClassId::MODULE, "deprecate_constant", -1, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
