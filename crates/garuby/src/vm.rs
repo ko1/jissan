@@ -3143,7 +3143,8 @@ impl<'p> Vm<'p> {
                     continue;
                 }
                 Op::GetInstanceVariable(d, _, ic) => {
-                    let (s, c) = (reg!(0), self.ivcs[ic as usize]);
+                    // `r[..=d]` first: its one bounds check covers `r[0]` and the store to `r[d]`.
+                    let (s, c) = (r[..=d as usize][0], self.ivcs[ic as usize]);
                     if s.is_object() {
                         let o = self.heap.get(s);
                         if o.shape == c.shape {
@@ -3153,7 +3154,8 @@ impl<'p> Vm<'p> {
                     }
                 }
                 Op::GetInstanceVariableBranch(d, _, ic) => {
-                    let (s, c) = (reg!(0), self.ivcs[ic as usize]);
+                    // `r[..=d]` first: its one bounds check covers `r[0]` and the store to `r[d]`.
+                    let (s, c) = (r[..=d as usize][0], self.ivcs[ic as usize]);
                     if s.is_object() {
                         let o = self.heap.get(s);
                         if o.shape == c.shape {
@@ -3166,7 +3168,9 @@ impl<'p> Vm<'p> {
                     }
                 }
                 Op::SetInstanceVariable(_, v, ic) => {
-                    let (s, x, c) = (reg!(0), reg!(v), self.ivcs[ic as usize]);
+                    // One bounds check for `r[0]` and `r[v]`.
+                    let w = &r[..=v as usize];
+                    let (s, x, c) = (w[0], w[v as usize], self.ivcs[ic as usize]);
                     if s.is_object() && c.shape == c.next {
                         let o = self.heap.get_mut(s);
                         if o.shape == c.shape {
