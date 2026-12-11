@@ -479,6 +479,8 @@ pub struct Vm<'p> {
     class_defs: Vec<ClassDef>,
     strings: Vec<&'p [u8]>,
     pub(crate) sigs: HashMap<u32, (String, u32)>,
+    /// Where `attr_reader` / `attr_writer` / `attr_accessor` defined a method: (file, line), for `source_location`.
+    pub(crate) attr_locs: HashMap<(ClassId, Sym), (u32, u32)>,
     /// The source files, by `Code::file`.
     pub(crate) files: Vec<String>,
     /// What the compilation of the next unit goes on from (require.rs).
@@ -579,6 +581,7 @@ impl<'p> Vm<'p> {
             class_defs: Vec::new(),
             strings: Vec::new(),
             sigs: HashMap::new(),
+            attr_locs: HashMap::new(),
             files: Vec::new(),
             compile,
             loading: Vec::new(),

@@ -127,6 +127,18 @@ pub fn define(vm: &mut Vm) {
                     let func = vm.proc_data(vm.bmethods[i as usize]).unwrap().func;
                     source_location(vm, func)
                 }
+                Method::AttrReader(_) | Method::AttrWriter(_) => {
+                    let d = data(vm, &a);
+                    let Some(&(file, line)) = vm.attr_locs.get(&(d.owner, d.mid)) else { return Ok(Value::NIL) };
+                    let path = vm.files[file as usize].clone();
+                    let s = vm.new_string(path.into_bytes());
+                    let r = vm.push_root(s);
+                    let arr = vm.new_array(vec![Value::NIL, Value::fixnum(line as i64).unwrap()]);
+                    let s = vm.root(r);
+                    vm.array_mut(arr)[0] = s;
+                    vm.pop_root();
+                    arr
+                }
                 _ => Value::NIL,
             })
         });
@@ -310,8 +322,10 @@ fn method_inspect(vm: &mut Vm, a: &Args) -> Result<String> {
             None => (String::new(), String::new()),
         },
         Method::Builtin(_, n, ..) if n >= 0 => (vec!["_"; n as usize].join(", "), String::new()),
-        Method::AttrWriter(_) => ("_".into(), String::new()),
-        Method::AttrReader(_) => (String::new(), String::new()),
+        Method::AttrWriter(_) | Method::AttrReader(_) => {
+            let place = vm.attr_locs.get(&(d.owner, d.mid)).map_or(String::new(), |&(f, l)| format!(" {}:{l}", vm.files[f as usize]));
+            (if matches!(d.entry, Method::AttrWriter(_)) { "_".into() } else { String::new() }, place)
+        }
         _ => ("*".into(), String::new()),
     };
     Ok(format!("{s}({}){place}>", params.replace('\u{1}', "_")))

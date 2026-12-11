@@ -931,16 +931,19 @@ fn attr(vm: &mut Vm, a: &Args, reader: bool, writer: bool) -> Result {
         DefaultVisibility::Of(v) => v,
         DefaultVisibility::ModuleFunction => Visibility::Private,
     };
+    let at = vm.frame_places(false).first().map_or((0, 0), |p| p.at);
     for i in 0..a.argc {
         let name = vm.name_arg(a, i)?.name();
         let ivar = intern(&format!("@{name}"));
         if reader {
             let mid = intern(&name);
+            vm.attr_locs.insert((c, mid), at);
             vm.set_method(c, mid, Method::AttrReader(ivar), vis);
             vm.method_added(c, mid, a.top())?;
         }
         if writer {
             let mid = intern(&format!("{name}="));
+            vm.attr_locs.insert((c, mid), at);
             vm.set_method(c, mid, Method::AttrWriter(ivar), vis);
             vm.method_added(c, mid, a.top())?;
         }
