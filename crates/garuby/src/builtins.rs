@@ -2790,6 +2790,11 @@ pub(crate) fn fmath(vm: &mut Vm, a: Args) -> Result {
         16 => x.sqrt(),
         17 => x.cbrt(),
         18 => x.hypot(y),
+        20 => crate::fdlibm::erf::erf(x),
+        21 => crate::fdlibm::erf::erfc(x),
+        22 => crate::fdlibm::lgamma_r::lgamma_r(x).0,
+        23 => crate::fdlibm::lgamma_r::lgamma_r(x).1 as f64,
+        24 => crate::fdlibm::tgamma::tgamma(x),
         _ => x.atan2(y),
     };
     Ok(vm.new_float(r))
