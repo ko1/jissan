@@ -272,7 +272,7 @@ pub(crate) fn parameter_list(sig: &str) -> Vec<(&'static str, String)> {
 /// `bind` / `bind_call`: the object must be an instance of the method's owner (any object for a module's).
 fn check_bind(vm: &Vm, d: MethodData, obj: Value) -> Result<()> {
     if !vm.classes[d.owner.0 as usize].is_module && !vm.subclass_of(vm.class_of(obj), d.owner) {
-        return err(ClassId::TYPE_ERROR, format!("bind argument must be an instance of {}", vm.class_name(d.owner)));
+        return err(ClassId::TYPE_ERROR, format!("bind argument must be an instance of {}", vm.class_display(d.owner)));
     }
     Ok(())
 }

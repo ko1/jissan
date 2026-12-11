@@ -969,7 +969,7 @@ fn new_class_object(vm: &mut Vm, a: Args, module: bool) -> Result {
                 vm.hook(sup, crate::vm::INHERITED, Value::class(c), a.top())?;
                 c
             }
-            _ => return err(ClassId::TYPE_ERROR, format!("superclass must be an instance of Class (given an instance of {})", vm.class_name(vm.real_class(vm.class_of(sup))))),
+            _ => return err(ClassId::TYPE_ERROR, format!("superclass must be an instance of Class (given an instance of {})", vm.class_display(vm.real_class(vm.class_of(sup))))),
         }
     };
     if a.blk != NO_BLOCK {
@@ -2286,7 +2286,7 @@ fn module_const_defined(vm: &mut Vm) {
             vm.warn_deprecated_const(Some(c), name, false, a.top())?;
         }
         let Some(v) = vm.classes[c.0 as usize].constants.remove(&name) else {
-            return err_named(ClassId::NAME_ERROR, format!("constant {}::{} not defined", vm.class_name(c), name.name()), name, Value::class(c));
+            return err_named(ClassId::NAME_ERROR, format!("constant {}::{} not defined", vm.class_display(c), name.name()), name, Value::class(c));
         };
         vm.forget_const_place(c, name);
         Ok(v)
@@ -2330,7 +2330,7 @@ fn module_const_defined(vm: &mut Vm) {
         for i in 0..a.argc {
             let name = vm.name_arg(&a, i)?;
             if !vm.classes[c.0 as usize].constants.contains_key(&name) {
-                return err_named(ClassId::NAME_ERROR, format!("constant {}::{} not defined", vm.class_name(c), name.name()), name, Value::class(c));
+                return err_named(ClassId::NAME_ERROR, format!("constant {}::{} not defined", vm.class_display(c), name.name()), name, Value::class(c));
             }
             vm.classes[c.0 as usize].constants.set_deprecated(name);
             vm.any_deprecated_consts = true;
@@ -2348,7 +2348,7 @@ fn set_constant_visibility(vm: &mut Vm, a: Args, private: bool) -> Result {
     for i in 0..a.argc {
         let name = vm.name_arg(&a, i)?;
         if !vm.classes[c.0 as usize].constants.contains_key(&name) {
-            return err_named(ClassId::NAME_ERROR, format!("constant {}::{} not defined", vm.class_name(c), name.name()), name, Value::class(c));
+            return err_named(ClassId::NAME_ERROR, format!("constant {}::{} not defined", vm.class_display(c), name.name()), name, Value::class(c));
         }
         vm.classes[c.0 as usize].constants.set_private(name, private);
         vm.any_private_consts |= private;

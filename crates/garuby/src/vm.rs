@@ -1044,6 +1044,14 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// `c` as an error message names it: its name, or `#<Class:0x...>` while it has none.
+    pub(crate) fn class_display(&self, c: ClassId) -> String {
+        match self.find_anon_name(c).unwrap_or_else(|| self.class_name(c).to_string()).as_str() {
+            "" => format!("#<{}:0x{:016x}>", if self.classes[c.0 as usize].is_module { "Module" } else { "Class" }, 0x1000 + 8 * c.0 as u64),
+            n => n.to_string(),
+        }
+    }
+
     /// The constant path holding `c`, when `c` has no name yet.
     fn find_anon_name(&self, c: ClassId) -> Option<String> {
         if !self.classes[c.0 as usize].name.is_empty() {
@@ -1566,7 +1574,7 @@ impl<'p> Vm<'p> {
             Kind::Class(c) if self.classes[c.0 as usize].is_singleton => return err(ClassId::TYPE_ERROR, "can't make subclass of singleton class"),
             Kind::Class(c) if !self.classes[c.0 as usize].is_module => Some(c),
             _ => {
-                let given = self.class_name(self.real_class(self.class_of(superclass)));
+                let given = self.class_display(self.real_class(self.class_of(superclass)));
                 return err(ClassId::TYPE_ERROR, format!("superclass must be an instance of Class (given an instance of {given})"));
             }
         };
@@ -1636,11 +1644,11 @@ impl<'p> Vm<'p> {
             Kind::True => "true".into(),
             Kind::False => "false".into(),
             _ if recv == self.main => "main".into(),
-            Kind::Class(c) if self.classes[c.0 as usize].is_module => format!("module {}", self.class_name(c)),
-            Kind::Class(c) => format!("class {}", self.class_name(c)),
+            Kind::Class(c) if self.classes[c.0 as usize].is_module => format!("module {}", self.class_display(c)),
+            Kind::Class(c) => format!("class {}", self.class_display(c)),
             _ => {
                 let c = self.real_class(self.class_of(recv));
-                format!("an instance of {}", self.find_anon_name(c).unwrap_or_else(|| self.class_name(c).to_string()))
+                format!("an instance of {}", self.class_display(c))
             }
         }
     }
