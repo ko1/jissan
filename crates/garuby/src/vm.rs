@@ -1637,6 +1637,12 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// `c` is a singleton class with a method, an `extend`ed or a prepended module.
+    fn singleton_in_use(&self, c: ClassId) -> bool {
+        let k = &self.classes[c.0 as usize];
+        k.is_singleton && (!k.includes.is_empty() || !k.prepends.is_empty() || self.methods.keys().any(|&(m, _)| m == c))
+    }
+
     /// How a receiver is named in a NoMethodError: `nil`, `main`, `class Foo`, `an instance of Foo`.
     pub(crate) fn whom(&self, recv: Value) -> String {
         match recv.kind() {
@@ -1647,7 +1653,8 @@ impl<'p> Vm<'p> {
             Kind::Class(c) if self.classes[c.0 as usize].is_module => format!("module {}", self.class_display(c)),
             Kind::Class(c) => format!("class {}", self.class_display(c)),
             // An object with a singleton class is shown as `#<Foo:0x...>`.
-            _ if recv.is_object() && self.classes[self.class_of(recv).0 as usize].is_singleton => crate::builtins::addr_to_s(self, recv),
+            // (garuby makes an empty singleton class lazily, e.g. for `instance_exec`, where CRuby has none: only a used one counts.)
+            _ if recv.is_object() && self.singleton_in_use(self.class_of(recv)) => crate::builtins::addr_to_s(self, recv),
             _ => {
                 let c = self.real_class(self.class_of(recv));
                 format!("an instance of {}", self.class_display(c))
