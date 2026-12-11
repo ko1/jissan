@@ -658,6 +658,7 @@ impl<'p> Vm<'p> {
         vm.global_aliases.insert(intern("$-v"), intern("$VERBOSE"));
         vm.global_aliases.insert(intern("$-w"), intern("$VERBOSE"));
         vm.global_aliases.insert(intern("$PROGRAM_NAME"), intern("$0"));
+        vm.global_aliases.insert(intern("$>"), intern("$stdout"));
         vm.main = vm.alloc(Object::new(ClassId::OBJECT, Body::Plain));
         crate::builtins::define(&mut vm);
         crate::require::define(&mut vm);
