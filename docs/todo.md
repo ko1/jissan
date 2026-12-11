@@ -147,6 +147,8 @@
 
 ## Ruby の機能
 
+- [ ] `[P1][S]` 要旨: 遅く読む Ruby の source（ext.rb・late.rb・kfloat.rb・math.rb・sync.rb・encoding.rb・complex.rb など）を読むと、利用者が先に定義したメソッドを上書きする（lead 2026-12-11、fix-27 の後）。再現: `class Array; def union(*) = :mine; end; p [1].union([2]); p "a".ord; p [1].union([2])` が garuby で `:mine` / `97` / `[1, 2]`（CRuby: `:mine` / `97` / `:mine`）。直し方の案: 読み込む source の `def` を「その class にまだ無いときだけ」定義する（load_source の間だけ有効な既存メソッド保護、または source 側で `unless method_defined?(…, false)`）。alias・prepend・refine 済みの場合も CRuby と同じに
+
 - [ ] `[P2][S]` 要旨: fix-27（2026-12-11、`ruby tools/why.rb` の上位のうち局所のもの）の残り。入った: `Math`（`math.rb`）、`Mutex` / `Queue` / `SizedQueue` / `ConditionVariable`（`sync.rb`、Thread が無いので Fiber が持ち主）— どちらも最初の定数参照で読む。`ext.rb` は呼び出しが `ext.rb` の定義する名前（`String#index` / `[]=` / `partition`、`Integer#coerce` / `digits` / `round(-n)`、`Array#combination` / `bsearch` / `select!`、`Hash#select!` / `slice`、`catch` / `throw`、`printf` など）で NoMethodError になるときに 1 回だけ読む（`vm.rs` の `method_missing`）。残り:
   - `ext.rb` を読む前は `respond_to?(:index)` が false、`instance_methods` に出ない。backtrace の行は `<internal:ext>`（CRuby は呼び出し元の行）。
   - 上位で直していない: `date`（`date_core` 38 件）、`json/ext/parser`（29 件、どちらも出力が gem と一字違わず一致する必要があり小さな実装では通りにくい）、`socket`（33）、Bignum リテラル（28）、`String#encode` / `force_encoding` の他の encoding（約 100 件、per-String encoding）、`ripper`（18）、`IO.popen` / `File.open` 系（約 40 件）、`Method#super_method`（10）、トップレベルの `include`（4）、`SystemExit` / `exit` / `abort` / `sleep` がまだ無い、`Hash#default_proc`・`Float#next_float` / `prev_float`・`String#unpack` / `setbyte`・`Array#pack("U*")`（`uniprop_*` 9 件は `\p{..}` の正規表現も要る）。
