@@ -2534,6 +2534,13 @@ pub(crate) fn file_stub(vm: &mut Vm) {
     });
 }
 
+fn time_now_def(vm: &mut Vm) {
+    vm.def_private(ClassId::KERNEL, "__time_now", 0, |vm, _a| {
+        let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        Ok(vm.new_array(vec![Value::fixnum(d.as_secs() as i64).unwrap(), Value::fixnum(d.subsec_nanos() as i64).unwrap()]))
+    });
+}
+
 /// `Time`, a class with no methods until the first call of one of its class methods (`Time.now` /
 /// `Time.at`), which loads timeext.rb the way `File.method_missing` loads fileext.rb.
 pub(crate) fn time_stub(vm: &mut Vm) {
@@ -2621,11 +2628,20 @@ pub(crate) fn time_stub(vm: &mut Vm) {
     let time = vm.new_class(ClassId::OBJECT, intern("Time"), Some(ClassId::OBJECT), false);
     let sc = vm.singleton_class(Value::class(time)).expect("Time has a singleton class");
     vm.def_private(sc, "method_missing", -1, |vm, a| {
-        vm.def_private(ClassId::KERNEL, "__time_now", 0, |vm, _a| {
-            let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-            Ok(vm.new_array(vec![Value::fixnum(d.as_secs() as i64).unwrap(), Value::fixnum(d.subsec_nanos() as i64).unwrap()]))
-        });
+        time_now_def(vm);
         lazy_load(vm, &a, "Time", "<internal:timeext>", include_bytes!("timeext.rb"))
+    });
+    // `Time.new` is Class#new until timeext.rb loads (its own `Time.new` replaces this one).
+    vm.def(sc, "new", -1, |vm, a| {
+        time_now_def(vm);
+        crate::require::load_source(vm, "<internal:timeext>", include_bytes!("timeext.rb"), a.top())?;
+        let class = vm.classes[ClassId::OBJECT.0 as usize].constants[&intern("Time")];
+        let sc = vm.singleton_class(class)?;
+        vm.methods.remove(&(sc, intern("method_missing")));
+        vm.visibility.remove(&(sc, intern("method_missing")));
+        let recv = vm.recv(&a);
+        let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+        vm.send_kw(recv, intern("new"), &args, a.blk, a.kw, a.top())
     });
     // Empty until the first Rational loads rational.rb (`rational_stubs`).
     vm.new_class(ClassId::OBJECT, intern("Rational"), Some(ClassId::NUMERIC), false);
