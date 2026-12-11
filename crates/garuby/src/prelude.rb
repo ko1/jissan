@@ -186,9 +186,9 @@ module Enumerable
     nil
   end
 
-  def any?(*args)
-    if args.size == 1
-      each { |x| return true if args[0] === x }
+  def any?(pat = (np = true))
+    if !np
+      each { |x| return true if pat === x }
     elsif block_given?
       each { |x| return true if yield(x) }
     else
@@ -197,9 +197,9 @@ module Enumerable
     false
   end
 
-  def all?(*args)
-    if args.size == 1
-      each { |x| return false unless args[0] === x }
+  def all?(pat = (np = true))
+    if !np
+      each { |x| return false unless pat === x }
     elsif block_given?
       each { |x| return false unless yield(x) }
     else
@@ -208,9 +208,9 @@ module Enumerable
     true
   end
 
-  def none?(*args)
-    if args.size == 1
-      each { |x| return false if args[0] === x }
+  def none?(pat = (np = true))
+    if !np
+      each { |x| return false if pat === x }
     elsif block_given?
       each { |x| return false if yield(x) }
     else
@@ -219,10 +219,10 @@ module Enumerable
     true
   end
 
-  def one?(*args)
+  def one?(pat = (np = true))
     n = 0
-    if args.size == 1
-      each { |x| n += 1 if args[0] === x; return false if n > 1 }
+    if !np
+      each { |x| n += 1 if pat === x; return false if n > 1 }
     elsif block_given?
       each { |x| n += 1 if yield(x); return false if n > 1 }
     else

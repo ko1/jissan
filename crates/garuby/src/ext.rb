@@ -724,6 +724,17 @@ class Array
     i && self[i]
   end
 
+  def rfind(ifnone = nil)
+    return __enum(:rfind, nil) unless block_given?
+    i = size
+    while i > 0
+      i -= 1
+      x = self[i]
+      return x if yield(x)
+    end
+    ifnone&.call
+  end
+
   def self.try_convert(o)
     return o if o.is_a?(Array)
     return nil unless o.respond_to?(:to_ary, true)
