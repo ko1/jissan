@@ -33,3 +33,20 @@ class D < A
   undef_method :foo
 end
 p D.new.method(:bar).super_method.owner
+module Dup31; def d = [:m, (super rescue :none)]; end
+class DA31; include Dup31; def d = :a; end
+class DB31 < DA31; prepend Dup31; def d = [:b, super]; end
+m = DB31.new.method(:d)
+r = []
+while m
+  r << m.owner
+  m = m.super_method
+end
+p r
+u = DB31.instance_method(:d)
+r = []
+while u
+  r << u.owner
+  u = u.super_method
+end
+p r

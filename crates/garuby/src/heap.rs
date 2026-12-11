@@ -99,6 +99,8 @@ pub struct MethodData {
     pub mid: Sym,
     /// The class an UnboundMethod was taken from (where `super_method` searches).
     pub from: ClassId,
+    /// Where in the ancestors of `from` (of the receiver's class for a Method) the entry was found; usize::MAX if unknown.  A module included twice has two places.
+    pub at: usize,
 }
 
 impl std::fmt::Debug for MethodData {

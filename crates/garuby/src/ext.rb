@@ -71,7 +71,8 @@ module Kernel
 
   def sleep(secs = nil)
     if secs.nil?
-      return __sleep(1e9)
+      # Nothing (no threads, no signals) could wake it.
+      raise NotImplementedError, "sleep without a timeout"
     end
     raise TypeError, "can't convert #{secs.class} into time interval" unless secs.is_a?(Numeric)
     raise ArgumentError, "time interval must not be negative" if secs < 0
