@@ -10,6 +10,10 @@ class Complex < Numeric
       c.__set(r, i)
     end
 
+    # f_add / f_sub of complex.c: an exact 0 operand gives the other one unchanged (so -0.0 + 0 is -0.0).
+    def __add(a, b) = b.equal?(0) ? a : (a.equal?(0) ? b : a + b)
+    def __sub(a, b) = b.equal?(0) ? a : a - b
+
     def __real?(x) = x.is_a?(Integer) || x.is_a?(Float) || x.is_a?(Rational)
 
     def __check(x)
@@ -166,8 +170,16 @@ class Complex < Numeric
   alias rect rectangular
   def frozen? = true
 
+  # complex.c nucomp_abs: a zero part gives the other's abs as it is (a Float if the zero is one).
   def abs
-    return @real.abs.to_f if @image == 0 && !@image.is_a?(Float)
+    if @real == 0
+      a = @image.abs
+      return @real.is_a?(Float) && !@image.is_a?(Float) ? a.to_f : a
+    end
+    if @image == 0
+      a = @real.abs
+      return @image.is_a?(Float) && !@real.is_a?(Float) ? a.to_f : a
+    end
     __fmath(0, @real.to_f, @image.to_f)
   end
   alias magnitude abs
@@ -187,16 +199,16 @@ class Complex < Numeric
 
   def +(o)
     case o
-    when Complex then Complex.__new(@real + o.real, @image + o.imag)
-    when Integer, Float, Rational then Complex.__new(@real + o, @image)
+    when Complex then Complex.__new(Complex.__add(@real, o.real), Complex.__add(@image, o.imag))
+    when Integer, Float, Rational then Complex.__new(Complex.__add(@real, o), @image)
     else __coerced(:+, o)
     end
   end
 
   def -(o)
     case o
-    when Complex then Complex.__new(@real - o.real, @image - o.imag)
-    when Integer, Float, Rational then Complex.__new(@real - o, @image)
+    when Complex then Complex.__new(Complex.__sub(@real, o.real), Complex.__sub(@image, o.imag))
+    when Integer, Float, Rational then Complex.__new(Complex.__sub(@real, o), @image)
     else __coerced(:-, o)
     end
   end
@@ -261,6 +273,7 @@ class Complex < Numeric
     end
     if o.is_a?(Complex)
       r, theta = polar
+      r = r.to_f
       ore = o.real
       oim = o.imag
       nr = __fmath(5, ore * __fmath(6, r, 0.0) - oim * theta, 0.0)
@@ -342,7 +355,7 @@ class Complex < Numeric
   end
 
   def to_r
-    __exact_zero_imag("Rational")
+    raise RangeError, "can't convert #{self} into Rational" if @image != 0
     @real.to_r
   end
 
@@ -352,7 +365,10 @@ class Complex < Numeric
   end
 
   def to_c = self
-  def numerator = self * denominator
+  def numerator
+    cd = denominator
+    Complex.__new(@real.numerator * cd.div(@real.denominator), @image.numerator * cd.div(@image.denominator))
+  end
   def denominator = @real.denominator.lcm(@image.denominator)
 
   I = __new(0, 1)

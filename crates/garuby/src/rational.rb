@@ -205,6 +205,11 @@ class Rational < Numeric
       d = @numerator**k
       return d < 0 ? Rational.__new(-n, -d) : Rational.__new(n, d)
     end
+    if @numerator == 0 && @denominator == 1 && o.is_a?(Numeric) && !o.is_a?(Float)
+      raise ArgumentError, "comparison of Complex with 0 failed: unable to compare with zero" if o.is_a?(Complex)
+      raise ZeroDivisionError, "divided by 0" if o < 0
+      return self
+    end
     case o
     when Float, Rational then to_f**o.to_f
     else __coerced(:**, o)
@@ -379,8 +384,8 @@ class Float
     self < 0 ? -r : r
   end
 
-  def numerator = to_r.numerator
-  def denominator = to_r.denominator
+  def numerator = finite? ? to_r.numerator : self
+  def denominator = finite? ? to_r.denominator : 1
 end
 
 class String

@@ -1097,7 +1097,7 @@ fn integer(vm: &mut Vm) {
     vm.def(int, "**", 1, |vm, a| {
         let (s, e) = (vm.recv(&a), vm.arg(&a, 0));
         if let Some(f) = vm.float_of(e) {
-            return crate::float::arith(vm, "**", s.as_fixnum() as f64, f);
+            return crate::float::arith(vm, "**", s.as_fixnum() as f64, f, a.top());
         }
         if e.is_fixnum() && e.as_fixnum() < 0 {
             // A Rational, as CRuby's.
@@ -2905,6 +2905,8 @@ fn rational_stubs(vm: &mut Vm) {
     vm.def(ClassId::INTEGER, "rationalize", -1, |vm, a| rational_load(vm, &a, "rationalize"));
     vm.def(ClassId::INTEGER, "quo", 1, |vm, a| rational_load(vm, &a, "quo"));
     vm.def(ClassId::FLOAT, "to_r", 0, |vm, a| rational_load(vm, &a, "to_r"));
+    vm.def(ClassId::FLOAT, "numerator", 0, |vm, a| rational_load(vm, &a, "numerator"));
+    vm.def(ClassId::FLOAT, "denominator", 0, |vm, a| rational_load(vm, &a, "denominator"));
     vm.def(ClassId::FLOAT, "rationalize", -1, |vm, a| rational_load(vm, &a, "rationalize"));
     vm.def(ClassId::STRING, "to_r", 0, |vm, a| rational_load(vm, &a, "to_r"));
 }
@@ -3901,7 +3903,7 @@ pub fn operand_name(vm: &Vm, v: Value) -> String {
 fn int_arith(vm: &mut Vm, a: &Args, op: &str, f: fn(i64, i64) -> Option<i64>) -> Result {
     let (x, y) = (vm.recv(a), vm.arg(a, 0));
     if let Some(f) = vm.float_of(y) {
-        return crate::float::arith(vm, op, x.as_fixnum() as f64, f);
+        return crate::float::arith(vm, op, x.as_fixnum() as f64, f, a.top());
     }
     if !y.is_fixnum() {
         if let Some(r) = coerce_op(vm, a, op) {
