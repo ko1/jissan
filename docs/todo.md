@@ -152,6 +152,19 @@
 
 ## Ruby の機能
 
+- [ ] `[P3][S]` 要旨: fix-34（2026-12-11、`ruby tools/why.rb` の局所のものの残り。3025 本のうち ok 1372）。直した: `END { }` の局所変数の panic（2 本: end_block_nested_1016、cov_opas307_1201 は残りが Bignum）、`Complex.polar` / `rect` の実数部が虚数 0 の Complex（2 本）と `Numeric#nonzero?` / `to_int`、`class Q < o.singleton_class` と Symbol の `to_proc` の `source_location` の panic（3 本）。見て直さなかったもの（件数は why.rb）:
+  - 38 `date_core`、33 `socket.so`、29 `json/ext/parser`、18 `ripper.so`、9 `coverage.so`、7 `objspace.so`、4 `digest.so`: 拡張ライブラリ（スコープ外: date / json / socket）。
+  - 約 100 `no per-String encoding`（`encode` / `force_encoding`）: String ごとの encoding（スコープ外）。`Encoding::CESU_8`（3 本）も同じ根。
+  - 28 + 約 10 Bignum: スコープ外。
+  - 6 `Thread::Queue#pop` / `SizedQueue#push` の deadlock、1 `Mutex#lock` の再帰: Thread（スコープ外）。
+  - 8 `Time.__zone` / `__exact`（`can't convert X into an exact number`）: Time の zone（スコープ外）。
+  - 3 `unexpected write target`: CRuby master も同じ SyntaxError（テスト自体が構文エラー、直すものは無い）。
+  - 2 `alias of an interpolated Symbol`（cov_fn189_1130、cov_fn229_1130）: `SetMethodAlias(Sym, Sym)` は静的な名前で、定義先は cref なので既存の send には写せない。動的な名前の Insn / Op が要る（スコープ外）。
+  - 3 `Regexp stopgap does not support \G`（erb、`YOU\G`）: 正規表現エンジンの仕事。
+  - 残りの panic: `cov_methown240_1130`（`Method#owner` / 可視性）、`cov_meth128_1130`（`Method#dup` と `to_proc.arity`）、`builtin_class_dup_instances`（`String.dup.new` の中身が String でない、vm.rs の `not a String`）、`hash_eql_mutate_1203`（hash.rs:74）、`cov_branch14_1128`（float.rs:564 の sprintf 精度）、`todoAF_p3batch_1206`（float.rs:189）、`cov_dupcl310_1201`（random.rs:389）、`cov_clo316_1201`（vm.rs:910）、`cov_fn155_1130`（time.rs:962 の Duration 引き算）— 1 本ずつで原因が別。
+  - `class L < nil` は TypeError（CRuby）だが、コンパイラが `nil` と省略を区別しない（class_singleton_super_order_1024 の最後の 1 行）。
+  - Rational / Complex の混在（`Rational#coerce` の Complex、`Rational#fdiv(Complex)`、`floor(nil)`）: cov_ratc80_1129 など、1 本ずつ別の差。
+
 - [ ] `[P2][S]` 要旨: 遅く読む source の保護の残り（fix-28 の続き）: `instance_methods` / `methods` / `public_method_defined?` / `instance_method` は、ext.rb がまだ読まれていないと ext.rb の名前を返さない（`respond_to?` と `method_defined?` は読む）。`remove_method` で消した後に source が同名を足すのは CRuby と同じ。内部 source の読み込み中に利用者のコード（`inherited` など）が `def` すると、その定義は内部の読み込みとして扱われる
 
 - [ ] `[P2][S]` 要旨: fix-27（2026-12-11、`ruby tools/why.rb` の上位のうち局所のもの）の残り。入った: `Math`（`math.rb`）、`Mutex` / `Queue` / `SizedQueue` / `ConditionVariable`（`sync.rb`、Thread が無いので Fiber が持ち主）— どちらも最初の定数参照で読む。`ext.rb` は呼び出しが `ext.rb` の定義する名前（`String#index` / `[]=` / `partition`、`Integer#coerce` / `digits` / `round(-n)`、`Array#combination` / `bsearch` / `select!`、`Hash#select!` / `slice`、`catch` / `throw`、`printf` など）で NoMethodError になるときに 1 回だけ読む（`vm.rs` の `method_missing`）。残り:
