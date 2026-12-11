@@ -762,19 +762,21 @@ class Enumerator
     v
   end
 
+  # The fiber yields the Array of one yield's arguments (next_values, enumx.rb).
   def peek
-    return @buffer if @peeked
-    raise StopIteration, "iteration reached an end" if @done
-    @fiber ||= Fiber.new do
-      each { |*xs| Fiber.yield(xs.size <= 1 ? xs[0] : xs) }
-      @done = true
-      nil
+    unless @peeked
+      raise StopIteration, "iteration reached an end" if @done
+      @fiber ||= Fiber.new do
+        @recv.__send__(@meth, *@args) { |*xs| Fiber.yield(xs) }
+        @done = true
+        nil
+      end
+      v = @fiber.resume
+      raise StopIteration, "iteration reached an end" if @done
+      @buffer = v
+      @peeked = true
     end
-    v = @fiber.resume
-    raise StopIteration, "iteration reached an end" if @done
-    @buffer = v
-    @peeked = true
-    v
+    @buffer.size <= 1 ? @buffer[0] : @buffer
   end
 
   # (A fiber left suspended is not collected: docs/frames.md 8.7.)

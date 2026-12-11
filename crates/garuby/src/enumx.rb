@@ -1,20 +1,9 @@
 # Enumerator::Chain, Enumerator::ArithmeticSequence, next_values / peek_values and Numeric#step (loaded at the first call of any;
 # the stubs are in structs.rs, natives `__fstep_size` come with the load).
 class Enumerator
-  # next / peek built on the Array of values one `yield` gave (next_values / peek_values).
   def peek_values
-    return @vbuf.dup if @peeked
-    raise StopIteration, "iteration reached an end" if @done
-    @fiber ||= Fiber.new do
-      @recv.__send__(@meth, *@args) { |*xs| Fiber.yield(xs) }
-      @done = true
-      nil
-    end
-    v = @fiber.resume
-    raise StopIteration, "iteration reached an end" if @done
-    @vbuf = v
-    @peeked = true
-    v.dup
+    peek
+    @buffer.dup
   end
 
   def next_values
@@ -23,17 +12,20 @@ class Enumerator
     v
   end
 
-  def peek
-    v = peek_values
-    v.size <= 1 ? v[0] : v
-  end
-
-  def next
-    v = next_values
-    v.size <= 1 ? v[0] : v
-  end
-
   def +(other) = Chain.new(self, other)
+
+  # Enumerator.produce([initial]) { |prev| next }: infinite, ends when the block raises StopIteration.
+  def self.produce(*args, &blk)
+    raise ArgumentError, "no block given" unless blk
+    raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)" if args.size > 1
+    Enumerator.new(Float::INFINITY) do |y|
+      v = args.empty? ? blk.call : args[0]
+      loop do
+        y << v
+        v = blk.call(v)
+      end
+    end
+  end
 
   # each(*args): the same call with the arguments added.
   def __each_args(*args, &blk)

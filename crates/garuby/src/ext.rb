@@ -584,6 +584,7 @@ end
 
 module Enumerable
   def slice_when(&b)
+    raise ArgumentError, "tried to create Proc object without a block" unless b
     src = self
     # Lazy#slice_when / chunk_while stay lazy (an infinite source would never end otherwise).
     lazy = Enumerator.const_defined?(:Lazy) && is_a?(Enumerator::Lazy)
@@ -606,7 +607,10 @@ module Enumerable
     lazy ? r.lazy : r
   end
 
-  def chunk_while(&b) = slice_when { |x, y| !b.call(x, y) }
+  def chunk_while(&b)
+    raise ArgumentError, "tried to create Proc object without a block" unless b
+    slice_when { |x, y| !b.call(x, y) }
+  end
 
   def chunk(&b)
     return to_enum(:chunk) unless b

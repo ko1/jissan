@@ -131,6 +131,8 @@ pub fn define_yielder(vm: &mut Vm) {
     x!(def, e, "next_values");
     x!(def, e, "peek_values");
     x!(def, e, "+");
+    let emeta = vm.classes[e.0 as usize].meta.unwrap();
+    x!(def, emeta, "produce");
     x!(def_private, e, "__each_args");
     // `each(*args)` adds arguments to the call (enumx.rb); without them it is prelude.rb's `__each0`.
     vm.def(e, "each", -1, |vm, a| {

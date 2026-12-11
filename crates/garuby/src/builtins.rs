@@ -1094,6 +1094,8 @@ fn integer(vm: &mut Vm) {
     vm.def(int, "negative?", 0, |vm, a| Ok(Value::bool(vm.recv(&a).as_fixnum() < 0)));
     vm.def(int, "to_i", 0, |vm, a| Ok(vm.recv(&a)));
     vm.def(int, "to_int", 0, |vm, a| Ok(vm.recv(&a)));
+    vm.def(ClassId::NUMERIC, "integer?", 0, |_, _| Ok(Value::FALSE));
+    vm.def(int, "integer?", 0, |_, _| Ok(Value::TRUE));
     vm.def(int, "**", 1, |vm, a| {
         let (s, e) = (vm.recv(&a), vm.arg(&a, 0));
         if let Some(f) = vm.float_of(e) {
@@ -3875,14 +3877,25 @@ pub(crate) fn aseq(vm: &mut Vm, a: &Args, name: &str) -> Result {
 /// Integer#upto (`step` 1) and #downto (-1).
 fn count(vm: &mut Vm, a: &Args, step: i64) -> Result {
     let (from, to) = (vm.recv(a), vm.arg(a, 0));
+    // A Float limit comes to a Fixnum bound (floor for upto, ceil for downto); NaN yields nothing.
+    let bound = match vm.float_of(to) {
+        Some(f) if f.is_nan() => None,
+        Some(f) => Some((if step > 0 { f.floor() } else { f.ceil() }).clamp(-4.0e18, 4.0e18) as i64),
+        None if to.is_fixnum() => Some(to.as_fixnum()),
+        None => None,
+    };
     if a.blk == NO_BLOCK {
-        let n = if to.is_fixnum() { Value::fixnum(((to.as_fixnum() - from.as_fixnum()) * step + 1).max(0)).unwrap() } else { Value::NIL };
+        let n = match bound {
+            Some(b) => Value::fixnum(((b - from.as_fixnum()) * step + 1).max(0)).unwrap_or(Value::NIL),
+            None => Value::NIL,
+        };
         return enumerator(vm, a, if step > 0 { "upto" } else { "downto" }, n);
     }
-    if !to.is_fixnum() {
+    if !to.is_fixnum() && vm.float_of(to).is_none() {
         return err(ClassId::ARGUMENT_ERROR, format!("comparison of Integer with {} failed", operand_name(vm, to)));
     }
-    let (mut i, to) = (from.as_fixnum(), to.as_fixnum());
+    let Some(to) = bound else { return Ok(vm.recv(a)) };
+    let mut i = from.as_fixnum();
     while (step > 0 && i <= to) || (step < 0 && i >= to) {
         vm.yield_block(a, &[Value::fixnum(i).unwrap()])?;
         i += step;
