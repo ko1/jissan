@@ -1294,6 +1294,25 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// Math (math.rb) and the Mutex family (sync.rb) are loaded at the first reference to one of their names.
+    #[cold]
+    #[inline(never)]
+    fn lazy_lib_const(&mut self, name: Sym, top: usize) -> Option<Result<()>> {
+        let (path, src): (&str, &[u8]) = match name.name().as_str() {
+            "Math" => ("<internal:math>", include_bytes!("math.rb")),
+            "Mutex" | "ConditionVariable" | "Queue" | "SizedQueue" | "ClosedQueueError" => ("<internal:sync>", include_bytes!("sync.rb")),
+            _ => return None,
+        };
+        let key = intern(if path == "<internal:math>" { "Math" } else { "Mutex" });
+        if self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&key) {
+            return None;
+        }
+        if path == "<internal:math>" {
+            self.def_private(ClassId::KERNEL, "__math", 3, crate::builtins::fmath);
+        }
+        Some(crate::require::load_source(self, path, src, top).map(|_| ()))
+    }
+
     /// File::Constants (fileconst.rb) is loaded at the first reference to it or one of its names, in a File / IO scope.
     #[cold]
     #[inline(never)]
@@ -1324,6 +1343,9 @@ impl<'p> Vm<'p> {
         }
         if let Some(v) = self.lazy_file_const(c, name, top)? {
             return Ok(v);
+        }
+        if let Some(r) = self.lazy_lib_const(name, top) {
+            return r.and_then(|()| self.classes[ClassId::OBJECT.0 as usize].constants.get(&name).copied().ok_or(e));
         }
         if name.name() != "TOPLEVEL_BINDING" {
             return self.const_missing(c, name, e, top);
