@@ -163,8 +163,18 @@ module Kernel
     unless freeze.nil? || freeze == true || freeze == false
       raise ArgumentError, "unexpected value for freeze: #{freeze.class}"
     end
-    c = dup
+    # Array / Hash / Module have their own dup (which calls initialize_copy itself): no clone hook there yet.
+    own = Module === self || method(:dup).owner != Kernel
+    c = own ? dup : __copy0
+    unless own
+      freeze.nil? ? c.__send__(:initialize_clone, self) : c.__send__(:initialize_clone, self, freeze: freeze)
+    end
     c.freeze if freeze.nil? ? frozen? : freeze
     c
+  end
+
+  private def initialize_clone(orig, freeze: nil)
+    initialize_copy(orig)
+    self
   end
 end
