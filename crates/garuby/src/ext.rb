@@ -1,0 +1,574 @@
+# Core methods of later additions, loaded the first time a call finds one of them missing (vm.rs `missing_ext`: it
+# scans this file for `def <name>`).  Not in prelude.rb: startup does not pay for them.  The natives are `__bindex`,
+# `__brindex` and `__ord` (builtins.rs `ext_natives`).
+
+class UncaughtThrowError < ArgumentError
+  attr_reader :tag, :value
+
+  def initialize(tag, value, msg)
+    @tag = tag
+    @value = value
+    super(msg)
+  end
+end
+
+class ThrowSignal < Exception
+  attr_reader :tag, :value
+
+  def initialize(tag, value)
+    @tag = tag
+    @value = value
+    super("throw")
+  end
+
+  TAGS = []
+end
+
+module Kernel
+  def catch(tag = Object.new)
+    ThrowSignal::TAGS.push(tag)
+    begin
+      yield tag
+    rescue ThrowSignal => e
+      raise unless e.tag.equal?(tag)
+      e.value
+    ensure
+      ThrowSignal::TAGS.pop
+    end
+  end
+
+  def throw(tag, value = nil)
+    raise UncaughtThrowError.new(tag, value, "uncaught throw #{tag.inspect}") unless ThrowSignal::TAGS.any? { |t| t.equal?(tag) }
+    raise ThrowSignal.new(tag, value)
+  end
+
+  def printf(*args)
+    return nil if args.empty?
+    print format(*args)
+    nil
+  end
+
+  def putc(c)
+    print(c.is_a?(Integer) ? (c & 0xff).chr : c.to_str[0])
+    c
+  end
+
+  def Hash(v)
+    return {} if v.nil? || v == []
+    return v if v.is_a?(Hash)
+    return v.to_hash if v.respond_to?(:to_hash)
+    raise TypeError, "can't convert #{v.class} into Hash"
+  end
+
+  def itself = self
+
+  def display(out = $stdout)
+    out.print(self)
+    nil
+  end
+end
+
+class NilClass
+  def to_h = {}
+end
+
+class String
+  def index(pat, pos = 0)
+    pos += size if pos < 0
+    return nil if pos < 0 || pos > size
+    if pat.is_a?(Regexp)
+      m = pat.match(self, pos)
+      return m ? m.begin(0) : nil
+    end
+    raise TypeError, "no implicit conversion of #{pat.nil? ? 'nil' : pat.class} into String" unless pat.is_a?(String)
+    bi = __bindex(pat, pos == 0 ? 0 : self[0, pos].bytesize)
+    bi && byteslice(0, bi).size
+  end
+
+  def rindex(pat, pos = size)
+    pos += size if pos < 0
+    return nil if pos < 0
+    pos = size if pos > size
+    if pat.is_a?(Regexp)
+      i = pos
+      while i >= 0
+        m = pat.match(self, i)
+        return i if m && m.begin(0) == i
+        i -= 1
+      end
+      return nil
+    end
+    raise TypeError, "no implicit conversion of #{pat.nil? ? 'nil' : pat.class} into String" unless pat.is_a?(String)
+    bi = __brindex(pat, self[0, pos].bytesize)
+    bi && byteslice(0, bi).size
+  end
+
+  def []=(*args)
+    val = args.pop
+    a = args[0]
+    case a
+    when Integer
+      len = args[1]
+      i = a < 0 ? a + size : a
+      raise IndexError, "index #{a} out of string" if i < 0 || i > size || (len.nil? && i >= size)
+      raise IndexError, "negative length #{len}" if len && len < 0
+      __splice(i, len || 1, val)
+    when Range
+      s = a.begin || 0
+      s += size if s < 0
+      raise RangeError, "#{a} out of range" if s < 0 || s > size
+      e = a.end || size
+      e += size if e < 0
+      e += 1 if !a.exclude_end? && a.end
+      __splice(s, [e - s, 0].max, val)
+    when String
+      i = index(a)
+      raise IndexError, "string not matched" unless i
+      __splice(i, a.size, val)
+    when Regexp
+      m = a.match(self)
+      raise IndexError, "regexp not matched" unless m
+      cap = args[1] || 0
+      b = m.begin(cap)
+      raise IndexError, "index #{cap} out of regexp" unless b
+      __splice(b, m[cap].size, val)
+    else
+      raise TypeError, "no implicit conversion of #{a.class} into Integer"
+    end
+    val
+  end
+
+  def __splice(i, len, val)
+    replace(self[0, i] + val.to_str + (self[i + len..] || ""))
+  end
+  private :__splice
+
+  def slice!(*args)
+    r = self[*args]
+    return nil unless r
+    self[*args] = ""
+    r
+  end
+
+  def insert(i, s)
+    return self << s if i == -1
+    i += size + 1 if i < 0
+    self[i, 0] = s
+    self
+  end
+
+  def prepend(*ss)
+    replace(ss.join + self)
+  end
+
+  def clear = replace("")
+
+  def partition(pat)
+    if pat.is_a?(Regexp)
+      m = pat.match(self)
+      return m ? [m.pre_match, m[0], m.post_match] : [dup, "", ""]
+    end
+    i = index(pat)
+    i ? [self[0, i], pat, self[i + pat.size..]] : [dup, "", ""]
+  end
+
+  def rpartition(pat)
+    i = rindex(pat)
+    return ["", "", dup] unless i
+    if pat.is_a?(Regexp)
+      m = pat.match(self, i)
+      [self[0, i], m[0], m.post_match]
+    else
+      [self[0, i], pat, self[i + pat.size..]]
+    end
+  end
+
+  def delete_prefix(p) = start_with?(p) ? self[p.size..] : dup
+  def delete_suffix(s) = end_with?(s) ? self[0, size - s.size] : dup
+
+  def delete_prefix!(p)
+    return nil unless start_with?(p)
+    replace(self[p.size..])
+  end
+
+  def delete_suffix!(s)
+    return nil unless end_with?(s)
+    replace(self[0, size - s.size])
+  end
+
+  def casecmp(o)
+    return nil unless o.is_a?(String)
+    tr("A-Z", "a-z") <=> o.tr("A-Z", "a-z")
+  end
+
+  def casecmp?(o)
+    return nil unless o.is_a?(String)
+    downcase == o.downcase
+  end
+
+  def ord
+    raise ArgumentError, "empty string" if empty?
+    __ord
+  end
+
+  def codepoints = chars.map { |c| c.ord }
+
+  def each_codepoint(&b)
+    return codepoints.each unless b
+    codepoints.each(&b)
+    self
+  end
+
+  def each_byte(&b)
+    return bytes.each unless b
+    bytes.each(&b)
+    self
+  end
+
+  def hex
+    s = strip
+    neg = s.start_with?("-")
+    s = s.sub(/\A[-+]/, "")
+    s = s.sub(/\A0[xX]/, "")
+    n = s.to_i(16)
+    neg ? -n : n
+  end
+end
+
+class Symbol
+  def length = to_s.length
+  def succ = to_s.succ.to_sym
+  alias next succ
+  def start_with?(*a) = to_s.start_with?(*a)
+  def end_with?(*a) = to_s.end_with?(*a)
+  def upcase = to_s.upcase.to_sym
+  def downcase = to_s.downcase.to_sym
+  def capitalize = to_s.capitalize.to_sym
+  def swapcase = to_s.swapcase.to_sym
+  def [](*a) = to_s[*a]
+end
+
+class Integer
+  def coerce(o)
+    return [o, self] if o.is_a?(Integer)
+    [Float(o), to_f]
+  end
+
+  def ord = self
+  def integer? = true
+  def finite? = true
+  def infinite? = nil
+  def size = 8
+  def numerator = self
+  def denominator = 1
+
+  def digits(base = 10)
+    raise Math::DomainError, "out of domain" if self < 0
+    raise ArgumentError, "negative radix" if base < 0
+    raise ArgumentError, "invalid radix #{base}" if base < 2
+    return [0] if self == 0
+    n = self
+    r = []
+    while n > 0
+      r << n % base
+      n /= base
+    end
+    r
+  end
+
+  def bit_length
+    n = self < 0 ? ~self : self
+    c = 0
+    while n > 0
+      n >>= 1
+      c += 1
+    end
+    c
+  end
+
+  def pow(e, mod = nil)
+    return self**e unless mod
+    raise TypeError, "Integer#pow() 2nd argument not allowed unless all arguments are integers" unless e.is_a?(Integer) && mod.is_a?(Integer)
+    raise RangeError, "Integer#pow() 1st argument cannot be negative when 2nd argument specified" if e < 0
+    r = 1 % mod
+    b = self % mod
+    while e > 0
+      r = r * b % mod if e.odd?
+      b = b * b % mod
+      e >>= 1
+    end
+    r
+  end
+
+  def gcd(o)
+    raise TypeError, "not an integer" unless o.is_a?(Integer)
+    a = abs
+    b = o.abs
+    a, b = b, a % b while b != 0
+    a
+  end
+
+  def lcm(o)
+    raise TypeError, "not an integer" unless o.is_a?(Integer)
+    return 0 if self == 0 || o == 0
+    (self / gcd(o) * o).abs
+  end
+
+  def ceildiv(o) = -(self / -o)
+
+  def divmod(o)
+    if o.is_a?(Float)
+      raise ZeroDivisionError, "divided by 0" if o == 0.0
+      m = self % o
+      return [((self - m) / o).round, m]
+    end
+    [self / o, self % o]
+  end
+
+  def remainder(o)
+    r = self % o
+    r != 0 && (self < 0) != (o < 0) ? r - o : r
+  end
+
+  def allbits?(m) = (self & m) == m
+  def anybits?(m) = (self & m) != 0
+  def nobits?(m) = (self & m) == 0
+
+  def floor(nd = 0)
+    return self if nd >= 0
+    p = 10**-nd
+    self / p * p
+  end
+
+  def ceil(nd = 0)
+    return self if nd >= 0
+    p = 10**-nd
+    -(-self / p * p)
+  end
+
+  def truncate(nd = 0)
+    return self if nd >= 0
+    self < 0 ? -(-self).floor(nd) : floor(nd)
+  end
+
+  def round(nd = 0, half: nil)
+    return self if nd >= 0
+    raise ArgumentError, "invalid rounding mode: #{half}" unless [nil, :up, :even, :down].include?(half)
+    p = 10**-nd
+    a = abs
+    q, r = a / p, a % p
+    twice = r * 2
+    q += 1 if twice > p || (twice == p && (half == :even ? q.odd? : half != :down))
+    q *= p
+    self < 0 ? -q : q
+  end
+end
+
+class Float
+  def coerce(o) = [Float(o), self]
+  def quo(o) = self / o
+  def fdiv(o) = self / o
+  def modulo(o) = self % o
+
+  def divmod(o)
+    raise ZeroDivisionError, "divided by 0" if o == 0
+    m = self % o
+    [((self - m) / o).round, m]
+  end
+end
+
+class Range
+  def %(n) = step(n)
+end
+
+module Enumerable
+  def slice_when(&b)
+    src = self
+    Enumerator.new do |y|
+      cur = nil
+      prev = nil
+      src.each do |x|
+        if cur.nil?
+          cur = [x]
+        elsif b.call(prev, x)
+          y << cur
+          cur = [x]
+        else
+          cur << x
+        end
+        prev = x
+      end
+      y << cur if cur
+    end
+  end
+
+  def chunk_while(&b) = slice_when { |x, y| !b.call(x, y) }
+end
+
+class Array
+  def combination(n)
+    return __enum(:combination, (n < 0 || n > size ? 0 : (0...n).inject(1) { |r, i| r * (size - i) / (i + 1) }), n) unless block_given?
+    a = dup
+    if n == 0
+      yield []
+    elsif n > 0 && n <= a.size
+      __comb(a, n, 0, []) { |c| yield c }
+    end
+    self
+  end
+
+  def __comb(a, n, from, cur, &b)
+    return b.call(cur.dup) if cur.size == n
+    from.upto(a.size - (n - cur.size)) do |i|
+      cur.push(a[i])
+      __comb(a, n, i + 1, cur, &b)
+      cur.pop
+    end
+  end
+  private :__comb
+
+  def permutation(n = nil)
+    return __enum(:permutation, (m = n || size; m < 0 || m > size ? 0 : (0...m).inject(1) { |r, i| r * (size - i) }), n) unless block_given?
+    a = dup
+    n = a.size if n.nil?
+    if n == 0
+      yield []
+    elsif n > 0 && n <= a.size
+      __perm(a, n, [], [false] * a.size) { |c| yield c }
+    end
+    self
+  end
+
+  def __perm(a, n, cur, used, &b)
+    return b.call(cur.dup) if cur.size == n
+    a.size.times do |i|
+      next if used[i]
+      used[i] = true
+      cur.push(a[i])
+      __perm(a, n, cur, used, &b)
+      cur.pop
+      used[i] = false
+    end
+  end
+  private :__perm
+
+  def flatten!(*level)
+    return nil unless any? { |x| x.is_a?(Array) }
+    replace(flatten(*level))
+  end
+
+  def bsearch_index
+    return __enum(:bsearch_index, nil) unless block_given?
+    lo = 0
+    hi = size
+    found = nil
+    while lo < hi
+      mid = (lo + hi) / 2
+      v = yield(self[mid])
+      if v == true
+        found = mid
+        hi = mid
+      elsif v == false || v.nil?
+        lo = mid + 1
+      elsif v.is_a?(Numeric)
+        return mid if v == 0
+        v < 0 ? hi = mid : lo = mid + 1
+      else
+        raise TypeError, "wrong argument type #{v.class} (must be numeric, true, false or nil)"
+      end
+    end
+    found
+  end
+
+  def bsearch(&b)
+    return __enum(:bsearch, nil) unless b
+    i = bsearch_index(&b)
+    i && self[i]
+  end
+
+  def assoc(k) = find { |x| x.is_a?(Array) && x[0] == k }
+  def rassoc(v) = find { |x| x.is_a?(Array) && x[1] == v }
+
+  def delete_if(&b)
+    return __enum(:delete_if, :size) unless b
+    replace(reject(&b))
+  end
+
+  def reject!(&b)
+    return __enum(:reject!, :size) unless b
+    n = size
+    delete_if(&b)
+    n == size ? nil : self
+  end
+
+  def keep_if(&b)
+    return __enum(:keep_if, :size) unless b
+    replace(select(&b))
+  end
+
+  def select!(&b)
+    return __enum(:select!, :size) unless b
+    n = size
+    keep_if(&b)
+    n == size ? nil : self
+  end
+
+  def sort_by!(&b)
+    return __enum(:sort_by!, :size) unless b
+    replace(sort_by(&b))
+  end
+
+  def intersect?(o) = any? { |x| o.include?(x) }
+  def intersection(*os) = os.inject(self) { |a, o| a & o }
+  def union(*os) = os.inject(self) { |a, o| a | o }
+  def difference(*os) = os.inject(self) { |a, o| a - o }
+end
+
+class Hash
+  def select!(&b)
+    return __enum(:select!, :size) unless b
+    n = size
+    keep_if(&b)
+    n == size ? nil : self
+  end
+
+  def reject!(&b)
+    return __enum(:reject!, :size) unless b
+    n = size
+    delete_if(&b)
+    n == size ? nil : self
+  end
+
+  def transform_values!
+    return __enum(:transform_values!, :size) unless block_given?
+    keys.each { |k| self[k] = yield(self[k]) }
+    self
+  end
+
+  def transform_keys!(map = nil, &b)
+    return __enum(:transform_keys!, :size) unless map || b
+    pairs = to_a
+    clear
+    pairs.each { |k, v| self[map&.key?(k) ? map[k] : (b ? b.call(k) : k)] = v }
+    self
+  end
+
+  def slice(*ks)
+    h = {}
+    ks.each { |k| h[k] = self[k] if key?(k) }
+    h
+  end
+
+  def except(*ks)
+    h = dup
+    ks.each { |k| h.delete(k) }
+    h
+  end
+
+  def assoc(k) = key?(k) ? [k, self[k]] : nil
+
+  def rassoc(v)
+    each { |k, x| return [k, x] if x == v }
+    nil
+  end
+end

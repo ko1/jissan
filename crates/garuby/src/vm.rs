@@ -565,6 +565,7 @@ pub struct Vm<'p> {
     pub(crate) any_private_consts: bool,
     /// Time, Dir and Random are made (at the first reference, `lazy_names`).
     lazy_made: bool,
+    ext_loaded: bool,
     pub(crate) rng: crate::random::Rng,
     file_const_loaded: bool,
     pub(crate) any_deprecated_consts: bool,
@@ -629,6 +630,7 @@ impl<'p> Vm<'p> {
             out,
             any_private_consts: false,
             lazy_made: false,
+            ext_loaded: false,
             rng: Default::default(),
             file_const_loaded: false,
             any_deprecated_consts: false,
@@ -1634,6 +1636,25 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn method_missing(&mut self, recv: Value, mid: Sym, args: &[Value], blk: Blk, kw: bool, top: usize, why: Missing) -> Result {
+        if matches!(why, Missing::NoEntry | Missing::Vcall) && !self.ext_loaded && self.ext_defines(mid) {
+            // The load is a GC point (moving): the receiver and the arguments are read back from the roots.
+            let base = self.push_root(recv);
+            for &v in args {
+                self.push_root(v);
+            }
+            let r = self.load_ext(top);
+            let recv = self.root(base);
+            let argv: Vec<Value> = (0..args.len()).map(|k| self.root(base + 1 + k)).collect();
+            for _ in 0..=args.len() {
+                self.pop_root();
+            }
+            r?;
+            if let Some(m) = self.lookup(self.class_of(recv), mid) {
+                return self.call_kw(m, recv, &argv, blk, kw, top);
+            }
+            // No such method after all: the error / method_missing below, with the values as they are now.
+            return self.method_missing(recv, mid, &argv, blk, kw, top, why);
+        }
         self.ec.missing_reason = why;
         let mm = self.missing_sym;
         match self.lookup(self.class_of(recv), mm) {
@@ -1645,6 +1666,22 @@ impl<'p> Vm<'p> {
             }
             _ => self.missing_error(recv, mid, why),
         }
+    }
+
+    /// Whether ext.rb (core methods of later additions) defines `mid` (it is not loaded yet).
+    #[cold]
+    #[inline(never)]
+    fn ext_defines(&self, mid: Sym) -> bool {
+        let name = mid.name();
+        include_str!("ext.rb").lines().any(|l| l.strip_prefix("  def ").is_some_and(|r| r.strip_prefix(name.as_str()).is_some_and(|t| t.is_empty() || t.starts_with(['(', ' ']))))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn load_ext(&mut self, top: usize) -> Result<()> {
+        self.ext_loaded = true;
+        crate::builtins::ext_natives(self);
+        crate::require::load_source(self, "<internal:ext>", include_bytes!("ext.rb"), top).map(|_| ())
     }
 
     /// The method `mid` of instances of `c`.
