@@ -54,6 +54,9 @@ class Struct
     keyword_init? == true ? "#{s}(keyword_init: true)" : s
   end
 
+  # The members are ivars here; CRuby keeps them out of instance_variables.
+  def instance_variables = super - members.map { |m| :"@#{m}" }
+
   def initialize(*args, **kw)
     ms = self.class.members
     ki = self.class.keyword_init?

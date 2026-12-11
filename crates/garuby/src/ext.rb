@@ -765,6 +765,25 @@ end
 class Hash
   def default_proc = __default_proc
 
+  # Copies the entries, the default (or default proc) and compare_by_identity of `other`.
+  def replace(other)
+    return self if equal?(other)
+    unless other.is_a?(Hash)
+      raise TypeError, "no implicit conversion of #{other.nil? || other == true || other == false ? other.inspect : other.class} into Hash" unless other.respond_to?(:to_hash)
+      other = other.to_hash
+    end
+    clear
+    compare_by_identity if other.compare_by_identity?
+    other.each { |k, v| self[k] = v }
+    pr = other.default_proc
+    if pr
+      self.default_proc = pr
+    else
+      self.default = other.default
+    end
+    self
+  end
+
   def default_proc=(pr)
     unless pr.nil?
       raise TypeError, "wrong default_proc type #{pr.class} (expected Proc)" unless pr.is_a?(Proc)
