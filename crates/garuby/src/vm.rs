@@ -565,6 +565,7 @@ pub struct Vm<'p> {
     pub(crate) any_private_consts: bool,
     /// Time, Dir and Random are made (at the first reference, `lazy_names`).
     lazy_made: bool,
+    pub(crate) rng: crate::random::Rng,
     file_const_loaded: bool,
     pub(crate) any_deprecated_consts: bool,
     /// A `get_constant` cache was filled with a heap object since the last collection.
@@ -628,6 +629,7 @@ impl<'p> Vm<'p> {
             out,
             any_private_consts: false,
             lazy_made: false,
+            rng: Default::default(),
             file_const_loaded: false,
             any_deprecated_consts: false,
             const_cache_objects: false,
