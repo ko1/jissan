@@ -1721,6 +1721,10 @@ impl<'a> Compiler<'a> {
             Kind::ImplicitNode { value } => self.expr(cx, value),
             // `END { }`: `at_exit { }`, registered once per site (a global flag named by the block's FuncId).
             Kind::PostExecutionNode { statements } => {
+                // CRuby: SyntaxError (`END { break }`); at_exit would loop (`redo`) or return oddly.
+                if statements.as_deref().is_some_and(|s| end_bad_jump(s, false)) {
+                    return self.unsupported(n, "break / next / redo directly in END { }");
+                }
                 let id = self.block_func(cx, &[], None, statements.as_deref(), self.pr.line_of(n.loc.start))?;
                 let flag = intern(&format!("$__end_{}", id.0));
                 let done = cx.ins(|d| Insn::GetGlobal(d, flag));
@@ -3456,6 +3460,17 @@ fn param_names(params: &[Param]) -> Vec<Cst> {
 
 /// `n` has a `redo` anywhere.
 fn any_redo(n: &Node) -> bool { matches!(n.kind, Kind::RedoNode) || n.children().into_iter().any(any_redo) }
+
+/// `n` has a `redo`, or a `break` / `next` outside of a loop (`in_loop`), of its own scope.
+fn end_bad_jump(n: &Node, in_loop: bool) -> bool {
+    match &n.kind {
+        Kind::RedoNode => true,
+        Kind::BreakNode { .. } | Kind::NextNode { .. } if !in_loop => true,
+        Kind::DefNode { .. } | Kind::ClassNode { .. } | Kind::ModuleNode { .. } | Kind::SingletonClassNode { .. } | Kind::BlockNode { .. } | Kind::LambdaNode { .. } => false,
+        Kind::WhileNode { .. } | Kind::UntilNode { .. } | Kind::ForNode { .. } => n.children().into_iter().any(|c| end_bad_jump(c, true)),
+        _ => n.children().into_iter().any(|c| end_bad_jump(c, in_loop)),
+    }
+}
 
 /// `n` has a flip-flop anywhere.
 fn any_flip_flop(n: &Node) -> bool { matches!(n.kind, Kind::FlipFlopNode { .. }) || n.children().into_iter().any(any_flip_flop) }
