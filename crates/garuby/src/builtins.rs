@@ -11,6 +11,7 @@ use std::io::Write;
 
 pub fn define(vm: &mut Vm) {
     crate::array::define(vm);
+    crate::random::define(vm);
     crate::hash::define(vm);
     crate::proc::define(vm);
     crate::fiber::define(vm);
@@ -2515,7 +2516,7 @@ pub(crate) fn file_stub(vm: &mut Vm) {
 /// `Time`, a class with no methods until the first call of one of its class methods (`Time.now` /
 /// `Time.at`), which loads timeext.rb the way `File.method_missing` loads fileext.rb.
 pub(crate) fn time_stub(vm: &mut Vm) {
-    // Random has `urandom` only (tmpdir's names).
+    // Random: urandom (tmpdir's names) and random.rs.
     let random = vm.new_class(ClassId::OBJECT, intern("Random"), Some(ClassId::OBJECT), false);
     let rsc = vm.singleton_class(Value::class(random)).expect("Random has a singleton class");
     vm.def(rsc, "urandom", 1, |vm, a| {
@@ -2530,6 +2531,7 @@ pub(crate) fn time_stub(vm: &mut Vm) {
         }
         Ok(vm.new_string(buf))
     });
+    crate::random::define_class(vm, random);
     let dir = vm.new_class(ClassId::OBJECT, intern("Dir"), Some(ClassId::OBJECT), false);
     let dsc = vm.singleton_class(Value::class(dir)).expect("Dir has a singleton class");
     vm.def_private(dsc, "method_missing", -1, |vm, a| {
@@ -3192,7 +3194,7 @@ fn const_class(vm: &Vm, owner: ClassId, name: &str) -> Option<ClassId> {
 }
 
 /// The Errno class with `Errno::<name> == n` (made if it is in the table and not yet there).
-fn errno_class_of(vm: &mut Vm, n: i64) -> Option<ClassId> {
+pub(crate) fn errno_class_of(vm: &mut Vm, n: i64) -> Option<ClassId> {
     const NAMES: [&str; 40] = ["", "EPERM", "ENOENT", "ESRCH", "EINTR", "EIO", "ENXIO", "E2BIG", "ENOEXEC", "EBADF", "ECHILD", "EAGAIN", "ENOMEM", "EACCES", "EFAULT", "ENOTBLK", "EBUSY", "EEXIST", "EXDEV", "ENODEV", "ENOTDIR", "EISDIR", "EINVAL", "ENFILE", "EMFILE", "ENOTTY", "ETXTBSY", "EFBIG", "ENOSPC", "ESPIPE", "EROFS", "EMLINK", "EPIPE", "EDOM", "ERANGE", "EDEADLK", "ENAMETOOLONG", "ENOLCK", "ENOSYS", "ENOTEMPTY"];
     let name = *usize::try_from(n).ok().and_then(|i| NAMES.get(i))?;
     if name.is_empty() {
