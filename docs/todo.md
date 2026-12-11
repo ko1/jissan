@@ -147,7 +147,7 @@
 
 ## Ruby の機能
 
-- [ ] `[P1][S]` 要旨: 遅く読む Ruby の source（ext.rb・late.rb・kfloat.rb・math.rb・sync.rb・encoding.rb・complex.rb など）を読むと、利用者が先に定義したメソッドを上書きする（lead 2026-12-11、fix-27 の後）。再現: `class Array; def union(*) = :mine; end; p [1].union([2]); p "a".ord; p [1].union([2])` が garuby で `:mine` / `97` / `[1, 2]`（CRuby: `:mine` / `97` / `:mine`）。直し方の案: 読み込む source の `def` を「その class にまだ無いときだけ」定義する（load_source の間だけ有効な既存メソッド保護、または source 側で `unless method_defined?(…, false)`）。alias・prepend・refine 済みの場合も CRuby と同じに
+- [ ] `[P2][S]` 要旨: 遅く読む source の保護の残り（fix-28 の続き）: `instance_methods` / `methods` / `public_method_defined?` / `instance_method` は、ext.rb がまだ読まれていないと ext.rb の名前を返さない（`respond_to?` と `method_defined?` は読む）。`remove_method` で消した後に source が同名を足すのは CRuby と同じ。内部 source の読み込み中に利用者のコード（`inherited` など）が `def` すると、その定義は内部の読み込みとして扱われる
 
 - [ ] `[P2][S]` 要旨: fix-27（2026-12-11、`ruby tools/why.rb` の上位のうち局所のもの）の残り。入った: `Math`（`math.rb`）、`Mutex` / `Queue` / `SizedQueue` / `ConditionVariable`（`sync.rb`、Thread が無いので Fiber が持ち主）— どちらも最初の定数参照で読む。`ext.rb` は呼び出しが `ext.rb` の定義する名前（`String#index` / `[]=` / `partition`、`Integer#coerce` / `digits` / `round(-n)`、`Array#combination` / `bsearch` / `select!`、`Hash#select!` / `slice`、`catch` / `throw`、`printf` など）で NoMethodError になるときに 1 回だけ読む（`vm.rs` の `method_missing`）。残り:
   - `ext.rb` を読む前は `respond_to?(:index)` が false、`instance_methods` に出ない。backtrace の行は `<internal:ext>`（CRuby は呼び出し元の行）。
