@@ -1,0 +1,18 @@
+"private method 'secret' called for an instance of PubSendK"
+"protected method 'guarded' called for an instance of PubSendK"
+"private method 'secret' called for an instance of PubSendK"
+"private method 'hidden' called for #<Object:0x>"
+"private method 'hidden' called for #<Object:0x>"
+false
+[NoMethodError, "undefined method 'send' for #<StringIO:0xA>"]
+"ok\n"
+"ok\n"
+"ok\n"
+[false, true, String]
+[NoMethodError, "undefined method '__send__' for #<Object:0xA>"]
+[false, true]
+[NoMethodError, "undefined method 'public_send' for an instance of C"]
+String
+[true, true, true, true]
+[Object, Object, Object]
+[:own, [1, 2]]

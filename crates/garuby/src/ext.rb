@@ -349,12 +349,12 @@ class String
   end
 
   def casecmp(o)
-    return nil unless o.is_a?(String)
+    o = String.try_convert(o) or return nil
     tr("A-Z", "a-z") <=> o.tr("A-Z", "a-z")
   end
 
   def casecmp?(o)
-    return nil unless o.is_a?(String)
+    o = String.try_convert(o) or return nil
     downcase == o.downcase
   end
 
@@ -724,8 +724,34 @@ class Array
     i && self[i]
   end
 
-  def assoc(k) = find { |x| x.is_a?(Array) && x[0] == k }
-  def rassoc(v) = find { |x| x.is_a?(Array) && x[1] == v }
+  def rfind(ifnone = nil)
+    return __enum(:rfind, nil) unless block_given?
+    i = size
+    while i > 0
+      i -= 1
+      x = self[i]
+      return x if yield(x)
+    end
+    ifnone&.call
+  end
+
+  def self.try_convert(o)
+    return o if o.is_a?(Array)
+    return nil unless o.respond_to?(:to_ary, true)
+    r = o.to_ary
+    return r if r.nil? || r.is_a?(Array)
+    raise TypeError, "can't convert #{o.class} to Array (#{o.class}#to_ary gives #{r.class})"
+  end
+
+  def assoc(k)
+    each { |x| x = Array.try_convert(x) and x.size > 0 and x[0] == k and return x }
+    nil
+  end
+
+  def rassoc(v)
+    each { |x| x = Array.try_convert(x) and x.size > 1 and x[1] == v and return x }
+    nil
+  end
 
   def delete_if(&b)
     return __enum(:delete_if, :size) unless b
@@ -834,7 +860,10 @@ class Hash
     h
   end
 
-  def assoc(k) = key?(k) ? [k, self[k]] : nil
+  def assoc(k)
+    each { |kk, v| return [kk, v] if kk == k }
+    nil
+  end
 
   def rassoc(v)
     each { |k, x| return [k, x] if x == v }

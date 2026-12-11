@@ -1,0 +1,24 @@
+[ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]
+[ArgumentError, "wrong number of arguments (given 3, expected 0..1)"]
+1
+:none
+Enumerator
+[ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]
+[ArgumentError, "wrong number of arguments (given 3, expected 0..1)"]
+2
+:none
+Enumerator
+[ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]
+[ArgumentError, "wrong number of arguments (given 3, expected 0..1)"]
+1
+:none
+Enumerator
+true
+false
+true
+true
+true
+true
+true
+"wrong number of arguments (given 2, expected 0..1)"
+"wrong number of arguments (given 2, expected 0..1)"

@@ -969,7 +969,7 @@ fn new_class_object(vm: &mut Vm, a: Args, module: bool) -> Result {
                 vm.hook(sup, crate::vm::INHERITED, Value::class(c), a.top())?;
                 c
             }
-            _ => return err(ClassId::TYPE_ERROR, format!("superclass must be an instance of Class (given an instance of {})", vm.class_name(vm.real_class(vm.class_of(sup))))),
+            _ => return err(ClassId::TYPE_ERROR, format!("superclass must be an instance of Class (given an instance of {})", vm.class_display(vm.real_class(vm.class_of(sup))))),
         }
     };
     if a.blk != NO_BLOCK {
@@ -1368,7 +1368,11 @@ fn string(vm: &mut Vm) {
     vm.def(string, "===", 1, eq);
     vm.def(string, "eql?", 1, eq);
     vm.def(string, "<=>", 1, |vm, a| {
-        let Some(o) = vm.string_bytes(vm.arg(&a, 0)) else { return Ok(Value::NIL) };
+        let mut other = vm.arg(&a, 0);
+        if vm.string_bytes(other).is_none() && vm.lookup(vm.class_of(other), intern("to_str")).is_some() {
+            other = vm.send(other, intern("to_str"), &[], a.top())?;
+        }
+        let Some(o) = vm.string_bytes(other) else { return Ok(Value::NIL) };
         Ok(Value::fixnum(vm.string_bytes(vm.recv(&a)).unwrap().cmp(o) as i64).unwrap())
     });
     vm.def(string, "+", 1, |vm, a| {
@@ -1551,6 +1555,35 @@ fn exception(vm: &mut Vm) {
         };
         let text = if msg.is_empty() { class } else { format!("#<{class}: {msg}>") };
         Ok(vm.new_string(text.into_bytes()))
+    });
+    // Exception#==: the same class, and `message` and `backtrace` ==.
+    vm.def(exc, "==", 1, |vm, a| {
+        let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
+        if s == o {
+            return Ok(Value::TRUE);
+        }
+        if vm.real_class(vm.class_of(s)) != vm.real_class(vm.class_of(o)) {
+            return Ok(Value::FALSE);
+        }
+        let (rs, ro) = (vm.push_root(s), vm.push_root(o));
+        let mut result = Ok(true);
+        for name in ["message", "backtrace"] {
+            let x = vm.send(vm.root(rs), intern(name), &[], a.top());
+            let x = match x {
+                Ok(x) => vm.push_root(x),
+                Err(e) => { result = Err(e); break; }
+            };
+            let y = vm.send(vm.root(ro), intern(name), &[], a.top());
+            result = match y {
+                Ok(y) => crate::array::equal(vm, vm.root(x), y, a.top()),
+                Err(e) => Err(e),
+            };
+            if !matches!(result, Ok(true)) {
+                break;
+            }
+        }
+        vm.ec.roots.truncate(rs);
+        result.map(Value::bool)
     });
     // nil until it is raised.  Made anew each call (CRuby keeps the Array), unless `set_backtrace` gave one.
     vm.def(exc, "backtrace", 0, |vm, a| Ok(exc_backtrace(vm, vm.recv(&a))));
@@ -2286,7 +2319,7 @@ fn module_const_defined(vm: &mut Vm) {
             vm.warn_deprecated_const(Some(c), name, false, a.top())?;
         }
         let Some(v) = vm.classes[c.0 as usize].constants.remove(&name) else {
-            return err_named(ClassId::NAME_ERROR, format!("constant {}::{} not defined", vm.class_name(c), name.name()), name, Value::class(c));
+            return err_named(ClassId::NAME_ERROR, format!("constant {}::{} not defined", vm.class_display(c), name.name()), name, Value::class(c));
         };
         vm.forget_const_place(c, name);
         Ok(v)
@@ -2330,7 +2363,7 @@ fn module_const_defined(vm: &mut Vm) {
         for i in 0..a.argc {
             let name = vm.name_arg(&a, i)?;
             if !vm.classes[c.0 as usize].constants.contains_key(&name) {
-                return err_named(ClassId::NAME_ERROR, format!("constant {}::{} not defined", vm.class_name(c), name.name()), name, Value::class(c));
+                return err_named(ClassId::NAME_ERROR, format!("constant {}::{} not defined", vm.class_display(c), name.name()), name, Value::class(c));
             }
             vm.classes[c.0 as usize].constants.set_deprecated(name);
             vm.any_deprecated_consts = true;
@@ -2348,7 +2381,7 @@ fn set_constant_visibility(vm: &mut Vm, a: Args, private: bool) -> Result {
     for i in 0..a.argc {
         let name = vm.name_arg(&a, i)?;
         if !vm.classes[c.0 as usize].constants.contains_key(&name) {
-            return err_named(ClassId::NAME_ERROR, format!("constant {}::{} not defined", vm.class_name(c), name.name()), name, Value::class(c));
+            return err_named(ClassId::NAME_ERROR, format!("constant {}::{} not defined", vm.class_display(c), name.name()), name, Value::class(c));
         }
         vm.classes[c.0 as usize].constants.set_private(name, private);
         vm.any_private_consts |= private;
@@ -3760,7 +3793,7 @@ pub(crate) fn inspect(vm: &mut Vm, v: Value, top: usize) -> Result {
 }
 
 /// `#<Foo:0x000...>`: the address-like part is made of the object's id (CRuby shows the address, 16 hex digits).
-fn addr_to_s(vm: &Vm, v: Value) -> String {
+pub(crate) fn addr_to_s(vm: &Vm, v: Value) -> String {
     if !v.is_object() {
         return vm.any_to_s(v);
     }

@@ -1,0 +1,10 @@
+[TypeError, "bind argument must be an instance of #<Class:X>"]
+[TypeError, "bind argument must be an instance of #<Class:X>"]
+2
+2
+[TypeError, "bind argument must be an instance of Named"]
+"undefined method 'zzz' for an instance of Foo"
+"undefined method 'zzz' for an instance of M::E2"
+"undefined method 'zzz' for an instance of RuntimeError"
+"undefined method 'zzz' for an instance of ArgumentError"
+"undefined method 'zzz' for an instance of #<Class:0x>"
