@@ -182,6 +182,10 @@ fn chars(vm: &Vm, a: &Args) -> Vec<Vec<u8>> {
 
 /// `lines(sep = "\n", chomp: false)`: nil as the separator is the whole string; "" is not paragraph mode yet.
 fn lines(vm: &Vm, a: &Args) -> Result<Vec<Vec<u8>>> {
+    // An Enumerator re-sends `chomp: true` as a plain trailing Hash (it keeps no keyword flag).
+    let mut a = *a;
+    a.kw |= a.argc > 0 && vm.hash(vm.arg(&a, a.argc - 1)).is_some();
+    let a = &a;
     let argc = keyword_args(vm, a, &["chomp"])?;
     if argc > 1 {
         return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {argc}, expected 0..1)"));
