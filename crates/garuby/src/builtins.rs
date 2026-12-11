@@ -2722,6 +2722,19 @@ pub(crate) fn ext_natives(vm: &mut Vm) {
     }
     vm.def_private(ClassId::STRING, "__bindex", 2, |vm, a| Ok(find(vm, &a, false).map_or(Value::NIL, |i| Value::fixnum(i as i64).unwrap())));
     vm.def_private(ClassId::STRING, "__brindex", 2, |vm, a| Ok(find(vm, &a, true).map_or(Value::NIL, |i| Value::fixnum(i as i64).unwrap())));
+    // exit!: no at_exit, no ensure.
+    vm.def_private(ClassId::KERNEL, "__exit_now", 1, |vm, a| {
+        let code = vm.arg(&a, 0).as_fixnum() as i32;
+        vm.flush_out();
+        std::process::exit(code)
+    });
+    vm.def_private(ClassId::KERNEL, "__sleep", 1, |vm, a| {
+        let secs = vm.float_of(vm.arg(&a, 0)).unwrap_or(0.0);
+        vm.flush_out();
+        let t = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_secs_f64(secs.clamp(0.0, 1e9)));
+        Ok(Value::fixnum(t.elapsed().as_secs_f64().round() as i64).unwrap())
+    });
     vm.def_private(ClassId::STRING, "__ord", 0, |vm, a| {
         let b = vm.string_bytes(vm.recv(&a)).unwrap_or(&[]);
         let first = (1..=b.len().min(4)).find_map(|n| std::str::from_utf8(&b[..n]).ok()).and_then(|t| t.chars().next());

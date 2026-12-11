@@ -24,7 +24,53 @@ class ThrowSignal < Exception
   TAGS = []
 end
 
+class SystemExit < Exception
+  attr_reader :status
+
+  def initialize(*args)
+    st = 0
+    if args[0] == true
+      args.shift
+    elsif args[0] == false
+      st = 1
+      args.shift
+    elsif args[0].is_a?(Integer)
+      st = args.shift
+    end
+    @status = st
+    super(*args)
+  end
+
+  def success? = @status == 0
+end
+
 module Kernel
+  def exit(status = true)
+    raise SystemExit.new(status, "exit")
+  end
+
+  def exit!(status = false)
+    status = status == true ? 0 : status == false ? 1 : status
+    __exit_now(status)
+  end
+
+  def abort(msg = nil)
+    if msg
+      $stderr.puts msg
+      raise SystemExit.new(1, msg)
+    end
+    raise SystemExit.new(1, "exit")
+  end
+
+  def sleep(secs = nil)
+    if secs.nil?
+      return __sleep(1e9)
+    end
+    raise TypeError, "can't convert #{secs.class} into time interval" unless secs.is_a?(Numeric)
+    raise ArgumentError, "time interval must not be negative" if secs < 0
+    __sleep(secs.to_f)
+  end
+
   def catch(tag = Object.new)
     ThrowSignal::TAGS.push(tag)
     begin

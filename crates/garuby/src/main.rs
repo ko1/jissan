@@ -129,6 +129,9 @@ fn main() {
     };
     let r = std::thread::Builder::new().stack_size(STACK_BYTES).spawn(run).unwrap().join().unwrap();
     if let Err(e) = r {
+        if let Some(code) = e.exit_status {
+            exit(code);
+        }
         // As CRuby prints it: the innermost frame with the message, then the callers, the
         // middle of a long backtrace left out.
         let first = e.backtrace.first().cloned().unwrap_or_else(|| file.clone());

@@ -430,6 +430,8 @@ pub struct Uncaught {
     pub class: String,
     pub msg: String,
     pub backtrace: Vec<String>,
+    /// The status of an uncaught SystemExit: the process ends with it, nothing is printed.
+    pub exit_status: Option<i32>,
 }
 
 /// An execution context (CRuby's `rb_execution_context_t`): what a fiber has of its own, besides
@@ -762,9 +764,15 @@ impl<'p> Vm<'p> {
         // No code suspended in a fiber outlives this borrow of the Vm (docs/unsafe.md 2.1).
         self.fibers.reset();
         r.map_err(|e| {
+            let mut exit_status = None;
+            if e.jump.is_none() && self.classes[e.class.0 as usize].name == "SystemExit" {
+                if let Some(o) = e.obj {
+                    exit_status = Some(self.get_ivar(o, intern("@status")).as_fixnum() as i32);
+                }
+            }
             let class = if e.jump.is_some() { "LocalJumpError".to_string() } else { self.classes[e.class.0 as usize].name.clone() };
             let backtrace = e.backtrace.iter().map(|p| self.place_string(p)).collect();
-            Uncaught { class, msg: e.msg, backtrace }
+            Uncaught { class, msg: e.msg, backtrace, exit_status }
         })
     }
 
@@ -1311,6 +1319,7 @@ impl<'p> Vm<'p> {
     fn lazy_lib_const(&mut self, name: Sym, top: usize) -> Option<Result<()>> {
         let (path, src): (&str, &[u8]) = match name.name().as_str() {
             "Math" => ("<internal:math>", include_bytes!("math.rb")),
+            "SystemExit" if !self.ext_loaded => return Some(self.load_ext(top)),
             "Mutex" | "ConditionVariable" | "Queue" | "SizedQueue" | "ClosedQueueError" => ("<internal:sync>", include_bytes!("sync.rb")),
             _ => return None,
         };

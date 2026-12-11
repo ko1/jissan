@@ -1,0 +1,20 @@
+3
+false
+"exit"
+0
+true
+1
+false
+1
+"bye"
+2
+"m"
+"SystemExit"
+0
+0
+"time interval must not be negative"
+"can't convert String into time interval"
+true
+0
+at_exit 2
+at_exit 1
