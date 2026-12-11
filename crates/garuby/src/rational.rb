@@ -239,6 +239,7 @@ class Rational < Numeric
     when Integer then [Rational.__new(o, 1), self]
     when Float then [o, to_f]
     when Rational then [o, self]
+    when Complex then [o, Complex.rect(self, 0)]
     else raise TypeError, "#{o.class} can't be coerced into Rational"
     end
   end
@@ -270,7 +271,7 @@ class Rational < Numeric
   def infinite? = nil
   def abs = @numerator < 0 ? -self : self
   alias magnitude abs
-  def fdiv(o) = to_f / o
+  def fdiv(o) = o.is_a?(Complex) ? (self / o).to_f : o.is_a?(Numeric) ? to_f / o : __coerced(:fdiv, o)
   def div(o) = (self / o).floor
   def modulo(o) = self - o * div(o)
   alias % modulo
@@ -281,11 +282,11 @@ class Rational < Numeric
     m != 0 && (negative? ? o > 0 : o < 0) ? m - o : m
   end
 
-  def floor(digits = nil) = __round(digits) { |n, d| n / d }
-  def ceil(digits = nil) = __round(digits) { |n, d| -(-n / d) }
-  def truncate(digits = nil) = __round(digits) { |n, d| n < 0 ? -(-n / d) : n / d }
+  def floor(digits = :__none) = __round(digits) { |n, d| n / d }
+  def ceil(digits = :__none) = __round(digits) { |n, d| -(-n / d) }
+  def truncate(digits = :__none) = __round(digits) { |n, d| n < 0 ? -(-n / d) : n / d }
 
-  def round(digits = nil, half: nil)
+  def round(digits = :__none, half: nil)
     half = half.to_sym if half.is_a?(String)
     unless half.nil? || half == :up || half == :even || half == :down
       raise ArgumentError, "invalid rounding mode: #{half}"
@@ -309,7 +310,7 @@ class Rational < Numeric
   # CRuby's f_round_common: no digits gives an Integer; with digits the result is self * 10**digits rounded
   # by the block, divided back (an Integer for digits < 1).
   def __round(digits)
-    return yield(@numerator, @denominator) if digits.nil?
+    return yield(@numerator, @denominator) if digits == :__none
     raise TypeError, "not an integer" unless digits.is_a?(Integer)
     b = 10**digits.abs
     b = Rational.__new(1, b) if digits < 0
@@ -318,8 +319,8 @@ class Rational < Numeric
     digits < 1 ? s.truncate : s
   end
 
-  def rationalize(eps = nil)
-    return self if eps.nil?
+  def rationalize(eps = :__none)
+    return self if eps == :__none
     e = eps.abs
     r = negative? ? -self : self
     a = r - e

@@ -236,7 +236,11 @@ class Complex < Numeric
   end
   alias quo /
 
-  def fdiv(o) = Complex.__new(@real.to_f / o, @image.to_f / o)
+  def fdiv(o)
+    return Complex.__new(@real.to_f, @image.to_f) / o if o.is_a?(Complex)
+    raise TypeError, "#{o.nil? || o == true || o == false ? o.inspect : o.class} can't be coerced into Complex" unless o.is_a?(Numeric)
+    Complex.__new(@real.to_f / o, @image.to_f / o)
+  end
 
   def **(o)
     o = o.real if o.is_a?(Complex) && o.imag.is_a?(Integer) && o.imag == 0
@@ -404,6 +408,11 @@ class Numeric
   alias rectangular rect
   def i = Complex.__new(0, self)
   def to_c = Complex.__new(self, 0)
+  def integer? = false
+end
+
+class Complex
+  undef_method :i, :<, :<=, :>, :>=, :between?, :clamp
 end
 
 class String

@@ -818,3 +818,52 @@ class Hash
     nil
   end
 end
+
+class Enumerator
+  class Product < Enumerator
+    def self.new(*enums, **kw)
+      raise ArgumentError, "unknown keyword: #{kw.keys.first.inspect}" unless kw.empty?
+      o = allocate
+      o.__send__(:__init, enums)
+      o
+    end
+
+    def __init(enums) = @enums = enums
+
+    def each(&blk)
+      return self unless blk
+      __prod(0, [], &blk)
+      self
+    end
+
+    def __prod(i, acc, &blk)
+      return blk.call(acc.dup) if i == @enums.size
+      @enums[i].each_entry { |x| __prod(i + 1, acc + [x], &blk) }
+    end
+    private :__init, :__prod
+
+    def size
+      @enums.inject(1) do |n, e|
+        return nil unless e.respond_to?(:size)
+        s = e.size
+        return s if s.nil?
+        n * s
+      end
+    end
+
+    def rewind
+      @enums.reverse_each { |e| e.rewind if e.respond_to?(:rewind) }
+      self
+    end
+
+    def inspect = "#<Enumerator::Product: #{@enums.inspect}>"
+    alias to_s inspect
+  end
+end
+
+class << Enumerator
+  def product(*enums, **kw, &blk)
+    e = Enumerator::Product.new(*enums, **kw)
+    blk ? e.each(&blk) : e
+  end
+end

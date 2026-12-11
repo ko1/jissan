@@ -550,6 +550,9 @@ pub fn define(vm: &mut Vm) {
     vm.def(class, "[]=", 2, store);
     vm.def(class, "store", 2, store);
     vm.def(class, "fetch", -1, |vm, a| {
+        if !(1..=2).contains(&a.argc) {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..2)", a.argc));
+        }
         let (h, k) = (vm.recv(&a), vm.arg(&a, 0));
         if let Some(v) = vm.hash_get(h, k, a.top())? {
             return Ok(v);

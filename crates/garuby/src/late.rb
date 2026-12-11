@@ -1,5 +1,70 @@
 # Methods loaded at the first call of any of them (the stubs are in builtins.rs `late_stubs`).
 module Enumerable
+  # Integers / Rationals exactly, then Kahan-Babuska once a Float is seen (CRuby's enum_sum), `+` for the rest.
+  def sum(init = 0)
+    v = init
+    f = nil
+    c = 0.0
+    each do |e|
+      e = yield(e) if block_given?
+      num = e.is_a?(Integer) || e.is_a?(Rational)
+      if f.nil?
+        if (v.is_a?(Integer) || v.is_a?(Rational)) && num
+          v += e
+          next
+        elsif (e.is_a?(Float) && (v.is_a?(Integer) || v.is_a?(Rational) || v.is_a?(Float))) || (v.is_a?(Float) && num)
+          f = v.to_f
+          c = 0.0
+        else
+          v += e
+          next
+        end
+      end
+      unless num || e.is_a?(Float)
+        v = f + c
+        f = nil
+        v += e
+        next
+      end
+      x = e.to_f
+      if x.nan?
+        f = x unless f.nan?
+      elsif x.infinite?
+        f = (f.infinite? && f != x) ? Float::NAN : x unless f.nan?
+      elsif !f.nan? && !f.infinite?
+        t = f + x
+        c += f.abs >= x.abs ? (f - t) + x : (x - t) + f
+        f = t
+      end
+    end
+    f ? f + c : v
+  end
+
+  def zip(*others)
+    # An Enumerator is read with `next` of a new one (it may not end, as 1.step); nil after its end.
+    lists = others.map { |o| o.is_a?(Enumerator) ? o.to_enum(:each) : o.respond_to?(:to_ary) ? o.to_ary : o.to_a }
+    a = []
+    i = 0
+    each do |x|
+      row = [x]
+      lists.each do |l|
+        if l.is_a?(Enumerator)
+          v = nil
+          begin
+            v = l.next
+          rescue StopIteration
+          end
+          row << v
+        else
+          row << l[i]
+        end
+      end
+      block_given? ? yield(row) : a << row
+      i += 1
+    end
+    block_given? ? nil : a
+  end
+
   def collect_concat(&b) = b ? flat_map(&b) : __enum(:collect_concat, :size)
 
   def cycle(n = nil)
