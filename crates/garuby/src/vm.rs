@@ -358,6 +358,8 @@ struct Cache {
 }
 
 const _: () = assert!(size_of::<Cache>() == 48);
+/// `Cache::fast` of a call of the builtin `send` / `__send__` without a block or keywords.
+const SEND_SYMBOL: u16 = 2;
 
 pub struct Class {
     pub name: String,
@@ -1761,8 +1763,11 @@ impl<'p> Vm<'p> {
                 let simple = callee.simple && callee.nparams as usize == s.args.len as usize && matches!(s.block, SiteBlock::None) && !s.splat && !s.kw;
                 if simple { u16::try_from(callee.nregs + callee.nenv).unwrap_or(0) } else { 0 }
             }
-            // A builtin called plainly (not `send`): `send_op_other` calls it itself.
-            Method::Builtin(..) => (matches!(s.block, SiteBlock::None) && !s.splat && !s.kw && !self.is_send(m)) as u16,
+            // A builtin called plainly (not `send`): `send_op_other` calls it itself (1).
+            // `send` / `__send__` without a block or keywords: `send_op_other` tries
+            // `send_symbol` (2).
+            Method::Builtin(..) if self.is_send(m) => if matches!(s.block, SiteBlock::None) && !s.kw { SEND_SYMBOL } else { 0 },
+            Method::Builtin(..) => (matches!(s.block, SiteBlock::None) && !s.splat && !s.kw) as u16,
             _ => 0,
         };
         let (fast, nargs) = match u16::try_from(s.args.len) {
@@ -2636,8 +2641,19 @@ impl<'p> Vm<'p> {
         let Some(callee) = self.ec.regs.get_mut(top..).and_then(|r| r.first_chunk_mut::<SMALL_FRAME>()) else { return false };
         // As `send_op`: SMALL_FRAME nils in fixed stores, past the frame is unused.
         callee[0] = br.self_v;
-        callee[1..].fill(Value::NIL);
-        callee[1..=n].copy_from_slice(&args[..n]);
+        if code.frame <= 8 {
+            callee[1..8].fill(Value::NIL);
+        } else {
+            callee[1..].fill(Value::NIL);
+        }
+        // The usual counts by fixed stores: `copy_from_slice` (and a loop, which LLVM turns into
+        // one) called `index_mut` and `memcpy`, about 55 instructions a call.
+        match (n, args) {
+            (0, _) => {}
+            (1, [a, ..]) => callee[1] = *a,
+            (2, [a, b, ..]) => (callee[1], callee[2]) = (*a, *b),
+            _ => callee[1..=n].copy_from_slice(&args[..n]),
+        }
         callee[code.nregs as usize] = br.env;
         let f = Frame { func: br.func, base: top as u32, pc: 0, dst, blk: br.outer, own: h, cref: br.cref, flags, method: br.method.unwrap_or((NO_CLASS, Sym(0))), home: br.home };
         self.ec.frames.push(f);
@@ -2656,11 +2672,26 @@ impl<'p> Vm<'p> {
             // For the backtrace of what it calls, and the call's return.
             f.pc = pc as u32;
             let h = f.blk;
-            let mut argv = [Value::NIL; SMALL_FRAME - 1];
-            for (x, a) in argv.iter_mut().zip(args) {
-                *x = self.ec.regs[base + a.index()];
-            }
-            if self.enter_block_fast(h, &argv[..args.len()], top, (base + d as usize) as u32, 0) {
+            let dst = (base + d as usize) as u32;
+            // One or two arguments (the usual) staged in two, not SMALL_FRAME - 1, values.
+            let pushed = if let Some(two) = args.first_chunk::<2>() {
+                if args.len() == 2 {
+                    let argv = [self.ec.regs[base + two[0].index()], self.ec.regs[base + two[1].index()]];
+                    self.enter_block_fast(h, &argv, top, dst, 0)
+                } else {
+                    let mut argv = [Value::NIL; SMALL_FRAME - 1];
+                    for (x, a) in argv.iter_mut().zip(args) {
+                        *x = self.ec.regs[base + a.index()];
+                    }
+                    self.enter_block_fast(h, &argv[..args.len()], top, dst, 0)
+                }
+            } else if let Some(a) = args.first() {
+                let argv = [self.ec.regs[base + a.index()]];
+                self.enter_block_fast(h, &argv, top, dst, 0)
+            } else {
+                self.enter_block_fast(h, &[], top, dst, 0)
+            };
+            if pushed {
                 return Ok(true);
             }
         }
@@ -3038,8 +3069,17 @@ impl<'p> Vm<'p> {
                 return false;
             }
             let Body::Array(v) = &self.heap.get(arr).body else { return false };
-            let Some(x) = argv.get_mut(..v.len()) else { return false };
-            x.copy_from_slice(v);
+            // Up to 4 (Optcarrot's `send(*DISPATCH[op])`) by fixed stores, not `memcpy`.
+            match **v {
+                [a] => argv[0] = a,
+                [a, b] => argv[..2].copy_from_slice(&[a, b]),
+                [a, b, c] => argv[..3].copy_from_slice(&[a, b, c]),
+                [a, b, c, d] => argv[..4].copy_from_slice(&[a, b, c, d]),
+                _ => {
+                    let Some(x) = argv.get_mut(..v.len()) else { return false };
+                    x.copy_from_slice(v);
+                }
+            }
             v.len()
         } else {
             let Some(x) = argv.get_mut(..args.len()) else { return false };
@@ -3260,6 +3300,22 @@ impl<'p> Vm<'p> {
                 }
                 Op::Return(v) => {
                     let x = reg!(v);
+                    // A plain return to a caller in this `run`: one length check covers both
+                    // frames, and the caller's fields are read before the pop.
+                    if let [.., caller, callee] = &self.ec.frames[..]
+                        && callee.flags & (ENTRY | PUSHED) == 0
+                    {
+                        let (dst, func) = (callee.dst as usize, caller.func);
+                        (base, pc) = (caller.base as usize, caller.pc as usize);
+                        let n = self.ec.frames.len() - 1;
+                        self.ec.frames.truncate(n);
+                        self.ec.regs[dst] = x;
+                        code = self.code(func);
+                        ops = &code.ops[..];
+                        self.ec.sp = base + code.frame as usize;
+                        window!();
+                        continue;
+                    }
                     if self.leave(x) {
                         return Ok(x);
                     }
@@ -3513,6 +3569,10 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn send_op(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
         let Op::Send(d, recv, site) = code.ops[pc - 1].get() else { unreachable!("not a send") };
+        // For the backtrace of what it calls, and the call's return (on every path).
+        if let Some(f) = self.ec.frames.last_mut() {
+            f.pc = pc as u32;
+        }
         let r = self.ec.regs[base + recv as usize];
         // Not a heap object (`class_of`, a call): `send_op_full`.
         if !r.is_object() {
@@ -3529,19 +3589,22 @@ impl<'p> Vm<'p> {
                 && let Some((caller, rest)) = ec.regs.split_at_mut_checked(top)
                 && let Some(callee) = rest.first_chunk_mut::<SMALL_FRAME>()
             {
-                let args = &code.pool[c.args as usize..][..c.nargs as usize];
                 // The registers past the arguments start nil (no root left by an earlier frame):
-                // SMALL_FRAME of them in fixed stores, past the frame is unused.
+                // 8 or SMALL_FRAME of them in fixed stores, past the frame is unused.
                 callee[0] = r;
-                callee[1..].fill(Value::NIL);
-                // At most frame - 1 arguments: the zip does not stop early.
-                let caller = &caller[base..];
-                for (x, a) in callee[1..].iter_mut().zip(args) {
-                    *x = caller[a.index()];
+                if frame <= 8 {
+                    callee[1..8].fill(Value::NIL);
+                } else {
+                    callee[1..].fill(Value::NIL);
                 }
-                // For the backtrace of what it calls, and the call's return.
-                if let Some(f) = ec.frames.last_mut() {
-                    f.pc = pc as u32;
+                // Most calls pass none: the pool is not sliced then.
+                if c.nargs != 0 {
+                    let args = &code.pool[c.args as usize..][..c.nargs as usize];
+                    // At most frame - 1 arguments: the zip does not stop early.
+                    let caller = &caller[base..];
+                    for (x, a) in callee[1..].iter_mut().zip(args) {
+                        *x = caller[a.index()];
+                    }
                 }
                 self.frame_serial += 1;
                 ec.frames.push(Frame { func: id, base: top as u32, pc: 0, dst: (base + d as usize) as u32, blk: NO_BLOCK, own: NO_BLOCK, cref, flags: IS_HOME, method: (owner, mid), home: self.frame_serial });
@@ -3577,6 +3640,13 @@ impl<'p> Vm<'p> {
             && c.serial == self.serial
             && c.class == class
         {
+            if c.fast == SEND_SYMBOL {
+                let s = self.sites[site as usize];
+                if self.send_symbol(code, base, top, d, r, s) {
+                    return Ok(true);
+                }
+                return self.send_slow(code, base, top, d, r, class, site);
+            }
             // As `call_site`: the receiver and the arguments at `top`, the builtin's `Args`.
             let args = &code.pool[c.args as usize..][..c.nargs as usize];
             self.reserve(top + 1 + args.len());

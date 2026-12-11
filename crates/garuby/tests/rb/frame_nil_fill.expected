@@ -1,0 +1,48 @@
+14
+[nil, :none]
+[nil, :none]
+14
+[nil, nil, nil, nil, nil, nil, nil, nil]
+[nil, nil, nil, nil, nil, nil, nil, nil]
+14
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+14
+[:x, nil]
+[:z, nil]
+14
+[1, :none]
+[nil, :none]
+14
+[0, 0, 0, 0, 1, 1, 2, 3]
+[nil, nil, nil, nil, nil, nil, nil, nil]
+14
+[0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+14
+[:x, :x]
+[:z, nil]
+14
+[nil, :none]
+[nil, :none]
+14
+[nil, nil, nil, nil, nil, nil, nil, nil]
+[nil, nil, nil, nil, nil, nil, nil, nil]
+14
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+14
+[:x, nil]
+[:z, nil]
+[1, 2, nil, nil, nil]
+[1, 2, nil, nil, nil, nil, nil, nil, nil, nil]
+[[3, nil, nil], [4, nil, nil]]
+14
+[1, 2, 0, 0, 0]
+[1, 2, 0, 0, 0, 0, 0, 0, 0, 0]
+[[3, nil, nil], [4, nil, nil]]
+14
+[1, 2, nil, nil, nil]
+[1, 2, nil, nil, nil, nil, nil, nil, nil, nil]
+[[3, 0, 0], [4, 0, 0]]
+14
