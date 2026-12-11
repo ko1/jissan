@@ -32,11 +32,10 @@ module PackImpl
         i += 1
       end
       unless mods.empty?
-        raise ArgumentError, "'#{mods[0]}' allowed only after types sSiIlLqQjJ" unless "sSiIlLqQjJ".include?(t)
-        raise RangeError, "Can't use both '<' and '>'" if mods.include?("<") && mods.include?(">")
-        if (mods.include?("_") || mods.include?("!")) && !"sSiIlLqQjJ".include?(t)
+        unless "sSiIlLqQjJ".include?(t) || (mods == "!" && "xX@".include?(t))
           raise ArgumentError, "'#{mods[0]}' allowed only after types sSiIlLqQjJ"
         end
+        raise RangeError, "Can't use both '<' and '>'" if mods.include?("<") && mods.include?(">")
       end
       cnt = nil
       if i < n && b[i] == 42
@@ -45,6 +44,7 @@ module PackImpl
       elsif i < n && b[i] >= 48 && b[i] <= 57
         cnt = 0
         while i < n && b[i] >= 48 && b[i] <= 57
+          raise RangeError, "pack length too big" if cnt > 0x1fffffffffffffff / 10 - 1
           cnt = cnt * 10 + b[i] - 48
           i += 1
         end
@@ -323,13 +323,26 @@ module PackImpl
         end
         out << 61 << 10 if n > 0
       when "x"
-        (cnt.nil? ? 1 : cnt == :star ? 0 : cnt).times { out << 0 }
+        n = cnt.nil? ? 1 : cnt == :star ? 0 : cnt
+        if mods == "!"
+          raise RangeError, "invalid alignment" if n == 0
+          n = (n - out.size % n) % n
+        end
+        n.times { out << 0 }
       when "X"
         n = cnt.nil? ? 1 : cnt == :star ? 0 : cnt
+        if mods == "!"
+          raise RangeError, "invalid alignment" if n == 0
+          n = out.size % n
+        end
         raise ArgumentError, "X outside of string" if n > out.size
         out.pop(n)
       when "@"
         n = cnt.nil? ? 1 : cnt == :star ? 0 : cnt
+        if mods == "!"
+          raise RangeError, "invalid alignment" if n == 0
+          n = out.size + (n - out.size % n) % n
+        end
         if out.size < n
           (n - out.size).times { out << 0 }
         else
@@ -430,6 +443,7 @@ module PackImpl
           r << v
           pos += sz
         end
+        raise NoMemoryError, "failed to allocate memory" if want - take > 0x10000000
         (want - take).times { r << nil } unless cnt == :star
         next
       end
@@ -445,6 +459,7 @@ module PackImpl
           r << PackImpl.str(s).__send__(:__bytes_float)
           pos += sz
         end
+        raise NoMemoryError, "failed to allocate memory" if want - take > 0x10000000
         (want - take).times { r << nil } unless cnt == :star
         next
       end
@@ -590,10 +605,18 @@ module PackImpl
         r << PackImpl.str(out)
       when "x"
         k = cnt.nil? ? 1 : cnt == :star ? n - pos : cnt
+        if mods == "!"
+          raise RangeError, "invalid alignment" if k == 0
+          k = (k - pos % k) % k
+        end
         raise ArgumentError, "x outside of string" if k > n - pos
         pos += k
       when "X"
         k = cnt.nil? ? 1 : cnt == :star ? 0 : cnt
+        if mods == "!"
+          raise RangeError, "invalid alignment" if k == 0
+          k = pos % k
+        end
         raise ArgumentError, "X outside of string" if k > pos
         pos -= k
       when "@"
