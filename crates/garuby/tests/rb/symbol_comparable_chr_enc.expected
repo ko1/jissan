@@ -1,0 +1,71 @@
+:b
+:c
+:b
+true
+true
+false
+true
+ArgumentError: min argument must be less than or equal to max argument
+"A"
+"€"
+[226, 130, 172]
+#<Encoding:UTF-8>
+"A"
+RangeError: 256 out of char range
+RangeError: 8364 out of char range
+RangeError: -1 out of char range
+RangeError: 1114112 out of char range
+RangeError: invalid codepoint 0xD800 in UTF-8
+"A"
+RangeError: invalid codepoint 0xC8 in US-ASCII
+ArgumentError: unknown encoding name - foo
+TypeError: no implicit conversion of Integer into String
+nil
+nil
+true
+true
+false
+0
+1
+nil
+-1
+1
+-1
+true
+0
+0
+-1
+true
+true
+true
+((3/2)+0i)
+((3/2)+2i)
+((1/2)+(1/1)*i)
+((1/2)+(1/1)*i)
+(2+4i)
+((1/10)-(1/5)*i)
+((1/2)+0i)
+(-0.5+2i)
+(0.5-2i)
+(1/1)
+1
+RangeError: can't convert 1+1i into Integer
+(3/2)
+false
+[(1+0i), (1+2i)]
+5.0
+25
+0.9272952180016122
+[5.0, 0.9272952180016122]
+(3-4i)
+(-3+4i)
+(1.272019649514069+0.7861513777574233i)
+(1+2i)
+true
+true
+true
+(-1+0i)
+(0.5+1.0i)
+((1/2)+1i)
+(1+2i)
+2

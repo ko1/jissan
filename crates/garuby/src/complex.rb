@@ -58,7 +58,8 @@ class Complex < Numeric
         q = a.quo(b)
         q.denominator == 1 ? q.numerator : q
       else
-        a / b
+        q = a / b
+        q.is_a?(Rational) && q.denominator == 1 ? q.numerator : q
       end
     end
 

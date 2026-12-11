@@ -1120,14 +1120,55 @@ fn integer(vm: &mut Vm) {
         }
         Ok(vm.new_string(radix(n, base.as_fixnum() as u32).into_bytes()))
     };
-    // The one-byte form only (no encoding argument; strings carry no encoding yet).
-    vm.def(int, "chr", 0, |vm, a| {
+    // Strings carry no encoding yet: with an encoding argument only the bytes are made (UTF-8, US-ASCII, ASCII-8BIT).
+    vm.def(int, "chr", -1, |vm, a| {
         let r = vm.recv(&a);
-        match u8::try_from(if r.is_fixnum() { r.as_fixnum() } else { -1 }) {
-            Ok(b) => Ok(vm.new_string(vec![b])),
-            Err(_) => err(ClassId::RANGE_ERROR, format!("{} out of char range", if r.is_fixnum() { r.as_fixnum().to_string() } else { "bignum".into() })),
+        let n = if r.is_fixnum() { r.as_fixnum() } else { -1 };
+        let out_of_range = || err(ClassId::RANGE_ERROR, format!("{} out of char range", if r.is_fixnum() { n.to_string() } else { "bignum".into() }));
+        if a.argc > 1 {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
+        }
+        if a.argc == 0 {
+            return match u8::try_from(n) {
+                Ok(b) => Ok(vm.new_string(vec![b])),
+                Err(_) => out_of_range(),
+            };
+        }
+        let e = vm.arg(&a, 0);
+        let name = if vm.string_bytes(e).is_some() {
+            e
+        } else if vm.class_name(vm.real_class(vm.class_of(e))) == "Encoding" {
+            vm.send(e, intern("to_s"), &[], a.top())?
+        } else {
+            return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into String", operand_name(vm, e)));
+        };
+        let name = String::from_utf8_lossy(vm.string_bytes(name).unwrap()).to_ascii_uppercase();
+        match name.as_str() {
+            "UTF-8" | "UTF8" => {
+                if !(0..=0x10ffff).contains(&n) || !r.is_fixnum() {
+                    return out_of_range();
+                }
+                match char::from_u32(n as u32) {
+                    Some(c) => Ok(vm.new_string(c.to_string().into_bytes())),
+                    None => err(ClassId::RANGE_ERROR, format!("invalid codepoint 0x{n:X} in UTF-8")),
+                }
+            }
+            "US-ASCII" | "ASCII" | "ANSI_X3.4-1968" | "646" => match u8::try_from(n) {
+                Ok(b) if b < 128 => Ok(vm.new_string(vec![b])),
+                Ok(b) => err(ClassId::RANGE_ERROR, format!("invalid codepoint 0x{b:X} in US-ASCII")),
+                Err(_) => out_of_range(),
+            },
+            "ASCII-8BIT" | "BINARY" => match u8::try_from(n) {
+                Ok(b) => Ok(vm.new_string(vec![b])),
+                Err(_) => out_of_range(),
+            },
+            _ if vm.string_bytes(e).is_some() => err(ClassId::ARGUMENT_ERROR, format!("unknown encoding name - {}", String::from_utf8_lossy(vm.string_bytes(e).unwrap()))),
+            _ => err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Integer#chr({name}) is not implemented")),
         }
     });
+    // autoload is not implemented, so nothing is ever registered.
+    vm.def(ClassId::MODULE, "autoload?", -1, |_vm, _a| Ok(Value::NIL));
+    vm.def_private(ClassId::KERNEL, "autoload?", -1, |_vm, _a| Ok(Value::NIL));
     vm.def(int, "to_s", -1, to_s);
     vm.def(int, "inspect", 0, to_s);
     vm.def(int, "times", 0, |vm, a| {
@@ -2076,35 +2117,6 @@ fn string_more(vm: &mut Vm) {
         let out: String = s.chars().filter(|c| !sets.iter().all(|(neg, set)| set.contains(c) != *neg)).collect();
         Ok(vm.new_string(out.into_bytes()))
     });
-    // Only one directive of the native (little endian) integers: C c S s L l Q q, N n V v.
-    vm.def(string, "unpack1", 1, |vm, a| {
-        let fmt = vm.str_arg(&a, 0)?;
-        let (size, signed, big) = match fmt.as_str() {
-            "C" => (1, false, false),
-            "c" => (1, true, false),
-            "S" | "v" => (2, false, false),
-            "s" => (2, true, false),
-            "n" => (2, false, true),
-            "L" | "V" => (4, false, false),
-            "l" => (4, true, false),
-            "N" => (4, false, true),
-            "Q" => (8, false, false),
-            "q" => (8, true, false),
-            _ => return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("String#unpack1({fmt:?}) is not implemented")),
-        };
-        let b = vm.string_bytes(vm.recv(&a)).unwrap();
-        if b.len() < size {
-            return Ok(Value::NIL);
-        }
-        let mut buf = [0u8; 8];
-        buf[..size].copy_from_slice(&b[..size]);
-        if big {
-            buf[..size].reverse();
-        }
-        let u = u64::from_le_bytes(buf);
-        let v = if signed { (u << (64 - 8 * size)) as i64 >> (64 - 8 * size) } else { u as i64 };
-        int_result(if size == 8 && !signed && v < 0 { None } else { Some(v) })
-    });
     let meta = vm.singleton_class(Value::class(string)).expect("String's singleton class");
     vm.def(meta, "try_convert", 1, |vm, a| {
         let x = vm.arg(&a, 0);
@@ -2580,6 +2592,10 @@ fn file_helpers(vm: &mut Vm) {
 pub(crate) fn file_stub(vm: &mut Vm) {
     let file = vm.classes[ClassId::OBJECT.0 as usize].constants[&intern("File")];
     let sc = vm.singleton_class(file).expect("File has a singleton class");
+    // Symbol includes Comparable (it is defined by the prelude).
+    if let Some(Kind::Class(cmp)) = vm.classes[ClassId::OBJECT.0 as usize].constants.get(&intern("Comparable")).map(|v| v.kind()) {
+        vm.mix_in(ClassId::SYMBOL, cmp, false).expect("Symbol includes Comparable");
+    }
     vm.def_private(sc, "method_missing", -1, |vm, a| {
         fileext_helpers(vm);
         lazy_load(vm, &a, "File", "<internal:fileext>", include_bytes!("fileext.rb"))

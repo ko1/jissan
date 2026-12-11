@@ -661,7 +661,7 @@ fn array_more(vm: &mut Vm) {
         });
         Ok(s)
     });
-    vm.def(class, "pack", -1, |vm, a| {
+    vm.def_private(class, "__pack", -1, |vm, a| {
         if a.kw {
             return err(ClassId::NOT_IMPLEMENTED_ERROR, "Array#pack with keyword arguments");
         }
