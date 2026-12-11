@@ -767,7 +767,6 @@ pub fn define(vm: &mut Vm) {
         Ok(vm.alloc(Object::new(ClassId::HASH, Body::Hash(Box::new(copy)))))
     };
     vm.def(class, "dup", 0, dup);
-    vm.def(class, "clone", 0, dup);
     // For keyword parameters (compile.rs `keywords`): the receiver is the Hash of the keyword
     // arguments, `required` the names that must be there, `allowed` all names (nil: `**rest`).
     vm.def(class, "__check_keywords", 2, |vm, a| {

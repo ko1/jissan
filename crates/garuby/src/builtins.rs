@@ -467,7 +467,7 @@ fn kernel(vm: &mut Vm) {
         Ok(copy)
     };
     vm.def(kernel, "dup", 0, dup);
-    vm.def(kernel, "clone", 0, dup);
+    vm.def(kernel, "clone", -1, |vm, a| crate::structs::late_load(vm, a, "clone"));
     vm.def(kernel, "hash", 0, |vm, a| {
         // Array#hash itself is not the recursion-checked walk: its elements are (CRuby's rb_ary_hash).
         let h = if vm.array(vm.recv(&a)).is_some() { vm.array_hash(vm.recv(&a), a.top())? } else { vm.key_hash(vm.recv(&a), a.top())? };

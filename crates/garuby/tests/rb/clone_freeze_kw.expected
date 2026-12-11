@@ -1,0 +1,9 @@
+[1, 2]
+{a: 1}
+"s"
+Object
+ArgumentError
+"unexpected value for freeze: Integer"
+ArgumentError
+"wrong number of arguments (given 1, expected 0)"
+3

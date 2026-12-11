@@ -151,3 +151,15 @@ module Kernel
     r[0]
   end
 end
+
+module Kernel
+  # clone(freeze: nil): keeps the frozen state unless freeze: says otherwise (singleton methods are not copied yet).
+  def clone(freeze: nil)
+    unless freeze.nil? || freeze == true || freeze == false
+      raise ArgumentError, "unexpected value for freeze: #{freeze.class}"
+    end
+    c = dup
+    c.freeze if freeze.nil? ? frozen? : freeze
+    c
+  end
+end
