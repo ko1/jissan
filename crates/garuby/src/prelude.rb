@@ -759,6 +759,27 @@ module Process
 end
 
 module Kernel
+  # Float(): decimal strings and 0x integers only (no hex fractions / exponents).
+  def Float(x, exception: true)
+    if x.is_a?(String)
+      s = x.strip
+      if s.match?(/\A[+-]?(?:\d+(?:_\d+)*)?(?:\.(?:\d+(?:_\d+)*)?)?(?:[eE][+-]?\d+(?:_\d+)*)?\z/) && s.match?(/\A[+-]?\.?\d/)
+        return s.sub(/\.(?=\D|\z)/, ".0").to_f
+      elsif s.match?(/\A[+-]?0[xX][0-9a-fA-F]+(?:_[0-9a-fA-F]+)*\z/)
+        return s.to_i(16).to_f
+      end
+      return nil unless exception
+      raise ArgumentError, "invalid value for Float(): #{x.inspect}"
+    end
+    return x if x.is_a?(Float)
+    return x.to_f if x.is_a?(Integer)
+    return nil if !exception && (x.nil? || !x.respond_to?(:to_f))
+    raise TypeError, "can't convert #{x.nil? ? 'nil' : x == true ? 'true' : x == false ? 'false' : x.class} into Float" if x.nil? || x == true || x == false || !x.respond_to?(:to_f)
+    r = x.to_f
+    raise TypeError, "can't convert #{x.class} to Float (#{x.class}#to_f gives #{r.class})" unless r.is_a?(Float)
+    r
+  end
+
   # run_main calls __run_at_exit at the end (last registered first, as CRuby).
   def at_exit(&b)
     raise ArgumentError, "called without a block" unless b
