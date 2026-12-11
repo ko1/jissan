@@ -1301,7 +1301,7 @@ impl<'p> Vm<'p> {
 
     /// As CRuby's rb_const_missing: a `const_missing` the program defined gets the name, else `e`.
     #[cold]
-    fn const_missing(&mut self, c: ClassId, name: Sym, e: Box<RubyError>, top: usize) -> Result {
+    pub(crate) fn const_missing(&mut self, c: ClassId, name: Sym, e: Box<RubyError>, top: usize) -> Result {
         match self.lookup(self.class_of(Value::class(c)), intern("const_missing")) {
             Some(m) => self.call(m, Value::class(c), &[Value::symbol(name)], NO_BLOCK, top),
             None => Err(e),

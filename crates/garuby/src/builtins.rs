@@ -2263,9 +2263,7 @@ fn module_const_get(vm: &mut Vm) {
             if !const_name_ok(&n) {
                 return err_named(ClassId::NAME_ERROR, format!("wrong constant name {n}"), s, Value::class(c));
             }
-            const_get_in(vm, c, &n, inherit, true)?;
-            warn_deprecated_get(vm, c, &n, inherit, true, a.top())?;
-            return const_get_in(vm, c, &n, inherit, true);
+            return const_get_or_missing(vm, c, &n, inherit, true, a.top());
         }
         let path = vm.str_arg(&a, 0)?;
         let wrong = || err(ClassId::NAME_ERROR, format!("wrong constant name {path}"));
@@ -2283,12 +2281,16 @@ fn module_const_get(vm: &mut Vm) {
             if !const_name_ok(seg) {
                 return err(ClassId::NAME_ERROR, format!("wrong constant name {seg}"));
             }
-            const_get_in(vm, k, seg, inherit, first)?;
-            warn_deprecated_get(vm, k, seg, inherit, first, a.top())?;
-            m = const_get_in(vm, k, seg, inherit, first)?;
+            m = const_get_or_missing(vm, k, seg, inherit, first, a.top())?;
             first = false;
         }
         Ok(m)
+    });
+    vm.def(ClassId::MODULE, "const_missing", 1, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        let name = vm.name_arg(&a, 0)?;
+        let msg = if c == ClassId::OBJECT { format!("uninitialized constant {}", name.name()) } else { format!("uninitialized constant {}::{}", vm.class_name(c), name.name()) };
+        err_named(ClassId::NAME_ERROR, msg, name, Value::class(c))
     });
     vm.def(ClassId::MODULE, "const_set", 2, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
@@ -3022,6 +3024,17 @@ fn warn_deprecated_get(vm: &mut Vm, c: ClassId, name: &str, inherit: bool, first
     let sym = intern(name);
     let owner = if inherit { vm.const_owner_from(c, sym, !first) } else { Some(c) };
     vm.warn_deprecated_const(owner, sym, false, top)
+}
+
+/// const_get_in, then the deprecation warning; a missing name goes to `const_missing`.
+fn const_get_or_missing(vm: &mut Vm, c: ClassId, name: &str, inherit: bool, first: bool, top: usize) -> Result {
+    match const_get_in(vm, c, name, inherit, first) {
+        Ok(v) => {
+            warn_deprecated_get(vm, c, name, inherit, first, top)?;
+            Ok(v)
+        }
+        Err(e) => vm.const_missing(c, intern(name), e, top),
+    }
 }
 
 fn const_get_in(vm: &Vm, c: ClassId, name: &str, inherit: bool, first: bool) -> Result {
