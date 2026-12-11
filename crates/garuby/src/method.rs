@@ -85,6 +85,13 @@ pub fn define(vm: &mut Vm) {
             _ => false,
         }))
     });
+    vm.def(ClassId::UNBOUND_METHOD, "==", 1, |vm, a| {
+        let (x, y) = (data(vm, &a), vm.arg(&a, 0));
+        Ok(Value::bool(match vm.heap_body(y) {
+            Some(Body::Method(o)) if vm.class_of(y) == ClassId::UNBOUND_METHOD => x.owner == o.owner && x.mid == o.mid && same_entry(x.entry, o.entry),
+            _ => false,
+        }))
+    });
     vm.def(ClassId::UNBOUND_METHOD, "bind", 1, |vm, a| {
         let d = data(vm, &a);
         check_bind(vm, d, vm.arg(&a, 0))?;
