@@ -30,6 +30,7 @@ pub fn define(vm: &mut Vm) {
     integer(vm);
     rational_stubs(vm);
     complex_stubs(vm);
+    encoding_stubs(vm);
     crate::structs::define_late(vm);
     string(vm);
     exception(vm);
@@ -2616,6 +2617,60 @@ pub(crate) fn time_stub(vm: &mut Vm) {
     vm.def(sc, "rectangular", -1, |vm, a| complex_load(vm, &a, "rectangular"));
     vm.def(sc, "polar", -1, |vm, a| complex_load(vm, &a, "polar"));
     vm.def_private(sc, "const_missing", 1, |vm, a| complex_load(vm, &a, "const_get"));
+    // Encoding (encoding.rb) loads at the first class method or constant, or `String#encoding` (`encoding_stubs`).
+    vm.new_class(ClassId::OBJECT, intern("EncodingError"), Some(ClassId::STANDARD_ERROR), false);
+    let enc = vm.new_class(ClassId::OBJECT, intern("Encoding"), Some(ClassId::OBJECT), false);
+    let sc = vm.singleton_class(Value::class(enc)).expect("Encoding has a singleton class");
+    vm.def_private(sc, "method_missing", -1, |vm, a| {
+        let Kind::Symbol(name) = vm.arg(&a, 0).kind() else { return err(ClassId::ARGUMENT_ERROR, "no method name given") };
+        encoding_load(vm, &a, name, 1)
+    });
+    vm.def_private(sc, "const_missing", 1, |vm, a| encoding_load(vm, &a, intern("const_get"), 0));
+}
+
+/// The String methods that need an Encoding: each loads encoding.rb (which redefines them all) and calls itself again.
+fn encoding_stubs(vm: &mut Vm) {
+    vm.def_private(ClassId::KERNEL, "__encoding", 0, |vm, a| encoding_load(vm, &a, intern("__encoding"), 0));
+    macro_rules! stubs {
+        ($($n:literal),*) => { $( vm.def(ClassId::STRING, $n, -1, |vm, a| encoding_load(vm, &a, intern($n), 0)); )* };
+    }
+    stubs!("encoding", "force_encoding", "encode", "encode!", "scrub", "scrub!");
+}
+
+/// Loads encoding.rb and sends `name` (the arguments from `skip`) to the receiver again.
+#[cold]
+#[inline(never)]
+fn encoding_load(vm: &mut Vm, a: &Args, name: Sym, skip: usize) -> Result {
+    // The byte ranges of a String that are not UTF-8 (one per maximal invalid subpart), for `scrub`.
+    vm.def_private(ClassId::STRING, "__invalid_ranges", 0, |vm, a| {
+        let mut r = Vec::new();
+        let b = vm.string_bytes(vm.recv(&a)).unwrap();
+        let mut i = 0;
+        while i < b.len() {
+            match std::str::from_utf8(&b[i..]) {
+                Ok(_) => break,
+                Err(e) => {
+                    let start = i + e.valid_up_to();
+                    let n = e.error_len().unwrap_or(b.len() - start);
+                    r.push((start, n));
+                    i = start + n;
+                }
+            }
+        }
+        let vals: Vec<Value> = r.iter().flat_map(|&(s, n)| [Value::fixnum(s as i64).unwrap(), Value::fixnum(n as i64).unwrap()]).collect();
+        Ok(vm.new_array(vals))
+    });
+    crate::require::load_source(vm, "<internal:encoding>", include_bytes!("encoding.rb"), a.top())?;
+    let class = vm.classes[ClassId::OBJECT.0 as usize].constants[&intern("Encoding")];
+    let sc = vm.singleton_class(class)?;
+    for m in ["method_missing", "const_missing"] {
+        vm.methods.remove(&(sc, intern(m)));
+        vm.visibility.remove(&(sc, intern(m)));
+    }
+    // Read after the load (a GC point): the receiver and block stay rooted in the args.
+    let recv = vm.recv(a);
+    let args: Vec<Value> = (skip..a.argc).map(|i| vm.arg(a, i)).collect();
+    vm.send_kw(recv, name, &args, a.blk, a.kw, a.top())
 }
 
 /// The methods that make the first Complex: each loads complex.rb (which redefines them all) and calls itself again.

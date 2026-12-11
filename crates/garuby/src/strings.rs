@@ -55,11 +55,16 @@ pub fn define(vm: &mut Vm) {
         vm.with_string(s, |b| *b = o);
         Ok(s)
     });
-    // No encodings yet: a copy.
+    // No per-String encoding: every String is UTF-8 (docs/todo.md "Encoding").  `b` is a copy of an ASCII-only String.
     vm.def(string, "b", 0, |vm, a| {
         let b = vm.string_bytes(vm.recv(&a)).unwrap().to_vec();
+        if !b.is_ascii() {
+            return err(ClassId::NOT_IMPLEMENTED_ERROR, "String#b of a non-ASCII String: no ASCII-8BIT Strings yet");
+        }
         Ok(vm.new_string(b))
     });
+    vm.def(string, "ascii_only?", 0, |vm, a| Ok(Value::bool(vm.string_bytes(vm.recv(&a)).unwrap().is_ascii())));
+    vm.def(string, "valid_encoding?", 0, |vm, a| Ok(Value::bool(std::str::from_utf8(vm.string_bytes(vm.recv(&a)).unwrap()).is_ok())));
     // chomp / chop and the whitespace strips (no character-selector arguments yet).  Nothing is frozen here.
     vm.def(string, "chomp", -1, |vm, a| edit(vm, &a, false, Edit::Chomp));
     vm.def(string, "chomp!", -1, |vm, a| edit(vm, &a, true, Edit::Chomp));
