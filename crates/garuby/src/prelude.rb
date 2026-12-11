@@ -743,6 +743,15 @@ module Process
 end
 
 module Kernel
+  # run_main calls __run_at_exit at the end (last registered first, as CRuby).
+  def at_exit(&b)
+    raise ArgumentError, "called without a block" unless b
+    ($__at_exit ||= []) << b
+    b
+  end
+  def __run_at_exit
+    $__at_exit.pop.call until $__at_exit.empty?
+  end
   # rb_cmpint's nil check: the error rb_cmperr raises (`other` by inspect when immediate or Float).
   def __cmpint(c, other)
     if c.nil?

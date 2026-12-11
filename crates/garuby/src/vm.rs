@@ -737,6 +737,12 @@ impl<'p> Vm<'p> {
                 break;
             }
         }
+        // at_exit blocks run before the uncaught error is reported (as CRuby); an error in one replaces `r`.
+        if self.globals.contains_key(&intern("$__at_exit")) {
+            if let Err(e) = self.send(Value::NIL, intern("__run_at_exit"), &[], 0) {
+                r = Err(e);
+            }
+        }
         self.out.flush().ok();
         // No code suspended in a fiber outlives this borrow of the Vm (docs/unsafe.md 2.1).
         self.fibers.reset();
