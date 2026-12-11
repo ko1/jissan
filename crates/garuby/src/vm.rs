@@ -4041,6 +4041,8 @@ impl<'p> Vm<'p> {
                         Ok(v) => (d, v),
                     },
                     None if self.lazy_file_const(c, name, top)?.is_some() => (d, self.const_from(c, name).unwrap()),
+                    // Thread::Mutex and friends (sync.rb defines them in Thread).
+                    None if self.class_name(c) == "Thread" && self.lazy_lib_const(name, top).transpose()?.is_some() && self.const_from(c, name).is_some() => (d, self.const_from(c, name).unwrap()),
                     None => match err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}::{}", self.class_name(c), name.name()), name, Value::class(c)) {
                         Err(e) => (d, self.const_missing(c, name, e, top)?),
                         Ok(v) => (d, v),

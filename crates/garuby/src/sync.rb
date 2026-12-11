@@ -3,7 +3,8 @@
 class ThreadError < StandardError; end unless defined?(ThreadError)
 class ClosedQueueError < StopIteration; end
 
-class Mutex
+class Thread; end
+class Thread::Mutex
   def initialize
     @owner = nil
   end
@@ -42,13 +43,13 @@ class Mutex
   end
 end
 
-class ConditionVariable
+class Thread::ConditionVariable
   def wait(mutex, timeout = nil) = self
   def signal = self
   def broadcast = self
 end
 
-class Queue
+class Thread::Queue
   def initialize(items = nil)
     @q = []
     @closed = false
@@ -85,7 +86,7 @@ class Queue
   def freeze = raise(TypeError, "cannot freeze #{inspect}")
 end
 
-class SizedQueue < Queue
+class Thread::SizedQueue < Thread::Queue
   attr_reader :max
 
   def initialize(max)
@@ -113,9 +114,7 @@ class SizedQueue < Queue
   alias enq push
 end
 
-class Thread
-  Mutex = ::Mutex
-  ConditionVariable = ::ConditionVariable
-  Queue = ::Queue
-  SizedQueue = ::SizedQueue
-end
+Mutex = Thread::Mutex
+ConditionVariable = Thread::ConditionVariable
+Queue = Thread::Queue
+SizedQueue = Thread::SizedQueue

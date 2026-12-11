@@ -1,0 +1,13 @@
+Thread::Queue
+Thread::Mutex
+true
+1
+[ThreadError, "queue full"]
+[ThreadError, "deadlock; recursive locking"]
+true
+false
+[ThreadError, "Attempt to unlock a mutex which is not locked"]
+1
+nil
+true
+ClosedQueueError
