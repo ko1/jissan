@@ -124,8 +124,19 @@ pub fn define(vm: &mut Vm) {
     });
     let inspect: Builtin = |vm, a| {
         let p = vm.proc_data(vm.recv(&a)).unwrap();
-        let text = if p.lambda { "#<Proc (lambda)>" } else { "#<Proc>" };
-        Ok(vm.new_string(text.as_bytes().to_vec()))
+        // `#<Proc:0x... file:line (lambda)>` (`(&:sym)` for Symbol#to_proc), as CRuby's rb_block_to_s.
+        let mut text = format!("#<Proc:0x{:016x}", 0x1000 + 8 * vm.heap.get(vm.recv(&a)).id);
+        if let Some(s) = p.sym {
+            text += &format!("(&{})", crate::builtins::inspect_plain(vm, Value::symbol(s)));
+        } else if p.func.0 != u32::MAX {
+            let line = vm.sigs.get(&p.func.0).map_or(0, |s| s.1);
+            let file = &vm.files[vm.infos[p.func.0 as usize].file as usize];
+            if line != 0 && !file.starts_with("<internal:") {
+                text += &format!(" {file}:{line}");
+            }
+        }
+        text += if p.lambda { " (lambda)>" } else { ">" };
+        Ok(vm.new_string(text.into_bytes()))
     };
     vm.def(class, "inspect", 0, inspect);
     vm.def(class, "to_s", 0, inspect);
