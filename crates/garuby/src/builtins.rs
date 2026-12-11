@@ -945,7 +945,7 @@ fn new_class_object(vm: &mut Vm, a: Args, module: bool) -> Result {
                 vm.hook(sup, crate::vm::INHERITED, Value::class(c), a.top())?;
                 c
             }
-            _ => return err(ClassId::TYPE_ERROR, format!("superclass must be an instance of Class (given an instance of {})", operand_name(vm, sup))),
+            _ => return err(ClassId::TYPE_ERROR, format!("superclass must be an instance of Class (given an instance of {})", vm.class_name(vm.real_class(vm.class_of(sup))))),
         }
     };
     if a.blk != NO_BLOCK {
