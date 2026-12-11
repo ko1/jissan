@@ -29,6 +29,7 @@ pub fn define(vm: &mut Vm) {
     classes(vm);
     integer(vm);
     rational_stubs(vm);
+    complex_stubs(vm);
     crate::structs::define_late(vm);
     string(vm);
     exception(vm);
@@ -2608,6 +2609,48 @@ pub(crate) fn time_stub(vm: &mut Vm) {
     });
     // Empty until the first Rational loads rational.rb (`rational_stubs`).
     vm.new_class(ClassId::OBJECT, intern("Rational"), Some(ClassId::NUMERIC), false);
+    // Likewise Complex (`complex_stubs`): its class methods and constants load complex.rb.
+    let cx = vm.new_class(ClassId::OBJECT, intern("Complex"), Some(ClassId::NUMERIC), false);
+    let sc = vm.singleton_class(Value::class(cx)).expect("Complex has a singleton class");
+    vm.def(sc, "rect", -1, |vm, a| complex_load(vm, &a, "rect"));
+    vm.def(sc, "rectangular", -1, |vm, a| complex_load(vm, &a, "rectangular"));
+    vm.def(sc, "polar", -1, |vm, a| complex_load(vm, &a, "polar"));
+    vm.def_private(sc, "const_missing", 1, |vm, a| complex_load(vm, &a, "const_get"));
+}
+
+/// The methods that make the first Complex: each loads complex.rb (which redefines them all) and calls itself again.
+fn complex_stubs(vm: &mut Vm) {
+    vm.def_private(ClassId::KERNEL, "Complex", -1, |vm, a| complex_load(vm, &a, "Complex"));
+    // A `2i` literal (compile.rs).
+    vm.def_private(ClassId::KERNEL, "__imaginary", 1, |vm, a| complex_load(vm, &a, "__imaginary"));
+    vm.def(ClassId::STRING, "to_c", 0, |vm, a| complex_load(vm, &a, "to_c"));
+    macro_rules! stubs {
+        ($($n:literal),*) => { $( vm.def(ClassId::NUMERIC, $n, 0, |vm, a| complex_load(vm, &a, $n)); )* };
+    }
+    stubs!("real", "imaginary", "imag", "real?", "conj", "conjugate", "abs2", "arg", "angle", "phase", "polar", "rect", "rectangular", "i", "to_c");
+}
+
+#[cold]
+#[inline(never)]
+fn complex_load(vm: &mut Vm, a: &Args, name: &str) -> Result {
+    // Math.hypot / atan2 / cos / sin / sqrt / exp / log on Floats, for complex.rb (there is no Math module).
+    vm.def_private(ClassId::KERNEL, "__fmath", 3, |vm, a| {
+        let (op, x, y) = (vm.arg(&a, 0).as_fixnum(), vm.float_of(vm.arg(&a, 1)).unwrap_or(0.0), vm.float_of(vm.arg(&a, 2)).unwrap_or(0.0));
+        let r = match op {
+            0 => x.hypot(y),
+            1 => x.atan2(y),
+            2 => x.cos(),
+            3 => x.sin(),
+            4 => x.sqrt(),
+            5 => x.exp(),
+            _ => x.ln(),
+        };
+        Ok(vm.new_float(r))
+    });
+    crate::require::load_source(vm, "<internal:complex>", include_bytes!("complex.rb"), a.top())?;
+    let recv = vm.recv(a);
+    let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(a, i)).collect();
+    vm.send_kw(recv, intern(name), &args, a.blk, a.kw, a.top())
 }
 
 /// The methods that make the first Rational: each loads rational.rb (which redefines them all) and calls itself again.

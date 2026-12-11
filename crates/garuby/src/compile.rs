@@ -1625,6 +1625,12 @@ impl<'a> Compiler<'a> {
                 }
                 _ => self.unsupported(n, "a Rational literal that is not of Fixnums"),
             },
+            // `2i`, `1.5i`, `3ri`: `__imaginary(n)` (complex.rb), as `__rational`.
+            Kind::ImaginaryNode { numeric } => {
+                let v = self.expr(cx, numeric)?;
+                let s = cx.self_v;
+                Ok(self.send_fc(cx, s, intern("__imaginary"), &[v], true))
+            }
             // A flonum is a `lit`; another Float is made at run time from its bits (docs/float.md).
             Kind::FloatNode { value } => match V::flonum(*value) {
                 Some(v) => Ok(cx.lit(v)),
