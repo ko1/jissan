@@ -115,7 +115,7 @@ enum Found {
 
 /// Libraries `require` loads from garuby, not from `$LOAD_PATH` (the oracle's need C extensions
 /// or more than garuby has; monitor.rb and rbconfig.rb say why).
-const EMBEDDED: [(&str, &[u8]); 3] = [("monitor", include_bytes!("monitor.rb")), ("rbconfig", include_bytes!("rbconfig.rb")), ("stringio", include_bytes!("stringio.rb"))];
+const EMBEDDED: [(&str, &[u8]); 4] = [("strscan", include_bytes!("strscan.rb")), ("monitor", include_bytes!("monitor.rb")), ("rbconfig", include_bytes!("rbconfig.rb")), ("stringio", include_bytes!("stringio.rb"))];
 
 fn arch_name() -> &'static str { if cfg!(target_arch = "aarch64") { "aarch64-linux" } else { "x86_64-linux" } }
 

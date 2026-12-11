@@ -1,0 +1,62 @@
+#<StringScanner 0/14 @ "foo b...">
+"foo"
+"foo"
+""
+" bar 12 é!"
+3
+nil
+false
+3
+1
+1
+"bar"
+4
+"bar "
+"foo bar"
+" "
+8
+"12 é"
+6
+2
+10
+" "
+"é"
+12
+13
+false
+"!"
+1
+"!"
+11
+195
+false
+true
+nil
+nil
+#<StringScanner fin>
+0
+true
+"fo"
+"fo"
+"f"
+"f"
+"f"
+nil
+nil
+["f"]
+["fo", "f", "f"]
+2
+"undefined group name reference: zz"
+"o"
+" "
+"bar"
+" "
+nil
+"abcd"
+0
+"abc"
+"ab"
+"d"
+1
+3
+"index out of range"
