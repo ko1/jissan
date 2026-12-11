@@ -1039,6 +1039,7 @@ fn integer(vm: &mut Vm) {
     vm.def(int, "positive?", 0, |vm, a| Ok(Value::bool(vm.recv(&a).as_fixnum() > 0)));
     vm.def(int, "negative?", 0, |vm, a| Ok(Value::bool(vm.recv(&a).as_fixnum() < 0)));
     vm.def(int, "to_i", 0, |vm, a| Ok(vm.recv(&a)));
+    vm.def(int, "to_int", 0, |vm, a| Ok(vm.recv(&a)));
     vm.def(int, "**", 1, |vm, a| {
         let (s, e) = (vm.recv(&a), vm.arg(&a, 0));
         if let Some(f) = vm.float_of(e) {

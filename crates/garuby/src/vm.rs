@@ -737,6 +737,12 @@ impl<'p> Vm<'p> {
                 break;
             }
         }
+        // at_exit blocks run before the uncaught error is reported (as CRuby); an error in one replaces `r`.
+        if self.globals.contains_key(&intern("$__at_exit")) {
+            if let Err(e) = self.send(Value::NIL, intern("__run_at_exit"), &[], 0) {
+                r = Err(e);
+            }
+        }
         self.out.flush().ok();
         // No code suspended in a fiber outlives this borrow of the Vm (docs/unsafe.md 2.1).
         self.fibers.reset();
@@ -1290,6 +1296,10 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn lazy_const(&mut self, c: ClassId, name: Sym, e: Box<RubyError>, top: usize) -> Result {
         if self.lazy_names(name) {
+            return self.classes[ClassId::OBJECT.0 as usize].constants.get(&name).copied().ok_or(e);
+        }
+        if name.name() == "ObjectSpace" && !self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&name) {
+            crate::require::load_source(self, "<internal:objspace>", include_bytes!("objspace.rb"), top)?;
             return self.classes[ClassId::OBJECT.0 as usize].constants.get(&name).copied().ok_or(e);
         }
         if name.name() != "TOPLEVEL_BINDING" {

@@ -66,6 +66,8 @@ module Enumerable
 
   def collect(&b) = b ? map(&b) : __enum(:collect, :size)
 
+  def collect_concat(&b) = b ? flat_map(&b) : __enum(:collect_concat, :size)
+
   def flat_map
     return __enum(:flat_map, :size) unless block_given?
     a = []
@@ -648,6 +650,20 @@ end
 
 class Array
   include Enumerable
+
+  def values_at(*idx)
+    n = size
+    idx.flat_map do |i|
+      next [self[i]] unless i.is_a?(Range)
+      f = i.begin ? i.begin.to_int : 0
+      l = i.end ? i.end.to_int : -1
+      f += n if f < 0
+      raise RangeError, "#{i.inspect} out of range" if f < 0
+      l += n if l < 0
+      l -= 1 if i.exclude_end? && i.end
+      (f..l).map { |k| self[k] }
+    end
+  end
 end
 
 class Range
@@ -701,6 +717,12 @@ end
 
 # Only basename, extname and binread (user, 2026-11-27: no other File or IO methods).
 class File < IO
+  module Constants
+    RDONLY = 0; WRONLY = 1; RDWR = 2; APPEND = 1024; CREAT = 64; EXCL = 128; NONBLOCK = 2048; TRUNC = 512; NOCTTY = 256; BINARY = 0; SHARE_DELETE = 0; SYNC = 1052672; DSYNC = 4096; NOFOLLOW = 131072; DIRECTORY = 65536; TMPFILE = 4259840; NOATIME = 262144
+    LOCK_SH = 1; LOCK_EX = 2; LOCK_NB = 4; LOCK_UN = 8; NULL = "/dev/null"
+    FNM_SYSCASE = 0; FNM_NOESCAPE = 1; FNM_PATHNAME = 2; FNM_DOTMATCH = 4; FNM_CASEFOLD = 8; FNM_EXTGLOB = 16; FNM_SHORTNAME = 0
+  end
+  include Constants
   SEPARATOR = Separator = "/"
   ALT_SEPARATOR = nil
   PATH_SEPARATOR = ":"
@@ -737,6 +759,36 @@ module Process
 end
 
 module Kernel
+  # Float(): decimal strings and 0x integers only (no hex fractions / exponents).
+  def Float(x, exception: true)
+    if x.is_a?(String)
+      s = x.strip
+      if s.match?(/\A[+-]?(?:\d+(?:_\d+)*)?(?:\.(?:\d+(?:_\d+)*)?)?(?:[eE][+-]?\d+(?:_\d+)*)?\z/) && s.match?(/\A[+-]?\.?\d/)
+        return s.sub(/\.(?=\D|\z)/, ".0").to_f
+      elsif s.match?(/\A[+-]?0[xX][0-9a-fA-F]+(?:_[0-9a-fA-F]+)*\z/)
+        return s.to_i(16).to_f
+      end
+      return nil unless exception
+      raise ArgumentError, "invalid value for Float(): #{x.inspect}"
+    end
+    return x if x.is_a?(Float)
+    return x.to_f if x.is_a?(Integer)
+    return nil if !exception && (x.nil? || !x.respond_to?(:to_f))
+    raise TypeError, "can't convert #{x.nil? ? 'nil' : x == true ? 'true' : x == false ? 'false' : x.class} into Float" if x.nil? || x == true || x == false || !x.respond_to?(:to_f)
+    r = x.to_f
+    raise TypeError, "can't convert #{x.class} to Float (#{x.class}#to_f gives #{r.class})" unless r.is_a?(Float)
+    r
+  end
+
+  # run_main calls __run_at_exit at the end (last registered first, as CRuby).
+  def at_exit(&b)
+    raise ArgumentError, "called without a block" unless b
+    ($__at_exit ||= []) << b
+    b
+  end
+  def __run_at_exit
+    $__at_exit.pop.call until $__at_exit.empty?
+  end
   # rb_cmpint's nil check: the error rb_cmperr raises (`other` by inspect when immediate or Float).
   def __cmpint(c, other)
     if c.nil?
@@ -783,6 +835,11 @@ class Enumerator
     s = @size
     return(@recv.respond_to?(:size) ? @recv.size : nil) if s == :size
     s.is_a?(Proc) ? s.call(*@args) : s
+  end
+
+  def with_object(memo, &b)
+    return __enum(:with_object, :size, memo) unless b
+    each_with_object(memo, &b)
   end
 
   def with_index(offset = 0)

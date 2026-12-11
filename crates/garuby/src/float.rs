@@ -317,6 +317,46 @@ pub fn define(vm: &mut Vm) {
     vm.def(float, "to_int", 0, trunc);
     vm.def(float, "truncate", 0, trunc);
     vm.def(float, "to_f", 0, |vm, a| Ok(vm.recv(&a)));
+    vm.def(ClassId::STRING, "to_f", 0, |vm, a| {
+        // The longest decimal prefix (digits with single `_` between them), else 0.0.
+        let b = vm.string_bytes(vm.recv(&a)).unwrap();
+        let mut t = String::new();
+        let mut i = b.iter().position(|c| !c.is_ascii_whitespace()).unwrap_or(b.len());
+        let digits = |i: &mut usize, t: &mut String| -> bool {
+            let start = *i;
+            while *i < b.len() && (b[*i].is_ascii_digit() || (b[*i] == b'_' && *i > start && b[*i - 1].is_ascii_digit() && b.get(*i + 1).is_some_and(u8::is_ascii_digit))) {
+                if b[*i] != b'_' {
+                    t.push(b[*i] as char);
+                }
+                *i += 1;
+            }
+            *i > start
+        };
+        if i < b.len() && (b[i] == b'-' || b[i] == b'+') {
+            t.push(b[i] as char);
+            i += 1;
+        }
+        let int = digits(&mut i, &mut t);
+        if i + 1 < b.len() && b[i] == b'.' && b[i + 1].is_ascii_digit() {
+            t.push('.');
+            i += 1;
+            digits(&mut i, &mut t);
+        } else if !int {
+            return Ok(vm.new_float(0.0));
+        }
+        if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
+            let mut j = i + 1;
+            let mut e = String::from("e");
+            if j < b.len() && (b[j] == b'-' || b[j] == b'+') {
+                e.push(b[j] as char);
+                j += 1;
+            }
+            if digits(&mut j, &mut e) {
+                t.push_str(&e);
+            }
+        }
+        Ok(vm.new_float(t.parse::<f64>().unwrap_or(0.0)))
+    });
     let to_s: Builtin = |vm, a| Ok(vm.new_string(to_s(recv_f(vm, &a)).into_bytes()));
     vm.def(float, "to_s", 0, to_s);
     vm.def(float, "inspect", 0, to_s);
