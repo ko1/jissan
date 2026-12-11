@@ -1,0 +1,56 @@
+#<Encoding:UTF-8>
+#<Encoding:US-ASCII>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+"UTF-8"
+"UTF-8"
+"ASCII-8BIT"
+"ASCII-8BIT"
+["ASCII-8BIT", "BINARY"]
+["US-ASCII", "ASCII", "ANSI_X3.4-1968", "646"]
+#<Encoding:UTF-8>
+nil
+#<Encoding:UTF-8>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:US-ASCII>
+ArgumentError
+"unknown encoding name - nope"
+true
+false
+true
+false
+true
+true
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+true
+true
+"é"
+false
+"é"
+false
+true
+"a�b"
+"a?b"
+"a<ff>b"
+false
+true
+"a"
+false
+true
+Encoding
+true
+true
+"#<Encoding:UTF-8>"
+undefined method 'new' for class Encoding
+[Encoding::CompatibilityError, EncodingError, StandardError]
+EncodingError
+"unknown encoding name - nope"
+"caf�"
+"a?b"
+false
+"x�"
+"?"
+Encoding::UndefinedConversionError
+"U+00E9 from UTF-8 to US-ASCII"

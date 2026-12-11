@@ -1665,6 +1665,11 @@ impl<'a> Compiler<'a> {
                 Ok(cx.ins(|d| Insn::GetGlobal(d, name)))
             }
             Kind::SourceFileNode { filepath } => Ok(self.string(cx, filepath)),
+            // `__ENCODING__`: `__encoding` (encoding.rb), as `__rational`; every source is UTF-8.
+            Kind::SourceEncodingNode => {
+                let s = cx.self_v;
+                Ok(self.send_fc(cx, s, intern("__encoding"), &[], true))
+            }
             Kind::SourceLineNode => Ok(cx.lit(V::fixnum(self.pr.line_of(n.loc.start) as i64).unwrap())),
             // `[a, k: v]`: the keywords of an Array literal are a Hash element.
             Kind::HashNode { elements } | Kind::KeywordHashNode { elements } => self.hash_of(cx, elements),
