@@ -161,7 +161,6 @@
   - 3 `unexpected write target`: CRuby master も同じ SyntaxError（テスト自体が構文エラー、直すものは無い）。
   - 2 `alias of an interpolated Symbol`（cov_fn189_1130、cov_fn229_1130）: `SetMethodAlias(Sym, Sym)` は静的な名前で、定義先は cref なので既存の send には写せない。動的な名前の Insn / Op が要る（スコープ外）。
   - 3 `Regexp stopgap does not support \G`（erb、`YOU\G`）: 正規表現エンジンの仕事。
-  - 残りの panic: `cov_methown240_1130`（`Method#owner` / 可視性）、`cov_meth128_1130`（`Method#dup` と `to_proc.arity`）、`builtin_class_dup_instances`（`String.dup.new` の中身が String でない、vm.rs の `not a String`）、`hash_eql_mutate_1203`（hash.rs:74）、`cov_branch14_1128`（float.rs:564 の sprintf 精度）、`todoAF_p3batch_1206`（float.rs:189）、`cov_dupcl310_1201`（random.rs:389）、`cov_clo316_1201`（vm.rs:910）、`cov_fn155_1130`（time.rs:962 の Duration 引き算）— 1 本ずつで原因が別。
   - `class L < nil` は TypeError（CRuby）だが、コンパイラが `nil` と省略を区別しない（class_singleton_super_order_1024 の最後の 1 行）。
   - Rational / Complex の混在（`Rational#coerce` の Complex、`Rational#fdiv(Complex)`、`floor(nil)`）: cov_ratc80_1129 など、1 本ずつ別の差。
 

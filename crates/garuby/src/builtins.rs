@@ -89,6 +89,10 @@ fn dup_class(vm: &mut Vm, c: ClassId, top: usize) -> Result {
     let (meta, nmeta) = (k.meta, vm.classes[n.0 as usize].meta);
     let nk = &mut vm.classes[n.0 as usize];
     (nk.includes, nk.prepends, nk.ivars, nk.cvars) = (includes, prepends, ivars, cvars);
+    // Instances of the copy are made like those of `c` (a copy of String has String's body).
+    if !is_module && !nk.ivars.iter().any(|(n, _)| n.name() == "@__alloc_like") {
+        nk.ivars.push((intern("@__alloc_like"), Value::class(c)));
+    }
     for (s, v) in consts {
         nk.constants.insert(s, v);
     }
@@ -874,15 +878,30 @@ pub(crate) fn class_new(vm: &mut Vm, a: Args) -> Result {
 
 /// The body of a new instance of `c` (`Class#new`, `Class#allocate`); `None` for the classes that have no instances to make.
 fn alloc_body(vm: &Vm, c: ClassId) -> Option<Body> {
-    Some(if vm.subclass_of(c, ClassId::EXCEPTION) {
+    // `String.dup` is not a subclass of String: `dup_class` left the class it copied in a hidden ivar.
+    fn alloc_base(vm: &Vm, c: ClassId) -> ClassId {
+        let key = intern("@__alloc_like");
+        let mut k = Some(c);
+        while let Some(x) = k {
+            if let Some((_, v)) = vm.classes[x.0 as usize].ivars.iter().find(|(n, _)| *n == key) {
+                if let Kind::Class(b) = v.kind() {
+                    return b;
+                }
+            }
+            k = vm.classes[x.0 as usize].superclass;
+        }
+        c
+    }
+    let b = alloc_base(vm, c);
+    Some(if vm.subclass_of(b, ClassId::EXCEPTION) {
         Body::Exception(ExceptionData { msg: vm.class_name(c).to_string(), backtrace: Vec::new(), jump: None })
-    } else if vm.subclass_of(c, ClassId::STRING) {
+    } else if vm.subclass_of(b, ClassId::STRING) {
         Body::String(Vec::new())
-    } else if vm.subclass_of(c, ClassId::ARRAY) {
+    } else if vm.subclass_of(b, ClassId::ARRAY) {
         Body::Array(Vec::new())
-    } else if vm.subclass_of(c, ClassId::HASH) {
+    } else if vm.subclass_of(b, ClassId::HASH) {
         Body::Hash(Box::default())
-    } else if [ClassId::INTEGER, ClassId::FLOAT, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS, ClassId::CLASS, ClassId::MODULE, ClassId::RANGE, ClassId::METHOD, ClassId::UNBOUND_METHOD, ClassId::MATCH_DATA].iter().any(|&b| vm.subclass_of(c, b)) {
+    } else if [ClassId::INTEGER, ClassId::FLOAT, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS, ClassId::CLASS, ClassId::MODULE, ClassId::RANGE, ClassId::METHOD, ClassId::UNBOUND_METHOD, ClassId::MATCH_DATA].iter().any(|&k| vm.subclass_of(b, k)) {
         return None;
     } else {
         Body::Plain
@@ -2768,6 +2787,10 @@ pub(crate) fn ext_natives(vm: &mut Vm) {
     });
     vm.def_private(ClassId::KERNEL, "__sleep", 1, |vm, a| {
         let secs = vm.float_of(vm.arg(&a, 0)).unwrap_or(0.0);
+        if secs.is_nan() || secs >= 9.2e18 {
+            let shown = if secs.is_nan() { "NaN".to_string() } else if secs.is_infinite() { "Inf".to_string() } else { format!("{secs:.6}") };
+            return err(ClassId::RANGE_ERROR, format!("{shown} out of Time range"));
+        }
         vm.flush_out();
         let t = std::time::Instant::now();
         std::thread::sleep(std::time::Duration::from_secs_f64(secs.clamp(0.0, 1e9)));

@@ -384,10 +384,16 @@ fn do_srand(vm: &mut Vm, a: &Args) -> Result {
     Ok(seed_value(old))
 }
 
-fn gen_of(vm: &Vm, v: Value) -> usize {
+/// The generator of Random `v`; an uninitialized one (`Random.allocate`) gets a fresh random seed, as CRuby's.
+fn gen_of(vm: &mut Vm, v: Value) -> Result<usize> {
     let i = vm.get_ivar(v, intern("@__rng"));
-    assert!(i.is_fixnum(), "not a Random");
-    i.as_fixnum() as usize
+    if i.is_fixnum() {
+        return Ok(i.as_fixnum() as usize);
+    }
+    vm.rng.gens.push(Gen::new(new_seed()));
+    let idx = vm.rng.gens.len() - 1;
+    vm.set_ivar(v, intern("@__rng"), Value::fixnum(idx as i64).unwrap())?;
+    Ok(idx)
 }
 
 fn count_arg(vm: &mut Vm, a: &Args) -> Result<usize> {
@@ -580,18 +586,18 @@ pub fn define_class(vm: &mut Vm, random: ClassId) {
     });
     vm.def(random, "rand", -1, random_rand);
     vm.def(random, "seed", 0, |vm, a| {
-        let i = gen_of(vm, vm.recv(&a));
+        let i = gen_of(vm, vm.recv(&a))?;
         Ok(seed_value(vm.rng.gens[i].seed))
     });
     vm.def(random, "bytes", 1, |vm, a| {
         let n = count_arg(vm, &a)?;
-        let i = gen_of(vm, vm.recv(&a));
+        let i = gen_of(vm, vm.recv(&a))?;
         let b = vm.rng.gens[i].bytes(n);
         Ok(vm.new_string(b))
     });
     vm.def(random, "initialize_copy", 1, |vm, a| {
         let me = vm.recv(&a);
-        let from = gen_of(vm, vm.arg(&a, 0));
+        let from = gen_of(vm, vm.arg(&a, 0))?;
         let g = &vm.rng.gens[from];
         let copy = Gen { mt: g.mt.clone(), idx: g.idx, seed: g.seed };
         vm.rng.gens.push(copy);

@@ -640,3 +640,8 @@ puts [1,2].sum
 
 ## fix-24（2026-12-11）
 - [x] `END { }`（`at_exit` へ下ろす、site ごとに 1 回）、`a[*x] ||= v` / `a[*x] += v` / `a[*[1]], a[*[2]] = 1, 2`（splat 付きの `[]` / `[]=` の send）、`Dir.chdir`（ブロック付き）/ `Dir.pwd` / `Dir.getwd`。rubyharness hand の PASS 142237 → 149162。起動 26.44M 命令。
+
+## fix-35（2026-12-11）
+- [x] rubyharness の全 .rb（t/hand・syntax・cov・cruby_cov、3474 本）で Rust の panic で止まるのは 9 本 → 0 本。サイト別: float.rs の sprintf で 65535 を超える精度（`format!` の幅・精度が u16）、`sleep(NaN)`（Duration）、`Random.allocate.dup` / `.seed`（@__rng 無し）、`->(a = a)` / 後ろの任意引数を読む既定値（未設定の印が漏れる。compile.rs で既定値を評価する前に nil を入れる）、`String.dup.new` / `Float.dup.new`（dup したクラスの body。`@__alloc_like` に元のクラスを持つ）、`Hash` の `eql?` が検索中に Hash を変える（hash.rs の hash_find が探し直す）。テスト `tests/rb/panic_sites_fix35.rb`。起動 26.376M → 26.356M 命令、Optcarrot 47.2556G → 47.2591G（+0.007 
+## fix-35（2026-12-11）
+- [x] rubyharness の全 .rb（t/hand・syntax・cov・cruby_cov、3474 本）で Rust の panic で止まるのは 9 本 → 0 本。サイト別: float.rs の sprintf で 65535 を超える精度（`format!` の幅・精度が u16）、`sleep(NaN)`（Duration）、`Random.allocate.dup` / `.seed`（@__rng 無し）、`->(a = a)` / 後ろの任意引数を読む既定値（未設定の印が漏れる。compile.rs で既定値を評価する前に nil を入れる）、`String.dup.new` / `Float.dup.new`（dup したクラスの body。`@__alloc_like` に元のクラスを持つ）、`Hash` の `eql?` が検索中に Hash を変える（hash.rs の hash_find が探し直す）。テスト `tests/rb/panic_sites_fix35.rb`。起動 26.376M → 26.356M 命令、Optcarrot 47.2556G → 47.2591G（+0.007 %）。

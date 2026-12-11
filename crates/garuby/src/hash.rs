@@ -328,15 +328,25 @@ impl Vm<'_> {
             let h = self.hash(self.root(rh)).unwrap();
             return Ok(h.index.get(&kh).and_then(|l| l.iter().map(|&i| i as usize).find(|&i| h.entry(i).is_some_and(|e| e.0 == k))));
         }
-        let kh = self.key_hash(self.root(rk), top)?;
-        let candidates = self.hash(self.root(rh)).unwrap().index.get(&kh).cloned().unwrap_or_default();
-        for i in candidates {
-            let Some((key, _)) = self.hash(self.root(rh)).unwrap().entry(i as usize) else { continue };
-            if self.key_eql(key, self.root(rk), top)? {
-                return Ok(Some(i as usize));
+        'again: loop {
+            let kh = self.key_hash(self.root(rk), top)?;
+            let candidates = self.hash(self.root(rh)).unwrap().index.get(&kh).cloned().unwrap_or_default();
+            for i in candidates {
+                let Some((key, _)) = self.hash(self.root(rh)).unwrap().entry(i as usize) else { continue };
+                let rkey = self.push_root(key);
+                let same = self.key_eql(key, self.root(rk), top);
+                let key = self.root(rkey);
+                self.pop_root();
+                if same? {
+                    // `eql?` may have changed the Hash: search again unless the entry is still there.
+                    if self.hash(self.root(rh)).unwrap().entry(i as usize).is_none_or(|e| e.0 != key) {
+                        continue 'again;
+                    }
+                    return Ok(Some(i as usize));
+                }
             }
+            return Ok(None);
         }
-        Ok(None)
     }
 
     pub(crate) fn hash_get(&mut self, h: Value, k: Value, top: usize) -> Result<Option<Value>> {
