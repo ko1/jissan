@@ -3793,7 +3793,7 @@ pub(crate) fn inspect(vm: &mut Vm, v: Value, top: usize) -> Result {
 }
 
 /// `#<Foo:0x000...>`: the address-like part is made of the object's id (CRuby shows the address, 16 hex digits).
-fn addr_to_s(vm: &Vm, v: Value) -> String {
+pub(crate) fn addr_to_s(vm: &Vm, v: Value) -> String {
     if !v.is_object() {
         return vm.any_to_s(v);
     }

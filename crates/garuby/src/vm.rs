@@ -1646,6 +1646,8 @@ impl<'p> Vm<'p> {
             _ if recv == self.main => "main".into(),
             Kind::Class(c) if self.classes[c.0 as usize].is_module => format!("module {}", self.class_display(c)),
             Kind::Class(c) => format!("class {}", self.class_display(c)),
+            // An object with a singleton class is shown as `#<Foo:0x...>`.
+            _ if recv.is_object() && self.classes[self.class_of(recv).0 as usize].is_singleton => crate::builtins::addr_to_s(self, recv),
             _ => {
                 let c = self.real_class(self.class_of(recv));
                 format!("an instance of {}", self.class_display(c))
