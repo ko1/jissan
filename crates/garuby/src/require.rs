@@ -326,5 +326,10 @@ pub(crate) fn load_source(vm: &mut Vm, path: &str, src: &[u8], top: usize) -> Re
     // The code lives as long as the process, as the script's (docs/require.md 1.6).
     let unit = Box::leak(Box::new(unit));
     vm.add_unit(unit);
-    vm.run_toplevel(unit.main, top)
+    // An `<internal:...>` source (a core extension loaded lazily) does not replace the program's methods (`set_method`).
+    let internal = path.starts_with("<internal:");
+    vm.internal_load += internal as u32;
+    let r = vm.run_toplevel(unit.main, top);
+    vm.internal_load -= internal as u32;
+    r
 }
