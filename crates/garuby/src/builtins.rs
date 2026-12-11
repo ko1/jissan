@@ -1149,7 +1149,16 @@ fn string(vm: &mut Vm) {
             return Ok(x);
         }
         let Some(b) = vm.string_bytes(x) else {
-            return if x == Value::NIL { err(ClassId::TYPE_ERROR, "can't convert nil into Integer") } else { vm.send(x, intern("to_i"), &[], a.top()) };
+            if x == Value::NIL {
+                return err(ClassId::TYPE_ERROR, "can't convert nil into Integer");
+            }
+            // rb_Integer: `to_int`, then `to_i`
+            for name in ["to_int", "to_i"] {
+                if let Some(m) = vm.lookup(vm.class_of(x), intern(name)) {
+                    return vm.call(m, x, &[], NO_BLOCK, a.top());
+                }
+            }
+            return err(ClassId::TYPE_ERROR, format!("can't convert {} into Integer", operand_name(vm, x)));
         };
         let text = String::from_utf8_lossy(b).into_owned();
         let bad = || err(ClassId::ARGUMENT_ERROR, format!("invalid value for Integer(): {}", string_inspect(text.as_bytes())));

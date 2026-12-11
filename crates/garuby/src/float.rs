@@ -4,6 +4,7 @@
 
 use crate::builtins::{inspect, operand_name};
 use crate::heap::{Body, Object};
+use crate::insn::intern;
 use crate::value::{ClassId, Value};
 use crate::vm::{Args, Builtin, Result, Vm, err};
 use std::cmp::Ordering;
@@ -455,25 +456,29 @@ struct Spec {
     zero: bool,
     plus: bool,
     space: bool,
+    alt: bool,
     width: usize,
     prec: Option<usize>,
 }
 
 impl Spec {
     /// `body` (after the sign) padded to the width, with the sign of `neg` and the flags.
-    fn pad_num(&self, neg: bool, body: &str, zero_ok: bool) -> String {
+    fn pad_num(&self, neg: bool, body: &str, zero_ok: bool) -> String { self.pad_num_p(neg, "", body, zero_ok) }
+
+    /// As `pad_num`, with `prefix` (`0x`) between the sign and the zeros.
+    fn pad_num_p(&self, neg: bool, prefix: &str, body: &str, zero_ok: bool) -> String {
         let sign = if neg { "-" } else if self.plus { "+" } else if self.space { " " } else { "" };
-        let len = sign.len() + body.len();
+        let len = sign.len() + prefix.len() + body.len();
         if len >= self.width {
-            return format!("{sign}{body}");
+            return format!("{sign}{prefix}{body}");
         }
         let fill = self.width - len;
         if self.minus {
-            format!("{sign}{body}{}", " ".repeat(fill))
+            format!("{sign}{prefix}{body}{}", " ".repeat(fill))
         } else if self.zero && zero_ok {
-            format!("{sign}{}{body}", "0".repeat(fill))
+            format!("{sign}{prefix}{}{body}", "0".repeat(fill))
         } else {
-            format!("{}{sign}{body}", " ".repeat(fill))
+            format!("{}{sign}{prefix}{body}", " ".repeat(fill))
         }
     }
 
@@ -492,20 +497,151 @@ fn zero_pad(digits: &str, p: usize) -> String {
     format!("{}{digits}", "0".repeat(p.saturating_sub(digits.len())))
 }
 
-/// Kernel#format for the conversions `d i u f e E s p x X o b c %` with the flags `- 0 + space`,
-/// a width and a precision (numbers or `*`).
+/// How the arguments of a format are numbered so far (CRuby's `posarg`).
+#[derive(PartialEq)]
+enum Mode {
+    None,
+    Unnumbered(usize),
+    Numbered,
+    Named,
+}
+
+/// `%e` of `d` (>= 0) with `p` digits: `1.5e+02`.
+fn fmt_e(d: f64, p: usize, alt: bool) -> String {
+    let s = format!("{:.*e}", p.min(1100), d);
+    let (m, e) = s.split_once('e').unwrap();
+    let e: i32 = e.parse().unwrap();
+    let dot = if alt && p == 0 { "." } else { "" };
+    format!("{m}{dot}{}e{}{:02}", "0".repeat(p.saturating_sub(1100)), if e < 0 { '-' } else { '+' }, e.abs())
+}
+
+/// `%f` of `d` (>= 0) with `p` digits.
+fn fmt_f(d: f64, p: usize, alt: bool) -> String {
+    // format!() panics for a precision past u16; the digits past 1100 are zeros.
+    let dot = if alt && p == 0 { "." } else { "" };
+    format!("{:.*}{dot}{}", p.min(1100), d, "0".repeat(p.saturating_sub(1100)))
+}
+
+/// `%g` of `d` (>= 0, finite) with `p` significant digits.
+fn fmt_g(d: f64, p: usize, alt: bool) -> String {
+    let p = p.max(1);
+    let x: i32 = if d == 0.0 { 0 } else { format!("{:.*e}", (p - 1).min(1100), d).split_once('e').unwrap().1.parse().unwrap() };
+    let strip = |s: String| -> String {
+        if alt {
+            return if s.contains('.') { s } else { format!("{s}.") };
+        }
+        if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
+    };
+    if x < -4 || x >= p as i32 {
+        let s = fmt_e(d, p - 1, false);
+        let (m, e) = s.split_once('e').unwrap();
+        format!("{}e{e}", strip(m.to_string()))
+    } else {
+        strip(fmt_f(d, (p as i32 - 1 - x) as usize, false))
+    }
+}
+
+/// `v` as an `int` (CRuby's NUM2INT): an Integer, or what has `to_int`.
+fn num2int(vm: &mut Vm, v: Value, top: usize) -> Result<i64> {
+    let n = if v.is_fixnum() {
+        v.as_fixnum()
+    } else if let Some(d) = vm.float_of(v).filter(|d| d.abs() < 1e15) {
+        d as i64
+    } else {
+        let from = operand_name(vm, v);
+        let Some(m) = vm.lookup(vm.class_of(v), intern("to_int")) else {
+            return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {from} into Integer"));
+        };
+        let r = vm.call(m, v, &[], crate::vm::NO_BLOCK, top)?;
+        if !r.is_fixnum() {
+            return err(ClassId::TYPE_ERROR, format!("can't convert {from} into Integer ({from}#to_int gives {})", operand_name(vm, r)));
+        }
+        r.as_fixnum()
+    };
+    if i32::try_from(n).is_err() {
+        let side = if n < 0 { "small" } else { "big" };
+        return err(ClassId::RANGE_ERROR, format!("integer {n} too {side} to convert to 'int'"));
+    }
+    Ok(n)
+}
+
+/// Kernel#format for the conversions `d i u f e E g G s p x X o b B c %` with the flags `- 0 + space #`,
+/// a width and a precision (numbers or `*`), `n$` arguments and `<name>` / `{name}` hash references.
 fn sprintf(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result<Vec<u8>> {
     let nargs = vm.ec.roots.len() - base;
-    let mut next = 0;
-    let mut take = |vm: &Vm| -> Result {
-        if next >= nargs {
-            return err(ClassId::ARGUMENT_ERROR, "too few arguments");
-        }
-        next += 1;
-        Ok(vm.root(base + next - 1))
-    };
+    let mut mode = Mode::None;
+    let mut nextarg = 0usize;
     let mut out = Vec::new();
     let mut i = 0;
+    macro_rules! nth {
+        ($n:expr) => {{
+            let n: usize = $n;
+            if n >= nargs {
+                return err(ClassId::ARGUMENT_ERROR, "too few arguments");
+            }
+            vm.root(base + n)
+        }};
+    }
+    macro_rules! next_arg {
+        () => {{
+            match mode {
+                Mode::Numbered => return err(ClassId::ARGUMENT_ERROR, format!("unnumbered({}) mixed with numbered", nextarg + 1)),
+                Mode::Named => return err(ClassId::ARGUMENT_ERROR, format!("unnumbered({}) mixed with named", nextarg + 1)),
+                _ => {}
+            }
+            let n = nextarg;
+            nextarg += 1;
+            mode = Mode::Unnumbered(nextarg);
+            nth!(n)
+        }};
+    }
+    macro_rules! pos_arg {
+        ($n:expr) => {{
+            let n: usize = $n;
+            match mode {
+                Mode::Unnumbered(c) => return err(ClassId::ARGUMENT_ERROR, format!("numbered({n}) after unnumbered({c})")),
+                Mode::Named => return err(ClassId::ARGUMENT_ERROR, format!("numbered({n}) after named")),
+                _ => {}
+            }
+            if n < 1 {
+                return err(ClassId::ARGUMENT_ERROR, format!("invalid index - {n}$"));
+            }
+            mode = Mode::Numbered;
+            nth!(n - 1)
+        }};
+    }
+    // A decimal number at `i`; ArgumentError "<what> too big" past INT_MAX.
+    macro_rules! getnum {
+        ($what:expr) => {{
+            let mut n = 0usize;
+            while let Some(d) = fmt.get(i).filter(|d| d.is_ascii_digit()) {
+                n = n * 10 + (d - b'0') as usize;
+                if n > i32::MAX as usize {
+                    return err(ClassId::ARGUMENT_ERROR, format!("{} too big", $what));
+                }
+                i += 1;
+            }
+            if i >= fmt.len() {
+                return err(ClassId::ARGUMENT_ERROR, "malformed format string - %*[0-9]");
+            }
+            n
+        }};
+    }
+    // `*` (at `i`) or `*n$`: the number it gives.
+    macro_rules! getaster {
+        ($what:expr) => {{
+            let t = i;
+            i += 1;
+            let n = getnum!($what);
+            let v = if fmt[i] == b'$' {
+                pos_arg!(n)
+            } else {
+                i = t;
+                next_arg!()
+            };
+            num2int(vm, v, top)?
+        }};
+    }
     while i < fmt.len() {
         let c = fmt[i];
         i += 1;
@@ -514,104 +650,223 @@ fn sprintf(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result<Vec<u8>> 
             continue;
         }
         let mut spec = Spec::default();
-        let start = i - 1;
+        let (mut fwidth, mut fprec, mut fprec0) = (false, false, false);
+        let mut value: Option<Value> = None;
+        let mut named_prev: Option<String> = None;
+        let mut conv;
+        let mut braced = false;
         loop {
-            match fmt.get(i) {
-                Some(b'-') => spec.minus = true,
-                Some(b'0') => spec.zero = true,
-                Some(b'+') => spec.plus = true,
-                Some(b' ') => spec.space = true,
-                _ => break,
-            }
-            i += 1;
-        }
-        // Past INT_MAX is an ArgumentError, as CRuby's sprintf.c (a width of 10^20 tried to allocate it).
-        let mut number = |i: &mut usize, vm: &Vm, what: &str| -> Result<usize> {
-            let n = if fmt.get(*i) == Some(&b'*') {
-                *i += 1;
-                let v = take(vm)?;
-                if !v.is_fixnum() {
-                    return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, v)));
-                }
-                if i32::try_from(v.as_fixnum()).is_err() {
-                    let side = if v.as_fixnum() < 0 { "small" } else { "big" };
-                    return err(ClassId::RANGE_ERROR, format!("integer {} too {side} to convert to 'int'", v.as_fixnum()));
-                }
-                v.as_fixnum().unsigned_abs() as usize
-            } else {
-                let mut n = 0usize;
-                while let Some(d) = fmt.get(*i).filter(|d| d.is_ascii_digit()) {
-                    n = n.saturating_mul(10).saturating_add((d - b'0') as usize);
-                    *i += 1;
-                }
-                n
+            let Some(&ch) = fmt.get(i) else {
+                return err(ClassId::ARGUMENT_ERROR, "incomplete format specifier; use %% (double %) instead");
             };
-            if n > i32::MAX as usize {
-                return err(ClassId::ARGUMENT_ERROR, format!("{what} too big"));
+            conv = ch;
+            if matches!(ch, b' ' | b'#' | b'+' | b'-' | b'0') {
+                if fwidth {
+                    return err(ClassId::ARGUMENT_ERROR, "flag after width");
+                }
+                if fprec0 {
+                    return err(ClassId::ARGUMENT_ERROR, "flag after precision");
+                }
+                match ch {
+                    b' ' => spec.space = true,
+                    b'#' => spec.alt = true,
+                    b'+' => spec.plus = true,
+                    b'-' => spec.minus = true,
+                    _ => spec.zero = true,
+                }
+                i += 1;
+            } else if ch.is_ascii_digit() {
+                let n = getnum!("width");
+                if fmt[i] == b'$' {
+                    if value.is_some() {
+                        return err(ClassId::ARGUMENT_ERROR, format!("value given twice - {n}$"));
+                    }
+                    value = Some(pos_arg!(n));
+                    i += 1;
+                } else {
+                    if fwidth {
+                        return err(ClassId::ARGUMENT_ERROR, "width given twice");
+                    }
+                    if fprec0 {
+                        return err(ClassId::ARGUMENT_ERROR, "width after precision");
+                    }
+                    spec.width = n;
+                    fwidth = true;
+                }
+            } else if ch == b'<' || ch == b'{' {
+                let term = if ch == b'<' { b'>' } else { b'}' };
+                let start = i;
+                let Some(len) = fmt[i..].iter().position(|&b| b == term) else {
+                    return err(ClassId::ARGUMENT_ERROR, "malformed name - unmatched parenthesis");
+                };
+                let whole = String::from_utf8_lossy(&fmt[start..=start + len]).into_owned();
+                let name = String::from_utf8_lossy(&fmt[start + 1..start + len]).into_owned();
+                i = start + len + 1;
+                if let Some(prev) = &named_prev {
+                    return err(ClassId::ARGUMENT_ERROR, format!("named{whole} after <{prev}>"));
+                }
+                match mode {
+                    Mode::Unnumbered(c) => return err(ClassId::ARGUMENT_ERROR, format!("named{whole} after unnumbered({c})")),
+                    Mode::Numbered => return err(ClassId::ARGUMENT_ERROR, format!("named{whole} after numbered")),
+                    _ => {}
+                }
+                mode = Mode::Named;
+                let h = if nargs == 1 { vm.root(base) } else { Value::NIL };
+                if vm.hash(h).is_none() {
+                    return err(ClassId::ARGUMENT_ERROR, "one hash required");
+                }
+                let key = Value::symbol(intern(&name));
+                let v = match vm.hash_get(h, key, top)? {
+                    Some(v) => v,
+                    None => {
+                        let d = vm.send(h, intern("default"), &[key], top)?;
+                        if d == Value::NIL {
+                            return err(ClassId::KEY_ERROR, format!("key{whole} not found"));
+                        }
+                        d
+                    }
+                };
+                vm.push_root(v);
+                value = Some(v);
+                named_prev = Some(name);
+                if term == b'}' {
+                    conv = b's';
+                    braced = true;
+                    break;
+                }
+            } else if ch == b'*' {
+                if fwidth {
+                    return err(ClassId::ARGUMENT_ERROR, "width given twice");
+                }
+                if fprec0 {
+                    return err(ClassId::ARGUMENT_ERROR, "width after precision");
+                }
+                fwidth = true;
+                let w = getaster!("width");
+                if w < 0 {
+                    spec.minus = true;
+                }
+                spec.width = w.unsigned_abs() as usize;
+                i += 1;
+            } else if ch == b'.' {
+                if fprec0 {
+                    return err(ClassId::ARGUMENT_ERROR, "precision given twice");
+                }
+                fprec = true;
+                fprec0 = true;
+                i += 1;
+                if fmt.get(i) == Some(&b'*') {
+                    let p = getaster!("prec");
+                    if p < 0 {
+                        fprec = false;
+                    }
+                    spec.prec = if fprec { Some(p as usize) } else { None };
+                    i += 1;
+                } else {
+                    spec.prec = Some(getnum!("precision"));
+                }
+            } else {
+                break;
             }
-            Ok(n)
-        };
-        spec.width = number(&mut i, vm, "width")?;
-        if fmt.get(i) == Some(&b'.') {
-            i += 1;
-            spec.prec = Some(number(&mut i, vm, "precision")?);
         }
-        let Some(&conv) = fmt.get(i) else {
-            return err(ClassId::ARGUMENT_ERROR, "incomplete format specifier; use %% (double %) instead");
-        };
-        i += 1;
+        let _ = fprec;
+        if !braced {
+            i += 1;
+        }
+        // `value` was given by `n$` / `<name>`, else it is the next argument.
+        macro_rules! get_arg {
+            () => {
+                match value {
+                    Some(v) => v,
+                    None => next_arg!(),
+                }
+            };
+        }
         match conv {
-            b'%' if i - start == 2 => out.push(b'%'),
+            b'\n' => {
+                i -= 1;
+                if fwidth || fprec0 || spec.minus || spec.zero || spec.plus || spec.space || spec.alt {
+                    return err(ClassId::ARGUMENT_ERROR, "invalid format character - %");
+                }
+                out.push(b'%');
+            }
+            b'%' => {
+                if fwidth || fprec0 || spec.minus || spec.zero || spec.plus || spec.space || spec.alt {
+                    return err(ClassId::ARGUMENT_ERROR, "invalid format character - %");
+                }
+                out.push(b'%');
+            }
             b'd' | b'i' | b'u' => {
-                let n = int_operand(vm, take(vm)?)?;
+                let n = int_operand(vm, get_arg!(), top)?;
                 let mut digits = n.unsigned_abs().to_string();
                 if let Some(p) = spec.prec {
                     digits = zero_pad(&digits, p);
                 }
                 out.extend_from_slice(spec.pad_num(n < 0, &digits, spec.prec.is_none()).as_bytes());
             }
-            b'x' | b'X' | b'o' | b'b' => {
-                let n = int_operand(vm, take(vm)?)?;
+            b'x' | b'X' | b'o' | b'b' | b'B' => {
+                let n = int_operand(vm, get_arg!(), top)?;
                 let bits = match conv {
                     b'o' => 3,
-                    b'b' => 1,
+                    b'b' | b'B' => 1,
                     _ => 4,
                 };
-                let mut digits = if n < 0 && !spec.plus && !spec.space { twos_complement(n, bits) } else { radix_pow2(n.unsigned_abs(), bits) };
+                let dotted = n < 0 && !spec.plus && !spec.space;
+                let mut digits = if dotted { twos_complement(n, bits) } else { radix_pow2(n.unsigned_abs(), bits) };
+                if dotted {
+                    // `..f01`, filled with the top digit to the precision (or the width with `0`), dots included
+                    let target = spec.prec.unwrap_or(if spec.zero && !spec.minus { spec.width } else { 0 });
+                    let top_digit = std::char::from_digit((1 << bits) - 1, 1 << bits).unwrap();
+                    digits = format!("..{}{}", top_digit.to_string().repeat(target.saturating_sub(digits.len())), &digits[2..]);
+                }
                 if conv == b'X' {
                     digits = digits.to_ascii_uppercase();
                 }
-                if let Some(p) = spec.prec {
+                if let (Some(p), false) = (spec.prec, dotted) {
                     digits = zero_pad(&digits, p);
                 }
+                let mut prefix = "";
+                if spec.alt && n != 0 {
+                    prefix = match conv {
+                        b'x' => "0x",
+                        b'X' => "0X",
+                        b'b' => "0b",
+                        b'B' => "0B",
+                        _ if digits.starts_with('0') => "",
+                        _ => "0",
+                    };
+                }
                 let neg = n < 0 && (spec.plus || spec.space);
-                out.extend_from_slice(spec.pad_num(neg, &digits, spec.prec.is_none() && n >= 0).as_bytes());
+                out.extend_from_slice(spec.pad_num_p(neg, prefix, &digits, spec.prec.is_none() && !dotted).as_bytes());
             }
-            b'f' | b'e' | b'E' => {
-                let v = take(vm)?;
-                let Some(d) = vm.num_of(v) else {
-                    return err(ClassId::TYPE_ERROR, format!("can't convert {} into Float", operand_name(vm, v)));
+            b'f' | b'e' | b'E' | b'g' | b'G' => {
+                let v = get_arg!();
+                let d = match vm.num_of(v) {
+                    Some(d) => d,
+                    None => {
+                        let r = vm.send(Value::NIL, intern("Float"), &[v], top)?;
+                        vm.float_of(r).unwrap_or(0.0)
+                    }
                 };
                 let p = spec.prec.unwrap_or(6);
                 let body = if d.is_nan() {
                     "NaN".to_string()
                 } else if d.is_infinite() {
                     "Inf".to_string()
-                } else if conv == b'f' {
-                    // format!() panics for a precision past u16; the digits past 1100 are zeros.
-                    format!("{:.*}{}", p.min(1100), d.abs(), "0".repeat(p.saturating_sub(1100)))
                 } else {
-                    let s = format!("{:.*e}", p.min(1100), d.abs());
-                    let (m, e) = s.split_once('e').unwrap();
-                    let e: i32 = e.parse().unwrap();
-                    let s = format!("{m}{}e{}{:02}", "0".repeat(p.saturating_sub(1100)), if e < 0 { '-' } else { '+' }, e.abs());
-                    if conv == b'E' { s.to_ascii_uppercase() } else { s }
+                    match conv {
+                        b'f' => fmt_f(d.abs(), p, spec.alt),
+                        b'e' => fmt_e(d.abs(), p, spec.alt),
+                        b'E' => fmt_e(d.abs(), p, spec.alt).to_ascii_uppercase(),
+                        b'g' => fmt_g(d.abs(), p, spec.alt),
+                        _ => fmt_g(d.abs(), p, spec.alt).to_ascii_uppercase(),
+                    }
                 };
                 let neg = d.is_sign_negative() && !d.is_nan();
                 out.extend_from_slice(spec.pad_num(neg, &body, d.is_finite()).as_bytes());
             }
             b's' | b'p' => {
-                let v = take(vm)?;
+                let v = get_arg!();
                 let s = if conv == b's' { crate::builtins::to_s(vm, v, top)? } else { inspect(vm, v, top)? };
                 let mut bytes = vm.string_bytes(s).unwrap().to_vec();
                 if let Some(p) = spec.prec {
@@ -620,36 +875,70 @@ fn sprintf(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result<Vec<u8>> 
                 out.extend(spec.pad(&bytes));
             }
             b'c' => {
-                let v = take(vm)?;
+                let v = get_arg!();
                 let bytes = match vm.string_bytes(v) {
                     Some(b) => String::from_utf8_lossy(b).chars().next().map(String::from).unwrap_or_default().into_bytes(),
                     None => {
-                        let n = int_operand(vm, v)?;
+                        let n = num2int(vm, v, top)?;
                         match u32::try_from(n).ok().and_then(char::from_u32) {
                             Some(ch) => ch.to_string().into_bytes(),
-                            None => return err(ClassId::RANGE_ERROR, format!("{n} out of char range")),
+                            None => return err(ClassId::ARGUMENT_ERROR, "invalid character"),
                         }
                     }
                 };
                 out.extend(spec.pad(&bytes));
             }
-            b'g' | b'G' | b'a' | b'A' | b'B' | b'<' | b'{' => {
-                return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("format of %{} is not implemented", conv as char));
+            b'a' | b'A' if spec.prec.is_none() => {
+                let v = get_arg!();
+                let d = match vm.num_of(v) {
+                    Some(d) => d,
+                    None => {
+                        let r = vm.send(Value::NIL, intern("Float"), &[v], top)?;
+                        vm.float_of(r).unwrap_or(0.0)
+                    }
+                };
+                let body = if d.is_nan() {
+                    "NaN".to_string()
+                } else if d.is_infinite() {
+                    "Inf".to_string()
+                } else {
+                    let bits = d.abs().to_bits();
+                    let (e, m) = ((bits >> 52) as i32, bits & ((1 << 52) - 1));
+                    let (lead, e) = if d == 0.0 { (0, 0) } else if e == 0 { (0, -1022) } else { (1, e - 1023) };
+                    let frac = format!("{m:013x}");
+                    let frac = frac.trim_end_matches('0');
+                    let dot = if frac.is_empty() && !spec.alt { "" } else { "." };
+                    let s = format!("0x{lead}{dot}{frac}p{}{}", if e < 0 { '-' } else { '+' }, e.abs());
+                    if conv == b'A' { s.to_ascii_uppercase() } else { s }
+                };
+                let neg = d.is_sign_negative() && !d.is_nan();
+                // the `0x` stays before the zeros
+                let (prefix, rest) = if d.is_finite() { body.split_at(2) } else { ("", &body[..]) };
+                out.extend_from_slice(spec.pad_num_p(neg, prefix, rest, d.is_finite()).as_bytes());
             }
+            b'a' | b'A' => {
+                return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("format of %{} with a precision is not implemented", conv as char));
+            }
+            c if !c.is_ascii_graphic() && c != b' ' && c < 0x80 => return err(ClassId::ARGUMENT_ERROR, "malformed format string"),
             _ => return err(ClassId::ARGUMENT_ERROR, format!("malformed format string - %{}", String::from_utf8_lossy(&fmt[i - 1..i]))),
         }
     }
     Ok(out)
 }
 
-/// An argument of `%d` and the like: an Integer, or a Float truncated.
-fn int_operand(vm: &Vm, v: Value) -> Result<i64> {
+/// An argument of `%d` and the like: an Integer, or a Float truncated, or what `Integer()` makes of it.
+fn int_operand(vm: &mut Vm, v: Value, top: usize) -> Result<i64> {
     if v.is_fixnum() {
         return Ok(v.as_fixnum());
     }
-    match vm.float_of(v) {
-        Some(d) => Ok(to_integer(d.trunc())?.as_fixnum()),
-        None => err(ClassId::TYPE_ERROR, format!("can't convert {} into Integer", operand_name(vm, v))),
+    if let Some(d) = vm.float_of(v) {
+        return Ok(to_integer(d.trunc())?.as_fixnum());
+    }
+    let r = vm.send(Value::NIL, intern("Integer"), &[v], top)?;
+    if r.is_fixnum() {
+        Ok(r.as_fixnum())
+    } else {
+        err(ClassId::RANGE_ERROR, "bignum too big to convert into 'long'")
     }
 }
 
