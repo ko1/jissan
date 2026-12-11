@@ -754,26 +754,32 @@ impl<'p> Vm<'p> {
                 break;
             }
         }
+        // Read before the at_exit blocks: a collection there moves the exception object.
+        let mut status = self.system_exit_status(&r);
         // at_exit blocks run before the uncaught error is reported (as CRuby); an error in one replaces `r`.
         if self.globals.contains_key(&intern("$__at_exit")) {
             if let Err(e) = self.send(Value::NIL, intern("__run_at_exit"), &[], 0) {
                 r = Err(e);
+                status = self.system_exit_status(&r);
             }
         }
         self.out.flush().ok();
         // No code suspended in a fiber outlives this borrow of the Vm (docs/unsafe.md 2.1).
         self.fibers.reset();
         r.map_err(|e| {
-            let mut exit_status = None;
-            if e.jump.is_none() && self.classes[e.class.0 as usize].name == "SystemExit" {
-                if let Some(o) = e.obj {
-                    exit_status = Some(self.get_ivar(o, intern("@status")).as_fixnum() as i32);
-                }
-            }
             let class = if e.jump.is_some() { "LocalJumpError".to_string() } else { self.classes[e.class.0 as usize].name.clone() };
             let backtrace = e.backtrace.iter().map(|p| self.place_string(p)).collect();
-            Uncaught { class, msg: e.msg, backtrace, exit_status }
+            Uncaught { class, msg: e.msg, backtrace, exit_status: status }
         })
+    }
+
+    /// The status of an uncaught SystemExit.
+    fn system_exit_status(&self, r: &std::result::Result<Value, Box<RubyError>>) -> Option<i32> {
+        let Err(e) = r else { return None };
+        if e.jump.is_some() || self.classes[e.class.0 as usize].name != "SystemExit" {
+            return None;
+        }
+        Some(self.get_ivar(e.obj?, intern("@status")).as_fixnum() as i32)
     }
 
     /// A line of a backtrace: "file:line:in 'label'".
