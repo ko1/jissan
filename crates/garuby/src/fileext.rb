@@ -93,6 +93,7 @@ class File
     end
     paths.size
   end
+  def self.delete(*paths) = unlink(*paths)
 
   def self.__stat_or_nil(path)
     path = path.to_path if !path.is_a?(String) && path.respond_to?(:to_path)
