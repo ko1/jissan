@@ -5,3 +5,15 @@ range_huge_walk2_1125.rb
 deep_nested_eq_stack_1124.rb
 # no Thread: Thread.new never runs its block, `n += 1 until done` spins (core-22, 2026-11-29)
 timeslice_busy_main_1123t.rb
+# slow only: 0.5 s plain, over 900 s under stress (150,000 holders, a collection at every allocation; the test cuts N only for BARUBY_GC_STRESS) (fix-29)
+gc_remset_overflow_1030.rb
+# correct under stress, 280 s (fix-29)
+pgo_stackline_1210.rb
+# also wrong without stress (Thread#value missing); 258 s under stress (fix-29)
+fiber_suspended_weak_1120.rb
+# also wrong without stress (Thread#value missing); 884 s under stress (fix-29)
+fiber_pool_reuse_1122.rb
+# also wrong without stress (no SystemStackError from eval of a huge expression); 142 s under stress (fix-29)
+cstack_overflow_1206.rb
+# also wrong without stress (Integer#divmod/div with a coerce returning floats); 333 s under stress (fix-29)
+cov_coerce300_1201.rb
