@@ -200,13 +200,33 @@ fn array(vm: &mut Vm) {
         Ok(s)
     });
     vm.def(class, "concat", -1, |vm, a| {
-        let mut add = Vec::new();
+        // Convert every argument first (to_ary may allocate), keeping the results rooted.
+        let mut n = 0;
+        let mut conv = Ok(());
         for i in 0..a.argc {
-            match vm.array(vm.arg(&a, i)) {
-                Some(o) => add.extend_from_slice(o),
-                None => return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Array", crate::builtins::operand_name(vm, vm.arg(&a, i)))),
+            match crate::builtins::implicit(vm, &a, i, "to_ary", "Array") {
+                Ok(x) => {
+                    vm.push_root(x);
+                    n += 1;
+                }
+                Err(e) => {
+                    conv = Err(e);
+                    break;
+                }
             }
         }
+        let mut add = Vec::new();
+        if conv.is_ok() {
+            let roots = vm.ec.roots.len() - n;
+            for k in 0..n {
+                let x = vm.ec.roots[roots + k];
+                add.extend_from_slice(vm.array(x).unwrap());
+            }
+        }
+        for _ in 0..n {
+            vm.pop_root();
+        }
+        conv?;
         let s = vm.recv(&a);
         vm.with_array(s, |arr| arr.extend(add));
         Ok(s)
@@ -454,7 +474,8 @@ fn array(vm: &mut Vm) {
         Ok(s)
     });
     vm.def(class, "replace", 1, |vm, a| {
-        let o = vm.array(vm.arg(&a, 0)).cloned().unwrap_or_default();
+        let x = crate::builtins::implicit(vm, &a, 0, "to_ary", "Array")?;
+        let o = vm.array(x).cloned().unwrap_or_default();
         let s = vm.recv(&a);
         vm.with_array(s, |arr| *arr = o);
         Ok(s)
@@ -870,6 +891,23 @@ fn join_into(vm: &mut Vm, arr: Value, sep: &[u8], top: usize, out: &mut Vec<u8>)
             }
         } else if let Some(b) = vm.string_bytes(x) {
             out.extend_from_slice(b);
+        } else if let Some(m) = vm.lookup(vm.class_of(x), intern("to_str")) {
+            // to_str, then to_ary (joined as a nested Array), then to_s
+            match vm.call(m, x, &[], NO_BLOCK, top) {
+                Ok(s) if vm.string_bytes(s).is_some() => out.extend_from_slice(vm.string_bytes(s).unwrap()),
+                Ok(_) => break err(ClassId::TYPE_ERROR, "can't convert to String"),
+                Err(e) => break Err(e),
+            }
+        } else if let Some(m) = vm.lookup(vm.class_of(x), intern("to_ary")) {
+            match vm.call(m, x, &[], NO_BLOCK, top) {
+                Ok(ary) if vm.array(ary).is_some() => {
+                    if let Err(e) = join_into(vm, ary, sep, top, out) {
+                        break Err(e);
+                    }
+                }
+                Ok(_) => break err(ClassId::TYPE_ERROR, "can't convert to Array"),
+                Err(e) => break Err(e),
+            }
         } else {
             match vm.send(x, intern("to_s"), &[], top) {
                 Ok(s) => out.extend_from_slice(vm.string_bytes(s).unwrap_or(b"")),

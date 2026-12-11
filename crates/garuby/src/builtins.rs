@@ -3564,11 +3564,12 @@ pub(crate) fn str_bytes_at(vm: &mut Vm, a: &Args, i: usize) -> Result<Vec<u8>> {
     Ok(vm.string_bytes(x).unwrap().to_vec())
 }
 
-fn implicit(vm: &mut Vm, a: &Args, i: usize, name: &str, target: &str) -> Result {
+pub(crate) fn implicit(vm: &mut Vm, a: &Args, i: usize, name: &str, target: &str) -> Result {
     let x = vm.arg(a, i);
     let is = |vm: &Vm, v: Value| match target {
         "Integer" => v.is_fixnum(),
         "Hash" => vm.hash(v).is_some(),
+        "Array" => vm.array(v).is_some(),
         _ => vm.string_bytes(v).is_some(),
     };
     if is(vm, x) {
