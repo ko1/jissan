@@ -1556,6 +1556,35 @@ fn exception(vm: &mut Vm) {
         let text = if msg.is_empty() { class } else { format!("#<{class}: {msg}>") };
         Ok(vm.new_string(text.into_bytes()))
     });
+    // Exception#==: the same class, and `message` and `backtrace` ==.
+    vm.def(exc, "==", 1, |vm, a| {
+        let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
+        if s == o {
+            return Ok(Value::TRUE);
+        }
+        if vm.real_class(vm.class_of(s)) != vm.real_class(vm.class_of(o)) {
+            return Ok(Value::FALSE);
+        }
+        let (rs, ro) = (vm.push_root(s), vm.push_root(o));
+        let mut result = Ok(true);
+        for name in ["message", "backtrace"] {
+            let x = vm.send(vm.root(rs), intern(name), &[], a.top());
+            let x = match x {
+                Ok(x) => vm.push_root(x),
+                Err(e) => { result = Err(e); break; }
+            };
+            let y = vm.send(vm.root(ro), intern(name), &[], a.top());
+            result = match y {
+                Ok(y) => crate::array::equal(vm, vm.root(x), y, a.top()),
+                Err(e) => Err(e),
+            };
+            if !matches!(result, Ok(true)) {
+                break;
+            }
+        }
+        vm.ec.roots.truncate(rs);
+        result.map(Value::bool)
+    });
     // nil until it is raised.  Made anew each call (CRuby keeps the Array), unless `set_backtrace` gave one.
     vm.def(exc, "backtrace", 0, |vm, a| Ok(exc_backtrace(vm, vm.recv(&a))));
     vm.def(exc, "backtrace_locations", 0, |vm, a| Ok(exc_backtrace_locations(vm, vm.recv(&a))));

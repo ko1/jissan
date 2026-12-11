@@ -1565,6 +1565,22 @@ fn range_parts(vm: &Vm, v: Value) -> (Value, Value, bool) {
     }
 }
 
+/// `r == o` (endpoints by `==`) or `r.eql?(o)` (by `eql?`); both are Ranges.  The endpoints are re-read after each call.
+fn range_same(vm: &mut Vm, r: Value, o: Value, top: usize, strict: bool) -> Result<Value> {
+    let (rr, ro) = (vm.push_root(r), vm.push_root(o));
+    let mut result = Ok(range_parts(vm, r).2 == range_parts(vm, o).2);
+    for side in 0..2 {
+        if !matches!(result, Ok(true)) {
+            break;
+        }
+        let (p, q) = (range_parts(vm, vm.root(rr)), range_parts(vm, vm.root(ro)));
+        let (x, y) = if side == 0 { (p.0, q.0) } else { (p.1, q.1) };
+        result = if strict { vm.key_eql(x, y, top) } else { equal(vm, x, y, top) };
+    }
+    vm.ec.roots.truncate(rr);
+    result.map(Value::bool)
+}
+
 fn range(vm: &mut Vm) {
     let class = ClassId::RANGE;
     let meta = vm.classes[class.0 as usize].meta.unwrap();
@@ -1850,8 +1866,12 @@ fn range(vm: &mut Vm) {
     vm.def(class, "==", 1, |vm, a| {
         let o = vm.arg(&a, 0);
         let Some(Body::Range(..)) = vm.heap_body(o) else { return Ok(Value::FALSE) };
-        let (p, q) = (range_parts(vm, vm.recv(&a)), range_parts(vm, o));
-        Ok(Value::bool(p.2 == q.2 && eql(vm, p.0, q.0) && eql(vm, p.1, q.1)))
+        range_same(vm, vm.recv(&a), o, a.top(), false)
+    });
+    vm.def(class, "eql?", 1, |vm, a| {
+        let o = vm.arg(&a, 0);
+        let Some(Body::Range(..)) = vm.heap_body(o) else { return Ok(Value::FALSE) };
+        range_same(vm, vm.recv(&a), o, a.top(), true)
     });
     vm.def(class, "sum", -1, |vm, a| {
         if let Some(r) = via_array(vm, &a, "sum")? {
