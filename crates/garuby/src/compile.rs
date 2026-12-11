@@ -765,6 +765,16 @@ impl<'a> Compiler<'a> {
             cx.b.branch(missing, set, join);
             cx.b.seal(set);
             cx.b.switch_to(set);
+            // A default that reads an optional parameter not given yet (`a = a`, `a = b, b = 1`) sees nil, not the unset marker.
+            if !matches!(default.kind, Kind::NilNode | Kind::IntegerNode { .. } | Kind::StringNode { .. } | Kind::SymbolNode { .. } | Kind::TrueNode | Kind::FalseNode) {
+                let nil = cx.nil();
+                for q in &params[i..] {
+                    if let (Some(n), Some(_)) = (q.name, q.default) {
+                        let l = self.local(&cx, n);
+                        self.write(&mut cx, l, nil);
+                    }
+                }
+            }
             let v = self.expr(&mut cx, default)?;
             let loc = self.local(&cx, name);
             self.write(&mut cx, loc, v);
