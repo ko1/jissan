@@ -378,6 +378,9 @@ fn kernel(vm: &mut Vm) {
             _ => intern(&vm.str_arg(&a, 0)?),
         };
         let all = a.argc == 2 && vm.arg(&a, 1).truthy();
+        if vm.lookup_entry(vm.class_of(vm.recv(&a)), name).is_none() {
+            vm.load_ext_for(name, a.top())?;
+        }
         if vm.lookup_entry(vm.class_of(vm.recv(&a)), name).is_some_and(|(_, vis, _)| all || vis == Visibility::Public) {
             return Ok(Value::TRUE);
         }
@@ -691,6 +694,10 @@ fn classes(vm: &mut Vm) {
     vm.def(module, "method_defined?", 1, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         let name = vm.name_arg(&a, 0)?;
+        if vm.lookup_entry(c, name).is_none() {
+            vm.load_ext_for(name, a.top())?;
+        }
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         Ok(Value::bool(vm.lookup_entry(c, name).is_some_and(|(_, vis, _)| vis != Visibility::Private)))
     });
     // `inherit` false looks at the class's own method table only (CRuby's check_definition).

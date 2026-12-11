@@ -566,6 +566,11 @@ pub struct Vm<'p> {
     /// Time, Dir and Random are made (at the first reference, `lazy_names`).
     lazy_made: bool,
     ext_loaded: bool,
+    /// Methods the program defined (after the prelude): an `<internal:...>` source loaded later must not replace them.
+    user_defs: crate::insn::FxMap<(ClassId, Sym), ()>,
+    /// Nesting depth of `<internal:...>` loads (require.rs `load_source`).
+    pub(crate) internal_load: u32,
+    track_defs: bool,
     pub(crate) rng: crate::random::Rng,
     file_const_loaded: bool,
     pub(crate) any_deprecated_consts: bool,
@@ -631,6 +636,9 @@ impl<'p> Vm<'p> {
             any_private_consts: false,
             lazy_made: false,
             ext_loaded: false,
+            user_defs: Default::default(),
+            internal_load: 0,
+            track_defs: false,
             rng: Default::default(),
             file_const_loaded: false,
             any_deprecated_consts: false,
@@ -733,6 +741,7 @@ impl<'p> Vm<'p> {
             // After the prelude (unit 0), before the script.
             if i == 1 {
                 crate::builtins::file_stub(self);
+                self.track_defs = true;
                 r = self.run_requires();
                 if r.is_err() {
                     break;
@@ -1514,7 +1523,12 @@ impl<'p> Vm<'p> {
     }
 
     /// `module name` in `under`: the module, new or existing.
-    fn open_module(&mut self, under: ClassId, name: Sym) -> Result<ClassId> {
+    fn open_module(&mut self, under: ClassId, name: Sym, top: usize) -> Result<ClassId> {
+        // `module Math` reopens the Math of CRuby: load ours first.
+        // (Not inside an internal source: math.rb itself opens `module Math`.)
+        if under == ClassId::OBJECT && self.internal_load == 0 {
+            self.lazy_lib_const(name, top).transpose()?;
+        }
         match self.classes[under.0 as usize].constants.get(&name).map(|v| v.kind()) {
             Some(Kind::Class(c)) if self.classes[c.0 as usize].is_module => Ok(c),
             Some(_) => err(ClassId::TYPE_ERROR, format!("{} is not a module", name.name())),
@@ -1537,6 +1551,9 @@ impl<'p> Vm<'p> {
         };
         if under == ClassId::OBJECT {
             self.lazy_names(name);
+            if self.internal_load == 0 {
+                self.lazy_lib_const(name, top).transpose()?;
+            }
         }
         match self.classes[under.0 as usize].constants.get(&name).map(|v| v.kind()) {
             Some(Kind::Class(c)) if !self.classes[c.0 as usize].is_module => {
@@ -1674,6 +1691,16 @@ impl<'p> Vm<'p> {
     fn ext_defines(&self, mid: Sym) -> bool {
         let name = mid.name();
         include_str!("ext.rb").lines().any(|l| l.strip_prefix("  def ").is_some_and(|r| r.strip_prefix(name.as_str()).is_some_and(|t| t.is_empty() || t.starts_with(['(', ' ']))))
+    }
+
+    /// `respond_to?` / `method_defined?` of a name only ext.rb defines: loads it (a GC point), so the answer is true.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn load_ext_for(&mut self, mid: Sym, top: usize) -> Result<()> {
+        if !self.ext_loaded && self.ext_defines(mid) {
+            return self.load_ext(top);
+        }
+        Ok(())
     }
 
     #[cold]
@@ -1993,6 +2020,16 @@ impl<'p> Vm<'p> {
 
     /// Puts `m` in the method table of `c` (invalidating the inline caches).
     pub(crate) fn set_method(&mut self, c: ClassId, mid: Sym, m: Method, vis: Visibility) {
+        // A lazily loaded core source keeps what the program defined before it (a cold path: definitions only).
+        if self.track_defs {
+            if self.internal_load > 0 {
+                if self.user_defs.contains_key(&(c, mid)) {
+                    return;
+                }
+            } else {
+                self.user_defs.insert((c, mid), ());
+            }
+        }
         if self.added_syms.contains(&mid) {
             self.added_hook = true;
         }
@@ -4008,7 +4045,7 @@ impl<'p> Vm<'p> {
                     Some(u) => self.scope_class(reg!(u))?,
                     None => self.crefs[self.cur().cref as usize].0,
                 };
-                let c = if def.module { self.open_module(under, def.name)? } else { self.open_class(under, def.name, reg!(superclass), top)? };
+                let c = if def.module { self.open_module(under, def.name, top)? } else { self.open_class(under, def.name, reg!(superclass), top)? };
                 let cref = self.cref_in(c, self.cur().cref);
                 let since = self.frame_serial;
                 let v = self.call(Method::Func(def.body, NO_CLASS, def.name, cref), Value::class(c), &[], NO_BLOCK, top);
