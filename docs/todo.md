@@ -158,7 +158,7 @@
 - [ ] **fix-16 で見つけて直さなかったもの（2026-12-11）**:
   - `"a\nb".each_line(chomp: true).to_a`（`Enumerator` が kwargs を位置引数の Hash にして `String#each_line` に渡す、`ruby2_keywords` が no-op のため。`subclasses_struct_data_dup`・`enumerator_kw_inspect_1125`（inspect は CRuby が `foo(offset: x)`）の 2 件）。呼び出しの経路（kw の印）に触るので別の回で opus。
   - `a[*[1]], a[*[2]] = 1, 2` と `o[*xs] ||= v`（index の op-assign / masgn target の `SplatNode`、`masgn_order_1124l`・`kfail60_1210`・`cov_opas307_1201` ほか 4 件）。コンパイラ。
-  - `Module#const_missing` の既定が無い（`super` で NameError を出す書き方は NoMethodError）。`Module#const_get` は const_missing を呼ばない。`ObjectSpace`（weakref.rb で止まる 2 件）が無い。
+  - `ObjectSpace`（weakref.rb で止まる 2 件）が無い。`File::RDWR` などの `File::Constants` が無い（tempfile.rb で止まる 2 件。File は lazy なので定数の参照では fileext.rb が読まれない＝vm.rs の lazy_names 側）。Enumerator は keyword を平らな末尾 Hash で送り直す（kw フラグを持たない）ので、`each_line(chomp: true)` は strings.rs で末尾 Hash を keyword と読む回避をした。他の builtin（`each_slice` 以外の kw を取るもの）も同じ型の不具合になりうる（呼び出しの経路＝fix-17 は触らない）。（fix-17、2026-12-11: `Module#const_missing` の既定・`const_get` の const_missing・`$>` は済み）
   - `__ENCODING__`（`SourceEncodingNode`）3 件は `Encoding` が先。`/a{5,4}/` の SyntaxError 文面、`unexpected write target`（3 件）も未調査。
 
 - **方針（2026-11-26）**: builtin（Array・Hash・String のメソッド、prelude）は増やさない。
