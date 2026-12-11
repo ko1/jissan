@@ -225,13 +225,6 @@ class String
     b
   end
 
-  def unpack(fmt)
-    case fmt
-    when "U*" then each_char.map(&:ord)
-    when "C*" then bytes
-    else raise NotImplementedError, "String#unpack(#{fmt.inspect}) is not implemented"
-    end
-  end
   def index(pat, pos = 0)
     pos += size if pos < 0
     return nil if pos < 0 || pos > size

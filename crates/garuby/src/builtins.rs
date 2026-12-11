@@ -2076,35 +2076,6 @@ fn string_more(vm: &mut Vm) {
         let out: String = s.chars().filter(|c| !sets.iter().all(|(neg, set)| set.contains(c) != *neg)).collect();
         Ok(vm.new_string(out.into_bytes()))
     });
-    // Only one directive of the native (little endian) integers: C c S s L l Q q, N n V v.
-    vm.def(string, "unpack1", 1, |vm, a| {
-        let fmt = vm.str_arg(&a, 0)?;
-        let (size, signed, big) = match fmt.as_str() {
-            "C" => (1, false, false),
-            "c" => (1, true, false),
-            "S" | "v" => (2, false, false),
-            "s" => (2, true, false),
-            "n" => (2, false, true),
-            "L" | "V" => (4, false, false),
-            "l" => (4, true, false),
-            "N" => (4, false, true),
-            "Q" => (8, false, false),
-            "q" => (8, true, false),
-            _ => return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("String#unpack1({fmt:?}) is not implemented")),
-        };
-        let b = vm.string_bytes(vm.recv(&a)).unwrap();
-        if b.len() < size {
-            return Ok(Value::NIL);
-        }
-        let mut buf = [0u8; 8];
-        buf[..size].copy_from_slice(&b[..size]);
-        if big {
-            buf[..size].reverse();
-        }
-        let u = u64::from_le_bytes(buf);
-        let v = if signed { (u << (64 - 8 * size)) as i64 >> (64 - 8 * size) } else { u as i64 };
-        int_result(if size == 8 && !signed && v < 0 { None } else { Some(v) })
-    });
     let meta = vm.singleton_class(Value::class(string)).expect("String's singleton class");
     vm.def(meta, "try_convert", 1, |vm, a| {
         let x = vm.arg(&a, 0);
