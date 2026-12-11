@@ -1355,6 +1355,11 @@ impl<'p> Vm<'p> {
         if let Some(v) = self.lazy_file_const(c, name, top)? {
             return Ok(v);
         }
+        // CRuby has RbConfig at boot (rubygems loads it); here the first reference requires it.
+        if name.name() == "RbConfig" && !self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&name) {
+            crate::require::require(self, "rbconfig", None, top)?;
+            return self.classes[ClassId::OBJECT.0 as usize].constants.get(&name).copied().ok_or(e);
+        }
         if let Some(r) = self.lazy_lib_const(name, top) {
             return r.and_then(|()| self.classes[ClassId::OBJECT.0 as usize].constants.get(&name).copied().ok_or(e));
         }
