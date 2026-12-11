@@ -378,7 +378,8 @@ fn kernel(vm: &mut Vm) {
             return Ok(Value::TRUE);
         }
         // Not found or not visible: as CRuby's basic_obj_respond_to, ask respond_to_missing?.
-        let m = vm.find_method(vm.recv(&a), intern("respond_to_missing?"))?;
+        // A BasicObject subclass has none: false.
+        let Some(m) = vm.lookup(vm.class_of(vm.recv(&a)), intern("respond_to_missing?")) else { return Ok(Value::FALSE) };
         let r = vm.call(m, vm.recv(&a), &[Value::symbol(name), Value::bool(all)], NO_BLOCK, a.top())?;
         Ok(Value::bool(r.truthy()))
     });

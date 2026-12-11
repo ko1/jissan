@@ -1284,16 +1284,25 @@ impl<'p> Vm<'p> {
     /// class is not made at boot, docs/eval.md 8 E4), Time, Dir, Random.
     #[cold]
     #[inline(never)]
-    fn lazy_const(&mut self, name: Sym, e: Box<RubyError>) -> Result {
+    fn lazy_const(&mut self, c: ClassId, name: Sym, e: Box<RubyError>, top: usize) -> Result {
         if self.lazy_names(name) {
             return self.classes[ClassId::OBJECT.0 as usize].constants.get(&name).copied().ok_or(e);
         }
         if name.name() != "TOPLEVEL_BINDING" {
-            return Err(e);
+            return self.const_missing(c, name, e, top);
         }
         let v = crate::binding::toplevel(self);
         self.classes[ClassId::OBJECT.0 as usize].constants.insert(name, v);
         Ok(v)
+    }
+
+    /// As CRuby's rb_const_missing: a `const_missing` the program defined gets the name, else `e`.
+    #[cold]
+    fn const_missing(&mut self, c: ClassId, name: Sym, e: Box<RubyError>, top: usize) -> Result {
+        match self.lookup(self.class_of(Value::class(c)), intern("const_missing")) {
+            Some(m) => self.call(m, Value::class(c), &[Value::symbol(name)], NO_BLOCK, top),
+            None => Err(e),
+        }
     }
 
     /// `name` in the scope `cref`: the classes around, innermost first, then the ancestors of
@@ -3926,7 +3935,10 @@ impl<'p> Vm<'p> {
                         }
                         (d, v)
                     }
-                    Err(e) => (d, self.lazy_const(name, e)?),
+                    Err(e) => {
+                        let c = self.crefs[self.cur().cref as usize].0;
+                        (d, self.lazy_const(c, name, e, top)?)
+                    }
                 }
             }
             Op::SetMethodAlias(new, old) => {
@@ -3966,10 +3978,13 @@ impl<'p> Vm<'p> {
                 match self.const_from(c, name) {
                     Some(v) => (d, v),
                     None if c == ClassId::OBJECT => match err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}", name.name()), name, Value::class(c)) {
-                        Err(e) => (d, self.lazy_const(name, e)?),
+                        Err(e) => (d, self.lazy_const(c, name, e, top)?),
                         Ok(v) => (d, v),
                     },
-                    None => return err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}::{}", self.class_name(c), name.name()), name, Value::class(c)),
+                    None => match err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}::{}", self.class_name(c), name.name()), name, Value::class(c)) {
+                        Err(e) => (d, self.const_missing(c, name, e, top)?),
+                        Ok(v) => (d, v),
+                    },
                 }
             }
             Op::SetConstantIn(scope, name, v) => {
