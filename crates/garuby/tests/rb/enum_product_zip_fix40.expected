@@ -1,0 +1,24 @@
+Enumerator::Lazy
+Enumerator
+[2, 4]
+"uninitialized constant Enumerator::Nope"
+"AE"
+"AE"
+99
+[1, "missing:x"]
+[[1, 10], [2, 20]]
+nil
+[[1, 3], [2, 4]]
+#<Enumerator::Product: [[1, 2], [3, 4]]>
+Enumerator::Product
+4
+[[]]
+1
+3
+Infinity
+[4, 5]
+[[1, 2]]
+ArgumentError
+"unknown keyword: :foo"
+[[1, 3], [1, 4], [2, 3]]
+[[1, :a], [1, :b], [2, :a], [2, :b]]

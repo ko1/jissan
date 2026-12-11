@@ -419,31 +419,6 @@ module Enumerable
     self
   end
 
-  def zip(*others)
-    # An Enumerator is read with `next` of a new one (it may not end, as 1.step); nil after its end.
-    lists = others.map { |o| o.is_a?(Enumerator) ? o.to_enum(:each) : o.to_a }
-    a = []
-    i = 0
-    each do |x|
-      row = [x]
-      lists.each do |l|
-        if l.is_a?(Enumerator)
-          v = nil
-          begin
-            v = l.next
-          rescue StopIteration
-          end
-          row << v
-        else
-          row << l[i]
-        end
-      end
-      a << row
-      i += 1
-    end
-    a
-  end
-
   def group_by
     return __enum(:group_by, :size) unless block_given?
     h = {}
@@ -591,8 +566,8 @@ class Hash
     keys.map { |k| self[k] }
   end
 
-  def fetch_values(*keys)
-    keys.map { |k| fetch(k) }
+  def fetch_values(*keys, &b)
+    keys.map { |k| fetch(k, &b) }
   end
 
   def compact

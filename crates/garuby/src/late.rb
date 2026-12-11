@@ -1,5 +1,30 @@
 # Methods loaded at the first call of any of them (the stubs are in builtins.rs `late_stubs`).
 module Enumerable
+  def zip(*others)
+    # An Enumerator is read with `next` of a new one (it may not end, as 1.step); nil after its end.
+    lists = others.map { |o| o.is_a?(Enumerator) ? o.to_enum(:each) : o.respond_to?(:to_ary) ? o.to_ary : o.to_a }
+    a = []
+    i = 0
+    each do |x|
+      row = [x]
+      lists.each do |l|
+        if l.is_a?(Enumerator)
+          v = nil
+          begin
+            v = l.next
+          rescue StopIteration
+          end
+          row << v
+        else
+          row << l[i]
+        end
+      end
+      block_given? ? yield(row) : a << row
+      i += 1
+    end
+    block_given? ? nil : a
+  end
+
   def collect_concat(&b) = b ? flat_map(&b) : __enum(:collect_concat, :size)
 
   def cycle(n = nil)

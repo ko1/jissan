@@ -103,6 +103,7 @@ pub fn define_set(vm: &mut Vm) {
     vm.def(e, "lazy", 0, lazy_stub);
     vm.def(e, "collect_concat", -1, |vm, a| late_load(vm, a, "collect_concat"));
     vm.def(e, "cycle", -1, |vm, a| late_load(vm, a, "cycle"));
+    vm.def(e, "zip", -1, |vm, a| late_load(vm, a, "zip"));
     vm.def(e, "minmax", 0, crate::array::enum_minmax);
 }
 
@@ -122,6 +123,18 @@ pub fn define_yielder(vm: &mut Vm) {
     vm.def(meta, "new", -1, yielder_stub);
     vm.def(e, "__gen_init", -1, yielder_stub);
     vm.def(e, "with_object", -1, |vm, a| late_load(vm, a, "with_object"));
+    // `Enumerator::Lazy` named before the first `lazy`: load lazy.rb (which has no stub to remove: the const exists afterwards).
+    let esc = vm.singleton_class(Value::class(e)).expect("Enumerator has a singleton class");
+    vm.def_private(esc, "const_missing", 1, |vm, a| {
+        let name = vm.name_arg(&a, 0)?;
+        if name.name() != "Lazy" {
+            let m = format!("uninitialized constant Enumerator::{}", name.name());
+            return crate::vm::err_named(ClassId::NAME_ERROR, m, name, vm.recv(&a));
+        }
+        crate::require::load_source(vm, "<internal:lazy>", include_bytes!("lazy.rb"), a.top())?;
+        let recv = vm.recv(&a);
+        vm.send_kw(recv, intern("const_get"), &[Value::symbol(name)], a.blk, a.kw, a.top())
+    });
 }
 
 fn yielder_stub(vm: &mut Vm, a: Args) -> Result {
