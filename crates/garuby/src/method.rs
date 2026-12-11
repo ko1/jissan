@@ -110,6 +110,14 @@ pub fn define(vm: &mut Vm) {
     });
     for class in [ClassId::METHOD, ClassId::UNBOUND_METHOD] {
         vm.def(class, "name", 0, |vm, a| Ok(Value::symbol(data(vm, &a).mid)));
+        // The name the entry was defined under (an alias keeps it).
+        vm.def(class, "original_name", 0, |vm, a| {
+            let d = data(vm, &a);
+            Ok(Value::symbol(match d.entry {
+                Method::Func(_, _, n, _) | Method::Builtin(_, _, _, n) | Method::Proc(_, _, n) => n,
+                _ => d.mid,
+            }))
+        });
         // [file, line] of a `def`; nil for a builtin (as in CRuby).
         vm.def(class, "source_location", 0, |vm, a| {
             let Method::Func(id, ..) = data(vm, &a).entry else { return Ok(Value::NIL) };

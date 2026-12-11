@@ -1,4 +1,4 @@
-# A minimal Time: now, at, to_i / to_f / usec / nsec, + / - / <=>, the civil fields and strftime.  Loaded at the first Time.now / Time.at
+# A minimal Time: now, at, utc / gm, to_i / to_f / usec / nsec / subsec, + / - / <=>, the civil fields, floor / ceil / round and strftime.  Loaded at the first Time class method call
 # (Time.method_missing).  Always UTC (no time zone database); the zone is "UTC" and the offset +0000.
 class Time
   include Comparable
@@ -19,6 +19,50 @@ class Time
     t = allocate
     t.__set(sec, nsec % 1_000_000_000)
     t
+  end
+
+  MONTH_ABBR = %w[jan feb mar apr may jun jul aug sep oct nov dec].freeze
+
+  # Time.utc(year, month = 1, day = 1, hour = 0, min = 0, sec = 0, usec = 0) (month: Integer, "1".."12" or "jan"..; sec may be Float).
+  def self.utc(year, mon = nil, day = nil, hour = nil, min = nil, sec = nil, usec = nil)
+    cv = ->(v, d, lo, hi, msg = "argument out of range") {
+      next d if v.nil?
+      if v.is_a?(String)
+        v = Integer(v, 10) rescue raise(ArgumentError, "invalid value for Integer(): #{v.inspect}")
+      end
+      v = (v.respond_to?(:to_int) ? v.to_int : v.to_i) unless v.is_a?(Integer)
+      raise ArgumentError, msg unless v >= lo && v <= hi
+      v
+    }
+    year = Integer(year, 10) if year.is_a?(String)
+    year = year.to_int unless year.is_a?(Integer)
+    if mon.is_a?(String) && (i = MONTH_ABBR.index(mon.downcase))
+      mon = i + 1
+    else
+      mon = cv.(mon, 1, 1, 12, "mon out of range")
+    end
+    day = cv.(day, 1, 1, 31)
+    hour = cv.(hour, 0, 0, 24)
+    min = cv.(min, 0, 0, 59)
+    ns = 0
+    if sec.is_a?(Float) || sec.is_a?(Rational)
+      s = sec.floor
+      ns = ((sec - s) * 1_000_000_000).round
+      sec = s
+    end
+    sec = cv.(sec, 0, 0, 60)
+    ns += usec.is_a?(Integer) ? usec * 1000 : (usec * 1000).round if usec
+    y = mon <= 2 ? year - 1 : year
+    era = y / 400
+    yoe = y - era * 400
+    doy = (153 * (mon > 2 ? mon - 3 : mon + 9) + 2) / 5 + day - 1
+    doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    days = era * 146097 + doe - 719468
+    at(days * 86400 + hour * 3600 + min * 60 + sec, ns)
+  end
+
+  class << self
+    alias_method :gm, :utc
   end
 
   def __set(sec, nsec)
@@ -82,6 +126,40 @@ class Time
   def min = __civil[4]
   def sec = __civil[5]
   def wday = __civil[6]
+  def yday = __yday
+  def gmt_offset = 0
+  def gmtoff = 0
+  def gmt? = true
+  def sunday? = wday == 0
+  def monday? = wday == 1
+  def tuesday? = wday == 2
+  def wednesday? = wday == 3
+  def thursday? = wday == 4
+  def friday? = wday == 5
+  def saturday? = wday == 6
+  def subsec = @nsec == 0 ? 0 : Rational(@nsec, 1_000_000_000)
+  def to_a = [sec, min, hour, day, month, year, wday, __yday, false, "UTC"]
+
+  def __yday
+    cum = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+    y = year
+    leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+    cum[month - 1] + day + (leap && month > 2 ? 1 : 0)
+  end
+
+  def floor(nd = 0) = __round_to(nd) { |ns, u| ns / u * u }
+  def ceil(nd = 0) = __round_to(nd) { |ns, u| (ns + u - 1) / u * u }
+  def round(nd = 0) = __round_to(nd) { |ns, u| (ns + u / 2) / u * u }
+
+  def __round_to(nd)
+    raise ArgumentError, "negative ndigits given" if nd < 0
+    return self if nd >= 9
+    u = 10 ** (9 - nd)
+    Time.at(@sec, yield(@nsec, u))
+  end
+
+  def asctime = strftime("%a %b %e %H:%M:%S %Y")
+  def ctime = asctime
 
   # %Y %C %y %m %d %e %H %M %S %L %N %F %T %D %z %Z %s %% only (no flags, widths or names).
   def strftime(fmt)
@@ -101,6 +179,15 @@ class Time
              when "Y" then year.to_s
              when "C" then (year / 100).to_s.rjust(2, "0")
              when "y" then (year % 100).to_s.rjust(2, "0")
+             when "j" then __yday.to_s.rjust(3, "0")
+             when "a" then %w[Sun Mon Tue Wed Thu Fri Sat][wday]
+             when "A" then %w[Sunday Monday Tuesday Wednesday Thursday Friday Saturday][wday]
+             when "b", "h" then %w[Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec][month - 1]
+             when "B" then %w[January February March April May June July August September October November December][month - 1]
+             when "u" then (wday == 0 ? 7 : wday).to_s
+             when "w" then wday.to_s
+             when "I" then ((hour + 11) % 12 + 1).to_s.rjust(2, "0")
+             when "p" then hour < 12 ? "AM" : "PM"
              when "m" then month.to_s.rjust(2, "0")
              when "d" then day.to_s.rjust(2, "0")
              when "e" then day.to_s.rjust(2, " ")

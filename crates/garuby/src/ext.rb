@@ -44,6 +44,42 @@ class SystemExit < Exception
   def success? = @status == 0
 end
 
+class Exception
+  def detailed_message(highlight: false, **)
+    msg = message.to_s
+    cls = self.class.name || self.class.to_s
+    return "unhandled exception" if msg.empty?
+    first, rest = msg.split("\n", 2)
+    first ||= ""
+    if highlight
+      out = +"\e[1m#{first} (\e[1;4m#{cls}\e[m\e[1m)\e[m"
+      rest&.each_line("\n", chomp: true) { |l| out << "\n\e[1m#{l}\e[m" }
+      out
+    else
+      rest ? "#{first} (#{cls})\n#{rest}" : "#{first} (#{cls})"
+    end
+  end
+
+  def full_message(highlight: false, order: :top, **)
+    bt = backtrace
+    head = bt ? bt[0] : "#{caller(1, 1)&.first.to_s.sub(/:in .*/, '')}:in 'full_message'"
+    dm = detailed_message(highlight: highlight)
+    lines = bt ? bt[1..] : []
+    out = +""
+    if order == :bottom
+      out << "Traceback (most recent call last):\n"
+      lines.each_with_index.reverse_each { |l, i| out << "\t#{i + 1}: from #{l}\n" }
+      out << "#{head}: #{dm}\n"
+    else
+      out << "#{head}: #{dm}\n"
+      lines.each { |l| out << "\tfrom #{l}\n" }
+    end
+    c = cause
+    out << c.full_message(highlight: highlight, order: order) if c && c != self && order != :bottom
+    out
+  end
+end
+
 module Kernel
   # main.include (the top level's), as a private Kernel method: any other receiver is a NoMethodError.
   def include(*mods)
@@ -526,6 +562,36 @@ module Enumerable
   end
 
   def chunk_while(&b) = slice_when { |x, y| !b.call(x, y) }
+
+  def chunk(&b)
+    return to_enum(:chunk) unless b
+    src = self
+    Enumerator.new do |y|
+      key = nil
+      cur = nil
+      src.each do |*xs|
+        x = xs.size <= 1 ? xs[0] : xs
+        k = b.call(x)
+        if k.nil? || k == :_separator
+          y << [key, cur] if cur
+          cur = nil
+        elsif k == :_alone
+          y << [key, cur] if cur
+          cur = nil
+          y << [:_alone, [x]]
+        elsif k.is_a?(Symbol) && k.to_s.start_with?("_")
+          raise RuntimeError, "symbols beginning with an underscore are reserved"
+        elsif cur && key == k
+          cur << x
+        else
+          y << [key, cur] if cur
+          key = k
+          cur = [x]
+        end
+      end
+      y << [key, cur] if cur
+    end
+  end
 end
 
 class Array
