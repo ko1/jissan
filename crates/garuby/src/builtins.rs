@@ -28,6 +28,7 @@ pub fn define(vm: &mut Vm) {
     classes(vm);
     integer(vm);
     rational_stubs(vm);
+    crate::structs::define_late(vm);
     string(vm);
     exception(vm);
     integer_bits(vm);
@@ -2555,6 +2556,13 @@ pub(crate) fn time_stub(vm: &mut Vm) {
 /// The methods that make the first Rational: each loads rational.rb (which redefines them all) and calls itself again.
 fn rational_stubs(vm: &mut Vm) {
     vm.def_private(ClassId::KERNEL, "Rational", -1, |vm, a| rational_load(vm, &a, "Rational"));
+    // Kernel#Float: kfloat.rb redefines it.
+    vm.def(ClassId::KERNEL, "Float", -1, |vm, a| {
+        crate::require::load_source(vm, "<internal:kfloat>", include_bytes!("kfloat.rb"), a.top())?;
+        let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+        let recv = vm.recv(&a);
+        vm.send_kw(recv, intern("Float"), &args, a.blk, a.kw, a.top())
+    });
     // A `3r` literal (compile.rs); not `Rational`, which a program may redefine.
     vm.def_private(ClassId::KERNEL, "__rational", 2, |vm, a| rational_load(vm, &a, "__rational"));
     vm.def(ClassId::INTEGER, "to_r", 0, |vm, a| rational_load(vm, &a, "to_r"));
