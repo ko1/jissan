@@ -1610,6 +1610,15 @@ impl<'a> Compiler<'a> {
                 }
             },
             Kind::StringNode { unescaped } => Ok(self.string(cx, unescaped)),
+            // A method call on self, as CRuby: a user-defined Kernel#` is used.
+            Kind::XStringNode { unescaped } => {
+                let s = self.string(cx, unescaped);
+                Ok(self.send_fc(cx, cx.self_v, intern("`"), &[s], true))
+            }
+            Kind::InterpolatedXStringNode { parts } => {
+                let s = self.interpolation(cx, parts)?;
+                Ok(self.send_fc(cx, cx.self_v, intern("`"), &[s], true))
+            }
             Kind::RegularExpressionNode { unescaped } => {
                 let s = self.string(cx, unescaped);
                 Ok(self.regexp_new(cx, s, n.flags))
