@@ -1,0 +1,16 @@
+"unhandled exception"
+"a (RuntimeError)\nb"
+"\e[1ma (\e[1;4mRuntimeError\e[m\e[1m)\e[m\n\e[1mb\e[m"
+"\e[1ma (\e[1;4mRuntimeError\e[m\e[1m)\e[m"
+"RuntimeError (RuntimeError)"
+"F:8:in 'Object#a': custom\n\tfrom F:10:in '<main>'\n"
+"Traceback (most recent call last):\n\t1: from F:10:in '<main>'\nF:8:in 'Object#a': custom\n"
+"F:9:in 'Object#b': boo (RuntimeError)\nline2\n\tfrom F:11:in '<main>'\n"
+"F:9:in 'Object#b': \e[1mboo (\e[1;4mRuntimeError\e[m\e[1m)\e[m\n\e[1mline2\e[m\n\tfrom F:11:in '<main>'\n"
+[[true, [1]], [false, [2, 4]], [true, [5, 7]]]
+[[true, [1]], [false, [3, 4]]]
+[[true, [1]], [:_alone, [2]], [true, [3]]]
+[[:lo, [1]], [:lo, [1]]]
+[[true, [[:a, 1]]], [false, [[:b, 2]]]]
+Enumerator
+[RuntimeError, "symbols beginning with an underscore are reserved"]
