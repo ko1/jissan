@@ -435,7 +435,7 @@ const PROC_BINDING_ALL_LOCALS: bool = false;
 fn has_block(n: &Node) -> bool {
     match &n.kind {
         Kind::DefNode { .. } | Kind::ClassNode { .. } | Kind::ModuleNode { .. } | Kind::SingletonClassNode { .. } => false,
-        Kind::BlockNode { .. } | Kind::LambdaNode { .. } => true,
+        Kind::BlockNode { .. } | Kind::LambdaNode { .. } | Kind::PostExecutionNode { .. } => true,
         _ => n.children().into_iter().any(has_block),
     }
 }
@@ -1736,7 +1736,10 @@ impl<'a> Compiler<'a> {
                 if statements.as_deref().is_some_and(|s| end_bad_jump(s, false)) {
                     return self.unsupported(n, "break / next / redo directly in END { }");
                 }
-                let id = self.block_func(cx, &[], None, statements.as_deref(), self.pr.line_of(n.loc.start))?;
+                // Prism gives END no scope of its own (as the block of a `for`): its variables are those around.
+                let id = self.new_func();
+                let f = self.function(id, &cx.name, Scope::Block, cx.block_level + 1, cx.definee, &[], &[], statements.as_deref(), true)?;
+                self.put_func(id, f);
                 let flag = intern(&format!("$__end_{}", id.0));
                 let done = cx.ins(|d| Insn::GetGlobal(d, flag));
                 let (reg, join) = (cx.b.new_block(), cx.b.new_block());
@@ -3542,6 +3545,12 @@ fn captured(params: &[Param], body: Option<&Node>, zsuper: &[Cst]) -> Vec<Cst> {
             Kind::BlockNode { .. } | Kind::LambdaNode { .. } => {
                 for c in n.children() {
                     walk(c, level + 1, scopes + 1, zsuper, out);
+                }
+                return;
+            }
+            Kind::PostExecutionNode { statements } => {
+                if let Some(s) = statements {
+                    walk(s, level + 1, scopes, zsuper, out);
                 }
                 return;
             }

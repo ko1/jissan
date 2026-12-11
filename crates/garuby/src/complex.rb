@@ -13,20 +13,23 @@ class Complex < Numeric
     def __real?(x) = x.is_a?(Integer) || x.is_a?(Float) || x.is_a?(Rational)
 
     def __check(x)
-      raise TypeError, "not a real" unless __real?(x)
+      return x if __real?(x)
+      x = x.real if x.is_a?(Complex) && x.imaginary == 0
+      return x if __real?(x)
+      raise TypeError, "not a real" unless x.is_a?(Numeric) && x.real?
       x
     end
 
     def rect(r, i = 0)
-      __check(r)
-      __check(i)
+      r = __check(r)
+      i = __check(i)
       __new(r, i)
     end
     alias rectangular rect
 
     def polar(r, theta = 0)
-      __check(r)
-      __check(theta)
+      r = __check(r)
+      theta = __check(theta)
       __polar(r, theta)
     end
 
@@ -370,8 +373,8 @@ module Kernel
     if a.is_a?(Complex) || b.is_a?(Complex)
       return Complex.__conv(a) + Complex.__conv(b) * Complex::I
     end
-    Complex.__check(a)
-    Complex.__check(b)
+    a = Complex.__check(a)
+    b = Complex.__check(b)
     Complex.__new(a, b)
   rescue TypeError, ArgumentError
     raise if exception

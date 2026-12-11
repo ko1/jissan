@@ -116,6 +116,11 @@ class Float
   def nonzero? = self == 0 ? nil : self
 end
 
+class Numeric
+  def nonzero? = zero? ? nil : self
+  def to_int = to_i
+end
+
 module Process
   class Status
     SIGNALS = {1 => "HUP", 2 => "INT", 3 => "QUIT", 4 => "ILL", 6 => "ABRT", 8 => "FPE", 9 => "KILL", 11 => "SEGV", 13 => "PIPE", 14 => "ALRM", 15 => "TERM", 10 => "USR1", 12 => "USR2"}
