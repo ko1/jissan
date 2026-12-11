@@ -229,6 +229,18 @@ module Enumerable
     true
   end
 
+  def one?(*args)
+    n = 0
+    if args.size == 1
+      each { |x| n += 1 if args[0] === x; return false if n > 1 }
+    elsif block_given?
+      each { |x| n += 1 if yield(x); return false if n > 1 }
+    else
+      each { |x| n += 1 if x; return false if n > 1 }
+    end
+    n == 1
+  end
+
   def include?(v)
     each { |x| return true if x == v }
     false
@@ -823,4 +835,91 @@ class Method
     m = self
     lambda { |*a, **kw, &b| m.call(*a, **kw, &b) }
   end
+end
+
+class Proc
+  def >>(g)
+    raise TypeError, "callable object is expected" unless g.respond_to?(:call)
+    f = self
+    if lambda?
+      lambda { |*a, **kw, &b| g.call(f.call(*a, **kw, &b)) }
+    else
+      proc { |*a, **kw, &b| g.call(f.call(*a, **kw, &b)) }
+    end
+  end
+
+  def <<(g)
+    raise TypeError, "callable object is expected" unless g.respond_to?(:call)
+    f = self
+    if g.respond_to?(:lambda?) ? g.lambda? : true
+      lambda { |*a, **kw, &b| f.call(g.call(*a, **kw, &b)) }
+    else
+      proc { |*a, **kw, &b| f.call(g.call(*a, **kw, &b)) }
+    end
+  end
+
+  def curry(n = nil)
+    arity = self.arity
+    if lambda?
+      req = arity < 0 ? -arity - 1 : arity
+      if n
+        raise ArgumentError, "wrong number of arguments (given #{n}, expected #{req})" if arity >= 0 ? n != arity : n < req
+      end
+    else
+      req = arity < 0 ? -arity - 1 : arity
+    end
+    n ||= req
+    __curry(n, [])
+  end
+
+  def __curry(n, acc)
+    f = self
+    lam = lambda?
+    body = proc { |*a|
+      all = acc + a
+      all.size >= n ? f.call(*all) : f.__curry(n, all)
+    }
+    lam ? lambda(&body) : body
+  end
+end
+
+class Method
+  def >>(g)
+    to_proc >> g
+  end
+
+  def <<(g)
+    to_proc << g
+  end
+
+  def curry(n = nil)
+    to_proc.curry(n)
+  end
+end
+
+class Module
+  def ruby2_keywords(*) = nil
+end
+
+class Hash
+  def to_proc
+    h = self
+    lambda { |k| h[k] }
+  end
+end
+
+class Hash
+  # Enumerable#grep goes through Hash#select, which yields (k, v) separately.
+  def grep(pat, &b) = to_a.grep(pat, &b)
+
+  def grep_v(pat, &b) = to_a.grep_v(pat, &b)
+end
+
+# The compiler's `/(?<x>..)/ =~ s` assigns x with these.
+class NilClass
+  def __match_capture(_) = nil
+end
+
+class MatchData
+  def __match_capture(name) = self[name]
 end
