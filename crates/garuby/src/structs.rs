@@ -101,6 +101,7 @@ pub fn define_set(vm: &mut Vm) {
     let e = vm.new_class(ClassId::OBJECT, intern("Enumerable"), None, true);
     vm.def(e, "to_set", -1, |vm, a| set_stub(vm, a, "to_set"));
     vm.def(e, "lazy", 0, lazy_stub);
+    vm.def(e, "collect_concat", -1, |vm, a| late_load(vm, a, "collect_concat"));
     vm.def(e, "minmax", 0, crate::array::enum_minmax);
 }
 
@@ -119,6 +120,7 @@ pub fn define_yielder(vm: &mut Vm) {
     let meta = vm.classes[y.0 as usize].meta.unwrap();
     vm.def(meta, "new", -1, yielder_stub);
     vm.def(e, "__gen_init", -1, yielder_stub);
+    vm.def(e, "with_object", -1, |vm, a| late_load(vm, a, "with_object"));
 }
 
 fn yielder_stub(vm: &mut Vm, a: Args) -> Result {
@@ -128,6 +130,22 @@ fn yielder_stub(vm: &mut Vm, a: Args) -> Result {
     let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
     // The stub was called as `new` on Yielder or as `__gen_init` on an Enumerator.
     let name = if matches!(recv.kind(), Kind::Class(_)) { "new" } else { "__gen_init" };
+    vm.send_kw(recv, intern(name), &args, a.blk, a.kw, a.top())
+}
+
+/// Methods of later additions (late.rb): the first call of any loads the file, which redefines them all, and calls again.
+pub fn define_late(vm: &mut Vm) {
+    vm.def(ClassId::ARRAY, "values_at", -1, |vm, a| late_load(vm, a, "values_at"));
+    vm.def(ClassId::KERNEL, "at_exit", -1, |vm, a| late_load(vm, a, "at_exit"));
+}
+
+#[cold]
+#[inline(never)]
+fn late_load(vm: &mut Vm, a: Args, name: &str) -> Result {
+    crate::require::load_source(vm, "<internal:late>", include_bytes!("late.rb"), a.top())?;
+    // Read after the load (a GC point): the receiver and block stay rooted in the args.
+    let recv = vm.recv(&a);
+    let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
     vm.send_kw(recv, intern(name), &args, a.blk, a.kw, a.top())
 }
 

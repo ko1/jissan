@@ -565,6 +565,7 @@ pub struct Vm<'p> {
     pub(crate) any_private_consts: bool,
     /// Time, Dir and Random are made (at the first reference, `lazy_names`).
     lazy_made: bool,
+    file_const_loaded: bool,
     pub(crate) any_deprecated_consts: bool,
     /// A `get_constant` cache was filled with a heap object since the last collection.
     const_cache_objects: bool,
@@ -627,6 +628,7 @@ impl<'p> Vm<'p> {
             out,
             any_private_consts: false,
             lazy_made: false,
+            file_const_loaded: false,
             any_deprecated_consts: false,
             const_cache_objects: false,
         };
@@ -1290,6 +1292,22 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// File::Constants (fileconst.rb) is loaded at the first reference to it or one of its names, in a File / IO scope.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn lazy_file_const(&mut self, c: ClassId, name: Sym, top: usize) -> Result<Option<Value>> {
+        if self.file_const_loaded || !FILE_CONSTS.contains(&name.name().as_str()) {
+            return Ok(None);
+        }
+        let n = self.class_name(c);
+        if n != "File" && n != "IO" {
+            return Ok(None);
+        }
+        self.file_const_loaded = true;
+        crate::require::load_source(self, "<internal:fileconst>", include_bytes!("fileconst.rb"), top)?;
+        Ok(self.const_from(c, name))
+    }
+
     /// A constant made at its first reference, else the error `e`: `TOPLEVEL_BINDING` (the Binding
     /// class is not made at boot, docs/eval.md 8 E4), Time, Dir, Random.
     #[cold]
@@ -1301,6 +1319,9 @@ impl<'p> Vm<'p> {
         if name.name() == "ObjectSpace" && !self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&name) {
             crate::require::load_source(self, "<internal:objspace>", include_bytes!("objspace.rb"), top)?;
             return self.classes[ClassId::OBJECT.0 as usize].constants.get(&name).copied().ok_or(e);
+        }
+        if let Some(v) = self.lazy_file_const(c, name, top)? {
+            return Ok(v);
         }
         if name.name() != "TOPLEVEL_BINDING" {
             return self.const_missing(c, name, e, top);
@@ -3995,6 +4016,7 @@ impl<'p> Vm<'p> {
                         Err(e) => (d, self.lazy_const(c, name, e, top)?),
                         Ok(v) => (d, v),
                     },
+                    None if self.lazy_file_const(c, name, top)?.is_some() => (d, self.const_from(c, name).unwrap()),
                     None => match err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}::{}", self.class_name(c), name.name()), name, Value::class(c)) {
                         Err(e) => (d, self.const_missing(c, name, e, top)?),
                         Ok(v) => (d, v),
@@ -4420,3 +4442,6 @@ mod tests {
         assert_eq!(std::mem::size_of::<Frame>(), 48);
     }
 }
+
+/// The names fileconst.rb defines (and `Constants` itself).
+const FILE_CONSTS: &[&str] = &["Constants", "RDONLY", "WRONLY", "RDWR", "APPEND", "CREAT", "EXCL", "NONBLOCK", "TRUNC", "NOCTTY", "BINARY", "SHARE_DELETE", "SYNC", "DSYNC", "NOFOLLOW", "DIRECTORY", "TMPFILE", "NOATIME", "LOCK_SH", "LOCK_EX", "LOCK_NB", "LOCK_UN", "NULL", "FNM_SYSCASE", "FNM_NOESCAPE", "FNM_PATHNAME", "FNM_DOTMATCH", "FNM_CASEFOLD", "FNM_EXTGLOB", "FNM_SHORTNAME"];
