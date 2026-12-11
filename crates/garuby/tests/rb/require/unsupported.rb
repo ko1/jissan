@@ -1,2 +1,2 @@
 # Not read by ../require.rb: tests/run.rs `unsupported_in_a_required_file`.
-p 1i
+p __ENCODING__
