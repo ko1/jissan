@@ -487,6 +487,11 @@ impl Spec {
     }
 }
 
+/// `digits` left-padded with zeros to `p` (format!'s `{:0>p$}` panics past u16).
+fn zero_pad(digits: &str, p: usize) -> String {
+    format!("{}{digits}", "0".repeat(p.saturating_sub(digits.len())))
+}
+
 /// Kernel#format for the conversions `d i u f e E s p x X o b c %` with the flags `- 0 + space`,
 /// a width and a precision (numbers or `*`).
 fn sprintf(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result<Vec<u8>> {
@@ -561,7 +566,7 @@ fn sprintf(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result<Vec<u8>> 
                 let n = int_operand(vm, take(vm)?)?;
                 let mut digits = n.unsigned_abs().to_string();
                 if let Some(p) = spec.prec {
-                    digits = format!("{digits:0>p$}");
+                    digits = zero_pad(&digits, p);
                 }
                 out.extend_from_slice(spec.pad_num(n < 0, &digits, spec.prec.is_none()).as_bytes());
             }
@@ -577,7 +582,7 @@ fn sprintf(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result<Vec<u8>> 
                     digits = digits.to_ascii_uppercase();
                 }
                 if let Some(p) = spec.prec {
-                    digits = format!("{digits:0>p$}");
+                    digits = zero_pad(&digits, p);
                 }
                 let neg = n < 0 && (spec.plus || spec.space);
                 out.extend_from_slice(spec.pad_num(neg, &digits, spec.prec.is_none() && n >= 0).as_bytes());
@@ -593,12 +598,13 @@ fn sprintf(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result<Vec<u8>> 
                 } else if d.is_infinite() {
                     "Inf".to_string()
                 } else if conv == b'f' {
-                    format!("{:.*}", p, d.abs())
+                    // format!() panics for a precision past u16; the digits past 1100 are zeros.
+                    format!("{:.*}{}", p.min(1100), d.abs(), "0".repeat(p.saturating_sub(1100)))
                 } else {
-                    let s = format!("{:.*e}", p, d.abs());
+                    let s = format!("{:.*e}", p.min(1100), d.abs());
                     let (m, e) = s.split_once('e').unwrap();
                     let e: i32 = e.parse().unwrap();
-                    let s = format!("{m}e{}{:02}", if e < 0 { '-' } else { '+' }, e.abs());
+                    let s = format!("{m}{}e{}{:02}", "0".repeat(p.saturating_sub(1100)), if e < 0 { '-' } else { '+' }, e.abs());
                     if conv == b'E' { s.to_ascii_uppercase() } else { s }
                 };
                 let neg = d.is_sign_negative() && !d.is_nan();
