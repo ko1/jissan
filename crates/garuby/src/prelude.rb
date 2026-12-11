@@ -929,3 +929,12 @@ class Hash
 
   def grep_v(pat, &b) = to_a.grep_v(pat, &b)
 end
+
+# The compiler's `/(?<x>..)/ =~ s` assigns x with these.
+class NilClass
+  def __match_capture(_) = nil
+end
+
+class MatchData
+  def __match_capture(name) = self[name]
+end

@@ -1383,6 +1383,18 @@ impl<'a> Compiler<'a> {
                 if n.flags & pa::CALL_NODE_FLAGS_SAFE_NAVIGATION != 0 { self.safe_navigation(cx, r, rest) } else { rest(self, cx) }
             }
             Kind::ImplicitNode { value } => self.expr(cx, value),
+            // `/(?<x>..)/ =~ s`: x = $~ ? $~[:x] : nil (`__match_capture` is nil's / MatchData's, prelude.rb).
+            Kind::MatchWriteNode { call, targets } => {
+                let r = self.expr(cx, call)?;
+                for t in targets {
+                    let Kind::LocalVariableTargetNode { name, .. } = &t.kind else { return self.unsupported(t, pa::kind_name(&t.kind)) };
+                    let m = cx.ins(|d| Insn::GetGlobal(d, intern("$~")));
+                    let key = cx.lit(V::symbol(intern(self.name(*name))));
+                    let v = self.send(cx, m, intern("__match_capture"), &[key], false, false, BlockArg::None);
+                    self.assign_target(cx, t, v)?;
+                }
+                Ok(r)
+            }
             Kind::DefinedNode { value } => self.defined(cx, value),
             Kind::AliasMethodNode { new_name, old_name } => {
                 let name = |s: &Node| match &s.kind {
