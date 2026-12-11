@@ -14,3 +14,12 @@ nil
 [RangeError, "too big to product"]
 [1, 2]
 0
+[1]
+"#<Enumerator: [1, 2]:cycle>"
+"#<Enumerator: [1, 2]:cycle(2)>"
+6
+Infinity
+0
+Enumerator
+[TypeError, "no implicit conversion of String into Integer"]
+[[1, 2], [3, 4, 5]]

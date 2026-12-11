@@ -3,15 +3,34 @@ module Enumerable
   def collect_concat(&b) = b ? flat_map(&b) : __enum(:collect_concat, :size)
 
   def cycle(n = nil)
-    return __enum(:cycle, nil, n) unless block_given?
-    a = to_a
-    if n.nil?
-      return nil if a.empty?
-      while true
-        a.each { |x| yield x }
-      end
+    unless block_given?
+      sz = respond_to?(:size) && (n.nil? || n.is_a?(Integer)) ? size : nil
+      sz = n.nil? ? (sz == 0 ? 0 : Float::INFINITY) : (n <= 0 ? 0 : sz * n) if sz
+      return __enum(:cycle, sz, *(n.nil? ? [] : [n]))
     end
-    n.times { a.each { |x| yield x } }
+    unless n.nil? || n.is_a?(Integer)
+      raise TypeError, "no implicit conversion of #{n.class} into Integer" unless n.respond_to?(:to_int)
+      n = n.to_int
+    end
+    a = is_a?(Array) ? self : to_a
+    if n.nil?
+      while !a.empty?
+        i = 0
+        while i < a.size
+          yield a[i]
+          i += 1
+        end
+      end
+      return nil
+    end
+    while n > 0
+      i = 0
+      while i < a.size
+        yield a[i]
+        i += 1
+      end
+      n -= 1
+    end
     nil
   end
 
@@ -31,7 +50,10 @@ class Array
       __product(lists, 0, []) { |c| yield c }
       return self
     end
-    raise RangeError, "too big to product" if lists.inject(1.0) { |a, l| a * l.size } > 4611686018427387903
+    total = lists.inject(1.0) { |a, l| a * l.size }
+    raise RangeError, "too big to product" if total > 4611686018427387903
+    # CRuby fails the allocation of the result (8 bytes an element) here; NoMemoryError is not defined otherwise.
+    raise(Object.const_defined?(:NoMemoryError) ? NoMemoryError : (Object.const_set(:NoMemoryError, Class.new(Exception))), "failed to allocate memory") if total > 268435456
     r = []
     __product(lists, 0, []) { |c| r << c }
     r

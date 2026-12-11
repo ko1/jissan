@@ -384,7 +384,9 @@ end
 module Enumerable
   def slice_when(&b)
     src = self
-    Enumerator.new do |y|
+    # Lazy#slice_when / chunk_while stay lazy (an infinite source would never end otherwise).
+    lazy = Enumerator.const_defined?(:Lazy) && is_a?(Enumerator::Lazy)
+    r = Enumerator.new do |y|
       cur = nil
       prev = nil
       src.each do |x|
@@ -400,6 +402,7 @@ module Enumerable
       end
       y << cur if cur
     end
+    lazy ? r.lazy : r
   end
 
   def chunk_while(&b) = slice_when { |x, y| !b.call(x, y) }

@@ -19,3 +19,10 @@ p((a.product(a, a, a, a, a, a, a, a, a, a) rescue [$!.class, $!.message]))
 n = 0
 p [1, 2].product([], [3]) { n += 1 }
 p n
+x = [1, 2, 3]; r = []
+x.cycle { |v| r << v; x.clear }
+p r
+p [1, 2].cycle.inspect, [1, 2].cycle(2).inspect, [1, 2].cycle(3).size, [1, 2].cycle.size, [].cycle.size
+p [1, 2].cycle("x").class
+p(([1, 2].cycle("x") { } rescue [$!.class, $!.message]))
+p (1..Float::INFINITY).lazy.slice_when { _2 % 3 == 0 }.first(2)
