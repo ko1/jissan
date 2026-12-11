@@ -378,7 +378,8 @@ fn kernel(vm: &mut Vm) {
             return Ok(Value::TRUE);
         }
         // Not found or not visible: as CRuby's basic_obj_respond_to, ask respond_to_missing?.
-        let m = vm.find_method(vm.recv(&a), intern("respond_to_missing?"))?;
+        // A BasicObject subclass has none: false.
+        let Some(m) = vm.lookup(vm.class_of(vm.recv(&a)), intern("respond_to_missing?")) else { return Ok(Value::FALSE) };
         let r = vm.call(m, vm.recv(&a), &[Value::symbol(name), Value::bool(all)], NO_BLOCK, a.top())?;
         Ok(Value::bool(r.truthy()))
     });
@@ -930,16 +931,19 @@ fn attr(vm: &mut Vm, a: &Args, reader: bool, writer: bool) -> Result {
         DefaultVisibility::Of(v) => v,
         DefaultVisibility::ModuleFunction => Visibility::Private,
     };
+    let at = vm.frame_places(false).first().map_or((0, 0), |p| p.at);
     for i in 0..a.argc {
         let name = vm.name_arg(a, i)?.name();
         let ivar = intern(&format!("@{name}"));
         if reader {
             let mid = intern(&name);
+            vm.attr_locs.insert((c, mid), at);
             vm.set_method(c, mid, Method::AttrReader(ivar), vis);
             vm.method_added(c, mid, a.top())?;
         }
         if writer {
             let mid = intern(&format!("{name}="));
+            vm.attr_locs.insert((c, mid), at);
             vm.set_method(c, mid, Method::AttrWriter(ivar), vis);
             vm.method_added(c, mid, a.top())?;
         }

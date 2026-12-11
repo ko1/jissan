@@ -155,6 +155,12 @@
     `ConditionVariable`（timeout.rb、pp.rb の `Thread.current`）、`Encoding` / `String#encoding`（cgi/escape）、
     `Proc#inspect` が `#<Proc:0x... file:line (lambda)>` でない、`attr_*` の `Method#source_location`（行を持っていない）。
 
+- [ ] **fix-16 で見つけて直さなかったもの（2026-12-11）**:
+  - `"a\nb".each_line(chomp: true).to_a`（`Enumerator` が kwargs を位置引数の Hash にして `String#each_line` に渡す、`ruby2_keywords` が no-op のため。`subclasses_struct_data_dup`・`enumerator_kw_inspect_1125`（inspect は CRuby が `foo(offset: x)`）の 2 件）。呼び出しの経路（kw の印）に触るので別の回で opus。
+  - `a[*[1]], a[*[2]] = 1, 2` と `o[*xs] ||= v`（index の op-assign / masgn target の `SplatNode`、`masgn_order_1124l`・`kfail60_1210`・`cov_opas307_1201` ほか 4 件）。コンパイラ。
+  - `Module#const_missing` の既定が無い（`super` で NameError を出す書き方は NoMethodError）。`Module#const_get` は const_missing を呼ばない。`ObjectSpace`（weakref.rb で止まる 2 件）が無い。
+  - `__ENCODING__`（`SourceEncodingNode`）3 件は `Encoding` が先。`/a{5,4}/` の SyntaxError 文面、`unexpected write target`（3 件）も未調査。
+
 - **方針（2026-11-26）**: builtin（Array・Hash・String のメソッド、prelude）は増やさない。
   runtime を ASTrust と共有するかは、ASTrust の moving GC ができてから決めるので、それまでは
   テストに要る最小限だけにする。進めるのは言語の中核（コンパイラ・VM）。優先順は
