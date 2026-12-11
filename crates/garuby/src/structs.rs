@@ -102,6 +102,7 @@ pub fn define_set(vm: &mut Vm) {
     vm.def(e, "to_set", -1, |vm, a| set_stub(vm, a, "to_set"));
     vm.def(e, "lazy", 0, lazy_stub);
     vm.def(e, "collect_concat", -1, |vm, a| late_load(vm, a, "collect_concat"));
+    vm.def(e, "cycle", -1, |vm, a| late_load(vm, a, "cycle"));
     vm.def(e, "minmax", 0, crate::array::enum_minmax);
 }
 
@@ -136,6 +137,7 @@ fn yielder_stub(vm: &mut Vm, a: Args) -> Result {
 /// Methods of later additions (late.rb): the first call of any loads the file, which redefines them all, and calls again.
 pub fn define_late(vm: &mut Vm) {
     vm.def(ClassId::ARRAY, "values_at", -1, |vm, a| late_load(vm, a, "values_at"));
+    vm.def(ClassId::ARRAY, "product", -1, |vm, a| late_load(vm, a, "product"));
     vm.def(ClassId::KERNEL, "at_exit", -1, |vm, a| late_load(vm, a, "at_exit"));
     vm.def(ClassId::INTEGER, "nonzero?", 0, |vm, a| late_load(vm, a, "nonzero?"));
     vm.def(ClassId::FLOAT, "nonzero?", 0, |vm, a| late_load(vm, a, "nonzero?"));

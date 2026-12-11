@@ -2,9 +2,43 @@
 module Enumerable
   def collect_concat(&b) = b ? flat_map(&b) : __enum(:collect_concat, :size)
 
+  def cycle(n = nil)
+    return __enum(:cycle, nil, n) unless block_given?
+    a = to_a
+    if n.nil?
+      return nil if a.empty?
+      while true
+        a.each { |x| yield x }
+      end
+    end
+    n.times { a.each { |x| yield x } }
+    nil
+  end
+
 end
 
 class Array
+  def product(*others)
+    lists = [self] + others.map { |o| o.is_a?(Array) ? o : o.to_ary }
+    if block_given?
+      __product(lists, 0, []) { |c| yield c }
+      return self
+    end
+    r = []
+    __product(lists, 0, []) { |c| r << c }
+    r
+  end
+
+  def __product(lists, i, cur, &b)
+    return b.call(cur.dup) if i == lists.size
+    lists[i].each do |x|
+      cur.push(x)
+      __product(lists, i + 1, cur, &b)
+      cur.pop
+    end
+  end
+  private :__product
+
   def values_at(*idx)
     n = size
     idx.flat_map do |i|
