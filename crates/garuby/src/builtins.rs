@@ -2580,6 +2580,21 @@ pub(crate) fn time_stub(vm: &mut Vm) {
                 Err(e) => Ok(Value::fixnum(e.raw_os_error().unwrap_or(0) as i64).unwrap()),
             }
         });
+        vm.def_private(ClassId::KERNEL, "__dir_chdir", 1, |vm, a| {
+            use std::os::unix::ffi::OsStrExt;
+            let path = vm.bytes_arg(&a, 0)?;
+            match std::env::set_current_dir(std::ffi::OsStr::from_bytes(&path)) {
+                Ok(()) => Ok(Value::NIL),
+                Err(e) => Ok(Value::fixnum(e.raw_os_error().unwrap_or(0) as i64).unwrap()),
+            }
+        });
+        vm.def_private(ClassId::KERNEL, "__dir_pwd", 0, |vm, _a| {
+            use std::os::unix::ffi::OsStrExt;
+            match std::env::current_dir() {
+                Ok(p) => Ok(vm.new_string(p.as_os_str().as_bytes().to_vec())),
+                Err(e) => Ok(Value::fixnum(e.raw_os_error().unwrap_or(0) as i64).unwrap()),
+            }
+        });
         lazy_load(vm, &a, "Dir", "<internal:dirext>", include_bytes!("dirext.rb"))
     });
     let time = vm.new_class(ClassId::OBJECT, intern("Time"), Some(ClassId::OBJECT), false);

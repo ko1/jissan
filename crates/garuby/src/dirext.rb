@@ -15,6 +15,28 @@ class Dir
     r
   end
 
+  def self.pwd
+    r = __dir_pwd
+    raise (Errno.__class_of(r) || SystemCallError).new("getcwd") if r.is_a?(Integer)
+    r
+  end
+
+  def self.getwd = pwd
+
+  # With a block: chdir, yield the path, chdir back (the value is the block's).
+  def self.chdir(path = ENV["HOME"])
+    path = File.path(path)
+    old = block_given? ? pwd : nil
+    r = __dir_chdir(path)
+    raise (Errno.__class_of(r) || SystemCallError).new(path, "chdir_path") if r
+    return 0 unless block_given?
+    begin
+      yield path
+    ensure
+      __dir_chdir(old)
+    end
+  end
+
   def self.rmdir(path)
     path = File.path(path)
     r = __dir_rmdir(path)

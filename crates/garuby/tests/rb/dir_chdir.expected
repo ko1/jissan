@@ -1,0 +1,9 @@
+#<Errno::ENOENT: No such file or directory @ chdir_path - /nonexist>
+["/tmp", "/tmp"]
+true
+"/usr"
+"/tmp"
+5
+true
+0
+"/tmp"

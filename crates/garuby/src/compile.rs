@@ -1380,11 +1380,10 @@ impl<'a> Compiler<'a> {
                     self.send_fc(cx, recv, mid, &[v], fc);
                 }
             }
-            Kind::IndexTargetNode { block: None, .. } => {
-                let (recv, mut args) = self.target_operands(cx, t)?;
-                args.push(v);
+            Kind::IndexTargetNode { block: None, arguments, .. } => {
+                let (recv, args) = self.target_operands(cx, t)?;
                 let fc = t.flags & pa::CALL_NODE_FLAGS_IGNORE_VISIBILITY != 0;
-                self.aset(cx, recv, &args, fc);
+                self.aset_i(cx, recv, &args, has_splat(arguments.as_deref()), v, fc);
             }
             Kind::ConstantTargetNode { name } => cx.push(Insn::SetConstant(intern(self.name(*name)), v)),
             Kind::ConstantPathTargetNode { name: Some(name), .. } => {
@@ -1406,7 +1405,7 @@ impl<'a> Compiler<'a> {
             Kind::CallTargetNode { receiver, .. } => Ok((self.expr(cx, receiver)?, Vec::new())),
             Kind::IndexTargetNode { receiver, arguments, .. } => {
                 let recv = self.expr(cx, receiver)?;
-                Ok((recv, self.args(cx, arguments.as_deref())?))
+                Ok((recv, self.index_args(cx, arguments.as_deref())?))
             }
             Kind::ConstantPathTargetNode { parent, .. } => Ok((self.constant_scope(cx, parent.as_deref())?, Vec::new())),
             k => self.unsupported(t, pa::kind_name(k)),
@@ -1446,6 +1445,33 @@ impl<'a> Compiler<'a> {
             }
         }
         Ok(args)
+    }
+
+    /// The operands of `r[args]` as a write target: the values, or (`*x` among them) one Array.
+    fn index_args(&mut self, cx: &mut Cx<'a>, a: Option<&'a Node>) -> Result<Vec<Value>> {
+        match a {
+            Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) if has_splat(a) => Ok(vec![self.array_of(cx, arguments)?]),
+            _ => self.args(cx, a),
+        }
+    }
+
+    /// `r[args]` (`splat`: `args` is one Array).
+    fn aref_i(&mut self, cx: &mut Cx, r: Value, args: &[Value], splat: bool, fc: bool) -> Value {
+        if splat { self.send_full(cx, r, BinaryOp::Aref.sym(), args, false, false, BlockArg::None, true, false, fc) } else { self.aref(cx, r, args, fc) }
+    }
+
+    /// `r[args] = v`.
+    fn aset_i(&mut self, cx: &mut Cx, r: Value, args: &[Value], splat: bool, v: Value, fc: bool) {
+        if splat {
+            let list = cx.b.list(&[v]);
+            let last = cx.ins(|d| Insn::NewArray(d, list));
+            let all = cx.ins(|d| Insn::ConcatArray(d, args[0], last));
+            self.send_full(cx, r, intern("[]="), &[all], false, false, BlockArg::None, true, false, fc);
+        } else {
+            let mut w = args.to_vec();
+            w.push(v);
+            self.aset(cx, r, &w, fc);
+        }
     }
 
     /// The value of `return x` / `break x` / `next x` (nil for none).
@@ -1646,25 +1672,23 @@ impl<'a> Compiler<'a> {
             Kind::IndexOperatorWriteNode { receiver, arguments, block: None, binary_operator, value } => {
                 let fc = fcall(n, receiver.as_deref());
                 let r = self.opt_receiver(cx, receiver.as_deref())?;
-                let args = self.args(cx, arguments.as_deref())?;
-                let cur = self.aref(cx, r, &args, fc);
+                let sp = has_splat(arguments.as_deref());
+                let args = self.index_args(cx, arguments.as_deref())?;
+                let cur = self.aref_i(cx, r, &args, sp, fc);
                 let rhs = self.expr(cx, value)?;
                 let v = self.send(cx, cur, intern(self.name(*binary_operator)), &[rhs], true, false, BlockArg::None);
-                let mut wargs = args;
-                wargs.push(v);
-                self.aset(cx, r, &wargs, fc);
+                self.aset_i(cx, r, &args, sp, v, fc);
                 Ok(v)
             }
             Kind::IndexOrWriteNode { receiver, arguments, block: None, value } | Kind::IndexAndWriteNode { receiver, arguments, block: None, value } => {
                 let and = matches!(n.kind, Kind::IndexAndWriteNode { .. });
                 let fc = fcall(n, receiver.as_deref());
                 let r = self.opt_receiver(cx, receiver.as_deref())?;
-                let args = self.args(cx, arguments.as_deref())?;
-                let cur = self.aref(cx, r, &args, fc);
+                let sp = has_splat(arguments.as_deref());
+                let args = self.index_args(cx, arguments.as_deref())?;
+                let cur = self.aref_i(cx, r, &args, sp, fc);
                 self.logical_write(cx, cur, value, and, |this, cx, v| {
-                    let mut wargs = args.clone();
-                    wargs.push(v);
-                    this.aset(cx, r, &wargs, fc);
+                    this.aset_i(cx, r, &args, sp, v, fc);
                 })
             }
             // `r.x op= v` and the rest: `r&.x op= v` does nothing if `r` is nil.
@@ -1695,6 +1719,29 @@ impl<'a> Compiler<'a> {
                 if n.flags & pa::CALL_NODE_FLAGS_SAFE_NAVIGATION != 0 { self.safe_navigation(cx, r, rest) } else { rest(self, cx) }
             }
             Kind::ImplicitNode { value } => self.expr(cx, value),
+            // `END { }`: `at_exit { }`, registered once per site (a global flag named by the block's FuncId).
+            Kind::PostExecutionNode { statements } => {
+                // CRuby: SyntaxError (`END { break }`); at_exit would loop (`redo`) or return oddly.
+                if statements.as_deref().is_some_and(|s| end_bad_jump(s, false)) {
+                    return self.unsupported(n, "break / next / redo directly in END { }");
+                }
+                let id = self.block_func(cx, &[], None, statements.as_deref(), self.pr.line_of(n.loc.start))?;
+                let flag = intern(&format!("$__end_{}", id.0));
+                let done = cx.ins(|d| Insn::GetGlobal(d, flag));
+                let (reg, join) = (cx.b.new_block(), cx.b.new_block());
+                cx.b.branch(done, join, reg);
+                cx.b.seal(reg);
+                cx.b.switch_to(reg);
+                let t = cx.lit(V::TRUE);
+                cx.push(Insn::SetGlobal(flag, t));
+                let env = cx.env;
+                let slf = cx.self_v;
+                self.send_full(cx, slf, intern("at_exit"), &[], false, false, BlockArg::Literal(id, env), false, false, true);
+                cx.b.jump(join);
+                cx.b.seal(join);
+                cx.b.switch_to(join);
+                Ok(cx.nil())
+            }
             // `/(?<x>..)/ =~ s`: x = $~ ? $~[:x] : nil (`__match_capture` is nil's / MatchData's, prelude.rb).
             Kind::MatchWriteNode { call, targets } => {
                 let r = self.expr(cx, call)?;
@@ -3414,6 +3461,17 @@ fn param_names(params: &[Param]) -> Vec<Cst> {
 /// `n` has a `redo` anywhere.
 fn any_redo(n: &Node) -> bool { matches!(n.kind, Kind::RedoNode) || n.children().into_iter().any(any_redo) }
 
+/// `n` has a `redo`, or a `break` / `next` outside of a loop (`in_loop`), of its own scope.
+fn end_bad_jump(n: &Node, in_loop: bool) -> bool {
+    match &n.kind {
+        Kind::RedoNode => true,
+        Kind::BreakNode { .. } | Kind::NextNode { .. } if !in_loop => true,
+        Kind::DefNode { .. } | Kind::ClassNode { .. } | Kind::ModuleNode { .. } | Kind::SingletonClassNode { .. } | Kind::BlockNode { .. } | Kind::LambdaNode { .. } => false,
+        Kind::WhileNode { .. } | Kind::UntilNode { .. } | Kind::ForNode { .. } => n.children().into_iter().any(|c| end_bad_jump(c, true)),
+        _ => n.children().into_iter().any(|c| end_bad_jump(c, in_loop)),
+    }
+}
+
 /// `n` has a flip-flop anywhere.
 fn any_flip_flop(n: &Node) -> bool { matches!(n.kind, Kind::FlipFlopNode { .. }) || n.children().into_iter().any(any_flip_flop) }
 
@@ -3531,4 +3589,9 @@ fn captured(params: &[Param], body: Option<&Node>, zsuper: &[Cst]) -> Vec<Cst> {
         walk(b, 0, 0, zsuper, &mut out);
     }
     out
+}
+
+/// Whether the arguments (an ArgumentsNode) have a `*x`.
+fn has_splat(a: Option<&Node>) -> bool {
+    matches!(a, Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) if arguments.iter().any(|x| matches!(x.kind, Kind::SplatNode { .. })))
 }
