@@ -1,0 +1,29 @@
+:hi
+true
+true
+:hi
+Infinity
+1.0000000000000002
+0.9999999999999999
+5.0e-324
+-5.0e-324
+-0.9999999999999999
+true
+Infinity
+1.7976931348623157e+308
+Proc
+2
+nil
+nil
+6
+"wrong default_proc type Integer (expected Proc)"
+"default_proc takes two arguments (2 for 1)"
+nil
+3
+65
+"Abc"
+"Abz"
+"index 3 out of string"
+"あA😀"
+[12354, 65, 128512]
+[97, 98, 99]

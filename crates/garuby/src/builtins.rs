@@ -2722,6 +2722,28 @@ pub(crate) fn ext_natives(vm: &mut Vm) {
     }
     vm.def_private(ClassId::STRING, "__bindex", 2, |vm, a| Ok(find(vm, &a, false).map_or(Value::NIL, |i| Value::fixnum(i as i64).unwrap())));
     vm.def_private(ClassId::STRING, "__brindex", 2, |vm, a| Ok(find(vm, &a, true).map_or(Value::NIL, |i| Value::fixnum(i as i64).unwrap())));
+    vm.def_private(ClassId::FLOAT, "__next_float", 1, |vm, a| {
+        let x = vm.float_of(vm.recv(&a)).unwrap_or(0.0);
+        let r = if vm.arg(&a, 0).as_fixnum() > 0 { x.next_up() } else { x.next_down() };
+        Ok(vm.new_float(r))
+    });
+    vm.def_private(ClassId::HASH, "__default_proc", 0, |vm, a| Ok(vm.hash(vm.recv(&a)).unwrap().default_proc));
+    vm.def_private(ClassId::HASH, "__set_default_proc", 1, |vm, a| {
+        let p = vm.arg(&a, 0);
+        let h = vm.hash_mut(vm.recv(&a));
+        h.default_proc = p;
+        h.default = Value::NIL;
+        Ok(p)
+    });
+    // setbyte(index, byte) with the index checked in ext.rb.
+    vm.def_private(ClassId::STRING, "__setbyte", 2, |vm, a| {
+        let (i, b) = (vm.arg(&a, 0).as_fixnum() as usize, vm.arg(&a, 1).as_fixnum() as u8);
+        match &mut vm.heap.get_mut(vm.recv(&a)).body {
+            Body::String(bytes) => bytes[i] = b,
+            _ => unreachable!("not a String"),
+        }
+        Ok(Value::NIL)
+    });
     // exit!: no at_exit, no ensure.
     vm.def_private(ClassId::KERNEL, "__exit_now", 1, |vm, a| {
         let code = vm.arg(&a, 0).as_fixnum() as i32;

@@ -646,7 +646,9 @@ pub fn define(vm: &mut Vm) {
     });
     vm.def(class, "default=", 1, |vm, a| {
         let d = vm.arg(&a, 0);
-        vm.hash_mut(vm.recv(&a)).default = d;
+        let h = vm.hash_mut(vm.recv(&a));
+        h.default = d;
+        h.default_proc = Value::NIL;
         Ok(d)
     });
     vm.def(class, "clear", 0, |vm, a| {

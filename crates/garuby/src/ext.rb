@@ -45,6 +45,13 @@ class SystemExit < Exception
 end
 
 module Kernel
+  # main.include (the top level's), as a private Kernel method: any other receiver is a NoMethodError.
+  def include(*mods)
+    return super unless to_s == "main"
+    Object.include(*mods)
+  end
+  private :include
+
   def exit(status = true)
     raise SystemExit.new(status, "exit")
   end
@@ -119,6 +126,23 @@ class NilClass
 end
 
 class String
+  def setbyte(i, b)
+    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    i = Integer(i)
+    n = bytesize
+    raise IndexError, "index #{i} out of string" if i >= n || i < -n
+    i += n if i < 0
+    __setbyte(i, Integer(b) & 0xff)
+    b
+  end
+
+  def unpack(fmt)
+    case fmt
+    when "U*" then each_char.map(&:ord)
+    when "C*" then bytes
+    else raise NotImplementedError, "String#unpack(#{fmt.inspect}) is not implemented"
+    end
+  end
   def index(pat, pos = 0)
     pos += size if pos < 0
     return nil if pos < 0 || pos > size
@@ -435,6 +459,8 @@ class Integer
 end
 
 class Float
+  def next_float = __next_float(1)
+  def prev_float = __next_float(-1)
   def coerce(o) = [Float(o), self]
   def quo(o) = self / o
   def fdiv(o) = self / o
@@ -621,6 +647,18 @@ class Array
 end
 
 class Hash
+  def default_proc = __default_proc
+
+  def default_proc=(pr)
+    unless pr.nil?
+      raise TypeError, "wrong default_proc type #{pr.class} (expected Proc)" unless pr.is_a?(Proc)
+      if pr.lambda? && pr.arity != 2 && (pr.arity >= 0 || pr.arity < -3)
+        raise TypeError, "default_proc takes two arguments (2 for #{pr.arity})"
+      end
+    end
+    __set_default_proc(pr)
+    pr
+  end
   def select!(&b)
     return __enum(:select!, :size) unless b
     n = size
