@@ -1217,6 +1217,46 @@ fn string(vm: &mut Vm) {
     vm.def(string, "size", 0, size);
     vm.def(string, "length", 0, size);
     vm.def(string, "bytesize", 0, |vm, a| Ok(Value::fixnum(vm.string_bytes(vm.recv(&a)).unwrap().len() as i64).unwrap()));
+    vm.def(string, "getbyte", 1, |vm, a| {
+        let i = vm.arg(&a, 0);
+        if !i.is_fixnum() {
+            return err(ClassId::TYPE_ERROR, "no implicit conversion into Integer");
+        }
+        let b = vm.string_bytes(vm.recv(&a)).unwrap();
+        let i = i.as_fixnum();
+        let i = if i < 0 { i + b.len() as i64 } else { i };
+        Ok(usize::try_from(i).ok().and_then(|i| b.get(i)).map_or(Value::NIL, |&c| Value::fixnum(c as i64).unwrap()))
+    });
+    // byteslice(start, len) / byteslice(start) / byteslice(range); the pieces are not checked as characters.
+    vm.def(string, "byteslice", -1, |vm, a| {
+        let n = vm.string_bytes(vm.recv(&a)).unwrap().len() as i64;
+        let fix = |v: Value| if v.is_fixnum() { Ok(v.as_fixnum()) } else { err(ClassId::TYPE_ERROR, "no implicit conversion into Integer") };
+        let a0 = vm.arg(&a, 0);
+        let (start, len) = if a.argc == 2 {
+            (fix(a0)?, fix(vm.arg(&a, 1))?)
+        } else if a.argc == 1 && let Some(&Body::Range(b, e, excl)) = vm.heap_body(a0) {
+            let s = if b == Value::NIL { 0 } else { fix(b)? };
+            let s = if s < 0 { s + n } else { s };
+            let e = if e == Value::NIL { n } else { let e = fix(e)?; let e = if e < 0 { e + n } else { e }; if excl { e } else { e + 1 } };
+            (s, (e - s).max(0))
+        } else if a.argc == 1 {
+            let s = fix(a0)?;
+            let s = if s < 0 { s + n } else { s };
+            if s < 0 || s >= n {
+                return Ok(Value::NIL);
+            }
+            (s, 1)
+        } else {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..2)", a.argc));
+        };
+        let start = if start < 0 { start + n } else { start };
+        if start < 0 || start > n || len < 0 {
+            return Ok(Value::NIL);
+        }
+        let end = (start + len).min(n);
+        let piece = vm.string_bytes(vm.recv(&a)).unwrap()[start as usize..end as usize].to_vec();
+        Ok(vm.new_string(piece))
+    });
     vm.def(string, "empty?", 0, |vm, a| Ok(Value::bool(vm.string_bytes(vm.recv(&a)).unwrap().is_empty())));
     let eq: Builtin = |vm, a| Ok(Value::bool(vm.string_bytes(vm.arg(&a, 0)).is_some_and(|o| o == vm.string_bytes(vm.recv(&a)).unwrap())));
     vm.def(string, "==", 1, eq);
