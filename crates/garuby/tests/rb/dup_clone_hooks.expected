@@ -1,0 +1,12 @@
+idup
+icopy
+iclone nil
+icopy
+iclone false
+icopy
+B copy
+B copy
+true
+true
+true
+#<Object:XX @a=1>

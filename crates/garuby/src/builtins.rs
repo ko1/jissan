@@ -397,7 +397,7 @@ fn kernel(vm: &mut Vm) {
     vm.def_private(kernel, "respond_to_missing?", 2, |_, _| Ok(Value::FALSE));
     vm.def(kernel, "to_s", 0, |vm, a| {
         let s = vm.recv(&a);
-        let text = if s == vm.main { "main".to_string() } else { vm.any_to_s(s) };
+        let text = if s == vm.main { "main".to_string() } else { addr_to_s(vm, s) };
         Ok(vm.new_string(text.into_bytes()))
     });
     vm.def(kernel, "inspect", 0, |vm, a| {
@@ -445,7 +445,8 @@ fn kernel(vm: &mut Vm) {
     });
     vm.def_private(kernel, "initialize_copy", 1, |vm, a| Ok(vm.recv(&a)));
     // Plain objects, Strings and Ranges (Array and Hash have their own); no frozen state or singleton class is carried over.
-    let dup: Builtin = |vm, a| {
+    // `dup` sends initialize_dup(orig); `__copy0` (for clone, late.rb) sends nothing: clone sends initialize_clone itself.
+    fn dup_with(vm: &mut Vm, a: Args, hook: Option<&str>) -> Result {
         let r = vm.recv(&a);
         if !r.is_object() {
             return if let Kind::Class(c) = r.kind() { dup_class(vm, c, a.top()) } else { Ok(r) };
@@ -465,12 +466,24 @@ fn kernel(vm: &mut Vm) {
         (copy.shape, copy.ivars) = (o.shape, o.ivars.clone());
         let copy = vm.alloc(copy);
         vm.push_root(copy);
-        let r = vm.send(copy, intern("initialize_copy"), &[vm.recv(&a)], a.top());
-        let copy = vm.pop_root();
-        r?;
+        let copy = match hook {
+            Some(h) => {
+                let r = vm.send(copy, intern(h), &[vm.recv(&a)], a.top());
+                let copy = vm.pop_root();
+                r?;
+                copy
+            }
+            None => vm.pop_root(),
+        };
         Ok(copy)
-    };
-    vm.def(kernel, "dup", 0, dup);
+    }
+    vm.def(kernel, "dup", 0, |vm, a| dup_with(vm, a, Some("initialize_dup")));
+    vm.def_private(kernel, "__copy0", 0, |vm, a| dup_with(vm, a, None));
+    vm.def_private(kernel, "initialize_dup", 1, |vm, a| {
+        let r = vm.recv(&a);
+        vm.send(r, intern("initialize_copy"), &[vm.arg(&a, 0)], a.top())?;
+        Ok(vm.recv(&a))
+    });
     vm.def(kernel, "clone", -1, |vm, a| crate::structs::late_load(vm, a, "clone"));
     vm.def(kernel, "hash", 0, |vm, a| {
         // Array#hash itself is not the recursion-checked walk: its elements are (CRuby's rb_ary_hash).
@@ -3736,18 +3749,28 @@ pub(crate) fn inspect(vm: &mut Vm, v: Value, top: usize) -> Result {
     if vm.string_bytes(s).is_some() { Ok(s) } else { to_s(vm, s, top) }
 }
 
-/// Kernel#inspect: `#<Foo>`, or `#<Foo @a=1, @b=2>` with its instance variables.
+/// `#<Foo:0x000...>`: the address-like part is made of the object's id (CRuby shows the address, 16 hex digits).
+fn addr_to_s(vm: &Vm, v: Value) -> String {
+    if !v.is_object() {
+        return vm.any_to_s(v);
+    }
+    let class = vm.class_name(vm.real_class(vm.class_of(v)));
+    format!("#<{class}:0x{:016x}>", 8 * vm.heap.get(v).id)
+}
+
+/// Kernel#inspect: `#<Foo:0x...>`, or `#<Foo:0x... @a=1, @b=2>` with its instance variables.
 fn object_inspect(vm: &mut Vm, v: Value, top: usize) -> Result<String> {
-    let class = vm.class_name(vm.real_class(vm.class_of(v))).to_string();
     let names: Vec<Sym> = match v.kind() {
         Kind::Object(_) => vm.all_ivar_names(v),
         _ => Vec::new(),
     };
     if names.is_empty() {
-        return Ok(format!("#<{class}>"));
+        return Ok(addr_to_s(vm, v));
     }
+    let head = addr_to_s(vm, v);
+    let head = &head[..head.len() - 1];
     if rec_enter(vm, Rec::Inspect, v, Value::NIL) {
-        return Ok(format!("#<{class} ...>"));
+        return Ok(format!("{head} ...>"));
     }
     vm.push_root(v);
     let mut parts = Vec::new();
@@ -3765,7 +3788,7 @@ fn object_inspect(vm: &mut Vm, v: Value, top: usize) -> Result<String> {
     }
     vm.pop_root();
     rec_leave(vm);
-    Ok(format!("#<{class} {}>", parts.join(", ")))
+    Ok(format!("{head} {}>", parts.join(", ")))
 }
 
 /// How a value is shown in an error message without calling Ruby code.
