@@ -1292,6 +1292,10 @@ impl<'p> Vm<'p> {
         if self.lazy_names(name) {
             return self.classes[ClassId::OBJECT.0 as usize].constants.get(&name).copied().ok_or(e);
         }
+        if name.name() == "ObjectSpace" && !self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&name) {
+            crate::require::load_source(self, "<internal:objspace>", include_bytes!("objspace.rb"), top)?;
+            return self.classes[ClassId::OBJECT.0 as usize].constants.get(&name).copied().ok_or(e);
+        }
         if name.name() != "TOPLEVEL_BINDING" {
             return self.const_missing(c, name, e, top);
         }
