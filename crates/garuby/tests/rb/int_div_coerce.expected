@@ -1,0 +1,39 @@
+coerce Integer
+coerce Integer
+coerce Integer
+coerce Integer
+[3, 1.0]
+3
+1.0
+1.0
+coerce Integer
+4
+3
+3
+1
+-4
+-4
+coerce Integer
+coerce Integer
+0
+[0, 3]
+coerce Integer
+coerce Integer
+coerce Integer
+1
+7
+6
+1
+5
+1.5
+coerce Float
+coerce Float
+[1, 0.5]
+1
+ZeroDivisionError
+ZeroDivisionError
+TypeError
+"nil can't be coerced into Integer"
+coerce Integer
+TypeError
+"coerce must return [x, y]"

@@ -235,7 +235,7 @@ fn expand(p: &Path) -> String {
 /// `require` / `require_relative` (`base`): true if it loaded the file, false if it was loaded
 /// (or is being loaded: a circular require).  The feature is added after the file ran without
 /// an exception.  `top` is the first free register.
-fn require(vm: &mut Vm, name: &str, base: Option<PathBuf>, top: usize) -> Result {
+pub(crate) fn require(vm: &mut Vm, name: &str, base: Option<PathBuf>, top: usize) -> Result {
     let path = match find(vm, name, base)? {
         Found::Loaded => return Ok(Value::FALSE),
         Found::File(p) => p,

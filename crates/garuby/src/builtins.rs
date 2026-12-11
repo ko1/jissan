@@ -467,7 +467,7 @@ fn kernel(vm: &mut Vm) {
         Ok(copy)
     };
     vm.def(kernel, "dup", 0, dup);
-    vm.def(kernel, "clone", 0, dup);
+    vm.def(kernel, "clone", -1, |vm, a| crate::structs::late_load(vm, a, "clone"));
     vm.def(kernel, "hash", 0, |vm, a| {
         // Array#hash itself is not the recursion-checked walk: its elements are (CRuby's rb_ary_hash).
         let h = if vm.array(vm.recv(&a)).is_some() { vm.array_hash(vm.recv(&a), a.top())? } else { vm.key_hash(vm.recv(&a), a.top())? };
@@ -1824,9 +1824,9 @@ pub(crate) fn exc_set_backtrace(vm: &mut Vm, exc: Value, v: Value) -> Result {
 /// Integer's bit operations and #step.  Fixnums only: a result past them is a NotImplementedError.
 fn integer_bits(vm: &mut Vm) {
     let int = ClassId::INTEGER;
-    vm.def(int, "&", 1, |vm, a| int_bitop(vm, &a, |x, y| x & y));
-    vm.def(int, "|", 1, |vm, a| int_bitop(vm, &a, |x, y| x | y));
-    vm.def(int, "^", 1, |vm, a| int_bitop(vm, &a, |x, y| x ^ y));
+    vm.def(int, "&", 1, |vm, a| int_bitop(vm, &a, "&", |x, y| x & y));
+    vm.def(int, "|", 1, |vm, a| int_bitop(vm, &a, "|", |x, y| x | y));
+    vm.def(int, "^", 1, |vm, a| int_bitop(vm, &a, "^", |x, y| x ^ y));
     vm.def(int, "~", 0, |vm, a| Ok(Value::fixnum(!vm.recv(&a).as_fixnum()).unwrap()));
     vm.def(int, "<<", 1, |vm, a| {
         let s = shift_width(vm, &a)?;
@@ -1900,9 +1900,21 @@ fn integer_bits(vm: &mut Vm) {
 }
 
 /// `&` `|` `^` of two Fixnums (the result is one too).
-fn int_bitop(vm: &mut Vm, a: &Args, f: fn(i64, i64) -> i64) -> Result {
+fn int_bitop(vm: &mut Vm, a: &Args, op: &str, f: fn(i64, i64) -> i64) -> Result {
     let (x, y) = (vm.recv(a), vm.arg(a, 0));
     if !y.is_fixnum() {
+        // rb_num_coerce_bit: y.coerce(x) must give two Integers.
+        if vm.float_of(y).is_none() && vm.find_method(y, intern("coerce")).is_ok() {
+            let pair = vm.send(y, intern("coerce"), &[x], a.top())?;
+            let Some((p, q)) = vm.array(pair).and_then(|v| (v.len() == 2).then(|| (v[0], v[1]))) else {
+                return err(ClassId::TYPE_ERROR, "coerce must return [x, y]");
+            };
+            if p.is_fixnum() && q.is_fixnum() {
+                return vm.send(p, intern(op), &[q], a.top());
+            }
+            let y = vm.arg(a, 0);
+            return err(ClassId::TYPE_ERROR, format!("{} can't be coerced into Integer", operand_name(vm, y)));
+        }
         // CRuby's coerce_failed: special constants by inspect, other objects by class.
         let shown = match y.kind() {
             Kind::Symbol(s) => symbol_inspect(&s.name()),

@@ -37,6 +37,13 @@ class Dir
     end
   end
 
+  def self.exist?(path) = File.directory?(path)
+
+  def self.empty?(path)
+    path = File.path(path)
+    File.directory?(path) && children(path).empty?
+  end
+
   def self.rmdir(path)
     path = File.path(path)
     r = __dir_rmdir(path)

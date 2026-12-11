@@ -292,7 +292,6 @@ fn array(vm: &mut Vm) {
         Ok(vm.new_array(e))
     };
     vm.def(class, "dup", 0, dup);
-    vm.def(class, "clone", 0, dup);
     vm.def(class, "+", 1, |vm, a| {
         let mut e = elems(vm, &a);
         match vm.array(vm.arg(&a, 0)) {

@@ -314,9 +314,32 @@ class Integer
     (self / gcd(o) * o).abs
   end
 
-  def ceildiv(o) = -(self / -o)
+  def ceildiv(o) = -div(0 - o)
+
+  # rb_num_coerce_bin for the ops that have no Rust fast path: o.coerce(self) once, then x.op(y).
+  def __coerce_bin(o, op)
+    unless o.respond_to?(:coerce)
+      shown = o.nil? || o == true || o == false ? o.inspect : o.class
+      raise TypeError, "#{shown} can't be coerced into Integer"
+    end
+    pair = o.coerce(self)
+    raise TypeError, "coerce must return [x, y]" unless pair.is_a?(Array) && pair.size == 2
+    pair[0].__send__(op, pair[1])
+  end
+  private :__coerce_bin
+
+  def div(o)
+    return self / o if o.is_a?(Integer)
+    return divmod(o)[0] if o.is_a?(Float)
+    __coerce_bin(o, :div)
+  end
+
+  def modulo(o) = self % o
 
   def divmod(o)
+    unless o.is_a?(Integer) || o.is_a?(Float)
+      return __coerce_bin(o, :divmod)
+    end
     if o.is_a?(Float)
       raise ZeroDivisionError, "divided by 0" if o == 0.0
       m = self % o
@@ -326,6 +349,7 @@ class Integer
   end
 
   def remainder(o)
+    return __coerce_bin(o, :remainder) unless o.is_a?(Integer) || o.is_a?(Float)
     r = self % o
     r != 0 && (self < 0) != (o < 0) ? r - o : r
   end
@@ -370,7 +394,30 @@ class Float
   def fdiv(o) = self / o
   def modulo(o) = self % o
 
+  def div(o)
+    return divmod(o)[0] if o.is_a?(Integer) || o.is_a?(Float)
+    __coerce_bin(o, :div)
+  end
+
+  def remainder(o)
+    return __coerce_bin(o, :remainder) unless o.is_a?(Integer) || o.is_a?(Float)
+    r = self % o
+    r != 0 && (self < 0) != (o < 0) ? r - o : r
+  end
+
+  def __coerce_bin(o, op)
+    unless o.respond_to?(:coerce)
+      shown = o.nil? || o == true || o == false ? o.inspect : o.class
+      raise TypeError, "#{shown} can't be coerced into Float"
+    end
+    pair = o.coerce(self)
+    raise TypeError, "coerce must return [x, y]" unless pair.is_a?(Array) && pair.size == 2
+    pair[0].__send__(op, pair[1])
+  end
+  private :__coerce_bin
+
   def divmod(o)
+    return __coerce_bin(o, :divmod) unless o.is_a?(Integer) || o.is_a?(Float)
     raise ZeroDivisionError, "divided by 0" if o == 0
     m = self % o
     [((self - m) / o).round, m]
