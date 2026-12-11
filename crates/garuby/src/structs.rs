@@ -137,6 +137,8 @@ fn yielder_stub(vm: &mut Vm, a: Args) -> Result {
 pub fn define_late(vm: &mut Vm) {
     vm.def(ClassId::ARRAY, "values_at", -1, |vm, a| late_load(vm, a, "values_at"));
     vm.def(ClassId::KERNEL, "at_exit", -1, |vm, a| late_load(vm, a, "at_exit"));
+    vm.def(ClassId::INTEGER, "nonzero?", 0, |vm, a| late_load(vm, a, "nonzero?"));
+    vm.def(ClassId::FLOAT, "nonzero?", 0, |vm, a| late_load(vm, a, "nonzero?"));
 }
 
 #[cold]
