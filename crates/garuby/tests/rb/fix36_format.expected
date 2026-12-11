@@ -1,0 +1,37 @@
+"0xff|0XFF|010|0b101|0B101|0|0"
+"010|0x0000ff|0xff    |+0xff"
+"-ff| ff|0x..f01|..ffff01|ff      |"
+"-101| 101|0b..1011|..111011|..111011"
+"3.|3.e+00|1.50000|100000|1e+06|0.0001"
+"1e-05|1E-05|1.23457e+08|3.14|1.00|     3.142|2.5       |"
+"1.234568e+04|1.200000E-04|6e+00|+2.00| 2.00|-00003.142|2.2       |"
+"Inf|-Inf|NaN|  NaN|Inf   |  Inf"
+"0x1p+0|0X1P-1|-0x1.ep+1|0x0p+0|0x1.fep+7"
+"    42|42    |42    "
+"a b a"
+"1 x|1-x|  1.0|x       |    1|"
+[KeyError, "key{zz} not found"]
+"dflt-a"
+[ArgumentError, "one hash required"]
+[ArgumentError, "malformed name - unmatched parenthesis"]
+[ArgumentError, "named{a} after unnumbered(1)"]
+[ArgumentError, "unnumbered(1) mixed with numbered"]
+[ArgumentError, "numbered(1) after unnumbered(1)"]
+[ArgumentError, "unnumbered(1) mixed with named"]
+[ArgumentError, "malformed format string - %$"]
+[ArgumentError, "too few arguments"]
+[ArgumentError, "flag after width"]
+[ArgumentError, "flag after precision"]
+[ArgumentError, "width given twice"]
+[ArgumentError, "invalid index - 0$"]
+"     005"
+[ArgumentError, "invalid format character - %"]
+"A|z|    B|y    |"
+[ArgumentError, "invalid character"]
+[ArgumentError, "malformed format string"]
+"31 3 3"
+"9"
+[TypeError, "can't convert Symbol into Integer"]
+[TypeError, "can't convert nil into Integer"]
+[ArgumentError, "invalid value for Integer(): \"zz\""]
+[TypeError, "can't convert Object into Integer"]

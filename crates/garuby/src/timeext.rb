@@ -294,7 +294,11 @@ class Time
   def round(nd = 0) = __round_to(nd) { |x| (x + Rational(1, 2)).floor }
 
   def __round_to(nd)
-    nd = nd.to_int unless nd.is_a?(Integer)
+    nd = 0 if nd.nil?
+    unless nd.is_a?(Integer)
+      raise TypeError, "no implicit conversion of #{nd.class} into Integer" unless nd.respond_to?(:to_int)
+      nd = nd.to_int
+    end
     raise ArgumentError, "negative ndigits given" if nd < 0
     r = __r
     return self if r.is_a?(Integer)

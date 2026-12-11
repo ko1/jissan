@@ -2012,7 +2012,14 @@ impl<'a> Compiler<'a> {
             }
             Kind::ClassNode { locals, constant_path, superclass, body, name } => {
                 let under = self.class_under(cx, constant_path)?;
-                let superclass = self.opt(cx, superclass.as_deref())?;
+                let superclass = if superclass.as_deref().is_some_and(|s| matches!(s.kind, Kind::NilNode)) {
+                    // `class C < nil` is a TypeError, unlike no superclass: let `Class.new(nil)` raise it
+                    let cls = cx.ins(|d| Insn::GetConstant(d, intern("Class")));
+                    let nil = cx.nil();
+                    self.send(cx, cls, intern("new"), &[nil], false, false, BlockArg::None)
+                } else {
+                    self.opt(cx, superclass.as_deref())?
+                };
                 let id = self.new_func();
                 let f = self.function(id, &format!("<class:{}>", self.name(*name)), Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref(), false)?;
                 self.put_func(id, f);

@@ -945,7 +945,7 @@ fn new_class_object(vm: &mut Vm, a: Args, module: bool) -> Result {
                 vm.hook(sup, crate::vm::INHERITED, Value::class(c), a.top())?;
                 c
             }
-            _ => return err(ClassId::TYPE_ERROR, format!("superclass must be an instance of Class (given an instance of {})", operand_name(vm, sup))),
+            _ => return err(ClassId::TYPE_ERROR, format!("superclass must be an instance of Class (given an instance of {})", vm.class_name(vm.real_class(vm.class_of(sup))))),
         }
     };
     if a.blk != NO_BLOCK {
@@ -1149,7 +1149,16 @@ fn string(vm: &mut Vm) {
             return Ok(x);
         }
         let Some(b) = vm.string_bytes(x) else {
-            return if x == Value::NIL { err(ClassId::TYPE_ERROR, "can't convert nil into Integer") } else { vm.send(x, intern("to_i"), &[], a.top()) };
+            if x == Value::NIL {
+                return err(ClassId::TYPE_ERROR, "can't convert nil into Integer");
+            }
+            // rb_Integer: `to_int`, then `to_i`
+            for name in ["to_int", "to_i"] {
+                if let Some(m) = vm.lookup(vm.class_of(x), intern(name)) {
+                    return vm.call(m, x, &[], NO_BLOCK, a.top());
+                }
+            }
+            return err(ClassId::TYPE_ERROR, format!("can't convert {} into Integer", operand_name(vm, x)));
         };
         let text = String::from_utf8_lossy(b).into_owned();
         let bad = || err(ClassId::ARGUMENT_ERROR, format!("invalid value for Integer(): {}", string_inspect(text.as_bytes())));
