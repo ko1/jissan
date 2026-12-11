@@ -795,7 +795,7 @@ impl<'a> Compiler<'a> {
     /// or `&x` (`BlockArgumentNode`).
     fn block_arg(&mut self, cx: &mut Cx<'a>, n: &'a Node) -> Result<BlockArg> {
         match &n.kind {
-            Kind::BlockNode { locals, parameters, body } => Ok(BlockArg::Literal(self.block_func(cx, locals, parameters.as_deref(), body.as_deref())?, cx.env)),
+            Kind::BlockNode { locals, parameters, body } => Ok(BlockArg::Literal(self.block_func(cx, locals, parameters.as_deref(), body.as_deref(), self.pr.line_of(n.loc.start))?, cx.env)),
             Kind::BlockArgumentNode { expression: Some(e) } => Ok(BlockArg::Pass(self.expr(cx, e)?)),
             // `g(&)`: the method's block, as a Proc.
             Kind::BlockArgumentNode { expression: None } => Ok(BlockArg::Pass(cx.ins(Insn::BlockProc))),
@@ -804,7 +804,7 @@ impl<'a> Compiler<'a> {
     }
 
     /// The function of a block or lambda literal.
-    fn block_func(&mut self, cx: &Cx, locals: &[Cst], parameters: Option<&'a Node>, body: Option<&'a Node>) -> Result<FuncId> {
+    fn block_func(&mut self, cx: &Cx, locals: &[Cst], parameters: Option<&'a Node>, body: Option<&'a Node>, line: u32) -> Result<FuncId> {
         let params = match parameters {
             None => Vec::new(),
             Some(Node { kind: Kind::BlockParametersNode { parameters, .. }, .. }) => match parameters.as_deref() {
@@ -824,7 +824,7 @@ impl<'a> Compiler<'a> {
         // Not the prelude's blocks: nobody asks, and the strings cost every run (+157K instructions).
         if self.file != PRELUDE {
             let sig = if matches!(parameters, Some(Node { kind: Kind::ItParametersNode, .. })) { PATTERN_PARAM.to_string() } else { self.signature(&params) };
-            self.sigs.insert(id.0, (sig, 0));
+            self.sigs.insert(id.0, (sig, line));
         }
         Ok(id)
     }
@@ -1325,7 +1325,7 @@ impl<'a> Compiler<'a> {
             // `[a, k: v]`: the keywords of an Array literal are a Hash element.
             Kind::HashNode { elements } | Kind::KeywordHashNode { elements } => self.hash_of(cx, elements),
             Kind::LambdaNode { locals, parameters, body } => {
-                let id = self.block_func(cx, locals, parameters.as_deref(), body.as_deref())?;
+                let id = self.block_func(cx, locals, parameters.as_deref(), body.as_deref(), self.pr.line_of(n.loc.start))?;
                 let env = cx.env;
                 Ok(cx.ins(|d| Insn::NewLambda(d, id, env)))
             }

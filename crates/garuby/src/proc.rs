@@ -75,6 +75,14 @@ pub fn define(vm: &mut Vm) {
     }
     vm.def(class, "to_proc", 0, |vm, a| Ok(vm.recv(&a)));
     vm.def(class, "lambda?", 0, |vm, a| Ok(Value::bool(vm.proc_data(vm.recv(&a)).unwrap().lambda)));
+    vm.def(class, "source_location", 0, |vm, a| {
+        let p = vm.proc_data(vm.recv(&a)).unwrap();
+        if p.sym.is_some() {
+            return Ok(Value::NIL);
+        }
+        let func = p.func;
+        Ok(crate::method::source_location(vm, func))
+    });
     vm.def(class, "arity", 0, |vm, a| {
         let p = vm.proc_data(vm.recv(&a)).unwrap();
         if p.sym.is_some() {

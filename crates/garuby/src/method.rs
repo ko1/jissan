@@ -104,6 +104,16 @@ pub fn define(vm: &mut Vm) {
         vm.def(class, "name", 0, |vm, a| Ok(Value::symbol(data(vm, &a).mid)));
         vm.def(class, "owner", 0, |vm, a| Ok(Value::class(data(vm, &a).owner)));
         vm.def(class, "arity", 0, |vm, a| Ok(Value::fixnum(entry_arity(vm, data(vm, &a).entry)).unwrap()));
+        vm.def(class, "source_location", 0, |vm, a| {
+            Ok(match data(vm, &a).entry {
+                Method::Func(id, ..) => source_location(vm, id),
+                Method::Proc(i, ..) => {
+                    let func = vm.proc_data(vm.bmethods[i as usize]).unwrap().func;
+                    source_location(vm, func)
+                }
+                _ => Value::NIL,
+            })
+        });
         vm.def(class, "parameters", 0, |vm, a| {
             let list: Vec<(&str, String)> = match data(vm, &a).entry {
                 Method::Func(id, ..) => parameter_list(vm.sigs.get(&id.0).map_or("", |s| &s.0)),
@@ -141,6 +151,22 @@ pub(crate) fn entry_arity(vm: &Vm, entry: Method) -> i64 {
 
 /// `Method#parameters` from the signature text the compiler keeps (`a, b=..., *r, k:, o: ..., **kw, &blk`).
 /// The Array of `[kind, name]` pairs of `Method#parameters` / `Proc#parameters`.
+/// `[file, line]` of a function's definition (nil for the prelude and for blocks without one).
+pub(crate) fn source_location(vm: &mut Vm, id: crate::insn::FuncId) -> Value {
+    let line = vm.sigs.get(&id.0).map_or(0, |s| s.1);
+    let file = vm.files[vm.infos[id.0 as usize].file as usize].clone();
+    if line == 0 || file.starts_with("<internal:") {
+        return Value::NIL;
+    }
+    // The String is an allocation, which may move the result: it is rooted.
+    let out = vm.new_array(Vec::new());
+    let r = vm.push_root(out);
+    let f = vm.new_string(file.into_bytes());
+    vm.with_array(vm.root(r), |o| o.push(f));
+    vm.with_array(vm.root(r), |o| o.push(Value::fixnum(line as i64).unwrap()));
+    vm.pop_root()
+}
+
 pub(crate) fn parameters_array(vm: &mut Vm, list: Vec<(&str, String)>) -> Value {
     // Each pair is an allocation, which may move the result: it is rooted.
     let out = vm.new_array(Vec::new());
