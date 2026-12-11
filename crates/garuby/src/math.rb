@@ -34,6 +34,34 @@ module Math
     module_function name
   end
 
+  def erf(x) = __math(20, Math.__f(x), 0.0)
+  def erfc(x) = __math(21, Math.__f(x), 0.0)
+
+  def lgamma(x)
+    f = Math.__f(x)
+    Math.__dom("lgamma") if f.infinite? == -1
+    return [Float::INFINITY, f.to_s[0] == "-" ? -1 : 1] if f == 0.0
+    return [Float::INFINITY, -1] if f < 0.0 && f == f.floor
+    [__math(22, f, 0.0), __math(23, f, 0.0).to_i]
+  end
+
+  def gamma(x)
+    f = Math.__f(x)
+    Math.__dom("gamma") if f.infinite? == -1
+    return f if f.nan? || f.infinite?
+    return f.to_s[0] == "-" ? -Float::INFINITY : Float::INFINITY if f == 0.0
+    Math.__dom("gamma") if f < 0.0 && f == f.floor
+    if f == f.floor && f >= 1.0 && f <= 23.0
+      n = f.to_i
+      return 5.109094217170944e19 if n == 22
+      return 1.1240007277776077e21 if n == 23
+      r = 1
+      (2...n).each { |i| r *= i }
+      return r.to_f
+    end
+    __math(24, f, 0.0)
+  end
+
   def log(x, base = nil)
     r = Math.__log1(x)
     return r unless base
@@ -65,5 +93,5 @@ module Math
     [m, e]
   end
 
-  module_function :log, :ldexp, :frexp
+  module_function :log, :ldexp, :frexp, :erf, :erfc, :lgamma, :gamma
 end

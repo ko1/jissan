@@ -672,8 +672,21 @@ fn array_more(vm: &mut Vm) {
         let Some(fmt) = vm.string_bytes(f) else {
             return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into String", crate::builtins::operand_name(vm, f)));
         };
+        if fmt == b"U*" {
+            let mut out = String::new();
+            for &x in vm.array(vm.recv(&a)).unwrap() {
+                if !x.is_fixnum() {
+                    return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", crate::builtins::operand_name(vm, x)));
+                }
+                match u32::try_from(x.as_fixnum()).ok().and_then(char::from_u32) {
+                    Some(c) => out.push(c),
+                    None => return err(ClassId::RANGE_ERROR, "pack(U): value out of range"),
+                }
+            }
+            return Ok(vm.new_string(out.into_bytes()));
+        }
         if fmt != b"C*" {
-            return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Array#pack with {} (only \"C*\" is implemented)", crate::builtins::string_inspect(fmt)));
+            return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Array#pack with {} (only \"C*\" and \"U*\" are implemented)", crate::builtins::string_inspect(fmt)));
         }
         let mut out = Vec::with_capacity(len(vm, vm.recv(&a)));
         for &x in vm.array(vm.recv(&a)).unwrap() {

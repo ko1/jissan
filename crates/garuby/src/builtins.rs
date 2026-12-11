@@ -2722,6 +2722,41 @@ pub(crate) fn ext_natives(vm: &mut Vm) {
     }
     vm.def_private(ClassId::STRING, "__bindex", 2, |vm, a| Ok(find(vm, &a, false).map_or(Value::NIL, |i| Value::fixnum(i as i64).unwrap())));
     vm.def_private(ClassId::STRING, "__brindex", 2, |vm, a| Ok(find(vm, &a, true).map_or(Value::NIL, |i| Value::fixnum(i as i64).unwrap())));
+    vm.def_private(ClassId::FLOAT, "__next_float", 1, |vm, a| {
+        let x = vm.float_of(vm.recv(&a)).unwrap_or(0.0);
+        let r = if vm.arg(&a, 0).as_fixnum() > 0 { x.next_up() } else { x.next_down() };
+        Ok(vm.new_float(r))
+    });
+    vm.def_private(ClassId::HASH, "__default_proc", 0, |vm, a| Ok(vm.hash(vm.recv(&a)).unwrap().default_proc));
+    vm.def_private(ClassId::HASH, "__set_default_proc", 1, |vm, a| {
+        let p = vm.arg(&a, 0);
+        let h = vm.hash_mut(vm.recv(&a));
+        h.default_proc = p;
+        h.default = Value::NIL;
+        Ok(p)
+    });
+    // setbyte(index, byte) with the index checked in ext.rb.
+    vm.def_private(ClassId::STRING, "__setbyte", 2, |vm, a| {
+        let (i, b) = (vm.arg(&a, 0).as_fixnum() as usize, vm.arg(&a, 1).as_fixnum() as u8);
+        match &mut vm.heap.get_mut(vm.recv(&a)).body {
+            Body::String(bytes) => bytes[i] = b,
+            _ => unreachable!("not a String"),
+        }
+        Ok(Value::NIL)
+    });
+    // exit!: no at_exit, no ensure.
+    vm.def_private(ClassId::KERNEL, "__exit_now", 1, |vm, a| {
+        let code = vm.arg(&a, 0).as_fixnum() as i32;
+        vm.flush_out();
+        std::process::exit(code)
+    });
+    vm.def_private(ClassId::KERNEL, "__sleep", 1, |vm, a| {
+        let secs = vm.float_of(vm.arg(&a, 0)).unwrap_or(0.0);
+        vm.flush_out();
+        let t = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_secs_f64(secs.clamp(0.0, 1e9)));
+        Ok(Value::fixnum(t.elapsed().as_secs_f64().round() as i64).unwrap())
+    });
     vm.def_private(ClassId::STRING, "__ord", 0, |vm, a| {
         let b = vm.string_bytes(vm.recv(&a)).unwrap_or(&[]);
         let first = (1..=b.len().min(4)).find_map(|n| std::str::from_utf8(&b[..n]).ok()).and_then(|t| t.chars().next());
@@ -2755,6 +2790,11 @@ pub(crate) fn fmath(vm: &mut Vm, a: Args) -> Result {
         16 => x.sqrt(),
         17 => x.cbrt(),
         18 => x.hypot(y),
+        20 => crate::fdlibm::erf::erf(x),
+        21 => crate::fdlibm::erf::erfc(x),
+        22 => crate::fdlibm::lgamma_r::lgamma_r(x).0,
+        23 => crate::fdlibm::lgamma_r::lgamma_r(x).1 as f64,
+        24 => crate::fdlibm::tgamma::tgamma(x),
         _ => x.atan2(y),
     };
     Ok(vm.new_float(r))

@@ -1,0 +1,20 @@
+C
+"C#foo"
+B
+"B#foo"
+C
+M
+"M#foo"
+A
+"A#foo"
+nil
+nil
+B
+UnboundMethod
+A
+nil
+Kernel
+Enumerable
+A
+[Dup31, DB31, DA31, Dup31]
+[Dup31, DB31, DA31, Dup31]
