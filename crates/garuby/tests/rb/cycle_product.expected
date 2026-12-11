@@ -10,3 +10,7 @@ nil
 [1, 2]
 [[1, 7], [2, 7]]
 [1, 2, 3, 1]
+[TypeError, "no implicit conversion of nil into Array"]
+[RangeError, "too big to product"]
+[1, 2]
+0

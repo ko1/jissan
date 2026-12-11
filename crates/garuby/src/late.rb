@@ -19,11 +19,19 @@ end
 
 class Array
   def product(*others)
-    lists = [self] + others.map { |o| o.is_a?(Array) ? o : o.to_ary }
+    lists = [self] + others.map do |o|
+      next o if o.is_a?(Array)
+      raise TypeError, "no implicit conversion of #{o.nil? ? 'nil' : o.class} into Array" unless o.respond_to?(:to_ary)
+      r = o.to_ary
+      raise TypeError, "can't convert #{o.class} into Array (#{o.class}#to_ary gives #{r.class})" unless r.is_a?(Array)
+      r
+    end
+    return(block_given? ? self : []) if lists.any?(&:empty?)
     if block_given?
       __product(lists, 0, []) { |c| yield c }
       return self
     end
+    raise RangeError, "too big to product" if lists.inject(1.0) { |a, l| a * l.size } > 4611686018427387903
     r = []
     __product(lists, 0, []) { |c| r << c }
     r

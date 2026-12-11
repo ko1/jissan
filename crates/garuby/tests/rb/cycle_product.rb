@@ -13,3 +13,9 @@ s = []
 p [1, 2].product([7]) { |c| s << c }
 p s
 p((1..3).cycle.first(4))
+p((([1]).product(nil) rescue [$!.class, $!.message]))
+a = (0..100).to_a
+p((a.product(a, a, a, a, a, a, a, a, a, a) rescue [$!.class, $!.message]))
+n = 0
+p [1, 2].product([], [3]) { n += 1 }
+p n
