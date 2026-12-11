@@ -1563,6 +1563,7 @@ impl<'p> Vm<'p> {
     fn open_class(&mut self, under: ClassId, name: Sym, superclass: Value, top: usize) -> Result<ClassId> {
         let sup = match superclass.kind() {
             Kind::Nil => None,
+            Kind::Class(c) if self.classes[c.0 as usize].is_singleton => return err(ClassId::TYPE_ERROR, "can't make subclass of singleton class"),
             Kind::Class(c) if !self.classes[c.0 as usize].is_module => Some(c),
             _ => {
                 let given = self.class_name(self.real_class(self.class_of(superclass)));

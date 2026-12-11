@@ -217,6 +217,10 @@ pub(crate) fn entry_arity(vm: &Vm, entry: Method) -> i64 {
 /// The Array of `[kind, name]` pairs of `Method#parameters` / `Proc#parameters`.
 /// `[file, line]` of a function's definition (nil for the prelude and for blocks without one).
 pub(crate) fn source_location(vm: &mut Vm, id: crate::insn::FuncId) -> Value {
+    // A Symbol#to_proc function has no code (FuncId(u32::MAX)).
+    if id.0 == u32::MAX {
+        return Value::NIL;
+    }
     let line = vm.sigs.get(&id.0).map_or(0, |s| s.1);
     let file = vm.files[vm.infos[id.0 as usize].file as usize].clone();
     if line == 0 || file.starts_with("<internal:") {
