@@ -106,6 +106,7 @@ pub fn define_set(vm: &mut Vm) {
     vm.def(e, "zip", -1, |vm, a| late_load(vm, a, "zip"));
     vm.def(e, "sum", -1, |vm, a| late_load(vm, a, "sum"));
     vm.def(e, "minmax", 0, crate::array::enum_minmax);
+    vm.def(e, "chain", -1, |vm, a| enumx_load(vm, a, "chain"));
 }
 
 /// `Enumerable#lazy` loads lazy.rb, which replaces this stub.
@@ -124,10 +125,34 @@ pub fn define_yielder(vm: &mut Vm) {
     vm.def(meta, "new", -1, yielder_stub);
     vm.def(e, "__gen_init", -1, yielder_stub);
     vm.def(e, "with_object", -1, |vm, a| late_load(vm, a, "with_object"));
+    macro_rules! x {
+        ($d:ident, $c:expr, $n:literal) => { vm.$d($c, $n, -1, |vm, a| enumx_load(vm, a, $n)); };
+    }
+    x!(def, e, "next_values");
+    x!(def, e, "peek_values");
+    x!(def, e, "+");
+    x!(def_private, e, "__each_args");
+    // `each(*args)` adds arguments to the call (enumx.rb); without them it is prelude.rb's `__each0`.
+    vm.def(e, "each", -1, |vm, a| {
+        let recv = vm.recv(&a);
+        if a.argc > 0 {
+            let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+            return vm.send_kw(recv, intern("__each_args"), &args, a.blk, a.kw, a.top());
+        }
+        vm.send_kw(recv, intern("__each0"), &[], a.blk, false, a.top())
+    });
+    x!(def, ClassId::NUMERIC, "step");
+    x!(def_private, ClassId::NUMERIC, "__nstep");
+    x!(def_private, ClassId::KERNEL, "__aseq");
     // `Enumerator::Lazy` named before the first `lazy`: load lazy.rb (which has no stub to remove: the const exists afterwards).
     let esc = vm.singleton_class(Value::class(e)).expect("Enumerator has a singleton class");
     vm.def_private(esc, "const_missing", 1, |vm, a| {
         let name = vm.name_arg(&a, 0)?;
+        if matches!(name.name().as_str(), "Chain" | "ArithmeticSequence") {
+            crate::require::load_source(vm, "<internal:enumx>", include_bytes!("enumx.rb"), a.top())?;
+            let recv = vm.recv(&a);
+            return vm.send_kw(recv, intern("const_get"), &[Value::symbol(name)], a.blk, a.kw, a.top());
+        }
         if name.name() != "Lazy" {
             let m = format!("uninitialized constant Enumerator::{}", name.name());
             return crate::vm::err_named(ClassId::NAME_ERROR, m, name, vm.recv(&a));
@@ -136,6 +161,24 @@ pub fn define_yielder(vm: &mut Vm) {
         let recv = vm.recv(&a);
         vm.send_kw(recv, intern("const_get"), &[Value::symbol(name)], a.blk, a.kw, a.top())
     });
+}
+
+/// enumx.rb (Enumerator::Chain, ArithmeticSequence, next_values, Numeric#step): loaded at the first call of any stub, then `name` is sent again.
+#[cold]
+#[inline(never)]
+fn enumx_load(vm: &mut Vm, a: Args, name: &str) -> Result {
+    vm.def_private(ClassId::KERNEL, "__fstep_size", 4, |vm, a| {
+        let (Some(b), Some(e), Some(u)) = (vm.num_of(vm.arg(&a, 0)), vm.num_of(vm.arg(&a, 1)), vm.num_of(vm.arg(&a, 2))) else {
+            return err(ClassId::TYPE_ERROR, "step: not a number");
+        };
+        let n = crate::float::float_step_size(b, e, u, vm.arg(&a, 3).truthy());
+        Ok(if n.is_infinite() { vm.new_float(n) } else { Value::fixnum(n as i64).unwrap() })
+    });
+    crate::require::load_source(vm, "<internal:enumx>", include_bytes!("enumx.rb"), a.top())?;
+    // Read after the load (a GC point): the receiver and block stay rooted in the args.
+    let recv = vm.recv(&a);
+    let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+    vm.send_kw(recv, intern(name), &args, a.blk, a.kw, a.top())
 }
 
 fn yielder_stub(vm: &mut Vm, a: Args) -> Result {

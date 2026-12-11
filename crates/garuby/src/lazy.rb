@@ -67,6 +67,8 @@ class Enumerator
     end
 
     def lazy = self
+    def chain(*others) = Enumerator::Chain.new(self, *others).lazy
+    def +(other) = chain(other)
     def eager = Kernel.instance_method(:to_enum).bind(self).call(:each)
     def force(*a) = to_a(*a)
 

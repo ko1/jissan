@@ -579,7 +579,7 @@ class Float
 end
 
 class Range
-  def %(n) = step(n)
+  def %(n, &b) = b ? step(n, &b) : __aseq(:%, n)
 end
 
 module Enumerable

@@ -1,0 +1,300 @@
+# Enumerator::Chain, Enumerator::ArithmeticSequence, next_values / peek_values and Numeric#step (loaded at the first call of any;
+# the stubs are in structs.rs, natives `__fstep_size` come with the load).
+class Enumerator
+  # next / peek built on the Array of values one `yield` gave (next_values / peek_values).
+  def peek_values
+    return @vbuf.dup if @peeked
+    raise StopIteration, "iteration reached an end" if @done
+    @fiber ||= Fiber.new do
+      @recv.__send__(@meth, *@args) { |*xs| Fiber.yield(xs) }
+      @done = true
+      nil
+    end
+    v = @fiber.resume
+    raise StopIteration, "iteration reached an end" if @done
+    @vbuf = v
+    @peeked = true
+    v.dup
+  end
+
+  def next_values
+    v = peek_values
+    @peeked = false
+    v
+  end
+
+  def peek
+    v = peek_values
+    v.size <= 1 ? v[0] : v
+  end
+
+  def next
+    v = next_values
+    v.size <= 1 ? v[0] : v
+  end
+
+  def +(other) = Chain.new(self, other)
+
+  # each(*args): the same call with the arguments added.
+  def __each_args(*args, &blk)
+    e = Enumerator.new(@recv, @meth, @args + args, @size)
+    blk ? e.each(&blk) : e
+  end
+  private :__each_args
+
+  class Chain < Enumerator
+    def initialize(*enums)
+      @enums = enums
+      @recv = self
+      @meth = :each
+      @args = []
+      @size = nil
+    end
+
+    def each(*args, &blk)
+      return to_enum(:each, *args) { size } unless blk
+      @enums.each { |e| e.each(*args, &blk) }
+      self
+    end
+
+    def size
+      total = 0
+      @enums.each do |e|
+        return nil unless e.respond_to?(:size)
+        s = e.size
+        return s if s.nil? || (s.is_a?(Float) && s.infinite?)
+        total += s
+      end
+      total
+    end
+
+    undef_method :next, :peek, :next_values, :peek_values
+
+    def rewind
+      @enums.reverse_each { |e| e.rewind if e.respond_to?(:rewind) }
+      super
+    end
+
+    def inspect = "#<Enumerator::Chain: #{@enums.inspect}>"
+    alias to_s inspect
+
+    def +(other) = Chain.new(self, other)
+  end
+
+  class ArithmeticSequence < Enumerator
+    class << self
+      undef_method :new
+    end
+
+    def __init(recv, meth, args, kw, b, e, st, excl)
+      @aseq_recv = recv
+      @aseq_meth = meth
+      @aseq_args = args
+      @aseq_kw = kw
+      @begin = b
+      @end = e
+      @step = st
+      @excl = excl
+      @recv = self
+      @meth = :each
+      @args = []
+      @size = nil
+      self
+    end
+
+    attr_reader :begin, :end, :step
+    def exclude_end? = @excl
+
+    def __float? = @begin.is_a?(Float) || @end.is_a?(Float) || @step.is_a?(Float)
+
+    def each
+      return self unless block_given?
+      b, e, st = @begin, @end, @step
+      if __float?
+        bf = b.to_f
+        uf = st.to_f
+        ef = e.nil? ? (uf < 0 ? -Float::INFINITY : Float::INFINITY) : e.to_f
+        n = __fstep_size(bf, ef, uf, @excl)
+        k = 0
+        while k < n
+          d = k * uf + bf
+          d = ef if uf >= 0 ? ef < d : d < ef
+          yield d
+          k += 1
+        end
+      elsif e.nil?
+        i = b
+        while true
+          yield i
+          i += st
+        end
+      elsif st > 0
+        i = b
+        while @excl ? i < e : i <= e
+          yield i
+          i += st
+        end
+      else
+        i = b
+        while @excl ? i > e : i >= e
+          yield i
+          i += st
+        end
+      end
+      self
+    end
+
+    def size
+      b, e, st = @begin, @end, @step
+      if __float?
+        return Float::INFINITY if e.nil?
+        return __fstep_size(b.to_f, e.to_f, st.to_f, @excl)
+      end
+      return Float::INFINITY if e.nil?
+      n = (e - b).div(st)
+      return 0 if n < 0
+      n -= 1 if @excl && b + n * st == e
+      n + 1
+    end
+
+    def last(*a)
+      raise RangeError, "cannot get the last element of endless arithmetic sequence" if @end.nil?
+      n = size
+      if a.empty?
+        return nil if n == 0
+        return __nth(n - 1)
+      end
+      raise ArgumentError, "wrong number of arguments (given #{a.size}, expected 0..1)" if a.size > 1
+      k = a[0]
+      raise TypeError, "no implicit conversion of #{k.nil? ? 'nil' : k.class} into Integer" unless k.is_a?(Integer)
+      raise ArgumentError, "negative array size" if k < 0
+      k = n if k > n
+      (n - k...n).map { |i| __nth(i) }
+    end
+
+    def __nth(i)
+      if __float?
+        d = i * @step.to_f + @begin.to_f
+        ef = @end.to_f
+        d = ef if @step.to_f >= 0 ? ef < d : d < ef
+        d
+      else
+        @begin + i * @step
+      end
+    end
+
+    def ==(other)
+      other.is_a?(ArithmeticSequence) && @begin == other.begin && @end == other.end && @step == other.step && @excl == other.exclude_end?
+    end
+    alias === ==
+    alias eql? ==
+
+    def hash = [@excl, @begin, @end, @step].hash
+
+    def inspect
+      r = @aseq_recv.is_a?(Range) ? "(#{@aseq_recv.inspect})" : @aseq_recv.inspect
+      parts = @aseq_args.map(&:inspect)
+      @aseq_kw.each { |k, v| parts << "#{k}: #{v.inspect}" }
+      s = parts.empty? ? "" : "(#{parts.join(', ')})"
+      "(#{r}.#{@aseq_meth}#{s})"
+    end
+  end
+end
+
+module Enumerable
+  def chain(*others) = Enumerator::Chain.new(self, *others)
+end
+
+module Kernel
+  private
+
+  # What a Range / Numeric `step` without a block returns: an ArithmeticSequence when the bounds are numbers, else an Enumerator.
+  def __aseq(meth, *args, **kw)
+    if is_a?(Range)
+      b = self.begin
+      e = self.end
+      st = args[0]
+      if (b.nil? || b.is_a?(Numeric)) && (e.nil? || e.is_a?(Numeric)) && st.is_a?(Numeric)
+        raise ArgumentError, "step can't be 0" if st == 0
+        return Enumerator::ArithmeticSequence.allocate.__init(self, meth, args, kw, b, e, st, exclude_end?)
+      end
+    else
+      limit, st = __nstep_parse(args, kw)
+      st = 1 if st.nil?
+      if (limit.nil? || limit.is_a?(Numeric)) && st.is_a?(Numeric)
+        return Enumerator::ArithmeticSequence.allocate.__init(self, meth, args, kw, self, limit, st, false)
+      end
+    end
+    __enum(meth, nil, *args)
+  end
+end
+
+class Numeric
+  def __nstep_parse(args, kw)
+    raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..2)" if args.size > 2
+    bad = kw.keys - [:by, :to]
+    raise ArgumentError, "unknown keyword#{bad.size > 1 ? 's' : ''}: #{bad.map(&:inspect).join(', ')}" unless bad.empty?
+    if kw.key?(:to)
+      raise ArgumentError, "to is given twice" if args.size >= 1
+      limit = kw[:to]
+    else
+      limit = args[0]
+    end
+    if kw.key?(:by)
+      raise ArgumentError, "step is given twice" if args.size >= 2
+      st = kw[:by]
+    elsif args.size >= 2
+      st = args[1]
+    else
+      st = 1
+    end
+    raise ArgumentError, "step can't be 0" if st == 0
+    [limit, st]
+  end
+  private :__nstep_parse
+
+  def __nstep(*args, **kw, &blk)
+    limit, st = __nstep_parse(args, kw)
+    return __aseq(:step, *args, **kw) unless blk
+    raise TypeError, "step must be numeric" if st.nil?
+    if is_a?(Integer) && st.is_a?(Integer) && limit.is_a?(Float) && limit.infinite?
+      return self unless (limit > 0) == (st > 0)
+      limit = nil
+    end
+    if is_a?(Float) || limit.is_a?(Float) || st.is_a?(Float)
+      uf = st.to_f
+      ef = limit.nil? ? (uf < 0 ? -Float::INFINITY : Float::INFINITY) : limit.to_f
+      bf = to_f
+      n = __fstep_size(bf, ef, uf, false)
+      k = 0
+      while k < n
+        d = k * uf + bf
+        d = ef if uf >= 0 ? ef < d : d < ef
+        yield d
+        k += 1
+      end
+    else
+      i = self
+      if limit.nil?
+        while true
+          yield i
+          i += st
+        end
+      elsif st > 0
+        while i <= limit
+          yield i
+          i += st
+        end
+      else
+        while i >= limit
+          yield i
+          i += st
+        end
+      end
+    end
+    self
+  end
+  private :__nstep
+
+  def step(*args, **kw, &blk) = __nstep(*args, **kw, &blk)
+end

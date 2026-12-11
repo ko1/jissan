@@ -736,7 +736,7 @@ class Enumerator
 
   # Several values yielded at once are one Array to the block (as CRuby's Enumerable sees
   # them; a block of several parameters takes it apart).
-  def each
+  def __each0
     return self unless block_given?
     @recv.__send__(@meth, *@args) { |*xs| yield(xs.size <= 1 ? xs[0] : xs) }
   end

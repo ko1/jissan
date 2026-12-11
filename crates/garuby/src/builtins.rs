@@ -1946,39 +1946,17 @@ fn integer_bits(vm: &mut Vm) {
         Ok(Value::fixnum(bit).unwrap())
     });
     vm.def(int, "step", -1, |vm, a| {
-        if a.kw {
-            return err(ClassId::NOT_IMPLEMENTED_ERROR, "Integer#step with keyword arguments");
-        }
-        if a.argc > 2 {
-            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..2)", a.argc));
+        // Everything but a Fixnum loop goes to Numeric#step (enumx.rb): keywords, no block (an ArithmeticSequence), Float and other numbers.
+        if a.kw || a.blk == NO_BLOCK || a.argc > 2 || (0..a.argc).any(|i| !vm.arg(&a, i).is_fixnum()) {
+            return nstep(vm, &a);
         }
         let limit = if a.argc > 0 { vm.arg(&a, 0) } else { Value::NIL };
         let step = if a.argc > 1 { vm.arg(&a, 1) } else { Value::fixnum(1).unwrap() };
-        if a.blk == NO_BLOCK {
-            // Its size, of Fixnums (nil otherwise: CRuby's is Infinity without a limit).
-            let n = match (limit.kind(), step.kind()) {
-                (Kind::Fixnum, Kind::Fixnum) if step.as_fixnum() != 0 => {
-                    let (from, l, s) = (vm.recv(&a).as_fixnum(), limit.as_fixnum(), step.as_fixnum());
-                    Value::fixnum(if (s > 0 && from > l) || (s < 0 && from < l) { 0 } else { (l - from) / s + 1 }).unwrap()
-                }
-                _ => Value::NIL,
-            };
-            return enumerator(vm, &a, "step", n);
-        }
-        let step = match step.kind() {
-            Kind::Fixnum => step.as_fixnum(),
-            Kind::Nil => return err(ClassId::TYPE_ERROR, "step must be numeric"),
-            // CRuby compares it with 0 (its messages differ between 4.0 and master).
-            _ => return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Integer#step by {}", operand_name(vm, step))),
-        };
+        let step = step.as_fixnum();
         if step == 0 {
             return err(ClassId::ARGUMENT_ERROR, "step can't be 0");
         }
-        let limit = match limit.kind() {
-            Kind::Nil => None,
-            Kind::Fixnum => Some(limit.as_fixnum()),
-            _ => return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Integer#step to {}", operand_name(vm, limit))),
-        };
+        let limit = if a.argc > 0 { Some(limit.as_fixnum()) } else { None };
         let mut i = vm.recv(&a).as_fixnum();
         while limit.is_none_or(|l| if step > 0 { i <= l } else { i >= l }) {
             vm.yield_block(&a, &[Value::fixnum(i).unwrap()])?;
@@ -3877,6 +3855,19 @@ fn need_block(a: &Args, name: &str) -> Result<()> {
         return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("{name} without a block returns an Enumerator, which is not implemented"));
     }
     Ok(())
+}
+
+/// `Integer#step` outside its Fixnum loop: Numeric#step (enumx.rb) with the same arguments, block and keywords.
+fn nstep(vm: &mut Vm, a: &Args) -> Result {
+    let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(a, i)).collect();
+    vm.send_kw(vm.recv(a), intern("__nstep"), &args, a.blk, a.kw, a.top())
+}
+
+/// What `Integer#step` / `Range#step` without a block return: an ArithmeticSequence for numbers (enumx.rb), else an Enumerator.
+pub(crate) fn aseq(vm: &mut Vm, a: &Args, name: &str) -> Result {
+    let mut args = vec![Value::symbol(intern(name))];
+    args.extend((0..a.argc).map(|i| vm.arg(a, i)));
+    vm.send_kw(vm.recv(a), intern("__aseq"), &args, NO_BLOCK, a.kw, a.top())
 }
 
 /// Integer#upto (`step` 1) and #downto (-1).

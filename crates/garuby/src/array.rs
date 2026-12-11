@@ -1652,6 +1652,10 @@ fn range(vm: &mut Vm) {
     });
     vm.def(class, "step", 1, |vm, a| {
         let (b, e, excl) = range_parts(vm, vm.recv(&a));
+        // Without a block: an ArithmeticSequence for numbers, else an Enumerator (enumx.rb decides).
+        if a.blk == NO_BLOCK && (b != Value::NIL || e != Value::NIL) {
+            return crate::builtins::aseq(vm, &a, "step");
+        }
         if b == Value::NIL {
             return if a.blk != NO_BLOCK {
                 err(ClassId::ARGUMENT_ERROR, "#step iteration for beginless ranges is meaningless")
@@ -1673,7 +1677,7 @@ fn range(vm: &mut Vm) {
             if sf == 0.0 {
                 return err(ClassId::ARGUMENT_ERROR, "step can't be 0");
             }
-            if a.blk == NO_BLOCK { return crate::builtins::enumerator(vm, &a, "step", Value::NIL); }
+            if a.blk == NO_BLOCK { return crate::builtins::aseq(vm, &a, "step"); }
             let n = crate::float::float_step_size(bf, ef, sf, excl);
             let mut k = 0.0;
             while k < n {
@@ -1691,7 +1695,7 @@ fn range(vm: &mut Vm) {
         if step == 0 {
             return err(ClassId::ARGUMENT_ERROR, "step can't be 0");
         }
-        if a.blk == NO_BLOCK { return crate::builtins::enumerator(vm, &a, "step", Value::NIL); }
+        if a.blk == NO_BLOCK { return crate::builtins::aseq(vm, &a, "step"); }
         if step < 0 {
             return Ok(vm.recv(&a));
         }
