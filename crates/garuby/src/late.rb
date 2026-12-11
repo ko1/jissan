@@ -39,3 +39,7 @@ class Enumerator
   end
 
 end
+
+class MatchData
+  def values_at(*idx) = idx.flat_map { |i| i.is_a?(Range) ? to_a.values_at(i) : [self[i]] }
+end

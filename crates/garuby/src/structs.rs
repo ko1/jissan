@@ -141,7 +141,7 @@ pub fn define_late(vm: &mut Vm) {
 
 #[cold]
 #[inline(never)]
-fn late_load(vm: &mut Vm, a: Args, name: &str) -> Result {
+pub(crate) fn late_load(vm: &mut Vm, a: Args, name: &str) -> Result {
     crate::require::load_source(vm, "<internal:late>", include_bytes!("late.rb"), a.top())?;
     // Read after the load (a GC point): the receiver and block stay rooted in the args.
     let recv = vm.recv(&a);

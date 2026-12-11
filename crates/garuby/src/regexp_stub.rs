@@ -1308,6 +1308,7 @@ pub fn define(vm: &mut Vm) {
         let n = md_of(vm, m).unwrap().caps.len();
         Ok(strings_array(vm, m, 0..n))
     });
+    vm.def(md, "values_at", -1, |vm, a| crate::structs::late_load(vm, a, "values_at"));
     vm.def(md, "captures", 0, |vm, a| {
         let m = vm.recv(&a);
         let n = md_of(vm, m).unwrap().caps.len();
