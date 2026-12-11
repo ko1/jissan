@@ -108,6 +108,11 @@ class Enumerator
         ef = e.nil? ? (uf < 0 ? -Float::INFINITY : Float::INFINITY) : e.to_f
         n = __fstep_size(bf, ef, uf, @excl)
         k = 0
+        # an infinite unit: i * unit + beg is NaN, so only beg is yielded
+        if uf.infinite?
+          yield bf if n > 0
+          return self
+        end
         while k < n
           d = k * uf + bf
           d = ef if uf >= 0 ? ef < d : d < ef
@@ -216,6 +221,11 @@ module Kernel
       if (limit.nil? || limit.is_a?(Numeric)) && st.is_a?(Numeric)
         return Enumerator::ArithmeticSequence.allocate.__init(self, meth, args, kw, self, limit, st, false)
       end
+      unless kw.empty?
+        # by: / to: are not carried by an Enumerator (no keyword flag): the same call with positional arguments
+        raise TypeError, "0 can't be coerced into #{st.class}" if kw.key?(:by) && !st.is_a?(Numeric)
+        return __enum(meth, nil, limit, st)
+      end
     end
     __enum(meth, nil, *args)
   end
@@ -257,8 +267,13 @@ class Numeric
       uf = st.to_f
       ef = limit.nil? ? (uf < 0 ? -Float::INFINITY : Float::INFINITY) : limit.to_f
       bf = to_f
+      st > 0 unless st.is_a?(Numeric)
       n = __fstep_size(bf, ef, uf, false)
       k = 0
+      if uf.infinite?
+        yield bf if n > 0
+        return self
+      end
       while k < n
         d = k * uf + bf
         d = ef if uf >= 0 ? ef < d : d < ef

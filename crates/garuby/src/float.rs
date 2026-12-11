@@ -60,6 +60,9 @@ impl Vm<'_> {
 
 /// The number of steps of a Float `Range#step` (CRuby's ruby_float_step_size).
 pub(crate) fn float_step_size(beg: f64, end: f64, unit: f64, excl: bool) -> f64 {
+    if unit.is_infinite() {
+        return if (unit > 0.0 && beg <= end) || (unit < 0.0 && beg >= end) { 1.0 } else { 0.0 };
+    }
     let n = (end - beg) / unit;
     let err = ((beg.abs() + end.abs() + (end - beg).abs()) / unit.abs() * f64::EPSILON).min(0.5);
     if unit == 0.0 {
