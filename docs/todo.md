@@ -135,6 +135,15 @@
 
 ## Ruby の機能
 
+- [ ] **fix-15 で見つけて直さなかったもの（2026-12-11）**（`ruby tools/why.rb` の上位）:
+  - パニック: `->(a, b = zx316) { }; zx316 = 4`（後で定義されるローカルを既定値で参照する lambda）を呼ぶと
+    `vm.rs:749 an unset optional argument escaped`（CRuby は NameError）。再現は `t/hand/cov_clo316_1201.rb:85`。
+    呼び出しの経路に触るので別の回で opus。
+  - `RationalNode` 242 件・`ImaginaryNode` 7 件（Rational / Complex が無い）、`eval` の文字列 145 件（fileutils の `module_eval`）、
+    `Random`（MT19937 と `shuffle` / `sample` の `random:` で CRuby と同じ列が要る）約 14 件、`Thread`・`Mutex`・
+    `ConditionVariable`（timeout.rb、pp.rb の `Thread.current`）、`Encoding` / `String#encoding`（cgi/escape）、
+    `Proc#inspect` が `#<Proc:0x... file:line (lambda)>` でない、`attr_*` の `Method#source_location`（行を持っていない）。
+
 - **方針（2026-11-26）**: builtin（Array・Hash・String のメソッド、prelude）は増やさない。
   runtime を ASTrust と共有するかは、ASTrust の moving GC ができてから決めるので、それまでは
   テストに要る最小限だけにする。進めるのは言語の中核（コンパイラ・VM）。優先順は
