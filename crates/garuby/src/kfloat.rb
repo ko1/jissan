@@ -8,6 +8,10 @@ module Kernel
         return s.sub(/\.(?=\D|\z)/, ".0").to_f
       elsif s.match?(/\A[+-]?0[xX][0-9a-fA-F]+(?:_[0-9a-fA-F]+)*\z/)
         return s.to_i(16).to_f
+      elsif (m = s.match(/\A([+-]?)0[xX]([0-9a-fA-F]+)(?:\.([0-9a-fA-F]+))?[pP]([+-]?\d+)\z/))
+        f = m[2].to_i(16) + (m[3] ? m[3].to_i(16).to_f / (16 ** m[3].size) : 0)
+        f = f * (2.0 ** m[4].to_i)
+        return m[1] == "-" ? -f : f
       end
       return nil unless exception
       raise ArgumentError, "invalid value for Float(): #{x.inspect}"

@@ -43,3 +43,11 @@ end
 class MatchData
   def values_at(*idx) = idx.flat_map { |i| i.is_a?(Range) ? to_a.values_at(i) : [self[i]] }
 end
+
+class Integer
+  def nonzero? = self == 0 ? nil : self
+end
+
+class Float
+  def nonzero? = self == 0 ? nil : self
+end
