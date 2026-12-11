@@ -399,6 +399,7 @@ end
 
 module Kernel
   def Rational(a, b = (no_b = true), exception: true)
+    raise ArgumentError, "expected true or false as exception: #{exception.inspect}" unless exception == true || exception == false
     begin
       raise TypeError, "can't convert nil into Rational" if a.nil? || (!no_b && b.nil?)
       x = Rational.__conv(a, no_b)

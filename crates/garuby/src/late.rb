@@ -5,7 +5,8 @@ module Enumerable
     v = init
     f = nil
     c = 0.0
-    each do |e|
+    each do |*e|
+      e = e.size <= 1 ? e[0] : e
       e = yield(e) if block_given?
       num = e.is_a?(Integer) || e.is_a?(Rational)
       if f.nil?

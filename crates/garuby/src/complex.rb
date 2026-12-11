@@ -376,6 +376,7 @@ end
 
 module Kernel
   def Complex(a, b = nil, exception: true)
+    raise ArgumentError, "expected true or false as exception: #{exception.inspect}" unless exception == true || exception == false
     if a.is_a?(String)
       c = Complex.__parse(a, true)
       raise ArgumentError, "invalid value for convert(): #{a.inspect}" unless c || !exception
