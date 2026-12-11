@@ -1,0 +1,25 @@
+[1, 2, 1, 2, 1]
+[1, 2, 1, 2]
+[1, 2, 3, 1, 2, 3, 1]
+nil
+nil
+[[1, 3], [1, 4], [2, 3], [2, 4]]
+[[1], [2]]
+[[1, 3, 4], [1, 3, 5], [2, 3, 4], [2, 3, 5]]
+[]
+[1, 2]
+[[1, 7], [2, 7]]
+[1, 2, 3, 1]
+[TypeError, "no implicit conversion of nil into Array"]
+[RangeError, "too big to product"]
+[1, 2]
+0
+[1]
+"#<Enumerator: [1, 2]:cycle>"
+"#<Enumerator: [1, 2]:cycle(2)>"
+6
+Infinity
+0
+Enumerator
+[TypeError, "no implicit conversion of String into Integer"]
+[[1, 2], [3, 4, 5]]

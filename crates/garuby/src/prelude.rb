@@ -444,11 +444,6 @@ module Enumerable
     a
   end
 
-  def cycle(n)
-    n.times { each { |x| yield x } }
-    nil
-  end
-
   def group_by
     return __enum(:group_by, :size) unless block_given?
     h = {}

@@ -2685,6 +2685,62 @@ fn complex_stubs(vm: &mut Vm) {
     stubs!("real", "imaginary", "imag", "real?", "conj", "conjugate", "abs2", "arg", "angle", "phase", "polar", "rect", "rectangular", "i", "to_c");
 }
 
+/// The natives of ext.rb: byte-wise substring search (`__bindex(sub, from)` first at or after `from`,
+/// `__brindex(sub, from)` last starting at or before `from`) and the codepoint of the first character.
+pub(crate) fn ext_natives(vm: &mut Vm) {
+    fn find(vm: &Vm, a: &Args, last: bool) -> Option<usize> {
+        let h = vm.string_bytes(vm.recv(a))?;
+        let n = vm.string_bytes(vm.arg(a, 0))?;
+        let from = vm.arg(a, 1).as_fixnum().max(0) as usize;
+        if n.len() > h.len() {
+            return None;
+        }
+        if last {
+            (0..=from.min(h.len() - n.len())).rev().find(|&i| h[i..].starts_with(n))
+        } else {
+            (from..=h.len() - n.len()).find(|&i| h[i..].starts_with(n))
+        }
+    }
+    vm.def_private(ClassId::STRING, "__bindex", 2, |vm, a| Ok(find(vm, &a, false).map_or(Value::NIL, |i| Value::fixnum(i as i64).unwrap())));
+    vm.def_private(ClassId::STRING, "__brindex", 2, |vm, a| Ok(find(vm, &a, true).map_or(Value::NIL, |i| Value::fixnum(i as i64).unwrap())));
+    vm.def_private(ClassId::STRING, "__ord", 0, |vm, a| {
+        let b = vm.string_bytes(vm.recv(&a)).unwrap_or(&[]);
+        let first = (1..=b.len().min(4)).find_map(|n| std::str::from_utf8(&b[..n]).ok()).and_then(|t| t.chars().next());
+        match first {
+            Some(ch) => Ok(Value::fixnum(ch as i64).unwrap()),
+            None => err(ClassId::ARGUMENT_ERROR, "invalid byte sequence in UTF-8"),
+        }
+    });
+}
+
+/// `__math(op, x, y)` for math.rb: the f64 functions of libm.
+pub(crate) fn fmath(vm: &mut Vm, a: Args) -> Result {
+    let (op, x, y) = (vm.arg(&a, 0).as_fixnum(), vm.float_of(vm.arg(&a, 1)).unwrap_or(0.0), vm.float_of(vm.arg(&a, 2)).unwrap_or(0.0));
+    let r = match op {
+        0 => x.sin(),
+        1 => x.cos(),
+        2 => x.tan(),
+        3 => x.asin(),
+        4 => x.acos(),
+        5 => x.atan(),
+        6 => x.sinh(),
+        7 => x.cosh(),
+        8 => x.tanh(),
+        9 => x.asinh(),
+        10 => x.acosh(),
+        11 => x.atanh(),
+        12 => x.exp(),
+        13 => x.ln(),
+        14 => x.log2(),
+        15 => x.log10(),
+        16 => x.sqrt(),
+        17 => x.cbrt(),
+        18 => x.hypot(y),
+        _ => x.atan2(y),
+    };
+    Ok(vm.new_float(r))
+}
+
 #[cold]
 #[inline(never)]
 fn complex_load(vm: &mut Vm, a: &Args, name: &str) -> Result {
@@ -2766,7 +2822,8 @@ pub(crate) fn coerce_op(vm: &mut Vm, a: &Args, op: &str) -> Option<Result> {
 #[inline(never)]
 pub(crate) fn coerce_eq(vm: &mut Vm, a: &Args) -> Result {
     let (x, y) = (vm.recv(a), vm.arg(a, 0));
-    if vm.find_method(y, intern("coerce")).is_err() {
+    // Integer == Integer reaches here only without the opt_eq path (GARUBY_NO_OPT); Integer has `coerce` once ext.rb is loaded.
+    if y.is_fixnum() || vm.find_method(y, intern("coerce")).is_err() {
         return Ok(Value::bool(x == y));
     }
     let r = vm.send(y, intern("=="), &[x], a.top())?;

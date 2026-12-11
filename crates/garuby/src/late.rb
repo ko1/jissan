@@ -2,9 +2,73 @@
 module Enumerable
   def collect_concat(&b) = b ? flat_map(&b) : __enum(:collect_concat, :size)
 
+  def cycle(n = nil)
+    unless block_given?
+      sz = respond_to?(:size) && (n.nil? || n.is_a?(Integer)) ? size : nil
+      sz = n.nil? ? (sz == 0 ? 0 : Float::INFINITY) : (n <= 0 ? 0 : sz * n) if sz
+      return __enum(:cycle, sz, *(n.nil? ? [] : [n]))
+    end
+    unless n.nil? || n.is_a?(Integer)
+      raise TypeError, "no implicit conversion of #{n.class} into Integer" unless n.respond_to?(:to_int)
+      n = n.to_int
+    end
+    a = is_a?(Array) ? self : to_a
+    if n.nil?
+      while !a.empty?
+        i = 0
+        while i < a.size
+          yield a[i]
+          i += 1
+        end
+      end
+      return nil
+    end
+    while n > 0
+      i = 0
+      while i < a.size
+        yield a[i]
+        i += 1
+      end
+      n -= 1
+    end
+    nil
+  end
+
 end
 
 class Array
+  def product(*others)
+    lists = [self] + others.map do |o|
+      next o if o.is_a?(Array)
+      raise TypeError, "no implicit conversion of #{o.nil? ? 'nil' : o.class} into Array" unless o.respond_to?(:to_ary)
+      r = o.to_ary
+      raise TypeError, "can't convert #{o.class} into Array (#{o.class}#to_ary gives #{r.class})" unless r.is_a?(Array)
+      r
+    end
+    return(block_given? ? self : []) if lists.any?(&:empty?)
+    if block_given?
+      __product(lists, 0, []) { |c| yield c }
+      return self
+    end
+    total = lists.inject(1.0) { |a, l| a * l.size }
+    raise RangeError, "too big to product" if total > 4611686018427387903
+    # CRuby fails the allocation of the result (8 bytes an element) here; NoMemoryError is not defined otherwise.
+    raise(Object.const_defined?(:NoMemoryError) ? NoMemoryError : (Object.const_set(:NoMemoryError, Class.new(Exception))), "failed to allocate memory") if total > 268435456
+    r = []
+    __product(lists, 0, []) { |c| r << c }
+    r
+  end
+
+  def __product(lists, i, cur, &b)
+    return b.call(cur.dup) if i == lists.size
+    lists[i].each do |x|
+      cur.push(x)
+      __product(lists, i + 1, cur, &b)
+      cur.pop
+    end
+  end
+  private :__product
+
   def values_at(*idx)
     n = size
     idx.flat_map do |i|
