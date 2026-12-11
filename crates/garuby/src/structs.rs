@@ -141,6 +141,8 @@ pub fn define_late(vm: &mut Vm) {
     vm.def(ClassId::KERNEL, "at_exit", -1, |vm, a| late_load(vm, a, "at_exit"));
     vm.def(ClassId::INTEGER, "nonzero?", 0, |vm, a| late_load(vm, a, "nonzero?"));
     vm.def(ClassId::FLOAT, "nonzero?", 0, |vm, a| late_load(vm, a, "nonzero?"));
+    vm.def(ClassId::NUMERIC, "nonzero?", 0, |vm, a| late_load(vm, a, "nonzero?"));
+    vm.def(ClassId::NUMERIC, "to_int", 0, |vm, a| late_load(vm, a, "to_int"));
     vm.def_private(ClassId::KERNEL, "`", 1, |vm, a| late_load(vm, a, "`"));
     vm.def_private(ClassId::KERNEL, "__xsh", 1, xsh);
     vm.def_private(ClassId::KERNEL, "__set_status", 1, |vm, a| {
