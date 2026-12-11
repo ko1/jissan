@@ -139,6 +139,53 @@ pub fn define_late(vm: &mut Vm) {
     vm.def(ClassId::KERNEL, "at_exit", -1, |vm, a| late_load(vm, a, "at_exit"));
     vm.def(ClassId::INTEGER, "nonzero?", 0, |vm, a| late_load(vm, a, "nonzero?"));
     vm.def(ClassId::FLOAT, "nonzero?", 0, |vm, a| late_load(vm, a, "nonzero?"));
+    vm.def_private(ClassId::KERNEL, "`", 1, |vm, a| late_load(vm, a, "`"));
+    vm.def_private(ClassId::KERNEL, "__xsh", 1, xsh);
+    vm.def_private(ClassId::KERNEL, "__set_status", 1, |vm, a| {
+        let st = vm.arg(&a, 0);
+        vm.set_global(intern("$?"), st);
+        Ok(st)
+    });
+}
+
+/// `__xsh(cmd)`: runs `cmd` (by the shell only if it needs one, as CRuby), stdin and stderr
+/// inherited; `[stdout, pid, raw wait status]`, or the errno Integer when it could not start.
+fn xsh(vm: &mut Vm, a: Args) -> Result {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{Command, Stdio};
+    const META: &[u8] = b"*?{}[]<>()~&|\\$;'`\"\n#=%";
+    const RESERVED: [&str; 28] = [".", ":", "break", "case", "continue", "do", "done", "elif", "else", "esac", "eval", "exec", "exit", "export", "fi", "for", "if", "in", "readonly", "return", "set", "shift", "then", "times", "trap", "unset", "until", "while"];
+    let Some(cmd) = vm.string_bytes(vm.arg(&a, 0)).map(|b| b.to_vec()) else {
+        return err(ClassId::TYPE_ERROR, "no implicit conversion into String");
+    };
+    let words: Vec<&[u8]> = cmd.split(|c| c.is_ascii_whitespace()).filter(|w| !w.is_empty()).collect();
+    let direct = !cmd.iter().any(|c| META.contains(c)) && words.first().is_some_and(|w| !RESERVED.iter().any(|r| r.as_bytes() == *w));
+    let mut c = if direct {
+        let mut c = Command::new(std::ffi::OsStr::from_bytes(words[0]));
+        c.args(words[1..].iter().map(|w| std::ffi::OsStr::from_bytes(w)));
+        c
+    } else {
+        let mut c = Command::new("/bin/sh");
+        c.arg("-c").arg(std::ffi::OsStr::from_bytes(&cmd));
+        c
+    };
+    c.stdout(Stdio::piped());
+    let child = match c.spawn() {
+        Ok(ch) => ch,
+        Err(e) => return Ok(Value::fixnum(e.raw_os_error().unwrap_or(2) as i64).unwrap()),
+    };
+    let pid = child.id();
+    let out = match child.wait_with_output() {
+        Ok(o) => o,
+        Err(e) => return Ok(Value::fixnum(e.raw_os_error().unwrap_or(5) as i64).unwrap()),
+    };
+    let raw = out.status.into_raw();
+    let s = vm.new_string(out.stdout);
+    vm.push_root(s);
+    let r = vm.new_array(vec![s, Value::fixnum(pid as i64).unwrap(), Value::fixnum(raw as i64).unwrap()]);
+    vm.pop_root();
+    Ok(r)
 }
 
 #[cold]

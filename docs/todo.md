@@ -290,6 +290,8 @@
   ASTro は GMP などの外部割り当ても閾値に
   足す。Bignum を入れるときに要る。
 
+- [ ] `[P2][S]` 要旨: fix-23（2026-12-11）の残り。バッククォート・`%x{}` は `Kernel#\`` への send にした（XString の止まり約 20 本が消えた）。残り: 子プロセスは stdin・stderr を継承するだけ（`system` / `spawn` / `IO.popen`〈why.rb に undefined method popen が 2〉/ `Process.wait` / `exit!` は無い）、`$?` は thread ごとでなく global、`Process::Status` は `stopped?` / `&` / `>>` 無し、シグナル名は 13 個だけ、`Process` に pid 以外が無い（`Process.ppid` など）。why.rb の次の小さい止まり: PostExecutionNode（`END { }`、2 本。`at_exit` へ下ろすだけ）、SourceEncodingNode（`__ENCODING__`、3 本、`Encoding` 定数が要る）、SplatNode（3 本）、ImaginaryNode 60（Complex）
+
 ## 例外の表示
 
 - **SystemStackError の深さ** `[P3][S][推定]`: garuby は 10,000 段で打ち切る。

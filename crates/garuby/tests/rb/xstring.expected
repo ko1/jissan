@@ -1,0 +1,23 @@
+nil
+"hi\n"
+Process::Status
+0
+true
+0
+Integer
+"yo there\n"
+"a b\n"
+3
+false
+768
+"pid N exit 3"
+"#<Process::Status: pid N exit 3>"
+nil
+true
+9
+"pid N SIGKILL (signal 9)"
+false
+true
+"No such file or directory - nonexistent_zz_cmd"
+"custom:ls 3"
+"custom:abc"
