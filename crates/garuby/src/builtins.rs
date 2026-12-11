@@ -1368,7 +1368,11 @@ fn string(vm: &mut Vm) {
     vm.def(string, "===", 1, eq);
     vm.def(string, "eql?", 1, eq);
     vm.def(string, "<=>", 1, |vm, a| {
-        let Some(o) = vm.string_bytes(vm.arg(&a, 0)) else { return Ok(Value::NIL) };
+        let mut other = vm.arg(&a, 0);
+        if vm.string_bytes(other).is_none() && vm.lookup(vm.class_of(other), intern("to_str")).is_some() {
+            other = vm.send(other, intern("to_str"), &[], a.top())?;
+        }
+        let Some(o) = vm.string_bytes(other) else { return Ok(Value::NIL) };
         Ok(Value::fixnum(vm.string_bytes(vm.recv(&a)).unwrap().cmp(o) as i64).unwrap())
     });
     vm.def(string, "+", 1, |vm, a| {
