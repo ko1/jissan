@@ -1,0 +1,208 @@
+e=[1,2,3].each; [e.next_values, e.peek_values, e.next_values] => [[1], [2], [2]]
+e=Enumerator.new{|y| y.yield 1,2; y.yield; y.yield nil; y << 5}; a=[]; 4.times{a<<e.next_values}; a => [[1, 2], [], [nil], [5]]
+[1,2].each.each_with_index.to_a => [[1, 0], [2, 1]]
+(([1,2].each + [3]).to_a) => [1, 2, 3]
+([1,2].each + [3]) => #<Enumerator::Chain: [#<Enumerator: [1, 2]:each>, [3]]>
+[1].chain([2],[3]).to_a => [1, 2, 3]
+[1].chain([2]).size => 2
+[1].chain([2]).inspect => "#<Enumerator::Chain: [[1], [2]]>"
+[1].each.chain => #<Enumerator::Chain: [#<Enumerator: [1]:each>]>
+Enumerator::Chain.new([1],[2]).to_a => [1, 2]
+(1..3).lazy.chain([4]).to_a => [1, 2, 3, 4]
+(1..3).lazy.chain([4]).class => Enumerator::Lazy
+(1..3).lazy.eager.class => Enumerator
+(1..3).lazy.eager.to_a => [1, 2, 3]
+[1,nil,2].lazy.compact.to_a => [1, 2]
+(1..6).lazy.filter_map{|x| x*2 if x.even?}.to_a => [4, 8, 12]
+(1..3).lazy.with_index.to_a => [[1, 0], [2, 1], [3, 2]]
+(1..3).lazy.with_index(1).map{|a,i| a*i}.to_a => [1, 4, 9]
+(1..3).lazy.with_index{|a,i| }.to_a => [1, 2, 3]
+(1..3).lazy.zip(4..6).to_a => [[1, 4], [2, 5], [3, 6]]
+(1..3).lazy.zip([4]).first(2) => [[1, 4], [2, nil]]
+[1,1,2].lazy.uniq.to_a => [1, 2]
+[1,2,3].lazy.uniq{|x| x%2}.to_a => [1, 2]
+(1..10).lazy.take_while{|x| x<3}.to_a => [1, 2]
+(1..10).lazy.drop_while{|x| x<8}.to_a => [8, 9, 10]
+(1..3).lazy.flat_map{|x|[x,x]}.to_a => [1, 1, 2, 2, 3, 3]
+(1..3).lazy.zip(4..6){|a| } => nil
+(1..3).lazy.take(2).size => 2
+(1..3).lazy.inspect => "#<Enumerator::Lazy: 1..3>"
+(1..3).lazy.map{}.inspect => "#<Enumerator::Lazy: #<Enumerator::Lazy: 1..3>:map>"
+(1..3).lazy.with_index.inspect => "#<Enumerator::Lazy: #<Enumerator::Lazy: 1..3>:with_index(0)>"
+(1..3).lazy.eager.inspect => "#<Enumerator: #<Enumerator::Lazy: 1..3>:each>"
+(1..3).lazy.compact.inspect => "#<Enumerator::Lazy: #<Enumerator::Lazy: 1..3>:compact>"
+(1..3).lazy.chain([1]).inspect => "#<Enumerator::Lazy: #<Enumerator::Chain: [#<Enumerator::Lazy: 1..3>, [1]]>>"
+o=Object.new; def o.each(*a); yield a; end; o.to_enum(:each,1,2).each(3).to_a => [[1, 2, 3]]
+e=[1,2,3].each_slice(2); e.each(1) rescue $!.class => #<Enumerator: [1, 2, 3]:each_slice(2, 1)>
+e=[1,2,3].to_enum(:each_slice, 2); e.each.to_a => [[1, 2], [3]]
+e=[1,2,3].enum_for(:each_with_index); e.each(){}.class => Array
+1.step(10,3) => (1.step(10, 3))
+1.step(10,3).class => Enumerator::ArithmeticSequence
+1.step(10,3).to_a => [1, 4, 7, 10]
+(1..10).step(2) => ((1..10).step(2))
+(1..10).step(2).to_a => [1, 3, 5, 7, 9]
+(1..10) % 3 => ((1..10).%(3))
+((1..10) % 3).to_a => [1, 4, 7, 10]
+1.step(10,3) == (1..10).step(3) => true
+1.step(10,3) == 1.step(10,3) => true
+1.step(10,3).first => 1
+1.step(10,3).first(2) => [1, 4]
+1.step(10,3).last => 10
+1.step(10,3).last(2) => [7, 10]
+1.step(10,3).size => 4
+1.step(10,3).begin => 1
+1.step(10,3).end => 10
+1.step(10,3).step => 3
+1.step(10,3).exclude_end? => false
+(1...10).step(3).exclude_end? => true
+(1...10).step(3).last => 7
+1.step(by: 2, to: 9) => (1.step(by: 2, to: 9))
+1.step(by: 2) => (1.step(by: 2))
+1.step(by: 2).size => Infinity
+1.step(by: -1, to: -3).to_a => [1, 0, -1, -2, -3]
+1.0.step(2.0, 0.5) => (1.0.step(2.0, 0.5))
+1.0.step(2.0, 0.5).to_a => [1.0, 1.5, 2.0]
+(1.0..2.0).step(0.5).to_a => [1.0, 1.5, 2.0]
+(1..).step(5).first(3) => [1, 6, 11]
+(1..).step(5) => ((1..).step(5))
+10.step(1,-3).to_a => [10, 7, 4, 1]
+10.step(1,-3).last => 1
+1.step(10,3).hash == 1.step(10,3).hash => true
+1.step(10,3).min => 1
+1.step(10,3).max => 10
+1.step(10,3).minmax => [1, 10]
+1.step(10,3).sum => 22
+1.step(10,3).each{}.class => Enumerator::ArithmeticSequence
+1.step(10,3).lazy.map{|x|x}.first(2) => [1, 4]
+1.step(10,3).with_index.to_a => [[1, 0], [4, 1], [7, 2], [10, 3]]
+1.step(10,3).next => 1
+1.step(10, 0) rescue $!.message => "step can't be 0"
+(1..10).step(0) rescue $!.message => "step can't be 0"
+1.step(10,3).take(2) => [1, 4]
+(1..3).each_entry.to_a => [1, 2, 3]
+[1,2].chain([3]).to_a => [1, 2, 3]
+[1,2].chain([3]).size => 3
+{a: 1}.chain([3]).to_a => [[:a, 1], 3]
+(1..2).chain([3]).inspect => "#<Enumerator::Chain: [1..2, [3]]>"
+(1..3).each_slice(2).chain([3]).to_a => [[1, 2], [3], 3]
+([1].each + [2] + [3]).inspect => "#<Enumerator::Chain: [#<Enumerator::Chain: [#<Enumerator: [1]:each>, [2]]>, [3]]>"
+([1].each + [2]).size => 2
+e=[1].chain([2],[3]); [e.next, e.next, e.next, (e.next rescue $!.class)] => NoMethodError: undefined method 'next' for an instance of Enumerator::Chain
+e=[1].chain([2]); e.each.class => Enumerator
+e=[1].chain([2]); e.each{}.equal?(e) => true
+[1].chain(3).to_a => NoMethodError: undefined method 'each' for an instance of Integer
+e=[1].chain; e.size => 1
+[1].chain((1..Float::INFINITY)).size => Infinity
+(1..3).lazy.chain([4]).map{|x|x*2}.first(3) => [2, 4, 6]
+(1..3).lazy + [4] => #<Enumerator::Lazy: #<Enumerator::Chain: [#<Enumerator::Lazy: 1..3>, [4]]>>
+e=[[1,2],[3,4]].each; [e.next_values, e.peek_values, e.next, e.next_values.frozen?] => StopIteration: iteration reached an end
+e=[1].each; e.next; e.next_values rescue $!.class => StopIteration
+e=[1,2].each; e.next_values; e.rewind; e.next_values => [1]
+1.step(10, 0) => ArgumentError: step can't be 0
+1.step(10, 0){} => ArgumentError: step can't be 0
+1.step(10, nil).to_a => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+1.step(10, nil){} => TypeError: step must be numeric
+1.step(3, 1.0).to_a => [1.0, 2.0, 3.0]
+1.step(3, 0.5).to_a => [1.0, 1.5, 2.0, 2.5, 3.0]
+1.step(3, 0.5) => (1.step(3, 0.5))
+1.step(3, 0.5).size => 5
+1.step(2.5).to_a => [1.0, 2.0]
+1.step(Float::INFINITY, 2).first(3) => [1.0, 3.0, 5.0]
+1.step(Float::INFINITY, 2).size => Infinity
+1.step(-5, -2).to_a => [1, -1, -3, -5]
+1.step(-5, -2).size => 4
+1.step(by:-2, to:-5).to_a => [1, -1, -3, -5]
+1.step(5, by: 2) => (1.step(5, by: 2))
+1.step(5, to: 2) => ArgumentError: to is given twice
+1.step(5, 2, by: 2) => ArgumentError: step is given twice
+1.step(foo: 2) => ArgumentError: unknown keyword: :foo
+1.step(1,2,3) => ArgumentError: wrong number of arguments (given 3, expected 0..2)
+1.step(by: 2).first(3) => [1, 3, 5]
+1.step(by: 2, to: 9).last => 9
+1.step(by: 2, to: 9).last(2) => [7, 9]
+1.step(by: 2, to: 9).last(-1) => ArgumentError: negative array size
+1.step(by: 2).last => RangeError: cannot get the last element of endless arithmetic sequence
+1.step(by: 2).last(2) => RangeError: cannot get the last element of endless arithmetic sequence
+1.step(10,3).last(20) => [1, 4, 7, 10]
+1.step(0, 3).last => nil
+1.step(0, 3).to_a => []
+1.step(0, 3).size => 0
+(1.0..2.0).step(0.5) => ((1.0..2.0).step(0.5))
+(1.0..2.0).step(0.5).size => 3
+(1.0...2.0).step(0.5).size => 2
+(1.0...2.0).step(0.5).last => 1.5
+(1.0..2.0).step(0.5).last(2) => [1.5, 2.0]
+(1.0..2.0).step(0.5).first => 1.0
+(1.0..2.0).step(0.5).first(2) => [1.0, 1.5]
+(0.1..1.0).step(0.1).to_a => [0.1, 0.2, 0.30000000000000004, 0.4, 0.5, 0.6, 0.7000000000000001, 0.8, 0.9, 1.0]
+(0.1..1.0).step(0.1).last => 1.0
+(1..10).step(3).include?(4) => true
+((1..10).step(3)).eql?((1..10).step(3)) => true
+(1..10).step(3).hash == (1..10).step(3).hash => true
+(1...10).step(3) == (1..10).step(3) => false
+(1..10).step(3) === (1..10).step(3) => true
+(1..10).step(3).each_slice(2).to_a => [[1, 4], [7, 10]]
+(1..10).step(3).map{|x| x*2} => [2, 8, 14, 20]
+(1..10).step(3).each_with_index.to_a => [[1, 0], [4, 1], [7, 2], [10, 3]]
+(1..10).step(3).with_index.to_a => [[1, 0], [4, 1], [7, 2], [10, 3]]
+(1..10).step(3).lazy.map{|x| x*2}.to_a => [2, 8, 14, 20]
+(1..10).step(3).reverse_each.to_a => [10, 7, 4, 1]
+(1..10).step(3).min => 1
+(1..10).step(3).sum => 22
+(1..10).step(3).include?(5) => false
+(1..10).step(3).each{|x| break x} => 1
+e=(1..10).step(3); [e.next, e.next, e.peek] => [1, 4, 7]
+(1..10).step(-1).to_a => []
+(1..10).step(-1).size => 0
+(10..1).step(-3).to_a => [10, 7, 4, 1]
+(10..1).step(-3) => ((10..1).step(-3))
+(10..1).step(-3).last => 1
+(1..10).step(3.0).to_a => [1.0, 4.0, 7.0, 10.0]
+(1..10).step(3.0) => ((1..10).step(3.0))
+(1..nil).step(2).size => Infinity
+(1..nil).step(2).last => RangeError: cannot get the last element of endless arithmetic sequence
+(1..).step(2).first(2) => [1, 3]
+(..5).step(2) => ((..5).step(2))
+('a'..'e') % 2 => #<Enumerator: "a".."e":%(2)>
+(1..10) % 3.5 => ((1..10).%(3.5))
+((1..10) % 3).each{|x| break x} => 1
+(1..10).step(3).class.ancestors.first(3) => [Enumerator::ArithmeticSequence, Enumerator, Enumerable]
+Enumerator::ArithmeticSequence.new => NoMethodError: undefined method 'new' for class Enumerator::ArithmeticSequence
+Enumerator::Chain.new.to_a => []
+Enumerator::Chain.ancestors.first(3) => [Enumerator::Chain, Enumerator, Enumerable]
+Enumerator::ArithmeticSequence.instance_method(:last).owner => Enumerator::ArithmeticSequence
+5.step(1, -2).to_a => [5, 3, 1]
+3.step(1).to_a => []
+3.step(1){} => 3
+373.step(10, 4){|x| print x} => 3
+3.04.05.03.0.step(5.0){|x| print x} => 3.0
+3.0 3.5 4.0 4.5 5.0 3.0.step(5.0, 0.5){|x| print x, ' '} => 3.0
+3.0 3.5 4.0 4.5 5.0 3.step(5.0, 0.5){|x| print x, ' '} => 3
+3.step(Rational(7,2), Rational(1,4)).to_a => [3, (13/4), (7/2)]
+3 13/4 7/2 3.step(Rational(7,2), Rational(1,4)){|x| print x, ' '} => 3
+1.step(3){} => 1
+1.step(3){|x|}.class => Integer
+(1..3).step(1){} => 1..3
+1.0.step(3.0).class => Enumerator::ArithmeticSequence
+1.0.step(3.0).size => 3
+1.0.step(by: 0.5, to: 2.0).to_a => [1.0, 1.5, 2.0]
+(1..3).step(1).size => 3
+1.step(Float::INFINITY, 2){|x| break x} => 1
+0.step(1, 0.25).to_a => [0.0, 0.25, 0.5, 0.75, 1.0]
+e=1.step(5,2); e.size => 3
+1.step(5,2).lazy.class => Enumerator::Lazy
+1.step(10,3).step => 3
+1.step(10,3).first(0) => []
+1.step(10,3).first(-1) => ArgumentError: attempt to take negative size
+1.step(10,3).take(2) => [1, 4]
+1.step(10,3).take_while{|x| x<5} => [1, 4]
+1.step(10,3).zip(1..3) => [[1, 1], [4, 2], [7, 3], [10, nil]]
+1.step(10,3).to_enum.class => Enumerator
+1.step(10,3).rewind.class => Enumerator::ArithmeticSequence
+e=[1].chain([2]); [e.respond_to?(:next), e.respond_to?(:peek), e.respond_to?(:rewind), e.respond_to?(:next_values),e.respond_to?(:with_index), e.respond_to?(:size)] => [false, false, true, false, true, true]
+(nil..nil).step(2) => ArgumentError: #step for non-numeric beginless ranges is meaningless
+(1..5).step('a') => #<Enumerator: 1..5:step("a")>
+1.step(Float::INFINITY, -2){|x| break x} => 1
+1.step(-Float::INFINITY, -2){|x| break x} => 1
+(1..Float::INFINITY).step(2).first(2) => [1.0, 3.0]
+(1..Float::INFINITY).step(2).size => Infinity

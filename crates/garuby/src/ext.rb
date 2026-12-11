@@ -579,11 +579,12 @@ class Float
 end
 
 class Range
-  def %(n) = step(n)
+  def %(n, &b) = b ? step(n, &b) : __aseq(:%, n)
 end
 
 module Enumerable
   def slice_when(&b)
+    raise ArgumentError, "tried to create Proc object without a block" unless b
     src = self
     # Lazy#slice_when / chunk_while stay lazy (an infinite source would never end otherwise).
     lazy = Enumerator.const_defined?(:Lazy) && is_a?(Enumerator::Lazy)
@@ -606,7 +607,10 @@ module Enumerable
     lazy ? r.lazy : r
   end
 
-  def chunk_while(&b) = slice_when { |x, y| !b.call(x, y) }
+  def chunk_while(&b)
+    raise ArgumentError, "tried to create Proc object without a block" unless b
+    slice_when { |x, y| !b.call(x, y) }
+  end
 
   def chunk(&b)
     return to_enum(:chunk) unless b
@@ -760,6 +764,25 @@ end
 
 class Hash
   def default_proc = __default_proc
+
+  # Copies the entries, the default (or default proc) and compare_by_identity of `other`.
+  def replace(other)
+    return self if equal?(other)
+    unless other.is_a?(Hash)
+      raise TypeError, "no implicit conversion of #{other.nil? || other == true || other == false ? other.inspect : other.class} into Hash" unless other.respond_to?(:to_hash)
+      other = other.to_hash
+    end
+    clear
+    compare_by_identity if other.compare_by_identity?
+    other.each { |k, v| self[k] = v }
+    pr = other.default_proc
+    if pr
+      self.default_proc = pr
+    else
+      self.default = other.default
+    end
+    self
+  end
 
   def default_proc=(pr)
     unless pr.nil?

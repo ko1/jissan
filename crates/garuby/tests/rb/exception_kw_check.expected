@@ -1,0 +1,5 @@
+Complex(1, exception: 1) => ArgumentError: expected true or false as exception: 1
+Rational(1, exception: 1) => ArgumentError: expected true or false as exception: 1
+Float('1', exception: 1) => ArgumentError: expected true or false as exception: 1
+Complex(1, 2, exception: false) => (1+2i)
+Complex('x', exception: false) => nil

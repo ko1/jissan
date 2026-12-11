@@ -1,0 +1,9 @@
+[42.0]
+[42.0]
+[]
+[Infinity]
+[1.0, 1.5, 2.0]
+Enumerator
+[ArgumentError, "comparison of String with 0 failed: comparator returned nil"]
+[ArgumentError, "comparison of String with 0 failed: comparator returned nil"]
+[Enumerator::ArithmeticSequence, [1.0, 3.0, 5.0]]

@@ -60,6 +60,9 @@ impl Vm<'_> {
 
 /// The number of steps of a Float `Range#step` (CRuby's ruby_float_step_size).
 pub(crate) fn float_step_size(beg: f64, end: f64, unit: f64, excl: bool) -> f64 {
+    if unit.is_infinite() {
+        return if (unit > 0.0 && beg <= end) || (unit < 0.0 && beg >= end) { 1.0 } else { 0.0 };
+    }
     let n = (end - beg) / unit;
     let err = ((beg.abs() + end.abs() + (end - beg).abs()) / unit.abs() * f64::EPSILON).min(0.5);
     if unit == 0.0 {
@@ -168,23 +171,43 @@ fn float_mod(x: f64, y: f64) -> Result<f64> {
 }
 
 /// `x op y` in doubles, for Float's operators and Integer's with a Float.
-pub fn arith(vm: &mut Vm, op: &str, x: f64, y: f64) -> Result {
+pub fn arith(vm: &mut Vm, op: &str, x: f64, y: f64, top: usize) -> Result {
     let r = match op {
         "+" => x + y,
         "-" => x - y,
         "*" => x * y,
         "/" => x / y,
         "%" => float_mod(x, y)?,
-        _ => pow(x, y)?,
+        _ if x < 0.0 && y != y.round() => return negative_pow(vm, x, y, top),
+        _ => x.powf(y),
     };
     Ok(vm.new_float(r))
 }
 
-fn pow(x: f64, y: f64) -> Result<f64> {
-    if x < 0.0 && y != y.round() {
-        return err(ClassId::NOT_IMPLEMENTED_ERROR, "a negative number to a fractional power is a Complex (not implemented)");
+/// A negative base to a fractional power is a Complex (CRuby's rb_dbl_complex_new_polar_pi).
+fn negative_pow(vm: &mut Vm, x: f64, y: f64, top: usize) -> Result {
+    let abs = (-x).powf(y);
+    let (fi, fr) = (y.trunc(), y.fract());
+    let pos = fr == 0.5;
+    let half = pos || fr == -0.5;
+    let (re, im) = if half {
+        (0.0, if ((fi / 2.0).fract() != fr) ^ pos { -abs } else { abs })
+    } else if fr == 0.0 {
+        (if (fi / 2.0).fract() != 0.0 { -abs } else { abs }, 0.0)
+    } else {
+        (abs * (std::f64::consts::PI * y).cos(), abs * (std::f64::consts::PI * y).sin())
+    };
+    let re = vm.new_float(re);
+    if fr == 0.0 {
+        return Ok(re);
     }
-    Ok(x.powf(y))
+    vm.push_root(re);
+    let im = vm.new_float(im);
+    vm.push_root(im);
+    let r = vm.send(Value::NIL, intern("Complex"), &[re, im], top);
+    vm.pop_root();
+    vm.pop_root();
+    r
 }
 
 fn recv_f(vm: &Vm, a: &Args) -> f64 { vm.float_of(vm.recv(a)).unwrap() }
@@ -192,7 +215,7 @@ fn recv_f(vm: &Vm, a: &Args) -> f64 { vm.float_of(vm.recv(a)).unwrap() }
 fn float_arith(vm: &mut Vm, a: &Args, op: &str) -> Result {
     let (x, y) = (recv_f(vm, a), vm.arg(a, 0));
     match vm.num_of(y) {
-        Some(y) => arith(vm, op, x, y),
+        Some(y) => arith(vm, op, x, y, a.top()),
         None => match crate::builtins::coerce_op(vm, a, op) {
             Some(r) => r,
             None => err(ClassId::TYPE_ERROR, format!("{} can't be coerced into Float", operand_name(vm, y))),
@@ -383,7 +406,7 @@ pub fn define(vm: &mut Vm) {
     vm.def(int, "fdiv", 1, |vm, a| {
         let (x, y) = (vm.recv(&a).as_fixnum() as f64, vm.arg(&a, 0));
         match vm.num_of(y) {
-            Some(y) => arith(vm, "/", x, y),
+            Some(y) => arith(vm, "/", x, y, a.top()),
             None => crate::builtins::coerce_op(vm, &a, "fdiv").unwrap_or_else(|| err(ClassId::TYPE_ERROR, format!("{} can't be coerced into Float", operand_name(vm, y)))),
         }
     });
