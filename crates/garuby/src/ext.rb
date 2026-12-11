@@ -44,7 +44,59 @@ class SystemExit < Exception
   def success? = @status == 0
 end
 
+module Signal
+  LIST = {"EXIT" => 0, "HUP" => 1, "INT" => 2, "QUIT" => 3, "ILL" => 4, "TRAP" => 5, "ABRT" => 6, "IOT" => 6, "FPE" => 8, "KILL" => 9, "BUS" => 7, "SEGV" => 11, "SYS" => 31, "PIPE" => 13, "ALRM" => 14, "TERM" => 15, "URG" => 23, "STOP" => 19, "TSTP" => 20, "CONT" => 18, "CHLD" => 17, "CLD" => 17, "TTIN" => 21, "TTOU" => 22, "IO" => 29, "XCPU" => 24, "XFSZ" => 25, "VTALRM" => 26, "PROF" => 27, "WINCH" => 28, "USR1" => 10, "USR2" => 12, "PWR" => 30, "POLL" => 29}.freeze
+
+  def self.list = LIST.dup
+
+  def self.signame(n)
+    n = n.to_int if !n.is_a?(Integer) && n.respond_to?(:to_int)
+    raise TypeError, "no implicit conversion of #{n.class} into Integer" unless n.is_a?(Integer)
+    LIST.key(n)
+  end
+end
+
+class SignalException < Exception
+  attr_reader :signo
+
+  def initialize(*args)
+    raise ArgumentError, "wrong number of arguments (given 0, expected 1)" if args.empty?
+    sig = args[0]
+    if !sig.is_a?(String) && !sig.is_a?(Symbol) && (sig.is_a?(Integer) || sig.respond_to?(:to_int))
+      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..2)" if args.size > 2
+      signo = sig.to_int
+      raise ArgumentError, "invalid signal number (#{signo})" if signo < 0 || signo > 64
+      name = args[1] || "SIG#{Signal.signame(signo)}"
+    else
+      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1)" if args.size > 1
+      str = sig.to_s
+      key = str.start_with?("SIG") ? str[3..] : str
+      signo = key == "EXIT" ? nil : Signal::LIST[key]
+      raise ArgumentError, "unsupported signal 'SIG#{key}'" unless signo
+      name = "SIG#{key}"
+    end
+    @signo = signo
+    super(name)
+  end
+
+  def signm = message
+end
+
+class Interrupt < SignalException
+  def initialize(msg = "Interrupt") = super(2, msg)
+end
+
 class Exception
+  def self.exception(*args) = new(*args)
+
+  def exception(*args)
+    return self if args.empty? || (args.size == 1 && args[0].equal?(self))
+    raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)" if args.size > 1
+    e = clone
+    Exception.instance_method(:initialize).bind_call(e, args[0])
+    e
+  end
+
   def detailed_message(highlight: false, **)
     msg = message.to_s
     cls = self.class.name || self.class.to_s

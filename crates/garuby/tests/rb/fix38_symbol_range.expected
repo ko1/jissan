@@ -1,0 +1,26 @@
+[:a, :b, :c, :d, :e]
+[:a, :b, :c, :d]
+[:az, :ba, :bb, :bc, :bd]
+["a", "b", "c", "d", "e"]
+[:x]
+[:p, :q, :r, :s, :t]
+58
+[:a, :b]
+5
+true
+[:e, :d, :c, :b, :a]
+nil
+Range
+ArgumentError: bad value for range
+ArgumentError: bad value for range
+Range
+2.2250738585072014e-308
+2.220446049250313e-16
+Float
+true
+false
+true
+true
+ArgumentError: wrong number of arguments (given 0, expected 1..3)
+false
+[false, true, false, true]
