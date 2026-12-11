@@ -159,7 +159,6 @@
 
 - [ ] **fix-16 で見つけて直さなかったもの（2026-12-11）**:
   - `"a\nb".each_line(chomp: true).to_a`（`Enumerator` が kwargs を位置引数の Hash にして `String#each_line` に渡す、`ruby2_keywords` が no-op のため。`subclasses_struct_data_dup`・`enumerator_kw_inspect_1125`（inspect は CRuby が `foo(offset: x)`）の 2 件）。呼び出しの経路（kw の印）に触るので別の回で opus。
-  - `a[*[1]], a[*[2]] = 1, 2` と `o[*xs] ||= v`（index の op-assign / masgn target の `SplatNode`、`masgn_order_1124l`・`kfail60_1210`・`cov_opas307_1201` ほか 4 件）。コンパイラ。
   - `File::Constants`（prelude）と `ObjectSpace::WeakMap`（強参照、`lazy_const` で objspace.rb を読む）は fix-18 で済み。tempfile.rb は次に `File.open`（user: File のメソッドは増やさない方針）で止まる。Enumerator は keyword を平らな末尾 Hash で送り直す（kw フラグを持たない）ので、`each_line(chomp: true)` は strings.rs で末尾 Hash を keyword と読む回避をした。他の builtin（`each_slice` 以外の kw を取るもの）も同じ型の不具合になりうる（呼び出しの経路＝fix-17 は触らない）。（fix-17、2026-12-11: `Module#const_missing` の既定・`const_get` の const_missing・`$>` は済み）
   - fix-18（2026-12-11）の残り: `Encoding` 定数と `String#encode` / `force_encoding` / `encoding` / `scrub`（why.tsv で計 150 件超の先頭の止まり先、設計が要る）、`Module#refine`（52）、`autoload`（21、const の inline cache に触る）、`IO.popen` / `pipe` / `Dir.chdir`、`Marshal`、`Complex`、`Queue` / `Mutex` / `ConditionVariable`（timeout.rb）、`Method#==`（Enumerable の alias 照合）、`Float()` の hex 浮動小数（`0x1p3`）と `Rational()` 周り、`Enumerator#with_index` 系の複数値 yield（enumerator_multi_yield）。
   - `__ENCODING__`（`SourceEncodingNode`）3 件は `Encoding` が先。`/a{5,4}/` の SyntaxError 文面、`unexpected write target`（3 件）も未調査。
@@ -290,7 +289,7 @@
   ASTro は GMP などの外部割り当ても閾値に
   足す。Bignum を入れるときに要る。
 
-- [ ] `[P2][S]` 要旨: fix-23（2026-12-11）の残り。バッククォート・`%x{}` は `Kernel#\`` への send にした（XString の止まり約 20 本が消えた）。残り: 子プロセスは stdin・stderr を継承するだけ（`system` / `spawn` / `IO.popen`〈why.rb に undefined method popen が 2〉/ `Process.wait` / `exit!` は無い）、`$?` は thread ごとでなく global、`Process::Status` は `stopped?` / `&` / `>>` 無し、シグナル名は 13 個だけ、`Process` に pid 以外が無い（`Process.ppid` など）。why.rb の次の小さい止まり: PostExecutionNode（`END { }`、2 本。`at_exit` へ下ろすだけ）、SourceEncodingNode（`__ENCODING__`、3 本、`Encoding` 定数が要る）、SplatNode（3 本）、ImaginaryNode 60（Complex）
+- [ ] `[P2][S]` 要旨: fix-23（2026-12-11）の残り。バッククォート・`%x{}` は `Kernel#\`` への send にした（XString の止まり約 20 本が消えた）。残り: 子プロセスは stdin・stderr を継承するだけ（`system` / `spawn` / `IO.popen`〈why.rb に undefined method popen が 2〉/ `Process.wait` / `exit!` は無い）、`$?` は thread ごとでなく global、`Process::Status` は `stopped?` / `&` / `>>` 無し、シグナル名は 13 個だけ、`Process` に pid 以外が無い（`Process.ppid` など）。why.rb の次の小さい止まり（fix-24 の後）: SourceEncodingNode（`__ENCODING__`、3 本、`Encoding` 定数が要る）、ImaginaryNode 60（Complex）、`alias :"a#{x}" :b`（interpolated Symbol の alias、2 本。`SetMethodAlias` が静的な名前だけ）。undefined method の上位: refine 55、encode 41、force_encoding 38、popen 30、scrub 27、autoload 23、pipe 21、Complex 19、super_method 8。fix-24 で済み（done.md）: `END { }`（`at_exit` へ下ろす、site ごとに 1 回。`END { redo / break / next }` は CRuby が SyntaxError なので unsupported のまま）、index の `*x` の op-assign と masgn target、`Dir.chdir` / `pwd` / `getwd`
 
 ## 例外の表示
 
