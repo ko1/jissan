@@ -142,16 +142,6 @@ module Enumerable
     inject(*args, &b)
   end
 
-  def sum(init = 0)
-    acc = init
-    if block_given?
-      each { |x| acc += yield(x) }
-    else
-      each { |x| acc += x }
-    end
-    acc
-  end
-
   def count(*args)
     n = 0
     if args.size == 1

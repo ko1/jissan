@@ -104,6 +104,7 @@ pub fn define_set(vm: &mut Vm) {
     vm.def(e, "collect_concat", -1, |vm, a| late_load(vm, a, "collect_concat"));
     vm.def(e, "cycle", -1, |vm, a| late_load(vm, a, "cycle"));
     vm.def(e, "zip", -1, |vm, a| late_load(vm, a, "zip"));
+    vm.def(e, "sum", -1, |vm, a| late_load(vm, a, "sum"));
     vm.def(e, "minmax", 0, crate::array::enum_minmax);
 }
 
