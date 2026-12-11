@@ -24,7 +24,7 @@ pub fn define(vm: &mut Vm) {
                 (Method::Missing(mid, Missing::NoEntry), vm.real_class(vm.class_of(vm.recv(&a))))
             }
         };
-        let data = MethodData { recv: vm.recv(&a), entry, owner, mid };
+        let data = MethodData { recv: vm.recv(&a), entry, owner, mid, from: owner };
         Ok(vm.alloc(Object::new(ClassId::METHOD, Body::Method(data))))
     });
 
@@ -32,7 +32,7 @@ pub fn define(vm: &mut Vm) {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         let mid = vm.name_arg(&a, 0)?;
         let Some((entry, _, owner)) = vm.lookup_entry(c, mid) else { return undefined(vm, Value::class(c), mid, true) };
-        let data = MethodData { recv: Value::UNDEF, entry, owner, mid };
+        let data = MethodData { recv: Value::UNDEF, entry, owner, mid, from: c };
         Ok(vm.alloc(Object::new(ClassId::UNBOUND_METHOD, Body::Method(data))))
     });
     vm.def(ClassId::MODULE, "define_method", -1, |vm, a| {
@@ -124,6 +124,25 @@ pub fn define(vm: &mut Vm) {
             vm.array_mut(arr)[0] = s;
             vm.pop_root();
             Ok(arr)
+        });
+        // The next definition of the name after the owner in the ancestors of the receiver's class (of the owner, for an UnboundMethod).
+        vm.def(class, "super_method", 0, |vm, a| {
+            let d = data(vm, &a);
+            let unbound = d.recv == Value::UNDEF;
+            let start = if unbound { d.from } else { vm.class_of(d.recv) };
+            let anc = vm.ancestors(start);
+            let Some(at) = anc.iter().position(|&k| k == d.owner) else { return Ok(Value::NIL) };
+            for &k in &anc[at + 1..] {
+                match vm.methods.get(&(k, d.mid)) {
+                    None | Some(Method::ZSuper) => {}
+                    Some(Method::Undef) => return Ok(Value::NIL),
+                    Some(&entry) => {
+                        let class = if unbound { ClassId::UNBOUND_METHOD } else { ClassId::METHOD };
+                        return Ok(vm.alloc(Object::new(class, Body::Method(MethodData { entry, owner: k, ..d }))));
+                    }
+                }
+            }
+            Ok(Value::NIL)
         });
         vm.def(class, "owner", 0, |vm, a| Ok(Value::class(data(vm, &a).owner)));
         vm.def(class, "arity", 0, |vm, a| Ok(Value::fixnum(entry_arity(vm, data(vm, &a).entry)).unwrap()));

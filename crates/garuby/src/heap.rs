@@ -97,6 +97,8 @@ pub struct MethodData {
     pub entry: crate::vm::Method,
     pub owner: ClassId,
     pub mid: Sym,
+    /// The class an UnboundMethod was taken from (where `super_method` searches).
+    pub from: ClassId,
 }
 
 impl std::fmt::Debug for MethodData {
