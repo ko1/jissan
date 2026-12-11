@@ -457,6 +457,7 @@ fn kernel(vm: &mut Vm) {
             Body::String(s) => Body::String(s.clone()),
             Body::Range(b, e, x) => Body::Range(*b, *e, *x),
             Body::Float(_) => return Ok(r),
+            Body::Exception(d) => Body::Exception(ExceptionData { msg: d.msg.clone(), backtrace: d.backtrace.clone(), jump: None }),
             Body::Proc(d) => Body::Proc(*d),
             // The same environment: a new local of one (`local_variable_set`, eval) is a new layer of its own.
             Body::Binding(d) => Body::Binding(*d),
@@ -708,9 +709,19 @@ fn classes(vm: &mut Vm) {
         }
         Ok(vm.recv(&a))
     });
-    vm.def(module, "method_defined?", 1, |vm, a| {
+    vm.def(module, "method_defined?", -1, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        if !(1..=3).contains(&a.argc) {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..3)", a.argc));
+        }
         let name = vm.name_arg(&a, 0)?;
+        if a.argc == 2 && !vm.arg(&a, 1).truthy() {
+            let own = match vm.methods.get(&(c, name)) {
+                None | Some(Method::Undef) => false,
+                Some(_) => vm.visibility.get(&(c, name)).copied().unwrap_or(Visibility::Public) != Visibility::Private,
+            };
+            return Ok(Value::bool(own));
+        }
         if vm.lookup_entry(c, name).is_none() {
             vm.load_ext_for(name, a.top())?;
         }

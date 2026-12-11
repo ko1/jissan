@@ -1,0 +1,43 @@
+{"EXIT" => 0, "HUP" => 1, "INT" => 2, "QUIT" => 3, "ILL" => 4, "TRAP" => 5, "ABRT" => 6, "IOT" => 6, "FPE" => 8, "KILL" => 9, "BUS" => 7, "SEGV" => 11, "SYS" => 31, "PIPE" => 13, "ALRM" => 14, "TERM" => 15, "URG" => 23, "STOP" => 19, "TSTP" => 20, "CONT" => 18, "CHLD" => 17, "CLD" => 17, "TTIN" => 21, "TTOU" => 22, "IO" => 29, "XCPU" => 24, "XFSZ" => 25, "VTALRM" => 26, "PROF" => 27, "WINCH" => 28, "USR1" => 10, "USR2" => 12, "PWR" => 30, "POLL" => 29}
+2
+"SIGTERM"
+"custom"
+2
+ArgumentError: wrong number of arguments (given 2, expected 1)
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: invalid signal number (999)
+"SIGEXIT"
+ArgumentError: unsupported signal 'SIGEXIT'
+#<SignalException: SIGHUP>
+ArgumentError: unsupported signal 'SIGint'
+"SIGINT"
+2
+"hi"
+[Interrupt, SignalException, Exception]
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+"INT"
+nil
+TypeError: no implicit conversion of String into Integer
+34
+"#<SignalException: SIGINT>"
+17
+"SIGKILL"
+"z"
+"RuntimeError"
+true
+true
+["y", false, RuntimeError, "x"]
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+["a:1"]
+true
+"z"
+ArgumentError: can't unfreeze Integer
+ArgumentError: can't unfreeze Symbol
+ArgumentError: can't unfreeze NilClass
+ArgumentError: can't unfreeze TrueClass
+ArgumentError: can't unfreeze Float
+1
+1
+ArgumentError: unexpected value for freeze: Integer
+1
+8

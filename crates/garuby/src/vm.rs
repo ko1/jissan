@@ -1325,7 +1325,7 @@ impl<'p> Vm<'p> {
     fn lazy_lib_const(&mut self, name: Sym, top: usize) -> Option<Result<()>> {
         let (path, src): (&str, &[u8]) = match name.name().as_str() {
             "Math" => ("<internal:math>", include_bytes!("math.rb")),
-            "SystemExit" if !self.ext_loaded => return Some(self.load_ext(top)),
+            "SystemExit" | "SignalException" | "Interrupt" | "Signal" if !self.ext_loaded => return Some(self.load_ext(top)),
             "Mutex" | "ConditionVariable" | "Queue" | "SizedQueue" | "ClosedQueueError" => ("<internal:sync>", include_bytes!("sync.rb")),
             _ => return None,
         };
@@ -4237,7 +4237,8 @@ impl<'p> Vm<'p> {
             Op::NewRange(d, b, e) | Op::NewRangeExclusive(d, b, e) => {
                 let (b, e) = (reg!(b), reg!(e));
                 let ok = |v: Value| v.is_fixnum() || v == Value::NIL || self.string_bytes(v).is_some();
-                if !(ok(b) && ok(e)) && !self.object_ranges_ok(b, e) {
+                let sym = |v: Value| matches!(v.kind(), Kind::Symbol(_));
+                if !(ok(b) && ok(e)) && !(sym(b) && (sym(e) || e == Value::NIL) || b == Value::NIL && sym(e)) && !self.object_ranges_ok(b, e) {
                     return err(ClassId::ARGUMENT_ERROR, "bad value for range");
                 }
                 (d, self.alloc(Object::new(ClassId::RANGE, Body::Range(b, e, matches!(op, Op::NewRangeExclusive(..))))))

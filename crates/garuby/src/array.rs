@@ -1368,17 +1368,25 @@ fn nbest(vm: &mut Vm, a: &Args, src: Src, n: i64, dir: i32, by: bool) -> Result 
 
 /// The pieces of a Range of Strings (both ends Strings), or None for any other Range.
 fn string_range(vm: &Vm, b: Value, e: Value, excl: bool) -> Result<Option<Vec<Vec<u8>>>> {
+    if let (Kind::Symbol(x), Kind::Symbol(y)) = (b.kind(), e.kind()) {
+        return crate::strings::str_upto(x.name().as_bytes(), y.name().as_bytes(), excl).map(Some);
+    }
     match (vm.string_bytes(b), vm.string_bytes(e)) {
         (Some(x), Some(y)) => crate::strings::str_upto(x, y, excl).map(Some),
         _ => Ok(None),
     }
 }
 
+/// A piece of a Symbol Range is a Symbol (the Range of its names, `to_sym`'d).
+fn range_piece(vm: &mut Vm, b: Value, p: Vec<u8>) -> Value {
+    if matches!(b.kind(), Kind::Symbol(_)) { Value::symbol(intern(&String::from_utf8_lossy(&p))) } else { vm.new_string(p) }
+}
+
 /// For a Range of Strings: the same method sent to the Array of its elements (None for any other Range).
 fn via_array(vm: &mut Vm, a: &Args, name: &str) -> Result<Option<Value>> {
     let (b, e, excl) = range_parts(vm, vm.recv(a));
     let Some(pieces) = string_range(vm, b, e, excl)? else { return Ok(None) };
-    let arr = strings_array(vm, pieces);
+    let arr = strings_array(vm, pieces, b);
     let r = vm.push_root(arr);
     let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(a, i)).collect();
     let res = vm.send_kw(vm.root(r), intern(name), &args, a.blk, a.kw, a.top());
@@ -1387,11 +1395,11 @@ fn via_array(vm: &mut Vm, a: &Args, name: &str) -> Result<Option<Value>> {
 }
 
 /// An Array of new Strings (each allocated while the Array is rooted).
-fn strings_array(vm: &mut Vm, pieces: Vec<Vec<u8>>) -> Value {
+fn strings_array(vm: &mut Vm, pieces: Vec<Vec<u8>>, b: Value) -> Value {
     let out = vm.new_array(Vec::new());
     let r = vm.push_root(out);
     for p in pieces {
-        let x = vm.new_string(p);
+        let x = range_piece(vm, b, p);
         vm.with_array(vm.root(r), |o| o.push(x));
     }
     vm.pop_root()
@@ -1433,7 +1441,7 @@ fn range_minmax(vm: &mut Vm, a: &Args, is_max: bool) -> Result {
         let mut v = pieces;
         if is_max { v.reverse(); }
         v.truncate(n as usize);
-        return Ok(strings_array(vm, v));
+        return Ok(strings_array(vm, v, b));
     }
     if !generic && is_max && a.argc > 0 {
         // max(n) is the first n of #reverse_each (no block)
@@ -1598,7 +1606,7 @@ fn range(vm: &mut Vm) {
         let (b, e, excl) = range_parts(vm, vm.recv(&a));
         if let Some(pieces) = string_range(vm, b, e, excl)? {
             for p in pieces {
-                let x = vm.new_string(p);
+                let x = range_piece(vm, b, p);
                 vm.yield_block(&a, &[x])?;
             }
             return Ok(vm.recv(&a));
@@ -1703,7 +1711,7 @@ fn range(vm: &mut Vm) {
         }
         let (b, e, excl) = range_parts(vm, vm.recv(&a));
         if let Some(pieces) = string_range(vm, b, e, excl)? {
-            return Ok(strings_array(vm, pieces));
+            return Ok(strings_array(vm, pieces, b));
         }
         let all = vm.range_to_a(vm.recv(&a))?;
         Ok(vm.new_array(all))

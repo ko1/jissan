@@ -163,6 +163,9 @@ module Kernel
     unless freeze.nil? || freeze == true || freeze == false
       raise ArgumentError, "unexpected value for freeze: #{freeze.class}"
     end
+    if freeze == false && (Integer === self || Float === self || Symbol === self || nil == self || true == self || false == self || Rational === self || Complex === self)
+      raise ArgumentError, "can't unfreeze #{self.class}"
+    end
     # Array / Hash / Module have their own dup (which calls initialize_copy itself): no clone hook there yet.
     own = Module === self || method(:dup).owner != Kernel
     c = own ? dup : __copy0
