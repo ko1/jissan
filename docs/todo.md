@@ -156,6 +156,12 @@
 
 ## Ruby の機能
 
+- [ ] `[P3][S]` 要旨: fix-40（2026-12-11、`ruby tools/why.rb`、3025 本のうち ok 1424）。直した: `Enumerator::Lazy` の名前を `lazy` の前に引く、`Hash#fetch` の引数の数、`fetch_values` のブロック、`zip`（to_ary・ブロック）、`Enumerator.product`、`Enumerable#sum` の Kahan-Babuska、Complex の `i` / `<` / `clamp` の undef・`fdiv`、Rational の `floor(nil)` 等・`coerce(Complex)`・`fdiv`。直さなかった上位（why.rb の 15 位まで）は fix-34 の項と同じ（拡張ライブラリ・encoding・Bignum・Thread・Time zone はスコープ外、`unexpected write target` は CRuby も同じ構文エラー、`alias of an interpolated Symbol` は動的な名前の Op が要る）。ほかに見たが残したもの:
+  - `{a: 1}.map(&Reg.method(:reg))`（arity 2 の Method の proc に Hash の要素が 1 つの配列で渡る、map_arity_1125v / small_residuals_a_1125r）: Method#to_proc の lambda 性と yield の引数の展開の経路（呼び出しの経路、スコープ外）。
+  - `{}.freeze.default = 1`（hash_default_fetch_values の残り）: frozen（設計判断待ち）。
+  - `Enumerator#next_values` / `Enumerator::Lazy#chain` / `tap_each`、`Enumerator#each` に引数 2 つ（enum_kw_private_1122d）: 各 1 本で別々の機構（Fiber 側・キーワードの転送）。次の回に。
+  - cov_ratc80_1129 の残り: Bignum（`i20`）、`Rational ** Float`（負の数の分数乗が Complex）、Complex の `numerator` / `denominator` / `to_r`（-0.0）、`Complex#abs` の exact な 0。1 つずつは小さいが数が多い。
+
 - [ ] `[P3][S]` 要旨: fix-34（2026-12-11、`ruby tools/why.rb` の局所のものの残り。3025 本のうち ok 1372）。直した: `END { }` の局所変数の panic（2 本: end_block_nested_1016、cov_opas307_1201 は残りが Bignum）、`Complex.polar` / `rect` の実数部が虚数 0 の Complex（2 本）と `Numeric#nonzero?` / `to_int`、`class Q < o.singleton_class` と Symbol の `to_proc` の `source_location` の panic（3 本）。見て直さなかったもの（件数は why.rb）:
   - 38 `date_core`、33 `socket.so`、29 `json/ext/parser`、18 `ripper.so`、9 `coverage.so`、7 `objspace.so`、4 `digest.so`: 拡張ライブラリ（スコープ外: date / json / socket）。
   - 約 100 `no per-String encoding`（`encode` / `force_encoding`）: String ごとの encoding（スコープ外）。`Encoding::CESU_8`（3 本）も同じ根。
