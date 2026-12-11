@@ -66,6 +66,8 @@ module Enumerable
 
   def collect(&b) = b ? map(&b) : __enum(:collect, :size)
 
+  def collect_concat(&b) = b ? flat_map(&b) : __enum(:collect_concat, :size)
+
   def flat_map
     return __enum(:flat_map, :size) unless block_given?
     a = []
@@ -648,6 +650,20 @@ end
 
 class Array
   include Enumerable
+
+  def values_at(*idx)
+    n = size
+    idx.flat_map do |i|
+      next [self[i]] unless i.is_a?(Range)
+      f = i.begin ? i.begin.to_int : 0
+      l = i.end ? i.end.to_int : -1
+      f += n if f < 0
+      raise RangeError, "#{i.inspect} out of range" if f < 0
+      l += n if l < 0
+      l -= 1 if i.exclude_end? && i.end
+      (f..l).map { |k| self[k] }
+    end
+  end
 end
 
 class Range
@@ -798,6 +814,11 @@ class Enumerator
     s = @size
     return(@recv.respond_to?(:size) ? @recv.size : nil) if s == :size
     s.is_a?(Proc) ? s.call(*@args) : s
+  end
+
+  def with_object(memo, &b)
+    return __enum(:with_object, :size, memo) unless b
+    each_with_object(memo, &b)
   end
 
   def with_index(offset = 0)
