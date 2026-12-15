@@ -27,11 +27,12 @@ class StringIO
     @closed_write = false
     if mode.nil?
       @readable = true
-      @writable = true # garuby has no frozen state to make it read-only
+      @writable = !string.frozen?
     else
       m = mode.to_s
       @readable = m.start_with?("r") || m.include?("+")
       @writable = !m.start_with?("r") || m.include?("+")
+      raise Errno::EACCES if @writable && string.frozen?
       string.replace("") if m.start_with?("w")
       @append = m.start_with?("a")
     end
@@ -41,6 +42,7 @@ class StringIO
 
   def string=(s)
     @string = s
+    @writable = !s.frozen?
     @pos = 0
     @lineno = 0
     s

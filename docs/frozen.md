@@ -6,6 +6,7 @@
 
 - **ヒープのオブジェクト**: `Object::shape`（u32）の最上位 bit（`shape::FROZEN`）。`Shapes` の関数は入口でこの bit を落とすので、凍結しても ivar の slot の位置は変わらない。GC はオブジェクトごと写すので bit もそのまま。shape の数は `FROZEN - 1` 未満（凍結した shape が `NO_SHAPE` と等しくならない）。
 - **クラス・モジュール**: `Class::frozen`。特異クラスへの定義は、付いている先のクラスが凍結していれば拒む（`Vm::check_class_frozen`、CRuby の rb_class_modify_check）。def・`define_method`・alias・undef・`remove_method`・定数・クラス変数。
+- **オブジェクトの特異クラス**（freeze-2）: `freeze` が特異クラスの `Class::frozen` も立て、凍結済みのオブジェクトに作る特異クラスは凍結で作る。`check_class_frozen` は付いている先のオブジェクトを heap から探して FrozenError の receiver にする（エラーの経路だけ）。
 - **即値・Symbol**: いつも凍結。Range（`Range.new` とリテラル）と heap の Float は作るときに凍結（`Object::new_frozen`）。
 - **ivar の書き込み**: `set_ivar` の入口で `check_frozen`。inline cache の当たる道（`run` の `SetInstanceVariable`、slot を足す cache）は**検査を足していない**: cache を埋めるのは `set_ivar_miss` が `set_ivar` に成功した後だけで、凍結したオブジェクトの shape は bit が立って cache の shape と一致しないので、必ず `set_ivar` に落ちる。
 - **Array / Hash / String の変更**: 各 builtin の入口で `Vm::recv_mut`（= `check_frozen`）。CRuby と同じく、引数の変換や block より前に出す（`sort!` は block を呼ばずに FrozenError）。Ruby で書いた変更系（ext.rb・prelude.rb・set.rb）は private の `Kernel#__check_frozen` を先頭で呼ぶ。`opt_aset` / `opt_ltlt` の速い道は凍結していない Array だけ。
@@ -46,4 +47,4 @@ ivar に後から cache を作る書き方（`@x ||= ...`）は、凍結した�
 
 ## まだのもの
 
-todo の「freeze-1 の残り」。
+todo の「freeze-1 の残り」。freeze-2 で済み: `FrozenError.new(receiver:)`、オブジェクトの特異クラス、`nil.to_s` / `true.to_s` / `Symbol#to_s` の凍結、凍結した String の StringIO、凍結した identity Hash の `compare_by_identity`、ENV の String の凍結。

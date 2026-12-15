@@ -848,12 +848,13 @@ pub fn define(vm: &mut Vm) {
     });
     // Optcarrot needs these (docs/optcarrot.md 4).
     vm.def(class, "compare_by_identity", 0, |vm, a| {
-        vm.recv_mut(&a)?;
         let h = vm.recv(&a);
-        let rh = vm.hash(h).unwrap();
-        if rh.identity {
+        // Already identity: self, even if frozen (CRuby).
+        if vm.hash(h).unwrap().identity {
             return Ok(h);
         }
+        vm.recv_mut(&a)?;
+        let rh = vm.hash(h).unwrap();
         if rh.iterating() {
             return err(ClassId::RUNTIME_ERROR, "compare_by_identity during iteration");
         }

@@ -953,6 +953,7 @@ impl<'p> Vm<'p> {
                 let name = format!("#<Class:{}>", self.any_to_s(v));
                 self.classes.push(Class { name, superclass: Some(k), meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false });
                 self.heap.get_mut(v).class = s;
+                self.classes[s.0 as usize].frozen = self.is_frozen(v);
                 Ok(s)
             }
             _ => err(ClassId::TYPE_ERROR, "can't define singleton"),
@@ -2269,7 +2270,15 @@ impl<'p> Vm<'p> {
 
     pub(crate) fn freeze(&mut self, v: Value) {
         match v.kind() {
-            Kind::Object(_) => self.heap.get_mut(v).shape |= crate::shape::FROZEN,
+            Kind::Object(_) => {
+                let o = self.heap.get_mut(v);
+                o.shape |= crate::shape::FROZEN;
+                // The singleton class goes with it: a later `def o.x` is a FrozenError.
+                let k = o.class;
+                if self.classes[k.0 as usize].is_singleton {
+                    self.classes[k.0 as usize].frozen = true;
+                }
+            }
             Kind::Class(c) => self.classes[c.0 as usize].frozen = true,
             _ => {}
         }
@@ -2280,7 +2289,14 @@ impl<'p> Vm<'p> {
     pub(crate) fn check_class_frozen(&mut self, c: ClassId) -> Result<()> {
         let k = &self.classes[c.0 as usize];
         let target = if k.is_singleton && let Some(a) = k.attached { a } else { c };
-        if self.classes[target.0 as usize].frozen || k.frozen { self.frozen_error(Value::class(target)) } else { Ok(()) }
+        if !(self.classes[target.0 as usize].frozen || k.frozen) {
+            return Ok(());
+        }
+        // A frozen object's singleton class: the error is about the object.
+        if k.is_singleton && k.attached.is_none() && let Some(o) = self.heap.find_of_class(c) {
+            return self.frozen_error(o);
+        }
+        self.frozen_error(Value::class(target))
     }
 
     /// Raises a FrozenError if `v` is frozen (CRuby's rb_check_frozen).

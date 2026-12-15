@@ -649,3 +649,11 @@ puts [1,2].sum
 - [x] rubyharness の全 .rb（t/hand・syntax・cov・cruby_cov、3474 本）で Rust の panic で止まるのは 9 本 → 0 本。サイト別: float.rs の sprintf で 65535 を超える精度（`format!` の幅・精度が u16）、`sleep(NaN)`（Duration）、`Random.allocate.dup` / `.seed`（@__rng 無し）、`->(a = a)` / 後ろの任意引数を読む既定値（未設定の印が漏れる。compile.rs で既定値を評価する前に nil を入れる）、`String.dup.new` / `Float.dup.new`（dup したクラスの body。`@__alloc_like` に元のクラスを持つ）、`Hash` の `eql?` が検索中に Hash を変える（hash.rs の hash_find が探し直す）。テスト `tests/rb/panic_sites_fix35.rb`。起動 26.376M → 26.356M 命令、Optcarrot 47.2556G → 47.2591G（+0.007 
 ## fix-35（2026-12-11）
 - [x] rubyharness の全 .rb（t/hand・syntax・cov・cruby_cov、3474 本）で Rust の panic で止まるのは 9 本 → 0 本。サイト別: float.rs の sprintf で 65535 を超える精度（`format!` の幅・精度が u16）、`sleep(NaN)`（Duration）、`Random.allocate.dup` / `.seed`（@__rng 無し）、`->(a = a)` / 後ろの任意引数を読む既定値（未設定の印が漏れる。compile.rs で既定値を評価する前に nil を入れる）、`String.dup.new` / `Float.dup.new`（dup したクラスの body。`@__alloc_like` に元のクラスを持つ）、`Hash` の `eql?` が検索中に Hash を変える（hash.rs の hash_find が探し直す）。テスト `tests/rb/panic_sites_fix35.rb`。起動 26.376M → 26.356M 命令、Optcarrot 47.2556G → 47.2591G（+0.007 %）。
+
+## freeze-2（2026-12-16、freeze-1 の残り）
+- [x] fix-9 の (1) `Kernel#frozen?` は仮: freeze-1（6dd67c7）で本物の凍結の状態を入れて済み。
+- [x] fix-9 の (4) / freeze-1 の ENV: `ENV.keys` / `values` / `[]` / `fetch` / `to_a` / `assoc` などが frozen の String を返す（`ENV.keys.all?(&:frozen?)` actual false、expected true。値は env.rs で凍結、env.rb は読むたび `dup.freeze`、CRuby と同じく毎回別のオブジェクト）。
+- [x] freeze-1 (1): `FrozenError.new(msg, receiver: x)`（actual ArgumentError、expected `#receiver` が x。`receiver:` なしは ArgumentError "no receiver is available"、未知のキーワードは ArgumentError）。
+- [x] freeze-1 (2): 凍結したオブジェクトの特異クラスへの定義（`def o.x` / `define_singleton_method` / `singleton_class.define_method`）は FrozenError（actual 通る、expected FrozenError）。`freeze` が特異クラスも凍結し、凍結済みのオブジェクトの特異クラスは凍結で作る。
+- [x] freeze-1 (4): `nil.to_s`・`true.to_s` / `inspect`・`false.to_s` / `inspect`・`Symbol#to_s` は凍結（master: `nil.to_s.frozen?` true、`nil.inspect` は false）。`StringIO.new(凍結した String)` は書き込みを IOError "not opened for writing"、"w" などの mode は Errno::EACCES、`string=` も凍結を見る。
+- [x] freeze-1 (6): すでに compare_by_identity の凍結した Hash の `compare_by_identity` は self（凍結で identity でないものは FrozenError のまま）。

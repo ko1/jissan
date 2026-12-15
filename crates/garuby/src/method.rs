@@ -51,6 +51,7 @@ pub fn define(vm: &mut Vm) {
     });
     vm.def(ClassId::KERNEL, "define_singleton_method", -1, |vm, a| {
         let c = vm.singleton_class(vm.recv(&a))?;
+        vm.check_class_frozen(c)?;
         let (mid, m) = method_body(vm, &a, c)?;
         vm.set_method(c, mid, m, Visibility::Public);
         vm.method_added(c, mid, a.top())?;
