@@ -428,21 +428,18 @@ fn kernel(vm: &mut Vm) {
     });
     vm.def(kernel, "remove_instance_variable", 1, |vm, a| {
         let (recv, name) = (vm.recv(&a), vm.name_arg(&a, 0)?);
+        vm.check_frozen(recv)?;
         match vm.remove_ivar(recv, name) {
             Some(v) => Ok(v),
             None => err_named(ClassId::NAME_ERROR, format!("instance variable {} not defined", name.name()), name, recv),
         }
     });
-    vm.def(kernel, "freeze", 0, |vm, a| Ok(vm.recv(&a)));
-    // There is no frozen state yet (freeze is a no-op): true only for what CRuby always freezes.
-    vm.def(kernel, "frozen?", 0, |vm, a| {
-        let v = vm.recv(&a);
-        Ok(Value::bool(match v.kind() {
-            Kind::Class(_) => false,
-            Kind::Object(_) => vm.float_of(v).is_some() || matches!(vm.heap_body(v), Some(Body::Range(..))),
-            _ => true,
-        }))
+    vm.def(kernel, "freeze", 0, |vm, a| {
+        let r = vm.recv(&a);
+        vm.freeze(r);
+        Ok(r)
     });
+    vm.def(kernel, "frozen?", 0, |vm, a| Ok(Value::bool(vm.is_frozen(vm.recv(&a)))));
     vm.def_private(kernel, "initialize_copy", 1, |vm, a| Ok(vm.recv(&a)));
     // Plain objects, Strings and Ranges (Array and Hash have their own); no frozen state or singleton class is carried over.
     // `dup` sends initialize_dup(orig); `__copy0` (for clone, late.rb) sends nothing: clone sends initialize_clone itself.
@@ -464,7 +461,7 @@ fn kernel(vm: &mut Vm) {
             _ => return err(ClassId::TYPE_ERROR, format!("can't dup {}", vm.class_name(vm.real_class(o.class)))),
         };
         let mut copy = Object::new(vm.real_class(o.class), body);
-        (copy.shape, copy.ivars) = (o.shape, o.ivars.clone());
+        (copy.shape, copy.ivars) = (o.shape & !crate::shape::FROZEN, o.ivars.clone());
         let copy = vm.alloc(copy);
         vm.push_root(copy);
         let copy = match hook {
@@ -1611,14 +1608,16 @@ fn exception(vm: &mut Vm) {
         Ok(Value::NIL)
     });
     vm.def(ne, "name", 0, |vm, a| Ok(vm.get_ivar(vm.recv(&a), intern("name"))));
-    vm.def(ne, "receiver", 0, |vm, a| {
+    let receiver: Builtin = |vm, a| {
         let r = vm.recv(&a);
         if vm.has_ivar(r, intern("receiver")) {
             Ok(vm.get_ivar(r, intern("receiver")))
         } else {
             err(ClassId::ARGUMENT_ERROR, "no receiver is available")
         }
-    });
+    };
+    vm.def(ne, "receiver", 0, receiver);
+    vm.def(ClassId::FROZEN_ERROR, "receiver", 0, receiver);
 }
 
 /// The hidden instance variable `set_backtrace` keeps its value in (no `@`: no program can reach it).
@@ -1647,7 +1646,7 @@ fn set_cause(vm: &mut Vm, e: Value, given: Option<Value>) -> std::result::Result
         }
         x = vm.get_ivar(x, cause_sym());
     }
-    vm.set_ivar(e, cause_sym(), c).map_err(|_| String::new())
+    vm.set_ivar_unchecked(e, cause_sym(), c).map_err(|_| String::new())
 }
 
 /// Raises an error made by `raise` itself: it has `$!` as its cause too.
@@ -1698,7 +1697,7 @@ pub(crate) fn exc_backtrace_locations(vm: &mut Vm, exc: Value) -> Value {
     let arr = new_locations(vm, parts);
     let exc = vm.pop_root();
     if arr != Value::NIL {
-        let _ = vm.set_ivar(exc, cache, arr);
+        let _ = vm.set_ivar_unchecked(exc, cache, arr);
     }
     arr
 }
@@ -1721,10 +1720,10 @@ fn new_locations(vm: &mut Vm, parts: Vec<(String, u32, String)>) -> Value {
         for (sym, text) in [(path_s, file), (label_s, label)] {
             let s = vm.new_string(text.into_bytes());
             let obj = vm.root(ro);
-            let _ = vm.set_ivar(obj, sym, s);
+            let _ = vm.set_ivar_unchecked(obj, sym, s);
         }
         let obj = vm.root(ro);
-        let _ = vm.set_ivar(obj, lineno_s, Value::fixnum(line as i64).unwrap());
+        let _ = vm.set_ivar_unchecked(obj, lineno_s, Value::fixnum(line as i64).unwrap());
         let obj = vm.pop_root();
         let arr = vm.root(ra);
         vm.array_mut(arr).push(obj);

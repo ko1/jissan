@@ -1590,7 +1590,7 @@ fn range(vm: &mut Vm) {
         }
         let excl = a.argc == 3 && vm.arg(&a, 2).truthy();
         let (b, e) = (vm.arg(&a, 0), vm.arg(&a, 1));
-        Ok(vm.alloc(Object::new(ClassId::RANGE, Body::Range(b, e, excl))))
+        Ok(vm.alloc(Object::new_frozen(ClassId::RANGE, Body::Range(b, e, excl))))
     });
     let first: Builtin = |vm, a| {
         if let Some(r) = via_array(vm, &a, "first")? {

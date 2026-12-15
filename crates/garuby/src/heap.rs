@@ -149,6 +149,9 @@ pub struct Object {
 impl Object {
     pub fn new(class: ClassId, body: Body) -> Self { Object { class, shape: crate::shape::ROOT, id: 0, ivars: Vec::new(), body } }
 
+    /// A new object that is frozen from the start (a Range, a Float).
+    pub fn new_frozen(class: ClassId, body: Body) -> Self { Object { shape: crate::shape::FROZEN, ..Object::new(class, body) } }
+
     /// Every reference the object holds.
     fn each_value_mut(&mut self, f: &mut impl FnMut(&mut Value)) {
         self.ivars.iter_mut().for_each(&mut *f);

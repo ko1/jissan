@@ -380,6 +380,8 @@ pub struct Class {
     pub constants: ConstTable,
     /// Its class variables.
     pub cvars: Vec<(Sym, Value)>,
+    /// `freeze`d: no methods, constants, ivars or class variables may be set.
+    pub frozen: bool,
 }
 
 /// A lexical scope: an index into `Vm::crefs`; 0 is the top level (Object).
@@ -648,7 +650,7 @@ impl<'p> Vm<'p> {
         };
         for (i, &(name, superclass)) in BUILTIN_CLASSES.iter().enumerate() {
             let is_module = BUILTIN_MODULES.contains(&ClassId(i as u32));
-            vm.classes.push(Class { name: name.to_string(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new() });
+            vm.classes.push(Class { name: name.to_string(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false });
         }
         for (i, &(name, _)) in BUILTIN_CLASSES.iter().enumerate() {
             if !name.starts_with('<') {
@@ -941,7 +943,7 @@ impl<'p> Vm<'p> {
                 }
                 let s = ClassId(self.classes.len() as u32);
                 let name = format!("#<Class:{}>", self.any_to_s(v));
-                self.classes.push(Class { name, superclass: Some(k), meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new() });
+                self.classes.push(Class { name, superclass: Some(k), meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false });
                 self.heap.get_mut(v).class = s;
                 Ok(s)
             }
@@ -983,7 +985,7 @@ impl<'p> Vm<'p> {
     fn add_meta(&mut self, c: ClassId) {
         let m = ClassId(self.classes.len() as u32);
         let name = format!("#<Class:{}>", self.class_name(c));
-        self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: Some(c), ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new() });
+        self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: Some(c), ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false });
         self.classes[c.0 as usize].meta = Some(m);
     }
 
@@ -1027,7 +1029,7 @@ impl<'p> Vm<'p> {
 
     fn new_anon(&mut self, superclass: Option<ClassId>, is_module: bool) -> ClassId {
         let c = ClassId(self.classes.len() as u32);
-        self.classes.push(Class { name: String::new(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new() });
+        self.classes.push(Class { name: String::new(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false });
         self.add_meta(c);
         self.link_meta(c);
         c
@@ -1071,7 +1073,7 @@ impl<'p> Vm<'p> {
     pub(crate) fn new_class(&mut self, under: ClassId, name: Sym, superclass: Option<ClassId>, is_module: bool) -> ClassId {
         let c = ClassId(self.classes.len() as u32);
         let full = if under == ClassId::OBJECT { name.name() } else { format!("{}::{}", self.class_name(under), name.name()) };
-        self.classes.push(Class { name: full, superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new() });
+        self.classes.push(Class { name: full, superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false });
         self.add_meta(c);
         self.link_meta(c);
         self.classes[under.0 as usize].constants.insert(name, Value::class(c));
@@ -2242,7 +2244,51 @@ impl<'p> Vm<'p> {
         v
     }
 
+    // --- frozen state (docs/frozen.md)
+
+    /// `frozen?`: immediates and Symbols always are.
+    pub(crate) fn is_frozen(&self, v: Value) -> bool {
+        match v.kind() {
+            Kind::Object(_) => crate::shape::is_frozen(self.heap.get(v).shape),
+            Kind::Class(c) => self.classes[c.0 as usize].frozen,
+            _ => true,
+        }
+    }
+
+    pub(crate) fn freeze(&mut self, v: Value) {
+        match v.kind() {
+            Kind::Object(_) => self.heap.get_mut(v).shape |= crate::shape::FROZEN,
+            Kind::Class(c) => self.classes[c.0 as usize].frozen = true,
+            _ => {}
+        }
+    }
+
+    /// Raises a FrozenError if `v` is frozen (CRuby's rb_check_frozen).
+    #[inline]
+    pub(crate) fn check_frozen(&mut self, v: Value) -> Result<()> { if self.is_frozen(v) { self.frozen_error(v) } else { Ok(()) } }
+
+    /// "can't modify frozen Foo: <inspect>", with `v` as its receiver.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn frozen_error<T>(&mut self, v: Value) -> Result<T> {
+        let class = self.class_name(self.real_class(self.class_of(v))).to_string();
+        self.push_root(v);
+        // `ec.sp` covers the registers in use (a builtin's arguments too).
+        let s = crate::builtins::inspect(self, v, self.ec.sp);
+        let v = self.pop_root();
+        let s = s?;
+        let s = String::from_utf8_lossy(self.string_bytes(s).unwrap_or_default()).into_owned();
+        err_named(ClassId::FROZEN_ERROR, format!("can't modify frozen {class}: {s}"), intern("receiver"), v)
+    }
+
     pub(crate) fn set_ivar(&mut self, obj: Value, name: Sym, v: Value) -> Result<()> {
+        self.check_frozen(obj)?;
+        self.set_ivar_unchecked(obj, name, v)
+    }
+
+    /// `set_ivar` for the interpreter's own hidden ivars, which a frozen object may still get (an
+    /// exception's backtrace); it never collects.
+    pub(crate) fn set_ivar_unchecked(&mut self, obj: Value, name: Sym, v: Value) -> Result<()> {
         match obj.kind() {
             Kind::Object(_) => {
                 let grown = self.shapes.set(self.heap.get_mut(obj), name, v);
@@ -4258,7 +4304,7 @@ impl<'p> Vm<'p> {
                 if !(ok(b) && ok(e)) && !(sym(b) && (sym(e) || e == Value::NIL) || b == Value::NIL && sym(e)) && !self.object_ranges_ok(b, e) {
                     return err(ClassId::ARGUMENT_ERROR, "bad value for range");
                 }
-                (d, self.alloc(Object::new(ClassId::RANGE, Body::Range(b, e, matches!(op, Op::NewRangeExclusive(..))))))
+                (d, self.alloc(Object::new_frozen(ClassId::RANGE, Body::Range(b, e, matches!(op, Op::NewRangeExclusive(..))))))
             }
             // `run` did the cache hits but the set that adds a slot.
             Op::GetInstanceVariable(d, ..) | Op::GetInstanceVariableBranch(d, ..) => (d, self.get_ivar_miss(code, pc, reg!(0))),
