@@ -440,6 +440,8 @@ fn kernel(vm: &mut Vm) {
         Ok(r)
     });
     vm.def(kernel, "frozen?", 0, |vm, a| Ok(Value::bool(vm.is_frozen(vm.recv(&a)))));
+    // For the mutators written in Ruby: raises FrozenError (with the receiver) before they do anything.
+    vm.def_private(kernel, "__check_frozen", 0, |vm, a| vm.recv_mut(&a));
     vm.def_private(kernel, "initialize_copy", 1, |vm, a| Ok(vm.recv(&a)));
     // Plain objects, Strings and Ranges (Array and Hash have their own); no frozen state or singleton class is carried over.
     // `dup` sends initialize_dup(orig); `__copy0` (for clone, late.rb) sends nothing: clone sends initialize_clone itself.
@@ -1190,6 +1192,7 @@ fn string(vm: &mut Vm) {
     let string = ClassId::STRING;
     vm.def(string, "initialize", -1, |vm, a| {
         if a.argc > 0 {
+            vm.recv_mut(&a)?;
             let b = vm.str_arg(&a, 0)?.into_bytes();
             let s = vm.recv(&a);
             vm.with_string(s, |bytes| *bytes = b);
@@ -1395,6 +1398,7 @@ fn string(vm: &mut Vm) {
         Ok(vm.new_string(b))
     });
     let concat: Builtin = |vm, a| {
+        vm.recv_mut(&a)?;
         let o = vm.str_arg(&a, 0)?;
         let s = vm.recv(&a);
         vm.with_string(s, |bytes| bytes.extend_from_slice(o.as_bytes()));
@@ -2825,6 +2829,7 @@ pub(crate) fn ext_natives(vm: &mut Vm) {
     });
     vm.def_private(ClassId::HASH, "__default_proc", 0, |vm, a| Ok(vm.hash(vm.recv(&a)).unwrap().default_proc));
     vm.def_private(ClassId::HASH, "__set_default_proc", 1, |vm, a| {
+        vm.recv_mut(&a)?;
         let p = vm.arg(&a, 0);
         let h = vm.hash_mut(vm.recv(&a));
         h.default_proc = p;
@@ -3709,6 +3714,7 @@ fn case_map(vm: &mut Vm, a: &Args, kind: u8) -> Result {
 }
 
 fn case_bang(vm: &mut Vm, a: &Args, kind: u8) -> Result {
+    vm.recv_mut(a)?;
     let b = case_conv(vm, a, kind)?;
     let s = vm.recv(a);
     if vm.string_bytes(s).unwrap() == b.as_slice() {

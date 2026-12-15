@@ -819,6 +819,14 @@ impl<'p> Vm<'p> {
     // --- builtins' access to their arguments and roots
 
     pub fn recv(&self, a: &Args) -> Value { self.ec.regs[a.at] }
+
+    /// The receiver of a builtin that changes it: a FrozenError if it is frozen (rb_check_frozen).
+    #[inline]
+    pub(crate) fn recv_mut(&mut self, a: &Args) -> Result {
+        let r = self.ec.regs[a.at];
+        self.check_frozen(r)?;
+        Ok(self.ec.regs[a.at])
+    }
     pub fn arg(&self, a: &Args, i: usize) -> Value { self.ec.regs[a.at + 1 + i] }
     pub fn push_root(&mut self, v: Value) -> usize {
         self.ec.roots.push(v);
@@ -4036,7 +4044,7 @@ impl<'p> Vm<'p> {
         if r.is_object() && self.redefined[BinaryOp::Ltlt as usize] & ARRAY_FLAG == 0 {
             let x = self.ec.regs[base + b as usize];
             let o = self.heap.get_mut(r);
-            if o.class == ClassId::ARRAY && let Body::Array(v) = &mut o.body {
+            if o.class == ClassId::ARRAY && !crate::shape::is_frozen(o.shape) && let Body::Array(v) = &mut o.body {
                 let before = v.capacity();
                 v.push(x);
                 let grown = v.capacity() - before;
@@ -4452,7 +4460,7 @@ impl<'p> Vm<'p> {
         let (r, x, y) = (self.ec.regs[base + a as usize], self.ec.regs[base + i as usize], self.ec.regs[base + v as usize]);
         if x.is_fixnum() && r.is_object() && self.redefined[BOP_ASET] & ARRAY_FLAG == 0 {
             let o = self.heap.get_mut(r);
-            if o.class == ClassId::ARRAY && let Body::Array(elems) = &mut o.body {
+            if o.class == ClassId::ARRAY && !crate::shape::is_frozen(o.shape) && let Body::Array(elems) = &mut o.body {
                 let x = x.as_fixnum();
                 let x = if x < 0 { x.wrapping_add(elems.len() as i64) } else { x };
                 // Past the end (filling with nil) and the errors are the builtin's.

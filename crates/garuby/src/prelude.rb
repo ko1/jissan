@@ -460,6 +460,7 @@ class Hash
   include Enumerable
 
   def update(*others)
+    __check_frozen
     others.each do |other|
       __conv(other, 4).each do |k, v|
         if block_given? && key?(k)
@@ -507,12 +508,14 @@ class Hash
 
   def delete_if
     return __enum(:delete_if, :size) unless block_given?
+    __check_frozen
     each { |k, v| delete(k) if yield(k, v) }
     self
   end
 
   def keep_if
     return __enum(:keep_if, :size) unless block_given?
+    __check_frozen
     each { |k, v| delete(k) unless yield(k, v) }
     self
   end

@@ -39,6 +39,7 @@ pub(crate) const MAX_ALLOC_ELEMS: i64 = 1 << 32;
 fn array(vm: &mut Vm) {
     let class = ClassId::ARRAY;
     vm.def(class, "initialize", -1, |vm, a| {
+        vm.recv_mut(&a)?;
         if a.argc > 2 {
             return wrong_args(a.argc, "0..2");
         }
@@ -117,6 +118,7 @@ fn array(vm: &mut Vm) {
         }
     });
     vm.def(class, "[]=", -1, |vm, a| {
+        vm.recv_mut(&a)?;
         if !(2..=3).contains(&a.argc) {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 2..3)", a.argc));
         }
@@ -140,6 +142,7 @@ fn array(vm: &mut Vm) {
         Ok(v)
     });
     let push: Builtin = |vm, a| {
+        vm.recv_mut(&a)?;
         let vals: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
         let s = vm.recv(&a);
         vm.with_array(s, |arr| arr.extend(vals));
@@ -149,6 +152,7 @@ fn array(vm: &mut Vm) {
     vm.def(class, "append", -1, push);
     vm.def(class, "<<", 1, push);
     vm.def(class, "pop", -1, |vm, a| {
+        vm.recv_mut(&a)?;
         let s = vm.recv(&a);
         if a.argc == 0 {
             return Ok(vm.with_array(s, |arr| arr.pop()).unwrap_or(Value::NIL));
@@ -161,6 +165,7 @@ fn array(vm: &mut Vm) {
         Ok(vm.new_array(tail))
     });
     vm.def(class, "shift", -1, |vm, a| {
+        vm.recv_mut(&a)?;
         let s = vm.recv(&a);
         if a.argc == 0 {
             return Ok(vm.with_array(s, |arr| if arr.is_empty() { Value::NIL } else { arr.remove(0) }));
@@ -173,6 +178,7 @@ fn array(vm: &mut Vm) {
         Ok(vm.new_array(head))
     });
     let unshift: Builtin = |vm, a| {
+        vm.recv_mut(&a)?;
         let vals: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
         let s = vm.recv(&a);
         vm.with_array(s, |arr| {
@@ -183,6 +189,7 @@ fn array(vm: &mut Vm) {
     vm.def(class, "unshift", -1, unshift);
     vm.def(class, "prepend", -1, unshift);
     vm.def(class, "insert", -1, |vm, a| {
+        vm.recv_mut(&a)?;
         let i = int_at(vm, &a, 0)?;
         let s = vm.recv(&a);
         let n = len(vm, s) as i64;
@@ -200,6 +207,7 @@ fn array(vm: &mut Vm) {
         Ok(s)
     });
     vm.def(class, "concat", -1, |vm, a| {
+        vm.recv_mut(&a)?;
         // Convert every argument first (to_ary may allocate), keeping the results rooted.
         let mut n = 0;
         let mut conv = Ok(());
@@ -283,6 +291,7 @@ fn array(vm: &mut Vm) {
     });
     let map_bang: Builtin = |vm, a| {
         if a.blk == NO_BLOCK { return sized_enumerator(vm, &a, "map!"); }
+        vm.recv_mut(&a)?;
         let mut i = 0;
         // Elements stay in the receiver (a root) until the block's result replaces them.
         while let Some(&x) = vm.array(vm.recv(&a)).unwrap().get(i) {
@@ -452,6 +461,7 @@ fn array(vm: &mut Vm) {
         Ok(Value::NIL)
     });
     vm.def(class, "delete", 1, |vm, a| {
+        vm.recv_mut(&a)?;
         let x = vm.arg(&a, 0);
         let before = len(vm, vm.recv(&a));
         let keep: Vec<Value> = elems(vm, &a).into_iter().filter(|y| !eql(vm, x, *y)).collect();
@@ -461,6 +471,7 @@ fn array(vm: &mut Vm) {
         Ok(if removed { x } else { Value::NIL })
     });
     vm.def(class, "delete_at", 1, |vm, a| {
+        vm.recv_mut(&a)?;
         let i = int_at(vm, &a, 0)?;
         let s = vm.recv(&a);
         match index(i, len(vm, s)) {
@@ -469,11 +480,13 @@ fn array(vm: &mut Vm) {
         }
     });
     vm.def(class, "clear", 0, |vm, a| {
+        vm.recv_mut(&a)?;
         let s = vm.recv(&a);
         vm.with_array(s, |arr| arr.clear());
         Ok(s)
     });
     vm.def(class, "replace", 1, |vm, a| {
+        vm.recv_mut(&a)?;
         let x = crate::builtins::implicit(vm, &a, 0, "to_ary", "Array")?;
         let o = vm.array(x).cloned().unwrap_or_default();
         let s = vm.recv(&a);
@@ -486,6 +499,7 @@ fn array(vm: &mut Vm) {
         Ok(vm.new_array(e))
     });
     vm.def(class, "reverse!", 0, |vm, a| {
+        vm.recv_mut(&a)?;
         let s = vm.recv(&a);
         vm.with_array(s, |arr| arr.reverse());
         Ok(s)
@@ -504,6 +518,7 @@ fn array(vm: &mut Vm) {
         Ok(vm.new_array(e))
     });
     vm.def(class, "compact!", 0, |vm, a| {
+        vm.recv_mut(&a)?;
         let s = vm.recv(&a);
         let n = vm.array(s).unwrap().len();
         vm.with_array(s, |arr| arr.retain(|&x| x != Value::NIL));
@@ -596,6 +611,7 @@ fn wrong_args(given: usize, expected: &str) -> Result { err(ClassId::ARGUMENT_ER
 fn array_more(vm: &mut Vm) {
     let class = ClassId::ARRAY;
     vm.def(class, "fill", -1, |vm, a| {
+        vm.recv_mut(&a)?;
         if a.blk != NO_BLOCK {
             return err(ClassId::NOT_IMPLEMENTED_ERROR, "Array#fill with a block");
         }
@@ -630,6 +646,7 @@ fn array_more(vm: &mut Vm) {
         Ok(s)
     });
     vm.def(class, "uniq!", 0, |vm, a| {
+        vm.recv_mut(&a)?;
         // The keys seen, in a Hash (hash / eql?, as CRuby).
         let rs = vm.push_root(vm.recv(&a));
         let seen = vm.new_hash();
@@ -639,6 +656,7 @@ fn array_more(vm: &mut Vm) {
         r
     });
     vm.def(class, "slice!", -1, |vm, a| {
+        vm.recv_mut(&a)?;
         if !(1..=2).contains(&a.argc) {
             return wrong_args(a.argc, "1..2");
         }
@@ -669,6 +687,7 @@ fn array_more(vm: &mut Vm) {
         Ok(vm.new_array(part))
     });
     vm.def(class, "rotate!", -1, |vm, a| {
+        vm.recv_mut(&a)?;
         if a.argc > 1 {
             return wrong_args(a.argc, "0..1");
         }
@@ -1129,6 +1148,9 @@ fn at_end(vm: &Vm, ro: usize, k: usize) -> Value { vm.array(vm.root(ro)).unwrap(
 /// Array#sort / sort!: a merge sort of indices into a rooted copy, since a comparison may run
 /// Ruby code (and collect).
 fn sort(vm: &mut Vm, a: &Args, in_place: bool) -> Result {
+    if in_place {
+        vm.recv_mut(a)?;
+    }
     let copy = elems(vm, a);
     let n = copy.len();
     let copy = vm.new_array(copy);

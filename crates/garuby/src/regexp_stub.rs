@@ -1521,6 +1521,9 @@ fn sub_gsub(vm: &mut Vm, a: &Args, global: bool, bang: bool) -> Result {
         (true, false) => "gsub",
         (true, true) => "gsub!",
     };
+    if bang {
+        vm.recv_mut(a)?;
+    }
     let has_block = a.blk != crate::vm::NO_BLOCK;
     if a.argc == 1 && !has_block {
         if global {
