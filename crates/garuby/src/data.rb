@@ -56,12 +56,10 @@ class Data
       raise ArgumentError, "unknown keyword#{unknown.size > 1 ? 's' : ''}: #{unknown.map(&:inspect).join(', ')}"
     end
     @__v = ms.to_h { |m| [m, h[m]] }
+    freeze
   end
 
   def members = self.class.members
-
-  # Objects have no frozen state yet (Kernel#freeze is a no-op): a Data is always frozen after `new`.
-  def frozen? = true
 
   # The values live in `@__v`, which is not a user-visible ivar.
   def instance_variables = super - [:@__v]

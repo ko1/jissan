@@ -250,6 +250,9 @@ impl CheckMatchType {
     }
 }
 
+/// The bit of `NewString`'s literal index for a frozen literal (`# frozen_string_literal: true`).
+pub const FROZEN_STRING: u32 = 1 << 31;
+
 #[derive(Clone, Debug)]
 pub enum Insn {
     /// A literal: a value known at compile time.
@@ -316,7 +319,7 @@ pub enum Insn {
     BlockProc(Value),
     /// `-> { }`: a lambda of the function, seeing `env`.
     NewLambda(Value, FuncId, Value),
-    /// A new String with the bytes of literal `index` of the program.
+    /// A new String with the bytes of literal `index` of the program; frozen if `index` has `FROZEN_STRING`.
     NewString(Value, u32),
     /// A new String of the Strings in the list (string interpolation).
     ConcatStrings(Value, ArgList),
@@ -493,7 +496,7 @@ impl Inst for Insn {
             BlockProc(d) => write!(f, "{d} = block_proc"),
             NewLambda(d, func, env) => write!(f, "{d} = new_lambda func{}, {env}", func.0),
             ArgumentMissing(d, v) => write!(f, "{d} = argument_missing {v}"),
-            NewString(d, i) => write!(f, "{d} = new_string string{i}"),
+            NewString(d, i) => write!(f, "{d} = new_string string{}{}", i & !FROZEN_STRING, if i & FROZEN_STRING != 0 { " frozen" } else { "" }),
             NewArray(d, args) => write!(f, "{d} = new_array {:?}", args.get(pool)),
             NewHash(d, args) => write!(f, "{d} = new_hash {:?}", args.get(pool)),
             SplatArray(d, v) => write!(f, "{d} = splat_array {v}"),

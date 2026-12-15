@@ -265,7 +265,6 @@ class Rational < Numeric
   def inspect = "(#{@numerator}/#{@denominator})"
   def to_f = @numerator.fdiv(@denominator)
   def to_r = self
-  def frozen? = true
   def to_i = truncate
   def zero? = @numerator == 0
   def positive? = @numerator > 0

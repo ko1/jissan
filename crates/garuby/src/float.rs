@@ -24,7 +24,7 @@ impl Vm<'_> {
     pub(crate) fn new_float(&mut self, d: f64) -> Value {
         match Value::flonum(d) {
             Some(v) => v,
-            None => self.alloc(Object::new(ClassId::FLOAT, Body::Float(d))),
+            None => self.alloc(Object::new_frozen(ClassId::FLOAT, Body::Float(d))),
         }
     }
 

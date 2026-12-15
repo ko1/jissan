@@ -428,23 +428,22 @@ fn kernel(vm: &mut Vm) {
     });
     vm.def(kernel, "remove_instance_variable", 1, |vm, a| {
         let (recv, name) = (vm.recv(&a), vm.name_arg(&a, 0)?);
+        vm.check_frozen(recv)?;
         match vm.remove_ivar(recv, name) {
             Some(v) => Ok(v),
             None => err_named(ClassId::NAME_ERROR, format!("instance variable {} not defined", name.name()), name, recv),
         }
     });
-    vm.def(kernel, "freeze", 0, |vm, a| Ok(vm.recv(&a)));
-    // There is no frozen state yet (freeze is a no-op): true only for what CRuby always freezes.
-    vm.def(kernel, "frozen?", 0, |vm, a| {
-        let v = vm.recv(&a);
-        Ok(Value::bool(match v.kind() {
-            Kind::Class(_) => false,
-            Kind::Object(_) => vm.float_of(v).is_some() || matches!(vm.heap_body(v), Some(Body::Range(..))),
-            _ => true,
-        }))
+    vm.def(kernel, "freeze", 0, |vm, a| {
+        let r = vm.recv(&a);
+        vm.freeze(r);
+        Ok(r)
     });
+    vm.def(kernel, "frozen?", 0, |vm, a| Ok(Value::bool(vm.is_frozen(vm.recv(&a)))));
+    // For the mutators written in Ruby: raises FrozenError (with the receiver) before they do anything.
+    vm.def_private(kernel, "__check_frozen", 0, |vm, a| vm.recv_mut(&a));
     vm.def_private(kernel, "initialize_copy", 1, |vm, a| Ok(vm.recv(&a)));
-    // Plain objects, Strings and Ranges (Array and Hash have their own); no frozen state or singleton class is carried over.
+    // Plain objects, Strings and Ranges (Array and Hash have their own); the copy is not frozen, and no singleton class is carried over.
     // `dup` sends initialize_dup(orig); `__copy0` (for clone, late.rb) sends nothing: clone sends initialize_clone itself.
     fn dup_with(vm: &mut Vm, a: Args, hook: Option<&str>) -> Result {
         let r = vm.recv(&a);
@@ -464,7 +463,7 @@ fn kernel(vm: &mut Vm) {
             _ => return err(ClassId::TYPE_ERROR, format!("can't dup {}", vm.class_name(vm.real_class(o.class)))),
         };
         let mut copy = Object::new(vm.real_class(o.class), body);
-        (copy.shape, copy.ivars) = (o.shape, o.ivars.clone());
+        (copy.shape, copy.ivars) = (o.shape & !crate::shape::FROZEN, o.ivars.clone());
         let copy = vm.alloc(copy);
         vm.push_root(copy);
         let copy = match hook {
@@ -579,10 +578,12 @@ fn kernel(vm: &mut Vm) {
         let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
         Ok(vm.new_string(s.name().into_bytes()))
     });
-    // A new string each time: there is no frozen / shared string to give back yet.
+    // Frozen, but a new String each time (CRuby gives back the same one).
     vm.def(symbol, "name", 0, |vm, a| {
         let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
-        Ok(vm.new_string(s.name().into_bytes()))
+        let n = vm.new_string(s.name().into_bytes());
+        vm.freeze(n);
+        Ok(n)
     });
     vm.def(symbol, "inspect", 0, |vm, a| {
         let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
@@ -696,6 +697,7 @@ fn classes(vm: &mut Vm) {
     });
     vm.def(module, "remove_method", -1, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        vm.check_class_frozen(c)?;
         for i in 0..a.argc {
             let name = vm.name_arg(&a, i)?;
             match vm.methods.get(&(c, name)) {
@@ -1193,6 +1195,7 @@ fn string(vm: &mut Vm) {
     let string = ClassId::STRING;
     vm.def(string, "initialize", -1, |vm, a| {
         if a.argc > 0 {
+            vm.recv_mut(&a)?;
             let b = vm.str_arg(&a, 0)?.into_bytes();
             let s = vm.recv(&a);
             vm.with_string(s, |bytes| *bytes = b);
@@ -1398,6 +1401,7 @@ fn string(vm: &mut Vm) {
         Ok(vm.new_string(b))
     });
     let concat: Builtin = |vm, a| {
+        vm.recv_mut(&a)?;
         let o = vm.str_arg(&a, 0)?;
         let s = vm.recv(&a);
         vm.with_string(s, |bytes| bytes.extend_from_slice(o.as_bytes()));
@@ -1409,9 +1413,22 @@ fn string(vm: &mut Vm) {
         let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(a)).unwrap()).into_owned();
         Ok(vm.new_string(f(&s).into_bytes()))
     }
-    // Nothing is ever frozen here (Kernel#freeze is a no-op), so both give the receiver back.
-    vm.def(string, "+@", 0, |vm, a| Ok(vm.recv(&a)));
-    vm.def(string, "-@", 0, |vm, a| Ok(vm.recv(&a)));
+    // +s: s if it is not frozen, else an unfrozen copy.  -s: s if it is frozen, else a frozen copy
+    // (CRuby gives an interned String; there is no table of them here).
+    fn plus_minus(vm: &mut Vm, a: &Args, frozen: bool) -> Result {
+        let s = vm.recv(a);
+        if vm.is_frozen(s) == frozen {
+            return Ok(s);
+        }
+        let c = vm.new_string(vm.string_bytes(s).unwrap().to_vec());
+        if frozen {
+            vm.freeze(c);
+        }
+        Ok(c)
+    }
+    vm.def(string, "+@", 0, |vm, a| plus_minus(vm, &a, false));
+    vm.def(string, "-@", 0, |vm, a| plus_minus(vm, &a, true));
+    vm.def(string, "dedup", 0, |vm, a| plus_minus(vm, &a, true));
     // upcase / downcase / capitalize / swapcase and their bang forms (nil when nothing changed).
     for (name, kind) in [("upcase", 0u8), ("downcase", 1), ("capitalize", 2), ("swapcase", 3)] {
         let f: Builtin = match kind {
@@ -1611,14 +1628,16 @@ fn exception(vm: &mut Vm) {
         Ok(Value::NIL)
     });
     vm.def(ne, "name", 0, |vm, a| Ok(vm.get_ivar(vm.recv(&a), intern("name"))));
-    vm.def(ne, "receiver", 0, |vm, a| {
+    let receiver: Builtin = |vm, a| {
         let r = vm.recv(&a);
         if vm.has_ivar(r, intern("receiver")) {
             Ok(vm.get_ivar(r, intern("receiver")))
         } else {
             err(ClassId::ARGUMENT_ERROR, "no receiver is available")
         }
-    });
+    };
+    vm.def(ne, "receiver", 0, receiver);
+    vm.def(ClassId::FROZEN_ERROR, "receiver", 0, receiver);
 }
 
 /// The hidden instance variable `set_backtrace` keeps its value in (no `@`: no program can reach it).
@@ -1647,7 +1666,7 @@ fn set_cause(vm: &mut Vm, e: Value, given: Option<Value>) -> std::result::Result
         }
         x = vm.get_ivar(x, cause_sym());
     }
-    vm.set_ivar(e, cause_sym(), c).map_err(|_| String::new())
+    vm.set_ivar_unchecked(e, cause_sym(), c).map_err(|_| String::new())
 }
 
 /// Raises an error made by `raise` itself: it has `$!` as its cause too.
@@ -1698,7 +1717,7 @@ pub(crate) fn exc_backtrace_locations(vm: &mut Vm, exc: Value) -> Value {
     let arr = new_locations(vm, parts);
     let exc = vm.pop_root();
     if arr != Value::NIL {
-        let _ = vm.set_ivar(exc, cache, arr);
+        let _ = vm.set_ivar_unchecked(exc, cache, arr);
     }
     arr
 }
@@ -1721,10 +1740,10 @@ fn new_locations(vm: &mut Vm, parts: Vec<(String, u32, String)>) -> Value {
         for (sym, text) in [(path_s, file), (label_s, label)] {
             let s = vm.new_string(text.into_bytes());
             let obj = vm.root(ro);
-            let _ = vm.set_ivar(obj, sym, s);
+            let _ = vm.set_ivar_unchecked(obj, sym, s);
         }
         let obj = vm.root(ro);
-        let _ = vm.set_ivar(obj, lineno_s, Value::fixnum(line as i64).unwrap());
+        let _ = vm.set_ivar_unchecked(obj, lineno_s, Value::fixnum(line as i64).unwrap());
         let obj = vm.pop_root();
         let arr = vm.root(ra);
         vm.array_mut(arr).push(obj);
@@ -2826,6 +2845,7 @@ pub(crate) fn ext_natives(vm: &mut Vm) {
     });
     vm.def_private(ClassId::HASH, "__default_proc", 0, |vm, a| Ok(vm.hash(vm.recv(&a)).unwrap().default_proc));
     vm.def_private(ClassId::HASH, "__set_default_proc", 1, |vm, a| {
+        vm.recv_mut(&a)?;
         let p = vm.arg(&a, 0);
         let h = vm.hash_mut(vm.recv(&a));
         h.default_proc = p;
@@ -3710,6 +3730,7 @@ fn case_map(vm: &mut Vm, a: &Args, kind: u8) -> Result {
 }
 
 fn case_bang(vm: &mut Vm, a: &Args, kind: u8) -> Result {
+    vm.recv_mut(a)?;
     let b = case_conv(vm, a, kind)?;
     let s = vm.recv(a);
     if vm.string_bytes(s).unwrap() == b.as_slice() {

@@ -216,7 +216,7 @@ end
 
 class String
   def setbyte(i, b)
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    __check_frozen
     i = Integer(i)
     n = bytesize
     raise IndexError, "index #{i} out of string" if i >= n || i < -n
@@ -256,6 +256,7 @@ class String
   end
 
   def []=(*args)
+    __check_frozen
     val = args.pop
     a = args[0]
     case a
@@ -296,6 +297,7 @@ class String
   private :__splice
 
   def slice!(*args)
+    __check_frozen
     r = self[*args]
     return nil unless r
     self[*args] = ""
@@ -303,6 +305,7 @@ class String
   end
 
   def insert(i, s)
+    __check_frozen
     return self << s if i == -1
     i += size + 1 if i < 0
     self[i, 0] = s
@@ -339,11 +342,13 @@ class String
   def delete_suffix(s) = end_with?(s) ? self[0, size - s.size] : dup
 
   def delete_prefix!(p)
+    __check_frozen
     return nil unless start_with?(p)
     replace(self[p.size..])
   end
 
   def delete_suffix!(s)
+    __check_frozen
     return nil unless end_with?(s)
     replace(self[0, size - s.size])
   end
@@ -691,6 +696,7 @@ class Array
   private :__perm
 
   def flatten!(*level)
+    __check_frozen
     return nil unless any? { |x| x.is_a?(Array) }
     replace(flatten(*level))
   end
@@ -755,11 +761,13 @@ class Array
 
   def delete_if(&b)
     return __enum(:delete_if, :size) unless b
+    __check_frozen
     replace(reject(&b))
   end
 
   def reject!(&b)
     return __enum(:reject!, :size) unless b
+    __check_frozen
     n = size
     delete_if(&b)
     n == size ? nil : self
@@ -767,11 +775,13 @@ class Array
 
   def keep_if(&b)
     return __enum(:keep_if, :size) unless b
+    __check_frozen
     replace(select(&b))
   end
 
   def select!(&b)
     return __enum(:select!, :size) unless b
+    __check_frozen
     n = size
     keep_if(&b)
     n == size ? nil : self
@@ -779,6 +789,7 @@ class Array
 
   def sort_by!(&b)
     return __enum(:sort_by!, :size) unless b
+    __check_frozen
     replace(sort_by(&b))
   end
 
@@ -793,6 +804,7 @@ class Hash
 
   # Copies the entries, the default (or default proc) and compare_by_identity of `other`.
   def replace(other)
+    __check_frozen
     return self if equal?(other)
     unless other.is_a?(Hash)
       raise TypeError, "no implicit conversion of #{other.nil? || other == true || other == false ? other.inspect : other.class} into Hash" unless other.respond_to?(:to_hash)
@@ -811,6 +823,7 @@ class Hash
   end
 
   def default_proc=(pr)
+    __check_frozen
     unless pr.nil?
       raise TypeError, "wrong default_proc type #{pr.class} (expected Proc)" unless pr.is_a?(Proc)
       if pr.lambda? && pr.arity != 2 && (pr.arity >= 0 || pr.arity < -3)
@@ -822,6 +835,7 @@ class Hash
   end
   def select!(&b)
     return __enum(:select!, :size) unless b
+    __check_frozen
     n = size
     keep_if(&b)
     n == size ? nil : self
@@ -829,6 +843,7 @@ class Hash
 
   def reject!(&b)
     return __enum(:reject!, :size) unless b
+    __check_frozen
     n = size
     delete_if(&b)
     n == size ? nil : self
@@ -836,12 +851,14 @@ class Hash
 
   def transform_values!
     return __enum(:transform_values!, :size) unless block_given?
+    __check_frozen
     keys.each { |k| self[k] = yield(self[k]) }
     self
   end
 
   def transform_keys!(map = nil, &b)
     return __enum(:transform_keys!, :size) unless map || b
+    __check_frozen
     pairs = to_a
     clear
     pairs.each { |k, v| self[map&.key?(k) ? map[k] : (b ? b.call(k) : k)] = v }

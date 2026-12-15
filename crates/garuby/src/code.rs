@@ -1419,7 +1419,7 @@ impl fmt::Display for Code {
                 Op::BlockProc(d) => write!(f, "v{d} = block_proc")?,
                 Op::NewLambda(d, env, func) => write!(f, "v{d} = new_lambda func{}, v{env}", func.0)?,
                 Op::ArgumentMissing(d, v) => write!(f, "v{d} = argument_missing v{v}")?,
-                Op::NewString(d, i) => write!(f, "v{d} = new_string string{i}")?,
+                Op::NewString(d, i) => write!(f, "v{d} = new_string string{}{}", i & !crate::insn::FROZEN_STRING, if i & crate::insn::FROZEN_STRING != 0 { " frozen" } else { "" })?,
                 Op::NewArray(d, start, len) => write!(f, "v{d} = new_array pool[{start}..{}]", start + len)?,
                 Op::SplatArray(d, v, 0) => write!(f, "v{d} = splat_array v{v}")?,
                 Op::SplatArray(d, v, _) => write!(f, "v{d} = splat_array v{v} (not copied)")?,

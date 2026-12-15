@@ -15,6 +15,13 @@ pub const ROOT: ShapeId = 0;
 /// The shape of no object: an inline cache that has not been filled.
 pub const NO_SHAPE: ShapeId = u32::MAX;
 
+/// The bit of `Object::shape` that marks the object frozen (docs/frozen.md): no ivar-set cache
+/// holds a frozen shape, so a cached set needs no test of its own.
+pub const FROZEN: ShapeId = 1 << 31;
+
+#[inline]
+pub fn is_frozen(s: ShapeId) -> bool { s & FROZEN != 0 }
+
 struct Shape {
     parent: ShapeId,
     /// The name added to `parent`; its slot is `len - 1`.
@@ -35,7 +42,8 @@ impl Shapes {
     pub fn new() -> Self { Shapes { shapes: vec![Shape { parent: ROOT, name: Sym(0), len: 0 }], edges: FxMap::default() } }
 
     /// The slot of `name` in an object of shape `s`.
-    pub fn index(&self, mut s: ShapeId, name: Sym) -> Option<u32> {
+    pub fn index(&self, s: ShapeId, name: Sym) -> Option<u32> {
+        let mut s = s & !FROZEN;
         while s != ROOT {
             let sh = &self.shapes[s as usize];
             if sh.name == name {
@@ -48,11 +56,12 @@ impl Shapes {
 
     /// The shape of `s` with `name` added after its names.
     pub fn next(&mut self, s: ShapeId, name: Sym) -> ShapeId {
+        let s = s & !FROZEN;
         if let Some(&t) = self.edges.get(&(s, name)) {
             return t;
         }
         let t = self.shapes.len() as ShapeId;
-        assert!(t != NO_SHAPE, "too many shapes");
+        assert!(t < FROZEN - 1, "too many shapes"); // a frozen shape must not be NO_SHAPE
         let len = self.shapes[s as usize].len + 1;
         self.shapes.push(Shape { parent: s, name, len });
         self.edges.insert((s, name), t);
@@ -60,7 +69,8 @@ impl Shapes {
     }
 
     /// The names of shape `s` in slot order.
-    pub fn names(&self, mut s: ShapeId) -> Vec<Sym> {
+    pub fn names(&self, s: ShapeId) -> Vec<Sym> {
+        let mut s = s & !FROZEN;
         let mut v = Vec::with_capacity(self.shapes[s as usize].len as usize);
         while s != ROOT {
             v.push(self.shapes[s as usize].name);
@@ -79,7 +89,7 @@ impl Shapes {
             return 0;
         }
         let before = o.ivars.capacity();
-        o.shape = self.next(o.shape, name);
+        o.shape = self.next(o.shape, name) | (o.shape & FROZEN);
         o.ivars.push(v);
         (o.ivars.capacity() - before) * size_of::<Value>()
     }
@@ -89,7 +99,7 @@ impl Shapes {
         let names = self.names(o.shape);
         let i = names.iter().position(|&n| n == name)?;
         let v = o.ivars.remove(i);
-        o.shape = names.iter().filter(|&&n| n != name).fold(ROOT, |s, &n| self.next(s, n));
+        o.shape = names.iter().filter(|&&n| n != name).fold(ROOT, |s, &n| self.next(s, n)) | (o.shape & FROZEN);
         Some(v)
     }
 }

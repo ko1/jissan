@@ -38,18 +38,21 @@ pub fn define(vm: &mut Vm) {
         Ok(vm.new_string(b))
     });
     vm.def(string, "succ!", 0, |vm, a| {
+        vm.recv_mut(&a)?;
         let s = vm.recv(&a);
         let b = succ_bytes(vm.string_bytes(s).unwrap());
         vm.with_string(s, |x| *x = b);
         Ok(s)
     });
     vm.def(string, "next!", 0, |vm, a| {
+        vm.recv_mut(&a)?;
         let s = vm.recv(&a);
         let b = succ_bytes(vm.string_bytes(s).unwrap());
         vm.with_string(s, |x| *x = b);
         Ok(s)
     });
     vm.def(string, "replace", 1, |vm, a| {
+        vm.recv_mut(&a)?;
         let o = vm.bytes_arg(&a, 0)?;
         let s = vm.recv(&a);
         vm.with_string(s, |b| *b = o);
@@ -88,6 +91,9 @@ enum Edit {
 
 /// How many bytes of `s` an `Edit` keeps (a prefix `[from, to)`), as CRuby's chompped_length / rb_str_chop / strip.
 fn edit(vm: &mut Vm, a: &Args, bang: bool, how: Edit) -> Result {
+    if bang {
+        vm.recv_mut(a)?;
+    }
     let argc = a.argc;
     if matches!(how, Edit::Strip(..)) && argc > 0 {
         return err(ClassId::NOT_IMPLEMENTED_ERROR, "String#strip with character selectors");

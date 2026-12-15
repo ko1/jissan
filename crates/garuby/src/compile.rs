@@ -1215,7 +1215,10 @@ impl<'a> Compiler<'a> {
         self.send(cx, class, intern("new"), &[source, flags], false, false, BlockArg::None)
     }
 
-    fn string(&mut self, cx: &mut Cx, bytes: &[u8]) -> Value {
+    fn string(&mut self, cx: &mut Cx, bytes: &[u8]) -> Value { self.string_lit(cx, bytes, false) }
+
+    /// `new_string`; `frozen` (`# frozen_string_literal: true`) sets `FROZEN_STRING` in its operand.
+    fn string_lit(&mut self, cx: &mut Cx, bytes: &[u8], frozen: bool) -> Value {
         let i = match self.strings.get(bytes) {
             Some(&i) => i,
             None => {
@@ -1225,6 +1228,7 @@ impl<'a> Compiler<'a> {
                 i
             }
         };
+        let i = if frozen { i | crate::insn::FROZEN_STRING } else { i };
         cx.ins(|d| Insn::NewString(d, i))
     }
 
@@ -1651,7 +1655,7 @@ impl<'a> Compiler<'a> {
                     Ok(self.send_fc(cx, s, intern("__float_bits"), &[hi, lo], true))
                 }
             },
-            Kind::StringNode { unescaped } => Ok(self.string(cx, unescaped)),
+            Kind::StringNode { unescaped } => Ok(self.string_lit(cx, unescaped, n.flags & pa::STRING_FLAGS_FROZEN != 0)),
             // A method call on self, as CRuby: a user-defined Kernel#` is used.
             Kind::XStringNode { unescaped } => {
                 let s = self.string(cx, unescaped);

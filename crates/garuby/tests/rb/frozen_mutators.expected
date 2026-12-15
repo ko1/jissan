@@ -1,0 +1,89 @@
+Array#<<: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#push: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#append: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#pop: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#shift: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#unshift: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#prepend: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#insert: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#concat: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#[]=: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#[]=: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#clear: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#replace: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#delete: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#delete_at: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#reverse!: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#compact!: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#sort!: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#fill: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#uniq!: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#slice!: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#rotate!: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#flatten!: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#map!: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#collect!: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#pop: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#shift: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#delete_if: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#reject!: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#keep_if: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#select!: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#sort_by!: FrozenError: can't modify frozen Array: [3, 1, 2]
+Array#map! no block: ok Enumerator
+[3, 1, 2]
+[1, 2, 3, nil, nil, 6]
+false
+a[0]=: FrozenError: can't modify frozen Array: [1, 2, 3, nil, nil, 6]
+a <<: FrozenError: can't modify frozen Array: [1, 2, 3, nil, nil, 6]
+[1, 2, 3, nil, nil, 6]
+Hash#[]=: FrozenError: can't modify frozen Hash: {a: 1, b: 2}
+Hash#store: FrozenError: can't modify frozen Hash: {a: 1, b: 2}
+Hash#delete: FrozenError: can't modify frozen Hash: {a: 1, b: 2}
+Hash#shift: FrozenError: can't modify frozen Hash: {a: 1, b: 2}
+Hash#clear: FrozenError: can't modify frozen Hash: {a: 1, b: 2}
+Hash#replace: FrozenError: can't modify frozen Hash: {a: 1, b: 2}
+Hash#update: FrozenError: can't modify frozen Hash: {a: 1, b: 2}
+Hash#merge!: FrozenError: can't modify frozen Hash: {a: 1, b: 2}
+Hash#default=: FrozenError: can't modify frozen Hash: {a: 1, b: 2}
+Hash#compare_by_identity: FrozenError: can't modify frozen Hash: {a: 1, b: 2}
+Hash#rehash: FrozenError: can't modify frozen Hash: {a: 1, b: 2}
+Hash#delete_if: FrozenError: can't modify frozen Hash: {a: 1, b: 2}
+Hash#reject!: FrozenError: can't modify frozen Hash: {a: 1, b: 2}
+Hash#keep_if: FrozenError: can't modify frozen Hash: {a: 1, b: 2}
+Hash#select!: FrozenError: can't modify frozen Hash: {a: 1, b: 2}
+Hash#transform_values!: FrozenError: can't modify frozen Hash: {a: 1, b: 2}
+Hash#transform_keys!: FrozenError: can't modify frozen Hash: {a: 1, b: 2}
+{a: 1, b: 2}
+h[:y]=: FrozenError: can't modify frozen Hash: {x: 1}
+{x: 1}
+true
+String#<<: FrozenError: can't modify frozen String: "abc"
+String#concat: FrozenError: can't modify frozen String: "abc"
+String#replace: FrozenError: can't modify frozen String: "abc"
+String#clear: FrozenError: can't modify frozen String: "abc"
+String#insert: FrozenError: can't modify frozen String: "abc"
+String#prepend: FrozenError: can't modify frozen String: "abc"
+String#[]=: FrozenError: can't modify frozen String: "abc"
+String#slice!: FrozenError: can't modify frozen String: "abc"
+String#setbyte: FrozenError: can't modify frozen String: "abc"
+String#succ!: FrozenError: can't modify frozen String: "abc"
+String#next!: FrozenError: can't modify frozen String: "abc"
+String#chomp!: FrozenError: can't modify frozen String: "abc"
+String#chop!: FrozenError: can't modify frozen String: "abc"
+String#strip!: FrozenError: can't modify frozen String: "abc"
+String#lstrip!: FrozenError: can't modify frozen String: "abc"
+String#rstrip!: FrozenError: can't modify frozen String: "abc"
+String#upcase!: FrozenError: can't modify frozen String: "abc"
+String#downcase!: FrozenError: can't modify frozen String: "abc"
+String#capitalize!: FrozenError: can't modify frozen String: "abc"
+String#swapcase!: FrozenError: can't modify frozen String: "abc"
+String#sub!: FrozenError: can't modify frozen String: "abc"
+String#gsub!: FrozenError: can't modify frozen String: "abc"
+String#delete_prefix!: FrozenError: can't modify frozen String: "abc"
+String#delete_suffix!: FrozenError: can't modify frozen String: "abc"
+"abc"
+"xyz"
+false
+s <<: FrozenError: can't modify frozen String: "xyz"
+"xyz"

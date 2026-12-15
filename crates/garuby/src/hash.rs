@@ -372,12 +372,16 @@ impl Vm<'_> {
             }
             let identity = self.hash(self.root(rh)).unwrap().identity;
             let kh = if identity { self.identity_hash(self.root(rk)) } else { self.key_hash(self.root(rk), top)? };
-            let key = match self.string_bytes(self.root(rk)) {
-                Some(b) if COPY && !identity => {
+            // A String key is a frozen copy unless it is frozen already (CRuby's rb_hash_key_str).
+            let k = self.root(rk);
+            let key = match self.string_bytes(k) {
+                Some(b) if COPY && !identity && !self.is_frozen(k) => {
                     let b = b.to_vec();
-                    self.new_string(b)
+                    let c = self.new_string(b);
+                    self.freeze(c);
+                    c
                 }
-                _ => self.root(rk),
+                _ => k,
             };
             let v = self.root(rv);
             let h = self.hash_mut(self.root(rh));
@@ -519,6 +523,7 @@ pub fn define(vm: &mut Vm) {
     let meta = vm.classes[class.0 as usize].meta.unwrap();
     vm.def(meta, "[]", -1, hash_s_create);
     vm.def(class, "initialize", -1, |vm, a| {
+        vm.recv_mut(&a)?;
         if a.blk != NO_BLOCK {
             let p = vm.block_to_proc(a.blk);
             vm.hash_mut(vm.recv(&a)).default_proc = p;
@@ -543,6 +548,7 @@ pub fn define(vm: &mut Vm) {
         }
     });
     let store: Builtin = |vm, a| {
+        vm.recv_mut(&a)?;
         let (h, k, v) = (vm.recv(&a), vm.arg(&a, 0), vm.arg(&a, 1));
         vm.hash_set(h, k, v, a.top())?;
         Ok(vm.arg(&a, 1))
@@ -577,10 +583,12 @@ pub fn define(vm: &mut Vm) {
     vm.def(class, "include?", 1, has);
     vm.def(class, "member?", 1, has);
     vm.def(class, "delete", 1, |vm, a| {
+        vm.recv_mut(&a)?;
         let (h, k) = (vm.recv(&a), vm.arg(&a, 0));
         Ok(vm.hash_delete(h, k, a.top())?.unwrap_or(Value::NIL))
     });
     vm.def(class, "shift", 0, |vm, a| {
+        vm.recv_mut(&a)?;
         // By the entry's position: no #hash / #eql? call, so no Ruby runs between the read and the remove.
         let h = vm.hash(vm.recv(&a)).unwrap();
         let Some(i) = h.entries.iter().position(|e| e.0 != Value::UNDEF) else { return Ok(Value::NIL) };
@@ -658,6 +666,7 @@ pub fn define(vm: &mut Vm) {
         Ok(vm.hash(h).unwrap().default)
     });
     vm.def(class, "default=", 1, |vm, a| {
+        vm.recv_mut(&a)?;
         let d = vm.arg(&a, 0);
         let h = vm.hash_mut(vm.recv(&a));
         h.default = d;
@@ -665,6 +674,7 @@ pub fn define(vm: &mut Vm) {
         Ok(d)
     });
     vm.def(class, "clear", 0, |vm, a| {
+        vm.recv_mut(&a)?;
         vm.hash_mut(vm.recv(&a)).clear();
         Ok(vm.recv(&a))
     });
@@ -707,6 +717,7 @@ pub fn define(vm: &mut Vm) {
     vm.def(class, "each_key", 0, |vm, a| each(vm, &a, 1));
     vm.def(class, "each_value", 0, |vm, a| each(vm, &a, 2));
     vm.def(class, "rehash", 0, |vm, a| {
+        vm.recv_mut(&a)?;
         if vm.hash(vm.recv(&a)).unwrap().iterating() {
             return err(ClassId::RUNTIME_ERROR, "rehash during iteration");
         }
@@ -837,6 +848,7 @@ pub fn define(vm: &mut Vm) {
     });
     // Optcarrot needs these (docs/optcarrot.md 4).
     vm.def(class, "compare_by_identity", 0, |vm, a| {
+        vm.recv_mut(&a)?;
         let h = vm.recv(&a);
         let rh = vm.hash(h).unwrap();
         if rh.identity {
