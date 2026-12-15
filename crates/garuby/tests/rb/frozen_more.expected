@@ -1,0 +1,42 @@
+true
+"m"
+ArgumentError: no receiver is available
+"FrozenError"
+ArgumentError: unknown keyword: :foo
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+FrozenError: can't modify frozen Object: #<Object:0x>
+FrozenError: can't modify frozen Object: #<Object:0x>
+FrozenError: can't modify frozen Object: #<Object:0x>
+FrozenError: can't modify frozen Object: #<Object:0x>
+1
+FrozenError: can't modify frozen Object: #<Object:0x>
+1
+true
+true
+true
+true
+false
+false
+true
+false
+false
+FrozenError: can't modify frozen String: "a"
+IOError: not opened for writing
+IOError: not opened for writing
+IOError: not opened for writing
+"abc"
+true
+Errno::EACCES: Permission denied
+"abc"
+"xbc"
+IOError: not opened for writing
+true
+FrozenError: can't modify frozen Hash: {}
+true
+true
+true
+true
+true
+true
+true
+["v", true]

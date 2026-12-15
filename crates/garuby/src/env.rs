@@ -58,6 +58,7 @@ fn load(vm: &mut Vm, top: usize) -> Result {
         let k = vm.new_string(k.as_bytes().to_vec());
         let rk = vm.push_root(k);
         let v = vm.new_string(v.as_bytes().to_vec());
+        vm.freeze(v);
         let rv = vm.push_root(v);
         vm.hash_set(vm.root(rh), vm.root(rk), vm.root(rv), top)?;
         vm.pop_root();

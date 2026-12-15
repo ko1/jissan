@@ -14,7 +14,7 @@ class << ENV
 
   def [](name)
     v = @h[__s(name, "name")]
-    v && v.dup
+    v && v.dup.freeze
   end
 
   def []=(name, value)
@@ -24,7 +24,7 @@ class << ENV
       return nil
     end
     value = __s(value, "value")
-    @h[name.dup] = value.dup
+    @h[name.dup.freeze] = value.dup.freeze
     value
   end
   alias store []=
@@ -33,7 +33,7 @@ class << ENV
     raise ArgumentError, "wrong number of arguments (given #{default.size + 1}, expected 1..2)" if default.size > 1
     n = __s(name, "name")
     if @h.key?(n)
-      @h[n].dup
+      @h[n].dup.freeze
     elsif block_given?
       yield n
     elsif default.size == 1
@@ -54,12 +54,12 @@ class << ENV
     block_given? ? yield(n) : nil
   end
 
-  def keys = @h.keys.map(&:dup)
-  def values = @h.values.map(&:dup)
+  def keys = @h.keys.map { |x| x.dup.freeze }
+  def values = @h.values.map { |x| x.dup.freeze }
   def size = @h.size
   alias length size
   def empty? = @h.empty?
-  def to_a = @h.to_a.map { |k, v| [k.dup, v.dup] }
+  def to_a = @h.to_a.map { |k, v| [k.dup.freeze, v.dup.freeze] }
   def to_hash = to_a.to_h
   def to_h(&blk) = blk ? to_hash.to_h(&blk) : to_hash
   def to_s = "ENV"
@@ -96,19 +96,19 @@ class << ENV
   end
 
   def __key_of(value)
-    @h.each { |k, v| return k.dup if v == value }
+    @h.each { |k, v| return k.dup.freeze if v == value }
     nil
   end
 
   def assoc(name)
     n = __s(name, "name")
-    @h.key?(n) ? [n.dup, @h[n].dup] : nil
+    @h.key?(n) ? [n.dup.freeze, @h[n].dup.freeze] : nil
   end
 
   def rassoc(value)
     return nil unless String === value
     k = __key_of(value)
-    k ? [k, value.dup] : nil
+    k ? [k, value.dup.freeze] : nil
   end
 
   def update(*hashes)
@@ -116,7 +116,7 @@ class << ENV
       __conv(h, 4).each do |k, v|
         n = __s(k, "name")
         if block_given? && @h.key?(n) && !v.nil?
-          v = yield(n, @h[n].dup, v)
+          v = yield(n, @h[n].dup.freeze, v)
         end
         self[n] = v
       end

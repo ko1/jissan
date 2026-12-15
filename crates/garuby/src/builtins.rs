@@ -539,7 +539,12 @@ fn kernel(vm: &mut Vm) {
     vm.def(basic, "!", 0, |vm, a| Ok(Value::bool(!vm.recv(&a).truthy())));
 
     let nil = ClassId::NIL_CLASS;
-    vm.def(nil, "to_s", 0, |vm, _| Ok(vm.new_string(Vec::new())));
+    // Frozen as CRuby master's (a new String each time there; the same one in CRuby).
+    vm.def(nil, "to_s", 0, |vm, _| {
+        let s = vm.new_string(Vec::new());
+        vm.freeze(s);
+        Ok(s)
+    });
     vm.def(nil, "inspect", 0, |vm, _| Ok(vm.new_string(b"nil".to_vec())));
     vm.def(nil, "to_i", 0, |_, _| Ok(Value::fixnum(0).unwrap()));
     vm.def(nil, "to_a", 0, |vm, _| Ok(vm.new_array(Vec::new())));
@@ -559,7 +564,20 @@ fn kernel(vm: &mut Vm) {
         Ok(if eq?.truthy() { Value::fixnum(0).unwrap() } else { Value::NIL })
     });
     for (class, name) in [(ClassId::TRUE_CLASS, "true"), (ClassId::FALSE_CLASS, "false")] {
-        let f: Builtin = if name == "true" { |vm, _| Ok(vm.new_string(b"true".to_vec())) } else { |vm, _| Ok(vm.new_string(b"false".to_vec())) };
+        // Frozen, as CRuby master's (to_s and inspect are the same method there).
+        let f: Builtin = if name == "true" {
+            |vm, _| {
+                let s = vm.new_string(b"true".to_vec());
+                vm.freeze(s);
+                Ok(s)
+            }
+        } else {
+            |vm, _| {
+                let s = vm.new_string(b"false".to_vec());
+                vm.freeze(s);
+                Ok(s)
+            }
+        };
         vm.def(class, "to_s", 0, f);
         vm.def(class, "inspect", 0, f);
     }
@@ -576,7 +594,9 @@ fn kernel(vm: &mut Vm) {
     vm.def(symbol, "to_sym", 0, |vm, a| Ok(vm.recv(&a)));
     vm.def(symbol, "to_s", 0, |vm, a| {
         let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
-        Ok(vm.new_string(s.name().into_bytes()))
+        let n = vm.new_string(s.name().into_bytes());
+        vm.freeze(n);
+        Ok(n)
     });
     // Frozen, but a new String each time (CRuby gives back the same one).
     vm.def(symbol, "name", 0, |vm, a| {
@@ -1638,6 +1658,28 @@ fn exception(vm: &mut Vm) {
     };
     vm.def(ne, "receiver", 0, receiver);
     vm.def(ClassId::FROZEN_ERROR, "receiver", 0, receiver);
+    // FrozenError.new(msg = nil, receiver: x)
+    vm.def(ClassId::FROZEN_ERROR, "initialize", -1, |vm, a| {
+        let argc = keyword_args(vm, &a, &["receiver"])?;
+        if argc > 1 {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {argc}, expected 0..1)"));
+        }
+        if argc == 1 && vm.arg(&a, 0) != Value::NIL {
+            let m = to_s(vm, vm.arg(&a, 0), a.top())?;
+            let msg = String::from_utf8_lossy(vm.string_bytes(m).unwrap()).into_owned();
+            if let Body::Exception(d) = &mut vm.heap.get_mut(vm.recv(&a)).body {
+                d.msg = msg;
+            }
+        }
+        if a.kw {
+            let want = Value::symbol(intern("receiver"));
+            let given = vm.hash(vm.arg(&a, argc)).and_then(|h| h.pairs().find(|&(k, _)| k == want).map(|(_, v)| v));
+            if let Some(r) = given {
+                vm.set_ivar_unchecked(vm.recv(&a), intern("receiver"), r)?;
+            }
+        }
+        Ok(Value::NIL)
+    });
 }
 
 /// The hidden instance variable `set_backtrace` keeps its value in (no `@`: no program can reach it).
