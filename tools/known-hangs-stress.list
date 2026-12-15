@@ -15,5 +15,7 @@ fiber_suspended_weak_1120.rb
 fiber_pool_reuse_1122.rb
 # also wrong without stress (no SystemStackError from eval of a huge expression); 142 s under stress (fix-29)
 cstack_overflow_1206.rb
-# also wrong without stress (Integer#divmod/div with a coerce returning floats); 333 s under stress (fix-29)
+# slow only (coerce-1, 2026-12-15): 57 lines recurse ~10,000 deep to SystemStackError (coerce returns [o, self]) keeping
+# 2 objects per level in LOG, so each copies ~10k live objects at every allocation (2.8 s a line; CRuby GC.stress 77 s).
+# Also wrong without stress (todo, fix-29 (1)).
 cov_coerce300_1201.rb
