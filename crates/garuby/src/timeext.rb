@@ -210,6 +210,7 @@ class Time
   def hash = [@sec, @nsec, @rem].hash
 
   def utc
+    return self if @mode == :utc # a frozen UTC Time too, as CRuby
     @mode = :utc
     @off = 0
     @civil = nil
@@ -234,6 +235,12 @@ class Time
   def zone = @mode == :fixed ? nil : "UTC"
   def dst? = false
   alias_method :isdst, :dst?
+
+  # The cache of `__civil` is filled first: a frozen Time cannot set it later.
+  def freeze
+    __civil
+    super
+  end
 
   # [year, month, day, hour, min, sec, wday] (Howard Hinnant's civil_from_days).
   def __civil
