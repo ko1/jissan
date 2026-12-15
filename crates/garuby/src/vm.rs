@@ -1094,6 +1094,7 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     pub(crate) fn set_constant(&mut self, c: ClassId, name: Sym, v: Value, top: usize) -> Result<()> {
+        self.check_class_frozen(c)?;
         let mut warned = None;
         // `Time = x` replaces CRuby's Time (with the warning): make ours first.
         if c == ClassId::OBJECT && !self.lazy_made {
@@ -1976,6 +1977,7 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn define_method(&mut self, c: ClassId, mid: Sym, m: Method, singleton: bool, top: usize) -> Result<()> {
+        self.check_class_frozen(c)?;
         const ALWAYS_PRIVATE: [&str; 5] = ["initialize", "initialize_copy", "initialize_clone", "initialize_dup", "respond_to_missing?"];
         let default = if singleton { DefaultVisibility::Of(Visibility::Public) } else { self.default_visibility(self.visibility_scope(self.cur())) };
         let vis = match default {
@@ -2045,6 +2047,7 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     pub(crate) fn alias_method(&mut self, c: ClassId, new: Sym, old: Sym, top: usize) -> Result<()> {
+        self.check_class_frozen(c)?;
         let is_module = self.classes[c.0 as usize].is_module;
         let Some((m, vis, _)) = self.lookup_entry(c, old).or_else(|| if is_module { self.lookup_entry(ClassId::OBJECT, old) } else { None }) else {
             let what = if is_module { "module" } else { "class" };
@@ -2058,6 +2061,7 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     pub(crate) fn undef_method(&mut self, c: ClassId, mid: Sym) -> Result<()> {
+        self.check_class_frozen(c)?;
         if self.lookup(c, mid).is_none() {
             let what = if self.classes[c.0 as usize].is_module { "module" } else { "class" };
             return err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), self.class_name(c)));
@@ -2271,6 +2275,14 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// Before a change to the methods, constants or class variables of `c`: a FrozenError if it
+    /// is frozen, or is the singleton class of a frozen class (rb_class_modify_check).
+    pub(crate) fn check_class_frozen(&mut self, c: ClassId) -> Result<()> {
+        let k = &self.classes[c.0 as usize];
+        let target = if k.is_singleton && let Some(a) = k.attached { a } else { c };
+        if self.classes[target.0 as usize].frozen || k.frozen { self.frozen_error(Value::class(target)) } else { Ok(()) }
+    }
+
     /// Raises a FrozenError if `v` is frozen (CRuby's rb_check_frozen).
     #[inline]
     pub(crate) fn check_frozen(&mut self, v: Value) -> Result<()> { if self.is_frozen(v) { self.frozen_error(v) } else { Ok(()) } }
@@ -2279,7 +2291,7 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     pub(crate) fn frozen_error<T>(&mut self, v: Value) -> Result<T> {
-        let class = self.class_name(self.real_class(self.class_of(v))).to_string();
+        let class = self.class_display(self.real_class(self.class_of(v)));
         self.push_root(v);
         // `ec.sp` covers the registers in use (a builtin's arguments too).
         let s = crate::builtins::inspect(self, v, self.ec.sp);
@@ -2428,6 +2440,7 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     pub(crate) fn set_cvar_in(&mut self, c: ClassId, name: Sym, v: Value) -> Result<()> {
+        self.check_class_frozen(c)?;
         let owner = self.cvar_owner_checked(c, name)?.unwrap_or(c);
         let cvars = &mut self.classes[owner.0 as usize].cvars;
         match cvars.iter_mut().find(|(n, _)| *n == name) {
@@ -2751,6 +2764,7 @@ impl<'p> Vm<'p> {
     /// `define_method` (a builtin) of `m` as `mid` in `c`: the default visibility of the caller
     /// if it runs in `c` itself (its self is `c`; as CRuby's rb_vm_cref_in_context), else public.
     pub(crate) fn define_method_from_builtin(&mut self, c: ClassId, mid: Sym, m: Method, top: usize) -> Result<()> {
+        self.check_class_frozen(c)?;
         let caller = self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0);
         let default = match caller {
             Some(f) if self.ec.regs[f.base as usize] == Value::class(c) => self.default_visibility(self.visibility_scope(f)),
@@ -4233,7 +4247,13 @@ impl<'p> Vm<'p> {
                 self.set_global_checked(name, reg!(v), top)?;
                 return Ok(false);
             }
-            Op::NewString(d, i) => (d, self.new_string(self.strings[i as usize].to_vec())),
+            Op::NewString(d, i) => {
+                let s = self.new_string(self.strings[(i & !crate::insn::FROZEN_STRING) as usize].to_vec());
+                if i & crate::insn::FROZEN_STRING != 0 {
+                    self.freeze(s);
+                }
+                (d, s)
+            }
             Op::ConcatStrings(d, start, len) => {
                 let mut bytes = Vec::new();
                 for a in &pool[start as usize..(start + len) as usize] {

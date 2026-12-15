@@ -443,7 +443,7 @@ fn kernel(vm: &mut Vm) {
     // For the mutators written in Ruby: raises FrozenError (with the receiver) before they do anything.
     vm.def_private(kernel, "__check_frozen", 0, |vm, a| vm.recv_mut(&a));
     vm.def_private(kernel, "initialize_copy", 1, |vm, a| Ok(vm.recv(&a)));
-    // Plain objects, Strings and Ranges (Array and Hash have their own); no frozen state or singleton class is carried over.
+    // Plain objects, Strings and Ranges (Array and Hash have their own); the copy is not frozen, and no singleton class is carried over.
     // `dup` sends initialize_dup(orig); `__copy0` (for clone, late.rb) sends nothing: clone sends initialize_clone itself.
     fn dup_with(vm: &mut Vm, a: Args, hook: Option<&str>) -> Result {
         let r = vm.recv(&a);
@@ -578,10 +578,12 @@ fn kernel(vm: &mut Vm) {
         let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
         Ok(vm.new_string(s.name().into_bytes()))
     });
-    // A new string each time: there is no frozen / shared string to give back yet.
+    // Frozen, but a new String each time (CRuby gives back the same one).
     vm.def(symbol, "name", 0, |vm, a| {
         let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
-        Ok(vm.new_string(s.name().into_bytes()))
+        let n = vm.new_string(s.name().into_bytes());
+        vm.freeze(n);
+        Ok(n)
     });
     vm.def(symbol, "inspect", 0, |vm, a| {
         let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
@@ -695,6 +697,7 @@ fn classes(vm: &mut Vm) {
     });
     vm.def(module, "remove_method", -1, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        vm.check_class_frozen(c)?;
         for i in 0..a.argc {
             let name = vm.name_arg(&a, i)?;
             match vm.methods.get(&(c, name)) {
@@ -1410,9 +1413,22 @@ fn string(vm: &mut Vm) {
         let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(a)).unwrap()).into_owned();
         Ok(vm.new_string(f(&s).into_bytes()))
     }
-    // Nothing is ever frozen here (Kernel#freeze is a no-op), so both give the receiver back.
-    vm.def(string, "+@", 0, |vm, a| Ok(vm.recv(&a)));
-    vm.def(string, "-@", 0, |vm, a| Ok(vm.recv(&a)));
+    // +s: s if it is not frozen, else an unfrozen copy.  -s: s if it is frozen, else a frozen copy
+    // (CRuby gives an interned String; there is no table of them here).
+    fn plus_minus(vm: &mut Vm, a: &Args, frozen: bool) -> Result {
+        let s = vm.recv(a);
+        if vm.is_frozen(s) == frozen {
+            return Ok(s);
+        }
+        let c = vm.new_string(vm.string_bytes(s).unwrap().to_vec());
+        if frozen {
+            vm.freeze(c);
+        }
+        Ok(c)
+    }
+    vm.def(string, "+@", 0, |vm, a| plus_minus(vm, &a, false));
+    vm.def(string, "-@", 0, |vm, a| plus_minus(vm, &a, true));
+    vm.def(string, "dedup", 0, |vm, a| plus_minus(vm, &a, true));
     // upcase / downcase / capitalize / swapcase and their bang forms (nil when nothing changed).
     for (name, kind) in [("upcase", 0u8), ("downcase", 1), ("capitalize", 2), ("swapcase", 3)] {
         let f: Builtin = match kind {

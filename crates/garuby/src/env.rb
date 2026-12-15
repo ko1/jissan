@@ -1,5 +1,5 @@
 # ENV (minimal), loaded at the first call (the stubs are in env.rs).  A copy of the process
-# environment: nothing here changes the process's own.  Strings are not frozen (garuby has no frozen Strings).
+# environment: nothing here changes the process's own.
 class << ENV
   def __s(x, what)
     unless String === x

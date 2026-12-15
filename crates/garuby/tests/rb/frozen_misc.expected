@@ -1,0 +1,15 @@
+false
+true
+Set#add: FrozenError: can't modify frozen Set: Set[1, 2]
+Set#delete: FrozenError: can't modify frozen Set: Set[1, 2]
+true
+2
+[false, true, false]
+3
+true
+false
+[true, true, true, "abc"]
+Symbol#name <<: FrozenError: can't modify frozen String: "abc"
+false
+false
+true

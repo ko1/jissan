@@ -372,12 +372,16 @@ impl Vm<'_> {
             }
             let identity = self.hash(self.root(rh)).unwrap().identity;
             let kh = if identity { self.identity_hash(self.root(rk)) } else { self.key_hash(self.root(rk), top)? };
-            let key = match self.string_bytes(self.root(rk)) {
-                Some(b) if COPY && !identity => {
+            // A String key is a frozen copy unless it is frozen already (CRuby's rb_hash_key_str).
+            let k = self.root(rk);
+            let key = match self.string_bytes(k) {
+                Some(b) if COPY && !identity && !self.is_frozen(k) => {
                     let b = b.to_vec();
-                    self.new_string(b)
+                    let c = self.new_string(b);
+                    self.freeze(c);
+                    c
                 }
-                _ => self.root(rk),
+                _ => k,
             };
             let v = self.root(rv);
             let h = self.hash_mut(self.root(rh));

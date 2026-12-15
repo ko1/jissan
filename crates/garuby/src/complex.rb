@@ -168,7 +168,6 @@ class Complex < Numeric
   def real? = false
   def rectangular = [@real, @image]
   alias rect rectangular
-  def frozen? = true
 
   # complex.c nucomp_abs: a zero part gives the other's abs as it is (a Float if the zero is one).
   def abs

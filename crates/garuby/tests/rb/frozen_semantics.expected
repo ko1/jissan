@@ -1,0 +1,27 @@
+[false, true, false, true]
+[false, true]
+5
+[false, true, false, true]
+[false, true, false, false, true]
+[true, true, false, true, true]
+literal <<: FrozenError: can't modify frozen String: "lit"
+interp <<: ok "a2x"
+[true, false, false]
+true
+[false, true]
+true
+def in frozen module: FrozenError: can't modify frozen Module: M
+const in frozen module: FrozenError: can't modify frozen Module: M
+define_method: FrozenError: can't modify frozen Module: M
+ivar on frozen module: FrozenError: can't modify frozen Module: M
+reopen and def: FrozenError: can't modify frozen Class: K
+singleton def: FrozenError: can't modify frozen Class: K
+false
+struct setter: FrozenError: can't modify frozen S: #<struct S a=1, b=2>
+struct []=: FrozenError: can't modify frozen S: #<struct S a=1, b=2>
+#<struct S a=1, b=2>
+true
+data ivar: FrozenError: can't modify frozen D: #<data D q=1>
+[true, true, true, true, true, false]
+false
+ENV.freeze: TypeError: cannot freeze ENV

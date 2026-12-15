@@ -21,14 +21,6 @@ class Set
   def initialize_copy(orig)
     super
     @hash = @hash.dup
-    @__frozen = nil
-  end
-
-  def clone(freeze: nil)
-    f = frozen?
-    c = super()
-    c.freeze if freeze.nil? ? f : freeze
-    c
   end
 
   def __h = (@hash ||= {})
@@ -48,9 +40,7 @@ class Set
   end
   private :__each_of
 
-  def __modify
-    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
-  end
+  def __modify = __check_frozen
   private :__modify
 
   def __new_like
@@ -65,13 +55,11 @@ class Set
   end
   private :__check_set
 
-  # Objects have no frozen state yet (Kernel#freeze does nothing, no #frozen?): a Set keeps its own.
+  # The Hash is frozen too (as CRuby's), and made first: a frozen Set cannot set `@hash` later.
   def freeze
-    @__frozen = true
-    self
+    __h.freeze
+    super
   end
-
-  def frozen? = @__frozen == true
 
   def compare_by_identity
     __modify
@@ -368,15 +356,18 @@ class Set
 
   def inspect
     kind = instance_of?(Set)
-    return(kind ? "Set[...]" : "#<#{self.class}: {...}>") if @__inspecting
-    @__inspecting = true
+    # The Sets being inspected are kept outside them: a frozen Set gets no ivar.
+    seen = Set.__inspecting
+    return(kind ? "Set[...]" : "#<#{self.class}: {...}>") if seen.key?(self)
+    seen[self] = true
     begin
       s = to_a.map(&:inspect).join(", ")
       kind ? "Set[#{s}]" : "#<#{self.class}: {#{s}}>"
     ensure
-      @__inspecting = false
+      seen.delete(self)
     end
   end
+  def self.__inspecting = (@__inspecting ||= {}.compare_by_identity)
   alias to_s inspect
 end
 
