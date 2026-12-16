@@ -6,11 +6,12 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 /// A hung garuby must fail the test, not stop `cargo test`.
-const TIMEOUT: Duration = Duration::from_secs(60);
+const TIMEOUT: Duration = Duration::from_secs(if cfg!(debug_assertions) { 300 } else { 60 }); // a debug build under GC stress takes ~100 s for string_more.rb
 
 /// `Command::output` with a timeout: the child is killed (by its PID) and the test fails.
 fn output(cmd: &mut Command) -> Output {
-    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    // time_new.rb prints ENV["TZ"] and expects it unset.
+    let mut child = cmd.env_remove("TZ").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     // Drained on threads, or a child that fills a pipe would look hung.
     let drain = |mut r: Box<dyn Read + Send>| std::thread::spawn(move || { let mut v = Vec::new(); r.read_to_end(&mut v).ok(); v });
     let (out, err) = (drain(Box::new(child.stdout.take().unwrap())), drain(Box::new(child.stderr.take().unwrap())));

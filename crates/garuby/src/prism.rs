@@ -80,7 +80,8 @@ pub fn parse(src: &[u8], o: &ParseOpts) -> ParseResult { read_serialized(&serial
 
 /// The most native stack `read_serialized` takes for each level of nodes (measured 512 for
 /// a receiver, 704 for `and`'s left; more for slack).
-const READ_FRAME: usize = 1024;
+/// A debug build has much larger frames (the SEGV of fiber_deep_nest in `cargo test` without --release).
+const READ_FRAME: usize = if cfg!(debug_assertions) { 16384 } else { 1024 };
 
 /// `parse`, or None when the tree is nested deeper than `read_serialized`'s recursion can go
 /// in the native stack above `floor` (0: unchecked), as in a Fiber's stack.

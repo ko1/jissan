@@ -28,7 +28,8 @@ ENV.each_pair { |pair| pairs << pair if pair[0].start_with?("FIX4_") }
 p pairs
 p ENV.each_key { }.equal?(ENV), ENV.each_value { }.equal?(ENV)
 p ENV.value?("2"), ENV.has_value?("nope"), ENV.value?(1)
-p ENV.key("2"), ENV.rassoc("2"), ENV.assoc("FIX4_Y"), ENV.assoc("FIX4_Q")
+ENV["FIX4_K"] = "fix4-unique-value" # a value like "2" may match another variable of the caller (SHLVL=2)
+p ENV.key("fix4-unique-value"), ENV.rassoc("fix4-unique-value"), ENV.assoc("FIX4_Y"), ENV.assoc("FIX4_Q")
 p ENV.size == ENV.keys.size, ENV.empty?
 a = ENV["FIX4_Y"]
 p a.equal?(ENV["FIX4_Y"])
