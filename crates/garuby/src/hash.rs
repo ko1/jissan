@@ -141,6 +141,10 @@ impl Vm<'_> {
         if let Some(b) = self.string_bytes(k) {
             return Ok(bytes_hash(b));
         }
+        // A Regexp by source and flags, as Regexp#eql? compares (else a literal evaluated again is a new key).
+        if let Some(Body::Regexp(r)) = self.heap_body(k) {
+            return Ok(mix(bytes_hash(&r.source).wrapping_add(r.flags as u64)));
+        }
         if self.array(k).is_some() {
             let walk = hash_rec_enter(self, k);
             if matches!(walk, HashWalk::Recursed) {
@@ -235,6 +239,9 @@ impl Vm<'_> {
         }
         if let (Some(x), Some(y)) = (self.string_bytes(a), self.string_bytes(b)) {
             return Ok(x == y);
+        }
+        if let (Some(Body::Regexp(x)), Some(Body::Regexp(y))) = (self.heap_body(a), self.heap_body(b)) {
+            return Ok(x.source == y.source && x.flags == y.flags);
         }
         if let (Some(x), Some(y)) = (self.array(a), self.array(b)) {
             if x.len() != y.len() {

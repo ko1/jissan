@@ -19,3 +19,7 @@ cstack_overflow_1206.rb
 # 2 objects per level in LOG, so each copies ~10k live objects at every allocation (2.8 s a line; CRuby GC.stress 77 s).
 # Also wrong without stress (todo, fix-29 (1)).
 cov_coerce300_1201.rb
+# slow only (stress-3, 2026-12-16): 0.3 s plain; 106 s (load 7, 3196 lines) to 348 s (load 28, all 4604 lines) with a collection at every allocation (239,000 GCs) because
+# each Enumerator#next / peek left suspended keeps its Fiber (~7 objects) forever (docs/gc.md: suspended fibers are not collected), so live grows to 41,000
+# objects and every GC copies them all. CRuby GC.stress = true reached 2,492 of 4,630 lines in 600 s. Needs weak suspended fibers (todo).
+cov_enum114_1130.rb
