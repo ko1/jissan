@@ -329,6 +329,7 @@
 ## GC（docs/gc.md）
 
 - [ ] `[P3][S]` 要旨: GC が捨てた中断中の Fiber の機械スタックの上の Rust の値は drop されない（fiber-gc-1 2026-12-16 の残り、docs/gc.md「Fibers」）。`Enumerator#next` を 20 万回と 40 万回捨てても RSS は同じ 54 MB で、今の経路では漏れは測れない大きさ。Rust 側が大きな `Vec` を持ったまま `Fiber.yield` する経路ができたら見直す（unwind で畳む案は GC 中に Ruby を走らせるので採らなかった）
+- [ ] `[P3][S]` 要旨: `weak_side_tables.rb` は STRESS で 120 s の上限の際（fiber-gc-1 2026-12-16 の全体の関門で TIMEOUT、load 24）。単独で base 4f27055 が 119.6 s・fiber-gc-1 が 102.8 s（load 25→8）、出力は同じ。遅いだけか中身を見て、known-hangs-stress に入れるか決める
 - [ ] `[P3][S]` 要旨: debug の `cargo test` で `tests/rb/string_more.rb` の STRESS が 60 s の上限を超える（fiber-gc-1 2026-12-16、load 19 で timeout、load 6 で単独 118 s）。release は 25 s 前後で命令数は fiber-gc-1 の前後で同じ（206.5G / 206.6G）なので、この変更の前からと推定（base の debug は未計測）。`cargo test --release` は通る
 - [ ] `[P2][S]` 要旨: `cov_enum114_1130.rb` の CRuby との差（stress-3 2026-12-16、4604 行 vs 4630 行、`diff` の先頭）: `Enumerator#feed` が無い（NoMethodError。CRuby は `feed` の値を `yield` の戻りにする、2 回目は TypeError "feed value already set"）、`StopIteration#result` が無い（NoMethodError。CRuby は each の戻り値）、`e.dup`（next 済み）は CRuby が TypeError "can't copy execution context"（garuby は Enumerator を返す）、freeze した Enumerator の `next` は FrozenError。最小: `e = [1,2,3].each; e.next; e.feed :a` と `begin; loop { e.next }; rescue StopIteration => x; x.result; end`
 - [ ] `[P3][S]` 要旨: Regexp リテラルは評価ごとに新しい object（stress-3 2026-12-16）: `a = []; 3.times { a << /x/ }; a.map(&:object_id).uniq.size` が garuby 3、CRuby 1。（`StringScanner` の cache はこれと別に Regexp の `hash` / `eql?` で直した）
