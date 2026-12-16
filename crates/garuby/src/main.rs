@@ -123,7 +123,7 @@ fn main() {
         let r = vm.run_main(&file);
         if std::env::var("GARUBY_GC_STATS").is_ok_and(|v| v == "1") {
             let s = vm.gc_stats();
-            eprintln!("gc: {} collections, {} bytes allocated, {} bytes live after the last one, {} objects at the end", s.collections, s.total_bytes, s.live_bytes, vm.heap_len());
+            eprintln!("gc: {} collections, {} bytes allocated, {} bytes live after the last one, {} objects at the end, {} classes and modules ({} slots)", s.collections, s.total_bytes, s.live_bytes, vm.heap_len(), vm.class_count(), vm.class_slots());
         }
         r.map(|_| ())
     };

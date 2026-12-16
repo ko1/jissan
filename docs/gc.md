@@ -16,7 +16,8 @@ builtin ABI in `src/builtins.rs`.
 * The id of an object is assigned at allocation and never changes: `object_id` and identity
   hashes use it, since an index changes at every collection.
 * Classes and modules are not on the heap.  They are entries of `Vm::classes` and never move
-  (a non-moving space chosen by kind).  Their instance variables are roots.
+  (a non-moving space chosen by kind).  Their instance variables are roots, but for the
+  singleton classes of objects, which are released with their objects ("Singleton classes").
 
 ## The collector
 
@@ -128,6 +129,91 @@ transfer), and `abandoned_fibers_are_collected` in tests/run.rs (live objects un
 2,000 abandoned `Enumerator#next` below 500).  With step 2 removed, `fiber_gc.rb` panics under
 stress ("a fiber without a native stack").
 
+## Singleton classes (sclass-gc-1, 2026-12-16)
+
+The singleton class of an object (`extend`, `def o.x`, `define_singleton_method`,
+`class << o`, `singleton_class`) is released when nothing names it any more, as CRuby frees it
+with its object.  Before this, each one stayed in `Vm::classes` to the end of the run and every
+collection walked it: `20.times { 3000.times { [].extend(m) }; GC.start }` under
+`GARUBY_GC_STRESS=1` grew quadratically (1 / 4 / 8 turns: 0.44 / 4.15 / 14.97 s, perf: 82.5 % in
+`collect_heap` itself), and a long run that extends objects leaked a class each time.
+
+**What is weak.**  A *family*: the singleton class of an object (`is_singleton`, no `attached`)
+and the singleton classes made above it (`o.singleton_class.singleton_class`, whose `attached`
+leads to it).  In a collection that sweeps (below), a family's constants, instance and class
+variables, and the Procs of its `define_method`s (`Vm::bmethods`, now with their owner in
+`bmethod_owners`) are not roots; they are traced once a class of the family is *marked*.
+
+**What marks a class** (`sclass_gc.rs`):
+
+* a class value (`Value::class`) the collector forwards: from a register, a constant, a heap
+  object (`Collector::forward` sets `class_marks`, only while sweeping, on its non-object path);
+* a heap object copied: its class (the object itself, or a clone that shares it), and the
+  `ClassId`s and lexical scopes inside it: a Proc's or Binding's method and cref, a
+  Method / UnboundMethod's owner, `from` and entry, an Exception's backtrace;
+* the frames and blocks of every context (the running one and every fiber not released): their
+  method and cref.  A cref marks the class of each scope of its chain and the class of an eval
+  scope (`eval_scopes`);
+* the method entries of the classes outside any family (an entry copied out by `define_method`
+  or `alias_method` keeps its owner, its cref and its Proc's index), and those of a family once
+  it is live.
+
+The fixpoint (`Vm::trace_weak`, in place of `Fibers::trace`): drain, trace the fibers reached
+(fiber.rs), mark from the objects copied since the last pass, trace the families newly marked;
+repeat until a pass adds nothing.  The families left are released: the slot becomes
+`Class::released()` (`Class::is_free`) and goes on `Vm::free_classes`, and their entries go from
+`methods`, `visibility`, `user_defs`, `attr_locs`, `const_places`, `string_index` and
+`bmethods` (the index on `bmethod_free`).
+
+**Reusing a `ClassId`.**  The next singleton class (or a singleton class's singleton class)
+takes a released slot; other classes always take a new one (`Class#subclasses` lists in id
+order).  What may still hold a released id: the inline caches and `send_cache` (by class, valid
+while `Vm::serial` is theirs) and the constant caches (`CONST_SERIAL`): a release bumps both.
+`cref_index` / `eval_index` entries stay: a scope is the pair (class, outer scope), so the same
+pair for the next class means the same scope.  A `string_index` entry is dropped, as its scope
+keeps the receiver's class for `Module.nesting`.  Nothing else outlives the family: everything
+that names it marks it.  An exception in flight (a `RubyError`, not yet an object) keeps the
+labels of its backtrace as `ClassId`s and does not mark them: a singleton method's label is its
+bare name either way (`method_label`), unless the slot was taken meanwhile by the singleton
+class of a singleton class.
+
+**When it sweeps.**  Not at every collection: when as many object singleton classes were made
+since the last sweep as that sweep left (at least 64; under `GARUBY_GC_STRESS` at least 1, so
+that stress runs exercise it).  A sweep costs a pass over `methods`, `classes`, `bmethods` and
+the objects copied, so it is paid once per that many classes made.  A collection that does not
+sweep traces every class as before (strong).  A singleton class made is charged to the heap as
+an allocation (its `Class` and name) so that making many makes a collection due.
+
+**The cost.**  Collections that do not sweep: one test of `class_marks` per root that is not a
+reference (`forward`); the copy loop (`drain`) tests it once per drain.  No change on the paths
+that do not collect.  `weak_side_tables.rb` under stress:
+4.4 s for the 20 turns, load 5 (8 turns took 14.97 s before); 60,000 singleton classes made under
+stress leave 279 slots (`dead_singleton_classes_are_released` in tests/run.rs;
+`GARUBY_GC_STATS=1` prints the classes and slots).  instructions:u (2 runs each, 832eade ->
+this): fib 10,096,273K -> 10,096,281K, tak 33,154,307K -> 33,154,315K, loop 5,718,239K ->
+5,718,247K, gcd 7,042,023K -> 7,042,031K, `p 1` 18,097.5K–18,097.9K -> 18,105.9K–18,106.0K
+(+8K; callgrind puts it in `memcpy` called from `Compiler::function`, which this does not
+touch: a code generation difference), Optcarrot `-f 180` 47,867.3M -> 47,801.7M (checksum 59662;
+the plain copy loop of `drain`).
+
+Alternatives not taken:
+
+* **Leave empty singleton classes out of the walk** (an index of the classes with constants,
+  ivars or class variables, kept by the ~30 places that write them): fixes the quadratic walk
+  but not the leak (the `Class`, its method entries and its Procs stay).
+* **Never reuse ids, only drop the contents**: the table and every walk over it still grow with
+  each singleton class made.
+* **Mark from inside the copy loop** (`drain` testing each object's class): a cost in every
+  collection, not only the sweeping ones (fiber-gc-1 measured +33 % for a push per Fiber object).
+* **Sweep at every collection**: a pass over all method entries per collection.
+* **A weak `attached` reference from the class to its object** (CRuby's `__attached__`, here the
+  reverse): a clone may share the singleton class (fix-30), and the class value or a Method may
+  outlive the object, so the object alone does not decide.
+
+Tests: `tests/rb/sclass_gc.rb` (dropped and kept extended objects, a class kept only by its
+value / by its singleton class / by an UnboundMethod / Method / Proc / lambda, a method copied
+out, a singleton object kept by another's singleton constant, inline caches after reuse).
+
 ## The rule for Rust code (as ASTrust's, docs/gc_moving.md 2 there)
 
 A **GC point** is any allocation (`vm.alloc`, `new_string`, `new_array`, `new_hash`,
@@ -168,7 +254,7 @@ returns.
   `tests/rb/fiber_builtin.rb` suspends fibers inside builtins (their blocks and callbacks) while
   the other side allocates.
 * `GARUBY_GC_STATS=1` prints the collections, the bytes allocated, the live bytes after the last
-  collection and the objects at the end.
+  collection, the objects at the end, and the classes and modules (and the slots of `Vm::classes`).
 
 ## Compared with ASTro's `copy` backend (docs/gc_runtime.md 2.4 in ASTro)
 

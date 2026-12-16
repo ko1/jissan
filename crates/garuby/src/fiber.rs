@@ -117,6 +117,19 @@ impl Fibers<'_> {
     /// Fiber object the collection has reached, until a pass reaches no more; releases the
     /// others (their suspended code never runs, as CRuby: no `ensure`).  Whether one was released.
     pub(crate) fn trace(&mut self, c: &mut Collector) -> bool {
+        let mut traced = self.trace_roots(c);
+        // A pass per link of a chain of fibers that refer to each other only from their contexts.
+        loop {
+            c.drain();
+            if !self.trace_reached(c, &mut traced) {
+                break;
+            }
+        }
+        self.release(&traced)
+    }
+
+    /// The first step of `trace`: the roots of the table.  What has been traced, by index.
+    pub(crate) fn trace_roots(&mut self, c: &mut Collector) -> Vec<bool> {
         self.xfer.iter_mut().for_each(|v| c.forward(v));
         let mut traced = vec![false; self.list.len()];
         for i in 0..self.list.len() {
@@ -125,19 +138,25 @@ impl Fibers<'_> {
                 self.trace_one(i, c);
             }
         }
-        // A pass per link of a chain of fibers that refer to each other only from their contexts.
-        let mut more = true;
-        while more {
-            c.drain();
-            more = false;
-            for i in 0..self.list.len() {
-                if !traced[i] && c.reached(self.list[i].obj) {
-                    traced[i] = true;
-                    self.trace_one(i, c);
-                    more = true;
-                }
+        traced
+    }
+
+    /// One pass of `trace` (after a drain): traces each fiber whose object has been reached.
+    /// Whether it traced one.
+    pub(crate) fn trace_reached(&mut self, c: &mut Collector, traced: &mut [bool]) -> bool {
+        let mut more = false;
+        for i in 0..self.list.len() {
+            if !traced[i] && c.reached(self.list[i].obj) {
+                traced[i] = true;
+                self.trace_one(i, c);
+                more = true;
             }
         }
+        more
+    }
+
+    /// The last step of `trace`: releases the fibers not traced.  Whether it released one.
+    pub(crate) fn release(&mut self, traced: &[bool]) -> bool {
         let mut freed = false;
         for (i, &t) in traced.iter().enumerate() {
             let f = &mut self.list[i];
@@ -151,6 +170,9 @@ impl Fibers<'_> {
         }
         freed
     }
+
+    /// The contexts of the fibers that are not released (not the one running: `Vm::ec`).
+    pub(crate) fn contexts(&self) -> impl Iterator<Item = &Ctx> { self.list.iter().filter(|f| f.state != State::Free).map(|f| &f.ec) }
 
     fn trace_one(&mut self, i: usize, c: &mut Collector) {
         let f = &mut self.list[i];
