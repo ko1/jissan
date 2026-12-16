@@ -1745,7 +1745,8 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn ext_defines(&self, mid: Sym) -> bool {
         let name = mid.name();
-        include_str!("ext.rb").lines().any(|l| l.strip_prefix("  def ").is_some_and(|r| r.strip_prefix(name.as_str()).is_some_and(|t| t.is_empty() || t.starts_with(['(', ' ']))))
+        // `  def name` or `  alias name old`
+        include_str!("ext.rb").lines().any(|l| l.strip_prefix("  def ").or_else(|| l.strip_prefix("  alias ")).is_some_and(|r| r.strip_prefix(name.as_str()).is_some_and(|t| t.is_empty() || t.starts_with(['(', ' ']))))
     }
 
     /// `respond_to?` / `method_defined?` of a name only ext.rb defines: loads it (a GC point), so the answer is true.
@@ -4370,9 +4371,7 @@ impl<'p> Vm<'p> {
             }
             Op::NewRange(d, b, e) | Op::NewRangeExclusive(d, b, e) => {
                 let (b, e) = (reg!(b), reg!(e));
-                let ok = |v: Value| v.is_fixnum() || v == Value::NIL || self.string_bytes(v).is_some();
-                let sym = |v: Value| matches!(v.kind(), Kind::Symbol(_));
-                if !(ok(b) && ok(e)) && !(sym(b) && (sym(e) || e == Value::NIL) || b == Value::NIL && sym(e)) && !self.object_ranges_ok(b, e) {
+                if !self.range_ends_ok(b, e) {
                     return err(ClassId::ARGUMENT_ERROR, "bad value for range");
                 }
                 (d, self.alloc(Object::new_frozen(ClassId::RANGE, Body::Range(b, e, matches!(op, Op::NewRangeExclusive(..))))))
@@ -4677,6 +4676,15 @@ impl<'p> Vm<'p> {
             return err(ClassId::ARGUMENT_ERROR, "array size too big");
         }
         Ok((b.as_fixnum()..=end).map(|i| Value::fixnum(i).unwrap()).collect())
+    }
+
+    /// Whether `b..e` is a Range (CRuby calls `b <=> e` and rejects nil; here a check of the classes).
+    pub(crate) fn range_ends_ok(&self, b: Value, e: Value) -> bool {
+        let ok = |v: Value| v.is_fixnum() || v == Value::NIL || self.string_bytes(v).is_some();
+        let sym = |v: Value| matches!(v.kind(), Kind::Symbol(_));
+        (ok(b) && ok(e) && (b == Value::NIL || e == Value::NIL || b.is_fixnum() == e.is_fixnum() && self.string_bytes(b).is_some() == self.string_bytes(e).is_some()))
+            || (sym(b) && (sym(e) || e == Value::NIL) || b == Value::NIL && sym(e))
+            || self.object_ranges_ok(b, e)
     }
 
     /// A Range of objects: both must be of one class (that has `<=>`, which is not checked).

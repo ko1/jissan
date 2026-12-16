@@ -564,7 +564,9 @@ class Hash
   end
 
   def compact
-    reject { |k, v| v.nil? }
+    h = dup
+    h.delete_if { |k, v| v.nil? }
+    h
   end
 
   def any?
@@ -591,7 +593,7 @@ class Hash
 
   def find(ifnone = nil)
     return __enum(:find, nil) unless block_given?
-    each { |k, v| return [k, v] if yield(k, v) }
+    each { |k, v| return [k, v] if yield([k, v]) }
     ifnone&.call
   end
 

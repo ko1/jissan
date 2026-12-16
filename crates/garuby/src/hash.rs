@@ -145,6 +145,9 @@ impl Vm<'_> {
         if let Some(Body::Regexp(r)) = self.heap_body(k) {
             return Ok(mix(bytes_hash(&r.source).wrapping_add(r.flags as u64)));
         }
+        if matches!(self.heap_body(k), Some(Body::Range(..))) && self.class_of(k) == ClassId::RANGE {
+            return self.range_hash(k, top);
+        }
         if self.array(k).is_some() {
             let walk = hash_rec_enter(self, k);
             if matches!(walk, HashWalk::Recursed) {
@@ -164,6 +167,18 @@ impl Vm<'_> {
             return if recursed { Ok(mix(0)) } else { result };
         }
         self.key_hash_other(k, top)
+    }
+
+    /// `Range#hash`: from the begin, the end and the exclusion flag, as `eql?` compares them.
+    fn range_hash(&mut self, k: Value, top: usize) -> Result<u64> {
+        let r = self.push_root(k);
+        let Some(&Body::Range(b, _, excl)) = self.heap_body(k) else { unreachable!("not a Range") };
+        let result = self.key_hash(b, top).and_then(|bh| {
+            let Some(&Body::Range(_, e, _)) = self.heap_body(self.root(r)) else { unreachable!("not a Range") };
+            self.key_hash(e, top).map(|eh| mix(bh.wrapping_mul(31).wrapping_add(eh).wrapping_mul(2).wrapping_add(excl as u64)))
+        });
+        self.pop_root();
+        result
     }
 
     /// `Hash#hash`: the sum of the entries' hashes, so that the order does not matter.
@@ -281,6 +296,9 @@ impl Vm<'_> {
             let r = self.hash_eql_entries(a, b, top);
             rec_leave(self);
             return r;
+        }
+        if matches!((self.heap_body(a), self.heap_body(b)), (Some(Body::Range(..)), Some(Body::Range(..)))) && self.class_of(a) == ClassId::RANGE {
+            return Ok(crate::array::range_same(self, a, b, top, true)?.truthy());
         }
         match self.lookup(self.class_of(a), intern("eql?")) {
             Some(Method::Builtin(..)) | None => Ok(false),

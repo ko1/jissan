@@ -225,6 +225,57 @@ class NilClass
 end
 
 class String
+  # What CRuby's StringValue / NUM2LONG do to an argument: to_str / to_int (TypeError when it has none).
+  def __sconv(o)
+    String.try_convert(o) or raise TypeError, "no implicit conversion of #{o.nil? ? 'nil' : o == true ? 'true' : o == false ? 'false' : o.class} into String"
+  end
+
+  def __iconv(o)
+    return o if o.is_a?(Integer)
+    raise TypeError, "no implicit conversion from nil to integer" if o.nil?
+    raise TypeError, "no implicit conversion of #{o == true ? 'true' : o == false ? 'false' : o.class} into Integer" unless o.respond_to?(:to_int)
+    r = o.to_int
+    raise TypeError, "can't convert #{o.class} to Integer (#{o.class}#to_int gives #{r.class})" unless r.is_a?(Integer)
+    r
+  end
+  private :__sconv, :__iconv
+
+  def upto(max, excl = false)
+    return to_enum(:upto, max, excl) unless block_given?
+    max = __sconv(max)
+    if size == 1 && max.size == 1 && ascii_only? && max.ascii_only?
+      c, e = ord, max.ord
+      return self if c > e || (excl && c == e)
+      loop do
+        yield c.chr
+        break if !excl && c == e
+        c += 1
+        break if excl && c == e
+      end
+      return self
+    end
+    if /\A\d+\z/.match?(self) && /\A\d+\z/.match?(max)
+      width = size
+      b, e = to_i, max.to_i
+      e -= 1 if excl
+      b.upto(e) { |i| yield i.to_s.rjust(width, "0") }
+      return self
+    end
+    n = self <=> max
+    return self if n > 0 || (excl && n == 0)
+    after = max.succ
+    cur = dup
+    until cur == after
+      nxt = (excl || cur != max) ? cur.succ : nil
+      yield cur
+      break if nxt.nil?
+      cur = nxt
+      break if excl && cur == max
+      break if cur.size > max.size || cur.size == 0
+    end
+    self
+  end
+
   def setbyte(i, b)
     __check_frozen
     i = Integer(i)
@@ -236,18 +287,20 @@ class String
   end
 
   def index(pat, pos = 0)
+    pos = __iconv(pos)
     pos += size if pos < 0
     return nil if pos < 0 || pos > size
     if pat.is_a?(Regexp)
       m = pat.match(self, pos)
       return m ? m.begin(0) : nil
     end
-    raise TypeError, "no implicit conversion of #{pat.nil? ? 'nil' : pat.class} into String" unless pat.is_a?(String)
+    pat = __sconv(pat)
     bi = __bindex(pat, pos == 0 ? 0 : self[0, pos].bytesize)
     bi && byteslice(0, bi).size
   end
 
   def rindex(pat, pos = size)
+    pos = __iconv(pos)
     pos += size if pos < 0
     return nil if pos < 0
     pos = size if pos > size
@@ -260,7 +313,7 @@ class String
       end
       return nil
     end
-    raise TypeError, "no implicit conversion of #{pat.nil? ? 'nil' : pat.class} into String" unless pat.is_a?(String)
+    pat = __sconv(pat)
     bi = __brindex(pat, self[0, pos].bytesize)
     bi && byteslice(0, bi).size
   end
@@ -269,12 +322,15 @@ class String
     __check_frozen
     val = args.pop
     a = args[0]
+    a = __iconv(a) unless a.is_a?(Integer) || a.is_a?(Range) || a.is_a?(String) || a.is_a?(Regexp) || !a.respond_to?(:to_int)
     case a
     when Integer
       len = args[1]
+      len = __iconv(len) if len
       i = a < 0 ? a + size : a
-      raise IndexError, "index #{a} out of string" if i < 0 || i > size || (len.nil? && i >= size)
       raise IndexError, "negative length #{len}" if len && len < 0
+      val = __sconv(val)
+      raise IndexError, "index #{a} out of string" if i < 0 || i > size || (len.nil? && i >= size)
       __splice(i, len || 1, val)
     when Range
       s = a.begin || 0
@@ -302,7 +358,7 @@ class String
   end
 
   def __splice(i, len, val)
-    replace(self[0, i] + val.to_str + (self[i + len..] || ""))
+    replace(self[0, i] + __sconv(val) + (self[i + len..] || ""))
   end
   private :__splice
 
@@ -316,6 +372,7 @@ class String
 
   def insert(i, s)
     __check_frozen
+    i = __iconv(i)
     return self << s if i == -1
     i += size + 1 if i < 0
     self[i, 0] = s
@@ -323,7 +380,8 @@ class String
   end
 
   def prepend(*ss)
-    replace(ss.join + self)
+    __check_frozen
+    replace(ss.map { |x| __sconv(x) }.join + self)
   end
 
   def clear = replace("")
@@ -348,17 +406,26 @@ class String
     end
   end
 
-  def delete_prefix(p) = start_with?(p) ? self[p.size..] : dup
-  def delete_suffix(s) = end_with?(s) ? self[0, size - s.size] : dup
+  def delete_prefix(p)
+    p = __sconv(p)
+    start_with?(p) ? self[p.size..] : dup
+  end
+
+  def delete_suffix(s)
+    s = __sconv(s)
+    end_with?(s) ? self[0, size - s.size] : dup
+  end
 
   def delete_prefix!(p)
     __check_frozen
+    p = __sconv(p)
     return nil unless start_with?(p)
     replace(self[p.size..])
   end
 
   def delete_suffix!(s)
     __check_frozen
+    s = __sconv(s)
     return nil unless end_with?(s)
     replace(self[0, size - s.size])
   end
@@ -501,7 +568,7 @@ class Integer
     __coerce_bin(o, :div)
   end
 
-  def modulo(o) = self % o
+  alias modulo %
 
   def divmod(o)
     unless o.is_a?(Integer) || o.is_a?(Float)
@@ -561,7 +628,7 @@ class Float
   def coerce(o) = [Float(o), self]
   def quo(o) = self / o
   def fdiv(o) = self / o
-  def modulo(o) = self % o
+  alias modulo %
 
   def div(o)
     return divmod(o)[0] if o.is_a?(Integer) || o.is_a?(Float)
@@ -658,7 +725,14 @@ module Enumerable
   end
 end
 
+class Numeric
+  def abs = self < 0 ? -self : self
+  alias magnitude abs
+end
+
 class Array
+  def fetch_values(*idx, &blk) = idx.map { |i| fetch(i, &blk) }
+
   def combination(n)
     return __enum(:combination, (n < 0 || n > size ? 0 : (0...n).inject(1) { |r, i| r * (size - i) / (i + 1) }), n) unless block_given?
     a = dup
@@ -816,6 +890,7 @@ class Hash
   def replace(other)
     __check_frozen
     return self if equal?(other)
+    raise RuntimeError, "can't replace hash during iteration" if __iterating?
     unless other.is_a?(Hash)
       raise TypeError, "no implicit conversion of #{other.nil? || other == true || other == false ? other.inspect : other.class} into Hash" unless other.respond_to?(:to_hash)
       other = other.to_hash
