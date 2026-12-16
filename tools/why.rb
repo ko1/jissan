@@ -2,6 +2,8 @@
 require 'open3'
 require 'etc'
 GARUBY = ARGV[0] || File.expand_path('../target/release/garuby', __dir__)
+# `timeout --help` exits 0, so a stray option would tally every file as ok
+abort "usage: ruby tools/why.rb [garuby]  (#{GARUBY}: not an executable)" if GARUBY.start_with?('-') || !File.executable?(GARUBY)
 files = Dir.glob(File.expand_path('~/ruby/rubyharness/t/{hand,syntax}/**/*.rb')).sort
 q = Queue.new
 files.each { |f| q << f }
