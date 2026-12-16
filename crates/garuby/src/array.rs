@@ -1872,6 +1872,9 @@ fn range(vm: &mut Vm) {
                 return err(ClassId::ARGUMENT_ERROR, "negative array size (or size too big)");
             }
             let (b, e, excl) = range_parts(vm, vm.recv(&a));
+            if let Some((from, last)) = crate::bignum::big_range(vm, b, e, excl) {
+                return crate::bignum::range_take(vm, from, last, Some(n as u64));
+            }
             if let (true, Some(hi)) = (b.is_fixnum(), vm.range_hi(e, excl)) {
                 // only the first n: a huge range must not be materialized
                 let hi = hi.unwrap_or(i64::MAX);
@@ -1931,6 +1934,9 @@ fn range(vm: &mut Vm) {
                 vm.yield_block(&a, &[x])?;
             }
             return Ok(vm.recv(&a));
+        }
+        if let Some((from, last)) = crate::bignum::big_range(vm, b, e, excl) {
+            return crate::bignum::range_each(vm, &a, from, last);
         }
         let hi = vm.range_hi(e, excl).filter(|_| b.is_fixnum());
         let Some(hi) = hi else {
@@ -2038,6 +2044,9 @@ fn range(vm: &mut Vm) {
         if let Some(pieces) = string_range(vm, b, e, excl)? {
             return Ok(strings_array(vm, pieces, b));
         }
+        if let Some((from, last)) = crate::bignum::big_range(vm, b, e, excl) {
+            return crate::bignum::range_take(vm, from, last, None);
+        }
         let all = vm.range_to_a(vm.recv(&a))?;
         Ok(vm.new_array(all))
     };
@@ -2045,10 +2054,16 @@ fn range(vm: &mut Vm) {
     vm.def(class, "entries", 0, to_a);
     let size: Builtin = |vm, a| {
         let (b, e, excl) = range_parts(vm, vm.recv(&a));
+        if let Some((from, last)) = crate::bignum::big_range(vm, b, e, excl) {
+            return Ok(match last {
+                Some(l) => vm.new_integer(crate::bignum::range_count(&from, &l)),
+                None => vm.new_float(f64::INFINITY),
+            });
+        }
         if b.is_fixnum() {
             return match vm.range_hi(e, excl) {
                 Some(None) => Ok(vm.new_float(f64::INFINITY)),
-                Some(Some(h)) => Value::fixnum(h.saturating_sub(b.as_fixnum()).saturating_add(1).max(0)).ok_or(()).or_else(|()| err(ClassId::NOT_IMPLEMENTED_ERROR, "Bignum is not implemented")),
+                Some(Some(h)) => Ok(vm.new_integer_i128((h as i128 - b.as_fixnum() as i128 + 1).max(0))),
                 None => Ok(Value::NIL),
             };
         }
@@ -2078,7 +2093,10 @@ fn range(vm: &mut Vm) {
         if a.argc == 0 && a.blk == NO_BLOCK {
             let (b, e, excl) = range_parts(vm, vm.recv(&a));
             if b.is_fixnum() && e.is_fixnum() {
-                return Value::fixnum((e.as_fixnum() - b.as_fixnum() + 1 - excl as i64).max(0)).ok_or(()).or_else(|()| err(ClassId::NOT_IMPLEMENTED_ERROR, "Bignum is not implemented"));
+                return Ok(vm.new_integer_i128((e.as_fixnum() as i128 - b.as_fixnum() as i128 + 1 - excl as i128).max(0)));
+            }
+            if let Some((from, Some(last))) = crate::bignum::big_range(vm, b, e, excl) {
+                return Ok(vm.new_integer(crate::bignum::range_count(&from, &last)));
             }
             if b == Value::NIL || e == Value::NIL {
                 return Ok(vm.new_float(f64::INFINITY));
@@ -2157,8 +2175,13 @@ fn range(vm: &mut Vm) {
             if hi < lo {
                 return Ok(Value::fixnum(0).unwrap());
             }
-            let s = (lo as i128 + hi as i128) * (hi - lo + 1) as i128 / 2;
-            return i64::try_from(s).ok().and_then(Value::fixnum).map_or_else(|| err(ClassId::NOT_IMPLEMENTED_ERROR, "Bignum is not implemented"), Ok);
+            let s = (lo as i128 + hi as i128) * (hi as i128 - lo as i128 + 1) / 2;
+            return Ok(vm.new_integer_i128(s));
+        }
+        if a.argc == 0 && a.blk == NO_BLOCK && let Some((lo, Some(hi))) = crate::bignum::big_range(vm, b, e, excl) {
+            let n = crate::bignum::range_count(&lo, &hi);
+            let s = if n.is_zero() { n } else { lo.add(&hi).mul(&n).divmod_floor(&crate::bigint::BigInt::from_i64(2)).0 };
+            return Ok(vm.new_integer(s));
         }
         // Enumerable#sum (late.rb) iterates with `each`, so a block's `break` ends it and a huge range is not built.
         let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();

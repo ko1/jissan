@@ -138,6 +138,9 @@ impl Vm<'_> {
         if !k.is_object() {
             return Ok(mix(k.raw()));
         }
+        if let Some(b) = self.bignum_of(k) {
+            return Ok(mix(b.hash64()));
+        }
         if let Some(b) = self.string_bytes(k) {
             return Ok(bytes_hash(b));
         }
@@ -253,6 +256,9 @@ impl Vm<'_> {
         }
         if !a.is_object() || !b.is_object() {
             return Ok(false);
+        }
+        if let (Some(x), Some(y)) = (self.bignum_of(a), self.bignum_of(b)) {
+            return Ok(x == y);
         }
         if let (Some(x), Some(y)) = (self.string_bytes(a), self.string_bytes(b)) {
             return Ok(x == y);

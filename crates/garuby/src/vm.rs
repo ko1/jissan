@@ -1020,7 +1020,7 @@ impl<'p> Vm<'p> {
             Kind::Nil => Ok(ClassId::NIL_CLASS),
             Kind::True => Ok(ClassId::TRUE_CLASS),
             Kind::False => Ok(ClassId::FALSE_CLASS),
-            Kind::Object(_) if matches!(self.heap.get(v).body, Body::Float(_)) => err(ClassId::TYPE_ERROR, "can't define singleton"),
+            Kind::Object(_) if matches!(self.heap.get(v).body, Body::Float(_) | Body::Bignum(_)) => err(ClassId::TYPE_ERROR, "can't define singleton"),
             Kind::Object(_) => {
                 let k = self.heap.get(v).class;
                 if self.classes[k.0 as usize].is_singleton {
@@ -2772,7 +2772,7 @@ impl<'p> Vm<'p> {
             "$VERBOSE" => Ok(if v == Value::NIL || v == Value::FALSE { v } else { Value::TRUE }),
             "$." if v.is_fixnum() => Ok(v),
             "$." => match self.float_of(v) {
-                Some(d) => crate::float::to_integer(d.trunc()),
+                Some(d) => crate::float::to_integer(self, d.trunc()),
                 None if v != Value::NIL && self.lookup(self.class_of(v), intern("to_int")).is_some() => {
                     let i = self.send(v, intern("to_int"), &[], top)?;
                     if i.is_fixnum() { Ok(i) } else { err(ClassId::TYPE_ERROR, format!("can't convert {} to Integer", crate::builtins::operand_name(self, v))) }
@@ -4894,9 +4894,9 @@ impl<'p> Vm<'p> {
 
     /// Whether `b..e` is a Range (CRuby calls `b <=> e` and rejects nil; here a check of the classes).
     pub(crate) fn range_ends_ok(&self, b: Value, e: Value) -> bool {
-        let ok = |v: Value| v.is_fixnum() || v == Value::NIL || self.string_bytes(v).is_some();
+        let ok = |v: Value| self.is_integer(v) || v == Value::NIL || self.string_bytes(v).is_some();
         let sym = |v: Value| matches!(v.kind(), Kind::Symbol(_));
-        (ok(b) && ok(e) && (b == Value::NIL || e == Value::NIL || b.is_fixnum() == e.is_fixnum() && self.string_bytes(b).is_some() == self.string_bytes(e).is_some()))
+        (ok(b) && ok(e) && (b == Value::NIL || e == Value::NIL || self.is_integer(b) == self.is_integer(e) && self.string_bytes(b).is_some() == self.string_bytes(e).is_some()))
             || (sym(b) && (sym(e) || e == Value::NIL) || b == Value::NIL && sym(e))
             || self.object_ranges_ok(b, e)
     }

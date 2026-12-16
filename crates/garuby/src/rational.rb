@@ -1,5 +1,5 @@
 # Rational, loaded at the first Rational made (Kernel#Rational, a `3r` literal, #to_r, #rationalize; the stubs are
-# builtins.rs `rational_stubs`). No Bignum: a numerator or denominator past a Fixnum raises Integer's NotImplementedError.
+# builtins.rs `rational_stubs`). A numerator or denominator past a Fixnum is a Bignum (docs/bignum.md).
 class Rational < Numeric
   class << self
     undef_method :new

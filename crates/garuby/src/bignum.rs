@@ -1,0 +1,316 @@
+//! Integer past a Fixnum (docs/bignum.md): a frozen heap object of class Integer whose body is a
+//! `BigInt` (bigint.rs).  The Fixnum fast paths are unchanged: a Fixnum result that overflows,
+//! or an operand that is a Bignum, comes here from Integer's builtins.  Results are normalized
+//! (a value that fits is a Fixnum).  The arithmetic is on Rust `BigInt`s, which are not heap
+//! values: only the result is allocated, at the end.
+
+use crate::bigint::BigInt;
+use crate::heap::{Body, Object};
+use crate::value::{ClassId, Value};
+use crate::vm::{Args, Result, Vm, err};
+use std::cmp::Ordering;
+
+/// CRuby's limit for `**` (bignum.c BIGLEN_LIMIT: 32M words of 64 bits).
+const POW_BITS_LIMIT: u64 = 32 * 1024 * 1024 * 64;
+
+impl Vm<'_> {
+    /// The value of a Bignum, `None` if `v` is not one.
+    pub(crate) fn bignum_of(&self, v: Value) -> Option<&BigInt> {
+        match self.heap_body(v) {
+            Some(Body::Bignum(b)) => Some(b),
+            _ => None,
+        }
+    }
+
+    /// A Fixnum or a Bignum.
+    pub(crate) fn is_integer(&self, v: Value) -> bool { v.is_fixnum() || self.bignum_of(v).is_some() }
+
+    /// An Integer's value as a `BigInt`.
+    pub(crate) fn big_of(&self, v: Value) -> Option<BigInt> {
+        if v.is_fixnum() {
+            return Some(BigInt::from_i64(v.as_fixnum()));
+        }
+        self.bignum_of(v).cloned()
+    }
+
+    /// The Integer of `b`: a Fixnum if it fits.
+    pub(crate) fn new_integer(&mut self, b: BigInt) -> Value {
+        if let Some(v) = b.to_i64().and_then(Value::fixnum) {
+            return v;
+        }
+        self.alloc(Object::new_frozen(ClassId::INTEGER, Body::Bignum(b)))
+    }
+
+    pub(crate) fn new_integer_i128(&mut self, n: i128) -> Value {
+        match i64::try_from(n).ok().and_then(Value::fixnum) {
+            Some(v) => v,
+            None => {
+                let b = BigInt::from_u64((n.unsigned_abs() >> 64) as u64).shl(64).add(&BigInt::from_u64(n.unsigned_abs() as u64));
+                self.new_integer(if n < 0 { b.neg() } else { b })
+            }
+        }
+    }
+}
+
+/// The order of an Integer and a Float, exactly; `None` for NaN.
+pub fn cmp_big_float(x: &BigInt, f: f64) -> Option<Ordering> {
+    if f.is_nan() {
+        return None;
+    }
+    if f.is_infinite() {
+        return Some(if f > 0.0 { Ordering::Less } else { Ordering::Greater });
+    }
+    let t = f.trunc();
+    match x.cmp(&BigInt::from_f64(t)) {
+        Ordering::Equal => 0.0.partial_cmp(&(f - t)),
+        o => Some(o),
+    }
+}
+
+fn zero_div<T>() -> Result<T> { err(ClassId::ZERO_DIVISION_ERROR, "divided by 0") }
+
+/// `x / y` as Integer#fdiv: the quotient to 64 bits and a sticky bit, then rounded once.
+pub fn fdiv(x: &BigInt, y: &BigInt) -> f64 {
+    if y.is_zero() || x.is_zero() {
+        return x.to_f64() / y.to_f64();
+    }
+    let s = (64 + y.bits() as i64 - x.bits() as i64).max(0) as u64;
+    let (mut q, r) = x.abs().shl(s).divrem_trunc(&y.abs());
+    if !r.is_zero() {
+        q.mag[0] |= 1;
+    }
+    let mut f = q.to_f64();
+    let mut k = s;
+    while k > 0 {
+        let step = k.min(1000);
+        f /= 2f64.powi(step as i32);
+        k -= step;
+    }
+    if x.neg != y.neg { -f } else { f }
+}
+
+/// Integer `x op y` for two Integers (one a Bignum, or a Fixnum result that overflowed).
+pub fn int_op(vm: &mut Vm, op: &str, x: &BigInt, y: &BigInt) -> Result {
+    let r = match op {
+        "+" => x.add(y),
+        "-" => x.sub(y),
+        "*" => x.mul(y),
+        "/" | "div" | "%" | "modulo" => {
+            if y.is_zero() {
+                return zero_div();
+            }
+            let (q, r) = x.divmod_floor(y);
+            if matches!(op, "/" | "div") { q } else { r }
+        }
+        "remainder" => {
+            if y.is_zero() {
+                return zero_div();
+            }
+            x.divrem_trunc(y).1
+        }
+        "divmod" => {
+            if y.is_zero() {
+                return zero_div();
+            }
+            let (q, r) = x.divmod_floor(y);
+            let q = vm.new_integer(q);
+            vm.push_root(q);
+            let r = vm.new_integer(r);
+            let q = vm.pop_root();
+            return Ok(vm.new_array(vec![q, r]));
+        }
+        "**" => return pow(vm, x, y),
+        "&" => x.bitop(y, |p, q| p & q),
+        "|" => x.bitop(y, |p, q| p | q),
+        "^" => x.bitop(y, |p, q| p ^ q),
+        "<<" => return shift(vm, x, y, false),
+        ">>" => return shift(vm, x, y, true),
+        "<=>" => return Ok(Value::fixnum(x.cmp(y) as i64).unwrap()),
+        "==" => return Ok(Value::bool(x == y)),
+        "<" => return Ok(Value::bool(x.cmp(y).is_lt())),
+        "<=" => return Ok(Value::bool(x.cmp(y).is_le())),
+        ">" => return Ok(Value::bool(x.cmp(y).is_gt())),
+        ">=" => return Ok(Value::bool(x.cmp(y).is_ge())),
+        _ => unreachable!("not an Integer operator: {op}"),
+    };
+    Ok(vm.new_integer(r))
+}
+
+/// `x ** y` for a `y >= 0` (a negative one is a Rational, Integer#** sends it there).
+fn pow(vm: &mut Vm, x: &BigInt, y: &BigInt) -> Result {
+    if let Some(n) = x.to_i64().filter(|n| (-1..=1).contains(n)) {
+        let odd = y.mag.first().is_some_and(|&l| l & 1 == 1);
+        return Ok(Value::fixnum(if n == -1 && !odd { 1 } else if y.is_zero() { 1 } else { n }).unwrap());
+    }
+    let e = match y.to_i64() {
+        Some(e) if (x.bits()).saturating_mul(e as u64) <= POW_BITS_LIMIT => e as u64,
+        _ => return err(ClassId::ARGUMENT_ERROR, "exponent is too large"),
+    };
+    // A power of two is a shift.
+    let r = if x.mag.iter().filter(|&&l| l != 0).count() == 1 && x.mag.last().unwrap().is_power_of_two() {
+        let r = BigInt::from_i64(1).shl((x.bits() - 1) * e);
+        if x.neg && e & 1 == 1 { r.neg() } else { r }
+    } else {
+        x.pow(e)
+    };
+    Ok(vm.new_integer(r))
+}
+
+/// `x << y` (`right`: `x >> y`), rounding toward negative infinity.
+fn shift(vm: &mut Vm, x: &BigInt, y: &BigInt, right: bool) -> Result {
+    let left = y.neg == right;
+    let n = y.abs();
+    if !left {
+        // Past the bits of `x`: 0 or -1.
+        let n = n.to_i64().map_or(u64::MAX, |n| n as u64);
+        return Ok(vm.new_integer(x.shr(n)));
+    }
+    if x.is_zero() {
+        return Ok(Value::fixnum(0).unwrap());
+    }
+    // CRuby raises NoMemoryError past what it can allocate; garuby has no NoMemoryError.
+    match n.to_i64() {
+        Some(n) if x.bits() + n as u64 <= POW_BITS_LIMIT => Ok(vm.new_integer(x.shl(n as u64))),
+        _ => err(ClassId::RANGE_ERROR, "shift width too big"),
+    }
+}
+
+/// Integer `x op y` with an Integer `y`, when one is a Bignum or a Fixnum `op` overflowed.
+pub(crate) fn binop(vm: &mut Vm, a: &Args, op: &str) -> Result {
+    let (x, y) = (vm.big_of(vm.recv(a)).unwrap(), vm.big_of(vm.arg(a, 0)).unwrap());
+    int_op(vm, op, &x, &y)
+}
+
+/// A unary Integer method on a Bignum receiver.
+pub(crate) fn unary(vm: &mut Vm, a: &Args, name: &str) -> Result {
+    let x = vm.big_of(vm.recv(a)).unwrap();
+    let one = BigInt::from_i64(1);
+    let r = match name {
+        "-@" => x.neg(),
+        "abs" | "magnitude" => x.abs(),
+        "succ" | "next" => x.add(&one),
+        "pred" => x.sub(&one),
+        "~" => x.not(),
+        "even?" => return Ok(Value::bool(x.mag[0] & 1 == 0)),
+        "odd?" => return Ok(Value::bool(x.mag[0] & 1 == 1)),
+        "zero?" => return Ok(Value::FALSE),
+        "positive?" => return Ok(Value::bool(!x.neg)),
+        "negative?" => return Ok(Value::bool(x.neg)),
+        "to_f" => return Ok(vm.new_float(x.to_f64())),
+        _ => unreachable!("not a unary Integer method: {name}"),
+    };
+    Ok(vm.new_integer(r))
+}
+
+/// Integer#to_s / inspect of any Integer in `base` (checked by the caller).
+pub(crate) fn to_s(vm: &Vm, v: Value, base: u32) -> String { vm.big_of(v).unwrap().to_str_radix(base) }
+
+/// The value of an Integer literal's digits past a Fixnum: `__bignum(neg, w0, w1, ...)` with the
+/// 32-bit words, low first (compile.rs).
+pub(crate) fn define(vm: &mut Vm) {
+    vm.def_private(ClassId::KERNEL, "__bignum", -1, |vm, a| {
+        let neg = vm.arg(&a, 0).truthy();
+        let mag: Vec<u32> = (1..a.argc).map(|i| vm.arg(&a, i).as_fixnum() as u32).collect();
+        Ok(vm.new_integer(BigInt::from_mag(neg, mag)))
+    });
+    vm.def(ClassId::INTEGER, "eql?", 1, |vm, a| {
+        let (x, y) = (vm.recv(&a), vm.arg(&a, 0));
+        Ok(Value::bool(x == y || matches!((vm.bignum_of(x), vm.bignum_of(y)), (Some(p), Some(q)) if p == q)))
+    });
+}
+
+/// Integer#upto (`step` 1) / #downto (-1) when the receiver or the limit is a Bignum.
+pub(crate) fn count(vm: &mut Vm, a: &Args, step: i64) -> Result {
+    let from = vm.big_of(vm.recv(a)).unwrap();
+    let to = vm.arg(a, 0);
+    // None: no end (an infinite Float limit the right way).
+    let limit = match (vm.big_of(to), vm.float_of(to)) {
+        (Some(t), _) => Some(t),
+        (None, Some(f)) if f.is_nan() => return Ok(vm.recv(a)),
+        (None, Some(f)) if f.is_infinite() => ((f > 0.0) != (step > 0)).then(|| from.sub(&BigInt::from_i64(step))),
+        (None, Some(f)) => Some(BigInt::from_f64(if step > 0 { f.floor() } else { f.ceil() })),
+        (None, None) => return err(ClassId::ARGUMENT_ERROR, format!("comparison of Integer with {} failed", crate::builtins::operand_name(vm, to))),
+    };
+    if a.blk == crate::vm::NO_BLOCK {
+        let size = match &limit {
+            Some(t) => {
+                let n = t.sub(&from).mul(&BigInt::from_i64(step)).add(&BigInt::from_i64(1));
+                vm.new_integer(if n.neg { BigInt::default() } else { n })
+            }
+            None => vm.new_float(f64::INFINITY),
+        };
+        return crate::builtins::enumerator(vm, a, if step > 0 { "upto" } else { "downto" }, size);
+    }
+    let (mut i, d) = (from, BigInt::from_i64(step));
+    while limit.as_ref().is_none_or(|t| if step > 0 { i.cmp(t).is_le() } else { i.cmp(t).is_ge() }) {
+        let v = vm.new_integer(i.clone());
+        vm.yield_block(a, &[v])?;
+        i = i.add(&d);
+    }
+    Ok(vm.recv(a))
+}
+
+/// A Range of Integers with a Bignum end: (begin, the last Integer in it; `None` if endless).
+/// `None` if it is not one (a Fixnum Range goes the Fixnum way).
+pub(crate) fn big_range(vm: &Vm, b: Value, e: Value, excl: bool) -> Option<(BigInt, Option<BigInt>)> {
+    if vm.bignum_of(b).is_none() && vm.bignum_of(e).is_none() {
+        return None;
+    }
+    let from = vm.big_of(b)?;
+    let last = if e == Value::NIL {
+        None
+    } else if let Some(x) = vm.big_of(e) {
+        Some(if excl { x.sub(&BigInt::from_i64(1)) } else { x })
+    } else {
+        let f = vm.float_of(e)?;
+        if f == f64::INFINITY {
+            None
+        } else if f.is_nan() || f == f64::NEG_INFINITY {
+            Some(from.sub(&BigInt::from_i64(1)))
+        } else {
+            Some(BigInt::from_f64(f.floor()).sub(&BigInt::from_i64((excl && f.floor() == f) as i64)))
+        }
+    };
+    Some((from, last))
+}
+
+/// The number of Integers from `from` to `last` (0 if none).
+pub(crate) fn range_count(from: &BigInt, last: &BigInt) -> BigInt {
+    let n = last.sub(from).add(&BigInt::from_i64(1));
+    if n.neg { BigInt::default() } else { n }
+}
+
+/// Range#each on a `big_range`.
+pub(crate) fn range_each(vm: &mut Vm, a: &Args, from: BigInt, last: Option<BigInt>) -> Result {
+    let (mut i, one) = (from, BigInt::from_i64(1));
+    while last.as_ref().is_none_or(|l| i.cmp(l).is_le()) {
+        let v = vm.new_integer(i.clone());
+        vm.yield_block(a, &[v])?;
+        i = i.add(&one);
+    }
+    Ok(vm.recv(a))
+}
+
+/// The first `n` (at most) Integers of a `big_range`, as an Array.
+pub(crate) fn range_take(vm: &mut Vm, from: BigInt, last: Option<BigInt>, n: Option<u64>) -> Result {
+    let count = last.as_ref().map(|l| range_count(&from, l));
+    let cnt = match (count.and_then(|c| c.to_i64()), n) {
+        (Some(c), Some(n)) => (c as u64).min(n),
+        (Some(c), None) => c as u64,
+        (None, Some(n)) => n,
+        (None, None) if last.is_none() => return err(ClassId::RANGE_ERROR, "cannot convert endless range to an array"),
+        (None, None) => u64::MAX,
+    };
+    if cnt >= crate::array::MAX_ALLOC_ELEMS as u64 {
+        return err(ClassId::ARGUMENT_ERROR, "array size too big");
+    }
+    let arr = vm.new_array(Vec::with_capacity(cnt.min(1024) as usize));
+    let r = vm.push_root(arr);
+    let (mut i, one) = (from, BigInt::from_i64(1));
+    for _ in 0..cnt {
+        let v = vm.new_integer(i.clone());
+        vm.with_array(vm.root(r), |o| o.push(v));
+        i = i.add(&one);
+    }
+    Ok(vm.pop_root())
+}

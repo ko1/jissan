@@ -136,7 +136,7 @@ fn errors() {
         ("p 1 / 0", "divided by 0 (ZeroDivisionError)"),
         ("def f(n) f(n) end; f(1)", "stack level too deep (SystemStackError)"),
         ("def f = 1; undef f; f", "undefined local variable or method 'f' for main (NameError)"),
-        ("p 100000000000000000000", "-e:1: not supported yet: an Integer literal that is not a Fixnum"),
+        ("alias :\"a#{1}\" :p", "-e:1: not supported yet: alias of an interpolated Symbol"),
         ("1 +", "(SyntaxError)"),
         // garuby's own hidden method (no CRuby to compare): a TypeError, not a panic.
         ("send(:__alias_global, 1, 2)", "__alias_global takes two Symbols (TypeError)"),
@@ -159,7 +159,7 @@ fn unsupported_in_a_required_file() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rb/require");
     let o = output(Command::new(env!("CARGO_BIN_EXE_garuby")).args(["-e", "p 1; require_relative 'unsupported'; p 2"]).current_dir(dir));
     let (out, err) = (String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap());
-    assert!(!o.status.success() && out == "1\n" && err.ends_with("/tests/rb/require/unsupported.rb:2: not supported yet: an Integer literal that is not a Fixnum\n"), "{out}{err}");
+    assert!(!o.status.success() && out == "1\n" && err.ends_with("/tests/rb/require/unsupported.rb:2: not supported yet: alias of an interpolated Symbol\n"), "{out}{err}");
 }
 
 /// `-I dir` (and `-Idir`) put dir first in `$LOAD_PATH`, in order; relative ones made absolute

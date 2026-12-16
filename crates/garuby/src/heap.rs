@@ -114,6 +114,8 @@ pub enum Body {
     String(Vec<u8>),
     /// A Float that is not a flonum (docs/float.md).
     Float(f64),
+    /// An Integer past a Fixnum (docs/bignum.md), never one that fits in a Fixnum.
+    Bignum(crate::bigint::BigInt),
     Array(Vec<Value>),
     /// (begin, end, the end is excluded)
     Range(Value, Value, bool),
@@ -182,7 +184,7 @@ impl Object {
                     f(&mut j.value);
                 }
             }
-            Body::Plain | Body::String(_) | Body::Float(_) | Body::Fiber(_) | Body::Regexp(_) | Body::MatchData(_) | Body::Moved(_) => {}
+            Body::Plain | Body::String(_) | Body::Float(_) | Body::Bignum(_) | Body::Fiber(_) | Body::Regexp(_) | Body::MatchData(_) | Body::Moved(_) => {}
         }
     }
 }
@@ -227,6 +229,7 @@ fn object_bytes(o: &Object) -> usize {
         Body::Array(a) => a.capacity() * size_of::<Value>(),
         Body::Exception(e) => e.msg.capacity() + e.backtrace.capacity() * size_of::<Place>(),
         Body::Hash(h) => size_of::<crate::hash::RHash>() + h.bytes(),
+        Body::Bignum(b) => b.mag.capacity() * size_of::<u32>(),
         Body::Env { vars, .. } => vars.capacity() * size_of::<Value>(),
         Body::Regexp(r) => size_of::<crate::regexp_stub::RegexpData>() + r.bytes(),
         Body::MatchData(m) => size_of::<crate::regexp_stub::MatchDataData>() + m.bytes(),
