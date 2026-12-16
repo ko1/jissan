@@ -180,6 +180,15 @@ fn kernel(vm: &mut Vm) {
         vm.alias_global(new, old);
         Ok(Value::NIL)
     });
+    // `alias :"a#{x}" b` (compile.rs): the names are known at run time only.
+    vm.def_private(kernel, "__alias_method", 2, |vm, a| {
+        let (Kind::Symbol(new), Kind::Symbol(old)) = (vm.arg(&a, 0).kind(), vm.arg(&a, 1).kind()) else {
+            return err(ClassId::TYPE_ERROR, "__alias_method takes two Symbols");
+        };
+        let c = vm.caller_definee()?;
+        vm.alias_method(c, new, old, a.top())?;
+        Ok(Value::NIL)
+    });
     vm.def_private(kernel, "global_variables", 0, |vm, _| {
         let names = vm.global_names().into_iter().map(Value::symbol).collect();
         Ok(vm.new_array(names))
@@ -190,6 +199,9 @@ fn kernel(vm: &mut Vm) {
     vm.module_function(kernel, block_given, m, 0).expect("no hook at boot");
     vm.def_private(kernel, "puts", -1, |vm, a| {
         if let Some(o) = redirected(vm, "$stdout") {
+            if o == vm.recv(&a) {
+                return puts_to_obj(vm, o, &a).map(|()| Value::NIL);
+            }
             let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
             return vm.send(o, intern("puts"), &args, a.top());
         }
@@ -204,6 +216,9 @@ fn kernel(vm: &mut Vm) {
     });
     vm.def_private(kernel, "print", -1, |vm, a| {
         if let Some(o) = redirected(vm, "$stdout") {
+            if o == vm.recv(&a) {
+                return print_to_obj(vm, o, &a).map(|()| Value::NIL);
+            }
             let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
             return vm.send(o, intern("print"), &args, a.top());
         }
@@ -235,10 +250,12 @@ fn kernel(vm: &mut Vm) {
             if redirect.is_some() {
                 vm.push_root(s);
                 let nl = vm.new_string(b"\n".to_vec());
-                let s = root_top(vm);
                 vm.push_root(nl);
                 let o = redirected(vm, "$stdout").unwrap_or(Value::NIL); // the GC moves objects: read again
-                let r = vm.send(o, intern("write"), &[s, nl], a.top());
+                vm.push_root(o);
+                let n = vm.ec.roots.len();
+                let r = write_parts(vm, n - 1, n - 3, 2, a.top());
+                vm.pop_root();
                 vm.pop_root();
                 vm.pop_root();
                 r?;
@@ -1704,19 +1721,27 @@ fn exception(vm: &mut Vm) {
     // `name` and `receiver` are hidden instance variables (no `@`), set where the error is made (`err_named`).
     let ne = ClassId::NAME_ERROR;
     vm.def(ne, "initialize", -1, |vm, a| {
-        if a.argc > 2 {
-            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..2)", a.argc));
+        let argc = keyword_args(vm, &a, &["receiver"])?;
+        if argc > 2 {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {argc}, expected 0..2)"));
         }
-        if a.argc >= 1 && vm.arg(&a, 0) != Value::NIL {
+        if argc >= 1 && vm.arg(&a, 0) != Value::NIL {
             let m = to_s(vm, vm.arg(&a, 0), a.top())?;
             let msg = String::from_utf8_lossy(vm.string_bytes(m).unwrap()).into_owned();
             if let Body::Exception(d) = &mut vm.heap.get_mut(vm.recv(&a)).body {
                 d.msg = msg;
             }
         }
-        if a.argc == 2 {
+        if argc == 2 {
             let (r, n) = (vm.recv(&a), vm.arg(&a, 1));
             vm.set_ivar(r, intern("name"), n)?;
+        }
+        if a.kw {
+            let want = Value::symbol(intern("receiver"));
+            let given = vm.hash(vm.arg(&a, argc)).and_then(|h| h.pairs().find(|&(k, _)| k == want).map(|(_, v)| v));
+            if let Some(r) = given {
+                vm.set_ivar_unchecked(vm.recv(&a), intern("receiver"), r)?;
+            }
         }
         Ok(Value::NIL)
     });
@@ -3318,9 +3343,18 @@ pub(crate) fn keyword_arg(vm: &Vm, a: &Args, name: &str) -> Value {
 
 /// `puts`'s text of `x` appended to `out`.
 pub(crate) fn puts_text(vm: &mut Vm, x: Value, top: usize, out: &mut Vec<u8>) -> Result<()> {
+    puts_cut(vm, x, top, out, &mut None)
+}
+
+/// `puts_text`, and with `cuts` the (end of each line's text, whether `\n` was added) for `puts_to_obj`.
+fn puts_cut(vm: &mut Vm, x: Value, top: usize, out: &mut Vec<u8>, cuts: &mut Option<Vec<(usize, bool)>>) -> Result<()> {
     if vm.array(x).is_some() {
         if rec_enter(vm, Rec::Puts, x, Value::NIL) {
-            out.extend_from_slice(b"[...]\n");
+            out.extend_from_slice(b"[...]");
+            if let Some(c) = cuts {
+                c.push((out.len(), true));
+            }
+            out.push(b'\n');
             return Ok(());
         }
         vm.push_root(x);
@@ -3328,7 +3362,7 @@ pub(crate) fn puts_text(vm: &mut Vm, x: Value, top: usize, out: &mut Vec<u8>) ->
         let r = loop {
             let arr = vm.ec.roots[vm.ec.roots.len() - 1];
             let Some(&e) = vm.array(arr).unwrap().get(i) else { break Ok(()) };
-            if let Err(e) = puts_text(vm, e, top, out) {
+            if let Err(e) = puts_cut(vm, e, top, out, cuts) {
                 break Err(e);
             }
             i += 1;
@@ -3340,17 +3374,128 @@ pub(crate) fn puts_text(vm: &mut Vm, x: Value, top: usize, out: &mut Vec<u8>) ->
     let s = to_s(vm, x, top)?;
     let bytes = vm.string_bytes(s).unwrap();
     out.extend_from_slice(bytes);
-    if !bytes.ends_with(b"\n") {
+    // An empty line is written as the newline alone.
+    let added = !bytes.ends_with(b"\n") && !bytes.is_empty();
+    if bytes.is_empty() {
+        out.push(b'\n');
+    }
+    if let Some(c) = cuts {
+        c.push((out.len(), added));
+    }
+    if added {
         out.push(b'\n');
     }
     Ok(())
+}
+
+/// `roots[oi].write(*roots[base..base + n])` (rb_io_writev): one call per part if `write` takes one argument.
+/// The values stay in the root stack, which the GC updates.
+fn write_parts(vm: &mut Vm, oi: usize, base: usize, n: usize, top: usize) -> Result<()> {
+    let o = vm.ec.roots[oi];
+    let one = vm.lookup(vm.class_of(o), intern("write")).is_some_and(|m| crate::method::entry_arity(vm, m) == 1);
+    if one {
+        for k in 0..n {
+            let (o, p) = (vm.ec.roots[oi], vm.ec.roots[base + k]);
+            vm.send(o, intern("write"), &[p], top)?;
+        }
+    } else {
+        let parts = vm.ec.roots[base..base + n].to_vec();
+        vm.send(o, intern("write"), &parts, top)?;
+    }
+    Ok(())
+}
+
+/// `print` of an object that is `$stdout` and not an IO (rb_io_print): `write(arg)` per argument (the object itself),
+/// `$,` between and `$\` after; no argument prints `$_`.
+fn print_to_obj(vm: &mut Vm, o: Value, a: &Args) -> Result<()> {
+    let (fs, rs, last) = (intern("$,"), intern("$\\"), intern("$_"));
+    let top = a.top();
+    vm.push_root(o);
+    let oi = vm.ec.roots.len() - 1;
+    let mut r = Ok(());
+    for i in 0..a.argc.max(1) {
+        for sep in [true, false] {
+            let x = match (sep, i) {
+                (true, 0) => continue,
+                (true, _) => vm.global(fs),
+                (false, _) if a.argc == 0 => vm.global(last),
+                (false, _) => vm.arg(a, i),
+            };
+            if sep && x == Value::NIL {
+                continue;
+            }
+            vm.push_root(x);
+            r = write_parts(vm, oi, vm.ec.roots.len() - 1, 1, top);
+            vm.pop_root();
+            if r.is_err() {
+                break;
+            }
+        }
+        if r.is_err() {
+            break;
+        }
+    }
+    if r.is_ok() {
+        let x = vm.global(rs);
+        if x != Value::NIL {
+            vm.push_root(x);
+            r = write_parts(vm, oi, vm.ec.roots.len() - 1, 1, top);
+            vm.pop_root();
+        }
+    }
+    vm.pop_root();
+    r
+}
+
+/// `puts` of an object that is `$stdout` and not an IO (rb_io_puts): `write(line, "\n")` per line.
+fn puts_to_obj(vm: &mut Vm, o: Value, a: &Args) -> Result<()> {
+    let top = a.top();
+    let mut out = Vec::new();
+    let mut cuts = Some(Vec::new());
+    if a.argc == 0 {
+        out.push(b'\n');
+        cuts.as_mut().unwrap().push((1, false));
+    }
+    vm.push_root(o);
+    let oi = vm.ec.roots.len() - 1;
+    for i in 0..a.argc {
+        let x = vm.arg(a, i);
+        if let Err(e) = puts_cut(vm, x, top, &mut out, &mut cuts) {
+            vm.pop_root();
+            return Err(e);
+        }
+    }
+    let mut start = 0;
+    let mut r = Ok(());
+    for (end, added) in cuts.unwrap() {
+        let s = vm.new_string(out[start..end].to_vec());
+        vm.push_root(s);
+        let mut parts = 1;
+        if added {
+            let nl = vm.new_string(b"\n".to_vec());
+            vm.push_root(nl);
+            parts = 2;
+        }
+        let base = vm.ec.roots.len() - parts;
+        r = write_parts(vm, oi, base, parts, top);
+        for _ in 0..parts {
+            vm.pop_root();
+        }
+        if r.is_err() {
+            break;
+        }
+        start = end + added as usize;
+    }
+    vm.pop_root();
+    r
 }
 
 /// The object `$stdout` / `$stderr` was set to, if it is not garuby's own IO (those carry `@__fd`):
 /// `Kernel#puts` and friends then call its methods, as `$stdout = StringIO.new` capture needs.
 fn redirected(vm: &Vm, name: &str) -> Option<Value> {
     let v = vm.global(intern(name));
-    (matches!(v.kind(), Kind::Object(_)) && vm.get_ivar(v, intern("@__fd")) == Value::NIL).then_some(v)
+    // (a String with a singleton `write` is one too)
+    ((matches!(v.kind(), Kind::Object(_)) || vm.string_bytes(v).is_some()) && vm.get_ivar(v, intern("@__fd")) == Value::NIL).then_some(v)
 }
 
 fn root_top(vm: &Vm) -> Value { vm.ec.roots[vm.ec.roots.len() - 1] }

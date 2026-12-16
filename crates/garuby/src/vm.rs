@@ -2034,6 +2034,11 @@ impl<'p> Vm<'p> {
     pub(crate) fn set_global(&mut self, name: Sym, v: Value) { self.globals.insert(name, v); }
 
     /// The home of the frame that called the builtin running (a block's is its method's).
+    /// The class `alias` / `undef` act on in the calling Ruby frame (`SetMethodAlias`'s).
+    pub(crate) fn caller_definee(&self) -> Result<ClassId> {
+        let cref = self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(0, |f| f.cref);
+        self.definee(cref)
+    }
     pub(crate) fn caller_home(&self) -> u64 { self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(0, |f| self.visibility_scope(f)) }
 
     /// What the default visibility of `def` in the frame `f` is kept by: its method's frame, or
@@ -2221,7 +2226,7 @@ impl<'p> Vm<'p> {
         }
         let Some((m, vis, _)) = self.lookup_entry(c, old).or_else(|| if is_module { self.lookup_entry(ClassId::OBJECT, old) } else { None }) else {
             let what = if is_module { "module" } else { "class" };
-            return err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", old.name(), self.class_name(c)));
+            return err_named(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", old.name(), self.class_name(c)), old, Value::class(c));
         };
         self.set_method(c, new, m, vis);
         self.method_added(c, new, top)
@@ -2237,7 +2242,7 @@ impl<'p> Vm<'p> {
         }
         if self.lookup(c, mid).is_none() {
             let what = if self.classes[c.0 as usize].is_module { "module" } else { "class" };
-            return err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), self.class_name(c)));
+            return err_named(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), self.class_name(c)), mid, Value::class(c));
         }
         self.set_method(c, mid, Method::Undef, Visibility::Public);
         Ok(())
