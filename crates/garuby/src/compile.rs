@@ -40,6 +40,11 @@ pub struct FuncInfo {
     pub kw_required: bool,
     /// A block's `&b`: the last parameter, the Proc of the block given to the block (or nil).
     pub block_param: bool,
+    /// A block of internal code whose parameter is `__pv` or `__mv` (docs/enumerator.md): it
+    /// takes the values of one yield packed as CRuby's rb_enum_values_pack.  `__mv`
+    /// (`values`): its `yield(__mv)` gives the block of its method those values as they came.
+    pub pack: bool,
+    pub values: bool,
     /// The source file (an index into `Program::files`).
     pub file: u32,
 }
@@ -215,6 +220,7 @@ pub fn compile_unit(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
     }
     let first_string = st.strings.len() as u32;
     let mut c = Compiler::new(st, pr, file);
+    c.internal |= path.starts_with("<internal:");
     let Kind::ProgramNode { locals, statements } = &pr.root.kind else { panic!("the root is not a ProgramNode") };
     c.begin_in_file = file != PRELUDE && matches!(&statements.kind, Kind::StatementsNode { body } if body.iter().any(|s| matches!(s.kind, Kind::PreExecutionNode { .. })));
     let main = c.new_func();
@@ -334,7 +340,7 @@ pub fn compile_eval(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
 impl<'a> Compiler<'a> {
     fn new(st: &mut CompileState, pr: &'a ParseResult, file: u32) -> Self {
         let first_func = st.next_func;
-        let mut c = Compiler { pr, file, opt: st.opt, first_func, funcs: Vec::new(), ncaches: st.nsites, native_floor: st.native_floor, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new(), scopes: HashMap::new(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new(), eval_zsuper: None, toplevel_binding: false, proc_binding: false };
+        let mut c = Compiler { pr, file, opt: st.opt, first_func, funcs: Vec::new(), ncaches: st.nsites, native_floor: st.native_floor, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new(), scopes: HashMap::new(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new(), eval_zsuper: None, toplevel_binding: false, proc_binding: false, internal: file == PRELUDE };
         // The prelude has no `redo`: looking for it there would cost every run.
         c.redo_in_file = file != PRELUDE && any_redo(&pr.root);
         c.flip_flop_in_file = file != PRELUDE && any_flip_flop(&pr.root);
@@ -427,6 +433,8 @@ struct Compiler<'a> {
     /// `PROC_BINDING_ALL_LOCALS` and the file names `binding`: a function that makes a block keeps
     /// all its locals in its environment.
     proc_binding: bool,
+    /// The prelude or an `<internal:...>` source: `|__pv|` / `|__mv|` blocks pack (`FuncInfo::pack`).
+    internal: bool,
 }
 
 /// docs/eval.md 7 question 3: false = (a), only a main script that names `TOPLEVEL_BINDING` keeps
@@ -697,7 +705,14 @@ impl<'a> Compiler<'a> {
         let kw = params.iter().any(|p| p.kind == ParamKind::Keywords);
         let kw_required = params.iter().any(|p| p.keywords.iter().any(|k| k.1.is_none()));
         let block_param = scope == Scope::Block && params.last().is_some_and(|p| p.kind == ParamKind::Block);
-        Ok((f, FuncInfo { nenv, block: scope == Scope::Block, nrequired, npost, block_level, rest, kw, kw_required, block_param, file: self.file }))
+        let pack = match params {
+            [p] if self.internal && scope == Scope::Block && p.kind == ParamKind::Positional && p.default.is_none() && p.pattern.is_none() => p.name.map(|c| self.name(c)),
+            _ => None,
+        };
+        let (pack, values) = (matches!(pack, Some("__pv" | "__mv")), pack == Some("__mv"));
+        // A block in it would take `VALUES_BLOCK` as its outer block (`Vm::real_blk` reads only one level).
+        assert!(!values || !body.is_some_and(has_block), "a block in a |__mv| block");
+        Ok((f, FuncInfo { nenv, block: scope == Scope::Block, nrequired, npost, block_level, rest, kw, kw_required, block_param, pack, values, file: self.file }))
     }
 
     #[allow(clippy::too_many_arguments)]

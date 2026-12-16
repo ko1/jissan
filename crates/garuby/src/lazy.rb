@@ -47,7 +47,14 @@ class Enumerator
     end
     alias enum_for to_enum
 
+    # An Enumerable method without a block (each_slice...) gives a Lazy (CRuby's rb_enumeratorize_with_size).
+    def __enum(meth, size, *args)
+      to_enum(meth, *args) { size == :size ? self.size : (size.is_a?(Proc) ? size.call(*args) : size) }
+    end
+
     def __pack(v) = v.size <= 1 ? v[0] : v
+    # The values of one yield as they came (CRuby's lazyenum_yield_values); none is one nil.
+    def __vcall(blk, v) = v.empty? ? blk.call(nil) : blk.call(*v)
 
     def __need(name, blk)
       raise ArgumentError, "tried to call lazy #{name} without a block" unless blk
@@ -86,7 +93,7 @@ class Enumerator
     %i[map collect].each do |n|
       define_method(n) do |&blk|
         __need(n, blk)
-        __op(n, [], :keep) { |y, src| src.each { |*v| y << blk.call(__pack(v)) } }
+        __op(n, [], :keep) { |y, src| src.each { |*v| y << __vcall(blk, v) } }
       end
     end
 
@@ -104,7 +111,7 @@ class Enumerator
 
     def filter_map(&blk)
       __need(:filter_map, blk)
-      __op(:filter_map) { |y, src| src.each { |*v| r = blk.call(__pack(v)); y << r if r } }
+      __op(:filter_map) { |y, src| src.each { |*v| r = __vcall(blk, v); y << r if r } }
     end
 
     %i[flat_map collect_concat].each do |n|
@@ -112,7 +119,7 @@ class Enumerator
         __need(n, blk)
         __op(n) do |y, src|
           src.each do |*v|
-            r = blk.call(__pack(v))
+            r = __vcall(blk, v)
             if r.is_a?(Array) || (r.respond_to?(:force) && r.respond_to?(:each))
               r.each { |e| y << e }
             elsif (t = __conv(r, 5))
@@ -127,7 +134,7 @@ class Enumerator
 
     def take_while(&blk)
       __need(:take_while, blk)
-      __op(:take_while) { |y, src| src.each { |*v| x = __pack(v); break unless blk.call(x); y << x } }
+      __op(:take_while) { |y, src| src.each { |*v| break unless __vcall(blk, v); y << __pack(v) } }
     end
 
     def drop_while(&blk)
@@ -135,9 +142,8 @@ class Enumerator
       __op(:drop_while) do |y, src|
         dropping = true
         src.each do |*v|
-          x = __pack(v)
-          dropping = false if dropping && !blk.call(x)
-          y << x unless dropping
+          dropping = false if dropping && !__vcall(blk, v)
+          y << __pack(v) unless dropping
         end
       end
     end
@@ -208,6 +214,8 @@ class Enumerator
 
     %i[with_index each_with_index].each do |n|
       define_method(n) do |off = 0, &blk|
+        # each_with_index with a block is Enumerator's (eager); only with_index is lazy then.
+        return super(&blk) if blk && n == :each_with_index
         off = off.nil? ? 0 : Integer(off)
         __op(n, [off], :keep) do |y, src|
           i = off
@@ -217,7 +225,7 @@ class Enumerator
               blk.call(x, i)
               y << x
             else
-              y << [x, i]
+              y.yield(x, i)
             end
             i += 1
           end

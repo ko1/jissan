@@ -126,6 +126,7 @@ pub fn define_yielder(vm: &mut Vm) {
     vm.def(meta, "new", -1, yielder_stub);
     vm.def(e, "__gen_init", -1, yielder_stub);
     vm.def(e, "with_object", -1, |vm, a| late_load(vm, a, "with_object"));
+    vm.def(e, "each_with_index", -1, |vm, a| late_load(vm, a, "each_with_index"));
     macro_rules! x {
         ($d:ident, $c:expr, $n:literal) => { vm.$d($c, $n, -1, |vm, a| enumx_load(vm, a, $n)); };
     }
@@ -263,7 +264,10 @@ fn xsh(vm: &mut Vm, a: Args) -> Result {
 #[cold]
 #[inline(never)]
 pub(crate) fn late_load(vm: &mut Vm, a: Args, name: &str) -> Result {
-    crate::require::load_source(vm, "<internal:late>", include_bytes!("late.rb"), a.top())?;
+    if !vm.late_loaded {
+        vm.late_loaded = true;
+        crate::require::load_source(vm, "<internal:late>", include_bytes!("late.rb"), a.top())?;
+    }
     // Read after the load (a GC point): the receiver and block stay rooted in the args.
     let recv = vm.recv(&a);
     let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();

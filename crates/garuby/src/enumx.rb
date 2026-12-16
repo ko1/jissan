@@ -83,13 +83,15 @@ class Enumerator
   def self.produce(*args, &blk)
     raise ArgumentError, "no block given" unless blk
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)" if args.size > 1
-    Enumerator.new(Float::INFINITY) do |y|
+    e = Enumerator.new(Float::INFINITY) do |y|
       v = args.empty? ? blk.call : args[0]
       loop do
         y << v
         v = blk.call(v)
       end
     end
+    e.instance_variable_set(:@__producer, true)
+    e
   end
 
   # each(*args): the same call with the arguments added.
@@ -126,6 +128,10 @@ class Enumerator
     end
 
     undef_method :next, :peek, :next_values, :peek_values, :feed
+    # Not an enumerator inside (CRuby's enumerator_ptr): with a block these raise; without, they are of `to_enum(:each)` (Product too, ext.rb).
+    %i[each_with_index each_with_object with_index with_object].each do |m|
+      define_method(m) { |*a, &b| b ? raise(TypeError, "wrong argument type chain (expected enumerator)") : to_enum(:each).__send__(m, *a) }
+    end
 
     def rewind
       @enums.reverse_each { |e| e.rewind if e.respond_to?(:rewind) }

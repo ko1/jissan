@@ -148,6 +148,9 @@ fn jump<T>(is_break: bool, tag: usize, value: Value) -> Result<T> {
 /// The handle of a block on `Vm::blocks`.
 pub type Blk = u32;
 pub const NO_BLOCK: Blk = u32::MAX;
+/// The block of the frame of a `|__mv|` block given several values (or none): its `yield(__mv)`
+/// spreads them to the block of the frame's own block (`Vm::enter_block`, docs/enumerator.md).
+pub const VALUES_BLOCK: Blk = u32::MAX - 2;
 /// `push_passed_block`: the value passed is no Proc, so its `to_proc` is called.
 const TO_PROC: Blk = u32::MAX - 1;
 
@@ -431,7 +434,7 @@ pub(crate) const INHERITED: &str = "inherited";
 /// The most frames on the control frame stack (builtins' too): more is a SystemStackError.
 const MAX_FRAMES: usize = 10_000;
 /// `send_op` nil-fills a frame up to this size with fixed stores.
-const SMALL_FRAME: usize = 16;
+pub(crate) const SMALL_FRAME: usize = 16;
 
 /// Where the CPU's stack is now (the address of a local).
 #[inline(always)]
@@ -618,6 +621,8 @@ pub struct Vm<'p> {
     /// Time, Dir and Random are made (at the first reference, `lazy_names`).
     lazy_made: bool,
     ext_loaded: bool,
+    /// late.rb is loaded: a stub kept by an alias (lazy.rb `SUPER_METHODS`) does not load it again.
+    pub(crate) late_loaded: bool,
     /// Methods the program defined (after the prelude): an `<internal:...>` source loaded later must not replace them.
     user_defs: crate::insn::FxMap<(ClassId, Sym), ()>,
     /// Nesting depth of `<internal:...>` loads (require.rs `load_source`).
@@ -695,6 +700,7 @@ impl<'p> Vm<'p> {
             any_private_consts: false,
             lazy_made: false,
             ext_loaded: false,
+            late_loaded: false,
             user_defs: Default::default(),
             internal_load: 0,
             track_defs: false,
@@ -1979,7 +1985,7 @@ impl<'p> Vm<'p> {
     pub(crate) fn caller_binding(&self) -> Option<crate::heap::BindingData> { Some(self.frame_binding(self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0)?)) }
 
     /// The block of the Ruby frame nearest below the builtin running (`block_to_proc` makes it a Proc).
-    pub(crate) fn caller_block(&self) -> Blk { self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(NO_BLOCK, |f| f.blk) }
+    pub(crate) fn caller_block(&self) -> Blk { self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(NO_BLOCK, |f| self.real_blk(f)) }
 
     /// `TOPLEVEL_BINDING` (docs/eval.md 8 E4): the main script's top level.  Its frame, if it
     /// runs in this context; else (before the script, in a Fiber) no environment, only the names.
@@ -2355,7 +2361,7 @@ impl<'p> Vm<'p> {
             }
         }
         let n = self.ec.frames.len();
-        let v = self.call_site(m, r, args, s.block, self.cur().blk, base, top, dst, s.splat, s.kw);
+        let v = self.call_site(m, r, args, s.block, self.real_blk(self.cur()), base, top, dst, s.splat, s.kw);
         if skip > 0 && v.is_ok() && self.ec.frames.len() > n && self.ec.frames[n].flags & IS_HOME != 0 {
             self.ec.frames[n].flags |= skip << SUPER_SKIP_SHIFT;
         }
@@ -3084,8 +3090,9 @@ impl<'p> Vm<'p> {
             return false;
         }
         let code = crate::code::share(&self.codes[br.func.0 as usize]);
-        let n = code.nparams as usize;
-        if code.block_args_slow || code.rest || args.len() < n || code.frame as usize > SMALL_FRAME || self.ec.frames.len() >= MAX_FRAMES {
+        let n = code.fast_lo as usize;
+        // One unsigned compare for `n <= args.len() <= n + fast_span`.
+        if !code.fast_block || args.len().wrapping_sub(n) > code.fast_span as usize || self.ec.frames.len() >= MAX_FRAMES {
             return false;
         }
         let Some(callee) = self.ec.regs.get_mut(top..).and_then(|r| r.first_chunk_mut::<SMALL_FRAME>()) else { return false };
@@ -3152,8 +3159,11 @@ impl<'p> Vm<'p> {
     /// or calls it if it is `&:name` (its value).
     #[allow(clippy::too_many_arguments)]
     fn enter_block(&mut self, h: Blk, args: &[Value], kw: bool, blk: Blk, top: usize, dst: u32, flags: u32) -> Result<Option<Value>> {
-        if h == NO_BLOCK {
-            return err(ClassId::LOCAL_JUMP_ERROR, "no block given (yield)");
+        if h >= VALUES_BLOCK {
+            if h == NO_BLOCK {
+                return err(ClassId::LOCAL_JUMP_ERROR, "no block given (yield)");
+            }
+            return self.yield_values(args, kw, blk, top, dst, flags);
         }
         let mut br = self.ec.blocks[h as usize];
         if let Some(name) = br.sym {
@@ -3170,7 +3180,19 @@ impl<'p> Vm<'p> {
             Self::check_arity(args.len(), code.nrequired, if code.rest { u32::MAX } else { code.nparams })?;
         }
         let spread;
+        let packed;
         let args = match args {
+            [_] if code.pack => args,
+            // rb_enum_values_pack: nil or an Array of the values.
+            _ if code.pack => {
+                let v = if args.is_empty() { Value::NIL } else { self.new_array(args.to_vec()) };
+                br = self.ec.blocks[h as usize];
+                packed = [v];
+                if code.values && br.outer != NO_BLOCK {
+                    return self.enter_values_block(h, br, v, top, dst, flags);
+                }
+                &packed[..]
+            }
             // Not for `|a|`, `|*a|` or `|a = 1, *r|` (CRuby spreads it if a parameter is
             // required, or two are optional).
             [one] if !br.lambda && code.nparams > 1 && (code.nrequired > 0 || code.nparams - code.rest as u32 > 1) => {
@@ -3206,6 +3228,40 @@ impl<'p> Vm<'p> {
         }
         self.push_block_frame(h, br, top, dst, flags).map(|()| None)
     }
+
+    /// Pushes the frame of the `|__mv|` block `h` given other than one value (`v`, them packed):
+    /// `yield` in it goes to `yield_values`.
+    #[cold]
+    #[inline(never)]
+    fn enter_values_block(&mut self, h: Blk, br: BlockRef, v: Value, top: usize, dst: u32, flags: u32) -> Result<Option<Value>> {
+        let code = self.code(br.func);
+        let frame = code.frame as usize;
+        self.reserve(top + frame);
+        self.ec.regs[top] = br.self_v;
+        self.ec.regs[top + 1] = v;
+        self.ec.regs[top + 2..top + frame].fill(Value::NIL);
+        self.ec.regs[top + code.nregs as usize] = br.env;
+        self.push_block_frame(h, br, top, dst, flags)?;
+        self.ec.frames.last_mut().expect("the frame just pushed").blk = VALUES_BLOCK;
+        Ok(None)
+    }
+
+    /// `yield(__mv)` in a `|__mv|` block given other than one value (`enter_values_block`):
+    /// the values again, to the block of the block's method.
+    #[cold]
+    #[inline(never)]
+    fn yield_values(&mut self, args: &[Value], kw: bool, blk: Blk, top: usize, dst: u32, flags: u32) -> Result<Option<Value>> {
+        let h = self.real_blk(self.cur());
+        let vs = match args {
+            [v] if *v == Value::NIL => Vec::new(),
+            [v] => self.array(*v).cloned().unwrap_or_else(|| vec![*v]),
+            _ => args.to_vec(),
+        };
+        self.enter_block(h, &vs, kw, blk, top, dst, flags)
+    }
+
+    /// The block of the frame `f` (`VALUES_BLOCK` is its own block's).
+    fn real_blk(&self, f: &Frame) -> Blk { if f.blk == VALUES_BLOCK { self.ec.blocks[f.own as usize].outer } else { f.blk } }
 
     /// The arguments of a block whose parameters `invoke_block` does not lay out itself, in its
     /// frame at `top`.  As in CRuby's vm_callee_setup_block_arg: a proc takes the elements of
@@ -4331,11 +4387,11 @@ impl<'p> Vm<'p> {
                 let parent = reg!(outer);
                 (d, self.alloc(Object::new(ClassId::ENV, Body::Env { parent, vars: vec![Value::NIL; size as usize] })))
             }
-            Op::BlockProc(d) => (d, self.block_to_proc(self.cur().blk)),
+            Op::BlockProc(d) => (d, self.block_to_proc(self.real_blk(self.cur()))),
             Op::NewLambda(d, e, func) => {
                 // `outer` is in the object being allocated (a root of that allocation); the
                 // registers are read after it was made.
-                let outer = self.block_to_proc(self.cur().blk);
+                let outer = self.block_to_proc(self.real_blk(self.cur()));
                 let data = ProcData { func, self_v: reg!(0), env: reg!(e), method: self.cur().method(), cref: self.cur().cref, home: 0, lambda: true, sym: None, outer, brk: NO_BLOCK };
                 (d, self.alloc(Object::new(ClassId::PROC, Body::Proc(data))))
             }
