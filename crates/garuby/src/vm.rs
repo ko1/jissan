@@ -1753,6 +1753,17 @@ impl<'p> Vm<'p> {
         Ok(())
     }
 
+    /// A listing (`instance_methods`, `methods`, `singleton_methods`...): loads ext.rb on the first call,
+    /// since it defines methods of many classes (a name set check per class would not be cheaper).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn load_ext_all(&mut self, top: usize) -> Result<()> {
+        if !self.ext_loaded {
+            return self.load_ext(top);
+        }
+        Ok(())
+    }
+
     #[cold]
     #[inline(never)]
     fn load_ext(&mut self, top: usize) -> Result<()> {

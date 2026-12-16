@@ -1,0 +1,5 @@
+p Array.public_method_defined?(:bsearch)
+p Array.public_method_defined?(:bsearch, false)
+p Kernel.private_method_defined?(:catch)
+p Kernel.protected_method_defined?(:catch)
+p Integer.public_method_defined?(:no_such_thing)

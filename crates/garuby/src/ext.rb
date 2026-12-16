@@ -202,6 +202,9 @@ module Kernel
     raise TypeError, "can't convert #{v.class} into Hash"
   end
 
+  # Private Kernel methods that are also Kernel's own (CRuby: module_function).
+  module_function :exit, :exit!, :abort, :sleep, :catch, :throw, :printf, :putc, :Hash
+
   def itself = self
 
   def display(out = $stdout)
