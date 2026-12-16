@@ -78,13 +78,34 @@ include!("prism_opts.rs");
 
 pub fn parse(src: &[u8], o: &ParseOpts) -> ParseResult { read_serialized(&serialize(src, o)) }
 
+/// The most native stack `read_serialized` takes for each level of nodes (measured 512 for
+/// a receiver, 704 for `and`'s left; more for slack).
+const READ_FRAME: usize = 1024;
+
+/// `parse`, or None when the tree is nested deeper than `read_serialized`'s recursion can go
+/// in the native stack above `floor` (0: unchecked), as in a Fiber's stack.
+pub fn parse_within(src: &[u8], o: &ParseOpts, floor: usize) -> Option<ParseResult> {
+    let bytes = call_within(src, o, 0, floor)?.1;
+    if floor != 0 {
+        let room = crate::vm::native_sp().saturating_sub(floor) / READ_FRAME;
+        // A node is at least 5 bytes: a smaller tree cannot be that deep, and is not looked at.
+        if bytes.len() / 5 >= room && crate::prism_generic::deeper_than(&bytes, room) {
+            return None;
+        }
+    }
+    Some(read_serialized(&bytes))
+}
+
 /// pm_serialize_parse's output for `src`.
 pub fn serialize(src: &[u8], o: &ParseOpts) -> Vec<u8> { call(src, o, 0).1 }
 
 /// The error level and message prism (pm_errors_format) gives a source's errors, as CRuby's
 /// pm_parse_process_error: `format` 1 plain, 2 bold, 3 color.  The source is parsed again (errors only).
-pub fn format_errors(src: &[u8], o: &ParseOpts, format: i32) -> (u8, Vec<u8>, String) {
-    let (lv, v) = call(src, o, format);
+pub fn format_errors(src: &[u8], o: &ParseOpts, format: i32) -> (u8, Vec<u8>, String) { format_errors_within(src, o, format, 0) }
+
+/// `format_errors` with prism's recursion kept above `floor` (`call_within`).
+pub fn format_errors_within(src: &[u8], o: &ParseOpts, format: i32, floor: usize) -> (u8, Vec<u8>, String) {
+    let (lv, v) = call_within(src, o, format, floor).unwrap_or_else(|| call(src, o, format));
     // the buffer: the source encoding's name, NUL, the message
     let z = v.iter().position(|&b| b == 0).unwrap_or(0);
     (lv.max(0) as u8, v[(z + 1).min(v.len())..].to_vec(), String::from_utf8_lossy(&v[..z]).into_owned())
@@ -106,6 +127,24 @@ pub fn lex(src: &[u8], o: &ParseOpts) -> Vec<(u32, u32, u32, u32)> {
 pub fn error_messages(src: &[u8], o: &ParseOpts) -> Vec<String> {
     let v = serialize(src, o);
     read_prefix(&mut Reader { buf: &v, pos: 0 }).errors.into_iter().map(|d| d.msg).collect()
+}
+
+/// The most native stack prism's recursion takes for a byte of source (pm_serialize_node measured
+/// 80 bytes for a level of `v + v + ...`, 2 bytes; a chain prism parses without recursion has
+/// at least 2 bytes a level, the others stop at PRISM_DEPTH_MAXIMUM).
+const C_FRAME_PER_BYTE: usize = 128;
+
+/// `call`, on a thread with a stack of its own when its recursion might not fit in the native
+/// stack above `floor` (0: unchecked), as in a Fiber's.  None: no such thread could be made.
+fn call_within(src: &[u8], o: &ParseOpts, format: i32, floor: usize) -> Option<(i8, Vec<u8>)> {
+    let need = src.len() * C_FRAME_PER_BYTE + (256 << 10);
+    if floor == 0 || crate::vm::native_sp().saturating_sub(floor) > need {
+        return Some(call(src, o, format));
+    }
+    std::thread::scope(|s| {
+        let t = std::thread::Builder::new().stack_size(need).spawn_scoped(s, || call(src, o, format)).ok()?;
+        Some(t.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+    })
 }
 
 /// `format` 0: pm_serialize_parse; -1: pm_serialize_lex; else pm_serialize_parse_errors_format.
