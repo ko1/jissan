@@ -15,7 +15,7 @@ class Enumerator
   alias __inspect inspect
   def inspect
     return __inspect unless @gen
-    "#<Enumerator: #<Enumerator::Generator:0x#{'%016x' % (object_id * 8)}>:each>"
+    "#<Enumerator: #<Enumerator::#{@__producer ? "Producer" : "Generator"}:0x#{'%016x' % (object_id * 8)}>:each>"
   end
 
   class Yielder

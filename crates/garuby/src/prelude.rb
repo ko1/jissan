@@ -29,17 +29,21 @@ module Comparable
   end
 end
 
+# A block `|__pv|` of this file (and of the `<internal:...>` sources) takes the values of one
+# yield packed as CRuby's rb_enum_values_pack: nil, the value, or an Array of them.  So does
+# `|__mv|`, whose `yield(__mv)` gives the method's block the values as they came (rb_yield_values2:
+# map, all? with a block...); it holds no block (docs/enumerator.md).
 module Enumerable
   def to_a
     a = []
-    each { |x| a << x }
+    each { |__pv| a << __pv }
     a
   end
 
   def map
     return __enum(:map, :size) unless block_given?
     a = []
-    each { |x| a << yield(x) }
+    each { |__mv| a << yield(__mv) }
     a
   end
 
@@ -48,8 +52,8 @@ module Enumerable
   def flat_map
     return __enum(:flat_map, :size) unless block_given?
     a = []
-    each do |x|
-      r = yield(x)
+    each do |__mv|
+      r = yield(__mv)
       if (t = __conv(r, 5))
         a.concat(t)
       else
@@ -62,7 +66,7 @@ module Enumerable
   def select
     return __enum(:select, :size) unless block_given?
     a = []
-    each { |x| a << x if yield(x) }
+    each { |__pv| a << __pv if yield(__pv) }
     a
   end
 
@@ -76,15 +80,15 @@ module Enumerable
   def reject
     return __enum(:reject, :size) unless block_given?
     a = []
-    each { |x| a << x unless yield(x) }
+    each { |__pv| a << __pv unless yield(__pv) }
     a
   end
 
   def filter_map
     return __enum(:filter_map, :size) unless block_given?
     a = []
-    each do |x|
-      r = yield(x)
+    each do |__mv|
+      r = yield(__mv)
       a << r if r
     end
     a
@@ -94,7 +98,8 @@ module Enumerable
     op = args.pop if args.size == 2 || !block_given?
     first = args.empty?
     acc = args[0]
-    each do |x|
+    each do |__pv|
+      x = __pv
       if first
         acc = x
         first = false
@@ -115,11 +120,11 @@ module Enumerable
     n = 0
     if args.size == 1
       v = args[0]
-      each { |x| n += 1 if x == v }
+      each { |__pv| n += 1 if __pv == v }
     elsif block_given?
-      each { |x| n += 1 if yield(x) }
+      each { |__mv| n += 1 if yield(__mv) }
     else
-      each { |x| n += 1 }
+      each { |__pv| n += 1 }
     end
     n
   end
@@ -127,8 +132,8 @@ module Enumerable
   def each_with_index
     return __enum(:each_with_index, :size) unless block_given?
     i = 0
-    each do |x|
-      yield x, i
+    each do |__pv|
+      yield __pv, i
       i += 1
     end
     self
@@ -136,13 +141,13 @@ module Enumerable
 
   def each_with_object(memo)
     return __enum(:each_with_object, :size, memo) unless block_given?
-    each { |x| yield x, memo }
+    each { |__pv| yield __pv, memo }
     memo
   end
 
   def find(ifnone = nil)
     return __enum(:find, nil) unless block_given?
-    each { |x| return x if yield(x) }
+    each { |__pv| return __pv if yield(__pv) }
     ifnone&.call
   end
 
@@ -150,34 +155,34 @@ module Enumerable
 
   def any?(pat = (np = true))
     if !np
-      each { |x| return true if pat === x }
+      each { |__pv| return true if pat === __pv }
     elsif block_given?
-      each { |x| return true if yield(x) }
+      each { |__mv| return true if yield(__mv) }
     else
-      each { |x| return true if x }
+      each { |__pv| return true if __pv }
     end
     false
   end
 
   def all?(pat = (np = true))
     if !np
-      each { |x| return false unless pat === x }
+      each { |__pv| return false unless pat === __pv }
     elsif block_given?
-      each { |x| return false unless yield(x) }
+      each { |__mv| return false unless yield(__mv) }
     else
-      each { |x| return false unless x }
+      each { |__pv| return false unless __pv }
     end
     true
   end
 
   def include?(v)
-    each { |x| return true if x == v }
+    each { |__pv| return true if __pv == v }
     false
   end
 
   def first(*args)
     if args.empty?
-      each { |x| return x }
+      each { |__pv| return __pv }
       return nil
     end
     take(args[0])
@@ -186,8 +191,8 @@ module Enumerable
   def take(n)
     a = []
     return a if (n = __conv(n, 0)) == 0
-    each do |x|
-      a << x
+    each do |__pv|
+      a << __pv
       return a if a.size == n
     end
     a
@@ -196,7 +201,7 @@ module Enumerable
   def drop(n)
     a = []
     n = __conv(n, 1)
-    each { |x| a << x if (n -= 1) < 0 }
+    each { |__pv| a << __pv if (n -= 1) < 0 }
     a
   end
 
@@ -204,7 +209,8 @@ module Enumerable
     return to_a.__nbest(n, 1, false, &b) if n
     m = nil
     first = true
-    each do |x|
+    each do |__pv|
+      x = __pv
       if first
         m = x
         first = false
@@ -219,7 +225,8 @@ module Enumerable
     return to_a.__nbest(n, -1, false, &b) if n
     m = nil
     first = true
-    each do |x|
+    each do |__pv|
+      x = __pv
       if first
         m = x
         first = false
@@ -236,7 +243,8 @@ module Enumerable
     m = nil
     mk = nil
     first = true
-    each do |x|
+    each do |__pv|
+      x = __pv
       k = yield(x)
       if first || k.__cmpint(k <=> mk, mk) < 0
         m = x
@@ -253,7 +261,8 @@ module Enumerable
     m = nil
     mk = nil
     first = true
-    each do |x|
+    each do |__pv|
+      x = __pv
       k = yield(x)
       if first || k.__cmpint(k <=> mk, mk) > 0
         m = x
@@ -274,22 +283,26 @@ module Enumerable
 
   def sort_by
     return __enum(:sort_by, :size) unless block_given?
-    map { |x| [yield(x), x] }.sort { |a, b| a[0].__cmpint(a[0] <=> b[0], b[0]) }.map { |pair| pair[1] }
+    pairs = []
+    each { |__pv| pairs << [yield(__pv), __pv] }
+    pairs.sort { |a, b| a[0].__cmpint(a[0] <=> b[0], b[0]) }.map { |pair| pair[1] }
   end
 
   # (with a block: walks #each; a huge Range whose block breaks must not be materialized)
   def uniq
     return to_a.uniq unless block_given?
     seen = {}
-    select { |x| !seen.key?(k = yield(x)) && (seen[k] = true) }
+    a = []
+    each { |__mv| a << __mv if !seen.key?(k = yield(__mv)) && (seen[k] = true) }
+    a
   end
 
   def each_slice(n)
     n = __conv(n, 2)
     return __enum(:each_slice, ->(k) { __slices(k) }, n) unless block_given?
     slice = []
-    each do |x|
-      slice << x
+    each do |__pv|
+      slice << __pv
       if slice.size == n
         yield slice
         slice = []
@@ -412,6 +425,7 @@ class Hash
   end
 
   def sum(init = 0)
+    return super unless block_given?
     acc = init
     each { |k, v| acc += yield(k, v) }
     acc
@@ -565,11 +579,10 @@ class Enumerator
     @recv, @meth, @args, @size = a
   end
 
-  # Several values yielded at once are one Array to the block (as CRuby's Enumerable sees
-  # them; a block of several parameters takes it apart).
-  def __each0
+  # The block is given the values of each yield as they are (Enumerable packs them where CRuby does).
+  def __each0(&)
     return self unless block_given?
-    @recv.__send__(@meth, *@args) { |*xs| yield(xs.size <= 1 ? xs[0] : xs) }
+    @recv.__send__(@meth, *@args, &)
   end
 
   def size
@@ -581,9 +594,9 @@ class Enumerator
   def with_index(offset = 0)
     return __enum(:with_index, :size, offset) unless block_given?
     i = offset - 1
-    each do |*xs|
+    each do |__pv|
       i += 1
-      yield(xs.size <= 1 ? xs[0] : xs, i)
+      yield(__pv, i)
     end
   end
 

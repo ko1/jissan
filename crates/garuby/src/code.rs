@@ -271,6 +271,14 @@ pub struct Code {
     pub block_level: u16,
     /// The source file (`Vm::files`).
     pub file: u32,
+    /// `FuncInfo::pack` / `values`: one yield's values come packed in the parameter (`Vm::enter_block`).
+    pub pack: bool,
+    pub values: bool,
+    /// `Vm::enter_block_fast` takes a call of `fast_lo..=fast_lo + fast_span` arguments (it
+    /// copies `fast_lo`) if `fast_block`: not `*rest`, not laid out by `block_args`, a small frame.
+    pub fast_block: bool,
+    pub fast_lo: u32,
+    pub fast_span: u32,
     /// The argument lists of the ops (the BASSAN function's pool).
     pub pool: Vec<bassan::Value>,
 }
@@ -559,7 +567,11 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> (Code, Vec<
     let nregs = a.n + 1;
     let pool = f.pool.iter().map(|v| bassan::Value(l.reg[v.index()])).collect();
     let ivar_names = take_ivar_names(&mut l.ops, sites);
-    let code = Code { name: f.name.clone(), ops: l.ops.into_iter().map(std::cell::Cell::new).collect(), ivar_names, lines: l.lines, block_level: u16::try_from(info.block_level).expect("blocks nested too deep"), handlers: l.handlers, nregs, nenv: info.nenv, frame: nregs + info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, npost: info.npost, rest: info.rest, rest_or_post: info.rest || info.npost > 0, block_param: info.block_param, block_args_slow: info.npost > 0 || info.kw || info.block_param, kw: info.kw, simple: !info.rest && info.npost == 0 && !info.kw && !info.block_param && info.nrequired == f.blocks[0].params.len() as u32 - 1 && nregs + info.nenv >= f.blocks[0].params.len() as u32, file: info.file, pool };
+    let nparams = f.blocks[0].params.len() as u32 - 1;
+    // A pack block is taken only with one argument.
+    let (fast_lo, fast_span) = if info.pack { (1, 0) } else { (nparams, u32::MAX) };
+    let fast_block = !info.rest && !(info.npost > 0 || info.kw || info.block_param) && nregs + info.nenv <= crate::vm::SMALL_FRAME as u32;
+    let code = Code { name: f.name.clone(), ops: l.ops.into_iter().map(std::cell::Cell::new).collect(), ivar_names, lines: l.lines, block_level: u16::try_from(info.block_level).expect("blocks nested too deep"), handlers: l.handlers, nregs, nenv: info.nenv, frame: nregs + info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, npost: info.npost, rest: info.rest, rest_or_post: info.rest || info.npost > 0, block_param: info.block_param, block_args_slow: info.npost > 0 || info.kw || info.block_param, kw: info.kw, simple: !info.rest && info.npost == 0 && !info.kw && !info.block_param && info.nrequired == f.blocks[0].params.len() as u32 - 1 && nregs + info.nenv >= f.blocks[0].params.len() as u32, file: info.file, pack: info.pack, values: info.values, fast_block, fast_lo, fast_span, pool };
     (code, l.reg)
 }
 
@@ -1486,9 +1498,9 @@ mod tests {
     }
 
     /// No longer a limit of the call path: `Vm::codes` holds references (8 bytes), not `Code`s
-    /// (docs/require.md 1.3).  Kept to see a change of the size (+24 for `ivar_names`, opt-7).
+    /// (docs/require.md 1.3).  Kept to see a change of the size (+24 for `ivar_names`, opt-7; +8 for `pack` and `fast_*`, enum-2).
     #[test]
-    fn code_is_184_bytes() {
-        assert_eq!(std::mem::size_of::<Code>(), 184);
+    fn code_is_192_bytes() {
+        assert_eq!(std::mem::size_of::<Code>(), 192);
     }
 }

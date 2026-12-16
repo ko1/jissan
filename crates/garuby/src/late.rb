@@ -44,8 +44,8 @@ module Enumerable
         nil # a kept block answers nil (like the C one)
       end
     else
-      each do |*e|
-        e = e.size <= 1 ? e[0] : e
+      each do |__pv|
+        e = __pv
         e = yield(e) if blk
         if fast && Integer === e
           v += e
@@ -97,8 +97,8 @@ module Enumerable
     lists = others.map { |o| o.is_a?(Enumerator) ? o.to_enum(:each) : o.respond_to?(:to_ary) ? o.to_ary : o.to_a }
     a = []
     i = 0
-    each do |x|
-      row = [x]
+    each do |__pv|
+      row = [__pv]
       lists.each do |l|
         if l.is_a?(Enumerator)
           v = nil
@@ -214,6 +214,13 @@ module Kernel
 end
 
 class Enumerator
+  # Enumerable's, but the value is the each's (CRuby's enumerator_with_index).
+  def each_with_index
+    return __enum(:each_with_index, :size) unless block_given?
+    i = -1
+    each { |__pv| yield(__pv, i += 1) }
+  end
+
   def with_object(memo, &b)
     return __enum(:with_object, :size, memo) unless b
     each_with_object(memo, &b)

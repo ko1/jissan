@@ -686,8 +686,8 @@ module Enumerable
     lazy = Enumerator.const_defined?(:Lazy) && is_a?(Enumerator::Lazy)
     r = Enumerator.new do |y|
       cur = nil
-      src.each do |*xs|
-        x = xs.size <= 1 ? xs[0] : xs
+      src.each do |__pv|
+        x = __pv
         if cur && b.call(x)
           y << cur
           cur = [x]
@@ -712,8 +712,8 @@ module Enumerable
     lazy = Enumerator.const_defined?(:Lazy) && is_a?(Enumerator::Lazy)
     r = Enumerator.new do |y|
       cur = nil
-      src.each do |*xs|
-        x = xs.size <= 1 ? xs[0] : xs
+      src.each do |__pv|
+        x = __pv
         (cur ||= []) << x
         if b.call(x)
           y << cur
@@ -733,7 +733,8 @@ module Enumerable
     r = Enumerator.new do |y|
       cur = nil
       prev = nil
-      src.each do |x|
+      src.each do |__pv|
+        x = __pv
         if cur.nil?
           cur = [x]
         elsif b.call(prev, x)
@@ -760,8 +761,8 @@ module Enumerable
     Enumerator.new do |y|
       key = nil
       cur = nil
-      src.each do |*xs|
-        x = xs.size <= 1 ? xs[0] : xs
+      src.each do |__pv|
+        x = __pv
         k = b.call(x)
         if k.nil? || k == :_separator
           y << [key, cur] if cur
@@ -788,30 +789,40 @@ module Enumerable
     to_a
   end
 
+  def compact
+    a = []
+    each { |__pv| a << __pv unless __pv.nil? }
+    a
+  end
+
   def grep_v(pat, &b) = (r = reject { |x| pat === x }; b ? r.map(&b) : r)
 
   def partition
     return __enum(:partition, :size) unless block_given?
     t = []
     f = []
-    each { |x| yield(x) ? t << x : f << x }
+    each { |__pv| yield(__pv) ? t << __pv : f << __pv }
     [t, f]
   end
 
   def find_index(*args)
     return __enum(:find_index, nil) if args.empty? && !block_given?
     i = -1
-    each { |x| return i if (i += 1) && (args.empty? ? yield(x) : x == args[0]) }
+    if args.empty?
+      each { |__mv| i += 1; return i if yield(__mv) }
+    else
+      each { |__pv| i += 1; return i if __pv == args[0] }
+    end
     nil
   end
 
   def none?(pat = (np = true))
     if !np
-      each { |x| return false if pat === x }
+      each { |__pv| return false if pat === __pv }
     elsif block_given?
-      each { |x| return false if yield(x) }
+      each { |__mv| return false if yield(__mv) }
     else
-      each { |x| return false if x }
+      each { |__pv| return false if __pv }
     end
     true
   end
@@ -819,11 +830,11 @@ module Enumerable
   def one?(pat = (np = true))
     n = 0
     if !np
-      each { |x| n += 1 if pat === x; return false if n > 1 }
+      each { |__pv| n += 1 if pat === __pv; return false if n > 1 }
     elsif block_given?
-      each { |x| n += 1 if yield(x); return false if n > 1 }
+      each { |__mv| n += 1 if yield(__mv); return false if n > 1 }
     else
-      each { |x| n += 1 if x; return false if n > 1 }
+      each { |__pv| n += 1 if __pv; return false if n > 1 }
     end
     n == 1
   end
@@ -834,9 +845,9 @@ module Enumerable
 
   def take_while
     a = []
-    each do |x|
-      return a unless yield(x)
-      a << x
+    each do |__mv|
+      return a unless yield(__mv)
+      a << __mv
     end
     a
   end
@@ -844,9 +855,9 @@ module Enumerable
   def drop_while
     a = []
     dropping = true
-    each do |x|
-      dropping = false if dropping && !yield(x)
-      a << x unless dropping
+    each do |__pv|
+      dropping = false if dropping && !yield(__pv)
+      a << __pv unless dropping
     end
     a
   end
@@ -855,7 +866,7 @@ module Enumerable
     return __enum(:minmax_by, :size) unless block_given?
     xs = []
     ks = []
-    each { |x| xs << x; ks << yield(x) }
+    each { |__pv| xs << __pv; ks << yield(__pv) }
     __minmax_by(xs, ks)
   end
 
@@ -869,8 +880,8 @@ module Enumerable
     n = __conv(n, 3)
     return __enum(:each_cons, ->(k) { __conses(k) }, n) unless block_given?
     window = []
-    each do |x|
-      window << x
+    each do |__pv|
+      window << __pv
       window.shift if window.size > n
       yield window.dup if window.size == n
     end
@@ -880,7 +891,8 @@ module Enumerable
   def group_by
     return __enum(:group_by, :size) unless block_given?
     h = {}
-    each do |x|
+    each do |__pv|
+      x = __pv
       k = yield(x)
       if h.key?(k)
         h[k] << x
@@ -892,13 +904,13 @@ module Enumerable
   end
 
   def tally(h = {})
-    each { |x| h[x] = h.fetch(x, 0) + 1 }
+    each { |__pv| h[__pv] = h.fetch(__pv, 0) + 1 }
     h
   end
 
   def each_entry
     return __enum(:each_entry, :size) unless block_given?
-    each { |x| yield x }
+    each { |__pv| yield __pv }
     self
   end
 
@@ -1203,12 +1215,14 @@ class Enumerator
 
     def __init(enums) = @enums = enums
 
-    def with_index(*, &b) = b ? raise(TypeError, "wrong argument type product (expected enumerator)") : super
-
     undef_method :next, :peek, :next_values, :peek_values, :feed
+    # Not an enumerator inside (CRuby's enumerator_ptr): with a block these raise (Chain differs without one, enumx.rb).
+    %i[each_with_index each_with_object with_index with_object].each do |m|
+      define_method(m) { |*a, &b| b ? raise(TypeError, "wrong argument type product (expected enumerator)") : super(*a) }
+    end
 
     def each(&blk)
-      return self unless blk
+      return to_enum(:each) { size } unless blk
       __prod(0, [], &blk)
       self
     end
