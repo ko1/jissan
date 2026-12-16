@@ -408,6 +408,7 @@
 
 ## 環境
 
+- [ ] **vendor の prism に手を入れた（synerr-1、2026-12-16）** `[P3][S]`: `crates/garuby/vendor/prism/src/errors_format.c` は REVISION（2.0.0.rc1、7e8c702）のままではなく、prism 2.3.0 の窓付きの書式を移植した（長い行の SyntaxError の文が二乗で 4 GB）。saruby から写し直すと消える。prism を 2.3.0 以降に上げるときにこの差分を捨て、それまでは写し直しの前に確かめる。saruby も同じ rc1 なら同じ不具合のはず（未確認）
 - **Bash の sandbox が動かない** `[P3][L][推定]`: `apply-seccomp: ... Permission denied`（nested userns の制限）。
   作業はすべて sandbox を外して実行している。
 - [ ] `[P2][S]` timeout したテストの garuby が孤児で残る: 調べ済み（orphan-1 2026-12-16）。timeout では孤児にならない（run_specs.rb の `timeout -k 2` が子ごと殺す。ループのテストと STRESS の timeout 2 本で、残る garuby 0 を `ps -ww` で確認）。孤児になるのは run_specs.rb 自身が死んだとき（外側の `timeout -s KILL`・OOM・kill）で、内側の `timeout` は別の process group なので巻き込まれず、`timeout` と garuby が ppid 1 で残る（再現済み）。直す patch は rubyharness 側（`setpriv --pdeathsig KILL` を `timeout` と子の両方に付ける。harness を KILL した後に残る 0 を確認、通常の TIMEOUT / REF_TIMEOUT の報告は同じ）で、rubyharness は別 repo なので未適用。patch は orphan-1 の scratch の `rubyharness-pdeathsig.patch`。残り: rubyharness に適用する。38 分残った件は harness の死亡だけでは説明できない（内側の `timeout` が生きていれば最長 TIMEOUT+2 秒で死ぬ）ので、再発したら `ps -ww -eo pid,ppid,pgid,etimes,cmd` で親と pgid を取る。
