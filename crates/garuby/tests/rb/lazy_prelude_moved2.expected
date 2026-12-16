@@ -1,0 +1,8 @@
+[2, nil]
+{1 => 2}
+NameError
+false
+true
+{1 => 2}
+false
+undefined method 'between?' for an instance of Complex
