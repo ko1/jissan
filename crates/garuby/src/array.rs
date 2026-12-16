@@ -1195,6 +1195,9 @@ fn eql_in(vm: &Vm, x: Value, y: Value, path: &mut Vec<(Value, Value)>) -> bool {
     if let (Some(a), Some(b)) = (vm.string_bytes(x), vm.string_bytes(y)) {
         return a == b;
     }
+    if let (Some(Body::Regexp(a)), Some(Body::Regexp(b))) = (vm.heap_body(x), vm.heap_body(y)) {
+        return a.source == b.source && a.flags == b.flags;
+    }
     if let (Some(a), Some(b)) = (vm.array(x), vm.array(y)) {
         if a.len() != b.len() {
             return false;
@@ -2188,8 +2191,29 @@ fn range(vm: &mut Vm) {
             _ => false,
         }))
     };
-    vm.def(class, "include?", 1, cover);
-    vm.def(class, "member?", 1, cover);
+    // include? / member?: String ends are not a cover (CRuby's rb_str_include_range_p): one-char ends compare chars, else `upto`.
+    let include: Builtin = |vm, a| {
+        let (b, e, _) = range_parts(vm, vm.recv(&a));
+        let (bs, es) = (vm.string_bytes(b).map(<[u8]>::len), vm.string_bytes(e).map(<[u8]>::len));
+        if (bs.is_some() && e == Value::NIL) || (es.is_some() && b == Value::NIL) {
+            return err(ClassId::TYPE_ERROR, "cannot determine inclusion in beginless/endless ranges");
+        }
+        let (Some(bl), Some(el)) = (bs, es) else { return vm.send(vm.recv(&a), intern("cover?"), &[vm.arg(&a, 0)], a.top()) };
+        let x = vm.arg(&a, 0);
+        let Some(xl) = vm.string_bytes(x).map(<[u8]>::len) else { return vm.send(vm.recv(&a), intern("cover?"), &[vm.arg(&a, 0)], a.top()) };
+        let ascii1 = |v: Value, vm: &Vm| vm.string_bytes(v).is_some_and(|s| s.len() == 1 && s[0] < 0x80);
+        if bl == 1 && el == 1 && ascii1(b, vm) && ascii1(e, vm) {
+            return Ok(Value::bool(xl == 1 && ascii1(x, vm) && vm.send(vm.recv(&a), intern("cover?"), &[vm.arg(&a, 0)], a.top())?.truthy()));
+        }
+        if xl > bl.max(el) {
+            return Ok(Value::FALSE);
+        }
+        let (b, e, excl) = range_parts(vm, vm.recv(&a));
+        let en = vm.send(b, intern("upto"), &[e, Value::bool(excl)], a.top())?;
+        vm.send(en, intern("include?"), &[vm.arg(&a, 0)], a.top())
+    };
+    vm.def(class, "include?", 1, include);
+    vm.def(class, "member?", 1, include);
     vm.def(class, "cover?", 1, cover);
     vm.def(class, "===", 1, cover);
     let inspect: Builtin = |vm, a| {

@@ -1689,10 +1689,18 @@ fn exception(vm: &mut Vm) {
         if s == o {
             return Ok(Value::TRUE);
         }
-        if vm.real_class(vm.class_of(s)) != vm.real_class(vm.class_of(o)) {
-            return Ok(Value::FALSE);
-        }
         let (rs, ro) = (vm.push_root(s), vm.push_root(o));
+        // Another class's object is converted with its #exception (a delegator); an error there is false.
+        if vm.real_class(vm.class_of(s)) != vm.real_class(vm.class_of(o)) {
+            let resp = vm.send(vm.root(ro), intern("respond_to?"), &[Value::symbol(intern("exception"))], a.top()).is_ok_and(|r| r.truthy());
+            let conv = if resp { vm.send(vm.root(ro), intern("exception"), &[], a.top()).ok() } else { None };
+            let same = conv.is_some_and(|c| vm.real_class(vm.class_of(vm.root(rs))) == vm.real_class(vm.class_of(c)));
+            let Some(conv) = conv.filter(|_| same) else {
+                vm.ec.roots.truncate(rs);
+                return Ok(Value::FALSE);
+            };
+            vm.ec.roots[ro] = conv;
+        }
         let mut result = Ok(true);
         for name in ["message", "backtrace"] {
             let x = vm.send(vm.root(rs), intern(name), &[], a.top());

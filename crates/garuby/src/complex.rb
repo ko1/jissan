@@ -259,7 +259,15 @@ class Complex < Numeric
     return Complex.__new(1, 0) if o.is_a?(Integer) && o == 0
     return self if o.is_a?(Integer) && o == 1
     if o.is_a?(Integer)
-      return (Complex.__new(1, 0) / self) ** -o if o < 0
+      if o < 0
+        if (real.is_a?(Integer) || real.is_a?(Rational)) && (imag.is_a?(Integer) || imag.is_a?(Rational))
+          # exact parts: the reciprocal is made of Rationals (CRuby's (0/1)*i, not 0i)
+          n = real * real + imag * imag
+          raise ZeroDivisionError, "divided by 0" if n == 0
+          return Complex.__new(Rational(real, 1) / n, Rational(-imag, 1) / n) ** -o
+        end
+        return (Complex.__new(1, 0) / self) ** -o
+      end
       # A Bignum exponent: only 0 and the units stay finite (as CRuby's "exponent is too large").
       if (o >> 62) != 0 && !(real.is_a?(Integer) && imag.is_a?(Integer) && real.abs + imag.abs <= 1)
         raise ArgumentError, "exponent is too large"

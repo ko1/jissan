@@ -178,6 +178,8 @@
   - `Array#index(offset:)`（Feature #17056）、`Range#include?` の String 端（CRuby は端が 1 文字なら 1 文字の val だけ、他は `upto` で回す。garuby は `cover?` と同じ）、`Range#step` の String / 負の step、Enumerable の複数 yield（`each` が 2 値を yield したときの `count` / `tally` / `with_object` / `each_with_index`。enumerable_count、enumerable_tally_gather、enumerator_multi_yield、enum_with_object_src、enum_size_args_1125e）、`Hash#select` の他の yield 引数 ほか。
   - スコープ外のまま: `IO.popen`、`TracePoint`、`Thread#value`、Bignum、`socket.so`、`ripper.so`、`IO.pipe`、`Marshal`、per-String encoding、`trap`、`File.open`、fork。
 
+- [ ] `[P3][S]` fix-49（2026-12-16）の残り（t/hand の stdout 比較、差 1〜5 行 378 本。比較は scratch の cmp.sh で 1 ファイル 15 秒まで、行集合の差）。1 本ずつ別の原因が長く続く（上位の同じ原因は無い）。見て直さなかったもの: `(Object.new..Object.new)` が `ArgumentError: bad value for range` にならない（`Op::NewRange` の `range_ends_ok`、vm.rs。range_include_to_int_1122）、`Complex(2, 0.0) ** -1`（CRuby は exact 扱い）、`StopIteration` の `cause` 連鎖（enum_stop_cause_1121）、`Array#shuffle!` / `Array#-` の `eql?` 再定義、`define_method` の anonymous rest の ArgumentError、`Proc#==`（proc_eq_nonblock_1210）、`Class.new(nil)` の message（eval を使うので除外）。
+
 - [ ] `[P3][S]` 要旨: fix-34（2026-12-11、`ruby tools/why.rb` の局所のものの残り。3025 本のうち ok 1372）。直した: `END { }` の局所変数の panic（2 本: end_block_nested_1016、cov_opas307_1201 は残りが Bignum）、`Complex.polar` / `rect` の実数部が虚数 0 の Complex（2 本）と `Numeric#nonzero?` / `to_int`、`class Q < o.singleton_class` と Symbol の `to_proc` の `source_location` の panic（3 本）。見て直さなかったもの（件数は why.rb）:
   - 38 `date_core`、33 `socket.so`、29 `json/ext/parser`、18 `ripper.so`、9 `coverage.so`、7 `objspace.so`、4 `digest.so`: 拡張ライブラリ（スコープ外: date / json / socket）。
   - 約 100 `no per-String encoding`（`encode` / `force_encoding`）: String ごとの encoding（スコープ外）。`Encoding::CESU_8`（3 本）も同じ根。

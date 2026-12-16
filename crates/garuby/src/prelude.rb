@@ -424,13 +424,6 @@ class Hash
     n
   end
 
-  def sum(init = 0)
-    return super unless block_given?
-    acc = init
-    each { |k, v| acc += yield(k, v) }
-    acc
-  end
-
   def find(ifnone = nil)
     return __enum(:find, nil) unless block_given?
     each { |k, v| return [k, v] if yield([k, v]) }
@@ -591,9 +584,9 @@ class Enumerator
     s.is_a?(Proc) ? s.call(*@args) : s
   end
 
-  def with_index(offset = 0)
-    return __enum(:with_index, :size, offset) unless block_given?
-    i = offset - 1
+  def with_index(offset = (none = true; 0))
+    return(none ? __enum(:with_index, :size) : __enum(:with_index, :size, offset)) unless block_given?
+    i = (offset || 0) - 1
     each do |__pv|
       i += 1
       yield(__pv, i)
