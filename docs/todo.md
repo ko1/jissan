@@ -328,6 +328,7 @@
 
 ## GC（docs/gc.md）
 
+- [ ] `[P2][S]` 要旨: STRESS の上限（120 s）の際にいる 2 本（lead 2026-12-16 00:3x JST、master の stress-2 の後）: `cov_enum114_1130.rb` は通常 0.32 s、STRESS で 164 s（load average 約 20、単独。stress-2 は 57 s / base 58 s と測った）。出力は通常と STRESS で同じ（cmp 一致、どちらも `Enumerator#peek` の例外で終わり CRuby の 4630 行に対し 3196 行）。`t/cov/gen/string_scanner.rb` は STRESS で 104〜118 s（freeze-1・stress-2 の単独計測）。どちらも全体の STRESS の負荷で timeout になり PASS が数千行ぶれる。何が 500 倍を作るか（生きているオブジェクトの数・GC 回数）を見て、遅いだけなら理由を付けて `tools/known-hangs-stress.list` へ
 - [ ] `[P3][S]` 要旨: `Range#sum` のブロック付きは範囲を Array にしてから足す（stress-2 の残り）。 `(1..2**40).sum { |x| break x if x > 3; x }` は garuby が ArgumentError "array size too big"（CRuby は 4）、`(1..2**64)` は Bignum の NotImplementedError、`range_sum_block_huge_1125.rb` の 6 行が CRuby と違う（fix-40 の前から）。直し方の案: 整数の Range は `each` のまま native に足す（`__sum_head` を Range の fixnum 端にも）。`cov_branch38_1128.rb` は 350 行目 `Integer#**` の Bignum で止まる（Bignum の項）。`string_scanner.rb` の STRESS timeout は負荷と判断されていた（stress-2 で単独計測、done.md の fix-41 の後の項）
 - **STRESS で新しく timeout する 2 本** `[P2][S]`（lead 2026-12-01、master 1315658、rubyharness e5f029c 前後）: `cov_enum114_1130.rb`（通常は 15 秒以内に終わり 2944 行を出す。STRESS では 120 秒を超える。STRESS の PASS が通常より 2062 行少ないのは主にこれと推定、未確認）と `gc_remset_overflow_1030.rb`（通常は 3 行で exit 0）。どちらも 11-29 以降に rubyharness に足されたファイル。遅いだけか、止まっているかは未確認。既知の 2 本（fiber_pool_reuse_1122・fiber_suspended_weak_1120）は前からのもの
 - **builtin の rooting は目で確かめている** `[P2][L]`: 通らない経路の漏れが残りうる。
