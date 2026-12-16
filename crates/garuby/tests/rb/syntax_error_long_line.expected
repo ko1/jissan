@@ -1,0 +1,63 @@
+55996 626
+x.rb:1: syntax errors found
+> 1 | v == v == v == v == v == v == v == v == v == v == v == v == v == v == v == v == v == v == v == v == v == v == ...
+    |        ^~ unexpected '==', ignoring it
+    |        ^~ unexpected '==', expecting end-of-input
+    |        ^~ unexpected '=='; '==' is a non-associative operator
+    |                  ^~ unexpected '==', ignoring it
+...
+    |                                                                 ^~ unexpected '=='; '==' is a non-associative operator
+    |                                                                           ^~ unexpected '==', ignoring it
+    |                                                                           ^~ unexpected '==', expecting end-of-input
+    |                                                                           ^~ unexpected '=='; '==' is a non-associative operator
+33221 324
+x.rb:1: syntax errors found
+> 1 | if v; if v; if v; if v; if v; if v; if v; if v; if v; if v; if v; if v; if v; if v; if v; if v; if v; if v; if ...
+    | ^~ expected an `end` to close the conditional clause
+    |       ^~ expected an `end` to close the conditional clause
+    |             ^~ expected an `end` to close the conditional clause
+    |                   ^~ expected an `end` to close the conditional clause
+...
+    |                       ^~ expected an `end` to close the conditional clause
+    |                             ^~ expected an `end` to close the conditional clause
+    |                                   ^~ expected an `end` to close the conditional clause
+    |                                         ^ unexpected end-of-input, assuming it is closing the parent top level context
+15901 190
+x.rb:1: syntax errors found
+> 1 | v == あ == あ == あ == あ == あ == あ == あ == あ == あ == あ == あ == あ == あ == あ == あ ==  ...
+    |        ^~ unexpected '==', ignoring it
+    |        ^~ unexpected '==', expecting end-of-input
+    |        ^~ unexpected '=='; '==' is a non-associative operator
+    |                  ^~ unexpected '==', ignoring it
+...
+    |                                             ^~ unexpected '=='; '==' is a non-associative operator
+    |                                                       ^~ unexpected '==', ignoring it
+    |                                                       ^~ unexpected '==', expecting end-of-input
+    |                                                       ^~ unexpected '=='; '==' is a non-associative operator
+14847 181
+x.rb:1: syntax errors found
+> 1 | v == v == v
+    |        ^~ unexpected '==', ignoring it
+    |        ^~ unexpected '==', expecting end-of-input
+    |        ^~ unexpected '=='; '==' is a non-associative operator
+> 2 | v == v == v
+...
+> 9 | v == v == v
+    |        ^~ unexpected '==', ignoring it
+    |        ^~ unexpected '==', expecting end-of-input
+    |        ^~ unexpected '=='; '==' is a non-associative operator
+x.rb:1: syntax errors found
+x.rb:1: unexpected '==', ignoring it
+x.rb:1: unexpected '==', expecting end-of-input
+x.rb:1: unexpected '=='; '==' is a non-associative operator
+x.rb:2: expected an expression after `=`
+x.rb:2: invalid multibyte character 0xFF
+x.rb:2: invalid multibyte character 0xFE
+x.rb:2: unexpected end-of-input, assuming it is closing the parent top level context
+x.rb:99: syntax errors found
+  97 | 
+  98 | 
+> 99 | v == v == v
+     |        ^~ unexpected '==', ignoring it
+     |        ^~ unexpected '==', expecting end-of-input
+     |        ^~ unexpected '=='; '==' is a non-associative operator
