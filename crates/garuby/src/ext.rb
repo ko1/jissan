@@ -936,6 +936,48 @@ end
 class Numeric
   def abs = self < 0 ? -self : self
   alias magnitude abs
+  # Generic Numeric methods for subclasses; Integer / Float / Rational / Complex keep their own.
+  def +@ = self
+  def -@
+    x, y = coerce(0)
+    x - y
+  end
+  def <=>(o) = equal?(o) ? 0 : nil
+  def zero? = self == 0
+  def positive? = self > 0
+  def negative? = self < 0
+  def finite? = true
+  def infinite? = nil
+  def div(o)
+    raise ZeroDivisionError, "divided by 0" if o == 0
+    (self / o).floor
+  end
+  def modulo(y) = self - y * div(y)
+  alias % modulo
+  def divmod(y) = [div(y), self % y]
+  def remainder(y)
+    z = self % y
+    if z != 0 && ((self < 0 && y > 0) || (self > 0 && y < 0))
+      return self if Float === y && y.infinite?
+      return z - y
+    end
+    z
+  end
+  def fdiv(y) = Float(self) / y
+  def quo(y)
+    return fdiv(y) if Float === y
+    Rational(self) / y
+  end
+  def floor(*a) = Float(self).floor(*a)
+  def ceil(*a) = Float(self).ceil(*a)
+  def round(*a, **k) = Float(self).round(*a, **k)
+  def truncate(*a) = Float(self).truncate(*a)
+  def numerator = to_r.numerator
+  def denominator = to_r.denominator
+  def coerce(o)
+    return [o, self] if o.class == self.class
+    [Float(o), Float(self)]
+  end
 end
 
 class Array

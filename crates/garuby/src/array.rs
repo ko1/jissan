@@ -31,6 +31,15 @@ fn int(vm: &Vm, v: Value) -> Result<i64> {
     err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", crate::builtins::operand_name(vm, v)))
 }
 
+/// An index argument: a fixnum / Bignum within a long, else through `to_int`.
+fn int_arg(vm: &mut Vm, a: &Args, i: usize) -> Result<i64> {
+    let x = vm.arg(a, i);
+    if x.is_fixnum() || vm.bignum_of(x).is_some() {
+        return int(vm, x);
+    }
+    int_at(vm, a, i)
+}
+
 /// A Ruby index (negative from the end) into a length: `None` if it is out of range.
 fn index(i: i64, len: usize) -> Option<usize> {
     let i = if i < 0 { i + len as i64 } else { i };
@@ -650,10 +659,12 @@ fn array_more(vm: &mut Vm) {
             let (b, c) = range_beg_len(vm, vm.arg(&a, 1 - o), n, false)?.unwrap();
             (b as i64, c as i64)
         } else {
-            let n = n as i64;
-            let beg = if a.argc > 1 - o && vm.arg(&a, 1 - o) != Value::NIL { int(vm, vm.arg(&a, 1 - o))? } else { 0 };
+            let beg = if a.argc > 1 - o && vm.arg(&a, 1 - o) != Value::NIL { int_arg(vm, &a, 1 - o)? } else { 0 };
+            let cnt = if a.argc > 2 - o && vm.arg(&a, 2 - o) != Value::NIL { Some(int_arg(vm, &a, 2 - o)?) } else { None };
+            // `to_int` may run Ruby: the length is read after it.
+            let n = len(vm, vm.recv(&a)) as i64;
             let beg = if beg < 0 { (beg + n).max(0) } else { beg };
-            let count = if a.argc > 2 - o && vm.arg(&a, 2 - o) != Value::NIL { int(vm, vm.arg(&a, 2 - o))? } else { n - beg };
+            let count = cnt.unwrap_or(n - beg);
             (beg, count)
         };
         if block {
@@ -824,9 +835,15 @@ fn uniq_kept(vm: &mut Vm, a: &Args, rs: usize, rh: usize) -> Result<Vec<usize>> 
 
 /// `arr[start, len] = v` and `arr[range] = v`: that part becomes the elements of `v` (an Array) or `v`.
 fn aset_part(vm: &mut Vm, a: &Args) -> Result {
+    let conv = if a.argc == 3 {
+        let (st, c) = (int_arg(vm, a, 0)?, int_arg(vm, a, 1)?);
+        Some((st, c))
+    } else {
+        None
+    };
+    // `to_int` may run Ruby: the receiver is read after it.
     let n = len(vm, vm.recv(a));
-    let (beg, count) = if a.argc == 3 {
-        let (st, c) = (int(vm, vm.arg(a, 0))?, int(vm, vm.arg(a, 1))?);
+    let (beg, count) = if let Some((st, c)) = conv {
         if c < 0 {
             return err(ClassId::INDEX_ERROR, format!("negative length ({c})"));
         }
@@ -2058,6 +2075,10 @@ fn range(vm: &mut Vm) {
                 k += 1.0;
             }
             return Ok(vm.recv(&a));
+        }
+        if !b.is_fixnum() && vm.bignum_of(b).is_none() && a.blk != NO_BLOCK {
+            // Strings and any object with `+` / `<=>`: late.rb
+            return crate::structs::late_load(vm, a, "__step_generic");
         }
         let step = int(vm, st)?;
         if step == 0 {
