@@ -413,7 +413,7 @@ const SMALL_FRAME: usize = 16;
 
 /// Where the CPU's stack is now (the address of a local).
 #[inline(always)]
-fn native_sp() -> usize {
+pub(crate) fn native_sp() -> usize {
     let probe = 0u8;
     std::hint::black_box(&probe) as *const u8 as usize
 }
@@ -2059,6 +2059,17 @@ impl<'p> Vm<'p> {
     /// Rust calling Ruby nests a `run` on the native stack: a SystemStackError before it runs out
     /// (`native_limit` bytes below where `run_main` started).
     pub fn set_native_limit(&mut self, bytes: usize) { self.ec.native_limit = bytes; }
+
+    /// The lowest native stack address `run` allows on this fiber (0: unchecked), for the
+    /// compiler's recursion (`CompileState::native_floor`).
+    /// A SystemStackError where `run` would raise one: for Rust's own recursion into nested values.
+    pub(crate) fn check_native_stack(&self) -> Result<()> {
+        if native_sp() < self.native_floor() { Self::stack_too_deep() } else { Ok(()) }
+    }
+
+    pub(crate) fn native_floor(&self) -> usize {
+        if self.ec.native_limit == 0 { 0 } else { self.ec.native_base.saturating_sub(self.ec.native_limit) }
+    }
 
     /// `alias new old` in `c`: the method `old` as it is now (a module also finds Object's).
     #[cold]

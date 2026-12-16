@@ -165,16 +165,18 @@ fn compile_in(vm: &mut Vm, d: &BindingData, src: &[u8], path: &str, line: i64, o
     };
     let scopes = layers.iter().map(|(l, _)| l.iter().map(|(n, _)| fwd(&n.name())).collect()).chain([own]).collect();
     let opts = ParseOpts { filepath: path.as_bytes(), line: line as i32, scopes, main_script: false, frozen_string_literal: 0, encoding: b"" };
-    let pr = prism::parse(src, &opts);
+    let Some(pr) = prism::parse_within(src, &opts, vm.native_floor()) else { return err(ClassId::SYSTEM_STACK_ERROR, "stack level too deep") };
     if !pr.errors.is_empty() {
-        let (_, msg, _) = prism::format_errors(src, &opts, 1);
+        let (_, msg, _) = prism::format_errors_within(src, &opts, 1, vm.native_floor());
         return err(ClassId::SYNTAX_ERROR, String::from_utf8_lossy(&msg).into_owned());
     }
     let code = &vm.codes[d.func.0 as usize];
     let outer = EvalOuter { layers, parent: d.func, name: code.name.clone(), block_level: code.block_level as u32, label: vm.func_label(d.func, d.method), zsuper };
     let file_index = vm.files.len() as u32;
+    vm.compile.native_floor = vm.native_floor();
     let (unit, size) = match compile_eval(&mut vm.compile, &pr, file_index, path, &outer) {
         Ok(u) => u,
+        Err(e) if e.too_deep => return err(ClassId::SYSTEM_STACK_ERROR, e.msg),
         // A local in a register (docs/eval.md 2.4): the message is all.
         Err(e) if e.line == 0 => return err(ClassId::NOT_IMPLEMENTED_ERROR, e.msg),
         Err(e) => return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("{path}:{}: {}", e.line, e.msg)),

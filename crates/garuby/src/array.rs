@@ -893,6 +893,7 @@ fn join(vm: &mut Vm, a: &Args, sep: &[u8]) -> Result {
 
 /// The elements of `arr` joined with `sep` (a nested Array too), appended to `out`.
 fn join_into(vm: &mut Vm, arr: Value, sep: &[u8], top: usize, out: &mut Vec<u8>) -> Result<()> {
+    vm.check_native_stack()?;
     let r = vm.push_root(arr);
     let mut i = 0;
     let result = loop {
@@ -952,6 +953,7 @@ fn join_into(vm: &mut Vm, arr: Value, sep: &[u8], top: usize, out: &mut Vec<u8>)
 
 /// `path`: the Arrays being flattened; met again is an error without a depth limit (CRuby's memo).
 fn flatten(vm: &Vm, v: Value, depth: i64, path: &mut Vec<Value>, out: &mut Vec<Value>) -> Result<()> {
+    vm.check_native_stack()?;
     path.push(v);
     for &x in vm.array(v).unwrap() {
         if depth != 0 && vm.array(x).is_some() {

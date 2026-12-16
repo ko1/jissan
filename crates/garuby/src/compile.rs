@@ -167,16 +167,21 @@ pub struct CompileState {
     nclass_defs: u32,
     nivcs: u32,
     strings: HashMap<Vec<u8>, u32>,
+    /// The lowest native stack address the compiler's recursion may reach (0: unchecked); set
+    /// by the caller, as a Fiber's stack is much smaller than the main thread's.
+    pub native_floor: usize,
 }
 
 impl CompileState {
-    pub fn new(opt: bool) -> Self { CompileState { opt, next_func: 0, nsites: 0, nclass_defs: 0, nivcs: 0, strings: HashMap::new() } }
+    pub fn new(opt: bool) -> Self { CompileState { opt, next_func: 0, nsites: 0, nclass_defs: 0, nivcs: 0, strings: HashMap::new(), native_floor: 0 } }
 }
 
 #[derive(Debug)]
 pub struct CompileError {
     pub line: u32,
     pub msg: String,
+    /// The nesting ran into `CompileState::native_floor`: the caller raises SystemStackError.
+    pub too_deep: bool,
 }
 
 type Result<T> = std::result::Result<T, CompileError>;
@@ -206,7 +211,7 @@ pub const TOP_REQUIRED: &str = "<top (required)>";
 pub fn compile_unit(st: &mut CompileState, pr: &ParseResult, file: u32, path: &str, label: &str) -> Result<Unit> {
     // `name` assumes UTF-8 names (the source encoding is not kept); refuse others here, not with a panic
     if file != PRELUDE && pr.constants.iter().any(|b| std::str::from_utf8(b).is_err()) {
-        return Err(CompileError { line: 1, msg: "not supported yet: a name that is not UTF-8 (source encoding)".into() });
+        return Err(CompileError { too_deep: false, line: 1, msg: "not supported yet: a name that is not UTF-8 (source encoding)".into() });
     }
     let first_string = st.strings.len() as u32;
     let mut c = Compiler::new(st, pr, file);
@@ -262,7 +267,7 @@ fn hidden_name(c: Cst) -> Option<&'static str> {
 /// (0: the top level runs in the Binding's).
 pub fn compile_eval(st: &mut CompileState, pr: &ParseResult, file: u32, path: &str, outer: &EvalOuter) -> Result<(Unit, u32)> {
     if pr.constants.iter().any(|b| std::str::from_utf8(b).is_err()) {
-        return Err(CompileError { line: 1, msg: "not supported yet: a name that is not UTF-8 (source encoding)".into() });
+        return Err(CompileError { too_deep: false, line: 1, msg: "not supported yet: a name that is not UTF-8 (source encoding)".into() });
     }
     let first_string = st.strings.len() as u32;
     let mut c = Compiler::new(st, pr, file);
@@ -329,7 +334,7 @@ pub fn compile_eval(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
 impl<'a> Compiler<'a> {
     fn new(st: &mut CompileState, pr: &'a ParseResult, file: u32) -> Self {
         let first_func = st.next_func;
-        let mut c = Compiler { pr, file, opt: st.opt, first_func, funcs: Vec::new(), ncaches: st.nsites, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new(), scopes: HashMap::new(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new(), eval_zsuper: None, toplevel_binding: false, proc_binding: false };
+        let mut c = Compiler { pr, file, opt: st.opt, first_func, funcs: Vec::new(), ncaches: st.nsites, native_floor: st.native_floor, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new(), scopes: HashMap::new(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new(), eval_zsuper: None, toplevel_binding: false, proc_binding: false };
         // The prelude has no `redo`: looking for it there would cost every run.
         c.redo_in_file = file != PRELUDE && any_redo(&pr.root);
         c.flip_flop_in_file = file != PRELUDE && any_flip_flop(&pr.root);
@@ -379,6 +384,7 @@ struct Compiler<'a> {
     first_func: u32,
     funcs: Vec<Option<(Func<Insn>, FuncInfo)>>,
     ncaches: u32,
+    native_floor: usize,
     /// The environments of the scopes around the code being compiled, innermost last: the
     /// index of each variable that lives there.  A method or class body starts a new list.
     envs: Vec<HashMap<Cst, u32>>,
@@ -593,7 +599,7 @@ impl Cx<'_> {
 
 impl<'a> Compiler<'a> {
     fn unsupported<T>(&self, n: &Node, what: &str) -> Result<T> {
-        Err(CompileError { line: self.pr.line_of(n.loc.start), msg: format!("not supported yet: {what}") })
+        Err(CompileError { too_deep: false, line: self.pr.line_of(n.loc.start), msg: format!("not supported yet: {what}") })
     }
 
     fn name(&self, c: Cst) -> &'a str { std::str::from_utf8(&self.pr.constants[c as usize]).expect("a name that is not UTF-8") }
@@ -1058,7 +1064,7 @@ impl<'a> Compiler<'a> {
     /// The method's parameter `name` for `super` without arguments (in an eval: not in a register).
     fn zsuper_loc(&self, cx: &Cx, name: Cst) -> Result<Loc> {
         if self.eval_regs.first().is_some_and(|r| r.contains(&name)) {
-            return Err(CompileError { line: 0, msg: self.in_register(name) });
+            return Err(CompileError { too_deep: false, line: 0, msg: self.in_register(name) });
         }
         Ok(self.param_loc(cx, name))
     }
@@ -1075,7 +1081,7 @@ impl<'a> Compiler<'a> {
         } else {
             match (0..self.envs.len()).rev().find(|&s| self.envs[s].contains_key(&name)) {
                 Some(scope) => self.var_in(cx, scope, name),
-                None if self.eval_regs.iter().any(|r| r.contains(&name)) => return Err(CompileError { line: 0, msg: self.in_register(name) }),
+                None if self.eval_regs.iter().any(|r| r.contains(&name)) => return Err(CompileError { too_deep: false, line: 0, msg: self.in_register(name) }),
                 None => return self.unsupported(n, "an anonymous parameter outside of the method that has it"),
             }
         };
@@ -1133,7 +1139,7 @@ impl<'a> Compiler<'a> {
             return self.unsupported(n, "a variable of a scope outside of the method");
         };
         if self.eval_regs.get(scope).is_some_and(|r| r.contains(&name)) {
-            return Err(CompileError { line: 0, msg: self.in_register(name) });
+            return Err(CompileError { too_deep: false, line: 0, msg: self.in_register(name) });
         }
         Ok(self.var_in(cx, scope, name))
     }
@@ -1593,6 +1599,9 @@ impl<'a> Compiler<'a> {
 
     /// Compiles `n`; its instructions get its line.
     fn expr(&mut self, cx: &mut Cx<'a>, n: &'a Node) -> Result<Value> {
+        if crate::vm::native_sp() < self.native_floor {
+            return Err(CompileError { line: self.pr.line_of(n.loc.start), msg: "stack level too deep".into(), too_deep: true });
+        }
         let outer = cx.b.set_line(self.pr.line_of(n.loc.start));
         let v = self.expr_at_line(cx, n);
         cx.b.set_line(outer);

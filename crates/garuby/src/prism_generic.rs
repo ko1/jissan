@@ -45,6 +45,55 @@ fn read(r: &mut Reader) -> GNode {
     GNode { ty, id, loc, fields }
 }
 
+/// Whether the serialized tree (pm_serialize_parse's whole output) nests nodes more than `limit`
+/// deep; read without recursion, so that a tree too deep for the native stack can be refused.
+pub fn deeper_than(bytes: &[u8], limit: usize) -> bool {
+    type Fields = &'static [(&'static str, u8)];
+    fn enter(r: &mut Reader) -> Fields {
+        let t = r.byte() as usize;
+        r.varu();
+        r.loc();
+        let (_, len, schema) = SCHEMA[t - 1];
+        if len { r.skip(4); }
+        r.varu();
+        schema
+    }
+    let mut r = Reader { buf: bytes, pos: 0 };
+    crate::prism::read_prefix(&mut r);
+    // Of each node being read, outermost first: its fields left, and the nodes left of its list.
+    let mut stack: Vec<(Fields, u32)> = vec![(enter(&mut r), 0)];
+    while let Some(top) = stack.last_mut() {
+        let child = if top.1 > 0 {
+            top.1 -= 1;
+            true
+        } else if let Some((&(_, f), rest)) = top.0.split_first() {
+            top.0 = rest;
+            match f {
+                F_NODE => true,
+                F_OPT_NODE => r.byte() != 0 && { r.pos -= 1; true },
+                F_NODES => { top.1 = r.varu(); false }
+                F_STR => { let n = r.varu() as usize; r.skip(n); false }
+                F_CST | F_OPT_CST | F_U32 => { r.varu(); false }
+                F_CSTS => { for _ in 0..r.varu() { r.varu(); } false }
+                F_LOC => { r.loc(); false }
+                F_OPT_LOC => { r.opt_loc(); false }
+                F_U8 => { r.byte(); false }
+                F_INT => { r.integer(); false }
+                _ => { r.skip(8); false }
+            }
+        } else {
+            stack.pop();
+            false
+        };
+        if child {
+            if stack.len() >= limit { return true; }
+            let fields = enter(&mut r);
+            stack.push((fields, 0));
+        }
+    }
+    false
+}
+
 impl GNode {
     /// The node with prism node id `id` in this tree.
     pub fn find(&self, id: u32) -> Option<&GNode> {

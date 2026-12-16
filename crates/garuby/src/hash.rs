@@ -168,6 +168,7 @@ impl Vm<'_> {
 
     /// `Hash#hash`: the sum of the entries' hashes, so that the order does not matter.
     fn hash_contents_hash(&mut self, k: Value, top: usize) -> Result<u64> {
+        self.check_native_stack()?;
         let r = self.push_root(k);
         let mut h: u64 = self.hash(k).unwrap().len() as u64;
         let mut i = 0;
@@ -197,6 +198,7 @@ impl Vm<'_> {
 
     /// The hash of an Array from its elements (`Array#hash`; `key_hash` adds the recursion check).
     pub(crate) fn array_hash(&mut self, k: Value, top: usize) -> Result<u64> {
+        self.check_native_stack()?;
         let r = self.push_root(k);
         let mut h: u64 = 7;
         let mut i = 0;
