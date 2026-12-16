@@ -2130,6 +2130,10 @@ impl<'p> Vm<'p> {
     pub(crate) fn alias_method(&mut self, c: ClassId, new: Sym, old: Sym, top: usize) -> Result<()> {
         self.check_class_frozen(c)?;
         let is_module = self.classes[c.0 as usize].is_module;
+        // (a method only ext.rb defines: loaded now)
+        if self.lookup_entry(c, old).is_none() && (!is_module || self.lookup_entry(ClassId::OBJECT, old).is_none()) {
+            self.load_ext_for(old, top)?;
+        }
         let Some((m, vis, _)) = self.lookup_entry(c, old).or_else(|| if is_module { self.lookup_entry(ClassId::OBJECT, old) } else { None }) else {
             let what = if is_module { "module" } else { "class" };
             return err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", old.name(), self.class_name(c)));
@@ -2141,8 +2145,11 @@ impl<'p> Vm<'p> {
     /// `undef name` in `c` (a NameError if `c` has no such method; a module does not look in Object).
     #[cold]
     #[inline(never)]
-    pub(crate) fn undef_method(&mut self, c: ClassId, mid: Sym) -> Result<()> {
+    pub(crate) fn undef_method(&mut self, c: ClassId, mid: Sym, top: usize) -> Result<()> {
         self.check_class_frozen(c)?;
+        if self.lookup(c, mid).is_none() {
+            self.load_ext_for(mid, top)?;
+        }
         if self.lookup(c, mid).is_none() {
             let what = if self.classes[c.0 as usize].is_module { "module" } else { "class" };
             return err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), self.class_name(c)));
@@ -2258,8 +2265,16 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn op_super(&mut self, s: SendSite, args: &[bassan::Value], base: usize, top: usize, dst: usize) -> Result<bool> {
-        let r = self.ec.regs[base];
-        let (m, skip) = self.find_super(r, self.cur().method(), self.super_skip())?;
+        let mut r = self.ec.regs[base];
+        let (mut m, mut skip) = self.find_super(r, self.cur().method(), self.super_skip())?;
+        // `super` into a method only ext.rb defines (Enumerable#tally from a user's override): load it, look again.
+        if let Method::Missing(mid, Missing::Super) = m {
+            if !self.ext_loaded && self.ext_defines(mid) {
+                self.load_ext(top)?;
+                r = self.ec.regs[base];
+                (m, skip) = self.find_super(r, self.cur().method(), self.super_skip())?;
+            }
+        }
         let n = self.ec.frames.len();
         let v = self.call_site(m, r, args, s.block, self.cur().blk, base, top, dst, s.splat, s.kw);
         if skip > 0 && v.is_ok() && self.ec.frames.len() > n && self.ec.frames[n].flags & IS_HOME != 0 {
@@ -4285,7 +4300,7 @@ impl<'p> Vm<'p> {
             Op::UndefMethod(name) => {
                 let c = self.definee(self.cur().cref)?;
                 let Kind::Symbol(mid) = reg!(name).kind() else { unreachable!("undef of something that is not a Symbol") };
-                self.undef_method(c, mid)?;
+                self.undef_method(c, mid, top)?;
                 return Ok(false);
             }
             Op::SingletonClass(d, target, body) => {

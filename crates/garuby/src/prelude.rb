@@ -24,23 +24,6 @@ module Comparable
     __compare(other) >= 0
   end
 
-  def between?(min, max)
-    __compare(min) >= 0 && __compare(max) <= 0
-  end
-
-  # (a Range as the only argument gives the bounds)
-  def clamp(min, max = (r = min; min = __clamp_range(r); r.end))
-    if !min.nil? && !max.nil? && min.__cmpint(min <=> max, max) > 0
-      raise ArgumentError, "min argument must be less than or equal to max argument"
-    end
-    unless min.nil?
-      c = __compare(min)
-      return c == 0 ? self : min if c <= 0
-    end
-    return max if !max.nil? && __compare(max) > 0
-    self
-  end
-
   def __compare(other)
     __cmpint(self <=> other, other)
   end
@@ -51,10 +34,6 @@ module Enumerable
     a = []
     each { |x| a << x }
     a
-  end
-
-  def entries
-    to_a
   end
 
   def map
@@ -94,21 +73,11 @@ module Enumerable
 
   def grep(pat, &b) = (r = select { |x| pat === x }; b ? r.map(&b) : r)
 
-  def grep_v(pat, &b) = (r = reject { |x| pat === x }; b ? r.map(&b) : r)
-
   def reject
     return __enum(:reject, :size) unless block_given?
     a = []
     each { |x| a << x unless yield(x) }
     a
-  end
-
-  def partition
-    return __enum(:partition, :size) unless block_given?
-    t = []
-    f = []
-    each { |x| yield(x) ? t << x : f << x }
-    [t, f]
   end
 
   def filter_map
@@ -179,13 +148,6 @@ module Enumerable
 
   def detect(ifnone = nil, &b) = b ? find(ifnone, &b) : __enum(:detect, nil)
 
-  def find_index(*args)
-    return __enum(:find_index, nil) if args.empty? && !block_given?
-    i = -1
-    each { |x| return i if (i += 1) && (args.empty? ? yield(x) : x == args[0]) }
-    nil
-  end
-
   def any?(pat = (np = true))
     if !np
       each { |x| return true if pat === x }
@@ -208,36 +170,9 @@ module Enumerable
     true
   end
 
-  def none?(pat = (np = true))
-    if !np
-      each { |x| return false if pat === x }
-    elsif block_given?
-      each { |x| return false if yield(x) }
-    else
-      each { |x| return false if x }
-    end
-    true
-  end
-
-  def one?(pat = (np = true))
-    n = 0
-    if !np
-      each { |x| n += 1 if pat === x; return false if n > 1 }
-    elsif block_given?
-      each { |x| n += 1 if yield(x); return false if n > 1 }
-    else
-      each { |x| n += 1 if x; return false if n > 1 }
-    end
-    n == 1
-  end
-
   def include?(v)
     each { |x| return true if x == v }
     false
-  end
-
-  def member?(v)
-    include?(v)
   end
 
   def first(*args)
@@ -258,29 +193,10 @@ module Enumerable
     a
   end
 
-  def take_while
-    a = []
-    each do |x|
-      return a unless yield(x)
-      a << x
-    end
-    a
-  end
-
   def drop(n)
     a = []
     n = __conv(n, 1)
     each { |x| a << x if (n -= 1) < 0 }
-    a
-  end
-
-  def drop_while
-    a = []
-    dropping = true
-    each do |x|
-      dropping = false if dropping && !yield(x)
-      a << x unless dropping
-    end
     a
   end
 
@@ -348,14 +264,6 @@ module Enumerable
     m
   end
 
-  def minmax_by
-    return __enum(:minmax_by, :size) unless block_given?
-    xs = []
-    ks = []
-    each { |x| xs << x; ks << yield(x) }
-    __minmax_by(xs, ks)
-  end
-
   def sort
     if block_given?
       to_a.sort { |a, b| yield(a, b) }
@@ -376,12 +284,6 @@ module Enumerable
     select { |x| !seen.key?(k = yield(x)) && (seen[k] = true) }
   end
 
-  def reverse_each
-    return __enum(:reverse_each, :size) unless block_given?
-    to_a.reverse.each { |x| yield x }
-    self
-  end
-
   def each_slice(n)
     n = __conv(n, 2)
     return __enum(:each_slice, ->(k) { __slices(k) }, n) unless block_given?
@@ -397,37 +299,6 @@ module Enumerable
     self
   end
 
-  def each_cons(n)
-    n = __conv(n, 3)
-    return __enum(:each_cons, ->(k) { __conses(k) }, n) unless block_given?
-    window = []
-    each do |x|
-      window << x
-      window.shift if window.size > n
-      yield window.dup if window.size == n
-    end
-    self
-  end
-
-  def group_by
-    return __enum(:group_by, :size) unless block_given?
-    h = {}
-    each do |x|
-      k = yield(x)
-      if h.key?(k)
-        h[k] << x
-      else
-        h[k] = [x]
-      end
-    end
-    h
-  end
-
-  def tally(h = {})
-    each { |x| h[x] = h.fetch(x, 0) + 1 }
-    h
-  end
-
   def to_h(*args, &blk)
     h = {}
     i = 0
@@ -438,22 +309,11 @@ module Enumerable
     h
   end
 
-  def each_entry
-    return __enum(:each_entry, :size) unless block_given?
-    each { |x| yield x }
-    self
-  end
-
   # The sizes of the Enumerators of each_slice(n) and each_cons(n) (nil without a size).
   def __slices(n)
     respond_to?(:size) ? (size + n - 1) / n : nil
   end
 
-  def __conses(n)
-    return nil unless respond_to?(:size)
-    s = size - n + 1
-    s < 0 ? 0 : s
-  end
 end
 
 class Hash
@@ -506,31 +366,10 @@ class Hash
     h
   end
 
-  def delete_if
-    return __enum(:delete_if, :size) unless block_given?
-    __check_frozen
-    each { |k, v| delete(k) if yield(k, v) }
-    self
-  end
-
-  def keep_if
-    return __enum(:keep_if, :size) unless block_given?
-    __check_frozen
-    each { |k, v| delete(k) unless yield(k, v) }
-    self
-  end
-
   def transform_values
     return __enum(:transform_values, :size) unless block_given?
     h = {}
     __dup0.each { |k, v| h[k] = yield(v) }
-    h
-  end
-
-  def transform_keys
-    return __enum(:transform_keys, :size) unless block_given?
-    h = {}
-    each { |k, v| h[yield(k)] = v }
     h
   end
 
@@ -552,20 +391,6 @@ class Hash
   def invert
     h = {}
     each { |k, v| h[v] = k }
-    h
-  end
-
-  def values_at(*keys)
-    keys.map { |k| self[k] }
-  end
-
-  def fetch_values(*keys, &b)
-    keys.map { |k| fetch(k, &b) }
-  end
-
-  def compact
-    h = dup
-    h.delete_if { |k, v| v.nil? }
     h
   end
 

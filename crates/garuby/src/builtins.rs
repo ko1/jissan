@@ -717,7 +717,7 @@ fn classes(vm: &mut Vm) {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         for i in 0..a.argc {
             let name = vm.name_arg(&a, i)?;
-            vm.undef_method(c, name)?;
+            vm.undef_method(c, name, a.top())?;
         }
         Ok(vm.recv(&a))
     });
