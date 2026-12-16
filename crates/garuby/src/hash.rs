@@ -237,6 +237,9 @@ impl Vm<'_> {
             Some(Method::Builtin(..)) | None => Ok(mix(self.heap.get(k).id)),
             Some(_) => {
                 let h = self.send(k, intern("hash"), &[], top)?;
+                if let Some(b) = self.bignum_of(h) {
+                    return Ok(mix(b.hash64()));
+                }
                 if !h.is_fixnum() {
                     let m = if h == Value::NIL { "no implicit conversion from nil to integer".to_string() } else { format!("no implicit conversion of {} into Integer", crate::builtins::operand_name(self, h)) };
                     return err(ClassId::TYPE_ERROR, m);

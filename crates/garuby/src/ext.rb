@@ -507,6 +507,11 @@ class Integer
 
   def digits(base = 10)
     raise Math::DomainError, "out of domain" if self < 0
+    # (rb_to_int: 2r and 1.5 become 2 and 1; a Rational base never reached 0)
+    unless base.is_a?(Integer)
+      raise TypeError, "no implicit conversion of #{base.nil? ? 'nil' : base.class} into Integer" unless base.respond_to?(:to_int)
+      base = base.to_int
+    end
     raise ArgumentError, "negative radix" if base < 0
     raise ArgumentError, "invalid radix #{base}" if base < 2
     return [0] if self == 0

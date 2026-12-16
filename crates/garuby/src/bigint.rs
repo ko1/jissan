@@ -1,6 +1,6 @@
 //! Arbitrary-precision integers for Integer past a Fixnum (docs/bignum.md): sign and magnitude,
-//! the magnitude in little-endian 32-bit limbs.  Schoolbook algorithms: multiplication,
-//! division (Knuth's algorithm D) and radix conversion are quadratic.  No heap values here.
+//! the magnitude in little-endian 32-bit limbs.  Multiplication is Karatsuba past 48 limbs; division (Knuth's
+//! algorithm D) is quadratic, and radix conversion splits by powers of the base.  No heap values here.
 
 use std::cmp::Ordering;
 
@@ -51,6 +51,10 @@ fn mag_mul(a: &[u32], b: &[u32]) -> Vec<u32> {
     if a.is_empty() || b.is_empty() {
         return Vec::new();
     }
+    let (a, b) = if a.len() < b.len() { (b, a) } else { (a, b) };
+    if b.len() >= KARATSUBA {
+        return karatsuba(a, b);
+    }
     let mut r = vec![0u32; a.len() + b.len()];
     for (i, &x) in a.iter().enumerate() {
         let mut c = 0u64;
@@ -60,6 +64,34 @@ fn mag_mul(a: &[u32], b: &[u32]) -> Vec<u32> {
             c = t >> 32;
         }
         r[i + b.len()] = c as u32;
+    }
+    trim(&mut r);
+    r
+}
+
+const KARATSUBA: usize = 48;
+
+/// `a * b` (`a` the longer) as (a1 B + a0)(b1 B + b0) with three half-size products.
+fn karatsuba(a: &[u32], b: &[u32]) -> Vec<u32> {
+    let h = b.len() / 2;
+    let (a0, a1) = a.split_at(h);
+    let (b0, b1) = b.split_at(h);
+    let (mut a0, mut b0) = (a0.to_vec(), b0.to_vec());
+    trim(&mut a0);
+    trim(&mut b0);
+    let z0 = mag_mul(&a0, &b0);
+    let z2 = mag_mul(a1, b1);
+    let z1 = mag_sub(&mag_sub(&mag_mul(&mag_add(&a0, a1), &mag_add(&b0, b1)), &z0), &z2);
+    let mut r = vec![0u32; a.len() + b.len() + 1];
+    for (k, z) in [(0, &z0), (h, &z1), (2 * h, &z2)] {
+        let mut c = 0u64;
+        let mut i = 0;
+        while i < z.len() || c != 0 {
+            let t = r[k + i] as u64 + *z.get(i).unwrap_or(&0) as u64 + c;
+            r[k + i] = t as u32;
+            c = t >> 32;
+            i += 1;
+        }
     }
     trim(&mut r);
     r
@@ -150,6 +182,30 @@ fn mag_divrem(u: &[u32], v: &[u32]) -> (Vec<u32>, Vec<u32>) {
     let mut r = if s == 0 { un } else { (0..n).map(|i| un[i] >> s | un.get(i + 1).map_or(0, |&h| h << (32 - s))).collect() };
     trim(&mut r);
     (q, r)
+}
+
+/// The base-`pows[0][0]` digits of `m` (below `pows[i]` squared), most significant first, zero-filled to `pad`.
+/// Splitting by the powers keeps the slow one-limb divisions to the small pieces (O(n^2) multiply-adds instead).
+fn chunks_of(m: &[u32], pows: &[Vec<u32>], i: usize, pad: Option<usize>, out: &mut Vec<u32>) {
+    if i == 0 || m.len() <= 32 {
+        let mut c = Vec::new();
+        let mut m = m.to_vec();
+        while !m.is_empty() {
+            let (q, r) = mag_divrem1(&m, pows[0][0]);
+            c.push(r);
+            m = q;
+        }
+        if let Some(pad) = pad {
+            c.resize(c.len().max(pad), 0);
+        }
+        out.extend(c.iter().rev());
+    } else if mag_cmp(m, &pows[i]) == Ordering::Less {
+        chunks_of(m, pows, i - 1, pad, out);
+    } else {
+        let (q, r) = mag_divrem(m, &pows[i]);
+        chunks_of(&q, pows, i - 1, pad.map(|p| p.saturating_sub(1 << i)), out);
+        chunks_of(&r, pows, i - 1, Some(1 << i), out);
+    }
 }
 
 /// The largest power of `base` in a limb, and its exponent.
@@ -362,18 +418,19 @@ impl BigInt {
             return "0".into();
         }
         let (p, k) = chunk(base);
-        let mut chunks = Vec::new();
-        let mut m = self.mag.clone();
-        while !m.is_empty() {
-            let (q, r) = mag_divrem1(&m, p);
-            chunks.push(r);
-            m = q;
+        // pows[i] = p ** (2 ** i), up to the first one past the square root of the value.
+        let mut pows = vec![vec![p]];
+        while pows.last().unwrap().len() * 2 <= self.mag.len() + 1 {
+            let t = pows.last().unwrap();
+            pows.push(mag_mul(t, t));
         }
+        let mut chunks = Vec::new();
+        chunks_of(&self.mag, &pows, pows.len() - 1, None, &mut chunks);
         let mut s = String::with_capacity(chunks.len() * k + 1);
         if self.neg {
             s.push('-');
         }
-        for (i, &c) in chunks.iter().rev().enumerate() {
+        for (i, &c) in chunks.iter().enumerate() {
             let mut digits = Vec::with_capacity(k);
             let mut c = c;
             for _ in 0..k {
@@ -447,6 +504,20 @@ mod tests {
         assert_eq!(b("-18446744073709551616").to_str_radix(36), "-3w5e11264sgsg");
         assert_eq!(x.mul(&x).to_str_radix(10), "340282366920938463463374607431768211456");
         assert_eq!(x.sub(&x), BigInt::default());
+        // The split conversion against the one-chunk-at-a-time parse, with zero runs inside.
+        for (base, e) in [(10, 3000), (7, 1500), (2, 2000), (36, 800)] {
+            let y = BigInt::from_i64(10).pow(e).add(&BigInt::from_i64(base as i64 - 1)).mul(&BigInt::from_i64(3).pow(e));
+            let s = y.to_str_radix(base);
+            assert_eq!(BigInt::parse(&s, base).unwrap(), y);
+            assert_eq!(y.neg().to_str_radix(base), format!("-{s}"));
+        }
+        assert_eq!(BigInt::from_i64(10).pow(1000).to_str_radix(10), format!("1{}", "0".repeat(1000)));
+        // Karatsuba (balanced, unbalanced, with zero limbs) against the division.
+        let y = BigInt::from_i64(3).pow(9000);
+        for z in [BigInt::from_i64(7).pow(4000), BigInt::from_i64(5).pow(700), BigInt::from_i64(1).shl(4000).add(&BigInt::from_i64(1)), y.clone()] {
+            let (q, r) = y.mul(&z).add(&BigInt::from_i64(5)).divrem_trunc(&z);
+            assert_eq!((q, r), (y.clone(), BigInt::from_i64(5)));
+        }
         assert_eq!(b("-18446744073709551616").divmod_floor(&BigInt::from_i64(3)).0.to_str_radix(10), "-6148914691236517206");
         assert_eq!(b("-18446744073709551616").divmod_floor(&BigInt::from_i64(3)).1.to_i64(), Some(2));
         let (q, r) = x.divmod_floor(&BigInt::from_i64(-7));

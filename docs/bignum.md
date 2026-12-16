@@ -17,7 +17,7 @@
 | B. 隠しクラス `<Bignum> < Integer` に別の builtin | Integer の Fixnum の builtin に触らない | `class` / `instance_of?` / メソッド探索で隠しクラスを消す細工がいる。user が Integer に足した・再定義したメソッドの優先が CRuby と変わる。定義しなかったメソッドは Fixnum 用の builtin に落ちてごみを返す |
 | C. crate（`num-bigint` など） | 速い（Karatsuba など） | Cargo.toml の依存は `bassan` と `cc` だけ（依存を足す方針が無い）。GC の重さの計算などに型を合わせる手間。`unsafe` の監査対象が外に増える |
 
-Rust で自前に書いた（`unsafe` なし）。掛け算・割り算（Knuth の algorithm D）・基数変換は O(n²)。テストと rubyharness に出る大きさ（数百〜数千桁）では足りる。速さが要る所が出たら Karatsuba を足す。
+Rust で自前に書いた（`unsafe` なし）。掛け算は 48 limb を超えると Karatsuba、割り算は Knuth の algorithm D（O(n²)）、基数変換は基数のべき（p^(2^i)）で割って半分ずつにする（1 limb で割る遅い除算を小さい断片だけにする。`7 << 2**20` の `to_s` は 1 limb ずつの割り算で約 10 秒、分けて 0.7 秒、CRuby（GMP）は 0.04 秒）。テストと rubyharness に出る大きさでは足りる。
 
 ## どこで Bignum になるか
 
@@ -34,5 +34,7 @@ Rust で自前に書いた（`unsafe` なし）。掛け算・割り算（Knuth 
 ## CRuby との違い（残り）
 
 - 大きすぎる値: `**` は CRuby と同じ上限（結果が 2^31 ビットを超えると ArgumentError "exponent is too large"）。`<<` も 2^31 ビットを超えると RangeError "shift width too big"（CRuby は割り当てに失敗するまで作り、`1 << 2**32` は成功、`1 << 2**40` は NoMemoryError。garuby には NoMemoryError が無い）。
-- `Integer.sqrt` は無い（Bignum 以前から）。`Random` の Bignum の seed、`pack` の `q` / `Q` の 64 ビット、`Time.at(Float)` の厳密な分数はまだ（todo）。
-- 速さ: O(n²) のまま。外部メモリ（limb）は `object_bytes` で数えるが、計算の途中の一時的な `BigInt` は数えない。
+- `long` の範囲: CRuby は 2^62〜2^63−1 を `long` として受ける（添字・個数）が、garuby の `int_at` / `__conv` は Fixnum だけを受け、それより大きい値は RangeError "bignum too big to convert into 'long'"。受けると呼び出し側の i64 の添字計算が溢れうるので、見直してから広げる（todo）。
+- 作れない大きさ（CRuby は NoMemoryError）: `pack` の個数が 2^32 を超えると RangeError "pack length too big"、`ArithmeticSequence#last(n)` で n が 2^32 以上は ArgumentError "array size too big"（`Array.new` と同じ garuby の上限）。
+- `Integer.sqrt` は無い（Bignum 以前から）。`Random` の Bignum の seed はまだ（todo）。
+- 速さ: 割り算は O(n²)。外部メモリ（limb）は `object_bytes` で数えるが、計算の途中の一時的な `BigInt` は数えない。

@@ -240,6 +240,8 @@ class Enumerator
       raise TypeError, "no implicit conversion of #{k.nil? ? 'nil' : k.class} into Integer" unless k.is_a?(Integer)
       raise ArgumentError, "negative array size" if k < 0
       k = n if k > n
+      # (garuby's cap for an Array, as Array.new; CRuby fails to allocate)
+      raise ArgumentError, "array size too big" if k >= 0x100000000
       (n - k...n).map { |i| __nth(i) }
     end
 

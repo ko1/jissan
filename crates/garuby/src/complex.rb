@@ -260,6 +260,10 @@ class Complex < Numeric
     return self if o.is_a?(Integer) && o == 1
     if o.is_a?(Integer)
       return (Complex.__new(1, 0) / self) ** -o if o < 0
+      # A Bignum exponent: only 0 and the units stay finite (as CRuby's "exponent is too large").
+      if (o >> 62) != 0 && !(real.is_a?(Integer) && imag.is_a?(Integer) && real.abs + imag.abs <= 1)
+        raise ArgumentError, "exponent is too large"
+      end
       x = self
       z = Complex.__new(1, 0)
       n = o

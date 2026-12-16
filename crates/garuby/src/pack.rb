@@ -155,6 +155,8 @@ module PackImpl
     idx = 0
     size = ary.size
     dirs.each do |t, mods, cnt|
+      # CRuby fails to allocate (NoMemoryError, which garuby has not) rather than build such a String.
+      raise RangeError, "pack length too big" if cnt.is_a?(Integer) && cnt > 0xffffffff
       ii = intinfo(t, mods)
       if ii
         sz, _signed, big = ii

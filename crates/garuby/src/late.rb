@@ -129,6 +129,7 @@ module Enumerable
       raise TypeError, "no implicit conversion of #{n.class} into Integer" unless n.respond_to?(:to_int)
       n = n.to_int
     end
+    __long(n) if n
     a = is_a?(Array) ? self : to_a
     if n.nil?
       while !a.empty?
@@ -140,6 +141,7 @@ module Enumerable
       end
       return nil
     end
+    return nil if a.empty?
     while n > 0
       i = 0
       while i < a.size
@@ -190,18 +192,27 @@ class Array
     n = size
     idx.flat_map do |i|
       next [self[i]] unless i.is_a?(Range)
-      f = i.begin ? i.begin.to_int : 0
-      l = i.end ? i.end.to_int : -1
+      f = i.begin ? __long(i.begin.to_int) : 0
+      l = i.end ? __long(i.end.to_int) : -1
       f += n if f < 0
       raise RangeError, "#{i.inspect} out of range" if f < 0
       l += n if l < 0
       l -= 1 if i.exclude_end? && i.end
+      # (as CRuby's rb_range_component_beg_len: past the elements, the end is clamped to what can be filled)
+      raise IndexError, "index #{l} too big" if l - f >= 0xffffffff
       (f..l).map { |k| self[k] }
     end
   end
 end
 
 module Kernel
+  # An Integer that CRuby takes as a C long (NUM2LONG): a Bignum past 64 bits is a RangeError.
+  def __long(n)
+    raise RangeError, "bignum too big to convert into 'long'" if n.bit_length > 63
+    n
+  end
+  private :__long
+
   # run_main calls __run_at_exit at the end (last registered first, as CRuby).
   def at_exit(&b)
     raise ArgumentError, "called without a block" unless b
