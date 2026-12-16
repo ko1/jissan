@@ -142,10 +142,15 @@ fn kernel(vm: &mut Vm) {
         Ok(b)
     });
     // Implicit conversions for the Ruby-written builtins (CRuby's NUM2LONG / rb_convert_type).
-    // `__conv(x, kind)`: kind 0..3 = x as an Integer with the size check of Enumerable#take / drop / each_slice / each_cons; 4 = x as a Hash.
+    // `__conv(x, kind)`: kind 0..3 = x as an Integer with the size check of Enumerable#take / drop / each_slice / each_cons; 4 = x as a Hash;
+    // 5 = x itself if an Array, else its to_ary or nil (rb_check_array_type, for flat_map).
     // One method: every Kernel method costs startup instructions.
     vm.def_private(kernel, "__conv", 2, |vm, a| {
         let kind = vm.arg(&a, 1).as_fixnum() as usize;
+        if kind == 5 {
+            let x = vm.arg(&a, 0);
+            return Ok(if vm.array(x).is_some() { x } else { vm.check_array_type(x, a.top())?.unwrap_or(Value::NIL) });
+        }
         if kind == 4 {
             return implicit(vm, &a, 0, "to_hash", "Hash");
         }
@@ -276,7 +281,7 @@ fn kernel(vm: &mut Vm) {
         let Kind::Symbol(name) = vm.arg(&a, 0).kind() else {
             return err(ClassId::ARGUMENT_ERROR, format!("method name must be a Symbol but {} is given", vm.class_name(vm.real_class(vm.class_of(vm.arg(&a, 0))))));
         };
-        vm.missing_error(vm.recv(&a), name, vm.ec.missing_reason)
+        vm.missing_error_named(vm.recv(&a), name, vm.ec.missing_reason, a.top())
     });
     vm.def_private(kernel, "raise", -1, |vm, a| {
         let mut argc = a.argc;
