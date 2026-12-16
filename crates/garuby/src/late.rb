@@ -1,44 +1,92 @@
 # Methods loaded at the first call of any of them (the stubs are in builtins.rs `late_stubs`).
 module Enumerable
   # Integers / Rationals exactly, then Kahan-Babuska once a Float is seen (CRuby's enum_sum), `+` for the rest.
-  def sum(init = 0)
+  # The Integer + Integer case stays in the loop (fast); everything else goes to __sum_step.
+  def sum(init = 0, &b)
     v = init
     f = nil
     c = 0.0
-    each do |*e|
-      e = e.size <= 1 ? e[0] : e
-      e = yield(e) if block_given?
-      num = e.is_a?(Integer) || e.is_a?(Rational)
-      if f.nil?
-        if (v.is_a?(Integer) || v.is_a?(Rational)) && num
-          v += e
-          next
-        elsif (e.is_a?(Float) && (v.is_a?(Integer) || v.is_a?(Rational) || v.is_a?(Float))) || (v.is_a?(Float) && num)
-          f = v.to_f
-          c = 0.0
-        else
-          v += e
-          next
+    fast = Integer === v
+    blk = block_given?
+    if (Range === self || Array === self) && method(:each).owner.equal?(Range === self ? Range : Array)
+      # one value per yield: no splat
+      skip = 0
+      if Array === self
+        # native loop while the values are Integers / Floats: the sum, nil, or [state, consumed, the first other value, c, float mode]
+        r = __sum_head(init, &b)
+        return r unless Array === r || r.nil?
+        if r
+          v, skip, e, c, fm = r
+          if fm
+            v, f, c = __sum_step(0, v, c, e)
+          else
+            v, f, c = __sum_step(v, nil, 0.0, e)
+          end
+          fast = f.nil? && Integer === v
         end
       end
-      unless num || e.is_a?(Float)
-        v = f + c
-        f = nil
-        v += e
-        next
+      each do |e|
+        if skip > 0
+          skip -= 1
+          next
+        end
+        e = yield(e) if blk
+        if fast && Integer === e
+          v += e
+        elsif f && (x = Float === e ? e : (Integer === e ? e.to_f : nil)) && (t = f + x) - t == 0.0
+          # finite + finite in the compensated state
+          c += f.abs >= x.abs ? (f - t) + x : (x - t) + f
+          f = t
+        else
+          v, f, c = __sum_step(v, f, c, e)
+          fast = f.nil? && Integer === v
+        end
+        nil # a kept block answers nil (like the C one)
       end
-      x = e.to_f
-      if x.nan?
-        f = x unless f.nan?
-      elsif x.infinite?
-        f = (f.infinite? && f != x) ? Float::NAN : x unless f.nan?
-      elsif !f.nan? && !f.infinite?
-        t = f + x
-        c += f.abs >= x.abs ? (f - t) + x : (x - t) + f
-        f = t
+    else
+      each do |*e|
+        e = e.size <= 1 ? e[0] : e
+        e = yield(e) if blk
+        if fast && Integer === e
+          v += e
+        elsif f && (x = Float === e ? e : (Integer === e ? e.to_f : nil)) && (t = f + x) - t == 0.0
+          # finite + finite in the compensated state
+          c += f.abs >= x.abs ? (f - t) + x : (x - t) + f
+          f = t
+        else
+          v, f, c = __sum_step(v, f, c, e)
+          fast = f.nil? && Integer === v
+        end
+        nil
       end
     end
     f ? f + c : v
+  end
+
+  private def __sum_step(v, f, c, e)
+    num = e.is_a?(Integer) || e.is_a?(Rational)
+    if f.nil?
+      if (v.is_a?(Integer) || v.is_a?(Rational)) && num
+        return [v + e, f, c]
+      elsif (e.is_a?(Float) && (v.is_a?(Integer) || v.is_a?(Rational) || v.is_a?(Float))) || (v.is_a?(Float) && num)
+        f = v.to_f
+        c = 0.0
+      else
+        return [v + e, f, c]
+      end
+    end
+    return [(f + c) + e, nil, c] unless num || e.is_a?(Float)
+    x = e.to_f
+    if x.nan?
+      f = x unless f.nan?
+    elsif x.infinite?
+      f = (f.infinite? && f != x) ? Float::NAN : x unless f.nan?
+    elsif !f.nan? && !f.infinite?
+      t = f + x
+      c += f.abs >= x.abs ? (f - t) + x : (x - t) + f
+      f = t
+    end
+    [v, f, c]
   end
 
   def zip(*others)

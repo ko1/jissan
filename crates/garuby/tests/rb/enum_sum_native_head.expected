@@ -1,0 +1,53 @@
+6
+16
+6.5
+6.5
+5.5
+[0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1]
+1.0
+1.0
+9.3
+(10/1)
+10.0
+[TypeError, "String can't be coerced into Integer"]
+[TypeError, "no implicit conversion of Integer into String"]
+"ab"
+[1, 2]
+(7/1)
+Infinity
+NaN
+NaN
+NaN
+Infinity
+NaN
+NaN
+(9.0+2i)
+12
+3.0
+12.0
+4.25
+[TypeError, "String can't be coerced into Integer"]
+"123"
+(5/1)
+30
+[RuntimeError, "boom"]
+14
+10
+0
+0.0
+(2/1)
+55
+110
+55.5
+51.5
+0
+3
+3
+[:a, :b]
+10.5
+24
+-0.0
+0.0
+3.0
+nil
+nil

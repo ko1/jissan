@@ -289,6 +289,7 @@ fn array(vm: &mut Vm) {
         let out = vm.pop_root();
         result.map(|()| out)
     });
+    vm.def_private(class, "__sum_head", 1, sum_head);
     let map_bang: Builtin = |vm, a| {
         if a.blk == NO_BLOCK { return sized_enumerator(vm, &a, "map!"); }
         vm.recv_mut(&a)?;
@@ -920,7 +921,13 @@ fn join_into(vm: &mut Vm, arr: Value, sep: &[u8], top: usize, out: &mut Vec<u8>)
         } else if let Some(m) = vm.lookup(vm.class_of(x), intern("to_ary")) {
             match vm.call(m, x, &[], NO_BLOCK, top) {
                 Ok(ary) if vm.array(ary).is_some() => {
-                    if let Err(e) = join_into(vm, ary, sep, top, out) {
+                    // CRuby guards the object, not the (new each time) Array its to_ary returns
+                    if rec_enter(vm, Rec::Join, x, Value::NIL) {
+                        break err(ClassId::ARGUMENT_ERROR, "recursive array join");
+                    }
+                    let nested = join_into(vm, ary, sep, top, out);
+                    rec_leave(vm);
+                    if let Err(e) = nested {
                         break Err(e);
                     }
                 }
@@ -1440,6 +1447,69 @@ fn string_range(vm: &Vm, b: Value, e: Value, excl: bool) -> Result<Option<Vec<Ve
 /// A piece of a Symbol Range is a Symbol (the Range of its names, `to_sym`'d).
 fn range_piece(vm: &mut Vm, b: Value, p: Vec<u8>) -> Value {
     if matches!(b.kind(), Kind::Symbol(_)) { Value::symbol(intern(&String::from_utf8_lossy(&p))) } else { vm.new_string(p) }
+}
+
+/// One step of Kahan-Babuska summation, the same branches as `__sum_step` in late.rb.
+fn kahan_add(f: &mut f64, c: &mut f64, x: f64) {
+    if x.is_nan() {
+        if !f.is_nan() {
+            *f = x;
+        }
+    } else if x.is_infinite() {
+        if !f.is_nan() {
+            *f = if f.is_infinite() && *f != x { f64::NAN } else { x };
+        }
+    } else if !f.is_nan() && !f.is_infinite() {
+        let t = *f + x;
+        *c += if f.abs() >= x.abs() { (*f - t) + x } else { (x - t) + *f };
+        *f = t;
+    }
+}
+
+/// Enumerable#sum's native prefix (late.rb) for an Array whose (block) values are all Integers / Floats and init is a fixnum / Float.
+/// The sum if it gets through, `nil` if init is neither, else `[state, consumed, first other value, c, float mode?]` for late.rb to carry on.
+fn sum_head(vm: &mut Vm, a: Args) -> Result {
+    let init = vm.arg(&a, 0);
+    let (mut acc, mut f, mut c, mut float_mode) = (0i64, 0.0f64, 0.0f64, false);
+    if init.is_fixnum() {
+        acc = init.as_fixnum();
+    } else if let Some(d) = vm.float_of(init) {
+        (f, float_mode) = (d, true);
+    } else {
+        return Ok(Value::NIL);
+    }
+    let mut i = 0;
+    while let Some(&x) = vm.array(vm.recv(&a)).unwrap().get(i) {
+        let y = if a.blk == NO_BLOCK { x } else { vm.yield_block(&a, &[x])? };
+        i += 1;
+        if !float_mode {
+            if y.is_fixnum() {
+                if let Some(s) = acc.checked_add(y.as_fixnum()).filter(|s| Value::fixnum(*s).is_some()) {
+                    acc = s;
+                    continue;
+                }
+            } else if let Some(d) = vm.float_of(y) {
+                (f, c, float_mode) = (acc as f64, 0.0, true);
+                kahan_add(&mut f, &mut c, d);
+                continue;
+            }
+        } else if let Some(d) = vm.num_of(y) {
+            kahan_add(&mut f, &mut c, d);
+            continue;
+        }
+        let ry = vm.push_root(y);
+        let st = if float_mode { vm.new_float(f) } else { Value::fixnum(acc).unwrap() };
+        let rs = vm.push_root(st);
+        let cv = vm.new_float(c);
+        let rc = vm.push_root(cv);
+        let out = vm.new_array(vec![vm.root(rs), Value::fixnum(i as i64).unwrap(), vm.root(ry), vm.root(rc), Value::bool(float_mode)]);
+        vm.pop_root();
+        vm.pop_root();
+        vm.pop_root();
+        return Ok(out);
+    }
+    // An empty Array answers init itself (a Float init of -0.0 stays -0.0, as `f + c` would make it 0.0)
+    Ok(if i == 0 { init } else if float_mode { vm.new_float(f + c) } else { Value::fixnum(acc).unwrap() })
 }
 
 /// For a Range of Strings: the same method sent to the Array of its elements (None for any other Range).
