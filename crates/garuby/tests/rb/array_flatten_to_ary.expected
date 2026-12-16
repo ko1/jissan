@@ -1,0 +1,43 @@
+[1, 2, 3, 4, 5, 6]
+[2, 1, 0]
+[1, 2, [3, A[4]], 5, A[], 6]
+[2]
+[1, 2, 3, A[4], 5, 6]
+[2, 0]
+4
+nil
+nil
+[1, 2, 3]
+[1, 2, 3]
+[1, [1], 2, [2]]
+[1, [1], 2, [2]]
+[1, 2]
+2
+nil
+1
+"can't convert Bad into Array (Bad#to_ary gives Integer)"
+"can't convert Bad into Array (Bad#to_ary gives Integer)"
+"boom"
+"tried to flatten recursive array"
+3
+"tried to flatten recursive array"
+1
+[7, 7, 7]
+1
+Array
+[1, 2, 3]
+201
+"no implicit conversion of String into Integer"
+FrozenError
+FrozenError
+[1]
+[1]
+"wrong number of arguments (given 2, expected 0..1)"
+FrozenError
+[2, [3]]
+[4]
+[:a, [1, [2]], :b, A[3, [4]]]
+[:a, 1, [2], :b, 3, [4]]
+[:a, 1, 2]
+[[:a, 1]]
+"no implicit conversion of nil into Integer"

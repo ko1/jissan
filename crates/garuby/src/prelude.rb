@@ -71,8 +71,8 @@ module Enumerable
     a = []
     each do |x|
       r = yield(x)
-      if r.is_a?(Array)
-        a.concat(r)
+      if (t = __conv(r, 5))
+        a.concat(t)
       else
         a << r
       end

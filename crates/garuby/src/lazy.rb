@@ -109,6 +109,8 @@ class Enumerator
             r = blk.call(__pack(v))
             if r.is_a?(Array) || (r.respond_to?(:force) && r.respond_to?(:each))
               r.each { |e| y << e }
+            elsif (t = __conv(r, 5))
+              t.each { |e| y << e }
             else
               y << r
             end

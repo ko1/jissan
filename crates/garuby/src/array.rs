@@ -527,10 +527,26 @@ fn array(vm: &mut Vm) {
         Ok(if vm.array(s).unwrap().len() == n { Value::NIL } else { s })
     });
     vm.def(class, "flatten", -1, |vm, a| {
-        let depth = if a.argc > 0 { int_at(vm, &a, 0)? } else { -1 };
-        let mut out = Vec::new();
-        flatten(vm, vm.recv(&a), depth, &mut Vec::new(), &mut out)?;
-        Ok(vm.new_array(out))
+        let depth = flatten_depth(vm, &a)?;
+        Ok(flatten(vm, &a, depth, false)?.0)
+    });
+    vm.def(class, "flatten!", -1, |vm, a| {
+        if a.argc <= 1 {
+            vm.recv_mut(&a)?;
+        }
+        let depth = flatten_depth(vm, &a)?;
+        if depth == 0 {
+            return Ok(Value::NIL);
+        }
+        let (flat, changed) = flatten(vm, &a, depth, true)?;
+        if !changed {
+            return Ok(Value::NIL);
+        }
+        // The receiver is checked again: a to_ary may have frozen it.
+        let s = vm.recv_mut(&a)?;
+        let elems = vm.array(flat).unwrap().clone();
+        vm.with_array(s, |arr| *arr = elems);
+        Ok(s)
     });
     vm.def(class, "uniq", 0, |vm, a| {
         // Keys by hash / eql?, as CRuby; the receiver is read again after each yield (a block may change it).
@@ -977,22 +993,137 @@ fn join_into(vm: &mut Vm, arr: Value, sep: &[u8], top: usize, out: &mut Vec<u8>)
     result
 }
 
-/// `path`: the Arrays being flattened; met again is an error without a depth limit (CRuby's memo).
-fn flatten(vm: &Vm, v: Value, depth: i64, path: &mut Vec<Value>, out: &mut Vec<Value>) -> Result<()> {
-    vm.check_native_stack()?;
-    path.push(v);
-    for &x in vm.array(v).unwrap() {
-        if depth != 0 && vm.array(x).is_some() {
-            if depth < 0 && path.contains(&x) {
-                return err(ClassId::ARGUMENT_ERROR, "tried to flatten recursive array");
-            }
-            flatten(vm, x, depth - 1, path, out)?;
-        } else {
-            out.push(x);
+/// The level of Array#flatten / flatten!: -1 (all) for none or nil.
+fn flatten_depth(vm: &mut Vm, a: &Args) -> Result<i64> {
+    if a.argc > 1 {
+        return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
+    }
+    if a.argc == 0 || vm.arg(a, 0) == Value::NIL { Ok(-1) } else { int_at(vm, a, 0) }
+}
+
+/// The receiver flattened to `depth` (CRuby's flatten), and for `bang` whether an element of the
+/// receiver itself was an Array or converted to one.  A GC point when an element has `to_ary`.
+fn flatten(vm: &mut Vm, a: &Args, depth: i64, bang: bool) -> Result<(Value, bool)> {
+    let mut st = Plain { path: Vec::new(), out: Vec::new(), last: None, bail: false };
+    flatten_plain(vm, vm.recv(a), depth, &mut st)?;
+    if st.bail {
+        return flatten_general(vm, a, depth);
+    }
+    let changed = bang && depth != 0 && vm.array(vm.recv(a)).unwrap().iter().any(|&x| vm.array(x).is_some());
+    Ok((vm.new_array(st.out), changed))
+}
+
+/// The state of `flatten_plain`.  `path`: the Arrays being flattened; met again is an error
+/// without a depth limit (CRuby's memo).  `last`: whether the class met last has `to_ary`.
+/// `bail`: an element has `to_ary`.
+struct Plain {
+    path: Vec<Value>,
+    out: Vec<Value>,
+    last: Option<(ClassId, bool)>,
+    bail: bool,
+}
+
+/// Whether `x` has `to_ary`, remembered for the class met last.
+#[inline]
+fn has_to_ary(vm: &Vm, x: Value, last: &mut Option<(ClassId, bool)>) -> bool {
+    if !vm.to_ary_defined {
+        return false;
+    }
+    let c = vm.class_of(x);
+    match *last {
+        Some((k, b)) if k == c => b,
+        _ => {
+            let b = vm.lookup(c, intern("to_ary")).is_some();
+            *last = Some((c, b));
+            b
         }
     }
-    path.pop();
+}
+
+/// Array#flatten when no element it looks at has `to_ary` (no call, no allocation); stops
+/// with `st.bail` when one has.
+fn flatten_plain(vm: &Vm, v: Value, depth: i64, st: &mut Plain) -> Result<()> {
+    vm.check_native_stack()?;
+    st.path.push(v);
+    for &x in vm.array(v).unwrap() {
+        if depth != 0 && vm.array(x).is_some() {
+            if depth < 0 && st.path.contains(&x) {
+                return err(ClassId::ARGUMENT_ERROR, "tried to flatten recursive array");
+            }
+            flatten_plain(vm, x, depth - 1, st)?;
+            if st.bail {
+                return Ok(());
+            }
+        } else if depth != 0 && has_to_ary(vm, x, &mut st.last) {
+            st.bail = true;
+            return Ok(());
+        } else {
+            st.out.push(x);
+        }
+    }
+    st.path.pop();
     Ok(())
+}
+
+/// Array#flatten calling `to_ary` (CRuby's flatten), without recursion in Rust: the result and
+/// the Arrays being walked are roots (from `base`), their positions in `pos`.
+#[cold]
+#[inline(never)]
+fn flatten_general(vm: &mut Vm, a: &Args, depth: i64) -> Result<(Value, bool)> {
+    let res = vm.new_array(Vec::new());
+    let r = vm.push_root(res);
+    let base = vm.push_root(vm.recv(a));
+    let mut pos: Vec<usize> = vec![0];
+    let mut changed = false;
+    let mut last = None;
+    let result = loop {
+        let lvl = pos.len() - 1;
+        let i = pos[lvl];
+        let Some(&x) = vm.array(vm.root(base + lvl)).unwrap().get(i) else {
+            if lvl == 0 {
+                break Ok(());
+            }
+            vm.pop_root();
+            pos.pop();
+            continue;
+        };
+        pos[lvl] += 1;
+        let t = if depth >= 0 && lvl as i64 >= depth {
+            None
+        } else if vm.array(x).is_some() {
+            Some(x)
+        } else if has_to_ary(vm, x, &mut last) {
+            vm.push_root(x);
+            let t = vm.check_array_type(x, a.top());
+            let x = vm.pop_root();
+            match t {
+                Ok(Some(t)) => Some(t),
+                Ok(None) => {
+                    vm.with_array(vm.root(r), |v| v.push(x));
+                    continue;
+                }
+                Err(e) => break Err(e),
+            }
+        } else {
+            None
+        };
+        match t {
+            None => vm.with_array(vm.root(r), |v| v.push(x)),
+            Some(t) => {
+                if depth < 0 && (0..=lvl).any(|k| vm.root(base + k) == t) {
+                    break err(ClassId::ARGUMENT_ERROR, "tried to flatten recursive array");
+                }
+                changed |= lvl == 0;
+                vm.push_root(t);
+                pos.push(0);
+            }
+        }
+    };
+    for _ in 0..pos.len() {
+        vm.pop_root();
+    }
+    let res = vm.pop_root();
+    result.map(|()| (res, changed))
 }
 
 /// The index of the first element `==` to the argument.

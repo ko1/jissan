@@ -787,12 +787,6 @@ class Array
   end
   private :__perm
 
-  def flatten!(*level)
-    __check_frozen
-    return nil unless any? { |x| x.is_a?(Array) }
-    replace(flatten(*level))
-  end
-
   def bsearch_index
     return __enum(:bsearch_index, nil) unless block_given?
     lo = 0
@@ -893,6 +887,12 @@ end
 
 class Hash
   def default_proc = __default_proc
+
+  # CRuby's rb_hash_flatten: the pairs, flattened `level` deep (Array#flatten takes nil as all).
+  def flatten(level = 1)
+    raise TypeError, "no implicit conversion of nil into Integer" if level.nil?
+    to_a.flatten(level)
+  end
 
   # Copies the entries, the default (or default proc) and compare_by_identity of `other`.
   def replace(other)

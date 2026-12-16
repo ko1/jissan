@@ -34,6 +34,11 @@ use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
 use std::collections::HashMap;
 use std::io::Write;
 
+thread_local! {
+    /// `missing_error_named` is calling a `name` / `inspect` (one that fails the same way would recurse).
+    static NAMING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Bumped whenever a lexical constant reference may find another value: a constant set or
 /// removed or deprecated, a module included or prepended, a superclass set; and by a collection
 /// after a cache was filled with a heap object (`Vm::const_cache_objects`: the caches hold
@@ -567,6 +572,9 @@ pub struct Vm<'p> {
     /// Has a method of a name in `added_syms` been defined (not the builtin ones)?  Until then
     /// a definition calls no hook.
     added_hook: bool,
+    /// Has a method `to_ary` been defined?  Until then Array#flatten looks for none.
+    pub(crate) to_ary_defined: bool,
+    to_ary_sym: Sym,
     errinfo_sym: Sym,
     backtrace_gvar: Sym,
     /// The globals `set_global_checked` has to look at by name; any other is a plain store.
@@ -642,6 +650,8 @@ impl<'p> Vm<'p> {
             send_cache: vec![SendCache { serial: 0, class: NO_CLASS, name: Sym(0), method: None }; SEND_CACHE],
             added_syms: [intern("method_added"), intern("singleton_method_added")],
             added_hook: false,
+            to_ary_defined: false,
+            to_ary_sym: intern("to_ary"),
             errinfo_sym: crate::compile::errinfo_sym(),
             backtrace_gvar: intern("$@"),
             special_globals: SPECIAL_GLOBALS.iter().map(|n| intern(n)).chain([crate::compile::errinfo_sym()]).collect(),
@@ -1662,21 +1672,61 @@ impl<'p> Vm<'p> {
 
     /// How a receiver is named in a NoMethodError: `nil`, `main`, `class Foo`, `an instance of Foo`.
     pub(crate) fn whom(&self, recv: Value) -> String {
+        if let Some((prefix, c)) = self.whom_class(recv) {
+            return format!("{prefix}{}", self.class_display(c));
+        }
         match recv.kind() {
             Kind::Nil => "nil".into(),
             Kind::True => "true".into(),
             Kind::False => "false".into(),
             _ if recv == self.main => "main".into(),
-            Kind::Class(c) if self.classes[c.0 as usize].is_module => format!("module {}", self.class_display(c)),
-            Kind::Class(c) => format!("class {}", self.class_display(c)),
+            _ => crate::builtins::addr_to_s(self, recv),
+        }
+    }
+
+    /// The class or module a NoMethodError names the receiver by, and the words before it.
+    fn whom_class(&self, recv: Value) -> Option<(&'static str, ClassId)> {
+        match recv.kind() {
+            Kind::Nil | Kind::True | Kind::False => None,
+            _ if recv == self.main => None,
+            Kind::Class(c) if self.classes[c.0 as usize].is_module => Some(("module ", c)),
+            Kind::Class(c) => Some(("class ", c)),
             // An object with a singleton class is shown as `#<Foo:0x...>`.
             // (garuby makes an empty singleton class lazily, e.g. for `instance_exec`, where CRuby has none: only a used one counts.)
-            _ if recv.is_object() && self.singleton_in_use(self.class_of(recv)) => crate::builtins::addr_to_s(self, recv),
-            _ => {
-                let c = self.real_class(self.class_of(recv));
-                format!("an instance of {}", self.class_display(c))
-            }
+            _ if recv.is_object() && self.singleton_in_use(self.class_of(recv)) => None,
+            _ => Some(("an instance of ", self.real_class(self.class_of(recv)))),
         }
+    }
+
+    /// `missing_error`, naming the receiver's class by its `name`, else `inspect`, in Ruby when a
+    /// program redefined them (CRuby's name_err_mesg_to_str; errors in them are dropped).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn missing_error_named<T>(&mut self, recv: Value, mid: Sym, why: Missing, top: usize) -> Result<T> {
+        let Some((prefix, c)) = self.whom_class(recv) else { return self.missing_error(recv, mid, why) };
+        let cv = Value::class(c);
+        let meta = self.class_of(cv);
+        let builtin = |m: Option<Method>, s: &str| matches!(m, Some(Method::Builtin(_, _, ClassId::MODULE, n)) if n == intern(s));
+        let name = self.lookup(meta, intern("name"));
+        let inspect = self.lookup(meta, intern("inspect"));
+        // `name` raising NoMethodError for this class again would come back here: the plain name then.
+        if (builtin(name, "name") && (builtin(inspect, "inspect") || !self.class_name(c).is_empty())) || NAMING.get() {
+            return self.missing_error(recv, mid, why);
+        }
+        NAMING.set(true);
+        let r = self.push_root(recv);
+        let mut s = name.map(|m| self.call(m, cv, &[], NO_BLOCK, top));
+        if !matches!(s, Some(Ok(v)) if v != Value::NIL) {
+            s = inspect.map(|m| self.call(m, cv, &[], NO_BLOCK, top));
+        }
+        NAMING.set(false);
+        let recv = self.root(r);
+        self.pop_root();
+        let who = match s {
+            Some(Ok(v)) if self.string_bytes(v).is_some() => String::from_utf8_lossy(self.string_bytes(v).unwrap()).into_owned(),
+            _ => format!("#<{}:0x{:016x}>", if self.classes[c.0 as usize].is_module { "Module" } else { "Class" }, 0x1000 + 8 * c.0 as u64),
+        };
+        self.missing_error_whom(recv, mid, why, format!("{prefix}{who}"))
     }
 
     /// The method `mid` of `recv`, or the NoMethodError (no `method_missing`).
@@ -1690,8 +1740,10 @@ impl<'p> Vm<'p> {
     /// The error of the default `method_missing` (CRuby's raise_method_missing).
     #[cold]
     #[inline(never)]
-    pub(crate) fn missing_error<T>(&self, recv: Value, mid: Sym, why: Missing) -> Result<T> {
-        let (name, whom) = (mid.name(), self.whom(recv));
+    pub(crate) fn missing_error<T>(&self, recv: Value, mid: Sym, why: Missing) -> Result<T> { self.missing_error_whom(recv, mid, why, self.whom(recv)) }
+
+    fn missing_error_whom<T>(&self, recv: Value, mid: Sym, why: Missing, whom: String) -> Result<T> {
+        let name = mid.name();
         match why {
             Missing::Vcall => err_named(ClassId::NAME_ERROR, format!("undefined local variable or method '{name}' for {whom}"), mid, recv),
             Missing::NoEntry => err_named(ClassId::NO_METHOD_ERROR, format!("undefined method '{name}' for {whom}"), mid, recv),
@@ -1736,7 +1788,7 @@ impl<'p> Vm<'p> {
                 argv.extend_from_slice(args);
                 self.call_kw(m, recv, &argv, blk, kw, top)
             }
-            _ => self.missing_error(recv, mid, why),
+            _ => self.missing_error_named(recv, mid, why, top),
         }
     }
 
@@ -2114,6 +2166,7 @@ impl<'p> Vm<'p> {
         if self.added_syms.contains(&mid) {
             self.added_hook = true;
         }
+        self.to_ary_defined |= mid == self.to_ary_sym;
         self.methods.insert((c, mid), m);
         self.put_visibility(c, mid, vis);
         self.methods_changed(Some(mid));
