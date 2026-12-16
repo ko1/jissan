@@ -66,6 +66,20 @@ fn abandoned_fibers_are_collected() {
     assert!(live < 500, "{live} objects at the end: {err}");
 }
 
+/// The singleton classes of dead objects are released, so the class table stays bounded
+/// (docs/gc.md "Singleton classes"): under stress, and with the usual collections (made due by
+/// the classes themselves too).
+#[test]
+fn dead_singleton_classes_are_released() {
+    let prog = "m = Module.new; 20_000.times { |i| [i].extend(m); o = Object.new; def o.x = 1; o.define_singleton_method(:y) { i } }; p 1";
+    for env in [&[("GARUBY_GC_STRESS", "1"), ("GARUBY_GC_QUIET", "1"), ("GARUBY_GC_STATS", "1")][..], &[("GARUBY_GC_THRESHOLD_MIN", "65536"), ("GARUBY_GC_STATS", "1")]] {
+        let (out, err, ok) = garuby_env(&["-e", prog], env);
+        assert!(ok && out == "1\n", "{out}{err}");
+        let slots: usize = err.split(" classes and modules (").nth(1).and_then(|s| s.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("no gc stats: {err}"));
+        assert!(slots < 2000, "{slots} class slots for 60,000 singleton classes made: {err}");
+    }
+}
+
 fn run_programs(env: &[(&str, &str)]) {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rb");
     let mut n = 0;

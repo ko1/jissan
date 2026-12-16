@@ -1,0 +1,17 @@
+true
+[:ext, :who]
+[:hi]
+42
+[1, 2]
+true
+true
+:hello
+true
+"bye"
+:w
+Object
+:greet
+:inner
+[0, 10, 20]
+[100, 101, 102]
+[[:who], [:who], [:who]]

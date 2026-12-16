@@ -19,5 +19,3 @@ cstack_overflow_1206.rb
 # 2 objects per level in LOG, so each copies ~10k live objects at every allocation (2.8 s a line; CRuby GC.stress 77 s).
 # Also wrong without stress (todo, fix-29 (1)).
 cov_coerce300_1201.rb
-weak_side_tables.rb
-# slow only (gates-1, 2026-12-16): 100-120 s under stress, plain fast and equal to CRuby. Dead objects singleton classes (extend, define_singleton_method) stay in Vm::classes and collect_heap scans every class at every collection (live set stays at 289 objects; 1/4/8 loop turns take 0.44/4.15/14.97 s: quadratic). See todo GC.

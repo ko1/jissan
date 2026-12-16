@@ -279,6 +279,9 @@ impl Heap {
     /// Makes the next allocation collect (`GC.start`; the threshold is recomputed by that collection).
     pub fn request_collection(&mut self) { self.threshold = 0; }
 
+    /// `GARUBY_GC_STRESS` is set.
+    pub fn stressed(&self) -> bool { self.stress > 0 }
+
     /// Should the next allocation collect?
     #[inline]
     pub fn due(&self) -> bool { self.bytes_since_gc > self.threshold || (self.stress > 0 && self.allocs_since_gc >= self.stress) }
@@ -311,7 +314,7 @@ impl Heap {
         let new = std::mem::take(&mut self.spare);
         let old_epoch = self.epoch;
         self.epoch = self.epoch.wrapping_add(1);
-        Collector { new, old, old_epoch, new_epoch: self.epoch, scan: 0 }
+        Collector { new, old, old_epoch, new_epoch: self.epoch, scan: 0, class_marks: Vec::new() }
     }
 
     pub fn finish(&mut self, mut c: Collector) {
@@ -340,15 +343,25 @@ pub struct Collector {
     new_epoch: u16,
     /// The objects of `new` below this have been scanned.
     scan: usize,
+    /// While the collection sweeps singleton classes (vm.rs `sweep_classes`): by `ClassId`, set
+    /// for each class value forwarded.  Empty otherwise.
+    pub class_marks: Vec<bool>,
 }
 
 impl Collector {
     /// Cheney: what is copied is scanned in order, and what it refers to is copied after it.
     /// Returns when everything reachable from what was forwarded so far is copied.
     pub fn drain(&mut self) {
+        // Apart from `forward`'s test of `class_marks`: +17.6M instructions (+0.04 %) on
+        // Optcarrot, whose arrays of Integers are mostly values that are not references.
+        let marking = !self.class_marks.is_empty();
         while self.scan < self.new.len() {
             let mut obj = std::mem::replace(&mut self.new[self.scan], Object::new(ClassId::OBJECT, Body::Moved(0)));
-            obj.each_value_mut(&mut |v| self.forward(v));
+            if marking {
+                obj.each_value_mut(&mut |v| self.forward(v));
+            } else {
+                obj.each_value_mut(&mut |v| self.copy(v));
+            }
             self.new[self.scan] = obj;
             self.scan += 1;
         }
@@ -358,6 +371,19 @@ impl Collector {
     /// (fiber.rs) is traced only then.
     pub fn reached(&self, v: Value) -> bool { v.object_parts().is_some_and(|(i, _)| matches!(self.old[i as usize].body, Body::Moved(_))) }
 
+    /// The objects copied so far, in to-space order.
+    pub fn copied(&self) -> &[Object] { &self.new }
+
+    #[cold]
+    #[inline(never)]
+    fn mark_class(&mut self, v: Value) {
+        if let crate::value::Kind::Class(c) = v.kind() {
+            if let Some(m) = self.class_marks.get_mut(c.0 as usize) {
+                *m = true;
+            }
+        }
+    }
+
     /// Forwards the references in an object that is not in the heap yet (the one being
     /// allocated when the collection started: ASTrust's `pending`).
     pub fn forward_fields(&mut self, o: &mut Object) { o.each_value_mut(&mut |v| self.forward(v)); }
@@ -365,6 +391,15 @@ impl Collector {
     /// Rewrites a reference for the new semispace, copying its object if it is the first.  Not
     /// a reference: unchanged.  Every root is current: frames start with their registers nil.
     pub fn forward(&mut self, v: &mut Value) {
+        if !v.is_object() && !self.class_marks.is_empty() {
+            self.mark_class(*v);
+        }
+        self.copy(v);
+    }
+
+    /// `forward` without the marks of class values.
+    #[inline(always)]
+    fn copy(&mut self, v: &mut Value) {
         let Some((index, epoch)) = v.object_parts() else { return };
         let index = index as usize;
         if cfg!(any(debug_assertions, feature = "gc_check")) {

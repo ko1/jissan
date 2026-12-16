@@ -34,6 +34,9 @@ use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
 use std::collections::HashMap;
 use std::io::Write;
 
+#[path = "sclass_gc.rs"]
+mod sclass_gc;
+
 thread_local! {
     /// `missing_error_named` is calling a `name` / `inspect` (one that fails the same way would recurse).
     static NAMING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -389,6 +392,18 @@ pub struct Class {
     pub frozen: bool,
 }
 
+impl Class {
+    /// What a released singleton class leaves in its slot (docs/gc.md "Singleton classes"),
+    /// waiting on `Vm::free_classes` for the next one.
+    fn released() -> Self {
+        Class { name: String::new(), superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false }
+    }
+
+    /// Released: a singleton class with no superclass (a singleton class's is set when it is
+    /// made) attached to nothing.
+    pub fn is_free(&self) -> bool { self.is_singleton && self.superclass.is_none() && self.attached.is_none() }
+}
+
 /// A lexical scope: an index into `Vm::crefs`; 0 is the top level (Object).
 pub type Cref = u32;
 
@@ -544,6 +559,16 @@ pub struct Vm<'p> {
     /// The Procs of the `Method::Proc` methods (roots; never dropped, as the method entries
     /// that a Method object or an inline cache may hold refer to them by index).
     pub(crate) bmethods: Vec<Value>,
+    /// The class each entry of `bmethods` was defined in (`NO_CLASS`: a released entry, on
+    /// `bmethod_free`).  Those of a singleton class are traced only while it lives.
+    bmethod_owners: Vec<ClassId>,
+    bmethod_free: Vec<u32>,
+    /// The slots of released singleton classes (docs/gc.md "Singleton classes").
+    free_classes: Vec<ClassId>,
+    /// Singleton classes of objects made since the last collection that swept them, and how
+    /// many it left: the next sweep waits until as many more were made.
+    sclass_made: usize,
+    sclass_live: usize,
     /// The visibility of the methods of `methods` that are not public.
     pub(crate) visibility: crate::insn::FxMap<(ClassId, Sym), Visibility>,
     /// The default visibility of the frames (by their home serial) that changed it, and the
@@ -636,6 +661,11 @@ impl<'p> Vm<'p> {
             redefined: [0; NBOPS],
             methods: Default::default(),
             bmethods: Vec::new(),
+            bmethod_owners: Vec::new(),
+            bmethod_free: Vec::new(),
+            free_classes: Vec::new(),
+            sclass_made: 0,
+            sclass_live: 0,
             visibility: Default::default(),
             default_visibility: Vec::new(),
             serial: 1,
@@ -709,6 +739,9 @@ impl<'p> Vm<'p> {
 
     pub fn gc_stats(&self) -> crate::heap::GcStats { self.heap.stats() }
     pub fn heap_len(&self) -> usize { self.heap.len() }
+    /// The classes and modules, singleton classes included, and the slots of `classes` (released ones too).
+    pub fn class_count(&self) -> usize { self.classes.iter().filter(|k| !k.is_free()).count() }
+    pub fn class_slots(&self) -> usize { self.classes.len() }
 
     pub fn def(&mut self, class: ClassId, name: &str, arity: i32, f: Builtin) {
         let mid = intern(name);
@@ -887,7 +920,15 @@ impl<'p> Vm<'p> {
     /// copying loop kept one variable fewer in a register (GC stress +0.49 % on array.rb).
     #[inline(never)]
     fn collect_heap(&mut self, pending: &mut Object) {
+        // The singleton classes of objects are weak only in a collection that sweeps them
+        // (docs/gc.md "Singleton classes"); in the others they are roots as every class.
+        let sweep = self.sclass_made > 0 && self.sclass_made >= self.sclass_live.max(if self.heap.stressed() { 1 } else { sclass_gc::SWEEP_MIN });
+        let family = if sweep { self.sclass_families() } else { Vec::new() };
+        let weak = |k: usize| family.get(k).is_some_and(|&r| r != sclass_gc::NONE);
         let mut c = self.heap.start();
+        if sweep {
+            c.class_marks = vec![false; self.classes.len()];
+        }
         for v in &mut self.ec.regs[..self.ec.sp] {
             c.forward(v);
         }
@@ -896,24 +937,37 @@ impl<'p> Vm<'p> {
             c.forward(&mut b.self_v);
             c.forward(&mut b.env);
         }
-        for k in &mut self.classes {
-            for v in k.constants.values_mut() {
+        for (i, k) in self.classes.iter_mut().enumerate() {
+            if !weak(i) {
+                for v in k.constants.values_mut() {
+                    c.forward(v);
+                }
+            }
+        }
+        for v in self.globals.values_mut().chain(self.ec.roots.iter_mut()) {
+            c.forward(v);
+        }
+        for (v, &o) in self.bmethods.iter_mut().zip(&self.bmethod_owners) {
+            if !weak(o.0 as usize) {
                 c.forward(v);
             }
         }
-        for v in self.globals.values_mut().chain(self.ec.roots.iter_mut()).chain(self.bmethods.iter_mut()) {
-            c.forward(v);
-        }
         c.forward(&mut self.ec.errinfo);
         c.forward(&mut self.ec.last_match);
-        for class in &mut self.classes {
-            for (_, v) in class.ivars.iter_mut().chain(class.cvars.iter_mut()) {
-                c.forward(v);
+        for (i, class) in self.classes.iter_mut().enumerate() {
+            if !weak(i) {
+                for (_, v) in class.ivars.iter_mut().chain(class.cvars.iter_mut()) {
+                    c.forward(v);
+                }
             }
         }
         c.forward(&mut self.main);
         // Last: a fiber that does not run is traced once its Fiber object is reached.
-        let freed = self.fibers.trace(&mut c);
+        let freed = if sweep {
+            self.trace_weak(&mut c, pending, &family)
+        } else {
+            self.fibers.trace(&mut c)
+        };
         self.heap.finish(c);
         if freed {
             self.default_visibility.retain(|e| self.fibers.is_live(e.2));
@@ -964,9 +1018,11 @@ impl<'p> Vm<'p> {
                 if self.classes[k.0 as usize].is_singleton {
                     return Ok(k);
                 }
-                let s = ClassId(self.classes.len() as u32);
                 let name = format!("#<Class:{}>", self.any_to_s(v));
-                self.classes.push(Class { name, superclass: Some(k), meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false });
+                let s = self.class_slot(Class { name, superclass: Some(k), meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false });
+                self.sclass_made += 1;
+                // As an object's: so that making many is a reason to collect (and release them).
+                self.heap.charge(std::mem::size_of::<Class>() + self.classes[s.0 as usize].name.len());
                 self.heap.get_mut(v).class = s;
                 self.classes[s.0 as usize].frozen = self.is_frozen(v);
                 Ok(s)
@@ -1006,10 +1062,31 @@ impl<'p> Vm<'p> {
         c
     }
 
+    /// Puts a singleton class in a released slot, or a new one.
+    fn class_slot(&mut self, k: Class) -> ClassId {
+        match self.free_classes.pop() {
+            Some(c) => {
+                self.classes[c.0 as usize] = k;
+                c
+            }
+            None => {
+                self.classes.push(k);
+                ClassId(self.classes.len() as u32 - 1)
+            }
+        }
+    }
+
     fn add_meta(&mut self, c: ClassId) {
-        let m = ClassId(self.classes.len() as u32);
         let name = format!("#<Class:{}>", self.class_name(c));
-        self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: Some(c), ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false });
+        // Only a singleton class's may take a released slot (the ids of the others are in
+        // creation order: `Class#subclasses`).  Two literals: one moved through `class_slot`
+        // cost +6K instructions at startup (a copy of each `Class`).
+        let m = if self.classes[c.0 as usize].is_singleton {
+            self.class_slot(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: Some(c), ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false })
+        } else {
+            self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: Some(c), ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false });
+            ClassId(self.classes.len() as u32 - 1)
+        };
         self.classes[c.0 as usize].meta = Some(m);
     }
 
@@ -2869,8 +2946,19 @@ impl<'p> Vm<'p> {
 
     /// Adds a method that runs the Proc `p` (`Method::Proc`).
     pub(crate) fn bmethod(&mut self, p: Value, owner: ClassId, mid: Sym) -> Method {
-        self.bmethods.push(p);
-        Method::Proc(self.bmethods.len() as u32 - 1, owner, mid)
+        let i = match self.bmethod_free.pop() {
+            Some(i) => {
+                self.bmethods[i as usize] = p;
+                self.bmethod_owners[i as usize] = owner;
+                i
+            }
+            None => {
+                self.bmethods.push(p);
+                self.bmethod_owners.push(owner);
+                self.bmethods.len() as u32 - 1
+            }
+        };
+        Method::Proc(i, owner, mid)
     }
 
     /// `define_method` (a builtin) of `m` as `mid` in `c`: the default visibility of the caller
