@@ -1347,3 +1347,79 @@ module Comparable
     self
   end
 end
+
+class << Integer
+  def sqrt(n)
+    n = n.to_int unless n.is_a?(Integer)
+    raise Math::DomainError, 'Numerical argument is out of domain - "isqrt"' if n < 0
+    return n if n < 2
+    x = 1 << ((n.bit_length + 1) / 2)
+    while true
+      y = (x + n / x) >> 1
+      return x if y >= x
+      x = y
+    end
+  end
+
+  def try_convert(o)
+    return o if o.is_a?(Integer)
+    return nil unless o.respond_to?(:to_int)
+    r = o.to_int
+    return r if r.nil? || r.is_a?(Integer)
+    raise TypeError, "can't convert #{o.class} into Integer (#{o.class}#to_int gives #{r.class})"
+  end
+end
+
+class Integer
+  def gcdlcm(o) = [gcd(o), lcm(o)]
+end
+
+class MatchData
+  def named_captures(symbolize_names: false)
+    h = {}
+    names.each { |n| h[symbolize_names ? n.to_sym : n] = self[n] }
+    h
+  end
+end
+
+class String
+  def squeeze(*sets)
+    out = +""
+    prev = nil
+    each_char do |c|
+      next if c == prev && (sets.empty? || c.delete(*sets).empty?)
+      out << c
+      prev = c
+    end
+    out
+  end
+
+  def squeeze!(*sets)
+    r = squeeze(*sets)
+    return nil if r == self
+    replace(r)
+  end
+
+  def tr_s(from, to)
+    out = +""
+    last = nil
+    each_char do |c|
+      if c.delete(from).empty?
+        t = c.tr(from, to)
+        next if last == t
+        out << t
+        last = t
+      else
+        out << c
+        last = nil
+      end
+    end
+    out
+  end
+
+  def tr_s!(from, to)
+    r = tr_s(from, to)
+    return nil if r == self
+    replace(r)
+  end
+end
