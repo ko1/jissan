@@ -314,3 +314,12 @@ pub(crate) fn range_take(vm: &mut Vm, from: BigInt, last: Option<BigInt>, n: Opt
     }
     Ok(vm.pop_root())
 }
+
+/// The last `n` Integers of a `big_range`, from the largest (Range#max(n)).
+pub(crate) fn range_take_last(vm: &mut Vm, from: BigInt, last: BigInt, n: u64) -> Result {
+    let start = last.sub(&BigInt::from_u64(n)).add(&BigInt::from_i64(1));
+    let start = if start.cmp(&from).is_lt() { from } else { start };
+    let arr = range_take(vm, start, Some(last), None)?;
+    vm.with_array(arr, |o| o.reverse());
+    Ok(arr)
+}

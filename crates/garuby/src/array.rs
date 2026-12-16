@@ -1741,6 +1741,16 @@ fn range_minmax(vm: &mut Vm, a: &Args, is_max: bool) -> Result {
         v.truncate(n as usize);
         return Ok(strings_array(vm, v, b));
     }
+    if is_max && !has_blk && let Some((from, Some(last))) = crate::bignum::big_range(vm, b, e, excl) && vm.is_integer(e) {
+        if a.argc == 0 {
+            return Ok(if last.cmp(&from).is_lt() { Value::NIL } else { vm.new_integer(last) });
+        }
+        let n = int(vm, vm.arg(a, 0))?;
+        if n < 0 {
+            return err(ClassId::ARGUMENT_ERROR, "negative array size (or size too big)");
+        }
+        return crate::bignum::range_take_last(vm, from, last, n as u64);
+    }
     if !generic && is_max && a.argc > 0 {
         // max(n) is the first n of #reverse_each (no block)
         let n = int(vm, vm.arg(a, 0))?;
