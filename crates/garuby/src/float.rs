@@ -29,7 +29,12 @@ impl Vm<'_> {
     }
 
     /// An Integer or a Float as a double.
-    pub(crate) fn num_of(&self, v: Value) -> Option<f64> { if v.is_fixnum() { Some(v.as_fixnum() as f64) } else { self.float_of(v) } }
+    pub(crate) fn num_of(&self, v: Value) -> Option<f64> {
+        if v.is_fixnum() {
+            return Some(v.as_fixnum() as f64);
+        }
+        self.float_of(v).or_else(|| self.bignum_of(v).map(|b| b.to_f64()))
+    }
 
     /// `(b..e)` with a Float bound: the other is a number or nil, and no NaN (CRuby's `<=>` check).
     pub(crate) fn float_range_ok(&self, b: Value, e: Value) -> bool {
@@ -145,17 +150,25 @@ pub fn cmp_int_float(i: i64, f: f64) -> Option<Ordering> {
 
 /// The order of two numbers when one is a Float (`None` if not both are numbers, or NaN).
 fn num_cmp(vm: &Vm, x: Value, y: Value) -> Option<Ordering> {
-    match (x.is_fixnum(), y.is_fixnum()) {
-        (true, _) => cmp_int_float(x.as_fixnum(), vm.float_of(y)?),
-        (_, true) => cmp_int_float(y.as_fixnum(), vm.float_of(x)?).map(Ordering::reverse),
+    match (vm.is_integer(x), vm.is_integer(y)) {
+        (true, _) => cmp_any_int_float(vm, x, vm.float_of(y)?),
+        (_, true) => cmp_any_int_float(vm, y, vm.float_of(x)?).map(Ordering::reverse),
         _ => vm.float_of(x)?.partial_cmp(&vm.float_of(y)?),
+    }
+}
+
+/// The order of an Integer (a Fixnum or a Bignum) and a Float, exactly; `None` for NaN.
+pub fn cmp_any_int_float(vm: &Vm, x: Value, f: f64) -> Option<Ordering> {
+    match vm.bignum_of(x) {
+        Some(b) => crate::bignum::cmp_big_float(b, f),
+        None => cmp_int_float(x.as_fixnum(), f),
     }
 }
 
 /// `x == y` when one of them is a Float and the other a number; `None` otherwise.
 pub fn num_eq(vm: &Vm, x: Value, y: Value) -> Option<bool> {
     let (fx, fy) = (vm.float_of(x), vm.float_of(y));
-    if fx.is_none() && fy.is_none() || !(x.is_fixnum() || fx.is_some()) || !(y.is_fixnum() || fy.is_some()) {
+    if fx.is_none() && fy.is_none() || !(vm.is_integer(x) || fx.is_some()) || !(vm.is_integer(y) || fy.is_some()) {
         return None;
     }
     Some(num_cmp(vm, x, y) == Some(Ordering::Equal))
@@ -225,7 +238,7 @@ fn float_arith(vm: &mut Vm, a: &Args, op: &str) -> Result {
 
 fn float_cmp(vm: &mut Vm, a: &Args, op: &str, f: fn(Ordering) -> bool) -> Result {
     let (x, y) = (vm.recv(a), vm.arg(a, 0));
-    if !y.is_fixnum() && vm.float_of(y).is_none() {
+    if !vm.is_integer(y) && vm.float_of(y).is_none() {
         if let Some(r) = crate::builtins::coerce_op(vm, a, op) {
             return r;
         }
@@ -234,8 +247,8 @@ fn float_cmp(vm: &mut Vm, a: &Args, op: &str, f: fn(Ordering) -> bool) -> Result
     Ok(Value::bool(num_cmp(vm, x, y).is_some_and(f)))
 }
 
-/// A Float as an Integer (after rounding it), as Integer's: a Fixnum or NotImplementedError.
-pub fn to_integer(d: f64) -> Result {
+/// A Float as an Integer (after rounding it): a Fixnum or a Bignum.
+pub fn to_integer(vm: &mut Vm, d: f64) -> Result {
     if d.is_nan() {
         return err(ClassId::FLOAT_DOMAIN_ERROR, "NaN");
     }
@@ -245,7 +258,7 @@ pub fn to_integer(d: f64) -> Result {
     if (Value::FIXNUM_MIN as f64..(Value::FIXNUM_MAX as f64 + 1.0)).contains(&d) {
         return Ok(Value::fixnum(d as i64).unwrap());
     }
-    err(ClassId::NOT_IMPLEMENTED_ERROR, "the result is not a Fixnum (Bignum is not implemented)")
+    Ok(vm.new_integer(crate::bigint::BigInt::from_f64(d)))
 }
 
 pub fn define(vm: &mut Vm) {
@@ -275,7 +288,7 @@ pub fn define(vm: &mut Vm) {
     });
     vm.def(float, "<=>", 1, |vm, a| {
         let y = vm.arg(&a, 0);
-        if !y.is_fixnum() && vm.float_of(y).is_none() {
+        if !vm.is_integer(y) && vm.float_of(y).is_none() {
             // flo_cmp: an infinite self against an object answering infinite? compares by the signs.
             let x = recv_f(vm, &a);
             if x.is_infinite() && vm.find_method(y, crate::insn::intern("infinite?")).is_ok() {
@@ -296,8 +309,8 @@ pub fn define(vm: &mut Vm) {
         let (x, y) = (recv_f(vm, &a), vm.float_of(vm.arg(&a, 0)));
         Ok(Value::bool(y == Some(x)))
     });
-    vm.def(float, "floor", 0, |vm, a| to_integer(recv_f(vm, &a).floor()));
-    vm.def(float, "ceil", 0, |vm, a| to_integer(recv_f(vm, &a).ceil()));
+    vm.def(float, "floor", 0, |vm, a| { let d = recv_f(vm, &a).floor(); to_integer(vm, d) });
+    vm.def(float, "ceil", 0, |vm, a| { let d = recv_f(vm, &a).ceil(); to_integer(vm, d) });
     // C's round(): half away from zero, as CRuby's round_half_up for no digits.
     vm.def(float, "round", -1, |vm, a| {
         let x = recv_f(vm, &a);
@@ -328,15 +341,18 @@ pub fn define(vm: &mut Vm) {
             return Ok(vm.new_float(f / s));
         }
         if nd == 0 {
-            return to_integer(x.round());
+            return to_integer(vm, x.round());
         }
         if !x.is_finite() {
-            return to_integer(x);
+            return to_integer(vm, x);
         }
         let s = 10f64.powi((-nd).min(400) as i32);
-        to_integer((x / s).round() * s)
+        to_integer(vm, (x / s).round() * s)
     });
-    let trunc: Builtin = |vm, a| to_integer(recv_f(vm, &a).trunc());
+    let trunc: Builtin = |vm, a| {
+        let d = recv_f(vm, &a).trunc();
+        to_integer(vm, d)
+    };
     vm.def(float, "to_i", 0, trunc);
     vm.def(float, "to_int", 0, trunc);
     vm.def(float, "truncate", 0, trunc);
@@ -400,11 +416,17 @@ pub fn define(vm: &mut Vm) {
 
     let int = ClassId::INTEGER;
     vm.def(int, "to_f", 0, |vm, a| {
-        let x = vm.recv(&a).as_fixnum() as f64;
+        let x = vm.num_of(vm.recv(&a)).unwrap();
         Ok(vm.new_float(x))
     });
     vm.def(int, "fdiv", 1, |vm, a| {
-        let (x, y) = (vm.recv(&a).as_fixnum() as f64, vm.arg(&a, 0));
+        let (x, y) = (vm.num_of(vm.recv(&a)).unwrap(), vm.arg(&a, 0));
+        // Two Integers past a double are scaled first ((10**400).fdiv(10**399) is 10.0).
+        if (vm.bignum_of(vm.recv(&a)).is_some() || vm.bignum_of(y).is_some())
+            && let (Some(p), Some(q)) = (vm.big_of(vm.recv(&a)), vm.big_of(y))
+        {
+            return Ok(vm.new_float(crate::bignum::fdiv(&p, &q)));
+        }
         match vm.num_of(y) {
             Some(y) => arith(vm, "/", x, y, a.top()),
             None => crate::builtins::coerce_op(vm, &a, "fdiv").unwrap_or_else(|| err(ClassId::TYPE_ERROR, format!("{} can't be coerced into Float", operand_name(vm, y)))),
@@ -412,6 +434,9 @@ pub fn define(vm: &mut Vm) {
     });
     vm.def(int, "==", 1, |vm, a| {
         let (x, y) = (vm.recv(&a), vm.arg(&a, 0));
+        if let (Some(p), Some(q)) = (vm.big_of(x), vm.big_of(y)) {
+            return Ok(Value::bool(p == q));
+        }
         match num_eq(vm, x, y) {
             Some(b) => Ok(Value::bool(b)),
             None => crate::builtins::coerce_eq(vm, &a),
@@ -821,21 +846,27 @@ fn sprintf(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result<Vec<u8>> 
             }
             b'd' | b'i' | b'u' => {
                 let n = int_operand(vm, get_arg!(), top)?;
-                let mut digits = n.unsigned_abs().to_string();
+                let mut digits = n.abs().to_str_radix(10);
                 if let Some(p) = spec.prec {
                     digits = zero_pad(&digits, p);
                 }
-                out.extend_from_slice(spec.pad_num(n < 0, &digits, spec.prec.is_none()).as_bytes());
+                out.extend_from_slice(spec.pad_num(n.neg, &digits, spec.prec.is_none()).as_bytes());
             }
             b'x' | b'X' | b'o' | b'b' | b'B' => {
-                let n = int_operand(vm, get_arg!(), top)?;
+                let big = int_operand(vm, get_arg!(), top)?;
                 let bits = match conv {
                     b'o' => 3,
                     b'b' | b'B' => 1,
                     _ => 4,
                 };
-                let dotted = n < 0 && !spec.plus && !spec.space;
-                let mut digits = if dotted { twos_complement(n, bits) } else { radix_pow2(n.unsigned_abs(), bits) };
+                let dotted = big.neg && !spec.plus && !spec.space;
+                let mut digits = match big.to_i64() {
+                    Some(n) if dotted => twos_complement(n, bits),
+                    Some(n) => radix_pow2(n.unsigned_abs(), bits),
+                    None if dotted => twos_complement_big(&big, bits),
+                    None => big.abs().to_str_radix(1 << bits),
+                };
+                let n = big.to_i64().unwrap_or(if big.neg { -1 } else { 1 });
                 if dotted {
                     // `..f01`, filled with the top digit to the precision (or the width with `0`), dots included
                     let target = spec.prec.unwrap_or(if spec.zero && !spec.minus { spec.width } else { 0 });
@@ -950,19 +981,18 @@ fn sprintf(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result<Vec<u8>> 
 }
 
 /// An argument of `%d` and the like: an Integer, or a Float truncated, or what `Integer()` makes of it.
-fn int_operand(vm: &mut Vm, v: Value, top: usize) -> Result<i64> {
-    if v.is_fixnum() {
-        return Ok(v.as_fixnum());
+fn int_operand(vm: &mut Vm, v: Value, top: usize) -> Result<crate::bigint::BigInt> {
+    if let Some(b) = vm.big_of(v) {
+        return Ok(b);
     }
     if let Some(d) = vm.float_of(v) {
-        return Ok(to_integer(d.trunc())?.as_fixnum());
+        if !d.is_finite() {
+            to_integer(vm, d)?;
+        }
+        return Ok(crate::bigint::BigInt::from_f64(d));
     }
     let r = vm.send(Value::NIL, intern("Integer"), &[v], top)?;
-    if r.is_fixnum() {
-        Ok(r.as_fixnum())
-    } else {
-        err(ClassId::RANGE_ERROR, "bignum too big to convert into 'long'")
-    }
+    Ok(vm.big_of(r).unwrap_or_default())
 }
 
 fn radix_pow2(mut n: u64, bits: u32) -> String {
@@ -978,6 +1008,30 @@ fn radix_pow2(mut n: u64, bits: u32) -> String {
 }
 
 /// A negative number in base 2^bits as CRuby shows it without a sign: `..f01` for -255.
+/// `twos_complement` of a negative Bignum: the low digits until only sign bits are left.
+fn twos_complement_big(n: &crate::bigint::BigInt, bits: u32) -> String {
+    use crate::bigint::BigInt;
+    // Whole digits at a time.
+    let per = (30 / bits) * bits;
+    let (mask, minus_one) = (BigInt::from_i64((1 << per) - 1), BigInt::from_i64(-1));
+    let mut digits = Vec::new();
+    let mut n = n.clone();
+    while n != minus_one {
+        let mut d = n.bitop(&mask, |p, q| p & q).to_i64().unwrap();
+        n = n.shr(per as u64);
+        for _ in 0..per / bits {
+            digits.push(std::char::from_digit((d & ((1 << bits) - 1)) as u32, 1 << bits).unwrap());
+            d >>= bits;
+        }
+    }
+    let max = std::char::from_digit((1 << bits) - 1, 1 << bits).unwrap();
+    while digits.last() == Some(&max) {
+        digits.pop();
+    }
+    digits.push(max);
+    format!("..{}", digits.iter().rev().collect::<String>())
+}
+
 fn twos_complement(mut n: i64, bits: u32) -> String {
     let max = std::char::from_digit((1 << bits) - 1, 1 << bits).unwrap();
     let mut digits = Vec::new();

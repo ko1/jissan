@@ -14,8 +14,7 @@ class Time
   def self.__exact(v)
     case v
     when Integer, Rational then v
-    # Rounded to the nanosecond (Float#to_r needs a Bignum); CRuby keeps the exact binary fraction.
-    when Float then v == v.floor ? v.to_i : Rational((v * 1_000_000_000).round, 1_000_000_000)
+    when Float then v == v.floor ? v.to_i : v.to_r
     else
       raise TypeError, "can't convert #{v.nil? ? "nil" : v.class} into an exact number" unless !v.nil? && !v.is_a?(String) && v.respond_to?(:to_int)
       v.to_int

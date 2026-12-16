@@ -500,12 +500,18 @@ class Integer
   def integer? = true
   def finite? = true
   def infinite? = nil
-  def size = 8
+  # A Fixnum is 8 bytes; a Bignum the bytes of its magnitude (CRuby's rb_absint_numwords).
+  def size = (self >> 62) == 0 || (self >> 62) == -1 ? 8 : (abs.bit_length + 7) / 8
   def numerator = self
   def denominator = 1
 
   def digits(base = 10)
     raise Math::DomainError, "out of domain" if self < 0
+    # (rb_to_int: 2r and 1.5 become 2 and 1; a Rational base never reached 0)
+    unless base.is_a?(Integer)
+      raise TypeError, "no implicit conversion of #{base.nil? ? 'nil' : base.class} into Integer" unless base.respond_to?(:to_int)
+      base = base.to_int
+    end
     raise ArgumentError, "negative radix" if base < 0
     raise ArgumentError, "invalid radix #{base}" if base < 2
     return [0] if self == 0
@@ -521,6 +527,10 @@ class Integer
   def bit_length
     n = self < 0 ? ~self : self
     c = 0
+    while n >= 0x100000000
+      n >>= 32
+      c += 32
+    end
     while n > 0
       n >>= 1
       c += 1

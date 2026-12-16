@@ -1656,19 +1656,13 @@ impl<'a> Compiler<'a> {
             Kind::TrueNode => Ok(cx.lit(V::TRUE)),
             Kind::FalseNode => Ok(cx.lit(V::FALSE)),
             Kind::SelfNode => Ok(cx.self_v),
-            Kind::IntegerNode { value } => match pint_fixnum(value) {
-                Some(v) => Ok(cx.lit(v)),
-                None => self.unsupported(n, "an Integer literal that is not a Fixnum"),
-            },
+            Kind::IntegerNode { value } => Ok(self.int_lit(cx, value)),
             // `3r`, `1.5r`: a call of a private Kernel method (rational.rb), as `__float_bits`.
-            Kind::RationalNode { numerator, denominator } => match (pint_fixnum(numerator), pint_fixnum(denominator)) {
-                (Some(num), Some(den)) => {
-                    let (num, den) = (cx.lit(num), cx.lit(den));
-                    let s = cx.self_v;
-                    Ok(self.send_fc(cx, s, intern("__rational"), &[num, den], true))
-                }
-                _ => self.unsupported(n, "a Rational literal that is not of Fixnums"),
-            },
+            Kind::RationalNode { numerator, denominator } => {
+                let (num, den) = (self.int_lit(cx, numerator), self.int_lit(cx, denominator));
+                let s = cx.self_v;
+                Ok(self.send_fc(cx, s, intern("__rational"), &[num, den], true))
+            }
             // `2i`, `1.5i`, `3ri`: `__imaginary(n)` (complex.rb), as `__rational`.
             Kind::ImaginaryNode { numeric } => {
                 let v = self.expr(cx, numeric)?;
@@ -2633,6 +2627,17 @@ impl<'a> Compiler<'a> {
 
     /// A send without a block; `fcall`: as `Insn::Send`'s.
     fn send_fc(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], fcall: bool) -> Value { self.send_full(cx, recv, mid, args, false, false, BlockArg::None, false, false, fcall) }
+
+    /// An Integer literal: a `lit` if it is a Fixnum, else `__bignum(neg, words...)` (docs/bignum.md).
+    fn int_lit(&mut self, cx: &mut Cx, value: &crate::prism::PInt) -> Value {
+        if let Some(v) = pint_fixnum(value) {
+            return cx.lit(v);
+        }
+        let mut args = vec![cx.lit(V::bool(value.neg))];
+        args.extend(value.words.iter().map(|&w| cx.lit(V::fixnum(w as i64).unwrap())));
+        let s = cx.self_v;
+        self.send_fc(cx, s, intern("__bignum"), &args, true)
+    }
 
     /// `send`; `splat`: `args` is one Array whose elements are the arguments; `kw`: the last
     /// argument is the Hash of keyword arguments; `fcall`: as `Insn::Send`'s.

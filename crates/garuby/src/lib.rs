@@ -2,6 +2,8 @@
 #![deny(unsafe_code)]
 
 pub mod array;
+pub mod bigint;
+pub mod bignum;
 pub mod fdlibm;
 pub mod binding;
 pub mod builtins;

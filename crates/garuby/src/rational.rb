@@ -1,5 +1,5 @@
 # Rational, loaded at the first Rational made (Kernel#Rational, a `3r` literal, #to_r, #rationalize; the stubs are
-# builtins.rs `rational_stubs`). No Bignum: a numerator or denominator past a Fixnum raises Integer's NotImplementedError.
+# builtins.rs `rational_stubs`). A numerator or denominator past a Fixnum is a Bignum (docs/bignum.md).
 class Rational < Numeric
   class << self
     undef_method :new
@@ -59,7 +59,7 @@ class Rational < Numeric
       n = __num(s, i)
       if n
         i = n[2]
-        if s[i] == "/" && (d = __num(s, i + 1, false))
+        if s[i] == "/" && (d = __num(s, i + 1))
           i = d[2]
           r = __reduce(n[0] * d[1], n[1] * d[0])
         else
@@ -75,7 +75,7 @@ class Rational < Numeric
     end
 
     # [numerator, denominator, the index after] or nil.
-    def __num(s, i, exp = true)
+    def __num(s, i)
       ip = __digits(s, i)
       i = ip[1] if ip
       n = ip ? ip[0] : 0
@@ -89,12 +89,13 @@ class Rational < Numeric
       elsif s[i] == "."
         i += 1
       end
-      if exp && (s[i] == "e" || s[i] == "E")
+      if s[i] == "e" || s[i] == "E"
         j = i + 1
         eneg = s[j] == "-"
         j += 1 if s[j] == "-" || s[j] == "+"
         if (e = __digits(s, j))
-          e[0].times { eneg ? d *= 10 : n *= 10 }
+          p10 = 10**e[0]   # (ArgumentError "exponent is too large" past CRuby's limit, as CRuby)
+          eneg ? d *= p10 : n *= p10
           i = e[1]
         end
       end

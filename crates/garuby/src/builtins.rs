@@ -35,6 +35,7 @@ pub fn define(vm: &mut Vm) {
     string(vm);
     exception(vm);
     integer_bits(vm);
+    crate::bignum::define(vm);
     string_more(vm);
     module_const_get(vm);
     module_const_defined(vm);
@@ -155,6 +156,9 @@ fn kernel(vm: &mut Vm) {
             return implicit(vm, &a, 0, "to_hash", "Hash");
         }
         let n = implicit(vm, &a, 0, "to_int", "Integer")?;
+        if !n.is_fixnum() {
+            return err(ClassId::RANGE_ERROR, "bignum too big to convert into 'long'");
+        }
         let (min, msg) = [(0, "attempt to take negative size"), (0, "attempt to drop negative size"), (1, "invalid slice size"), (1, "invalid size")][kind & 3];
         if n.as_fixnum() < min {
             return err(ClassId::ARGUMENT_ERROR, msg);
@@ -461,7 +465,7 @@ fn kernel(vm: &mut Vm) {
             Body::Plain => Body::Plain,
             Body::String(s) => Body::String(s.clone()),
             Body::Range(b, e, x) => Body::Range(*b, *e, *x),
-            Body::Float(_) => return Ok(r),
+            Body::Float(_) | Body::Bignum(_) => return Ok(r),
             Body::Exception(d) => Body::Exception(ExceptionData { msg: d.msg.clone(), backtrace: d.backtrace.clone(), jump: None }),
             Body::Proc(d) => Body::Proc(*d),
             // The same environment: a new local of one (`local_variable_set`, eval) is a new layer of its own.
@@ -1111,29 +1115,31 @@ fn integer(vm: &mut Vm) {
     vm.def(int, "*", 1, |vm, a| int_arith(vm, &a, "*", i64::checked_mul));
     vm.def(int, "/", 1, |vm, a| int_arith(vm, &a, "/", |x, y| Some(floor_div(x, y))));
     vm.def(int, "%", 1, |vm, a| int_arith(vm, &a, "%", |x, y| Some(x - floor_div(x, y) * y)));
-    vm.def(int, "-@", 0, |vm, a| int_result(vm.recv(&a).as_fixnum().checked_neg()));
+    vm.def(int, "-@", 0, |vm, a| int_unary(vm, &a, "-@", |n| -n));
     vm.def(int, "<", 1, |vm, a| int_cmp(vm, &a, "<", Ordering::is_lt));
     vm.def(int, "<=", 1, |vm, a| int_cmp(vm, &a, "<=", Ordering::is_le));
     vm.def(int, ">", 1, |vm, a| int_cmp(vm, &a, ">", Ordering::is_gt));
     vm.def(int, ">=", 1, |vm, a| int_cmp(vm, &a, ">=", Ordering::is_ge));
     vm.def(int, "<=>", 1, |vm, a| {
         let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
-        Ok(if o.is_fixnum() {
+        Ok(if s.both_fixnum(o) {
             Value::fixnum(s.fix_cmp(o) as i64).unwrap()
+        } else if vm.is_integer(o) {
+            return crate::bignum::binop(vm, &a, "<=>");
         } else if let Some(f) = vm.float_of(o) {
-            crate::float::cmp_int_float(s.as_fixnum(), f).map_or(Value::NIL, |c| Value::fixnum(c as i64).unwrap())
+            crate::float::cmp_any_int_float(vm, s, f).map_or(Value::NIL, |c| Value::fixnum(c as i64).unwrap())
         } else {
             return coerce_op(vm, &a, "<=>").unwrap_or(Ok(Value::NIL));
         })
     });
-    vm.def(int, "succ", 0, |vm, a| int_result(vm.recv(&a).as_fixnum().checked_add(1)));
-    vm.def(int, "pred", 0, |vm, a| int_result(vm.recv(&a).as_fixnum().checked_sub(1)));
-    vm.def(int, "abs", 0, |vm, a| int_result(vm.recv(&a).as_fixnum().checked_abs()));
-    vm.def(int, "even?", 0, |vm, a| Ok(Value::bool(vm.recv(&a).as_fixnum() % 2 == 0)));
-    vm.def(int, "odd?", 0, |vm, a| Ok(Value::bool(vm.recv(&a).as_fixnum() % 2 != 0)));
-    vm.def(int, "zero?", 0, |vm, a| Ok(Value::bool(vm.recv(&a).as_fixnum() == 0)));
-    vm.def(int, "positive?", 0, |vm, a| Ok(Value::bool(vm.recv(&a).as_fixnum() > 0)));
-    vm.def(int, "negative?", 0, |vm, a| Ok(Value::bool(vm.recv(&a).as_fixnum() < 0)));
+    vm.def(int, "succ", 0, |vm, a| int_unary(vm, &a, "succ", |n| n + 1));
+    vm.def(int, "pred", 0, |vm, a| int_unary(vm, &a, "pred", |n| n - 1));
+    vm.def(int, "abs", 0, |vm, a| int_unary(vm, &a, "abs", i128::abs));
+    vm.def(int, "even?", 0, |vm, a| int_pred(vm, &a, "even?", |n| n % 2 == 0));
+    vm.def(int, "odd?", 0, |vm, a| int_pred(vm, &a, "odd?", |n| n % 2 != 0));
+    vm.def(int, "zero?", 0, |vm, a| int_pred(vm, &a, "zero?", |n| n == 0));
+    vm.def(int, "positive?", 0, |vm, a| int_pred(vm, &a, "positive?", |n| n > 0));
+    vm.def(int, "negative?", 0, |vm, a| int_pred(vm, &a, "negative?", |n| n < 0));
     vm.def(int, "to_i", 0, |vm, a| Ok(vm.recv(&a)));
     vm.def(int, "to_int", 0, |vm, a| Ok(vm.recv(&a)));
     vm.def(ClassId::NUMERIC, "integer?", 0, |_, _| Ok(Value::FALSE));
@@ -1141,28 +1147,32 @@ fn integer(vm: &mut Vm) {
     vm.def(int, "**", 1, |vm, a| {
         let (s, e) = (vm.recv(&a), vm.arg(&a, 0));
         if let Some(f) = vm.float_of(e) {
-            return crate::float::arith(vm, "**", s.as_fixnum() as f64, f, a.top());
+            return crate::float::arith(vm, "**", vm.num_of(s).unwrap(), f, a.top());
         }
-        if e.is_fixnum() && e.as_fixnum() < 0 {
+        if (e.is_fixnum() && e.as_fixnum() < 0) || vm.bignum_of(e).is_some_and(|b| b.neg) {
             // A Rational, as CRuby's.
             let r = vm.send(s, intern("to_r"), &[], a.top())?;
-            return vm.send(r, intern("**"), &[e], a.top());
+            return vm.send(r, intern("**"), &[vm.arg(&a, 0)], a.top());
         }
-        if !e.is_fixnum() {
+        if !vm.is_integer(e) {
             if let Some(r) = coerce_op(vm, &a, "**") {
                 return r;
             }
             return err(ClassId::TYPE_ERROR, format!("{} can't be coerced into Integer", operand_name(vm, e)));
         }
-        int_result(u32::try_from(e.as_fixnum()).ok().and_then(|e| s.as_fixnum().checked_pow(e)))
+        if let Some(v) = (s.both_fixnum(e)).then(|| u32::try_from(e.as_fixnum()).ok().and_then(|e| s.as_fixnum().checked_pow(e))).flatten().and_then(Value::fixnum) {
+            return Ok(v);
+        }
+        crate::bignum::binop(vm, &a, "**")
     });
     let to_s: Builtin = |vm, a| {
-        let n = vm.recv(&a).as_fixnum();
+        let n = vm.recv(&a);
         let base = if a.argc > 0 { vm.arg(&a, 0) } else { Value::fixnum(10).unwrap() };
         if !base.is_fixnum() || !(2..=36).contains(&base.as_fixnum()) {
             return err(ClassId::ARGUMENT_ERROR, format!("invalid radix {}", base.as_fixnum()));
         }
-        Ok(vm.new_string(radix(n, base.as_fixnum() as u32).into_bytes()))
+        let text = if n.is_fixnum() { radix(n.as_fixnum(), base.as_fixnum() as u32) } else { crate::bignum::to_s(vm, n, base.as_fixnum() as u32) };
+        Ok(vm.new_string(text.into_bytes()))
     };
     // Strings carry no encoding yet: with an encoding argument only the bytes are made (UTF-8, US-ASCII, ASCII-8BIT).
     vm.def(int, "chr", -1, |vm, a| {
@@ -1216,12 +1226,15 @@ fn integer(vm: &mut Vm) {
     vm.def(int, "to_s", -1, to_s);
     vm.def(int, "inspect", 0, to_s);
     vm.def(int, "times", 0, |vm, a| {
+        let r = vm.recv(&a);
+        // A Bignum receiver: the count never gets there (but a `break`).
+        let n = if r.is_fixnum() { r.as_fixnum() } else if vm.bignum_of(r).unwrap().neg { 0 } else { i64::MAX };
         if a.blk == NO_BLOCK {
-            let n = Value::fixnum(vm.recv(&a).as_fixnum().max(0)).unwrap();
+            let n = if r.is_fixnum() || n == 0 { Value::fixnum(n.max(0)).unwrap() } else { r };
             return enumerator(vm, &a, "times", n);
         }
         let mut i = 0;
-        while i < vm.recv(&a).as_fixnum() {
+        while i < n {
             vm.yield_block(&a, &[Value::fixnum(i).unwrap()])?;
             i += 1;
         }
@@ -1288,9 +1301,9 @@ fn string(vm: &mut Vm) {
         if digits.is_empty() || digits.starts_with(['_', '-', '+']) || digits.ends_with('_') || digits.contains("__") {
             return bad();
         }
-        match i64::from_str_radix(&digits.replace('_', ""), radix) {
-            Ok(n) => int_result(Some(if neg { -n } else { n })),
-            Err(_) => bad(),
+        match crate::bigint::BigInt::parse(&digits.replace('_', ""), radix) {
+            Some(n) => Ok(vm.new_integer(if neg { n.neg() } else { n })),
+            None => bad(),
         }
     });
     // Kernel#String: `to_str`, then `to_s` (CRuby's rb_String).
@@ -1355,10 +1368,9 @@ fn string(vm: &mut Vm) {
             _ => t,
         };
         let end = t.char_indices().take_while(|&(_, c)| c.to_digit(36).is_some_and(|d| (d as i64) < base)).map(|(i, c)| i + c.len_utf8()).last().unwrap_or(0);
-        match i64::from_str_radix(&t[..end], base as u32) {
-            Ok(n) => int_result(Some(if neg { -n } else { n })),
-            Err(_) if end == 0 => int_result(Some(0)),
-            Err(_) => int_result(None),
+        match crate::bigint::BigInt::parse(&t[..end], base as u32) {
+            Some(n) => Ok(vm.new_integer(if neg { n.neg() } else { n })),
+            None => Ok(Value::fixnum(0).unwrap()),
         }
     });
     let size: Builtin = |vm, a| Ok(Value::fixnum(String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap()).chars().count() as i64).unwrap());
@@ -2036,20 +2048,39 @@ fn integer_bits(vm: &mut Vm) {
     vm.def(int, "&", 1, |vm, a| int_bitop(vm, &a, "&", |x, y| x & y));
     vm.def(int, "|", 1, |vm, a| int_bitop(vm, &a, "|", |x, y| x | y));
     vm.def(int, "^", 1, |vm, a| int_bitop(vm, &a, "^", |x, y| x ^ y));
-    vm.def(int, "~", 0, |vm, a| Ok(Value::fixnum(!vm.recv(&a).as_fixnum()).unwrap()));
+    vm.def(int, "~", 0, |vm, a| {
+        let r = vm.recv(&a);
+        if !r.is_fixnum() {
+            return crate::bignum::unary(vm, &a, "~");
+        }
+        Ok(Value::fixnum(!r.as_fixnum()).unwrap())
+    });
     vm.def(int, "<<", 1, |vm, a| {
         let s = shift_width(vm, &a)?;
-        int_shift(vm.recv(&a).as_fixnum(), s)
+        match s {
+            Some(s) if vm.recv(&a).is_fixnum() => int_shift(vm, &a, vm.recv(&a).as_fixnum(), s),
+            _ => crate::bignum::binop(vm, &a, "<<"),
+        }
     });
     vm.def(int, ">>", 1, |vm, a| {
         let s = shift_width(vm, &a)?;
-        int_shift(vm.recv(&a).as_fixnum(), -s)
+        match s {
+            Some(s) if vm.recv(&a).is_fixnum() => int_shift(vm, &a, vm.recv(&a).as_fixnum(), -s),
+            _ => crate::bignum::binop(vm, &a, ">>"),
+        }
     });
     vm.def(int, "[]", -1, |vm, a| {
         if a.argc != 1 {
             return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Integer#[] with {} arguments", a.argc));
         }
         let i = vm.arg(&a, 0);
+        if let (Some(n), Some(i)) = (vm.big_of(vm.recv(&a)), vm.big_of(i))
+            && !(vm.recv(&a).both_fixnum(vm.arg(&a, 0)))
+        {
+            // Past the bits: the sign; a negative index: 0.
+            let bit = if i.neg { false } else { i.to_i64().map_or(n.neg, |i| n.bit(i as u64)) };
+            return Ok(Value::fixnum(bit as i64).unwrap());
+        }
         if !i.is_fixnum() {
             if vm.heap_body(i).is_some_and(|b| matches!(b, Body::Range(..))) {
                 return err(ClassId::NOT_IMPLEMENTED_ERROR, "Integer#[] with a Range");
@@ -2063,7 +2094,7 @@ fn integer_bits(vm: &mut Vm) {
     });
     vm.def(int, "step", -1, |vm, a| {
         // Everything but a Fixnum loop goes to Numeric#step (enumx.rb): keywords, no block (an ArithmeticSequence), Float and other numbers.
-        if a.kw || a.blk == NO_BLOCK || a.argc > 2 || (0..a.argc).any(|i| !vm.arg(&a, i).is_fixnum()) {
+        if a.kw || a.blk == NO_BLOCK || a.argc > 2 || !vm.recv(&a).is_fixnum() || (0..a.argc).any(|i| !vm.arg(&a, i).is_fixnum()) {
             return nstep(vm, &a);
         }
         let limit = if a.argc > 0 { vm.arg(&a, 0) } else { Value::NIL };
@@ -2079,7 +2110,8 @@ fn integer_bits(vm: &mut Vm) {
             i = match i.checked_add(step).filter(|&n| Value::fixnum(n).is_some()) {
                 Some(n) => n,
                 None if limit.is_some() => break,
-                None => return int_result(None),
+                // Past the Fixnums with no limit: Numeric#step goes on in Bignums.
+                None => return nstep_from(vm, &a, i as i128 + step as i128),
             };
         }
         Ok(vm.recv(&a))
@@ -2089,6 +2121,9 @@ fn integer_bits(vm: &mut Vm) {
 /// `&` `|` `^` of two Fixnums (the result is one too).
 fn int_bitop(vm: &mut Vm, a: &Args, op: &str, f: fn(i64, i64) -> i64) -> Result {
     let (x, y) = (vm.recv(a), vm.arg(a, 0));
+    if !x.both_fixnum(y) && vm.is_integer(y) {
+        return crate::bignum::binop(vm, a, op);
+    }
     if !y.is_fixnum() {
         // rb_num_coerce_bit: y.coerce(x) must give two Integers.
         if vm.float_of(y).is_none() && vm.find_method(y, intern("coerce")).is_ok() {
@@ -2115,23 +2150,30 @@ fn int_bitop(vm: &mut Vm, a: &Args, op: &str, f: fn(i64, i64) -> i64) -> Result 
     Ok(Value::fixnum(f(x.as_fixnum(), y.as_fixnum())).unwrap())
 }
 
-fn shift_width(vm: &Vm, a: &Args) -> Result<i64> {
+/// The width of a shift: `None` for a Bignum.
+fn shift_width(vm: &Vm, a: &Args) -> Result<Option<i64>> {
     let s = vm.arg(a, 0);
+    if vm.bignum_of(s).is_some() {
+        return Ok(None);
+    }
     if !s.is_fixnum() {
         return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, s)));
     }
-    Ok(s.as_fixnum())
+    Ok(Some(s.as_fixnum()))
 }
 
 /// `n << s` (a right shift if `s` is negative), rounding toward negative infinity.
-fn int_shift(n: i64, s: i64) -> Result {
+fn int_shift(vm: &mut Vm, a: &Args, n: i64, s: i64) -> Result {
     if s <= 0 {
         return Ok(Value::fixnum(n >> s.unsigned_abs().min(63)).unwrap());
     }
     if n == 0 {
         return Ok(Value::fixnum(0).unwrap());
     }
-    int_result((s < 64).then(|| (n as i128) << s).and_then(|r| i64::try_from(r).ok()))
+    match (s < 64).then(|| (n as i128) << s).filter(|r| r >> s == n as i128).and_then(|r| i64::try_from(r).ok()).and_then(Value::fixnum) {
+        Some(v) => Ok(v),
+        None => crate::bignum::binop(vm, a, if vm.arg(a, 0).as_fixnum() < 0 { ">>" } else { "<<" }),
+    }
 }
 
 /// String#split (without a Regexp), #tr, #bytes and #sum.
@@ -2197,7 +2239,7 @@ fn string_more(vm: &mut Vm) {
         let bits = if a.argc > 0 { int_arg(vm, vm.arg(&a, 0))? } else { 16 };
         let total: u64 = vm.string_bytes(vm.recv(&a)).unwrap().iter().map(|&b| b as u64).sum();
         let r = if (1..63).contains(&bits) { total & ((1 << bits) - 1) } else { total };
-        int_result(i64::try_from(r).ok())
+        Ok(vm.new_integer(crate::bigint::BigInt::from_u64(r)))
     });
     // The characters in all of the sets (each as `tr`'s: `^` negates, ranges).
     vm.def(string, "delete", -1, |vm, a| {
@@ -3676,7 +3718,11 @@ pub(crate) fn int_at(vm: &mut Vm, a: &Args, i: usize) -> Result<i64> {
     if x.is_fixnum() {
         return Ok(x.as_fixnum());
     }
-    Ok(implicit(vm, a, i, "to_int", "Integer")?.as_fixnum())
+    let r = implicit(vm, a, i, "to_int", "Integer")?;
+    if !r.is_fixnum() {
+        return err(ClassId::RANGE_ERROR, "bignum too big to convert into 'long'");
+    }
+    Ok(r.as_fixnum())
 }
 
 /// `dup` of an Array / Hash: `copy` (a plain Array / Hash with the elements) becomes an instance of the receiver's class
@@ -3714,7 +3760,7 @@ pub(crate) fn str_bytes_at(vm: &mut Vm, a: &Args, i: usize) -> Result<Vec<u8>> {
 pub(crate) fn implicit(vm: &mut Vm, a: &Args, i: usize, name: &str, target: &str) -> Result {
     let x = vm.arg(a, i);
     let is = |vm: &Vm, v: Value| match target {
-        "Integer" => v.is_fixnum(),
+        "Integer" => vm.is_integer(v),
         "Hash" => vm.hash(v).is_some(),
         "Array" => vm.array(v).is_some(),
         _ => vm.string_bytes(v).is_some(),
@@ -3955,6 +4001,7 @@ pub(crate) fn inspect_plain(vm: &Vm, v: Value) -> String {
         Kind::Object(_) => match (vm.string_bytes(v), vm.float_of(v)) {
             (Some(b), _) => string_inspect(b),
             (_, Some(d)) => crate::float::to_s(d),
+            _ if vm.bignum_of(v).is_some() => crate::bignum::to_s(vm, v, 10),
             _ => vm.any_to_s(v),
         },
         Kind::Class(c) => vm.class_name(c).to_string(),
@@ -4011,6 +4058,13 @@ fn need_block(a: &Args, name: &str) -> Result<()> {
 }
 
 /// `Integer#step` outside its Fixnum loop: Numeric#step (enumx.rb) with the same arguments, block and keywords.
+/// Integer#step with no limit past the Fixnums: Numeric#step on from `next`.
+fn nstep_from(vm: &mut Vm, a: &Args, next: i128) -> Result {
+    let from = vm.new_integer_i128(next);
+    let step = if a.argc > 1 { vm.arg(a, 1) } else { Value::fixnum(1).unwrap() };
+    vm.send_kw(from, intern("__nstep"), &[Value::NIL, step], a.blk, false, a.top())
+}
+
 fn nstep(vm: &mut Vm, a: &Args) -> Result {
     let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(a, i)).collect();
     vm.send_kw(vm.recv(a), intern("__nstep"), &args, a.blk, a.kw, a.top())
@@ -4026,6 +4080,9 @@ pub(crate) fn aseq(vm: &mut Vm, a: &Args, name: &str) -> Result {
 /// Integer#upto (`step` 1) and #downto (-1).
 fn count(vm: &mut Vm, a: &Args, step: i64) -> Result {
     let (from, to) = (vm.recv(a), vm.arg(a, 0));
+    if !from.is_fixnum() || vm.bignum_of(to).is_some() {
+        return crate::bignum::count(vm, a, step);
+    }
     // A Float limit comes to a Fixnum bound (floor for upto, ceil for downto); NaN yields nothing.
     let bound = match vm.float_of(to) {
         Some(f) if f.is_nan() => None,
@@ -4064,25 +4121,34 @@ pub fn operand_name(vm: &Vm, v: Value) -> String {
 
 fn int_arith(vm: &mut Vm, a: &Args, op: &str, f: fn(i64, i64) -> Option<i64>) -> Result {
     let (x, y) = (vm.recv(a), vm.arg(a, 0));
-    if let Some(f) = vm.float_of(y) {
-        return crate::float::arith(vm, op, x.as_fixnum() as f64, f, a.top());
-    }
-    if !y.is_fixnum() {
-        if let Some(r) = coerce_op(vm, a, op) {
-            return r;
+    if x.both_fixnum(y) {
+        if matches!(op, "/" | "%") && y.as_fixnum() == 0 {
+            return err(ClassId::ZERO_DIVISION_ERROR, "divided by 0");
         }
-        return err(ClassId::TYPE_ERROR, format!("{} can't be coerced into Integer", operand_name(vm, y)));
+        return match f(x.as_fixnum(), y.as_fixnum()).and_then(Value::fixnum) {
+            Some(v) => Ok(v),
+            None => crate::bignum::binop(vm, a, op),
+        };
     }
-    if matches!(op, "/" | "%") && y.as_fixnum() == 0 {
-        return err(ClassId::ZERO_DIVISION_ERROR, "divided by 0");
+    if let Some(f) = vm.float_of(y) {
+        return crate::float::arith(vm, op, vm.num_of(x).unwrap(), f, a.top());
     }
-    int_result(f(x.as_fixnum(), y.as_fixnum()))
+    if vm.is_integer(y) {
+        return crate::bignum::binop(vm, a, op);
+    }
+    if let Some(r) = coerce_op(vm, a, op) {
+        return r;
+    }
+    err(ClassId::TYPE_ERROR, format!("{} can't be coerced into Integer", operand_name(vm, y)))
 }
 
 fn int_cmp(vm: &mut Vm, a: &Args, op: &str, f: fn(Ordering) -> bool) -> Result {
     let (x, y) = (vm.recv(a), vm.arg(a, 0));
     if let Some(d) = vm.float_of(y) {
-        return Ok(Value::bool(crate::float::cmp_int_float(x.as_fixnum(), d).is_some_and(f)));
+        return Ok(Value::bool(crate::float::cmp_any_int_float(vm, x, d).is_some_and(f)));
+    }
+    if !x.both_fixnum(y) && vm.is_integer(y) {
+        return Ok(Value::bool(f(vm.big_of(x).unwrap().cmp(&vm.big_of(y).unwrap()))));
     }
     if !y.is_fixnum() {
         if let Some(r) = coerce_op(vm, a, op) {
@@ -4099,11 +4165,22 @@ fn floor_div(x: i64, y: i64) -> i64 {
     if x % y != 0 && (x < 0) != (y < 0) { q - 1 } else { q }
 }
 
-fn int_result(r: Option<i64>) -> Result {
-    match r.and_then(Value::fixnum) {
-        Some(v) => Ok(v),
-        None => err(ClassId::NOT_IMPLEMENTED_ERROR, "the result is not a Fixnum (Bignum is not implemented)"),
+/// A unary Integer method: `f` on a Fixnum (in i128, it cannot overflow), else the Bignum's.
+fn int_unary(vm: &mut Vm, a: &Args, name: &str, f: fn(i128) -> i128) -> Result {
+    let r = vm.recv(a);
+    if !r.is_fixnum() {
+        return crate::bignum::unary(vm, a, name);
     }
+    Ok(vm.new_integer_i128(f(r.as_fixnum() as i128)))
+}
+
+/// A predicate of an Integer: `f` on a Fixnum, else the Bignum's.
+fn int_pred(vm: &mut Vm, a: &Args, name: &str, f: fn(i64) -> bool) -> Result {
+    let r = vm.recv(a);
+    if !r.is_fixnum() {
+        return crate::bignum::unary(vm, a, name);
+    }
+    Ok(Value::bool(f(r.as_fixnum())))
 }
 
 fn radix(n: i64, base: u32) -> String {
