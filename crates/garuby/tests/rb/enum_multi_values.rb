@@ -95,3 +95,4 @@ t("lazy next result") do
 end
 t("lazy ewi.map") { [5, 6].lazy.each_with_index.map { |x| x }.to_a }
 t("lazy to_enum ewi") { [5, 6].lazy.to_enum(:each_with_index).to_a }
+t("lazy each_slice") { x = (1..Float::INFINITY).lazy.each_slice(2); [x.class, x.compact.first(2), x.size] }

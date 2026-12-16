@@ -47,6 +47,11 @@ class Enumerator
     end
     alias enum_for to_enum
 
+    # An Enumerable method without a block (each_slice...) gives a Lazy (CRuby's rb_enumeratorize_with_size).
+    def __enum(meth, size, *args)
+      to_enum(meth, *args) { size == :size ? self.size : (size.is_a?(Proc) ? size.call(*args) : size) }
+    end
+
     def __pack(v) = v.size <= 1 ? v[0] : v
     # The values of one yield as they came (CRuby's lazyenum_yield_values); none is one nil.
     def __vcall(blk, v) = v.empty? ? blk.call(nil) : blk.call(*v)

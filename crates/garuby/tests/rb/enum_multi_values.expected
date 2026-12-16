@@ -65,3 +65,4 @@ produce: "#<Enumerator: #<Enumerator::Producer:XX>:each>"
 lazy next result: nil
 lazy ewi.map: [5, 6]
 lazy to_enum ewi: [[5, 0], [6, 1]]
+lazy each_slice: [Enumerator::Lazy, [[1, 2], [3, 4]], Infinity]
