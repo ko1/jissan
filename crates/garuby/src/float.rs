@@ -248,6 +248,67 @@ fn float_cmp(vm: &mut Vm, a: &Args, op: &str, f: fn(Ordering) -> bool) -> Result
 }
 
 /// A Float as an Integer (after rounding it): a Fixnum or a Bignum.
+/// Float#floor (dir 0) / ceil (1) / truncate (2) with optional digits (CRuby's rb_float_floor / ceil).
+fn float_dir(vm: &mut Vm, a: Args, dir: u8) -> Result {
+    if a.argc > 1 {
+        return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
+    }
+    let nd = if a.argc == 1 { crate::builtins::int_at(vm, &a, 0)? } else { 0 };
+    let x = recv_f(vm, &a);
+    let up = match dir {
+        0 => false,
+        1 => true,
+        _ => x < 0.0,
+    };
+    if nd > 0 {
+        if !x.is_finite() {
+            return Ok(vm.recv(&a));
+        }
+        let (_, binexp) = frexp(x);
+        let b = binexp as i64;
+        if nd >= 17 - if b > 0 { b / 4 } else { b / 3 - 1 } {
+            return Ok(vm.recv(&a));
+        }
+        if x > 0.0 && !up && nd < -(if b > 0 { b / 3 + 1 } else { b / 4 }) {
+            return Ok(vm.new_float(0.0));
+        }
+        let f = 10f64.powi(nd as i32);
+        let r = if up {
+            let mul = (x * f).ceil();
+            let r = (mul - 1.0) / f;
+            if r < x { mul / f } else { r }
+        } else {
+            let mul = (x * f).floor();
+            let r = (mul + 1.0) / f;
+            if r > x { mul / f } else { r }
+        };
+        return Ok(vm.new_float(r));
+    }
+    let d = if up { x.ceil() } else { x.floor() };
+    let i = to_integer(vm, d)?;
+    if nd == 0 {
+        return Ok(i);
+    }
+    let m = if up { "ceil" } else { "floor" };
+    vm.push_root(i);
+    let r = vm.send(i, intern(m), &[Value::fixnum(nd).unwrap()], a.top());
+    vm.pop_root();
+    r
+}
+
+fn frexp(x: f64) -> (f64, i32) {
+    if x == 0.0 || !x.is_finite() {
+        return (x, 0);
+    }
+    let bits = x.to_bits();
+    let e = ((bits >> 52) & 0x7ff) as i32;
+    if e == 0 {
+        let (m, e2) = frexp(x * 2f64.powi(64));
+        return (m, e2 - 64);
+    }
+    (f64::from_bits((bits & !(0x7ffu64 << 52)) | (1022u64 << 52)), e - 1022)
+}
+
 pub fn to_integer(vm: &mut Vm, d: f64) -> Result {
     if d.is_nan() {
         return err(ClassId::FLOAT_DOMAIN_ERROR, "NaN");
@@ -309,27 +370,29 @@ pub fn define(vm: &mut Vm) {
         let (x, y) = (recv_f(vm, &a), vm.float_of(vm.arg(&a, 0)));
         Ok(Value::bool(y == Some(x)))
     });
-    vm.def(float, "floor", 0, |vm, a| { let d = recv_f(vm, &a).floor(); to_integer(vm, d) });
-    vm.def(float, "ceil", 0, |vm, a| { let d = recv_f(vm, &a).ceil(); to_integer(vm, d) });
+    vm.def(float, "floor", -1, |vm, a| float_dir(vm, a, 0));
+    vm.def(float, "ceil", -1, |vm, a| float_dir(vm, a, 1));
     // C's round(): half away from zero, as CRuby's round_half_up for no digits.
     vm.def(float, "round", -1, |vm, a| {
         let x = recv_f(vm, &a);
+        if a.kw {
+            return crate::structs::late_load(vm, a, "__round_kw");
+        }
         if a.argc > 1 {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
         }
         let nd = if a.argc == 1 {
-            let v = vm.arg(&a, 0);
-            if !v.is_fixnum() {
-                return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", crate::builtins::operand_name(vm, v)));
-            }
-            v.as_fixnum()
+            crate::builtins::int_at(vm, &a, 0)?
         } else {
             0
         };
         if nd > 0 {
             // CRuby's round_half_up(x, s) / s; too many digits leave the float as it is.
-            if !x.is_finite() || nd >= 17 {
+            if !x.is_finite() || nd >= 17 - { let b = frexp(x).1 as i64; if b > 0 { b / 4 } else { b / 3 - 1 } } {
                 return Ok(vm.recv(&a));
+            }
+            if nd > 14 {
+                return crate::structs::late_load(vm, a, "__round_kw");
             }
             let s = 10f64.powi(nd as i32);
             let mut f = (x * s).round();
@@ -355,7 +418,7 @@ pub fn define(vm: &mut Vm) {
     };
     vm.def(float, "to_i", 0, trunc);
     vm.def(float, "to_int", 0, trunc);
-    vm.def(float, "truncate", 0, trunc);
+    vm.def(float, "truncate", -1, |vm, a| float_dir(vm, a, 2));
     vm.def(float, "to_f", 0, |vm, a| Ok(vm.recv(&a)));
     vm.def(ClassId::STRING, "to_f", 0, |vm, a| {
         // The longest decimal prefix (digits with single `_` between them), else 0.0.

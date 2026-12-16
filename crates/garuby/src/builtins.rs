@@ -1456,15 +1456,42 @@ fn string(vm: &mut Vm) {
         let b = vm.string_bytes(vm.recv(&a)).unwrap().repeat(n.as_fixnum() as usize);
         Ok(vm.new_string(b))
     });
-    let concat: Builtin = |vm, a| {
+    // The pieces of `<<` / `concat`: a String, or an Integer codepoint.  Each piece is appended after all are read
+    // (`s.concat(s, s)` appends the original twice).
+    fn concat_piece(vm: &mut Vm, a: &Args, i: usize) -> Result<Vec<u8>> {
+        let x = vm.arg(a, i);
+        if x.is_fixnum() {
+            let n = x.as_fixnum();
+            if !(0..1 << 32).contains(&n) {
+                return err(ClassId::RANGE_ERROR, format!("{n} out of char range"));
+            }
+            return match char::from_u32(n as u32) {
+                Some(c) => Ok(c.to_string().into_bytes()),
+                None => err(ClassId::RANGE_ERROR, format!("invalid codepoint 0x{n:X} in UTF-8")),
+            };
+        }
+        if vm.bignum_of(x).is_some() {
+            return err(ClassId::RANGE_ERROR, "bignum out of char range");
+        }
+        Ok(str_at(vm, a, i)?.into_bytes())
+    }
+    vm.def(string, "<<", 1, |vm, a| {
         vm.recv_mut(&a)?;
-        let o = str_at(vm, &a, 0)?;
+        let o = concat_piece(vm, &a, 0)?;
         let s = vm.recv(&a);
-        vm.with_string(s, |bytes| bytes.extend_from_slice(o.as_bytes()));
+        vm.with_string(s, |bytes| bytes.extend_from_slice(&o));
         Ok(s)
-    };
-    vm.def(string, "<<", 1, concat);
-    vm.def(string, "concat", 1, concat);
+    });
+    vm.def(string, "concat", -1, |vm, a| {
+        vm.recv_mut(&a)?;
+        let mut all = Vec::new();
+        for i in 0..a.argc {
+            all.extend(concat_piece(vm, &a, i)?);
+        }
+        let s = vm.recv(&a);
+        vm.with_string(s, |bytes| bytes.extend_from_slice(&all));
+        Ok(s)
+    });
     fn map(vm: &mut Vm, a: &Args, f: fn(&str) -> String) -> Result {
         let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(a)).unwrap()).into_owned();
         Ok(vm.new_string(f(&s).into_bytes()))

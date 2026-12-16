@@ -249,6 +249,25 @@ end
 
 class Float
   def nonzero? = self == 0 ? nil : self
+  # Float#round with `half:` or more than 14 digits: CRuby's rb_flo_round_by_rational.
+  def __round_kw(nd = 0, half: nil)
+    unless nd.is_a?(Integer)
+      raise TypeError, "no implicit conversion of #{nd.nil? ? 'nil' : nd.class} into Integer" unless nd.respond_to?(:to_int)
+      nd = nd.to_int
+    end
+    unless half.nil? || half == :up || half == :even || half == :down
+      m = half.is_a?(String) ? half : (half.is_a?(Symbol) ? half.to_s : nil)
+      m = m.to_sym if m
+      raise ArgumentError, "invalid rounding mode: #{half}" unless m == :up || m == :even || m == :down
+      half = m
+    end
+    if nd > 0
+      return self if !finite? || self == 0
+      return Rational(self).round(nd, half: half).to_f
+    end
+    raise FloatDomainError, (nan? ? "NaN" : (self > 0 ? "Infinity" : "-Infinity")) unless finite?
+    Rational(self).round(nd, half: half)
+  end
 end
 
 class Numeric
@@ -313,6 +332,42 @@ module Kernel
 
   private def initialize_clone(orig, freeze: nil)
     initialize_copy(orig)
+    self
+  end
+end
+
+class Range
+  # Range#step with a block over non-Integer / non-Float begin (CRuby's range_step generic part).
+  def __step_generic(st, &blk)
+    b = self.begin
+    e = self.end
+    if (String === b || Symbol === b) && Integer === st
+      raise ArgumentError, "step can't be negative" if st < 0
+      raise ArgumentError, "step can't be 0" if st == 0
+      i = 0
+      each do |x|
+        blk.call(x) if i % st == 0
+        i += 1
+      end
+      return self
+    end
+    raise ArgumentError, "step can't be 0" if st == 0
+    neg = st < 0
+    v = b
+    if e.nil?
+      loop do
+        blk.call(v)
+        v += st
+      end
+    end
+    while true
+      c = (v <=> e)
+      break if c.nil?
+      break if neg ? c < 0 : c > 0
+      break if exclude_end? && c == 0
+      blk.call(v)
+      v += st
+    end
     self
   end
 end
