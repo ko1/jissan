@@ -319,7 +319,8 @@ fn array(vm: &mut Vm) {
     vm.def(class, "deconstruct", 0, |vm, a| Ok(vm.recv(&a)));
     let dup: Builtin = |vm, a| {
         let e = elems(vm, &a);
-        Ok(vm.new_array(e))
+        let copy = vm.new_array(e);
+        crate::builtins::subclass_dup(vm, &a, copy)
     };
     vm.def(class, "dup", 0, dup);
     vm.def(class, "+", 1, |vm, a| {
@@ -1718,7 +1719,9 @@ fn range(vm: &mut Vm) {
             return err(ClassId::ARGUMENT_ERROR, "bad value for range");
         }
         let (b, e) = (vm.arg(&a, 0), vm.arg(&a, 1));
-        Ok(vm.alloc(Object::new_frozen(ClassId::RANGE, Body::Range(b, e, excl))))
+        // A subclass (`class PR < Range`) makes instances of itself.
+        let class = if let Kind::Class(c) = vm.recv(&a).kind() { c } else { ClassId::RANGE };
+        Ok(vm.alloc(Object::new_frozen(class, Body::Range(b, e, excl))))
     });
     let first: Builtin = |vm, a| {
         if let Some(r) = via_array(vm, &a, "first")? {

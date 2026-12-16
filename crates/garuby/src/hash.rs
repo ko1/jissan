@@ -405,7 +405,13 @@ impl Vm<'_> {
                 Some(b) if COPY && !identity && !self.is_frozen(k) => {
                     let b = b.to_vec();
                     let c = self.new_string(b);
-                    self.freeze(c);
+                    // A subclass instance stays one, and (as in CRuby) is not frozen.
+                    let class = self.real_class(self.class_of(self.root(rk)));
+                    if class == ClassId::STRING {
+                        self.freeze(c);
+                    } else {
+                        self.heap.get_mut(c).class = class;
+                    }
                     c
                 }
                 _ => k,
@@ -817,7 +823,8 @@ pub fn define(vm: &mut Vm) {
     });
     let dup: Builtin = |vm, a| {
         let copy = vm.hash(vm.recv(&a)).unwrap().clone();
-        Ok(vm.alloc(Object::new(ClassId::HASH, Body::Hash(Box::new(copy)))))
+        let copy = vm.alloc(Object::new(ClassId::HASH, Body::Hash(Box::new(copy))));
+        crate::builtins::subclass_dup(vm, &a, copy)
     };
     vm.def(class, "dup", 0, dup);
     // For keyword parameters (compile.rs `keywords`): the receiver is the Hash of the keyword

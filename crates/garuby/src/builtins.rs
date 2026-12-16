@@ -3668,6 +3668,27 @@ pub(crate) fn int_at(vm: &mut Vm, a: &Args, i: usize) -> Result<i64> {
     Ok(implicit(vm, a, i, "to_int", "Integer")?.as_fixnum())
 }
 
+/// `dup` of an Array / Hash: `copy` (a plain Array / Hash with the elements) becomes an instance of the receiver's class
+/// with its instance variables, and `initialize_dup` runs, when the receiver is of a subclass.
+pub(crate) fn subclass_dup(vm: &mut Vm, a: &Args, copy: Value) -> Result {
+    let r = vm.recv(a);
+    let class = vm.real_class(vm.class_of(r));
+    if class == vm.heap.get(copy).class {
+        return Ok(copy);
+    }
+    let (shape, ivars) = {
+        let o = vm.heap.get(r);
+        (o.shape & !crate::shape::FROZEN, o.ivars.clone())
+    };
+    let o = vm.heap.get_mut(copy);
+    (o.class, o.shape, o.ivars) = (class, shape, ivars);
+    vm.push_root(copy);
+    let res = vm.send(copy, intern("initialize_dup"), &[vm.recv(a)], a.top());
+    let copy = vm.pop_root();
+    res?;
+    Ok(copy)
+}
+
 /// Argument `i` as a Rust string: a String or what has `to_str` (a TypeError otherwise).  Read the receiver again afterwards.
 pub(crate) fn str_at(vm: &mut Vm, a: &Args, i: usize) -> Result<String> {
     Ok(String::from_utf8_lossy(&str_bytes_at(vm, a, i)?).into_owned())
