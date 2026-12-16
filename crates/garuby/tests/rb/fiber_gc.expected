@@ -1,0 +1,13 @@
+abandoned ok
+[[1, 2], [11, 12], [21, 22], [31, 32], [41, 42], [51, 52], [61, 62], [71, 72], [81, 82], [91, 92]]
+"innerinner"
+"inner end"
+false
+[:in, :inner_done]
+[true, true]
+false
+"attempt to resume a terminated fiber"
+:end
+created ok
+:from_t
+transfer ok

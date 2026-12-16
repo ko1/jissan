@@ -919,7 +919,11 @@ fn join_into(vm: &mut Vm, arr: Value, sep: &[u8], top: usize, out: &mut Vec<u8>)
                 Err(e) => break Err(e),
             }
         } else if let Some(m) = vm.lookup(vm.class_of(x), intern("to_ary")) {
-            match vm.call(m, x, &[], NO_BLOCK, top) {
+            // x is guarded after the call: kept in a root across it
+            vm.push_root(x);
+            let converted = vm.call(m, x, &[], NO_BLOCK, top);
+            let x = vm.pop_root();
+            match converted {
                 Ok(ary) if vm.array(ary).is_some() => {
                     // CRuby guards the object, not the (new each time) Array its to_ary returns
                     if rec_enter(vm, Rec::Join, x, Value::NIL) {

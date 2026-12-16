@@ -274,6 +274,7 @@
   - この後に足す `opt_and` / `opt_or` / `opt_ltlt` / `opt_aref` / `opt_aset` などは、この形で足す
 
 ## GC（docs/gc.md）
+- [x] `[P2][M]` 要旨: 止めたままの Fiber を回収しない（stress-3 2026-12-16 の観測）。`200.times { e = [1,2,3].each; e.next }` は STRESS で live が 1636 object（1 回 8 個、`loop { e.next }` で最後まで回すと 44 個）。`cov_enum114_1130.rb` は live 41,000 object・GC 239,000 回で load 7 でも 106 s（tools/known-hangs-stress.list）。直し方は、Fiber object と block を根にしない弱い扱い（Fiber object が届かなければ context を捨てる）。GC の rooting の設計に触るので opus で（fiber_pool_reuse_1122 / fiber_suspended_weak_1120 も同じ原因の可能性） → fiber-gc-1（2026-12-16）: Fiber object が届いた Fiber だけ文脈と block をたどり、届かないものは文脈と機械スタックを捨てて添字を使い回す（docs/gc.md「Fibers」）。同じ例は live 40 object、20 万回で RSS 2.9 GB → 54 MB、`cov_enum114_1130.rb` は STRESS で 1.7 s（known-hangs-stress から外した）、`fiber_suspended_weak_1120` 258 → 55 s・`fiber_pool_reuse_1122` 884 → 70 s（どちらも Thread#value が無く素でも違うので list に残す）。
 
 - [x] **safepoint 方式との比較** `[P3][L]`（閉じた 2026-11-27: user の判断で feature `gc_at_safepoint` を消した。案は ideas に未計測のまま残す。下の「ファイルが無い」は誤り: `~/ruby/src/ideas/idea/gc-at-safepoint-not-alloc.md` はある）: `gc_at_safepoint` feature の速さを測る。
   既定は ASTro / ASTrust と同じ割り当て時 GC。`gc_at_safepoint`

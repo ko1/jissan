@@ -54,6 +54,17 @@ fn ruby_programs_with_a_small_heap() { run_programs(&[("GARUBY_GC_THRESHOLD_MIN"
 #[test]
 fn ruby_programs_without_opt() { run_programs(&[("GARUBY_NO_OPT", "1")]) }
 
+/// A suspended fiber that nothing refers to is collected (docs/gc.md "Fibers"): 2,000 abandoned
+/// `Enumerator#next` keep about 40 objects live (16,000 when each kept its fiber).
+#[test]
+fn abandoned_fibers_are_collected() {
+    let env = [("GARUBY_GC_STRESS", "1"), ("GARUBY_GC_QUIET", "1"), ("GARUBY_GC_STATS", "1")];
+    let (out, err, ok) = garuby_env(&["-e", "2000.times { e = [1, 2, 3].each; e.next }; p 1"], &env);
+    assert!(ok && out == "1\n", "{out}{err}");
+    let live: usize = err.split(" bytes live after the last one, ").nth(1).and_then(|s| s.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("no gc stats: {err}"));
+    assert!(live < 500, "{live} objects at the end: {err}");
+}
+
 fn run_programs(env: &[(&str, &str)]) {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rb");
     let mut n = 0;

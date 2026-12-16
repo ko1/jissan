@@ -471,6 +471,19 @@ impl Ctx {
     /// The context of a fiber whose native stack ends at `base`: a nested `run` may start down
     /// to `limit` bytes below it.
     pub(crate) fn on_stack(base: usize, limit: usize) -> Self { Ctx { native_base: base, native_limit: limit, ..Ctx::default() } }
+
+    /// Forwards the roots of a context that does not run (not its native stack: docs/gc.md).
+    pub(crate) fn forward_roots(&mut self, c: &mut crate::heap::Collector) {
+        for v in self.regs[..self.sp].iter_mut().chain(self.roots.iter_mut()) {
+            c.forward(v);
+        }
+        c.forward(&mut self.errinfo);
+        c.forward(&mut self.last_match);
+        for b in &mut self.blocks {
+            c.forward(&mut b.self_v);
+            c.forward(&mut b.env);
+        }
+    }
 }
 
 pub struct Vm<'p> {
@@ -873,19 +886,6 @@ impl<'p> Vm<'p> {
             c.forward(&mut b.self_v);
             c.forward(&mut b.env);
         }
-        // The fibers that do not run: their contexts as this one's, not their native stacks.
-        for ec in self.fibers.contexts() {
-            for v in ec.regs[..ec.sp].iter_mut().chain(ec.roots.iter_mut()) {
-                c.forward(v);
-            }
-            c.forward(&mut ec.errinfo);
-            c.forward(&mut ec.last_match);
-            for b in &mut ec.blocks {
-                c.forward(&mut b.self_v);
-                c.forward(&mut b.env);
-            }
-        }
-        self.fibers.each_root(|v| c.forward(v));
         for k in &mut self.classes {
             for v in k.constants.values_mut() {
                 c.forward(v);
@@ -902,7 +902,12 @@ impl<'p> Vm<'p> {
             }
         }
         c.forward(&mut self.main);
+        // Last: a fiber that does not run is traced once its Fiber object is reached.
+        let freed = self.fibers.trace(&mut c);
         self.heap.finish(c);
+        if freed {
+            self.default_visibility.retain(|e| self.fibers.is_live(e.2));
+        }
     }
 
     // --- classes

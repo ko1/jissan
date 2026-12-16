@@ -5,15 +5,15 @@
 //! code that called Ruby (a builtin's block, `<=>`, `to_s`) is suspended with it
 //! (docs/frames.md 8).  The context running is `Vm::ec`; the others are in the table here.
 //!
-//! GC: the contexts in the table are roots (`Vm::collect`), as the block and the object of each
-//! fiber that has not ended.  A suspended native stack is not: Rust code keeps no heap value
-//! across a call (docs/gc.md), and a switch is a call.  A fiber that has not ended is never
-//! collected (docs/frames.md 8.3).
+//! GC (`Fibers::trace`, docs/gc.md "Fibers"): the root fiber, the one running and those
+//! waiting in `resume` are roots; any other is traced (its context and block) only when its
+//! Fiber object is reached, and released when it is not.  A suspended native stack is never
+//! traced: Rust code keeps no heap value across a call (docs/gc.md), and a switch is a call.
 //!
 //! What goes through a switch (values, or an exception to raise there) is left in `Fibers`.
 
 use crate::fiber_os::{self, Host, STACK_BYTES, Stack};
-use crate::heap::{Body, Object};
+use crate::heap::{Body, Collector, Object};
 use crate::insn::intern;
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Ctx, NO_BLOCK, Result, RubyError, Vm, err};
@@ -30,6 +30,8 @@ enum State {
     /// It waits: in `Fiber.yield`, `resume` or `transfer`.
     Suspended,
     Terminated,
+    /// An entry with no fiber (its Fiber object was collected); `Fibers::free` has it.
+    Free,
 }
 
 struct Fiber<'p> {
@@ -43,9 +45,9 @@ struct Fiber<'p> {
     /// The fiber that resumed it, and the one it resumed.
     prev: Option<usize>,
     resuming: Option<usize>,
-    /// The Fiber object (nil: the root's until `Fiber.current` asks, or it has ended).
+    /// The Fiber object (nil: the root's until `Fiber.current` asks, or not allocated yet).
     obj: Value,
-    /// Its block, as a Proc.
+    /// Its block, as a Proc (nil once it has ended).
     block: Value,
 }
 
@@ -59,12 +61,14 @@ pub(crate) struct Fibers<'p> {
     /// the block's value; or the exception to raise in the fiber switched to.
     xfer: Vec<Value>,
     xfer_err: Option<Box<RubyError>>,
+    /// The entries of `list` that are `State::Free`, for the next `Fiber.new`.
+    free: Vec<usize>,
 }
 
 impl Fibers<'_> {
     pub(crate) fn new() -> Self {
         let root = Fiber { ec: Ctx::default(), stack: Some(Stack::thread()), state: State::Resumed, yielding: false, prev: None, resuming: None, obj: Value::NIL, block: Value::NIL };
-        Fibers { list: vec![root], cur: 0, zombie: None, xfer: Vec::new(), xfer_err: None }
+        Fibers { list: vec![root], cur: 0, zombie: None, xfer: Vec::new(), xfer_err: None, free: Vec::new() }
     }
 
     /// Drops every fiber but the root (which must be running): their suspended code never runs.
@@ -76,21 +80,83 @@ impl Fibers<'_> {
         self.zombie = None;
         self.xfer.clear();
         self.xfer_err = None;
+        self.free.clear();
     }
 
     /// The index of the fiber running.
     pub(crate) fn current(&self) -> usize { self.cur }
 
-    /// The contexts that do not run.
-    pub(crate) fn contexts(&mut self) -> impl Iterator<Item = &mut Ctx> { self.list.iter_mut().map(|f| &mut f.ec) }
+    /// The entry `i` has a fiber (a Fiber object may refer to it).
+    pub(crate) fn is_live(&self, i: usize) -> bool { self.list[i].state != State::Free }
 
-    /// The heap values of the table (not those of the contexts).
-    pub(crate) fn each_root(&mut self, mut f: impl FnMut(&mut Value)) {
-        for fiber in &mut self.list {
-            f(&mut fiber.obj);
-            f(&mut fiber.block);
+    /// A new entry (Created) for a fiber with the block `block`; its object is set after.
+    fn add(&mut self, block: Value) -> usize {
+        let f = Fiber { ec: Ctx::default(), stack: None, state: State::Created, yielding: false, prev: None, resuming: None, obj: Value::NIL, block };
+        match self.free.pop() {
+            Some(i) => {
+                self.list[i] = f;
+                i
+            }
+            None => {
+                self.list.push(f);
+                self.list.len() - 1
+            }
         }
-        self.xfer.iter_mut().for_each(f);
+    }
+
+    /// The fiber `i` is a root whether its Fiber object is reached or not: the root fiber, the
+    /// one running, one that waits in `resume` (`resuming`) or was resumed (`prev`: something
+    /// switches back to it without its object), and one whose object is not allocated yet.
+    fn is_root(&self, i: usize) -> bool {
+        let f = &self.list[i];
+        i == 0 || i == self.cur || f.prev.is_some() || f.resuming.is_some() || (f.obj == Value::NIL && f.state != State::Free)
+    }
+
+    /// The GC's last step before `Heap::finish`, after every other root is forwarded: traces
+    /// the roots of the table (`is_root`), then the context and block of each fiber whose
+    /// Fiber object the collection has reached, until a pass reaches no more; releases the
+    /// others (their suspended code never runs, as CRuby: no `ensure`).  Whether one was released.
+    pub(crate) fn trace(&mut self, c: &mut Collector) -> bool {
+        self.xfer.iter_mut().for_each(|v| c.forward(v));
+        let mut traced = vec![false; self.list.len()];
+        for i in 0..self.list.len() {
+            if self.is_root(i) {
+                traced[i] = true;
+                self.trace_one(i, c);
+            }
+        }
+        // A pass per link of a chain of fibers that refer to each other only from their contexts.
+        let mut more = true;
+        while more {
+            c.drain();
+            more = false;
+            for i in 0..self.list.len() {
+                if !traced[i] && c.reached(self.list[i].obj) {
+                    traced[i] = true;
+                    self.trace_one(i, c);
+                    more = true;
+                }
+            }
+        }
+        let mut freed = false;
+        for (i, &t) in traced.iter().enumerate() {
+            let f = &mut self.list[i];
+            if !t && f.state != State::Free {
+                debug_assert!(self.zombie != Some(i), "a fiber released before its stack was");
+                // Its native stack goes back to the pool; the Rust values on it are not dropped.
+                *f = Fiber { ec: Ctx::default(), stack: None, state: State::Free, yielding: false, prev: None, resuming: None, obj: Value::NIL, block: Value::NIL };
+                self.free.push(i);
+                freed = true;
+            }
+        }
+        freed
+    }
+
+    fn trace_one(&mut self, i: usize, c: &mut Collector) {
+        let f = &mut self.list[i];
+        f.ec.forward_roots(c);
+        c.forward(&mut f.obj);
+        c.forward(&mut f.block);
     }
 }
 
@@ -114,7 +180,8 @@ impl<'p> Host for Vm<'p> {
             r => r,
         };
         let f = &mut self.fibers.list[me];
-        (f.state, f.obj, f.block) = (State::Terminated, Value::NIL, Value::NIL);
+        // The object stays: the entry goes when the object does (`trace`).
+        (f.state, f.block) = (State::Terminated, Value::NIL);
         // CRuby's return_fiber(true): the fiber that resumed it, or (it was transferred to)
         // the one the root's chain of resumes ends at.
         let to = match f.prev.take() {
@@ -284,9 +351,8 @@ pub fn define(vm: &mut Vm) {
         }
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         let block = vm.block_to_proc(a.blk);
-        // In the table (a root) before the object is allocated.
-        let i = vm.fibers.list.len();
-        vm.fibers.list.push(Fiber { ec: Ctx::default(), stack: None, state: State::Created, yielding: false, prev: None, resuming: None, obj: Value::NIL, block });
+        // In the table (a root while its object is nil) before the object is allocated.
+        let i = vm.fibers.add(block);
         let obj = vm.alloc(Object::new(c, Body::Fiber(i as u32)));
         vm.fibers.list[i].obj = obj;
         Ok(obj)
