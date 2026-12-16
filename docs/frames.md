@@ -267,7 +267,7 @@ Optcarrot（docs/optcarrot.md #19）: `PPU#run` が `Fiber.new { main_loop }` �
 - **root**: いま走っている文脈の `regs[..sp]` / `blocks` / `roots` に加えて、中断中の各 Fiber の文脈の `regs[..sp]` / `blocks` / `roots`（Fiber の表から）。`frames` はヒープ値を持たない（1.1）ので、どの Fiber のものも走査しない。
 - **中断中の機械スタックにヒープ値は残るか**: 残りうる（Rust の局所変数に、切り替えの前に読んだ `Value` のビットが残る）。ただし決まりにより、切り替え（呼び出し）の後にそのビットを使う Rust のコードは無い（使えば、いまでも `vm.send` をまたいだ時と同じ rooting の誤り）。だから root にはせず、動いた後の古い参照は使われないまま捨てられる。この前提は Fiber が入る前からの決まりそのもので、新しい前提ではない。
 - 確かめ方: debug ビルド（と `gc_check`）では、古い参照を `Heap::get` すると panic する（GC 回数の検査）。`GARUBY_GC_STRESS=1` で、builtin のブロックの中から `Fiber.yield` し、別の Fiber で割り当てて GC を起こし、戻って builtin が続きを走るテスト（`Integer#step`・`Array#each`・`Hash#each`・`sort` の `<=>` の中など）を流せば、決まりの破れは panic で見つかる。ただし通った経路だけ（docs/todo.md「builtin の rooting は目で確かめている」と同じ限界）。
-- 回収: Fiber のオブジェクトが Fiber の表の添字を持つ（オブジェクトは動いても添字は変わらない）。何からも参照されない中断中の Fiber は、CRuby と同じく `ensure` を走らせずに捨てる。そのとき機械スタックの上の Rust のフレームは drop されないので、それらが持っていた Rust のヒープ（`Vec` など）は漏れる（未定義動作ではない）。表の項目を GC と連動させて消すかは Fiber の段で決める（最初は終了まで残す案）。
+- 回収: Fiber のオブジェクトが Fiber の表の添字を持つ（オブジェクトは動いても添字は変わらない）。何からも参照されない中断中の Fiber は、CRuby と同じく `ensure` を走らせずに捨てる。そのとき機械スタックの上の Rust のフレームは drop されないので、それらが持っていた Rust のヒープ（`Vec` など）は漏れる（未定義動作ではない）。表の項目を GC と連動させて消すかは Fiber の段で決める（最初は終了まで残す案）。→ fiber-gc-1（2026-12-16）で入れた: Fiber object が届かない Fiber の文脈と機械スタックを GC が捨て、添字を使い回す（docs/gc.md「Fibers」）。
 
 ### 8.4 `unsafe` の見込み
 

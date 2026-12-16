@@ -55,11 +55,12 @@ collection**: objects move.
   when it returns; docs/frames.md), and the receiver and arguments of a builtin (`invoke` sets
   `sp` to their end while the builtin runs).  The control frame stack (`frames`) itself holds no
   heap values;
-* the same of every fiber that does not run (the contexts in `Vm::fibers`, fiber.rs): its
-  registers below its `sp`, its blocks, its roots, its `$!`; and of each fiber that has not ended
-  its Fiber object and its block (a Proc), and the values a switch is passing.  **The native
-  stack of a suspended fiber is not a root**: the rule below holds across a switch as across any
-  call, so Rust code suspended there uses no heap value it read before (docs/frames.md 8.3);
+* the same of the root fiber, of the fibers that wait in `resume`, and of every other fiber
+  that does not run **once its Fiber object is reached** (the contexts in `Vm::fibers`,
+  fiber.rs; "Fibers" below): its registers below its `sp`, its blocks, its roots, its `$!`, its
+  `$~`, its block (a Proc); and the values a switch is passing.  **The native stack of a
+  suspended fiber is not a root**: the rule below holds across a switch as across any call, so
+  Rust code suspended there uses no heap value it read before (docs/frames.md 8.3);
 * the object being allocated (`Collector::forward_fields`, ASTrust's `pending`): the values
   inside it are not in any register;
 * the `self` and the environment of each block on the context's `blocks`;
@@ -71,6 +72,61 @@ before anything in the frame's setup allocates (the Array of `*rest`): a registe
 not written yet holds no value of an earlier frame, so every root is a current reference.  A dead value in a register keeps its object alive until the frame writes
 the register again or returns (no liveness-based root maps yet: design.md 7.3, the next step
 if filling the registers costs too much).
+
+## Fibers (fiber-gc-1, 2026-12-16)
+
+A fiber that does not run is reachable only through its Fiber object, as in CRuby (cont.c: the
+fiber's stack is marked from the fiber object, and a fiber nothing refers to is freed without
+running its `ensure`).  Before this, every fiber that had not ended was a root until the end of
+the run: each abandoned `Enumerator#next` / `peek` kept its suspended fiber (about 8 objects,
+its context and its native stack) forever.  `200.times { e = [1,2,3].each; e.next }` under
+`GARUBY_GC_STRESS=1` left 1,632 objects live (40 after), 200,000 of them took 2.9 GB (54 MB
+after), and `cov_enum114_1130.rb` took 106–348 s under stress (1.7 s after).
+
+**The collection** (`Fibers::trace`, the last step of `collect_heap`, after every other root):
+
+1. The roots of the table are traced (their context, Fiber object and block): the root fiber,
+   the one running (its context is `Vm::ec`, already traced), one with `prev` or `resuming`
+   set (it waits in `resume`, or was resumed: something switches back to it without its
+   object), and one whose object is not allocated yet (`Fiber.new` allocates it after the entry).
+2. Cheney's scan runs to the end (`Collector::drain`); then each other fiber whose Fiber object
+   has been copied (`Collector::reached`: its from-space slot is `Moved`) is traced the same way;
+   repeat until a pass traces none (a context can refer to another fiber's object).
+3. Every fiber left is released (`State::Free`, its index on `Fibers::free` for the next
+   `Fiber.new`): its context is dropped and its native stack goes back to the pool.  An ended
+   fiber keeps its Fiber object in the table (weakly, `alive?` still works) and is released
+   the same way when the object goes.  Its index cannot be met again: no object refers to it.
+   `default_visibility` entries of a released fiber are dropped.
+
+**The cost**: nothing on the paths that do not collect.  In a collection, one pass over the
+table more per link of a chain of fibers that refer to each other only from their contexts
+(usually 1–2 passes).  First version pushed the index of each Fiber object copied from inside
+`Collector::forward` instead of the passes: that made `forward` slower for every object
+(`string_more.rb` under stress +33 % instructions, 206.5 G to 274.7 G); the passes keep it at
+206.6 G.
+
+**What is not freed**: the Rust frames suspended on a released native stack are never
+continued, so their destructors do not run and Rust heap memory they own leaks (no undefined
+behaviour: nothing refers into that stack).  At `Fiber.yield` in a block called from a builtin,
+they own nothing measurable: 200,000 and 400,000 abandoned `Enumerator#next` both peak at 54 MB.
+CRuby skips `ensure` in such a fiber too.
+
+Alternatives not taken:
+
+* **Keep every fiber until it ends** (before): leaks, see above.
+* **Run the fiber to an unwinding exit** (resume it with a kill that no `rescue` catches, so its
+  Rust frames drop): it runs Ruby code (`ensure`) at an arbitrary allocation, which CRuby does
+  not, and a collection cannot run code; it would have to be queued and done later.
+* **Trace a suspended native stack conservatively** (saruby): not needed, the rule below holds
+  across a switch (docs/frames.md 8.3), and it costs `unsafe`.
+* **Mark Fiber objects while copying** (a hook in `Collector::forward`): slower GC for every
+  object (above).
+
+Tests: `tests/rb/fiber_gc.rb` (kept and abandoned enumerators, a fiber reached only from another
+suspended fiber, the resumer chain, `Fiber.current`, an ended fiber's object, a chain of 20,
+transfer), and `abandoned_fibers_are_collected` in tests/run.rs (live objects under stress after
+2,000 abandoned `Enumerator#next` below 500).  With step 2 removed, `fiber_gc.rb` panics under
+stress ("a fiber without a native stack").
 
 ## The rule for Rust code (as ASTrust's, docs/gc_moving.md 2 there)
 
@@ -137,6 +193,5 @@ returns.
 * External bytes (memory outside the heap that should make a collection due).
 * Liveness-based root maps (dead registers are roots).
 * A generational collector, write barriers.
-* Collecting a suspended fiber that nothing refers to (its Fiber object and block are roots
-  until it ends; docs/frames.md 8.7).
+* Dropping the Rust values on the native stack of a released fiber (see "Fibers").
 * Whether this runtime is replaced by astrust's (saruby's) when that has precise moving GC.

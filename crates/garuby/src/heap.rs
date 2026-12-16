@@ -311,18 +311,11 @@ impl Heap {
         let new = std::mem::take(&mut self.spare);
         let old_epoch = self.epoch;
         self.epoch = self.epoch.wrapping_add(1);
-        Collector { new, old, old_epoch, new_epoch: self.epoch }
+        Collector { new, old, old_epoch, new_epoch: self.epoch, scan: 0 }
     }
 
     pub fn finish(&mut self, mut c: Collector) {
-        // Cheney: what is copied is scanned in order, and what it refers to is copied after it.
-        let mut scan = 0;
-        while scan < c.new.len() {
-            let mut obj = std::mem::replace(&mut c.new[scan], Object::new(ClassId::OBJECT, Body::Moved(0)));
-            obj.each_value_mut(&mut |v| c.forward(v));
-            c.new[scan] = obj;
-            scan += 1;
-        }
+        c.drain();
         let live: usize = c.new.iter().map(object_bytes).sum();
         self.objs = c.new;
         c.old.clear();
@@ -345,9 +338,26 @@ pub struct Collector {
     new: Vec<Object>,
     old_epoch: u16,
     new_epoch: u16,
+    /// The objects of `new` below this have been scanned.
+    scan: usize,
 }
 
 impl Collector {
+    /// Cheney: what is copied is scanned in order, and what it refers to is copied after it.
+    /// Returns when everything reachable from what was forwarded so far is copied.
+    pub fn drain(&mut self) {
+        while self.scan < self.new.len() {
+            let mut obj = std::mem::replace(&mut self.new[self.scan], Object::new(ClassId::OBJECT, Body::Moved(0)));
+            obj.each_value_mut(&mut |v| self.forward(v));
+            self.new[self.scan] = obj;
+            self.scan += 1;
+        }
+    }
+
+    /// `v` (a reference from before the collection) has been reached so far: a weak reference
+    /// (fiber.rs) is traced only then.
+    pub fn reached(&self, v: Value) -> bool { v.object_parts().is_some_and(|(i, _)| matches!(self.old[i as usize].body, Body::Moved(_))) }
+
     /// Forwards the references in an object that is not in the heap yet (the one being
     /// allocated when the collection started: ASTrust's `pending`).
     pub fn forward_fields(&mut self, o: &mut Object) { o.each_value_mut(&mut |v| self.forward(v)); }
