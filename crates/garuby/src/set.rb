@@ -188,7 +188,10 @@ class Set
     self
   end
 
-  def delete?(o) = include?(o) ? delete(o) : nil
+  def delete?(o)
+    __modify
+    include?(o) ? delete(o) : nil
+  end
 
   def delete_if(&block)
     return enum_for(:delete_if) { size } unless block

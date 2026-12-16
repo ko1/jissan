@@ -1121,8 +1121,20 @@ fn regexp_to_s_bytes(src: &[u8], flags: u8) -> Vec<u8> {
     out
 }
 
-fn flags_arg(vm: &Vm, v: Value) -> u8 {
-    if v.is_fixnum() { (v.as_fixnum() & 7) as u8 } else if v.truthy() && vm.string_bytes(v).is_none() { IGNORECASE } else { 0 }
+fn flags_arg(vm: &Vm, v: Value) -> Result<u8> {
+    if let Some(s) = vm.string_bytes(v) {
+        let mut f = 0;
+        for &c in s {
+            f |= match c {
+                b'i' => IGNORECASE,
+                b'm' => MULTILINE,
+                b'x' => EXTENDED,
+                _ => return err(ClassId::ARGUMENT_ERROR, format!("unknown regexp option: {}", String::from_utf8_lossy(s))),
+            };
+        }
+        return Ok(f);
+    }
+    Ok(if v.is_fixnum() { (v.as_fixnum() & 7) as u8 } else if v.truthy() { IGNORECASE } else { 0 })
 }
 
 // ---------------------------------------------------------------- the methods
@@ -1144,7 +1156,7 @@ pub fn define(vm: &mut Vm) {
             return new_regexp(vm, src, flags);
         }
         let src = vm.bytes_arg(&a, 0)?;
-        let flags = if a.argc > 1 { flags_arg(vm, vm.arg(&a, 1)) } else { 0 };
+        let flags = if a.argc > 1 { flags_arg(vm, vm.arg(&a, 1))? } else { 0 };
         new_regexp(vm, src, flags)
     };
     vm.def(meta, "new", -1, new);

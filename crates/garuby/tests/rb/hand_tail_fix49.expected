@@ -1,0 +1,26 @@
+0.6
+0.6
+/a/mix
+/a/
+#<ArgumentError: unknown regexp option: q>
+[/b/]
+[/a/i]
+true
+true
+false
+false
+false
+"#<Enumerator: #<Enumerator: [1]:each>:with_index>"
+"#<Enumerator: #<Enumerator: [1]:each>:with_index(2)>"
+[[1, 0]]
+false
+true
+true
+false
+#<TypeError: cannot determine inclusion in beginless/endless ranges>
+#<TypeError: cannot determine inclusion in beginless/endless ranges>
+FrozenError
+((1/2)+(0/1)*i)
+((-1/8)+(0/1)*i)
+((0/1)-(1/2)*i)
+((2/5)-(1/5)*i)
