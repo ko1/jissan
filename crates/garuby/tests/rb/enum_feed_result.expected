@@ -1,0 +1,30 @@
+[:next, FrozenError]
+[:peek, FrozenError]
+[:next_values, FrozenError]
+[:peek_values, FrozenError]
+[:rewind, FrozenError]
+[:size, 2]
+"can't copy execution context"
+"can't copy execution context"
+true
+false
+"feed value already set"
+2
+nil
+"feed value already set"
+[1, 2]
+"iteration reached an end"
+[1, 2]
+1
+[10, 20, 30]
+nil
+nil
+Infinity
+Enumerator
+:done
+nil
+"feed value already set"
+1
+1
+1
+"can't copy execution context"

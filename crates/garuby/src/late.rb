@@ -63,6 +63,9 @@ module Enumerable
     f ? f + c : v
   end
 
+  alias __enum_sum sum
+  private :__enum_sum
+
   private def __sum_step(v, f, c, e)
     num = e.is_a?(Integer) || e.is_a?(Rational)
     if f.nil?

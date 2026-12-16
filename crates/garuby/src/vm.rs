@@ -127,6 +127,8 @@ pub struct RubyError {
 impl RubyError {
     /// Forgets where it was raised: the next frames it leaves are its backtrace.
     pub(crate) fn clear_backtrace(&mut self) { self.backtrace.clear(); }
+    /// The exception object, if it has been a Ruby value.
+    pub(crate) fn exception_obj(&self) -> Option<Value> { self.obj }
 }
 
 pub type Result<T = Value> = std::result::Result<T, Box<RubyError>>;

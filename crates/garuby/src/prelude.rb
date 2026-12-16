@@ -311,7 +311,8 @@ module Enumerable
 
   # The sizes of the Enumerators of each_slice(n) and each_cons(n) (nil without a size).
   def __slices(n)
-    respond_to?(:size) ? (size + n - 1) / n : nil
+    s = respond_to?(:size) ? size : nil
+    s && (s + n - 1) / n
   end
 
 end
@@ -584,37 +585,6 @@ class Enumerator
       i += 1
       yield(xs.size <= 1 ? xs[0] : xs, i)
     end
-  end
-
-  def next
-    v = peek
-    @peeked = false
-    v
-  end
-
-  # The fiber yields the Array of one yield's arguments (next_values, enumx.rb).
-  def peek
-    unless @peeked
-      raise StopIteration, "iteration reached an end" if @done
-      @fiber ||= Fiber.new do
-        @recv.__send__(@meth, *@args) { |*xs| Fiber.yield(xs) }
-        @done = true
-        nil
-      end
-      v = @fiber.resume
-      raise StopIteration, "iteration reached an end" if @done
-      @buffer = v
-      @peeked = true
-    end
-    @buffer.size <= 1 ? @buffer[0] : @buffer
-  end
-
-  # (A fiber left suspended is not collected: docs/frames.md 8.7.)
-  def rewind
-    @fiber = nil
-    @done = false
-    @peeked = false
-    self
   end
 
   def inspect

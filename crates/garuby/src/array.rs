@@ -2160,10 +2160,9 @@ fn range(vm: &mut Vm) {
             let s = (lo as i128 + hi as i128) * (hi - lo + 1) as i128 / 2;
             return i64::try_from(s).ok().and_then(Value::fixnum).map_or_else(|| err(ClassId::NOT_IMPLEMENTED_ERROR, "Bignum is not implemented"), Ok);
         }
-        let arr = vm.range_to_vec(vm.recv(&a))?;
-        let arr = vm.new_array(arr);
+        // Enumerable#sum (late.rb) iterates with `each`, so a block's `break` ends it and a huge range is not built.
         let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
-        vm.send_with_block(arr, intern("sum"), &args, a.blk, a.top())
+        vm.send_with_block(vm.recv(&a), intern("__enum_sum"), &args, a.blk, a.top())
     });
 }
 

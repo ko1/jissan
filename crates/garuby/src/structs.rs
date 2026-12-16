@@ -105,6 +105,7 @@ pub fn define_set(vm: &mut Vm) {
     vm.def(e, "cycle", -1, |vm, a| late_load(vm, a, "cycle"));
     vm.def(e, "zip", -1, |vm, a| late_load(vm, a, "zip"));
     vm.def(e, "sum", -1, |vm, a| late_load(vm, a, "sum"));
+    vm.def_private(e, "__enum_sum", -1, |vm, a| late_load(vm, a, "__enum_sum"));
     vm.def(e, "minmax", 0, crate::array::enum_minmax);
     vm.def(e, "chain", -1, |vm, a| enumx_load(vm, a, "chain"));
 }
@@ -131,6 +132,11 @@ pub fn define_yielder(vm: &mut Vm) {
     x!(def, e, "next_values");
     x!(def, e, "peek_values");
     x!(def, e, "+");
+    x!(def, e, "feed");
+    x!(def, e, "next");
+    x!(def, e, "peek");
+    x!(def, e, "rewind");
+    x!(def_private, e, "initialize_copy");
     let emeta = vm.classes[e.0 as usize].meta.unwrap();
     x!(def, emeta, "produce");
     x!(def_private, e, "__each_args");

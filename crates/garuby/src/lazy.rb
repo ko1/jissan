@@ -18,9 +18,10 @@ class Enumerator
     end
 
     def __op(name, args = [], size = nil, &body)
+      raise TypeError, "can't copy execution context" if @fiber && !@done
       src = self
       l = Lazy.allocate
-      l.__lazy_init(src, name, args, size, proc { |y| body.call(y, src) })
+      l.__lazy_init(src, name, args, size, proc { |y| body.call(y, src); nil })
       l
     end
 
@@ -74,7 +75,12 @@ class Enumerator
 
     def first(*a)
       return super if a.empty?
-      take(a[0]).to_a
+      n = Integer(a[0])
+      raise ArgumentError, "attempt to take negative size" if n < 0
+      r = []
+      return r if n == 0
+      each { |*v| r << __pack(v); break if r.size >= n }
+      r
     end
 
     %i[map collect].each do |n|
