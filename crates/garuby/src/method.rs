@@ -14,6 +14,9 @@ use crate::vm::{Args, Builtin, Method, Missing, NO_BLOCK, Result, Visibility, Vm
 pub fn define(vm: &mut Vm) {
     vm.def(ClassId::KERNEL, "method", 1, |vm, a| {
         let mid = vm.name_arg(&a, 0)?;
+        if vm.lookup_entry(vm.class_of(vm.recv(&a)), mid).is_none() {
+            vm.load_ext_for(mid, a.top())?;
+        }
         let (entry, owner) = match vm.lookup_entry(vm.class_of(vm.recv(&a)), mid) {
             Some((m, _, owner)) => (m, owner),
             None => {
@@ -29,8 +32,12 @@ pub fn define(vm: &mut Vm) {
     });
 
     vm.def(ClassId::MODULE, "instance_method", 1, |vm, a| {
-        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         let mid = vm.name_arg(&a, 0)?;
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        if vm.lookup_entry(c, mid).is_none() {
+            vm.load_ext_for(mid, a.top())?;
+        }
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         let Some((entry, _, owner)) = vm.lookup_entry(c, mid) else { return undefined(vm, Value::class(c), mid, true) };
         let data = MethodData { recv: Value::UNDEF, entry, owner, mid, from: c, at: vm.ancestors(c).iter().position(|&k| k == owner).unwrap_or(usize::MAX) };
         Ok(vm.alloc(Object::new(ClassId::UNBOUND_METHOD, Body::Method(data))))

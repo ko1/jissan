@@ -5,6 +5,7 @@ class ClosedQueueError < StopIteration; end
 
 class Thread; end
 class Thread::Mutex
+  def sleep(*args) = Kernel.sleep(*args)
   def initialize
     @owner = nil
   end

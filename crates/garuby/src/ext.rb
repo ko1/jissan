@@ -44,6 +44,13 @@ class SystemExit < Exception
   def success? = @status == 0
 end
 
+module Process
+  # Public module functions (Kernel's own are private).
+  def self.exit(*args) = Kernel.exit(*args)
+  def self.exit!(*args) = Kernel.exit!(*args)
+  def self.abort(*args) = Kernel.abort(*args)
+end
+
 module Signal
   LIST = {"EXIT" => 0, "HUP" => 1, "INT" => 2, "QUIT" => 3, "ILL" => 4, "TRAP" => 5, "ABRT" => 6, "IOT" => 6, "FPE" => 8, "KILL" => 9, "BUS" => 7, "SEGV" => 11, "SYS" => 31, "PIPE" => 13, "ALRM" => 14, "TERM" => 15, "URG" => 23, "STOP" => 19, "TSTP" => 20, "CONT" => 18, "CHLD" => 17, "CLD" => 17, "TTIN" => 21, "TTOU" => 22, "IO" => 29, "XCPU" => 24, "XFSZ" => 25, "VTALRM" => 26, "PROF" => 27, "WINCH" => 28, "USR1" => 10, "USR2" => 12, "PWR" => 30, "POLL" => 29}.freeze
 
@@ -201,6 +208,9 @@ module Kernel
     return v.to_hash if v.respond_to?(:to_hash)
     raise TypeError, "can't convert #{v.class} into Hash"
   end
+
+  # Private Kernel methods that are also Kernel's own (CRuby: module_function).
+  module_function :exit, :exit!, :abort, :sleep, :catch, :throw, :printf, :putc, :Hash
 
   def itself = self
 

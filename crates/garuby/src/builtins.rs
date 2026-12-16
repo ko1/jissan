@@ -357,6 +357,7 @@ fn kernel(vm: &mut Vm) {
         if a.argc > 1 {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
         }
+        vm.load_ext_all(a.top())?;
         let all = a.argc == 0 || vm.arg(&a, 0).truthy();
         let names = singleton_methods(vm, vm.class_of(vm.recv(&a)), all);
         Ok(vm.new_array(names.into_iter().map(Value::symbol).collect()))
@@ -738,6 +739,10 @@ fn classes(vm: &mut Vm) {
         }
         let name = vm.name_arg(&a, 0)?;
         if a.argc == 2 && !vm.arg(&a, 1).truthy() {
+            if !matches!(vm.methods.get(&(c, name)), Some(m) if !matches!(m, Method::Undef)) {
+                vm.load_ext_for(name, a.top())?;
+            }
+            let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
             let own = match vm.methods.get(&(c, name)) {
                 None | Some(Method::Undef) => false,
                 Some(_) => vm.visibility.get(&(c, name)).copied().unwrap_or(Visibility::Public) != Visibility::Private,
@@ -758,6 +763,10 @@ fn classes(vm: &mut Vm) {
         }
         let name = vm.name_arg(a, 0)?;
         let inherit = a.argc < 2 || vm.arg(a, 1).truthy();
+        if (inherit && vm.lookup_entry(c, name).is_none()) || (!inherit && !vm.methods.contains_key(&(c, name))) {
+            vm.load_ext_for(name, a.top())?;
+        }
+        let Kind::Class(c) = vm.recv(a).kind() else { unreachable!() };
         let vis = if inherit {
             vm.lookup_entry(c, name).map(|(_, v, _)| v)
         } else {
@@ -2546,6 +2555,7 @@ fn module_const_get(vm: &mut Vm) {
     vm.def(ClassId::MODULE, "private_instance_methods", -1, |vm, a| instance_methods(vm, &a, &[Visibility::Private]));
     vm.def(ClassId::MODULE, "protected_instance_methods", -1, |vm, a| instance_methods(vm, &a, &[Visibility::Protected]));
     vm.def(ClassId::KERNEL, "methods", -1, |vm, a| {
+        vm.load_ext_all(a.top())?;
         if a.argc == 1 && !vm.arg(&a, 0).truthy() {
             let names = singleton_methods(vm, vm.class_of(vm.recv(&a)), true);
             return Ok(vm.new_array(names.into_iter().map(Value::symbol).collect()));
@@ -2565,6 +2575,7 @@ fn instance_methods(vm: &mut Vm, a: &Args, vis: &[Visibility]) -> Result {
     if a.argc > 1 {
         return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
     }
+    vm.load_ext_all(a.top())?;
     let Kind::Class(c) = vm.recv(a).kind() else { unreachable!() };
     let inherit = a.argc == 0 || vm.arg(a, 0).truthy();
     let owners = if inherit { vm.ancestor_list(c) } else { vec![c] };
@@ -2576,6 +2587,7 @@ fn object_methods(vm: &mut Vm, a: &Args, vis: &[Visibility]) -> Result {
     if a.argc > 1 {
         return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
     }
+    vm.load_ext_all(a.top())?;
     let c = vm.class_of(vm.recv(a));
     let mut owners = vm.ancestor_list(c);
     if a.argc == 1 && !vm.arg(a, 0).truthy() {
