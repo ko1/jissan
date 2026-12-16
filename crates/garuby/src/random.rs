@@ -2,6 +2,7 @@
 //! CRuby's sequence.  Seeds are fixnums (no Bignum).  A Random object is a Plain object whose `@__rng`
 //! indexes `Vm::rng.gens` (the table only grows); `gens[0]` is the default generator of Kernel#rand.
 
+use crate::bigint::BigInt;
 use crate::builtins::{int_at, keyword_arg, keyword_args};
 use crate::insn::intern;
 use crate::value::{ClassId, Kind, Value};
@@ -279,6 +280,17 @@ fn rand_range(vm: &mut Vm, s: Src, r: Value, top: usize) -> Result<Option<Option
         let v = limited(vm, s, max as u64, top)? as i64;
         return Ok(Some(Value::fixnum(beg.as_fixnum() + v)));
     }
+    if let (Some(b), Some(e)) = (vm.big_of(beg), vm.big_of(end)) {
+        let max = e.sub(&b).sub(&BigInt::from_i64(excl as i64));
+        if max.neg {
+            return Ok(Some(None));
+        }
+        let r = match max.to_i64() {
+            Some(m) => BigInt::from_i64(limited(vm, s, m as u64, top)? as i64),
+            None => limited_big(vm, s, &max, top)?,
+        };
+        return Ok(Some(Some(vm.new_integer(b.add(&r)))));
+    }
     let (Some(b), Some(e)) = (num_f(vm, beg), num_f(vm, end)) else { return Ok(None) };
     let (mut max, mut mid, mut scale) = (e - b, 0.5, 1.0);
     if max.is_infinite() {
@@ -303,6 +315,52 @@ fn rand_range(vm: &mut Vm, s: Src, r: Value, top: usize) -> Result<Option<Option
     Ok(Some(None))
 }
 
+/// limited_big_rand: [0, limit] for a limit past a fixnum, 32 bits at a time from the top.
+fn limited_big(vm: &mut Vm, s: Src, limit: &BigInt, top: usize) -> Result<BigInt> {
+    if let Src::Obj(o) = s {
+        let lim = vm.new_integer(limit.add(&BigInt::from_i64(1)));
+        let v = vm.send(o, intern("rand"), &[lim], top)?;
+        let Some(b) = vm.big_of(v) else { return err(ClassId::TYPE_ERROR, "no implicit conversion into Integer") };
+        if b.neg || b.cmp(limit) == std::cmp::Ordering::Greater {
+            return err(ClassId::RANGE_ERROR, "random number out of range");
+        }
+        return Ok(b);
+    }
+    let Src::Gen(g) = s else { unreachable!() };
+    let len = limit.mag.len();
+    'retry: loop {
+        let mut out = vec![0u32; len];
+        let (mut mask, mut boundary) = (0u32, true);
+        for i in (0..len).rev() {
+            let lim = limit.mag[i];
+            mask = if mask != 0 { u32::MAX } else if lim == 0 { 0 } else { u32::MAX >> lim.leading_zeros() };
+            let r = if mask != 0 {
+                let r = vm.rng.gens[g].u32() & mask;
+                if boundary {
+                    if r > lim {
+                        continue 'retry;
+                    }
+                    if r < lim {
+                        boundary = false;
+                    }
+                }
+                r
+            } else {
+                0
+            };
+            out[i] = r;
+        }
+        return Ok(BigInt::from_mag(false, out));
+    }
+}
+
+/// rand(n) for a Bignum n: [0, |n|-1].
+fn rand_big(vm: &mut Vm, s: Src, n: &BigInt, top: usize) -> Result<Value> {
+    let limit = n.abs().sub(&BigInt::from_i64(1));
+    let r = limited_big(vm, s, &limit, top)?;
+    Ok(vm.new_integer(r))
+}
+
 /// Integer |n| for rand(n): [0, n-1].
 fn rand_int(vm: &mut Vm, s: Src, n: i64, top: usize) -> Result<Value> {
     let r = limited(vm, s, n.unsigned_abs() - 1, top)?;
@@ -323,7 +381,14 @@ fn kernel_rand(vm: &mut Vm, a: Args) -> Result {
         if let Some(r) = rand_range(vm, s, v, top)? {
             return Ok(r.unwrap_or(Value::NIL));
         }
-        let n = int_at(vm, &a, 0)?;
+        // rb_to_int: a Float truncates
+        let v = if vm.float_of(v).is_some() { vm.send(v, intern("to_i"), &[], top)? } else { v };
+        if !v.is_fixnum() {
+            if let Some(n) = vm.big_of(v) {
+                return rand_big(vm, s, &n, top);
+            }
+        }
+        let n = if v.is_fixnum() { v.as_fixnum() } else { int_at(vm, &a, 0)? };
         if n != 0 {
             return rand_int(vm, s, n, top);
         }
@@ -365,6 +430,14 @@ fn random_rand(vm: &mut Vm, a: Args) -> Result {
             Some(x) => Ok(x),
             None => invalid_argument(vm, v, top),
         };
+    }
+    if !v.is_fixnum() {
+        if let Some(n) = vm.big_of(v) {
+            if n.neg {
+                return invalid_argument(vm, v, top);
+            }
+            return rand_big(vm, s, &n, top);
+        }
     }
     let n = int_at(vm, &a, 0)?;
     if n <= 0 {

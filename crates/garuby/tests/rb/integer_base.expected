@@ -1,0 +1,31 @@
+nil
+2
+nil
+nil
+31
+2833
+-255
+8
+ArgumentError: invalid radix 37
+ArgumentError: invalid radix 1
+2
+10
+16
+TypeError: no implicit conversion of nil into Integer
+ArgumentError: base specified for non string value
+10
+10
+TypeError: no implicit conversion of String into Integer
+1295
+ArgumentError: invalid value for Integer(): ""
+nil
+ArgumentError: wrong number of arguments (given 3, expected 1..2)
+15
+15
+ArgumentError: invalid value for Integer(): "08"
+8
+19
+19
+ArgumentError: invalid value for Integer(): "1e3"
+FloatDomainError: NaN
+TypeError: can't convert nil into Integer

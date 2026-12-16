@@ -181,7 +181,13 @@ fn enumx_load(vm: &mut Vm, a: Args, name: &str) -> Result {
             return err(ClassId::TYPE_ERROR, "step: not a number");
         };
         let n = crate::float::float_step_size(b, e, u, vm.arg(&a, 3).truthy());
-        Ok(if n.is_infinite() { vm.new_float(n) } else { Value::fixnum(n as i64).unwrap() })
+        Ok(if n.is_infinite() {
+            vm.new_float(n)
+        } else {
+            // NaN (a NaN step) and negatives are an empty sequence
+            let big = crate::bigint::BigInt::from_f64(if n.is_nan() || n < 0.0 { 0.0 } else { n });
+            vm.new_integer(big)
+        })
     });
     crate::require::load_source(vm, "<internal:enumx>", include_bytes!("enumx.rb"), a.top())?;
     // Read after the load (a GC point): the receiver and block stay rooted in the args.
