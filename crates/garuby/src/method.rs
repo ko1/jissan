@@ -90,14 +90,14 @@ pub fn define(vm: &mut Vm) {
     vm.def(class, "==", 1, |vm, a| {
         let (x, y) = (data(vm, &a), vm.arg(&a, 0));
         Ok(Value::bool(match vm.heap_body(y) {
-            Some(Body::Method(o)) if vm.class_of(y) == ClassId::METHOD => x.recv == o.recv && x.owner == o.owner && x.mid == o.mid && same_entry(x.entry, o.entry),
+            Some(Body::Method(o)) if vm.class_of(y) == ClassId::METHOD => x.recv == o.recv && x.owner == o.owner && same_entry(x.entry, o.entry),
             _ => false,
         }))
     });
     vm.def(ClassId::UNBOUND_METHOD, "==", 1, |vm, a| {
         let (x, y) = (data(vm, &a), vm.arg(&a, 0));
         Ok(Value::bool(match vm.heap_body(y) {
-            Some(Body::Method(o)) if vm.class_of(y) == ClassId::UNBOUND_METHOD => x.owner == o.owner && x.mid == o.mid && same_entry(x.entry, o.entry),
+            Some(Body::Method(o)) if vm.class_of(y) == ClassId::UNBOUND_METHOD => x.owner == o.owner && same_entry(x.entry, o.entry),
             _ => false,
         }))
     });

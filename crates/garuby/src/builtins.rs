@@ -1408,7 +1408,7 @@ fn string(vm: &mut Vm) {
         Ok(Value::fixnum(vm.string_bytes(vm.recv(&a)).unwrap().cmp(o) as i64).unwrap())
     });
     vm.def(string, "+", 1, |vm, a| {
-        let o = vm.str_arg(&a, 0)?;
+        let o = str_at(vm, &a, 0)?;
         let mut b = vm.string_bytes(vm.recv(&a)).unwrap().to_vec();
         b.extend_from_slice(o.as_bytes());
         Ok(vm.new_string(b))
@@ -1431,7 +1431,7 @@ fn string(vm: &mut Vm) {
     });
     let concat: Builtin = |vm, a| {
         vm.recv_mut(&a)?;
-        let o = vm.str_arg(&a, 0)?;
+        let o = str_at(vm, &a, 0)?;
         let s = vm.recv(&a);
         vm.with_string(s, |bytes| bytes.extend_from_slice(o.as_bytes()));
         Ok(s)
@@ -1477,16 +1477,16 @@ fn string(vm: &mut Vm) {
     }
     vm.def(string, "reverse", 0, |vm, a| map(vm, &a, |s| s.chars().rev().collect()));
     vm.def(string, "include?", 1, |vm, a| {
-        let o = vm.str_arg(&a, 0)?;
+        let o = str_at(vm, &a, 0)?;
         let s = vm.string_bytes(vm.recv(&a)).unwrap();
         Ok(Value::bool(o.is_empty() || s.windows(o.len()).any(|w| w == o.as_bytes())))
     });
     vm.def(string, "start_with?", 1, |vm, a| {
-        let o = vm.str_arg(&a, 0)?;
+        let o = str_at(vm, &a, 0)?;
         Ok(Value::bool(vm.string_bytes(vm.recv(&a)).unwrap().starts_with(o.as_bytes())))
     });
     vm.def(string, "end_with?", 1, |vm, a| {
-        let o = vm.str_arg(&a, 0)?;
+        let o = str_at(vm, &a, 0)?;
         Ok(Value::bool(vm.string_bytes(vm.recv(&a)).unwrap().ends_with(o.as_bytes())))
     });
     vm.def(string, "[]", -1, string_aref);
@@ -1534,7 +1534,7 @@ fn string_aref(vm: &mut Vm, a: Args) -> Result {
         let end = if e == Value::NIL { end } else { (if end < 0 { end + n } else { end }) + (!excl) as i64 };
         (0..=n).contains(&start).then(|| (start, (end.min(n) - start).max(0)))
     } else if vm.string_bytes(i).is_some() {
-        let o = vm.str_arg(&a, 0)?;
+        let o = str_at(vm, &a, 0)?;
         return Ok(if text.contains(o.as_str()) { vm.new_string(o.into_bytes()) } else { Value::NIL });
     } else if i.is_fixnum() {
         let k = if i.as_fixnum() < 0 { i.as_fixnum() + n } else { i.as_fixnum() };
@@ -1553,7 +1553,7 @@ fn string_aref(vm: &mut Vm, a: Args) -> Result {
 /// String#ljust / rjust / center: pad on the left, the right or both to `width` characters.
 fn pad(vm: &mut Vm, a: &Args, left: bool, right: bool) -> Result {
     let width = int_at(vm, a, 0)?;
-    let fill: Vec<char> = if a.argc > 1 { vm.str_arg(a, 1)?.chars().collect() } else { vec![' '] };
+    let fill: Vec<char> = if a.argc > 1 { str_at(vm, a, 1)?.chars().collect() } else { vec![' '] };
     if fill.is_empty() {
         return err(ClassId::ARGUMENT_ERROR, "zero width padding");
     }
@@ -2133,8 +2133,11 @@ fn string_more(vm: &mut Vm) {
         if a.argc > 2 {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..2)", a.argc));
         }
-        let lim = if a.argc > 1 { int_arg(vm, vm.arg(&a, 1))? } else { 0 };
-        let sep = if a.argc > 0 { vm.arg(&a, 0) } else { Value::NIL };
+        let lim = if a.argc > 1 { int_at(vm, &a, 1)? } else { 0 };
+        let mut sep = if a.argc > 0 { vm.arg(&a, 0) } else { Value::NIL };
+        if sep != Value::NIL && vm.string_bytes(sep).is_none() && vm.lookup(vm.class_of(sep), intern("to_str")).is_some() {
+            sep = implicit(vm, &a, 0, "to_str", "String")?;
+        }
         // nil and " " split at runs of whitespace (awk); `$;` is not looked at.
         let sep = match vm.string_bytes(sep) {
             _ if sep == Value::NIL => None,
@@ -2152,8 +2155,8 @@ fn string_more(vm: &mut Vm) {
         Ok(vm.pop_root())
     });
     vm.def(string, "tr", 2, |vm, a| {
-        let from: Vec<char> = vm.str_arg(&a, 0)?.chars().collect();
-        let to: Vec<char> = vm.str_arg(&a, 1)?.chars().collect();
+        let from: Vec<char> = str_at(vm, &a, 0)?.chars().collect();
+        let to: Vec<char> = str_at(vm, &a, 1)?.chars().collect();
         let (negate, from) = if from.len() > 1 && from[0] == '^' { (true, &from[1..]) } else { (false, &from[..]) };
         let (from, to) = (tr_expand(from)?, tr_expand(&to)?);
         let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap()).into_owned();
@@ -2192,7 +2195,7 @@ fn string_more(vm: &mut Vm) {
         }
         let mut sets = Vec::new();
         for i in 0..a.argc {
-            let set: Vec<char> = vm.str_arg(&a, i)?.chars().collect();
+            let set: Vec<char> = str_at(vm, &a, i)?.chars().collect();
             let (negate, body) = if set.len() > 1 && set[0] == '^' { (true, &set[1..]) } else { (false, &set[..]) };
             sets.push((negate, tr_expand(body)?));
         }
@@ -3058,8 +3061,8 @@ pub(crate) fn coerce_op(vm: &mut Vm, a: &Args, op: &str) -> Option<Result> {
 #[inline(never)]
 pub(crate) fn coerce_eq(vm: &mut Vm, a: &Args) -> Result {
     let (x, y) = (vm.recv(a), vm.arg(a, 0));
-    // Integer == Integer reaches here only without the opt_eq path (GARUBY_NO_OPT); Integer has `coerce` once ext.rb is loaded.
-    if y.is_fixnum() || vm.find_method(y, intern("coerce")).is_err() {
+    // Integer == Integer reaches here only without the opt_eq path (GARUBY_NO_OPT).  Else `y == x` decides, as CRuby's num_equal.
+    if y.is_fixnum() || !y.is_object() {
         return Ok(Value::bool(x == y));
     }
     let r = vm.send(y, intern("=="), &[x], a.top())?;
@@ -3663,6 +3666,32 @@ pub(crate) fn int_at(vm: &mut Vm, a: &Args, i: usize) -> Result<i64> {
         return Ok(x.as_fixnum());
     }
     Ok(implicit(vm, a, i, "to_int", "Integer")?.as_fixnum())
+}
+
+/// `dup` of an Array / Hash: `copy` (a plain Array / Hash with the elements) becomes an instance of the receiver's class
+/// with its instance variables, and `initialize_dup` runs, when the receiver is of a subclass.
+pub(crate) fn subclass_dup(vm: &mut Vm, a: &Args, copy: Value) -> Result {
+    let r = vm.recv(a);
+    let class = vm.real_class(vm.class_of(r));
+    if class == vm.heap.get(copy).class {
+        return Ok(copy);
+    }
+    let (shape, ivars) = {
+        let o = vm.heap.get(r);
+        (o.shape & !crate::shape::FROZEN, o.ivars.clone())
+    };
+    let o = vm.heap.get_mut(copy);
+    (o.class, o.shape, o.ivars) = (class, shape, ivars);
+    vm.push_root(copy);
+    let res = vm.send(copy, intern("initialize_dup"), &[vm.recv(a)], a.top());
+    let copy = vm.pop_root();
+    res?;
+    Ok(copy)
+}
+
+/// Argument `i` as a Rust string: a String or what has `to_str` (a TypeError otherwise).  Read the receiver again afterwards.
+pub(crate) fn str_at(vm: &mut Vm, a: &Args, i: usize) -> Result<String> {
+    Ok(String::from_utf8_lossy(&str_bytes_at(vm, a, i)?).into_owned())
 }
 
 /// The bytes of argument `i`, a String or what has `to_str` (a TypeError otherwise).

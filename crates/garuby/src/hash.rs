@@ -145,6 +145,9 @@ impl Vm<'_> {
         if let Some(Body::Regexp(r)) = self.heap_body(k) {
             return Ok(mix(bytes_hash(&r.source).wrapping_add(r.flags as u64)));
         }
+        if matches!(self.heap_body(k), Some(Body::Range(..))) && self.class_of(k) == ClassId::RANGE {
+            return self.range_hash(k, top);
+        }
         if self.array(k).is_some() {
             let walk = hash_rec_enter(self, k);
             if matches!(walk, HashWalk::Recursed) {
@@ -164,6 +167,18 @@ impl Vm<'_> {
             return if recursed { Ok(mix(0)) } else { result };
         }
         self.key_hash_other(k, top)
+    }
+
+    /// `Range#hash`: from the begin, the end and the exclusion flag, as `eql?` compares them.
+    fn range_hash(&mut self, k: Value, top: usize) -> Result<u64> {
+        let r = self.push_root(k);
+        let Some(&Body::Range(b, _, excl)) = self.heap_body(k) else { unreachable!("not a Range") };
+        let result = self.key_hash(b, top).and_then(|bh| {
+            let Some(&Body::Range(_, e, _)) = self.heap_body(self.root(r)) else { unreachable!("not a Range") };
+            self.key_hash(e, top).map(|eh| mix(bh.wrapping_mul(31).wrapping_add(eh).wrapping_mul(2).wrapping_add(excl as u64)))
+        });
+        self.pop_root();
+        result
     }
 
     /// `Hash#hash`: the sum of the entries' hashes, so that the order does not matter.
@@ -282,6 +297,9 @@ impl Vm<'_> {
             rec_leave(self);
             return r;
         }
+        if matches!((self.heap_body(a), self.heap_body(b)), (Some(Body::Range(..)), Some(Body::Range(..)))) && self.class_of(a) == ClassId::RANGE {
+            return Ok(crate::array::range_same(self, a, b, top, true)?.truthy());
+        }
         match self.lookup(self.class_of(a), intern("eql?")) {
             Some(Method::Builtin(..)) | None => Ok(false),
             Some(_) => Ok(self.send(a, intern("eql?"), &[b], top)?.truthy()),
@@ -387,7 +405,13 @@ impl Vm<'_> {
                 Some(b) if COPY && !identity && !self.is_frozen(k) => {
                     let b = b.to_vec();
                     let c = self.new_string(b);
-                    self.freeze(c);
+                    // A subclass instance stays one, and (as in CRuby) is not frozen.
+                    let class = self.real_class(self.class_of(self.root(rk)));
+                    if class == ClassId::STRING {
+                        self.freeze(c);
+                    } else {
+                        self.heap.get_mut(c).class = class;
+                    }
                     c
                 }
                 _ => k,
@@ -799,9 +823,15 @@ pub fn define(vm: &mut Vm) {
     });
     let dup: Builtin = |vm, a| {
         let copy = vm.hash(vm.recv(&a)).unwrap().clone();
-        Ok(vm.alloc(Object::new(ClassId::HASH, Body::Hash(Box::new(copy)))))
+        let copy = vm.alloc(Object::new(ClassId::HASH, Body::Hash(Box::new(copy))));
+        crate::builtins::subclass_dup(vm, &a, copy)
     };
     vm.def(class, "dup", 0, dup);
+    // A plain Hash copy for the methods written in Ruby that walk a snapshot (a subclass's `each` is not theirs to call).
+    vm.def_private(class, "__dup0", 0, |vm, a| {
+        let copy = vm.hash(vm.recv(&a)).unwrap().clone();
+        Ok(vm.alloc(Object::new(ClassId::HASH, Body::Hash(Box::new(copy)))))
+    });
     // For keyword parameters (compile.rs `keywords`): the receiver is the Hash of the keyword
     // arguments, `required` the names that must be there, `allowed` all names (nil: `**rest`).
     vm.def(class, "__check_keywords", 2, |vm, a| {

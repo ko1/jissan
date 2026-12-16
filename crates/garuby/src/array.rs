@@ -319,7 +319,8 @@ fn array(vm: &mut Vm) {
     vm.def(class, "deconstruct", 0, |vm, a| Ok(vm.recv(&a)));
     let dup: Builtin = |vm, a| {
         let e = elems(vm, &a);
-        Ok(vm.new_array(e))
+        let copy = vm.new_array(e);
+        crate::builtins::subclass_dup(vm, &a, copy)
     };
     vm.def(class, "dup", 0, dup);
     vm.def(class, "+", 1, |vm, a| {
@@ -613,23 +614,48 @@ fn array_more(vm: &mut Vm) {
     let class = ClassId::ARRAY;
     vm.def(class, "fill", -1, |vm, a| {
         vm.recv_mut(&a)?;
-        if a.blk != NO_BLOCK {
-            return err(ClassId::NOT_IMPLEMENTED_ERROR, "Array#fill with a block");
-        }
-        if !(1..=3).contains(&a.argc) {
-            return wrong_args(a.argc, "1..3");
+        // With a block the arguments are (start, length) or (range), without the value.
+        let block = a.blk != NO_BLOCK;
+        let o = block as usize;
+        if !(1 - o..=3 - o).contains(&a.argc) {
+            return wrong_args(a.argc, if block { "0..2" } else { "1..3" });
         }
         let n = len(vm, vm.recv(&a));
-        let (beg, count) = if a.argc == 2 && matches!(vm.heap_body(vm.arg(&a, 1)), Some(Body::Range(..))) {
-            let (b, c) = range_beg_len(vm, vm.arg(&a, 1), n, false)?.unwrap();
+        let (beg, count) = if a.argc == 2 - o && matches!(vm.heap_body(vm.arg(&a, 1 - o)), Some(Body::Range(..))) {
+            let (b, c) = range_beg_len(vm, vm.arg(&a, 1 - o), n, false)?.unwrap();
             (b as i64, c as i64)
         } else {
             let n = n as i64;
-            let beg = if a.argc > 1 && vm.arg(&a, 1) != Value::NIL { int(vm, vm.arg(&a, 1))? } else { 0 };
+            let beg = if a.argc > 1 - o && vm.arg(&a, 1 - o) != Value::NIL { int(vm, vm.arg(&a, 1 - o))? } else { 0 };
             let beg = if beg < 0 { (beg + n).max(0) } else { beg };
-            let count = if a.argc > 2 && vm.arg(&a, 2) != Value::NIL { int(vm, vm.arg(&a, 2))? } else { n - beg };
+            let count = if a.argc > 2 - o && vm.arg(&a, 2 - o) != Value::NIL { int(vm, vm.arg(&a, 2 - o))? } else { n - beg };
             (beg, count)
         };
+        if block {
+            if count <= 0 {
+                return Ok(vm.recv(&a));
+            }
+            let end = match beg.checked_add(count) {
+                Some(e) if e <= u32::MAX as i64 => e as usize,
+                _ => return err(ClassId::ARGUMENT_ERROR, "argument too big"),
+            };
+            let s = vm.recv(&a);
+            vm.with_array(s, |arr| {
+                if end > arr.len() {
+                    arr.resize(end, Value::NIL);
+                }
+            });
+            for i in beg as usize..end {
+                let v = vm.yield_block(&a, &[Value::fixnum(i as i64).unwrap()])?;
+                // The block may have shrunk the Array.
+                let s = vm.recv(&a);
+                if i >= len(vm, s) {
+                    break;
+                }
+                vm.with_array(s, |arr| arr[i] = v);
+            }
+            return Ok(vm.recv(&a));
+        }
         if count <= 0 {
             return Ok(vm.recv(&a));
         }
@@ -1042,7 +1068,12 @@ pub fn compare(vm: &mut Vm, x: Value, y: Value, top: usize) -> Result<Ordering> 
 
 /// `best <=> v`; the error names the pair as master prints it: `v` first when either is a heap object, else `best` first.
 fn ary_cmp(vm: &mut Vm, best: Value, v: Value, top: usize) -> Result<Ordering> {
-    if let Some(o) = compare_or_none(vm, best, v, top)? {
+    // `<=>` may run Ruby and move the objects: read them again for the message.
+    let (rb, rv) = (vm.push_root(best), vm.push_root(v));
+    let c = compare_or_none(vm, best, v, top);
+    let (best, v) = (vm.root(rb), vm.root(rv));
+    vm.ec.roots.truncate(rb);
+    if let Some(o) = c? {
         return Ok(o);
     }
     let (x, y) = if v.is_object() || best.is_object() { (v, best) } else { (best, v) };
@@ -1664,7 +1695,7 @@ fn range_parts(vm: &Vm, v: Value) -> (Value, Value, bool) {
 }
 
 /// `r == o` (endpoints by `==`) or `r.eql?(o)` (by `eql?`); both are Ranges.  The endpoints are re-read after each call.
-fn range_same(vm: &mut Vm, r: Value, o: Value, top: usize, strict: bool) -> Result<Value> {
+pub(crate) fn range_same(vm: &mut Vm, r: Value, o: Value, top: usize, strict: bool) -> Result<Value> {
     let (rr, ro) = (vm.push_root(r), vm.push_root(o));
     let mut result = Ok(range_parts(vm, r).2 == range_parts(vm, o).2);
     for side in 0..2 {
@@ -1688,7 +1719,14 @@ fn range(vm: &mut Vm) {
         }
         let excl = a.argc == 3 && vm.arg(&a, 2).truthy();
         let (b, e) = (vm.arg(&a, 0), vm.arg(&a, 1));
-        Ok(vm.alloc(Object::new_frozen(ClassId::RANGE, Body::Range(b, e, excl))))
+        // range_init: `b <=> e` must not be nil (unless one is nil or both are fixnums).
+        if !(b.both_fixnum(e) || b == Value::NIL || e == Value::NIL) && compare_or_none(vm, b, e, a.top())?.is_none() {
+            return err(ClassId::ARGUMENT_ERROR, "bad value for range");
+        }
+        let (b, e) = (vm.arg(&a, 0), vm.arg(&a, 1));
+        // A subclass (`class PR < Range`) makes instances of itself.
+        let class = if let Kind::Class(c) = vm.recv(&a).kind() { c } else { ClassId::RANGE };
+        Ok(vm.alloc(Object::new_frozen(class, Body::Range(b, e, excl))))
     });
     let first: Builtin = |vm, a| {
         if let Some(r) = via_array(vm, &a, "first")? {
@@ -1970,6 +2008,10 @@ fn range(vm: &mut Vm) {
         let o = vm.arg(&a, 0);
         let Some(Body::Range(..)) = vm.heap_body(o) else { return Ok(Value::FALSE) };
         range_same(vm, vm.recv(&a), o, a.top(), true)
+    });
+    vm.def(class, "hash", 0, |vm, a| {
+        let h = vm.key_hash(vm.recv(&a), a.top())?;
+        Ok(Value::fixnum((h >> 2) as i64).unwrap())
     });
     vm.def(class, "sum", -1, |vm, a| {
         if let Some(r) = via_array(vm, &a, "sum")? {
