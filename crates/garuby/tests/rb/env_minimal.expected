@@ -37,8 +37,8 @@ true
 true
 false
 nil
-"FIX4_Y"
-["FIX4_Y", "2"]
+"FIX4_K"
+["FIX4_K", "fix4-unique-value"]
 ["FIX4_Y", "2"]
 nil
 true
