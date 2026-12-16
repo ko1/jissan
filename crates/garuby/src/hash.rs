@@ -827,6 +827,11 @@ pub fn define(vm: &mut Vm) {
         crate::builtins::subclass_dup(vm, &a, copy)
     };
     vm.def(class, "dup", 0, dup);
+    // A plain Hash copy for the methods written in Ruby that walk a snapshot (a subclass's `each` is not theirs to call).
+    vm.def_private(class, "__dup0", 0, |vm, a| {
+        let copy = vm.hash(vm.recv(&a)).unwrap().clone();
+        Ok(vm.alloc(Object::new(ClassId::HASH, Body::Hash(Box::new(copy)))))
+    });
     // For keyword parameters (compile.rs `keywords`): the receiver is the Hash of the keyword
     // arguments, `required` the names that must be there, `allowed` all names (nil: `**rest`).
     vm.def(class, "__check_keywords", 2, |vm, a| {

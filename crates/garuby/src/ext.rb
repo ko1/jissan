@@ -226,19 +226,27 @@ end
 
 class String
   # What CRuby's StringValue / NUM2LONG do to an argument: to_str / to_int (TypeError when it has none).
+  # (written for a BasicObject too: no method of the argument is called but the conversion)
+  def __tname(o)
+    return "nil" if NilClass === o
+    return "true" if TrueClass === o
+    return "false" if FalseClass === o
+    ::Kernel.instance_method(:class).bind_call(o)
+  end
+
   def __sconv(o)
-    String.try_convert(o) or raise TypeError, "no implicit conversion of #{o.nil? ? 'nil' : o == true ? 'true' : o == false ? 'false' : o.class} into String"
+    String.try_convert(o) or raise TypeError, "no implicit conversion of #{__tname(o)} into String"
   end
 
   def __iconv(o)
-    return o if o.is_a?(Integer)
-    raise TypeError, "no implicit conversion from nil to integer" if o.nil?
-    raise TypeError, "no implicit conversion of #{o == true ? 'true' : o == false ? 'false' : o.class} into Integer" unless o.respond_to?(:to_int)
+    return o if Integer === o
+    raise TypeError, "no implicit conversion from nil to integer" if NilClass === o
+    raise TypeError, "no implicit conversion of #{__tname(o)} into Integer" unless ::Kernel.instance_method(:respond_to?).bind_call(o, :to_int)
     r = o.to_int
-    raise TypeError, "can't convert #{o.class} to Integer (#{o.class}#to_int gives #{r.class})" unless r.is_a?(Integer)
+    raise TypeError, "can't convert #{__tname(o)} to Integer (#{__tname(o)}#to_int gives #{__tname(r)})" unless Integer === r
     r
   end
-  private :__sconv, :__iconv
+  private :__tname, :__sconv, :__iconv
 
   def upto(max, excl = false)
     return to_enum(:upto, max, excl) unless block_given?
@@ -322,7 +330,7 @@ class String
     __check_frozen
     val = args.pop
     a = args[0]
-    a = __iconv(a) unless a.is_a?(Integer) || a.is_a?(Range) || a.is_a?(String) || a.is_a?(Regexp) || !a.respond_to?(:to_int)
+    a = __iconv(a) unless Integer === a || Range === a || String === a || Regexp === a
     case a
     when Integer
       len = args[1]

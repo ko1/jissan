@@ -1068,7 +1068,12 @@ pub fn compare(vm: &mut Vm, x: Value, y: Value, top: usize) -> Result<Ordering> 
 
 /// `best <=> v`; the error names the pair as master prints it: `v` first when either is a heap object, else `best` first.
 fn ary_cmp(vm: &mut Vm, best: Value, v: Value, top: usize) -> Result<Ordering> {
-    if let Some(o) = compare_or_none(vm, best, v, top)? {
+    // `<=>` may run Ruby and move the objects: read them again for the message.
+    let (rb, rv) = (vm.push_root(best), vm.push_root(v));
+    let c = compare_or_none(vm, best, v, top);
+    let (best, v) = (vm.root(rb), vm.root(rv));
+    vm.ec.roots.truncate(rb);
+    if let Some(o) = c? {
         return Ok(o);
     }
     let (x, y) = if v.is_object() || best.is_object() { (v, best) } else { (best, v) };
