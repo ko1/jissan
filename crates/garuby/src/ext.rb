@@ -909,6 +909,8 @@ class Enumerator
 
     def __init(enums) = @enums = enums
 
+    undef_method :next, :peek, :next_values, :peek_values
+
     def each(&blk)
       return self unless blk
       __prod(0, [], &blk)
