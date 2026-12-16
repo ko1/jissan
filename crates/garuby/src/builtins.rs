@@ -156,11 +156,13 @@ fn kernel(vm: &mut Vm) {
             return implicit(vm, &a, 0, "to_hash", "Hash");
         }
         let n = implicit(vm, &a, 0, "to_int", "Integer")?;
-        if !n.is_fixnum() {
+        // NUM2LONG: a Bignum within a long stays a Bignum (callers only compare it)
+        let long = if n.is_fixnum() { Some(n.as_fixnum()) } else { vm.bignum_of(n).and_then(|b| b.to_i64()) };
+        let Some(long) = long else {
             return err(ClassId::RANGE_ERROR, "bignum too big to convert into 'long'");
-        }
+        };
         let (min, msg) = [(0, "attempt to take negative size"), (0, "attempt to drop negative size"), (1, "invalid slice size"), (1, "invalid size")][kind & 3];
-        if n.as_fixnum() < min {
+        if long < min {
             return err(ClassId::ARGUMENT_ERROR, msg);
         }
         Ok(n)
@@ -502,12 +504,11 @@ fn kernel(vm: &mut Vm) {
     });
     let object_id: Builtin = |vm, a| {
         let s = vm.recv(&a);
-        Ok(Value::fixnum(match s.kind() {
-            Kind::Fixnum => 2 * s.as_fixnum() + 1,
-            Kind::Object(_) => 8 * vm.heap.get(s).id as i64,
-            _ => s.raw() as i64 >> 1,
-        })
-        .unwrap())
+        Ok(vm.new_integer_i128(match s.kind() {
+            Kind::Fixnum => 2 * s.as_fixnum() as i128 + 1,
+            Kind::Object(_) => 8 * vm.heap.get(s).id as i128,
+            _ => (s.raw() as i64 >> 1) as i128,
+        }))
     };
     vm.def(kernel, "object_id", 0, object_id);
     vm.def(ClassId::BASIC_OBJECT, "__id__", 0, object_id);
@@ -1267,6 +1268,10 @@ fn string(vm: &mut Vm) {
     vm.def(string, "intern", 0, to_sym);
     // Kernel#Integer(str): decimal or 0x / 0b / 0o / 0 prefixed, `_` between digits; no Float, no base.
     vm.def_private(ClassId::KERNEL, "Integer", -1, |vm, a| {
+        // A base, `exception:`, or a wrong argument count: kinteger.rb.
+        if a.argc != 1 || a.kw {
+            return integer_slow(vm, &a);
+        }
         let x = vm.arg(&a, 0);
         if x.is_fixnum() {
             return Ok(x);
@@ -1284,7 +1289,6 @@ fn string(vm: &mut Vm) {
             return err(ClassId::TYPE_ERROR, format!("can't convert {} into Integer", operand_name(vm, x)));
         };
         let text = String::from_utf8_lossy(b).into_owned();
-        let bad = || err(ClassId::ARGUMENT_ERROR, format!("invalid value for Integer(): {}", string_inspect(text.as_bytes())));
         let t = text.trim_matches(|c: char| c.is_ascii_whitespace());
         let (neg, t) = match t.strip_prefix('-') {
             Some(r) => (true, r),
@@ -1299,11 +1303,11 @@ fn string(vm: &mut Vm) {
             _ => (10, &lower[..]),
         };
         if digits.is_empty() || digits.starts_with(['_', '-', '+']) || digits.ends_with('_') || digits.contains("__") {
-            return bad();
+            return integer_retry(vm, &a);
         }
         match crate::bigint::BigInt::parse(&digits.replace('_', ""), radix) {
             Some(n) => Ok(vm.new_integer(if neg { n.neg() } else { n })),
-            None => bad(),
+            None => integer_retry(vm, &a),
         }
     });
     // Kernel#String: `to_str`, then `to_s` (CRuby's rb_String).
@@ -1531,7 +1535,14 @@ fn string_aref(vm: &mut Vm, a: Args) -> Result {
     }
     let i = vm.arg(&a, 0);
     let int = |vm: &Vm, v: Value| -> Result<i64> {
-        if v.is_fixnum() { Ok(v.as_fixnum()) } else { err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, v))) }
+        if v.is_fixnum() {
+            return Ok(v.as_fixnum());
+        }
+        if let Some(b) = vm.bignum_of(v) {
+            // NUM2LONG
+            return b.to_i64().map_or_else(|| err(ClassId::RANGE_ERROR, "bignum too big to convert into 'long'"), Ok);
+        }
+        err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, v)))
     };
     if matches!(vm.heap_body(i), Some(Body::Regexp(_))) {
         // Regexp#match sets `$~`; the capture is a number or a name, as MatchData#[].
@@ -1549,12 +1560,15 @@ fn string_aref(vm: &mut Vm, a: Args) -> Result {
         let (start, len) = (int_at(vm, &a, 0)?, int_at(vm, &a, 1)?);
         let start = if start < 0 { start + n } else { start };
         (len >= 0 && (0..=n).contains(&start)).then(|| (start, len.min(n - start)))
-    } else if let Some(Body::Range(b, e, excl)) = vm.heap_body(i) {
-        let (b, e, excl) = (*b, *e, *excl);
-        let start = if b == Value::NIL { 0 } else { int(vm, b)? };
+    } else if let Some(Body::Range(b, _, excl)) = vm.heap_body(i) {
+        let (b, excl) = (*b, *excl);
+        // to_int may run Ruby (and GC): the ends are read from the Range again after each
+        let start = if b == Value::NIL { 0 } else if vm.is_integer(b) { int(vm, b)? } else { int_at_value(vm, b, a.top())? };
+        let Some(Body::Range(_, e, _)) = vm.heap_body(vm.arg(&a, 0)) else { unreachable!() };
+        let e = *e;
         let start = if start < 0 { start + n } else { start };
-        let end = if e == Value::NIL { n } else { int(vm, e)? };
-        let end = if e == Value::NIL { end } else { (if end < 0 { end + n } else { end }) + (!excl) as i64 };
+        let end = if e == Value::NIL { n } else if vm.is_integer(e) { int(vm, e)? } else { int_at_value(vm, e, a.top())? };
+        let end = if e == Value::NIL { end } else { (if end < 0 { end + n } else { end }).saturating_add((!excl) as i64) };
         (0..=n).contains(&start).then(|| (start, (end.min(n) - start).max(0)))
     } else if vm.string_bytes(i).is_some() {
         let o = str_at(vm, &a, 0)?;
@@ -3054,6 +3068,36 @@ fn complex_load(vm: &mut Vm, a: &Args, name: &str) -> Result {
     vm.send_kw(recv, intern(name), &args, a.blk, a.kw, a.top())
 }
 
+/// Kernel#Integer beyond the plain one-argument case (and its errors): kinteger.rb's `__integer_slow`.
+#[cold]
+#[inline(never)]
+fn integer_slow(vm: &mut Vm, a: &Args) -> Result {
+    integer_send(vm, a, "__integer_slow")
+}
+
+/// A string the fast path refused (`0d19`, `0_8`, ...): kinteger.rb's `__integer_try` gives nil when it is not
+/// an Integer either, and the error is raised here (so the backtrace has `Integer` only).
+#[cold]
+#[inline(never)]
+fn integer_retry(vm: &mut Vm, a: &Args) -> Result {
+    let r = integer_send(vm, a, "__integer_try")?;
+    if r != Value::NIL {
+        return Ok(r);
+    }
+    let text = string_inspect(vm.string_bytes(vm.arg(a, 0)).unwrap());
+    err(ClassId::ARGUMENT_ERROR, format!("invalid value for Integer(): {text}"))
+}
+
+fn integer_send(vm: &mut Vm, a: &Args, name: &str) -> Result {
+    let slow = intern(name);
+    if vm.lookup(ClassId::KERNEL, intern("__integer_slow")).is_none() {
+        crate::require::load_source(vm, "<internal:kinteger>", include_bytes!("kinteger.rb"), a.top())?;
+    }
+    let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(a, i)).collect();
+    let recv = vm.recv(a);
+    vm.send_kw(recv, slow, &args, a.blk, a.kw, a.top())
+}
+
 /// The methods that make the first Rational: each loads rational.rb (which redefines them all) and calls itself again.
 fn rational_stubs(vm: &mut Vm) {
     vm.def_private(ClassId::KERNEL, "Rational", -1, |vm, a| rational_load(vm, &a, "Rational"));
@@ -3720,9 +3764,25 @@ pub(crate) fn int_at(vm: &mut Vm, a: &Args, i: usize) -> Result<i64> {
     }
     let r = implicit(vm, a, i, "to_int", "Integer")?;
     if !r.is_fixnum() {
+        // (a Bignum within a long reaches allocators here: only index conversions take it, see `int` in array.rs)
         return err(ClassId::RANGE_ERROR, "bignum too big to convert into 'long'");
     }
     Ok(r.as_fixnum())
+}
+
+/// NUM2LONG of `x` through `to_int` (the caller read `x` from a rooted place).
+fn int_at_value(vm: &mut Vm, x: Value, top: usize) -> Result<i64> {
+    let Some(m) = vm.lookup(vm.class_of(x), intern("to_int")) else {
+        return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, x)));
+    };
+    let r = vm.call(m, x, &[], NO_BLOCK, top)?;
+    if r.is_fixnum() {
+        return Ok(r.as_fixnum());
+    }
+    match vm.bignum_of(r) {
+        Some(b) => b.to_i64().map_or_else(|| err(ClassId::RANGE_ERROR, "bignum too big to convert into 'long'"), Ok),
+        None => err(ClassId::TYPE_ERROR, format!("can't convert {} into Integer", operand_name(vm, x))),
+    }
 }
 
 /// `dup` of an Array / Hash: `copy` (a plain Array / Hash with the elements) becomes an instance of the receiver's class

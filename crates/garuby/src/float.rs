@@ -470,9 +470,17 @@ pub fn define(vm: &mut Vm) {
     vm.def_private(ClassId::KERNEL, "format", -1, format);
     vm.def_private(ClassId::KERNEL, "sprintf", -1, format);
     vm.def(ClassId::STRING, "%", 1, |vm, a| {
+        let mut x = vm.arg(&a, 0);
+        // rb_check_array_type: an object with `to_ary` is the argument list
+        if vm.array(x).is_none() && x.is_object() {
+            if let Some(arr) = vm.check_array_type(x, a.top())? {
+                x = arr;
+            } else {
+                x = vm.arg(&a, 0);
+            }
+        }
         let fmt = vm.string_bytes(vm.recv(&a)).unwrap().to_vec();
         let base = vm.ec.roots.len();
-        let x = vm.arg(&a, 0);
         match vm.array(x) {
             Some(elems) => {
                 let elems = elems.clone();

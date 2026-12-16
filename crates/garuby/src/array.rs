@@ -24,6 +24,10 @@ fn int(vm: &Vm, v: Value) -> Result<i64> {
     if v.is_fixnum() {
         return Ok(v.as_fixnum());
     }
+    if let Some(b) = vm.bignum_of(v) {
+        // NUM2LONG: a Bignum within a long is that number
+        return b.to_i64().map_or_else(|| err(ClassId::RANGE_ERROR, "bignum too big to convert into 'long'"), Ok);
+    }
     err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", crate::builtins::operand_name(vm, v)))
 }
 
@@ -89,12 +93,11 @@ fn array(vm: &mut Vm) {
             let (start, count) = (int_at(vm, &a, 0)?, int_at(vm, &a, 1)?);
             return Ok(slice(vm, vm.recv(&a), start, count));
         }
-        if let Some(Body::Range(b, e, excl)) = vm.heap_body(i) {
-            let (b, e, excl) = (int(vm, *b)?, *e, *excl);
-            let e = if e == Value::NIL { -1 } else { int(vm, e)? };
-            let b = if b < 0 { b + n as i64 } else { b };
-            let e = if e < 0 { e + n as i64 } else { e } - excl as i64;
-            return Ok(slice(vm, s, b, e - b + 1));
+        if let Some(Body::Range(..)) = vm.heap_body(i) {
+            return Ok(match range_beg_len(vm, i, n, true)? {
+                Some((b, l)) => slice(vm, s, b as i64, l as i64),
+                None => Value::NIL,
+            });
         }
         let i = int_at(vm, &a, 0)?;
         let s = vm.recv(&a);
@@ -132,6 +135,9 @@ fn array(vm: &mut Vm) {
         let i = if i < 0 { i + n } else { i };
         if i < 0 {
             return err(ClassId::INDEX_ERROR, format!("index {} too small for array; minimum: -{n}", i - n));
+        }
+        if i >= MAX_ALLOC_ELEMS {
+            return err(ClassId::INDEX_ERROR, format!("index {i} too big"));
         }
         vm.with_array(s, |arr| {
             if i as usize >= arr.len() {
@@ -353,6 +359,9 @@ fn array(vm: &mut Vm) {
         let len = len(vm, vm.recv(&a)) as i64;
         if len > 0 && n > (1i64 << 60) / len {
             return err(ClassId::ARGUMENT_ERROR, "argument too big");
+        }
+        if len == 0 {
+            return Ok(vm.new_array(Vec::new()));
         }
         if len * n > MAX_ALLOC_ELEMS {
             return err(ClassId::ARGUMENT_ERROR, "array size too big");
@@ -829,6 +838,9 @@ fn aset_part(vm: &mut Vm, a: &Args) -> Result {
     } else {
         range_beg_len(vm, vm.arg(a, 0), n, false)?.unwrap()
     };
+    if beg as i64 >= MAX_ALLOC_ELEMS {
+        return err(ClassId::INDEX_ERROR, format!("index {beg} too big"));
+    }
     let v = vm.arg(a, a.argc - 1);
     let rpl = match vm.array(v) {
         Some(e) => e.clone(),
@@ -865,12 +877,12 @@ fn range_beg_len(vm: &Vm, r: Value, n: usize, clamp: bool) -> Result<Option<(usi
         end += n;
     }
     if !excl || e == Value::NIL {
-        end += 1;
+        end = end.saturating_add(1);
     }
     if clamp {
         end = end.min(n);
     }
-    Ok(Some((beg as usize, (end - beg).max(0) as usize)))
+    Ok(Some((beg as usize, end.saturating_sub(beg).max(0) as usize)))
 }
 
 /// `arr[start, count]`: nil if `start` is past the end.
@@ -1899,6 +1911,12 @@ fn range(vm: &mut Vm) {
                 if cnt >= MAX_ALLOC_ELEMS {
                     return err(ClassId::ARGUMENT_ERROR, "array size too big");
                 }
+                // past the fixnums: the Bignum path
+                if cnt > 0 && Value::fixnum(b.as_fixnum() + (cnt - 1)).is_none() {
+                    let from = crate::bigint::BigInt::from_i64(b.as_fixnum());
+                    let last = crate::bigint::BigInt::from_i64(b.as_fixnum() + (cnt - 1));
+                    return crate::bignum::range_take(vm, from, Some(last), Some(n as u64));
+                }
                 let v = (0..cnt).map(|k| Value::fixnum(b.as_fixnum() + k).unwrap()).collect();
                 return Ok(vm.new_array(v));
             }
@@ -1924,6 +1942,12 @@ fn range(vm: &mut Vm) {
             let n = int(vm, vm.arg(&a, 0))?;
             if n < 0 {
                 return err(ClassId::ARGUMENT_ERROR, "negative array size");
+            }
+            // beginless: the n numbers up to the end (past the fixnums too)
+            if b == Value::NIL && vm.is_integer(e) {
+                let hi = vm.big_of(e).unwrap().sub(&crate::bigint::BigInt::from_i64(excl as i64));
+                let lo = hi.sub(&crate::bigint::BigInt::from_i64(n)).add(&crate::bigint::BigInt::from_i64(1));
+                return crate::bignum::range_take(vm, lo, Some(hi), None);
             }
             if int_range {
                 let hi = e.as_fixnum() - excl as i64;
@@ -2208,7 +2232,7 @@ fn range(vm: &mut Vm) {
 }
 
 /// `x <=> y` as an Ordering, `None` if it is not comparable.
-fn compare_or_none(vm: &mut Vm, x: Value, y: Value, top: usize) -> Result<Option<Ordering>> {
+pub(crate) fn compare_or_none(vm: &mut Vm, x: Value, y: Value, top: usize) -> Result<Option<Ordering>> {
     if x.both_fixnum(y) {
         return Ok(Some(x.fix_cmp(y)));
     }

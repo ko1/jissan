@@ -342,9 +342,11 @@ class String
       __splice(i, len || 1, val)
     when Range
       s = a.begin || 0
+      s = s.to_int unless s.is_a?(Integer)
       s += size if s < 0
       raise RangeError, "#{a} out of range" if s < 0 || s > size
       e = a.end || size
+      e = e.to_int unless e.is_a?(Integer)
       e += size if e < 0
       e += 1 if !a.exclude_end? && a.end
       __splice(s, [e - s, 0].max, val)

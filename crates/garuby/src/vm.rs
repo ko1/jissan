@@ -4584,10 +4584,14 @@ impl<'p> Vm<'p> {
                 (d, self.new_array(elems))
             }
             Op::NewRange(d, b, e) | Op::NewRangeExclusive(d, b, e) => {
-                let (b, e) = (reg!(b), reg!(e));
-                if !self.range_ends_ok(b, e) {
+                let (rb, re) = (b, e);
+                let (b, e) = (reg!(rb), reg!(re));
+                // The shapes known to work; else range_init's `b <=> e` (a Rational end, ...)
+                if !self.range_ends_ok(b, e) && b != Value::NIL && e != Value::NIL && crate::array::compare_or_none(self, b, e, top)?.is_none() {
                     return err(ClassId::ARGUMENT_ERROR, "bad value for range");
                 }
+                // read again: the `<=>` call may have moved them
+                let (b, e) = (reg!(rb), reg!(re));
                 (d, self.alloc(Object::new_frozen(ClassId::RANGE, Body::Range(b, e, matches!(op, Op::NewRangeExclusive(..))))))
             }
             // `run` did the cache hits but the set that adds a slot.
