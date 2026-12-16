@@ -1597,10 +1597,16 @@ impl<'a> Compiler<'a> {
         Ok(cx.b.use_var(tmp))
     }
 
+    #[cold]
+    #[inline(never)]
+    fn too_deep<T>(&self, n: &Node) -> Result<T> {
+        Err(CompileError { line: self.pr.line_of(n.loc.start), msg: "stack level too deep".into(), too_deep: true })
+    }
+
     /// Compiles `n`; its instructions get its line.
     fn expr(&mut self, cx: &mut Cx<'a>, n: &'a Node) -> Result<Value> {
         if crate::vm::native_sp() < self.native_floor {
-            return Err(CompileError { line: self.pr.line_of(n.loc.start), msg: "stack level too deep".into(), too_deep: true });
+            return self.too_deep(n);
         }
         let outer = cx.b.set_line(self.pr.line_of(n.loc.start));
         let v = self.expr_at_line(cx, n);
