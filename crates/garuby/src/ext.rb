@@ -147,6 +147,22 @@ module Kernel
   end
   private :include
 
+  # Own singleton class plus the modules extended / prepended to it (before the superclass's singleton class).
+  def singleton_method(name)
+    name = name.to_sym
+    begin
+      sc = singleton_class
+    rescue TypeError
+      raise NameError.new("undefined singleton method '#{name}' for '#{inspect}'", name, receiver: self)
+    end
+    inherited = sc.superclass.ancestors
+    sc.ancestors.each do |m|
+      next if inherited.include?(m)
+      return method(name) if m.instance_methods(false).include?(name) || m.private_instance_methods(false).include?(name)
+    end
+    raise NameError.new("undefined singleton method '#{name}' for '#{inspect}'", name, receiver: self)
+  end
+
   def exit(status = true)
     raise SystemExit.new(status, "exit")
   end

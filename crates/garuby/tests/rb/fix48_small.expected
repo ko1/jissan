@@ -1,0 +1,18 @@
+:bar
+:baz
+:quux
+NameError
+NameError
+NameError
+NameError
+1
+2
+[NameError, :b]
+[NameError, "undefined singleton method 'b' for '1'"]
+NameError
+5
+:n
+"m"
+#<ArgumentError: unknown keyword: :foo>
+ArgumentError
+7

@@ -1812,7 +1812,14 @@ impl<'a> Compiler<'a> {
                     Kind::SymbolNode { unescaped } => std::str::from_utf8(unescaped).ok().map(intern),
                     _ => None,
                 };
-                let (Some(new), Some(old)) = (name(new_name), name(old_name)) else { return self.unsupported(n, "alias of an interpolated Symbol") };
+                let (Some(new), Some(old)) = (name(new_name), name(old_name)) else {
+                    // An interpolated Symbol: a hidden method resolves the class of the lexical scope.
+                    let new = self.expr(cx, new_name)?;
+                    let old = self.expr(cx, old_name)?;
+                    let s = cx.self_v;
+                    self.send_fc(cx, s, intern("__alias_method"), &[new, old], true);
+                    return Ok(cx.nil());
+                };
                 cx.push(Insn::SetMethodAlias(new, old));
                 Ok(cx.nil())
             }
