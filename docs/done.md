@@ -659,3 +659,4 @@ puts [1,2].sum
 - [x] freeze-1 (2): 凍結したオブジェクトの特異クラスへの定義（`def o.x` / `define_singleton_method` / `singleton_class.define_method`）は FrozenError（actual 通る、expected FrozenError）。`freeze` が特異クラスも凍結し、凍結済みのオブジェクトの特異クラスは凍結で作る。
 - [x] freeze-1 (4): `nil.to_s`・`true.to_s` / `inspect`・`false.to_s` / `inspect`・`Symbol#to_s` は凍結（master: `nil.to_s.frozen?` true、`nil.inspect` は false）。`StringIO.new(凍結した String)` は書き込みを IOError "not opened for writing"、"w" などの mode は Errno::EACCES、`string=` も凍結を見る。
 - [x] freeze-1 (6): すでに compare_by_identity の凍結した Hash の `compare_by_identity` は self（凍結で identity でないものは FrozenError のまま）。
+- [x] 新しく timeout する 3 本（2026-12-06 全体の関門、master ea9728f）: `cov_itmut342_1201`・`fix24_clamp_set_1201` は hit-1 で直した。3 本目の `endless_limits_1122` は 2026-12-16 に timeout しない（STRESS でも FAIL の出力差だけ、差は todo に移した）。`cov_lazy59_1129`・`cov_lz278_1130` は単独では通る（負荷による遅さ）。
