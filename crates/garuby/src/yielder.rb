@@ -28,6 +28,8 @@ class Enumerator
       @blk = blk
     end
 
+    def inspect = "#<Enumerator::Yielder:0x#{'%016x' % (object_id * 8)}>"
+
     def <<(v)
       @blk.call(v)
       self

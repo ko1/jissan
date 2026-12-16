@@ -1,0 +1,41 @@
+4
+[RuntimeError, "boom"]
+12
+1999999
+2000000.5
+8
+55
+110
+"abc"
+[TypeError, "can't iterate from Float"]
+[TypeError, "can't copy execution context"]
+Enumerator
+Enumerator
+[FrozenError, FrozenError, FrozenError, 2]
+[TypeError, "can't copy execution context"]
+[2, 4]
+1
+2
+nil
+nil
+Integer
+Enumerator::Yielder
+Class
+[TypeError, "allocator undefined for Enumerator::ArithmeticSequence"]
+[TypeError, "allocator undefined for Enumerator::ArithmeticSequence"]
+Enumerator
+[TypeError, "wrong argument type product (expected enumerator)"]
+[TypeError, "wrong argument type product (expected enumerator)"]
+Infinity
+Enumerator
+[nil, nil]
+[3, nil]
+[1, 2]
+"#<#<Class:0xX>:0xX>"
+"#<Enumerator: #<#<Class:0xX>:0xX>:each>"
+"#<Enumerator: #<Enumerator::Generator:0xX>:each>"
+nil
+[3, []]
+:fed
+[1, 3]
+[NoMethodError, "undefined method 'feed' for an instance of Enumerator::Chain"]

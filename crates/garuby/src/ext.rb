@@ -673,6 +673,58 @@ class Range
 end
 
 module Enumerable
+  # Chunks that start at (slice_before) / end at (slice_after) an element matching the pattern or block.
+  def slice_before(*pat, &b)
+    if b
+      raise ArgumentError, "wrong number of arguments (given #{pat.size}, expected 0)" unless pat.empty?
+    else
+      raise ArgumentError, "wrong number of arguments (given #{pat.size}, expected 1)" unless pat.size == 1
+      pat = pat[0]
+      b = proc { |x| pat === x }
+    end
+    src = self
+    lazy = Enumerator.const_defined?(:Lazy) && is_a?(Enumerator::Lazy)
+    r = Enumerator.new do |y|
+      cur = nil
+      src.each do |*xs|
+        x = xs.size <= 1 ? xs[0] : xs
+        if cur && b.call(x)
+          y << cur
+          cur = [x]
+        else
+          (cur ||= []) << x
+        end
+      end
+      y << cur if cur
+    end
+    lazy ? r.lazy : r
+  end
+
+  def slice_after(*pat, &b)
+    if b
+      raise ArgumentError, "both pattern and block are given" unless pat.empty?
+    else
+      raise ArgumentError, "wrong number of arguments (given #{pat.size}, expected 1)" unless pat.size == 1
+      pat = pat[0]
+      b = proc { |x| pat === x }
+    end
+    src = self
+    lazy = Enumerator.const_defined?(:Lazy) && is_a?(Enumerator::Lazy)
+    r = Enumerator.new do |y|
+      cur = nil
+      src.each do |*xs|
+        x = xs.size <= 1 ? xs[0] : xs
+        (cur ||= []) << x
+        if b.call(x)
+          y << cur
+          cur = nil
+        end
+      end
+      y << cur if cur
+    end
+    lazy ? r.lazy : r
+  end
+
   def slice_when(&b)
     raise ArgumentError, "tried to create Proc object without a block" unless b
     src = self
@@ -1151,7 +1203,9 @@ class Enumerator
 
     def __init(enums) = @enums = enums
 
-    undef_method :next, :peek, :next_values, :peek_values
+    def with_index(*, &b) = b ? raise(TypeError, "wrong argument type product (expected enumerator)") : super
+
+    undef_method :next, :peek, :next_values, :peek_values, :feed
 
     def each(&blk)
       return self unless blk

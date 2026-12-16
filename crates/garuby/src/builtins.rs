@@ -508,15 +508,21 @@ fn kernel(vm: &mut Vm) {
     vm.def(kernel, "object_id", 0, object_id);
     vm.def(ClassId::BASIC_OBJECT, "__id__", 0, object_id);
     vm.def_private(kernel, "loop", 0, |vm, a| {
-        need_block(&a, "loop")?;
+        if a.blk == NO_BLOCK {
+            let inf = vm.new_float(f64::INFINITY);
+            return enumerator(vm, &a, "loop", inf);
+        }
         loop {
             match vm.yield_block(&a, &[]) {
-                // StopIteration (an Enumerator's `next` at its end) ends it; its `result` is not kept.
-                Err(e) if e.jump.is_none() && vm.subclass_of(e.class, ClassId::STOP_ITERATION) => return Ok(Value::NIL),
+                // StopIteration (an Enumerator's `next` at its end) ends it, `loop` returns its `result`.
+                Err(e) if e.jump.is_none() && vm.subclass_of(e.class, ClassId::STOP_ITERATION) => {
+                    return Ok(e.exception_obj().map_or(Value::NIL, |x| vm.get_ivar(x, intern("@result"))));
+                }
                 r => r?,
             };
         }
     });
+    vm.def(ClassId::STOP_ITERATION, "result", 0, |vm, a| Ok(vm.get_ivar(vm.recv(&a), intern("@result"))));
     let then: Builtin = |vm, a| {
         need_block(&a, "then")?;
         let s = vm.recv(&a);
@@ -3906,7 +3912,7 @@ pub(crate) fn addr_to_s(vm: &Vm, v: Value) -> String {
     if !v.is_object() {
         return vm.any_to_s(v);
     }
-    let class = vm.class_name(vm.real_class(vm.class_of(v)));
+    let class = vm.class_display(vm.real_class(vm.class_of(v)));
     format!("#<{class}:0x{:016x}>", 8 * vm.heap.get(v).id)
 }
 

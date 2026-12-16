@@ -1,6 +1,56 @@
 # Enumerator::Chain, Enumerator::ArithmeticSequence, next_values / peek_values and Numeric#step (loaded at the first call of any;
 # the stubs are in structs.rs, natives `__fstep_size` come with the load).
 class Enumerator
+  def next
+    v = peek
+    @peeked = false
+    v
+  end
+
+  # The fiber yields the Array of one yield's arguments (next_values, enumx.rb); the block
+  # returns the `feed` value (enumx.rb), and the each's return value is StopIteration#result.
+  def peek
+    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    unless @peeked
+      unless @done
+        @fiber ||= Fiber.new do
+          @result = @recv.__send__(@meth, *@args) do |*xs|
+            Fiber.yield(xs)
+            f = @feed
+            @feed = nil
+            f && f[0]
+          end
+          @done = true
+          nil
+        end
+        begin
+          v = @fiber.resume
+        rescue Exception
+          @fiber = nil # CRuby starts over after an exception out of the each
+          raise
+        end
+      end
+      if @done
+        x = StopIteration.new("iteration reached an end")
+        x.instance_variable_set(:@result, @result)
+        raise x
+      end
+      @buffer = v
+      @peeked = true
+    end
+    @buffer.size <= 1 ? @buffer[0] : @buffer
+  end
+
+  # (A fiber left suspended is not collected: docs/frames.md 8.7.)
+  def rewind
+    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    @fiber = nil
+    @done = false
+    @feed = @result = nil
+    @peeked = false
+    self
+  end
+
   def peek_values
     peek
     @buffer.dup
@@ -13,6 +63,21 @@ class Enumerator
   end
 
   def +(other) = Chain.new(self, other)
+
+  # The value the next `yield` of the each returns (the block's value: `map`, `select`...).
+  def feed(v)
+    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    raise TypeError, "feed value already set" if @feed
+    @feed = [v]
+    nil
+  end
+
+  def initialize_copy(_)
+    raise TypeError, "can't copy execution context" if @fiber && !@done
+    super
+    @fiber = @done = @peeked = @buffer = @feed = @result = nil
+  end
+  private :initialize_copy
 
   # Enumerator.produce([initial]) { |prev| next }: infinite, ends when the block raises StopIteration.
   def self.produce(*args, &blk)
@@ -60,7 +125,7 @@ class Enumerator
       total
     end
 
-    undef_method :next, :peek, :next_values, :peek_values
+    undef_method :next, :peek, :next_values, :peek_values, :feed
 
     def rewind
       @enums.reverse_each { |e| e.rewind if e.respond_to?(:rewind) }
@@ -77,6 +142,9 @@ class Enumerator
     class << self
       undef_method :new
     end
+
+    def dup = raise(TypeError, "allocator undefined for Enumerator::ArithmeticSequence")
+    def clone(freeze: nil) = dup
 
     def __init(recv, meth, args, kw, b, e, st, excl)
       @aseq_recv = recv
