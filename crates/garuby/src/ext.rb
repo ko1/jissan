@@ -1031,3 +1031,63 @@ class << Enumerator
     blk ? e.each(&blk) : e
   end
 end
+
+class Proc
+  def >>(g)
+    raise TypeError, "callable object is expected" unless g.respond_to?(:call)
+    f = self
+    if lambda?
+      lambda { |*a, **kw, &b| g.call(f.call(*a, **kw, &b)) }
+    else
+      proc { |*a, **kw, &b| g.call(f.call(*a, **kw, &b)) }
+    end
+  end
+
+  def <<(g)
+    raise TypeError, "callable object is expected" unless g.respond_to?(:call)
+    f = self
+    if g.respond_to?(:lambda?) ? g.lambda? : true
+      lambda { |*a, **kw, &b| f.call(g.call(*a, **kw, &b)) }
+    else
+      proc { |*a, **kw, &b| f.call(g.call(*a, **kw, &b)) }
+    end
+  end
+
+  def curry(n = nil)
+    arity = self.arity
+    if lambda?
+      req = arity < 0 ? -arity - 1 : arity
+      if n
+        raise ArgumentError, "wrong number of arguments (given #{n}, expected #{req})" if arity >= 0 ? n != arity : n < req
+      end
+    else
+      req = arity < 0 ? -arity - 1 : arity
+    end
+    n ||= req
+    __curry(n, [])
+  end
+
+  def __curry(n, acc)
+    f = self
+    lam = lambda?
+    body = proc { |*a|
+      all = acc + a
+      all.size >= n ? f.call(*all) : f.__curry(n, all)
+    }
+    lam ? lambda(&body) : body
+  end
+end
+
+class Method
+  def >>(g)
+    to_proc >> g
+  end
+
+  def <<(g)
+    to_proc << g
+  end
+
+  def curry(n = nil)
+    to_proc.curry(n)
+  end
+end

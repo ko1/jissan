@@ -1,9 +1,9 @@
 //! Proc: `proc { }`, `lambda { }`, `-> { }`, `&b`, `&:name`, and calling them.
 
 use crate::heap::{Body, Object, ProcData};
-use crate::insn::{FuncId, intern};
+use crate::insn::FuncId;
 use crate::value::{ClassId, Kind, Value};
-use crate::vm::{Args, Builtin, NO_BLOCK, Result, Vm, err};
+use crate::vm::{Builtin, NO_BLOCK, Vm, err};
 
 /// As CRuby's rb_proc_arity (and a method's, as a lambda's): the fewest and most arguments (the
 /// keywords count as one, required if one of them is); -(min + 1) for a lambda that takes more
@@ -74,9 +74,6 @@ pub fn define(vm: &mut Vm) {
         vm.def(class, name, -1, call);
     }
     vm.def(class, "to_proc", 0, |vm, a| Ok(vm.recv(&a)));
-    for c in [class, ClassId::METHOD] {
-        vm.def_private(c, "method_missing", -1, ext_stub);
-    }
 
     vm.def(class, "lambda?", 0, |vm, a| Ok(Value::bool(vm.proc_data(vm.recv(&a)).unwrap().lambda)));
     vm.def(class, "source_location", 0, |vm, a| {
@@ -146,19 +143,4 @@ pub fn define(vm: &mut Vm) {
         let data = ProcData { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, method: None, cref: 0, home: 0, lambda: true, sym: Some(s), outer: Value::NIL, brk: NO_BLOCK };
         Ok(vm.alloc(Object::new(ClassId::PROC, Body::Proc(data))))
     });
-}
-
-/// Proc#method_missing / Method#method_missing: the first call of `>>`, `<<` or `curry` (either class) loads
-/// procext.rb, which defines them; the stubs remove themselves and the call is resent.
-fn ext_stub(vm: &mut Vm, a: Args) -> Result {
-    let Kind::Symbol(name) = vm.arg(&a, 0).kind() else { return err(ClassId::ARGUMENT_ERROR, "no method name given") };
-    crate::require::load_source(vm, "<internal:procext>", include_bytes!("procext.rb"), a.top())?;
-    for c in [ClassId::PROC, ClassId::METHOD] {
-        vm.methods.remove(&(c, intern("method_missing")));
-        vm.visibility.remove(&(c, intern("method_missing")));
-    }
-    // Read after the load (a GC point): the receiver and block stay rooted in the args.
-    let recv = vm.recv(&a);
-    let args: Vec<Value> = (1..a.argc).map(|i| vm.arg(&a, i)).collect();
-    vm.send_kw(recv, name, &args, a.blk, a.kw, a.top())
 }
