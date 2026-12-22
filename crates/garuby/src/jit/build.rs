@@ -6,9 +6,9 @@
 //! Guards that a loop of typed ops alone would run on every turn are run once, at the end of
 //! each block that enters it (`Pre`, docs/jit.md 5.4).
 
-use super::kassan::{Arith, Cmp, Entry, FloatOp, Kassan, Kfunc, Num, Place, Snap};
+use super::kassan::{Arith, Callee, Cmp, Entry, FloatOp, Kassan, Kfunc, Num, Place, RecvGuard, Snap};
 use super::{SAW_FIXNUM, SAW_FLOAT, SAW_FLONUM};
-use crate::code::{Code, LowerMap, NO_PC, NO_REG, live_values};
+use crate::code::{Code, LowerMap, NO_PC, NO_REG, Op, live_values};
 use crate::insn::{BinaryOp, Insn};
 use bassan::{ArgList, BlockData, Cfg, Edge, Func, Inst, Liveness, Term, Value};
 
@@ -93,6 +93,21 @@ struct Build<'a> {
     pre: Vec<Vec<Pre>>,
     /// The snapshots of `Pre`s: (snapshot, header).
     edge_snaps: Vec<(u32, usize)>,
+    /// What the sends may call natively.
+    sites: &'a Sites,
+    calls: Vec<Callee>,
+    /// A `Call` takes `self` to be of `Sites::self_class`.
+    spec: bool,
+}
+
+/// What the inline caches say of the function's sends, when it is compiled.
+#[derive(Default)]
+pub struct Sites {
+    /// By send site: a method that can be called natively (`Vm::jit_callee`); its guard is
+    /// for a receiver that is not known to be `self`.
+    pub callees: std::collections::HashMap<u32, Callee>,
+    /// The class of `self` in the frame that is compiled, if the body may assume it.
+    pub self_class: Option<u32>,
 }
 
 impl Build<'_> {
@@ -220,6 +235,22 @@ impl Build<'_> {
         self.proved[num as usize][x.index()].push(blk);
     }
 
+    /// The callee of the send at `site` to `recv`, if the call can be native: its number.
+    /// `self`'s class is the body's assumption (no guard, docs/jit.md 3.3); a `self` of
+    /// another class than the cache's would never pass a guard.
+    fn callee(&mut self, site: u32, recv: Value) -> Option<u32> {
+        let mut c = *self.sites.callees.get(&site)?;
+        if self.func.blocks[0].params.first() == Some(&recv) && self.map.reg[recv.index()] == 0 && let Some(class) = self.sites.self_class {
+            if c.class != class {
+                return None;
+            }
+            c.guard = RecvGuard::SelfClass;
+            self.spec = true;
+        }
+        self.calls.push(c);
+        Some(self.calls.len() as u32 - 1)
+    }
+
     fn snapshot(&mut self, pc: u32, out: &mut Vec<Kassan>) -> Value {
         let state = Value(self.num_values);
         self.num_values += 1;
@@ -268,6 +299,14 @@ impl Build<'_> {
                     (Typed::Cmp(op), Num::Flo) => out.push(Kassan::FloatCmp { op, dst, a: recv, b: arg }),
                     (Typed::Arith(_), _) => {}
                 }
+            }
+            // The site is the lowered op's (a unit's cache numbers are rebased when it is added).
+            Insn::Send { dst, recv, args, .. } if pc != NO_PC && let Op::Send(_, _, site) = self.code.ops[pc as usize].get() && let Some(call) = self.callee(site, recv) => {
+                let state = self.snapshot(pc, out);
+                // the callee may redefine anything
+                self.redef = 0;
+                let uses: Vec<Value> = std::iter::once(recv).chain(args.get(&self.func.pool).iter().copied()).collect();
+                out.push(Kassan::Call { dst, call, inst: n as u32, uses: self.list(&uses), state });
             }
             _ => out.push(self.interp(inst, n)?),
         }
@@ -424,8 +463,9 @@ impl Build<'_> {
 /// The KASSAN of `func`, whose code is `code` and whose map is `map`.  Err: why it has none.
 /// `profile`, `strict`: which `opt_*` ops are not typed (`Build::typed_at`); `no_hoist`: no
 /// guards before loops; `last`: no flonum op leaves.  With it: the sites typed as flonum ops
-/// that the profile has not seen.
-pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], strict: bool, no_hoist: bool, last: bool) -> Result<(Kfunc, Vec<u32>), String> {
+/// that the profile has not seen.  `sites`: the sends that may be native calls.
+#[allow(clippy::too_many_arguments)]
+pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sites: &Sites, strict: bool, no_hoist: bool, last: bool) -> Result<(Kfunc, Vec<u32>), String> {
     let nv = func.num_values as usize;
     let nb = func.blocks.len();
     let mut b = Build {
@@ -450,6 +490,9 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], str
         hoisted: vec![0; nb],
         pre: (0..nb).map(|_| Vec::new()).collect(),
         edge_snaps: Vec::new(),
+        sites,
+        calls: Vec::new(),
+        spec: false,
     };
     let cfg = Cfg::new(func);
     b.guess(&cfg);
@@ -549,5 +592,6 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], str
             });
         }
     }
-    Ok((Kfunc { f, snaps: b.snaps, reg, nregs: code.nregs }, b.assumed))
+    let self_class = sites.self_class.filter(|_| b.spec);
+    Ok((Kfunc { f, snaps: b.snaps, reg, nregs: code.nregs, frame: code.frame, calls: b.calls, self_class }, b.assumed))
 }

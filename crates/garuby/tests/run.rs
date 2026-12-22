@@ -164,6 +164,22 @@ fn jit_gives_up() {
     assert!(err.contains("jit: given up: 0 bodies") && err.contains("; 71 side exits taken\n"), "{err}");
 }
 
+/// Sends between compiled methods are native calls (docs/jit.md 5.6): `fib`'s two sends to
+/// itself; the body is patched when `fib` is defined again, and the new method's body calls
+/// natively in turn.  A send with a block is not one.
+#[test]
+fn jit_native_calls() {
+    let src = "def fib(n) = n < 2 ? n : fib(n - 1) + fib(n - 2)\np fib(20)\ndef fib(n) = n < 2 ? n : fib(n - 1) + fib(n - 2) + 1\np fib(10)";
+    let (out, err, ok) = garuby_env(&["--jit", "--jit-dump=kassan", "-e", src], &[("GARUBY_JIT_STATS", "1")]);
+    assert!(ok && out == "6765\n143\n", "{out}{err}");
+    assert!(err.contains("jit: native calls: 2 sites in bodies not patched, 2 cells; 1 bodies patched\n"), "{err}");
+    assert_eq!(err.matches(" or interp #").count(), 4, "{err}");
+    let src = "def each2 = yield(1) + yield(2)\ndef f(x) = each2 { |y| x + y }\nr = 0\ni = 0\nwhile i < 40\n  r = f(1)\n  i += 1\nend\np r";
+    let (out, err, ok) = garuby_env(&["--jit", "-e", src], &[("GARUBY_JIT_STATS", "1")]);
+    assert!(ok && out == "5\n", "{out}{err}");
+    assert!(err.contains("jit: native calls: 0 sites in bodies not patched, 0 cells; 0 bodies patched\n"), "{err}");
+}
+
 /// The registers of a context are allocated once and do not move (docs/jit.md 3.2): running
 /// out of them is a SystemStackError, as running out of frames is.  What can reach the limit
 /// is one call's arguments: a splat of 3,000,000 fits in the main context (16,777,216) and not

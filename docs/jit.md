@@ -5,7 +5,9 @@ Status (2026-12-22): jit-0 wrote the design; **stage 0 (the runway, section 6) i
 below and its numbers are in 5.1) and **stage 1 (the backend, `crates/jissan`) exists**
 (jit-s1, section 2.6 says what it settled and where it differs from the plan); **stage 2
 (first light) is built**: machine code runs under `--jit` (5.2), and its gate is met (5.4,
-which also has exits as data, the profile of `opt_*` ops and the exit limit).  Asked for by the user on
+which also has exits as data, the profile of `opt_*` ops and the exit limit); **stage 3's
+JIT -> JIT calls are built** (5.6: native calls through cells, patch points for
+invalidation).  Asked for by the user on
 2026-12-22 ("JIT 進めましょう。IR は BASSAN で十分だろうか？さらに IR 要る？ … 最高速の Ruby
 処理系作りましょう。unsafe は最小限でいきましょう。ただ、要るのもわかるので、躊躇しないでいいです。").
 It fills in design.md 8–11 and 15 (backend, low-level IR, calling convention, deopt metadata,
@@ -28,7 +30,7 @@ KASSAN (HIR) and TOSSAN (LIR) (the type `Kassan`, the module `jissan::tossan`).
 | GC in JIT code | No stack maps.  The interpreter's rule (no heap value outside the roots across a GC point, docs/gc.md) is the JIT's rule | 4.2 |
 | Calls | Native `call` / `ret` between JIT code, a control frame record (`Frame`) per call as today, an exception status in the return value; the interpreter is entered by a nested `run` | 3.3, 4.4 |
 | Deopt | Explicit side exits (design.md 9.1): write the live values to their slots, set the frame's pc, let the interpreter finish the frame | 3.5 |
-| Invalidation | Stages 2–4 need none: every assumption is checked in line, as the interpreter checks it.  Patch points come with the optimizer (stage 5) | 4.3 |
+| Invalidation | Stages 2–4 need none: every assumption is checked in line, as the interpreter checks it.  Patch points come with the optimizer (stage 5).  (As built: native calls have patch points already, 5.6) | 4.3 |
 | Heap layout | Keep `Value` = handle and `Vec<Object>` through stage 4; decide a redesign on sp4 numbers after it | 4.1 |
 | First target | fib below ZJIT in instruction count at stage 3 (the model of 1.2 says it is reachable without stack maps or patch points) | 1.2, 6 |
 
@@ -424,6 +426,12 @@ against (the interpreter's fast call makes the same split, vm.rs:4098).
 
 ### 3.3 Calls
 
+(As built, 5.6: the method is not guarded in line but by a patch point; the receiver's class
+is the body's assumption for `self`, a tag test for Integer, else a helper call; the body is
+called through a cell (`call [r12 + n]`), which holds a thunk into the interpreter while the
+callee has no machine code; the flags have `NATIVE` too; machine code keeps neither the
+frame stack's length nor `sp`, the helpers take them from `r13`.)
+
 **JIT -> JIT** (the receiver's class and the method are guarded against the site's inline
 cache, 4.5): the caller stores the receiver and the arguments in the callee's registers
 (`[rbx + 8*frame + 8*i]`), stores its own pc in its record (for backtraces, `unwind`, root
@@ -460,6 +468,10 @@ top (`base + code.frame`) when it is entered; helpers are the only GC points.  J
 
 ### 3.4 Returns and exceptions
 
+(As built, 5.6: as below, with the step of `unwind` in `Vm::jit_leave`, reached through the
+body's `EXIT_EXC` exit; a frame with a handler goes on in a nested `run`, whose value the
+body returns.)
+
 A call returns a `Value` in `rax`, or the word `EXC` (0x44, no `Value` has these bits:
 value.rs:142–151) when an exception, a `break` or a non-local `return` is on its way; the
 `RubyError` is in the VM (`Vm::jit_err`).  After every call: `cmp rax, EXC; je` (one fused
@@ -482,7 +494,9 @@ Unwinding by tables instead of the compare after each call is possible later (it
 ### 3.5 Side exits
 
 (As built, 5.2 and 5.4: the stub passes its number, `jit_exit` does the stores from the
-stub's record and returns `CONT`; no `run` is nested.)  The plan was:
+stub's record and returns `CONT`; no `run` is nested.  5.6: for a frame entered by a native
+call the plan below is what happens: `jit_exit` nests `run` and the body returns the frame's
+value, so the native caller does not notice.)  The plan was:
 A guard that fails jumps to its stub, which stores the snapshot's values that are not in their
 slots, and calls `jit_exit(vm, pc)`: it sets the frame's pc, flags the frame `ENTRY` and calls
 `Vm::run`.  The interpreter finishes the frame (calling into the interpreter or JIT code as it
@@ -586,6 +600,9 @@ What can change under compiled code, and what guards it:
 | a value of another type than seen | — | a type guard; failing -> **side exit** (3.5) | recompile after repeated exits |
 | TracePoint | none in garuby (no match for it in crates/garuby/src) | — | if added: discard all code (docs/ivar.md 2 says the same of ivar forwarding) |
 | `binding`, `eval` | read `self` and the environment only (design.md 6.6) | both always in their slots (3.1); environment variables are read from the environment each time | the same |
+
+(As built, 5.6: the second row is a patch point already at stage 3, keyed by the method's
+name; the third row also retires the bodies that assume `self` of the old class.)
 
 So until the optimizer exists, **nothing is ever invalidated**: a failed assumption about the
 world is re-checked at each use and falls back to the interpreter's own slow path for that one
@@ -704,6 +721,8 @@ in docs/unsafe.md in its form when the code lands.  Planned (numbers are estimat
 
 The helper bodies (`rt.rs`), the KASSAN, the lowering, the allocator and the assembler are safe
 code.  The raw-pointer mirrors of 3.2 and 4.1 are made with safe calls (`as_ptr`).
+(As built, 5.6: J4 also has the write of the pc through `r13` in `jit_op` (J4e) and the
+`set_len` of the frame stack up to the records machine code wrote (J4f): docs/unsafe.md 3.3.)
 
 **What Rust cannot check, in any module**: the generated code itself.  Its obligations are
 listed here so that each has a test or an assertion:
@@ -1097,6 +1116,201 @@ limit was 24 GB (the CRuby reference of three files needs 4-8 GB each).
   set, `nargs` the slot, `fast` the argument's register; hit = same class and serial, same shape
   (not frozen by construction).  The same check inline would be stage 3's `attr_*` in line.
 
+### 5.6 Stage 3, calls: JIT -> JIT (jit3-calls, 2026-12-22)
+
+A send whose inline cache holds a method of required parameters only (`send_op`'s fast call:
+`Cache::fast != 0`, `Method::Func`, the callee's frame at most `SMALL_FRAME` registers) is a
+native `call` of the callee's machine code.  Every other send (a block, optional or keyword
+arguments, a splat, `super`, `method_missing`, a visibility failure, a builtin, `attr_*`) is
+`Interp` as before.  What 3.3–3.5 and 4.3 planned differently is said here.
+
+**KASSAN.**  `Call { dst, call, inst, uses = [recv, args..], state }`: "call natively or do the
+send": every failed precondition goes to the `jit_op` of the send (`inst`), so the op is the
+send whatever happens.  `Kfunc::calls[call]` is the `Callee` (function, owner, name, cref, frame
+size, the receiver's class, its cell, the guard), `Kfunc::self_class` the class of `self` the
+body assumes.  The builder gets both from `Vm::jit_sites`, which reads the caches when the
+function is compiled (a send to `self` that has not run yet, the second `fib` of `fib`, gets
+its cache filled as the send would: `send_miss`).  The verifier checks the callee, the argument
+count and that a `SelfClass` receiver is register 0.
+
+**The receiver's class** (`RecvGuard`):
+
+| guard | when | code |
+|---|---|---|
+| `SelfClass` | the receiver is `self` and the cache's class is the class `self` has in the frame being compiled | none: the body is compiled for that class.  `enter_jit_calls` compares `class_of(self)` at the entry from the interpreter (a mismatch: the body is retired and the function's next body assumes no class, `Jit::poly`); a native caller's cell is keyed by the class |
+| `Fixnum` | the cache's class is Integer | `test recv, 1` (a Bignum goes to the send) |
+| `Class` | else | the helper `jit_class(vm, recv)` and a compare.  Not a heap read in line: the heap's layout changes between stages 3 and 4 (docs/heap2.md); then it is a load and a compare |
+
+**The call** (`lower::call`, `lower::frame_record`; fib's first call, in the order emitted):
+
+| | instructions |
+|---|---|
+| the patch point (5 bytes of `nop`; below) | 1 |
+| the guard (`SelfClass`) | 0 |
+| depth and room: `cmp r13, [r12 + ec.jit_limit]; jae slow` | 2 |
+| the caller's pc into its record (backtraces, handlers) | 1 |
+| the receiver, the argument, nil into the callee's other registers (frame 4: 4 stores) | 4 |
+| the record: `base` (load, add, store), `func`, `pc`+`dst`, `blk`+`own`, `cref`, `flags`, `owner`, `mid` (7 stores), `home = ++frame_serial` (4) | 14 |
+| `add rbx; add r13; call [r12 + cell]; sub r13; sub rbx` | 5 |
+| `cmp rax, EXC; je` and the moves and reloads the allocator makes after a call | 5–7 |
+
+`frame_record` is the one place that writes a record (the 1-store frame replaces it).  The
+flags are `ENTRY | IS_HOME | NATIVE`.
+
+**Cells and the thunk** (the callee not compiled, or its body discarded).  A call does not
+name a body: it calls through a *cell*, a word in the VM (`Jit::cells`, 1024 of them, at a
+fixed offset from `r12`) for a (function, class of `self`) pair.  The cell holds the
+function's live body if it may be called natively (below) and takes such a `self`, else the
+*thunk*: machine code that calls `Vm::jit_run`, which runs the frame the caller pushed in a
+nested `run` (its `Enter` counts, so the callee is compiled when it is hot, and
+`Jit::refresh_cells` puts the body in the cell).  So nothing in a caller is patched when a
+callee is compiled, given up or retired, and a caller never waits for its callee.  A body is
+callable natively if (a) its native frame is at most `MAX_NATIVE_WORDS` (7) words (so that
+`MAX_FRAMES` nested calls stay inside a fiber's 1 MiB margin of machine stack), and (b) it is
+`native`: made with calls of its own or when a cell for its function existed.  A body made
+before anything called its function natively is not: its `jit_op` (`enter::jit_op_top`) takes
+the frame from the top of the frame stack and brings nothing up to date (nbody's hot function
+is such a body: no instruction more than before).  When a caller gets a cell for such a
+function, the callee's body is retired (not counted as given up) and its next one is `native`.
+
+**The frame stack's length and `sp` are not kept by machine code.**  A native call writes the
+record and advances `r13`; it does not touch `Vec::len` of `frames` nor `ec.sp`.  Helpers get
+`r13` (the stub's code passes it too): `jit_op(vm, pc, frame)` writes the pc through it, does
+the ops `run` has in its loop (`jit_step`: registers and heap only, no allocation), and only
+before `slow_op` sets the length (`jit_sync`: `Vec::truncate`, or `set_len` up to a record
+machine code wrote, docs/unsafe.md J4f) and `sp = base + code.frame`.  `jit_exit` and
+`jit_run` do the same.  So the roots are right at every collection (a collection happens
+only under `slow_op`, `jit_exit`'s interpreter or the thunk's `run`).  3.3's "one store of
+`r13` before a helper call" is not needed: `r13` is an argument.
+
+**Depth and room in one compare.**  `enter_jit_calls` (the entry of a body that calls natively
+or assumes a class: `Enter`'s operand has `ENTER_CALLS`, so `enter_jit`'s bounds check sends
+it there and other bodies pay nothing) reserves `NATIVE_ROOM` (4096) registers past the frame
+and sets `ec.jit_limit` to the address of the last record a native call may be made from:
+`min(MAX_FRAMES - 1, n - 1 + room / SMALL_FRAME)` (each native callee has at most
+`SMALL_FRAME` registers).  Past it the call is the send, and the interpreter raises
+SystemStackError as ever (same message, same depth: tests/rb/jit_calls.rb 9) or grows the
+registers.  The limit is the context's (a Fiber has its own) and is restored on return.  This
+decides todo "stage 3: the length of `regs`": (b), one compare, with the initialized end and
+the frame limit folded into one address.
+
+**Returns and leaving (3.4, 3.5).**  A native callee returns a `Value` or `EXC`, never
+`CONT`: nothing under it could go on with its frame.  A frame flagged `NATIVE` that leaves its
+machine code (`Vm::jit_leave`: a side exit, an op that pushed frames the interpreter must run,
+an exception at the `EXIT_EXC` exit) is finished in Rust:
+
+* an exception: one step of `unwind` for the frame (it is `ENTRY`).  A handler of the frame:
+  it goes on there; the frame is the target of a `return` / `break`: its value is returned
+  normally; else `EXC` with the frame gone;
+* then `NATIVE` is cleared and a nested `run` finishes the frame; its value (or `EXC`) is what
+  the callee's body returns.  The caller does not notice.
+
+So a side exit of a callee nests one `run` (and its machine stack) per exit that is live;
+depth is bounded by `MAX_FRAMES` and by `run`'s own stack check.  Not nesting would need the
+caller's frames to leave too (stage 5's deopt of several frames); bundle 4 looks at speed.
+`break`, `return` from a block, `throw`, `retry`, `ensure` through native frames are these
+steps, one frame each (tests/rb/jit_calls.rb 10, 11).
+
+**Invalidation: patch points, not a serial compare (4.3).**  Before each native call there is
+a patch point (5 bytes of `nop`, its exit resumes at the send).  The VM tells the JIT where
+`Vm::serial` changes (only when a body with native calls exists, `Jit::has_calls`):
+
+| event | hook | bodies made invalid |
+|---|---|---|
+| a method defined, removed, undefined, its visibility changed (`methods_changed(mid)`) | `jit_methods_changed(Some(mid))` | those with a native call of a method of that **name** (`Jit::deps`: body, class, name) |
+| include / prepend / extend (`mix_in`), a class copied, the rest | `jit_methods_changed(None)` | all with native calls |
+| an object gets a singleton class | none | none: the singleton class has no method of its own until one is defined in it or a module is mixed in, which the rows above see (by name, whatever the class).  A receiver that is not `self` fails its class guard; an entry from the interpreter with such a `self` is a class mismatch |
+| singleton classes released (their numbers are reused) | `jit_classes_released` | those that name a dead class (a call's or `self`'s) |
+
+Invalid: the body's patch points become jumps to their exits (`jissan::Jit::patch`), so a
+frame in it leaves at its next native call (not before: until then it has called nothing it
+assumed); the body is retired (`Enter` counts again, its cells hold the thunk) and not counted
+as given up.  After `MAX_REDONE` (8) such bodies a function gets no native calls.  By name and
+not by (class, name): coarser than 4.3's plan, finer than the serial (one `def` invalidates
+only the callers of that name).  A guard on the serial in line was the other choice: +2
+instructions a call, and nothing to build on for stage 5.
+
+**Sends that fill their cache after the body was made** (`Vm::jit_late`, from `send_miss`):
+the body is retired (at most `MAX_RELINKED` = 4 times a function) and the next one calls
+natively.  Nothing on the path of a send that hits.
+
+**Fibers.**  Checked, not disabled: native frames are on the machine stack of the fiber that
+runs them, `jit_limit`, `frames` and `regs` are the context's, and a switch happens inside a
+helper (`slow_op`), with every frame's length and `sp` brought up to date first.
+tests/rb/jit_calls.rb 13 (yield from a native recursion and resume, two fibers in turn, an
+Enumerator, SystemStackError inside a fiber), also under GC stress and exit stress.
+
+**GC.**  Unchanged: roots are `regs[..sp]` and the frame records; machine code holds no heap
+reference across a call (the callee's registers are written before the call, nil in those the
+callee has not written yet).
+
+**`GARUBY_JIT_PERF_MAP=1`** writes `/tmp/perf-<pid>.map` (`start size name` per body, the
+thunk too) for `perf report`.
+
+**TOSSAN.**  New: `Test::CmpMem` (compare with a word in memory), `Op::CallJitMem` (call
+through a word in memory); the exit stub's code passes `r13` as a fourth argument.
+
+**Numbers** (instructions:u on this machine, min of 3, `--jit`; before = 9b27224):
+
+| bench | `--jit` before | `--jit` after | no `--jit` before | no `--jit` after |
+|---|---|---|---|---|
+| fib | 16.10G | 1,796,203,618 | 10,095,798,247 | 10,095,806,650 |
+| tak | 54.81G | 6,171,614,935 | 33,153,821,482 | 33,153,830,362 |
+| loop | 5,718,432,362 | 5,718,442,451 | 5,717,753,801 | 5,717,763,448 |
+| gcd | 2,225,558,748 | 2,216,592,440 | 7,041,541,954 | 7,041,550,814 |
+| Optcarrot (checksum 59662) | 96,143,658,303 | 63,171,130,438 | 47,822,291,356 | 47,822,281,387 |
+| nbody | 14,900,720,474 | 14,875,267,500 | 14,984,664,308 | 14,984,673,564 |
+| mandelbrot | 1,946,520,655 | 1,946,556,168 | 6,915,969,447 | 6,915,979,255 |
+| binary_trees | 12,457,761,791 | 9,658,341,453 | 9,409,824,181 | 9,409,829,683 |
+| alloc_small | 21,763,610,234 | 21,723,680,461 | 20,049,057,001 | 20,049,083,714 |
+| blocks | 6,664,247,495 | 6,506,471,968 | 3,696,654,707 | 3,696,664,515 |
+| yield | 9,972,588,359 | 9,722,332,957 | 5,817,758,631 | 5,817,767,264 |
+
+Both gates of the stage are met: fib 1.796G <= 1.80G, tak 6.17G < ZJIT's 6.47G.  loop and
+mandelbrot under `--jit` are up by 10K and 36K: the start (`p 1`: 17,644,794 -> 17,654,029
+without `--jit`, 18,318,306 -> 18,327,673 with: the cells are in the VM) and, with machine
+code, the thunk compiled with the first body.  Nothing in their loops changed.
+
+fib is 29,860,703 calls: 60.2 instructions a call with the start, 59.5 in machine code (a
+call that recurses runs 105, a leaf 14).  A call, averaged: the patch point 1, depth and room
+2, the caller's pc 1, receiver, argument and nil-fill 4, the record 14 (`base` 3, the
+constants 7, `home` 4), `call` / `ret` with the pins and the native frame 8, the `EXC`
+compare 2, moves and reloads of the result and of what lives across the call about 4, the
+class guard and the counting of `Enter` 0 (a native call enters the body past the
+interpreter); the rest (about 23) is fib's own compare, two subtractions and addition with
+their redefinition and Fixnum guards.
+
+**Checked.**  tests/rb/jit_calls.rb (15 groups: recursion, redefinition while the caller
+runs, `remove_method` / `undef_method`, prepend / include, singleton methods and classes,
+visibility, `method_missing`, several receiver classes, SystemStackError's message and depth,
+backtrace lines and handler ranges, `break` / `return` / `throw` through native frames,
+`binding`, fibers, a callee that leaves its machine code, GC in callees) and
+jit_semantics_probe.rb give CRuby master's output without `--jit`, without `opt_*`, and with
+`--jit` at threshold 1 and 30, under GC stress, with exit stress 3 and 1, without `opt_*`
+(`cargo test`); tests/run.rs `jit_native_calls` (the sites, the cells and the patching in
+`GARUBY_JIT_STATS`).  Of 21 one-line breakages of the call's code, the helpers and the hooks
+(no patch point, the class guard always true, no `EXC` compare, the caller's pc one less, no
+nil-fill, arguments swapped, no limit compare, a wrong name / flags / base / `blk` in the
+record, no `home`, the hooks of `methods_changed`, `mix_in` and the class release removed, no
+class check at the entry, no `sp` in `jit_op`, the two `jit_op` helpers swapped, no
+`truncate` on return) 20 fail jit_calls.rb in at least one mode; one does not: keeping
+`NATIVE` in `jit_leave` (no path enters machine code again for a frame that left it, until
+OSR).  rubyharness t/hand under `--jit` threshold 1, the binary before against this one, file
+by file: 16 of 3209 files differ, by time, random numbers, object addresses, the binary's
+name, and one by a register read past the arguments (`"ab".center`, wrong before too: todo).
+`make test JIT=1`: PASS 421,911 (without `--jit` in the same run: 421,909).
+
+**Not checked.**  Time (no sp4 run); `make test STRESS=1` with `JIT=1` (only `cargo test`'s
+GC-stress mode); `perf report` reading the map (the file was looked at once); more cells
+than 1024; a native recursion deep enough to reach a fiber's machine stack margin with
+bodies of 7 words (the bound is by arithmetic: 10,000 frames of 64 bytes).
+
+**Not done** (todo): calls of builtins and `attr_*` in line; a send in a `Try` terminator;
+the class guard in line (waits for the heap, 4.1); redefinition guards as patch points (3
+instructions each, fib has 4 a call: about 5 of the 60); the nil-fill and root maps; `home`
+assigned lazily; the 1-store frame (the next commit); more than 1024 cells; a callee with a
+large native frame runs through the thunk.
+
 ## 6. Stages
 
 Each is one agent task that merges on its own.  Instruction counts are on this machine against
@@ -1110,7 +1324,7 @@ docs/unsafe.md.
 | **0 runway** (interpreter; no machine code) | 5's first five rows; `--jit` flags that count and report but compile nothing; the test modes | `--jit` off: the five benches within ±0.3 %; `--jit` on: all tests pass, stats show the counters | the call path (CLAUDE.md: measure every change to it) |
 | **1 backend** (`crates/jissan`; no Ruby) **done 2026-12-22, 2.6** | TOSSAN, linear scan, x86-64 assembler, code memory, patching; tests that build TOSSAN by hand and run it (arithmetic, loops, calls to Rust, side-exit stubs, a patched jump) and compare encodings with bytes from GNU `as` | `cargo test -p jissan`; J1–J2 in docs/unsafe.md | encoder bugs (hence the byte tests); the allocator at calls and block parameters |
 | **2 first light** **built 2026-12-22, 5.2; the gcd gate met in the second round (5.4: 2.23G)** | `Kassan`, the builder (1:1, Fixnum `opt_*` with guards and snapshots, everything else `Interp`), the lowering, `EnterJit`, `jit_op`, `jit_exit`, `EXC`; J3–J4 | gcd <= 2.5G (now 7.04G; YJIT 3.73G, ZJIT 4.55G; expected about 1.5G: 39.1M loop turns at ~14 instructions, the caller's loop still interpreted); every test under JIT threshold 1, + GC stress, + exit stress | the two-way bridge and `ENTRY` frames; nested `run` depth |
-| **3 calls** (sp4) **Float ops built 2026-12-22, 5.3 (the stage's first bundle)** | (decided, docs/jit-survey.md C6: the 1-store frame is the stage's second commit, measured before and after) JIT -> JIT calls on the send caches (frame record, depth check, class and serial guards), builtins called from JIT code, `attr_reader` / `attr_writer` in line, exceptions through native frames | fib <= 1.80G total, i.e. <= 60 a call (now 10.10G; ZJIT 2.00G, YJIT 2.10G; expected 56.5 a call); tak below ZJIT's 6.47G | `unwind` split across native frames; `break` / `return` through JIT frames |
+| **3 calls** (sp4) **Float ops built 2026-12-22, 5.3 (the stage's first bundle); JIT -> JIT calls built 2026-12-22, 5.6 (the second: both gates met)** | (decided, docs/jit-survey.md C6: the 1-store frame is the stage's second commit, measured before and after) JIT -> JIT calls on the send caches (frame record, depth check, class and serial guards), builtins called from JIT code, `attr_reader` / `attr_writer` in line, exceptions through native frames | fib <= 1.80G total, i.e. <= 60 a call (now 10.10G; ZJIT 2.00G, YJIT 2.10G; expected 56.5 a call); tak below ZJIT's 6.47G | `unwind` split across native frames; `break` / `return` through JIT frames |
 | **4 heap and loops** (sp4) | OSR entries; ivar get / set, `Array#[]` / `[]=` / `<<`, Integer `[]`, constants, `GetLocal` / `SetLocal`, `yield` to JIT code, `send(sym, ...)`; J5 | loop <= 0.6G (now 5.72G; the JITs 11.49G; expected about 0.3G: 6 instructions a turn); Optcarrot <= 24G (now 47.8G; YJIT 17.4G, ZJIT 17.3G), checksum 59662 | the layout probe; shape and class invariants; the estimate for Optcarrot is the least sure of all |
 | **5 optimizer** (several tasks, each with a gate; order by profile) | (a) type propagation and guard removal; (b) patch points and assumptions, serial and redefinition checks gone; (c) inlining of small methods, `attr_*`, blocks into prelude iterators; (d) unboxed Float and Integer; (e) recompilation on exits; (f) frame records elided or compacted; (g) root maps, no nil-fill; (h) code GC | Optcarrot below ZJIT's 17.3G, then by time on sp4; fib below 40 a call | deopt of inlined frames; invalidation while frames are live |
 | **6 arm64** | a second emitter under the TOSSAN | the same tests on an arm64 machine | — |

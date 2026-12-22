@@ -85,6 +85,12 @@ pub enum Kassan {
     /// flonums, Float's `bop` is the builtin and the result has a flonum.  It never leaves; the
     /// result is anything.
     FloatOrInterp { op: FloatOp, bop: BinaryOp, dst: Value, a: Value, b: Value, inst: u32, uses: ArgList },
+    /// A send whose method is known (`Kfunc::calls[call]`, from the site's inline cache): a
+    /// native call of its machine code, or, when the receiver is of another class or the
+    /// stacks are at their end, `Interp` (same `inst`; `uses` are the receiver and the
+    /// arguments in order).  `state`: the frame before the send, where the body leaves once
+    /// the method table changed under it (a patch point, docs/jit.md 4.3).
+    Call { dst: Value, call: u32, inst: u32, uses: ArgList, state: Value },
     /// The BASSAN instruction number `inst` (`LowerMap::inst`), done by the interpreter's code
     /// for its op on the frame in memory.  `uses`: the values the interpreter reads from their
     /// registers for it (in a `Try`: also what the handler's path reads).
@@ -115,6 +121,32 @@ pub struct Snap {
     pub entries: Vec<Entry>,
 }
 
+/// How a native call knows that its receiver is of the class the method was found for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RecvGuard {
+    /// The receiver is `self`, whose class the body is compiled for (`Kfunc::self_class`).
+    SelfClass,
+    /// A Fixnum (the class is Integer): its tag.
+    Fixnum,
+    /// Anything else: a helper gives the class.
+    Class,
+}
+
+/// What a `Call` calls: the method `mid` that the receiver's class `class` has in `owner`,
+/// the function `func` with the lexical scope `cref` and a frame of `frame` registers; its
+/// machine code is read from `Jit::cells[cell]` at each call.
+#[derive(Clone, Copy, Debug)]
+pub struct Callee {
+    pub func: u32,
+    pub owner: u32,
+    pub mid: u32,
+    pub cref: u32,
+    pub frame: u32,
+    pub class: u32,
+    pub cell: u32,
+    pub guard: RecvGuard,
+}
+
 pub struct Kfunc {
     pub f: Func<Kassan>,
     pub snaps: Vec<Snap>,
@@ -122,6 +154,11 @@ pub struct Kfunc {
     pub reg: Vec<u32>,
     /// The registers of the frame.
     pub nregs: u32,
+    /// The frame's size (registers and environment): a callee's registers start there.
+    pub frame: u32,
+    pub calls: Vec<Callee>,
+    /// The class of `self` that the body assumes (a `Call` with `RecvGuard::SelfClass`).
+    pub self_class: Option<u32>,
 }
 
 use Kassan::*;
@@ -129,25 +166,25 @@ use Kassan::*;
 impl Kassan {
     pub fn state(&self) -> Option<Value> {
         match *self {
-            GuardFixnum { state, .. } | GuardFlonum { state, .. } | GuardNotRedefined { state, .. } | FixnumArith { state, .. } | FloatArith { state, .. } => Some(state),
+            GuardFixnum { state, .. } | GuardFlonum { state, .. } | GuardNotRedefined { state, .. } | FixnumArith { state, .. } | FloatArith { state, .. } | Call { state, .. } => Some(state),
             _ => None,
         }
     }
     /// Does it change anything the interpreter could see?
-    pub fn has_effect(&self) -> bool { matches!(self, Interp { .. } | FloatOrInterp { .. }) }
+    pub fn has_effect(&self) -> bool { matches!(self, Interp { .. } | FloatOrInterp { .. } | Call { .. }) }
 }
 
 impl Inst for Kassan {
     fn def(&self) -> Option<Value> {
         match *self {
-            Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } | FloatArith { dst: d, .. } | FloatCmp { dst: d, .. } | FloatOrInterp { dst: d, .. } => Some(d),
+            Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } | FloatArith { dst: d, .. } | FloatCmp { dst: d, .. } | FloatOrInterp { dst: d, .. } | Call { dst: d, .. } => Some(d),
             Interp { dst, .. } => dst,
             GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } => None,
         }
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
         match self {
-            Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } | FloatArith { dst: d, .. } | FloatCmp { dst: d, .. } | FloatOrInterp { dst: d, .. } => Some(d),
+            Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } | FloatArith { dst: d, .. } | FloatCmp { dst: d, .. } | FloatOrInterp { dst: d, .. } | Call { dst: d, .. } => Some(d),
             Interp { dst, .. } => dst.as_mut(),
             GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } => None,
         }
@@ -163,7 +200,7 @@ impl Inst for Kassan {
                 f(v);
                 f(state);
             }
-            GuardNotRedefined { state, .. } => f(state),
+            GuardNotRedefined { state, .. } | Call { state, .. } => f(state),
             FixnumArith { a, b, state, .. } | FloatArith { a, b, state, .. } => {
                 f(a);
                 f(b);
@@ -177,17 +214,17 @@ impl Inst for Kassan {
     }
     fn arg_list(&self) -> Option<ArgList> {
         match self {
-            Snapshot { vals: l, .. } | Interp { uses: l, .. } | FloatOrInterp { uses: l, .. } => Some(*l),
+            Snapshot { vals: l, .. } | Interp { uses: l, .. } | FloatOrInterp { uses: l, .. } | Call { uses: l, .. } => Some(*l),
             _ => None,
         }
     }
     fn arg_list_mut(&mut self) -> Option<&mut ArgList> {
         match self {
-            Snapshot { vals: l, .. } | Interp { uses: l, .. } | FloatOrInterp { uses: l, .. } => Some(l),
+            Snapshot { vals: l, .. } | Interp { uses: l, .. } | FloatOrInterp { uses: l, .. } | Call { uses: l, .. } => Some(l),
             _ => None,
         }
     }
-    fn can_raise(&self) -> bool { matches!(self, Interp { .. } | FloatOrInterp { .. }) }
+    fn can_raise(&self) -> bool { matches!(self, Interp { .. } | FloatOrInterp { .. } | Call { .. }) }
     fn print(&self, pool: &[Value], f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let list = |l: &ArgList| l.get(pool).iter().map(|v| v.to_string()).collect::<Vec<_>>().join(", ");
         let low = |s: String| s.to_lowercase();
@@ -209,6 +246,7 @@ impl Inst for Kassan {
                 };
                 write!(f, "{dst} = float_{op} {a}, {b} or interp #{inst} [{}]", list(uses))
             }
+            Call { dst, call, inst, uses, state } => write!(f, "{dst} = call c{call} [{}] or interp #{inst} @{state}", list(uses)),
             Interp { dst, inst, uses } => {
                 if let Some(d) = dst {
                     write!(f, "{d} = ")?;
@@ -236,6 +274,9 @@ impl fmt::Display for Kfunc {
                 })
                 .collect();
             writeln!(f, "s{i}: pc {} [{}]", s.pc, e.join(", "))?;
+        }
+        for (i, c) in self.calls.iter().enumerate() {
+            writeln!(f, "c{i}: func{} ({:?}, class {}), {} registers, cell {}", c.func, c.guard, c.class, c.frame, c.cell)?;
         }
         Ok(())
     }
@@ -312,6 +353,15 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                     if inst.has_effect() {
                         era += 1;
                     }
+                    if let Call { call, uses, .. } = inst {
+                        match k.calls.get(*call as usize) {
+                            None => errs.push(format!("{at}: no callee c{call}")),
+                            Some(c) if c.guard == RecvGuard::SelfClass && (k.self_class.is_none() || uses.get(&f.pool).first().is_none_or(|r| k.reg[r.index()] != 0)) => errs.push(format!("{at}: c{call} takes its receiver for self")),
+                            Some(c) if uses.len as usize > c.frame as usize => errs.push(format!("{at}: more arguments than c{call} has registers")),
+                            Some(_) if uses.len == 0 => errs.push(format!("{at}: a call without a receiver")),
+                            Some(_) => {}
+                        }
+                    }
                     if let FloatArith { op: Arith::Mod | Arith::And | Arith::Or, .. } | FloatOrInterp { op: FloatOp::Arith(Arith::Mod | Arith::And | Arith::Or), .. } = inst {
                         errs.push(format!("{at}: no such Float op"));
                     }
@@ -330,7 +380,7 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                     value(b);
                 }
                 FloatOrInterp { a, b, uses: l, .. } => [a, b].iter().chain(l.get(&f.pool)).for_each(|v| value(*v)),
-                Snapshot { vals: l, .. } | Interp { uses: l, .. } => l.get(&f.pool).iter().for_each(|v| value(*v)),
+                Snapshot { vals: l, .. } | Interp { uses: l, .. } | Call { uses: l, .. } => l.get(&f.pool).iter().for_each(|v| value(*v)),
                 Const(..) | GuardNotRedefined { .. } => {}
             }
         }
@@ -357,7 +407,7 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
             _ => None,
         };
         for inst in b.insts.iter().chain(try_inst) {
-            if let Interp { uses, .. } | FloatOrInterp { uses, .. } | Snapshot { vals: uses, .. } = inst {
+            if let Interp { uses, .. } | FloatOrInterp { uses, .. } | Call { uses, .. } | Snapshot { vals: uses, .. } = inst {
                 for v in uses.get(&f.pool) {
                     if k.reg[v.index()] == NO_REG {
                         errs.push(format!("{v} has no register and the interpreter reads it"));
@@ -383,7 +433,7 @@ mod tests {
     fn func(insts: Vec<Kassan>, pool: Vec<Value>, reg: Vec<u32>) -> Kfunc {
         let b = BlockData { params: vec![Value(0)], insts, term: Term::Return(Value(0)), lines: Vec::new() };
         let f = Func { name: "t".to_string(), blocks: vec![b], pool, num_values: reg.len() as u32 };
-        Kfunc { f, snaps: vec![Snap { pc: 1, entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }] }], reg, nregs: 2 }
+        Kfunc { f, snaps: vec![Snap { pc: 1, entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }] }], reg, nregs: 2, frame: 2, calls: Vec::new(), self_class: None }
     }
     const VALS: ArgList = ArgList { start: 0, len: 1 };
     const NONE: ArgList = ArgList { start: 0, len: 0 };

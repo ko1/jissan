@@ -9,8 +9,8 @@
 //! of the records of its stubs (`Jit::exits`).  The body returns the frame's value, `CONT` (the interpreter goes on
 //! with the frame on top, at its pc) or `EXC`.
 
-use super::kassan::{Arith, Cmp, FloatOp, Kassan, Kfunc, Num, Place};
-use super::{EXIT_EXC, Helpers};
+use super::kassan::{Arith, Callee, Cmp, FloatOp, Kassan, Kfunc, Num, Place, RecvGuard};
+use super::{EXC, EXIT_EXC, Helpers};
 use crate::code::{LowerMap, NO_REG};
 use crate::value::Value as V;
 use bassan::{Term as KTerm, Value};
@@ -116,7 +116,7 @@ impl Lower<'_> {
             stores.push((r, o));
         }
         self.interps.push((b, self.f.bd(b).insts.len(), stores));
-        let r = self.f.ins(b, Op::CallRt { helper: self.h.op, args: vec![Pin::Vm.into(), Opnd::Imm(pc as i64 + 1)] });
+        let r = self.f.ins(b, Op::CallRt { helper: self.h.op, args: vec![Pin::Vm.into(), Opnd::Imm(pc as i64 + 1), Pin::Frame.into()] });
         self.f.effect(b, Op::Guard(Test::Cmp(Cond::Eq, r.into(), Opnd::Imm(0)), self.exc));
         Ok(())
     }
@@ -346,6 +346,83 @@ impl Lower<'_> {
         Ok(())
     }
 
+    /// The callee's frame record, in the record after this frame's (docs/jit.md 3.3): what
+    /// `send_op` pushes, with `ENTRY | NATIVE`; `dst` is not read of such a frame.  The one
+    /// place that writes a record.
+    fn frame_record(&mut self, b: Block, c: &Callee) {
+        let l = self.h.layout;
+        let at = |d: i32| Mem::new(Pin::Frame, l.frame_size + d);
+        let base = self.f.ins(b, Op::Load(Mem::new(Pin::Frame, l.f_base), Width::W32));
+        let base = self.f.ins(b, Op::Bin(BinOp::Add, base.into(), Opnd::Imm(self.k.frame as i64)));
+        self.f.effect(b, Op::Store(at(l.f_base), base.into(), Width::W32));
+        for (d, v) in [(l.f_func, c.func), (l.f_cref, c.cref), (l.f_flags, l.native_flags), (l.f_owner, c.owner), (l.f_mid, c.mid)] {
+            self.f.effect(b, Op::Store(at(d), Opnd::Imm(v as i64), Width::W32));
+        }
+        // two fields a store: pc 0 and `dst` (not read of an `ENTRY` frame), no blocks
+        self.f.effect(b, Op::Store(at(l.f_pc), Opnd::Imm(0), Width::W64));
+        self.f.effect(b, Op::Store(at(l.f_blk), Opnd::Imm(-1), Width::W64));
+        // `home`: the next frame serial
+        let h = self.f.ins(b, Op::Load(Mem::new(Pin::Vm, l.vm_frame_serial), Width::W64));
+        let h = self.f.ins(b, Op::Bin(BinOp::Add, h.into(), Opnd::Imm(1)));
+        self.f.effect(b, Op::Store(Mem::new(Pin::Vm, l.vm_frame_serial), h.into(), Width::W64));
+        self.f.effect(b, Op::Store(at(l.f_home), h.into(), Width::W64));
+    }
+
+    /// `Call`: the patch point, the receiver's guard, the depth check; then the receiver and
+    /// the arguments in the callee's registers (which start where this frame ends), nil in
+    /// its others, its record, and the call of what its cell holds, with `rbx` and `r13`
+    /// moved to its frame.  Whatever fails goes to the call of `jit_op`, as `Interp`.  The
+    /// callee returns its value or `EXC` (never `CONT`: `Vm::jit_leave`).
+    fn call(&mut self, dst: Value, call: u32, inst: u32, uses: &[Value], state: Value) -> Result<(), String> {
+        let c = self.k.calls[call as usize];
+        let (e, l) = (self.exit(state)?, self.h.layout);
+        self.stress(self.cur, e);
+        self.f.effect(self.cur, Op::PatchPoint(e));
+        let (slow, join) = (self.f.block(), self.f.block());
+        let recv = self.opnd(uses[0])?;
+        match c.guard {
+            RecvGuard::SelfClass => {}
+            RecvGuard::Fixnum if matches!(recv, Opnd::Imm(bits) if Num::Fix.is(bits as u64)) => {}
+            RecvGuard::Fixnum => self.must(Test::Bits(true, recv, FIXNUM), Fail::To(slow)),
+            RecvGuard::Class => {
+                let k = self.f.ins(self.cur, Op::CallRt { helper: self.h.class_of, args: vec![Pin::Vm.into(), recv] });
+                self.must(Test::Cmp(Cond::Eq, k.into(), Opnd::Imm(c.class as i64)), Fail::To(slow));
+            }
+        }
+        self.must(Test::CmpMem(Cond::Ult, Pin::Frame.into(), Mem::new(Pin::Vm, l.vm_limit)), Fail::To(slow));
+        let b = self.cur;
+        // for backtraces, and where an exception out of the callee is handled
+        let pc = self.map.inst_pc[inst as usize];
+        self.f.effect(b, Op::Store(Mem::new(Pin::Frame, l.f_pc), Opnd::Imm(pc as i64 + 1), Width::W32));
+        let base = 8 * self.k.frame as i32;
+        for i in 0..c.frame as usize {
+            let o = match uses.get(i) {
+                Some(u) => self.opnd(*u)?,
+                None => Opnd::Imm(V::NIL.raw() as i64),
+            };
+            self.f.effect(b, Op::Store(Mem::new(Pin::Regs, base + 8 * i as i32), o, Width::W64));
+        }
+        self.frame_record(b, &c);
+        let r = self.f.ins(b, Op::CallJitMem { cell: Mem::new(Pin::Vm, l.vm_cells + 8 * c.cell as i32), regs_adv: base, frame_adv: l.frame_size });
+        let exc = self.f.block();
+        self.f.term(exc, Term::Exit(self.exc));
+        let used = self.uses[dst.index()] > 0;
+        let args: &[Opnd] = if used { &[Opnd::Val(r)] } else { &[] };
+        self.f.term(b, Term::Br(Test::Cmp(Cond::Eq, r.into(), Opnd::Imm(EXC as i64)), exc.into(), Edge::new(join, args)));
+        self.interp_call(slow, inst, uses)?;
+        if used {
+            let t = self.f.homed(self.reg(dst));
+            self.f.ins_to(slow, t, Op::LoadSlot(self.reg(dst)));
+            self.f.term(slow, Term::Jmp(Edge::new(join, &[t.into()])));
+            let d = self.new_val(dst, false)?;
+            self.f.param(join, d);
+        } else {
+            self.f.term(slow, Term::Jmp(join.into()));
+        }
+        self.cur = join;
+        Ok(())
+    }
+
     fn test(op: Cmp, x: Opnd, y: Opnd) -> Test {
         let c = match op {
             Cmp::Lt => Cond::Lt,
@@ -433,6 +510,7 @@ impl Lower<'_> {
                 self.f.ins_to(b, d, Op::Bin(BinOp::Mul, s.into(), Opnd::Imm(V::TRUE.raw() as i64)));
             }
             Kassan::FloatOrInterp { op, bop, dst, a, b: y, inst, uses } => self.float_or_interp(op, bop, dst, a, y, inst, uses.get(&self.k.f.pool))?,
+            Kassan::Call { dst, call, inst, uses, state } => self.call(dst, call, inst, uses.get(&self.k.f.pool), state)?,
             Kassan::Interp { dst, inst, uses } => self.interp(b, dst, inst, uses.get(&self.k.f.pool))?,
         }
         Ok(None)

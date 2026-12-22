@@ -1,0 +1,24 @@
+21
+6000
+11529215046068469760000
+46116860184273879030
+7.5
+"String can't be coerced into Integer"
+18446744073709551616
+3.5
+1
+-1
+ZeroDivisionError
+"divided by 0"
+"jit_semantics_probe.rb:35"
+1071
+42
+42
+1
+21
+6
+6
+11
+M15
+[:+, [1]]
+NoMethodError
