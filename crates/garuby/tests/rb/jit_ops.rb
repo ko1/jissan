@@ -282,3 +282,18 @@ def it_all(a)
   [a.sort_by { |x| -x }, a.inject { |s, x| s + x }, a.each_with_object([]) { |x, acc| acc << x * 2 }, h.map { |k, v| k * v }, a.each_slice(2).map { |x, y| [y, x] }, a.zip(a).map { |(x, y)| x + y }, a.select(&:even?), a.map(&:to_s)]
 end
 p 40.times.map { it_all([3, 1, 2]) }.uniq
+
+# 11. attr_* redefined while the site's cache holds it (one class at the site)
+class Mono; attr_accessor :v; def initialize; @v = 1; end; end
+def mono_rd(o) = o.v
+def mono_wr(o, x) = (o.v = x)
+mono = Mono.new
+p 100.times.sum { mono_wr(mono, 1); mono_rd(mono) }
+class Mono; def v = 42; def v=(x); @w = x; end; end
+p mono_rd(mono), mono_wr(mono, 5), mono.instance_variable_get(:@w), mono.instance_variable_get(:@v)
+class Mono; attr_accessor :v; end
+p mono_rd(mono), mono_wr(mono, 6), mono_rd(mono)
+class Mono; private :v; end
+p((mono_rd(mono) rescue $!.class), mono_wr(mono, 7))
+class Mono; undef_method :v=; def method_missing(n, *a) = [:mm, n, a]; end
+p mono_rd(mono), mono_wr(mono, 8)

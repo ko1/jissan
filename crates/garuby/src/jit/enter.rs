@@ -91,11 +91,11 @@ pub(crate) fn set_frames(frames: &mut Vec<Frame>, depth: usize) {
 
 /// The entries for single ops (docs/jit.md 5.9): each borrows the VM as `jit_op` does and calls
 /// the safe function of the same name (`jit/rt.rs`) on values that machine code passes in
-/// registers.  None of them allocates, reads a frame record or keeps a value.
+/// registers.  The `jit_do_*` do an op whole (`Vm::jit_direct`); the others keep no value.
 macro_rules! op_entries {
     ($($name:ident($($arg:ident: $conv:expr),*);)*) => {
         $(pub(crate) extern "sysv64" fn $name(vm: *mut Vm, $($arg: u64),*) -> u64 {
-            // J4g: as `jit_op` (J4): `vm` is the pinned register `call` set, and the only
+            // J4j: as `jit_op` (J4): `vm` is the pinned register `call` set, and the only
             // reference to the VM in use while machine code runs.
             let vm = unsafe { &mut *vm };
             vm.$name($($conv($arg)),*)
@@ -130,7 +130,7 @@ fn id(x: u64) -> u64 { x }
 
 /// `GARUBY_JIT_STATS`: the call of `jit_op` numbered `n` is made.
 pub(crate) extern "sysv64" fn jit_count(vm: *mut Vm, n: u64) -> u64 {
-    // J4: as `jit_op`.
+    // J4i: as `jit_op`.
     let vm = unsafe { &mut *vm };
     vm.jit.counted[n as usize].2 += 1;
     0
