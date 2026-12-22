@@ -69,3 +69,32 @@ false
 [3]
 [ArgumentError, "no method name given"]
 [ArgumentError, "no method name given"]
+39
+[:y, 37, :x]
+[:x, :x]
+[:y, 37, :x]
+[:y, :y]
+[:y, 37, :x]
+1
+[:y, :f, :x, nil, nil, 1]
+[IndexError, "index -9 too small for array; minimum: -6"]
+[RangeError, "bignum too big to convert into 'long'"]
+[TypeError, "no implicit conversion of Symbol into Integer"]
+:f
+[:y, :f, :x, nil, nil, 1]
+[FrozenError, "can't modify frozen Array: [1]"]
+[1]
+39
+{0 => 38, 1 => 39}
+["x", "x"]
+[NoMethodError, "undefined method '[]=' for nil"]
+7
+[[7], 2]
+7
+7
+8
+[8]
+39
+[39]
+9
+9

@@ -204,6 +204,10 @@ impl Lower<'_> {
                 (Some(a), Some(i)) => (h.aref, vec![vm, a, i], Fast::Get),
                 _ => return Ok(false),
             },
+            C::OptAset(a, i, v, _) => match (by_reg(self, a), by_reg(self, i), by_reg(self, v)) {
+                (Some(a), Some(i), Some(v)) => (h.aset, vec![vm, a, i, v], Fast::Set),
+                _ => return Ok(false),
+            },
             C::OptSize(_, a, site) => match by_reg(self, a) {
                 Some(a) => (h.size, vec![vm, a, imm(if site & crate::code::OPT_LENGTH != 0 { h.bops.1 } else { h.bops.0 })], Fast::Get),
                 None => return Ok(false),

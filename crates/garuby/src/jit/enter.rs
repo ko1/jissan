@@ -109,6 +109,7 @@ op_entries! {
     jit_getlocal0(e: Value::from_raw, i: low);
     jit_setlocal0(e: Value::from_raw, i: low, x: Value::from_raw);
     jit_aref(x: Value::from_raw, i: Value::from_raw);
+    jit_aset(r: Value::from_raw, i: Value::from_raw, y: Value::from_raw);
     jit_size(x: Value::from_raw, bop: low);
     jit_ltlt(r: Value::from_raw, x: Value::from_raw);
     jit_getivar_at(s: Value::from_raw, shape: low, index: low, at: id);

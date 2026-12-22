@@ -130,3 +130,33 @@ def grow(*a) = (a << 9; a)
 def sp_grow(x) = grow(*x)
 p hot { sp_grow(src) }, src
 p hot { sp_send([:take2, 1, 2]) }, sp_send([:take, 3]), err { sp_send([]) }, err { sp_send(nil) }
+
+# 7. `a[i] = v`: an Array and an index within it; past the end, negative, frozen, a Hash, a
+# String, a Bignum index, an index that is no Integer; then `[]=` redefined
+def set(a, i, v) = (a[i] = v)
+def val(a, i, v) = [(a[i] = v), a[i]]
+a = [0, 0, 0]
+p hot { |i| set(a, i % 3, i) }, a, val(a, -1, :x), a, val(a, -3, :y), a
+p set(a, 5, 1), a, err { set(a, -9, 1) }, err { set(a, 1 << 70, 1) }, err { set(a, :s, 1) }, set(a, 1.9, :f), a
+fz = [1].freeze
+p err { set(fz, 0, 2) }, fz
+h = {}
+p hot { |i| set(h, i % 2, i) }, h, val("abc", 0, "x"), err { set(nil, 0, 1) }
+class SubAry < Array
+  def []=(i, v)
+    super(i, [v])
+  end
+end
+sa = SubAry.new([1, 2])
+p set(sa, 0, 7), sa, set(a, 0, 7), a[0]
+class Array
+  alias_method :old_aset, :[]=
+  def []=(i, v)
+    old_aset(i, [v])
+  end
+end
+p set(a, 0, 8), a[0], hot { |i| set(a, 1, i) }, a[1]
+class Array
+  alias_method :[]=, :old_aset
+end
+p set(a, 0, 9), a[0]

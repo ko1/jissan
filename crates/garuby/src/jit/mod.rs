@@ -244,6 +244,7 @@ pub struct Helpers {
     pub getlocal0: usize,
     pub setlocal0: usize,
     pub aref: usize,
+    pub aset: usize,
     pub size: usize,
     pub ltlt: usize,
     /// `Vm::jit_size`'s operand for `size` and for `length`.
@@ -281,6 +282,7 @@ fn helpers(native: bool, stats: bool) -> Helpers {
         getlocal0: addr(enter::jit_getlocal0 as *const ()),
         setlocal0: addr(enter::jit_setlocal0 as *const ()),
         aref: addr(enter::jit_aref as *const ()),
+        aset: addr(enter::jit_aset as *const ()),
         size: addr(enter::jit_size as *const ()),
         ltlt: addr(enter::jit_ltlt as *const ()),
         bops: Vm::jit_size_bops(),

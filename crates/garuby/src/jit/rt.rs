@@ -566,6 +566,21 @@ impl<'p> Vm<'p> {
         MISS
     }
 
+    /// `opt_aset`'s case: an Array (not redefined, not frozen) and a Fixnum within it: 0.
+    /// Else `MISS`.  A copy, as `jit_size`.
+    #[inline(always)]
+    pub(crate) fn jit_aset(&mut self, r: Value, i: Value, y: Value) -> u64 {
+        if i.is_fixnum() && r.is_object() && self.redefined[BOP_ASET] & ARRAY_FLAG == 0 && self.heap.class(r) == ClassId::ARRAY && !crate::shape::is_frozen(self.heap.shape(r)) && let Some(elems) = self.heap.array_mut(r) {
+            let i = i.as_fixnum();
+            let i = if i < 0 { i.wrapping_add(elems.len() as i64) } else { i };
+            if let Some(e) = elems.get_mut(i as usize) {
+                *e = y;
+                return 0;
+            }
+        }
+        MISS
+    }
+
     /// `opt_size`'s cases (`bop`: `BOP_SIZE` or `BOP_LENGTH`): an Array, a String, a Hash whose
     /// method is not redefined.  Else `MISS`.  A copy of them: `opt_size` calling this cost
     /// the interpreter 2 to 3 instructions an op (alloc_small +0.13 % with `jit_ltlt`).
