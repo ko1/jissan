@@ -677,6 +677,22 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// `to_array`, and `splat_array` of a value that nothing else reads, of an Array: itself.
+    /// Else `MISS`.
+    #[inline(always)]
+    pub(crate) fn jit_to_array(&self, x: Value) -> u64 {
+        if x.is_object() && self.heap.array(x).is_some() { x.raw() } else { MISS }
+    }
+
+    /// `array_element`: element `i` of the Array `x` (nil past its end).  Else `MISS`.
+    #[inline(always)]
+    pub(crate) fn jit_array_element(&self, x: Value, i: u32) -> u64 {
+        if x.is_object() && let Some(v) = self.heap.array(x) {
+            return v.get(i as usize).copied().unwrap_or(Value::NIL).raw();
+        }
+        MISS
+    }
+
     /// A side exit of the frame whose record is at `frame`: it goes on in the interpreter at
     /// the exit's pc, its registers as the exit's record says (`saved`: the machine registers
     /// and the native frame, `jissan::StubData`).  The `EXIT_EXC` exit: what `jit_op` (or a
