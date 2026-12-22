@@ -120,6 +120,10 @@ pub const MIN_SLOTS: usize = 3;
 pub const MAX_SLOTS: usize = u16::MAX as usize - HEADER_WORDS;
 pub const MAX_ENV_VARS: usize = u16::MAX as usize - ENV_VARS / 8;
 
+/// What `Config::poison` fills the space a collection left with: as a `Value` no reference and
+/// no immediate (`Value::kind` panics), as a header no kind and no class.
+pub const POISON: u64 = 0xdead_dead_dead_dea4;
+
 const THRESHOLD_MIN: usize = 4 << 20;
 const THRESHOLD_FACTOR: usize = 2;
 
@@ -351,6 +355,9 @@ pub struct Config {
     pub threshold_min: usize,
     /// A collection is due after every `stress` allocations (0: off).
     pub stress: u64,
+    /// Fill the space each collection leaves with `POISON`, where it stays readable
+    /// (`Semispaces`, `Alloc`): a stale reference then reads no object, in a release build too.
+    pub poison: bool,
 }
 
 impl Config {
@@ -360,7 +367,7 @@ impl Config {
             Backing::FreshRanges => 1 << 40,
             Backing::Alloc => 64 << 20,
         };
-        Config { backing, reserve, threshold_min: THRESHOLD_MIN, stress: 0 }
+        Config { backing, reserve, threshold_min: THRESHOLD_MIN, stress: 0, poison: false }
     }
 }
 
@@ -383,6 +390,7 @@ pub struct Heap {
     range_check: bool,
     threshold_min: usize,
     stress: u64,
+    poison: bool,
     allocs_since_gc: u64,
     /// `top` after the last collection, and what was charged since, for the statistics.
     gc_top: usize,
@@ -411,9 +419,9 @@ impl Heap {
             limit: if cfg.stress > 0 { base } else { soft_limit },
             soft_limit,
             range_check: space.backing() != Backing::FreshRanges,
-            space,
             threshold_min: cfg.threshold_min,
             stress: cfg.stress,
+            poison: cfg.poison && space.backing() != Backing::FreshRanges,
             allocs_since_gc: 0,
             gc_top: base,
             charged: 0,
@@ -424,6 +432,7 @@ impl Heap {
             hints: Vec::new(),
             side: FxMap::default(),
             stats: GcStats::default(),
+            space,
         }
     }
 
@@ -685,7 +694,12 @@ impl Heap {
         let a = self.obj(v);
         wr(a + OFF_SHAPE, shape & !SHAPE_PLACE | rd::<u32>(a + OFF_SHAPE) & SHAPE_PLACE);
     }
-    pub fn kind(&self, v: Value) -> Kind { KINDS[rd::<u8>(self.obj(v) + OFF_KIND) as usize] }
+    pub fn kind(&self, v: Value) -> Kind {
+        match KINDS.get(rd::<u8>(self.obj(v) + OFF_KIND) as usize) {
+            Some(&k) => k,
+            None => not_current(v),
+        }
+    }
     /// `v` is an object of `kind` (false for what is not an object).
     #[inline]
     pub fn is_a(&self, v: Value, kind: Kind) -> bool { self.obj_of(v, kind).is_some() }
@@ -1079,6 +1093,9 @@ impl Heap {
         for (new, s) in std::mem::take(&mut c.side_done) {
             live += s.capacity() * 8;
             self.side.insert(new, s);
+        }
+        if self.poison {
+            slice_mut::<u64>(c.from_base, (c.from_top - c.from_base) / 8).fill(POISON);
         }
         self.space.flip(c.to_base);
         self.stats.collections += 1;

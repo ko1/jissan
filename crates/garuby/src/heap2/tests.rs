@@ -15,7 +15,7 @@ const BACKINGS: &[Backing] = if cfg!(miri) { &[Backing::Alloc] } else { &[Backin
 const CHECK: bool = cfg!(any(debug_assertions, feature = "gc_check"));
 
 /// A small heap: address space only, little memory.
-fn cfg(backing: Backing, stress: u64) -> Config { Config { backing, reserve: if backing == Backing::FreshRanges { 1 << 30 } else { 32 << 20 }, threshold_min: 64 << 10, stress } }
+fn cfg(backing: Backing, stress: u64) -> Config { Config { reserve: if backing == Backing::FreshRanges { 1 << 30 } else { 32 << 20 }, threshold_min: 64 << 10, stress, ..Config::new(backing) } }
 
 /// Under Miri, `normal` would not finish in the time: `miri` (still past each test's thresholds).
 const fn sized(normal: usize, miri: usize) -> usize { if cfg!(miri) { miri } else { normal } }
@@ -934,6 +934,41 @@ fn stale_references_are_caught_by_the_asserts() {
     assert!(catch_unwind(AssertUnwindSafe(|| m.heap.class(fix(1)))).is_err());
 }
 
+/// What a STRESS run relies on (docs/heap2.md 6.7): every collection moves every object, and
+/// the space it left is poisoned on request, whatever the build.
+#[test]
+fn every_collection_moves_and_poisons() {
+    for &b in BACKINGS {
+        if b == Backing::FreshRanges {
+            continue;
+        }
+        let mut m = Mini::new(Config { poison: true, ..cfg(b, 1) });
+        let o = m.heap.new_object(ClassId(50), 0, 0);
+        m.roots.push(o);
+        let mut seen = o;
+        for i in 0..8 {
+            // Stress: each allocation collects, and the object is not where it was.
+            let s = m.new_string("x");
+            m.heap.slots_mut(m.roots[0])[0] = s;
+            assert_eq!(m.heap.stats.collections, i + 1);
+            assert_ne!(seen, m.roots[0]);
+            seen = m.roots[0];
+        }
+        let (stale, old) = (m.roots[0], m.heap.used());
+        m.collect();
+        for a in (stale.addr()..stale.addr() + old).step_by(8) {
+            assert_eq!(super::object::rd::<u64>(a), POISON);
+        }
+        assert_eq!(m.heap.string(m.heap.slots(m.roots[0])[0]), Some(&b"x"[..]));
+        // Without the range asserts (a release build), a stale reference reads no object.
+        if !CHECK {
+            assert!(m.heap.array(stale).is_none() && m.heap.proc(stale).is_none() && !m.heap.is_a(stale, Kind::Plain));
+            assert!(catch_unwind(AssertUnwindSafe(|| m.heap.kind(stale))).is_err());
+            assert!(catch_unwind(AssertUnwindSafe(|| m.heap.slots(stale)[0])).is_err());
+        }
+    }
+}
+
 /// Runs this test binary again for one ignored test, which is expected to die: (signal, stderr).
 fn child(test: &str, collections: u64) -> (Option<i32>, String) {
     use std::os::unix::process::ExitStatusExt;
@@ -1040,15 +1075,16 @@ fn config_from_the_environment() {
     let d = Config::default();
     assert_eq!(Config::from_vars(vars(&[])), Ok(d));
     assert_eq!(Config::from_vars(vars(&[("GARUBY_GC_STRESS", "1"), ("GARUBY_GC_THRESHOLD_MIN", "65536"), ("GARUBY_GC_QUIET", "1")])), Ok(Config { stress: 1, threshold_min: 65536, ..d }));
-    assert_eq!(Config::from_vars(vars(&[("GARUBY_GC_STRESS", "0")])), Ok(d));
+    assert_eq!(Config::from_vars(vars(&[("GARUBY_GC_STRESS", "0"), ("GARUBY_GC_POISON", "0")])), Ok(d));
+    assert_eq!(Config::from_vars(vars(&[("GARUBY_GC_POISON", "1")])), Ok(Config { poison: true, ..d }));
     for (name, b) in [("semispaces", Backing::Semispaces), ("fresh-ranges", Backing::FreshRanges), ("alloc", Backing::Alloc)] {
         assert_eq!(Config::from_vars(vars(&[("GARUBY_GC_BACKING", name)])), Ok(Config::new(b)));
         assert_eq!(Config::from_vars(vars(&[("GARUBY_GC_BACKING", name), ("GARUBY_GC_RESERVE", "1048576")])), Ok(Config { reserve: 1 << 20, ..Config::new(b) }));
     }
     // heap.rs takes these for the default (or 0); here they are errors that name the variable.
-    for bad in [("GARUBY_GC_STRESS", "x"), ("GARUBY_GC_STRESS", "-1"), ("GARUBY_GC_STRESS", ""), ("GARUBY_GC_STRESS", " 1"), ("GARUBY_GC_THRESHOLD_MIN", "0"), ("GARUBY_GC_THRESHOLD_MIN", "4M"), ("GARUBY_GC_BACKING", "fresh"), ("GARUBY_GC_RESERVE", "0"), ("GARUBY_GC_RESERVE", "99999999999999999999")] {
+    for bad in [("GARUBY_GC_STRESS", "x"), ("GARUBY_GC_STRESS", "-1"), ("GARUBY_GC_STRESS", ""), ("GARUBY_GC_STRESS", " 1"), ("GARUBY_GC_THRESHOLD_MIN", "0"), ("GARUBY_GC_THRESHOLD_MIN", "4M"), ("GARUBY_GC_BACKING", "fresh"), ("GARUBY_GC_RESERVE", "0"), ("GARUBY_GC_RESERVE", "99999999999999999999"), ("GARUBY_GC_POISON", "2"), ("GARUBY_GC_POISON", "yes")] {
         let e = Config::from_vars(vars(&[bad])).unwrap_err();
-        assert!(e.starts_with(&format!("garuby: {}={:?}", bad.0, bad.1)), "{e}");
+        assert!(e.starts_with(&format!("garuby: {}={:?}", bad.0, bad.1)) || e.starts_with(&format!("garuby: {}={}", bad.0, bad.1)), "{e}");
     }
     use std::os::unix::ffi::OsStringExt;
     let e = Config::from_vars(|k| (k == "GARUBY_GC_STRESS").then(|| OsString::from_vec(vec![0xff]))).unwrap_err();

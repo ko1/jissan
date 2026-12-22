@@ -15,8 +15,8 @@ use crate::value::{ClassId, Value};
 pub struct Pos(usize);
 
 pub struct Collector {
-    from_base: usize,
-    from_top: usize,
+    pub(super) from_base: usize,
+    pub(super) from_top: usize,
     pub(super) to_base: usize,
     pub(super) to_top: usize,
     /// To-space below this has been scanned.
