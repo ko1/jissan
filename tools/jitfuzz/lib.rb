@@ -79,12 +79,19 @@ module JitFuzz
                                                         c.err =~ /NoMemoryError|SystemStackError|SyntaxError/
       found = []
       names = only || MODES.keys - ['gc']
+      if names.include?('interp') && (res['interp'] = mode(dir, 'interp')).timeout?
+        # the other modes would only wait as long
+        return [res, [[:timeout, 'interp', 'timeout']]]
+      end
       names.each do |name|
         base = MODES[name][2]
         res[base] ||= mode(dir, base) if base
         r = res[name] ||= mode(dir, name)
         if r.crash? then found << [:crash, name, crash_key(r)]
-        elsif r.timeout? then found << [:timeout, name, 'timeout']
+        elsif r.timeout?
+          # GC stress alone may be what is slow
+          slow = name == 'jit1-gc' && (res['gc'] ||= mode(dir, 'gc')).timeout?
+          found << [slow ? :slow_gc : :timeout, name, 'timeout']
         end
         next unless base
         b = res[base]

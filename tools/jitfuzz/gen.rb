@@ -76,7 +76,7 @@ module JitFuzz
 
   Fn = Struct.new(:name, :params, :sig, :cost, :yields, :rec, :opt, :splat, :kw, :maxd, :float)
   Ctx = Struct.new(:num, :arr, :hash, :str, :obj, :asg, :loop, :blk, :meth, :yielder, :nogrow, :counters, :catch,
-                   :float, :procs, :depth) do
+                   :float, :procs, :depth, :fiber) do
     def fork(**kw)
       c = Ctx.new(*to_a.map { |x| x.is_a?(Array) ? x.dup : x })
       kw.each { |k, v| c[k] = v }
@@ -196,6 +196,12 @@ module JitFuzz
       when 0...40
         op = @r.pick(ctx.float ? %w[+ + + + - - - * * / %] : %w[+ + + + - - - * / % % & | ^])
         return "(#{num(ctx, d - 1)} #{op} #{nonzero(ctx, d)})" if %w[/ %].include?(op)
+        if op != '*' && @r.pct(7)
+          a = num(ctx, d - 1)
+          b = num(ctx, d - 1)
+          return @r.pick(["#{a}.send(:#{op}, #{b})", "#{a}.public_send(:#{op}, #{b})", "#{a}.method(:#{op}).call(#{b})",
+                          "(:#{op}).to_proc.call(#{a}, #{b})", "[#{a}, #{b}].inject(:#{op})", "#{a}.__send__(:#{op}, #{b})"])
+        end
         if op == '*' && @r.pct(60)
           "(#{num(ctx, d - 1)} * #{neg_safe(lit(ctx))})"
         else
@@ -238,7 +244,11 @@ module JitFuzz
           a = num(ctx, d - 1)
           @r.pick(["#{q}.call(#{a})", "#{q}.(#{a})", "#{q}[#{a}]", "#{q}.call(#{a}, #{num(ctx, 0)})"])
         end
-      when 92...95 then "$g#{@r.int(@nglob)}"
+      when 92...94 then "$g#{@r.int(@nglob)}"
+      when 94...95
+        @explosive = true
+        k = @r.int(6)
+        "($pr[#{k}] ? $pr[#{k}].call(#{num(ctx, d - 1)}) : 0)"
       when 95...97 then ctx.float ? "#{num(ctx, d - 1)}.to_f" : num(ctx, d - 1)
       else
         ctx.float ? "(#{num(ctx, d - 1)} #{@r.pick(%w[+ - * /])} #{neg_safe(float_lit)})" : num(ctx, d - 1)
@@ -344,7 +354,7 @@ module JitFuzz
         end
       end
       if @r.pct(1.5)
-        @r.pct(50) ? as.pop : as << '1'
+        @r.pct(50) ? as.pop : as.unshift('1')
       elsif !g.splat && !g.kw && !g.rec && g.params.size > 1 && @r.pct(4)
         as = ["*[#{as.join(', ')}]"]
       end
@@ -389,7 +399,8 @@ module JitFuzz
              [@f_obj ? 5 : 0, :obj], [3, :callstmt], [@f_exc ? 2 : 0, :raise], [3, :masgn], [3, :glob],
              [deep ? 0 : 3, :case], [deep ? 0 : 3, :yieldcall], [ctx.loop ? 6 : 0, :loopctl], [ctx.blk ? 6 : 0, :blkctl],
              [ctx.catch ? 5 : 0, :throw], [ctx.counters.empty? ? 0 : 3, :change], [deep || !@f_exc ? 0 : 2, :catch],
-             [2, :rescue_mod], [2, :orasgn], [3, :sink]]
+             [2, :rescue_mod], [2, :orasgn], [3, :sink], [ctx.meth == true ? 2 : 0, :sink2], [deep || !@f_iter ? 0 : 2, :enum],
+             [deep || !@f_iter || ctx.fiber ? 0 : 2, :fiber], [ctx.fiber ? 8 : 0, :fyield], [2, :closure]]
       send(:"st_#{@r.weighted(tab)}", ctx)
     end
 
@@ -411,6 +422,45 @@ module JitFuzz
     end
 
     def st_sink(ctx) = emit("$log << (#{num(ctx, 1)}.#{@r.pick(SINK)} rescue :err) if $log.size < 40")
+
+    def st_enum(ctx)
+      en = "en#{uid}"
+      src = @r.pick(["[#{num(ctx, 0)}, #{num(ctx, 0)}, #{num(ctx, 0)}].each", '(1..3).each', '2.times',
+                     "[#{num(ctx, 0)}, #{num(ctx, 0)}].map", '[5, 6, 7].each_with_index', '3.downto(1)'])
+      emit("#{en} = #{src}")
+      nx = src.include?('with_index') ? "#{en}.next.sum" : "#{en}.next"
+      v = target(ctx)
+      emit("#{v} = __lim(#{Array.new(@r.range(1, 4)) { @r.pct(15) ? "#{en}.peek" : nx }.join(" #{@r.pick(%w[+ - ^])} ")})")
+      emit("#{v} = __lim(#{v} + #{en}.size)") if @r.pct(20)
+    end
+
+    def st_fiber(ctx)
+      fb = "fb#{uid}"
+      u = "u#{uid}"
+      block("#{fb} = Fiber.new do |#{u}|") do
+        c = ctx.fork(fiber: true, blk: nil, loop: false, meth: false, catch: nil)
+        c.num << u
+        c.depth += 1
+        stmts(c, @r.range(1, 4))
+        emit(rhs(c, 1))
+      end
+      v = target(ctx)
+      emit("#{v} = __lim(#{fb}.resume(#{num(ctx, 1)}))")
+      @r.range(0, 3).times { emit("#{v} = __lim(#{v} #{@r.pick(%w[+ - ^])} #{fb}.resume(#{num(ctx, 1)}))#{@r.pct(70) ? " if #{fb}.alive?" : ''}") }
+    end
+
+    def st_fyield(ctx) = emit("#{target(ctx)} = __lim(Fiber.yield(#{rhs(ctx, 1)}))")
+
+    def st_closure(ctx)
+      v = target(ctx)
+      return st_assign(ctx) if v.start_with?('@')
+      body = @r.pick(["#{v} = __lim(#{v} + z)", "__lim(#{v} * z)", "#{v} = z", "__lim(z - #{num(ctx, 1)})", "[#{v}, z].max"])
+      emit("$pr << #{@r.pick(['proc { |z|', 'lambda { |z|', '->(z) {'])} #{body} } if $pr.size < 6")
+    end
+
+    def st_sink2(ctx)
+      emit("$log << #{@r.pick(['__bt', '__method__', "binding.local_variable_get(:#{ctx.asg.first.to_s.delete('@')})", 'block_given?', 'local_variables.size', 'self.class'])} if $log.size < 40")
+    end
 
     def st_orasgn(ctx) = emit("#{target(ctx)} #{@r.pick(%w[||= &&=])} #{rhs(ctx, 1)}")
 
@@ -937,7 +987,8 @@ module JitFuzz
               c = ctx.fork(loop: true)
               c.num << i
               stmts(c, @r.range(0, 2))
-              emit("#{target(ctx)} = __lim(#{target(ctx)} + yield(#{num(c, 1)}#{@r.pct(40) ? ", #{i}" : ''}))")
+              ya = @r.pct(12) ? "[#{num(c, 1)}, #{i}]" : "#{num(c, 1)}#{@r.pct(40) ? ", #{i}" : ''}"
+              emit("#{target(ctx)} = __lim(#{target(ctx)} + yield(#{ya}))")
               @mult = 1
             end
             g.yields = n + 2
@@ -999,6 +1050,7 @@ module JitFuzz
       emit("# jitfuzz seed=#{@seed}")
       emit('$tc = 0')
       emit('$log = []')
+      emit('$pr = []')
       @nglob.times { |i| emit("$g#{i} = #{int_lit}") }
       emit('class E0 < StandardError; end')
       block('def __lim(v)') do
@@ -1021,9 +1073,10 @@ module JitFuzz
         emit('s = v.inspect')
         emit('s.size > 160 ? "#{s[0, 160]}..#{s.size}" : s')
       end
+      emit('def __bt = (caller(0).select { |l| l.start_with?("t.rb:") }.map { |l| l.split(":")[1] }.uniq[1, 4] || []).join(",")')
       block('def __ex(e)') do
         emit('bt = e.backtrace')
-        emit('ls = bt ? bt.select { |l| l.start_with?("t.rb:") }.map { |l| l.split(":")[1] }.uniq[0, 3].join(",") : "nil"')
+        emit('ls = bt ? bt.select { |l| l.start_with?("t.rb:") }.map { |l| l.split(":")[1] }.uniq[0, 4].join(",") : "nil"')
         emit('ls = "" if e.is_a?(ArgumentError)')
         emit('"#{e.class}: #{e.message[0, 100]} | #{ls}"')
       end
