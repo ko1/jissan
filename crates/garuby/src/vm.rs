@@ -28,7 +28,7 @@
 use crate::code::{ClassDef, Code, CodeRef, Op, SendSite, SiteBlock, code_ref};
 use crate::compile::{CompileState, FuncInfo, Unit};
 use crate::shape::{ShapeId, Shapes};
-use crate::heap::{ArrayBuf, BindingData, ExceptionData, External, Heap, Jump, Kind as HeapKind, MethodData, Object, Place, ProcData, StrBuf};
+use crate::heap::{ArrayBuf, BindingData, ExceptionData, External, Heap, Jump, Kind as HeapKind, MethodData, Pending, Place, ProcData, StrBuf};
 use crate::insn::{BLOCK_GIVEN, BinaryOp, CheckMatchType, DefinedType, FuncId, NOT, Sym, intern};
 use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
 use std::collections::HashMap;
@@ -1049,19 +1049,11 @@ impl<'p> Vm<'p> {
 
     // --- garbage collection
 
-    /// An allocation: it collects first if a collection is due (`obj` is a root meanwhile).
-    #[inline]
-    pub(crate) fn alloc(&mut self, mut obj: Object) -> Value {
-        if self.heap.due() {
-            self.collect(&mut obj);
-        }
-        self.heap.place(obj)
-    }
-
-    /// Collects, with the registers below `sp` as roots, and the fields of `pending`.
+    /// Collects, with the registers below `sp` as roots, and the values of `pending`: what the
+    /// allocation that found the collection due was handed, for an object of `class`.
     #[cold]
     #[inline(never)]
-    fn collect(&mut self, pending: &mut Object) {
+    fn collect(&mut self, class: ClassId, pending: &mut dyn Pending) {
         // The caches hold values the collector does not move: they go if one is a heap object.
         // (Forwarding the valid caches instead cost GC stress +0.64 % on cov_enum114_1130:
         // every collection walked all of them.)
@@ -1069,13 +1061,13 @@ impl<'p> Vm<'p> {
             const_changed();
             self.const_cache_objects = false;
         }
-        self.collect_heap(pending);
+        self.collect_heap(class, pending);
     }
 
     /// `collect` but for the constant caches.  Apart: with the test in the same function the
     /// copying loop kept one variable fewer in a register (GC stress +0.49 % on array.rb).
     #[inline(never)]
-    fn collect_heap(&mut self, pending: &mut Object) {
+    fn collect_heap(&mut self, class: ClassId, pending: &mut dyn Pending) {
         // The singleton classes of objects are weak only in a collection that sweeps them
         // (docs/gc.md "Singleton classes"); in the others they are roots as every class.
         let sweep = self.sclass_made > 0 && self.sclass_made >= self.sclass_live.max(if self.heap.stressed() { 1 } else { sclass_gc::SWEEP_MIN });
@@ -1088,7 +1080,7 @@ impl<'p> Vm<'p> {
         for v in &mut self.ec.regs[..self.ec.sp] {
             c.forward(v);
         }
-        c.forward_fields(pending);
+        pending.trace(&mut |v| c.forward(v));
         for b in &mut self.ec.blocks {
             c.forward(&mut b.self_v);
             c.forward(&mut b.env);
@@ -1120,7 +1112,7 @@ impl<'p> Vm<'p> {
         c.forward(&mut self.main);
         // Last: a fiber that does not run is traced once its Fiber object is reached.
         let freed = if sweep {
-            self.trace_weak(&mut c, pending, &family)
+            self.trace_weak(&mut c, class, pending, &family)
         } else {
             self.fibers.trace(&mut c)
         };
@@ -5166,58 +5158,119 @@ impl<'p> Vm<'p> {
 
     // --- objects that builtins and the interpreter share
 
-    // The typed constructors (docs/heap2.md 6.2).  Each is an allocation: it may collect, and
-    // the values handed to it are roots of that collection.
+    // The typed constructors (docs/heap2.md 6.2).  Each is an allocation: it collects first if
+    // a collection is due, with the values it was handed as roots (6.5.3 (2)), and makes the
+    // object after it.
 
     /// An object with instance variables only.
     #[inline]
-    pub(crate) fn new_object(&mut self, class: ClassId) -> Value { self.alloc(Object::plain(class)) }
+    pub(crate) fn new_object(&mut self, class: ClassId) -> Value {
+        if self.heap.due() {
+            self.collect(class, &mut ());
+        }
+        self.heap.new_object(class)
+    }
 
     #[inline]
     pub(crate) fn new_string(&mut self, bytes: Vec<u8>) -> Value { self.new_string_of(ClassId::STRING, bytes) }
 
     /// A String of `class` (String or a subclass).
     #[inline]
-    pub(crate) fn new_string_of(&mut self, class: ClassId, bytes: Vec<u8>) -> Value { self.alloc(Object::string(class, bytes)) }
+    pub(crate) fn new_string_of(&mut self, class: ClassId, bytes: Vec<u8>) -> Value {
+        if self.heap.due() {
+            self.collect(class, &mut ());
+        }
+        self.heap.new_string(class, bytes)
+    }
 
     #[inline]
     pub(crate) fn new_array(&mut self, elems: Vec<Value>) -> Value { self.new_array_of(ClassId::ARRAY, elems) }
 
     /// An Array of `class` (Array or a subclass).
     #[inline]
-    pub(crate) fn new_array_of(&mut self, class: ClassId, elems: Vec<Value>) -> Value { self.alloc(Object::array(class, elems)) }
+    pub(crate) fn new_array_of(&mut self, class: ClassId, mut elems: Vec<Value>) -> Value {
+        if self.heap.due() {
+            self.collect(class, &mut elems);
+        }
+        self.heap.new_array(class, elems)
+    }
 
     /// A Float that is not a flonum (`new_float` chooses).
-    pub(crate) fn new_float_object(&mut self, d: f64) -> Value { self.alloc(Object::float(d)) }
+    pub(crate) fn new_float_object(&mut self, d: f64) -> Value {
+        if self.heap.due() {
+            self.collect(ClassId::FLOAT, &mut ());
+        }
+        self.heap.new_float(ClassId::FLOAT, d)
+    }
 
     /// A Range (frozen from the start).
-    pub(crate) fn new_range(&mut self, class: ClassId, b: Value, e: Value, excl: bool) -> Value { self.alloc(Object::range(class, b, e, excl)) }
+    pub(crate) fn new_range(&mut self, class: ClassId, b: Value, e: Value, excl: bool) -> Value {
+        let mut ends = [b, e];
+        if self.heap.due() {
+            self.collect(class, &mut ends);
+        }
+        self.heap.new_range(class, ends[0], ends[1], excl)
+    }
 
     /// An environment of `n` variables (nil) inside `parent`.
-    pub(crate) fn new_env(&mut self, parent: Value, n: usize) -> Value { self.alloc(Object::env(parent, n)) }
+    pub(crate) fn new_env(&mut self, mut parent: Value, n: usize) -> Value {
+        if self.heap.due() {
+            self.collect(ClassId::ENV, &mut parent);
+        }
+        self.heap.new_env(ClassId::ENV, parent, n)
+    }
 
-    pub(crate) fn new_proc(&mut self, data: ProcData) -> Value { self.alloc(Object::proc(data)) }
+    pub(crate) fn new_proc(&mut self, mut data: ProcData) -> Value {
+        if self.heap.due() {
+            self.collect(ClassId::PROC, &mut data);
+        }
+        self.heap.new_proc(ClassId::PROC, data)
+    }
 
-    pub(crate) fn new_method(&mut self, class: ClassId, data: MethodData) -> Value { self.alloc(Object::method(class, data)) }
+    pub(crate) fn new_method(&mut self, class: ClassId, mut data: MethodData) -> Value {
+        if self.heap.due() {
+            self.collect(class, &mut data);
+        }
+        self.heap.new_method(class, data)
+    }
 
-    pub(crate) fn new_binding(&mut self, class: ClassId, data: BindingData) -> Value { self.alloc(Object::binding(class, data)) }
+    pub(crate) fn new_binding(&mut self, class: ClassId, mut data: BindingData) -> Value {
+        if self.heap.due() {
+            self.collect(class, &mut data);
+        }
+        self.heap.new_binding(class, data)
+    }
 
     /// A Fiber object for entry `i` of the table of fibers.
-    pub(crate) fn new_fiber(&mut self, class: ClassId, i: u32) -> Value { self.alloc(Object::fiber(class, i)) }
+    pub(crate) fn new_fiber(&mut self, class: ClassId, i: u32) -> Value {
+        if self.heap.due() {
+            self.collect(class, &mut ());
+        }
+        self.heap.new_fiber(class, i)
+    }
 
     /// A Hash (`RHash`), a Bignum (`BigInt`), a Regexp (`RegexpData`), a MatchData
     /// (`MatchDataData`) or an exception (`ExceptionData`) of `class`.
     #[inline]
-    pub(crate) fn new_external<T: External>(&mut self, class: ClassId, payload: T) -> Value { self.alloc(T::object(class, payload)) }
-
-    /// An exception with the instance variables `ivars` (set before the allocation: their
-    /// values are its roots).
-    pub(crate) fn new_exception(&mut self, class: ClassId, data: ExceptionData, ivars: &[(Sym, Value)]) -> Value {
-        let mut o = ExceptionData::object(class, data);
-        for &(name, v) in ivars {
-            self.shapes.set_new(&mut o, name, v);
+    pub(crate) fn new_external<T: External>(&mut self, class: ClassId, mut payload: T) -> Value {
+        if self.heap.due() {
+            self.collect(class, &mut payload);
         }
-        self.alloc(o)
+        self.heap.new_external(class, payload)
+    }
+
+    /// An exception with the instance variables `ivars`: their values are roots of the
+    /// allocation, and set after it (no GC point between).
+    pub(crate) fn new_exception(&mut self, class: ClassId, data: ExceptionData, ivars: &[(Sym, Value)]) -> Value {
+        let mut pending = (data, ivars.iter().map(|x| x.1).collect::<Vec<Value>>());
+        if self.heap.due() {
+            self.collect(class, &mut pending);
+        }
+        let o = self.heap.new_external(class, pending.0);
+        for (&(name, _), &v) in ivars.iter().zip(&pending.1) {
+            self.shapes.set(&mut self.heap, o, name, v);
+        }
+        o
     }
 
     /// The largest number of slots an instance of `class` was seen with (`Class::slots_hint`).

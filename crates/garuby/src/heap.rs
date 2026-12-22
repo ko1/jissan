@@ -219,16 +219,118 @@ pub enum Kind {
 
 /// A payload that is a Rust value of its own (docs/heap2.md's `EXTERNAL` kinds): read with
 /// `Heap::external::<T>`, made with `Vm::new_external`.
-pub trait External: Sized + 'static {
+pub trait External: Sized + 'static + Pending + sealed::InBody {
     const KIND: Kind;
     /// An Integer is frozen from the start.
     const FROZEN: bool = false;
-    #[doc(hidden)]
-    fn of(o: &Object) -> Option<&Self>;
-    #[doc(hidden)]
-    fn of_mut(o: &mut Object) -> Option<&mut Self>;
-    #[doc(hidden)]
-    fn object(class: ClassId, payload: Self) -> Object;
+}
+
+// `pub` in a private module: heap.rs's own, which no other file can name.
+mod sealed {
+    use super::{Body, ClassId, Value};
+
+    #[derive(Debug)]
+    pub struct Object {
+        pub(super) class: ClassId,
+        /// Which instance variable is in which slot of `ivars` (shape.rs).
+        pub(super) shape: crate::shape::ShapeId,
+        /// Assigned at allocation, never reused, and unchanged when the object moves: what
+        /// `object_id` and identity hashes are made of.
+        pub(super) id: u64,
+        /// The values of the instance variables, in the order of `shape`.
+        pub(super) ivars: Vec<Value>,
+        pub(super) body: Body,
+    }
+
+    /// Where a payload is in an `Object`: heap.rs's own half of `External`.
+    pub trait InBody: Sized {
+        fn of(o: &Object) -> Option<&Self>;
+        fn of_mut(o: &mut Object) -> Option<&mut Self>;
+        fn object(class: ClassId, payload: Self) -> Object;
+    }
+}
+use sealed::Object;
+
+/// What an allocation was handed, while the collection before it runs (docs/heap2.md 6.5.3
+/// (2)): `Vm::collect` forwards its values with the roots, and the allocation reads them after.
+pub trait Pending {
+    /// Every reference it holds.
+    fn trace(&mut self, f: &mut dyn FnMut(&mut Value));
+    /// What of it names classes besides its values (sclass_gc.rs).
+    fn class_refs(&self) -> ClassRefs<'_> { ClassRefs::None }
+}
+
+impl Pending for () {
+    fn trace(&mut self, _: &mut dyn FnMut(&mut Value)) {}
+}
+
+impl Pending for Value {
+    fn trace(&mut self, f: &mut dyn FnMut(&mut Value)) { f(self) }
+}
+
+impl<const N: usize> Pending for [Value; N] {
+    fn trace(&mut self, f: &mut dyn FnMut(&mut Value)) { self.iter_mut().for_each(f) }
+}
+
+impl Pending for Vec<Value> {
+    fn trace(&mut self, f: &mut dyn FnMut(&mut Value)) { self.iter_mut().for_each(f) }
+}
+
+/// Both of a pair (an exception's data and the values of its instance variables).
+impl<A: Pending, B: Pending> Pending for (A, B) {
+    fn trace(&mut self, f: &mut dyn FnMut(&mut Value)) {
+        self.0.trace(f);
+        self.1.trace(f);
+    }
+    fn class_refs(&self) -> ClassRefs<'_> { self.0.class_refs() }
+}
+
+impl Pending for ProcData {
+    fn trace(&mut self, f: &mut dyn FnMut(&mut Value)) {
+        f(&mut self.self_v);
+        f(&mut self.env);
+        f(&mut self.outer);
+    }
+    fn class_refs(&self) -> ClassRefs<'_> { ClassRefs::Proc(self) }
+}
+
+impl Pending for BindingData {
+    fn trace(&mut self, f: &mut dyn FnMut(&mut Value)) {
+        f(&mut self.env);
+        f(&mut self.self_v);
+        f(&mut self.blk);
+    }
+    fn class_refs(&self) -> ClassRefs<'_> { ClassRefs::Binding(self) }
+}
+
+impl Pending for MethodData {
+    fn trace(&mut self, f: &mut dyn FnMut(&mut Value)) { f(&mut self.recv) }
+    fn class_refs(&self) -> ClassRefs<'_> { ClassRefs::Method(self) }
+}
+
+impl Pending for RHash {
+    fn trace(&mut self, f: &mut dyn FnMut(&mut Value)) { self.each_value_mut(&mut |v| f(v)) }
+}
+
+impl Pending for ExceptionData {
+    fn trace(&mut self, f: &mut dyn FnMut(&mut Value)) {
+        if let Some(j) = &mut self.jump {
+            f(&mut j.value);
+        }
+    }
+    fn class_refs(&self) -> ClassRefs<'_> { ClassRefs::Exception(self) }
+}
+
+impl Pending for crate::bigint::BigInt {
+    fn trace(&mut self, _: &mut dyn FnMut(&mut Value)) {}
+}
+
+impl Pending for crate::regexp_stub::RegexpData {
+    fn trace(&mut self, _: &mut dyn FnMut(&mut Value)) {}
+}
+
+impl Pending for crate::regexp_stub::MatchDataData {
+    fn trace(&mut self, _: &mut dyn FnMut(&mut Value)) {}
 }
 
 macro_rules! external {
@@ -236,6 +338,8 @@ macro_rules! external {
         impl External for $t {
             const KIND: Kind = Kind::$kind;
             const FROZEN: bool = $frozen;
+        }
+        impl sealed::InBody for $t {
             #[inline]
             fn of(o: &Object) -> Option<&Self> {
                 match &o.body {
@@ -274,7 +378,7 @@ pub enum ClassRefs<'a> {
 }
 
 #[derive(Debug)]
-pub enum Body {
+enum Body {
     /// An instance of a class written in Ruby: only instance variables.
     Plain,
     String(StrBuf),
@@ -301,44 +405,13 @@ pub enum Body {
     Moved(u32),
 }
 
-#[derive(Debug)]
-pub struct Object {
-    pub class: ClassId,
-    /// Which instance variable is in which slot of `ivars` (shape.rs).
-    pub shape: crate::shape::ShapeId,
-    /// Assigned at allocation, never reused, and unchanged when the object moves: what
-    /// `object_id` and identity hashes are made of.
-    pub id: u64,
-    /// The values of the instance variables, in the order of `shape`.
-    pub ivars: Vec<Value>,
-    pub body: Body,
-}
-
 impl Object {
-    pub fn new(class: ClassId, body: Body) -> Self { Object { class, shape: crate::shape::ROOT, id: 0, ivars: Vec::new(), body } }
+    fn new(class: ClassId, body: Body) -> Self { Object { class, shape: crate::shape::ROOT, id: 0, ivars: Vec::new(), body } }
 
     /// A new object that is frozen from the start (a Range, a Float).
-    pub fn new_frozen(class: ClassId, body: Body) -> Self { Object { shape: crate::shape::FROZEN, ..Object::new(class, body) } }
+    fn new_frozen(class: ClassId, body: Body) -> Self { Object { shape: crate::shape::FROZEN, ..Object::new(class, body) } }
 
-    // An object of each kind, for `Vm`'s typed constructors (`Vm::new_string_of` ...; a Hash,
-    // a Bignum, a Regexp, a MatchData and an exception are `External::object`).
-    #[inline]
-    pub fn plain(class: ClassId) -> Self { Object::new(class, Body::Plain) }
-    #[inline]
-    pub fn string(class: ClassId, bytes: Vec<u8>) -> Self { Object::new(class, Body::String(Buf(bytes))) }
-    #[inline]
-    pub fn array(class: ClassId, elems: Vec<Value>) -> Self { Object::new(class, Body::Array(Buf(elems))) }
-    pub fn float(d: f64) -> Self { Object::new_frozen(ClassId::FLOAT, Body::Float(d)) }
-    pub fn range(class: ClassId, b: Value, e: Value, excl: bool) -> Self { Object::new_frozen(class, Body::Range(b, e, excl)) }
-    pub fn env(parent: Value, n: usize) -> Self { Object::new(ClassId::ENV, Body::Env { parent, vars: vec![Value::NIL; n] }) }
-    pub fn proc(data: ProcData) -> Self { Object::new(ClassId::PROC, Body::Proc(data)) }
-    pub fn method(class: ClassId, data: MethodData) -> Self { Object::new(class, Body::Method(data)) }
-    pub fn binding(class: ClassId, data: BindingData) -> Self { Object::new(class, Body::Binding(data)) }
-    pub fn fiber(class: ClassId, i: u32) -> Self { Object::new(class, Body::Fiber(i)) }
-
-    pub fn class(&self) -> ClassId { self.class }
-
-    pub fn class_refs(&self) -> ClassRefs<'_> {
+    fn class_refs(&self) -> ClassRefs<'_> {
         match &self.body {
             Body::Proc(p) => ClassRefs::Proc(p),
             Body::Binding(b) => ClassRefs::Binding(b),
@@ -455,9 +528,10 @@ impl Heap {
         }
     }
 
-    /// Puts `obj` in the active semispace.  It never collects: `Vm::alloc` is the allocation
-    /// that may (with `obj` as a root while it does).
-    pub fn place(&mut self, mut obj: Object) -> Value {
+    /// Puts `obj` in the active semispace.  It never collects: `Vm`'s typed constructors are
+    /// the allocations that may (before the object is made, docs/heap2.md 6.5.3 (2)).
+    #[inline]
+    fn place(&mut self, mut obj: Object) -> Value {
         obj.id = self.next_id;
         self.next_id += 1;
         self.bytes_since_gc += object_bytes(&obj);
@@ -465,6 +539,28 @@ impl Heap {
         self.objs.push(obj);
         Value::object(self.objs.len() as u32 - 1, self.epoch)
     }
+
+    // --- The constructors, named as `heap2`'s.  None collects.  Where the signature is not
+    // `heap2`'s: no capacity for `new_object`, and `new_string`, `new_array`, `new_proc`,
+    // `new_method`, `new_binding`, `new_external` take their data by value (docs/heap2.md 6.8).
+
+    /// An object with instance variables only.
+    #[inline]
+    pub fn new_object(&mut self, class: ClassId) -> Value { self.place(Object::new(class, Body::Plain)) }
+    #[inline]
+    pub fn new_string(&mut self, class: ClassId, bytes: Vec<u8>) -> Value { self.place(Object::new(class, Body::String(Buf(bytes)))) }
+    #[inline]
+    pub fn new_array(&mut self, class: ClassId, elems: Vec<Value>) -> Value { self.place(Object::new(class, Body::Array(Buf(elems)))) }
+    pub fn new_float(&mut self, class: ClassId, d: f64) -> Value { self.place(Object::new_frozen(class, Body::Float(d))) }
+    pub fn new_range(&mut self, class: ClassId, b: Value, e: Value, excl: bool) -> Value { self.place(Object::new_frozen(class, Body::Range(b, e, excl))) }
+    pub fn new_env(&mut self, class: ClassId, parent: Value, n: usize) -> Value { self.place(Object::new(class, Body::Env { parent, vars: vec![Value::NIL; n] })) }
+    pub fn new_proc(&mut self, class: ClassId, data: ProcData) -> Value { self.place(Object::new(class, Body::Proc(data))) }
+    pub fn new_method(&mut self, class: ClassId, data: MethodData) -> Value { self.place(Object::new(class, Body::Method(data))) }
+    pub fn new_binding(&mut self, class: ClassId, data: BindingData) -> Value { self.place(Object::new(class, Body::Binding(data))) }
+    pub fn new_fiber(&mut self, class: ClassId, i: u32) -> Value { self.place(Object::new(class, Body::Fiber(i))) }
+    /// A Hash, a Bignum, a Regexp, a MatchData or an exception.
+    #[inline]
+    pub fn new_external<T: External>(&mut self, class: ClassId, payload: T) -> Value { self.place(T::object(class, payload)) }
 
     /// Counts `bytes` of payload growth as allocated (ASTro charges a realloc's growth).
     #[inline]
@@ -855,6 +951,10 @@ impl Default for Heap {
     fn default() -> Self { Self::new() }
 }
 
+/// Where `Collector::each_copied` ended.
+#[derive(Clone, Copy)]
+pub struct Pos(usize);
+
 pub struct Collector {
     old: Vec<Object>,
     new: Vec<Object>,
@@ -890,8 +990,22 @@ impl Collector {
     /// (fiber.rs) is traced only then.
     pub fn reached(&self, v: Value) -> bool { v.object_parts().is_some_and(|(i, _)| matches!(self.old[i as usize].body, Body::Moved(_))) }
 
-    /// The objects copied so far, in to-space order.
-    pub fn copied(&self) -> &[Object] { &self.new }
+    /// Calls `f` with each object copied since `from` (`None`: all so far), in to-space order;
+    /// returns where it ended.
+    pub fn each_copied(&self, from: Option<Pos>, mut f: impl FnMut(Value)) -> Pos {
+        for i in from.map_or(0, |p| p.0)..self.new.len() {
+            f(Value::object(i as u32, self.new_epoch));
+        }
+        Pos(self.new.len())
+    }
+
+    /// The class of `v`, an object `each_copied` gave.
+    pub fn class(&self, v: Value) -> ClassId { self.to_space(v).class }
+
+    /// What of `v` (as `class`) names classes besides its class.
+    pub fn class_refs(&self, v: Value) -> ClassRefs<'_> { self.to_space(v).class_refs() }
+
+    fn to_space(&self, v: Value) -> &Object { &self.new[v.object_parts().expect("not a reference").0 as usize] }
 
     #[cold]
     #[inline(never)]
@@ -902,10 +1016,6 @@ impl Collector {
             }
         }
     }
-
-    /// Forwards the references in an object that is not in the heap yet (the one being
-    /// allocated when the collection started: ASTrust's `pending`).
-    pub fn forward_fields(&mut self, o: &mut Object) { o.each_value_mut(&mut |v| self.forward(v)); }
 
     /// Rewrites a reference for the new semispace, copying its object if it is the first.  Not
     /// a reference: unchanged.  Every root is current: frames start with their registers nil.

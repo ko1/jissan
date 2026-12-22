@@ -6,7 +6,7 @@
 //! the families nothing names are released, their slots reused.
 
 use super::{Class, Cref, Ctx, Method, NO_CLASS, Vm};
-use crate::heap::{ClassRefs, Collector, Object};
+use crate::heap::{ClassRefs, Collector, Pending};
 use crate::value::{ClassId, Value};
 
 /// A collection sweeps once as many singleton classes were made since the last sweep as it
@@ -65,9 +65,10 @@ impl Marker<'_> {
         }
     }
 
-    fn object(&mut self, marks: &mut [bool], o: &Object) {
-        mark(marks, o.class());
-        match o.class_refs() {
+    /// An object of `class` with `refs` (`Collector::class_refs`, `Pending::class_refs`).
+    fn object(&mut self, marks: &mut [bool], class: ClassId, refs: ClassRefs) {
+        mark(marks, class);
+        match refs {
             ClassRefs::Proc(p) => {
                 self.named(marks, p.method);
                 self.cref(marks, p.cref);
@@ -119,13 +120,13 @@ impl Vm<'_> {
     /// The end of a collection that sweeps: with the fibers (`Fibers::trace`), traces each
     /// family once a class of it is marked, until a pass reaches nothing more; releases the
     /// families left.  Whether a fiber was released.
-    pub(super) fn trace_weak(&mut self, c: &mut Collector, pending: &Object, family: &[u32]) -> bool {
+    pub(super) fn trace_weak(&mut self, c: &mut Collector, class: ClassId, pending: &dyn Pending, family: &[u32]) -> bool {
         let mut marker = Marker { crefs: &self.crefs, eval_scopes: &self.eval_scopes, bmethod_owners: &self.bmethod_owners, cref_done: vec![false; self.crefs.len()] };
         let mut marks = std::mem::take(&mut c.class_marks);
         // What names a class outside the heap's values: the object being allocated, the frames
         // and blocks of every context, and the method entries of the other classes (an entry
         // copied by `define_method` / `alias_method` keeps its owner and lexical scope).
-        marker.object(&mut marks, pending);
+        marker.object(&mut marks, class, pending.class_refs());
         marker.ctx(&mut marks, &self.ec);
         for ec in self.fibers.contexts() {
             marker.ctx(&mut marks, ec);
@@ -138,17 +139,14 @@ impl Vm<'_> {
         c.class_marks = marks;
         let mut traced = self.fibers.trace_roots(c);
         let mut live = vec![false; self.classes.len()];
-        let mut scanned = 0;
+        let mut scanned = None;
         loop {
             c.drain();
             if self.fibers.trace_reached(c, &mut traced) {
                 continue;
             }
             let mut marks = std::mem::take(&mut c.class_marks);
-            for o in &c.copied()[scanned..] {
-                marker.object(&mut marks, o);
-            }
-            scanned = c.copied().len();
+            scanned = Some(c.each_copied(scanned, |v| marker.object(&mut marks, c.class(v), c.class_refs(v))));
             // The families a mark reaches now.
             let mut newly = vec![false; self.classes.len()];
             let mut more = false;

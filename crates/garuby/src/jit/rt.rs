@@ -625,7 +625,9 @@ impl<'p> Vm<'p> {
         if r.is_object() {
             let c = &self.caches[site as usize];
             let (serial, class, shape, slot, writer) = (c.serial, c.class, c.args, c.nargs as usize, matches!(c.method, Method::AttrWriter(_)));
-            if writer && serial == self.serial && class == self.heap.class(r) && self.heap.shape(r) == shape {
+            // Both before the tests, as `jit_attr_get`.
+            let (class_now, shape_now) = (self.heap.class(r), self.heap.shape(r));
+            if writer && serial == self.serial && class == class_now && shape_now == shape {
                 self.heap.slots_mut(r)[slot] = x;
                 return 0;
             }
