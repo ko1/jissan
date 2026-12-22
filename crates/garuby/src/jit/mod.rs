@@ -249,6 +249,8 @@ pub struct Helpers {
     pub setivar: usize,
     pub attr_get: usize,
     pub attr_set: usize,
+    /// `enter::jit_const`.
+    pub constant: usize,
     /// `enter::jit_yield`.
     pub yield_block: usize,
     /// By `DIRECT_*`.
@@ -278,6 +280,7 @@ fn helpers(native: bool, stats: bool) -> Helpers {
         setivar: addr(enter::jit_setivar_at as *const ()),
         attr_get: addr(enter::jit_attr_get as *const ()),
         attr_set: addr(enter::jit_attr_set as *const ()),
+        constant: addr(enter::jit_const as *const ()),
         yield_block: addr(enter::jit_yield as *const ()),
         direct: [
             addr(enter::jit_do_send as *const ()),

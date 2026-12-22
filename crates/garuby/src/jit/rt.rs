@@ -663,6 +663,20 @@ impl<'p> Vm<'p> {
         MISS
     }
 
+    /// `get_constant`'s case: the cache `ic` holds the constant's value for the lexical scope
+    /// of the frame whose record is at `frame`.  Else `MISS`: also when the record is one
+    /// machine code wrote and no helper has made (`COMPACT`: its `cref` is a descriptor's
+    /// number), or is past the frame stack's length as helpers left it.
+    #[inline(always)]
+    pub(crate) fn jit_const(&self, frame: u64, ic: u32) -> u64 {
+        let depth = (frame as usize - self.ec.frames_base as usize) / size_of::<Frame>();
+        let c = &self.const_caches[ic as usize];
+        match self.ec.frames.get(depth) {
+            Some(f) if f.flags != COMPACT && c.cref == f.cref && c.serial == CONST_SERIAL.load(std::sync::atomic::Ordering::Relaxed) => c.value.raw(),
+            _ => MISS,
+        }
+    }
+
     /// A side exit of the frame whose record is at `frame`: it goes on in the interpreter at
     /// the exit's pc, its registers as the exit's record says (`saved`: the machine registers
     /// and the native frame, `jissan::StubData`).  The `EXIT_EXC` exit: what `jit_op` (or a

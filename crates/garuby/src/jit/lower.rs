@@ -222,6 +222,7 @@ impl Lower<'_> {
                 (Some(s), Some(v)) => (h.setivar, vec![vm, s, v, imm(shape), imm(index), at], Fast::Set),
                 _ => return Ok(false),
             },
+            C::GetConstant(_, _, ic) => (h.constant, vec![vm, Pin::Frame.into(), imm(ic)], Fast::Get),
             C::Send(_, recv, site) => match (self.k.attrs.get(&site), by_reg(self, recv).or(self.this.filter(|_| recv == 0))) {
                 (Some(&(false, _)), Some(r)) => (h.attr_get, vec![vm, r, imm(site)], Fast::Get),
                 (Some(&(true, arg)), Some(r)) => match by_reg(self, arg) {

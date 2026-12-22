@@ -1,0 +1,71 @@
+1
+[NameError, "uninitialized constant K"]
+2
+2
+3
+[:missing, :K]
+[:missing, :K]
+[4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+41
+:m1
+:m1
+[:m1, :w1]
+:top
+:top
+:top
+:m1b
+:m1b
+:m1b
+:outer
+:inner
+:inner
+1725
+30000
+2225
+60000
+21
+[39, 40]
+[1, nil]
+[1, 2]
+[nil, nil]
+[nil, nil]
+[5, nil]
+[:s, nil]
+[1..2, nil]
+[7, 8]
+["ab", nil]
+39
+nil
+9
+nil
+[39, 1, 2, 3]
+[1, 2, nil, 3]
+[1, nil, nil, nil]
+[1, 5, 6, 7]
+[1, 2, 3, 4]
+[39, [2, 3], 4]
+[1, [], nil]
+[nil, [], nil]
+[1, [], 2]
+[TypeError, "can't convert BadAry into Array (BadAry#to_ary gives Integer"]
+[1, 2, 42]
+[1, 2]
+false
+[1, 2]
+[]
+[]
+[1, 2, 3]
+[5]
+[:to_a]
+["s"]
+[[:a, 1]]
+[1, 2]
+[1, :d]
+[ArgumentError, "wrong number of arguments (given 0, expected 1..2)"]
+[ArgumentError, "wrong number of arguments (given 3, expected 1..2)"]
+[1, 2, 9]
+[1, 2]
+[1, 2]
+[3]
+[ArgumentError, "no method name given"]
+[ArgumentError, "no method name given"]
