@@ -36,6 +36,29 @@ pub enum Cmp {
     Neq,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FloatOp {
+    Arith(Arith),
+    Cmp(Cmp),
+}
+
+/// The two classes of typed ops: a Fixnum, or a flonum (a Float that is an immediate).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Num {
+    Fix,
+    Flo,
+}
+
+impl Num {
+    /// Is the word `bits` one?
+    pub fn is(self, bits: u64) -> bool {
+        match self {
+            Num::Fix => bits & 1 == 1,
+            Num::Flo => bits & 3 == 2,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Kassan {
     /// A value that is no heap reference, as its bits.
@@ -45,12 +68,23 @@ pub enum Kassan {
     Snapshot { dst: Value, id: u32, vals: ArgList },
     /// Leaves by `state` unless `v` is a Fixnum.
     GuardFixnum { v: Value, state: Value },
-    /// Leaves by `state` if Integer's `op` is not the builtin (`Vm::redefined`).
-    GuardNotRedefined { op: BinaryOp, state: Value },
+    /// Leaves by `state` unless `v` is a flonum.
+    GuardFlonum { v: Value, state: Value },
+    /// Leaves by `state` if `op` of Integer (`Fix`) or Float (`Flo`) is not the builtin
+    /// (`Vm::redefined`).
+    GuardNotRedefined { op: BinaryOp, class: Num, state: Value },
     /// On two Fixnums.  Leaves by `state` if the result is not a Fixnum (overflow, a zero divisor).
     FixnumArith { op: Arith, dst: Value, a: Value, b: Value, state: Value },
     /// On two Fixnums: true or false.
     FixnumCmp { op: Cmp, dst: Value, a: Value, b: Value },
+    /// On two flonums (`Add`, `Sub`, `Mul`, `Div`).  Leaves by `state` if the result has no flonum.
+    FloatArith { op: Arith, dst: Value, a: Value, b: Value, state: Value },
+    /// On two flonums: true or false.
+    FloatCmp { op: Cmp, dst: Value, a: Value, b: Value },
+    /// `Interp` of a binary `opt_*` op with its case of two flonums in line: taken if both are
+    /// flonums, Float's `bop` is the builtin and the result has a flonum.  It never leaves; the
+    /// result is anything.
+    FloatOrInterp { op: FloatOp, bop: BinaryOp, dst: Value, a: Value, b: Value, inst: u32, uses: ArgList },
     /// The BASSAN instruction number `inst` (`LowerMap::inst`), done by the interpreter's code
     /// for its op on the frame in memory.  `uses`: the values the interpreter reads from their
     /// registers for it (in a `Try`: also what the handler's path reads).
@@ -95,27 +129,27 @@ use Kassan::*;
 impl Kassan {
     pub fn state(&self) -> Option<Value> {
         match *self {
-            GuardFixnum { state, .. } | GuardNotRedefined { state, .. } | FixnumArith { state, .. } => Some(state),
+            GuardFixnum { state, .. } | GuardFlonum { state, .. } | GuardNotRedefined { state, .. } | FixnumArith { state, .. } | FloatArith { state, .. } => Some(state),
             _ => None,
         }
     }
     /// Does it change anything the interpreter could see?
-    pub fn has_effect(&self) -> bool { matches!(self, Interp { .. }) }
+    pub fn has_effect(&self) -> bool { matches!(self, Interp { .. } | FloatOrInterp { .. }) }
 }
 
 impl Inst for Kassan {
     fn def(&self) -> Option<Value> {
         match *self {
-            Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } => Some(d),
+            Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } | FloatArith { dst: d, .. } | FloatCmp { dst: d, .. } | FloatOrInterp { dst: d, .. } => Some(d),
             Interp { dst, .. } => dst,
-            GuardFixnum { .. } | GuardNotRedefined { .. } => None,
+            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } => None,
         }
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
         match self {
-            Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } => Some(d),
+            Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } | FloatArith { dst: d, .. } | FloatCmp { dst: d, .. } | FloatOrInterp { dst: d, .. } => Some(d),
             Interp { dst, .. } => dst.as_mut(),
-            GuardFixnum { .. } | GuardNotRedefined { .. } => None,
+            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } => None,
         }
     }
     fn operands(&self, f: &mut dyn FnMut(Value)) {
@@ -125,17 +159,17 @@ impl Inst for Kassan {
     fn operands_mut(&mut self, f: &mut dyn FnMut(&mut Value)) {
         match self {
             Const(..) | Snapshot { .. } | Interp { .. } => {}
-            GuardFixnum { v, state } => {
+            GuardFixnum { v, state } | GuardFlonum { v, state } => {
                 f(v);
                 f(state);
             }
             GuardNotRedefined { state, .. } => f(state),
-            FixnumArith { a, b, state, .. } => {
+            FixnumArith { a, b, state, .. } | FloatArith { a, b, state, .. } => {
                 f(a);
                 f(b);
                 f(state);
             }
-            FixnumCmp { a, b, .. } => {
+            FixnumCmp { a, b, .. } | FloatCmp { a, b, .. } | FloatOrInterp { a, b, .. } => {
                 f(a);
                 f(b);
             }
@@ -143,17 +177,17 @@ impl Inst for Kassan {
     }
     fn arg_list(&self) -> Option<ArgList> {
         match self {
-            Snapshot { vals: l, .. } | Interp { uses: l, .. } => Some(*l),
+            Snapshot { vals: l, .. } | Interp { uses: l, .. } | FloatOrInterp { uses: l, .. } => Some(*l),
             _ => None,
         }
     }
     fn arg_list_mut(&mut self) -> Option<&mut ArgList> {
         match self {
-            Snapshot { vals: l, .. } | Interp { uses: l, .. } => Some(l),
+            Snapshot { vals: l, .. } | Interp { uses: l, .. } | FloatOrInterp { uses: l, .. } => Some(l),
             _ => None,
         }
     }
-    fn can_raise(&self) -> bool { matches!(self, Interp { .. }) }
+    fn can_raise(&self) -> bool { matches!(self, Interp { .. } | FloatOrInterp { .. }) }
     fn print(&self, pool: &[Value], f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let list = |l: &ArgList| l.get(pool).iter().map(|v| v.to_string()).collect::<Vec<_>>().join(", ");
         let low = |s: String| s.to_lowercase();
@@ -161,9 +195,20 @@ impl Inst for Kassan {
             Const(d, bits) => write!(f, "{d} = const {bits:#x}"),
             Snapshot { dst, id, vals } => write!(f, "{dst} = snapshot s{id} [{}]", list(vals)),
             GuardFixnum { v, state } => write!(f, "guard_fixnum {v} @{state}"),
-            GuardNotRedefined { op, state } => write!(f, "guard_not_redefined {op:?} @{state}"),
+            GuardFlonum { v, state } => write!(f, "guard_flonum {v} @{state}"),
+            GuardNotRedefined { op, class: Num::Fix, state } => write!(f, "guard_not_redefined {op:?} @{state}"),
+            GuardNotRedefined { op, class: Num::Flo, state } => write!(f, "guard_not_redefined Float {op:?} @{state}"),
             FixnumArith { op, dst, a, b, state } => write!(f, "{dst} = fixnum_{} {a}, {b} @{state}", low(format!("{op:?}"))),
             FixnumCmp { op, dst, a, b } => write!(f, "{dst} = fixnum_{} {a}, {b}", low(format!("{op:?}"))),
+            FloatArith { op, dst, a, b, state } => write!(f, "{dst} = float_{} {a}, {b} @{state}", low(format!("{op:?}"))),
+            FloatCmp { op, dst, a, b } => write!(f, "{dst} = float_{} {a}, {b}", low(format!("{op:?}"))),
+            FloatOrInterp { op, dst, a, b, inst, uses, .. } => {
+                let op = match op {
+                    FloatOp::Arith(op) => low(format!("{op:?}")),
+                    FloatOp::Cmp(op) => low(format!("{op:?}")),
+                };
+                write!(f, "{dst} = float_{op} {a}, {b} or interp #{inst} [{}]", list(uses))
+            }
             Interp { dst, inst, uses } => {
                 if let Some(d) = dst {
                     write!(f, "{d} = ")?;
@@ -206,7 +251,7 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
         return Err(vec![format!("{} registers for {nv} values", k.reg.len())]);
     }
     // 0: a block parameter or an interpreter's result (may be a heap reference), 1: a constant,
-    // 2: a Fixnum, 3: a snapshot, 4: not defined
+    // 2: a Fixnum, a flonum, true or false, 3: a snapshot, 4: not defined
     let mut kind = vec![4u8; nv];
     for b in &f.blocks {
         b.params.iter().for_each(|p| kind[p.index()] = 0);
@@ -218,7 +263,7 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
             if let Some(d) = inst.def() {
                 kind[d.index()] = match inst {
                     Const(..) => 1,
-                    FixnumArith { .. } | FixnumCmp { .. } => 2,
+                    FixnumArith { .. } | FixnumCmp { .. } | FloatArith { .. } | FloatCmp { .. } => 2,
                     Snapshot { .. } => 3,
                     _ => 0,
                 };
@@ -267,6 +312,9 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                     if inst.has_effect() {
                         era += 1;
                     }
+                    if let FloatArith { op: Arith::Mod | Arith::And | Arith::Or, .. } | FloatOrInterp { op: FloatOp::Arith(Arith::Mod | Arith::And | Arith::Or), .. } = inst {
+                        errs.push(format!("{at}: no such Float op"));
+                    }
                 }
             }
             // A snapshot is read only as a state.
@@ -276,11 +324,12 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                 }
             };
             match *inst {
-                GuardFixnum { v, .. } => value(v),
-                FixnumArith { a, b, .. } | FixnumCmp { a, b, .. } => {
+                GuardFixnum { v, .. } | GuardFlonum { v, .. } => value(v),
+                FixnumArith { a, b, .. } | FixnumCmp { a, b, .. } | FloatArith { a, b, .. } | FloatCmp { a, b, .. } => {
                     value(a);
                     value(b);
                 }
+                FloatOrInterp { a, b, uses: l, .. } => [a, b].iter().chain(l.get(&f.pool)).for_each(|v| value(*v)),
                 Snapshot { vals: l, .. } | Interp { uses: l, .. } => l.get(&f.pool).iter().for_each(|v| value(*v)),
                 Const(..) | GuardNotRedefined { .. } => {}
             }
@@ -308,7 +357,7 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
             _ => None,
         };
         for inst in b.insts.iter().chain(try_inst) {
-            if let Interp { uses, .. } | Snapshot { vals: uses, .. } = inst {
+            if let Interp { uses, .. } | FloatOrInterp { uses, .. } | Snapshot { vals: uses, .. } = inst {
                 for v in uses.get(&f.pool) {
                     if k.reg[v.index()] == NO_REG {
                         errs.push(format!("{v} has no register and the interpreter reads it"));
@@ -343,9 +392,27 @@ mod tests {
 
     #[test]
     fn a_guard_under_its_snapshot() {
-        let k = func(vec![snap(), GuardFixnum { v: Value(0), state: Value(1) }, GuardNotRedefined { op: BinaryOp::Plus, state: Value(1) }], vec![Value(0)], vec![0, NO_REG]);
+        let k = func(vec![snap(), GuardFixnum { v: Value(0), state: Value(1) }, GuardNotRedefined { op: BinaryOp::Plus, class: Num::Fix, state: Value(1) }], vec![Value(0)], vec![0, NO_REG]);
         assert_eq!(errs(&k), "");
         assert!(k.to_string().contains("guard_fixnum v0 @v1") && k.to_string().contains("s0: pc 1 [r0 <- #0]"), "{k}");
+    }
+
+    #[test]
+    fn float_ops() {
+        // v0 + v0 on flonums under s0; then the op that does not leave, which has an effect
+        let guards = vec![snap(), GuardNotRedefined { op: BinaryOp::Plus, class: Num::Flo, state: Value(1) }, GuardFlonum { v: Value(0), state: Value(1) }];
+        let add = FloatArith { op: Arith::Add, dst: Value(2), a: Value(0), b: Value(0), state: Value(1) };
+        let soft = FloatOrInterp { op: FloatOp::Cmp(Cmp::Lt), bop: BinaryOp::Lt, dst: Value(3), a: Value(0), b: Value(2), inst: 0, uses: VALS };
+        let k = func([guards.clone(), vec![add.clone(), soft.clone()]].concat(), vec![Value(0)], vec![0, NO_REG, 1, 1]);
+        assert_eq!(errs(&k), "");
+        let s = k.to_string();
+        assert!(s.contains("guard_not_redefined Float Plus @v1") && s.contains("guard_flonum v0 @v1") && s.contains("v2 = float_add v0, v0 @v1") && s.contains("v3 = float_lt v0, v2 or interp #0 [v0]"), "{s}");
+        let soft = FloatOrInterp { op: FloatOp::Cmp(Cmp::Lt), bop: BinaryOp::Lt, dst: Value(3), a: Value(0), b: Value(0), inst: 0, uses: VALS };
+        let k = func([guards.clone(), vec![soft, add]].concat(), vec![Value(0)], vec![0, NO_REG, 1, 1]);
+        assert!(errs(&k).contains("v1 is not a snapshot of this block with no effect since"), "{}", errs(&k));
+        let rem = FloatArith { op: Arith::Mod, dst: Value(2), a: Value(0), b: Value(0), state: Value(1) };
+        let k = func([guards, vec![rem]].concat(), vec![Value(0)], vec![0, NO_REG, 1]);
+        assert!(errs(&k).contains("no such Float op"), "{}", errs(&k));
     }
 
     #[test]

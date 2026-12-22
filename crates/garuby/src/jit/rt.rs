@@ -167,7 +167,7 @@ impl<'p> Vm<'p> {
                         return Ok(false);
                     }
                 } else if x.both_flonum(y) && self.redefined[bop as usize] & FLOAT_FLAG == 0 && let Some(v) = flo_op(bop, x.as_flonum(), y.as_flonum()) {
-                    // No profile: an op that comes here is not typed (`opt_float` recorded it).
+                    // No profile: an op that comes here was not typed.
                     reg!(d) = v;
                     return Ok(false);
                 }
@@ -186,13 +186,9 @@ impl<'p> Vm<'p> {
             return if self.jit_err.is_some() { EXC } else { CONT };
         }
         self.jit.exits[id].count = e.count.saturating_add(1);
-        let limit = self.jit.entries[e.entry as usize].limit;
-        if limit != 0 && e.count + 1 >= limit {
-            self.jit_give_up(e.entry as usize);
-        }
         let f = self.ec.frames.last_mut().expect("no frame");
         f.pc = e.pc;
-        let base = f.base as usize;
+        let (base, code) = (f.base as usize, f.func);
         // Every place is read before a register is written (a value may be in another's
         // register).  No allocation between: the words from machine registers are not roots.
         let mut vals = std::mem::take(&mut self.jit.exit_buf);
@@ -205,6 +201,14 @@ impl<'p> Vm<'p> {
             self.ec.regs[base + m.slot as usize] = Value::from_raw(*v);
         }
         self.jit.exit_buf = vals;
+        let code = self.code(code);
+        let pre = self.jit_exit_learn(code, e.pc, base, e.entry);
+        let limit = self.jit.entries[e.entry as usize].limit;
+        if limit != 0 && e.count + 1 >= limit {
+            // Guards before a loop that fail and teach the profile nothing: at their ops next time.
+            self.jit.no_hoist[self.jit.entries[e.entry as usize].func as usize] |= pre;
+            self.jit_give_up(e.entry as usize);
+        }
         CONT
     }
 
@@ -228,23 +232,110 @@ impl<'p> Vm<'p> {
     }
 
     /// The profile of a binary `opt_*` op (docs/jit.md 5.4): its send ran, on these operands.
-    /// The op's own case in `run` records nothing.
+    /// The op's own case in `run` records nothing.  Two flonums are `SAW_FLONUM` only where the
+    /// op has no Float case but the send (`==`, `!=`): elsewhere their send ran because the
+    /// result has no flonum, or the operator is redefined, and the op is not to be typed.
     #[cold]
     #[inline(never)]
-    pub(crate) fn jit_profile(&mut self, site: u32, x: Value, y: Value) {
+    pub(crate) fn jit_profile(&mut self, op: Op, site: u32, x: Value, y: Value) {
         use crate::jit::{SAW_FIXNUM, SAW_FLOAT, SAW_FLONUM, SAW_OTHER};
         let num = |v: Value| v.is_fixnum() || v.is_flonum() || v.is_object() && self.class_of(v) == ClassId::FLOAT;
         let saw = match () {
             _ if x.both_fixnum(y) => SAW_FIXNUM,
-            _ if x.is_flonum() && y.is_flonum() => SAW_FLONUM,
+            _ if x.both_flonum(y) && matches!(op.binary_op(), Some(BinaryOp::Eq | BinaryOp::Neq)) => SAW_FLONUM,
             _ if num(x) && num(y) => SAW_FLOAT,
             _ => SAW_OTHER,
         };
+        self.jit_record(site, saw);
+    }
+
+    /// `saw` at `site`.  If that is new to a function one of whose bodies just left for what
+    /// may be a type the profile had not seen (`jit_exit`), the body is given up at once.
+    #[inline(always)]
+    fn jit_record(&mut self, site: u32, saw: u8) {
+        if self.jit.profile.get(site as usize).is_none_or(|p| p & saw == 0) {
+            self.jit_record_new(site, saw);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn jit_record_new(&mut self, site: u32, saw: u8) {
         let p = &mut self.jit.profile;
         if p.len() <= site as usize {
             p.resize(site as usize + 1, 0);
         }
         p[site as usize] |= saw;
+        if let Some(entry) = self.jit.learn_for && self.jit.entries[entry as usize].func == self.cur_func().0 {
+            self.jit.learn_for = None;
+            self.jit_give_up(entry as usize);
+        }
+    }
+
+    /// A Float op that `opt_float` did without its send, in JIT mode: `saw` at its site, and
+    /// one op less to learn from.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn jit_saw(&mut self, op: Op, saw: u8) {
+        if self.jit.learn != 0 {
+            self.jit.learn -= 1;
+            if self.jit.learn == 0 {
+                self.jit_learn(false);
+            }
+        }
+        if let Some(site) = op.binary_site() {
+            self.jit_record(site, saw);
+        }
+    }
+
+    /// Learning: `run` leaves its flonum ops to `opt_float`, which records them
+    /// (`FLOAT_PROFILE_FLAG`), for the next `LEARN_OPS` of them.  Otherwise `run` does two
+    /// flonums itself and the profile does not see them.
+    fn jit_learn(&mut self, on: bool) {
+        for op in FLONUM_OPS {
+            let r = &mut self.redefined[op as usize];
+            *r = if on { *r | FLOAT_PROFILE_FLAG } else { *r & !FLOAT_PROFILE_FLAG };
+        }
+        self.jit.learn = if on { crate::jit::LEARN_OPS } else { 0 };
+    }
+
+    /// A side exit was taken at `pc`, by a body of `entry`: was it for a class of operands
+    /// that the interpreter's redoing the op will not record?  Two flonums where none were
+    /// seen: the interpreter learns for a while (the frame goes on in it, and the function's
+    /// next body is built from what that sees).  Two Fixnums where flonums were seen: recorded
+    /// here.  Before a loop (`Pre`): the guards are of the loop's ops, so it learns as well.
+    /// Where flonums were seen and these are not two Fixnums (a Float that is no flonum, or
+    /// the result is none): the interpreter's send records that, and the body is given up for
+    /// one whose op there does not leave (`FloatOrInterp`).  True: the exit was before a loop.
+    fn jit_exit_learn(&mut self, code: &Code, pc: u32, base: usize, entry: u32) -> bool {
+        use crate::jit::{SAW_FIXNUM, SAW_FLONUM};
+        let op = code.ops[pc as usize].get().unfused();
+        self.jit.learn_for = None;
+        let reg = |v: u32| self.ec.regs[base + v as usize];
+        let (x, y) = match op {
+            Op::OptPlus(_, a, b, _) | Op::OptMinus(_, a, b, _) | Op::OptMult(_, a, b, _) | Op::OptDiv(_, a, b, _) | Op::OptMod(_, a, b, _) => (reg(a), reg(b)),
+            Op::OptLt(_, a, b, _) | Op::OptLe(_, a, b, _) | Op::OptGt(_, a, b, _) | Op::OptGe(_, a, b, _) | Op::OptEq(_, a, b, _) | Op::OptNeq(_, a, b, _) => (reg(a), reg(b)),
+            Op::OptAnd(_, a, b, _) | Op::OptOr(_, a, b, _) => (reg(a), reg(b)),
+            Op::OptPlusImm(_, a, i, _) | Op::OptMinusImm(_, a, i, _) | Op::OptLtImm(_, a, i, _) | Op::OptLeImm(_, a, i, _) | Op::OptGtImm(_, a, i, _) | Op::OptGeImm(_, a, i, _) => (reg(a), Value::from_i32(i)),
+            Op::OptEqImm(_, a, i, _) | Op::OptNeqImm(_, a, i, _) | Op::OptAndImm(_, a, i, _) | Op::OptModImm(_, a, i, _) | Op::OptOrImm(_, a, i, _) => (reg(a), Value::from_i32(i)),
+            _ => {
+                self.jit.learn_for = Some(entry);
+                self.jit_learn(true);
+                return true;
+            }
+        };
+        let Some(site) = op.binary_site() else { return false };
+        let saw = self.jit.profile.get(site as usize).copied().unwrap_or(0);
+        if x.both_flonum(y) && saw & SAW_FLONUM == 0 {
+            self.jit.learn_for = Some(entry);
+            self.jit_learn(true);
+        } else if x.both_fixnum(y) && saw & (SAW_FLONUM | SAW_FIXNUM) == SAW_FLONUM {
+            self.jit.learn_for = Some(entry);
+            self.jit_record(site, SAW_FIXNUM);
+        } else if saw & SAW_FLONUM != 0 {
+            self.jit.learn_for = Some(entry);
+        }
+        false
     }
 
     /// `GARUBY_JIT_EXIT_STRESS=N`: 1 at every N-th guard run.
@@ -253,8 +344,8 @@ impl<'p> Vm<'p> {
         self.jit.guards.is_multiple_of(self.jit.opts.exit_stress.max(1) as u64) as u64
     }
 
-    /// Where machine code finds `redefined[0]` in the VM, and the bit of Integer.
-    pub(crate) fn jit_redefined() -> (usize, i64) { (std::mem::offset_of!(Vm, redefined), INTEGER_FLAG as i64) }
+    /// Where machine code finds `redefined[0]` in the VM, and the bits of Integer and Float.
+    pub(crate) fn jit_redefined() -> (usize, i64, i64) { (std::mem::offset_of!(Vm, redefined), INTEGER_FLAG as i64, FLOAT_FLAG as i64) }
 }
 
 /// `run`'s Fixnum case of a binary `opt_*` op; None: not this way (overflow, a zero divisor).

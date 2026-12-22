@@ -123,33 +123,41 @@ fn jit_counters() {
     assert!(!ok && err.starts_with("garuby: GARUBY_JIT_THRESHOLD=0"), "{err}");
 }
 
-/// The profile (docs/jit.md 5.4): an `opt_*` op whose send ran on what is no Fixnum before
-/// its function was compiled is not typed (no guard: the interpreter's op), one that never
-/// left `run` is.  Without `--jit` nothing is recorded.
+/// The profile (docs/jit.md 5.3, 5.4): an `opt_*` op whose send ran on what is no Fixnum
+/// before its function was compiled is not typed (no guard: the interpreter's op), one that
+/// never left `run` is: for Fixnums, and if it leaves on two flonums (which `run` does without
+/// recording them) the interpreter records for a while and the next body is typed for flonums.
+/// Without `--jit` nothing is recorded.
 #[test]
 fn jit_profile() {
-    let src = "def f(a, b) = a + b\ndef g(a, b) = a + b\n6.times { f(1.5, 2.5); g(1, 2) }\np f(1.5, 2.5), g(1, 2), g(1.5, 2)";
+    let src = "def f(a, b) = a + b\ndef g(a, b) = a + b\ndef m(a, b) = a + b\n12.times { f(1.5, 2.5); g(1, 2); m(1.5, 2) }\np f(1.5, 2.5), g(1, 2), g(1.5, 2)";
     let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=5", "--jit-dump=kassan", "-e", src], &[("GARUBY_JIT_STATS", "1")]);
     assert!(ok && out == "4.0\n3\n3.5\n", "{out}{err}");
-    let kassan = |name: &str| err.split("; kassan of ").find(|k| k.contains(&format!("\nfunc {name}\n"))).unwrap_or_else(|| panic!("no kassan of {name}: {err}")).to_string();
-    let (f, g) = (kassan("f"), kassan("g"));
-    assert!(f.contains(" = interp #") && !f.contains("guard") && !f.contains("fixnum_add"), "{f}");
-    assert!(g.contains("guard_fixnum") && g.contains("fixnum_add") && !g.contains(" = interp #"), "{g}");
-    // f's `+` (6 times before, once after) and g's last one
-    assert!(err.contains("jit: profile: the sends of 2 opt ops ran\n"), "{err}");
+    let kassan = |name: &str| err.split("; kassan of ").filter(|k| k.contains(&format!("\nfunc {name}\n"))).map(|k| k.to_string()).collect::<Vec<_>>();
+    let (f, g, m) = (kassan("f"), kassan("g"), kassan("m"));
+    assert!(f.len() == 2 && f[0].contains("guard_fixnum") && f[0].contains("fixnum_add"), "{f:?}");
+    assert!(f[1].contains("guard_not_redefined Float Plus") && f[1].contains("guard_flonum") && f[1].contains("float_add") && !f[1].contains(" = interp #"), "{f:?}");
+    assert!(g.len() == 1 && g[0].contains("guard_fixnum") && g[0].contains("fixnum_add") && !g[0].contains(" = interp #"), "{g:?}");
+    assert!(m.len() == 1 && m[0].contains(" = interp #") && !m[0].contains("guard") && !m[0].contains("_add"), "{m:?}");
+    // f's `+` (when the interpreter learned), m's, and g's last one
+    assert!(err.contains("jit: profile: the sends of 3 opt ops ran\n"), "{err}");
+    // f left once (and its body was given up), g at the end
+    assert!(err.contains("; 2 side exits taken\n") && err.contains("jit: given up: 1 bodies"), "{err}");
+    let (_, err, ok) = garuby_env(&["-e", src], &[("GARUBY_JIT_STATS", "1")]);
+    assert!(ok && err == "jit: off\n", "{err}");
 }
 
 /// A body whose exit is taken too often is given up (docs/jit.md 5.4): `f`'s `+` is typed at
 /// the first call and leaves on a Float; the second body knows from the profile and has no
 /// guard.  `h`'s guard of `x` (before its loop, for an op that never runs) fails with nothing for the
-/// profile to see: after three bodies (2, 4 and 8 exits) the function is the interpreter's.
+/// profile to see: its second body has its guards at their ops, and never leaves.
 #[test]
 fn jit_gives_up() {
     let src = "def f(a, b) = a + b\ndef h(x, n)\n  i = 0\n  while i < n\n    i = i + 1\n    i = i + x if i > 100\n  end\n  i\nend\nr = 0\n40.times { |i| r = f(1.5, i) }\n30.times { h(nil, 3) }\np r, h(nil, 3), h(1, 200)";
     let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=1", "-e", src], &[("GARUBY_JIT_STATS", "1"), ("GARUBY_JIT_EXIT_LIMIT", "2")]);
     assert!(ok && out == "40.5\n3\n200\n", "{out}{err}");
-    assert!(err.contains("jit: given up: 4 bodies (an exit taken 2 times, twice that for the next body); 1 functions left to the interpreter\n"), "{err}");
-    assert!(err.contains("; 16 side exits taken\n"), "{err}");
+    assert!(err.contains("jit: given up: 2 bodies (an exit taken 2 times, twice that for the next body); 0 functions left to the interpreter\n"), "{err}");
+    assert!(err.contains("; 4 side exits taken\n"), "{err}");
     // without a limit every call of both leaves
     let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=1", "-e", src], &[("GARUBY_JIT_STATS", "1"), ("GARUBY_JIT_EXIT_LIMIT", "0")]);
     assert!(ok && out == "40.5\n3\n200\n", "{out}{err}");

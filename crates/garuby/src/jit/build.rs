@@ -1,23 +1,31 @@
-//! BASSAN -> KASSAN, one to one (docs/jit.md 2.2, stage 2): a Fixnum `opt_*` becomes guards and
-//! a typed op under a snapshot, everything else is `Interp`.  Parameters that `lower` does not
+//! BASSAN -> KASSAN, one to one (docs/jit.md 2.2, stage 2): an `opt_*` on two Fixnums or two
+//! flonums becomes guards and a typed op under a snapshot, everything else is `Interp`.  Parameters that `lower` does not
 //! keep (nothing reads them) are dropped with their arguments, so that a value is live here
 //! where it is live for the interpreter.
 //!
 //! Guards that a loop of typed ops alone would run on every turn are run once, at the end of
 //! each block that enters it (`Pre`, docs/jit.md 5.4).
 
-use super::SAW_FIXNUM;
-use super::kassan::{Arith, Cmp, Entry, Kassan, Kfunc, Place, Snap};
+use super::kassan::{Arith, Cmp, Entry, FloatOp, Kassan, Kfunc, Num, Place, Snap};
+use super::{SAW_FIXNUM, SAW_FLOAT, SAW_FLONUM};
 use crate::code::{Code, LowerMap, NO_PC, NO_REG, live_values};
 use crate::insn::{BinaryOp, Insn};
 use bassan::{ArgList, BlockData, Cfg, Edge, Func, Inst, Liveness, Term, Value};
 
+#[derive(Clone, Copy)]
 enum Typed {
     Arith(Arith),
     Cmp(Cmp),
 }
 
-fn typed(op: BinaryOp) -> Option<Typed> {
+/// The bit of `op` of `class` in a set of operators.
+fn redef_bit(op: BinaryOp, class: Num) -> u64 { 1 << (op as u32 + 32 * class as u32) }
+
+fn typed(op: BinaryOp, num: Num) -> Option<Typed> {
+    // Float has `+ - * /` and the comparisons (`%` rounds as no machine instruction does).
+    if num == Num::Flo && matches!(op, BinaryOp::Mod | BinaryOp::And | BinaryOp::Or) {
+        return None;
+    }
     Some(match op {
         BinaryOp::Plus => Typed::Arith(Arith::Add),
         BinaryOp::Minus => Typed::Arith(Arith::Sub),
@@ -42,10 +50,10 @@ struct Pre {
     header: usize,
     /// Of the header's `loop_head` op.
     pc: u32,
-    /// The operators (bits by `BinaryOp`) that the loop needs not redefined.
+    /// The operators (`redef_bit`) that the loop needs not redefined.
     ops: u64,
-    /// What the loop needs to be Fixnums: this edge's arguments, and values from outside.
-    vals: Vec<Value>,
+    /// What the loop needs to be Fixnums or flonums: this edge's arguments, and values from outside.
+    vals: Vec<(Value, Num)>,
 }
 
 struct Build<'a> {
@@ -54,19 +62,28 @@ struct Build<'a> {
     code: &'a Code,
     /// `Jit::profile`.
     profile: &'a [u8],
-    /// Type nothing whose send ran; else what saw two Fixnums only stays typed (an overflow).
+    /// Type no Fixnum op whose send ran; else what saw two Fixnums only stays typed (an overflow).
     strict: bool,
+    /// No guards before loops: a body was given up for an exit there (`Jit::no_hoist`).
+    no_hoist: bool,
+    /// The function's last body: no flonum op leaves (all are `FloatOrInterp`).
+    last: bool,
+    /// By instruction: its typed form (`guess`); true: a flonum op that does not leave
+    /// (`FloatOrInterp`).
+    kinds: Vec<Option<(Typed, Num, bool)>>,
+    /// The sites typed as flonum ops that the profile has not seen.
+    assumed: Vec<u32>,
     live: Vec<bool>,
     pool: Vec<Value>,
     snaps: Vec<Snap>,
     num_values: u32,
     /// The bits of a `Const`.
     consts: Vec<Option<u64>>,
-    /// A typed op made it: a Fixnum wherever it is read.
-    fixnum: Vec<bool>,
-    /// The blocks of the `GuardFixnum`s of the value (for a value guarded before a loop, its
-    /// header): a Fixnum wherever one of them dominates.
-    proved: Vec<Vec<bassan::Block>>,
+    /// By `Num`: a typed op made it (or it is a loop's parameter, `hoist`): one wherever it is read.
+    is: [Vec<bool>; 2],
+    /// By `Num`: the blocks of the guards of the value (for a value guarded before a loop, its
+    /// header): one wherever one of them dominates.
+    proved: [Vec<Vec<bassan::Block>>; 2],
     /// The operators known not to be redefined here: guarded, and no `Interp` since.
     redef: u64,
     /// By block, at its end (None: not built yet).
@@ -114,26 +131,93 @@ impl Build<'_> {
         Ok(Kassan::Interp { dst: inst.def(), inst: n as u32, uses: self.list(&uses) })
     }
 
-    /// The typed form of instruction `n`, if it has one: its op is the `opt_*` op, and the
-    /// profile has seen nothing but Fixnums there (a guard that fails costs far more than the
-    /// typed op saves, docs/jit-survey.md C8).
-    fn typed_at(&self, inst: &Insn, n: usize) -> Option<(BinaryOp, Typed)> {
+    /// The typed form of a binary instruction, if it has one: its op is the `opt_*` op, and
+    /// the profile has seen two Fixnums only, or two flonums only, there (a guard that fails
+    /// costs far more than the typed op saves, docs/jit-survey.md C8).  A site never seen (its
+    /// op's own case in `run` records nothing): by what its operands are thought to be (`g`:
+    /// the class, and whether that is sure), else Fixnums.  A site that saw Floats that were
+    /// no two flonums with a flonum for the result (-0.0, 1e300, an Integer), and flonums
+    /// too, or operands thought to be flonums: the flonum op that does not leave (true).
+    fn typed_at(&mut self, inst: &Insn, n: usize, g: &[Option<(Num, bool)>]) -> Option<(Typed, Num, bool)> {
         let pc = self.map.inst_pc[n];
-        match *inst {
-            Insn::Binary { op, .. } if pc != NO_PC && self.code.ops[pc as usize].get().binary_op() == Some(op) => {
-                let saw = self.code.ops[pc as usize].get().binary_site().and_then(|s| self.profile.get(s as usize)).copied().unwrap_or(0);
-                if saw & !(if self.strict { 0 } else { SAW_FIXNUM }) != 0 {
-                    return None;
-                }
-                typed(op).map(|t| (op, t))
+        let Insn::Binary { op, recv, arg, .. } = *inst else { return None };
+        if pc == NO_PC || self.code.ops[pc as usize].get().binary_op() != Some(op) {
+            return None;
+        }
+        let site = self.code.ops[pc as usize].get().binary_site();
+        let saw = site.and_then(|s| self.profile.get(s as usize)).copied().unwrap_or(0);
+        let (ga, gb) = (g[recv.index()], g[arg.index()]);
+        let sure = |n: Num| ga == Some((n, true)) || gb == Some((n, true));
+        let thought = |n: Num| ga.is_some_and(|g| g.0 == n) || gb.is_some_and(|g| g.0 == n);
+        let both = ga.is_some_and(|g| g.0 == Num::Flo) && gb.is_some_and(|g| g.0 == Num::Flo);
+        let (num, soft) = match saw {
+            // one of each: the send
+            _ if sure(Num::Fix) && sure(Num::Flo) => return None,
+            SAW_FLONUM if !sure(Num::Fix) => (Num::Flo, false),
+            0 if sure(Num::Flo) || thought(Num::Flo) && !thought(Num::Fix) => (Num::Flo, false),
+            0 => (Num::Fix, false),
+            SAW_FIXNUM if !self.strict && !sure(Num::Flo) => (Num::Fix, false),
+            _ if saw & !SAW_FLONUM == SAW_FLOAT && !sure(Num::Fix) && (saw & SAW_FLONUM != 0 || both) => (Num::Flo, true),
+            _ => return None,
+        };
+        let t = typed(op, num)?;
+        if num == Num::Flo && saw == 0 && let Some(s) = site {
+            self.assumed.push(s);
+        }
+        Some((t, num, soft || num == Num::Flo && self.last))
+    }
+
+    /// Decides the typed ops (`kinds`), dominators first: a constant and a typed op's result
+    /// are of their class for sure, a block's parameter is thought to be what the arguments
+    /// decided so far are (a loop's: what it is entered with).
+    fn guess(&mut self, cfg: &Cfg) {
+        let (func, map) = (self.func, self.map);
+        let mut g: Vec<Option<(Num, bool)>> = vec![None; func.num_values as usize];
+        let mut done = vec![false; func.blocks.len()];
+        for &blk in &cfg.rpo {
+            let bi = blk.index();
+            let bd = &func.blocks[bi];
+            for (i, p) in bd.params.iter().enumerate() {
+                let mut nums = cfg.preds[bi].iter().filter(|q| done[q.index()]).flat_map(|q| func.blocks[q.index()].term.edges()).filter(|e| e.block == blk).filter_map(|e| e.args.get(&func.pool).get(i).and_then(|a| g[a.index()])).map(|g| g.0);
+                let first = nums.next();
+                g[p.index()] = first.filter(|f| nums.all(|n| n == *f)).map(|n| (n, false));
             }
-            _ => None,
+            for (i, inst) in bd.insts.iter().enumerate() {
+                let n = map.inst(bi, i);
+                match *inst {
+                    Insn::Lit(d, v) if !v.is_object() => {
+                        self.consts[d.index()] = Some(v.raw());
+                        g[d.index()] = [Num::Fix, Num::Flo].into_iter().find(|n| n.is(v.raw())).map(|n| (n, true));
+                    }
+                    Insn::Binary { dst, .. } => {
+                        self.kinds[n] = self.typed_at(inst, n, &g);
+                        match self.kinds[n] {
+                            Some((Typed::Arith(_), num, false)) => {
+                                g[dst.index()] = Some((num, true));
+                                self.is[num as usize][dst.index()] = true;
+                            }
+                            Some((Typed::Arith(_), num, true)) => g[dst.index()] = Some((num, false)),
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            done[bi] = true;
         }
     }
 
-    fn known(&self, x: Value, blk: bassan::Block, cfg: &Cfg) -> bool {
-        let i = x.index();
-        self.consts[i].is_some_and(|b| b & 1 == 1) || self.fixnum[i] || self.proved[i].iter().any(|&p| p == blk || cfg.dominates(p, blk))
+    fn known(&self, x: Value, num: Num, blk: bassan::Block, cfg: &Cfg) -> bool {
+        let (i, k) = (x.index(), num as usize);
+        self.consts[i].is_some_and(|b| num.is(b)) || self.is[k][i] || self.proved[k][i].iter().any(|&p| p == blk || cfg.dominates(p, blk))
+    }
+
+    fn guard(&mut self, x: Value, num: Num, state: Value, blk: bassan::Block, out: &mut Vec<Kassan>) {
+        out.push(match num {
+            Num::Fix => Kassan::GuardFixnum { v: x, state },
+            Num::Flo => Kassan::GuardFlonum { v: x, state },
+        });
+        self.proved[num as usize][x.index()].push(blk);
     }
 
     fn snapshot(&mut self, pc: u32, out: &mut Vec<Kassan>) -> Value {
@@ -150,28 +234,39 @@ impl Build<'_> {
             Insn::Lit(d, v) if !v.is_object() => out.push(Kassan::Const(d, v.raw())),
             // Nothing reads it (a heap literal has no immediate form).
             Insn::Lit(..) if pc == NO_PC => {}
-            Insn::Binary { op, dst, recv, arg, .. } if let Some((_, t)) = self.typed_at(inst, n) => {
-                let bit = 1u64 << op as u32;
-                let guarded: Vec<Value> = [recv, arg].into_iter().filter(|&x| !self.known(x, blk, cfg)).collect();
+            Insn::Binary { op, dst, recv, arg, .. } if let Some((t, _, true)) = self.kinds[n] => {
+                let Kassan::Interp { inst, uses, .. } = self.interp(inst, n)? else { unreachable!("an interp") };
+                let fop = match t {
+                    Typed::Arith(a) => FloatOp::Arith(a),
+                    Typed::Cmp(c) => FloatOp::Cmp(c),
+                };
+                out.push(Kassan::FloatOrInterp { op: fop, bop: op, dst, a: recv, b: arg, inst, uses });
+            }
+            Insn::Binary { op, dst, recv, arg, .. } if let Some((t, num, false)) = self.kinds[n] => {
+                let bit = redef_bit(op, num);
+                let guarded: Vec<Value> = [recv, arg].into_iter().filter(|&x| !self.known(x, num, blk, cfg)).collect();
                 // A comparison that needs no guard cannot leave.
                 if matches!(t, Typed::Arith(_)) || self.redef & bit == 0 || !guarded.is_empty() {
                     let state = self.snapshot(pc, out);
                     if self.redef & bit == 0 {
-                        out.push(Kassan::GuardNotRedefined { op, state });
+                        out.push(Kassan::GuardNotRedefined { op, class: num, state });
                         self.redef |= bit;
                     }
                     for x in guarded {
-                        if !self.known(x, blk, cfg) {
-                            out.push(Kassan::GuardFixnum { v: x, state });
-                            self.proved[x.index()].push(blk);
+                        if !self.known(x, num, blk, cfg) {
+                            self.guard(x, num, state, blk, out);
                         }
                     }
-                    if let Typed::Arith(op) = t {
-                        out.push(Kassan::FixnumArith { op, dst, a: recv, b: arg, state });
+                    match (t, num) {
+                        (Typed::Arith(op), Num::Fix) => out.push(Kassan::FixnumArith { op, dst, a: recv, b: arg, state }),
+                        (Typed::Arith(op), Num::Flo) => out.push(Kassan::FloatArith { op, dst, a: recv, b: arg, state }),
+                        (Typed::Cmp(_), _) => {}
                     }
                 }
-                if let Typed::Cmp(op) = t {
-                    out.push(Kassan::FixnumCmp { op, dst, a: recv, b: arg });
+                match (t, num) {
+                    (Typed::Cmp(op), Num::Fix) => out.push(Kassan::FixnumCmp { op, dst, a: recv, b: arg }),
+                    (Typed::Cmp(op), Num::Flo) => out.push(Kassan::FloatCmp { op, dst, a: recv, b: arg }),
+                    (Typed::Arith(_), _) => {}
                 }
             }
             _ => out.push(self.interp(inst, n)?),
@@ -184,29 +279,30 @@ impl Build<'_> {
         let blk = bassan::Block(bi as u32);
         for pre in std::mem::take(&mut self.pre[bi]) {
             let ops = pre.ops & !self.redef;
-            if ops == 0 && pre.vals.iter().all(|&x| self.known(x, blk, cfg)) {
+            if ops == 0 && pre.vals.iter().all(|&(x, n)| self.known(x, n, blk, cfg)) {
                 continue;
             }
             let state = self.snapshot(pre.pc, out);
             self.edge_snaps.push((self.snaps.len() as u32 - 1, pre.header));
-            for op in BinaryOp::ALL {
-                if ops & 1 << op as u32 != 0 {
-                    out.push(Kassan::GuardNotRedefined { op, state });
+            for class in [Num::Fix, Num::Flo] {
+                for op in BinaryOp::ALL {
+                    if ops & redef_bit(op, class) != 0 {
+                        out.push(Kassan::GuardNotRedefined { op, class, state });
+                    }
                 }
             }
             self.redef |= ops;
-            for x in pre.vals {
-                if !self.known(x, blk, cfg) {
-                    out.push(Kassan::GuardFixnum { v: x, state });
-                    self.proved[x.index()].push(blk);
+            for (x, n) in pre.vals {
+                if !self.known(x, n, blk, cfg) {
+                    self.guard(x, n, state, blk, out);
                 }
             }
         }
     }
 
-    /// Finds the loops whose guards can be run before them (`Pre`), and what is a Fixnum for
-    /// that: a loop whose instructions are all typed ops (nothing in it redefines an operator
-    /// or has an effect that leaving early would repeat), entered by jumps only.
+    /// Finds the loops whose guards can be run before them (`Pre`), and what is a Fixnum or a
+    /// flonum for that: a loop whose instructions are all typed ops (nothing in it redefines
+    /// an operator or has an effect that leaving early would repeat), entered by jumps only.
     fn hoist(&mut self, cfg: &Cfg) {
         let (func, map) = (self.func, self.map);
         let nb = func.blocks.len();
@@ -218,15 +314,7 @@ impl Build<'_> {
                 Term::Try { inst, .. } => Some(inst),
                 _ => None,
             };
-            for (i, inst) in bd.insts.iter().chain(try_inst).enumerate() {
-                let Some(d) = inst.def() else { continue };
-                def_block[d.index()] = bi;
-                match *inst {
-                    Insn::Lit(_, v) if !v.is_object() => self.consts[d.index()] = Some(v.raw()),
-                    _ if i < bd.insts.len() && matches!(self.typed_at(inst, map.inst(bi, i)), Some((_, Typed::Arith(_)))) => self.fixnum[d.index()] = true,
-                    _ => {}
-                }
-            }
+            bd.insts.iter().chain(try_inst).filter_map(|inst| inst.def()).for_each(|d| def_block[d.index()] = bi);
         }
         for &(h, pc) in &map.loop_heads {
             let h = h as usize;
@@ -254,9 +342,9 @@ impl Build<'_> {
                 for (i, inst) in bd.insts.iter().enumerate() {
                     match *inst {
                         Insn::Lit(_, v) if !v.is_object() || map.inst_pc[map.inst(bi, i)] == NO_PC => {}
-                        Insn::Binary { op, recv, arg, .. } if self.typed_at(inst, map.inst(bi, i)).is_some() => {
-                            ops |= 1 << op as u32;
-                            used.extend([recv, arg]);
+                        Insn::Binary { op, recv, arg, .. } if let Some((_, num, false)) = self.kinds[map.inst(bi, i)] => {
+                            ops |= redef_bit(op, num);
+                            used.extend([(recv, num), (arg, num)]);
                         }
                         _ => pure = false,
                     }
@@ -268,56 +356,76 @@ impl Build<'_> {
             // The arguments of the edges from `from` for the header's parameter `i`.
             let params = &func.blocks[h].params;
             let args = |from: &[usize], i: usize| -> Vec<Value> { from.iter().flat_map(|&p| func.blocks[p].term.edges().iter().filter(|e| e.block == hb).map(move |e| e.args.get(&func.pool)[i])).collect() };
-            let no_fixnum = |s: &Self, a: Value| s.consts[a.index()].is_some_and(|b| b & 1 == 0);
             let outside = |a: Value| def_block[a.index()] != OUT && !inside[def_block[a.index()]];
-            // Which parameters are Fixnums on every turn if they are on entry: the most that
-            // hold together.
-            let mut is_fix: Vec<bool> = params.iter().enumerate().map(|(i, p)| self.live[p.index()] && !args(&enter, i).iter().any(|&a| no_fixnum(self, a))).collect();
-            loop {
-                let before = is_fix.clone();
-                for i in 0..params.len() {
-                    is_fix[i] &= args(&back, i).iter().all(|&a| {
-                        let ai = a.index();
-                        self.consts[ai].is_some_and(|b| b & 1 == 1) || self.fixnum[ai] || params.iter().position(|p| *p == a).is_some_and(|j| before[j]) || (outside(a) && self.consts[ai].is_none())
-                    });
-                }
-                if is_fix == before {
-                    break;
-                }
-            }
-            // What the typed ops read of them, and what those need in turn.
-            let mut need = vec![false; params.len()];
-            let mut invariant: Vec<Value> = Vec::new();
-            let mut work = used;
-            while let Some(a) = work.pop() {
-                if let Some(j) = params.iter().position(|p| *p == a) {
-                    if is_fix[j] && !std::mem::replace(&mut need[j], true) {
-                        work.extend(args(&back, j));
+            // By class: the parameters the typed ops need to be of it (and are, on every turn,
+            // if they are on entry), and the values from outside they need so.
+            let mut wanted: Vec<(Vec<bool>, Vec<Value>)> = Vec::new();
+            for num in [Num::Fix, Num::Flo] {
+                let (k, other) = (num as usize, 1 - num as usize);
+                let not_one = |s: &Self, a: Value| s.consts[a.index()].is_some_and(|b| !num.is(b)) || s.is[other][a.index()];
+                // Which parameters are of the class on every turn if they are on entry: the
+                // most that hold together.
+                let mut is: Vec<bool> = params.iter().enumerate().map(|(i, p)| self.live[p.index()] && !args(&enter, i).iter().any(|&a| not_one(self, a))).collect();
+                loop {
+                    let before = is.clone();
+                    for i in 0..params.len() {
+                        is[i] &= args(&back, i).iter().all(|&a| {
+                            let ai = a.index();
+                            self.consts[ai].is_some_and(|b| num.is(b)) || self.is[k][ai] || params.iter().position(|p| *p == a).is_some_and(|j| before[j]) || (outside(a) && !not_one(self, a) && self.consts[ai].is_none())
+                        });
                     }
-                } else if outside(a) && self.consts[a.index()].is_none() && !self.fixnum[a.index()] && !invariant.contains(&a) {
-                    invariant.push(a);
+                    if is == before {
+                        break;
+                    }
+                }
+                // What the typed ops read of them, and what those need in turn.
+                let mut need = vec![false; params.len()];
+                let mut invariant: Vec<Value> = Vec::new();
+                let mut work: Vec<Value> = used.iter().filter(|u| u.1 == num).map(|u| u.0).collect();
+                while let Some(a) = work.pop() {
+                    if let Some(j) = params.iter().position(|p| *p == a) {
+                        if is[j] && !std::mem::replace(&mut need[j], true) {
+                            work.extend(args(&back, j));
+                        }
+                    } else if outside(a) && self.consts[a.index()].is_none() && !self.is[k][a.index()] && !self.is[other][a.index()] && !invariant.contains(&a) {
+                        invariant.push(a);
+                    }
+                }
+                wanted.push((need, invariant));
+            }
+            // A value both a Fixnum and a flonum: its ops were typed against each other.
+            let (fix, flo) = (&wanted[0], &wanted[1]);
+            if fix.0.iter().zip(&flo.0).any(|(a, b)| *a && *b) || fix.1.iter().any(|v| flo.1.contains(v)) {
+                continue;
+            }
+            let mut pres: Vec<Pre> = enter.iter().map(|_| Pre { header: h, pc, ops, vals: Vec::new() }).collect();
+            for (num, (need, invariant)) in [Num::Fix, Num::Flo].into_iter().zip(&wanted) {
+                let k = num as usize;
+                for (j, p) in params.iter().enumerate() {
+                    if need[j] {
+                        self.is[k][p.index()] = true;
+                    }
+                }
+                invariant.iter().for_each(|v| self.proved[k][v.index()].push(hb));
+                for (pre, &p) in pres.iter_mut().zip(&enter) {
+                    let Term::Jump(e) = &func.blocks[p].term else { unreachable!("checked") };
+                    pre.vals.extend(e.args.get(&func.pool).iter().zip(need).filter(|(_, n)| **n).map(|(a, _)| (*a, num)));
+                    pre.vals.extend(invariant.iter().map(|v| (*v, num)));
                 }
             }
-            for (j, p) in params.iter().enumerate() {
-                if need[j] {
-                    self.fixnum[p.index()] = true;
-                }
-            }
-            invariant.iter().for_each(|v| self.proved[v.index()].push(hb));
             self.hoisted[h] = ops;
-            for &p in &enter {
-                let Term::Jump(e) = &func.blocks[p].term else { unreachable!("checked") };
-                let mut vals: Vec<Value> = e.args.get(&func.pool).iter().zip(&need).filter(|(_, n)| **n).map(|(a, _)| *a).collect();
-                vals.extend(&invariant);
-                self.pre[p].push(Pre { header: h, pc, ops, vals });
+            for (pre, &p) in pres.into_iter().zip(&enter) {
+                self.pre[p].push(pre);
             }
         }
     }
 }
 
 /// The KASSAN of `func`, whose code is `code` and whose map is `map`.  Err: why it has none.
-/// `profile`, `strict`: which `opt_*` ops are not typed (`Build::typed_at`).
-pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], strict: bool) -> Result<Kfunc, String> {
+/// `profile`, `strict`: which `opt_*` ops are not typed (`Build::typed_at`); `no_hoist`: no
+/// guards before loops; `last`: no flonum op leaves.  With it: the sites typed as flonum ops
+/// that the profile has not seen.
+pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], strict: bool, no_hoist: bool, last: bool) -> Result<(Kfunc, Vec<u32>), String> {
     let nv = func.num_values as usize;
     let nb = func.blocks.len();
     let mut b = Build {
@@ -326,13 +434,17 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], str
         code,
         profile,
         strict,
+        no_hoist,
+        last,
+        kinds: vec![None; map.inst_pc.len()],
+        assumed: Vec::new(),
         live: live_values(func),
         pool: Vec::new(),
         snaps: Vec::new(),
         num_values: func.num_values,
         consts: vec![None; nv],
-        fixnum: vec![false; nv],
-        proved: vec![Vec::new(); nv],
+        is: [vec![false; nv], vec![false; nv]],
+        proved: [vec![Vec::new(); nv], vec![Vec::new(); nv]],
         redef: 0,
         redef_out: vec![None; nb],
         hoisted: vec![0; nb],
@@ -340,7 +452,10 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], str
         edge_snaps: Vec::new(),
     };
     let cfg = Cfg::new(func);
-    b.hoist(&cfg);
+    b.guess(&cfg);
+    if !b.no_hoist {
+        b.hoist(&cfg);
+    }
     let mut blocks: Vec<BlockData<Kassan>> = func
         .blocks
         .iter()
@@ -434,5 +549,5 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], str
             });
         }
     }
-    Ok(Kfunc { f, snaps: b.snaps, reg, nregs: code.nregs })
+    Ok((Kfunc { f, snaps: b.snaps, reg, nregs: code.nregs }, b.assumed))
 }
