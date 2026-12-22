@@ -227,8 +227,10 @@ pub enum Term {
     Exit(ExitId),
 }
 
-/// A side exit is data (docs/jit.md 2.3, 3.5): the stub stores `stores` (slot, value) into the
-/// frame, calls `helper(Pin::Vm, arg)` and returns the helper's result as the function's.
+/// A side exit is data (docs/jit.md 2.3, 3.5): `stores` (slot, value) is what the frame must
+/// hold when it is taken.  Its code calls `helper(Pin::Vm, the stub's number, the saved
+/// registers)`, which does the stores (the backend says where each value is, per stub) and
+/// whose result the function returns.  `arg` is for whoever built the exit.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Exit {
     pub helper: usize,

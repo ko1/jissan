@@ -11,7 +11,7 @@
 use jissan::tossan::*;
 use jissan::live::Liveness;
 use jissan::x64::asm::*;
-use jissan::{Code, Jit, Options};
+use jissan::{Code, Jit, Options, Place, SAVED_WORDS};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -101,8 +101,33 @@ extern "sysv64" fn helper<const K: u32, const N: usize>(a: u64, b: u64, c: u64, 
     r
 }
 
-extern "sysv64" fn exit_helper(_vm: u64, arg: u64) -> u64 {
+thread_local! {
+    /// By stub number: the exit's argument, the stub's moves.
+    static STUBS: RefCell<Vec<(u64, Vec<(u32, Place)>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Does the stub's stores from the saved registers, as the backend says an exit's helper must.
+#[allow(unsafe_code)]
+extern "sysv64" fn exit_helper(vm: u64, stub: u64, saved: *const u64) -> u64 {
     let w = world();
+    let (arg, moves) = STUBS.with(|s| s.borrow()[stub as usize].clone());
+    let vals: Vec<(u32, u64)> = moves
+        .iter()
+        .map(|&(slot, p)| {
+            let v = match p {
+                // the words the stub's code pushed, and the native frame above them
+                Place::Reg(n) => unsafe { *saved.add(n as usize) },
+                Place::Stack(k) => unsafe { *saved.add(SAVED_WORDS + k as usize) },
+                Place::Slot(s) => w.slots[s as usize].get(),
+                Place::Imm(i) => i as u64,
+                Place::Pin(Pin::Vm) => vm,
+                Place::Pin(Pin::Regs) => w.slots.as_ptr() as u64,
+                Place::Pin(Pin::Frame) => w.frame.as_ptr() as u64,
+            };
+            (slot, v)
+        })
+        .collect();
+    vals.iter().for_each(|&(slot, v)| w.slots[slot as usize].set(v));
     w.log.borrow_mut().push(Event::Exit { arg, slots: w.snapshot(), must: Vec::new() });
     exit_ret(arg)
 }
@@ -223,7 +248,9 @@ impl Harness {
     }
 
     pub fn compile_with(&mut self, f: &Func, opts: &Options) -> Code {
+        let opts = &Options { stub_base: STUBS.with(|s| s.borrow().len() as u64), ..*opts };
         let code = self.jit.compile(f, opts).unwrap_or_else(|e| panic!("{e}\n{f}"));
+        STUBS.with(|s| s.borrow_mut().extend(code.stubs.iter().map(|st| (f.exits[st.exit.0 as usize].arg as u64, st.moves.clone()))));
         self.funcs.insert(code.entry, f.clone());
         code
     }

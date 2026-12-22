@@ -24,8 +24,38 @@ pub fn pin(p: Pin) -> Gpr {
     }
 }
 
+/// Where an exit finds a value it stores, when it is taken.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Place {
+    /// Word `n` of the saved registers: the allocatable integer register `n`.
+    Reg(u8),
+    /// Word `SAVED_WORDS + n` of the saved registers: slot `n` of the native frame.
+    Stack(u32),
+    /// Slot `n` of the frame (read before any store of the exit).
+    Slot(u32),
+    Imm(i64),
+    Pin(Pin),
+}
+
+/// A stub: what one or more guards jump to.  Its code is its number and a jump to the code
+/// that saves the registers and calls the exit's helper with (`Pin::Vm`, the number, the
+/// address of the saved words); the stores are data, for the helper to do: all the places are
+/// read before any slot is written (docs/jit-survey.md C4).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct StubData {
+    pub exit: ExitId,
+    /// (slot, where its value is).  A value that is in its slot already is not listed.
+    pub moves: Vec<(u32, Place)>,
+}
+
+/// The words saved below the native frame at an exit: the allocatable integer registers, one of padding.
+pub const SAVED_WORDS: usize = 8;
+
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Options {
+    /// The number of the function's first stub: stub `n` of `Assembled::stubs` passes
+    /// `stub_base + n` to its helper.
+    pub stub_base: u64,
     /// Checked emit (docs/jit.md 4.6): before each `load` and `store`, call this helper with
     /// (`Pin::Vm`, the address, the width in bytes + 256 for a store).  It returns if the access
     /// is allowed.
@@ -47,6 +77,9 @@ pub struct Assembled {
     pub patch_points: Vec<PatchOffset>,
     /// Offset of each emitted block, in layout order.
     pub blocks: Vec<(Block, usize)>,
+    pub stubs: Vec<StubData>,
+    /// The words of the native frame.
+    pub stack_slots: u32,
 }
 
 /// Rust -> body: `extern "sysv64" fn(vm, regs, frame, body) -> u64`.
@@ -142,14 +175,14 @@ pub fn assemble(f: &Func, opts: &Options) -> Assembled {
         blocks.push((b, e.a.here()));
         e.block(b, order.get(n + 1).copied());
     }
-    // A stub is its moves and its exit's argument; the call and the return are shared by the
-    // stubs of one helper (docs/jit-survey.md C4).
+    // A stub is its number; the registers are saved and the helper called by code that the
+    // stubs of one helper share (docs/jit-survey.md C4).
     let mut tails: Vec<(usize, Label)> = Vec::new();
-    for s in std::mem::take(&mut e.stubs) {
+    let mut stubs = Vec::new();
+    for (n, s) in std::mem::take(&mut e.stubs).into_iter().enumerate() {
         let exit = &f.exits[s.exit.0 as usize];
         e.a.bind(s.label);
-        e.parallel(s.moves);
-        e.a.mov_ri(R10, exit.arg);
+        e.a.mov_ri(R10, (opts.stub_base + n as u64) as i64);
         let tail = match tails.iter().find(|(h, _)| *h == exit.helper) {
             Some(&(_, l)) => l,
             None => {
@@ -159,13 +192,31 @@ pub fn assemble(f: &Func, opts: &Options) -> Assembled {
             }
         };
         e.a.jmp(tail);
+        let place = |src: Src| match src {
+            Src::Imm(i) => Place::Imm(i),
+            Src::Loc(Loc::Slot(s)) => Place::Slot(s),
+            Src::Loc(Loc::Stack(k)) => Place::Stack(k),
+            Src::Loc(Loc::Reg(r)) => match INT_REGS.iter().position(|x| *x == r) {
+                Some(i) => Place::Reg(i as u8),
+                None => Place::Pin([Pin::Regs, Pin::Vm, Pin::Frame].into_iter().find(|p| pin(*p) == r).expect("an exit's value in a scratch register")),
+            },
+            Src::Loc(Loc::Xmm(_)) => unreachable!("verified: an exit stores integers"),
+        };
+        stubs.push(StubData { exit: s.exit, moves: s.moves.iter().map(|&(d, src)| (if let Loc::Slot(s) = d { s } else { unreachable!() }, place(src))).collect() });
     }
     for (helper, tail) in tails {
         e.a.bind(tail);
+        // the padding first: the stack stays aligned, the registers are in their order
+        e.a.push(R10);
+        for r in INT_REGS.iter().rev() {
+            e.a.push(*r);
+        }
         e.a.mov_rr(RDI, R12);
         e.a.mov_rr(RSI, R10);
+        e.a.mov_rr(RDX, RSP);
         let l = e.pool(helper);
         e.a.call_m(Addr::Rip(l));
+        e.a.alu_ri(Alu::Add, RSP, 8 * SAVED_WORDS as i32);
         e.leave();
     }
     e.a.align(8);
@@ -175,7 +226,8 @@ pub fn assemble(f: &Func, opts: &Options) -> Assembled {
     }
     let off = |l: Label| e.a.offset(l).expect("bound");
     let patch_points = e.patches.iter().map(|&(exit, at, l)| PatchOffset { exit, at, stub: off(l) }).collect();
-    Assembled { bytes: e.a.finish().expect("labels"), patch_points, blocks }
+    let stack_slots = e.al.stack_slots;
+    Assembled { bytes: e.a.finish().expect("labels"), patch_points, blocks, stubs, stack_slots }
 }
 
 impl Emit<'_> {

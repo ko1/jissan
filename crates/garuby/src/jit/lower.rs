@@ -3,12 +3,12 @@
 //! A value with a register is a TOSSAN value whose home is that register; a constant is an
 //! immediate.  An `Interp` is a call of `jit_op`: before it the values it reads are stored to
 //! their registers (jissan drops a store of a value that is there), after it the result is
-//! loaded.  A snapshot is a TOSSAN exit: its stores, and the number of its record in
-//! `Jit::exits` (the pc).  The body returns the frame's value, `CONT` (the interpreter goes on
+//! loaded.  A snapshot is a TOSSAN exit: its stores, and (`arg`) its number here, for the pc
+//! of the records of its stubs (`Jit::exits`).  The body returns the frame's value, `CONT` (the interpreter goes on
 //! with the frame on top, at its pc) or `EXC`.
 
 use super::kassan::{Arith, Cmp, Kassan, Kfunc, Place};
-use super::{EXIT_EXC, ExitInfo, Helpers};
+use super::{EXIT_EXC, Helpers};
 use crate::code::{LowerMap, NO_REG};
 use crate::value::Value as V;
 use bassan::{Term as KTerm, Value};
@@ -16,8 +16,8 @@ use jissan::tossan::{BinOp, Block, Class, Cond, Edge, Exit, ExitId, Func, Mem, O
 
 pub struct Lowered {
     pub f: Func,
-    /// The records of the exits made, to follow `Jit::exits` (their numbers are in the code).
-    pub exits: Vec<ExitInfo>,
+    /// The pc to go on at, by an exit's `arg` less 1 (`EXIT_EXC` has none).
+    pub exits: Vec<u32>,
 }
 
 struct Lower<'a> {
@@ -30,9 +30,7 @@ struct Lower<'a> {
     uses: Vec<u32>,
     /// The TOSSAN exit of each snapshot value.
     exit_of: Vec<Option<ExitId>>,
-    exits: Vec<ExitInfo>,
-    /// The number of the first record in `exits`.
-    exit_base: usize,
+    exits: Vec<u32>,
     exc: ExitId,
     /// `GARUBY_JIT_EXIT_STRESS`: a call before each guard that says whether to leave.
     stress: bool,
@@ -218,8 +216,8 @@ impl Lower<'_> {
                         },
                     ));
                 }
-                self.exits.push(ExitInfo { pc: s.pc, count: 0 });
-                let arg = (self.exit_base + self.exits.len() - 1) as i64;
+                self.exits.push(s.pc);
+                let arg = self.exits.len() as i64;
                 self.exit_of[dst.index()] = Some(self.f.exit(Exit { helper: self.h.exit, arg, stores }));
             }
             Kassan::GuardFixnum { v, state } => {
@@ -328,8 +326,8 @@ impl Lower<'_> {
     }
 }
 
-/// The TOSSAN of `k`.  `exit_base`: the number its first exit record gets.
-pub fn lower(k: &Kfunc, map: &LowerMap, h: &Helpers, exit_base: usize, stress: bool) -> Result<Lowered, String> {
+/// The TOSSAN of `k`.
+pub fn lower(k: &Kfunc, map: &LowerMap, h: &Helpers, stress: bool) -> Result<Lowered, String> {
     let kf = &k.f;
     let nv = kf.num_values as usize;
     let mut uses = vec![0u32; nv];
@@ -346,7 +344,7 @@ pub fn lower(k: &Kfunc, map: &LowerMap, h: &Helpers, exit_base: usize, stress: b
     let exc = f.exit(Exit { helper: h.exit, arg: EXIT_EXC as i64, stores: Vec::new() });
     let mut preds = vec![0u32; kf.blocks.len()];
     kf.blocks.iter().flat_map(|b| b.term.edges()).for_each(|e| preds[e.block.index()] += 1);
-    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exit_base, exc, stress, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new() };
+    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new() };
     // The blocks machine code reaches: a handler is entered by the interpreter only.
     let mut reach = vec![false; kf.blocks.len()];
     let mut order = Vec::new();

@@ -28,18 +28,40 @@ pub const CONT: u64 = 0x54;
 /// A larger function is left to the interpreter.
 const MAX_INSTS: usize = 10_000;
 
-/// The exit every body has for "`jit_op` did not return 0": no record, no pc.
+/// The `arg` of the exit every body has for "`jit_op` did not return 0": no pc, no stores.
 pub const EXIT_EXC: usize = 0;
 
-/// A side exit's record, by the number its stub passes to `jit_exit`: all the metadata an
-/// exit has besides its stub's stores (docs/jit-survey.md C4).
+/// A stub's record, by the number its code passes to `jit_exit`: all that an exit is besides
+/// that number (docs/jit-survey.md C4).
 #[derive(Clone, Copy, Debug)]
 pub struct ExitInfo {
-    /// The pc the frame goes on at.
+    /// The pc the frame goes on at; `NO_PC`: the `EXIT_EXC` exit.
     pub pc: u32,
     /// How often it was taken.
     pub count: u32,
+    /// Its stores: `len` of `Jit::exit_moves` from `moves`.
+    pub moves: u32,
+    pub len: u16,
+    /// The words of its body's native frame (above the saved registers).
+    pub stack: u16,
 }
+
+/// A store of an exit, in 8 bytes: the register, and where its value is (`Jit::place`).
+#[derive(Clone, Copy, Debug)]
+pub struct ExitMove {
+    pub slot: u32,
+    place: u32,
+}
+
+/// `ExitMove::place`: the kind in the top 3 bits.
+const PLACE_REG: u32 = 0;
+const PLACE_STACK: u32 = 1;
+const PLACE_SLOT: u32 = 2;
+/// The low 29 bits, sign-extended.
+const PLACE_IMM: u32 = 3;
+/// `Jit::exit_consts[n]`.
+const PLACE_CONST: u32 = 4;
+const PLACE_SHIFT: u32 = 29;
 
 /// A compiled function.
 #[derive(Clone, Copy, Debug)]
@@ -165,8 +187,13 @@ pub struct Jit {
     pub(crate) trampoline: usize,
     /// Made at the first compilation.
     backend: Option<jissan::Jit>,
-    /// By the number in the stub; `EXIT_EXC` has none.
+    /// By the number in the stub.
     pub(crate) exits: Vec<ExitInfo>,
+    pub(crate) exit_moves: Vec<ExitMove>,
+    /// The constants of exits that do not fit in a move.
+    exit_consts: Vec<u64>,
+    /// `jit_exit`'s values between reading and writing them.
+    pub(crate) exit_buf: Vec<u64>,
     /// Exit stress: the guards run.
     pub(crate) guards: u64,
     compiled: u32,
@@ -179,6 +206,37 @@ pub struct Jit {
 
 impl Jit {
     pub fn new(on: bool) -> Jit { Jit { opts: Options { on, ..Default::default() }, ..Default::default() } }
+
+    fn place(&mut self, p: jissan::Place) -> Result<u32, String> {
+        let pack = |kind: u32, n: u32| if n >> PLACE_SHIFT == 0 { Ok(kind << PLACE_SHIFT | n) } else { Err(format!("an exit's place {p:?} is out of range")) };
+        match p {
+            jissan::Place::Reg(n) => pack(PLACE_REG, n as u32),
+            jissan::Place::Stack(n) => pack(PLACE_STACK, n),
+            jissan::Place::Slot(n) => pack(PLACE_SLOT, n),
+            jissan::Place::Imm(i) if (i << 35) >> 35 == i => Ok(PLACE_IMM << PLACE_SHIFT | i as u32 & ((1 << PLACE_SHIFT) - 1)),
+            jissan::Place::Imm(i) => {
+                let n = self.exit_consts.iter().position(|c| *c == i as u64).unwrap_or_else(|| {
+                    self.exit_consts.push(i as u64);
+                    self.exit_consts.len() - 1
+                });
+                pack(PLACE_CONST, n as u32)
+            }
+            jissan::Place::Pin(_) => Err("an exit stores a pinned register".to_string()),
+        }
+    }
+
+    /// The value at a place: `saved` is what the stub's code saved (`jissan::StubData`),
+    /// `slot` reads a register of the frame.
+    pub(crate) fn read_place(&self, m: ExitMove, saved: &[u64], slot: impl Fn(u32) -> u64) -> u64 {
+        let n = m.place & ((1 << PLACE_SHIFT) - 1);
+        match m.place >> PLACE_SHIFT {
+            PLACE_REG => saved[n as usize],
+            PLACE_STACK => saved[jissan::SAVED_WORDS + n as usize],
+            PLACE_SLOT => slot(n),
+            PLACE_IMM => ((n as i32) << 3 >> 3) as i64 as u64,
+            _ => self.exit_consts[n as usize],
+        }
+    }
 
     /// Is `body` code the backend installed?
     pub(crate) fn owns(&self, body: usize) -> bool { self.backend.as_ref().is_some_and(|b| b.mem().contains(body)) }
@@ -252,9 +310,7 @@ impl<'p> Vm<'p> {
             eprint!("; kassan of func{}\n{k}", f.0);
         }
         kassan::verify(&k).map_err(|e| format!("invalid KASSAN: {}", e.join("; ")))?;
-        // `EXIT_EXC` takes number 0.
-        let base = self.jit.exits.len().max(1);
-        let l = lower::lower(&k, map, &helpers(), base, self.jit.opts.exit_stress != 0)?;
+        let l = lower::lower(&k, map, &helpers(), self.jit.opts.exit_stress != 0)?;
         if dump & DUMP_TOSSAN != 0 {
             eprint!("; tossan of func{}\n{}", f.0, l.f);
         }
@@ -263,7 +319,8 @@ impl<'p> Vm<'p> {
             self.jit.trampoline = b.mem().trampoline();
             self.jit.backend = Some(b);
         }
-        let c = self.jit.backend.as_mut().unwrap().compile(&l.f, &jissan::Options::default()).map_err(|e| e.to_string())?;
+        let opts = jissan::Options { stub_base: self.jit.exits.len() as u64, ..Default::default() };
+        let c = self.jit.backend.as_mut().unwrap().compile(&l.f, &opts).map_err(|e| e.to_string())?;
         if dump & DUMP_ASM != 0 {
             let blocks: Vec<String> = c.blocks.iter().map(|(b, at)| format!("b{} {at:#x}", b.0)).collect();
             eprintln!("; asm of func{} ({}): {} bytes at {:#x}; {}", f.0, code.name, c.bytes.len(), c.entry, blocks.join(", "));
@@ -272,10 +329,21 @@ impl<'p> Vm<'p> {
                 eprintln!("{:6x}: {}", 16 * i, hex.join(" "));
             }
         }
-        if self.jit.exits.is_empty() {
-            self.jit.exits.push(ExitInfo { pc: 0, count: 0 });
+        // The records of its stubs; on an error they stay, and no code names them.
+        let stack = u16::try_from(c.stack_slots).map_err(|_| "a native frame too large for an exit's record")?;
+        for st in &c.stubs {
+            let moves = self.jit.exit_moves.len() as u32;
+            for &(slot, p) in &st.moves {
+                let place = self.jit.place(p)?;
+                self.jit.exit_moves.push(ExitMove { slot, place });
+            }
+            let pc = match l.f.exits[st.exit.0 as usize].arg as usize {
+                EXIT_EXC => crate::code::NO_PC,
+                n => l.exits[n - 1],
+            };
+            let len = u16::try_from(st.moves.len()).map_err(|_| "too many stores in an exit")?;
+            self.jit.exits.push(ExitInfo { pc, count: 0, moves, len, stack });
         }
-        self.jit.exits.extend(l.exits);
         self.jit.compiled += 1;
         self.jit.code_bytes += c.bytes.len();
         Ok(c.entry)
@@ -306,7 +374,8 @@ impl<'p> Vm<'p> {
         let ran = |l: bool| counted.iter().filter(|c| c.1 == l && c.0 > 0).count();
         s += &format!("jit: functions: {funcs} counted, {} entered, {} reached the threshold ({} BASSAN instructions); {} entries counted\n", ran(false), self.jit.hot_funcs, self.jit.hot_insts, sum(false));
         s += &format!("jit: loops: {loops} counted, {} entered, {} reached the threshold; {} turns counted\n", ran(true), self.jit.hot_loops, sum(true));
-        s += &format!("jit: exits: {} records; {} side exits taken\n", j.exits.len().saturating_sub(1), j.exits.iter().map(|e| e.count as u64).sum::<u64>());
+        let records = j.exits.iter().filter(|e| e.pc != crate::code::NO_PC).count();
+        s += &format!("jit: exits: {records} records, {} stores; {} side exits taken\n", j.exit_moves.len(), j.exits.iter().map(|e| e.count as u64).sum::<u64>());
         let (mut bytes, mut values, mut insts) = (0, 0, 0);
         for m in self.all_units().iter().flat_map(|u| &u.maps) {
             bytes += m.bytes();

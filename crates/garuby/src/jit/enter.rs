@@ -23,11 +23,16 @@ pub(crate) extern "sysv64" fn jit_op(vm: *mut Vm, pc: u64) -> u64 {
     vm.jit_op(pc as usize)
 }
 
-/// A side exit (`Vm::jit_exit`).
-pub(crate) extern "sysv64" fn jit_exit(vm: *mut Vm, id: u64) -> u64 {
+/// A side exit (`Vm::jit_exit`): `saved` is what the stub's code pushed.
+pub(crate) extern "sysv64" fn jit_exit(vm: *mut Vm, id: u64, saved: *const u64) -> u64 {
     // J4: as `jit_op`.
     let vm = unsafe { &mut *vm };
-    vm.jit_exit(id as usize)
+    let words = jissan::SAVED_WORDS + vm.jit.exits[id as usize].stack as usize;
+    // J4d: the code that calls this pushed `SAVED_WORDS` words under its body's native frame
+    // and passes their address (jissan's emitter); the record has the frame's size.  Nothing
+    // else reads or writes them until this returns.
+    let saved = unsafe { std::slice::from_raw_parts(saved, words) };
+    vm.jit_exit(id as usize, saved)
 }
 
 /// Exit stress (`Vm::jit_stress`).

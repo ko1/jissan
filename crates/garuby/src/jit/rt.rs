@@ -8,7 +8,7 @@
 //! way, the frame's pc is after the op that raised.
 
 use super::*;
-use crate::jit::{CONT, EXC, EXIT_EXC, enter};
+use crate::jit::{CONT, EXC, enter};
 
 impl<'p> Vm<'p> {
     /// `Op::Enter` of a compiled function: runs the frame on top in its machine code.  As `slow_op`: true, `run`
@@ -160,15 +160,30 @@ impl<'p> Vm<'p> {
         Ok(false)
     }
 
-    /// A side exit: the frame on top goes on in the interpreter at the exit's pc (its
-    /// registers were stored by the stub).  `EXIT_EXC`: what `jit_op` said is passed on.
-    pub(crate) fn jit_exit(&mut self, id: usize) -> u64 {
-        if id == EXIT_EXC {
+    /// A side exit: the frame on top goes on in the interpreter at the exit's pc, its
+    /// registers as the exit's record says (`saved`: the machine registers and the native
+    /// frame, `jissan::StubData`).  The `EXIT_EXC` exit: what `jit_op` said is passed on.
+    pub(crate) fn jit_exit(&mut self, id: usize, saved: &[u64]) -> u64 {
+        let e = self.jit.exits[id];
+        if e.pc == crate::code::NO_PC {
             return if self.jit_err.is_some() { EXC } else { CONT };
         }
-        let e = &mut self.jit.exits[id];
-        e.count = e.count.saturating_add(1);
-        self.ec.frames.last_mut().expect("no frame").pc = e.pc;
+        self.jit.exits[id].count = e.count.saturating_add(1);
+        let f = self.ec.frames.last_mut().expect("no frame");
+        f.pc = e.pc;
+        let base = f.base as usize;
+        // Every place is read before a register is written (a value may be in another's
+        // register).  No allocation between: the words from machine registers are not roots.
+        let mut vals = std::mem::take(&mut self.jit.exit_buf);
+        vals.clear();
+        let moves = e.moves as usize..e.moves as usize + e.len as usize;
+        for &m in &self.jit.exit_moves[moves.clone()] {
+            vals.push(self.jit.read_place(m, saved, |r| self.ec.regs[base + r as usize].raw()));
+        }
+        for (m, v) in self.jit.exit_moves[moves].iter().zip(&vals) {
+            self.ec.regs[base + m.slot as usize] = Value::from_raw(*v);
+        }
+        self.jit.exit_buf = vals;
         CONT
     }
 

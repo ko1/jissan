@@ -414,7 +414,7 @@ fn run_seeds(seeds: std::ops::Range<u64>) {
     for seed in seeds {
         let f = generate(&mut h, seed);
         let check_mem = seed % 5 == 0;
-        let opts = Options { check_mem: check_mem.then_some(h.check_helper) };
+        let opts = Options { check_mem: check_mem.then_some(h.check_helper), ..Options::default() };
         let code = h.compile_with(&f, &opts);
         bytes += code.bytes.len();
         let mut r = Rng(seed ^ 0xABCD_EF01_2345_6789);
