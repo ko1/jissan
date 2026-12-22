@@ -716,6 +716,45 @@ With two agents at a time: the off-core slot does stage 1, then H0 and H1a; the 
 does stage 0, 2, 3, then H1b, H2, then stage 4.  If stage 0 ends before stage 1, H0a fits in
 the core slot's gap.
 
+### 6.3 The checks' groundwork (heap3-checks, 2026-12-22)
+
+Still not wired in; `heap2/config.rs` and the tests only.
+
+* **`Config::from_env() -> Result<Config, String>`** reads the names of heap.rs:
+  `GARUBY_GC_STRESS=N` (0: off) and `GARUBY_GC_THRESHOLD_MIN=BYTES` (more than 0), and two new
+  ones, `GARUBY_GC_BACKING=semispaces|fresh-ranges|alloc` and `GARUBY_GC_RESERVE=BYTES`;
+  unset is `Config::default()`'s.  It calls `Config::from_vars(get)`, which the tests drive
+  from a table (no test sets the process's environment).  **Unlike heap.rs**, a value that does
+  not parse (`x`, `-1`, empty, ` 1`, `4M`, not UTF-8) and a threshold of 0 are an `Err` naming
+  the variable; heap.rs takes the default for them (for `GARUBY_GC_STRESS`, 0).
+* **`stress_banner(&Config) -> Option<String>`** and **`stats_line(&Heap, classes, class_slots)
+  -> String`** are heap.rs's banner and main.rs's `GARUBY_GC_STATS=1` line word for word
+  (tests/run.rs reads numbers out of the latter; the STRESS gate's collection count is read
+  from it by hand, the Makefile does not).
+* **`init_checks(&Config) -> bool`** installs the fault handler when the backing is
+  `FreshRanges` (not under Miri), and says whether it did; a second call does nothing more.
+  **H1b calls it in main.rs's `main`, right after `Config::from_env()` (an `Err` is printed and
+  exits 1) and before the interpreter's thread is spawned, then prints `stress_banner` unless
+  `GARUBY_GC_QUIET` is set**, and hands the `Config` to `Vm::new`.  std installs its own SIGSEGV
+  handler before `main`, so ours chains to it (`other_faults_stay`).
+* **Miri** (nightly 2026-12-21, `cargo +nightly miri test -p garuby --lib heap2::` on a copy of
+  d72c6c5, 4 GiB and 50 minutes allowed): 18 passed, 4 ignored (the two fault children, the
+  two perf tests), **no Undefined Behavior**, 729 s.  Under Miri every space is `Alloc`
+  (`Space::new`), so the tests loop over that backing only, and `sized(normal, miri)` makes
+  four tests smaller, each still past the threshold it tests: payloads 600 elements and 1,000
+  pieces (1,200 and 2,000; both still past 4 KiB, so large blocks), workloads' churn 20,000
+  Arrays and 2 trees (200,000 and 8), the threshold test 1,000 Strings (4,000).  The two fault
+  tests return at once under Miri (no child processes, no `mmap`).  Miri time per test (alone,
+  with the filter's overhead): payloads_under_stress 366 s, workloads_under_stress 161 s (not
+  shrunk), workloads about 95 s, payloads 34 s, threshold 28 s, the rest 2 to 13 s.
+* **Provenance**: an `EXTERNAL` object's word is the `Box`'s pointer (written and read as
+  `*mut u8`; `copy_words` copies it with its provenance), and the large list, `raw_alloc` /
+  `raw_free` and `Space` carry pointers, so the payload accessors and the frees cast no
+  integer.  Miri's integer-to-pointer warnings: 10 places before, 6 after: `rd`, `wr`, `slice`,
+  `slice_mut` and `copy_words` (2), where the address is a `Value`.  Making those strict needs a
+  base pointer at every access (docs/unsafe.md 4.3); `-Zmiri-strict-provenance` stops at the
+  first `wr`.  churn: 39.0 instructions per Array before and after.
+
 ## 7. What it costs the interpreter, and the risks
 
 Expected instruction counts (estimates; each is a gate above):

@@ -27,6 +27,8 @@ jissan でキーワードが操作より 3 つ多いのは、J3 が `pub unsafe 
 
 jit2-light（段 2）の前 79 → 後 87（+8 = `jit/enter.rs` のキーワード 4 行と先頭の doc コメント 1 行、`jit/mod.rs` の `allow` 1 行、`mem.rs` の `call` の 2 行）。
 
+heap3-checks（`heap2::config`、provenance、Miri）の前 87 → 後 87（キーワードは増減なし。#3・#17〜19 は整数ではなくポインタを受け取るようになった）。
+
 `grep -rn unsafe crates/*/src | wc -l`（属性とコメントの行も数える、lead がマージのたびに比べる数）: jit-s1 の前 29 → 後 38（+9 = `mem.rs` のキーワード 7 行 + `lib.rs` の `deny` と `allow` の 2 行）。
 
 ## 2. Fiber: 機械スタックと切り替え（`fiber_os.rs`）
@@ -143,7 +145,7 @@ docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定�
 |---:|---|---|---|---|---|
 | 1 | `mem.rs` `unsafe extern "C" { mmap, munmap, mprotect, madvise, sigaction, write }` | libc の宣言 | 外部関数の宣言は 2024 edition で `unsafe extern` | `libc` / `rustix` crate | A: `unsafe` が crate の中に移るだけ。依存が 1 つ増える（fiber_os #1 と同じ） |
 | 2 | `mem.rs` `raw_alloc` の `alloc_zeroed` | large payload（4 KiB 以上の要素・バイト列）と、Miri 用の space（`Backing::Alloc`）を Rust の allocator から取る | 生のメモリ | large payload を `Vec<Value>` / `Vec<u8>` で持つ | A: JIT が `ptr` から固定 offset で読めなくなる（`Vec` の field の順は決まっていない、docs/jit.md 4.6 J5）。小さい payload と別の読み方になり、`a[i]` に分岐が 1 つ増える |
-| 3 | `mem.rs` `raw_free` の `dealloc` | 上の解放（collection の後の sweep、`Drop`） | 同上 | 同上 | 同上 |
+| 3 | `mem.rs` `raw_free` の `dealloc` | 上の解放（collection の後の sweep、`Drop`）。`raw_alloc` が返したポインタ（large list と `Space` が持つ）で返す | 同上 | 同上 | 同上 |
 | 4 | `mem.rs` `info` の `p.as_ref()` | SIGSEGV handler と `Drop for Space` が、この thread の検査モードの space の一覧（`Box<Info>` の生ポインタの list）を読む | signal handler は借用を受け取れない。thread-local の list に生ポインタで置く | handler を入れない | A: stale な参照は素の SIGSEGV になり、fiber のガードページ・ほかの fault と区別が付かない（メッセージが出ない）。検査そのもの（fault）は残る |
 | 5 | `mem.rs` `Space::new` の `mmap` | space の予約（`MAP_NORESERVE`: semispace 2 つで 128 GiB、検査モードは 1 TiB のアドレス空間。触ったページだけ実体になる） | FFI。生のメモリ | `Vec<u64>` を space にする | A: 検査モードの「毎回新しい範囲・抜けた範囲を `PROT_NONE`」ができない（stale な参照の検査を失う）。伸ばすと再割り当てでヒープ全体が JIT コードの下で動く。実体は docs/heap2.md 5.6 の表 |
 | 6 | `mem.rs` `Space::flip` の `mprotect(PROT_NONE)` と `madvise(MADV_DONTNEED)` | 検査モード: collection が抜けた範囲を読めなくし、ページを返す | FFI。生きた object が残る範囲に行うと、正しい参照が fault する | 行わない（release build の構成 `Semispaces`） | M: 検査を失う。行う代償は collection 1 回に syscall 2 つ（`workloads_under_stress` は 3 構成それぞれ 3,763 回の collection をして debug build で計 0.17 s。全体のテストでの時間は H1b で測る） |
@@ -157,7 +159,7 @@ docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定�
 | 14 | `object.rs` `slice(addr, n)` | slot・要素・バイト列・in-line の語を `&[T]` にする（`Heap::slots` / `array` / `string` / `env_vars` / `inline_*`） | 同上。長さは header か block が持つ値 | 同上 | 同上 |
 | 15 | `object.rs` `slice_mut(addr, n)` | 同じものの `&mut [T]`（呼び出し元は `&mut Heap` を持つ） | 同上 | 同上 | 同上 |
 | 16 | `object.rs` `copy_words(from, to, n)` | object と block を to-space へ、伸ばした payload を新しい block へ写す | 同上 | 同上 | 同上 |
-| 17 | `object.rs` `payload::<T>(p)` | `EXTERNAL` な object が持つ Rust の値（今の `Box<RHash>` など）の `&T` | 所有権が生メモリを通る | payload を `Vec` に置いて object からは index | A: Hash の操作 1 回に load が 1 つ増える（docs/heap2.md 5.6） |
+| 17 | `object.rs` `payload::<T>(p)` | `EXTERNAL` な object が持つ Rust の値（今の `Box<RHash>` など）の `&T`。object の語は `Box` のポインタ（`*mut u8` で読み書きし、`copy_words` が provenance ごと写す） | 所有権が生メモリを通る | payload を `Vec` に置いて object からは index | A: Hash の操作 1 回に load が 1 つ増える（docs/heap2.md 5.6） |
 | 18 | `object.rs` `payload_mut::<T>(p)` | 同じものの `&mut T`（`Heap::external_mut` と collector の trace） | 同上 | 同上 | 同上 |
 | 19 | `object.rs` `drop_payload::<T>(p)` の `Box::from_raw` | 写されなかった object の payload を drop する（collection の後、`Drop for Heap`） | 同上 | 同上 | 同上 |
 
@@ -183,4 +185,10 @@ docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定�
 
 - `cargo test -p garuby --lib heap2::`（debug と `--release`、15 本 + 子プロセス用 2 本 + 計測用 2 本）: 3 つの構成（`Semispaces`・`FreshRanges`・`Alloc`）それぞれで、移動と到達、slot の外出し（`EXT`）と copy で inline に戻ること、payload の伸び・縮み・`dup`・large、環境と in-line の種類、`EXTERNAL` の trace と drop、閾値、STRESS（毎割り当てで collection）の下の同じテストと 2 つの workload。
 - 検査モード: 子プロセスで古い参照を辿ると SIGABRT と「a stale reference 0x… of collection 1 (now 2)」（`stale_reference_faults`）。handler を入れたまま機械スタックを溢れさせると、std の「has overflowed its stack」がそのまま出る（`other_faults_stay`）。fiber のガードページ（fiber_os #3）への fault は試していない: handler は `SA_ONSTACK` で、ヒープの範囲でなければ前の handler に戻すので、入れる前と同じ経路（std の handler → 既定の SIGSEGV）になる見込み。
-- **Miri では流していない**（この機械の toolchain に Miri が無い）。`cfg!(miri)` では space を `std::alloc` から取り（`Backing::Alloc`）、`mmap` と handler を使わない。その構成は通常の `cargo test` で通している。整数からポインタへの変換は `expose_provenance` / `with_exposed_provenance` に寄せてあるが、Miri が受け入れるかは未確認。
+- **Miri**（heap3-checks 2026-12-22、nightly 2026-12-21、d72c6c5 の写し）: `cargo +nightly miri test -p garuby --lib heap2::` で 18 本 ok・4 本 ignored（子プロセス用 2、計測用 2）、**UB の報告 0**、729 s（上限 50 分）。Miri では space はどれも `Alloc`（`std::alloc`、`mmap` と handler は使わない）なので、テストは `Alloc` だけで回し、4 本は大きさを絞る（docs/heap2.md 6.3）。子プロセスを起こす 2 本は Miri では何もしない。
+
+### 4.3 provenance（整数からポインタへ）
+
+heap3-checks で、整数をポインタに戻す所を 10 → 6 にした（Miri の integer-to-pointer cast の警告の場所の数も 10 → 6）。`EXTERNAL` の payload は object の語に `Box` のポインタとして置き（`*mut u8` で読み書き。`copy_words` は `copy_nonoverlapping` なので provenance ごと写る）、large block と `Backing::Alloc` の space は `raw_alloc` が返したポインタを large list と `Space` が持って `raw_free` に返す。`mmap` の space も `Space::ptr` から `with_addr` で `mprotect` / `madvise` / `munmap` に渡す。
+
+残る 6 つ（#12〜#16 の `rd`・`wr`・`slice`・`slice_mut`・`copy_words` の 2）は `with_exposed_provenance` のまま。理由: 参照（`Value`）は object のアドレスそのもので、ヒープの語にも JIT の生成コードにも整数として入る（docs/heap2.md 4.1）。strict provenance にするには、アクセスのたびにアドレスを「その memory を指すポインタ」の `with_addr` にする必要があり、(1) `Heap` の space の base（と large block ごとのポインタ）を accessor・collector の全経路に渡すと、release build で accessor 1 回に base の load が 1 つ増える（今の `obj` は release では load しない）、(2) `top` / `limit` をポインタにして bump の経路だけ strict にしても、`Value` から読む側は (1) と同じ。large block は space の外の別の割り当てなので、1 つの base からは作れない（ヒープの語 `Indexed::ptr` にポインタとして置けば読めるが、そこを読む `rd` が先に exposed）。どれも性能の経路（`rd` / `wr`）の命令数を増やすので入れていない。`-Zmiri-strict-provenance` では最初の `wr`（object.rs:216、`Heap::header`）で止まる（unsupported operation）。exposed provenance は Rust の決めた意味のある操作で、UB ではない: Miri はどの exposed な割り当てでもない所への読み書きは捕まえ、どの割り当てかの取り違え（隣の割り当てに入る添字の誤り）は捕まえない。

@@ -67,7 +67,7 @@ pub fn stress_banner(c: &Config) -> Option<String> {
 }
 
 /// main.rs's `GARUBY_GC_STATS=1` line; the classes are `Vm`'s (`class_count`, `class_slots`).
-/// `make test STRESS=1` and tests/run.rs read the numbers out of it.
+/// tests/run.rs reads numbers out of it.
 pub fn stats_line(h: &Heap, classes: usize, class_slots: usize) -> String {
     let s = h.stats();
     let mut objects = 0;
