@@ -8,7 +8,7 @@
 //! way, the frame's pc is after the op that raised.
 
 use super::*;
-use crate::jit::{CONT, EXC, EXIT_EXC, enter};
+use crate::jit::{CONT, EXC, enter};
 
 impl<'p> Vm<'p> {
     /// `Op::Enter` of a compiled function: runs the frame on top in its machine code.  As `slow_op`: true, `run`
@@ -160,16 +160,74 @@ impl<'p> Vm<'p> {
         Ok(false)
     }
 
-    /// A side exit: the frame on top goes on in the interpreter at the exit's pc (its
-    /// registers were stored by the stub).  `EXIT_EXC`: what `jit_op` said is passed on.
-    pub(crate) fn jit_exit(&mut self, id: usize) -> u64 {
-        if id == EXIT_EXC {
+    /// A side exit: the frame on top goes on in the interpreter at the exit's pc, its
+    /// registers as the exit's record says (`saved`: the machine registers and the native
+    /// frame, `jissan::StubData`).  The `EXIT_EXC` exit: what `jit_op` said is passed on.
+    pub(crate) fn jit_exit(&mut self, id: usize, saved: &[u64]) -> u64 {
+        let e = self.jit.exits[id];
+        if e.pc == crate::code::NO_PC {
             return if self.jit_err.is_some() { EXC } else { CONT };
         }
-        let e = &mut self.jit.exits[id];
-        e.count = e.count.saturating_add(1);
-        self.ec.frames.last_mut().expect("no frame").pc = e.pc;
+        self.jit.exits[id].count = e.count.saturating_add(1);
+        let limit = self.jit.entries[e.entry as usize].limit;
+        if limit != 0 && e.count + 1 >= limit {
+            self.jit_give_up(e.entry as usize);
+        }
+        let f = self.ec.frames.last_mut().expect("no frame");
+        f.pc = e.pc;
+        let base = f.base as usize;
+        // Every place is read before a register is written (a value may be in another's
+        // register).  No allocation between: the words from machine registers are not roots.
+        let mut vals = std::mem::take(&mut self.jit.exit_buf);
+        vals.clear();
+        let moves = e.moves as usize..e.moves as usize + e.len as usize;
+        for &m in &self.jit.exit_moves[moves.clone()] {
+            vals.push(self.jit.read_place(m, saved, |r| self.ec.regs[base + r as usize].raw()));
+        }
+        for (m, v) in self.jit.exit_moves[moves].iter().zip(&vals) {
+            self.ec.regs[base + m.slot as usize] = Value::from_raw(*v);
+        }
+        self.jit.exit_buf = vals;
         CONT
+    }
+
+    /// A body one of whose exits is taken too often: its function counts again and gets
+    /// another body, with what the profile has seen meanwhile, or (after `MAX_BODIES`) stays
+    /// the interpreter's.  The frames in the body go on in it; its code stays (no code GC).
+    #[cold]
+    #[inline(never)]
+    fn jit_give_up(&mut self, entry: usize) {
+        let e = &mut self.jit.entries[entry];
+        e.limit = 0;
+        let func = e.func as usize;
+        let enter = &self.codes[func].ops[0];
+        // unless the op was replaced already
+        if matches!(enter.get(), Op::Enter(n) if n == crate::code::ENTER_JIT + entry as u32) {
+            let again = self.jit.bodies[func] < crate::jit::MAX_BODIES;
+            enter.set(if again { Op::Enter(0) } else { Op::Jump(1) });
+            self.jit.given_up.0 += 1;
+            self.jit.given_up.1 += !again as u32;
+        }
+    }
+
+    /// The profile of a binary `opt_*` op (docs/jit.md 5.4): its send ran, on these operands.
+    /// The op's own case in `run` records nothing.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn jit_profile(&mut self, site: u32, x: Value, y: Value) {
+        use crate::jit::{SAW_FIXNUM, SAW_FLOAT, SAW_FLONUM, SAW_OTHER};
+        let num = |v: Value| v.is_fixnum() || v.is_flonum() || v.is_object() && self.class_of(v) == ClassId::FLOAT;
+        let saw = match () {
+            _ if x.both_fixnum(y) => SAW_FIXNUM,
+            _ if x.is_flonum() && y.is_flonum() => SAW_FLONUM,
+            _ if num(x) && num(y) => SAW_FLOAT,
+            _ => SAW_OTHER,
+        };
+        let p = &mut self.jit.profile;
+        if p.len() <= site as usize {
+            p.resize(site as usize + 1, 0);
+        }
+        p[site as usize] |= saw;
     }
 
     /// `GARUBY_JIT_EXIT_STRESS=N`: 1 at every N-th guard run.

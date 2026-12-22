@@ -779,6 +779,7 @@ b8ffffffff	mov eax, 0xffffffff
 48b80000000001000000	movabs rax, 0x100000000
 48f7d8	neg rax
 48f7d0	not rax
+48f7f8	idiv rax
 50	push rax
 58	pop rax
 ffd0	call rax
@@ -885,6 +886,7 @@ b9ffffffff	mov ecx, 0xffffffff
 48b90000000001000000	movabs rcx, 0x100000000
 48f7d9	neg rcx
 48f7d1	not rcx
+48f7f9	idiv rcx
 51	push rcx
 59	pop rcx
 ffd1	call rcx
@@ -991,6 +993,7 @@ baffffffff	mov edx, 0xffffffff
 48ba0000000001000000	movabs rdx, 0x100000000
 48f7da	neg rdx
 48f7d2	not rdx
+48f7fa	idiv rdx
 52	push rdx
 5a	pop rdx
 ffd2	call rdx
@@ -1097,6 +1100,7 @@ bbffffffff	mov ebx, 0xffffffff
 48bb0000000001000000	movabs rbx, 0x100000000
 48f7db	neg rbx
 48f7d3	not rbx
+48f7fb	idiv rbx
 53	push rbx
 5b	pop rbx
 ffd3	call rbx
@@ -1203,6 +1207,7 @@ bcffffffff	mov esp, 0xffffffff
 48bc0000000001000000	movabs rsp, 0x100000000
 48f7dc	neg rsp
 48f7d4	not rsp
+48f7fc	idiv rsp
 54	push rsp
 5c	pop rsp
 ffd4	call rsp
@@ -1309,6 +1314,7 @@ bdffffffff	mov ebp, 0xffffffff
 48bd0000000001000000	movabs rbp, 0x100000000
 48f7dd	neg rbp
 48f7d5	not rbp
+48f7fd	idiv rbp
 55	push rbp
 5d	pop rbp
 ffd5	call rbp
@@ -1415,6 +1421,7 @@ beffffffff	mov esi, 0xffffffff
 48be0000000001000000	movabs rsi, 0x100000000
 48f7de	neg rsi
 48f7d6	not rsi
+48f7fe	idiv rsi
 56	push rsi
 5e	pop rsi
 ffd6	call rsi
@@ -1521,6 +1528,7 @@ bfffffffff	mov edi, 0xffffffff
 48bf0000000001000000	movabs rdi, 0x100000000
 48f7df	neg rdi
 48f7d7	not rdi
+48f7ff	idiv rdi
 57	push rdi
 5f	pop rdi
 ffd7	call rdi
@@ -1627,6 +1635,7 @@ ffe7	jmp rdi
 49b80000000001000000	movabs r8, 0x100000000
 49f7d8	neg r8
 49f7d0	not r8
+49f7f8	idiv r8
 4150	push r8
 4158	pop r8
 41ffd0	call r8
@@ -1733,6 +1742,7 @@ ffe7	jmp rdi
 49b90000000001000000	movabs r9, 0x100000000
 49f7d9	neg r9
 49f7d1	not r9
+49f7f9	idiv r9
 4151	push r9
 4159	pop r9
 41ffd1	call r9
@@ -1839,6 +1849,7 @@ ffe7	jmp rdi
 49ba0000000001000000	movabs r10, 0x100000000
 49f7da	neg r10
 49f7d2	not r10
+49f7fa	idiv r10
 4152	push r10
 415a	pop r10
 41ffd2	call r10
@@ -1945,6 +1956,7 @@ ffe7	jmp rdi
 49bb0000000001000000	movabs r11, 0x100000000
 49f7db	neg r11
 49f7d3	not r11
+49f7fb	idiv r11
 4153	push r11
 415b	pop r11
 41ffd3	call r11
@@ -2051,6 +2063,7 @@ ffe7	jmp rdi
 49bc0000000001000000	movabs r12, 0x100000000
 49f7dc	neg r12
 49f7d4	not r12
+49f7fc	idiv r12
 4154	push r12
 415c	pop r12
 41ffd4	call r12
@@ -2157,6 +2170,7 @@ ffe7	jmp rdi
 49bd0000000001000000	movabs r13, 0x100000000
 49f7dd	neg r13
 49f7d5	not r13
+49f7fd	idiv r13
 4155	push r13
 415d	pop r13
 41ffd5	call r13
@@ -2263,6 +2277,7 @@ ffe7	jmp rdi
 49be0000000001000000	movabs r14, 0x100000000
 49f7de	neg r14
 49f7d6	not r14
+49f7fe	idiv r14
 4156	push r14
 415e	pop r14
 41ffd6	call r14
@@ -2369,6 +2384,7 @@ ffe7	jmp rdi
 49bf0000000001000000	movabs r15, 0x100000000
 49f7df	neg r15
 49f7d7	not r15
+49f7ff	idiv r15
 4157	push r15
 415f	pop r15
 41ffd7	call r15
@@ -3536,6 +3552,7 @@ c600ff	mov BYTE PTR [rax], 0xff
 48813880000000	cmp QWORD PTR [rax], 0x80
 48813800000080	cmp QWORD PTR [rax], -0x80000000
 ff10	call QWORD PTR [rax]
+48f738	idiv QWORD PTR [rax]
 f20f1000	movsd xmm0, QWORD PTR [rax]
 f20f1100	movsd QWORD PTR [rax], xmm0
 f20f5100	sqrtsd xmm0, QWORD PTR [rax]
@@ -3665,6 +3682,7 @@ c64010ff	mov BYTE PTR [rax+0x10], 0xff
 4881781080000000	cmp QWORD PTR [rax+0x10], 0x80
 4881781000000080	cmp QWORD PTR [rax+0x10], -0x80000000
 ff5010	call QWORD PTR [rax+0x10]
+48f77810	idiv QWORD PTR [rax+0x10]
 f20f104010	movsd xmm0, QWORD PTR [rax+0x10]
 f20f114010	movsd QWORD PTR [rax+0x10], xmm0
 f20f514010	sqrtsd xmm0, QWORD PTR [rax+0x10]
@@ -3794,6 +3812,7 @@ c68000100000ff	mov BYTE PTR [rax+0x1000], 0xff
 4881b80010000080000000	cmp QWORD PTR [rax+0x1000], 0x80
 4881b80010000000000080	cmp QWORD PTR [rax+0x1000], -0x80000000
 ff9000100000	call QWORD PTR [rax+0x1000]
+48f7b800100000	idiv QWORD PTR [rax+0x1000]
 f20f108000100000	movsd xmm0, QWORD PTR [rax+0x1000]
 f20f118000100000	movsd QWORD PTR [rax+0x1000], xmm0
 f20f518000100000	sqrtsd xmm0, QWORD PTR [rax+0x1000]
@@ -3923,6 +3942,7 @@ c603ff	mov BYTE PTR [rbx], 0xff
 48813b80000000	cmp QWORD PTR [rbx], 0x80
 48813b00000080	cmp QWORD PTR [rbx], -0x80000000
 ff13	call QWORD PTR [rbx]
+48f73b	idiv QWORD PTR [rbx]
 f20f1003	movsd xmm0, QWORD PTR [rbx]
 f20f1103	movsd QWORD PTR [rbx], xmm0
 f20f5103	sqrtsd xmm0, QWORD PTR [rbx]
@@ -4052,6 +4072,7 @@ c64310ff	mov BYTE PTR [rbx+0x10], 0xff
 48817b1080000000	cmp QWORD PTR [rbx+0x10], 0x80
 48817b1000000080	cmp QWORD PTR [rbx+0x10], -0x80000000
 ff5310	call QWORD PTR [rbx+0x10]
+48f77b10	idiv QWORD PTR [rbx+0x10]
 f20f104310	movsd xmm0, QWORD PTR [rbx+0x10]
 f20f114310	movsd QWORD PTR [rbx+0x10], xmm0
 f20f514310	sqrtsd xmm0, QWORD PTR [rbx+0x10]
@@ -4181,6 +4202,7 @@ c68300100000ff	mov BYTE PTR [rbx+0x1000], 0xff
 4881bb0010000080000000	cmp QWORD PTR [rbx+0x1000], 0x80
 4881bb0010000000000080	cmp QWORD PTR [rbx+0x1000], -0x80000000
 ff9300100000	call QWORD PTR [rbx+0x1000]
+48f7bb00100000	idiv QWORD PTR [rbx+0x1000]
 f20f108300100000	movsd xmm0, QWORD PTR [rbx+0x1000]
 f20f118300100000	movsd QWORD PTR [rbx+0x1000], xmm0
 f20f518300100000	sqrtsd xmm0, QWORD PTR [rbx+0x1000]
@@ -4310,6 +4332,7 @@ c60424ff	mov BYTE PTR [rsp], 0xff
 48813c2480000000	cmp QWORD PTR [rsp], 0x80
 48813c2400000080	cmp QWORD PTR [rsp], -0x80000000
 ff1424	call QWORD PTR [rsp]
+48f73c24	idiv QWORD PTR [rsp]
 f20f100424	movsd xmm0, QWORD PTR [rsp]
 f20f110424	movsd QWORD PTR [rsp], xmm0
 f20f510424	sqrtsd xmm0, QWORD PTR [rsp]
@@ -4439,6 +4462,7 @@ c6442410ff	mov BYTE PTR [rsp+0x10], 0xff
 48817c241080000000	cmp QWORD PTR [rsp+0x10], 0x80
 48817c241000000080	cmp QWORD PTR [rsp+0x10], -0x80000000
 ff542410	call QWORD PTR [rsp+0x10]
+48f77c2410	idiv QWORD PTR [rsp+0x10]
 f20f10442410	movsd xmm0, QWORD PTR [rsp+0x10]
 f20f11442410	movsd QWORD PTR [rsp+0x10], xmm0
 f20f51442410	sqrtsd xmm0, QWORD PTR [rsp+0x10]
@@ -4568,6 +4592,7 @@ c6842400100000ff	mov BYTE PTR [rsp+0x1000], 0xff
 4881bc240010000080000000	cmp QWORD PTR [rsp+0x1000], 0x80
 4881bc240010000000000080	cmp QWORD PTR [rsp+0x1000], -0x80000000
 ff942400100000	call QWORD PTR [rsp+0x1000]
+48f7bc2400100000	idiv QWORD PTR [rsp+0x1000]
 f20f10842400100000	movsd xmm0, QWORD PTR [rsp+0x1000]
 f20f11842400100000	movsd QWORD PTR [rsp+0x1000], xmm0
 f20f51842400100000	sqrtsd xmm0, QWORD PTR [rsp+0x1000]
@@ -4697,6 +4722,7 @@ c64500ff	mov BYTE PTR [rbp], 0xff
 48817d0080000000	cmp QWORD PTR [rbp], 0x80
 48817d0000000080	cmp QWORD PTR [rbp], -0x80000000
 ff5500	call QWORD PTR [rbp]
+48f77d00	idiv QWORD PTR [rbp]
 f20f104500	movsd xmm0, QWORD PTR [rbp]
 f20f114500	movsd QWORD PTR [rbp], xmm0
 f20f514500	sqrtsd xmm0, QWORD PTR [rbp]
@@ -4826,6 +4852,7 @@ c64510ff	mov BYTE PTR [rbp+0x10], 0xff
 48817d1080000000	cmp QWORD PTR [rbp+0x10], 0x80
 48817d1000000080	cmp QWORD PTR [rbp+0x10], -0x80000000
 ff5510	call QWORD PTR [rbp+0x10]
+48f77d10	idiv QWORD PTR [rbp+0x10]
 f20f104510	movsd xmm0, QWORD PTR [rbp+0x10]
 f20f114510	movsd QWORD PTR [rbp+0x10], xmm0
 f20f514510	sqrtsd xmm0, QWORD PTR [rbp+0x10]
@@ -4955,6 +4982,7 @@ c68500100000ff	mov BYTE PTR [rbp+0x1000], 0xff
 4881bd0010000080000000	cmp QWORD PTR [rbp+0x1000], 0x80
 4881bd0010000000000080	cmp QWORD PTR [rbp+0x1000], -0x80000000
 ff9500100000	call QWORD PTR [rbp+0x1000]
+48f7bd00100000	idiv QWORD PTR [rbp+0x1000]
 f20f108500100000	movsd xmm0, QWORD PTR [rbp+0x1000]
 f20f118500100000	movsd QWORD PTR [rbp+0x1000], xmm0
 f20f518500100000	sqrtsd xmm0, QWORD PTR [rbp+0x1000]
@@ -5084,6 +5112,7 @@ f24d0f2c11	cvttsd2si r10, QWORD PTR [r9]
 49813980000000	cmp QWORD PTR [r9], 0x80
 49813900000080	cmp QWORD PTR [r9], -0x80000000
 41ff11	call QWORD PTR [r9]
+49f739	idiv QWORD PTR [r9]
 f2410f1001	movsd xmm0, QWORD PTR [r9]
 f2410f1101	movsd QWORD PTR [r9], xmm0
 f2410f5101	sqrtsd xmm0, QWORD PTR [r9]
@@ -5213,6 +5242,7 @@ f24d0f2c5110	cvttsd2si r10, QWORD PTR [r9+0x10]
 4981791080000000	cmp QWORD PTR [r9+0x10], 0x80
 4981791000000080	cmp QWORD PTR [r9+0x10], -0x80000000
 41ff5110	call QWORD PTR [r9+0x10]
+49f77910	idiv QWORD PTR [r9+0x10]
 f2410f104110	movsd xmm0, QWORD PTR [r9+0x10]
 f2410f114110	movsd QWORD PTR [r9+0x10], xmm0
 f2410f514110	sqrtsd xmm0, QWORD PTR [r9+0x10]
@@ -5342,6 +5372,7 @@ f24d0f2c9100100000	cvttsd2si r10, QWORD PTR [r9+0x1000]
 4981b90010000080000000	cmp QWORD PTR [r9+0x1000], 0x80
 4981b90010000000000080	cmp QWORD PTR [r9+0x1000], -0x80000000
 41ff9100100000	call QWORD PTR [r9+0x1000]
+49f7b900100000	idiv QWORD PTR [r9+0x1000]
 f2410f108100100000	movsd xmm0, QWORD PTR [r9+0x1000]
 f2410f118100100000	movsd QWORD PTR [r9+0x1000], xmm0
 f2410f518100100000	sqrtsd xmm0, QWORD PTR [r9+0x1000]
@@ -5471,6 +5502,7 @@ f24d0f2c1424	cvttsd2si r10, QWORD PTR [r12]
 49813c2480000000	cmp QWORD PTR [r12], 0x80
 49813c2400000080	cmp QWORD PTR [r12], -0x80000000
 41ff1424	call QWORD PTR [r12]
+49f73c24	idiv QWORD PTR [r12]
 f2410f100424	movsd xmm0, QWORD PTR [r12]
 f2410f110424	movsd QWORD PTR [r12], xmm0
 f2410f510424	sqrtsd xmm0, QWORD PTR [r12]
@@ -5600,6 +5632,7 @@ f24d0f2c542410	cvttsd2si r10, QWORD PTR [r12+0x10]
 49817c241080000000	cmp QWORD PTR [r12+0x10], 0x80
 49817c241000000080	cmp QWORD PTR [r12+0x10], -0x80000000
 41ff542410	call QWORD PTR [r12+0x10]
+49f77c2410	idiv QWORD PTR [r12+0x10]
 f2410f10442410	movsd xmm0, QWORD PTR [r12+0x10]
 f2410f11442410	movsd QWORD PTR [r12+0x10], xmm0
 f2410f51442410	sqrtsd xmm0, QWORD PTR [r12+0x10]
@@ -5729,6 +5762,7 @@ f24d0f2c942400100000	cvttsd2si r10, QWORD PTR [r12+0x1000]
 4981bc240010000080000000	cmp QWORD PTR [r12+0x1000], 0x80
 4981bc240010000000000080	cmp QWORD PTR [r12+0x1000], -0x80000000
 41ff942400100000	call QWORD PTR [r12+0x1000]
+49f7bc2400100000	idiv QWORD PTR [r12+0x1000]
 f2410f10842400100000	movsd xmm0, QWORD PTR [r12+0x1000]
 f2410f11842400100000	movsd QWORD PTR [r12+0x1000], xmm0
 f2410f51842400100000	sqrtsd xmm0, QWORD PTR [r12+0x1000]
@@ -5858,6 +5892,7 @@ f24d0f2c5500	cvttsd2si r10, QWORD PTR [r13]
 49817d0080000000	cmp QWORD PTR [r13], 0x80
 49817d0000000080	cmp QWORD PTR [r13], -0x80000000
 41ff5500	call QWORD PTR [r13]
+49f77d00	idiv QWORD PTR [r13]
 f2410f104500	movsd xmm0, QWORD PTR [r13]
 f2410f114500	movsd QWORD PTR [r13], xmm0
 f2410f514500	sqrtsd xmm0, QWORD PTR [r13]
@@ -5987,6 +6022,7 @@ f24d0f2c5510	cvttsd2si r10, QWORD PTR [r13+0x10]
 49817d1080000000	cmp QWORD PTR [r13+0x10], 0x80
 49817d1000000080	cmp QWORD PTR [r13+0x10], -0x80000000
 41ff5510	call QWORD PTR [r13+0x10]
+49f77d10	idiv QWORD PTR [r13+0x10]
 f2410f104510	movsd xmm0, QWORD PTR [r13+0x10]
 f2410f114510	movsd QWORD PTR [r13+0x10], xmm0
 f2410f514510	sqrtsd xmm0, QWORD PTR [r13+0x10]
@@ -6116,6 +6152,7 @@ f24d0f2c9500100000	cvttsd2si r10, QWORD PTR [r13+0x1000]
 4981bd0010000080000000	cmp QWORD PTR [r13+0x1000], 0x80
 4981bd0010000000000080	cmp QWORD PTR [r13+0x1000], -0x80000000
 41ff9500100000	call QWORD PTR [r13+0x1000]
+49f7bd00100000	idiv QWORD PTR [r13+0x1000]
 f2410f108500100000	movsd xmm0, QWORD PTR [r13+0x1000]
 f2410f118500100000	movsd QWORD PTR [r13+0x1000], xmm0
 f2410f518500100000	sqrtsd xmm0, QWORD PTR [r13+0x1000]
@@ -6531,6 +6568,7 @@ f24d0f2cef	cvttsd2si r13, xmm15
 664d0f6efd	movq xmm15, r13
 664d0f7efd	movq r13, xmm15
 c3	ret
+4899	cqo
 0f1f440000	{disp8} nop DWORD PTR [rax+rax*1+0x0]
 0f0b	ud2
 cc	int3

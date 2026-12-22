@@ -105,6 +105,7 @@ fn cases() -> Vec<(String, Vec<u8>)> {
         }
         c.add(format!("neg {}", R64[d as usize]), |a| a.neg(Gpr(d)));
         c.add(format!("not {}", R64[d as usize]), |a| a.not(Gpr(d)));
+        c.add(format!("idiv {}", R64[d as usize]), |a| a.idiv_r(Gpr(d)));
         c.add(format!("push {}", R64[d as usize]), |a| a.push(Gpr(d)));
         c.add(format!("pop {}", R64[d as usize]), |a| a.pop(Gpr(d)));
         c.add(format!("call {}", R64[d as usize]), |a| a.call_r(Gpr(d)));
@@ -176,6 +177,7 @@ fn cases() -> Vec<(String, Vec<u8>)> {
             }
         }
         c.add(format!("call QWORD PTR {m}"), |a| a.call_m(ad));
+        c.add(format!("idiv QWORD PTR {m}"), |a| a.idiv_m(ad));
         for xr in [0u8, 9, 15] {
             c.add(format!("movsd {}, QWORD PTR {m}", x(xr)), |a| a.movsd_rm(Xmm(xr), ad));
             c.add(format!("movsd QWORD PTR {m}, {}", x(xr)), |a| a.movsd_mr(ad, Xmm(xr)));
@@ -208,6 +210,7 @@ fn cases() -> Vec<(String, Vec<u8>)> {
         }
     }
     c.add("ret".into(), |a| a.ret());
+    c.add("cqo".into(), |a| a.cqo());
     c.add("{disp8} nop DWORD PTR [rax+rax*1+0x0]".into(), |a| a.nop5());
     c.add("ud2".into(), |a| a.ud2());
     c.add("int3".into(), |a| a.int3());

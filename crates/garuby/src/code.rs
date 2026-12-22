@@ -369,6 +369,19 @@ impl Op {
         }
     }
 
+    /// The send site of an `opt_*` op of two operands whose fallback is the plain send
+    /// (`Vm::opt_send`).
+    pub fn binary_site(self) -> Option<u32> {
+        match self.unfused() {
+            Op::OptPlus(_, _, _, s) | Op::OptMinus(_, _, _, s) | Op::OptMult(_, _, _, s) | Op::OptDiv(_, _, _, s) | Op::OptMod(_, _, _, s) => Some(s.get()),
+            Op::OptLt(_, _, _, s) | Op::OptLe(_, _, _, s) | Op::OptGt(_, _, _, s) | Op::OptGe(_, _, _, s) | Op::OptEq(_, _, _, s) | Op::OptNeq(_, _, _, s) => Some(s.get()),
+            Op::OptAnd(_, _, _, s) | Op::OptOr(_, _, _, s) | Op::OptGtgt(_, _, _, s) => Some(s.get()),
+            Op::OptPlusImm(_, _, _, s) | Op::OptMinusImm(_, _, _, s) | Op::OptLtImm(_, _, _, s) | Op::OptLeImm(_, _, _, s) | Op::OptGtImm(_, _, _, s) | Op::OptGeImm(_, _, _, s) => Some(s.get()),
+            Op::OptEqImm(_, _, _, s) | Op::OptNeqImm(_, _, _, s) | Op::OptAndImm(_, _, _, s) | Op::OptOrImm(_, _, _, s) | Op::OptModImm(_, _, _, s) => Some(s.get()),
+            _ => None,
+        }
+    }
+
     /// The fused op of a comparison followed by a branch on its value.
     fn fused(self) -> Option<Op> {
         Some(match self {

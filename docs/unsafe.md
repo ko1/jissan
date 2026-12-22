@@ -14,18 +14,18 @@
 | `crates/garuby/src/fiber_os.rs` | 11 | 10 | Fiber の機械スタックと切り替え（下の 2 章） |
 | `crates/garuby/src/heap2/` | 19 | 20 | 生メモリの上のヒープ（下の 4 章。`mem.rs` 11、`object.rs` 8、`gc.rs`・`value.rs`・`tests.rs` 0）。インタプリタには未接続（docs/heap2.md の H1a） |
 | `crates/bassan` | 0 | 0 | `#![forbid(unsafe_code)]` |
-| `crates/garuby/src/jit/enter.rs` | 4 | 4 | JIT: 機械語の呼び出し 1（J3 の garuby 側）と、機械語が呼ぶ入口の `&mut *vm` 3（J4a〜c。下の 3.3） |
+| `crates/garuby/src/jit/enter.rs` | 5 | 5 | JIT: 機械語の呼び出し 1（J3 の garuby 側）、機械語が呼ぶ入口の `&mut *vm` 3（J4a〜c）、side exit が保存したレジスタの slice 1（J4d。下の 3.3） |
 | ほかの garuby のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `prism`・`fiber_os`・`heap2` と `jit::enter`（`jit/mod.rs` の宣言）の 4 モジュールだけ。KASSAN・builder・lowering・helper の本体（`jit/rt.rs`）は safe |
 | `crates/jissan/src/mem.rs` | 9 | 6 | JIT の実行可能メモリと生成コードへの入口（下の 3 章） |
 | ほかの jissan のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `mem` の 1 モジュールだけ。TOSSAN（LIR）・検証器・レジスタ割り付け・アセンブラ・emitter は safe |
 
-合計 45 キーワード（garuby 36 + jissan 9）。fiber_os でキーワードが操作より 1 つ多いのは、naked 関数 `switch_stack` が `#[unsafe(naked)]` と `unsafe extern "C" fn` の 2 つを持つため。heap2 で操作が 1 つ多いのは、#6 が 1 つの block で `mprotect` と `madvise` を呼ぶため。
+合計 46 キーワード（garuby 37 + jissan 9）。fiber_os でキーワードが操作より 1 つ多いのは、naked 関数 `switch_stack` が `#[unsafe(naked)]` と `unsafe extern "C" fn` の 2 つを持つため。heap2 で操作が 1 つ多いのは、#6 が 1 つの block で `mprotect` と `madvise` を呼ぶため。
 
 関門の `grep -rn unsafe crates/*/src | wc -l` は属性とコメントの行も数える: heap1-newheap の前 38（jit-s1 の後）→ 後 79（+41 = heap2 のキーワードの行 19 + `// unsafe N:` のコメント 19 + doc コメント 2〔`mod.rs`・`object.rs`〕+ `lib.rs` の `allow` 1）。
 
 jissan でキーワードが操作より 3 つ多いのは、J3 が `pub unsafe fn call` とその中の `unsafe { }`、それを呼ぶ `pub unsafe fn enter` とその中の `unsafe { }` の 4 つを持つため（操作は trampoline の呼び出し 1 つ）。
 
-jit2-light（段 2）の前 79 → 後 87（+8 = `jit/enter.rs` のキーワード 4 行と先頭の doc コメント 1 行、`jit/mod.rs` の `allow` 1 行、`mem.rs` の `call` の 2 行）。
+jit2-light（段 2）の前 79 → 後 87（+8 = `jit/enter.rs` のキーワード 4 行と先頭の doc コメント 1 行、`jit/mod.rs` の `allow` 1 行、`mem.rs` の `call` の 2 行）。jit2-gate（段 2 の第 2 回）の後 88（+1 = `jit/enter.rs` の J4d）。
 
 `grep -rn unsafe crates/*/src | wc -l`（属性とコメントの行も数える、lead がマージのたびに比べる数）: jit-s1 の前 29 → 後 38（+9 = `mem.rs` のキーワード 7 行 + `lib.rs` の `deny` と `allow` の 2 行）。
 
@@ -114,7 +114,7 @@ docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定�
 
 ### 3.3 garuby の側: 機械語の呼び出しと、機械語が呼ぶ入口（`crates/garuby/src/jit/enter.rs`、段 2）
 
-`jit/mod.rs` の `#[allow(unsafe_code)] pub(crate) mod enter;` の下の 1 ファイルだけ。helper の本体（`Vm::jit_op`・`jit_exit`・`jit_stress`・`enter_jit`）は `jit/rt.rs`（`vm` の子モジュール、safe）、`fix_div` / `fix_mod`（生ポインタを取らない `extern "sysv64" fn`）は `jit/mod.rs`（safe）。
+`jit/mod.rs` の `#[allow(unsafe_code)] pub(crate) mod enter;` の下の 1 ファイルだけ。helper の本体（`Vm::jit_op`・`jit_exit`・`jit_stress`・`enter_jit`）は `jit/rt.rs`（`vm` の子モジュール、safe）。第 1 回の `fix_div` / `fix_mod`（helper）は第 2 回で消した（jissan の `idiv`）。
 
 | # | 場所 | 操作 | なぜ safe Rust で書けないか | safe な代わりの案 | 代償 |
 |---|---|---|---|---|---|
@@ -122,6 +122,7 @@ docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定�
 | J4a | `enter::jit_op`（`extern "sysv64" fn(*mut Vm, u64) -> u64`） | `&mut *vm` して `Vm::jit_op`（インタプリタの op を 1 つ） | 生ポインタの参照外し。本体に入った Rust のフレーム（`enter::call` を呼んだ `enter_jit`）は `&mut Vm` を持ったまま止まっている | helper が `Vm` を thread-local から取る（jissan のテストの形） | A: helper の呼び出しごとに TLS の読みと `RefCell` の検査。`Vm` を thread-local に置くと、`run` の `&mut self` と両立しない（`Vm` 全体を `RefCell` の中に入れることになる） |
 | J4b | `enter::jit_exit` | 同上で `Vm::jit_exit`（side exit: frame の pc を置く） | 同上 | 同上 | 同上 |
 | J4c | `enter::jit_stress` | 同上で `Vm::jit_stress`（exit stress の数え） | 同上 | 同上 | 同上 |
+| J4d | `enter::jit_exit` の `slice::from_raw_parts(saved, words)` | side exit の共通コード（jissan の emitter の tail）が native stack に push した 8 語（割り付けできる整数レジスタ 7 + 詰め物 1）と、その上の本体の native frame を `&[u64]` として読む。`Vm::jit_exit` が exit の記録（`Jit::exit_moves`）に従って、値を frame のレジスタへ書く（docs/jit.md 5.4） | 生成コードのスタックの生ポインタ。長さは `SAVED_WORDS` + その stub の記録にある native frame の語数（`ExitInfo::stack`、jissan の `Code::stack_slots`） | 第 1 回の形: stub ごとに store の機械語を出す（データにしない） | A: exit 1 つごとに store の機械語（Optcarrot のように guard の多い関数でコードが増える。docs/jit-survey.md C4）。値の居場所を表にできないので、段 5 の inline frame・unbox した値の復元を stub のコードで書くことになる |
 
 守らせていること / いないこと:
 

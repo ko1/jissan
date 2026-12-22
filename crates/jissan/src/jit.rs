@@ -45,6 +45,10 @@ pub struct Code {
     pub patch_points: Vec<PatchSite>,
     /// The offset of each block's code, in layout order.
     pub blocks: Vec<(crate::tossan::Block, usize)>,
+    /// The stubs, by their number less `Options::stub_base`.
+    pub stubs: Vec<crate::x64::emit::StubData>,
+    /// The words of the native frame (`Place::Stack` is below this).
+    pub stack_slots: u32,
 }
 
 pub struct Jit {
@@ -65,7 +69,7 @@ impl Jit {
         let entry = self.mem.install(&a.bytes)?;
         let patch_points =
             a.patch_points.iter().map(|p| PatchSite { exit: p.exit, at: entry + p.at, stub: entry + p.stub }).collect();
-        Ok(Code { entry, bytes: a.bytes, patch_points, blocks: a.blocks })
+        Ok(Code { entry, bytes: a.bytes, patch_points, blocks: a.blocks, stubs: a.stubs, stack_slots: a.stack_slots })
     }
 
     /// Installs bytes made with the assembler directly (stubs that are not TOSSAN).

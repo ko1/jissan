@@ -585,7 +585,7 @@ fn checked_emit() {
     // docs/jit.md 4.6: with the check on, every load and store reports its address first
     let mut h = Harness::new();
     let f = memory_func(&mut h);
-    let code = h.compile_with(&f, &Options { check_mem: Some(h.check_helper) });
+    let code = h.compile_with(&f, &Options { check_mem: Some(h.check_helper), ..Options::default() });
     let run = h.compare(&code, &[0x1122_3344_5566_7788, 4], &[], &all(), true).unwrap_or_else(|e| panic!("{e}\n{f}"));
     let checks: Vec<(u64, u64)> = run
         .log

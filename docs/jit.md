@@ -3,8 +3,9 @@
 Status (2026-12-22): jit-0 wrote the design; **stage 0 (the runway, section 6) is implemented**
 (jit-s0: fixed stacks, the lowering map, `--jit` counting; what it settled is marked "stage 0:"
 below and its numbers are in 5.1) and **stage 1 (the backend, `crates/jissan`) exists**
-(jit-s1, section 2.6 says what it settled and where it differs from the plan); the backend is
-not connected to garuby yet, no machine code runs.  Asked for by the user on
+(jit-s1, section 2.6 says what it settled and where it differs from the plan); **stage 2
+(first light) is built**: machine code runs under `--jit` (5.2), and its gate is met (5.4,
+which also has exits as data, the profile of `opt_*` ops and the exit limit).  Asked for by the user on
 2026-12-22 ("JIT 進めましょう。IR は BASSAN で十分だろうか？さらに IR 要る？ … 最高速の Ruby
 処理系作りましょう。unsafe は最小限でいきましょう。ただ、要るのもわかるので、躊躇しないでいいです。").
 It fills in design.md 8–11 and 15 (backend, low-level IR, calling convention, deopt metadata,
@@ -311,7 +312,10 @@ What the implementation settled:
   `helper(Pin::Vm, address, width + 256 if a store)` before every `Load` and `Store`, with all
   registers saved around it.  What the helper checks is garuby's (stage 4).
 
-Not in stage 1: integer division (a helper), `[base + index * scale]` addressing, float
+Since then (5.4): integer division (`BinOp::Div` / `Rem`), and an exit's stores are data
+(`Code::stubs`), not the stub's code.
+
+Not in stage 1: `[base + index * scale]` addressing, float
 arguments and results of helpers, 16-bit loads, compare against memory in one instruction,
 arm64.  They are in docs/todo.md.
 
@@ -475,6 +479,8 @@ Unwinding by tables instead of the compare after each call is possible later (it
 
 ### 3.5 Side exits
 
+(As built, 5.2 and 5.4: the stub passes its number, `jit_exit` does the stores from the
+stub's record and returns `CONT`; no `run` is nested.)  The plan was:
 A guard that fails jumps to its stub, which stores the snapshot's values that are not in their
 slots, and calls `jit_exit(vm, pc)`: it sets the frame's pc, flags the frame `ENTRY` and calls
 `Vm::run`.  The interpreter finishes the frame (calling into the interpreter or JIT code as it
@@ -729,7 +735,8 @@ Checks: (3) by `GARUBY_GC_STRESS` in debug builds (the GC count panics on a stal
   call, for tests); `GARUBY_JIT_STATS=1` (functions compiled, bytes, side exits by reason,
   helper calls by op: the check that a run did use the JIT, as the GC count is for stress);
   `GARUBY_JIT_EXIT_STRESS=N` (every N-th guard execution takes its side exit: the deopt paths'
-  equivalent of GC stress); `--jit-dump=kassan,tossan,asm` (asm as hex bytes and offsets; `objdump -D
+  equivalent of GC stress); `GARUBY_JIT_EXIT_LIMIT=N` (5.4: an exit taken N times gives its
+  body up; 0: never); `--jit-dump=kassan,tossan,asm` (asm as hex bytes and offsets; `objdump -D
   -b binary -mi386:x86-64` reads them: no disassembler dependency).
 * **Tests both ways**: `tests/run.rs` runs every program of `tests/rb` plain, under GC stress,
   with a small heap and without opt (run.rs:42–56); add JIT (threshold 1), JIT + GC stress,
@@ -878,6 +885,107 @@ six comparisons:
   only.  Mixed operands (Fixnum and flonum) are not typed: the guard fails and the op exits.
 * TOSSAN has what this needs but the rotation: `Bin(Ror / Rol)` or the two shifts and an `or`.
 
+### 5.4 Stage 2, second round (jit2-gate, 2026-12-22)
+
+The gate, and what was left of the user's decisions on docs/jit-survey.md (C4, C8, C10).
+
+**gcd under `--jit`: 3,461.8M -> 2,225.6M (the gate: <= 2,500M).**  A turn of gcd's loop was about
+48 instructions and is 15 (`cmp je` in the header; `lea lea mov cqo idiv mov xor cmp jge`, then
+`add mov mov jmp`).  The caller's loop (interpreted, about 1.27G) and the way in and out of
+machine code (about 116 instructions a call) are as they were: `enter_jit` itself is about 60
+instructions, 14 of them the registers it saves, the rest the frame's bounds and the result;
+less needs `run` to call the body itself (stage 3).
+
+* **Division in line.**  jissan has `BinOp::Div` / `Rem` (`cqo`, `idiv`).  The fixed registers
+  are the allocator's business in one place: a value live across a division may not have
+  `rax` or `rdx` (`Target::div_regs`, a mask per value that the scan and the eviction respect),
+  the result is hinted to the register the machine leaves it in, and the emitter moves the
+  divisor to `r11` if it is an immediate or in one of the two.  The lowering divides 2n by 2m
+  (the quotient is n / m, the remainder twice n mod m; 2m is never -1, so only m = 0 must be
+  excluded, by a guard, or by nothing in a block that only the arm of `b != 0` enters).
+  Ruby rounds down: when the signs differ the result is corrected on a path of its own
+  (two more TOSSAN blocks; `Lower::cur` is the block being filled, which is no longer the
+  KASSAN block's own).  -2^62 / -1 leaves by the overflow of the retagging.
+* **Redefinition guards once.**  The builder keeps the set of operators known not to be
+  redefined (a bit per `BinaryOp`): a `GuardNotRedefined` adds one, an `Interp` clears all,
+  a block starts with what all its predecessors end with.
+* **Guards before a loop** (`build.rs` `hoist`, `Pre`).  A loop whose instructions are all
+  typed ops (no `Interp`: nothing in it can redefine an operator, and nothing has an effect)
+  and that is entered by jumps only runs, at the end of each entering block: the redefinition
+  guards of its operators, and `GuardFixnum` of (a) the entry arguments of the header's
+  parameters that typed ops read, if every back edge passes a Fixnum for them (a constant, a
+  typed op's result, such a parameter, a value from outside the loop: the largest set that
+  holds together), (b) the values from outside that typed ops read.  Inside, those are known.
+  The snapshot of these guards is of the frame **after the jump**: it resumes at the
+  header's `loop_head` op, and its places put the edge's arguments in the header's
+  parameters' registers (the first snapshot whose places are not "each value in its own
+  register").  Leaving early is sound because the interpreter redoes the loop from its
+  first turn; it is a speculation (a guard may fail for an op that would not have run),
+  which the exit limit below bounds.
+* **A snapshot only where an op can leave**: a comparison whose guards are all known has none.
+* jissan: `add` / `sub` of an immediate into another register is one `lea`.
+
+**Exits are data (C4).**  A stub is `mov r10d, number; jmp tail`.  The tail (one per body and
+helper) pushes `r10` (padding) and the seven allocatable integer registers, calls
+`helper(vm, number, rsp)` and returns its result as the body's.  jissan reports per stub
+where each stored value is when the exit is taken (`Code::stubs`: `Place::Reg(n)` = word n
+of the saved registers, `Stack(n)` = word `SAVED_WORDS + n` (the native frame is above them),
+`Slot(n)`, `Imm`); a value already in its slot is not listed, and guards with the same exit
+and the same places share a stub, as before.  garuby keeps a record per stub (`ExitInfo`,
+20 bytes: pc, count, its moves, the native frame's size, its body) and 8 bytes per store
+(`ExitMove`: the register, and a place packed in 32 bits; a constant of more than 29 bits is
+an index into `Jit::exit_consts`).  `Vm::jit_exit` reads every place, then writes the
+registers (the stores are parallel: a value may be in another's register).  The `EXIT_EXC`
+exit is a record with no pc.  New `unsafe`: J4d, the saved words as a slice (docs/unsafe.md).
+Not there: values in xmm registers (stage 5 (d): the tail would save them too), frames
+other than 0.
+
+**The profile (C8).**  `Jit::profile` is a byte per send site, written by `Vm::opt_send` (the
+send of a binary `opt_*` op, i.e. what is left when the op's own case in `run` did not
+apply) in JIT mode only: `SAW_FIXNUM` (two Fixnums: an overflow, a zero divisor, a
+redefined operator), `SAW_FLONUM` (two flonums), `SAW_FLOAT` (Floats and Fixnums otherwise),
+`SAW_OTHER`.  Not 0 is the bit "its send ran".  **`run`'s own cases record nothing**, so
+that `--jit` off, and the interpreter's fast paths under `--jit`, cost what they did
+(`opt_send` tests `jit.opts.on`: 3 instructions on a path of some 450): the profile cannot
+tell "Fixnums only" from "never run", and both are typed.  The builder does not type an op
+that saw anything but two Fixnums (it is `Interp`: no guard, no exit); in a function one of
+whose bodies was given up (below) it types no op whose send ever ran.  Compiled code's
+`Interp` ops go through `opt_send` too, so the profile keeps growing after compilation.
+The class histogram of send sites is stage 3's.
+
+**Exit limit (C10).**  A body one of whose stubs has been taken `GARUBY_JIT_EXIT_LIMIT`
+times (default 100) is given up: its function's `Enter` counts again from 0 and gets a new
+body at the threshold, built with the profile as it is then (the op that failed has
+usually been through its send meanwhile); the limit doubles for each body, and after the
+third (`MAX_BODIES`) the function's `Enter` is a jump for good.  The frames in a body that
+is given up go on in it; its code is not freed (no code GC before stage 5 (h)).  Exit
+stress turns the limit off (every guard would reach it).
+**The counting ops**: `Enter` was already replaced at the threshold (by the compiled form,
+or by a jump if there is no body).  A `LoopHead` that reaches the threshold is replaced by a
+jump as before, and now the jumps and branches of its function that went to it go to the op
+after it: no op is run for it any more (loop.rb under `--jit`: 6,368.4M -> 5,718.4M, without
+`--jit` 5,717.8M).  The op stays where it is: the snapshots of `Pre` resume there.
+
+instructions:u on this machine, the least of 3 runs; "before" is this worktree's first build
+(master 5c8da68):
+
+| bench | `--jit` off, before | `--jit` off, after | `--jit`, before | `--jit`, after |
+|---|---:|---:|---:|---:|
+| fib | 10,095,745,680 | 10,095,747,266 | 16,113,783,385 | 16,098,864,855 |
+| tak | 33,153,870,181 | 33,153,870,972 | 54,807,499,228 | 54,807,503,780 |
+| loop | 5,717,797,285 | 5,717,798,616 | 6,368,417,390 | 5,718,419,356 |
+| gcd | 7,041,588,671 | 7,041,589,900 | 3,461,840,365 | 2,225,566,520 |
+| Optcarrot `-f 180` | 47,861,865,957 | 47,862,501,326 | 96,382,156,750 | 96,161,205,450 |
+| `-e 'p 1'` | 17,622,824 | 17,623,654 | 18,286,783 | 18,287,854 |
+
+fib, tak and Optcarrot under `--jit` are as slow as in 5.2 for the same reason (every op that
+is no Fixnum op is a call, every send nests a `run`): stages 3 and 4.
+
+rubyharness, `JOBS=2`: without `--jit` PASS 420,821 / FAIL 473,457 / CRASH 0 /
+TIMEOUT 1; `JIT=1` PASS 420,827 / FAIL 473,451 / CRASH 0 / TIMEOUT 1 (the same file both ways,
+`t/hand/bf25_invalid_retry_1218.rb`).  Nothing was added to the skip list; the run's memory
+limit was 24 GB (the CRuby reference of three files needs 4-8 GB each).
+
 ## 6. Stages
 
 Each is one agent task that merges on its own.  Instruction counts are on this machine against
@@ -890,7 +998,7 @@ docs/unsafe.md.
 |---|---|---|---|
 | **0 runway** (interpreter; no machine code) | 5's first five rows; `--jit` flags that count and report but compile nothing; the test modes | `--jit` off: the five benches within ±0.3 %; `--jit` on: all tests pass, stats show the counters | the call path (CLAUDE.md: measure every change to it) |
 | **1 backend** (`crates/jissan`; no Ruby) **done 2026-12-22, 2.6** | TOSSAN, linear scan, x86-64 assembler, code memory, patching; tests that build TOSSAN by hand and run it (arithmetic, loops, calls to Rust, side-exit stubs, a patched jump) and compare encodings with bytes from GNU `as` | `cargo test -p jissan`; J1–J2 in docs/unsafe.md | encoder bugs (hence the byte tests); the allocator at calls and block parameters |
-| **2 first light** **built 2026-12-22, 5.2; the gcd gate is not met (3.46G)** | `Kassan`, the builder (1:1, Fixnum `opt_*` with guards and snapshots, everything else `Interp`), the lowering, `EnterJit`, `jit_op`, `jit_exit`, `EXC`; J3–J4 | gcd <= 2.5G (now 7.04G; YJIT 3.73G, ZJIT 4.55G; expected about 1.5G: 39.1M loop turns at ~14 instructions, the caller's loop still interpreted); every test under JIT threshold 1, + GC stress, + exit stress | the two-way bridge and `ENTRY` frames; nested `run` depth |
+| **2 first light** **built 2026-12-22, 5.2; the gcd gate met in the second round (5.4: 2.23G)** | `Kassan`, the builder (1:1, Fixnum `opt_*` with guards and snapshots, everything else `Interp`), the lowering, `EnterJit`, `jit_op`, `jit_exit`, `EXC`; J3–J4 | gcd <= 2.5G (now 7.04G; YJIT 3.73G, ZJIT 4.55G; expected about 1.5G: 39.1M loop turns at ~14 instructions, the caller's loop still interpreted); every test under JIT threshold 1, + GC stress, + exit stress | the two-way bridge and `ENTRY` frames; nested `run` depth |
 | **3 calls** (sp4) | (decided, docs/jit-survey.md C6: the 1-store frame is the stage's second commit, measured before and after) JIT -> JIT calls on the send caches (frame record, depth check, class and serial guards), builtins called from JIT code, `attr_reader` / `attr_writer` in line, exceptions through native frames | fib <= 1.80G total, i.e. <= 60 a call (now 10.10G; ZJIT 2.00G, YJIT 2.10G; expected 56.5 a call); tak below ZJIT's 6.47G | `unwind` split across native frames; `break` / `return` through JIT frames |
 | **4 heap and loops** (sp4) | OSR entries; ivar get / set, `Array#[]` / `[]=` / `<<`, Integer `[]`, constants, `GetLocal` / `SetLocal`, `yield` to JIT code, `send(sym, ...)`; J5 | loop <= 0.6G (now 5.72G; the JITs 11.49G; expected about 0.3G: 6 instructions a turn); Optcarrot <= 24G (now 47.8G; YJIT 17.4G, ZJIT 17.3G), checksum 59662 | the layout probe; shape and class invariants; the estimate for Optcarrot is the least sure of all |
 | **5 optimizer** (several tasks, each with a gate; order by profile) | (a) type propagation and guard removal; (b) patch points and assumptions, serial and redefinition checks gone; (c) inlining of small methods, `attr_*`, blocks into prelude iterators; (d) unboxed Float and Integer; (e) recompilation on exits; (f) frame records elided or compacted; (g) root maps, no nil-fill; (h) code GC | Optcarrot below ZJIT's 17.3G, then by time on sp4; fib below 40 a call | deopt of inlined frames; invalidation while frames are live |

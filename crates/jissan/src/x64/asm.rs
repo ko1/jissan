@@ -372,6 +372,18 @@ impl Asm {
     pub fn imul_rmi(&mut self, d: Gpr, m: Addr, imm: i32) {
         self.imul_i(d, Rm::M(Self::no_rip(m)), imm);
     }
+    /// `rdx:rax` = the sign extension of `rax`.
+    pub fn cqo(&mut self) {
+        self.b(0x48);
+        self.b(0x99);
+    }
+    /// `rax`, `rdx` = quotient, remainder of `rdx:rax` by `r` (signed, truncating).
+    pub fn idiv_r(&mut self, r: Gpr) {
+        self.op(0, true, &[0xF7], 7, Rm::R(r.0), 0);
+    }
+    pub fn idiv_m(&mut self, m: Addr) {
+        self.op(0, true, &[0xF7], 7, Rm::M(m), 0);
+    }
     pub fn neg(&mut self, r: Gpr) {
         self.op(0, true, &[0xF7], 3, Rm::R(r.0), 0);
     }

@@ -123,6 +123,39 @@ fn jit_counters() {
     assert!(!ok && err.starts_with("garuby: GARUBY_JIT_THRESHOLD=0"), "{err}");
 }
 
+/// The profile (docs/jit.md 5.4): an `opt_*` op whose send ran on what is no Fixnum before
+/// its function was compiled is not typed (no guard: the interpreter's op), one that never
+/// left `run` is.  Without `--jit` nothing is recorded.
+#[test]
+fn jit_profile() {
+    let src = "def f(a, b) = a + b\ndef g(a, b) = a + b\n6.times { f(1.5, 2.5); g(1, 2) }\np f(1.5, 2.5), g(1, 2), g(1.5, 2)";
+    let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=5", "--jit-dump=kassan", "-e", src], &[("GARUBY_JIT_STATS", "1")]);
+    assert!(ok && out == "4.0\n3\n3.5\n", "{out}{err}");
+    let kassan = |name: &str| err.split("; kassan of ").find(|k| k.contains(&format!("\nfunc {name}\n"))).unwrap_or_else(|| panic!("no kassan of {name}: {err}")).to_string();
+    let (f, g) = (kassan("f"), kassan("g"));
+    assert!(f.contains(" = interp #") && !f.contains("guard") && !f.contains("fixnum_add"), "{f}");
+    assert!(g.contains("guard_fixnum") && g.contains("fixnum_add") && !g.contains(" = interp #"), "{g}");
+    // f's `+` (6 times before, once after) and g's last one
+    assert!(err.contains("jit: profile: the sends of 2 opt ops ran\n"), "{err}");
+}
+
+/// A body whose exit is taken too often is given up (docs/jit.md 5.4): `f`'s `+` is typed at
+/// the first call and leaves on a Float; the second body knows from the profile and has no
+/// guard.  `h`'s guard of `x` (before its loop, for an op that never runs) fails with nothing for the
+/// profile to see: after three bodies (2, 4 and 8 exits) the function is the interpreter's.
+#[test]
+fn jit_gives_up() {
+    let src = "def f(a, b) = a + b\ndef h(x, n)\n  i = 0\n  while i < n\n    i = i + 1\n    i = i + x if i > 100\n  end\n  i\nend\nr = 0\n40.times { |i| r = f(1.5, i) }\n30.times { h(nil, 3) }\np r, h(nil, 3), h(1, 200)";
+    let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=1", "-e", src], &[("GARUBY_JIT_STATS", "1"), ("GARUBY_JIT_EXIT_LIMIT", "2")]);
+    assert!(ok && out == "40.5\n3\n200\n", "{out}{err}");
+    assert!(err.contains("jit: given up: 4 bodies (an exit taken 2 times, twice that for the next body); 1 functions left to the interpreter\n"), "{err}");
+    assert!(err.contains("; 16 side exits taken\n"), "{err}");
+    // without a limit every call of both leaves
+    let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=1", "-e", src], &[("GARUBY_JIT_STATS", "1"), ("GARUBY_JIT_EXIT_LIMIT", "0")]);
+    assert!(ok && out == "40.5\n3\n200\n", "{out}{err}");
+    assert!(err.contains("jit: given up: 0 bodies") && err.contains("; 71 side exits taken\n"), "{err}");
+}
+
 /// The registers of a context are allocated once and do not move (docs/jit.md 3.2): running
 /// out of them is a SystemStackError, as running out of frames is.  What can reach the limit
 /// is one call's arguments: a splat of 3,000,000 fits in the main context (16,777,216) and not

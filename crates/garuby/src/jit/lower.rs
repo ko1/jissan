@@ -3,21 +3,21 @@
 //! A value with a register is a TOSSAN value whose home is that register; a constant is an
 //! immediate.  An `Interp` is a call of `jit_op`: before it the values it reads are stored to
 //! their registers (jissan drops a store of a value that is there), after it the result is
-//! loaded.  A snapshot is a TOSSAN exit: its stores, and the number of its record in
-//! `Jit::exits` (the pc).  The body returns the frame's value, `CONT` (the interpreter goes on
+//! loaded.  A snapshot is a TOSSAN exit: its stores, and (`arg`) its number here, for the pc
+//! of the records of its stubs (`Jit::exits`).  The body returns the frame's value, `CONT` (the interpreter goes on
 //! with the frame on top, at its pc) or `EXC`.
 
 use super::kassan::{Arith, Cmp, Kassan, Kfunc, Place};
-use super::{EXIT_EXC, ExitInfo, Helpers};
+use super::{EXIT_EXC, Helpers};
 use crate::code::{LowerMap, NO_REG};
 use crate::value::Value as V;
 use bassan::{Term as KTerm, Value};
-use jissan::tossan::{BinOp, Block, Class, Cond, Edge, Exit, ExitId, Func, Mem, Op, Opnd, Pin, Term, Test, Val, Width};
+use jissan::tossan::{BinOp, Block, Class, Cond, Edge, Exit, ExitId, Func, Mem, Op, Opnd, Pin, Term, Test, UnOp, Val, Width};
 
 pub struct Lowered {
     pub f: Func,
-    /// The records of the exits made, to follow `Jit::exits` (their numbers are in the code).
-    pub exits: Vec<ExitInfo>,
+    /// The pc to go on at, by an exit's `arg` less 1 (`EXIT_EXC` has none).
+    pub exits: Vec<u32>,
 }
 
 struct Lower<'a> {
@@ -30,12 +30,16 @@ struct Lower<'a> {
     uses: Vec<u32>,
     /// The TOSSAN exit of each snapshot value.
     exit_of: Vec<Option<ExitId>>,
-    exits: Vec<ExitInfo>,
-    /// The number of the first record in `exits`.
-    exit_base: usize,
+    exits: Vec<u32>,
     exc: ExitId,
     /// `GARUBY_JIT_EXIT_STRESS`: a call before each guard that says whether to leave.
     stress: bool,
+    /// (block, value): the value is not the Fixnum 0 there (the branch into it tested that).
+    nonzero: Vec<(Block, Opnd)>,
+    /// By KASSAN block: the edges into it.
+    preds: Vec<u32>,
+    /// The block being filled: a KASSAN block's own, or one that continues it.
+    cur: Block,
     /// (block, index of the call, the stores it needs before it): checked at the end.
     interps: Vec<(Block, usize, Vec<(u32, Opnd)>)>,
 }
@@ -130,15 +134,51 @@ impl Lower<'_> {
                 self.f.ins_to(b, d, Op::Bin(if op == Arith::And { BinOp::And } else { BinOp::Or }, x, y));
             }
             Arith::Div | Arith::Mod => {
-                let helper = if op == Arith::Div { self.h.fix_div } else { self.h.fix_mod };
-                let r = self.f.ins(b, Op::CallRt { helper, args: vec![x, y] });
-                self.guard(b, Test::Bits(true, r.into(), FIXNUM), e);
-                if self.reg(dst) == NO_REG {
-                    self.opnd[dst.index()] = Some(r.into());
-                } else {
-                    let d = self.new_val(dst, true)?;
-                    self.f.ins_to(b, d, Op::Mov(r.into()));
+                // On 2n and 2m: the quotient is n / m, the remainder twice that of n by m.  2m
+                // is not -1, so the division does not trap once m is not 0.
+                if !self.nonzero.contains(&(b, y)) {
+                    self.guard(b, Test::Cmp(Cond::Ne, y, FIXNUM), e);
                 }
+                let untag = |s: &mut Self, o: Opnd| match imm(o) {
+                    Some(i) => Opnd::Imm(i - 1),
+                    None => s.f.ins(b, Op::Bin(BinOp::Sub, o, Opnd::Imm(1))).into(),
+                };
+                let (x, y) = (untag(self, x), untag(self, y));
+                // Ruby rounds down.  With signs that differ (a remainder's is the dividend's) the
+                // machine's result may be one off: a path of its own, rarely taken.
+                let (res, t) = if op == Arith::Mod {
+                    let r = self.f.ins(b, Op::Bin(BinOp::Rem, x, y));
+                    (r, self.f.ins(b, Op::Bin(BinOp::Xor, r.into(), y)))
+                } else {
+                    (self.f.ins(b, Op::Bin(BinOp::Div, x, y)), self.f.ins(b, Op::Bin(BinOp::Xor, x, y)))
+                };
+                let (fix, join) = (self.f.block(), self.f.block());
+                let out = self.f.val(Class::I64);
+                self.f.param(join, out);
+                self.f.term(b, Term::Br(Test::Cmp(Cond::Ge, t.into(), Opnd::Imm(0)), Edge::new(join, &[res.into()]), fix.into()));
+                let fixed = if op == Arith::Mod {
+                    // + m unless it is 0
+                    let nz = self.f.ins(fix, Op::Set(Test::Cmp(Cond::Ne, res.into(), Opnd::Imm(0))));
+                    let m = self.f.ins(fix, Op::Un(UnOp::Neg, nz.into()));
+                    let a = self.f.ins(fix, Op::Bin(BinOp::And, m.into(), y));
+                    self.f.ins(fix, Op::Bin(BinOp::Add, res.into(), a.into()))
+                } else {
+                    // - 1 unless the division is exact
+                    let p = self.f.ins(fix, Op::Bin(BinOp::Mul, res.into(), y));
+                    let nz = self.f.ins(fix, Op::Set(Test::Cmp(Cond::Ne, p.into(), x)));
+                    self.f.ins(fix, Op::Bin(BinOp::Sub, res.into(), nz.into()))
+                };
+                self.f.term(fix, Term::Jmp(Edge::new(join, &[fixed.into()])));
+                self.cur = join;
+                let mut out: Opnd = out.into();
+                if op == Arith::Div {
+                    // -2^62 / -1 is no Fixnum
+                    self.stress(join, e);
+                    let q = self.f.ins(join, Op::BinOvf(BinOp::Add, out, out, e));
+                    out = q.into();
+                }
+                let d = self.new_val(dst, true)?;
+                self.f.ins_to(join, d, Op::Bin(BinOp::Add, out, Opnd::Imm(1)));
             }
         }
         Ok(())
@@ -176,8 +216,8 @@ impl Lower<'_> {
                         },
                     ));
                 }
-                self.exits.push(ExitInfo { pc: s.pc, count: 0 });
-                let arg = (self.exit_base + self.exits.len() - 1) as i64;
+                self.exits.push(s.pc);
+                let arg = self.exits.len() as i64;
                 self.exit_of[dst.index()] = Some(self.f.exit(Exit { helper: self.h.exit, arg, stores }));
             }
             Kassan::GuardFixnum { v, state } => {
@@ -215,16 +255,27 @@ impl Lower<'_> {
     }
 
     fn block(&mut self, bi: usize) -> Result<(), String> {
-        let (b, bd) = (Block(bi as u32), &self.k.f.blocks[bi]);
+        let bd = &self.k.f.blocks[bi];
+        self.cur = Block(bi as u32);
         let mut fused = None;
         for (i, inst) in bd.insts.iter().enumerate() {
-            fused = self.inst(b, inst, i + 1 == bd.insts.len(), &bd.term)?;
+            fused = self.inst(self.cur, inst, i + 1 == bd.insts.len(), &bd.term)?;
         }
+        let b = self.cur;
         let two = |s: &Self, t: Test, to: &[bassan::Edge; 2]| -> Result<Term, String> { Ok(Term::Br(t, s.edge(&to[0])?, s.edge(&to[1])?)) };
         let term = match &bd.term {
             KTerm::Jump(e) => Term::Jmp(self.edge(e)?),
             KTerm::Branch { cond, to } => match fused {
-                Some(t) => two(self, t, to)?,
+                Some(t) => {
+                    // `while b != 0`: b is not 0 in the block only this arm enters
+                    if let Test::Cmp(c @ (Cond::Ne | Cond::Eq), x, FIXNUM) = t {
+                        let arm = to[(c == Cond::Eq) as usize].block;
+                        if self.preds[arm.index()] == 1 {
+                            self.nonzero.push((Block(arm.0), x));
+                        }
+                    }
+                    two(self, t, to)?
+                }
                 // everything but nil (4) and false (0)
                 None => two(self, Test::Bits(true, self.opnd(*cond)?, Opnd::Imm(!(V::NIL.raw() as i64))), to)?,
             },
@@ -260,8 +311,9 @@ impl Lower<'_> {
                 return Err(format!("b{} #{at}: a register the interpreter reads is not stored before its call", b.0));
             }
         }
-        for bd in &self.f.blocks {
-            if bd.params.iter().any(|p| self.f.info(*p).home.is_none()) {
+        for (bi, bd) in self.f.blocks.iter().enumerate() {
+            // (a block made here takes raw integers)
+            if bi < self.k.f.blocks.len() && bd.params.iter().any(|p| self.f.info(*p).home.is_none()) {
                 return Err("a block parameter without a home".to_string());
             }
             for i in &bd.insts {
@@ -274,8 +326,8 @@ impl Lower<'_> {
     }
 }
 
-/// The TOSSAN of `k`.  `exit_base`: the number its first exit record gets.
-pub fn lower(k: &Kfunc, map: &LowerMap, h: &Helpers, exit_base: usize, stress: bool) -> Result<Lowered, String> {
+/// The TOSSAN of `k`.
+pub fn lower(k: &Kfunc, map: &LowerMap, h: &Helpers, stress: bool) -> Result<Lowered, String> {
     let kf = &k.f;
     let nv = kf.num_values as usize;
     let mut uses = vec![0u32; nv];
@@ -290,7 +342,9 @@ pub fn lower(k: &Kfunc, map: &LowerMap, h: &Helpers, exit_base: usize, stress: b
         f.block();
     }
     let exc = f.exit(Exit { helper: h.exit, arg: EXIT_EXC as i64, stores: Vec::new() });
-    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exit_base, exc, stress, interps: Vec::new() };
+    let mut preds = vec![0u32; kf.blocks.len()];
+    kf.blocks.iter().flat_map(|b| b.term.edges()).for_each(|e| preds[e.block.index()] += 1);
+    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new() };
     // The blocks machine code reaches: a handler is entered by the interpreter only.
     let mut reach = vec![false; kf.blocks.len()];
     let mut order = Vec::new();
