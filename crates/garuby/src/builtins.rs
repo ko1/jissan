@@ -3,7 +3,7 @@
 //! keeps other heap values in `Vm::roots` across such calls (vm.rs, docs/gc.md).
 
 use crate::hash::RHash;
-use crate::heap::{ExceptionData, Kind as HeapKind};
+use crate::heap2::{ExceptionData, Kind as HeapKind};
 use crate::regexp_stub::RegexpData;
 use crate::insn::{BinaryOp, Sym, intern};
 use crate::value::{ClassId, Kind, Value, symbol_inspect};
@@ -545,7 +545,7 @@ fn kernel(vm: &mut Vm) {
         let s = vm.recv(&a);
         Ok(vm.new_integer_i128(match s.kind() {
             Kind::Fixnum => 2 * s.as_fixnum() as i128 + 1,
-            Kind::Object(_) => 8 * vm.heap.identity(s) as i128,
+            Kind::Object => 8 * vm.heap.identity(s) as i128,
             _ => (s.raw() as i64 >> 1) as i128,
         }))
     };
@@ -3511,7 +3511,7 @@ fn puts_to_obj(vm: &mut Vm, o: Value, a: &Args) -> Result<()> {
 fn redirected(vm: &Vm, name: &str) -> Option<Value> {
     let v = vm.global(intern(name));
     // (a String with a singleton `write` is one too)
-    ((matches!(v.kind(), Kind::Object(_)) || vm.string_bytes(v).is_some()) && vm.get_ivar(v, intern("@__fd")) == Value::NIL).then_some(v)
+    ((matches!(v.kind(), Kind::Object) || vm.string_bytes(v).is_some()) && vm.get_ivar(v, intern("@__fd")) == Value::NIL).then_some(v)
 }
 
 fn root_top(vm: &Vm) -> Value { vm.ec.roots[vm.ec.roots.len() - 1] }
@@ -3923,7 +3923,7 @@ pub(crate) fn cmp_failed_msg(vm: &Vm, x: Value, y: Value) -> String { format!("{
 
 /// `comparison of X with Y failed` (no reason).
 pub(crate) fn cmp_failed_head(vm: &Vm, x: Value, y: Value) -> String {
-    let by_class = matches!(y.kind(), Kind::Object(_) | Kind::Class(_)) && vm.float_of(y).is_none();
+    let by_class = matches!(y.kind(), Kind::Object | Kind::Class(_)) && vm.float_of(y).is_none();
     let ys = if by_class { vm.class_name(vm.real_class(vm.class_of(y))).to_string() } else { inspect_plain(vm, y) };
     format!("comparison of {} with {ys} failed", vm.class_name(vm.real_class(vm.class_of(x))))
 }
@@ -4207,7 +4207,7 @@ pub(crate) fn addr_to_s(vm: &Vm, v: Value) -> String {
 /// Kernel#inspect: `#<Foo:0x...>`, or `#<Foo:0x... @a=1, @b=2>` with its instance variables.
 fn object_inspect(vm: &mut Vm, v: Value, top: usize) -> Result<String> {
     let names: Vec<Sym> = match v.kind() {
-        Kind::Object(_) => vm.all_ivar_names(v),
+        Kind::Object => vm.all_ivar_names(v),
         _ => Vec::new(),
     };
     if names.is_empty() {
@@ -4240,7 +4240,7 @@ fn object_inspect(vm: &mut Vm, v: Value, top: usize) -> Result<String> {
 /// How a value is shown in an error message without calling Ruby code.
 pub(crate) fn inspect_plain(vm: &Vm, v: Value) -> String {
     match v.kind() {
-        Kind::Object(_) => match (vm.string_bytes(v), vm.float_of(v)) {
+        Kind::Object => match (vm.string_bytes(v), vm.float_of(v)) {
             (Some(b), _) => string_inspect(b),
             (_, Some(d)) => crate::float::to_s(d),
             _ if vm.bignum_of(v).is_some() => crate::bignum::to_s(vm, v, 10),

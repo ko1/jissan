@@ -207,7 +207,7 @@ fn src_of(vm: &mut Vm, v: Value) -> Src {
     }
     match v.kind() {
         Kind::Class(c) if Some(c) == random_class(vm) => return Src::Gen(default_idx(vm)),
-        Kind::Object(_) => {
+        Kind::Object => {
             let i = vm.get_ivar(v, intern("@__rng"));
             if i.is_fixnum() {
                 return Src::Gen(i.as_fixnum() as usize);

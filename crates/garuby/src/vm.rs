@@ -28,7 +28,7 @@
 use crate::code::{ClassDef, Code, CodeRef, Op, SendSite, SiteBlock, code_ref};
 use crate::compile::{CompileState, FuncInfo, Unit};
 use crate::shape::{ShapeId, Shapes};
-use crate::heap::{ArrayBuf, BindingData, ExceptionData, External, Heap, Jump, Kind as HeapKind, MethodData, Pending, Place, ProcData, StrBuf};
+use crate::heap2::{ArrayBuf, BindingData, Config as HeapConfig, ExceptionData, External, Heap, Jump, Kind as HeapKind, MethodData, Pending, Place, ProcData, StrBuf};
 use crate::insn::{BLOCK_GIVEN, BinaryOp, CheckMatchType, DefinedType, FuncId, NOT, Sym, intern};
 use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
 use std::collections::HashMap;
@@ -614,7 +614,7 @@ impl Ctx {
     }
 
     /// Forwards the roots of a context that does not run (not its native stack: docs/gc.md).
-    pub(crate) fn forward_roots(&mut self, c: &mut crate::heap::Collector) {
+    pub(crate) fn forward_roots(&mut self, c: &mut crate::heap2::Collector) {
         for v in self.regs[..self.sp].iter_mut().chain(self.roots.iter_mut()) {
             c.forward(v);
         }
@@ -759,7 +759,7 @@ pub struct Vm<'p> {
 
 impl<'p> Vm<'p> {
     /// A VM without code: `add_unit` adds the prelude's and the script's.
-    pub fn new(compile: CompileState, out: Box<dyn Write>) -> Self {
+    pub fn new(compile: CompileState, out: Box<dyn Write>, heap: HeapConfig) -> Self {
         let mut vm = Vm {
             units: Vec::new(),
             codes: Vec::new(),
@@ -776,7 +776,7 @@ impl<'p> Vm<'p> {
             loading: Vec::new(),
             ec: Ctx::main(),
             fibers: crate::fiber::Fibers::new(),
-            heap: Heap::new(),
+            heap: Heap::new(heap),
             classes: Vec::new(),
             crefs: vec![(ClassId::OBJECT, 0)],
             cref_index: HashMap::new(),
@@ -870,8 +870,10 @@ impl<'p> Vm<'p> {
         vm
     }
 
-    pub fn gc_stats(&self) -> crate::heap::GcStats { self.heap.stats() }
+    pub fn gc_stats(&self) -> crate::heap2::GcStats { self.heap.stats() }
     pub fn heap_len(&self) -> usize { self.heap.len() }
+    /// `GARUBY_GC_STATS=1`'s line.
+    pub fn gc_stats_line(&self) -> String { crate::heap2::stats_line(&self.heap, self.class_count(), self.class_slots()) }
     /// The classes and modules, singleton classes included, and the slots of `classes` (released ones too).
     pub fn class_count(&self) -> usize { self.classes.iter().filter(|k| !k.is_free()).count() }
     pub fn class_slots(&self) -> usize { self.classes.len() }
@@ -1062,6 +1064,11 @@ impl<'p> Vm<'p> {
             self.const_cache_objects = false;
         }
         self.collect_heap(class, pending);
+        // The classes whose objects the collection put back in line (docs/heap2.md 6.4.2).
+        for (c, s) in self.heap.take_slot_hints() {
+            let n = self.shapes.len(s);
+            self.note_slots(c, n);
+        }
     }
 
     /// `collect` but for the constant caches.  Apart: with the test in the same function the
@@ -1132,7 +1139,7 @@ impl<'p> Vm<'p> {
             Kind::True => ClassId::TRUE_CLASS,
             Kind::False => ClassId::FALSE_CLASS,
             Kind::Class(c) => self.classes[c.0 as usize].meta.unwrap_or(ClassId::CLASS),
-            Kind::Object(_) => self.heap.class(v),
+            Kind::Object => self.heap.class(v),
             Kind::Symbol(_) => ClassId::SYMBOL,
             Kind::Undef => unreachable!("an unset optional argument escaped"),
         }
@@ -1160,8 +1167,8 @@ impl<'p> Vm<'p> {
             Kind::Nil => Ok(ClassId::NIL_CLASS),
             Kind::True => Ok(ClassId::TRUE_CLASS),
             Kind::False => Ok(ClassId::FALSE_CLASS),
-            Kind::Object(_) if matches!(self.heap.kind(v), HeapKind::Float | HeapKind::Bignum) => err(ClassId::TYPE_ERROR, "can't define singleton"),
-            Kind::Object(_) => {
+            Kind::Object if matches!(self.heap.kind(v), HeapKind::Float | HeapKind::Bignum) => err(ClassId::TYPE_ERROR, "can't define singleton"),
+            Kind::Object => {
                 let k = self.heap.class(v);
                 if self.classes[k.0 as usize].is_singleton {
                     return Ok(k);
@@ -2130,26 +2137,26 @@ impl<'p> Vm<'p> {
     /// `Kernel#binding`: what a Binding keeps of the Ruby frame nearest below the builtin running
     /// (docs/eval.md 3.2).
     /// Its `blk` is nil: `caller_block` is the frame's block, to make a Proc of.
-    pub(crate) fn caller_binding(&self) -> Option<crate::heap::BindingData> { Some(self.frame_binding(self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0)?)) }
+    pub(crate) fn caller_binding(&self) -> Option<crate::heap2::BindingData> { Some(self.frame_binding(self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0)?)) }
 
     /// The block of the Ruby frame nearest below the builtin running (`block_to_proc` makes it a Proc).
     pub(crate) fn caller_block(&self) -> Blk { self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(NO_BLOCK, |f| self.real_blk(f)) }
 
     /// `TOPLEVEL_BINDING` (docs/eval.md 8 E4): the main script's top level.  Its frame, if it
     /// runs in this context; else (before the script, in a Fiber) no environment, only the names.
-    pub(crate) fn toplevel_binding(&self) -> crate::heap::BindingData {
+    pub(crate) fn toplevel_binding(&self) -> crate::heap2::BindingData {
         let main = self.units.iter().find(|u| u.file == crate::compile::SCRIPT).map(|u| u.main);
         match self.ec.frames.iter().find(|f| Some(f.func) == main) {
             // `return` in its eval ends the script (CRuby too).
-            Some(f) => crate::heap::BindingData { line: 0, ..self.frame_binding(f) },
+            Some(f) => crate::heap2::BindingData { line: 0, ..self.frame_binding(f) },
             None => {
                 let func = main.unwrap_or(self.units[0].main);
-                crate::heap::BindingData { env: Value::NIL, self_v: self.main, blk: Value::NIL, func, cref: 0, method: None, home: 0, file: self.codes[func.0 as usize].file, line: 0 }
+                crate::heap2::BindingData { env: Value::NIL, self_v: self.main, blk: Value::NIL, func, cref: 0, method: None, home: 0, file: self.codes[func.0 as usize].file, line: 0 }
             }
         }
     }
 
-    fn frame_binding(&self, f: &Frame) -> crate::heap::BindingData {
+    fn frame_binding(&self, f: &Frame) -> crate::heap2::BindingData {
         let code = &self.codes[f.func.0 as usize];
         let env = match self.scope_info(f.func).and_then(|s| s.env_reg) {
             Some(r) => self.ec.regs[f.base as usize + r as usize],
@@ -2158,7 +2165,7 @@ impl<'p> Vm<'p> {
             None => Value::NIL,
         };
         let line = code.lines[(f.pc as usize).saturating_sub(1)];
-        crate::heap::BindingData { env, self_v: self.ec.regs[f.base as usize], blk: Value::NIL, func: f.func, cref: f.cref, method: f.method(), home: f.home, file: code.file, line }
+        crate::heap2::BindingData { env, self_v: self.ec.regs[f.base as usize], blk: Value::NIL, func: f.func, cref: f.cref, method: f.method(), home: f.home, file: code.file, line }
     }
 
     /// `Module.nesting`: the lexical scopes of the Ruby frame nearest below the builtin running,
@@ -2556,7 +2563,7 @@ impl<'p> Vm<'p> {
         let fr = self.cur();
         match what {
             DefinedType::Ivar => match recv.kind() {
-                Kind::Object(_) | Kind::Class(_) => self.has_ivar(recv, name),
+                Kind::Object | Kind::Class(_) => self.has_ivar(recv, name),
                 _ => false,
             },
             DefinedType::Gvar => {
@@ -2592,7 +2599,7 @@ impl<'p> Vm<'p> {
 
     fn try_get_ivar(&self, obj: Value, name: Sym) -> Option<Value> {
         match obj.kind() {
-            Kind::Object(_) => self.shapes.get(&self.heap, obj, name),
+            Kind::Object => self.shapes.get(&self.heap, obj, name),
             Kind::Class(c) => self.classes[c.0 as usize].ivars.iter().find(|(n, _)| *n == name).map(|&(_, v)| v),
             _ => None,
         }
@@ -2605,7 +2612,7 @@ impl<'p> Vm<'p> {
     /// The names of all the instance variables of `obj`, the interpreter's own too, in the order they were first set.
     pub(crate) fn all_ivar_names(&self, obj: Value) -> Vec<Sym> {
         match obj.kind() {
-            Kind::Object(_) => self.shapes.names(self.heap.shape(obj)),
+            Kind::Object => self.shapes.names(self.heap.shape(obj)),
             Kind::Class(c) => self.classes[c.0 as usize].ivars.iter().map(|&(n, _)| n).collect(),
             _ => Vec::new(),
         }
@@ -2623,7 +2630,7 @@ impl<'p> Vm<'p> {
     /// `frozen?`: immediates and Symbols always are.
     pub(crate) fn is_frozen(&self, v: Value) -> bool {
         match v.kind() {
-            Kind::Object(_) => crate::shape::is_frozen(self.heap.shape(v)),
+            Kind::Object => crate::shape::is_frozen(self.heap.shape(v)),
             Kind::Class(c) => self.classes[c.0 as usize].frozen,
             _ => true,
         }
@@ -2631,7 +2638,7 @@ impl<'p> Vm<'p> {
 
     pub(crate) fn freeze(&mut self, v: Value) {
         match v.kind() {
-            Kind::Object(_) => {
+            Kind::Object => {
                 self.heap.set_shape(v, self.heap.shape(v) | crate::shape::FROZEN);
                 // The singleton class goes with it: a later `def o.x` is a FrozenError.
                 let k = self.heap.class(v);
@@ -2686,10 +2693,14 @@ impl<'p> Vm<'p> {
     /// exception's backtrace); it never collects.
     pub(crate) fn set_ivar_unchecked(&mut self, obj: Value, name: Sym, v: Value) -> Result<()> {
         match obj.kind() {
-            Kind::Object(_) => {
+            Kind::Object => {
                 let len = self.shapes.set(&mut self.heap, obj, name, v);
                 if len != 0 {
-                    self.note_slots(self.heap.class(obj), len);
+                    if self.heap.shape(obj) & crate::heap2::SHAPE_EXT != 0 {
+                        self.slots_went_out(obj, len);
+                    } else {
+                        self.note_slots(self.heap.class(obj), len);
+                    }
                 }
             }
             Kind::Class(c) => {
@@ -2726,7 +2737,7 @@ impl<'p> Vm<'p> {
     /// `remove_instance_variable`: the value, or None if `obj` has no `name`.
     pub(crate) fn remove_ivar(&mut self, obj: Value, name: Sym) -> Option<Value> {
         match obj.kind() {
-            Kind::Object(_) => self.shapes.remove(&mut self.heap, obj, name),
+            Kind::Object => self.shapes.remove(&mut self.heap, obj, name),
             Kind::Class(c) => {
                 if name == crate::insn::ALLOC_LIKE {
                     self.reset_alloc();
@@ -2743,7 +2754,7 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn get_ivar_miss(&mut self, code: &Code, pc: usize, obj: Value) -> Value {
         let name = code.ivar_name(pc - 1).0;
-        if let Kind::Object(_) = obj.kind() {
+        if let Kind::Object = obj.kind() {
             let shape = self.heap.shape(obj);
             let index = self.shapes.index(shape, name).unwrap_or(u32::MAX);
             let at = code.ops.get(pc - 1).expect("the op");
@@ -2760,7 +2771,7 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn set_ivar_miss(&mut self, code: &Code, pc: usize, obj: Value, name: Sym, v: Value, ic: u32) -> Result<()> {
         let shape = match obj.kind() {
-            Kind::Object(_) => self.heap.shape(obj),
+            Kind::Object => self.heap.shape(obj),
             _ => return self.set_ivar(obj, name, v),
         };
         self.set_ivar(obj, name, v)?;
@@ -3517,7 +3528,7 @@ impl<'p> Vm<'p> {
     /// was made of, in the environment `env`.  `implicit`: that frame is the caller's, and
     /// `yield` in the code calls its block.
     /// Otherwise the Binding's block (a Proc) is.
-    pub(crate) fn run_eval(&mut self, a: &Args, func: FuncId, d: &crate::heap::BindingData, env: Value, implicit: bool) -> Result {
+    pub(crate) fn run_eval(&mut self, a: &Args, func: FuncId, d: &crate::heap2::BindingData, env: Value, implicit: bool) -> Result {
         let mark = self.ec.blocks.len();
         let outer = match self.proc_data(d.blk) {
             _ if implicit => self.caller_block(),
@@ -4812,7 +4823,7 @@ impl<'p> Vm<'p> {
                 return Ok(false);
             }
             Op::NewString(d, i) => {
-                let s = self.new_string(self.strings[(i & !crate::insn::FROZEN_STRING) as usize].to_vec());
+                let s = self.new_string_from(ClassId::STRING, self.strings[(i & !crate::insn::FROZEN_STRING) as usize]);
                 if i & crate::insn::FROZEN_STRING != 0 {
                     self.freeze(s);
                 }
@@ -4851,8 +4862,13 @@ impl<'p> Vm<'p> {
                 (d, Value::symbol(intern(&name)))
             }
             Op::NewArray(d, start, len) => {
-                let elems = pool[start as usize..(start + len) as usize].iter().map(|a| reg!(a.0)).collect();
-                (d, self.new_array(elems))
+                // The registers are read after the collection, if there is one.
+                let args = &pool[start as usize..(start + len) as usize];
+                if self.heap.due(Heap::array_bytes(args.len())) {
+                    self.collect(ClassId::ARRAY, &mut ());
+                }
+                let regs = &self.ec.regs;
+                (d, self.heap.new_array_from(ClassId::ARRAY, args.len(), |i| regs[base + args[i].0 as usize]))
             }
             Op::NewHash(d, start, len) => {
                 // Each insertion may run Ruby code (a key's `hash`): the Hash is rooted, and the
@@ -4921,7 +4937,7 @@ impl<'p> Vm<'p> {
                 // A set that adds the slot (one of an existing slot whose op missed fills the op).
                 if s.is_object() && c.shape != c.next && self.heap.shape(s) == c.shape {
                     if self.heap.push_slot_to(s, c.index as usize, x, c.next) {
-                        self.note_slots(self.heap.class(s), c.index as usize + 1);
+                        self.slots_went_out(s, c.index as usize + 1);
                     }
                 } else {
                     self.set_ivar_miss(code, pc, s, name, x, ic)?;
@@ -5165,19 +5181,24 @@ impl<'p> Vm<'p> {
     /// An object with instance variables only.
     #[inline]
     pub(crate) fn new_object(&mut self, class: ClassId) -> Value {
-        if self.heap.due() {
+        let cap = self.classes[class.0 as usize].slots_hint as usize;
+        if self.heap.due(Heap::object_bytes(cap)) {
             self.collect(class, &mut ());
         }
-        self.heap.new_object(class)
+        self.heap.new_object(class, crate::shape::ROOT, cap)
     }
 
     #[inline]
-    pub(crate) fn new_string(&mut self, bytes: Vec<u8>) -> Value { self.new_string_of(ClassId::STRING, bytes) }
+    pub(crate) fn new_string(&mut self, bytes: Vec<u8>) -> Value { self.new_string_from(ClassId::STRING, &bytes) }
 
     /// A String of `class` (String or a subclass).
     #[inline]
-    pub(crate) fn new_string_of(&mut self, class: ClassId, bytes: Vec<u8>) -> Value {
-        if self.heap.due() {
+    pub(crate) fn new_string_of(&mut self, class: ClassId, bytes: Vec<u8>) -> Value { self.new_string_from(class, &bytes) }
+
+    /// A String of `class` with a copy of `bytes` (which are not the heap's).
+    #[inline]
+    pub(crate) fn new_string_from(&mut self, class: ClassId, bytes: &[u8]) -> Value {
+        if self.heap.due(Heap::string_bytes(bytes.len())) {
             self.collect(class, &mut ());
         }
         self.heap.new_string(class, bytes)
@@ -5189,15 +5210,15 @@ impl<'p> Vm<'p> {
     /// An Array of `class` (Array or a subclass).
     #[inline]
     pub(crate) fn new_array_of(&mut self, class: ClassId, mut elems: Vec<Value>) -> Value {
-        if self.heap.due() {
+        if self.heap.due(Heap::array_bytes(elems.len())) {
             self.collect(class, &mut elems);
         }
-        self.heap.new_array(class, elems)
+        self.heap.new_array(class, &elems)
     }
 
     /// A Float that is not a flonum (`new_float` chooses).
     pub(crate) fn new_float_object(&mut self, d: f64) -> Value {
-        if self.heap.due() {
+        if self.heap.due(Heap::FLOAT_BYTES) {
             self.collect(ClassId::FLOAT, &mut ());
         }
         self.heap.new_float(ClassId::FLOAT, d)
@@ -5206,7 +5227,7 @@ impl<'p> Vm<'p> {
     /// A Range (frozen from the start).
     pub(crate) fn new_range(&mut self, class: ClassId, b: Value, e: Value, excl: bool) -> Value {
         let mut ends = [b, e];
-        if self.heap.due() {
+        if self.heap.due(Heap::RANGE_BYTES) {
             self.collect(class, &mut ends);
         }
         self.heap.new_range(class, ends[0], ends[1], excl)
@@ -5214,36 +5235,36 @@ impl<'p> Vm<'p> {
 
     /// An environment of `n` variables (nil) inside `parent`.
     pub(crate) fn new_env(&mut self, mut parent: Value, n: usize) -> Value {
-        if self.heap.due() {
+        if self.heap.due(Heap::env_bytes(n)) {
             self.collect(ClassId::ENV, &mut parent);
         }
         self.heap.new_env(ClassId::ENV, parent, n)
     }
 
     pub(crate) fn new_proc(&mut self, mut data: ProcData) -> Value {
-        if self.heap.due() {
+        if self.heap.due(Heap::inline_bytes::<ProcData>()) {
             self.collect(ClassId::PROC, &mut data);
         }
-        self.heap.new_proc(ClassId::PROC, data)
+        self.heap.new_proc(ClassId::PROC, &data)
     }
 
     pub(crate) fn new_method(&mut self, class: ClassId, mut data: MethodData) -> Value {
-        if self.heap.due() {
+        if self.heap.due(Heap::inline_bytes::<MethodData>()) {
             self.collect(class, &mut data);
         }
-        self.heap.new_method(class, data)
+        self.heap.new_method(class, &data)
     }
 
     pub(crate) fn new_binding(&mut self, class: ClassId, mut data: BindingData) -> Value {
-        if self.heap.due() {
+        if self.heap.due(Heap::inline_bytes::<BindingData>()) {
             self.collect(class, &mut data);
         }
-        self.heap.new_binding(class, data)
+        self.heap.new_binding(class, &data)
     }
 
     /// A Fiber object for entry `i` of the table of fibers.
     pub(crate) fn new_fiber(&mut self, class: ClassId, i: u32) -> Value {
-        if self.heap.due() {
+        if self.heap.due(Heap::FIBER_BYTES) {
             self.collect(class, &mut ());
         }
         self.heap.new_fiber(class, i)
@@ -5252,9 +5273,10 @@ impl<'p> Vm<'p> {
     /// A Hash (`RHash`), a Bignum (`BigInt`), a Regexp (`RegexpData`), a MatchData
     /// (`MatchDataData`) or an exception (`ExceptionData`) of `class`.
     #[inline]
-    pub(crate) fn new_external<T: External>(&mut self, class: ClassId, mut payload: T) -> Value {
-        if self.heap.due() {
-            self.collect(class, &mut payload);
+    pub(crate) fn new_external<T: External + Pending>(&mut self, class: ClassId, payload: T) -> Value {
+        let mut payload = Box::new(payload);
+        if self.heap.due(Heap::EXTERNAL_BYTES) {
+            self.collect(class, &mut *payload);
         }
         self.heap.new_external(class, payload)
     }
@@ -5263,21 +5285,31 @@ impl<'p> Vm<'p> {
     /// allocation, and set after it (no GC point between).
     pub(crate) fn new_exception(&mut self, class: ClassId, data: ExceptionData, ivars: &[(Sym, Value)]) -> Value {
         let mut pending = (data, ivars.iter().map(|x| x.1).collect::<Vec<Value>>());
-        if self.heap.due() {
+        if self.heap.due(Heap::EXTERNAL_BYTES) {
             self.collect(class, &mut pending);
         }
-        let o = self.heap.new_external(class, pending.0);
+        let o = self.heap.new_external(class, Box::new(pending.0));
         for (&(name, _), &v) in ivars.iter().zip(&pending.1) {
             self.shapes.set(&mut self.heap, o, name, v);
         }
         o
     }
 
-    /// The largest number of slots an instance of `class` was seen with (`Class::slots_hint`).
-    #[inline]
+    /// The largest number of slots an instance of `class` was seen with (`Class::slots_hint`):
+    /// of the class its objects are allocated with, not of an object's singleton class.
     pub(crate) fn note_slots(&mut self, class: ClassId, slots: usize) {
+        let class = self.real_class(class);
         let hint = &mut self.classes[class.0 as usize].slots_hint;
         *hint = (*hint).max(slots as u32);
+    }
+
+    /// `o`'s slots are out of line after a set: its class learns the count, and a collection
+    /// soon puts them back (the inline caches of the other instances hold the in-line shape).
+    #[cold]
+    #[inline(never)]
+    fn slots_went_out(&mut self, o: Value, slots: usize) {
+        self.note_slots(self.heap.class(o), slots);
+        self.heap.request_tidy();
     }
 
     // --- The readers and writers; the rest are `self.heap`'s (heap.rs "The accessors").

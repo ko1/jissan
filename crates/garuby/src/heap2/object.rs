@@ -480,6 +480,14 @@ impl Heap {
         self.soft_limit = 0;
     }
 
+    /// `request_collection` for objects whose slots are out of line, which the collection puts
+    /// back: not when the last one was just now (it copies everything alive).
+    pub fn request_tidy(&mut self) {
+        if (self.top - self.gc_top) + self.charged >= self.stats.live_bytes / 4 {
+            self.request_collection();
+        }
+    }
+
     /// Never a GC point: past the limit it only makes the next `due` true (an allocation
     /// right after a collection, the growth of a payload).
     #[inline(always)]
@@ -583,6 +591,16 @@ impl Heap {
     pub fn new_array(&mut self, class: ClassId, elems: &[Value]) -> Value {
         let p = self.new_indexed(class, Kind::Array, Kind::Elems, elems.len(), elems.len());
         slice_mut::<Value>(rd(p + INDEXED_PTR), elems.len()).copy_from_slice(elems);
+        Value::from_addr(p)
+    }
+
+    /// An Array of `n` elements, element `i` being `f(i)`.
+    #[inline]
+    pub fn new_array_from(&mut self, class: ClassId, n: usize, mut f: impl FnMut(usize) -> Value) -> Value {
+        let p = self.new_indexed(class, Kind::Array, Kind::Elems, n, n);
+        for (i, e) in slice_mut::<Value>(rd(p + INDEXED_PTR), n).iter_mut().enumerate() {
+            *e = f(i);
+        }
         Value::from_addr(p)
     }
 
@@ -792,6 +810,20 @@ impl Heap {
         }
         wr(Self::slots_at(a).0 + i * 8, x);
         rd::<u32>(a + OFF_SHAPE) & SHAPE_EXT != 0
+    }
+
+    /// `push_slot` and `set_shape` in one (the cached transition of an ivar set).
+    #[inline(always)]
+    pub fn push_slot_to(&mut self, v: Value, i: usize, x: Value, shape: u32) -> bool {
+        let a = self.obj(v);
+        if !Self::is_plain(a) || i >= Self::slots_at(a).1 {
+            self.set_shape(v, shape);
+            return self.push_slot(v, i, x);
+        }
+        let old: u32 = rd(a + OFF_SHAPE);
+        wr(a + OFF_SHAPE, shape & !SHAPE_PLACE | old & SHAPE_PLACE);
+        wr(Self::slots_at(a).0 + i * 8, x);
+        old & SHAPE_EXT != 0
     }
 
     /// Takes slot `i` of the `n` in use out; the ones after it move down.

@@ -3,7 +3,7 @@
 //! same order share it, so an inline cache keyed by the shape gives the slot.  The table holds no
 //! heap values (the collector does not see it).
 
-use crate::heap::Heap;
+use crate::heap2::Heap;
 use crate::insn::{FxMap, Sym};
 use crate::value::Value;
 
@@ -19,8 +19,9 @@ pub const NO_SHAPE: ShapeId = u32::MAX;
 /// holds a frozen shape, so a cached set needs no test of its own.
 pub const FROZEN: ShapeId = 1 << 31;
 
-/// The first id that is not a shape's: bit 30 is `heap2`'s `SHAPE_EXT` (docs/heap2.md 4.1).
-pub const SHAPE_EXT: ShapeId = 1 << 30;
+/// The bits of `Heap::shape` that are not the id: frozen, and where the heap keeps the slots
+/// (`SHAPE_EXT`, `SHAPE_SIDE`: docs/heap2.md 4.1, 6.4.1).  An id is below them.
+pub const BITS: ShapeId = FROZEN | crate::heap2::SHAPE_EXT | crate::heap2::SHAPE_SIDE;
 
 #[inline]
 pub fn is_frozen(s: ShapeId) -> bool { s & FROZEN != 0 }
@@ -46,7 +47,7 @@ impl Shapes {
 
     /// The slot of `name` in an object of shape `s`.
     pub fn index(&self, s: ShapeId, name: Sym) -> Option<u32> {
-        let mut s = s & !FROZEN;
+        let mut s = s & !BITS;
         while s != ROOT {
             let sh = &self.shapes[s as usize];
             if sh.name == name {
@@ -59,12 +60,12 @@ impl Shapes {
 
     /// The shape of `s` with `name` added after its names.
     pub fn next(&mut self, s: ShapeId, name: Sym) -> ShapeId {
-        let s = s & !FROZEN;
+        let s = s & !BITS;
         if let Some(&t) = self.edges.get(&(s, name)) {
             return t;
         }
         let t = self.shapes.len() as ShapeId;
-        assert!(t < SHAPE_EXT, "too many shapes"); // bit 30 is the heap's (heap2 `SHAPE_EXT`), bit 31 `FROZEN`
+        assert!(t & BITS == 0, "too many shapes");
         let len = self.shapes[s as usize].len + 1;
         self.shapes.push(Shape { parent: s, name, len });
         self.edges.insert((s, name), t);
@@ -72,11 +73,11 @@ impl Shapes {
     }
 
     /// How many slots an object of shape `s` uses.
-    pub fn len(&self, s: ShapeId) -> usize { self.shapes[(s & !(FROZEN | SHAPE_EXT)) as usize].len as usize }
+    pub fn len(&self, s: ShapeId) -> usize { self.shapes[(s & !BITS) as usize].len as usize }
 
     /// The names of shape `s` in slot order.
     pub fn names(&self, s: ShapeId) -> Vec<Sym> {
-        let mut s = s & !FROZEN;
+        let mut s = s & !BITS;
         let mut v = Vec::with_capacity(self.shapes[s as usize].len as usize);
         while s != ROOT {
             v.push(self.shapes[s as usize].name);
@@ -123,8 +124,8 @@ mod tests {
     fn same_order_same_shape_and_remove() {
         let mut t = Shapes::new();
         let (a, b, c) = (intern("@a"), intern("@b"), intern("@c"));
-        let mut h = Heap::new();
-        let [x, y, z] = [(); 3].map(|_| h.new_object(ClassId::OBJECT));
+        let mut h = Heap::new(crate::heap2::Config::default());
+        let [x, y, z] = [(); 3].map(|_| h.new_object(ClassId::OBJECT, ROOT, 0));
         for (n, v) in [(a, 1), (b, 2), (c, 3)] {
             assert_eq!(t.set(&mut h, x, n, Value::fixnum(v).unwrap()), v as usize);
             t.set(&mut h, y, n, Value::fixnum(v).unwrap());
@@ -134,7 +135,7 @@ mod tests {
         assert_eq!(h.shape(x), h.shape(y));
         assert_ne!(h.shape(x), h.shape(z));
         assert_eq!(t.names(h.shape(z)), vec![b, a]);
-        assert_eq!((t.len(ROOT), t.len(h.shape(x)), t.len(h.shape(z) | FROZEN | SHAPE_EXT)), (0, 3, 2));
+        assert_eq!((t.len(ROOT), t.len(h.shape(x)), t.len(h.shape(z) | BITS)), (0, 3, 2));
         assert_eq!(t.remove(&mut h, x, b), Some(Value::fixnum(2).unwrap()));
         assert_eq!(t.names(h.shape(x)), vec![a, c]);
         assert_eq!(t.get(&h, x, c), Some(Value::fixnum(3).unwrap()));
