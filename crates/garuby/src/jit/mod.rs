@@ -25,6 +25,24 @@ pub const EXC: u64 = 0x44;
 /// side exit; an op that changed the frames).  No `Value` either.  Anything else a body
 /// returns is the value its frame returns.
 pub const CONT: u64 = 0x54;
+/// What a helper for one op returns when the op is not its case (`Vm::jit_getivar` and the
+/// others): the interpreter's code does it.  No `Value`.
+pub const MISS: u64 = CONT;
+/// In the pc that machine code passes to `jit_op`: the op may be one `Vm::jit_step` does.
+pub const STEP: usize = 1 << 31;
+/// The functions that do an op for machine code without `slow_op`'s dispatch
+/// (`Vm::jit_direct`, `Helpers::direct`): `send_op`, `opt_ltlt`, `opt_plain`, `opt_aset`,
+/// `opt_size`, `get_constant`, `invoke_block_op`, `other_op`.
+pub const DIRECT_SEND: u8 = 0;
+pub const DIRECT_LTLT: u8 = 1;
+pub const DIRECT_PLAIN: u8 = 2;
+pub const DIRECT_ASET: u8 = 3;
+pub const DIRECT_SIZE: u8 = 4;
+pub const DIRECT_CONST: u8 = 5;
+pub const DIRECT_YIELD: u8 = 6;
+pub const DIRECT_OTHER: u8 = 7;
+/// `other_op` after `Vm::jit_step_binary`: a binary `opt_*` op.
+pub const DIRECT_BINARY: u8 = 8;
 /// A larger function is left to the interpreter.
 const MAX_INSTS: usize = 10_000;
 
@@ -73,6 +91,17 @@ const PLACE_IMM: u32 = 3;
 /// `Jit::exit_consts[n]`.
 const PLACE_CONST: u32 = 4;
 const PLACE_SHIFT: u32 = 29;
+
+/// What the cache misses of a send site saw (`Vm::jit_saw_class`): the classes of its
+/// receivers, the first four of them, and how often the cache missed.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Recv {
+    pub classes: [u32; 4],
+    pub n: u8,
+    /// More than four classes.
+    pub more: bool,
+    pub misses: u32,
+}
 
 /// A compiled function.
 #[derive(Clone, Copy, Debug)]
@@ -181,21 +210,59 @@ pub struct Helpers {
     pub native: bool,
     pub exit: usize,
     pub stress: usize,
+    /// `GARUBY_JIT_STATS`: called before each call of `op` (0: none).
+    pub count: usize,
     pub class_of: usize,
+    /// The helpers for single ops (`enter::jit_getlocal` and the others).
+    pub getlocal: usize,
+    pub setlocal: usize,
+    pub aref: usize,
+    pub size: usize,
+    pub ltlt: usize,
+    /// `Vm::jit_size`'s operand for `size` and for `length`.
+    pub bops: (u32, u32),
+    pub getivar: usize,
+    pub setivar: usize,
+    pub attr_get: usize,
+    pub attr_set: usize,
+    /// By `DIRECT_*`.
+    pub direct: [usize; 9],
     /// The offset of `Vm::redefined[0]` (16-bit entries), Integer's bit and Float's.
     pub redefined: (usize, i64, i64),
     pub layout: Layout,
 }
 
 /// `native`: the body calls natively or may be called so.
-fn helpers(native: bool) -> Helpers {
+fn helpers(native: bool, stats: bool) -> Helpers {
     let addr = |f: *const ()| f as usize;
     Helpers {
         native,
         op: if native { addr(enter::jit_op as *const ()) } else { addr(enter::jit_op_top as *const ()) },
         exit: addr(enter::jit_exit as *const ()),
         stress: addr(enter::jit_stress as *const ()),
+        count: if stats { addr(enter::jit_count as *const ()) } else { 0 },
         class_of: addr(enter::jit_class as *const ()),
+        getlocal: addr(enter::jit_getlocal as *const ()),
+        setlocal: addr(enter::jit_setlocal as *const ()),
+        aref: addr(enter::jit_aref as *const ()),
+        size: addr(enter::jit_size as *const ()),
+        ltlt: addr(enter::jit_ltlt as *const ()),
+        bops: Vm::jit_size_bops(),
+        getivar: addr(enter::jit_getivar_at as *const ()),
+        setivar: addr(enter::jit_setivar_at as *const ()),
+        attr_get: addr(enter::jit_attr_get as *const ()),
+        attr_set: addr(enter::jit_attr_set as *const ()),
+        direct: [
+            addr(enter::jit_do_send as *const ()),
+            addr(enter::jit_do_ltlt as *const ()),
+            addr(enter::jit_do_plain as *const ()),
+            addr(enter::jit_do_aset as *const ()),
+            addr(enter::jit_do_size as *const ()),
+            addr(enter::jit_do_const as *const ()),
+            addr(enter::jit_do_yield as *const ()),
+            addr(enter::jit_do_other as *const ()),
+            addr(enter::jit_do_binary as *const ()),
+        ],
         redefined: Vm::jit_redefined(),
         layout: Vm::jit_layout(),
     }
@@ -375,6 +442,14 @@ pub struct Jit {
     native: bool,
     /// The bodies patched.
     invalidated: u32,
+    /// By send site, as far as one's cache missed.
+    pub(crate) recv: Vec<Recv>,
+    /// `GARUBY_JIT_STATS`: the calls of `jit_op` in machine code, (function, pc, how often).
+    pub(crate) counted: Vec<(u32, u32, u64)>,
+    /// How often the interpreter entered a body (`enter_jit`), and how often machine code had
+    /// a frame run by a `run` of its own: one an op pushed, one that left its body, the thunk's
+    /// (each may be a body's again: `run_jit`); how often `run_jit` called a body.
+    pub(crate) ran: [u64; 5],
     perf_map: Option<std::fs::File>,
 }
 
@@ -643,7 +718,9 @@ impl<'p> Vm<'p> {
             }
         }
         let patch_redef = redef.iter().all(|&(op, bit)| !self.jit_is_redefined(op, bit));
-        let l = lower::lower(&k, map, &helpers(native), f.0, self.jit.opts.exit_stress != 0, patch_redef)?;
+        let count_base = self.jit.counted.len() as u32;
+        let l = lower::lower(&k, map, code, &helpers(native, self.jit.opts.stats != 0), f.0, self.jit.opts.exit_stress != 0, patch_redef, count_base)?;
+        self.jit.counted.extend(l.counted.iter().map(|&pc| (f.0, pc, 0)));
         if dump & DUMP_TOSSAN != 0 {
             eprint!("; tossan of func{}\n{}", f.0, l.f);
         }
@@ -735,6 +812,45 @@ impl<'p> Vm<'p> {
         s += &format!("jit: native calls: {} sites in bodies not patched, {} cells; {} bodies patched\n", j.deps.len(), j.cell_keys.len(), j.invalidated);
         let made: usize = j.fills.iter().map(|&n| n as usize).sum();
         s += &format!("jit: frame records: {} call sites; about {} made by helpers; {} functions whose callers write them\n", j.descs.len(), made, j.full.iter().filter(|f| **f).count());
+        s += &format!("jit: bodies entered by the interpreter's loop {} times, called for a frame Rust code pushed {} times; frames machine code had run by `run`: {} an op pushed, {} that left their body, {} called through the thunk\n", j.ran[0], j.ran[4], j.ran[1], j.ran[2], j.ran[3]);
+        // The calls of `jit_op`, by the op's name, and the sites that made most.
+        let mut by_op: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
+        for &(f, pc, n) in &j.counted {
+            let name = format!("{:?}", self.codes[f as usize].ops[pc as usize].get().unfused());
+            *by_op.entry(name.split(['(', ' ', '{']).next().unwrap_or("").to_string()).or_default() += n;
+        }
+        let mut by_op: Vec<(u64, String)> = by_op.into_iter().filter(|o| o.1 > 0).map(|(k, n)| (n, k)).collect();
+        by_op.sort_by(|a, b| b.cmp(a));
+        s += &format!("jit: ops done by the interpreter's code: {} calls; {}\n", by_op.iter().map(|o| o.0).sum::<u64>(), by_op.iter().map(|(n, k)| format!("{k} {n}")).collect::<Vec<_>>().join(", "));
+        if o.stats >= 2 {
+            let mut sites = j.counted.clone();
+            sites.sort_by_key(|s| std::cmp::Reverse(s.2));
+            for &(f, pc, n) in sites.iter().take(40).filter(|s| s.2 > 0) {
+                let code = &self.codes[f as usize];
+                s += &format!("jit: {n:>12} {:?} in {} ({}:{})\n", code.ops[pc as usize].get(), code.name, self.files[code.file as usize], code.lines[pc as usize]);
+            }
+        }
+        // The receivers of the send sites: how many sites saw 1, 2, 3 or 4, more classes.
+        let seen: Vec<(usize, &Recv)> = j.recv.iter().enumerate().filter(|r| r.1.n > 0).collect();
+        let with = |f: &dyn Fn(&Recv) -> bool| seen.iter().filter(|r| f(r.1)).count();
+        let misses = |f: &dyn Fn(&Recv) -> bool| seen.iter().filter(|r| f(r.1)).map(|r| r.1.misses as u64).sum::<u64>();
+        s += &format!(
+            "jit: send sites by the classes of their receivers: {} with 1, {} with 2, {} with 3 or 4, {} with more; cache misses: {} at the sites with 1 class, {} at the others\n",
+            with(&|r| r.n == 1),
+            with(&|r| r.n == 2),
+            with(&|r| r.n > 2 && !r.more),
+            with(&|r| r.more),
+            misses(&|r| r.n == 1),
+            misses(&|r| r.n > 1)
+        );
+        if o.stats >= 2 {
+            let mut poly: Vec<&(usize, &Recv)> = seen.iter().filter(|r| r.1.n > 1).collect();
+            poly.sort_by_key(|r| std::cmp::Reverse(r.1.misses));
+            for (site, r) in poly.iter().take(20) {
+                let classes: Vec<&str> = r.classes[..r.n as usize].iter().map(|c| self.class_name(crate::value::ClassId(*c))).collect();
+                s += &format!("jit: {:>12} misses at a send of {}: {}{}\n", r.misses, self.jit_site_name(*site), classes.join(", "), if r.more { ", ..." } else { "" });
+            }
+        }
         s += &format!("jit: given up: {} bodies (an exit taken {} times, twice that for the next body); {} functions left to the interpreter\n", j.given_up.0, o.exit_limit, j.given_up.1);
         s += &format!("jit: lowering maps: {bytes} bytes ({values} values, {insts} instructions)\n");
         if o.exit_stress != 0 {

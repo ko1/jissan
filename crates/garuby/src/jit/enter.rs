@@ -89,6 +89,53 @@ pub(crate) fn set_frames(frames: &mut Vec<Frame>, depth: usize) {
     }
 }
 
+/// The entries for single ops (docs/jit.md 5.9): each borrows the VM as `jit_op` does and calls
+/// the safe function of the same name (`jit/rt.rs`) on values that machine code passes in
+/// registers.  The `jit_do_*` do an op whole (`Vm::jit_direct`); the others keep no value.
+macro_rules! op_entries {
+    ($($name:ident($($arg:ident: $conv:expr),*);)*) => {
+        $(pub(crate) extern "sysv64" fn $name(vm: *mut Vm, $($arg: u64),*) -> u64 {
+            // J4j: as `jit_op` (J4): `vm` is the pinned register `call` set, and the only
+            // reference to the VM in use while machine code runs.
+            let vm = unsafe { &mut *vm };
+            vm.$name($($conv($arg)),*)
+        })*
+    };
+}
+
+op_entries! {
+    jit_getlocal(e: Value::from_raw, p: low);
+    jit_setlocal(e: Value::from_raw, p: low, x: Value::from_raw);
+    jit_aref(x: Value::from_raw, i: Value::from_raw);
+    jit_size(x: Value::from_raw, bop: low);
+    jit_ltlt(r: Value::from_raw, x: Value::from_raw);
+    jit_getivar_at(s: Value::from_raw, shape: low, index: low, at: id);
+    jit_setivar_at(s: Value::from_raw, x: Value::from_raw, shape: low, index: low, at: id);
+    jit_attr_get(r: Value::from_raw, site: low);
+    jit_attr_set(r: Value::from_raw, x: Value::from_raw, site: low);
+    jit_do_send(pc: id, frame: id, regs: id, func: id);
+    jit_do_ltlt(pc: id, frame: id, regs: id, func: id);
+    jit_do_plain(pc: id, frame: id, regs: id, func: id);
+    jit_do_aset(pc: id, frame: id, regs: id, func: id);
+    jit_do_size(pc: id, frame: id, regs: id, func: id);
+    jit_do_const(pc: id, frame: id, regs: id, func: id);
+    jit_do_yield(pc: id, frame: id, regs: id, func: id);
+    jit_do_other(pc: id, frame: id, regs: id, func: id);
+    jit_do_binary(pc: id, frame: id, regs: id, func: id);
+}
+
+/// An immediate operand of machine code.
+fn low(x: u64) -> u32 { x as u32 }
+fn id(x: u64) -> u64 { x }
+
+/// `GARUBY_JIT_STATS`: the call of `jit_op` numbered `n` is made.
+pub(crate) extern "sysv64" fn jit_count(vm: *mut Vm, n: u64) -> u64 {
+    // J4i: as `jit_op`.
+    let vm = unsafe { &mut *vm };
+    vm.jit.counted[n as usize].2 += 1;
+    0
+}
+
 /// Exit stress (`Vm::jit_stress`).
 pub(crate) extern "sysv64" fn jit_stress(vm: *mut Vm) -> u64 {
     // J4: as `jit_op`.

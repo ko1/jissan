@@ -9,7 +9,7 @@
 
 use super::*;
 use crate::jit::kassan::{Callee, RecvGuard};
-use crate::jit::{CONT, EXC, Layout, enter};
+use crate::jit::{CONT, EXC, Layout, MISS, enter};
 
 impl<'p> Vm<'p> {
     /// `Op::Enter` of a compiled function: runs the frame on top in its machine code.  As `slow_op`: true, `run`
@@ -19,6 +19,7 @@ impl<'p> Vm<'p> {
         // A body that calls natively, or assumes `self`'s class, has `ENTER_CALLS` in its
         // number: past the entries' end, so that the others pay nothing for the test.
         let Some(&entry) = self.jit.entries.get(entry) else { return self.enter_jit_calls(entry & !(crate::code::ENTER_CALLS as usize)) };
+        self.jit.ran[0] += 1;
         let n = self.ec.frames.len();
         let base = self.ec.frames[n - 1].base as usize;
         debug_assert!(self.ec.regs.as_ptr() == self.ec.regs_base && self.ec.frames.as_ptr() == self.ec.frames_base);
@@ -54,23 +55,10 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn enter_jit_calls(&mut self, at: usize) -> Result<bool> {
         let entry = self.jit.entries[at];
+        self.jit.ran[0] += 1;
         let n = self.ec.frames.len();
         let base = self.ec.frames[n - 1].base as usize;
-        if let Some(class) = self.jit.info[at].self_class && self.class_of(self.ec.regs[base]).0 != class {
-            self.jit_class_miss(at);
-            return Ok(false);
-        }
-        // Room for some calls (not an error if there is none: the calls go the slow way).
-        let sp = self.ec.sp;
-        let _ = self.reserve(sp + NATIVE_ROOM);
-        // The callee of a native call from frame `c` (a frame of at most `SMALL_FRAME`
-        // registers, as every frame between) ends below `sp + SMALL_FRAME * (c + 2 - n)`.
-        let most = (n - 1 + (self.ec.regs.len() - sp) / SMALL_FRAME).min(MAX_FRAMES - 1);
-        let outer = std::mem::replace(&mut self.ec.jit_limit, self.ec.frames_base as usize + most * size_of::<Frame>());
-        let regs = self.ec.regs[base..].as_ptr() as usize;
-        let frame = self.ec.frames[n - 1..].as_ptr() as usize;
-        let r = enter::call(self, entry.body, regs, frame);
-        self.ec.jit_limit = outer;
+        let Some(r) = self.jit_call_calls(at, n, base) else { return Ok(false) };
         match r {
             CONT => Ok(true),
             EXC => Err(self.jit_err.take().expect("EXC without an exception")),
@@ -88,6 +76,82 @@ impl<'p> Vm<'p> {
                     self.ec.regs[base + entry.ret.1 as usize] = x;
                 }
                 Ok(true)
+            }
+        }
+    }
+
+    /// The call of the body `at`, which calls natively or assumes `self`'s class, for frame
+    /// `n - 1` (on top).  None: `self` is of another class, and the body is retired.
+    #[inline(always)]
+    fn jit_call_calls(&mut self, at: usize, n: usize, base: usize) -> Option<u64> {
+        if let Some(class) = self.jit.info[at].self_class && self.class_of(self.ec.regs[base]).0 != class {
+            self.jit_class_miss(at);
+            return None;
+        }
+        // Room for some calls (not an error if there is none: the calls go the slow way).
+        let sp = self.ec.sp;
+        let _ = self.reserve(sp + NATIVE_ROOM);
+        // The callee of a native call from frame `c` (a frame of at most `SMALL_FRAME`
+        // registers, as every frame between) ends below `sp + SMALL_FRAME * (c + 2 - n)`.
+        let most = (n - 1 + (self.ec.regs.len() - sp) / SMALL_FRAME).min(MAX_FRAMES - 1);
+        let outer = std::mem::replace(&mut self.ec.jit_limit, self.ec.frames_base as usize + most * size_of::<Frame>());
+        let regs = self.ec.regs[base..].as_ptr() as usize;
+        let frame = self.ec.frames[n - 1..].as_ptr() as usize;
+        let r = enter::call(self, self.jit.entries[at].body, regs, frame);
+        self.ec.jit_limit = outer;
+        Some(r)
+    }
+
+    /// `run` when machine code exists: a frame at its start (one just pushed, `ENTRY`) whose
+    /// function has a body runs in it, called from here as machine code calls a callee
+    /// (`NATIVE`: the body returns the frame's value or `EXC`, and `jit_leave` finishes a
+    /// frame that leaves its body).  No `run` loop, no `Enter` op, no `enter_jit`.
+    #[inline(never)]
+    pub(crate) fn run_jit(&mut self) -> Result {
+        let n = self.ec.frames.len();
+        let f = &mut self.ec.frames[n - 1];
+        if f.pc != 0 {
+            return self.run_interp();
+        }
+        let code = self.codes[f.func.0 as usize];
+        let at = match code.ops[0].get() {
+            Op::Enter(e) if e >= crate::code::ENTER_JIT => (e - crate::code::ENTER_JIT) as usize,
+            _ => return self.run_interp(),
+        };
+        let (base, pushed, blk) = (f.base as usize, f.flags & PUSHED != 0, f.blk);
+        f.flags |= NATIVE;
+        let outer = std::mem::replace(&mut self.ec.sp, base + code.frame as usize);
+        self.jit.ran[4] += 1;
+        let r = match self.jit.entries.get(at) {
+            Some(e) => {
+                let regs = self.ec.regs[base..].as_ptr() as usize;
+                let frame = self.ec.frames[n - 1..].as_ptr() as usize;
+                enter::call(self, e.body, regs, frame)
+            }
+            None => match self.jit_call_calls(at & !(crate::code::ENTER_CALLS as usize), n, base) {
+                Some(r) => r,
+                // The interpreter's: its `Enter` counts again (the op was replaced).
+                None => {
+                    self.ec.frames[n - 1].flags &= !NATIVE;
+                    self.ec.sp = outer;
+                    return self.run_interp();
+                }
+            },
+        };
+        self.ec.sp = outer;
+        match r {
+            EXC => Err(self.jit_err.take().expect("EXC without an exception")),
+            CONT => unreachable!("a body entered as a native callee returned CONT"),
+            x => {
+                // The body returned: the frame is there (and those above it, for all the
+                // length says).  A nested `run` finished it (`jit_leave`): it is gone.
+                if self.ec.frames.len() >= n {
+                    self.ec.frames.truncate(n - 1);
+                    if pushed {
+                        self.ec.blocks.truncate(blk as usize);
+                    }
+                }
+                Ok(Value::from_raw(x))
             }
         }
     }
@@ -174,8 +238,10 @@ impl<'p> Vm<'p> {
     pub(crate) fn jit_op(&mut self, pc: usize, func: FuncId, base: usize, frame: Option<usize>) -> u64 {
         let code = self.code(func);
         // The ops of `run`'s loop read and write registers and the heap only: `frames` and
-        // `sp` are brought up to date for the others.
-        if self.jit_step(code, base, pc) {
+        // `sp` are brought up to date for the others.  (`STEP`: the op may be one of them.)
+        let step = pc & crate::jit::STEP != 0;
+        let pc = pc & !crate::jit::STEP;
+        if step && self.jit_step(code, base, pc) {
             return 0;
         }
         let depth = match frame {
@@ -190,13 +256,21 @@ impl<'p> Vm<'p> {
             }
             None => self.ec.frames.len(),
         };
-        match self.slow_op(code, base, pc) {
+        let r = self.slow_op(code, base, pc);
+        self.jit_done(r, depth)
+    }
+
+    /// What `jit_op` returns for what the op's code returned, in the frame at `depth - 1`: a
+    /// frame the op pushed is run here first, as a call from Rust (`invoke`).
+    #[inline(always)]
+    fn jit_done(&mut self, r: Result<bool>, depth: usize) -> u64 {
+        match r {
             Ok(false) => 0,
-            // It pushed a frame: that runs here, as a call from Rust (`invoke`).
             Ok(true) if self.ec.frames.len() == depth + 1 => {
                 let f = &mut self.ec.frames[depth];
                 f.flags |= ENTRY;
                 let dst = f.dst as usize;
+                self.jit.ran[1] += 1;
                 match self.run() {
                     Ok(v) => {
                         self.ec.regs[dst] = v;
@@ -217,103 +291,275 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// `jit_op` for an op that is none of `jit_step`'s, by the function that does it (`K`:
+    /// `DIRECT_*`): what `slow_op` and `opt_op` would find out from the op again.  The frame
+    /// is told as for `jit_op_native`, whatever the body.
+    #[inline(always)]
+    fn jit_direct<const K: u8>(&mut self, pc: u64, frame: u64, regs: u64, func: u64) -> u64 {
+        use crate::jit::*;
+        let (pc, frame) = (pc as usize, frame as usize);
+        let code = self.code(FuncId(func as u32));
+        let base = (regs as usize - self.ec.regs_base as usize) / size_of::<Value>();
+        // `run`'s cases of a binary `opt_*` op first: registers only.
+        if K == DIRECT_BINARY && self.jit_step_binary(code.ops[pc - 1].get(), base) {
+            return 0;
+        }
+        let top = base + code.frame as usize;
+        self.ec.sp = top;
+        let depth = self.jit_len(frame);
+        if !enter::record_pc(frame, pc as u32) {
+            self.jit_fill(depth);
+            self.ec.frames[depth - 1].pc = pc as u32;
+        }
+        let r = match K {
+            DIRECT_SEND => self.send_op(code, base, top, pc),
+            DIRECT_LTLT => self.opt_ltlt(code, base, top, pc),
+            DIRECT_PLAIN => self.opt_plain(code, base, top, pc),
+            DIRECT_ASET => self.opt_aset(code, base, top, pc),
+            DIRECT_SIZE => self.opt_size(code, base, top, pc),
+            DIRECT_CONST => self.get_constant(code, base, top, pc),
+            DIRECT_YIELD => self.invoke_block_op(code, base, top, pc),
+            _ => self.other_op(code, base, top, pc),
+        };
+        self.jit_done(r, depth)
+    }
+
+    pub(crate) fn jit_do_send(&mut self, pc: u64, frame: u64, regs: u64, func: u64) -> u64 { self.jit_direct::<{ crate::jit::DIRECT_SEND }>(pc, frame, regs, func) }
+    pub(crate) fn jit_do_ltlt(&mut self, pc: u64, frame: u64, regs: u64, func: u64) -> u64 { self.jit_direct::<{ crate::jit::DIRECT_LTLT }>(pc, frame, regs, func) }
+    pub(crate) fn jit_do_plain(&mut self, pc: u64, frame: u64, regs: u64, func: u64) -> u64 { self.jit_direct::<{ crate::jit::DIRECT_PLAIN }>(pc, frame, regs, func) }
+    pub(crate) fn jit_do_aset(&mut self, pc: u64, frame: u64, regs: u64, func: u64) -> u64 { self.jit_direct::<{ crate::jit::DIRECT_ASET }>(pc, frame, regs, func) }
+    pub(crate) fn jit_do_size(&mut self, pc: u64, frame: u64, regs: u64, func: u64) -> u64 { self.jit_direct::<{ crate::jit::DIRECT_SIZE }>(pc, frame, regs, func) }
+    pub(crate) fn jit_do_const(&mut self, pc: u64, frame: u64, regs: u64, func: u64) -> u64 { self.jit_direct::<{ crate::jit::DIRECT_CONST }>(pc, frame, regs, func) }
+    pub(crate) fn jit_do_yield(&mut self, pc: u64, frame: u64, regs: u64, func: u64) -> u64 { self.jit_direct::<{ crate::jit::DIRECT_YIELD }>(pc, frame, regs, func) }
+    pub(crate) fn jit_do_other(&mut self, pc: u64, frame: u64, regs: u64, func: u64) -> u64 { self.jit_direct::<{ crate::jit::DIRECT_OTHER }>(pc, frame, regs, func) }
+    pub(crate) fn jit_do_binary(&mut self, pc: u64, frame: u64, regs: u64, func: u64) -> u64 { self.jit_direct::<{ crate::jit::DIRECT_BINARY }>(pc, frame, regs, func) }
+
     /// One op, if it is done by a case `run` has in its loop: true.  False: `slow_op` does it.
+    /// The cases that machine code calls by themselves (docs/jit.md 5.9) are the functions
+    /// below, so that there is one copy of each.
     #[inline(always)]
     fn jit_step(&mut self, code: &Code, base: usize, pc: usize) -> bool {
-        let op = code.ops[pc - 1].get().unfused();
+        let op = code.ops[pc - 1].get();
         macro_rules! reg {
             ($v:expr) => {
                 self.ec.regs[base + $v as usize]
             };
         }
+        // a helper's value or `MISS`
+        macro_rules! got {
+            ($d:expr, $v:expr) => {{
+                let v = $v;
+                if v == MISS {
+                    return false;
+                }
+                reg!($d) = Value::from_raw(v);
+            }};
+        }
         match op {
             Op::Lit(d, v) => reg!(d) = v,
-            Op::GetLocal(d, e, p) => {
-                let e = Self::env_in(&self.heap, reg!(e), p >> 24);
-                reg!(d) = match &self.heap.get(e).body {
-                    Body::Env { vars, .. } => vars[(p & 0xff_ffff) as usize],
-                    _ => unreachable!("not an environment"),
-                };
-            }
+            Op::GetLocal(d, e, p) => reg!(d) = Value::from_raw(self.jit_getlocal(reg!(e), p)),
             Op::SetLocal(e, p, v) => {
-                let e = Self::env_in(&self.heap, reg!(e), p >> 24);
-                let x = reg!(v);
-                match &mut self.heap.get_mut(e).body {
-                    Body::Env { vars, .. } => vars[(p & 0xff_ffff) as usize] = x,
-                    _ => unreachable!("not an environment"),
-                }
+                self.jit_setlocal(reg!(e), p, reg!(v));
             }
             Op::OuterEnv(d) => reg!(d) = reg!(code.nregs),
             Op::ArgumentMissing(d, v) => reg!(d) = Value::bool(reg!(v) == Value::UNDEF),
-            Op::OptAref(d, a, b, _) => {
-                let (x, i) = (reg!(a), reg!(b));
-                let redefined = self.redefined[BinaryOp::Aref as usize];
-                if i.is_fixnum() && x.is_object() {
-                    let o = self.heap.get(x);
-                    if redefined & ARRAY_FLAG == 0 && o.class == ClassId::ARRAY && let Body::Array(v) = &o.body {
-                        let i = i.as_fixnum();
-                        let i = if i < 0 { i.wrapping_add(v.len() as i64) } else { i };
-                        reg!(d) = v.get(i as usize).copied().unwrap_or(Value::NIL);
-                        return true;
-                    }
-                } else if x.both_fixnum(i) && redefined & INTEGER_FLAG == 0 {
-                    reg!(d) = x.fix_aref(i);
-                    return true;
-                }
-                return false;
-            }
-            Op::OptSize(d, a, _) => {
-                let x = reg!(a);
-                if x.is_object() {
-                    let o = self.heap.get(x);
-                    if (self.redefined[BOP_SIZE] | self.redefined[BOP_LENGTH]) & ARRAY_FLAG == 0 && o.class == ClassId::ARRAY && let Body::Array(v) = &o.body {
-                        reg!(d) = Value::fixnum(v.len() as i64).expect("a length");
-                        return true;
-                    }
-                }
-                return false;
-            }
-            Op::GetInstanceVariable(d, shape, index) => {
-                let s = reg!(0);
-                if s.is_object() && let o = self.heap.get(s) && o.shape == shape {
-                    reg!(d) = o.ivars.get(index as usize).copied().unwrap_or(Value::NIL);
-                    return true;
-                }
-                return false;
-            }
-            Op::SetInstanceVariable(v, shape, index) => {
-                let (s, x) = (reg!(0), reg!(v));
-                if s.is_object() && let o = self.heap.get_mut(s) && o.shape == shape {
-                    o.ivars[index as usize] = x;
-                    return true;
-                }
-                return false;
-            }
-            _ => {
-                let Some((bop, d, x, y)) = (match op {
-                    Op::OptPlus(d, a, b, _) | Op::OptMinus(d, a, b, _) | Op::OptMult(d, a, b, _) | Op::OptDiv(d, a, b, _) | Op::OptMod(d, a, b, _) => op.binary_op().map(|o| (o, d, reg!(a), reg!(b))),
-                    Op::OptLt(d, a, b, _) | Op::OptLe(d, a, b, _) | Op::OptGt(d, a, b, _) | Op::OptGe(d, a, b, _) | Op::OptEq(d, a, b, _) | Op::OptNeq(d, a, b, _) => op.binary_op().map(|o| (o, d, reg!(a), reg!(b))),
-                    Op::OptAnd(d, a, b, _) | Op::OptOr(d, a, b, _) | Op::OptGtgt(d, a, b, _) => op.binary_op().map(|o| (o, d, reg!(a), reg!(b))),
-                    Op::OptPlusImm(d, a, i, _) | Op::OptMinusImm(d, a, i, _) | Op::OptLtImm(d, a, i, _) | Op::OptLeImm(d, a, i, _) | Op::OptGtImm(d, a, i, _) | Op::OptGeImm(d, a, i, _) => op.binary_op().map(|o| (o, d, reg!(a), Value::from_i32(i))),
-                    Op::OptEqImm(d, a, i, _) | Op::OptNeqImm(d, a, i, _) | Op::OptAndImm(d, a, i, _) | Op::OptModImm(d, a, i, _) | Op::OptOrImm(d, a, i, _) => op.binary_op().map(|o| (o, d, reg!(a), Value::from_i32(i))),
-                    _ => None,
-                }) else {
-                    return false;
-                };
-                if x.both_fixnum(y) {
-                    if self.redefined[bop as usize] & INTEGER_FLAG == 0 && let Some(v) = fix_op(bop, x, y) {
-                        reg!(d) = v;
-                        return true;
-                    }
-                } else if x.both_flonum(y) && self.redefined[bop as usize] & FLOAT_FLAG == 0 && let Some(v) = flo_op(bop, x.as_flonum(), y.as_flonum()) {
-                    // No profile: an op that comes here was not typed.
-                    reg!(d) = v;
-                    return true;
-                }
-                return false;
-            }
+            Op::OptAref(d, a, b, _) => got!(d, self.jit_aref(reg!(a), reg!(b))),
+            Op::OptSize(d, a, site) => got!(d, self.jit_size(reg!(a), if site & crate::code::OPT_LENGTH != 0 { BOP_LENGTH } else { BOP_SIZE } as u32)),
+            Op::GetInstanceVariable(d, shape, index) | Op::GetInstanceVariableBranch(d, shape, index) => got!(d, self.jit_getivar(reg!(0), shape, index)),
+            Op::SetInstanceVariable(v, shape, index) => return self.jit_setivar(reg!(0), reg!(v), shape, index) == 0,
+            // (a binary `opt_*` op: `jit_step_binary`, by `jit_direct`)
+            _ => return false,
         }
         true
+    }
+
+    /// `run`'s cases of a binary `opt_*` op: two Fixnums, two flonums (`DIRECT_BINARY`).  Not
+    /// a case of `jit_step`: after its other cases this cost mandelbrot +1.3 %.
+    #[inline(always)]
+    fn jit_step_binary(&mut self, op: Op, base: usize) -> bool {
+        // (the fused forms too: the op is unfused only where it is done)
+        let (d, a, y) = match op {
+            Op::OptPlus(d, a, b, _) | Op::OptMinus(d, a, b, _) | Op::OptMult(d, a, b, _) | Op::OptDiv(d, a, b, _) | Op::OptMod(d, a, b, _) => (d, a, self.ec.regs[base + b as usize]),
+            Op::OptLt(d, a, b, _) | Op::OptLe(d, a, b, _) | Op::OptGt(d, a, b, _) | Op::OptGe(d, a, b, _) | Op::OptEq(d, a, b, _) | Op::OptNeq(d, a, b, _) => (d, a, self.ec.regs[base + b as usize]),
+            Op::OptLtBranch(d, a, b, _) | Op::OptLeBranch(d, a, b, _) | Op::OptGtBranch(d, a, b, _) | Op::OptGeBranch(d, a, b, _) | Op::OptEqBranch(d, a, b, _) | Op::OptNeqBranch(d, a, b, _) => (d, a, self.ec.regs[base + b as usize]),
+            Op::OptAnd(d, a, b, _) | Op::OptOr(d, a, b, _) | Op::OptGtgt(d, a, b, _) => (d, a, self.ec.regs[base + b as usize]),
+            Op::OptPlusImm(d, a, i, _) | Op::OptMinusImm(d, a, i, _) | Op::OptLtImm(d, a, i, _) | Op::OptLeImm(d, a, i, _) | Op::OptGtImm(d, a, i, _) | Op::OptGeImm(d, a, i, _) => (d, a, Value::from_i32(i)),
+            Op::OptLtImmBranch(d, a, i, _) | Op::OptLeImmBranch(d, a, i, _) | Op::OptGtImmBranch(d, a, i, _) | Op::OptGeImmBranch(d, a, i, _) | Op::OptEqImmBranch(d, a, i, _) | Op::OptNeqImmBranch(d, a, i, _) => (d, a, Value::from_i32(i)),
+            Op::OptEqImm(d, a, i, _) | Op::OptNeqImm(d, a, i, _) | Op::OptAndImm(d, a, i, _) | Op::OptModImm(d, a, i, _) | Op::OptOrImm(d, a, i, _) => (d, a, Value::from_i32(i)),
+            _ => return false,
+        };
+        let x = self.ec.regs[base + a as usize];
+        if x.both_fixnum(y) {
+            let Some(bop) = op.unfused().binary_op() else { return false };
+            if self.redefined[bop as usize] & INTEGER_FLAG == 0 && let Some(v) = fix_op(bop, x, y) {
+                self.ec.regs[base + d as usize] = v;
+                return true;
+            }
+        } else if x.both_flonum(y) {
+            let Some(bop) = op.unfused().binary_op() else { return false };
+            // No profile: an op that comes here was not typed.
+            if self.redefined[bop as usize] & FLOAT_FLAG == 0 && let Some(v) = flo_op(bop, x.as_flonum(), y.as_flonum()) {
+                self.ec.regs[base + d as usize] = v;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `get_local`: the variable `p` (hops << 24 | index) from the environment `e`.
+    #[inline(always)]
+    pub(crate) fn jit_getlocal(&self, e: Value, p: u32) -> u64 {
+        let e = Self::env_in(&self.heap, e, p >> 24);
+        match &self.heap.get(e).body {
+            Body::Env { vars, .. } => vars[(p & 0xff_ffff) as usize].raw(),
+            _ => unreachable!("not an environment"),
+        }
+    }
+
+    /// `set_local`.
+    #[inline(always)]
+    pub(crate) fn jit_setlocal(&mut self, e: Value, p: u32, x: Value) -> u64 {
+        let e = Self::env_in(&self.heap, e, p >> 24);
+        match &mut self.heap.get_mut(e).body {
+            Body::Env { vars, .. } => vars[(p & 0xff_ffff) as usize] = x,
+            _ => unreachable!("not an environment"),
+        }
+        0
+    }
+
+    /// `run`'s case of `opt_aref`: an Array (not redefined) and a Fixnum, or two Fixnums.
+    /// Else `MISS`.
+    #[inline(always)]
+    pub(crate) fn jit_aref(&self, x: Value, i: Value) -> u64 {
+        let redefined = self.redefined[BinaryOp::Aref as usize];
+        if i.is_fixnum() && x.is_object() {
+            let o = self.heap.get(x);
+            if redefined & ARRAY_FLAG == 0 && o.class == ClassId::ARRAY && let Body::Array(v) = &o.body {
+                let i = i.as_fixnum();
+                let i = if i < 0 { i.wrapping_add(v.len() as i64) } else { i };
+                return v.get(i as usize).copied().unwrap_or(Value::NIL).raw();
+            }
+        } else if x.both_fixnum(i) && redefined & INTEGER_FLAG == 0 {
+            return x.fix_aref(i).raw();
+        }
+        MISS
+    }
+
+    /// `opt_size`'s cases (`bop`: `BOP_SIZE` or `BOP_LENGTH`): an Array, a String, a Hash whose
+    /// method is not redefined.  Else `MISS`.  A copy of them: `opt_size` calling this cost
+    /// the interpreter 2 to 3 instructions an op (alloc_small +0.13 % with `jit_ltlt`).
+    #[inline(always)]
+    pub(crate) fn jit_size(&self, x: Value, bop: u32) -> u64 {
+        if x.is_object() {
+            let o = self.heap.get(x);
+            let redefined = self.redefined[bop as usize];
+            let n = match &o.body {
+                Body::Array(v) if o.class == ClassId::ARRAY && redefined & ARRAY_FLAG == 0 => v.len(),
+                Body::String(b) if o.class == ClassId::STRING && redefined & STRING_FLAG == 0 => crate::builtins::char_len(b),
+                Body::Hash(h) if o.class == ClassId::HASH && redefined & HASH_FLAG == 0 => h.len(),
+                _ => return MISS,
+            };
+            return Value::fixnum(n as i64).expect("a length").raw();
+        }
+        MISS
+    }
+
+    /// `opt_ltlt`'s cases: an Array that is not frozen gets `x` (no collection: the growth
+    /// is charged, and the next allocation sees it), or two Fixnums.  Else `MISS`.  A copy,
+    /// as `jit_size`.
+    #[inline(always)]
+    pub(crate) fn jit_ltlt(&mut self, r: Value, x: Value) -> u64 {
+        if r.is_object() && self.redefined[BinaryOp::Ltlt as usize] & ARRAY_FLAG == 0 {
+            let o = self.heap.get_mut(r);
+            if o.class == ClassId::ARRAY && !crate::shape::is_frozen(o.shape) && let Body::Array(v) = &mut o.body {
+                let before = v.capacity();
+                v.push(x);
+                let grown = v.capacity() - before;
+                self.heap.charge(grown * size_of::<Value>());
+                return r.raw();
+            }
+        } else if r.both_fixnum(x) && self.redefined[BinaryOp::Ltlt as usize] & INTEGER_FLAG == 0 && let Some(v) = r.fix_shl(x) {
+            return v.raw();
+        }
+        MISS
+    }
+
+    /// `run`'s case of `get_instance_variable`: `self` has the shape.  Else `MISS`.
+    #[inline(always)]
+    pub(crate) fn jit_getivar(&self, s: Value, shape: u32, index: u32) -> u64 {
+        if s.is_object() && let o = self.heap.get(s) && o.shape == shape {
+            return o.ivars.get(index as usize).copied().unwrap_or(Value::NIL).raw();
+        }
+        MISS
+    }
+
+    /// `run`'s case of `set_instance_variable`: 0, or `MISS`.
+    #[inline(always)]
+    pub(crate) fn jit_setivar(&mut self, s: Value, x: Value, shape: u32, index: u32) -> u64 {
+        if s.is_object() && let o = self.heap.get_mut(s) && o.shape == shape {
+            o.ivars[index as usize] = x;
+            return 0;
+        }
+        MISS
+    }
+
+    /// `jit_getivar` for the op `at` (function << 32 | pc), by the shape and the slot the op
+    /// had when the body was made (immediates of the call); then by those it has now: the
+    /// interpreter's code rewrites them when it meets another shape.
+    #[inline(always)]
+    pub(crate) fn jit_getivar_at(&self, s: Value, shape: u32, index: u32, at: u64) -> u64 {
+        if s.is_object() {
+            let o = self.heap.get(s);
+            if o.shape == shape {
+                return o.ivars.get(index as usize).copied().unwrap_or(Value::NIL).raw();
+            }
+            if let Op::GetInstanceVariable(_, shape, index) | Op::GetInstanceVariableBranch(_, shape, index) = self.codes[(at >> 32) as usize].ops[at as u32 as usize].get() && o.shape == shape {
+                return o.ivars.get(index as usize).copied().unwrap_or(Value::NIL).raw();
+            }
+        }
+        MISS
+    }
+
+    /// `jit_setivar` for the op `at`, as `jit_getivar_at`.
+    #[inline(always)]
+    pub(crate) fn jit_setivar_at(&mut self, s: Value, x: Value, shape: u32, index: u32, at: u64) -> u64 {
+        if self.jit_setivar(s, x, shape, index) == 0 {
+            return 0;
+        }
+        match self.codes[(at >> 32) as usize].ops[at as u32 as usize].get() {
+            Op::SetInstanceVariable(_, shape, index) => self.jit_setivar(s, x, shape, index),
+            _ => MISS,
+        }
+    }
+
+    /// `send_op_other`'s case of an `attr_reader` whose cache holds the receiver's class and
+    /// shape: the instance variable.  Else `MISS`.
+    #[inline(always)]
+    pub(crate) fn jit_attr_get(&self, r: Value, site: u32) -> u64 {
+        if r.is_object() {
+            let o = self.heap.get(r);
+            let c = &self.caches[site as usize];
+            if c.serial == self.serial && c.class == o.class && matches!(c.method, Method::AttrReader(_)) && o.shape == c.args {
+                return o.ivars.get(c.nargs as usize).copied().unwrap_or(Value::NIL).raw();
+            }
+        }
+        MISS
+    }
+
+    /// `send_op_other`'s case of an `attr_writer` (the cache holds the class and the shape
+    /// with the slot): 0, or `MISS`.
+    #[inline(always)]
+    pub(crate) fn jit_attr_set(&mut self, r: Value, x: Value, site: u32) -> u64 {
+        if r.is_object() {
+            let c = &self.caches[site as usize];
+            let (serial, class, shape, slot, writer) = (c.serial, c.class, c.args, c.nargs as usize, matches!(c.method, Method::AttrWriter(_)));
+            let o = self.heap.get_mut(r);
+            if writer && serial == self.serial && class == o.class && o.shape == shape {
+                o.ivars[slot] = x;
+                return 0;
+            }
+        }
+        MISS
     }
 
     /// A side exit of the frame whose record is at `frame`: it goes on in the interpreter at
@@ -380,6 +626,7 @@ impl<'p> Vm<'p> {
         }
         // `run` under this may enter machine code for the frame again: then it is there to go on.
         self.ec.frames[at].flags &= !NATIVE;
+        self.jit.ran[2] += 1;
         self.jit_finish()
     }
 
@@ -400,6 +647,7 @@ impl<'p> Vm<'p> {
     pub(crate) fn jit_run(&mut self, frame: usize) -> u64 {
         self.jit_sync(frame);
         self.ec.frames.last_mut().expect("no frame").flags &= !NATIVE;
+        self.jit.ran[3] += 1;
         self.jit_finish()
     }
 
@@ -526,9 +774,34 @@ impl<'p> Vm<'p> {
         self.jit_retire(entry, Retired::World);
     }
 
+    /// The profile of a send site's receivers (docs/jit-survey.md 1.9): the site's cache
+    /// missed for a receiver of `class`.  JIT mode only.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn jit_saw_class(&mut self, site: u32, class: ClassId) {
+        let p = &mut self.jit.recv;
+        if p.len() <= site as usize {
+            p.resize(site as usize + 1, Default::default());
+        }
+        let r = &mut p[site as usize];
+        r.misses = r.misses.saturating_add(1);
+        if !r.classes[..r.n as usize].contains(&class.0) {
+            match r.classes.get_mut(r.n as usize) {
+                Some(c) => {
+                    *c = class.0;
+                    r.n += 1;
+                }
+                None => r.more = true,
+            }
+        }
+    }
+
+    /// The name of the method the send site calls (`jit_stats`).
+    pub(crate) fn jit_site_name(&self, site: usize) -> String { self.sites[site].mid.name() }
+
     /// `jit_op` in the frame on top.
     pub(crate) fn jit_op_top(&mut self, pc: usize) -> u64 {
-        let (func, base) = self.ec.frames.last_mut().expect("no frame").jit_at(pc as u32);
+        let (func, base) = self.ec.frames.last_mut().expect("no frame").jit_at((pc & !crate::jit::STEP) as u32);
         self.jit_op(pc, func, base, None)
     }
 
@@ -542,6 +815,7 @@ impl<'p> Vm<'p> {
             return None;
         }
         let (mut callees, mut twice) = (std::collections::HashMap::new(), Vec::new());
+        let mut attrs = std::collections::HashMap::new();
         let base = self.cur().base as usize;
         let class = self.class_of(self.ec.regs[base]);
         for (pc, op) in code.ops.iter().enumerate() {
@@ -571,11 +845,21 @@ impl<'p> Vm<'p> {
                 if callees.insert(site, Callee { func: id.0, owner: owner.0, mid: mid.0, cref, frame: c.fast as u32, class: c.class.0, cell, desc, full: self.jit.full.get(id.0 as usize).is_some_and(|f| *f), guard }).is_some() {
                     twice.push(site);
                 }
+            } else if c.serial == self.serial && matches!(c.method, Method::AttrReader(_) | Method::AttrWriter(_)) {
+                // `send_slow`'s plain call of an `attr_*` method.
+                let st = self.sites[site as usize];
+                if matches!(st.block, SiteBlock::None) && !st.splat && !st.kw {
+                    match (c.method, st.args.get(&code.pool)) {
+                        (Method::AttrReader(_), []) => drop(attrs.insert(site, (false, 0))),
+                        (Method::AttrWriter(_), [a]) => drop(attrs.insert(site, (true, a.index() as u32))),
+                        _ => {}
+                    }
+                }
             }
         }
         callees.retain(|s, _| !twice.contains(s));
         let self_class = (!self.jit.poly[fi]).then_some(class.0);
-        Some(crate::jit::build::Sites { callees, self_class })
+        Some(crate::jit::build::Sites { callees, self_class, attrs })
     }
 
     /// Where machine code finds what a native call reads and writes.
@@ -719,6 +1003,9 @@ impl<'p> Vm<'p> {
         self.jit.guards += 1;
         self.jit.guards.is_multiple_of(self.jit.opts.exit_stress.max(1) as u64) as u64
     }
+
+    /// `jit_size`'s operand for `opt_size` and for `opt_length`.
+    pub(crate) fn jit_size_bops() -> (u32, u32) { (BOP_SIZE as u32, BOP_LENGTH as u32) }
 
     /// Where machine code finds `redefined[0]` in the VM, and the bits of Integer and Float.
     pub(crate) fn jit_redefined() -> (usize, i64, i64) { (std::mem::offset_of!(Vm, redefined), INTEGER_FLAG as i64, FLOAT_FLAG as i64) }

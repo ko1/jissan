@@ -80,6 +80,48 @@ fn ruby_programs_with_jit_without_opt() { run_programs(&[JIT[0], JIT[1], ("GARUB
 
 const JIT: &[(&str, &str)] = &[("GARUBY_JIT", "1"), ("GARUBY_JIT_THRESHOLD", "1")];
 
+/// The JIT's own programs (tests/rb/jit_*.rb) with thresholds above 1: a body is then made
+/// when the inline caches and the instance variable ops of its function are filled, which is
+/// what the helpers for `attr_*` sends and instance variables read (docs/jit.md 5.9).  Also
+/// under GC stress and exit stress.
+#[test]
+fn jit_programs_with_filled_caches() {
+    for threshold in ["3", "30"] {
+        let jit = [("GARUBY_JIT", "1"), ("GARUBY_JIT_THRESHOLD", threshold)];
+        run_programs_named(&jit, "jit_");
+        run_programs_named(&[jit[0], jit[1], ("GARUBY_GC_STRESS", "1")], "jit_");
+        run_programs_named(&[jit[0], jit[1], ("GARUBY_JIT_EXIT_STRESS", "3")], "jit_");
+        run_programs_named(&[jit[0], jit[1], ("GARUBY_NO_OPT", "1")], "jit_");
+    }
+}
+
+/// Machine code does the ops of `run`'s loop and `attr_*` sends by helpers of their own, and
+/// a block that a builtin calls runs in its body without a `run` (docs/jit.md 5.9):
+/// `GARUBY_JIT_STATS` counts what is left to the interpreter's code.
+#[test]
+fn jit_op_helpers() {
+    let src = "class C; attr_accessor :v; def initialize; @a = 1; @v = 2; end; def a = @a; def set(x) = (@a = x); end\n\
+               def f(o, ary) = o.a + o.v + ary[0] + ary.size + (o.v = 3) + (ary << 1).size + \"ab\".length\n\
+               def g(n) = (s = 0; n.times { |i| s += i }; s)\n\
+               o = C.new; r = 0; 1000.times { r += f(o, [1]); o.set(1); r += g(3) }; p r";
+    let (expected, _, ok) = garuby(&["-e", src]);
+    assert!(ok && expected == "15999\n", "{expected}");
+    let (out, err, ok) = garuby_env(&["--jit", "-e", src], &[("GARUBY_JIT_STATS", "1")]);
+    assert!(ok && out == expected, "{out}{err}");
+    let ops = err.lines().find(|l| l.starts_with("jit: ops done by the interpreter's code:")).unwrap_or_else(|| panic!("{err}"));
+    for op in ["GetInstanceVariable", "SetInstanceVariable", "OptAref", "OptSize", "OptLtlt", "GetLocal", "SetLocal", "OuterEnv"] {
+        assert!(!ops.contains(op), "{op} is left to the interpreter's code: {ops}");
+    }
+    // The sends left are `times` with its block (g, about 970 times): not the 2 `attr_*` sends of f.
+    let sends: u32 = ops.split("Send ").nth(1).and_then(|s| s.split(',').next()).and_then(|n| n.trim().parse().ok()).unwrap_or_else(|| panic!("{ops}"));
+    assert!((900..1500).contains(&sends), "{ops}");
+    // The block of `times` is called without the interpreter's loop: about 3 times 970.
+    let ran = err.lines().find(|l| l.starts_with("jit: bodies entered")).unwrap_or_else(|| panic!("{err}"));
+    let called: u32 = ran.split("frame Rust code pushed ").nth(1).and_then(|s| s.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{ran}"));
+    assert!(called >= 2700, "{ran}");
+    assert!(ran.contains("bodies entered by the interpreter's loop") && err.contains("jit: send sites by the classes of their receivers:"), "{err}");
+}
+
 /// `GARUBY_JIT_STATS` shows that a run counted: each call of a function and each turn of a loop
 /// (the header is passed once more, when the condition fails) up to the threshold, and what
 /// reached it and was compiled.  Without `--jit` nothing counts, and the code has no counting op.
@@ -219,12 +261,15 @@ fn dead_singleton_classes_are_released() {
     }
 }
 
-fn run_programs(env: &[(&str, &str)]) {
+fn run_programs(env: &[(&str, &str)]) { assert!(run_programs_named(env, "") >= 14, "too few programs found") }
+
+/// The programs of tests/rb whose name starts with `prefix`; how many.
+fn run_programs_named(env: &[(&str, &str)], prefix: &str) -> usize {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rb");
     let mut n = 0;
     for e in std::fs::read_dir(dir).unwrap() {
         let path = e.unwrap().path();
-        if path.extension().is_some_and(|x| x == "rb") {
+        if path.extension().is_some_and(|x| x == "rb") && path.file_name().is_some_and(|f| f.to_str().is_some_and(|f| f.starts_with(prefix))) {
             let expected = std::fs::read_to_string(path.with_extension("expected")).unwrap();
             let (out, err, ok) = garuby_env(&[path.to_str().unwrap()], env);
             assert!(ok, "{}: {err}", path.display());
@@ -232,7 +277,8 @@ fn run_programs(env: &[(&str, &str)]) {
             n += 1;
         }
     }
-    assert!(n >= 14, "only {n} programs found");
+    assert!(n >= 4, "only {n} programs found");
+    n
 }
 
 /// tests/error/*.rb end with an exception nothing rescues: stderr must be CRuby's

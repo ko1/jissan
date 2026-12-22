@@ -512,6 +512,9 @@ const FIBER_REG_LIMIT: usize = REG_LIMIT / 8;
 /// `MAX_FRAMES` of them above the last frame that was checked.
 const REG_MARGIN: usize = MAX_FRAMES * SMALL_FRAME;
 
+/// `Ctx::native_limit`: the native stack is not checked.
+const NO_NATIVE_LIMIT: usize = usize::MAX;
+
 /// Where the CPU's stack is now (the address of a local).
 #[inline(always)]
 pub(crate) fn native_sp() -> usize {
@@ -595,7 +598,7 @@ impl Ctx {
     /// records of capacity (nothing is written: the pages are not resident until used).
     fn with_stacks(reg_limit: usize) -> Self {
         let (regs, frames) = (Vec::with_capacity(reg_limit + REG_MARGIN), Vec::with_capacity(MAX_FRAMES + 1));
-        Ctx { regs_base: regs.as_ptr(), frames_base: frames.as_ptr(), reg_limit, regs, frames, ..Ctx::default() }
+        Ctx { regs_base: regs.as_ptr(), frames_base: frames.as_ptr(), reg_limit, regs, frames, native_limit: NO_NATIVE_LIMIT, ..Ctx::default() }
     }
 
     /// Forwards the roots of a context that does not run (not its native stack: docs/gc.md).
@@ -2228,6 +2231,9 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn send_miss(&mut self, class: ClassId, site: u32, base: usize) -> Method {
         let s = self.sites[site as usize];
+        if self.jit.opts.on {
+            self.jit_saw_class(site, class);
+        }
         let Some((m, vis, owner)) = self.lookup_entry(class, s.mid) else { return Method::Missing(s.mid, if s.vcall { Missing::Vcall } else { Missing::NoEntry }) };
         match vis {
             Visibility::Private if !s.fcall => return Method::Missing(s.mid, Missing::Private),
@@ -2357,7 +2363,7 @@ impl<'p> Vm<'p> {
     }
 
     pub(crate) fn native_floor(&self) -> usize {
-        if self.ec.native_limit == 0 { 0 } else { self.ec.native_base.saturating_sub(self.ec.native_limit) }
+        if self.ec.native_limit == NO_NATIVE_LIMIT { 0 } else { self.ec.native_base.saturating_sub(self.ec.native_limit) }
     }
 
     /// `alias new old` in `c`: the method `old` as it is now (a module also finds Object's).
@@ -3875,10 +3881,21 @@ impl<'p> Vm<'p> {
     /// Runs the frame on top of `frames` (pushed with `ENTRY`) until it returns, and pops it.
     /// The registers of the frames are roots meanwhile.
     fn run(&mut self) -> Result {
-        if self.ec.native_limit != 0 && self.ec.native_base.saturating_sub(native_sp()) > self.ec.native_limit {
+        // (`NO_NATIVE_LIMIT`: never)
+        if self.ec.native_base.saturating_sub(native_sp()) > self.ec.native_limit {
             self.ec.frames.pop();
             return Self::stack_too_deep();
         }
+        // A frame whose function has machine code runs there (docs/jit.md 5.9).
+        if self.jit.has_bodies() {
+            return self.run_jit();
+        }
+        self.run_interp()
+    }
+
+    /// `run` in the interpreter.
+    #[inline]
+    fn run_interp(&mut self) -> Result {
         let outer = self.ec.sp;
         let r = self.run_body();
         self.ec.sp = outer;
