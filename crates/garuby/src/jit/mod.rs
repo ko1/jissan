@@ -460,7 +460,8 @@ pub struct Jit {
     /// By function: a body was entered with `self` of another class than it assumed (the next
     /// assumes none).
     pub(crate) poly: Vec<bool>,
-    /// The native calls of the bodies not patched: (body, the receiver's class, the method's name).
+    /// The native calls of the bodies not patched: (body, the receiver's class, the name sent:
+    /// `Callee::name`, which is not the method's own for an alias).
     pub(crate) deps: Vec<(u32, u32, u32)>,
     /// (body, operator, the class's bit in `Vm::redefined`): a body whose typed ops are behind
     /// patch points.
@@ -889,7 +890,7 @@ impl<'p> Vm<'p> {
         // What it assumes: its native calls (told of by `jit_methods_changed`), and the patch
         // points that end them.
         let entry = self.jit.entries.len() as u32;
-        self.jit.deps.extend(k.calls.iter().map(|c| (entry, c.class, c.mid)));
+        self.jit.deps.extend(k.calls.iter().map(|c| (entry, c.class, c.name)));
         if patch_redef {
             self.jit.redef_deps.extend(redef.iter().map(|&(op, bit)| (entry, op, bit)));
         }

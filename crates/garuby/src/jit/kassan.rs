@@ -144,6 +144,9 @@ pub struct Callee {
     pub func: u32,
     pub owner: u32,
     pub mid: u32,
+    /// The name the site sends: not `mid` for an alias, and the one whose redefinition
+    /// makes the call invalid (`Jit::deps`).
+    pub name: u32,
     pub cref: u32,
     pub frame: u32,
     pub class: u32,
