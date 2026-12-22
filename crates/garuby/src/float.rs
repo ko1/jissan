@@ -3,7 +3,7 @@
 //! clock that `Process.clock_gettime` reads.
 
 use crate::builtins::{inspect, operand_name};
-use crate::heap::{Body, Object};
+use crate::heap::Body;
 use crate::insn::intern;
 use crate::value::{ClassId, Value};
 use crate::vm::{Args, Builtin, Result, Vm, err};
@@ -24,7 +24,7 @@ impl Vm<'_> {
     pub(crate) fn new_float(&mut self, d: f64) -> Value {
         match Value::flonum(d) {
             Some(v) => v,
-            None => self.alloc(Object::new_frozen(ClassId::FLOAT, Body::Float(d))),
+            None => self.new_float_object(d),
         }
     }
 
@@ -546,7 +546,7 @@ pub fn define(vm: &mut Vm) {
         let base = vm.ec.roots.len();
         match vm.array(x) {
             Some(elems) => {
-                let elems = elems.clone();
+                let elems = elems.to_vec();
                 for e in elems {
                     vm.push_root(e);
                 }

@@ -1,7 +1,9 @@
 # garuby: the heap and the object layout for the JIT (design)
 
 Status (2026-12-22, heap-0): **design and measurements only; no code in `crates/` changed.**
-Since then: H1a (section 6.1) is built as `crates/garuby/src/heap2/`, not wired in.
+Since then: H1a (section 6.1) is built as `crates/garuby/src/heap2/`, not wired in; H0a
+(section 6.2) put the accessor API on today's heap and moved vm.rs's helpers to it (the
+builtin files are H0b).
 docs/jit.md 4.1 kept `Value` = handle and `Vec<Object>` until stage 4 was measured, mainly to
 keep heap.rs safe Rust.  Asked whether to keep it or to redesign first (docs/jit.md 8,
 question 4), the user answered "性能を最優先で", and of `unsafe`: "最小限でいきましょう。ただ、
@@ -579,6 +581,109 @@ Not done in H1a: Miri (not installed here), a fault in a fiber's guard page with
 installed, time, the side table for instance variables of non-plain objects (4.1; `Vm`'s),
 `ArrayBuf` / `StrBuf` (H0 / H2; the heap has `array_push`, `array_extend`, `array_truncate`,
 `array_pop`, `array_reserve`, `array_dup` and the String ones).
+
+### 6.2 H0a as built (heap2-api, 2026-12-22)
+
+The API of H0 on today's heap (`Vec<Object>`), and vm.rs's helpers on it.  The builtin files
+still read `Body` (H0b, the table below); `run_body`, the call path and `slow_op` are H1b's.
+
+**Readers and writers** (`impl Heap`, heap.rs "The accessors"; names as `heap2/object.rs`).
+A result that borrows borrows the heap, so none outlives an allocation (`&mut Vm`).  `v` must
+be an object unless the result is an `Option` (then an immediate is `None`).
+
+| what | accessors |
+|---|---|
+| header | `class(v)`, `set_class(v, c)`, `shape(v)` (with the `FROZEN` bit), `set_shape(v, s)`, `identity(v) -> u64`, `kind(v) -> heap::Kind`, `is_a(v, kind) -> bool` (false for an immediate) |
+| slots (instance variables) | `slots(v) -> &[Value]`, `slots_mut(v)`, `push_slot(v, x)` (charges the growth), `remove_slot(v, i)`, `copy_slots(from, to)` (`dup`: the shape without `FROZEN`, and the slots).  By name: `Shapes::get(&heap, v, name)`, `set(&mut heap, v, name, x)`, `remove(..)`, or `Vm::get_ivar` / `set_ivar_unchecked` / `remove_ivar` |
+| Array | `array(v) -> Option<&[Value]>`, `array_mut(v) -> Option<&mut [Value]>` (the length stays), `with_array(v, \|a: &mut ArrayBuf\| ..)` (charges the growth) |
+| String | `string(v) -> Option<&[u8]>` (= `Vm::string_bytes`), `string_mut(v)`, `with_string(v, \|b: &mut StrBuf\| ..)` |
+| environment | `env_parent(e)`, `set_env_parent(e, p)`, `env_vars(e) -> &[Value]`, `env_vars_mut(e)` |
+| in-line kinds | `float(v) -> Option<f64>`, `range(v) -> Option<(Value, Value, bool)>`, `fiber(v) -> Option<u32>`, `proc(v) -> Option<&ProcData>`, `proc_mut(v)`, `method(v) -> Option<&MethodData>`, `binding(v) -> Option<&BindingData>`, `binding_mut(v)` |
+| Rust payloads | `external::<T>(v) -> Option<&T>`, `external_mut::<T>(v)`; `T: heap::External` is `RHash`, `BigInt`, `RegexpData`, `MatchDataData`, `ExceptionData` |
+
+**`ArrayBuf` / `StrBuf`** are `heap::Buf<Value>` / `Buf<u8>`: a private `Vec` today (`Body::Array(ArrayBuf)`,
+`Body::String(StrBuf)`; no `unsafe`), `Deref` / `DerefMut` to a slice, and `capacity`,
+`reserve`, `push`, `pop`, `insert`, `remove`, `truncate`, `clear`, `retain`, `split_off`,
+`drain`, `splice`, `dedup_by`, `extend`, `extend_from_slice`, `resize`, and for the whole
+contents `set(vec)` (was `*a = vec`) and `take() -> Vec` (was `std::mem::take(a)`).  There is
+no way to get the `Vec` itself.
+
+**Constructors** (`impl Vm`, vm.rs "The typed constructors").  Each is an allocation: it may
+collect, and the values handed to it are roots of that collection (as `Vm::alloc(Object)` did
+with the pending object).  `new_object(class)`, `new_string(bytes)`, `new_string_of(class,
+bytes)`, `new_array(elems)`, `new_array_of(class, elems)`, `new_float_object(d)` (`new_float`
+chooses flonum or this), `new_range(class, b, e, excl)` (frozen), `new_env(parent, n)`,
+`new_proc(data)` (class Proc; `heap.set_class` after it for a subclass), `new_method(class,
+data)`, `new_binding(class, data)`, `new_fiber(class, i)`, `new_external(class, payload)` (a
+Bignum is frozen from the start: `External::FROZEN`), `new_exception(class, data, ivars)` (the
+instance variables are set before the allocation, so their values are roots; an object made
+first and given heap values afterwards would need them rooted across the allocation).  The
+objects themselves are made in heap.rs (`Object::plain` ... `Object::fiber`,
+`External::object`), so vm.rs's constructors name no `Body`.
+
+**What H0b replaces** in the builtin files (lines that name the variant or the field, after H0a, `grep -c`; those of `dup_with` and `alloc_body` are counted in their kind's row too):
+
+| pattern | where (lines) | becomes |
+|---|---|---|
+| `Some(Body::Range(b, e, x)) = vm.heap_body(v)` and `matches!(vm.heap_body(v), Some(Body::Range(..)))` | array.rs 9, builtins.rs 7, hash.rs 4, random.rs 1 | `vm.heap.range(v)` (the tuple is by value: no `*b`, no `&Body::`), `vm.heap.is_a(v, Kind::Range)` |
+| `Some(Body::Regexp(r)) = vm.heap_body(v)`, `Body::MatchData`, `Body::Hash`, `Body::Bignum` | regexp_stub.rs 10, hash.rs 4, builtins.rs 3, array.rs 1, bignum.rs 1 | `vm.heap.external::<RegexpData>(v)` (and `MatchDataData`, `RHash`, `BigInt`), `external_mut`, `is_a`.  `Vm::hash` / `hash_mut` / `bignum` stay as the named readers, written with these |
+| `Body::Exception(d)` of `vm.heap.get(v).body` / `get_mut` | builtins.rs 12 | `vm.heap.external::<ExceptionData>(v)` / `external_mut`; the test is `is_a(v, Kind::Exception)` |
+| `Body::Method(d)`, `Body::Proc(_)`, `Body::Binding(d)`, `Body::Fiber(i)`, `Body::Float(d)` | method.rs 5, binding.rs 4, builtins.rs 3, proc.rs 1, fiber.rs 1, float.rs 1 | `vm.heap.method(v)`, `proc(v)` / `proc_mut(v)` (`Vm::proc_data` copies), `binding(v)` / `binding_mut(v)`, `fiber(v)`, `float(v)` |
+| `Body::Env { vars, .. }` / `{ parent, .. }` | binding.rs 2 | `vm.heap.env_vars_mut(e)[i] = v`, `vm.heap.env_parent(e)` |
+| `Body::String(bytes) => bytes[i] = b` | builtins.rs 1 (3042) | `vm.heap.string_mut(v)` |
+| `Body::Array(v)` then `push` | builtins.rs 1 (3796) | `vm.with_array` |
+| `vm.heap.get(v).id` | builtins.rs 3, binding.rs 1, hash.rs 2, proc.rs 2 | `vm.heap.identity(v)` |
+| `vm.heap.get(v).class`, `get_mut(v).class = c` | builtins.rs 3, hash.rs 1 | `vm.heap.class(v)`, `set_class(v, c)` |
+| `vm.array_mut(a)[0] = s` / `.push(s)` (`Vm::array_mut` gives the `ArrayBuf` without the charge; it goes with H0b) | method.rs 2, binding.rs 1 / builtins.rs 4 | `vm.heap.array_mut(a).unwrap()[0] = s` / `vm.with_array(a, \|a\| a.push(s))` |
+| `dup_with` (builtins.rs 482–495): a `Body` copied by `match`, then `copy.shape` / `copy.ivars` | builtins.rs | `match vm.heap.kind(r)`, the typed constructor of the kind from what the reader gives (`string(r).to_vec()`, `range(r)`, `*proc(r)`, `*binding(r)`, the `ExceptionData` rebuilt), then `vm.heap.copy_slots(vm.recv(&a), copy)` (the receiver read again after the allocation) |
+| `subclass_dup` (builtins.rs 3973–3981) | builtins.rs | `class(copy)`, `set_class(copy, class)`, `copy_slots(r, copy)` |
+| `alloc_body(vm, c) -> Option<Body>` and its three `vm.alloc(Object::new(c, body))` (`Class#new`, `allocate`, the exception at 3851) | builtins.rs | it returns `Option<heap::Kind>`; one function makes the empty object of a kind: `new_object(c)`, `new_string_of(c, Vec::new())`, `new_array_of(c, Vec::new())`, `new_external(c, RHash::default())`, `new_exception(c, data, &[])` |
+| `Object::new` in shape.rs's test | shape.rs 1 | `Object::plain` |
+
+After that `Vm::heap_body`, `Vm::array_mut`, `Heap::array_buf` go, and what is left of
+`Body` / `heap.get` outside heap.rs is H1b's: vm.rs's `call_site` (3 lines), `run_body` (9),
+`send_op*` (4), `slow_op` (9: `NewEnv`, the Proc of a block, `SplatArray`'s Range, `NewRange`,
+the cached ivar transition, `opt_ltlt`) and `opt_aset` (2), with `Vm::alloc(Object)` /
+`collect(pending: &mut Object)` and the collector's callers (`Collector::copied() ->
+&[Object]` in sclass_gc.rs, which reads an object through `Object::class()` and
+`Object::class_refs()`, and fiber.rs's trace).  `.ivars` outside heap.rs is then only a
+class's own (`Class::ivars`).
+
+Decided in H0a, and what H1b has to know:
+
+* `identity` takes `&self` (today's id is assigned at allocation).  `heap2`'s takes `&mut
+  self` (assigned at the first call); its callers `Vm::identity_hash(&self)` (hash.rs) and
+  `oid(vm: &Vm)` (builtins.rs) are `&self`: H1b assigns through a `Cell` or changes them.
+* `slots` works for every kind today (every `Object` has `ivars`); `heap2`'s is for plain
+  objects, the rest go to the side table of 4.1, which should sit behind the same accessors.
+* `push_slot` / `remove_slot` are not in `heap2` (it has `grow_slots` and nil-filled slots):
+  with it they are `grow_slots` + a store at the shape's count, and a move of the tail.
+* `Shapes::set` returns the object's number of slots when it added one (0 otherwise), and
+  `Vm::set_ivar_unchecked` records it in `Class::slots_hint` through `Vm::note_slots(class,
+  slots)`: the place `Heap::take_slot_hints` will report to.  Only this uncached path records
+  (the cached transition in `slow_op` is not touched), and nothing reads the hint yet.
+* A shape id is below `shape::SHAPE_EXT` (bit 30; shape.rs's assert).
+* `Vm::array(v)` is `Option<&[Value]>`.  The eight `.clone()` / `.cloned()` of its result in
+  the interpreter (`enter_block`, `enter_values_block`, `yield_splat`, `slow_op`'s
+  `SplatArray` and `ConcatArray`, `splat_to_a`, `to_ary`-like helpers) became `.to_vec()`:
+  the only edits inside what H0 leaves alone.
+* The simple constructor calls of the builtin files (32 `vm.alloc(Object::new(c,
+  Body::K(..)))`) were rewritten in H0a by a script, so that the new constructors are used
+  (no dead code); `binding.rs`'s `new_binding` reads its data before the allocation instead of
+  changing the body of a plain object after it.
+
+Instruction counts (`instructions:u`, min of 3, this machine; base 8f2e6bb):
+
+| bench | before | H0a | |
+|---|---:|---:|---:|
+| `p 1` | 17,593,767 | 17,592,465 | -1302 |
+| fib | 10,095,714,281 | 10,095,715,191 | +0.000 % |
+| tak | 33,153,835,964 | 33,153,839,676 | +0.000 % |
+| loop | 5,717,765,426 | 5,717,766,271 | +0.000 % |
+| gcd | 7,041,557,799 | 7,041,558,084 | +0.000 % |
+| binary_trees | 14,908,664,790 | 14,908,660,764 | -0.000 % |
+| alloc_small | 27,598,995,845 | 27,606,941,581 | +0.029 % |
+| optcarrot | 47,819,197,062 | 47,845,524,437 | +0.055 % |
 
 With two agents at a time: the off-core slot does stage 1, then H0 and H1a; the core slot
 does stage 0, 2, 3, then H1b, H2, then stage 4.  If stage 0 ends before stage 1, H0a fits in

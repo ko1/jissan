@@ -41,21 +41,21 @@ pub fn define(vm: &mut Vm) {
         vm.recv_mut(&a)?;
         let s = vm.recv(&a);
         let b = succ_bytes(vm.string_bytes(s).unwrap());
-        vm.with_string(s, |x| *x = b);
+        vm.with_string(s, |x| x.set(b));
         Ok(s)
     });
     vm.def(string, "next!", 0, |vm, a| {
         vm.recv_mut(&a)?;
         let s = vm.recv(&a);
         let b = succ_bytes(vm.string_bytes(s).unwrap());
-        vm.with_string(s, |x| *x = b);
+        vm.with_string(s, |x| x.set(b));
         Ok(s)
     });
     vm.def(string, "replace", 1, |vm, a| {
         vm.recv_mut(&a)?;
         let o = vm.bytes_arg(&a, 0)?;
         let s = vm.recv(&a);
-        vm.with_string(s, |b| *b = o);
+        vm.with_string(s, |b| b.set(o));
         Ok(s)
     });
     // No per-String encoding: every String is UTF-8 (docs/todo.md "Encoding").  `b` is a copy of an ASCII-only String.

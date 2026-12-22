@@ -5,7 +5,7 @@
 //! `method_missing` answers (`respond_to_missing?` is true) gives a Method that calls it.
 
 use crate::builtins::inspect;
-use crate::heap::{Body, MethodData, Object};
+use crate::heap::{Body, MethodData};
 use crate::insn::intern;
 use crate::insn::Sym;
 use crate::value::{ClassId, Kind, Value};
@@ -28,7 +28,7 @@ pub fn define(vm: &mut Vm) {
             }
         };
         let data = MethodData { recv: vm.recv(&a), entry, owner, mid, from: owner, at: vm.ancestors(vm.class_of(vm.recv(&a))).iter().position(|&k| k == owner).unwrap_or(usize::MAX) };
-        Ok(vm.alloc(Object::new(ClassId::METHOD, Body::Method(data))))
+        Ok(vm.new_method(ClassId::METHOD, data))
     });
 
     vm.def(ClassId::MODULE, "instance_method", 1, |vm, a| {
@@ -40,7 +40,7 @@ pub fn define(vm: &mut Vm) {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         let Some((entry, _, owner)) = vm.lookup_entry(c, mid) else { return undefined(vm, Value::class(c), mid, true) };
         let data = MethodData { recv: Value::UNDEF, entry, owner, mid, from: c, at: vm.ancestors(c).iter().position(|&k| k == owner).unwrap_or(usize::MAX) };
-        Ok(vm.alloc(Object::new(ClassId::UNBOUND_METHOD, Body::Method(data))))
+        Ok(vm.new_method(ClassId::UNBOUND_METHOD, data))
     });
     vm.def(ClassId::MODULE, "define_method", -1, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
@@ -85,7 +85,7 @@ pub fn define(vm: &mut Vm) {
     vm.def(class, "unbind", 0, |vm, a| {
         let d0 = data(vm, &a);
         let d = MethodData { recv: Value::UNDEF, from: vm.class_of(d0.recv), ..d0 };
-        Ok(vm.alloc(Object::new(ClassId::UNBOUND_METHOD, Body::Method(d))))
+        Ok(vm.new_method(ClassId::UNBOUND_METHOD, d))
     });
     vm.def(class, "==", 1, |vm, a| {
         let (x, y) = (data(vm, &a), vm.arg(&a, 0));
@@ -104,7 +104,7 @@ pub fn define(vm: &mut Vm) {
     vm.def(ClassId::UNBOUND_METHOD, "bind", 1, |vm, a| {
         let d = data(vm, &a);
         check_bind(vm, d, vm.arg(&a, 0))?;
-        Ok(vm.alloc(Object::new(ClassId::METHOD, Body::Method(MethodData { recv: vm.arg(&a, 0), at: usize::MAX, ..d }))))
+        Ok(vm.new_method(ClassId::METHOD, MethodData { recv: vm.arg(&a, 0), at: usize::MAX, ..d }))
     });
     vm.def(ClassId::UNBOUND_METHOD, "bind_call", -1, |vm, a| {
         if a.argc == 0 {
@@ -156,7 +156,7 @@ pub fn define(vm: &mut Vm) {
                     Some(Method::Undef) => return Ok(Value::NIL),
                     Some(&entry) => {
                         let class = if unbound { ClassId::UNBOUND_METHOD } else { ClassId::METHOD };
-                        return Ok(vm.alloc(Object::new(class, Body::Method(MethodData { entry, owner: k, at: i, ..d }))));
+                        return Ok(vm.new_method(class, MethodData { entry, owner: k, at: i, ..d }));
                     }
                 }
             }

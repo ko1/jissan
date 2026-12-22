@@ -5,7 +5,7 @@
 //! values: only the result is allocated, at the end.
 
 use crate::bigint::BigInt;
-use crate::heap::{Body, Object};
+use crate::heap::Body;
 use crate::value::{ClassId, Value};
 use crate::vm::{Args, Result, Vm, err};
 use std::cmp::Ordering;
@@ -38,7 +38,7 @@ impl Vm<'_> {
         if let Some(v) = b.to_i64().and_then(Value::fixnum) {
             return v;
         }
-        self.alloc(Object::new_frozen(ClassId::INTEGER, Body::Bignum(b)))
+        self.new_external(ClassId::INTEGER, b)
     }
 
     pub(crate) fn new_integer_i128(&mut self, n: i128) -> Value {

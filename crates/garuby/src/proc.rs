@@ -1,6 +1,6 @@
 //! Proc: `proc { }`, `lambda { }`, `-> { }`, `&b`, `&:name`, and calling them.
 
-use crate::heap::{Body, Object, ProcData};
+use crate::heap::{Body, ProcData};
 use crate::insn::FuncId;
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Builtin, NO_BLOCK, Vm, err};
@@ -141,6 +141,6 @@ pub fn define(vm: &mut Vm) {
     vm.def(ClassId::SYMBOL, "to_proc", 0, |vm, a| {
         let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
         let data = ProcData { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, method: None, cref: 0, home: 0, lambda: true, sym: Some(s), outer: Value::NIL, brk: NO_BLOCK };
-        Ok(vm.alloc(Object::new(ClassId::PROC, Body::Proc(data))))
+        Ok(vm.new_proc(data))
     });
 }
