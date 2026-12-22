@@ -330,6 +330,10 @@ impl Emit<'_> {
             }
             moves.push((dst, self.src(o, at)));
         }
+        // guards of one op share their exit and, mostly, where the values are
+        if let Some(same) = self.stubs.iter().find(|s| s.exit == e && s.moves == moves) {
+            return same.label;
+        }
         self.stubs.push(Stub { label, exit: e, moves });
         label
     }

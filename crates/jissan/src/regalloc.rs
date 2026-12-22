@@ -47,7 +47,7 @@ pub struct Alloc {
     pub block_pos: Vec<u32>,
     /// By value: its segments, in order.
     pub segs: Vec<Vec<Seg>>,
-    /// By value: where it is when it has no register (`None`: it always has one).
+    /// By value: where its copy in memory is (`None`: it has none and always has a register).
     pub mem: Vec<Option<MemLoc>>,
     /// By value: the definition is a load of the home slot, so there is nothing to store.
     pub in_sync: Vec<bool>,
@@ -231,7 +231,8 @@ pub fn allocate(f: &Func, target: &Target) -> Alloc {
         if def[v] == NONE {
             continue;
         }
-        if !crossed[v].is_empty() || segs[v].iter().any(|s| s.reg.is_none()) {
+        // (a value loaded from its own home has its copy there for nothing)
+        if in_sync[v] || !crossed[v].is_empty() || segs[v].iter().any(|s| s.reg.is_none()) {
             mem[v] = Some(match f.vals[v].home {
                 Some(h) => MemLoc::Slot(h),
                 None => {

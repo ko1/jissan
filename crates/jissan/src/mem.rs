@@ -3,8 +3,8 @@
 //! One region of address space is reserved; code is appended to it.  A page is writable only
 //! while bytes are being put on it and executable otherwise, never both.
 //!
-//! This is the one module of the crate that is not under the crate's `deny`.  Each site is
-//! numbered as in docs/unsafe.md.
+//! This is the one module of the crate that is not under the crate's `deny`.  Each site has
+//! its number (J1a ...) in the project's ledger of such sites, in docs.
 
 use std::ffi::c_void;
 use std::fmt;

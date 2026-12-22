@@ -269,7 +269,8 @@ What the implementation settled:
   has 7 integer and 15 float registers, not the 9 and 16 of the plan.
 * **A side exit** is `Exit { helper, arg, stores: [(slot, operand)] }`: the stub stores (as one
   parallel move; a value kept in memory at that very slot costs nothing), calls
-  `helper(Pin::Vm, arg)` and returns the helper's result as the body's.  "Boxes to make" (3.1,
+  `helper(Pin::Vm, arg)` and returns the helper's result as the body's.  Guards with the same
+  exit and the same moves share one stub.  "Boxes to make" (3.1,
   unboxed values) are not there yet: an exit can store integers only.
 * **`call_jit`** takes the target as a value (an address) and two byte counts by which `rbx` and
   `r13` are advanced for the time of the call.  A direct, patchable `call rel32` is stage 3's.
@@ -291,11 +292,16 @@ arguments and results of helpers, 16-bit loads, compare against memory in one in
 arm64.  They are in docs/todo.md.
 
 Tests (`cargo test -p jissan`): every encoding against GNU `as` (6,608 cases;
-`tests/as_expected.txt` is made by `tests/gen_as.rb`), 15 tests of LIR built by hand and run,
+`tests/as_expected.txt` is made by `tests/gen_as.rb`), 16 tests of LIR built by hand and run,
 1,200 random programs compared with a reference evaluator of LIR (`tests/support`): result,
 every helper call and exit with the frame it saw (the slots of the homed values live across the
 call among them), the frame at the end.  The helpers are reached through a wrapper that
-overwrites every caller-saved register after the call.
+overwrites every caller-saved register after the call and traps on a misaligned stack.  As a
+check of the tests themselves, 19 one-line wrong edits of the allocator and the emitter (no cut
+at calls, no store at the definition, moves in sequence instead of in parallel, an exit's
+values read early, no reload, a swapped compare, a misaligned frame ...) were tried one at a
+time: each made tests fail (17), hang (1) or trap (1); an edit that only makes worse code
+(never taking a register from a longer segment) passed.
 
 ## 3. How JIT code runs
 
