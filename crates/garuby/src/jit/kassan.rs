@@ -315,6 +315,13 @@ impl fmt::Display for Kfunc {
     }
 }
 
+/// Where an error is: made into text only when there is one.
+struct At(usize, usize);
+
+impl fmt::Display for At {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "b{}: inst {}", self.0, self.1) }
+}
+
 /// bassan's verifier, and the rules of snapshots and homes.
 pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
     bassan::verify(&k.f)?;
@@ -350,7 +357,7 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
         // open[v] == era: v is a snapshot of this block with no effect since
         era += 1;
         for (i, inst) in b.insts.iter().enumerate() {
-            let at = format!("b{bi}: inst {i}");
+            let at = At(bi, i);
             match inst {
                 Snapshot { dst, id, vals } => {
                     match k.snaps.get(*id as usize) {

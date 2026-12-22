@@ -14,6 +14,7 @@ pub mod build;
 pub(crate) mod enter;
 pub mod kassan;
 pub mod lower;
+pub mod opt;
 pub mod osr;
 
 use crate::code::{Code, ENTER_CALLS, ENTER_JIT, LowerMap, Op};
@@ -341,10 +342,12 @@ pub struct Options {
     pub code_mib: u32,
     /// `GARUBY_JIT_PERF_MAP=1`: `/tmp/perf-<pid>.map` names the machine code, for `perf`.
     pub perf_map: bool,
+    /// `GARUBY_JIT_OPT=0`: no pass over the KASSAN (docs/jit-opt.md).
+    pub opt: bool,
 }
 
 impl Default for Options {
-    fn default() -> Self { Options { on: false, threshold: DEFAULT_THRESHOLD, stats: 0, exit_stress: 0, exit_limit: DEFAULT_EXIT_LIMIT, dump: 0, code_mib: DEFAULT_CODE_MIB, perf_map: false } }
+    fn default() -> Self { Options { on: false, threshold: DEFAULT_THRESHOLD, stats: 0, exit_stress: 0, exit_limit: DEFAULT_EXIT_LIMIT, dump: 0, code_mib: DEFAULT_CODE_MIB, perf_map: false, opt: true } }
 }
 
 impl Options {
@@ -370,6 +373,7 @@ impl Options {
             o.exit_limit = n;
         }
         o.perf_map = std::env::var("GARUBY_JIT_PERF_MAP").is_ok_and(|v| v == "1");
+        o.opt = !std::env::var("GARUBY_JIT_OPT").is_ok_and(|v| v == "0");
         Ok(o)
     }
 
@@ -805,11 +809,14 @@ impl<'p> Vm<'p> {
         let dump = self.jit.opts.dump;
         let no_hoist = self.jit.no_hoist.get(f.0 as usize).copied().unwrap_or(false);
         let sites = self.jit_sites(f, code).unwrap_or_default();
-        let (k, assumed) = build::build(func, map, code, &self.jit.profile, &sites, made > 0, no_hoist, made + 1 >= MAX_BODIES, osr.as_ref().map(|o| (o, &seeds[..])))?;
+        let (mut k, assumed) = build::build(func, map, code, &self.jit.profile, &sites, made > 0, no_hoist, made + 1 >= MAX_BODIES, osr.as_ref().map(|o| (o, &seeds[..])))?;
         if dump & DUMP_KASSAN != 0 {
             eprint!("; kassan of func{}{}\n{k}", f.0, head.map_or(String::new(), |h| format!(", the loop at {h}")));
         }
-        kassan::verify(&k).map_err(|e| format!("invalid KASSAN: {}", e.join("; ")))?;
+        // Verified once, after the passes; before them too in a debug build or without passes.
+        if cfg!(debug_assertions) || !self.jit.opts.opt {
+            kassan::verify(&k).map_err(|e| format!("invalid KASSAN: {}", e.join("; ")))?;
+        }
         // A plain `yield` calls the block's body natively (`Vm::jit_yield`): as a native call.
         let yields = code.ops.iter().any(|o| matches!(o.get(), Op::InvokeBlock(.., false)));
         let native = !k.calls.is_empty() || yields || self.jit.cell_keys.iter().any(|c| c.0 == f.0) || self.jit.yielded.get(f.0 as usize).is_some_and(|y| *y);
@@ -826,6 +833,14 @@ impl<'p> Vm<'p> {
             }
         }
         let patch_redef = redef.iter().all(|&(op, bit)| !self.jit_is_redefined(op, bit));
+        // The passes, after what the body depends on was read from it (`redef`, `k.calls`).
+        if self.jit.opts.opt {
+            let stats = opt::run(&mut k, patch_redef);
+            if dump & DUMP_KASSAN != 0 {
+                eprint!("; opt of func{} ({stats})\n{k}", f.0);
+            }
+            kassan::verify(&k).map_err(|e| format!("invalid KASSAN after opt: {}", e.join("; ")))?;
+        }
         let count_base = self.jit.counted.len() as u32;
         let l = lower::lower(&k, map, code, &helpers(native, self.jit.opts.stats != 0), f.0, self.jit.opts.exit_stress != 0, patch_redef, count_base)?;
         self.jit.counted.extend(l.counted.iter().map(|&pc| (f.0, pc, 0)));
