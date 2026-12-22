@@ -445,8 +445,15 @@ module JitFuzz
         emit(rhs(c, 1))
       end
       v = target(ctx)
-      emit("#{v} = __lim(#{fb}.resume(#{num(ctx, 1)}))")
-      @r.range(0, 3).times { emit("#{v} = __lim(#{v} #{@r.pick(%w[+ - ^])} #{fb}.resume(#{num(ctx, 1)}))#{@r.pct(70) ? " if #{fb}.alive?" : ''}") }
+      # a fiber left suspended keeps its stack: always run it to its end
+      block('begin') do
+        emit("#{v} = __lim(#{fb}.resume(#{num(ctx, 1)}))")
+        @r.range(0, 3).times { emit("#{v} = __lim(#{v} #{@r.pick(%w[+ - ^])} #{fb}.resume(#{num(ctx, 1)}))#{@r.pct(70) ? " if #{fb}.alive?" : ''}") }
+        @ind -= 1
+        emit('ensure')
+        @ind += 1
+        emit("#{fb}.resume(0) while #{fb}.alive?")
+      end
     end
 
     def st_fyield(ctx) = emit("#{target(ctx)} = __lim(Fiber.yield(#{rhs(ctx, 1)}))")

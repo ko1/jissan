@@ -30,7 +30,7 @@ module JitFuzz
     attr_reader :ruby, :garuby
     attr_accessor :timeout
 
-    def initialize(garuby:, ruby: File.expand_path('~/ruby/install/master/bin/ruby'), timeout: 10, mem_mb: 1024)
+    def initialize(garuby:, ruby: File.expand_path('~/ruby/install/master/bin/ruby'), timeout: 10, mem_mb: 2048)
       @garuby = File.expand_path(garuby)
       @ruby = ruby
       @timeout = timeout

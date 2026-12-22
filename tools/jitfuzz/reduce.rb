@@ -19,6 +19,7 @@ OptionParser.new do |o|
   o.on('--match RE') { |v| opt[:match] = Regexp.new(v) }
   o.on('--timeout SEC', Integer) { |v| opt[:timeout] = v }
   o.on('--work DIR') { |v| opt[:work] = v }
+  o.on('-o FILE', 'also write the program here after every step that made it smaller') { |v| opt[:save] = v }
   o.on('--[no-]agree', 'jit: the base mode must print what CRuby prints (default)') { |v| opt[:agree] = v }
 end.parse!
 file = ARGV[0] or abort 'usage: reduce.rb --garuby BIN [--kind K] [--mode M] FILE'
@@ -77,6 +78,7 @@ try = lambda do |cand|
   next false if cand.size >= lines.size && cand == lines
   if check.(cand, agree)
     lines = cand
+    File.write(opt[:save], lines.join("\n") + "\n") if opt[:save]
     true
   else
     false
