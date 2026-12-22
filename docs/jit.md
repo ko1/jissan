@@ -844,7 +844,8 @@ What differs from the plan above, and what was measured.
 * **`jit_op`** (jit/rt.rs, a child module of `vm`) does the op as `run` does: the ops `run`
   handles in line are repeated there (`jit_step`), the rest goes to `slow_op`.
 * **Counting ops end**: at the threshold `Enter` becomes the compiled form, or `Jump` to the
-  next op if the compile failed; `LoopHead` becomes `Jump` (loops are entered in stage 4).
+  next op if the compile failed; `LoopHead` becomes the compiled form of the loop alone
+  (5.11), or `Jump` if that failed.
 * **Checks at each compile**: KASSAN's verifier (2.2's rules and C10: no effect between a
   snapshot and a guard that names it), jissan's, and `lower::check` (every register `jit_op`
   reads is stored before its call; nothing that may be a heap reference is without a home).
@@ -1728,6 +1729,88 @@ the thunk, which is only slower); both at once were not tried.
 **Not checked.**  Times (sp4).  `make test` and `make test STRESS=1` (the manager's).
 `deep(300)` of blocks under GC stress takes minutes, with and without the JIT and before
 this change (the test uses 80).
+
+
+### 5.11 Stage 4: OSR, a loop's own body (jit3b-osr, 2026-12-23)
+
+A loop whose `loop_head` op reaches the threshold is compiled and the frame that is running
+goes on in the machine code, at once: `<main>`, and a method or block that is called once
+and loops for long, no longer stay in the interpreter.
+
+**Decision: a body of the loop alone, not an entry into the function's body.**  The input of
+`build` is a BASSAN function made from the method's (jit/osr.rs): block 0 is an entry whose
+parameters are the values that are in their registers at the header (`self`, what is live
+into the header, and one new value for each of the header's parameters; literals that are
+not objects are made again in the entry) and which jumps to the header; the blocks of the
+natural loop follow unchanged; a block outside the loop that the loop reaches is copied up
+to its first instruction that has an op, where the body leaves (`Kassan::Leave`: an exit
+that is always taken, to that pc, with the frame as the interpreter expects it there; a
+`return` reached through blocks without ops is compiled as one).  Why not one body with a
+second entry:
+
+* Every way into the machine code is a KASSAN edge (docs/jit-opt.md 2 asks this of OSR): the
+  header's parameters get the entry's values of unknown type, and nothing downstream
+  (guards hoisted before the loop, types of block parameters, liveness, the allocator) has
+  a second kind of entry to know.  In a natural loop everything live at the header is
+  defined outside it, so the entry needs no SSA reconstruction.
+* The types are those of the frame that enters: `compile` reads the registers and seeds the
+  entry's parameters (Fixnum, flonum or neither), so the guards before the loop are the
+  ones this frame passes, also for values the profile has not seen (a loop variable set
+  from an argument).  A guard that the frame would fail is not hoisted.
+* The body is only code that has run (its caches and profile are filled) and its size is
+  the loop's: `<main>` of 2,000 instructions with a loop of 20 compiles 20.
+* The cost: a loop in a function that is also compiled as a whole exists twice, and the
+  code after a loop runs in the interpreter until the function is entered again (or an
+  outer loop gets its own body, which contains the inner one).
+
+**The VM's side.**  `Op::LoopHead(ENTER_JIT + n)` (`loop_head_jit` in `--dump-code`) enters
+`Jit::entries[n]` through `count_op` (`other_op`: no arm of `run` was added); `Entry::head`
+is the pc of that op.  A loop's body is in no cell and is never called natively (`direct`
+is false): it is entered only by its op, in a frame the interpreter runs.  Its guards
+before the loop leave at the `loop_head`'s pc; `jit_exit` then puts the frame's pc after
+the op, so that the interpreter does one turn before the op enters again.  `Leave` exits
+are not counted against the body and teach the profile nothing.  A loop has up to
+`MAX_BODIES` bodies (`Jit::loop_bodies`), as a function; given up or invalidated, its op
+counts again from 0, and after the last body it becomes a jump over itself (`loop_off`).
+A body retired because a callee got machine code (`jit_late`) or because the frame format
+of the function changed (`jit_fill`) is one of `Jit::loops` of the caller's function: it is
+invalidated with the function's body and compiled again at the loop's next turn.
+
+**Numbers** (instructions:u, min of 3, d763843 against this branch).  `--jit`: loop
+5,718,441,388 to 568,750,120 (114 to 11 a turn), gcd 2,204,547,810 to 789,439,228, fib
+1,228,532,573 to 1,228,543,936, tak 4,459,631,881 to 4,459,644,169, mandelbrot
+1,827,014,797 to 1,791,686,073, nbody 5,554,585,681 to 5,551,176,752, yield 1,822,484,982
+to 1,807,956,673, blocks 2,742,672,946 to 2,737,246,124, optcarrot 32,004,189,769 to
+31,255,208,604, binary_trees 8,377,478,781 to 8,348,074,239, alloc_small 19,834,880,119 to
+19,821,680,302.  The loops of nbody, mandelbrot, yield and blocks in `<main>` are a few
+turns around calls: their time is in the callees, which were compiled before.  Without
+`--jit` the 11 benches are within 0.2 % (`run` was not touched); `p 1` 17,656,687 to
+17,663,416.
+
+**Tests.**  `tests/rb/jit_osr.rb` (every kind of loop, nesting, exceptions, `break` /
+`next` / `redo` / `return`, redefinition of a method and of `Integer#+` / `<` in the loop,
+GC, overflow and a change of type, `binding` / `eval`, block / Fiber / Enumerator, `ensure`,
+`define_method`, a class body, the same loop entered again) under thresholds 1, 3 and 30,
+each plain, GC stress, exit stress and `GARUBY_NO_OPT`; `jit_counters` and
+`jit_native_yield` (tests/run.rs) state what a loop's body changes in the statistics, and
+`jit_gives_up` that the end of a loop's body is not counted against it.  At threshold 1
+`<main>` and every method are compiled whole before their loops count: the loops' bodies
+are tested by thresholds 3 and 30.
+
+**Mutations** (one line each, `jit_osr.rb` under the 15 mode lines and four tests of
+run.rs).  Caught: no pc past the `loop_head` after a guard of the entry fails (exit stress
+does not end); a `Leave` that does not write the frame (wrong values after the loops at
+thresholds 3 and 30, `jit_counters`); a `Leave` counted as a side exit (`jit_gives_up`);
+the entry's parameters all taken to be Fixnums (`jit_gives_up`: the output stays right, the
+body is given up).  Not caught, and slower at most as far as was seen: `jit_late` and
+`jit_fill` that do not invalidate the loops' bodies; a retired body that stays its
+`loop_head`'s; literals that are objects made again in the entry.  Whether `jit_fill`
+without the invalidation can also be wrong was not worked out.
+
+**Not done.**  The code after a loop is the interpreter's until the next entry (no
+continuation into the function's body).  `LoopHead` reaches `enter_jit` through `other_op`
+(a call more than `Enter`'s arm in `opt_op`; it is once per entry, not per turn).  Times
+(sp4).
 
 
 ## 6. Stages

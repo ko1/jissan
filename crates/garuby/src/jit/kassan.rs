@@ -91,6 +91,10 @@ pub enum Kassan {
     /// arguments in order).  `state`: the frame before the send, where the body leaves once
     /// the method table changed under it (a patch point, docs/jit.md 4.3).
     Call { dst: Value, call: u32, inst: u32, uses: ArgList, state: Value },
+    /// Leaves by `state`, always: the last instruction of a block where the body of a loop
+    /// (docs/jit.md 5.11) ends, and the interpreter goes on.  Not a failed assumption: the exit
+    /// is not counted against the body.
+    Leave { state: Value },
     /// The BASSAN instruction number `inst` (`LowerMap::inst`), done by the interpreter's code
     /// for its op on the frame in memory.  `uses`: the values the interpreter reads from their
     /// registers for it (in a `Try`: also what the handler's path reads).
@@ -191,7 +195,7 @@ use Kassan::*;
 impl Kassan {
     pub fn state(&self) -> Option<Value> {
         match *self {
-            GuardFixnum { state, .. } | GuardFlonum { state, .. } | GuardNotRedefined { state, .. } | FixnumArith { state, .. } | FloatArith { state, .. } | Call { state, .. } => Some(state),
+            GuardFixnum { state, .. } | GuardFlonum { state, .. } | GuardNotRedefined { state, .. } | FixnumArith { state, .. } | FloatArith { state, .. } | Call { state, .. } | Leave { state } => Some(state),
             _ => None,
         }
     }
@@ -204,14 +208,14 @@ impl Inst for Kassan {
         match *self {
             Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } | FloatArith { dst: d, .. } | FloatCmp { dst: d, .. } | FloatOrInterp { dst: d, .. } | Call { dst: d, .. } => Some(d),
             Interp { dst, .. } => dst,
-            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } => None,
+            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | Leave { .. } => None,
         }
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
         match self {
             Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } | FloatArith { dst: d, .. } | FloatCmp { dst: d, .. } | FloatOrInterp { dst: d, .. } | Call { dst: d, .. } => Some(d),
             Interp { dst, .. } => dst.as_mut(),
-            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } => None,
+            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | Leave { .. } => None,
         }
     }
     fn operands(&self, f: &mut dyn FnMut(Value)) {
@@ -225,7 +229,7 @@ impl Inst for Kassan {
                 f(v);
                 f(state);
             }
-            GuardNotRedefined { state, .. } | Call { state, .. } => f(state),
+            GuardNotRedefined { state, .. } | Call { state, .. } | Leave { state } => f(state),
             FixnumArith { a, b, state, .. } | FloatArith { a, b, state, .. } => {
                 f(a);
                 f(b);
@@ -271,6 +275,7 @@ impl Inst for Kassan {
                 };
                 write!(f, "{dst} = float_{op} {a}, {b} or interp #{inst} [{}]", list(uses))
             }
+            Leave { state } => write!(f, "leave @{state}"),
             Call { dst, call, inst, uses, state } => write!(f, "{dst} = call c{call} [{}] or interp #{inst} @{state}", list(uses)),
             Interp { dst, inst, uses } => {
                 if let Some(d) = dst {
@@ -413,7 +418,10 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                 }
                 FloatOrInterp { a, b, uses: l, .. } => [a, b].iter().chain(l.get(&f.pool)).for_each(|v| value(*v)),
                 Snapshot { vals: l, .. } | Interp { uses: l, .. } | Call { uses: l, .. } => l.get(&f.pool).iter().for_each(|v| value(*v)),
-                Const(..) | GuardNotRedefined { .. } => {}
+                Const(..) | GuardNotRedefined { .. } | Leave { .. } => {}
+            }
+            if matches!(inst, Leave { .. }) && (i + 1 != b.insts.len() || !matches!(b.term, Term::Unreachable)) {
+                errs.push(format!("{at}: a leave that does not end its block"));
             }
         }
         match &b.term {

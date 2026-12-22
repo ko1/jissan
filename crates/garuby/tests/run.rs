@@ -160,10 +160,12 @@ fn jit_counters() {
     assert_eq!(line("loop  <main> (-e:4)"), "8", "{err}");
     // An empty header (`while x`): its `loop_head` is passed on every turn too.
     assert_eq!(line("loop  <main> (-e:8)"), "2", "{err}");
-    // At the threshold a function is compiled and counts no more, a loop counts no more.
+    // At the threshold a function is compiled and counts no more, and so is a loop (its body
+    // is entered at once: docs/jit.md 5.11); the loop of 2 turns is not.
     let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=5", "-e", src], &[("GARUBY_JIT_STATS", "2")]);
     assert!(ok && out == "7\n", "{out}{err}");
-    assert!(err.starts_with("jit: on, threshold 5, 64 MiB of code; compiled 2 functions, ") && err.contains(" bytes; 0 not compiled\n"), "{err}");
+    assert!(err.starts_with("jit: on, threshold 5, 64 MiB of code; compiled 3 functions, ") && err.contains(" bytes; 0 not compiled\n"), "{err}");
+    assert!(err.contains("jit: loops' bodies: 1 made, 1 entered by their loop_head now\n"), "{err}");
     let line = |what: &str| err.lines().find(|l| l.ends_with(what)).unwrap_or_else(|| panic!("no line for {what}: {err}")).split_whitespace().nth(1).unwrap().to_string();
     assert_eq!(line("enter f (-e:1)"), "5", "{err}");
     assert_eq!(line("loop  <main> (-e:4)"), "5", "{err}");
@@ -226,6 +228,14 @@ fn jit_gives_up() {
     let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=1", "-e", src], &[("GARUBY_JIT_STATS", "1"), ("GARUBY_JIT_EXIT_LIMIT", "0")]);
     assert!(ok && out == "40.5\n3\n200\n", "{out}{err}");
     assert!(err.contains("jit: given up: 0 bodies") && err.contains("; 71 side exits taken\n"), "{err}");
+    // The end of a loop's body (docs/jit.md 5.11) is no guard that failed: the inner loop's
+    // body is left 24 times (until the outer loop has a body with the inner one in it), and
+    // is not given up.
+    let src = "k = 0\nr = 0\nwhile k < 40\n  i = 0\n  while i < 5\n    i += 1\n  end\n  r += i\n  k += 1\nend\np r";
+    let (out, err, ok) = garuby_env(&["--jit", "-e", src], &[("GARUBY_JIT_STATS", "1"), ("GARUBY_JIT_EXIT_LIMIT", "2")]);
+    assert!(ok && out == "200\n", "{out}{err}");
+    assert!(err.contains("jit: given up: 0 bodies") && err.contains("; 0 side exits taken\n") && err.contains("jit: loops' bodies: 2 made, 2 entered by their loop_head now\n"), "{err}");
+    assert!(err.contains("jit: bodies entered by the interpreter's loop 26 times"), "{err}");
 }
 
 /// Sends between compiled methods are native calls (docs/jit.md 5.6): `fib`'s two sends to
@@ -264,7 +274,9 @@ fn jit_native_yield() {
     // that may be called natively); the lambda and the spreading block: 4 yields.  (No block:
     // the site sees that itself.)
     assert!(n.len() == 3 && n[0] == 2 && (100..=200).contains(&n[1]) && n[1] + n[2] == 204, "{line}");
-    assert!(err.contains(" 1 cells;"), "{err}");
+    // The cells: of `f`'s block (the yields), and of `f`, `g` and `each2`, which the bodies of
+    // `<main>`'s two loops call (docs/jit.md 5.11).
+    assert!(err.contains(" 4 cells;"), "{err}");
     // Left to the interpreter's code: the yields before the bodies were made (30 calls of
     // `each2`), those the helper did not take, and nothing of the 140 calls after.
     let ops = err.lines().find(|l| l.starts_with("jit: ops done by the interpreter's code:")).unwrap_or_else(|| panic!("{err}"));

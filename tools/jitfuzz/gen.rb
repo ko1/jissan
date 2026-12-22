@@ -1145,9 +1145,12 @@ module JitFuzz
       emit("W#{di} = [#{warm.join(', ')}]")
       emit("X#{di} = [#{mix.join(', ')}]")
       per = g.cost + (g.yields > 0 ? g.yields * 6 : 0)
-      n = (DRIVER_WORK / [per, 1].max).clamp(34, 110)
-      n = @r.range(34, n)
-      wn = @r.pick([3, 20, 29, 30, 31, 32, 33, 35, 40, 45, n, n])
+      # The driver's loop is compiled itself at its 30th turn (OSR, docs/jit.md 5.11) and once
+      # more when what it calls has a body: most of its turns run after that, on both kinds
+      # of arguments.
+      n = (DRIVER_WORK / [per, 1].max).clamp(70, 220)
+      n = @r.range(70, n)
+      wn = @r.pick([3, 20, 29, 30, 31, 32, 33, 35, 40, 45, 60, 64, n, n])
       idx = g.params.each_index.map { |i| "args[#{i}]" }
       idx[0] = (g.rec ? @r.range(1, g.maxd).to_s : idx[0])
       form = if g.yields > 0 then :blk

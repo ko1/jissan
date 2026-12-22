@@ -5,8 +5,9 @@
 //!
 //! In JIT mode `lower` puts `Op::Enter` first in every function and `Op::LoopHead` first in
 //! every loop header (code.rs), and keeps its map (`Unit::maps`).  The interpreter counts in
-//! the op up to the threshold; then the op is replaced (a loop's by a jump over it: loops are
-//! entered in stage 4).
+//! the op up to the threshold; then the function is compiled, or the loop alone (`osr`,
+//! docs/jit.md 5.11: the frame that is running goes on in its machine code), and the op
+//! names the machine code.
 
 pub mod build;
 #[allow(unsafe_code)] // the call of machine code and the entries it calls (docs/unsafe.md J3, J4)
@@ -14,6 +15,7 @@ pub(crate) mod enter;
 pub mod kassan;
 pub mod lower;
 pub mod opt;
+pub mod osr;
 
 use crate::code::{Code, ENTER_CALLS, ENTER_JIT, LowerMap, Op};
 use crate::insn::{FuncId, Insn};
@@ -65,6 +67,9 @@ pub struct ExitInfo {
     pub stack: u16,
     /// Its body (`Jit::entries`).
     pub entry: u32,
+    /// The end of a loop's body (`Kassan::Leave`): taken as often as the loop ends, and not
+    /// counted against the body.
+    pub leave: bool,
 }
 
 /// `Jit::profile`: what the send of a binary `opt_*` op saw (the op's own case in `run`, two
@@ -115,6 +120,8 @@ pub struct Entry {
     pub func: u32,
     /// One of its stubs taken this often: the body is given up (0: never, or it was).
     pub limit: u32,
+    /// A loop's body: the pc of its `loop_head` op, which enters it (0: a function's).
+    pub head: u32,
 }
 
 /// How often a function is compiled: a body is given up when one of its exits has been taken
@@ -479,6 +486,28 @@ pub struct Jit {
     /// interpreter.
     pub(crate) yielded_by_helper: (u64, u64),
     perf_map: Option<std::fs::File>,
+    /// The loops' bodies that their `loop_head` op enters: (function, pc of the op, body).
+    pub(crate) loops: Vec<(u32, u32, u32)>,
+    /// By (function, pc of the `loop_head` op): the bodies made of the loop, as `bodies`.
+    pub(crate) loop_bodies: std::collections::HashMap<(u32, u32), u8>,
+    /// The loops' bodies made.
+    loops_made: u32,
+}
+
+/// A loop that is not compiled (any more): its `loop_head` op at `head` is a jump over
+/// itself, and no turn comes by it.
+pub(crate) fn loop_off(code: &Code, head: u32) {
+    let next = head + 1;
+    code.ops[head as usize].set(Op::Jump(next));
+    let to = |t: u32| if t == head { next } else { t };
+    for c in code.ops.iter() {
+        match c.get() {
+            Op::Jump(t) if t == head => c.set(Op::Jump(next)),
+            Op::Branch(r, t, e) if t == head || e == head => c.set(Op::Branch(r, to(t), to(e))),
+            Op::BranchNil(r, t, e) if t == head || e == head => c.set(Op::BranchNil(r, to(t), to(e))),
+            _ => {}
+        }
+    }
 }
 
 impl Jit {
@@ -645,12 +674,14 @@ impl<'p> Vm<'p> {
     }
 
     /// `Op::Enter` / `Op::LoopHead` (`code.ops[pc - 1]`): counts in the op.  At the threshold a
-    /// function is compiled and entered at once (the frame is as at its start), a loop stops
-    /// counting.  As `slow_op`: true, `run` continues with the frame on top.
+    /// function is compiled and entered at once (the frame is as at its start), and so is a
+    /// loop (the frame is as its header expects it).  A `loop_head` that names a body enters
+    /// it.  As `slow_op`: true, `run` continues with the frame on top.
     pub(crate) fn count_op(&mut self, code: &Code, pc: usize) -> crate::vm::Result<bool> {
         let cell = &code.ops[pc - 1];
         let (n, is_loop) = match cell.get() {
             Op::Enter(n) => (n.saturating_add(1), false),
+            Op::LoopHead(n) if n >= ENTER_JIT => return self.enter_jit((n - ENTER_JIT) as usize),
             Op::LoopHead(n) => (n.saturating_add(1), true),
             op => unreachable!("{op:?} does not count"),
         };
@@ -659,29 +690,24 @@ impl<'p> Vm<'p> {
             return Ok(false);
         }
         let f = self.cur_func();
-        self.jit.retired.push((n, is_loop, f.0, pc as u32 - 1));
-        // Not compiled (a loop: until stage 4): a jump over the op, which `run` does itself.
-        cell.set(Op::Jump(pc as u32));
-        if is_loop {
-            self.jit.hot_loops += 1;
-            // and no turn comes by it any more
-            let (head, next) = (pc as u32 - 1, pc as u32);
-            let to = |t: u32| if t == head { next } else { t };
-            for c in code.ops.iter() {
-                match c.get() {
-                    Op::Jump(t) if t == head => c.set(Op::Jump(next)),
-                    Op::Branch(r, t, e) if t == head || e == head => c.set(Op::Branch(r, to(t), to(e))),
-                    Op::BranchNil(r, t, e) if t == head || e == head => c.set(Op::BranchNil(r, to(t), to(e))),
-                    _ => {}
-                }
-            }
-            return Ok(false);
-        }
-        self.jit.hot_funcs += 1;
+        let head = pc as u32 - 1;
+        self.jit.retired.push((n, is_loop, f.0, head));
         let fi = f.0 as usize;
         self.jit.room(fi);
-        let made = self.jit.bodies[fi];
-        match self.compile(f, made) {
+        let made = if is_loop {
+            self.jit.hot_loops += 1;
+            self.jit.loop_bodies.get(&(f.0, head)).copied().unwrap_or(0)
+        } else {
+            self.jit.hot_funcs += 1;
+            self.jit.bodies[fi]
+        };
+        if is_loop && made >= MAX_BODIES {
+            loop_off(code, head);
+            return Ok(false);
+        }
+        // Not compiled: a jump over the op, which `run` does itself.
+        cell.set(Op::Jump(pc as u32));
+        match self.compile(f, made, is_loop.then_some(head)) {
             Ok((body, info, calls)) => {
                 // No `return` op: the function never returns, the pc is not used.
                 let ret = code.ops.iter().enumerate().find_map(|(pc, op)| match op.get() {
@@ -690,20 +716,32 @@ impl<'p> Vm<'p> {
                 });
                 // exit stress takes every exit: no body would stay
                 let limit = if self.jit.opts.exit_stress != 0 { 0 } else { self.jit.opts.exit_limit.checked_shl(made as u32).unwrap_or(u32::MAX) };
-                self.jit.bodies[fi] = made + 1;
-                self.jit.entries.push(Entry { body, ret: ret.unwrap_or((0, 0)), func: f.0, limit });
+                self.jit.entries.push(Entry { body, ret: ret.unwrap_or((0, 0)), func: f.0, limit, head: if is_loop { head } else { 0 } });
                 self.jit.info.push(info);
                 let n = self.jit.entries.len() - 1;
-                self.jit.live[fi] = Some(n as u32);
-                self.jit.refresh_cells(f.0);
                 // `enter_jit_calls` for a body that calls natively or assumes `self`'s class
-                let n = n as u32 | if calls || info.self_class.is_some() { ENTER_CALLS } else { 0 };
-                self.jit.native |= n & ENTER_CALLS != 0;
-                cell.set(Op::Enter(ENTER_JIT + n));
-                self.enter_jit(n as usize)
+                let at = n as u32 | if calls || info.self_class.is_some() { ENTER_CALLS } else { 0 };
+                self.jit.native |= at & ENTER_CALLS != 0;
+                if is_loop {
+                    self.jit.loop_bodies.insert((f.0, head), made + 1);
+                    self.jit.loops.push((f.0, head, n as u32));
+                    self.jit.loops_made += 1;
+                    cell.set(Op::LoopHead(ENTER_JIT + at));
+                } else {
+                    self.jit.bodies[fi] = made + 1;
+                    self.jit.live[fi] = Some(n as u32);
+                    self.jit.refresh_cells(f.0);
+                    cell.set(Op::Enter(ENTER_JIT + at));
+                }
+                self.enter_jit(at as usize)
             }
             Err(why) => {
-                self.jit.failed.push(format!("{} (func{}): {why}", code.name, f.0));
+                if is_loop {
+                    loop_off(code, head);
+                    self.jit.failed.push(format!("{} (func{}), the loop at {head}: {why}", code.name, f.0));
+                } else {
+                    self.jit.failed.push(format!("{} (func{}): {why}", code.name, f.0));
+                }
                 Ok(false)
             }
         }
@@ -713,15 +751,36 @@ impl<'p> Vm<'p> {
     /// far; after one was given up no op whose send ever ran is typed for Fixnums, and its
     /// last one has no flonum op that leaves.
     /// With the entry: what else is known of the body, and whether it calls natively.
+    /// `head`: the body of the loop whose `loop_head` op is there, for the frame on top
+    /// (`osr`); `made`: that loop's bodies.
     #[cold]
     #[inline(never)]
-    fn compile(&mut self, f: FuncId, made: u8) -> Result<(usize, BodyInfo, bool), String> {
+    fn compile(&mut self, f: FuncId, made: u8, head: Option<u32>) -> Result<(usize, BodyInfo, bool), String> {
         let Some((func, map)) = self.jit_input(f) else { return Err("no map".to_string()) };
         let code = self.codes[f.0 as usize];
-        self.jit.hot_insts += map.inst_pc.len() as u64;
+        let osr = match head {
+            Some(head) => Some(osr::osr(func, map, code, head)?),
+            None => None,
+        };
+        let (func, map, insts) = match &osr {
+            Some(o) => (&o.f, &o.map, o.insts),
+            None => (func, map, map.inst_pc.len()),
+        };
+        self.jit.hot_insts += insts as u64;
         // The backend's allocator and emitter are quadratic in a function's size (todo).
-        if map.inst_pc.len() > MAX_INSTS {
+        if insts > MAX_INSTS {
             return Err(format!("more than {MAX_INSTS} instructions"));
+        }
+        // What the loop is entered with, in the frame on top: its ops are typed for that.
+        let mut seeds = Vec::new();
+        if osr.is_some() {
+            for &p in &func.blocks[0].params {
+                let r = map.reg[p.index()];
+                if r != crate::code::NO_REG {
+                    let bits = self.jit_reg_bits(r);
+                    seeds.push((p, [kassan::Num::Fix, kassan::Num::Flo].into_iter().find(|n| n.is(bits))));
+                }
+            }
         }
         // The backend first: the first cell of a native call gets the thunk from it.
         if self.jit.backend.is_none() {
@@ -732,9 +791,9 @@ impl<'p> Vm<'p> {
         let dump = self.jit.opts.dump;
         let no_hoist = self.jit.no_hoist.get(f.0 as usize).copied().unwrap_or(false);
         let sites = self.jit_sites(f, code).unwrap_or_default();
-        let (mut k, assumed) = build::build(func, map, code, &self.jit.profile, &sites, made > 0, no_hoist, made + 1 >= MAX_BODIES)?;
+        let (mut k, assumed) = build::build(func, map, code, &self.jit.profile, &sites, made > 0, no_hoist, made + 1 >= MAX_BODIES, osr.as_ref().map(|o| (o, &seeds[..])))?;
         if dump & DUMP_KASSAN != 0 {
-            eprint!("; kassan of func{}\n{k}", f.0);
+            eprint!("; kassan of func{}{}\n{k}", f.0, head.map_or(String::new(), |h| format!(", the loop at {h}")));
         }
         // Verified once, after the passes; before them too in a debug build or without passes.
         if cfg!(debug_assertions) || !self.jit.opts.opt {
@@ -794,7 +853,11 @@ impl<'p> Vm<'p> {
             };
             let len = u16::try_from(st.moves.len()).map_err(|_| "too many stores in an exit")?;
             // the body's number: `count_op` pushes it next
-            self.jit.exits.push(ExitInfo { pc, count: 0, moves, len, stack, entry: self.jit.entries.len() as u32 });
+            let leave = match l.f.exits[st.exit.0 as usize].arg as usize {
+                EXIT_EXC => false,
+                n => l.leaves[n - 1],
+            };
+            self.jit.exits.push(ExitInfo { pc, count: 0, moves, len, stack, entry: self.jit.entries.len() as u32, leave });
         }
         // What the body assumes is what the profile saw: an exit for it teaches nothing.
         for s in assumed {
@@ -812,11 +875,16 @@ impl<'p> Vm<'p> {
         if patch_redef {
             self.jit.redef_deps.extend(redef.iter().map(|&(op, bit)| (entry, op, bit)));
         }
-        let info = BodyInfo { self_class: k.self_class, patched: false, sites: self.jit.patch_sites.len() as u32, len: c.patch_points.len() as u32, native, direct: native && c.stack_slots <= MAX_NATIVE_WORDS };
+        // (a loop's body is entered by its `loop_head` op only)
+        let info = BodyInfo { self_class: k.self_class, patched: false, sites: self.jit.patch_sites.len() as u32, len: c.patch_points.len() as u32, native, direct: native && head.is_none() && c.stack_slots <= MAX_NATIVE_WORDS };
         self.jit.patch_sites.extend(c.patch_points.iter().copied());
         if self.jit.opts.perf_map {
             let block = if code.block_level > 0 { "block in " } else { "" };
-            self.jit.map_line(c.entry, c.bytes.len(), &format!("garuby:{block}{} ({}:{})", code.name, self.files[code.file as usize], code.lines.first().copied().unwrap_or(0)));
+            let (what, line) = match head {
+                Some(h) => ("loop in ", code.lines[h as usize]),
+                None => ("", code.lines.first().copied().unwrap_or(0)),
+            };
+            self.jit.map_line(c.entry, c.bytes.len(), &format!("garuby:{what}{block}{} ({}:{line})", code.name, self.files[code.file as usize]));
         }
         Ok((c.entry, info, !k.calls.is_empty() || yields))
     }
@@ -836,7 +904,7 @@ impl<'p> Vm<'p> {
             for (pc, op) in code.ops.iter().enumerate() {
                 match op.get() {
                     Op::Enter(n) if n < ENTER_JIT => counted.push((n, false, f, pc)),
-                    Op::LoopHead(n) => counted.push((n, true, f, pc)),
+                    Op::LoopHead(n) if n < ENTER_JIT => counted.push((n, true, f, pc)),
                     _ => {}
                 }
             }
@@ -846,6 +914,7 @@ impl<'p> Vm<'p> {
         let ran = |l: bool| counted.iter().filter(|c| c.1 == l && c.0 > 0).count();
         s += &format!("jit: functions: {funcs} counted, {} entered, {} reached the threshold ({} BASSAN instructions); {} entries counted\n", ran(false), self.jit.hot_funcs, self.jit.hot_insts, sum(false));
         s += &format!("jit: loops: {loops} counted, {} entered, {} reached the threshold; {} turns counted\n", ran(true), self.jit.hot_loops, sum(true));
+        s += &format!("jit: loops' bodies: {} made, {} entered by their loop_head now\n", j.loops_made, j.loops.len());
         s += &format!("jit: profile: the sends of {} opt ops ran\n", j.profile.iter().filter(|p| **p != 0).count());
         let records = j.exits.iter().filter(|e| e.pc != crate::code::NO_PC).count();
         s += &format!("jit: exits: {records} records, {} stores; {} side exits taken\n", j.exit_moves.len(), j.exits.iter().map(|e| e.count as u64).sum::<u64>());

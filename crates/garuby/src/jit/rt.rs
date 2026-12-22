@@ -9,7 +9,7 @@
 
 use super::*;
 use crate::jit::kassan::{Callee, RecvGuard};
-use crate::jit::{CONT, EXC, Layout, MISS, enter};
+use crate::jit::{CONT, EXC, Entry, Layout, MISS, enter};
 
 impl<'p> Vm<'p> {
     /// `Op::Enter` of a compiled function: runs the frame on top in its machine code.  As `slow_op`: true, `run`
@@ -218,6 +218,7 @@ impl<'p> Vm<'p> {
                     if let Some(e) = self.jit.live.get(caller).copied().flatten() {
                         self.jit_invalidate(e as usize, Retired::Late);
                     }
+                    self.jit_loops(caller as u32).into_iter().for_each(|e| self.jit_invalidate(e as usize, Retired::Late));
                 }
             }
             let below = &mut self.ec.frames[i - 1];
@@ -646,7 +647,9 @@ impl<'p> Vm<'p> {
             return self.jit_leave((frame - self.ec.frames_base as usize) / size_of::<Frame>());
         }
         let depth = self.jit_sync(frame);
-        self.jit.exits[id].count = e.count.saturating_add(1);
+        if !e.leave {
+            self.jit.exits[id].count = e.count.saturating_add(1);
+        }
         let f = self.ec.frames.last_mut().expect("no frame");
         f.pc = e.pc;
         let (base, code) = (f.base as usize, f.func);
@@ -662,9 +665,18 @@ impl<'p> Vm<'p> {
             self.ec.regs[base + m.slot as usize] = Value::from_raw(*v);
         }
         self.jit.exit_buf = vals;
+        // The end of a loop's body: nothing was assumed wrongly.
+        if e.leave {
+            return self.jit_leave(depth - 1);
+        }
         let code = self.code(code);
         let pre = self.jit_exit_learn(code, e.pc, base, e.entry);
-        let limit = self.jit.entries[e.entry as usize].limit;
+        let Entry { limit, head, .. } = self.jit.entries[e.entry as usize];
+        // A guard before the body's own loop (in its entry block): the interpreter does a
+        // turn first, or the `loop_head` would enter the body again with the same frame.
+        if head != 0 && e.pc == head {
+            self.ec.frames[depth - 1].pc = head + 1;
+        }
         if limit != 0 && e.count + 1 >= limit {
             // Guards before a loop that fail and teach the profile nothing: at their ops next time.
             self.jit.no_hoist[self.jit.entries[e.entry as usize].func as usize] |= pre;
@@ -683,6 +695,7 @@ impl<'p> Vm<'p> {
         if self.ec.frames.get(at).is_none_or(|f| f.flags & NATIVE == 0) {
             return if self.jit_err.is_some() { EXC } else { CONT };
         }
+        self.jit_sp(at);
         if let Some(e) = self.jit_err.take() {
             debug_assert!(self.ec.frames.len() == at + 1, "an exception out of a frame that is not on top");
             // One step of `unwind`: the frame is `ENTRY`, so it stops there.
@@ -703,6 +716,17 @@ impl<'p> Vm<'p> {
         self.jit_finish()
     }
 
+    /// `sp` for the frame `at`, before something allocates or `run` saves `sp` to put it back.
+    /// Machine code keeps none: what is there is of the helper that ran last, maybe in a
+    /// frame above that has returned since, and the registers between this frame's end and
+    /// that were not roots of the collections in between.  (`jit_op` and `jit_direct` set it
+    /// as they are entered.)
+    #[inline]
+    fn jit_sp(&mut self, at: usize) {
+        let f = &self.ec.frames[at];
+        self.ec.sp = f.base as usize + self.codes[f.func.0 as usize].frame as usize;
+    }
+
     /// Runs the frame on top (and the `ENTRY` frame it returns to) in the interpreter.
     fn jit_finish(&mut self) -> u64 {
         match self.run() {
@@ -718,7 +742,8 @@ impl<'p> Vm<'p> {
     /// whose record is at `frame`, and the interpreter runs it (it counts its `Enter`, and may
     /// compile it).
     pub(crate) fn jit_run(&mut self, frame: usize) -> u64 {
-        self.jit_sync(frame);
+        let depth = self.jit_sync(frame);
+        self.jit_sp(depth - 1);
         self.ec.frames.last_mut().expect("no frame").flags &= !NATIVE;
         self.jit.ran[3] += 1;
         self.jit_finish()
@@ -740,17 +765,29 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     pub(crate) fn jit_late(&mut self, site: u32) {
         let Some(fi) = self.ec.frames.last().map(|f| f.func.0 as usize) else { return };
-        let Some(entry) = self.jit.live.get(fi).copied().flatten() else { return };
-        if self.jit.site_seen.get(site as usize).is_some_and(|s| *s) {
+        let entry = self.jit.live.get(fi).copied().flatten();
+        let loops = self.jit_loops(fi as u32);
+        if entry.is_none() && loops.is_empty() || self.jit.site_seen.get(site as usize).is_some_and(|s| *s) {
             return;
         }
         if self.jit.relinked[fi] < crate::jit::MAX_RELINKED {
             self.jit.relinked[fi] += 1;
-            self.jit_retire(entry as usize, Retired::Late);
+            if let Some(entry) = entry {
+                self.jit_retire(entry as usize, Retired::Late);
+            }
+            // The frame is in a loop's body, maybe: it leaves at a patch point, and the loop
+            // is compiled again when it has counted.
+            loops.into_iter().for_each(|e| self.jit_invalidate(e as usize, Retired::Late));
         } else {
             self.jit.see_site(site);
         }
     }
+
+    /// The loops' bodies of `func` that their `loop_head` ops enter.
+    fn jit_loops(&self, func: u32) -> Vec<u32> { self.jit.loops.iter().filter(|l| l.0 == func).map(|l| l.2).collect() }
+
+    /// The word in register `r` of the frame on top.
+    pub(crate) fn jit_reg_bits(&self, r: u32) -> u64 { self.ec.regs[self.cur().base as usize + r as usize].raw() }
 
     /// The body `entry` is no longer what its function is entered by: the `Enter` counts
     /// again, the cells that held the body hold the thunk.  Given up for its exits, it counts
@@ -760,7 +797,33 @@ impl<'p> Vm<'p> {
         let counted = why == Retired::Exits;
         let e = &mut self.jit.entries[entry];
         e.limit = 0;
-        let func = e.func as usize;
+        let (func, head) = (e.func as usize, e.head);
+        if head != 0 {
+            // A loop's body: its `loop_head` counts again, or the loop stays the interpreter's.
+            let Some(at) = self.jit.loops.iter().position(|l| l.2 as usize == entry) else { return };
+            self.jit.loops.swap_remove(at);
+            let made = self.jit.loop_bodies.entry((func as u32, head)).or_insert(1);
+            if !counted {
+                *made -= 1;
+            }
+            let again = *made < crate::jit::MAX_BODIES;
+            if why == Retired::World {
+                self.jit.redone[func] = self.jit.redone[func].saturating_add(1);
+            }
+            if again {
+                // Retired for a better body, the loop is compiled again at its next turn
+                // (what the interpreter has seen is the same); else it counts first.
+                let n = if why == Retired::Late { self.jit.opts.threshold - 1 } else { 0 };
+                self.codes[func].ops[head as usize].set(Op::LoopHead(n));
+            } else {
+                crate::jit::loop_off(self.codes[func], head);
+            }
+            if counted {
+                self.jit.given_up.0 += 1;
+                self.jit.given_up.1 += !again as u32;
+            }
+            return;
+        }
         // unless another body is (or none)
         if self.jit.live.get(func).copied().flatten() != Some(entry as u32) {
             return;
