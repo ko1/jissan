@@ -1304,6 +1304,13 @@ fn integer(vm: &mut Vm) {
             return enumerator(vm, &a, "times", n);
         }
         let mut i = 0;
+        if let Some(mut c) = vm.block_call(&a) {
+            while i < n {
+                vm.block_yield(&mut c, &a, Value::fixnum(i).unwrap())?;
+                i += 1;
+            }
+            return Ok(vm.recv(&a));
+        }
         while i < n {
             vm.yield_block(&a, &[Value::fixnum(i).unwrap()])?;
             i += 1;
@@ -2223,8 +2230,12 @@ fn integer_bits(vm: &mut Vm) {
         }
         let limit = if a.argc > 0 { Some(limit.as_fixnum()) } else { None };
         let mut i = vm.recv(&a).as_fixnum();
+        let mut c = vm.block_call(&a);
         while limit.is_none_or(|l| if step > 0 { i <= l } else { i >= l }) {
-            vm.yield_block(&a, &[Value::fixnum(i).unwrap()])?;
+            match &mut c {
+                Some(c) => vm.block_yield(c, &a, Value::fixnum(i).unwrap())?,
+                None => vm.yield_block(&a, &[Value::fixnum(i).unwrap()])?,
+            };
             i = match i.checked_add(step).filter(|&n| Value::fixnum(n).is_some()) {
                 Some(n) => n,
                 None if limit.is_some() => break,

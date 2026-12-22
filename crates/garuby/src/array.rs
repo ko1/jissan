@@ -273,6 +273,13 @@ fn array(vm: &mut Vm) {
     vm.def(class, "each", 0, |vm, a| {
         if a.blk == NO_BLOCK { return sized_enumerator(vm, &a, "each"); }
         let mut i = 0;
+        if let Some(mut c) = vm.block_call(&a) {
+            while let Some(&x) = vm.array(vm.recv(&a)).unwrap().get(i) {
+                vm.block_yield(&mut c, &a, x)?;
+                i += 1;
+            }
+            return Ok(vm.recv(&a));
+        }
         while let Some(&x) = vm.array(vm.recv(&a)).unwrap().get(i) {
             vm.yield_block(&a, &[x])?;
             i += 1;
@@ -293,9 +300,14 @@ fn array(vm: &mut Vm) {
         let out = vm.new_array(Vec::new());
         let r = vm.push_root(out);
         let mut i = 0;
+        let mut c = vm.block_call(&a);
         let result = loop {
             let Some(&x) = vm.array(vm.recv(&a)).unwrap().get(i) else { break Ok(()) };
-            match vm.yield_block(&a, &[x]) {
+            let y = match &mut c {
+                Some(c) => vm.block_yield(c, &a, x),
+                None => vm.yield_block(&a, &[x]),
+            };
+            match y {
                 Ok(v) => vm.with_array(vm.root(r), |arr| arr.push(v)),
                 Err(e) => break Err(e),
             }
@@ -2001,6 +2013,13 @@ fn range(vm: &mut Vm) {
             return err(ClassId::TYPE_ERROR, format!("can't iterate from {}", class_label(vm, b)));
         };
         let mut i = b.as_fixnum();
+        if let Some(mut c) = vm.block_call(&a) {
+            while hi.is_none_or(|h| i <= h) {
+                vm.block_yield(&mut c, &a, Value::fixnum(i).unwrap())?;
+                i += 1;
+            }
+            return Ok(vm.recv(&a));
+        }
         loop {
             if hi.is_some_and(|h| i > h) {
                 break;
