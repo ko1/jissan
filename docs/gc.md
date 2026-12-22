@@ -8,7 +8,7 @@ builtin ABI in `src/builtins.rs`.
 ## The heap
 
 * An object is an entry of a table, a semispace (`Vec<Object>`): its class, its id, its
-  instance variables, and a body (`Plain`, `String(Vec<u8>)`, `Array(Vec<Value>)`, ...).  The
+  instance variables, and a body (`Plain`, `String(StrBuf)`, `Array(ArrayBuf)`, ...; the two wrap a `Vec`, docs/heap2.md 6.2).  The
   payload of a body is a Rust `Vec`: copying an object moves the Rust value (the slot), not the
   contents of its payload.
 * A `Value` that refers to an object holds its index and the GC count at the time it was made
