@@ -974,7 +974,8 @@ pub(crate) fn class_new(vm: &mut Vm, a: Args) -> Result {
         Some(k) => k,
         None => return err(ClassId::NO_METHOD_ERROR, format!("undefined method 'new' for class {}", vm.class_name(c))),
     };
-    let obj = new_of_kind(vm, c, kind);
+    // A plain object in line, the other kinds a call (binary_trees: +0.5 % instructions with all in line).
+    let obj = if kind == HeapKind::Plain { vm.new_object(c) } else { new_of_kind(vm, c, kind) };
     let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
     vm.push_root(obj);
     let r = vm.send_passing(obj, intern("initialize"), &args, &a);
@@ -1016,6 +1017,7 @@ fn alloc_kind(vm: &Vm, c: ClassId) -> Option<HeapKind> {
 }
 
 /// An empty instance of `c` of `kind` (from `alloc_kind`).
+#[inline(never)]
 fn new_of_kind(vm: &mut Vm, c: ClassId, kind: HeapKind) -> Value {
     match kind {
         HeapKind::Exception => {
