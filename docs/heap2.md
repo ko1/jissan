@@ -1,0 +1,621 @@
+# garuby: the heap and the object layout for the JIT (design)
+
+Status (2026-12-22, heap-0): **design and measurements only; no code in `crates/` changed.**
+docs/jit.md 4.1 kept `Value` = handle and `Vec<Object>` until stage 4 was measured, mainly to
+keep heap.rs safe Rust.  Asked whether to keep it or to redesign first (docs/jit.md 8,
+question 4), the user answered "性能を最優先で", and of `unsafe`: "最小限でいきましょう。ただ、
+要るのもわかるので、躊躇しないでいいです。"  So this memo decides the layout by the machine
+code it allows, and says how to get there without stalling the JIT stages.  It replaces
+docs/jit.md 4.1 and question 4; the rest of docs/jit.md stands.
+
+What was measured and what is estimated or from knowledge is listed in section 9; the questions
+for the user are in section 8.  Line numbers are of 19e90ed (`crates/` is that of 1193b78).
+The measurements are in `~/ruby/src/trials/2026-12-22-garuby-heap-layout-model/` (instruction
+counts on the development machine; no time was measured).
+
+## 0. The decisions in short
+
+| question | decision | why (section) |
+|---|---|---|
+| What is a reference? | **The address of the object** (low 3 bits 0), not an index | 2, 3 |
+| What is an object? | A 16-byte header (`class`, `shape`, kind, flags, size, identity) and its slots **in line** in raw memory; no Rust enum, no `Vec` per object | 4.1 |
+| Arrays, Strings, environments | Elements and bytes in the same heap, behind the object (one bump allocation); environments have their variables in line | 4.2 |
+| The collector | Still Cheney on two semispaces, precise, moving, collecting in the allocation: the same roots, the same rule for Rust code.  Over raw memory, and it no longer visits dead objects | 4.4 |
+| Allocation | A bump pointer and a limit in `Vm`; 13 instructions in line in JIT code | 3, 4.3 |
+| Is "the VM register frame is home, re-read after every call" (docs/jit.md 3.1) still enough? | **Yes**, unchanged, and one thing fewer to re-read (no heap base) | 5.1 |
+| `Value` encoding of Fixnum and Float | As today (63-bit Fixnum, CRuby's flonum); no NaN-boxing | 2 (e) |
+| Generations, write barriers | Not now; the layout leaves room, decided on numbers after stage 4 | 4.6 |
+| The GC count in references (stale-reference check) | Replaced in checking builds by address ranges that are never reused and are unmapped (`PROT_NONE`) once left: a stale use faults, in Rust and in JIT code alike | 5.5 |
+| `unsafe` | About 60 keywords, all in `crates/garuby/src/heap/`; the rest of the crate stays `#![deny(unsafe_code)]` | 5.6 |
+| When | Preparation (H0, H1a) **in parallel now**; the switch (H1b, H2) **between JIT stage 3 and stage 4**; stage 4 is written for the new layout only | 6 |
+
+## 1. Today's layout and what it costs
+
+A reference is `(index << 24) | (gc count << 8) | 0x1c` (value.rs:165) into `Heap::objs:
+Vec<Object>` (heap.rs:201).  `Object` (heap.rs:139–149) is 120 bytes: `ivars: Vec<Value>`,
+`body: Body` (a Rust enum of 16 variants, heap.rs:111–136, whose payloads are `Vec`s and
+`Box`es), `id`, `class`, `shape`.  A collection moves the 120-byte entries to the other `Vec`
+(heap.rs:405–421) and then drops every entry of from-space (heap.rs:327), which frees the
+payload of each dead object.
+
+Measured on 19e90ed (`today.out`, `oc.out`, `opcounts.out`):
+
+* **Allocation is expensive.**  One `[i, i + 1, i + 2]` costs 661.7 instructions, one `"abc"`
+  742.7 (the bench with the allocation minus the same loop without, over 8M).  In gcchurn.rb
+  glibc malloc / free are 29.0 % of all instructions, `new_array` 18.1 %, `Heap::place` 10.5 %,
+  `Vec::from_iter` 5.2 %, `drop_glue<Body>` 1.9 %; the copying itself (`collect_heap`) 1.4 %.
+  So about half of an allocation is the `Vec` payload's malloc and its free at the next
+  collection, and most of the rest is building and moving a 120-byte enum.
+* **Optcarrot hardly allocates**: 501,266 allocations and 4 collections in `-f 180`
+  (47.8G instructions); heap and malloc together are about 1.1 % of the profile.  What it does
+  is read and write: 277.9M ivar gets, 60.8M ivar sets, 44.3M `Array#[]`, 13.6M `Array#<<`,
+  9.7M outer locals, 78.1M sends.  For Optcarrot the layout matters through the access paths.
+* `Class#new` costs about 3,600 instructions (object.rb, binary_trees.rb), but not because of
+  the heap: `alloc_body` (builtins.rs:968: 16 walks of the superclasses and two `intern`s per
+  call) 17–18 %, `intern` 10–14 %, `send_slow`, `send_kw`.  A separate todo (section 7).
+
+What the interpreter does per access today (all in `run_body`, vm.rs): `Heap::get` is a tag
+test, a shift, a bounds check against `objs.len()` and a multiply by 120 (heap.rs:293–301);
+an ivar hit then compares the shape, loads the `Vec`'s pointer and length, checks the index
+and loads the slot (vm.rs:3916–3926); `Array#[]` tests the class and the `Body` tag, then the
+`Vec` (vm.rs:3873–3889); an outer local walks `Body::Env` per hop and then a `Vec`
+(vm.rs:3891–3898).
+
+## 2. The candidates
+
+(a) **today**: handles, 120-byte `repr(Rust)` objects, `Vec` payloads.
+
+(b) **handles kept, `Object` made `repr(C)`** with the first slots in line (128 bytes), fixed
+offsets.  Stays safe Rust.  JIT code still loads the heap base and scales the index; the
+allocator, the collector and the Array path do not change.
+
+(c) **direct pointers to movable objects**: `Value` = address; objects are a header and slots
+in raw memory; small Arrays and Strings have their payload behind them; Cheney's collector
+copies bytes.  Large payloads go to a non-moving list.
+
+(d) **direct pointers, non-moving** (free lists per size, mark and sweep; generations and
+write barriers to bound the marking): CRuby's and JavaScriptCore's shape.
+
+(e) **another `Value` encoding** (NaN-boxing) so that every Float is immediate.
+
+| | (a) today | (b) handles, inline slots | (c) direct, moving | (d) direct, non-moving |
+|---|---|---|---|---|
+| ivar get in JIT code (section 3) | 9 instr, 4 loads | 8, 3 loads | **5, 2 loads** | 5, 2 loads |
+| `a[i]`, guards hoisted | 11, 4 loads | 11 (payload still a `Vec`) | **7, 3 loads** | 7 (CRuby: a flag test and `cmov` more for embedded arrays) |
+| allocation | a call; 660–740 instr measured | the same | **13 in line; 36 through a call, collections included (model)** | a free-list pop in line (about the same), plus a sweep over the whole heap |
+| collection cost | copies 120 bytes per live object, visits and frees every dead one | the same | copies the live bytes; dead objects are not visited | marks the live, sweeps everything; no copying of large live heaps |
+| heap stores | plain | plain | plain | **a write barrier on every store** once generational (+3 instr measured for a card mark) |
+| "re-read after every call" | needed | needed | needed, and enough (5.1) | not needed for the address; still needed for everything a callee can change |
+| fibers, precise roots | as today | as today | as today | as today (values could stay in machine registers only with stack maps or a conservative scan, which docs/jit.md 10 rejected) |
+| fragmentation | none | none | none (compacts at every collection) | yes; CRuby added compaction for it |
+| stale-reference check | GC count in the handle (panic) | the same | unmapped ranges in checking builds (5.5) | not needed (nothing moves); a use after free is found by poisoning |
+| `unsafe` | 0 in heap.rs | 0 | about 60, in `heap/` | about the same, plus the barrier in every store path |
+| size of the change | — | heap.rs, shape.rs, the ivar paths: about 600 lines | section 6: heap.rs rewritten (about 1,500 lines), value.rs, the heap ops of vm.rs, 150 `Body::` matches in the builtins turned into accessors first | (c) plus free lists, sweeping, barriers in every store |
+
+**(b)** buys 1 of the 4 instructions and 1 of the 2 loads of an ivar access and nothing of the
+allocation cost.  It would be thrown away by (c).  Not taken.
+
+**(d)** reads as (c) does.  Its advantage is that an address never changes, which pays only if
+values may stay in machine registers across calls, and that needs stack maps or a conservative
+stack scan in every fiber: docs/jit.md 3.1 and 10 chose the VM frame as home precisely to avoid
+both, and Rust code already follows the moving rule (docs/gc.md).  Its costs are real: no bump
+allocation, a sweep proportional to the heap, fragmentation, and barriers once it is
+generational (which a non-moving collector needs sooner, since it cannot cheaply collect only
+the young).  Not taken.
+
+**(e) NaN-boxing**: not taken.  value.rs:231–249 is CRuby's flonum: every double whose exponent
+is in the middle range is immediate, which covers the Floats programs compute with; the others
+are heap objects (24 bytes under (c), 13 instructions to allocate in line).  NaN-boxing would
+make every double immediate at the price of the Fixnum: 63-bit tagged integers add and compare
+directly on the tagged word (`add; jo`, value.rs:181), a NaN-boxed integer is 32 bits
+(JavaScriptCore) or needs unboxing and re-boxing around each operation and overflows to Bignum
+far sooner, and every pointer use needs a tag check against a range instead of 3 low bits.
+Optcarrot is all Integer.  Where Floats are hot, stage 5 (d) of docs/jit.md unboxes them in JIT
+code, which beats any boxing scheme.  (From knowledge and the reading of value.rs; not
+measured.)
+
+**(c)** is the recommendation.  The rest of this memo is its design.
+
+How the others do it (from knowledge, except where a file is cited):
+
+* **CRuby**: a reference is an address; `RBasic` is 16 bytes (flags with the shape id in the
+  upper 32 bits, class pointer); objects are allocated in slots of 12 sizes from 32 to 1,024
+  bytes (gc/default/default.c:267–269) so that ivars, small Arrays and Strings are embedded;
+  non-moving mark and sweep, generational with write barriers, optional compaction.  YJIT's
+  ivar read is a shape guard and one load when embedded, two when not
+  (yjit/src/codegen.rs:3020–3038); an Array read tests the embed flag and selects the pointer
+  (codegen.rs:7347–7361).  ZJIT allocates embedded Arrays in line (zjit/src/codegen.rs:2364,
+  2408).
+* **V8**: tagged pointers; every object starts with its map (type, layout and prototype in
+  one word, so one compare guards all three); properties in line, elements in a separate
+  backing store reached by one pointer; a semispace nursery with bump allocation in line in JIT
+  code, a mark-compact old space, barriers on stores.
+* **JavaScriptCore**: NaN-boxed values; an 8-byte cell header (structure id, type, flags),
+  properties in line and a "butterfly" pointer for the rest and the indexed elements;
+  non-moving, generational by sticky mark bits, conservative stack scan.
+* **LuaJIT**: NaN-tagged values; non-moving incremental mark and sweep; no fast allocator but
+  allocation sinking (escape analysis) in the JIT.
+* **TruffleRuby**: Java objects under the JVM's moving, generational collectors (bump
+  allocation in thread-local buffers); a shape per object, fields in line with an extension
+  array; Array storage strategies; partial escape analysis.
+* **ASTrust** (`~/ruby/astrust/docs/gc_moving.md` 1): direct pointers, precise moving
+  collection with the same rooting rule; the fixed-size slot moves, payloads stay Rust-owned
+  (so dead objects still need `finalize`).  **koruby_precise** (ASTro `copy`): Cheney over raw
+  memory with payloads in the heap, large ones on a non-moving list: the closest to (c).
+
+The fastest allocators are all bump pointers over a moving young space (V8, the JVMs); the
+tightest field access is a header compare and a load at a fixed offset (all of them).  (c) is
+that, with one space instead of two until numbers ask for two (4.6).
+
+## 3. Machine code per operation
+
+The code a JIT would emit, written by hand and counted (`ops.S`, `ops.out`: 100M turns each,
+the loop's own 2 instructions subtracted, both runs equal).  Each figure includes one load of
+each operand from its VM register and one store of the result (docs/jit.md 3.1); "loads"
+counts the others (heap and `Vm`), "chain" the longest sequence of loads that depend on each
+other.
+
+| operation | today's source | (a) today | (b) | (c) recommended |
+|---|---|---|---|---|
+| `@x` of self (shape guard) | vm.rs:3916–3926 | 9 instr; loads: heap base, shape, `Vec` pointer, slot (chain 3) | 8; base, shape, slot (chain 2) | **5**; shape, slot (chain 1) |
+| `@x = v` of self | vm.rs:3941–3952 | 9 | — | **5** (8 with a card-marking barrier) |
+| `a[i]`, nothing known: heap test, class, Fixnum, bounds | vm.rs:3873–3889 | 17; base, class, length, pointer, element | — | **15**; class, length, pointer, element |
+| `a[i]`, Array and Fixnum known (a loop body after hoisting) | | 11 (chain 3) | 11 | **7** (chain 2) |
+| class guard of a heap receiver (a send) | vm.rs:4091–4095 | 8; base, class | 8 | **7**; class |
+| a local one scope out | vm.rs:3891–3898 | 10; base, parent, `Vec` pointer, variable | — | **4**; parent, variable |
+| allocate an object of 3 slots | vm.rs:906–911, heap.rs:266–273 | a call (660–740 measured for an Array or a String) | a call | **13 in line**: bump, limit check, 2 header stores, 3 slots, result |
+| Fixnum `+`, `<`; flonum arithmetic | vm.rs:3741–3749 | no heap | the same | the same |
+| `a << x` | vm.rs:4318–4332 | a call (about 100, vm.rs:4316) | a call | length and capacity test, one store, length update: about 10 in line; growth is a call |
+| String byte (`getbyte`) | builtin | base, class, `Vec` pointer, length, byte | — | class, pointer, length, byte (as `a[i]`; not counted separately) |
+
+The sequences, for the two that matter most:
+
+```
+; @x of self                (a) today                          (c)
+mov rax, [rbx]              ; self                             mov rax, [rbx]
+mov rcx, [r12 + OBJS_PTR]   ; heap base                        cmp dword [rax + 4], SHAPE
+shr rax, 24                                                    jne  miss
+imul rax, rax, 120                                             mov rdx, [rax + 16 + 8*slot]
+cmp dword [rcx + rax + 116], SHAPE                             mov [rbx + 8*d], rdx
+jne  miss
+mov rdx, [rcx + rax + IVARS_PTR]
+mov rdx, [rdx + 8*slot]
+mov [rbx + 8*d], rdx
+
+; a[i], a and i known       (a) today                          (c)
+mov rax, [rbx + 8*a]                                           mov rax, [rbx + 8*a]
+mov rcx, [rbx + 8*i]                                           mov rcx, [rbx + 8*i]   ; tagged
+mov rdx, [r12 + OBJS_PTR]                                      cmp rcx, [rax + 24]    ; length, tagged
+shr rax, 24                                                    jae  slow
+imul rax, rax, 120                                             mov rsi, [rax + 16]
+sar rcx, 1                                                     mov rax, [rsi + 4*rcx - 4]
+cmp rcx, [rdx + rax + LEN]                                     mov [rbx + 8*d], rax
+jae  slow
+mov rsi, [rdx + rax + PTR]
+mov rax, [rsi + 8*rcx]
+mov [rbx + 8*d], rax
+```
+
+The Array's length is kept as a tagged Fixnum: a tagged index compares against it directly
+(a negative index is a large unsigned number and goes to the slow path), `length` is one load,
+and the element address is `ptr + 4 * tagged - 4`, so the index is never untagged.
+
+In a region without calls the JIT shares guards: under (a) the heap base as well; under (c)
+there is nothing left to share but the shape and class compares themselves.
+
+**What it is worth on Optcarrot** (an estimate by multiplication, not a measurement):
+338.7M ivar accesses × 4 + 44.3M Array reads × 2 to 4 + 9.7M outer locals × 6 + 78.1M class
+guards × 1 = about 1.6G instructions, 7 % of stage 4's gate of 24G and 9 % of ZJIT's 17.3G
+(docs/jit.md 6).  Each also loses two loads from a dependent chain, which instruction counts
+understate (section 7).
+
+## 4. The design of (c)
+
+### 4.1 Values and objects
+
+**`Value`** stays one word, `repr(transparent)`:
+
+* Fixnum (low bit 1), flonum (low bits 10), nil / true / false / undef, Symbol, class: as today
+  (value.rs:142–176).  Classes stay outside the heap (`Vm::classes`), as immediates.
+* a reference: **the object's address**, 8-byte aligned, so low 3 bits 000 and not 0 (`false`
+  is 0).  `is_object` is `v & 7 == 0 && v != 0` (two fused test-and-branch pairs in machine
+  code; counted in section 3).  Every other value has low bits 1, 10 or 100.  `EXC` (0x44,
+  docs/jit.md 3.4) stays free.  Moving `false` off 0 would make it one test and costs one
+  instruction in every truthiness test instead: H1b measures both and keeps the better.
+
+**The header**, 16 bytes, `repr(C)`:
+
+```
++0   class: u32        ClassId
++4   shape: u32        bit 31 FROZEN (as today, shape.rs:20), bit 30 EXT (slots out of line)
++8   kind: u8          Plain, Array, String, Env, Float, Range, Proc, ... (today's Body variants)
++9   flags: u8         FORWARDED, EXTERNAL (owns a Rust payload), EMBEDDED, room for OLD / REMEMBERED
++10  words: u16        the object's size in 8-byte words (what the collector copies)
++12  identity: u32     0 until `object_id` / an identity hash / `inspect` asks (5.4)
++16  slots ...
+```
+
+`class` and `shape` share the first word: a class guard is `cmp dword [o], C`, a shape guard
+`cmp dword [o + 4], S`, both at once is one 8-byte compare.  While an object is being moved,
+its first word holds the new address and `FORWARDED` is set.
+
+**A plain object** (`Body::Plain`) is the header and `cap` slots, ivar `i` at `16 + 8*i`.
+`cap` comes from the class: `Class::slots_hint`, the largest ivar count the class's instances
+have reached (CRuby's `max_iv_count`), at least 3 (40 bytes, CRuby's classic object size;
+today 120 plus the `Vec`).  Unused slots are nil.  When an object needs more slots than it has
+(the first instances of a class; `instance_variable_set` later), its slots move to an
+out-of-line block in the same heap, the pointer goes to `+16`, and the shape gets the `EXT`
+bit: an inline cache holds the shape *with* the bit, so one cached (shape, index) pair always
+means one fixed sequence (in line: one load; `EXT`: two).  **The collector puts an `EXT`
+object back in line when it copies it** (it knows the size then, and every reference is being
+rewritten anyway), clears the bit and raises the class's hint.  Optcarrot's CPU and PPU are
+the first and only instances of their classes with dozens of ivars: they are `EXT` until the
+first collection; an object that takes the `EXT` miss path often asks for a collection
+(`Heap::request_collection`, heap.rs:283).
+
+Objects of the other kinds have no ivar slots of their own; an ivar set on one (an Array or
+String subclass, an Exception) goes to a side table in `Vm` keyed by the identity, traced when
+the object is reached as the fiber table is (docs/gc.md "Fibers").  CRuby does the same
+(its generic ivar table).  It is the slow path it is today; nothing hot depends on it.
+
+### 4.2 Arrays, Strings, environments, the rest
+
+* **Array**: header, `ptr` at +16, `len` at +24 (a tagged Fixnum).  `ptr` points at the
+  elements, a block in the same heap with a one-word header (kind, capacity) so that the heap
+  can be walked object by object.  A new Array gets its block right behind it in the same
+  bump (`[a, b, c]`: 64 bytes in all; today 144 charged).  Access is always through `ptr`: no
+  "embedded?" test (CRuby's costs a flag test and a `cmov`).  Growth allocates a new block
+  (bump, doubled) and leaves the old one to the collector, which copies the object and its
+  block together again.
+* **String**: the same with bytes (`ptr`, `len`, capacity in the block's header).
+* **Environment**: header, `parent` at +16, the variables in line from +24 (the count is known
+  to the compiler).  An outer local is one load per hop and one for the variable.
+* **Float, Range, Proc, Method, Binding, Fiber**: their fields in line (today's `ProcData`
+  etc. are plain `Copy` data; they become `repr(C)` structs).
+* **Hash, Bignum, Regexp, MatchData, Exception**: the header and one word, the pointer of
+  today's Rust payload (`Box<RHash>` ...), flagged `EXTERNAL`.  The heap keeps a list of them;
+  after a collection it drops the payloads of those that were not copied.  That is the only
+  per-dead-object work left, and it is proportional to these kinds, not to all objects.
+  Moving `RHash`'s tables into the heap is a later step with its own measurement.
+* **Large payloads** (an element or byte block of 4 KiB or more, ASTro's limit, to be tuned):
+  allocated outside the semispaces on a non-moving list, marked when their object is copied,
+  freed after the collection otherwise.  Only the 32-byte object moves.  Optcarrot's big
+  tables are of this kind.
+
+### 4.3 Allocation
+
+`Vm` (so JIT code at fixed offsets from `r12`) holds `top` and `limit`.  An allocation is
+`p = top; top += size; if top > limit: slow path`.  The limit is the collection threshold, not
+the end of the mapping: each semispace reserves address space generously (ASTro reserves
+64 GiB per semispace; pages are committed as they are touched).
+
+* The slow path is today's `Vm::alloc` (vm.rs:906): collect if due, then allocate.  **A
+  collection happens only there**: every allocation is a GC point exactly as now.
+* **Growing a payload is not a GC point**, as `Vec::push` is not today (docs/gc.md "When it collects":
+  growth is only charged; ASTrust's gc_moving.md 2.1): it bumps past the limit if it must and only
+  makes the next allocation collect, as `Heap::charge` does (heap.rs:277).  So the 56
+  `with_array` and 9 `with_string` call sites keep their contract.
+* Today `Vm::alloc` takes a finished Rust `Object` and treats it as a root while it collects
+  (`forward_fields`, heap.rs:392).  The hot constructors change shape: collect first, then
+  write the object from values that are already roots (`NewArray` copies from the registers;
+  a String literal from its bytes).  `new_array(Vec<Value>)` stays for cold builtins (the
+  `Vec` is the pending root, as now).
+* Between an allocation and the next GC point the object must be complete (every slot a
+  `Value`), because the collector walks to-space and `sclass_gc` walks the copied objects.
+
+`bump.rs` models this as a runtime function with a Cheney collector: gcchurn's pattern costs
+**36.0 instructions per Array** with its 106 collections included (today 661.7), binary_trees'
+80.3 per node for build, walk and 15 collections (the heap's share today is small there; the
+5,260 per node are `Class#new`).
+
+### 4.4 The collector
+
+Cheney's algorithm as now, with the same interface to the rest of the VM:
+`Heap::start`, `Collector::forward(&mut Value)` for each root, `drain`, `reached`, `finish`
+(heap.rs:315–421).  So `collect_heap`'s list of roots (vm.rs:930–981), `Ctx::forward_roots`
+(vm.rs:501), `Fibers::trace` and `trace_weak` keep their structure.  What changes inside:
+
+* `forward` copies `words * 8` bytes to to-space's bump pointer (and the object's payload
+  block behind it, fixing `ptr`; an `EXT` object is laid out in line), stores the new address
+  in the old header, returns the address;
+* the scan walks to-space by `words` and visits slots by `kind` (today's `each_value_mut`,
+  heap.rs:158–190);
+* from-space is not visited at the end: no `drop` of 120-byte entries (heap.rs:327).  Only the
+  `EXTERNAL` list and the large-payload list are swept;
+* `Collector::copied()` (sclass_gc.rs:148) becomes a walk of to-space from a saved position;
+  `Heap::find_of_class` (heap.rs:308) a walk of the active space;
+* the threshold policy stays (`max(4 MiB, live × 2)`, heap.rs:195–197, 334), counted in bytes
+  bumped plus what `EXTERNAL` payloads charge.
+
+### 4.5 What the interpreter's fast paths become
+
+* `class_of` of a heap object: one load (today: shift, bounds check, multiply, load;
+  vm.rs:987–999, 4091).
+* ivar get / set hit: tag test, shape compare, load or store.  "The shape has no such ivar"
+  (today the index `u32::MAX` and a bounds check, vm.rs:3922) and `EXT` become variants the
+  miss path writes into the op (the ops are `Cell`s, docs/ivar.md 2).
+* `opt_aref` / `opt_aset` / `opt_ltlt`: class compare, then the sequences of section 3.
+  The invariant "class Array exactly implies an Array body" is enforced by the heap
+  (`kind` is set with the class at allocation), so the second test goes.
+* `GetLocal` / `SetLocal`: loads at fixed offsets.
+
+### 4.6 Generations: not now
+
+A semispace copies every live byte at each collection; with the threshold at twice the live
+size that is at most half a byte copied per byte allocated, whatever the heap size, and
+nothing per heap store.  A nursery with an old space copies less when the live set is large
+and most allocations die young, and costs a barrier on every heap store: a card mark is 3
+instructions (ivar set 8 against 5, `ops.out`), on 60.8M ivar sets and 14.4M Array stores in
+Optcarrot, which collects 4 times.  So: build (c) with one space; keep the flag bits (OLD,
+REMEMBERED) and make every heap store go through one function in `heap/` and one emitter in
+the JIT, so that a barrier is one change; decide after stage 4 on the collector's share in
+`gen_gc.rb`, `gc_wb.rb`, `gcchurn.rb`, `binary_trees.rb` (rubyharness `bench/`) and Optcarrot
+with a large `-f`.
+
+## 5. How the rest of the VM is affected
+
+### 5.1 The JIT's invariant: re-reading is still enough
+
+docs/jit.md 3.1: before every call every live value is in its VM register slot, and after the
+call it is read from the slot again.  Under direct pointers this is still sufficient, for
+these reasons:
+
+1. The collector rewrites exactly the root slots (`regs[..sp]`, the context's roots, the
+   blocks: vm.rs:940–947).  With handles the rewritten word was a new index; now it is the new
+   address.  Code that re-reads the slot gets a valid reference either way.
+2. Collections happen only inside calls (the allocation slow path, helpers, callees).  Between
+   two calls nothing moves, so an address in a machine register is good until the next call:
+   the same window in which a handle was good.
+3. What must be dead across a call shrinks: under handles it was the heap base, the object
+   address and the `Vec` pointer; now it is the payload pointer (`[a + 16]`) and slot
+   addresses.  The LIR rule "a heap-derived value is not live across a call" (docs/jit.md 4.2)
+   covers them unchanged; a `Value` in a register is covered by the home rule itself.
+4. Allocation in line is not a GC point on its fast path; its slow path is a call like any
+   other, so the values live across it are in their slots.  The new object's address is a
+   `Value` in a register until it is stored to its slot, and the object is complete before the
+   next call (4.3).
+5. Nothing is keyed by an address across a collection: inline caches hold classes and shapes,
+   identity hashes come from the header's identity (5.4), constants that are heap objects are
+   read from a root (docs/jit.md 4.3), and generated code contains no reference.
+
+No stack maps, no pinning, no read barrier.  What direct pointers add is the *consequence* of
+breaking the rule: section 5.5.
+
+### 5.2 Rust code
+
+The rule of docs/gc.md is unchanged: a heap value in a Rust local is stale after a GC point.
+Access goes through `Heap` methods whose borrows the compiler checks as today: `heap.slots(v)
+-> &[Value]`, `heap.array(v) -> Option<&[Value]>`, `heap.with_array(v, |a: &mut ArrayBuf|
+...)`: a reference into the heap borrows the heap, and an allocation needs `&mut Vm`, so no
+slice survives a GC point.  A stale `Value` (it is `Copy`) is what the compiler cannot see:
+today and tomorrow alike.
+
+**Is the `with_array` / `with_string` closure API enough to hide the layout?**  Its shape is
+(the borrow is scoped, growth is charged), its parameter type is not: the closures get
+`&mut Vec<Value>` / `&mut Vec<u8>` (vm.rs:4831, 4841), and a block in the GC heap cannot be a
+`Vec`.  They get `&mut ArrayBuf` / `&mut StrBuf` instead: types of our own that deref to a
+slice (so reads, `sort`, `reverse`, iteration compile as they are) and have the `Vec` methods
+the closures use (`push` in 19 of them, `truncate`, `remove`, `insert`, `pop`, `extend`,
+`drain`, `retain`, `split_off`, `clear`, `extend_from_slice`).  What leaks besides
+(`grep` in `crates/garuby/src`):
+
+| leak | sites | where |
+|---|---:|---|
+| lines with `Body::` outside heap.rs | 148 | builtins.rs 33, vm.rs 31, regexp_stub.rs 16, hash.rs 15, array.rs 12, binding.rs 10, method.rs 10, 9 more files |
+| `heap.get(..)` / `get_mut` (then `.class`, `.shape`, `.id`, `.ivars`, `.body`) | 73 | vm.rs 42, builtins.rs 16, binding.rs 8, hash.rs 4, proc.rs 3 |
+| `.ivars` outside heap.rs (some are a class's own) | 28 | vm.rs 12, builtins.rs 8, shape.rs 6 |
+| `array_mut` (`&mut Vec` without the closure) | 10 | builtins.rs 4, vm.rs 3, method.rs 2, binding.rs 1 |
+| `vm.array(v) -> Option<&Vec<Value>>` | 122 | read-only: `&[Value]` is source compatible but for `Vec`-only calls |
+| `string_bytes(v) -> Option<&[u8]>` | 152 | already a slice: no change |
+
+Step H0 (section 6) removes these while the heap is still today's, so that the switch itself
+touches the heap and the interpreter and not 16 other files.
+
+### 5.3 Fibers and singleton classes
+
+* **Fibers** (fiber.rs, docs/gc.md "Fibers"): unchanged.  A suspended fiber's roots are its
+  context's registers, roots and blocks; its native stack holds no heap value
+  (docs/frames.md 8.3), which is what makes direct pointers safe there too.  `Body::Fiber(u32)`
+  stays an index into the table.  `Collector::reached` reads `FORWARDED` in the old header.
+* **Singleton classes** (sclass_gc.rs): classes are not heap objects and class values are
+  immediates, so `Collector::forward`'s marking (heap.rs:396–401) is unchanged; "the objects
+  copied since the last pass" is a to-space walk (4.4).
+
+### 5.4 `object_id` and identity hashes
+
+Today `Object::id` is a `u64` given to every object at allocation (heap.rs:267) and read by
+`object_id` (builtins.rs:526), identity hashes (hash.rs:237, 358), `inspect`
+(builtins.rs:4202, proc.rs:125, binding.rs:255) and comparisons (proc.rs:118,
+builtins.rs:4459).  It stays in the header so that an identity hash is one load and survives
+moving, but as 32 bits assigned from a counter the first time it is asked for (0: none yet).
+Most objects are never asked.  2^32 objects *given an identity* in one process is the limit;
+past it the VM stops with a message.  The alternative is a 24-byte header with 64 bits (8
+bytes more on every object); question 4.
+
+### 5.5 The stale-reference check
+
+Today a reference carries the GC count and a debug or `gc_check` build panics in `Heap::get`
+on an old one (heap.rs:293–298) and on an old root (heap.rs:408–410); a release build reads
+whatever object has that index now, which is wrong but memory-safe.  With direct pointers a
+stale reference in a release build reads memory that may hold another object or the middle of
+one: the rooting rule becomes a memory-safety rule.  The check that replaces the GC count, in
+debug builds and with `gc_check`:
+
+* to-space of each collection is a **fresh range of addresses**, taken upward from one large
+  reservation, never reused; the range just left is made `PROT_NONE` and its pages are given
+  back.  (Ranges are adjacent, so the unmapped part is one mapping.)  ASTro's
+  `ASTRO_GC_PURGE` is the same idea with two planes;
+* any use of a stale reference, **in Rust or in JIT code**, faults at once; a `SIGSEGV`
+  handler in `heap/` prints "a stale reference 0x... of collection N (now M): not rooted
+  across a GC?" from the address alone (a fault in a fiber stack's guard page is told apart by
+  its range, fiber_os.rs) and aborts;
+* the collector asserts that every root it is given lies in from-space (a range compare),
+  which is today's "a stale root" assertion.
+
+With `GARUBY_GC_STRESS=1` every allocation retires a range, so a value kept across any
+allocation faults at its next use.  This is stronger than today's for JIT code, whose in-line
+heap reads no GC count could check (docs/jit.md 4.1, last paragraph).  What neither catches: a
+stale value that is only compared or stored, never followed.  Release builds do not check.
+
+### 5.6 `unsafe`
+
+All in `crates/garuby/src/heap/` (`#[allow(unsafe_code)]` there, `deny` everywhere else, each
+entry in docs/unsafe.md in its form).  Estimate, about 60 keywords:
+
+| module | operations | why not safe Rust | safe alternative and its price |
+|---|---|---|---|
+| `heap/mem.rs` | `mmap` / `mprotect` / `madvise` / `munmap` of the spaces; `sigaction` for the checking handler (about 10) | FFI; raw memory | `Vec<u64>` as a space: no fresh ranges, no `PROT_NONE` (the stale-reference check is lost), a reallocation moves the heap under JIT code |
+| `heap/object.rs` | reading and writing headers and slots through a reference; making `&[Value]` / `&mut [Value]` / `&[u8]` of a block (about 30, behind a dozen small functions) | a `Value` is an address the compiler knows nothing about | (a) or (b): handles into a `Vec`.  Measured in section 3: 4 instructions and 2 loads per ivar access, the allocation cost of section 1 |
+| `heap/gc.rs` | copying an object (`copy_nonoverlapping`), forwarding, the to-space walk (about 10) | the same | the same |
+| `heap/object.rs` | `Box::into_raw` / `from_raw` of `EXTERNAL` payloads (about 5) | ownership passes through raw memory | payloads in a side `Vec` indexed from the object: one more load per Hash operation |
+
+The accessors are safe functions with a precondition the compiler does not check: *the
+reference is current* (it was read from a root, or made, after the last GC point).  Only
+`heap/` can make a reference, and the kind is checked before a body is read as an Array or a
+String (as the `match` on `Body` does now), so staleness is the one hole, and 5.5 is its
+test.  docs/unsafe.md states it as fiber_os.rs's rule 1 is stated (2.1 there).
+
+JIT code's entry J5 (the probe of `Vec`'s field order, docs/jit.md 4.6) is not needed any
+more: the layouts are `repr(C)` and their offsets are `offset_of!`.
+
+## 6. Migration
+
+Each step merges on its own.  All steps: warnings 0, `cargo test`, `make test` against CRuby
+master (PASS lines not fewer), `make test STRESS=1`, `ruby tools/check_todo.rb` = 0, the
+`unsafe` count equal to docs/unsafe.md.  Instruction counts (`instructions:u`, this machine,
+min of 3, per benchmark) against the base of the step; today's are:
+
+| bench | today (19e90ed) |
+|---|---:|
+| fib | 10,095.7M |
+| tak | 33,153.7M |
+| loop | 5,717.7M |
+| gcd | 7,041.5M |
+| Optcarrot -f 180 (checksum 59662) | 47,806.5M |
+| gcchurn.rb (the allocation-heavy one: 8M small Arrays) | 8,647.6M |
+| binary_trees.rb (2.1M objects that survive a while) | 11,032.2M |
+
+(the first five from docs/jit.md 1.1, the last two from `today.out`.)
+
+| step | what | files | gate | who, when |
+|---|---|---|---|---|
+| **H0 the API** | Section 5.2's table to zero while the heap stays today's: accessors on `Heap` / `Vm` for class, shape, identity, slots and each body kind; `ArrayBuf` / `StrBuf` (wrappers of `Vec` for now) in the closures; typed constructors instead of `Vm::alloc(Object::new(..))`; `Object` and `Body` private to heap.rs | heap.rs (the accessors), the helper part of vm.rs (4798–4900) and its `Body::` sites outside `run_body` / `send_op` / `invoke`, builtins.rs, array.rs, hash.rs, strings.rs, regexp_stub.rs, method.rs, binding.rs, proc.rs, float.rs, bignum.rs, structs.rs, random.rs, stdio.rs, require.rs, env.rs, fiber.rs, sclass_gc.rs.  Not: `run_body`, the call path, compile.rs, code.rs, `jit/` | the seven benches within ±0.3 %; `grep -c 'Body::'` only in heap.rs | does not touch the interpreter core or the JIT: **in parallel with stages 0–3**.  H0a (the accessor API and vm.rs's helpers) is design; H0b (the builtin files, one by one, checked by the tests) is mechanical |
+| **H1a the new heap, not wired in** | `heap/` as a module beside heap.rs: spaces, header, the kinds of 4.1–4.2, bump allocation, Cheney, `EXT` and putting back in line, the `EXTERNAL` and large lists, the checking mode of 5.5; unit tests for each, and a test that drives it with `bump.rs`'s two workloads | new files `crates/garuby/src/heap/*.rs`, one line of lib.rs, docs/unsafe.md | `cargo test -p garuby --lib heap::`; the churn workload at most 60 instructions per Array (model: 36.0); the tests also under Miri with the spaces from `std::alloc` | new files only: **in parallel with anything** |
+| **H1b the switch** | `Value`'s reference is an address; heap.rs goes, `heap/` behind H0's API; objects, environments, Floats, Ranges, Procs in line; Arrays and Strings keep a Rust `Vec` for now as `EXTERNAL` payloads; the interpreter's heap ops (4.5); roots and weak tables on the new collector; the identity; the checking mode on in debug builds; docs/gc.md rewritten | value.rs, heap.rs -> `heap/`, vm.rs (`alloc`, `collect`, `class_of`, the ivar / aref / local ops of `run_body`, `opt_ltlt`, `opt_aset`, `send_op`'s class load, `get_ivar_miss`, `set_ivar_miss`), shape.rs, code.rs (the ivar op variants), sclass_gc.rs, fiber.rs, hash.rs (identity hash), tests/run.rs; `jit/layout.rs` and the JIT's class-guard emitter | fib, tak, gcd, loop not above +0.3 % (expected −0.5 to −1.5 %: `class_of` in `send_op`); Optcarrot not above today's (expected −4 to −6 %); ivar.rb and binary_trees.rb not up; all tests in checking mode, STRESS included, and in the JIT's test modes | the interpreter core: **the one core slot, between JIT stage 3 and stage 4** |
+| **H2 payloads in the heap** | Array elements and String bytes as heap blocks (`ArrayBuf` / `StrBuf` become views of them), allocation behind the object, the large list, `NewArray` / `NewString` from registers and literals without a `Vec` | `heap/`, vm.rs (`NewArray`, `NewString`, `SplatArray`, `opt_ltlt`, `opt_aset`), array.rs and strings.rs only where a `Vec` was built to be handed over | gcchurn at most 4.5G (now 8.65G; expected about 4.0G: 3.35G without the allocation + 8M × about 80); `str_alloc.rb` (the trial's `bench/`) at most 3.0G (now 7.14G); Optcarrot, array_access.rb, aryidx.rb not up | core slot, **before stage 4's Array work**; stage 4 may start with OSR, ivars, locals and constants beside it only if the lead accepts two tasks on vm.rs |
+| **stage 4** (docs/jit.md 6) | as planned, on the new layout: ivar get / set, `Array#[]` / `[]=` / `<<`, locals, and **allocation in line** (`NewArray`, plain objects with the class's slot hint) | `jit/` | docs/jit.md's gates, with Optcarrot's tightened to what stage 4 measures | after H2 |
+| **H3 generations?** | the decision of 4.6, on numbers | — | the collector's share per benchmark, on sp4 | after stage 4 |
+
+**Where it fits.**  The heap switch should land **between stage 3 and stage 4**, with H0 and
+H1a done in parallel before it:
+
+* stages 0–2 do not read the heap from machine code (Fixnum guards, `Interp`, the frame);
+* stage 3 reads one thing: the class of a heap receiver.  It should emit it through one
+  function over `jit/layout.rs`, and leave `attr_reader` / `attr_writer` in line (an ivar
+  access) to stage 4.  H1b then changes one emitter;
+* stage 4 is all heap access.  Written on today's layout it would need the `objs_ptr` mirror,
+  `#[repr(u8)]` on `Body`, the `Vec` probe (docs/jit.md 4.1 items 3–5, 4.6 J5) and then be
+  rewritten.  **Stage 4 should assume this memo's layout and nothing else**: offsets from
+  `offset_of!` on `repr(C)` types, `top` / `limit` in `Vm`, tagged Array lengths, the shape
+  with its `FROZEN` and `EXT` bits as the whole guard for an ivar access;
+* putting H1b before stage 2 or 3 instead would delay the first JIT numbers (gcd, fib) by the
+  largest step of this plan for no gain: fib and tak do not touch the heap beyond `self`'s
+  class.  Putting it after stage 4 means writing stage 4 twice.
+
+With two agents at a time: the off-core slot does stage 1, then H0 and H1a; the core slot
+does stage 0, 2, 3, then H1b, H2, then stage 4.  If stage 0 ends before stage 1, H0a fits in
+the core slot's gap.
+
+## 7. What it costs the interpreter, and the risks
+
+Expected instruction counts (estimates; each is a gate above):
+
+| bench | expected after H1b + H2 | from |
+|---|---|---|
+| fib, tak | −0.5 to −1.5 % | `send_op` reads the receiver's class with one load instead of shift, bounds check, multiply, load (vm.rs:4091); one more test in `is_object` |
+| gcd, loop | ±0.3 % | no heap access in the loop |
+| Optcarrot | −4 to −6 % | 338.7M ivar hits and 44.3M Array reads lose a bounds check, a multiply and a `Vec` hop each; `Array#<<` no longer charges capacity through a `Vec` |
+| gcchurn | about −50 % | 661.7 instructions per Array against a model of 36 plus the op's own work |
+| binary_trees, object.rb | a few % | they are `Class#new`'s 3,600 instructions, not the heap's; **todo: a per-class allocation record instead of `alloc_body`'s walks** (it also gives H1b the slot hint) |
+
+Risks:
+
+* **A rooting bug becomes a memory error** in release builds instead of a wrong object.  The
+  tests run in checking mode (5.5), which faults at the first use, and GC stress makes every
+  allocation retire a range; the JIT's GC-stress modes get the same check for free.  What stays
+  uncovered is what the tests do not run.
+* **One large merge** (H1b): the encoding of a reference cannot change in halves.  H0 confines
+  it to the heap, the interpreter's heap ops and the collector's callers; H1a has the heap
+  tested before it is used.  A cargo feature that keeps both heaps was considered and not
+  taken: it would put `cfg`s into `run_body` and double every gate.
+* **Instruction counts are not time.**  The gain of (c) is mostly loads removed from dependent
+  chains, which counts understate; the loss could be anything the model has not seen.  H1b and
+  H2 are measured on sp4 by the lead before stage 4 starts.
+* **Interior pointers** (`ptr` of an Array whose block is behind it) are the collector's to
+  fix; a missed case corrupts quietly.  H1a's tests cover growth, shrink, `dup`, `EXT`, large
+  payloads, each under a collection at every allocation.
+* **`EXT` objects before their first collection** take the two-load path; a program that
+  allocates nothing after setup never collects.  The miss path asks for a collection (4.1);
+  whether that is enough is checked on Optcarrot (its CPU and PPU objects) in H1b.
+* **Copying large live heaps**: Optcarrot would copy about 38 MB per collection (391,691
+  objects at 40–64 bytes plus payloads below the large limit; today 47 MB of 120-byte entries
+  move), 4 times.  A benchmark with hundreds of MB live pays more: 4.6.
+* **The identity counter** (5.4) is a new limit.
+* **Rust's aliasing rules** for slices into raw memory while JIT code writes the same memory:
+  the same position as fiber_os.rs #9 (docs/unsafe.md): no Rust reference into the heap is
+  alive across a call into generated code, since each borrows `Vm`.
+
+## 8. Questions for the user
+
+1. **Do we take direct pointers with a raw-memory Cheney collector (c)?**  Yes: 4 instructions
+   and 2 loads fewer per ivar access in JIT code, allocation 13 instructions in line instead
+   of a 660-instruction call, and heap.rs becomes about 60 `unsafe` keywords with stale
+   references a memory error in release builds (a fault with a message in checking builds).
+   No, handles with inline slots (b): heap.rs stays safe Rust, 1 of the 4 instructions,
+   nothing for allocation.  No, keep today's until stage 4 is measured: nothing changes now
+   and stage 4 is written twice if we switch later.  Recommendation: (c).  Until answered:
+   only H0 (useful under every answer) is started.
+2. **Does the switch go between JIT stage 3 and stage 4, with its preparation in parallel
+   now?**  Between 3 and 4: fib / tak numbers come first, stage 4 is written once.  Before
+   stage 3: the heap is settled earlier and the first JIT numbers wait for it.  After stage 4:
+   the earliest Optcarrot JIT number, on a layout we then replace.  Recommendation: between 3
+   and 4.  Until answered: H0 and H1a, which fit every order.
+3. **Generations and write barriers: later, on numbers?**  Later: no barrier on any store,
+   one space, decided after stage 4 with the collector's share per benchmark.  Now: fewer
+   bytes copied when the live heap is large, 3 instructions on every heap store, and a second
+   space to get right before anything is measured.  Recommendation: later.
+4. **Is a 32-bit identity (`object_id`, identity hash) per object acceptable, with a hard stop
+   after 2^32 objects have been given one?**  Yes: a 16-byte header.  No: a 24-byte header
+   (8 bytes on every object) or a side table (a hash lookup per identity hash).
+   Recommendation: 32 bits, assigned only when asked for.
+
+## 9. Checked and not checked
+
+Checked (the command or the place):
+
+* the per-operation counts of section 3: `ops.S`, `ops.sh`, `ops.out` (2 runs, equal);
+* today's allocation costs and profiles: `today.sh`, `today.out` (3 runs, spread < 0.001 %);
+  Optcarrot's GC statistics, profile and operation counts: `oc.out`, `opcounts.out` (1 run
+  each; the counters are a patch on a scratch copy, `patch_counts.rb`);
+* the allocator model: `bump.rs`, `bump.out` (3 runs, equal);
+* today's code at the lines cited (read); the leak counts of 5.2 (`grep -c`);
+* CRuby's slot sizes, YJIT's ivar and Array sequences, ZJIT's in-line Array allocation: the
+  files and lines cited in section 2 (read there, not run);
+* ASTrust's direct pointers and Rust-owned payloads: its gc_moving.md section 1.
+
+Not checked (estimates, or from knowledge):
+
+* every "expected" figure of sections 3 (the 1.6G on Optcarrot), 6 and 7: multiplications of
+  measured counts by modelled differences.  Nothing here ran garuby on the new layout;
+* the interpreter's own per-access cost today and after (its paths were read, not counted);
+* time, on any machine;
+* that the hand-written sequences are what the JIT's backend will emit;
+* V8, JavaScriptCore, LuaJIT, TruffleRuby and koruby_precise: from knowledge of their design,
+  not re-read for this memo;
+* NaN-boxing's costs (section 2 (e)): reasoned, not modelled;
+* the `unsafe` count, the line counts of section 2's table and the 4 KiB large-payload limit:
+  estimates;
+* that `mprotect` per collection under GC stress is fast enough for the test suite's checking
+  mode (a debug build already runs stress several times slower than release);
+* a generational collector, large live heaps, and `RHash` tables in the heap: not designed
+  beyond the room left for them.
