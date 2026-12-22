@@ -342,12 +342,13 @@ pub struct Options {
     pub code_mib: u32,
     /// `GARUBY_JIT_PERF_MAP=1`: `/tmp/perf-<pid>.map` names the machine code, for `perf`.
     pub perf_map: bool,
-    /// `GARUBY_JIT_OPT=0`: no pass over the KASSAN (docs/jit-opt.md).
+    /// `GARUBY_JIT_OPT=1`: the passes over the KASSAN (docs/jit-opt.md).  Off by default
+    /// until dce keeps a division that may raise (jitfuzz 700155).
     pub opt: bool,
 }
 
 impl Default for Options {
-    fn default() -> Self { Options { on: false, threshold: DEFAULT_THRESHOLD, stats: 0, exit_stress: 0, exit_limit: DEFAULT_EXIT_LIMIT, dump: 0, code_mib: DEFAULT_CODE_MIB, perf_map: false, opt: true } }
+    fn default() -> Self { Options { on: false, threshold: DEFAULT_THRESHOLD, stats: 0, exit_stress: 0, exit_limit: DEFAULT_EXIT_LIMIT, dump: 0, code_mib: DEFAULT_CODE_MIB, perf_map: false, opt: false } }
 }
 
 impl Options {
@@ -373,7 +374,7 @@ impl Options {
             o.exit_limit = n;
         }
         o.perf_map = std::env::var("GARUBY_JIT_PERF_MAP").is_ok_and(|v| v == "1");
-        o.opt = !std::env::var("GARUBY_JIT_OPT").is_ok_and(|v| v == "0");
+        o.opt = std::env::var("GARUBY_JIT_OPT").is_ok_and(|v| v == "1");
         Ok(o)
     }
 
