@@ -182,8 +182,10 @@ fn plain_objects_slots_and_ext() {
             let o = m.heap.new_object(ClassId(50), 9 | SHAPE_FROZEN, 0);
             m.roots.push(o);
             assert_eq!(m.heap.slots(o), [Value::NIL; 3]);
-            let id = m.heap.identity(o);
-            assert_eq!((id, m.heap.identity(o)), (1, 1));
+            // Through `&Heap`, with a slice of the object's slots alive.
+            let (h, s) = (&m.heap, m.heap.slots(o));
+            let id = h.identity(o);
+            assert_eq!((id, h.identity(o), s.len()), (1, 1, 3));
             for i in 0..3 {
                 let s = m.new_string(&format!("iv{i}"));
                 m.heap.slots_mut(m.roots[0])[i] = s;
@@ -202,14 +204,14 @@ fn plain_objects_slots_and_ext() {
                 let s = m.new_string(&format!("iv{i}"));
                 m.heap.slots_mut(m.roots[0])[i] = s;
             }
-            // A collection puts it back in line and reports the size.
+            // A collection puts it back in line and reports its class and shape.
             m.collect();
             let o = m.roots[0];
             assert_eq!((m.heap.shape(o), m.heap.slots(o).len(), m.heap.class(o), m.heap.identity(o)), (11, 40, ClassId(50), id));
             for i in 0..40 {
                 assert_eq!(m.heap.string(m.heap.slots(o)[i]), Some(format!("iv{i}").as_bytes()));
             }
-            assert!(m.heap.take_slot_hints().contains(&(ClassId(50), 40)) && m.heap.take_slot_hints().is_empty());
+            assert!(m.heap.take_slot_hints().contains(&(ClassId(50), 11)) && m.heap.take_slot_hints().is_empty());
             assert_eq!(m.heap.used(), Heap::object_bytes(40) + 40 * Heap::string_bytes(4));
             assert_eq!(m.heap.find_of_class(ClassId(50)), Some(o));
             assert_eq!(m.heap.find_of_class(ClassId(51)), None);

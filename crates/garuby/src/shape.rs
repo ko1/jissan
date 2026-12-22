@@ -71,6 +71,9 @@ impl Shapes {
         t
     }
 
+    /// How many slots an object of shape `s` uses.
+    pub fn len(&self, s: ShapeId) -> usize { self.shapes[(s & !(FROZEN | SHAPE_EXT)) as usize].len as usize }
+
     /// The names of shape `s` in slot order.
     pub fn names(&self, s: ShapeId) -> Vec<Sym> {
         let mut s = s & !FROZEN;
@@ -140,6 +143,7 @@ mod tests {
         assert_eq!(h.shape(x), h.shape(y));
         assert_ne!(h.shape(x), h.shape(z));
         assert_eq!(t.names(h.shape(z)), vec![b, a]);
+        assert_eq!((t.len(ROOT), t.len(h.shape(x)), t.len(h.shape(z) | FROZEN | SHAPE_EXT)), (0, 3, 2));
         assert_eq!(t.remove(&mut h, x, b), Some(Value::fixnum(2).unwrap()));
         assert_eq!(t.names(h.shape(x)), vec![a, c]);
         assert_eq!(t.get(&h, x, c), Some(Value::fixnum(3).unwrap()));
