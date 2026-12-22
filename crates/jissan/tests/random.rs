@@ -68,8 +68,8 @@ struct G<'a> {
 const CONDS: [Cond; 10] =
     [Cond::Eq, Cond::Ne, Cond::Lt, Cond::Le, Cond::Gt, Cond::Ge, Cond::Ult, Cond::Ule, Cond::Ugt, Cond::Uge];
 const FCONDS: [FCond; 6] = [FCond::Eq, FCond::Ne, FCond::Lt, FCond::Le, FCond::Gt, FCond::Ge];
-const BINS: [BinOp; 9] =
-    [BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::And, BinOp::Or, BinOp::Xor, BinOp::Shl, BinOp::Shr, BinOp::Sar];
+const BINS: [BinOp; 11] =
+    [BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::And, BinOp::Or, BinOp::Xor, BinOp::Shl, BinOp::Shr, BinOp::Sar, BinOp::Rol, BinOp::Ror];
 
 impl G<'_> {
     /// A new integer value, not yet defined: often with a home.
@@ -170,7 +170,7 @@ impl G<'_> {
             4..28 => {
                 let op = self.r.pick(&BINS);
                 let (x, mut y) = (self.opnd(), self.opnd());
-                if let (BinOp::Shl | BinOp::Shr | BinOp::Sar, Opnd::Imm(n)) = (op, y) {
+                if let (BinOp::Shl | BinOp::Shr | BinOp::Sar | BinOp::Rol | BinOp::Ror, Opnd::Imm(n)) = (op, y) {
                     y = Opnd::Imm(n & 63);
                 }
                 self.int(Op::Bin(op, x, y));

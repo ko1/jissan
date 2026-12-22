@@ -82,7 +82,7 @@ impl V<'_> {
             Op::Bin(op, a, b) | Op::BinOvf(op, a, b, _) => {
                 self.int(*a)?;
                 self.int(*b)?;
-                if let (BinOp::Shl | BinOp::Shr | BinOp::Sar, Opnd::Imm(n)) = (op, b) {
+                if let (BinOp::Shl | BinOp::Shr | BinOp::Sar | BinOp::Rol | BinOp::Ror, Opnd::Imm(n)) = (op, b) {
                     if !(0..64).contains(n) {
                         return self.err(format!("shift count {n}"));
                     }

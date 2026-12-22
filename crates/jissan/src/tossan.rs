@@ -137,6 +137,9 @@ pub enum BinOp {
     Shl,
     Shr,
     Sar,
+    /// Rotations, the count modulo 64.
+    Rol,
+    Ror,
     /// Signed, truncating.  The divisor is not 0, nor -1 under `i64::MIN`: the machine traps.
     Div,
     Rem,

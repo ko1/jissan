@@ -92,14 +92,17 @@ pub struct Entry {
 /// last one the function is the interpreter's.
 pub const MAX_BODIES: u8 = 3;
 pub const DEFAULT_EXIT_LIMIT: u32 = 100;
+/// The Float ops the interpreter records after a side exit that may have been for flonums
+/// the profile had not seen (`Vm::jit_learn`): each costs about 5 times the op in `run`.
+pub const LEARN_OPS: u32 = 1 << 16;
 
 /// The addresses machine code calls, and where it reads the VM.
 pub struct Helpers {
     pub op: usize,
     pub exit: usize,
     pub stress: usize,
-    /// The offset of `Vm::redefined[0]` (16-bit entries) and Integer's bit.
-    pub redefined: (usize, i64),
+    /// The offset of `Vm::redefined[0]` (16-bit entries), Integer's bit and Float's.
+    pub redefined: (usize, i64, i64),
 }
 
 fn helpers() -> Helpers {
@@ -224,6 +227,12 @@ pub struct Jit {
     pub(crate) exit_buf: Vec<u64>,
     /// By function: the bodies made of it.
     pub(crate) bodies: Vec<u8>,
+    /// By function: its next body has no guards before loops (`build`).
+    pub(crate) no_hoist: Vec<bool>,
+    /// The Float ops left of the interpreter's learning (0: it is not).
+    pub(crate) learn: u32,
+    /// The body whose exit made it learn: given up when its function's profile grows.
+    pub(crate) learn_for: Option<u32>,
     /// The bodies given up, and the functions that will have no other.
     pub(crate) given_up: (u32, u32),
     /// Exit stress: the guards run.
@@ -320,9 +329,10 @@ impl<'p> Vm<'p> {
         let fi = f.0 as usize;
         if self.jit.bodies.len() <= fi {
             self.jit.bodies.resize(fi + 1, 0);
+            self.jit.no_hoist.resize(fi + 1, false);
         }
         let made = self.jit.bodies[fi];
-        match self.compile(f, made > 0) {
+        match self.compile(f, made) {
             Ok(body) => {
                 // No `return` op: the function never returns, the pc is not used.
                 let ret = code.ops.iter().enumerate().find_map(|(pc, op)| match op.get() {
@@ -344,11 +354,12 @@ impl<'p> Vm<'p> {
         }
     }
 
-    /// The machine code of `f`: its entry.  Err: why there is none.  `strict`: a body of it
-    /// was given up, type no op whose send ever ran.
+    /// The machine code of `f`: its entry.  Err: why there is none.  `made`: its bodies so
+    /// far; after one was given up no op whose send ever ran is typed for Fixnums, and its
+    /// last one has no flonum op that leaves.
     #[cold]
     #[inline(never)]
-    fn compile(&mut self, f: FuncId, strict: bool) -> Result<usize, String> {
+    fn compile(&mut self, f: FuncId, made: u8) -> Result<usize, String> {
         let Some((func, map)) = self.jit_input(f) else { return Err("no map".to_string()) };
         let code = self.codes[f.0 as usize];
         self.jit.hot_insts += map.inst_pc.len() as u64;
@@ -357,7 +368,8 @@ impl<'p> Vm<'p> {
             return Err(format!("more than {MAX_INSTS} instructions"));
         }
         let dump = self.jit.opts.dump;
-        let k = build::build(func, map, code, &self.jit.profile, strict)?;
+        let no_hoist = self.jit.no_hoist.get(f.0 as usize).copied().unwrap_or(false);
+        let (k, assumed) = build::build(func, map, code, &self.jit.profile, made > 0, no_hoist, made + 1 >= MAX_BODIES)?;
         if dump & DUMP_KASSAN != 0 {
             eprint!("; kassan of func{}\n{k}", f.0);
         }
@@ -396,6 +408,13 @@ impl<'p> Vm<'p> {
             let len = u16::try_from(st.moves.len()).map_err(|_| "too many stores in an exit")?;
             // the body's number: `count_op` pushes it next
             self.jit.exits.push(ExitInfo { pc, count: 0, moves, len, stack, entry: self.jit.entries.len() as u32 });
+        }
+        // What the body assumes is what the profile saw: an exit for it teaches nothing.
+        for s in assumed {
+            if self.jit.profile.len() <= s as usize {
+                self.jit.profile.resize(s as usize + 1, 0);
+            }
+            self.jit.profile[s as usize] |= SAW_FLONUM;
         }
         self.jit.compiled += 1;
         self.jit.code_bytes += c.bytes.len();

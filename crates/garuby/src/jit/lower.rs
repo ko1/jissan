@@ -3,16 +3,18 @@
 //! A value with a register is a TOSSAN value whose home is that register; a constant is an
 //! immediate.  An `Interp` is a call of `jit_op`: before it the values it reads are stored to
 //! their registers (jissan drops a store of a value that is there), after it the result is
-//! loaded.  A snapshot is a TOSSAN exit: its stores, and (`arg`) its number here, for the pc
+//! loaded.  A flonum op works on doubles: an operand is unboxed where it is first needed (the
+//! double is kept for the blocks that dominates), the result is boxed at once, so that every
+//! KASSAN value is a tagged word.  A snapshot is a TOSSAN exit: its stores, and (`arg`) its number here, for the pc
 //! of the records of its stubs (`Jit::exits`).  The body returns the frame's value, `CONT` (the interpreter goes on
 //! with the frame on top, at its pc) or `EXC`.
 
-use super::kassan::{Arith, Cmp, Kassan, Kfunc, Place};
+use super::kassan::{Arith, Cmp, FloatOp, Kassan, Kfunc, Num, Place};
 use super::{EXIT_EXC, Helpers};
 use crate::code::{LowerMap, NO_REG};
 use crate::value::Value as V;
 use bassan::{Term as KTerm, Value};
-use jissan::tossan::{BinOp, Block, Class, Cond, Edge, Exit, ExitId, Func, Mem, Op, Opnd, Pin, Term, Test, UnOp, Val, Width};
+use jissan::tossan::{BinOp, Block, Class, Cond, Edge, Exit, ExitId, FBinOp, FCond, Func, Mem, Op, Opnd, Pin, Term, Test, UnOp, Val, Width};
 
 pub struct Lowered {
     pub f: Func,
@@ -42,9 +44,26 @@ struct Lower<'a> {
     cur: Block,
     /// (block, index of the call, the stores it needs before it): checked at the end.
     interps: Vec<(Block, usize, Vec<(u32, Opnd)>)>,
+    cfg: bassan::Cfg,
+    /// The KASSAN block being lowered.
+    kb: bassan::Block,
+    /// By KASSAN value: its doubles, each with the KASSAN block it was made in.
+    dbl: Vec<Vec<(bassan::Block, Val)>>,
+    /// On a path that not all of the KASSAN block takes: a double made here is not kept.
+    aside: bool,
+}
+
+/// Where a flonum op goes when it is not for flonums: out by an exit, or to a block (the
+/// interpreter's op, `FloatOrInterp`).
+#[derive(Clone, Copy)]
+enum Fail {
+    Exit(ExitId),
+    To(Block),
 }
 
 const FIXNUM: Opnd = Opnd::Imm(1);
+/// The flonum 0.0: the one whose bits are not the rotation of the double's.
+const ZERO: Opnd = Opnd::Imm(0x8000_0000_0000_0002u64 as i64);
 
 impl Lower<'_> {
     fn reg(&self, v: Value) -> u32 { self.k.reg[v.index()] }
@@ -78,8 +97,17 @@ impl Lower<'_> {
         self.f.effect(b, Op::Guard(t, e));
     }
 
-    /// The call of `jit_op` for the op at `pc`, after the stores of `uses`.
+    /// The call of `jit_op` for the op at `pc`, after the stores of `uses`; then the result.
     fn interp(&mut self, b: Block, dst: Option<Value>, inst: u32, uses: &[Value]) -> Result<(), String> {
+        self.interp_call(b, inst, uses)?;
+        if let Some(d) = dst && self.uses[d.index()] > 0 {
+            let t = self.new_val(d, false)?;
+            self.f.ins_to(b, t, Op::LoadSlot(self.reg(d)));
+        }
+        Ok(())
+    }
+
+    fn interp_call(&mut self, b: Block, inst: u32, uses: &[Value]) -> Result<(), String> {
         let pc = self.map.inst_pc[inst as usize];
         let mut stores = Vec::new();
         for &u in uses {
@@ -90,10 +118,6 @@ impl Lower<'_> {
         self.interps.push((b, self.f.bd(b).insts.len(), stores));
         let r = self.f.ins(b, Op::CallRt { helper: self.h.op, args: vec![Pin::Vm.into(), Opnd::Imm(pc as i64 + 1)] });
         self.f.effect(b, Op::Guard(Test::Cmp(Cond::Eq, r.into(), Opnd::Imm(0)), self.exc));
-        if let Some(d) = dst && self.uses[d.index()] > 0 {
-            let t = self.new_val(d, false)?;
-            self.f.ins_to(b, t, Op::LoadSlot(self.reg(d)));
-        }
         Ok(())
     }
 
@@ -184,6 +208,144 @@ impl Lower<'_> {
         Ok(())
     }
 
+    /// The double of the flonum `v` (CRuby's rb_float_flonum_value): the word less its sign
+    /// bit, rotated right by 3; 0.0 is apart.
+    fn unbox(&mut self, v: Value) -> Result<Val, String> {
+        let kb = self.kb;
+        if let Some(&(_, d)) = self.dbl[v.index()].iter().find(|(b, _)| *b == kb || self.cfg.dominates(*b, kb)) {
+            return Ok(d);
+        }
+        let b = self.cur;
+        let d = match self.opnd(v)? {
+            Opnd::Imm(bits) => self.f.ins(b, Op::Fconst(V::from_raw(bits as u64).as_flonum().to_bits())),
+            o => {
+                let s = self.f.ins(b, Op::Bin(BinOp::Sar, o, Opnd::Imm(63)));
+                let p = self.f.ins(b, Op::Bin(BinOp::Add, o, s.into()));
+                let r = self.f.ins(b, Op::Bin(BinOp::Ror, p.into(), Opnd::Imm(3)));
+                let join = self.f.block();
+                let bits = self.f.val(Class::I64);
+                self.f.param(join, bits);
+                self.f.term(b, Term::Br(Test::Cmp(Cond::Eq, o, ZERO), Edge::new(join, &[Opnd::Imm(0)]), Edge::new(join, &[r.into()])));
+                self.cur = join;
+                self.f.ins(join, Op::BitsToFloat(bits.into()))
+            }
+        };
+        if !self.aside {
+            self.dbl[v.index()].push((kb, d));
+        }
+        Ok(d)
+    }
+
+    /// Goes on in the block being filled if the test holds; else `fail`.
+    fn must(&mut self, t: Test, fail: Fail) {
+        match fail {
+            Fail::Exit(e) => self.guard(self.cur, t, e),
+            Fail::To(b) => {
+                let next = self.f.block();
+                self.f.term(self.cur, Term::Br(t, next.into(), b.into()));
+                self.cur = next;
+            }
+        }
+    }
+
+    /// The flonum of the double `r` (CRuby's rb_float_new_inline), or `fail`: the bits rotated
+    /// left by 3 are a flonum's, with the tag for their two low bits, if those are 01 under a
+    /// sign bit of 1 or 10 under 0.  The block that goes on has one parameter, the flonum;
+    /// `home`: of this register.
+    fn box_float(&mut self, r: Val, home: u32, fail: Fail) -> Val {
+        let b = self.cur;
+        let bits = self.f.ins(b, Op::FloatToBits(r));
+        let v = self.f.ins(b, Op::Bin(BinOp::Rol, bits.into(), Opnd::Imm(3)));
+        let s = self.f.ins(b, Op::Bin(BinOp::Shr, v.into(), Opnd::Imm(63)));
+        let w = self.f.ins(b, Op::Bin(BinOp::Add, v.into(), s.into()));
+        // 2^-255 has the word that stands for 0.0
+        self.must(Test::Cmp(Cond::Ne, w.into(), ZERO), fail);
+        let b = self.cur;
+        let low = self.f.ins(b, Op::Bin(BinOp::Sub, w.into(), Opnd::Imm(2)));
+        let (zero, join) = (self.f.block(), self.f.block());
+        // No value with a home is defined before the last guard (`arith`).
+        let d = match home {
+            NO_REG => self.f.val(Class::I64),
+            r => self.f.homed(r),
+        };
+        self.f.param(join, d);
+        self.f.term(b, Term::Br(Test::Bits(false, low.into(), Opnd::Imm(3)), Edge::new(join, &[w.into()]), zero.into()));
+        self.cur = zero;
+        self.must(Test::Cmp(Cond::Eq, bits.into(), Opnd::Imm(0)), fail);
+        self.f.term(self.cur, Term::Jmp(Edge::new(join, &[ZERO])));
+        self.cur = join;
+        d
+    }
+
+    fn fbin(op: Arith) -> Result<FBinOp, String> {
+        Ok(match op {
+            Arith::Add => FBinOp::Add,
+            Arith::Sub => FBinOp::Sub,
+            Arith::Mul => FBinOp::Mul,
+            Arith::Div => FBinOp::Div,
+            _ => return Err(format!("no Float {op:?}")),
+        })
+    }
+
+    fn fcond(op: Cmp) -> FCond {
+        match op {
+            Cmp::Lt => FCond::Lt,
+            Cmp::Le => FCond::Le,
+            Cmp::Gt => FCond::Gt,
+            Cmp::Ge => FCond::Ge,
+            Cmp::Eq => FCond::Eq,
+            Cmp::Neq => FCond::Ne,
+        }
+    }
+
+    /// `FloatOrInterp`: one test for "both flonums and Float's operator not redefined" (the
+    /// tags are 10 and Float's bit is 2: nothing of the three words less 2 is left under 3),
+    /// the op on doubles, the result boxed; whatever fails goes to the call of `jit_op`.
+    fn float_or_interp(&mut self, op: FloatOp, bop: crate::insn::BinaryOp, dst: Value, a: Value, y: Value, inst: u32, uses: &[Value]) -> Result<(), String> {
+        let b = self.cur;
+        if self.uses[dst.index()] == 0 || self.reg(dst) == NO_REG {
+            return self.interp(b, Some(dst), inst, uses);
+        }
+        let (slow, join) = (self.f.block(), self.f.block());
+        let (disp, _, flo) = self.h.redefined;
+        let t = self.f.ins(b, Op::Load(Mem::new(Pin::Vm, (disp + 2 * bop as usize) as i32), Width::W8));
+        let mut bad = self.f.ins(b, Op::Bin(BinOp::And, t.into(), Opnd::Imm(flo)));
+        for v in [a, y] {
+            match self.opnd(v)? {
+                Opnd::Imm(bits) if Num::Flo.is(bits as u64) => {}
+                o => {
+                    let low = self.f.ins(b, Op::Bin(BinOp::Sub, o, Opnd::Imm(2)));
+                    bad = self.f.ins(b, Op::Bin(BinOp::Or, bad.into(), low.into()));
+                }
+            }
+        }
+        let fast = self.f.block();
+        self.f.term(b, Term::Br(Test::Bits(false, bad.into(), Opnd::Imm(3)), fast.into(), slow.into()));
+        self.cur = fast;
+        self.aside = true;
+        let (x, y) = (self.unbox(a)?, self.unbox(y)?);
+        let r = match op {
+            FloatOp::Arith(op) => {
+                let r = self.f.ins(self.cur, Op::FBin(Self::fbin(op)?, x, y));
+                self.box_float(r, NO_REG, Fail::To(slow))
+            }
+            FloatOp::Cmp(op) => {
+                let s = self.f.ins(self.cur, Op::Set(Test::FCmp(Self::fcond(op), x, y)));
+                self.f.ins(self.cur, Op::Bin(BinOp::Mul, s.into(), Opnd::Imm(V::TRUE.raw() as i64)))
+            }
+        };
+        self.aside = false;
+        self.f.term(self.cur, Term::Jmp(Edge::new(join, &[r.into()])));
+        self.interp_call(slow, inst, uses)?;
+        let t = self.f.homed(self.reg(dst));
+        self.f.ins_to(slow, t, Op::LoadSlot(self.reg(dst)));
+        self.f.term(slow, Term::Jmp(Edge::new(join, &[t.into()])));
+        let d = self.new_val(dst, false)?;
+        self.f.param(join, d);
+        self.cur = join;
+        Ok(())
+    }
+
     fn test(op: Cmp, x: Opnd, y: Opnd) -> Test {
         let c = match op {
             Cmp::Lt => Cond::Lt,
@@ -224,9 +386,16 @@ impl Lower<'_> {
                 let (o, e) = (self.opnd(v)?, self.exit(state)?);
                 self.guard(b, Test::Bits(true, o, FIXNUM), e);
             }
-            Kassan::GuardNotRedefined { op, state } => {
+            Kassan::GuardFlonum { v, state } => {
+                // the tag is 10
+                let (o, e) = (self.opnd(v)?, self.exit(state)?);
+                let low = self.f.ins(b, Op::Bin(BinOp::Sub, o, Opnd::Imm(2)));
+                self.guard(b, Test::Bits(false, low.into(), Opnd::Imm(3)), e);
+            }
+            Kassan::GuardNotRedefined { op, class, state } => {
                 let e = self.exit(state)?;
-                let (disp, flag) = self.h.redefined;
+                let (disp, fix, flo) = self.h.redefined;
+                let flag = if class == Num::Fix { fix } else { flo };
                 let t = self.f.ins(b, Op::Load(Mem::new(Pin::Vm, (disp + 2 * op as usize) as i32), Width::W8));
                 self.guard(b, Test::Bits(false, t.into(), Opnd::Imm(flag)), e);
             }
@@ -244,6 +413,26 @@ impl Lower<'_> {
                 let d = self.new_val(dst, true)?;
                 self.f.ins_to(b, d, Op::Bin(BinOp::Mul, s.into(), Opnd::Imm(V::TRUE.raw() as i64)));
             }
+            Kassan::FloatArith { op, dst, a, b: y, state } => {
+                let e = self.exit(state)?;
+                let (x, y) = (self.unbox(a)?, self.unbox(y)?);
+                let r = self.f.ins(self.cur, Op::FBin(Self::fbin(op)?, x, y));
+                let d = self.box_float(r, self.reg(dst), Fail::Exit(e));
+                self.opnd[dst.index()] = Some(Opnd::Val(d));
+                self.dbl[dst.index()].push((self.kb, r));
+            }
+            Kassan::FloatCmp { op, dst, a, b: y } => {
+                let (x, y) = (self.unbox(a)?, self.unbox(y)?);
+                let t = Test::FCmp(Self::fcond(op), x, y);
+                if last && self.uses[dst.index()] == 1 && matches!(term, KTerm::Branch { cond, .. } if *cond == dst) {
+                    return Ok(Some(t));
+                }
+                let b = self.cur;
+                let s = self.f.ins(b, Op::Set(t));
+                let d = self.new_val(dst, true)?;
+                self.f.ins_to(b, d, Op::Bin(BinOp::Mul, s.into(), Opnd::Imm(V::TRUE.raw() as i64)));
+            }
+            Kassan::FloatOrInterp { op, bop, dst, a, b: y, inst, uses } => self.float_or_interp(op, bop, dst, a, y, inst, uses.get(&self.k.f.pool))?,
             Kassan::Interp { dst, inst, uses } => self.interp(b, dst, inst, uses.get(&self.k.f.pool))?,
         }
         Ok(None)
@@ -257,6 +446,7 @@ impl Lower<'_> {
     fn block(&mut self, bi: usize) -> Result<(), String> {
         let bd = &self.k.f.blocks[bi];
         self.cur = Block(bi as u32);
+        self.kb = bassan::Block(bi as u32);
         let mut fused = None;
         for (i, inst) in bd.insts.iter().enumerate() {
             fused = self.inst(self.cur, inst, i + 1 == bd.insts.len(), &bd.term)?;
@@ -344,7 +534,7 @@ pub fn lower(k: &Kfunc, map: &LowerMap, h: &Helpers, stress: bool) -> Result<Low
     let exc = f.exit(Exit { helper: h.exit, arg: EXIT_EXC as i64, stores: Vec::new() });
     let mut preds = vec![0u32; kf.blocks.len()];
     kf.blocks.iter().flat_map(|b| b.term.edges()).for_each(|e| preds[e.block.index()] += 1);
-    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new() };
+    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new(), cfg: bassan::Cfg::new(kf), kb: bassan::Block(0), dbl: vec![Vec::new(); nv], aside: false };
     // The blocks machine code reaches: a handler is entered by the interpreter only.
     let mut reach = vec![false; kf.blocks.len()];
     let mut order = Vec::new();
@@ -379,8 +569,7 @@ pub fn lower(k: &Kfunc, map: &LowerMap, h: &Helpers, stress: bool) -> Result<Low
         }
     }
     // Reverse postorder: every definition is lowered before its uses.
-    let cfg = bassan::Cfg::new(kf);
-    for &blk in &cfg.rpo {
+    for blk in l.cfg.rpo.clone() {
         if reach[blk.index()] {
             l.block(blk.index())?;
         }

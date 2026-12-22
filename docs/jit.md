@@ -142,6 +142,8 @@ What `Kassan` has that `Insn` cannot express:
 
 * **guards**: `GuardFixnum v`, `GuardFlonum v`, `GuardHeapClass v, class`, `GuardShape obj,
   shape`, `GuardNotRedefined op, class` (stage 5: `PatchPoint assumption`);
+  (as built, 5.3: `FloatArith` / `FloatCmp` take and give tagged flonums, the doubles are the
+  lowering's)
 * **typed operations** that cannot call Ruby: `FixnumAdd/Sub/Mul/Div/Mod/And/Or/Shl/Shr`
   (overflow is a side exit), `FixnumCmp`, `LoadIvar obj, slot`, `StoreIvar`, `ArrayLen`,
   `ArrayGet`, `ArraySet`, `LoadEnv`, later `FloatAdd` ... on unboxed values with `Box` / `Unbox`;
@@ -313,7 +315,7 @@ What the implementation settled:
   registers saved around it.  What the helper checks is garuby's (stage 4).
 
 Since then (5.4): integer division (`BinOp::Div` / `Rem`), and an exit's stores are data
-(`Code::stubs`), not the stub's code.
+(`Code::stubs`), not the stub's code.  (5.3): rotations (`BinOp::Rol` / `Ror`).
 
 Not in stage 1: `[base + index * scale]` addressing, float
 arguments and results of helpers, 16-bit loads, compare against memory in one instruction,
@@ -860,39 +862,123 @@ and three files whose CRuby reference needs more than the run's memory cap: todo
 
 The lists of failing lines are the same.  `make test JIT=1 STRESS=1` was not run.
 
-### 5.3 Float ops: the shape (decided 2026-12-22, not built)
+### 5.3 Float ops (built: jit3-float, 2026-12-22)
 
 The cost of Float arithmetic is dispatch, not boxing (a Float op is a send to a builtin, about
 452 instructions: `~/ruby/src/trials/2026-12-22-garuby-float-alloc-profile/README.md`), and a
 Float is mostly a flonum, an immediate (`v & 3 == 2`, value.rs).  So the typed ops take the
 form of the Fixnum ones, on the same `opt_plus` / `opt_minus` / `opt_mult` / `opt_div` and the
-six comparisons:
+six comparisons.  Every KASSAN value stays a tagged word with a register; doubles exist in the
+lowering only.
+
+**KASSAN** (jit/kassan.rs; `Num` is `Fix` or `Flo`):
 
 * `GuardFlonum { v, state }`: `v & 3 == 2`, else the exit of `state`.  Proved as
-  `GuardFixnum` is (a typed op's result, a guard in a dominating block); a flonum constant
-  needs none.  Which guard an op gets (Fixnum or flonum) is the builder's choice: constants
-  now, the profile (C8) later; with neither it stays Fixnum.
-* `GuardNotRedefined { op, state }` as now, on Float's flag of `Vm::redefined` (the flag is
-  an operand of the instruction when the second class comes).
-* `FloatArith { op, dst, a, b, state }`: unbox both (CRuby's rotation, `BitsToFloat`), the
-  `FBin`, box.  A result that has no flonum (0.0 aside, an exponent out of the range) leaves
-  by `state`: the interpreter does the op again and allocates.  `dst` is a tagged word with a
-  register, as every value of stage 2; the unboxed form in an xmm register across ops is
-  stage 5 (d) and changes no instruction, only the lowering.
-* `FloatCmp { op, dst, a, b }`: after the guards, no exit; fused into the branch like
-  `FixnumCmp` (`ucomisd`; NaN compares false, `!=` true).
-* The snapshot is the op's, shared by its guards and the arithmetic, and holds tagged words
-  only.  Mixed operands (Fixnum and flonum) are not typed: the guard fails and the op exits.
-* TOSSAN has what this needs but the rotation: `Bin(Ror / Rol)` or the two shifts and an `or`.
-* The interpreter's side (interp1-flonum, 2026-12-22): `flo_op` (vm.rs) is the Float case of
-  the four arithmetic ops and `< <= > >=`, shared by `run` (two flonums, in line), `jit_step`
-  (the same, for `Interp`) and `Vm::opt_float` (also a flonum with a Fixnum of at most 2^53,
-  on the way to the send).  Float's flag of `Vm::redefined` is `FLOAT_FLAG` (bit 1).  **In JIT
-  mode `run` does no flonum op itself**: `set_jit` sets `FLOAT_PROFILE_FLAG` (bit 15, no
-  class's) on these operators, the op goes to `opt_float`, and that records `SAW_FLONUM` /
-  `SAW_FLOAT` before it does the op, so the builder still sees which sites are Float
-  (about 280 instructions an op in the interpreter under `--jit`, 55 without; a typed
-  `FloatArith` removes both).  Machine code must test `FLOAT_FLAG` only.
+  `GuardFixnum` is (a typed op's result, a guard in a dominating block, a loop's parameter
+  that `hoist` guards before the loop); a flonum constant needs none.
+* `GuardNotRedefined { op, class, state }`: `class` says whose bit of `Vm::redefined[op]` is
+  tested (`INTEGER_FLAG`, `FLOAT_FLAG`).  The builder's set of operators known not to be
+  redefined has a bit per (op, class).
+* `FloatArith { op, dst, a, b, state }` (`Add Sub Mul Div`): leaves by `state` if the result
+  has no flonum.  `dst` is a flonum wherever it is read.
+* `FloatCmp { op, dst, a, b }`: no exit; fused into the branch like `FixnumCmp` (`ucomisd`;
+  NaN compares false, `!=` true; a flonum is never NaN, but the test is jissan's general one).
+  `==` and `!=` too (Float's `!=` flag is set when `==` is redefined, as Integer's).
+* `FloatOrInterp { op, bop, dst, a, b, inst, uses }`: **the flonum op that does not leave**.
+  It is `Interp` (same `inst` and `uses`, it has an effect, it clears what is known about
+  redefinition, its result is anything) with the case of two flonums in line.  Used where
+  the site is known to see Floats that are not that case now and then (below): one -0.0 in a
+  row of mandelbrot would otherwise send the rest of the call to the interpreter.
+* Mixed operands (a flonum and a Fixnum) are not typed: such a site is `Interp`
+  (docs/todo.md).  `%`, `&`, `|` have no Float form.
+
+**Which form a site gets** (`build.rs` `guess` / `typed_at`, in reverse postorder).  A value is
+*sure* to be of a class (a constant, a typed op's result) or *thought* to be (a block
+parameter: what the arguments decided so far are, i.e. a loop's parameter is what the loop is
+entered with; the result of a `FloatOrInterp`).  By what the profile saw at the site:
+
+| profile | form |
+|---|---|
+| `SAW_FLONUM` alone | `FloatArith` / `FloatCmp` |
+| nothing | Float if an operand is sure to be a flonum, or one is thought to be and none a Fixnum; else Fixnum (as before) |
+| `SAW_FIXNUM` alone | Fixnum, unless a body was given up (as before) |
+| `SAW_FLOAT`, with `SAW_FLONUM` or both operands thought flonums | `FloatOrInterp` |
+| anything else; one operand sure a Fixnum and one sure a flonum | `Interp` |
+
+In a function's last body (`MAX_BODIES`) every Float form is `FloatOrInterp`: no Float op can
+make it leave, so a third surprise does not hand the function to the interpreter for good.
+A site typed for flonums without the profile having seen them is marked `SAW_FLONUM` when
+the body is installed (what a body assumes counts as seen: an exit there teaches nothing).
+
+**Guards before loops** (`hoist`, 5.4) are per class: a header parameter that typed ops read
+as a flonum is one on every turn if it is on entry and every back edge passes a flonum (a
+constant, a `FloatArith` result, such a parameter, a value from outside); `Pre` runs
+`GuardFlonum` / `GuardFixnum` and the redefinition guards of both classes.  A loop where a
+value is needed as both is not hoisted, nor is one with a `FloatOrInterp`.
+
+**The lowering** (jit/lower.rs):
+
+* unbox (CRuby's rb_float_flonum_value): the word less its sign bit, rotated right by 3
+  (`sar 63; add; ror 3`: the tag 10 less the sign bit is the two low bits of the rotated
+  double); the flonum 0.0 (`0x8000_0000_0000_0002`) is compared for and gives the bits 0.
+  8 instructions.  A value's double is kept (`Lower::dbl`) for the KASSAN blocks its block
+  dominates, so a value is unboxed once on a path, and a `FloatArith`'s result not at all
+  (its double is the one that was boxed).  Doubles live in xmm registers, across calls in
+  the native frame; they are no roots and no exit stores one.
+* box (rb_float_new_inline): the bits rotated left by 3 plus their sign bit must end in 10
+  (`rol 3; shr 63; add; lea -2; test 3`); the word of 2^-255 (which is 0.0's) leaves; the
+  bits 0 give 0.0's word.  12 instructions on the way through, in two more TOSSAN blocks.
+* so a `FloatArith` on values already unboxed is `mulsd` and the box, about 14 instructions,
+  3 more with a redefinition guard; an operand from a register adds `GuardFlonum` (3) and
+  the unbox (8).
+* `FloatOrInterp`: one test for "Float's operator is the builtin and both are flonums"
+  (`(redefined[op] & 2) | (a - 2) | (b - 2)` has nothing under 3), the unboxes, the op, the
+  box whose failures go to the block that stores the operands and calls `jit_op`, as `Interp`.
+  About 40 instructions when it stays in line.
+* jissan: `BinOp::Rol` / `Ror` (`rol` / `ror` by an immediate or `cl`).
+
+**The interpreter's side.**  `flo_op` (vm.rs) is the Float case of the four arithmetic ops and
+`< <= > >=`, shared by `run` (two flonums, in line), `jit_step` (the same, for `Interp`) and
+`Vm::opt_float` (also a flonum with a Fixnum of at most 2^53, on the way to the send).
+**`run` does its flonum ops in JIT mode too** (it did not until this stage: 280 instructions
+an op instead of 55), and records nothing.  So the profile does not see flonums by itself;
+what it needs it gets in three ways:
+
+1. *The guesses above*: constants and what loops are entered with type most local Float code
+   in the first body (mandelbrot: one body, no exit).
+2. *Learning after an exit* (`Vm::jit_exit_learn`, jit/rt.rs).  A body leaves at an op with
+   two flonums where the profile has none (a site typed for Fixnums by default), or before a
+   loop (`Pre`: the guards are of the loop's ops): `FLOAT_PROFILE_FLAG` (bit 15 of
+   `Vm::redefined`, no class's; `run`'s flonum case tests it with Float's bit in one mask) is
+   set for the next `LEARN_OPS` (65,536) Float ops that come to `opt_float`, which records
+   `SAW_FLONUM` / `SAW_FLOAT` for them (`Vm::jit_saw`).  The first thing recorded that is new
+   to the function that left gives its body up at once (`Jit::learn_for`), and the next body
+   is built when the function is entered `threshold` times again, from what the interpreter
+   saw meanwhile.  Machine code tests `FLOAT_FLAG` only.
+3. *What the send records*: two Fixnums at a site that saw flonums are recorded at the exit
+   (`run` would not); a Float that is no flonum (operand or result) goes through `opt_send`,
+   which records `SAW_FLOAT` (two flonums whose send ran: the result has none, or the
+   operator is redefined; `SAW_FLONUM` only for `==` / `!=`, which have no case in `run`),
+   and after an exit at a Float site that too gives the body up at once: the next one has
+   `FloatOrInterp` there.
+
+A body given up for the exit limit at a `Pre` (its guards failed and taught the profile
+nothing: Fixnums in a loop typed for flonums) gets no guards before loops in the function's
+next body (`Jit::no_hoist`): they are at their ops, where an exit sees the operands.
+
+**Numbers** (`perf stat -e instructions:u`, min of 3, the development machine; before =
+811300d).  `--jit`: mandelbrot 12,052,581,858 → 1,946,520,655 (one body, no exit; without
+`--jit` 6,915,969,447), nbody 21,525,755,962 → 14,900,720,474 (without 14,984,664,308: its
+Float ops are in line, the ivar reads and attr sends around them are `Interp` until the
+stage's next bundle).  The micro benchmarks of
+`~/ruby/src/trials/2026-12-22-garuby-float-alloc-profile/micro` under `GARUBY_JIT=1`, per op
+in the interpreter (top level, never compiled): `fadd` 282 → 55, `fgt` 274 → 45, `fgtbr`
+316 → 54 (what they are without `--jit`); `iaddf` (a flonum and a Fixnum) 298 → 302.
+Without `--jit` the 11 benches are within 0.02 % of before (`run` has no new instruction).
+The tests: `tests/rb/jit_float.rb` (results with no flonum, -0.0, NaN, Infinity, 2^-255,
+operands that change class, redefinition before, after and in a loop, coerce); nine
+one-line wrong edits of the lowering (the 0.0 of the unbox and of the box, the tag tests,
+the sign bit, Integer's bit for Float's, `<` as `<=`) each made it differ under `--jit`.
 
 ### 5.4 Stage 2, second round (jit2-gate, 2026-12-22)
 
@@ -954,7 +1040,8 @@ send of a binary `opt_*` op, i.e. what is left when the op's own case in `run` d
 apply) in JIT mode only: `SAW_FIXNUM` (two Fixnums: an overflow, a zero divisor, a
 redefined operator), `SAW_FLONUM` (two flonums), `SAW_FLOAT` (Floats and Fixnums otherwise),
 `SAW_OTHER`.  `Vm::opt_float` (5.3) writes `SAW_FLONUM` / `SAW_FLOAT` for the Float ops it
-does without the send.  Not 0 is the bit "its send ran".  **`run`'s own cases record nothing**, so
+does without the send.  (Since 5.3: two flonums whose send ran are `SAW_FLOAT` but for `==` /
+`!=`; `run` does flonum ops itself in JIT mode, unseen; flonum sites are typed.)  Not 0 is the bit "its send ran".  **`run`'s own cases record nothing**, so
 that `--jit` off, and the interpreter's fast paths under `--jit`, cost what they did
 (`opt_send` tests `jit.opts.on`: 3 instructions on a path of some 450): the profile cannot
 tell "Fixnums only" from "never run", and both are typed.  The builder does not type an op
@@ -1023,7 +1110,7 @@ docs/unsafe.md.
 | **0 runway** (interpreter; no machine code) | 5's first five rows; `--jit` flags that count and report but compile nothing; the test modes | `--jit` off: the five benches within ±0.3 %; `--jit` on: all tests pass, stats show the counters | the call path (CLAUDE.md: measure every change to it) |
 | **1 backend** (`crates/jissan`; no Ruby) **done 2026-12-22, 2.6** | TOSSAN, linear scan, x86-64 assembler, code memory, patching; tests that build TOSSAN by hand and run it (arithmetic, loops, calls to Rust, side-exit stubs, a patched jump) and compare encodings with bytes from GNU `as` | `cargo test -p jissan`; J1–J2 in docs/unsafe.md | encoder bugs (hence the byte tests); the allocator at calls and block parameters |
 | **2 first light** **built 2026-12-22, 5.2; the gcd gate met in the second round (5.4: 2.23G)** | `Kassan`, the builder (1:1, Fixnum `opt_*` with guards and snapshots, everything else `Interp`), the lowering, `EnterJit`, `jit_op`, `jit_exit`, `EXC`; J3–J4 | gcd <= 2.5G (now 7.04G; YJIT 3.73G, ZJIT 4.55G; expected about 1.5G: 39.1M loop turns at ~14 instructions, the caller's loop still interpreted); every test under JIT threshold 1, + GC stress, + exit stress | the two-way bridge and `ENTRY` frames; nested `run` depth |
-| **3 calls** (sp4) | (decided, docs/jit-survey.md C6: the 1-store frame is the stage's second commit, measured before and after) JIT -> JIT calls on the send caches (frame record, depth check, class and serial guards), builtins called from JIT code, `attr_reader` / `attr_writer` in line, exceptions through native frames | fib <= 1.80G total, i.e. <= 60 a call (now 10.10G; ZJIT 2.00G, YJIT 2.10G; expected 56.5 a call); tak below ZJIT's 6.47G | `unwind` split across native frames; `break` / `return` through JIT frames |
+| **3 calls** (sp4) **Float ops built 2026-12-22, 5.3 (the stage's first bundle)** | (decided, docs/jit-survey.md C6: the 1-store frame is the stage's second commit, measured before and after) JIT -> JIT calls on the send caches (frame record, depth check, class and serial guards), builtins called from JIT code, `attr_reader` / `attr_writer` in line, exceptions through native frames | fib <= 1.80G total, i.e. <= 60 a call (now 10.10G; ZJIT 2.00G, YJIT 2.10G; expected 56.5 a call); tak below ZJIT's 6.47G | `unwind` split across native frames; `break` / `return` through JIT frames |
 | **4 heap and loops** (sp4) | OSR entries; ivar get / set, `Array#[]` / `[]=` / `<<`, Integer `[]`, constants, `GetLocal` / `SetLocal`, `yield` to JIT code, `send(sym, ...)`; J5 | loop <= 0.6G (now 5.72G; the JITs 11.49G; expected about 0.3G: 6 instructions a turn); Optcarrot <= 24G (now 47.8G; YJIT 17.4G, ZJIT 17.3G), checksum 59662 | the layout probe; shape and class invariants; the estimate for Optcarrot is the least sure of all |
 | **5 optimizer** (several tasks, each with a gate; order by profile) | (a) type propagation and guard removal; (b) patch points and assumptions, serial and redefinition checks gone; (c) inlining of small methods, `attr_*`, blocks into prelude iterators; (d) unboxed Float and Integer; (e) recompilation on exits; (f) frame records elided or compacted; (g) root maps, no nil-fill; (h) code GC | Optcarrot below ZJIT's 17.3G, then by time on sp4; fib below 40 a call | deopt of inlined frames; invalidation while frames are live |
 | **6 arm64** | a second emitter under the TOSSAN | the same tests on an arm64 machine | — |

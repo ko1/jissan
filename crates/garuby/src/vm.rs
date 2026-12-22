@@ -427,8 +427,9 @@ pub type Cref = u32;
 const BOP_CLASSES: [ClassId; 9] = [ClassId::INTEGER, ClassId::FLOAT, ClassId::STRING, ClassId::ARRAY, ClassId::HASH, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS];
 const INTEGER_FLAG: u16 = 1;
 const FLOAT_FLAG: u16 = 1 << 1;
-/// Not a class's bit: set in JIT mode on the operators of `FLONUM_OPS`, so that `run` leaves
-/// two flonums to `opt_float`, which records the profile (`run` tests one mask either way).
+/// Not a class's bit: set on the operators of `FLONUM_OPS` while the JIT learns (`jit_learn`),
+/// so that `run` leaves two flonums to `opt_float`, which records the profile (`run` tests one
+/// mask either way).
 const FLOAT_PROFILE_FLAG: u16 = 1 << 15;
 /// The operators with a Float case (`flo_op`).
 const FLONUM_OPS: [BinaryOp; 8] = [BinaryOp::Plus, BinaryOp::Minus, BinaryOp::Mult, BinaryOp::Div, BinaryOp::Lt, BinaryOp::Le, BinaryOp::Gt, BinaryOp::Ge];
@@ -2383,15 +2384,8 @@ impl<'p> Vm<'p> {
         }
     }
 
-    /// The JIT's switches.  In JIT mode `run` does no flonum op itself (`FLOAT_PROFILE_FLAG`).
-    pub fn set_jit(&mut self, opts: crate::jit::Options) {
-        if opts.on {
-            for op in FLONUM_OPS {
-                self.redefined[op as usize] |= FLOAT_PROFILE_FLAG;
-            }
-        }
-        self.jit.opts = opts;
-    }
+    /// The JIT's switches.
+    pub fn set_jit(&mut self, opts: crate::jit::Options) { self.jit.opts = opts; }
 
     /// Recomputes `redefined`: a class's bit is clear when its instances find a builtin method of
     /// that name, public (only aliasing could make another builtin's entry of the name).  Unlike
@@ -4509,7 +4503,7 @@ impl<'p> Vm<'p> {
 
     /// The arithmetic and comparison `opt_*` ops (not fused) on a flonum and a flonum or an
     /// Integer that a double holds exactly (`flo_op`); the others go to `opt_send`.  `run`'s own
-    /// case is two flonums only, and none in JIT mode.
+    /// case is two flonums only, and none while the JIT learns (`jit_learn`).
     #[inline(never)]
     fn opt_float(&mut self, op: Op, base: usize, top: usize) -> Result<bool> {
         // 2^53: up to it `as f64` is exact, so the order of an Integer and a Float is the doubles'.
@@ -4534,8 +4528,8 @@ impl<'p> Vm<'p> {
             && let Some(v) = flo_op(bop, p, q)
         {
             // As `opt_send` would have: the builder must not type this op as a Fixnum one.
-            if self.jit.opts.on && let Some(site) = op.binary_site() && self.jit.profile.get(site as usize).is_none_or(|p| p & saw == 0) {
-                self.jit_profile(site, x, y);
+            if self.jit.opts.on && (self.jit.learn != 0 || op.binary_site().is_none_or(|s| self.jit.profile.get(s as usize).is_none_or(|p| p & saw == 0))) {
+                self.jit_saw(op, saw);
             }
             self.ec.regs[base + d as usize] = v;
             return Ok(false);
@@ -4996,7 +4990,7 @@ impl<'p> Vm<'p> {
         };
         let r = self.ec.regs[base + recv as usize];
         if self.jit.opts.on {
-            self.jit_profile(site, r, self.ec.regs[base + arg.unwrap_or(0) as usize]);
+            self.jit_profile(op, site, r, self.ec.regs[base + arg.unwrap_or(0) as usize]);
         }
         let m = self.site_method(r, site, base);
         let args = [bassan::Value(arg.unwrap_or(0))];
