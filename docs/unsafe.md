@@ -12,14 +12,14 @@
 |---|---:|---:|---|
 | `crates/garuby/src/prism.rs` | 2 | 2 | prism（C）の FFI。fiber-1 より前からある |
 | `crates/garuby/src/fiber_os.rs` | 11 | 10 | Fiber の機械スタックと切り替え（下の 2 章） |
-| `crates/garuby/src/heap2/` | 19 | 20 | 生メモリの上のヒープ（下の 4 章。`mem.rs` 11、`object.rs` 8、`gc.rs`・`value.rs`・`tests.rs` 0）。インタプリタには未接続（docs/heap2.md の H1a） |
+| `crates/garuby/src/heap2/` | 21 | 22 | 生メモリの上のヒープ（下の 4 章。`mem.rs` 11、`object.rs` 10、`gc.rs`・`buf.rs`・`data.rs`・`config.rs`・`tests.rs` 0）。インタプリタには未接続（docs/heap2.md の H1a、6.7） |
 | `crates/bassan` | 0 | 0 | `#![forbid(unsafe_code)]` |
 | `crates/garuby/src/jit/enter.rs` | 12 | 12 | JIT: 機械語の呼び出し 1（J3 の garuby 側）、機械語が呼ぶ入口の `&mut *vm` 8（J4a〜c と、jit3-calls の J4a'・J4g・J4h、jit3-builtin の J4i・J4j。J4j は macro `op_entries!` の中の 1 つで、展開すると入口 18 個）、side exit が保存したレジスタの slice 1（J4d）、frame の記録の生ポインタ 1（J4e）、frame stack の `set_len` 1（J4f。下の 3.3） |
 | ほかの garuby のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `prism`・`fiber_os`・`heap2` と `jit::enter`（`jit/mod.rs` の宣言）の 4 モジュールだけ。KASSAN・builder・lowering・helper の本体（`jit/rt.rs`）は safe |
 | `crates/jissan/src/mem.rs` | 9 | 6 | JIT の実行可能メモリと生成コードへの入口（下の 3 章） |
 | ほかの jissan のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `mem` の 1 モジュールだけ。TOSSAN（LIR）・検証器・レジスタ割り付け・アセンブラ・emitter は safe |
 
-合計 53 キーワード（garuby 44 + jissan 9）。fiber_os でキーワードが操作より 1 つ多いのは、naked 関数 `switch_stack` が `#[unsafe(naked)]` と `unsafe extern "C" fn` の 2 つを持つため。heap2 で操作が 1 つ多いのは、#6 が 1 つの block で `mprotect` と `madvise` を呼ぶため。
+合計 55 キーワード（garuby 46 + jissan 9）。fiber_os でキーワードが操作より 1 つ多いのは、naked 関数 `switch_stack` が `#[unsafe(naked)]` と `unsafe extern "C" fn` の 2 つを持つため。heap2 で操作が 1 つ多いのは、#6 が 1 つの block で `mprotect` と `madvise` を呼ぶため。
 
 関門の `grep -rn unsafe crates/*/src | wc -l` は属性とコメントの行も数える: heap1-newheap の前 38（jit-s1 の後）→ 後 79（+41 = heap2 のキーワードの行 19 + `// unsafe N:` のコメント 19 + doc コメント 2〔`mod.rs`・`object.rs`〕+ `lib.rs` の `allow` 1）。
 
@@ -28,6 +28,8 @@ jissan でキーワードが操作より 3 つ多いのは、J3 が `pub unsafe 
 jit2-light（段 2）の前 79 → 後 87（+8 = `jit/enter.rs` のキーワード 4 行と先頭の doc コメント 1 行、`jit/mod.rs` の `allow` 1 行、`mem.rs` の `call` の 2 行）。jit2-gate（段 2 の第 2 回）の後 88（+1 = `jit/enter.rs` の J4d）。jit3-calls（段 3 の呼び出し）の後 93（+5 = `jit/enter.rs` のキーワード 5 行: J4a'・J4e・J4f・J4g・J4h）。jit3-calls 束 3（1-store frame と再定義 guard の patch point）の後も 93（増減なし。J4e の場所が変わっただけ）。jit3-builtin（段 3 の束 4・5: op ごとの helper）の後 95（+2 = `jit/enter.rs` のキーワード 2 行: J4i・J4j）。
 
 heap3-checks（`heap2::config`、provenance、Miri）の前 87 → 後 87（キーワードは増減なし。#3・#17〜19 は整数ではなくポインタを受け取るようになった）。
+
+heap4-a（H1b の commit A、docs/heap2.md 6.7）の前 95 → 後 101（+6 = `object.rs` のキーワード 2 行〔#20・#21〕と `// unsafe N:` のコメント 2 行、`data.rs` と `value.rs` の「docs/unsafe.md」を指すコメント各 1 行）。`heap2` の外は `#![deny(unsafe_code)]` のまま（`value.rs` に足した `from_addr` / `addr` は safe な関数）。
 
 `grep -rn unsafe crates/*/src | wc -l`（属性とコメントの行も数える、lead がマージのたびに比べる数）: jit-s1 の前 29 → 後 38（+9 = `mem.rs` のキーワード 7 行 + `lib.rs` の `deny` と `allow` の 2 行）。
 
@@ -146,7 +148,7 @@ docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定�
 
 ## 4. 生メモリの上のヒープ（`heap2/`、H1a）
 
-設計は docs/heap2.md（参照 = object のアドレス、16 バイトの header と slot を生メモリに並べる、Cheney）。5.6 の見積もりは約 60、実際は 19: 生の読み書きを 5 つの小さな関数（#12〜#16）に集め、collector（`gc.rs`）と accessor はそれだけを使う。H1b でインタプリタにつなぐまで、`heap2` を使うコードは単体テストだけ。
+設計は docs/heap2.md（参照 = object のアドレス、16 バイトの header と slot を生メモリに並べる、Cheney）。5.6 の見積もりは約 60、実際は 21（H1a の 19 と、heap4-a の #20・#21）: 生の読み書きを 5 つの小さな関数（#12〜#16）に集め、collector（`gc.rs`）・accessor・Array / String の view（`buf.rs`）はそれだけを使う。H1b でインタプリタにつなぐまで、`heap2` を使うコードは単体テストだけ。
 
 番号はコードのコメント（`// unsafe N:`）と同じ。
 
@@ -171,14 +173,19 @@ docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定�
 | 17 | `object.rs` `payload::<T>(p)` | `EXTERNAL` な object が持つ Rust の値（今の `Box<RHash>` など）の `&T`。object の語は `Box` のポインタ（`*mut u8` で読み書きし、`copy_words` が provenance ごと写す） | 所有権が生メモリを通る | payload を `Vec` に置いて object からは index | A: Hash の操作 1 回に load が 1 つ増える（docs/heap2.md 5.6） |
 | 18 | `object.rs` `payload_mut::<T>(p)` | 同じものの `&mut T`（`Heap::external_mut` と collector の trace） | 同上 | 同上 | 同上 |
 | 19 | `object.rs` `drop_payload::<T>(p)` の `Box::from_raw` | 写されなかった object の payload を drop する（collection の後、`Drop for Heap`） | 同上 | 同上 | 同上 |
+| 20 | `object.rs` `inline_ref::<T>(addr)` | Proc・Binding・Method の field（header の直後に置いた `repr(C)` の `ProcData` / `BindingData` / `MethodData`）を `&T` にする（`Heap::proc` / `method` / `binding`、`Collector::class_refs`）。heap4-a | アドレスを struct の参照にする cast。その kind の object に `T` が書いてあることはコンパイラには見えない | (a) 語を 1 つずつ `rd` して struct を組み立てて値で返す。(b) `EXTERNAL` にして `Box<ProcData>` を持つ | (a) M: `proc` / `binding` を読むたびに 72 バイト前後の copy（block の呼び出しごとに `Vm::proc_data` が読む）と、field を書き戻す関数が field ごとに要る。(b) A: Proc 1 つに割り当てが 1 つ増え、collection のたびに `externals` の list に載る |
+| 21 | `object.rs` `inline_mut::<T>(addr)` | 同じものの `&mut T`（`Heap::proc_mut` / `binding_mut`。呼び出し元は `&mut Heap` を持つ） | 同上 | 同上 | 同上 |
 
 ### 4.1 safe な口が守らせていること / 守らせていないこと
 
 `Heap` と `Collector` の `pub` な関数はどれも safe。`heap2` の中で検査していること:
 
-- **参照を作れるのは `heap2` だけ**: `Value::from_addr` / `addr` は `pub(super)`。外から作れる `Value` は即値だけ（`fixnum`・`class`・`symbol`・`from_immediate`）。
+- **参照を作るのは `heap2` だけ**（heap4-a から可視性ではなく grep の決まり、docs/heap2.md 6.4.3）: `Value` は `crate::value::Value` 1 つになり、`from_addr` / `addr` / `from_len` / `as_len` は value.rs の `pub(crate)`（value.rs は `heap2/` の外なので `pub(in ..)` にできない）。検査は `grep -rn 'from_addr' crates/garuby/src` が value.rs の定義と `heap2/` だけに当たること（heap4-a で確かめた）。機械語の語を `Value` にする `from_raw` は `jit/` だけ。
+- **in-line の struct の型**（#20・#21）: `Inline` は sealed で、kind ごとに型は 1 つ（`ProcData` = `Kind::Proc`、`BindingData` = `Kind::Binding`、`MethodData` = `Kind::Method`、data.rs）。その kind の object を作るのは `new_inline_of::<T>` だけで、型なしの `new_inline` は private（Float・Range・Fiber 用）。`Value` の field が先頭の語に並び、数が `Kind::inline_values` と同じことは data.rs の `const` の assert が見る（collector はその語だけを辿り、残りは `copy_words` で写す）。struct の padding を整数として読む経路は無い（`inline_raw` は消した）。
 - **種類**: accessor は `is_ref`（下位 3 bit が 0 で、0 でない）と header の `kind` を見てから中身を読む（`array` / `string` / `float` / `range` / `external` は違えば `None`、`slots` / `env_*` / `inline_*` / `array_push` などは panic）。
 - **`EXTERNAL` の型**: kind ごとに payload の型は heap に 1 つ（`new_external` が `TypeId` を覚え、別の型は panic。`external::<T>` は `TypeId` を比べてから参照にする）。
+- **Array / String の view**（`buf.rs`、`unsafe` 無し）: `Buf<'h, T>` は `&'h mut Heap` と object のアドレスを持ち、`T` は sealed（`Value` = Array、`u8` = String）。`with_array` / `with_string` が kind を確かめてから作る。長さを変える操作は「容量を確かめる（`grow`）→ 書く → `len` を書く」の順で、slice は `len` までしか作らない（伸ばす先の書き込みは #13 の `wr` と #15 の `slice_mut` を、容量を確かめた範囲に）。view が生きている間は heap を借りているので、割り当ても collection も起きない。
+- **block と object の区別**: block の header の mark（全 bit 1）は object の shape の位置にあり、shape が全 bit 1 になることは無い（`SHAPE_EXT` は Plain だけ、`SHAPE_SIDE` は Plain 以外だけ。`header` と `new_object` が assert、`set_shape` / `copy_slots` は object の持つ 2 bit を残す）。
 - **長さ**: slice の長さは header の `words`・Array / String の `len`・block の容量から取る。`grow_slots` は `MAX_SLOTS`（65,533）、`new_env` は `MAX_ENV_VARS` を assert する（`words` は 16 bit）。
 - **space の終わり**: limit を越える割り当て（collection の直後・payload の伸び）は `bump_slow` が space の終わりを assert する（越えたら「the heap is full」で panic）。
 
@@ -189,7 +196,7 @@ docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定�
 3. **slice は GC point をまたがない**: `&[Value]` は `&Heap` を借り、割り当ては `&mut Heap` を取るので借用検査が保証する。
 4. **generated code（JIT）が書いている間、Rust の参照がヒープの中に生きていない**（fiber_os #9 と同じ立場: どの参照も `Vm` を借りているので、生成コードへの呼び出しをまたがない）。H1a では生成コードはまだ無い。
 5. **`Heap` は thread をまたがない**: `Space` が `!Send`（検査モードの一覧は thread-local）。`Vm` を作るのは main.rs:118 の 1 か所で、main.rs:138 が起こす thread の中（読んで確かめた、docs/heap2.md 6.5.5）。
-6. **`&Heap` 越しの書き込みは header の identity の語だけ**（heap3-design、`Heap::identity(&self)` が #13 の `wr` で書く。counter は `Cell`）: accessor が渡す slice（slot・変数・in-line の語は +16 から、要素とバイト列は block の中身）は header を含まないので、生きている `&[Value]` / `&[u8]` と重ならない（docs/heap2.md 6.4.4）。この変更は Miri に掛けていない。
+6. **`&Heap` 越しの書き込みは header の identity の語だけ**（heap3-design、`Heap::identity(&self)` が #13 の `wr` で書く。counter は `Cell`）: accessor が渡す slice（slot・変数・in-line の語は +16 から、要素とバイト列は block の中身）は header を含まないので、生きている `&[Value]` / `&[u8]` と重ならない（docs/heap2.md 6.4.4）。heap4-a の Miri（4.2）に含めた。
 
 ### 4.2 確かめたこと
 
@@ -197,8 +204,10 @@ docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定�
 - 検査モード: 子プロセスで古い参照を辿ると SIGABRT と「a stale reference 0x… of collection 1 (now 2)」（`stale_reference_faults`）。handler を入れたまま機械スタックを溢れさせると、std の「has overflowed its stack」がそのまま出る（`other_faults_stay`）。fiber のガードページ（fiber_os #3）への fault は試していない: handler は `SA_ONSTACK` で、ヒープの範囲でなければ前の handler に戻すので、入れる前と同じ経路（std の handler → 既定の SIGSEGV）になる見込み。
 - **Miri**（heap3-checks 2026-12-22、nightly 2026-12-21、d72c6c5 の写し）: `cargo +nightly miri test -p garuby --lib heap2::` で 18 本 ok・4 本 ignored（子プロセス用 2、計測用 2）、**UB の報告 0**、729 s（上限 50 分）。Miri では space はどれも `Alloc`（`std::alloc`、`mmap` と handler は使わない）なので、テストは `Alloc` だけで回し、4 本は大きさを絞る（docs/heap2.md 6.3）。子プロセスを起こす 2 本は Miri では何もしない。
 
+- **heap4-a（2026-12-22、H1b の commit A）**: `cargo test -p garuby --lib heap2::` は debug・release とも 27 本 ok・4 本 ignored。足したテスト: side table（entry だけから届く entry、自分を指す entry、死んだ object の entry、`dup`、`remove_slot`）、Plain の `push_slot` / `remove_slot` / `copy_slots`、Proc・Method・Binding・Fiber（関数ポインタを含む `Method` が collection をまたいで同じ）、`RHash`・`BigInt`・`ExceptionData` の payload と `Collector::class_refs`、`Buf<Value>` / `Buf<u8>` の全メソッドを `Vec` の同じ呼び出しと 4,000 手突き合わせる（large block の境をまたいで伸び縮み、間に collection）、`with_array` の中の伸長で collection が起きないこと、毒（`GARUBY_GC_POISON=1`）。Miri（nightly 2026-12-21、de94146 の写し、`cargo +nightly miri test -p garuby --lib heap2::`、上限 4 GiB・55 分）: **27 本 ok・4 本 ignored・UB の報告 0**、1,429 s（load average 20〜45 の間。heap3-checks の 18 本は 729 s）。`identity(&self)`（下の決まり 6）も含む。Miri では `buf_methods_*` は Array 600 手・String 150 手、`buf_growth_and_collections` は 280 周で collection は 16 割り当てごと。1 つ前の実行（f675044）は `method_binding_fiber` の assert が 1 つ落ちた: テストが「しまった関数ポインタ」と「もう一度取った関数ポインタ」を比べていて、Miri は関数をポインタにするたびに別のアドレスを与える（heap の不具合ではない。しまったポインタと比べるように直した）。log は `~/ruby/src/trials/2026-12-22-garuby-jit-teams/gates/heap-4/heap4-a-miri.txt`。
+
 ### 4.3 provenance（整数からポインタへ）
 
 heap3-checks で、整数をポインタに戻す所を 10 → 6 にした（Miri の integer-to-pointer cast の警告の場所の数も 10 → 6）。`EXTERNAL` の payload は object の語に `Box` のポインタとして置き（`*mut u8` で読み書き。`copy_words` は `copy_nonoverlapping` なので provenance ごと写る）、large block と `Backing::Alloc` の space は `raw_alloc` が返したポインタを large list と `Space` が持って `raw_free` に返す。`mmap` の space も `Space::ptr` から `with_addr` で `mprotect` / `madvise` / `munmap` に渡す。
 
-残る 6 つ（#12〜#16 の `rd`・`wr`・`slice`・`slice_mut`・`copy_words` の 2）は `with_exposed_provenance` のまま。理由: 参照（`Value`）は object のアドレスそのもので、ヒープの語にも JIT の生成コードにも整数として入る（docs/heap2.md 4.1）。strict provenance にするには、アクセスのたびにアドレスを「その memory を指すポインタ」の `with_addr` にする必要があり、(1) `Heap` の space の base（と large block ごとのポインタ）を accessor・collector の全経路に渡すと、release build で accessor 1 回に base の load が 1 つ増える（今の `obj` は release では load しない）、(2) `top` / `limit` をポインタにして bump の経路だけ strict にしても、`Value` から読む側は (1) と同じ。large block は space の外の別の割り当てなので、1 つの base からは作れない（ヒープの語 `Indexed::ptr` にポインタとして置けば読めるが、そこを読む `rd` が先に exposed）。どれも性能の経路（`rd` / `wr`）の命令数を増やすので入れていない。`-Zmiri-strict-provenance` では最初の `wr`（object.rs:216、`Heap::header`）で止まる（unsupported operation）。exposed provenance は Rust の決めた意味のある操作で、UB ではない: Miri はどの exposed な割り当てでもない所への読み書きは捕まえ、どの割り当てかの取り違え（隣の割り当てに入る添字の誤り）は捕まえない。
+残る 6 つ（#12〜#16 の `rd`・`wr`・`slice`・`slice_mut`・`copy_words` の 2）は `with_exposed_provenance` のまま。heap4-a で #20・#21（`inline_ref`・`inline_mut`）が同じ形で加わり、Miri の警告の場所は 8 つ。理由: 参照（`Value`）は object のアドレスそのもので、ヒープの語にも JIT の生成コードにも整数として入る（docs/heap2.md 4.1）。strict provenance にするには、アクセスのたびにアドレスを「その memory を指すポインタ」の `with_addr` にする必要があり、(1) `Heap` の space の base（と large block ごとのポインタ）を accessor・collector の全経路に渡すと、release build で accessor 1 回に base の load が 1 つ増える（今の `obj` は release では load しない）、(2) `top` / `limit` をポインタにして bump の経路だけ strict にしても、`Value` から読む側は (1) と同じ。large block は space の外の別の割り当てなので、1 つの base からは作れない（ヒープの語 `Indexed::ptr` にポインタとして置けば読めるが、そこを読む `rd` が先に exposed）。どれも性能の経路（`rd` / `wr`）の命令数を増やすので入れていない。`-Zmiri-strict-provenance` では最初の `wr`（object.rs:216、`Heap::header`）で止まる（unsupported operation）。exposed provenance は Rust の決めた意味のある操作で、UB ではない: Miri はどの exposed な割り当てでもない所への読み書きは捕まえ、どの割り当てかの取り違え（隣の割り当てに入る添字の誤り）は捕まえない。

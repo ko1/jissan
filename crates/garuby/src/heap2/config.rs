@@ -5,6 +5,8 @@
 //! * `GARUBY_GC_THRESHOLD_MIN=BYTES`: no collection is due below it (more than 0).
 //! * `GARUBY_GC_BACKING=semispaces|fresh-ranges|alloc` and `GARUBY_GC_RESERVE=BYTES` (address
 //!   space; new with this heap): `Config::default()`'s otherwise.
+//! * `GARUBY_GC_POISON=0|1`: fill the space a collection left with `POISON` (new with this heap;
+//!   for a release build without `fresh-ranges`).
 //! * `GARUBY_GC_QUIET`: no stress banner.  `GARUBY_GC_STATS=1`: the line of `stats_line` at the end.
 //!
 //! Unlike heap.rs, a value that does not parse is an error, not the default.
@@ -18,6 +20,7 @@ pub const STRESS: &str = "GARUBY_GC_STRESS";
 pub const THRESHOLD_MIN: &str = "GARUBY_GC_THRESHOLD_MIN";
 pub const BACKING: &str = "GARUBY_GC_BACKING";
 pub const RESERVE: &str = "GARUBY_GC_RESERVE";
+pub const POISON: &str = "GARUBY_GC_POISON";
 pub const QUIET: &str = "GARUBY_GC_QUIET";
 pub const STATS: &str = "GARUBY_GC_STATS";
 
@@ -57,6 +60,11 @@ impl Config {
         if let Some(n) = num(STRESS, 0)? {
             c.stress = n;
         }
+        match num(POISON, 0)? {
+            None => {}
+            Some(n @ 0..=1) => c.poison = n == 1,
+            Some(n) => return Err(format!("garuby: {POISON}={n}: not 0 or 1")),
+        }
         Ok(c)
     }
 }
@@ -70,9 +78,7 @@ pub fn stress_banner(c: &Config) -> Option<String> {
 /// tests/run.rs reads numbers out of it.
 pub fn stats_line(h: &Heap, classes: usize, class_slots: usize) -> String {
     let s = h.stats();
-    let mut objects = 0;
-    h.each_object(|_| objects += 1);
-    format!("gc: {} collections, {} bytes allocated, {} bytes live after the last one, {objects} objects at the end, {classes} classes and modules ({class_slots} slots)", s.collections, s.total_bytes, s.live_bytes)
+    format!("gc: {} collections, {} bytes allocated, {} bytes live after the last one, {} objects at the end, {classes} classes and modules ({class_slots} slots)", s.collections, s.total_bytes, s.live_bytes, h.len())
 }
 
 /// The checks `c` asks for that are process-wide: with `FreshRanges`, the fault handler that
