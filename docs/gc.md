@@ -1,42 +1,53 @@
 # garuby: the heap and the garbage collector
 
-A precise, moving collector in safe Rust: Cheney's copying GC on two semispaces, with the
+A precise, moving collector: Cheney's copying GC on two semispaces of raw memory, with the
 trigger policy of ASTro's `copy` backend (as koruby_precise builds it), so that the two can be
-compared.  Code: `crates/garuby/src/heap.rs`, the roots and the collection in `src/vm.rs`, the
-builtin ABI in `src/builtins.rs`.
+compared.  Code: `crates/garuby/src/heap2/` (the only module of the heap with `unsafe`,
+docs/unsafe.md 4), the roots and the collection in `src/vm.rs`, the builtin ABI in
+`src/builtins.rs`.  The design and its history (the heap until 2026-12-22 was a table of Rust
+values behind handles, `heap.rs`): docs/heap2.md.
 
 ## The heap
 
-* An object is an entry of a table, a semispace (`Vec<Object>`): its class, its id, its
-  instance variables, and a body (`Plain`, `String(StrBuf)`, `Array(ArrayBuf)`, ...; the two wrap a `Vec`, docs/heap2.md 6.2).  The
-  payload of a body is a Rust `Vec`: copying an object moves the Rust value (the slot), not the
-  contents of its payload.
-* A `Value` that refers to an object holds its index and the GC count at the time it was made
-  (16 bits): `(index << 24) | (gc count << 8) | 0x1c`.
-* The id of an object is assigned at allocation and never changes: `object_id` and identity
-  hashes use it, since an index changes at every collection.
+* A reference is **the address of the object** (a `Value` whose low 3 bits are 0 and that is
+  not 0, which is `false`).  It changes when the object moves.
+* An object is a 16-byte header (class, shape word, kind, flags, size in words, identity) and
+  its words in line: the slots of a plain object (its instance variables, by the shape's
+  index), the variables of an environment, the fields of a Proc / Binding / Method, a Float's
+  bits, a Range's ends.  An Array or a String is a small object that points to a **block**
+  (capacity, elements or bytes) in the same space; a block of 4 KiB or more is a separate
+  allocation that does not move (`LARGE`).  A Hash, a Bignum, a Regexp, a MatchData and an
+  exception's data are Rust values in a `Box` the object points to (`External`): the collector
+  traces them through the trait and drops the box of an object it did not copy.
+* A plain object that gets more instance variables than it was born with has its slots in a
+  block (`SHAPE_EXT` in the shape word) until the next collection puts them in line again; the
+  class remembers the number (`Class::slots_hint`).  The instance variables of an object that
+  is not plain are in a table keyed by its address (`SHAPE_SIDE`).  docs/heap2.md 6.4.1, 6.10.
+* Allocation is a bump of `top` up to `limit`.
+* The identity of an object (`object_id`, identity hashes) is 32 bits in the header, given at
+  the first call and copied with the object.
 * Classes and modules are not on the heap.  They are entries of `Vm::classes` and never move
   (a non-moving space chosen by kind).  Their instance variables are roots, but for the
   singleton classes of objects, which are released with their objects ("Singleton classes").
 
 ## The collector
 
-Cheney's algorithm.  `Heap::start` takes the active semispace (from-space) and the other one
-(to-space, empty); every root is passed to `Collector::forward`, which copies the object it
-refers to into to-space the first time (and leaves `Body::Moved(new index)` behind, the
-forwarding pointer) and rewrites the reference; `Heap::finish` scans to-space in order and
-forwards the references inside the copied objects, until the scan reaches the end (to-space is
-its own queue).  Then the semispaces trade places: from-space is cleared and kept for the next
-collection.  The GC count goes up by one, so **every index changes meaning at every
-collection**: objects move.
+Cheney's algorithm over bytes.  `Heap::start` takes the space in use (from-space) and the other
+one (to-space, empty); every root is passed to `Collector::forward`, which copies the object it
+refers to into to-space the first time (header and words; a block that is not large with it),
+leaves the new address in the old header (`FORWARDED`), and rewrites the reference;
+`Collector::drain` scans to-space in order and forwards the references inside the copied
+objects (by kind: slots, elements, the `Value` fields of the in-line structs, what an
+`External` traces, the side table's values of a copied object), until the scan reaches the end.
+Dead objects are not visited, except those with a box or a large block to free (two lists).
+Then the spaces trade places.  **Every reference changes at every collection**: objects move.
 
 ## When it collects
 
-* **Allocation is counted in bytes**: an object counts for its slot, the capacity of its
-  instance variables and the capacity of its payload (`object_bytes`); when a payload grows
-  later (`Array#<<`, `String#<<`, ...: `Vm::with_array`, `Vm::with_string`, a new instance
-  variable), the growth of its capacity is charged too (`Heap::charge`, as ASTro charges a
-  realloc).
+* **Allocation is counted in bytes**: what an object takes in the space (header, words, and
+  the block of an Array or a String: `Heap::object_bytes` and the like), and what grows outside
+  of it later (a large block, the Rust payload of a Hash or a Bignum: `Heap::charge`, as ASTro
+  charges a realloc).
 * **A collection is due** when the bytes allocated since the last collection are over the
   threshold.  After each collection the threshold is `max(THRESHOLD_MIN, live bytes × 2)`;
   `THRESHOLD_MIN` is 4 MiB, koruby_precise's (`GARUBY_GC_THRESHOLD_MIN=<bytes>` changes it).
@@ -62,7 +73,7 @@ collection**: objects move.
   `$~`, its block (a Proc); and the values a switch is passing.  **The native stack of a
   suspended fiber is not a root**: the rule below holds across a switch as across any call, so
   Rust code suspended there uses no heap value it read before (docs/frames.md 8.3);
-* what the allocation was handed for the object it is about to make (`heap::Pending`,
+* what the allocation was handed for the object it is about to make (`heap2::Pending`,
   ASTrust's `pending`; docs/heap2.md 6.8): those values are not in any register;
 * the `self` and the environment of each block on the context's `blocks`;
 * constants, global variables, the instance variables of classes, the top-level `self`;
@@ -241,16 +252,24 @@ returns.
 
 ## Validation
 
-* **The GC count in references is a debugging aid.**  In a debug build, or a release build with
-  `--features garuby/gc_check`, `Heap::get` panics on a reference from before the last
-  collection ("a stale reference ... not rooted across a GC?"), and so does the collector on such
-  a root.  A release build does not check.
+* **Stale references.**  A release build does not check: following a reference from before a
+  collection reads another object or the middle of one.  A checking build (debug, or
+  `--features garuby/gc_check`) uses fresh ranges by default (next); with
+  `GARUBY_GC_BACKING=semispaces` it asserts that a reference is inside the space in use ("a
+  stale reference ... not rooted across a GC?", and "a stale root" in the collector), and a
+  reference two collections old is inside the space again and passes.  In both, `Vm::invoke`
+  names a builtin that returns a stale reference and `Vm::check_roots` the frame and register
+  that holds one, where the space can tell (semispaces).
+  `GARUBY_GC_BACKING=fresh-ranges` (any build) never reuses an address range and makes the
+  ranges it left `PROT_NONE`: a stale use faults, and the handler prints "a stale reference
+  0x... of collection N (now M)".  `GARUBY_GC_POISON=1` overwrites from-space instead (best
+  effort).  A `GARUBY_GC_*` variable that does not parse ends the process with a message.
 * `GARUBY_GC_STRESS=N` collects at every N-th allocation (ASTro's `ASTRO_GC_STRESS=N` /
   koruby's `BARUBY_GC_STRESS=N`), and prints a line to stderr saying so (`GARUBY_GC_QUIET=1`
   hides it).  With `N=1` every allocation collects, so a value that some Rust code keeps
   outside of the roots across one is stale at its next use.
 * The tests run every program of `tests/rb` three ways: as it is, with `GARUBY_GC_STRESS=1`, and
-  with `GARUBY_GC_THRESHOLD_MIN=65536`; they are debug builds, so the GC count is checked.
+  with `GARUBY_GC_THRESHOLD_MIN=65536`; they are debug builds, so stale references are checked.
   `tests/rb/fiber_builtin.rb` suspends fibers inside builtins (their blocks and callbacks) while
   the other side allocates.
 * `GARUBY_GC_STATS=1` prints the collections, the bytes allocated, the live bytes after the last
@@ -261,16 +280,16 @@ returns.
 | | ASTro `copy` (koruby_precise) | garuby |
 |---|---|---|
 | algorithm | Cheney, two semispaces used in turn | the same |
-| forwarding | `HDR_FORWARDED` + the new address over the old payload | `Body::Moved(new index)` in the old slot |
-| what is copied | the object (header and payload) | the slot; the payload is a Rust `Vec` that moves with it |
-| large objects (>= 4 KiB) | a non-moving malloc'd list | none: payloads are never copied |
+| forwarding | `HDR_FORWARDED` + the new address over the old payload | `FORWARDED` + the new address in the old header |
+| what is copied | the object (header and payload) | the same (header, words, the block of an Array / String); a `Box` payload stays |
+| large objects (>= 4 KiB) | a non-moving malloc'd list | the same, for the blocks of Arrays and Strings |
 | trigger | bytes since the last GC + external bytes + this allocation > threshold | bytes since the last GC > threshold (no external bytes yet) |
 | threshold | `max(MIN, live × 2)`, MIN 16 MiB (koruby_precise: 4 MiB) | `max(4 MiB, live × 2)` |
 | payload growth | charged (`gc_realloc`) | charged (`Heap::charge`) |
 | where it collects | in the allocation (`aro_gc_alloc`) | the same (the VM's typed constructors) |
-| heap size | 64 GiB virtual per semispace, no growth | Rust `Vec`s, grow as needed, kept for the next cycle |
+| heap size | 64 GiB virtual per semispace, no growth | a reserved virtual range per semispace (`Config::reserve`), no growth |
 | stress | `ASTRO_GC_STRESS=N`: every N allocations | `GARUBY_GC_STRESS=N`: the same |
-| stale references | `ASTRO_GC_PURGE=1`: retired planes are PROT_NONE (SEGV) | the GC count check (debug builds, `gc_check`) |
+| stale references | `ASTRO_GC_PURGE=1`: retired planes are PROT_NONE (SEGV) | `GARUBY_GC_BACKING=fresh-ranges`: the same; range asserts in checking builds |
 | roots in native code | slots (koruby_precise's rooting guide; ASTrust: values in slots, `pending`) | registers (`Args`), `Vm::roots`, the pending values of the allocation |
 | frames | (AST interpreter) | registers start nil |
 
