@@ -217,6 +217,16 @@ impl Frame {
 
     /// Machine code's call of `jit_op` in this frame: the pc is set (as `send_op` sets it);
     /// its function and base.
+    /// Sets the pc of a record that machine code may have written, if it is made (the result).
+    #[inline(always)]
+    pub(crate) fn jit_pc(&mut self, pc: u32) -> bool {
+        if self.flags == COMPACT {
+            return false;
+        }
+        self.pc = pc;
+        true
+    }
+
     #[inline(always)]
     pub(crate) fn jit_at(&mut self, pc: u32) -> (FuncId, usize) {
         self.pc = pc;
@@ -241,6 +251,10 @@ const BMETHOD: u32 = 16;
 /// no `run` waits to go on with it, so whoever leaves the machine code for it (a side exit, an
 /// exception) finishes it in a nested `run` (`Vm::jit_leave`).  With `ENTRY`.
 const NATIVE: u32 = 32;
+/// Not a set of flags: the record is what machine code wrote for a native call, the call
+/// site's descriptor in `cref` and nothing else (docs/jit.md 5.7).  `Vm::jit_fill` makes the
+/// record before anything but machine code looks at it.
+const COMPACT: u32 = u32::MAX;
 /// The bits above: which occurrence of its owner in the ancestors a method frame runs as
 /// (`Vm::super_skip`; 0 but for a module that is there more than once).
 const SUPER_SKIP_SHIFT: u32 = 8;

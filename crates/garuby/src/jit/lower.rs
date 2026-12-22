@@ -36,6 +36,8 @@ struct Lower<'a> {
     exc: ExitId,
     /// `GARUBY_JIT_EXIT_STRESS`: a call before each guard that says whether to leave.
     stress: bool,
+    /// The function compiled.
+    func: u32,
     /// (block, value): the value is not the Fixnum 0 there (the branch into it tested that).
     nonzero: Vec<(Block, Opnd)>,
     /// By KASSAN block: the edges into it.
@@ -116,7 +118,13 @@ impl Lower<'_> {
             stores.push((r, o));
         }
         self.interps.push((b, self.f.bd(b).insts.len(), stores));
-        let r = self.f.ins(b, Op::CallRt { helper: self.h.op, args: vec![Pin::Vm.into(), Opnd::Imm(pc as i64 + 1), Pin::Frame.into()] });
+        // `jit_op` (the pc, `r13`, `rbx`, the function) or `jit_op_top` (the pc)
+        let args = if self.h.native {
+            vec![Pin::Vm.into(), Opnd::Imm(pc as i64 + 1), Pin::Frame.into(), Pin::Regs.into(), Opnd::Imm(self.func as i64)]
+        } else {
+            vec![Pin::Vm.into(), Opnd::Imm(pc as i64 + 1)]
+        };
+        let r = self.f.ins(b, Op::CallRt { helper: self.h.op, args });
         self.f.effect(b, Op::Guard(Test::Cmp(Cond::Eq, r.into(), Opnd::Imm(0)), self.exc));
         Ok(())
     }
@@ -346,12 +354,21 @@ impl Lower<'_> {
         Ok(())
     }
 
-    /// The callee's frame record, in the record after this frame's (docs/jit.md 3.3): what
-    /// `send_op` pushes, with `ENTRY | NATIVE`; `dst` is not read of such a frame.  The one
-    /// place that writes a record.
-    fn frame_record(&mut self, b: Block, c: &Callee) {
+    /// The callee's frame record.  One store: the word of `cref` and `flags` gets the call
+    /// site's descriptor and `COMPACT`, and a helper that is entered with the frame live makes
+    /// the record from the descriptor (`Vm::jit_fill`); a callee that never enters one returns
+    /// with nothing else written.  For a callee whose frames were seen to need it
+    /// (`Callee::full`), the whole record and the caller's pc.  The only place that writes one.
+    fn frame_record(&mut self, b: Block, c: &Callee, pc: u32) {
         let l = self.h.layout;
         let at = |d: i32| Mem::new(Pin::Frame, l.frame_size + d);
+        if !c.full {
+            // sign-extended: the high word (`flags`) is all ones, `COMPACT`
+            let word = (0x8000_0000u32 | c.desc) as i32 as i64;
+            self.f.effect(b, Op::Store(at(l.f_cref), Opnd::Imm(word), Width::W64));
+            return;
+        }
+        self.f.effect(b, Op::Store(Mem::new(Pin::Frame, l.f_pc), Opnd::Imm(pc as i64 + 1), Width::W32));
         let base = self.f.ins(b, Op::Load(Mem::new(Pin::Frame, l.f_base), Width::W32));
         let base = self.f.ins(b, Op::Bin(BinOp::Add, base.into(), Opnd::Imm(self.k.frame as i64)));
         self.f.effect(b, Op::Store(at(l.f_base), base.into(), Width::W32));
@@ -390,10 +407,12 @@ impl Lower<'_> {
             }
         }
         self.must(Test::CmpMem(Cond::Ult, Pin::Frame.into(), Mem::new(Pin::Vm, l.vm_limit)), Fail::To(slow));
+        if c.full {
+            // Under a whole record every record is made (`Vm::jit_sync` looks at the top one):
+            // if this frame's is not (the sign of the word is `COMPACT`'s), `jit_op` makes it.
+            self.must(Test::CmpMem(Cond::Le, Opnd::Imm(0), Mem::new(Pin::Frame, l.f_cref)), Fail::To(slow));
+        }
         let b = self.cur;
-        // for backtraces, and where an exception out of the callee is handled
-        let pc = self.map.inst_pc[inst as usize];
-        self.f.effect(b, Op::Store(Mem::new(Pin::Frame, l.f_pc), Opnd::Imm(pc as i64 + 1), Width::W32));
         let base = 8 * self.k.frame as i32;
         for i in 0..c.frame as usize {
             let o = match uses.get(i) {
@@ -402,7 +421,7 @@ impl Lower<'_> {
             };
             self.f.effect(b, Op::Store(Mem::new(Pin::Regs, base + 8 * i as i32), o, Width::W64));
         }
-        self.frame_record(b, &c);
+        self.frame_record(b, &c, self.map.inst_pc[inst as usize]);
         let r = self.f.ins(b, Op::CallJitMem { cell: Mem::new(Pin::Vm, l.vm_cells + 8 * c.cell as i32), regs_adv: base, frame_adv: l.frame_size });
         let exc = self.f.block();
         self.f.term(exc, Term::Exit(self.exc));
@@ -595,7 +614,7 @@ impl Lower<'_> {
 }
 
 /// The TOSSAN of `k`.
-pub fn lower(k: &Kfunc, map: &LowerMap, h: &Helpers, stress: bool) -> Result<Lowered, String> {
+pub fn lower(k: &Kfunc, map: &LowerMap, h: &Helpers, func: u32, stress: bool) -> Result<Lowered, String> {
     let kf = &k.f;
     let nv = kf.num_values as usize;
     let mut uses = vec![0u32; nv];
@@ -612,7 +631,7 @@ pub fn lower(k: &Kfunc, map: &LowerMap, h: &Helpers, stress: bool) -> Result<Low
     let exc = f.exit(Exit { helper: h.exit, arg: EXIT_EXC as i64, stores: Vec::new() });
     let mut preds = vec![0u32; kf.blocks.len()];
     kf.blocks.iter().flat_map(|b| b.term.edges()).for_each(|e| preds[e.block.index()] += 1);
-    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new(), cfg: bassan::Cfg::new(kf), kb: bassan::Block(0), dbl: vec![Vec::new(); nv], aside: false };
+    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, func, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new(), cfg: bassan::Cfg::new(kf), kb: bassan::Block(0), dbl: vec![Vec::new(); nv], aside: false };
     // The blocks machine code reaches: a handler is entered by the interpreter only.
     let mut reach = vec![false; kf.blocks.len()];
     let mut order = Vec::new();

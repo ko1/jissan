@@ -16,18 +16,25 @@ pub(crate) fn call(vm: &mut Vm, body: usize, regs: usize, frame: usize) -> u64 {
     unsafe { jissan::mem::call(trampoline, body, vm as *mut Vm as usize, regs, frame) }
 }
 
-/// `Interp`: the interpreter's op before `pc` (`Vm::jit_op`) in the frame whose record is at
-/// `frame`.
-pub(crate) extern "sysv64" fn jit_op(vm: *mut Vm, pc: u64, frame: *mut Frame) -> u64 {
-    // J4e: `frame` is the pinned register `r13`: the record of the frame that runs, in the
-    // frame stack of the context running (the interpreter pushed it, or machine code wrote
-    // it below the limit of `Ctx::jit_limit`; it may be past the stack's length, which
-    // machine code does not keep: `set_frames`).  Nothing else refers to the record here.
-    let (func, base) = unsafe { (*frame).jit_at(pc as u32) };
+/// `Interp`: the interpreter's op before `pc` (`Vm::jit_op`) of the function `func`, in the
+/// frame whose record is at `frame` (`r13`) and whose registers are at `regs` (`rbx`).  The
+/// two addresses are only compared here: the record may be one that machine code wrote and
+/// no helper has made yet (docs/jit.md 5.7), and an op of `run`'s loop needs none.
+pub(crate) extern "sysv64" fn jit_op(vm: *mut Vm, pc: u64, frame: usize, regs: usize, func: u64) -> u64 {
     // J4: `vm` is the pinned register `call` set; the Rust frame that entered the body uses
     // nothing of the VM until the body returns, so this is the only reference in use.
     let vm = unsafe { &mut *vm };
-    vm.jit_op(pc as usize, func, base, Some(frame as usize))
+    vm.jit_op_native(pc as usize, crate::insn::FuncId(func as u32), frame, regs)
+}
+
+/// The record at `frame` gets the pc, if it is made (else false: `Vm::jit_fill` first).
+#[inline(always)]
+pub(crate) fn record_pc(frame: usize, pc: u32) -> bool {
+    // J4e: `frame` is the pinned register `r13`: the record of the frame that runs, in the
+    // frame stack of the context running (the interpreter pushed it, or machine code wrote
+    // it below the limit of `Ctx::jit_limit`).  The stack's length was just brought up to
+    // it (`Vm::jit_len`), and no reference into the stack is in use here.
+    unsafe { (*(frame as *mut Frame)).jit_pc(pc) }
 }
 
 /// `jit_op` for a body whose frame is the one on top of the frame stack (not `BodyInfo::native`).

@@ -144,6 +144,10 @@ pub struct Callee {
     pub frame: u32,
     pub class: u32,
     pub cell: u32,
+    /// The call site's descriptor (`Jit::descs`): what the callee's frame record is made of.
+    pub desc: u32,
+    /// The callee's frames are known to need their record: the call writes all of it.
+    pub full: bool,
     pub guard: RecvGuard,
 }
 
