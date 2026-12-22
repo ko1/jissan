@@ -540,7 +540,9 @@ fn method_binding_fiber() {
             let recv = m.new_string("recv");
             m.roots.push(recv);
             m.gc_point(Heap::inline_bytes::<MethodData>());
-            let entry = crate::vm::Method::Builtin(builtin, -1, ClassId(70), Sym(8));
+            // One pointer for both sides: Miri gives a function another address each time it is taken.
+            let f0: crate::vm::Builtin = builtin;
+            let entry = crate::vm::Method::Builtin(f0, -1, ClassId(70), Sym(8));
             let me = m.heap.new_method(ClassId::METHOD, &MethodData { recv: m.roots[0], entry, at: usize::MAX, owner: ClassId(71), mid: Sym(9), from: ClassId(72) });
             m.roots[0] = me;
             for (i, name) in ["env", "self", "blk"].iter().enumerate() {
@@ -561,7 +563,7 @@ fn method_binding_fiber() {
             }
             let d = m.heap.method(m.roots[0]).unwrap();
             assert_eq!((m.heap.string(d.recv), d.at, d.owner, d.mid, d.from), (Some(&b"recv"[..]), usize::MAX, ClassId(71), Sym(9), ClassId(72)));
-            assert!(matches!(d.entry, crate::vm::Method::Builtin(f, -1, ClassId(70), Sym(8)) if std::ptr::fn_addr_eq(f, builtin as crate::vm::Builtin)));
+            assert!(matches!(d.entry, crate::vm::Method::Builtin(f, -1, ClassId(70), Sym(8)) if std::ptr::fn_addr_eq(f, f0)));
             let d = m.heap.binding(m.roots[1]).unwrap();
             assert_eq!((m.heap.string(d.env), m.heap.string(d.self_v), m.heap.string(d.blk)), (Some(&b"env"[..]), Some(&b"self"[..]), Some(&b"blk"[..])));
             assert_eq!((d.home, d.func, d.cref, d.method, d.file, d.line), (1, FuncId(2), 3, None, 4, 5));
