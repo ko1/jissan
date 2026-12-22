@@ -30,6 +30,19 @@ pub const CONT: u64 = 0x54;
 pub const MISS: u64 = CONT;
 /// In the pc that machine code passes to `jit_op`: the op may be one `Vm::jit_step` does.
 pub const STEP: usize = 1 << 31;
+/// The functions that do an op for machine code without `slow_op`'s dispatch
+/// (`Vm::jit_direct`, `Helpers::direct`): `send_op`, `opt_ltlt`, `opt_plain`, `opt_aset`,
+/// `opt_size`, `get_constant`, `invoke_block_op`, `other_op`.
+pub const DIRECT_SEND: u8 = 0;
+pub const DIRECT_LTLT: u8 = 1;
+pub const DIRECT_PLAIN: u8 = 2;
+pub const DIRECT_ASET: u8 = 3;
+pub const DIRECT_SIZE: u8 = 4;
+pub const DIRECT_CONST: u8 = 5;
+pub const DIRECT_YIELD: u8 = 6;
+pub const DIRECT_OTHER: u8 = 7;
+/// `other_op` after `Vm::jit_step_binary`: a binary `opt_*` op.
+pub const DIRECT_BINARY: u8 = 8;
 /// A larger function is left to the interpreter.
 const MAX_INSTS: usize = 10_000;
 
@@ -194,10 +207,15 @@ pub struct Helpers {
     pub setlocal: usize,
     pub aref: usize,
     pub size: usize,
+    pub ltlt: usize,
+    /// `Vm::jit_size`'s operand for `size` and for `length`.
+    pub bops: (u32, u32),
     pub getivar: usize,
     pub setivar: usize,
     pub attr_get: usize,
     pub attr_set: usize,
+    /// By `DIRECT_*`.
+    pub direct: [usize; 9],
     /// The offset of `Vm::redefined[0]` (16-bit entries), Integer's bit and Float's.
     pub redefined: (usize, i64, i64),
     pub layout: Layout,
@@ -217,10 +235,23 @@ fn helpers(native: bool, stats: bool) -> Helpers {
         setlocal: addr(enter::jit_setlocal as *const ()),
         aref: addr(enter::jit_aref as *const ()),
         size: addr(enter::jit_size as *const ()),
+        ltlt: addr(enter::jit_ltlt as *const ()),
+        bops: Vm::jit_size_bops(),
         getivar: addr(enter::jit_getivar_at as *const ()),
         setivar: addr(enter::jit_setivar_at as *const ()),
         attr_get: addr(enter::jit_attr_get as *const ()),
         attr_set: addr(enter::jit_attr_set as *const ()),
+        direct: [
+            addr(enter::jit_do_send as *const ()),
+            addr(enter::jit_do_ltlt as *const ()),
+            addr(enter::jit_do_plain as *const ()),
+            addr(enter::jit_do_aset as *const ()),
+            addr(enter::jit_do_size as *const ()),
+            addr(enter::jit_do_const as *const ()),
+            addr(enter::jit_do_yield as *const ()),
+            addr(enter::jit_do_other as *const ()),
+            addr(enter::jit_do_binary as *const ()),
+        ],
         redefined: Vm::jit_redefined(),
         layout: Vm::jit_layout(),
     }

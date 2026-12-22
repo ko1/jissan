@@ -107,15 +107,26 @@ op_entries! {
     jit_getlocal(e: Value::from_raw, p: low);
     jit_setlocal(e: Value::from_raw, p: low, x: Value::from_raw);
     jit_aref(x: Value::from_raw, i: Value::from_raw);
-    jit_size(x: Value::from_raw);
-    jit_getivar_at(s: Value::from_raw, shape: low, index: low, at: std::convert::identity);
-    jit_setivar_at(s: Value::from_raw, x: Value::from_raw, shape: low, index: low, at: std::convert::identity);
+    jit_size(x: Value::from_raw, bop: low);
+    jit_ltlt(r: Value::from_raw, x: Value::from_raw);
+    jit_getivar_at(s: Value::from_raw, shape: low, index: low, at: id);
+    jit_setivar_at(s: Value::from_raw, x: Value::from_raw, shape: low, index: low, at: id);
     jit_attr_get(r: Value::from_raw, site: low);
     jit_attr_set(r: Value::from_raw, x: Value::from_raw, site: low);
+    jit_do_send(pc: id, frame: id, regs: id, func: id);
+    jit_do_ltlt(pc: id, frame: id, regs: id, func: id);
+    jit_do_plain(pc: id, frame: id, regs: id, func: id);
+    jit_do_aset(pc: id, frame: id, regs: id, func: id);
+    jit_do_size(pc: id, frame: id, regs: id, func: id);
+    jit_do_const(pc: id, frame: id, regs: id, func: id);
+    jit_do_yield(pc: id, frame: id, regs: id, func: id);
+    jit_do_other(pc: id, frame: id, regs: id, func: id);
+    jit_do_binary(pc: id, frame: id, regs: id, func: id);
 }
 
 /// An immediate operand of machine code.
 fn low(x: u64) -> u32 { x as u32 }
+fn id(x: u64) -> u64 { x }
 
 /// `GARUBY_JIT_STATS`: the call of `jit_op` numbered `n` is made.
 pub(crate) extern "sysv64" fn jit_count(vm: *mut Vm, n: u64) -> u64 {

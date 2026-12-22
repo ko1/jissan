@@ -10,7 +10,7 @@
 //! with the frame on top, at its pc) or `EXC`.
 
 use super::kassan::{Arith, Callee, Cmp, FloatOp, Kassan, Kfunc, Num, Place, RecvGuard};
-use super::{EXC, EXIT_EXC, Helpers, MISS, STEP};
+use super::{DIRECT_BINARY, EXC, EXIT_EXC, Helpers, MISS, STEP};
 use crate::code::{Code, LowerMap, NO_REG};
 use crate::value::Value as V;
 use bassan::{Term as KTerm, Value};
@@ -84,6 +84,21 @@ enum Fast {
 fn steps(op: crate::code::Op) -> bool {
     use crate::code::Op as C;
     matches!(op, C::Lit(..) | C::GetLocal(..) | C::SetLocal(..) | C::OuterEnv(_) | C::ArgumentMissing(..) | C::OptAref(..) | C::OptSize(..) | C::GetInstanceVariable(..) | C::SetInstanceVariable(..)) || op.binary_site().is_some()
+}
+
+/// The function that does `op` when `jit_step` does not (`DIRECT_*`), as `Vm::opt_op` finds it.
+fn direct(op: crate::code::Op) -> u8 {
+    use crate::code::Op as C;
+    match op {
+        C::Send(..) => super::DIRECT_SEND,
+        C::OptLtlt(..) => super::DIRECT_LTLT,
+        C::OptAref(..) => super::DIRECT_PLAIN,
+        C::OptAset(..) => super::DIRECT_ASET,
+        C::OptSize(..) => super::DIRECT_SIZE,
+        C::GetConstant(..) => super::DIRECT_CONST,
+        C::InvokeBlock(.., false) => super::DIRECT_YIELD,
+        _ => super::DIRECT_OTHER,
+    }
 }
 
 /// Does `op` read `self` through a helper (`Lower::this`)?
@@ -184,9 +199,13 @@ impl Lower<'_> {
                 (Some(a), Some(i)) => (h.aref, vec![vm, a, i], Fast::Get),
                 _ => return Ok(false),
             },
-            C::OptSize(_, a, _) => match by_reg(self, a) {
-                Some(a) => (h.size, vec![vm, a], Fast::Get),
+            C::OptSize(_, a, site) => match by_reg(self, a) {
+                Some(a) => (h.size, vec![vm, a, imm(if site & crate::code::OPT_LENGTH != 0 { h.bops.1 } else { h.bops.0 })], Fast::Get),
                 None => return Ok(false),
+            },
+            C::OptLtlt(_, a, x, _) => match (by_reg(self, a), by_reg(self, x)) {
+                (Some(a), Some(x)) => (h.ltlt, vec![vm, a, x], Fast::Get),
+                _ => return Ok(false),
             },
             // (the shape and the slot as they are now, and the op: the interpreter's code
             // rewrites them)
@@ -275,10 +294,20 @@ impl Lower<'_> {
             stores.push((r, o));
         }
         self.interps.push((b, self.f.bd(b).insts.len(), stores));
-        // `jit_op` (the pc, `r13`, `rbx`, the function) or `jit_op_top` (the pc)
-        let at = Opnd::Imm(pc as i64 + 1 | if step { STEP as i64 } else { 0 });
-        let args = if self.h.native { vec![Pin::Vm.into(), at, Pin::Frame.into(), Pin::Regs.into(), Opnd::Imm(self.func as i64)] } else { vec![Pin::Vm.into(), at] };
-        let r = self.f.ins(b, Op::CallRt { helper: self.h.op, args });
+        // `jit_op` (the pc, `r13`, `rbx`, the function) or `jit_op_top` (the pc); an op that
+        // is none of `jit_step`'s: the function that does it (`Vm::jit_direct`)
+        let full = |at: i64| vec![Pin::Vm.into(), Opnd::Imm(at), Pin::Frame.into(), Pin::Regs.into(), Opnd::Imm(self.func as i64)];
+        let op = self.code.ops[pc as usize].get().unfused();
+        let (helper, args) = if step && op.binary_site().is_some() {
+            (self.h.direct[DIRECT_BINARY as usize], full(pc as i64 + 1))
+        } else if !step {
+            (self.h.direct[direct(op) as usize], full(pc as i64 + 1))
+        } else if self.h.native {
+            (self.h.op, full(pc as i64 + 1 | STEP as i64))
+        } else {
+            (self.h.op, vec![Pin::Vm.into(), Opnd::Imm(pc as i64 + 1 | STEP as i64)])
+        };
+        let r = self.f.ins(b, Op::CallRt { helper, args });
         self.f.effect(b, Op::Guard(Test::Cmp(Cond::Eq, r.into(), Opnd::Imm(0)), self.exc));
         Ok(())
     }

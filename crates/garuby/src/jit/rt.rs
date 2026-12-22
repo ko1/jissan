@@ -256,9 +256,16 @@ impl<'p> Vm<'p> {
             }
             None => self.ec.frames.len(),
         };
-        match self.slow_op(code, base, pc) {
+        let r = self.slow_op(code, base, pc);
+        self.jit_done(r, depth)
+    }
+
+    /// What `jit_op` returns for what the op's code returned, in the frame at `depth - 1`: a
+    /// frame the op pushed is run here first, as a call from Rust (`invoke`).
+    #[inline(always)]
+    fn jit_done(&mut self, r: Result<bool>, depth: usize) -> u64 {
+        match r {
             Ok(false) => 0,
-            // It pushed a frame: that runs here, as a call from Rust (`invoke`).
             Ok(true) if self.ec.frames.len() == depth + 1 => {
                 let f = &mut self.ec.frames[depth];
                 f.flags |= ENTRY;
@@ -283,6 +290,49 @@ impl<'p> Vm<'p> {
             }
         }
     }
+
+    /// `jit_op` for an op that is none of `jit_step`'s, by the function that does it (`K`:
+    /// `DIRECT_*`): what `slow_op` and `opt_op` would find out from the op again.  The frame
+    /// is told as for `jit_op_native`, whatever the body.
+    #[inline(always)]
+    fn jit_direct<const K: u8>(&mut self, pc: u64, frame: u64, regs: u64, func: u64) -> u64 {
+        use crate::jit::*;
+        let (pc, frame) = (pc as usize, frame as usize);
+        let code = self.code(FuncId(func as u32));
+        let base = (regs as usize - self.ec.regs_base as usize) / size_of::<Value>();
+        // `run`'s cases of a binary `opt_*` op first: registers only.
+        if K == DIRECT_BINARY && self.jit_step_binary(code.ops[pc - 1].get(), base) {
+            return 0;
+        }
+        let top = base + code.frame as usize;
+        self.ec.sp = top;
+        let depth = self.jit_len(frame);
+        if !enter::record_pc(frame, pc as u32) {
+            self.jit_fill(depth);
+            self.ec.frames[depth - 1].pc = pc as u32;
+        }
+        let r = match K {
+            DIRECT_SEND => self.send_op(code, base, top, pc),
+            DIRECT_LTLT => self.opt_ltlt(code, base, top, pc),
+            DIRECT_PLAIN => self.opt_plain(code, base, top, pc),
+            DIRECT_ASET => self.opt_aset(code, base, top, pc),
+            DIRECT_SIZE => self.opt_size(code, base, top, pc),
+            DIRECT_CONST => self.get_constant(code, base, top, pc),
+            DIRECT_YIELD => self.invoke_block_op(code, base, top, pc),
+            _ => self.other_op(code, base, top, pc),
+        };
+        self.jit_done(r, depth)
+    }
+
+    pub(crate) fn jit_do_send(&mut self, pc: u64, frame: u64, regs: u64, func: u64) -> u64 { self.jit_direct::<{ crate::jit::DIRECT_SEND }>(pc, frame, regs, func) }
+    pub(crate) fn jit_do_ltlt(&mut self, pc: u64, frame: u64, regs: u64, func: u64) -> u64 { self.jit_direct::<{ crate::jit::DIRECT_LTLT }>(pc, frame, regs, func) }
+    pub(crate) fn jit_do_plain(&mut self, pc: u64, frame: u64, regs: u64, func: u64) -> u64 { self.jit_direct::<{ crate::jit::DIRECT_PLAIN }>(pc, frame, regs, func) }
+    pub(crate) fn jit_do_aset(&mut self, pc: u64, frame: u64, regs: u64, func: u64) -> u64 { self.jit_direct::<{ crate::jit::DIRECT_ASET }>(pc, frame, regs, func) }
+    pub(crate) fn jit_do_size(&mut self, pc: u64, frame: u64, regs: u64, func: u64) -> u64 { self.jit_direct::<{ crate::jit::DIRECT_SIZE }>(pc, frame, regs, func) }
+    pub(crate) fn jit_do_const(&mut self, pc: u64, frame: u64, regs: u64, func: u64) -> u64 { self.jit_direct::<{ crate::jit::DIRECT_CONST }>(pc, frame, regs, func) }
+    pub(crate) fn jit_do_yield(&mut self, pc: u64, frame: u64, regs: u64, func: u64) -> u64 { self.jit_direct::<{ crate::jit::DIRECT_YIELD }>(pc, frame, regs, func) }
+    pub(crate) fn jit_do_other(&mut self, pc: u64, frame: u64, regs: u64, func: u64) -> u64 { self.jit_direct::<{ crate::jit::DIRECT_OTHER }>(pc, frame, regs, func) }
+    pub(crate) fn jit_do_binary(&mut self, pc: u64, frame: u64, regs: u64, func: u64) -> u64 { self.jit_direct::<{ crate::jit::DIRECT_BINARY }>(pc, frame, regs, func) }
 
     /// One op, if it is done by a case `run` has in its loop: true.  False: `slow_op` does it.
     /// The cases that machine code calls by themselves (docs/jit.md 5.9) are the functions
@@ -314,35 +364,46 @@ impl<'p> Vm<'p> {
             Op::OuterEnv(d) => reg!(d) = reg!(code.nregs),
             Op::ArgumentMissing(d, v) => reg!(d) = Value::bool(reg!(v) == Value::UNDEF),
             Op::OptAref(d, a, b, _) => got!(d, self.jit_aref(reg!(a), reg!(b))),
-            Op::OptSize(d, a, _) => got!(d, self.jit_size(reg!(a))),
+            Op::OptSize(d, a, site) => got!(d, self.jit_size(reg!(a), if site & crate::code::OPT_LENGTH != 0 { BOP_LENGTH } else { BOP_SIZE } as u32)),
             Op::GetInstanceVariable(d, shape, index) | Op::GetInstanceVariableBranch(d, shape, index) => got!(d, self.jit_getivar(reg!(0), shape, index)),
             Op::SetInstanceVariable(v, shape, index) => return self.jit_setivar(reg!(0), reg!(v), shape, index) == 0,
-            _ => {
-                let op = op.unfused();
-                let Some((bop, d, x, y)) = (match op {
-                    Op::OptPlus(d, a, b, _) | Op::OptMinus(d, a, b, _) | Op::OptMult(d, a, b, _) | Op::OptDiv(d, a, b, _) | Op::OptMod(d, a, b, _) => op.binary_op().map(|o| (o, d, reg!(a), reg!(b))),
-                    Op::OptLt(d, a, b, _) | Op::OptLe(d, a, b, _) | Op::OptGt(d, a, b, _) | Op::OptGe(d, a, b, _) | Op::OptEq(d, a, b, _) | Op::OptNeq(d, a, b, _) => op.binary_op().map(|o| (o, d, reg!(a), reg!(b))),
-                    Op::OptAnd(d, a, b, _) | Op::OptOr(d, a, b, _) | Op::OptGtgt(d, a, b, _) => op.binary_op().map(|o| (o, d, reg!(a), reg!(b))),
-                    Op::OptPlusImm(d, a, i, _) | Op::OptMinusImm(d, a, i, _) | Op::OptLtImm(d, a, i, _) | Op::OptLeImm(d, a, i, _) | Op::OptGtImm(d, a, i, _) | Op::OptGeImm(d, a, i, _) => op.binary_op().map(|o| (o, d, reg!(a), Value::from_i32(i))),
-                    Op::OptEqImm(d, a, i, _) | Op::OptNeqImm(d, a, i, _) | Op::OptAndImm(d, a, i, _) | Op::OptModImm(d, a, i, _) | Op::OptOrImm(d, a, i, _) => op.binary_op().map(|o| (o, d, reg!(a), Value::from_i32(i))),
-                    _ => None,
-                }) else {
-                    return false;
-                };
-                if x.both_fixnum(y) {
-                    if self.redefined[bop as usize] & INTEGER_FLAG == 0 && let Some(v) = fix_op(bop, x, y) {
-                        reg!(d) = v;
-                        return true;
-                    }
-                } else if x.both_flonum(y) && self.redefined[bop as usize] & FLOAT_FLAG == 0 && let Some(v) = flo_op(bop, x.as_flonum(), y.as_flonum()) {
-                    // No profile: an op that comes here was not typed.
-                    reg!(d) = v;
-                    return true;
-                }
-                return false;
-            }
+            // (a binary `opt_*` op: `jit_step_binary`, by `jit_direct`)
+            _ => return false,
         }
         true
+    }
+
+    /// `run`'s cases of a binary `opt_*` op: two Fixnums, two flonums (`DIRECT_BINARY`).  Not
+    /// a case of `jit_step`: after its other cases this cost mandelbrot +1.3 %.
+    #[inline(always)]
+    fn jit_step_binary(&mut self, op: Op, base: usize) -> bool {
+        // (the fused forms too: the op is unfused only where it is done)
+        let (d, a, y) = match op {
+            Op::OptPlus(d, a, b, _) | Op::OptMinus(d, a, b, _) | Op::OptMult(d, a, b, _) | Op::OptDiv(d, a, b, _) | Op::OptMod(d, a, b, _) => (d, a, self.ec.regs[base + b as usize]),
+            Op::OptLt(d, a, b, _) | Op::OptLe(d, a, b, _) | Op::OptGt(d, a, b, _) | Op::OptGe(d, a, b, _) | Op::OptEq(d, a, b, _) | Op::OptNeq(d, a, b, _) => (d, a, self.ec.regs[base + b as usize]),
+            Op::OptLtBranch(d, a, b, _) | Op::OptLeBranch(d, a, b, _) | Op::OptGtBranch(d, a, b, _) | Op::OptGeBranch(d, a, b, _) | Op::OptEqBranch(d, a, b, _) | Op::OptNeqBranch(d, a, b, _) => (d, a, self.ec.regs[base + b as usize]),
+            Op::OptAnd(d, a, b, _) | Op::OptOr(d, a, b, _) | Op::OptGtgt(d, a, b, _) => (d, a, self.ec.regs[base + b as usize]),
+            Op::OptPlusImm(d, a, i, _) | Op::OptMinusImm(d, a, i, _) | Op::OptLtImm(d, a, i, _) | Op::OptLeImm(d, a, i, _) | Op::OptGtImm(d, a, i, _) | Op::OptGeImm(d, a, i, _) => (d, a, Value::from_i32(i)),
+            Op::OptLtImmBranch(d, a, i, _) | Op::OptLeImmBranch(d, a, i, _) | Op::OptGtImmBranch(d, a, i, _) | Op::OptGeImmBranch(d, a, i, _) | Op::OptEqImmBranch(d, a, i, _) | Op::OptNeqImmBranch(d, a, i, _) => (d, a, Value::from_i32(i)),
+            Op::OptEqImm(d, a, i, _) | Op::OptNeqImm(d, a, i, _) | Op::OptAndImm(d, a, i, _) | Op::OptModImm(d, a, i, _) | Op::OptOrImm(d, a, i, _) => (d, a, Value::from_i32(i)),
+            _ => return false,
+        };
+        let x = self.ec.regs[base + a as usize];
+        if x.both_fixnum(y) {
+            let Some(bop) = op.unfused().binary_op() else { return false };
+            if self.redefined[bop as usize] & INTEGER_FLAG == 0 && let Some(v) = fix_op(bop, x, y) {
+                self.ec.regs[base + d as usize] = v;
+                return true;
+            }
+        } else if x.both_flonum(y) {
+            let Some(bop) = op.unfused().binary_op() else { return false };
+            // No profile: an op that comes here was not typed.
+            if self.redefined[bop as usize] & FLOAT_FLAG == 0 && let Some(v) = flo_op(bop, x.as_flonum(), y.as_flonum()) {
+                self.ec.regs[base + d as usize] = v;
+                return true;
+            }
+        }
+        false
     }
 
     /// `get_local`: the variable `p` (hops << 24 | index) from the environment `e`.
@@ -384,14 +445,41 @@ impl<'p> Vm<'p> {
         MISS
     }
 
-    /// `run`'s case of `opt_size` / `opt_length`: an Array.  Else `MISS`.
+    /// `opt_size`'s cases (`bop`: `BOP_SIZE` or `BOP_LENGTH`): an Array, a String, a Hash whose
+    /// method is not redefined.  Else `MISS`.  A copy of them: `opt_size` calling this cost
+    /// the interpreter 2 to 3 instructions an op (alloc_small +0.13 % with `jit_ltlt`).
     #[inline(always)]
-    pub(crate) fn jit_size(&self, x: Value) -> u64 {
+    pub(crate) fn jit_size(&self, x: Value, bop: u32) -> u64 {
         if x.is_object() {
             let o = self.heap.get(x);
-            if (self.redefined[BOP_SIZE] | self.redefined[BOP_LENGTH]) & ARRAY_FLAG == 0 && o.class == ClassId::ARRAY && let Body::Array(v) = &o.body {
-                return Value::fixnum(v.len() as i64).expect("a length").raw();
+            let redefined = self.redefined[bop as usize];
+            let n = match &o.body {
+                Body::Array(v) if o.class == ClassId::ARRAY && redefined & ARRAY_FLAG == 0 => v.len(),
+                Body::String(b) if o.class == ClassId::STRING && redefined & STRING_FLAG == 0 => crate::builtins::char_len(b),
+                Body::Hash(h) if o.class == ClassId::HASH && redefined & HASH_FLAG == 0 => h.len(),
+                _ => return MISS,
+            };
+            return Value::fixnum(n as i64).expect("a length").raw();
+        }
+        MISS
+    }
+
+    /// `opt_ltlt`'s cases: an Array that is not frozen gets `x` (no collection: the growth
+    /// is charged, and the next allocation sees it), or two Fixnums.  Else `MISS`.  A copy,
+    /// as `jit_size`.
+    #[inline(always)]
+    pub(crate) fn jit_ltlt(&mut self, r: Value, x: Value) -> u64 {
+        if r.is_object() && self.redefined[BinaryOp::Ltlt as usize] & ARRAY_FLAG == 0 {
+            let o = self.heap.get_mut(r);
+            if o.class == ClassId::ARRAY && !crate::shape::is_frozen(o.shape) && let Body::Array(v) = &mut o.body {
+                let before = v.capacity();
+                v.push(x);
+                let grown = v.capacity() - before;
+                self.heap.charge(grown * size_of::<Value>());
+                return r.raw();
             }
+        } else if r.both_fixnum(x) && self.redefined[BinaryOp::Ltlt as usize] & INTEGER_FLAG == 0 && let Some(v) = r.fix_shl(x) {
+            return v.raw();
         }
         MISS
     }
@@ -890,6 +978,9 @@ impl<'p> Vm<'p> {
         self.jit.guards += 1;
         self.jit.guards.is_multiple_of(self.jit.opts.exit_stress.max(1) as u64) as u64
     }
+
+    /// `jit_size`'s operand for `opt_size` and for `opt_length`.
+    pub(crate) fn jit_size_bops() -> (u32, u32) { (BOP_SIZE as u32, BOP_LENGTH as u32) }
 
     /// Where machine code finds `redefined[0]` in the VM, and the bits of Integer and Float.
     pub(crate) fn jit_redefined() -> (usize, i64, i64) { (std::mem::offset_of!(Vm, redefined), INTEGER_FLAG as i64, FLOAT_FLAG as i64) }
