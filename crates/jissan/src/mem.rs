@@ -112,20 +112,38 @@ impl CodeMem {
         self.write(off, bytes)
     }
 
+    /// The address of the trampoline, for [`call`].
+    pub fn trampoline(&self) -> usize {
+        self.trampoline
+    }
+
+    /// Is `addr` in the code installed so far?
+    pub fn contains(&self, addr: usize) -> bool {
+        (self.base as usize..self.base as usize + self.used).contains(&addr)
+    }
+
     /// Runs the body at `body` with the three pinned registers set to `vm`, `regs`, `frame`.
     ///
     /// # Safety
-    /// `body` is a body the emitter made and that was installed here, and the three words are
-    /// what its code expects: Rust checks nothing of what generated code does
-    /// (docs/jit.md 4.6).
+    /// As [`call`].
     pub unsafe fn enter(&self, body: usize, vm: usize, regs: usize, frame: usize) -> u64 {
-        assert!((self.base as usize..self.base as usize + self.used).contains(&body));
-        // J3: the trampoline is code we wrote with this signature.
-        unsafe {
-            let f: extern "sysv64" fn(usize, usize, usize, usize) -> u64 =
-                std::mem::transmute(self.base.add(self.trampoline - self.base as usize));
-            f(vm, regs, frame, body)
-        }
+        assert!(self.contains(body));
+        unsafe { call(self.trampoline, body, vm, regs, frame) }
+    }
+}
+
+/// Runs the body at `body` through the trampoline of a [`CodeMem`], which is not borrowed
+/// meanwhile: the code may call back into what owns it (to compile more).
+///
+/// # Safety
+/// `trampoline` is [`CodeMem::trampoline`] of a region that lives, `body` is a body the emitter
+/// made and that was installed there, and the three words are what its code expects: Rust
+/// checks nothing of what generated code does (docs/jit.md 4.6).
+pub unsafe fn call(trampoline: usize, body: usize, vm: usize, regs: usize, frame: usize) -> u64 {
+    // J3: the trampoline is code we wrote with this signature.
+    unsafe {
+        let f: extern "sysv64" fn(usize, usize, usize, usize) -> u64 = std::mem::transmute(trampoline);
+        f(vm, regs, frame, body)
     }
 }
 

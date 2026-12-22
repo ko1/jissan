@@ -36,6 +36,9 @@ use std::io::Write;
 
 #[path = "sclass_gc.rs"]
 mod sclass_gc;
+// The JIT's runtime: it is the interpreter's code for one op, so it lives in this module.
+#[path = "jit/rt.rs"]
+mod jit_rt;
 
 thread_local! {
     /// `missing_error_named` is calling a `name` / `inspect` (one that fails the same way would recurse).
@@ -564,6 +567,9 @@ pub struct Vm<'p> {
     pub(crate) compile: CompileState,
     /// The JIT: its switches and counts (jit/mod.rs).  `opts.on` is `compile.jit`.
     pub jit: crate::jit::Jit,
+    /// The exception (or `break` / `return`) on its way out of machine code that returned
+    /// `EXC` (docs/jit.md 3.4).
+    pub(crate) jit_err: Option<Box<RubyError>>,
     /// The features being loaded (their paths), innermost last: a `require` of one is circular.
     pub(crate) loading: Vec<String>,
     /// The context running.
@@ -685,7 +691,8 @@ impl<'p> Vm<'p> {
             sigs: HashMap::new(),
             attr_locs: HashMap::new(),
             files: Vec::new(),
-            jit: crate::jit::Jit { opts: crate::jit::Options { on: compile.jit, ..Default::default() }, ..Default::default() },
+            jit: crate::jit::Jit::new(compile.jit),
+            jit_err: None,
             compile,
             loading: Vec::new(),
             ec: Ctx::main(),
@@ -4356,6 +4363,8 @@ impl<'p> Vm<'p> {
             Op::OptAset(..) => self.opt_aset(code, base, top, pc),
             Op::GetConstant(..) => self.get_constant(code, base, top, pc),
             Op::InvokeBlock(.., false) => self.invoke_block_op(code, base, top, pc),
+            Op::Enter(n) if n >= crate::code::ENTER_JIT => self.enter_jit((n - crate::code::ENTER_JIT) as usize),
+            Op::Enter(_) => self.count_op(code, pc),
             _ => self.other_op(code, base, top, pc),
         }
     }
@@ -4685,7 +4694,7 @@ impl<'p> Vm<'p> {
             }
             Op::Raise(v) => return Err(self.error_from(reg!(v))),
             Op::Unreachable => unreachable!("{}: reached an unreachable op", code.name),
-            Op::Enter(_) | Op::LoopHead(_) => return Ok(self.count_op(code, pc)),
+            Op::Enter(_) | Op::LoopHead(_) => return self.count_op(code, pc),
             Op::Lit(..) | Op::Move(..) | Op::Jump(_) | Op::Branch(..) | Op::BranchNil(..) | Op::Return(_) | Op::Send(..) | Op::GetLocal(..) | Op::SetLocal(..) | Op::OuterEnv(_) | Op::ArgumentMissing(..) => {
                 unreachable!("{op:?} is done by run")
             }

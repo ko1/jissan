@@ -171,6 +171,8 @@ impl Value {
     pub fn is_object(self) -> bool { self.0 & 0xff == TAG_OBJECT }
     /// The bits, for the hash of an immediate.
     pub fn raw(self) -> u64 { self.0 }
+    /// The value of these bits (machine code's words, docs/jit.md 4.1).
+    pub(crate) fn from_raw(bits: u64) -> Value { Value(bits) }
     pub fn symbol(s: Sym) -> Value { Value((s.0 as u64) << 8 | TAG_SYMBOL) }
 
     pub fn is_fixnum(self) -> bool { self.0 & 1 == 1 }

@@ -1,0 +1,383 @@
+//! KASSAN: the JIT's HIR (docs/jit.md 2.2).  A second instruction set in bassan's framework:
+//! one compilation of a BASSAN function under assumptions.  Its values are the BASSAN
+//! function's (same numbers, so `LowerMap::reg` names their registers) and, after them, the
+//! snapshots.
+//!
+//! **Snapshots** (docs/jit.md 3.1).  A snapshot is an instruction: it says where the value of
+//! each interpreter register is at an instruction boundary, and at which pc the interpreter
+//! goes on.  A guard names a snapshot (`state`); several guards share one.  Between a snapshot
+//! and a guard that names it nothing has an effect, so that leaving by it and doing the ops
+//! again in the interpreter is the same program.
+
+use crate::code::NO_REG;
+use crate::insn::BinaryOp;
+use bassan::{ArgList, Func, Inst, Term, Value};
+use std::fmt;
+
+/// Fixnum arithmetic: the result is a Fixnum, or the op leaves.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Arith {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    And,
+    Or,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cmp {
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Eq,
+    Neq,
+}
+
+#[derive(Clone, Debug)]
+pub enum Kassan {
+    /// A value that is no heap reference, as its bits.
+    Const(Value, u64),
+    /// The interpreter's state before an instruction: `Kfunc::snaps[id]`; `vals` are the values
+    /// its places name.
+    Snapshot { dst: Value, id: u32, vals: ArgList },
+    /// Leaves by `state` unless `v` is a Fixnum.
+    GuardFixnum { v: Value, state: Value },
+    /// Leaves by `state` if Integer's `op` is not the builtin (`Vm::redefined`).
+    GuardNotRedefined { op: BinaryOp, state: Value },
+    /// On two Fixnums.  Leaves by `state` if the result is not a Fixnum (overflow, a zero divisor).
+    FixnumArith { op: Arith, dst: Value, a: Value, b: Value, state: Value },
+    /// On two Fixnums: true or false.
+    FixnumCmp { op: Cmp, dst: Value, a: Value, b: Value },
+    /// The BASSAN instruction number `inst` (`LowerMap::inst`), done by the interpreter's code
+    /// for its op on the frame in memory.  `uses`: the values the interpreter reads from their
+    /// registers for it (in a `Try`: also what the handler's path reads).
+    Interp { dst: Option<Value>, inst: u32, uses: ArgList },
+}
+
+/// Where a snapshot finds the value of a register.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Place {
+    /// The `n`-th value of the snapshot's list, wherever the backend keeps it.
+    Val(u32),
+    /// These bits.
+    Const(u64),
+}
+
+/// Register `slot` of frame `frame` (0: the function's own; inlined callees count up) is at `place`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Entry {
+    pub frame: u16,
+    pub slot: u32,
+    pub place: Place,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Snap {
+    /// The pc of the op the interpreter does next.
+    pub pc: u32,
+    pub entries: Vec<Entry>,
+}
+
+pub struct Kfunc {
+    pub f: Func<Kassan>,
+    pub snaps: Vec<Snap>,
+    /// The register of each value, or `NO_REG`.
+    pub reg: Vec<u32>,
+    /// The registers of the frame.
+    pub nregs: u32,
+}
+
+use Kassan::*;
+
+impl Kassan {
+    pub fn state(&self) -> Option<Value> {
+        match *self {
+            GuardFixnum { state, .. } | GuardNotRedefined { state, .. } | FixnumArith { state, .. } => Some(state),
+            _ => None,
+        }
+    }
+    /// Does it change anything the interpreter could see?
+    pub fn has_effect(&self) -> bool { matches!(self, Interp { .. }) }
+}
+
+impl Inst for Kassan {
+    fn def(&self) -> Option<Value> {
+        match *self {
+            Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } => Some(d),
+            Interp { dst, .. } => dst,
+            GuardFixnum { .. } | GuardNotRedefined { .. } => None,
+        }
+    }
+    fn def_mut(&mut self) -> Option<&mut Value> {
+        match self {
+            Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } => Some(d),
+            Interp { dst, .. } => dst.as_mut(),
+            GuardFixnum { .. } | GuardNotRedefined { .. } => None,
+        }
+    }
+    fn operands(&self, f: &mut dyn FnMut(Value)) {
+        let mut copy = self.clone();
+        copy.operands_mut(&mut |v| f(*v));
+    }
+    fn operands_mut(&mut self, f: &mut dyn FnMut(&mut Value)) {
+        match self {
+            Const(..) | Snapshot { .. } | Interp { .. } => {}
+            GuardFixnum { v, state } => {
+                f(v);
+                f(state);
+            }
+            GuardNotRedefined { state, .. } => f(state),
+            FixnumArith { a, b, state, .. } => {
+                f(a);
+                f(b);
+                f(state);
+            }
+            FixnumCmp { a, b, .. } => {
+                f(a);
+                f(b);
+            }
+        }
+    }
+    fn arg_list(&self) -> Option<ArgList> {
+        match self {
+            Snapshot { vals: l, .. } | Interp { uses: l, .. } => Some(*l),
+            _ => None,
+        }
+    }
+    fn arg_list_mut(&mut self) -> Option<&mut ArgList> {
+        match self {
+            Snapshot { vals: l, .. } | Interp { uses: l, .. } => Some(l),
+            _ => None,
+        }
+    }
+    fn can_raise(&self) -> bool { matches!(self, Interp { .. }) }
+    fn print(&self, pool: &[Value], f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let list = |l: &ArgList| l.get(pool).iter().map(|v| v.to_string()).collect::<Vec<_>>().join(", ");
+        let low = |s: String| s.to_lowercase();
+        match self {
+            Const(d, bits) => write!(f, "{d} = const {bits:#x}"),
+            Snapshot { dst, id, vals } => write!(f, "{dst} = snapshot s{id} [{}]", list(vals)),
+            GuardFixnum { v, state } => write!(f, "guard_fixnum {v} @{state}"),
+            GuardNotRedefined { op, state } => write!(f, "guard_not_redefined {op:?} @{state}"),
+            FixnumArith { op, dst, a, b, state } => write!(f, "{dst} = fixnum_{} {a}, {b} @{state}", low(format!("{op:?}"))),
+            FixnumCmp { op, dst, a, b } => write!(f, "{dst} = fixnum_{} {a}, {b}", low(format!("{op:?}"))),
+            Interp { dst, inst, uses } => {
+                if let Some(d) = dst {
+                    write!(f, "{d} = ")?;
+                }
+                write!(f, "interp #{inst} [{}]", list(uses))
+            }
+        }
+    }
+}
+
+impl fmt::Display for Kfunc {
+    /// `--jit-dump=kassan`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.f)?;
+        for (i, s) in self.snaps.iter().enumerate() {
+            let e: Vec<String> = s
+                .entries
+                .iter()
+                .map(|e| {
+                    let at = if e.frame == 0 { format!("r{}", e.slot) } else { format!("f{}.r{}", e.frame, e.slot) };
+                    match e.place {
+                        Place::Val(n) => format!("{at} <- #{n}"),
+                        Place::Const(b) => format!("{at} <- {b:#x}"),
+                    }
+                })
+                .collect();
+            writeln!(f, "s{i}: pc {} [{}]", s.pc, e.join(", "))?;
+        }
+        Ok(())
+    }
+}
+
+/// bassan's verifier, and the rules of snapshots and homes.
+pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
+    bassan::verify(&k.f)?;
+    let f = &k.f;
+    let mut errs = Vec::new();
+    let nv = f.num_values as usize;
+    if k.reg.len() != nv {
+        return Err(vec![format!("{} registers for {nv} values", k.reg.len())]);
+    }
+    // 0: a block parameter or an interpreter's result (may be a heap reference), 1: a constant,
+    // 2: a Fixnum, 3: a snapshot, 4: not defined
+    let mut kind = vec![4u8; nv];
+    for b in &f.blocks {
+        b.params.iter().for_each(|p| kind[p.index()] = 0);
+        let try_inst = match &b.term {
+            Term::Try { inst, .. } => Some(inst),
+            _ => None,
+        };
+        for inst in b.insts.iter().chain(try_inst) {
+            if let Some(d) = inst.def() {
+                kind[d.index()] = match inst {
+                    Const(..) => 1,
+                    FixnumArith { .. } | FixnumCmp { .. } => 2,
+                    Snapshot { .. } => 3,
+                    _ => 0,
+                };
+            }
+        }
+    }
+    let mut seen = vec![false; k.snaps.len()];
+    let (mut open, mut era) = (vec![0u32; nv], 0u32);
+    for (bi, b) in f.blocks.iter().enumerate() {
+        // open[v] == era: v is a snapshot of this block with no effect since
+        era += 1;
+        for (i, inst) in b.insts.iter().enumerate() {
+            let at = format!("b{bi}: inst {i}");
+            match inst {
+                Snapshot { dst, id, vals } => {
+                    match k.snaps.get(*id as usize) {
+                        None => errs.push(format!("{at}: no snapshot s{id}")),
+                        Some(_) if std::mem::replace(&mut seen[*id as usize], true) => errs.push(format!("{at}: s{id} belongs to two instructions")),
+                        Some(s) => {
+                            let n = vals.len as usize;
+                            let mut named = vec![false; n];
+                            for (j, e) in s.entries.iter().enumerate() {
+                                if e.frame == 0 && e.slot >= k.nregs {
+                                    errs.push(format!("{at}: s{id} names r{} of {} registers", e.slot, k.nregs));
+                                }
+                                if s.entries[..j].iter().any(|o| (o.frame, o.slot) == (e.frame, e.slot)) {
+                                    errs.push(format!("{at}: s{id} names r{} twice", e.slot));
+                                }
+                                match e.place {
+                                    Place::Val(v) if v as usize >= n => errs.push(format!("{at}: s{id} names value #{v} of {n}")),
+                                    Place::Val(v) => named[v as usize] = true,
+                                    Place::Const(_) => {}
+                                }
+                            }
+                            if named.contains(&false) {
+                                errs.push(format!("{at}: s{id} has a value without a place"));
+                            }
+                        }
+                    }
+                    open[dst.index()] = era;
+                }
+                _ => {
+                    if let Some(s) = inst.state() && open[s.index()] != era {
+                        errs.push(format!("{at}: {s} is not a snapshot of this block with no effect since"));
+                    }
+                    if inst.has_effect() {
+                        era += 1;
+                    }
+                }
+            }
+            // A snapshot is read only as a state.
+            let mut value = |v: Value| {
+                if kind[v.index()] == 3 {
+                    errs.push(format!("{at}: the snapshot {v} is read as a value"));
+                }
+            };
+            match *inst {
+                GuardFixnum { v, .. } => value(v),
+                FixnumArith { a, b, .. } | FixnumCmp { a, b, .. } => {
+                    value(a);
+                    value(b);
+                }
+                Snapshot { vals: l, .. } | Interp { uses: l, .. } => l.get(&f.pool).iter().for_each(|v| value(*v)),
+                Const(..) | GuardNotRedefined { .. } => {}
+            }
+        }
+        match &b.term {
+            Term::Try { inst, .. } if !matches!(inst, Interp { .. }) => errs.push(format!("b{bi}: a try of what is not an interp")),
+            _ => {}
+        }
+        f.term_uses(&b.term, &mut |v| {
+            if kind[v.index()] == 3 {
+                errs.push(format!("b{bi}: the terminator reads the snapshot {v}"));
+            }
+        });
+    }
+    // Homes: what may be a heap reference and is read has a register (the GC's roots are the
+    // registers, docs/jit.md 3.1), and so has what the interpreter reads.
+    let mut read = vec![false; nv];
+    for b in &f.blocks {
+        for inst in &b.insts {
+            f.inst_uses(inst, &mut |v| read[v.index()] = true);
+        }
+        f.term_uses(&b.term, &mut |v| read[v.index()] = true);
+        let try_inst = match &b.term {
+            Term::Try { inst, .. } => Some(inst),
+            _ => None,
+        };
+        for inst in b.insts.iter().chain(try_inst) {
+            if let Interp { uses, .. } | Snapshot { vals: uses, .. } = inst {
+                for v in uses.get(&f.pool) {
+                    if k.reg[v.index()] == NO_REG {
+                        errs.push(format!("{v} has no register and the interpreter reads it"));
+                    }
+                }
+            }
+        }
+    }
+    for v in 0..nv {
+        if kind[v] == 0 && read[v] && k.reg[v] == NO_REG {
+            errs.push(format!("v{v} may be a heap reference and has no register"));
+        }
+    }
+    if errs.is_empty() { Ok(()) } else { Err(errs) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bassan::BlockData;
+
+    /// `b0(v0): insts; return v0` with the registers `reg` and one snapshot of v0 in r0.
+    fn func(insts: Vec<Kassan>, pool: Vec<Value>, reg: Vec<u32>) -> Kfunc {
+        let b = BlockData { params: vec![Value(0)], insts, term: Term::Return(Value(0)), lines: Vec::new() };
+        let f = Func { name: "t".to_string(), blocks: vec![b], pool, num_values: reg.len() as u32 };
+        Kfunc { f, snaps: vec![Snap { pc: 1, entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }] }], reg, nregs: 2 }
+    }
+    const VALS: ArgList = ArgList { start: 0, len: 1 };
+    const NONE: ArgList = ArgList { start: 0, len: 0 };
+    fn snap() -> Kassan { Snapshot { dst: Value(1), id: 0, vals: VALS } }
+    fn errs(k: &Kfunc) -> String { verify(k).err().map(|e| e.join("; ")).unwrap_or_default() }
+
+    #[test]
+    fn a_guard_under_its_snapshot() {
+        let k = func(vec![snap(), GuardFixnum { v: Value(0), state: Value(1) }, GuardNotRedefined { op: BinaryOp::Plus, state: Value(1) }], vec![Value(0)], vec![0, NO_REG]);
+        assert_eq!(errs(&k), "");
+        assert!(k.to_string().contains("guard_fixnum v0 @v1") && k.to_string().contains("s0: pc 1 [r0 <- #0]"), "{k}");
+    }
+
+    #[test]
+    fn no_effect_between_a_snapshot_and_its_guard() {
+        let interp = Interp { dst: None, inst: 0, uses: NONE };
+        let k = func(vec![snap(), interp, GuardFixnum { v: Value(0), state: Value(1) }], vec![Value(0)], vec![0, NO_REG]);
+        assert!(errs(&k).contains("v1 is not a snapshot of this block with no effect since"), "{}", errs(&k));
+    }
+
+    #[test]
+    fn a_snapshot_is_not_a_value() {
+        let k = func(vec![snap(), GuardFixnum { v: Value(1), state: Value(1) }], vec![Value(0)], vec![0, NO_REG]);
+        assert!(errs(&k).contains("the snapshot v1 is read as a value"), "{}", errs(&k));
+        let k = func(vec![GuardFixnum { v: Value(0), state: Value(0) }], vec![Value(0)], vec![0]);
+        assert!(errs(&k).contains("v0 is not a snapshot"), "{}", errs(&k));
+    }
+
+    #[test]
+    fn the_places_of_a_snapshot() {
+        let mut k = func(vec![snap()], vec![Value(0)], vec![0, NO_REG]);
+        k.snaps[0].entries.push(Entry { frame: 0, slot: 0, place: Place::Const(4) });
+        assert!(errs(&k).contains("s0 names r0 twice"), "{}", errs(&k));
+        k.snaps[0].entries = vec![Entry { frame: 0, slot: 2, place: Place::Val(1) }];
+        let e = errs(&k);
+        assert!(e.contains("names r2 of 2 registers") && e.contains("names value #1 of 1") && e.contains("a value without a place"), "{e}");
+    }
+
+    #[test]
+    fn what_may_be_a_heap_reference_has_a_register() {
+        // v0 is a parameter: read by the snapshot and the return, without a register
+        let k = func(vec![snap()], vec![Value(0)], vec![NO_REG, NO_REG]);
+        let e = errs(&k);
+        assert!(e.contains("v0 has no register and the interpreter reads it") && e.contains("v0 may be a heap reference and has no register"), "{e}");
+    }
+}

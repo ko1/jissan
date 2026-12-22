@@ -163,12 +163,19 @@ pub enum Op {
     Return(u32),
     Unreachable,
     /// Only in code lowered for the JIT (docs/jit.md 4.5): the first op of a function, with
-    /// how often it was entered (the VM counts in the op, `Code::ops` are `Cell`s).
+    /// how often it was entered (the VM counts in the op, `Code::ops` are `Cell`s).  Once the
+    /// function is compiled: `ENTER_JIT` + the number of its machine code (`Jit::entries`),
+    /// which runs the frame until it returns, raises or leaves to the op at the frame's pc
+    /// (docs/jit.md 3.3; printed as `enter_jit`).  Not an op of its own: a variant more
+    /// changed `run`'s code (`opt_neq_imm_branch` +1 instruction).
     Enter(u32),
     /// Only in code lowered for the JIT: the first op of a loop header (a block with a back
     /// edge), with how often control came to it.
     LoopHead(u32),
 }
+
+/// `Op::Enter`'s operand from here on: the function is compiled.
+pub const ENTER_JIT: u32 = 1 << 31;
 
 /// The index of a send site in the three bytes after an `Op`'s tag, so that an `opt_*` op with
 /// three registers stays 16 bytes.
@@ -1183,7 +1190,7 @@ fn lone_splats(f: &Func<Insn>) -> Vec<bool> {
     out
 }
 
-fn live_values(f: &Func<Insn>) -> Vec<bool> {
+pub(crate) fn live_values(f: &Func<Insn>) -> Vec<bool> {
     let mut live = vec![false; f.num_values as usize];
     let mut mark = |v: bassan::Value| live[v.0 as usize] = true;
     for (bi, b) in f.blocks.iter().enumerate() {
@@ -1621,7 +1628,7 @@ impl fmt::Display for Code {
                 Op::BranchNil(c, t, e) => write!(f, "branch_nil v{c}, {t}, {e}")?,
                 Op::Return(v) => write!(f, "return v{v}")?,
                 Op::Unreachable => f.write_str("unreachable")?,
-                Op::Enter(_) => f.write_str("enter")?,
+                Op::Enter(n) => f.write_str(if n < ENTER_JIT { "enter" } else { "enter_jit" })?,
                 Op::LoopHead(_) => f.write_str("loop_head")?,
             }
             if let Some(h) = self.handler(pc) {
