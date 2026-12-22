@@ -16,7 +16,6 @@ pub mod lower;
 
 use crate::code::{Code, ENTER_JIT, LowerMap, Op};
 use crate::insn::{FuncId, Insn};
-use crate::value::Value;
 use crate::vm::Vm;
 
 /// What a body returns when an exception is on its way (`Vm::jit_err`); no `Value` has these
@@ -57,29 +56,13 @@ pub struct Helpers {
     pub op: usize,
     pub exit: usize,
     pub stress: usize,
-    /// `fn(a, b) -> a / b` on tagged Fixnums; 0 if the result is not one.
-    pub fix_div: usize,
-    pub fix_mod: usize,
     /// The offset of `Vm::redefined[0]` (16-bit entries) and Integer's bit.
     pub redefined: (usize, i64),
 }
 
-extern "sysv64" fn fix_div(a: u64, b: u64) -> u64 { Value::from_raw(a).fix_div(Value::from_raw(b)).map_or(0, Value::raw) }
-/// `Value::fix_mod` on the tagged words (2n + 1): the remainder of 2n by 2m is twice that of n
-/// by m, and a Fixnum.
-extern "sysv64" fn fix_mod(a: u64, b: u64) -> u64 {
-    let (x, y) = (a as i64 - 1, b as i64 - 1);
-    if y == 0 {
-        return 0;
-    }
-    // y is even: not -1, the one divisor a remainder overflows with
-    let r = x.wrapping_rem(y);
-    (if r != 0 && (r ^ y) < 0 { r + y } else { r } + 1) as u64
-}
-
 fn helpers() -> Helpers {
     let addr = |f: *const ()| f as usize;
-    Helpers { op: addr(enter::jit_op as *const ()), exit: addr(enter::jit_exit as *const ()), stress: addr(enter::jit_stress as *const ()), fix_div: addr(fix_div as *const ()), fix_mod: addr(fix_mod as *const ()), redefined: Vm::jit_redefined() }
+    Helpers { op: addr(enter::jit_op as *const ()), exit: addr(enter::jit_exit as *const ()), stress: addr(enter::jit_stress as *const ()), redefined: Vm::jit_redefined() }
 }
 
 /// The calls of a function (and the turns of a loop) before it is compiled, unless

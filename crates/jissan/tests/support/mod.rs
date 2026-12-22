@@ -503,6 +503,8 @@ impl Model<'_> {
                             BinOp::Shl => x << (y & 63),
                             BinOp::Shr => x >> (y & 63),
                             BinOp::Sar => ((x as i64) >> (y & 63)) as u64,
+                            BinOp::Div => (x as i64 / y as i64) as u64,
+                            BinOp::Rem => (x as i64 % y as i64) as u64,
                         })
                     }
                     Op::BinOvf(op, x, y, e) => {

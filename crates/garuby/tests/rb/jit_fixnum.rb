@@ -97,3 +97,51 @@ end
 p find([1, 5, 9], 4), find([1, 5, 9], 9), [1, 2, 3].each { |x| break x + 10 if x == 2 }
 def deep(n) = n == 0 ? raise("bottom") : deep(n - 1) + 1
 p((deep(50) rescue $!.message))
+
+# division in line: every sign, the remainder 0, the bounds, a literal divisor
+def divmod2(a, b) = [a / b, a % b]
+def by_lit(a) = [a / 3, a % 3, a / -3, a % -3, a / 1, a % 1, a / -1, a % -1]
+vals = [0, 1, -1, 2, -2, 3, -3, 7, -7, 12, -12, M, -M, -M - 1, M - 1, 2**40, -(2**40)]
+vals.each do |a|
+  p by_lit(a)
+  vals.each { |b| p divmod2(a, b) unless b == 0 }
+end
+p((by_zero = ->(a) { a % 0 }).call(5)) rescue p $!.class
+def mod0(a) = a % 0
+def div0(a) = a / 0
+p((mod0(4) rescue $!.class), (div0(4) rescue $!.class), (mod0(4.0).nan? rescue $!.class))
+
+# guards run once before a loop of typed ops: every way they fail, and a loop in a loop
+def count(n, step)
+  i = 0
+  c = 0
+  while i < n
+    i = i + step
+    c = c + 1
+  end
+  [i, c]
+end
+p count(10, 3), count(10.5, 3), count(10, 2.5), count(2**64, 2**62), (count(3, nil) rescue $!.class), (count(nil, 1) rescue $!.class)
+def nest(n)
+  s = 0
+  i = 0
+  while i < n
+    j = 0
+    while j < i
+      s = s + j * i
+      j = j + 1
+    end
+    i = i + 1
+  end
+  s
+end
+p nest(10), nest(10.0), nest(0), nest(3_000_000_000 - 2_999_999_990)
+class Integer
+  alias_method :lt, :<
+  def <(o) = lt(o)
+end
+p count(10, 3), nest(5)
+class Integer
+  alias_method :<, :lt
+end
+p count(10, 3), nest(5)

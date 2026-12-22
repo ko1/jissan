@@ -137,6 +137,9 @@ pub enum BinOp {
     Shl,
     Shr,
     Sar,
+    /// Signed, truncating.  The divisor is not 0, nor -1 under `i64::MIN`: the machine traps.
+    Div,
+    Rem,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

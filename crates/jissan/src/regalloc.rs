@@ -24,6 +24,9 @@ pub struct Target {
     pub float_regs: u8,
     /// The allocatable integer register a call returns in.
     pub ret_reg: u8,
+    /// The integer registers a division writes: its quotient, its remainder.  A value live
+    /// across one is in neither.
+    pub div_regs: [u8; 2],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -90,6 +93,9 @@ pub fn allocate(f: &Func, target: &Target) -> Alloc {
     let mut crossed: Vec<Vec<u32>> = vec![Vec::new(); nv];
     let mut hint: Vec<Option<Hint>> = vec![None; nv];
     let mut in_sync = vec![false; nv];
+    // by value: the integer registers it may not have
+    let mut forbid = vec![0u32; nv];
+    let div_mask = 1u32 << target.div_regs[0] | 1 << target.div_regs[1];
 
     for &b in &live.order {
         let bd = f.bd(b);
@@ -110,6 +116,8 @@ pub fn allocate(f: &Func, target: &Target) -> Alloc {
             let Some(d) = inst.dst else { continue };
             def[d.0 as usize] = 2 * p + 1;
             hint[d.0 as usize] = match inst.op {
+                Op::Bin(BinOp::Div, ..) => Some(Hint::Reg(target.div_regs[0])),
+                Op::Bin(BinOp::Rem, ..) => Some(Hint::Reg(target.div_regs[1])),
                 Op::Mov(Opnd::Val(a)) | Op::Bin(_, Opnd::Val(a), _) | Op::BinOvf(_, Opnd::Val(a), _, _) => {
                     Some(Hint::Val(a))
                 }
@@ -136,6 +144,10 @@ pub fn allocate(f: &Func, target: &Target) -> Alloc {
             if bd.insts[i].op.is_call() {
                 for w in after.iter() {
                     crossed[w as usize].push(s + 1 + i as u32);
+                }
+            } else if let Op::Bin(BinOp::Div | BinOp::Rem, ..) = bd.insts[i].op {
+                for w in after.iter() {
+                    forbid[w as usize] |= div_mask;
                 }
             }
         });
@@ -195,24 +207,27 @@ pub fn allocate(f: &Func, target: &Target) -> Alloc {
             Some(Hint::Val(u)) => segs[u.0 as usize].iter().rev().find(|s| s.start <= start).and_then(|s| s.reg),
             None => None,
         };
-        let reg = match wanted.filter(|&r| free[c][r as usize]) {
+        let ok = |r: u8| c == 1 || forbid[v as usize] & 1 << r == 0;
+        let reg = match wanted.filter(|&r| free[c][r as usize] && ok(r)) {
             Some(r) => Some(r),
-            None => free[c].iter().position(|&x| x).map(|r| r as u8),
+            None => (0..free[c].len() as u8).find(|&r| free[c][r as usize] && ok(r)),
         };
         let reg = match reg {
             Some(r) => Some(r),
             None => {
                 // no register is free: the segment that ends last does without
-                let (i, &(w, wk)) = active[c]
+                let last = active[c]
                     .iter()
                     .enumerate()
+                    .filter(|&(_, &(w, wk))| ok(segs[w as usize][wk].reg.expect("active")))
                     .max_by_key(|&(_, &(w, wk))| segs[w as usize][wk].end)
-                    .expect("no register and nothing active");
-                if segs[w as usize][wk].end > segs[v as usize][k].end {
-                    active[c].swap_remove(i);
-                    segs[w as usize][wk].reg.take()
-                } else {
-                    None
+                    .map(|(i, &(w, wk))| (i, w, wk));
+                match last {
+                    Some((i, w, wk)) if segs[w as usize][wk].end > segs[v as usize][k].end => {
+                        active[c].swap_remove(i);
+                        segs[w as usize][wk].reg.take()
+                    }
+                    _ => None,
                 }
             }
         };

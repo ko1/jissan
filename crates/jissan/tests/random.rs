@@ -150,7 +150,24 @@ impl G<'_> {
         self.budget -= 1;
         let b = self.cur;
         match self.r.below(100) {
-            0..28 => {
+            0..4 => {
+                // a divisor that is not 0, and not -1 under i64::MIN
+                let (x, y) = (self.opnd(), self.opnd());
+                let t = self.f.ins(b, Op::Bin(BinOp::Shr, y, Opnd::Imm(1 + self.r.below(63) as i64)));
+                let mut by: Opnd = self.f.ins(b, Op::Bin(BinOp::Or, t.into(), Opnd::Imm(1))).into();
+                let mut x = x;
+                match self.r.below(4) {
+                    0 => {
+                        by = self.f.ins(b, Op::Un(UnOp::Neg, by)).into();
+                        x = self.f.ins(b, Op::Bin(BinOp::Sar, x, Opnd::Imm(1))).into();
+                    }
+                    1 => by = Opnd::Imm([1, 3, -7, 1 << 40][self.r.below(4) as usize]),
+                    _ => {}
+                }
+                let op = self.r.pick(&[BinOp::Div, BinOp::Rem]);
+                self.int(Op::Bin(op, x, by));
+            }
+            4..28 => {
                 let op = self.r.pick(&BINS);
                 let (x, mut y) = (self.opnd(), self.opnd());
                 if let (BinOp::Shl | BinOp::Shr | BinOp::Sar, Opnd::Imm(n)) = (op, y) {

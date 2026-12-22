@@ -13,7 +13,7 @@ use crate::regalloc::{Alloc, MemLoc, Target, allocate};
 
 pub const INT_REGS: [Gpr; 7] = [RAX, RCX, RDX, RSI, RDI, R8, R9];
 pub const ARG_REGS: [Gpr; 6] = [RDI, RSI, RDX, RCX, R8, R9];
-pub const TARGET: Target = Target { int_regs: 7, float_regs: 15, ret_reg: 0 };
+pub const TARGET: Target = Target { int_regs: 7, float_regs: 15, ret_reg: 0, div_regs: [0, 2] };
 const FSCRATCH: Xmm = Xmm(15);
 
 pub fn pin(p: Pin) -> Gpr {
@@ -508,6 +508,24 @@ impl Emit<'_> {
             }
             return self.done(d, at, Loc::Reg(R11));
         }
+        if let BinOp::Div | BinOp::Rem = op {
+            // nothing live across is in rax or rdx (the allocator's `div_regs`)
+            let by = match sy {
+                Src::Imm(_) | Src::Loc(Loc::Reg(RAX | RDX)) => {
+                    self.mov(Loc::Reg(R11), sy);
+                    Src::Loc(Loc::Reg(R11))
+                }
+                s => s,
+            };
+            self.mov(Loc::Reg(RAX), sx);
+            self.a.cqo();
+            match by {
+                Src::Loc(Loc::Reg(r)) => self.a.idiv_r(r),
+                Src::Loc(m) => self.a.idiv_m(mem(m)),
+                Src::Imm(_) => unreachable!(),
+            }
+            return self.done(d, at, Loc::Reg(if op == BinOp::Div { RAX } else { RDX }));
+        }
         if is_d(sy) && !is_d(sx) && matches!(op, BinOp::Add | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor) {
             std::mem::swap(&mut sx, &mut sy);
         }
@@ -525,6 +543,11 @@ impl Emit<'_> {
             _ => None,
         };
         match (alu, sy) {
+            // into another register, the flags not needed: one instruction
+            (Some(Alu::Add | Alu::Sub), Src::Imm(i)) if ovf.is_none() && matches!(sx, Src::Loc(Loc::Reg(r)) if r != t) && imm32(i).and_then(i32::checked_neg).is_some() => {
+                let Src::Loc(Loc::Reg(r)) = sx else { unreachable!() };
+                self.a.lea(t, Addr::Base(r, if op == BinOp::Add { i as i32 } else { -(i as i32) }));
+            }
             (None, Src::Imm(i)) if imm32(i).is_some() => match sx {
                 Src::Loc(Loc::Reg(r)) => self.a.imul_rri(t, r, i as i32),
                 Src::Imm(_) => {
