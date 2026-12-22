@@ -120,6 +120,8 @@ pub enum FCond {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Test {
     Cmp(Cond, Opnd, Opnd),
+    /// `Cmp` with the 64-bit word in memory on the right.
+    CmpMem(Cond, Opnd, Mem),
     /// `(a & b) != 0` if the flag is true, `== 0` if false.
     Bits(bool, Opnd, Opnd),
     FCmp(FCond, Val, Val),
@@ -193,6 +195,9 @@ pub enum Op {
     /// Calls another body of this backend with the pinned `Regs` and `Frame` advanced by the
     /// given byte counts for the time of the call; the result is the callee's `ret` value.
     CallJit { target: Opnd, regs_adv: i32, frame_adv: i32 },
+    /// `CallJit` of the body whose address is the word in memory (read with the pins advanced:
+    /// its base is a value or `Pin::Vm`).
+    CallJitMem { cell: Mem, regs_adv: i32, frame_adv: i32 },
     /// Five bytes that do nothing until they are patched into a jump to the exit.
     PatchPoint(ExitId),
 }
@@ -368,6 +373,10 @@ impl Test {
                 f(a);
                 f(b)
             }
+            Test::CmpMem(_, a, m) => {
+                f(a);
+                f(m.base)
+            }
             Test::FCmp(_, a, b) => {
                 f(Opnd::Val(a));
                 f(Opnd::Val(b))
@@ -399,6 +408,7 @@ impl Op {
             Op::FloatToInt(a) | Op::FloatToBits(a) => f(Opnd::Val(*a)),
             Op::CallRt { args, .. } => args.iter().for_each(|a| f(*a)),
             Op::CallJit { target, .. } => f(*target),
+            Op::CallJitMem { cell, .. } => f(cell.base),
         }
     }
 
@@ -410,7 +420,7 @@ impl Op {
     }
 
     pub fn is_call(&self) -> bool {
-        matches!(self, Op::CallRt { .. } | Op::CallJit { .. })
+        matches!(self, Op::CallRt { .. } | Op::CallJit { .. } | Op::CallJitMem { .. })
     }
 }
 
@@ -466,6 +476,7 @@ impl fmt::Display for Test {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Test::Cmp(c, a, b) => write!(f, "{} {a}, {b}", format!("{c:?}").to_lowercase()),
+            Test::CmpMem(c, a, m) => write!(f, "{} {a}, [{}{:+}]", format!("{c:?}").to_lowercase(), m.base, m.disp),
             Test::Bits(nz, a, b) => write!(f, "{} {a}, {b}", if *nz { "bits" } else { "nobits" }),
             Test::FCmp(c, a, b) => write!(f, "f{} v{}, v{}", format!("{c:?}").to_lowercase(), a.0, b.0),
         }
@@ -510,6 +521,9 @@ impl fmt::Display for Op {
             }
             Op::CallJit { target, regs_adv, frame_adv } => {
                 write!(f, "call_jit {target} regs+{regs_adv} frame+{frame_adv}")
+            }
+            Op::CallJitMem { cell, regs_adv, frame_adv } => {
+                write!(f, "call_jit [{}{:+}] regs+{regs_adv} frame+{frame_adv}", cell.base, cell.disp)
             }
             Op::PatchPoint(e) => write!(f, "patch_point exit{}", e.0),
         }
