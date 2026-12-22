@@ -1,4 +1,4 @@
-//! LIR: the machine-level IR (docs/jit.md 2.3).
+//! TOSSAN: the JIT's LIR, the machine-level IR (docs/jit.md 2.3; the name: docs/design.md 2).
 //!
 //! A function is a list of blocks in SSA form with block parameters.  A value is a virtual
 //! register of class [`Class::I64`] or [`Class::F64`].  Nothing here names a machine: the three
@@ -8,7 +8,7 @@
 //! **Homes.**  A value made with [`Func::homed`] stands for a VM register: its home is that
 //! slot of the frame ([`Pin::Regs`]).  When the allocator has to keep the value in memory (it is
 //! live across a call, or there are more live values than registers) it writes it to the home;
-//! a value without a home goes to the native frame.  Rules the builder of LIR follows (the
+//! a value without a home goes to the native frame.  Rules the builder of TOSSAN follows (the
 //! verifier checks the first two):
 //!
 //! * two values with the same home are never live at the same time;
@@ -436,7 +436,7 @@ impl Term {
     }
 }
 
-// ---- printing (`--jit-dump=lir`) ----
+// ---- printing (`--jit-dump=tossan`) ----
 
 impl fmt::Display for Opnd {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {

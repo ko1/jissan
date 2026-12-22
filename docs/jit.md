@@ -13,13 +13,16 @@ section 9; the questions for the user are in section 8.
 
 Line numbers are of 1193b78.
 
+Names (user 2026-12-22, design.md 2): the HIR is **KASSAN**, the LIR is **TOSSAN**; below,
+KASSAN (HIR) and TOSSAN (LIR) (the type `Kassan`, the module `jissan::tossan`).
+
 ## 0. The decisions in short
 
 | question | decision | why (section) |
 |---|---|---|
-| Is BASSAN enough as the IR? | No, two more levels: **BASSAN (`Func<Insn>`) -> HIR (`bassan::Func<Hir>`, a second instruction set in the same SSA framework) -> LIR (machine-level, its own structure) -> x86-64** | 2 |
-| Extend `Insn` or a separate HIR? | Separate instruction set `Hir`; BASSAN the *framework* (blocks, block parameters, verifier, liveness) is reused, `Insn` the *program* is not changed | 2.2 |
-| Backend | Our own x86-64 assembler and linear-scan allocator (arm64 later behind the same LIR); not Cranelift | 2.4 |
+| Is BASSAN enough as the IR? | No, two more levels: **BASSAN (`Func<Insn>`) -> KASSAN (HIR, `bassan::Func<Kassan>`, a second instruction set in the same SSA framework) -> TOSSAN (LIR, machine-level, its own structure) -> x86-64** | 2 |
+| Extend `Insn` or a separate KASSAN? | Separate instruction set `Kassan`; BASSAN the *framework* (blocks, block parameters, verifier, liveness) is reused, `Insn` the *program* is not changed | 2.2 |
+| Backend | Our own x86-64 assembler and linear-scan allocator (arm64 later behind the same TOSSAN); not Cranelift | 2.4 |
 | Where values live | In machine registers between calls; **in their VM register slot (`ec.regs[base + r]`) across every call**.  The VM register frame is the spill area, the GC root set and the deopt state at once | 3.1 |
 | GC in JIT code | No stack maps.  The interpreter's rule (no heap value outside the roots across a GC point, docs/gc.md) is the JIT's rule | 4.2 |
 | Calls | Native `call` / `ret` between JIT code, a control frame record (`Frame`) per call as today, an exception status in the return value; the interpreter is entered by a nested `run` | 3.3, 4.4 |
@@ -82,10 +85,10 @@ Ruby -> prism AST -> BASSAN Func<Insn>  --lower-->  Code (Op[])   the interprete
                           | + the lowering map (value -> register, instruction -> pc)
                           | + the inline caches (profile)
                           v
-                     HIR  bassan::Func<Hir>     guards, typed operations, snapshots, calls
+                     KASSAN  bassan::Func<Kassan>  guards, typed operations, snapshots, calls
                           |  (stage 5: type propagation, guard removal, inlining, unboxing)
                           v
-                     LIR  machine-level SSA      loads/stores, flags, runtime calls, side exits
+                     TOSSAN  machine-level SSA     loads/stores, flags, runtime calls, side exits
                           |  linear-scan register allocation
                           v
                      x86-64 bytes in executable memory
@@ -127,14 +130,14 @@ bytes an instruction), so running `lower` again on demand is not worth its compl
 A debug build checks the map against the ops at the end of every `lower` (`check_map`), so
 `cargo test`'s JIT modes check it for every function of the test programs.
 
-### 2.2 HIR: `bassan::Func<Hir>`
+### 2.2 KASSAN (HIR): `bassan::Func<Kassan>`
 
 bassan is generic over the instruction set (`Func<I: Inst>`, bassan/src/lib.rs:78–90, 140).  The
-HIR is a second instruction type `Hir` in the garuby crate, in the same framework: block
+KASSAN is a second instruction type `Kassan` in the garuby crate, in the same framework: block
 parameters, `Term`, `verify`, `Liveness`, `Cfg`, the printer and the builder are reused as they
 are, and bassan stays `#![forbid(unsafe_code)]`.
 
-What `Hir` has that `Insn` cannot express:
+What `Kassan` has that `Insn` cannot express:
 
 * **guards**: `GuardFixnum v`, `GuardFlonum v`, `GuardHeapClass v, class`, `GuardShape obj,
   shape`, `GuardNotRedefined op, class` (stage 5: `PatchPoint assumption`);
@@ -154,10 +157,10 @@ What `Hir` has that `Insn` cannot express:
 
 Why not extend `Insn`: every consumer of `Insn` (the compiler, `lower`, the interpreter,
 `keeps_ivars`, `--dump`, docs/bassan.html) would have to know ops that only the JIT creates and
-that the interpreter never runs.  `Insn` is the program; `Hir` is one compilation of it under
+that the interpreter never runs.  `Insn` is the program; `Kassan` is one compilation of it under
 assumptions.
 
-Why not BASSAN -> LIR directly (a template JIT): it would reach fib (stage 3), but stage 5
+Why not BASSAN -> TOSSAN directly (a template JIT): it would reach fib (stage 3), but stage 5
 (removing guards a dominating guard already proved, inlining, unboxing) needs a level where
 "this value is a Fixnum" and "this state is what a side exit restores" are explicit and where
 the code is still Ruby-shaped.  Building that level first and keeping it thin (stage 2
@@ -165,11 +168,11 @@ translates 1:1 and runs no optimization pass) avoids rewriting the lowering late
 the same split (zjit/src/hir.rs -> backend/lir.rs); YJIT, without one, has no place for such
 passes.
 
-`Term` as it is suffices for the HIR: `Branch` on a value that a `FixnumCmp` defines is fused
+`Term` as it is suffices for the KASSAN: `Branch` on a value that a `FixnumCmp` defines is fused
 by the lowering (the comparison sets the flags, no boolean is made); a `Try`'s handler edge is,
 at first, "leave to the interpreter at the handler" (4.4).
 
-### 2.3 LIR
+### 2.3 TOSSAN (LIR)
 
 A separate, small structure (not `bassan::Func`: its terminators are conditional jumps on
 machine conditions, its values have machine classes, some ops have fixed registers):
@@ -202,31 +205,31 @@ caller-saved; `r10 r11 xmm15` are the emitter's scratch (2.6); `r14 r15 rbp` are
 | patching (patch points, entry unlinking, call-site caches) | the assembler records offsets and leaves room | not offered: code is emitted whole; invalidation would have to be a load and compare at every guard, for ever |
 | calling convention | ours (pinned `rbx r12 r13`, frame-relative arguments) | one pinned register (`r15`); the rest would be loads from a context argument |
 | compile time | linear scan, one pass per level | several times slower (regalloc2, e-graph mid-end); better code for long unboxed arithmetic |
-| arm64 | to be written (a second emitter under the LIR) | free |
+| arm64 | to be written (a second emitter under the TOSSAN) | free |
 | dependencies | none (the workspace has none but `cc` for the build, crates/garuby/Cargo.toml) | cranelift-codegen and about a dozen crates; none is in `~/.cargo/registry` today |
 | size to write | ZJIT's are a guide: assembler 1,456 lines, x86-64 backend 3,267, LIR 5,402 (`wc -l` of `~/ruby/src/master/zjit/src/{asm/x86_64/mod.rs,backend/x86_64/mod.rs,backend/lir.rs}`) | glue only |
 
 The comparators (YJIT, ZJIT) are built on backends of this simple kind; what separates a fast
-Ruby JIT from them is at the HIR level (guards removed, inlining, unboxing, frames elided), not
+Ruby JIT from them is at the KASSAN level (guards removed, inlining, unboxing, frames elided), not
 instruction selection.  Patching is the thing we cannot get from Cranelift and stage 5 needs.
-If stage 5 shows register allocation to be the limit (long float kernels), the LIR is the
+If stage 5 shows register allocation to be the limit (long float kernels), the TOSSAN is the
 seam where a better allocator, or Cranelift for selected functions, could be put.
 
 ### 2.5 Where the code goes
 
-* `crates/jissan` (new): LIR, the register allocator, the x86-64 assembler, executable memory
+* `crates/jissan` (new): TOSSAN, the register allocator, the x86-64 assembler, executable memory
   and patching.  It knows nothing of Ruby.  `#![deny(unsafe_code)]` but for `mem.rs` (4.6).
   The assembler writes bytes into a `Vec<u8>`: safe code.
-* `crates/garuby/src/jit/`: `hir.rs` (the `Hir` set), `build.rs` (BASSAN + caches -> HIR),
-  `opt.rs` (stage 5), `lower.rs` (HIR -> LIR), `rt.rs` (the runtime helpers, safe bodies),
+* `crates/garuby/src/jit/`: `kassan.rs` (the `Kassan` set), `build.rs` (BASSAN + caches -> KASSAN),
+  `opt.rs` (stage 5), `lower.rs` (KASSAN -> TOSSAN), `rt.rs` (the runtime helpers, safe bodies),
   `enter.rs` (the `unsafe` bridge both ways, 4.6), `layout.rs` (offsets, 4.1).
 * bassan: unchanged.
 
 ### 2.6 Stage 1 as built (jit-s1, 2026-12-22)
 
-`crates/jissan`: `lir.rs` (the IR, its printer), `verify.rs`, `live.rs` (block order, liveness),
+`crates/jissan`: `tossan.rs` (the IR, its printer), `verify.rs`, `live.rs` (block order, liveness),
 `regalloc.rs`, `x64/asm.rs`, `x64/emit.rs`, `mem.rs`, `jit.rs`.  No dependency.  Stage 2 builds
-a `lir::Func` and calls `Jit::compile`:
+a `tossan::Func` and calls `Jit::compile`:
 
 ```rust
 let mut jit = Jit::new(Jit::DEFAULT_SIZE)?;          // reserves the region, installs the trampoline
@@ -264,7 +267,7 @@ What the implementation settled:
   `PatchPoint`; terminators `Jmp`, `Br`, `Ret`, `Exit`.  An operand is a value, an immediate or
   a pin (`Pin::Regs` / `Vm` / `Frame`), so helper arguments and addresses name the pinned
   registers directly.
-* **Homes** (the rules are in the head of `lir.rs`): two values with one home are never live
+* **Homes** (the rules are in the head of `tossan.rs`): two values with one home are never live
   together, and while a value with home `h` is live, slot `h` is neither loaded nor stored by
   another; the verifier checks both.  Once a value with home `h` exists the slot's content is
   unspecified until a `store_slot h`: **a helper that reads slot `h` needs `store_slot h, v`
@@ -313,8 +316,8 @@ arguments and results of helpers, 16-bit loads, compare against memory in one in
 arm64.  They are in docs/todo.md.
 
 Tests (`cargo test -p jissan`): every encoding against GNU `as` (6,608 cases;
-`tests/as_expected.txt` is made by `tests/gen_as.rb`), 16 tests of LIR built by hand and run,
-1,200 random programs compared with a reference evaluator of LIR (`tests/support`): result,
+`tests/as_expected.txt` is made by `tests/gen_as.rb`), 16 tests of TOSSAN built by hand and run,
+1,200 random programs compared with a reference evaluator of TOSSAN (`tests/support`): result,
 every helper call and exit with the frame it saw (the slots of the homed values live across the
 call among them), the frame at the end.  The helpers are reached through a wrapper that
 overwrites every caller-saved register after the call and traps on a misaligned stack.  As a
@@ -530,7 +533,7 @@ Things that follow:
 * generated code contains **no heap reference** (the collector does not patch code).  A
   constant whose value is a heap object is read from a root (the constant cache, 4.3);
 * the heap base and anything derived from a reference (an object address, a `Vec` pointer) are
-  dead after a call: the LIR marks them as clobbered by calls, so the allocator cannot keep
+  dead after a call: the TOSSAN marks them as clobbered by calls, so the allocator cannot keep
   them;
 * a side exit that must box (stage 5) stores the heap values first, then allocates;
 * **liveness-based root maps** (design.md 7.3, docs/gc.md "Not yet") are an optimization on
@@ -614,7 +617,7 @@ inlined frames and fills their registers from the snapshot.
 ### 4.5 When to compile, the unit, the profile
 
 * **Unit**: a function (`FuncId`: a method, a block, a class body, the top level).  Inlining
-  (stage 5) is inside the HIR of one unit.
+  (stage 5) is inside the KASSAN of one unit.
 * **Counters**, only in code lowered with the JIT on (so `--jit` off costs nothing):
   `Op::Enter(counter)` first in each function, `Op::LoopHead(counter)` at each loop header (a
   block with a back edge; `lower` knows them).  At the threshold (`--jit-threshold`, default
@@ -669,13 +672,13 @@ in docs/unsafe.md in its form when the code lands.  Planned (numbers are estimat
 
 | # | module | operation | why not safe Rust | safe alternative and its price |
 |---|---|---|---|---|
-| J1 | `jissan::mem` | `mmap` / `mprotect` / `munmap` of the code region (the declarations and one call each: J1a–J1d in docs/unsafe.md) | FFI; executable memory | none (an interpreter of LIR is not a JIT) |
+| J1 | `jissan::mem` | `mmap` / `mprotect` / `munmap` of the code region (the declarations and one call each: J1a–J1d in docs/unsafe.md) | FFI; executable memory | none (an interpreter of TOSSAN is not a JIT) |
 | J2 | `jissan::mem` | writing code bytes into the region; patching (patch points, entries) | raw memory that is not a Rust object | — |
 | J3 | `jissan::mem` (`CodeMem::enter`, an `unsafe fn`; planned for `garuby::jit::enter`, moved because jissan's tests run generated code; garuby calls it from `enter.rs`) | making a function pointer of the trampoline and calling it | code Rust did not compile | — |
 | J4 | `garuby::jit::enter` | the helpers generated code calls: `extern "sysv64" fn(*mut Vm, ..)` doing `&mut *vm` | a raw pointer dereference; the Rust frame that entered JIT code still holds its `&mut Vm` (the shape of fiber_os.rs #9: one context runs at a time, and the caller uses nothing it read before the call) | — |
 | J5 | `garuby::jit::layout` | the probe of `Vec<Value>`'s field order (stage 4) | reads a `Vec` as three words | a slot vector type of our own with `repr(C)` (the `unsafe` moves into heap.rs and grows), or a mirror pointer next to each `Vec` (8 bytes an object, every Array mutation updates it) |
 
-The helper bodies (`rt.rs`), the HIR, the lowering, the allocator and the assembler are safe
+The helper bodies (`rt.rs`), the KASSAN, the lowering, the allocator and the assembler are safe
 code.  The raw-pointer mirrors of 3.2 and 4.1 are made with safe calls (`as_ptr`).
 
 **What Rust cannot check, in any module**: the generated code itself.  Its obligations are
@@ -691,7 +694,7 @@ listed here so that each has a test or an assertion:
 
 Checks: (3) by `GARUBY_GC_STRESS` in debug builds (the GC count panics on a stale reference);
 (1), (2) by a debug mode of the emitter that adds bounds checks before each store and load
-(`GARUBY_JIT_CHECK=1`); the LIR verifier rejects a heap-derived value live across a call.
+(`GARUBY_JIT_CHECK=1`); the TOSSAN verifier rejects a heap-derived value live across a call.
 
 ### 4.7 Code memory and switches
 
@@ -710,7 +713,7 @@ Checks: (3) by `GARUBY_GC_STRESS` in debug builds (the GC count panics on a stal
   call, for tests); `GARUBY_JIT_STATS=1` (functions compiled, bytes, side exits by reason,
   helper calls by op: the check that a run did use the JIT, as the GC count is for stress);
   `GARUBY_JIT_EXIT_STRESS=N` (every N-th guard execution takes its side exit: the deopt paths'
-  equivalent of GC stress); `--jit-dump=hir,lir,asm` (asm as hex bytes and offsets; `objdump -D
+  equivalent of GC stress); `--jit-dump=kassan,tossan,asm` (asm as hex bytes and offsets; `objdump -D
   -b binary -mi386:x86-64` reads them: no disassembler dependency).
 * **Tests both ways**: `tests/run.rs` runs every program of `tests/rb` plain, under GC stress,
   with a small heap and without opt (run.rs:42–56); add JIT (threshold 1), JIT + GC stress,
@@ -775,12 +778,12 @@ docs/unsafe.md.
 | stage | what | gate | risk |
 |---|---|---|---|
 | **0 runway** (interpreter; no machine code) | 5's first five rows; `--jit` flags that count and report but compile nothing; the test modes | `--jit` off: the five benches within ±0.3 %; `--jit` on: all tests pass, stats show the counters | the call path (CLAUDE.md: measure every change to it) |
-| **1 backend** (`crates/jissan`; no Ruby) **done 2026-12-22, 2.6** | LIR, linear scan, x86-64 assembler, code memory, patching; tests that build LIR by hand and run it (arithmetic, loops, calls to Rust, side-exit stubs, a patched jump) and compare encodings with bytes from GNU `as` | `cargo test -p jissan`; J1–J2 in docs/unsafe.md | encoder bugs (hence the byte tests); the allocator at calls and block parameters |
-| **2 first light** | `Hir`, the builder (1:1, Fixnum `opt_*` with guards and snapshots, everything else `Interp`), the lowering, `EnterJit`, `jit_op`, `jit_exit`, `EXC`; J3–J4 | gcd <= 2.5G (now 7.04G; YJIT 3.73G, ZJIT 4.55G; expected about 1.5G: 39.1M loop turns at ~14 instructions, the caller's loop still interpreted); every test under JIT threshold 1, + GC stress, + exit stress | the two-way bridge and `ENTRY` frames; nested `run` depth |
+| **1 backend** (`crates/jissan`; no Ruby) **done 2026-12-22, 2.6** | TOSSAN, linear scan, x86-64 assembler, code memory, patching; tests that build TOSSAN by hand and run it (arithmetic, loops, calls to Rust, side-exit stubs, a patched jump) and compare encodings with bytes from GNU `as` | `cargo test -p jissan`; J1–J2 in docs/unsafe.md | encoder bugs (hence the byte tests); the allocator at calls and block parameters |
+| **2 first light** | `Kassan`, the builder (1:1, Fixnum `opt_*` with guards and snapshots, everything else `Interp`), the lowering, `EnterJit`, `jit_op`, `jit_exit`, `EXC`; J3–J4 | gcd <= 2.5G (now 7.04G; YJIT 3.73G, ZJIT 4.55G; expected about 1.5G: 39.1M loop turns at ~14 instructions, the caller's loop still interpreted); every test under JIT threshold 1, + GC stress, + exit stress | the two-way bridge and `ENTRY` frames; nested `run` depth |
 | **3 calls** (sp4) | JIT -> JIT calls on the send caches (frame record, depth check, class and serial guards), builtins called from JIT code, `attr_reader` / `attr_writer` in line, exceptions through native frames | fib <= 1.80G total, i.e. <= 60 a call (now 10.10G; ZJIT 2.00G, YJIT 2.10G; expected 56.5 a call); tak below ZJIT's 6.47G | `unwind` split across native frames; `break` / `return` through JIT frames |
 | **4 heap and loops** (sp4) | OSR entries; ivar get / set, `Array#[]` / `[]=` / `<<`, Integer `[]`, constants, `GetLocal` / `SetLocal`, `yield` to JIT code, `send(sym, ...)`; J5 | loop <= 0.6G (now 5.72G; the JITs 11.49G; expected about 0.3G: 6 instructions a turn); Optcarrot <= 24G (now 47.8G; YJIT 17.4G, ZJIT 17.3G), checksum 59662 | the layout probe; shape and class invariants; the estimate for Optcarrot is the least sure of all |
 | **5 optimizer** (several tasks, each with a gate; order by profile) | (a) type propagation and guard removal; (b) patch points and assumptions, serial and redefinition checks gone; (c) inlining of small methods, `attr_*`, blocks into prelude iterators; (d) unboxed Float and Integer; (e) recompilation on exits; (f) frame records elided or compacted; (g) root maps, no nil-fill; (h) code GC | Optcarrot below ZJIT's 17.3G, then by time on sp4; fib below 40 a call | deopt of inlined frames; invalidation while frames are live |
-| **6 arm64** | a second emitter under the LIR | the same tests on an arm64 machine | — |
+| **6 arm64** | a second emitter under the TOSSAN | the same tests on an arm64 machine | — |
 
 In parallel: **0 and 1** (different crates, no shared file).  2, 3, 4 are in sequence (the
 builder and the lowering are one piece of code, and CLAUDE.md allows one agent on the compiler
@@ -818,10 +821,10 @@ oracle is `as`.
    arm64 and a better allocator at once, a dozen crates, no patching, slower compiles.
    Recommendation: our own (2.4).  Until answered: stage 1 is not started; stage 0 does not
    depend on it.
-2. **IR: is "BASSAN -> HIR (a second instruction set in `bassan::Func`) -> LIR -> machine code"
-   the shape you want, rather than BASSAN -> LIR?**  Three levels cost one more translation
+2. **IR: is "BASSAN -> KASSAN (HIR, a second instruction set in `bassan::Func`) -> TOSSAN (LIR) -> machine code"
+   the shape you want, rather than BASSAN -> TOSSAN?**  Three levels cost one more translation
    and give the optimizer a place; two levels reach fib sooner and would be rebuilt at
-   stage 5.  Recommendation: three, with the HIR thin at first (2.2).
+   stage 5.  Recommendation: three, with the KASSAN thin at first (2.2).
 3. **Calls: native `call` / `ret` with the interpreter nested on transitions (design.md 11.1),
    or VM continuations (11.2)?**  Native: fastest JIT-to-JIT calls, `perf` and gdb see normal
    frames, Ruby recursion uses the native stack (16–32 bytes a frame), each side exit nests a
@@ -839,7 +842,7 @@ oracle is `as`.
    number and test stays as it is, the JIT is opt-in.  On after stage 4: the default run gets
    faster, and every bug is everyone's.  Recommendation: off through stage 4, then ask again
    with the sp4 numbers.
-7. **arm64: after stage 5 (as planned), or earlier?**  Earlier means the LIR is checked
+7. **arm64: after stage 5 (as planned), or earlier?**  Earlier means the TOSSAN is checked
    against two targets while it is young, and stage 5 is later.  Recommendation: after; sp4
    and sp3 are x86-64.
 

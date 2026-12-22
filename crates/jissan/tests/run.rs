@@ -1,10 +1,10 @@
-//! LIR built by hand, compiled and run; each result is also compared with the reference
+//! TOSSAN built by hand, compiled and run; each result is also compared with the reference
 //! evaluator (tests/support).
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
 mod support;
 
-use jissan::lir::*;
+use jissan::tossan::*;
 use jissan::mem::MemError;
 use jissan::verify::verify;
 use jissan::{Error, Jit, Options};

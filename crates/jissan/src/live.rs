@@ -1,6 +1,6 @@
-//! Block order and liveness of LIR.
+//! Block order and liveness of TOSSAN.
 
-use crate::lir::{Block, Func, Inst, Opnd, Term, Val};
+use crate::tossan::{Block, Func, Inst, Opnd, Term, Val};
 
 /// A set of small integers.
 #[derive(Clone, PartialEq, Eq, Debug)]
