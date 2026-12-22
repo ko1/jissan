@@ -1072,7 +1072,7 @@ module JitFuzz
       emit('class E0 < StandardError; end')
       block('def __lim(v)') do
         block('if v.is_a?(Integer)') do
-          emit('(v > 1237940039285380274899124224 || v < -1237940039285380274899124224) ? v __SHR__ : v')
+          emit('(v > 1237940039285380274899124224 || v < -1237940039285380274899124224) ? v __MOD__ 1237940039285380274899124223 : v')
           @ind -= 1
           emit('elsif v.is_a?(String) || v.is_a?(Array)')
           @ind += 1
@@ -1214,8 +1214,8 @@ module JitFuzz
       emit('puts __sh($objs)') unless @classes.empty?
       emit("raise #{@r.pick(EXC)}, \"last\"") if @r.pct(3)
       @out.insert(mark, *aliases)
-      # __lim must shrink whatever the program does to Integer#>>
-      (@out.join("\n") + "\n").sub('v __SHR__', @redef_int ? 'v.__o_shr(24)' : 'v >> 24')
+      # __lim must bound a value whatever the program does to Integer#%
+      (@out.join("\n") + "\n").sub(/v __MOD__ (\d+)/) { @redef_int ? "v.__o_mod(#{$1})" : "v % #{$1}" }
     end
   end
 
