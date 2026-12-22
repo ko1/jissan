@@ -121,6 +121,8 @@ struct Emit<'a> {
     opts: Options,
     labels: Vec<Label>,
     stubs: Vec<Stub>,
+    /// The stubs of each exit (indices of `stubs`).
+    stubs_of: std::collections::HashMap<u32, Vec<usize>>,
     pool: Vec<(usize, Label)>,
     patches: Vec<(ExitId, usize, Label)>,
     frame: i32,
@@ -132,7 +134,7 @@ pub fn assemble(f: &Func, opts: &Options) -> Assembled {
     let labels = (0..f.blocks.len()).map(|_| a.label()).collect();
     // an odd number of words: with the return address the stack is aligned for calls
     let frame = 8 * (al.stack_slots | 1) as i32;
-    let mut e = Emit { f, al, a, opts: *opts, labels, stubs: Vec::new(), pool: Vec::new(), patches: Vec::new(), frame };
+    let mut e = Emit { f, al, a, opts: *opts, labels, stubs: Vec::new(), stubs_of: Default::default(), pool: Vec::new(), patches: Vec::new(), frame };
     e.a.alu_ri(Alu::Sub, RSP, frame);
     let order = e.al.live.order.clone();
     let mut blocks = Vec::new();
@@ -347,9 +349,11 @@ impl Emit<'_> {
             moves.push((dst, self.src(o, at)));
         }
         // guards of one op share their exit and, mostly, where the values are
-        if let Some(same) = self.stubs.iter().find(|s| s.exit == e && s.moves == moves) {
-            return same.label;
+        let of = self.stubs_of.entry(e.0).or_default();
+        if let Some(&same) = of.iter().find(|&&i| self.stubs[i].moves == moves) {
+            return self.stubs[same].label;
         }
+        of.push(self.stubs.len());
         self.stubs.push(Stub { label, exit: e, moves });
         label
     }

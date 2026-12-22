@@ -26,6 +26,9 @@ pub const EXC: u64 = 0x44;
 /// side exit; an op that changed the frames).  No `Value` either.  Anything else a body
 /// returns is the value its frame returns.
 pub const CONT: u64 = 0x54;
+/// A larger function is left to the interpreter.
+const MAX_INSTS: usize = 10_000;
+
 /// The exit every body has for "`jit_op` did not return 0": no record, no pc.
 pub const EXIT_EXC: usize = 0;
 
@@ -256,6 +259,10 @@ impl<'p> Vm<'p> {
         let Some((func, map)) = self.jit_input(f) else { return Err("no map".to_string()) };
         let code = self.codes[f.0 as usize];
         self.jit.hot_insts += map.inst_pc.len() as u64;
+        // The backend's allocator and emitter are quadratic in a function's size (todo).
+        if map.inst_pc.len() > MAX_INSTS {
+            return Err(format!("more than {MAX_INSTS} instructions"));
+        }
         let dump = self.jit.opts.dump;
         let k = build::build(func, map, code)?;
         if dump & DUMP_KASSAN != 0 {

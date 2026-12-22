@@ -158,10 +158,13 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code) -> Result<Kfunc, St
     let lv = Liveness::new(&f, &Cfg::new(&f));
     let has_reg = |v: usize| reg[v] != NO_REG;
     for bi in 0..f.blocks.len() {
-        let mut live = lv.live_out[bi].clone();
-        f.term_uses(&f.blocks[bi].term, &mut |v| live.insert(v.index()));
+        // a sorted set of the few live values: a bit set is read whole at every snapshot
+        let mut live: std::collections::BTreeSet<usize> = lv.live_out[bi].iter().collect();
+        f.term_uses(&f.blocks[bi].term, &mut |v| {
+            live.insert(v.index());
+        });
         if let Term::Try { .. } = &f.blocks[bi].term {
-            let uses: Vec<Value> = live.iter().filter(|&v| has_reg(v)).map(|v| Value(v as u32)).collect();
+            let uses: Vec<Value> = live.iter().copied().filter(|&v| has_reg(v)).map(|v| Value(v as u32)).collect();
             let start = f.pool.len() as u32;
             f.pool.extend_from_slice(&uses);
             let Term::Try { inst: Kassan::Interp { uses: l, .. }, .. } = &mut f.blocks[bi].term else { unreachable!("a try of an interp") };
@@ -170,11 +173,11 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code) -> Result<Kfunc, St
         for i in (0..f.blocks[bi].insts.len()).rev() {
             let inst = f.blocks[bi].insts[i].clone();
             if let Some(d) = inst.def() {
-                live.remove(d.index());
+                live.remove(&d.index());
             }
             if let Kassan::Snapshot { id, .. } = inst {
                 let mut vals = Vec::new();
-                for v in live.iter().filter(|&v| has_reg(v)) {
+                for v in live.iter().copied().filter(|&v| has_reg(v)) {
                     let place = match b.consts[v] {
                         Some(bits) => Place::Const(bits),
                         None => {
@@ -193,7 +196,9 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code) -> Result<Kfunc, St
                 let Kassan::Snapshot { vals: l, .. } = &mut f.blocks[bi].insts[i] else { unreachable!() };
                 *l = ArgList { start, len: vals.len() as u32 };
             }
-            f.inst_uses(&inst, &mut |v| live.insert(v.index()));
+            f.inst_uses(&inst, &mut |v| {
+                live.insert(v.index());
+            });
         }
     }
     Ok(Kfunc { f, snaps: b.snaps, reg, nregs: code.nregs })

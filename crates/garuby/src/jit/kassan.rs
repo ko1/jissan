@@ -226,9 +226,10 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
         }
     }
     let mut seen = vec![false; k.snaps.len()];
+    let (mut open, mut era) = (vec![0u32; nv], 0u32);
     for (bi, b) in f.blocks.iter().enumerate() {
-        // The snapshots a guard may name here: none made before an effect.
-        let mut open: Vec<Value> = Vec::new();
+        // open[v] == era: v is a snapshot of this block with no effect since
+        era += 1;
         for (i, inst) in b.insts.iter().enumerate() {
             let at = format!("b{bi}: inst {i}");
             match inst {
@@ -257,14 +258,14 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                             }
                         }
                     }
-                    open.push(*dst);
+                    open[dst.index()] = era;
                 }
                 _ => {
-                    if let Some(s) = inst.state() && !open.contains(&s) {
+                    if let Some(s) = inst.state() && open[s.index()] != era {
                         errs.push(format!("{at}: {s} is not a snapshot of this block with no effect since"));
                     }
                     if inst.has_effect() {
-                        open.clear();
+                        era += 1;
                     }
                 }
             }
