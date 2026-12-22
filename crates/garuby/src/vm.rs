@@ -435,6 +435,17 @@ pub(crate) const INHERITED: &str = "inherited";
 const MAX_FRAMES: usize = 10_000;
 /// `send_op` nil-fills a frame up to this size with fixed stores.
 pub(crate) const SMALL_FRAME: usize = 16;
+/// The registers of a context (docs/frames.md 6): a frame or a builtin's arguments that would
+/// end past this many is a SystemStackError (`Vm::reserve`).  Not by the frames (`MAX_FRAMES`
+/// of 1,677 registers fit) but by the arguments of one call: `f(*a)` puts the elements of `a` in
+/// registers (3,000,000 in rubyharness's cruby_test_ruby_fixes_1017).  128 MiB of address space.
+const REG_LIMIT: usize = 16 << 20;
+/// The same of a fiber's context: 16 MiB, as its native stack.
+const FIBER_REG_LIMIT: usize = REG_LIMIT / 8;
+/// The capacity past the limit: a frame of at most `SMALL_FRAME` registers needs no check of
+/// its own (JIT code pushes it without one, docs/jit.md 3.2), and there are at most
+/// `MAX_FRAMES` of them above the last frame that was checked.
+const REG_MARGIN: usize = MAX_FRAMES * SMALL_FRAME;
 
 /// Where the CPU's stack is now (the address of a local).
 #[inline(always)]
@@ -465,12 +476,23 @@ pub struct Uncaught {
 /// its native stack (docs/frames.md 8.1).  `Vm::ec` is the one running.
 #[derive(Default)]
 pub(crate) struct Ctx {
+    /// The registers.  Allocated once with their whole capacity (`with_stacks`) and never
+    /// moved: JIT code holds addresses into them across calls (docs/jit.md 3.2).  The length
+    /// grows within the capacity (`Vm::grow`); capacity not yet used is not resident.
     pub(crate) regs: Vec<Value>,
     /// The registers below this are roots: the frame running, and the arguments of a builtin.
     sp: usize,
     blocks: Vec<BlockRef>,
-    /// The control frame stack, innermost last.
+    /// The control frame stack, innermost last.  As `regs`: `MAX_FRAMES + 1` records allocated
+    /// once, never moved.
     frames: Vec<Frame>,
+    /// `Vm::reserve` raises SystemStackError past this many registers (0 in a context that
+    /// never runs: `Ctx::default`).
+    reg_limit: usize,
+    /// Where `regs` and `frames` are, for ever (mirrors: a `Vec`'s layout is not fixed).  What
+    /// JIT code will load its `rbx` and `r13` from; until then, what debug builds check.
+    regs_base: *const Value,
+    frames_base: *const Frame,
     /// Values a builtin keeps across a call that may collect (push, read with `root`, pop).
     pub(crate) roots: Vec<Value>,
     /// The top of the native stack it runs on (where `run_main` started), and how far below it
@@ -495,7 +517,17 @@ pub(crate) struct Ctx {
 impl Ctx {
     /// The context of a fiber whose native stack ends at `base`: a nested `run` may start down
     /// to `limit` bytes below it.
-    pub(crate) fn on_stack(base: usize, limit: usize) -> Self { Ctx { native_base: base, native_limit: limit, ..Ctx::default() } }
+    pub(crate) fn on_stack(base: usize, limit: usize) -> Self { Ctx { native_base: base, native_limit: limit, ..Ctx::with_stacks(FIBER_REG_LIMIT) } }
+
+    /// The context of the main thread's native stack.
+    fn main() -> Self { Ctx::with_stacks(REG_LIMIT) }
+
+    /// A context with its stacks: `reg_limit + REG_MARGIN` registers and `MAX_FRAMES + 1` frame
+    /// records of capacity (nothing is written: the pages are not resident until used).
+    fn with_stacks(reg_limit: usize) -> Self {
+        let (regs, frames) = (Vec::with_capacity(reg_limit + REG_MARGIN), Vec::with_capacity(MAX_FRAMES + 1));
+        Ctx { regs_base: regs.as_ptr(), frames_base: frames.as_ptr(), reg_limit, regs, frames, ..Ctx::default() }
+    }
 
     /// Forwards the roots of a context that does not run (not its native stack: docs/gc.md).
     pub(crate) fn forward_roots(&mut self, c: &mut crate::heap::Collector) {
@@ -527,6 +559,8 @@ pub struct Vm<'p> {
     pub(crate) files: Vec<String>,
     /// What the compilation of the next unit goes on from (require.rs).
     pub(crate) compile: CompileState,
+    /// The JIT: its switches and counts (jit/mod.rs).  `opts.on` is `compile.jit`.
+    pub jit: crate::jit::Jit,
     /// The features being loaded (their paths), innermost last: a `require` of one is circular.
     pub(crate) loading: Vec<String>,
     /// The context running.
@@ -648,9 +682,10 @@ impl<'p> Vm<'p> {
             sigs: HashMap::new(),
             attr_locs: HashMap::new(),
             files: Vec::new(),
+            jit: crate::jit::Jit { opts: crate::jit::Options { on: compile.jit, ..Default::default() }, ..Default::default() },
             compile,
             loading: Vec::new(),
-            ec: Ctx::default(),
+            ec: Ctx::main(),
             fibers: crate::fiber::Fibers::new(),
             heap: Heap::new(),
             classes: Vec::new(),
@@ -786,7 +821,7 @@ impl<'p> Vm<'p> {
     pub(crate) fn run_toplevel(&mut self, main: FuncId, base: usize) -> Result {
         let code = &self.codes[main.0 as usize];
         let size = code.frame as usize;
-        self.reserve(base + size);
+        self.reserve(base + size)?;
         self.ec.regs[base + 1..base + size].fill(Value::NIL);
         self.ec.regs[base] = self.main;
         let since = self.frame_serial;
@@ -861,16 +896,30 @@ impl<'p> Vm<'p> {
         (self.files[p.at.0 as usize].clone(), p.at.1, self.frame_label(p))
     }
 
+    /// Makes the registers below `top` usable, or raises SystemStackError (`Ctx::reg_limit`).
     #[inline]
-    pub(crate) fn reserve(&mut self, top: usize) {
+    pub(crate) fn reserve(&mut self, top: usize) -> Result<()> {
         if self.ec.regs.len() < top {
-            self.grow(top);
+            return self.grow(top);
         }
+        Ok(())
     }
 
     /// The frame running.
     #[inline]
     fn cur(&self) -> &Frame { self.ec.frames.last().expect("no frame") }
+
+    /// The function of the frame running.
+    pub(crate) fn cur_func(&self) -> FuncId { self.cur().func }
+
+    /// The units added, in the order of their function ids.
+    pub(crate) fn all_units(&self) -> &[&'p Unit] { &self.units }
+
+    /// The unit of the function `f`.
+    pub(crate) fn unit_of(&self, f: FuncId) -> Option<&'p Unit> {
+        let i = self.units.partition_point(|u| u.first_func <= f.0).checked_sub(1)?;
+        Some(self.units[i])
+    }
 
     /// The code of the function `id`, to hold across what borrows the Vm.
     #[inline]
@@ -878,7 +927,16 @@ impl<'p> Vm<'p> {
 
     #[cold]
     #[inline(never)]
-    fn grow(&mut self, top: usize) { self.ec.regs.resize(top.next_power_of_two().max(1024), Value::NIL); }
+    fn grow(&mut self, top: usize) -> Result<()> {
+        let ec = &mut self.ec;
+        if top > ec.reg_limit {
+            return Self::stack_too_deep();
+        }
+        // Within the capacity: the registers do not move (docs/jit.md 3.2).
+        ec.regs.resize(top.next_power_of_two().max(1024).min(ec.regs.capacity()), Value::NIL);
+        debug_assert!(ec.regs.as_ptr() == ec.regs_base, "the registers moved");
+        Ok(())
+    }
 
     // --- builtins' access to their arguments and roots
 
@@ -2192,6 +2250,7 @@ impl<'p> Vm<'p> {
             return Self::stack_too_deep();
         }
         self.ec.frames.push(f);
+        debug_assert!(self.ec.frames.as_ptr() == self.ec.frames_base, "the frames moved");
         Ok(())
     }
 
@@ -2841,7 +2900,7 @@ impl<'p> Vm<'p> {
 
     /// `call`; `kw`: the last argument is the Hash of keyword arguments.
     pub(crate) fn call_kw(&mut self, m: Method, recv: Value, args: &[Value], blk: Blk, kw: bool, top: usize) -> Result {
-        self.reserve(top + 1 + args.len());
+        self.reserve(top + 1 + args.len())?;
         self.ec.regs[top] = recv;
         self.ec.regs[top + 1..top + 1 + args.len()].copy_from_slice(args);
         self.invoke(m, Args { at: top, argc: args.len(), blk, kw })
@@ -2855,7 +2914,7 @@ impl<'p> Vm<'p> {
     fn enter_func(&mut self, id: FuncId, owner: ClassId, mid: Sym, cref: Cref, a: Args, dst: u32, flags: u32) -> Result<()> {
         let code = self.code(id);
         let frame = code.frame as usize;
-        self.reserve(a.at + frame);
+        self.reserve(a.at + frame)?;
         // The keyword arguments go to the last parameter of a method that takes them;
         // to one that does not, they are a positional Hash.
         let mut argc = a.argc;
@@ -3214,7 +3273,7 @@ impl<'p> Vm<'p> {
             _ => args,
         };
         let frame = code.frame as usize;
-        self.reserve(top + frame);
+        self.reserve(top + frame)?;
         self.ec.regs[top] = br.self_v;
         let fixed = code.nparams as usize - code.rest as usize;
         for i in 0..fixed {
@@ -3241,7 +3300,7 @@ impl<'p> Vm<'p> {
     fn enter_values_block(&mut self, h: Blk, br: BlockRef, v: Value, top: usize, dst: u32, flags: u32) -> Result<Option<Value>> {
         let code = self.code(br.func);
         let frame = code.frame as usize;
-        self.reserve(top + frame);
+        self.reserve(top + frame)?;
         self.ec.regs[top] = br.self_v;
         self.ec.regs[top + 1] = v;
         self.ec.regs[top + 2..top + frame].fill(Value::NIL);
@@ -3305,7 +3364,7 @@ impl<'p> Vm<'p> {
         // Read again: `block_arg0` may have collected.
         let br = self.ec.blocks[h as usize];
         let frame = code.frame as usize;
-        self.reserve(top + frame);
+        self.reserve(top + frame)?;
         self.ec.regs[top] = br.self_v;
         self.ec.regs[top + 1..top + frame].fill(Value::NIL);
         self.ec.regs[top + code.nregs as usize] = br.env;
@@ -3510,13 +3569,19 @@ impl<'p> Vm<'p> {
         let a = if splat {
             self.splat_args(recv, self.ec.regs[base + args[0].index()], blk, kw, top)
         } else {
-            self.reserve(top + 1 + args.len());
-            for (i, a) in args.iter().enumerate() {
-                self.ec.regs[top + 1 + i] = self.ec.regs[base + a.index()];
-            }
-            self.ec.regs[top] = recv;
-            Args { at: top, argc: args.len(), blk, kw }
+            self.reserve(top + 1 + args.len()).map(|()| {
+                for (i, a) in args.iter().enumerate() {
+                    self.ec.regs[top + 1 + i] = self.ec.regs[base + a.index()];
+                }
+                self.ec.regs[top] = recv;
+                Args { at: top, argc: args.len(), blk, kw }
+            })
         };
+        // Out of registers (SystemStackError): the block pushed above goes, as below.
+        if a.is_err() && pushed {
+            self.ec.blocks.truncate(blk as usize);
+        }
+        let a = a?;
         let (m, a) = self.through_send(m, a);
         if let Method::Func(id, owner, mid, cref) = m {
             let r = self.enter_func(id, owner, mid, cref, a, dst as u32, if pushed { PUSHED } else { 0 });
@@ -3638,7 +3703,7 @@ impl<'p> Vm<'p> {
     /// `f(*a)`: puts the elements of the Array `arr` as the arguments at `top` (an empty `**h`
     /// passes nothing).  Not inlined into `call_site`: it cost fib instructions a call.
     #[inline(never)]
-    fn splat_args(&mut self, recv: Value, arr: Value, blk: Blk, kw: bool, top: usize) -> Args {
+    fn splat_args(&mut self, recv: Value, arr: Value, blk: Blk, kw: bool, top: usize) -> Result<Args> {
         let elems = self.array(arr).expect("a splat that is not an Array");
         let mut n = elems.len();
         let mut kw = kw && n > 0;
@@ -3646,12 +3711,12 @@ impl<'p> Vm<'p> {
             n -= 1;
             kw = false;
         }
-        self.reserve(top + 1 + n);
+        self.reserve(top + 1 + n)?;
         // Straight from the heap (no copy in a Vec): `reserve` does not collect.
         let Body::Array(elems) = &self.heap.get(arr).body else { unreachable!("not an Array") };
         self.ec.regs[top + 1..top + 1 + n].copy_from_slice(&elems[..n]);
         self.ec.regs[top] = recv;
-        Args { at: top, argc: n, blk, kw }
+        Ok(Args { at: top, argc: n, blk, kw })
     }
 
     /// `yield *a` into register `dst`: the elements of the Array `arr` are the arguments (an
@@ -3959,7 +4024,8 @@ impl<'p> Vm<'p> {
                 | Op::NewEnv(..) | Op::BlockProc(..) | Op::NewLambda(..) | Op::NewString(..) | Op::NewArray(..) | Op::SplatArray(..)
                 | Op::NewHash(..) | Op::ConcatArray(..) | Op::ToArray(..) | Op::ArrayElement(..) | Op::ArrayRest(..) | Op::ArrayPost(..)
                 | Op::NewRange(..) | Op::NewRangeExclusive(..) | Op::ConcatStrings(..) | Op::ToS(..) | Op::Intern(..)
-                | Op::GetClassVariable(..) | Op::SetClassVariable(..) | Op::Break(..) | Op::NonlocalReturn(..) | Op::Unreachable => {}
+                | Op::GetClassVariable(..) | Op::SetClassVariable(..) | Op::Break(..) | Op::NonlocalReturn(..) | Op::Unreachable
+                | Op::Enter(..) | Op::LoopHead(..) => {}
             }
             resume!(self.slow_op(&code, base, pc));
         }
@@ -4160,7 +4226,7 @@ impl<'p> Vm<'p> {
             }
             // As `call_site`: the receiver and the arguments at `top`, the builtin's `Args`.
             let args = &code.pool[c.args as usize..][..c.nargs as usize];
-            self.reserve(top + 1 + args.len());
+            self.reserve(top + 1 + args.len())?;
             for (i, a) in args.iter().enumerate() {
                 self.ec.regs[top + 1 + i] = self.ec.regs[base + a.index()];
             }
@@ -4195,7 +4261,7 @@ impl<'p> Vm<'p> {
                 }
                 // The registers past the arguments start nil (no root left by an earlier frame).
                 // A small frame gets 8 or SMALL_FRAME nils in fixed stores: past the frame is unused.
-                self.reserve(top + frame.max(SMALL_FRAME));
+                self.reserve(top + frame.max(SMALL_FRAME))?;
                 let (caller, callee) = self.ec.regs.split_at_mut(top);
                 if frame <= 8 {
                     callee[..8].copy_from_slice(&[Value::NIL; 8]);
@@ -4624,6 +4690,7 @@ impl<'p> Vm<'p> {
             }
             Op::Raise(v) => return Err(self.error_from(reg!(v))),
             Op::Unreachable => unreachable!("{}: reached an unreachable op", code.name),
+            Op::Enter(_) | Op::LoopHead(_) => return Ok(self.count_op(code, pc)),
             Op::Lit(..) | Op::Move(..) | Op::Jump(_) | Op::Branch(..) | Op::BranchNil(..) | Op::Return(_) | Op::Send(..) | Op::GetLocal(..) | Op::SetLocal(..) | Op::OuterEnv(_) | Op::ArgumentMissing(..) => {
                 unreachable!("{op:?} is done by run")
             }

@@ -564,7 +564,7 @@ What was decided where the sections above were open, and what differs from them:
   check), and it runs with `SA_ONSTACK`, so a fiber's guard page behaves as without it.
   Where the memory cannot fault (`Semispaces`, `Alloc`), debug builds assert the range in the
   accessors instead.
-* **`unsafe`**: 19 keywords (docs/unsafe.md 3), against the estimate of 60: five raw
+* **`unsafe`**: 19 keywords (docs/unsafe.md 4), against the estimate of 60: five raw
   functions (`rd`, `wr`, `slice`, `slice_mut`, `copy_words`) carry all heap access.
 
 Measured (`instructions:u`, the release test binary's `perf_churn` / `perf_trees` with

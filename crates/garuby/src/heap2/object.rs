@@ -4,7 +4,7 @@
 //!
 //! Every accessor is a safe function with one precondition the compiler does not check: **the
 //! reference is current** (read from a root, or made, after the last GC point).  Checking
-//! builds test it (docs/heap2.md 5.5, docs/unsafe.md 3.1).
+//! builds test it (docs/heap2.md 5.5, docs/unsafe.md 4.1).
 
 use super::gc::Collector;
 use super::mem::{self, Backing, Space};

@@ -55,6 +55,75 @@ fn ruby_programs_with_a_small_heap() { run_programs(&[("GARUBY_GC_THRESHOLD_MIN"
 #[test]
 fn ruby_programs_without_opt() { run_programs(&[("GARUBY_NO_OPT", "1")]) }
 
+/// The same in JIT mode with the threshold 1 (docs/jit.md 4.7): everything is hot at its first
+/// call.  Stage 0 compiles nothing: the counting ops run, and a debug build checks `lower`'s map.
+#[test]
+fn ruby_programs_with_jit() { run_programs(JIT) }
+
+/// JIT mode under GC stress: a value that JIT code keeps in a machine register across a
+/// collection is found here.
+#[test]
+fn ruby_programs_with_jit_under_gc_stress() { run_programs(&[JIT[0], JIT[1], ("GARUBY_GC_STRESS", "1")]) }
+
+/// JIT mode with every guard taking its side exit (no guard exists before stage 2).
+#[test]
+fn ruby_programs_with_jit_exit_stress() { run_programs(&[JIT[0], JIT[1], ("GARUBY_JIT_EXIT_STRESS", "1")]) }
+
+/// JIT mode without the `opt_*` instructions.
+#[test]
+fn ruby_programs_with_jit_without_opt() { run_programs(&[JIT[0], JIT[1], ("GARUBY_NO_OPT", "1")]) }
+
+const JIT: &[(&str, &str)] = &[("GARUBY_JIT", "1"), ("GARUBY_JIT_THRESHOLD", "1")];
+
+/// `GARUBY_JIT_STATS` shows that a run counted: each call of a function and each turn of a loop
+/// (the header is passed once more, when the condition fails), and what reached the threshold.
+/// Without `--jit` nothing counts, and the code has no counting op.
+#[test]
+fn jit_counters() {
+    let src = "def f = 1\n5.times { f }\ni = 0\nwhile i < 7\n  i += 1\nend\nx = true\nwhile x\n  x = false\nend\np i";
+    let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=5", "-e", src], &[("GARUBY_JIT_STATS", "2")]);
+    assert!(ok && out == "7\n", "{out}{err}");
+    let line = |what: &str| err.lines().find(|l| l.ends_with(what)).unwrap_or_else(|| panic!("no line for {what}: {err}")).split_whitespace().nth(1).unwrap().to_string();
+    assert!(err.starts_with("jit: on, threshold 5, "), "{err}");
+    assert_eq!(line("enter f (-e:1)"), "5", "{err}");
+    assert_eq!(line("enter <main> (-e:1)"), "1", "{err}");
+    assert_eq!(line("enter block in <main> (-e:2)"), "5", "{err}");
+    assert_eq!(line("loop  <main> (-e:4)"), "8", "{err}");
+    // An empty header (`while x`): its `loop_head` is passed on every turn too.
+    assert_eq!(line("loop  <main> (-e:8)"), "2", "{err}");
+    let hot = |l: &str| -> u32 { err.lines().find(|x| x.starts_with(l)).and_then(|x| x.split(" entered, ").nth(1)).and_then(|x| x.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("no {l}: {err}")) };
+    assert!(hot("jit: functions: ") >= 2 && hot("jit: loops: ") >= 1, "{err}");
+    // The environment's switches are the same.
+    let (_, err2, ok) = garuby_env(&["-e", src], &[("GARUBY_JIT", "1"), ("GARUBY_JIT_THRESHOLD", "5"), ("GARUBY_JIT_STATS", "2")]);
+    assert!(ok && err2 == err, "{err2}\n{err}");
+    let (out, err, ok) = garuby_env(&["-e", src], &[("GARUBY_JIT_STATS", "1")]);
+    assert!(ok && out == "7\n" && err == "jit: off\n", "{out}{err}");
+    let (off, _, _) = garuby(&["--dump-code", "-e", src]);
+    let (on, _, _) = garuby(&["--jit", "--dump-code", "-e", src]);
+    assert!(!off.contains("enter") && !off.contains("loop_head"), "{off}");
+    assert!(on.contains("    0: enter\n") && on.matches("loop_head").count() == 2, "{on}");
+    for bad in ["--jit-threshold=0", "--jit-threshold=x", "--jit-dump=mir", "--jit-code-size=", "--jitter"] {
+        let (_, err, ok) = garuby(&[bad, "-e", "p 1"]);
+        assert!(!ok && err.starts_with("garuby: "), "{bad}: {err}");
+    }
+    let (_, err, ok) = garuby_env(&["-e", "p 1"], &[("GARUBY_JIT_THRESHOLD", "0")]);
+    assert!(!ok && err.starts_with("garuby: GARUBY_JIT_THRESHOLD=0"), "{err}");
+}
+
+/// The registers of a context are allocated once and do not move (docs/jit.md 3.2): running
+/// out of them is a SystemStackError, as running out of frames is.  What can reach the limit
+/// is one call's arguments: a splat of 3,000,000 fits in the main context (16,777,216) and not
+/// in a fiber's (2,097,152).  Deep recursion ends by its frames, as before.
+#[test]
+fn fixed_register_stack() {
+    let src = "def f(*a) = a.size\ndef g(n) = g(n + 1)\ndef t\n  yield\nrescue SystemStackError => e\n  e.message\nend\nbig = Array.new(3_000_000, 0)\np t { f(*big) }, t { f(*Array.new(20_000_000, 0)) }, t { g(0) }\np Fiber.new { [t { f(*big) }, t { f(*big[0, 1_000_000]) }, t { g(0) }] }.resume\np t { f(*big) }, [1, 2].map { |x| x + 1 }";
+    for env in [&[][..], JIT] {
+        let (out, err, ok) = garuby_env(&["-e", src], env);
+        assert!(ok, "{err}");
+        assert_eq!(out, "3000000\n\"stack level too deep\"\n\"stack level too deep\"\n[\"stack level too deep\", 1000000, \"stack level too deep\"]\n3000000\n[2, 3]\n", "{err}");
+    }
+}
+
 /// A suspended fiber that nothing refers to is collected (docs/gc.md "Fibers"): 2,000 abandoned
 /// `Enumerator#next` keep about 40 objects live (16,000 when each kept its fiber).
 #[test]
@@ -99,15 +168,17 @@ fn run_programs(env: &[(&str, &str)]) {
 /// tests/error/*.rb end with an exception nothing rescues: stderr must be CRuby's
 /// (`cd tests/error && ruby --disable-error_highlight x.rb 2> x.expected`), the directory
 /// tests/error left out (the absolute paths of required files: `sed "s|$(realpath .)/||g"`).
-/// With and without the `opt_*` instructions.
+/// With and without the `opt_*` instructions, and the same in JIT mode.
 #[test]
 fn uncaught_exceptions() {
-    for no_opt in ["0", "1"] {
-        uncaught_exceptions_with(no_opt);
+    for jit in ["0", "1"] {
+        for no_opt in ["0", "1"] {
+            uncaught_exceptions_with(no_opt, jit);
+        }
     }
 }
 
-fn uncaught_exceptions_with(no_opt: &str) {
+fn uncaught_exceptions_with(no_opt: &str, jit: &str) {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/error");
     let real = format!("{}/", std::fs::canonicalize(dir).unwrap().display());
     let mut n = 0;
@@ -116,9 +187,9 @@ fn uncaught_exceptions_with(no_opt: &str) {
         if path.extension().is_some_and(|x| x == "rb") {
             let expected = std::fs::read_to_string(path.with_extension("expected")).unwrap();
             let name = path.file_name().unwrap().to_str().unwrap();
-            let o = output(Command::new(env!("CARGO_BIN_EXE_garuby")).arg(name).current_dir(dir).env("GARUBY_NO_OPT", no_opt));
+            let o = output(Command::new(env!("CARGO_BIN_EXE_garuby")).arg(name).current_dir(dir).env("GARUBY_NO_OPT", no_opt).env("GARUBY_JIT", jit).env("GARUBY_JIT_THRESHOLD", "1"));
             assert!(!o.status.success(), "{name} succeeded");
-            assert_eq!(String::from_utf8(o.stderr).unwrap().replace(&real, ""), expected, "{name} (GARUBY_NO_OPT={no_opt})");
+            assert_eq!(String::from_utf8(o.stderr).unwrap().replace(&real, ""), expected, "{name} (GARUBY_NO_OPT={no_opt}, GARUBY_JIT={jit})");
             n += 1;
         }
     }

@@ -1,6 +1,10 @@
 # garuby: the JIT compiler (design)
 
-Status (2026-12-22, jit-0): **design only, no JIT code exists.**  Asked for by the user on
+Status (2026-12-22): jit-0 wrote the design; **stage 0 (the runway, section 6) is implemented**
+(jit-s0: fixed stacks, the lowering map, `--jit` counting; what it settled is marked "stage 0:"
+below and its numbers are in 5.1) and **stage 1 (the backend, `crates/jissan`) exists**
+(jit-s1, section 2.6 says what it settled and where it differs from the plan); the backend is
+not connected to garuby yet, no machine code runs.  Asked for by the user on
 2026-12-22 ("JIT 進めましょう。IR は BASSAN で十分だろうか？さらに IR 要る？ … 最高速の Ruby
 処理系作りましょう。unsafe は最小限でいきましょう。ただ、要るのもわかるので、躊躇しないでいいです。").
 It fills in design.md 8–11 and 15 (backend, low-level IR, calling convention, deopt metadata,
@@ -9,13 +13,16 @@ section 9; the questions for the user are in section 8.
 
 Line numbers are of 1193b78.
 
+Names (user 2026-12-22, design.md 2): the HIR is **KASSAN**, the LIR is **TOSSAN**; below,
+KASSAN (HIR) and TOSSAN (LIR) (the type `Kassan`, the module `jissan::tossan`).
+
 ## 0. The decisions in short
 
 | question | decision | why (section) |
 |---|---|---|
-| Is BASSAN enough as the IR? | No, two more levels: **BASSAN (`Func<Insn>`) -> HIR (`bassan::Func<Hir>`, a second instruction set in the same SSA framework) -> LIR (machine-level, its own structure) -> x86-64** | 2 |
-| Extend `Insn` or a separate HIR? | Separate instruction set `Hir`; BASSAN the *framework* (blocks, block parameters, verifier, liveness) is reused, `Insn` the *program* is not changed | 2.2 |
-| Backend | Our own x86-64 assembler and linear-scan allocator (arm64 later behind the same LIR); not Cranelift | 2.4 |
+| Is BASSAN enough as the IR? | No, two more levels: **BASSAN (`Func<Insn>`) -> KASSAN (HIR, `bassan::Func<Kassan>`, a second instruction set in the same SSA framework) -> TOSSAN (LIR, machine-level, its own structure) -> x86-64** | 2 |
+| Extend `Insn` or a separate KASSAN? | Separate instruction set `Kassan`; BASSAN the *framework* (blocks, block parameters, verifier, liveness) is reused, `Insn` the *program* is not changed | 2.2 |
+| Backend | Our own x86-64 assembler and linear-scan allocator (arm64 later behind the same TOSSAN); not Cranelift | 2.4 |
 | Where values live | In machine registers between calls; **in their VM register slot (`ec.regs[base + r]`) across every call**.  The VM register frame is the spill area, the GC root set and the deopt state at once | 3.1 |
 | GC in JIT code | No stack maps.  The interpreter's rule (no heap value outside the roots across a GC point, docs/gc.md) is the JIT's rule | 4.2 |
 | Calls | Native `call` / `ret` between JIT code, a control frame record (`Frame`) per call as today, an exception status in the return value; the interpreter is entered by a nested `run` | 3.3, 4.4 |
@@ -78,10 +85,10 @@ Ruby -> prism AST -> BASSAN Func<Insn>  --lower-->  Code (Op[])   the interprete
                           | + the lowering map (value -> register, instruction -> pc)
                           | + the inline caches (profile)
                           v
-                     HIR  bassan::Func<Hir>     guards, typed operations, snapshots, calls
+                     KASSAN  bassan::Func<Kassan>  guards, typed operations, snapshots, calls
                           |  (stage 5: type propagation, guard removal, inlining, unboxing)
                           v
-                     LIR  machine-level SSA      loads/stores, flags, runtime calls, side exits
+                     TOSSAN  machine-level SSA     loads/stores, flags, runtime calls, side exits
                           |  linear-scan register allocation
                           v
                      x86-64 bytes in executable memory
@@ -104,14 +111,33 @@ only"), not from `Code`: `Code` has lost the SSA form (phi moves, coalesced regi
 Stage 0 keeps this map (per function, made by `lower`, or made again by running `lower` when a
 function gets hot: to be decided by its memory, stage 0 measures it).
 
-### 2.2 HIR: `bassan::Func<Hir>`
+Stage 0: it is kept, made by `lower` in JIT mode only (`code::LowerMap`, one per function in
+`Unit::maps`; `Vm::jit_input(func)` gives the BASSAN function and its map).  Memory: 176,788
+bytes for Optcarrot and the prelude (868 functions, 18,641 values, 18,228 instructions: 9.7
+bytes an instruction), so running `lower` again on demand is not worth its complication.  It has:
+
+* `reg[value]`: the register, or `NO_REG` (a `lit` read only as the literal of `opt_*_imm` ops:
+  this is the list of the folded `lit`s; a value nothing defines);
+* `inst_pc[n]`: the pc of the op of instruction `n` (numbered in block order, a `Try`'s
+  instruction after those of its block: `inst_base[block] + i`), or `NO_PC`: a folded `lit`, a
+  `lit nil` that is not emitted because its register is nil from the frame's start (it **has** a
+  register: JIT code must nil-fill as the interpreter does, 3.1), or an instruction nothing
+  reaches.  `lower`'s later passes move ops (`compact`) and copy them (`copy_tails`); the map
+  follows them, and names the original of a copied tail.  A fused `opt_*_branch` op is at its
+  comparison's pc, the `Branch` after it is the terminator's;
+* `loop_heads`: (block, pc of its `loop_head` op) for each loop header (4.5).
+
+A debug build checks the map against the ops at the end of every `lower` (`check_map`), so
+`cargo test`'s JIT modes check it for every function of the test programs.
+
+### 2.2 KASSAN (HIR): `bassan::Func<Kassan>`
 
 bassan is generic over the instruction set (`Func<I: Inst>`, bassan/src/lib.rs:78–90, 140).  The
-HIR is a second instruction type `Hir` in the garuby crate, in the same framework: block
+KASSAN is a second instruction type `Kassan` in the garuby crate, in the same framework: block
 parameters, `Term`, `verify`, `Liveness`, `Cfg`, the printer and the builder are reused as they
 are, and bassan stays `#![forbid(unsafe_code)]`.
 
-What `Hir` has that `Insn` cannot express:
+What `Kassan` has that `Insn` cannot express:
 
 * **guards**: `GuardFixnum v`, `GuardFlonum v`, `GuardHeapClass v, class`, `GuardShape obj,
   shape`, `GuardNotRedefined op, class` (stage 5: `PatchPoint assumption`);
@@ -131,10 +157,10 @@ What `Hir` has that `Insn` cannot express:
 
 Why not extend `Insn`: every consumer of `Insn` (the compiler, `lower`, the interpreter,
 `keeps_ivars`, `--dump`, docs/bassan.html) would have to know ops that only the JIT creates and
-that the interpreter never runs.  `Insn` is the program; `Hir` is one compilation of it under
+that the interpreter never runs.  `Insn` is the program; `Kassan` is one compilation of it under
 assumptions.
 
-Why not BASSAN -> LIR directly (a template JIT): it would reach fib (stage 3), but stage 5
+Why not BASSAN -> TOSSAN directly (a template JIT): it would reach fib (stage 3), but stage 5
 (removing guards a dominating guard already proved, inlining, unboxing) needs a level where
 "this value is a Fixnum" and "this state is what a side exit restores" are explicit and where
 the code is still Ruby-shaped.  Building that level first and keeping it thin (stage 2
@@ -142,11 +168,11 @@ translates 1:1 and runs no optimization pass) avoids rewriting the lowering late
 the same split (zjit/src/hir.rs -> backend/lir.rs); YJIT, without one, has no place for such
 passes.
 
-`Term` as it is suffices for the HIR: `Branch` on a value that a `FixnumCmp` defines is fused
+`Term` as it is suffices for the KASSAN: `Branch` on a value that a `FixnumCmp` defines is fused
 by the lowering (the comparison sets the flags, no boolean is made); a `Try`'s handler edge is,
 at first, "leave to the interpreter at the handler" (4.4).
 
-### 2.3 LIR
+### 2.3 TOSSAN (LIR)
 
 A separate, small structure (not `bassan::Func`: its terminators are conditional jumps on
 machine conditions, its values have machine classes, some ops have fixed registers):
@@ -166,8 +192,9 @@ machine conditions, its values have machine classes, some ops have fixed registe
 
 Register allocation: linear scan over the blocks in layout order (as YJIT / ZJIT's backend).
 Pinned: `rbx` = the frame's registers (`&regs[base]`), `r12` = `*mut Vm`, `r13` = the frame's
-record (`&frames[top]`), `rsp`.  Allocatable: `rax rcx rdx rsi rdi r8–r11`, `xmm0–15`, all
-caller-saved; `r14 r15 rbp` are kept for later (raw values that live across calls).
+record (`&frames[top]`), `rsp`.  Allocatable: `rax rcx rdx rsi rdi r8 r9`, `xmm0–14`, all
+caller-saved; `r10 r11 xmm15` are the emitter's scratch (2.6); `r14 r15 rbp` are kept for later
+(raw values that live across calls).
 
 ### 2.4 The backend: our own, not Cranelift
 
@@ -178,25 +205,127 @@ caller-saved; `r14 r15 rbp` are kept for later (raw values that live across call
 | patching (patch points, entry unlinking, call-site caches) | the assembler records offsets and leaves room | not offered: code is emitted whole; invalidation would have to be a load and compare at every guard, for ever |
 | calling convention | ours (pinned `rbx r12 r13`, frame-relative arguments) | one pinned register (`r15`); the rest would be loads from a context argument |
 | compile time | linear scan, one pass per level | several times slower (regalloc2, e-graph mid-end); better code for long unboxed arithmetic |
-| arm64 | to be written (a second emitter under the LIR) | free |
+| arm64 | to be written (a second emitter under the TOSSAN) | free |
 | dependencies | none (the workspace has none but `cc` for the build, crates/garuby/Cargo.toml) | cranelift-codegen and about a dozen crates; none is in `~/.cargo/registry` today |
 | size to write | ZJIT's are a guide: assembler 1,456 lines, x86-64 backend 3,267, LIR 5,402 (`wc -l` of `~/ruby/src/master/zjit/src/{asm/x86_64/mod.rs,backend/x86_64/mod.rs,backend/lir.rs}`) | glue only |
 
 The comparators (YJIT, ZJIT) are built on backends of this simple kind; what separates a fast
-Ruby JIT from them is at the HIR level (guards removed, inlining, unboxing, frames elided), not
+Ruby JIT from them is at the KASSAN level (guards removed, inlining, unboxing, frames elided), not
 instruction selection.  Patching is the thing we cannot get from Cranelift and stage 5 needs.
-If stage 5 shows register allocation to be the limit (long float kernels), the LIR is the
+If stage 5 shows register allocation to be the limit (long float kernels), the TOSSAN is the
 seam where a better allocator, or Cranelift for selected functions, could be put.
 
 ### 2.5 Where the code goes
 
-* `crates/jissan` (new): LIR, the register allocator, the x86-64 assembler, executable memory
+* `crates/jissan` (new): TOSSAN, the register allocator, the x86-64 assembler, executable memory
   and patching.  It knows nothing of Ruby.  `#![deny(unsafe_code)]` but for `mem.rs` (4.6).
   The assembler writes bytes into a `Vec<u8>`: safe code.
-* `crates/garuby/src/jit/`: `hir.rs` (the `Hir` set), `build.rs` (BASSAN + caches -> HIR),
-  `opt.rs` (stage 5), `lower.rs` (HIR -> LIR), `rt.rs` (the runtime helpers, safe bodies),
+* `crates/garuby/src/jit/`: `kassan.rs` (the `Kassan` set), `build.rs` (BASSAN + caches -> KASSAN),
+  `opt.rs` (stage 5), `lower.rs` (KASSAN -> TOSSAN), `rt.rs` (the runtime helpers, safe bodies),
   `enter.rs` (the `unsafe` bridge both ways, 4.6), `layout.rs` (offsets, 4.1).
 * bassan: unchanged.
+
+### 2.6 Stage 1 as built (jit-s1, 2026-12-22)
+
+`crates/jissan`: `tossan.rs` (the IR, its printer), `verify.rs`, `live.rs` (block order, liveness),
+`regalloc.rs`, `x64/asm.rs`, `x64/emit.rs`, `mem.rs`, `jit.rs`.  No dependency.  Stage 2 builds
+a `tossan::Func` and calls `Jit::compile`:
+
+```rust
+let mut jit = Jit::new(Jit::DEFAULT_SIZE)?;          // reserves the region, installs the trampoline
+let mut f = Func::new("add", 8);                      // 8: the frame's slot limit
+let b = f.block();                                    // block 0 is the entry
+let (x, y) = (f.homed(0), f.homed(1));                // values whose home is VM register 0 / 1
+f.ins_to(b, x, Op::LoadSlot(0));
+f.ins_to(b, y, Op::LoadSlot(1));
+let leave = f.exit(Exit { helper: jit_exit as usize, arg: pc, stores: vec![] });
+f.effect(b, Op::Guard(Test::Bits(true, x.into(), Opnd::Imm(1)), leave));   // leaves if not a Fixnum
+f.effect(b, Op::Guard(Test::Bits(true, y.into(), Opnd::Imm(1)), leave));
+let t = f.ins(b, Op::Bin(BinOp::Sub, x.into(), Opnd::Imm(1)));
+let r = f.ins(b, Op::BinOvf(BinOp::Add, t.into(), y.into(), leave));       // leaves on overflow
+let v = f.ins(b, Op::CallRt { helper: rt_log as usize, args: vec![Pin::Vm.into(), r.into()] });
+f.term(b, Term::Ret(v.into()));
+let code = jit.compile(&f, &Options::default())?;     // verify, allocate, emit, install
+let value = unsafe { jit.mem().enter(code.entry, vm, regs, frame) };       // J3
+```
+
+What the implementation settled:
+
+* **A body** is entered with `rbx` / `r12` / `r13` set and `rsp` 8 off a multiple of 16, and
+  returns in `rax`.  Rust enters through one **trampoline** (`extern "sysv64" fn(vm, regs,
+  frame, body) -> u64`: it saves the three registers, sets them and calls the body), so a body
+  has no prologue for them and `call_jit` calls a body directly.  A body's own prologue is `sub
+  rsp, n` for the native frame (raw values that are in memory, 3.1).
+* **Tests, not flags**: a comparison is not an instruction of its own.  `Test` (`Cmp cond, a,
+  b` / `Bits a, b` / `FCmp`) is the operand of a branch (`Term::Br`), a guard (`Op::Guard`,
+  leaves if the test does not hold) and `Op::Set`; the emitter makes `cmp` / `test` /
+  `ucomisd` + `jcc` / `setcc`.  The flags never live across instructions.
+* **The ops**: `Mov`, `Fconst`, `Bin` (add sub mul and or xor shl shr sar), `BinOvf` (add sub
+  mul with an exit), `Un` (neg not), `Lea`, `Load` / `Store` (`[base + disp]`, 8 / 32 / 64
+  bits, a load zero-extends), `LoadSlot` / `StoreSlot`, `Set`, `Guard`, `FBin` (add sub mul
+  div), `IntToFloat`, `FloatToInt`, `BitsToFloat`, `FloatToBits`, `CallRt`, `CallJit`,
+  `PatchPoint`; terminators `Jmp`, `Br`, `Ret`, `Exit`.  An operand is a value, an immediate or
+  a pin (`Pin::Regs` / `Vm` / `Frame`), so helper arguments and addresses name the pinned
+  registers directly.
+* **Homes** (the rules are in the head of `tossan.rs`): two values with one home are never live
+  together, and while a value with home `h` is live, slot `h` is neither loaded nor stored by
+  another; the verifier checks both.  Once a value with home `h` exists the slot's content is
+  unspecified until a `store_slot h`: **a helper that reads slot `h` needs `store_slot h, v`
+  before its call unless `v` is live across the call** (the emitter drops the store when the
+  value is in its home already).
+* **Where a value is stored**: a value that is ever in memory (live across a call, or no
+  register left) is stored **once, where it is defined** (it is SSA: the copy stays good), not
+  before each call.  A value defined by `load_slot` of its own home is not stored at all.  After
+  a call the values used before the next call are loaded back (so a homed value live across a
+  call is always read again from its slot: a helper, or a moving collector, may update the slot,
+  as 3.1 wants).  Storing at the definition costs
+  a store on paths that reach no call; moving the store to the calls is a later refinement
+  (docs/todo.md).
+* **Allocation**: positions `2p` (reads) and `2p + 1` (writes; also where an exit's values are
+  read, so that they do not share a register with the destination); a value's range is cut at
+  the calls it is live across, each piece with a use is a segment that gets a register or
+  none; hints join a two-address destination with its left operand, a block parameter with its
+  arguments, a call's result with `rax`.  Blocks are laid out in reverse postorder.  Edges get
+  parallel moves (arguments to parameters, live values to where the target expects them),
+  emitted at the jump, so critical edges need no splitting.
+* **`r10`, `r11`, `xmm15` are the emitter's** (operands that are in memory, moves from memory to
+  memory, breaking cycles of parallel moves, a shift count on its way to `cl`): the allocator
+  has 7 integer and 15 float registers, not the 9 and 16 of the plan.
+* **A side exit** is `Exit { helper, arg, stores: [(slot, operand)] }`: the stub stores (as one
+  parallel move; a value kept in memory at that very slot costs nothing), calls
+  `helper(Pin::Vm, arg)` and returns the helper's result as the body's.  Guards with the same
+  exit and the same moves share one stub.  "Boxes to make" (3.1,
+  unboxed values) are not there yet: an exit can store integers only.
+* **`call_jit`** takes the target as a value (an address) and two byte counts by which `rbx` and
+  `r13` are advanced for the time of the call.  A direct, patchable `call rel32` is stage 3's.
+* **A patch point** is a 5-byte no-op; `Jit::patch` makes it `jmp rel32` to its exit's stub,
+  `Jit::unpatch` puts the no-op back, `Jit::patch_jump(at, target)` writes any 5-byte jump.
+* **Helpers are called through a pool at the end of each body** (`call [rip + n]`, the
+  addresses as 8-byte words after the stubs), not one table for the region: bodies stay
+  position-independent and need no relocation.
+* **The verifier** (`verify.rs`): one definition per value, definitions dominate uses, classes,
+  arity of edges, at most 6 helper arguments, every slot (homes, `load_slot` / `store_slot`,
+  exit stores) below the function's `slot_limit` (4.6 obligation 1, statically: slots are
+  constants), no `derived` address live across a call (4.6), the two rules of homes.
+* **Checked emit** (4.6): `Options::check_mem = Some(helper)` makes the emitter call
+  `helper(Pin::Vm, address, width + 256 if a store)` before every `Load` and `Store`, with all
+  registers saved around it.  What the helper checks is garuby's (stage 4).
+
+Not in stage 1: integer division (a helper), `[base + index * scale]` addressing, float
+arguments and results of helpers, 16-bit loads, compare against memory in one instruction,
+arm64.  They are in docs/todo.md.
+
+Tests (`cargo test -p jissan`): every encoding against GNU `as` (6,608 cases;
+`tests/as_expected.txt` is made by `tests/gen_as.rb`), 16 tests of TOSSAN built by hand and run,
+1,200 random programs compared with a reference evaluator of TOSSAN (`tests/support`): result,
+every helper call and exit with the frame it saw (the slots of the homed values live across the
+call among them), the frame at the end.  The helpers are reached through a wrapper that
+overwrites every caller-saved register after the call and traps on a misaligned stack.  As a
+check of the tests themselves, 19 one-line wrong edits of the allocator and the emitter (no cut
+at calls, no store at the definition, moves in sequence instead of in parallel, an exit's
+values read early, no reload, a swapped compare, a misaligned frame ...) were tried one at a
+time: each made tests fail (17), hang (1) or trap (1); an edit that only makes worse code
+(never taking a register from a longer segment) passed.
 
 ## 3. How JIT code runs
 
@@ -237,6 +366,35 @@ Running out of registers is a SystemStackError, as running out of frames is toda
 (vm.rs:435).  Each fiber's context gets its own (smaller) fixed stacks; untouched capacity is
 not resident.  The callee's frame is then at a compile-time offset from the caller's:
 `rbx + 8 * frame`.
+
+Stage 0, as built (vm.rs `Ctx::with_stacks`, `Vm::grow`, docs/frames.md 6):
+
+* both are `Vec`s allocated once with their whole capacity (`Vec::with_capacity`) and never
+  grown past it, which is what a boxed array with a length would be; every use of `frames`
+  (`last`, `pop`, `truncate`, the slice patterns of `Op::Return`) stays as it was, and the hot
+  paths compile to the same code.  `Ctx::regs_base` / `frames_base` are the mirrors of their
+  addresses (a `Vec`'s field order is not fixed, 4.1); debug builds assert at every `grow` and
+  `push_frame` that the buffers are where they were;
+* capacities: `frames` `MAX_FRAMES + 1` records.  `regs`: `reg_limit + REG_MARGIN`, where
+  `reg_limit` is 16,777,216 (128 MiB of address space) for the main context and 2,097,152
+  (16 MiB, as its native stack) for a fiber's, and `REG_MARGIN = MAX_FRAMES * SMALL_FRAME`
+  (160,000).  `Vm::reserve(top)` (every frame of more than `SMALL_FRAME` registers, every
+  builtin call) raises SystemStackError when `top > reg_limit`; the frame limit stays 10,000
+  for every context.  **Not "10,000 frames of 100 registers" (section 7)**: the first version
+  had that (1,000,000) and failed rubyharness's cruby_test_ruby_fixes_1017, `f(*(1..3_000_000))`
+  (actual: SystemStackError, expected: 3000000): a splat's elements go to registers, so the
+  limit is set by one call's arguments, not by the frames.  A splat of more elements than the
+  limit is a SystemStackError now (it grew `regs` before);
+* **`regs.len()` still grows lazily** (by `resize` within the capacity, so nothing moves): safe
+  Rust has no way to get a zero-page-backed `Vec<Value>` of full length, and writing 9 MB of
+  nil at start would be resident memory and startup time for every run.  So the registers
+  past `len` are allocated but not yet `Value`s.  **Stage 3 must choose**: (a) in JIT mode
+  create each context at full length (resident 135 MB for the main context, 18 MB a fiber:
+  too much, unless the limits get a JIT-mode value),
+  which keeps "no register check for a small frame" as written below; or (b) JIT code compares
+  the callee's top with a mirror of the initialized end and calls a helper that grows (one
+  compare a call, no memory).  The interpreter's fast call makes check (b) today (its
+  `first_chunk_mut` is a length check).
 
 Checks per call: the frame depth (one compare against the end of `frames`).  The register stack
 needs no check for a callee frame of at most `SMALL_FRAME` (16, vm.rs:437) registers if the
@@ -375,7 +533,7 @@ Things that follow:
 * generated code contains **no heap reference** (the collector does not patch code).  A
   constant whose value is a heap object is read from a root (the constant cache, 4.3);
 * the heap base and anything derived from a reference (an object address, a `Vec` pointer) are
-  dead after a call: the LIR marks them as clobbered by calls, so the allocator cannot keep
+  dead after a call: the TOSSAN marks them as clobbered by calls, so the allocator cannot keep
   them;
 * a side exit that must box (stage 5) stores the heap values first, then allocates;
 * **liveness-based root maps** (design.md 7.3, docs/gc.md "Not yet") are an optimization on
@@ -459,12 +617,23 @@ inlined frames and fills their registers from the snapshot.
 ### 4.5 When to compile, the unit, the profile
 
 * **Unit**: a function (`FuncId`: a method, a block, a class body, the top level).  Inlining
-  (stage 5) is inside the HIR of one unit.
+  (stage 5) is inside the KASSAN of one unit.
 * **Counters**, only in code lowered with the JIT on (so `--jit` off costs nothing):
   `Op::Enter(counter)` first in each function, `Op::LoopHead(counter)` at each loop header (a
   block with a back edge; `lower` knows them).  At the threshold (`--jit-threshold`, default
   to be tuned in stage 2; YJIT and ZJIT use 30 calls) the function is compiled, on the spot, in
   the same thread.
+  Stage 0: the counter is the op's operand (the VM counts in the op, as it writes the ivar
+  caches: no table, and the report reads the ops).  `Enter` is op 0, before the entry block's
+  pc.  A loop header is a block that a depth-first walk reaches again while it is on the walk's
+  path; its `loop_head` is the block's first op, so it counts the entries of the loop and its
+  turns.  In JIT mode `lower` does not look through an empty loop header (`while x`: a block
+  that is only its branch), or the back edge would pass its `loop_head` by: **JIT-mode code
+  differs from the interpreter's code by more than the counting ops** at such headers (one
+  more branch a turn).  Both ops are done in `other_op` (not in `run`); at the threshold they
+  call `Vm::hot(osr)` (jit/mod.rs), which is where stage 2 compiles; the default threshold is
+  30 for both (`jit::DEFAULT_THRESHOLD`), one switch for calls and loop turns until stage 2
+  or 4 tunes them.
 * **OSR** is required, not optional: Optcarrot's `CPU#run` is called once per frame and loops
   inside (`begin ... end while`, cpu.rb:926–946), `PPU#main_loop` is called once and never
   returns (`while @run`, ppu.rb:950), and the benchmarks' drivers are top-level `while`s (the
@@ -503,13 +672,13 @@ in docs/unsafe.md in its form when the code lands.  Planned (numbers are estimat
 
 | # | module | operation | why not safe Rust | safe alternative and its price |
 |---|---|---|---|---|
-| J1 | `jissan::mem` | `mmap` / `mprotect` / `munmap` of the code region (declarations and calls, about 4) | FFI; executable memory | none (an interpreter of LIR is not a JIT) |
+| J1 | `jissan::mem` | `mmap` / `mprotect` / `munmap` of the code region (the declarations and one call each: J1a–J1d in docs/unsafe.md) | FFI; executable memory | none (an interpreter of TOSSAN is not a JIT) |
 | J2 | `jissan::mem` | writing code bytes into the region; patching (patch points, entries) | raw memory that is not a Rust object | — |
-| J3 | `garuby::jit::enter` | making a function pointer of a code address and calling it | code Rust did not compile | — |
+| J3 | `jissan::mem` (`CodeMem::enter`, an `unsafe fn`; planned for `garuby::jit::enter`, moved because jissan's tests run generated code; garuby calls it from `enter.rs`) | making a function pointer of the trampoline and calling it | code Rust did not compile | — |
 | J4 | `garuby::jit::enter` | the helpers generated code calls: `extern "sysv64" fn(*mut Vm, ..)` doing `&mut *vm` | a raw pointer dereference; the Rust frame that entered JIT code still holds its `&mut Vm` (the shape of fiber_os.rs #9: one context runs at a time, and the caller uses nothing it read before the call) | — |
 | J5 | `garuby::jit::layout` | the probe of `Vec<Value>`'s field order (stage 4) | reads a `Vec` as three words | a slot vector type of our own with `repr(C)` (the `unsafe` moves into heap.rs and grows), or a mirror pointer next to each `Vec` (8 bytes an object, every Array mutation updates it) |
 
-The helper bodies (`rt.rs`), the HIR, the lowering, the allocator and the assembler are safe
+The helper bodies (`rt.rs`), the KASSAN, the lowering, the allocator and the assembler are safe
 code.  The raw-pointer mirrors of 3.2 and 4.1 are made with safe calls (`as_ptr`).
 
 **What Rust cannot check, in any module**: the generated code itself.  Its obligations are
@@ -525,15 +694,15 @@ listed here so that each has a test or an assertion:
 
 Checks: (3) by `GARUBY_GC_STRESS` in debug builds (the GC count panics on a stale reference);
 (1), (2) by a debug mode of the emitter that adds bounds checks before each store and load
-(`GARUBY_JIT_CHECK=1`); the LIR verifier rejects a heap-derived value live across a call.
+(`GARUBY_JIT_CHECK=1`); the TOSSAN verifier rejects a heap-derived value live across a call.
 
 ### 4.7 Code memory and switches
 
 * **Code memory**: one region reserved at start (default 64 MiB of address space,
   `--jit-code-size`), committed as it fills, bump-allocated.  Pages are written while
   read+write and made read+execute before use (`mprotect`; no page is writable and executable
-  at once).  Helpers are called through a table in the region (`call [rip + n]`), so the
-  region can be anywhere.
+  at once).  Helpers are called through a table in the region (`call [rip + n]`; as built, a
+  pool of addresses at the end of each body, 2.6), so the region can be anywhere.
 * **Code GC**: stages 2–4 never free (nothing is invalidated, 4.3).  Stage 5: a discarded
   function's code is unlinked (entry op restored, patch points patched) and its bytes are
   reused once no frame on any context's `frames` is in it (each record of a JIT frame names
@@ -544,12 +713,22 @@ Checks: (3) by `GARUBY_GC_STRESS` in debug builds (the GC count panics on a stal
   call, for tests); `GARUBY_JIT_STATS=1` (functions compiled, bytes, side exits by reason,
   helper calls by op: the check that a run did use the JIT, as the GC count is for stress);
   `GARUBY_JIT_EXIT_STRESS=N` (every N-th guard execution takes its side exit: the deopt paths'
-  equivalent of GC stress); `--jit-dump=hir,lir,asm` (asm as hex bytes and offsets; `objdump -D
+  equivalent of GC stress); `--jit-dump=kassan,tossan,asm` (asm as hex bytes and offsets; `objdump -D
   -b binary -mi386:x86-64` reads them: no disassembler dependency).
 * **Tests both ways**: `tests/run.rs` runs every program of `tests/rb` plain, under GC stress,
   with a small heap and without opt (run.rs:42–56); add JIT (threshold 1), JIT + GC stress,
   JIT + exit stress, JIT + no-opt.  `make test JIT=1` (and `STRESS=1 JIT=1`) for the harness,
   compared with CRuby master as today.
+* Stage 0: all of the above exist (jit/mod.rs `Options`; `garuby --help`).  `--jit-threshold`,
+  `--jit-code-size` (MiB) and `--jit-dump` do not turn the JIT on by themselves; a wrong value
+  ends the process.  `GARUBY_JIT_STATS=1` prints to stderr at the end: the switches, the
+  functions and loops that count, were entered and reached the threshold, the sums of the
+  counters, the bytes of the maps, and the ten largest counters (`=2`: all); without `--jit`
+  it prints `jit: off`.  `--jit-code-size`, `--jit-dump` and `GARUBY_JIT_EXIT_STRESS` are
+  parsed and kept (`Vm::jit.opts`) for the stages that use them.  The four test modes are in
+  tests/run.rs (`ruby_programs_with_jit*`; `uncaught_exceptions` runs in JIT mode too, so the
+  backtraces' lines are checked with the counting ops in the code), `JIT=1` in the Makefile
+  sets `GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1`.
 
 ## 5. What the interpreter gives up
 
@@ -564,6 +743,30 @@ Stage 0 touches the interpreter's hot paths; its gate is that it costs nothing m
 | `Vm::jit_err`, helper entry points | vm.rs | none |
 | stage 4: `objs_ptr` mirror, `#[repr(u8)]` on `Body` | heap.rs | one store per allocation; gate as above |
 
+### 5.1 Stage 0, measured (jit-s0, 2026-12-22)
+
+instructions:u on this machine, 3 runs each (the largest spread of a row is 0.0001 %), `--jit`
+off, against master bb5ae7e built the same way:
+
+| bench | master | stage 0, `--jit` off | change | stage 0, `--jit` (nothing compiled) |
+|---|---:|---:|---:|---:|
+| fib(35) | 10,095,732,546 | 10,095,714,730 | −0.0002 % | 13,440,815,094 |
+| tak | 33,153,735,986 | 33,153,838,773 | +0.0003 % | 44,265,894,204 |
+| loop | 5,717,665,674 | 5,717,765,867 | +0.0018 % | 11,418,384,313 |
+| gcd | 7,041,452,915 | 7,041,556,776 | +0.0015 % | 12,520,558,952 |
+| Optcarrot -f 180 (checksum 59662) | 47,806,564,369 | 47,819,200,553 | +0.026 % | 57,009,872,895 |
+| `-e 'p 1'` | 17,584,601 | 17,591,357 | +6,756 | 18,255,802 |
+
+(First run of each; all runs are in the report of jit-s0.)  fib per call: unchanged (−18K
+instructions over 29.86M calls).  With `--jit` a counting op costs about 112 instructions (fib:
++3,345M over 29.86M calls; loop: +5,701M over 50M turns): it goes through `slow_op`, `opt_op`
+and `other_op`.  That is the price of not touching `run` in this stage; stage 2 must not leave
+a function counting for ever (todo).  `--dump-code` with `--jit` off is byte-identical to master's
+for 393 files (tests/rb, tests/error, Optcarrot's lib, the benches), the prelude included.
+The startup count moves by about ±50K with the script's path in both binaries (the same
+`p 0`: master 17,542,579 at the trial's path and 17,585,192 as `e.rb`); the difference between
+the binaries at one path is +7K to +100K, so the startup gate is read on `-e 'p 1'`.
+
 ## 6. Stages
 
 Each is one agent task that merges on its own.  Instruction counts are on this machine against
@@ -575,12 +778,12 @@ docs/unsafe.md.
 | stage | what | gate | risk |
 |---|---|---|---|
 | **0 runway** (interpreter; no machine code) | 5's first five rows; `--jit` flags that count and report but compile nothing; the test modes | `--jit` off: the five benches within ±0.3 %; `--jit` on: all tests pass, stats show the counters | the call path (CLAUDE.md: measure every change to it) |
-| **1 backend** (`crates/jissan`; no Ruby) | LIR, linear scan, x86-64 assembler, code memory, patching; tests that build LIR by hand and run it (arithmetic, loops, calls to Rust, side-exit stubs, a patched jump) and compare encodings with bytes from GNU `as` | `cargo test -p jissan`; J1–J2 in docs/unsafe.md | encoder bugs (hence the byte tests); the allocator at calls and block parameters |
-| **2 first light** | `Hir`, the builder (1:1, Fixnum `opt_*` with guards and snapshots, everything else `Interp`), the lowering, `EnterJit`, `jit_op`, `jit_exit`, `EXC`; J3–J4 | gcd <= 2.5G (now 7.04G; YJIT 3.73G, ZJIT 4.55G; expected about 1.5G: 39.1M loop turns at ~14 instructions, the caller's loop still interpreted); every test under JIT threshold 1, + GC stress, + exit stress | the two-way bridge and `ENTRY` frames; nested `run` depth |
+| **1 backend** (`crates/jissan`; no Ruby) **done 2026-12-22, 2.6** | TOSSAN, linear scan, x86-64 assembler, code memory, patching; tests that build TOSSAN by hand and run it (arithmetic, loops, calls to Rust, side-exit stubs, a patched jump) and compare encodings with bytes from GNU `as` | `cargo test -p jissan`; J1–J2 in docs/unsafe.md | encoder bugs (hence the byte tests); the allocator at calls and block parameters |
+| **2 first light** | `Kassan`, the builder (1:1, Fixnum `opt_*` with guards and snapshots, everything else `Interp`), the lowering, `EnterJit`, `jit_op`, `jit_exit`, `EXC`; J3–J4 | gcd <= 2.5G (now 7.04G; YJIT 3.73G, ZJIT 4.55G; expected about 1.5G: 39.1M loop turns at ~14 instructions, the caller's loop still interpreted); every test under JIT threshold 1, + GC stress, + exit stress | the two-way bridge and `ENTRY` frames; nested `run` depth |
 | **3 calls** (sp4) | JIT -> JIT calls on the send caches (frame record, depth check, class and serial guards), builtins called from JIT code, `attr_reader` / `attr_writer` in line, exceptions through native frames | fib <= 1.80G total, i.e. <= 60 a call (now 10.10G; ZJIT 2.00G, YJIT 2.10G; expected 56.5 a call); tak below ZJIT's 6.47G | `unwind` split across native frames; `break` / `return` through JIT frames |
 | **4 heap and loops** (sp4) | OSR entries; ivar get / set, `Array#[]` / `[]=` / `<<`, Integer `[]`, constants, `GetLocal` / `SetLocal`, `yield` to JIT code, `send(sym, ...)`; J5 | loop <= 0.6G (now 5.72G; the JITs 11.49G; expected about 0.3G: 6 instructions a turn); Optcarrot <= 24G (now 47.8G; YJIT 17.4G, ZJIT 17.3G), checksum 59662 | the layout probe; shape and class invariants; the estimate for Optcarrot is the least sure of all |
 | **5 optimizer** (several tasks, each with a gate; order by profile) | (a) type propagation and guard removal; (b) patch points and assumptions, serial and redefinition checks gone; (c) inlining of small methods, `attr_*`, blocks into prelude iterators; (d) unboxed Float and Integer; (e) recompilation on exits; (f) frame records elided or compacted; (g) root maps, no nil-fill; (h) code GC | Optcarrot below ZJIT's 17.3G, then by time on sp4; fib below 40 a call | deopt of inlined frames; invalidation while frames are live |
-| **6 arm64** | a second emitter under the LIR | the same tests on an arm64 machine | — |
+| **6 arm64** | a second emitter under the TOSSAN | the same tests on an arm64 machine | — |
 
 In parallel: **0 and 1** (different crates, no shared file).  2, 3, 4 are in sequence (the
 builder and the lowering are one piece of code, and CLAUDE.md allows one agent on the compiler
@@ -604,6 +807,7 @@ oracle is `as`.
   lower next.
 * **Fixed-capacity stacks** change when deep recursion fails: by registers used, not only by
   10,000 frames.  The capacity is chosen so that 10,000 frames of 100 registers fit.
+  (Stage 0: the capacity is 16.8M registers, set by splats, 3.2; frames cannot reach it.)
 * **Rust layout**: offsets are taken from the build, the `Vec` probe asserts; a compiler
   update cannot silently break them, but it can make the probe fail at start (then: the slot
   vector of 4.6 J5).
@@ -617,10 +821,10 @@ oracle is `as`.
    arm64 and a better allocator at once, a dozen crates, no patching, slower compiles.
    Recommendation: our own (2.4).  Until answered: stage 1 is not started; stage 0 does not
    depend on it.
-2. **IR: is "BASSAN -> HIR (a second instruction set in `bassan::Func`) -> LIR -> machine code"
-   the shape you want, rather than BASSAN -> LIR?**  Three levels cost one more translation
+2. **IR: is "BASSAN -> KASSAN (HIR, a second instruction set in `bassan::Func`) -> TOSSAN (LIR) -> machine code"
+   the shape you want, rather than BASSAN -> TOSSAN?**  Three levels cost one more translation
    and give the optimizer a place; two levels reach fib sooner and would be rebuilt at
-   stage 5.  Recommendation: three, with the HIR thin at first (2.2).
+   stage 5.  Recommendation: three, with the KASSAN thin at first (2.2).
 3. **Calls: native `call` / `ret` with the interpreter nested on transitions (design.md 11.1),
    or VM continuations (11.2)?**  Native: fastest JIT-to-JIT calls, `perf` and gdb see normal
    frames, Ruby recursion uses the native stack (16–32 bytes a frame), each side exit nests a
@@ -638,7 +842,7 @@ oracle is `as`.
    number and test stays as it is, the JIT is opt-in.  On after stage 4: the default run gets
    faster, and every bug is everyone's.  Recommendation: off through stage 4, then ask again
    with the sp4 numbers.
-7. **arm64: after stage 5 (as planned), or earlier?**  Earlier means the LIR is checked
+7. **arm64: after stage 5 (as planned), or earlier?**  Earlier means the TOSSAN is checked
    against two targets while it is young, and stage 5 is later.  Recommendation: after; sp4
    and sp3 are x86-64.
 
@@ -664,7 +868,7 @@ Not checked (assumptions the stages test):
   less time on sp4;
 * every "expected" figure of section 6, Optcarrot's most of all;
 * that `#[repr(u8)]` on `Body` keeps 80 bytes and the interpreter's counts;
-* that fixed-capacity stacks cost the interpreter nothing;
+* ~~that fixed-capacity stacks cost the interpreter nothing~~ (stage 0: checked, 5.1);
 * that class `Array` always means `Body::Array`, and that `ivars.len()` always equals the
   shape's length (read in shape.rs, not asserted anywhere);
 * the lazy `home` serial (every reader of `Frame::home` would have to be found);

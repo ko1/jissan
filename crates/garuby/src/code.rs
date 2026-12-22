@@ -162,6 +162,12 @@ pub enum Op {
     BranchNil(u32, u32, u32),
     Return(u32),
     Unreachable,
+    /// Only in code lowered for the JIT (docs/jit.md 4.5): the first op of a function, with
+    /// how often it was entered (the VM counts in the op, `Code::ops` are `Cell`s).
+    Enter(u32),
+    /// Only in code lowered for the JIT: the first op of a loop header (a block with a back
+    /// edge), with how often control came to it.
+    LoopHead(u32),
 }
 
 /// The index of a send site in the three bytes after an `Op`'s tag, so that an `opt_*` op with
@@ -432,6 +438,41 @@ impl Code {
     }
 }
 
+/// `LowerMap::reg` of a value without a register, `LowerMap::inst_pc` of an instruction without an op.
+pub const NO_REG: u32 = u32::MAX;
+pub const NO_PC: u32 = u32::MAX;
+/// `Lower::origin` of an op that is no instruction's (a move, a jump, a terminator, `enter`),
+/// and the bit of a `loop_head`'s (the rest is its block).
+const NO_ORIGIN: u32 = u32::MAX;
+const BLOCK_ORIGIN: u32 = 1 << 31;
+
+/// What `lower` decided about a function, for the JIT (docs/jit.md 2.1): JIT code runs on the
+/// interpreter's frame, so it must agree with `Code` on the registers and the pcs.  Made only
+/// in JIT mode.
+#[derive(Debug, Default)]
+pub struct LowerMap {
+    /// The register of each value.  `NO_REG`: it has none (a `lit` read only as the literal of
+    /// `opt_*_imm` ops, a value nothing defines).
+    pub reg: Vec<u32>,
+    /// The number of each block's first instruction: the instructions are numbered in block
+    /// order, a `Try`'s instruction after those of its block.
+    pub inst_base: Vec<u32>,
+    /// The pc of the op of each instruction (its inline cache, the pc to resume at).  A tail
+    /// that `copy_tails` copied is the original's.  `NO_PC`: no op does it (a `lit` folded
+    /// into `opt_*_imm` ops; a `lit nil` whose register nothing else writes, nil from the
+    /// frame's start; an instruction nothing reaches).
+    pub inst_pc: Vec<u32>,
+    /// The loop headers that have a `loop_head` op: (block, pc), by pc.
+    pub loop_heads: Vec<(u32, u32)>,
+}
+
+impl LowerMap {
+    /// The number of instruction `i` of block `b` (`i == insts.len()`: its `Try`'s).
+    pub fn inst(&self, b: usize, i: usize) -> usize { self.inst_base[b] as usize + i }
+    /// The bytes it holds.
+    pub fn bytes(&self) -> usize { 4 * (self.reg.capacity() + self.inst_base.capacity() + self.inst_pc.capacity() + 2 * self.loop_heads.capacity()) }
+}
+
 /// A place that holds a pc to fill in once the layout is known.
 enum Slot {
     Jump(usize),
@@ -473,6 +514,15 @@ struct Lower<'a> {
     reg: Vec<u32>,
     /// The scratch register (`nregs - 1`).
     scratch: u32,
+    /// JIT mode: `loop_head[b]`, block `b` is a loop header (empty otherwise).
+    loop_head: Vec<bool>,
+    /// JIT mode: what each op is of (an instruction's number, `BLOCK_ORIGIN | block`,
+    /// `NO_ORIGIN`), as `lines` (empty otherwise).
+    origin: Vec<u32>,
+    /// The origin of the ops being emitted.
+    at: u32,
+    /// JIT mode, debug builds: the kind of the op made for each instruction (`check_map`).
+    made: Vec<(u32, std::mem::Discriminant<Op>)>,
 }
 
 /// The tables of a unit that its ops index (numbered from the `first_*`, docs/require.md 1.3).
@@ -496,17 +546,35 @@ impl Tables {
     }
 }
 
-/// The code of `f`, and the register of each of its values (`Alloc::reg`).
-pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> (Code, Vec<u32>) {
+/// The code of `f`, and the register of each of its values (`Alloc::reg`).  With `jit`: the
+/// code counts (`Op::Enter`, `Op::LoopHead`), and the map is made.
+pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables, jit: bool) -> (Code, Vec<u32>, Option<LowerMap>) {
     let live = live_values(f);
     let (imm, lit_read) = immediates(f);
     let a = allocate(f, &live, &imm, &lit_read);
     let lone = lone_splats(f);
-    let mut l = Lower { f, ops: Vec::new(), lines: Vec::new(), line: 0, handlers: Vec::new(), fixes: Vec::new(), stubs: Vec::new(), live, handler: f.handler_blocks(), local: local_params(f), reg: a.reg, scratch: a.n };
+    let loop_head = if jit { loop_headers(f) } else { Vec::new() };
+    let mut l = Lower { f, ops: Vec::new(), lines: Vec::new(), line: 0, handlers: Vec::new(), fixes: Vec::new(), stubs: Vec::new(), live, handler: f.handler_blocks(), local: local_params(f), reg: a.reg, scratch: a.n, loop_head, origin: Vec::new(), at: NO_ORIGIN, made: Vec::new() };
     let mut block_pc = Vec::with_capacity(f.blocks.len());
+    let mut inst_base = Vec::new();
+    let mut ninsts = 0u32;
+    if jit {
+        // Before the entry block's pc: an edge to that block is not an entry.
+        l.line = f.blocks[0].lines.first().copied().unwrap_or(0);
+        l.push(Op::Enter(0));
+    }
     for (bi, b) in f.blocks.iter().enumerate() {
         block_pc.push(l.ops.len() as u32);
+        if jit {
+            inst_base.push(ninsts);
+            if l.loop_head[bi] {
+                l.line = b.lines.first().copied().unwrap_or(0);
+                l.at = BLOCK_ORIGIN | bi as u32;
+                l.push(Op::LoopHead(0));
+            }
+        }
         for (i, inst) in b.insts.iter().enumerate() {
+            l.at = if jit { ninsts + i as u32 } else { NO_ORIGIN };
             // A `lit nil` alone in its register: it is nil already, a frame starts with the
             // registers past its arguments nil (`Vm::enter_func`, `Vm::enter_block`, the main
             // frame).  (`def m = nil` and each method's leading nil.)
@@ -521,6 +589,8 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> (Code, Vec<
             };
             l.push(op);
         }
+        ninsts += b.insts.len() as u32;
+        l.at = NO_ORIGIN;
         l.line = b.lines.last().copied().unwrap_or(0);
         match &b.term {
             Term::Return(v) => l.push(Op::Return(l.reg[v.index()])),
@@ -538,7 +608,10 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> (Code, Vec<
             Term::Try { inst, to } => {
                 let pc = l.ops.len() as u32;
                 let op = op_of(&l.rename(inst), sites, imm_arg(inst, &imm));
+                l.at = if jit { ninsts } else { NO_ORIGIN };
+                ninsts += 1;
                 l.push(op);
+                l.at = NO_ORIGIN;
                 let exc = l.reg[f.blocks[to[1].block.index()].params[0].index()];
                 l.handlers.push(Handler { pc, target: 0, exc });
                 let h = l.resolve(&to[1], 1, None);
@@ -561,9 +634,31 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> (Code, Vec<
         l.set(slot, block_pc[block]);
     }
     thread_jumps(&mut l.ops);
-    compact(&mut l.ops, &mut l.lines, &mut l.handlers);
-    copy_tails(&mut l.ops, &mut l.lines, &mut l.handlers);
+    compact(&mut l.ops, &mut l.lines, &mut l.handlers, &mut l.origin);
+    copy_tails(&mut l.ops, &mut l.lines, &mut l.handlers, &mut l.origin);
     fuse_branches(&mut l.ops);
+    let map = jit.then(|| {
+        let mut m = LowerMap { reg: l.reg.clone(), inst_base, inst_pc: vec![NO_PC; ninsts as usize], loop_heads: Vec::new() };
+        if !a.has.is_empty() {
+            m.reg.iter_mut().zip(&a.has).filter(|(_, h)| !**h).for_each(|(r, _)| *r = NO_REG);
+        }
+        // With one register per value (`Alloc::one_per_value`) a folded `lit` has one by its number.
+        for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+            if let Insn::Lit(d, _) = inst && !lit_read[d.index()] {
+                m.reg[d.index()] = NO_REG;
+            }
+        }
+        for (pc, &o) in l.origin.iter().enumerate() {
+            if o == NO_ORIGIN {
+            } else if o & BLOCK_ORIGIN != 0 {
+                m.loop_heads.push((o & !BLOCK_ORIGIN, pc as u32));
+            } else if m.inst_pc[o as usize] == NO_PC {
+                m.inst_pc[o as usize] = pc as u32;
+            }
+        }
+        check_map(&m, &l);
+        m
+    });
     let nregs = a.n + 1;
     let pool = f.pool.iter().map(|v| bassan::Value(l.reg[v.index()])).collect();
     let ivar_names = take_ivar_names(&mut l.ops, sites);
@@ -572,7 +667,53 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables) -> (Code, Vec<
     let (fast_lo, fast_span) = if info.pack { (1, 0) } else { (nparams, u32::MAX) };
     let fast_block = !info.rest && !(info.npost > 0 || info.kw || info.block_param) && nregs + info.nenv <= crate::vm::SMALL_FRAME as u32;
     let code = Code { name: f.name.clone(), ops: l.ops.into_iter().map(std::cell::Cell::new).collect(), ivar_names, lines: l.lines, block_level: u16::try_from(info.block_level).expect("blocks nested too deep"), handlers: l.handlers, nregs, nenv: info.nenv, frame: nregs + info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, npost: info.npost, rest: info.rest, rest_or_post: info.rest || info.npost > 0, block_param: info.block_param, block_args_slow: info.npost > 0 || info.kw || info.block_param, kw: info.kw, simple: !info.rest && info.npost == 0 && !info.kw && !info.block_param && info.nrequired == f.blocks[0].params.len() as u32 - 1 && nregs + info.nenv >= f.blocks[0].params.len() as u32, file: info.file, pack: info.pack, values: info.values, fast_block, fast_lo, fast_span, pool };
-    (code, l.reg)
+    (code, l.reg, map)
+}
+
+/// Debug builds: the map leads to the ops that `lower` made for the instructions, after the
+/// passes that moved them.
+fn check_map(m: &LowerMap, l: &Lower) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    assert!(matches!(l.ops[0], Op::Enter(_)), "{}: no enter at 0", l.f.name);
+    assert!(l.ops.iter().skip(1).all(|op| !matches!(op, Op::Enter(_))), "{}: a second enter", l.f.name);
+    for &(i, kind) in &l.made {
+        let pc = m.inst_pc[i as usize];
+        assert!(pc == NO_PC || std::mem::discriminant(&l.ops[pc as usize].unfused()) == kind, "{}: instruction {i} is not the op at {pc}", l.f.name);
+    }
+    for &(b, pc) in &m.loop_heads {
+        assert!(matches!(l.ops[pc as usize], Op::LoopHead(_)) && l.loop_head[b as usize], "{}: no loop_head of block {b} at {pc}", l.f.name);
+    }
+    assert!(l.ops.iter().filter(|op| matches!(op, Op::LoopHead(_))).count() == m.loop_heads.len(), "{}: a loop_head not in the map", l.f.name);
+}
+
+/// The blocks that an edge leads back to (from a block that they reach): the loop headers.
+fn loop_headers(f: &Func<Insn>) -> Vec<bool> {
+    // Depth first from the entry: an edge to a block still on the path is a back edge.
+    let n = f.blocks.len();
+    let (mut state, mut head) = (vec![0u8; n], vec![false; n]);
+    let mut path: Vec<(usize, usize)> = vec![(0, 0)];
+    state[0] = 1;
+    while let Some(&mut (b, ref mut k)) = path.last_mut() {
+        let edges = f.blocks[b].term.edges();
+        if let Some(e) = edges.get(*k) {
+            *k += 1;
+            let t = e.block.index();
+            match state[t] {
+                0 => {
+                    state[t] = 1;
+                    path.push((t, 0));
+                }
+                1 => head[t] = true,
+                _ => {}
+            }
+        } else {
+            state[b] = 2;
+            path.pop();
+        }
+    }
+    head
 }
 
 /// The literal argument of an instruction that becomes an `opt_*_imm` op (`op_of`).
@@ -596,6 +737,13 @@ impl<'a> Lower<'a> {
     fn push(&mut self, op: Op) {
         self.ops.push(op);
         self.lines.push(self.line);
+        // JIT mode (its first op is `enter`).
+        if !self.origin.is_empty() || matches!(op, Op::Enter(_)) {
+            self.origin.push(self.at);
+            if cfg!(debug_assertions) && self.at < BLOCK_ORIGIN {
+                self.made.push((self.at, std::mem::discriminant(&op.unfused())));
+            }
+        }
     }
 
     fn set(&mut self, slot: Slot, pc: u32) {
@@ -634,7 +782,8 @@ impl<'a> Lower<'a> {
     fn follow(&self, b: usize, sub: Vec<(u32, u32)>, known: Known, depth: u32) -> Dest {
         let bd = &self.f.blocks[b];
         let s = |v: bassan::Value| sub.iter().find(|&&(p, _)| p == v.0).map_or(v.0, |&(_, a)| a);
-        if depth < 4 && b != 0 && bd.insts.is_empty() && !self.handler[b] && self.local[b] {
+        // Not through a loop header that counts (JIT mode): every turn passes its `loop_head`.
+        if depth < 4 && b != 0 && bd.insts.is_empty() && !self.handler[b] && self.local[b] && !self.loop_head.get(b).is_some_and(|&h| h) {
             let next = |e: &Edge| -> Vec<(u32, u32)> { e.args.get(&self.f.pool).iter().zip(&self.f.blocks[e.block.index()].params).map(|(a, p)| (p.0, s(*a))).collect() };
             match &bd.term {
                 Term::Return(v) => return Dest::Return(s(*v)),
@@ -718,6 +867,8 @@ struct Alloc {
     n: u32,
     /// The registers that only `lit nil`s write: those are not emitted.
     nil_only: Vec<bool>,
+    /// `has[v]`: the value has a register (it is defined).  Empty: every value has.
+    has: Vec<bool>,
 }
 
 /// Past this many interfering pairs a function keeps one register per value.
@@ -727,7 +878,7 @@ impl Alloc {
     /// The register of a value is its id (as before the allocator; the entry's parameters are
     /// `0..n`, the builder numbers them first).
     fn one_per_value(f: &Func<Insn>) -> Alloc {
-        Alloc { reg: (0..f.num_values).collect(), n: f.num_values, nil_only: nil_lits(f) }
+        Alloc { reg: (0..f.num_values).collect(), n: f.num_values, nil_only: nil_lits(f), has: Vec::new() }
     }
 }
 
@@ -979,7 +1130,7 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
     }
     let mut nil_only = vec![true; n as usize];
     (0..nv).filter(|&v| defined[v] && !is_nil[v]).for_each(|v| nil_only[reg[v] as usize] = false);
-    Alloc { reg, n, nil_only }
+    Alloc { reg, n, nil_only, has: defined }
 }
 
 /// Which values are read: by an instruction or terminator, or copied into a parameter that is.
@@ -1128,7 +1279,7 @@ fn thread_jumps(ops: &mut [Op]) {
 /// `return` or jump) becomes a copy of that tail: one dispatch fewer.  (Optcarrot's
 /// `render_pixel`, `@sp_active && ...` after the `?:`: 10.7M jumps a run.)  None of these ops
 /// raises, so no handler covers a copy.
-fn copy_tails(ops: &mut Vec<Op>, lines: &mut Vec<u32>, handlers: &mut [Handler]) {
+fn copy_tails(ops: &mut Vec<Op>, lines: &mut Vec<u32>, handlers: &mut [Handler], origin: &mut Vec<u32>) {
     let tail = |t: usize| -> Option<usize> {
         for k in 0..3 {
             match ops.get(t + k)? {
@@ -1176,11 +1327,18 @@ fn copy_tails(ops: &mut Vec<Op>, lines: &mut Vec<u32>, handlers: &mut [Handler])
     for h in handlers.iter_mut() {
         (h.pc, h.target) = (map(h.pc), map(h.target));
     }
+    if !origin.is_empty() {
+        // A copy is no instruction's op: the original is (`LowerMap::inst_pc`).
+        *origin = copies.iter().enumerate().flat_map(|(i, c)| match c {
+            Some((_, len)) => vec![NO_ORIGIN; *len],
+            None => vec![origin[i]],
+        }).collect();
+    }
     (*ops, *lines) = (o, l);
 }
 
 /// Drops the ops that nothing reaches and the jumps to the op after them, then renumbers the pcs.
-fn compact(ops: &mut Vec<Op>, lines: &mut Vec<u32>, handlers: &mut Vec<Handler>) {
+fn compact(ops: &mut Vec<Op>, lines: &mut Vec<u32>, handlers: &mut Vec<Handler>, origin: &mut Vec<u32>) {
     let n = ops.len();
     let mut keep = vec![false; n];
     let mut work = vec![0u32];
@@ -1229,6 +1387,9 @@ fn compact(ops: &mut Vec<Op>, lines: &mut Vec<u32>, handlers: &mut Vec<Handler>)
     handlers.retain(|h| keep[h.pc as usize]);
     for h in handlers.iter_mut() {
         (h.pc, h.target) = (map(h.pc), map(h.target));
+    }
+    if !origin.is_empty() {
+        *origin = (0..n).filter(|&i| keep[i]).map(|i| origin[i]).collect();
     }
     (*ops, *lines) = (o, l);
 }
@@ -1460,6 +1621,8 @@ impl fmt::Display for Code {
                 Op::BranchNil(c, t, e) => write!(f, "branch_nil v{c}, {t}, {e}")?,
                 Op::Return(v) => write!(f, "return v{v}")?,
                 Op::Unreachable => f.write_str("unreachable")?,
+                Op::Enter(_) => f.write_str("enter")?,
+                Op::LoopHead(_) => f.write_str("loop_head")?,
             }
             if let Some(h) = self.handler(pc) {
                 write!(f, "    ; rescue {} (v{})", h.target, h.exc)?;
