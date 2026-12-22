@@ -548,7 +548,8 @@ What was decided where the sections above were open, and what differs from them:
   block has `words` 0 and its capacity in the word before.  An empty Array still has a block
   (`[]` is 40 bytes), so `ptr` and the capacity are read one way.  The flag on the object is
   `LARGE` (4.1 said `EMBEDDED`, the opposite sense).  A block of slots (`EXT`) is always in
-  the space.
+  the space.  (Since heap4-a the mark is where an object has its shape and the fields are in another
+  order: 6.7.)
 * **Limits** from `words: u16`: 65,533 slots per plain object (more instance variables is a
   panic; today there is no limit), 65,532 variables per environment.
 * **`EXT`** (4.1): the collector lays the object out with the block's capacity (the heap does
@@ -1236,6 +1237,9 @@ To add or change, each as an entry of section 4 there:
 
 ### 6.6 Questions for the lead / user (heap3-design)
 
+(Answered by the lead, 2026-12-22: (1) blocks at once, (2) stop, (3) keep both, (4) yes; (5)
+was run with commit A.  6.7.)
+
 1. **Does H1b keep the Rust `Vec` of an Array and a String (section 6's plan: H1b, then H2),
    or go to `heap2`'s in-heap blocks in the same switch?**  What happened: section 6 says
    H1b keeps them "as `EXTERNAL` payloads", but H1a built Arrays and Strings as header + `ptr`
@@ -1271,6 +1275,199 @@ To add or change, each as an entry of section 4 there:
    it with commit A's Miri gate, or now?  Recommended: with the next Miri run of `heap2`
    (the lead's or H1b's commit A); the change is three lines and the test that would show an
    overlap is in the normal suite.
+
+### 6.7 Commit A as built (heap4-a, 2026-12-22)
+
+`heap2/` is complete for the switch and still not wired in: only its unit tests use it, and
+nothing outside `heap2/` changed but value.rs (six methods added).  The lead's answers to 6.6:
+(1) **Arrays and Strings go to `heap2`'s blocks in the same switch** (no `Vec`-backed kind;
+`Buf<T>` is a view of a block), (2) a `GARUBY_GC_*` value that does not parse stops garuby,
+(3) the collector's hints and the mutator's report both stay, (4) `object_id` numbers may
+change, (5) Miri ran on all of it here (below).
+
+**Files**: `buf.rs` (new: `ArrayBuf` / `StrBuf`), `data.rs` (new: `ProcData`, `BindingData`,
+`MethodData`, `ClassRefs`, the `External` impls), `object.rs`, `gc.rs`, `mem.rs`, `config.rs`,
+`tests.rs`.  `heap2/value.rs` is gone.
+
+**Decided while building:**
+
+* **One `Value`** (6.4.3, 1).  value.rs has `is_ref` (`pub`), and `pub(crate)` `from_addr`,
+  `addr`, `from_len`, `as_len`, `as_class`.  `heap2` uses `crate::value::Value`; its messages
+  print `{:#x}` of `raw()`.  A handle of heap.rs is never `is_ref` (its low bits are 100) and
+  an address is never `is_object` (tested).
+* **Side table** (6.4.1) as designed: `SHAPE_SIDE` (bit 29) is set by `Heap::header` for every
+  kind but Plain, `set_shape` and `copy_slots` keep `SHAPE_EXT | SHAPE_SIDE` as the object has
+  them, `Heap::side: FxMap<usize, Vec<Value>>`, and `Collector::drain` traces the entries of
+  the objects copied so far and scans again until there is none (so an entry that only another
+  entry's value reaches is traced, and a caller's own loop needs nothing).
+  **`push_slot(v, i, x) -> bool`**: true when a plain object's slots are out of line after it;
+  the caller then calls `Vm::note_slots(class, i + 1)` (6.4.2: the heap cannot reach the class
+  table).  **`remove_slot(v, i, n) -> Value`**.  `slots` / `slots_mut` of an object that is
+  not plain and has no entry are empty slices (no entry is made by reading).
+  `Heap::side_objects()` counts the entries (tests).
+* **In-line objects** (data.rs): `ProcData`, `BindingData`, `MethodData` are `repr(C)` with the
+  `Value`s first, **heap.rs's field names and types, in another order**; a `const` block per
+  type asserts that the `Value` fields are words 0.. and as many as `Kind::inline_values`.
+  They are *copies* of heap.rs's structs (commit A does not touch heap.rs): **C deletes
+  heap.rs's and changes the `use`s; no struct literal changes** (fields are named).
+  `Heap::new_proc(class, &data)` / `new_method` / `new_binding` (`new_inline_of::<T>`),
+  `proc` / `proc_mut` / `method` / `binding` / `binding_mut` (`inline_of::<T>`) return
+  `&T` / `&mut T` into the object (unsafe 20, 21).  The trait `Inline` is sealed and has one
+  type per kind, and the untyped `new_inline` / `inline_values` / `inline_raw` are not public
+  any more: an object of `T::KIND` is always a `T`.  `Heap::new_fiber(class, index)`,
+  `fiber(v) -> Option<u32>`.
+* **`External`** has `const FROZEN: bool = false` (heap.rs's; `BigInt` is `true`:
+  `new_external` writes `SHAPE_FROZEN`).  Implemented in data.rs for `RHash`, `BigInt`,
+  `RegexpData`, `MatchDataData` and `crate::heap::ExceptionData`, with heap.rs's
+  `each_value_mut` and `object_bytes` (the heap adds `size_of::<T>()` itself).  Every payload
+  is a `Box<T>` (today a Bignum and an exception are in the `Object`).  The `TypeId` check per
+  access is still there (the tests make payload types of their own).
+* **Class references** (6.5.1): `Collector::class_refs(v) -> ClassRefs<'_>` for an object in
+  to-space (`Proc`, `Binding`, `Method`, `Exception`, `None`), beside `class(v)` and
+  `each_copied(pos, f)`.  `Marker::object(marks, &Object)` in sclass_gc.rs becomes
+  `(c.class(v), c.class_refs(v))`.
+* **A block's header** changed (6.1 had the mark where an object has its class): it is now
+  `words: u16, kind: u8, flags: u8, mark: u32`, the mark (all ones) **where an object has its
+  shape** (no shape is all ones: `SHAPE_EXT` is only a plain object's bit, `SHAPE_SIDE` only
+  another's), and `flags` always has `BLOCK` (bit 7).  So the word is a 32-bit immediate
+  sign-extended and one instruction writes it.  Why: `SHAPE_SIDE` made the first header word of
+  an Array a 64-bit immediate (two instructions), churn went from 39.0 to 40.0 per Array; with
+  this it is 39.0 again.  JIT code that allocates an Array in line (stage 4) writes the same
+  word.
+
+**Arrays and Strings: `Buf<'h, T>`** (buf.rs; `ArrayBuf<'h>` = `Buf<'h, Value>`, `StrBuf<'h>` =
+`Buf<'h, u8>`; `T` is sealed to those two).
+
+* It is `(&'h mut Heap, the object's address)`.  `Heap::with_array(v, |a: &mut ArrayBuf| ..)`
+  and `with_string` make one; heap.rs's signatures `impl FnOnce(&mut ArrayBuf) -> R` compile
+  as they are (the lifetime is elided), and the closure cannot reach the `Vm` or the heap, as
+  today.  `v` must be an Array / a String (a panic otherwise, as today's `unreachable!`).
+* The methods are heap.rs's, name for name: `Deref` / `DerefMut` to the slice of `len`
+  elements, `IntoIterator` for `&` and `&mut`, `Extend<T>` and `Extend<&T>`, `capacity`,
+  `reserve(additional)`, `push`, `pop`, `insert`, `remove`, `truncate`, `clear`, `retain`,
+  `split_off`, `drain`, `splice`, `take`, `set`, `dedup_by`, `extend_from_slice`, `resize`.
+  **Differences**: `drain(r)` returns a `std::vec::IntoIter<T>` of the removed elements (they
+  leave at the call, not when the result is dropped; the two callers `collect` it, array.rs);
+  there is no `Default`, `From<Vec<T>>`, `Clone`, `Debug` (those were for `Body`).
+* **No embedding** (4.2): the elements are always in a block and `ptr` is always read; a new
+  object has its block right behind it (an empty one too), and the collector puts it there
+  again.  **Growth** (`Heap::grow`) takes a new block of `max(need, 2 × capacity, 4)` words,
+  copies the words in use and leaves the old block to the collector.  It is **not a GC
+  point**: it bumps, past the limit if it must (`bump_slow`, which panics only at the end of
+  the mapping), and the next `due` is true; under stress it counts as an allocation.  So a
+  `with_array` closure may push any number of elements, and what it pushed is current when
+  it returns (`buf_growth_and_collections`: the collection count does not move inside).
+* **Large** (`LARGE_BYTES`, 4 KiB of payload or more): the block is outside the spaces, on
+  the large list, charged to the threshold, marked when its object is copied and freed
+  otherwise; an Array that grows past the limit moves to one, and the block it left (large or
+  not) goes at the next collection.  `Heap::array_bytes(cap)` / `string_bytes(len)`, the
+  argument of `due`, are what is *bumped*: 32 bytes for a large one (otherwise each large
+  allocation would collect first).
+* **Shrinking**: the length only.  The collector copies the words in use and keeps the block's
+  capacity; a large block stays large (todo).
+* **Frozen** is the shape word's bit and not the heap's business here: `with_array` does not
+  look at it, the callers do, as today (tested: a frozen String through its view).
+
+**The checks for C's STRESS gates** (item 7 of the brief; all selectable in a release build):
+
+| | how | what a stale reference does |
+|---|---|---|
+| every collection moves every object | always (a copying collector; `Semispaces` trades halves, `FreshRanges` takes a new range); with `GARUBY_GC_STRESS=1` at every allocation (`every_collection_moves_and_poisons`) | — |
+| the space left faults | `GARUBY_GC_BACKING=fresh-ranges` (the default of debug and `gc_check` builds), and `init_checks` for the message | SIGSEGV at the use; with the handler "a stale reference 0x.. of collection N", abort (`stale_reference_faults` runs in the release test binary too) |
+| the space left is poisoned | **`GARUBY_GC_POISON=1`** (new: `Config::poison`; ignored with `fresh-ranges`) | reads `POISON` (`0xdead_dead_dead_dea4`): no kind (`array` .. are `None`, `kind` panics "a stale reference"), a class id no table has, and as a `Value` neither a reference nor an immediate (`Value::kind` panics).  Best effort: `slots` is empty and `identity` a number |
+| range asserts in the accessors | compiled in (`CHECK`: debug or `gc_check`), where the memory cannot fault | a panic "a stale reference", with a backtrace |
+
+For the plain release build of 6.5.6: `GARUBY_GC_STRESS=1 GARUBY_GC_BACKING=fresh-ranges`
+checks exactly; `GARUBY_GC_POISON=1` is for when the address space or the `mprotect` per
+collection is the problem (6.5.5).
+
+**heap.rs's public face against `heap2`** (item 6 of the brief: every `pub` item of heap.rs and
+every `heap.` call outside it, `grep` at d9919d5):
+
+| heap.rs | `heap2` | at the switch |
+|---|---|---|
+| `Heap::new()` (reads the environment) | `Heap::new(Config)`, `Config::from_env` | 6.5.4 |
+| `class`, `set_class`, `shape`, `set_shape`, `kind`, `is_a` | the same | `shape` has three bits now; `Kind` has three more variants (`Elems`, `Bytes`, `Slots`: blocks, never an object's) |
+| `identity -> u64` | `identity -> Identity` (`u32`) | the callers widen (6.4.4) |
+| `slots`, `slots_mut`, `copy_slots` | the same, for every kind | a plain object's are as many as its capacity |
+| `push_slot(v, x)`, `remove_slot(v, i)` | `push_slot(v, i, x) -> bool`, `remove_slot(v, i, n)` | shape.rs has `i` and `n` (6.4.1) |
+| `array`, `array_mut`, `with_array`, `string`, `string_mut`, `with_string` | the same | `ArrayBuf` / `StrBuf` have a lifetime |
+| `env_parent`, `set_env_parent`, `env_vars`, `env_vars_mut` | the same | |
+| `float`, `range`, `fiber`, `proc`, `proc_mut`, `method`, `binding`, `binding_mut` | the same | the three `*Data` types are `heap2`'s |
+| `external::<T>`, `external_mut::<T>` | the same | |
+| `find_of_class`, `len`, `is_empty` | the same (`len` walks the space) | |
+| `charge`, `stats`, `stressed`, `request_collection` | the same | |
+| `due()` | `due(bytes)` with `Heap::object_bytes(cap)`, `array_bytes(n)`, `string_bytes(n)`, `env_bytes(n)`, `inline_bytes::<T>()`, `FLOAT_BYTES`, `RANGE_BYTES`, `FIBER_BYTES`, `EXTERNAL_BYTES` | 6.5.3 (2) |
+| `place(Object)`, `Object::plain` .. `Object::fiber`, `External::object` | `new_object(class, shape, cap)`, `new_string(class, &bytes)`, `new_array(class, &elems)`, `new_float(class, d)`, `new_range`, `new_env(class, parent, n)`, `new_proc(class, &data)`, `new_method`, `new_binding`, `new_fiber`, `new_external(class, Box<T>)`; `array_dup`, `string_dup` | none of them collects |
+| `get`, `get_mut`, `Body`, `Object` | none | commit B removes the uses |
+| `start`, `finish`, `Collector::{forward, drain, reached, class_marks}` | the same | |
+| `Collector::copied() -> &[Object]`, `Object::class()`, `class_refs()` | `Collector::each_copied(pos, f)`, `class(v)`, `class_refs(v)` | sclass_gc.rs |
+| `Collector::forward_fields(&mut Object)` | none | pending roots (below) |
+| `GcStats`, `Kind`, `External`, `ClassRefs`, `ArrayBuf`, `StrBuf`, `Buf`, `ProcData`, `BindingData`, `MethodData` | the same names | |
+| `Place`, `Jump`, `ExceptionData` | none: data.rs uses `crate::heap::`'s | below |
+
+**Left for B and C** (not in A, because they touch what A may not):
+
+1. `Place`, `Jump`, `ExceptionData` are still defined in heap.rs: C moves the three
+   definitions to `heap/data.rs` as they are (not layout dependent) and fixes two `use`s in
+   `heap2` (data.rs, gc.rs) and `heap2/tests.rs`.
+2. The pending roots of an allocation (6.5.3 (2)): the trait and `Vm::alloc` / `collect` on
+   `due(bytes)`; `Vm`'s typed constructors on the `new_*` above (`new_exception`: allocate,
+   then `Shapes::set`, 6.4.1 (6)).
+3. shape.rs: `Shapes::index`, `next`, `names`, `len` must mask `SHAPE_SIDE` too, and the assert
+   becomes "a shape id is below `SHAPE_SIDE`" (today below `SHAPE_EXT`); `Shapes::set` /
+   `remove` pass `i` and `n`; `set_new` goes.
+4. The callers of `push_slot` act on its result (`note_slots`); `Vm::collect` drains
+   `take_slot_hints` (6.4.2).
+5. main.rs: `Config::from_env`, `init_checks`, the banner, `stats_line` (6.5.4); the Makefile
+   and tests/run.rs if a STRESS run should poison.
+6. Optional, with numbers: dropping the `TypeId` check of `external::<T>` now that the five
+   payload types are named in data.rs (two loads and compares per Hash access).
+
+**What C's worker should know:**
+
+* Every non-plain object's shape has `SHAPE_SIDE` from its allocation: `heap.shape(v) == S`
+  with a cached `S` is false for them, which is the point, and code that *computes* with a
+  shape must mask `SHAPE_FROZEN | SHAPE_EXT | SHAPE_SIDE` (6.5.5).
+* `heap2`'s constructors take a slice or a reference and copy it into the object: build the
+  data from registers / pending roots **after** the `due` test and the collection.
+* A `&ProcData` from `heap.proc(v)` borrows the heap as heap.rs's did; `*heap.proc(v)?` copies
+  it out (`Vm::proc_data`).
+* `Heap` is `repr(C)` with `top`, `limit` first, as before; its other fields moved.
+* The tests' own rooting mistakes while this was written were caught by the range assert
+  ("a stale reference", "a stale root") at once, under stress 1: that is the mode to develop
+  C in (`cargo test` in a debug build is `FreshRanges`: a fault without a backtrace;
+  `GARUBY_GC_BACKING=semispaces` gives the panic, 6.5.3 (1)).
+
+**Measured** (`instructions:u`, the release test binary, `HEAP2_N`, count at n minus count
+at 0, 3 runs each, all equal to the digits shown):
+
+| workload | before (d9919d5) | after | |
+|---|---:|---:|---|
+| churn, 8M Arrays of 3 | 39.00 per Array | **39.00** | gate: not worse.  40.00 between the side table and the block header's change |
+| trees, 64 × depth 14 | 132.53 per node | 136.29 | no gate.  +3.8: the test's `check` and `new_node` call `slots`, which can now reach the side table, so the heap is a live argument there (one more saved register and a move per call); the collector's path is the same.  The interpreter's ivar ops will not go through `slots` (commit D) |
+
+**Tests**: `cargo test -p garuby --lib heap2::`: 27 passed, 4 ignored (the two fault
+children, the two perf drivers), debug and release.  New: `side_table`,
+`side_table_in_a_weak_pass`, `slots_by_index_of_a_plain_object`, `method_binding_fiber`,
+`the_vm_payloads_and_class_refs`, `buf_methods_as_a_vec` and `buf_methods_under_stress`
+(every method of `Buf<Value>` and `Buf<u8>` against the same call on a `Vec`, 4,000 steps
+with collections in between, past the large limit and back), `buf_growth_and_collections`,
+`every_collection_moves_and_poisons`.  Not tested: `External` of `RegexpData` and
+`MatchDataData` with a payload (their fields are private to regexp_stub.rs; the impls are
+two lines each).
+
+**Miri** (nightly 2026-12-21, `cargo +nightly miri test -p garuby --lib heap2::` on a copy of
+de94146, 4 GiB and 55 minutes allowed): **27 passed, 0 failed, 4 ignored, no Undefined
+Behavior**, 1,429 s (load average 20 to 45 meanwhile; 6.3's 18 tests took 729 s).  It covers
+`identity(&self)` (6.6, question 5).  Integer-to-pointer warnings at 8 places: the 6 of 6.3
+and `inline_ref` / `inline_mut`.  Under Miri `buf_methods_*` run 600 steps for Arrays and 150
+for Strings (past the large limit and back by step 506 and 76), and
+`buf_growth_and_collections` 280 rounds with a collection every 16 allocations.  The run
+before (f675044) had one failure, of the test and not of the heap: `method_binding_fiber`
+compared the stored function pointer with the function taken again, and Miri gives a function
+another address each time it is made a pointer; the test now compares with the pointer it
+stored.  The log: `~/ruby/src/trials/2026-12-22-garuby-jit-teams/gates/heap-4/heap4-a-miri.txt`.
 
 ## 7. What it costs the interpreter, and the risks
 
