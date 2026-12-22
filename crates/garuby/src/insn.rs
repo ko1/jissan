@@ -333,8 +333,10 @@ pub enum Insn {
     NewLambda(Value, FuncId, Value),
     /// A new String with the bytes of literal `index` of the program; frozen if `index` has `FROZEN_STRING`.
     NewString(Value, u32),
-    /// A new String of the Strings in the list (string interpolation).
-    ConcatStrings(Value, ArgList),
+    /// A new String of the Strings in the list between the literal parts of the template (string
+    /// interpolation): literal `index` of the program holds them, each a u32 (LE) length and
+    /// the bytes, one more than the list (`concat_template`).
+    ConcatStrings(Value, ArgList, u32),
     /// `v` if it is a String, else `v.to_s` (a String in any case): a part of an interpolation.
     ToS(Value, Value),
     /// The Symbol of the String `v` (`:"a#{x}"`; YARV's `intern`).
@@ -406,7 +408,7 @@ impl Inst for Insn {
             GetConstantFrom(d, ..) | SingletonClass { dst: d, .. } => Some(d),
             InvokeBlock(d, ..) | BlockGiven { dst: d, .. } | Size { dst: d, .. } | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } | CheckMatch { dst: d, .. } => Some(d),
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
-            NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | Intern(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
+            NewString(d, _) | ConcatStrings(d, ..) | ToS(d, _) | Intern(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
             NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | ArrayPost(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
             Aset { .. } | DefineMethod { .. } | DefineSingletonMethod { .. } | SetMethodAlias(..) | UndefMethod(_) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) | SetClassVariable(..) => None,
         }
@@ -417,7 +419,7 @@ impl Inst for Insn {
             GetConstantFrom(d, ..) | SingletonClass { dst: d, .. } => Some(d),
             InvokeBlock(d, ..) | BlockGiven { dst: d, .. } | Size { dst: d, .. } | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } | CheckMatch { dst: d, .. } => Some(d),
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
-            NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | Intern(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
+            NewString(d, _) | ConcatStrings(d, ..) | ToS(d, _) | Intern(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
             NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | ArrayPost(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
             Aset { .. } | DefineMethod { .. } | DefineSingletonMethod { .. } | SetMethodAlias(..) | UndefMethod(_) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) | SetClassVariable(..) => None,
         }
@@ -469,13 +471,13 @@ impl Inst for Insn {
     }
     fn arg_list(&self) -> Option<ArgList> {
         match *self {
-            Send { args, .. } | InvokeBlock(_, args, ..) | Super { args, .. } | ConcatStrings(_, args) | NewArray(_, args) | NewHash(_, args) => Some(args),
+            Send { args, .. } | InvokeBlock(_, args, ..) | Super { args, .. } | ConcatStrings(_, args, _) | NewArray(_, args) | NewHash(_, args) => Some(args),
             _ => None,
         }
     }
     fn arg_list_mut(&mut self) -> Option<&mut ArgList> {
         match self {
-            Send { args, .. } | InvokeBlock(_, args, ..) | Super { args, .. } | ConcatStrings(_, args) | NewArray(_, args) | NewHash(_, args) => Some(args),
+            Send { args, .. } | InvokeBlock(_, args, ..) | Super { args, .. } | ConcatStrings(_, args, _) | NewArray(_, args) | NewHash(_, args) => Some(args),
             _ => None,
         }
     }
@@ -520,7 +522,7 @@ impl Inst for Insn {
             ArrayRest(d, v, i, n) => write!(f, "{d} = array_rest {v}, {i}, {n}"),
             ArrayPost(d, v, i, n) => write!(f, "{d} = array_post {v}, {i}, {n}"),
             NewRange { dst, begin, end, exclusive } => write!(f, "{dst} = new_range {begin}, {end}{}", if exclusive { ", exclusive" } else { "" }),
-            ConcatStrings(d, args) => write!(f, "{d} = concat_strings {:?}", args.get(pool)),
+            ConcatStrings(d, args, t) => write!(f, "{d} = concat_strings string{t}, {:?}", args.get(pool)),
             ToS(d, v) => write!(f, "{d} = to_s {v}"),
             Intern(d, v) => write!(f, "{d} = intern {v}"),
             GetInstanceVariable(d, name) => write!(f, "{d} = get_instance_variable :{}", name.name()),
@@ -560,3 +562,12 @@ fn print_block(f: &mut fmt::Formatter<'_>, b: BlockArg) -> fmt::Result {
     }
 }
 
+/// The literal parts of a `ConcatStrings`, as its template holds them.
+pub fn concat_template(parts: &[Vec<u8>]) -> Vec<u8> {
+    let mut t = Vec::new();
+    for p in parts {
+        t.extend_from_slice(&(p.len() as u32).to_le_bytes());
+        t.extend_from_slice(p);
+    }
+    t
+}

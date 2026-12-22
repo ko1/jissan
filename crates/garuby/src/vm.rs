@@ -4774,18 +4774,31 @@ impl<'p> Vm<'p> {
                 }
                 (d, s)
             }
-            Op::ConcatStrings(d, start, len) => {
-                let mut bytes = Vec::new();
-                for a in &pool[start as usize..(start + len) as usize] {
-                    bytes.extend_from_slice(self.string_bytes(reg!(a.0)).expect("a part of an interpolation that is not a String"));
+            Op::ConcatStrings(d, start, len, t) => {
+                let parts = &pool[start as usize..(start + len.get()) as usize];
+                let mut lits = self.strings[t as usize];
+                let mut bytes = Vec::with_capacity(lits.len() + 16 * parts.len());
+                let mut lit = |bytes: &mut Vec<u8>| {
+                    let (n, rest) = lits.split_first_chunk::<4>().expect("a template");
+                    let (l, rest) = rest.split_at(u32::from_le_bytes(*n) as usize);
+                    bytes.extend_from_slice(l);
+                    lits = rest;
+                };
+                lit(&mut bytes);
+                for a in parts {
+                    bytes.extend_from_slice(self.heap.string(reg!(a.0)).expect("a part of an interpolation that is not a String"));
+                    lit(&mut bytes);
                 }
                 (d, self.new_string(bytes))
             }
             Op::ToS(d, v) => {
-                if self.string_bytes(reg!(v)).is_some() {
-                    (d, reg!(v))
+                let x = reg!(v);
+                if self.string_bytes(x).is_some() {
+                    (d, x)
+                } else if let Some(b) = self.to_s_fast(x) {
+                    (d, self.new_string(b))
                 } else {
-                    let s = self.send(reg!(v), intern("to_s"), &[], top)?;
+                    let s = self.send(x, crate::insn::TO_S, &[], top)?;
                     if self.string_bytes(s).is_some() { (d, s) } else { (d, self.new_string(self.any_to_s(reg!(v)).into_bytes())) }
                 }
             }
@@ -5073,6 +5086,22 @@ impl<'p> Vm<'p> {
         self.set_pc(pc);
         let m = self.site_method(r, site, base);
         self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false)
+    }
+
+    /// The bytes of `x.to_s` for a Fixnum, flonum, Symbol, nil, true or false whose class's
+    /// builtin `to_s` is not redefined (CRuby's vm_objtostring), without its call.
+    fn to_s_fast(&self, x: Value) -> Option<Vec<u8>> {
+        let redefined = self.redefined[BOP_TO_S];
+        let (flag, b) = match x.kind() {
+            _ if x.is_fixnum() => (INTEGER_FLAG, x.as_fixnum().to_string().into_bytes()),
+            _ if x.is_flonum() => (FLOAT_FLAG, crate::float::to_s(x.as_flonum()).into_bytes()),
+            Kind::Symbol(s) => (bop_flag(ClassId::SYMBOL), s.name().into_bytes()),
+            _ if x == Value::NIL => (bop_flag(ClassId::NIL_CLASS), Vec::new()),
+            _ if x == Value::TRUE => (bop_flag(ClassId::TRUE_CLASS), b"true".to_vec()),
+            _ if x == Value::FALSE => (bop_flag(ClassId::FALSE_CLASS), b"false".to_vec()),
+            _ => return None,
+        };
+        (redefined & flag == 0).then_some(b)
     }
 
     /// `opt_block_given`: the frame's block, without a call while it is the builtin's.

@@ -1247,7 +1247,14 @@ impl<'a> Compiler<'a> {
 
     /// `new_string`; `frozen` (`# frozen_string_literal: true`) sets `FROZEN_STRING` in its operand.
     fn string_lit(&mut self, cx: &mut Cx, bytes: &[u8], frozen: bool) -> Value {
-        let i = match self.strings.get(bytes) {
+        let i = self.literal(bytes);
+        let i = if frozen { i | crate::insn::FROZEN_STRING } else { i };
+        cx.ins(|d| Insn::NewString(d, i))
+    }
+
+    /// The index of the program's literal `bytes`.
+    fn literal(&mut self, bytes: &[u8]) -> u32 {
+        match self.strings.get(bytes) {
             Some(&i) => i,
             None => {
                 let i = self.strings.len() as u32;
@@ -1255,9 +1262,7 @@ impl<'a> Compiler<'a> {
                 self.new_strings.push(bytes.to_vec());
                 i
             }
-        };
-        let i = if frozen { i | crate::insn::FROZEN_STRING } else { i };
-        cx.ins(|d| Insn::NewString(d, i))
+        }
     }
 
     /// The arguments of a call: the values, or (`true`) one Array of them if one is `*x`; and
@@ -2386,32 +2391,38 @@ impl<'a> Compiler<'a> {
 
     /// A new String of the parts of an interpolation (`"a#{x}"`, `:"a#{x}"`).
     fn interpolation(&mut self, cx: &mut Cx<'a>, parts: &'a [Node]) -> Result<Value> {
-        let mut vals = Vec::with_capacity(parts.len());
-        self.interpolation_parts(cx, parts, &mut vals)?;
-        let list = cx.b.list(&vals);
-        Ok(cx.ins(|d| Insn::ConcatStrings(d, list)))
+        let (mut vals, mut lits) = (Vec::with_capacity(parts.len()), vec![Vec::new()]);
+        self.interpolation_parts(cx, parts, &mut vals, &mut lits)?;
+        Ok(self.concat_strings(cx, &vals, &lits))
     }
 
-    /// The Strings of `parts`, in order.  `"a#{x}" "b#{y}"` (literals next to each other) has
-    /// one part for each literal.
-    fn interpolation_parts(&mut self, cx: &mut Cx<'a>, parts: &'a [Node], vals: &mut Vec<Value>) -> Result<()> {
+    /// `ConcatStrings` of `vals` between the literal parts `lits` (one more than `vals`).
+    fn concat_strings(&mut self, cx: &mut Cx<'a>, vals: &[Value], lits: &[Vec<u8>]) -> Value {
+        let t = self.literal(&crate::insn::concat_template(lits));
+        let list = cx.b.list(vals);
+        cx.ins(|d| Insn::ConcatStrings(d, list, t))
+    }
+
+    /// The Strings of `parts`, in order, and the literal text before, between and after them
+    /// (`lits`, each literal part appended to the last).  `"a#{x}" "b#{y}"` (literals next to
+    /// each other) is one interpolation.
+    fn interpolation_parts(&mut self, cx: &mut Cx<'a>, parts: &'a [Node], vals: &mut Vec<Value>, lits: &mut Vec<Vec<u8>>) -> Result<()> {
         for p in parts {
-            vals.push(match &p.kind {
+            let v = match &p.kind {
                 Kind::InterpolatedStringNode { parts } => {
-                    self.interpolation_parts(cx, parts, vals)?;
+                    self.interpolation_parts(cx, parts, vals, lits)?;
                     continue;
                 }
-                Kind::StringNode { unescaped } => self.string(cx, unescaped),
-                Kind::EmbeddedStatementsNode { statements } => {
-                    let v = self.opt(cx, statements.as_deref())?;
-                    cx.ins(|d| Insn::ToS(d, v))
+                Kind::StringNode { unescaped } => {
+                    lits.last_mut().expect("a literal part").extend_from_slice(unescaped);
+                    continue;
                 }
-                Kind::EmbeddedVariableNode { variable } => {
-                    let v = self.expr(cx, variable)?;
-                    cx.ins(|d| Insn::ToS(d, v))
-                }
+                Kind::EmbeddedStatementsNode { statements } => self.opt(cx, statements.as_deref())?,
+                Kind::EmbeddedVariableNode { variable } => self.expr(cx, variable)?,
                 k => return self.unsupported(p, pa::kind_name(k)),
-            });
+            };
+            vals.push(cx.ins(|d| Insn::ToS(d, v)));
+            lits.push(Vec::new());
         }
         Ok(())
     }
@@ -2957,8 +2968,7 @@ impl<'a> Compiler<'a> {
                 let why = cx.b.use_var(e.msg);
                 let why = cx.ins(|d| Insn::ToS(d, why));
                 let msg = self.message(cx, &[Part::Inspect(v), Part::Text(": ".into())]);
-                let list = cx.b.list(&[msg, why]);
-                let msg = cx.ins(|d| Insn::ConcatStrings(d, list));
+                let msg = self.concat_strings(cx, &[msg, why], &[Vec::new(), Vec::new(), Vec::new()]);
                 let key_error = cx.b.use_var(e.key_error);
                 let (key_b, plain) = (cx.b.new_block(), cx.b.new_block());
                 cx.b.branch(key_error, key_b, plain);
@@ -2988,15 +2998,17 @@ impl<'a> Compiler<'a> {
 
     /// A new String of the parts.
     fn message(&mut self, cx: &mut Cx<'a>, parts: &[Part]) -> Value {
-        let vals: Vec<Value> = parts
-            .iter()
-            .map(|p| match p {
-                Part::Text(t) => self.string(cx, t.as_bytes()),
-                Part::Inspect(v) => self.send(cx, *v, intern("inspect"), &[], false, false, BlockArg::None),
-            })
-            .collect();
-        let list = cx.b.list(&vals);
-        cx.ins(|d| Insn::ConcatStrings(d, list))
+        let (mut vals, mut lits) = (Vec::new(), vec![Vec::new()]);
+        for p in parts {
+            match p {
+                Part::Text(t) => lits.last_mut().expect("a literal part").extend_from_slice(t.as_bytes()),
+                Part::Inspect(v) => {
+                    vals.push(self.send(cx, *v, intern("inspect"), &[], false, false, BlockArg::None));
+                    lits.push(Vec::new());
+                }
+            }
+        }
+        self.concat_strings(cx, &vals, &lits)
     }
 
     /// Goes on if `cond` (is false, `!positive`), else to `fail`; on the way there a pattern

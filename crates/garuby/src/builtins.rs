@@ -4423,19 +4423,24 @@ fn int_pred(vm: &mut Vm, a: &Args, name: &str, f: fn(i64) -> bool) -> Result {
 }
 
 fn radix(n: i64, base: u32) -> String {
-    if n == 0 {
-        return "0".into();
+    if base == 10 {
+        return n.to_string();
     }
-    let mut digits = Vec::new();
-    let mut m = n.unsigned_abs();
-    while m > 0 {
-        digits.push(std::char::from_digit((m % base as u64) as u32, base).unwrap());
+    // From the end: 64 binary digits and the sign at most.
+    let (mut buf, mut i, mut m) = ([0u8; 65], 65, n.unsigned_abs());
+    loop {
+        i -= 1;
+        buf[i] = b"0123456789abcdefghijklmnopqrstuvwxyz"[(m % base as u64) as usize];
         m /= base as u64;
+        if m == 0 {
+            break;
+        }
     }
     if n < 0 {
-        digits.push('-');
+        i -= 1;
+        buf[i] = b'-';
     }
-    digits.iter().rev().collect()
+    String::from_utf8_lossy(&buf[i..]).into_owned()
 }
 
 /// What `rb_exec_recursive` is per operation: the objects (and, for `==`, the pair) being walked.
