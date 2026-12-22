@@ -884,6 +884,15 @@ six comparisons:
 * The snapshot is the op's, shared by its guards and the arithmetic, and holds tagged words
   only.  Mixed operands (Fixnum and flonum) are not typed: the guard fails and the op exits.
 * TOSSAN has what this needs but the rotation: `Bin(Ror / Rol)` or the two shifts and an `or`.
+* The interpreter's side (interp1-flonum, 2026-12-22): `flo_op` (vm.rs) is the Float case of
+  the four arithmetic ops and `< <= > >=`, shared by `run` (two flonums, in line), `jit_step`
+  (the same, for `Interp`) and `Vm::opt_float` (also a flonum with a Fixnum of at most 2^53,
+  on the way to the send).  Float's flag of `Vm::redefined` is `FLOAT_FLAG` (bit 1).  **In JIT
+  mode `run` does no flonum op itself**: `set_jit` sets `FLOAT_PROFILE_FLAG` (bit 15, no
+  class's) on these operators, the op goes to `opt_float`, and that records `SAW_FLONUM` /
+  `SAW_FLOAT` before it does the op, so the builder still sees which sites are Float
+  (about 280 instructions an op in the interpreter under `--jit`, 55 without; a typed
+  `FloatArith` removes both).  Machine code must test `FLOAT_FLAG` only.
 
 ### 5.4 Stage 2, second round (jit2-gate, 2026-12-22)
 
@@ -944,7 +953,8 @@ other than 0.
 send of a binary `opt_*` op, i.e. what is left when the op's own case in `run` did not
 apply) in JIT mode only: `SAW_FIXNUM` (two Fixnums: an overflow, a zero divisor, a
 redefined operator), `SAW_FLONUM` (two flonums), `SAW_FLOAT` (Floats and Fixnums otherwise),
-`SAW_OTHER`.  Not 0 is the bit "its send ran".  **`run`'s own cases record nothing**, so
+`SAW_OTHER`.  `Vm::opt_float` (5.3) writes `SAW_FLONUM` / `SAW_FLOAT` for the Float ops it
+does without the send.  Not 0 is the bit "its send ran".  **`run`'s own cases record nothing**, so
 that `--jit` off, and the interpreter's fast paths under `--jit`, cost what they did
 (`opt_send` tests `jit.opts.on`: 3 instructions on a path of some 450): the profile cannot
 tell "Fixnums only" from "never run", and both are typed.  The builder does not type an op
