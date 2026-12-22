@@ -138,10 +138,12 @@ fn jit_counters() {
     assert_eq!(line("loop  <main> (-e:4)"), "8", "{err}");
     // An empty header (`while x`): its `loop_head` is passed on every turn too.
     assert_eq!(line("loop  <main> (-e:8)"), "2", "{err}");
-    // At the threshold a function is compiled and counts no more, a loop counts no more.
+    // At the threshold a function is compiled and counts no more, and so is a loop (its body
+    // is entered at once: docs/jit.md 5.11); the loop of 2 turns is not.
     let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=5", "-e", src], &[("GARUBY_JIT_STATS", "2")]);
     assert!(ok && out == "7\n", "{out}{err}");
-    assert!(err.starts_with("jit: on, threshold 5, 64 MiB of code; compiled 2 functions, ") && err.contains(" bytes; 0 not compiled\n"), "{err}");
+    assert!(err.starts_with("jit: on, threshold 5, 64 MiB of code; compiled 3 functions, ") && err.contains(" bytes; 0 not compiled\n"), "{err}");
+    assert!(err.contains("jit: loops' bodies: 1 made, 1 entered by their loop_head now\n"), "{err}");
     let line = |what: &str| err.lines().find(|l| l.ends_with(what)).unwrap_or_else(|| panic!("no line for {what}: {err}")).split_whitespace().nth(1).unwrap().to_string();
     assert_eq!(line("enter f (-e:1)"), "5", "{err}");
     assert_eq!(line("loop  <main> (-e:4)"), "5", "{err}");
@@ -241,7 +243,9 @@ fn jit_native_yield() {
     // that may be called natively); the lambda and the spreading block: 4 yields.  (No block:
     // the site sees that itself.)
     assert!(n.len() == 3 && n[0] == 2 && (100..=200).contains(&n[1]) && n[1] + n[2] == 204, "{line}");
-    assert!(err.contains(" 1 cells;"), "{err}");
+    // The cells: of `f`'s block (the yields), and of `f`, `g` and `each2`, which the bodies of
+    // `<main>`'s two loops call (docs/jit.md 5.11).
+    assert!(err.contains(" 4 cells;"), "{err}");
     // Left to the interpreter's code: the yields before the bodies were made (30 calls of
     // `each2`), those the helper did not take, and nothing of the 140 calls after.
     let ops = err.lines().find(|l| l.starts_with("jit: ops done by the interpreter's code:")).unwrap_or_else(|| panic!("{err}"));

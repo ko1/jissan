@@ -1667,7 +1667,7 @@ impl fmt::Display for Code {
                 Op::Return(v) => write!(f, "return v{v}")?,
                 Op::Unreachable => f.write_str("unreachable")?,
                 Op::Enter(n) => f.write_str(if n < ENTER_JIT { "enter" } else { "enter_jit" })?,
-                Op::LoopHead(_) => f.write_str("loop_head")?,
+                Op::LoopHead(n) => f.write_str(if n < ENTER_JIT { "loop_head" } else { "loop_head_jit" })?,
             }
             if let Some(h) = self.handler(pc) {
                 write!(f, "    ; rescue {} (v{})", h.target, h.exc)?;
