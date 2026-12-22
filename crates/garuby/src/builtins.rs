@@ -2,7 +2,9 @@
 //! (`Args`); after anything that may run Ruby code (a call, `yield`) it reads them again, and it
 //! keeps other heap values in `Vm::roots` across such calls (vm.rs, docs/gc.md).
 
-use crate::heap::{Body, ExceptionData, Object};
+use crate::hash::RHash;
+use crate::heap::{ExceptionData, Kind as HeapKind};
+use crate::regexp_stub::RegexpData;
 use crate::insn::{BinaryOp, Sym, intern};
 use crate::value::{ClassId, Kind, Value, symbol_inspect};
 use crate::vm::{Args, Builtin, DefaultVisibility, Method, NO_BLOCK, Result, Visibility, Vm, err, err_named};
@@ -134,7 +136,7 @@ fn kernel(vm: &mut Vm) {
     // `__clamp_range(r)`: Comparable#clamp's single argument as its begin (CRuby's cmp_clamp checks).
     vm.def_private(kernel, "__clamp_range", 1, |vm, a| {
         let r = vm.arg(&a, 0);
-        let Some(&Body::Range(b, e, excl)) = vm.heap_body(r) else {
+        let Some((b, e, excl)) = vm.heap.range(r) else {
             return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Range)", operand_name(vm, r)));
         };
         if excl && e != Value::NIL {
@@ -341,7 +343,7 @@ fn kernel(vm: &mut Vm) {
             }
             _ => return err(ClassId::NOT_IMPLEMENTED_ERROR, "raise with a backtrace"),
         };
-        if vm.heap_body(e).is_some_and(|b| matches!(b, Body::Exception(_))) {
+        if vm.heap.is_a(e, HeapKind::Exception) {
             // Read after the `new` above: a collection moves the objects.
             let cause = if has_cause { vm.hash(vm.arg(&a, argc)).and_then(|h| h.pairs().next()).map(|(_, v)| v) } else { None };
             if let Err(bad) = set_cause(vm, e, cause) {
@@ -479,21 +481,38 @@ fn kernel(vm: &mut Vm) {
         if !r.is_object() {
             return if let Kind::Class(c) = r.kind() { dup_class(vm, c, a.top()) } else { Ok(r) };
         }
-        let o = vm.heap.get(r);
-        let body = match &o.body {
-            Body::Plain => Body::Plain,
-            Body::String(s) => Body::String(s.clone()),
-            Body::Range(b, e, x) => Body::Range(*b, *e, *x),
-            Body::Float(_) | Body::Bignum(_) => return Ok(r),
-            Body::Exception(d) => Body::Exception(ExceptionData { msg: d.msg.clone(), backtrace: d.backtrace.clone(), jump: None }),
-            Body::Proc(d) => Body::Proc(*d),
+        let class = vm.real_class(vm.heap.class(r));
+        // What a constructor is handed is a root of its allocation; `r` is read again after it.
+        let copy = match vm.heap.kind(r) {
+            HeapKind::Plain => vm.new_object(class),
+            HeapKind::String => {
+                let s = vm.heap.string(r).unwrap().to_vec();
+                vm.new_string_of(class, s)
+            }
+            HeapKind::Range => {
+                let (b, e, x) = vm.heap.range(r).unwrap();
+                vm.new_range(class, b, e, x)
+            }
+            HeapKind::Float | HeapKind::Bignum => return Ok(r),
+            HeapKind::Exception => {
+                let d = vm.heap.external::<ExceptionData>(r).unwrap();
+                let d = ExceptionData { msg: d.msg.clone(), backtrace: d.backtrace.clone(), jump: None };
+                vm.new_exception(class, d, &[])
+            }
+            HeapKind::Proc => {
+                let d = *vm.heap.proc(r).unwrap();
+                let p = vm.new_proc(d);
+                vm.heap.set_class(p, class);
+                p
+            }
             // The same environment: a new local of one (`local_variable_set`, eval) is a new layer of its own.
-            Body::Binding(d) => Body::Binding(*d),
-            _ => return err(ClassId::TYPE_ERROR, format!("can't dup {}", vm.class_name(vm.real_class(o.class)))),
+            HeapKind::Binding => {
+                let d = *vm.heap.binding(r).unwrap();
+                vm.new_binding(class, d)
+            }
+            _ => return err(ClassId::TYPE_ERROR, format!("can't dup {}", vm.class_name(class))),
         };
-        let mut copy = Object::new(vm.real_class(o.class), body);
-        (copy.shape, copy.ivars) = (o.shape & !crate::shape::FROZEN, o.ivars.clone());
-        let copy = vm.alloc(copy);
+        vm.heap.copy_slots(vm.recv(&a), copy);
         vm.push_root(copy);
         let copy = match hook {
             Some(h) => {
@@ -523,7 +542,7 @@ fn kernel(vm: &mut Vm) {
         let s = vm.recv(&a);
         Ok(vm.new_integer_i128(match s.kind() {
             Kind::Fixnum => 2 * s.as_fixnum() as i128 + 1,
-            Kind::Object(_) => 8 * vm.heap.get(s).id as i128,
+            Kind::Object(_) => 8 * vm.heap.identity(s) as i128,
             _ => (s.raw() as i64 >> 1) as i128,
         }))
     };
@@ -951,11 +970,11 @@ pub(crate) fn class_new(vm: &mut Vm, a: Args) -> Result {
     if c == ClassId::CLASS || c == ClassId::MODULE {
         return new_class_object(vm, a, c == ClassId::MODULE);
     }
-    let body = match alloc_body(vm, c) {
-        Some(b) => b,
+    let kind = match alloc_kind(vm, c) {
+        Some(k) => k,
         None => return err(ClassId::NO_METHOD_ERROR, format!("undefined method 'new' for class {}", vm.class_name(c))),
     };
-    let obj = vm.alloc(Object::new(c, body));
+    let obj = new_of_kind(vm, c, kind);
     let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
     vm.push_root(obj);
     let r = vm.send_passing(obj, intern("initialize"), &args, &a);
@@ -964,8 +983,8 @@ pub(crate) fn class_new(vm: &mut Vm, a: Args) -> Result {
         Ok(obj)
 }
 
-/// The body of a new instance of `c` (`Class#new`, `Class#allocate`); `None` for the classes that have no instances to make.
-fn alloc_body(vm: &Vm, c: ClassId) -> Option<Body> {
+/// The kind of a new instance of `c` (`Class#new`, `Class#allocate`); `None` for the classes that have no instances to make.
+fn alloc_kind(vm: &Vm, c: ClassId) -> Option<HeapKind> {
     // `String.dup` is not a subclass of String: `dup_class` left the class it copied in a hidden ivar.
     fn alloc_base(vm: &Vm, c: ClassId) -> ClassId {
         let key = intern("@__alloc_like");
@@ -982,18 +1001,33 @@ fn alloc_body(vm: &Vm, c: ClassId) -> Option<Body> {
     }
     let b = alloc_base(vm, c);
     Some(if vm.subclass_of(b, ClassId::EXCEPTION) {
-        Body::Exception(ExceptionData { msg: vm.class_name(c).to_string(), backtrace: Vec::new(), jump: None })
+        HeapKind::Exception
     } else if vm.subclass_of(b, ClassId::STRING) {
-        Body::String(Default::default())
+        HeapKind::String
     } else if vm.subclass_of(b, ClassId::ARRAY) {
-        Body::Array(Default::default())
+        HeapKind::Array
     } else if vm.subclass_of(b, ClassId::HASH) {
-        Body::Hash(Box::default())
+        HeapKind::Hash
     } else if [ClassId::INTEGER, ClassId::FLOAT, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS, ClassId::CLASS, ClassId::MODULE, ClassId::RANGE, ClassId::METHOD, ClassId::UNBOUND_METHOD, ClassId::MATCH_DATA].iter().any(|&k| vm.subclass_of(b, k)) {
         return None;
     } else {
-        Body::Plain
+        HeapKind::Plain
     })
+}
+
+/// An empty instance of `c` of `kind` (from `alloc_kind`).
+fn new_of_kind(vm: &mut Vm, c: ClassId, kind: HeapKind) -> Value {
+    match kind {
+        HeapKind::Exception => {
+            let data = ExceptionData { msg: vm.class_name(c).to_string(), backtrace: Vec::new(), jump: None };
+            vm.new_exception(c, data, &[])
+        }
+        HeapKind::String => vm.new_string_of(c, Vec::new()),
+        HeapKind::Array => vm.new_array_of(c, Vec::new()),
+        HeapKind::Hash => vm.new_external(c, RHash::default()),
+        HeapKind::Plain => vm.new_object(c),
+        _ => unreachable!("alloc_kind gives no {kind:?}"),
+    }
 }
 
 /// `Class#allocate`: an instance without `initialize`; the classes with no allocator are TypeErrors as CRuby's.
@@ -1008,10 +1042,10 @@ fn class_allocate(vm: &mut Vm, a: Args) -> Result {
     }
     // Binding: `vm.binding_class` is OBJECT until its first `binding` call.
     let binding = vm.binding_class != ClassId::OBJECT && vm.subclass_of(c, vm.binding_class);
-    let Some(body) = alloc_body(vm, c).filter(|_| !vm.subclass_of(c, ClassId::PROC) && !binding) else {
+    let Some(kind) = alloc_kind(vm, c).filter(|_| !vm.subclass_of(c, ClassId::PROC) && !binding) else {
         return err(ClassId::TYPE_ERROR, format!("allocator undefined for {}", vm.class_name(c)));
     };
-    Ok(vm.alloc(Object::new(c, body)))
+    Ok(new_of_kind(vm, c, kind))
 }
 
 /// `Class.new(superclass = Object) { |c| }` and `Module.new { |m| }`: a class or module with no
@@ -1414,7 +1448,7 @@ fn string(vm: &mut Vm) {
         let a0 = vm.arg(&a, 0);
         let (start, len) = if a.argc == 2 {
             (fix(a0)?, fix(vm.arg(&a, 1))?)
-        } else if a.argc == 1 && let Some(&Body::Range(b, e, excl)) = vm.heap_body(a0) {
+        } else if a.argc == 1 && let Some((b, e, excl)) = vm.heap.range(a0) {
             let s = if b == Value::NIL { 0 } else { fix(b)? };
             let s = if s < 0 { s + n } else { s };
             let e = if e == Value::NIL { n } else { let e = fix(e)?; let e = if e < 0 { e + n } else { e }; if excl { e } else { e + 1 } };
@@ -1587,7 +1621,7 @@ fn string_aref(vm: &mut Vm, a: Args) -> Result {
         }
         err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, v)))
     };
-    if matches!(vm.heap_body(i), Some(Body::Regexp(_))) {
+    if vm.heap.external::<RegexpData>(i).is_some() {
         // Regexp#match sets `$~`; the capture is a number or a name, as MatchData#[].
         let m = vm.send(i, intern("match"), &[vm.recv(&a)], a.top())?;
         if m == Value::NIL {
@@ -1603,12 +1637,10 @@ fn string_aref(vm: &mut Vm, a: Args) -> Result {
         let (start, len) = (int_at(vm, &a, 0)?, int_at(vm, &a, 1)?);
         let start = if start < 0 { start + n } else { start };
         (len >= 0 && (0..=n).contains(&start)).then(|| (start, len.min(n - start)))
-    } else if let Some(Body::Range(b, _, excl)) = vm.heap_body(i) {
-        let (b, excl) = (*b, *excl);
+    } else if let Some((b, _, excl)) = vm.heap.range(i) {
         // to_int may run Ruby (and GC): the ends are read from the Range again after each
         let start = if b == Value::NIL { 0 } else if vm.is_integer(b) { int(vm, b)? } else { int_at_value(vm, b, a.top())? };
-        let Some(Body::Range(_, e, _)) = vm.heap_body(vm.arg(&a, 0)) else { unreachable!() };
-        let e = *e;
+        let Some((_, e, _)) = vm.heap.range(vm.arg(&a, 0)) else { unreachable!() };
         let start = if start < 0 { start + n } else { start };
         let end = if e == Value::NIL { n } else if vm.is_integer(e) { int(vm, e)? } else { int_at_value(vm, e, a.top())? };
         let end = if e == Value::NIL { end } else { (if end < 0 { end + n } else { end }).saturating_add((!excl) as i64) };
@@ -1657,17 +1689,14 @@ fn exception(vm: &mut Vm) {
         if a.argc == 1 && vm.arg(&a, 0) != Value::NIL {
             let m = to_s(vm, vm.arg(&a, 0), a.top())?;
             let msg = String::from_utf8_lossy(vm.string_bytes(m).unwrap()).into_owned();
-            if let Body::Exception(d) = &mut vm.heap.get_mut(vm.recv(&a)).body {
+            if let Some(d) = vm.heap.external_mut::<ExceptionData>(vm.recv(&a)) {
                 d.msg = msg;
             }
         }
         Ok(Value::NIL)
     });
     let message: Builtin = |vm, a| {
-        let msg = match &vm.heap.get(vm.recv(&a)).body {
-            Body::Exception(d) => d.msg.clone(),
-            _ => String::new(),
-        };
+        let msg = vm.heap.external::<ExceptionData>(vm.recv(&a)).map_or_else(String::new, |d| d.msg.clone());
         Ok(vm.new_string(msg.into_bytes()))
     };
     vm.def(exc, "message", 0, message);
@@ -1675,10 +1704,7 @@ fn exception(vm: &mut Vm) {
     vm.def(exc, "inspect", 0, |vm, a| {
         let s = vm.recv(&a);
         let class = vm.class_name(vm.real_class(vm.class_of(s))).to_string();
-        let msg = match &vm.heap.get(s).body {
-            Body::Exception(d) => d.msg.clone(),
-            _ => String::new(),
-        };
+        let msg = vm.heap.external::<ExceptionData>(s).map_or_else(String::new, |d| d.msg.clone());
         let text = if msg.is_empty() { class } else { format!("#<{class}: {msg}>") };
         Ok(vm.new_string(text.into_bytes()))
     });
@@ -1735,7 +1761,7 @@ fn exception(vm: &mut Vm) {
         if argc >= 1 && vm.arg(&a, 0) != Value::NIL {
             let m = to_s(vm, vm.arg(&a, 0), a.top())?;
             let msg = String::from_utf8_lossy(vm.string_bytes(m).unwrap()).into_owned();
-            if let Body::Exception(d) = &mut vm.heap.get_mut(vm.recv(&a)).body {
+            if let Some(d) = vm.heap.external_mut::<ExceptionData>(vm.recv(&a)) {
                 d.msg = msg;
             }
         }
@@ -1772,7 +1798,7 @@ fn exception(vm: &mut Vm) {
         if argc == 1 && vm.arg(&a, 0) != Value::NIL {
             let m = to_s(vm, vm.arg(&a, 0), a.top())?;
             let msg = String::from_utf8_lossy(vm.string_bytes(m).unwrap()).into_owned();
-            if let Body::Exception(d) = &mut vm.heap.get_mut(vm.recv(&a)).body {
+            if let Some(d) = vm.heap.external_mut::<ExceptionData>(vm.recv(&a)) {
                 d.msg = msg;
             }
         }
@@ -1795,7 +1821,7 @@ fn cause_sym() -> Sym { intern("cause") }
 
 /// What `raise` does with the cause: `given` (`cause:`), else `$!` unless `e` has one already.
 fn set_cause(vm: &mut Vm, e: Value, given: Option<Value>) -> std::result::Result<(), String> {
-    let is_exc = |vm: &Vm, v: Value| vm.heap_body(v).is_some_and(|b| matches!(b, Body::Exception(_)));
+    let is_exc = |vm: &Vm, v: Value| vm.heap.is_a(v, HeapKind::Exception);
     let c = match given {
         Some(c) if c != Value::NIL && !is_exc(vm, c) => return Err("exception object expected".into()),
         Some(c) => c,
@@ -1829,8 +1855,8 @@ pub(crate) fn exc_backtrace(vm: &mut Vm, exc: Value) -> Value {
     if vm.has_ivar(exc, backtrace_sym()) {
         return vm.get_ivar(exc, backtrace_sym());
     }
-    let lines: Vec<String> = match &vm.heap.get(exc).body {
-        Body::Exception(d) if !d.backtrace.is_empty() => d.backtrace.iter().map(|p| vm.place_string(p)).collect(),
+    let lines: Vec<String> = match vm.heap.external::<ExceptionData>(exc) {
+        Some(d) if !d.backtrace.is_empty() => d.backtrace.iter().map(|p| vm.place_string(p)).collect(),
         _ => return Value::NIL,
     };
     let arr = vm.new_array(Vec::with_capacity(lines.len()));
@@ -1838,7 +1864,7 @@ pub(crate) fn exc_backtrace(vm: &mut Vm, exc: Value) -> Value {
     for l in lines {
         let s = vm.new_string(l.into_bytes());
         let arr = vm.root(r);
-        vm.array_mut(arr).push(s);
+        vm.with_array(arr, |v| v.push(s));
     }
     vm.pop_root()
 }
@@ -1856,8 +1882,8 @@ pub(crate) fn exc_backtrace_locations(vm: &mut Vm, exc: Value) -> Value {
     if vm.has_ivar(exc, backtrace_sym()) {
         return Value::NIL;
     }
-    let parts: Vec<(String, u32, String)> = match &vm.heap.get(exc).body {
-        Body::Exception(d) if !d.backtrace.is_empty() => d.backtrace.iter().map(|p| vm.place_parts(p)).collect(),
+    let parts: Vec<(String, u32, String)> = match vm.heap.external::<ExceptionData>(exc) {
+        Some(d) if !d.backtrace.is_empty() => d.backtrace.iter().map(|p| vm.place_parts(p)).collect(),
         _ => return Value::NIL,
     };
     vm.push_root(exc);
@@ -1893,7 +1919,7 @@ fn new_locations(vm: &mut Vm, parts: Vec<(String, u32, String)>) -> Value {
         let _ = vm.set_ivar_unchecked(obj, lineno_s, Value::fixnum(line as i64).unwrap());
         let obj = vm.pop_root();
         let arr = vm.root(ra);
-        vm.array_mut(arr).push(obj);
+        vm.with_array(arr, |v| v.push(obj));
     }
     vm.pop_root()
 }
@@ -1902,16 +1928,16 @@ fn new_locations(vm: &mut Vm, parts: Vec<(String, u32, String)>) -> Value {
 fn caller_range(vm: &Vm, a: &Args, n: usize) -> std::result::Result<Option<(usize, usize)>, String> {
     let n = n as i64;
     let first = if a.argc > 0 { vm.arg(a, 0) } else { Value::fixnum(1).unwrap() };
-    let (start, len) = if let Some(Body::Range(b, e, excl)) = vm.heap_body(first) {
+    let (start, len) = if let Some((b, e, excl)) = vm.heap.range(first) {
         if a.argc > 1 {
             return Err("wrong number of arguments (given 2, expected 0..1)".into());
         }
-        let b = if *b == Value::NIL { 0 } else if b.is_fixnum() { b.as_fixnum() } else { return Err("no implicit conversion into Integer".into()) };
+        let b = if b == Value::NIL { 0 } else if b.is_fixnum() { b.as_fixnum() } else { return Err("no implicit conversion into Integer".into()) };
         if b < 0 {
             return Err(format!("negative level ({b})"));
         }
-        let excl = *excl && *e != Value::NIL;
-        let mut e = if *e == Value::NIL { -1 } else if e.is_fixnum() { e.as_fixnum() } else { return Err("no implicit conversion into Integer".into()) };
+        let excl = excl && e != Value::NIL;
+        let mut e = if e == Value::NIL { -1 } else if e.is_fixnum() { e.as_fixnum() } else { return Err("no implicit conversion into Integer".into()) };
         if e < 0 {
             e += n;
         }
@@ -1965,7 +1991,7 @@ fn caller(vm: &mut Vm, a: &Args, locations: bool) -> Result {
             for l in lines {
                 let s = vm.new_string(l.into_bytes());
                 let arr = vm.root(r);
-                vm.array_mut(arr).push(s);
+                vm.with_array(arr, |v| v.push(s));
             }
             Ok(vm.pop_root())
         }
@@ -2073,7 +2099,7 @@ fn location_string(vm: &Vm, o: Value) -> String {
 }
 
 fn is_location(vm: &Vm, x: Value) -> bool {
-    vm.heap_body(x).is_some() && vm.has_ivar(x, loc_syms()[1])
+    x.is_object() && vm.has_ivar(x, loc_syms()[1])
 }
 
 /// `exc.set_backtrace(v)`: nil, a String, an Array of Strings or an Array of Locations (then
@@ -2089,7 +2115,7 @@ pub(crate) fn exc_set_backtrace(vm: &mut Vm, exc: Value, v: Value) -> Result {
         for l in lines {
             let s = vm.new_string(l.into_bytes());
             let arr = vm.root(ra);
-            vm.array_mut(arr).push(s);
+            vm.with_array(arr, |v| v.push(s));
         }
         let arr = vm.pop_root();
         let v = vm.pop_root();
@@ -2155,7 +2181,7 @@ fn integer_bits(vm: &mut Vm) {
             return Ok(Value::fixnum(bit as i64).unwrap());
         }
         if !i.is_fixnum() {
-            if vm.heap_body(i).is_some_and(|b| matches!(b, Body::Range(..))) {
+            if vm.heap.range(i).is_some() {
                 return err(ClassId::NOT_IMPLEMENTED_ERROR, "Integer#[] with a Range");
             }
             return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, i)));
@@ -3038,10 +3064,7 @@ pub(crate) fn ext_natives(vm: &mut Vm) {
     // setbyte(index, byte) with the index checked in ext.rb.
     vm.def_private(ClassId::STRING, "__setbyte", 2, |vm, a| {
         let (i, b) = (vm.arg(&a, 0).as_fixnum() as usize, vm.arg(&a, 1).as_fixnum() as u8);
-        match &mut vm.heap.get_mut(vm.recv(&a)).body {
-            Body::String(bytes) => bytes[i] = b,
-            _ => unreachable!("not a String"),
-        }
+        vm.heap.string_mut(vm.recv(&a)).expect("not a String")[i] = b;
         Ok(Value::NIL)
     });
     // exit!: no at_exit, no ensure.
@@ -3792,9 +3815,7 @@ impl Vm<'_> {
         for a in args {
             let s = self.new_string(a.clone());
             let argv = self.classes[ClassId::OBJECT.0 as usize].constants[&intern("ARGV")];
-            if let Body::Array(v) = &mut self.heap.get_mut(argv).body {
-                v.push(s);
-            }
+            self.with_array(argv, |v| v.push(s));
         }
     }
 
@@ -3847,8 +3868,8 @@ fn errno_classes(vm: &mut Vm) {
         let n = vm.arg(&a, a.argc.min(2) - 1);
         let n = n.as_fixnum();
         let k = errno_class_of(vm, n).unwrap_or(c);
-        let body = Body::Exception(ExceptionData { msg: vm.class_name(k).to_string(), backtrace: Vec::new(), jump: None });
-        let obj = vm.alloc(Object::new(k, body));
+        let data = ExceptionData { msg: vm.class_name(k).to_string(), backtrace: Vec::new(), jump: None };
+        let obj = vm.new_exception(k, data, &[]);
         vm.push_root(obj);
         // Values are read after the allocations: a collection moves them.
         let r = (|| {
@@ -3969,15 +3990,11 @@ fn int_at_value(vm: &mut Vm, x: Value, top: usize) -> Result<i64> {
 pub(crate) fn subclass_dup(vm: &mut Vm, a: &Args, copy: Value) -> Result {
     let r = vm.recv(a);
     let class = vm.real_class(vm.class_of(r));
-    if class == vm.heap.get(copy).class {
+    if class == vm.heap.class(copy) {
         return Ok(copy);
     }
-    let (shape, ivars) = {
-        let o = vm.heap.get(r);
-        (o.shape & !crate::shape::FROZEN, o.ivars.clone())
-    };
-    let o = vm.heap.get_mut(copy);
-    (o.class, o.shape, o.ivars) = (class, shape, ivars);
+    vm.heap.set_class(copy, class);
+    vm.heap.copy_slots(r, copy);
     vm.push_root(copy);
     let res = vm.send(copy, intern("initialize_dup"), &[vm.recv(a)], a.top());
     let copy = vm.pop_root();
@@ -4198,7 +4215,7 @@ pub(crate) fn addr_to_s(vm: &Vm, v: Value) -> String {
         return vm.any_to_s(v);
     }
     let class = vm.class_display(vm.real_class(vm.class_of(v)));
-    format!("#<{class}:0x{:016x}>", 8 * vm.heap.get(v).id)
+    format!("#<{class}:0x{:016x}>", 8 * vm.heap.identity(v))
 }
 
 /// Kernel#inspect: `#<Foo:0x...>`, or `#<Foo:0x... @a=1, @b=2>` with its instance variables.
@@ -4455,7 +4472,7 @@ pub(crate) enum Rec {
 // frames are on its own native stack), by object id (heap.rs: ids do not change when objects
 // move), not by Value.
 
-fn oid(vm: &Vm, v: Value) -> u64 { if v.is_object() { vm.heap.get(v).id } else { 0 } }
+fn oid(vm: &Vm, v: Value) -> u64 { if v.is_object() { vm.heap.identity(v) } else { 0 } }
 
 /// True if `op` is already walking `x` (with `y`); else records it, and the caller calls `rec_leave`.
 pub(crate) fn rec_enter(vm: &Vm, op: Rec, x: Value, y: Value) -> bool {
