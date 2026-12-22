@@ -14,6 +14,7 @@ pub mod fiber;
 pub mod fiber_os;
 pub mod float;
 pub mod hash;
+pub mod math;
 pub mod heap;
 #[allow(unsafe_code)] // the heap over raw memory, not wired in yet (docs/heap2.md, docs/unsafe.md 4)
 pub mod heap2;

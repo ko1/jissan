@@ -1,0 +1,335 @@
+"constant"
+sqrt(NilClass): TypeError: can't convert nil into Float
+sin(NilClass): TypeError: can't convert nil into Float
+log(4, NilClass): TypeError: can't convert nil into Float
+atan2(NilClass, nil): TypeError: can't convert nil into Float
+hypot(nil, NilClass): TypeError: can't convert nil into Float
+ldexp(NilClass, nil): TypeError: no implicit conversion of nil into Integer
+frexp(NilClass): TypeError: can't convert nil into Float
+lgamma(NilClass): TypeError: can't convert nil into Float
+sqrt(TrueClass): TypeError: can't convert true into Float
+sin(TrueClass): TypeError: can't convert true into Float
+log(4, TrueClass): TypeError: can't convert true into Float
+atan2(TrueClass, nil): TypeError: can't convert nil into Float
+hypot(nil, TrueClass): TypeError: can't convert true into Float
+ldexp(TrueClass, nil): TypeError: no implicit conversion of nil into Integer
+frexp(TrueClass): TypeError: can't convert true into Float
+lgamma(TrueClass): TypeError: can't convert true into Float
+sqrt(FalseClass): TypeError: can't convert false into Float
+sin(FalseClass): TypeError: can't convert false into Float
+log(4, FalseClass): TypeError: can't convert false into Float
+atan2(FalseClass, nil): TypeError: can't convert nil into Float
+hypot(nil, FalseClass): TypeError: can't convert false into Float
+ldexp(FalseClass, nil): TypeError: no implicit conversion of nil into Integer
+frexp(FalseClass): TypeError: can't convert false into Float
+lgamma(FalseClass): TypeError: can't convert false into Float
+sqrt(String): TypeError: can't convert String into Float
+sin(String): TypeError: can't convert String into Float
+log(4, String): TypeError: can't convert String into Float
+atan2(String, nil): TypeError: can't convert nil into Float
+hypot(nil, String): TypeError: can't convert String into Float
+ldexp(String, nil): TypeError: no implicit conversion of nil into Integer
+frexp(String): TypeError: can't convert String into Float
+lgamma(String): TypeError: can't convert String into Float
+sqrt(Symbol): TypeError: can't convert Symbol into Float
+sin(Symbol): TypeError: can't convert Symbol into Float
+log(4, Symbol): TypeError: can't convert Symbol into Float
+atan2(Symbol, nil): TypeError: can't convert nil into Float
+hypot(nil, Symbol): TypeError: can't convert Symbol into Float
+ldexp(Symbol, nil): TypeError: no implicit conversion of nil into Integer
+frexp(Symbol): TypeError: can't convert Symbol into Float
+lgamma(Symbol): TypeError: can't convert Symbol into Float
+sqrt(Array): TypeError: can't convert Array into Float
+sin(Array): TypeError: can't convert Array into Float
+log(4, Array): TypeError: can't convert Array into Float
+atan2(Array, nil): TypeError: can't convert nil into Float
+hypot(nil, Array): TypeError: can't convert Array into Float
+ldexp(Array, nil): TypeError: no implicit conversion of nil into Integer
+frexp(Array): TypeError: can't convert Array into Float
+lgamma(Array): TypeError: can't convert Array into Float
+sqrt(Hash): TypeError: can't convert Hash into Float
+sin(Hash): TypeError: can't convert Hash into Float
+log(4, Hash): TypeError: can't convert Hash into Float
+atan2(Hash, nil): TypeError: can't convert nil into Float
+hypot(nil, Hash): TypeError: can't convert Hash into Float
+ldexp(Hash, nil): TypeError: no implicit conversion of nil into Integer
+frexp(Hash): TypeError: can't convert Hash into Float
+lgamma(Hash): TypeError: can't convert Hash into Float
+sqrt(O1): TypeError: can't convert O1 into Float
+sin(O1): TypeError: can't convert O1 into Float
+log(4, O1): TypeError: can't convert O1 into Float
+atan2(O1, nil): TypeError: can't convert nil into Float
+hypot(nil, O1): TypeError: can't convert O1 into Float
+ldexp(O1, nil): TypeError: no implicit conversion of nil into Integer
+frexp(O1): TypeError: can't convert O1 into Float
+lgamma(O1): TypeError: can't convert O1 into Float
+sqrt(N1): 1.5
+sin(N1): 0.7780731968879212
+log(4, N1): 1.7095112913514547
+atan2(N1, nil): TypeError: can't convert nil into Float
+hypot(nil, N1): TypeError: can't convert nil into Float
+ldexp(N1, nil): TypeError: no implicit conversion of nil into Integer
+frexp(N1): [0.5625, 2]
+lgamma(N1): [0.1248717148923966, 1]
+sqrt(N2): TypeError: can't convert N2 into Float
+sin(N2): TypeError: can't convert N2 into Float
+log(4, N2): TypeError: can't convert N2 into Float
+atan2(N2, nil): TypeError: can't convert nil into Float
+hypot(nil, N2): TypeError: can't convert N2 into Float
+ldexp(N2, nil): TypeError: no implicit conversion of nil into Integer
+frexp(N2): TypeError: can't convert N2 into Float
+lgamma(N2): TypeError: can't convert N2 into Float
+sqrt(N3): TypeError: can't convert N3 into Float (N3#to_f gives Integer)
+sin(N3): TypeError: can't convert N3 into Float (N3#to_f gives Integer)
+log(4, N3): TypeError: can't convert N3 into Float (N3#to_f gives Integer)
+atan2(N3, nil): TypeError: can't convert nil into Float
+hypot(nil, N3): TypeError: can't convert N3 into Float (N3#to_f gives Integer)
+ldexp(N3, nil): TypeError: no implicit conversion of nil into Integer
+frexp(N3): TypeError: can't convert N3 into Float (N3#to_f gives Integer)
+lgamma(N3): TypeError: can't convert N3 into Float (N3#to_f gives Integer)
+sqrt(N4): TypeError: can't convert N4 into Float (N4#to_f gives nil)
+sin(N4): TypeError: can't convert N4 into Float (N4#to_f gives nil)
+log(4, N4): TypeError: can't convert N4 into Float (N4#to_f gives nil)
+atan2(N4, nil): TypeError: can't convert nil into Float
+hypot(nil, N4): TypeError: can't convert N4 into Float (N4#to_f gives nil)
+ldexp(N4, nil): TypeError: no implicit conversion of nil into Integer
+frexp(N4): TypeError: can't convert N4 into Float (N4#to_f gives nil)
+lgamma(N4): TypeError: can't convert N4 into Float (N4#to_f gives nil)
+sqrt(N5): ZeroDivisionError: boom
+sin(N5): ZeroDivisionError: boom
+log(4, N5): ZeroDivisionError: boom
+atan2(N5, nil): TypeError: can't convert nil into Float
+hypot(nil, N5): ZeroDivisionError: boom
+ldexp(N5, nil): TypeError: no implicit conversion of nil into Integer
+frexp(N5): ZeroDivisionError: boom
+lgamma(N5): ZeroDivisionError: boom
+sqrt(Range): TypeError: can't convert Range into Float
+sin(Range): TypeError: can't convert Range into Float
+log(4, Range): TypeError: can't convert Range into Float
+atan2(Range, nil): TypeError: can't convert nil into Float
+hypot(nil, Range): TypeError: can't convert Range into Float
+ldexp(Range, nil): TypeError: no implicit conversion of nil into Integer
+frexp(Range): TypeError: can't convert Range into Float
+lgamma(Range): TypeError: can't convert Range into Float
+sqrt(Complex): (1.272019649514069+0.7861513777574233i)
+sin(Complex): RangeError: can't convert 1+2i into Float
+log(4, Complex): RangeError: can't convert 1+2i into Float
+atan2(Complex, nil): TypeError: can't convert nil into Float
+hypot(nil, Complex): RangeError: can't convert 1+2i into Float
+ldexp(Complex, nil): TypeError: no implicit conversion of nil into Integer
+frexp(Complex): RangeError: can't convert 1+2i into Float
+lgamma(Complex): RangeError: can't convert 1+2i into Float
+sqrt(Complex): (2.0+0.0i)
+sin(Complex): -0.7568024953079282
+log(4, Complex): 1.0
+atan2(Complex, nil): TypeError: can't convert nil into Float
+hypot(nil, Complex): TypeError: can't convert nil into Float
+ldexp(Complex, nil): TypeError: no implicit conversion of nil into Integer
+frexp(Complex): [0.5, 3]
+lgamma(Complex): [1.791759469228055, 1]
+sqrt(Complex): (0.0+2.0i)
+sin(Complex): 0.7568024953079282
+log(4, Complex): Math::DomainError: Numerical argument is out of domain - log
+atan2(Complex, nil): TypeError: can't convert nil into Float
+hypot(nil, Complex): TypeError: can't convert nil into Float
+ldexp(Complex, nil): TypeError: no implicit conversion of nil into Integer
+frexp(Complex): [-0.5, 3]
+lgamma(Complex): [Infinity, -1]
+sqrt(Complex): (1.224744871391589+0.0i)
+sin(Complex): RangeError: can't convert 1.5+0.0i into Float
+log(4, Complex): RangeError: can't convert 1.5+0.0i into Float
+atan2(Complex, nil): TypeError: can't convert nil into Float
+hypot(nil, Complex): RangeError: can't convert 1.5+0.0i into Float
+ldexp(Complex, nil): TypeError: no implicit conversion of nil into Integer
+frexp(Complex): RangeError: can't convert 1.5+0.0i into Float
+lgamma(Complex): RangeError: can't convert 1.5+0.0i into Float
+sqrt(Rational): 1.5
+sin(Rational): 0.7780731968879212
+log(4, Rational): 1.7095112913514547
+atan2(Rational, nil): TypeError: can't convert nil into Float
+hypot(nil, Rational): TypeError: can't convert nil into Float
+ldexp(Rational, nil): TypeError: no implicit conversion of nil into Integer
+frexp(Rational): [0.5625, 2]
+lgamma(Rational): [0.1248717148923966, 1]
+sqrt(Integer): 34359738368.0
+sin(Integer): -0.9981794021933068
+log(4, Integer): 0.02857142857142857
+atan2(Integer, nil): TypeError: can't convert nil into Float
+hypot(nil, Integer): TypeError: can't convert nil into Float
+ldexp(Integer, nil): TypeError: no implicit conversion of nil into Integer
+frexp(Integer): [0.5, 71]
+lgamma(Integer): [5.610207110979049e+22, 1]
+arity0: ArgumentError: wrong number of arguments (given 0, expected 1)
+arity2: ArgumentError: wrong number of arguments (given 2, expected 1)
+log0: ArgumentError: wrong number of arguments (given 0, expected 1..2)
+log3: ArgumentError: wrong number of arguments (given 3, expected 1..2)
+atan2_1: ArgumentError: wrong number of arguments (given 1, expected 2)
+hypot_3: ArgumentError: wrong number of arguments (given 3, expected 2)
+kw: TypeError: can't convert Hash into Float
+block: 2.0
+splat: 3.0
+ldexp(0.75, 0): 0.75
+ldexp(0.75, 1): 1.5
+ldexp(0.75, -1): 0.375
+ldexp(0.75, 1.5): 1.5
+ldexp(0.75, 2.9): 3.0
+ldexp(0.75, -2.9): 0.1875
+ldexp(0.75, 1023): 6.741349255733685e+307
+ldexp(0.75, 1024): 1.348269851146737e+308
+ldexp(0.75, -1074): 5.0e-324
+ldexp(0.75, -1075): 0.0
+ldexp(0.75, 2147483647): Infinity
+ldexp(0.75, 2147483648): RangeError: integer 2147483648 too big to convert to 'int'
+ldexp(0.75, -2147483648): 0.0
+ldexp(0.75, -1099511627776): RangeError: integer -1099511627776 too small to convert to 'int'
+ldexp(0.75, 18446744073709551616): RangeError: bignum too big to convert into 'long'
+ldexp(0.75, 3000000000.0): RangeError: integer 3000000000 too big to convert to 'int'
+ldexp(0.75, 1.0e+20): RangeError: float 1e+20 out of range of integer
+ldexp(0.75, -1.0e+20): RangeError: float -1e+20 out of range of integer
+ldexp(0.75, NaN): RangeError: float NaN out of range of integer
+ldexp(0.75, Infinity): RangeError: float Inf out of range of integer
+ldexp(0.75, -Infinity): RangeError: float -Inf out of range of integer
+ldexp(0.75, (3/2)): 1.5
+ldexp(0.75, nil): TypeError: no implicit conversion of nil into Integer
+ldexp(0.75, "1"): TypeError: no implicit conversion of String into Integer
+ldexp(0.75, :a): TypeError: no implicit conversion of Symbol into Integer
+ldexp(0.75, Object): TypeError: no implicit conversion of Class into Integer
+frexp(0.0): [0.0, 0]
+frexp(-0.0): [-0.0, 0]
+frexp(1.0): [0.5, 1]
+frexp(1234.0): [0.6025390625, 11]
+frexp(-5.5): [-0.6875, 3]
+frexp(5.0e-324): [0.5, -1073]
+frexp(2.2250738585072014e-308): [0.5, -1021]
+frexp(1.0e+308): [0.5562684646268004, 1024]
+frexp(Infinity): [Infinity, 0]
+frexp(NaN): [NaN, 0]
+frexp(7): [0.875, 3]
+frexp(1208925819614629174706176): [0.5, 81]
+ldexp(5e-324, 1): 1.0e-323
+ldexp(1.5, -1074): 1.0e-323
+ldexp(0.75, -1074): 5.0e-324
+ldexp(1e308, -2098): 5.0e-324
+ldexp(1e-308, 2000): 1.1481306952742544e+294
+acos(-2): Math::DomainError: Numerical argument is out of domain - acos
+asin(-2): Math::DomainError: Numerical argument is out of domain - asin
+acosh(-2): Math::DomainError: Numerical argument is out of domain - acosh
+atanh(-2): Math::DomainError: Numerical argument is out of domain - atanh
+log(-2): Math::DomainError: Numerical argument is out of domain - log
+log2(-2): Math::DomainError: Numerical argument is out of domain - log2
+log10(-2): Math::DomainError: Numerical argument is out of domain - log10
+log1p(-2): Math::DomainError: Numerical argument is out of domain - log1p
+sqrt(-2): Math::DomainError: Numerical argument is out of domain - sqrt
+gamma(-2): Math::DomainError: Numerical argument is out of domain - gamma
+lgamma(-2): [Infinity, -1]
+gamma(-Inf): Math::DomainError: Numerical argument is out of domain - gamma
+lgamma(-Inf): Math::DomainError: Numerical argument is out of domain - lgamma
+log(1, -1): Math::DomainError: Numerical argument is out of domain - log
+log(-1, nil): Math::DomainError: Numerical argument is out of domain - log
+log(nil, -1): TypeError: can't convert nil into Float
+0.0
+NaN
+Infinity
+2.0
+3.273390607896142e+150
+Infinity
+-Infinity
+-Infinity
+NaN
+-0.0
+NaN
+3.0
+-Infinity
+693.1471805599454
+921.0340371976183
+400.00000000000006
+100.0
+1100.0
+5000.0
+500.0
+921.0340371976183
+-Infinity
+-Infinity
+-Infinity
+Infinity
+-Infinity
+3.141592653589793
+-3.141592653589793
+-0.0
+0.0
+-3.0
+-0.0
+3.0
+4.0
+Infinity
+1.0
+1.1240007277776077e+21
+-Infinity
+NaN
+[Infinity, -1]
+[Infinity, -1]
+[NaN, 1]
+1.00000000005e-10
+9.999999999500001e-11
+0.0
+0.0
+2.585201673888498e+22
+8.841761993739702e+30
+9.332621544394415e+155
+7.257415615307999e+306
+Infinity
+1.2599063430729375e+23
+3.141592653589793
+2.718281828459045
+[:DomainError, :E, :PI]
+StandardError
+"Math::DomainError"
+"Numerical argument is out of domain - sqrt"
+["math_builtin.rb:67:in 'Math.sqrt'", "math_builtin.rb:67:in '<main>'"]
+"Math.sqrt"
+"can't convert nil into Float"
+["math_builtin.rb:71:in 'Math.atan2'", "math_builtin.rb:71:in 'Object#deep'", "math_builtin.rb:73:in '<main>'"]
+#<Method: Math.sqrt(_)> 1 #<Class:Math> [[:req]] nil
+  #<UnboundMethod: Math#sqrt(_)> #<UnboundMethod: #<Class:Math>#sqrt(_)>
+#<Method: Math.log(*)> -1 #<Class:Math> [[:rest]] nil
+  #<UnboundMethod: Math#log(*)> #<UnboundMethod: #<Class:Math>#log(*)>
+#<Method: Math.atan2(_, _)> 2 #<Class:Math> [[:req], [:req]] nil
+  #<UnboundMethod: Math#atan2(_, _)> #<UnboundMethod: #<Class:Math>#atan2(_, _)>
+#<Method: Math.ldexp(_, _)> 2 #<Class:Math> [[:req], [:req]] nil
+  #<UnboundMethod: Math#ldexp(_, _)> #<UnboundMethod: #<Class:Math>#ldexp(_, _)>
+#<Method: Math.frexp(_)> 1 #<Class:Math> [[:req]] nil
+  #<UnboundMethod: Math#frexp(_)> #<UnboundMethod: #<Class:Math>#frexp(_)>
+#<Method: Math.lgamma(_)> 1 #<Class:Math> [[:req]] nil
+  #<UnboundMethod: Math#lgamma(_)> #<UnboundMethod: #<Class:Math>#lgamma(_)>
+4.0
+5.0
+[1.0, 2.0, 3.0]
+true
+false
+false
+true
+[:acos, :acosh, :asin, :asinh, :atan, :atan2, :atanh, :cbrt, :cos, :cosh, :erf, :erfc, :exp, :expm1, :frexp, :gamma, :hypot, :ldexp, :lgamma, :log, :log10, :log1p, :log2, :sin, :sinh, :sqrt, :tan, :tanh]
+[:acos, :acosh, :asin, :asinh, :atan, :atan2, :atanh, :cbrt, :cos, :cosh, :erf, :erfc, :exp, :expm1, :frexp, :gamma, :hypot, :ldexp, :lgamma, :log, :log10, :log1p, :log2, :sin, :sinh, :sqrt, :tan, :tanh]
+[]
+false
+Module
+[Math]
+"method"
+"constant"
+false
+true
+true
+false
+false
+Object#sqrt: NoMethodError: undefined method 'sqrt' for an instance of Object
+[2.0, 3.0, 0.7853981633974483, 5.0, [0.5, 4], 3.0, 3.141592653589793]
+IncM.new.sqrt: NoMethodError: private method 'sqrt' called for an instance of IncM
+3.0
+8.0
+5
+Integer#to_f sqrt(4): 10.0
+Integer#to_f sqrt(2**70): 10.0
+Integer#to_f log(2**1100): 731.0234154128108
+Integer#to_f ldexp(4, 1): 200.0
+restored: 2.0
+Float#to_f: 2.0

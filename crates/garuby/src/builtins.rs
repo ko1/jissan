@@ -3110,39 +3110,6 @@ pub(crate) fn ext_natives(vm: &mut Vm) {
     });
 }
 
-/// `__math(op, x, y)` for math.rb: the f64 functions of libm.
-pub(crate) fn fmath(vm: &mut Vm, a: Args) -> Result {
-    let (op, x, y) = (vm.arg(&a, 0).as_fixnum(), vm.float_of(vm.arg(&a, 1)).unwrap_or(0.0), vm.float_of(vm.arg(&a, 2)).unwrap_or(0.0));
-    let r = match op {
-        0 => x.sin(),
-        1 => x.cos(),
-        2 => x.tan(),
-        3 => x.asin(),
-        4 => x.acos(),
-        5 => x.atan(),
-        6 => x.sinh(),
-        7 => x.cosh(),
-        8 => x.tanh(),
-        9 => x.asinh(),
-        10 => x.acosh(),
-        11 => x.atanh(),
-        12 => x.exp(),
-        13 => x.ln(),
-        14 => x.log2(),
-        15 => x.log10(),
-        16 => x.sqrt(),
-        17 => x.cbrt(),
-        18 => x.hypot(y),
-        20 => crate::fdlibm::erf::erf(x),
-        21 => crate::fdlibm::erf::erfc(x),
-        22 => crate::fdlibm::lgamma_r::lgamma_r(x).0,
-        23 => crate::fdlibm::lgamma_r::lgamma_r(x).1 as f64,
-        24 => crate::fdlibm::tgamma::tgamma(x),
-        _ => x.atan2(y),
-    };
-    Ok(vm.new_float(r))
-}
-
 #[cold]
 #[inline(never)]
 fn complex_load(vm: &mut Vm, a: &Args, name: &str) -> Result {
