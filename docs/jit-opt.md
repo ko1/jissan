@@ -381,30 +381,32 @@ the KASSAN and decided `patch_redef` (2.6), then `kassan::verify`, then the lowe
 * `--jit-dump=kassan` prints `; kassan of funcN` (before) and `; opt of funcN (types -a,
   redef -b, folded c, dead -d)` with the function after.
 
-**instructions:u**, min of 3, `--jit`, before (master 52390b9's binary, with OSR) -> after
-(master merged into the branch):
+**instructions:u**, min of 3, `--jit`, before (master 49e21bc's binary: OSR, builtins called
+by the cache) -> after (master merged into the branch):
 
 | bench | before | after | |
 |---|---:|---:|---:|
-| fib | 1,228,542,484 | 1,213,610,619 | −1.22 % |
-| tak | 4,459,644,984 | 4,434,854,230 | −0.56 % |
-| loop | 568,751,533 | 568,752,088 | +555 |
-| gcd | 789,445,772 | 783,444,852 | −0.76 % |
-| Optcarrot | 31,291,362,075 | 31,276,332,457 | −0.05 % |
-| nbody | 5,556,166,061 | 5,518,194,983 | −0.68 % |
-| mandelbrot | 1,791,248,328 | 1,684,424,875 | −5.96 % |
-| binary_trees | 8,291,252,607 | 8,291,264,698 | +12091 |
-| alloc_small | 19,572,025,856 | 19,530,872,529 | −0.21 % |
-| blocks | 2,724,962,938 | 2,722,021,117 | −0.11 % |
-| yield | 1,807,828,576 | 1,777,811,921 | −1.66 % |
+| fib | 1,228,543,276 | 1,213,610,770 | −1.22 % |
+| tak | 4,459,645,695 | 4,434,854,650 | −0.56 % |
+| loop | 568,753,477 | 568,754,109 | +632 |
+| gcd | 789,442,065 | 783,450,930 | −0.76 % |
+| Optcarrot | 29,564,191,695 | 29,547,368,039 | −0.06 % |
+| nbody | 4,982,509,620 | 4,944,568,421 | −0.76 % |
+| mandelbrot | 1,791,249,974 | 1,684,548,301 | −5.96 % |
+| binary_trees | 7,385,468,385 | 7,385,540,113 | +71728 |
+| alloc_small | 19,383,615,419 | 19,367,644,191 | −0.08 % |
+| blocks | 2,692,562,913 | 2,690,707,229 | −0.07 % |
+| yield | 1,717,699,675 | 1,687,735,468 | −1.74 % |
 
 Against section 1: mandelbrot −6 % expected, −5.78 %; nbody −0.5 %, −0.67 %; fib "none in the
 KASSAN" was wrong: the `Minus` guard of the arm that recurses is covered by the entry's `Lt`
-guard (−0.5 a call).  loop's body has no guard to remove: +555 is the start (one more environment variable
-read).  binary_trees is +12,091 here, +31,864 against 1867449 and −35,860 against 8d24686
-(8,380,674,971 -> 8,380,639,111): the sign differs between measurements of the same change.
-Without `--jit` the 11 are within 11K of before, but alloc_small (+7,990,039 here, −48,600
-against 1867449: the passes do not run without `--jit`).
+guard (−0.5 a call).  loop's body has no guard to remove: +632 is the start (one more environment variable
+read).  binary_trees' +71,728 is inside what its runs differ by: 5 runs each, before
+7,388,157,094 – 7,388,195,198, after 7,388,091,535 – 7,388,198,244, after with
+`GARUBY_JIT_OPT=0` 7,388,104,357 – 7,388,127,066 (against earlier masters the same change
+measured +12,091, +31,864 and −35,860).  Without `--jit` the 11 are within 19K of before,
+but alloc_small (−8,078,916 here, +7,990,039 and −48,600 against earlier masters: the
+passes do not run without `--jit`).
 
 **Tests.**  7 unit tests in `opt/mod.rs` (KASSAN built by hand, before and after, verified);
 tests/rb/jit_opt.rb (CRuby master's output: counters that pass the Fixnums or become Floats,
