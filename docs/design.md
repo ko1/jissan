@@ -14,6 +14,8 @@ JISSAN は、SSA-based register virtual machine と従来型の JIT compiler を
 |---|---|---|
 | JISSAN | JIT Interpreter with Static Single Assignment and Native compilation | 言語処理系フレームワーク |
 | BASSAN | Bytecode As Static Single Assignment Notation | SSA-based bytecode / IR |
+| KASSAN | Knowledge-Annotated Static Single Assignment Notation | JIT の HIR（guard・型つき演算・deopt の状態。docs/jit.md 2.2。user 2026-12-22） |
+| TOSSAN | Target-Oriented Static Single Assignment Notation | JIT の LIR（機械語のすぐ上。docs/jit.md 2.3。user 2026-12-22） |
 | garuby | Grand Ancestor Ruby | Ruby 処理系 |
 
 実行コマンドは `garuby` とする。
