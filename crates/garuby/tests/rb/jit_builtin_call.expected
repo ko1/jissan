@@ -1,0 +1,57 @@
+39.0
+39
+39
+"s39"
+[]
+1521
+"true"
+"39"
+"19.5"
+1
+[2, 3, 1]
+2
+"AB39"
+false
+"Object"
+["1", "2.5", "s", "", "str", "[1]", "true", "1180591620717411303424", "1..2", "Object"]
+39
+:redefined
+:redefined
+3
+39
+2
+[:loud, 2]
+[:loud, 7]
+2
+:single
+2
+:single
+39.0
+[:mine, 8]
+[NoMethodError, "undefined method 'cbrt' for module Math"]
+true
+[:missing, :frozen?, []]
+[:missing, :frozen?, []]
+[NoMethodError, "undefined method 'frozen?' for an instance of Integer"]
+[ArgumentError, "wrong number of arguments (given 2, expected 0..1)", ["81", "81", "92"]]
+[TypeError, "no implicit conversion of Symbol into Integer", ["82", "82", "94"]]
+[IndexError, "index 99 outside of array bounds: -3...3", ["83", "83", "94"]]
+[Math::DomainError, "Numerical argument is out of domain - sqrt", ["84", "84", "96"]]
+[TypeError, "can't convert String into Float", ["84", "84", "96"]]
+[TypeError, "can't convert nil into Float", ["84", "84", "96"]]
+[FrozenError, "can't modify frozen Array: [1, 2]", ["85", "85", "99"]]
+[1, 2]
+#<Cmp 5>
+"c2c5c3"
+3
+[ArgumentError, "no order", ["111", "113", "113"]]
+[299, 3, "xxxxxxxxxx"]
+39
+39
+39.0
+[39]
+[NoMethodError, "private method 'puts' called for an instance of Integer", ["126", "129", "87"]]
+"007"
+[NoMethodError, "private method 'puts' called for an instance of Integer", ["126", "131", "87"]]
+[NoMethodError, "private method 'format' called for an instance of Integer", ["132", "132", "133"]]
+29791.587

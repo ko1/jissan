@@ -193,15 +193,19 @@ impl Lower<'_> {
                 return Ok(true);
             }
             C::GetLocal(_, e, p) => match by_reg(self, e) {
-                Some(e) => (h.getlocal, vec![vm, e, imm(p)], Fast::Val),
+                Some(e) => (if p >> 24 == 0 { h.getlocal0 } else { h.getlocal }, vec![vm, e, imm(p)], Fast::Val),
                 None => return Ok(false),
             },
             C::SetLocal(e, p, v) => match (by_reg(self, e), by_reg(self, v)) {
-                (Some(e), Some(v)) => (h.setlocal, vec![vm, e, imm(p), v], Fast::Effect),
+                (Some(e), Some(v)) => (if p >> 24 == 0 { h.setlocal0 } else { h.setlocal }, vec![vm, e, imm(p), v], Fast::Effect),
                 _ => return Ok(false),
             },
             C::OptAref(_, a, i, _) => match (by_reg(self, a), by_reg(self, i)) {
                 (Some(a), Some(i)) => (h.aref, vec![vm, a, i], Fast::Get),
+                _ => return Ok(false),
+            },
+            C::OptAset(a, i, v, _) => match (by_reg(self, a), by_reg(self, i), by_reg(self, v)) {
+                (Some(a), Some(i), Some(v)) => (h.aset, vec![vm, a, i, v], Fast::Set),
                 _ => return Ok(false),
             },
             C::OptSize(_, a, site) => match by_reg(self, a) {
@@ -222,6 +226,15 @@ impl Lower<'_> {
                 (Some(s), Some(v)) => (h.setivar, vec![vm, s, v, imm(shape), imm(index), at], Fast::Set),
                 _ => return Ok(false),
             },
+            C::ToArray(_, v) | C::SplatArray(_, v, 1) => match by_reg(self, v) {
+                Some(v) => (h.to_array, vec![vm, v], Fast::Get),
+                None => return Ok(false),
+            },
+            C::ArrayElement(_, v, i) => match by_reg(self, v) {
+                Some(v) => (h.array_element, vec![vm, v, imm(i)], Fast::Get),
+                None => return Ok(false),
+            },
+            C::GetConstant(_, _, ic) => (h.constant, vec![vm, Pin::Frame.into(), imm(ic)], Fast::Get),
             C::Send(_, recv, site) => match (self.k.attrs.get(&site), by_reg(self, recv).or(self.this.filter(|_| recv == 0))) {
                 (Some(&(false, _)), Some(r)) => (h.attr_get, vec![vm, r, imm(site)], Fast::Get),
                 (Some(&(true, arg)), Some(r)) => match by_reg(self, arg) {
@@ -406,7 +419,11 @@ impl Lower<'_> {
         let (helper, args) = if step && op.binary_site().is_some() {
             (self.h.direct[DIRECT_BINARY as usize], full(pc as i64 + 1))
         } else if !step {
-            (self.h.direct[direct(op) as usize], full(pc as i64 + 1))
+            let k = match op {
+                crate::code::Op::Send(_, _, site) if self.k.builtins.contains(&site) => super::DIRECT_BUILTIN,
+                _ => direct(op),
+            };
+            (self.h.direct[k as usize], full(pc as i64 + 1))
         } else if self.h.native {
             (self.h.op, full(pc as i64 + 1 | STEP as i64))
         } else {

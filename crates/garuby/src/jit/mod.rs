@@ -46,6 +46,8 @@ pub const DIRECT_YIELD: u8 = 6;
 pub const DIRECT_OTHER: u8 = 7;
 /// `other_op` after `Vm::jit_step_binary`: a binary `opt_*` op.
 pub const DIRECT_BINARY: u8 = 8;
+/// A send whose cache held a builtin called plainly when the body was made: `Vm::send_builtin`.
+pub const DIRECT_BUILTIN: u8 = 9;
 /// A larger function is left to the interpreter.
 const MAX_INSTS: usize = 10_000;
 
@@ -239,7 +241,11 @@ pub struct Helpers {
     /// The helpers for single ops (`enter::jit_getlocal` and the others).
     pub getlocal: usize,
     pub setlocal: usize,
+    /// `enter::jit_getlocal0`, `enter::jit_setlocal0`: a variable of the environment itself.
+    pub getlocal0: usize,
+    pub setlocal0: usize,
     pub aref: usize,
+    pub aset: usize,
     pub size: usize,
     pub ltlt: usize,
     /// `Vm::jit_size`'s operand for `size` and for `length`.
@@ -248,10 +254,15 @@ pub struct Helpers {
     pub setivar: usize,
     pub attr_get: usize,
     pub attr_set: usize,
+    /// `enter::jit_const`.
+    pub constant: usize,
+    /// `enter::jit_to_array`, `enter::jit_array_element`.
+    pub to_array: usize,
+    pub array_element: usize,
     /// `enter::jit_yield`.
     pub yield_block: usize,
     /// By `DIRECT_*`.
-    pub direct: [usize; 9],
+    pub direct: [usize; 10],
     /// The offset of `Vm::redefined[0]` (16-bit entries), Integer's bit and Float's.
     pub redefined: (usize, i64, i64),
     pub layout: Layout,
@@ -269,7 +280,10 @@ fn helpers(native: bool, stats: bool) -> Helpers {
         class_of: addr(enter::jit_class as *const ()),
         getlocal: addr(enter::jit_getlocal as *const ()),
         setlocal: addr(enter::jit_setlocal as *const ()),
+        getlocal0: addr(enter::jit_getlocal0 as *const ()),
+        setlocal0: addr(enter::jit_setlocal0 as *const ()),
         aref: addr(enter::jit_aref as *const ()),
+        aset: addr(enter::jit_aset as *const ()),
         size: addr(enter::jit_size as *const ()),
         ltlt: addr(enter::jit_ltlt as *const ()),
         bops: Vm::jit_size_bops(),
@@ -277,6 +291,9 @@ fn helpers(native: bool, stats: bool) -> Helpers {
         setivar: addr(enter::jit_setivar_at as *const ()),
         attr_get: addr(enter::jit_attr_get as *const ()),
         attr_set: addr(enter::jit_attr_set as *const ()),
+        constant: addr(enter::jit_const as *const ()),
+        to_array: addr(enter::jit_to_array as *const ()),
+        array_element: addr(enter::jit_array_element as *const ()),
         yield_block: addr(enter::jit_yield as *const ()),
         direct: [
             addr(enter::jit_do_send as *const ()),
@@ -288,6 +305,7 @@ fn helpers(native: bool, stats: bool) -> Helpers {
             addr(enter::jit_do_yield as *const ()),
             addr(enter::jit_do_other as *const ()),
             addr(enter::jit_do_binary as *const ()),
+            addr(enter::jit_do_builtin as *const ()),
         ],
         redefined: Vm::jit_redefined(),
         layout: Vm::jit_layout(),
