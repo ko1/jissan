@@ -395,13 +395,16 @@ pub struct Class {
     pub cvars: Vec<(Sym, Value)>,
     /// `freeze`d: no methods, constants, ivars or class variables may be set.
     pub frozen: bool,
+    /// The most slots (instance variables) an instance was seen with: what a new instance
+    /// should have room for (docs/heap2.md 4.1; `Vm::note_slots`).  Recorded only, so far.
+    pub slots_hint: u32,
 }
 
 impl Class {
     /// What a released singleton class leaves in its slot (docs/gc.md "Singleton classes"),
     /// waiting on `Vm::free_classes` for the next one.
     fn released() -> Self {
-        Class { name: String::new(), superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false }
+        Class { name: String::new(), superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false, slots_hint: 0 }
     }
 
     /// Released: a singleton class with no superclass (a singleton class's is set when it is
@@ -746,7 +749,7 @@ impl<'p> Vm<'p> {
         };
         for (i, &(name, superclass)) in BUILTIN_CLASSES.iter().enumerate() {
             let is_module = BUILTIN_MODULES.contains(&ClassId(i as u32));
-            vm.classes.push(Class { name: name.to_string(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false });
+            vm.classes.push(Class { name: name.to_string(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false, slots_hint: 0 });
         }
         for (i, &(name, _)) in BUILTIN_CLASSES.iter().enumerate() {
             if !name.starts_with('<') {
@@ -1085,7 +1088,7 @@ impl<'p> Vm<'p> {
                     return Ok(k);
                 }
                 let name = format!("#<Class:{}>", self.any_to_s(v));
-                let s = self.class_slot(Class { name, superclass: Some(k), meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false });
+                let s = self.class_slot(Class { name, superclass: Some(k), meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false, slots_hint: 0 });
                 self.sclass_made += 1;
                 // As an object's: so that making many is a reason to collect (and release them).
                 self.heap.charge(std::mem::size_of::<Class>() + self.classes[s.0 as usize].name.len());
@@ -1148,9 +1151,9 @@ impl<'p> Vm<'p> {
         // creation order: `Class#subclasses`).  Two literals: one moved through `class_slot`
         // cost +6K instructions at startup (a copy of each `Class`).
         let m = if self.classes[c.0 as usize].is_singleton {
-            self.class_slot(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: Some(c), ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false })
+            self.class_slot(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: Some(c), ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false, slots_hint: 0 })
         } else {
-            self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: Some(c), ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false });
+            self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: Some(c), ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false, slots_hint: 0 });
             ClassId(self.classes.len() as u32 - 1)
         };
         self.classes[c.0 as usize].meta = Some(m);
@@ -1196,7 +1199,7 @@ impl<'p> Vm<'p> {
 
     fn new_anon(&mut self, superclass: Option<ClassId>, is_module: bool) -> ClassId {
         let c = ClassId(self.classes.len() as u32);
-        self.classes.push(Class { name: String::new(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false });
+        self.classes.push(Class { name: String::new(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false, slots_hint: 0 });
         self.add_meta(c);
         self.link_meta(c);
         c
@@ -1240,7 +1243,7 @@ impl<'p> Vm<'p> {
     pub(crate) fn new_class(&mut self, under: ClassId, name: Sym, superclass: Option<ClassId>, is_module: bool) -> ClassId {
         let c = ClassId(self.classes.len() as u32);
         let full = if under == ClassId::OBJECT { name.name() } else { format!("{}::{}", self.class_name(under), name.name()) };
-        self.classes.push(Class { name: full, superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false });
+        self.classes.push(Class { name: full, superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false, slots_hint: 0 });
         self.add_meta(c);
         self.link_meta(c);
         self.classes[under.0 as usize].constants.insert(name, Value::class(c));
@@ -2571,7 +2574,10 @@ impl<'p> Vm<'p> {
     pub(crate) fn set_ivar_unchecked(&mut self, obj: Value, name: Sym, v: Value) -> Result<()> {
         match obj.kind() {
             Kind::Object(_) => {
-                self.shapes.set(&mut self.heap, obj, name, v);
+                let len = self.shapes.set(&mut self.heap, obj, name, v);
+                if len != 0 {
+                    self.note_slots(self.heap.class(obj), len);
+                }
             }
             Kind::Class(c) => {
                 let ivars = &mut self.classes[c.0 as usize].ivars;
@@ -4907,6 +4913,13 @@ impl<'p> Vm<'p> {
             self.shapes.set_new(&mut o, name, v);
         }
         self.alloc(o)
+    }
+
+    /// The largest number of slots an instance of `class` was seen with (`Class::slots_hint`).
+    #[inline]
+    pub(crate) fn note_slots(&mut self, class: ClassId, slots: usize) {
+        let hint = &mut self.classes[class.0 as usize].slots_hint;
+        *hint = (*hint).max(slots as u32);
     }
 
     // --- The readers and writers; the rest are `self.heap`'s (heap.rs "The accessors").

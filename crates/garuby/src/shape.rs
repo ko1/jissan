@@ -19,6 +19,9 @@ pub const NO_SHAPE: ShapeId = u32::MAX;
 /// holds a frozen shape, so a cached set needs no test of its own.
 pub const FROZEN: ShapeId = 1 << 31;
 
+/// The first id that is not a shape's: bit 30 is `heap2`'s `SHAPE_EXT` (docs/heap2.md 4.1).
+pub const SHAPE_EXT: ShapeId = 1 << 30;
+
 #[inline]
 pub fn is_frozen(s: ShapeId) -> bool { s & FROZEN != 0 }
 
@@ -61,7 +64,7 @@ impl Shapes {
             return t;
         }
         let t = self.shapes.len() as ShapeId;
-        assert!(t < FROZEN - 1, "too many shapes"); // a frozen shape must not be NO_SHAPE
+        assert!(t < SHAPE_EXT, "too many shapes"); // bit 30 is the heap's (heap2 `SHAPE_EXT`), bit 31 `FROZEN`
         let len = self.shapes[s as usize].len + 1;
         self.shapes.push(Shape { parent: s, name, len });
         self.edges.insert((s, name), t);
