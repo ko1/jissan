@@ -561,6 +561,9 @@ pub(crate) struct Ctx {
     /// JIT code will load its `rbx` and `r13` from; until then, what debug builds check.
     regs_base: *const Value,
     frames_base: *const Frame,
+    /// Where `blocks` is now (`push_block` keeps it): machine code reads a frame's block there
+    /// for `yield` (docs/jit.md 5.10).
+    blocks_base: *const BlockRef,
     /// Machine code calls natively from a frame whose record is below this address: the
     /// callee's record is within `MAX_FRAMES`, and its registers (at most `SMALL_FRAME`) are
     /// below `regs.len()` (`Vm::enter_jit_calls` sets it, docs/jit.md 3.3).
@@ -587,6 +590,13 @@ pub(crate) struct Ctx {
 }
 
 impl Ctx {
+    /// The only way a block gets on `blocks`: the buffer may move.
+    #[inline(always)]
+    fn push_block(&mut self, b: BlockRef) {
+        self.blocks.push(b);
+        self.blocks_base = self.blocks.as_ptr();
+    }
+
     /// The context of a fiber whose native stack ends at `base`: a nested `run` may start down
     /// to `limit` bytes below it.
     pub(crate) fn on_stack(base: usize, limit: usize) -> Self { Ctx { native_base: base, native_limit: limit, ..Ctx::with_stacks(FIBER_REG_LIMIT) } }
@@ -3522,7 +3532,7 @@ impl<'p> Vm<'p> {
         };
         let br = BlockRef { func, self_v: d.self_v, env, outer, home: d.home, method: d.method, cref: d.cref, lambda: false, sym: None, brk: NO_BLOCK };
         let h = self.ec.blocks.len() as Blk;
-        self.ec.blocks.push(br);
+        self.ec.push_block(br);
         let v = self.invoke_block(h, &[], false, NO_BLOCK, a.top());
         self.ec.blocks.truncate(mark);
         v
@@ -3544,7 +3554,7 @@ impl<'p> Vm<'p> {
             br.cref = self.eval_scope(c, br.cref);
         }
         let h = self.ec.blocks.len() as Blk;
-        self.ec.blocks.push(br);
+        self.ec.push_block(br);
         let v = self.invoke_block(h, args, false, NO_BLOCK, a.top());
         self.ec.blocks.truncate(h as usize);
         // `private` in the block lasts as long as it (the scope is used again by the next call).
@@ -3578,7 +3588,7 @@ impl<'p> Vm<'p> {
         if !live {
             b.brk = NO_BLOCK;
         }
-        self.ec.blocks.push(b);
+        self.ec.push_block(b);
         if let Some(o) = self.proc_data(p.outer) {
             let outer = self.push_proc(&o);
             self.ec.blocks[h as usize].outer = outer;
@@ -3599,7 +3609,7 @@ impl<'p> Vm<'p> {
                 None => return Ok(TO_PROC),
             },
         };
-        self.ec.blocks.push(b);
+        self.ec.push_block(b);
         Ok(self.ec.blocks.len() as Blk - 1)
     }
 
@@ -3667,7 +3677,7 @@ impl<'p> Vm<'p> {
             SiteBlock::Literal(func, env) => {
                 let fr = self.cur();
                 let b = BlockRef { func, self_v: self.ec.regs[base], env: self.ec.regs[base + env as usize], outer: fr.blk, home: fr.home, method: fr.method(), cref: fr.cref, lambda: false, sym: None, brk: self.ec.blocks.len() as Blk };
-                self.ec.blocks.push(b);
+                self.ec.push_block(b);
                 (self.ec.blocks.len() as Blk - 1, true)
             }
             SiteBlock::Pass(r) => {

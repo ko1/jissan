@@ -216,10 +216,37 @@ fn jit_native_calls() {
     assert!(ok && out == "6765\n143\n", "{out}{err}");
     assert!(err.contains("jit: native calls: 2 sites in bodies not patched, 2 cells; 1 bodies patched\n"), "{err}");
     assert_eq!(err.matches(" or interp #").count(), 4, "{err}");
-    let src = "def each2 = yield(1) + yield(2)\ndef f(x) = each2 { |y| x + y }\nr = 0\ni = 0\nwhile i < 40\n  r = f(1)\n  i += 1\nend\np r";
+    let src = "def same(x) = x\np same(1)";
     let (out, err, ok) = garuby_env(&["--jit", "-e", src], &[("GARUBY_JIT_STATS", "1")]);
-    assert!(ok && out == "5\n", "{out}{err}");
+    assert!(ok && out == "1\n", "{out}{err}");
     assert!(err.contains("jit: native calls: 0 sites in bodies not patched, 0 cells; 0 bodies patched\n"), "{err}");
+}
+
+/// A plain `yield` calls the block's body natively (docs/jit.md 5.10): `each2`'s two sites
+/// call the cell of the block `f` gives (the block of the frame `each2`'s body was made in);
+/// `g`'s block comes to the same sites later and is called through the helper, and what the
+/// helper does not take (a lambda, a block that spreads its argument, no block) is the
+/// interpreter's `yield`.
+#[test]
+fn jit_native_yield() {
+    let src = "def each2 = yield(1) + yield(2)\ndef f(x) = each2 { |y| x + y }\ndef g(x) = each2 { |y| x * y }\nr = 0\ni = 0\nwhile i < 100\n  r = f(1)\n  i += 1\nend\n\
+               while i < 200\n  r += g(2)\n  i += 1\nend\nl = lambda { |y| y }\nr += each2(&l) + each2 { |a, b| a }\np r, (each2 rescue 0)";
+    let (expected, _, ok) = garuby(&["-e", src]);
+    assert!(ok && expected == "611\n0\n", "{expected}");
+    let (out, err, ok) = garuby_env(&["--jit", "-e", src], &[("GARUBY_JIT_STATS", "1")]);
+    assert!(ok && out == expected, "{out}{err}");
+    let line = err.lines().find(|l| l.starts_with("jit: yields: ")).unwrap_or_else(|| panic!("{err}"));
+    let n: Vec<u64> = line.split(' ').filter_map(|w| w.parse().ok()).collect();
+    // 2 sites; g's 100 calls reach the helper 200 times (a few before its block has a body
+    // that may be called natively); the lambda and the spreading block: 4 yields.  (No block:
+    // the site sees that itself.)
+    assert!(n.len() == 3 && n[0] == 2 && (100..=200).contains(&n[1]) && n[1] + n[2] == 204, "{line}");
+    assert!(err.contains(" 1 cells;"), "{err}");
+    // Left to the interpreter's code: the yields before the bodies were made (30 calls of
+    // `each2`), those the helper did not take, and nothing of the 140 calls after.
+    let ops = err.lines().find(|l| l.starts_with("jit: ops done by the interpreter's code:")).unwrap_or_else(|| panic!("{err}"));
+    let yields: u32 = ops.split("InvokeBlock ").nth(1).and_then(|s| s.split(',').next()).and_then(|n| n.trim().parse().ok()).unwrap_or_else(|| panic!("{ops}"));
+    assert!(yields < 150, "{ops}");
 }
 
 /// The registers of a context are allocated once and do not move (docs/jit.md 3.2): running
