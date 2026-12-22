@@ -194,6 +194,43 @@ def o.+(x) = (puts "plus #{x}"; self)
 def o.<(x) = (puts "lt #{x}"; self)
 def o.*(x) = (puts "mult #{x}"; self)
 p unread(o, 3)
+# a division nothing reads raises as one that is read (jitfuzz 700155)
+def unread_div(a, b)
+  a / b
+  a % b
+  :done
+end
+def unread_div2(d)
+  t0 = -7
+  t1 = 5
+  t1 >>= 3
+  t0 /= (t1 % (-1))
+  t0 = d
+  t0
+end
+def unread_mod(a, b)
+  a % b
+  a.fdiv(b)
+end
+4.times do |i|
+  [[7, 2], [7, 0], [M, 0], [7.5, 0.0], [7.5, 0], [0, 0], [-M - 1, -1], [7, nil]].each do |a, b|
+    r = begin; unread_div(a, b); rescue ZeroDivisionError, TypeError => e; [e.class, e.message]; end
+    p [a, b, r] if i == 0 || i == 3
+    r = begin; unread_mod(a, b); rescue ZeroDivisionError, TypeError => e; [e.class, e.message]; end
+    p [a, b, r.to_s] if i == 0 || i == 3
+  end
+  p((unread_div2(i) rescue $!.class))
+end
+i = 0
+while i < 5
+  begin
+    q = 10 / (2 - i)
+    10 % (3 - i)
+  rescue ZeroDivisionError => e
+    p [i, e.message]
+  end
+  i += 1
+end
 
 # 7. exceptions in a loop whose counter needs no guard
 def risky(n, bad)
