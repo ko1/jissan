@@ -666,15 +666,16 @@ impl<'p> Vm<'p> {
     /// `get_constant`'s case: the cache `ic` holds the constant's value for the lexical scope
     /// of the frame whose record is at `frame`.  Else `MISS`: also when the record is one
     /// machine code wrote and no helper has made (`COMPACT`: its `cref` is a descriptor's
-    /// number), or is past the frame stack's length as helpers left it.
+    /// number).  The frame stack's length is brought up to the record first (`jit_len`): a
+    /// record that the caller's machine code wrote whole is past the length until then.
     #[inline(always)]
-    pub(crate) fn jit_const(&self, frame: u64, ic: u32) -> u64 {
-        let depth = (frame as usize - self.ec.frames_base as usize) / size_of::<Frame>();
-        let c = &self.const_caches[ic as usize];
-        match self.ec.frames.get(depth) {
-            Some(f) if f.flags != COMPACT && c.cref == f.cref && c.serial == CONST_SERIAL.load(std::sync::atomic::Ordering::Relaxed) => c.value.raw(),
-            _ => MISS,
+    pub(crate) fn jit_const(&mut self, frame: u64, ic: u32) -> u64 {
+        let depth = self.jit_len(frame as usize);
+        let (c, f) = (&self.const_caches[ic as usize], &self.ec.frames[depth - 1]);
+        if f.flags != COMPACT && c.cref == f.cref && c.serial == CONST_SERIAL.load(std::sync::atomic::Ordering::Relaxed) {
+            return c.value.raw();
         }
+        MISS
     }
 
     /// `to_array`, and `splat_array` of a value that nothing else reads, of an Array: itself.
