@@ -1,8 +1,7 @@
 # garuby JIT: the optimizer (stage 5)
 
-Status (2026-12-23): design, and a breakdown of today's machine code (master 8d24686, the JIT
-of stage 3: docs/jit.md 5.9).  The first pass (bundle O1 below) is described in section 6 when
-it lands.  docs/jit.md 6 lists stage 5 as (a)–(h); this memo orders them by what the breakdown
+Status (2026-12-23): design, and a breakdown of the machine code of master 8d24686 (the JIT
+of stage 3: docs/jit.md 5.9).  **Bundle O1 is built** (section 7).  docs/jit.md 6 lists stage 5 as (a)–(h); this memo orders them by what the breakdown
 says and cuts them into bundles a team can take.  Names: KASSAN (HIR), TOSSAN (LIR).
 
 Until now the JIT has no pass: the builder (jit/build.rs) translates BASSAN 1:1 and decides
@@ -183,8 +182,8 @@ computes are what (1) and inlining need first, and it touches no file of another
 | 11 | **allocator quality** | — | — | no | O9 |
 | 12 | **allocations removed**: objects, Arrays, environments that do not escape; rebuilt at exits | 5, 8 | ZJIT: none beyond its environment invariant | **yes** | O10 |
 
-Passes 1–3 run to a fixpoint together (a folded constant proves a guard); 5 and 6 run after
-them; 8 runs first of all once it exists (it creates the redundancy the others remove) and
+Passes 1–3 run once, in the order fold, types, redef, dce (today nothing one of them does
+feeds another but dce; with inlining they repeat to a fixpoint); 5 and 6 run after them; 8 runs first of all once it exists (it creates the redundancy the others remove) and
 the group is run again.
 
 ## 4. The passes one by one
@@ -358,3 +357,72 @@ estimate from the tables, not a build.  ZJIT's and YJIT's passes are as docs/jit
 ivar helpers, docs/jit.md 5.9; a breakdown is useful after heap-4 changes them).  The
 category script reads instruction text: moves and adds inside a box sequence are counted as
 moves and adds (the notes under 1.3 say how many).
+
+## 7. O1 as built (jit-opt, 2026-12-23)
+
+`crates/garuby/src/jit/opt/`: `mod.rs` (`run`, `Stats`), `fold.rs`, `types.rs`, `redef.rs`,
+`dce.rs`; safe Rust, no new `unsafe`, no new KASSAN instruction.  `Vm::compile` (jit/mod.rs)
+calls `opt::run(&mut k, patch_redef)` after it read the body's redefinition dependencies from
+the KASSAN and decided `patch_redef` (2.6), then `kassan::verify`, then the lowering.
+
+* **types.rs**: 4.1 as written.  Facts are kept for guarded values and block parameters only
+  (two bits each, a bit set per block).  A definition forgets what was known of the value's
+  earlier instance, so the result does not rest on the CFG being reducible.
+* **redef.rs**: 4.2.  One `u64` (a bit per operator and class) and "any" per block.
+* **fold.rs**: `+ - * & |` of two Fixnum constants and `+ - *` of two flonum constants, when
+  the result is of the class; not a value that is a branch's condition; no division.
+* **dce.rs**: constants, typed results and snapshots with no use.
+* **Verified once, after the passes** (before them too in a debug build, or with
+  `GARUBY_JIT_OPT=0`): a second run of the verifier on every compile cost more than the
+  passes (Optcarrot, 294 bodies: the passes 2.7M instructions, a verifier run 4.8M).  The
+  verifier no longer formats the place of every instruction (`kassan::At`), which pays for
+  the passes: Optcarrot with `GARUBY_JIT_OPT=0` is 1.9M below, with the passes 3.2M below the
+  build before (`-f 20`).
+* `--jit-dump=kassan` prints `; kassan of funcN` (before) and `; opt of funcN (types -a,
+  redef -b, folded c, dead -d)` with the function after.
+
+**instructions:u**, min of 3, `--jit`, before (master 8d24686's binary) -> after:
+
+| bench | before | after | |
+|---|---:|---:|---:|
+| fib | 1,228,537,735 | 1,213,601,133 | −1.22 % |
+| tak | 4,459,638,512 | 4,434,833,128 | −0.56 % |
+| loop | 5,718,447,791 | 5,718,448,450 | +659 |
+| gcd | 2,204,552,859 | 2,201,556,879 | −0.14 % |
+| Optcarrot | 32,218,752,685 | 32,203,680,569 | −0.05 % |
+| nbody | 5,556,589,963 | 5,519,090,827 | −0.67 % |
+| mandelbrot | 1,827,029,998 | 1,721,423,955 | −5.78 % |
+| binary_trees | 8,380,674,971 | 8,380,639,111 | −0.0004 % |
+| alloc_small | 19,856,356,654 | 19,813,913,665 | −0.21 % |
+| blocks | 3,333,195,958 | 3,332,073,384 | −0.03 % |
+| yield | 4,822,845,484 | 4,792,870,364 | −0.62 % |
+
+Against section 1: mandelbrot −6 % expected, −5.78 %; nbody −0.5 %, −0.67 %; fib "none in the
+KASSAN" was wrong: the `Minus` guard of the arm that recurses is covered by the entry's `Lt`
+guard (−0.5 a call).  loop compiles nothing: +659 is the start (one more environment
+variable read).  Without `--jit` the 11 are within 2.2K of before (the start), but for
+alloc_small, whose runs differ by more than that with the same binary (two measurements of
+before -> after: 20,049,086,801 -> 20,049,058,716 and 20,049,069,900 -> 20,057,056,574).
+
+**Tests.**  7 unit tests in `opt/mod.rs` (KASSAN built by hand, before and after, verified);
+tests/rb/jit_opt.rb (CRuby master's output: counters that pass the Fixnums or become Floats,
+a loop parameter typed by a guard, guards on every way in, an operator redefined where its
+guard was covered, in a loop, and in a body whose guards are not patch points, constants
+that overflow or are redefined, unread results of operands that are not numbers, exceptions,
+GC) in the modes of tests/run.rs (threshold 1 / 3 / 30, GC stress, exit stress, no `opt_*`);
+`jit_opt_passes` in tests/run.rs (the dump, `GARUBY_JIT_OPT=0`, "0 not compiled").
+**Mutations** (`gates/jit-opt/mutate.rb` of the trial; each put in, the unit tests and
+jit_opt.rb in 5 modes run, taken out): 12, each caught by the unit tests or by jit_opt.rb
+differing from CRuby, 8 by both.  types: a parameter is a Fixnum whatever is passed; a fact
+holds if one way in has it; `guard_flonum` proves a Fixnum (unit tests only: the lowering
+still tests the tag of a Float it unboxes); everything holds at the entry.  redef: any guard
+covers in a body without patch points; an effect clears nothing; the entry starts with
+everything checked.  mod.rs: the dependencies read after the passes (jit_opt.rb only).  fold:
+a product that wraps in 64 bits (not caught at first: `3037000500 * 3037000500` wraps to a
+number that is no Fixnum either; `2**32 * 2**32` added to both); a sum past the Fixnums; a
+Float result that is no flonum (jit_opt.rb only).  dce: a snapshot's list is no use (unit
+tests only: the verifier refuses the body, which then runs in the interpreter).
+
+**Not done / not checked.**  Time.  Class and shape facts, types from comparisons (4.1).
+`make test` under GC stress and exit stress with the passes (only `cargo test`'s modes and
+`make test JIT=1`).  The entry's patch point and the `Call`'s (O2).

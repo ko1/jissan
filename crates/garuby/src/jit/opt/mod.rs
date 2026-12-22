@@ -301,6 +301,15 @@ mod tests {
         assert!(s.contains("v4 = const 0x7") && s.contains("v6 = fixnum_add v5, v2 @v1") && s.contains(&format!("v9 = const {:#x}", f(3.0))), "{s}");
         assert!(!s.contains("v10 =") && !s.contains("v11 =") && !s.contains("v3 = const") && !s.contains("v7 = const") && s.contains("v2 = const") && s.contains("v13 = snapshot s1 [v0, v6]"), "{s}");
         assert_eq!(st, Stats { type_guards: 0, redef_guards: 0, folded: 2, dead: 5 });
+        // 2^32 * 2^32 wraps to 0 in 64 bits: no constant
+        let big = crate::value::Value::fixnum(1 << 32).unwrap().raw();
+        let mut t = T::default();
+        let (s, i) = (t.snap(1, &[0]), t.interp(4, &[3]));
+        let insts = vec![Kassan::Const(v(2), big), s, Kassan::FixnumArith { op: Arith::Mul, dst: v(3), a: v(2), b: v(2), state: v(1) }, i];
+        t.block(&[0], insts, Term::Return(v(0)));
+        let (s, st) = opt(t.done(5), true);
+        assert!(s.contains("v3 = fixnum_mul v2, v2 @v1"), "{s}");
+        assert_eq!(st.folded, 0);
         // a folded value is not a branch's condition
         let mut t = T::default();
         let (s, a, b) = (t.snap(1, &[0]), t.edge(1, &[]), t.edge(1, &[]));
