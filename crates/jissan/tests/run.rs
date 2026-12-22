@@ -381,6 +381,45 @@ fn more_values_than_registers() {
 }
 
 #[test]
+fn more_floats_than_registers() {
+    let mut h = Harness::new();
+    for with_call in [false, true] {
+        let mut f = Func::new("many_floats", 32);
+        let b = f.block();
+        let half = f.ins(b, Op::Fconst(0.5f64.to_bits()));
+        let vals: Vec<Val> = (0..24u32)
+            .map(|i| {
+                let x = f.ins(b, Op::LoadSlot(i));
+                let x = f.ins(b, Op::IntToFloat(x.into()));
+                f.ins(b, Op::FBin(FBinOp::Mul, x, half))
+            })
+            .collect();
+        if with_call {
+            f.effect(b, Op::CallRt { helper: h.helper(0, 0), args: vec![] });
+        }
+        let mut r = f.ins(b, Op::Fconst(0));
+        for (i, &v) in vals.iter().enumerate() {
+            r = f.ins(b, Op::FBin(if i % 3 == 0 { FBinOp::Sub } else { FBinOp::Add }, r, v));
+        }
+        for &v in &vals {
+            r = f.ins(b, Op::FBin(FBinOp::Add, r, v));
+        }
+        let r = f.ins(b, Op::FloatToInt(r));
+        f.term(b, Term::Ret(r.into()));
+        let code = h.compile(&f);
+        let slots: Vec<u64> = (0..24).map(|i| 100 + 2 * i).collect();
+        let run = h.check(&code, &slots, &[], &all());
+        let mut want = 0.0;
+        for (i, s) in slots.iter().enumerate() {
+            let v = *s as f64 * 0.5;
+            want = if i % 3 == 0 { want - v } else { want + v };
+        }
+        slots.iter().for_each(|s| want += *s as f64 * 0.5);
+        assert_eq!(run.ret, want as u64);
+    }
+}
+
+#[test]
 fn call_jit() {
     let mut h = Harness::new();
     // the callee doubles its slot 0 and adds a byte of its frame record

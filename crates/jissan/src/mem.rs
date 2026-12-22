@@ -17,7 +17,7 @@ const MAP_ANON: i32 = 0x20;
 const MAP_NORESERVE: i32 = 0x4000;
 const PAGE: usize = 4096;
 
-// J1: libc, through std's link to it.
+// J1a: libc, through std's link to it.
 unsafe extern "C" {
     fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut c_void;
     fn mprotect(addr: *mut c_void, len: usize, prot: i32) -> i32;
@@ -57,7 +57,7 @@ impl CodeMem {
     /// goes.
     pub fn new(size: usize, trampoline: &[u8]) -> Result<CodeMem, MemError> {
         let size = size.max(PAGE).next_multiple_of(PAGE);
-        // J2: reserve; nothing is committed and nothing can be touched yet.
+        // J1b: reserve; nothing is committed and nothing can be touched yet.
         let p = unsafe { mmap(std::ptr::null_mut(), size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0) };
         if p as isize == -1 {
             return Err(MemError::Os);
@@ -78,7 +78,7 @@ impl CodeMem {
     fn protect(&self, from: usize, to: usize, prot: i32) -> Result<(), MemError> {
         let (from, to) = (from / PAGE * PAGE, to.next_multiple_of(PAGE));
         assert!(to <= self.size);
-        // J3: only pages of our own region change.
+        // J1c: only pages of our own region change.
         let r = unsafe { mprotect(self.base.add(from) as *mut c_void, to - from, prot) };
         if r == 0 { Ok(()) } else { Err(MemError::Os) }
     }
@@ -86,7 +86,7 @@ impl CodeMem {
     fn write(&mut self, off: usize, bytes: &[u8]) -> Result<(), MemError> {
         assert!(off + bytes.len() <= self.size);
         self.protect(off, off + bytes.len(), PROT_RW)?;
-        // J4: the pages are ours, in range and writable just now.
+        // J2: the pages are ours, in range and writable just now.
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.base.add(off), bytes.len()) };
         self.protect(off, off + bytes.len(), PROT_RX)
     }
@@ -120,7 +120,7 @@ impl CodeMem {
     /// (docs/jit.md 4.6).
     pub unsafe fn enter(&self, body: usize, vm: usize, regs: usize, frame: usize) -> u64 {
         assert!((self.base as usize..self.base as usize + self.used).contains(&body));
-        // J5: the trampoline is code we wrote with this signature.
+        // J3: the trampoline is code we wrote with this signature.
         unsafe {
             let f: extern "sysv64" fn(usize, usize, usize, usize) -> u64 =
                 std::mem::transmute(self.base.add(self.trampoline - self.base as usize));
@@ -131,7 +131,7 @@ impl CodeMem {
 
 impl Drop for CodeMem {
     fn drop(&mut self) {
-        // J6: the mapping made in `new`; nothing can point into it once the owner is gone.
+        // J1d: the mapping made in `new`; nothing can point into it once the owner is gone.
         unsafe { munmap(self.base as *mut c_void, self.size) };
     }
 }

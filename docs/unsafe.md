@@ -4,7 +4,7 @@
 
 形は saruby の `docs/unsafe_catalog.md`（1.3「Per site group」）に合わせた。「代償」の **M** は測った値、**A** は見込み（未計測）、**—** は safe Rust に代わりが無いもの。
 
-## 1. 数（2026-11-27、fiber-1）
+## 1. 数（2026-11-27 fiber-1、2026-12-22 jit-s1 で `crates/jissan` を追加）
 
 `grep -rn unsafe crates/*/src` の行のうち、`deny` / `forbid` / `allow` の属性とコメントを除いた `unsafe` のキーワード:
 
@@ -14,8 +14,14 @@
 | `crates/garuby/src/fiber_os.rs` | 11 | 10 | Fiber の機械スタックと切り替え（下の 2 章） |
 | `crates/bassan` | 0 | 0 | `#![forbid(unsafe_code)]` |
 | ほかの garuby のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `prism` と `fiber_os` の 2 モジュールだけ |
+| `crates/jissan/src/mem.rs` | 7 | 6 | JIT の実行可能メモリと生成コードへの入口（下の 3 章） |
+| ほかの jissan のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `mem` の 1 モジュールだけ。LIR・検証器・レジスタ割り付け・アセンブラ・emitter は safe |
 
 キーワードが操作より 1 つ多いのは、naked 関数 `switch_stack` が `#[unsafe(naked)]` と `unsafe extern "C" fn` の 2 つを持つため。
+
+jissan でキーワードが操作より 1 つ多いのは、`CodeMem::enter` が `pub unsafe fn` と中の `unsafe { }` の 2 つを持つため。
+
+`grep -rn unsafe crates/*/src | wc -l`（属性とコメントの行も数える、lead がマージのたびに比べる数）: jit-s1 の前 29 → 後 38（+9 = `mem.rs` のキーワード 7 行 + `lib.rs` の `deny` と `allow` の 2 行）。
 
 ## 2. Fiber: 機械スタックと切り替え（`fiber_os.rs`）
 
@@ -60,3 +66,42 @@ saruby（Fiber 関係 23）から持ち込まなかったもの（docs/frames.md
 - `fiber_os.rs` の単体テスト（`cargo test -p garuby --lib fiber_os`）: 2 つのスタックの間の往復（新しいスタックの上で 1,000 段の再帰をして下のページに触れる）、drop したスタックの写像が pool から使い回されること、走っていないスタックからの切り替えと走っているスタックへの切り替えが panic になること。
 - Miri では流していない（naked asm と `mmap` は Miri の外）。
 - Fiber のテスト（`tests/rb/fiber*.rb`、`tests/error/fiber_*.rb`）と、切り替えの費用・メモリの値は docs/frames.md 8.7。safe な口の検査（`RUNNING` の thread-local の読み書き、`assert!` 3 つ）は切り替え 1 回ごとに走る。その費用だけを分けては測っていない（`fiber_os::switch` は `fiber_switch_raw` に inline されていて、`perf record` で `fiber_switch_raw` 全体が往復の 10 %）。
+
+## 3. JIT: 実行可能メモリと生成コードへの入口（`crates/jissan/src/mem.rs`）
+
+設計は docs/jit.md 4.6・4.7。jissan のほかのファイル（`lir.rs`・`verify.rs`・`regalloc.rs`・`x64/asm.rs`・`x64/emit.rs`・`jit.rs`）は safe で、アセンブラは `Vec<u8>` にバイトを書くだけ。`mem.rs` の口は `CodeMem::new` / `install` / `patch`（safe）と `enter`（`unsafe fn`）。
+
+番号は docs/jit.md 4.6 の表（J1 = 写像、J2 = コードの書き込み、J3 = 生成コードの呼び出し）に合わせ、コードのコメント（`// J1a:` など）と同じ。J4（helper の `&mut *vm`）と J5（`Vec` の並びの probe）は garuby の側で、段階 2・4 で足す。
+
+| # | 場所 | 操作 | なぜ safe Rust で書けないか | safe な代わりの案 | 代償 |
+|---|---|---|---|---|---|
+| J1a | `unsafe extern "C" { mmap, mprotect, munmap }` | libc の宣言 | 外部関数の宣言は 2024 edition で `unsafe extern`（`fiber_os.rs` の 1 と同じ形。std が libc に link しているので依存は増えない） | `libc` / `rustix` crate を使う | A: `unsafe` が crate の中に移るだけで無くならない。依存が 1 つ増える |
+| J1b | `CodeMem::new` の `mmap` | コード領域（既定 64 MiB）のアドレス空間を `PROT_NONE`・`MAP_NORESERVE` で予約 | FFI。実行可能にできるメモリは Rust のオブジェクトではない | 無し（LIR を解釈実行するなら JIT ではない） | — |
+| J1c | `CodeMem::protect` の `mprotect` | 書く間だけ read+write、それ以外は read+execute（同時に書けて実行できるページは無い） | FFI。走っているコードのページの保護を変える | 最初から read+write+execute で写像して `mprotect` を無くす | A: W^X が無くなる（生成コードの領域への書き込みがそのまま任意コードの実行になる）。SELinux などで RWX の写像を断る環境では動かない |
+| J1d | `Drop for CodeMem` の `munmap` | 領域を返す | FFI。まだ走っているコードの写像を返すと未定義動作 | 返さない（漏らす） | A: `Jit` を作るたびに 64 MiB のアドレス空間が残る（garuby は 1 つしか作らないので実害は小さい。テストは 20 個ほど作る） |
+| J2 | `CodeMem::write` の `copy_nonoverlapping` | 生成したバイト列を領域に写す。`install`（追記）と `patch`（patch point・jump の書き換え）の両方がここを通る | Rust のオブジェクトではないメモリへの生ポインタの書き込み | — | — |
+| J3 | `CodeMem::enter`（`pub unsafe fn` と中の `transmute` + 呼び出し） | 領域の先頭の trampoline を `extern "sysv64" fn(usize, usize, usize, usize) -> u64` として呼ぶ。trampoline は `rbx` `r12` `r13` を保存して 3 つの固定レジスタに置き、本体を `call` する | Rust がコンパイルしていないコードの呼び出し。生成コードが何をするかは Rust の検査の外（docs/jit.md 4.6 の 1〜5） | — | — |
+
+docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定だったが、jissan のテストが生成コードを走らせるのに要るので `jissan::mem` に置いた（garuby の側は `unsafe { jit.mem().enter(..) }` の 1 か所になる見込み）。`enter` は `unsafe fn` のままにした: LIR は任意のアドレスへの `store` を書けるので、safe な口にすると safe なコードだけでメモリを壊せる。
+
+### 3.1 `mem.rs` が守らせていること / 守らせていないこと
+
+検査している:
+
+- **領域の外に書かない**: `install` は残りの大きさを見て `MemError::Full` を返し、`patch` は「書き込み済みの範囲の中」でなければ `MemError::Range` を返す（`protect` と `write` は `assert!` でも見る）。
+- **`enter` の行き先が領域の中**: `body` が書き込み済みの範囲に無ければ panic。
+- **W^X**: 書く前に read+write、書いた後に read+execute。書き込みの途中で失敗したページは実行できないまま残る。
+
+検査していない（呼ぶ側の決まり）:
+
+1. **`enter` の `body` は emitter が作った本体の先頭で、3 語はそのコードが期待するもの**（`unsafe fn` の契約）。
+2. **`patch` で書き換える所を、いま実行中のフレームが途中まで実行していない**: patch point は 5 バイトの 1 命令で、丸ごと `jmp rel32` に置き換える。1 スレッドで、書き換えは生成コードが helper を呼んでいる間か、生成コードの外でしか起こらない。
+3. **書き込みの間、そのページの生成コードは実行できない**: helper から `install` / `patch` を呼ぶのはよい（戻る前に read+execute に戻る）。別スレッドが同じページを実行していると落ちる（garuby は 1 スレッド）。
+4. **`CodeMem` を drop した後に、そのコードへ入らない・戻らない**: アドレスは `usize` で渡しているので借用検査は効かない。
+5. 定数（`PROT_*`・`MAP_*`・ページ 4096）は Linux x86-64 のもの。`mem` と `jit` は `cfg(all(target_os = "linux", target_arch = "x86_64"))` の下にある。
+
+### 3.2 確かめたこと
+
+- `cargo test -p jissan`: 手で組んだ LIR を走らせるテスト（`tests/run.rs`）、乱数で作った LIR を参照評価器と比べるテスト（`tests/random.rs`、1,200 本 × 入力 4 組）が、どれもこの `mem.rs` を通る。`patch` の前後（`patched_jump`）、領域が一杯になった時の `Full`、範囲外の `patch` の `Range`（`code_memory`・`patched_jump`）。
+- テストの側の `unsafe` は `tests/support/mod.rs` の `enter` の呼び出し 1 か所（`crates/*/src` の外なので上の数には入らない）。helper は `World` を thread-local に持ち、生ポインタを参照外ししない。
+- Miri では流していない（`mmap` と機械語は Miri の外）。

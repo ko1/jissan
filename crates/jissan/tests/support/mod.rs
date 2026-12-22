@@ -168,7 +168,7 @@ impl Run {
 impl Harness {
     pub fn new() -> Harness {
         let mut h = Harness {
-            jit: Jit::new(1 << 20).unwrap(),
+            jit: Jit::new(16 << 20).unwrap(),
             helpers: HashMap::new(),
             funcs: HashMap::new(),
             exit_helper: 0,
@@ -180,9 +180,16 @@ impl Harness {
     }
 
     /// Code that calls `target` and then fills every caller-saved register but `rax` with junk.
+    /// It traps if generated code calls it with a stack that is not aligned as System V asks.
     fn wrap(&mut self, target: usize) -> usize {
         let mut a = Asm::new();
         a.push(RBP);
+        let aligned = a.label();
+        a.mov_rr(RAX, RSP);
+        a.test_ri(RAX, 15);
+        a.jcc(CC::E, aligned);
+        a.ud2();
+        a.bind(aligned);
         a.movabs(RAX, target as i64);
         a.call_r(RAX);
         for (i, r) in [RCX, RDX, RSI, RDI, R8, R9, R10, R11].into_iter().enumerate() {
