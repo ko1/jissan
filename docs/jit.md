@@ -1813,6 +1813,153 @@ continuation into the function's body).  `LoopHead` reaches `enter_jit` through 
 (sp4).
 
 
+### 5.12 Stage 3: what was left to the interpreter's code without the heap's layout (jit3b-builtin, 2026-12-23)
+
+The bundle of what could be done while machine code reads no heap object in line (heap-4 is
+switching the heap: no `Body::`, no `heap.get`, no address kept; a helper may be made thinner).
+
+**The breakdown first** (18635ac, `--jit`; `GARUBY_JIT_STATS=2` for the calls, `perf record -e
+instructions:u` for the shares, callgrind for instructions a call).
+
+| bench | ops done by the interpreter's code | Rust-pushed frames run in a body | where the instructions are |
+|---|---|---:|---|
+| Optcarrot (180 frames, 31.29G) | 21.2M: `Send` 7.27M (`send(*DISPATCH[op])` 1.77M, `send(mode, ...)` / `send(instr)` 1.71M, `rotate!` and `[]=` with 2 indexes 2.68M), `GetConstant` 4.91M, `ArrayElement` 3.54M, `SplatArray` 1.77M, `ToArray` 1.77M, `OptAset` 0.77M, `OptGtgt` 0.69M | 8.0M (3.59M pushed by an op: the `send` of a Symbol) | the helpers that read the heap: `jit_getivar_at` 29 %, `jit_aref` 7 %, `jit_setivar_at` 7 %, `jit_ltlt` 2 %, `jit_getlocal` 1 %; `run_jit` 3.3 %, `send_symbol` 3.1 %, `invoke_block` 2.2 % |
+| nbody (5.56G) | 4.2M: `Send` 2.0M and `GetConstant` 2.0M, both of `Math.sqrt(d2)` | 0.2M | `jit_attr_get` 24 %, `jit_attr_set` 12 %; the `Math.sqrt` send about 580 instructions (`send_slow` 190, `send_op_full`, `invoke`, `math::sqrt` 125), its constant 105 |
+| blocks (2.72G) | 0.2M | 6.24M (blocks called by `each`, `map`, `times`) | `invoke_block` 24 %, `run_jit` 23 % (about 205 a block call), `jit_getlocal` 14 %, `jit_setlocal` 6 % |
+| yield (1.81G) | 0.02M | 0.01M | `jit_getlocal` 26 a call (2 a turn), `jit_setlocal` (5.10) |
+
+(The shares are perf's samples by symbol; callgrind on 40 frames of Optcarrot gives machine
+code 22 %, the five heap helpers 35 %, `run_jit` + `invoke_block` + `jit_yield` 13 %.  Its
+attribution next to machine code is not exact: machine code has no symbols.)
+
+**As built**, one commit each.
+
+1. **A send whose cache holds a builtin** (`Vm::send_builtin`, `DIRECT_BUILTIN`;
+   `Sites::builtins`: the sites whose cache holds a builtin called plainly, `Cache::fast == 1`,
+   when the body is made).  `jit_do_send` -> `send_op` took the builtin from the cache only
+   for a receiver that is a heap object; a module (`Math.sqrt`), an Integer, a Float, a
+   Symbol, nil went `send_op_full` -> `send_slow` -> `call_site`.  `send_builtin` tests the
+   cache with `class_of` (the serial, the class, `fast == 1`, a `Method::Builtin`) and calls
+   the builtin as `send_op_other` does; else `send_op`, the send whole.  `Math.sqrt(x)`: about
+   580 -> 355 instructions (`jit_do_builtin` 118, `invoke` 77, `math::sqrt` 125, `class_of` 34).
+2. **`get_constant` by the cache alone** (`Vm::jit_const`): the frame's record (`r13`) and
+   the cache's number; the value if the cache holds it for the record's `cref` at this
+   `CONST_SERIAL`, else `MISS` and `jit_do_const` as before.  A `COMPACT` record has no
+   `cref` (a descriptor's number is there): `MISS`, the op fills it, and after `FILLS` the
+   callers write the record whole.  The helper brings `frames`' length up to the record
+   first (`jit_len`): a record machine code wrote is past the length until a helper looks
+   (the first version looked with `frames.get` and missed for every native callee whose
+   callers write its record; fixed in the commit after).  105 -> about 15 a read.
+3. **`to_array`, `array_element`, a lone `splat_array`** of an Array (`jit_to_array`,
+   `jit_array_element`): `a, b = x` and `f(*x)`.  What is no Array is `MISS` (the op: `to_ary`,
+   `to_a`, the errors).
+4. **`get_local` / `set_local` without hops** (`jit_getlocal0`, `jit_setlocal0`): 26 -> 23
+   in the helper.  The rest is the heap's accessor (the tag, the table's bound, the body's
+   kind, the variables' bound).
+5. **`opt_aset`** of an Array and an index within it (`jit_aset`: a copy of `opt_aset`'s case,
+   as `jit_ltlt`).  Optcarrot's `OptAset` done by the interpreter's code: 770,133 -> 3,064.
+
+No heap layout in machine code, no reference kept: each helper takes values from VM
+registers and reads through heap.rs's accessors.  No new `unsafe` (101 lines with the word,
+as before).  No BASSAN instruction changed.
+
+**instructions:u** (`perf stat`, least of 3; before = 18635ac):
+
+| bench | `--jit` before | `--jit` after | no `--jit` before | no `--jit` after |
+|---|---:|---:|---:|---:|
+| fib | 1,228,542,736 | 1,228,542,947 | 10,095,807,818 | 10,095,807,752 |
+| tak | 4,459,644,880 | 4,459,645,324 | 33,153,832,765 | 33,153,832,492 |
+| loop | 568,751,207 | 568,751,789 | 5,717,763,039 | 5,717,762,720 |
+| gcd | 789,447,161 | 789,444,745 | 7,041,552,001 | 7,041,550,809 |
+| Optcarrot (180 frames) | 31,291,233,770 | 29,564,469,511 | 47,853,079,374 | 47,853,090,383 |
+| nbody | 5,556,100,170 | 4,982,540,370 | 14,984,874,605 | 14,984,874,313 |
+| mandelbrot | 1,791,078,708 | 1,791,274,306 | 6,915,456,358 | 6,915,456,996 |
+| binary_trees | 8,291,241,501 | 7,385,457,205 | 9,334,047,928 | 9,334,047,251 |
+| alloc_small | 19,576,637,847 | 19,404,123,658 | 19,797,257,480 | 19,805,197,845 |
+| blocks | 2,724,602,212 | 2,690,816,856 | 3,689,349,922 | 3,689,350,364 |
+| yield | 1,807,802,566 | 1,717,683,472 | 5,817,638,276 | 5,817,638,468 |
+
+`p 1`: 17,654,172 -> 17,654,481.  vm.rs is not changed (the interpreter's numbers move by
+the layout of the binary: alloc_small +0.04 %, the others under 0.001 %).  Against ZJIT
+(docs/jit.md 1.1's run: Optcarrot 17.3G, blocks 2.07G, yield 0.97G, nbody 5.06G): nbody is
+below it; the other three are not.
+
+**What the rest of the difference is.**
+
+* Optcarrot (29.56G, ZJIT 17.3G): the helpers that read the heap are about 10G (getivar
+  about 17 instructions in the helper for about 3 in line, 400M+ calls in 180 frames; aref,
+  setivar, ltlt, getlocal, `attr_*`): stage 4 after heap-4's layout.  Not the heap: frames
+  that Rust pushes (8.0M: the `send` of a Symbol 3.5M at about 550 instructions with
+  `send_symbol` 190 and `run_jit` 130 to 170; blocks called by builtins 4.4M at about 300),
+  about 3G; builtin sends (2.7M at about 250).
+* blocks (2.69G, ZJIT 2.07G): 6.24M block calls by `each` / `map` / `times` at about 205
+  (1.28G) and `get_local` / `set_local` (0.5G, the heap).
+* yield (1.72G, ZJIT 0.97G): 2 `get_local` and 1 `set_local` a turn are about 70 of 173
+  instructions (the heap); the rest is the yielder's loop and the block's arithmetic with
+  its guards (the optimizer, docs/jit-opt.md).
+* nbody (4.98G, ZJIT 5.06G): `jit_attr_get` / `jit_attr_set` are a third (the heap); the
+  `Math.sqrt` send is 355 a call.
+
+**Tried and not kept: one function for a block called by a builtin.**  `invoke_block_jit`
+(the checks of `enter_block_fast`, the frame, the call of the body as `run_jit`, called first
+in `invoke_block` when bodies exist): callgrind on `ary.each { |x| }` gives 184 instructions
+in it against 205 for `invoke_block` + `run` + `run_jit`, and blocks.rb was 2,767.7M with it
+against 2,722.6M without (`--jit`), 3,720.5M against 3,689.3M without `--jit` (+0.84 %: the
+test in `invoke_block`).  The same result as jit3b-yield's `jit_invoke_block`.  By line there
+is no one place: the frame record's 12 fields (about 18), the nil fill (12 to 18), bounds
+checks of `blocks`, `codes`, `ops`, `entries`, `regs`, `frames` (about 20), two prologues
+and epilogues, `Result` through memory.  What would be under 100: the builtin's frame calls
+a stub of machine code that does what a native `yield` does (5.10: 35 instructions; the
+builtin's frame has the block in `blk` as a yielder's has), with a descriptor for a block
+called from a builtin's frame; or the iterators as prelude Ruby (then stage 5 inlines the
+block).  Neither is in this bundle.
+
+**Not done, and why.**
+
+* **Sends inside `Try`, exceptions across native frames (item 4).**  Counted first: no
+  `rescue` / `ensure` in the ten benches or the prelude, one `ensure` in Optcarrot (nes.rb:95,
+  around the frame loop: 180 turns).  No instruction of the benches would move.
+* **`enter_jit` (item 5).**  Bodies entered by `run`'s loop: 13,614 in Optcarrot's 180
+  frames (3.0M before OSR and `run_jit`; 8.0M go through `run_jit`).  At 60 instructions
+  that is under 1M of 29.6G: `run` is not touched.
+* **A leaner call of a builtin** (the operands as immediates, the arguments stored by
+  machine code at the callee's frame): about 40 of 355 instructions; `invoke` (the builtin's
+  frame, 77) and the builtin itself are the interpreter's.
+* **The `send` of a Symbol from machine code** (`send(*DISPATCH[op])`): goes `jit_do_send`
+  -> `send_op` -> `send_op_other` -> `send_symbol` -> `run` -> `run_jit`.  A direct entry
+  would save about 40 of 550.
+* **Reading one environment once for several variables** (yield.rb's block reads two and
+  writes one of the same environment): a helper per pair would save a call; left for the
+  in-line read of stage 4.
+
+**Checked.**  tests/rb/jit_builtin_call.rb (9 groups) and tests/rb/jit_const_array.rb (7
+groups), expected from CRuby master, in the modes of tests/run.rs (thresholds 1, 3, 30;
+plain, GC stress, exit stress 3, `GARUBY_NO_OPT=1`).  `cargo test --release`: 0 failed, 0
+warnings.  jitfuzz seeds 500001 to 501000: `jit` 0, `crash` 0, `timeout` 0 (`interp` 41,
+`invalid` 4: not the JIT's).
+One-line breakages (one binary with each guard switched off by an environment variable,
+not committed; each run on jit_builtin_call / jit_const_array / jit_ops / jit_calls at
+thresholds 1, 3, 30, plain, exit stress and `GARUBY_NO_OPT=1`; the binary without a breakage:
+0 runs differ).  Caught: `send_builtin` without the class (14 runs differ) or the serial (9);
+`jit_const` without `CONST_SERIAL` (25); `jit_aset` without the frozen test, the redefinition
+flag or the class (6 each: group 7); `jit_to_array` giving what is no Array (9).  `jit_const`
+without the `cref` compare was **not caught at first**: nothing ran one function under two
+scopes (a block under `module_eval` keeps its lexical scope).  Group 2b was written for it
+(the body of `class << o` and a method defined in it, for objects of two classes: one
+function, a scope per object) and catches it at the three thresholds.  **Not caught**:
+(1) `jit_const` without the `COMPACT` test: the compare is then of the cache's `cref` with
+a descriptor's number, which misses unless the two numbers are equal; it can be wrong (a
+function that runs under two scopes, called natively, when its descriptor's number equals
+the other scope's), and no test makes the numbers collide.  (2) `send_builtin` without
+`fast == 1`: not wrong, only slower: a site in `Sites::builtins` has no block, splat or
+keywords whatever its cache holds later, and a cache that holds `send` (`fast == 2`) calls
+the builtin `send`, which is the send.
+
+**Not checked.**  Times (sp4).  `make test` and `make test STRESS=1` (the manager's).
+Refinements (garuby has no `refine`).  Whether the perf shares of the helpers are exact
+(sampled); the calls of `jit_getivar_at` were not counted.
+
+
 ## 6. Stages
 
 Each is one agent task that merges on its own.  Instruction counts are on this machine against
@@ -1826,7 +1973,7 @@ docs/unsafe.md.
 | **0 runway** (interpreter; no machine code) | 5's first five rows; `--jit` flags that count and report but compile nothing; the test modes | `--jit` off: the five benches within ±0.3 %; `--jit` on: all tests pass, stats show the counters | the call path (CLAUDE.md: measure every change to it) |
 | **1 backend** (`crates/jissan`; no Ruby) **done 2026-12-22, 2.6** | TOSSAN, linear scan, x86-64 assembler, code memory, patching; tests that build TOSSAN by hand and run it (arithmetic, loops, calls to Rust, side-exit stubs, a patched jump) and compare encodings with bytes from GNU `as` | `cargo test -p jissan`; J1–J2 in docs/unsafe.md | encoder bugs (hence the byte tests); the allocator at calls and block parameters |
 | **2 first light** **built 2026-12-22, 5.2; the gcd gate met in the second round (5.4: 2.23G)** | `Kassan`, the builder (1:1, Fixnum `opt_*` with guards and snapshots, everything else `Interp`), the lowering, `EnterJit`, `jit_op`, `jit_exit`, `EXC`; J3–J4 | gcd <= 2.5G (now 7.04G; YJIT 3.73G, ZJIT 4.55G; expected about 1.5G: 39.1M loop turns at ~14 instructions, the caller's loop still interpreted); every test under JIT threshold 1, + GC stress, + exit stress | the two-way bridge and `ENTRY` frames; nested `run` depth |
-| **3 calls** (sp4) **Float ops built 2026-12-22, 5.3 (the stage's first bundle); JIT -> JIT calls built 2026-12-22, 5.6 (the second: both gates met); helpers for single ops, `attr_*` and blocks in their bodies, 5.9 (bundles 4 and 5: Optcarrot 32.2G, below the interpreter); native `yield`, 5.10 (yield 1.82G, blocks 2.74G)** | (decided, docs/jit-survey.md C6: the 1-store frame is the stage's second commit, measured before and after) JIT -> JIT calls on the send caches (frame record, depth check, class and serial guards), builtins called from JIT code, `attr_reader` / `attr_writer` in line, exceptions through native frames | fib <= 1.80G total, i.e. <= 60 a call (now 10.10G; ZJIT 2.00G, YJIT 2.10G; expected 56.5 a call); tak below ZJIT's 6.47G | `unwind` split across native frames; `break` / `return` through JIT frames |
+| **3 calls** (sp4) **Float ops built 2026-12-22, 5.3 (the stage's first bundle); JIT -> JIT calls built 2026-12-22, 5.6 (the second: both gates met); helpers for single ops, `attr_*` and blocks in their bodies, 5.9 (bundles 4 and 5: Optcarrot 32.2G, below the interpreter); native `yield`, 5.10 (yield 1.82G, blocks 2.74G); builtins by the cache, constants and Array ops by helpers, 5.12 (Optcarrot 29.6G, nbody 4.98G)** | (decided, docs/jit-survey.md C6: the 1-store frame is the stage's second commit, measured before and after) JIT -> JIT calls on the send caches (frame record, depth check, class and serial guards), builtins called from JIT code, `attr_reader` / `attr_writer` in line, exceptions through native frames | fib <= 1.80G total, i.e. <= 60 a call (now 10.10G; ZJIT 2.00G, YJIT 2.10G; expected 56.5 a call); tak below ZJIT's 6.47G | `unwind` split across native frames; `break` / `return` through JIT frames |
 | **4 heap and loops** (sp4) | OSR entries; ivar get / set, `Array#[]` / `[]=` / `<<`, Integer `[]`, constants, `GetLocal` / `SetLocal`, `yield` to JIT code, `send(sym, ...)`; J5 | loop <= 0.6G (now 5.72G; the JITs 11.49G; expected about 0.3G: 6 instructions a turn); Optcarrot <= 24G (now 47.8G; YJIT 17.4G, ZJIT 17.3G), checksum 59662 | the layout probe; shape and class invariants; the estimate for Optcarrot is the least sure of all |
 | **5 optimizer** (several tasks, each with a gate; order by profile) | (a) type propagation and guard removal; (b) patch points and assumptions, serial and redefinition checks gone; (c) inlining of small methods, `attr_*`, blocks into prelude iterators; (d) unboxed Float and Integer; (e) recompilation on exits; (f) frame records elided or compacted; (g) root maps, no nil-fill; (h) code GC | Optcarrot below ZJIT's 17.3G, then by time on sp4; fib below 40 a call | deopt of inlined frames; invalidation while frames are live |
 | **6 arm64** | a second emitter under the TOSSAN | the same tests on an arm64 machine | — |
