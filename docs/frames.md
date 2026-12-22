@@ -65,6 +65,8 @@ struct CFrame {
 
 `Vm::regs` はいまのまま使う。callee の `base` は caller の `top`（`base + nregs + nenv`）、builtin が呼ぶものは `Args::top()` から、という置き方は変えない。YARV の VM stack（値は下から、control frame は上から伸びる 1 本の領域）のように 1 本にまとめることはしない: `Vec<Value>` と `Vec<CFrame>` の 2 本の方が、型が分かれて境界チェックも Rust の安全な添字のまま（`unsafe` を増やさない）。
 
+**動かないスタック**（jit-s0、2026-12-22、docs/jit.md 3.2）: 2 本とも、context（`Ctx`）を作るときに容量いっぱいを 1 度だけ確保し（`Ctx::with_stacks` の `Vec::with_capacity`）、以後は再確保しない。JIT のコードが `regs` と `frames` の中のアドレスを呼び出しをまたいで持つため。`regs` の長さは容量の中で伸ばす（`Vm::grow` の `resize`。容量の中なので動かない）ので、使っていない容量は resident にならない。`Ctx::regs_base` / `frames_base` は確保した場所の写しで、debug build は `grow` と `push_frame` のたびに「動いていない」ことを assert する。足りなくなったら SystemStackError（6 章）。`Ctx::default()` は走らない context の置き場所（Fiber の表の空き・root の身代わり）で、容量 0。
+
 ## 2. 呼び出しと戻り
 
 ### 2.1 `run` の形
@@ -196,6 +198,7 @@ raise の時点の cfs から作れる。
 ## 6. SystemStackError と深さ
 
 - **フレームの数**: `frames.len()` が `MAX_FRAMES` を超える push は SystemStackError（積む前に検査。`enter` の代わり）。値は 10,000（いまの `MAX_DEPTH` と同じ）。数えるのは cfs のフレーム全部（builtin のフレームを含む）。CRuby master はメソッドだけの再帰で 11,913 段、`1.times { 再帰 }` で 3,971 段、`[1].each { 再帰 }` で 4,095 段（この機械で確かめた、1 回）。garuby は前者で 10,000 段、後者は 3 フレーム/段なので 3,333 段になる。
+- **レジスタの数**（jit-s0、2026-12-22）: `regs` は固定の容量になった（1.2）。`Vm::reserve(top)`（`SMALL_FRAME` = 16 を超えるフレームと、builtin の引数を置くところ全部）は `top` が `Ctx::reg_limit` を超えると SystemStackError にする。`reg_limit` は main の context で 16,777,216（アドレス空間 128 MiB）、Fiber の context で 2,097,152（16 MiB、機械スタックと同じ）。容量はそれに `MAX_FRAMES * SMALL_FRAME`（160,000）を足した数で、16 レジスタ以下のフレームは検査なしで積める余白（JIT のコードが検査なしで積む。docs/jit.md 3.2）。フレームではこの上限に届かない（10,000 段 × 1,677 レジスタ）。届くのは 1 回の呼び出しの引数: `f(*a)` は `a` の要素をレジスタに置くので、**上限より多い要素の splat は SystemStackError になった**（それまでは `regs` が伸びた。main で 3,000,000 個は通り 20,000,000 個は SystemStackError、Fiber の中では 3,000,000 個が SystemStackError: `tests/run.rs` の `fixed_register_stack`）。最初の版は上限を 1,000,000（10,000 段 × 100）にして rubyharness の `cruby_test_ruby_fixes_1017`（`splat_rest(*(1..3_000_000))`）を落とした（actual: SystemStackError、expected: 3000000）。
 - **Rust の再帰**: 残るのは入れ子の `run`（builtin から Ruby、まれな op）だけ。入れ子の `run` に入る時にネイティブスタックの使用量を調べ（`run_main` の入口と今の局所変数のアドレスの差。参照を整数にするだけで `unsafe` は要らない）、上限を超えたら SystemStackError にする（Rust のスタックが溢れて SIGSEGV で落ちる道を塞ぐ）。
   - **入れ子の `run` 以外の再帰**（deepnest-1、2026-12-16）: 同じ下限（`Vm::native_floor`、上限を超えるアドレス）を、`eval` / `require` / `load` の parse とコンパイルにも使う。コンパイラは `Compiler::expr` の入口で見て `CompileError { too_deep }` を返し、呼び手が SystemStackError にする。prism の AST の読み込み（`Reader::node`、1 段約 0.5〜0.7 KB）は生成コードで失敗の道が無いので、先に `prism_generic::deeper_than` が再帰無しで深さを数え、残りのスタック / 1 KB を超えたら読まずに SystemStackError（node は 5 byte 以上なので、小さい buffer は数えない）。prism の C の再帰（`pm_serialize_node` 1 段約 80 B、`v + v` は 2 byte で 1 段）は止められないので、ソース 1 byte あたり 128 B が残りに収まらないときだけ、その大きさのスタックのスレッドで C を呼ぶ（`prism::call_within`）。builtin の `Array#flatten` / `join` / `hash`・`Hash#hash` の入れ子も `Vm::check_native_stack` で見る。main のスクリプト自身の parse とコンパイルは `run_main` の前なので見ない（256 MB）。
   - **訂正**: 設計の最初の版は「入れ子 1 段には少なくとも builtin と Ruby のフレームが 1 つずつ要るので、深さは `MAX_FRAMES / 2` で抑えられる」と書いていた。これは誤り。`slow_op` から入れ子にする道（補間の `to_s`、`method_missing`、演算子の再定義、クラス本体、`===`）は builtin のフレームを積まないので、1 段 1 フレームで `MAX_FRAMES` 段まで入れ子になる（下の表の `to_s` と `mm`）。

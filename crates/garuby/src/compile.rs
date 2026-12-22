@@ -93,9 +93,12 @@ pub struct Unit {
     pub path: String,
     /// The top level.
     pub main: FuncId,
-    /// Its functions are `first_func ..`; `funcs` is for `--dump` only.
+    /// Its functions are `first_func ..`; `funcs` is for `--dump` and the JIT's input
+    /// (docs/jit.md 2.1), the interpreter runs `codes`.
     pub first_func: u32,
     pub funcs: Vec<Func<Insn>>,
+    /// JIT mode: `maps[i]` is what `lower` decided for `funcs[i]` (empty otherwise).
+    pub maps: Vec<crate::code::LowerMap>,
     pub infos: Vec<FuncInfo>,
     /// `codes[i]` is the executable form of `funcs[i]`.
     pub codes: Vec<UnitCode>,
@@ -167,6 +170,8 @@ impl std::fmt::Display for Unit {
 pub struct CompileState {
     /// Emit the `opt_*` instructions.
     pub opt: bool,
+    /// Lower for the JIT: the counting ops, and the maps of `Unit::maps` (docs/jit.md 4.5).
+    pub jit: bool,
     next_func: u32,
     nsites: u32,
     nclass_defs: u32,
@@ -178,7 +183,7 @@ pub struct CompileState {
 }
 
 impl CompileState {
-    pub fn new(opt: bool) -> Self { CompileState { opt, next_func: 0, nsites: 0, nclass_defs: 0, nivcs: 0, strings: HashMap::new(), native_floor: 0 } }
+    pub fn new(opt: bool) -> Self { CompileState { opt, jit: false, next_func: 0, nsites: 0, nclass_defs: 0, nivcs: 0, strings: HashMap::new(), native_floor: 0 } }
 }
 
 #[derive(Debug)]
@@ -361,8 +366,10 @@ impl<'a> Compiler<'a> {
         let first_site = st.nsites;
         let mut tables = Tables { first_site, sites: vec![None; (c.ncaches - first_site) as usize], first_class_def: st.nclass_defs, class_defs: Vec::new(), first_ivc: st.nivcs, nivcs: 0 };
         let mut scopes = c.scopes;
+        let mut maps = Vec::new();
         let codes = funcs.iter().zip(&infos).enumerate().map(|(k, (f, i))| {
-            let (code, reg) = lower(f, i, &mut tables);
+            let (code, reg, map) = lower(f, i, &mut tables, st.jit);
+            maps.extend(map);
             // `env_reg` was the value of the `new_env`: now its register.
             if let Some(s) = scopes.get_mut(&(first_func + k as u32)) && let Some(r) = s.env_reg {
                 s.env_reg = Some(reg[r as usize]);
@@ -376,7 +383,7 @@ impl<'a> Compiler<'a> {
         // A send in code that nothing reaches was dropped by the builder: its site stays unused.
         let unused = SendSite { mid: Sym(0), args: Default::default(), vcall: false, fcall: false, block: SiteBlock::None, splat: false, kw: false };
         let sites = tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect();
-        Unit { file, path: path.to_string(), main, first_func, funcs, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string, strings: c.new_strings, sigs: c.sigs, scopes }
+        Unit { file, path: path.to_string(), main, first_func, funcs, maps, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string, strings: c.new_strings, sigs: c.sigs, scopes }
     }
 }
 

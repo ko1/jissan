@@ -1,7 +1,10 @@
 # The shared Ruby test harness (~/ruby/rubyharness): `make test`, `make test CAT=array`,
-# `make test STRESS=1`.  The Rust tests are `cargo test`.
+# `make test STRESS=1`, `make test JIT=1` (also with STRESS=1).  The Rust tests are `cargo test`.
 
-INTERP ?= ./target/release/garuby
+# JIT=1: JIT mode, everything hot at its first call (docs/jit.md 4.7)
+JIT ?=
+JIT_ENV = GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1
+INTERP ?= $(if $(JIT),env $(JIT_ENV) ,)./target/release/garuby
 # the oracle: installed CRuby master, as saruby and koruby use
 RUBY ?= $(firstword $(wildcard $(HOME)/ruby/install/master/bin/ruby) ruby)
 RUBYHARNESS ?= $(HOME)/ruby/rubyharness

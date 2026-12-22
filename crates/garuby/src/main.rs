@@ -2,11 +2,12 @@ use garuby::{compile, prism, vm};
 use std::os::unix::ffi::OsStringExt;
 use std::process::exit;
 
-const USAGE: &str = "usage: garuby [--dump | --dump-code] [--no-opt] [-I DIR]... [-r LIB]... (FILE | -e SOURCE) [ARGUMENT...]\n  -I DIR       put DIR before the others in $LOAD_PATH (as CRuby: -IDIR too, several in order)\n  -r LIB       require LIB before the script (as CRuby: -rLIB too, several in order)\n  --dump       print the BASSAN code instead of running it\n  --dump-code  print the linear code the interpreter runs\n  --no-opt     compile without the opt_* instructions: their sends instead (also GARUBY_NO_OPT=1)";
+const USAGE: &str = "usage: garuby [--dump | --dump-code] [--no-opt] [--jit] [-I DIR]... [-r LIB]... (FILE | -e SOURCE) [ARGUMENT...]\n  -I DIR       put DIR before the others in $LOAD_PATH (as CRuby: -IDIR too, several in order)\n  -r LIB       require LIB before the script (as CRuby: -rLIB too, several in order)\n  --dump       print the BASSAN code instead of running it\n  --dump-code  print the linear code the interpreter runs\n  --no-opt     compile without the opt_* instructions: their sends instead (also GARUBY_NO_OPT=1)\n  --jit        lower for the JIT compiler and count calls and loop turns; nothing is compiled yet (also GARUBY_JIT=1)\n  --jit-threshold=N  the calls, or loop turns, before a function is compiled (default 30; also GARUBY_JIT_THRESHOLD=N); only with --jit\n  --jit-code-size=N  MiB of machine code (default 64); --jit-dump=hir,lir,asm  print what is compiled\n  GARUBY_JIT_STATS=1 (2: all counters) reports at the end; GARUBY_JIT_EXIT_STRESS=N takes every N-th side exit";
 
 fn main() {
     let (mut dump, mut dump_code, mut source) = (false, false, None);
     let mut opt = !std::env::var("GARUBY_NO_OPT").is_ok_and(|v| v == "1");
+    let mut jit = garuby::jit::Options::from_env().unwrap_or_else(|e| die(&format!("garuby: {e}")));
     // As CRuby: the options end at the script's path (or, with -e, at the first argument that is
     // not an option); what follows is ARGV.  `--` ends the options too.
     let mut args = std::env::args_os().skip(1);
@@ -39,6 +40,7 @@ fn main() {
             }
             Some(a) if a.starts_with("-r") => requires.push(a[2..].to_string()),
             Some("--") => options_done = true,
+            Some(a) if a.starts_with("--jit") && let Some(r) = jit.arg(a) => r.unwrap_or_else(|e| die(&format!("garuby: {e}\n{USAGE}"))),
             _ => {
                 if source.is_none() {
                     let Some(file) = arg.to_str() else { die("garuby: the script's path is not UTF-8") };
@@ -77,6 +79,7 @@ fn main() {
             panic!("<internal:prelude>:{}: {}", prelude_pr.line_of(e.loc.start), e.msg);
         }
         let mut st = compile::CompileState::new(opt);
+        st.jit = jit.on;
         let prelude = match compile::compile_unit(&mut st, &prelude_pr, compile::PRELUDE, "<internal:prelude>", "<main>") {
             Ok(u) => u,
             Err(e) => panic!("<internal:prelude>:{}: {}", e.line, e.msg),
@@ -113,6 +116,8 @@ fn main() {
         }
         let out = Box::new(std::io::BufWriter::new(std::io::stdout()));
         let mut vm = vm::Vm::new(st, out);
+        let jit_stats = jit.stats != 0;
+        vm.jit.opts = jit;
         for u in units {
             vm.add_unit(u);
         }
@@ -124,6 +129,9 @@ fn main() {
         if std::env::var("GARUBY_GC_STATS").is_ok_and(|v| v == "1") {
             let s = vm.gc_stats();
             eprintln!("gc: {} collections, {} bytes allocated, {} bytes live after the last one, {} objects at the end, {} classes and modules ({} slots)", s.collections, s.total_bytes, s.live_bytes, vm.heap_len(), vm.class_count(), vm.class_slots());
+        }
+        if jit_stats {
+            eprint!("{}", vm.jit_stats());
         }
         r.map(|_| ())
     };

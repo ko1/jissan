@@ -5,7 +5,9 @@
 
 use crate::insn::Sym;
 
+// A register is one machine word, which JIT code reads and writes (docs/jit.md 4.1).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(transparent)]
 pub struct Value(u64);
 
 impl Default for Value {

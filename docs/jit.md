@@ -1,8 +1,10 @@
 # garuby: the JIT compiler (design)
 
-Status (2026-12-22): jit-0 wrote the design; **stage 1 (the backend, `crates/jissan`) exists**
-(jit-s1, section 2.6 says what it settled and where it differs from the plan); nothing of it is
-connected to garuby yet.  Asked for by the user on
+Status (2026-12-22): jit-0 wrote the design; **stage 0 (the runway, section 6) is implemented**
+(jit-s0: fixed stacks, the lowering map, `--jit` counting; what it settled is marked "stage 0:"
+below and its numbers are in 5.1) and **stage 1 (the backend, `crates/jissan`) exists**
+(jit-s1, section 2.6 says what it settled and where it differs from the plan); the backend is
+not connected to garuby yet, no machine code runs.  Asked for by the user on
 2026-12-22 ("JIT 進めましょう。IR は BASSAN で十分だろうか？さらに IR 要る？ … 最高速の Ruby
 処理系作りましょう。unsafe は最小限でいきましょう。ただ、要るのもわかるので、躊躇しないでいいです。").
 It fills in design.md 8–11 and 15 (backend, low-level IR, calling convention, deopt metadata,
@@ -105,6 +107,25 @@ only"), not from `Code`: `Code` has lost the SSA form (phi moves, coalesced regi
 
 Stage 0 keeps this map (per function, made by `lower`, or made again by running `lower` when a
 function gets hot: to be decided by its memory, stage 0 measures it).
+
+Stage 0: it is kept, made by `lower` in JIT mode only (`code::LowerMap`, one per function in
+`Unit::maps`; `Vm::jit_input(func)` gives the BASSAN function and its map).  Memory: 176,788
+bytes for Optcarrot and the prelude (868 functions, 18,641 values, 18,228 instructions: 9.7
+bytes an instruction), so running `lower` again on demand is not worth its complication.  It has:
+
+* `reg[value]`: the register, or `NO_REG` (a `lit` read only as the literal of `opt_*_imm` ops:
+  this is the list of the folded `lit`s; a value nothing defines);
+* `inst_pc[n]`: the pc of the op of instruction `n` (numbered in block order, a `Try`'s
+  instruction after those of its block: `inst_base[block] + i`), or `NO_PC`: a folded `lit`, a
+  `lit nil` that is not emitted because its register is nil from the frame's start (it **has** a
+  register: JIT code must nil-fill as the interpreter does, 3.1), or an instruction nothing
+  reaches.  `lower`'s later passes move ops (`compact`) and copy them (`copy_tails`); the map
+  follows them, and names the original of a copied tail.  A fused `opt_*_branch` op is at its
+  comparison's pc, the `Branch` after it is the terminator's;
+* `loop_heads`: (block, pc of its `loop_head` op) for each loop header (4.5).
+
+A debug build checks the map against the ops at the end of every `lower` (`check_map`), so
+`cargo test`'s JIT modes check it for every function of the test programs.
 
 ### 2.2 HIR: `bassan::Func<Hir>`
 
@@ -343,6 +364,35 @@ Running out of registers is a SystemStackError, as running out of frames is toda
 not resident.  The callee's frame is then at a compile-time offset from the caller's:
 `rbx + 8 * frame`.
 
+Stage 0, as built (vm.rs `Ctx::with_stacks`, `Vm::grow`, docs/frames.md 6):
+
+* both are `Vec`s allocated once with their whole capacity (`Vec::with_capacity`) and never
+  grown past it, which is what a boxed array with a length would be; every use of `frames`
+  (`last`, `pop`, `truncate`, the slice patterns of `Op::Return`) stays as it was, and the hot
+  paths compile to the same code.  `Ctx::regs_base` / `frames_base` are the mirrors of their
+  addresses (a `Vec`'s field order is not fixed, 4.1); debug builds assert at every `grow` and
+  `push_frame` that the buffers are where they were;
+* capacities: `frames` `MAX_FRAMES + 1` records.  `regs`: `reg_limit + REG_MARGIN`, where
+  `reg_limit` is 16,777,216 (128 MiB of address space) for the main context and 2,097,152
+  (16 MiB, as its native stack) for a fiber's, and `REG_MARGIN = MAX_FRAMES * SMALL_FRAME`
+  (160,000).  `Vm::reserve(top)` (every frame of more than `SMALL_FRAME` registers, every
+  builtin call) raises SystemStackError when `top > reg_limit`; the frame limit stays 10,000
+  for every context.  **Not "10,000 frames of 100 registers" (section 7)**: the first version
+  had that (1,000,000) and failed rubyharness's cruby_test_ruby_fixes_1017, `f(*(1..3_000_000))`
+  (actual: SystemStackError, expected: 3000000): a splat's elements go to registers, so the
+  limit is set by one call's arguments, not by the frames.  A splat of more elements than the
+  limit is a SystemStackError now (it grew `regs` before);
+* **`regs.len()` still grows lazily** (by `resize` within the capacity, so nothing moves): safe
+  Rust has no way to get a zero-page-backed `Vec<Value>` of full length, and writing 9 MB of
+  nil at start would be resident memory and startup time for every run.  So the registers
+  past `len` are allocated but not yet `Value`s.  **Stage 3 must choose**: (a) in JIT mode
+  create each context at full length (resident 135 MB for the main context, 18 MB a fiber:
+  too much, unless the limits get a JIT-mode value),
+  which keeps "no register check for a small frame" as written below; or (b) JIT code compares
+  the callee's top with a mirror of the initialized end and calls a helper that grows (one
+  compare a call, no memory).  The interpreter's fast call makes check (b) today (its
+  `first_chunk_mut` is a length check).
+
 Checks per call: the frame depth (one compare against the end of `frames`).  The register stack
 needs no check for a callee frame of at most `SMALL_FRAME` (16, vm.rs:437) registers if the
 capacity leaves `MAX_FRAMES * SMALL_FRAME` slots past the limit that larger frames are checked
@@ -570,6 +620,17 @@ inlined frames and fills their registers from the snapshot.
   block with a back edge; `lower` knows them).  At the threshold (`--jit-threshold`, default
   to be tuned in stage 2; YJIT and ZJIT use 30 calls) the function is compiled, on the spot, in
   the same thread.
+  Stage 0: the counter is the op's operand (the VM counts in the op, as it writes the ivar
+  caches: no table, and the report reads the ops).  `Enter` is op 0, before the entry block's
+  pc.  A loop header is a block that a depth-first walk reaches again while it is on the walk's
+  path; its `loop_head` is the block's first op, so it counts the entries of the loop and its
+  turns.  In JIT mode `lower` does not look through an empty loop header (`while x`: a block
+  that is only its branch), or the back edge would pass its `loop_head` by: **JIT-mode code
+  differs from the interpreter's code by more than the counting ops** at such headers (one
+  more branch a turn).  Both ops are done in `other_op` (not in `run`); at the threshold they
+  call `Vm::hot(osr)` (jit/mod.rs), which is where stage 2 compiles; the default threshold is
+  30 for both (`jit::DEFAULT_THRESHOLD`), one switch for calls and loop turns until stage 2
+  or 4 tunes them.
 * **OSR** is required, not optional: Optcarrot's `CPU#run` is called once per frame and loops
   inside (`begin ... end while`, cpu.rb:926–946), `PPU#main_loop` is called once and never
   returns (`while @run`, ppu.rb:950), and the benchmarks' drivers are top-level `while`s (the
@@ -655,6 +716,16 @@ Checks: (3) by `GARUBY_GC_STRESS` in debug builds (the GC count panics on a stal
   with a small heap and without opt (run.rs:42–56); add JIT (threshold 1), JIT + GC stress,
   JIT + exit stress, JIT + no-opt.  `make test JIT=1` (and `STRESS=1 JIT=1`) for the harness,
   compared with CRuby master as today.
+* Stage 0: all of the above exist (jit/mod.rs `Options`; `garuby --help`).  `--jit-threshold`,
+  `--jit-code-size` (MiB) and `--jit-dump` do not turn the JIT on by themselves; a wrong value
+  ends the process.  `GARUBY_JIT_STATS=1` prints to stderr at the end: the switches, the
+  functions and loops that count, were entered and reached the threshold, the sums of the
+  counters, the bytes of the maps, and the ten largest counters (`=2`: all); without `--jit`
+  it prints `jit: off`.  `--jit-code-size`, `--jit-dump` and `GARUBY_JIT_EXIT_STRESS` are
+  parsed and kept (`Vm::jit.opts`) for the stages that use them.  The four test modes are in
+  tests/run.rs (`ruby_programs_with_jit*`; `uncaught_exceptions` runs in JIT mode too, so the
+  backtraces' lines are checked with the counting ops in the code), `JIT=1` in the Makefile
+  sets `GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1`.
 
 ## 5. What the interpreter gives up
 
@@ -668,6 +739,30 @@ Stage 0 touches the interpreter's hot paths; its gate is that it costs nothing m
 | `Op::Enter` / `Op::LoopHead` / `Op::EnterJit` | code.rs, `slow_op` | none when off (not emitted); when on, one more op per call and per loop turn until compiled |
 | `Vm::jit_err`, helper entry points | vm.rs | none |
 | stage 4: `objs_ptr` mirror, `#[repr(u8)]` on `Body` | heap.rs | one store per allocation; gate as above |
+
+### 5.1 Stage 0, measured (jit-s0, 2026-12-22)
+
+instructions:u on this machine, 3 runs each (the largest spread of a row is 0.0001 %), `--jit`
+off, against master bb5ae7e built the same way:
+
+| bench | master | stage 0, `--jit` off | change | stage 0, `--jit` (nothing compiled) |
+|---|---:|---:|---:|---:|
+| fib(35) | 10,095,732,546 | 10,095,714,730 | −0.0002 % | 13,440,815,094 |
+| tak | 33,153,735,986 | 33,153,838,773 | +0.0003 % | 44,265,894,204 |
+| loop | 5,717,665,674 | 5,717,765,867 | +0.0018 % | 11,418,384,313 |
+| gcd | 7,041,452,915 | 7,041,556,776 | +0.0015 % | 12,520,558,952 |
+| Optcarrot -f 180 (checksum 59662) | 47,806,564,369 | 47,819,200,553 | +0.026 % | 57,009,872,895 |
+| `-e 'p 1'` | 17,584,601 | 17,591,357 | +6,756 | 18,255,802 |
+
+(First run of each; all runs are in the report of jit-s0.)  fib per call: unchanged (−18K
+instructions over 29.86M calls).  With `--jit` a counting op costs about 112 instructions (fib:
++3,345M over 29.86M calls; loop: +5,701M over 50M turns): it goes through `slow_op`, `opt_op`
+and `other_op`.  That is the price of not touching `run` in this stage; stage 2 must not leave
+a function counting for ever (todo).  `--dump-code` with `--jit` off is byte-identical to master's
+for 393 files (tests/rb, tests/error, Optcarrot's lib, the benches), the prelude included.
+The startup count moves by about ±50K with the script's path in both binaries (the same
+`p 0`: master 17,542,579 at the trial's path and 17,585,192 as `e.rb`); the difference between
+the binaries at one path is +7K to +100K, so the startup gate is read on `-e 'p 1'`.
 
 ## 6. Stages
 
@@ -709,6 +804,7 @@ oracle is `as`.
   lower next.
 * **Fixed-capacity stacks** change when deep recursion fails: by registers used, not only by
   10,000 frames.  The capacity is chosen so that 10,000 frames of 100 registers fit.
+  (Stage 0: the capacity is 16.8M registers, set by splats, 3.2; frames cannot reach it.)
 * **Rust layout**: offsets are taken from the build, the `Vec` probe asserts; a compiler
   update cannot silently break them, but it can make the probe fail at start (then: the slot
   vector of 4.6 J5).
@@ -769,7 +865,7 @@ Not checked (assumptions the stages test):
   less time on sp4;
 * every "expected" figure of section 6, Optcarrot's most of all;
 * that `#[repr(u8)]` on `Body` keeps 80 bytes and the interpreter's counts;
-* that fixed-capacity stacks cost the interpreter nothing;
+* ~~that fixed-capacity stacks cost the interpreter nothing~~ (stage 0: checked, 5.1);
 * that class `Array` always means `Body::Array`, and that `ivars.len()` always equals the
   shape's length (read in shape.rs, not asserted anywhere);
 * the lazy `home` serial (every reader of `Frame::home` would have to be found);
