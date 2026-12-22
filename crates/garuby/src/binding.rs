@@ -249,7 +249,7 @@ fn define_class(vm: &mut Vm) {
     });
 }
 
-fn inspect(vm: &Vm, b: Value) -> String { format!("#<Binding:0x{:016x}>", 0x1000 + 8 * vm.heap.identity(b)) }
+fn inspect(vm: &Vm, b: Value) -> String { format!("#<Binding:0x{:016x}>", 0x1000 + 8 * vm.heap.identity(b) as u64) }
 
 /// A new Binding of `d` (it reads the heap values from roots, after `define_class`'s allocations).
 fn new_binding(vm: &mut Vm, d: impl Fn(&Vm) -> BindingData) -> Value {

@@ -1,5 +1,9 @@
 use super::*;
-use crate::value::ClassId;
+use crate::bigint::BigInt;
+use crate::hash::RHash;
+use crate::heap::{ExceptionData, Jump, Place};
+use crate::insn::{FuncId, Sym};
+use crate::value::{ClassId, Value};
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -11,7 +15,7 @@ const BACKINGS: &[Backing] = if cfg!(miri) { &[Backing::Alloc] } else { &[Backin
 const CHECK: bool = cfg!(any(debug_assertions, feature = "gc_check"));
 
 /// A small heap: address space only, little memory.
-fn cfg(backing: Backing, stress: u64) -> Config { Config { backing, reserve: if backing == Backing::FreshRanges { 1 << 30 } else { 32 << 20 }, threshold_min: 64 << 10, stress } }
+fn cfg(backing: Backing, stress: u64) -> Config { Config { reserve: if backing == Backing::FreshRanges { 1 << 30 } else { 32 << 20 }, threshold_min: 64 << 10, stress, ..Config::new(backing) } }
 
 /// Under Miri, `normal` would not finish in the time: `miri` (still past each test's thresholds).
 const fn sized(normal: usize, miri: usize) -> usize { if cfg!(miri) { miri } else { normal } }
@@ -118,6 +122,8 @@ fn layout() {
     assert_eq!((INDEXED_PTR, INDEXED_LEN, ENV_PARENT, ENV_VARS, HEAP_TOP, HEAP_LIMIT), (16, 24, 16, 24, 0, 8));
     // docs/heap2.md 4.1–4.2: `[a, b, c]` is 64 bytes, an object of 3 slots 40.
     assert_eq!((Heap::array_bytes(3), Heap::object_bytes(0), Heap::object_bytes(3)), (64, 40, 40));
+    assert_eq!((Heap::array_bytes(511), Heap::array_bytes(512), Heap::string_bytes(4088), Heap::string_bytes(4089)), (32 + 8 + 4088, 32, 32 + 8 + 4088, 32));
+    assert_eq!((Heap::inline_bytes::<ProcData>(), Heap::inline_bytes::<BindingData>(), Heap::FLOAT_BYTES, Heap::RANGE_BYTES, Heap::EXTERNAL_BYTES), (16 + 72, 16 + 64, 24, 40, 24));
     let mut h = Heap::new(cfg(Backing::Semispaces, 0));
     let a = h.new_array(ClassId::ARRAY, &[fix(1), fix(2), fix(3)]);
     assert_eq!(h.used(), 64);
@@ -136,11 +142,11 @@ fn values() {
     assert_eq!(Value::from_i32(7), fix(7));
     assert_eq!(Value::class(ClassId::ARRAY).as_class(), Some(ClassId::ARRAY));
     assert!(Value::fixnum(Value::FIXNUM_MAX + 1).is_none() && !Value::NIL.truthy() && !Value::FALSE.truthy() && fix(0).truthy());
-    // The immediates are today's bits.
-    assert_eq!(Value::from_immediate(crate::value::Value::NIL), Some(Value::NIL));
-    assert_eq!(Value::from_immediate(crate::value::Value::from_i32(3)), Some(fix(3)));
-    assert_eq!(Value::from_immediate(crate::value::Value::flonum(1.5).unwrap()).map(|v| v.raw()), crate::value::Value::flonum(1.5).map(|v| v.raw()));
-    assert_eq!(Value::from_immediate(crate::value::Value::object(1, 0)), None);
+    // Today's handle (heap.rs) and an address are never taken for each other.
+    assert!(!Value::object(1, 0).is_ref() && !Value::object(u32::MAX, u16::MAX).is_ref());
+    let mut h = Heap::new(cfg(Backing::Alloc, 0));
+    let o = h.new_object(ClassId::OBJECT, 0, 0);
+    assert!(o.is_ref() && !o.is_object() && !o.is_fixnum() && !o.is_flonum() && o.truthy());
 }
 
 #[test]
@@ -323,39 +329,392 @@ fn payloads_under_stress() {
     }
 }
 
+/// A step of a fixed pseudo-random sequence.
+fn next(seed: &mut u64) -> usize {
+    *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    (*seed >> 33) as usize
+}
+
+/// Every method of `Buf` against the same call on a `Vec`, with collections in between; the
+/// sizes go past `big` elements (a large block) and back (Arrays by step 506, Strings by 76:
+/// Miri's step counts).
+fn buf_model<T: Elem + PartialEq + std::fmt::Debug>(
+    c: Config,
+    make: fn(&mut Heap) -> Value,
+    with: fn(&mut Heap, Value, &mut dyn FnMut(&mut Buf<T>)),
+    read: fn(&Heap, Value) -> &[T],
+    mk: fn(usize) -> T,
+    key: fn(&T) -> u64,
+    big: usize,
+    steps: usize,
+) {
+    let mut m = Mini::new(c);
+    let v = make(&mut m.heap);
+    m.roots.push(v);
+    let mut model: Vec<T> = Vec::new();
+    let (mut seed, mut was_large, mut was_small_again) = (7u64, false, false);
+    for step in 0..steps {
+        let r = &mut seed;
+        let (op, n) = (next(r) % 18, model.len());
+        let at = if n == 0 { 0 } else { next(r) % n };
+        let end = at + if n == at { 0 } else { next(r) % (n - at + 1) };
+        // While small it mostly grows, past `big` it mostly shrinks.
+        let chunk: Vec<T> = (0..next(r) % if n > big + big / 2 { 3 } else { big / 4 }).map(|i| mk(step + i)).collect();
+        let x = mk(next(r));
+        let mut out: Vec<T> = Vec::new();
+        let mut want: Vec<T> = Vec::new();
+        let (mo, o, ch) = (&mut model, &mut out, &chunk);
+        with(&mut m.heap, m.roots[0], &mut |b: &mut Buf<T>| match op {
+            0 => (b.push(x), mo.push(x)).0,
+            1 => assert_eq!(b.pop(), mo.pop()),
+            2 => (b.insert(at, x), mo.insert(at, x)).0,
+            3 if n > 0 => assert_eq!(b.remove(at), mo.remove(at)),
+            4 if n > big => (b.truncate(at), mo.truncate(at)).0,
+            5 => (b.extend_from_slice(ch), mo.extend_from_slice(ch)).0,
+            6 => (b.extend(ch.iter().copied()), mo.extend(ch.iter().copied())).0,
+            7 => (b.extend(ch.iter()), mo.extend(ch.iter())).0,
+            8 => (b.retain(|e| *e != x && key(e) > 7), mo.retain(|e| *e != x && key(e) > 7)).0,
+            9 if n > big => (o.extend(b.split_off(at)), want.extend(mo.split_off(at))).0,
+            10 => (o.extend(b.drain(at..end)), want.extend(mo.drain(at..end))).0,
+            11 => (b.splice(at..end, ch.iter().copied()), drop(mo.splice(at..end, ch.iter().copied()))).0,
+            12 => {
+                let (t, u) = (b.take(), std::mem::take(mo));
+                assert!(b.is_empty() && t == u);
+                (b.set(t), *mo = u).0
+            }
+            13 => (b.resize(at + ch.len(), x), mo.resize(at + ch.len(), x)).0,
+            14 => (b.dedup_by(|a, b| a == b), mo.dedup_by(|a, b| a == b)).0,
+            15 => {
+                b.reserve(ch.len());
+                assert!(b.capacity() >= n + ch.len());
+                (b.sort_by_key(key), mo.sort_by_key(key)).0
+            }
+            16 => {
+                b.iter_mut().zip(mo.iter_mut()).for_each(|(a, b)| (*a, *b) = (x, x));
+                let (mut k, mut l) = (0, 0);
+                (&*b).into_iter().for_each(|_| k += 1);
+                b.into_iter().for_each(|_| l += 1);
+                assert_eq!((k, l), (n, n));
+            }
+            17 if n > 2 * big => (b.clear(), mo.clear(), o.extend(b.drain(..)), b.splice(.., [x]), mo.push(x)).0,
+            _ => {}
+        });
+        assert_eq!(out, want, "step {step} op {op}");
+        assert_eq!(read(&m.heap, m.roots[0]), &model[..], "step {step} op {op}");
+        was_large |= model.len() > big && m.heap.large_blocks() > 0;
+        was_small_again |= was_large && model.len() < big / 4;
+        if step % 5 == 0 {
+            m.new_string("garbage");
+        }
+        if step % 16 == 0 {
+            m.collect();
+            assert_eq!(read(&m.heap, m.roots[0]), &model[..], "step {step} after a collection");
+            assert!(m.heap.large_blocks() <= 1);
+        }
+    }
+    assert!(was_large && was_small_again, "the sequence did not grow past {big} and shrink");
+    m.roots.clear();
+    m.collect();
+    assert_eq!((m.heap.large_blocks(), m.heap.used()), (0, 0));
+}
+
+fn array_buf_model(c: Config) {
+    let big = LARGE_BYTES / 8;
+    buf_model::<Value>(c, |h| h.new_array(ClassId::ARRAY, &[]), |h, v, f| h.with_array(v, |b| f(b)), |h, v| h.array(v).unwrap(), |i| fix(i as i64 % 64), |v| v.raw(), big, sized(4000, 600));
+}
+
+fn string_buf_model(c: Config) {
+    buf_model::<u8>(c, |h| h.new_string(ClassId::STRING, b""), |h, v, f| h.with_string(v, |b| f(b)), |h, v| h.string(v).unwrap(), |i| (i % 64) as u8, |&b| b as u64, LARGE_BYTES, sized(4000, 150));
+}
+
+#[test]
+fn buf_methods_as_a_vec() {
+    for &b in BACKINGS {
+        array_buf_model(cfg(b, 0));
+        string_buf_model(cfg(b, 0));
+    }
+}
+
+#[test]
+fn buf_methods_under_stress() {
+    for &b in BACKINGS {
+        array_buf_model(cfg(b, 1));
+        string_buf_model(cfg(b, 1));
+    }
+}
+
+/// Growth inside `with_array` is not a GC point: what the closure pushes is current when it
+/// returns, and the elements are traced from the new block (a large one too).
+#[test]
+fn buf_growth_and_collections() {
+    for &b in BACKINGS {
+        // Under Miri a collection at every allocation would copy 280 Strings 560 times.
+        for stress in [0, sized(1, 16) as u64] {
+            let mut m = Mini::new(cfg(b, stress));
+            let a = m.heap.new_array(ClassId::ARRAY, &[]);
+            m.roots.push(a);
+            // Past 512 elements (2 a round) the block is large.
+            let n = sized(1500, 280);
+            for i in 0..n {
+                let s = m.new_string(&format!("s{i}"));
+                let before = m.heap.stats.collections;
+                let len = m.heap.with_array(m.roots[0], |a| {
+                    a.push(s);
+                    a.push(fix(i as i64));
+                    a.reserve(3);
+                    a.len()
+                });
+                assert_eq!((len, m.heap.stats.collections), (2 * i + 2, before));
+            }
+            m.collect();
+            let a = m.heap.array(m.roots[0]).unwrap();
+            assert_eq!((a.len(), m.heap.large_blocks()), (2 * n, 1));
+            for i in 0..n {
+                assert_eq!((m.heap.string(a[2 * i]), a[2 * i + 1]), (Some(format!("s{i}").as_bytes()), fix(i as i64)));
+            }
+            // A String through its view, and a frozen one: the heap does not look at the bit.
+            let s = m.new_string("");
+            m.heap.set_shape(s, SHAPE_FROZEN);
+            m.roots.push(s);
+            for i in 0..n {
+                m.new_string("garbage");
+                m.heap.with_string(m.roots[1], |b| b.extend_from_slice(format!("<{i}>").as_bytes()));
+            }
+            m.collect();
+            let want: String = (0..n).map(|i| format!("<{i}>")).collect();
+            assert_eq!((m.heap.string(m.roots[1]), m.heap.shape(m.roots[1])), (Some(want.as_bytes()), SHAPE_FROZEN | SHAPE_SIDE));
+            assert!(catch_unwind(AssertUnwindSafe(|| m.heap.with_array(m.roots[1], |a| a.len()))).is_err());
+        }
+    }
+}
+
+fn proc_data(self_v: Value, env: Value, outer: Value) -> ProcData {
+    ProcData { self_v, env, outer, home: u64::MAX, func: FuncId(3), method: Some((ClassId(60), Sym(4))), cref: 5, brk: 6, sym: Some(Sym(7)), lambda: true }
+}
+
 #[test]
 fn environments_and_inline_kinds() {
     for &b in BACKINGS {
         let mut m = Mini::new(cfg(b, 0));
-        let outer = m.heap.new_env(ClassId::OBJECT, Value::NIL, 2);
+        let outer = m.heap.new_env(ClassId::ENV, Value::NIL, 2);
         m.roots.push(outer);
         let s = m.new_string("x");
         m.heap.env_vars_mut(m.roots[0])[1] = s;
-        let inner = m.heap.new_env(ClassId::OBJECT, m.roots[0], 0);
+        let inner = m.heap.new_env(ClassId::ENV, m.roots[0], 0);
         let f = m.heap.new_float(ClassId::FLOAT, 1e300);
         let r = m.heap.new_range(ClassId::RANGE, f, inner, true);
-        // A Proc as H1b will lay it out: self, env, outer; then raw words.
-        let p = m.heap.new_inline(Kind::Proc, ClassId::PROC, 0, &[r, inner, Value::NIL], &[0x1c, u64::MAX]);
+        let p = m.heap.new_proc(ClassId::PROC, &proc_data(r, inner, Value::NIL));
         m.roots[0] = p;
         m.collect();
         let p = m.roots[0];
-        assert_eq!(m.heap.inline_raw(p, Kind::Proc), [0x1c, u64::MAX]);
-        let v = m.heap.inline_values(p, Kind::Proc).to_vec();
-        let (begin, end, excl) = m.heap.range(v[0]).unwrap();
-        assert_eq!((m.heap.float(begin), end, excl, v[2]), (Some(1e300), v[1], true, Value::NIL));
-        assert_eq!((m.heap.shape(begin), m.heap.shape(v[0])), (SHAPE_FROZEN, SHAPE_FROZEN));
-        let outer = m.heap.env_parent(v[1]);
-        assert_eq!(m.heap.env_vars(v[1]).len(), 0);
+        let d = *m.heap.proc(p).unwrap();
+        assert_eq!((d.home, d.func, d.method, d.cref, d.brk, d.sym, d.lambda, d.outer), (u64::MAX, FuncId(3), Some((ClassId(60), Sym(4))), 5, 6, Some(Sym(7)), true, Value::NIL));
+        let (begin, end, excl) = m.heap.range(d.self_v).unwrap();
+        assert_eq!((m.heap.float(begin), end, excl), (Some(1e300), d.env, true));
+        assert_eq!((m.heap.shape(begin), m.heap.shape(d.self_v), m.heap.shape(p)), (SHAPE_FROZEN | SHAPE_SIDE, SHAPE_FROZEN | SHAPE_SIDE, SHAPE_SIDE));
+        let outer = m.heap.env_parent(d.env);
+        assert_eq!(m.heap.env_vars(d.env).len(), 0);
         assert_eq!((m.heap.env_vars(outer)[0], m.heap.string(m.heap.env_vars(outer)[1])), (Value::NIL, Some(&b"x"[..])));
-        assert_eq!((m.heap.float(p), m.heap.range(p), m.heap.array(p), m.heap.string(fix(1))), (None, None, None, None));
-        m.heap.inline_values_mut(p, Kind::Proc)[2] = fix(5);
-        m.heap.inline_raw_mut(p, Kind::Proc)[0] = 9;
-        m.heap.set_env_parent(v[1], Value::NIL);
+        assert_eq!((m.heap.float(p), m.heap.range(p), m.heap.array(p), m.heap.string(fix(1)), m.heap.fiber(p)), (None, None, None, None, None));
+        assert!(m.heap.method(p).is_none() && m.heap.binding(p).is_none() && m.heap.proc(d.env).is_none() && m.heap.proc(fix(1)).is_none());
+        assert!(m.heap.is_a(p, Kind::Proc) && !m.heap.is_a(p, Kind::Plain) && !m.heap.is_a(Value::NIL, Kind::Proc) && m.heap.kind(d.env) == Kind::Env);
+        let q = m.heap.proc_mut(p).unwrap();
+        (q.outer, q.brk) = (fix(5), 9);
+        m.heap.set_env_parent(d.env, Value::NIL);
         m.collect();
         // The outer environment is not reachable any more: Proc, Range, Float, the inner one.
-        assert_eq!(m.heap.used(), (2 + 5) * 8 + (2 + 3) * 8 + (2 + 1) * 8 + Heap::env_bytes(0));
-        assert_eq!((m.heap.inline_values(m.roots[0], Kind::Proc)[2], m.heap.inline_raw(m.roots[0], Kind::Proc)[0]), (fix(5), 9));
+        assert_eq!(m.heap.used(), Heap::inline_bytes::<ProcData>() + Heap::RANGE_BYTES + Heap::FLOAT_BYTES + Heap::env_bytes(0));
+        assert_eq!((m.heap.len(), m.heap.is_empty()), (4, false));
+        let d = m.heap.proc(m.roots[0]).unwrap();
+        assert_eq!((d.outer, d.brk, d.lambda), (fix(5), 9, true));
     }
+}
+
+/// A Method, a Binding and a Fiber: their values are traced, the rest is copied as it is.
+#[test]
+fn method_binding_fiber() {
+    fn builtin(_: &mut crate::vm::Vm, _: crate::vm::Args) -> crate::vm::Result { unreachable!() }
+    for &b in BACKINGS {
+        for stress in [0, 1] {
+            let mut m = Mini::new(cfg(b, stress));
+            let recv = m.new_string("recv");
+            m.roots.push(recv);
+            m.gc_point(Heap::inline_bytes::<MethodData>());
+            // One pointer for both sides: Miri gives a function another address each time it is taken.
+            let f0: crate::vm::Builtin = builtin;
+            let entry = crate::vm::Method::Builtin(f0, -1, ClassId(70), Sym(8));
+            let me = m.heap.new_method(ClassId::METHOD, &MethodData { recv: m.roots[0], entry, at: usize::MAX, owner: ClassId(71), mid: Sym(9), from: ClassId(72) });
+            m.roots[0] = me;
+            for (i, name) in ["env", "self", "blk"].iter().enumerate() {
+                let s = m.new_string(name);
+                m.roots.push(s);
+                assert_eq!(m.roots.len(), i + 2);
+            }
+            m.gc_point(Heap::inline_bytes::<BindingData>());
+            let bi = m.heap.new_binding(ClassId::OBJECT, &BindingData { env: m.roots[1], self_v: m.roots[2], blk: m.roots[3], home: 1, func: FuncId(2), cref: 3, method: None, file: 4, line: 5 });
+            m.roots.truncate(1);
+            m.roots.push(bi);
+            m.gc_point(Heap::FIBER_BYTES);
+            let fi = m.heap.new_fiber(ClassId::FIBER, 0xdead_beef);
+            m.roots.push(fi);
+            for _ in 0..3 {
+                m.new_string("garbage");
+                m.collect();
+            }
+            let d = m.heap.method(m.roots[0]).unwrap();
+            assert_eq!((m.heap.string(d.recv), d.at, d.owner, d.mid, d.from), (Some(&b"recv"[..]), usize::MAX, ClassId(71), Sym(9), ClassId(72)));
+            assert!(matches!(d.entry, crate::vm::Method::Builtin(f, -1, ClassId(70), Sym(8)) if std::ptr::fn_addr_eq(f, f0)));
+            let d = m.heap.binding(m.roots[1]).unwrap();
+            assert_eq!((m.heap.string(d.env), m.heap.string(d.self_v), m.heap.string(d.blk)), (Some(&b"env"[..]), Some(&b"self"[..]), Some(&b"blk"[..])));
+            assert_eq!((d.home, d.func, d.cref, d.method, d.file, d.line), (1, FuncId(2), 3, None, 4, 5));
+            m.heap.binding_mut(m.roots[1]).unwrap().blk = Value::NIL;
+            assert_eq!((m.heap.fiber(m.roots[2]), m.heap.fiber(m.roots[1]), m.heap.class(m.roots[2])), (Some(0xdead_beef), None, ClassId::FIBER));
+            m.collect();
+            assert_eq!(m.heap.used(), Heap::inline_bytes::<MethodData>() + Heap::inline_bytes::<BindingData>() + Heap::FIBER_BYTES + Heap::string_bytes(4) + Heap::string_bytes(3) + Heap::string_bytes(4));
+        }
+    }
+}
+
+/// docs/heap2.md 6.4.1: a plain object's slots by index.
+#[test]
+fn slots_by_index_of_a_plain_object() {
+    for &b in BACKINGS {
+        for stress in [0, 1] {
+            let mut m = Mini::new(cfg(b, stress));
+            let o = m.heap.new_object(ClassId(50), 0, 0);
+            m.roots.push(o);
+            for i in 0..3 {
+                assert!(!m.heap.push_slot(m.roots[0], i, fix(i as i64)));
+            }
+            // The 4th: out of line, and the caller is told.
+            let s = m.new_string("iv3");
+            assert!(m.heap.push_slot(m.roots[0], 3, s));
+            assert!(m.heap.push_slot(m.roots[0], 4, fix(4)));
+            let o = m.roots[0];
+            m.heap.set_shape(o, 5 | SHAPE_FROZEN);
+            assert_eq!((m.heap.shape(o), m.heap.slots(o).len()), (5 | SHAPE_FROZEN | SHAPE_EXT, 6));
+            // `dup`: the slots and the shape without the frozen bit, with the copy's own place.
+            m.gc_point(Heap::object_bytes(0));
+            let d = m.heap.new_object(ClassId(50), 0, 0);
+            m.heap.copy_slots(m.roots[0], d);
+            m.roots.push(d);
+            assert_eq!((m.heap.shape(d), m.heap.slots(d).len()), (5 | SHAPE_EXT, 6));
+            // Into a copy with room: in line.
+            m.gc_point(Heap::object_bytes(8));
+            let d = m.heap.new_object(ClassId(50), 0, 8);
+            m.heap.slots_mut(d)[7] = fix(7);
+            m.heap.copy_slots(m.roots[0], d);
+            m.roots.push(d);
+            assert_eq!((m.heap.shape(d), m.heap.slots(d).len(), m.heap.slots(d)[7]), (5, 8, Value::NIL));
+            m.collect();
+            for &o in &m.roots {
+                let s = m.heap.slots(o);
+                assert_eq!((s[0], s[1], s[2], m.heap.string(s[3]), s[4], s[5]), (fix(0), fix(1), fix(2), Some(&b"iv3"[..]), fix(4), Value::NIL));
+            }
+            assert_eq!(m.heap.shape(m.roots[0]), 5 | SHAPE_FROZEN);
+            // Slot 1 of the 5 in use goes: the others move down, the last is nil.
+            let o = m.roots[1];
+            assert_eq!(m.heap.remove_slot(o, 1, 5), fix(1));
+            let s = m.heap.slots(o);
+            assert_eq!((s[0], s[1], m.heap.string(s[2]), s[3], s[4]), (fix(0), fix(2), Some(&b"iv3"[..]), fix(4), Value::NIL));
+            assert_eq!(m.heap.remove_slot(o, 3, 4), fix(4));
+            assert_eq!(m.heap.slots(o)[3], Value::NIL);
+            assert_eq!(m.heap.side_objects(), 0);
+        }
+    }
+}
+
+/// docs/heap2.md 6.4.1: the instance variables of an object that is not plain.
+#[test]
+fn side_table() {
+    for &b in BACKINGS {
+        for stress in [0, 1] {
+            let mut m = Mini::new(cfg(b, stress));
+            let s = m.new_string("with ivars");
+            m.roots.push(s);
+            // Every kind but Plain has the bit from the start, with or without instance variables.
+            assert_eq!((m.heap.shape(s), m.heap.slots(s).len(), m.heap.slots_mut(s).len(), m.heap.side_objects()), (SHAPE_SIDE, 0, 0, 0));
+            m.heap.set_shape(s, 3 | SHAPE_FROZEN);
+            assert_eq!(m.heap.shape(s), 3 | SHAPE_FROZEN | SHAPE_SIDE);
+            for i in 0..3 {
+                let x = m.new_string(&format!("iv{i}"));
+                assert!(!m.heap.push_slot(m.roots[0], i, x));
+            }
+            assert_eq!(m.heap.side_objects(), 1);
+            // An entry that only another entry's value reaches (and that refers to its own
+            // object), and a dead one.
+            m.gc_point(Heap::array_bytes(0));
+            let a = m.heap.new_array(ClassId::ARRAY, &[]);
+            m.heap.push_slot(a, 0, a);
+            m.roots.push(a);
+            let x = m.new_string("deep");
+            m.heap.push_slot(m.roots[1], 1, x);
+            let a = m.roots[1];
+            m.heap.push_slot(m.roots[0], 3, a);
+            m.roots.truncate(1);
+            m.gc_point(Heap::FLOAT_BYTES);
+            let dead = m.heap.new_float(ClassId::FLOAT, 1.5);
+            m.heap.push_slot(dead, 0, fix(1));
+            m.new_string("garbage");
+            m.collect();
+            m.collect();
+            let s = m.roots[0];
+            assert_eq!(m.heap.side_objects(), 2);
+            assert_eq!((m.heap.string(s), m.heap.slots(s).len(), m.heap.shape(s)), (Some(&b"with ivars"[..]), 4, 3 | SHAPE_FROZEN | SHAPE_SIDE));
+            for i in 0..3 {
+                assert_eq!(m.heap.string(m.heap.slots(s)[i]), Some(format!("iv{i}").as_bytes()));
+            }
+            let a = m.heap.slots(s)[3];
+            assert_eq!((m.heap.slots(a)[0], m.heap.string(m.heap.slots(a)[1]), m.heap.array(a).map(|e| e.len())), (a, Some(&b"deep"[..]), Some(0)));
+            m.heap.slots_mut(s)[1] = fix(11);
+            // `dup` of one with and of one without.
+            m.gc_point(Heap::string_bytes(16));
+            let d = m.heap.string_dup(m.roots[0]);
+            m.heap.copy_slots(m.roots[0], d);
+            m.roots.push(d);
+            assert_eq!((m.heap.shape(d), m.heap.slots(d).len(), m.heap.slots(d)[1], m.heap.side_objects()), (3 | SHAPE_SIDE, 4, fix(11), 3));
+            let plain = m.new_string("no ivars");
+            m.heap.copy_slots(plain, m.roots[1]);
+            assert_eq!((m.heap.shape(m.roots[1]), m.heap.slots(m.roots[1]).len(), m.heap.side_objects()), (SHAPE_SIDE, 0, 2));
+            // Removing: the others move down; the last one takes the entry with it.
+            let s = m.roots[0];
+            assert_eq!(m.heap.remove_slot(s, 1, 4), fix(11));
+            assert_eq!((m.heap.slots(s).len(), m.heap.string(m.heap.slots(s)[1])), (3, Some(&b"iv2"[..])));
+            for n in (1..=3).rev() {
+                m.heap.remove_slot(s, 0, n);
+            }
+            assert_eq!(m.heap.slots(s).len(), 0);
+            m.collect();
+            assert_eq!((m.heap.side_objects(), m.heap.used()), (0, 2 * Heap::string_bytes(10)));
+        }
+    }
+}
+
+/// A caller's own loop (`Fibers::trace`, `trace_weak`): `drain` returns with the entries of
+/// what was reached traced.
+#[test]
+fn side_table_in_a_weak_pass() {
+    let mut m = Mini::new(cfg(Backing::Alloc, 0));
+    let (a, b) = (m.heap.new_array(ClassId::ARRAY, &[]), m.heap.new_array(ClassId::ARRAY, &[]));
+    let (x, y) = (m.new_string("x"), m.new_string("y"));
+    m.heap.push_slot(a, 0, b);
+    m.heap.push_slot(b, 0, x);
+    let weak = m.heap.new_array(ClassId::ARRAY, &[]);
+    m.heap.push_slot(weak, 0, y);
+    let mut c = m.heap.start();
+    let mut root = a;
+    c.forward(&mut root);
+    c.drain();
+    assert!(c.reached(b) && c.reached(x) && !c.reached(weak) && !c.reached(y));
+    // Reached later: its entry is traced by the next `drain`.
+    let mut w = weak;
+    c.forward(&mut w);
+    assert!(!c.reached(y));
+    c.drain();
+    assert!(c.reached(y));
+    m.heap.finish(c);
+    assert_eq!((m.heap.side_objects(), m.heap.string(m.heap.slots(w)[0])), (3, Some(&b"y"[..])));
+    assert_eq!(m.heap.string(m.heap.slots(m.heap.slots(root)[0])[0]), Some(&b"x"[..]));
 }
 
 struct Table {
@@ -418,6 +777,74 @@ fn external_payloads() {
             assert!(two.is_err());
             drop(m);
             assert_eq!(drops.get(), 2);
+        }
+    }
+}
+
+/// The payload types of the interpreter (data.rs), and what the collector tells sclass_gc.rs
+/// of a copied object (`Collector::class_refs`).
+#[test]
+fn the_vm_payloads_and_class_refs() {
+    for &b in BACKINGS {
+        for stress in [0, 1] {
+            let mut m = Mini::new(cfg(b, stress));
+            for name in ["default", "jump"] {
+                let s = m.new_string(name);
+                m.roots.push(s);
+            }
+            m.gc_point(Heap::EXTERNAL_BYTES);
+            let mut table = RHash::default();
+            table.default = m.roots[0];
+            let h = m.heap.new_external(ClassId::HASH, Box::new(table));
+            m.roots[0] = h;
+            m.gc_point(Heap::EXTERNAL_BYTES);
+            let place = Place { func: None, method: Some((ClassId(80), Sym(1))), at: (2, 3) };
+            let e = m.heap.new_external(ClassId::EXCEPTION, Box::new(ExceptionData { msg: "boom".into(), backtrace: vec![place; 2], jump: Some(Jump { is_break: true, tag: 9, value: m.roots[1] }) }));
+            m.roots[1] = e;
+            m.gc_point(Heap::EXTERNAL_BYTES);
+            let n = m.heap.new_external(ClassId::INTEGER, Box::new(BigInt { neg: true, mag: vec![1, 2, 3] }));
+            m.roots.push(n);
+            // An Integer is frozen from the start; an exception takes instance variables.
+            let (h, e) = (m.roots[0], m.roots[1]);
+            assert_eq!((m.heap.shape(n), m.heap.shape(e), m.heap.kind(n), m.heap.kind(h)), (SHAPE_FROZEN | SHAPE_SIDE, SHAPE_SIDE, Kind::Bignum, Kind::Hash));
+            let s = m.new_string("ivar");
+            m.heap.push_slot(m.roots[1], 0, s);
+            m.gc_point(Heap::inline_bytes::<ProcData>());
+            let p = m.heap.new_proc(ClassId::PROC, &proc_data(m.roots[0], m.roots[1], m.roots[2]));
+            m.roots.truncate(0);
+            m.roots.push(p);
+
+            let mut c = m.heap.start();
+            c.forward(&mut m.roots[0]);
+            c.drain();
+            let mut seen = Vec::new();
+            c.each_copied(None, |v| {
+                seen.push(match c.class_refs(v) {
+                    ClassRefs::None => format!("{:?}", c.class(v)),
+                    ClassRefs::Proc(p) => format!("proc {:?} {}", p.method, p.cref),
+                    ClassRefs::Exception(e) => format!("exception {:?}", e.backtrace.iter().map(|p| p.method.unwrap().0).collect::<Vec<_>>()),
+                    ClassRefs::Method(_) | ClassRefs::Binding(_) => unreachable!(),
+                })
+            });
+            seen.sort();
+            assert_eq!(seen, ["ClassId(2)", "ClassId(22)", "ClassId(22)", "ClassId(22)", "ClassId(30)", "exception [ClassId(80), ClassId(80)]", "proc Some((ClassId(60), Sym(4))) 5"]);
+            m.heap.finish(c);
+
+            let d = *m.heap.proc(m.roots[0]).unwrap();
+            let h = m.heap.external::<RHash>(d.self_v).unwrap();
+            assert_eq!((m.heap.string(h.default), h.default_proc, h.len()), (Some(&b"default"[..]), Value::NIL, 0));
+            let e = m.heap.external::<ExceptionData>(d.env).unwrap();
+            assert_eq!((e.msg.as_str(), e.backtrace.len(), e.jump.map(|j| (j.is_break, j.tag, m.heap.string(j.value)))), ("boom", 2, Some((true, 9, Some(&b"jump"[..])))));
+            assert_eq!(m.heap.string(m.heap.slots(d.env)[0]), Some(&b"ivar"[..]));
+            let n = m.heap.external::<BigInt>(d.outer).unwrap();
+            assert_eq!((n.neg, &n.mag[..]), (true, &[1, 2, 3][..]));
+            assert!(m.heap.external::<RHash>(d.outer).is_none() && m.heap.external::<BigInt>(d.env).is_none());
+            m.heap.external_mut::<ExceptionData>(d.env).unwrap().msg.push('!');
+            assert_eq!(m.heap.external::<ExceptionData>(d.env).unwrap().msg, "boom!");
+            assert_eq!((m.heap.external_objects(), m.heap.side_objects()), (3, 1));
+            m.roots.clear();
+            m.collect();
+            assert_eq!((m.heap.external_objects(), m.heap.side_objects(), m.heap.used()), (0, 0, 0));
         }
     }
 }
@@ -512,6 +939,41 @@ fn stale_references_are_caught_by_the_asserts() {
     }
     let m = Mini::new(cfg(Backing::Alloc, 0));
     assert!(catch_unwind(AssertUnwindSafe(|| m.heap.class(fix(1)))).is_err());
+}
+
+/// What a STRESS run relies on (docs/heap2.md 6.7): every collection moves every object, and
+/// the space it left is poisoned on request, whatever the build.
+#[test]
+fn every_collection_moves_and_poisons() {
+    for &b in BACKINGS {
+        if b == Backing::FreshRanges {
+            continue;
+        }
+        let mut m = Mini::new(Config { poison: true, ..cfg(b, 1) });
+        let o = m.heap.new_object(ClassId(50), 0, 0);
+        m.roots.push(o);
+        let mut seen = o;
+        for i in 0..8 {
+            // Stress: each allocation collects, and the object is not where it was.
+            let s = m.new_string("x");
+            m.heap.slots_mut(m.roots[0])[0] = s;
+            assert_eq!(m.heap.stats.collections, i + 1);
+            assert_ne!(seen, m.roots[0]);
+            seen = m.roots[0];
+        }
+        let (stale, old) = (m.roots[0], m.heap.used());
+        m.collect();
+        for a in (stale.addr()..stale.addr() + old).step_by(8) {
+            assert_eq!(super::object::rd::<u64>(a), POISON);
+        }
+        assert_eq!(m.heap.string(m.heap.slots(m.roots[0])[0]), Some(&b"x"[..]));
+        // Without the range asserts (a release build), a stale reference reads no object.
+        if !CHECK {
+            assert!(m.heap.array(stale).is_none() && m.heap.proc(stale).is_none() && !m.heap.is_a(stale, Kind::Plain));
+            assert!(catch_unwind(AssertUnwindSafe(|| m.heap.kind(stale))).is_err());
+            assert!(catch_unwind(AssertUnwindSafe(|| m.heap.slots(stale)[0])).is_err());
+        }
+    }
 }
 
 /// Runs this test binary again for one ignored test, which is expected to die: (signal, stderr).
@@ -620,15 +1082,16 @@ fn config_from_the_environment() {
     let d = Config::default();
     assert_eq!(Config::from_vars(vars(&[])), Ok(d));
     assert_eq!(Config::from_vars(vars(&[("GARUBY_GC_STRESS", "1"), ("GARUBY_GC_THRESHOLD_MIN", "65536"), ("GARUBY_GC_QUIET", "1")])), Ok(Config { stress: 1, threshold_min: 65536, ..d }));
-    assert_eq!(Config::from_vars(vars(&[("GARUBY_GC_STRESS", "0")])), Ok(d));
+    assert_eq!(Config::from_vars(vars(&[("GARUBY_GC_STRESS", "0"), ("GARUBY_GC_POISON", "0")])), Ok(d));
+    assert_eq!(Config::from_vars(vars(&[("GARUBY_GC_POISON", "1")])), Ok(Config { poison: true, ..d }));
     for (name, b) in [("semispaces", Backing::Semispaces), ("fresh-ranges", Backing::FreshRanges), ("alloc", Backing::Alloc)] {
         assert_eq!(Config::from_vars(vars(&[("GARUBY_GC_BACKING", name)])), Ok(Config::new(b)));
         assert_eq!(Config::from_vars(vars(&[("GARUBY_GC_BACKING", name), ("GARUBY_GC_RESERVE", "1048576")])), Ok(Config { reserve: 1 << 20, ..Config::new(b) }));
     }
     // heap.rs takes these for the default (or 0); here they are errors that name the variable.
-    for bad in [("GARUBY_GC_STRESS", "x"), ("GARUBY_GC_STRESS", "-1"), ("GARUBY_GC_STRESS", ""), ("GARUBY_GC_STRESS", " 1"), ("GARUBY_GC_THRESHOLD_MIN", "0"), ("GARUBY_GC_THRESHOLD_MIN", "4M"), ("GARUBY_GC_BACKING", "fresh"), ("GARUBY_GC_RESERVE", "0"), ("GARUBY_GC_RESERVE", "99999999999999999999")] {
+    for bad in [("GARUBY_GC_STRESS", "x"), ("GARUBY_GC_STRESS", "-1"), ("GARUBY_GC_STRESS", ""), ("GARUBY_GC_STRESS", " 1"), ("GARUBY_GC_THRESHOLD_MIN", "0"), ("GARUBY_GC_THRESHOLD_MIN", "4M"), ("GARUBY_GC_BACKING", "fresh"), ("GARUBY_GC_RESERVE", "0"), ("GARUBY_GC_RESERVE", "99999999999999999999"), ("GARUBY_GC_POISON", "2"), ("GARUBY_GC_POISON", "yes")] {
         let e = Config::from_vars(vars(&[bad])).unwrap_err();
-        assert!(e.starts_with(&format!("garuby: {}={:?}", bad.0, bad.1)), "{e}");
+        assert!(e.starts_with(&format!("garuby: {}={:?}", bad.0, bad.1)) || e.starts_with(&format!("garuby: {}={}", bad.0, bad.1)), "{e}");
     }
     use std::os::unix::ffi::OsStringExt;
     let e = Config::from_vars(|k| (k == "GARUBY_GC_STRESS").then(|| OsString::from_vec(vec![0xff]))).unwrap_err();

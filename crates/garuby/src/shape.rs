@@ -3,7 +3,7 @@
 //! same order share it, so an inline cache keyed by the shape gives the slot.  The table holds no
 //! heap values (the collector does not see it).
 
-use crate::heap::{Heap, Object};
+use crate::heap::Heap;
 use crate::insn::{FxMap, Sym};
 use crate::value::Value;
 
@@ -15,7 +15,7 @@ pub const ROOT: ShapeId = 0;
 /// The shape of no object: an inline cache that has not been filled.
 pub const NO_SHAPE: ShapeId = u32::MAX;
 
-/// The bit of `Object::shape` that marks the object frozen (docs/frozen.md): no ivar-set cache
+/// The bit of an object's shape (`Heap::shape`) that marks the object frozen (docs/frozen.md): no ivar-set cache
 /// holds a frozen shape, so a cached set needs no test of its own.
 pub const FROZEN: ShapeId = 1 << 31;
 
@@ -96,19 +96,10 @@ impl Shapes {
             return 0;
         }
         let next = self.next(shape, name);
+        let n = self.shapes[next as usize].len as usize;
         heap.set_shape(o, next | (shape & FROZEN));
-        heap.push_slot(o, v);
-        self.shapes[next as usize].len as usize
-    }
-
-    /// `set` for an object that is not in the heap yet.
-    pub(crate) fn set_new(&mut self, o: &mut Object, name: Sym, v: Value) {
-        if let Some(i) = self.index(o.shape, name) {
-            o.ivars[i as usize] = v;
-            return;
-        }
-        o.shape = self.next(o.shape, name) | (o.shape & FROZEN);
-        o.ivars.push(v);
+        heap.push_slot(o, n - 1, v);
+        n
     }
 
     /// Removes `name` from `o`: the others keep their order, in a shape made again from the root.
@@ -116,7 +107,7 @@ impl Shapes {
         let shape = heap.shape(o);
         let names = self.names(shape);
         let i = names.iter().position(|&n| n == name)?;
-        let v = heap.remove_slot(o, i);
+        let v = heap.remove_slot(o, i, names.len());
         heap.set_shape(o, names.iter().filter(|&&n| n != name).fold(ROOT, |s, &n| self.next(s, n)) | (shape & FROZEN));
         Some(v)
     }
@@ -133,7 +124,7 @@ mod tests {
         let mut t = Shapes::new();
         let (a, b, c) = (intern("@a"), intern("@b"), intern("@c"));
         let mut h = Heap::new();
-        let [x, y, z] = [(); 3].map(|_| h.place(Object::plain(ClassId::OBJECT)));
+        let [x, y, z] = [(); 3].map(|_| h.new_object(ClassId::OBJECT));
         for (n, v) in [(a, 1), (b, 2), (c, 3)] {
             assert_eq!(t.set(&mut h, x, n, Value::fixnum(v).unwrap()), v as usize);
             t.set(&mut h, y, n, Value::fixnum(v).unwrap());

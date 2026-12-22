@@ -6,10 +6,12 @@
 //! reference is current** (read from a root, or made, after the last GC point).  Checking
 //! builds test it (docs/heap2.md 5.5, docs/unsafe.md 4.1).
 
+use super::buf::{ArrayBuf, Buf, StrBuf};
+use super::data::{BindingData, Inline, MethodData, ProcData};
 use super::gc::Collector;
 use super::mem::{self, Backing, Space};
-use super::value::Value;
-use crate::value::ClassId;
+use crate::insn::FxMap;
+use crate::value::{ClassId, Value};
 use std::any::TypeId;
 use std::cell::Cell;
 use std::mem::{offset_of, size_of};
@@ -47,16 +49,23 @@ pub struct EnvHead {
 }
 
 /// The word before a payload (elements, bytes, slots out of line).  `mark` is where an object
-/// has its class, so a walk of a space tells the two apart.
+/// has its shape, and no shape is all ones, so a walk of a space tells the two apart.  The
+/// fields are in this order, with `BLOCK` always in `flags`, so that the word is a 32-bit
+/// immediate sign-extended: one instruction to write, in an allocation in line too.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(super) struct BlockHeader {
-    pub mark: u32,
-    pub kind: u8,
-    pub flags: u8,
     /// The block's size in words, this one included; 0 for a large block, whose capacity is
     /// in the word before.
     pub words: u16,
+    pub kind: u8,
+    pub flags: u8,
+    pub mark: u32,
+}
+
+impl BlockHeader {
+    #[inline(always)]
+    pub(super) fn new(kind: Kind, words: usize) -> BlockHeader { BlockHeader { words: words as u16, kind: kind as u8, flags: BLOCK, mark: BLOCK_MARK } }
 }
 
 pub const HEADER_BYTES: usize = size_of::<Header>();
@@ -81,15 +90,21 @@ pub const HEAP_LIMIT: usize = offset_of!(Heap, limit);
 pub(super) const BLOCK_BYTES: usize = size_of::<BlockHeader>();
 pub(super) const BLOCK_FLAGS: usize = offset_of!(BlockHeader, flags);
 pub(super) const BLOCK_WORDS: usize = offset_of!(BlockHeader, words);
+pub(super) const BLOCK_MARK_AT: usize = offset_of!(BlockHeader, mark);
 /// A large block: its capacity in words, then its `BlockHeader`.
 const LARGE_PREFIX: usize = 8 + BLOCK_BYTES;
 
 // A forwarding address replaces the first word and leaves `flags`; sizes are in words.
-const _: () = assert!(OFF_CLASS == 0 && OFF_FLAGS >= 8 && HEADER_BYTES % 8 == 0 && BLOCK_BYTES == 8 && INDEXED_BYTES % 8 == 0);
+const _: () = assert!(OFF_CLASS == 0 && OFF_FLAGS >= 8 && HEADER_BYTES % 8 == 0 && BLOCK_BYTES == 8 && INDEXED_BYTES % 8 == 0 && BLOCK_MARK_AT == OFF_SHAPE);
 
 pub const SHAPE_FROZEN: u32 = crate::shape::FROZEN;
 /// The slots are in a block; slot 0's place holds its address.
 pub const SHAPE_EXT: u32 = 1 << 30;
+/// The slots are not in the object: every object that is not `Kind::Plain` has it from its
+/// allocation on, so one shape compare keeps it out of every inline cache (docs/heap2.md 6.4.1).
+pub const SHAPE_SIDE: u32 = 1 << 29;
+/// What `set_shape` leaves as the object has it.
+const SHAPE_PLACE: u32 = SHAPE_EXT | SHAPE_SIDE;
 
 /// During a collection: the first word is the object's new address.
 pub const FORWARDED: u8 = 1 << 0;
@@ -102,8 +117,10 @@ pub const OLD: u8 = 1 << 3;
 pub const REMEMBERED: u8 = 1 << 4;
 /// Of a large block: its object was copied by the collection running.
 pub(super) const MARKED: u8 = 1 << 0;
+/// Of every block (see `BlockHeader`).
+pub(super) const BLOCK: u8 = 1 << 7;
 
-/// No class has this id: the first 4 bytes of a block.
+/// No object has this shape (`SHAPE_EXT` is a plain object's, `SHAPE_SIDE` another's): a block.
 pub const BLOCK_MARK: u32 = u32::MAX;
 /// A payload of this many bytes or more is a large block (ASTro's limit; to be tuned).
 pub const LARGE_BYTES: usize = 4096;
@@ -112,6 +129,10 @@ pub const MIN_SLOTS: usize = 3;
 /// What `words` can count.
 pub const MAX_SLOTS: usize = u16::MAX as usize - HEADER_WORDS;
 pub const MAX_ENV_VARS: usize = u16::MAX as usize - ENV_VARS / 8;
+
+/// What `Config::poison` fills the space a collection left with: as a `Value` no reference and
+/// no immediate (`Value::kind` panics), as a header no kind and no class.
+pub const POISON: u64 = 0xdead_dead_dead_dea4;
 
 const THRESHOLD_MIN: usize = 4 << 20;
 const THRESHOLD_FACTOR: usize = 2;
@@ -126,7 +147,8 @@ pub enum Kind {
     Array,
     String,
     Env,
-    // Fields in line: `inline_values` Values first, then raw words.
+    // Fields in line: `inline_values` Values first, then raw data (Proc, Method, Binding:
+    // the `repr(C)` struct of data.rs).
     Float,
     Range,
     Proc,
@@ -220,13 +242,13 @@ pub(super) fn wr<T: Copy>(addr: usize, v: T) {
 /// `n` values of `T` (`Value`, `u8`, `u64`) at `addr`, borrowed from the heap by the caller's
 /// signature.
 #[inline(always)]
-fn slice<'a, T: Copy>(addr: usize, n: usize) -> &'a [T] {
+pub(super) fn slice<'a, T: Copy>(addr: usize, n: usize) -> &'a [T] {
     // unsafe 14: `n` is the length or capacity the object's header or block records.
     unsafe { std::slice::from_raw_parts(std::ptr::with_exposed_provenance(addr), n) }
 }
 
 #[inline(always)]
-fn slice_mut<'a, T: Copy>(addr: usize, n: usize) -> &'a mut [T] {
+pub(super) fn slice_mut<'a, T: Copy>(addr: usize, n: usize) -> &'a mut [T] {
     // unsafe 15: as `slice`; the caller has `&mut Heap`.
     unsafe { std::slice::from_raw_parts_mut(std::ptr::with_exposed_provenance_mut(addr), n) }
 }
@@ -249,7 +271,7 @@ pub(super) fn block_cap(p: usize) -> usize {
 pub(super) fn walk(lo: usize, hi: usize, mut f: impl FnMut(usize) -> bool) {
     let mut a = lo;
     while a < hi {
-        if rd::<u32>(a) == BLOCK_MARK {
+        if rd::<u32>(a + BLOCK_MARK_AT) == BLOCK_MARK {
             a += rd::<u16>(a + BLOCK_WORDS) as usize * 8;
         } else {
             if !f(a) {
@@ -263,20 +285,35 @@ pub(super) fn walk(lo: usize, hi: usize, mut f: impl FnMut(usize) -> bool) {
 #[cold]
 #[inline(never)]
 fn not_current(v: Value) -> ! {
-    if v.is_ref() { panic!("a stale reference: {v:?} (not rooted across a GC?)") } else { panic!("not a reference: {v:?}") }
+    if v.is_ref() { panic!("a stale reference: {:#x} (not rooted across a GC?)", v.raw()) } else { panic!("not a reference: {:#x}", v.raw()) }
 }
 
 #[cold]
 #[inline(never)]
-fn not_a(v: Value, kind: Kind) -> ! { panic!("{v:?} is not {kind:?}") }
+fn not_a(v: Value, kind: Kind) -> ! { panic!("{:#x} is not {kind:?}", v.raw()) }
 
 /// A Rust value an `EXTERNAL` object owns (today's `Box<RHash>` ...).  One type per kind and heap.
 pub trait External: 'static {
     const KIND: Kind;
+    /// The object is frozen from the start (an Integer).
+    const FROZEN: bool = false;
     /// Every reference the payload holds.
     fn trace(&mut self, f: &mut dyn FnMut(&mut Value));
     /// What it counts for in the threshold.
     fn bytes(&self) -> usize;
+}
+
+// `addr` is `OFF_SLOTS` of a current object of `T::KIND`.
+
+pub(super) fn inline_ref<'a, T: Inline>(addr: usize) -> &'a T {
+    // unsafe 20: only `new_inline_of::<T>` makes an object of `T::KIND` (`Inline` is sealed, one
+    // type per kind), and it wrote a `T` there.
+    unsafe { &*std::ptr::with_exposed_provenance::<T>(addr) }
+}
+
+fn inline_mut<'a, T: Inline>(addr: usize) -> &'a mut T {
+    // unsafe 21: as `inline_ref`; the caller has `&mut Heap`.
+    unsafe { &mut *std::ptr::with_exposed_provenance_mut::<T>(addr) }
 }
 
 #[derive(Clone, Copy)]
@@ -290,7 +327,11 @@ pub(super) struct ExternalOps {
 // The payload's word holds the `Box`'s pointer, not its address, so its provenance stays
 // in memory (`copy_words` keeps it): no integer-to-pointer cast here.
 
-fn payload<'a, T: External>(p: *mut u8) -> &'a T {
+impl ExternalOps {
+    pub(super) fn is<T: External>(&self) -> bool { self.type_id == TypeId::of::<T>() }
+}
+
+pub(super) fn payload<'a, T: External>(p: *mut u8) -> &'a T {
     // unsafe 17: `p` is the `Box<T>` `new_external` put in an object of `T::KIND`, whose type
     // the heap's table fixes; the object is alive, so the box is.
     unsafe { &*p.cast::<T>() }
@@ -324,6 +365,9 @@ pub struct Config {
     pub threshold_min: usize,
     /// A collection is due after every `stress` allocations (0: off).
     pub stress: u64,
+    /// Fill the space each collection leaves with `POISON`, where it stays readable
+    /// (`Semispaces`, `Alloc`): a stale reference then reads no object, in a release build too.
+    pub poison: bool,
 }
 
 impl Config {
@@ -333,7 +377,7 @@ impl Config {
             Backing::FreshRanges => 1 << 40,
             Backing::Alloc => 64 << 20,
         };
-        Config { backing, reserve, threshold_min: THRESHOLD_MIN, stress: 0 }
+        Config { backing, reserve, threshold_min: THRESHOLD_MIN, stress: 0, poison: false }
     }
 }
 
@@ -356,6 +400,7 @@ pub struct Heap {
     range_check: bool,
     threshold_min: usize,
     stress: u64,
+    poison: bool,
     allocs_since_gc: u64,
     /// `top` after the last collection, and what was charged since, for the statistics.
     gc_top: usize,
@@ -368,6 +413,9 @@ pub struct Heap {
     externals: Vec<usize>,
     ops: [Option<ExternalOps>; EXTERNAL_KINDS],
     hints: Vec<(ClassId, u32)>,
+    /// The instance variables of the objects that are not plain, by address; rebuilt by each
+    /// collection, which treats an entry as part of its object.
+    side: FxMap<usize, Vec<Value>>,
     pub stats: GcStats,
 }
 
@@ -381,9 +429,9 @@ impl Heap {
             limit: if cfg.stress > 0 { base } else { soft_limit },
             soft_limit,
             range_check: space.backing() != Backing::FreshRanges,
-            space,
             threshold_min: cfg.threshold_min,
             stress: cfg.stress,
+            poison: cfg.poison && space.backing() != Backing::FreshRanges,
             allocs_since_gc: 0,
             gc_top: base,
             charged: 0,
@@ -392,7 +440,9 @@ impl Heap {
             externals: Vec::new(),
             ops: [None; EXTERNAL_KINDS],
             hints: Vec::new(),
+            side: FxMap::default(),
             stats: GcStats::default(),
+            space,
         }
     }
 
@@ -402,6 +452,8 @@ impl Heap {
     pub fn used(&self) -> usize { self.top - self.space.base() }
     pub fn large_blocks(&self) -> usize { self.larges.len() }
     pub fn external_objects(&self) -> usize { self.externals.len() }
+    /// The objects that are not plain and have instance variables.
+    pub fn side_objects(&self) -> usize { self.side.len() }
     pub fn stats(&self) -> GcStats { GcStats { total_bytes: self.stats.total_bytes + (self.top - self.gc_top) + self.charged, ..self.stats } }
 
     // ---- allocation -------------------------------------------------------------------
@@ -450,10 +502,11 @@ impl Heap {
         p
     }
 
-    /// Writes a header (identity 0) as its two words.
+    /// Writes a header (identity 0) as its two words.  `shape`: the id and `SHAPE_FROZEN`.
     #[inline(always)]
     fn header(p: usize, class: ClassId, shape: u32, kind: Kind, flags: u8, words: usize) {
-        debug_assert!(class.0 != BLOCK_MARK && words <= u16::MAX as usize);
+        debug_assert!(words <= u16::MAX as usize && shape & SHAPE_PLACE == 0);
+        let shape = if matches!(kind, Kind::Plain) { shape } else { shape | SHAPE_SIDE };
         const { assert!(OFF_SHAPE < 8 && OFF_KIND >= 8 && OFF_WORDS >= 8 && OFF_IDENTITY >= 8 && HEADER_BYTES == 16 && cfg!(target_endian = "little")) };
         wr(p, (class.0 as u64) << (8 * OFF_CLASS) | (shape as u64) << (8 * OFF_SHAPE));
         wr(p + 8, (kind as u64) << (8 * (OFF_KIND - 8)) | (flags as u64) << (8 * (OFF_FLAGS - 8)) | (words as u64) << (8 * (OFF_WORDS - 8)));
@@ -463,14 +516,14 @@ impl Heap {
     fn new_block(&mut self, kind: Kind, cap: usize) -> (usize, bool) {
         if cap * 8 < LARGE_BYTES || kind == Kind::Slots {
             let b = self.bump(BLOCK_BYTES + cap * 8);
-            wr(b, BlockHeader { mark: BLOCK_MARK, kind: kind as u8, flags: 0, words: (1 + cap) as u16 });
+            wr(b, BlockHeader::new(kind, 1 + cap));
             (b + BLOCK_BYTES, false)
         } else {
             let bytes = LARGE_PREFIX + cap * 8;
             let ptr = mem::raw_alloc(bytes, 8);
             let a = ptr.addr();
             wr(a, cap);
-            wr(a + 8, BlockHeader { mark: BLOCK_MARK, kind: kind as u8, flags: 0, words: 0 });
+            wr(a + 8, BlockHeader::new(kind, 0));
             self.larges.push(ptr.wrapping_add(LARGE_PREFIX));
             self.charge(bytes);
             (a + LARGE_PREFIX, true)
@@ -480,16 +533,21 @@ impl Heap {
     pub(super) fn free_large(p: *mut u8) { mem::raw_free(p.wrapping_sub(LARGE_PREFIX), LARGE_PREFIX + block_cap(p.addr()) * 8, 8) }
 
     pub const fn object_bytes(cap: usize) -> usize { HEADER_BYTES + (if cap < MIN_SLOTS { MIN_SLOTS } else { cap }) * 8 }
-    /// What an Array of `cap` elements bumps (a large one bumps less and charges).
-    pub const fn array_bytes(cap: usize) -> usize { INDEXED_BYTES + BLOCK_BYTES + cap * 8 }
-    pub const fn string_bytes(cap: usize) -> usize { INDEXED_BYTES + BLOCK_BYTES + cap.div_ceil(8) * 8 }
+    /// What an Array of `cap` elements bumps, for `due` (a large block is not bumped: it charges).
+    pub const fn array_bytes(cap: usize) -> usize { INDEXED_BYTES + if cap * 8 < LARGE_BYTES { BLOCK_BYTES + cap * 8 } else { 0 } }
+    pub const fn string_bytes(cap: usize) -> usize { Self::array_bytes(cap.div_ceil(8)) }
     pub const fn env_bytes(vars: usize) -> usize { ENV_VARS + vars * 8 }
+    pub const FLOAT_BYTES: usize = HEADER_BYTES + 8;
+    pub const RANGE_BYTES: usize = HEADER_BYTES + 24;
+    pub const FIBER_BYTES: usize = HEADER_BYTES + 8;
+    /// The object of a Rust payload (what the payload charges is not bumped).
+    pub const EXTERNAL_BYTES: usize = HEADER_BYTES + 8;
 
     /// A plain object with `cap` slots (the class's hint), all nil.
     #[inline]
     pub fn new_object(&mut self, class: ClassId, shape: u32, cap: usize) -> Value {
         let cap = cap.max(MIN_SLOTS);
-        assert!(cap <= MAX_SLOTS && shape & SHAPE_EXT == 0);
+        assert!(cap <= MAX_SLOTS && shape & SHAPE_PLACE == 0);
         let p = self.bump(HEADER_BYTES + cap * 8);
         Self::header(p, class, shape, Kind::Plain, 0, HEADER_WORDS + cap);
         slice_mut::<Value>(p + OFF_SLOTS, cap).fill(Value::NIL);
@@ -506,7 +564,7 @@ impl Heap {
         Self::header(p, class, crate::shape::ROOT, kind, 0, INDEXED_BYTES / 8);
         wr(p + INDEXED_PTR, p + INDEXED_BYTES + BLOCK_BYTES);
         wr(p + INDEXED_LEN, Value::from_len(len));
-        wr(p + INDEXED_BYTES, BlockHeader { mark: BLOCK_MARK, kind: block as u8, flags: 0, words: (1 + cap) as u16 });
+        wr(p + INDEXED_BYTES, BlockHeader::new(block, 1 + cap));
         p
     }
 
@@ -550,8 +608,8 @@ impl Heap {
         Value::from_addr(p)
     }
 
-    /// An object of an in-line kind: `vals` (as many as `Kind::inline_values`), then `raw`.
-    pub fn new_inline(&mut self, kind: Kind, class: ClassId, shape: u32, vals: &[Value], raw: &[u64]) -> Value {
+    /// An object of an in-line kind without a struct: `vals` (as many as `Kind::inline_values`), then `raw`.
+    fn new_inline(&mut self, kind: Kind, class: ClassId, shape: u32, vals: &[Value], raw: &[u64]) -> Value {
         assert!(kind.inline_values() == Some(vals.len()), "{kind:?} does not start with {} values", vals.len());
         let words = HEADER_WORDS + vals.len() + raw.len();
         let p = self.bump(words * 8);
@@ -565,6 +623,23 @@ impl Heap {
     pub fn new_float(&mut self, class: ClassId, d: f64) -> Value { self.new_inline(Kind::Float, class, SHAPE_FROZEN, &[], &[d.to_bits()]) }
 
     pub fn new_range(&mut self, class: ClassId, begin: Value, end: Value, exclusive: bool) -> Value { self.new_inline(Kind::Range, class, SHAPE_FROZEN, &[begin, end], &[exclusive as u64]) }
+
+    /// A Fiber: its index in the table of fibers (fiber.rs), which does not move.
+    pub fn new_fiber(&mut self, class: ClassId, index: u32) -> Value { self.new_inline(Kind::Fiber, class, crate::shape::ROOT, &[], &[index as u64]) }
+
+    pub const fn inline_bytes<T: Inline>() -> usize { HEADER_BYTES + size_of::<T>() }
+
+    /// A Proc, a Method or a Binding: the header and `data`.
+    pub fn new_inline_of<T: Inline>(&mut self, class: ClassId, data: &T) -> Value {
+        let p = self.bump(Self::inline_bytes::<T>());
+        Self::header(p, class, crate::shape::ROOT, T::KIND, 0, HEADER_WORDS + size_of::<T>() / 8);
+        wr(p + OFF_SLOTS, *data);
+        Value::from_addr(p)
+    }
+
+    pub fn new_proc(&mut self, class: ClassId, data: &ProcData) -> Value { self.new_inline_of(class, data) }
+    pub fn new_method(&mut self, class: ClassId, data: &MethodData) -> Value { self.new_inline_of(class, data) }
+    pub fn new_binding(&mut self, class: ClassId, data: &BindingData) -> Value { self.new_inline_of(class, data) }
 
     /// An object that owns `payload`: the heap drops it when the object is not copied.
     pub fn new_external<T: External>(&mut self, class: ClassId, boxed: Box<T>) -> Value {
@@ -582,7 +657,7 @@ impl Heap {
         }
         self.charge(size_of::<T>() + boxed.bytes());
         let p = self.bump(HEADER_BYTES + 8);
-        Self::header(p, class, crate::shape::ROOT, T::KIND, EXTERNAL, HEADER_WORDS + 1);
+        Self::header(p, class, if T::FROZEN { SHAPE_FROZEN } else { crate::shape::ROOT }, T::KIND, EXTERNAL, HEADER_WORDS + 1);
         wr(p + OFF_SLOTS, Box::into_raw(boxed).cast::<u8>());
         self.externals.push(p);
         Value::from_addr(p)
@@ -623,13 +698,21 @@ impl Heap {
     pub fn set_class(&mut self, v: Value, c: ClassId) { wr(self.obj(v) + OFF_CLASS, c.0) }
     #[inline]
     pub fn shape(&self, v: Value) -> u32 { rd(self.obj(v) + OFF_SHAPE) }
-    /// Sets the shape id and the frozen bit; `SHAPE_EXT` stays as the object is.
+    /// Sets the shape id and the frozen bit; `SHAPE_EXT` and `SHAPE_SIDE` stay as the object is.
     #[inline]
     pub fn set_shape(&mut self, v: Value, shape: u32) {
         let a = self.obj(v);
-        wr(a + OFF_SHAPE, shape & !SHAPE_EXT | rd::<u32>(a + OFF_SHAPE) & SHAPE_EXT);
+        wr(a + OFF_SHAPE, shape & !SHAPE_PLACE | rd::<u32>(a + OFF_SHAPE) & SHAPE_PLACE);
     }
-    pub fn kind(&self, v: Value) -> Kind { KINDS[rd::<u8>(self.obj(v) + OFF_KIND) as usize] }
+    pub fn kind(&self, v: Value) -> Kind {
+        match KINDS.get(rd::<u8>(self.obj(v) + OFF_KIND) as usize) {
+            Some(&k) => k,
+            None => not_current(v),
+        }
+    }
+    /// `v` is an object of `kind` (false for what is not an object).
+    #[inline]
+    pub fn is_a(&self, v: Value, kind: Kind) -> bool { self.obj_of(v, kind).is_some() }
 
     /// The identity, given at the first call.  `&self`: it writes the header's word, which no
     /// slice an accessor hands out covers, and the counter (docs/heap2.md 6.4).
@@ -656,17 +739,99 @@ impl Heap {
         }
     }
 
-    /// The slots of a plain object (the unused ones are nil).
+    #[inline(always)]
+    fn is_plain(a: usize) -> bool { rd::<u8>(a + OFF_KIND) == Kind::Plain as u8 }
+
+    /// The instance variables' slots.  A plain object's: as many as its capacity, the unused
+    /// ones nil (the count is the shape's, `Shapes::len`).  Another object's: as many as it has
+    /// (docs/heap2.md 6.4.1).
     #[inline]
     pub fn slots(&self, v: Value) -> &[Value] {
-        let (p, n) = Self::slots_at(self.expect(v, Kind::Plain));
+        let a = self.obj(v);
+        if !Self::is_plain(a) {
+            return self.side_slots(a);
+        }
+        let (p, n) = Self::slots_at(a);
         slice(p, n)
     }
 
     #[inline]
     pub fn slots_mut(&mut self, v: Value) -> &mut [Value] {
-        let (p, n) = Self::slots_at(self.expect(v, Kind::Plain));
+        let a = self.obj(v);
+        if !Self::is_plain(a) {
+            return self.side_slots_mut(a);
+        }
+        let (p, n) = Self::slots_at(a);
         slice_mut(p, n)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn side_slots(&self, a: usize) -> &[Value] { self.side.get(&a).map_or(&[], |s| s) }
+
+    #[cold]
+    #[inline(never)]
+    fn side_slots_mut(&mut self, a: usize) -> &mut [Value] { self.side.get_mut(&a).map_or(Default::default(), |s| s) }
+
+    /// Stores `x` in slot `i`, the slot of the name just added (the caller sets the shape that
+    /// has it).  Not a GC point.  True if a plain object's slots are out of line after it: the
+    /// caller then tells the class (`Vm::note_slots(class, i + 1)`, docs/heap2.md 6.4.2).
+    pub fn push_slot(&mut self, v: Value, i: usize, x: Value) -> bool {
+        let a = self.obj(v);
+        if !Self::is_plain(a) {
+            let s = self.side.entry(a).or_default();
+            debug_assert!(i == s.len());
+            let before = s.capacity();
+            s.push(x);
+            let grown = (s.capacity() - before) * 8;
+            self.charge(grown);
+            return false;
+        }
+        if i >= Self::slots_at(a).1 {
+            self.grow_slots(v, i + 1);
+        }
+        wr(Self::slots_at(a).0 + i * 8, x);
+        rd::<u32>(a + OFF_SHAPE) & SHAPE_EXT != 0
+    }
+
+    /// Takes slot `i` of the `n` in use out; the ones after it move down.
+    pub fn remove_slot(&mut self, v: Value, i: usize, n: usize) -> Value {
+        let a = self.obj(v);
+        if !Self::is_plain(a) {
+            let s = self.side.get_mut(&a).expect("no such slot");
+            debug_assert!(n == s.len());
+            let x = s.remove(i);
+            if s.is_empty() {
+                self.side.remove(&a);
+            }
+            return x;
+        }
+        let (p, cap) = Self::slots_at(a);
+        let s = slice_mut::<Value>(p, cap);
+        let x = s[i];
+        s.copy_within(i + 1..n, i);
+        s[n - 1] = Value::NIL;
+        x
+    }
+
+    /// `to` gets the shape (not frozen) and the slots of `from`, an object of the same kind:
+    /// `dup`.  Not a GC point.
+    pub fn copy_slots(&mut self, from: Value, to: Value) {
+        let (f, t) = (self.obj(from), self.obj(to));
+        assert!(Self::is_plain(f) == Self::is_plain(t), "copy_slots between a plain object and another");
+        if Self::is_plain(f) {
+            let n = Self::slots_at(f).1;
+            self.grow_slots(to, n);
+            let (p, cap) = Self::slots_at(t);
+            copy_words(Self::slots_at(f).0, p, n);
+            slice_mut::<Value>(p + n * 8, cap - n).fill(Value::NIL);
+        } else if let Some(s) = self.side.get(&f).cloned() {
+            self.charge(s.capacity() * 8);
+            self.side.insert(t, s);
+        } else {
+            self.side.remove(&t);
+        }
+        wr(t + OFF_SHAPE, rd::<u32>(f + OFF_SHAPE) & !(SHAPE_FROZEN | SHAPE_PLACE) | rd::<u32>(t + OFF_SHAPE) & SHAPE_PLACE);
     }
 
     /// Makes room for `cap` slots: past what the object has, they move to a block and the
@@ -691,7 +856,7 @@ impl Heap {
     pub fn take_slot_hints(&mut self) -> Vec<(ClassId, u32)> { std::mem::take(&mut self.hints) }
 
     #[inline(always)]
-    fn len_at(a: usize) -> usize { rd::<Value>(a + INDEXED_LEN).as_len() }
+    pub(super) fn len_at(a: usize) -> usize { rd::<Value>(a + INDEXED_LEN).as_len() }
 
     #[inline]
     pub fn array(&self, v: Value) -> Option<&[Value]> {
@@ -705,12 +870,20 @@ impl Heap {
         Some(slice_mut(rd(a + INDEXED_PTR), Self::len_at(a)))
     }
 
+    /// Changes the elements of Array `v` (the length too).  Not a GC point: growth bumps, past
+    /// the limit if it must, and the next allocation collects.
+    #[inline]
+    pub fn with_array<R>(&mut self, v: Value, f: impl FnOnce(&mut ArrayBuf) -> R) -> R {
+        let a = self.expect(v, Kind::Array);
+        f(&mut Buf::new(self, a))
+    }
+
     pub fn array_capacity(&self, v: Value) -> usize { block_cap(rd(self.expect(v, Kind::Array) + INDEXED_PTR)) }
 
     /// Moves the payload of `a` to a block of at least `need` words (twice the old one).
     #[cold]
     #[inline(never)]
-    fn grow(&mut self, a: usize, block: Kind, used: usize, need: usize) {
+    pub(super) fn grow(&mut self, a: usize, block: Kind, used: usize, need: usize) {
         let p: usize = rd(a + INDEXED_PTR);
         let cap = need.max(block_cap(p) * 2).max(4);
         let (b, large) = self.new_block(block, cap);
@@ -784,6 +957,13 @@ impl Heap {
         Some(slice_mut(rd(a + INDEXED_PTR), Self::len_at(a)))
     }
 
+    /// Changes the bytes of String `v` (the length too).  Not a GC point, as `with_array`.
+    #[inline]
+    pub fn with_string<R>(&mut self, v: Value, f: impl FnOnce(&mut StrBuf) -> R) -> R {
+        let a = self.expect(v, Kind::String);
+        f(&mut Buf::new(self, a))
+    }
+
     /// In bytes.
     pub fn string_capacity(&self, v: Value) -> usize { block_cap(rd(self.expect(v, Kind::String) + INDEXED_PTR)) * 8 }
 
@@ -829,32 +1009,18 @@ impl Heap {
         slice_mut(a + ENV_VARS, rd::<u16>(a + OFF_WORDS) as usize - ENV_VARS / 8)
     }
 
-    /// (address, count) of the values and of the raw words of an in-line object.
-    fn inline_at(&self, v: Value, kind: Kind) -> (usize, usize, usize) {
-        let n = kind.inline_values().expect("not an in-line kind");
-        let a = self.expect(v, kind);
-        (a + OFF_SLOTS, n, rd::<u16>(a + OFF_WORDS) as usize - HEADER_WORDS - n)
-    }
+    pub fn inline_of<T: Inline>(&self, v: Value) -> Option<&T> { self.obj_of(v, T::KIND).map(|a| inline_ref(a + OFF_SLOTS)) }
+    pub fn inline_of_mut<T: Inline>(&mut self, v: Value) -> Option<&mut T> { self.obj_of(v, T::KIND).map(|a| inline_mut(a + OFF_SLOTS)) }
 
-    pub fn inline_values(&self, v: Value, kind: Kind) -> &[Value] {
-        let (p, n, _) = self.inline_at(v, kind);
-        slice(p, n)
-    }
+    #[inline]
+    pub fn proc(&self, v: Value) -> Option<&ProcData> { self.inline_of(v) }
+    pub fn proc_mut(&mut self, v: Value) -> Option<&mut ProcData> { self.inline_of_mut(v) }
+    pub fn method(&self, v: Value) -> Option<&MethodData> { self.inline_of(v) }
+    pub fn binding(&self, v: Value) -> Option<&BindingData> { self.inline_of(v) }
+    pub fn binding_mut(&mut self, v: Value) -> Option<&mut BindingData> { self.inline_of_mut(v) }
 
-    pub fn inline_values_mut(&mut self, v: Value, kind: Kind) -> &mut [Value] {
-        let (p, n, _) = self.inline_at(v, kind);
-        slice_mut(p, n)
-    }
-
-    pub fn inline_raw(&self, v: Value, kind: Kind) -> &[u64] {
-        let (p, n, r) = self.inline_at(v, kind);
-        slice(p + n * 8, r)
-    }
-
-    pub fn inline_raw_mut(&mut self, v: Value, kind: Kind) -> &mut [u64] {
-        let (p, n, r) = self.inline_at(v, kind);
-        slice_mut(p + n * 8, r)
-    }
+    /// A Fiber's index in the table of fibers.
+    pub fn fiber(&self, v: Value) -> Option<u32> { self.obj_of(v, Kind::Fiber).map(|a| rd::<u64>(a + OFF_SLOTS) as u32) }
 
     pub fn float(&self, v: Value) -> Option<f64> { self.obj_of(v, Kind::Float).map(|a| f64::from_bits(rd(a + OFF_SLOTS))) }
 
@@ -865,7 +1031,7 @@ impl Heap {
     fn external_at<T: External>(&self, v: Value) -> Option<*mut u8> {
         let a = self.obj_of(v, T::KIND)?;
         let o = self.ops[external_index(T::KIND as u8)?].as_ref()?;
-        (o.type_id == TypeId::of::<T>()).then(|| rd(a + OFF_SLOTS))
+        o.is::<T>().then(|| rd(a + OFF_SLOTS))
     }
 
     pub fn external<T: External>(&self, v: Value) -> Option<&T> { self.external_at::<T>(v).map(payload) }
@@ -878,6 +1044,15 @@ impl Heap {
             true
         })
     }
+
+    /// How many objects (a walk: the statistics line).
+    pub fn len(&self) -> usize {
+        let mut n = 0;
+        self.each_object(|_| n += 1);
+        n
+    }
+
+    pub fn is_empty(&self) -> bool { self.top == self.space.base() }
 
     pub fn find_of_class(&self, c: ClassId) -> Option<Value> {
         let mut found = None;
@@ -896,7 +1071,8 @@ impl Heap {
     /// allocated in between.
     pub fn start(&mut self) -> Collector {
         let to = self.space.to_space(self.top);
-        Collector::new(self.space.base(), self.top, to, std::mem::take(&mut self.larges), std::mem::take(&mut self.externals), self.ops)
+        let side = std::mem::take(&mut self.side).into_iter().collect();
+        Collector::new(self.space.base(), self.top, to, std::mem::take(&mut self.larges), std::mem::take(&mut self.externals), self.ops, side)
     }
 
     pub fn finish(&mut self, mut c: Collector) {
@@ -916,12 +1092,20 @@ impl Heap {
         for p in std::mem::take(&mut c.larges) {
             let f = p.addr() - BLOCK_BYTES + BLOCK_FLAGS;
             if rd::<u8>(f) & MARKED != 0 {
-                wr(f, 0u8);
+                wr(f, BLOCK);
                 live += LARGE_PREFIX + block_cap(p.addr()) * 8;
                 self.larges.push(p);
             } else {
                 Self::free_large(p);
             }
+        }
+        // The entries of the objects copied, under their new addresses; the others go.
+        for (new, s) in std::mem::take(&mut c.side_done) {
+            live += s.capacity() * 8;
+            self.side.insert(new, s);
+        }
+        if self.poison {
+            slice_mut::<u64>(c.from_base, (c.from_top - c.from_base) / 8).fill(POISON);
         }
         self.space.flip(c.to_base);
         self.stats.collections += 1;

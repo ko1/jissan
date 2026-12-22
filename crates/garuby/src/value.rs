@@ -175,6 +175,22 @@ impl Value {
     pub(crate) fn from_raw(bits: u64) -> Value { Value(bits) }
     pub fn symbol(s: Sym) -> Value { Value((s.0 as u64) << 8 | TAG_SYMBOL) }
 
+    // The reference of the heap of docs/heap2.md (`heap2/`, not wired in yet): the object's
+    // address, 8-byte aligned and never 0, so no immediate and no `Value::object` is one.
+    #[inline]
+    pub fn is_ref(self) -> bool { self.0 & 7 == 0 && self.0 != 0 }
+    /// Only the heap makes a reference and reads its address (docs/unsafe.md 4.1).
+    #[inline]
+    pub(crate) fn from_addr(a: usize) -> Value { Value(a as u64) }
+    #[inline]
+    pub(crate) fn addr(self) -> usize { self.0 as usize }
+    /// A length or a count as a tagged Fixnum (an Array's `len`).
+    #[inline]
+    pub(crate) fn from_len(n: usize) -> Value { Value((n as u64) << 1 | 1) }
+    #[inline]
+    pub(crate) fn as_len(self) -> usize { (self.0 >> 1) as usize }
+    pub(crate) fn as_class(self) -> Option<ClassId> { (self.0 & 0xff == TAG_CLASS).then_some(ClassId((self.0 >> 8) as u32)) }
+
     pub fn is_fixnum(self) -> bool { self.0 & 1 == 1 }
     pub fn both_fixnum(self, o: Value) -> bool { self.0 & o.0 & 1 == 1 }
     pub fn as_fixnum(self) -> i64 { (self.0 as i64) >> 1 }

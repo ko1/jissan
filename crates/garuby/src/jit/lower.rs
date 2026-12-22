@@ -152,7 +152,7 @@ impl Lower<'_> {
     /// An op with a helper of its own: that (`fast_op`), which may go on in another block.
     fn interp(&mut self, b: Block, dst: Option<Value>, inst: u32, uses: &[Value]) -> Result<(), String> {
         debug_assert!(b == self.cur);
-        if self.fast_op(dst, inst, uses)? {
+        if self.fast_op(dst, inst, uses)? || self.yield_op(dst, inst, uses)? {
             return Ok(());
         }
         let op = self.code.ops[self.map.inst_pc[inst as usize] as usize].get().unfused();
@@ -274,6 +274,106 @@ impl Lower<'_> {
                 self.interp_call(slow, inst, uses, false)?;
                 self.f.term(slow, Term::Jmp(join.into()));
             }
+        }
+        self.cur = join;
+        Ok(true)
+    }
+
+    /// An `Interp` whose op is a `yield` of plain arguments (docs/jit.md 5.10): the block's
+    /// body is called as a native callee (its value, or `EXC`), below the limit of native
+    /// calls.  If the frame's block is of the function the body expects (`Kfunc::yield_to`)
+    /// and no lambda, all is done here: `self` and the environment from the block (on
+    /// `Ctx::blocks`, by the handle in the frame's record), the arguments and nil in the
+    /// block's registers, one word for its record (`frame_record`), the call of its cell.
+    /// Any other block: the helper (`Vm::jit_yield`) pushes its frame and gives the address
+    /// of its body, or 0 (no block, one that `enter_block_fast` does not take, no body to
+    /// call): then the op is the interpreter's, as before.  False: not such an op, nothing
+    /// is made.
+    fn yield_op(&mut self, dst: Option<Value>, inst: u32, uses: &[Value]) -> Result<bool, String> {
+        let pc = self.map.inst_pc[inst as usize];
+        let crate::code::Op::InvokeBlock(_, start, len, _, false) = self.code.ops[pc as usize].get() else { return Ok(false) };
+        if !self.h.native || len as usize >= crate::vm::SMALL_FRAME {
+            return Ok(false);
+        }
+        let mut args = Vec::new();
+        for a in &self.code.pool[start as usize..(start + len) as usize] {
+            match uses.iter().find(|u| self.reg(**u) == a.index() as u32).and_then(|u| self.opnd[u.index()]) {
+                Some(o) => args.push(o),
+                None => return Ok(false),
+            }
+        }
+        let l = self.h.layout;
+        let (slow, join, exc) = (self.f.block(), self.f.block(), self.f.block());
+        self.f.term(exc, Term::Exit(self.exc));
+        let used = dst.filter(|d| self.uses[d.index()] > 0);
+        if self.stress {
+            // exit stress: the interpreter's `yield` at some of them
+            let r = self.f.ins(self.cur, Op::CallRt { helper: self.h.stress, args: vec![Pin::Vm.into()] });
+            self.must(Test::Cmp(Cond::Eq, r.into(), Opnd::Imm(0)), Fail::To(slow));
+        }
+        self.must(Test::CmpMem(Cond::Ult, Pin::Frame.into(), Mem::new(Pin::Vm, l.vm_limit)), Fail::To(slow));
+        let base = 8 * self.k.frame as i32;
+        let reg = |i: u32| Mem::new(Pin::Regs, base + 8 * i as i32);
+        // the callee's value, or `EXC`
+        let done = |s: &mut Self, b: Block, r: Val| {
+            let out: &[Opnd] = if used.is_some() { &[Opnd::Val(r)] } else { &[] };
+            s.f.term(b, Term::Br(Test::Cmp(Cond::Eq, r.into(), Opnd::Imm(EXC as i64)), exc.into(), Edge::new(join, out)));
+        };
+        let other = self.f.block();
+        match (self.k.yield_to, self.k.yields.get(&pc)) {
+            (Some(y), Some(&desc)) => {
+                // This frame's record is made (else it is a native callee's: no block), and
+                // has a block.
+                self.must(Test::CmpMem(Cond::Le, Opnd::Imm(0), Mem::new(Pin::Frame, l.f_cref)), Fail::To(slow));
+                let h = self.f.ins(self.cur, Op::Load(Mem::new(Pin::Frame, l.f_blk), Width::W32));
+                self.must(Test::Cmp(Cond::Ult, h.into(), Opnd::Imm(i32::MAX as i64)), Fail::To(slow));
+                let at = self.f.ins(self.cur, Op::Bin(BinOp::Mul, h.into(), Opnd::Imm(l.b_size as i64)));
+                let first = self.f.ins(self.cur, Op::Load(Mem::new(Pin::Vm, l.vm_blocks), Width::W64));
+                let br = self.f.ins(self.cur, Op::Bin(BinOp::Add, at.into(), first.into()));
+                let func = self.f.ins(self.cur, Op::Load(Mem::new(br, l.b_func), Width::W32));
+                self.must(Test::Cmp(Cond::Eq, func.into(), Opnd::Imm(y.func as i64)), Fail::To(other));
+                let lambda = self.f.ins(self.cur, Op::Load(Mem::new(br, l.b_lambda), Width::W8));
+                self.must(Test::Cmp(Cond::Eq, lambda.into(), Opnd::Imm(0)), Fail::To(other));
+                let b = self.cur;
+                let this = self.f.ins(b, Op::Load(Mem::new(br, l.b_self), Width::W64));
+                self.f.effect(b, Op::Store(reg(0), this.into(), Width::W64));
+                let env = self.f.ins(b, Op::Load(Mem::new(br, l.b_env), Width::W64));
+                for i in 1..y.frame {
+                    let o = match args.get(i as usize - 1) {
+                        _ if i == y.nregs => continue,
+                        Some(a) if i <= y.lo => *a,
+                        _ => Opnd::Imm(V::NIL.raw() as i64),
+                    };
+                    self.f.effect(b, Op::Store(reg(i), o, Width::W64));
+                }
+                self.f.effect(b, Op::Store(reg(y.nregs), env.into(), Width::W64));
+                // (as `frame_record`: the descriptor and `COMPACT`)
+                let word = (0x8000_0000u32 | desc) as i32 as i64;
+                self.f.effect(b, Op::Store(Mem::new(Pin::Frame, l.frame_size + l.f_cref), Opnd::Imm(word), Width::W64));
+                let r = self.f.ins(b, Op::CallJitMem { cell: Mem::new(Pin::Vm, l.vm_cells + 8 * y.cell as i32), regs_adv: base, frame_adv: l.frame_size });
+                done(self, b, r);
+            }
+            _ => self.f.term(self.cur, Term::Jmp(other.into())),
+        }
+        for (i, o) in args.iter().enumerate() {
+            self.f.effect(other, Op::Store(reg(i as u32 + 1), *o, Width::W64));
+        }
+        let at = (self.k.frame as i64) << 32 | (pc as i64 + 1);
+        let body = self.f.ins(other, Op::CallRt { helper: self.h.yield_block, args: vec![Pin::Vm.into(), Pin::Frame.into(), Pin::Regs.into(), Opnd::Imm(at), Opnd::Imm(len as i64)] });
+        let call = self.f.block();
+        self.f.term(other, Term::Br(Test::Cmp(Cond::Ne, body.into(), Opnd::Imm(0)), call.into(), slow.into()));
+        let r = self.f.ins(call, Op::CallJit { target: body.into(), regs_adv: base, frame_adv: l.frame_size });
+        done(self, call, r);
+        self.interp_call(slow, inst, uses, false)?;
+        match used {
+            Some(d) => {
+                let t = self.f.homed(self.reg(d));
+                self.f.ins_to(slow, t, Op::LoadSlot(self.reg(d)));
+                self.f.term(slow, Term::Jmp(Edge::new(join, &[t.into()])));
+                let d = self.new_val(d, false)?;
+                self.f.param(join, d);
+            }
+            None => self.f.term(slow, Term::Jmp(join.into())),
         }
         self.cur = join;
         Ok(true)

@@ -142,7 +142,7 @@ pub struct BodyInfo {
     /// native call of its function runs the thunk.
     pub native: bool,
     /// Machine code may call it: `native`, and its native frame is small (`MAX_NATIVE_WORDS`).
-    direct: bool,
+    pub(crate) direct: bool,
 }
 
 /// A function's body that was retired for what it assumed (a method redefined, `self` of
@@ -189,6 +189,14 @@ pub struct Layout {
     pub vm_frame_serial: i32,
     pub vm_limit: i32,
     pub vm_cells: i32,
+    /// A block on `Ctx::blocks` (`BlockRef`): its size, its function, whether it is a lambda,
+    /// its `self` and its environment; and where the VM has the address of the first.
+    pub b_size: i32,
+    pub b_func: i32,
+    pub b_lambda: i32,
+    pub b_self: i32,
+    pub b_env: i32,
+    pub vm_blocks: i32,
 }
 
 /// A native call site, for the callee's frame record (`Vm::jit_fill`): the callee and its
@@ -202,7 +210,14 @@ pub struct Desc {
     pub cref: u32,
     pub frame: u32,
     pub pc: u32,
+    /// A `yield` site: the callee is the block of the caller's frame (`func`: its function,
+    /// which the site's guard compared), and the rest of its record is from the block.
+    pub block: bool,
 }
+
+/// The class of a cell for a body that is called with `self` of any class (a block's, called
+/// by `yield`): no class has this number.
+pub const ANY_CLASS: u32 = u32::MAX;
 
 /// The addresses machine code calls, and where it reads the VM.
 pub struct Helpers {
@@ -226,6 +241,8 @@ pub struct Helpers {
     pub setivar: usize,
     pub attr_get: usize,
     pub attr_set: usize,
+    /// `enter::jit_yield`.
+    pub yield_block: usize,
     /// By `DIRECT_*`.
     pub direct: [usize; 9],
     /// The offset of `Vm::redefined[0]` (16-bit entries), Integer's bit and Float's.
@@ -253,6 +270,7 @@ fn helpers(native: bool, stats: bool) -> Helpers {
         setivar: addr(enter::jit_setivar_at as *const ()),
         attr_get: addr(enter::jit_attr_get as *const ()),
         attr_set: addr(enter::jit_attr_set as *const ()),
+        yield_block: addr(enter::jit_yield as *const ()),
         direct: [
             addr(enter::jit_do_send as *const ()),
             addr(enter::jit_do_ltlt as *const ()),
@@ -440,6 +458,9 @@ pub struct Jit {
     /// By function: the bodies retired for sends that could be native calls only after
     /// they were made (`Vm::jit_late`).
     pub(crate) relinked: Vec<u8>,
+    /// By function: a block of it was yielded to by machine code, so its next body is made
+    /// to be called natively (`BodyInfo::native`).
+    pub(crate) yielded: Vec<bool>,
     /// By send site: a body was compiled when its cache held a method to call natively.
     pub(crate) site_seen: Vec<bool>,
     /// A body with native calls or an assumed class exists: the VM tells of changes.
@@ -454,6 +475,9 @@ pub struct Jit {
     /// a frame run by a `run` of its own: one an op pushed, one that left its body, the thunk's
     /// (each may be a body's again: `run_jit`); how often `run_jit` called a body.
     pub(crate) ran: [u64; 5],
+    /// `Vm::jit_yield`: the blocks it gave machine code to call, and those it left to the
+    /// interpreter.
+    pub(crate) yielded_by_helper: (u64, u64),
     perf_map: Option<std::fs::File>,
 }
 
@@ -512,6 +536,19 @@ impl Jit {
             self.fills.push(0);
             self.descs.len() as u32 - 1
         })
+    }
+
+    /// The tables by function reach function `fi`.
+    pub(crate) fn room(&mut self, fi: usize) {
+        if self.bodies.len() <= fi {
+            self.bodies.resize(fi + 1, 0);
+            self.no_hoist.resize(fi + 1, false);
+            self.live.resize(fi + 1, None);
+            self.redone.resize(fi + 1, 0);
+            self.poly.resize(fi + 1, false);
+            self.relinked.resize(fi + 1, 0);
+            self.full.resize(fi + 1, false);
+        }
     }
 
     pub(crate) fn see_site(&mut self, site: u32) {
@@ -642,15 +679,7 @@ impl<'p> Vm<'p> {
         }
         self.jit.hot_funcs += 1;
         let fi = f.0 as usize;
-        if self.jit.bodies.len() <= fi {
-            self.jit.bodies.resize(fi + 1, 0);
-            self.jit.no_hoist.resize(fi + 1, false);
-            self.jit.live.resize(fi + 1, None);
-            self.jit.redone.resize(fi + 1, 0);
-            self.jit.poly.resize(fi + 1, false);
-            self.jit.relinked.resize(fi + 1, 0);
-            self.jit.full.resize(fi + 1, false);
-        }
+        self.jit.room(fi);
         let made = self.jit.bodies[fi];
         match self.compile(f, made) {
             Ok((body, info, calls)) => {
@@ -711,7 +740,9 @@ impl<'p> Vm<'p> {
         if cfg!(debug_assertions) || !self.jit.opts.opt {
             kassan::verify(&k).map_err(|e| format!("invalid KASSAN: {}", e.join("; ")))?;
         }
-        let native = !k.calls.is_empty() || self.jit.cell_keys.iter().any(|c| c.0 == f.0);
+        // A plain `yield` calls the block's body natively (`Vm::jit_yield`): as a native call.
+        let yields = code.ops.iter().any(|o| matches!(o.get(), Op::InvokeBlock(.., false)));
+        let native = !k.calls.is_empty() || yields || self.jit.cell_keys.iter().any(|c| c.0 == f.0) || self.jit.yielded.get(f.0 as usize).is_some_and(|y| *y);
         // The operators its typed ops need not redefined: patch points, unless one is now.
         let mut redef: Vec<(u8, u16)> = Vec::new();
         for b in &k.f.blocks {
@@ -787,7 +818,7 @@ impl<'p> Vm<'p> {
             let block = if code.block_level > 0 { "block in " } else { "" };
             self.jit.map_line(c.entry, c.bytes.len(), &format!("garuby:{block}{} ({}:{})", code.name, self.files[code.file as usize], code.lines.first().copied().unwrap_or(0)));
         }
-        Ok((c.entry, info, !k.calls.is_empty()))
+        Ok((c.entry, info, !k.calls.is_empty() || yields))
     }
 
     /// What `GARUBY_JIT_STATS` prints at the end (to stderr): the check that a run did use the
@@ -826,7 +857,8 @@ impl<'p> Vm<'p> {
         }
         s += &format!("jit: native calls: {} sites in bodies not patched, {} cells; {} bodies patched\n", j.deps.len(), j.cell_keys.len(), j.invalidated);
         let made: usize = j.fills.iter().map(|&n| n as usize).sum();
-        s += &format!("jit: frame records: {} call sites; about {} made by helpers; {} functions whose callers write them\n", j.descs.len(), made, j.full.iter().filter(|f| **f).count());
+        s += &format!("jit: frame records: {} call sites; about {} made by helpers; {} functions whose callers write them\n", j.descs.iter().filter(|d| !d.block).count(), made, j.full.iter().filter(|f| **f).count());
+        s += &format!("jit: yields: {} sites call the cell of the block they expect; the helper gave {} other blocks to call and left {} to the interpreter\n", j.descs.iter().filter(|d| d.block).count(), j.yielded_by_helper.0, j.yielded_by_helper.1);
         s += &format!("jit: bodies entered by the interpreter's loop {} times, called for a frame Rust code pushed {} times; frames machine code had run by `run`: {} an op pushed, {} that left their body, {} called through the thunk\n", j.ran[0], j.ran[4], j.ran[1], j.ran[2], j.ran[3]);
         // The calls of `jit_op`, by the op's name, and the sites that made most.
         let mut by_op: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();

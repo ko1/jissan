@@ -194,6 +194,16 @@ impl<'p> Vm<'p> {
         for i in first..depth {
             let n = (self.ec.frames[i].cref & 0x7fff_ffff) as usize;
             let d = self.jit.descs[n];
+            if d.block {
+                // A `yield`: the block is the caller's (its record is made by now), as
+                // `enter_block_fast` pushes its frame.
+                let below = &mut self.ec.frames[i - 1];
+                below.pc = d.pc;
+                let (base, h) = (below.base + d.frame, below.blk);
+                let br = self.ec.blocks[h as usize];
+                self.ec.frames[i] = Frame { func: br.func, base, pc: 0, dst: 0, blk: br.outer, own: h, cref: br.cref, flags: ENTRY | NATIVE, method: br.method.unwrap_or((NO_CLASS, Sym(0))), home: br.home };
+                continue;
+            }
             // Often: the caller's next body writes the record (`Callee::full`).
             if self.jit.fills[n] < crate::jit::FILLS {
                 self.jit.fills[n] += 1;
@@ -406,24 +416,97 @@ impl<'p> Vm<'p> {
         false
     }
 
+    /// `yield` of `argc` plain arguments from machine code (docs/jit.md 5.10), which has put
+    /// them in the registers after the frame's (`at`: the frame's size << 32 | the pc after
+    /// the op) and is below `Ctx::jit_limit`.  If the frame's block is one
+    /// `enter_block_fast` takes and its function has a body that machine code may call, the
+    /// block's frame is pushed as `invoke_block_op` pushes it (but `ENTRY | NATIVE`: the body
+    /// returns the block's value or `EXC`) and the body's address is the result.  Else 0, and
+    /// nothing is done: the op is the interpreter's.  No allocation.
+    #[inline(always)]
+    pub(crate) fn jit_yield(&mut self, frame: u64, regs: u64, at: u64, argc: u64) -> u64 {
+        let body = self.jit_yield_to(frame, regs, at, argc);
+        if body == 0 {
+            self.jit.yielded_by_helper.1 += 1;
+        } else {
+            self.jit.yielded_by_helper.0 += 1;
+        }
+        body
+    }
+
+    #[inline(always)]
+    fn jit_yield_to(&mut self, frame: u64, regs: u64, at: u64, argc: u64) -> u64 {
+        let depth = self.jit_len(frame as usize);
+        let Frame { flags, blk: h, .. } = self.ec.frames[depth - 1];
+        // A record machine code wrote: a native callee, which has no block.
+        if flags == COMPACT {
+            return 0;
+        }
+        let Some(br) = self.ec.blocks.get(h as usize) else { return 0 };
+        if br.sym.is_some() || br.lambda {
+            return 0;
+        }
+        let code = crate::code::share(&self.codes[br.func.0 as usize]);
+        let n = code.fast_lo as usize;
+        if !code.fast_block || (argc as usize).wrapping_sub(n) > code.fast_span as usize {
+            return 0;
+        }
+        let entry = match code.ops[0].get() {
+            Op::Enter(e) if e >= crate::code::ENTER_JIT => ((e - crate::code::ENTER_JIT) & !crate::code::ENTER_CALLS) as usize,
+            _ => return self.jit_yield_miss(br.func, None),
+        };
+        let info = &self.jit.info[entry];
+        if !info.direct {
+            return self.jit_yield_miss(br.func, Some(entry));
+        }
+        // (a `self` of another class: the interpreter's entry retires the body)
+        if let Some(class) = info.self_class && self.class_of(br.self_v).0 != class {
+            return 0;
+        }
+        let top = (regs as usize - self.ec.regs_base as usize) / size_of::<Value>() + (at >> 32) as usize;
+        let Some(callee) = self.ec.regs.get_mut(top..).and_then(|r| r.first_chunk_mut::<SMALL_FRAME>()) else { return 0 };
+        // As `enter_block_fast`; the arguments are there, the ones the block does not take go.
+        callee[0] = br.self_v;
+        let end = if code.frame <= 8 { 8 } else { SMALL_FRAME };
+        match n {
+            0 => callee[1..end].fill(Value::NIL),
+            1 => callee[2..end].fill(Value::NIL),
+            _ => callee[1 + n..end].fill(Value::NIL),
+        }
+        callee[code.nregs as usize] = br.env;
+        self.ec.frames[depth - 1].pc = at as u32;
+        let f = Frame { func: br.func, base: top as u32, pc: 0, dst: 0, blk: br.outer, own: h, cref: br.cref, flags: ENTRY | NATIVE, method: br.method.unwrap_or((NO_CLASS, Sym(0))), home: br.home };
+        self.ec.frames.push(f);
+        self.jit.entries[entry].body as u64
+    }
+
+    /// `jit_yield` met a block whose function has no body that machine code may call (`entry`:
+    /// the one it has): its next body is made to be called so (`Jit::yielded`).  0.
+    #[cold]
+    #[inline(never)]
+    fn jit_yield_miss(&mut self, func: FuncId, entry: Option<usize>) -> u64 {
+        let fi = func.0 as usize;
+        if self.jit.yielded.len() <= fi {
+            self.jit.yielded.resize(fi + 1, false);
+        }
+        if !std::mem::replace(&mut self.jit.yielded[fi], true) && let Some(e) = entry && !self.jit.info[e].native {
+            self.jit_retire(e, Retired::Late);
+        }
+        0
+    }
+
     /// `get_local`: the variable `p` (hops << 24 | index) from the environment `e`.
     #[inline(always)]
     pub(crate) fn jit_getlocal(&self, e: Value, p: u32) -> u64 {
         let e = Self::env_in(&self.heap, e, p >> 24);
-        match &self.heap.get(e).body {
-            Body::Env { vars, .. } => vars[(p & 0xff_ffff) as usize].raw(),
-            _ => unreachable!("not an environment"),
-        }
+        self.heap.env_vars(e)[(p & 0xff_ffff) as usize].raw()
     }
 
     /// `set_local`.
     #[inline(always)]
     pub(crate) fn jit_setlocal(&mut self, e: Value, p: u32, x: Value) -> u64 {
         let e = Self::env_in(&self.heap, e, p >> 24);
-        match &mut self.heap.get_mut(e).body {
-            Body::Env { vars, .. } => vars[(p & 0xff_ffff) as usize] = x,
-            _ => unreachable!("not an environment"),
-        }
+        self.heap.env_vars_mut(e)[(p & 0xff_ffff) as usize] = x;
         0
     }
 
@@ -433,8 +516,7 @@ impl<'p> Vm<'p> {
     pub(crate) fn jit_aref(&self, x: Value, i: Value) -> u64 {
         let redefined = self.redefined[BinaryOp::Aref as usize];
         if i.is_fixnum() && x.is_object() {
-            let o = self.heap.get(x);
-            if redefined & ARRAY_FLAG == 0 && o.class == ClassId::ARRAY && let Body::Array(v) = &o.body {
+            if redefined & ARRAY_FLAG == 0 && self.heap.class(x) == ClassId::ARRAY && let Some(v) = self.heap.array(x) {
                 let i = i.as_fixnum();
                 let i = if i < 0 { i.wrapping_add(v.len() as i64) } else { i };
                 return v.get(i as usize).copied().unwrap_or(Value::NIL).raw();
@@ -451,14 +533,7 @@ impl<'p> Vm<'p> {
     #[inline(always)]
     pub(crate) fn jit_size(&self, x: Value, bop: u32) -> u64 {
         if x.is_object() {
-            let o = self.heap.get(x);
-            let redefined = self.redefined[bop as usize];
-            let n = match &o.body {
-                Body::Array(v) if o.class == ClassId::ARRAY && redefined & ARRAY_FLAG == 0 => v.len(),
-                Body::String(b) if o.class == ClassId::STRING && redefined & STRING_FLAG == 0 => crate::builtins::char_len(b),
-                Body::Hash(h) if o.class == ClassId::HASH && redefined & HASH_FLAG == 0 => h.len(),
-                _ => return MISS,
-            };
+            let Some(n) = self.size_of_kind(x, self.redefined[bop as usize]) else { return MISS };
             return Value::fixnum(n as i64).expect("a length").raw();
         }
         MISS
@@ -470,12 +545,8 @@ impl<'p> Vm<'p> {
     #[inline(always)]
     pub(crate) fn jit_ltlt(&mut self, r: Value, x: Value) -> u64 {
         if r.is_object() && self.redefined[BinaryOp::Ltlt as usize] & ARRAY_FLAG == 0 {
-            let o = self.heap.get_mut(r);
-            if o.class == ClassId::ARRAY && !crate::shape::is_frozen(o.shape) && let Body::Array(v) = &mut o.body {
-                let before = v.capacity();
-                v.push(x);
-                let grown = v.capacity() - before;
-                self.heap.charge(grown * size_of::<Value>());
+            if self.heap.class(r) == ClassId::ARRAY && !crate::shape::is_frozen(self.heap.shape(r)) && self.heap.array(r).is_some() {
+                self.heap.array_push(r, x);
                 return r.raw();
             }
         } else if r.both_fixnum(x) && self.redefined[BinaryOp::Ltlt as usize] & INTEGER_FLAG == 0 && let Some(v) = r.fix_shl(x) {
@@ -487,8 +558,8 @@ impl<'p> Vm<'p> {
     /// `run`'s case of `get_instance_variable`: `self` has the shape.  Else `MISS`.
     #[inline(always)]
     pub(crate) fn jit_getivar(&self, s: Value, shape: u32, index: u32) -> u64 {
-        if s.is_object() && let o = self.heap.get(s) && o.shape == shape {
-            return o.ivars.get(index as usize).copied().unwrap_or(Value::NIL).raw();
+        if s.is_object() && self.heap.shape(s) == shape {
+            return self.heap.slots(s).get(index as usize).copied().unwrap_or(Value::NIL).raw();
         }
         MISS
     }
@@ -496,8 +567,8 @@ impl<'p> Vm<'p> {
     /// `run`'s case of `set_instance_variable`: 0, or `MISS`.
     #[inline(always)]
     pub(crate) fn jit_setivar(&mut self, s: Value, x: Value, shape: u32, index: u32) -> u64 {
-        if s.is_object() && let o = self.heap.get_mut(s) && o.shape == shape {
-            o.ivars[index as usize] = x;
+        if s.is_object() && self.heap.shape(s) == shape {
+            self.heap.slots_mut(s)[index as usize] = x;
             return 0;
         }
         MISS
@@ -509,12 +580,12 @@ impl<'p> Vm<'p> {
     #[inline(always)]
     pub(crate) fn jit_getivar_at(&self, s: Value, shape: u32, index: u32, at: u64) -> u64 {
         if s.is_object() {
-            let o = self.heap.get(s);
-            if o.shape == shape {
-                return o.ivars.get(index as usize).copied().unwrap_or(Value::NIL).raw();
+            let now = self.heap.shape(s);
+            if now == shape {
+                return self.heap.slots(s).get(index as usize).copied().unwrap_or(Value::NIL).raw();
             }
-            if let Op::GetInstanceVariable(_, shape, index) | Op::GetInstanceVariableBranch(_, shape, index) = self.codes[(at >> 32) as usize].ops[at as u32 as usize].get() && o.shape == shape {
-                return o.ivars.get(index as usize).copied().unwrap_or(Value::NIL).raw();
+            if let Op::GetInstanceVariable(_, shape, index) | Op::GetInstanceVariableBranch(_, shape, index) = self.codes[(at >> 32) as usize].ops[at as u32 as usize].get() && now == shape {
+                return self.heap.slots(s).get(index as usize).copied().unwrap_or(Value::NIL).raw();
             }
         }
         MISS
@@ -537,10 +608,11 @@ impl<'p> Vm<'p> {
     #[inline(always)]
     pub(crate) fn jit_attr_get(&self, r: Value, site: u32) -> u64 {
         if r.is_object() {
-            let o = self.heap.get(r);
+            // All three before the cache: one address for the object (nbody --jit +0.9 % otherwise).
+            let (class, shape, slots) = (self.heap.class(r), self.heap.shape(r), self.heap.slots(r));
             let c = &self.caches[site as usize];
-            if c.serial == self.serial && c.class == o.class && matches!(c.method, Method::AttrReader(_)) && o.shape == c.args {
-                return o.ivars.get(c.nargs as usize).copied().unwrap_or(Value::NIL).raw();
+            if c.serial == self.serial && c.class == class && matches!(c.method, Method::AttrReader(_)) && shape == c.args {
+                return slots.get(c.nargs as usize).copied().unwrap_or(Value::NIL).raw();
             }
         }
         MISS
@@ -553,9 +625,10 @@ impl<'p> Vm<'p> {
         if r.is_object() {
             let c = &self.caches[site as usize];
             let (serial, class, shape, slot, writer) = (c.serial, c.class, c.args, c.nargs as usize, matches!(c.method, Method::AttrWriter(_)));
-            let o = self.heap.get_mut(r);
-            if writer && serial == self.serial && class == o.class && o.shape == shape {
-                o.ivars[slot] = x;
+            // Both before the tests, as `jit_attr_get`.
+            let (class_now, shape_now) = (self.heap.class(r), self.heap.shape(r));
+            if writer && serial == self.serial && class == class_now && shape_now == shape {
+                self.heap.slots_mut(r)[slot] = x;
                 return 0;
             }
         }
@@ -840,7 +913,7 @@ impl<'p> Vm<'p> {
                 }
                 let guard = if c.class == ClassId::INTEGER { RecvGuard::Fixnum } else { RecvGuard::Class };
                 // the caller's pc while the callee runs: past the send
-                let desc = self.jit.desc(crate::jit::Desc { func: id.0, owner: owner.0, mid: mid.0, cref, frame: code.frame, pc: pc as u32 + 1 });
+                let desc = self.jit.desc(crate::jit::Desc { func: id.0, owner: owner.0, mid: mid.0, cref, frame: code.frame, pc: pc as u32 + 1, block: false });
                 // One op a site: the descriptor has the op's pc.
                 if callees.insert(site, Callee { func: id.0, owner: owner.0, mid: mid.0, cref, frame: c.fast as u32, class: c.class.0, cell, desc, full: self.jit.full.get(id.0 as usize).is_some_and(|f| *f), guard }).is_some() {
                     twice.push(site);
@@ -858,8 +931,45 @@ impl<'p> Vm<'p> {
             }
         }
         callees.retain(|s, _| !twice.contains(s));
+        let (yield_to, yields) = self.jit_yield_sites(code);
         let self_class = (!self.jit.poly[fi]).then_some(class.0);
-        Some(crate::jit::build::Sites { callees, self_class, attrs })
+        Some(crate::jit::build::Sites { callees, self_class, attrs, yield_to, yields })
+    }
+
+    /// What the plain `yield`s of `code` may call natively without asking (docs/jit.md 5.10):
+    /// the block of the frame on top (the one the body is made in), if it is one that
+    /// `enter_block_fast` takes; and for each `yield` whose arguments that block takes, its
+    /// descriptor.  The block's function gets a cell for a `self` of any class: its body is
+    /// retired if machine code may not call it, or if it assumes a class.
+    fn jit_yield_sites(&mut self, code: &Code) -> (Option<crate::jit::kassan::YieldTo>, std::collections::HashMap<u32, u32>) {
+        let mut yields = std::collections::HashMap::new();
+        let Some(br) = self.ec.blocks.get(self.cur().blk as usize).copied() else { return (None, yields) };
+        if br.sym.is_some() || br.lambda {
+            return (None, yields);
+        }
+        let bc = self.codes[br.func.0 as usize];
+        if !bc.fast_block || bc.nregs as usize >= SMALL_FRAME || bc.frame as usize > SMALL_FRAME {
+            return (None, yields);
+        }
+        let takes = |len: u32| len >= bc.fast_lo && len - bc.fast_lo <= bc.fast_span && (len as usize) < SMALL_FRAME;
+        if !code.ops.iter().any(|op| matches!(op.get(), Op::InvokeBlock(_, _, len, _, false) if takes(len))) {
+            return (None, yields);
+        }
+        let Some(cell) = self.jit.cell(br.func.0, crate::jit::ANY_CLASS) else { return (None, yields) };
+        for (pc, op) in code.ops.iter().enumerate() {
+            if let Op::InvokeBlock(_, _, len, _, false) = op.get() && takes(len) {
+                let desc = self.jit.desc(crate::jit::Desc { func: br.func.0, owner: 0, mid: 0, cref: 0, frame: code.frame, pc: pc as u32 + 1, block: true });
+                yields.insert(pc as u32, desc);
+            }
+        }
+        // The block's next body assumes no class of `self` (the site does not compare it).
+        let bf = br.func.0 as usize;
+        self.jit.room(bf);
+        self.jit.poly[bf] = true;
+        if let Some(e) = self.jit.live[bf] && (!self.jit.info[e as usize].native || self.jit.info[e as usize].self_class.is_some()) {
+            self.jit_retire(e as usize, Retired::Late);
+        }
+        (Some(crate::jit::kassan::YieldTo { func: br.func.0, frame: bc.frame, nregs: bc.nregs, lo: bc.fast_lo, span: bc.fast_span, cell }), yields)
     }
 
     /// Where machine code finds what a native call reads and writes.
@@ -886,6 +996,12 @@ impl<'p> Vm<'p> {
             vm_frame_serial: at(offset_of!(Vm, frame_serial)),
             vm_limit: at(offset_of!(Vm, ec) + offset_of!(Ctx, jit_limit)),
             vm_cells: at(offset_of!(Vm, jit) + crate::jit::Jit::cells_offset()),
+            b_size: at(size_of::<BlockRef>()),
+            b_func: at(offset_of!(BlockRef, func)),
+            b_lambda: at(offset_of!(BlockRef, lambda)),
+            b_self: at(offset_of!(BlockRef, self_v)),
+            b_env: at(offset_of!(BlockRef, env)),
+            vm_blocks: at(offset_of!(Vm, ec) + offset_of!(Ctx, blocks_base)),
         }
     }
 
