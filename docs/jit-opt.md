@@ -431,8 +431,10 @@ alone with both binaries; the other files' lines are equal.  That file takes 15 
 master's binary and 17.7 s with this one, against the limit of 15, **with the same
 instructions** (72,088,072,714 and 72,087,898,485) and 26 % more cycles (42.3G -> 53.4G,
 one run each on the loaded development machine), also with `GARUBY_JIT_OPT=0`: not the
-passes, the binary (where the cycles go was not looked at; cycles of fib, loop,
-mandelbrot and alloc_small show no such difference; in the todo).
+passes, the binary: 90 % of the cycles of both are in `code::allocate` (BASSAN's register
+allocation of a body of 200,000 lines that the test `eval`s), a loop whose cycles differ
+between the binaries.  Cycles of fib, loop, mandelbrot and alloc_small show no such
+difference.  In the todo.
 
 **Not done / not checked.**  Time.  Class and shape facts, types from comparisons (4.1).
 `make test` under GC stress and exit stress with the passes (only `cargo test`'s modes and
