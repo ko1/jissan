@@ -1,0 +1,66 @@
+Pt(1, 2)
+Pt(10, 20)
+TypeError: superclass mismatch for class Sub0
+Sub0
+[]
+[:@a]
+[]
+[:@b]
+NoMethodError: undefined method 'initialize' for an instance of Late
+NoMethodError: undefined method 'initialize' for an instance of Late
+:par
+[:@who, :@who2]
+1
+2
+5
+3
+4
+NoMethodError: private method 'initialize' called for an instance of Vis
+MM
+Integer
+[:@al]
+my allocate
+[]
+Al
+my new [7]
+7
+8
+[:@i]
+[:@m, :@i]
+[]
+[:@m]
+TypeError: can't create instance of singleton class
+TypeError: can't create instance of singleton class
+[:@s]
+singleton new
+singleton new
+singleton new
+singleton new
+:plain
+TypeError: can't create instance of singleton class
+"a!"
+MyStr
+[0, 0]
+MyArr
+[:x]
+[MyHash, 5]
+"my: default"
+MyErr: my: x
+"my: default"
+"Pt(30, 40)"
+"abab"
+[nil, nil]
+"Pt(anon, )"
+"DUP"
+[1, 1]
+NoMethodError: undefined method 'new' for class Integer
+NoMethodError: undefined method 'new' for class Symbol
+undefined method 'new' for class #<Class:0x>
+#<struct St a=1, b=2>
+#<struct St a=9, b=9>
+#<struct St2 a=1>
+ArgumentError: wrong number of arguments (given 2, expected 1)
+[1, 2, nil]
+[Rz, Rz, Rz]
+ArgumentError: bad 3
+[1, 1, 1, 2, 2, 2]
