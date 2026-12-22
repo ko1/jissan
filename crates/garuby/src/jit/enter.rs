@@ -106,6 +106,8 @@ macro_rules! op_entries {
 op_entries! {
     jit_getlocal(e: Value::from_raw, p: low);
     jit_setlocal(e: Value::from_raw, p: low, x: Value::from_raw);
+    jit_getlocal0(e: Value::from_raw, i: low);
+    jit_setlocal0(e: Value::from_raw, i: low, x: Value::from_raw);
     jit_aref(x: Value::from_raw, i: Value::from_raw);
     jit_size(x: Value::from_raw, bop: low);
     jit_ltlt(r: Value::from_raw, x: Value::from_raw);

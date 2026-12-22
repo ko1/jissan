@@ -240,6 +240,9 @@ pub struct Helpers {
     /// The helpers for single ops (`enter::jit_getlocal` and the others).
     pub getlocal: usize,
     pub setlocal: usize,
+    /// `enter::jit_getlocal0`, `enter::jit_setlocal0`: a variable of the environment itself.
+    pub getlocal0: usize,
+    pub setlocal0: usize,
     pub aref: usize,
     pub size: usize,
     pub ltlt: usize,
@@ -275,6 +278,8 @@ fn helpers(native: bool, stats: bool) -> Helpers {
         class_of: addr(enter::jit_class as *const ()),
         getlocal: addr(enter::jit_getlocal as *const ()),
         setlocal: addr(enter::jit_setlocal as *const ()),
+        getlocal0: addr(enter::jit_getlocal0 as *const ()),
+        setlocal0: addr(enter::jit_setlocal0 as *const ()),
         aref: addr(enter::jit_aref as *const ()),
         size: addr(enter::jit_size as *const ()),
         ltlt: addr(enter::jit_ltlt as *const ()),

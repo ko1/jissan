@@ -193,11 +193,11 @@ impl Lower<'_> {
                 return Ok(true);
             }
             C::GetLocal(_, e, p) => match by_reg(self, e) {
-                Some(e) => (h.getlocal, vec![vm, e, imm(p)], Fast::Val),
+                Some(e) => (if p >> 24 == 0 { h.getlocal0 } else { h.getlocal }, vec![vm, e, imm(p)], Fast::Val),
                 None => return Ok(false),
             },
             C::SetLocal(e, p, v) => match (by_reg(self, e), by_reg(self, v)) {
-                (Some(e), Some(v)) => (h.setlocal, vec![vm, e, imm(p), v], Fast::Effect),
+                (Some(e), Some(v)) => (if p >> 24 == 0 { h.setlocal0 } else { h.setlocal }, vec![vm, e, imm(p), v], Fast::Effect),
                 _ => return Ok(false),
             },
             C::OptAref(_, a, i, _) => match (by_reg(self, a), by_reg(self, i)) {

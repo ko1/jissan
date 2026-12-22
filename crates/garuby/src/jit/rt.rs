@@ -538,6 +538,17 @@ impl<'p> Vm<'p> {
         0
     }
 
+    /// `jit_getlocal` of a variable of `e` itself (no hops): without the walk's set-up.
+    #[inline(always)]
+    pub(crate) fn jit_getlocal0(&self, e: Value, i: u32) -> u64 { self.heap.env_vars(e)[i as usize].raw() }
+
+    /// `jit_setlocal`, as `jit_getlocal0`.
+    #[inline(always)]
+    pub(crate) fn jit_setlocal0(&mut self, e: Value, i: u32, x: Value) -> u64 {
+        self.heap.env_vars_mut(e)[i as usize] = x;
+        0
+    }
+
     /// `run`'s case of `opt_aref`: an Array (not redefined) and a Fixnum, or two Fixnums.
     /// Else `MISS`.
     #[inline(always)]
