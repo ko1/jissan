@@ -22,6 +22,8 @@ pub struct Lowered {
     pub exits: Vec<u32>,
     /// `GARUBY_JIT_STATS`: the pcs of the calls of `jit_op`, each counted (`Jit::counted`).
     pub counted: Vec<u32>,
+    /// By an exit's `arg` less 1: a `Leave` goes by it.
+    pub leaves: Vec<bool>,
 }
 
 struct Lower<'a> {
@@ -64,6 +66,9 @@ struct Lower<'a> {
     code: &'a Code,
     /// `self` (register 0), if an op with a helper of its own reads it.
     this: Option<Opnd>,
+    /// The exit of the `Leave` that ends the block being lowered.
+    leave: Option<ExitId>,
+    leaves: Vec<bool>,
 }
 
 /// What the helper of an op gives (`Lower::fast_op`).
@@ -758,8 +763,14 @@ impl Lower<'_> {
                     ));
                 }
                 self.exits.push(s.pc);
+                self.leaves.push(false);
                 let arg = self.exits.len() as i64;
                 self.exit_of[dst.index()] = Some(self.f.exit(Exit { helper: self.h.exit, arg, stores }));
+            }
+            Kassan::Leave { state } => {
+                let e = self.exit(state)?;
+                self.leaves[self.f.exits[e.0 as usize].arg as usize - 1] = true;
+                self.leave = Some(e);
             }
             Kassan::GuardFixnum { v, state } => {
                 let (o, e) = (self.opnd(v)?, self.exit(state)?);
@@ -863,7 +874,8 @@ impl Lower<'_> {
             }
             KTerm::Try { .. } => return Err("a try of what is not an interp".to_string()),
             // After an op that does not come back: `jit_op` said so and the guard left.
-            KTerm::Unreachable => Term::Exit(self.exc),
+            // (or after a `Leave`: by its exit)
+            KTerm::Unreachable => Term::Exit(self.leave.take().unwrap_or(self.exc)),
         };
         // (an op with a helper went on in another block)
         self.f.term(self.cur, term);
@@ -922,7 +934,7 @@ pub fn lower<'a>(k: &'a Kfunc, map: &'a LowerMap, code: &'a Code, h: &'a Helpers
     let exc = f.exit(Exit { helper: h.exit, arg: EXIT_EXC as i64, stores: Vec::new() });
     let mut preds = vec![0u32; kf.blocks.len()];
     kf.blocks.iter().flat_map(|b| b.term.edges()).for_each(|e| preds[e.block.index()] += 1);
-    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, func, patch_redef, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new(), cfg: bassan::Cfg::new(kf), kb: bassan::Block(0), dbl: vec![Vec::new(); nv], aside: false, counted: Vec::new(), count_base, code, this: None };
+    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, func, patch_redef, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new(), cfg: bassan::Cfg::new(kf), kb: bassan::Block(0), dbl: vec![Vec::new(); nv], aside: false, counted: Vec::new(), count_base, code, this: None, leave: None, leaves: Vec::new() };
     // The blocks machine code reaches: a handler is entered by the interpreter only.
     let mut reach = vec![false; kf.blocks.len()];
     let mut order = Vec::new();
@@ -978,5 +990,5 @@ pub fn lower<'a>(k: &'a Kfunc, map: &'a LowerMap, code: &'a Code, h: &'a Helpers
         }
     }
     l.check()?;
-    Ok(Lowered { f: l.f, exits: l.exits, counted: l.counted })
+    Ok(Lowered { f: l.f, exits: l.exits, counted: l.counted, leaves: l.leaves })
 }
