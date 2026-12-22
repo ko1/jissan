@@ -244,6 +244,7 @@ impl Value {
         }
     }
     pub fn is_flonum(self) -> bool { self.0 & 3 == 2 }
+    pub fn both_flonum(self, o: Value) -> bool { (self.0 ^ 2 | o.0 ^ 2) & 3 == 0 }
     /// The double of a flonum (CRuby's rb_float_flonum_value).
     pub fn as_flonum(self) -> f64 {
         if self.0 == 0x8000_0000_0000_0002 {

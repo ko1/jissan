@@ -117,7 +117,7 @@ fn main() {
         let out = Box::new(std::io::BufWriter::new(std::io::stdout()));
         let mut vm = vm::Vm::new(st, out);
         let jit_stats = jit.stats != 0;
-        vm.jit.opts = jit;
+        vm.set_jit(jit);
         for u in units {
             vm.add_unit(u);
         }
