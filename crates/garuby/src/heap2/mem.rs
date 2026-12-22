@@ -51,26 +51,28 @@ unsafe extern "C" {
     fn mprotect(a: *mut u8, l: usize, p: i32) -> i32;
     fn madvise(a: *mut u8, l: usize, adv: i32) -> i32;
     fn sigaction(sig: i32, act: *const SigAction, old: *mut SigAction) -> i32;
-    fn write(fd: i32, buf: *const u8, n: usize) -> isize;
+    fn write(fd: i32, buf: *const std::ffi::c_void, n: usize) -> isize;
 }
 
 /// Zeroed memory from the Rust allocator (a large payload; the spaces of `Backing::Alloc`).
-pub(super) fn raw_alloc(bytes: usize, align: usize) -> usize {
+/// Its provenance is exposed: the heap reaches it from addresses (`object::rd`).
+pub(super) fn raw_alloc(bytes: usize, align: usize) -> *mut u8 {
     let l = Layout::from_size_align(bytes, align).expect("a heap block too large");
     // unsafe 2: `bytes` is never 0 (a large block has its prefix, a space at least a page).
     let p = unsafe { std::alloc::alloc_zeroed(l) };
     if p.is_null() {
         std::alloc::handle_alloc_error(l);
     }
-    p.expose_provenance()
+    p.expose_provenance();
+    p
 }
 
 /// Frees what `raw_alloc(bytes, align)` returned.
-pub(super) fn raw_free(addr: usize, bytes: usize, align: usize) {
+pub(super) fn raw_free(p: *mut u8, bytes: usize, align: usize) {
     let l = Layout::from_size_align(bytes, align).expect("a heap block too large");
     // unsafe 3: callers pass the address and size of one `raw_alloc`, once (the large list's
     // sweep, `Drop for Space`).
-    unsafe { std::alloc::dealloc(std::ptr::with_exposed_provenance_mut(addr), l) };
+    unsafe { std::alloc::dealloc(p, l) };
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -106,7 +108,8 @@ fn info<'a>(p: *const Info) -> Option<&'a Info> {
 
 pub struct Space {
     backing: Backing,
-    /// The whole mapping (or allocation).
+    /// The whole mapping (or allocation): `ptr` for the calls that take it back, `lo` its address.
+    ptr: *mut u8,
     lo: usize,
     len: usize,
     /// The active range: objects are in `[base, top)`, `end` is where the memory ends.
@@ -122,21 +125,22 @@ impl Space {
         let backing = if cfg!(miri) { Backing::Alloc } else { backing };
         let reserve = reserve.max(PAGE).next_multiple_of(PAGE);
         let len = if backing == Backing::FreshRanges { reserve } else { 2 * reserve };
-        let lo = if backing == Backing::Alloc {
+        let ptr = if backing == Backing::Alloc {
             raw_alloc(len, PAGE)
         } else {
             // unsafe 5: a new mapping at an address the kernel picks; no memory in use changes.
-            let p = unsafe { mmap(std::ptr::null_mut(), len, PROT_RW, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0) } as usize;
-            assert!(p != usize::MAX, "garuby: cannot reserve {len} bytes of address space for the heap");
+            let p = unsafe { mmap(std::ptr::null_mut(), len, PROT_RW, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0) };
+            assert!(p.addr() != usize::MAX, "garuby: cannot reserve {len} bytes of address space for the heap");
             p
         };
+        let lo = ptr.expose_provenance();
         let info = (backing == Backing::FreshRanges).then(|| {
             let i = Box::new(Info { lo, retired: Cell::new(lo), count: Cell::new(0), starts: [const { Cell::new(0) }; RING], next: Cell::new(CHECKED.get()) });
             i.starts[0].set(lo);
             CHECKED.set(&raw const *i);
             i
         });
-        Space { backing, lo, len, base: lo, end: lo + reserve, info }
+        Space { backing, ptr, lo, len, base: lo, end: lo + reserve, info }
     }
 
     pub fn backing(&self) -> Backing { self.backing }
@@ -165,7 +169,8 @@ impl Space {
             if to_base > self.base {
                 // unsafe 6: the range the collection left; every live object was copied out of
                 // it, and it is never handed out again.  Its pages go back to the kernel.
-                let r = unsafe { mprotect(self.base as *mut u8, to_base - self.base, PROT_NONE) | madvise(self.base as *mut u8, to_base - self.base, MADV_DONTNEED) };
+                let p = self.ptr.with_addr(self.base);
+                let r = unsafe { mprotect(p, to_base - self.base, PROT_NONE) | madvise(p, to_base - self.base, MADV_DONTNEED) };
                 assert!(r == 0, "garuby: cannot retire a range of the checking heap");
             }
             let n = i.count.get() + 1;
@@ -197,10 +202,10 @@ impl Drop for Space {
             }
         }
         if self.backing == Backing::Alloc {
-            raw_free(self.lo, self.len, PAGE);
+            raw_free(self.ptr, self.len, PAGE);
         } else {
             // unsafe 7: the whole mapping of `Space::new`; the heap that owns it is being dropped.
-            unsafe { munmap(self.lo as *mut u8, self.len) };
+            unsafe { munmap(self.ptr, self.len) };
         }
     }
 }
@@ -238,7 +243,7 @@ extern "C" fn on_fault(_sig: i32, si: *const SigInfo, _ctx: *const u8) {
                 None => writeln!(m, "garuby: a stale reference {addr:#x} of a collection before {} (now {now}): not rooted across a GC?", now - (RING as u64 - 1)),
             };
             // unsafe 9: the bytes of `m`, to stderr.
-            unsafe { write(2, m.b.as_ptr(), m.n) };
+            unsafe { write(2, m.b.as_ptr().cast(), m.n) };
             std::process::abort();
         }
         p = i.next.get();
