@@ -105,6 +105,23 @@ pub enum Cond {
     Uge,
 }
 
+impl Cond {
+    /// The condition of the operands the other way round.
+    pub fn swapped(self) -> Cond {
+        match self {
+            Cond::Eq | Cond::Ne => self,
+            Cond::Lt => Cond::Gt,
+            Cond::Le => Cond::Ge,
+            Cond::Gt => Cond::Lt,
+            Cond::Ge => Cond::Le,
+            Cond::Ult => Cond::Ugt,
+            Cond::Ule => Cond::Uge,
+            Cond::Ugt => Cond::Ult,
+            Cond::Uge => Cond::Ule,
+        }
+    }
+}
+
 /// Float conditions; all but `Ne` are false if an operand is NaN.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FCond {
