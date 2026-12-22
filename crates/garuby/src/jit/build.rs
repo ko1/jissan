@@ -98,6 +98,11 @@ struct Build<'a> {
     calls: Vec<Callee>,
     /// A `Call` takes `self` to be of `Sites::self_class`.
     spec: bool,
+    /// The body of a loop (docs/jit.md 5.11): what the entry's parameters are in the frame
+    /// it is made for (None: neither a Fixnum nor a flonum).
+    seeds: &'a [(Value, Option<Num>)],
+    /// The snapshots of `Leave`s: filled where they are made.
+    leave_snaps: Vec<u32>,
 }
 
 /// What the inline caches say of the function's sends, when it is compiled.
@@ -134,7 +139,7 @@ impl Build<'_> {
     fn reads(&self, inst: &Insn) -> Vec<Value> {
         let mut v = Vec::new();
         self.func.inst_uses(inst, &mut |x| {
-            if self.map.reg[x.index()] != NO_REG && !v.contains(&x) {
+            if self.map.reg.get(x.index()).is_some_and(|r| *r != NO_REG) && !v.contains(&x) {
                 v.push(x)
             }
         });
@@ -202,6 +207,9 @@ impl Build<'_> {
                 let first = nums.next();
                 g[p.index()] = first.filter(|f| nums.all(|n| n == *f)).map(|n| (n, false));
             }
+            if bi == 0 {
+                self.seeds.iter().for_each(|&(v, n)| g[v.index()] = n.map(|n| (n, false)));
+            }
             for (i, inst) in bd.insts.iter().enumerate() {
                 let n = map.inst(bi, i);
                 match *inst {
@@ -264,8 +272,34 @@ impl Build<'_> {
         state
     }
 
+    /// `inst`, but a binary instruction whose op takes its argument as a literal
+    /// (`opt_*_imm`) gets a constant of its own for it, without a register: the op does not
+    /// read the literal's register, which may hold another value by then (`lower` gives it
+    /// away after the last op that reads it), so the literal's value must not be live here
+    /// for the interpreter's list (`reads`) or for a snapshot.
+    fn unfold(&mut self, inst: &Insn, n: usize, out: &mut Vec<Kassan>) -> Insn {
+        let mut inst = inst.clone();
+        let pc = self.map.inst_pc[n];
+        if let Insn::Binary { arg, .. } = &mut inst && pc != NO_PC && self.code.ops[pc as usize].get().has_imm() && let Some(bits) = self.consts[arg.index()] {
+            let c = Value(self.num_values);
+            self.num_values += 1;
+            // (snapshots are values too, and have no entry)
+            let nv = self.num_values as usize;
+            self.consts.resize(nv, None);
+            self.consts[c.index()] = Some(bits);
+            for k in 0..2 {
+                self.is[k].resize(nv, false);
+                self.proved[k].resize(nv, Vec::new());
+            }
+            out.push(Kassan::Const(c, bits));
+            *arg = c;
+        }
+        inst
+    }
+
     fn inst(&mut self, inst: &Insn, n: usize, blk: bassan::Block, cfg: &Cfg, out: &mut Vec<Kassan>) -> Result<(), String> {
         let pc = self.map.inst_pc[n];
+        let inst = &self.unfold(inst, n, out);
         match *inst {
             Insn::Lit(d, v) if !v.is_object() => out.push(Kassan::Const(d, v.raw())),
             // Nothing reads it (a heap literal has no immediate form).
@@ -442,6 +476,13 @@ impl Build<'_> {
             if fix.0.iter().zip(&flo.0).any(|(a, b)| *a && *b) || fix.1.iter().any(|v| flo.1.contains(v)) {
                 continue;
             }
+            // A loop's body: what its frame holds now is known, and a guard before the loop
+            // that fails for it would fail at every entry (its ops may never run).
+            let clash = |v: Value, num: Num| self.seeds.iter().any(|&(s, n)| s == v && n != Some(num));
+            let entered = |need: &[bool], num: Num| enter.iter().any(|&p| func.blocks[p].term.edges().iter().any(|e| e.block == hb && e.args.get(&func.pool).iter().zip(need).any(|(a, n)| *n && clash(*a, num))));
+            if [Num::Fix, Num::Flo].into_iter().zip(&wanted).any(|(num, (need, invariant))| invariant.iter().any(|v| clash(*v, num)) || entered(need, num)) {
+                continue;
+            }
             let mut pres: Vec<Pre> = enter.iter().map(|_| Pre { header: h, pc, ops, vals: Vec::new() }).collect();
             for (num, (need, invariant)) in [Num::Fix, Num::Flo].into_iter().zip(&wanted) {
                 let k = num as usize;
@@ -468,9 +509,10 @@ impl Build<'_> {
 /// The KASSAN of `func`, whose code is `code` and whose map is `map`.  Err: why it has none.
 /// `profile`, `strict`: which `opt_*` ops are not typed (`Build::typed_at`); `no_hoist`: no
 /// guards before loops; `last`: no flonum op leaves.  With it: the sites typed as flonum ops
-/// that the profile has not seen.  `sites`: the sends that may be native calls.
+/// that the profile has not seen.  `sites`: the sends that may be native calls.  `osr`: the
+/// function is a loop's (`func` and `map` are its), with what its entry's parameters are now.
 #[allow(clippy::too_many_arguments)]
-pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sites: &Sites, strict: bool, no_hoist: bool, last: bool) -> Result<(Kfunc, Vec<u32>), String> {
+pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sites: &Sites, strict: bool, no_hoist: bool, last: bool, osr: Option<(&super::osr::Osr, &[(Value, Option<Num>)])>) -> Result<(Kfunc, Vec<u32>), String> {
     let nv = func.num_values as usize;
     let nb = func.blocks.len();
     let mut b = Build {
@@ -483,7 +525,7 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
         last,
         kinds: vec![None; map.inst_pc.len()],
         assumed: Vec::new(),
-        live: live_values(func),
+        live: osr.map_or_else(|| live_values(func), |o| o.0.live.clone()),
         pool: Vec::new(),
         snaps: Vec::new(),
         num_values: func.num_values,
@@ -498,6 +540,8 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
         sites,
         calls: Vec::new(),
         spec: false,
+        seeds: osr.map_or(&[], |o| o.1),
+        leave_snaps: Vec::new(),
     };
     let cfg = Cfg::new(func);
     b.guess(&cfg);
@@ -522,13 +566,41 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
             b.inst(inst, map.inst(bi, i), blk, &cfg, &mut insts)?;
         }
         b.pre(bi, &cfg, &mut insts);
+        // The loop's body ends here: the frame as the interpreter goes on with it.
+        if let Some(l) = osr.and_then(|o| o.0.leave[bi].as_ref()) {
+            let id = b.snaps.len();
+            let state = b.snapshot(l.pc, &mut insts);
+            let mut vals = Vec::new();
+            for &(slot, v) in &l.frame {
+                let place = match b.consts[v.index()] {
+                    Some(bits) => Place::Const(bits),
+                    None => {
+                        vals.push(v);
+                        Place::Val(vals.len() as u32 - 1)
+                    }
+                };
+                let e = Entry { frame: 0, slot, place };
+                if !b.snaps[id].entries.contains(&e) {
+                    b.snaps[id].entries.push(e);
+                }
+            }
+            let vals = b.list(&vals);
+            let Some(Kassan::Snapshot { vals: l, .. }) = insts.last_mut() else { unreachable!("a snapshot") };
+            *l = vals;
+            b.leave_snaps.push(id as u32);
+            insts.push(Kassan::Leave { state });
+        }
         let term = match &bd.term {
             Term::Jump(e) => Term::Jump(b.edge(e, 0)),
             Term::Branch { cond, to } => Term::Branch { cond: *cond, to: [b.edge(&to[0], 0), b.edge(&to[1], 0)] },
             Term::BranchNil { cond, to } => Term::BranchNil { cond: *cond, to: [b.edge(&to[0], 0), b.edge(&to[1], 0)] },
             Term::Return(v) => Term::Return(*v),
             Term::Unreachable => Term::Unreachable,
-            Term::Try { inst, to } => Term::Try { inst: b.interp(inst, map.inst(bi, bd.insts.len()))?, to: [b.edge(&to[0], 0), b.edge(&to[1], 1)] },
+            Term::Try { inst, to } => {
+                let n = map.inst(bi, bd.insts.len());
+                let inst = b.unfold(inst, n, &mut insts);
+                Term::Try { inst: b.interp(&inst, n)?, to: [b.edge(&to[0], 0), b.edge(&to[1], 1)] }
+            }
         };
         blocks[bi].insts = insts;
         blocks[bi].term = term;
@@ -560,7 +632,7 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
             if let Some(d) = inst.def() {
                 live.remove(&d.index());
             }
-            if let Kassan::Snapshot { id, .. } = inst {
+            if let Kassan::Snapshot { id, .. } = inst && !b.leave_snaps.contains(&id) {
                 let mut vals = Vec::new();
                 // (register, value): what the interpreter reads if it goes on there
                 let mut frame: Vec<(u32, usize)> = Vec::new();

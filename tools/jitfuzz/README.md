@@ -53,7 +53,7 @@ cause mostly has one key.
 ## What is generated (gen.rb)
 
 Two to six functions, up to three classes, and one to three driver loops that call a function
-35 to 110 times with arguments from a "warm" pool (one type; in a quarter of the programs other
+70 to 220 times (more than twice the JIT threshold: the loop itself is compiled at its 30th turn, OSR) with arguments from a "warm" pool (one type; in a quarter of the programs other
 types too, so that sites are compiled with a profile that is not Integer) and then from a mixed pool, and
 print each result or exception (class, message, lines of the backtrace in the script).
 
