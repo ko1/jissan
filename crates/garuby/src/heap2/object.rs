@@ -49,16 +49,23 @@ pub struct EnvHead {
 }
 
 /// The word before a payload (elements, bytes, slots out of line).  `mark` is where an object
-/// has its class, so a walk of a space tells the two apart.
+/// has its shape, and no shape is all ones, so a walk of a space tells the two apart.  The
+/// fields are in this order, with `BLOCK` always in `flags`, so that the word is a 32-bit
+/// immediate sign-extended: one instruction to write, in an allocation in line too.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(super) struct BlockHeader {
-    pub mark: u32,
-    pub kind: u8,
-    pub flags: u8,
     /// The block's size in words, this one included; 0 for a large block, whose capacity is
     /// in the word before.
     pub words: u16,
+    pub kind: u8,
+    pub flags: u8,
+    pub mark: u32,
+}
+
+impl BlockHeader {
+    #[inline(always)]
+    pub(super) fn new(kind: Kind, words: usize) -> BlockHeader { BlockHeader { words: words as u16, kind: kind as u8, flags: BLOCK, mark: BLOCK_MARK } }
 }
 
 pub const HEADER_BYTES: usize = size_of::<Header>();
@@ -83,11 +90,12 @@ pub const HEAP_LIMIT: usize = offset_of!(Heap, limit);
 pub(super) const BLOCK_BYTES: usize = size_of::<BlockHeader>();
 pub(super) const BLOCK_FLAGS: usize = offset_of!(BlockHeader, flags);
 pub(super) const BLOCK_WORDS: usize = offset_of!(BlockHeader, words);
+pub(super) const BLOCK_MARK_AT: usize = offset_of!(BlockHeader, mark);
 /// A large block: its capacity in words, then its `BlockHeader`.
 const LARGE_PREFIX: usize = 8 + BLOCK_BYTES;
 
 // A forwarding address replaces the first word and leaves `flags`; sizes are in words.
-const _: () = assert!(OFF_CLASS == 0 && OFF_FLAGS >= 8 && HEADER_BYTES % 8 == 0 && BLOCK_BYTES == 8 && INDEXED_BYTES % 8 == 0);
+const _: () = assert!(OFF_CLASS == 0 && OFF_FLAGS >= 8 && HEADER_BYTES % 8 == 0 && BLOCK_BYTES == 8 && INDEXED_BYTES % 8 == 0 && BLOCK_MARK_AT == OFF_SHAPE);
 
 pub const SHAPE_FROZEN: u32 = crate::shape::FROZEN;
 /// The slots are in a block; slot 0's place holds its address.
@@ -109,8 +117,10 @@ pub const OLD: u8 = 1 << 3;
 pub const REMEMBERED: u8 = 1 << 4;
 /// Of a large block: its object was copied by the collection running.
 pub(super) const MARKED: u8 = 1 << 0;
+/// Of every block (see `BlockHeader`).
+pub(super) const BLOCK: u8 = 1 << 7;
 
-/// No class has this id: the first 4 bytes of a block.
+/// No object has this shape (`SHAPE_EXT` is a plain object's, `SHAPE_SIDE` another's): a block.
 pub const BLOCK_MARK: u32 = u32::MAX;
 /// A payload of this many bytes or more is a large block (ASTro's limit; to be tuned).
 pub const LARGE_BYTES: usize = 4096;
@@ -261,7 +271,7 @@ pub(super) fn block_cap(p: usize) -> usize {
 pub(super) fn walk(lo: usize, hi: usize, mut f: impl FnMut(usize) -> bool) {
     let mut a = lo;
     while a < hi {
-        if rd::<u32>(a) == BLOCK_MARK {
+        if rd::<u32>(a + BLOCK_MARK_AT) == BLOCK_MARK {
             a += rd::<u16>(a + BLOCK_WORDS) as usize * 8;
         } else {
             if !f(a) {
@@ -495,7 +505,7 @@ impl Heap {
     /// Writes a header (identity 0) as its two words.  `shape`: the id and `SHAPE_FROZEN`.
     #[inline(always)]
     fn header(p: usize, class: ClassId, shape: u32, kind: Kind, flags: u8, words: usize) {
-        debug_assert!(class.0 != BLOCK_MARK && words <= u16::MAX as usize && shape & SHAPE_PLACE == 0);
+        debug_assert!(words <= u16::MAX as usize && shape & SHAPE_PLACE == 0);
         let shape = if matches!(kind, Kind::Plain) { shape } else { shape | SHAPE_SIDE };
         const { assert!(OFF_SHAPE < 8 && OFF_KIND >= 8 && OFF_WORDS >= 8 && OFF_IDENTITY >= 8 && HEADER_BYTES == 16 && cfg!(target_endian = "little")) };
         wr(p, (class.0 as u64) << (8 * OFF_CLASS) | (shape as u64) << (8 * OFF_SHAPE));
@@ -506,14 +516,14 @@ impl Heap {
     fn new_block(&mut self, kind: Kind, cap: usize) -> (usize, bool) {
         if cap * 8 < LARGE_BYTES || kind == Kind::Slots {
             let b = self.bump(BLOCK_BYTES + cap * 8);
-            wr(b, BlockHeader { mark: BLOCK_MARK, kind: kind as u8, flags: 0, words: (1 + cap) as u16 });
+            wr(b, BlockHeader::new(kind, 1 + cap));
             (b + BLOCK_BYTES, false)
         } else {
             let bytes = LARGE_PREFIX + cap * 8;
             let ptr = mem::raw_alloc(bytes, 8);
             let a = ptr.addr();
             wr(a, cap);
-            wr(a + 8, BlockHeader { mark: BLOCK_MARK, kind: kind as u8, flags: 0, words: 0 });
+            wr(a + 8, BlockHeader::new(kind, 0));
             self.larges.push(ptr.wrapping_add(LARGE_PREFIX));
             self.charge(bytes);
             (a + LARGE_PREFIX, true)
@@ -554,7 +564,7 @@ impl Heap {
         Self::header(p, class, crate::shape::ROOT, kind, 0, INDEXED_BYTES / 8);
         wr(p + INDEXED_PTR, p + INDEXED_BYTES + BLOCK_BYTES);
         wr(p + INDEXED_LEN, Value::from_len(len));
-        wr(p + INDEXED_BYTES, BlockHeader { mark: BLOCK_MARK, kind: block as u8, flags: 0, words: (1 + cap) as u16 });
+        wr(p + INDEXED_BYTES, BlockHeader::new(block, 1 + cap));
         p
     }
 
@@ -1082,7 +1092,7 @@ impl Heap {
         for p in std::mem::take(&mut c.larges) {
             let f = p.addr() - BLOCK_BYTES + BLOCK_FLAGS;
             if rd::<u8>(f) & MARKED != 0 {
-                wr(f, 0u8);
+                wr(f, BLOCK);
                 live += LARGE_PREFIX + block_cap(p.addr()) * 8;
                 self.larges.push(p);
             } else {

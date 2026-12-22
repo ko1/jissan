@@ -131,7 +131,7 @@ impl Collector {
         copy_words(old, new, INDEXED_BYTES / 8);
         let p: usize = rd(old + INDEXED_PTR);
         if h.flags & LARGE != 0 {
-            wr(p - BLOCK_BYTES + BLOCK_FLAGS, MARKED);
+            wr(p - BLOCK_BYTES + BLOCK_FLAGS, BLOCK | MARKED);
             self.to_top = new + INDEXED_BYTES;
             return;
         }
@@ -176,7 +176,7 @@ impl Collector {
         loop {
             while self.scan < self.to_top {
                 let a = self.scan;
-                if rd::<u32>(a) == BLOCK_MARK {
+                if rd::<u32>(a + BLOCK_MARK_AT) == BLOCK_MARK {
                     self.scan = a + rd::<u16>(a + BLOCK_WORDS) as usize * 8;
                     continue;
                 }
