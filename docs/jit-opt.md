@@ -378,35 +378,44 @@ the KASSAN and decided `patch_redef` (2.6), then `kassan::verify`, then the lowe
   verifier no longer formats the place of every instruction (`kassan::At`), which pays for
   the passes: Optcarrot with `GARUBY_JIT_OPT=0` is 1.9M below, with the passes 3.2M below the
   build before (`-f 20`).
+* **A wrong result, found after the merge and fixed** (jitfuzz seed 700155, and 8 of the 9
+  seeds of 130001..131000 that differed): dce removed a Fixnum `/` or `%` whose result
+  nothing reads, and with it the ZeroDivisionError of a zero divisor (`t0 /= (t1 % (-1))`
+  with `t0` assigned again: actual no exception, expected ZeroDivisionError).  The rule
+  "a typed op that is removed takes its way out with it" holds only for an op whose way out
+  the interpreter finishes with no effect: an overflow does (a Bignum nobody reads), a zero
+  divisor does not.  dce now keeps `FixnumArith` Div / Mod (and a Float Mod, should one be
+  typed: `Float#%` raises too).  fold never touched a division; types and redef remove
+  guards only.  The passes were off by default between 3d8356d and the fix.  The fuzzer
+  was run after the merge, not before: it shows this in 9 of 1,000 seeds.
 * `--jit-dump=kassan` prints `; kassan of funcN` (before) and `; opt of funcN (types -a,
   redef -b, folded c, dead -d)` with the function after.
 
 **instructions:u**, min of 3, `--jit`, before (master 49e21bc's binary: OSR, builtins called
-by the cache) -> after (master merged into the branch):
+by the cache) -> after (with the fix of dce below):
 
 | bench | before | after | |
 |---|---:|---:|---:|
-| fib | 1,228,543,276 | 1,213,610,770 | −1.22 % |
-| tak | 4,459,645,695 | 4,434,854,650 | −0.56 % |
-| loop | 568,753,477 | 568,754,109 | +632 |
-| gcd | 789,442,065 | 783,450,930 | −0.76 % |
-| Optcarrot | 29,564,191,695 | 29,547,368,039 | −0.06 % |
-| nbody | 4,982,509,620 | 4,944,568,421 | −0.76 % |
-| mandelbrot | 1,791,249,974 | 1,684,548,301 | −5.96 % |
-| binary_trees | 7,385,468,385 | 7,385,540,113 | +71728 |
-| alloc_small | 19,383,615,419 | 19,367,644,191 | −0.08 % |
-| blocks | 2,692,562,913 | 2,690,707,229 | −0.07 % |
-| yield | 1,717,699,675 | 1,687,735,468 | −1.74 % |
+| fib | 1,228,542,463 | 1,213,611,403 | −1.22 % |
+| tak | 4,459,646,301 | 4,434,855,264 | −0.56 % |
+| loop | 568,753,504 | 568,753,524 | +20 |
+| gcd | 789,446,447 | 783,445,872 | −0.76 % |
+| Optcarrot | 29,563,322,407 | 29,547,706,704 | −0.05 % |
+| nbody | 4,982,425,057 | 4,944,551,361 | −0.76 % |
+| mandelbrot | 1,791,128,865 | 1,684,459,776 | −5.96 % |
+| binary_trees | 7,385,484,985 | 7,385,508,046 | +23061 |
+| alloc_small | 19,383,207,051 | 19,394,050,380 | +0.06 % |
+| blocks | 2,692,374,421 | 2,690,497,991 | −0.07 % |
+| yield | 1,717,684,572 | 1,687,694,917 | −1.75 % |
 
 Against section 1: mandelbrot −6 % expected, −5.78 %; nbody −0.5 %, −0.67 %; fib "none in the
 KASSAN" was wrong: the `Minus` guard of the arm that recurses is covered by the entry's `Lt`
-guard (−0.5 a call).  loop's body has no guard to remove: +632 is the start (one more environment variable
-read).  binary_trees' +71,728 is inside what its runs differ by: 5 runs each, before
-7,388,157,094 – 7,388,195,198, after 7,388,091,535 – 7,388,198,244, after with
-`GARUBY_JIT_OPT=0` 7,388,104,357 – 7,388,127,066 (against earlier masters the same change
-measured +12,091, +31,864 and −35,860).  Without `--jit` the 11 are within 19K of before,
-but alloc_small (−8,078,916 here, +7,990,039 and −48,600 against earlier masters: the
-passes do not run without `--jit`).
+guard (−0.5 a call).  loop's body has no guard to remove.  binary_trees' +23,061 and alloc_small's +0.06 % are
+inside what their runs differ by: 5 runs each, binary_trees before 7,388,157,094 –
+7,388,195,198, after 7,388,091,535 – 7,388,198,244; alloc_small before 19,396,774,159 –
+19,413,036,234, after 19,374,444,930 – 19,405,020,432, after with `GARUBY_JIT_OPT=0`
+19,408,823,541 – 19,418,926,727.  Without `--jit` the 11 are within 32K of before, but
+alloc_small (−7,962,430; the passes do not run without `--jit`).
 
 **Tests.**  7 unit tests in `opt/mod.rs` (KASSAN built by hand, before and after, verified);
 tests/rb/jit_opt.rb (CRuby master's output: counters that pass the Fixnums or become Floats,
@@ -417,7 +426,7 @@ GC) in the modes of tests/run.rs (threshold 1 / 3 / 30, GC stress, exit stress, 
 `jit_opt_passes` in tests/run.rs (the dump, `GARUBY_JIT_OPT=0`, "0 not compiled").
 **Mutations** (`gates/jit-opt/mutate.rb` of the trial; each put in, the unit tests and
 jit_opt.rb in 5 modes run, taken out): 12, each caught by the unit tests or by jit_opt.rb
-differing from CRuby, 8 by both.  types: a parameter is a Fixnum whatever is passed; a fact
+differing from CRuby, 8 by both; a 13th with the fix (dce removes an unread division: both).  types: a parameter is a Fixnum whatever is passed; a fact
 holds if one way in has it; `guard_flonum` proves a Fixnum (unit tests only: the lowering
 still tests the tag of a Float it unboxes); everything holds at the entry.  redef: any guard
 covers in a body without patch points; an effect clears nothing; the entry starts with
@@ -437,6 +446,12 @@ passes, the binary: 90 % of the cycles of both are in `code::allocate` (BASSAN's
 allocation of a body of 200,000 lines that the test `eval`s), a loop whose cycles differ
 between the binaries.  Cycles of fib, loop, mandelbrot and alloc_small show no such
 difference.  In the todo.
+
+**jitfuzz** (generator 5c016ed, with the fix): seeds 700001..701000: jit 0, crash 0 (964
+clean, 28 interp, 6 invalid, 1 timeout, 1 slow); 130001..131000: jit 1, crash 0.  The one is
+seed 130061 (ZeroDivisionError expected, IndexError printed), the same with
+`GARUBY_JIT_OPT=0` and with master 49e21bc's binary: not the passes (in the todo).  Before
+the fix 130001..131000 had jit 9.
 
 **Not done / not checked.**  Time.  Class and shape facts, types from comparisons (4.1).
 `make test` under GC stress and exit stress with the passes (only `cargo test`'s modes and
