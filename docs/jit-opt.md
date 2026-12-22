@@ -381,28 +381,30 @@ the KASSAN and decided `patch_redef` (2.6), then `kassan::verify`, then the lowe
 * `--jit-dump=kassan` prints `; kassan of funcN` (before) and `; opt of funcN (types -a,
   redef -b, folded c, dead -d)` with the function after.
 
-**instructions:u**, min of 3, `--jit`, before (master 8d24686's binary) -> after:
+**instructions:u**, min of 3, `--jit`, before (master 1867449's binary) -> after (master
+merged into the branch):
 
 | bench | before | after | |
 |---|---:|---:|---:|
-| fib | 1,228,537,735 | 1,213,601,133 | −1.22 % |
-| tak | 4,459,638,512 | 4,434,833,128 | −0.56 % |
-| loop | 5,718,447,791 | 5,718,448,450 | +659 |
-| gcd | 2,204,552,859 | 2,201,556,879 | −0.14 % |
-| Optcarrot | 32,218,752,685 | 32,203,680,569 | −0.05 % |
-| nbody | 5,556,589,963 | 5,519,090,827 | −0.67 % |
-| mandelbrot | 1,827,029,998 | 1,721,423,955 | −5.78 % |
-| binary_trees | 8,380,674,971 | 8,380,639,111 | −0.0004 % |
-| alloc_small | 19,856,356,654 | 19,813,913,665 | −0.21 % |
-| blocks | 3,333,195,958 | 3,332,073,384 | −0.03 % |
-| yield | 4,822,845,484 | 4,792,870,364 | −0.62 % |
+| fib | 1,228,530,009 | 1,213,596,092 | −1.22 % |
+| tak | 4,459,633,973 | 4,434,827,101 | −0.56 % |
+| loop | 5,718,441,235 | 5,718,442,774 | +1539 |
+| gcd | 2,204,547,853 | 2,201,550,495 | −0.14 % |
+| Optcarrot | 32,042,695,354 | 32,028,201,082 | −0.05 % |
+| nbody | 5,559,614,407 | 5,522,096,773 | −0.67 % |
+| mandelbrot | 1,826,601,001 | 1,721,006,570 | −5.78 % |
+| binary_trees | 8,320,648,313 | 8,320,680,177 | +31864 |
+| alloc_small | 19,617,062,767 | 19,599,050,984 | −0.09 % |
+| blocks | 2,728,638,550 | 2,726,408,801 | −0.08 % |
+| yield | 1,822,358,327 | 1,792,377,368 | −1.65 % |
 
 Against section 1: mandelbrot −6 % expected, −5.78 %; nbody −0.5 %, −0.67 %; fib "none in the
 KASSAN" was wrong: the `Minus` guard of the arm that recurses is covered by the entry's `Lt`
-guard (−0.5 a call).  loop compiles nothing: +659 is the start (one more environment
-variable read).  Without `--jit` the 11 are within 2.2K of before (the start), but for
-alloc_small, whose runs differ by more than that with the same binary (two measurements of
-before -> after: 20,049,086,801 -> 20,049,058,716 and 20,049,069,900 -> 20,057,056,574).
+guard (−0.5 a call).  loop compiles nothing: +1,539 is the start (one more environment
+variable read).  binary_trees is +31,864 here and −35,860 in the measurement before the merge
+(against 8d24686: 8,380,674,971 -> 8,380,639,111): the sign differs between the two, the size is the same.  Without
+`--jit` the 11 are within 5.4K of before (alloc_small −48,600, whose runs differ by more
+with the same binary).
 
 **Tests.**  7 unit tests in `opt/mod.rs` (KASSAN built by hand, before and after, verified);
 tests/rb/jit_opt.rb (CRuby master's output: counters that pass the Fixnums or become Floats,
@@ -422,6 +424,11 @@ a product that wraps in 64 bits (not caught at first: `3037000500 * 3037000500` 
 number that is no Fixnum either; `2**32 * 2**32` added to both); a sum past the Fixnums; a
 Float result that is no flonum (jit_opt.rb only).  dce: a snapshot's list is no use (unit
 tests only: the verifier refuses the body, which then runs in the interpreter).
+
+**`make test JIT=1`** (rubyharness 98f981e, master merged): 422,055 PASS lines, as master's
+binary.  (In the run compared, cov_fn88_1129.rb timed out with the new binary, another
+`make test` running beside it: 8 s alone with either binary against the limit of 15, and
+483 PASS / 1,176 FAIL alone with both; the other files' lines are equal, 421,572.)
 
 **Not done / not checked.**  Time.  Class and shape facts, types from comparisons (4.1).
 `make test` under GC stress and exit stress with the passes (only `cargo test`'s modes and
