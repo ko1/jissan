@@ -67,6 +67,7 @@ pub(crate) struct Fibers<'p> {
 
 impl Fibers<'_> {
     pub(crate) fn new() -> Self {
+        // The root's context is `Vm::ec` while it runs; this one only takes its place.
         let root = Fiber { ec: Ctx::default(), stack: Some(Stack::thread()), state: State::Resumed, yielding: false, prev: None, resuming: None, obj: Value::NIL, block: Value::NIL };
         Fibers { list: vec![root], cur: 0, zombie: None, xfer: Vec::new(), xfer_err: None, free: Vec::new() }
     }

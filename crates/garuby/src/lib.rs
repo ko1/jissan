@@ -16,6 +16,7 @@ pub mod float;
 pub mod hash;
 pub mod heap;
 pub mod insn;
+pub mod jit;
 pub mod method;
 #[allow(unsafe_code)] // the FFI to prism (C)
 pub mod prism;
