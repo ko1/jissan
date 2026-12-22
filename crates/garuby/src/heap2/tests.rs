@@ -122,6 +122,7 @@ fn layout() {
     assert_eq!((INDEXED_PTR, INDEXED_LEN, ENV_PARENT, ENV_VARS, HEAP_TOP, HEAP_LIMIT), (16, 24, 16, 24, 0, 8));
     // docs/heap2.md 4.1–4.2: `[a, b, c]` is 64 bytes, an object of 3 slots 40.
     assert_eq!((Heap::array_bytes(3), Heap::object_bytes(0), Heap::object_bytes(3)), (64, 40, 40));
+    assert_eq!((Heap::array_bytes(511), Heap::array_bytes(512), Heap::string_bytes(4088), Heap::string_bytes(4089)), (32 + 8 + 4088, 32, 32 + 8 + 4088, 32));
     let mut h = Heap::new(cfg(Backing::Semispaces, 0));
     let a = h.new_array(ClassId::ARRAY, &[fix(1), fix(2), fix(3)]);
     assert_eq!(h.used(), 64);

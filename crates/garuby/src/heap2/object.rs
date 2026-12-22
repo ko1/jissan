@@ -533,9 +533,9 @@ impl Heap {
     pub(super) fn free_large(p: *mut u8) { mem::raw_free(p.wrapping_sub(LARGE_PREFIX), LARGE_PREFIX + block_cap(p.addr()) * 8, 8) }
 
     pub const fn object_bytes(cap: usize) -> usize { HEADER_BYTES + (if cap < MIN_SLOTS { MIN_SLOTS } else { cap }) * 8 }
-    /// What an Array of `cap` elements bumps (a large one bumps less and charges).
-    pub const fn array_bytes(cap: usize) -> usize { INDEXED_BYTES + BLOCK_BYTES + cap * 8 }
-    pub const fn string_bytes(cap: usize) -> usize { INDEXED_BYTES + BLOCK_BYTES + cap.div_ceil(8) * 8 }
+    /// What an Array of `cap` elements bumps, for `due` (a large block is not bumped: it charges).
+    pub const fn array_bytes(cap: usize) -> usize { INDEXED_BYTES + if cap * 8 < LARGE_BYTES { BLOCK_BYTES + cap * 8 } else { 0 } }
+    pub const fn string_bytes(cap: usize) -> usize { Self::array_bytes(cap.div_ceil(8)) }
     pub const fn env_bytes(vars: usize) -> usize { ENV_VARS + vars * 8 }
     pub const FLOAT_BYTES: usize = HEADER_BYTES + 8;
     pub const RANGE_BYTES: usize = HEADER_BYTES + 24;
