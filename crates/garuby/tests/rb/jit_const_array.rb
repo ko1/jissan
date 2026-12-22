@@ -57,6 +57,21 @@ module M1
 end
 p M1.get, M2::Sub.new.get, hot { M1.get }
 
+# 2b. one function under several scopes: the body of `class << o`, and a method defined in it
+class P1; V = :p1; end
+class P2; V = :p2; end
+def sv(o) = class << o; V; end
+def sdef(o)
+  class << o
+    def k = V
+  end
+  o.k
+end
+ps = [P1.new, P2.new, P1.new, Object.new, P2.new]
+p hot(60) { |i| sv(ps[i % 5]) }, ps.map { |o| sv(o) }, hot(60) { |i| sdef(ps[i % 5]) }, ps.map { |o| sdef(o) }
+def kk(o) = o.k
+p hot(60) { |i| kk(ps[i % 5]) }, ps.map { |o| kk(o) }
+
 # 3. a scope found by an outer one, then shadowed by a nearer one
 module Out
   X = :outer
