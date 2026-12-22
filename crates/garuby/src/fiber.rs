@@ -13,7 +13,7 @@
 //! What goes through a switch (values, or an exception to raise there) is left in `Fibers`.
 
 use crate::fiber_os::{self, Host, STACK_BYTES, Stack};
-use crate::heap::{Body, Collector, Object};
+use crate::heap::Collector;
 use crate::insn::intern;
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Ctx, NO_BLOCK, Result, RubyError, Vm, err};
@@ -358,10 +358,7 @@ impl Vm<'_> {
 
     /// The index of the Fiber `v`.
     fn fiber_index(&self, v: Value) -> usize {
-        match self.heap_body(v) {
-            Some(Body::Fiber(i)) => *i as usize,
-            _ => unreachable!("not a Fiber"),
-        }
+        self.heap.fiber(v).expect("not a Fiber") as usize
     }
 }
 
@@ -376,7 +373,7 @@ pub fn define(vm: &mut Vm) {
         let block = vm.block_to_proc(a.blk);
         // In the table (a root while its object is nil) before the object is allocated.
         let i = vm.fibers.add(block);
-        let obj = vm.alloc(Object::new(c, Body::Fiber(i as u32)));
+        let obj = vm.new_fiber(c, i as u32);
         vm.fibers.list[i].obj = obj;
         Ok(obj)
     });
@@ -388,7 +385,7 @@ pub fn define(vm: &mut Vm) {
         let cur = vm.fibers.cur;
         if vm.fibers.list[cur].obj == Value::NIL {
             // The root's, made when first asked for.
-            let obj = vm.alloc(Object::new(ClassId::FIBER, Body::Fiber(cur as u32)));
+            let obj = vm.new_fiber(ClassId::FIBER, cur as u32);
             vm.fibers.list[cur].obj = obj;
         }
         Ok(vm.fibers.list[cur].obj)

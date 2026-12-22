@@ -8,7 +8,7 @@
 
 use crate::builtins::{int_at, operand_name, str_bytes_at};
 use crate::compile::{EvalOuter, Slot, compile_eval};
-use crate::heap::{BindingData, Body, Object};
+use crate::heap::{BindingData, Kind as HeapKind};
 use crate::insn::{FuncId, Sym, intern};
 use crate::prism::{self, ParseOpts};
 use crate::value::{ClassId, Kind, Value};
@@ -79,7 +79,7 @@ fn binding_eval(vm: &mut Vm, a: Args) -> Result {
     eval(vm, &a, src, Where::Recv, 1, None)
 }
 
-fn is_binding(vm: &Vm, v: Value) -> bool { v.is_object() && matches!(vm.heap.get(v).body, Body::Binding(_)) }
+fn is_binding(vm: &Vm, v: Value) -> bool { vm.heap.is_a(v, HeapKind::Binding) }
 
 /// The Binding at `w`; with `under` (a String `module_eval` / `instance_eval`), the receiver is
 /// self and `under` the scope.
@@ -111,7 +111,7 @@ fn eval(vm: &mut Vm, a: &Args, src: Vec<u8>, w: Where, file_at: usize, under: Op
         return vm.run_eval(a, unit.main, &d, d.env, w == Where::Caller);
     }
     // The parent is an operand of the allocation; the frame and the arguments are roots.
-    let env = vm.alloc(Object::new(ClassId::ENV, Body::Env { parent: d.env, vars: vec![Value::NIL; size as usize] }));
+    let env = vm.new_env(d.env, size as usize);
     let r = vm.push_root(env);
     let d = binding_at(vm, a, w, under).expect("eval is called from Ruby code");
     let v = vm.run_eval(a, unit.main, &d, env, w == Where::Caller);
@@ -123,7 +123,7 @@ fn eval(vm: &mut Vm, a: &Args, src: Vec<u8>, w: Where, file_at: usize, under: Op
     };
     if let Some(b) = b {
         let env = vm.root(r);
-        if let Body::Binding(d) = &mut vm.heap.get_mut(b).body {
+        if let Some(d) = vm.heap.binding_mut(b) {
             d.env = env;
             d.func = unit.main;
         }
@@ -217,10 +217,7 @@ fn define_class(vm: &mut Vm) {
         };
         let v = vm.arg(&a, 1);
         match place {
-            Place::Env(e, i) => match &mut vm.heap.get_mut(e).body {
-                Body::Env { vars, .. } => vars[i] = v,
-                _ => unreachable!("not an environment"),
-            },
+            Place::Env(e, i) => vm.heap.env_vars_mut(e)[i] = v,
             Place::Reg => return in_register(name),
         }
         Ok(v)
@@ -238,7 +235,7 @@ fn define_class(vm: &mut Vm) {
         let r = vm.push_root(s);
         let arr = vm.new_array(vec![Value::NIL, Value::fixnum(d.line as i64).unwrap()]);
         let s = vm.root(r);
-        vm.array_mut(arr)[0] = s;
+        vm.heap.array_mut(arr).unwrap()[0] = s;
         vm.pop_root();
         Ok(arr)
     });
@@ -252,16 +249,15 @@ fn define_class(vm: &mut Vm) {
     });
 }
 
-fn inspect(vm: &Vm, b: Value) -> String { format!("#<Binding:0x{:016x}>", 0x1000 + 8 * vm.heap.get(b).id) }
+fn inspect(vm: &Vm, b: Value) -> String { format!("#<Binding:0x{:016x}>", 0x1000 + 8 * vm.heap.identity(b)) }
 
-/// A new Binding of `d` (it reads the heap values from roots, after the allocation).
+/// A new Binding of `d` (it reads the heap values from roots, after `define_class`'s allocations).
 fn new_binding(vm: &mut Vm, d: impl Fn(&Vm) -> BindingData) -> Value {
     if vm.binding_class == ClassId::OBJECT {
         define_class(vm);
     }
-    let obj = vm.alloc(Object::new(vm.binding_class, Body::Plain));
-    vm.heap.get_mut(obj).body = Body::Binding(d(vm));
-    obj
+    let data = d(vm);
+    vm.new_binding(vm.binding_class, data)
 }
 
 /// `binding` (any receiver: Kernel's singleton too): the Ruby frame below this builtin, and its
@@ -301,9 +297,9 @@ fn new_layer(vm: &mut Vm, a: &Args, name: Sym) -> Result<()> {
     let (unit, size) = compile_in(vm, &d, b"", &path, 1, vec![name.name().as_bytes().to_vec()])?;
     debug_assert_eq!(size, 1);
     // The parent is an operand of the allocation; the receiver is a root.
-    let env = vm.alloc(Object::new(ClassId::ENV, Body::Env { parent: data(vm, vm.recv(a)).env, vars: vec![Value::NIL; size as usize] }));
+    let env = vm.new_env(data(vm, vm.recv(a)).env, size as usize);
     let b = vm.recv(a);
-    if let Body::Binding(d) = &mut vm.heap.get_mut(b).body {
+    if let Some(d) = vm.heap.binding_mut(b) {
         d.env = env;
         d.func = unit.main;
     }
@@ -311,10 +307,7 @@ fn new_layer(vm: &mut Vm, a: &Args, name: Sym) -> Result<()> {
 }
 
 fn data(vm: &Vm, b: Value) -> BindingData {
-    match &vm.heap.get(b).body {
-        Body::Binding(d) => *d,
-        _ => unreachable!("not a Binding"),
-    }
+    *vm.heap.binding(b).expect("not a Binding")
 }
 
 /// The variable `name` of a Binding: the slot `index` of the environment `env`, or a register of
@@ -336,10 +329,7 @@ fn lookup(vm: &Vm, b: Value, name: Sym) -> Option<Place> {
             });
         }
         if info.env_reg.is_some() || info.own_env {
-            e = match &vm.heap.get(e).body {
-                Body::Env { parent, .. } => *parent,
-                _ => unreachable!("not an environment"),
-            };
+            e = vm.heap.env_parent(e);
         }
         func = info.parent;
     }

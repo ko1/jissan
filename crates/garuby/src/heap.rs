@@ -107,16 +107,179 @@ impl std::fmt::Debug for MethodData {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "Method({:?}, {:?}#{})", self.recv, self.owner, self.mid.name()) }
 }
 
+/// The elements of an Array / the bytes of a String as `Heap::with_array` / `with_string` hand
+/// them out: a slice (`Deref`) with the methods of `Vec` that change the length.  Today a
+/// wrapper of a `Vec`; with docs/heap2.md's H2 a view of a block in the heap, so nothing may
+/// take the `Vec` out of it.
+#[derive(Debug, Clone)]
+pub struct Buf<T>(Vec<T>);
+pub type ArrayBuf = Buf<Value>;
+pub type StrBuf = Buf<u8>;
+
+impl<T> Default for Buf<T> {
+    fn default() -> Self { Buf(Vec::new()) }
+}
+
+impl<T> From<Vec<T>> for Buf<T> {
+    #[inline]
+    fn from(v: Vec<T>) -> Self { Buf(v) }
+}
+
+impl<T> std::ops::Deref for Buf<T> {
+    type Target = [T];
+    #[inline]
+    fn deref(&self) -> &[T] { &self.0 }
+}
+
+impl<T> std::ops::DerefMut for Buf<T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut [T] { &mut self.0 }
+}
+
+impl<'a, T> IntoIterator for &'a Buf<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter { self.0.iter() }
+}
+
+impl<'a, T> IntoIterator for &'a mut Buf<T> {
+    type Item = &'a mut T;
+    type IntoIter = std::slice::IterMut<'a, T>;
+    fn into_iter(self) -> Self::IntoIter { self.0.iter_mut() }
+}
+
+impl<T> Extend<T> for Buf<T> {
+    #[inline]
+    fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) { self.0.extend(iter) }
+}
+
+impl<'a, T: Copy + 'a> Extend<&'a T> for Buf<T> {
+    #[inline]
+    fn extend<I: IntoIterator<Item = &'a T>>(&mut self, iter: I) { self.0.extend(iter) }
+}
+
+impl<T> Buf<T> {
+    #[inline]
+    pub fn capacity(&self) -> usize { self.0.capacity() }
+    #[inline]
+    pub fn reserve(&mut self, n: usize) { self.0.reserve(n) }
+    #[inline]
+    pub fn push(&mut self, x: T) { self.0.push(x) }
+    #[inline]
+    pub fn pop(&mut self) -> Option<T> { self.0.pop() }
+    #[inline]
+    pub fn insert(&mut self, i: usize, x: T) { self.0.insert(i, x) }
+    #[inline]
+    pub fn remove(&mut self, i: usize) -> T { self.0.remove(i) }
+    #[inline]
+    pub fn truncate(&mut self, n: usize) { self.0.truncate(n) }
+    #[inline]
+    pub fn clear(&mut self) { self.0.clear() }
+    pub fn retain(&mut self, f: impl FnMut(&T) -> bool) { self.0.retain(f) }
+    /// The elements from `at` on, which leave the buffer.
+    pub fn split_off(&mut self, at: usize) -> Vec<T> { self.0.split_off(at) }
+    pub fn drain(&mut self, r: impl std::ops::RangeBounds<usize>) -> std::vec::Drain<'_, T> { self.0.drain(r) }
+    /// Replaces the elements of `r` by `with` (`Vec::splice`, without its result).
+    pub fn splice(&mut self, r: impl std::ops::RangeBounds<usize>, with: impl IntoIterator<Item = T>) { self.0.splice(r, with); }
+    /// All the elements, which leave the buffer empty (`std::mem::take` of a `Vec`).
+    pub fn take(&mut self) -> Vec<T> { std::mem::take(&mut self.0) }
+    /// Replaces all the elements (`*vec = v`).
+    pub fn set(&mut self, v: Vec<T>) { self.0 = v; }
+    pub fn dedup_by(&mut self, f: impl FnMut(&mut T, &mut T) -> bool) { self.0.dedup_by(f) }
+}
+
+impl<T: Clone> Buf<T> {
+    #[inline]
+    pub fn extend_from_slice(&mut self, s: &[T]) { self.0.extend_from_slice(s) }
+    pub fn resize(&mut self, n: usize, x: T) { self.0.resize(n, x) }
+}
+
+/// What an object is besides its class and instance variables (`Heap::kind`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Plain,
+    Array,
+    String,
+    Env,
+    Float,
+    Range,
+    Proc,
+    Method,
+    Binding,
+    Fiber,
+    Hash,
+    Bignum,
+    Regexp,
+    MatchData,
+    Exception,
+}
+
+/// A payload that is a Rust value of its own (docs/heap2.md's `EXTERNAL` kinds): read with
+/// `Heap::external::<T>`, made with `Vm::new_external`.
+pub trait External: Sized + 'static {
+    const KIND: Kind;
+    /// An Integer is frozen from the start.
+    const FROZEN: bool = false;
+    #[doc(hidden)]
+    fn of(o: &Object) -> Option<&Self>;
+    #[doc(hidden)]
+    fn of_mut(o: &mut Object) -> Option<&mut Self>;
+    #[doc(hidden)]
+    fn object(class: ClassId, payload: Self) -> Object;
+}
+
+macro_rules! external {
+    ($t:ty, $kind:ident, $frozen:expr, |$b:ident| $get:expr, |$p:ident| $make:expr) => {
+        impl External for $t {
+            const KIND: Kind = Kind::$kind;
+            const FROZEN: bool = $frozen;
+            #[inline]
+            fn of(o: &Object) -> Option<&Self> {
+                match &o.body {
+                    Body::$kind($b) => Some($get),
+                    _ => None,
+                }
+            }
+            #[inline]
+            fn of_mut(o: &mut Object) -> Option<&mut Self> {
+                match &mut o.body {
+                    Body::$kind($b) => Some($get),
+                    _ => None,
+                }
+            }
+            #[inline]
+            fn object(class: ClassId, $p: Self) -> Object {
+                let o = Object::new(class, Body::$kind($make));
+                if $frozen { Object { shape: crate::shape::FROZEN, ..o } } else { o }
+            }
+        }
+    };
+}
+external!(RHash, Hash, false, |b| b, |p| Box::new(p));
+external!(crate::bigint::BigInt, Bignum, true, |b| b, |p| p);
+external!(crate::regexp_stub::RegexpData, Regexp, false, |b| b, |p| Box::new(p));
+external!(crate::regexp_stub::MatchDataData, MatchData, false, |b| b, |p| Box::new(p));
+external!(ExceptionData, Exception, false, |b| b, |p| p);
+
+/// What of an object names classes besides its class (sclass_gc.rs marks them).
+pub enum ClassRefs<'a> {
+    None,
+    Proc(&'a ProcData),
+    Binding(&'a BindingData),
+    Method(&'a MethodData),
+    Exception(&'a ExceptionData),
+}
+
 #[derive(Debug)]
 pub enum Body {
     /// An instance of a class written in Ruby: only instance variables.
     Plain,
-    String(Vec<u8>),
+    String(StrBuf),
     /// A Float that is not a flonum (docs/float.md).
     Float(f64),
     /// An Integer past a Fixnum (docs/bignum.md), never one that fits in a Fixnum.
     Bignum(crate::bigint::BigInt),
-    Array(Vec<Value>),
+    Array(ArrayBuf),
     /// (begin, end, the end is excluded)
     Range(Value, Value, bool),
     Hash(Box<RHash>),
@@ -153,6 +316,34 @@ impl Object {
 
     /// A new object that is frozen from the start (a Range, a Float).
     pub fn new_frozen(class: ClassId, body: Body) -> Self { Object { shape: crate::shape::FROZEN, ..Object::new(class, body) } }
+
+    // An object of each kind, for `Vm`'s typed constructors (`Vm::new_string_of` ...; a Hash,
+    // a Bignum, a Regexp, a MatchData and an exception are `External::object`).
+    #[inline]
+    pub fn plain(class: ClassId) -> Self { Object::new(class, Body::Plain) }
+    #[inline]
+    pub fn string(class: ClassId, bytes: Vec<u8>) -> Self { Object::new(class, Body::String(Buf(bytes))) }
+    #[inline]
+    pub fn array(class: ClassId, elems: Vec<Value>) -> Self { Object::new(class, Body::Array(Buf(elems))) }
+    pub fn float(d: f64) -> Self { Object::new_frozen(ClassId::FLOAT, Body::Float(d)) }
+    pub fn range(class: ClassId, b: Value, e: Value, excl: bool) -> Self { Object::new_frozen(class, Body::Range(b, e, excl)) }
+    pub fn env(parent: Value, n: usize) -> Self { Object::new(ClassId::ENV, Body::Env { parent, vars: vec![Value::NIL; n] }) }
+    pub fn proc(data: ProcData) -> Self { Object::new(ClassId::PROC, Body::Proc(data)) }
+    pub fn method(class: ClassId, data: MethodData) -> Self { Object::new(class, Body::Method(data)) }
+    pub fn binding(class: ClassId, data: BindingData) -> Self { Object::new(class, Body::Binding(data)) }
+    pub fn fiber(class: ClassId, i: u32) -> Self { Object::new(class, Body::Fiber(i)) }
+
+    pub fn class(&self) -> ClassId { self.class }
+
+    pub fn class_refs(&self) -> ClassRefs<'_> {
+        match &self.body {
+            Body::Proc(p) => ClassRefs::Proc(p),
+            Body::Binding(b) => ClassRefs::Binding(b),
+            Body::Method(m) => ClassRefs::Method(m),
+            Body::Exception(e) => ClassRefs::Exception(e),
+            _ => ClassRefs::None,
+        }
+    }
 
     /// Every reference the object holds.
     fn each_value_mut(&mut self, f: &mut impl FnMut(&mut Value)) {
@@ -304,6 +495,296 @@ impl Heap {
         &mut self.objs[i]
     }
 
+    // --- The accessors (docs/heap2.md 6.2): what the rest of the VM reads and writes objects
+    // with, named as `heap2`'s.  A borrow they return borrows the heap, so none outlives an
+    // allocation.  `v` is an object (`Value::is_object`) unless the result is an `Option`.
+
+    #[inline]
+    pub fn class(&self, v: Value) -> ClassId { self.get(v).class }
+    #[inline]
+    pub fn set_class(&mut self, v: Value, c: ClassId) { self.get_mut(v).class = c; }
+    /// The shape id with the `FROZEN` bit.
+    #[inline]
+    pub fn shape(&self, v: Value) -> crate::shape::ShapeId { self.get(v).shape }
+    #[inline]
+    pub fn set_shape(&mut self, v: Value, s: crate::shape::ShapeId) { self.get_mut(v).shape = s; }
+    /// What `object_id` and identity hashes are made of: never reused, unchanged by a move.
+    #[inline]
+    pub fn identity(&self, v: Value) -> u64 { self.get(v).id }
+
+    pub fn kind(&self, v: Value) -> Kind {
+        match &self.get(v).body {
+            Body::Plain => Kind::Plain,
+            Body::String(_) => Kind::String,
+            Body::Float(_) => Kind::Float,
+            Body::Bignum(_) => Kind::Bignum,
+            Body::Array(_) => Kind::Array,
+            Body::Range(..) => Kind::Range,
+            Body::Hash(_) => Kind::Hash,
+            Body::Env { .. } => Kind::Env,
+            Body::Proc(_) => Kind::Proc,
+            Body::Exception(_) => Kind::Exception,
+            Body::Fiber(_) => Kind::Fiber,
+            Body::Method(_) => Kind::Method,
+            Body::Binding(_) => Kind::Binding,
+            Body::Regexp(_) => Kind::Regexp,
+            Body::MatchData(_) => Kind::MatchData,
+            Body::Moved(_) => unreachable!("a moved object"),
+        }
+    }
+
+    /// `v` is an object of `kind` (false for what is not an object).
+    #[inline]
+    pub fn is_a(&self, v: Value, kind: Kind) -> bool { v.is_object() && self.kind(v) == kind }
+
+    /// The values of the instance variables, in the order of the shape.
+    #[inline]
+    pub fn slots(&self, v: Value) -> &[Value] { &self.get(v).ivars }
+    #[inline]
+    pub fn slots_mut(&mut self, v: Value) -> &mut [Value] { &mut self.get_mut(v).ivars }
+
+    /// Adds a slot after the ones in use (the caller sets the shape that has it); growth counts
+    /// as allocation.  Not a GC point.
+    pub fn push_slot(&mut self, v: Value, x: Value) {
+        let ivars = &mut self.get_mut(v).ivars;
+        let before = ivars.capacity();
+        ivars.push(x);
+        let grown = ivars.capacity() - before;
+        self.charge(grown * size_of::<Value>());
+    }
+
+    /// Takes slot `i` out; the ones after it move down.
+    pub fn remove_slot(&mut self, v: Value, i: usize) -> Value { self.get_mut(v).ivars.remove(i) }
+
+    /// `to` gets the shape (not frozen) and the slots of `from`: `dup`.  Not a GC point.
+    pub fn copy_slots(&mut self, from: Value, to: Value) {
+        let o = self.get(from);
+        let (shape, ivars) = (o.shape & !crate::shape::FROZEN, o.ivars.clone());
+        self.charge(ivars.capacity() * size_of::<Value>());
+        let o = self.get_mut(to);
+        (o.shape, o.ivars) = (shape, ivars);
+    }
+
+    #[inline]
+    pub fn array(&self, v: Value) -> Option<&[Value]> {
+        if !v.is_object() {
+            return None;
+        }
+        match &self.get(v).body {
+            Body::Array(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    /// The elements, to change in place (the length stays: `with_array` for the rest).
+    #[inline]
+    pub fn array_mut(&mut self, v: Value) -> Option<&mut [Value]> {
+        if !v.is_object() {
+            return None;
+        }
+        match &mut self.get_mut(v).body {
+            Body::Array(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn array_buf(&mut self, v: Value) -> &mut ArrayBuf {
+        match &mut self.get_mut(v).body {
+            Body::Array(a) => a,
+            _ => unreachable!("not an Array"),
+        }
+    }
+
+    /// Changes the elements of Array `v`; growth of its capacity counts as allocation.
+    #[inline]
+    pub fn with_array<R>(&mut self, v: Value, f: impl FnOnce(&mut ArrayBuf) -> R) -> R {
+        let a = self.array_buf(v);
+        let before = a.capacity();
+        let r = f(a);
+        let after = self.array_buf(v).capacity();
+        self.charge(after.saturating_sub(before) * size_of::<Value>());
+        r
+    }
+
+    #[inline]
+    pub fn string(&self, v: Value) -> Option<&[u8]> {
+        if !v.is_object() {
+            return None;
+        }
+        match &self.get(v).body {
+            Body::String(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    /// The bytes, to change in place (the length stays: `with_string` for the rest).
+    #[inline]
+    pub fn string_mut(&mut self, v: Value) -> Option<&mut [u8]> {
+        if !v.is_object() {
+            return None;
+        }
+        match &mut self.get_mut(v).body {
+            Body::String(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn string_buf(&mut self, v: Value) -> &mut StrBuf {
+        match &mut self.get_mut(v).body {
+            Body::String(b) => b,
+            _ => unreachable!("not a String"),
+        }
+    }
+
+    /// Changes the bytes of String `v`; growth of its capacity counts as allocation.
+    #[inline]
+    pub fn with_string<R>(&mut self, v: Value, f: impl FnOnce(&mut StrBuf) -> R) -> R {
+        let b = self.string_buf(v);
+        let before = b.capacity();
+        let r = f(b);
+        let after = self.string_buf(v).capacity();
+        self.charge(after.saturating_sub(before));
+        r
+    }
+
+    /// The environment around environment `e` (nil if none).
+    #[inline]
+    pub fn env_parent(&self, e: Value) -> Value {
+        match &self.get(e).body {
+            Body::Env { parent, .. } => *parent,
+            _ => unreachable!("not an environment"),
+        }
+    }
+
+    pub fn set_env_parent(&mut self, e: Value, p: Value) {
+        match &mut self.get_mut(e).body {
+            Body::Env { parent, .. } => *parent = p,
+            _ => unreachable!("not an environment"),
+        }
+    }
+
+    #[inline]
+    pub fn env_vars(&self, e: Value) -> &[Value] {
+        match &self.get(e).body {
+            Body::Env { vars, .. } => vars,
+            _ => unreachable!("not an environment"),
+        }
+    }
+
+    #[inline]
+    pub fn env_vars_mut(&mut self, e: Value) -> &mut [Value] {
+        match &mut self.get_mut(e).body {
+            Body::Env { vars, .. } => vars,
+            _ => unreachable!("not an environment"),
+        }
+    }
+
+    /// A Float that is not a flonum.
+    #[inline]
+    pub fn float(&self, v: Value) -> Option<f64> {
+        if !v.is_object() {
+            return None;
+        }
+        match self.get(v).body {
+            Body::Float(d) => Some(d),
+            _ => None,
+        }
+    }
+
+    /// (begin, end, the end is excluded)
+    #[inline]
+    pub fn range(&self, v: Value) -> Option<(Value, Value, bool)> {
+        if !v.is_object() {
+            return None;
+        }
+        match self.get(v).body {
+            Body::Range(b, e, x) => Some((b, e, x)),
+            _ => None,
+        }
+    }
+
+    /// A Fiber's index in the table of fibers.
+    pub fn fiber(&self, v: Value) -> Option<u32> {
+        if !v.is_object() {
+            return None;
+        }
+        match self.get(v).body {
+            Body::Fiber(i) => Some(i),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub fn proc(&self, v: Value) -> Option<&ProcData> {
+        if !v.is_object() {
+            return None;
+        }
+        match &self.get(v).body {
+            Body::Proc(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    pub fn proc_mut(&mut self, v: Value) -> Option<&mut ProcData> {
+        if !v.is_object() {
+            return None;
+        }
+        match &mut self.get_mut(v).body {
+            Body::Proc(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    pub fn method(&self, v: Value) -> Option<&MethodData> {
+        if !v.is_object() {
+            return None;
+        }
+        match &self.get(v).body {
+            Body::Method(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub fn binding(&self, v: Value) -> Option<&BindingData> {
+        if !v.is_object() {
+            return None;
+        }
+        match &self.get(v).body {
+            Body::Binding(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    pub fn binding_mut(&mut self, v: Value) -> Option<&mut BindingData> {
+        if !v.is_object() {
+            return None;
+        }
+        match &mut self.get_mut(v).body {
+            Body::Binding(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    /// The payload of a Hash (`RHash`), a Bignum (`BigInt`), a Regexp (`RegexpData`), a
+    /// MatchData (`MatchDataData`) or an exception (`ExceptionData`).
+    #[inline]
+    pub fn external<T: External>(&self, v: Value) -> Option<&T> {
+        if !v.is_object() {
+            return None;
+        }
+        T::of(self.get(v))
+    }
+
+    #[inline]
+    pub fn external_mut<T: External>(&mut self, v: Value) -> Option<&mut T> {
+        if !v.is_object() {
+            return None;
+        }
+        T::of_mut(self.get_mut(v))
+    }
+
     /// An object of the class `c` (a scan: for a singleton class's only instance, on a cold path).
     pub fn find_of_class(&self, c: ClassId) -> Option<Value> { self.objs.iter().position(|o| o.class == c).map(|i| Value::object(i as u32, self.epoch)) }
 
@@ -428,16 +909,16 @@ mod tests {
     #[test]
     fn collection_moves_and_keeps_what_is_reachable() {
         let mut h = Heap::new();
-        let garbage = h.place(Object::new(ClassId::OBJECT, Body::String(b"garbage".to_vec())));
-        let s = h.place(Object::new(ClassId::OBJECT, Body::String(b"kept".to_vec())));
-        let mut a = h.place(Object::new(ClassId::OBJECT, Body::Array(vec![s, Value::fixnum(1).unwrap(), s])));
+        let garbage = h.place(Object::new(ClassId::OBJECT, Body::String(b"garbage".to_vec().into())));
+        let s = h.place(Object::new(ClassId::OBJECT, Body::String(b"kept".to_vec().into())));
+        let mut a = h.place(Object::new(ClassId::OBJECT, Body::Array(vec![s, Value::fixnum(1).unwrap(), s].into())));
         let mut c = h.start();
         c.forward(&mut a);
         h.finish(c);
         assert_eq!(h.len(), 2);
         let Body::Array(elems) = &h.get(a).body else { panic!() };
         assert_eq!(elems[0], elems[2]);
-        assert!(matches!(&h.get(elems[0]).body, Body::String(b) if b == b"kept"));
+        assert!(matches!(&h.get(elems[0]).body, Body::String(b) if **b == *b"kept"));
         assert_eq!(elems[1], Value::fixnum(1).unwrap());
         assert!(h.stats.live_bytes > 0 && h.threshold == h.threshold_min);
         // A reference from before the collection that was not a root is stale (a debug build checks).

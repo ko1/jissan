@@ -3,14 +3,13 @@
 //! change the process's own environment (std's `set_var` needs an escape hatch from the language's checks; garuby starts no child process).
 
 use crate::insn::intern;
-use crate::heap::{Body, Object};
 use crate::value::{ClassId, Kind, Value};
 use crate::insn::Sym;
 use crate::vm::{Args, Result, Vm, err};
 use std::os::unix::ffi::OsStrExt;
 
 pub fn define(vm: &mut Vm) {
-    let env = vm.alloc(Object::new(ClassId::OBJECT, Body::Plain));
+    let env = vm.new_object(ClassId::OBJECT);
     vm.classes[ClassId::OBJECT.0 as usize].constants.insert(intern("ENV"), env);
     let sc = vm.singleton_class(env).expect("ENV's singleton class");
     vm.def_private(sc, "method_missing", -1, |vm, a| {

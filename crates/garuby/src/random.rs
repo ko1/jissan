@@ -265,10 +265,7 @@ fn num_f(vm: &Vm, v: Value) -> Option<f64> {
 
 /// rand_range: None if `r` is not a Range of numbers, Some(None) if the range is empty (nil).
 fn rand_range(vm: &mut Vm, s: Src, r: Value, top: usize) -> Result<Option<Option<Value>>> {
-    let (beg, end, excl) = match vm.heap_body(r) {
-        Some(crate::heap::Body::Range(b, e, x)) => (*b, *e, *x),
-        _ => return Ok(None),
-    };
+    let Some((beg, end, excl)) = vm.heap.range(r) else { return Ok(None) };
     if beg == Value::NIL || end == Value::NIL {
         return domain_error(vm);
     }
@@ -498,7 +495,7 @@ pub fn define(vm: &mut Vm) {
     vm.def(ary, "shuffle", -1, |vm, a| {
         let s = shuffle_src(vm, &a)?;
         let me = vm.recv(&a);
-        let mut e = vm.array(me).unwrap().clone();
+        let mut e = vm.array(me).unwrap().to_vec();
         let swaps = shuffle_swaps(vm, s, e.len(), a.top())?;
         for (i, j) in swaps {
             if i < e.len() && j < e.len() {
@@ -638,7 +635,7 @@ pub fn define_class(vm: &mut Vm, random: ClassId) {
         }
         let seed = if a.argc == 0 { new_seed() } else { int_at(vm, &a, 0)? };
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
-        let o = vm.alloc(crate::heap::Object::new(c, crate::heap::Body::Plain));
+        let o = vm.new_object(c);
         vm.rng.gens.push(Gen::new(seed));
         let idx = Value::fixnum(vm.rng.gens.len() as i64 - 1).unwrap();
         vm.set_ivar(o, intern("@__rng"), idx)?;

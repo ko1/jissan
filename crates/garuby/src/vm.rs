@@ -28,7 +28,7 @@
 use crate::code::{ClassDef, Code, CodeRef, Op, SendSite, SiteBlock, code_ref};
 use crate::compile::{CompileState, FuncInfo, Unit};
 use crate::shape::{ShapeId, Shapes};
-use crate::heap::{Body, ExceptionData, Heap, Jump, Object, Place, ProcData};
+use crate::heap::{ArrayBuf, BindingData, Body, ExceptionData, External, Heap, Jump, Kind as HeapKind, MethodData, Object, Place, ProcData, StrBuf};
 use crate::insn::{BLOCK_GIVEN, BinaryOp, CheckMatchType, DefinedType, FuncId, NOT, Sym, intern};
 use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
 use std::collections::HashMap;
@@ -398,13 +398,16 @@ pub struct Class {
     pub cvars: Vec<(Sym, Value)>,
     /// `freeze`d: no methods, constants, ivars or class variables may be set.
     pub frozen: bool,
+    /// The most slots (instance variables) an instance was seen with: what a new instance
+    /// should have room for (docs/heap2.md 4.1; `Vm::note_slots`).  Recorded only, so far.
+    pub slots_hint: u32,
 }
 
 impl Class {
     /// What a released singleton class leaves in its slot (docs/gc.md "Singleton classes"),
     /// waiting on `Vm::free_classes` for the next one.
     fn released() -> Self {
-        Class { name: String::new(), superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false }
+        Class { name: String::new(), superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false, slots_hint: 0 }
     }
 
     /// Released: a singleton class with no superclass (a singleton class's is set when it is
@@ -753,7 +756,7 @@ impl<'p> Vm<'p> {
         };
         for (i, &(name, superclass)) in BUILTIN_CLASSES.iter().enumerate() {
             let is_module = BUILTIN_MODULES.contains(&ClassId(i as u32));
-            vm.classes.push(Class { name: name.to_string(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false });
+            vm.classes.push(Class { name: name.to_string(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false, slots_hint: 0 });
         }
         for (i, &(name, _)) in BUILTIN_CLASSES.iter().enumerate() {
             if !name.starts_with('<') {
@@ -780,7 +783,7 @@ impl<'p> Vm<'p> {
         vm.global_aliases.insert(intern("$-w"), intern("$VERBOSE"));
         vm.global_aliases.insert(intern("$PROGRAM_NAME"), intern("$0"));
         vm.global_aliases.insert(intern("$>"), intern("$stdout"));
-        vm.main = vm.alloc(Object::new(ClassId::OBJECT, Body::Plain));
+        vm.main = vm.new_object(ClassId::OBJECT);
         crate::builtins::define(&mut vm);
         crate::require::define(&mut vm);
         vm.update_redefined();
@@ -1057,7 +1060,7 @@ impl<'p> Vm<'p> {
             Kind::True => ClassId::TRUE_CLASS,
             Kind::False => ClassId::FALSE_CLASS,
             Kind::Class(c) => self.classes[c.0 as usize].meta.unwrap_or(ClassId::CLASS),
-            Kind::Object(_) => self.heap.get(v).class,
+            Kind::Object(_) => self.heap.class(v),
             Kind::Symbol(_) => ClassId::SYMBOL,
             Kind::Undef => unreachable!("an unset optional argument escaped"),
         }
@@ -1085,18 +1088,18 @@ impl<'p> Vm<'p> {
             Kind::Nil => Ok(ClassId::NIL_CLASS),
             Kind::True => Ok(ClassId::TRUE_CLASS),
             Kind::False => Ok(ClassId::FALSE_CLASS),
-            Kind::Object(_) if matches!(self.heap.get(v).body, Body::Float(_) | Body::Bignum(_)) => err(ClassId::TYPE_ERROR, "can't define singleton"),
+            Kind::Object(_) if matches!(self.heap.kind(v), HeapKind::Float | HeapKind::Bignum) => err(ClassId::TYPE_ERROR, "can't define singleton"),
             Kind::Object(_) => {
-                let k = self.heap.get(v).class;
+                let k = self.heap.class(v);
                 if self.classes[k.0 as usize].is_singleton {
                     return Ok(k);
                 }
                 let name = format!("#<Class:{}>", self.any_to_s(v));
-                let s = self.class_slot(Class { name, superclass: Some(k), meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false });
+                let s = self.class_slot(Class { name, superclass: Some(k), meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false, slots_hint: 0 });
                 self.sclass_made += 1;
                 // As an object's: so that making many is a reason to collect (and release them).
                 self.heap.charge(std::mem::size_of::<Class>() + self.classes[s.0 as usize].name.len());
-                self.heap.get_mut(v).class = s;
+                self.heap.set_class(v, s);
                 self.classes[s.0 as usize].frozen = self.is_frozen(v);
                 Ok(s)
             }
@@ -1155,9 +1158,9 @@ impl<'p> Vm<'p> {
         // creation order: `Class#subclasses`).  Two literals: one moved through `class_slot`
         // cost +6K instructions at startup (a copy of each `Class`).
         let m = if self.classes[c.0 as usize].is_singleton {
-            self.class_slot(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: Some(c), ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false })
+            self.class_slot(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: Some(c), ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false, slots_hint: 0 })
         } else {
-            self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: Some(c), ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false });
+            self.classes.push(Class { name, superclass: None, meta: None, is_module: false, is_singleton: true, includes: Vec::new(), prepends: Vec::new(), attached: Some(c), ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false, slots_hint: 0 });
             ClassId(self.classes.len() as u32 - 1)
         };
         self.classes[c.0 as usize].meta = Some(m);
@@ -1203,7 +1206,7 @@ impl<'p> Vm<'p> {
 
     fn new_anon(&mut self, superclass: Option<ClassId>, is_module: bool) -> ClassId {
         let c = ClassId(self.classes.len() as u32);
-        self.classes.push(Class { name: String::new(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false });
+        self.classes.push(Class { name: String::new(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false, slots_hint: 0 });
         self.add_meta(c);
         self.link_meta(c);
         c
@@ -1247,7 +1250,7 @@ impl<'p> Vm<'p> {
     pub(crate) fn new_class(&mut self, under: ClassId, name: Sym, superclass: Option<ClassId>, is_module: bool) -> ClassId {
         let c = ClassId(self.classes.len() as u32);
         let full = if under == ClassId::OBJECT { name.name() } else { format!("{}::{}", self.class_name(under), name.name()) };
-        self.classes.push(Class { name: full, superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false });
+        self.classes.push(Class { name: full, superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false, slots_hint: 0 });
         self.add_meta(c);
         self.link_meta(c);
         self.classes[under.0 as usize].constants.insert(name, Value::class(c));
@@ -2483,7 +2486,7 @@ impl<'p> Vm<'p> {
 
     fn try_get_ivar(&self, obj: Value, name: Sym) -> Option<Value> {
         match obj.kind() {
-            Kind::Object(_) => self.shapes.get(self.heap.get(obj), name),
+            Kind::Object(_) => self.shapes.get(&self.heap, obj, name),
             Kind::Class(c) => self.classes[c.0 as usize].ivars.iter().find(|(n, _)| *n == name).map(|&(_, v)| v),
             _ => None,
         }
@@ -2496,7 +2499,7 @@ impl<'p> Vm<'p> {
     /// The names of all the instance variables of `obj`, the interpreter's own too, in the order they were first set.
     pub(crate) fn all_ivar_names(&self, obj: Value) -> Vec<Sym> {
         match obj.kind() {
-            Kind::Object(_) => self.shapes.names(self.heap.get(obj).shape),
+            Kind::Object(_) => self.shapes.names(self.heap.shape(obj)),
             Kind::Class(c) => self.classes[c.0 as usize].ivars.iter().map(|&(n, _)| n).collect(),
             _ => Vec::new(),
         }
@@ -2514,7 +2517,7 @@ impl<'p> Vm<'p> {
     /// `frozen?`: immediates and Symbols always are.
     pub(crate) fn is_frozen(&self, v: Value) -> bool {
         match v.kind() {
-            Kind::Object(_) => crate::shape::is_frozen(self.heap.get(v).shape),
+            Kind::Object(_) => crate::shape::is_frozen(self.heap.shape(v)),
             Kind::Class(c) => self.classes[c.0 as usize].frozen,
             _ => true,
         }
@@ -2523,10 +2526,9 @@ impl<'p> Vm<'p> {
     pub(crate) fn freeze(&mut self, v: Value) {
         match v.kind() {
             Kind::Object(_) => {
-                let o = self.heap.get_mut(v);
-                o.shape |= crate::shape::FROZEN;
+                self.heap.set_shape(v, self.heap.shape(v) | crate::shape::FROZEN);
                 // The singleton class goes with it: a later `def o.x` is a FrozenError.
-                let k = o.class;
+                let k = self.heap.class(v);
                 if self.classes[k.0 as usize].is_singleton {
                     self.classes[k.0 as usize].frozen = true;
                 }
@@ -2579,8 +2581,10 @@ impl<'p> Vm<'p> {
     pub(crate) fn set_ivar_unchecked(&mut self, obj: Value, name: Sym, v: Value) -> Result<()> {
         match obj.kind() {
             Kind::Object(_) => {
-                let grown = self.shapes.set(self.heap.get_mut(obj), name, v);
-                self.heap.charge(grown);
+                let len = self.shapes.set(&mut self.heap, obj, name, v);
+                if len != 0 {
+                    self.note_slots(self.heap.class(obj), len);
+                }
             }
             Kind::Class(c) => {
                 let ivars = &mut self.classes[c.0 as usize].ivars;
@@ -2605,7 +2609,7 @@ impl<'p> Vm<'p> {
     /// `remove_instance_variable`: the value, or None if `obj` has no `name`.
     pub(crate) fn remove_ivar(&mut self, obj: Value, name: Sym) -> Option<Value> {
         match obj.kind() {
-            Kind::Object(_) => self.shapes.remove(self.heap.get_mut(obj), name),
+            Kind::Object(_) => self.shapes.remove(&mut self.heap, obj, name),
             Kind::Class(c) => {
                 let ivars = &mut self.classes[c.0 as usize].ivars;
                 let i = ivars.iter().position(|(n, _)| *n == name)?;
@@ -2620,7 +2624,7 @@ impl<'p> Vm<'p> {
     fn get_ivar_miss(&mut self, code: &Code, pc: usize, obj: Value) -> Value {
         let name = code.ivar_name(pc - 1).0;
         if let Kind::Object(_) = obj.kind() {
-            let shape = self.heap.get(obj).shape;
+            let shape = self.heap.shape(obj);
             let index = self.shapes.index(shape, name).unwrap_or(u32::MAX);
             let at = code.ops.get(pc - 1).expect("the op");
             at.set(match at.get() {
@@ -2636,11 +2640,11 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn set_ivar_miss(&mut self, code: &Code, pc: usize, obj: Value, name: Sym, v: Value, ic: u32) -> Result<()> {
         let shape = match obj.kind() {
-            Kind::Object(_) => self.heap.get(obj).shape,
+            Kind::Object(_) => self.heap.shape(obj),
             _ => return self.set_ivar(obj, name, v),
         };
         self.set_ivar(obj, name, v)?;
-        let next = self.heap.get(obj).shape;
+        let next = self.heap.shape(obj);
         let index = self.shapes.index(next, name).expect("just set");
         self.ivcs[ic as usize] = IvarCache { shape, next };
         if next == shape {
@@ -2725,19 +2729,17 @@ impl<'p> Vm<'p> {
         let RubyError { class, msg, obj, extra, jump, backtrace } = e;
         match obj {
             Some(v) => {
-                if let Body::Exception(d) = &mut self.heap.get_mut(v).body {
+                if let Some(d) = self.heap.external_mut::<ExceptionData>(v) {
                     d.backtrace = backtrace;
                 }
                 v
             }
             None => {
-                let mut o = Object::new(class, Body::Exception(ExceptionData { msg, backtrace, jump }));
-                // In the object before the allocation: the collector forwards what it holds.
-                if let Some((name, recv)) = extra {
-                    self.shapes.set(&mut o, intern("name"), Value::symbol(name));
-                    self.shapes.set(&mut o, intern("receiver"), recv);
+                let data = ExceptionData { msg, backtrace, jump };
+                match extra {
+                    Some((name, recv)) => self.new_exception(class, data, &[(intern("name"), Value::symbol(name)), (intern("receiver"), recv)]),
+                    None => self.new_exception(class, data, &[]),
                 }
-                self.alloc(o)
             }
         }
     }
@@ -2824,7 +2826,7 @@ impl<'p> Vm<'p> {
         match target {
             "$$" | "$?" | "$FILENAME" | "$LOAD_PATH" | "$:" | "$-I" | "$LOADED_FEATURES" | "$\"" | "$*" | "$-a" | "$-l" | "$-p" | "$<" | "$-W" => err(ClassId::NAME_ERROR, format!("{name} is a read-only variable")),
             "$/" | "$," | "$\\" if v != Value::NIL && !is_string() => err(ClassId::TYPE_ERROR, format!("value of {name} must be String")),
-            "$;" if v != Value::NIL && !is_string() && !matches!(v.kind(), Kind::Object(_) if matches!(self.heap.get(v).body, Body::Regexp(_))) => err(ClassId::TYPE_ERROR, format!("value of {name} must be String or Regexp")),
+            "$;" if v != Value::NIL && !is_string() && !self.heap.is_a(v, HeapKind::Regexp) => err(ClassId::TYPE_ERROR, format!("value of {name} must be String or Regexp")),
             "$0" | "$PROGRAM_NAME" if !is_string() => {
                 if v == Value::NIL || self.lookup(self.class_of(v), intern("to_str")).is_none() {
                     return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into String", what()));
@@ -2836,7 +2838,7 @@ impl<'p> Vm<'p> {
                 }
                 Ok(s)
             }
-            "$~" if v != Value::NIL && !matches!(v.kind(), Kind::Object(_) if matches!(self.heap.get(v).body, Body::MatchData(_))) => {
+            "$~" if v != Value::NIL && !self.heap.is_a(v, HeapKind::MatchData) => {
                 err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected MatchData)", self.class_name(self.real_class(self.class_of(v)))))
             }
             "$-i" if v != Value::NIL && !is_string() => err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into String", what())),
@@ -2892,10 +2894,8 @@ impl<'p> Vm<'p> {
 
     /// What `raise v` raises: an exception object.
     pub(crate) fn error_from(&self, v: Value) -> Box<RubyError> {
-        if v.is_object()
-            && let Body::Exception(d) = &self.heap.get(v).body
-        {
-            return Box::new(RubyError { class: self.real_class(self.heap.get(v).class), msg: d.msg.clone(), obj: Some(v), extra: None, jump: d.jump, backtrace: d.backtrace.clone() });
+        if let Some(d) = self.heap.external::<ExceptionData>(v) {
+            return Box::new(RubyError { class: self.real_class(self.heap.class(v)), msg: d.msg.clone(), obj: Some(v), extra: None, jump: d.jump, backtrace: d.backtrace.clone() });
         }
         Box::new(RubyError { class: ClassId::TYPE_ERROR, msg: "exception class/object expected".into(), obj: None, extra: None, jump: None, backtrace: Vec::new() })
     }
@@ -3268,7 +3268,7 @@ impl<'p> Vm<'p> {
             // required, or two are optional).
             [one] if !br.lambda && code.nparams > 1 && (code.nrequired > 0 || code.nparams - code.rest as u32 > 1) => {
                 spread = match self.array(*one) {
-                    Some(a) => a.clone(),
+                    Some(a) => a.to_vec(),
                     None => {
                         let v = self.block_arg0(*one, top)?;
                         br = self.ec.blocks[h as usize];
@@ -3325,7 +3325,7 @@ impl<'p> Vm<'p> {
         let h = self.real_blk(self.cur());
         let vs = match args {
             [v] if *v == Value::NIL => Vec::new(),
-            [v] => self.array(*v).cloned().unwrap_or_else(|| vec![*v]),
+            [v] => self.array(*v).map(<[Value]>::to_vec).unwrap_or_else(|| vec![*v]),
             _ => args.to_vec(),
         };
         self.enter_block(h, &vs, kw, blk, top, dst, flags)
@@ -3359,7 +3359,7 @@ impl<'p> Vm<'p> {
                 && !one_param
             {
                 given = match self.array(one) {
-                    Some(a) => a.clone(),
+                    Some(a) => a.to_vec(),
                     None => self.block_arg0(one, top)?,
                 };
             }
@@ -3448,7 +3448,7 @@ impl<'p> Vm<'p> {
         // of the next one (the object being allocated).
         let b = self.ec.blocks[h as usize];
         let data = ProcData { func: b.func, self_v: b.self_v, env: b.env, method: b.method, cref: b.cref, home: b.home, lambda: b.lambda, sym: b.sym, outer, brk: b.brk };
-        self.alloc(Object::new(ClassId::PROC, Body::Proc(data)))
+        self.new_proc(data)
     }
 
     /// Pushes the Proc `p` as a block, and the block of its method above it (so that
@@ -3469,12 +3469,7 @@ impl<'p> Vm<'p> {
         h
     }
 
-    pub(crate) fn proc_data(&self, v: Value) -> Option<ProcData> {
-        match self.heap_body(v) {
-            Some(Body::Proc(p)) => Some(*p),
-            _ => None,
-        }
-    }
+    pub(crate) fn proc_data(&self, v: Value) -> Option<ProcData> { self.heap.proc(v).copied() }
 
     /// Pushes the block that `&v` passes: a Proc, a Symbol (`&:name`), or none for nil.
     /// `TO_PROC` for anything else (`push_to_proc`).
@@ -3731,7 +3726,7 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn yield_splat(&mut self, arr: Value, kw: bool, blk: Blk, top: usize, dst: usize) -> Result<bool> {
-        let mut argv = self.array(arr).expect("a splat that is not an Array").clone();
+        let mut argv = self.array(arr).expect("a splat that is not an Array").to_vec();
         let mut kw = kw && !argv.is_empty();
         if kw && self.hash(*argv.last().unwrap()).is_some_and(|h| h.is_empty()) {
             argv.pop();
@@ -4637,7 +4632,7 @@ impl<'p> Vm<'p> {
             Op::SplatArray(d, v, _) => {
                 let x = reg!(v);
                 let elems = match self.array(x) {
-                    Some(a) => a.clone(),
+                    Some(a) => a.to_vec(),
                     None if x == Value::NIL => Vec::new(),
                     None => match &self.heap_body(x) {
                         Some(Body::Range(b, ..)) if b.is_fixnum() || *b == Value::NIL => self.range_to_a(x)?,
@@ -4647,7 +4642,7 @@ impl<'p> Vm<'p> {
                 (d, self.new_array(elems))
             }
             Op::ConcatArray(d, a, b) => {
-                let mut elems = self.array(reg!(a)).unwrap().clone();
+                let mut elems = self.array(reg!(a)).unwrap().to_vec();
                 elems.extend_from_slice(self.array(reg!(b)).unwrap());
                 (d, self.new_array(elems))
             }
@@ -4732,7 +4727,7 @@ impl<'p> Vm<'p> {
         self.pop_root();
         let a = a?;
         match a {
-            _ if self.array(a).is_some() => Ok(self.array(a).unwrap().clone()),
+            _ if self.array(a).is_some() => Ok(self.array(a).unwrap().to_vec()),
             _ if a == Value::NIL => Ok(vec![x]),
             _ => {
                 let g = crate::builtins::operand_name(self, a);
@@ -4751,7 +4746,7 @@ impl<'p> Vm<'p> {
         let v = self.root(r);
         self.pop_root();
         Ok(match a? {
-            Some(a) => self.array(a).unwrap().clone(),
+            Some(a) => self.array(a).unwrap().to_vec(),
             None => vec![v],
         })
     }
@@ -4875,87 +4870,102 @@ impl<'p> Vm<'p> {
 
     // --- objects that builtins and the interpreter share
 
-    pub(crate) fn new_string(&mut self, bytes: Vec<u8>) -> Value { self.alloc(Object::new(ClassId::STRING, Body::String(bytes))) }
+    // The typed constructors (docs/heap2.md 6.2).  Each is an allocation: it may collect, and
+    // the values handed to it are roots of that collection.
 
-    pub(crate) fn string_bytes(&self, v: Value) -> Option<&[u8]> {
-        if !v.is_object() {
-            return None;
+    /// An object with instance variables only.
+    #[inline]
+    pub(crate) fn new_object(&mut self, class: ClassId) -> Value { self.alloc(Object::plain(class)) }
+
+    #[inline]
+    pub(crate) fn new_string(&mut self, bytes: Vec<u8>) -> Value { self.new_string_of(ClassId::STRING, bytes) }
+
+    /// A String of `class` (String or a subclass).
+    #[inline]
+    pub(crate) fn new_string_of(&mut self, class: ClassId, bytes: Vec<u8>) -> Value { self.alloc(Object::string(class, bytes)) }
+
+    #[inline]
+    pub(crate) fn new_array(&mut self, elems: Vec<Value>) -> Value { self.new_array_of(ClassId::ARRAY, elems) }
+
+    /// An Array of `class` (Array or a subclass).
+    #[inline]
+    pub(crate) fn new_array_of(&mut self, class: ClassId, elems: Vec<Value>) -> Value { self.alloc(Object::array(class, elems)) }
+
+    /// A Float that is not a flonum (`new_float` chooses).
+    pub(crate) fn new_float_object(&mut self, d: f64) -> Value { self.alloc(Object::float(d)) }
+
+    /// A Range (frozen from the start).
+    pub(crate) fn new_range(&mut self, class: ClassId, b: Value, e: Value, excl: bool) -> Value { self.alloc(Object::range(class, b, e, excl)) }
+
+    /// An environment of `n` variables (nil) inside `parent`.
+    pub(crate) fn new_env(&mut self, parent: Value, n: usize) -> Value { self.alloc(Object::env(parent, n)) }
+
+    pub(crate) fn new_proc(&mut self, data: ProcData) -> Value { self.alloc(Object::proc(data)) }
+
+    pub(crate) fn new_method(&mut self, class: ClassId, data: MethodData) -> Value { self.alloc(Object::method(class, data)) }
+
+    pub(crate) fn new_binding(&mut self, class: ClassId, data: BindingData) -> Value { self.alloc(Object::binding(class, data)) }
+
+    /// A Fiber object for entry `i` of the table of fibers.
+    pub(crate) fn new_fiber(&mut self, class: ClassId, i: u32) -> Value { self.alloc(Object::fiber(class, i)) }
+
+    /// A Hash (`RHash`), a Bignum (`BigInt`), a Regexp (`RegexpData`), a MatchData
+    /// (`MatchDataData`) or an exception (`ExceptionData`) of `class`.
+    #[inline]
+    pub(crate) fn new_external<T: External>(&mut self, class: ClassId, payload: T) -> Value { self.alloc(T::object(class, payload)) }
+
+    /// An exception with the instance variables `ivars` (set before the allocation: their
+    /// values are its roots).
+    pub(crate) fn new_exception(&mut self, class: ClassId, data: ExceptionData, ivars: &[(Sym, Value)]) -> Value {
+        let mut o = ExceptionData::object(class, data);
+        for &(name, v) in ivars {
+            self.shapes.set_new(&mut o, name, v);
         }
-        match &self.heap.get(v).body {
-            Body::String(b) => Some(b),
-            _ => None,
-        }
+        self.alloc(o)
     }
 
-    pub(crate) fn new_array(&mut self, elems: Vec<Value>) -> Value { self.alloc(Object::new(ClassId::ARRAY, Body::Array(elems))) }
-
-    pub(crate) fn array(&self, v: Value) -> Option<&Vec<Value>> {
-        match self.heap_body(v) {
-            Some(Body::Array(a)) => Some(a),
-            _ => None,
-        }
+    /// The largest number of slots an instance of `class` was seen with (`Class::slots_hint`).
+    #[inline]
+    pub(crate) fn note_slots(&mut self, class: ClassId, slots: usize) {
+        let hint = &mut self.classes[class.0 as usize].slots_hint;
+        *hint = (*hint).max(slots as u32);
     }
 
-    pub(crate) fn array_mut(&mut self, v: Value) -> &mut Vec<Value> {
-        match &mut self.heap.get_mut(v).body {
-            Body::Array(a) => a,
-            _ => unreachable!("not an Array"),
-        }
-    }
+    // --- The readers and writers; the rest are `self.heap`'s (heap.rs "The accessors").
+
+    #[inline]
+    pub(crate) fn string_bytes(&self, v: Value) -> Option<&[u8]> { self.heap.string(v) }
+
+    #[inline]
+    pub(crate) fn array(&self, v: Value) -> Option<&[Value]> { self.heap.array(v) }
 
     /// Changes the elements of Array `v`; growth of its capacity counts as allocation.
-    pub(crate) fn with_array<R>(&mut self, v: Value, f: impl FnOnce(&mut Vec<Value>) -> R) -> R {
-        let a = self.array_mut(v);
-        let before = a.capacity();
-        let r = f(a);
-        let after = self.array_mut(v).capacity();
-        self.heap.charge(after.saturating_sub(before) * size_of::<Value>());
-        r
-    }
+    #[inline]
+    pub(crate) fn with_array<R>(&mut self, v: Value, f: impl FnOnce(&mut ArrayBuf) -> R) -> R { self.heap.with_array(v, f) }
 
     /// Changes the bytes of String `v`; growth of its capacity counts as allocation.
-    pub(crate) fn with_string<R>(&mut self, v: Value, f: impl FnOnce(&mut Vec<u8>) -> R) -> R {
-        let b = match &mut self.heap.get_mut(v).body {
-            Body::String(b) => b,
-            _ => unreachable!("not a String"),
-        };
-        let before = b.capacity();
-        let r = f(b);
-        let after = self.string_bytes(v).map_or(0, |_| match &self.heap.get(v).body {
-            Body::String(b) => b.capacity(),
-            _ => 0,
-        });
-        self.heap.charge(after.saturating_sub(before));
-        r
-    }
+    #[inline]
+    pub(crate) fn with_string<R>(&mut self, v: Value, f: impl FnOnce(&mut StrBuf) -> R) -> R { self.heap.with_string(v, f) }
 
     /// The environment `hops` parents out from `e`.
     #[inline]
     fn env_in(heap: &Heap, mut e: Value, hops: u32) -> Value {
         for _ in 0..hops {
-            e = match &heap.get(e).body {
-                Body::Env { parent, .. } => *parent,
-                _ => unreachable!("not an environment"),
-            };
+            e = heap.env_parent(e);
         }
         e
     }
 
     #[inline]
-    pub(crate) fn env_vars(&self, e: Value) -> &[Value] {
-        match &self.heap.get(e).body {
-            Body::Env { vars, .. } => vars,
-            _ => unreachable!("not an environment"),
-        }
-    }
+    pub(crate) fn env_vars(&self, e: Value) -> &[Value] { self.heap.env_vars(e) }
 
-    /// The body of a heap object (`None` for an immediate).
-    pub(crate) fn heap_body(&self, v: Value) -> Option<&Body> { v.is_object().then(|| &self.heap.get(v).body) }
+    /// The body of a heap object (`None` for an immediate): for `slow_op`'s `SplatArray` (H1b's).
+    fn heap_body(&self, v: Value) -> Option<&Body> { v.is_object().then(|| &self.heap.get(v).body) }
 
     /// Range#to_a (and a splat of a Range): an endless one is a RangeError, as CRuby's.
     pub(crate) fn range_to_a(&self, r: Value) -> Result<Vec<Value>> {
-        if let Some(Body::Range(b, Value::NIL, _)) = self.heap_body(r)
-            && *b != Value::NIL
+        if let Some((b, Value::NIL, _)) = self.heap.range(r)
+            && b != Value::NIL
         {
             return err(ClassId::RANGE_ERROR, "cannot convert endless range to an array");
         }
@@ -4964,10 +4974,10 @@ impl<'p> Vm<'p> {
 
     /// The elements of a Range of Integers.
     pub(crate) fn range_to_vec(&self, r: Value) -> Result<Vec<Value>> {
-        let Some(Body::Range(b, e, excl)) = self.heap_body(r) else { unreachable!() };
-        let hi = self.range_hi(*e, *excl).filter(|_| b.is_fixnum() && *e != Value::NIL);
+        let Some((b, e, excl)) = self.heap.range(r) else { unreachable!() };
+        let hi = self.range_hi(e, excl).filter(|_| b.is_fixnum() && e != Value::NIL);
         let Some(end) = hi else {
-            let cls = self.class_name(self.real_class(self.class_of(*b)));
+            let cls = self.class_name(self.real_class(self.class_of(b)));
             return err(ClassId::TYPE_ERROR, format!("can't iterate from {cls}"));
         };
         let Some(end) = end else { return err(ClassId::RANGE_ERROR, "cannot convert endless range to an array") };

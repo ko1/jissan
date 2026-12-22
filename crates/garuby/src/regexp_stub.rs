@@ -12,7 +12,6 @@
 //! literal makes its Regexp at each evaluation (the compiled program is cached by source and
 //! flags) through `Regexp.new`; positions are in characters but computed by counting.
 
-use crate::heap::{Body, Object};
 use crate::insn::{Sym, intern};
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Args, Builtin, Result, Vm, err};
@@ -933,21 +932,15 @@ fn compile_cached(src: &[u8], flags: u8) -> Result<Arc<Prog>> {
 
 fn new_regexp(vm: &mut Vm, src: Vec<u8>, flags: u8) -> Result {
     let prog = compile_cached(&src, flags)?;
-    Ok(vm.alloc(Object::new(ClassId::REGEXP, Body::Regexp(Box::new(RegexpData { source: src, flags, prog })))))
+    Ok(vm.new_external(ClassId::REGEXP, RegexpData { source: src, flags, prog }))
 }
 
 fn regexp_of(vm: &Vm, v: Value) -> Option<(Arc<Prog>, u8)> {
-    match vm.heap_body(v) {
-        Some(Body::Regexp(r)) => Some((r.prog.clone(), r.flags)),
-        _ => None,
-    }
+    vm.heap.external::<RegexpData>(v).map(|r| (r.prog.clone(), r.flags))
 }
 
 fn md_of<'a>(vm: &'a Vm<'_>, v: Value) -> Option<&'a MatchDataData> {
-    match vm.heap_body(v) {
-        Some(Body::MatchData(m)) => Some(m),
-        _ => None,
-    }
+    vm.heap.external::<MatchDataData>(v)
 }
 
 /// The text of a String or Symbol argument (nil: None); a TypeError otherwise.
@@ -989,7 +982,7 @@ fn do_match(vm: &mut Vm, prog: &Arc<Prog>, s: Vec<u8>, from: usize) -> Result<(V
     match prog.search_checked(&s, from)? {
         Some(caps) => {
             let start = caps[0].unwrap().0;
-            let md = vm.alloc(Object::new(ClassId::MATCH_DATA, Body::MatchData(Box::new(MatchDataData { string: s, caps, names: prog.clone() }))));
+            let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: s, caps, names: prog.clone() });
             vm.ec.last_match = md;
             Ok((md, start))
         }
@@ -1151,7 +1144,7 @@ pub fn define(vm: &mut Vm) {
             return err(ClassId::ARGUMENT_ERROR, "wrong number of arguments (given 0, expected 1..3)");
         }
         let x = vm.arg(&a, 0);
-        if let Some(Body::Regexp(r)) = vm.heap_body(x) {
+        if let Some(r) = vm.heap.external::<RegexpData>(x) {
             let (src, flags) = (r.source.clone(), r.flags);
             return new_regexp(vm, src, flags);
         }
@@ -1197,32 +1190,32 @@ pub fn define(vm: &mut Vm) {
     });
 
     vm.def(re, "source", 0, |vm, a| {
-        let Some(Body::Regexp(r)) = vm.heap_body(vm.recv(&a)) else { unreachable!() };
+        let Some(r) = vm.heap.external::<RegexpData>(vm.recv(&a)) else { unreachable!() };
         let s = r.source.clone();
         Ok(vm.new_string(s))
     });
     vm.def(re, "options", 0, |vm, a| {
-        let Some(Body::Regexp(r)) = vm.heap_body(vm.recv(&a)) else { unreachable!() };
+        let Some(r) = vm.heap.external::<RegexpData>(vm.recv(&a)) else { unreachable!() };
         Ok(Value::fixnum(r.flags as i64).unwrap())
     });
     vm.def(re, "casefold?", 0, |vm, a| {
-        let Some(Body::Regexp(r)) = vm.heap_body(vm.recv(&a)) else { unreachable!() };
+        let Some(r) = vm.heap.external::<RegexpData>(vm.recv(&a)) else { unreachable!() };
         Ok(Value::bool(r.flags & IGNORECASE != 0))
     });
     vm.def(re, "inspect", 0, |vm, a| {
-        let Some(Body::Regexp(r)) = vm.heap_body(vm.recv(&a)) else { unreachable!() };
+        let Some(r) = vm.heap.external::<RegexpData>(vm.recv(&a)) else { unreachable!() };
         let s = regexp_inspect_bytes(&r.source, r.flags);
         Ok(vm.new_string(s))
     });
     vm.def(re, "to_s", 0, |vm, a| {
-        let Some(Body::Regexp(r)) = vm.heap_body(vm.recv(&a)) else { unreachable!() };
+        let Some(r) = vm.heap.external::<RegexpData>(vm.recv(&a)) else { unreachable!() };
         let s = regexp_to_s_bytes(&r.source, r.flags);
         Ok(vm.new_string(s))
     });
     let eq: Builtin = |vm, a| {
         let (x, y) = (vm.recv(&a), vm.arg(&a, 0));
-        Ok(Value::bool(match (vm.heap_body(x), vm.heap_body(y)) {
-            (Some(Body::Regexp(p)), Some(Body::Regexp(q))) => p.source == q.source && p.flags == q.flags,
+        Ok(Value::bool(match (vm.heap.external::<RegexpData>(x), vm.heap.external::<RegexpData>(y)) {
+            (Some(p), Some(q)) => p.source == q.source && p.flags == q.flags,
             _ => false,
         }))
     };
@@ -1557,7 +1550,7 @@ fn sub_gsub(vm: &mut Vm, a: &Args, global: bool, bang: bool) -> Result {
     let mut hash = false;
     if a.argc == 2 {
         let r = vm.arg(a, 1);
-        if matches!(vm.heap_body(r), Some(Body::Hash(_))) {
+        if vm.heap.external::<crate::hash::RHash>(r).is_some() {
             hash = true;
         } else {
             rep = Some(crate::builtins::str_bytes_at(vm, a, 1)?);
@@ -1575,7 +1568,7 @@ fn sub_gsub(vm: &mut Vm, a: &Args, global: bool, bang: bool) -> Result {
             expand_replacement(rep, &s, &caps, &prog, &mut out)?;
         } else {
             // `$~` is the match while the block (or the Hash's default proc) runs.
-            let md = vm.alloc(Object::new(ClassId::MATCH_DATA, Body::MatchData(Box::new(MatchDataData { string: s.clone(), caps: caps.clone(), names: prog.clone() }))));
+            let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: s.clone(), caps: caps.clone(), names: prog.clone() });
             vm.ec.last_match = md;
             let m = vm.new_string(s[b..e].to_vec());
             let r = if hash { vm.send(vm.arg(a, 1), intern("[]"), &[m], a.top())? } else { vm.yield_block(a, &[m])? };
@@ -1608,11 +1601,11 @@ fn sub_gsub(vm: &mut Vm, a: &Args, global: bool, bang: bool) -> Result {
         return Ok(if bang { Value::NIL } else { vm.new_string(s) });
     };
     out.extend_from_slice(&s[copied..]);
-    let md = vm.alloc(Object::new(ClassId::MATCH_DATA, Body::MatchData(Box::new(MatchDataData { string: s, caps, names: prog }))));
+    let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: s, caps, names: prog });
     vm.ec.last_match = md;
     if bang {
         let r = vm.recv(a);
-        vm.with_string(r, |b| *b = out);
+        vm.with_string(r, |b| b.set(out));
         return Ok(r);
     }
     Ok(vm.new_string(out))
@@ -1661,7 +1654,7 @@ fn scan(vm: &mut Vm, a: &Args) -> Result {
         } else { e };
         if has_block {
             let ri = vm.push_root(item);
-            let md = vm.alloc(Object::new(ClassId::MATCH_DATA, Body::MatchData(Box::new(MatchDataData { string: s.clone(), caps: caps.clone(), names: prog.clone() }))));
+            let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: s.clone(), caps: caps.clone(), names: prog.clone() });
             vm.ec.last_match = md;
             let y = vm.yield_block(a, &[vm.root(ri)]);
             vm.pop_root();
@@ -1676,7 +1669,7 @@ fn scan(vm: &mut Vm, a: &Args) -> Result {
     }
     match last {
         Some(caps) => {
-            let md = vm.alloc(Object::new(ClassId::MATCH_DATA, Body::MatchData(Box::new(MatchDataData { string: s, caps, names: prog }))));
+            let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: s, caps, names: prog });
             vm.ec.last_match = md;
         }
         None => vm.ec.last_match = Value::NIL,

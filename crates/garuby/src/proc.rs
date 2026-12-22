@@ -1,6 +1,6 @@
 //! Proc: `proc { }`, `lambda { }`, `-> { }`, `&b`, `&:name`, and calling them.
 
-use crate::heap::{Body, Object, ProcData};
+use crate::heap::ProcData;
 use crate::insn::FuncId;
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Builtin, NO_BLOCK, Vm, err};
@@ -52,7 +52,7 @@ pub fn define(vm: &mut Vm) {
             return err(ClassId::ARGUMENT_ERROR, "tried to create Proc object without a block");
         }
         let p = vm.block_to_proc(a.blk);
-        if let Body::Proc(d) = &mut vm.heap.get_mut(p).body {
+        if let Some(d) = vm.heap.proc_mut(p) {
             d.lambda = true;
         }
         Ok(p)
@@ -115,14 +115,14 @@ pub fn define(vm: &mut Vm) {
     // Equal Procs hash alike: made of what `==` compares (a heap object by its id, which never changes).
     vm.def(class, "hash", 0, |vm, a| {
         let p = vm.proc_data(vm.recv(&a)).unwrap();
-        let key = |v: Value| if v.is_object() { vm.heap.get(v).id } else { v.raw() as u64 };
+        let key = |v: Value| if v.is_object() { vm.heap.identity(v) } else { v.raw() as u64 };
         let h = [p.func.0 as u64, key(p.self_v), key(p.env), p.home, p.lambda as u64, p.sym.map_or(0, |s| s.0 as u64 + 1)].iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ x).wrapping_mul(0x100_0000_01b3));
         Ok(Value::fixnum((h >> 4) as i64).unwrap())
     });
     let inspect: Builtin = |vm, a| {
         let p = vm.proc_data(vm.recv(&a)).unwrap();
         // `#<Proc:0x... file:line (lambda)>` (`(&:sym)` for Symbol#to_proc), as CRuby's rb_block_to_s.
-        let mut text = format!("#<Proc:0x{:016x}", 0x1000 + 8 * vm.heap.get(vm.recv(&a)).id);
+        let mut text = format!("#<Proc:0x{:016x}", 0x1000 + 8 * vm.heap.identity(vm.recv(&a)));
         if let Some(s) = p.sym {
             text += &format!("(&{})", crate::builtins::inspect_plain(vm, Value::symbol(s)));
         } else if p.func.0 != u32::MAX {
@@ -141,6 +141,6 @@ pub fn define(vm: &mut Vm) {
     vm.def(ClassId::SYMBOL, "to_proc", 0, |vm, a| {
         let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
         let data = ProcData { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, method: None, cref: 0, home: 0, lambda: true, sym: Some(s), outer: Value::NIL, brk: NO_BLOCK };
-        Ok(vm.alloc(Object::new(ClassId::PROC, Body::Proc(data))))
+        Ok(vm.new_proc(data))
     });
 }

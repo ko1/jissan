@@ -6,7 +6,7 @@
 //! the families nothing names are released, their slots reused.
 
 use super::{Class, Cref, Ctx, Method, NO_CLASS, Vm};
-use crate::heap::{Body, Collector, Object};
+use crate::heap::{ClassRefs, Collector, Object};
 use crate::value::{ClassId, Value};
 
 /// A collection sweeps once as many singleton classes were made since the last sweep as it
@@ -66,23 +66,23 @@ impl Marker<'_> {
     }
 
     fn object(&mut self, marks: &mut [bool], o: &Object) {
-        mark(marks, o.class);
-        match &o.body {
-            Body::Proc(p) => {
+        mark(marks, o.class());
+        match o.class_refs() {
+            ClassRefs::Proc(p) => {
                 self.named(marks, p.method);
                 self.cref(marks, p.cref);
             }
-            Body::Binding(b) => {
+            ClassRefs::Binding(b) => {
                 self.named(marks, b.method);
                 self.cref(marks, b.cref);
             }
-            Body::Method(m) => {
+            ClassRefs::Method(m) => {
                 mark(marks, m.owner);
                 mark(marks, m.from);
                 self.method(marks, &m.entry);
             }
-            Body::Exception(e) => e.backtrace.iter().for_each(|p| self.named(marks, p.method)),
-            _ => {}
+            ClassRefs::Exception(e) => e.backtrace.iter().for_each(|p| self.named(marks, p.method)),
+            ClassRefs::None => {}
         }
     }
 

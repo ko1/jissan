@@ -6,7 +6,7 @@
 //! are on `Vm::roots` while that runs, and every entry is read again after it.
 
 use crate::builtins::{HashWalk, Rec, hash_rec_enter, hash_rec_leave, rec_enter, rec_leave};
-use crate::heap::{Body, Object};
+use crate::regexp_stub::RegexpData;
 use crate::insn::intern;
 use crate::value::{ClassId, Kind, Value, symbol_inspect};
 use crate::vm::{Args, Builtin, Method, NO_BLOCK, Result, Vm, err};
@@ -113,20 +113,14 @@ fn bytes_hash(b: &[u8]) -> u64 {
 }
 
 impl Vm<'_> {
-    pub(crate) fn new_hash(&mut self) -> Value { self.alloc(Object::new(ClassId::HASH, Body::Hash(Box::default()))) }
+    pub(crate) fn new_hash(&mut self) -> Value { self.new_external(ClassId::HASH, RHash::default()) }
 
     pub(crate) fn hash(&self, v: Value) -> Option<&RHash> {
-        match self.heap_body(v) {
-            Some(Body::Hash(h)) => Some(h),
-            _ => None,
-        }
+        self.heap.external::<RHash>(v)
     }
 
     pub(crate) fn hash_mut(&mut self, v: Value) -> &mut RHash {
-        match &mut self.heap.get_mut(v).body {
-            Body::Hash(h) => h,
-            _ => unreachable!("not a Hash"),
-        }
+        self.heap.external_mut::<RHash>(v).expect("not a Hash")
     }
 
     /// The hash of a key, as `Hash` uses it (and `#hash` returns).
@@ -145,10 +139,10 @@ impl Vm<'_> {
             return Ok(bytes_hash(b));
         }
         // A Regexp by source and flags, as Regexp#eql? compares (else a literal evaluated again is a new key).
-        if let Some(Body::Regexp(r)) = self.heap_body(k) {
+        if let Some(r) = self.heap.external::<RegexpData>(k) {
             return Ok(mix(bytes_hash(&r.source).wrapping_add(r.flags as u64)));
         }
-        if matches!(self.heap_body(k), Some(Body::Range(..))) && self.class_of(k) == ClassId::RANGE {
+        if self.heap.range(k).is_some() && self.class_of(k) == ClassId::RANGE {
             return self.range_hash(k, top);
         }
         if self.array(k).is_some() {
@@ -175,9 +169,9 @@ impl Vm<'_> {
     /// `Range#hash`: from the begin, the end and the exclusion flag, as `eql?` compares them.
     fn range_hash(&mut self, k: Value, top: usize) -> Result<u64> {
         let r = self.push_root(k);
-        let Some(&Body::Range(b, _, excl)) = self.heap_body(k) else { unreachable!("not a Range") };
+        let Some((b, _, excl)) = self.heap.range(k) else { unreachable!("not a Range") };
         let result = self.key_hash(b, top).and_then(|bh| {
-            let Some(&Body::Range(_, e, _)) = self.heap_body(self.root(r)) else { unreachable!("not a Range") };
+            let Some((_, e, _)) = self.heap.range(self.root(r)) else { unreachable!("not a Range") };
             self.key_hash(e, top).map(|eh| mix(bh.wrapping_mul(31).wrapping_add(eh).wrapping_mul(2).wrapping_add(excl as u64)))
         });
         self.pop_root();
@@ -234,7 +228,7 @@ impl Vm<'_> {
 
     fn key_hash_other(&mut self, k: Value, top: usize) -> Result<u64> {
         match self.lookup(self.class_of(k), intern("hash")) {
-            Some(Method::Builtin(..)) | None => Ok(mix(self.heap.get(k).id)),
+            Some(Method::Builtin(..)) | None => Ok(mix(self.heap.identity(k))),
             Some(_) => {
                 let h = self.send(k, intern("hash"), &[], top)?;
                 if let Some(b) = self.bignum_of(h) {
@@ -266,7 +260,7 @@ impl Vm<'_> {
         if let (Some(x), Some(y)) = (self.string_bytes(a), self.string_bytes(b)) {
             return Ok(x == y);
         }
-        if let (Some(Body::Regexp(x)), Some(Body::Regexp(y))) = (self.heap_body(a), self.heap_body(b)) {
+        if let (Some(x), Some(y)) = (self.heap.external::<RegexpData>(a), self.heap.external::<RegexpData>(b)) {
             return Ok(x.source == y.source && x.flags == y.flags);
         }
         if let (Some(x), Some(y)) = (self.array(a), self.array(b)) {
@@ -306,7 +300,7 @@ impl Vm<'_> {
             rec_leave(self);
             return r;
         }
-        if matches!((self.heap_body(a), self.heap_body(b)), (Some(Body::Range(..)), Some(Body::Range(..)))) && self.class_of(a) == ClassId::RANGE {
+        if self.heap.range(a).is_some() && self.heap.range(b).is_some() && self.class_of(a) == ClassId::RANGE {
             return Ok(crate::array::range_same(self, a, b, top, true)?.truthy());
         }
         match self.lookup(self.class_of(a), intern("eql?")) {
@@ -355,7 +349,7 @@ impl Vm<'_> {
     }
 
     /// The hash of a key in a `compare_by_identity` Hash (no Ruby code runs).
-    fn identity_hash(&self, k: Value) -> u64 { if k.is_object() { mix(self.heap.get(k).id) } else { mix(k.raw()) } }
+    fn identity_hash(&self, k: Value) -> u64 { if k.is_object() { mix(self.heap.identity(k)) } else { mix(k.raw()) } }
 
     fn hash_find_rooted(&mut self, rh: usize, rk: usize, top: usize) -> Result<Option<usize>> {
         if self.hash(self.root(rh)).unwrap().identity {
@@ -419,7 +413,7 @@ impl Vm<'_> {
                     if class == ClassId::STRING {
                         self.freeze(c);
                     } else {
-                        self.heap.get_mut(c).class = class;
+                        self.heap.set_class(c, class);
                     }
                     c
                 }
@@ -515,12 +509,12 @@ fn hash_s_create(vm: &mut Vm, a: Args) -> Result {
         let o = vm.arg(&a, 0);
         if let Some(src) = vm.hash(o) {
             let copy = RHash { default: Value::NIL, default_proc: Value::NIL, ..src.clone() };
-            return Ok(vm.alloc(Object::new(c, Body::Hash(Box::new(copy)))));
+            return Ok(vm.new_external(c, copy));
         }
         let arr = if vm.array(o).is_some() { Some(o) } else { vm.check_array_type(o, a.top())? };
         if let Some(arr) = arr {
             let ra = vm.push_root(arr);
-            let h = vm.alloc(Object::new(c, Body::Hash(Box::default())));
+            let h = vm.new_external(c, RHash::default());
             let rh = vm.push_root(h);
             let r = (|| {
                 let mut i = 0;
@@ -552,7 +546,7 @@ fn hash_s_create(vm: &mut Vm, a: Args) -> Result {
     if a.argc % 2 == 1 {
         return err(ClassId::ARGUMENT_ERROR, "odd number of arguments for Hash");
     }
-    let h = vm.alloc(Object::new(c, Body::Hash(Box::default())));
+    let h = vm.new_external(c, RHash::default());
     let rh = vm.push_root(h);
     let r = (0..a.argc).step_by(2).try_for_each(|i| vm.hash_set(vm.root(rh), vm.arg(&a, i), vm.arg(&a, i + 1), a.top()));
     let h = vm.pop_root();
@@ -673,7 +667,7 @@ pub fn define(vm: &mut Vm) {
             }
             // A subclass (or a Hash with a singleton class): a plain Hash with the same entries and defaults.
             let body = vm.hash(s).unwrap().clone();
-            return Ok(vm.alloc(Object::new(ClassId::HASH, Body::Hash(Box::new(body)))));
+            return Ok(vm.new_external(ClassId::HASH, body));
         }
         // The Hash being built is a root; the receiver is read again after each yield.
         let h = vm.new_hash();
@@ -832,14 +826,14 @@ pub fn define(vm: &mut Vm) {
     });
     let dup: Builtin = |vm, a| {
         let copy = vm.hash(vm.recv(&a)).unwrap().clone();
-        let copy = vm.alloc(Object::new(ClassId::HASH, Body::Hash(Box::new(copy))));
+        let copy = vm.new_external(ClassId::HASH, copy);
         crate::builtins::subclass_dup(vm, &a, copy)
     };
     vm.def(class, "dup", 0, dup);
     // A plain Hash copy for the methods written in Ruby that walk a snapshot (a subclass's `each` is not theirs to call).
     vm.def_private(class, "__dup0", 0, |vm, a| {
         let copy = vm.hash(vm.recv(&a)).unwrap().clone();
-        Ok(vm.alloc(Object::new(ClassId::HASH, Body::Hash(Box::new(copy)))))
+        Ok(vm.new_external(ClassId::HASH, copy))
     });
     // For keyword parameters (compile.rs `keywords`): the receiver is the Hash of the keyword
     // arguments, `required` the names that must be there, `allowed` all names (nil: `**rest`).
