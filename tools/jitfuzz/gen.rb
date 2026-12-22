@@ -52,7 +52,8 @@ module JitFuzz
   RESCUE = ['ZeroDivisionError', 'TypeError', 'NoMethodError', 'ZeroDivisionError, TypeError', 'ArgumentError',
             'StandardError', 'E0', 'RangeError', 'FloatDomainError', 'NameError', 'E0, NoMethodError'].freeze
   UNARY_ANY = %w[abs -@ floor ceil round truncate to_i itself magnitude].freeze
-  UNARY_INT = %w[succ pred bit_length size ~ ord].freeze
+  # not bit_length: garuby's is written in Ruby and does not end once Integer#>> is redefined (found/)
+  UNARY_INT = %w[succ pred size ~ ord].freeze
   UNARY_FLOAT = %w[to_f abs floor.to_f].freeze
   # results that are not numbers: only logged
   SINK = ['to_s', 'class', 'inspect', 'chr', 'hash.class', 'frozen?', 'dup', 'to_a', 'first', 'last', 'length',
