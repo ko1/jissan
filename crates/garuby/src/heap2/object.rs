@@ -1,0 +1,948 @@
+//! The layout of objects in raw memory and the heap's allocation and access (docs/heap2.md
+//! 4.1–4.3).  The layout is defined here once: the `repr(C)` types and the `offset_of!`
+//! constants below are what the collector, the accessors and JIT code use.
+//!
+//! Every accessor is a safe function with one precondition the compiler does not check: **the
+//! reference is current** (read from a root, or made, after the last GC point).  Checking
+//! builds test it (docs/heap2.md 5.5, docs/unsafe.md 4.1).
+
+use super::gc::Collector;
+use super::mem::{self, Backing, Space};
+use super::value::Value;
+use crate::value::ClassId;
+use std::any::TypeId;
+use std::mem::{offset_of, size_of};
+
+/// What `object_id` and identity hashes are made of: 0 until asked for (docs/heap2.md 5.4).
+pub type Identity = u32;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Header {
+    pub class: u32,
+    /// The shape id, with `SHAPE_FROZEN` and `SHAPE_EXT`.
+    pub shape: u32,
+    pub kind: u8,
+    pub flags: u8,
+    /// The size in 8-byte words, the header included (what the collector copies).
+    pub words: u16,
+    pub identity: Identity,
+}
+
+/// An Array or a String: `ptr` is the address of its elements or bytes, in a block.
+#[repr(C)]
+pub struct Indexed {
+    pub header: Header,
+    pub ptr: usize,
+    /// Elements or bytes, as a tagged Fixnum.
+    pub len: Value,
+}
+
+/// An environment: its variables follow.
+#[repr(C)]
+pub struct EnvHead {
+    pub header: Header,
+    pub parent: Value,
+}
+
+/// The word before a payload (elements, bytes, slots out of line).  `mark` is where an object
+/// has its class, so a walk of a space tells the two apart.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct BlockHeader {
+    pub mark: u32,
+    pub kind: u8,
+    pub flags: u8,
+    /// The block's size in words, this one included; 0 for a large block, whose capacity is
+    /// in the word before.
+    pub words: u16,
+}
+
+pub const HEADER_BYTES: usize = size_of::<Header>();
+pub const HEADER_WORDS: usize = HEADER_BYTES / 8;
+pub const OFF_CLASS: usize = offset_of!(Header, class);
+pub const OFF_SHAPE: usize = offset_of!(Header, shape);
+pub const OFF_KIND: usize = offset_of!(Header, kind);
+pub const OFF_FLAGS: usize = offset_of!(Header, flags);
+pub const OFF_WORDS: usize = offset_of!(Header, words);
+pub const OFF_IDENTITY: usize = offset_of!(Header, identity);
+/// Slot `i` of a plain object is at `OFF_SLOTS + 8 * i`.
+pub const OFF_SLOTS: usize = HEADER_BYTES;
+pub const INDEXED_PTR: usize = offset_of!(Indexed, ptr);
+pub const INDEXED_LEN: usize = offset_of!(Indexed, len);
+pub const INDEXED_BYTES: usize = size_of::<Indexed>();
+pub const ENV_PARENT: usize = offset_of!(EnvHead, parent);
+pub const ENV_VARS: usize = size_of::<EnvHead>();
+/// In `Heap` (so in `Vm`, at a fixed offset for JIT code).
+pub const HEAP_TOP: usize = offset_of!(Heap, top);
+pub const HEAP_LIMIT: usize = offset_of!(Heap, limit);
+
+pub(super) const BLOCK_BYTES: usize = size_of::<BlockHeader>();
+pub(super) const BLOCK_FLAGS: usize = offset_of!(BlockHeader, flags);
+pub(super) const BLOCK_WORDS: usize = offset_of!(BlockHeader, words);
+/// A large block: its capacity in words, then its `BlockHeader`.
+const LARGE_PREFIX: usize = 8 + BLOCK_BYTES;
+
+// A forwarding address replaces the first word and leaves `flags`; sizes are in words.
+const _: () = assert!(OFF_CLASS == 0 && OFF_FLAGS >= 8 && HEADER_BYTES % 8 == 0 && BLOCK_BYTES == 8 && INDEXED_BYTES % 8 == 0);
+
+pub const SHAPE_FROZEN: u32 = crate::shape::FROZEN;
+/// The slots are in a block; slot 0's place holds its address.
+pub const SHAPE_EXT: u32 = 1 << 30;
+
+/// During a collection: the first word is the object's new address.
+pub const FORWARDED: u8 = 1 << 0;
+/// The object's one word is a Rust payload the heap owns.
+pub const EXTERNAL: u8 = 1 << 1;
+/// The payload block of an Array or String is outside the spaces, on the large list.
+pub const LARGE: u8 = 1 << 2;
+/// Not used: the room for generations (docs/heap2.md 4.6).
+pub const OLD: u8 = 1 << 3;
+pub const REMEMBERED: u8 = 1 << 4;
+/// Of a large block: its object was copied by the collection running.
+pub(super) const MARKED: u8 = 1 << 0;
+
+/// No class has this id: the first 4 bytes of a block.
+pub const BLOCK_MARK: u32 = u32::MAX;
+/// A payload of this many bytes or more is a large block (ASTro's limit; to be tuned).
+pub const LARGE_BYTES: usize = 4096;
+/// A plain object has at least this many slots (40 bytes).
+pub const MIN_SLOTS: usize = 3;
+/// What `words` can count.
+pub const MAX_SLOTS: usize = u16::MAX as usize - HEADER_WORDS;
+pub const MAX_ENV_VARS: usize = u16::MAX as usize - ENV_VARS / 8;
+
+const THRESHOLD_MIN: usize = 4 << 20;
+const THRESHOLD_FACTOR: usize = 2;
+
+/// Assert that references are current where the memory cannot fault for it.
+pub(super) const CHECK: bool = cfg!(any(debug_assertions, feature = "gc_check"));
+
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Plain = 0,
+    Array,
+    String,
+    Env,
+    // Fields in line: `inline_values` Values first, then raw words.
+    Float,
+    Range,
+    Proc,
+    Method,
+    Binding,
+    Fiber,
+    // `EXTERNAL`: one word, a Rust payload.
+    Hash,
+    Bignum,
+    Regexp,
+    MatchData,
+    Exception,
+    // Blocks.
+    Elems,
+    Bytes,
+    Slots,
+}
+
+const KINDS: [Kind; 18] = [
+    Kind::Plain,
+    Kind::Array,
+    Kind::String,
+    Kind::Env,
+    Kind::Float,
+    Kind::Range,
+    Kind::Proc,
+    Kind::Method,
+    Kind::Binding,
+    Kind::Fiber,
+    Kind::Hash,
+    Kind::Bignum,
+    Kind::Regexp,
+    Kind::MatchData,
+    Kind::Exception,
+    Kind::Elems,
+    Kind::Bytes,
+    Kind::Slots,
+];
+pub(super) const EXTERNAL_KINDS: usize = 5;
+
+impl Kind {
+    /// How many Values an object of an in-line kind starts with (the collector traces them;
+    /// the words after are raw data).
+    pub const fn inline_values(self) -> Option<usize> {
+        match self {
+            Kind::Float | Kind::Fiber => Some(0),
+            Kind::Method => Some(1),
+            Kind::Range => Some(2),
+            Kind::Proc | Kind::Binding => Some(3),
+            _ => None,
+        }
+    }
+
+}
+
+/// The index in the heap's table of payload types, for the kinds that are `EXTERNAL`.
+pub(super) const fn external_index(kind: u8) -> Option<usize> {
+    let i = (kind as usize).wrapping_sub(Kind::Hash as usize);
+    if i < EXTERNAL_KINDS { Some(i) } else { None }
+}
+
+/// `inline_values` by kind, 0 for the others.
+pub(super) const INLINE_VALUES: [u8; 18] = {
+    let mut t = [0; 18];
+    let mut i = 0;
+    while i < 18 {
+        if let Some(n) = KINDS[i].inline_values() {
+            t[i] = n as u8;
+        }
+        i += 1;
+    }
+    t
+};
+
+// The raw accesses.  `addr` is an address inside the heap's memory (a current object, a block,
+// to-space); the callers in this module and gc.rs keep that.
+
+/// Reads a `T` (an integer, a `Value`, a header) at `addr`.
+#[inline(always)]
+pub(super) fn rd<T: Copy>(addr: usize) -> T {
+    // unsafe 12: see above; `T` is plain data of the layout at that address.
+    unsafe { *std::ptr::with_exposed_provenance::<T>(addr) }
+}
+
+#[inline(always)]
+pub(super) fn wr<T: Copy>(addr: usize, v: T) {
+    // unsafe 13: as `rd`.
+    unsafe { *std::ptr::with_exposed_provenance_mut::<T>(addr) = v }
+}
+
+/// `n` values of `T` (`Value`, `u8`, `u64`) at `addr`, borrowed from the heap by the caller's
+/// signature.
+#[inline(always)]
+fn slice<'a, T: Copy>(addr: usize, n: usize) -> &'a [T] {
+    // unsafe 14: `n` is the length or capacity the object's header or block records.
+    unsafe { std::slice::from_raw_parts(std::ptr::with_exposed_provenance(addr), n) }
+}
+
+#[inline(always)]
+fn slice_mut<'a, T: Copy>(addr: usize, n: usize) -> &'a mut [T] {
+    // unsafe 15: as `slice`; the caller has `&mut Heap`.
+    unsafe { std::slice::from_raw_parts_mut(std::ptr::with_exposed_provenance_mut(addr), n) }
+}
+
+/// Copies `n` words between places that do not overlap (to a new block, to to-space).
+#[inline(always)]
+pub(super) fn copy_words(from: usize, to: usize, n: usize) {
+    // unsafe 16: both are `n` words inside the heap's memory.
+    unsafe { std::ptr::copy_nonoverlapping(std::ptr::with_exposed_provenance::<u64>(from), std::ptr::with_exposed_provenance_mut::<u64>(to), n) }
+}
+
+/// The capacity in words of the block whose payload is at `p`.
+#[inline]
+pub(super) fn block_cap(p: usize) -> usize {
+    let w = rd::<u16>(p - BLOCK_BYTES + BLOCK_WORDS) as usize;
+    if w != 0 { w - 1 } else { rd::<usize>(p - LARGE_PREFIX) }
+}
+
+/// Calls `f` with the address of each object in `[lo, hi)`, skipping blocks.
+pub(super) fn walk(lo: usize, hi: usize, mut f: impl FnMut(usize) -> bool) {
+    let mut a = lo;
+    while a < hi {
+        if rd::<u32>(a) == BLOCK_MARK {
+            a += rd::<u16>(a + BLOCK_WORDS) as usize * 8;
+        } else {
+            if !f(a) {
+                return;
+            }
+            a += rd::<u16>(a + OFF_WORDS) as usize * 8;
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn not_current(v: Value) -> ! {
+    if v.is_ref() { panic!("a stale reference: {v:?} (not rooted across a GC?)") } else { panic!("not a reference: {v:?}") }
+}
+
+#[cold]
+#[inline(never)]
+fn not_a(v: Value, kind: Kind) -> ! { panic!("{v:?} is not {kind:?}") }
+
+/// A Rust value an `EXTERNAL` object owns (today's `Box<RHash>` ...).  One type per kind and heap.
+pub trait External: 'static {
+    const KIND: Kind;
+    /// Every reference the payload holds.
+    fn trace(&mut self, f: &mut dyn FnMut(&mut Value));
+    /// What it counts for in the threshold.
+    fn bytes(&self) -> usize;
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ExternalOps {
+    type_id: TypeId,
+    pub drop: fn(usize),
+    pub trace: fn(usize, &mut dyn FnMut(&mut Value)),
+    pub bytes: fn(usize) -> usize,
+}
+
+fn payload<'a, T: External>(p: usize) -> &'a T {
+    // unsafe 17: `p` is the `Box<T>` `new_external` put in an object of `T::KIND`, whose type
+    // the heap's table fixes; the object is alive, so the box is.
+    unsafe { &*std::ptr::with_exposed_provenance::<T>(p) }
+}
+
+fn payload_mut<'a, T: External>(p: usize) -> &'a mut T {
+    // unsafe 18: as `payload`; the caller has `&mut Heap` or is the collector.
+    unsafe { &mut *std::ptr::with_exposed_provenance_mut::<T>(p) }
+}
+
+fn drop_payload<T: External>(p: usize) {
+    // unsafe 19: as `payload`; called once, for an object the collection did not copy or
+    // when the heap is dropped.
+    drop(unsafe { Box::from_raw(std::ptr::with_exposed_provenance_mut::<T>(p)) });
+}
+
+#[derive(Default, Debug, Clone, Copy)]
+pub struct GcStats {
+    pub collections: u64,
+    /// Bytes allocated (bumped and charged) over the whole run.
+    pub total_bytes: usize,
+    /// What the last collection kept: the bytes copied, and the large and external payloads.
+    pub live_bytes: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    pub backing: Backing,
+    /// Address space of a semispace (of all ranges for `FreshRanges`), not memory.
+    pub reserve: usize,
+    pub threshold_min: usize,
+    /// A collection is due after every `stress` allocations (0: off).
+    pub stress: u64,
+}
+
+impl Config {
+    pub fn new(backing: Backing) -> Config {
+        let reserve = match backing {
+            Backing::Semispaces => 64 << 30,
+            Backing::FreshRanges => 1 << 40,
+            Backing::Alloc => 64 << 20,
+        };
+        Config { backing, reserve, threshold_min: THRESHOLD_MIN, stress: 0 }
+    }
+}
+
+impl Default for Config {
+    /// Checking builds get the ranges that fault.
+    fn default() -> Self { Config::new(if cfg!(miri) { Backing::Alloc } else if CHECK { Backing::FreshRanges } else { Backing::Semispaces }) }
+}
+
+#[repr(C)]
+pub struct Heap {
+    /// The next allocation's address.
+    top: usize,
+    /// An allocation that would pass it takes the slow path (`due`).  Under stress it is the
+    /// base, so every allocation does.
+    limit: usize,
+    /// The collection threshold as an address.
+    soft_limit: usize,
+    space: Space,
+    /// A space that cannot fault on a stale reference: assert the range instead.
+    range_check: bool,
+    threshold_min: usize,
+    stress: u64,
+    allocs_since_gc: u64,
+    /// `top` after the last collection, and what was charged since, for the statistics.
+    gc_top: usize,
+    charged: usize,
+    next_identity: Identity,
+    /// The payload addresses of the large blocks.
+    larges: Vec<usize>,
+    /// The addresses of the `EXTERNAL` objects.
+    externals: Vec<usize>,
+    ops: [Option<ExternalOps>; EXTERNAL_KINDS],
+    hints: Vec<(ClassId, usize)>,
+    pub stats: GcStats,
+}
+
+impl Heap {
+    pub fn new(cfg: Config) -> Heap {
+        let space = Space::new(cfg.backing, cfg.reserve);
+        let base = space.base();
+        let soft_limit = (base + cfg.threshold_min).min(space.end());
+        Heap {
+            top: base,
+            limit: if cfg.stress > 0 { base } else { soft_limit },
+            soft_limit,
+            range_check: space.backing() != Backing::FreshRanges,
+            space,
+            threshold_min: cfg.threshold_min,
+            stress: cfg.stress,
+            allocs_since_gc: 0,
+            gc_top: base,
+            charged: 0,
+            next_identity: 1,
+            larges: Vec::new(),
+            externals: Vec::new(),
+            ops: [None; EXTERNAL_KINDS],
+            hints: Vec::new(),
+            stats: GcStats::default(),
+        }
+    }
+
+    pub fn backing(&self) -> Backing { self.space.backing() }
+    pub fn stressed(&self) -> bool { self.stress > 0 }
+    /// The bytes of the active space in use.
+    pub fn used(&self) -> usize { self.top - self.space.base() }
+    pub fn large_blocks(&self) -> usize { self.larges.len() }
+    pub fn external_objects(&self) -> usize { self.externals.len() }
+    pub fn stats(&self) -> GcStats { GcStats { total_bytes: self.stats.total_bytes + (self.top - self.gc_top) + self.charged, ..self.stats } }
+
+    // ---- allocation -------------------------------------------------------------------
+
+    /// Should a collection run before an allocation of `bytes`?  The caller (`Vm::alloc`)
+    /// collects if so and then allocates: the constructors below never collect.
+    #[inline]
+    pub fn due(&self, bytes: usize) -> bool { self.top + bytes > self.limit && self.due_slow(bytes) }
+
+    #[cold]
+    #[inline(never)]
+    fn due_slow(&self, bytes: usize) -> bool { self.stress == 0 || self.allocs_since_gc >= self.stress || self.top + bytes > self.soft_limit }
+
+    /// Counts `bytes` outside the spaces (a Rust payload's growth) as allocated.
+    pub fn charge(&mut self, bytes: usize) {
+        self.charged += bytes;
+        self.limit = self.limit.saturating_sub(bytes);
+        self.soft_limit = self.soft_limit.saturating_sub(bytes);
+    }
+
+    /// Makes the next allocation collect (`GC.start`).
+    pub fn request_collection(&mut self) {
+        self.limit = 0;
+        self.soft_limit = 0;
+    }
+
+    /// Never a GC point: past the limit it only makes the next `due` true (an allocation
+    /// right after a collection, the growth of a payload).
+    #[inline(always)]
+    fn bump(&mut self, bytes: usize) -> usize {
+        let p = self.top;
+        if p + bytes > self.limit {
+            return self.bump_slow(bytes);
+        }
+        self.top = p + bytes;
+        p
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn bump_slow(&mut self, bytes: usize) -> usize {
+        let p = self.top;
+        assert!(p + bytes <= self.space.end(), "garuby: the heap is full ({} bytes in use)", self.used());
+        self.allocs_since_gc += 1;
+        self.top = p + bytes;
+        p
+    }
+
+    /// Writes a header (identity 0) as its two words.
+    #[inline(always)]
+    fn header(p: usize, class: ClassId, shape: u32, kind: Kind, flags: u8, words: usize) {
+        debug_assert!(class.0 != BLOCK_MARK && words <= u16::MAX as usize);
+        const { assert!(OFF_SHAPE < 8 && OFF_KIND >= 8 && OFF_WORDS >= 8 && OFF_IDENTITY >= 8 && HEADER_BYTES == 16 && cfg!(target_endian = "little")) };
+        wr(p, (class.0 as u64) << (8 * OFF_CLASS) | (shape as u64) << (8 * OFF_SHAPE));
+        wr(p + 8, (kind as u64) << (8 * (OFF_KIND - 8)) | (flags as u64) << (8 * (OFF_FLAGS - 8)) | (words as u64) << (8 * (OFF_WORDS - 8)));
+    }
+
+    /// A block of `cap` words in the space, or on the large list: (its payload, large?).
+    fn new_block(&mut self, kind: Kind, cap: usize) -> (usize, bool) {
+        if cap * 8 < LARGE_BYTES || kind == Kind::Slots {
+            let b = self.bump(BLOCK_BYTES + cap * 8);
+            wr(b, BlockHeader { mark: BLOCK_MARK, kind: kind as u8, flags: 0, words: (1 + cap) as u16 });
+            (b + BLOCK_BYTES, false)
+        } else {
+            let bytes = LARGE_PREFIX + cap * 8;
+            let a = mem::raw_alloc(bytes, 8);
+            wr(a, cap);
+            wr(a + 8, BlockHeader { mark: BLOCK_MARK, kind: kind as u8, flags: 0, words: 0 });
+            self.larges.push(a + LARGE_PREFIX);
+            self.charge(bytes);
+            (a + LARGE_PREFIX, true)
+        }
+    }
+
+    pub(super) fn free_large(p: usize) { mem::raw_free(p - LARGE_PREFIX, LARGE_PREFIX + block_cap(p) * 8, 8) }
+
+    pub const fn object_bytes(cap: usize) -> usize { HEADER_BYTES + (if cap < MIN_SLOTS { MIN_SLOTS } else { cap }) * 8 }
+    /// What an Array of `cap` elements bumps (a large one bumps less and charges).
+    pub const fn array_bytes(cap: usize) -> usize { INDEXED_BYTES + BLOCK_BYTES + cap * 8 }
+    pub const fn string_bytes(cap: usize) -> usize { INDEXED_BYTES + BLOCK_BYTES + cap.div_ceil(8) * 8 }
+    pub const fn env_bytes(vars: usize) -> usize { ENV_VARS + vars * 8 }
+
+    /// A plain object with `cap` slots (the class's hint), all nil.
+    #[inline]
+    pub fn new_object(&mut self, class: ClassId, shape: u32, cap: usize) -> Value {
+        let cap = cap.max(MIN_SLOTS);
+        assert!(cap <= MAX_SLOTS && shape & SHAPE_EXT == 0);
+        let p = self.bump(HEADER_BYTES + cap * 8);
+        Self::header(p, class, shape, Kind::Plain, 0, HEADER_WORDS + cap);
+        slice_mut::<Value>(p + OFF_SLOTS, cap).fill(Value::NIL);
+        Value::from_addr(p)
+    }
+
+    /// An Array or String with a block of `cap` words: right behind it in the same bump, or large.
+    #[inline(always)]
+    fn new_indexed(&mut self, class: ClassId, kind: Kind, block: Kind, cap: usize, len: usize) -> usize {
+        if cap * 8 >= LARGE_BYTES {
+            return self.new_indexed_large(class, kind, block, cap, len);
+        }
+        let p = self.bump(INDEXED_BYTES + BLOCK_BYTES + cap * 8);
+        Self::header(p, class, crate::shape::ROOT, kind, 0, INDEXED_BYTES / 8);
+        wr(p + INDEXED_PTR, p + INDEXED_BYTES + BLOCK_BYTES);
+        wr(p + INDEXED_LEN, Value::from_len(len));
+        wr(p + INDEXED_BYTES, BlockHeader { mark: BLOCK_MARK, kind: block as u8, flags: 0, words: (1 + cap) as u16 });
+        p
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn new_indexed_large(&mut self, class: ClassId, kind: Kind, block: Kind, cap: usize, len: usize) -> usize {
+        let p = self.bump(INDEXED_BYTES);
+        let (b, _) = self.new_block(block, cap);
+        Self::header(p, class, crate::shape::ROOT, kind, LARGE, INDEXED_BYTES / 8);
+        wr(p + INDEXED_PTR, b);
+        wr(p + INDEXED_LEN, Value::from_len(len));
+        p
+    }
+
+    #[inline]
+    pub fn new_array(&mut self, class: ClassId, elems: &[Value]) -> Value {
+        let p = self.new_indexed(class, Kind::Array, Kind::Elems, elems.len(), elems.len());
+        slice_mut::<Value>(rd(p + INDEXED_PTR), elems.len()).copy_from_slice(elems);
+        Value::from_addr(p)
+    }
+
+    pub fn new_array_with_capacity(&mut self, class: ClassId, cap: usize) -> Value { Value::from_addr(self.new_indexed(class, Kind::Array, Kind::Elems, cap, 0)) }
+
+    #[inline]
+    pub fn new_string(&mut self, class: ClassId, bytes: &[u8]) -> Value {
+        let p = self.new_indexed(class, Kind::String, Kind::Bytes, bytes.len().div_ceil(8), bytes.len());
+        slice_mut::<u8>(rd(p + INDEXED_PTR), bytes.len()).copy_from_slice(bytes);
+        Value::from_addr(p)
+    }
+
+    pub fn new_string_with_capacity(&mut self, class: ClassId, cap: usize) -> Value { Value::from_addr(self.new_indexed(class, Kind::String, Kind::Bytes, cap.div_ceil(8), 0)) }
+
+    /// An environment of `vars` variables, all nil.
+    #[inline]
+    pub fn new_env(&mut self, class: ClassId, parent: Value, vars: usize) -> Value {
+        assert!(vars <= MAX_ENV_VARS);
+        let p = self.bump(ENV_VARS + vars * 8);
+        Self::header(p, class, crate::shape::ROOT, Kind::Env, 0, ENV_VARS / 8 + vars);
+        wr(p + ENV_PARENT, parent);
+        slice_mut::<Value>(p + ENV_VARS, vars).fill(Value::NIL);
+        Value::from_addr(p)
+    }
+
+    /// An object of an in-line kind: `vals` (as many as `Kind::inline_values`), then `raw`.
+    pub fn new_inline(&mut self, kind: Kind, class: ClassId, shape: u32, vals: &[Value], raw: &[u64]) -> Value {
+        assert!(kind.inline_values() == Some(vals.len()), "{kind:?} does not start with {} values", vals.len());
+        let words = HEADER_WORDS + vals.len() + raw.len();
+        let p = self.bump(words * 8);
+        Self::header(p, class, shape, kind, 0, words);
+        slice_mut::<Value>(p + OFF_SLOTS, vals.len()).copy_from_slice(vals);
+        slice_mut::<u64>(p + OFF_SLOTS + vals.len() * 8, raw.len()).copy_from_slice(raw);
+        Value::from_addr(p)
+    }
+
+    /// A Float that is not a flonum.
+    pub fn new_float(&mut self, class: ClassId, d: f64) -> Value { self.new_inline(Kind::Float, class, SHAPE_FROZEN, &[], &[d.to_bits()]) }
+
+    pub fn new_range(&mut self, class: ClassId, begin: Value, end: Value, exclusive: bool) -> Value { self.new_inline(Kind::Range, class, SHAPE_FROZEN, &[begin, end], &[exclusive as u64]) }
+
+    /// An object that owns `payload`: the heap drops it when the object is not copied.
+    pub fn new_external<T: External>(&mut self, class: ClassId, boxed: Box<T>) -> Value {
+        let k = external_index(T::KIND as u8).expect("not an external kind");
+        match &self.ops[k] {
+            Some(o) => assert!(o.type_id == TypeId::of::<T>(), "two payload types for {:?}", T::KIND),
+            None => {
+                self.ops[k] = Some(ExternalOps {
+                    type_id: TypeId::of::<T>(),
+                    drop: drop_payload::<T>,
+                    trace: |p, f| payload_mut::<T>(p).trace(f),
+                    bytes: |p| size_of::<T>() + payload::<T>(p).bytes(),
+                })
+            }
+        }
+        self.charge(size_of::<T>() + boxed.bytes());
+        let p = self.bump(HEADER_BYTES + 8);
+        Self::header(p, class, crate::shape::ROOT, T::KIND, EXTERNAL, HEADER_WORDS + 1);
+        wr(p + OFF_SLOTS, Box::into_raw(boxed).expose_provenance());
+        self.externals.push(p);
+        Value::from_addr(p)
+    }
+
+    // ---- access -----------------------------------------------------------------------
+
+    /// The address of `v`'s object.
+    #[inline(always)]
+    fn obj(&self, v: Value) -> usize {
+        let a = v.addr();
+        if !v.is_ref() || CHECK && self.range_check && !(self.space.base() <= a && a < self.top) {
+            not_current(v);
+        }
+        a
+    }
+
+    /// The address of `v`'s object if it is of `kind`.
+    #[inline(always)]
+    fn obj_of(&self, v: Value, kind: Kind) -> Option<usize> {
+        if !v.is_ref() {
+            return None;
+        }
+        let a = self.obj(v);
+        (rd::<u8>(a + OFF_KIND) == kind as u8).then_some(a)
+    }
+
+    #[inline(always)]
+    fn expect(&self, v: Value, kind: Kind) -> usize {
+        match self.obj_of(v, kind) {
+            Some(a) => a,
+            None => not_a(v, kind),
+        }
+    }
+
+    #[inline]
+    pub fn class(&self, v: Value) -> ClassId { ClassId(rd(self.obj(v) + OFF_CLASS)) }
+    pub fn set_class(&mut self, v: Value, c: ClassId) { wr(self.obj(v) + OFF_CLASS, c.0) }
+    #[inline]
+    pub fn shape(&self, v: Value) -> u32 { rd(self.obj(v) + OFF_SHAPE) }
+    /// Sets the shape id and the frozen bit; `SHAPE_EXT` stays as the object is.
+    #[inline]
+    pub fn set_shape(&mut self, v: Value, shape: u32) {
+        let a = self.obj(v);
+        wr(a + OFF_SHAPE, shape & !SHAPE_EXT | rd::<u32>(a + OFF_SHAPE) & SHAPE_EXT);
+    }
+    pub fn kind(&self, v: Value) -> Kind { KINDS[rd::<u8>(self.obj(v) + OFF_KIND) as usize] }
+
+    /// The identity, given at the first call.
+    pub fn identity(&mut self, v: Value) -> Identity {
+        let a = self.obj(v);
+        let id: Identity = rd(a + OFF_IDENTITY);
+        if id != 0 {
+            return id;
+        }
+        let id = self.next_identity;
+        self.next_identity = id.checked_add(1).expect("garuby: too many objects were given an identity (object_id, identity hash)");
+        wr(a + OFF_IDENTITY, id);
+        id
+    }
+
+    /// (address, count) of a plain object's slots.
+    #[inline(always)]
+    fn slots_at(a: usize) -> (usize, usize) {
+        if rd::<u32>(a + OFF_SHAPE) & SHAPE_EXT == 0 {
+            (a + OFF_SLOTS, rd::<u16>(a + OFF_WORDS) as usize - HEADER_WORDS)
+        } else {
+            let p = rd::<usize>(a + OFF_SLOTS);
+            (p, block_cap(p))
+        }
+    }
+
+    /// The slots of a plain object (the unused ones are nil).
+    #[inline]
+    pub fn slots(&self, v: Value) -> &[Value] {
+        let (p, n) = Self::slots_at(self.expect(v, Kind::Plain));
+        slice(p, n)
+    }
+
+    #[inline]
+    pub fn slots_mut(&mut self, v: Value) -> &mut [Value] {
+        let (p, n) = Self::slots_at(self.expect(v, Kind::Plain));
+        slice_mut(p, n)
+    }
+
+    /// Makes room for `cap` slots: past what the object has, they move to a block and the
+    /// shape gets `SHAPE_EXT` (the next collection puts them back in line).  Not a GC point.
+    pub fn grow_slots(&mut self, v: Value, cap: usize) {
+        let a = self.expect(v, Kind::Plain);
+        let (p, n) = Self::slots_at(a);
+        if cap <= n {
+            return;
+        }
+        assert!(cap <= MAX_SLOTS, "garuby: an object with more than {MAX_SLOTS} instance variables");
+        let cap = cap.max(n * 2).min(MAX_SLOTS);
+        let (b, _) = self.new_block(Kind::Slots, cap);
+        copy_words(p, b, n);
+        slice_mut::<Value>(b + n * 8, cap - n).fill(Value::NIL);
+        wr(a + OFF_SLOTS, b);
+        wr(a + OFF_SHAPE, rd::<u32>(a + OFF_SHAPE) | SHAPE_EXT);
+    }
+
+    /// (class, slots) of the objects the last collections put back in line: the class's hint
+    /// should be at least that.
+    pub fn take_slot_hints(&mut self) -> Vec<(ClassId, usize)> { std::mem::take(&mut self.hints) }
+
+    #[inline(always)]
+    fn len_at(a: usize) -> usize { rd::<Value>(a + INDEXED_LEN).as_len() }
+
+    #[inline]
+    pub fn array(&self, v: Value) -> Option<&[Value]> {
+        let a = self.obj_of(v, Kind::Array)?;
+        Some(slice(rd(a + INDEXED_PTR), Self::len_at(a)))
+    }
+
+    #[inline]
+    pub fn array_mut(&mut self, v: Value) -> Option<&mut [Value]> {
+        let a = self.obj_of(v, Kind::Array)?;
+        Some(slice_mut(rd(a + INDEXED_PTR), Self::len_at(a)))
+    }
+
+    pub fn array_capacity(&self, v: Value) -> usize { block_cap(rd(self.expect(v, Kind::Array) + INDEXED_PTR)) }
+
+    /// Moves the payload of `a` to a block of at least `need` words (twice the old one).
+    #[cold]
+    #[inline(never)]
+    fn grow(&mut self, a: usize, block: Kind, used: usize, need: usize) {
+        let p: usize = rd(a + INDEXED_PTR);
+        let cap = need.max(block_cap(p) * 2).max(4);
+        let (b, large) = self.new_block(block, cap);
+        copy_words(p, b, used);
+        wr(a + INDEXED_PTR, b);
+        let f = rd::<u8>(a + OFF_FLAGS) & !LARGE;
+        // The old block, if large, is unmarked at the next collection and freed.
+        wr(a + OFF_FLAGS, if large { f | LARGE } else { f });
+    }
+
+    /// Room for `n` elements in all.  Not a GC point (as every growth).
+    pub fn array_reserve(&mut self, v: Value, n: usize) {
+        let a = self.expect(v, Kind::Array);
+        if n > block_cap(rd(a + INDEXED_PTR)) {
+            self.grow(a, Kind::Elems, Self::len_at(a), n);
+        }
+    }
+
+    #[inline]
+    pub fn array_push(&mut self, v: Value, x: Value) {
+        let a = self.expect(v, Kind::Array);
+        let len = Self::len_at(a);
+        if len == block_cap(rd(a + INDEXED_PTR)) {
+            self.grow(a, Kind::Elems, len, len + 1);
+        }
+        wr(rd::<usize>(a + INDEXED_PTR) + len * 8, x);
+        wr(a + INDEXED_LEN, Value::from_len(len + 1));
+    }
+
+    pub fn array_extend(&mut self, v: Value, xs: &[Value]) {
+        let a = self.expect(v, Kind::Array);
+        let len = Self::len_at(a);
+        self.array_reserve(v, len + xs.len());
+        slice_mut::<Value>(rd::<usize>(a + INDEXED_PTR) + len * 8, xs.len()).copy_from_slice(xs);
+        wr(a + INDEXED_LEN, Value::from_len(len + xs.len()));
+    }
+
+    pub fn array_pop(&mut self, v: Value) -> Option<Value> {
+        let a = self.expect(v, Kind::Array);
+        let len = Self::len_at(a).checked_sub(1)?;
+        wr(a + INDEXED_LEN, Value::from_len(len));
+        Some(rd(rd::<usize>(a + INDEXED_PTR) + len * 8))
+    }
+
+    /// Drops the elements from `n` on (the capacity stays).
+    pub fn array_truncate(&mut self, v: Value, n: usize) {
+        let a = self.expect(v, Kind::Array);
+        if n < Self::len_at(a) {
+            wr(a + INDEXED_LEN, Value::from_len(n));
+        }
+    }
+
+    /// A new Array of the same class and elements.  Not a GC point: the caller checks `due` first.
+    pub fn array_dup(&mut self, v: Value) -> Value {
+        let a = self.expect(v, Kind::Array);
+        let len = Self::len_at(a);
+        let p = self.new_indexed(ClassId(rd(a + OFF_CLASS)), Kind::Array, Kind::Elems, len, len);
+        copy_words(rd(a + INDEXED_PTR), rd(p + INDEXED_PTR), len);
+        Value::from_addr(p)
+    }
+
+    #[inline]
+    pub fn string(&self, v: Value) -> Option<&[u8]> {
+        let a = self.obj_of(v, Kind::String)?;
+        Some(slice(rd(a + INDEXED_PTR), Self::len_at(a)))
+    }
+
+    #[inline]
+    pub fn string_mut(&mut self, v: Value) -> Option<&mut [u8]> {
+        let a = self.obj_of(v, Kind::String)?;
+        Some(slice_mut(rd(a + INDEXED_PTR), Self::len_at(a)))
+    }
+
+    /// In bytes.
+    pub fn string_capacity(&self, v: Value) -> usize { block_cap(rd(self.expect(v, Kind::String) + INDEXED_PTR)) * 8 }
+
+    pub fn string_extend(&mut self, v: Value, bytes: &[u8]) {
+        let a = self.expect(v, Kind::String);
+        let len = Self::len_at(a);
+        let need = (len + bytes.len()).div_ceil(8);
+        if need > block_cap(rd(a + INDEXED_PTR)) {
+            self.grow(a, Kind::Bytes, len.div_ceil(8), need);
+        }
+        slice_mut::<u8>(rd::<usize>(a + INDEXED_PTR) + len, bytes.len()).copy_from_slice(bytes);
+        wr(a + INDEXED_LEN, Value::from_len(len + bytes.len()));
+    }
+
+    pub fn string_truncate(&mut self, v: Value, n: usize) {
+        let a = self.expect(v, Kind::String);
+        if n < Self::len_at(a) {
+            wr(a + INDEXED_LEN, Value::from_len(n));
+        }
+    }
+
+    pub fn string_dup(&mut self, v: Value) -> Value {
+        let a = self.expect(v, Kind::String);
+        let len = Self::len_at(a);
+        let p = self.new_indexed(ClassId(rd(a + OFF_CLASS)), Kind::String, Kind::Bytes, len.div_ceil(8), len);
+        copy_words(rd(a + INDEXED_PTR), rd(p + INDEXED_PTR), len.div_ceil(8));
+        Value::from_addr(p)
+    }
+
+    #[inline]
+    pub fn env_parent(&self, v: Value) -> Value { rd(self.expect(v, Kind::Env) + ENV_PARENT) }
+    pub fn set_env_parent(&mut self, v: Value, parent: Value) { wr(self.expect(v, Kind::Env) + ENV_PARENT, parent) }
+
+    #[inline]
+    pub fn env_vars(&self, v: Value) -> &[Value] {
+        let a = self.expect(v, Kind::Env);
+        slice(a + ENV_VARS, rd::<u16>(a + OFF_WORDS) as usize - ENV_VARS / 8)
+    }
+
+    #[inline]
+    pub fn env_vars_mut(&mut self, v: Value) -> &mut [Value] {
+        let a = self.expect(v, Kind::Env);
+        slice_mut(a + ENV_VARS, rd::<u16>(a + OFF_WORDS) as usize - ENV_VARS / 8)
+    }
+
+    /// (address, count) of the values and of the raw words of an in-line object.
+    fn inline_at(&self, v: Value, kind: Kind) -> (usize, usize, usize) {
+        let n = kind.inline_values().expect("not an in-line kind");
+        let a = self.expect(v, kind);
+        (a + OFF_SLOTS, n, rd::<u16>(a + OFF_WORDS) as usize - HEADER_WORDS - n)
+    }
+
+    pub fn inline_values(&self, v: Value, kind: Kind) -> &[Value] {
+        let (p, n, _) = self.inline_at(v, kind);
+        slice(p, n)
+    }
+
+    pub fn inline_values_mut(&mut self, v: Value, kind: Kind) -> &mut [Value] {
+        let (p, n, _) = self.inline_at(v, kind);
+        slice_mut(p, n)
+    }
+
+    pub fn inline_raw(&self, v: Value, kind: Kind) -> &[u64] {
+        let (p, n, r) = self.inline_at(v, kind);
+        slice(p + n * 8, r)
+    }
+
+    pub fn inline_raw_mut(&mut self, v: Value, kind: Kind) -> &mut [u64] {
+        let (p, n, r) = self.inline_at(v, kind);
+        slice_mut(p + n * 8, r)
+    }
+
+    pub fn float(&self, v: Value) -> Option<f64> { self.obj_of(v, Kind::Float).map(|a| f64::from_bits(rd(a + OFF_SLOTS))) }
+
+    /// (begin, end, the end is excluded)
+    pub fn range(&self, v: Value) -> Option<(Value, Value, bool)> { self.obj_of(v, Kind::Range).map(|a| (rd(a + OFF_SLOTS), rd(a + OFF_SLOTS + 8), rd::<u64>(a + OFF_SLOTS + 16) != 0)) }
+
+    /// The address of the payload of `v` if it is a `T`.
+    fn external_at<T: External>(&self, v: Value) -> Option<usize> {
+        let a = self.obj_of(v, T::KIND)?;
+        let o = self.ops[external_index(T::KIND as u8)?].as_ref()?;
+        (o.type_id == TypeId::of::<T>()).then(|| rd(a + OFF_SLOTS))
+    }
+
+    pub fn external<T: External>(&self, v: Value) -> Option<&T> { self.external_at::<T>(v).map(payload) }
+    pub fn external_mut<T: External>(&mut self, v: Value) -> Option<&mut T> { self.external_at::<T>(v).map(payload_mut) }
+
+    /// Every object, in address order (a cold path: `ObjectSpace`, a singleton class's instance).
+    pub fn each_object(&self, mut f: impl FnMut(Value)) {
+        walk(self.space.base(), self.top, |a| {
+            f(Value::from_addr(a));
+            true
+        })
+    }
+
+    pub fn find_of_class(&self, c: ClassId) -> Option<Value> {
+        let mut found = None;
+        walk(self.space.base(), self.top, |a| {
+            if rd::<u32>(a + OFF_CLASS) == c.0 {
+                found = Some(Value::from_addr(a));
+            }
+            found.is_none()
+        });
+        found
+    }
+
+    // ---- collection -------------------------------------------------------------------
+
+    /// Starts a collection: `Collector::forward` each root, then `finish`.  Nothing is
+    /// allocated in between.
+    pub fn start(&mut self) -> Collector {
+        let to = self.space.to_space(self.top);
+        Collector::new(self.space.base(), self.top, to, std::mem::take(&mut self.larges), std::mem::take(&mut self.externals), self.ops)
+    }
+
+    pub fn finish(&mut self, mut c: Collector) {
+        c.drain();
+        // The only work per dead object: the payloads of the two lists.
+        let mut live = c.to_top - c.to_base;
+        for old in std::mem::take(&mut c.externals) {
+            let ops = external_index(rd(old + OFF_KIND)).and_then(|k| self.ops[k]).expect("the externals list");
+            if rd::<u8>(old + OFF_FLAGS) & FORWARDED != 0 {
+                let new: usize = rd(old);
+                live += (ops.bytes)(rd(new + OFF_SLOTS));
+                self.externals.push(new);
+            } else {
+                (ops.drop)(rd(old + OFF_SLOTS));
+            }
+        }
+        for p in std::mem::take(&mut c.larges) {
+            let f = p - BLOCK_BYTES + BLOCK_FLAGS;
+            if rd::<u8>(f) & MARKED != 0 {
+                wr(f, 0u8);
+                live += LARGE_PREFIX + block_cap(p) * 8;
+                self.larges.push(p);
+            } else {
+                Self::free_large(p);
+            }
+        }
+        self.space.flip(c.to_base);
+        self.stats.collections += 1;
+        self.stats.total_bytes += (self.top - self.gc_top) + self.charged;
+        self.stats.live_bytes = live;
+        self.top = c.to_top;
+        self.gc_top = c.to_top;
+        self.charged = 0;
+        self.allocs_since_gc = 0;
+        self.soft_limit = (self.top + (live * THRESHOLD_FACTOR).max(self.threshold_min)).min(self.space.end());
+        self.limit = if self.stress > 0 { self.space.base() } else { self.soft_limit };
+        self.hints.append(&mut c.hints);
+    }
+}
+
+impl Default for Heap {
+    fn default() -> Self { Self::new(Config::default()) }
+}
+
+impl Drop for Heap {
+    fn drop(&mut self) {
+        for &a in &self.externals {
+            if let Some(ops) = external_index(rd(a + OFF_KIND)).and_then(|k| self.ops[k]) {
+                (ops.drop)(rd(a + OFF_SLOTS));
+            }
+        }
+        for &p in &self.larges {
+            Self::free_large(p);
+        }
+    }
+}
