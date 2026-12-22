@@ -15,7 +15,7 @@
 | `crates/bassan` | 0 | 0 | `#![forbid(unsafe_code)]` |
 | ほかの garuby のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `prism` と `fiber_os` の 2 モジュールだけ |
 | `crates/jissan/src/mem.rs` | 7 | 6 | JIT の実行可能メモリと生成コードへの入口（下の 3 章） |
-| ほかの jissan のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `mem` の 1 モジュールだけ。LIR・検証器・レジスタ割り付け・アセンブラ・emitter は safe |
+| ほかの jissan のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `mem` の 1 モジュールだけ。TOSSAN（LIR）・検証器・レジスタ割り付け・アセンブラ・emitter は safe |
 
 キーワードが操作より 1 つ多いのは、naked 関数 `switch_stack` が `#[unsafe(naked)]` と `unsafe extern "C" fn` の 2 つを持つため。
 
