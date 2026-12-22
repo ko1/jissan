@@ -39,7 +39,8 @@ stdout, the exit status and stderr are compared between garuby's modes; stdout a
 
 * `jit`: a JIT mode differs from its base mode.  A bug of the JIT.
 * `crash`: a signal, a Rust panic (status 101) or an abort; `timeout`: no end within the limit
-  while CRuby ended.  (`slow_gc`: GC stress alone does not end in time either: not a finding.)
+  while CRuby ended.  (`slow`: GC stress alone does not end in time either, or the
+  program takes over a fifth of the limit without the JIT: not a finding.)
 * `noopt` / `gc`: the interpreter with and without the `opt_*` instructions / GC stress differs.
 * `interp`, `interp_stderr`: the interpreter differs from CRuby.  Not about the JIT; only the
   first three programs of each key are kept.

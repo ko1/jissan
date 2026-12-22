@@ -97,6 +97,7 @@ module JitFuzz
       @fns = []
       @classes = []
       @mcost = Hash.new(4)
+      @fcap = FCAP
       @cost = 0
       @mult = 1
       @uid = 0
@@ -363,7 +364,7 @@ module JitFuzz
 
     # a call of an earlier function; nil when the work budget does not allow one
     def call(ctx, d)
-      cands = @fns.select { |g| g.yields == 0 && @cost + @mult * g.cost <= FCAP }
+      cands = @fns.select { |g| g.yields == 0 && @cost + @mult * g.cost <= @fcap }
       return nil if cands.empty?
       g = @r.pick(cands)
       @cost += @mult * g.cost
@@ -384,7 +385,7 @@ module JitFuzz
     end
 
     def loop_count
-      room = [MAXMULT / @mult, (FCAP - @cost) / (@mult * 4)].min
+      room = [MAXMULT / @mult, (@fcap - @cost) / (@mult * 4)].min
       return nil if room < 2
       n = @r.weighted([[30, @r.range(1, 6)], [25, @r.range(28, 36)], [20, @r.range(40, 90)], [5, @r.range(100, 300)],
                        [20, @r.range(7, 27)]])
@@ -424,6 +425,9 @@ module JitFuzz
     def st_sink(ctx) = emit("$log << (#{num(ctx, 1)}.#{@r.pick(SINK)} rescue :err) if $log.size < 40")
 
     def st_enum(ctx)
+      # an external enumerator is a fiber: far from free
+      return st_assign(ctx) if @cost + @mult * 60 > @fcap
+      @cost += @mult * 60
       en = "en#{uid}"
       src = @r.pick(["[#{num(ctx, 0)}, #{num(ctx, 0)}, #{num(ctx, 0)}].each", '(1..3).each', '2.times',
                      "[#{num(ctx, 0)}, #{num(ctx, 0)}].map", '[5, 6, 7].each_with_index', '3.downto(1)'])
@@ -435,6 +439,8 @@ module JitFuzz
     end
 
     def st_fiber(ctx)
+      return st_assign(ctx) if @cost + @mult * 80 > @fcap
+      @cost += @mult * 80
       fb = "fb#{uid}"
       u = "u#{uid}"
       block("#{fb} = Fiber.new do |#{u}|") do
@@ -741,7 +747,7 @@ module JitFuzz
     end
 
     def st_yieldcall(ctx)
-      cands = @fns.select { |g| g.yields > 0 && @cost + @mult * (g.cost + g.yields * 6) <= FCAP }
+      cands = @fns.select { |g| g.yields > 0 && @cost + @mult * (g.cost + g.yields * 6) <= @fcap }
       return st_assign(ctx) if cands.empty?
       g = @r.pick(cands)
       @cost += @mult * g.cost
@@ -958,6 +964,7 @@ module JitFuzz
         tree = @r.pct(30)
         g.rec = true
         g.maxd = tree ? 7 : 20
+        @fcap = FCAP / (tree ? 64 : 21)
         params[0] = ['a', :num]
         params.unshift(['d', :num])
         ctx = new_ctx(params.drop(1), float)
@@ -978,6 +985,7 @@ module JitFuzz
           emit(rhs(ctx, 2))
         end
         g.cost = [(@cost + 3) * (tree ? 64 : 21), FCAP].min
+        @fcap = FCAP
       else
         ctx.yielder = style == :yielder
         g.sig = "(#{(params.map(&:first) + extra).join(', ')}#{style == :yielder && @r.pct(30) ? ', &blk' : ''})"

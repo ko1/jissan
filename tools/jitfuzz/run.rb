@@ -56,7 +56,7 @@ workers = Array.new(opt[:jobs]) do |w|
           keys[[cls, key]] << seed
         end
         log.flush
-        worth = found.reject { |c, _, _| c == :invalid || c == :slow_gc }
+        worth = found.reject { |c, _, _| c == :invalid || c == :slow }
         unless worth.empty?
           cls = worth.map(&:first).min_by { |c| %i[crash jit timeout gc noopt interp interp_stderr].index(c) }
           keep = cls != :interp && cls != :interp_stderr || worth.all? { |c, _, k| keys[[c, k]].size <= 3 }

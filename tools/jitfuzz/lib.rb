@@ -4,7 +4,7 @@ require 'fileutils'
 require_relative 'gen'
 
 module JitFuzz
-  Res = Struct.new(:status, :out, :err) do
+  Res = Struct.new(:status, :out, :err, :time) do
     def crash? = status.start_with?('signal') || status == 'exit 101' || status == 'exit 134' || err.include?('panicked at')
     def timeout? = status == 'timeout' || status == 'memory'
     def same?(o) = status == o.status && out == o.out && err == o.err
@@ -45,7 +45,8 @@ module JitFuzz
       full = CLEAR.to_h { |k| [k, nil] }.merge(env)
       pid = Process.spawn(full, *cmd, 't.rb', chdir: dir, in: File::NULL, out: out, err: err, pgroup: true,
                           rlimit_core: 0, rlimit_fsize: 64 << 20)
-      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @timeout
+      t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      deadline = t0 + @timeout
       st = nil
       n = 0
       until (_, st = Process.wait2(pid, Process::WNOHANG))
@@ -55,12 +56,12 @@ module JitFuzz
         if why
           Process.kill(:KILL, pid)
           Process.wait(pid)
-          return Res.new(why, File.binread(out), norm_err(File.binread(err)))
+          return Res.new(why, File.binread(out), norm_err(File.binread(err)), @timeout)
         end
         sleep 0.003
       end
       status = st.signaled? ? "signal #{st.termsig}" : "exit #{st.exitstatus}"
-      Res.new(status, File.binread(out), norm_err(File.binread(err)))
+      Res.new(status, File.binread(out), norm_err(File.binread(err)), Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0)
     end
 
     # resident bytes; not an address-space limit: garuby's fibers reserve 32 MiB each
@@ -98,7 +99,9 @@ module JitFuzz
         elsif r.timeout?
           # GC stress alone may be what is slow
           slow = name == 'jit1-gc' && (res['gc'] ||= mode(dir, 'gc')).timeout?
-          found << [slow ? :slow_gc : :timeout, name, r.status]
+          # a program that takes long without the JIT too is slow, not hung
+          slow ||= res['interp'] && res['interp'].time > @timeout / 5.0
+          found << [slow ? :slow : :timeout, name, r.status]
         end
         next unless base
         b = res[base]
