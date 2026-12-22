@@ -6,8 +6,7 @@
 //! objects are not visited.
 
 use super::object::*;
-use super::value::Value;
-use crate::value::ClassId;
+use crate::value::{ClassId, Value};
 
 /// A place in to-space: what was copied before it.
 #[derive(Clone, Copy)]
@@ -58,14 +57,14 @@ impl Collector {
             return false;
         }
         if CHECK {
-            assert!(self.from_base <= v.addr() && v.addr() < self.from_top, "a stale root: {v:?}");
+            assert!(self.from_base <= v.addr() && v.addr() < self.from_top, "a stale root: {:#x}", v.raw());
         }
         rd::<u8>(v.addr() + OFF_FLAGS) & FORWARDED != 0
     }
 
     /// The class of an object in to-space (one that `forward` returned or `each_copied` gave).
     pub fn class(&self, v: Value) -> ClassId {
-        assert!(v.is_ref() && self.to_base <= v.addr() && v.addr() < self.to_top, "not a copied object: {v:?}");
+        assert!(v.is_ref() && self.to_base <= v.addr() && v.addr() < self.to_top, "not a copied object: {:#x}", v.raw());
         ClassId(rd(v.addr() + OFF_CLASS))
     }
 
@@ -86,7 +85,7 @@ impl Collector {
         }
         let old = v.addr();
         if CHECK {
-            assert!(self.from_base <= old && old < self.from_top, "a stale root: {v:?} (the collection copies {:#x}..{:#x})", self.from_base, self.from_top);
+            assert!(self.from_base <= old && old < self.from_top, "a stale root: {old:#x} (the collection copies {:#x}..{:#x})", self.from_base, self.from_top);
         }
         let h: Header = rd(old);
         if h.flags & FORWARDED != 0 {

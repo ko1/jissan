@@ -1,5 +1,5 @@
 use super::*;
-use crate::value::ClassId;
+use crate::value::{ClassId, Value};
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -136,11 +136,11 @@ fn values() {
     assert_eq!(Value::from_i32(7), fix(7));
     assert_eq!(Value::class(ClassId::ARRAY).as_class(), Some(ClassId::ARRAY));
     assert!(Value::fixnum(Value::FIXNUM_MAX + 1).is_none() && !Value::NIL.truthy() && !Value::FALSE.truthy() && fix(0).truthy());
-    // The immediates are today's bits.
-    assert_eq!(Value::from_immediate(crate::value::Value::NIL), Some(Value::NIL));
-    assert_eq!(Value::from_immediate(crate::value::Value::from_i32(3)), Some(fix(3)));
-    assert_eq!(Value::from_immediate(crate::value::Value::flonum(1.5).unwrap()).map(|v| v.raw()), crate::value::Value::flonum(1.5).map(|v| v.raw()));
-    assert_eq!(Value::from_immediate(crate::value::Value::object(1, 0)), None);
+    // Today's handle (heap.rs) and an address are never taken for each other.
+    assert!(!Value::object(1, 0).is_ref() && !Value::object(u32::MAX, u16::MAX).is_ref());
+    let mut h = Heap::new(cfg(Backing::Alloc, 0));
+    let o = h.new_object(ClassId::OBJECT, 0, 0);
+    assert!(o.is_ref() && !o.is_object() && !o.is_fixnum() && !o.is_flonum() && o.truthy());
 }
 
 #[test]

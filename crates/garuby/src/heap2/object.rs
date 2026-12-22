@@ -8,8 +8,7 @@
 
 use super::gc::Collector;
 use super::mem::{self, Backing, Space};
-use super::value::Value;
-use crate::value::ClassId;
+use crate::value::{ClassId, Value};
 use std::any::TypeId;
 use std::cell::Cell;
 use std::mem::{offset_of, size_of};
@@ -263,12 +262,12 @@ pub(super) fn walk(lo: usize, hi: usize, mut f: impl FnMut(usize) -> bool) {
 #[cold]
 #[inline(never)]
 fn not_current(v: Value) -> ! {
-    if v.is_ref() { panic!("a stale reference: {v:?} (not rooted across a GC?)") } else { panic!("not a reference: {v:?}") }
+    if v.is_ref() { panic!("a stale reference: {:#x} (not rooted across a GC?)", v.raw()) } else { panic!("not a reference: {:#x}", v.raw()) }
 }
 
 #[cold]
 #[inline(never)]
-fn not_a(v: Value, kind: Kind) -> ! { panic!("{v:?} is not {kind:?}") }
+fn not_a(v: Value, kind: Kind) -> ! { panic!("{:#x} is not {kind:?}", v.raw()) }
 
 /// A Rust value an `EXTERNAL` object owns (today's `Box<RHash>` ...).  One type per kind and heap.
 pub trait External: 'static {
