@@ -1,0 +1,313 @@
+//! Passes over KASSAN (docs/jit-opt.md): run between the builder and the lowering, unless
+//! `GARUBY_JIT_OPT=0`.  A pass keeps the rules of docs/jit-opt.md 2; `kassan::verify` runs
+//! again after them.
+
+use super::kassan::{Kassan, Kfunc};
+use bassan::{BlockData, Cfg};
+use std::fmt;
+
+mod dce;
+mod fold;
+mod redef;
+mod types;
+
+/// What the passes did to a function.
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Stats {
+    /// `guard_fixnum` / `guard_flonum` removed.
+    pub type_guards: u32,
+    /// `guard_not_redefined` removed.
+    pub redef_guards: u32,
+    /// Typed ops that became constants.
+    pub folded: u32,
+    /// Values and snapshots nothing reads, removed.
+    pub dead: u32,
+}
+
+impl fmt::Display for Stats {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "types -{}, redef -{}, folded {}, dead -{}", self.type_guards, self.redef_guards, self.folded, self.dead) }
+}
+
+/// `patchable`: the body's redefinition guards will be patch points (`redef`).
+pub fn run(k: &mut Kfunc, patchable: bool) -> Stats {
+    let folded = fold::run(k);
+    // (removing instructions leaves the blocks and their edges as they are)
+    let guards = k.f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Kassan::GuardFixnum { .. } | Kassan::GuardFlonum { .. } | Kassan::GuardNotRedefined { .. })));
+    let (type_guards, redef_guards) = if guards {
+        let cfg = Cfg::new(&k.f);
+        (types::run(k, &cfg), redef::run(k, &cfg, patchable))
+    } else {
+        (0, 0)
+    };
+    let dead = dce::run(k);
+    Stats { type_guards, redef_guards, folded, dead }
+}
+
+/// Keeps the instructions of `b` marked in `keep` (and their lines).  Returns how many went.
+fn retain(b: &mut BlockData<Kassan>, keep: &[bool]) -> u32 {
+    let gone = keep.iter().filter(|k| !**k).count() as u32;
+    if gone > 0 {
+        if !b.lines.is_empty() {
+            let mut it = keep.iter().chain(std::iter::once(&true));
+            b.lines.retain(|_| *it.next().unwrap());
+        }
+        let mut it = keep.iter();
+        b.insts.retain(|_| *it.next().unwrap());
+    }
+    gone
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::insn::BinaryOp;
+    use crate::jit::kassan::{Arith, Cmp, Entry, Num, Place, Snap, verify};
+    use bassan::{ArgList, Block, Edge, Func, Term, Value};
+
+    const FLO: u64 = 0x8000_0000_0000_0002; // 0.0
+
+    /// A function under construction: value `n` has register `n`.
+    #[derive(Default)]
+    struct T {
+        blocks: Vec<BlockData<Kassan>>,
+        pool: Vec<Value>,
+        snaps: Vec<Snap>,
+    }
+
+    fn v(n: u32) -> Value { Value(n) }
+
+    impl T {
+        fn list(&mut self, vals: &[u32]) -> ArgList {
+            let start = self.pool.len() as u32;
+            self.pool.extend(vals.iter().map(|&n| Value(n)));
+            ArgList { start, len: vals.len() as u32 }
+        }
+        /// `dst = snapshot [vals]`, each value in its own register.
+        fn snap(&mut self, dst: u32, vals: &[u32]) -> Kassan {
+            let entries = vals.iter().enumerate().map(|(i, &n)| Entry { frame: 0, slot: n, place: Place::Val(i as u32) }).collect();
+            self.snaps.push(Snap { pc: 1, entries });
+            Kassan::Snapshot { dst: v(dst), id: self.snaps.len() as u32 - 1, vals: self.list(vals) }
+        }
+        fn interp(&mut self, dst: u32, uses: &[u32]) -> Kassan { Kassan::Interp { dst: Some(v(dst)), inst: 0, uses: self.list(uses) } }
+        fn edge(&mut self, b: u32, args: &[u32]) -> Edge { Edge { block: Block(b), args: self.list(args) } }
+        fn block(&mut self, params: &[u32], insts: Vec<Kassan>, term: Term<Kassan>) {
+            self.blocks.push(BlockData { params: params.iter().map(|&n| Value(n)).collect(), insts, term, lines: Vec::new() });
+        }
+        fn done(self, nv: u32) -> Kfunc {
+            let f = Func { name: "t".to_string(), blocks: self.blocks, pool: self.pool, num_values: nv };
+            let k = Kfunc { f, snaps: self.snaps, reg: (0..nv).collect(), nregs: nv, frame: nv, calls: Vec::new(), self_class: None, attrs: Default::default() };
+            assert_eq!(verify(&k), Ok(()), "{k}");
+            k
+        }
+    }
+
+    fn gfix(n: u32, s: u32) -> Kassan { Kassan::GuardFixnum { v: v(n), state: v(s) } }
+    fn gflo(n: u32, s: u32) -> Kassan { Kassan::GuardFlonum { v: v(n), state: v(s) } }
+    fn redef(op: BinaryOp, s: u32) -> Kassan { Kassan::GuardNotRedefined { op, class: Num::Fix, state: v(s) } }
+    fn add(dst: u32, a: u32, b: u32, s: u32) -> Kassan { Kassan::FixnumArith { op: Arith::Add, dst: v(dst), a: v(a), b: v(b), state: v(s) } }
+
+    /// The function after the passes, verified.
+    fn opt(mut k: Kfunc, patchable: bool) -> (String, Stats) {
+        let s = run(&mut k, patchable);
+        assert_eq!(verify(&k), Ok(()), "{k}");
+        (k.to_string(), s)
+    }
+
+    /// `i = <first>; loop { guard i; x = interp; i = <next> }`: v2 is the loop's parameter,
+    /// v4 the interpreter's result, v7 = v2 + 1.
+    fn counter(first: u32, next: u32) -> Kfunc {
+        let mut t = T::default();
+        let e = t.edge(1, &[first]);
+        t.block(&[0], vec![Kassan::Const(v(1), 1)], Term::Jump(e));
+        let (s1, s2) = (t.snap(3, &[0, 2]), t.snap(6, &[0, 2, 4]));
+        let i = t.interp(4, &[2]);
+        let (back, out) = (t.edge(1, &[next]), t.edge(2, &[]));
+        t.block(&[2], vec![s1, gfix(2, 3), i, Kassan::Const(v(5), 3), s2, add(7, 2, 5, 6)], Term::Branch { cond: v(4), to: [back, out] });
+        t.block(&[], vec![], Term::Return(v(0)));
+        t.done(8)
+    }
+
+    #[test]
+    fn a_loop_counter_is_a_fixnum() {
+        // entered with a constant, stepped by fixnum_add: the guard and its snapshot go
+        let (s, st) = opt(counter(1, 7), true);
+        assert!(!s.contains("guard_fixnum") && !s.contains("v3 = snapshot") && s.contains("v7 = fixnum_add v2, v5 @v6"), "{s}");
+        assert_eq!(st, Stats { type_guards: 1, redef_guards: 0, folded: 0, dead: 1 });
+        // the back edge passes the interpreter's result: not known
+        let (s, st) = opt(counter(1, 4), true);
+        assert!(s.contains("guard_fixnum v2 @v3"), "{s}");
+        assert_eq!(st.type_guards, 0);
+        // entered with the function's parameter: not known
+        let (s, _) = opt(counter(0, 7), true);
+        assert!(s.contains("guard_fixnum v2 @v3"), "{s}");
+    }
+
+    #[test]
+    fn a_guard_before_the_back_edge_types_the_parameter() {
+        // b1(v2): guard_flonum v2; v4 = interp; guard_flonum v4; jump b1(v4), entered with 0.0
+        let build = |first: u32| {
+            let mut t = T::default();
+            let e = t.edge(1, &[first]);
+            t.block(&[0], vec![Kassan::Const(v(1), FLO)], Term::Jump(e));
+            let (s1, s2) = (t.snap(3, &[0, 2]), t.snap(5, &[0, 4]));
+            let i = t.interp(4, &[2]);
+            let (back, out) = (t.edge(1, &[4]), t.edge(2, &[]));
+            t.block(&[2], vec![s1, gflo(2, 3), i, s2, gflo(4, 5)], Term::Branch { cond: v(4), to: [back, out] });
+            t.block(&[], vec![], Term::Return(v(0)));
+            t.done(6)
+        };
+        let (s, st) = opt(build(1), true);
+        assert!(!s.contains("guard_flonum v2") && s.contains("guard_flonum v4 @v5"), "{s}");
+        assert_eq!(st.type_guards, 1);
+        let (s, _) = opt(build(0), true);
+        assert!(s.contains("guard_flonum v2 @v3") && s.contains("guard_flonum v4 @v5"), "{s}");
+    }
+
+    #[test]
+    fn guards_on_every_way_in() {
+        // b0: branch v0 ? b1 : b2; each guards v1 (or only b1 does); b3 guards it again
+        let build = |both: bool| {
+            let mut t = T::default();
+            let (a, b) = (t.edge(1, &[]), t.edge(2, &[]));
+            t.block(&[0, 1], vec![], Term::Branch { cond: v(0), to: [a, b] });
+            let (s1, e1) = (t.snap(2, &[0, 1]), t.edge(3, &[]));
+            t.block(&[], vec![s1, gfix(1, 2)], Term::Jump(e1));
+            let (s2, e2) = (t.snap(3, &[0, 1]), t.edge(3, &[]));
+            t.block(&[], if both { vec![s2, gfix(1, 3)] } else { vec![s2] }, Term::Jump(e2));
+            let s3 = t.snap(4, &[0, 1]);
+            // a flonum guard of the same value is another fact
+            t.block(&[], vec![s3, gfix(1, 4), gflo(0, 4)], Term::Return(v(1)));
+            t.done(5)
+        };
+        let (s, st) = opt(build(true), true);
+        assert!(!s.contains("guard_fixnum v1 @v4") && s.contains("guard_flonum v0 @v4") && s.contains("guard_fixnum v1 @v2") && s.contains("guard_fixnum v1 @v3"), "{s}");
+        assert_eq!((st.type_guards, st.dead), (1, 0));
+        let (s, st) = opt(build(false), true);
+        assert!(s.contains("guard_fixnum v1 @v4"), "{s}");
+        assert_eq!((st.type_guards, st.dead), (0, 1), "the snapshot of b2");
+    }
+
+    #[test]
+    fn a_fact_is_of_one_definition() {
+        // b1: v2 = interp; guard_fixnum v2; jump b1: each turn's v2 is another value
+        let mut t = T::default();
+        let e = t.edge(1, &[]);
+        t.block(&[0], vec![], Term::Jump(e));
+        let (i, s, back, out) = (t.interp(2, &[0]), t.snap(3, &[0, 2]), t.edge(1, &[]), t.edge(2, &[]));
+        t.block(&[], vec![i, s, gfix(2, 3)], Term::Branch { cond: v(2), to: [back, out] });
+        t.block(&[], vec![], Term::Return(v(0)));
+        let (s, st) = opt(t.done(4), true);
+        assert!(s.contains("guard_fixnum v2 @v3"), "{s}");
+        assert_eq!(st, Stats::default());
+    }
+
+    /// `guard a; guard b; [interp;] guard c` under snapshots v1 and v3.
+    fn three(a: BinaryOp, b: BinaryOp, effect: bool, c: BinaryOp) -> Kfunc {
+        let mut t = T::default();
+        let (s1, i, s2) = (t.snap(1, &[0]), t.interp(2, &[0]), t.snap(3, &[0]));
+        let mut insts = vec![s1, redef(a, 1), redef(b, 1)];
+        if effect {
+            insts.push(i);
+        }
+        insts.extend([s2, redef(c, 3)]);
+        t.block(&[0], insts, Term::Return(v(0)));
+        t.done(4)
+    }
+
+    #[test]
+    fn redefinition_guards() {
+        use BinaryOp::{Lt, Minus, Plus};
+        // patch points: the first covers the others until an effect
+        let (s, st) = opt(three(Plus, Minus, false, Lt), true);
+        assert!(s.contains("guard_not_redefined Plus @v1") && !s.contains("Minus") && !s.contains("Lt") && !s.contains("v3 = snapshot"), "{s}");
+        assert_eq!((st.redef_guards, st.dead), (2, 1));
+        let (s, st) = opt(three(Plus, Minus, true, Lt), true);
+        assert!(!s.contains("Minus") && s.contains("guard_not_redefined Lt @v3"), "{s}");
+        assert_eq!(st.redef_guards, 1);
+        // loads and tests: only a guard of the same operator covers
+        let (s, st) = opt(three(Plus, Minus, false, Lt), false);
+        assert!(s.contains("Plus") && s.contains("Minus") && s.contains("Lt"), "{s}");
+        assert_eq!(st.redef_guards, 0);
+        let (s, st) = opt(three(Plus, Plus, false, Plus), false);
+        assert_eq!((s.matches("guard_not_redefined Plus").count(), st.redef_guards), (1, 2), "{s}");
+        let (s, st) = opt(three(Plus, Plus, true, Plus), false);
+        assert_eq!((s.matches("guard_not_redefined Plus").count(), st.redef_guards), (2, 1), "{s}");
+        // Float's operator is another one
+        let mut t = T::default();
+        let s1 = t.snap(1, &[0]);
+        t.block(&[0], vec![s1, redef(Plus, 1), Kassan::GuardNotRedefined { op: Plus, class: Num::Flo, state: v(1) }], Term::Return(v(0)));
+        let (s, st) = opt(t.done(2), false);
+        assert!(s.contains("guard_not_redefined Float Plus @v1"), "{s}");
+        assert_eq!(st.redef_guards, 0);
+    }
+
+    #[test]
+    fn a_redefinition_guard_in_a_loop() {
+        // b0: guard Lt; jump b1.  b1: guard Lt; [interp;] branch b1 / b2
+        let build = |effect: bool| {
+            let mut t = T::default();
+            let (s0, e) = (t.snap(1, &[0]), t.edge(1, &[]));
+            t.block(&[0], vec![s0, redef(BinaryOp::Lt, 1)], Term::Jump(e));
+            let (s1, i, back, out) = (t.snap(2, &[0]), t.interp(3, &[0]), t.edge(1, &[]), t.edge(2, &[]));
+            let mut insts = vec![s1, redef(BinaryOp::Lt, 2)];
+            if effect {
+                insts.push(i);
+            }
+            t.block(&[], insts, Term::Branch { cond: v(0), to: [back, out] });
+            t.block(&[], vec![], Term::Return(v(0)));
+            t.done(4)
+        };
+        for patchable in [false, true] {
+            let (s, st) = opt(build(false), patchable);
+            assert!(s.contains("guard_not_redefined Lt @v1") && !s.contains("@v2"), "{s}");
+            assert_eq!(st.redef_guards, 1);
+            // the back edge comes from an effect
+            let (s, st) = opt(build(true), patchable);
+            assert!(s.contains("guard_not_redefined Lt @v2"), "{s}");
+            assert_eq!(st.redef_guards, 0);
+        }
+    }
+
+    #[test]
+    fn constants_and_dead_values() {
+        let max = crate::value::Value::fixnum(crate::value::Value::FIXNUM_MAX).unwrap().raw();
+        let f = |d: f64| crate::value::Value::flonum(d).unwrap().raw();
+        let mut t = T::default();
+        let s = t.snap(1, &[0]);
+        let (i, s2) = (t.interp(12, &[4, 9]), t.snap(13, &[0, 6]));
+        let insts = vec![
+            Kassan::Const(v(2), 3),
+            Kassan::Const(v(3), 5),
+            Kassan::Const(v(5), max),
+            Kassan::Const(v(7), f(1.5)),
+            Kassan::Const(v(8), f(2.0)),
+            s,
+            redef(BinaryOp::Plus, 1),
+            // 1 + 2: read by the interpreter
+            add(4, 2, 3, 1),
+            // max + 1 is no Fixnum: stays, read by a snapshot only
+            add(6, 5, 2, 1),
+            // 1.5 * 2.0: read by the interpreter
+            Kassan::FloatArith { op: Arith::Mul, dst: v(9), a: v(7), b: v(8), state: v(1) },
+            // nothing reads these
+            Kassan::FixnumArith { op: Arith::Sub, dst: v(10), a: v(0), b: v(2), state: v(1) },
+            Kassan::FixnumCmp { op: Cmp::Lt, dst: v(11), a: v(0), b: v(2) },
+            i,
+            s2,
+            gfix(0, 13),
+        ];
+        t.block(&[0], insts, Term::Return(v(0)));
+        let (s, st) = opt(t.done(14), true);
+        assert!(s.contains("v4 = const 0x7") && s.contains("v6 = fixnum_add v5, v2 @v1") && s.contains(&format!("v9 = const {:#x}", f(3.0))), "{s}");
+        assert!(!s.contains("v10 =") && !s.contains("v11 =") && !s.contains("v3 = const") && !s.contains("v7 = const") && s.contains("v2 = const") && s.contains("v13 = snapshot s1 [v0, v6]"), "{s}");
+        assert_eq!(st, Stats { type_guards: 0, redef_guards: 0, folded: 2, dead: 5 });
+        // a folded value is not a branch's condition
+        let mut t = T::default();
+        let (s, a, b) = (t.snap(1, &[0]), t.edge(1, &[]), t.edge(1, &[]));
+        t.block(&[0], vec![Kassan::Const(v(2), 3), s, add(3, 2, 2, 1)], Term::Branch { cond: v(3), to: [a, b] });
+        t.block(&[], vec![], Term::Return(v(0)));
+        let (s, st) = opt(t.done(4), true);
+        assert!(s.contains("v3 = fixnum_add v2, v2 @v1"), "{s}");
+        assert_eq!(st.folded, 0);
+    }
+}
