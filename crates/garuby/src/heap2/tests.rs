@@ -123,6 +123,7 @@ fn layout() {
     // docs/heap2.md 4.1–4.2: `[a, b, c]` is 64 bytes, an object of 3 slots 40.
     assert_eq!((Heap::array_bytes(3), Heap::object_bytes(0), Heap::object_bytes(3)), (64, 40, 40));
     assert_eq!((Heap::array_bytes(511), Heap::array_bytes(512), Heap::string_bytes(4088), Heap::string_bytes(4089)), (32 + 8 + 4088, 32, 32 + 8 + 4088, 32));
+    assert_eq!((Heap::inline_bytes::<ProcData>(), Heap::inline_bytes::<BindingData>(), Heap::FLOAT_BYTES, Heap::RANGE_BYTES, Heap::EXTERNAL_BYTES), (16 + 72, 16 + 64, 24, 40, 24));
     let mut h = Heap::new(cfg(Backing::Semispaces, 0));
     let a = h.new_array(ClassId::ARRAY, &[fix(1), fix(2), fix(3)]);
     assert_eq!(h.used(), 64);
@@ -450,7 +451,8 @@ fn buf_growth_and_collections() {
             let mut m = Mini::new(cfg(b, stress));
             let a = m.heap.new_array(ClassId::ARRAY, &[]);
             m.roots.push(a);
-            let n = sized(1500, 600);
+            // Past 512 elements (2 a round) the block is large.
+            let n = sized(1500, 280);
             for i in 0..n {
                 let s = m.new_string(&format!("s{i}"));
                 let before = m.heap.stats.collections;
