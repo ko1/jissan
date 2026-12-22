@@ -336,7 +336,8 @@ fn next(seed: &mut u64) -> usize {
 }
 
 /// Every method of `Buf` against the same call on a `Vec`, with collections in between; the
-/// sizes go past `big` elements (a large block) and back.
+/// sizes go past `big` elements (a large block) and back (Arrays by step 506, Strings by 76:
+/// Miri's step counts).
 fn buf_model<T: Elem + PartialEq + std::fmt::Debug>(
     c: Config,
     make: fn(&mut Heap) -> Value,
@@ -423,7 +424,7 @@ fn array_buf_model(c: Config) {
 }
 
 fn string_buf_model(c: Config) {
-    buf_model::<u8>(c, |h| h.new_string(ClassId::STRING, b""), |h, v, f| h.with_string(v, |b| f(b)), |h, v| h.string(v).unwrap(), |i| (i % 64) as u8, |&b| b as u64, LARGE_BYTES, sized(4000, 600));
+    buf_model::<u8>(c, |h| h.new_string(ClassId::STRING, b""), |h, v, f| h.with_string(v, |b| f(b)), |h, v| h.string(v).unwrap(), |i| (i % 64) as u8, |&b| b as u64, LARGE_BYTES, sized(4000, 150));
 }
 
 #[test]
