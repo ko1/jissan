@@ -4,7 +4,7 @@
 
 形は saruby の `docs/unsafe_catalog.md`（1.3「Per site group」）に合わせた。「代償」の **M** は測った値、**A** は見込み（未計測）、**—** は safe Rust に代わりが無いもの。
 
-## 1. 数（2026-11-27 fiber-1、2026-12-22 jit-s1 で `crates/jissan`、heap1-newheap で `heap2/` を追加）
+## 1. 数（2026-11-27 fiber-1、2026-12-22 jit-s1 で `crates/jissan`、heap1-newheap で `heap2/`、jit2-light で `jit/enter.rs` を追加）
 
 `grep -rn unsafe crates/*/src` の行のうち、`deny` / `forbid` / `allow` の属性とコメントを除いた `unsafe` のキーワード:
 
@@ -14,15 +14,18 @@
 | `crates/garuby/src/fiber_os.rs` | 11 | 10 | Fiber の機械スタックと切り替え（下の 2 章） |
 | `crates/garuby/src/heap2/` | 19 | 20 | 生メモリの上のヒープ（下の 4 章。`mem.rs` 11、`object.rs` 8、`gc.rs`・`value.rs`・`tests.rs` 0）。インタプリタには未接続（docs/heap2.md の H1a） |
 | `crates/bassan` | 0 | 0 | `#![forbid(unsafe_code)]` |
-| ほかの garuby のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `prism`・`fiber_os`・`heap2` の 3 モジュールだけ |
-| `crates/jissan/src/mem.rs` | 7 | 6 | JIT の実行可能メモリと生成コードへの入口（下の 3 章） |
+| `crates/garuby/src/jit/enter.rs` | 4 | 4 | JIT: 機械語の呼び出し 1（J3 の garuby 側）と、機械語が呼ぶ入口の `&mut *vm` 3（J4a〜c。下の 3.3） |
+| ほかの garuby のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `prism`・`fiber_os`・`heap2` と `jit::enter`（`jit/mod.rs` の宣言）の 4 モジュールだけ。KASSAN・builder・lowering・helper の本体（`jit/rt.rs`）は safe |
+| `crates/jissan/src/mem.rs` | 9 | 6 | JIT の実行可能メモリと生成コードへの入口（下の 3 章） |
 | ほかの jissan のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `mem` の 1 モジュールだけ。TOSSAN（LIR）・検証器・レジスタ割り付け・アセンブラ・emitter は safe |
 
-合計 39 キーワード（garuby 32 + jissan 7）。fiber_os でキーワードが操作より 1 つ多いのは、naked 関数 `switch_stack` が `#[unsafe(naked)]` と `unsafe extern "C" fn` の 2 つを持つため。heap2 で操作が 1 つ多いのは、#6 が 1 つの block で `mprotect` と `madvise` を呼ぶため。
+合計 45 キーワード（garuby 36 + jissan 9）。fiber_os でキーワードが操作より 1 つ多いのは、naked 関数 `switch_stack` が `#[unsafe(naked)]` と `unsafe extern "C" fn` の 2 つを持つため。heap2 で操作が 1 つ多いのは、#6 が 1 つの block で `mprotect` と `madvise` を呼ぶため。
 
 関門の `grep -rn unsafe crates/*/src | wc -l` は属性とコメントの行も数える: heap1-newheap の前 38（jit-s1 の後）→ 後 79（+41 = heap2 のキーワードの行 19 + `// unsafe N:` のコメント 19 + doc コメント 2〔`mod.rs`・`object.rs`〕+ `lib.rs` の `allow` 1）。
 
-jissan でキーワードが操作より 1 つ多いのは、`CodeMem::enter` が `pub unsafe fn` と中の `unsafe { }` の 2 つを持つため。
+jissan でキーワードが操作より 3 つ多いのは、J3 が `pub unsafe fn call` とその中の `unsafe { }`、それを呼ぶ `pub unsafe fn enter` とその中の `unsafe { }` の 4 つを持つため（操作は trampoline の呼び出し 1 つ）。
+
+jit2-light（段 2）の前 79 → 後 87（+8 = `jit/enter.rs` のキーワード 4 行と先頭の doc コメント 1 行、`jit/mod.rs` の `allow` 1 行、`mem.rs` の `call` の 2 行）。
 
 `grep -rn unsafe crates/*/src | wc -l`（属性とコメントの行も数える、lead がマージのたびに比べる数）: jit-s1 の前 29 → 後 38（+9 = `mem.rs` のキーワード 7 行 + `lib.rs` の `deny` と `allow` の 2 行）。
 
@@ -74,7 +77,7 @@ saruby（Fiber 関係 23）から持ち込まなかったもの（docs/frames.md
 
 設計は docs/jit.md 4.6・4.7。jissan のほかのファイル（`tossan.rs`・`verify.rs`・`regalloc.rs`・`x64/asm.rs`・`x64/emit.rs`・`jit.rs`）は safe で、アセンブラは `Vec<u8>` にバイトを書くだけ。`mem.rs` の口は `CodeMem::new` / `install` / `patch`（safe）と `enter`（`unsafe fn`）。
 
-番号は docs/jit.md 4.6 の表（J1 = 写像、J2 = コードの書き込み、J3 = 生成コードの呼び出し）に合わせ、コードのコメント（`// J1a:` など）と同じ。J4（helper の `&mut *vm`）と J5（`Vec` の並びの probe）は garuby の側で、段階 2・4 で足す。
+番号は docs/jit.md 4.6 の表（J1 = 写像、J2 = コードの書き込み、J3 = 生成コードの呼び出し）に合わせ、コードのコメント（`// J1a:` など）と同じ。J4（helper の `&mut *vm`）は garuby の側で段 2 に足した（3.3）。J5（`Vec` の並びの probe）は段 4。
 
 | # | 場所 | 操作 | なぜ safe Rust で書けないか | safe な代わりの案 | 代償 |
 |---|---|---|---|---|---|
@@ -83,9 +86,9 @@ saruby（Fiber 関係 23）から持ち込まなかったもの（docs/frames.md
 | J1c | `CodeMem::protect` の `mprotect` | 書く間だけ read+write、それ以外は read+execute（同時に書けて実行できるページは無い） | FFI。走っているコードのページの保護を変える | 最初から read+write+execute で写像して `mprotect` を無くす | A: W^X が無くなる（生成コードの領域への書き込みがそのまま任意コードの実行になる）。SELinux などで RWX の写像を断る環境では動かない |
 | J1d | `Drop for CodeMem` の `munmap` | 領域を返す | FFI。まだ走っているコードの写像を返すと未定義動作 | 返さない（漏らす） | A: `Jit` を作るたびに 64 MiB のアドレス空間が残る（garuby は 1 つしか作らないので実害は小さい。テストは 20 個ほど作る） |
 | J2 | `CodeMem::write` の `copy_nonoverlapping` | 生成したバイト列を領域に写す。`install`（追記）と `patch`（patch point・jump の書き換え）の両方がここを通る | Rust のオブジェクトではないメモリへの生ポインタの書き込み | — | — |
-| J3 | `CodeMem::enter`（`pub unsafe fn` と中の `transmute` + 呼び出し） | 領域の先頭の trampoline を `extern "sysv64" fn(usize, usize, usize, usize) -> u64` として呼ぶ。trampoline は `rbx` `r12` `r13` を保存して 3 つの固定レジスタに置き、本体を `call` する | Rust がコンパイルしていないコードの呼び出し。生成コードが何をするかは Rust の検査の外（docs/jit.md 4.6 の 1〜5） | — | — |
+| J3 | `mem::call`（`pub unsafe fn` と中の `transmute` + 呼び出し）。`CodeMem::enter`（`pub unsafe fn`、範囲を見てから `call` を呼ぶ） | 領域の先頭の trampoline を `extern "sysv64" fn(usize, usize, usize, usize) -> u64` として呼ぶ。trampoline は `rbx` `r12` `r13` を保存して 3 つの固定レジスタに置き、本体を `call` する | Rust がコンパイルしていないコードの呼び出し。生成コードが何をするかは Rust の検査の外（docs/jit.md 4.6 の 1〜5） | — | — |
 
-docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定だったが、jissan のテストが生成コードを走らせるのに要るので `jissan::mem` に置いた（garuby の側は `unsafe { jit.mem().enter(..) }` の 1 か所になる見込み）。`enter` は `unsafe fn` のままにした: TOSSAN は任意のアドレスへの `store` を書けるので、safe な口にすると safe なコードだけでメモリを壊せる。
+docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定だったが、jissan のテストが生成コードを走らせるのに要るので `jissan::mem` に置いた。`call` も `enter` も `unsafe fn` のままにした: TOSSAN は任意のアドレスへの `store` を書けるので、safe な口にすると safe なコードだけでメモリを壊せる。段 2 で `call` を足した理由: `enter(&self, ..)` は走っている間 `CodeMem` を借りたままになるが、garuby では生成コードの helper（`jit_op`）が次の関数をコンパイルして同じ `CodeMem` に `install` する。`call` は trampoline のアドレスだけを受け取り、`CodeMem` を借りない。
 
 ### 3.1 `mem.rs` が守らせていること / 守らせていないこと
 
@@ -108,6 +111,27 @@ docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定�
 - `cargo test -p jissan`: 手で組んだ TOSSAN を走らせるテスト（`tests/run.rs`）、乱数で作った TOSSAN を参照評価器と比べるテスト（`tests/random.rs`、1,200 本 × 入力 4 組）が、どれもこの `mem.rs` を通る。`patch` の前後（`patched_jump`）、領域が一杯になった時の `Full`、範囲外の `patch` の `Range`（`code_memory`・`patched_jump`）。
 - テストの側の `unsafe` は `tests/support/mod.rs` の `enter` の呼び出し 1 か所（`crates/*/src` の外なので上の数には入らない）。helper は `World` を thread-local に持ち、生ポインタを参照外ししない。
 - Miri では流していない（`mmap` と機械語は Miri の外）。
+
+### 3.3 garuby の側: 機械語の呼び出しと、機械語が呼ぶ入口（`crates/garuby/src/jit/enter.rs`、段 2）
+
+`jit/mod.rs` の `#[allow(unsafe_code)] pub(crate) mod enter;` の下の 1 ファイルだけ。helper の本体（`Vm::jit_op`・`jit_exit`・`jit_stress`・`enter_jit`）は `jit/rt.rs`（`vm` の子モジュール、safe）、`fix_div` / `fix_mod`（生ポインタを取らない `extern "sysv64" fn`）は `jit/mod.rs`（safe）。
+
+| # | 場所 | 操作 | なぜ safe Rust で書けないか | safe な代わりの案 | 代償 |
+|---|---|---|---|---|---|
+| J3（garuby 側） | `enter::call`（safe な `pub(crate) fn`、中に `unsafe { jissan::mem::call(..) }`） | `Jit::entries` にある本体を、その frame の `&regs[base]` と `&frames[top]` で走らせる。`&mut Vm` を生ポインタにして `r12` に渡す | J3 と同じ（Rust がコンパイルしていないコード） | — | — |
+| J4a | `enter::jit_op`（`extern "sysv64" fn(*mut Vm, u64) -> u64`） | `&mut *vm` して `Vm::jit_op`（インタプリタの op を 1 つ） | 生ポインタの参照外し。本体に入った Rust のフレーム（`enter::call` を呼んだ `enter_jit`）は `&mut Vm` を持ったまま止まっている | helper が `Vm` を thread-local から取る（jissan のテストの形） | A: helper の呼び出しごとに TLS の読みと `RefCell` の検査。`Vm` を thread-local に置くと、`run` の `&mut self` と両立しない（`Vm` 全体を `RefCell` の中に入れることになる） |
+| J4b | `enter::jit_exit` | 同上で `Vm::jit_exit`（side exit: frame の pc を置く） | 同上 | 同上 | 同上 |
+| J4c | `enter::jit_stress` | 同上で `Vm::jit_stress`（exit stress の数え） | 同上 | 同上 | 同上 |
+
+守らせていること / いないこと:
+
+1. **`enter::call` が safe な口である根拠**: 本体のアドレスは `Jit::entries`（`compile` が jissan から受け取ったものだけを入れる。`pub(crate)`）から来る。debug build は `Jit::owns`（領域の中か）を assert する。release では見ない（呼び出しごとの検査を省いた: 入口 1 回で約 8 命令）。`crate` の中の safe なコードが `entries` に勝手なアドレスを入れれば壊れる（`Vm::codes` に勝手な `Code` を入れられるのと同じ信頼の範囲）。
+2. **J4 の aliasing**（fiber_os の決まり 1 と同じ形）: 本体が走っている間、`enter_jit` のフレームは `&mut Vm` を持ったまま何も読まない・書かない。helper の `&mut *vm` が唯一の使用中の参照で、helper が戻ると消える。`enter_jit` は `enter::call` の前に `Vm` から読んだ参照を、戻った後に使わない（`base` と `n` は整数。frame は戻ってから取り直す）。
+3. **helper の中の panic は `extern "sysv64"` の境目で abort になる**（unwind は生成コードのフレームを通れない）。`jit_op` の中の `unreachable!` や境界検査が落ちると、Rust の panic メッセージの後で abort する。
+4. **生成コードそのもの**（docs/jit.md 4.6 の 1〜5）は Rust の検査の外。段 2 の生成コードが触るメモリは、frame のレジスタ（`slot_limit = Code::nregs` 未満、jissan の検証器が見る）と `Vm::redefined` の 1 バイトの読み（offset は `offset_of!`）だけ。heap は読まない。
+5. **helper を呼ぶ前に、helper が読むレジスタは slot に居る**（`jit/lower.rs` の `check`、コンパイルのたび）。**home を持たない値は heap 参照でありえない**（同、KASSAN の検証器の「register を持つ」と合わせて）。
+
+確かめたこと: `cargo test --release`（`ruby_programs_with_jit*` の 4 モードで tests/rb の 360 本を JIT threshold 1 で走らせる。GC stress・exit stress 3 と 1・no-opt）、`make test JIT=1`（数は docs/jit.md 5.2）。Miri では流していない（機械語は Miri の外）。
 
 ## 4. 生メモリの上のヒープ（`heap2/`、H1a）
 
