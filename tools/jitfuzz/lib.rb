@@ -15,6 +15,8 @@ module JitFuzz
     'interp' => [{}, [], nil],
     'noopt' => [{ 'GARUBY_NO_OPT' => '1' }, [], 'interp'],
     'jit' => [{}, ['--jit'], 'interp'],
+    # a body compiled with a short profile: what the sites saw in 2 calls
+    'jit3' => [{ 'GARUBY_JIT_THRESHOLD' => '3' }, ['--jit'], 'interp'],
     'jit1' => [{ 'GARUBY_JIT_THRESHOLD' => '1' }, ['--jit'], 'interp'],
     'jit-exit' => [{ 'GARUBY_JIT_EXIT_STRESS' => '3' }, ['--jit'], 'interp'],
     'jit1-exit' => [{ 'GARUBY_JIT_THRESHOLD' => '1', 'GARUBY_JIT_EXIT_STRESS' => '2' }, ['--jit'], 'interp'],
@@ -56,16 +58,19 @@ module JitFuzz
         if why
           Process.kill(:KILL, pid)
           Process.wait(pid)
-          return Res.new(why, File.binread(out), norm_err(File.binread(err)), @timeout)
+          return Res.new(why, norm_out(File.binread(out)), norm_err(File.binread(err)), @timeout)
         end
         sleep 0.003
       end
       status = st.signaled? ? "signal #{st.termsig}" : "exit #{st.exitstatus}"
-      Res.new(status, File.binread(out), norm_err(File.binread(err)), Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0)
+      Res.new(status, norm_out(File.binread(out)), norm_err(File.binread(err)), Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0)
     end
 
     # resident bytes; not an address-space limit: garuby's fibers reserve 32 MiB each
     def rss(pid) = File.read("/proc/#{pid}/statm").split[1].to_i * 4096 rescue 0
+
+    # addresses in the messages of NoMethodError (`#<K0:0x...>`)
+    def norm_out(s) = s.gsub(/(#<[A-Za-z0-9:]+):0x\h+/, '\1')
 
     def norm_err(s) = s.lines.reject { |l| l.start_with?('jit:') }.join
 

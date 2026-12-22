@@ -26,7 +26,8 @@ resident per run (no address-space limit: each fiber of garuby reserves 32 MiB);
 | `interp` | none | CRuby |
 | `noopt` | `GARUBY_NO_OPT=1` | `interp` |
 | `jit` | `--jit` (threshold 30) | `interp` |
-| `jit1` | `--jit`, `GARUBY_JIT_THRESHOLD=1` | `interp` |
+| `jit3` | `--jit`, `GARUBY_JIT_THRESHOLD=3` (a profile of 2 calls) | `interp` |
+| `jit1` | `--jit`, `GARUBY_JIT_THRESHOLD=1` (no profile) | `interp` |
 | `jit-exit` | `--jit`, `GARUBY_JIT_EXIT_STRESS=3` | `interp` |
 | `jit1-exit` | threshold 1, `GARUBY_JIT_EXIT_STRESS=2` | `interp` |
 | `jit1-noopt` | threshold 1, `GARUBY_NO_OPT=1` | `noopt` |
@@ -52,7 +53,8 @@ cause mostly has one key.
 ## What is generated (gen.rb)
 
 Two to six functions, up to three classes, and one to three driver loops that call a function
-35 to 110 times with arguments from a "warm" pool (one type) and then from a mixed pool, and
+35 to 110 times with arguments from a "warm" pool (one type; in a quarter of the programs other
+types too, so that sites are compiled with a profile that is not Integer) and then from a mixed pool, and
 print each result or exception (class, message, lines of the backtrace in the script).
 
 * Integer arithmetic around the Fixnum limits (`2**62`, `2**63`, `2**64`, overflow into

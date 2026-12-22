@@ -114,6 +114,8 @@ module JitFuzz
       @f_coll = @r.pct(70)
       @f_core = @r.pct(55)   # world changes on Integer / Float / core classes
       @f_odd = @r.pct(80)    # other types into the integer sites
+      # other types from the first call on: sites whose profile is not Integer / Float before they are compiled
+      @f_hostile = @f_odd && @r.pct(25)
       @nglob = @r.range(1, 2)
     end
 
@@ -187,7 +189,7 @@ module JitFuzz
       case @r.int(100)
       when 0...62 then var(ctx)
       when 62...97 then lit(ctx)
-      else @f_odd && @r.pct(40) ? @r.pick(ODD) : var(ctx)
+      else @f_odd && @r.pct(@f_hostile ? 100 : 40) ? @r.pick(ODD) : var(ctx)
       end
     end
 
@@ -1132,7 +1134,9 @@ module JitFuzz
       g = @fns[-1 - (di % @fns.size)]
       flavor = g.float ? @r.weighted([[60, :float], [40, :mixed]]) : @r.weighted([[80, :int], [@f_float ? 6 : 0, :mixed], [14, :edge]])
       m = @r.range(2, 6)
-      warm = Array.new(m) { "[#{g.params.map { |_, k| value_of(k, true, flavor) }.join(', ')}]" }
+      warm = Array.new(m) do
+        "[#{g.params.map { |_, k| @f_hostile && @r.pct(30) ? odd_value : value_of(k, true, flavor) }.join(', ')}]"
+      end
       mix = Array.new(m) do
         odd = @f_odd && @r.pct(40) ? @r.int(g.params.size) : -1
         "[#{g.params.each_with_index.map { |(_, k), pi| pi == odd ? odd_value : value_of(k, false) }.join(', ')}]"
