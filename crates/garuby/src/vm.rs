@@ -4930,10 +4930,6 @@ impl<'p> Vm<'p> {
     #[inline]
     pub(crate) fn array(&self, v: Value) -> Option<&[Value]> { self.heap.array(v) }
 
-    /// The buffer of Array `v`, without the charge of `with_array`: for what H0b has not
-    /// rewritten yet (`with_array`, or `heap.array_mut` to set an element).
-    pub(crate) fn array_mut(&mut self, v: Value) -> &mut ArrayBuf { self.heap.array_buf(v) }
-
     /// Changes the elements of Array `v`; growth of its capacity counts as allocation.
     #[inline]
     pub(crate) fn with_array<R>(&mut self, v: Value, f: impl FnOnce(&mut ArrayBuf) -> R) -> R { self.heap.with_array(v, f) }
@@ -4954,8 +4950,8 @@ impl<'p> Vm<'p> {
     #[inline]
     pub(crate) fn env_vars(&self, e: Value) -> &[Value] { self.heap.env_vars(e) }
 
-    /// The body of a heap object (`None` for an immediate).  For what H0b has not rewritten.
-    pub(crate) fn heap_body(&self, v: Value) -> Option<&Body> { v.is_object().then(|| &self.heap.get(v).body) }
+    /// The body of a heap object (`None` for an immediate): for `slow_op`'s `SplatArray` (H1b's).
+    fn heap_body(&self, v: Value) -> Option<&Body> { v.is_object().then(|| &self.heap.get(v).body) }
 
     /// Range#to_a (and a splat of a Range): an endless one is a RangeError, as CRuby's.
     pub(crate) fn range_to_a(&self, r: Value) -> Result<Vec<Value>> {

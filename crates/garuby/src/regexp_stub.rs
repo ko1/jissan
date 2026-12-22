@@ -12,7 +12,6 @@
 //! literal makes its Regexp at each evaluation (the compiled program is cached by source and
 //! flags) through `Regexp.new`; positions are in characters but computed by counting.
 
-use crate::heap::Body;
 use crate::insn::{Sym, intern};
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Args, Builtin, Result, Vm, err};
@@ -937,17 +936,11 @@ fn new_regexp(vm: &mut Vm, src: Vec<u8>, flags: u8) -> Result {
 }
 
 fn regexp_of(vm: &Vm, v: Value) -> Option<(Arc<Prog>, u8)> {
-    match vm.heap_body(v) {
-        Some(Body::Regexp(r)) => Some((r.prog.clone(), r.flags)),
-        _ => None,
-    }
+    vm.heap.external::<RegexpData>(v).map(|r| (r.prog.clone(), r.flags))
 }
 
 fn md_of<'a>(vm: &'a Vm<'_>, v: Value) -> Option<&'a MatchDataData> {
-    match vm.heap_body(v) {
-        Some(Body::MatchData(m)) => Some(m),
-        _ => None,
-    }
+    vm.heap.external::<MatchDataData>(v)
 }
 
 /// The text of a String or Symbol argument (nil: None); a TypeError otherwise.
@@ -1151,7 +1144,7 @@ pub fn define(vm: &mut Vm) {
             return err(ClassId::ARGUMENT_ERROR, "wrong number of arguments (given 0, expected 1..3)");
         }
         let x = vm.arg(&a, 0);
-        if let Some(Body::Regexp(r)) = vm.heap_body(x) {
+        if let Some(r) = vm.heap.external::<RegexpData>(x) {
             let (src, flags) = (r.source.clone(), r.flags);
             return new_regexp(vm, src, flags);
         }
@@ -1197,32 +1190,32 @@ pub fn define(vm: &mut Vm) {
     });
 
     vm.def(re, "source", 0, |vm, a| {
-        let Some(Body::Regexp(r)) = vm.heap_body(vm.recv(&a)) else { unreachable!() };
+        let Some(r) = vm.heap.external::<RegexpData>(vm.recv(&a)) else { unreachable!() };
         let s = r.source.clone();
         Ok(vm.new_string(s))
     });
     vm.def(re, "options", 0, |vm, a| {
-        let Some(Body::Regexp(r)) = vm.heap_body(vm.recv(&a)) else { unreachable!() };
+        let Some(r) = vm.heap.external::<RegexpData>(vm.recv(&a)) else { unreachable!() };
         Ok(Value::fixnum(r.flags as i64).unwrap())
     });
     vm.def(re, "casefold?", 0, |vm, a| {
-        let Some(Body::Regexp(r)) = vm.heap_body(vm.recv(&a)) else { unreachable!() };
+        let Some(r) = vm.heap.external::<RegexpData>(vm.recv(&a)) else { unreachable!() };
         Ok(Value::bool(r.flags & IGNORECASE != 0))
     });
     vm.def(re, "inspect", 0, |vm, a| {
-        let Some(Body::Regexp(r)) = vm.heap_body(vm.recv(&a)) else { unreachable!() };
+        let Some(r) = vm.heap.external::<RegexpData>(vm.recv(&a)) else { unreachable!() };
         let s = regexp_inspect_bytes(&r.source, r.flags);
         Ok(vm.new_string(s))
     });
     vm.def(re, "to_s", 0, |vm, a| {
-        let Some(Body::Regexp(r)) = vm.heap_body(vm.recv(&a)) else { unreachable!() };
+        let Some(r) = vm.heap.external::<RegexpData>(vm.recv(&a)) else { unreachable!() };
         let s = regexp_to_s_bytes(&r.source, r.flags);
         Ok(vm.new_string(s))
     });
     let eq: Builtin = |vm, a| {
         let (x, y) = (vm.recv(&a), vm.arg(&a, 0));
-        Ok(Value::bool(match (vm.heap_body(x), vm.heap_body(y)) {
-            (Some(Body::Regexp(p)), Some(Body::Regexp(q))) => p.source == q.source && p.flags == q.flags,
+        Ok(Value::bool(match (vm.heap.external::<RegexpData>(x), vm.heap.external::<RegexpData>(y)) {
+            (Some(p), Some(q)) => p.source == q.source && p.flags == q.flags,
             _ => false,
         }))
     };
@@ -1557,7 +1550,7 @@ fn sub_gsub(vm: &mut Vm, a: &Args, global: bool, bang: bool) -> Result {
     let mut hash = false;
     if a.argc == 2 {
         let r = vm.arg(a, 1);
-        if matches!(vm.heap_body(r), Some(Body::Hash(_))) {
+        if vm.heap.external::<crate::hash::RHash>(r).is_some() {
             hash = true;
         } else {
             rep = Some(crate::builtins::str_bytes_at(vm, a, 1)?);

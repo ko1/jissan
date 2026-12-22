@@ -2,8 +2,9 @@
 
 Status (2026-12-22, heap-0): **design and measurements only; no code in `crates/` changed.**
 Since then: H1a (section 6.1) is built as `crates/garuby/src/heap2/`, not wired in; H0a
-(section 6.2) put the accessor API on today's heap and moved vm.rs's helpers to it (the
-builtin files are H0b).
+(section 6.2) put the accessor API on today's heap and moved vm.rs's helpers to it, and H0b
+(heap2-builtins) moved the builtin files to it: `Body` / `heap.get` are left in heap.rs and
+in vm.rs's H1b part only.
 docs/jit.md 4.1 kept `Value` = handle and `Vec<Object>` until stage 4 was measured, mainly to
 keep heap.rs safe Rust.  Asked whether to keep it or to redesign first (docs/jit.md 8,
 question 4), the user answered "性能を最優先で", and of `unsafe`: "最小限でいきましょう。ただ、
@@ -648,6 +649,32 @@ the cached ivar transition, `opt_ltlt`) and `opt_aset` (2), with `Vm::alloc(Obje
 &[Object]` in sclass_gc.rs, which reads an object through `Object::class()` and
 `Object::class_refs()`, and fiber.rs's trace).  `.ivars` outside heap.rs is then only a
 class's own (`Class::ivars`).
+
+**H0b as built** (heap2-builtins, 2026-12-22): the table above, file by file.  `grep -c
+'Body::'` and `heap.get` / `get_mut` are 0 in every file but heap.rs and vm.rs; vm.rs has 27
+lines left, all H1b's (`call_site`, `run_body`, `send_op*`, `slow_op`, `opt_aset`, and the
+definition of `Vm::heap_body`, now private, for `slow_op`'s `SplatArray` of a Range).
+`Vm::array_mut` is gone, `Heap::array_buf` is private; `Body` stays `pub` (vm.rs uses it).
+No accessor was added.  `alloc_body` is `alloc_kind -> Option<heap::Kind>` and `new_of_kind`
+(out of line; `Class#new` makes a plain object in line: binary_trees 15,022,301,062 with all
+kinds in line); `dup_with` and `subclass_dup` end in `copy_slots`, from the receiver read again
+after the allocation.  Instruction counts (min of 3, this machine):
+
+| bench | H0a | H0b | |
+|---|---:|---:|---:|
+| `p 1` | 17,592,465 | 17,593,907 | +1442 |
+| fib | 10,095,715,191 | 10,095,717,600 | +0.000 % |
+| tak | 33,153,839,676 | 33,153,842,516 | +0.000 % |
+| loop | 5,717,766,271 | 5,717,769,028 | +0.000 % |
+| gcd | 7,041,558,084 | 7,041,559,919 | +0.000 % |
+| binary_trees | 14,908,660,764 | 14,949,746,506 | +0.276 % |
+| alloc_small | 27,606,941,581 | 27,655,024,117 | +0.174 % |
+| optcarrot | 47,845,524,437 | 47,847,002,443 | +0.003 % |
+
+binary_trees' +41M is in `alloc_kind` (perf record: 3,860M against `alloc_body`'s 3,819M): its
+hot loop, the `subclass_of` walk over the classes without instances, is the same source
+compiled differently (not looked at further); the per-class allocation record of section 7
+removes the walk.
 
 Decided in H0a, and what H1b has to know:
 
