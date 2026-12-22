@@ -1,0 +1,360 @@
+# garuby JIT: the optimizer (stage 5)
+
+Status (2026-12-23): design, and a breakdown of today's machine code (master 8d24686, the JIT
+of stage 3: docs/jit.md 5.9).  The first pass (bundle O1 below) is described in section 6 when
+it lands.  docs/jit.md 6 lists stage 5 as (a)–(h); this memo orders them by what the breakdown
+says and cuts them into bundles a team can take.  Names: KASSAN (HIR), TOSSAN (LIR).
+
+Until now the JIT has no pass: the builder (jit/build.rs) translates BASSAN 1:1 and decides
+guards while it builds (a guard is left out if a constant, a typed op's result or a guard in a
+dominating block proves it; redefinition guards are kept as a set per block; a loop of typed
+ops alone gets its guards before it, `Pre`).  Everything below runs on the KASSAN after that.
+
+## 1. Where the instructions are
+
+`--jit`, this machine, instructions:u.  Method: `--jit-dump=kassan,tossan,asm`, `objdump` of the
+bytes, every machine instruction of the hot path put in a category by a script (static: the
+blocks one turn or one call runs), checked against `perf stat` totals; `perf record -e
+instructions:u` with `GARUBY_JIT_PERF_MAP=1` for the split between machine code and helpers
+(by symbol only: this CPU has no precise instruction event, so samples are not attributed to
+single instructions).  Scripts and raw output:
+`~/ruby/src/trials/2026-12-22-garuby-jit-teams/gates/jit-opt/breakdown/`.  Counts of turns and
+calls are from CRuby running the same program with counters.
+
+### 1.1 fib and tak: a call
+
+| per call | fib, a call that recurses | fib, a leaf | tak, a call that recurses | tak, a leaf |
+|---|---:|---:|---:|---:|
+| share of the calls | 50 % | 50 % | 25 % | 75 % |
+| **instructions** | **69** | **12** | **136** | **16** |
+| `call` / `ret`, moving `rbx` `r13`, the native frame | 13 | 3 | 23 | 3 |
+| stores to VM slots (arguments, values live across a call) | 5 | 0 | 18 | 0 |
+| loads from VM slots (entry, after a call) | 5 | 2 | 16 | 4 |
+| register moves | 7 | 1 | 16 | 2 |
+| nil into the callee's other registers | 4 | 0 | 12 | 0 |
+| depth check | 4 | 0 | 8 | 0 |
+| `EXC` check | 4 | 0 | 8 | 0 |
+| the frame record (one store a call) | 2 | 0 | 4 | 0 |
+| patch points (5-byte `nop`) | 6 | 1 | 8 | 1 |
+| Fixnum guards (`test`, `je`) | 6 | 2 | 6 | 4 |
+| overflow checks (`jo`) | 3 | 0 | 3 | 0 |
+| the program's arithmetic, compares and branches | 10 | 3 | 14 | 2 |
+
+Averaged: fib 40.5 a call (measured 41.14 with the start), tak 46.0 (99.2M calls, 4.46G).
+What the program itself needs is 10 of 69.  Per pass:
+
+* redundant patch points: fib 2 of the 6 (a `guard_not_redefined` and the patch point of the
+  `Call` after it, nothing with an effect between), tak 3 of 8.  The call's patch point is
+  made by the lowering, so it is bundle O2, not O1: fib −1.0 a call (−2.4 %), tak −0.75.
+* `x - 1` is `mov; sub 3; jo; add 1` and can be `sub 2; jo` (the same overflow): fib −1.0 a
+  call, tak −0.75 (O2, a lowering peephole).
+* the two Fixnum guards on the results of the recursive calls (fib 4 of 6 instructions):
+  nothing in the function proves them.  They go with inlining or with a return type the
+  callee's body proves (a fact with a dependency on that body): fib −2.0 a call.
+* nil-fill: fib −2.0, tak −3.0 a call with a map of written slots (O8).
+* depth check + `EXC` check + `call`/`ret` + argument stores and reloads: only inlining
+  removes them (one level of the recursion inlined halves the calls).
+* register moves and reloads: the allocator (O9); 2–4 a call.
+
+### 1.2 gcd: a turn of the loop
+
+15 instructions a turn (39.1M turns, 0.59G of the 2.20G): `idiv` with its `cqo` and tag
+arithmetic 6, the loop's compare and the rounding test 5, register moves 4.  No guard, no
+patch point (`Pre` took them).  The other 1.6G is the caller's top-level loop in the
+interpreter and `enter_jit` (3M entries): OSR and the entry, not the optimizer.  A pass can
+take 1 (`xor; cmp 0; jge` -> `xor; jns`) and the allocator 2 of the moves.
+
+### 1.3 mandelbrot: a turn of the inner loop
+
+7.03M turns; machine code is 84 % of the run's 1.83G; one turn's path is 237 instructions:
+
+| | instructions |
+|---|---:|
+| flonum box and unbox (`movq`, rotate, sign, the 0.0 case) | 88 |
+| flonum tag tests (3 `guard_flonum`, the "has a flonum" test of each box, `FloatOrInterp`'s test) | 47 |
+| register moves (most of them inside box / unbox sequences) | 32 |
+| integer adds and subtracts (all but the loop counter's belong to box / unbox) | 21 |
+| compares and branches (the loop, the escape test, the 0.0 cases) | 13 |
+| **the Float operations themselves** (`mulsd` `addsd` `subsd` `ucomisd`) | **11** |
+| patch points | 8 |
+| VM slot loads / stores, double spills | 10 |
+| the rest (the tests of two Fixnum guards, `movzx`, a Float constant, the overflow check) | 7 |
+
+So 135 of 237 are the encoding of flonums for sure, about 170 with the moves and adds inside those sequences.  10 doubles are boxed a turn; 6 of the 10
+tagged words (`zr*zr`, `zi*zi`, their difference, the two squares of the test and their sum)
+are read by nothing but snapshots: **they exist only for a side exit that is not taken**.
+
+* O1 (types, redefinition guards): the loop counter's guard (2), `guard_flonum` of `zr` and
+  `zi` (3 + 3; `zi` needs the type through the back edge after a guard), 7 of the 8 patch
+  points: −15 a turn, about −6 % of the run.  The guard of `max_iter` (2) needs hoisting (O4).
+* O3 (doubles not boxed): the six exit-only boxes alone are about −60; with loop-carried
+  doubles in xmm registers and no "has a flonum" test the turn is about 50 (11 Float ops, the
+  loop, the moves): the run about 0.5G (monoruby 0.41G).  The 16 % outside machine code
+  (0.29G) is mostly the two mixed operations a pixel (`2.0 * x / size`: a flonum with a
+  Fixnum is `Interp` today, through `jit_do_binary` / `opt_float`), which the same bundle types.
+
+### 1.4 nbody: a turn of the inner loop of `advance`
+
+2.0M turns, 5.56G.  By symbol: machine code 32.7 %, `jit_attr_get` 21.5 %, `jit_attr_set`
+11.4 %, the send of `Math.sqrt` 22 % (`send_slow` 8.1, `math::sqrt` 4.3, `send_op_full` 3.7,
+`send_op` 2.3, `invoke` 2.1, `jit_do_send` 1.5), the constant `Math` 4.5 % (`jit_do_const`,
+`get_constant`), `jit_aref` 3.5 %.  The 866 instructions of machine code a turn:
+
+| | instructions |
+|---|---:|
+| flonum box and unbox | 235 |
+| flonum tag tests (18 `guard_flonum` of attribute values, the boxes) | 117 |
+| register moves (helper arguments, around boxes) | 185 |
+| loads from VM slots after helper calls | 87 |
+| helper result checks (`MISS`, 0) | 46 |
+| helper calls | 23 |
+| patch points | 22 |
+| the Float operations themselves, double spills | 48 |
+| stores to VM slots | 18 |
+| the rest (loop, compares, integer adds) | 85 |
+
+* O1: the two loop counters' guards (4) and about 10 patch points: −14 of 2,780 (−0.5 %).
+* O7 (`Math.sqrt` as `sqrtsd` under a patch point, the constant under one): up to −26 % of the run.
+* O5 (`attr_*` and `Array#[]` in line, after the heap change): up to −36 %, and the reloads and
+  moves around 20 helper calls (about 250 of the 866).
+* O3: the boxes of the 18 intermediate results (about 200 of the 866); attribute values are
+  still unboxed when read (11 each) and boxed when stored.
+
+### 1.5 What the breakdown says about order
+
+The operations the programs ask for are 10–15 % of the instructions everywhere.  The rest is,
+by size: (1) flonum encoding (mandelbrot 75 %, nbody's machine code 40 %); (2) helper calls
+for things that are a load (nbody 60 % of the run; Optcarrot's ivars, docs/jit.md 5.9);
+(3) the call sequence (fib, tak: 75 %); (4) guards and patch points a pass can prove away
+(mandelbrot 6 %, fib 2.4 %, nbody 0.5 %).  O1 is (4): the smallest, but the type facts it
+computes are what (1) and inlining need first, and it touches no file of another team.
+
+## 2. What a pass may rely on, and must keep
+
+1. **SSA, block parameters.**  A value is defined once; `bassan::Cfg` gives dominators.  A VM
+   register that holds an SSA value is written by nobody else while the value is live
+   (`Binding` does not see register locals, design.md 6.6; a moving collector rewrites a
+   reference but not a class).  So "v is a Fixnum" is a fact of the value, true wherever it is
+   read, across `Interp` and `Call`.
+2. **Every way into machine code is a KASSAN edge.**  Facts flow along edges; an entry that
+   the KASSAN does not show (an OSR entry added by the lowering alone) would make every pass
+   and the builder's own dominance reasoning wrong.  An OSR body must have an entry block
+   whose jump to the header passes values of unknown type.  (Team jit-3b is building OSR: this
+   is the one thing O1 asks of it.)
+3. **Effects.**  `Kassan::has_effect()` (`Interp`, `FloatOrInterp`, `Call`) is the only way
+   the world changes: methods and operators are redefined, objects change shape, the heap
+   moves.  The verifier's rule stays: no effect between a snapshot and a guard naming it.
+4. **Snapshots.**  A snapshot is the interpreter's state at a pc: for each register the
+   interpreter may read from there, where its value is.  A pass may delete a snapshot nothing
+   names; may replace a place by an equal one (a constant, later an unboxed double or a field
+   of an object not allocated); may **not** drop an entry (the builder computed the list from
+   liveness: a register left out is read as garbage after the exit).  A guard may be deleted,
+   or moved **earlier** to a snapshot of its own (leaving early is sound, it only speculates:
+   docs/jit.md 5.4); never moved later across an effect.
+5. **A value used only by snapshots is exit-only.**  Its computation must stay possible at
+   the exit, not on the path: that is what O3 (boxes) and O10 (allocations) use.  Dead-code
+   removal must count a snapshot's use as a use.
+6. **Redefinition and method dependencies are taken from the KASSAN before the passes**
+   (jit/mod.rs `redef`, `deps`), so deleting a guard never deletes the dependency that
+   invalidates the body.
+7. **Roots are in `ec.regs`** (docs/jit.md 3.1, 1): a value that may be a heap reference has
+   a register and is in it across every call.  A pass that makes a value (none in O1) gives it
+   `NO_REG` only if it is an immediate.
+8. **The verifier runs again after the passes** (`kassan::verify`), and jissan's after the
+   lowering, at every compile.  `GARUBY_JIT_OPT=0` runs no pass; `--jit-dump=kassan` prints
+   the function before and after.
+
+## 3. The passes, in pipeline order
+
+`crates/garuby/src/jit/opt/`: `mod.rs` (`run`, the order, the switch), one file a pass.
+
+| # | pass | needs | ZJIT / YJIT (docs/jit-survey.md 3.1) | waits for the heap (heap-4) | bundle |
+|---|---|---|---|---|---|
+| 1 | **types**: a fixpoint over the CFG of "is a Fixnum / flonum" per value and point (constants, typed results, guards, block parameters whose arguments all are); deletes proven `guard_fixnum` / `guard_flonum` | 1, 2 | ZJIT `infer_types` + guard removal in `optimize`; YJIT tracks types per basic block version | no | O1 |
+| 2 | **redef**: which redefinition guards hold on every path with no effect since; as patch points, any one covers all the body's (invalidation patches the whole body) | 3, 6 | ZJIT `remove_redundant_patch_points`; YJIT none (asserts per block) | no | O1 |
+| 3 | **fold / dce**: typed ops on constants; pure values nothing reads; snapshots nothing names | 4, 5 | ZJIT `fold_constants`, `eliminate_dead_code`; YJIT none | no | O1 |
+| 4 | **lowering-side checks**: the `Call`'s patch point when one is available, `FloatOrInterp`'s load of the redefinition byte as a patch point, `x - const` without the retag | 2's result | — | no | O2 |
+| 5 | **unboxed doubles**: Float-typed values live in xmm registers; a snapshot's place says "box me"; mixed Fixnum / Float ops | 1, 5 | ZJIT and YJIT box every Float result (heap or flonum); monoruby keeps doubles in xmm | no (a heap Float made at an exit uses the allocator as it is) | O3 |
+| 6 | **guards out of loops**: type guards of values from outside a loop, and of parameters proven per turn, before the loop (`Pre` for loops with effects); later loads | 1, 4 | ZJIT, YJIT: none | type guards no; loads yes | O4 |
+| 7 | **heap reads in line + load forwarding**: `attr_*`, ivars, `Array#[]` / `size`; one shape guard per object per effect-free region; store-to-load forwarding | 3 | ZJIT has both; YJIT in line, no forwarding | **yes** | O5 |
+| 8 | **inlining**: small Ruby methods, `yield` and the block into prelude iterators; snapshots with several frames | 1, 4, patch points by (class, name) | ZJIT inlines small methods and has lazy frames; YJIT inlines only trivial leaf builtins | no for methods; ivar-heavy callees pay off after O5 | O6 |
+| 9 | **builtins as instructions**: `Math.sqrt`, `Integer#[]`, `Float#abs` ... under a patch point for the method | 3 | both (cfunc specialization, `sqrt` not) | no | O7 |
+| 10 | **no nil-fill**: the call site's descriptor says which callee slots are written; `jit_fill` nils the rest when a record is made | — | ZJIT / YJIT: conservative stack scan, no fill | no | O8 |
+| 11 | **allocator quality** | — | — | no | O9 |
+| 12 | **allocations removed**: objects, Arrays, environments that do not escape; rebuilt at exits | 5, 8 | ZJIT: none beyond its environment invariant | **yes** | O10 |
+
+Passes 1–3 run to a fixpoint together (a folded constant proves a guard); 5 and 6 run after
+them; 8 runs first of all once it exists (it creates the redundancy the others remove) and
+the group is run again.
+
+## 4. The passes one by one
+
+### 4.1 Types and guards (O1)
+
+Facts: two bits a value (Fixnum, flonum).  A fact is made by a `Const`, a `FixnumArith` /
+`FloatArith` result (true everywhere), a guard (true after it), and a block parameter all of
+whose incoming arguments have the fact at the end of their blocks.  Solved as a forward
+"must" problem over the blocks in reverse postorder, optimistic at back edges, to the
+greatest fixpoint: this proves a loop counter (entered with a constant, stepped by
+`fixnum_add`) and a value guarded once on every turn before the back edge, which the
+builder's dominator rule does not (it knows loop parameters only in loops without effects).
+A handler block's exception parameter is unknown.
+
+Types from comparisons (`x == 1` true, `nil?` false): nothing consumes them yet; they come
+with class guards (O5).  Class facts (`GuardHeapClass`, shapes) are the same analysis with a
+larger fact set and a kill at effects for shapes.
+
+### 4.2 Redefinition guards and the checks that are left (O1, O2)
+
+Since docs/jit.md 5.8 a `guard_not_redefined` is a patch point when no operator the body
+names is redefined at compile time, and an invalidation patches every patch point of the
+body.  So a patch point is needed only as the first thing after an effect on each path
+(nothing between two patch points can redefine anything): "available" is one bit, set by a
+guard, cleared by an effect, met over predecessors.  When the body is not patchable (an
+operator is redefined already) the guards are loads and tests of different bits: then only a
+guard of the same (operator, class) covers another.
+
+What machine code still checks after O1, from the breakdown: the entry's patch point (1 a
+call: redundant, a retired body is not entered; an OSR entry needs its own); the `Call`'s
+patch point (O2); depth and `EXC` (2 + 2 a call); `MISS` and error results of helpers (2 a
+helper call); `FloatOrInterp`'s load of `Vm::redefined` (2 an op: can be a patch point, O2);
+the class guard of a receiver that is not `self` or a Fixnum (a helper call: a load and
+compare after the heap change); the method serial, class and shape inside the `attr_*`
+helpers (O5); overflow (`jo`); the record test of a `full` call site.
+
+### 4.3 Constants, common subexpressions, dead code (O1; CSE with O5)
+
+Folding is cheap and nearly idle today (BASSAN has few constant operands of typed ops); it
+matters after inlining.  Dead code: a pure value (`Const`, typed results) nothing reads; a
+`FixnumArith` nothing reads may go with its overflow exit (the interpreter would compute a
+value nobody reads), its guards stay.  CSE of typed ops is not worth a pass (Ruby code rarely
+repeats `a + b`); of loads and guards it is O5.
+
+**What a snapshot keeps alive.**  Liveness for snapshots is the interpreter's (the builder
+computes it): a value the interpreter would read after the exit stays computable.  The cost
+is not the value but its *materialized form*: mandelbrot boxes 6 doubles a turn for exits
+only.  The rule (2.5) lets each later pass move the materialization into the exit's
+description instead of deleting the entry.
+
+### 4.4 Doubles not boxed (O3)
+
+Today every KASSAN value is a tagged word; `FloatArith` unboxes operands (8 instructions
+each unless a dominating use did), computes, boxes (12) and leaves if the result has no
+flonum.  Design:
+
+* **A representation per value, chosen by a pass, not new instructions.**  `repr[v]` is
+  `Word` or `Double`.  `Double`: results of `FloatArith`, and block parameters whose
+  arguments are all `Double` or flonum constants and whose type is Float (4.1 gives it).  The
+  lowering keeps a `Double` value in an xmm register (class `F64`, spilled to the native
+  frame: not a root) and makes the word only where a word is needed: an `Interp` / `Call`
+  operand (before the store to its slot), `return`, an edge into a `Word` parameter.
+* **The type becomes Float, not flonum**: a `Double` value need not have a flonum.  Making
+  its word is `rb_float_new_inline`'s test and, if it fails, a helper that allocates a Float
+  (a GC point like any helper call: the word goes to its slot).  So `FloatArith` no longer
+  leaves, and the `FloatOrInterp` form (docs/jit.md 5.3) is needed only where an operand may
+  not be a Float.
+* **Snapshots**: `Place::Double(n)`: value `n` is a double; the exit boxes it (flonum or
+  allocation) after it stored the other registers (docs/jit.md 4.2).  jissan: a stub's place
+  can be an xmm register or a native-frame double; the exit tail saves the xmm registers
+  (cold path).  `Vm::jit_exit` boxes.
+* Mixed operands: a Fixnum with a Float is `cvtsi2sd` (exact up to 2^53; above, `Interp`).
+* A heap Float as an operand (a guard that accepts both forms and a load) waits for the heap.
+* Files: jit/opt (repr), kassan.rs (`Place`), lower.rs, rt.rs (`jit_exit`), jissan (F64
+  places, the tail).  Not startable while jit-3b works in lower.rs / rt.rs.
+
+### 4.5 Inlining (O6)
+
+* **What**: a `Call` whose callee is small (by BASSAN instructions) and has no `Try`; then
+  `yield` whose block is the literal block of an inlined call (`each`, `times`, `step` are
+  Ruby in the prelude: inlining the iterator makes the block's function a constant).
+* **Frames**: the callee's values keep the registers they would have in a real frame: slot
+  `caller.frame + r` (C1: spare slots of the caller's window, still in `ec.regs`).  Nothing
+  is written for the frame until something needs it.
+* **What needs it, and how it is made**: (a) a helper call inside the inlined body: machine
+  code first writes the one-word `COMPACT` record of docs/jit.md 5.7 (one store) and
+  advances `r13`; `jit_sync` / `jit_fill` then make the real record, so `sp`, backtraces,
+  `binding` and the collector see an ordinary frame.  (b) a side exit: the snapshot lists
+  entries of frame 1.. (`Entry::frame` exists), and the exit record names the call sites'
+  descriptors; `jit_exit` pushes the records and resumes the innermost frame; the outer
+  frames are then frames whose callee returns into the interpreter (`jit_leave` does that
+  for native frames today).  A callee without helper calls (an accessor, arithmetic) never
+  writes anything.
+* **Invalidation**: by (class, name) as for native calls (docs/jit.md 5.6); the patch point
+  before the inlined body.
+* **Budget**: callee size, depth 2–3, total growth; recursion one level (fib: half the calls).
+* Environments of inlined blocks (captured variables back in registers) are O10.
+
+### 4.6 Allocations removed; work moved out of loops (O10, O4)
+
+* Escape analysis after inlining: an object / Array / environment / Float box that reaches no
+  `Interp`, no store into the heap and no `return` is not allocated; its fields are values; a
+  snapshot's place says "allocate with these fields" (2.5).  Needs in-line allocation and
+  field layout: after the heap change.
+* LICM, first step (no heap): a type guard of a value defined outside the loop, sitting in a
+  block every turn runs, moves before the loop under a snapshot of the entering edge (`Pre`'s
+  form, docs/jit.md 5.4), also for loops with effects (types do not change, 2.1).  A failing
+  hoisted guard is a speculation gone wrong: the exit limit and `Jit::no_hoist` bound it.
+  Second step: loads and shape guards, with "no effect in the loop writes this" from O5's
+  alias classes.
+
+### 4.7 Where values live (O8, O9)
+
+The invariant stays (2.7).  From the breakdown:
+
+* **Stores to slots.**  A store of `v` to its home before a call is needed if `v` is live
+  after the call and (a) may be a heap reference (a root), or (b) is read back from the slot
+  (every value is today: all allocatable registers are caller-saved), or (c) an exit or
+  `Interp` after the call reads the slot.  With 4.1's types, (a) is false for Fixnums and
+  flonums: such a value could live across a call in a callee-saved register (`r14 r15 rbp`
+  are reserved) at the price of a save and restore in bodies that use them.  Not before the
+  call sequence itself is smaller.
+* **A store that no root map needs**: the argument stores into the callee's frame and the
+  one-word record are the call; the caller's own stores (tak 18 a call that recurses) are
+  values live across the call and stay until inlining.
+* **nil-fill** (fib 4, tak 12 a call that recurses): the collector must not read a slot
+  nobody wrote, and the interpreter expects nil in some.  A callee that returns without a
+  helper call is never scanned.  So: the descriptor of a call site (and the pc a helper is
+  called with, for the top frame) says which slots machine code has written; `jit_fill`
+  writes nil into the others when it makes the record.  This is a root map for frames of
+  machine code only; the interpreter's nil-fill is docs/jit.md 4.2's stage 5g.
+* **Allocator** (jissan): parameters loaded at entry though one arm does not read them (tak's
+  leaf: 4 loads for 3 reads), a value reloaded after each call though read after the next
+  one only, moves between a call's result and the next block's parameter.  docs/jit-survey.md
+  C5 (live-range splitting at calls is there; splitting by use position is not).
+
+## 5. Bundles
+
+In the order recommended.  "Files" says what a team would collide on.
+
+| bundle | what | files | expected (from section 1) | after |
+|---|---|---|---|---|
+| **O1** | types, redef, fold / dce (4.1–4.3) | jit/opt/ (new), 10 lines of jit/mod.rs | mandelbrot −6 %, nbody −0.5 %, the others within noise | — (this memo's agent) |
+| **O3** | doubles not boxed, mixed ops (4.4) | jit/opt, kassan.rs, lower.rs, rt.rs, jissan | mandelbrot 1.83G -> about 0.5G; nbody −4 % now, more after O5 / O7 | jit-3b out of lower.rs / rt.rs |
+| **O7** | `Math.sqrt` and the constant under patch points; then the other hot builtins by the stats | build.rs, lower.rs, mod.rs (deps) | nbody up to −26 % | jit-3b's builtin calls |
+| **O5** | `attr_*`, ivars, `Array#[]` in line; shape-guard and load forwarding | build.rs, lower.rs, kassan.rs, jit/opt | nbody up to −36 %; Optcarrot's 273M ivar reads | **heap-4** |
+| **O6** | inlining: methods, then `yield` and blocks | jit/opt, build.rs (a callee's KASSAN on demand), lower.rs, rt.rs (`jit_exit` with frames) | fib one level: about −35 %; Optcarrot unmeasured | jit-3b's native `yield`; O1 |
+| **O2** | lowering-side checks (4.2), `x - const` | lower.rs, kassan.rs (a bit on `Call`) | fib −5 %, tak −3 %, mandelbrot −2 % | O1 |
+| **O8** | no nil-fill for native frames | lower.rs, rt.rs / enter.rs (`jit_fill`), descriptors | fib −5 %, tak −6.5 % | jit-3b |
+| **O4** | type guards out of loops with effects | jit/opt, build.rs (`Pre`'s snapshot as a function) | mandelbrot −1 %, nbody −0.2 %; loads later | O1; loads after O5 |
+| **O9** | allocator | jissan | fib, tak 2–4 a call | — |
+| **O10** | escape analysis, environments | jit/opt, heap | Optcarrot's blocks; unmeasured | O5, O6 |
+
+O3, O7 and O5 are where the instructions are (1.5).  O1 is first because it is free of
+collisions and O3 / O6 read its facts.
+
+## 6. Checked, and not
+
+Checked: the tables of section 1 (the scripts' output, the totals against `perf stat`: fib
+40.5 computed / 41.14 measured a call, tak 46.0 / 44.9, nbody's machine code 866 a turn x
+2.0M = 1.73G against 32.7 % of 5.56G = 1.82G, mandelbrot 237 x 7.03M = 1.67G against 84 % of
+1.83G = 1.54G: the static path is the longest one, a turn that escapes is shorter).  The
+builder's rules quoted in the introduction (jit/build.rs `known`, `redef`, `hoist`).  That an
+invalidation patches every patch point of a body (jit/mod.rs, `BodyInfo::sites` / `len`).
+
+Not checked: time (instruction counts only; a 5-byte `nop` costs less time than its count
+says, a mispredicted guard more).  Every "expected" figure of section 5 beyond O1's is an
+estimate from the tables, not a build.  ZJIT's and YJIT's passes are as docs/jit-survey.md
+3.1 read them at 3732ab9a9f, not read again.  Optcarrot has no table here (its hot code is
+ivar helpers, docs/jit.md 5.9; a breakdown is useful after heap-4 changes them).  The
+category script reads instruction text: moves and adds inside a box sequence are counted as
+moves and adds (the notes under 1.3 say how many).
