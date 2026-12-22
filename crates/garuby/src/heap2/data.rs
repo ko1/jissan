@@ -2,18 +2,46 @@
 //! Binding and a Method, which are in line (`Inline`), and the Rust payloads of the `EXTERNAL`
 //! kinds (`External`).
 //!
-//! `ProcData`, `BindingData` and `MethodData` are heap.rs's with the same field names, laid out
-//! for raw memory (`repr(C)`, the `Value`s first: the collector traces those words and copies
-//! the rest).  heap.rs's go with it at the switch (docs/heap2.md 6.7).
+//! `ProcData`, `BindingData` and `MethodData` are laid out for raw memory (`repr(C)`, the
+//! `Value`s first: the collector traces those words and copies the rest).
 
 use super::object::{External, Kind};
 use crate::bigint::BigInt;
 use crate::hash::RHash;
-use crate::heap::{ExceptionData, Place};
 use crate::insn::{FuncId, Sym};
 use crate::regexp_stub::{MatchDataData, RegexpData};
 use crate::value::{ClassId, Value};
 use std::mem::{align_of, offset_of, size_of};
+
+/// A frame in a backtrace, as the control frame stack had it when the exception was raised; the
+/// label (`Object#foo`, `block in ...`) is made when it is shown.
+#[derive(Clone, Copy, Debug)]
+pub struct Place {
+    /// The function of a Ruby frame; `None` for a builtin.
+    pub func: Option<crate::insn::FuncId>,
+    /// The method (its owner and name); `None` in a class body or the top level.
+    pub method: Option<(ClassId, Sym)>,
+    /// (file, line); a builtin's is its caller's.
+    pub at: (u32, u32),
+}
+
+/// `break` / `return` out of a block, passing through the frames between.
+#[derive(Clone, Copy, Debug)]
+pub struct Jump {
+    /// `break`: the handle of the block (its call returns `value`); `return`: the base of the
+    /// method's frame (the method returns `value`).
+    pub is_break: bool,
+    pub tag: usize,
+    pub value: Value,
+}
+
+#[derive(Debug)]
+pub struct ExceptionData {
+    pub msg: String,
+    pub backtrace: Vec<Place>,
+    pub jump: Option<Jump>,
+}
+
 
 /// A Proc: a block or lambda that outlived the call it was given to, or `&:name`.
 #[repr(C)]
@@ -119,6 +147,89 @@ pub enum ClassRefs<'a> {
     Method(&'a MethodData),
     Exception(&'a ExceptionData),
 }
+
+/// What an allocation was handed, while the collection before it runs (docs/heap2.md 6.5.3
+/// (2)): `Vm::collect` forwards its values with the roots, and the allocation reads them after.
+pub trait Pending {
+    /// Every reference it holds.
+    fn trace(&mut self, f: &mut dyn FnMut(&mut Value));
+    /// What of it names classes besides its values (sclass_gc.rs).
+    fn class_refs(&self) -> ClassRefs<'_> { ClassRefs::None }
+}
+
+impl Pending for () {
+    fn trace(&mut self, _: &mut dyn FnMut(&mut Value)) {}
+}
+
+impl Pending for Value {
+    fn trace(&mut self, f: &mut dyn FnMut(&mut Value)) { f(self) }
+}
+
+impl<const N: usize> Pending for [Value; N] {
+    fn trace(&mut self, f: &mut dyn FnMut(&mut Value)) { self.iter_mut().for_each(f) }
+}
+
+impl Pending for Vec<Value> {
+    fn trace(&mut self, f: &mut dyn FnMut(&mut Value)) { self.iter_mut().for_each(f) }
+}
+
+/// Both of a pair (an exception's data and the values of its instance variables).
+impl<A: Pending, B: Pending> Pending for (A, B) {
+    fn trace(&mut self, f: &mut dyn FnMut(&mut Value)) {
+        self.0.trace(f);
+        self.1.trace(f);
+    }
+    fn class_refs(&self) -> ClassRefs<'_> { self.0.class_refs() }
+}
+
+impl Pending for ProcData {
+    fn trace(&mut self, f: &mut dyn FnMut(&mut Value)) {
+        f(&mut self.self_v);
+        f(&mut self.env);
+        f(&mut self.outer);
+    }
+    fn class_refs(&self) -> ClassRefs<'_> { ClassRefs::Proc(self) }
+}
+
+impl Pending for BindingData {
+    fn trace(&mut self, f: &mut dyn FnMut(&mut Value)) {
+        f(&mut self.env);
+        f(&mut self.self_v);
+        f(&mut self.blk);
+    }
+    fn class_refs(&self) -> ClassRefs<'_> { ClassRefs::Binding(self) }
+}
+
+impl Pending for MethodData {
+    fn trace(&mut self, f: &mut dyn FnMut(&mut Value)) { f(&mut self.recv) }
+    fn class_refs(&self) -> ClassRefs<'_> { ClassRefs::Method(self) }
+}
+
+impl Pending for RHash {
+    fn trace(&mut self, f: &mut dyn FnMut(&mut Value)) { self.each_value_mut(&mut |v| f(v)) }
+}
+
+impl Pending for ExceptionData {
+    fn trace(&mut self, f: &mut dyn FnMut(&mut Value)) {
+        if let Some(j) = &mut self.jump {
+            f(&mut j.value);
+        }
+    }
+    fn class_refs(&self) -> ClassRefs<'_> { ClassRefs::Exception(self) }
+}
+
+impl Pending for BigInt {
+    fn trace(&mut self, _: &mut dyn FnMut(&mut Value)) {}
+}
+
+impl Pending for RegexpData {
+    fn trace(&mut self, _: &mut dyn FnMut(&mut Value)) {}
+}
+
+impl Pending for MatchDataData {
+    fn trace(&mut self, _: &mut dyn FnMut(&mut Value)) {}
+}
+
 
 impl External for RHash {
     const KIND: Kind = Kind::Hash;

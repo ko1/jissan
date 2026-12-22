@@ -5,7 +5,7 @@
 //! `method_missing` answers (`respond_to_missing?` is true) gives a Method that calls it.
 
 use crate::builtins::inspect;
-use crate::heap::MethodData;
+use crate::heap2::MethodData;
 use crate::insn::intern;
 use crate::insn::Sym;
 use crate::value::{ClassId, Kind, Value};

@@ -1259,12 +1259,13 @@ fn ary_best(vm: &mut Vm, a: &Args, min: bool) -> Result {
         let Some(&v) = vm.array(vm.recv(a)).unwrap().get(i) else { break Ok(vm.root(slot)) };
         i += 1;
         let best = vm.root(slot);
+        // `v` is a root over the comparison (`<=>` or the block may collect).
+        let rv = vm.push_root(v);
         let replace = if a.blk == NO_BLOCK {
             ary_cmp(vm, best, v, a.top()).map(|o| o == if min { Ordering::Greater } else { Ordering::Less })
         } else {
-            vm.push_root(v);
             let c = vm.yield_block(a, &[v, best]);
-            let v = vm.pop_root();
+            let (v, best) = (vm.root(rv), vm.root(slot));
             c.and_then(|c| {
                 if c.is_fixnum() {
                     return Ok(if min { c.as_fixnum() < 0 } else { c.as_fixnum() > 0 });
@@ -1276,12 +1277,10 @@ fn ary_best(vm: &mut Vm, a: &Args, min: bool) -> Result {
                 Ok(vm.send(c, op, &[Value::fixnum(0).unwrap()], a.top())?.truthy())
             })
         };
+        let v = vm.pop_root();
         match replace {
             Err(e) => break Err(e),
-            Ok(true) => {
-                vm.pop_root();
-                vm.push_root(v);
-            }
+            Ok(true) => vm.ec.roots[slot] = v,
             Ok(false) => {}
         }
     };
@@ -1291,13 +1290,30 @@ fn ary_best(vm: &mut Vm, a: &Args, min: bool) -> Result {
 
 /// `x <=> y` (or the block's value for the pair) as an Ordering; nil raises "comparison of X with Y failed" (CRuby's rb_cmpint).
 fn pair_cmp(vm: &mut Vm, a: &Args, x: Value, y: Value) -> Result<Ordering> {
+    // `<=>` or the block may collect: the pair is read again for the message.
+    let (rx, ry) = (vm.push_root(x), vm.push_root(y));
+    let r = pair_cmp_rooted(vm, a, rx, ry);
+    vm.ec.roots.truncate(rx);
+    r
+}
+
+fn pair_cmp_rooted(vm: &mut Vm, a: &Args, rx: usize, ry: usize) -> Result<Ordering> {
+    let (x, y) = (vm.root(rx), vm.root(ry));
     if a.blk == NO_BLOCK {
         return match compare_or_none(vm, x, y, a.top())? {
             Some(o) => Ok(o),
-            None => err(ClassId::ARGUMENT_ERROR, crate::builtins::cmp_failed_msg(vm, x, y)),
+            None => {
+                let (x, y) = (vm.root(rx), vm.root(ry));
+                err(ClassId::ARGUMENT_ERROR, crate::builtins::cmp_failed_msg(vm, x, y))
+            }
         };
     }
     let c = vm.yield_block(a, &[x, y])?;
+    let (x, y) = (vm.root(rx), vm.root(ry));
+    pair_cmp_value(vm, a, x, y, c)
+}
+
+fn pair_cmp_value(vm: &mut Vm, a: &Args, x: Value, y: Value, c: Value) -> Result<Ordering> {
     if c.is_fixnum() {
         return Ok(c.as_fixnum().cmp(&0));
     }
@@ -1305,7 +1321,10 @@ fn pair_cmp(vm: &mut Vm, a: &Args, x: Value, y: Value) -> Result<Ordering> {
         return err(ClassId::ARGUMENT_ERROR, crate::builtins::cmp_failed_msg(vm, x, y));
     }
     let zero = [Value::fixnum(0).unwrap()];
-    if vm.send(c, intern(">"), &zero, a.top())?.truthy() {
+    vm.push_root(c);
+    let gt = vm.send(c, intern(">"), &zero, a.top());
+    let c = vm.pop_root();
+    if gt?.truthy() {
         return Ok(Ordering::Greater);
     }
     Ok(if vm.send(c, intern("<"), &zero, a.top())?.truthy() { Ordering::Less } else { Ordering::Equal })
@@ -1444,8 +1463,13 @@ fn blk_ord(vm: &Vm, r: Value, x: Value, y: Value) -> Result<Ordering> {
 /// Compare two candidates (the keys when `by`): with the block as comparator, or by `<=>`.
 fn nb_cmp(vm: &mut Vm, a: &Args, by: bool, x: Value, y: Value) -> Result<Ordering> {
     if !by && a.blk != NO_BLOCK {
-        let r = vm.yield_block(a, &[x, y])?;
-        return blk_ord(vm, r, x, y);
+        // The block may collect: the pair is read again for the message.
+        let rx = vm.push_root(x);
+        vm.push_root(y);
+        let r = vm.yield_block(a, &[x, y]);
+        let (y, x) = (vm.pop_root(), vm.pop_root());
+        debug_assert_eq!(rx, vm.ec.roots.len());
+        return blk_ord(vm, r?, x, y);
     }
     compare(vm, x, y, a.top())
 }
@@ -1803,9 +1827,12 @@ fn range_minmax(vm: &mut Vm, a: &Args, is_max: bool) -> Result {
     if !generic {
         if !is_max {
             let c = if e == Value::NIL { Ordering::Less } else { compare(vm, b, e, top)? };
+            // `<=>` may have collected: the ends are read again.
+            let b = range_parts(vm, vm.recv(a)).0;
             return Ok(if c == Ordering::Greater || (c == Ordering::Equal && excl) { Value::NIL } else { b });
         }
         let c = if b == Value::NIL { Ordering::Less } else { compare(vm, b, e, top)? };
+        let (b, e, _) = range_parts(vm, vm.recv(a));
         if c == Ordering::Greater {
             return Ok(Value::NIL);
         }

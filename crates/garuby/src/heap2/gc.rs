@@ -5,9 +5,8 @@
 //! (`ptr` fixed), and one whose slots were out of line (`SHAPE_EXT`) is laid out in line.  Dead
 //! objects are not visited.
 
-use super::data::ClassRefs;
+use super::data::{ClassRefs, ExceptionData};
 use super::object::*;
-use crate::heap::ExceptionData;
 use crate::value::{ClassId, Value};
 
 /// A place in to-space: what was copied before it.

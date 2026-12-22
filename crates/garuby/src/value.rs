@@ -1,7 +1,7 @@
 //! Tagged VALUE: Fixnum (63 bits, low bit 1 as in CRuby), flonum (low bits 10, CRuby's encoding,
 //! docs/float.md), nil, true, false, Symbol, a class (an index into the VM's class table, which
-//! does not move), or a reference to a heap object (its index in the heap and the epoch of the
-//! heap, see heap.rs).
+//! does not move), or a reference to a heap object: its address (`heap/`), which a collection
+//! changes.
 
 use crate::insn::Sym;
 
@@ -134,15 +134,14 @@ pub enum Kind {
     True,
     False,
     Class(ClassId),
-    /// A heap object: its index (valid in the current epoch only).
-    Object(u32),
+    /// A heap object.
+    Object,
     Symbol(Sym),
     /// An optional argument that was not given (never a Ruby value).
     Undef,
 }
 
 const TAG_CLASS: u64 = 0x2c;
-const TAG_OBJECT: u64 = 0x1c;
 const TAG_SYMBOL: u64 = 0x0c;
 
 impl Value {
@@ -163,22 +162,18 @@ impl Value {
     pub fn from_i32(n: i32) -> Value { Value(((n as i64 as u64) << 1) | 1) }
     pub fn bool(b: bool) -> Value { if b { Value::TRUE } else { Value::FALSE } }
     pub const fn class(id: ClassId) -> Value { Value((id.0 as u64) << 8 | TAG_CLASS) }
-    /// A reference to heap object `index` in heap epoch `epoch`.
-    pub fn object(index: u32, epoch: u16) -> Value { Value((index as u64) << 24 | (epoch as u64) << 8 | TAG_OBJECT) }
-    /// (index, epoch) of a reference.
-    #[inline]
-    pub fn object_parts(self) -> Option<(u32, u16)> { (self.0 & 0xff == TAG_OBJECT).then_some(((self.0 >> 24) as u32, (self.0 >> 8) as u16)) }
-    pub fn is_object(self) -> bool { self.0 & 0xff == TAG_OBJECT }
+    /// A reference to a heap object: its address, 8-byte aligned and never 0 (`false`).
+    #[inline(always)]
+    pub fn is_object(self) -> bool { self.0 & 7 == 0 && self.0 != 0 }
     /// The bits, for the hash of an immediate.
     pub fn raw(self) -> u64 { self.0 }
     /// The value of these bits (machine code's words, docs/jit.md 4.1).
     pub(crate) fn from_raw(bits: u64) -> Value { Value(bits) }
     pub fn symbol(s: Sym) -> Value { Value((s.0 as u64) << 8 | TAG_SYMBOL) }
 
-    // The reference of the heap of docs/heap2.md (`heap2/`, not wired in yet): the object's
-    // address, 8-byte aligned and never 0, so no immediate and no `Value::object` is one.
-    #[inline]
-    pub fn is_ref(self) -> bool { self.0 & 7 == 0 && self.0 != 0 }
+    /// `is_object`, as the heap calls it.
+    #[inline(always)]
+    pub fn is_ref(self) -> bool { self.is_object() }
     /// Only the heap makes a reference and reads its address (docs/unsafe.md 4.1).
     #[inline]
     pub(crate) fn from_addr(a: usize) -> Value { Value(a as u64) }
@@ -273,11 +268,13 @@ impl Value {
         if self.is_fixnum() {
             return Kind::Fixnum;
         }
+        // Before the other tags: `class_of` of an object is each send's.
+        if self.is_object() {
+            return Kind::Object;
+        }
         match self.0 & 0xff {
             TAG_CLASS => Kind::Class(ClassId((self.0 >> 8) as u32)),
-            TAG_OBJECT => Kind::Object((self.0 >> 24) as u32),
             TAG_SYMBOL => Kind::Symbol(Sym((self.0 >> 8) as u32)),
-            // After the tags of objects, so that `class_of` of an object (each send) does not test it.
             _ if self.is_flonum() => Kind::Flonum,
             _ => match self {
                 Value::NIL => Kind::Nil,
@@ -298,7 +295,7 @@ impl Value {
             Kind::True => "true".into(),
             Kind::False => "false".into(),
             Kind::Class(c) => BUILTIN_CLASSES.get(c.0 as usize).map_or_else(|| format!("class#{}", c.0), |c| c.0.to_string()),
-            Kind::Object(i) => format!("object#{i}"),
+            Kind::Object => "object".into(),
             Kind::Symbol(s) => symbol_inspect(&s.name()),
             Kind::Undef => "undef".into(),
         }
