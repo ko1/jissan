@@ -996,6 +996,20 @@ TIMEOUT 1; `JIT=1` PASS 420,827 / FAIL 473,451 / CRASH 0 / TIMEOUT 1 (the same f
 `t/hand/bf25_invalid_retry_1218.rb`).  Nothing was added to the skip list; the run's memory
 limit was 24 GB (the CRuby reference of three files needs 4-8 GB each).
 
+### 5.5 Interpreter ops for stage 3 to know (interp1-attr, 2026-12-22)
+
+- New ops `opt_size` / `opt_length` (one `Op::OptSize`, `code::OPT_LENGTH` in its site operand
+  for `opt_length`; `Insn::Size`): `recv.size` /
+  `recv.length` with a receiver but self, no arguments and no block.  `run` and `jit_step` have
+  an arm for an Array (`(redefined[BOP_SIZE] | redefined[BOP_LENGTH]) & ARRAY_FLAG == 0`);
+  String and Hash are in `opt_size` (from `opt_op`).  The builder has no case: they are
+  `Interp`.  `to_s` has a redefinition bit too (`BOP_TO_S`, used by the `to_s` op).
+- `concat_strings` takes a template literal (the literal parts, `insn::concat_template`) and only
+  the `to_s` results as registers: no `new_string` for the literal parts any more.
+- attr_writer's inline cache (`send_op_other`): `Cache::args` is the object's shape after the
+  set, `nargs` the slot, `fast` the argument's register; hit = same class and serial, same shape
+  (not frozen by construction).  The same check inline would be stage 3's `attr_*` in line.
+
 ## 6. Stages
 
 Each is one agent task that merges on its own.  Instruction counts are on this machine against
