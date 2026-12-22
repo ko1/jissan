@@ -4,6 +4,7 @@
 //!
 //! * `crate::value::Value` is the one-word value; its reference here is an address (`is_ref`).
 //! * mem.rs: the spaces (`mmap`), the checking mode's ranges that fault, its fault handler.
+//! * data.rs: the fields of a Proc, a Binding, a Method; the payload types of the `EXTERNAL` kinds.
 //! * object.rs: the layout (`repr(C)`, `offset_of!`), bump allocation, the accessors.
 //! * gc.rs: the collector.
 //! * config.rs: `Config` from the environment, the stress banner and statistics line, `init_checks`.
@@ -13,11 +14,13 @@
 //! read from a root, or made, after the last GC point).
 
 pub mod config;
+mod data;
 mod gc;
 mod mem;
 mod object;
 
 pub use config::{init_checks, stats_line, stress_banner};
+pub use data::{BindingData, ClassRefs, Inline, MethodData, ProcData};
 pub use gc::{Collector, Pos};
 pub use mem::{Backing, PAGE, install_fault_handler};
 pub use object::*;

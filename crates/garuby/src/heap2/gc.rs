@@ -5,7 +5,9 @@
 //! (`ptr` fixed), and one whose slots were out of line (`SHAPE_EXT`) is laid out in line.  Dead
 //! objects are not visited.
 
+use super::data::ClassRefs;
 use super::object::*;
+use crate::heap::ExceptionData;
 use crate::value::{ClassId, Value};
 
 /// A place in to-space: what was copied before it.
@@ -70,6 +72,19 @@ impl Collector {
     pub fn class(&self, v: Value) -> ClassId {
         assert!(v.is_ref() && self.to_base <= v.addr() && v.addr() < self.to_top, "not a copied object: {:#x}", v.raw());
         ClassId(rd(v.addr() + OFF_CLASS))
+    }
+
+    /// What an object in to-space names of classes besides its class.
+    pub fn class_refs(&self, v: Value) -> ClassRefs<'_> {
+        assert!(v.is_ref() && self.to_base <= v.addr() && v.addr() < self.to_top, "not a copied object: {:#x}", v.raw());
+        let a = v.addr() + OFF_SLOTS;
+        match rd::<u8>(v.addr() + OFF_KIND) {
+            k if k == Kind::Proc as u8 => ClassRefs::Proc(inline_ref(a)),
+            k if k == Kind::Binding as u8 => ClassRefs::Binding(inline_ref(a)),
+            k if k == Kind::Method as u8 => ClassRefs::Method(inline_ref(a)),
+            k if k == Kind::Exception as u8 && external_index(k).and_then(|i| self.ops[i]).is_some_and(|o| o.is::<ExceptionData>()) => ClassRefs::Exception(payload(rd(a))),
+            _ => ClassRefs::None,
+        }
     }
 
     /// Calls `f` with each object copied since `from` (`None`: all so far), in to-space order;

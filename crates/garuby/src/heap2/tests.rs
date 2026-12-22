@@ -1,4 +1,8 @@
 use super::*;
+use crate::bigint::BigInt;
+use crate::hash::RHash;
+use crate::heap::{ExceptionData, Jump, Place};
+use crate::insn::{FuncId, Sym};
 use crate::value::{ClassId, Value};
 use std::cell::Cell;
 use std::ffi::OsString;
@@ -323,38 +327,88 @@ fn payloads_under_stress() {
     }
 }
 
+fn proc_data(self_v: Value, env: Value, outer: Value) -> ProcData {
+    ProcData { self_v, env, outer, home: u64::MAX, func: FuncId(3), method: Some((ClassId(60), Sym(4))), cref: 5, brk: 6, sym: Some(Sym(7)), lambda: true }
+}
+
 #[test]
 fn environments_and_inline_kinds() {
     for &b in BACKINGS {
         let mut m = Mini::new(cfg(b, 0));
-        let outer = m.heap.new_env(ClassId::OBJECT, Value::NIL, 2);
+        let outer = m.heap.new_env(ClassId::ENV, Value::NIL, 2);
         m.roots.push(outer);
         let s = m.new_string("x");
         m.heap.env_vars_mut(m.roots[0])[1] = s;
-        let inner = m.heap.new_env(ClassId::OBJECT, m.roots[0], 0);
+        let inner = m.heap.new_env(ClassId::ENV, m.roots[0], 0);
         let f = m.heap.new_float(ClassId::FLOAT, 1e300);
         let r = m.heap.new_range(ClassId::RANGE, f, inner, true);
-        // A Proc as H1b will lay it out: self, env, outer; then raw words.
-        let p = m.heap.new_inline(Kind::Proc, ClassId::PROC, 0, &[r, inner, Value::NIL], &[0x1c, u64::MAX]);
+        let p = m.heap.new_proc(ClassId::PROC, &proc_data(r, inner, Value::NIL));
         m.roots[0] = p;
         m.collect();
         let p = m.roots[0];
-        assert_eq!(m.heap.inline_raw(p, Kind::Proc), [0x1c, u64::MAX]);
-        let v = m.heap.inline_values(p, Kind::Proc).to_vec();
-        let (begin, end, excl) = m.heap.range(v[0]).unwrap();
-        assert_eq!((m.heap.float(begin), end, excl, v[2]), (Some(1e300), v[1], true, Value::NIL));
-        assert_eq!((m.heap.shape(begin), m.heap.shape(v[0]), m.heap.shape(p)), (SHAPE_FROZEN | SHAPE_SIDE, SHAPE_FROZEN | SHAPE_SIDE, SHAPE_SIDE));
-        let outer = m.heap.env_parent(v[1]);
-        assert_eq!(m.heap.env_vars(v[1]).len(), 0);
+        let d = *m.heap.proc(p).unwrap();
+        assert_eq!((d.home, d.func, d.method, d.cref, d.brk, d.sym, d.lambda, d.outer), (u64::MAX, FuncId(3), Some((ClassId(60), Sym(4))), 5, 6, Some(Sym(7)), true, Value::NIL));
+        let (begin, end, excl) = m.heap.range(d.self_v).unwrap();
+        assert_eq!((m.heap.float(begin), end, excl), (Some(1e300), d.env, true));
+        assert_eq!((m.heap.shape(begin), m.heap.shape(d.self_v), m.heap.shape(p)), (SHAPE_FROZEN | SHAPE_SIDE, SHAPE_FROZEN | SHAPE_SIDE, SHAPE_SIDE));
+        let outer = m.heap.env_parent(d.env);
+        assert_eq!(m.heap.env_vars(d.env).len(), 0);
         assert_eq!((m.heap.env_vars(outer)[0], m.heap.string(m.heap.env_vars(outer)[1])), (Value::NIL, Some(&b"x"[..])));
-        assert_eq!((m.heap.float(p), m.heap.range(p), m.heap.array(p), m.heap.string(fix(1))), (None, None, None, None));
-        m.heap.inline_values_mut(p, Kind::Proc)[2] = fix(5);
-        m.heap.inline_raw_mut(p, Kind::Proc)[0] = 9;
-        m.heap.set_env_parent(v[1], Value::NIL);
+        assert_eq!((m.heap.float(p), m.heap.range(p), m.heap.array(p), m.heap.string(fix(1)), m.heap.fiber(p)), (None, None, None, None, None));
+        assert!(m.heap.method(p).is_none() && m.heap.binding(p).is_none() && m.heap.proc(d.env).is_none() && m.heap.proc(fix(1)).is_none());
+        assert!(m.heap.is_a(p, Kind::Proc) && !m.heap.is_a(p, Kind::Plain) && !m.heap.is_a(Value::NIL, Kind::Proc) && m.heap.kind(d.env) == Kind::Env);
+        let q = m.heap.proc_mut(p).unwrap();
+        (q.outer, q.brk) = (fix(5), 9);
+        m.heap.set_env_parent(d.env, Value::NIL);
         m.collect();
         // The outer environment is not reachable any more: Proc, Range, Float, the inner one.
-        assert_eq!(m.heap.used(), (2 + 5) * 8 + (2 + 3) * 8 + (2 + 1) * 8 + Heap::env_bytes(0));
-        assert_eq!((m.heap.inline_values(m.roots[0], Kind::Proc)[2], m.heap.inline_raw(m.roots[0], Kind::Proc)[0]), (fix(5), 9));
+        assert_eq!(m.heap.used(), Heap::inline_bytes::<ProcData>() + Heap::RANGE_BYTES + Heap::FLOAT_BYTES + Heap::env_bytes(0));
+        assert_eq!((m.heap.len(), m.heap.is_empty()), (4, false));
+        let d = m.heap.proc(m.roots[0]).unwrap();
+        assert_eq!((d.outer, d.brk, d.lambda), (fix(5), 9, true));
+    }
+}
+
+/// A Method, a Binding and a Fiber: their values are traced, the rest is copied as it is.
+#[test]
+fn method_binding_fiber() {
+    fn builtin(_: &mut crate::vm::Vm, _: crate::vm::Args) -> crate::vm::Result { unreachable!() }
+    for &b in BACKINGS {
+        for stress in [0, 1] {
+            let mut m = Mini::new(cfg(b, stress));
+            let recv = m.new_string("recv");
+            m.roots.push(recv);
+            m.gc_point(Heap::inline_bytes::<MethodData>());
+            let entry = crate::vm::Method::Builtin(builtin, -1, ClassId(70), Sym(8));
+            let me = m.heap.new_method(ClassId::METHOD, &MethodData { recv: m.roots[0], entry, at: usize::MAX, owner: ClassId(71), mid: Sym(9), from: ClassId(72) });
+            m.roots[0] = me;
+            for (i, name) in ["env", "self", "blk"].iter().enumerate() {
+                let s = m.new_string(name);
+                m.roots.push(s);
+                assert_eq!(m.roots.len(), i + 2);
+            }
+            m.gc_point(Heap::inline_bytes::<BindingData>());
+            let bi = m.heap.new_binding(ClassId::OBJECT, &BindingData { env: m.roots[1], self_v: m.roots[2], blk: m.roots[3], home: 1, func: FuncId(2), cref: 3, method: None, file: 4, line: 5 });
+            m.roots.truncate(1);
+            m.roots.push(bi);
+            m.gc_point(Heap::FIBER_BYTES);
+            let fi = m.heap.new_fiber(ClassId::FIBER, 0xdead_beef);
+            m.roots.push(fi);
+            for _ in 0..3 {
+                m.new_string("garbage");
+                m.collect();
+            }
+            let d = m.heap.method(m.roots[0]).unwrap();
+            assert_eq!((m.heap.string(d.recv), d.at, d.owner, d.mid, d.from), (Some(&b"recv"[..]), usize::MAX, ClassId(71), Sym(9), ClassId(72)));
+            assert!(matches!(d.entry, crate::vm::Method::Builtin(f, -1, ClassId(70), Sym(8)) if std::ptr::fn_addr_eq(f, builtin as crate::vm::Builtin)));
+            let d = m.heap.binding(m.roots[1]).unwrap();
+            assert_eq!((m.heap.string(d.env), m.heap.string(d.self_v), m.heap.string(d.blk)), (Some(&b"env"[..]), Some(&b"self"[..]), Some(&b"blk"[..])));
+            assert_eq!((d.home, d.func, d.cref, d.method, d.file, d.line), (1, FuncId(2), 3, None, 4, 5));
+            m.heap.binding_mut(m.roots[1]).unwrap().blk = Value::NIL;
+            assert_eq!((m.heap.fiber(m.roots[2]), m.heap.fiber(m.roots[1]), m.heap.class(m.roots[2])), (Some(0xdead_beef), None, ClassId::FIBER));
+            m.collect();
+            assert_eq!(m.heap.used(), Heap::inline_bytes::<MethodData>() + Heap::inline_bytes::<BindingData>() + Heap::FIBER_BYTES + Heap::string_bytes(4) + Heap::string_bytes(3) + Heap::string_bytes(4));
+        }
     }
 }
 
@@ -560,6 +614,74 @@ fn external_payloads() {
             assert!(two.is_err());
             drop(m);
             assert_eq!(drops.get(), 2);
+        }
+    }
+}
+
+/// The payload types of the interpreter (data.rs), and what the collector tells sclass_gc.rs
+/// of a copied object (`Collector::class_refs`).
+#[test]
+fn the_vm_payloads_and_class_refs() {
+    for &b in BACKINGS {
+        for stress in [0, 1] {
+            let mut m = Mini::new(cfg(b, stress));
+            for name in ["default", "jump"] {
+                let s = m.new_string(name);
+                m.roots.push(s);
+            }
+            m.gc_point(Heap::EXTERNAL_BYTES);
+            let mut table = RHash::default();
+            table.default = m.roots[0];
+            let h = m.heap.new_external(ClassId::HASH, Box::new(table));
+            m.roots[0] = h;
+            m.gc_point(Heap::EXTERNAL_BYTES);
+            let place = Place { func: None, method: Some((ClassId(80), Sym(1))), at: (2, 3) };
+            let e = m.heap.new_external(ClassId::EXCEPTION, Box::new(ExceptionData { msg: "boom".into(), backtrace: vec![place; 2], jump: Some(Jump { is_break: true, tag: 9, value: m.roots[1] }) }));
+            m.roots[1] = e;
+            m.gc_point(Heap::EXTERNAL_BYTES);
+            let n = m.heap.new_external(ClassId::INTEGER, Box::new(BigInt { neg: true, mag: vec![1, 2, 3] }));
+            m.roots.push(n);
+            // An Integer is frozen from the start; an exception takes instance variables.
+            let (h, e) = (m.roots[0], m.roots[1]);
+            assert_eq!((m.heap.shape(n), m.heap.shape(e), m.heap.kind(n), m.heap.kind(h)), (SHAPE_FROZEN | SHAPE_SIDE, SHAPE_SIDE, Kind::Bignum, Kind::Hash));
+            let s = m.new_string("ivar");
+            m.heap.push_slot(m.roots[1], 0, s);
+            m.gc_point(Heap::inline_bytes::<ProcData>());
+            let p = m.heap.new_proc(ClassId::PROC, &proc_data(m.roots[0], m.roots[1], m.roots[2]));
+            m.roots.truncate(0);
+            m.roots.push(p);
+
+            let mut c = m.heap.start();
+            c.forward(&mut m.roots[0]);
+            c.drain();
+            let mut seen = Vec::new();
+            c.each_copied(None, |v| {
+                seen.push(match c.class_refs(v) {
+                    ClassRefs::None => format!("{:?}", c.class(v)),
+                    ClassRefs::Proc(p) => format!("proc {:?} {}", p.method, p.cref),
+                    ClassRefs::Exception(e) => format!("exception {:?}", e.backtrace.iter().map(|p| p.method.unwrap().0).collect::<Vec<_>>()),
+                    ClassRefs::Method(_) | ClassRefs::Binding(_) => unreachable!(),
+                })
+            });
+            seen.sort();
+            assert_eq!(seen, ["ClassId(2)", "ClassId(22)", "ClassId(22)", "ClassId(22)", "ClassId(30)", "exception [ClassId(80), ClassId(80)]", "proc Some((ClassId(60), Sym(4))) 5"]);
+            m.heap.finish(c);
+
+            let d = *m.heap.proc(m.roots[0]).unwrap();
+            let h = m.heap.external::<RHash>(d.self_v).unwrap();
+            assert_eq!((m.heap.string(h.default), h.default_proc, h.len()), (Some(&b"default"[..]), Value::NIL, 0));
+            let e = m.heap.external::<ExceptionData>(d.env).unwrap();
+            assert_eq!((e.msg.as_str(), e.backtrace.len(), e.jump.map(|j| (j.is_break, j.tag, m.heap.string(j.value)))), ("boom", 2, Some((true, 9, Some(&b"jump"[..])))));
+            assert_eq!(m.heap.string(m.heap.slots(d.env)[0]), Some(&b"ivar"[..]));
+            let n = m.heap.external::<BigInt>(d.outer).unwrap();
+            assert_eq!((n.neg, &n.mag[..]), (true, &[1, 2, 3][..]));
+            assert!(m.heap.external::<RHash>(d.outer).is_none() && m.heap.external::<BigInt>(d.env).is_none());
+            m.heap.external_mut::<ExceptionData>(d.env).unwrap().msg.push('!');
+            assert_eq!(m.heap.external::<ExceptionData>(d.env).unwrap().msg, "boom!");
+            assert_eq!((m.heap.external_objects(), m.heap.side_objects()), (3, 1));
+            m.roots.clear();
+            m.collect();
+            assert_eq!((m.heap.external_objects(), m.heap.side_objects(), m.heap.used()), (0, 0, 0));
         }
     }
 }

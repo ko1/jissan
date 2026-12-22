@@ -6,6 +6,7 @@
 //! reference is current** (read from a root, or made, after the last GC point).  Checking
 //! builds test it (docs/heap2.md 5.5, docs/unsafe.md 4.1).
 
+use super::data::{BindingData, Inline, MethodData, ProcData};
 use super::gc::Collector;
 use super::mem::{self, Backing, Space};
 use crate::insn::FxMap;
@@ -131,7 +132,8 @@ pub enum Kind {
     Array,
     String,
     Env,
-    // Fields in line: `inline_values` Values first, then raw words.
+    // Fields in line: `inline_values` Values first, then raw data (Proc, Method, Binding:
+    // the `repr(C)` struct of data.rs).
     Float,
     Range,
     Proc,
@@ -278,10 +280,25 @@ fn not_a(v: Value, kind: Kind) -> ! { panic!("{:#x} is not {kind:?}", v.raw()) }
 /// A Rust value an `EXTERNAL` object owns (today's `Box<RHash>` ...).  One type per kind and heap.
 pub trait External: 'static {
     const KIND: Kind;
+    /// The object is frozen from the start (an Integer).
+    const FROZEN: bool = false;
     /// Every reference the payload holds.
     fn trace(&mut self, f: &mut dyn FnMut(&mut Value));
     /// What it counts for in the threshold.
     fn bytes(&self) -> usize;
+}
+
+// `addr` is `OFF_SLOTS` of a current object of `T::KIND`.
+
+pub(super) fn inline_ref<'a, T: Inline>(addr: usize) -> &'a T {
+    // unsafe 20: only `new_inline_of::<T>` makes an object of `T::KIND` (`Inline` is sealed, one
+    // type per kind), and it wrote a `T` there.
+    unsafe { &*std::ptr::with_exposed_provenance::<T>(addr) }
+}
+
+fn inline_mut<'a, T: Inline>(addr: usize) -> &'a mut T {
+    // unsafe 21: as `inline_ref`; the caller has `&mut Heap`.
+    unsafe { &mut *std::ptr::with_exposed_provenance_mut::<T>(addr) }
 }
 
 #[derive(Clone, Copy)]
@@ -295,7 +312,11 @@ pub(super) struct ExternalOps {
 // The payload's word holds the `Box`'s pointer, not its address, so its provenance stays
 // in memory (`copy_words` keeps it): no integer-to-pointer cast here.
 
-fn payload<'a, T: External>(p: *mut u8) -> &'a T {
+impl ExternalOps {
+    pub(super) fn is<T: External>(&self) -> bool { self.type_id == TypeId::of::<T>() }
+}
+
+pub(super) fn payload<'a, T: External>(p: *mut u8) -> &'a T {
     // unsafe 17: `p` is the `Box<T>` `new_external` put in an object of `T::KIND`, whose type
     // the heap's table fixes; the object is alive, so the box is.
     unsafe { &*p.cast::<T>() }
@@ -567,8 +588,8 @@ impl Heap {
         Value::from_addr(p)
     }
 
-    /// An object of an in-line kind: `vals` (as many as `Kind::inline_values`), then `raw`.
-    pub fn new_inline(&mut self, kind: Kind, class: ClassId, shape: u32, vals: &[Value], raw: &[u64]) -> Value {
+    /// An object of an in-line kind without a struct: `vals` (as many as `Kind::inline_values`), then `raw`.
+    fn new_inline(&mut self, kind: Kind, class: ClassId, shape: u32, vals: &[Value], raw: &[u64]) -> Value {
         assert!(kind.inline_values() == Some(vals.len()), "{kind:?} does not start with {} values", vals.len());
         let words = HEADER_WORDS + vals.len() + raw.len();
         let p = self.bump(words * 8);
@@ -582,6 +603,23 @@ impl Heap {
     pub fn new_float(&mut self, class: ClassId, d: f64) -> Value { self.new_inline(Kind::Float, class, SHAPE_FROZEN, &[], &[d.to_bits()]) }
 
     pub fn new_range(&mut self, class: ClassId, begin: Value, end: Value, exclusive: bool) -> Value { self.new_inline(Kind::Range, class, SHAPE_FROZEN, &[begin, end], &[exclusive as u64]) }
+
+    /// A Fiber: its index in the table of fibers (fiber.rs), which does not move.
+    pub fn new_fiber(&mut self, class: ClassId, index: u32) -> Value { self.new_inline(Kind::Fiber, class, crate::shape::ROOT, &[], &[index as u64]) }
+
+    pub const fn inline_bytes<T: Inline>() -> usize { HEADER_BYTES + size_of::<T>() }
+
+    /// A Proc, a Method or a Binding: the header and `data`.
+    pub fn new_inline_of<T: Inline>(&mut self, class: ClassId, data: &T) -> Value {
+        let p = self.bump(Self::inline_bytes::<T>());
+        Self::header(p, class, crate::shape::ROOT, T::KIND, 0, HEADER_WORDS + size_of::<T>() / 8);
+        wr(p + OFF_SLOTS, *data);
+        Value::from_addr(p)
+    }
+
+    pub fn new_proc(&mut self, class: ClassId, data: &ProcData) -> Value { self.new_inline_of(class, data) }
+    pub fn new_method(&mut self, class: ClassId, data: &MethodData) -> Value { self.new_inline_of(class, data) }
+    pub fn new_binding(&mut self, class: ClassId, data: &BindingData) -> Value { self.new_inline_of(class, data) }
 
     /// An object that owns `payload`: the heap drops it when the object is not copied.
     pub fn new_external<T: External>(&mut self, class: ClassId, boxed: Box<T>) -> Value {
@@ -599,7 +637,7 @@ impl Heap {
         }
         self.charge(size_of::<T>() + boxed.bytes());
         let p = self.bump(HEADER_BYTES + 8);
-        Self::header(p, class, crate::shape::ROOT, T::KIND, EXTERNAL, HEADER_WORDS + 1);
+        Self::header(p, class, if T::FROZEN { SHAPE_FROZEN } else { crate::shape::ROOT }, T::KIND, EXTERNAL, HEADER_WORDS + 1);
         wr(p + OFF_SLOTS, Box::into_raw(boxed).cast::<u8>());
         self.externals.push(p);
         Value::from_addr(p)
@@ -647,6 +685,9 @@ impl Heap {
         wr(a + OFF_SHAPE, shape & !SHAPE_PLACE | rd::<u32>(a + OFF_SHAPE) & SHAPE_PLACE);
     }
     pub fn kind(&self, v: Value) -> Kind { KINDS[rd::<u8>(self.obj(v) + OFF_KIND) as usize] }
+    /// `v` is an object of `kind` (false for what is not an object).
+    #[inline]
+    pub fn is_a(&self, v: Value, kind: Kind) -> bool { self.obj_of(v, kind).is_some() }
 
     /// The identity, given at the first call.  `&self`: it writes the header's word, which no
     /// slice an accessor hands out covers, and the counter (docs/heap2.md 6.4).
@@ -928,32 +969,18 @@ impl Heap {
         slice_mut(a + ENV_VARS, rd::<u16>(a + OFF_WORDS) as usize - ENV_VARS / 8)
     }
 
-    /// (address, count) of the values and of the raw words of an in-line object.
-    fn inline_at(&self, v: Value, kind: Kind) -> (usize, usize, usize) {
-        let n = kind.inline_values().expect("not an in-line kind");
-        let a = self.expect(v, kind);
-        (a + OFF_SLOTS, n, rd::<u16>(a + OFF_WORDS) as usize - HEADER_WORDS - n)
-    }
+    pub fn inline_of<T: Inline>(&self, v: Value) -> Option<&T> { self.obj_of(v, T::KIND).map(|a| inline_ref(a + OFF_SLOTS)) }
+    pub fn inline_of_mut<T: Inline>(&mut self, v: Value) -> Option<&mut T> { self.obj_of(v, T::KIND).map(|a| inline_mut(a + OFF_SLOTS)) }
 
-    pub fn inline_values(&self, v: Value, kind: Kind) -> &[Value] {
-        let (p, n, _) = self.inline_at(v, kind);
-        slice(p, n)
-    }
+    #[inline]
+    pub fn proc(&self, v: Value) -> Option<&ProcData> { self.inline_of(v) }
+    pub fn proc_mut(&mut self, v: Value) -> Option<&mut ProcData> { self.inline_of_mut(v) }
+    pub fn method(&self, v: Value) -> Option<&MethodData> { self.inline_of(v) }
+    pub fn binding(&self, v: Value) -> Option<&BindingData> { self.inline_of(v) }
+    pub fn binding_mut(&mut self, v: Value) -> Option<&mut BindingData> { self.inline_of_mut(v) }
 
-    pub fn inline_values_mut(&mut self, v: Value, kind: Kind) -> &mut [Value] {
-        let (p, n, _) = self.inline_at(v, kind);
-        slice_mut(p, n)
-    }
-
-    pub fn inline_raw(&self, v: Value, kind: Kind) -> &[u64] {
-        let (p, n, r) = self.inline_at(v, kind);
-        slice(p + n * 8, r)
-    }
-
-    pub fn inline_raw_mut(&mut self, v: Value, kind: Kind) -> &mut [u64] {
-        let (p, n, r) = self.inline_at(v, kind);
-        slice_mut(p + n * 8, r)
-    }
+    /// A Fiber's index in the table of fibers.
+    pub fn fiber(&self, v: Value) -> Option<u32> { self.obj_of(v, Kind::Fiber).map(|a| rd::<u64>(a + OFF_SLOTS) as u32) }
 
     pub fn float(&self, v: Value) -> Option<f64> { self.obj_of(v, Kind::Float).map(|a| f64::from_bits(rd(a + OFF_SLOTS))) }
 
@@ -964,7 +991,7 @@ impl Heap {
     fn external_at<T: External>(&self, v: Value) -> Option<*mut u8> {
         let a = self.obj_of(v, T::KIND)?;
         let o = self.ops[external_index(T::KIND as u8)?].as_ref()?;
-        (o.type_id == TypeId::of::<T>()).then(|| rd(a + OFF_SLOTS))
+        o.is::<T>().then(|| rd(a + OFF_SLOTS))
     }
 
     pub fn external<T: External>(&self, v: Value) -> Option<&T> { self.external_at::<T>(v).map(payload) }
@@ -977,6 +1004,15 @@ impl Heap {
             true
         })
     }
+
+    /// How many objects (a walk: the statistics line).
+    pub fn len(&self) -> usize {
+        let mut n = 0;
+        self.each_object(|_| n += 1);
+        n
+    }
+
+    pub fn is_empty(&self) -> bool { self.top == self.space.base() }
 
     pub fn find_of_class(&self, c: ClassId) -> Option<Value> {
         let mut found = None;

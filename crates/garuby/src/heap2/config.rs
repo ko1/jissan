@@ -70,9 +70,7 @@ pub fn stress_banner(c: &Config) -> Option<String> {
 /// tests/run.rs reads numbers out of it.
 pub fn stats_line(h: &Heap, classes: usize, class_slots: usize) -> String {
     let s = h.stats();
-    let mut objects = 0;
-    h.each_object(|_| objects += 1);
-    format!("gc: {} collections, {} bytes allocated, {} bytes live after the last one, {objects} objects at the end, {classes} classes and modules ({class_slots} slots)", s.collections, s.total_bytes, s.live_bytes)
+    format!("gc: {} collections, {} bytes allocated, {} bytes live after the last one, {} objects at the end, {classes} classes and modules ({class_slots} slots)", s.collections, s.total_bytes, s.live_bytes, h.len())
 }
 
 /// The checks `c` asks for that are process-wide: with `FreshRanges`, the fault handler that
