@@ -123,7 +123,7 @@ impl<'p> Vm<'p> {
                 }
                 return self.slow_op(code, base, pc);
             }
-            Op::OptSize(d, a, _) | Op::OptLength(d, a, _) => {
+            Op::OptSize(d, a, _) => {
                 let x = reg!(a);
                 if x.is_object() {
                     let o = self.heap.get(x);

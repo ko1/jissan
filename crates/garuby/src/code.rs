@@ -101,9 +101,6 @@ pub enum Op {
     CheckMatch(u32, u32, u32, CheckMatchType),
     /// (destination, receiver, index into `Program::sites`)
     OptBlockGiven(u32, u32, u32),
-    /// (destination, receiver, index into `Program::sites`)
-    OptSize(u32, u32, u32),
-    OptLength(u32, u32, u32),
     /// (destination, what, the receiver, name)
     Defined(u32, DefinedType, u32, Sym),
     /// (destination, environment, hops << 24 | index)
@@ -177,7 +174,13 @@ pub enum Op {
     /// Only in code lowered for the JIT: the first op of a loop header (a block with a back
     /// edge), with how often control came to it.
     LoopHead(u32),
+    /// (destination, receiver, index into `Program::sites`, `OPT_LENGTH` for `opt_length`).  One
+    /// variant, last: two, or one elsewhere, cost mandelbrot +0.1 % or gcd +0.6 % (`run`'s code).
+    OptSize(u32, u32, u32),
 }
+
+/// `Op::OptSize`'s bit for `opt_length` in the site operand (sites are below 2^24).
+pub const OPT_LENGTH: u32 = 1 << 31;
 
 /// `Op::Enter`'s operand from here on: the function is compiled.
 pub const ENTER_JIT: u32 = 1 << 31;
@@ -1538,7 +1541,7 @@ fn op_of(inst: &Insn, tables: &mut Tables, imm: Option<i32>) -> Op {
         }
         Insn::Size { dst, recv, cache, length } => {
             tables.site(cache, SendSite::opt(if length { LENGTH } else { SIZE }, 0, false));
-            if length { Op::OptLength(dst.0, recv.0, cache) } else { Op::OptSize(dst.0, recv.0, cache) }
+            Op::OptSize(dst.0, recv.0, if length { cache | OPT_LENGTH } else { cache })
         }
         Insn::Defined { dst, what, name, recv } => Op::Defined(dst.0, what, recv.0, name),
         Insn::GetLocal(d, env, hops, index) => Op::GetLocal(d.0, env.0, pack(hops, index)),
@@ -1613,8 +1616,8 @@ impl fmt::Display for Code {
                 Op::InvokeBlock(d, start, len, kw, splat) => write!(f, "v{d} = invoke_block {}pool[{start}..{}]{}", if splat { "*" } else { "" }, start + len, if kw { " keywords" } else { "" })?,
                 Op::CheckMatch(d, t, p, kind) => write!(f, "v{d} = checkmatch v{t}, v{p}, {}, array", kind.name())?,
                 Op::OptBlockGiven(d, r, site) => write!(f, "v{d} = opt_block_given v{r}, site{site}")?,
+                Op::OptSize(d, r, site) if site & OPT_LENGTH != 0 => write!(f, "v{d} = opt_length v{r}, site{}", site & !OPT_LENGTH)?,
                 Op::OptSize(d, r, site) => write!(f, "v{d} = opt_size v{r}, site{site}")?,
-                Op::OptLength(d, r, site) => write!(f, "v{d} = opt_length v{r}, site{site}")?,
                 Op::Defined(d, what, recv, name) => write!(f, "v{d} = defined {}, v{recv}, :{}", what.name(), name.name())?,
                 Op::GetLocal(d, env, p) => write!(f, "v{d} = get_local v{env}, {}, {}", p >> 24, p & 0xff_ffff)?,
                 Op::SetLocal(env, p, v) => write!(f, "set_local v{env}, {}, {}, v{v}", p >> 24, p & 0xff_ffff)?,

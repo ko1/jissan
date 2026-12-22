@@ -4054,7 +4054,7 @@ impl<'p> Vm<'p> {
                     }
                 }
                 // An Array's only: the String and Hash cases are in `opt_size`.
-                Op::OptSize(d, a, _) | Op::OptLength(d, a, _) => {
+                Op::OptSize(d, a, _) => {
                     let x = reg!(a);
                     if x.is_object() {
                         let o = self.heap.get(x);
@@ -4498,7 +4498,7 @@ impl<'p> Vm<'p> {
             Op::OptLtlt(..) => self.opt_ltlt(code, base, top, pc),
             Op::OptAref(..) => self.opt_plain(code, base, top, pc),
             Op::OptAset(..) => self.opt_aset(code, base, top, pc),
-            Op::OptSize(..) | Op::OptLength(..) => self.opt_size(code, base, top, pc),
+            Op::OptSize(..) => self.opt_size(code, base, top, pc),
             Op::GetConstant(..) => self.get_constant(code, base, top, pc),
             Op::InvokeBlock(.., false) => self.invoke_block_op(code, base, top, pc),
             Op::Enter(n) if n >= crate::code::ENTER_JIT => self.enter_jit((n - crate::code::ENTER_JIT) as usize),
@@ -4621,7 +4621,7 @@ impl<'p> Vm<'p> {
             Op::OptAset(..) => return self.opt_aset(code, base, top, pc),
             Op::OptNot(d, a, site) => return self.opt_not(d, a, site, base, top),
             Op::OptBlockGiven(d, a, site) => return self.opt_block_given(d, a, site, base, top),
-            Op::OptSize(..) | Op::OptLength(..) => return self.opt_size(code, base, top, pc),
+            Op::OptSize(..) => return self.opt_size(code, base, top, pc),
             Op::Super(d, site) => {
                 let s = self.sites[site as usize];
                 return self.op_super(s, s.args.get(pool), base, top, base + d as usize);
@@ -5057,8 +5057,8 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn opt_size(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
         let (d, a, site, bop) = match code.ops[pc - 1].get() {
+            Op::OptSize(d, a, site) if site & crate::code::OPT_LENGTH != 0 => (d, a, site & !crate::code::OPT_LENGTH, BOP_LENGTH),
             Op::OptSize(d, a, site) => (d, a, site, BOP_SIZE),
-            Op::OptLength(d, a, site) => (d, a, site, BOP_LENGTH),
             op => unreachable!("not opt_size: {op:?}"),
         };
         let r = self.ec.regs[base + a as usize];
