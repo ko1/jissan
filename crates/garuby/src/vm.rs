@@ -1758,7 +1758,11 @@ impl<'p> Vm<'p> {
         if self.jit.has_calls() {
             self.jit_methods_changed(None);
         }
+        let before = self.redefined;
         self.update_redefined_for(c, &chain);
+        if !self.jit.redef_deps.is_empty() {
+            self.jit_bops_redefined(&before);
+        }
         Ok(())
     }
 
@@ -2419,8 +2423,21 @@ impl<'p> Vm<'p> {
             self.jit_methods_changed(mid);
         }
         if mid.is_none_or(|m| m.0 < NBOPS as u32) {
-            self.update_redefined();
+            if self.jit.redef_deps.is_empty() {
+                self.update_redefined();
+            } else {
+                self.update_redefined_jit();
+            }
         }
+    }
+
+    /// `update_redefined` when bodies assume operators not redefined (`Jit::redef_deps`).
+    #[cold]
+    #[inline(never)]
+    fn update_redefined_jit(&mut self) {
+        let before = self.redefined;
+        self.update_redefined();
+        self.jit_bops_redefined(&before);
     }
 
     /// The JIT's switches.

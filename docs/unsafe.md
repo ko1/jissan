@@ -25,7 +25,7 @@
 
 jissan でキーワードが操作より 3 つ多いのは、J3 が `pub unsafe fn call` とその中の `unsafe { }`、それを呼ぶ `pub unsafe fn enter` とその中の `unsafe { }` の 4 つを持つため（操作は trampoline の呼び出し 1 つ）。
 
-jit2-light（段 2）の前 79 → 後 87（+8 = `jit/enter.rs` のキーワード 4 行と先頭の doc コメント 1 行、`jit/mod.rs` の `allow` 1 行、`mem.rs` の `call` の 2 行）。jit2-gate（段 2 の第 2 回）の後 88（+1 = `jit/enter.rs` の J4d）。jit3-calls（段 3 の呼び出し）の後 93（+5 = `jit/enter.rs` のキーワード 5 行: J4a'・J4e・J4f・J4g・J4h）。jit3-calls 束 3（1-store frame）の後も 93（増減なし。J4e の場所が変わっただけ）。
+jit2-light（段 2）の前 79 → 後 87（+8 = `jit/enter.rs` のキーワード 4 行と先頭の doc コメント 1 行、`jit/mod.rs` の `allow` 1 行、`mem.rs` の `call` の 2 行）。jit2-gate（段 2 の第 2 回）の後 88（+1 = `jit/enter.rs` の J4d）。jit3-calls（段 3 の呼び出し）の後 93（+5 = `jit/enter.rs` のキーワード 5 行: J4a'・J4e・J4f・J4g・J4h）。jit3-calls 束 3（1-store frame と再定義 guard の patch point）の後も 93（増減なし。J4e の場所が変わっただけ）。
 
 heap3-checks（`heap2::config`、provenance、Miri）の前 87 → 後 87（キーワードは増減なし。#3・#17〜19 は整数ではなくポインタを受け取るようになった）。
 

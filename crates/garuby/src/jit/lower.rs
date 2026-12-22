@@ -38,6 +38,8 @@ struct Lower<'a> {
     stress: bool,
     /// The function compiled.
     func: u32,
+    /// `GuardNotRedefined` is a patch point (none of the operators is redefined now).
+    patch_redef: bool,
     /// (block, value): the value is not the Fixnum 0 there (the branch into it tested that).
     nonzero: Vec<(Block, Opnd)>,
     /// By KASSAN block: the edges into it.
@@ -488,6 +490,12 @@ impl Lower<'_> {
                 let low = self.f.ins(b, Op::Bin(BinOp::Sub, o, Opnd::Imm(2)));
                 self.guard(b, Test::Bits(false, low.into(), Opnd::Imm(3)), e);
             }
+            Kassan::GuardNotRedefined { state, .. } if self.patch_redef => {
+                // Not redefined when the body was made: `Vm::jit_bops_redefined` patches it.
+                let e = self.exit(state)?;
+                self.stress(b, e);
+                self.f.effect(b, Op::PatchPoint(e));
+            }
             Kassan::GuardNotRedefined { op, class, state } => {
                 let e = self.exit(state)?;
                 let (disp, fix, flo) = self.h.redefined;
@@ -614,7 +622,7 @@ impl Lower<'_> {
 }
 
 /// The TOSSAN of `k`.
-pub fn lower(k: &Kfunc, map: &LowerMap, h: &Helpers, func: u32, stress: bool) -> Result<Lowered, String> {
+pub fn lower(k: &Kfunc, map: &LowerMap, h: &Helpers, func: u32, stress: bool, patch_redef: bool) -> Result<Lowered, String> {
     let kf = &k.f;
     let nv = kf.num_values as usize;
     let mut uses = vec![0u32; nv];
@@ -631,7 +639,7 @@ pub fn lower(k: &Kfunc, map: &LowerMap, h: &Helpers, func: u32, stress: bool) ->
     let exc = f.exit(Exit { helper: h.exit, arg: EXIT_EXC as i64, stores: Vec::new() });
     let mut preds = vec![0u32; kf.blocks.len()];
     kf.blocks.iter().flat_map(|b| b.term.edges()).for_each(|e| preds[e.block.index()] += 1);
-    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, func, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new(), cfg: bassan::Cfg::new(kf), kb: bassan::Block(0), dbl: vec![Vec::new(); nv], aside: false };
+    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, func, patch_redef, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new(), cfg: bassan::Cfg::new(kf), kb: bassan::Block(0), dbl: vec![Vec::new(); nv], aside: false };
     // The blocks machine code reaches: a handler is entered by the interpreter only.
     let mut reach = vec![false; kf.blocks.len()];
     let mut order = Vec::new();

@@ -471,8 +471,27 @@ impl<'p> Vm<'p> {
         }
         self.jit.patch(entry);
         self.jit.deps.retain(|d| d.0 as usize != entry);
+        self.jit.redef_deps.retain(|d| d.0 as usize != entry);
         self.jit_retire(entry, why);
     }
+
+    /// `Vm::redefined` was `before`: the bodies whose typed ops assumed an operator was not
+    /// redefined that is now are invalid (their `GuardNotRedefined` is a patch point).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn jit_bops_redefined(&mut self, before: &[u16]) {
+        let now = self.redefined;
+        let mut hit: Vec<u32> = self.jit.redef_deps.iter().filter(|d| now[d.1 as usize] & !before[d.1 as usize] & d.2 != 0).map(|d| d.0).collect();
+        hit.dedup();
+        hit.into_iter().for_each(|e| self.jit_invalidate(e as usize, Retired::World));
+    }
+
+    /// The bit of `Vm::redefined` for the class of a typed op.
+    pub(crate) fn jit_redef_bit(class: crate::jit::kassan::Num) -> u16 {
+        if class == crate::jit::kassan::Num::Fix { INTEGER_FLAG } else { FLOAT_FLAG }
+    }
+
+    pub(crate) fn jit_is_redefined(&self, op: u8, bit: u16) -> bool { self.redefined[op as usize] & bit != 0 }
 
     /// A method table changed (the entry `mid`; None: any): the bodies with a native call of
     /// a method of that name are invalid.  Called where `Vm::serial` changes, so a body is

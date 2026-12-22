@@ -348,6 +348,9 @@ pub struct Jit {
     pub(crate) poly: Vec<bool>,
     /// The native calls of the bodies not patched: (body, the receiver's class, the method's name).
     pub(crate) deps: Vec<(u32, u32, u32)>,
+    /// (body, operator, the class's bit in `Vm::redefined`): a body whose typed ops are behind
+    /// patch points.
+    pub(crate) redef_deps: Vec<(u32, u8, u16)>,
     patch_sites: Vec<jissan::PatchSite>,
     /// The descriptors of the native call sites; machine code stores an index.
     pub(crate) descs: Vec<Desc>,
@@ -627,7 +630,20 @@ impl<'p> Vm<'p> {
         }
         kassan::verify(&k).map_err(|e| format!("invalid KASSAN: {}", e.join("; ")))?;
         let native = !k.calls.is_empty() || self.jit.cell_keys.iter().any(|c| c.0 == f.0);
-        let l = lower::lower(&k, map, &helpers(native), f.0, self.jit.opts.exit_stress != 0)?;
+        // The operators its typed ops need not redefined: patch points, unless one is now.
+        let mut redef: Vec<(u8, u16)> = Vec::new();
+        for b in &k.f.blocks {
+            for i in &b.insts {
+                if let kassan::Kassan::GuardNotRedefined { op, class, .. } = *i {
+                    let d = (op as u8, Vm::jit_redef_bit(class));
+                    if !redef.contains(&d) {
+                        redef.push(d);
+                    }
+                }
+            }
+        }
+        let patch_redef = redef.iter().all(|&(op, bit)| !self.jit_is_redefined(op, bit));
+        let l = lower::lower(&k, map, &helpers(native), f.0, self.jit.opts.exit_stress != 0, patch_redef)?;
         if dump & DUMP_TOSSAN != 0 {
             eprint!("; tossan of func{}\n{}", f.0, l.f);
         }
@@ -670,6 +686,9 @@ impl<'p> Vm<'p> {
         // points that end them.
         let entry = self.jit.entries.len() as u32;
         self.jit.deps.extend(k.calls.iter().map(|c| (entry, c.class, c.mid)));
+        if patch_redef {
+            self.jit.redef_deps.extend(redef.iter().map(|&(op, bit)| (entry, op, bit)));
+        }
         let info = BodyInfo { self_class: k.self_class, patched: false, sites: self.jit.patch_sites.len() as u32, len: c.patch_points.len() as u32, native, direct: native && c.stack_slots <= MAX_NATIVE_WORDS };
         self.jit.patch_sites.extend(c.patch_points.iter().copied());
         if self.jit.opts.perf_map {

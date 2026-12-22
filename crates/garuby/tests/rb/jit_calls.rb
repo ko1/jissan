@@ -684,3 +684,75 @@ def deep_fill(n) = n == 0 ? caller(0).size : deep_fill(n - 1)
 p 200.times.map { |i| deep_fill(i % 40) - deep_fill(0) - i % 40 }.uniq
 def gcs(n) = n == 0 ? (GC.start; [n.to_s]) : gcs(n - 1) << n.to_s
 p 80.times.map { |i| gcs(i % 9).join }.uniq.size
+
+# 18. an operator redefined while frames are in bodies whose typed ops assumed it was not
+# (5.8: the guard is a patch point)
+def rd_leaf(a, b) = a - b
+def rd_mid(a, b, flip)
+  x = rd_leaf(a, b)
+  flip.call if flip
+  y = a - b
+  z = rd_leaf(a, b)
+  [x, y, z]
+end
+def rd_loop(n, at, flip, a, b)
+  i = 0
+  out = []
+  while i < n
+    out << rd_mid(a, b, i == at ? flip : nil) << (i - 1)
+    i += 1
+  end
+  out
+end
+40.times { rd_mid(10, 3, nil) }
+40.times { rd_mid(1.5, 0.25, nil) }
+int_on = proc { Integer.class_eval { alias_method :__minus, :-; define_method(:-) { |o| __minus(o) * 100 } } }
+int_off = proc { Integer.class_eval { alias_method :-, :__minus; remove_method :__minus } }
+flo_on = proc { Float.class_eval { alias_method :__minus, :-; define_method(:-) { |o| __minus(o) * 100.0 } } }
+flo_off = proc { Float.class_eval { alias_method :-, :__minus; remove_method :__minus } }
+p rd_loop(3, 99, nil, 10, 3), rd_loop(3, 99, nil, 1.5, 0.25)
+r = rd_loop(5, 2, int_on, 10, 3)
+int_off.call
+p r, rd_loop(3, 99, nil, 10, 3)
+r = rd_loop(5, 2, flo_on, 1.5, 0.25)
+r2 = rd_loop(2, 99, nil, 10, 3)
+flo_off.call
+p r, r2, rd_loop(3, 99, nil, 1.5, 0.25)
+outs = []
+12.times do |k|
+  r = rd_loop(4, k % 4, int_on, 10, 3)
+  int_off.call
+  outs << r << rd_loop(40, 99, nil, 10, 3).last(2)
+end
+p outs.uniq.size, outs.last(2)
+def rd_fib(n, flip) = n < 2 ? (flip.call if n == 1 && flip; n) : rd_fib(n - 1, flip) + rd_fib(n - 2, nil)
+40.times { rd_fib(5, nil) }
+plus_on = proc { Integer.class_eval { alias_method :__plus, :+; define_method(:+) { |o| __plus(o).__plus(1000) } } }
+r = rd_fib(6, plus_on)
+Integer.class_eval { alias_method :+, :__plus; remove_method :__plus }
+p r, rd_fib(6, nil), 50.times.map { rd_fib(6, nil) }.uniq
+module RdTwice
+  def *(o) = super(o).succ
+end
+def rd_mul(a, b) = a * b
+def pc_line(x)
+  y = x
+  z = y
+  [z, UndefinedConstHere]
+end
+def pc_line0 = (pc_line(1) rescue [$!.class, $!.backtrace[0][/:(\d+):in/, 1].to_i - __LINE__])
+p pc_line0, pc_line0
+def pc_rescue(x)
+  y = x
+  begin
+    UndefinedConstHere
+  rescue NameError
+    y + 1
+  end
+end
+def pc_rescue0(x) = pc_rescue(x) + 1
+p pc_rescue0(1), pc_rescue0(2)
+# (only Integers before: a body of typed ops)
+p 40.times.map { |i| rd_mul(i, 3) }.last(2)
+Integer.prepend(RdTwice)
+p rd_mul(7, 3), rd_mul(1.5, 2.0), rd_mul(2**70, 1)
