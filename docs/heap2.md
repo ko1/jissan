@@ -1786,6 +1786,11 @@ under `GARUBY_GC_STRESS=1 GARUBY_GC_BACKING=fresh-ranges`, interpreter and `GARU
 file faults or panics.  Not run again on the final tree: the whole `make test STRESS=1` with fresh ranges, `cargo
 test` in a debug build, Miri.  `p 1` and fib per call above are of the first merged tree.
 
+**After the last merge** (master 180866e, the passes over KASSAN on by default again; it arrived while the checks
+above ran): `cargo build --release` warnings 0, `cargo test --release` lib 50 passed / 5 ignored, run.rs 25 passed,
+and crates/garuby/tests/rb under STRESS with fresh ranges (interpreter and JIT) with no fault.  The three `make
+test` and the instruction counts were not run again on it (the counts with the JIT change with the passes).
+
 ## 7. What it costs the interpreter, and the risks
 
 Expected instruction counts (estimates; each is a gate above):
