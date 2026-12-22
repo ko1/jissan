@@ -1591,6 +1591,81 @@ went down: binary_trees and alloc_small (above), and blocks with `--jit` (taken 
   (`Cache`, `SendCache`: whether a `Method` in them can hold a reference), `jit.exits` /
   `exit_moves` / `Desc` / the cells.
 
+### 6.9 Commit C: the checklist (heap4-c, 2026-12-22)
+
+Every place that holds a reference in Rust across a GC point, or assumes the bits of one, at
+1867449 (grep `Value` in struct fields, statics and thread-locals of `crates/garuby/src` and
+`crates/jissan/src`; `is_object`; `.raw()`; `identity(`).  One line each: **forwarded** (the
+collector rewrites it), **dropped** (thrown away at a collection), **none** (holds no
+reference), **window** (a Rust value that no GC point may cross; what keeps that true), or
+**changed** in C.  The heap moves every live object at every collection, so a place that is
+in none of these classes is a bug that a release build does not show; the dynamic check is
+6.5.3 (1) (`GARUBY_GC_STRESS=1` with `GARUBY_GC_BACKING=fresh-ranges`).
+
+**Roots and tables of the VM**
+
+| place | | |
+|---|---|---|
+| `Ctx::regs[..sp]`, `roots`, `errinfo`, `last_match`, `blocks[].self_v` / `.env` (`BlockRef`) | forwarded | the running context in `collect_heap`, the others in `Ctx::forward_roots` (from `Fibers::trace` / `trace_weak`) |
+| `Ctx::regs[sp..]` | none | not roots; an op writes a register before it reads it, and `sp` covers the frame |
+| `Ctx::regs_base: *const Value`, `frames_base` | none | addresses of the `Vec`s (not of the heap), which machine code holds |
+| `Ctx::walking` (`inspect` / `==` / `hash` recursion guards) | none | identities (`Heap::identity`) and raw bits of immediates, not references (builtins.rs `oid`) |
+| `Frame` (base, pc, dst, blk, home, flags ..) | none | indices and serials |
+| `Vm::main`, `globals`, `bmethods` | forwarded | `collect_heap`; `bmethods` of a class being swept are weak (sclass_gc.rs) |
+| `Class::constants` (`ConstTable::map`), `ivars`, `cvars` | forwarded | `collect_heap`; weak for a singleton class being swept |
+| `Class::slots_hint`, `alloc`, `Vm::methods` (`Method`), `visibility`, `crefs` .. | none | `Method::Proc` is an index into `bmethods`; no variant holds a `Value` |
+| `Vm::caches` (`Cache`), `send_cache` (`SendCache`) | none | class, serial, `Method` |
+| `Vm::ivcs` (`IvarCache`) | none | shapes and indices.  A shape may carry `SHAPE_EXT` (the object's bits are compared as they are; the collector clears `EXT`, which is a miss) |
+| `Vm::const_caches` (`ConstCache::value`) | dropped | `const_cache_objects` → `const_changed()` in `Vm::collect` |
+| `Vm::scratch` | window | filled and emptied inside one op (`other_op`'s splat), no allocation between; holds stale words afterwards that nothing reads (`clear` before use) |
+| `Vm::jit_err`, `RubyError::obj` / `extra` / `jump.value` | window | an exception in flight is a Rust value from the raise to `unwind`'s handler or `exception_value`; nothing allocates while it passes (`fill_backtrace` makes Rust data).  A builtin that catches an `Err`, allocates and passes it on must root `exception_obj()` (the same rule as before; the stress run is the check) |
+| `Fibers::xfer`, `Fiber::obj`, `Fiber::block`, each fiber's `Ctx` | forwarded | `Fibers::trace`; a suspended fiber's native stack holds no reference (docs/frames.md 8.3) |
+| `RHash::entries` (key, value), `default`, `default_proc` | forwarded | `RHash::each_value_mut` (`External::trace`); the stored hash is of the identity or the contents, never of the address |
+| `ExceptionData::jump.value` | forwarded | `External::trace` |
+| `ProcData`, `BindingData`, `MethodData` (`self_v`, `env`, `outer` / `blk`, `recv`) | forwarded | the first words of the in-line object (`Kind::inline_values`) |
+| instance variables of objects that are not plain (`Heap::side`) | forwarded | `Collector::trace_side`, rekeyed by the new address in `finish` |
+| symbols (`intern`), `Shapes`, `CompileState`, `eval_cache`, `Code` (`Op::Lit`'s `V`) | none | the compiler has no heap: a literal is an immediate (a String or Float literal is an op that allocates) |
+| thread-locals and statics (vm.rs `NAMING`, `CONST_SERIAL`; regexp_stub.rs `STEPS`, `CACHE`; require.rs; builtins.rs `REPORT_ON_EXCEPTION`; fiber_os.rs) | none | no `Value` |
+| `Rng`, `MathState`, `StringScope`, `attr_locs`, `const_places` | none | no `Value` |
+| array.rs `Plain { path, out }` (`flatten_plain`) | window | takes `&Vm`: cannot allocate |
+
+**Keyed by a `Value`, compared or hashed**
+
+| place | | |
+|---|---|---|
+| a `HashMap` / `HashSet` keyed by `Value` | none | there is none (grep) |
+| `v == w` of two references | — | identity, of two current references (as before: the old handle held the GC count) |
+| `key_hash`, `identity_hash` (hash.rs), `proc.rs` `key`, `oid` (builtins.rs) | — | `Heap::identity` for a reference, `raw()` only after `!is_object()` |
+| `object_id` (builtins.rs) | changed | `8 * identity`; the numbers differ from before (objects get one when asked) |
+| `raw()` in hash.rs (keyword names) | none | Symbols |
+
+**The bits of a reference**
+
+| place | | |
+|---|---|---|
+| `Value::is_object`, `kind()`, `Kind::Object(u32)`, `Value::object`, `object_parts`, `TAG_OBJECT` | changed | `is_object` is `is_ref`'s test; `Kind::Object` has no payload and is tested right after Fixnum; the constructors are gone (`from_addr`, in `heap/` only) |
+| `is_object()` callers (vm.rs 17, jit/rt.rs 9, builtins.rs 5, hash.rs 3, jit/build.rs 3, array.rs 2, float.rs 1, proc.rs 1) | — | all mean "a heap object": nothing to change |
+| `EXC` 0x44, `CONT` 0x54, `UNDEF` 0x34 and the other immediates | none | low bits 100, 1 or 10: never a reference; `false` stays 0 |
+| `POISON` | none | low bits 100: `kind()` reaches its `unreachable!` |
+
+**JIT**
+
+| place | | |
+|---|---|---|
+| machine code's constants (`Kassan::Const`, build.rs's three `Insn::Lit(d, v) if !v.is_object()`) | none | a literal that is a reference is never a constant (and no `Lit` is one: above) |
+| machine registers and the native frame across a call | window | docs/jit.md 3.1: every live value is in its VM register before a call and read again after (5.1); `saved` words at a side exit are copied to registers with no allocation between (`jit_exit`, `exit_buf`) |
+| `Jit::exits`, `exit_moves`, `entries`, `Desc`, `Layout`, `Cells`, `Recv` (the profile), patch points | none | pcs, register numbers, classes, shapes, offsets into `Ctx` (`b_self` / `b_env` are `BlockRef` fields, which are forwarded and read again) |
+| the helpers of jit/rt.rs and jit/enter.rs (`jit_aref`, `jit_getlocal`, `jit_attr_get` ..) | window | they take words from machine code (`Value::from_raw`), read through the accessors and return before any allocation, or call into the VM's ops, which follow the VM's rule |
+| jit/lower.rs truthiness (`v & !NIL`), `flag * TRUE`, Fixnum / flonum tags | none | immediates only |
+| `crates/jissan` | none | no `Value` |
+
+**Changed in C besides the encoding** (each a line of 6.8's table): the constructors on
+`due(bytes)`; `Vm::collect` drains `take_slot_hints`; `Shapes` masks `FROZEN | SHAPE_EXT |
+SHAPE_SIDE`; `Heap::push_slot_to`; main.rs (`Config::from_env`, `init_checks`, the banner,
+`stats_line`); `Place`, `Jump`, `ExceptionData`, `Pending` in `heap2/data.rs`.
+
+jit-3b's merges after 1867449 are checked against this list when they are merged (6.10).
+
 ## 7. What it costs the interpreter, and the risks
 
 Expected instruction counts (estimates; each is a gate above):
