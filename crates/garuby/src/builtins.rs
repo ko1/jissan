@@ -4201,7 +4201,7 @@ pub(crate) fn addr_to_s(vm: &Vm, v: Value) -> String {
         return vm.any_to_s(v);
     }
     let class = vm.class_display(vm.real_class(vm.class_of(v)));
-    format!("#<{class}:0x{:016x}>", 8 * vm.heap.identity(v))
+    format!("#<{class}:0x{:016x}>", 8 * vm.heap.identity(v) as u64)
 }
 
 /// Kernel#inspect: `#<Foo:0x...>`, or `#<Foo:0x... @a=1, @b=2>` with its instance variables.
@@ -4463,7 +4463,7 @@ pub(crate) enum Rec {
 // frames are on its own native stack), by object id (heap.rs: ids do not change when objects
 // move), not by Value.
 
-fn oid(vm: &Vm, v: Value) -> u64 { if v.is_object() { vm.heap.identity(v) } else { 0 } }
+fn oid(vm: &Vm, v: Value) -> u64 { if v.is_object() { vm.heap.identity(v) as u64 } else { 0 } }
 
 /// True if `op` is already walking `x` (with `y`); else records it, and the caller calls `rec_leave`.
 pub(crate) fn rec_enter(vm: &Vm, op: Rec, x: Value, y: Value) -> bool {
