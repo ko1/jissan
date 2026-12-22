@@ -134,7 +134,7 @@ impl Build<'_> {
     fn reads(&self, inst: &Insn) -> Vec<Value> {
         let mut v = Vec::new();
         self.func.inst_uses(inst, &mut |x| {
-            if self.map.reg[x.index()] != NO_REG && !v.contains(&x) {
+            if self.map.reg.get(x.index()).is_some_and(|r| *r != NO_REG) && !v.contains(&x) {
                 v.push(x)
             }
         });
@@ -264,8 +264,34 @@ impl Build<'_> {
         state
     }
 
+    /// `inst`, but a binary instruction whose op takes its argument as a literal
+    /// (`opt_*_imm`) gets a constant of its own for it, without a register: the op does not
+    /// read the literal's register, which may hold another value by then (`lower` gives it
+    /// away after the last op that reads it), so the literal's value must not be live here
+    /// for the interpreter's list (`reads`) or for a snapshot.
+    fn unfold(&mut self, inst: &Insn, n: usize, out: &mut Vec<Kassan>) -> Insn {
+        let mut inst = inst.clone();
+        let pc = self.map.inst_pc[n];
+        if let Insn::Binary { arg, .. } = &mut inst && pc != NO_PC && self.code.ops[pc as usize].get().has_imm() && let Some(bits) = self.consts[arg.index()] {
+            let c = Value(self.num_values);
+            self.num_values += 1;
+            // (snapshots are values too, and have no entry)
+            let nv = self.num_values as usize;
+            self.consts.resize(nv, None);
+            self.consts[c.index()] = Some(bits);
+            for k in 0..2 {
+                self.is[k].resize(nv, false);
+                self.proved[k].resize(nv, Vec::new());
+            }
+            out.push(Kassan::Const(c, bits));
+            *arg = c;
+        }
+        inst
+    }
+
     fn inst(&mut self, inst: &Insn, n: usize, blk: bassan::Block, cfg: &Cfg, out: &mut Vec<Kassan>) -> Result<(), String> {
         let pc = self.map.inst_pc[n];
+        let inst = &self.unfold(inst, n, out);
         match *inst {
             Insn::Lit(d, v) if !v.is_object() => out.push(Kassan::Const(d, v.raw())),
             // Nothing reads it (a heap literal has no immediate form).
@@ -528,7 +554,11 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
             Term::BranchNil { cond, to } => Term::BranchNil { cond: *cond, to: [b.edge(&to[0], 0), b.edge(&to[1], 0)] },
             Term::Return(v) => Term::Return(*v),
             Term::Unreachable => Term::Unreachable,
-            Term::Try { inst, to } => Term::Try { inst: b.interp(inst, map.inst(bi, bd.insts.len()))?, to: [b.edge(&to[0], 0), b.edge(&to[1], 1)] },
+            Term::Try { inst, to } => {
+                let n = map.inst(bi, bd.insts.len());
+                let inst = b.unfold(inst, n, &mut insts);
+                Term::Try { inst: b.interp(&inst, n)?, to: [b.edge(&to[0], 0), b.edge(&to[1], 1)] }
+            }
         };
         blocks[bi].insts = insts;
         blocks[bi].term = term;

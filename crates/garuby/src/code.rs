@@ -380,6 +380,14 @@ impl Op {
         }
     }
 
+    /// Is it a binary `opt_*` op whose argument is its literal (no register is read for it)?
+    pub fn has_imm(self) -> bool {
+        matches!(
+            self.unfused(),
+            Op::OptPlusImm(..) | Op::OptMinusImm(..) | Op::OptLtImm(..) | Op::OptLeImm(..) | Op::OptGtImm(..) | Op::OptGeImm(..) | Op::OptEqImm(..) | Op::OptNeqImm(..) | Op::OptAndImm(..) | Op::OptModImm(..) | Op::OptOrImm(..)
+        )
+    }
+
     /// The send site of an `opt_*` op of two operands whose fallback is the plain send
     /// (`Vm::opt_send`).
     pub fn binary_site(self) -> Option<u32> {
