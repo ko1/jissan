@@ -16,7 +16,7 @@ CPU objects have tens of ivars, so each access scanned tens of pairs.
   added name.  An object holds `shape: u32` (in the padding next to `class`; `Object` did not
   grow) and `ivars: Vec<Value>`, the values in the shape's order.  The table is in `Vm`, outside
   the heap, and holds no `Value`: the collector does not see it, and moving an object keeps its
-  shape.  `Object::each_value_mut` visits the slots as before.
+  shape.  The collector (heap.rs's `each_value_mut`) visits the slots as before.
 - **Inline cache** in the op itself (opt-7, 2026-12-10): `Code::ops` are `Cell<Op>`s, and
   `get_instance_variable(dest, shape, index)` / `set_instance_variable(value, shape, index)`
   carry the cache; the miss path writes it back (`Cell::set`, no `unsafe`).  The name, needed
