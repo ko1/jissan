@@ -774,6 +774,31 @@ impl<'p> Vm<'p> {
         self.jit_retire(entry, Retired::World);
     }
 
+    /// The profile of a send site's receivers (docs/jit-survey.md 1.9): the site's cache
+    /// missed for a receiver of `class`.  JIT mode only.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn jit_saw_class(&mut self, site: u32, class: ClassId) {
+        let p = &mut self.jit.recv;
+        if p.len() <= site as usize {
+            p.resize(site as usize + 1, Default::default());
+        }
+        let r = &mut p[site as usize];
+        r.misses = r.misses.saturating_add(1);
+        if !r.classes[..r.n as usize].contains(&class.0) {
+            match r.classes.get_mut(r.n as usize) {
+                Some(c) => {
+                    *c = class.0;
+                    r.n += 1;
+                }
+                None => r.more = true,
+            }
+        }
+    }
+
+    /// The name of the method the send site calls (`jit_stats`).
+    pub(crate) fn jit_site_name(&self, site: usize) -> String { self.sites[site].mid.name() }
+
     /// `jit_op` in the frame on top.
     pub(crate) fn jit_op_top(&mut self, pc: usize) -> u64 {
         let (func, base) = self.ec.frames.last_mut().expect("no frame").jit_at((pc & !crate::jit::STEP) as u32);

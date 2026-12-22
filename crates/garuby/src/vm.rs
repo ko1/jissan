@@ -2231,6 +2231,9 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn send_miss(&mut self, class: ClassId, site: u32, base: usize) -> Method {
         let s = self.sites[site as usize];
+        if self.jit.opts.on {
+            self.jit_saw_class(site, class);
+        }
         let Some((m, vis, owner)) = self.lookup_entry(class, s.mid) else { return Method::Missing(s.mid, if s.vcall { Missing::Vcall } else { Missing::NoEntry }) };
         match vis {
             Visibility::Private if !s.fcall => return Method::Missing(s.mid, Missing::Private),

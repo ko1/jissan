@@ -92,6 +92,17 @@ const PLACE_IMM: u32 = 3;
 const PLACE_CONST: u32 = 4;
 const PLACE_SHIFT: u32 = 29;
 
+/// What the cache misses of a send site saw (`Vm::jit_saw_class`): the classes of its
+/// receivers, the first four of them, and how often the cache missed.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Recv {
+    pub classes: [u32; 4],
+    pub n: u8,
+    /// More than four classes.
+    pub more: bool,
+    pub misses: u32,
+}
+
 /// A compiled function.
 #[derive(Clone, Copy, Debug)]
 pub struct Entry {
@@ -431,6 +442,8 @@ pub struct Jit {
     native: bool,
     /// The bodies patched.
     invalidated: u32,
+    /// By send site, as far as one's cache missed.
+    pub(crate) recv: Vec<Recv>,
     /// `GARUBY_JIT_STATS`: the calls of `jit_op` in machine code, (function, pc, how often).
     pub(crate) counted: Vec<(u32, u32, u64)>,
     /// How often the interpreter entered a body (`enter_jit`), and how often machine code had
@@ -815,6 +828,27 @@ impl<'p> Vm<'p> {
             for &(f, pc, n) in sites.iter().take(40).filter(|s| s.2 > 0) {
                 let code = &self.codes[f as usize];
                 s += &format!("jit: {n:>12} {:?} in {} ({}:{})\n", code.ops[pc as usize].get(), code.name, self.files[code.file as usize], code.lines[pc as usize]);
+            }
+        }
+        // The receivers of the send sites: how many sites saw 1, 2, 3 or 4, more classes.
+        let seen: Vec<(usize, &Recv)> = j.recv.iter().enumerate().filter(|r| r.1.n > 0).collect();
+        let with = |f: &dyn Fn(&Recv) -> bool| seen.iter().filter(|r| f(r.1)).count();
+        let misses = |f: &dyn Fn(&Recv) -> bool| seen.iter().filter(|r| f(r.1)).map(|r| r.1.misses as u64).sum::<u64>();
+        s += &format!(
+            "jit: send sites by the classes of their receivers: {} with 1, {} with 2, {} with 3 or 4, {} with more; cache misses: {} at the sites with 1 class, {} at the others\n",
+            with(&|r| r.n == 1),
+            with(&|r| r.n == 2),
+            with(&|r| r.n > 2 && !r.more),
+            with(&|r| r.more),
+            misses(&|r| r.n == 1),
+            misses(&|r| r.n > 1)
+        );
+        if o.stats >= 2 {
+            let mut poly: Vec<&(usize, &Recv)> = seen.iter().filter(|r| r.1.n > 1).collect();
+            poly.sort_by_key(|r| std::cmp::Reverse(r.1.misses));
+            for (site, r) in poly.iter().take(20) {
+                let classes: Vec<&str> = r.classes[..r.n as usize].iter().map(|c| self.class_name(crate::value::ClassId(*c))).collect();
+                s += &format!("jit: {:>12} misses at a send of {}: {}{}\n", r.misses, self.jit_site_name(*site), classes.join(", "), if r.more { ", ..." } else { "" });
             }
         }
         s += &format!("jit: given up: {} bodies (an exit taken {} times, twice that for the next body); {} functions left to the interpreter\n", j.given_up.0, o.exit_limit, j.given_up.1);
