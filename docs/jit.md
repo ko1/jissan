@@ -2089,8 +2089,8 @@ comes first in every recursion tried (group 11 and group 13 in a Fiber too); a c
 more than 3 KiB of native stack a frame would need it.  (4) `BlockCall`'s `jit_limit`: with
 the outer limit the room of registers for native calls would be counted from a frame
 further down, a few frames too many; no test reaches the registers' end that way.
-jitfuzz: seeds 700001 to 701000 (with the binary before `send_symbol_body` was taken out of line;
-the same code otherwise): `jit` 0, `crash` 0; `timeout` 1 (seed 700211, in the mode without
+jitfuzz: seeds 700001 to 701000 (twice: before and after `send_symbol_body` was taken out of line,
+the same counts): `jit` 0, `crash` 0; `timeout` 1 (seed 700211, in the mode without
 the JIT, and 49e21bc's binary does not end either: the interpreter's, docs/todo.md); `interp`
 28, `invalid` 6, `slow` 1 (GC stress).  `cargo test --release`: 0 failed, 0 warnings.
 
