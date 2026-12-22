@@ -1792,7 +1792,20 @@ turns around calls: their time is in the callees, which were compiled before.  W
 GC, overflow and a change of type, `binding` / `eval`, block / Fiber / Enumerator, `ensure`,
 `define_method`, a class body, the same loop entered again) under thresholds 1, 3 and 30,
 each plain, GC stress, exit stress and `GARUBY_NO_OPT`; `jit_counters` and
-`jit_native_yield` (tests/run.rs) state what a loop's body changes in the statistics.
+`jit_native_yield` (tests/run.rs) state what a loop's body changes in the statistics, and
+`jit_gives_up` that the end of a loop's body is not counted against it.  At threshold 1
+`<main>` and every method are compiled whole before their loops count: the loops' bodies
+are tested by thresholds 3 and 30.
+
+**Mutations** (one line each, `jit_osr.rb` under the 15 mode lines and four tests of
+run.rs).  Caught: no pc past the `loop_head` after a guard of the entry fails (exit stress
+does not end); a `Leave` that does not write the frame (wrong values after the loops at
+thresholds 3 and 30, `jit_counters`); a `Leave` counted as a side exit (`jit_gives_up`);
+the entry's parameters all taken to be Fixnums (`jit_gives_up`: the output stays right, the
+body is given up).  Not caught, and slower at most as far as was seen: `jit_late` and
+`jit_fill` that do not invalidate the loops' bodies; a retired body that stays its
+`loop_head`'s; literals that are objects made again in the entry.  Whether `jit_fill`
+without the invalidation can also be wrong was not worked out.
 
 **Not done.**  The code after a loop is the interpreter's until the next entry (no
 continuation into the function's body).  `LoopHead` reaches `enter_jit` through `other_op`

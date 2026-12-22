@@ -206,6 +206,14 @@ fn jit_gives_up() {
     let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=1", "-e", src], &[("GARUBY_JIT_STATS", "1"), ("GARUBY_JIT_EXIT_LIMIT", "0")]);
     assert!(ok && out == "40.5\n3\n200\n", "{out}{err}");
     assert!(err.contains("jit: given up: 0 bodies") && err.contains("; 71 side exits taken\n"), "{err}");
+    // The end of a loop's body (docs/jit.md 5.11) is no guard that failed: the inner loop's
+    // body is left 24 times (until the outer loop has a body with the inner one in it), and
+    // is not given up.
+    let src = "k = 0\nr = 0\nwhile k < 40\n  i = 0\n  while i < 5\n    i += 1\n  end\n  r += i\n  k += 1\nend\np r";
+    let (out, err, ok) = garuby_env(&["--jit", "-e", src], &[("GARUBY_JIT_STATS", "1"), ("GARUBY_JIT_EXIT_LIMIT", "2")]);
+    assert!(ok && out == "200\n", "{out}{err}");
+    assert!(err.contains("jit: given up: 0 bodies") && err.contains("; 0 side exits taken\n") && err.contains("jit: loops' bodies: 2 made, 2 entered by their loop_head now\n"), "{err}");
+    assert!(err.contains("jit: bodies entered by the interpreter's loop 26 times"), "{err}");
 }
 
 /// Sends between compiled methods are native calls (docs/jit.md 5.6): `fib`'s two sends to
