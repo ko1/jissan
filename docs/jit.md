@@ -2041,6 +2041,15 @@ an `Option` a turn and the layout), the others within 0.04 %.  Against ZJIT (1.1
 Optcarrot 17.3G, blocks 2.07G, yield 0.97G): blocks is 1.5 % above it (the aim was at or
 below), Optcarrot went down by 1.08G where the aim was about 2G.
 
+After master 3f07bce was merged (the optimizer's first passes, docs/jit-opt.md; before =
+3f07bce, after = the merge; least of 3): with `--jit` blocks 2,690,007,246 -> 2,101,925,552,
+Optcarrot 29,547,269,105 -> 28,467,648,469, fib 1,213,611,581 -> 1,213,618,736, tak
+4,434,855,264 -> 4,434,863,413, loop 568,753,810 -> 568,762,121, gcd 783,445,584 ->
+783,455,055, mandelbrot 1,684,367,866 -> 1,684,432,032, yield 1,687,716,428 ->
+1,687,746,045, nbody 4,944,622,710 -> 4,948,606,880, binary_trees 7,385,518,559 ->
+7,391,847,238, alloc_small 19,397,439,597 -> 19,368,373,775; without `--jit` blocks +0.18 %,
+the others within 0.04 %; `p 1` 17,665,471 -> 17,672,991.
+
 **What the rest of the difference is.**
 
 * Optcarrot (28.48G, ZJIT 17.3G): the helpers that read the heap, about 10G (5.12: stage 4
@@ -2093,6 +2102,10 @@ jitfuzz: seeds 700001 to 701000 (twice: before and after `send_symbol_body` was 
 the same counts): `jit` 0, `crash` 0; `timeout` 1 (seed 700211, in the mode without
 the JIT, and 49e21bc's binary does not end either: the interpreter's, docs/todo.md); `interp`
 28, `invalid` 6, `slow` 1 (GC stress).  `cargo test --release`: 0 failed, 0 warnings.
+The same seeds after master 3f07bce was merged: `jit` 9, `crash` 0 (seeds 700155, 700470,
+700482, 700593, 700638, 700820, 700877, 700891, 700893: a ZeroDivisionError that the modes
+with the JIT do not raise; 3f07bce's own binary shows each of the nine, the binary before
+the merge none: master's, docs/todo.md).
 
 **Not checked.**  Times (sp4).  `make test` and `make test STRESS=1` (the manager's).  The
 other builtins that call blocks (`each_with_index`, `Hash#each`, `select`, `upto`, ...: their
