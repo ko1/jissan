@@ -447,7 +447,8 @@ fn buf_methods_under_stress() {
 #[test]
 fn buf_growth_and_collections() {
     for &b in BACKINGS {
-        for stress in [0, 1] {
+        // Under Miri a collection at every allocation would copy 280 Strings 560 times.
+        for stress in [0, sized(1, 16) as u64] {
             let mut m = Mini::new(cfg(b, stress));
             let a = m.heap.new_array(ClassId::ARRAY, &[]);
             m.roots.push(a);
