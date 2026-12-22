@@ -589,7 +589,7 @@ impl Heap {
     }
 
     #[inline]
-    pub(crate) fn array_buf(&mut self, v: Value) -> &mut ArrayBuf {
+    fn array_buf(&mut self, v: Value) -> &mut ArrayBuf {
         match &mut self.get_mut(v).body {
             Body::Array(a) => a,
             _ => unreachable!("not an Array"),
