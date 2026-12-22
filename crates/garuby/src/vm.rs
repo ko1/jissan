@@ -432,12 +432,17 @@ const FLOAT_FLAG: u16 = 1 << 1;
 const FLOAT_PROFILE_FLAG: u16 = 1 << 15;
 /// The operators with a Float case (`flo_op`).
 const FLONUM_OPS: [BinaryOp; 8] = [BinaryOp::Plus, BinaryOp::Minus, BinaryOp::Mult, BinaryOp::Div, BinaryOp::Lt, BinaryOp::Le, BinaryOp::Gt, BinaryOp::Ge];
+const STRING_FLAG: u16 = 1 << 2;
 const ARRAY_FLAG: u16 = 1 << 3;
+const HASH_FLAG: u16 = 1 << 4;
 /// The operators of `Vm::redefined`, by the number of their name (insn.rs): those of `BinaryOp`
-/// (by `as usize`), then `!` and `[]=`.
+/// (by `as usize`), then `!`, `[]=`, `size`, `length` and `to_s`.
 const BOP_NOT: usize = BinaryOp::ALL.len();
 const BOP_ASET: usize = BOP_NOT + 1;
-const NBOPS: usize = BOP_ASET + 1;
+const BOP_SIZE: usize = BOP_ASET + 1;
+const BOP_LENGTH: usize = BOP_SIZE + 1;
+const BOP_TO_S: usize = BOP_LENGTH + 1;
+const NBOPS: usize = BOP_TO_S + 1;
 
 /// The Float case of a binary `opt_*` op, as the builtin does it (`run`, `opt_float`,
 /// `jit_step`).  None: the result has no flonum, or the op has no such case.
@@ -2213,8 +2218,9 @@ impl<'p> Vm<'p> {
             Ok(n) => (fast, n),
             Err(_) => (0, 0),
         };
-        // An `attr_reader`'s cache starts without its instance variable (`send_slow` fills it).
-        let args = if let Method::AttrReader(_) = m { crate::shape::NO_SHAPE } else { s.args.start };
+        // An `attr_reader`'s / `attr_writer`'s cache starts without its instance variable
+        // (`send_slow` fills it).
+        let args = if let Method::AttrReader(_) | Method::AttrWriter(_) = m { crate::shape::NO_SHAPE } else { s.args.start };
         self.caches[site as usize] = Cache { serial: self.serial, class, method: m, fast, nargs, args };
         m
     }
@@ -4047,6 +4053,17 @@ impl<'p> Vm<'p> {
                         }
                     }
                 }
+                // An Array's only: the String and Hash cases are in `opt_size`.
+                Op::OptSize(d, a, _) => {
+                    let x = reg!(a);
+                    if x.is_object() {
+                        let o = self.heap.get(x);
+                        if (self.redefined[BOP_SIZE] | self.redefined[BOP_LENGTH]) & ARRAY_FLAG == 0 && o.class == ClassId::ARRAY && let Body::Array(v) = &o.body {
+                            reg!(d) = Value::fixnum(v.len() as i64).expect("a length");
+                            continue;
+                        }
+                    }
+                }
                 Op::GetLocal(d, e, p) => {
                     let e = Self::env_in(&self.heap, reg!(e), p >> 24);
                     reg!(d) = match &self.heap.get(e).body {
@@ -4286,48 +4303,58 @@ impl<'p> Vm<'p> {
         self.send_op_other(code, base, top, pc, d, r, class, site)
     }
 
-    /// `send_op` of a heap object past its fast call: an `attr_reader` whose instance variable
-    /// is cached for the object's shape is read here, a builtin called plainly (`Cache::fast`)
+    /// `send_op` of a heap object past its fast call: an `attr_reader` / `attr_writer` whose
+    /// instance variable is cached for the object's shape is read / set here, a builtin called plainly (`Cache::fast`)
     /// is called here; the others go to `send_slow`.  Not in `send_op`: there it cost fib
     /// +2.0 % (the fast call's registers).
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn send_op_other(&mut self, code: &Code, base: usize, top: usize, pc: usize, d: u32, r: Value, class: ClassId, site: u32) -> Result<bool> {
         let c = &self.caches[site as usize];
-        if let Method::AttrReader(_) = c.method
-            && c.serial == self.serial
-            && c.class == class
-            && let o = self.heap.get(r)
-            && o.shape == c.args
-        {
-            self.ec.regs[base + d as usize] = o.ivars.get(c.nargs as usize).copied().unwrap_or(Value::NIL);
-            return Ok(false);
+        match c.method {
+            Method::AttrReader(_) if c.serial == self.serial && c.class == class => {
+                let o = self.heap.get(r);
+                if o.shape == c.args {
+                    self.ec.regs[base + d as usize] = o.ivars.get(c.nargs as usize).copied().unwrap_or(Value::NIL);
+                    return Ok(false);
+                }
+            }
+            // The shape is not frozen and has the slot: no FrozenError, no new shape.
+            Method::AttrWriter(_) if c.serial == self.serial && c.class == class => {
+                let (shape, slot, x) = (c.args, c.nargs as usize, self.ec.regs[base + c.fast as usize]);
+                let o = self.heap.get_mut(r);
+                if o.shape == shape {
+                    o.ivars[slot] = x;
+                    self.ec.regs[base + d as usize] = x;
+                    return Ok(false);
+                }
+            }
+            m @ Method::Builtin(..) if c.fast != 0 && c.serial == self.serial && c.class == class => {
+                if let Some(f) = self.ec.frames.last_mut() {
+                    f.pc = pc as u32;
+                }
+                if c.fast == SEND_SYMBOL {
+                    let s = self.sites[site as usize];
+                    if self.send_symbol(code, base, top, d, r, s) {
+                        return Ok(true);
+                    }
+                    return self.send_slow(code, base, top, d, r, class, site);
+                }
+                // As `call_site`: the receiver and the arguments at `top`, the builtin's `Args`.
+                let args = &code.pool[c.args as usize..][..c.nargs as usize];
+                self.reserve(top + 1 + args.len())?;
+                for (i, a) in args.iter().enumerate() {
+                    self.ec.regs[top + 1 + i] = self.ec.regs[base + a.index()];
+                }
+                self.ec.regs[top] = r;
+                let v = self.invoke(m, Args { at: top, argc: args.len(), blk: NO_BLOCK, kw: false })?;
+                self.ec.regs[base + d as usize] = v;
+                return Ok(false);
+            }
+            _ => {}
         }
         if let Some(f) = self.ec.frames.last_mut() {
             f.pc = pc as u32;
-        }
-        if let m @ Method::Builtin(..) = c.method
-            && c.fast != 0
-            && c.serial == self.serial
-            && c.class == class
-        {
-            if c.fast == SEND_SYMBOL {
-                let s = self.sites[site as usize];
-                if self.send_symbol(code, base, top, d, r, s) {
-                    return Ok(true);
-                }
-                return self.send_slow(code, base, top, d, r, class, site);
-            }
-            // As `call_site`: the receiver and the arguments at `top`, the builtin's `Args`.
-            let args = &code.pool[c.args as usize..][..c.nargs as usize];
-            self.reserve(top + 1 + args.len())?;
-            for (i, a) in args.iter().enumerate() {
-                self.ec.regs[top + 1 + i] = self.ec.regs[base + a.index()];
-            }
-            self.ec.regs[top] = r;
-            let v = self.invoke(m, Args { at: top, argc: args.len(), blk: NO_BLOCK, kw: false })?;
-            self.ec.regs[base + d as usize] = v;
-            return Ok(false);
         }
         self.send_slow(code, base, top, d, r, class, site)
     }
@@ -4393,8 +4420,10 @@ impl<'p> Vm<'p> {
                     return Ok(false);
                 }
                 (Method::AttrWriter(name), 1) => {
-                    let at = base + s.args.get(&code.pool)[0].index();
+                    let a = s.args.get(&code.pool)[0].index();
+                    let at = base + a;
                     self.set_ivar(r, name, self.ec.regs[at])?;
+                    self.fill_attrw_cache(site, class, r, name, a);
                     // Read again: the register is the root if setting it collected.
                     self.ec.regs[base + d as usize] = self.ec.regs[at];
                     return Ok(false);
@@ -4428,6 +4457,22 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// The slot of an `attr_writer` in the cache of `site` (valid for `class`) for the shape `r`
+    /// has after setting it (`Cache::args`, `nargs`; `fast` is the argument's register), so that
+    /// `send_op_other` sets it itself while the shape stays.
+    fn fill_attrw_cache(&mut self, site: u32, class: ClassId, r: Value, name: Sym, arg: usize) {
+        if !r.is_object() {
+            return;
+        }
+        let shape = self.heap.get(r).shape;
+        let (Some(slot), Ok(arg)) = (self.shapes.index(shape, name), u16::try_from(arg)) else { return };
+        let Ok(slot) = u16::try_from(slot) else { return };
+        let c = &mut self.caches[site as usize];
+        if c.serial == self.serial && c.class == class && matches!(c.method, Method::AttrWriter(n) if n == name) {
+            (c.args, c.nargs, c.fast) = (shape, slot, arg);
+        }
+    }
+
     /// The ops that `run` does not do itself: it writes the destination register, or pushes the
     /// frame of a call (true: `run` continues in the frame on top).  The op is `code.ops[pc - 1]`,
     /// read again here: an `Op` argument would make `run` keep each op in memory.
@@ -4453,6 +4498,7 @@ impl<'p> Vm<'p> {
             Op::OptLtlt(..) => self.opt_ltlt(code, base, top, pc),
             Op::OptAref(..) => self.opt_plain(code, base, top, pc),
             Op::OptAset(..) => self.opt_aset(code, base, top, pc),
+            Op::OptSize(..) => self.opt_size(code, base, top, pc),
             Op::GetConstant(..) => self.get_constant(code, base, top, pc),
             Op::InvokeBlock(.., false) => self.invoke_block_op(code, base, top, pc),
             Op::Enter(n) if n >= crate::code::ENTER_JIT => self.enter_jit((n - crate::code::ENTER_JIT) as usize),
@@ -4575,6 +4621,7 @@ impl<'p> Vm<'p> {
             Op::OptAset(..) => return self.opt_aset(code, base, top, pc),
             Op::OptNot(d, a, site) => return self.opt_not(d, a, site, base, top),
             Op::OptBlockGiven(d, a, site) => return self.opt_block_given(d, a, site, base, top),
+            Op::OptSize(..) => return self.opt_size(code, base, top, pc),
             Op::Super(d, site) => {
                 let s = self.sites[site as usize];
                 return self.op_super(s, s.args.get(pool), base, top, base + d as usize);
@@ -4727,18 +4774,31 @@ impl<'p> Vm<'p> {
                 }
                 (d, s)
             }
-            Op::ConcatStrings(d, start, len) => {
-                let mut bytes = Vec::new();
-                for a in &pool[start as usize..(start + len) as usize] {
-                    bytes.extend_from_slice(self.string_bytes(reg!(a.0)).expect("a part of an interpolation that is not a String"));
+            Op::ConcatStrings(d, start, len, t) => {
+                let parts = &pool[start as usize..(start + len.get()) as usize];
+                let mut lits = self.strings[t as usize];
+                let mut bytes = Vec::with_capacity(lits.len() + 16 * parts.len());
+                let mut lit = |bytes: &mut Vec<u8>| {
+                    let (n, rest) = lits.split_first_chunk::<4>().expect("a template");
+                    let (l, rest) = rest.split_at(u32::from_le_bytes(*n) as usize);
+                    bytes.extend_from_slice(l);
+                    lits = rest;
+                };
+                lit(&mut bytes);
+                for a in parts {
+                    bytes.extend_from_slice(self.heap.string(reg!(a.0)).expect("a part of an interpolation that is not a String"));
+                    lit(&mut bytes);
                 }
                 (d, self.new_string(bytes))
             }
             Op::ToS(d, v) => {
-                if self.string_bytes(reg!(v)).is_some() {
-                    (d, reg!(v))
+                let x = reg!(v);
+                if self.string_bytes(x).is_some() {
+                    (d, x)
+                } else if let Some(b) = self.to_s_fast(x) {
+                    (d, self.new_string(b))
                 } else {
-                    let s = self.send(reg!(v), intern("to_s"), &[], top)?;
+                    let s = self.send(x, crate::insn::TO_S, &[], top)?;
                     if self.string_bytes(s).is_some() { (d, s) } else { (d, self.new_string(self.any_to_s(reg!(v)).into_bytes())) }
                 }
             }
@@ -4990,6 +5050,58 @@ impl<'p> Vm<'p> {
             return Ok(false);
         }
         self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false)
+    }
+
+    /// `opt_size` / `opt_length`: the length of an Array, a String or a Hash (exactly of the
+    /// class) whose builtin is not redefined; the others the send.
+    #[inline(never)]
+    fn opt_size(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
+        let (d, a, site, bop) = match code.ops[pc - 1].get() {
+            Op::OptSize(d, a, site) if site & crate::code::OPT_LENGTH != 0 => (d, a, site & !crate::code::OPT_LENGTH, BOP_LENGTH),
+            Op::OptSize(d, a, site) => (d, a, site, BOP_SIZE),
+            op => unreachable!("not opt_size: {op:?}"),
+        };
+        let r = self.ec.regs[base + a as usize];
+        if r.is_object() {
+            let o = self.heap.get(r);
+            let redefined = self.redefined[bop];
+            let n = match &o.body {
+                Body::Array(v) if o.class == ClassId::ARRAY && redefined & ARRAY_FLAG == 0 => Some(v.len()),
+                Body::String(b) if o.class == ClassId::STRING && redefined & STRING_FLAG == 0 => Some(crate::builtins::char_len(b)),
+                Body::Hash(h) if o.class == ClassId::HASH && redefined & HASH_FLAG == 0 => Some(h.len()),
+                _ => None,
+            };
+            if let Some(n) = n {
+                self.ec.regs[base + d as usize] = Value::fixnum(n as i64).expect("a length");
+                return Ok(false);
+            }
+        }
+        self.opt_size_send(d, r, site, base, top, pc)
+    }
+
+    /// The send of `opt_size` / `opt_length`.  Not in `opt_size`: its registers cost the fast
+    /// case a longer prologue.
+    #[inline(never)]
+    fn opt_size_send(&mut self, d: u32, r: Value, site: u32, base: usize, top: usize, pc: usize) -> Result<bool> {
+        self.set_pc(pc);
+        let m = self.site_method(r, site, base);
+        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false)
+    }
+
+    /// The bytes of `x.to_s` for a Fixnum, flonum, Symbol, nil, true or false whose class's
+    /// builtin `to_s` is not redefined (CRuby's vm_objtostring), without its call.
+    fn to_s_fast(&self, x: Value) -> Option<Vec<u8>> {
+        let redefined = self.redefined[BOP_TO_S];
+        let (flag, b) = match x.kind() {
+            _ if x.is_fixnum() => (INTEGER_FLAG, x.as_fixnum().to_string().into_bytes()),
+            _ if x.is_flonum() => (FLOAT_FLAG, crate::float::to_s(x.as_flonum()).into_bytes()),
+            Kind::Symbol(s) => (bop_flag(ClassId::SYMBOL), s.name().into_bytes()),
+            _ if x == Value::NIL => (bop_flag(ClassId::NIL_CLASS), Vec::new()),
+            _ if x == Value::TRUE => (bop_flag(ClassId::TRUE_CLASS), b"true".to_vec()),
+            _ if x == Value::FALSE => (bop_flag(ClassId::FALSE_CLASS), b"false".to_vec()),
+            _ => return None,
+        };
+        (redefined & flag == 0).then_some(b)
     }
 
     /// `opt_block_given`: the frame's block, without a call while it is the builtin's.

@@ -10,7 +10,7 @@
 //!   the instruction raises.
 
 use crate::compile::FuncInfo;
-use crate::insn::{ASET, BLOCK_GIVEN, BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, NOT, Sym};
+use crate::insn::{ASET, BLOCK_GIVEN, BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, LENGTH, NOT, SIZE, Sym};
 use crate::value::Value as V;
 use bassan::{ArgList, Edge, Func, Inst, Term};
 use std::fmt;
@@ -134,7 +134,9 @@ pub enum Op {
     NewRange(u32, u32, u32),
     NewRangeExclusive(u32, u32, u32),
     /// (destination, start and length of the parts in the pool)
-    ConcatStrings(u32, u32, u32),
+    /// (destination, start and length of the parts in the pool, the template's literal); the
+    /// length in a `Site`'s three bytes, so that the op stays 16 bytes.
+    ConcatStrings(u32, u32, Site, u32),
     ToS(u32, u32),
     Intern(u32, u32),
     /// (destination, and the inline cache: the shape and the slot of the last object read,
@@ -172,7 +174,13 @@ pub enum Op {
     /// Only in code lowered for the JIT: the first op of a loop header (a block with a back
     /// edge), with how often control came to it.
     LoopHead(u32),
+    /// (destination, receiver, index into `Program::sites`, `OPT_LENGTH` for `opt_length`).  One
+    /// variant, last: two, or one elsewhere, cost mandelbrot +0.1 % or gcd +0.6 % (`run`'s code).
+    OptSize(u32, u32, u32),
 }
+
+/// `Op::OptSize`'s bit for `opt_length` in the site operand (sites are below 2^24).
+pub const OPT_LENGTH: u32 = 1 << 31;
 
 /// `Op::Enter`'s operand from here on: the function is compiled.
 pub const ENTER_JIT: u32 = 1 << 31;
@@ -1531,6 +1539,10 @@ fn op_of(inst: &Insn, tables: &mut Tables, imm: Option<i32>) -> Op {
             tables.site(cache, SendSite::opt(BLOCK_GIVEN, 0, true));
             Op::OptBlockGiven(dst.0, recv.0, cache)
         }
+        Insn::Size { dst, recv, cache, length } => {
+            tables.site(cache, SendSite::opt(if length { LENGTH } else { SIZE }, 0, false));
+            Op::OptSize(dst.0, recv.0, if length { cache | OPT_LENGTH } else { cache })
+        }
         Insn::Defined { dst, what, name, recv } => Op::Defined(dst.0, what, recv.0, name),
         Insn::GetLocal(d, env, hops, index) => Op::GetLocal(d.0, env.0, pack(hops, index)),
         Insn::SetLocal(env, hops, index, v) => Op::SetLocal(env.0, pack(hops, index), v.0),
@@ -1550,7 +1562,7 @@ fn op_of(inst: &Insn, tables: &mut Tables, imm: Option<i32>) -> Op {
         Insn::ArrayPost(d, v, i, n) => Op::ArrayPost(d.0, v.0, pack16(i, n)),
         Insn::NewRange { dst, begin, end, exclusive: false } => Op::NewRange(dst.0, begin.0, end.0),
         Insn::NewRange { dst, begin, end, exclusive: true } => Op::NewRangeExclusive(dst.0, begin.0, end.0),
-        Insn::ConcatStrings(d, args) => Op::ConcatStrings(d.0, args.start, args.len),
+        Insn::ConcatStrings(d, args, t) => Op::ConcatStrings(d.0, args.start, Site::new(args.len), t),
         Insn::ToS(d, v) => Op::ToS(d.0, v.0),
         Insn::Intern(d, v) => Op::Intern(d.0, v.0),
         // The name in the slot until `take_ivar_names`.
@@ -1604,6 +1616,8 @@ impl fmt::Display for Code {
                 Op::InvokeBlock(d, start, len, kw, splat) => write!(f, "v{d} = invoke_block {}pool[{start}..{}]{}", if splat { "*" } else { "" }, start + len, if kw { " keywords" } else { "" })?,
                 Op::CheckMatch(d, t, p, kind) => write!(f, "v{d} = checkmatch v{t}, v{p}, {}, array", kind.name())?,
                 Op::OptBlockGiven(d, r, site) => write!(f, "v{d} = opt_block_given v{r}, site{site}")?,
+                Op::OptSize(d, r, site) if site & OPT_LENGTH != 0 => write!(f, "v{d} = opt_length v{r}, site{}", site & !OPT_LENGTH)?,
+                Op::OptSize(d, r, site) => write!(f, "v{d} = opt_size v{r}, site{site}")?,
                 Op::Defined(d, what, recv, name) => write!(f, "v{d} = defined {}, v{recv}, :{}", what.name(), name.name())?,
                 Op::GetLocal(d, env, p) => write!(f, "v{d} = get_local v{env}, {}, {}", p >> 24, p & 0xff_ffff)?,
                 Op::SetLocal(env, p, v) => write!(f, "set_local v{env}, {}, {}, v{v}", p >> 24, p & 0xff_ffff)?,
@@ -1624,7 +1638,7 @@ impl fmt::Display for Code {
                 Op::ArrayPost(d, v, p) => write!(f, "v{d} = array_post v{v}, {}, {}", p >> 16, p & 0xffff)?,
                 Op::NewRange(d, b, e) => write!(f, "v{d} = new_range v{b}, v{e}")?,
                 Op::NewRangeExclusive(d, b, e) => write!(f, "v{d} = new_range v{b}, v{e}, exclusive")?,
-                Op::ConcatStrings(d, start, len) => write!(f, "v{d} = concat_strings pool[{start}..{}]", start + len)?,
+                Op::ConcatStrings(d, start, len, t) => write!(f, "v{d} = concat_strings string{t}, pool[{start}..{}]", start + len.get())?,
                 Op::ToS(d, v) => write!(f, "v{d} = to_s v{v}")?,
                 Op::Intern(d, v) => write!(f, "v{d} = intern v{v}")?,
                 Op::GetInstanceVariable(d, ..) => write!(f, "v{d} = get_instance_variable :{}", self.ivar_name(pc).0.name())?,

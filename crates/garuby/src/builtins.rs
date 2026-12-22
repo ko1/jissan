@@ -1443,7 +1443,7 @@ fn string(vm: &mut Vm) {
             None => Ok(Value::fixnum(0).unwrap()),
         }
     });
-    let size: Builtin = |vm, a| Ok(Value::fixnum(String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap()).chars().count() as i64).unwrap());
+    let size: Builtin = |vm, a| Ok(Value::fixnum(char_len(vm.string_bytes(vm.recv(&a)).unwrap()) as i64).unwrap());
     vm.def(string, "size", 0, size);
     vm.def(string, "length", 0, size);
     vm.def(string, "bytesize", 0, |vm, a| Ok(Value::fixnum(vm.string_bytes(vm.recv(&a)).unwrap().len() as i64).unwrap()));
@@ -4423,19 +4423,24 @@ fn int_pred(vm: &mut Vm, a: &Args, name: &str, f: fn(i64) -> bool) -> Result {
 }
 
 fn radix(n: i64, base: u32) -> String {
-    if n == 0 {
-        return "0".into();
+    if base == 10 {
+        return n.to_string();
     }
-    let mut digits = Vec::new();
-    let mut m = n.unsigned_abs();
-    while m > 0 {
-        digits.push(std::char::from_digit((m % base as u64) as u32, base).unwrap());
+    // From the end: 64 binary digits and the sign at most.
+    let (mut buf, mut i, mut m) = ([0u8; 65], 65, n.unsigned_abs());
+    loop {
+        i -= 1;
+        buf[i] = b"0123456789abcdefghijklmnopqrstuvwxyz"[(m % base as u64) as usize];
         m /= base as u64;
+        if m == 0 {
+            break;
+        }
     }
     if n < 0 {
-        digits.push('-');
+        i -= 1;
+        buf[i] = b'-';
     }
-    digits.iter().rev().collect()
+    String::from_utf8_lossy(&buf[i..]).into_owned()
 }
 
 /// What `rb_exec_recursive` is per operation: the objects (and, for `==`, the pair) being walked.
@@ -4495,3 +4500,8 @@ pub(crate) fn hash_rec_leave(vm: &Vm, outermost: bool) -> bool {
     vm.ec.walking.borrow_mut().pop();
     outermost && vm.ec.hash_recursed.replace(false)
 }
+
+/// The characters of a UTF-8 String (`String#size`): a byte of a broken sequence is one, as
+/// CRuby's rb_enc_strlen.
+#[inline]
+pub(crate) fn char_len(b: &[u8]) -> usize { if b.is_ascii() { b.len() } else { b.utf8_chunks().map(|c| c.valid().chars().count() + c.invalid().len()).sum() } }

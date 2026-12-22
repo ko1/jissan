@@ -1,0 +1,33 @@
+0
+10
+20
+20
+[0, 1, 2]
+[:again, :again, :again]
+[2, -2, [:@x]]
+FrozenError
+"can't modify frozen P: #<P:0x @x=2>"
+true
+2
+200
+"undefined method 'x=' for an instance of P"
+4
+6
+:singleton
+7
+"private method 'z=' called for an instance of Q"
+"private method 'z=' called for an instance of Q"
+7
+7
+[:w=, [1]]
+2
+2
+nil
+7
+[8, 8]
+9
+10
+#<struct S a=2, b=2>
+FrozenError
+FrozenError
+"can't modify frozen Integer: 1"
