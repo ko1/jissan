@@ -2106,6 +2106,25 @@ The same seeds after master 3f07bce was merged: `jit` 9, `crash` 0 (seeds 700155
 700482, 700593, 700638, 700820, 700877, 700891, 700893: a ZeroDivisionError that the modes
 with the JIT do not raise; 3f07bce's own binary shows each of the nine, the binary before
 the merge none: master's, docs/todo.md).
+With master 180866e merged (the passes keep a Fixnum division nothing reads) the nine are
+equal again.
+
+**An alias's native call (seed 130061, since cc8b4ae).**  `Jit::deps` had the callee's own
+name, which for an alias is not the name the site sends: after `alias_method :f0, :f1` a
+body with a native call of `f0` was not patched when `f0` was defined again (or removed,
+undefined, made private) and went on calling `f1`.  `Callee::name` is the site's name and
+`deps` has it; the frame record keeps the method's own (`__method__`, `super`).  The other
+readers of a site's cache from machine code (`send_builtin`, `send_symbol_body`,
+`jit_attr_get` / `jit_attr_set`) compare `serial` at each call, and every change of a method
+table goes through `methods_changed` or `jit_methods_changed(None)`: `deps` is the only
+table by name.  tests/rb/jit_alias_redef.rb (6 groups; 12 of its 14 modes differ before).
+jitfuzz with the fix: seeds 130001 to 131000 `jit` 0, `crash` 0, `timeout` 0 (`interp` 29,
+`invalid` 5, `slow` 1); 700001 to 701000 `jit` 0, `crash` 0, `timeout` 1 (700211, as
+before), `interp` 28, `invalid` 6, `slow` 1.  `--jit` instructions before → after the fix:
+fib 1,213.62M → 1,213.62M, tak 4,434.86M → 4,434.86M, loop 568.76M → 568.76M, gcd 783.45M →
+783.45M, Optcarrot 28,467.7M → 28,467.9M, nbody 4,948.57M → 4,948.54M, mandelbrot 1,684.48M →
+1,684.42M, binary_trees 7,391.84M → 7,391.77M, alloc_small 19,399.8M → 19,394.8M, blocks
+2,101.44M → 2,101.92M, yield 1,687.70M → 1,687.69M.
 
 **Not checked.**  Times (sp4).  `make test` and `make test STRESS=1` (the manager's).  The
 other builtins that call blocks (`each_with_index`, `Hash#each`, `select`, `upto`, ...: their
