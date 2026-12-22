@@ -281,26 +281,29 @@ pub trait External: 'static {
 #[derive(Clone, Copy)]
 pub(super) struct ExternalOps {
     type_id: TypeId,
-    pub drop: fn(usize),
-    pub trace: fn(usize, &mut dyn FnMut(&mut Value)),
-    pub bytes: fn(usize) -> usize,
+    pub drop: fn(*mut u8),
+    pub trace: fn(*mut u8, &mut dyn FnMut(&mut Value)),
+    pub bytes: fn(*mut u8) -> usize,
 }
 
-fn payload<'a, T: External>(p: usize) -> &'a T {
+// The payload's word holds the `Box`'s pointer, not its address, so its provenance stays
+// in memory (`copy_words` keeps it): no integer-to-pointer cast here.
+
+fn payload<'a, T: External>(p: *mut u8) -> &'a T {
     // unsafe 17: `p` is the `Box<T>` `new_external` put in an object of `T::KIND`, whose type
     // the heap's table fixes; the object is alive, so the box is.
-    unsafe { &*std::ptr::with_exposed_provenance::<T>(p) }
+    unsafe { &*p.cast::<T>() }
 }
 
-fn payload_mut<'a, T: External>(p: usize) -> &'a mut T {
+fn payload_mut<'a, T: External>(p: *mut u8) -> &'a mut T {
     // unsafe 18: as `payload`; the caller has `&mut Heap` or is the collector.
-    unsafe { &mut *std::ptr::with_exposed_provenance_mut::<T>(p) }
+    unsafe { &mut *p.cast::<T>() }
 }
 
-fn drop_payload<T: External>(p: usize) {
+fn drop_payload<T: External>(p: *mut u8) {
     // unsafe 19: as `payload`; called once, for an object the collection did not copy or
     // when the heap is dropped.
-    drop(unsafe { Box::from_raw(std::ptr::with_exposed_provenance_mut::<T>(p)) });
+    drop(unsafe { Box::from_raw(p.cast::<T>()) });
 }
 
 #[derive(Default, Debug, Clone, Copy)]
@@ -357,8 +360,8 @@ pub struct Heap {
     gc_top: usize,
     charged: usize,
     next_identity: Identity,
-    /// The payload addresses of the large blocks.
-    larges: Vec<usize>,
+    /// The payloads of the large blocks (pointers: `raw_free` takes them back).
+    larges: Vec<*mut u8>,
     /// The addresses of the `EXTERNAL` objects.
     externals: Vec<usize>,
     ops: [Option<ExternalOps>; EXTERNAL_KINDS],
@@ -462,16 +465,17 @@ impl Heap {
             (b + BLOCK_BYTES, false)
         } else {
             let bytes = LARGE_PREFIX + cap * 8;
-            let a = mem::raw_alloc(bytes, 8);
+            let ptr = mem::raw_alloc(bytes, 8);
+            let a = ptr.addr();
             wr(a, cap);
             wr(a + 8, BlockHeader { mark: BLOCK_MARK, kind: kind as u8, flags: 0, words: 0 });
-            self.larges.push(a + LARGE_PREFIX);
+            self.larges.push(ptr.wrapping_add(LARGE_PREFIX));
             self.charge(bytes);
             (a + LARGE_PREFIX, true)
         }
     }
 
-    pub(super) fn free_large(p: usize) { mem::raw_free(p - LARGE_PREFIX, LARGE_PREFIX + block_cap(p) * 8, 8) }
+    pub(super) fn free_large(p: *mut u8) { mem::raw_free(p.wrapping_sub(LARGE_PREFIX), LARGE_PREFIX + block_cap(p.addr()) * 8, 8) }
 
     pub const fn object_bytes(cap: usize) -> usize { HEADER_BYTES + (if cap < MIN_SLOTS { MIN_SLOTS } else { cap }) * 8 }
     /// What an Array of `cap` elements bumps (a large one bumps less and charges).
@@ -577,7 +581,7 @@ impl Heap {
         self.charge(size_of::<T>() + boxed.bytes());
         let p = self.bump(HEADER_BYTES + 8);
         Self::header(p, class, crate::shape::ROOT, T::KIND, EXTERNAL, HEADER_WORDS + 1);
-        wr(p + OFF_SLOTS, Box::into_raw(boxed).expose_provenance());
+        wr(p + OFF_SLOTS, Box::into_raw(boxed).cast::<u8>());
         self.externals.push(p);
         Value::from_addr(p)
     }
@@ -855,7 +859,7 @@ impl Heap {
     pub fn range(&self, v: Value) -> Option<(Value, Value, bool)> { self.obj_of(v, Kind::Range).map(|a| (rd(a + OFF_SLOTS), rd(a + OFF_SLOTS + 8), rd::<u64>(a + OFF_SLOTS + 16) != 0)) }
 
     /// The address of the payload of `v` if it is a `T`.
-    fn external_at<T: External>(&self, v: Value) -> Option<usize> {
+    fn external_at<T: External>(&self, v: Value) -> Option<*mut u8> {
         let a = self.obj_of(v, T::KIND)?;
         let o = self.ops[external_index(T::KIND as u8)?].as_ref()?;
         (o.type_id == TypeId::of::<T>()).then(|| rd(a + OFF_SLOTS))
@@ -907,10 +911,10 @@ impl Heap {
             }
         }
         for p in std::mem::take(&mut c.larges) {
-            let f = p - BLOCK_BYTES + BLOCK_FLAGS;
+            let f = p.addr() - BLOCK_BYTES + BLOCK_FLAGS;
             if rd::<u8>(f) & MARKED != 0 {
                 wr(f, 0u8);
-                live += LARGE_PREFIX + block_cap(p) * 8;
+                live += LARGE_PREFIX + block_cap(p.addr()) * 8;
                 self.larges.push(p);
             } else {
                 Self::free_large(p);

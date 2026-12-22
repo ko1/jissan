@@ -20,7 +20,7 @@ pub struct Collector {
     pub(super) to_top: usize,
     /// To-space below this has been scanned.
     scan: usize,
-    pub(super) larges: Vec<usize>,
+    pub(super) larges: Vec<*mut u8>,
     pub(super) externals: Vec<usize>,
     ops: [Option<ExternalOps>; EXTERNAL_KINDS],
     pub(super) hints: Vec<(ClassId, usize)>,
@@ -30,7 +30,7 @@ pub struct Collector {
 }
 
 impl Collector {
-    pub(super) fn new(from_base: usize, from_top: usize, to: usize, larges: Vec<usize>, externals: Vec<usize>, ops: [Option<ExternalOps>; EXTERNAL_KINDS]) -> Collector {
+    pub(super) fn new(from_base: usize, from_top: usize, to: usize, larges: Vec<*mut u8>, externals: Vec<usize>, ops: [Option<ExternalOps>; EXTERNAL_KINDS]) -> Collector {
         Collector { from_base, from_top, to_base: to, to_top: to, scan: to, larges, externals, ops, hints: Vec::new(), class_marks: Vec::new() }
     }
 
