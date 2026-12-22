@@ -1628,6 +1628,108 @@ it.  With several classes at the site the cache was refilled before the redefini
 the interpreter.
 
 
+### 5.10 Stage 3: native `yield` (jit3b-yield, 2026-12-22)
+
+**Before.**  A `yield` in machine code was the interpreter's op: `jit_do_yield` (about 67
+instructions) -> `invoke_block_op` (85) -> `run_jit` (139) -> the body, 350 instructions for
+an empty block (the interpreter: 295).  yield.rb with `--jit`: `invoke_block_op` 35 %,
+`run_jit` 23.5 %, `jit_do_yield` 18.8 %, `jit_getlocal` 7.2 %, `jit_setlocal` 3.8 %.
+
+**Now.**  A `yield` (`InvokeBlock` without a splat) calls the block's body with `call`, as a
+send calls a method's (5.6, 5.7).  Two paths, in `Lower::yield_op`:
+
+* *The block the site expects*: the block of the frame on top when the yielder is compiled
+  (`Vm::jit_yield_sites`; a block that `enter_block_fast` takes with this many arguments).
+  In line: the depth compare (`jit_limit`); this frame's record is made (`0 <= [r13 +
+  cref]`: a `COMPACT` record is a native callee's, which has no block); `h = [r13 + blk]`,
+  `h < 0x7fffffff` (a real block: not `NO_BLOCK`, `VALUES_BLOCK`, `TO_PROC`); the block's
+  record `Ctx::blocks_base + h * size_of::<BlockRef>()`; its `func` is the expected one and
+  it is not a lambda; then `self_v` to the callee's register 0, the arguments, nil to the
+  rest, `env` to register `nregs`, one word for the frame record (a descriptor with `block:
+  true`), `call` through the cell of `(block function, ANY_CLASS)`, and the `EXC` compare.
+  52 instructions for an empty block, the body's included.
+* *Another block* (the site is polymorphic, a lambda, a `&:sym`, a block with other
+  parameters): the helper `Vm::jit_yield` pushes the full frame as `enter_block_fast` does
+  (`ENTRY | NATIVE`) and gives the body's address, which the machine code calls; or 0, and
+  the op is the interpreter's as before (a lambda, a `&:sym`, a block without a body, a body
+  that assumes another class of `self`).
+
+`Ctx::blocks_base` mirrors where `blocks` is (`Ctx::push_block`, the only push).  It points
+into a `Vec` of the VM's, not into the heap: `BlockRef`s do not move in a GC, and the values
+in them (`self_v`, `env`) are read at each `yield` and go to VM registers.
+
+**The block's frame.**  The compact record's descriptor says "a block": `Vm::jit_fill` makes
+the frame from the frame below (`frames[i - 1].blk` is the block) as `enter_block_fast`
+would.  So `break`, `next`, `return`, `redo`, an exception and a backtrace through a block
+called natively see the frames the interpreter would have made.
+
+**The block's body.**  It is called from sites that do not check `self`'s class, so a
+function that a site expects is compiled without that assumption (`poly`), and a live body
+that has it, or that is not a native callee, is retired when a site first expects the
+function.  (When the class guard is a load and a compare (heap-4's layout), the site can
+check it and the assumption can come back.)  A function that has a `yield` is a native body
+entered through `ENTER_CALLS` (it needs `jit_limit`).
+
+**Numbers** (instructions, this machine, least of 3; master d9919d5 -> this).  An empty
+block: 350 -> 52 a `yield`.  With `--jit`: yield 4,822,845,191 -> 1,822,483,737; blocks
+3,333,779,552 -> 2,742,766,742 (its `inject` is prelude Ruby that yields); Optcarrot
+32,218,024,124 -> 32,004,761,494; fib 1,228,537,765 -> 1,228,532,409; tak 4,459,639,181 ->
+4,459,632,381; gcd 2,204,552,846 -> 2,204,547,380; mandelbrot 1,827,029,769 ->
+1,827,015,739; loop 5,718,447,176 -> 5,718,442,040; nbody 5,556,590,302 -> 5,554,585,728;
+binary_trees 8,380,680,952 -> 8,377,479,395; alloc_small 19,860,745,074 -> 19,856,299,286.
+Without `--jit` nothing moves by more than 0.04 % (alloc_small 20,049,047,364 ->
+20,057,037,723).
+
+**What is left** (the targets were yield <= 1.5G and blocks <= 2.07G: neither is met).
+
+* yield.rb is 182 instructions a turn (callgrind): machine code 98 (the yielder's loop, the
+  `yield` sequence of about 35, the block's `acc + i * step` with its guards), `jit_getlocal`
+  52 (two calls of 26) and `jit_setlocal` 27.  The captured variables are 43 % of the turn:
+  they are heap reads, which wait for heap-4's layout (H1b) before machine code reads them
+  in line.  With them at about 3 instructions each the turn is about 110, i.e. 1.1G.
+* blocks.rb: `each`, `map`, `times` are Rust builtins that call the block through
+  `invoke_block` -> `run` -> `run_jit` -> body: 270 instructions a call for an empty block
+  (`invoke_block` 118, `run_jit` 88, the builtin's loop 34, the body 15).  Tried and not
+  kept: one function that does both halves (`jit_invoke_block`: the checks, the frame, the
+  call) was 262 a call against 258, no better: the cost is not the two dispatches but the
+  set-up in Rust (which part of it was not measured further).  Under 100 needs these
+  iterators as prelude Ruby that yields (then they take the path above, and stage 5 can
+  inline the block), or a leaner entry for blocks.
+* A site expects one block.  A second block at the same site goes through the helper (about
+  150 instructions).  A site inside a `Try` region takes the same paths.
+
+**Stage 5 (block inlining).**  `Kfunc::yield_to` already names the block function a site
+expects and the guard that makes it so (`func` and not-lambda on the `BlockRef`); inlining
+replaces the `call` after that guard with the block's KASSAN, and the descriptor with
+`block: true` is what its snapshots need to rebuild the block's frame on an exit.  The
+guard on the block rather than on the callee's caller is what an iterator inlined into its
+caller will not need (the block is then a constant).
+
+**Checked.**  tests/rb/jit_yield.rb (21 groups; expected from CRuby master) in the modes of
+tests/run.rs, and by hand at thresholds 1, 3 and 30, each plain, with GC stress, exit
+stress 3 and `GARUBY_NO_OPT=1`; `jit_native_yield` (tests/run.rs) reads the stats.
+One-line breakages (each built, run on jit_yield / jit_calls / jit_ops / data at thresholds
+1, 3, 30, plain, exit stress and `GARUBY_NO_OPT=1`, then restored).  Caught, with the file
+that caught it first: the `func` guard, the made-record check, the range of the handle, the
+`env` store, the `self` store (all jit_yield.rb, most also jit_ops.rb / data.rb); `jit_fill`
+with `blk: NO_BLOCK` or `own: NO_BLOCK` for a block's frame (jit_yield.rb, jit_ops.rb);
+`takes` without the span (jit_yield.rb); the helper without its class check or its span
+check (jit_yield.rb); the not-lambda guard in line and in the helper (only group 19 of
+jit_yield.rb, written for them: one function as a proc and as a lambda at one site, told
+apart by `return`).  **Not caught by any test**: (1) the nil fill of the callee's other
+registers: the compiler makes every local nil in the function itself, so the fill is only
+for the collector (no stale value in a register that is a root), and GC stress did not show
+it either; (2) the depth compare of the `yield`: every cycle of a recursion through blocks
+has a send, whose own compare stops it (group 21), so the `yield`'s is one frame of margin;
+(3) `poly` for the block's function, and (4) `Jit::target` giving a class-specific body
+to the `ANY_CLASS` cell: each alone is covered by the other (without `poly` the cell stays
+the thunk, which is only slower); both at once were not tried.
+
+**Not checked.**  Times (sp4).  `make test` and `make test STRESS=1` (the manager's).
+`deep(300)` of blocks under GC stress takes minutes, with and without the JIT and before
+this change (the test uses 80).
+
+
 ## 6. Stages
 
 Each is one agent task that merges on its own.  Instruction counts are on this machine against
@@ -1641,7 +1743,7 @@ docs/unsafe.md.
 | **0 runway** (interpreter; no machine code) | 5's first five rows; `--jit` flags that count and report but compile nothing; the test modes | `--jit` off: the five benches within ±0.3 %; `--jit` on: all tests pass, stats show the counters | the call path (CLAUDE.md: measure every change to it) |
 | **1 backend** (`crates/jissan`; no Ruby) **done 2026-12-22, 2.6** | TOSSAN, linear scan, x86-64 assembler, code memory, patching; tests that build TOSSAN by hand and run it (arithmetic, loops, calls to Rust, side-exit stubs, a patched jump) and compare encodings with bytes from GNU `as` | `cargo test -p jissan`; J1–J2 in docs/unsafe.md | encoder bugs (hence the byte tests); the allocator at calls and block parameters |
 | **2 first light** **built 2026-12-22, 5.2; the gcd gate met in the second round (5.4: 2.23G)** | `Kassan`, the builder (1:1, Fixnum `opt_*` with guards and snapshots, everything else `Interp`), the lowering, `EnterJit`, `jit_op`, `jit_exit`, `EXC`; J3–J4 | gcd <= 2.5G (now 7.04G; YJIT 3.73G, ZJIT 4.55G; expected about 1.5G: 39.1M loop turns at ~14 instructions, the caller's loop still interpreted); every test under JIT threshold 1, + GC stress, + exit stress | the two-way bridge and `ENTRY` frames; nested `run` depth |
-| **3 calls** (sp4) **Float ops built 2026-12-22, 5.3 (the stage's first bundle); JIT -> JIT calls built 2026-12-22, 5.6 (the second: both gates met); helpers for single ops, `attr_*` and blocks in their bodies, 5.9 (bundles 4 and 5: Optcarrot 32.2G, below the interpreter)** | (decided, docs/jit-survey.md C6: the 1-store frame is the stage's second commit, measured before and after) JIT -> JIT calls on the send caches (frame record, depth check, class and serial guards), builtins called from JIT code, `attr_reader` / `attr_writer` in line, exceptions through native frames | fib <= 1.80G total, i.e. <= 60 a call (now 10.10G; ZJIT 2.00G, YJIT 2.10G; expected 56.5 a call); tak below ZJIT's 6.47G | `unwind` split across native frames; `break` / `return` through JIT frames |
+| **3 calls** (sp4) **Float ops built 2026-12-22, 5.3 (the stage's first bundle); JIT -> JIT calls built 2026-12-22, 5.6 (the second: both gates met); helpers for single ops, `attr_*` and blocks in their bodies, 5.9 (bundles 4 and 5: Optcarrot 32.2G, below the interpreter); native `yield`, 5.10 (yield 1.82G, blocks 2.74G)** | (decided, docs/jit-survey.md C6: the 1-store frame is the stage's second commit, measured before and after) JIT -> JIT calls on the send caches (frame record, depth check, class and serial guards), builtins called from JIT code, `attr_reader` / `attr_writer` in line, exceptions through native frames | fib <= 1.80G total, i.e. <= 60 a call (now 10.10G; ZJIT 2.00G, YJIT 2.10G; expected 56.5 a call); tak below ZJIT's 6.47G | `unwind` split across native frames; `break` / `return` through JIT frames |
 | **4 heap and loops** (sp4) | OSR entries; ivar get / set, `Array#[]` / `[]=` / `<<`, Integer `[]`, constants, `GetLocal` / `SetLocal`, `yield` to JIT code, `send(sym, ...)`; J5 | loop <= 0.6G (now 5.72G; the JITs 11.49G; expected about 0.3G: 6 instructions a turn); Optcarrot <= 24G (now 47.8G; YJIT 17.4G, ZJIT 17.3G), checksum 59662 | the layout probe; shape and class invariants; the estimate for Optcarrot is the least sure of all |
 | **5 optimizer** (several tasks, each with a gate; order by profile) | (a) type propagation and guard removal; (b) patch points and assumptions, serial and redefinition checks gone; (c) inlining of small methods, `attr_*`, blocks into prelude iterators; (d) unboxed Float and Integer; (e) recompilation on exits; (f) frame records elided or compacted; (g) root maps, no nil-fill; (h) code GC | Optcarrot below ZJIT's 17.3G, then by time on sp4; fib below 40 a call | deopt of inlined frames; invalidation while frames are live |
 | **6 arm64** | a second emitter under the TOSSAN | the same tests on an arm64 machine | — |

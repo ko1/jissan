@@ -432,3 +432,62 @@ def both(x) = via(x) + pc(x)
 p (1..40).map { |i| both(i) }
 def both2(x) = [via(x), pc(x), yo(x) { |y| y + 1 }, pc(x)]
 p (1..40).map { |i| both2(i) }.last
+
+# 19. one function as a proc and as a lambda at one site (`return` tells them apart)
+def mk_ret(kind) = send(kind) { |a| return a * 2 }
+def site_r(x)
+  yield(x)
+rescue LocalJumpError
+  :lje
+end
+pr = mk_ret(:proc)
+la = mk_ret(:lambda)
+p la.lambda?, pr.lambda?
+p (1..40).map { |i| site_r(i, &(i > 20 ? la : pr)) }
+def site_q(x)
+  yield(x)
+rescue LocalJumpError
+  :lje
+end
+p (1..40).map { |i| site_q(i, &(i > 20 ? pr : la)) }
+def site_s(x)
+  yield(x)
+rescue LocalJumpError
+  :lje
+end
+p (1..60).map { |i| i <= 20 ? site_s(i) { |v| v } : site_s(i, &(i.odd? ? la : pr)) }
+
+# 20. a block made in frames of a class and of its subclass: the body does not assume `self`'s class
+class Ha
+  def initialize(n) = @n = n
+  def n = @n
+  def each1(x) = yield(x)
+  def get(x) = each1(x) { |v| v + n }
+end
+class Hb < Ha
+  def n = -@n
+end
+a = Ha.new(1)
+b = Hb.new(1)
+p (0...40).map { |i| a.get(i) }.sum
+p (0...40).map { |i| b.get(i) }.sum
+p (0...40).map { |i| (i.odd? ? a : b).get(i) }
+
+# 21. too deep through blocks
+def dive(n) = yield(n)
+def deep_y(n) = dive(n) { |m| deep_y(m + 1) }
+def too_deep
+  deep_y(0)
+rescue SystemStackError => e
+  e.class
+end
+p too_deep, too_deep
+def dive2(n) = yield(n)
+def deep_z(n, lim) = n >= lim ? n : dive2(n) { |m| dive2(m) { |k| deep_z(k + 1, lim) } }
+p deep_z(0, 50), deep_z(0, 500)
+def too_deep_z
+  deep_z(0, 1_000_000)
+rescue SystemStackError => e
+  e.class
+end
+p too_deep_z, too_deep_z
