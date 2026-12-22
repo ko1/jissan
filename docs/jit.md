@@ -1,0 +1,690 @@
+# garuby: the JIT compiler (design)
+
+Status (2026-12-22, jit-0): **design only, no JIT code exists.**  Asked for by the user on
+2026-12-22 ("JIT 進めましょう。IR は BASSAN で十分だろうか？さらに IR 要る？ … 最高速の Ruby
+処理系作りましょう。unsafe は最小限でいきましょう。ただ、要るのもわかるので、躊躇しないでいいです。").
+It fills in design.md 8–11 and 15 (backend, low-level IR, calling convention, deopt metadata,
+moving GC in JIT code), which were left open.  What was checked and what is assumed is listed in
+section 9; the questions for the user are in section 8.
+
+Line numbers are of 1193b78.
+
+## 0. The decisions in short
+
+| question | decision | why (section) |
+|---|---|---|
+| Is BASSAN enough as the IR? | No, two more levels: **BASSAN (`Func<Insn>`) -> HIR (`bassan::Func<Hir>`, a second instruction set in the same SSA framework) -> LIR (machine-level, its own structure) -> x86-64** | 2 |
+| Extend `Insn` or a separate HIR? | Separate instruction set `Hir`; BASSAN the *framework* (blocks, block parameters, verifier, liveness) is reused, `Insn` the *program* is not changed | 2.2 |
+| Backend | Our own x86-64 assembler and linear-scan allocator (arm64 later behind the same LIR); not Cranelift | 2.4 |
+| Where values live | In machine registers between calls; **in their VM register slot (`ec.regs[base + r]`) across every call**.  The VM register frame is the spill area, the GC root set and the deopt state at once | 3.1 |
+| GC in JIT code | No stack maps.  The interpreter's rule (no heap value outside the roots across a GC point, docs/gc.md) is the JIT's rule | 4.2 |
+| Calls | Native `call` / `ret` between JIT code, a control frame record (`Frame`) per call as today, an exception status in the return value; the interpreter is entered by a nested `run` | 3.3, 4.4 |
+| Deopt | Explicit side exits (design.md 9.1): write the live values to their slots, set the frame's pc, let the interpreter finish the frame | 3.5 |
+| Invalidation | Stages 2–4 need none: every assumption is checked in line, as the interpreter checks it.  Patch points come with the optimizer (stage 5) | 4.3 |
+| Heap layout | Keep `Value` = handle and `Vec<Object>` through stage 4; decide a redesign on sp4 numbers after it | 4.1 |
+| First target | fib below ZJIT in instruction count at stage 3 (the model of 1.2 says it is reachable without stack maps or patch points) | 1.2, 6 |
+
+## 1. Where we are
+
+### 1.1 Numbers
+
+sp4, time (the lead's run, `~/ruby/src/trials/2026-12-18-garuby-jit-gap-sp4/`, garuby 1193b78,
+median of 5): Optcarrot 72.5 fps (CRuby 61.4, YJIT 307.7, ZJIT 323.8); fib 0.500 s (YJIT 0.086,
+ZJIT 0.083); tak 1.593 s (0.258, 0.275); gcd 0.437 s (0.253, 0.251); a top-level `while`
+0.296 s (0.580, 0.600: the JITs compile nothing there).
+
+This machine, instructions:u, min of 3 (jit-0,
+`~/ruby/src/trials/2026-12-22-garuby-jit-call-model/`; CRuby master of 2026-12-21; no time
+measured):
+
+| bench | garuby 1193b78 | CRuby | YJIT | ZJIT |
+|---|---:|---:|---:|---:|
+| fib(35) | 10,095.7M | 10,324.8M | 2,099.9M | 1,996.8M |
+| tak | 33,153.7M | 34,642.4M | 6,916.7M | 6,471.3M |
+| gcd | 7,041.5M | 13,067.0M | 3,732.7M | 4,553.9M |
+| loop (top-level `while`, 50M turns) | 5,717.7M | 11,492.3M | 11,492.5M | 11,492.6M |
+| Optcarrot -f 180 | 47,806.5M | 57,601.5M | 17,418.9M | 17,303.1M |
+| the process alone (`empty.rb`) | 17.5M | 142.3M | 142.4M | 142.5M |
+
+Per call of fib (29,860,703 calls, the process alone subtracted): garuby 337.5, CRuby 341.0,
+YJIT 65.6, ZJIT 62.1 instructions.
+
+### 1.2 A model of the proposed calling convention
+
+To see whether section 3's convention can get below the JITs, the machine code it would give
+for fib was written by hand (`fib.S` in the trial above: a register stack, a frame stack, no
+interpreter behind it) and counted:
+
+| variant | instructions per call |
+|---|---:|
+| no frame record, no checks | 23.5 |
+| + the callee's 48-byte frame record and the depth check | 39.5 |
+| + nil-fill of 6 callee registers | 45.5 |
+| + method serial compared at each call, redefinition flag tested at each `opt_*` (no nil-fill) | 46.5 |
+| all of them (what stages 2–3 build) | 52.5 |
+
+So the plain version (everything checked in line, a full frame record, nil-fill, no stack
+maps, no patch points) is already under YJIT (65.6) and ZJIT (62.1) in instruction count.  The
+frame record is the largest part (16), which is where stage 5 looks first.  Passing the
+argument in a machine register as well did not pay (+0.5): the value must be in its slot across
+the calls anyway.  The model leaves out the frame's `home` serial (about +4, 3.3) and counts
+instructions, not time.
+
+## 2. The pipeline
+
+```
+Ruby -> prism AST -> BASSAN Func<Insn>  --lower-->  Code (Op[])   the interpreter (as today)
+                          |
+                          | + the lowering map (value -> register, instruction -> pc)
+                          | + the inline caches (profile)
+                          v
+                     HIR  bassan::Func<Hir>     guards, typed operations, snapshots, calls
+                          |  (stage 5: type propagation, guard removal, inlining, unboxing)
+                          v
+                     LIR  machine-level SSA      loads/stores, flags, runtime calls, side exits
+                          |  linear-scan register allocation
+                          v
+                     x86-64 bytes in executable memory
+```
+
+### 2.1 The input: BASSAN plus the lowering map
+
+The JIT compiles from `Func<Insn>` (`Unit::funcs`, compile.rs:98, kept today "for `--dump`
+only"), not from `Code`: `Code` has lost the SSA form (phi moves, coalesced registers, fused
+`opt_*_branch` ops), BASSAN has it.  But JIT code must agree with the interpreter on the frame
+(3.1), so it also needs what `lower` (code.rs:500) decided:
+
+* value -> register: `lower` already returns it (the `Vec<u32>`, used only for `env_reg`,
+  compile.rs:365) and it is dropped;
+* instruction -> pc of the `Op` that does it (for the resume pc of a side exit, the pc stored
+  before a call, and the caches that live in the op: the ivar caches, code.rs:140–151);
+* which `lit` were folded into `_imm` ops (they have no register and the interpreter does not
+  need them).
+
+Stage 0 keeps this map (per function, made by `lower`, or made again by running `lower` when a
+function gets hot: to be decided by its memory, stage 0 measures it).
+
+### 2.2 HIR: `bassan::Func<Hir>`
+
+bassan is generic over the instruction set (`Func<I: Inst>`, bassan/src/lib.rs:78–90, 140).  The
+HIR is a second instruction type `Hir` in the garuby crate, in the same framework: block
+parameters, `Term`, `verify`, `Liveness`, `Cfg`, the printer and the builder are reused as they
+are, and bassan stays `#![forbid(unsafe_code)]`.
+
+What `Hir` has that `Insn` cannot express:
+
+* **guards**: `GuardFixnum v`, `GuardFlonum v`, `GuardHeapClass v, class`, `GuardShape obj,
+  shape`, `GuardNotRedefined op, class` (stage 5: `PatchPoint assumption`);
+* **typed operations** that cannot call Ruby: `FixnumAdd/Sub/Mul/Div/Mod/And/Or/Shl/Shr`
+  (overflow is a side exit), `FixnumCmp`, `LoadIvar obj, slot`, `StoreIvar`, `ArrayLen`,
+  `ArrayGet`, `ArraySet`, `LoadEnv`, later `FloatAdd` ... on unboxed values with `Box` / `Unbox`;
+* **calls with a known target**: `CallFunc func, recv, args` (JIT or interpreter body),
+  `CallBuiltin`, and inlined bodies (stage 5);
+* **`Interp insn`**: any `Insn` the JIT does not specialize, done by the interpreter's own code
+  for that op (3.3).  It makes the first stage complete: every function compiles, most of it as
+  runtime calls (design.md 8.1), and each later stage replaces `Interp` by something better;
+* **snapshots**: a guard or a call names the interpreter state to rebuild if it leaves:
+  (resume pc, the list of (register, value) live there).  The values are the instruction's
+  `arg_list` (so bassan's liveness and verifier see them as uses with no change to bassan), the
+  registers and the pc are a side table indexed by the instruction.  After inlining a snapshot
+  lists several frames (design.md 9).
+
+Why not extend `Insn`: every consumer of `Insn` (the compiler, `lower`, the interpreter,
+`keeps_ivars`, `--dump`, docs/bassan.html) would have to know ops that only the JIT creates and
+that the interpreter never runs.  `Insn` is the program; `Hir` is one compilation of it under
+assumptions.
+
+Why not BASSAN -> LIR directly (a template JIT): it would reach fib (stage 3), but stage 5
+(removing guards a dominating guard already proved, inlining, unboxing) needs a level where
+"this value is a Fixnum" and "this state is what a side exit restores" are explicit and where
+the code is still Ruby-shaped.  Building that level first and keeping it thin (stage 2
+translates 1:1 and runs no optimization pass) avoids rewriting the lowering later.  ZJIT made
+the same split (zjit/src/hir.rs -> backend/lir.rs); YJIT, without one, has no place for such
+passes.
+
+`Term` as it is suffices for the HIR: `Branch` on a value that a `FixnumCmp` defines is fused
+by the lowering (the comparison sets the flags, no boolean is made); a `Try`'s handler edge is,
+at first, "leave to the interpreter at the handler" (4.4).
+
+### 2.3 LIR
+
+A separate, small structure (not `bassan::Func`: its terminators are conditional jumps on
+machine conditions, its values have machine classes, some ops have fixed registers):
+
+* values: virtual registers of class `I64` or `F64`; SSA with block parameters;
+* ops: `mov`, `load [base + disp]`, `store`, `load_slot r` / `store_slot r` (the VM frame),
+  integer and float arithmetic, `add_ovf` etc. with a side-exit target, `cmp` + `jcc` / `setcc`,
+  `test`, `call_rt helper, args` (clobbers the caller-saved registers), `call_jit target`,
+  `ret`, `side_exit id`, `patch_point id`;
+* **homes**: each virtual register that stands for a Ruby value has a home, its VM register
+  slot.  The allocator's spill of such a value is a `store_slot` to the home (and nothing if it
+  is already there); a raw value (an unboxed integer or double, an address) spills to the native
+  frame.  Every `call_*` kills all allocatable registers, so the allocator's own rule ("live
+  across a call = in memory") produces the GC rule of 3.1 with no special pass;
+* a side exit is data: (resume pc, moves from locations to slots, boxes to make); the emitter
+  turns it into an out-of-line stub.
+
+Register allocation: linear scan over the blocks in layout order (as YJIT / ZJIT's backend).
+Pinned: `rbx` = the frame's registers (`&regs[base]`), `r12` = `*mut Vm`, `r13` = the frame's
+record (`&frames[top]`), `rsp`.  Allocatable: `rax rcx rdx rsi rdi r8–r11`, `xmm0–15`, all
+caller-saved; `r14 r15 rbp` are kept for later (raw values that live across calls).
+
+### 2.4 The backend: our own, not Cranelift
+
+| | own x86-64 backend | Cranelift |
+|---|---|---|
+| side exits / deopt | data we define (2.3) | none built in; possible as explicit blocks, since 3.1 needs no backend support |
+| moving GC | nothing needed (3.1) | its stack maps (design.md 10.1) would not be used either |
+| patching (patch points, entry unlinking, call-site caches) | the assembler records offsets and leaves room | not offered: code is emitted whole; invalidation would have to be a load and compare at every guard, for ever |
+| calling convention | ours (pinned `rbx r12 r13`, frame-relative arguments) | one pinned register (`r15`); the rest would be loads from a context argument |
+| compile time | linear scan, one pass per level | several times slower (regalloc2, e-graph mid-end); better code for long unboxed arithmetic |
+| arm64 | to be written (a second emitter under the LIR) | free |
+| dependencies | none (the workspace has none but `cc` for the build, crates/garuby/Cargo.toml) | cranelift-codegen and about a dozen crates; none is in `~/.cargo/registry` today |
+| size to write | ZJIT's are a guide: assembler 1,456 lines, x86-64 backend 3,267, LIR 5,402 (`wc -l` of `~/ruby/src/master/zjit/src/{asm/x86_64/mod.rs,backend/x86_64/mod.rs,backend/lir.rs}`) | glue only |
+
+The comparators (YJIT, ZJIT) are built on backends of this simple kind; what separates a fast
+Ruby JIT from them is at the HIR level (guards removed, inlining, unboxing, frames elided), not
+instruction selection.  Patching is the thing we cannot get from Cranelift and stage 5 needs.
+If stage 5 shows register allocation to be the limit (long float kernels), the LIR is the
+seam where a better allocator, or Cranelift for selected functions, could be put.
+
+### 2.5 Where the code goes
+
+* `crates/jissan` (new): LIR, the register allocator, the x86-64 assembler, executable memory
+  and patching.  It knows nothing of Ruby.  `#![deny(unsafe_code)]` but for `mem.rs` (4.6).
+  The assembler writes bytes into a `Vec<u8>`: safe code.
+* `crates/garuby/src/jit/`: `hir.rs` (the `Hir` set), `build.rs` (BASSAN + caches -> HIR),
+  `opt.rs` (stage 5), `lower.rs` (HIR -> LIR), `rt.rs` (the runtime helpers, safe bodies),
+  `enter.rs` (the `unsafe` bridge both ways, 4.6), `layout.rs` (offsets, 4.1).
+* bassan: unchanged.
+
+## 3. How JIT code runs
+
+### 3.1 The invariant: the VM register frame is home
+
+A JIT frame **is** an interpreter frame: the same `Frame` record on `ec.frames`, the same
+registers at `ec.regs[base ..]`, each SSA value in the register `lower` gave it.  JIT code may
+keep a value in a machine register only between GC points; **before every call (a runtime
+helper, a builtin, JIT code, the interpreter) every live value is in its slot, and after the
+call it is read from the slot again.**  Consequences:
+
+* **GC** needs nothing new: the roots are `regs[..sp]` (vm.rs:940), a moved object is read
+  again through the slot.  This is docs/gc.md's rule for Rust code, applied to machine code.
+* **A suspended fiber's native stack holds no heap value** (docs/frames.md 8.3): JIT frames on
+  it keep only `rbx r12 r13` and return addresses.  Fibers work unchanged.
+* **Deopt** is cheap to describe: the frame is already where the interpreter wants it, but for
+  the values still in machine registers.
+* **OSR entry** is the same thing backwards: at a loop header every value is in its slot.
+* It costs no more than native code would pay: all allocatable registers are caller-saved, so
+  a value live across a call would be stored and loaded anyway; here the store goes to the VM
+  frame instead of the native frame.
+
+Two registers are always in step with their slots, because the VM reads them at any time: `self`
+(register 0) and the environment (`ScopeInfo::env_reg`), as design.md 6.6 requires of `lower`.
+Registers that the interpreter expects to start nil (the dropped `lit nil`, design.md 6.6)
+are nil-filled at entry as the interpreter does (vm.rs:4106–4110), until root maps (4.2).
+
+Unboxed values (stage 5) never go to a VM slot unboxed: they spill to the native frame, are
+not roots, and a side exit boxes them.
+
+### 3.2 Stacks that do not move
+
+`ec.regs` is a `Vec<Value>` that `grow` reallocates (vm.rs:881) and `ec.frames` a `Vec<Frame>`.
+JIT code holds `rbx` and `r13` into them across calls, so both get a **fixed capacity**
+(stage 0, safe Rust): `regs` is allocated once with its capacity (`resize` within the capacity
+never reallocates), `frames` becomes a boxed array of `MAX_FRAMES + 1` records with a length.
+Running out of registers is a SystemStackError, as running out of frames is today
+(vm.rs:435).  Each fiber's context gets its own (smaller) fixed stacks; untouched capacity is
+not resident.  The callee's frame is then at a compile-time offset from the caller's:
+`rbx + 8 * frame`.
+
+Checks per call: the frame depth (one compare against the end of `frames`).  The register stack
+needs no check for a callee frame of at most `SMALL_FRAME` (16, vm.rs:437) registers if the
+capacity leaves `MAX_FRAMES * SMALL_FRAME` slots past the limit that larger frames are checked
+against (the interpreter's fast call makes the same split, vm.rs:4098).
+
+### 3.3 Calls
+
+**JIT -> JIT** (the receiver's class and the method are guarded against the site's inline
+cache, 4.5): the caller stores the receiver and the arguments in the callee's registers
+(`[rbx + 8*frame + 8*i]`), stores its own pc in its record (for backtraces, `unwind`, root
+maps), writes the callee's `Frame` record (`func`, `base`, `pc = 0`, `blk`, `own`, `cref`,
+`flags = ENTRY | IS_HOME`, `method`, `home = ++frame_serial`; all but `base` and `home` are
+constants of the call site), advances `rbx` and `r13`, and `call`s the callee's body.  This is
+the model of 1.2.  `home` could be assigned lazily (it is read only when the frame makes a block,
+a Proc or a Binding, or is a `return` target); stage 3 assigns it eagerly (+4 instructions),
+stage 5 looks at it with the frame record as a whole.
+
+**JIT -> builtin**: the arguments go to the registers past the frame (as `send_op_other` does,
+vm.rs:4161–4169) and a helper calls `Vm::invoke`.
+
+**JIT -> anything else** (`Interp insn`: a send whose cache missed or is not simple, a block
+literal, `super`, a `yield` not yet specialized, every op not yet lowered): the helper
+`jit_op(vm, pc)` runs the interpreter's code for the op at `pc` (`slow_op`, vm.rs:4275) on the
+frame as it is in memory.  If the op pushed a frame (`Ok(true)`), the helper marks it `ENTRY`
+and calls `Vm::run`, as `invoke` does for a call from Rust (vm.rs:2894), and writes the value
+to the destination register.  So the first JIT is complete by construction and behaves as the
+interpreter for everything it does not specialize: **an `opt_*` whose fast condition fails
+calls this path and is the send, with its visibility, `method_missing` and backtrace.**
+
+**Interpreter -> JIT**: no change to `send_op`.  In JIT mode `lower` puts a counting op
+`Op::Enter` first in every function (4.5); when the function is compiled the op is rewritten in
+place (`Code::ops` are `Cell`s, code.rs:236) to `Op::EnterJit(entry)`.  The interpreter has
+pushed the frame as always; `EnterJit` calls the entry with (`vm`, `&regs[base]`,
+`&frames[top]`) and then does what `Op::Return` does with the value.  A loop header gets
+`Op::LoopHead`, rewritten to an OSR entry the same way.
+
+`ec.sp` (the end of the roots) is not kept by JIT code: every helper sets it from the frame on
+top (`base + code.frame`) when it is entered; helpers are the only GC points.  JIT code stores
+`r13` to the context before a helper call (one store), the helper takes the frame count from it.
+
+### 3.4 Returns and exceptions
+
+A call returns a `Value` in `rax`, or the word `EXC` (0x44, no `Value` has these bits:
+value.rs:142–151) when an exception, a `break` or a non-local `return` is on its way; the
+`RubyError` is in the VM (`Vm::jit_err`).  After every call: `cmp rax, EXC; je` (one fused
+compare and branch).  The target calls a helper that does one step of `unwind` (vm.rs:4033)
+for this frame:
+
+* a handler covers the pc: the exception goes to its register, the frame's pc to the handler,
+  and the frame goes on **in the interpreter** (as a side exit, 3.5);
+* the frame is the target of the `return` / `break`: the helper pops it and JIT code returns
+  the value normally;
+* else the frame is popped and `EXC` returned to the native caller.
+
+A frame entered by a native call is flagged `ENTRY`, so `unwind` and `leave` treat it as they
+treat a frame entered from Rust today (they stop there and hand over, vm.rs:4003, 4068): the
+interpreter needs no new case.
+
+Unwinding by tables instead of the compare after each call is possible later (it removes 1 of
+52 instructions a call on fib; not planned).
+
+### 3.5 Side exits
+
+A guard that fails jumps to its stub, which stores the snapshot's values that are not in their
+slots, and calls `jit_exit(vm, pc)`: it sets the frame's pc, flags the frame `ENTRY` and calls
+`Vm::run`.  The interpreter finishes the frame (calling into the interpreter or JIT code as it
+goes) and `run` returns its value, or an error; the stub returns that to the native caller as
+the JIT frame's own result.  So only the frame that failed leaves JIT code; its callers do not
+notice (design.md 11.1, last paragraph).
+
+The resume pc is the op that the failed guard belongs to: the op is done again from the start
+by the interpreter, so a guard must come before any effect of its op.
+
+Exits are counted per guard (`GARUBY_JIT_STATS`).  A guard that fails often makes the function
+compile again with that op as `Interp` (stage 5: with what the caches say now).
+
+## 4. The hard points
+
+### 4.1 Heap layout: what machine code must read
+
+A reference is `(index << 24) | (gc count << 8) | 0x1c` (value.rs:165) into `Heap::objs:
+Vec<Object>` (heap.rs:201).  `Object` is 120 bytes in this build: `ivars: Vec<Value>` at 0,
+`body: Body` at 24 (80 bytes), `id` at 104, `class` at 112, `shape` at 116 (measured with
+`offset_of!`, the trial's `layout/`; `repr(Rust)`, so the numbers are this build's).
+
+| operation | what the interpreter does | machine code |
+|---|---|---|
+| Fixnum `+` | vm.rs:3741–3749, value.rs:181 | no heap: `test` tags, `add`, `jo`; the redefinition flag `Vm::redefined[op]` (a load and test, or a patch point) |
+| `@x` of self | vm.rs:3916–3926 | `idx = v >> 24`; `o = objs_base + idx * 120`; `cmp [o + 116], shape`; `p = [o + ivars.ptr]`; `[p + 8*slot]`.  Loads: the heap base, the shape, the `Vec`'s pointer, the slot (CRuby: the shape and an embedded slot) |
+| `a[i]` (Array) | vm.rs:3873–3889 | the same address; `cmp [o + 112], ARRAY`; the `Vec`'s pointer and length inside `Body::Array`; bounds check; the element |
+| a call | vm.rs:4091–4122 | the class: `[o + 112]` (or the tag for an immediate) against the cache's; no other heap read |
+
+What has to be pinned down, and its cost to the interpreter:
+
+1. **`Value` is `#[repr(transparent)]`** over `u64` (a slot is a word).  Free.
+2. **The fields of `Object`, `Frame`, `Vm`, `Ctx`**: `offset_of!` gives the offsets of the
+   build; no `repr(C)` is needed, nothing changes for the interpreter.
+3. **The heap base**: `objs` reallocates on a push and is replaced by a collection.  `Heap`
+   keeps a mirror `objs_ptr: *const Object` (one store per allocation and per collection, safe
+   code: `Vec::as_ptr`).  JIT code loads it when it needs it and **again after every call**.
+4. **`Body`'s variant payload** (`Body::Array(Vec<Value>)`): `#[repr(u8)]` on `Body` fixes the
+   tag at 0 and the payload after it.  Expected to keep its 80 bytes (its largest variant is 72
+   bytes, so it has a separate tag already); stage 4's gate checks the size and the
+   instruction counts.  The invariant "class `Array` exactly implies `Body::Array`" lets JIT
+   code test the class only (the interpreter tests both, vm.rs:3879).
+5. **The inside of a `Vec<Value>`** (pointer and length): Rust fixes no field order.  Stage 4
+   probes it once at start (reads a `Vec` with a known pointer, length and capacity as three
+   words and asserts each is found once: one `unsafe`, 4.6).  The alternative is a slot vector
+   type of our own with a fixed layout (the `unsafe` moves into heap.rs and every use changes).
+6. Optional, cheap: pad `Object` to 128 bytes (a shift instead of a multiply; each object slot +6.7 %).
+
+Is the handle scheme compatible with fast code?  Yes for stages 1–4, at a known price per heap
+access: one more load (the base), a multiply, and for ivars and Array elements one more
+dependent load than CRuby (the `Vec`'s pointer; CRuby embeds small objects' slots).  Calls,
+Fixnum and flonum arithmetic, branches and frames do not touch the heap, and those are where
+the gap to the JITs is today (fib, tak, gcd).  Whether the extra loads matter on Optcarrot is
+a question for sp4 after stage 4 (`perf annotate` of the JIT code); the options then, from
+cheap to large: (a) 128-byte objects; (b) hoisting the object address and the shape guard per
+call-free region (stage 5 does it anyway); (c) the first slots of `ivars` inline in `Object`;
+(d) direct pointers into a non-moving-table-free heap (`Value` = address, objects in
+`mmap`ed semispaces): the end of the safe-Rust collector, a rewrite of heap.rs with `unsafe`
+throughout.  (d) is not proposed now; see question 4.
+
+The GC count in the handle is ignored by JIT code (as by the release interpreter, heap.rs:293);
+`gc_check` builds keep checking in the helpers.
+
+### 4.2 GC
+
+Every allocation and every call is a GC point and objects move (docs/gc.md).  The answer is
+3.1: across a GC point a JIT frame keeps its values in the VM frame, which the collector
+already scans and rewrites (`collect_heap`, vm.rs:940; a context that does not run:
+`Ctx::forward_roots`, vm.rs:501).  No stack maps, no walk of the native stack, no pinning.
+Things that follow:
+
+* generated code contains **no heap reference** (the collector does not patch code).  A
+  constant whose value is a heap object is read from a root (the constant cache, 4.3);
+* the heap base and anything derived from a reference (an object address, a `Vec` pointer) are
+  dead after a call: the LIR marks them as clobbered by calls, so the allocator cannot keep
+  them;
+* a side exit that must box (stage 5) stores the heap values first, then allocates;
+* **liveness-based root maps** (design.md 7.3, docs/gc.md "Not yet") are an optimization on
+  top, for the interpreter as much as for the JIT: with a map (pc -> live registers) per call
+  site, frames need no nil-fill (6 of 52.5 instructions in the model; 8 fixed stores in
+  `send_op`) and dead values are not kept alive.  It needs the pc of every frame to be exact
+  at every GC point (today it is set at calls, vm.rs:4085, and by `set_pc`, vm.rs:4794, where
+  a backtrace needs it) and explicit nils for the dropped `lit nil`.  It is stage 5g, with its
+  own gate; nothing before it depends on it.
+
+`GARUBY_GC_STRESS=1` with the JIT on is a gate of every stage: a value kept in a machine
+register across a helper that allocates is stale at its next use, and a debug build panics
+(the GC count check).
+
+### 4.3 Deopt and invalidation
+
+What can change under compiled code, and what guards it:
+
+| event | where in the VM | stages 2–4 (checked in line) | stage 5 |
+|---|---|---|---|
+| an operator redefined (`Integer#+` ...) | `Vm::redefined`, `update_redefined` (vm.rs:2286) | `test [vm.redefined + op], flag` at each use, as the interpreter (vm.rs:3745 in `binop!`); failing -> `jit_op` (the send) | patch point on (op, class) |
+| a method defined, removed, made private, a module included | `methods_changed`: `Vm::serial += 1` (vm.rs:2275, 1622; builtins.rs:123; sclass_gc.rs:237) | `cmp [vm.serial], n` at each call with a cached target, as `send_op` (vm.rs:4095); failing -> `jit_op` (the interpreter's cache refills) | patch point on (class, name); needed before inlining |
+| an object gets a singleton class | its `class` field changes | the class guard of the call fails -> `jit_op` | the same |
+| a constant set | `CONST_SERIAL` (vm.rs:52) | load the cache entry, compare its serial (vm.rs:4307); failing -> `jit_op` | patch point; an immediate or class value becomes an operand |
+| an ivar added or removed, an object frozen | the object's `shape` (shape.rs) | the shape guard at the access; failing -> `jit_op` (the miss path), not an exit | guards merged per region |
+| a value of another type than seen | — | a type guard; failing -> **side exit** (3.5) | recompile after repeated exits |
+| TracePoint | none in garuby (no match for it in crates/garuby/src) | — | if added: discard all code (docs/ivar.md 2 says the same of ivar forwarding) |
+| `binding`, `eval` | read `self` and the environment only (design.md 6.6) | both always in their slots (3.1); environment variables are read from the environment each time | the same |
+
+So until the optimizer exists, **nothing is ever invalidated**: a failed assumption about the
+world is re-checked at each use and falls back to the interpreter's own slow path for that one
+op; a failed assumption about a value leaves by a side exit.  This is the interpreter's
+semantics by construction, at 7 of 52.5 instructions a call in the model.
+
+Stage 5 turns the world-assumptions into **patch points**: the compiler records (assumption ->
+code offsets); when the VM breaks an assumption (`methods_changed` gets the class and name it
+already has), each offset is overwritten with a jump to a side-exit stub and the function's
+`EnterJit` is put back to `Enter`.  Frames that are in that code leave at their next patch
+point (after each call: the callee may have broken the assumption).  The global `serial` is too
+coarse for this (one `def` anywhere would discard everything), so assumptions are keyed by
+(class, method name) and by class hierarchy.
+
+A side exit rebuilds: nothing but the registers (the snapshot's stores) and the frame's pc.
+`sp` is derived (3.3), `blocks` are pushed and popped by the same VM code in both modes, the
+frame record exists already.  With inlining (stage 5) an exit also pushes the records of the
+inlined frames and fills their registers from the snapshot.
+
+### 4.4 Calls, blocks, exceptions, fibers, `binding`
+
+* **Control frame stack** (docs/frames.md): kept exact.  A JIT frame has its record, pushed by
+  whoever calls it; its pc is stored before every call out.  So `frame_places` (vm.rs:3977,
+  backtraces, `caller`), `super` (`Frame::method`), constants (`cref`), `yield` (`blk`),
+  `block_given?`, non-local `return` (`home`) and `MAX_FRAMES` work unchanged.  Eliding the
+  record (ZJIT's lazy frames, zjit/src/jit_frame.rs) is stage 5: the model puts it at 16 of 52.5
+  instructions.
+* **Native stack**: Ruby recursion in JIT code is native recursion, 16–32 bytes a frame (a
+  return address and alignment; no callee-saved pushes), so `MAX_FRAMES` frames fit in any
+  fiber's 16 MiB (docs/unsafe.md 2).  A nested `run` (a side exit, `jit_op` calling a method)
+  is a Rust frame as a builtin calling a block is today, under the same check (vm.rs:3700).
+* **Blocks**: a send with a block literal goes through `jit_op` at first (`call_site` pushes
+  the `BlockRef`, vm.rs:3487).  `yield` likewise, then (stage 4) specialized as
+  `enter_block_fast` (vm.rs:3091): guard the block's function (a new per-site cache), push
+  its frame, `call` its JIT body.  Inlining a block into `times` / `each` / `step` (Ruby
+  methods of the prelude) is stage 5 and is what makes Optcarrot's `341.step(589, 8) do`
+  (ppu.rb:953) a plain loop.
+* **Exceptions**: 3.4.  A `Try` region is compiled as ordinary code; its handler is reached
+  through the interpreter.  Handlers and `ensure` bodies run interpreted until a profile says
+  they are hot (not planned before stage 5).
+* **Fibers** (fiber.rs, fiber_os.rs): each has its native stack and its `Ctx`; a switch
+  happens inside a helper (`Fiber.yield`, `resume`), where every live value is in its context's
+  registers.  `switch_stack` saves the callee-saved registers, so `rbx r13` of the suspended
+  fiber's JIT frames are on its stack.  The per-context limits JIT code reads (`frames` end,
+  the mirrors of 3.2) are fields of `Vm::ec`, at a fixed offset from `r12`.
+  Optcarrot's PPU runs in a fiber and yields from inside blocks (ppu.rb:879–912): JIT frames
+  suspended in the middle are the normal case, not a corner.
+* **`binding` / `eval`**: locals in registers are not readable by a Binding (`Slot::Reg`,
+  design.md 6.6), captured ones are in the environment object, which JIT code reads and writes
+  through `GetLocal` / `SetLocal` each time (stage 5 may forward within a call-free region, as
+  the compiler forwards ivars).  `Kernel#binding` is a call: everything is in its slot.
+
+### 4.5 When to compile, the unit, the profile
+
+* **Unit**: a function (`FuncId`: a method, a block, a class body, the top level).  Inlining
+  (stage 5) is inside the HIR of one unit.
+* **Counters**, only in code lowered with the JIT on (so `--jit` off costs nothing):
+  `Op::Enter(counter)` first in each function, `Op::LoopHead(counter)` at each loop header (a
+  block with a back edge; `lower` knows them).  At the threshold (`--jit-threshold`, default
+  to be tuned in stage 2; YJIT and ZJIT use 30 calls) the function is compiled, on the spot, in
+  the same thread.
+* **OSR** is required, not optional: Optcarrot's `CPU#run` is called once per frame and loops
+  inside (`begin ... end while`, cpu.rb:926–946), `PPU#main_loop` is called once and never
+  returns (`while @run`, ppu.rb:950), and the benchmarks' drivers are top-level `while`s (the
+  JITs compile nothing in `loop.rb`: 11,492M instructions each, as the interpreter).  By 3.1
+  an OSR entry is a stub that loads the values live at the header from their slots into the
+  registers the allocator chose, and jumps to the header's code.
+* **Profile the interpreter already has**:
+  * per send site, `Cache` (vm.rs:357): the receiver's class, the method, `fast` (a plain call
+    of a simple method or builtin), monomorphic, valid while `serial` matches;
+  * an `opt_*` site's `Cache` is filled only by its slow path (`site_method`, vm.rs:4701): an
+    empty cache means "only the fast case so far (or never run)", a filled one names the class
+    that was not a Fixnum / Array;
+  * ivar ops: the shape and slot in the op (code.rs:140–151), `Vm::ivcs` for a set that adds a
+    slot; `attr_reader` sends: shape and slot in the `Cache` (vm.rs:4137–4144);
+  * constants: `Vm::const_caches` (vm.rs:350).
+* **Missing** (stage 0 / stage 4 add them, in JIT mode only):
+  * the counters above;
+  * "was this op ever run" (an empty cache does not tell a cold site from a Fixnum-only one):
+    the first versions speculate on the fast case and let the exit counter correct it;
+  * `opt_aref` does not record whether it saw an Array or an Integer (both are fast cases,
+    vm.rs:3873–3889): compile both tests in the interpreter's order;
+  * polymorphism: the cache keeps only the last class; a miss counter per site tells
+    megamorphic sites (stage 5; `send(*DISPATCH[@opcode])`, cpu.rb:940, is one and gets a
+    lookup in `send_cache`, vm.rs:339, then an indirect call);
+  * the function a `yield` site calls (for 4.4).
+* `--no-opt` code has `Send :+` instead of `opt_plus`.  The JIT specializes a send whose cache
+  holds `Method::Builtin(.., owner, name)` (vm.rs:279) of a known (class, name) the same way, so
+  both forms compile to the same code and "`opt_*` is only a faster send" stays true in JIT
+  mode.
+
+### 4.6 `unsafe`
+
+The JIT cannot be written without it; it stays in three modules, each
+`#[allow(unsafe_code)]` under a crate-level `#![deny(unsafe_code)]`, each entry to be recorded
+in docs/unsafe.md in its form when the code lands.  Planned (numbers are estimates):
+
+| # | module | operation | why not safe Rust | safe alternative and its price |
+|---|---|---|---|---|
+| J1 | `jissan::mem` | `mmap` / `mprotect` / `munmap` of the code region (declarations and calls, about 4) | FFI; executable memory | none (an interpreter of LIR is not a JIT) |
+| J2 | `jissan::mem` | writing code bytes into the region; patching (patch points, entries) | raw memory that is not a Rust object | — |
+| J3 | `garuby::jit::enter` | making a function pointer of a code address and calling it | code Rust did not compile | — |
+| J4 | `garuby::jit::enter` | the helpers generated code calls: `extern "sysv64" fn(*mut Vm, ..)` doing `&mut *vm` | a raw pointer dereference; the Rust frame that entered JIT code still holds its `&mut Vm` (the shape of fiber_os.rs #9: one context runs at a time, and the caller uses nothing it read before the call) | — |
+| J5 | `garuby::jit::layout` | the probe of `Vec<Value>`'s field order (stage 4) | reads a `Vec` as three words | a slot vector type of our own with `repr(C)` (the `unsafe` moves into heap.rs and grows), or a mirror pointer next to each `Vec` (8 bytes an object, every Array mutation updates it) |
+
+The helper bodies (`rt.rs`), the HIR, the lowering, the allocator and the assembler are safe
+code.  The raw-pointer mirrors of 3.2 and 4.1 are made with safe calls (`as_ptr`).
+
+**What Rust cannot check, in any module**: the generated code itself.  Its obligations are
+listed here so that each has a test or an assertion:
+
+1. it stores only into its own frame's registers and the callee's argument slots, below the
+   limits checked at the call (3.2), and writes frame records only below the depth check;
+2. it reads a heap object only through the index of a value it has just tested to be a
+   reference, from the base loaded after the last call (4.1);
+3. it keeps no heap value in a machine register or the native stack across a call (3.1);
+4. it calls helpers with the System V convention and the stack aligned;
+5. the offsets it uses are the build's (`offset_of!`, the probe), never literals.
+
+Checks: (3) by `GARUBY_GC_STRESS` in debug builds (the GC count panics on a stale reference);
+(1), (2) by a debug mode of the emitter that adds bounds checks before each store and load
+(`GARUBY_JIT_CHECK=1`); the LIR verifier rejects a heap-derived value live across a call.
+
+### 4.7 Code memory and switches
+
+* **Code memory**: one region reserved at start (default 64 MiB of address space,
+  `--jit-code-size`), committed as it fills, bump-allocated.  Pages are written while
+  read+write and made read+execute before use (`mprotect`; no page is writable and executable
+  at once).  Helpers are called through a table in the region (`call [rip + n]`), so the
+  region can be anywhere.
+* **Code GC**: stages 2–4 never free (nothing is invalidated, 4.3).  Stage 5: a discarded
+  function's code is unlinked (entry op restored, patch points patched) and its bytes are
+  reused once no frame on any context's `frames` is in it (each record of a JIT frame names
+  its code; the check walks the frame stacks, no native stack walk).  A full region stops
+  compiling (the interpreter goes on) and says so in the stats.
+* **Switches** (as `--no-opt` / `GARUBY_NO_OPT`, main.rs:9): `--jit` / `GARUBY_JIT=1` (off by
+  default: question 6); `--jit-threshold=N` / `GARUBY_JIT_THRESHOLD` (1: compile at the first
+  call, for tests); `GARUBY_JIT_STATS=1` (functions compiled, bytes, side exits by reason,
+  helper calls by op: the check that a run did use the JIT, as the GC count is for stress);
+  `GARUBY_JIT_EXIT_STRESS=N` (every N-th guard execution takes its side exit: the deopt paths'
+  equivalent of GC stress); `--jit-dump=hir,lir,asm` (asm as hex bytes and offsets; `objdump -D
+  -b binary -mi386:x86-64` reads them: no disassembler dependency).
+* **Tests both ways**: `tests/run.rs` runs every program of `tests/rb` plain, under GC stress,
+  with a small heap and without opt (run.rs:42–56); add JIT (threshold 1), JIT + GC stress,
+  JIT + exit stress, JIT + no-opt.  `make test JIT=1` (and `STRESS=1 JIT=1`) for the harness,
+  compared with CRuby master as today.
+
+## 5. What the interpreter gives up
+
+Stage 0 touches the interpreter's hot paths; its gate is that it costs nothing measurable:
+
+| change | where | expected cost with `--jit` off |
+|---|---|---|
+| fixed-capacity `regs` and `frames` (3.2) | `Ctx`, `grow`, `push_frame`, `send_op` | none (a bounds check instead of a capacity check); gate: fib / tak / gcd / loop / Optcarrot within ±0.3 % |
+| `Value` `repr(transparent)`, mirrors of the stack bases | value.rs, `Ctx` | none |
+| the lowering map kept | code.rs, compile.rs | memory: 4 bytes per value and per instruction (measure), or none if made again on demand |
+| `Op::Enter` / `Op::LoopHead` / `Op::EnterJit` | code.rs, `slow_op` | none when off (not emitted); when on, one more op per call and per loop turn until compiled |
+| `Vm::jit_err`, helper entry points | vm.rs | none |
+| stage 4: `objs_ptr` mirror, `#[repr(u8)]` on `Body` | heap.rs | one store per allocation; gate as above |
+
+## 6. Stages
+
+Each is one agent task that merges on its own.  Instruction counts are on this machine against
+the table of 1.1; "expected" figures are estimates from the model of 1.2 and are the thing each
+stage checks.  Times are taken by the lead on sp4 at the stages marked (sp4).  All stages:
+warnings 0, `cargo test` and `make test` both with and without the JIT, `unsafe` count equal to
+docs/unsafe.md.
+
+| stage | what | gate | risk |
+|---|---|---|---|
+| **0 runway** (interpreter; no machine code) | 5's first five rows; `--jit` flags that count and report but compile nothing; the test modes | `--jit` off: the five benches within ±0.3 %; `--jit` on: all tests pass, stats show the counters | the call path (CLAUDE.md: measure every change to it) |
+| **1 backend** (`crates/jissan`; no Ruby) | LIR, linear scan, x86-64 assembler, code memory, patching; tests that build LIR by hand and run it (arithmetic, loops, calls to Rust, side-exit stubs, a patched jump) and compare encodings with bytes from GNU `as` | `cargo test -p jissan`; J1–J2 in docs/unsafe.md | encoder bugs (hence the byte tests); the allocator at calls and block parameters |
+| **2 first light** | `Hir`, the builder (1:1, Fixnum `opt_*` with guards and snapshots, everything else `Interp`), the lowering, `EnterJit`, `jit_op`, `jit_exit`, `EXC`; J3–J4 | gcd <= 2.5G (now 7.04G; YJIT 3.73G, ZJIT 4.55G; expected about 1.5G: 39.1M loop turns at ~14 instructions, the caller's loop still interpreted); every test under JIT threshold 1, + GC stress, + exit stress | the two-way bridge and `ENTRY` frames; nested `run` depth |
+| **3 calls** (sp4) | JIT -> JIT calls on the send caches (frame record, depth check, class and serial guards), builtins called from JIT code, `attr_reader` / `attr_writer` in line, exceptions through native frames | fib <= 1.80G total, i.e. <= 60 a call (now 10.10G; ZJIT 2.00G, YJIT 2.10G; expected 56.5 a call); tak below ZJIT's 6.47G | `unwind` split across native frames; `break` / `return` through JIT frames |
+| **4 heap and loops** (sp4) | OSR entries; ivar get / set, `Array#[]` / `[]=` / `<<`, Integer `[]`, constants, `GetLocal` / `SetLocal`, `yield` to JIT code, `send(sym, ...)`; J5 | loop <= 0.6G (now 5.72G; the JITs 11.49G; expected about 0.3G: 6 instructions a turn); Optcarrot <= 24G (now 47.8G; YJIT 17.4G, ZJIT 17.3G), checksum 59662 | the layout probe; shape and class invariants; the estimate for Optcarrot is the least sure of all |
+| **5 optimizer** (several tasks, each with a gate; order by profile) | (a) type propagation and guard removal; (b) patch points and assumptions, serial and redefinition checks gone; (c) inlining of small methods, `attr_*`, blocks into prelude iterators; (d) unboxed Float and Integer; (e) recompilation on exits; (f) frame records elided or compacted; (g) root maps, no nil-fill; (h) code GC | Optcarrot below ZJIT's 17.3G, then by time on sp4; fib below 40 a call | deopt of inlined frames; invalidation while frames are live |
+| **6 arm64** | a second emitter under the LIR | the same tests on an arm64 machine | — |
+
+In parallel: **0 and 1** (different crates, no shared file).  2, 3, 4 are in sequence (the
+builder and the lowering are one piece of code, and CLAUDE.md allows one agent on the compiler
+and interpreter core).  Inside 5: (g) root maps touch the collector and `lower`, not the JIT,
+and can run beside one JIT task; (h) beside any.  None of 0–5 is for a cheap model (the call
+path, GC rooting, instruction design: CLAUDE.md), except the encoder tests of stage 1, whose
+oracle is `as`.
+
+## 7. Risks
+
+* **Instruction counts are not time.**  The model says 52.5 instructions against 62–66; YJIT's
+  fib runs at a high instructions-per-cycle rate.  Store-to-load forwarding through the VM
+  frame and the frame record's stores are where time could differ.  Stage 3 is the first sp4
+  measurement and decides how early 5 (f) comes.
+* **The Optcarrot gate of stage 4 is a guess.**  Nothing in section 1 measures ivar or Array
+  code under this design.  If stage 4 lands above 24G, the profile decides between 5 (a)/(c)
+  and the heap options of 4.1.
+* **Nested `run`** on every JIT -> interpreter transition costs a Rust frame and its setup.  A
+  workload that alternates (a hot method calling an `Interp` op in a loop) may be slower than
+  the interpreter alone; the stats count helper calls by op so that each stage sees what to
+  lower next.
+* **Fixed-capacity stacks** change when deep recursion fails: by registers used, not only by
+  10,000 frames.  The capacity is chosen so that 10,000 frames of 100 registers fit.
+* **Rust layout**: offsets are taken from the build, the `Vec` probe asserts; a compiler
+  update cannot silently break them, but it can make the probe fail at start (then: the slot
+  vector of 4.6 J5).
+* **The generated code is outside every check Rust gives** (4.6).  The mitigations are the
+  three stress modes and the checked-emit mode; they cover the paths the tests take.
+
+## 8. Questions for the user
+
+1. **Backend: do we write our own x86-64 backend, or use Cranelift?**  Own: no dependency, code
+   patching, our calling convention, about 5–10K lines, arm64 to be written later.  Cranelift:
+   arm64 and a better allocator at once, a dozen crates, no patching, slower compiles.
+   Recommendation: our own (2.4).  Until answered: stage 1 is not started; stage 0 does not
+   depend on it.
+2. **IR: is "BASSAN -> HIR (a second instruction set in `bassan::Func`) -> LIR -> machine code"
+   the shape you want, rather than BASSAN -> LIR?**  Three levels cost one more translation
+   and give the optimizer a place; two levels reach fib sooner and would be rebuilt at
+   stage 5.  Recommendation: three, with the HIR thin at first (2.2).
+3. **Calls: native `call` / `ret` with the interpreter nested on transitions (design.md 11.1),
+   or VM continuations (11.2)?**  Native: fastest JIT-to-JIT calls, `perf` and gdb see normal
+   frames, Ruby recursion uses the native stack (16–32 bytes a frame), each side exit nests a
+   `run`.  Continuations: no nesting, every return an indirect jump, more entry points.
+   Recommendation: native (3.3; the model of 1.2 is this).
+4. **Heap: keep handles and `Vec<Object>` until stage 4 is measured, or redesign the heap
+   (direct pointers, inline slots) first?**  Keeping: stages 1–3 do not touch the heap, the
+   collector stays safe Rust, ivar and Array reads cost one or two loads more than CRuby's.
+   Redesigning first: the best heap code, and heap.rs becomes `unsafe` throughout before any
+   number says it is needed.  Recommendation: keep, decide on sp4 numbers after stage 4 (4.1).
+5. **`unsafe`: is the plan of 4.6 acceptable: about 10 operations in three modules, plus
+   generated code that only tests and stress modes can check?**  The alternative with less is
+   no JIT.  Recommendation: accept, with the three stress modes as gates of every stage.
+6. **Default: is the JIT off unless `--jit` until you say otherwise?**  Off: every existing
+   number and test stays as it is, the JIT is opt-in.  On after stage 4: the default run gets
+   faster, and every bug is everyone's.  Recommendation: off through stage 4, then ask again
+   with the sp4 numbers.
+7. **arm64: after stage 5 (as planned), or earlier?**  Earlier means the LIR is checked
+   against two targets while it is young, and stage 5 is later.  Recommendation: after; sp4
+   and sp3 are x86-64.
+
+## 9. Checked and not checked
+
+Checked (the command or the place):
+
+* the instruction counts of 1.1 and 1.2: the scripts and raw output in
+  `~/ruby/src/trials/2026-12-22-garuby-jit-call-model/` (3 runs each, spread < 0.01 %);
+* `Object`'s size and offsets: the trial's `layout/` (`offset_of!` compiles for these types);
+* BASSAN is kept per unit (compile.rs:98); `lower` returns the value -> register table
+  (code.rs:500, compile.rs:365); bassan is generic over `Inst` (lib.rs:78);
+* the interpreter's fast paths, caches and serials cited in 3 and 4 (read at the lines given);
+* `0x44` is no `Value` (value.rs:142–151, 251–270);
+* Optcarrot's loops and fiber use (cpu.rb:926–946, ppu.rb:879–953);
+* no TracePoint in garuby (`grep -i tracepoint crates/garuby/src`: nothing);
+* no Cranelift crate in `~/.cargo/registry/cache`; the workspace's only dependency is `cc`;
+* YJIT and ZJIT run on this machine (so executable memory is allowed here).
+
+Not checked (assumptions the stages test):
+
+* that real generated code matches the hand-written model, and that fewer instructions mean
+  less time on sp4;
+* every "expected" figure of section 6, Optcarrot's most of all;
+* that `#[repr(u8)]` on `Body` keeps 80 bytes and the interpreter's counts;
+* that fixed-capacity stacks cost the interpreter nothing;
+* that class `Array` always means `Body::Array`, and that `ivars.len()` always equals the
+  shape's length (read in shape.rs, not asserted anywhere);
+* the lazy `home` serial (every reader of `Frame::home` would have to be found);
+* ZJIT's and YJIT's internals beyond the file names and sizes cited (described from knowledge
+  of their design, not re-read line by line for this memo);
+* arm64, code GC and patching under live frames: designed here only in outline.
+
+## 10. Alternatives not taken
+
+* **Stack maps and values in callee-saved registers or the native frame across calls**
+  (Cranelift's way, design.md 10.1): the collector would walk native frames of every fiber
+  (`unsafe`, frame layouts, a map per call site), and deopt would need the same maps.  It
+  saves nothing while every allocatable register is caller-saved; it becomes interesting only
+  with callee-saved registers for boxed values, which 3.1 rules out on purpose.
+* **VM continuations instead of native calls** (design.md 11.2): question 3.
+* **A template JIT from `Code`** (one snippet per `Op`): the quickest to fib, but it starts
+  from the form that has lost SSA, and would be replaced at stage 5.
+* **Cranelift**: 2.4, question 1.
+* **Extending `Insn`** with guards and typed ops: 2.2.
+* **Invalidation by patching from the start**: not needed until something is assumed without
+  a check in line (4.3); the model puts the in-line checks at 7 of 52.5 instructions.
+* **A background compiler thread**: `Vm` is not `Send`, the heap moves; compiling in the
+  running thread is simple and its pauses are measured before anything else is built.
