@@ -6,6 +6,7 @@
 //! Guards that a loop of typed ops alone would run on every turn are run once, at the end of
 //! each block that enters it (`Pre`, docs/jit.md 5.4).
 
+use super::SAW_FIXNUM;
 use super::kassan::{Arith, Cmp, Entry, Kassan, Kfunc, Place, Snap};
 use crate::code::{Code, LowerMap, NO_PC, NO_REG, live_values};
 use crate::insn::{BinaryOp, Insn};
@@ -51,6 +52,10 @@ struct Build<'a> {
     func: &'a Func<Insn>,
     map: &'a LowerMap,
     code: &'a Code,
+    /// `Jit::profile`.
+    profile: &'a [u8],
+    /// Type nothing whose send ran; else what saw two Fixnums only stays typed (an overflow).
+    strict: bool,
     live: Vec<bool>,
     pool: Vec<Value>,
     snaps: Vec<Snap>,
@@ -109,11 +114,19 @@ impl Build<'_> {
         Ok(Kassan::Interp { dst: inst.def(), inst: n as u32, uses: self.list(&uses) })
     }
 
-    /// The typed form of instruction `n`, if it has one: its op is the `opt_*` op.
+    /// The typed form of instruction `n`, if it has one: its op is the `opt_*` op, and the
+    /// profile has seen nothing but Fixnums there (a guard that fails costs far more than the
+    /// typed op saves, docs/jit-survey.md C8).
     fn typed_at(&self, inst: &Insn, n: usize) -> Option<(BinaryOp, Typed)> {
         let pc = self.map.inst_pc[n];
         match *inst {
-            Insn::Binary { op, .. } if pc != NO_PC && self.code.ops[pc as usize].get().binary_op() == Some(op) => typed(op).map(|t| (op, t)),
+            Insn::Binary { op, .. } if pc != NO_PC && self.code.ops[pc as usize].get().binary_op() == Some(op) => {
+                let saw = self.code.ops[pc as usize].get().binary_site().and_then(|s| self.profile.get(s as usize)).copied().unwrap_or(0);
+                if saw & !(if self.strict { 0 } else { SAW_FIXNUM }) != 0 {
+                    return None;
+                }
+                typed(op).map(|t| (op, t))
+            }
             _ => None,
         }
     }
@@ -303,13 +316,16 @@ impl Build<'_> {
 }
 
 /// The KASSAN of `func`, whose code is `code` and whose map is `map`.  Err: why it has none.
-pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code) -> Result<Kfunc, String> {
+/// `profile`, `strict`: which `opt_*` ops are not typed (`Build::typed_at`).
+pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], strict: bool) -> Result<Kfunc, String> {
     let nv = func.num_values as usize;
     let nb = func.blocks.len();
     let mut b = Build {
         func,
         map,
         code,
+        profile,
+        strict,
         live: live_values(func),
         pool: Vec::new(),
         snaps: Vec::new(),

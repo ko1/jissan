@@ -169,6 +169,10 @@ impl<'p> Vm<'p> {
             return if self.jit_err.is_some() { EXC } else { CONT };
         }
         self.jit.exits[id].count = e.count.saturating_add(1);
+        let limit = self.jit.entries[e.entry as usize].limit;
+        if limit != 0 && e.count + 1 >= limit {
+            self.jit_give_up(e.entry as usize);
+        }
         let f = self.ec.frames.last_mut().expect("no frame");
         f.pc = e.pc;
         let base = f.base as usize;
@@ -185,6 +189,45 @@ impl<'p> Vm<'p> {
         }
         self.jit.exit_buf = vals;
         CONT
+    }
+
+    /// A body one of whose exits is taken too often: its function counts again and gets
+    /// another body, with what the profile has seen meanwhile, or (after `MAX_BODIES`) stays
+    /// the interpreter's.  The frames in the body go on in it; its code stays (no code GC).
+    #[cold]
+    #[inline(never)]
+    fn jit_give_up(&mut self, entry: usize) {
+        let e = &mut self.jit.entries[entry];
+        e.limit = 0;
+        let func = e.func as usize;
+        let enter = &self.codes[func].ops[0];
+        // unless the op was replaced already
+        if matches!(enter.get(), Op::Enter(n) if n == crate::code::ENTER_JIT + entry as u32) {
+            let again = self.jit.bodies[func] < crate::jit::MAX_BODIES;
+            enter.set(if again { Op::Enter(0) } else { Op::Jump(1) });
+            self.jit.given_up.0 += 1;
+            self.jit.given_up.1 += !again as u32;
+        }
+    }
+
+    /// The profile of a binary `opt_*` op (docs/jit.md 5.4): its send ran, on these operands.
+    /// The op's own case in `run` records nothing.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn jit_profile(&mut self, site: u32, x: Value, y: Value) {
+        use crate::jit::{SAW_FIXNUM, SAW_FLOAT, SAW_FLONUM, SAW_OTHER};
+        let num = |v: Value| v.is_fixnum() || v.is_flonum() || v.is_object() && self.class_of(v) == ClassId::FLOAT;
+        let saw = match () {
+            _ if x.both_fixnum(y) => SAW_FIXNUM,
+            _ if x.is_flonum() && y.is_flonum() => SAW_FLONUM,
+            _ if num(x) && num(y) => SAW_FLOAT,
+            _ => SAW_OTHER,
+        };
+        let p = &mut self.jit.profile;
+        if p.len() <= site as usize {
+            p.resize(site as usize + 1, 0);
+        }
+        p[site as usize] |= saw;
     }
 
     /// `GARUBY_JIT_EXIT_STRESS=N`: 1 at every N-th guard run.

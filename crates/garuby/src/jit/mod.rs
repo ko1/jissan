@@ -44,7 +44,18 @@ pub struct ExitInfo {
     pub len: u16,
     /// The words of its body's native frame (above the saved registers).
     pub stack: u16,
+    /// Its body (`Jit::entries`).
+    pub entry: u32,
 }
+
+/// `Jit::profile`: what the send of a binary `opt_*` op saw (the op's own case in `run`, two
+/// Fixnums, records nothing).  Two Fixnums: an overflow, a zero divisor, a redefined operator.
+pub const SAW_FIXNUM: u8 = 1;
+/// Two flonums.
+pub const SAW_FLONUM: u8 = 2;
+/// Floats and Fixnums otherwise.
+pub const SAW_FLOAT: u8 = 4;
+pub const SAW_OTHER: u8 = 8;
 
 /// A store of an exit, in 8 bytes: the register, and where its value is (`Jit::place`).
 #[derive(Clone, Copy, Debug)]
@@ -71,7 +82,16 @@ pub struct Entry {
     /// A `return` op of its code and the register that reads: where the value of a frame that
     /// `run` must leave itself (entered from Rust, or with a block) goes.
     pub ret: (u32, u32),
+    pub func: u32,
+    /// One of its stubs taken this often: the body is given up (0: never, or it was).
+    pub limit: u32,
 }
+
+/// How often a function is compiled: a body is given up when one of its exits has been taken
+/// `GARUBY_JIT_EXIT_LIMIT` times, twice that for the next body (docs/jit-survey.md C10); after the
+/// last one the function is the interpreter's.
+pub const MAX_BODIES: u8 = 3;
+pub const DEFAULT_EXIT_LIMIT: u32 = 100;
 
 /// The addresses machine code calls, and where it reads the VM.
 pub struct Helpers {
@@ -109,6 +129,8 @@ pub struct Options {
     pub stats: u32,
     /// `GARUBY_JIT_EXIT_STRESS=N`: every N-th guard takes its side exit (0: off).
     pub exit_stress: u32,
+    /// `GARUBY_JIT_EXIT_LIMIT=N` (0: a body is never given up).
+    pub exit_limit: u32,
     /// `--jit-dump=kassan,tossan,asm` (`DUMP_*`), to stderr.
     pub dump: u8,
     /// `--jit-code-size=N`, in MiB.
@@ -116,7 +138,7 @@ pub struct Options {
 }
 
 impl Default for Options {
-    fn default() -> Self { Options { on: false, threshold: DEFAULT_THRESHOLD, stats: 0, exit_stress: 0, dump: 0, code_mib: DEFAULT_CODE_MIB } }
+    fn default() -> Self { Options { on: false, threshold: DEFAULT_THRESHOLD, stats: 0, exit_stress: 0, exit_limit: DEFAULT_EXIT_LIMIT, dump: 0, code_mib: DEFAULT_CODE_MIB } }
 }
 
 impl Options {
@@ -138,6 +160,9 @@ impl Options {
         }
         o.stats = num("GARUBY_JIT_STATS", 0)?.unwrap_or(0);
         o.exit_stress = num("GARUBY_JIT_EXIT_STRESS", 0)?.unwrap_or(0);
+        if let Some(n) = num("GARUBY_JIT_EXIT_LIMIT", 0)? {
+            o.exit_limit = n;
+        }
         Ok(o)
     }
 
@@ -187,6 +212,9 @@ pub struct Jit {
     pub(crate) trampoline: usize,
     /// Made at the first compilation.
     backend: Option<jissan::Jit>,
+    /// By send site (`SAW_*`), as far as a send ran: the type mask of the `opt_*` ops, and
+    /// the bit that their send ran at all (not 0).  JIT mode only.
+    pub(crate) profile: Vec<u8>,
     /// By the number in the stub.
     pub(crate) exits: Vec<ExitInfo>,
     pub(crate) exit_moves: Vec<ExitMove>,
@@ -194,6 +222,10 @@ pub struct Jit {
     exit_consts: Vec<u64>,
     /// `jit_exit`'s values between reading and writing them.
     pub(crate) exit_buf: Vec<u64>,
+    /// By function: the bodies made of it.
+    pub(crate) bodies: Vec<u8>,
+    /// The bodies given up, and the functions that will have no other.
+    pub(crate) given_up: (u32, u32),
     /// Exit stress: the guards run.
     pub(crate) guards: u64,
     compiled: u32,
@@ -271,17 +303,36 @@ impl<'p> Vm<'p> {
         cell.set(Op::Jump(pc as u32));
         if is_loop {
             self.jit.hot_loops += 1;
+            // and no turn comes by it any more
+            let (head, next) = (pc as u32 - 1, pc as u32);
+            let to = |t: u32| if t == head { next } else { t };
+            for c in code.ops.iter() {
+                match c.get() {
+                    Op::Jump(t) if t == head => c.set(Op::Jump(next)),
+                    Op::Branch(r, t, e) if t == head || e == head => c.set(Op::Branch(r, to(t), to(e))),
+                    Op::BranchNil(r, t, e) if t == head || e == head => c.set(Op::BranchNil(r, to(t), to(e))),
+                    _ => {}
+                }
+            }
             return Ok(false);
         }
         self.jit.hot_funcs += 1;
-        match self.compile(f) {
+        let fi = f.0 as usize;
+        if self.jit.bodies.len() <= fi {
+            self.jit.bodies.resize(fi + 1, 0);
+        }
+        let made = self.jit.bodies[fi];
+        match self.compile(f, made > 0) {
             Ok(body) => {
                 // No `return` op: the function never returns, the pc is not used.
                 let ret = code.ops.iter().enumerate().find_map(|(pc, op)| match op.get() {
                     Op::Return(r) => Some((pc as u32, r)),
                     _ => None,
                 });
-                self.jit.entries.push(Entry { body, ret: ret.unwrap_or((0, 0)) });
+                // exit stress takes every exit: no body would stay
+                let limit = if self.jit.opts.exit_stress != 0 { 0 } else { self.jit.opts.exit_limit.checked_shl(made as u32).unwrap_or(u32::MAX) };
+                self.jit.bodies[fi] = made + 1;
+                self.jit.entries.push(Entry { body, ret: ret.unwrap_or((0, 0)), func: f.0, limit });
                 let n = self.jit.entries.len() - 1;
                 cell.set(Op::Enter(ENTER_JIT + n as u32));
                 self.enter_jit(n)
@@ -293,10 +344,11 @@ impl<'p> Vm<'p> {
         }
     }
 
-    /// The machine code of `f`: its entry.  Err: why there is none.
+    /// The machine code of `f`: its entry.  Err: why there is none.  `strict`: a body of it
+    /// was given up, type no op whose send ever ran.
     #[cold]
     #[inline(never)]
-    fn compile(&mut self, f: FuncId) -> Result<usize, String> {
+    fn compile(&mut self, f: FuncId, strict: bool) -> Result<usize, String> {
         let Some((func, map)) = self.jit_input(f) else { return Err("no map".to_string()) };
         let code = self.codes[f.0 as usize];
         self.jit.hot_insts += map.inst_pc.len() as u64;
@@ -305,7 +357,7 @@ impl<'p> Vm<'p> {
             return Err(format!("more than {MAX_INSTS} instructions"));
         }
         let dump = self.jit.opts.dump;
-        let k = build::build(func, map, code)?;
+        let k = build::build(func, map, code, &self.jit.profile, strict)?;
         if dump & DUMP_KASSAN != 0 {
             eprint!("; kassan of func{}\n{k}", f.0);
         }
@@ -342,7 +394,8 @@ impl<'p> Vm<'p> {
                 n => l.exits[n - 1],
             };
             let len = u16::try_from(st.moves.len()).map_err(|_| "too many stores in an exit")?;
-            self.jit.exits.push(ExitInfo { pc, count: 0, moves, len, stack });
+            // the body's number: `count_op` pushes it next
+            self.jit.exits.push(ExitInfo { pc, count: 0, moves, len, stack, entry: self.jit.entries.len() as u32 });
         }
         self.jit.compiled += 1;
         self.jit.code_bytes += c.bytes.len();
@@ -374,6 +427,7 @@ impl<'p> Vm<'p> {
         let ran = |l: bool| counted.iter().filter(|c| c.1 == l && c.0 > 0).count();
         s += &format!("jit: functions: {funcs} counted, {} entered, {} reached the threshold ({} BASSAN instructions); {} entries counted\n", ran(false), self.jit.hot_funcs, self.jit.hot_insts, sum(false));
         s += &format!("jit: loops: {loops} counted, {} entered, {} reached the threshold; {} turns counted\n", ran(true), self.jit.hot_loops, sum(true));
+        s += &format!("jit: profile: the sends of {} opt ops ran\n", j.profile.iter().filter(|p| **p != 0).count());
         let records = j.exits.iter().filter(|e| e.pc != crate::code::NO_PC).count();
         s += &format!("jit: exits: {records} records, {} stores; {} side exits taken\n", j.exit_moves.len(), j.exits.iter().map(|e| e.count as u64).sum::<u64>());
         let (mut bytes, mut values, mut insts) = (0, 0, 0);
@@ -382,6 +436,7 @@ impl<'p> Vm<'p> {
             values += m.reg.len();
             insts += m.inst_pc.len();
         }
+        s += &format!("jit: given up: {} bodies (an exit taken {} times, twice that for the next body); {} functions left to the interpreter\n", j.given_up.0, o.exit_limit, j.given_up.1);
         s += &format!("jit: lowering maps: {bytes} bytes ({values} values, {insts} instructions)\n");
         if o.exit_stress != 0 {
             s += &format!("jit: exit stress: every {} guards; {} guards run\n", o.exit_stress, j.guards);

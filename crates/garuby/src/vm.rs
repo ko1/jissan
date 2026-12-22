@@ -4795,6 +4795,9 @@ impl<'p> Vm<'p> {
             _ => unreachable!("not a binary opt_* op"),
         };
         let r = self.ec.regs[base + recv as usize];
+        if self.jit.opts.on {
+            self.jit_profile(site, r, self.ec.regs[base + arg.unwrap_or(0) as usize]);
+        }
         let m = self.site_method(r, site, base);
         let args = [bassan::Value(arg.unwrap_or(0))];
         self.call_site(m, r, &args[..arg.is_some() as usize], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false)
