@@ -151,6 +151,20 @@ pub struct Callee {
     pub guard: RecvGuard,
 }
 
+/// The block that a `yield` of the body calls natively if the frame's block is of this
+/// function (as the block of the frame the body was made in was): a plain block whose frame
+/// is `frame` registers, the environment in register `nregs`, which takes `lo ..= lo + span`
+/// arguments (`Code::fast_lo`, `fast_span`); its machine code is read from `Jit::cells[cell]`.
+#[derive(Clone, Copy, Debug)]
+pub struct YieldTo {
+    pub func: u32,
+    pub frame: u32,
+    pub nregs: u32,
+    pub lo: u32,
+    pub span: u32,
+    pub cell: u32,
+}
+
 pub struct Kfunc {
     pub f: Func<Kassan>,
     pub snaps: Vec<Snap>,
@@ -166,6 +180,10 @@ pub struct Kfunc {
     /// By send site: the cache held an `attr_reader` (false) or an `attr_writer` (true, and
     /// the register of its argument) when the body was made; the send first asks the cache.
     pub attrs: std::collections::HashMap<u32, (bool, u32)>,
+    /// The block its `yield`s expect, and by the pc of a `yield` that it takes: the site's
+    /// descriptor (`Jit::descs`).
+    pub yield_to: Option<YieldTo>,
+    pub yields: std::collections::HashMap<u32, u32>,
 }
 
 use Kassan::*;
@@ -440,7 +458,7 @@ mod tests {
     fn func(insts: Vec<Kassan>, pool: Vec<Value>, reg: Vec<u32>) -> Kfunc {
         let b = BlockData { params: vec![Value(0)], insts, term: Term::Return(Value(0)), lines: Vec::new() };
         let f = Func { name: "t".to_string(), blocks: vec![b], pool, num_values: reg.len() as u32 };
-        Kfunc { f, snaps: vec![Snap { pc: 1, entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }] }], reg, nregs: 2, frame: 2, calls: Vec::new(), self_class: None, attrs: Default::default() }
+        Kfunc { f, snaps: vec![Snap { pc: 1, entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }] }], reg, nregs: 2, frame: 2, calls: Vec::new(), self_class: None, attrs: Default::default(), yield_to: None, yields: Default::default() }
     }
     const VALS: ArgList = ArgList { start: 0, len: 1 };
     const NONE: ArgList = ArgList { start: 0, len: 0 };
