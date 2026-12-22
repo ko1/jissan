@@ -74,6 +74,7 @@ workers = Array.new(opt[:jobs]) do |w|
     end
   end
 end
+trap('TERM') { queue.clear }
 workers.each(&:join)
 
 File.open(File.join(out, 'summary.txt'), 'a') do |f|

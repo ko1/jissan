@@ -16,8 +16,8 @@ ruby tools/jitfuzz/reduce.rb --garuby $G --mode jit1 --match 'TypeError' found.r
 
 `run.rb` writes `log.txt` (one line per finding: seed, class, mode, key), `summary.txt` (the
 findings grouped by key) and `found/<class>/<seed>.rb` with a `.txt` report.  A seed means
-something only together with the commit of `gen.rb`.  Limits: 2 jobs at most, 10 s and 2 GiB
-of address space per run; run the whole thing under `systemd-run ... timeout` as any test here.
+something only together with the commit of `gen.rb`.  Limits: 2 jobs at most, 10 s and 1 GiB
+resident per run (no address-space limit: each fiber of garuby reserves 32 MiB); run the whole thing under `systemd-run ... timeout` as any test here.
 
 ## Modes (lib.rb `MODES`)
 

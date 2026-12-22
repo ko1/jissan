@@ -6,7 +6,7 @@ require_relative 'gen'
 module JitFuzz
   Res = Struct.new(:status, :out, :err) do
     def crash? = status.start_with?('signal') || status == 'exit 101' || status == 'exit 134' || err.include?('panicked at')
-    def timeout? = status == 'timeout'
+    def timeout? = status == 'timeout' || status == 'memory'
     def same?(o) = status == o.status && out == o.out && err == o.err
   end
 
@@ -30,7 +30,7 @@ module JitFuzz
     attr_reader :ruby, :garuby
     attr_accessor :timeout
 
-    def initialize(garuby:, ruby: File.expand_path('~/ruby/install/master/bin/ruby'), timeout: 10, mem_mb: 2048)
+    def initialize(garuby:, ruby: File.expand_path('~/ruby/install/master/bin/ruby'), timeout: 10, mem_mb: 1024)
       @garuby = File.expand_path(garuby)
       @ruby = ruby
       @timeout = timeout
@@ -44,20 +44,27 @@ module JitFuzz
       err = File.join(dir, "#{tag}.err")
       full = CLEAR.to_h { |k| [k, nil] }.merge(env)
       pid = Process.spawn(full, *cmd, 't.rb', chdir: dir, in: File::NULL, out: out, err: err, pgroup: true,
-                          rlimit_as: @mem, rlimit_core: 0, rlimit_fsize: 64 << 20)
+                          rlimit_core: 0, rlimit_fsize: 64 << 20)
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @timeout
       st = nil
+      n = 0
       until (_, st = Process.wait2(pid, Process::WNOHANG))
-        if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+        why = if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline then 'timeout'
+              elsif (n += 1) % 16 == 0 && rss(pid) > @mem then 'memory'
+              end
+        if why
           Process.kill(:KILL, pid)
           Process.wait(pid)
-          return Res.new('timeout', File.binread(out), norm_err(File.binread(err)))
+          return Res.new(why, File.binread(out), norm_err(File.binread(err)))
         end
         sleep 0.003
       end
       status = st.signaled? ? "signal #{st.termsig}" : "exit #{st.exitstatus}"
       Res.new(status, File.binread(out), norm_err(File.binread(err)))
     end
+
+    # resident bytes; not an address-space limit: garuby's fibers reserve 32 MiB each
+    def rss(pid) = File.read("/proc/#{pid}/statm").split[1].to_i * 4096 rescue 0
 
     def norm_err(s) = s.lines.reject { |l| l.start_with?('jit:') }.join
 
@@ -81,7 +88,7 @@ module JitFuzz
       names = only || MODES.keys - ['gc']
       if names.include?('interp') && (res['interp'] = mode(dir, 'interp')).timeout?
         # the other modes would only wait as long
-        return [res, [[:timeout, 'interp', 'timeout']]]
+        return [res, [[:timeout, 'interp', res['interp'].status]]]
       end
       names.each do |name|
         base = MODES[name][2]
@@ -91,7 +98,7 @@ module JitFuzz
         elsif r.timeout?
           # GC stress alone may be what is slow
           slow = name == 'jit1-gc' && (res['gc'] ||= mode(dir, 'gc')).timeout?
-          found << [slow ? :slow_gc : :timeout, name, 'timeout']
+          found << [slow ? :slow_gc : :timeout, name, r.status]
         end
         next unless base
         b = res[base]
