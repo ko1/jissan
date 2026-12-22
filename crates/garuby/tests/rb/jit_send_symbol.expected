@@ -65,3 +65,5 @@ SystemStackError
 [[2, 58], [2, 59]]
 SystemStackError
 [:s1, 1]
+[[["gs:s43", "bbbbbbb", 3], "s43"], [["gs:s44", "bbbbbbbb", 3], "s44"]]
+[[["gs:p43", [43], 3], 3, "p43"], [["gs:p44", [44], 3], 3, "p44"]]

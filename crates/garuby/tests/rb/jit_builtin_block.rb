@@ -210,3 +210,34 @@ s = 0
 1.step(by: 2, to: 80) { |i| s += i }
 10.step(1, -1) { |i| s += i }
 p s
+
+# 15. GC in the block while the receiver grows / shrinks (its block moves; the elements are
+# objects made in the loop); the block's self, its captured variables and the argument after a GC
+def gc_grow
+  a = %w[a b c]
+  seen = []
+  a.each { |x| seen << x.dup; a << "#{x}#{a.size}" if a.size < 70; GC.start if a.size % 9 == 0; seen << x }
+  [a.size, seen.size, seen.last, a.last, seen.each_slice(2).all? { |u, v| u == v }]
+end
+def gc_shrink
+  a = (1..70).map { |i| "e#{i}" }
+  seen = []
+  a.each { |x| a.pop; a.shift if a.size % 7 == 0; GC.start if a.size % 5 == 0; seen << x + "!" }
+  [a.size, seen.size, seen.first, seen.last]
+end
+def gc_map_grow
+  a = (1..40).map { |i| [i, "m#{i}"] }
+  r = a.map { |x| a << [0, "x"] if a.size < 80; a.replace(a.map(&:dup)) if x[0] == 20; GC.start if x[0] % 11 == 0; x[1] + x[0].to_s }
+  [a.size, r.size, r[19], r[39], r.last]
+end
+class GcSelf
+  def initialize = @log = []
+  def run(n)
+    k = "k"
+    n.times { |i| @log << "#{k}#{i}"; GC.start if i % 13 == 0; k = k.dup if i % 10 == 0 }
+    (1..n).each { |i| @log << [i, k]; GC.start if i % 17 == 0 }
+    1.step(n, 3) { |i| @log << i.to_s; GC.start if i % 19 == 0 }
+    [@log.size, @log[n - 1], @log[n], @log.last]
+  end
+end
+3.times { p gc_grow, gc_shrink, gc_map_grow, GcSelf.new.run(45) }

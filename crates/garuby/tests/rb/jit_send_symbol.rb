@@ -235,3 +235,14 @@ rescue SystemStackError => e
   e.class
 end
 p fb.resume, gsend(os[1], :a, 1)
+
+# 14. GC in the method called by send: the receiver, the arguments (objects, a splat's Array
+# made each time) and what the caller reads after the call
+class GcSend
+  def initialize = @name = "gs"
+  def cat(a, b) = (GC.start if b.size % 7 == 0; t = "#{@name}:#{a}"; GC.start if b.size % 5 == 0; [t, b, a.size])
+  def go(m, i) = (s = "s#{i}"; r = send(m, s, "b" * (i % 9)); [r, s])
+  def sp(m, i) = (args = [m, "p#{i}", [i]]; r = send(*args); [r, args.size, args[1]])
+end
+gs = GcSend.new
+p (0...45).map { |i| gs.go(:cat, i) }.last(2), (0...45).map { |i| gs.sp(:cat, i) }.last(2)
