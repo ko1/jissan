@@ -212,11 +212,9 @@ fn negative_pow(vm: &mut Vm, x: f64, y: f64, top: usize) -> Result {
     }
     vm.push_root(re);
     let im = vm.new_float(im);
-    vm.push_root(im);
-    let r = vm.send(Value::NIL, intern("Complex"), &[re, im], top);
-    vm.pop_root();
-    vm.pop_root();
-    r
+    // The allocation of `im` may have moved `re`.
+    let re = vm.pop_root();
+    vm.send(Value::NIL, intern("Complex"), &[re, im], top)
 }
 
 fn recv_f(vm: &Vm, a: &Args) -> f64 { vm.float_of(vm.recv(a)).unwrap() }

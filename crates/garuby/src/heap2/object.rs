@@ -138,7 +138,7 @@ const THRESHOLD_MIN: usize = 4 << 20;
 const THRESHOLD_FACTOR: usize = 2;
 
 /// Assert that references are current where the memory cannot fault for it.
-pub(super) const CHECK: bool = cfg!(any(debug_assertions, feature = "gc_check"));
+pub const CHECK: bool = cfg!(any(debug_assertions, feature = "gc_check"));
 
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -710,6 +710,11 @@ impl Heap {
             None => not_a(v, kind),
         }
     }
+
+    /// A checking build with a space that does not fault: `v` is no reference, or one into the
+    /// space in use.  Otherwise true.
+    #[inline(always)]
+    pub fn is_current(&self, v: Value) -> bool { !(CHECK && self.range_check) || !v.is_ref() || self.space.base() <= v.addr() && v.addr() < self.top }
 
     #[inline]
     pub fn class(&self, v: Value) -> ClassId { ClassId(rd(self.obj(v) + OFF_CLASS)) }

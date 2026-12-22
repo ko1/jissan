@@ -1071,6 +1071,25 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// A checking build, before a collection: names the frame and the register (or the root)
+    /// that holds a stale reference, which the collector would only call "a stale root".
+    #[cold]
+    #[inline(never)]
+    fn check_roots(&self) {
+        let label = |f: &Frame| if (f.method.0.0 as usize) < self.classes.len() { self.method_label(f.method.0, f.method.1) } else { "no method".to_string() };
+        let top = self.ec.frames.last().map_or(String::new(), label);
+        for (i, v) in self.ec.regs[..self.ec.sp].iter().enumerate() {
+            if !self.heap.is_current(*v) {
+                let f = self.ec.frames.iter().rev().find(|f| f.base as usize <= i);
+                let of = f.map_or(String::new(), |f| format!("{} (register {})", label(f), i - f.base as usize));
+                panic!("a stale root {:#x} in a register of {of}; the collection is {top}'s", v.raw());
+            }
+        }
+        for (i, v) in self.ec.roots.iter().enumerate() {
+            assert!(self.heap.is_current(*v), "a stale root {:#x} in `roots[{i}]` (of {}); the collection is {top}'s", v.raw(), self.ec.roots.len());
+        }
+    }
+
     /// `collect` but for the constant caches.  Apart: with the test in the same function the
     /// copying loop kept one variable fewer in a register (GC stress +0.49 % on array.rb).
     #[inline(never)]
@@ -1080,6 +1099,9 @@ impl<'p> Vm<'p> {
         let sweep = self.sclass_made > 0 && self.sclass_made >= self.sclass_live.max(if self.heap.stressed() { 1 } else { sclass_gc::SWEEP_MIN });
         let family = if sweep { self.sclass_families() } else { Vec::new() };
         let weak = |k: usize| family.get(k).is_some_and(|&r| r != sclass_gc::NONE);
+        if crate::heap2::CHECK {
+            self.check_roots();
+        }
         let mut c = self.heap.start();
         if sweep {
             c.class_marks = vec![false; self.classes.len()];
@@ -2962,7 +2984,11 @@ impl<'p> Vm<'p> {
                 if v == Value::NIL || self.lookup(self.class_of(v), intern("to_str")).is_none() {
                     return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into String", what()));
                 }
-                let s = self.send(v, intern("to_str"), &[], top)?;
+                self.push_root(v);
+                let s = self.send(v, intern("to_str"), &[], top);
+                // `to_str` may have collected.
+                let v = self.pop_root();
+                let s = s?;
                 if self.string_bytes(s).is_none() {
                     let (from, got) = (crate::builtins::operand_name(self, v), self.class_name(self.real_class(self.class_of(s))).to_string());
                     return err(ClassId::TYPE_ERROR, format!("can't convert {from} into String ({from}#to_str gives {got})"));
@@ -2978,7 +3004,10 @@ impl<'p> Vm<'p> {
             "$." => match self.float_of(v) {
                 Some(d) => crate::float::to_integer(self, d.trunc()),
                 None if v != Value::NIL && self.lookup(self.class_of(v), intern("to_int")).is_some() => {
-                    let i = self.send(v, intern("to_int"), &[], top)?;
+                    self.push_root(v);
+                    let i = self.send(v, intern("to_int"), &[], top);
+                    let v = self.pop_root();
+                    let i = i?;
                     if i.is_fixnum() { Ok(i) } else { err(ClassId::TYPE_ERROR, format!("can't convert {} to Integer", crate::builtins::operand_name(self, v))) }
                 }
                 None => err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", what())),
@@ -3097,6 +3126,11 @@ impl<'p> Vm<'p> {
                 let outer = std::mem::replace(&mut self.ec.sp, a.top());
                 let r = if arity >= 0 { Self::check_arity(a.argc, arity as u32, arity as u32).and_then(|()| f(self, a)) } else { f(self, a) };
                 self.ec.sp = outer;
+                // A checking build: what a builtin returns is current (a value kept across a GC
+                // point would be caught only where it is followed, or as "a stale root").
+                if let Ok(v) = r && !self.heap.is_current(v) {
+                    panic!("{} returned a stale reference {:#x}", self.method_label(owner, mid), v.raw());
+                }
                 let r = match r {
                     // The backtrace from where it was raised: here, unless it is `raise` or the
                     // default `method_missing` (CRuby pops its frame), which are not in it.
