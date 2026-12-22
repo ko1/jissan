@@ -13,6 +13,9 @@ const CHECK: bool = cfg!(any(debug_assertions, feature = "gc_check"));
 /// A small heap: address space only, little memory.
 fn cfg(backing: Backing, stress: u64) -> Config { Config { backing, reserve: if backing == Backing::FreshRanges { 1 << 30 } else { 32 << 20 }, threshold_min: 64 << 10, stress } }
 
+/// Under Miri, `normal` would not finish in the time: `miri` (still past each test's thresholds).
+const fn sized(normal: usize, miri: usize) -> usize { if cfg!(miri) { miri } else { normal } }
+
 fn fix(n: i64) -> Value { Value::fixnum(n).unwrap() }
 
 /// What `Vm` is to the heap: the roots, and the allocation that is a GC point.
@@ -220,11 +223,13 @@ fn plain_objects_slots_and_ext() {
 /// Growth, shrinking, `dup` and large payloads of an Array and a String, with garbage allocated
 /// in between (docs/heap2.md 7 "Interior pointers").
 fn payloads(c: Config) {
+    // Elements: past 4 KiB (512).  Pieces "<i>": past 4 KiB of bytes after 300.
+    let (n, pieces) = (sized(1200, 600), sized(2000, 1000));
     let mut m = Mini::new(c);
     let a = m.heap.new_array(ClassId::ARRAY, &[]);
     m.roots.push(a);
     assert_eq!((m.heap.array(a).unwrap().len(), m.heap.array_capacity(a)), (0, 0));
-    for i in 0..1200 {
+    for i in 0..n {
         let s = m.new_string(&format!("s{i}"));
         m.heap.array_push(m.roots[0], s);
         if i == 100 {
@@ -238,14 +243,14 @@ fn payloads(c: Config) {
             assert_eq!(m.heap.string(s), Some(format!("s{i}").as_bytes()));
         }
     };
-    all(&m, m.roots[0], 1200);
-    // 1,200 elements are past 4 KiB: the block is large; the ones it outgrew go at a collection.
-    assert!(m.heap.large_blocks() >= 1 && m.heap.array_capacity(m.roots[0]) >= 1200);
+    all(&m, m.roots[0], n);
+    // `n` elements are past 4 KiB: the block is large; the ones it outgrew go at a collection.
+    assert!(m.heap.large_blocks() >= 1 && m.heap.array_capacity(m.roots[0]) >= n);
     m.collect();
     assert_eq!(m.heap.large_blocks(), 1);
-    all(&m, m.roots[0], 1200);
+    all(&m, m.roots[0], n);
     // `dup`: its own block.
-    m.gc_point(Heap::array_bytes(1200));
+    m.gc_point(Heap::array_bytes(n));
     let d = m.heap.array_dup(m.roots[0]);
     m.roots.push(d);
     m.heap.array_truncate(m.roots[0], 10);
@@ -253,7 +258,7 @@ fn payloads(c: Config) {
     m.collect();
     assert_eq!(m.heap.large_blocks(), 2);
     all(&m, m.roots[0], 9);
-    all(&m, m.roots[1], 1200);
+    all(&m, m.roots[1], n);
     // A small `dup` of the shrunk one, a write to it, `extend`.
     let d = m.heap.array_dup(m.roots[0]);
     m.roots.push(d);
@@ -281,13 +286,14 @@ fn payloads(c: Config) {
     }
     assert!(want.len() < LARGE_BYTES && m.heap.large_blocks() == 0);
     assert_eq!(m.heap.string(m.roots[0]), Some(&want[..]));
-    for i in 300..2000 {
+    for i in 300..pieces {
         let piece = format!("<{i}>");
         m.new_string("garbage");
         m.heap.string_extend(m.roots[0], piece.as_bytes());
         want.extend_from_slice(piece.as_bytes());
     }
     m.collect();
+    assert!(want.len() >= LARGE_BYTES);
     assert_eq!((m.heap.large_blocks(), m.heap.string(m.roots[0])), (1, Some(&want[..])));
     assert!(m.heap.string_capacity(m.roots[0]) >= want.len());
     let d = m.heap.string_dup(m.roots[0]);
@@ -438,13 +444,14 @@ fn threshold_charge_and_request() {
     m.collect();
     assert!(!m.heap.due(64) && m.heap.array(m.roots[0]).is_some());
     // The threshold follows the live bytes: twice of them.
-    for i in 0..4000 {
+    let n = sized(4000, 1000);
+    for i in 0..n {
         let s = m.heap.new_string(ClassId::STRING, format!("{i:040}").as_bytes());
         m.heap.array_push(m.roots[0], s);
     }
     m.collect();
     let live = m.heap.stats.live_bytes;
-    assert!(live > 4000 * 80 && m.heap.used() + LARGE_BYTES < live);
+    assert!(live > n * 80 && m.heap.used() + LARGE_BYTES < live);
     assert!(!m.heap.due(2 * live - 64) && m.heap.due(2 * live + 8));
 
     // Stress: every `stress` allocations.
@@ -580,13 +587,15 @@ fn other_faults_stay() {
 #[test]
 fn workloads() {
     for &b in BACKINGS {
+        let n = sized(200_000, 20_000);
         let mut m = Mini::new(cfg(b, 0));
-        assert_eq!(churn(&mut m, 200_000, 1023), 199_680);
-        // 12.8 MB through a 64 KiB threshold.
-        assert!(m.heap.stats.collections > 150 && m.heap.used() < 200 << 10, "{:?}", m.heap.stats);
+        assert_eq!(churn(&mut m, n as u64, 1023), (n as i64 - 1) & !1023);
+        // 12.8 MB (Miri: 1.28 MB) through a 64 KiB threshold.
+        assert!(m.heap.stats.collections > n as u64 * 3 / 4000 && m.heap.used() < 200 << 10, "{:?}", m.heap.stats);
+        let t = sized(8, 2);
         let mut m = Mini::new(cfg(b, 0));
-        assert_eq!(trees(&mut m, 8, 10), 2047);
-        assert!(m.heap.stats.collections >= 5, "{:?}", m.heap.stats);
+        assert_eq!(trees(&mut m, t as u64, 10), 2047);
+        assert!(m.heap.stats.collections as usize >= t * 5 / 8, "{:?}", m.heap.stats);
     }
 }
 
