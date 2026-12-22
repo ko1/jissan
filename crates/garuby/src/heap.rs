@@ -194,6 +194,9 @@ impl<T: Clone> Buf<T> {
     pub fn resize(&mut self, n: usize, x: T) { self.0.resize(n, x) }
 }
 
+/// `Heap::identity`'s number (`heap2`'s is `u32`: the callers widen it).
+pub type Identity = u64;
+
 /// What an object is besides its class and instance variables (`Heap::kind`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -510,7 +513,7 @@ impl Heap {
     pub fn set_shape(&mut self, v: Value, s: crate::shape::ShapeId) { self.get_mut(v).shape = s; }
     /// What `object_id` and identity hashes are made of: never reused, unchanged by a move.
     #[inline]
-    pub fn identity(&self, v: Value) -> u64 { self.get(v).id }
+    pub fn identity(&self, v: Value) -> Identity { self.get(v).id }
 
     pub fn kind(&self, v: Value) -> Kind {
         match &self.get(v).body {
@@ -543,18 +546,40 @@ impl Heap {
     #[inline]
     pub fn slots_mut(&mut self, v: Value) -> &mut [Value] { &mut self.get_mut(v).ivars }
 
-    /// Adds a slot after the ones in use (the caller sets the shape that has it); growth counts
-    /// as allocation.  Not a GC point.
-    pub fn push_slot(&mut self, v: Value, x: Value) {
+    /// Stores `x` in slot `i`, the slot of the name just added (the caller sets the shape that
+    /// has it); growth counts as allocation.  Not a GC point.  As `heap2`'s: true if the caller
+    /// is to tell the class (`Vm::note_slots(class, i + 1)`); never here.
+    #[inline(always)]
+    pub fn push_slot(&mut self, v: Value, i: usize, x: Value) -> bool {
         let ivars = &mut self.get_mut(v).ivars;
+        debug_assert!(i == ivars.len());
         let before = ivars.capacity();
         ivars.push(x);
         let grown = ivars.capacity() - before;
         self.charge(grown * size_of::<Value>());
+        false
     }
 
-    /// Takes slot `i` out; the ones after it move down.
-    pub fn remove_slot(&mut self, v: Value, i: usize) -> Value { self.get_mut(v).ivars.remove(i) }
+    /// `push_slot` and `set_shape(v, shape)` at once, for the interpreter's cached transition:
+    /// the two calls reload the object between them (binary_trees +0.9 %).  Not in `heap2`.
+    #[inline(always)]
+    pub fn push_slot_to(&mut self, v: Value, i: usize, x: Value, shape: crate::shape::ShapeId) -> bool {
+        let o = self.get_mut(v);
+        debug_assert!(i == o.ivars.len());
+        let before = o.ivars.capacity();
+        o.ivars.push(x);
+        o.shape = shape;
+        let grown = o.ivars.capacity() - before;
+        self.charge(grown * size_of::<Value>());
+        false
+    }
+
+    /// Takes slot `i` of the `n` in use out; the ones after it move down.
+    pub fn remove_slot(&mut self, v: Value, i: usize, n: usize) -> Value {
+        let ivars = &mut self.get_mut(v).ivars;
+        debug_assert!(n == ivars.len());
+        ivars.remove(i)
+    }
 
     /// `to` gets the shape (not frozen) and the slots of `from`: `dup`.  Not a GC point.
     pub fn copy_slots(&mut self, from: Value, to: Value) {
@@ -605,6 +630,16 @@ impl Heap {
         let after = self.array_buf(v).capacity();
         self.charge(after.saturating_sub(before) * size_of::<Value>());
         r
+    }
+
+    /// Appends `x` to Array `v` (`with_array(v, |a| a.push(x))`); growth counts as allocation.
+    #[inline]
+    pub fn array_push(&mut self, v: Value, x: Value) {
+        let a = self.array_buf(v);
+        let before = a.capacity();
+        a.push(x);
+        let grown = a.capacity() - before;
+        self.charge(grown * size_of::<Value>());
     }
 
     #[inline]

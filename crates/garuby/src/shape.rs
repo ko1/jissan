@@ -96,9 +96,10 @@ impl Shapes {
             return 0;
         }
         let next = self.next(shape, name);
+        let n = self.shapes[next as usize].len as usize;
         heap.set_shape(o, next | (shape & FROZEN));
-        heap.push_slot(o, v);
-        self.shapes[next as usize].len as usize
+        heap.push_slot(o, n - 1, v);
+        n
     }
 
     /// `set` for an object that is not in the heap yet.
@@ -116,7 +117,7 @@ impl Shapes {
         let shape = heap.shape(o);
         let names = self.names(shape);
         let i = names.iter().position(|&n| n == name)?;
-        let v = heap.remove_slot(o, i);
+        let v = heap.remove_slot(o, i, names.len());
         heap.set_shape(o, names.iter().filter(|&&n| n != name).fold(ROOT, |s, &n| self.next(s, n)) | (shape & FROZEN));
         Some(v)
     }
