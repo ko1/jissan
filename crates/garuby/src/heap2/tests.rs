@@ -327,6 +327,162 @@ fn payloads_under_stress() {
     }
 }
 
+/// A step of a fixed pseudo-random sequence.
+fn next(seed: &mut u64) -> usize {
+    *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    (*seed >> 33) as usize
+}
+
+/// Every method of `Buf` against the same call on a `Vec`, with collections in between; the
+/// sizes go past `big` elements (a large block) and back.
+fn buf_model<T: Elem + PartialEq + std::fmt::Debug>(
+    c: Config,
+    make: fn(&mut Heap) -> Value,
+    with: fn(&mut Heap, Value, &mut dyn FnMut(&mut Buf<T>)),
+    read: fn(&Heap, Value) -> &[T],
+    mk: fn(usize) -> T,
+    key: fn(&T) -> u64,
+    big: usize,
+    steps: usize,
+) {
+    let mut m = Mini::new(c);
+    let v = make(&mut m.heap);
+    m.roots.push(v);
+    let mut model: Vec<T> = Vec::new();
+    let (mut seed, mut was_large, mut was_small_again) = (7u64, false, false);
+    for step in 0..steps {
+        let r = &mut seed;
+        let (op, n) = (next(r) % 18, model.len());
+        let at = if n == 0 { 0 } else { next(r) % n };
+        let end = at + if n == at { 0 } else { next(r) % (n - at + 1) };
+        // While small it mostly grows, past `big` it mostly shrinks.
+        let chunk: Vec<T> = (0..next(r) % if n > big + big / 2 { 3 } else { big / 4 }).map(|i| mk(step + i)).collect();
+        let x = mk(next(r));
+        let mut out: Vec<T> = Vec::new();
+        let mut want: Vec<T> = Vec::new();
+        let (mo, o, ch) = (&mut model, &mut out, &chunk);
+        with(&mut m.heap, m.roots[0], &mut |b: &mut Buf<T>| match op {
+            0 => (b.push(x), mo.push(x)).0,
+            1 => assert_eq!(b.pop(), mo.pop()),
+            2 => (b.insert(at, x), mo.insert(at, x)).0,
+            3 if n > 0 => assert_eq!(b.remove(at), mo.remove(at)),
+            4 if n > big => (b.truncate(at), mo.truncate(at)).0,
+            5 => (b.extend_from_slice(ch), mo.extend_from_slice(ch)).0,
+            6 => (b.extend(ch.iter().copied()), mo.extend(ch.iter().copied())).0,
+            7 => (b.extend(ch.iter()), mo.extend(ch.iter())).0,
+            8 => (b.retain(|e| *e != x && key(e) > 7), mo.retain(|e| *e != x && key(e) > 7)).0,
+            9 if n > big => (o.extend(b.split_off(at)), want.extend(mo.split_off(at))).0,
+            10 => (o.extend(b.drain(at..end)), want.extend(mo.drain(at..end))).0,
+            11 => (b.splice(at..end, ch.iter().copied()), drop(mo.splice(at..end, ch.iter().copied()))).0,
+            12 => {
+                let (t, u) = (b.take(), std::mem::take(mo));
+                assert!(b.is_empty() && t == u);
+                (b.set(t), *mo = u).0
+            }
+            13 => (b.resize(at + ch.len(), x), mo.resize(at + ch.len(), x)).0,
+            14 => (b.dedup_by(|a, b| a == b), mo.dedup_by(|a, b| a == b)).0,
+            15 => {
+                b.reserve(ch.len());
+                assert!(b.capacity() >= n + ch.len());
+                (b.sort_by_key(key), mo.sort_by_key(key)).0
+            }
+            16 => {
+                b.iter_mut().zip(mo.iter_mut()).for_each(|(a, b)| (*a, *b) = (x, x));
+                let (mut k, mut l) = (0, 0);
+                (&*b).into_iter().for_each(|_| k += 1);
+                b.into_iter().for_each(|_| l += 1);
+                assert_eq!((k, l), (n, n));
+            }
+            17 if n > 2 * big => (b.clear(), mo.clear(), o.extend(b.drain(..)), b.splice(.., [x]), mo.push(x)).0,
+            _ => {}
+        });
+        assert_eq!(out, want, "step {step} op {op}");
+        assert_eq!(read(&m.heap, m.roots[0]), &model[..], "step {step} op {op}");
+        was_large |= model.len() > big && m.heap.large_blocks() > 0;
+        was_small_again |= was_large && model.len() < big / 4;
+        if step % 5 == 0 {
+            m.new_string("garbage");
+        }
+        if step % 16 == 0 {
+            m.collect();
+            assert_eq!(read(&m.heap, m.roots[0]), &model[..], "step {step} after a collection");
+            assert!(m.heap.large_blocks() <= 1);
+        }
+    }
+    assert!(was_large && was_small_again, "the sequence did not grow past {big} and shrink");
+    m.roots.clear();
+    m.collect();
+    assert_eq!((m.heap.large_blocks(), m.heap.used()), (0, 0));
+}
+
+fn array_buf_model(c: Config) {
+    let big = LARGE_BYTES / 8;
+    buf_model::<Value>(c, |h| h.new_array(ClassId::ARRAY, &[]), |h, v, f| h.with_array(v, |b| f(b)), |h, v| h.array(v).unwrap(), |i| fix(i as i64 % 64), |v| v.raw(), big, sized(4000, 600));
+}
+
+fn string_buf_model(c: Config) {
+    buf_model::<u8>(c, |h| h.new_string(ClassId::STRING, b""), |h, v, f| h.with_string(v, |b| f(b)), |h, v| h.string(v).unwrap(), |i| (i % 64) as u8, |&b| b as u64, LARGE_BYTES, sized(4000, 600));
+}
+
+#[test]
+fn buf_methods_as_a_vec() {
+    for &b in BACKINGS {
+        array_buf_model(cfg(b, 0));
+        string_buf_model(cfg(b, 0));
+    }
+}
+
+#[test]
+fn buf_methods_under_stress() {
+    for &b in BACKINGS {
+        array_buf_model(cfg(b, 1));
+        string_buf_model(cfg(b, 1));
+    }
+}
+
+/// Growth inside `with_array` is not a GC point: what the closure pushes is current when it
+/// returns, and the elements are traced from the new block (a large one too).
+#[test]
+fn buf_growth_and_collections() {
+    for &b in BACKINGS {
+        for stress in [0, 1] {
+            let mut m = Mini::new(cfg(b, stress));
+            let a = m.heap.new_array(ClassId::ARRAY, &[]);
+            m.roots.push(a);
+            let n = sized(1500, 600);
+            for i in 0..n {
+                let s = m.new_string(&format!("s{i}"));
+                let before = m.heap.stats.collections;
+                let len = m.heap.with_array(m.roots[0], |a| {
+                    a.push(s);
+                    a.push(fix(i as i64));
+                    a.reserve(3);
+                    a.len()
+                });
+                assert_eq!((len, m.heap.stats.collections), (2 * i + 2, before));
+            }
+            m.collect();
+            let a = m.heap.array(m.roots[0]).unwrap();
+            assert_eq!((a.len(), m.heap.large_blocks()), (2 * n, 1));
+            for i in 0..n {
+                assert_eq!((m.heap.string(a[2 * i]), a[2 * i + 1]), (Some(format!("s{i}").as_bytes()), fix(i as i64)));
+            }
+            // A String through its view, and a frozen one: the heap does not look at the bit.
+            let s = m.new_string("");
+            m.heap.set_shape(s, SHAPE_FROZEN);
+            m.roots.push(s);
+            for i in 0..n {
+                m.new_string("garbage");
+                m.heap.with_string(m.roots[1], |b| b.extend_from_slice(format!("<{i}>").as_bytes()));
+            }
+            m.collect();
+            let want: String = (0..n).map(|i| format!("<{i}>")).collect();
+            assert_eq!((m.heap.string(m.roots[1]), m.heap.shape(m.roots[1])), (Some(want.as_bytes()), SHAPE_FROZEN | SHAPE_SIDE));
+            assert!(catch_unwind(AssertUnwindSafe(|| m.heap.with_array(m.roots[1], |a| a.len()))).is_err());
+        }
+    }
+}
+
 fn proc_data(self_v: Value, env: Value, outer: Value) -> ProcData {
     ProcData { self_v, env, outer, home: u64::MAX, func: FuncId(3), method: Some((ClassId(60), Sym(4))), cref: 5, brk: 6, sym: Some(Sym(7)), lambda: true }
 }

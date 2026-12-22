@@ -6,6 +6,7 @@
 //! reference is current** (read from a root, or made, after the last GC point).  Checking
 //! builds test it (docs/heap2.md 5.5, docs/unsafe.md 4.1).
 
+use super::buf::{ArrayBuf, Buf, StrBuf};
 use super::data::{BindingData, Inline, MethodData, ProcData};
 use super::gc::Collector;
 use super::mem::{self, Backing, Space};
@@ -227,13 +228,13 @@ pub(super) fn wr<T: Copy>(addr: usize, v: T) {
 /// `n` values of `T` (`Value`, `u8`, `u64`) at `addr`, borrowed from the heap by the caller's
 /// signature.
 #[inline(always)]
-fn slice<'a, T: Copy>(addr: usize, n: usize) -> &'a [T] {
+pub(super) fn slice<'a, T: Copy>(addr: usize, n: usize) -> &'a [T] {
     // unsafe 14: `n` is the length or capacity the object's header or block records.
     unsafe { std::slice::from_raw_parts(std::ptr::with_exposed_provenance(addr), n) }
 }
 
 #[inline(always)]
-fn slice_mut<'a, T: Copy>(addr: usize, n: usize) -> &'a mut [T] {
+pub(super) fn slice_mut<'a, T: Copy>(addr: usize, n: usize) -> &'a mut [T] {
     // unsafe 15: as `slice`; the caller has `&mut Heap`.
     unsafe { std::slice::from_raw_parts_mut(std::ptr::with_exposed_provenance_mut(addr), n) }
 }
@@ -831,7 +832,7 @@ impl Heap {
     pub fn take_slot_hints(&mut self) -> Vec<(ClassId, u32)> { std::mem::take(&mut self.hints) }
 
     #[inline(always)]
-    fn len_at(a: usize) -> usize { rd::<Value>(a + INDEXED_LEN).as_len() }
+    pub(super) fn len_at(a: usize) -> usize { rd::<Value>(a + INDEXED_LEN).as_len() }
 
     #[inline]
     pub fn array(&self, v: Value) -> Option<&[Value]> {
@@ -845,12 +846,20 @@ impl Heap {
         Some(slice_mut(rd(a + INDEXED_PTR), Self::len_at(a)))
     }
 
+    /// Changes the elements of Array `v` (the length too).  Not a GC point: growth bumps, past
+    /// the limit if it must, and the next allocation collects.
+    #[inline]
+    pub fn with_array<R>(&mut self, v: Value, f: impl FnOnce(&mut ArrayBuf) -> R) -> R {
+        let a = self.expect(v, Kind::Array);
+        f(&mut Buf::new(self, a))
+    }
+
     pub fn array_capacity(&self, v: Value) -> usize { block_cap(rd(self.expect(v, Kind::Array) + INDEXED_PTR)) }
 
     /// Moves the payload of `a` to a block of at least `need` words (twice the old one).
     #[cold]
     #[inline(never)]
-    fn grow(&mut self, a: usize, block: Kind, used: usize, need: usize) {
+    pub(super) fn grow(&mut self, a: usize, block: Kind, used: usize, need: usize) {
         let p: usize = rd(a + INDEXED_PTR);
         let cap = need.max(block_cap(p) * 2).max(4);
         let (b, large) = self.new_block(block, cap);
@@ -922,6 +931,13 @@ impl Heap {
     pub fn string_mut(&mut self, v: Value) -> Option<&mut [u8]> {
         let a = self.obj_of(v, Kind::String)?;
         Some(slice_mut(rd(a + INDEXED_PTR), Self::len_at(a)))
+    }
+
+    /// Changes the bytes of String `v` (the length too).  Not a GC point, as `with_array`.
+    #[inline]
+    pub fn with_string<R>(&mut self, v: Value, f: impl FnOnce(&mut StrBuf) -> R) -> R {
+        let a = self.expect(v, Kind::String);
+        f(&mut Buf::new(self, a))
     }
 
     /// In bytes.
