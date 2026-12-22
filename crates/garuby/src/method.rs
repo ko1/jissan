@@ -5,7 +5,7 @@
 //! `method_missing` answers (`respond_to_missing?` is true) gives a Method that calls it.
 
 use crate::builtins::inspect;
-use crate::heap::{Body, MethodData};
+use crate::heap::MethodData;
 use crate::insn::intern;
 use crate::insn::Sym;
 use crate::value::{ClassId, Kind, Value};
@@ -89,15 +89,15 @@ pub fn define(vm: &mut Vm) {
     });
     vm.def(class, "==", 1, |vm, a| {
         let (x, y) = (data(vm, &a), vm.arg(&a, 0));
-        Ok(Value::bool(match vm.heap_body(y) {
-            Some(Body::Method(o)) if vm.class_of(y) == ClassId::METHOD => x.recv == o.recv && x.owner == o.owner && same_entry(x.entry, o.entry),
+        Ok(Value::bool(match vm.heap.method(y) {
+            Some(o) if vm.class_of(y) == ClassId::METHOD => x.recv == o.recv && x.owner == o.owner && same_entry(x.entry, o.entry),
             _ => false,
         }))
     });
     vm.def(ClassId::UNBOUND_METHOD, "==", 1, |vm, a| {
         let (x, y) = (data(vm, &a), vm.arg(&a, 0));
-        Ok(Value::bool(match vm.heap_body(y) {
-            Some(Body::Method(o)) if vm.class_of(y) == ClassId::UNBOUND_METHOD => x.owner == o.owner && same_entry(x.entry, o.entry),
+        Ok(Value::bool(match vm.heap.method(y) {
+            Some(o) if vm.class_of(y) == ClassId::UNBOUND_METHOD => x.owner == o.owner && same_entry(x.entry, o.entry),
             _ => false,
         }))
     });
@@ -138,7 +138,7 @@ pub fn define(vm: &mut Vm) {
             let r = vm.push_root(s);
             let arr = vm.new_array(vec![Value::NIL, Value::fixnum(line as i64).unwrap()]);
             let s = vm.root(r);
-            vm.array_mut(arr)[0] = s;
+            vm.heap.array_mut(arr).unwrap()[0] = s;
             vm.pop_root();
             Ok(arr)
         });
@@ -179,7 +179,7 @@ pub fn define(vm: &mut Vm) {
                     let r = vm.push_root(s);
                     let arr = vm.new_array(vec![Value::NIL, Value::fixnum(line as i64).unwrap()]);
                     let s = vm.root(r);
-                    vm.array_mut(arr)[0] = s;
+                    vm.heap.array_mut(arr).unwrap()[0] = s;
                     vm.pop_root();
                     arr
                 }
@@ -287,10 +287,7 @@ fn check_bind(vm: &Vm, d: MethodData, obj: Value) -> Result<()> {
 
 /// The Method or UnboundMethod that is the receiver.
 fn data(vm: &Vm, a: &Args) -> MethodData {
-    match vm.heap_body(vm.recv(a)) {
-        Some(Body::Method(d)) => *d,
-        _ => unreachable!("a Method without its data"),
-    }
+    *vm.heap.method(vm.recv(a)).expect("a Method without its data")
 }
 
 fn same_entry(x: Method, y: Method) -> bool {
@@ -319,10 +316,11 @@ fn method_body(vm: &mut Vm, a: &Args, c: ClassId) -> Result<(Sym, Method)> {
         return Ok((mid, vm.bmethod(p, c, mid)));
     }
     let body = vm.arg(a, 1);
-    match vm.heap_body(body) {
-        Some(Body::Proc(_)) => Ok((mid, vm.bmethod(body, c, mid))),
-        Some(Body::Method(d)) => {
-            let d = *d;
+    if vm.heap.proc(body).is_some() {
+        return Ok((mid, vm.bmethod(body, c, mid)));
+    }
+    match vm.heap.method(body).copied() {
+        Some(d) => {
             if !vm.classes[d.owner.0 as usize].is_module && !vm.subclass_of(c, d.owner) {
                 let what = if vm.classes[d.owner.0 as usize].is_singleton { "can't bind singleton method to a different class".to_string() } else { format!("bind argument must be a subclass of {}", vm.class_name(d.owner)) };
                 return err(ClassId::TYPE_ERROR, what);

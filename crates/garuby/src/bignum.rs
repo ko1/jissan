@@ -5,7 +5,6 @@
 //! values: only the result is allocated, at the end.
 
 use crate::bigint::BigInt;
-use crate::heap::Body;
 use crate::value::{ClassId, Value};
 use crate::vm::{Args, Result, Vm, err};
 use std::cmp::Ordering;
@@ -16,10 +15,7 @@ const POW_BITS_LIMIT: u64 = 32 * 1024 * 1024 * 64;
 impl Vm<'_> {
     /// The value of a Bignum, `None` if `v` is not one.
     pub(crate) fn bignum_of(&self, v: Value) -> Option<&BigInt> {
-        match self.heap_body(v) {
-            Some(Body::Bignum(b)) => Some(b),
-            _ => None,
-        }
+        self.heap.external::<BigInt>(v)
     }
 
     /// A Fixnum or a Bignum.

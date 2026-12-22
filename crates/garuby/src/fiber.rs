@@ -13,7 +13,7 @@
 //! What goes through a switch (values, or an exception to raise there) is left in `Fibers`.
 
 use crate::fiber_os::{self, Host, STACK_BYTES, Stack};
-use crate::heap::{Body, Collector};
+use crate::heap::Collector;
 use crate::insn::intern;
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Ctx, NO_BLOCK, Result, RubyError, Vm, err};
@@ -358,10 +358,7 @@ impl Vm<'_> {
 
     /// The index of the Fiber `v`.
     fn fiber_index(&self, v: Value) -> usize {
-        match self.heap_body(v) {
-            Some(Body::Fiber(i)) => *i as usize,
-            _ => unreachable!("not a Fiber"),
-        }
+        self.heap.fiber(v).expect("not a Fiber") as usize
     }
 }
 

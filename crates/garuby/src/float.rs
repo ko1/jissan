@@ -1,9 +1,8 @@
-//! The minimal Float (docs/float.md): a flonum or a heap `Body::Float`, the arithmetic and the
+//! The minimal Float (docs/float.md): a flonum or a heap Float object, the arithmetic and the
 //! comparisons with Floats and Integers, a few methods, `format` / `String#%`, and the monotonic
 //! clock that `Process.clock_gettime` reads.
 
 use crate::builtins::{inspect, operand_name};
-use crate::heap::Body;
 use crate::insn::intern;
 use crate::value::{ClassId, Value};
 use crate::vm::{Args, Builtin, Result, Vm, err};
@@ -15,10 +14,7 @@ impl Vm<'_> {
         if v.is_flonum() {
             return Some(v.as_flonum());
         }
-        match self.heap_body(v) {
-            Some(Body::Float(d)) => Some(*d),
-            _ => None,
-        }
+        self.heap.float(v)
     }
 
     pub(crate) fn new_float(&mut self, d: f64) -> Value {

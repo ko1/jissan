@@ -122,7 +122,6 @@ impl Shapes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::heap::Body;
     use crate::insn::intern;
     use crate::value::ClassId;
 
@@ -131,7 +130,7 @@ mod tests {
         let mut t = Shapes::new();
         let (a, b, c) = (intern("@a"), intern("@b"), intern("@c"));
         let mut h = Heap::new();
-        let [x, y, z] = [(); 3].map(|_| h.place(Object::new(ClassId::OBJECT, Body::Plain)));
+        let [x, y, z] = [(); 3].map(|_| h.place(Object::plain(ClassId::OBJECT)));
         for (n, v) in [(a, 1), (b, 2), (c, 3)] {
             assert_eq!(t.set(&mut h, x, n, Value::fixnum(v).unwrap()), v as usize);
             t.set(&mut h, y, n, Value::fixnum(v).unwrap());
