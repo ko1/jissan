@@ -106,13 +106,19 @@ macro_rules! op_entries {
 op_entries! {
     jit_getlocal(e: Value::from_raw, p: low);
     jit_setlocal(e: Value::from_raw, p: low, x: Value::from_raw);
+    jit_getlocal0(e: Value::from_raw, i: low);
+    jit_setlocal0(e: Value::from_raw, i: low, x: Value::from_raw);
     jit_aref(x: Value::from_raw, i: Value::from_raw);
+    jit_aset(r: Value::from_raw, i: Value::from_raw, y: Value::from_raw);
     jit_size(x: Value::from_raw, bop: low);
     jit_ltlt(r: Value::from_raw, x: Value::from_raw);
     jit_getivar_at(s: Value::from_raw, shape: low, index: low, at: id);
     jit_setivar_at(s: Value::from_raw, x: Value::from_raw, shape: low, index: low, at: id);
     jit_attr_get(r: Value::from_raw, site: low);
     jit_attr_set(r: Value::from_raw, x: Value::from_raw, site: low);
+    jit_const(frame: id, ic: low);
+    jit_to_array(x: Value::from_raw);
+    jit_array_element(x: Value::from_raw, i: low);
     jit_yield(frame: id, regs: id, at: id, argc: id);
     jit_do_send(pc: id, frame: id, regs: id, func: id);
     jit_do_ltlt(pc: id, frame: id, regs: id, func: id);
@@ -123,6 +129,7 @@ op_entries! {
     jit_do_yield(pc: id, frame: id, regs: id, func: id);
     jit_do_other(pc: id, frame: id, regs: id, func: id);
     jit_do_binary(pc: id, frame: id, regs: id, func: id);
+    jit_do_builtin(pc: id, frame: id, regs: id, func: id);
 }
 
 /// An immediate operand of machine code.

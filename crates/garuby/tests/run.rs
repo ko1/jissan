@@ -97,6 +97,28 @@ fn jit_programs_with_filled_caches() {
 
 /// Machine code does the ops of `run`'s loop and `attr_*` sends by helpers of their own, and
 /// a block that a builtin calls runs in its body without a `run` (docs/jit.md 5.9):
+/// The passes over KASSAN (docs/jit-opt.md) run on a function when it is compiled:
+/// `--jit-dump=kassan` prints it before and after, with what they removed; what is left is
+/// valid (it compiles); `GARUBY_JIT_OPT=0` runs none.
+#[test]
+fn jit_opt_passes() {
+    let src = "def f(n)\n  i = 0\n  s = 0\n  while i < n\n    s = s + i\n    p(s) if i == 2\n    i = i + 1\n  end\n  s + (1 + 2)\nend\np f(4)";
+    let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=1", "--jit-dump=kassan", "-e", src], &[("GARUBY_JIT_STATS", "1"), ("GARUBY_JIT_OPT", "1")]);
+    assert!(ok && out == "3\n9\n", "{out}{err}");
+    assert!(err.contains(" bytes; 0 not compiled\n"), "{err}");
+    // f: the guards of i and s (loop parameters stepped by +), a covered redefinition guard, 1 + 2
+    let at = err.find("func f\n").expect("f is compiled");
+    let after = &err[at..];
+    let line = after.lines().find(|l| l.starts_with("; opt of func")).unwrap_or_else(|| panic!("no dump after the passes: {err}"));
+    let nums: Vec<u32> = line.split(|c: char| !c.is_ascii_digit()).filter(|w| !w.is_empty()).skip(1).map(|w| w.parse().unwrap()).collect();
+    assert!(nums.len() == 4 && nums[0] >= 2 && nums[1] >= 1 && nums[2] == 1 && nums[3] >= 1, "{line}");
+    let (before, opt) = after.split_once("; opt of func").unwrap();
+    let opt = opt.split("; kassan of").next().unwrap();
+    assert!(before.contains("guard_fixnum v6 ") && before.contains("guard_fixnum v7 ") && !opt.contains("guard_fixnum v6 ") && !opt.contains("guard_fixnum v7 ") && opt.contains("= const 0x7\n"), "{before}{opt}");
+    let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=1", "--jit-dump=kassan", "-e", src], &[("GARUBY_JIT_STATS", "1"), ("GARUBY_JIT_OPT", "0")]);
+    assert!(ok && out == "3\n9\n" && !err.contains("; opt of") && err.contains("guard_fixnum") && err.contains(" bytes; 0 not compiled\n"), "{out}{err}");
+}
+
 /// `GARUBY_JIT_STATS` counts what is left to the interpreter's code.
 #[test]
 fn jit_op_helpers() {

@@ -184,6 +184,9 @@ pub struct Kfunc {
     /// By send site: the cache held an `attr_reader` (false) or an `attr_writer` (true, and
     /// the register of its argument) when the body was made; the send first asks the cache.
     pub attrs: std::collections::HashMap<u32, (bool, u32)>,
+    /// The send sites whose cache held a builtin called plainly (no block, splat or keywords;
+    /// not `send`): `Vm::send_builtin` calls it by the cache.
+    pub builtins: std::collections::HashSet<u32>,
     /// The block its `yield`s expect, and by the pc of a `yield` that it takes: the site's
     /// descriptor (`Jit::descs`).
     pub yield_to: Option<YieldTo>,
@@ -312,6 +315,13 @@ impl fmt::Display for Kfunc {
     }
 }
 
+/// Where an error is: made into text only when there is one.
+struct At(usize, usize);
+
+impl fmt::Display for At {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "b{}: inst {}", self.0, self.1) }
+}
+
 /// bassan's verifier, and the rules of snapshots and homes.
 pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
     bassan::verify(&k.f)?;
@@ -347,7 +357,7 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
         // open[v] == era: v is a snapshot of this block with no effect since
         era += 1;
         for (i, inst) in b.insts.iter().enumerate() {
-            let at = format!("b{bi}: inst {i}");
+            let at = At(bi, i);
             match inst {
                 Snapshot { dst, id, vals } => {
                     match k.snaps.get(*id as usize) {
@@ -466,7 +476,7 @@ mod tests {
     fn func(insts: Vec<Kassan>, pool: Vec<Value>, reg: Vec<u32>) -> Kfunc {
         let b = BlockData { params: vec![Value(0)], insts, term: Term::Return(Value(0)), lines: Vec::new() };
         let f = Func { name: "t".to_string(), blocks: vec![b], pool, num_values: reg.len() as u32 };
-        Kfunc { f, snaps: vec![Snap { pc: 1, entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }] }], reg, nregs: 2, frame: 2, calls: Vec::new(), self_class: None, attrs: Default::default(), yield_to: None, yields: Default::default() }
+        Kfunc { f, snaps: vec![Snap { pc: 1, entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }] }], reg, nregs: 2, frame: 2, calls: Vec::new(), self_class: None, attrs: Default::default(), builtins: Default::default(), yield_to: None, yields: Default::default() }
     }
     const VALS: ArgList = ArgList { start: 0, len: 1 };
     const NONE: ArgList = ArgList { start: 0, len: 0 };
