@@ -982,9 +982,20 @@ pub(crate) fn class_new(vm: &mut Vm, a: Args) -> Result {
     };
     // A plain object in line, the other kinds a call (binary_trees: +0.5 % instructions with all in line).
     let obj = if kind == HeapKind::Plain { vm.new_object(c) } else { new_of_kind(vm, c, kind) };
-    let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+    // The arguments, without a `Vec` for a few (a `malloc` and a `free` a `new`).
+    let mut few = [Value::NIL; 6];
+    let many: Vec<Value>;
+    let args: &[Value] = if a.argc <= few.len() {
+        for (i, x) in few[..a.argc].iter_mut().enumerate() {
+            *x = vm.arg(&a, i);
+        }
+        &few[..a.argc]
+    } else {
+        many = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+        &many
+    };
     vm.push_root(obj);
-    let r = vm.send_passing(obj, crate::insn::INITIALIZE, &args, &a);
+    let r = vm.send_passing(obj, crate::insn::INITIALIZE, args, &a);
     let obj = vm.pop_root();
         r?;
         Ok(obj)
