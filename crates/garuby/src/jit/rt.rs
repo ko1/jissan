@@ -150,7 +150,13 @@ impl<'p> Vm<'p> {
                 }) else {
                     return self.slow_op(code, base, pc);
                 };
-                if x.both_fixnum(y) && self.redefined[bop as usize] & INTEGER_FLAG == 0 && let Some(v) = fix_op(bop, x, y) {
+                if x.both_fixnum(y) {
+                    if self.redefined[bop as usize] & INTEGER_FLAG == 0 && let Some(v) = fix_op(bop, x, y) {
+                        reg!(d) = v;
+                        return Ok(false);
+                    }
+                } else if x.both_flonum(y) && self.redefined[bop as usize] & FLOAT_FLAG == 0 && let Some(v) = flo_op(bop, x.as_flonum(), y.as_flonum()) {
+                    // No profile: an op that comes here is not typed (`opt_float` recorded it).
                     reg!(d) = v;
                     return Ok(false);
                 }

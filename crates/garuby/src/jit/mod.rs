@@ -51,9 +51,9 @@ pub struct ExitInfo {
 /// `Jit::profile`: what the send of a binary `opt_*` op saw (the op's own case in `run`, two
 /// Fixnums, records nothing).  Two Fixnums: an overflow, a zero divisor, a redefined operator.
 pub const SAW_FIXNUM: u8 = 1;
-/// Two flonums.
+/// Two flonums (also from `Vm::opt_float`, which does the op without the send).
 pub const SAW_FLONUM: u8 = 2;
-/// Floats and Fixnums otherwise.
+/// Floats and Fixnums otherwise (also from `Vm::opt_float`).
 pub const SAW_FLOAT: u8 = 4;
 pub const SAW_OTHER: u8 = 8;
 

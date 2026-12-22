@@ -426,12 +426,35 @@ pub type Cref = u32;
 /// `*_REDEFINED_OP_FLAG`; String, Hash and Symbol for the `opt_*` ops to come).
 const BOP_CLASSES: [ClassId; 9] = [ClassId::INTEGER, ClassId::FLOAT, ClassId::STRING, ClassId::ARRAY, ClassId::HASH, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS];
 const INTEGER_FLAG: u16 = 1;
+const FLOAT_FLAG: u16 = 1 << 1;
+/// Not a class's bit: set in JIT mode on the operators of `FLONUM_OPS`, so that `run` leaves
+/// two flonums to `opt_float`, which records the profile (`run` tests one mask either way).
+const FLOAT_PROFILE_FLAG: u16 = 1 << 15;
+/// The operators with a Float case (`flo_op`).
+const FLONUM_OPS: [BinaryOp; 8] = [BinaryOp::Plus, BinaryOp::Minus, BinaryOp::Mult, BinaryOp::Div, BinaryOp::Lt, BinaryOp::Le, BinaryOp::Gt, BinaryOp::Ge];
 const ARRAY_FLAG: u16 = 1 << 3;
 /// The operators of `Vm::redefined`, by the number of their name (insn.rs): those of `BinaryOp`
 /// (by `as usize`), then `!` and `[]=`.
 const BOP_NOT: usize = BinaryOp::ALL.len();
 const BOP_ASET: usize = BOP_NOT + 1;
 const NBOPS: usize = BOP_ASET + 1;
+
+/// The Float case of a binary `opt_*` op, as the builtin does it (`run`, `opt_float`,
+/// `jit_step`).  None: the result has no flonum, or the op has no such case.
+#[inline(always)]
+fn flo_op(op: BinaryOp, x: f64, y: f64) -> Option<Value> {
+    match op {
+        BinaryOp::Plus => Value::flonum(x + y),
+        BinaryOp::Minus => Value::flonum(x - y),
+        BinaryOp::Mult => Value::flonum(x * y),
+        BinaryOp::Div => Value::flonum(x / y),
+        BinaryOp::Lt => Some(Value::bool(x < y)),
+        BinaryOp::Le => Some(Value::bool(x <= y)),
+        BinaryOp::Gt => Some(Value::bool(x > y)),
+        BinaryOp::Ge => Some(Value::bool(x >= y)),
+        _ => None,
+    }
+}
 
 /// The bit of `c` in `Vm::redefined` (0 for a class it does not follow).
 fn bop_flag(c: ClassId) -> u16 { BOP_CLASSES.iter().position(|&k| k == c).map_or(0, |i| 1 << i) }
@@ -2351,6 +2374,16 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// The JIT's switches.  In JIT mode `run` does no flonum op itself (`FLOAT_PROFILE_FLAG`).
+    pub fn set_jit(&mut self, opts: crate::jit::Options) {
+        if opts.on {
+            for op in FLONUM_OPS {
+                self.redefined[op as usize] |= FLOAT_PROFILE_FLAG;
+            }
+        }
+        self.jit.opts = opts;
+    }
+
     /// Recomputes `redefined`: a class's bit is clear when its instances find a builtin method of
     /// that name, public (only aliasing could make another builtin's entry of the name).  Unlike
     /// YARV's flags, a bit clears again when the redefinition goes (`remove_method`).
@@ -3833,6 +3866,22 @@ impl<'p> Vm<'p> {
                 }
             }};
         }
+        // `binop!` with a case for two flonums whose result is one.
+        macro_rules! fbinop {
+            ($op:ident, $d:expr, $a:expr, $b:expr, |$x:ident, $y:ident| $fast:expr) => {{
+                let ($x, $y) = (reg!($a), reg!($b));
+                // `else`: a Fixnum overflow does not come to the flonum test (it kept `x` alive: +1 an op).
+                if $x.both_fixnum($y) {
+                    if self.redefined[BinaryOp::$op as usize] & INTEGER_FLAG == 0 && let Some(v) = $fast {
+                        reg!($d) = v;
+                        continue;
+                    }
+                } else if $x.both_flonum($y) && self.redefined[BinaryOp::$op as usize] & (FLOAT_FLAG | FLOAT_PROFILE_FLAG) == 0 && let Some(v) = flo_op(BinaryOp::$op, $x.as_flonum(), $y.as_flonum()) {
+                    reg!($d) = v;
+                    continue;
+                }
+            }};
+        }
         // The same with a literal Integer argument.
         macro_rules! binop_imm {
             ($op:ident, $d:expr, $a:expr, $i:expr, |$x:ident, $y:ident| $fast:expr) => {{
@@ -3849,6 +3898,27 @@ impl<'p> Vm<'p> {
                 let ($a, $b) = ($x, $y);
                 if $fix && self.redefined[BinaryOp::$op as usize] & INTEGER_FLAG == 0 {
                     let c = $cmp;
+                    reg!($d) = Value::bool(c);
+                    let Op::Branch(_, t, f) = ops[pc].get() else { unreachable!("no branch after a fused op") };
+                    pc = if c { t } else { f } as usize;
+                    continue;
+                }
+            }};
+        }
+        // `cmp_branch!` of two registers with a case for two flonums.
+        macro_rules! fcmp_branch {
+            ($op:ident, $d:expr, $x:expr, $y:expr, |$a:ident, $b:ident| $cmp:expr, |$p:ident, $q:ident| $fcmp:expr) => {{
+                let ($a, $b) = ($x, $y);
+                if $a.both_fixnum($b) && self.redefined[BinaryOp::$op as usize] & INTEGER_FLAG == 0 {
+                    let c = $cmp;
+                    reg!($d) = Value::bool(c);
+                    let Op::Branch(_, t, f) = ops[pc].get() else { unreachable!("no branch after a fused op") };
+                    pc = if c { t } else { f } as usize;
+                    continue;
+                }
+                if $a.both_flonum($b) && self.redefined[BinaryOp::$op as usize] & (FLOAT_FLAG | FLOAT_PROFILE_FLAG) == 0 {
+                    let ($p, $q) = ($a.as_flonum(), $b.as_flonum());
+                    let c = $fcmp;
                     reg!($d) = Value::bool(c);
                     let Op::Branch(_, t, f) = ops[pc].get() else { unreachable!("no branch after a fused op") };
                     pc = if c { t } else { f } as usize;
@@ -3919,15 +3989,15 @@ impl<'p> Vm<'p> {
                     reload!();
                     continue;
                 }
-                Op::OptPlus(d, a, b, _) => binop!(Plus, d, a, b, |x, y| x.fix_add(y)),
-                Op::OptMinus(d, a, b, _) => binop!(Minus, d, a, b, |x, y| x.fix_sub(y)),
-                Op::OptMult(d, a, b, _) => binop!(Mult, d, a, b, |x, y| x.fix_mul(y)),
-                Op::OptDiv(d, a, b, _) => binop!(Div, d, a, b, |x, y| x.fix_div(y)),
+                Op::OptPlus(d, a, b, _) => fbinop!(Plus, d, a, b, |x, y| x.fix_add(y)),
+                Op::OptMinus(d, a, b, _) => fbinop!(Minus, d, a, b, |x, y| x.fix_sub(y)),
+                Op::OptMult(d, a, b, _) => fbinop!(Mult, d, a, b, |x, y| x.fix_mul(y)),
+                Op::OptDiv(d, a, b, _) => fbinop!(Div, d, a, b, |x, y| x.fix_div(y)),
                 Op::OptMod(d, a, b, _) => binop!(Mod, d, a, b, |x, y| x.fix_mod(y)),
-                Op::OptLt(d, a, b, _) => binop!(Lt, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_lt()))),
-                Op::OptLe(d, a, b, _) => binop!(Le, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_le()))),
-                Op::OptGt(d, a, b, _) => binop!(Gt, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_gt()))),
-                Op::OptGe(d, a, b, _) => binop!(Ge, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_ge()))),
+                Op::OptLt(d, a, b, _) => fbinop!(Lt, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_lt()))),
+                Op::OptLe(d, a, b, _) => fbinop!(Le, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_le()))),
+                Op::OptGt(d, a, b, _) => fbinop!(Gt, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_gt()))),
+                Op::OptGe(d, a, b, _) => fbinop!(Ge, d, a, b, |x, y| Some(Value::bool(x.fix_cmp(y).is_ge()))),
                 Op::OptEq(d, a, b, _) => binop!(Eq, d, a, b, |x, y| Some(Value::bool(x == y))),
                 Op::OptNeq(d, a, b, _) => binop!(Neq, d, a, b, |x, y| Some(Value::bool(x != y))),
                 Op::OptAnd(d, a, b, _) => binop!(And, d, a, b, |x, y| Some(x.fix_and(y))),
@@ -3944,10 +4014,10 @@ impl<'p> Vm<'p> {
                 Op::OptAndImm(d, a, i, _) => binop_imm!(And, d, a, i, |x, y| Some(x.fix_and(y))),
                 Op::OptModImm(d, a, i, _) => binop_imm!(Mod, d, a, i, |x, y| x.fix_mod(y)),
                 Op::OptOrImm(d, a, i, _) => binop_imm!(Or, d, a, i, |x, y| Some(x.fix_or(y))),
-                Op::OptLtBranch(d, a, b, _) => cmp_branch!(Lt, d, reg!(a), reg!(b), x.both_fixnum(y), |x, y| x.fix_cmp(y).is_lt()),
-                Op::OptLeBranch(d, a, b, _) => cmp_branch!(Le, d, reg!(a), reg!(b), x.both_fixnum(y), |x, y| x.fix_cmp(y).is_le()),
-                Op::OptGtBranch(d, a, b, _) => cmp_branch!(Gt, d, reg!(a), reg!(b), x.both_fixnum(y), |x, y| x.fix_cmp(y).is_gt()),
-                Op::OptGeBranch(d, a, b, _) => cmp_branch!(Ge, d, reg!(a), reg!(b), x.both_fixnum(y), |x, y| x.fix_cmp(y).is_ge()),
+                Op::OptLtBranch(d, a, b, _) => fcmp_branch!(Lt, d, reg!(a), reg!(b), |x, y| x.fix_cmp(y).is_lt(), |p, q| p < q),
+                Op::OptLeBranch(d, a, b, _) => fcmp_branch!(Le, d, reg!(a), reg!(b), |x, y| x.fix_cmp(y).is_le(), |p, q| p <= q),
+                Op::OptGtBranch(d, a, b, _) => fcmp_branch!(Gt, d, reg!(a), reg!(b), |x, y| x.fix_cmp(y).is_gt(), |p, q| p > q),
+                Op::OptGeBranch(d, a, b, _) => fcmp_branch!(Ge, d, reg!(a), reg!(b), |x, y| x.fix_cmp(y).is_ge(), |p, q| p >= q),
                 Op::OptEqBranch(d, a, b, _) => cmp_branch!(Eq, d, reg!(a), reg!(b), x.both_fixnum(y), |x, y| x == y),
                 Op::OptNeqBranch(d, a, b, _) => cmp_branch!(Neq, d, reg!(a), reg!(b), x.both_fixnum(y), |x, y| x != y),
                 Op::OptLtImmBranch(d, a, i, _) => cmp_branch!(Lt, d, reg!(a), Value::from_i32(i), x.is_fixnum(), |x, y| x.fix_cmp(y).is_lt()),
@@ -4388,6 +4458,42 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// The arithmetic and comparison `opt_*` ops (not fused) on a flonum and a flonum or an
+    /// Integer that a double holds exactly (`flo_op`); the others go to `opt_send`.  `run`'s own
+    /// case is two flonums only, and none in JIT mode.
+    #[inline(never)]
+    fn opt_float(&mut self, op: Op, base: usize, top: usize) -> Result<bool> {
+        // 2^53: up to it `as f64` is exact, so the order of an Integer and a Float is the doubles'.
+        let small = |v: Value| v.is_fixnum() && v.as_fixnum().unsigned_abs() <= 1 << 53;
+        let reg = |v: u32| self.ec.regs[base + v as usize];
+        let (d, x, y) = match op {
+            Op::OptPlus(d, a, b, _) | Op::OptMinus(d, a, b, _) | Op::OptMult(d, a, b, _) | Op::OptDiv(d, a, b, _) => (d, reg(a), reg(b)),
+            Op::OptLt(d, a, b, _) | Op::OptLe(d, a, b, _) | Op::OptGt(d, a, b, _) | Op::OptGe(d, a, b, _) => (d, reg(a), reg(b)),
+            Op::OptPlusImm(d, a, i, _) | Op::OptMinusImm(d, a, i, _) | Op::OptLtImm(d, a, i, _) | Op::OptLeImm(d, a, i, _) | Op::OptGtImm(d, a, i, _) | Op::OptGeImm(d, a, i, _) => (d, reg(a), Value::from_i32(i)),
+            _ => unreachable!("no Float case"),
+        };
+        let bop = op.binary_op().expect("a binary op");
+        // The receiver's class decides whose operator it is.
+        let case = match () {
+            _ if x.both_flonum(y) => Some((x.as_flonum(), y.as_flonum(), FLOAT_FLAG, crate::jit::SAW_FLONUM)),
+            _ if x.is_flonum() && small(y) => Some((x.as_flonum(), y.as_fixnum() as f64, FLOAT_FLAG, crate::jit::SAW_FLOAT)),
+            _ if y.is_flonum() && small(x) => Some((x.as_fixnum() as f64, y.as_flonum(), INTEGER_FLAG, crate::jit::SAW_FLOAT)),
+            _ => None,
+        };
+        if let Some((p, q, flag, saw)) = case
+            && self.redefined[bop as usize] & flag == 0
+            && let Some(v) = flo_op(bop, p, q)
+        {
+            // As `opt_send` would have: the builder must not type this op as a Fixnum one.
+            if self.jit.opts.on && let Some(site) = op.binary_site() && self.jit.profile.get(site as usize).is_none_or(|p| p & saw == 0) {
+                self.jit_profile(site, x, y);
+            }
+            self.ec.regs[base + d as usize] = v;
+            return Ok(false);
+        }
+        self.opt_send(op, base, top)
+    }
+
     /// `get_constant` whose cache holds its value in this scope; the others go to `other_op`.
     #[inline(never)]
     fn get_constant(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
@@ -4444,10 +4550,22 @@ impl<'p> Vm<'p> {
             };
         }
         let (d, v) = match op {
-            Op::OptPlusImm(..) | Op::OptMinusImm(..) | Op::OptLtImm(..) | Op::OptLeImm(..) | Op::OptGtImm(..) | Op::OptGeImm(..) | Op::OptEqImm(..) | Op::OptNeqImm(..) | Op::OptAndImm(..) | Op::OptOrImm(..) | Op::OptModImm(..) => return self.opt_send(op, base, top),
-            Op::OptLtBranch(..) | Op::OptLeBranch(..) | Op::OptGtBranch(..) | Op::OptGeBranch(..) | Op::OptEqBranch(..) | Op::OptNeqBranch(..) => return self.opt_send(op.unfused(), base, top),
-            Op::OptLtImmBranch(..) | Op::OptLeImmBranch(..) | Op::OptGtImmBranch(..) | Op::OptGeImmBranch(..) | Op::OptEqImmBranch(..) | Op::OptNeqImmBranch(..) => return self.opt_send(op.unfused(), base, top),
-            Op::OptPlus(..) | Op::OptMinus(..) | Op::OptMult(..) | Op::OptDiv(..) | Op::OptMod(..) | Op::OptLt(..) | Op::OptLe(..) | Op::OptGt(..) | Op::OptGe(..) | Op::OptEq(..) | Op::OptNeq(..) | Op::OptAnd(..) | Op::OptOr(..) | Op::OptGtgt(..) => return self.opt_send(op, base, top),
+            // A flonum receiver, or a flonum to a Fixnum: `opt_float` first.  A fused op's `Branch` is the next op.
+            Op::OptPlus(_, a, b, _) | Op::OptMinus(_, a, b, _) | Op::OptMult(_, a, b, _) | Op::OptDiv(_, a, b, _) | Op::OptLt(_, a, b, _) | Op::OptLe(_, a, b, _) | Op::OptGt(_, a, b, _) | Op::OptGe(_, a, b, _) => {
+                return if reg!(a).is_flonum() || reg!(a).is_fixnum() && reg!(b).is_flonum() { self.opt_float(op, base, top) } else { self.opt_send(op, base, top) };
+            }
+            Op::OptLtBranch(_, a, b, _) | Op::OptLeBranch(_, a, b, _) | Op::OptGtBranch(_, a, b, _) | Op::OptGeBranch(_, a, b, _) => {
+                return if reg!(a).is_flonum() || reg!(a).is_fixnum() && reg!(b).is_flonum() { self.opt_float(op.unfused(), base, top) } else { self.opt_send(op.unfused(), base, top) };
+            }
+            Op::OptPlusImm(_, a, _, _) | Op::OptMinusImm(_, a, _, _) | Op::OptLtImm(_, a, _, _) | Op::OptLeImm(_, a, _, _) | Op::OptGtImm(_, a, _, _) | Op::OptGeImm(_, a, _, _) => {
+                return if reg!(a).is_flonum() { self.opt_float(op, base, top) } else { self.opt_send(op, base, top) };
+            }
+            Op::OptLtImmBranch(_, a, _, _) | Op::OptLeImmBranch(_, a, _, _) | Op::OptGtImmBranch(_, a, _, _) | Op::OptGeImmBranch(_, a, _, _) => {
+                return if reg!(a).is_flonum() { self.opt_float(op.unfused(), base, top) } else { self.opt_send(op.unfused(), base, top) };
+            }
+            // `==` and `!=` have no Float case: the test of the operands here would cost every other `==` 18 instructions.
+            Op::OptEq(..) | Op::OptNeq(..) | Op::OptEqImm(..) | Op::OptNeqImm(..) | Op::OptAndImm(..) | Op::OptOrImm(..) | Op::OptModImm(..) | Op::OptMod(..) | Op::OptAnd(..) | Op::OptOr(..) | Op::OptGtgt(..) => return self.opt_send(op, base, top),
+            Op::OptEqBranch(..) | Op::OptNeqBranch(..) | Op::OptEqImmBranch(..) | Op::OptNeqImmBranch(..) => return self.opt_send(op.unfused(), base, top),
             // `slow_op` sends the first three to their fallbacks itself.
             Op::OptAref(..) => return self.opt_plain(code, base, top, pc),
             Op::OptLtlt(..) => return self.opt_ltlt(code, base, top, pc),
