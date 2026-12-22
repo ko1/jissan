@@ -103,7 +103,7 @@ fn jit_programs_with_filled_caches() {
 #[test]
 fn jit_opt_passes() {
     let src = "def f(n)\n  i = 0\n  s = 0\n  while i < n\n    s = s + i\n    p(s) if i == 2\n    i = i + 1\n  end\n  s + (1 + 2)\nend\np f(4)";
-    let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=1", "--jit-dump=kassan", "-e", src], &[("GARUBY_JIT_STATS", "1"), ("GARUBY_JIT_OPT", "1")]);
+    let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=1", "--jit-dump=kassan", "-e", src], &[("GARUBY_JIT_STATS", "1")]);
     assert!(ok && out == "3\n9\n", "{out}{err}");
     assert!(err.contains(" bytes; 0 not compiled\n"), "{err}");
     // f: the guards of i and s (loop parameters stepped by +), a covered redefinition guard, 1 + 2
@@ -247,7 +247,8 @@ fn jit_native_calls() {
     let (out, err, ok) = garuby_env(&["--jit", "--jit-dump=kassan", "-e", src], &[("GARUBY_JIT_STATS", "1")]);
     assert!(ok && out == "6765\n143\n", "{out}{err}");
     assert!(err.contains("jit: native calls: 2 sites in bodies not patched, 2 cells; 1 bodies patched\n"), "{err}");
-    assert_eq!(err.matches(" or interp #").count(), 4, "{err}");
+    // (each body is printed before and after the passes)
+    assert_eq!(err.matches(" or interp #").count(), 8, "{err}");
     let src = "def same(x) = x\np same(1)";
     let (out, err, ok) = garuby_env(&["--jit", "-e", src], &[("GARUBY_JIT_STATS", "1")]);
     assert!(ok && out == "1\n", "{out}{err}");

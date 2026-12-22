@@ -301,6 +301,14 @@ mod tests {
         assert!(s.contains("v4 = const 0x7") && s.contains("v6 = fixnum_add v5, v2 @v1") && s.contains(&format!("v9 = const {:#x}", f(3.0))), "{s}");
         assert!(!s.contains("v10 =") && !s.contains("v11 =") && !s.contains("v3 = const") && !s.contains("v7 = const") && s.contains("v2 = const") && s.contains("v13 = snapshot s1 [v0, v6]"), "{s}");
         assert_eq!(st, Stats { type_guards: 0, redef_guards: 0, folded: 2, dead: 5 });
+        // a division nothing reads stays (a zero divisor raises); a product goes
+        for (op, stays) in [(Arith::Div, true), (Arith::Mod, true), (Arith::Mul, false)] {
+            let mut t = T::default();
+            let s = t.snap(1, &[0]);
+            t.block(&[0, 2], vec![s, Kassan::FixnumArith { op, dst: v(3), a: v(0), b: v(2), state: v(1) }], Term::Return(v(0)));
+            let (s, st) = opt(t.done(4), true);
+            assert_eq!((s.contains("v3 = "), st.dead), (stays, if stays { 0 } else { 2 }), "{s}");
+        }
         // 2^32 * 2^32 wraps to 0 in 64 bits: no constant
         let big = crate::value::Value::fixnum(1 << 32).unwrap().raw();
         let mut t = T::default();
