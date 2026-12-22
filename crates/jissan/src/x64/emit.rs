@@ -469,8 +469,13 @@ impl Emit<'_> {
                 Flags::Cc(cc(c))
             }
             Test::CmpMem(c, x, m) => {
-                let l = self.gpr(self.src(x, at), R10);
                 let base = self.gpr(self.src(m.base, at), R11);
+                // an immediate: `cmp [m], imm`, the condition turned round
+                if let Opnd::Imm(i) = x && i32::try_from(i).is_ok() {
+                    self.a.alu_mi(Alu::Cmp, Addr::Base(base, m.disp), i as i32);
+                    return Flags::Cc(cc(c.swapped()));
+                }
+                let l = self.gpr(self.src(x, at), R10);
                 self.a.alu_rm(Alu::Cmp, l, Addr::Base(base, m.disp));
                 Flags::Cc(cc(c))
             }

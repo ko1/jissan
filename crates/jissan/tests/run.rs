@@ -147,7 +147,7 @@ fn compares_and_branches() {
         }
     }
     // `bits` / `nobits`, a 64-bit immediate, a compare of two values kept in memory, a compare
-    // of a value kept in memory with memory
+    // of a value kept in memory with memory, of an immediate with memory
     let mut f = Func::new("bits", 8);
     let (b0, yes, no) = (f.block(), f.block(), f.block());
     let (x, y) = (f.homed(0), f.homed(1));
@@ -159,8 +159,11 @@ fn compares_and_branches() {
     let s3 = f.ins(b0, Op::Set(Test::Cmp(Cond::Ugt, x.into(), imm(0x1_0000_0000))));
     let s4 = f.ins(b0, Op::Set(Test::Cmp(Cond::Lt, imm(5), y.into())));
     let s5 = f.ins(b0, Op::Set(Test::CmpMem(Cond::Lt, x.into(), Mem::new(Pin::Regs, 8))));
+    // an immediate with memory: one instruction, the condition turned round
+    let s6 = f.ins(b0, Op::Set(Test::CmpMem(Cond::Gt, imm(5), Mem::new(Pin::Regs, 8))));
+    let s7 = f.ins(b0, Op::Set(Test::CmpMem(Cond::Ule, imm(8), Mem::new(Pin::Regs, 8))));
     let mut r = f.ins(b0, Op::Bin(BinOp::And, c.into(), imm(0)));
-    for (i, s) in [(0, s1), (1, s2), (2, s3), (3, s4), (5, s5)] {
+    for (i, s) in [(0, s1), (1, s2), (2, s3), (3, s4), (5, s5), (6, s6), (7, s7)] {
         let t = f.ins(b0, Op::Bin(BinOp::Shl, s.into(), imm(i)));
         r = f.ins(b0, Op::Bin(BinOp::Or, r.into(), t.into()));
     }
@@ -169,7 +172,7 @@ fn compares_and_branches() {
     f.term(yes, Term::Ret(r1.into()));
     f.term(no, Term::Ret(r.into()));
     let code = h.compile(&f);
-    for (x, y, want) in [(1u64, 1u64, 1 | 2), (6, 9, 8 | 16 | 32), (1 << 40, 8, 2 | 4 | 8), (8, 3, 2)] {
+    for (x, y, want) in [(1u64, 1u64, 1 | 2 | 64), (6, 9, 8 | 16 | 32 | 128), (1 << 40, 8, 2 | 4 | 8 | 128), (8, 3, 2 | 64)] {
         assert_eq!(h.check(&code, &[x, y], &[], &[]).ret, want, "{x} {y}");
     }
 }

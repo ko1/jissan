@@ -98,6 +98,17 @@ impl<'p> Vm<'p> {
     /// The frame's depth.
     #[inline]
     fn jit_sync(&mut self, frame: usize) -> usize {
+        let depth = self.jit_len(frame);
+        // one test of the record on top (the length is `depth` now)
+        if self.ec.frames.last().is_none_or(|f| f.flags == COMPACT) {
+            self.jit_fill(depth);
+        }
+        depth
+    }
+
+    /// `jit_sync` without the look at the record on top (`jit_op` looks, for the pc).
+    #[inline]
+    fn jit_len(&mut self, frame: usize) -> usize {
         let depth = (frame - self.ec.frames_base as usize) / size_of::<Frame>() + 1;
         if self.ec.frames.len() != depth {
             enter::set_frames(&mut self.ec.frames, depth);
@@ -105,12 +116,60 @@ impl<'p> Vm<'p> {
         depth
     }
 
+    /// Makes the records of the frames that machine code pushed since a helper last looked
+    /// (`COMPACT`: they are the top ones, each called natively by the frame below it), from
+    /// their call sites' descriptors.  The caller's pc is the call's; a frame gets its serial
+    /// only here, so a callee that returns without entering a helper never has one.
+    #[cold]
+    #[inline(never)]
+    fn jit_fill(&mut self, depth: usize) {
+        let mut first = depth - 1;
+        while self.ec.frames[first - 1].flags == COMPACT {
+            first -= 1;
+        }
+        for i in first..depth {
+            let n = (self.ec.frames[i].cref & 0x7fff_ffff) as usize;
+            let d = self.jit.descs[n];
+            // Often: the caller's next body writes the record (`Callee::full`).
+            if self.jit.fills[n] < crate::jit::FILLS {
+                self.jit.fills[n] += 1;
+                if self.jit.fills[n] == crate::jit::FILLS || self.jit.full.get(d.func as usize).is_some_and(|f| *f) {
+                    self.jit.fills[n] = crate::jit::FILLS;
+                    if self.jit.full.len() <= d.func as usize {
+                        self.jit.full.resize(d.func as usize + 1, false);
+                    }
+                    self.jit.full[d.func as usize] = true;
+                    // Patched too: a frame in a loop of the caller's body leaves it.
+                    let caller = self.ec.frames[i - 1].func.0 as usize;
+                    if let Some(e) = self.jit.live.get(caller).copied().flatten() {
+                        self.jit_invalidate(e as usize, Retired::Late);
+                    }
+                }
+            }
+            let below = &mut self.ec.frames[i - 1];
+            below.pc = d.pc;
+            let base = below.base + d.frame;
+            self.frame_serial += 1;
+            self.ec.frames[i] = Frame { func: FuncId(d.func), base, pc: 0, dst: 0, blk: NO_BLOCK, own: NO_BLOCK, cref: d.cref, flags: ENTRY | IS_HOME | NATIVE, method: (ClassId(d.owner), Sym(d.mid)), home: self.frame_serial };
+        }
+    }
+
+    /// `jit_op` in a body that calls natively or is called so: the function is the body's,
+    /// and the registers' address says where the frame's start (its record may not be made).
+    #[inline(always)]
+    pub(crate) fn jit_op_native(&mut self, pc: usize, func: FuncId, frame: usize, regs: usize) -> u64 {
+        let base = (regs - self.ec.regs_base as usize) / size_of::<Value>();
+        self.jit_op(pc, func, base, Some(frame))
+    }
+
     /// The op `code.ops[pc - 1]` of the frame whose record is at `frame` (the one running:
-    /// function `func`, registers from `base`; its pc is set), as `run` does it: its registers
+    /// function `func`, registers from `base`), as `run` does it: its registers
     /// are in memory, and so is its result afterwards.  0, or not 0: leave by the `EXIT_EXC` exit.
     ///
     /// `frame` None: a body that makes no native calls and is not called natively (`BodyInfo::native`),
-    /// so that `frames` and `sp` are as the interpreter left them when the body was entered.
+    /// so that `frames` and `sp` are as the interpreter left them when the body was entered,
+    /// and its pc is set.  Some: the record is made and gets its pc only for an op that is
+    /// not one of `run`'s loop.
     #[inline(always)]
     pub(crate) fn jit_op(&mut self, pc: usize, func: FuncId, base: usize, frame: Option<usize>) -> u64 {
         let code = self.code(func);
@@ -122,7 +181,12 @@ impl<'p> Vm<'p> {
         let depth = match frame {
             Some(frame) => {
                 self.ec.sp = base + code.frame as usize;
-                self.jit_sync(frame)
+                let depth = self.jit_len(frame);
+                if !enter::record_pc(frame, pc as u32) {
+                    self.jit_fill(depth);
+                    self.ec.frames[depth - 1].pc = pc as u32;
+                }
+                depth
             }
             None => self.ec.frames.len(),
         };
@@ -401,14 +465,33 @@ impl<'p> Vm<'p> {
     /// 4.3), and the body is retired.
     #[cold]
     #[inline(never)]
-    fn jit_invalidate(&mut self, entry: usize) {
+    fn jit_invalidate(&mut self, entry: usize, why: Retired) {
         if std::mem::replace(&mut self.jit.info[entry].patched, true) {
             return;
         }
         self.jit.patch(entry);
         self.jit.deps.retain(|d| d.0 as usize != entry);
-        self.jit_retire(entry, Retired::World);
+        self.jit.redef_deps.retain(|d| d.0 as usize != entry);
+        self.jit_retire(entry, why);
     }
+
+    /// `Vm::redefined` was `before`: the bodies whose typed ops assumed an operator was not
+    /// redefined that is now are invalid (their `GuardNotRedefined` is a patch point).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn jit_bops_redefined(&mut self, before: &[u16]) {
+        let now = self.redefined;
+        let mut hit: Vec<u32> = self.jit.redef_deps.iter().filter(|d| now[d.1 as usize] & !before[d.1 as usize] & d.2 != 0).map(|d| d.0).collect();
+        hit.dedup();
+        hit.into_iter().for_each(|e| self.jit_invalidate(e as usize, Retired::World));
+    }
+
+    /// The bit of `Vm::redefined` for the class of a typed op.
+    pub(crate) fn jit_redef_bit(class: crate::jit::kassan::Num) -> u16 {
+        if class == crate::jit::kassan::Num::Fix { INTEGER_FLAG } else { FLOAT_FLAG }
+    }
+
+    pub(crate) fn jit_is_redefined(&self, op: u8, bit: u16) -> bool { self.redefined[op as usize] & bit != 0 }
 
     /// A method table changed (the entry `mid`; None: any): the bodies with a native call of
     /// a method of that name are invalid.  Called where `Vm::serial` changes, so a body is
@@ -418,7 +501,7 @@ impl<'p> Vm<'p> {
     pub(crate) fn jit_methods_changed(&mut self, mid: Option<Sym>) {
         let mut hit: Vec<u32> = self.jit.deps.iter().filter(|d| mid.is_none_or(|m| d.2 == m.0)).map(|d| d.0).collect();
         hit.dedup();
-        hit.into_iter().for_each(|e| self.jit_invalidate(e as usize));
+        hit.into_iter().for_each(|e| self.jit_invalidate(e as usize, Retired::World));
     }
 
     /// Singleton classes were released (their numbers will be other classes'): the bodies
@@ -429,7 +512,7 @@ impl<'p> Vm<'p> {
         let mut hit: Vec<u32> = self.jit.deps.iter().filter(|d| dead(ClassId(d.1))).map(|d| d.0).collect();
         hit.extend(self.jit.info.iter().enumerate().filter(|(_, i)| !i.patched && i.self_class.is_some_and(|c| dead(ClassId(c)))).map(|(n, _)| n as u32));
         hit.dedup();
-        hit.into_iter().for_each(|e| self.jit_invalidate(e as usize));
+        hit.into_iter().for_each(|e| self.jit_invalidate(e as usize, Retired::World));
     }
 
     /// `enter_jit_calls` met a `self` of another class than the body `entry` assumes: the
@@ -458,10 +541,10 @@ impl<'p> Vm<'p> {
         if self.jit.redone[fi] >= crate::jit::MAX_REDONE {
             return None;
         }
-        let mut callees = std::collections::HashMap::new();
+        let (mut callees, mut twice) = (std::collections::HashMap::new(), Vec::new());
         let base = self.cur().base as usize;
         let class = self.class_of(self.ec.regs[base]);
-        for op in code.ops.iter() {
+        for (pc, op) in code.ops.iter().enumerate() {
             let Op::Send(_, recv, site) = op.get() else { continue };
             // A send to `self` that has not run (the second call of `fib` when the first
             // has not returned yet): its cache is filled as the send would fill it.
@@ -482,9 +565,15 @@ impl<'p> Vm<'p> {
                     self.jit_retire(e as usize, Retired::Late);
                 }
                 let guard = if c.class == ClassId::INTEGER { RecvGuard::Fixnum } else { RecvGuard::Class };
-                callees.insert(site, Callee { func: id.0, owner: owner.0, mid: mid.0, cref, frame: c.fast as u32, class: c.class.0, cell, guard });
+                // the caller's pc while the callee runs: past the send
+                let desc = self.jit.desc(crate::jit::Desc { func: id.0, owner: owner.0, mid: mid.0, cref, frame: code.frame, pc: pc as u32 + 1 });
+                // One op a site: the descriptor has the op's pc.
+                if callees.insert(site, Callee { func: id.0, owner: owner.0, mid: mid.0, cref, frame: c.fast as u32, class: c.class.0, cell, desc, full: self.jit.full.get(id.0 as usize).is_some_and(|f| *f), guard }).is_some() {
+                    twice.push(site);
+                }
             }
         }
+        callees.retain(|s, _| !twice.contains(s));
         let self_class = (!self.jit.poly[fi]).then_some(class.0);
         Some(crate::jit::build::Sites { callees, self_class })
     }
@@ -493,8 +582,9 @@ impl<'p> Vm<'p> {
     pub(crate) fn jit_layout() -> Layout {
         use std::mem::offset_of;
         let at = |n: usize| n as i32;
-        // `lower::frame_record` writes each pair with one store.
+        // `lower::frame_record` writes each pair with one store (the descriptor and `COMPACT` too).
         const _: () = assert!(offset_of!(Frame, dst) == offset_of!(Frame, pc) + 4 && offset_of!(Frame, own) == offset_of!(Frame, blk) + 4);
+        const _: () = assert!(offset_of!(Frame, flags) == offset_of!(Frame, cref) + 4);
         Layout {
             frame_size: at(size_of::<Frame>()),
             f_func: at(offset_of!(Frame, func)),

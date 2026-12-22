@@ -7,7 +7,8 @@ below and its numbers are in 5.1) and **stage 1 (the backend, `crates/jissan`) e
 (first light) is built**: machine code runs under `--jit` (5.2), and its gate is met (5.4,
 which also has exits as data, the profile of `opt_*` ops and the exit limit); **stage 3's
 JIT -> JIT calls are built** (5.6: native calls through cells, patch points for
-invalidation).  Asked for by the user on
+invalidation; 5.7: a native call writes one word of the callee's frame record; 5.8:
+redefinition guards are patch points).  Asked for by the user on
 2026-12-22 ("JIT 進めましょう。IR は BASSAN で十分だろうか？さらに IR 要る？ … 最高速の Ruby
 処理系作りましょう。unsafe は最小限でいきましょう。ただ、要るのもわかるので、躊躇しないでいいです。").
 It fills in design.md 8–11 and 15 (backend, low-level IR, calling convention, deopt metadata,
@@ -1154,7 +1155,8 @@ count and that a `SelfClass` receiver is register 0.
 | `add rbx; add r13; call [r12 + cell]; sub r13; sub rbx` | 5 |
 | `cmp rax, EXC; je` and the moves and reloads the allocator makes after a call | 5–7 |
 
-`frame_record` is the one place that writes a record (the 1-store frame replaces it).  The
+`frame_record` is the one place that writes a record (5.7: the caller's pc and the record are
+one store since, 15 instructions less).  The
 flags are `ENTRY | IS_HOME | NATIVE`.
 
 **Cells and the thunk** (the callee not compiled, or its body discarded).  A call does not
@@ -1310,6 +1312,170 @@ the class guard in line (waits for the heap, 4.1); redefinition guards as patch 
 instructions each, fib has 4 a call: about 5 of the 60); the nil-fill and root maps; `home`
 assigned lazily; the 1-store frame (the next commit); more than 1024 cells; a callee with a
 large native frame runs through the thunk.
+
+### 5.7 Stage 3: the 1-store frame (jit3-calls, bundle 3, 2026-12-22)
+
+docs/jit-survey.md C6.  A native call wrote the caller's pc and the callee's record: 15
+instructions of fib's 59.5 a call (5.6).  It writes one word, unless the callee's frames are
+known to need their record.
+
+**What machine code writes.**  `mov qword [r13 + 48 + cref], imm32`: the call site's
+descriptor number with bit 31 in `cref`, and (the immediate is sign-extended) all ones in
+`flags`, which is `COMPACT`: "this record is what machine code wrote, nothing else of it is
+there".  The descriptor (`Jit::descs`, one a call site, the same again when the site is
+compiled again) has what was 7 immediate stores and more: the callee's function, `cref` and
+method entry, **the caller's frame size** (the callee's `base` is the caller's plus it) and
+**the caller's pc at the call** (so the caller's pc is not stored either).
+
+**Who reads a `COMPACT` record: nobody but `jit_fill`.**  The interpreter's `Frame` is
+unchanged, and so is every reader of it (backtraces, `unwind`, the collector, `binding`,
+fibers, `jit_leave`).  Machine code is the only thing that runs between a native call and the
+next helper, and every helper that looks at `frames` goes through `Vm::jit_sync` (5.6: it
+brings the length up to date).  There, if the top record is `COMPACT`, `jit_fill` makes real
+records of the `COMPACT` ones (they are the top ones, each called natively by the one below):
+`func`, `cref`, `method` from the descriptor, `base` from the frame below, `home =
+++frame_serial`, flags `ENTRY | IS_HOME | NATIVE`, and the descriptor's pc into the frame
+below.  So:
+
+* a callee that returns without entering a helper (fib, tak: all of them) costs one store,
+  and gets no frame serial: `home` is lazy without any reader of `home` knowing;
+* a record made once stays; the next native call at that depth overwrites its `flags`, so a
+  stale record is never taken for a live one (a Proc of the frame before is an orphan:
+  tests/rb/jit_calls.rb 11 and 16);
+* `jit_op` no longer reads the record for an op of `run`'s loop (`jit_step`: an ivar, a
+  constant): machine code passes the function (an immediate) and `rbx`, from which the frame's
+  `base` is computed, so a frame whose `Interp` ops are all of that kind never gets a record.
+  Only when `jit_step` says no is the record looked at (`enter::record_pc`: the pc is set, or
+  the record is `COMPACT` and `jit_fill` makes it first).
+
+**A record made by a helper costs more than one written by machine code** (`jit_fill` alone
+is about 35 instructions a frame in binary_trees's profile, against 15.  With every call
+`COMPACT`, the first version here: Optcarrot `--jit` 63,170.6M -> 69,868.0M, binary_trees
+9,658.3M -> 10,333.5M; without the record for `jit_step` ops still 63,833.7M and 9,877.5M).  So
+a call site counts the records `jit_fill` makes from its descriptor (`Jit::fills`), and at
+`FILLS` (64) the callee's function is marked (`Jit::full`) and the caller's body is
+invalidated (patched, as for a method change, but not counted in `MAX_REDONE`): its next
+body writes the whole record and the caller's pc at the sites of marked callees, as 5.6 did
+(`Callee::full`, `lower::frame_record`).  Such a site first tests that the caller's own
+record is made (`cmp qword [r13 + cref], 0`; `jl` to the slow path, where `jit_op` makes it):
+under a whole record every record is made, which is what lets `jit_sync` look at the top one
+only.  A call site is in one of the two forms for the life of a body; a site whose callee
+needs a record once in a thousand calls stays `COMPACT` for a long time, and is then
+written whole (never worse than 5.6, but 14 instructions a call more than it could be:
+todo).
+
+**The other choices.**  (a) Change `Frame` itself to (descriptor, base, pc, ...) for the
+interpreter's frames too: every reader of `func` / `cref` / `method` in vm.rs would go
+through the descriptor (a load more on the interpreter's call and return, which CLAUDE.md
+says to keep light) for the same count in machine code.  Not taken, so `--jit`-less runs
+execute the same instructions as before (the numbers below).  (b) Every native call
+`COMPACT` (the first version here): the numbers above.  (c) Decide from the callee's code
+when the caller is compiled: the callee is often not compiled yet, and which of its `Interp`
+ops are `jit_step`'s is not something the builder knows; the count at run time needs neither.
+
+No `unsafe` added (93 as before): J4e moved from `enter::jit_op` to `enter::record_pc`, and
+J4f now relies on `jit_fill` writing a record before anything reads it (docs/unsafe.md 3.3 6).
+
+**Also.**  A body that is not `native` calls `jit_op_top` with two arguments, not four
+(nbody, blocks, yield: an instruction or two less at every `Interp`).  The thunk is compiled
+when the first cell is asked for (a program without native calls has none).
+`GARUBY_JIT_STATS` has a line "frame records" (call sites, records made by helpers, functions
+whose callers write them).  TOSSAN: `Test::CmpMem` with an immediate on the left is one
+instruction (`cmp [m], imm`, the condition turned round).
+
+**fib(35), a call** (29,860,703 calls; the whole run's instructions:u / calls): 60.15 ->
+46.14, 14.0 less: each call wrote the caller's pc (1) and the record (14), and writes one
+word.  (The model of docs/jit-survey.md C6 was 52.5 -> about 39 for a path it counted
+without the depth check; with 5.8 the measured figure is 41.14.)
+
+**Numbers** (instructions:u, min of 3; before = 268752e, bundle 2):
+
+| `--jit` | before | after | |
+|---|---:|---:|---:|
+| fib | 1,796.2M | 1,377.9M | -23.29 % |
+| tak | 6,171.6M | 4,806.9M | -22.11 % |
+| loop | 5,718.4M | 5,718.4M | -0.00 % |
+| gcd | 2,216.6M | 2,216.6M | -0.00 % |
+| optcarrot | 63,170.6M | 62,669.8M | -0.79 % |
+| nbody | 14,875.3M | 14,818.3M | -0.38 % |
+| mandelbrot | 1,946.6M | 1,946.2M | -0.02 % |
+| binary_trees | 9,658.3M | 9,652.4M | -0.06 % |
+| alloc_small | 21,711.7M | 21,642.1M | -0.32 % |
+| blocks | 6,505.8M | 6,478.7M | -0.42 % |
+| yield | 9,722.3M | 9,672.2M | -0.52 % |
+
+Without `--jit` the 11 are within 40K instructions of before (the interpreter's `Frame` and
+its paths are not changed; fib 10,095,807,324 -> 10,095,801,681, Optcarrot 47,822,289,297 ->
+47,822,276,867), and so is `p 1` (17,654,275 -> 17,647,958; `--jit` 18,328,194 -> 18,321,884: the thunk).  loop is not compiled (a loop
+of `<main>`): 5,718,442,254 -> 5,718,436,928.
+
+**Checked.**  tests/rb/jit_calls.rb 16 and 17 (new: `caller` and `caller_locations` four
+native frames deep with line numbers, `binding` of a native frame and its use after,
+Procs made in native frames and called after them, an orphan `return`, a non-local `return`
+and a lambda's through native frames, backtraces of `raise` and of a builtin's error,
+`Fiber.yield` three native frames deep, `GC.start` under native frames, `throw`, `ensure`;
+then the same 300 times each, so that the sites are written whole, and a frame without a
+record that calls a callee with one) in the 8 modes of 5.6 against CRuby master.  Each of
+these one-line breakages is caught by the tests (run on the tree with 5.8 too): no patch
+point at a call; in a whole record the caller's pc one less, the method's name, no `home`,
+the base one more; no nil in the callee's other registers; `jit_op` without `sp`; in the
+descriptor the caller's pc one less, the frame size one more; in `jit_fill` no serial,
+another method name, no pc for the caller, only the top frame made, no `NATIVE`; `jit_sync`
+that never calls `jit_fill`; a whole record written over a caller's `COMPACT` one (no test);
+another site's descriptor stored; another function passed to `jit_op`.  Not caught: no pc
+set after `jit_fill` in `jit_op` (the ops that can raise or call set the pc themselves:
+`send_op`, `other_op`, `invoke_block_op`).
+
+**Not checked.**  Time on sp4.  `FILLS` was chosen once (64), not tuned.  A call site that
+alternates (its callee needs a record in some phases only).
+
+### 5.8 Redefinition guards as patch points (jit3-calls, 2026-12-22)
+
+`GuardNotRedefined` was a load, a test and a branch (fib: 4 a non-leaf call).  With the
+invalidation of 5.6 it is a patch point: a 5-byte nop, patched to a jump to the guard's exit
+when the operator is redefined.
+
+* When a body is compiled, the operators its guards name (`Jit::redef_deps`: body,
+  operator, Integer's or Float's bit of `Vm::redefined`) must all be not redefined;
+  otherwise the body gets the guards as before (they fail, and the exit limit gives it up).
+* `methods_changed` and `mix_in` compare `Vm::redefined` before and after
+  (`Vm::jit_bops_redefined`, only when some body has such patch points): a bit that came on
+  invalidates the bodies that name it (`jit_invalidate`, counted in `MAX_REDONE`).
+* Why the patch point is in time: KASSAN's builder puts a guard before a typed op unless
+  one dominates it with no `Interp` and no `Call` between (`Build::redef`), and an operator
+  can only be redefined inside one of those (or in another body's frame, which returns into
+  this one after a `Call`).  So between the redefinition and the next typed op of any frame
+  there is a guard, now a patch point, already patched.  A guard hoisted before a loop is
+  one for a loop without `Interp` or `Call`: nothing redefines anything while a frame is in it.
+
+fib(35), a call: 46.14 -> 41.14 (4 guards of 3 instructions -> 4 nops, and what the
+allocator does with the register that was the load's).
+
+**Numbers** (instructions:u, min of 3; before = 5.7):
+
+| `--jit` | before | after | |
+|---|---:|---:|---:|
+| fib | 1,377.9M | 1,228.5M | -10.84 % |
+| tak | 4,806.9M | 4,459.6M | -7.23 % |
+| loop | 5,718.4M | 5,718.4M | +0.00 % |
+| gcd | 2,216.6M | 2,204.5M | -0.54 % |
+| optcarrot | 62,669.8M | 62,399.6M | -0.43 % |
+| nbody | 14,818.3M | 14,699.9M | -0.80 % |
+| mandelbrot | 1,946.2M | 1,833.5M | -5.79 % |
+| binary_trees | 9,652.4M | 9,633.4M | -0.20 % |
+| alloc_small | 21,642.1M | 21,617.4M | -0.11 % |
+| blocks | 6,478.7M | 6,464.6M | -0.22 % |
+| yield | 9,672.2M | 9,592.3M | -0.83 % |
+
+Without `--jit`: within 40K of 5.7's before (fib 10,095,807,227, Optcarrot 47,822,281,043);
+`p 1` 17,653,669 (`--jit` 18,327,439): 5.7K more than 5.7, not looked into (the two hooks are a compare each).
+
+**Checked.**  tests/rb/jit_calls.rb 18 (new: `Integer#-`, `Float#-` and `Integer#+`
+redefined by a block called from a native callee while the caller's loop and the frames
+between are in bodies with typed ops of it, the definition taken back and the bodies made
+again, 12 times over (past `MAX_REDONE`); `Integer.prepend` of a module with `*`) and the
+redefinition tests of jit_fixnum.rb / jit_float.rb, in the 8 modes.  Breakages caught: no hook in `methods_changed`; none in `mix_in`; patch
+points in a body compiled while the operator is redefined; the patch point left out.
 
 ## 6. Stages
 

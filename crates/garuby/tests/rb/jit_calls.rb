@@ -559,3 +559,200 @@ class Att
 end
 at = Att.new(1)
 p at.get, at.both(5), at.both(6)
+
+# 16. frames that machine code pushed and nothing looked at until a deep one asks (5.7)
+def c4(x) = [__LINE__, caller(0, 5).map { |l| [l[/:(\d+):in/, 1].to_i, l[/in '(.*)'/, 1]] }, caller_locations(0, 5).map { |l| [l.lineno, l.label] }]
+def c3(x)
+  y = x + 1
+  c4(y)
+end
+def c2(x)
+  y = x + 1
+  z = c3(y)
+  z
+end
+def c1(x) = c2(x + 1)
+def c0
+  base = __LINE__
+  line, bt, locs = c1(0)
+  [line - base, bt.map { |l, n| [l - base, n] }, locs.map { |l, n| [l - base, n] }]
+end
+p c0, c0
+def b3(x) = binding
+def b2(x)
+  y = x * 2
+  b = b3(y)
+  b.local_variable_set(:x, 99)
+  [b.local_variable_get(:x), b.local_variables, binding.local_variables.sort, y, b.receiver.equal?(self)]
+end
+def b1(x) = b2(x + 1)
+p b1(1), b1(2)
+def mk_counter(n) = proc { n += 1 }
+def two_counters(a, b) = [mk_counter(a), mk_counter(b)]
+k1, k2 = two_counters(10, 20)
+k3, k4 = two_counters(30, 40)
+p [k1.call, k2.call, k1.call, k3.call, k4.call, k2.call]
+def mk_ret = proc { return :gone }
+def call_later(pr) = pr.call
+def chain_orphan = call_later(mk_ret)
+p((chain_orphan rescue $!.class), (chain_orphan rescue $!.class))
+def nl3(pr) = pr.call(3)
+def nl2(pr) = nl3(pr) + 1
+def nl1(pr) = nl2(pr) + 1
+def nl_top
+  pr = proc { |v| return v * 100 }
+  nl1(pr)
+  :not_reached
+end
+p nl_top, nl_top
+def lam3(l) = l.call(3)
+def lam2(l) = lam3(l) + 1
+def lam_top = lam2(lambda { |v| return v * 10 }) + 1
+p lam_top, lam_top
+def e3(x) = x.zero? ? raise("deep") : x
+def e2(x) = e3(x) + 1
+def e1(x) = e2(x) + 1
+def e0(x)
+  e1(x)
+rescue => e
+  [e.message] + e.backtrace.take(4).map { |l| l[/in '(.*)'/, 1] }
+end
+p e0(1), e0(0), e0(2)
+def z3(a, b) = a / b
+def z2(a, b) = z3(a, b) + 1
+def z1(a, b) = z2(a, b) + 1
+def z0(a, b) = (z1(a, b) rescue $!.backtrace.take(3).map { |l| l[/in '(.*)'/, 1] })
+40.times { z0(4, 2) }
+p z0(4, 2), z0(1, 0), z0(2**70, 2), z0(9.0, 2), z0(8, 2)
+def fy3(x) = Fiber.yield(x) + 1
+def fy2(x) = fy3(x) + 1
+def fy1(x) = fy2(x) + 1
+fy = Fiber.new { fy1(1) + fy1(2) }
+p fy.resume, fy.resume(10), fy.resume(20)
+def g3(a) = (GC.start; a.to_s)
+def g2(a) = [a.to_s, g3(a + 1)]
+def g1(a) = [[a], g2(a + 1)]
+p g1(1), g1(5)
+def th3(tag, x) = x > 2 ? throw(tag, x) : x
+def th2(tag, x) = th3(tag, x + 1) + 1
+def th1(tag, x) = th2(tag, x + 1) + 1
+p catch(:t) { th1(:t, 0) }, catch(:t) { th1(:t, 1) }
+def en3(log, x) = x == 1 ? raise(ArgumentError, "e") : x
+def en2(log, x)
+  en3(log, x) + 1
+ensure
+  log << [:en2, x]
+end
+def en1(log, x) = en2(log, x) + 1
+def en0(x)
+  log = []
+  [(en1(log, x) rescue :r), log]
+end
+p en0(0), en0(1), en0(2)
+
+# 17. the same after the call sites learned that their callees' frames need a record (5.7:
+# the caller's next body writes all of it), and a frame without a record that calls one
+r0 = c0
+p 300.times.map { c0 }.uniq == [r0], c0 == r0
+rb = b1(1)
+p 300.times.map { b1(1) }.uniq == [rb]
+p 300.times.map { |i| e0(i % 3) }.uniq.size, e0(0)
+p 300.times.map { |i| z0(i % 2 + 1, i % 5 == 0 ? 0 : 1) }.uniq.size, z0(1, 0)
+p 300.times.map { nl_top }.uniq, 300.times.map { lam_top }.uniq
+p 300.times.map { (chain_orphan rescue $!.class) }.uniq
+ks = 300.times.map { |i| two_counters(i, -i) }
+p ks.map { |a, b| a.call + b.call }.uniq, ks[7][0].call, ks[7][1].call
+p 300.times.map { |i| en0(i % 3) }.uniq.size, 300.times.map { |i| catch(:t) { th1(:t, i % 2) } }.uniq
+fz = Fiber.new { 300.times { |i| fy1(i) }; :done }
+p 300.times.map { |i| fz.resume(i) }.last(2), fz.resume(0)
+def lean_leaf(x) = x + 1
+def needs(x) = [x, caller(0, 3).map { |l| l[/in '(.*)'/, 1] }]
+def lean_mid(x) = lean_leaf(x) + needs(x)[0]
+def lean_top(n)
+  i = 0
+  s = 0
+  while i < n
+    s += lean_mid(i)
+    i += 1
+  end
+  s
+end
+p lean_top(500), needs(1), lean_mid(4)
+def lean_mid2(x) = needs(lean_leaf(x))
+p 300.times.map { |i| lean_mid2(i)[1] }.uniq
+def deep_fill(n) = n == 0 ? caller(0).size : deep_fill(n - 1)
+p 200.times.map { |i| deep_fill(i % 40) - deep_fill(0) - i % 40 }.uniq
+def gcs(n) = n == 0 ? (GC.start; [n.to_s]) : gcs(n - 1) << n.to_s
+p 80.times.map { |i| gcs(i % 9).join }.uniq.size
+
+# 18. an operator redefined while frames are in bodies whose typed ops assumed it was not
+# (5.8: the guard is a patch point)
+def rd_leaf(a, b) = a - b
+def rd_mid(a, b, flip)
+  x = rd_leaf(a, b)
+  flip.call if flip
+  y = a - b
+  z = rd_leaf(a, b)
+  [x, y, z]
+end
+def rd_loop(n, at, flip, a, b)
+  i = 0
+  out = []
+  while i < n
+    out << rd_mid(a, b, i == at ? flip : nil) << (i - 1)
+    i += 1
+  end
+  out
+end
+40.times { rd_mid(10, 3, nil) }
+40.times { rd_mid(1.5, 0.25, nil) }
+int_on = proc { Integer.class_eval { alias_method :__minus, :-; define_method(:-) { |o| __minus(o) * 100 } } }
+int_off = proc { Integer.class_eval { alias_method :-, :__minus; remove_method :__minus } }
+flo_on = proc { Float.class_eval { alias_method :__minus, :-; define_method(:-) { |o| __minus(o) * 100.0 } } }
+flo_off = proc { Float.class_eval { alias_method :-, :__minus; remove_method :__minus } }
+p rd_loop(3, 99, nil, 10, 3), rd_loop(3, 99, nil, 1.5, 0.25)
+r = rd_loop(5, 2, int_on, 10, 3)
+int_off.call
+p r, rd_loop(3, 99, nil, 10, 3)
+r = rd_loop(5, 2, flo_on, 1.5, 0.25)
+r2 = rd_loop(2, 99, nil, 10, 3)
+flo_off.call
+p r, r2, rd_loop(3, 99, nil, 1.5, 0.25)
+outs = []
+12.times do |k|
+  r = rd_loop(4, k % 4, int_on, 10, 3)
+  int_off.call
+  outs << r << rd_loop(40, 99, nil, 10, 3).last(2)
+end
+p outs.uniq.size, outs.last(2)
+def rd_fib(n, flip) = n < 2 ? (flip.call if n == 1 && flip; n) : rd_fib(n - 1, flip) + rd_fib(n - 2, nil)
+40.times { rd_fib(5, nil) }
+plus_on = proc { Integer.class_eval { alias_method :__plus, :+; define_method(:+) { |o| __plus(o).__plus(1000) } } }
+r = rd_fib(6, plus_on)
+Integer.class_eval { alias_method :+, :__plus; remove_method :__plus }
+p r, rd_fib(6, nil), 50.times.map { rd_fib(6, nil) }.uniq
+module RdTwice
+  def *(o) = super(o).succ
+end
+def rd_mul(a, b) = a * b
+def pc_line(x)
+  y = x
+  z = y
+  [z, UndefinedConstHere]
+end
+def pc_line0 = (pc_line(1) rescue [$!.class, $!.backtrace[0][/:(\d+):in/, 1].to_i - __LINE__])
+p pc_line0, pc_line0
+def pc_rescue(x)
+  y = x
+  begin
+    UndefinedConstHere
+  rescue NameError
+    y + 1
+  end
+end
+def pc_rescue0(x) = pc_rescue(x) + 1
+p pc_rescue0(1), pc_rescue0(2)
+# (only Integers before: a body of typed ops)
+p 40.times.map { |i| rd_mul(i, 3) }.last(2)
+Integer.prepend(RdTwice)
+p rd_mul(7, 3), rd_mul(1.5, 2.0), rd_mul(2**70, 1)
