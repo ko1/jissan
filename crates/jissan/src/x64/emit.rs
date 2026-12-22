@@ -534,10 +534,12 @@ impl Emit<'_> {
         let dr = self.reg_at(d, at + 1);
         let (mut sx, mut sy) = (self.src(x, at), self.src(y, at));
         let is_d = |s: Src| dr.is_some_and(|r| s == Src::Loc(r));
-        if let BinOp::Shl | BinOp::Shr | BinOp::Sar = op {
+        if let BinOp::Shl | BinOp::Shr | BinOp::Sar | BinOp::Rol | BinOp::Ror = op {
             let sh = match op {
                 BinOp::Shl => Shift::Shl,
                 BinOp::Shr => Shift::Shr,
+                BinOp::Rol => Shift::Rol,
+                BinOp::Ror => Shift::Ror,
                 _ => Shift::Sar,
             };
             if let Src::Imm(n) = sy {

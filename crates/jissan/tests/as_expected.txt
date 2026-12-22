@@ -796,6 +796,14 @@ ffe0	jmp rax
 48c1f802	sar rax, 2
 48c1f83f	sar rax, 63
 48d3f8	sar rax, cl
+48d1c0	rol rax, 1
+48c1c002	rol rax, 2
+48c1c03f	rol rax, 63
+48d3c0	rol rax, cl
+48d1c8	ror rax, 1
+48c1c802	ror rax, 2
+48c1c83f	ror rax, 63
+48d3c8	ror rax, cl
 0f90c0	seto al
 0f91c0	setno al
 0f92c0	setb al
@@ -903,6 +911,14 @@ ffe1	jmp rcx
 48c1f902	sar rcx, 2
 48c1f93f	sar rcx, 63
 48d3f9	sar rcx, cl
+48d1c1	rol rcx, 1
+48c1c102	rol rcx, 2
+48c1c13f	rol rcx, 63
+48d3c1	rol rcx, cl
+48d1c9	ror rcx, 1
+48c1c902	ror rcx, 2
+48c1c93f	ror rcx, 63
+48d3c9	ror rcx, cl
 0f90c1	seto cl
 0f91c1	setno cl
 0f92c1	setb cl
@@ -1010,6 +1026,14 @@ ffe2	jmp rdx
 48c1fa02	sar rdx, 2
 48c1fa3f	sar rdx, 63
 48d3fa	sar rdx, cl
+48d1c2	rol rdx, 1
+48c1c202	rol rdx, 2
+48c1c23f	rol rdx, 63
+48d3c2	rol rdx, cl
+48d1ca	ror rdx, 1
+48c1ca02	ror rdx, 2
+48c1ca3f	ror rdx, 63
+48d3ca	ror rdx, cl
 0f90c2	seto dl
 0f91c2	setno dl
 0f92c2	setb dl
@@ -1117,6 +1141,14 @@ ffe3	jmp rbx
 48c1fb02	sar rbx, 2
 48c1fb3f	sar rbx, 63
 48d3fb	sar rbx, cl
+48d1c3	rol rbx, 1
+48c1c302	rol rbx, 2
+48c1c33f	rol rbx, 63
+48d3c3	rol rbx, cl
+48d1cb	ror rbx, 1
+48c1cb02	ror rbx, 2
+48c1cb3f	ror rbx, 63
+48d3cb	ror rbx, cl
 0f90c3	seto bl
 0f91c3	setno bl
 0f92c3	setb bl
@@ -1224,6 +1256,14 @@ ffe4	jmp rsp
 48c1fc02	sar rsp, 2
 48c1fc3f	sar rsp, 63
 48d3fc	sar rsp, cl
+48d1c4	rol rsp, 1
+48c1c402	rol rsp, 2
+48c1c43f	rol rsp, 63
+48d3c4	rol rsp, cl
+48d1cc	ror rsp, 1
+48c1cc02	ror rsp, 2
+48c1cc3f	ror rsp, 63
+48d3cc	ror rsp, cl
 400f90c4	seto spl
 400f91c4	setno spl
 400f92c4	setb spl
@@ -1331,6 +1371,14 @@ ffe5	jmp rbp
 48c1fd02	sar rbp, 2
 48c1fd3f	sar rbp, 63
 48d3fd	sar rbp, cl
+48d1c5	rol rbp, 1
+48c1c502	rol rbp, 2
+48c1c53f	rol rbp, 63
+48d3c5	rol rbp, cl
+48d1cd	ror rbp, 1
+48c1cd02	ror rbp, 2
+48c1cd3f	ror rbp, 63
+48d3cd	ror rbp, cl
 400f90c5	seto bpl
 400f91c5	setno bpl
 400f92c5	setb bpl
@@ -1438,6 +1486,14 @@ ffe6	jmp rsi
 48c1fe02	sar rsi, 2
 48c1fe3f	sar rsi, 63
 48d3fe	sar rsi, cl
+48d1c6	rol rsi, 1
+48c1c602	rol rsi, 2
+48c1c63f	rol rsi, 63
+48d3c6	rol rsi, cl
+48d1ce	ror rsi, 1
+48c1ce02	ror rsi, 2
+48c1ce3f	ror rsi, 63
+48d3ce	ror rsi, cl
 400f90c6	seto sil
 400f91c6	setno sil
 400f92c6	setb sil
@@ -1545,6 +1601,14 @@ ffe7	jmp rdi
 48c1ff02	sar rdi, 2
 48c1ff3f	sar rdi, 63
 48d3ff	sar rdi, cl
+48d1c7	rol rdi, 1
+48c1c702	rol rdi, 2
+48c1c73f	rol rdi, 63
+48d3c7	rol rdi, cl
+48d1cf	ror rdi, 1
+48c1cf02	ror rdi, 2
+48c1cf3f	ror rdi, 63
+48d3cf	ror rdi, cl
 400f90c7	seto dil
 400f91c7	setno dil
 400f92c7	setb dil
@@ -1652,6 +1716,14 @@ ffe7	jmp rdi
 49c1f802	sar r8, 2
 49c1f83f	sar r8, 63
 49d3f8	sar r8, cl
+49d1c0	rol r8, 1
+49c1c002	rol r8, 2
+49c1c03f	rol r8, 63
+49d3c0	rol r8, cl
+49d1c8	ror r8, 1
+49c1c802	ror r8, 2
+49c1c83f	ror r8, 63
+49d3c8	ror r8, cl
 410f90c0	seto r8b
 410f91c0	setno r8b
 410f92c0	setb r8b
@@ -1759,6 +1831,14 @@ ffe7	jmp rdi
 49c1f902	sar r9, 2
 49c1f93f	sar r9, 63
 49d3f9	sar r9, cl
+49d1c1	rol r9, 1
+49c1c102	rol r9, 2
+49c1c13f	rol r9, 63
+49d3c1	rol r9, cl
+49d1c9	ror r9, 1
+49c1c902	ror r9, 2
+49c1c93f	ror r9, 63
+49d3c9	ror r9, cl
 410f90c1	seto r9b
 410f91c1	setno r9b
 410f92c1	setb r9b
@@ -1866,6 +1946,14 @@ ffe7	jmp rdi
 49c1fa02	sar r10, 2
 49c1fa3f	sar r10, 63
 49d3fa	sar r10, cl
+49d1c2	rol r10, 1
+49c1c202	rol r10, 2
+49c1c23f	rol r10, 63
+49d3c2	rol r10, cl
+49d1ca	ror r10, 1
+49c1ca02	ror r10, 2
+49c1ca3f	ror r10, 63
+49d3ca	ror r10, cl
 410f90c2	seto r10b
 410f91c2	setno r10b
 410f92c2	setb r10b
@@ -1973,6 +2061,14 @@ ffe7	jmp rdi
 49c1fb02	sar r11, 2
 49c1fb3f	sar r11, 63
 49d3fb	sar r11, cl
+49d1c3	rol r11, 1
+49c1c302	rol r11, 2
+49c1c33f	rol r11, 63
+49d3c3	rol r11, cl
+49d1cb	ror r11, 1
+49c1cb02	ror r11, 2
+49c1cb3f	ror r11, 63
+49d3cb	ror r11, cl
 410f90c3	seto r11b
 410f91c3	setno r11b
 410f92c3	setb r11b
@@ -2080,6 +2176,14 @@ ffe7	jmp rdi
 49c1fc02	sar r12, 2
 49c1fc3f	sar r12, 63
 49d3fc	sar r12, cl
+49d1c4	rol r12, 1
+49c1c402	rol r12, 2
+49c1c43f	rol r12, 63
+49d3c4	rol r12, cl
+49d1cc	ror r12, 1
+49c1cc02	ror r12, 2
+49c1cc3f	ror r12, 63
+49d3cc	ror r12, cl
 410f90c4	seto r12b
 410f91c4	setno r12b
 410f92c4	setb r12b
@@ -2187,6 +2291,14 @@ ffe7	jmp rdi
 49c1fd02	sar r13, 2
 49c1fd3f	sar r13, 63
 49d3fd	sar r13, cl
+49d1c5	rol r13, 1
+49c1c502	rol r13, 2
+49c1c53f	rol r13, 63
+49d3c5	rol r13, cl
+49d1cd	ror r13, 1
+49c1cd02	ror r13, 2
+49c1cd3f	ror r13, 63
+49d3cd	ror r13, cl
 410f90c5	seto r13b
 410f91c5	setno r13b
 410f92c5	setb r13b
@@ -2294,6 +2406,14 @@ ffe7	jmp rdi
 49c1fe02	sar r14, 2
 49c1fe3f	sar r14, 63
 49d3fe	sar r14, cl
+49d1c6	rol r14, 1
+49c1c602	rol r14, 2
+49c1c63f	rol r14, 63
+49d3c6	rol r14, cl
+49d1ce	ror r14, 1
+49c1ce02	ror r14, 2
+49c1ce3f	ror r14, 63
+49d3ce	ror r14, cl
 410f90c6	seto r14b
 410f91c6	setno r14b
 410f92c6	setb r14b
@@ -2401,6 +2521,14 @@ ffe7	jmp rdi
 49c1ff02	sar r15, 2
 49c1ff3f	sar r15, 63
 49d3ff	sar r15, cl
+49d1c7	rol r15, 1
+49c1c702	rol r15, 2
+49c1c73f	rol r15, 63
+49d3c7	rol r15, cl
+49d1cf	ror r15, 1
+49c1cf02	ror r15, 2
+49c1cf3f	ror r15, 63
+49d3cf	ror r15, cl
 410f90c7	seto r15b
 410f91c7	setno r15b
 410f92c7	setb r15b

@@ -39,7 +39,7 @@ const CCS: [(CC, &str); 16] = [
 ];
 const ALUS: [(Alu, &str); 6] =
     [(Alu::Add, "add"), (Alu::Or, "or"), (Alu::And, "and"), (Alu::Sub, "sub"), (Alu::Xor, "xor"), (Alu::Cmp, "cmp")];
-const SHIFTS: [(Shift, &str); 3] = [(Shift::Shl, "shl"), (Shift::Shr, "shr"), (Shift::Sar, "sar")];
+const SHIFTS: [(Shift, &str); 5] = [(Shift::Shl, "shl"), (Shift::Shr, "shr"), (Shift::Sar, "sar"), (Shift::Rol, "rol"), (Shift::Ror, "ror")];
 const SSES: [(Sse, &str); 5] =
     [(Sse::Sqrt, "sqrtsd"), (Sse::Add, "addsd"), (Sse::Mul, "mulsd"), (Sse::Sub, "subsd"), (Sse::Div, "divsd")];
 
