@@ -485,9 +485,11 @@ pub(crate) fn dig(vm: &mut Vm, a: &Args, getter: &str) -> Result {
 /// The key and value of `e` as a pair (an Array or its `to_ary`); `at` is the index in the messages of Enumerable#to_h.
 /// No allocation after the values are read: the caller uses them at once.
 fn elem_pair(vm: &mut Vm, e: Value, top: usize, at: Option<usize>) -> Result<(Value, Value)> {
+    // The class for the message is read first: `to_ary` may collect.
+    let c = vm.real_class(vm.class_of(e));
     let arr = if vm.array(e).is_some() { Some(e) } else { vm.check_array_type(e, top)? };
     let Some(arr) = arr else {
-        let c = vm.class_name(vm.real_class(vm.class_of(e))).to_string();
+        let c = vm.class_name(c).to_string();
         let w = at.map(|i| format!(" at {i}")).unwrap_or_default();
         return err(ClassId::TYPE_ERROR, format!("wrong element type {c}{w} (expected array)"));
     };

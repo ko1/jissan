@@ -67,13 +67,13 @@ fn struct_class(vm: &Vm) -> ClassId {
 /// `Struct.__build(members, keyword_init)`: the new class; the members are checked in struct.rb.
 fn struct_build(vm: &mut Vm, a: Args) -> Result {
     let Kind::Class(recv) = vm.recv(&a).kind() else { unreachable!() };
-    let kw_init = vm.arg(&a, 1);
     let members: Vec<_> = vm.array(vm.arg(&a, 0)).map(<[Value]>::to_vec).unwrap_or_default().iter().filter_map(|v| if let Kind::Symbol(s) = v.kind() { Some(s) } else { None }).collect();
     let c = vm.new_anon_class(recv);
     // No collection between the allocation and the store: the Array is reachable from the class.
     let list = vm.new_array(members.iter().map(|&m| Value::symbol(m)).collect());
     vm.set_ivar(Value::class(c), intern("@__members"), list)?;
-    vm.set_ivar(Value::class(c), intern("@__kw"), kw_init)?;
+    // Read again: the allocation of the Array may have moved it.
+    vm.set_ivar(Value::class(c), intern("@__kw"), vm.arg(&a, 1))?;
     for m in members {
         let ivar = intern(&format!("@{}", m.name()));
         vm.set_method(c, m, Method::AttrReader(ivar), Visibility::Public);
