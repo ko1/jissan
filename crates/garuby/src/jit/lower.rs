@@ -10,8 +10,8 @@
 //! with the frame on top, at its pc) or `EXC`.
 
 use super::kassan::{Arith, Callee, Cmp, FloatOp, Kassan, Kfunc, Num, Place, RecvGuard};
-use super::{EXC, EXIT_EXC, Helpers};
-use crate::code::{LowerMap, NO_REG};
+use super::{EXC, EXIT_EXC, Helpers, MISS, STEP};
+use crate::code::{Code, LowerMap, NO_REG};
 use crate::value::Value as V;
 use bassan::{Term as KTerm, Value};
 use jissan::tossan::{BinOp, Block, Class, Cond, Edge, Exit, ExitId, FBinOp, FCond, Func, Mem, Op, Opnd, Pin, Term, Test, UnOp, Val, Width};
@@ -20,6 +20,8 @@ pub struct Lowered {
     pub f: Func,
     /// The pc to go on at, by an exit's `arg` less 1 (`EXIT_EXC` has none).
     pub exits: Vec<u32>,
+    /// `GARUBY_JIT_STATS`: the pcs of the calls of `jit_op`, each counted (`Jit::counted`).
+    pub counted: Vec<u32>,
 }
 
 struct Lower<'a> {
@@ -55,7 +57,37 @@ struct Lower<'a> {
     dbl: Vec<Vec<(bassan::Block, Val)>>,
     /// On a path that not all of the KASSAN block takes: a double made here is not kept.
     aside: bool,
+    /// `Lowered::counted`, and the number of its first.
+    counted: Vec<u32>,
+    count_base: u32,
+    /// The function's ops: an `Interp` is lowered by the op it is.
+    code: &'a Code,
+    /// `self` (register 0), if an op with a helper of its own reads it.
+    this: Option<Opnd>,
 }
+
+/// What the helper of an op gives (`Lower::fast_op`).
+enum Fast {
+    /// The op's value, or `MISS`.
+    Get,
+    /// 0, or `MISS`; the op has no value.
+    Set,
+    /// 0, or `MISS`; the op's value is this operand.
+    SetVal(Opnd),
+    /// The op's value.
+    Val,
+    /// Nothing.
+    Effect,
+}
+
+/// Is `op` one that `Vm::jit_step` may do (so that `jit_op` tries)?
+fn steps(op: crate::code::Op) -> bool {
+    use crate::code::Op as C;
+    matches!(op, C::Lit(..) | C::GetLocal(..) | C::SetLocal(..) | C::OuterEnv(_) | C::ArgumentMissing(..) | C::OptAref(..) | C::OptSize(..) | C::GetInstanceVariable(..) | C::SetInstanceVariable(..)) || op.binary_site().is_some()
+}
+
+/// Does `op` read `self` through a helper (`Lower::this`)?
+fn reads_self(op: crate::code::Op) -> bool { matches!(op, crate::code::Op::GetInstanceVariable(..) | crate::code::Op::SetInstanceVariable(..)) }
 
 /// Where a flonum op goes when it is not for flonums: out by an exit, or to a block (the
 /// interpreter's op, `FloatOrInterp`).
@@ -102,8 +134,14 @@ impl Lower<'_> {
     }
 
     /// The call of `jit_op` for the op at `pc`, after the stores of `uses`; then the result.
+    /// An op with a helper of its own: that (`fast_op`), which may go on in another block.
     fn interp(&mut self, b: Block, dst: Option<Value>, inst: u32, uses: &[Value]) -> Result<(), String> {
-        self.interp_call(b, inst, uses)?;
+        debug_assert!(b == self.cur);
+        if self.fast_op(dst, inst, uses)? {
+            return Ok(());
+        }
+        let op = self.code.ops[self.map.inst_pc[inst as usize] as usize].get().unfused();
+        self.interp_call(b, inst, uses, steps(op))?;
         if let Some(d) = dst && self.uses[d.index()] > 0 {
             let t = self.new_val(d, false)?;
             self.f.ins_to(b, t, Op::LoadSlot(self.reg(d)));
@@ -111,8 +149,125 @@ impl Lower<'_> {
         Ok(())
     }
 
-    fn interp_call(&mut self, b: Block, inst: u32, uses: &[Value]) -> Result<(), String> {
+    /// An `Interp` whose op is one of `run`'s loop, or a send of an `attr_*` method: the call
+    /// of its helper with the op's operands, which are not stored for it (it reads no
+    /// register; docs/jit.md 5.9).  What the helper does not do (`MISS`) goes to the call of
+    /// `jit_op`.  False: not such an op, nothing is made.
+    fn fast_op(&mut self, dst: Option<Value>, inst: u32, uses: &[Value]) -> Result<bool, String> {
+        use crate::code::Op as C;
         let pc = self.map.inst_pc[inst as usize];
+        let op = self.code.ops[pc as usize].get().unfused();
+        // the operand in a register the op reads
+        let by_reg = |s: &Self, r: u32| uses.iter().find(|u| s.reg(**u) == r).and_then(|u| s.opnd[u.index()]);
+        let (vm, imm): (Opnd, fn(u32) -> Opnd) = (Pin::Vm.into(), |n| Opnd::Imm(n as i64));
+        let used = dst.is_some_and(|d| self.uses[d.index()] > 0);
+        let at = Opnd::Imm((self.func as i64) << 32 | pc as i64);
+        let h = self.h;
+        let (helper, args, kind) = match op {
+            // the slot past the registers, which nothing writes after the frame is pushed
+            C::OuterEnv(_) => {
+                if let Some(d) = dst.filter(|_| used) {
+                    let t = self.new_val(d, false)?;
+                    self.f.ins_to(self.cur, t, Op::LoadSlot(self.k.nregs));
+                }
+                return Ok(true);
+            }
+            C::GetLocal(_, e, p) => match by_reg(self, e) {
+                Some(e) => (h.getlocal, vec![vm, e, imm(p)], Fast::Val),
+                None => return Ok(false),
+            },
+            C::SetLocal(e, p, v) => match (by_reg(self, e), by_reg(self, v)) {
+                (Some(e), Some(v)) => (h.setlocal, vec![vm, e, imm(p), v], Fast::Effect),
+                _ => return Ok(false),
+            },
+            C::OptAref(_, a, i, _) => match (by_reg(self, a), by_reg(self, i)) {
+                (Some(a), Some(i)) => (h.aref, vec![vm, a, i], Fast::Get),
+                _ => return Ok(false),
+            },
+            C::OptSize(_, a, _) => match by_reg(self, a) {
+                Some(a) => (h.size, vec![vm, a], Fast::Get),
+                None => return Ok(false),
+            },
+            // (the shape and the slot as they are now, and the op: the interpreter's code
+            // rewrites them)
+            C::GetInstanceVariable(_, shape, index) => match self.this {
+                Some(s) => (h.getivar, vec![vm, s, imm(shape), imm(index), at], Fast::Get),
+                None => return Ok(false),
+            },
+            C::SetInstanceVariable(v, shape, index) => match (self.this, by_reg(self, v)) {
+                (Some(s), Some(v)) => (h.setivar, vec![vm, s, v, imm(shape), imm(index), at], Fast::Set),
+                _ => return Ok(false),
+            },
+            C::Send(_, recv, site) => match (self.k.attrs.get(&site), by_reg(self, recv).or(self.this.filter(|_| recv == 0))) {
+                (Some(&(false, _)), Some(r)) => (h.attr_get, vec![vm, r, imm(site)], Fast::Get),
+                (Some(&(true, arg)), Some(r)) => match by_reg(self, arg) {
+                    Some(x) => (h.attr_set, vec![vm, r, x, imm(site)], Fast::SetVal(x)),
+                    None => return Ok(false),
+                },
+                _ => return Ok(false),
+            },
+            _ => return Ok(false),
+        };
+        let b = self.cur;
+        let call = Op::CallRt { helper, args };
+        let (test, fast) = match kind {
+            Fast::Val => {
+                match dst.filter(|_| used) {
+                    Some(d) => {
+                        let t = self.new_val(d, false)?;
+                        self.f.ins_to(b, t, call);
+                    }
+                    None => drop(self.f.ins(b, call)),
+                }
+                return Ok(true);
+            }
+            Fast::Effect => {
+                self.f.ins(b, call);
+                return Ok(true);
+            }
+            Fast::Get => {
+                let r = self.f.ins(b, call);
+                (Test::Cmp(Cond::Ne, r.into(), Opnd::Imm(MISS as i64)), Some(Opnd::Val(r)))
+            }
+            Fast::Set | Fast::SetVal(_) => {
+                let r = self.f.ins(b, call);
+                let x = match kind {
+                    Fast::SetVal(x) => Some(x),
+                    _ => None,
+                };
+                (Test::Cmp(Cond::Eq, r.into(), Opnd::Imm(0)), x)
+            }
+        };
+        let (slow, join) = (self.f.block(), self.f.block());
+        match dst.filter(|_| used) {
+            Some(d) => {
+                let fast = fast.ok_or("an op with a value whose helper gives none")?;
+                self.f.term(b, Term::Br(test, Edge::new(join, &[fast]), slow.into()));
+                self.interp_call(slow, inst, uses, false)?;
+                let t = self.f.homed(self.reg(d));
+                self.f.ins_to(slow, t, Op::LoadSlot(self.reg(d)));
+                self.f.term(slow, Term::Jmp(Edge::new(join, &[t.into()])));
+                let d = self.new_val(d, false)?;
+                self.f.param(join, d);
+            }
+            None => {
+                self.f.term(b, Term::Br(test, join.into(), slow.into()));
+                self.interp_call(slow, inst, uses, false)?;
+                self.f.term(slow, Term::Jmp(join.into()));
+            }
+        }
+        self.cur = join;
+        Ok(true)
+    }
+
+    /// `step`: the op may be one of `Vm::jit_step`'s.
+    fn interp_call(&mut self, b: Block, inst: u32, uses: &[Value], step: bool) -> Result<(), String> {
+        let pc = self.map.inst_pc[inst as usize];
+        if self.h.count != 0 {
+            let n = self.count_base as i64 + self.counted.len() as i64;
+            self.counted.push(pc);
+            self.f.ins(b, Op::CallRt { helper: self.h.count, args: vec![Pin::Vm.into(), Opnd::Imm(n)] });
+        }
         let mut stores = Vec::new();
         for &u in uses {
             let (r, o) = (self.reg(u), self.opnd(u)?);
@@ -121,11 +276,8 @@ impl Lower<'_> {
         }
         self.interps.push((b, self.f.bd(b).insts.len(), stores));
         // `jit_op` (the pc, `r13`, `rbx`, the function) or `jit_op_top` (the pc)
-        let args = if self.h.native {
-            vec![Pin::Vm.into(), Opnd::Imm(pc as i64 + 1), Pin::Frame.into(), Pin::Regs.into(), Opnd::Imm(self.func as i64)]
-        } else {
-            vec![Pin::Vm.into(), Opnd::Imm(pc as i64 + 1)]
-        };
+        let at = Opnd::Imm(pc as i64 + 1 | if step { STEP as i64 } else { 0 });
+        let args = if self.h.native { vec![Pin::Vm.into(), at, Pin::Frame.into(), Pin::Regs.into(), Opnd::Imm(self.func as i64)] } else { vec![Pin::Vm.into(), at] };
         let r = self.f.ins(b, Op::CallRt { helper: self.h.op, args });
         self.f.effect(b, Op::Guard(Test::Cmp(Cond::Eq, r.into(), Opnd::Imm(0)), self.exc));
         Ok(())
@@ -346,7 +498,7 @@ impl Lower<'_> {
         };
         self.aside = false;
         self.f.term(self.cur, Term::Jmp(Edge::new(join, &[r.into()])));
-        self.interp_call(slow, inst, uses)?;
+        self.interp_call(slow, inst, uses, true)?;
         let t = self.f.homed(self.reg(dst));
         self.f.ins_to(slow, t, Op::LoadSlot(self.reg(dst)));
         self.f.term(slow, Term::Jmp(Edge::new(join, &[t.into()])));
@@ -430,7 +582,7 @@ impl Lower<'_> {
         let used = self.uses[dst.index()] > 0;
         let args: &[Opnd] = if used { &[Opnd::Val(r)] } else { &[] };
         self.f.term(b, Term::Br(Test::Cmp(Cond::Eq, r.into(), Opnd::Imm(EXC as i64)), exc.into(), Edge::new(join, args)));
-        self.interp_call(slow, inst, uses)?;
+        self.interp_call(slow, inst, uses, false)?;
         if used {
             let t = self.f.homed(self.reg(dst));
             self.f.ins_to(slow, t, Op::LoadSlot(self.reg(dst)));
@@ -584,7 +736,8 @@ impl Lower<'_> {
             // After an op that does not come back: `jit_op` said so and the guard left.
             KTerm::Unreachable => Term::Exit(self.exc),
         };
-        self.f.term(b, term);
+        // (an op with a helper went on in another block)
+        self.f.term(self.cur, term);
         Ok(())
     }
 
@@ -622,7 +775,7 @@ impl Lower<'_> {
 }
 
 /// The TOSSAN of `k`.
-pub fn lower(k: &Kfunc, map: &LowerMap, h: &Helpers, func: u32, stress: bool, patch_redef: bool) -> Result<Lowered, String> {
+pub fn lower<'a>(k: &'a Kfunc, map: &'a LowerMap, code: &'a Code, h: &'a Helpers, func: u32, stress: bool, patch_redef: bool, count_base: u32) -> Result<Lowered, String> {
     let kf = &k.f;
     let nv = kf.num_values as usize;
     let mut uses = vec![0u32; nv];
@@ -632,14 +785,15 @@ pub fn lower(k: &Kfunc, map: &LowerMap, h: &Helpers, func: u32, stress: bool, pa
         }
         kf.term_uses(&b.term, &mut |v| uses[v.index()] += 1);
     }
-    let mut f = Func::new(&kf.name, k.nregs);
+    // (and the slot of the outer environment, past the registers)
+    let mut f = Func::new(&kf.name, k.nregs + 1);
     for _ in &kf.blocks {
         f.block();
     }
     let exc = f.exit(Exit { helper: h.exit, arg: EXIT_EXC as i64, stores: Vec::new() });
     let mut preds = vec![0u32; kf.blocks.len()];
     kf.blocks.iter().flat_map(|b| b.term.edges()).for_each(|e| preds[e.block.index()] += 1);
-    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, func, patch_redef, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new(), cfg: bassan::Cfg::new(kf), kb: bassan::Block(0), dbl: vec![Vec::new(); nv], aside: false };
+    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, func, patch_redef, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new(), cfg: bassan::Cfg::new(kf), kb: bassan::Block(0), dbl: vec![Vec::new(); nv], aside: false, counted: Vec::new(), count_base, code, this: None };
     // The blocks machine code reaches: a handler is entered by the interpreter only.
     let mut reach = vec![false; kf.blocks.len()];
     let mut order = Vec::new();
@@ -659,6 +813,13 @@ pub fn lower(k: &Kfunc, map: &LowerMap, h: &Helpers, func: u32, stress: bool, pa
     }
     // Definitions first: a block is lowered after its dominators here (depth first from the
     // entry does not give that), so parameters are made before any block.
+    // `self` is made if an op with a helper reads it.
+    let op_at = |inst: u32| code.ops[map.inst_pc[inst as usize] as usize].get().unfused();
+    let wanted = |i: &Kassan| matches!(i, Kassan::Interp { inst, .. } if map.inst_pc[*inst as usize] != crate::code::NO_PC && (reads_self(op_at(*inst)) || matches!(op_at(*inst), crate::code::Op::Send(_, 0, site) if k.attrs.contains_key(&site))));
+    let this = kf.blocks[0].params.first().copied().filter(|p| k.reg[p.index()] == 0);
+    if let Some(p) = this && kf.blocks.iter().any(|b| b.insts.iter().any(wanted) || matches!(&b.term, KTerm::Try { inst, .. } if wanted(inst))) {
+        l.uses[p.index()] += 1;
+    }
     for &bi in &order {
         for &p in &kf.blocks[bi].params {
             if bi == 0 {
@@ -666,6 +827,9 @@ pub fn lower(k: &Kfunc, map: &LowerMap, h: &Helpers, func: u32, stress: bool, pa
                 if l.uses[p.index()] > 0 {
                     let t = l.new_val(p, false)?;
                     l.f.ins_to(Block(0), t, Op::LoadSlot(l.reg(p)));
+                    if Some(p) == this {
+                        l.this = Some(Opnd::Val(t));
+                    }
                 }
             } else {
                 let t = l.new_val(p, false)?;
@@ -685,5 +849,5 @@ pub fn lower(k: &Kfunc, map: &LowerMap, h: &Helpers, func: u32, stress: bool, pa
         }
     }
     l.check()?;
-    Ok(Lowered { f: l.f, exits: l.exits })
+    Ok(Lowered { f: l.f, exits: l.exits, counted: l.counted })
 }

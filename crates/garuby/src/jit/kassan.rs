@@ -163,6 +163,9 @@ pub struct Kfunc {
     pub calls: Vec<Callee>,
     /// The class of `self` that the body assumes (a `Call` with `RecvGuard::SelfClass`).
     pub self_class: Option<u32>,
+    /// By send site: the cache held an `attr_reader` (false) or an `attr_writer` (true, and
+    /// the register of its argument) when the body was made; the send first asks the cache.
+    pub attrs: std::collections::HashMap<u32, (bool, u32)>,
 }
 
 use Kassan::*;
@@ -437,7 +440,7 @@ mod tests {
     fn func(insts: Vec<Kassan>, pool: Vec<Value>, reg: Vec<u32>) -> Kfunc {
         let b = BlockData { params: vec![Value(0)], insts, term: Term::Return(Value(0)), lines: Vec::new() };
         let f = Func { name: "t".to_string(), blocks: vec![b], pool, num_values: reg.len() as u32 };
-        Kfunc { f, snaps: vec![Snap { pc: 1, entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }] }], reg, nregs: 2, frame: 2, calls: Vec::new(), self_class: None }
+        Kfunc { f, snaps: vec![Snap { pc: 1, entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }] }], reg, nregs: 2, frame: 2, calls: Vec::new(), self_class: None, attrs: Default::default() }
     }
     const VALS: ArgList = ArgList { start: 0, len: 1 };
     const NONE: ArgList = ArgList { start: 0, len: 0 };
