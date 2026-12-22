@@ -1076,6 +1076,16 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// `GARUBY_GC_STRESS_CALLS` (a checking build): a call from Rust collects before it, so the
+    /// caller's Rust variables are stale after it even when the callee allocates nothing.
+    /// `vals`: what the callee gets.
+    #[cold]
+    #[inline(never)]
+    fn collect_at_call(&mut self, mut vals: Vec<Value>) -> Vec<Value> {
+        self.collect(ClassId::OBJECT, &mut vals);
+        vals
+    }
+
     /// A checking build, before a collection: names the frame and the register (or the root)
     /// that holds a stale reference, which the collector would only call "a stale root".
     #[cold]
@@ -3126,6 +3136,10 @@ impl<'p> Vm<'p> {
         self.reserve(top + 1 + args.len())?;
         self.ec.regs[top] = recv;
         self.ec.regs[top + 1..top + 1 + args.len()].copy_from_slice(args);
+        if self.heap.stress_calls() {
+            let vals = self.collect_at_call(self.ec.regs[top..top + 1 + args.len()].to_vec());
+            self.ec.regs[top..top + 1 + args.len()].copy_from_slice(&vals);
+        }
         self.invoke(m, Args { at: top, argc: args.len(), blk, kw })
     }
 
@@ -3350,6 +3364,15 @@ impl<'p> Vm<'p> {
     /// `kw`: the last argument is the Hash of keyword arguments.  From Rust: the block runs in a
     /// `run` of its own.
     fn invoke_block(&mut self, h: Blk, args: &[Value], kw: bool, blk: Blk, top: usize) -> Result {
+        if self.heap.stress_calls() {
+            let args = self.collect_at_call(args.to_vec());
+            return self.invoke_block_checked(h, &args, kw, blk, top);
+        }
+        self.invoke_block_checked(h, args, kw, blk, top)
+    }
+
+    #[inline(always)]
+    fn invoke_block_checked(&mut self, h: Blk, args: &[Value], kw: bool, blk: Blk, top: usize) -> Result {
         if self.enter_block_fast(h, args, top, 0, ENTRY) {
             return self.run();
         }

@@ -1136,6 +1136,15 @@ fn config_from_the_environment() {
         assert_eq!(Config::from_vars(vars(&[("GARUBY_GC_BACKING", name)])), Ok(Config::new(b)));
         assert_eq!(Config::from_vars(vars(&[("GARUBY_GC_BACKING", name), ("GARUBY_GC_RESERVE", "1048576")])), Ok(Config { reserve: 1 << 20, ..Config::new(b) }));
     }
+    // Only a checking build has the collection at each call.
+    assert_eq!(Config::from_vars(vars(&[("GARUBY_GC_STRESS_CALLS", "0")])), Ok(d));
+    let calls = Config::from_vars(vars(&[("GARUBY_GC_STRESS_CALLS", "1")]));
+    if CHECK {
+        assert_eq!(calls, Ok(Config { stress_calls: true, ..d }));
+    } else {
+        assert!(calls.unwrap_err().contains("needs a checking build"));
+    }
+    assert!(Config::from_vars(vars(&[("GARUBY_GC_STRESS_CALLS", "2")])).unwrap_err().starts_with("garuby: GARUBY_GC_STRESS_CALLS=2"));
     // heap.rs takes these for the default (or 0); here they are errors that name the variable.
     for bad in [("GARUBY_GC_STRESS", "x"), ("GARUBY_GC_STRESS", "-1"), ("GARUBY_GC_STRESS", ""), ("GARUBY_GC_STRESS", " 1"), ("GARUBY_GC_THRESHOLD_MIN", "0"), ("GARUBY_GC_THRESHOLD_MIN", "4M"), ("GARUBY_GC_BACKING", "fresh"), ("GARUBY_GC_RESERVE", "0"), ("GARUBY_GC_RESERVE", "99999999999999999999"), ("GARUBY_GC_POISON", "2"), ("GARUBY_GC_POISON", "yes")] {
         let e = Config::from_vars(vars(&[bad])).unwrap_err();
