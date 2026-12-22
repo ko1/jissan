@@ -436,16 +436,27 @@ number that is no Fixnum either; `2**32 * 2**32` added to both); a sum past the 
 Float result that is no flonum (jit_opt.rb only).  dce: a snapshot's list is no use (unit
 tests only: the verifier refuses the body, which then runs in the interpreter).
 
-**`make test JIT=1`** (rubyharness f971224, master 52390b9 merged): 421,795 PASS lines and
-one more timeout than master's binary (421,798): cstack_overflow_1206.rb, 3 PASS / 9 FAIL
-alone with both binaries; the other files' lines are equal.  That file takes 15 s with
-master's binary and 17.7 s with this one, against the limit of 15, **with the same
-instructions** (72,088,072,714 and 72,087,898,485) and 26 % more cycles (42.3G -> 53.4G,
-one run each on the loaded development machine), also with `GARUBY_JIT_OPT=0`: not the
-passes, the binary: 90 % of the cycles of both are in `code::allocate` (BASSAN's register
-allocation of a body of 200,000 lines that the test `eval`s), a loop whose cycles differ
-between the binaries.  Cycles of fib, loop, mandelbrot and alloc_small show no such
-difference.  In the todo.
+**`make test JIT=1`**, three times, each against the master of the day (the harness moved
+between most runs; a file is compared alone where the runs differ):
+
+| base | PASS lines, base | with the passes | files that differ |
+|---|---:|---:|---|
+| 1867449 | 422,055 | 421,592 | cov_fn88_1129.rb timed out with the passes (8 s alone with either binary, limit 15, another `make test` beside; 483 PASS / 1,176 FAIL alone with both) |
+| 52390b9 | 421,798 | 421,795 | cstack_overflow_1206.rb timed out with the passes (3 PASS / 9 FAIL alone with both) |
+| 49e21bc | 421,844 | 421,844 (180866e, after the merge and the fix) | cstack_overflow_1206.rb timed out again; by file the two runs are equal but for it (941 files with no failing line in both) |
+
+In the third run the lines do not add up: without cstack_overflow_1206.rb's 3 PASS / 9 FAIL
+the run with the passes has 3 PASS more and 3 FAIL fewer than the base's (the harness was
+4a18ec3 for one and f5d9932 for the other; the file that commit adds, 8 PASS / 10 FAIL alone
+with both, does not explain it either way).  Where those 3 lines are was not found.
+
+cstack_overflow_1206.rb takes 15 s with master's binary and 17.7 s with this one (3 runs
+each, alone), against the limit of 15, **with the same instructions** (72,088,072,714 and
+72,087,898,485) and 26 % more cycles (42.3G -> 53.4G, one run each on the loaded
+development machine), also with `GARUBY_JIT_OPT=0` (17.6 s): not the passes, the binary.
+90 % of the cycles of both are in `code::allocate` (BASSAN's register allocation of a body
+of 200,000 lines that the test `eval`s), a loop whose cycles differ between the binaries.
+Cycles of fib, loop, mandelbrot and alloc_small show no such difference.  In the todo.
 
 **jitfuzz** (generator 5c016ed, with the fix): seeds 700001..701000: jit 0, crash 0 (964
 clean, 28 interp, 6 invalid, 1 timeout, 1 slow); 130001..131000: jit 1, crash 0.  The one is
