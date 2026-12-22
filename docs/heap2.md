@@ -1469,6 +1469,128 @@ compared the stored function pointer with the function taken again, and Miri giv
 another address each time it is made a pointer; the test now compares with the pointer it
 stored.  The log: `~/ruby/src/trials/2026-12-22-garuby-jit-teams/gates/heap-4/heap4-a-miri.txt`.
 
+### 6.8 Commit B as built (heap4-b, 2026-12-22): first round
+
+Today's heap behind the accessors; no change of behavior.  **Done**: items 1, 2 and 4 of the
+worker's brief (the replacement, the pending roots, the counts).  **Not done: item 3, the
+checklist for C** (every place in `jit/` and in the VM's Rust tables that holds a reference
+or assumes its bits, with what a moving heap of addresses needs there); what was seen on the
+way is at the end and is not that list.
+
+**The grep** (`grep -rn 'Body::\|heap\.get\|heap_body\|Object::'` in `crates/garuby/src`
+outside heap.rs and `heap2/`, without `EnsureBody`): 65 lines at d763843 (vm.rs 46, jit/rt.rs
+17, shape.rs 2) → **0**.  No op kept `heap.get`.  `Object` (now in a private module of
+heap.rs) and `Body` cannot be named in another file; `Vm::alloc`, `Vm::heap_body`,
+`Shapes::set_new`, `Collector::copied` and `forward_fields` are gone.
+
+**heap.rs's face after B, against `heap2`** (what C still has to change at a call):
+
+| heap.rs | `heap2` | C |
+|---|---|---|
+| `push_slot(v, i, x) -> bool` (always false), `remove_slot(v, i, n)`, `array_push(v, x)` | the same | nothing; the two callers of `push_slot` call `note_slots` on true already |
+| `Identity = u64` | `u32` | nothing: the callers widen it (`as u64` at 7 places, `as i128` in builtins.rs:548) |
+| `Collector::each_copied(from, f) -> Pos`, `class(v)`, `class_refs(v)` | the same | nothing (sclass_gc.rs uses only these) |
+| **`push_slot_to(v, i, x, shape) -> bool`** | none | add it to `heap2` (`push_slot` then `set_shape`), or write the two calls in `other_op`'s `SetInstanceVariable`; D rewrites that op anyway |
+| `due()` | `due(bytes)` | each typed constructor of vm.rs |
+| `new_object(class)` | `new_object(class, shape, cap)` | `Vm::new_object` (the hint, 6.4.2) |
+| `new_string(class, Vec<u8>)`, `new_array(class, Vec<Value>)` | `(class, &[..])` | `&bytes`, `&elems` |
+| `new_proc(class, ProcData)`, `new_method`, `new_binding` | `(class, &data)` | `&data` |
+| `new_external::<T>(class, T)` | `(class, Box<T>)` | `Box::new(payload)` |
+| `new_float`, `new_range`, `new_env(class, parent, n)`, `new_fiber` | the same | nothing |
+| `heap::Pending` (below) | none | move the trait and its impls to `heap/` (they name no `Object`); `External` loses its `Pending + InBody` supertraits (`heap2`'s has `trace`), so `Vm::new_external` asks for `T: External + Pending` or `Pending` is implemented once for `T: External` |
+
+**Pending roots** (6.5.3 (2)).  `heap::Pending` is `trace(&mut self, f: &mut dyn FnMut(&mut
+Value))` (the signature of `heap2`'s `External::trace`) and `class_refs(&self) ->
+ClassRefs<'_>` (`None` by default).  Implemented for `()`, `Value`, `[Value; N]`,
+`Vec<Value>`, a pair, `ProcData`, `BindingData`, `MethodData` and the five payloads.  A typed
+constructor of vm.rs is now
+
+    if self.heap.due() { self.collect(class, &mut pending); }
+    self.heap.new_*(class, pending..)
+
+`Vm::collect(class, &mut dyn Pending)` and `collect_heap` forward `pending.trace(..)` where
+they forwarded the object's fields, and `trace_weak` marks `class` and
+`pending.class_refs()` as it marked the pending object's.  What each hands over: nothing
+(`new_object`, `new_string_of`, `new_float_object`, `new_fiber`), the elements
+(`new_array_of`), `[b, e]` (`new_range`), the parent (`new_env`), the data (`new_proc`,
+`new_method`, `new_binding`, `new_external`), and `(data, the ivars' values)` for
+`new_exception`, which sets the instance variables with `Shapes::set` **after** the
+allocation (6.4.1 (6); no GC point between, and the hint is not recorded, as before).
+`NewEnv` and `NewLambda` call `new_env` / `new_proc`; they still hand the parent / the data
+over instead of reading registers after the `due` test (6.5.3's last sentence): that is C's
+choice, the result is the same.
+
+**What the accessors cost, and what was done for it** (the gate is ±0.3 % a benchmark; a
+difference of one instruction on a hit path is visible):
+
+* The cached ivar transition (`other_op`'s `SetInstanceVariable`): `set_shape` and `push_slot`
+  as two calls reload the object between them, about 13 instructions a transition (binary_trees
+  +0.87 %, 82M over its 6.2M transitions; with the old lines put back the count was the
+  base's).  Hence `push_slot_to`, and `IvarCache::index` (the slot of
+  the name in `next`, which `push_slot` wants and `heap2` needs; filled by `set_ivar_miss`,
+  which had it).
+* `push_slot` is `inline(always)` (out of line: binary_trees +1.2 %).
+* `opt_ltlt` / `jit_ltlt`: `heap.array(r).is_some()` then `array_push` (`jit_ltlt` is 81
+  instructions long as before; with `with_array` and a closure 92, with `is_a(r,
+  Kind::Array)` 91: it goes through `kind`'s whole match).
+* `jit_attr_get` / `jit_attr_set` read `class`, `shape` (and `slots` in the reader) into
+  locals before the cache's tests.  Written in the order of the tests, the compiler keeps the
+  table's base and the scaled index apart and adds them once more on the hit path (39 → 40
+  and 41 → 42 instructions; nbody `--jit` +0.94 %, which makes about 30M `attr` calls a run by
+  `perf record`'s share of the two helpers).
+* **Left as it is**: `jit_aref`'s hit path is 37 instructions, was 36 (the same extra `add`;
+  four ways of writing the two reads gave 37).  `jit_getlocal` / `jit_setlocal` are 2
+  shorter (44 → 42, 45 → 43), `jit_size` half as long (331 → 156 instructions in all: one
+  shared `Vm::size_of_kind`, by class then kind).
+* Allocation is cheaper since the second commit (alloc_small −1.2 %, binary_trees −0.6 %).
+  Taken to be the `Object` that is no longer built by the caller and moved through `alloc`;
+  the code generated was not looked at.
+
+**Instruction counts** (`instructions:u`, min of 3, this machine; before = d763843 built in
+a scratch copy, after = 17f422c, which is a3fb9e8 merged with master b1a94bc; the raw output:
+`~/ruby/src/trials/2026-12-22-garuby-jit-teams/gates/heap-4/heap4-b-bench.txt`):
+
+| bench | before | after | | `--jit` before | after | |
+|---|---:|---:|---:|---:|---:|---:|
+| fib | 10,095,802,599 | 10,095,802,418 | -0.000 % | 1,228,532,369 | 1,228,530,335 | -0.000 % |
+| tak | 33,153,825,516 | 33,153,826,772 | +0.000 % | 4,459,632,019 | 4,459,634,421 | +0.000 % |
+| loop | 5,717,758,111 | 5,717,757,894 | -0.000 % | 5,718,441,324 | 5,718,441,450 | +0.000 % |
+| gcd | 7,041,545,994 | 7,041,546,190 | +0.000 % | 2,204,547,485 | 2,204,547,929 | +0.000 % |
+| optcarrot | 47,818,170,532 | 47,860,541,017 | +0.089 % | 32,004,878,145 | 32,042,530,418 | +0.118 % |
+| nbody | 14,982,668,795 | 14,988,868,632 | +0.041 % | 5,554,585,733 | 5,559,631,936 | +0.091 % |
+| mandelbrot | 6,915,973,202 | 6,915,556,287 | -0.006 % | 1,827,017,316 | 1,826,601,167 | -0.023 % |
+| binary_trees | 9,403,491,114 | 9,346,672,228 | -0.604 % | 8,377,475,053 | 8,320,658,946 | -0.678 % |
+| alloc_small | 20,057,048,232 | 19,817,227,892 | -1.196 % | 19,869,775,634 | 19,615,437,349 | -1.280 % |
+| blocks | 3,690,619,195 | 3,689,584,734 | -0.028 % | 2,741,886,065 | 2,728,825,619 | -0.476 % |
+| yield | 5,817,772,507 | 5,817,652,557 | -0.002 % | 1,822,484,706 | 1,822,358,596 | -0.007 % |
+| `p 1` | 17,658,586 | 17,658,474 | -112 | 18,352,407 | 18,353,176 | +769 |
+| fib, a call | 337.50 | 337.50 | | 40.50 | 40.50 | |
+
+fib, a call: (fib(30) − fib(20)) / 2,670,646 calls.  Outside ±0.3 % are only numbers that
+went down: binary_trees and alloc_small (above), and blocks with `--jit` (taken to be
+`jit_getlocal` / `jit_setlocal`, 2 instructions shorter each; not measured apart).
+
+**Seen on the way, for item 3** (not complete, not checked line by line):
+
+* Machine code tests only the bits of immediates (Fixnum bit 0, flonum `(v - 2) & 3`, nil /
+  false by `v & !NIL`; jit/lower.rs) and asks `enter::jit_class` for a class; build.rs makes a
+  constant only of a literal that is not a reference (`Insn::Lit(d, v) if !v.is_object()`,
+  build.rs:208, 270, 388): **those three `is_object` become `is_ref`** in C.
+* jit/rt.rs's helpers test `is_object()` before every accessor (8 places, and `jit_learn`'s at
+  rt.rs:1016): the same rename.
+* `Layout::b_self` / `b_env` are offsets into `Ctx::blocks` (`BlockRef`), which the collector
+  forwards; machine code reads them again after a call.
+* The Rust tables that hold a `Value` and are forwarded today: `Ctx::forward_roots`
+  (vm.rs:617: `regs[..sp]`, `roots`, `errinfo`, `last_match`, `blocks`), `collect_heap`
+  (class constants, globals, `bmethods`, class ivars / cvars, `main`, the pending roots),
+  `Fibers` (`xfer`, each fiber's `obj`, `block` and context).  Dropped at a collection: the
+  constant caches when one holds an object (`const_cache_objects`).
+* To check in C, not looked at here: `RubyError::obj` / `extra` / `jump.value` and
+  `Vm::jit_err` (an exception in flight is a Rust value), `Vm::scratch`, `Ctx::walking`
+  (identities, not references), `RHash`'s `default` / `default_proc`, the send caches
+  (`Cache`, `SendCache`: whether a `Method` in them can hold a reference), `jit.exits` /
+  `exit_moves` / `Desc` / the cells.
+
 ## 7. What it costs the interpreter, and the risks
 
 Expected instruction counts (estimates; each is a gate above):

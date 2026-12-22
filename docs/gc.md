@@ -40,8 +40,8 @@ collection**: objects move.
 * **A collection is due** when the bytes allocated since the last collection are over the
   threshold.  After each collection the threshold is `max(THRESHOLD_MIN, live bytes × 2)`;
   `THRESHOLD_MIN` is 4 MiB, koruby_precise's (`GARUBY_GC_THRESHOLD_MIN=<bytes>` changes it).
-* **It collects in the allocation**, as ASTro and ASTrust do: `Vm::alloc` checks the threshold
-  and collects before it puts the new object in the heap.  So **every allocation is a GC
+* **It collects in the allocation**, as ASTro and ASTrust do: each typed constructor of the VM
+  (`Vm::new_array` ...) checks the threshold and collects before it makes the new object.  So **every allocation is a GC
   point**, and so is every call (a method, `yield`, `send`), since the callee may allocate.
 * Collecting at a safepoint instead (an allocation only makes a collection due) was the
   feature `gc_at_safepoint` until 2026-11-27; it was removed (the idea:
@@ -62,8 +62,8 @@ collection**: objects move.
   `$~`, its block (a Proc); and the values a switch is passing.  **The native stack of a
   suspended fiber is not a root**: the rule below holds across a switch as across any call, so
   Rust code suspended there uses no heap value it read before (docs/frames.md 8.3);
-* the object being allocated (`Collector::forward_fields`, ASTrust's `pending`): the values
-  inside it are not in any register;
+* what the allocation was handed for the object it is about to make (`heap::Pending`,
+  ASTrust's `pending`; docs/heap2.md 6.8): those values are not in any register;
 * the `self` and the environment of each block on the context's `blocks`;
 * constants, global variables, the instance variables of classes, the top-level `self`;
 * the context's `roots` (`Vm::push_root`), where builtins keep values across calls.
@@ -267,11 +267,11 @@ returns.
 | trigger | bytes since the last GC + external bytes + this allocation > threshold | bytes since the last GC > threshold (no external bytes yet) |
 | threshold | `max(MIN, live × 2)`, MIN 16 MiB (koruby_precise: 4 MiB) | `max(4 MiB, live × 2)` |
 | payload growth | charged (`gc_realloc`) | charged (`Heap::charge`) |
-| where it collects | in the allocation (`aro_gc_alloc`) | the same (`Vm::alloc`) |
+| where it collects | in the allocation (`aro_gc_alloc`) | the same (the VM's typed constructors) |
 | heap size | 64 GiB virtual per semispace, no growth | Rust `Vec`s, grow as needed, kept for the next cycle |
 | stress | `ASTRO_GC_STRESS=N`: every N allocations | `GARUBY_GC_STRESS=N`: the same |
 | stale references | `ASTRO_GC_PURGE=1`: retired planes are PROT_NONE (SEGV) | the GC count check (debug builds, `gc_check`) |
-| roots in native code | slots (koruby_precise's rooting guide; ASTrust: values in slots, `pending`) | registers (`Args`), `Vm::roots`, the object being allocated |
+| roots in native code | slots (koruby_precise's rooting guide; ASTrust: values in slots, `pending`) | registers (`Args`), `Vm::roots`, the pending values of the allocation |
 | frames | (AST interpreter) | registers start nil |
 
 ## Not yet

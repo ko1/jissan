@@ -228,7 +228,7 @@ impl Vm<'_> {
 
     fn key_hash_other(&mut self, k: Value, top: usize) -> Result<u64> {
         match self.lookup(self.class_of(k), intern("hash")) {
-            Some(Method::Builtin(..)) | None => Ok(mix(self.heap.identity(k))),
+            Some(Method::Builtin(..)) | None => Ok(mix(self.heap.identity(k) as u64)),
             Some(_) => {
                 let h = self.send(k, intern("hash"), &[], top)?;
                 if let Some(b) = self.bignum_of(h) {
@@ -349,7 +349,7 @@ impl Vm<'_> {
     }
 
     /// The hash of a key in a `compare_by_identity` Hash (no Ruby code runs).
-    fn identity_hash(&self, k: Value) -> u64 { if k.is_object() { mix(self.heap.identity(k)) } else { mix(k.raw()) } }
+    fn identity_hash(&self, k: Value) -> u64 { if k.is_object() { mix(self.heap.identity(k) as u64) } else { mix(k.raw()) } }
 
     fn hash_find_rooted(&mut self, rh: usize, rk: usize, top: usize) -> Result<Option<usize>> {
         if self.hash(self.root(rh)).unwrap().identity {

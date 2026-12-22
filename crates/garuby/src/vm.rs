@@ -28,7 +28,7 @@
 use crate::code::{ClassDef, Code, CodeRef, Op, SendSite, SiteBlock, code_ref};
 use crate::compile::{CompileState, FuncInfo, Unit};
 use crate::shape::{ShapeId, Shapes};
-use crate::heap::{ArrayBuf, BindingData, Body, ExceptionData, External, Heap, Jump, Kind as HeapKind, MethodData, Object, Place, ProcData, StrBuf};
+use crate::heap::{ArrayBuf, BindingData, ExceptionData, External, Heap, Jump, Kind as HeapKind, MethodData, Pending, Place, ProcData, StrBuf};
 use crate::insn::{BLOCK_GIVEN, BinaryOp, CheckMatchType, DefinedType, FuncId, NOT, Sym, intern};
 use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
 use std::collections::HashMap;
@@ -361,6 +361,8 @@ pub(crate) enum DefaultVisibility {
 struct IvarCache {
     shape: ShapeId,
     next: ShapeId,
+    /// The slot of the name in `next`.
+    index: u32,
 }
 
 /// An entry of `Vm::send_cache`.
@@ -900,7 +902,7 @@ impl<'p> Vm<'p> {
         let empty = Cache { serial: 0, class: ClassId::OBJECT, method: Method::AttrReader(Sym(0)), fast: 0, nargs: 0, args: 0 };
         self.caches.resize(self.sites.len(), empty);
         assert!(u.first_ivc as usize == self.ivcs.len(), "a unit out of order");
-        self.ivcs.resize(self.ivcs.len() + u.nivcs as usize, IvarCache { shape: crate::shape::NO_SHAPE, next: crate::shape::NO_SHAPE });
+        self.ivcs.resize(self.ivcs.len() + u.nivcs as usize, IvarCache { shape: crate::shape::NO_SHAPE, next: crate::shape::NO_SHAPE, index: 0 });
         self.const_caches.resize(self.ivcs.len(), ConstCache { serial: 0, cref: 0, value: Value::NIL });
     }
 
@@ -1047,19 +1049,11 @@ impl<'p> Vm<'p> {
 
     // --- garbage collection
 
-    /// An allocation: it collects first if a collection is due (`obj` is a root meanwhile).
-    #[inline]
-    pub(crate) fn alloc(&mut self, mut obj: Object) -> Value {
-        if self.heap.due() {
-            self.collect(&mut obj);
-        }
-        self.heap.place(obj)
-    }
-
-    /// Collects, with the registers below `sp` as roots, and the fields of `pending`.
+    /// Collects, with the registers below `sp` as roots, and the values of `pending`: what the
+    /// allocation that found the collection due was handed, for an object of `class`.
     #[cold]
     #[inline(never)]
-    fn collect(&mut self, pending: &mut Object) {
+    fn collect(&mut self, class: ClassId, pending: &mut dyn Pending) {
         // The caches hold values the collector does not move: they go if one is a heap object.
         // (Forwarding the valid caches instead cost GC stress +0.64 % on cov_enum114_1130:
         // every collection walked all of them.)
@@ -1067,13 +1061,13 @@ impl<'p> Vm<'p> {
             const_changed();
             self.const_cache_objects = false;
         }
-        self.collect_heap(pending);
+        self.collect_heap(class, pending);
     }
 
     /// `collect` but for the constant caches.  Apart: with the test in the same function the
     /// copying loop kept one variable fewer in a register (GC stress +0.49 % on array.rb).
     #[inline(never)]
-    fn collect_heap(&mut self, pending: &mut Object) {
+    fn collect_heap(&mut self, class: ClassId, pending: &mut dyn Pending) {
         // The singleton classes of objects are weak only in a collection that sweeps them
         // (docs/gc.md "Singleton classes"); in the others they are roots as every class.
         let sweep = self.sclass_made > 0 && self.sclass_made >= self.sclass_live.max(if self.heap.stressed() { 1 } else { sclass_gc::SWEEP_MIN });
@@ -1086,7 +1080,7 @@ impl<'p> Vm<'p> {
         for v in &mut self.ec.regs[..self.ec.sp] {
             c.forward(v);
         }
-        c.forward_fields(pending);
+        pending.trace(&mut |v| c.forward(v));
         for b in &mut self.ec.blocks {
             c.forward(&mut b.self_v);
             c.forward(&mut b.env);
@@ -1118,7 +1112,7 @@ impl<'p> Vm<'p> {
         c.forward(&mut self.main);
         // Last: a fiber that does not run is traced once its Fiber object is reached.
         let freed = if sweep {
-            self.trace_weak(&mut c, pending, &family)
+            self.trace_weak(&mut c, class, pending, &family)
         } else {
             self.fibers.trace(&mut c)
         };
@@ -2772,7 +2766,7 @@ impl<'p> Vm<'p> {
         self.set_ivar(obj, name, v)?;
         let next = self.heap.shape(obj);
         let index = self.shapes.index(next, name).expect("just set");
-        self.ivcs[ic as usize] = IvarCache { shape, next };
+        self.ivcs[ic as usize] = IvarCache { shape, next, index };
         if next == shape {
             let at = code.ops.get(pc - 1).expect("the op");
             if let Op::SetInstanceVariable(v, ..) = at.get() {
@@ -3770,12 +3764,9 @@ impl<'p> Vm<'p> {
         let args = s.args.get(&code.pool);
         let n = if s.splat {
             let arr = self.ec.regs[base + args[0].index()];
-            if !arr.is_object() {
-                return false;
-            }
-            let Body::Array(v) = &self.heap.get(arr).body else { return false };
+            let Some(v) = self.heap.array(arr) else { return false };
             // Up to 4 (Optcarrot's `send(*DISPATCH[op])`) by fixed stores, not `memcpy`.
-            match **v {
+            match *v {
                 [a] => argv[0] = a,
                 [a, b] => argv[..2].copy_from_slice(&[a, b]),
                 [a, b, c] => argv[..3].copy_from_slice(&[a, b, c]),
@@ -3794,7 +3785,7 @@ impl<'p> Vm<'p> {
             args.len()
         };
         let Kind::Symbol(name) = argv[0].kind() else { return false };
-        let class = if r.is_object() { self.heap.get(r).class } else { self.class_of(r) };
+        let class = if r.is_object() { self.heap.class(r) } else { self.class_of(r) };
         let Some(Method::Func(id, owner, mid, cref)) = self.send_lookup(class, name) else { return false };
         let callee = &self.codes[id.0 as usize];
         if !callee.simple || callee.nparams as usize + 1 != n || callee.frame as usize > SMALL_FRAME || self.ec.frames.len() >= MAX_FRAMES {
@@ -3842,7 +3833,7 @@ impl<'p> Vm<'p> {
         }
         self.reserve(top + 1 + n)?;
         // Straight from the heap (no copy in a Vec): `reserve` does not collect.
-        let Body::Array(elems) = &self.heap.get(arr).body else { unreachable!("not an Array") };
+        let elems = self.heap.array(arr).expect("not an Array");
         self.ec.regs[top + 1..top + 1 + n].copy_from_slice(&elems[..n]);
         self.ec.regs[top] = recv;
         Ok(Args { at: top, argc: n, blk, kw })
@@ -4117,8 +4108,7 @@ impl<'p> Vm<'p> {
                     if i.is_fixnum() {
                         let redefined = self.redefined[BinaryOp::Aref as usize];
                         if x.is_object() {
-                            let o = self.heap.get(x);
-                            if redefined & ARRAY_FLAG == 0 && o.class == ClassId::ARRAY && let Body::Array(v) = &o.body {
+                            if redefined & ARRAY_FLAG == 0 && self.heap.class(x) == ClassId::ARRAY && let Some(v) = self.heap.array(x) {
                                 let i = i.as_fixnum();
                                 let i = if i < 0 { i.wrapping_add(v.len() as i64) } else { i };
                                 reg!(d) = v.get(i as usize).copied().unwrap_or(Value::NIL);
@@ -4134,8 +4124,7 @@ impl<'p> Vm<'p> {
                 Op::OptSize(d, a, _) => {
                     let x = reg!(a);
                     if x.is_object() {
-                        let o = self.heap.get(x);
-                        if (self.redefined[BOP_SIZE] | self.redefined[BOP_LENGTH]) & ARRAY_FLAG == 0 && o.class == ClassId::ARRAY && let Body::Array(v) = &o.body {
+                        if (self.redefined[BOP_SIZE] | self.redefined[BOP_LENGTH]) & ARRAY_FLAG == 0 && self.heap.class(x) == ClassId::ARRAY && let Some(v) = self.heap.array(x) {
                             reg!(d) = Value::fixnum(v.len() as i64).expect("a length");
                             continue;
                         }
@@ -4143,19 +4132,13 @@ impl<'p> Vm<'p> {
                 }
                 Op::GetLocal(d, e, p) => {
                     let e = Self::env_in(&self.heap, reg!(e), p >> 24);
-                    reg!(d) = match &self.heap.get(e).body {
-                        Body::Env { vars, .. } => vars[(p & 0xff_ffff) as usize],
-                        _ => unreachable!("not an environment"),
-                    };
+                    reg!(d) = self.heap.env_vars(e)[(p & 0xff_ffff) as usize];
                     continue;
                 }
                 Op::SetLocal(e, p, v) => {
                     let e = Self::env_in(&self.heap, reg!(e), p >> 24);
                     let x = reg!(v);
-                    match &mut self.heap.get_mut(e).body {
-                        Body::Env { vars, .. } => vars[(p & 0xff_ffff) as usize] = x,
-                        _ => unreachable!("not an environment"),
-                    }
+                    self.heap.env_vars_mut(e)[(p & 0xff_ffff) as usize] = x;
                     continue;
                 }
                 Op::OuterEnv(d) => {
@@ -4169,38 +4152,29 @@ impl<'p> Vm<'p> {
                 Op::GetInstanceVariable(d, shape, index) => {
                     // `r[..=d]` first: its one bounds check covers `r[0]` and the store to `r[d]`.
                     let s = r[..=d as usize][0];
-                    if s.is_object() {
-                        let o = self.heap.get(s);
-                        if o.shape == shape {
-                            reg!(d) = o.ivars.get(index as usize).copied().unwrap_or(Value::NIL);
-                            continue;
-                        }
+                    if s.is_object() && self.heap.shape(s) == shape {
+                        reg!(d) = self.heap.slots(s).get(index as usize).copied().unwrap_or(Value::NIL);
+                        continue;
                     }
                 }
                 Op::GetInstanceVariableBranch(d, shape, index) => {
                     // `r[..=d]` first: its one bounds check covers `r[0]` and the store to `r[d]`.
                     let s = r[..=d as usize][0];
-                    if s.is_object() {
-                        let o = self.heap.get(s);
-                        if o.shape == shape {
-                            let x = o.ivars.get(index as usize).copied().unwrap_or(Value::NIL);
-                            reg!(d) = x;
-                            let Op::Branch(_, t, f) = ops[pc].get() else { unreachable!("no branch after a fused op") };
-                            pc = if x.truthy() { t } else { f } as usize;
-                            continue;
-                        }
+                    if s.is_object() && self.heap.shape(s) == shape {
+                        let x = self.heap.slots(s).get(index as usize).copied().unwrap_or(Value::NIL);
+                        reg!(d) = x;
+                        let Op::Branch(_, t, f) = ops[pc].get() else { unreachable!("no branch after a fused op") };
+                        pc = if x.truthy() { t } else { f } as usize;
+                        continue;
                     }
                 }
                 Op::SetInstanceVariable(v, shape, index) => {
                     // One bounds check for `r[0]` and `r[v]`.
                     let w = &r[..=v as usize];
                     let (s, x) = (w[0], w[v as usize]);
-                    if s.is_object() {
-                        let o = self.heap.get_mut(s);
-                        if o.shape == shape {
-                            o.ivars[index as usize] = x;
-                            continue;
-                        }
+                    if s.is_object() && self.heap.shape(s) == shape {
+                        self.heap.slots_mut(s)[index as usize] = x;
+                        continue;
                     }
                 }
                 // Listed, not `_`: an exhaustive match drops the tag range check before the jump
@@ -4343,7 +4317,7 @@ impl<'p> Vm<'p> {
         if !r.is_object() {
             return self.send_op_full(code, base, top, pc);
         }
-        let class = self.heap.get(r).class;
+        let class = self.heap.class(r);
         let c = &self.caches[site as usize];
         // `fast` was decided when the cache was filled (`send_miss`).
         if c.serial == self.serial && c.class == class && c.fast != 0 && let Method::Func(id, owner, mid, cref) = c.method {
@@ -4390,18 +4364,16 @@ impl<'p> Vm<'p> {
         let c = &self.caches[site as usize];
         match c.method {
             Method::AttrReader(_) if c.serial == self.serial && c.class == class => {
-                let o = self.heap.get(r);
-                if o.shape == c.args {
-                    self.ec.regs[base + d as usize] = o.ivars.get(c.nargs as usize).copied().unwrap_or(Value::NIL);
+                if self.heap.shape(r) == c.args {
+                    self.ec.regs[base + d as usize] = self.heap.slots(r).get(c.nargs as usize).copied().unwrap_or(Value::NIL);
                     return Ok(false);
                 }
             }
             // The shape is not frozen and has the slot: no FrozenError, no new shape.
             Method::AttrWriter(_) if c.serial == self.serial && c.class == class => {
                 let (shape, slot, x) = (c.args, c.nargs as usize, self.ec.regs[base + c.fast as usize]);
-                let o = self.heap.get_mut(r);
-                if o.shape == shape {
-                    o.ivars[slot] = x;
+                if self.heap.shape(r) == shape {
+                    self.heap.slots_mut(r)[slot] = x;
                     self.ec.regs[base + d as usize] = x;
                     return Ok(false);
                 }
@@ -4447,7 +4419,7 @@ impl<'p> Vm<'p> {
             f.pc = pc as u32;
         }
         let r = self.ec.regs[base + recv as usize];
-        let class = if r.is_object() { self.heap.get(r).class } else { self.class_of(r) };
+        let class = if r.is_object() { self.heap.class(r) } else { self.class_of(r) };
         let c = &self.caches[site as usize];
         // `fast` was decided when the cache was filled (`send_miss`).
         if c.serial == self.serial && c.class == class && c.fast != 0 && let Method::Func(id, owner, mid, cref) = c.method {
@@ -4520,7 +4492,7 @@ impl<'p> Vm<'p> {
         if !r.is_object() {
             return;
         }
-        let shape = self.heap.get(r).shape;
+        let shape = self.heap.shape(r);
         let slot = match self.shapes.index(shape, name) {
             None => u16::MAX,
             Some(i) => match u16::try_from(i) {
@@ -4541,7 +4513,7 @@ impl<'p> Vm<'p> {
         if !r.is_object() {
             return;
         }
-        let shape = self.heap.get(r).shape;
+        let shape = self.heap.shape(r);
         let (Some(slot), Ok(arg)) = (self.shapes.index(shape, name), u16::try_from(arg)) else { return };
         let Ok(slot) = u16::try_from(slot) else { return };
         let c = &mut self.caches[site as usize];
@@ -4641,12 +4613,8 @@ impl<'p> Vm<'p> {
         let r = self.ec.regs[base + a as usize];
         if r.is_object() && self.redefined[BinaryOp::Ltlt as usize] & ARRAY_FLAG == 0 {
             let x = self.ec.regs[base + b as usize];
-            let o = self.heap.get_mut(r);
-            if o.class == ClassId::ARRAY && !crate::shape::is_frozen(o.shape) && let Body::Array(v) = &mut o.body {
-                let before = v.capacity();
-                v.push(x);
-                let grown = v.capacity() - before;
-                self.heap.charge(grown * size_of::<Value>());
+            if self.heap.class(r) == ClassId::ARRAY && !crate::shape::is_frozen(self.heap.shape(r)) && self.heap.array(r).is_some() {
+                self.heap.array_push(r, x);
                 self.ec.regs[base + d as usize] = r;
                 return Ok(false);
             }
@@ -4723,8 +4691,7 @@ impl<'p> Vm<'p> {
                 return jump(false, self.cur().home as usize, reg!(v));
             }
             Op::NewEnv(d, outer, size) => {
-                let parent = reg!(outer);
-                (d, self.alloc(Object::new(ClassId::ENV, Body::Env { parent, vars: vec![Value::NIL; size as usize] })))
+                (d, self.new_env(reg!(outer), size as usize))
             }
             Op::BlockProc(d) => (d, self.block_to_proc(self.real_blk(self.cur()))),
             Op::NewLambda(d, e, func) => {
@@ -4732,7 +4699,7 @@ impl<'p> Vm<'p> {
                 // registers are read after it was made.
                 let outer = self.block_to_proc(self.real_blk(self.cur()));
                 let data = ProcData { func, self_v: reg!(0), env: reg!(e), method: self.cur().method(), cref: self.cur().cref, home: 0, lambda: true, sym: None, outer, brk: NO_BLOCK };
-                (d, self.alloc(Object::new(ClassId::PROC, Body::Proc(data))))
+                (d, self.new_proc(data))
             }
             Op::DefineMethod(mid, func) | Op::DefineSingletonMethod(_, mid, func) => {
                 let c = match op {
@@ -4911,8 +4878,8 @@ impl<'p> Vm<'p> {
                 let elems = match self.array(x) {
                     Some(a) => a.to_vec(),
                     None if x == Value::NIL => Vec::new(),
-                    None => match &self.heap_body(x) {
-                        Some(Body::Range(b, ..)) if b.is_fixnum() || *b == Value::NIL => self.range_to_a(x)?,
+                    None => match self.heap.range(x) {
+                        Some((b, ..)) if b.is_fixnum() || b == Value::NIL => self.range_to_a(x)?,
                         _ => self.splat_to_a(x, top)?,
                     },
                 };
@@ -4944,7 +4911,7 @@ impl<'p> Vm<'p> {
                 }
                 // read again: the `<=>` call may have moved them
                 let (b, e) = (reg!(rb), reg!(re));
-                (d, self.alloc(Object::new_frozen(ClassId::RANGE, Body::Range(b, e, matches!(op, Op::NewRangeExclusive(..))))))
+                (d, self.new_range(ClassId::RANGE, b, e, matches!(op, Op::NewRangeExclusive(..))))
             }
             // `run` did the cache hits but the set that adds a slot.
             Op::GetInstanceVariable(d, ..) | Op::GetInstanceVariableBranch(d, ..) => (d, self.get_ivar_miss(code, pc, reg!(0))),
@@ -4952,13 +4919,10 @@ impl<'p> Vm<'p> {
                 let (name, ic) = code.ivar_name(pc - 1);
                 let (s, x, c) = (reg!(0), reg!(v), self.ivcs[ic as usize]);
                 // A set that adds the slot (one of an existing slot whose op missed fills the op).
-                if s.is_object() && c.shape != c.next && self.heap.get(s).shape == c.shape {
-                    let o = self.heap.get_mut(s);
-                    let before = o.ivars.capacity();
-                    o.ivars.push(x);
-                    o.shape = c.next;
-                    let grown = o.ivars.capacity() - before;
-                    self.heap.charge(grown * size_of::<Value>());
+                if s.is_object() && c.shape != c.next && self.heap.shape(s) == c.shape {
+                    if self.heap.push_slot_to(s, c.index as usize, x, c.next) {
+                        self.note_slots(self.heap.class(s), c.index as usize + 1);
+                    }
                 } else {
                     self.set_ivar_miss(code, pc, s, name, x, ic)?;
                 }
@@ -5095,8 +5059,7 @@ impl<'p> Vm<'p> {
         let Op::OptAset(a, i, v, s) = code.ops[pc - 1].get() else { unreachable!("not opt_aset") };
         let (r, x, y) = (self.ec.regs[base + a as usize], self.ec.regs[base + i as usize], self.ec.regs[base + v as usize]);
         if x.is_fixnum() && r.is_object() && self.redefined[BOP_ASET] & ARRAY_FLAG == 0 {
-            let o = self.heap.get_mut(r);
-            if o.class == ClassId::ARRAY && !crate::shape::is_frozen(o.shape) && let Body::Array(elems) = &mut o.body {
+            if self.heap.class(r) == ClassId::ARRAY && !crate::shape::is_frozen(self.heap.shape(r)) && let Some(elems) = self.heap.array_mut(r) {
                 let x = x.as_fixnum();
                 let x = if x < 0 { x.wrapping_add(elems.len() as i64) } else { x };
                 // Past the end (filling with nil) and the errors are the builtin's.
@@ -5140,15 +5103,8 @@ impl<'p> Vm<'p> {
         };
         let r = self.ec.regs[base + a as usize];
         if r.is_object() {
-            let o = self.heap.get(r);
             let redefined = self.redefined[bop];
-            let n = match &o.body {
-                Body::Array(v) if o.class == ClassId::ARRAY && redefined & ARRAY_FLAG == 0 => Some(v.len()),
-                Body::String(b) if o.class == ClassId::STRING && redefined & STRING_FLAG == 0 => Some(crate::builtins::char_len(b)),
-                Body::Hash(h) if o.class == ClassId::HASH && redefined & HASH_FLAG == 0 => Some(h.len()),
-                _ => None,
-            };
-            if let Some(n) = n {
+            if let Some(n) = self.size_of_kind(r, redefined) {
                 self.ec.regs[base + d as usize] = Value::fixnum(n as i64).expect("a length");
                 return Ok(false);
             }
@@ -5202,58 +5158,119 @@ impl<'p> Vm<'p> {
 
     // --- objects that builtins and the interpreter share
 
-    // The typed constructors (docs/heap2.md 6.2).  Each is an allocation: it may collect, and
-    // the values handed to it are roots of that collection.
+    // The typed constructors (docs/heap2.md 6.2).  Each is an allocation: it collects first if
+    // a collection is due, with the values it was handed as roots (6.5.3 (2)), and makes the
+    // object after it.
 
     /// An object with instance variables only.
     #[inline]
-    pub(crate) fn new_object(&mut self, class: ClassId) -> Value { self.alloc(Object::plain(class)) }
+    pub(crate) fn new_object(&mut self, class: ClassId) -> Value {
+        if self.heap.due() {
+            self.collect(class, &mut ());
+        }
+        self.heap.new_object(class)
+    }
 
     #[inline]
     pub(crate) fn new_string(&mut self, bytes: Vec<u8>) -> Value { self.new_string_of(ClassId::STRING, bytes) }
 
     /// A String of `class` (String or a subclass).
     #[inline]
-    pub(crate) fn new_string_of(&mut self, class: ClassId, bytes: Vec<u8>) -> Value { self.alloc(Object::string(class, bytes)) }
+    pub(crate) fn new_string_of(&mut self, class: ClassId, bytes: Vec<u8>) -> Value {
+        if self.heap.due() {
+            self.collect(class, &mut ());
+        }
+        self.heap.new_string(class, bytes)
+    }
 
     #[inline]
     pub(crate) fn new_array(&mut self, elems: Vec<Value>) -> Value { self.new_array_of(ClassId::ARRAY, elems) }
 
     /// An Array of `class` (Array or a subclass).
     #[inline]
-    pub(crate) fn new_array_of(&mut self, class: ClassId, elems: Vec<Value>) -> Value { self.alloc(Object::array(class, elems)) }
+    pub(crate) fn new_array_of(&mut self, class: ClassId, mut elems: Vec<Value>) -> Value {
+        if self.heap.due() {
+            self.collect(class, &mut elems);
+        }
+        self.heap.new_array(class, elems)
+    }
 
     /// A Float that is not a flonum (`new_float` chooses).
-    pub(crate) fn new_float_object(&mut self, d: f64) -> Value { self.alloc(Object::float(d)) }
+    pub(crate) fn new_float_object(&mut self, d: f64) -> Value {
+        if self.heap.due() {
+            self.collect(ClassId::FLOAT, &mut ());
+        }
+        self.heap.new_float(ClassId::FLOAT, d)
+    }
 
     /// A Range (frozen from the start).
-    pub(crate) fn new_range(&mut self, class: ClassId, b: Value, e: Value, excl: bool) -> Value { self.alloc(Object::range(class, b, e, excl)) }
+    pub(crate) fn new_range(&mut self, class: ClassId, b: Value, e: Value, excl: bool) -> Value {
+        let mut ends = [b, e];
+        if self.heap.due() {
+            self.collect(class, &mut ends);
+        }
+        self.heap.new_range(class, ends[0], ends[1], excl)
+    }
 
     /// An environment of `n` variables (nil) inside `parent`.
-    pub(crate) fn new_env(&mut self, parent: Value, n: usize) -> Value { self.alloc(Object::env(parent, n)) }
+    pub(crate) fn new_env(&mut self, mut parent: Value, n: usize) -> Value {
+        if self.heap.due() {
+            self.collect(ClassId::ENV, &mut parent);
+        }
+        self.heap.new_env(ClassId::ENV, parent, n)
+    }
 
-    pub(crate) fn new_proc(&mut self, data: ProcData) -> Value { self.alloc(Object::proc(data)) }
+    pub(crate) fn new_proc(&mut self, mut data: ProcData) -> Value {
+        if self.heap.due() {
+            self.collect(ClassId::PROC, &mut data);
+        }
+        self.heap.new_proc(ClassId::PROC, data)
+    }
 
-    pub(crate) fn new_method(&mut self, class: ClassId, data: MethodData) -> Value { self.alloc(Object::method(class, data)) }
+    pub(crate) fn new_method(&mut self, class: ClassId, mut data: MethodData) -> Value {
+        if self.heap.due() {
+            self.collect(class, &mut data);
+        }
+        self.heap.new_method(class, data)
+    }
 
-    pub(crate) fn new_binding(&mut self, class: ClassId, data: BindingData) -> Value { self.alloc(Object::binding(class, data)) }
+    pub(crate) fn new_binding(&mut self, class: ClassId, mut data: BindingData) -> Value {
+        if self.heap.due() {
+            self.collect(class, &mut data);
+        }
+        self.heap.new_binding(class, data)
+    }
 
     /// A Fiber object for entry `i` of the table of fibers.
-    pub(crate) fn new_fiber(&mut self, class: ClassId, i: u32) -> Value { self.alloc(Object::fiber(class, i)) }
+    pub(crate) fn new_fiber(&mut self, class: ClassId, i: u32) -> Value {
+        if self.heap.due() {
+            self.collect(class, &mut ());
+        }
+        self.heap.new_fiber(class, i)
+    }
 
     /// A Hash (`RHash`), a Bignum (`BigInt`), a Regexp (`RegexpData`), a MatchData
     /// (`MatchDataData`) or an exception (`ExceptionData`) of `class`.
     #[inline]
-    pub(crate) fn new_external<T: External>(&mut self, class: ClassId, payload: T) -> Value { self.alloc(T::object(class, payload)) }
-
-    /// An exception with the instance variables `ivars` (set before the allocation: their
-    /// values are its roots).
-    pub(crate) fn new_exception(&mut self, class: ClassId, data: ExceptionData, ivars: &[(Sym, Value)]) -> Value {
-        let mut o = ExceptionData::object(class, data);
-        for &(name, v) in ivars {
-            self.shapes.set_new(&mut o, name, v);
+    pub(crate) fn new_external<T: External>(&mut self, class: ClassId, mut payload: T) -> Value {
+        if self.heap.due() {
+            self.collect(class, &mut payload);
         }
-        self.alloc(o)
+        self.heap.new_external(class, payload)
+    }
+
+    /// An exception with the instance variables `ivars`: their values are roots of the
+    /// allocation, and set after it (no GC point between).
+    pub(crate) fn new_exception(&mut self, class: ClassId, data: ExceptionData, ivars: &[(Sym, Value)]) -> Value {
+        let mut pending = (data, ivars.iter().map(|x| x.1).collect::<Vec<Value>>());
+        if self.heap.due() {
+            self.collect(class, &mut pending);
+        }
+        let o = self.heap.new_external(class, pending.0);
+        for (&(name, _), &v) in ivars.iter().zip(&pending.1) {
+            self.shapes.set(&mut self.heap, o, name, v);
+        }
+        o
     }
 
     /// The largest number of slots an instance of `class` was seen with (`Class::slots_hint`).
@@ -5291,8 +5308,21 @@ impl<'p> Vm<'p> {
     #[inline]
     pub(crate) fn env_vars(&self, e: Value) -> &[Value] { self.heap.env_vars(e) }
 
-    /// The body of a heap object (`None` for an immediate): for `slow_op`'s `SplatArray` (H1b's).
-    fn heap_body(&self, v: Value) -> Option<&Body> { v.is_object().then(|| &self.heap.get(v).body) }
+    /// `opt_size`'s cases for the object `r`: the length of an Array, a String or a Hash whose
+    /// method is not redefined (`redefined`: the flags of `size` or `length`).
+    #[inline(always)]
+    pub(crate) fn size_of_kind(&self, r: Value, redefined: u16) -> Option<usize> {
+        let class = self.heap.class(r);
+        if class == ClassId::ARRAY && redefined & ARRAY_FLAG == 0 {
+            self.heap.array(r).map(|v| v.len())
+        } else if class == ClassId::STRING && redefined & STRING_FLAG == 0 {
+            self.heap.string(r).map(crate::builtins::char_len)
+        } else if class == ClassId::HASH && redefined & HASH_FLAG == 0 {
+            self.heap.external::<crate::hash::RHash>(r).map(|h| h.len())
+        } else {
+            None
+        }
+    }
 
     /// Range#to_a (and a splat of a Range): an endless one is a RangeError, as CRuby's.
     pub(crate) fn range_to_a(&self, r: Value) -> Result<Vec<Value>> {
