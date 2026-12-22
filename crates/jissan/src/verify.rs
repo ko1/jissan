@@ -63,6 +63,10 @@ impl V<'_> {
                 self.int(a)?;
                 self.int(b)
             }
+            Test::CmpMem(_, a, m) => {
+                self.int(a)?;
+                self.mem(&m)
+            }
             Test::FCmp(_, a, b) => {
                 self.float(a)?;
                 self.float(b)
@@ -162,6 +166,13 @@ impl V<'_> {
                     return self.err("an immediate as a call target");
                 }
                 self.int(*target)?;
+                inst.dst.map(|_| I64)
+            }
+            Op::CallJitMem { cell, .. } => {
+                if let Opnd::Pin(Pin::Regs | Pin::Frame) = cell.base {
+                    return self.err("a call target read from a pin that the call advances");
+                }
+                self.mem(cell)?;
                 inst.dst.map(|_| I64)
             }
             Op::PatchPoint(e) => {

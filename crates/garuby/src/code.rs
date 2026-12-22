@@ -184,6 +184,9 @@ pub const OPT_LENGTH: u32 = 1 << 31;
 
 /// `Op::Enter`'s operand from here on: the function is compiled.
 pub const ENTER_JIT: u32 = 1 << 31;
+/// With `ENTER_JIT`: the body is entered by `Vm::enter_jit_calls` (it calls natively, or
+/// assumes the class of `self`).
+pub const ENTER_CALLS: u32 = 1 << 30;
 
 /// The index of a send site in the three bytes after an `Op`'s tag, so that an `opt_*` op with
 /// three registers stays 16 bytes.

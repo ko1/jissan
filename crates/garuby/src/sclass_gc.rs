@@ -235,6 +235,10 @@ impl Vm<'_> {
         }
         // The inline caches, `send_cache` and the constant caches may name a released id.
         self.serial += 1;
+        // So may machine code: its calls of a released class's methods, its `self`'s class.
+        if self.jit.has_calls() {
+            self.jit_classes_released(&is_dead);
+        }
         super::const_changed();
     }
 }

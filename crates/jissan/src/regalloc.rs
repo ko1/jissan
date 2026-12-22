@@ -122,7 +122,7 @@ pub fn allocate(f: &Func, target: &Target) -> Alloc {
                     Some(Hint::Val(a))
                 }
                 Op::Un(_, Opnd::Val(a)) | Op::FBin(_, a, _) => Some(Hint::Val(a)),
-                Op::CallRt { .. } | Op::CallJit { .. } => Some(Hint::Reg(target.ret_reg)),
+                Op::CallRt { .. } | Op::CallJit { .. } | Op::CallJitMem { .. } => Some(Hint::Reg(target.ret_reg)),
                 _ => None,
             };
             in_sync[d.0 as usize] = matches!(inst.op, Op::LoadSlot(h) if f.info(d).home == Some(h));

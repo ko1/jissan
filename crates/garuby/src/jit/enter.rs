@@ -2,7 +2,8 @@
 //! machine code, and the entries machine code calls with the VM as a raw pointer.  Their
 //! bodies are safe code (`jit/rt.rs`).
 
-use crate::vm::Vm;
+use crate::value::Value;
+use crate::vm::{Frame, Vm};
 
 /// Runs the body at `body` on the frame whose registers are at `regs` and whose record is at
 /// `frame`.  The body is one this VM's backend installed.
@@ -15,16 +16,30 @@ pub(crate) fn call(vm: &mut Vm, body: usize, regs: usize, frame: usize) -> u64 {
     unsafe { jissan::mem::call(trampoline, body, vm as *mut Vm as usize, regs, frame) }
 }
 
-/// `Interp`: the interpreter's op before `pc` (`Vm::jit_op`).
-pub(crate) extern "sysv64" fn jit_op(vm: *mut Vm, pc: u64) -> u64 {
+/// `Interp`: the interpreter's op before `pc` (`Vm::jit_op`) in the frame whose record is at
+/// `frame`.
+pub(crate) extern "sysv64" fn jit_op(vm: *mut Vm, pc: u64, frame: *mut Frame) -> u64 {
+    // J4e: `frame` is the pinned register `r13`: the record of the frame that runs, in the
+    // frame stack of the context running (the interpreter pushed it, or machine code wrote
+    // it below the limit of `Ctx::jit_limit`; it may be past the stack's length, which
+    // machine code does not keep: `set_frames`).  Nothing else refers to the record here.
+    let (func, base) = unsafe { (*frame).jit_at(pc as u32) };
     // J4: `vm` is the pinned register `call` set; the Rust frame that entered the body uses
     // nothing of the VM until the body returns, so this is the only reference in use.
     let vm = unsafe { &mut *vm };
-    vm.jit_op(pc as usize)
+    vm.jit_op(pc as usize, func, base, Some(frame as usize))
 }
 
-/// A side exit (`Vm::jit_exit`): `saved` is what the stub's code pushed.
-pub(crate) extern "sysv64" fn jit_exit(vm: *mut Vm, id: u64, saved: *const u64) -> u64 {
+/// `jit_op` for a body whose frame is the one on top of the frame stack (not `BodyInfo::native`).
+pub(crate) extern "sysv64" fn jit_op_top(vm: *mut Vm, pc: u64) -> u64 {
+    // J4: as `jit_op`.
+    let vm = unsafe { &mut *vm };
+    vm.jit_op_top(pc as usize)
+}
+
+/// A side exit (`Vm::jit_exit`): `saved` is what the stub's code pushed, `frame` the record
+/// of the frame that leaves (`r13`).
+pub(crate) extern "sysv64" fn jit_exit(vm: *mut Vm, id: u64, saved: *const u64, frame: *const Frame) -> u64 {
     // J4: as `jit_op`.
     let vm = unsafe { &mut *vm };
     let words = jissan::SAVED_WORDS + vm.jit.exits[id as usize].stack as usize;
@@ -32,7 +47,39 @@ pub(crate) extern "sysv64" fn jit_exit(vm: *mut Vm, id: u64, saved: *const u64) 
     // and passes their address (jissan's emitter); the record has the frame's size.  Nothing
     // else reads or writes them until this returns.
     let saved = unsafe { std::slice::from_raw_parts(saved, words) };
-    vm.jit_exit(id as usize, saved)
+    vm.jit_exit(id as usize, saved, frame as usize)
+}
+
+/// The thunk's call (`Vm::jit_run`): the interpreter runs the frame whose record machine code
+/// wrote at `frame`.
+pub(crate) extern "sysv64" fn jit_run(vm: *mut Vm, frame: *const Frame) -> u64 {
+    // J4: as `jit_op`.
+    let vm = unsafe { &mut *vm };
+    vm.jit_run(frame as usize)
+}
+
+/// The class of the receiver of a native call, for its guard.  It allocates nothing and
+/// reads no frame.
+pub(crate) extern "sysv64" fn jit_class(vm: *mut Vm, v: u64) -> u64 {
+    // J4: as `jit_op`.
+    let vm = unsafe { &mut *vm };
+    vm.class_of(Value::from_raw(v)).0 as u64
+}
+
+/// Makes `frames` (a context's frame stack) `depth` records long: machine code pushes a
+/// frame by writing its record and pops it by returning, without the length.  `depth` is from
+/// machine code's `r13` (`Vm::jit_sync`).
+pub(crate) fn set_frames(frames: &mut Vec<Frame>, depth: usize) {
+    if depth <= frames.len() {
+        frames.truncate(depth);
+    } else {
+        assert!(depth <= frames.capacity(), "a frame record past the frame stack");
+        // J4f: the records up to `depth` are within the capacity (checked), and each was
+        // written whole by the interpreter (a frame it pushed and popped since) or by machine
+        // code (`lower::frame_record`, every field but `dst`, which is not read of such a
+        // frame and is an integer whatever it holds).
+        unsafe { frames.set_len(depth) }
+    }
 }
 
 /// Exit stress (`Vm::jit_stress`).

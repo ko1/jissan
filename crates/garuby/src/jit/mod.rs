@@ -14,7 +14,7 @@ pub(crate) mod enter;
 pub mod kassan;
 pub mod lower;
 
-use crate::code::{Code, ENTER_JIT, LowerMap, Op};
+use crate::code::{Code, ENTER_CALLS, ENTER_JIT, LowerMap, Op};
 use crate::insn::{FuncId, Insn};
 use crate::vm::Vm;
 
@@ -96,18 +96,90 @@ pub const DEFAULT_EXIT_LIMIT: u32 = 100;
 /// the profile had not seen (`Vm::jit_learn`): each costs about 5 times the op in `run`.
 pub const LEARN_OPS: u32 = 1 << 16;
 
+/// What is known of a body besides its `Entry` (which `enter_jit` reads).
+#[derive(Clone, Copy, Debug)]
+pub struct BodyInfo {
+    /// The class of `self` it assumes.
+    pub self_class: Option<u32>,
+    /// Its patch points were made jumps: what it assumed of the method tables is gone.
+    pub patched: bool,
+    /// Its patch points: `len` of `Jit::patch_sites` from `sites`.
+    sites: u32,
+    len: u32,
+    /// It calls natively, or was made when a cell for its function existed: its calls of
+    /// `jit_op` tell its frame, so that it may run with the frame stack's length and `sp` not
+    /// up to date.  Else it is entered from the interpreter only (which keeps them), and a
+    /// native call of its function runs the thunk.
+    pub native: bool,
+    /// Machine code may call it: `native`, and its native frame is small (`MAX_NATIVE_WORDS`).
+    direct: bool,
+}
+
+/// A function's body that was retired for what it assumed (a method redefined, `self` of
+/// another class) is made again this often with native calls; then without.
+pub const MAX_REDONE: u8 = 8;
+/// And this often for sends that could be native calls only after it was compiled.
+pub const MAX_RELINKED: u8 = 4;
+/// The cells: the (function, class of `self`) pairs that machine code calls natively.  A
+/// send past them is the interpreter's.
+pub const CELLS: usize = 1024;
+/// A body with a larger native frame is not called natively: `MAX_FRAMES` frames of machine
+/// code are on the native stack between two checks of it (`Vm::run`'s), and a fiber's has
+/// 1 MiB to spare (fiber.rs `NATIVE_MARGIN`): 10,000 frames of 64 bytes are 640 KiB.
+const MAX_NATIVE_WORDS: u32 = 7;
+
+/// `Jit::cells`: at a fixed place in the VM, so that a call is `call [r12 + n]`.
+pub struct Cells([usize; CELLS]);
+
+impl Default for Cells {
+    fn default() -> Self { Cells([0; CELLS]) }
+}
+
+/// Where machine code finds what a native call reads and writes: the fields of a frame
+/// record, and (from the VM) the frame serial, the limit of native calls and the cells.
+#[derive(Clone, Copy, Debug)]
+pub struct Layout {
+    pub frame_size: i32,
+    pub f_func: i32,
+    pub f_base: i32,
+    pub f_pc: i32,
+    pub f_blk: i32,
+    pub f_own: i32,
+    pub f_cref: i32,
+    pub f_flags: i32,
+    pub f_owner: i32,
+    pub f_mid: i32,
+    pub f_home: i32,
+    /// The flags of a frame that machine code pushes.
+    pub native_flags: u32,
+    pub no_block: u32,
+    pub vm_frame_serial: i32,
+    pub vm_limit: i32,
+    pub vm_cells: i32,
+}
+
 /// The addresses machine code calls, and where it reads the VM.
 pub struct Helpers {
     pub op: usize,
     pub exit: usize,
     pub stress: usize,
+    pub class_of: usize,
     /// The offset of `Vm::redefined[0]` (16-bit entries), Integer's bit and Float's.
     pub redefined: (usize, i64, i64),
+    pub layout: Layout,
 }
 
-fn helpers() -> Helpers {
+/// `native`: the body calls natively or may be called so.
+fn helpers(native: bool) -> Helpers {
     let addr = |f: *const ()| f as usize;
-    Helpers { op: addr(enter::jit_op as *const ()), exit: addr(enter::jit_exit as *const ()), stress: addr(enter::jit_stress as *const ()), redefined: Vm::jit_redefined() }
+    Helpers {
+        op: if native { addr(enter::jit_op as *const ()) } else { addr(enter::jit_op_top as *const ()) },
+        exit: addr(enter::jit_exit as *const ()),
+        stress: addr(enter::jit_stress as *const ()),
+        class_of: addr(enter::jit_class as *const ()),
+        redefined: Vm::jit_redefined(),
+        layout: Vm::jit_layout(),
+    }
 }
 
 /// The calls of a function (and the turns of a loop) before it is compiled, unless
@@ -138,10 +210,12 @@ pub struct Options {
     pub dump: u8,
     /// `--jit-code-size=N`, in MiB.
     pub code_mib: u32,
+    /// `GARUBY_JIT_PERF_MAP=1`: `/tmp/perf-<pid>.map` names the machine code, for `perf`.
+    pub perf_map: bool,
 }
 
 impl Default for Options {
-    fn default() -> Self { Options { on: false, threshold: DEFAULT_THRESHOLD, stats: 0, exit_stress: 0, exit_limit: DEFAULT_EXIT_LIMIT, dump: 0, code_mib: DEFAULT_CODE_MIB } }
+    fn default() -> Self { Options { on: false, threshold: DEFAULT_THRESHOLD, stats: 0, exit_stress: 0, exit_limit: DEFAULT_EXIT_LIMIT, dump: 0, code_mib: DEFAULT_CODE_MIB, perf_map: false } }
 }
 
 impl Options {
@@ -166,6 +240,7 @@ impl Options {
         if let Some(n) = num("GARUBY_JIT_EXIT_LIMIT", 0)? {
             o.exit_limit = n;
         }
+        o.perf_map = std::env::var("GARUBY_JIT_PERF_MAP").is_ok_and(|v| v == "1");
         Ok(o)
     }
 
@@ -243,6 +318,35 @@ pub struct Jit {
     failed: Vec<String>,
     /// The counting ops that were replaced: (count, is a loop, function, pc).
     retired: Vec<(u32, bool, u32, u32)>,
+    /// By body, as `entries`.
+    pub(crate) info: Vec<BodyInfo>,
+    /// By function: the body its `Enter` names.
+    pub(crate) live: Vec<Option<u32>>,
+    /// By function: the bodies retired for what they assumed (`MAX_REDONE`).
+    pub(crate) redone: Vec<u8>,
+    /// By function: a body was entered with `self` of another class than it assumed (the next
+    /// assumes none).
+    pub(crate) poly: Vec<bool>,
+    /// The native calls of the bodies not patched: (body, the receiver's class, the method's name).
+    pub(crate) deps: Vec<(u32, u32, u32)>,
+    patch_sites: Vec<jissan::PatchSite>,
+    /// The machine code to call for a function entered with `self` of a class (`cell_keys`):
+    /// its body, or `thunk`.  Read by machine code at each native call.
+    cells: Cells,
+    cell_keys: Vec<(u32, u32)>,
+    cell_of: std::collections::HashMap<(u32, u32), u32>,
+    /// Machine code that has the interpreter run the frame its caller pushed (`Vm::jit_run`).
+    thunk: usize,
+    /// By function: the bodies retired for sends that could be native calls only after
+    /// they were made (`Vm::jit_late`).
+    pub(crate) relinked: Vec<u8>,
+    /// By send site: a body was compiled when its cache held a method to call natively.
+    pub(crate) site_seen: Vec<bool>,
+    /// A body with native calls or an assumed class exists: the VM tells of changes.
+    native: bool,
+    /// The bodies patched.
+    invalidated: u32,
+    perf_map: Option<std::fs::File>,
 }
 
 impl Jit {
@@ -281,6 +385,82 @@ impl Jit {
 
     /// Is `body` code the backend installed?
     pub(crate) fn owns(&self, body: usize) -> bool { self.backend.as_ref().is_some_and(|b| b.mem().contains(body)) }
+
+    /// Does machine code assume anything of the method tables or of classes?  (Then the VM
+    /// tells: `Vm::jit_methods_changed` and the others.)
+    #[inline]
+    pub(crate) fn has_calls(&self) -> bool { self.native }
+
+    /// Is any function entered by machine code?
+    #[inline]
+    pub(crate) fn has_bodies(&self) -> bool { !self.entries.is_empty() }
+
+    pub(crate) fn cells_offset() -> usize { std::mem::offset_of!(Jit, cells) }
+
+    pub(crate) fn see_site(&mut self, site: u32) {
+        if self.site_seen.len() <= site as usize {
+            self.site_seen.resize(site as usize + 1, false);
+        }
+        self.site_seen[site as usize] = true;
+    }
+
+    /// The cell of `func` entered with `self` of `class`; None: no cell is left.
+    pub(crate) fn cell(&mut self, func: u32, class: u32) -> Option<u32> {
+        if let Some(&c) = self.cell_of.get(&(func, class)) {
+            return Some(c);
+        }
+        let c = self.cell_keys.len();
+        if c >= CELLS || self.thunk == 0 {
+            return None;
+        }
+        self.cell_keys.push((func, class));
+        self.cell_of.insert((func, class), c as u32);
+        self.cells.0[c] = self.target(func, class);
+        Some(c as u32)
+    }
+
+    /// What a native call of `func` with `self` of `class` calls now: the function's body, if
+    /// it takes such a `self` and can be called natively; else the thunk.
+    fn target(&self, func: u32, class: u32) -> usize {
+        match self.live.get(func as usize).copied().flatten() {
+            Some(e) if self.info[e as usize].direct && self.info[e as usize].self_class.is_none_or(|c| c == class) => self.entries[e as usize].body,
+            _ => self.thunk,
+        }
+    }
+
+    /// After `func` got a body or lost it.
+    pub(crate) fn refresh_cells(&mut self, func: u32) {
+        for c in 0..self.cell_keys.len() {
+            let (f, class) = self.cell_keys[c];
+            if f == func {
+                self.cells.0[c] = self.target(f, class);
+            }
+        }
+    }
+
+    /// Makes the patch points of the body `entry` jumps to their exits.
+    pub(crate) fn patch(&mut self, entry: usize) {
+        let i = self.info[entry];
+        let b = self.backend.as_mut().expect("a body without a backend");
+        for s in &self.patch_sites[i.sites as usize..(i.sites + i.len) as usize] {
+            b.patch(s).expect("a patch point of installed code");
+        }
+        self.invalidated += 1;
+    }
+
+    /// `GARUBY_JIT_PERF_MAP`: a line of `/tmp/perf-<pid>.map`.
+    fn map_line(&mut self, at: usize, len: usize, name: &str) {
+        use std::io::Write;
+        if !self.opts.perf_map {
+            return;
+        }
+        if self.perf_map.is_none() {
+            self.perf_map = std::fs::File::create(format!("/tmp/perf-{}.map", std::process::id())).ok();
+        }
+        if let Some(f) = &mut self.perf_map {
+            let _ = writeln!(f, "{at:x} {len:x} {name}");
+        }
+    }
 }
 
 impl<'p> Vm<'p> {
@@ -330,10 +510,14 @@ impl<'p> Vm<'p> {
         if self.jit.bodies.len() <= fi {
             self.jit.bodies.resize(fi + 1, 0);
             self.jit.no_hoist.resize(fi + 1, false);
+            self.jit.live.resize(fi + 1, None);
+            self.jit.redone.resize(fi + 1, 0);
+            self.jit.poly.resize(fi + 1, false);
+            self.jit.relinked.resize(fi + 1, 0);
         }
         let made = self.jit.bodies[fi];
         match self.compile(f, made) {
-            Ok(body) => {
+            Ok((body, info, calls)) => {
                 // No `return` op: the function never returns, the pc is not used.
                 let ret = code.ops.iter().enumerate().find_map(|(pc, op)| match op.get() {
                     Op::Return(r) => Some((pc as u32, r)),
@@ -343,9 +527,15 @@ impl<'p> Vm<'p> {
                 let limit = if self.jit.opts.exit_stress != 0 { 0 } else { self.jit.opts.exit_limit.checked_shl(made as u32).unwrap_or(u32::MAX) };
                 self.jit.bodies[fi] = made + 1;
                 self.jit.entries.push(Entry { body, ret: ret.unwrap_or((0, 0)), func: f.0, limit });
+                self.jit.info.push(info);
                 let n = self.jit.entries.len() - 1;
-                cell.set(Op::Enter(ENTER_JIT + n as u32));
-                self.enter_jit(n)
+                self.jit.live[fi] = Some(n as u32);
+                self.jit.refresh_cells(f.0);
+                // `enter_jit_calls` for a body that calls natively or assumes `self`'s class
+                let n = n as u32 | if calls || info.self_class.is_some() { ENTER_CALLS } else { 0 };
+                self.jit.native |= n & ENTER_CALLS != 0;
+                cell.set(Op::Enter(ENTER_JIT + n));
+                self.enter_jit(n as usize)
             }
             Err(why) => {
                 self.jit.failed.push(format!("{} (func{}): {why}", code.name, f.0));
@@ -357,9 +547,10 @@ impl<'p> Vm<'p> {
     /// The machine code of `f`: its entry.  Err: why there is none.  `made`: its bodies so
     /// far; after one was given up no op whose send ever ran is typed for Fixnums, and its
     /// last one has no flonum op that leaves.
+    /// With the entry: what else is known of the body, and whether it calls natively.
     #[cold]
     #[inline(never)]
-    fn compile(&mut self, f: FuncId, made: u8) -> Result<usize, String> {
+    fn compile(&mut self, f: FuncId, made: u8) -> Result<(usize, BodyInfo, bool), String> {
         let Some((func, map)) = self.jit_input(f) else { return Err("no map".to_string()) };
         let code = self.codes[f.0 as usize];
         self.jit.hot_insts += map.inst_pc.len() as u64;
@@ -367,21 +558,31 @@ impl<'p> Vm<'p> {
         if map.inst_pc.len() > MAX_INSTS {
             return Err(format!("more than {MAX_INSTS} instructions"));
         }
+        // The backend first: the cells of native calls hold the thunk.
+        if self.jit.backend.is_none() {
+            let mut b = jissan::Jit::new((self.jit.opts.code_mib as usize) << 20).map_err(|e| e.to_string())?;
+            self.jit.trampoline = b.mem().trampoline();
+            let mut t = jissan::tossan::Func::new("thunk", 0);
+            let blk = t.block();
+            let r = t.ins(blk, jissan::tossan::Op::CallRt { helper: enter::jit_run as *const () as usize, args: vec![jissan::tossan::Pin::Vm.into(), jissan::tossan::Pin::Frame.into()] });
+            t.term(blk, jissan::tossan::Term::Ret(r.into()));
+            let c = b.compile(&t, &jissan::Options::default()).map_err(|e| e.to_string())?;
+            self.jit.thunk = c.entry;
+            self.jit.backend = Some(b);
+            self.jit.map_line(c.entry, c.bytes.len(), "garuby:(interpreter thunk)");
+        }
         let dump = self.jit.opts.dump;
         let no_hoist = self.jit.no_hoist.get(f.0 as usize).copied().unwrap_or(false);
-        let (k, assumed) = build::build(func, map, code, &self.jit.profile, made > 0, no_hoist, made + 1 >= MAX_BODIES)?;
+        let sites = self.jit_sites(f, code).unwrap_or_default();
+        let (k, assumed) = build::build(func, map, code, &self.jit.profile, &sites, made > 0, no_hoist, made + 1 >= MAX_BODIES)?;
         if dump & DUMP_KASSAN != 0 {
             eprint!("; kassan of func{}\n{k}", f.0);
         }
         kassan::verify(&k).map_err(|e| format!("invalid KASSAN: {}", e.join("; ")))?;
-        let l = lower::lower(&k, map, &helpers(), self.jit.opts.exit_stress != 0)?;
+        let native = !k.calls.is_empty() || self.jit.cell_keys.iter().any(|c| c.0 == f.0);
+        let l = lower::lower(&k, map, &helpers(native), self.jit.opts.exit_stress != 0)?;
         if dump & DUMP_TOSSAN != 0 {
             eprint!("; tossan of func{}\n{}", f.0, l.f);
-        }
-        if self.jit.backend.is_none() {
-            let b = jissan::Jit::new((self.jit.opts.code_mib as usize) << 20).map_err(|e| e.to_string())?;
-            self.jit.trampoline = b.mem().trampoline();
-            self.jit.backend = Some(b);
         }
         let opts = jissan::Options { stub_base: self.jit.exits.len() as u64, ..Default::default() };
         let c = self.jit.backend.as_mut().unwrap().compile(&l.f, &opts).map_err(|e| e.to_string())?;
@@ -418,7 +619,17 @@ impl<'p> Vm<'p> {
         }
         self.jit.compiled += 1;
         self.jit.code_bytes += c.bytes.len();
-        Ok(c.entry)
+        // What it assumes: its native calls (told of by `jit_methods_changed`), and the patch
+        // points that end them.
+        let entry = self.jit.entries.len() as u32;
+        self.jit.deps.extend(k.calls.iter().map(|c| (entry, c.class, c.mid)));
+        let info = BodyInfo { self_class: k.self_class, patched: false, sites: self.jit.patch_sites.len() as u32, len: c.patch_points.len() as u32, native, direct: native && c.stack_slots <= MAX_NATIVE_WORDS };
+        self.jit.patch_sites.extend(c.patch_points.iter().copied());
+        if self.jit.opts.perf_map {
+            let block = if code.block_level > 0 { "block in " } else { "" };
+            self.jit.map_line(c.entry, c.bytes.len(), &format!("garuby:{block}{} ({}:{})", code.name, self.files[code.file as usize], code.lines.first().copied().unwrap_or(0)));
+        }
+        Ok((c.entry, info, !k.calls.is_empty()))
     }
 
     /// What `GARUBY_JIT_STATS` prints at the end (to stderr): the check that a run did use the
@@ -455,6 +666,7 @@ impl<'p> Vm<'p> {
             values += m.reg.len();
             insts += m.inst_pc.len();
         }
+        s += &format!("jit: native calls: {} sites in bodies not patched, {} cells; {} bodies patched\n", j.deps.len(), j.cell_keys.len(), j.invalidated);
         s += &format!("jit: given up: {} bodies (an exit taken {} times, twice that for the next body); {} functions left to the interpreter\n", j.given_up.0, o.exit_limit, j.given_up.1);
         s += &format!("jit: lowering maps: {bytes} bytes ({values} values, {insts} instructions)\n");
         if o.exit_stress != 0 {

@@ -411,7 +411,7 @@ impl Model<'_> {
         }
     }
 
-    fn load(&mut self, addr: u64, n: usize) -> u64 {
+    fn load(&self, addr: u64, n: usize) -> u64 {
         (0..n).fold(0, |v, i| {
             let byte = match self.place(addr + i as u64) {
                 (true, r) => (self.slots[r / 8] >> (8 * (r % 8))) as u8,
@@ -446,8 +446,12 @@ impl Model<'_> {
 
     fn test(&self, fr: &Frame, t: &Test) -> bool {
         match *t {
-            Test::Cmp(c, a, b) => {
-                let (a, b) = (self.opnd(fr, a), self.opnd(fr, b));
+            Test::Cmp(c, _, _) | Test::CmpMem(c, _, _) => {
+                let (a, b) = match *t {
+                    Test::Cmp(_, a, b) => (self.opnd(fr, a), self.opnd(fr, b)),
+                    Test::CmpMem(_, a, m) => (self.opnd(fr, a), self.load(self.opnd(fr, m.base).wrapping_add(m.disp as i64 as u64), 8)),
+                    _ => unreachable!(),
+                };
                 let (sa, sb) = (a as i64, b as i64);
                 match c {
                     Cond::Eq => a == b,
@@ -604,8 +608,13 @@ impl Model<'_> {
                         self.log.push(Event::Call { kind, args, slots, must });
                         Some(r)
                     }
-                    Op::CallJit { target, regs_adv, frame_adv } => {
-                        let callee = &self.h.funcs[&(o(self, *target) as usize)];
+                    Op::CallJit { regs_adv, frame_adv, .. } | Op::CallJitMem { regs_adv, frame_adv, .. } => {
+                        let target = match &inst.op {
+                            Op::CallJitMem { cell, .. } => self.load(o(self, cell.base).wrapping_add(cell.disp as i64 as u64), 8),
+                            Op::CallJit { target, .. } => o(self, *target),
+                            _ => unreachable!(),
+                        };
+                        let callee = &self.h.funcs[&(target as usize)];
                         assert_eq!(regs_adv % 8, 0);
                         Some(self.eval(callee, regs_off + *regs_adv as usize / 8, frame_off + *frame_adv as usize))
                     }

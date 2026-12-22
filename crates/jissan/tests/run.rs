@@ -111,7 +111,8 @@ fn compares_and_branches() {
     let mut h = Harness::new();
     let pairs: [(u64, u64); 7] = [(1, 2), (2, 1), (3, 3), (u64::MAX, 1), (1, u64::MAX), (i64::MIN as u64, 0), (0, 0)];
     for c in CONDS {
-        // one bit from a branch, one from `set`, one from a guard, one against an immediate
+        // one bit from a branch, one from `set`, one from a guard, one against an immediate,
+        // one against memory (slot 1)
         let mut f = Func::new("cmp", 8);
         let (b0, yes, no, join) = (f.block(), f.block(), f.block(), f.block());
         let x = f.ins(b0, Op::LoadSlot(0));
@@ -127,6 +128,9 @@ fn compares_and_branches() {
         let s4 = f.ins(join, Op::Bin(BinOp::Shl, s3.into(), imm(2)));
         let r = f.ins(join, Op::Bin(BinOp::Or, p.into(), s2.into()));
         let r = f.ins(join, Op::Bin(BinOp::Or, r.into(), s4.into()));
+        let s5 = f.ins(join, Op::Set(Test::CmpMem(c, x.into(), Mem::new(Pin::Regs, 8))));
+        let s5 = f.ins(join, Op::Bin(BinOp::Shl, s5.into(), imm(3)));
+        let r = f.ins(join, Op::Bin(BinOp::Or, r.into(), s5.into()));
         let e = h.exit(&mut f, 5, &[(4, r.into())]);
         f.effect(join, Op::Guard(Test::Cmp(c, x.into(), y.into()), e));
         f.term(join, Term::Ret(r.into()));
@@ -134,7 +138,7 @@ fn compares_and_branches() {
         for (x, y) in pairs {
             let r = h.check(&code, &[x, y], &[], &all());
             let t = holds(c, x, y) as u64;
-            let bits = t | t << 1 | (holds(c, x, 3) as u64) << 2;
+            let bits = t | t << 1 | (holds(c, x, 3) as u64) << 2 | t << 3;
             if t == 1 {
                 assert_eq!(r.ret, bits, "{c:?} {x} {y}");
             } else {
@@ -142,7 +146,8 @@ fn compares_and_branches() {
             }
         }
     }
-    // `bits` / `nobits`, a 64-bit immediate, a compare of two values kept in memory
+    // `bits` / `nobits`, a 64-bit immediate, a compare of two values kept in memory, a compare
+    // of a value kept in memory with memory
     let mut f = Func::new("bits", 8);
     let (b0, yes, no) = (f.block(), f.block(), f.block());
     let (x, y) = (f.homed(0), f.homed(1));
@@ -153,9 +158,10 @@ fn compares_and_branches() {
     let s2 = f.ins(b0, Op::Set(Test::Bits(false, x.into(), imm(6))));
     let s3 = f.ins(b0, Op::Set(Test::Cmp(Cond::Ugt, x.into(), imm(0x1_0000_0000))));
     let s4 = f.ins(b0, Op::Set(Test::Cmp(Cond::Lt, imm(5), y.into())));
+    let s5 = f.ins(b0, Op::Set(Test::CmpMem(Cond::Lt, x.into(), Mem::new(Pin::Regs, 8))));
     let mut r = f.ins(b0, Op::Bin(BinOp::And, c.into(), imm(0)));
-    for (i, s) in [s1, s2, s3, s4].into_iter().enumerate() {
-        let t = f.ins(b0, Op::Bin(BinOp::Shl, s.into(), imm(i as i64)));
+    for (i, s) in [(0, s1), (1, s2), (2, s3), (3, s4), (5, s5)] {
+        let t = f.ins(b0, Op::Bin(BinOp::Shl, s.into(), imm(i)));
         r = f.ins(b0, Op::Bin(BinOp::Or, r.into(), t.into()));
     }
     f.term(b0, Term::Br(Test::Cmp(Cond::Lt, x.into(), y.into()), Edge::new(yes, &[]), Edge::new(no, &[])));
@@ -163,7 +169,7 @@ fn compares_and_branches() {
     f.term(yes, Term::Ret(r1.into()));
     f.term(no, Term::Ret(r.into()));
     let code = h.compile(&f);
-    for (x, y, want) in [(1u64, 1u64, 1 | 2), (6, 9, 8 | 16), (1 << 40, 8, 2 | 4 | 8), (8, 3, 2)] {
+    for (x, y, want) in [(1u64, 1u64, 1 | 2), (6, 9, 8 | 16 | 32), (1 << 40, 8, 2 | 4 | 8), (8, 3, 2)] {
         assert_eq!(h.check(&code, &[x, y], &[], &[]).ret, want, "{x} {y}");
     }
 }
@@ -442,8 +448,11 @@ fn call_jit() {
     let target = f.ins(b, Op::Mov(imm(callee.entry as i64)));
     let r1 = f.ins(b, Op::CallJit { target: target.into(), regs_adv: 64, frame_adv: 16 });
     f.effect(b, Op::StoreSlot(8, r1.into()));
-    let target = f.ins(b, Op::Mov(imm(callee.entry as i64)));
-    let r2 = f.ins(b, Op::CallJit { target: target.into(), regs_adv: 64, frame_adv: 16 });
+    // through a word in memory (of the caller's record, by an address taken before the call)
+    f.effect(b, Op::Store(Mem::new(Pin::Frame, 8), imm(callee.entry as i64), Width::W64));
+    let p = f.derived();
+    f.ins_to(b, p, Op::Lea(Mem::new(Pin::Frame, 4)));
+    let r2 = f.ins(b, Op::CallJitMem { cell: Mem::new(p, 4), regs_adv: 64, frame_adv: 16 });
     // the pins are back: a's home and the caller's record are read with them
     let own = f.ins(b, Op::Load(Mem::new(Pin::Frame, 0), Width::W8));
     let mut r = f.ins(b, Op::Bin(BinOp::Add, r1.into(), r2.into()));
@@ -731,6 +740,11 @@ fn verifier_rejects() {
     let x = f.ins(b, Op::Bin(BinOp::Shl, imm(1), imm(64)));
     f.term(b, Term::Ret(x.into()));
     bad(&f, "shift count");
+
+    let (mut f, b) = start(4);
+    let x = f.ins(b, Op::CallJitMem { cell: Mem::new(Pin::Frame, 8), regs_adv: 8, frame_adv: 16 });
+    f.term(b, Term::Ret(x.into()));
+    bad(&f, "a call target read from a pin that the call advances");
 
     let (mut f, b) = start(4);
     let _ = f.ins(b, Op::LoadSlot(0));

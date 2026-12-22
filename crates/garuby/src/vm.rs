@@ -189,7 +189,7 @@ impl BlockRef {
 /// A frame of the control frame stack (`Vm::frames`, docs/frames.md): a function running or
 /// waiting for the one it called.
 #[derive(Clone, Copy)]
-struct Frame {
+pub(crate) struct Frame {
     func: FuncId,
     /// The register of `self`; the arguments follow it.
     base: u32,
@@ -203,7 +203,7 @@ struct Frame {
     own: Blk,
     /// The lexical scope (for constants).
     cref: Cref,
-    /// `ENTRY`, `IS_HOME`, `PUSHED`, `BUILTIN`.
+    /// `ENTRY`, `IS_HOME`, `PUSHED`, `BUILTIN`, `BMETHOD`, `NATIVE`.
     flags: u32,
     /// The method running (its owner and name, for `super`); the owner is `NO_CLASS` in a class
     /// body or the top level.  Not an `Option`, so that a frame is 48 bytes.
@@ -214,6 +214,14 @@ struct Frame {
 
 impl Frame {
     fn method(&self) -> Option<(ClassId, Sym)> { (self.method.0 != NO_CLASS).then_some(self.method) }
+
+    /// Machine code's call of `jit_op` in this frame: the pc is set (as `send_op` sets it);
+    /// its function and base.
+    #[inline(always)]
+    pub(crate) fn jit_at(&mut self, pc: u32) -> (FuncId, usize) {
+        self.pc = pc;
+        (self.func, self.base as usize)
+    }
 }
 
 /// The frame was entered from Rust: when it returns, `run` returns.
@@ -229,11 +237,15 @@ const BUILTIN: u32 = 8;
 /// The frame of a method `define_method` made of a block (`Method::Proc`): its `method` is the
 /// method's, for `super`; its backtrace label is that of the block (`Vm::blocks[own]`).
 const BMETHOD: u32 = 16;
+/// The frame's machine code was entered by a native call from machine code (docs/jit.md 3.3):
+/// no `run` waits to go on with it, so whoever leaves the machine code for it (a side exit, an
+/// exception) finishes it in a nested `run` (`Vm::jit_leave`).  With `ENTRY`.
+const NATIVE: u32 = 32;
 /// The bits above: which occurrence of its owner in the ancestors a method frame runs as
 /// (`Vm::super_skip`; 0 but for a module that is there more than once).
 const SUPER_SKIP_SHIFT: u32 = 8;
 // A flag at or above the shift would collide with the skip count.
-const _: () = assert!((ENTRY | IS_HOME | PUSHED | BUILTIN | BMETHOD) < 1 << SUPER_SKIP_SHIFT);
+const _: () = assert!((ENTRY | IS_HOME | PUSHED | BUILTIN | BMETHOD | NATIVE) < 1 << SUPER_SKIP_SHIFT);
 /// The globals `set_global_checked` and `check_special_global` treat by name (and `$!`).
 const SPECIAL_GLOBALS: &[&str] = &[
     "$&", "$`", "$'", "$+", "$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "$@", "$$", "$?", "$FILENAME", "$LOAD_PATH", "$:", "$-I", "$LOADED_FEATURES", "$\"", "$/", "$-0", "$,",
@@ -532,6 +544,10 @@ pub(crate) struct Ctx {
     /// JIT code will load its `rbx` and `r13` from; until then, what debug builds check.
     regs_base: *const Value,
     frames_base: *const Frame,
+    /// Machine code calls natively from a frame whose record is below this address: the
+    /// callee's record is within `MAX_FRAMES`, and its registers (at most `SMALL_FRAME`) are
+    /// below `regs.len()` (`Vm::enter_jit_calls` sets it, docs/jit.md 3.3).
+    pub(crate) jit_limit: usize,
     /// Values a builtin keeps across a call that may collect (push, read with `root`, pop).
     pub(crate) roots: Vec<Value>,
     /// The top of the native stack it runs on (where `run_main` started), and how far below it
@@ -1725,6 +1741,9 @@ impl<'p> Vm<'p> {
             }
         }
         self.serial += 1;
+        if self.jit.has_calls() {
+            self.jit_methods_changed(None);
+        }
         self.update_redefined_for(c, &chain);
         Ok(())
     }
@@ -2223,6 +2242,9 @@ impl<'p> Vm<'p> {
         // (`send_slow` fills it).
         let args = if let Method::AttrReader(_) | Method::AttrWriter(_) = m { crate::shape::NO_SHAPE } else { s.args.start };
         self.caches[site as usize] = Cache { serial: self.serial, class, method: m, fast, nargs, args };
+        if fast != 0 && self.jit.has_bodies() && matches!(m, Method::Func(..)) {
+            self.jit_late(site);
+        }
         m
     }
 
@@ -2379,6 +2401,9 @@ impl<'p> Vm<'p> {
     /// inline caches and, for an operator of `redefined`, updates it.
     pub(crate) fn methods_changed(&mut self, mid: Option<Sym>) {
         self.serial += 1;
+        if self.jit.has_calls() {
+            self.jit_methods_changed(mid);
+        }
         if mid.is_none_or(|m| m.0 < NBOPS as u32) {
             self.update_redefined();
         }

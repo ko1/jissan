@@ -8,14 +8,17 @@
 //! way, the frame's pc is after the op that raised.
 
 use super::*;
-use crate::jit::{CONT, EXC, enter};
+use crate::jit::kassan::{Callee, RecvGuard};
+use crate::jit::{CONT, EXC, Layout, enter};
 
 impl<'p> Vm<'p> {
     /// `Op::Enter` of a compiled function: runs the frame on top in its machine code.  As `slow_op`: true, `run`
     /// continues with the frame on top.
     #[inline(never)]
     pub(crate) fn enter_jit(&mut self, entry: usize) -> Result<bool> {
-        let entry = self.jit.entries[entry];
+        // A body that calls natively, or assumes `self`'s class, has `ENTER_CALLS` in its
+        // number: past the entries' end, so that the others pay nothing for the test.
+        let Some(&entry) = self.jit.entries.get(entry) else { return self.enter_jit_calls(entry & !(crate::code::ENTER_CALLS as usize)) };
         let n = self.ec.frames.len();
         let base = self.ec.frames[n - 1].base as usize;
         debug_assert!(self.ec.regs.as_ptr() == self.ec.regs_base && self.ec.frames.as_ptr() == self.ec.frames_base);
@@ -43,16 +46,87 @@ impl<'p> Vm<'p> {
         }
     }
 
-    /// The op `code.ops[pc - 1]` of the frame on top, as `run` does it: its registers are in
-    /// memory, and so is its result afterwards.  0, or not 0: leave by the `EXIT_EXC` exit.
-    pub(crate) fn jit_op(&mut self, pc: usize) -> u64 {
-        let depth = self.ec.frames.len();
-        let f = &mut self.ec.frames[depth - 1];
-        // For backtraces, a handler's lookup, and the call's return.
-        f.pc = pc as u32;
-        let (code, base) = (f.func, f.base as usize);
-        let code = self.code(code);
-        match self.jit_step(code, base, pc) {
+    /// `enter_jit` of a body that calls natively or assumes `self`'s class (docs/jit.md 3.3):
+    /// `self` must be of that class (else the frame is the interpreter's, and the function's
+    /// next body assumes none); the limit of native calls is set for this frame's place in
+    /// the stacks; and when the body returns, the frames above this one are gone whatever
+    /// the frame stack's length says (machine code pushes and pops without it).
+    #[inline(never)]
+    fn enter_jit_calls(&mut self, at: usize) -> Result<bool> {
+        let entry = self.jit.entries[at];
+        let n = self.ec.frames.len();
+        let base = self.ec.frames[n - 1].base as usize;
+        if let Some(class) = self.jit.info[at].self_class && self.class_of(self.ec.regs[base]).0 != class {
+            self.jit_class_miss(at);
+            return Ok(false);
+        }
+        // Room for some calls (not an error if there is none: the calls go the slow way).
+        let sp = self.ec.sp;
+        let _ = self.reserve(sp + NATIVE_ROOM);
+        // The callee of a native call from frame `c` (a frame of at most `SMALL_FRAME`
+        // registers, as every frame between) ends below `sp + SMALL_FRAME * (c + 2 - n)`.
+        let most = (n - 1 + (self.ec.regs.len() - sp) / SMALL_FRAME).min(MAX_FRAMES - 1);
+        let outer = std::mem::replace(&mut self.ec.jit_limit, self.ec.frames_base as usize + most * size_of::<Frame>());
+        let regs = self.ec.regs[base..].as_ptr() as usize;
+        let frame = self.ec.frames[n - 1..].as_ptr() as usize;
+        let r = enter::call(self, entry.body, regs, frame);
+        self.ec.jit_limit = outer;
+        match r {
+            CONT => Ok(true),
+            EXC => Err(self.jit_err.take().expect("EXC without an exception")),
+            x => {
+                // As `enter_jit`, once the frame is on top for `frames` too.
+                self.ec.frames.truncate(n);
+                let x = Value::from_raw(x);
+                let f = &mut self.ec.frames[n - 1];
+                if f.flags & (ENTRY | PUSHED) == 0 {
+                    let dst = f.dst as usize;
+                    self.ec.frames.truncate(n - 1);
+                    self.ec.regs[dst] = x;
+                } else {
+                    f.pc = entry.ret.0;
+                    self.ec.regs[base + entry.ret.1 as usize] = x;
+                }
+                Ok(true)
+            }
+        }
+    }
+
+    /// `frames` as machine code has them: `frame` (its `r13`) is the record of the frame on
+    /// top.  Machine code pushes a frame by writing its record and pops it by returning, so
+    /// the length is brought up to date here, before the interpreter's code reads `frames`.
+    /// The frame's depth.
+    #[inline]
+    fn jit_sync(&mut self, frame: usize) -> usize {
+        let depth = (frame - self.ec.frames_base as usize) / size_of::<Frame>() + 1;
+        if self.ec.frames.len() != depth {
+            enter::set_frames(&mut self.ec.frames, depth);
+        }
+        depth
+    }
+
+    /// The op `code.ops[pc - 1]` of the frame whose record is at `frame` (the one running:
+    /// function `func`, registers from `base`; its pc is set), as `run` does it: its registers
+    /// are in memory, and so is its result afterwards.  0, or not 0: leave by the `EXIT_EXC` exit.
+    ///
+    /// `frame` None: a body that makes no native calls and is not called natively (`BodyInfo::native`),
+    /// so that `frames` and `sp` are as the interpreter left them when the body was entered.
+    #[inline(always)]
+    pub(crate) fn jit_op(&mut self, pc: usize, func: FuncId, base: usize, frame: Option<usize>) -> u64 {
+        let code = self.code(func);
+        // The ops of `run`'s loop read and write registers and the heap only: `frames` and
+        // `sp` are brought up to date for the others.
+        if self.jit_step(code, base, pc) {
+            return 0;
+        }
+        let depth = match frame {
+            Some(frame) => {
+                self.ec.sp = base + code.frame as usize;
+                self.jit_sync(frame)
+            }
+            None => self.ec.frames.len(),
+        };
+        match self.slow_op(code, base, pc) {
             Ok(false) => 0,
             // It pushed a frame: that runs here, as a call from Rust (`invoke`).
             Ok(true) if self.ec.frames.len() == depth + 1 => {
@@ -79,8 +153,9 @@ impl<'p> Vm<'p> {
         }
     }
 
-    /// One op: the cases `run` has in its loop, then `slow_op`.
-    fn jit_step(&mut self, code: &Code, base: usize, pc: usize) -> Result<bool> {
+    /// One op, if it is done by a case `run` has in its loop: true.  False: `slow_op` does it.
+    #[inline(always)]
+    fn jit_step(&mut self, code: &Code, base: usize, pc: usize) -> bool {
         let op = code.ops[pc - 1].get().unfused();
         macro_rules! reg {
             ($v:expr) => {
@@ -115,13 +190,13 @@ impl<'p> Vm<'p> {
                         let i = i.as_fixnum();
                         let i = if i < 0 { i.wrapping_add(v.len() as i64) } else { i };
                         reg!(d) = v.get(i as usize).copied().unwrap_or(Value::NIL);
-                        return Ok(false);
+                        return true;
                     }
                 } else if x.both_fixnum(i) && redefined & INTEGER_FLAG == 0 {
                     reg!(d) = x.fix_aref(i);
-                    return Ok(false);
+                    return true;
                 }
-                return self.slow_op(code, base, pc);
+                return false;
             }
             Op::OptSize(d, a, _) => {
                 let x = reg!(a);
@@ -129,26 +204,26 @@ impl<'p> Vm<'p> {
                     let o = self.heap.get(x);
                     if (self.redefined[BOP_SIZE] | self.redefined[BOP_LENGTH]) & ARRAY_FLAG == 0 && o.class == ClassId::ARRAY && let Body::Array(v) = &o.body {
                         reg!(d) = Value::fixnum(v.len() as i64).expect("a length");
-                        return Ok(false);
+                        return true;
                     }
                 }
-                return self.slow_op(code, base, pc);
+                return false;
             }
             Op::GetInstanceVariable(d, shape, index) => {
                 let s = reg!(0);
                 if s.is_object() && let o = self.heap.get(s) && o.shape == shape {
                     reg!(d) = o.ivars.get(index as usize).copied().unwrap_or(Value::NIL);
-                    return Ok(false);
+                    return true;
                 }
-                return self.slow_op(code, base, pc);
+                return false;
             }
             Op::SetInstanceVariable(v, shape, index) => {
                 let (s, x) = (reg!(0), reg!(v));
                 if s.is_object() && let o = self.heap.get_mut(s) && o.shape == shape {
                     o.ivars[index as usize] = x;
-                    return Ok(false);
+                    return true;
                 }
-                return self.slow_op(code, base, pc);
+                return false;
             }
             _ => {
                 let Some((bop, d, x, y)) = (match op {
@@ -159,32 +234,35 @@ impl<'p> Vm<'p> {
                     Op::OptEqImm(d, a, i, _) | Op::OptNeqImm(d, a, i, _) | Op::OptAndImm(d, a, i, _) | Op::OptModImm(d, a, i, _) | Op::OptOrImm(d, a, i, _) => op.binary_op().map(|o| (o, d, reg!(a), Value::from_i32(i))),
                     _ => None,
                 }) else {
-                    return self.slow_op(code, base, pc);
+                    return false;
                 };
                 if x.both_fixnum(y) {
                     if self.redefined[bop as usize] & INTEGER_FLAG == 0 && let Some(v) = fix_op(bop, x, y) {
                         reg!(d) = v;
-                        return Ok(false);
+                        return true;
                     }
                 } else if x.both_flonum(y) && self.redefined[bop as usize] & FLOAT_FLAG == 0 && let Some(v) = flo_op(bop, x.as_flonum(), y.as_flonum()) {
                     // No profile: an op that comes here was not typed.
                     reg!(d) = v;
-                    return Ok(false);
+                    return true;
                 }
-                return self.slow_op(code, base, pc);
+                return false;
             }
         }
-        Ok(false)
+        true
     }
 
-    /// A side exit: the frame on top goes on in the interpreter at the exit's pc, its
-    /// registers as the exit's record says (`saved`: the machine registers and the native
-    /// frame, `jissan::StubData`).  The `EXIT_EXC` exit: what `jit_op` said is passed on.
-    pub(crate) fn jit_exit(&mut self, id: usize, saved: &[u64]) -> u64 {
+    /// A side exit of the frame whose record is at `frame`: it goes on in the interpreter at
+    /// the exit's pc, its registers as the exit's record says (`saved`: the machine registers
+    /// and the native frame, `jissan::StubData`).  The `EXIT_EXC` exit: what `jit_op` (or a
+    /// callee) said is passed on.  What the body returns: `jit_leave`.
+    pub(crate) fn jit_exit(&mut self, id: usize, saved: &[u64], frame: usize) -> u64 {
         let e = self.jit.exits[id];
         if e.pc == crate::code::NO_PC {
-            return if self.jit_err.is_some() { EXC } else { CONT };
+            // `frames` is as the interpreter's code (or the callee's leaving) left it.
+            return self.jit_leave((frame - self.ec.frames_base as usize) / size_of::<Frame>());
         }
+        let depth = self.jit_sync(frame);
         self.jit.exits[id].count = e.count.saturating_add(1);
         let f = self.ec.frames.last_mut().expect("no frame");
         f.pc = e.pc;
@@ -209,7 +287,56 @@ impl<'p> Vm<'p> {
             self.jit.no_hoist[self.jit.entries[e.entry as usize].func as usize] |= pre;
             self.jit_give_up(e.entry as usize);
         }
-        CONT
+        self.jit_leave(depth - 1)
+    }
+
+    /// The frame `at` leaves its machine code: the interpreter goes on with the frame on top
+    /// (at its pc), or the exception in `jit_err` is on its way out of frame `at`.  What its
+    /// body returns: `CONT` / `EXC` to the `enter_jit` under it; but if the body was entered
+    /// by a native call (`NATIVE`) nothing under it can go on with the frame, so it is
+    /// finished here, in a nested `run` (docs/jit.md 3.5), and the body returns the frame's
+    /// value, or `EXC` with the frame gone.
+    fn jit_leave(&mut self, at: usize) -> u64 {
+        if self.ec.frames.get(at).is_none_or(|f| f.flags & NATIVE == 0) {
+            return if self.jit_err.is_some() { EXC } else { CONT };
+        }
+        if let Some(e) = self.jit_err.take() {
+            debug_assert!(self.ec.frames.len() == at + 1, "an exception out of a frame that is not on top");
+            // One step of `unwind`: the frame is `ENTRY`, so it stops there.
+            match self.unwind(e) {
+                // a handler of the frame: it goes on there
+                Ok(()) => {}
+                // the frame is what a `return` or a `break` leaves
+                Err(Ok(v)) => return v.raw(),
+                Err(Err(e)) => {
+                    self.jit_err = Some(e);
+                    return EXC;
+                }
+            }
+        }
+        // `run` under this may enter machine code for the frame again: then it is there to go on.
+        self.ec.frames[at].flags &= !NATIVE;
+        self.jit_finish()
+    }
+
+    /// Runs the frame on top (and the `ENTRY` frame it returns to) in the interpreter.
+    fn jit_finish(&mut self) -> u64 {
+        match self.run() {
+            Ok(v) => v.raw(),
+            Err(e) => {
+                self.jit_err = Some(e);
+                EXC
+            }
+        }
+    }
+
+    /// What a cell without machine code calls (`Jit::thunk`): machine code pushed the frame
+    /// whose record is at `frame`, and the interpreter runs it (it counts its `Enter`, and may
+    /// compile it).
+    pub(crate) fn jit_run(&mut self, frame: usize) -> u64 {
+        self.jit_sync(frame);
+        self.ec.frames.last_mut().expect("no frame").flags &= !NATIVE;
+        self.jit_finish()
     }
 
     /// A body one of whose exits is taken too often: its function counts again and gets
@@ -217,17 +344,174 @@ impl<'p> Vm<'p> {
     /// the interpreter's.  The frames in the body go on in it; its code stays (no code GC).
     #[cold]
     #[inline(never)]
-    fn jit_give_up(&mut self, entry: usize) {
+    fn jit_give_up(&mut self, entry: usize) { self.jit_retire(entry, Retired::Exits) }
+
+    /// `send_miss` filled the cache of `site` with a method that a send can call natively.
+    /// If the function of the frame on top (the sender) has a body, the body was made before
+    /// the site ran, and leaves the send to the interpreter: it is retired, so that the next
+    /// one (after `threshold` more calls, which fill other caches) calls natively.  At most
+    /// `MAX_RELINKED` times a function.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn jit_late(&mut self, site: u32) {
+        let Some(fi) = self.ec.frames.last().map(|f| f.func.0 as usize) else { return };
+        let Some(entry) = self.jit.live.get(fi).copied().flatten() else { return };
+        if self.jit.site_seen.get(site as usize).is_some_and(|s| *s) {
+            return;
+        }
+        if self.jit.relinked[fi] < crate::jit::MAX_RELINKED {
+            self.jit.relinked[fi] += 1;
+            self.jit_retire(entry as usize, Retired::Late);
+        } else {
+            self.jit.see_site(site);
+        }
+    }
+
+    /// The body `entry` is no longer what its function is entered by: the `Enter` counts
+    /// again, the cells that held the body hold the thunk.  Given up for its exits, it counts
+    /// (after `MAX_BODIES` the function stays the interpreter's); retired for what it assumed
+    /// of the world, or for the sends it could call natively by now, it does not.
+    fn jit_retire(&mut self, entry: usize, why: Retired) {
+        let counted = why == Retired::Exits;
         let e = &mut self.jit.entries[entry];
         e.limit = 0;
         let func = e.func as usize;
-        let enter = &self.codes[func].ops[0];
-        // unless the op was replaced already
-        if matches!(enter.get(), Op::Enter(n) if n == crate::code::ENTER_JIT + entry as u32) {
-            let again = self.jit.bodies[func] < crate::jit::MAX_BODIES;
-            enter.set(if again { Op::Enter(0) } else { Op::Jump(1) });
+        // unless another body is (or none)
+        if self.jit.live.get(func).copied().flatten() != Some(entry as u32) {
+            return;
+        }
+        self.jit.live[func] = None;
+        if !counted {
+            self.jit.bodies[func] -= 1;
+        }
+        if why == Retired::World {
+            self.jit.redone[func] = self.jit.redone[func].saturating_add(1);
+        }
+        let again = self.jit.bodies[func] < crate::jit::MAX_BODIES;
+        self.codes[func].ops[0].set(if again { Op::Enter(0) } else { Op::Jump(1) });
+        if counted {
             self.jit.given_up.0 += 1;
             self.jit.given_up.1 += !again as u32;
+        }
+        self.jit.refresh_cells(func as u32);
+    }
+
+    /// What the body `entry` assumed is no longer so: its patch points are made jumps to
+    /// their exits, so that a frame in it leaves before its next native call (docs/jit.md
+    /// 4.3), and the body is retired.
+    #[cold]
+    #[inline(never)]
+    fn jit_invalidate(&mut self, entry: usize) {
+        if std::mem::replace(&mut self.jit.info[entry].patched, true) {
+            return;
+        }
+        self.jit.patch(entry);
+        self.jit.deps.retain(|d| d.0 as usize != entry);
+        self.jit_retire(entry, Retired::World);
+    }
+
+    /// A method table changed (the entry `mid`; None: any): the bodies with a native call of
+    /// a method of that name are invalid.  Called where `Vm::serial` changes, so a body is
+    /// valid as long as an inline cache filled when it was compiled would be.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn jit_methods_changed(&mut self, mid: Option<Sym>) {
+        let mut hit: Vec<u32> = self.jit.deps.iter().filter(|d| mid.is_none_or(|m| d.2 == m.0)).map(|d| d.0).collect();
+        hit.dedup();
+        hit.into_iter().for_each(|e| self.jit_invalidate(e as usize));
+    }
+
+    /// Singleton classes were released (their numbers will be other classes'): the bodies
+    /// that name one, for a call or as `self`'s, are invalid.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn jit_classes_released(&mut self, dead: &dyn Fn(ClassId) -> bool) {
+        let mut hit: Vec<u32> = self.jit.deps.iter().filter(|d| dead(ClassId(d.1))).map(|d| d.0).collect();
+        hit.extend(self.jit.info.iter().enumerate().filter(|(_, i)| !i.patched && i.self_class.is_some_and(|c| dead(ClassId(c)))).map(|(n, _)| n as u32));
+        hit.dedup();
+        hit.into_iter().for_each(|e| self.jit_invalidate(e as usize));
+    }
+
+    /// `enter_jit_calls` met a `self` of another class than the body `entry` assumes: the
+    /// function is used with several, and its next body assumes none.  The body stays good
+    /// for the frames in it.
+    #[cold]
+    #[inline(never)]
+    fn jit_class_miss(&mut self, entry: usize) {
+        let func = self.jit.entries[entry].func as usize;
+        self.jit.poly[func] = true;
+        self.jit_retire(entry, Retired::World);
+    }
+
+    /// `jit_op` in the frame on top.
+    pub(crate) fn jit_op_top(&mut self, pc: usize) -> u64 {
+        let (func, base) = self.ec.frames.last_mut().expect("no frame").jit_at(pc as u32);
+        self.jit_op(pc, func, base, None)
+    }
+
+    /// What the sends of `code` may call natively, by the inline caches as they are now
+    /// (`send_op`'s fast call: a method of required parameters only, called with as many
+    /// plain arguments and no block, whose frame is small), and the class of `self` in the
+    /// frame on top if the body may assume it.  None: no native calls in this body.
+    pub(crate) fn jit_sites(&mut self, func: FuncId, code: &Code) -> Option<crate::jit::build::Sites> {
+        let fi = func.0 as usize;
+        if self.jit.redone[fi] >= crate::jit::MAX_REDONE {
+            return None;
+        }
+        let mut callees = std::collections::HashMap::new();
+        let base = self.cur().base as usize;
+        let class = self.class_of(self.ec.regs[base]);
+        for op in code.ops.iter() {
+            let Op::Send(_, recv, site) = op.get() else { continue };
+            // A send to `self` that has not run (the second call of `fib` when the first
+            // has not returned yet): its cache is filled as the send would fill it.
+            if recv == 0 && self.caches[site as usize].serial != self.serial {
+                self.send_miss(class, site, base);
+            }
+            let c = self.caches[site as usize];
+            if c.serial == self.serial && c.fast != 0 && let Method::Func(id, owner, mid, cref) = c.method {
+                // Decided by this body, one way or the other (`jit_late`).
+                self.jit.see_site(site);
+                if c.fast as usize > SMALL_FRAME {
+                    continue;
+                }
+                let Some(cell) = self.jit.cell(id.0, c.class.0) else { continue };
+                // The callee's body was made when nothing called it natively (`BodyInfo::native`):
+                // its next one can be.
+                if let Some(e) = self.jit.live.get(id.0 as usize).copied().flatten() && !self.jit.info[e as usize].native {
+                    self.jit_retire(e as usize, Retired::Late);
+                }
+                let guard = if c.class == ClassId::INTEGER { RecvGuard::Fixnum } else { RecvGuard::Class };
+                callees.insert(site, Callee { func: id.0, owner: owner.0, mid: mid.0, cref, frame: c.fast as u32, class: c.class.0, cell, guard });
+            }
+        }
+        let self_class = (!self.jit.poly[fi]).then_some(class.0);
+        Some(crate::jit::build::Sites { callees, self_class })
+    }
+
+    /// Where machine code finds what a native call reads and writes.
+    pub(crate) fn jit_layout() -> Layout {
+        use std::mem::offset_of;
+        let at = |n: usize| n as i32;
+        // `lower::frame_record` writes each pair with one store.
+        const _: () = assert!(offset_of!(Frame, dst) == offset_of!(Frame, pc) + 4 && offset_of!(Frame, own) == offset_of!(Frame, blk) + 4);
+        Layout {
+            frame_size: at(size_of::<Frame>()),
+            f_func: at(offset_of!(Frame, func)),
+            f_base: at(offset_of!(Frame, base)),
+            f_pc: at(offset_of!(Frame, pc)),
+            f_blk: at(offset_of!(Frame, blk)),
+            f_own: at(offset_of!(Frame, own)),
+            f_cref: at(offset_of!(Frame, cref)),
+            f_flags: at(offset_of!(Frame, flags)),
+            f_owner: at(offset_of!(Frame, method.0)),
+            f_mid: at(offset_of!(Frame, method.1)),
+            f_home: at(offset_of!(Frame, home)),
+            native_flags: ENTRY | IS_HOME | NATIVE,
+            no_block: NO_BLOCK,
+            vm_frame_serial: at(offset_of!(Vm, frame_serial)),
+            vm_limit: at(offset_of!(Vm, ec) + offset_of!(Ctx, jit_limit)),
+            vm_cells: at(offset_of!(Vm, jit) + crate::jit::Jit::cells_offset()),
         }
     }
 
@@ -318,6 +602,8 @@ impl<'p> Vm<'p> {
             Op::OptAnd(_, a, b, _) | Op::OptOr(_, a, b, _) => (reg(a), reg(b)),
             Op::OptPlusImm(_, a, i, _) | Op::OptMinusImm(_, a, i, _) | Op::OptLtImm(_, a, i, _) | Op::OptLeImm(_, a, i, _) | Op::OptGtImm(_, a, i, _) | Op::OptGeImm(_, a, i, _) => (reg(a), Value::from_i32(i)),
             Op::OptEqImm(_, a, i, _) | Op::OptNeqImm(_, a, i, _) | Op::OptAndImm(_, a, i, _) | Op::OptModImm(_, a, i, _) | Op::OptOrImm(_, a, i, _) => (reg(a), Value::from_i32(i)),
+            // a patch point: nothing of types
+            Op::Send(..) => return false,
             _ => {
                 self.jit.learn_for = Some(entry);
                 self.jit_learn(true);
@@ -347,6 +633,21 @@ impl<'p> Vm<'p> {
     /// Where machine code finds `redefined[0]` in the VM, and the bits of Integer and Float.
     pub(crate) fn jit_redefined() -> (usize, i64, i64) { (std::mem::offset_of!(Vm, redefined), INTEGER_FLAG as i64, FLOAT_FLAG as i64) }
 }
+
+/// Why a body is retired (`Vm::jit_retire`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Retired {
+    /// One of its exits was taken too often.
+    Exits,
+    /// What it assumed of the method tables or of `self`'s class is gone.
+    World,
+    /// Sends it left to the interpreter could be native calls by now.
+    Late,
+}
+
+/// `enter_jit_calls` asks for this many registers past the frame, so that native calls have
+/// room (`Ctx::jit_limit`); where there is less, calls go through the interpreter, which grows them.
+const NATIVE_ROOM: usize = 4096;
 
 /// `run`'s Fixnum case of a binary `opt_*` op; None: not this way (overflow, a zero divisor).
 fn fix_op(op: BinaryOp, x: Value, y: Value) -> Option<Value> {

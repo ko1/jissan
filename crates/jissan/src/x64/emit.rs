@@ -39,7 +39,7 @@ pub enum Place {
 
 /// A stub: what one or more guards jump to.  Its code is its number and a jump to the code
 /// that saves the registers and calls the exit's helper with (`Pin::Vm`, the number, the
-/// address of the saved words); the stores are data, for the helper to do: all the places are
+/// address of the saved words, `Pin::Frame`); the stores are data, for the helper to do: all the places are
 /// read before any slot is written (docs/jit-survey.md C4).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct StubData {
@@ -119,6 +119,21 @@ enum Flags {
     /// After `ucomisd`: equal and ordered / not equal or unordered.
     FEq,
     FNe,
+}
+
+fn cc(c: Cond) -> CC {
+    match c {
+        Cond::Eq => CC::E,
+        Cond::Ne => CC::NE,
+        Cond::Lt => CC::L,
+        Cond::Le => CC::LE,
+        Cond::Gt => CC::G,
+        Cond::Ge => CC::GE,
+        Cond::Ult => CC::B,
+        Cond::Ule => CC::BE,
+        Cond::Ugt => CC::A,
+        Cond::Uge => CC::AE,
+    }
 }
 
 fn mem(l: Loc) -> Addr {
@@ -214,6 +229,7 @@ pub fn assemble(f: &Func, opts: &Options) -> Assembled {
         e.a.mov_rr(RDI, R12);
         e.a.mov_rr(RSI, R10);
         e.a.mov_rr(RDX, RSP);
+        e.a.mov_rr(RCX, R13);
         let l = e.pool(helper);
         e.a.call_m(Addr::Rip(l));
         e.a.alu_ri(Alu::Add, RSP, 8 * SAVED_WORDS as i32);
@@ -450,18 +466,13 @@ impl Emit<'_> {
                     (l, Src::Imm(i)) => self.a.alu_mi(Alu::Cmp, mem(l), i as i32),
                     (_, Src::Loc(_)) => unreachable!("cmp of two memory operands"),
                 }
-                Flags::Cc(match c {
-                    Cond::Eq => CC::E,
-                    Cond::Ne => CC::NE,
-                    Cond::Lt => CC::L,
-                    Cond::Le => CC::LE,
-                    Cond::Gt => CC::G,
-                    Cond::Ge => CC::GE,
-                    Cond::Ult => CC::B,
-                    Cond::Ule => CC::BE,
-                    Cond::Ugt => CC::A,
-                    Cond::Uge => CC::AE,
-                })
+                Flags::Cc(cc(c))
+            }
+            Test::CmpMem(c, x, m) => {
+                let l = self.gpr(self.src(x, at), R10);
+                let base = self.gpr(self.src(m.base, at), R11);
+                self.a.alu_rm(Alu::Cmp, l, Addr::Base(base, m.disp));
+                Flags::Cc(cc(c))
             }
             Test::Bits(nz, x, y) => {
                 let (l, r) = self.cmp_operands(x, y, at);
@@ -820,11 +831,18 @@ impl Emit<'_> {
                 self.a.call_m(Addr::Rip(l));
                 self.after_call(inst.dst, at);
             }
-            Op::CallJit { target, regs_adv, frame_adv } => {
-                let t = self.gpr(self.src(*target, at), R11);
+            Op::CallJit { regs_adv, frame_adv, .. } | Op::CallJitMem { regs_adv, frame_adv, .. } => {
+                let t = match &inst.op {
+                    Op::CallJitMem { cell, .. } => Err(Addr::Base(self.gpr(self.src(cell.base, at), R11), cell.disp)),
+                    Op::CallJit { target, .. } => Ok(self.gpr(self.src(*target, at), R11)),
+                    _ => unreachable!(),
+                };
                 for (op, sign) in [(Alu::Add, 1), (Alu::Sub, -1)] {
                     if sign < 0 {
-                        self.a.call_r(t);
+                        match t {
+                            Ok(r) => self.a.call_r(r),
+                            Err(m) => self.a.call_m(m),
+                        }
                     }
                     if *regs_adv != 0 {
                         self.a.alu_ri(op, RBX, *regs_adv);

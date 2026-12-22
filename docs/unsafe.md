@@ -14,18 +14,18 @@
 | `crates/garuby/src/fiber_os.rs` | 11 | 10 | Fiber の機械スタックと切り替え（下の 2 章） |
 | `crates/garuby/src/heap2/` | 19 | 20 | 生メモリの上のヒープ（下の 4 章。`mem.rs` 11、`object.rs` 8、`gc.rs`・`value.rs`・`tests.rs` 0）。インタプリタには未接続（docs/heap2.md の H1a） |
 | `crates/bassan` | 0 | 0 | `#![forbid(unsafe_code)]` |
-| `crates/garuby/src/jit/enter.rs` | 5 | 5 | JIT: 機械語の呼び出し 1（J3 の garuby 側）、機械語が呼ぶ入口の `&mut *vm` 3（J4a〜c）、side exit が保存したレジスタの slice 1（J4d。下の 3.3） |
+| `crates/garuby/src/jit/enter.rs` | 10 | 10 | JIT: 機械語の呼び出し 1（J3 の garuby 側）、機械語が呼ぶ入口の `&mut *vm` 6（J4a〜c と、jit3-calls の J4a'・J4g・J4h）、side exit が保存したレジスタの slice 1（J4d）、frame の記録の生ポインタ 1（J4e）、frame stack の `set_len` 1（J4f。下の 3.3） |
 | ほかの garuby のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `prism`・`fiber_os`・`heap2` と `jit::enter`（`jit/mod.rs` の宣言）の 4 モジュールだけ。KASSAN・builder・lowering・helper の本体（`jit/rt.rs`）は safe |
 | `crates/jissan/src/mem.rs` | 9 | 6 | JIT の実行可能メモリと生成コードへの入口（下の 3 章） |
 | ほかの jissan のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `mem` の 1 モジュールだけ。TOSSAN（LIR）・検証器・レジスタ割り付け・アセンブラ・emitter は safe |
 
-合計 46 キーワード（garuby 37 + jissan 9）。fiber_os でキーワードが操作より 1 つ多いのは、naked 関数 `switch_stack` が `#[unsafe(naked)]` と `unsafe extern "C" fn` の 2 つを持つため。heap2 で操作が 1 つ多いのは、#6 が 1 つの block で `mprotect` と `madvise` を呼ぶため。
+合計 51 キーワード（garuby 42 + jissan 9）。fiber_os でキーワードが操作より 1 つ多いのは、naked 関数 `switch_stack` が `#[unsafe(naked)]` と `unsafe extern "C" fn` の 2 つを持つため。heap2 で操作が 1 つ多いのは、#6 が 1 つの block で `mprotect` と `madvise` を呼ぶため。
 
 関門の `grep -rn unsafe crates/*/src | wc -l` は属性とコメントの行も数える: heap1-newheap の前 38（jit-s1 の後）→ 後 79（+41 = heap2 のキーワードの行 19 + `// unsafe N:` のコメント 19 + doc コメント 2〔`mod.rs`・`object.rs`〕+ `lib.rs` の `allow` 1）。
 
 jissan でキーワードが操作より 3 つ多いのは、J3 が `pub unsafe fn call` とその中の `unsafe { }`、それを呼ぶ `pub unsafe fn enter` とその中の `unsafe { }` の 4 つを持つため（操作は trampoline の呼び出し 1 つ）。
 
-jit2-light（段 2）の前 79 → 後 87（+8 = `jit/enter.rs` のキーワード 4 行と先頭の doc コメント 1 行、`jit/mod.rs` の `allow` 1 行、`mem.rs` の `call` の 2 行）。jit2-gate（段 2 の第 2 回）の後 88（+1 = `jit/enter.rs` の J4d）。
+jit2-light（段 2）の前 79 → 後 87（+8 = `jit/enter.rs` のキーワード 4 行と先頭の doc コメント 1 行、`jit/mod.rs` の `allow` 1 行、`mem.rs` の `call` の 2 行）。jit2-gate（段 2 の第 2 回）の後 88（+1 = `jit/enter.rs` の J4d）。jit3-calls（段 3 の呼び出し）の後 93（+5 = `jit/enter.rs` のキーワード 5 行: J4a'・J4e・J4f・J4g・J4h）。
 
 heap3-checks（`heap2::config`、provenance、Miri）の前 87 → 後 87（キーワードは増減なし。#3・#17〜19 は整数ではなくポインタを受け取るようになった）。
 
@@ -124,6 +124,11 @@ docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定�
 | J4a | `enter::jit_op`（`extern "sysv64" fn(*mut Vm, u64) -> u64`） | `&mut *vm` して `Vm::jit_op`（インタプリタの op を 1 つ） | 生ポインタの参照外し。本体に入った Rust のフレーム（`enter::call` を呼んだ `enter_jit`）は `&mut Vm` を持ったまま止まっている | helper が `Vm` を thread-local から取る（jissan のテストの形） | A: helper の呼び出しごとに TLS の読みと `RefCell` の検査。`Vm` を thread-local に置くと、`run` の `&mut self` と両立しない（`Vm` 全体を `RefCell` の中に入れることになる） |
 | J4b | `enter::jit_exit` | 同上で `Vm::jit_exit`（side exit: frame の pc を置く） | 同上 | 同上 | 同上 |
 | J4c | `enter::jit_stress` | 同上で `Vm::jit_stress`（exit stress の数え） | 同上 | 同上 | 同上 |
+| J4a' | `enter::jit_op_top`（jit3-calls） | 同上で `Vm::jit_op_top`（native call に関わらない本体の `jit_op`。frame は frame stack の一番上） | 同上 | 同上 | 同上 |
+| J4g | `enter::jit_run`（jit3-calls） | 同上で `Vm::jit_run`（thunk: 機械語が積んだ frame をインタプリタが走らせる） | 同上 | 同上 | 同上 |
+| J4h | `enter::jit_class`（jit3-calls） | 同上で `Vm::class_of`（native call の receiver の class の guard） | 同上 | class を機械語が heap から直接読む（段 4、heap の配置が決まってから） | A: 段 4 で消える見込み（load 1 + 比較） |
+| J4e | `enter::jit_op` の `(*frame).jit_at(pc)`（jit3-calls） | `r13`（走っている frame の記録）に pc を書き、`func` と `base` を読む | 生ポインタの参照外し。機械語が native call で積んだ frame の記録は `frames`（`Vec<Frame>`）の長さの外（容量の中）にありうるので、`frames[i]` では届かない | (1) 機械語が call のたびに `Vec` の長さを書く、(2) helper が毎回 `jit_sync`（長さを合わせる）してから `frames.last_mut()` | (1) A: native call 1 回に store 2（push と pop）。`Vec` の長さの offset を機械語が知る（J5 の probe が要る）。(2) M: `jit_op` 1 回に約 10 命令（nbody `--jit` で +2.2 %、jit3-calls が測った） |
+| J4f | `enter::set_frames` の `frames.set_len(depth)`（jit3-calls） | 機械語が積んだ frame の記録までを `frames` の長さに入れる（`Vm::jit_sync`: `slow_op`・side exit・thunk の前） | `Vec::set_len`。長さの外の要素を初期化済みと言い張る | J4e の (1) | 同上 |
 | J4d | `enter::jit_exit` の `slice::from_raw_parts(saved, words)` | side exit の共通コード（jissan の emitter の tail）が native stack に push した 8 語（割り付けできる整数レジスタ 7 + 詰め物 1）と、その上の本体の native frame を `&[u64]` として読む。`Vm::jit_exit` が exit の記録（`Jit::exit_moves`）に従って、値を frame のレジスタへ書く（docs/jit.md 5.4） | 生成コードのスタックの生ポインタ。長さは `SAVED_WORDS` + その stub の記録にある native frame の語数（`ExitInfo::stack`、jissan の `Code::stack_slots`） | 第 1 回の形: stub ごとに store の機械語を出す（データにしない） | A: exit 1 つごとに store の機械語（Optcarrot のように guard の多い関数でコードが増える。docs/jit-survey.md C4）。値の居場所を表にできないので、段 5 の inline frame・unbox した値の復元を stub のコードで書くことになる |
 
 守らせていること / いないこと:
@@ -133,6 +138,7 @@ docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定�
 3. **helper の中の panic は `extern "sysv64"` の境目で abort になる**（unwind は生成コードのフレームを通れない）。`jit_op` の中の `unreachable!` や境界検査が落ちると、Rust の panic メッセージの後で abort する。
 4. **生成コードそのもの**（docs/jit.md 4.6 の 1〜5）は Rust の検査の外。段 2 の生成コードが触るメモリは、frame のレジスタ（`slot_limit = Code::nregs` 未満、jissan の検証器が見る）と `Vm::redefined` の 1 バイトの読み（offset は `offset_of!`）だけ。heap は読まない。
 5. **helper を呼ぶ前に、helper が読むレジスタは slot に居る**（`jit/lower.rs` の `check`、コンパイルのたび）。**home を持たない値は heap 参照でありえない**（同、KASSAN の検証器の「register を持つ」と合わせて）。
+6. **J4e / J4f が頼っていること**（jit3-calls）: (a) `r13` は走っている context の `frames` の中の記録を指す（`enter_jit*` が `&frames[n - 1]` を渡し、native call は 48 バイトずつ進めて戻す。進めてよい上限は `Ctx::jit_limit` で、`enter_jit_calls` が `MAX_FRAMES - 1` 以下・`frames` の容量の中に置く）。(b) 長さの外の記録は機械語（`lower::frame_record`）が全 field を書いたもの（`dst` は `pc` と一緒に 0 を書く）。`Frame` は整数だけの struct で、どのビット列も妥当な値。(c) `set_frames` は容量を assert する（release でも）。(d) `frames` は固定容量で動かない（docs/frames.md）。Fiber の切り替えは helper の中でだけ起き、context ごとに `frames` と `jit_limit` を持つ。
 
 確かめたこと: `cargo test --release`（`ruby_programs_with_jit*` の 4 モードで tests/rb の 360 本を JIT threshold 1 で走らせる。GC stress・exit stress 3 と 1・no-opt）、`make test JIT=1`（数は docs/jit.md 5.2）。Miri では流していない（機械語は Miri の外）。
 
