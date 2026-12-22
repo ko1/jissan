@@ -4,7 +4,7 @@
 
 形は saruby の `docs/unsafe_catalog.md`（1.3「Per site group」）に合わせた。「代償」の **M** は測った値、**A** は見込み（未計測）、**—** は safe Rust に代わりが無いもの。
 
-## 1. 数（2026-11-27、fiber-1）
+## 1. 数（2026-12-22、heap1-newheap。fiber-1 は 2026-11-27）
 
 `grep -rn unsafe crates/*/src` の行のうち、`deny` / `forbid` / `allow` の属性とコメントを除いた `unsafe` のキーワード:
 
@@ -12,10 +12,13 @@
 |---|---:|---:|---|
 | `crates/garuby/src/prism.rs` | 2 | 2 | prism（C）の FFI。fiber-1 より前からある |
 | `crates/garuby/src/fiber_os.rs` | 11 | 10 | Fiber の機械スタックと切り替え（下の 2 章） |
+| `crates/garuby/src/heap2/` | 19 | 20 | 生メモリの上のヒープ（下の 3 章。`mem.rs` 11、`object.rs` 8、`gc.rs`・`value.rs`・`tests.rs` 0）。インタプリタには未接続（docs/heap2.md の H1a） |
 | `crates/bassan` | 0 | 0 | `#![forbid(unsafe_code)]` |
-| ほかの garuby のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `prism` と `fiber_os` の 2 モジュールだけ |
+| ほかの garuby のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `prism`・`fiber_os`・`heap2` の 3 モジュールだけ |
 
-キーワードが操作より 1 つ多いのは、naked 関数 `switch_stack` が `#[unsafe(naked)]` と `unsafe extern "C" fn` の 2 つを持つため。
+合計 32 キーワード。fiber_os でキーワードが操作より 1 つ多いのは、naked 関数 `switch_stack` が `#[unsafe(naked)]` と `unsafe extern "C" fn` の 2 つを持つため。heap2 で操作が 1 つ多いのは、#6 が 1 つの block で `mprotect` と `madvise` を呼ぶため。
+
+関門の `grep -rn unsafe crates/*/src | wc -l` は属性とコメントの行も数える: heap1-newheap の前 29 → 後 70（+41 = heap2 のキーワードの行 19 + `// unsafe N:` のコメント 19 + doc コメント 2〔`mod.rs`・`object.rs`〕+ `lib.rs` の `allow` 1）。
 
 ## 2. Fiber: 機械スタックと切り替え（`fiber_os.rs`）
 
@@ -60,3 +63,55 @@ saruby（Fiber 関係 23）から持ち込まなかったもの（docs/frames.md
 - `fiber_os.rs` の単体テスト（`cargo test -p garuby --lib fiber_os`）: 2 つのスタックの間の往復（新しいスタックの上で 1,000 段の再帰をして下のページに触れる）、drop したスタックの写像が pool から使い回されること、走っていないスタックからの切り替えと走っているスタックへの切り替えが panic になること。
 - Miri では流していない（naked asm と `mmap` は Miri の外）。
 - Fiber のテスト（`tests/rb/fiber*.rb`、`tests/error/fiber_*.rb`）と、切り替えの費用・メモリの値は docs/frames.md 8.7。safe な口の検査（`RUNNING` の thread-local の読み書き、`assert!` 3 つ）は切り替え 1 回ごとに走る。その費用だけを分けては測っていない（`fiber_os::switch` は `fiber_switch_raw` に inline されていて、`perf record` で `fiber_switch_raw` 全体が往復の 10 %）。
+
+## 3. 生メモリの上のヒープ（`heap2/`、H1a）
+
+設計は docs/heap2.md（参照 = object のアドレス、16 バイトの header と slot を生メモリに並べる、Cheney）。5.6 の見積もりは約 60、実際は 19: 生の読み書きを 5 つの小さな関数（#12〜#16）に集め、collector（`gc.rs`）と accessor はそれだけを使う。H1b でインタプリタにつなぐまで、`heap2` を使うコードは単体テストだけ。
+
+番号はコードのコメント（`// unsafe N:`）と同じ。
+
+| # | 場所 | 操作 | なぜ safe Rust で書けないか | safe な代わりの案 | 代償 |
+|---:|---|---|---|---|---|
+| 1 | `mem.rs` `unsafe extern "C" { mmap, munmap, mprotect, madvise, sigaction, write }` | libc の宣言 | 外部関数の宣言は 2024 edition で `unsafe extern` | `libc` / `rustix` crate | A: `unsafe` が crate の中に移るだけ。依存が 1 つ増える（fiber_os #1 と同じ） |
+| 2 | `mem.rs` `raw_alloc` の `alloc_zeroed` | large payload（4 KiB 以上の要素・バイト列）と、Miri 用の space（`Backing::Alloc`）を Rust の allocator から取る | 生のメモリ | large payload を `Vec<Value>` / `Vec<u8>` で持つ | A: JIT が `ptr` から固定 offset で読めなくなる（`Vec` の field の順は決まっていない、docs/jit.md 4.6 J5）。小さい payload と別の読み方になり、`a[i]` に分岐が 1 つ増える |
+| 3 | `mem.rs` `raw_free` の `dealloc` | 上の解放（collection の後の sweep、`Drop`） | 同上 | 同上 | 同上 |
+| 4 | `mem.rs` `info` の `p.as_ref()` | SIGSEGV handler と `Drop for Space` が、この thread の検査モードの space の一覧（`Box<Info>` の生ポインタの list）を読む | signal handler は借用を受け取れない。thread-local の list に生ポインタで置く | handler を入れない | A: stale な参照は素の SIGSEGV になり、fiber のガードページ・ほかの fault と区別が付かない（メッセージが出ない）。検査そのもの（fault）は残る |
+| 5 | `mem.rs` `Space::new` の `mmap` | space の予約（`MAP_NORESERVE`: semispace 2 つで 128 GiB、検査モードは 1 TiB のアドレス空間。触ったページだけ実体になる） | FFI。生のメモリ | `Vec<u64>` を space にする | A: 検査モードの「毎回新しい範囲・抜けた範囲を `PROT_NONE`」ができない（stale な参照の検査を失う）。伸ばすと再割り当てでヒープ全体が JIT コードの下で動く。実体は docs/heap2.md 5.6 の表 |
+| 6 | `mem.rs` `Space::flip` の `mprotect(PROT_NONE)` と `madvise(MADV_DONTNEED)` | 検査モード: collection が抜けた範囲を読めなくし、ページを返す | FFI。生きた object が残る範囲に行うと、正しい参照が fault する | 行わない（release build の構成 `Semispaces`） | M: 検査を失う。行う代償は collection 1 回に syscall 2 つ（`workloads_under_stress` は 3 構成それぞれ 3,763 回の collection をして debug build で計 0.17 s。全体のテストでの時間は H1b で測る） |
+| 7 | `mem.rs` `Drop for Space` の `munmap` | space を返す | FFI | 返さない | A: `Heap` を作るたびにアドレス空間が残る（テストは数十個作る） |
+| 8 | `mem.rs` `on_fault` の `(*si).addr` | handler が fault したアドレスを読む | kernel が渡す生ポインタ | 4 と同じ | 4 と同じ |
+| 9 | `mem.rs` `on_fault` の `write(2, ..)` | handler が「a stale reference 0x… of collection N (now M)」を出す | FFI（`eprintln!` は lock と割り当てをするので handler の中で使えない） | 4 と同じ | 4 と同じ |
+| 10 | `mem.rs` `on_fault` の `sigaction`（戻す） | ヒープの外の fault: 前の handler（std の stack overflow 検査、その先は既定）に戻して return する（同じ fault がもう一度起きて、そちらが処理する） | FFI | 4 と同じ | 4 と同じ |
+| 11 | `mem.rs` `install_fault_handler` の `sigaction` | handler を入れる（プロセスに 1 度。今は単体テストだけが呼ぶ） | FFI。プロセス全体の状態を変える | 4 と同じ | 4 と同じ |
+| 12 | `object.rs` `rd::<T>(addr)` | header の field・slot・block の語を読む | `Value` はコンパイラの知らないアドレス | docs/heap2.md 2 章の (a) / (b): `Vec<Object>` への index | M: ivar の読み 1 回に 4 命令と load 2 つ（docs/heap2.md 3 章）、割り当て 1 回 660〜740 命令（同 1 章。この heap は churn で 39.0） |
+| 13 | `object.rs` `wr::<T>(addr, v)` | 同じものを書く | 同上 | 同上 | 同上 |
+| 14 | `object.rs` `slice(addr, n)` | slot・要素・バイト列・in-line の語を `&[T]` にする（`Heap::slots` / `array` / `string` / `env_vars` / `inline_*`） | 同上。長さは header か block が持つ値 | 同上 | 同上 |
+| 15 | `object.rs` `slice_mut(addr, n)` | 同じものの `&mut [T]`（呼び出し元は `&mut Heap` を持つ） | 同上 | 同上 | 同上 |
+| 16 | `object.rs` `copy_words(from, to, n)` | object と block を to-space へ、伸ばした payload を新しい block へ写す | 同上 | 同上 | 同上 |
+| 17 | `object.rs` `payload::<T>(p)` | `EXTERNAL` な object が持つ Rust の値（今の `Box<RHash>` など）の `&T` | 所有権が生メモリを通る | payload を `Vec` に置いて object からは index | A: Hash の操作 1 回に load が 1 つ増える（docs/heap2.md 5.6） |
+| 18 | `object.rs` `payload_mut::<T>(p)` | 同じものの `&mut T`（`Heap::external_mut` と collector の trace） | 同上 | 同上 | 同上 |
+| 19 | `object.rs` `drop_payload::<T>(p)` の `Box::from_raw` | 写されなかった object の payload を drop する（collection の後、`Drop for Heap`） | 同上 | 同上 | 同上 |
+
+### 3.1 safe な口が守らせていること / 守らせていないこと
+
+`Heap` と `Collector` の `pub` な関数はどれも safe。`heap2` の中で検査していること:
+
+- **参照を作れるのは `heap2` だけ**: `Value::from_addr` / `addr` は `pub(super)`。外から作れる `Value` は即値だけ（`fixnum`・`class`・`symbol`・`from_immediate`）。
+- **種類**: accessor は `is_ref`（下位 3 bit が 0 で、0 でない）と header の `kind` を見てから中身を読む（`array` / `string` / `float` / `range` / `external` は違えば `None`、`slots` / `env_*` / `inline_*` / `array_push` などは panic）。
+- **`EXTERNAL` の型**: kind ごとに payload の型は heap に 1 つ（`new_external` が `TypeId` を覚え、別の型は panic。`external::<T>` は `TypeId` を比べてから参照にする）。
+- **長さ**: slice の長さは header の `words`・Array / String の `len`・block の容量から取る。`grow_slots` は `MAX_SLOTS`（65,533）、`new_env` は `MAX_ENV_VARS` を assert する（`words` は 16 bit）。
+- **space の終わり**: limit を越える割り当て（collection の直後・payload の伸び）は `bump_slow` が space の終わりを assert する（越えたら「the heap is full」で panic）。
+
+検査していない（`Vm` の側の決まりとして守る）こと:
+
+1. **参照は current であること**（fiber_os の決まり 1 と同じ形。docs/gc.md の「割り当て・呼び出しをまたいでヒープ値を Rust の変数に持たない」）: accessor に渡す `Value` は、最後の GC point（collection）の後に root から読んだか、作ったもの。`Value` は `Copy` なので、古い参照を持ち続けることを借用検査は止めない。release build では、古い参照を辿ると別の object かその途中を読む（今の heap.rs では「違う object」で済んでいたものがメモリ安全性の穴になる）。**検査モード**（debug build と feature `gc_check` の既定、`Backing::FreshRanges`）では、抜けた範囲が `PROT_NONE` なので辿った所で fault し、handler がメッセージを出して abort する。fault しない構成（`Semispaces` / `Alloc`）の debug build では accessor が範囲を assert する（「a stale reference」）。collector は root と object の中の参照が from-space にあることを assert する（「a stale root」）。どれも捕まえないもの: 比べる・しまうだけで辿らない古い値。
+2. **`start` から `finish` の間に割り当てない・accessor を呼ばない**（`Collector` が受け取った値は `Collector::class` / `each_copied` で読む）。検査していない。
+3. **slice は GC point をまたがない**: `&[Value]` は `&Heap` を借り、割り当ては `&mut Heap` を取るので借用検査が保証する。
+4. **generated code（JIT）が書いている間、Rust の参照がヒープの中に生きていない**（fiber_os #9 と同じ立場: どの参照も `Vm` を借りているので、生成コードへの呼び出しをまたがない）。H1a では生成コードはまだ無い。
+5. **`Heap` は thread をまたがない**: `Space` が `!Send`（検査モードの一覧は thread-local）。
+
+### 3.2 確かめたこと
+
+- `cargo test -p garuby --lib heap2::`（debug と `--release`、15 本 + 子プロセス用 2 本 + 計測用 2 本）: 3 つの構成（`Semispaces`・`FreshRanges`・`Alloc`）それぞれで、移動と到達、slot の外出し（`EXT`）と copy で inline に戻ること、payload の伸び・縮み・`dup`・large、環境と in-line の種類、`EXTERNAL` の trace と drop、閾値、STRESS（毎割り当てで collection）の下の同じテストと 2 つの workload。
+- 検査モード: 子プロセスで古い参照を辿ると SIGABRT と「a stale reference 0x… of collection 1 (now 2)」（`stale_reference_faults`）。handler を入れたまま機械スタックを溢れさせると、std の「has overflowed its stack」がそのまま出る（`other_faults_stay`）。fiber のガードページ（fiber_os #3）への fault は試していない: handler は `SA_ONSTACK` で、ヒープの範囲でなければ前の handler に戻すので、入れる前と同じ経路（std の handler → 既定の SIGSEGV）になる見込み。
+- **Miri では流していない**（この機械の toolchain に Miri が無い）。`cfg!(miri)` では space を `std::alloc` から取り（`Backing::Alloc`）、`mmap` と handler を使わない。その構成は通常の `cargo test` で通している。整数からポインタへの変換は `expose_provenance` / `with_exposed_provenance` に寄せてあるが、Miri が受け入れるかは未確認。

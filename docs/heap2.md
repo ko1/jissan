@@ -1,6 +1,7 @@
 # garuby: the heap and the object layout for the JIT (design)
 
 Status (2026-12-22, heap-0): **design and measurements only; no code in `crates/` changed.**
+Since then: H1a (section 6.1) is built as `crates/garuby/src/heap2/`, not wired in.
 docs/jit.md 4.1 kept `Value` = handle and `Vec<Object>` until stage 4 was measured, mainly to
 keep heap.rs safe Rust.  Asked whether to keep it or to redesign first (docs/jit.md 8,
 question 4), the user answered "性能を最優先で", and of `unsafe`: "最小限でいきましょう。ただ、
@@ -26,7 +27,7 @@ counts on the development machine; no time was measured).
 | `Value` encoding of Fixnum and Float | As today (63-bit Fixnum, CRuby's flonum); no NaN-boxing | 2 (e) |
 | Generations, write barriers | Not now; the layout leaves room, decided on numbers after stage 4 | 4.6 |
 | The GC count in references (stale-reference check) | Replaced in checking builds by address ranges that are never reused and are unmapped (`PROT_NONE`) once left: a stale use faults, in Rust and in JIT code alike | 5.5 |
-| `unsafe` | About 60 keywords, all in `crates/garuby/src/heap/`; the rest of the crate stays `#![deny(unsafe_code)]` | 5.6 |
+| `unsafe` | About 60 keywords (H1a: 19), all in `crates/garuby/src/heap/`; the rest of the crate stays `#![deny(unsafe_code)]` | 5.6 |
 | When | Preparation (H0, H1a) **in parallel now**; the switch (H1b, H2) **between JIT stage 3 and stage 4**; stage 4 is written for the new layout only | 6 |
 
 ## 1. Today's layout and what it costs
@@ -229,7 +230,7 @@ understate (section 7).
 +0   class: u32        ClassId
 +4   shape: u32        bit 31 FROZEN (as today, shape.rs:20), bit 30 EXT (slots out of line)
 +8   kind: u8          Plain, Array, String, Env, Float, Range, Proc, ... (today's Body variants)
-+9   flags: u8         FORWARDED, EXTERNAL (owns a Rust payload), EMBEDDED, room for OLD / REMEMBERED
++9   flags: u8         FORWARDED, EXTERNAL (owns a Rust payload), LARGE (payload on the large list), room for OLD / REMEMBERED
 +10  words: u16        the object's size in 8-byte words (what the collector copies)
 +12  identity: u32     0 until `object_id` / an identity hash / `inspect` asks (5.4)
 +16  slots ...
@@ -500,7 +501,7 @@ min of 3, per benchmark) against the base of the step; today's are:
 | step | what | files | gate | who, when |
 |---|---|---|---|---|
 | **H0 the API** | Section 5.2's table to zero while the heap stays today's: accessors on `Heap` / `Vm` for class, shape, identity, slots and each body kind; `ArrayBuf` / `StrBuf` (wrappers of `Vec` for now) in the closures; typed constructors instead of `Vm::alloc(Object::new(..))`; `Object` and `Body` private to heap.rs | heap.rs (the accessors), the helper part of vm.rs (4798–4900) and its `Body::` sites outside `run_body` / `send_op` / `invoke`, builtins.rs, array.rs, hash.rs, strings.rs, regexp_stub.rs, method.rs, binding.rs, proc.rs, float.rs, bignum.rs, structs.rs, random.rs, stdio.rs, require.rs, env.rs, fiber.rs, sclass_gc.rs.  Not: `run_body`, the call path, compile.rs, code.rs, `jit/` | the seven benches within ±0.3 %; `grep -c 'Body::'` only in heap.rs | does not touch the interpreter core or the JIT: **in parallel with stages 0–3**.  H0a (the accessor API and vm.rs's helpers) is design; H0b (the builtin files, one by one, checked by the tests) is mechanical |
-| **H1a the new heap, not wired in** | `heap/` as a module beside heap.rs: spaces, header, the kinds of 4.1–4.2, bump allocation, Cheney, `EXT` and putting back in line, the `EXTERNAL` and large lists, the checking mode of 5.5; unit tests for each, and a test that drives it with `bump.rs`'s two workloads | new files `crates/garuby/src/heap/*.rs`, one line of lib.rs, docs/unsafe.md | `cargo test -p garuby --lib heap::`; the churn workload at most 60 instructions per Array (model: 36.0); the tests also under Miri with the spaces from `std::alloc` | new files only: **in parallel with anything** |
+| **H1a the new heap, not wired in** | `heap/` as a module beside heap.rs: spaces, header, the kinds of 4.1–4.2, bump allocation, Cheney, `EXT` and putting back in line, the `EXTERNAL` and large lists, the checking mode of 5.5; unit tests for each, and a test that drives it with `bump.rs`'s two workloads.  The module is `heap2/` while heap.rs exists (a file and a directory cannot both be `heap`); H1b renames it `heap/` | new files `crates/garuby/src/heap2/*.rs`, one line of lib.rs, docs/unsafe.md | `cargo test -p garuby --lib heap2::`; the churn workload at most 60 instructions per Array (model: 36.0); the tests also under Miri with the spaces from `std::alloc` | new files only: **in parallel with anything** |
 | **H1b the switch** | `Value`'s reference is an address; heap.rs goes, `heap/` behind H0's API; objects, environments, Floats, Ranges, Procs in line; Arrays and Strings keep a Rust `Vec` for now as `EXTERNAL` payloads; the interpreter's heap ops (4.5); roots and weak tables on the new collector; the identity; the checking mode on in debug builds; docs/gc.md rewritten | value.rs, heap.rs -> `heap/`, vm.rs (`alloc`, `collect`, `class_of`, the ivar / aref / local ops of `run_body`, `opt_ltlt`, `opt_aset`, `send_op`'s class load, `get_ivar_miss`, `set_ivar_miss`), shape.rs, code.rs (the ivar op variants), sclass_gc.rs, fiber.rs, hash.rs (identity hash), tests/run.rs; `jit/layout.rs` and the JIT's class-guard emitter | fib, tak, gcd, loop not above +0.3 % (expected −0.5 to −1.5 %: `class_of` in `send_op`); Optcarrot not above today's (expected −4 to −6 %); ivar.rb and binary_trees.rb not up; all tests in checking mode, STRESS included, and in the JIT's test modes | the interpreter core: **the one core slot, between JIT stage 3 and stage 4** |
 | **H2 payloads in the heap** | Array elements and String bytes as heap blocks (`ArrayBuf` / `StrBuf` become views of them), allocation behind the object, the large list, `NewArray` / `NewString` from registers and literals without a `Vec` | `heap/`, vm.rs (`NewArray`, `NewString`, `SplatArray`, `opt_ltlt`, `opt_aset`), array.rs and strings.rs only where a `Vec` was built to be handed over | gcchurn at most 4.5G (now 8.65G; expected about 4.0G: 3.35G without the allocation + 8M × about 80); `str_alloc.rb` (the trial's `bench/`) at most 3.0G (now 7.14G); Optcarrot, array_access.rb, aryidx.rb not up | core slot, **before stage 4's Array work**; stage 4 may start with OSR, ivars, locals and constants beside it only if the lead accepts two tasks on vm.rs |
 | **stage 4** (docs/jit.md 6) | as planned, on the new layout: ivar get / set, `Array#[]` / `[]=` / `<<`, locals, and **allocation in line** (`NewArray`, plain objects with the class's slot hint) | `jit/` | docs/jit.md's gates, with Optcarrot's tightened to what stage 4 measures | after H2 |
@@ -521,6 +522,63 @@ H1a done in parallel before it:
 * putting H1b before stage 2 or 3 instead would delay the first JIT numbers (gcd, fib) by the
   largest step of this plan for no gain: fib and tak do not touch the heap beyond `self`'s
   class.  Putting it after stage 4 means writing stage 4 twice.
+
+### 6.1 H1a as built (heap1-newheap, 2026-12-22)
+
+`crates/garuby/src/heap2/`: `value.rs` (the module's own one-word value until H1b: the
+immediates of value.rs bit for bit, a reference = an address), `mem.rs` (spaces, the fault
+handler), `object.rs` (layout, allocation, accessors), `gc.rs` (the collector), `tests.rs`.
+What was decided where the sections above were open, and what differs from them:
+
+* **Layout in one place**: `Header`, `Indexed` (Array and String: `ptr`, `len`), `EnvHead` are
+  `repr(C)` in object.rs; every offset is an `offset_of!` constant (`OFF_CLASS` ...,
+  `INDEXED_PTR`, `INDEXED_LEN`, `ENV_PARENT`, `ENV_VARS`, `HEAP_TOP`, `HEAP_LIMIT`), the
+  identity's width is the type `Identity`, and the flags `OLD` / `REMEMBERED` are reserved.
+  `top` and `limit` are the first two fields of `Heap` (`repr(C)`), which `Vm` embeds.
+* **Blocks** (4.2): the one-word header is `mark: u32 = 0xffff_ffff` (where an object has its
+  class, so a walk of a space tells blocks from objects), kind, flags, `words: u16`.  A large
+  block has `words` 0 and its capacity in the word before.  An empty Array still has a block
+  (`[]` is 40 bytes), so `ptr` and the capacity are read one way.  The flag on the object is
+  `LARGE` (4.1 said `EMBEDDED`, the opposite sense).  A block of slots (`EXT`) is always in
+  the space.
+* **Limits** from `words: u16`: 65,533 slots per plain object (more instance variables is a
+  panic; today there is no limit), 65,532 variables per environment.
+* **`EXT`** (4.1): the collector lays the object out with the block's capacity (the heap does
+  not know the shape's count) and reports (class, slots) through `Heap::take_slot_hints`; the
+  class table is `Vm`'s.
+* **In-line kinds** (Float, Range, Proc, Method, Binding, Fiber): the collector traces the
+  first `Kind::inline_values()` words as values (0, 2, 3, 1, 3, 0) and copies the rest as raw
+  data.  H1b's `repr(C)` structs put their `Value`s first.
+* **`EXTERNAL`**: `trait External { const KIND; fn trace; fn bytes }`, one payload type per
+  kind and heap, checked by `TypeId` (two loads and compares per access; H1b can drop the
+  check once the payload types are named in `heap/`).
+* **Allocation** (4.3): the constructors never collect.  `Vm::alloc` asks `Heap::due(bytes)`
+  and collects first if so.  Under GC stress `limit` is the space's base, so every allocation
+  takes the slow path, which counts.  What Rust payloads and large blocks charge lowers `limit`.
+* **Checking mode** (5.5) is a choice at `Heap::new` (`Backing::FreshRanges`, the default of
+  debug and `gc_check` builds; `Semispaces` otherwise; `Alloc`, two halves from `std::alloc`,
+  under Miri).  One reservation of 1 TiB of address space, `MAP_NORESERVE`; using it up is a
+  panic.  The handler (`install_fault_handler`, called only by the tests so far) names the
+  collection for the last 63 ranges and says "before N" for older ones; a fault outside the
+  heap's retired ranges goes back to the handler installed before (std's stack overflow
+  check), and it runs with `SA_ONSTACK`, so a fiber's guard page behaves as without it.
+  Where the memory cannot fault (`Semispaces`, `Alloc`), debug builds assert the range in the
+  accessors instead.
+* **`unsafe`**: 19 keywords (docs/unsafe.md 3), against the estimate of 60: five raw
+  functions (`rd`, `wr`, `slice`, `slice_mut`, `copy_words`) carry all heap access.
+
+Measured (`instructions:u`, the release test binary's `perf_churn` / `perf_trees` with
+`HEAP2_N`, the count at n minus the count at 0, 3 runs equal to 4 digits):
+
+| workload | model (bump.rs) | `heap2` | |
+|---|---:|---:|---|
+| churn, 8M Arrays of 3 | 36.0 per Array, 106 collections | **39.0**, 122 collections | gate 60.  An Array is 64 bytes (the model's 56 have no block header) |
+| trees, 64 × depth 14 | 80.3 per node, 15 collections | **132.5**, 19 collections | no gate.  A node is 40 bytes (3 slots; the model's 2).  Of the 132.5 (shares of one `perf record`): the test's `new_node` 55 and `check` 22 go through the checked accessors (`slots_mut` re-reads the tag, the kind and the `EXT` bit of the object just made), its `make_tree` 38, the collector 14 |
+
+Not done in H1a: Miri (not installed here), a fault in a fiber's guard page with the handler
+installed, time, the side table for instance variables of non-plain objects (4.1; `Vm`'s),
+`ArrayBuf` / `StrBuf` (H0 / H2; the heap has `array_push`, `array_extend`, `array_truncate`,
+`array_pop`, `array_reserve`, `array_dup` and the String ones).
 
 With two agents at a time: the off-core slot does stage 1, then H0 and H1a; the core slot
 does stage 0, 2, 3, then H1b, H2, then stage 4.  If stage 0 ends before stage 1, H0a fits in
@@ -598,6 +656,7 @@ Checked (the command or the place):
   Optcarrot's GC statistics, profile and operation counts: `oc.out`, `opcounts.out` (1 run
   each; the counters are a patch on a scratch copy, `patch_counts.rb`);
 * the allocator model: `bump.rs`, `bump.out` (3 runs, equal);
+* H1a: section 6.1's two figures and `cargo test -p garuby --lib heap2::` (debug and release);
 * today's code at the lines cited (read); the leak counts of 5.2 (`grep -c`);
 * CRuby's slot sizes, YJIT's ivar and Array sequences, ZJIT's in-line Array allocation: the
   files and lines cited in section 2 (read there, not run);

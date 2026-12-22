@@ -1,0 +1,622 @@
+use super::*;
+use crate::value::ClassId;
+use std::cell::Cell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
+
+const BACKINGS: [Backing; 3] = [Backing::Semispaces, Backing::FreshRanges, Backing::Alloc];
+/// What the range asserts are compiled for (object.rs `CHECK`).
+const CHECK: bool = cfg!(any(debug_assertions, feature = "gc_check"));
+
+/// A small heap: address space only, little memory.
+fn cfg(backing: Backing, stress: u64) -> Config { Config { backing, reserve: if backing == Backing::FreshRanges { 1 << 30 } else { 32 << 20 }, threshold_min: 64 << 10, stress } }
+
+fn fix(n: i64) -> Value { Value::fixnum(n).unwrap() }
+
+/// What `Vm` is to the heap: the roots, and the allocation that is a GC point.
+struct Mini {
+    heap: Heap,
+    roots: Vec<Value>,
+}
+
+impl Mini {
+    fn new(c: Config) -> Mini { Mini { heap: Heap::new(c), roots: Vec::new() } }
+
+    #[cold]
+    #[inline(never)]
+    fn collect(&mut self) {
+        let mut c = self.heap.start();
+        for r in &mut self.roots {
+            c.forward(r);
+        }
+        self.heap.finish(c);
+    }
+
+    fn gc_point(&mut self, bytes: usize) {
+        if self.heap.due(bytes) {
+            self.collect();
+        }
+    }
+
+    #[inline(never)]
+    fn new_array3(&mut self, a: Value, b: Value, c: Value) -> Value {
+        if self.heap.due(Heap::array_bytes(3)) {
+            self.collect();
+        }
+        self.heap.new_array(ClassId::ARRAY, &[a, b, c])
+    }
+
+    /// `left` and `right` are indexes of roots (read after the GC point).
+    #[inline(never)]
+    fn new_node(&mut self, left: usize, right: usize) -> Value {
+        if self.heap.due(Heap::object_bytes(2)) {
+            self.collect();
+        }
+        let n = self.heap.new_object(ClassId::OBJECT, 7, 2);
+        let s = self.heap.slots_mut(n);
+        s[0] = self.roots[left];
+        s[1] = self.roots[right];
+        n
+    }
+
+    fn new_string(&mut self, s: &str) -> Value {
+        self.gc_point(Heap::string_bytes(s.len()));
+        self.heap.new_string(ClassId::STRING, s.as_bytes())
+    }
+}
+
+/// bump.rs' churn (rubyharness gcchurn.rb): `a = [i, i + 1, i + 2]`, one in `keep + 1` kept.
+fn churn(m: &mut Mini, n: u64, keep: u64) -> i64 {
+    m.roots.push(Value::NIL);
+    for i in 0..n as i64 {
+        let a = m.new_array3(fix(i), fix(i + 1), fix(i + 2));
+        if i as u64 & keep == 0 {
+            m.roots[0] = a;
+        }
+    }
+    m.heap.array(m.roots[0]).map_or(-1, |a| a[0].as_fixnum())
+}
+
+/// bump.rs' trees (binary_trees.rb): a tree of `depth` built bottom up.
+fn make_tree(m: &mut Mini, depth: u32) -> Value {
+    let base = m.roots.len();
+    m.roots.push(Value::NIL);
+    m.roots.push(Value::NIL);
+    if depth > 0 {
+        let l = make_tree(m, depth - 1);
+        m.roots[base] = l;
+        let r = make_tree(m, depth - 1);
+        m.roots[base + 1] = r;
+    }
+    let n = m.new_node(base, base + 1);
+    m.roots.truncate(base);
+    n
+}
+
+fn check(h: &Heap, n: Value) -> u64 {
+    let s = h.slots(n);
+    if s[0] == Value::NIL { 1 } else { 1 + check(h, s[0]) + check(h, s[1]) }
+}
+
+fn trees(m: &mut Mini, n: u64, depth: u32) -> u64 {
+    let mut result = 0;
+    for _ in 0..n {
+        let t = make_tree(m, depth);
+        result = check(&m.heap, t);
+    }
+    result
+}
+
+#[test]
+fn layout() {
+    assert_eq!((HEADER_BYTES, OFF_CLASS, OFF_SHAPE, OFF_KIND, OFF_FLAGS, OFF_WORDS, OFF_IDENTITY, OFF_SLOTS), (16, 0, 4, 8, 9, 10, 12, 16));
+    assert_eq!((INDEXED_PTR, INDEXED_LEN, ENV_PARENT, ENV_VARS, HEAP_TOP, HEAP_LIMIT), (16, 24, 16, 24, 0, 8));
+    // docs/heap2.md 4.1–4.2: `[a, b, c]` is 64 bytes, an object of 3 slots 40.
+    assert_eq!((Heap::array_bytes(3), Heap::object_bytes(0), Heap::object_bytes(3)), (64, 40, 40));
+    let mut h = Heap::new(cfg(Backing::Semispaces, 0));
+    let a = h.new_array(ClassId::ARRAY, &[fix(1), fix(2), fix(3)]);
+    assert_eq!(h.used(), 64);
+    let o = h.new_object(ClassId::OBJECT, 5, 3);
+    assert_eq!(h.used(), 104);
+    assert!(a.is_ref() && o.is_ref() && a.raw() % 8 == 0 && o.raw() == a.raw() + 64);
+    assert_eq!((h.class(o), h.shape(o), h.kind(o), h.kind(a)), (ClassId::OBJECT, 5, Kind::Plain, Kind::Array));
+}
+
+#[test]
+fn values() {
+    for v in [Value::NIL, Value::TRUE, Value::FALSE, Value::UNDEF, fix(0), fix(-1), Value::class(ClassId::ARRAY), Value::symbol(crate::insn::Sym(3))] {
+        assert!(!v.is_ref(), "{v:?}");
+    }
+    assert_eq!(fix(-5).as_fixnum(), -5);
+    assert_eq!(Value::from_i32(7), fix(7));
+    assert_eq!(Value::class(ClassId::ARRAY).as_class(), Some(ClassId::ARRAY));
+    assert!(Value::fixnum(Value::FIXNUM_MAX + 1).is_none() && !Value::NIL.truthy() && !Value::FALSE.truthy() && fix(0).truthy());
+    // The immediates are today's bits.
+    assert_eq!(Value::from_immediate(crate::value::Value::NIL), Some(Value::NIL));
+    assert_eq!(Value::from_immediate(crate::value::Value::from_i32(3)), Some(fix(3)));
+    assert_eq!(Value::from_immediate(crate::value::Value::flonum(1.5).unwrap()).map(|v| v.raw()), crate::value::Value::flonum(1.5).map(|v| v.raw()));
+    assert_eq!(Value::from_immediate(crate::value::Value::object(1, 0)), None);
+}
+
+#[test]
+fn collection_moves_and_keeps_what_is_reachable() {
+    for b in BACKINGS {
+        let mut h = Heap::new(cfg(b, 0));
+        h.new_string(ClassId::STRING, b"garbage");
+        let s = h.new_string(ClassId::STRING, b"kept");
+        let mut a = h.new_array(ClassId::ARRAY, &[s, fix(1), s]);
+        let before = a;
+        let mut c = h.start();
+        c.forward(&mut a);
+        assert!(c.reached(before) && !c.reached(s) && !c.reached(fix(1)));
+        c.drain();
+        assert!(c.reached(s));
+        h.finish(c);
+        assert_ne!(a, before);
+        let e = h.array(a).unwrap();
+        assert_eq!((e[0], e[1]), (e[2], fix(1)));
+        assert_eq!(h.string(e[0]), Some(&b"kept"[..]));
+        let mut n = 0;
+        h.each_object(|_| n += 1);
+        // The Array with its 3 elements and the String with its 8 bytes of block.
+        assert_eq!((n, h.used(), h.stats.collections), (2, 64 + 48, 1));
+        assert_eq!(h.stats.live_bytes, 112);
+        // Again (the semispaces trade places; a fresh range once more).
+        let mut c = h.start();
+        c.forward(&mut a);
+        h.finish(c);
+        assert_eq!((h.used(), h.array(a).map(|e| h.string(e[2]).unwrap().to_vec())), (112, Some(b"kept".to_vec())));
+    }
+}
+
+#[test]
+fn plain_objects_slots_and_ext() {
+    for b in BACKINGS {
+        for stress in [0, 1] {
+            let mut m = Mini::new(cfg(b, stress));
+            let o = m.heap.new_object(ClassId(50), 9 | SHAPE_FROZEN, 0);
+            m.roots.push(o);
+            assert_eq!(m.heap.slots(o), [Value::NIL; 3]);
+            let id = m.heap.identity(o);
+            assert_eq!((id, m.heap.identity(o)), (1, 1));
+            for i in 0..3 {
+                let s = m.new_string(&format!("iv{i}"));
+                m.heap.slots_mut(m.roots[0])[i] = s;
+            }
+            // More slots than it has: out of line, with the bit in the shape.
+            let o = m.roots[0];
+            m.heap.grow_slots(o, 4);
+            assert_eq!(m.heap.shape(o), 9 | SHAPE_FROZEN | SHAPE_EXT);
+            assert_eq!(m.heap.slots(o).len(), 6);
+            assert_eq!(m.heap.slots(o)[3..], [Value::NIL; 3]);
+            m.heap.set_shape(o, 11);
+            assert_eq!(m.heap.shape(o), 11 | SHAPE_EXT);
+            m.heap.grow_slots(o, 40);
+            assert_eq!(m.heap.slots(o).len(), 40);
+            for i in 3..40 {
+                let s = m.new_string(&format!("iv{i}"));
+                m.heap.slots_mut(m.roots[0])[i] = s;
+            }
+            // A collection puts it back in line and reports the size.
+            m.collect();
+            let o = m.roots[0];
+            assert_eq!((m.heap.shape(o), m.heap.slots(o).len(), m.heap.class(o), m.heap.identity(o)), (11, 40, ClassId(50), id));
+            for i in 0..40 {
+                assert_eq!(m.heap.string(m.heap.slots(o)[i]), Some(format!("iv{i}").as_bytes()));
+            }
+            assert!(m.heap.take_slot_hints().contains(&(ClassId(50), 40)) && m.heap.take_slot_hints().is_empty());
+            assert_eq!(m.heap.used(), Heap::object_bytes(40) + 40 * Heap::string_bytes(4));
+            assert_eq!(m.heap.find_of_class(ClassId(50)), Some(o));
+            assert_eq!(m.heap.find_of_class(ClassId(51)), None);
+            // Another object gets the next identity.
+            let p = m.heap.new_object(ClassId(50), 0, 3);
+            assert_eq!(m.heap.identity(p), 2);
+        }
+    }
+}
+
+/// Growth, shrinking, `dup` and large payloads of an Array and a String, with garbage allocated
+/// in between (docs/heap2.md 7 "Interior pointers").
+fn payloads(c: Config) {
+    let mut m = Mini::new(c);
+    let a = m.heap.new_array(ClassId::ARRAY, &[]);
+    m.roots.push(a);
+    assert_eq!((m.heap.array(a).unwrap().len(), m.heap.array_capacity(a)), (0, 0));
+    for i in 0..1200 {
+        let s = m.new_string(&format!("s{i}"));
+        m.heap.array_push(m.roots[0], s);
+        if i == 100 {
+            assert_eq!(m.heap.large_blocks(), 0);
+        }
+    }
+    let all = |m: &Mini, a: Value, n: usize| {
+        let e = m.heap.array(a).unwrap();
+        assert_eq!(e.len(), n);
+        for (i, &s) in e.iter().enumerate() {
+            assert_eq!(m.heap.string(s), Some(format!("s{i}").as_bytes()));
+        }
+    };
+    all(&m, m.roots[0], 1200);
+    // 1,200 elements are past 4 KiB: the block is large; the ones it outgrew go at a collection.
+    assert!(m.heap.large_blocks() >= 1 && m.heap.array_capacity(m.roots[0]) >= 1200);
+    m.collect();
+    assert_eq!(m.heap.large_blocks(), 1);
+    all(&m, m.roots[0], 1200);
+    // `dup`: its own block.
+    m.gc_point(Heap::array_bytes(1200));
+    let d = m.heap.array_dup(m.roots[0]);
+    m.roots.push(d);
+    m.heap.array_truncate(m.roots[0], 10);
+    assert_eq!(m.heap.array_pop(m.roots[0]).map(|s| m.heap.string(s).unwrap().to_vec()), Some(b"s9".to_vec()));
+    m.collect();
+    assert_eq!(m.heap.large_blocks(), 2);
+    all(&m, m.roots[0], 9);
+    all(&m, m.roots[1], 1200);
+    // A small `dup` of the shrunk one, a write to it, `extend`.
+    let d = m.heap.array_dup(m.roots[0]);
+    m.roots.push(d);
+    m.heap.array_mut(d).unwrap()[0] = fix(42);
+    m.heap.array_extend(d, &[fix(1), fix(2), fix(3)]);
+    m.heap.array_reserve(d, 100);
+    m.collect();
+    all(&m, m.roots[0], 9);
+    let d = m.heap.array(m.roots[2]).unwrap();
+    assert_eq!((d.len(), d[0], d[11]), (12, fix(42), fix(3)));
+    assert!(m.heap.array_capacity(m.roots[2]) >= 100);
+    // Dead: the large blocks are freed.
+    m.roots.clear();
+    m.collect();
+    assert_eq!((m.heap.large_blocks(), m.heap.used()), (0, 0));
+
+    let s = m.heap.new_string_with_capacity(ClassId::STRING, 3);
+    m.roots.push(s);
+    let mut want = Vec::new();
+    for i in 0..300 {
+        let piece = format!("<{i}>");
+        m.new_string("garbage");
+        m.heap.string_extend(m.roots[0], piece.as_bytes());
+        want.extend_from_slice(piece.as_bytes());
+    }
+    assert!(want.len() < LARGE_BYTES && m.heap.large_blocks() == 0);
+    assert_eq!(m.heap.string(m.roots[0]), Some(&want[..]));
+    for i in 300..2000 {
+        let piece = format!("<{i}>");
+        m.new_string("garbage");
+        m.heap.string_extend(m.roots[0], piece.as_bytes());
+        want.extend_from_slice(piece.as_bytes());
+    }
+    m.collect();
+    assert_eq!((m.heap.large_blocks(), m.heap.string(m.roots[0])), (1, Some(&want[..])));
+    assert!(m.heap.string_capacity(m.roots[0]) >= want.len());
+    let d = m.heap.string_dup(m.roots[0]);
+    m.roots.push(d);
+    m.heap.string_truncate(m.roots[0], 5);
+    m.heap.string_mut(m.roots[0]).unwrap()[0] = b'[';
+    m.collect();
+    assert_eq!((m.heap.string(m.roots[0]), m.heap.string(m.roots[1])), (Some(&b"[0><1"[..]), Some(&want[..])));
+    m.roots.clear();
+    m.collect();
+    assert_eq!(m.heap.large_blocks(), 0);
+}
+
+#[test]
+fn payloads_grow_shrink_dup_and_large() {
+    for b in BACKINGS {
+        payloads(cfg(b, 0));
+    }
+}
+
+#[test]
+fn payloads_under_stress() {
+    for b in BACKINGS {
+        payloads(cfg(b, 1));
+    }
+}
+
+#[test]
+fn environments_and_inline_kinds() {
+    for b in BACKINGS {
+        let mut m = Mini::new(cfg(b, 0));
+        let outer = m.heap.new_env(ClassId::OBJECT, Value::NIL, 2);
+        m.roots.push(outer);
+        let s = m.new_string("x");
+        m.heap.env_vars_mut(m.roots[0])[1] = s;
+        let inner = m.heap.new_env(ClassId::OBJECT, m.roots[0], 0);
+        let f = m.heap.new_float(ClassId::FLOAT, 1e300);
+        let r = m.heap.new_range(ClassId::RANGE, f, inner, true);
+        // A Proc as H1b will lay it out: self, env, outer; then raw words.
+        let p = m.heap.new_inline(Kind::Proc, ClassId::PROC, 0, &[r, inner, Value::NIL], &[0x1c, u64::MAX]);
+        m.roots[0] = p;
+        m.collect();
+        let p = m.roots[0];
+        assert_eq!(m.heap.inline_raw(p, Kind::Proc), [0x1c, u64::MAX]);
+        let v = m.heap.inline_values(p, Kind::Proc).to_vec();
+        let (begin, end, excl) = m.heap.range(v[0]).unwrap();
+        assert_eq!((m.heap.float(begin), end, excl, v[2]), (Some(1e300), v[1], true, Value::NIL));
+        assert_eq!((m.heap.shape(begin), m.heap.shape(v[0])), (SHAPE_FROZEN, SHAPE_FROZEN));
+        let outer = m.heap.env_parent(v[1]);
+        assert_eq!(m.heap.env_vars(v[1]).len(), 0);
+        assert_eq!((m.heap.env_vars(outer)[0], m.heap.string(m.heap.env_vars(outer)[1])), (Value::NIL, Some(&b"x"[..])));
+        assert_eq!((m.heap.float(p), m.heap.range(p), m.heap.array(p), m.heap.string(fix(1))), (None, None, None, None));
+        m.heap.inline_values_mut(p, Kind::Proc)[2] = fix(5);
+        m.heap.inline_raw_mut(p, Kind::Proc)[0] = 9;
+        m.heap.set_env_parent(v[1], Value::NIL);
+        m.collect();
+        // The outer environment is not reachable any more: Proc, Range, Float, the inner one.
+        assert_eq!(m.heap.used(), (2 + 5) * 8 + (2 + 3) * 8 + (2 + 1) * 8 + Heap::env_bytes(0));
+        assert_eq!((m.heap.inline_values(m.roots[0], Kind::Proc)[2], m.heap.inline_raw(m.roots[0], Kind::Proc)[0]), (fix(5), 9));
+    }
+}
+
+struct Table {
+    vals: Vec<Value>,
+    drops: Rc<Cell<u32>>,
+}
+
+impl External for Table {
+    const KIND: Kind = Kind::Hash;
+    fn trace(&mut self, f: &mut dyn FnMut(&mut Value)) { self.vals.iter_mut().for_each(f) }
+    fn bytes(&self) -> usize { self.vals.capacity() * 8 }
+}
+
+impl Drop for Table {
+    fn drop(&mut self) { self.drops.set(self.drops.get() + 1) }
+}
+
+struct Other;
+
+impl External for Other {
+    const KIND: Kind = Kind::Hash;
+    fn trace(&mut self, _: &mut dyn FnMut(&mut Value)) {}
+    fn bytes(&self) -> usize { 0 }
+}
+
+struct Big(u64);
+
+impl External for Big {
+    const KIND: Kind = Kind::Bignum;
+    fn trace(&mut self, _: &mut dyn FnMut(&mut Value)) {}
+    fn bytes(&self) -> usize { 0 }
+}
+
+#[test]
+fn external_payloads() {
+    for b in BACKINGS {
+        for stress in [0, 1] {
+            let drops = Rc::new(Cell::new(0));
+            let mut m = Mini::new(cfg(b, stress));
+            let s = m.new_string("in the table");
+            let t = m.heap.new_external(ClassId::HASH, Box::new(Table { vals: vec![fix(1), s], drops: drops.clone() }));
+            m.roots.push(t);
+            m.heap.new_external(ClassId::HASH, Box::new(Table { vals: vec![], drops: drops.clone() }));
+            let n = m.heap.new_external(ClassId::OBJECT, Box::new(Big(77)));
+            assert_eq!((m.heap.external_objects(), m.heap.external::<Big>(n).map(|b| b.0)), (3, Some(77)));
+            assert!(m.heap.external::<Big>(t).is_none() && m.heap.external::<Other>(t).is_none() && m.heap.external::<Table>(n).is_none());
+            for _ in 0..3 {
+                m.new_string("garbage");
+                m.collect();
+                // The unreachable ones were dropped, once; the kept one's values were traced.
+                assert_eq!((drops.get(), m.heap.external_objects()), (1, 1));
+                let t = m.roots[0];
+                let v = m.heap.external::<Table>(t).unwrap().vals.clone();
+                assert_eq!((v[0], m.heap.string(v[1])), (fix(1), Some(&b"in the table"[..])));
+                assert_eq!(m.heap.stats.live_bytes, 24 + Heap::string_bytes(12) + size_of::<Table>() + 16);
+            }
+            m.heap.external_mut::<Table>(m.roots[0]).unwrap().vals.push(Value::NIL);
+            assert_eq!(m.heap.external::<Table>(m.roots[0]).unwrap().vals.len(), 3);
+            let two = catch_unwind(AssertUnwindSafe(|| m.heap.new_external(ClassId::HASH, Box::new(Other))));
+            assert!(two.is_err());
+            drop(m);
+            assert_eq!(drops.get(), 2);
+        }
+    }
+}
+
+#[test]
+fn threshold_charge_and_request() {
+    let mut m = Mini::new(cfg(Backing::Semispaces, 0));
+    assert!(!m.heap.due(64) && m.heap.due((64 << 10) + 8) && !m.heap.stressed());
+    // Below the minimum nothing is due; past it one collection, and the threshold is the minimum again.
+    for _ in 0..1024 {
+        assert!(!m.heap.due(64));
+        m.heap.new_array(ClassId::ARRAY, &[fix(1), fix(2), fix(3)]);
+    }
+    assert!(m.heap.due(64));
+    assert_eq!(m.heap.stats().total_bytes, 64 << 10);
+    m.collect();
+    assert_eq!((m.heap.used(), m.heap.stats.collections, m.heap.stats.live_bytes, m.heap.stats.total_bytes), (0, 1, 0, 64 << 10));
+    // What Rust payloads charge counts as allocated.
+    m.heap.charge(60 << 10);
+    assert!(!m.heap.due(4 << 10) && m.heap.due((4 << 10) + 8));
+    m.heap.request_collection();
+    assert!(m.heap.due(0));
+    // Not collecting is allowed: the allocation goes past the limit (growth, the one after a collection).
+    let a = m.heap.new_array(ClassId::ARRAY, &[]);
+    m.roots.push(a);
+    m.collect();
+    assert!(!m.heap.due(64) && m.heap.array(m.roots[0]).is_some());
+    // The threshold follows the live bytes: twice of them.
+    for i in 0..4000 {
+        let s = m.heap.new_string(ClassId::STRING, format!("{i:040}").as_bytes());
+        m.heap.array_push(m.roots[0], s);
+    }
+    m.collect();
+    let live = m.heap.stats.live_bytes;
+    assert!(live > 4000 * 80 && m.heap.used() + LARGE_BYTES < live);
+    assert!(!m.heap.due(2 * live - 64) && m.heap.due(2 * live + 8));
+
+    // Stress: every `stress` allocations.
+    let mut m = Mini::new(cfg(Backing::Semispaces, 3));
+    assert!(m.heap.stressed());
+    for _ in 0..30 {
+        m.new_array3(fix(1), fix(2), fix(3));
+    }
+    assert_eq!(m.heap.stats.collections, 9);
+}
+
+#[test]
+fn copied_objects_and_class_marks() {
+    let mut h = Heap::new(cfg(Backing::Semispaces, 0));
+    let inner = h.new_array(ClassId::ARRAY, &[Value::class(ClassId(60)), fix(1)]);
+    let mut o = h.new_object(ClassId(61), 0, 3);
+    h.slots_mut(o)[0] = inner;
+    h.slots_mut(o)[1] = Value::class(ClassId(62));
+    let mut c = h.start();
+    c.class_marks = vec![false; 64];
+    let mut root_class = Value::class(ClassId(63));
+    c.forward(&mut root_class);
+    c.forward(&mut o);
+    let mut seen = Vec::new();
+    let pos = c.each_copied(None, |v| seen.push(c.class(v)));
+    assert_eq!(seen, [ClassId(61)]);
+    c.drain();
+    c.each_copied(Some(pos), |v| seen.push(c.class(v)));
+    assert_eq!(seen, [ClassId(61), ClassId::ARRAY]);
+    let marked: Vec<usize> = (0..64).filter(|&i| c.class_marks[i]).collect();
+    assert_eq!(marked, [60, 62, 63]);
+    h.finish(c);
+    assert_eq!(h.array(h.slots(o)[0]).unwrap()[1], fix(1));
+}
+
+#[test]
+fn stale_references_are_caught_by_the_asserts() {
+    if !CHECK {
+        return;
+    }
+    for b in BACKINGS {
+        let mut m = Mini::new(cfg(b, 0));
+        let a = m.heap.new_array(ClassId::ARRAY, &[fix(1)]);
+        m.roots.push(a);
+        m.collect();
+        // A root from before the collection.
+        let mut c = m.heap.start();
+        let mut stale = a;
+        let r = catch_unwind(AssertUnwindSafe(|| c.forward(&mut stale)));
+        assert!(r.unwrap_err().downcast_ref::<String>().unwrap().contains("a stale root"));
+        // A use: where the memory does not fault, the accessor's range assert.
+        if b != Backing::FreshRanges {
+            let r = catch_unwind(AssertUnwindSafe(|| m.heap.array(a).map(|e| e.len())));
+            assert!(r.unwrap_err().downcast_ref::<String>().unwrap().contains("a stale reference"));
+        }
+    }
+    let m = Mini::new(cfg(Backing::Alloc, 0));
+    assert!(catch_unwind(AssertUnwindSafe(|| m.heap.class(fix(1)))).is_err());
+}
+
+/// Runs this test binary again for one ignored test, which is expected to die: (signal, stderr).
+fn child(test: &str, collections: u64) -> (Option<i32>, String) {
+    use std::os::unix::process::ExitStatusExt;
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("heap2::tests::{test}"), "--ignored", "--nocapture", "--test-threads=1"])
+        .env("HEAP2_CHILD", collections.to_string())
+        .output()
+        .unwrap();
+    (out.status.signal(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+fn in_child() -> Option<u64> { std::env::var("HEAP2_CHILD").ok().and_then(|n| n.parse().ok()) }
+
+/// The child of `stale_reference_faults`: follows a reference that was not a root, after
+/// `HEAP2_CHILD` collections more.
+#[test]
+#[ignore]
+fn child_stale() {
+    let Some(n) = in_child() else { return };
+    install_fault_handler();
+    let mut m = Mini::new(cfg(Backing::FreshRanges, 0));
+    m.collect();
+    let a = m.heap.new_array(ClassId::ARRAY, &[fix(1)]);
+    for _ in 0..n {
+        m.heap.new_array(ClassId::ARRAY, &[fix(1)]);
+        m.collect();
+    }
+    eprintln!("len {:?}", m.heap.array(a).map(|e| e.len()));
+}
+
+/// The child of `other_faults_stay`: a stack overflow with the heap's handler installed.
+#[test]
+#[ignore]
+fn child_overflow() {
+    if in_child().is_none() {
+        return;
+    }
+    install_fault_handler();
+    let _m = Mini::new(cfg(Backing::FreshRanges, 0));
+    fn deep(n: u64) -> u64 {
+        let pad = std::hint::black_box([n; 64]);
+        if n == 0 { 0 } else { std::hint::black_box(deep(n - 1) + pad[1]) }
+    }
+    eprintln!("depth {}", deep(u64::MAX));
+}
+
+#[test]
+fn stale_reference_faults() {
+    if cfg!(miri) {
+        return;
+    }
+    let (signal, err) = child("child_stale", 1);
+    assert_eq!(signal, Some(6), "{err}");
+    assert!(err.contains("garuby: a stale reference 0x") && err.contains(" of collection 1 (now 2): not rooted across a GC?") && !err.contains("len "), "{err}");
+    // The handler names the last 63 ranges; an older one is "before".
+    let (signal, err) = child("child_stale", 63);
+    assert!(signal == Some(6) && err.contains(" of collection 1 (now 64)"), "{err}");
+    let (signal, err) = child("child_stale", 64);
+    assert!(signal == Some(6) && err.contains(" of a collection before 2 (now 65)"), "{err}");
+}
+
+#[test]
+fn other_faults_stay() {
+    if cfg!(miri) {
+        return;
+    }
+    let (signal, err) = child("child_overflow", 0);
+    // std's handler still gets a stack overflow (it prints and aborts).
+    assert!(signal == Some(6) && err.contains("has overflowed its stack") && !err.contains("stale"), "{signal:?} {err}");
+}
+
+#[test]
+fn workloads() {
+    for b in BACKINGS {
+        let mut m = Mini::new(cfg(b, 0));
+        assert_eq!(churn(&mut m, 200_000, 1023), 199_680);
+        // 12.8 MB through a 64 KiB threshold.
+        assert!(m.heap.stats.collections > 150 && m.heap.used() < 200 << 10, "{:?}", m.heap.stats);
+        let mut m = Mini::new(cfg(b, 0));
+        assert_eq!(trees(&mut m, 8, 10), 2047);
+        assert!(m.heap.stats.collections >= 5, "{:?}", m.heap.stats);
+    }
+}
+
+#[test]
+fn workloads_under_stress() {
+    for b in BACKINGS {
+        let mut m = Mini::new(cfg(b, 1));
+        assert_eq!(churn(&mut m, 3000, 63), 2944);
+        assert_eq!(m.heap.stats.collections, 2999);
+        let mut m = Mini::new(cfg(b, 1));
+        assert_eq!(trees(&mut m, 3, 7), 255);
+        assert_eq!(m.heap.stats.collections, 3 * 255 - 1);
+    }
+}
+
+fn perf_n() -> u64 { std::env::var("HEAP2_N").ok().and_then(|n| n.parse().ok()).unwrap_or(0) }
+
+/// For `perf stat` (docs/heap2.md 6, H1a's gate): bump.rs' churn with `HEAP2_N` Arrays.
+#[test]
+#[ignore]
+fn perf_churn() {
+    let n = perf_n();
+    let mut m = Mini::new(Config::new(Backing::Semispaces));
+    let r = churn(&mut m, n, 65_535);
+    println!("churn {n} result={r} collections={}", m.heap.stats.collections);
+}
+
+/// bump.rs' trees with `HEAP2_N` trees of depth 14.
+#[test]
+#[ignore]
+fn perf_trees() {
+    let n = perf_n();
+    let mut m = Mini::new(Config::new(Backing::Semispaces));
+    let r = trees(&mut m, n, 14);
+    println!("trees {n} result={r} collections={}", m.heap.stats.collections);
+}
