@@ -102,6 +102,23 @@ def use_helper(a) = a.map { |x| helper(x) }.sum
 p use_helper(A), use_helper(A)
 def helper(x) = x - 1
 p use_helper(A)
+def helper3(x) = x
+def redef_in_loop(a)
+  a.map do |x|
+    Object.class_eval { def helper3(x) = -x } if x == 36
+    helper3(x)
+  end.last(16)
+end
+p redef_in_loop(A)
+def redef_block_op(a)
+  a.map do |x|
+    Integer.class_eval { alias_method :minus_before, :-; def -(o) = minus_before(o).minus_before(1000) } if x == 40
+    x - 1
+  end.last(12)
+ensure
+  Integer.class_eval { alias_method :-, :minus_before; remove_method :minus_before }
+end
+p redef_block_op(A), redef_block_op(A).last
 class Integer
   alias_method :plus_before, :+
   def +(o) = plus_before(o).plus_before(1)
@@ -164,6 +181,12 @@ rescue SystemStackError => e
   p e.class
 end
 p sum_each(A)
+fb = Fiber.new do
+  forever
+rescue SystemStackError => e
+  e.class
+end
+p fb.resume, sum_each(A)
 
 # 12. other iterators (their paths are as before)
 h = { a: 1, b: 2 }

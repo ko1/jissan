@@ -522,7 +522,9 @@ impl<'p> Vm<'p> {
     /// `class`, the receiver's, that is a simple function given all its arguments), when the
     /// function has a body: its frame is pushed as `send_symbol` pushes it and the body is
     /// called as `run_jit` calls it.  None, and nothing done: the send is `send_op`'s.
-    #[inline(always)]
+    /// (Not in line: `send_builtin`'s call of a plain builtin pays for the registers this
+    /// saves, nbody +0.12 %.)
+    #[inline(never)]
     fn send_symbol_body(&mut self, code: &Code, base: usize, top: usize, r: Value, class: ClassId, s: crate::code::SendSite) -> Option<Result> {
         let mut argv = [Value::NIL; SMALL_FRAME];
         let args = s.args.get(&code.pool);

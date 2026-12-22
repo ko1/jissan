@@ -52,3 +52,16 @@ SystemStackError
 "no method name given"
 "wrong number of arguments (given 1, expected 0)"
 "wrong number of arguments (given 0, expected 1)"
+[[:own_send, :a, 87], [:s1, 88], [:s1, 89]]
+[[:own_send, :tagged, 87], [:s1, 88, 89], [:s3, 89, 88]]
+[[:s2, 87, 88], [:s1, 88, 89], [:s3, 89, 88]]
+[58, 59, 60]
+[115, 117, 119]
+[:s1, 59, 60]
+58
+{[:s3, -1] => 60}
+[59, 60]
+[117, 119]
+[[2, 58], [2, 59]]
+SystemStackError
+[:s1, 1]

@@ -185,3 +185,53 @@ p (0...40).map { |k| i.go2([:set, k]); i.go2([:get]) }.last, (0...40).map { |k| 
 rescue ArgumentError => e
   p e.message
 end
+
+# 13. one site, receivers of several classes: one has its own send; one function for selfs
+# of several classes; a `return` from a block in the method; too deep in a Fiber
+class S1
+  def a(x) = [:s1, x]
+  def tagged(x) = [tag, x, helper(x)]
+  def tag = :s1
+  def helper(x) = x + 1
+  def ret(x) = ([x].each { |y| return y + 1 }; :no)
+  def lam(x) = ->(y) { return y * 2 }.call(x) + 1
+  def rec(m) = send(m, m)
+end
+class S2 < S1
+  def send(m, x) = [:own_send, m, x]
+  def tag = :s2
+end
+class S3 < S1
+  def tag = :s3
+  def helper(x) = x - 1
+end
+def gsend(o, m, x) = o.send(m, x)
+def gsend2(o, m, x) = o.__send__(m, x)
+# (S1 before the calls that reach thresholds 3 and 30: the site's cache holds the builtin
+# `send` when the body is made, and the next receiver is the one with its own)
+os = [S2.new, S1.new, S3.new]
+p (0...90).map { |k| gsend(os[k % 3], :a, k) }.last(3), (0...90).map { |k| gsend(os[k % 3], :tagged, k) }.last(3)
+p (0...90).map { |k| gsend2(os[k % 3], :tagged, k) }.last(3), (0...60).map { |k| gsend2(os[k % 3], :ret, k) }.last(3), (0...60).map { |k| gsend2(os[k % 3], :lam, k) }.last(3)
+# a body of `tagged` made for S1's self, then called by `__send__` for S3's only; a `return`
+# (`tagged2`: no self of another class before)
+class S1
+  def tagged2(x) = [tag, x, helper(x)]
+end
+s1, s3 = S1.new, S3.new
+p (0...60).map { |k| s1.tagged2(k) }.last
+def gsend3(o, m, x) = o.__send__(m, x)
+# (the site's body is made with S3's receiver before `tagged2` sees one)
+p (0...60).map { |k| gsend3(s3, :helper, k) }.last
+p (0...60).map { |k| gsend3(s3, :tagged2, k) }.map { |t, x, h| [t, h - x] }.tally
+p (0...60).map { |k| gsend3(s3, :ret, k) }.last(2), (0...60).map { |k| gsend3(s3, :lam, k) }.last(2)
+def blk_ret(o, k) = o.__send__(:each_ret, k)
+class S1
+  def each_ret(k) = ((1..3).each { |y| return [y, k] if y == 2 }; :no)
+end
+p (0...60).map { |k| blk_ret(s3, k) }.last(2)
+fb = Fiber.new do
+  os[1].rec(:rec)
+rescue SystemStackError => e
+  e.class
+end
+p fb.resume, gsend(os[1], :a, 1)
