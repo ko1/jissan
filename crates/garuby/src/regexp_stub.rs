@@ -12,7 +12,7 @@
 //! literal makes its Regexp at each evaluation (the compiled program is cached by source and
 //! flags) through `Regexp.new`; positions are in characters but computed by counting.
 
-use crate::heap::{Body, Object};
+use crate::heap::Body;
 use crate::insn::{Sym, intern};
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Args, Builtin, Result, Vm, err};
@@ -933,7 +933,7 @@ fn compile_cached(src: &[u8], flags: u8) -> Result<Arc<Prog>> {
 
 fn new_regexp(vm: &mut Vm, src: Vec<u8>, flags: u8) -> Result {
     let prog = compile_cached(&src, flags)?;
-    Ok(vm.alloc(Object::new(ClassId::REGEXP, Body::Regexp(Box::new(RegexpData { source: src, flags, prog })))))
+    Ok(vm.new_external(ClassId::REGEXP, RegexpData { source: src, flags, prog }))
 }
 
 fn regexp_of(vm: &Vm, v: Value) -> Option<(Arc<Prog>, u8)> {
@@ -989,7 +989,7 @@ fn do_match(vm: &mut Vm, prog: &Arc<Prog>, s: Vec<u8>, from: usize) -> Result<(V
     match prog.search_checked(&s, from)? {
         Some(caps) => {
             let start = caps[0].unwrap().0;
-            let md = vm.alloc(Object::new(ClassId::MATCH_DATA, Body::MatchData(Box::new(MatchDataData { string: s, caps, names: prog.clone() }))));
+            let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: s, caps, names: prog.clone() });
             vm.ec.last_match = md;
             Ok((md, start))
         }
@@ -1575,7 +1575,7 @@ fn sub_gsub(vm: &mut Vm, a: &Args, global: bool, bang: bool) -> Result {
             expand_replacement(rep, &s, &caps, &prog, &mut out)?;
         } else {
             // `$~` is the match while the block (or the Hash's default proc) runs.
-            let md = vm.alloc(Object::new(ClassId::MATCH_DATA, Body::MatchData(Box::new(MatchDataData { string: s.clone(), caps: caps.clone(), names: prog.clone() }))));
+            let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: s.clone(), caps: caps.clone(), names: prog.clone() });
             vm.ec.last_match = md;
             let m = vm.new_string(s[b..e].to_vec());
             let r = if hash { vm.send(vm.arg(a, 1), intern("[]"), &[m], a.top())? } else { vm.yield_block(a, &[m])? };
@@ -1608,11 +1608,11 @@ fn sub_gsub(vm: &mut Vm, a: &Args, global: bool, bang: bool) -> Result {
         return Ok(if bang { Value::NIL } else { vm.new_string(s) });
     };
     out.extend_from_slice(&s[copied..]);
-    let md = vm.alloc(Object::new(ClassId::MATCH_DATA, Body::MatchData(Box::new(MatchDataData { string: s, caps, names: prog }))));
+    let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: s, caps, names: prog });
     vm.ec.last_match = md;
     if bang {
         let r = vm.recv(a);
-        vm.with_string(r, |b| *b = out);
+        vm.with_string(r, |b| b.set(out));
         return Ok(r);
     }
     Ok(vm.new_string(out))
@@ -1661,7 +1661,7 @@ fn scan(vm: &mut Vm, a: &Args) -> Result {
         } else { e };
         if has_block {
             let ri = vm.push_root(item);
-            let md = vm.alloc(Object::new(ClassId::MATCH_DATA, Body::MatchData(Box::new(MatchDataData { string: s.clone(), caps: caps.clone(), names: prog.clone() }))));
+            let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: s.clone(), caps: caps.clone(), names: prog.clone() });
             vm.ec.last_match = md;
             let y = vm.yield_block(a, &[vm.root(ri)]);
             vm.pop_root();
@@ -1676,7 +1676,7 @@ fn scan(vm: &mut Vm, a: &Args) -> Result {
     }
     match last {
         Some(caps) => {
-            let md = vm.alloc(Object::new(ClassId::MATCH_DATA, Body::MatchData(Box::new(MatchDataData { string: s, caps, names: prog }))));
+            let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: s, caps, names: prog });
             vm.ec.last_match = md;
         }
         None => vm.ec.last_match = Value::NIL,

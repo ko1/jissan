@@ -3,7 +3,6 @@
 //! `fileno`, `write`, `<<`, `print`, `puts` and `inspect`; no files, pipes or reading.
 
 use crate::builtins::to_s;
-use crate::heap::{Body, Object};
 use crate::insn::intern;
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Args, Result, Vm, err};
@@ -32,9 +31,8 @@ pub fn define(vm: &mut Vm) {
     });
     let fd_sym = intern("@__fd");
     for (name, gname, fd) in [("STDOUT", "$stdout", 1), ("STDERR", "$stderr", 2)] {
-        let mut o = Object::new(io, Body::Plain);
-        vm.shapes.set(&mut o, fd_sym, Value::fixnum(fd).unwrap());
-        let o = vm.alloc(o);
+        let o = vm.new_object(io);
+        vm.set_ivar_unchecked(o, fd_sym, Value::fixnum(fd).unwrap()).expect("an object");
         vm.classes[ClassId::OBJECT.0 as usize].constants.insert(intern(name), o);
         vm.set_global(intern(gname), o);
     }

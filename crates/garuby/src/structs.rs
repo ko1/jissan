@@ -21,7 +21,7 @@ pub fn define(vm: &mut Vm) {
         if m == Value::NIL {
             return err(ClassId::NO_METHOD_ERROR, "undefined method 'members' for class Struct");
         }
-        let elems = vm.array(m).cloned().unwrap_or_default();
+        let elems = vm.array(m).map(<[Value]>::to_vec).unwrap_or_default();
         Ok(vm.new_array(elems))
     });
     vm.def(meta, "keyword_init?", 0, |vm, a| {
@@ -68,7 +68,7 @@ fn struct_class(vm: &Vm) -> ClassId {
 fn struct_build(vm: &mut Vm, a: Args) -> Result {
     let Kind::Class(recv) = vm.recv(&a).kind() else { unreachable!() };
     let kw_init = vm.arg(&a, 1);
-    let members: Vec<_> = vm.array(vm.arg(&a, 0)).cloned().unwrap_or_default().iter().filter_map(|v| if let Kind::Symbol(s) = v.kind() { Some(s) } else { None }).collect();
+    let members: Vec<_> = vm.array(vm.arg(&a, 0)).map(<[Value]>::to_vec).unwrap_or_default().iter().filter_map(|v| if let Kind::Symbol(s) = v.kind() { Some(s) } else { None }).collect();
     let c = vm.new_anon_class(recv);
     // No collection between the allocation and the store: the Array is reachable from the class.
     let list = vm.new_array(members.iter().map(|&m| Value::symbol(m)).collect());

@@ -3,7 +3,7 @@
 //! call, and keeps other heap values in `Vm::roots` (docs/gc.md).
 
 use crate::builtins::{Rec, int_at, rec_enter, rec_leave};
-use crate::heap::{Body, Object};
+use crate::heap::Body;
 use crate::insn::intern;
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Args, Builtin, NO_BLOCK, Result, Vm, err};
@@ -16,7 +16,7 @@ pub fn define(vm: &mut Vm) {
 }
 
 /// The elements of the receiver (a copy).
-fn elems(vm: &Vm, a: &Args) -> Vec<Value> { vm.array(vm.recv(a)).unwrap().clone() }
+fn elems(vm: &Vm, a: &Args) -> Vec<Value> { vm.array(vm.recv(a)).unwrap().to_vec() }
 
 fn len(vm: &Vm, v: Value) -> usize { vm.array(v).unwrap().len() }
 
@@ -61,9 +61,9 @@ fn array(vm: &mut Vm) {
             let x = vm.arg(&a, 0);
             let src = if vm.array(x).is_some() { Some(x) } else { vm.check_array_type(x, a.top())? };
             if let Some(src) = src {
-                let src = vm.array(src).unwrap().clone();
+                let src = vm.array(src).unwrap().to_vec();
                 let s = vm.recv(&a);
-                vm.with_array(s, |arr| *arr = src);
+                vm.with_array(s, |arr| arr.set(src));
                 return Ok(Value::NIL);
             }
         }
@@ -86,7 +86,7 @@ fn array(vm: &mut Vm) {
             }
             let fill = if a.argc > 1 { vm.arg(&a, 1) } else { Value::NIL };
             let s = vm.recv(&a);
-            vm.with_array(s, |arr| *arr = vec![fill; n as usize]);
+            vm.with_array(s, |arr| arr.set(vec![fill; n as usize]));
         }
         Ok(Value::NIL)
     });
@@ -348,7 +348,7 @@ fn array(vm: &mut Vm) {
     });
     vm.def(class, "-", 1, |vm, a| {
         let other = match vm.array(vm.arg(&a, 0)) {
-            Some(o) => o.clone(),
+            Some(o) => o,
             None => return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Array", crate::builtins::operand_name(vm, vm.arg(&a, 0)))),
         };
         let e: Vec<Value> = elems(vm, &a).into_iter().filter(|x| !other.iter().any(|y| eql(vm, *x, *y))).collect();
@@ -416,7 +416,7 @@ fn array(vm: &mut Vm) {
     vm.def(meta, "[]", -1, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         let all = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
-        Ok(vm.alloc(Object::new(c, Body::Array(all))))
+        Ok(vm.new_array_of(c, all))
     });
     vm.def(class, "<=>", 1, |vm, a| {
         let mut o = vm.arg(&a, 0);
@@ -487,7 +487,7 @@ fn array(vm: &mut Vm) {
         let keep: Vec<Value> = elems(vm, &a).into_iter().filter(|y| !eql(vm, x, *y)).collect();
         let removed = keep.len() != before;
         let s = vm.recv(&a);
-        vm.with_array(s, |arr| *arr = keep);
+        vm.with_array(s, |arr| arr.set(keep));
         Ok(if removed { x } else { Value::NIL })
     });
     vm.def(class, "delete_at", 1, |vm, a| {
@@ -508,9 +508,9 @@ fn array(vm: &mut Vm) {
     vm.def(class, "replace", 1, |vm, a| {
         vm.recv_mut(&a)?;
         let x = crate::builtins::implicit(vm, &a, 0, "to_ary", "Array")?;
-        let o = vm.array(x).cloned().unwrap_or_default();
+        let o = vm.array(x).map(<[Value]>::to_vec).unwrap_or_default();
         let s = vm.recv(&a);
-        vm.with_array(s, |arr| *arr = o);
+        vm.with_array(s, |arr| arr.set(o));
         Ok(s)
     });
     vm.def(class, "reverse", 0, |vm, a| {
@@ -562,8 +562,8 @@ fn array(vm: &mut Vm) {
         }
         // The receiver is checked again: a to_ary may have frozen it.
         let s = vm.recv_mut(&a)?;
-        let elems = vm.array(flat).unwrap().clone();
-        vm.with_array(s, |arr| *arr = elems);
+        let elems = vm.array(flat).unwrap().to_vec();
+        vm.with_array(s, |arr| arr.set(elems));
         Ok(s)
     });
     vm.def(class, "uniq", 0, |vm, a| {
@@ -582,7 +582,7 @@ fn array(vm: &mut Vm) {
     });
     vm.def(class, "&", 1, |vm, a| {
         let other = match vm.array(vm.arg(&a, 0)) {
-            Some(o) => o.clone(),
+            Some(o) => o,
             None => return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Array", crate::builtins::operand_name(vm, vm.arg(&a, 0)))),
         };
         let mut out: Vec<Value> = Vec::new();
@@ -595,7 +595,7 @@ fn array(vm: &mut Vm) {
     });
     vm.def(class, "|", 1, |vm, a| {
         let other = match vm.array(vm.arg(&a, 0)) {
-            Some(o) => o.clone(),
+            Some(o) => o.to_vec(),
             None => return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Array", crate::builtins::operand_name(vm, vm.arg(&a, 0)))),
         };
         let mut out: Vec<Value> = Vec::new();
@@ -616,7 +616,7 @@ fn array(vm: &mut Vm) {
     });
     vm.def(class, "sort!", 0, |vm, a| sort(vm, &a, true));
     vm.def(class, "transpose", 0, |vm, a| {
-        let rows: Vec<Vec<Value>> = elems(vm, &a).into_iter().map(|r| vm.array(r).cloned().unwrap_or_default()).collect();
+        let rows: Vec<Vec<Value>> = elems(vm, &a).into_iter().map(|r| vm.array(r).map(<[Value]>::to_vec).unwrap_or_default()).collect();
         let width = rows.first().map_or(0, Vec::len);
         if rows.iter().any(|r| r.len() != width) {
             return err(ClassId::INDEX_ERROR, "element size differs");
@@ -811,7 +811,7 @@ fn uniq_in_place(vm: &mut Vm, a: &Args, rs: usize, rh: usize) -> Result {
     }
     vm.with_array(s, |arr| {
         let new = kept.iter().filter(|&&j| j < arr.len()).map(|&j| arr[j]).collect();
-        *arr = new;
+        arr.set(new);
     });
     Ok(s)
 }
@@ -860,7 +860,7 @@ fn aset_part(vm: &mut Vm, a: &Args) -> Result {
     }
     let v = vm.arg(a, a.argc - 1);
     let rpl = match vm.array(v) {
-        Some(e) => e.clone(),
+        Some(e) => e.to_vec(),
         None => vec![v],
     };
     let s = vm.recv(a);
@@ -1315,7 +1315,7 @@ fn pair_cmp(vm: &mut Vm, a: &Args, x: Value, y: Value) -> Result<Ordering> {
 /// The elements are collected with `to_a` first (the scan itself never re-enters `each`).
 pub(crate) fn enum_minmax(vm: &mut Vm, a: Args) -> Result {
     let xs = vm.send(vm.recv(&a), intern("to_a"), &[], a.top())?;
-    let Some(n) = vm.array(xs).map(Vec::len) else { return Ok(Value::NIL) };
+    let Some(n) = vm.array(xs).map(<[Value]>::len) else { return Ok(Value::NIL) };
     let ro = vm.push_root(xs);
     let r = (|| -> Result<(usize, usize)> {
         let at = |vm: &Vm, k: usize| vm.array(vm.root(ro)).unwrap()[k];
@@ -1370,7 +1370,7 @@ fn sort(vm: &mut Vm, a: &Args, in_place: bool) -> Result {
     let sorted: Vec<Value> = order.iter().map(|&i| vm.array(copy).unwrap()[i]).collect();
     if in_place {
         let s = vm.recv(a);
-        vm.with_array(s, |arr| *arr = sorted);
+        vm.with_array(s, |arr| arr.set(sorted));
         return Ok(s);
     }
     Ok(vm.new_array(sorted))
@@ -1497,7 +1497,7 @@ fn nb_trim(vm: &mut Vm, a: &Args, r: usize, by: bool, dir: i32, n: usize) -> Res
         order.iter().take(n).flat_map(|&i| (0..s).map(move |k| (i, k))).map(|(i, k)| src[i * s + k]).collect()
     };
     let buf = vm.root(r);
-    vm.with_array(buf, |b| *b = sorted);
+    vm.with_array(buf, |b| b.set(sorted));
     Ok(())
 }
 
@@ -1906,7 +1906,7 @@ fn range(vm: &mut Vm) {
         let (b, e) = (vm.arg(&a, 0), vm.arg(&a, 1));
         // A subclass (`class PR < Range`) makes instances of itself.
         let class = if let Kind::Class(c) = vm.recv(&a).kind() { c } else { ClassId::RANGE };
-        Ok(vm.alloc(Object::new_frozen(class, Body::Range(b, e, excl))))
+        Ok(vm.new_range(class, b, e, excl))
     });
     let first: Builtin = |vm, a| {
         if let Some(r) = via_array(vm, &a, "first")? {

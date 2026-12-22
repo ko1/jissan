@@ -984,9 +984,9 @@ fn alloc_body(vm: &Vm, c: ClassId) -> Option<Body> {
     Some(if vm.subclass_of(b, ClassId::EXCEPTION) {
         Body::Exception(ExceptionData { msg: vm.class_name(c).to_string(), backtrace: Vec::new(), jump: None })
     } else if vm.subclass_of(b, ClassId::STRING) {
-        Body::String(Vec::new())
+        Body::String(Default::default())
     } else if vm.subclass_of(b, ClassId::ARRAY) {
-        Body::Array(Vec::new())
+        Body::Array(Default::default())
     } else if vm.subclass_of(b, ClassId::HASH) {
         Body::Hash(Box::default())
     } else if [ClassId::INTEGER, ClassId::FLOAT, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS, ClassId::CLASS, ClassId::MODULE, ClassId::RANGE, ClassId::METHOD, ClassId::UNBOUND_METHOD, ClassId::MATCH_DATA].iter().any(|&k| vm.subclass_of(b, k)) {
@@ -1074,7 +1074,6 @@ fn visibility_names(vm: &Vm, a: &Args) -> Result<Vec<Sym>> {
     if a.argc == 1
         && let Some(names) = vm.array(vm.arg(a, 0))
     {
-        let names = names.clone();
         return names.iter().map(|&n| name_of(vm, n)).collect();
     }
     (0..a.argc).map(|i| vm.name_arg(a, i)).collect()
@@ -1269,7 +1268,7 @@ fn string(vm: &mut Vm) {
             vm.recv_mut(&a)?;
             let b = vm.str_arg(&a, 0)?.into_bytes();
             let s = vm.recv(&a);
-            vm.with_string(s, |bytes| *bytes = b);
+            vm.with_string(s, |bytes| bytes.set(b));
         }
         Ok(Value::NIL)
     });
@@ -1883,7 +1882,7 @@ fn new_locations(vm: &mut Vm, parts: Vec<(String, u32, String)>) -> Value {
     let arr = vm.new_array(Vec::with_capacity(parts.len()));
     let ra = vm.push_root(arr);
     for (file, line, label) in parts {
-        let obj = vm.alloc(Object::new(class, Body::Plain));
+        let obj = vm.new_object(class);
         let ro = vm.push_root(obj);
         for (sym, text) in [(path_s, file), (label_s, label)] {
             let s = vm.new_string(text.into_bytes());
@@ -2016,7 +2015,7 @@ fn backtrace_location(vm: &mut Vm) {
         if t != Value::NIL {
             return Ok(t);
         }
-        let t = vm.alloc(Object::new(thread, Body::Plain));
+        let t = vm.new_object(thread);
         // Rooted (as a global) before the Hash is allocated.
         vm.set_global(cur, t);
         // The collector moves objects: `t` is read again from the global after the allocation.
@@ -4116,7 +4115,7 @@ fn case_bang(vm: &mut Vm, a: &Args, kind: u8) -> Result {
     if vm.string_bytes(s).unwrap() == b.as_slice() {
         return Ok(Value::NIL);
     }
-    vm.with_string(s, |v| *v = b);
+    vm.with_string(s, |v| v.set(b));
     Ok(s)
 }
 

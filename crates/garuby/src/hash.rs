@@ -6,7 +6,7 @@
 //! are on `Vm::roots` while that runs, and every entry is read again after it.
 
 use crate::builtins::{HashWalk, Rec, hash_rec_enter, hash_rec_leave, rec_enter, rec_leave};
-use crate::heap::{Body, Object};
+use crate::heap::Body;
 use crate::insn::intern;
 use crate::value::{ClassId, Kind, Value, symbol_inspect};
 use crate::vm::{Args, Builtin, Method, NO_BLOCK, Result, Vm, err};
@@ -113,7 +113,7 @@ fn bytes_hash(b: &[u8]) -> u64 {
 }
 
 impl Vm<'_> {
-    pub(crate) fn new_hash(&mut self) -> Value { self.alloc(Object::new(ClassId::HASH, Body::Hash(Box::default()))) }
+    pub(crate) fn new_hash(&mut self) -> Value { self.new_external(ClassId::HASH, RHash::default()) }
 
     pub(crate) fn hash(&self, v: Value) -> Option<&RHash> {
         match self.heap_body(v) {
@@ -515,12 +515,12 @@ fn hash_s_create(vm: &mut Vm, a: Args) -> Result {
         let o = vm.arg(&a, 0);
         if let Some(src) = vm.hash(o) {
             let copy = RHash { default: Value::NIL, default_proc: Value::NIL, ..src.clone() };
-            return Ok(vm.alloc(Object::new(c, Body::Hash(Box::new(copy)))));
+            return Ok(vm.new_external(c, copy));
         }
         let arr = if vm.array(o).is_some() { Some(o) } else { vm.check_array_type(o, a.top())? };
         if let Some(arr) = arr {
             let ra = vm.push_root(arr);
-            let h = vm.alloc(Object::new(c, Body::Hash(Box::default())));
+            let h = vm.new_external(c, RHash::default());
             let rh = vm.push_root(h);
             let r = (|| {
                 let mut i = 0;
@@ -552,7 +552,7 @@ fn hash_s_create(vm: &mut Vm, a: Args) -> Result {
     if a.argc % 2 == 1 {
         return err(ClassId::ARGUMENT_ERROR, "odd number of arguments for Hash");
     }
-    let h = vm.alloc(Object::new(c, Body::Hash(Box::default())));
+    let h = vm.new_external(c, RHash::default());
     let rh = vm.push_root(h);
     let r = (0..a.argc).step_by(2).try_for_each(|i| vm.hash_set(vm.root(rh), vm.arg(&a, i), vm.arg(&a, i + 1), a.top()));
     let h = vm.pop_root();
@@ -673,7 +673,7 @@ pub fn define(vm: &mut Vm) {
             }
             // A subclass (or a Hash with a singleton class): a plain Hash with the same entries and defaults.
             let body = vm.hash(s).unwrap().clone();
-            return Ok(vm.alloc(Object::new(ClassId::HASH, Body::Hash(Box::new(body)))));
+            return Ok(vm.new_external(ClassId::HASH, body));
         }
         // The Hash being built is a root; the receiver is read again after each yield.
         let h = vm.new_hash();
@@ -832,14 +832,14 @@ pub fn define(vm: &mut Vm) {
     });
     let dup: Builtin = |vm, a| {
         let copy = vm.hash(vm.recv(&a)).unwrap().clone();
-        let copy = vm.alloc(Object::new(ClassId::HASH, Body::Hash(Box::new(copy))));
+        let copy = vm.new_external(ClassId::HASH, copy);
         crate::builtins::subclass_dup(vm, &a, copy)
     };
     vm.def(class, "dup", 0, dup);
     // A plain Hash copy for the methods written in Ruby that walk a snapshot (a subclass's `each` is not theirs to call).
     vm.def_private(class, "__dup0", 0, |vm, a| {
         let copy = vm.hash(vm.recv(&a)).unwrap().clone();
-        Ok(vm.alloc(Object::new(ClassId::HASH, Body::Hash(Box::new(copy)))))
+        Ok(vm.new_external(ClassId::HASH, copy))
     });
     // For keyword parameters (compile.rs `keywords`): the receiver is the Hash of the keyword
     // arguments, `required` the names that must be there, `allowed` all names (nil: `**rest`).

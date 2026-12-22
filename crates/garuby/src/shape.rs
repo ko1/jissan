@@ -3,7 +3,7 @@
 //! same order share it, so an inline cache keyed by the shape gives the slot.  The table holds no
 //! heap values (the collector does not see it).
 
-use crate::heap::Object;
+use crate::heap::{Heap, Object};
 use crate::insn::{FxMap, Sym};
 use crate::value::Value;
 
@@ -80,26 +80,38 @@ impl Shapes {
         v
     }
 
-    pub fn get(&self, o: &Object, name: Sym) -> Option<Value> { self.index(o.shape, name).map(|i| o.ivars[i as usize]) }
+    pub fn get(&self, heap: &Heap, o: Value, name: Sym) -> Option<Value> { self.index(heap.shape(o), name).map(|i| heap.slots(o)[i as usize]) }
 
-    /// Sets `name` of `o`; the bytes its slots grew by.
-    pub fn set(&mut self, o: &mut Object, name: Sym, v: Value) -> usize {
-        if let Some(i) = self.index(o.shape, name) {
-            o.ivars[i as usize] = v;
+    /// Sets `name` of `o`; the number of its slots if it got a new one, else 0.  Not a GC point.
+    pub fn set(&mut self, heap: &mut Heap, o: Value, name: Sym, v: Value) -> usize {
+        let shape = heap.shape(o);
+        if let Some(i) = self.index(shape, name) {
+            heap.slots_mut(o)[i as usize] = v;
             return 0;
         }
-        let before = o.ivars.capacity();
+        let next = self.next(shape, name);
+        heap.set_shape(o, next | (shape & FROZEN));
+        heap.push_slot(o, v);
+        self.shapes[next as usize].len as usize
+    }
+
+    /// `set` for an object that is not in the heap yet.
+    pub(crate) fn set_new(&mut self, o: &mut Object, name: Sym, v: Value) {
+        if let Some(i) = self.index(o.shape, name) {
+            o.ivars[i as usize] = v;
+            return;
+        }
         o.shape = self.next(o.shape, name) | (o.shape & FROZEN);
         o.ivars.push(v);
-        (o.ivars.capacity() - before) * size_of::<Value>()
     }
 
     /// Removes `name` from `o`: the others keep their order, in a shape made again from the root.
-    pub fn remove(&mut self, o: &mut Object, name: Sym) -> Option<Value> {
-        let names = self.names(o.shape);
+    pub fn remove(&mut self, heap: &mut Heap, o: Value, name: Sym) -> Option<Value> {
+        let shape = heap.shape(o);
+        let names = self.names(shape);
         let i = names.iter().position(|&n| n == name)?;
-        let v = o.ivars.remove(i);
-        o.shape = names.iter().filter(|&&n| n != name).fold(ROOT, |s, &n| self.next(s, n)) | (o.shape & FROZEN);
+        let v = heap.remove_slot(o, i);
+        heap.set_shape(o, names.iter().filter(|&&n| n != name).fold(ROOT, |s, &n| self.next(s, n)) | (shape & FROZEN));
         Some(v)
     }
 }
@@ -115,22 +127,21 @@ mod tests {
     fn same_order_same_shape_and_remove() {
         let mut t = Shapes::new();
         let (a, b, c) = (intern("@a"), intern("@b"), intern("@c"));
-        let mut x = Object::new(ClassId::OBJECT, Body::Plain);
-        let mut y = Object::new(ClassId::OBJECT, Body::Plain);
-        let mut z = Object::new(ClassId::OBJECT, Body::Plain);
+        let mut h = Heap::new();
+        let [x, y, z] = [(); 3].map(|_| h.place(Object::new(ClassId::OBJECT, Body::Plain)));
         for (n, v) in [(a, 1), (b, 2), (c, 3)] {
-            t.set(&mut x, n, Value::fixnum(v).unwrap());
-            t.set(&mut y, n, Value::fixnum(v).unwrap());
+            assert_eq!(t.set(&mut h, x, n, Value::fixnum(v).unwrap()), v as usize);
+            t.set(&mut h, y, n, Value::fixnum(v).unwrap());
         }
-        t.set(&mut z, b, Value::NIL);
-        t.set(&mut z, a, Value::NIL);
-        assert_eq!(x.shape, y.shape);
-        assert_ne!(x.shape, z.shape);
-        assert_eq!(t.names(z.shape), vec![b, a]);
-        assert_eq!(t.remove(&mut x, b), Some(Value::fixnum(2).unwrap()));
-        assert_eq!(t.names(x.shape), vec![a, c]);
-        assert_eq!(t.get(&x, c), Some(Value::fixnum(3).unwrap()));
-        assert_eq!(t.get(&x, b), None);
-        assert_eq!(t.remove(&mut x, b), None);
+        t.set(&mut h, z, b, Value::NIL);
+        t.set(&mut h, z, a, Value::NIL);
+        assert_eq!(h.shape(x), h.shape(y));
+        assert_ne!(h.shape(x), h.shape(z));
+        assert_eq!(t.names(h.shape(z)), vec![b, a]);
+        assert_eq!(t.remove(&mut h, x, b), Some(Value::fixnum(2).unwrap()));
+        assert_eq!(t.names(h.shape(x)), vec![a, c]);
+        assert_eq!(t.get(&h, x, c), Some(Value::fixnum(3).unwrap()));
+        assert_eq!(t.get(&h, x, b), None);
+        assert_eq!(t.remove(&mut h, x, b), None);
     }
 }
