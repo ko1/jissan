@@ -703,6 +703,7 @@ pub struct Vm<'p> {
     pub(crate) any_deprecated_consts: bool,
     /// A `get_constant` cache was filled with a heap object since the last collection.
     const_cache_objects: bool,
+    pub(crate) math: crate::math::MathState,
 }
 
 impl<'p> Vm<'p> {
@@ -780,6 +781,7 @@ impl<'p> Vm<'p> {
             file_const_loaded: false,
             any_deprecated_consts: false,
             const_cache_objects: false,
+            math: crate::math::MathState::new(),
         };
         for (i, &(name, superclass)) in BUILTIN_CLASSES.iter().enumerate() {
             let is_module = BUILTIN_MODULES.contains(&ClassId(i as u32));
@@ -1534,22 +1536,24 @@ impl<'p> Vm<'p> {
         }
     }
 
-    /// Math (math.rb) and the Mutex family (sync.rb) are loaded at the first reference to one of their names.
+    /// Math (math.rs) is made and the Mutex family (sync.rb) loaded at the first reference to one of their names.
     #[cold]
     #[inline(never)]
     fn lazy_lib_const(&mut self, name: Sym, top: usize) -> Option<Result<()>> {
         let (path, src): (&str, &[u8]) = match name.name().as_str() {
-            "Math" => ("<internal:math>", include_bytes!("math.rb")),
+            "Math" => {
+                if self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&name) {
+                    return None;
+                }
+                crate::math::define(self);
+                return Some(Ok(()));
+            }
             "SystemExit" | "SignalException" | "Interrupt" | "Signal" if !self.ext_loaded => return Some(self.load_ext(top)),
             "Mutex" | "ConditionVariable" | "Queue" | "SizedQueue" | "ClosedQueueError" => ("<internal:sync>", include_bytes!("sync.rb")),
             _ => return None,
         };
-        let key = intern(if path == "<internal:math>" { "Math" } else { "Mutex" });
-        if self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&key) {
+        if self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&intern("Mutex")) {
             return None;
-        }
-        if path == "<internal:math>" {
-            self.def_private(ClassId::KERNEL, "__math", 3, crate::builtins::fmath);
         }
         Some(crate::require::load_source(self, path, src, top).map(|_| ()))
     }
@@ -1759,8 +1763,7 @@ impl<'p> Vm<'p> {
 
     /// `module name` in `under`: the module, new or existing.
     fn open_module(&mut self, under: ClassId, name: Sym, top: usize) -> Result<ClassId> {
-        // `module Math` reopens the Math of CRuby: load ours first.
-        // (Not inside an internal source: math.rb itself opens `module Math`.)
+        // `module Math` reopens the Math of CRuby: make ours first (not inside an internal source).
         if under == ClassId::OBJECT && self.internal_load == 0 {
             self.lazy_lib_const(name, top).transpose()?;
         }
@@ -2500,7 +2503,7 @@ impl<'p> Vm<'p> {
                 // An alias of a match variable is defined even without a match (CRuby).
                 self.globals.contains_key(&e) || PREDEFINED_GLOBALS.contains(&e.name().as_str()) || (e != name && matches!(e.name().as_bytes(), [b'$', b'&' | b'`' | b'\'' | b'+' | b'1'..=b'9']))
             }
-            DefinedType::Const => self.lookup_const(fr.cref, name).is_ok() || name.name() == "TOPLEVEL_BINDING" || self.lazy_names(name),
+            DefinedType::Const => self.lookup_const(fr.cref, name).is_ok() || name.name() == "TOPLEVEL_BINDING" || (!self.math.made() && name.name() == "Math") || self.lazy_names(name),
             DefinedType::ConstFrom => match recv.kind() {
                 Kind::Class(ClassId::OBJECT) if self.lazy_names(name) => self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&name),
                 Kind::Class(c) => (!self.any_private_consts || self.private_const_owner(c, name).is_none()) && self.const_ancestors(c).into_iter().any(|a| (a != ClassId::OBJECT || c == ClassId::OBJECT) && self.classes[a.0 as usize].constants.contains_key(&name)),

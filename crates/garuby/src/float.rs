@@ -638,7 +638,7 @@ fn fmt_f(d: f64, p: usize, alt: bool) -> String {
 }
 
 /// `%g` of `d` (>= 0, finite) with `p` significant digits.
-fn fmt_g(d: f64, p: usize, alt: bool) -> String {
+pub(crate) fn fmt_g(d: f64, p: usize, alt: bool) -> String {
     let p = p.max(1);
     let x: i32 = if d == 0.0 { 0 } else { format!("{:.*e}", (p - 1).min(1100), d).split_once('e').unwrap().1.parse().unwrap() };
     let strip = |s: String| -> String {
