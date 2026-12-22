@@ -699,6 +699,7 @@ impl<'p> Vm<'p> {
         if self.ec.frames.get(at).is_none_or(|f| f.flags & NATIVE == 0) {
             return if self.jit_err.is_some() { EXC } else { CONT };
         }
+        self.jit_sp(at);
         if let Some(e) = self.jit_err.take() {
             debug_assert!(self.ec.frames.len() == at + 1, "an exception out of a frame that is not on top");
             // One step of `unwind`: the frame is `ENTRY`, so it stops there.
@@ -719,6 +720,17 @@ impl<'p> Vm<'p> {
         self.jit_finish()
     }
 
+    /// `sp` for the frame `at`, before something allocates or `run` saves `sp` to put it back.
+    /// Machine code keeps none: what is there is of the helper that ran last, maybe in a
+    /// frame above that has returned since, and the registers between this frame's end and
+    /// that were not roots of the collections in between.  (`jit_op` and `jit_direct` set it
+    /// as they are entered.)
+    #[inline]
+    fn jit_sp(&mut self, at: usize) {
+        let f = &self.ec.frames[at];
+        self.ec.sp = f.base as usize + self.codes[f.func.0 as usize].frame as usize;
+    }
+
     /// Runs the frame on top (and the `ENTRY` frame it returns to) in the interpreter.
     fn jit_finish(&mut self) -> u64 {
         match self.run() {
@@ -734,7 +746,8 @@ impl<'p> Vm<'p> {
     /// whose record is at `frame`, and the interpreter runs it (it counts its `Enter`, and may
     /// compile it).
     pub(crate) fn jit_run(&mut self, frame: usize) -> u64 {
-        self.jit_sync(frame);
+        let depth = self.jit_sync(frame);
+        self.jit_sp(depth - 1);
         self.ec.frames.last_mut().expect("no frame").flags &= !NATIVE;
         self.jit.ran[3] += 1;
         self.jit_finish()
