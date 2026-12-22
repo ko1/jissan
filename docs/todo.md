@@ -137,6 +137,8 @@
 
 ## インタプリタ
 
+- [ ] `[P2][M]` 要旨: `Class#new` が 1 回 約 3,600 命令（heap-0 2026-12-22、object.rb で `Pt.new(i, i)` と ivar を 2 つ set するメソッド呼び出しの差、`~/ruby/src/trials/2026-12-22-garuby-heap-layout-model/today.out`）。ヒープではなく経路: `alloc_body`（builtins.rs:968、呼び出しごとに `intern` 2 回と superclass の walk 16 回）17〜18 %、`intern` 10〜14 %、`send_slow`・`send_kw`・引数の `Vec`。案: class ごとに「instance の種類」を 1 度決めて持つ（docs/heap2.md 4.1 の slot の hint も同じ場所）、`initialize` を cache した呼び出しにする。binary_trees.rb（11.03G）と object.rb（17.46G）が関門
+
 
 - **builtin の呼び出しでフレームを積む費用が 1 回 25 命令** `[P3][M]`（control frame stack の段 4、ec78f19。見積もりは約 15 命令。`array_access.rb` +4.0 %、`aryidx.rb` +4.4 %、`block.rb` +1.8 %、命令数）: user 2026-11-27「今のままでよくて、TODO にいれときましょう」。内訳（agent の逆アセンブル）は深さの検査、`Vec::push` の容量の検査、項目の store 10 個、長さの store、pop。案: (1) builtin のフレームは backtrace に要る項目だけを書く軽い形にする、(2) builtin はフレームを積まず、入れ子の `run` に入るときだけ名前を残す（1〜2 命令の見込み、builtin をまたいだ情報は弱くなる）。`Frame` は 48 バイト（56 バイトだと fib / tak / gcd が少し多く、builtin は 2 命令少ない）
 
@@ -338,6 +340,7 @@
 - [ ] `[P3][S]` 要旨: bignum-1（2026-12-16、docs/bignum.md「CRuby との違い」）の残り。(1) CRuby の `long` に入る 2**62〜2**63-1 を `int_at` / `__conv` が RangeError "bignum too big to convert into 'long'" にする（CRuby は添字・個数として受ける。`huge_index_count_1126.rb` の `"abc"[2**62]` など）。受けると呼び出し側の i64 の添字計算（`start + len` など、27 か所）が溢れうるので、見直してから広げる。(2) `1 << 2**32` が RangeError（CRuby は作る。2**31 ビットを超える `<<` を断っている）。(3) `Random` の Bignum の seed。(5) 遅さ: 割り算と `Integer()` / `to_i` の読みは O(n²)（`(7 << 2**20).to_s` 0.7 s、CRuby 0.04 s。`cov_fn88_1129.rb` は 6 s で 15 s の上限の内）。(6) 作れない大きさ（CRuby の NoMemoryError、garuby に無い）は `pack` の個数 2**32 超を RangeError、`ArithmeticSequence#last(n)` の 2**32 以上を ArgumentError で代用。
 
 ## GC（docs/gc.md）
+- [ ] `[P1][L]` 要旨: ヒープと object の配置の作り直し（heap-0 2026-12-22、設計メモ docs/heap2.md、計測 `~/ruby/src/trials/2026-12-22-garuby-heap-layout-model/`）。推奨は「参照 = object のアドレス、16 バイトの header + slot を並べて置く、生メモリの上の Cheney」。段は docs/heap2.md 6 章: H0（`Body::` / `heap.get` を accessor に: builtin 側、JIT の段 0〜3 と並行）、H1a（新しい heap を別 module で: 並行）、H1b（切り替え: インタプリタの中核、JIT の段 3 と段 4 の間）、H2（Array / String の中身を heap に）、H3（世代別は段 4 の後に数字で決める）。user への問いは 8 章の 4 つ（(c) で行くか・時期・世代別・identity 32 bit）。返事までは H0 だけ始められる
 - [ ] `[P3][S]` （sclass-gc-1 2026-12-16 の残り）要旨: 解放した singleton class の ClassId を次の singleton class が使い回すので、class の `object_id`（ClassId から作る）が死んだ class のものと同じになりうる（CRuby は object_id を使い回さない）。また例外が Ruby の object になる前（`RubyError` のまま、ensure の実行中など）に持つ backtrace の `ClassId` は印を付けない: 特異メソッドの label は名前だけなので同じだが、その間に slot を singleton class の singleton class が取ると `#<Class:…>.name` になりうる（docs/gc.md「Singleton classes」）。`Vm::string_scopes` は解放した class の分の索引だけ消し、本体は残る（上の「cref は表に積むだけ」と同じ）。
 
 - [ ] `[P3][S]` 要旨: GC が捨てた中断中の Fiber の機械スタックの上の Rust の値は drop されない（fiber-gc-1 2026-12-16 の残り、docs/gc.md「Fibers」）。`Enumerator#next` を 20 万回と 40 万回捨てても RSS は同じ 54 MB で、今の経路では漏れは測れない大きさ。Rust 側が大きな `Vec` を持ったまま `Fiber.yield` する経路ができたら見直す（unwind で畳む案は GC 中に Ruby を走らせるので採らなかった）
