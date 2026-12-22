@@ -1,13 +1,73 @@
-//! The JIT compiler (docs/jit.md).  Stage 0, the runway: the switches, the counting ops and the
-//! report.  Nothing is compiled yet: `Vm::hot` is where the compiler is called from.
+//! The JIT compiler (docs/jit.md).  Stage 2, first light: a function that reaches the threshold
+//! is compiled (BASSAN -> KASSAN `build` -> TOSSAN `lower` -> `jissan`) and its `Op::Enter`
+//! names the machine code (`ENTER_JIT`).  Fixnum `opt_*` ops are machine code under guards; every other
+//! instruction is a call of the interpreter's code for its op (`Vm::jit_op`).
 //!
 //! In JIT mode `lower` puts `Op::Enter` first in every function and `Op::LoopHead` first in
 //! every loop header (code.rs), and keeps its map (`Unit::maps`).  The interpreter counts in
-//! the op; at the threshold the function (or the loop, for an OSR entry) is hot.
+//! the op up to the threshold; then the op is replaced (a loop's by a jump over it: loops are
+//! entered in stage 4).
 
-use crate::code::{Code, LowerMap, Op};
+pub mod build;
+#[allow(unsafe_code)] // the call of machine code and the entries it calls (docs/unsafe.md J3, J4)
+pub(crate) mod enter;
+pub mod kassan;
+pub mod lower;
+
+use crate::code::{Code, ENTER_JIT, LowerMap, Op};
 use crate::insn::{FuncId, Insn};
+use crate::value::Value;
 use crate::vm::Vm;
+
+/// What a body returns when an exception is on its way (`Vm::jit_err`); no `Value` has these
+/// bits (docs/jit.md 3.4).
+pub const EXC: u64 = 0x44;
+/// What a body returns when the interpreter is to go on with the frame on top, at its pc (a
+/// side exit; an op that changed the frames).  No `Value` either.  Anything else a body
+/// returns is the value its frame returns.
+pub const CONT: u64 = 0x54;
+/// The exit every body has for "`jit_op` did not return 0": no record, no pc.
+pub const EXIT_EXC: usize = 0;
+
+/// A side exit's record, by the number its stub passes to `jit_exit`: all the metadata an
+/// exit has besides its stub's stores (docs/jit-survey.md C4).
+#[derive(Clone, Copy, Debug)]
+pub struct ExitInfo {
+    /// The pc the frame goes on at.
+    pub pc: u32,
+    /// How often it was taken.
+    pub count: u32,
+}
+
+/// A compiled function.
+#[derive(Clone, Copy, Debug)]
+pub struct Entry {
+    /// Its machine code.
+    pub body: usize,
+    /// A `return` op of its code and the register that reads: where the value of a frame that
+    /// `run` must leave itself (entered from Rust, or with a block) goes.
+    pub ret: (u32, u32),
+}
+
+/// The addresses machine code calls, and where it reads the VM.
+pub struct Helpers {
+    pub op: usize,
+    pub exit: usize,
+    pub stress: usize,
+    /// `fn(a, b) -> a / b` on tagged Fixnums; 0 if the result is not one.
+    pub fix_div: usize,
+    pub fix_mod: usize,
+    /// The offset of `Vm::redefined[0]` (16-bit entries) and Integer's bit.
+    pub redefined: (usize, i64),
+}
+
+extern "sysv64" fn fix_div(a: u64, b: u64) -> u64 { Value::from_raw(a).fix_div(Value::from_raw(b)).map_or(0, Value::raw) }
+extern "sysv64" fn fix_mod(a: u64, b: u64) -> u64 { Value::from_raw(a).fix_mod(Value::from_raw(b)).map_or(0, Value::raw) }
+
+fn helpers() -> Helpers {
+    let addr = |f: *const ()| f as usize;
+    Helpers { op: addr(enter::jit_op as *const ()), exit: addr(enter::jit_exit as *const ()), stress: addr(enter::jit_stress as *const ()), fix_div: addr(fix_div as *const ()), fix_mod: addr(fix_mod as *const ()), redefined: Vm::jit_redefined() }
+}
 
 /// The calls of a function (and the turns of a loop) before it is compiled, unless
 /// `--jit-threshold` says otherwise.  YJIT and ZJIT use 30 calls; to be tuned (docs/jit.md 4.5).
@@ -16,8 +76,8 @@ pub const DEFAULT_THRESHOLD: u32 = 30;
 pub const DEFAULT_CODE_MIB: u32 = 64;
 
 /// `--jit-dump=`: what to print of each function compiled.
-pub const DUMP_HIR: u8 = 1;
-pub const DUMP_LIR: u8 = 2;
+pub const DUMP_KASSAN: u8 = 1;
+pub const DUMP_TOSSAN: u8 = 2;
 pub const DUMP_ASM: u8 = 4;
 
 /// The switches (docs/jit.md 4.7).
@@ -31,7 +91,7 @@ pub struct Options {
     pub stats: u32,
     /// `GARUBY_JIT_EXIT_STRESS=N`: every N-th guard takes its side exit (0: off).
     pub exit_stress: u32,
-    /// `--jit-dump=hir,lir,asm` (`DUMP_*`).
+    /// `--jit-dump=kassan,tossan,asm` (`DUMP_*`), to stderr.
     pub dump: u8,
     /// `--jit-code-size=N`, in MiB.
     pub code_mib: u32,
@@ -81,8 +141,8 @@ impl Options {
         } else if let Some(list) = arg.strip_prefix("--jit-dump=") {
             for what in list.split(',') {
                 self.dump |= match what {
-                    "hir" => DUMP_HIR,
-                    "lir" => DUMP_LIR,
+                    "kassan" => DUMP_KASSAN,
+                    "tossan" => DUMP_TOSSAN,
                     "asm" => DUMP_ASM,
                     _ => return bad(),
                 };
@@ -103,6 +163,29 @@ pub struct Jit {
     pub hot_loops: u32,
     /// The BASSAN instructions of the functions that reached it (what a compiler would have read).
     pub hot_insts: u64,
+    /// The compiled functions, by the number in their `Op::Enter`.
+    pub(crate) entries: Vec<Entry>,
+    /// The backend's way into a body (`jissan::mem::call`).
+    pub(crate) trampoline: usize,
+    /// Made at the first compilation.
+    backend: Option<jissan::Jit>,
+    /// By the number in the stub; `EXIT_EXC` has none.
+    pub(crate) exits: Vec<ExitInfo>,
+    /// Exit stress: the guards run.
+    pub(crate) guards: u64,
+    compiled: u32,
+    code_bytes: usize,
+    /// Why a function was not compiled (it is interpreted for ever).
+    failed: Vec<String>,
+    /// The counting ops that were replaced: (count, is a loop, function, pc).
+    retired: Vec<(u32, bool, u32, u32)>,
+}
+
+impl Jit {
+    pub fn new(on: bool) -> Jit { Jit { opts: Options { on, ..Default::default() }, ..Default::default() } }
+
+    /// Is `body` code the backend installed?
+    pub(crate) fn owns(&self, body: usize) -> bool { self.backend.as_ref().is_some_and(|b| b.mem().contains(body)) }
 }
 
 impl<'p> Vm<'p> {
@@ -114,45 +197,88 @@ impl<'p> Vm<'p> {
         Some((u.funcs.get(k)?, u.maps.get(k)?))
     }
 
-    /// `Op::Enter` / `Op::LoopHead` (`code.ops[pc - 1]`): counts in the op; at the threshold
-    /// the function, or the loop, is hot.  False: no frame was pushed or left (`slow_op`).
-    pub(crate) fn count_op(&mut self, code: &Code, pc: usize) -> bool {
+    /// `Op::Enter` / `Op::LoopHead` (`code.ops[pc - 1]`): counts in the op.  At the threshold a
+    /// function is compiled and entered at once (the frame is as at its start), a loop stops
+    /// counting.  As `slow_op`: true, `run` continues with the frame on top.
+    pub(crate) fn count_op(&mut self, code: &Code, pc: usize) -> crate::vm::Result<bool> {
         let cell = &code.ops[pc - 1];
-        match cell.get() {
-            Op::Enter(n) => {
-                let n = n.saturating_add(1);
-                cell.set(Op::Enter(n));
-                if n == self.jit.opts.threshold {
-                    self.hot(None);
-                }
-            }
-            Op::LoopHead(n) => {
-                let n = n.saturating_add(1);
-                cell.set(Op::LoopHead(n));
-                if n == self.jit.opts.threshold {
-                    self.hot(Some(pc as u32 - 1));
-                }
-            }
+        let (n, is_loop) = match cell.get() {
+            Op::Enter(n) => (n.saturating_add(1), false),
+            Op::LoopHead(n) => (n.saturating_add(1), true),
             op => unreachable!("{op:?} does not count"),
+        };
+        if n < self.jit.opts.threshold {
+            cell.set(if is_loop { Op::LoopHead(n) } else { Op::Enter(n) });
+            return Ok(false);
         }
-        false
+        let f = self.cur_func();
+        self.jit.retired.push((n, is_loop, f.0, pc as u32 - 1));
+        // Not compiled (a loop: until stage 4): a jump over the op, which `run` does itself.
+        cell.set(Op::Jump(pc as u32));
+        if is_loop {
+            self.jit.hot_loops += 1;
+            return Ok(false);
+        }
+        self.jit.hot_funcs += 1;
+        match self.compile(f) {
+            Ok(body) => {
+                // No `return` op: the function never returns, the pc is not used.
+                let ret = code.ops.iter().enumerate().find_map(|(pc, op)| match op.get() {
+                    Op::Return(r) => Some((pc as u32, r)),
+                    _ => None,
+                });
+                self.jit.entries.push(Entry { body, ret: ret.unwrap_or((0, 0)) });
+                let n = self.jit.entries.len() - 1;
+                cell.set(Op::Enter(ENTER_JIT + n as u32));
+                self.enter_jit(n)
+            }
+            Err(why) => {
+                self.jit.failed.push(format!("{} (func{}): {why}", code.name, f.0));
+                Ok(false)
+            }
+        }
     }
 
-    /// The function running reached the threshold: by its calls, or (`osr`: the pc of the
-    /// `loop_head`) by the turns of a loop.  Where stage 2 compiles; now it only notes it.
+    /// The machine code of `f`: its entry.  Err: why there is none.
     #[cold]
     #[inline(never)]
-    fn hot(&mut self, osr: Option<u32>) {
-        let f = self.cur_func();
-        let Some((func, map)) = self.jit_input(f) else { unreachable!("a counting op in a function without a map") };
-        debug_assert!(osr.is_none_or(|pc| map.loop_heads.iter().any(|&(_, p)| p == pc)), "{}: no loop head at {osr:?}", func.name);
-        match osr {
-            None => {
-                self.jit.hot_funcs += 1;
-                self.jit.hot_insts += map.inst_pc.len() as u64;
-            }
-            Some(_) => self.jit.hot_loops += 1,
+    fn compile(&mut self, f: FuncId) -> Result<usize, String> {
+        let Some((func, map)) = self.jit_input(f) else { return Err("no map".to_string()) };
+        let code = self.codes[f.0 as usize];
+        self.jit.hot_insts += map.inst_pc.len() as u64;
+        let dump = self.jit.opts.dump;
+        let k = build::build(func, map, code)?;
+        if dump & DUMP_KASSAN != 0 {
+            eprint!("; kassan of func{}\n{k}", f.0);
         }
+        kassan::verify(&k).map_err(|e| format!("invalid KASSAN: {}", e.join("; ")))?;
+        // `EXIT_EXC` takes number 0.
+        let base = self.jit.exits.len().max(1);
+        let l = lower::lower(&k, map, &helpers(), base, self.jit.opts.exit_stress != 0)?;
+        if dump & DUMP_TOSSAN != 0 {
+            eprint!("; tossan of func{}\n{}", f.0, l.f);
+        }
+        if self.jit.backend.is_none() {
+            let b = jissan::Jit::new((self.jit.opts.code_mib as usize) << 20).map_err(|e| e.to_string())?;
+            self.jit.trampoline = b.mem().trampoline();
+            self.jit.backend = Some(b);
+        }
+        let c = self.jit.backend.as_mut().unwrap().compile(&l.f, &jissan::Options::default()).map_err(|e| e.to_string())?;
+        if dump & DUMP_ASM != 0 {
+            let blocks: Vec<String> = c.blocks.iter().map(|(b, at)| format!("b{} {at:#x}", b.0)).collect();
+            eprintln!("; asm of func{} ({}): {} bytes at {:#x}; {}", f.0, code.name, c.bytes.len(), c.entry, blocks.join(", "));
+            for (i, row) in c.bytes.chunks(16).enumerate() {
+                let hex: Vec<String> = row.iter().map(|b| format!("{b:02x}")).collect();
+                eprintln!("{:6x}: {}", 16 * i, hex.join(" "));
+            }
+        }
+        if self.jit.exits.is_empty() {
+            self.jit.exits.push(ExitInfo { pc: 0, count: 0 });
+        }
+        self.jit.exits.extend(l.exits);
+        self.jit.compiled += 1;
+        self.jit.code_bytes += c.bytes.len();
+        Ok(c.entry)
     }
 
     /// What `GARUBY_JIT_STATS` prints at the end (to stderr): the check that a run did use the
@@ -162,29 +288,25 @@ impl<'p> Vm<'p> {
         if !o.on {
             return "jit: off\n".to_string();
         }
-        let mut s = format!("jit: on, threshold {}, {} MiB of code; compiled 0 functions, 0 bytes (stage 0: no compiler)\n", o.threshold, o.code_mib);
+        let j = &self.jit;
+        let mut s = format!("jit: on, threshold {}, {} MiB of code; compiled {} functions, {} bytes; {} not compiled\n", o.threshold, o.code_mib, j.compiled, j.code_bytes, j.failed.len());
         // (count, is a loop, function, pc)
-        let mut counted: Vec<(u32, bool, usize, usize)> = Vec::new();
-        let (mut funcs, mut loops) = (0u64, 0u64);
+        let mut counted: Vec<(u32, bool, usize, usize)> = j.retired.iter().map(|&(n, l, f, pc)| (n, l, f as usize, pc as usize)).collect();
         for (f, code) in self.codes.iter().enumerate() {
             for (pc, op) in code.ops.iter().enumerate() {
                 match op.get() {
-                    Op::Enter(n) => {
-                        funcs += 1;
-                        counted.push((n, false, f, pc));
-                    }
-                    Op::LoopHead(n) => {
-                        loops += 1;
-                        counted.push((n, true, f, pc));
-                    }
+                    Op::Enter(n) if n < ENTER_JIT => counted.push((n, false, f, pc)),
+                    Op::LoopHead(n) => counted.push((n, true, f, pc)),
                     _ => {}
                 }
             }
         }
+        let (loops, funcs) = (counted.iter().filter(|c| c.1).count(), counted.iter().filter(|c| !c.1).count());
         let sum = |l: bool| counted.iter().filter(|c| c.1 == l).map(|c| c.0 as u64).sum::<u64>();
         let ran = |l: bool| counted.iter().filter(|c| c.1 == l && c.0 > 0).count();
-        s += &format!("jit: functions: {funcs} counting, {} entered, {} reached the threshold ({} BASSAN instructions); {} entries\n", ran(false), self.jit.hot_funcs, self.jit.hot_insts, sum(false));
-        s += &format!("jit: loops: {loops} counting, {} entered, {} reached the threshold; {} turns\n", ran(true), self.jit.hot_loops, sum(true));
+        s += &format!("jit: functions: {funcs} counted, {} entered, {} reached the threshold ({} BASSAN instructions); {} entries counted\n", ran(false), self.jit.hot_funcs, self.jit.hot_insts, sum(false));
+        s += &format!("jit: loops: {loops} counted, {} entered, {} reached the threshold; {} turns counted\n", ran(true), self.jit.hot_loops, sum(true));
+        s += &format!("jit: exits: {} records; {} side exits taken\n", j.exits.len().saturating_sub(1), j.exits.iter().map(|e| e.count as u64).sum::<u64>());
         let (mut bytes, mut values, mut insts) = (0, 0, 0);
         for m in self.all_units().iter().flat_map(|u| &u.maps) {
             bytes += m.bytes();
@@ -193,10 +315,12 @@ impl<'p> Vm<'p> {
         }
         s += &format!("jit: lowering maps: {bytes} bytes ({values} values, {insts} instructions)\n");
         if o.exit_stress != 0 {
-            s += &format!("jit: exit stress: every {} guards; 0 guards run (stage 0: no guards)\n", o.exit_stress);
+            s += &format!("jit: exit stress: every {} guards; {} guards run\n", o.exit_stress, j.guards);
         }
-        if o.dump != 0 {
-            s += "jit: dump: nothing compiled (stage 0)\n";
+        if o.stats >= 2 {
+            for why in &j.failed {
+                s += &format!("jit: not compiled: {why}\n");
+            }
         }
         counted.retain(|c| c.0 > 0);
         counted.sort_by_key(|&(n, l, f, pc)| (std::cmp::Reverse(n), f, pc, l));

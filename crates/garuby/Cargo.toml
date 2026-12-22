@@ -7,6 +7,7 @@ build = "build.rs"
 
 [dependencies]
 bassan = { path = "../bassan" }
+jissan = { path = "../jissan" }
 
 [features]
 # Check in a release build too that no reference from before a collection is used (heap.rs).

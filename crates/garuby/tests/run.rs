@@ -56,7 +56,8 @@ fn ruby_programs_with_a_small_heap() { run_programs(&[("GARUBY_GC_THRESHOLD_MIN"
 fn ruby_programs_without_opt() { run_programs(&[("GARUBY_NO_OPT", "1")]) }
 
 /// The same in JIT mode with the threshold 1 (docs/jit.md 4.7): everything is hot at its first
-/// call.  Stage 0 compiles nothing: the counting ops run, and a debug build checks `lower`'s map.
+/// call, so every function runs as machine code from its first call on (a debug build checks
+/// `lower`'s map too).
 #[test]
 fn ruby_programs_with_jit() { run_programs(JIT) }
 
@@ -65,9 +66,13 @@ fn ruby_programs_with_jit() { run_programs(JIT) }
 #[test]
 fn ruby_programs_with_jit_under_gc_stress() { run_programs(&[JIT[0], JIT[1], ("GARUBY_GC_STRESS", "1")]) }
 
-/// JIT mode with every guard taking its side exit (no guard exists before stage 2).
+/// JIT mode with every third guard run taking its side exit (the count is the VM's, so the
+/// exits fall on different guards of a function), then with every guard taking it.
 #[test]
-fn ruby_programs_with_jit_exit_stress() { run_programs(&[JIT[0], JIT[1], ("GARUBY_JIT_EXIT_STRESS", "1")]) }
+fn ruby_programs_with_jit_exit_stress() {
+    run_programs(&[JIT[0], JIT[1], ("GARUBY_JIT_EXIT_STRESS", "3")]);
+    run_programs(&[JIT[0], JIT[1], ("GARUBY_JIT_EXIT_STRESS", "1")]);
+}
 
 /// JIT mode without the `opt_*` instructions.
 #[test]
@@ -76,23 +81,31 @@ fn ruby_programs_with_jit_without_opt() { run_programs(&[JIT[0], JIT[1], ("GARUB
 const JIT: &[(&str, &str)] = &[("GARUBY_JIT", "1"), ("GARUBY_JIT_THRESHOLD", "1")];
 
 /// `GARUBY_JIT_STATS` shows that a run counted: each call of a function and each turn of a loop
-/// (the header is passed once more, when the condition fails), and what reached the threshold.
-/// Without `--jit` nothing counts, and the code has no counting op.
+/// (the header is passed once more, when the condition fails) up to the threshold, and what
+/// reached it and was compiled.  Without `--jit` nothing counts, and the code has no counting op.
 #[test]
 fn jit_counters() {
     let src = "def f = 1\n5.times { f }\ni = 0\nwhile i < 7\n  i += 1\nend\nx = true\nwhile x\n  x = false\nend\np i";
-    let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=5", "-e", src], &[("GARUBY_JIT_STATS", "2")]);
+    let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=100", "-e", src], &[("GARUBY_JIT_STATS", "2")]);
     assert!(ok && out == "7\n", "{out}{err}");
+    assert!(err.starts_with("jit: on, threshold 100, 64 MiB of code; compiled 0 functions, 0 bytes; 0 not compiled\n"), "{err}");
     let line = |what: &str| err.lines().find(|l| l.ends_with(what)).unwrap_or_else(|| panic!("no line for {what}: {err}")).split_whitespace().nth(1).unwrap().to_string();
-    assert!(err.starts_with("jit: on, threshold 5, "), "{err}");
     assert_eq!(line("enter f (-e:1)"), "5", "{err}");
     assert_eq!(line("enter <main> (-e:1)"), "1", "{err}");
     assert_eq!(line("enter block in <main> (-e:2)"), "5", "{err}");
     assert_eq!(line("loop  <main> (-e:4)"), "8", "{err}");
     // An empty header (`while x`): its `loop_head` is passed on every turn too.
     assert_eq!(line("loop  <main> (-e:8)"), "2", "{err}");
+    // At the threshold a function is compiled and counts no more, a loop counts no more.
+    let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=5", "-e", src], &[("GARUBY_JIT_STATS", "2")]);
+    assert!(ok && out == "7\n", "{out}{err}");
+    assert!(err.starts_with("jit: on, threshold 5, 64 MiB of code; compiled 2 functions, ") && err.contains(" bytes; 0 not compiled\n"), "{err}");
+    let line = |what: &str| err.lines().find(|l| l.ends_with(what)).unwrap_or_else(|| panic!("no line for {what}: {err}")).split_whitespace().nth(1).unwrap().to_string();
+    assert_eq!(line("enter f (-e:1)"), "5", "{err}");
+    assert_eq!(line("loop  <main> (-e:4)"), "5", "{err}");
+    assert_eq!(line("loop  <main> (-e:8)"), "2", "{err}");
     let hot = |l: &str| -> u32 { err.lines().find(|x| x.starts_with(l)).and_then(|x| x.split(" entered, ").nth(1)).and_then(|x| x.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("no {l}: {err}")) };
-    assert!(hot("jit: functions: ") >= 2 && hot("jit: loops: ") >= 1, "{err}");
+    assert!(hot("jit: functions: ") == 2 && hot("jit: loops: ") == 1, "{err}");
     // The environment's switches are the same.
     let (_, err2, ok) = garuby_env(&["-e", src], &[("GARUBY_JIT", "1"), ("GARUBY_JIT_THRESHOLD", "5"), ("GARUBY_JIT_STATS", "2")]);
     assert!(ok && err2 == err, "{err2}\n{err}");
@@ -102,7 +115,7 @@ fn jit_counters() {
     let (on, _, _) = garuby(&["--jit", "--dump-code", "-e", src]);
     assert!(!off.contains("enter") && !off.contains("loop_head"), "{off}");
     assert!(on.contains("    0: enter\n") && on.matches("loop_head").count() == 2, "{on}");
-    for bad in ["--jit-threshold=0", "--jit-threshold=x", "--jit-dump=mir", "--jit-code-size=", "--jitter"] {
+    for bad in ["--jit-threshold=0", "--jit-threshold=x", "--jit-dump=hir", "--jit-code-size=", "--jitter"] {
         let (_, err, ok) = garuby(&[bad, "-e", "p 1"]);
         assert!(!ok && err.starts_with("garuby: "), "{bad}: {err}");
     }
