@@ -312,6 +312,7 @@
   `measuring/garuby-release-lto.md` と `shipped/garuby-linear-code.md` だけ。要確認（stale?））
 
 ## インタプリタ
+- [x] `[P2][M]` 要旨: `Class#new` が 1 回 約 3,600 命令（heap-0 2026-12-22、object.rb で `Pt.new(i, i)` と ivar を 2 つ set するメソッド呼び出しの差、`~/ruby/src/trials/2026-12-22-garuby-heap-layout-model/today.out`）。ヒープではなく経路: `alloc_body`（builtins.rs:968、呼び出しごとに `intern` 2 回と superclass の walk 16 回）17〜18 %、`intern` 10〜14 %、`send_slow`・`send_kw`・引数の `Vec`。案: class ごとに「instance の種類」を 1 度決めて持つ（docs/heap2.md 4.1 の slot の hint も同じ場所）、`initialize` を cache した呼び出しにする。binary_trees.rb（11.03G）と object.rb（17.46G）が関門 → 済み（heap3-classnew 2026-12-22）: `Class::alloc` に instance の種類を cache（`@__alloc_like` の set / remove で `Vm::reset_alloc`）、`initialize` / `@__alloc_like` は insn.rs の intern 済みの Sym、`send_kw` は `send_lookup` 経由。instructions:u（3 回の最小）: binary_trees actual 9,396,840,784、前 14,987,248,237。micro の `Node.new(nil, nil)` 1 回 3,930 → 2,167、`Empty.new` 2,903 → 951。テスト `tests/rb/class_new_cache.rb`
 
 - [x] **control frame stack** `[P1][L]`: Ruby の 1 呼び出しが Rust の 1 再帰で、backtrace・非局所脱出・Fiber・deopt の土台がない。
   Ruby の 1 呼び出しが Rust の 1 再帰。深さ 10,000 で
