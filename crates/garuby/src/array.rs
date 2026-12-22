@@ -3,7 +3,7 @@
 //! call, and keeps other heap values in `Vm::roots` (docs/gc.md).
 
 use crate::builtins::{Rec, int_at, rec_enter, rec_leave};
-use crate::heap::Body;
+use crate::regexp_stub::RegexpData;
 use crate::insn::intern;
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Args, Builtin, NO_BLOCK, Result, Vm, err};
@@ -102,7 +102,7 @@ fn array(vm: &mut Vm) {
             let (start, count) = (int_at(vm, &a, 0)?, int_at(vm, &a, 1)?);
             return Ok(slice(vm, vm.recv(&a), start, count));
         }
-        if let Some(Body::Range(..)) = vm.heap_body(i) {
+        if vm.heap.range(i).is_some() {
             return Ok(match range_beg_len(vm, i, n, true)? {
                 Some((b, l)) => slice(vm, s, b as i64, l as i64),
                 None => Value::NIL,
@@ -134,7 +134,7 @@ fn array(vm: &mut Vm) {
         if !(2..=3).contains(&a.argc) {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 2..3)", a.argc));
         }
-        if a.argc == 3 || matches!(vm.heap_body(vm.arg(&a, 0)), Some(Body::Range(..))) {
+        if a.argc == 3 || vm.heap.range(vm.arg(&a, 0)).is_some() {
             return aset_part(vm, &a);
         }
         // `to_int` may run first (a Float index), so the receiver is read after it.
@@ -655,7 +655,7 @@ fn array_more(vm: &mut Vm) {
             return wrong_args(a.argc, if block { "0..2" } else { "1..3" });
         }
         let n = len(vm, vm.recv(&a));
-        let (beg, count) = if a.argc == 2 - o && matches!(vm.heap_body(vm.arg(&a, 1 - o)), Some(Body::Range(..))) {
+        let (beg, count) = if a.argc == 2 - o && vm.heap.range(vm.arg(&a, 1 - o)).is_some() {
             let (b, c) = range_beg_len(vm, vm.arg(&a, 1 - o), n, false)?.unwrap();
             (b as i64, c as i64)
         } else {
@@ -726,7 +726,7 @@ fn array_more(vm: &mut Vm) {
         // Integer arguments are converted before the receiver is read (to_int is a call).
         let ints = match a.argc {
             2 => Some((int_at(vm, &a, 0)?, int_at(vm, &a, 1)?)),
-            1 if !matches!(vm.heap_body(vm.arg(&a, 0)), Some(Body::Range(..))) => Some((int_at(vm, &a, 0)?, 0)),
+            1 if !vm.heap.range(vm.arg(&a, 0)).is_some() => Some((int_at(vm, &a, 0)?, 0)),
             _ => None,
         };
         let s = vm.recv(&a);
@@ -737,7 +737,7 @@ fn array_more(vm: &mut Vm) {
                 return Ok(Value::NIL);
             }
             (b as usize, (c as u64).min((n - b as usize) as u64) as usize)
-        } else if matches!(vm.heap_body(vm.arg(&a, 0)), Some(Body::Range(..))) {
+        } else if vm.heap.range(vm.arg(&a, 0)).is_some() {
             match range_beg_len(vm, vm.arg(&a, 0), n, true)? {
                 Some(p) => p,
                 None => return Ok(Value::NIL),
@@ -878,7 +878,7 @@ fn aset_part(vm: &mut Vm, a: &Args) -> Result {
 /// `None` if it starts out of the array, the length cut at its end; else a RangeError if it starts
 /// before the array.
 fn range_beg_len(vm: &Vm, r: Value, n: usize, clamp: bool) -> Result<Option<(usize, usize)>> {
-    let Some(&Body::Range(b, e, excl)) = vm.heap_body(r) else { unreachable!("not a Range") };
+    let Some((b, e, excl)) = vm.heap.range(r) else { unreachable!("not a Range") };
     let n = n as i64;
     let beg0 = if b == Value::NIL { 0 } else { int(vm, b)? };
     let mut end = if e == Value::NIL { -1 } else { int(vm, e)? };
@@ -1195,7 +1195,7 @@ fn eql_in(vm: &Vm, x: Value, y: Value, path: &mut Vec<(Value, Value)>) -> bool {
     if let (Some(a), Some(b)) = (vm.string_bytes(x), vm.string_bytes(y)) {
         return a == b;
     }
-    if let (Some(Body::Regexp(a)), Some(Body::Regexp(b))) = (vm.heap_body(x), vm.heap_body(y)) {
+    if let (Some(a), Some(b)) = (vm.heap.external::<RegexpData>(x), vm.heap.external::<RegexpData>(y)) {
         return a.source == b.source && a.flags == b.flags;
     }
     if let (Some(a), Some(b)) = (vm.array(x), vm.array(y)) {
@@ -1868,10 +1868,7 @@ fn class_label(vm: &Vm, v: Value) -> String { vm.class_name(vm.real_class(vm.cla
 
 /// (begin, end, exclusive) of the receiver, a Range.
 fn range_parts(vm: &Vm, v: Value) -> (Value, Value, bool) {
-    match vm.heap_body(v) {
-        Some(Body::Range(b, e, x)) => (*b, *e, *x),
-        _ => unreachable!("not a Range"),
-    }
+    vm.heap.range(v).expect("not a Range")
 }
 
 /// `r == o` (endpoints by `==`) or `r.eql?(o)` (by `eql?`); both are Ranges.  The endpoints are re-read after each call.
@@ -2236,12 +2233,16 @@ fn range(vm: &mut Vm) {
     vm.def(class, "to_s", 0, inspect);
     vm.def(class, "==", 1, |vm, a| {
         let o = vm.arg(&a, 0);
-        let Some(Body::Range(..)) = vm.heap_body(o) else { return Ok(Value::FALSE) };
+        if vm.heap.range(o).is_none() {
+            return Ok(Value::FALSE);
+        }
         range_same(vm, vm.recv(&a), o, a.top(), false)
     });
     vm.def(class, "eql?", 1, |vm, a| {
         let o = vm.arg(&a, 0);
-        let Some(Body::Range(..)) = vm.heap_body(o) else { return Ok(Value::FALSE) };
+        if vm.heap.range(o).is_none() {
+            return Ok(Value::FALSE);
+        }
         range_same(vm, vm.recv(&a), o, a.top(), true)
     });
     vm.def(class, "hash", 0, |vm, a| {
