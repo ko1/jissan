@@ -23,7 +23,8 @@ pub struct Collector {
     pub(super) larges: Vec<*mut u8>,
     pub(super) externals: Vec<usize>,
     ops: [Option<ExternalOps>; EXTERNAL_KINDS],
-    pub(super) hints: Vec<(ClassId, usize)>,
+    /// (class, shape id) of each object put back in line.
+    pub(super) hints: Vec<(ClassId, u32)>,
     /// While the collection sweeps singleton classes: by `ClassId`, set for each class value
     /// forwarded.  Empty otherwise.
     pub class_marks: Vec<bool>,
@@ -133,7 +134,7 @@ impl Collector {
         wr(new, Header { shape: h.shape & !SHAPE_EXT, words: (HEADER_WORDS + cap) as u16, ..h });
         copy_words(p, new + OFF_SLOTS, cap);
         self.to_top = new + (HEADER_WORDS + cap) * 8;
-        self.hints.push((ClassId(h.class), cap));
+        self.hints.push((ClassId(h.class), h.shape & !(SHAPE_EXT | SHAPE_FROZEN)));
     }
 
     #[inline(always)]

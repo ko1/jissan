@@ -180,7 +180,8 @@ docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定�
 2. **`start` から `finish` の間に割り当てない・accessor を呼ばない**（`Collector` が受け取った値は `Collector::class` / `each_copied` で読む）。検査していない。
 3. **slice は GC point をまたがない**: `&[Value]` は `&Heap` を借り、割り当ては `&mut Heap` を取るので借用検査が保証する。
 4. **generated code（JIT）が書いている間、Rust の参照がヒープの中に生きていない**（fiber_os #9 と同じ立場: どの参照も `Vm` を借りているので、生成コードへの呼び出しをまたがない）。H1a では生成コードはまだ無い。
-5. **`Heap` は thread をまたがない**: `Space` が `!Send`（検査モードの一覧は thread-local）。
+5. **`Heap` は thread をまたがない**: `Space` が `!Send`（検査モードの一覧は thread-local）。`Vm` を作るのは main.rs:118 の 1 か所で、main.rs:138 が起こす thread の中（読んで確かめた、docs/heap2.md 6.5.5）。
+6. **`&Heap` 越しの書き込みは header の identity の語だけ**（heap3-design、`Heap::identity(&self)` が #13 の `wr` で書く。counter は `Cell`）: accessor が渡す slice（slot・変数・in-line の語は +16 から、要素とバイト列は block の中身）は header を含まないので、生きている `&[Value]` / `&[u8]` と重ならない（docs/heap2.md 6.4.4）。この変更は Miri に掛けていない。
 
 ### 4.2 確かめたこと
 

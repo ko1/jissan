@@ -11,6 +11,7 @@ use super::mem::{self, Backing, Space};
 use super::value::Value;
 use crate::value::ClassId;
 use std::any::TypeId;
+use std::cell::Cell;
 use std::mem::{offset_of, size_of};
 
 /// What `object_id` and identity hashes are made of: 0 until asked for (docs/heap2.md 5.4).
@@ -359,13 +360,14 @@ pub struct Heap {
     /// `top` after the last collection, and what was charged since, for the statistics.
     gc_top: usize,
     charged: usize,
-    next_identity: Identity,
+    /// A `Cell`: `identity` gives one through `&self` (docs/heap2.md 6.4).
+    next_identity: Cell<Identity>,
     /// The payloads of the large blocks (pointers: `raw_free` takes them back).
     larges: Vec<*mut u8>,
     /// The addresses of the `EXTERNAL` objects.
     externals: Vec<usize>,
     ops: [Option<ExternalOps>; EXTERNAL_KINDS],
-    hints: Vec<(ClassId, usize)>,
+    hints: Vec<(ClassId, u32)>,
     pub stats: GcStats,
 }
 
@@ -385,7 +387,7 @@ impl Heap {
             allocs_since_gc: 0,
             gc_top: base,
             charged: 0,
-            next_identity: 1,
+            next_identity: Cell::new(1),
             larges: Vec::new(),
             externals: Vec::new(),
             ops: [None; EXTERNAL_KINDS],
@@ -629,15 +631,16 @@ impl Heap {
     }
     pub fn kind(&self, v: Value) -> Kind { KINDS[rd::<u8>(self.obj(v) + OFF_KIND) as usize] }
 
-    /// The identity, given at the first call.
-    pub fn identity(&mut self, v: Value) -> Identity {
+    /// The identity, given at the first call.  `&self`: it writes the header's word, which no
+    /// slice an accessor hands out covers, and the counter (docs/heap2.md 6.4).
+    pub fn identity(&self, v: Value) -> Identity {
         let a = self.obj(v);
         let id: Identity = rd(a + OFF_IDENTITY);
         if id != 0 {
             return id;
         }
-        let id = self.next_identity;
-        self.next_identity = id.checked_add(1).expect("garuby: too many objects were given an identity (object_id, identity hash)");
+        let id = self.next_identity.get();
+        self.next_identity.set(id.checked_add(1).expect("garuby: too many objects were given an identity (object_id, identity hash)"));
         wr(a + OFF_IDENTITY, id);
         id
     }
@@ -683,9 +686,9 @@ impl Heap {
         wr(a + OFF_SHAPE, rd::<u32>(a + OFF_SHAPE) | SHAPE_EXT);
     }
 
-    /// (class, slots) of the objects the last collections put back in line: the class's hint
-    /// should be at least that.
-    pub fn take_slot_hints(&mut self) -> Vec<(ClassId, usize)> { std::mem::take(&mut self.hints) }
+    /// (class, shape id) of the objects the last collections put back in line: the class's hint
+    /// should be at least the shape's count (`Vm::collect`, docs/heap2.md 6.4).
+    pub fn take_slot_hints(&mut self) -> Vec<(ClassId, u32)> { std::mem::take(&mut self.hints) }
 
     #[inline(always)]
     fn len_at(a: usize) -> usize { rd::<Value>(a + INDEXED_LEN).as_len() }
