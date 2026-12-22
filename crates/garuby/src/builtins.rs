@@ -93,8 +93,8 @@ fn dup_class(vm: &mut Vm, c: ClassId, top: usize) -> Result {
     let nk = &mut vm.classes[n.0 as usize];
     (nk.includes, nk.prepends, nk.ivars, nk.cvars) = (includes, prepends, ivars, cvars);
     // Instances of the copy are made like those of `c` (a copy of String has String's body).
-    if !is_module && !nk.ivars.iter().any(|(n, _)| n.name() == "@__alloc_like") {
-        nk.ivars.push((intern("@__alloc_like"), Value::class(c)));
+    if !is_module && !nk.ivars.iter().any(|(n, _)| *n == crate::insn::ALLOC_LIKE) {
+        nk.ivars.push((crate::insn::ALLOC_LIKE, Value::class(c)));
     }
     for (s, v) in consts {
         nk.constants.insert(s, v);
@@ -970,25 +970,39 @@ pub(crate) fn class_new(vm: &mut Vm, a: Args) -> Result {
     if c == ClassId::CLASS || c == ClassId::MODULE {
         return new_class_object(vm, a, c == ClassId::MODULE);
     }
-    let kind = match alloc_kind(vm, c) {
+    if vm.classes[c.0 as usize].is_singleton {
+        return err(ClassId::TYPE_ERROR, "can't create instance of singleton class");
+    }
+    let kind = match class_alloc_kind(vm, c) {
         Some(k) => k,
-        None => return err(ClassId::NO_METHOD_ERROR, format!("undefined method 'new' for class {}", vm.class_name(c))),
+        None => return err(ClassId::NO_METHOD_ERROR, format!("undefined method 'new' for class {}", vm.class_display(c))),
     };
     // A plain object in line, the other kinds a call (binary_trees: +0.5 % instructions with all in line).
     let obj = if kind == HeapKind::Plain { vm.new_object(c) } else { new_of_kind(vm, c, kind) };
     let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
     vm.push_root(obj);
-    let r = vm.send_passing(obj, intern("initialize"), &args, &a);
+    let r = vm.send_passing(obj, crate::insn::INITIALIZE, &args, &a);
     let obj = vm.pop_root();
         r?;
         Ok(obj)
+}
+
+/// `alloc_kind` through `Class::alloc` (binary_trees: the walks were ≈1,080 instructions a `new`).
+#[inline]
+fn class_alloc_kind(vm: &mut Vm, c: ClassId) -> Option<HeapKind> {
+    if let Some(k) = vm.classes[c.0 as usize].alloc {
+        return k;
+    }
+    let k = alloc_kind(vm, c);
+    vm.classes[c.0 as usize].alloc = Some(k);
+    k
 }
 
 /// The kind of a new instance of `c` (`Class#new`, `Class#allocate`); `None` for the classes that have no instances to make.
 fn alloc_kind(vm: &Vm, c: ClassId) -> Option<HeapKind> {
     // `String.dup` is not a subclass of String: `dup_class` left the class it copied in a hidden ivar.
     fn alloc_base(vm: &Vm, c: ClassId) -> ClassId {
-        let key = intern("@__alloc_like");
+        let key = crate::insn::ALLOC_LIKE;
         let mut k = Some(c);
         while let Some(x) = k {
             if let Some((_, v)) = vm.classes[x.0 as usize].ivars.iter().find(|(n, _)| *n == key) {
@@ -1044,7 +1058,7 @@ fn class_allocate(vm: &mut Vm, a: Args) -> Result {
     }
     // Binding: `vm.binding_class` is OBJECT until its first `binding` call.
     let binding = vm.binding_class != ClassId::OBJECT && vm.subclass_of(c, vm.binding_class);
-    let Some(kind) = alloc_kind(vm, c).filter(|_| !vm.subclass_of(c, ClassId::PROC) && !binding) else {
+    let Some(kind) = class_alloc_kind(vm, c).filter(|_| !vm.subclass_of(c, ClassId::PROC) && !binding) else {
         return err(ClassId::TYPE_ERROR, format!("allocator undefined for {}", vm.class_name(c)));
     };
     Ok(new_of_kind(vm, c, kind))
