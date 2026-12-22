@@ -56,7 +56,7 @@ struct Interner {
 
 static SYMS: LazyLock<Mutex<Interner>> = LazyLock::new(|| {
     let mut t = Interner::default();
-    for (i, name) in BinaryOp::ALL.iter().map(|op| op.method()).chain(["!", "[]=", "block_given?", "initialize", "@__alloc_like"]).enumerate() {
+    for (i, name) in BinaryOp::ALL.iter().map(|op| op.method()).chain(["!", "[]=", "size", "length", "to_s", "block_given?", "initialize", "@__alloc_like"]).enumerate() {
         t.ids.insert(name.to_string(), i as u32);
         t.names.push(name.to_string());
     }
@@ -96,12 +96,16 @@ pub enum BlockArg {
 pub const NOT: Sym = Sym(BinaryOp::ALL.len() as u32);
 /// `[]=`, interned after `!`.
 pub const ASET: Sym = Sym(BinaryOp::ALL.len() as u32 + 1);
-/// `block_given?`, interned after `[]=`.
-pub const BLOCK_GIVEN: Sym = Sym(BinaryOp::ALL.len() as u32 + 2);
+/// `size`, `length` and `to_s` (`opt_size`, `opt_length`, `to_s`), interned after `[]=`.
+pub const SIZE: Sym = Sym(BinaryOp::ALL.len() as u32 + 2);
+pub const LENGTH: Sym = Sym(BinaryOp::ALL.len() as u32 + 3);
+pub const TO_S: Sym = Sym(BinaryOp::ALL.len() as u32 + 4);
+/// `block_given?`, interned after `to_s`.
+pub const BLOCK_GIVEN: Sym = Sym(BinaryOp::ALL.len() as u32 + 5);
 /// `initialize` (`Class#new`), interned after `block_given?`.
-pub const INITIALIZE: Sym = Sym(BinaryOp::ALL.len() as u32 + 3);
+pub const INITIALIZE: Sym = Sym(BinaryOp::ALL.len() as u32 + 6);
 /// `@__alloc_like` (`builtins::dup_class`), interned after `initialize`.
-pub const ALLOC_LIKE: Sym = Sym(BinaryOp::ALL.len() as u32 + 4);
+pub const ALLOC_LIKE: Sym = Sym(BinaryOp::ALL.len() as u32 + 7);
 
 /// The binary operators with an instruction of their own.  The names are YARV's (`opt_plus`, ...):
 /// the name of the symbol, since what it does depends on the receiver.
@@ -307,6 +311,10 @@ pub enum Insn {
     /// `dst = block_given?` (without a receiver, so `recv` is self): a `Send` as `Binary`'s, done
     /// itself when the method is the builtin `Kernel#block_given?`.
     BlockGiven { dst: Value, recv: Value, cache: u32 },
+    /// `dst = recv.size` (`length`: `recv.length`) with a receiver but self, no arguments and
+    /// no block: a `Send` as `Not`'s, done itself for an Array, a String or a Hash (the
+    /// builtin not redefined).
+    Size { dst: Value, recv: Value, cache: u32, length: bool },
     /// `defined?`: true if `what` of `name` (on `recv`) is defined; the compiler makes the String.
     Defined { dst: Value, what: DefinedType, name: Sym, recv: Value },
     /// `dst = env.parent^hops.vars[index]`: a local variable that a block uses lives in an
@@ -396,7 +404,7 @@ impl Inst for Insn {
         match *self {
             Lit(d, _) | Binary { dst: d, .. } | Not { dst: d, .. } | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
             GetConstantFrom(d, ..) | SingletonClass { dst: d, .. } => Some(d),
-            InvokeBlock(d, ..) | BlockGiven { dst: d, .. } | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } | CheckMatch { dst: d, .. } => Some(d),
+            InvokeBlock(d, ..) | BlockGiven { dst: d, .. } | Size { dst: d, .. } | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } | CheckMatch { dst: d, .. } => Some(d),
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
             NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | Intern(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
             NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | ArrayPost(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
@@ -407,7 +415,7 @@ impl Inst for Insn {
         match self {
             Lit(d, _) | Binary { dst: d, .. } | Not { dst: d, .. } | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
             GetConstantFrom(d, ..) | SingletonClass { dst: d, .. } => Some(d),
-            InvokeBlock(d, ..) | BlockGiven { dst: d, .. } | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } | CheckMatch { dst: d, .. } => Some(d),
+            InvokeBlock(d, ..) | BlockGiven { dst: d, .. } | Size { dst: d, .. } | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } | CheckMatch { dst: d, .. } => Some(d),
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
             NewString(d, _) | ConcatStrings(d, _) | ToS(d, _) | Intern(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
             NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | ArrayPost(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
@@ -452,7 +460,7 @@ impl Inst for Insn {
                 f(scope);
                 f(v);
             }
-            Not { recv: v, .. } | BlockGiven { recv: v, .. } | Defined { recv: v, .. } | DefineSingletonMethod { obj: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) | UndefMethod(v) => f(v),
+            Not { recv: v, .. } | BlockGiven { recv: v, .. } | Size { recv: v, .. } | Defined { recv: v, .. } | DefineSingletonMethod { obj: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) | UndefMethod(v) => f(v),
             Break(v) | NonlocalReturn(v) | ArgumentMissing(_, v) | ToS(_, v) | Intern(_, v) | SetInstanceVariable(_, v) | SetClassVariable(_, v) => f(v),
             SplatArray(_, v) | ToArray(_, v) | ArrayElement(_, v, _) | ArrayRest(_, v, ..) | ArrayPost(_, v, ..) => f(v),
             Lit(..) | DefineMethod { .. } | SetMethodAlias(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | Super { .. } | OuterEnv(_) | BlockProc(_) => {}
@@ -492,6 +500,8 @@ impl Inst for Insn {
             InvokeBlock(d, args, kw, splat) => write!(f, "{d} = invoke_block {}{:?}{}", if splat { "*" } else { "" }, args.get(pool), if kw { " keywords" } else { "" }),
             CheckMatch { dst, target, pattern, kind } => write!(f, "{dst} = checkmatch {target}, {pattern}, {}, array", kind.name()),
             BlockGiven { dst, recv, .. } => write!(f, "{dst} = opt_block_given {recv}"),
+            Size { dst, recv, length: false, .. } => write!(f, "{dst} = opt_size {recv}"),
+            Size { dst, recv, length: true, .. } => write!(f, "{dst} = opt_length {recv}"),
             Defined { dst, what, name, recv } => write!(f, "{dst} = defined {}, {recv}, :{}", what.name(), name.name()),
             GetLocal(d, env, hops, index) => write!(f, "{d} = get_local {env}, {hops}, {index}"),
             SetLocal(env, hops, index, v) => write!(f, "set_local {env}, {hops}, {index}, {v}"),
@@ -549,3 +559,4 @@ fn print_block(f: &mut fmt::Formatter<'_>, b: BlockArg) -> fmt::Result {
         BlockArg::Pass(v) => write!(f, " &{v}"),
     }
 }
+

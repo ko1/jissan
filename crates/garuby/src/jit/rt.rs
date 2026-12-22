@@ -123,6 +123,17 @@ impl<'p> Vm<'p> {
                 }
                 return self.slow_op(code, base, pc);
             }
+            Op::OptSize(d, a, _) | Op::OptLength(d, a, _) => {
+                let x = reg!(a);
+                if x.is_object() {
+                    let o = self.heap.get(x);
+                    if (self.redefined[BOP_SIZE] | self.redefined[BOP_LENGTH]) & ARRAY_FLAG == 0 && o.class == ClassId::ARRAY && let Body::Array(v) = &o.body {
+                        reg!(d) = Value::fixnum(v.len() as i64).expect("a length");
+                        return Ok(false);
+                    }
+                }
+                return self.slow_op(code, base, pc);
+            }
             Op::GetInstanceVariable(d, shape, index) => {
                 let s = reg!(0);
                 if s.is_object() && let o = self.heap.get(s) && o.shape == shape {

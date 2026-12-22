@@ -2368,6 +2368,11 @@ impl<'a> Compiler<'a> {
                 let cache = self.new_cache();
                 return Ok(cx.ins(|dst| Insn::BlockGiven { dst, recv, cache }));
             }
+            // Not `self.size`: it may call a private `size`.
+            if receiver.is_some() && !fc && (name == "size" || name == "length") {
+                let cache = self.new_cache();
+                return Ok(cx.ins(|dst| Insn::Size { dst, recv, cache, length: name == "length" }));
+            }
         }
         if block == BlockArg::None && n.flags & pa::CALL_NODE_FLAGS_ATTRIBUTE_WRITE != 0 && name == "[]=" && args.len() == 2 {
             self.aset(cx, recv, &args, fc);

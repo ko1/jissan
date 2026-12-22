@@ -1443,7 +1443,7 @@ fn string(vm: &mut Vm) {
             None => Ok(Value::fixnum(0).unwrap()),
         }
     });
-    let size: Builtin = |vm, a| Ok(Value::fixnum(String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap()).chars().count() as i64).unwrap());
+    let size: Builtin = |vm, a| Ok(Value::fixnum(char_len(vm.string_bytes(vm.recv(&a)).unwrap()) as i64).unwrap());
     vm.def(string, "size", 0, size);
     vm.def(string, "length", 0, size);
     vm.def(string, "bytesize", 0, |vm, a| Ok(Value::fixnum(vm.string_bytes(vm.recv(&a)).unwrap().len() as i64).unwrap()));
@@ -4495,3 +4495,8 @@ pub(crate) fn hash_rec_leave(vm: &Vm, outermost: bool) -> bool {
     vm.ec.walking.borrow_mut().pop();
     outermost && vm.ec.hash_recursed.replace(false)
 }
+
+/// The characters of a UTF-8 String (`String#size`): a byte of a broken sequence is one, as
+/// CRuby's rb_enc_strlen.
+#[inline]
+pub(crate) fn char_len(b: &[u8]) -> usize { if b.is_ascii() { b.len() } else { b.utf8_chunks().map(|c| c.valid().chars().count() + c.invalid().len()).sum() } }

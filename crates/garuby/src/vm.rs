@@ -432,12 +432,17 @@ const FLOAT_FLAG: u16 = 1 << 1;
 const FLOAT_PROFILE_FLAG: u16 = 1 << 15;
 /// The operators with a Float case (`flo_op`).
 const FLONUM_OPS: [BinaryOp; 8] = [BinaryOp::Plus, BinaryOp::Minus, BinaryOp::Mult, BinaryOp::Div, BinaryOp::Lt, BinaryOp::Le, BinaryOp::Gt, BinaryOp::Ge];
+const STRING_FLAG: u16 = 1 << 2;
 const ARRAY_FLAG: u16 = 1 << 3;
+const HASH_FLAG: u16 = 1 << 4;
 /// The operators of `Vm::redefined`, by the number of their name (insn.rs): those of `BinaryOp`
-/// (by `as usize`), then `!` and `[]=`.
+/// (by `as usize`), then `!`, `[]=`, `size`, `length` and `to_s`.
 const BOP_NOT: usize = BinaryOp::ALL.len();
 const BOP_ASET: usize = BOP_NOT + 1;
-const NBOPS: usize = BOP_ASET + 1;
+const BOP_SIZE: usize = BOP_ASET + 1;
+const BOP_LENGTH: usize = BOP_SIZE + 1;
+const BOP_TO_S: usize = BOP_LENGTH + 1;
+const NBOPS: usize = BOP_TO_S + 1;
 
 /// The Float case of a binary `opt_*` op, as the builtin does it (`run`, `opt_float`,
 /// `jit_step`).  None: the result has no flonum, or the op has no such case.
@@ -4048,6 +4053,17 @@ impl<'p> Vm<'p> {
                         }
                     }
                 }
+                // An Array's only: the String and Hash cases are in `opt_size`.
+                Op::OptSize(d, a, _) | Op::OptLength(d, a, _) => {
+                    let x = reg!(a);
+                    if x.is_object() {
+                        let o = self.heap.get(x);
+                        if (self.redefined[BOP_SIZE] | self.redefined[BOP_LENGTH]) & ARRAY_FLAG == 0 && o.class == ClassId::ARRAY && let Body::Array(v) = &o.body {
+                            reg!(d) = Value::fixnum(v.len() as i64).expect("a length");
+                            continue;
+                        }
+                    }
+                }
                 Op::GetLocal(d, e, p) => {
                     let e = Self::env_in(&self.heap, reg!(e), p >> 24);
                     reg!(d) = match &self.heap.get(e).body {
@@ -4482,6 +4498,7 @@ impl<'p> Vm<'p> {
             Op::OptLtlt(..) => self.opt_ltlt(code, base, top, pc),
             Op::OptAref(..) => self.opt_plain(code, base, top, pc),
             Op::OptAset(..) => self.opt_aset(code, base, top, pc),
+            Op::OptSize(..) | Op::OptLength(..) => self.opt_size(code, base, top, pc),
             Op::GetConstant(..) => self.get_constant(code, base, top, pc),
             Op::InvokeBlock(.., false) => self.invoke_block_op(code, base, top, pc),
             Op::Enter(n) if n >= crate::code::ENTER_JIT => self.enter_jit((n - crate::code::ENTER_JIT) as usize),
@@ -4604,6 +4621,7 @@ impl<'p> Vm<'p> {
             Op::OptAset(..) => return self.opt_aset(code, base, top, pc),
             Op::OptNot(d, a, site) => return self.opt_not(d, a, site, base, top),
             Op::OptBlockGiven(d, a, site) => return self.opt_block_given(d, a, site, base, top),
+            Op::OptSize(..) | Op::OptLength(..) => return self.opt_size(code, base, top, pc),
             Op::Super(d, site) => {
                 let s = self.sites[site as usize];
                 return self.op_super(s, s.args.get(pool), base, top, base + d as usize);
@@ -5018,6 +5036,42 @@ impl<'p> Vm<'p> {
             self.ec.regs[base + d as usize] = Value::bool(!r.truthy());
             return Ok(false);
         }
+        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false)
+    }
+
+    /// `opt_size` / `opt_length`: the length of an Array, a String or a Hash (exactly of the
+    /// class) whose builtin is not redefined; the others the send.
+    #[inline(never)]
+    fn opt_size(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
+        let (d, a, site, bop) = match code.ops[pc - 1].get() {
+            Op::OptSize(d, a, site) => (d, a, site, BOP_SIZE),
+            Op::OptLength(d, a, site) => (d, a, site, BOP_LENGTH),
+            op => unreachable!("not opt_size: {op:?}"),
+        };
+        let r = self.ec.regs[base + a as usize];
+        if r.is_object() {
+            let o = self.heap.get(r);
+            let redefined = self.redefined[bop];
+            let n = match &o.body {
+                Body::Array(v) if o.class == ClassId::ARRAY && redefined & ARRAY_FLAG == 0 => Some(v.len()),
+                Body::String(b) if o.class == ClassId::STRING && redefined & STRING_FLAG == 0 => Some(crate::builtins::char_len(b)),
+                Body::Hash(h) if o.class == ClassId::HASH && redefined & HASH_FLAG == 0 => Some(h.len()),
+                _ => None,
+            };
+            if let Some(n) = n {
+                self.ec.regs[base + d as usize] = Value::fixnum(n as i64).expect("a length");
+                return Ok(false);
+            }
+        }
+        self.opt_size_send(d, r, site, base, top, pc)
+    }
+
+    /// The send of `opt_size` / `opt_length`.  Not in `opt_size`: its registers cost the fast
+    /// case a longer prologue.
+    #[inline(never)]
+    fn opt_size_send(&mut self, d: u32, r: Value, site: u32, base: usize, top: usize, pc: usize) -> Result<bool> {
+        self.set_pc(pc);
+        let m = self.site_method(r, site, base);
         self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false)
     }
 

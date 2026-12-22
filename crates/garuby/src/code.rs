@@ -10,7 +10,7 @@
 //!   the instruction raises.
 
 use crate::compile::FuncInfo;
-use crate::insn::{ASET, BLOCK_GIVEN, BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, NOT, Sym};
+use crate::insn::{ASET, BLOCK_GIVEN, BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, LENGTH, NOT, SIZE, Sym};
 use crate::value::Value as V;
 use bassan::{ArgList, Edge, Func, Inst, Term};
 use std::fmt;
@@ -101,6 +101,9 @@ pub enum Op {
     CheckMatch(u32, u32, u32, CheckMatchType),
     /// (destination, receiver, index into `Program::sites`)
     OptBlockGiven(u32, u32, u32),
+    /// (destination, receiver, index into `Program::sites`)
+    OptSize(u32, u32, u32),
+    OptLength(u32, u32, u32),
     /// (destination, what, the receiver, name)
     Defined(u32, DefinedType, u32, Sym),
     /// (destination, environment, hops << 24 | index)
@@ -1531,6 +1534,10 @@ fn op_of(inst: &Insn, tables: &mut Tables, imm: Option<i32>) -> Op {
             tables.site(cache, SendSite::opt(BLOCK_GIVEN, 0, true));
             Op::OptBlockGiven(dst.0, recv.0, cache)
         }
+        Insn::Size { dst, recv, cache, length } => {
+            tables.site(cache, SendSite::opt(if length { LENGTH } else { SIZE }, 0, false));
+            if length { Op::OptLength(dst.0, recv.0, cache) } else { Op::OptSize(dst.0, recv.0, cache) }
+        }
         Insn::Defined { dst, what, name, recv } => Op::Defined(dst.0, what, recv.0, name),
         Insn::GetLocal(d, env, hops, index) => Op::GetLocal(d.0, env.0, pack(hops, index)),
         Insn::SetLocal(env, hops, index, v) => Op::SetLocal(env.0, pack(hops, index), v.0),
@@ -1604,6 +1611,8 @@ impl fmt::Display for Code {
                 Op::InvokeBlock(d, start, len, kw, splat) => write!(f, "v{d} = invoke_block {}pool[{start}..{}]{}", if splat { "*" } else { "" }, start + len, if kw { " keywords" } else { "" })?,
                 Op::CheckMatch(d, t, p, kind) => write!(f, "v{d} = checkmatch v{t}, v{p}, {}, array", kind.name())?,
                 Op::OptBlockGiven(d, r, site) => write!(f, "v{d} = opt_block_given v{r}, site{site}")?,
+                Op::OptSize(d, r, site) => write!(f, "v{d} = opt_size v{r}, site{site}")?,
+                Op::OptLength(d, r, site) => write!(f, "v{d} = opt_length v{r}, site{site}")?,
                 Op::Defined(d, what, recv, name) => write!(f, "v{d} = defined {}, v{recv}, :{}", what.name(), name.name())?,
                 Op::GetLocal(d, env, p) => write!(f, "v{d} = get_local v{env}, {}, {}", p >> 24, p & 0xff_ffff)?,
                 Op::SetLocal(env, p, v) => write!(f, "set_local v{env}, {}, {}, v{v}", p >> 24, p & 0xff_ffff)?,
