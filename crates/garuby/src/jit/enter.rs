@@ -113,6 +113,7 @@ op_entries! {
     jit_setivar_at(s: Value::from_raw, x: Value::from_raw, shape: low, index: low, at: id);
     jit_attr_get(r: Value::from_raw, site: low);
     jit_attr_set(r: Value::from_raw, x: Value::from_raw, site: low);
+    jit_yield(frame: id, regs: id, at: id, argc: id);
     jit_do_send(pc: id, frame: id, regs: id, func: id);
     jit_do_ltlt(pc: id, frame: id, regs: id, func: id);
     jit_do_plain(pc: id, frame: id, regs: id, func: id);

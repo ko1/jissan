@@ -110,6 +110,9 @@ pub struct Sites {
     pub self_class: Option<u32>,
     /// `Kfunc::attrs`.
     pub attrs: std::collections::HashMap<u32, (bool, u32)>,
+    /// `Kfunc::yield_to`, `Kfunc::yields`.
+    pub yield_to: Option<super::kassan::YieldTo>,
+    pub yields: std::collections::HashMap<u32, u32>,
 }
 
 impl Build<'_> {
@@ -595,5 +598,5 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
         }
     }
     let self_class = sites.self_class.filter(|_| b.spec);
-    Ok((Kfunc { f, snaps: b.snaps, reg, nregs: code.nregs, frame: code.frame, calls: b.calls, self_class, attrs: sites.attrs.clone() }, b.assumed))
+    Ok((Kfunc { f, snaps: b.snaps, reg, nregs: code.nregs, frame: code.frame, calls: b.calls, self_class, attrs: sites.attrs.clone(), yield_to: sites.yield_to, yields: sites.yields.clone() }, b.assumed))
 }
