@@ -62,7 +62,17 @@ pub struct Helpers {
 }
 
 extern "sysv64" fn fix_div(a: u64, b: u64) -> u64 { Value::from_raw(a).fix_div(Value::from_raw(b)).map_or(0, Value::raw) }
-extern "sysv64" fn fix_mod(a: u64, b: u64) -> u64 { Value::from_raw(a).fix_mod(Value::from_raw(b)).map_or(0, Value::raw) }
+/// `Value::fix_mod` on the tagged words (2n + 1): the remainder of 2n by 2m is twice that of n
+/// by m, and a Fixnum.
+extern "sysv64" fn fix_mod(a: u64, b: u64) -> u64 {
+    let (x, y) = (a as i64 - 1, b as i64 - 1);
+    if y == 0 {
+        return 0;
+    }
+    // y is even: not -1, the one divisor a remainder overflows with
+    let r = x.wrapping_rem(y);
+    (if r != 0 && (r ^ y) < 0 { r + y } else { r } + 1) as u64
+}
 
 fn helpers() -> Helpers {
     let addr = |f: *const ()| f as usize;
