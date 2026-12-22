@@ -69,20 +69,20 @@ saruby（Fiber 関係 23）から持ち込まなかったもの（docs/frames.md
 
 ## 3. JIT: 実行可能メモリと生成コードへの入口（`crates/jissan/src/mem.rs`）
 
-設計は docs/jit.md 4.6・4.7。jissan のほかのファイル（`lir.rs`・`verify.rs`・`regalloc.rs`・`x64/asm.rs`・`x64/emit.rs`・`jit.rs`）は safe で、アセンブラは `Vec<u8>` にバイトを書くだけ。`mem.rs` の口は `CodeMem::new` / `install` / `patch`（safe）と `enter`（`unsafe fn`）。
+設計は docs/jit.md 4.6・4.7。jissan のほかのファイル（`tossan.rs`・`verify.rs`・`regalloc.rs`・`x64/asm.rs`・`x64/emit.rs`・`jit.rs`）は safe で、アセンブラは `Vec<u8>` にバイトを書くだけ。`mem.rs` の口は `CodeMem::new` / `install` / `patch`（safe）と `enter`（`unsafe fn`）。
 
 番号は docs/jit.md 4.6 の表（J1 = 写像、J2 = コードの書き込み、J3 = 生成コードの呼び出し）に合わせ、コードのコメント（`// J1a:` など）と同じ。J4（helper の `&mut *vm`）と J5（`Vec` の並びの probe）は garuby の側で、段階 2・4 で足す。
 
 | # | 場所 | 操作 | なぜ safe Rust で書けないか | safe な代わりの案 | 代償 |
 |---|---|---|---|---|---|
 | J1a | `unsafe extern "C" { mmap, mprotect, munmap }` | libc の宣言 | 外部関数の宣言は 2024 edition で `unsafe extern`（`fiber_os.rs` の 1 と同じ形。std が libc に link しているので依存は増えない） | `libc` / `rustix` crate を使う | A: `unsafe` が crate の中に移るだけで無くならない。依存が 1 つ増える |
-| J1b | `CodeMem::new` の `mmap` | コード領域（既定 64 MiB）のアドレス空間を `PROT_NONE`・`MAP_NORESERVE` で予約 | FFI。実行可能にできるメモリは Rust のオブジェクトではない | 無し（LIR を解釈実行するなら JIT ではない） | — |
+| J1b | `CodeMem::new` の `mmap` | コード領域（既定 64 MiB）のアドレス空間を `PROT_NONE`・`MAP_NORESERVE` で予約 | FFI。実行可能にできるメモリは Rust のオブジェクトではない | 無し（TOSSAN を解釈実行するなら JIT ではない） | — |
 | J1c | `CodeMem::protect` の `mprotect` | 書く間だけ read+write、それ以外は read+execute（同時に書けて実行できるページは無い） | FFI。走っているコードのページの保護を変える | 最初から read+write+execute で写像して `mprotect` を無くす | A: W^X が無くなる（生成コードの領域への書き込みがそのまま任意コードの実行になる）。SELinux などで RWX の写像を断る環境では動かない |
 | J1d | `Drop for CodeMem` の `munmap` | 領域を返す | FFI。まだ走っているコードの写像を返すと未定義動作 | 返さない（漏らす） | A: `Jit` を作るたびに 64 MiB のアドレス空間が残る（garuby は 1 つしか作らないので実害は小さい。テストは 20 個ほど作る） |
 | J2 | `CodeMem::write` の `copy_nonoverlapping` | 生成したバイト列を領域に写す。`install`（追記）と `patch`（patch point・jump の書き換え）の両方がここを通る | Rust のオブジェクトではないメモリへの生ポインタの書き込み | — | — |
 | J3 | `CodeMem::enter`（`pub unsafe fn` と中の `transmute` + 呼び出し） | 領域の先頭の trampoline を `extern "sysv64" fn(usize, usize, usize, usize) -> u64` として呼ぶ。trampoline は `rbx` `r12` `r13` を保存して 3 つの固定レジスタに置き、本体を `call` する | Rust がコンパイルしていないコードの呼び出し。生成コードが何をするかは Rust の検査の外（docs/jit.md 4.6 の 1〜5） | — | — |
 
-docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定だったが、jissan のテストが生成コードを走らせるのに要るので `jissan::mem` に置いた（garuby の側は `unsafe { jit.mem().enter(..) }` の 1 か所になる見込み）。`enter` は `unsafe fn` のままにした: LIR は任意のアドレスへの `store` を書けるので、safe な口にすると safe なコードだけでメモリを壊せる。
+docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定だったが、jissan のテストが生成コードを走らせるのに要るので `jissan::mem` に置いた（garuby の側は `unsafe { jit.mem().enter(..) }` の 1 か所になる見込み）。`enter` は `unsafe fn` のままにした: TOSSAN は任意のアドレスへの `store` を書けるので、safe な口にすると safe なコードだけでメモリを壊せる。
 
 ### 3.1 `mem.rs` が守らせていること / 守らせていないこと
 
@@ -102,6 +102,6 @@ docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定�
 
 ### 3.2 確かめたこと
 
-- `cargo test -p jissan`: 手で組んだ LIR を走らせるテスト（`tests/run.rs`）、乱数で作った LIR を参照評価器と比べるテスト（`tests/random.rs`、1,200 本 × 入力 4 組）が、どれもこの `mem.rs` を通る。`patch` の前後（`patched_jump`）、領域が一杯になった時の `Full`、範囲外の `patch` の `Range`（`code_memory`・`patched_jump`）。
+- `cargo test -p jissan`: 手で組んだ TOSSAN を走らせるテスト（`tests/run.rs`）、乱数で作った TOSSAN を参照評価器と比べるテスト（`tests/random.rs`、1,200 本 × 入力 4 組）が、どれもこの `mem.rs` を通る。`patch` の前後（`patched_jump`）、領域が一杯になった時の `Full`、範囲外の `patch` の `Range`（`code_memory`・`patched_jump`）。
 - テストの側の `unsafe` は `tests/support/mod.rs` の `enter` の呼び出し 1 か所（`crates/*/src` の外なので上の数には入らない）。helper は `World` を thread-local に持ち、生ポインタを参照外ししない。
 - Miri では流していない（`mmap` と機械語は Miri の外）。

@@ -13,7 +13,7 @@
 //! copy stays good), so going from a register to memory costs nothing and the other direction
 //! is a load: after the call for a later segment, on an edge otherwise.
 
-use crate::lir::*;
+use crate::tossan::*;
 use crate::live::Liveness;
 use std::collections::HashMap;
 

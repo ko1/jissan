@@ -1,4 +1,4 @@
-//! LIR + allocation -> x86-64 bytes.
+//! TOSSAN + allocation -> x86-64 bytes.
 //!
 //! A **body** is entered with `rbx` = the frame's registers, `r12` = the VM, `r13` = the frame's
 //! record and `rsp` 8 off a multiple of 16 (a `call` did it); it returns in `rax`.  Rust enters
@@ -8,7 +8,7 @@
 //! moves); the allocator has `rax rcx rdx rsi rdi r8 r9` and `xmm0`–`xmm14`.
 
 use super::asm::*;
-use crate::lir::*;
+use crate::tossan::*;
 use crate::regalloc::{Alloc, MemLoc, Target, allocate};
 
 pub const INT_REGS: [Gpr; 7] = [RAX, RCX, RDX, RSI, RDI, R8, R9];

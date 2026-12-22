@@ -1,6 +1,6 @@
-//! LIR in, an entry address out: verify, allocate, emit, install.
+//! TOSSAN in, an entry address out: verify, allocate, emit, install.
 
-use crate::lir::{ExitId, Func};
+use crate::tossan::{ExitId, Func};
 use crate::mem::{CodeMem, MemError};
 use crate::verify::verify;
 use crate::x64::asm::Asm;
@@ -9,7 +9,7 @@ use std::fmt;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Error {
-    /// The LIR is not valid: a bug of whoever built it.
+    /// The TOSSAN is not valid: a bug of whoever built it.
     Verify(String),
     Mem(MemError),
 }
@@ -17,7 +17,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Error::Verify(m) => write!(f, "invalid LIR: {m}"),
+            Error::Verify(m) => write!(f, "invalid TOSSAN: {m}"),
             Error::Mem(e) => write!(f, "{e}"),
         }
     }
@@ -66,7 +66,7 @@ impl Jit {
         Ok(Code { entry, bytes: a.bytes, patch_points })
     }
 
-    /// Installs bytes made with the assembler directly (stubs that are not LIR).
+    /// Installs bytes made with the assembler directly (stubs that are not TOSSAN).
     pub fn install(&mut self, bytes: &[u8]) -> Result<usize, Error> {
         Ok(self.mem.install(bytes)?)
     }

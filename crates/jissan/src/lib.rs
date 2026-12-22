@@ -1,16 +1,16 @@
 //! JISSAN: the JIT backend (docs/jit.md 2.3–2.5).  It knows nothing of Ruby.
 //!
 //! ```text
-//! lir::Func  --verify-->  --regalloc (linear scan)-->  --x64::emit-->  bytes  --mem-->  entry
+//! tossan::Func  --verify-->  --regalloc (linear scan)-->  --x64::emit-->  bytes  --mem-->  entry
 //! ```
 //!
-//! The client builds a [`lir::Func`] and gets an entry address from [`Jit::compile`].  Above
+//! The client builds a [`tossan::Func`] and gets an entry address from [`Jit::compile`].  Above
 //! `x64` nothing is specific to a machine; a second target is another emitter under the same
-//! LIR and allocator.
+//! TOSSAN and allocator.  (TOSSAN is the JIT's LIR, the machine-level IR; docs/design.md 2.)
 
 #![deny(unsafe_code)]
 
-pub mod lir;
+pub mod tossan;
 pub mod live;
 pub mod regalloc;
 pub mod verify;

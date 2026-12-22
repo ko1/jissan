@@ -1,7 +1,7 @@
-//! The LIR verifier: what the allocator and the emitter assume, and the checks docs/jit.md 4.6
-//! asks of the LIR (slots within the frame's limit, no derived address live across a call).
+//! The TOSSAN verifier: what the allocator and the emitter assume, and the checks docs/jit.md 4.6
+//! asks of the TOSSAN (slots within the frame's limit, no derived address live across a call).
 
-use crate::lir::*;
+use crate::tossan::*;
 use crate::live::{Liveness, Set, inst_uses, rpo, term_uses};
 
 struct V<'a> {

@@ -1,4 +1,4 @@
-//! Test support: a reference evaluator of LIR, and a harness that runs compiled LIR and compares
+//! Test support: a reference evaluator of TOSSAN, and a harness that runs compiled TOSSAN and compares
 //! the two (the result, every helper call with its arguments and the frame it saw, the frame at
 //! the end).
 //!
@@ -8,7 +8,7 @@
 
 #![allow(dead_code)]
 
-use jissan::lir::*;
+use jissan::tossan::*;
 use jissan::live::Liveness;
 use jissan::x64::asm::*;
 use jissan::{Code, Jit, Options};
@@ -130,7 +130,7 @@ pub struct Harness {
     pub jit: Jit,
     /// wrapper address -> (kind, number of arguments)
     helpers: HashMap<usize, (u32, usize)>,
-    /// entry -> the LIR it was compiled from (for `call_jit` in the model)
+    /// entry -> the TOSSAN it was compiled from (for `call_jit` in the model)
     funcs: HashMap<usize, Func>,
     pub exit_helper: usize,
     pub check_helper: usize,
@@ -318,7 +318,7 @@ impl Harness {
         Ok(got)
     }
 
-    /// `compare`, panicking with the LIR if they differ.
+    /// `compare`, panicking with the TOSSAN if they differ.
     pub fn check(&self, code: &Code, slots: &[u64], frame: &[u8], checked: &[usize]) -> Run {
         match self.compare(code, slots, frame, checked, false) {
             Ok(r) => r,
@@ -380,7 +380,7 @@ impl Model<'_> {
         } else if f < FRAME_BYTES {
             (false, f)
         } else {
-            panic!("the LIR reads or writes {addr:#x}: outside the frame and its record")
+            panic!("the TOSSAN reads or writes {addr:#x}: outside the frame and its record")
         }
     }
 

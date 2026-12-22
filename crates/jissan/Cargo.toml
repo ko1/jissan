@@ -2,4 +2,4 @@
 name = "jissan"
 version.workspace = true
 edition.workspace = true
-description = "JISSAN: the JIT backend (LIR, register allocation, x86-64 assembler, code memory)"
+description = "JISSAN: the JIT backend (TOSSAN = the LIR, register allocation, x86-64 assembler, code memory)"

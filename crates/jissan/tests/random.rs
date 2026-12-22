@@ -1,4 +1,4 @@
-//! Random LIR against the reference evaluator, with fixed seeds.
+//! Random TOSSAN against the reference evaluator, with fixed seeds.
 //!
 //! Each program has branches, loops with block parameters, helper calls, guards and overflow
 //! exits, values with homes (reused once their value is dead) and without, doubles, loads and
@@ -10,7 +10,7 @@
 mod support;
 
 use jissan::Options;
-use jissan::lir::*;
+use jissan::tossan::*;
 use std::collections::{HashMap, HashSet};
 use support::*;
 
