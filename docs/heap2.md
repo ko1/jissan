@@ -1702,9 +1702,9 @@ nothing in a release build and assert in a checking build; what the caller must 
 - LLVM merged the two tests of `is_object` in `send_op` into six flag instructions; giving each test its own target
   (`send_op_full` / a cold `send_op_false`) keeps four (callgrind: fib −1 instruction per call there).
 
-**Rooting leaks found** (step 3 of the brief).  crates/garuby/tests/rb (749 files) under `GARUBY_GC_STRESS=1
-GARUBY_GC_BACKING=fresh-ranges`, interpreter and `GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1`: 0 files fault, before and
-after D.  The whole rubyharness under the same (`make test STRESS=1 INTERP="env GARUBY_GC_BACKING=fresh-ranges …"`)
+**Rooting leaks found** (step 3 of the brief).  crates/garuby/tests/rb (its .rb files, 380 at the end) under `GARUBY_GC_STRESS=1
+GARUBY_GC_BACKING=fresh-ranges`, interpreter and `GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1`: 0 files fault (the build of
+C, and the final tree).  The whole rubyharness under the same (`make test STRESS=1 INTERP="env GARUBY_GC_BACKING=fresh-ranges …"`)
 on the build of C: WHOLE_CRASH 31.  All were builtins that kept a reference in a Rust variable across a call into
 Ruby.  They are older than the switch: the old heap moved objects too, and in a release build a stale handle read
 whichever object had its index after the collection (a wrong answer or a panic of a safe `Vec`, never a fault; only
@@ -1727,22 +1727,23 @@ fresh ranges can.
 dies with the handler's message ("of collection 0 (now 1)"), and running into the stack's guard page dies of
 SIGSEGV without that message.
 
-**Instruction counts** (`instructions:u`, min of 3, bench.sh of gates/jit-3; before = master 52390b9, after = the
-merged tree):
+**Instruction counts** (`instructions:u`, min of 3, bench.sh of gates/jit-3; before = master 3d8356d, after = the
+tree merged with it, 7484523.  The first merged tree, 7977957 against master 52390b9, had the same counts without
+the JIT; both rounds are in gates/heap-4/heap4-c-bench.txt):
 
 | bench | no JIT before | no JIT after | `GARUBY_JIT=1` before | `GARUBY_JIT=1` after |
 |---|---:|---:|---:|---:|
-| fib | 10,095,807,967 | 9,916,639,579 | 1,228,542,681 | 1,228,534,691 |
-| tak | 33,153,832,920 | 32,558,575,566 | 4,459,645,129 | 4,459,641,561 |
-| loop | 5,717,762,871 | 5,717,759,213 | 568,751,222 | 568,746,710 |
-| gcd | 7,041,551,403 | 7,023,549,473 | 789,447,331 | 789,440,407 |
-| optcarrot | 47,853,080,731 | 45,343,689,770 | 31,290,277,909 | 28,207,142,033 |
-| nbody | 14,984,874,746 | 14,240,676,218 | 5,556,158,755 | 5,271,320,683 |
-| mandelbrot | 6,915,456,724 | 6,911,388,376 | 1,791,214,485 | 1,786,835,233 |
-| binary_trees | 9,334,042,943 | 7,135,765,280 | 8,291,238,455 | 6,010,798,863 |
-| alloc_small | 19,797,180,913 | 12,068,268,166 | 19,570,611,732 | 11,731,345,657 |
-| blocks | 3,689,351,001 | 3,389,117,211 | 2,724,601,932 | 2,378,438,026 |
-| yield | 5,817,638,121 | 5,482,080,052 | 1,807,826,600 | 1,412,181,956 |
+| fib | 10,095,809,590 | 9,916,640,710 | 1,228,526,008 | 1,228,516,597 |
+| tak | 33,153,833,504 | 32,558,576,385 | 4,459,625,048 | 4,459,620,249 |
+| loop | 5,717,764,196 | 5,717,760,389 | 568,743,115 | 568,736,662 |
+| gcd | 7,041,552,529 | 7,023,550,150 | 789,415,174 | 789,408,941 |
+| optcarrot | 47,853,060,509 | 45,337,649,487 | 29,553,782,838 | 26,483,586,977 |
+| nbody | 14,984,875,925 | 14,240,678,236 | 4,981,968,626 | 4,697,135,626 |
+| mandelbrot | 6,915,458,070 | 6,911,388,847 | 1,791,047,179 | 1,786,707,919 |
+| binary_trees | 9,334,048,106 | 7,135,766,714 | 7,385,385,455 | 5,104,966,239 |
+| alloc_small | 19,797,210,097 | 12,068,268,651 | 19,406,155,194 | 11,573,198,968 |
+| blocks | 3,689,351,934 | 3,389,118,300 | 2,692,494,373 | 2,346,362,941 |
+| yield | 5,817,639,839 | 5,482,081,135 | 1,717,639,380 | 1,322,002,636 |
 
 No bench is above its count before.  alloc_small meets its target (≤ 15G).  **binary_trees misses its target**
 (≤ 7G) by 1.9 %: what is left is the call path of `Class#new`, not the heap (callgrind: `send_slow` about 10 %,
@@ -1753,7 +1754,7 @@ checksum is 59662.
 **unsafe**: `grep -rn unsafe crates/*/src | wc -l` 101 → 102 (a comment line; no new `unsafe` block.  The unchecked
 accessors of D are a new rule that callers keep, docs/unsafe.md 4.1, 7).
 
-**Checks run on the merged tree** (7977957; raw output in
+**Checks run on the first merged tree** (7977957 = master 52390b9 merged; raw output in
 `~/ruby/src/trials/2026-12-22-garuby-jit-teams/gates/heap-4/heap4-c-*.txt`):
 
 | check | result |
@@ -1775,6 +1776,15 @@ machine (load about 30, a limit of 100 s; master / this tree / this tree with fr
 const_owner_weak 90 s / 65 s / over the limit (201,921 collections), cov_comb304 over the limit in all three,
 inspect_addr_order over / 62 s (200,066 collections) / over.  Fresh ranges cost two system calls per collection.
 They are slow under STRESS before and after, not hangs; they are not added to the skip list.
+
+**Checks run on the final tree** (7484523 = master 3d8356d merged, jit3b-builtin and the passes over KASSAN;
+`heap2/` is the same as in 7977957): `cargo build --release` warnings 0; `cargo test --release` lib 50 passed / 5
+ignored, run.rs 25 passed; `make test` PASS 421,831, FAIL 477,692, CRASH 0, WHOLE_CRASH 0, TIMEOUT 2 (jit-3b's run
+of its tree within the hour: 421,797 / 477,677 / 0 / 0 / 2); `make test JIT=1 STRESS=1` PASS 418,026, FAIL 477,430,
+CRASH 0, WHOLE_CRASH 0, TIMEOUT 1 (jit-3b's: 416,485 / 476,067 / 0 / 1 / 2); crates/garuby/tests/rb (380 files)
+under `GARUBY_GC_STRESS=1 GARUBY_GC_BACKING=fresh-ranges`, interpreter and `GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1`: no
+file faults or panics.  Not run again on the final tree: the whole `make test STRESS=1` with fresh ranges, `cargo
+test` in a debug build, Miri.  `p 1` and fib per call above are of the first merged tree.
 
 ## 7. What it costs the interpreter, and the risks
 
