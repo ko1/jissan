@@ -1,0 +1,54 @@
+[1, 5, :c, -4]
+[-58, 59]
+78
+-39
+:c
+39
+"private method 'd' called for an instance of C"
+"protected method 'e' called for an instance of C"
+"undefined method 'nope' for an instance of C"
+["undefined method 'nope' for an instance of C", :nope, true]
+["undefined method 'nope' for an instance of C", :nope, true]
+["undefined method 'nope' for an instance of C", :nope, true]
+[[:mm1, [38]], 39]
+true
+"undefined method 'zz' for an instance of C"
+[38, 39]
+[TypeError, "1 is not a symbol nor a string"]
+[TypeError, "nil is not a symbol nor a string"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+["wrong number of arguments (given 0, expected 1)", [14, 57]]
+["wrong number of arguments (given 0, expected 1)", [14, 57]]
+["wrong number of arguments (given 0, expected 1)", [14, 57]]
+39
+[:new, 1]
+[:new, 39]
+[:pre, [:new, 2]]
+[:pre, [:new, 39]]
+[[:pre, [:new, 57]], [:d2, 58], [:single, 59]]
+39
+[:my_send, :a, 1]
+1
+[:my_send, :a, 39]
+1
+39
+[78, 44, 49, [39, 1], 49, [39]]
+[39, G, true, false]
+[40, false, "aa", 2, 40.5, true, true]
+["bad 1", [136, 138, 144]]
+["bad 1", [136, 138, 144]]
+["bad 1", [136, 138, 144]]
+"g39"
+200
+SystemStackError
+"g1"
+"g2"
+"undefined method 'gc' for an instance of H"
+[:bm, 4]
+[:bm, 39]
+39
+39.0
+"no method name given"
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 0, expected 1)"

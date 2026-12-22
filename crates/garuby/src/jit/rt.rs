@@ -507,7 +507,100 @@ impl<'p> Vm<'p> {
             self.ec.regs[base + d as usize] = v;
             return Ok(false);
         }
+        // The builtin is `send` (`SEND_SYMBOL`): the method it names is called here.
+        if c.fast == SEND_SYMBOL && c.serial == self.serial && c.class == class && matches!(c.method, Method::Builtin(..)) {
+            let s = self.sites[site as usize];
+            if let Some(r) = self.send_symbol_body(code, base, top, r, class, s) {
+                self.ec.regs[base + d as usize] = r?;
+                return Ok(false);
+            }
+        }
         self.send_op(code, base, top, pc)
+    }
+
+    /// `send_symbol` for machine code (docs/jit.md 5.13): the same call (a Symbol's method of
+    /// `class`, the receiver's, that is a simple function given all its arguments), when the
+    /// function has a body: its frame is pushed as `send_symbol` pushes it and the body is
+    /// called as `run_jit` calls it.  None, and nothing done: the send is `send_op`'s.
+    #[inline(always)]
+    fn send_symbol_body(&mut self, code: &Code, base: usize, top: usize, r: Value, class: ClassId, s: crate::code::SendSite) -> Option<Result> {
+        let mut argv = [Value::NIL; SMALL_FRAME];
+        let args = s.args.get(&code.pool);
+        let n = if s.splat {
+            let v = self.heap.array(self.ec.regs[base + args[0].index()])?;
+            match *v {
+                [a] => argv[0] = a,
+                [a, b] => argv[..2].copy_from_slice(&[a, b]),
+                [a, b, c] => argv[..3].copy_from_slice(&[a, b, c]),
+                [a, b, c, d] => argv[..4].copy_from_slice(&[a, b, c, d]),
+                _ => argv.get_mut(..v.len())?.copy_from_slice(v),
+            }
+            v.len()
+        } else {
+            for (x, a) in argv.get_mut(..args.len())?.iter_mut().zip(args) {
+                *x = self.ec.regs[base + a.index()];
+            }
+            args.len()
+        };
+        let Kind::Symbol(name) = argv[0].kind() else { return None };
+        let Some(Method::Func(id, owner, mid, cref)) = self.send_lookup(class, name) else { return None };
+        let callee = self.codes[id.0 as usize];
+        let depth = self.ec.frames.len();
+        if !callee.simple || callee.nparams as usize + 1 != n || callee.frame as usize > SMALL_FRAME || depth >= MAX_FRAMES {
+            return None;
+        }
+        // `run_jit`'s look at the function's first op, `run`'s at the native stack.
+        let at = match callee.ops[0].get() {
+            Op::Enter(e) if e >= crate::code::ENTER_JIT => (e - crate::code::ENTER_JIT) as usize,
+            _ => return None,
+        };
+        if self.ec.native_base.saturating_sub(native_sp()) > self.ec.native_limit || self.ec.regs.len() < top + SMALL_FRAME {
+            return None;
+        }
+        let sp = top + callee.frame as usize;
+        let (body, limit) = match self.jit.entries.get(at) {
+            Some(e) => (e.body, 0),
+            None => {
+                // As `jit_call_calls` (a `self` of another class: its way retires the body).
+                let at = at & !(crate::code::ENTER_CALLS as usize);
+                if let Some(k) = self.jit.info[at].self_class && class.0 != k {
+                    return None;
+                }
+                let _ = self.reserve(sp + NATIVE_ROOM);
+                let most = (depth + (self.ec.regs.len() - sp) / SMALL_FRAME).min(MAX_FRAMES - 1);
+                (self.jit.entries[at].body, self.ec.frames_base as usize + most * size_of::<Frame>())
+            }
+        };
+        let frame = self.ec.regs[top..].first_chunk_mut::<SMALL_FRAME>()?;
+        // `argv` is nil past the arguments: the registers past them start nil.
+        frame[0] = r;
+        frame[1..].copy_from_slice(&argv[1..]);
+        let regs = frame.as_ptr() as usize;
+        let home = self.next_frame();
+        self.ec.frames.push(Frame { func: id, base: top as u32, pc: 0, dst: 0, blk: NO_BLOCK, own: NO_BLOCK, cref, flags: IS_HOME | ENTRY | NATIVE, method: (owner, mid), home });
+        self.jit.ran[4] += 1;
+        let record = self.ec.frames[depth..].as_ptr() as usize;
+        let outer = std::mem::replace(&mut self.ec.sp, sp);
+        let x = if limit != 0 {
+            let limit = std::mem::replace(&mut self.ec.jit_limit, limit);
+            let x = enter::call(self, body, regs, record);
+            self.ec.jit_limit = limit;
+            x
+        } else {
+            enter::call(self, body, regs, record)
+        };
+        self.ec.sp = outer;
+        Some(match x {
+            EXC => Err(self.jit_err.take().expect("EXC without an exception")),
+            CONT => unreachable!("a body entered as a native callee returned CONT"),
+            x => {
+                // As `run_jit`.
+                if self.ec.frames.len() > depth {
+                    self.ec.frames.truncate(depth);
+                }
+                Ok(Value::from_raw(x))
+            }
+        })
     }
 
     /// One op, if it is done by a case `run` has in its loop: true.  False: `slow_op` does it.
@@ -1204,8 +1297,9 @@ impl<'p> Vm<'p> {
                 if callees.insert(site, Callee { func: id.0, owner: owner.0, mid: mid.0, cref, frame: c.fast as u32, class: c.class.0, cell, desc, full: self.jit.full.get(id.0 as usize).is_some_and(|f| *f), guard }).is_some() {
                     twice.push(site);
                 }
-            } else if c.serial == self.serial && c.fast == 1 && matches!(c.method, Method::Builtin(..)) {
-                // `send_op_other`'s plain call of a builtin (not `send`: `SEND_SYMBOL`).
+            } else if c.serial == self.serial && c.fast != 0 && matches!(c.method, Method::Builtin(..)) {
+                // `send_op_other`'s plain call of a builtin, or `send` of a Symbol
+                // (`SEND_SYMBOL`): `send_builtin`.
                 builtins.insert(site);
             } else if c.serial == self.serial && matches!(c.method, Method::AttrReader(_) | Method::AttrWriter(_)) {
                 // `send_slow`'s plain call of an `attr_*` method.
