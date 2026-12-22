@@ -330,6 +330,7 @@ impl<'p> Vm<'p> {
             DIRECT_SIZE => self.opt_size(code, base, top, pc),
             DIRECT_CONST => self.get_constant(code, base, top, pc),
             DIRECT_YIELD => self.invoke_block_op(code, base, top, pc),
+            DIRECT_BUILTIN => self.send_builtin(code, base, top, pc),
             _ => self.other_op(code, base, top, pc),
         };
         self.jit_done(r, depth)
@@ -344,6 +345,32 @@ impl<'p> Vm<'p> {
     pub(crate) fn jit_do_yield(&mut self, pc: u64, frame: u64, regs: u64, func: u64) -> u64 { self.jit_direct::<{ crate::jit::DIRECT_YIELD }>(pc, frame, regs, func) }
     pub(crate) fn jit_do_other(&mut self, pc: u64, frame: u64, regs: u64, func: u64) -> u64 { self.jit_direct::<{ crate::jit::DIRECT_OTHER }>(pc, frame, regs, func) }
     pub(crate) fn jit_do_binary(&mut self, pc: u64, frame: u64, regs: u64, func: u64) -> u64 { self.jit_direct::<{ crate::jit::DIRECT_BINARY }>(pc, frame, regs, func) }
+    pub(crate) fn jit_do_builtin(&mut self, pc: u64, frame: u64, regs: u64, func: u64) -> u64 { self.jit_direct::<{ crate::jit::DIRECT_BUILTIN }>(pc, frame, regs, func) }
+
+    /// `Op::Send` at a site whose cache held a builtin called plainly when the body was made
+    /// (`Sites::builtins`): the cache's test (the serial, the receiver's class, whatever its
+    /// kind of value) and the builtin, as `send_op_other` calls it for a heap object.  Else
+    /// `send_op`, which is the send whole (a receiver that is not a heap object goes
+    /// `send_op_full` -> `send_slow` -> `call_site` there).
+    #[inline(always)]
+    fn send_builtin(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
+        let Op::Send(d, recv, site) = code.ops[pc - 1].get() else { unreachable!("not a send") };
+        let r = self.ec.regs[base + recv as usize];
+        let class = if r.is_object() { self.heap.class(r) } else { self.class_of(r) };
+        let c = &self.caches[site as usize];
+        if c.fast == 1 && c.serial == self.serial && c.class == class && let m @ Method::Builtin(..) = c.method {
+            let args = &code.pool[c.args as usize..][..c.nargs as usize];
+            self.reserve(top + 1 + args.len())?;
+            for (i, a) in args.iter().enumerate() {
+                self.ec.regs[top + 1 + i] = self.ec.regs[base + a.index()];
+            }
+            self.ec.regs[top] = r;
+            let v = self.invoke(m, Args { at: top, argc: args.len(), blk: NO_BLOCK, kw: false })?;
+            self.ec.regs[base + d as usize] = v;
+            return Ok(false);
+        }
+        self.send_op(code, base, top, pc)
+    }
 
     /// One op, if it is done by a case `run` has in its loop: true.  False: `slow_op` does it.
     /// The cases that machine code calls by themselves (docs/jit.md 5.9) are the functions
@@ -952,6 +979,7 @@ impl<'p> Vm<'p> {
         }
         let (mut callees, mut twice) = (std::collections::HashMap::new(), Vec::new());
         let mut attrs = std::collections::HashMap::new();
+        let mut builtins = std::collections::HashSet::new();
         let base = self.cur().base as usize;
         let class = self.class_of(self.ec.regs[base]);
         for (pc, op) in code.ops.iter().enumerate() {
@@ -981,6 +1009,9 @@ impl<'p> Vm<'p> {
                 if callees.insert(site, Callee { func: id.0, owner: owner.0, mid: mid.0, cref, frame: c.fast as u32, class: c.class.0, cell, desc, full: self.jit.full.get(id.0 as usize).is_some_and(|f| *f), guard }).is_some() {
                     twice.push(site);
                 }
+            } else if c.serial == self.serial && c.fast == 1 && matches!(c.method, Method::Builtin(..)) {
+                // `send_op_other`'s plain call of a builtin (not `send`: `SEND_SYMBOL`).
+                builtins.insert(site);
             } else if c.serial == self.serial && matches!(c.method, Method::AttrReader(_) | Method::AttrWriter(_)) {
                 // `send_slow`'s plain call of an `attr_*` method.
                 let st = self.sites[site as usize];
@@ -996,7 +1027,7 @@ impl<'p> Vm<'p> {
         callees.retain(|s, _| !twice.contains(s));
         let (yield_to, yields) = self.jit_yield_sites(code);
         let self_class = (!self.jit.poly[fi]).then_some(class.0);
-        Some(crate::jit::build::Sites { callees, self_class, attrs, yield_to, yields })
+        Some(crate::jit::build::Sites { callees, self_class, attrs, builtins, yield_to, yields })
     }
 
     /// What the plain `yield`s of `code` may call natively without asking (docs/jit.md 5.10):

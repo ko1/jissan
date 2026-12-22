@@ -123,6 +123,7 @@ op_entries! {
     jit_do_yield(pc: id, frame: id, regs: id, func: id);
     jit_do_other(pc: id, frame: id, regs: id, func: id);
     jit_do_binary(pc: id, frame: id, regs: id, func: id);
+    jit_do_builtin(pc: id, frame: id, regs: id, func: id);
 }
 
 /// An immediate operand of machine code.

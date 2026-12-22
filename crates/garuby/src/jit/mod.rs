@@ -45,6 +45,8 @@ pub const DIRECT_YIELD: u8 = 6;
 pub const DIRECT_OTHER: u8 = 7;
 /// `other_op` after `Vm::jit_step_binary`: a binary `opt_*` op.
 pub const DIRECT_BINARY: u8 = 8;
+/// A send whose cache held a builtin called plainly when the body was made: `Vm::send_builtin`.
+pub const DIRECT_BUILTIN: u8 = 9;
 /// A larger function is left to the interpreter.
 const MAX_INSTS: usize = 10_000;
 
@@ -250,7 +252,7 @@ pub struct Helpers {
     /// `enter::jit_yield`.
     pub yield_block: usize,
     /// By `DIRECT_*`.
-    pub direct: [usize; 9],
+    pub direct: [usize; 10],
     /// The offset of `Vm::redefined[0]` (16-bit entries), Integer's bit and Float's.
     pub redefined: (usize, i64, i64),
     pub layout: Layout,
@@ -287,6 +289,7 @@ fn helpers(native: bool, stats: bool) -> Helpers {
             addr(enter::jit_do_yield as *const ()),
             addr(enter::jit_do_other as *const ()),
             addr(enter::jit_do_binary as *const ()),
+            addr(enter::jit_do_builtin as *const ()),
         ],
         redefined: Vm::jit_redefined(),
         layout: Vm::jit_layout(),

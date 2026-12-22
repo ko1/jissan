@@ -406,7 +406,11 @@ impl Lower<'_> {
         let (helper, args) = if step && op.binary_site().is_some() {
             (self.h.direct[DIRECT_BINARY as usize], full(pc as i64 + 1))
         } else if !step {
-            (self.h.direct[direct(op) as usize], full(pc as i64 + 1))
+            let k = match op {
+                crate::code::Op::Send(_, _, site) if self.k.builtins.contains(&site) => super::DIRECT_BUILTIN,
+                _ => direct(op),
+            };
+            (self.h.direct[k as usize], full(pc as i64 + 1))
         } else if self.h.native {
             (self.h.op, full(pc as i64 + 1 | STEP as i64))
         } else {
