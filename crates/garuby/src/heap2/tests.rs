@@ -343,7 +343,7 @@ fn environments_and_inline_kinds() {
         let v = m.heap.inline_values(p, Kind::Proc).to_vec();
         let (begin, end, excl) = m.heap.range(v[0]).unwrap();
         assert_eq!((m.heap.float(begin), end, excl, v[2]), (Some(1e300), v[1], true, Value::NIL));
-        assert_eq!((m.heap.shape(begin), m.heap.shape(v[0])), (SHAPE_FROZEN, SHAPE_FROZEN));
+        assert_eq!((m.heap.shape(begin), m.heap.shape(v[0]), m.heap.shape(p)), (SHAPE_FROZEN | SHAPE_SIDE, SHAPE_FROZEN | SHAPE_SIDE, SHAPE_SIDE));
         let outer = m.heap.env_parent(v[1]);
         assert_eq!(m.heap.env_vars(v[1]).len(), 0);
         assert_eq!((m.heap.env_vars(outer)[0], m.heap.string(m.heap.env_vars(outer)[1])), (Value::NIL, Some(&b"x"[..])));
@@ -356,6 +356,148 @@ fn environments_and_inline_kinds() {
         assert_eq!(m.heap.used(), (2 + 5) * 8 + (2 + 3) * 8 + (2 + 1) * 8 + Heap::env_bytes(0));
         assert_eq!((m.heap.inline_values(m.roots[0], Kind::Proc)[2], m.heap.inline_raw(m.roots[0], Kind::Proc)[0]), (fix(5), 9));
     }
+}
+
+/// docs/heap2.md 6.4.1: a plain object's slots by index.
+#[test]
+fn slots_by_index_of_a_plain_object() {
+    for &b in BACKINGS {
+        for stress in [0, 1] {
+            let mut m = Mini::new(cfg(b, stress));
+            let o = m.heap.new_object(ClassId(50), 0, 0);
+            m.roots.push(o);
+            for i in 0..3 {
+                assert!(!m.heap.push_slot(m.roots[0], i, fix(i as i64)));
+            }
+            // The 4th: out of line, and the caller is told.
+            let s = m.new_string("iv3");
+            assert!(m.heap.push_slot(m.roots[0], 3, s));
+            assert!(m.heap.push_slot(m.roots[0], 4, fix(4)));
+            let o = m.roots[0];
+            m.heap.set_shape(o, 5 | SHAPE_FROZEN);
+            assert_eq!((m.heap.shape(o), m.heap.slots(o).len()), (5 | SHAPE_FROZEN | SHAPE_EXT, 6));
+            // `dup`: the slots and the shape without the frozen bit, with the copy's own place.
+            m.gc_point(Heap::object_bytes(0));
+            let d = m.heap.new_object(ClassId(50), 0, 0);
+            m.heap.copy_slots(m.roots[0], d);
+            m.roots.push(d);
+            assert_eq!((m.heap.shape(d), m.heap.slots(d).len()), (5 | SHAPE_EXT, 6));
+            // Into a copy with room: in line.
+            m.gc_point(Heap::object_bytes(8));
+            let d = m.heap.new_object(ClassId(50), 0, 8);
+            m.heap.slots_mut(d)[7] = fix(7);
+            m.heap.copy_slots(m.roots[0], d);
+            m.roots.push(d);
+            assert_eq!((m.heap.shape(d), m.heap.slots(d).len(), m.heap.slots(d)[7]), (5, 8, Value::NIL));
+            m.collect();
+            for &o in &m.roots {
+                let s = m.heap.slots(o);
+                assert_eq!((s[0], s[1], s[2], m.heap.string(s[3]), s[4], s[5]), (fix(0), fix(1), fix(2), Some(&b"iv3"[..]), fix(4), Value::NIL));
+            }
+            assert_eq!(m.heap.shape(m.roots[0]), 5 | SHAPE_FROZEN);
+            // Slot 1 of the 5 in use goes: the others move down, the last is nil.
+            let o = m.roots[1];
+            assert_eq!(m.heap.remove_slot(o, 1, 5), fix(1));
+            let s = m.heap.slots(o);
+            assert_eq!((s[0], s[1], m.heap.string(s[2]), s[3], s[4]), (fix(0), fix(2), Some(&b"iv3"[..]), fix(4), Value::NIL));
+            assert_eq!(m.heap.remove_slot(o, 3, 4), fix(4));
+            assert_eq!(m.heap.slots(o)[3], Value::NIL);
+            assert_eq!(m.heap.side_objects(), 0);
+        }
+    }
+}
+
+/// docs/heap2.md 6.4.1: the instance variables of an object that is not plain.
+#[test]
+fn side_table() {
+    for &b in BACKINGS {
+        for stress in [0, 1] {
+            let mut m = Mini::new(cfg(b, stress));
+            let s = m.new_string("with ivars");
+            m.roots.push(s);
+            // Every kind but Plain has the bit from the start, with or without instance variables.
+            assert_eq!((m.heap.shape(s), m.heap.slots(s).len(), m.heap.slots_mut(s).len(), m.heap.side_objects()), (SHAPE_SIDE, 0, 0, 0));
+            m.heap.set_shape(s, 3 | SHAPE_FROZEN);
+            assert_eq!(m.heap.shape(s), 3 | SHAPE_FROZEN | SHAPE_SIDE);
+            for i in 0..3 {
+                let x = m.new_string(&format!("iv{i}"));
+                assert!(!m.heap.push_slot(m.roots[0], i, x));
+            }
+            assert_eq!(m.heap.side_objects(), 1);
+            // An entry that only another entry's value reaches (and that refers to its own
+            // object), and a dead one.
+            m.gc_point(Heap::array_bytes(0));
+            let a = m.heap.new_array(ClassId::ARRAY, &[]);
+            m.heap.push_slot(a, 0, a);
+            m.roots.push(a);
+            let x = m.new_string("deep");
+            m.heap.push_slot(m.roots[1], 1, x);
+            let a = m.roots[1];
+            m.heap.push_slot(m.roots[0], 3, a);
+            m.roots.truncate(1);
+            m.gc_point(Heap::FLOAT_BYTES);
+            let dead = m.heap.new_float(ClassId::FLOAT, 1.5);
+            m.heap.push_slot(dead, 0, fix(1));
+            m.new_string("garbage");
+            m.collect();
+            m.collect();
+            let s = m.roots[0];
+            assert_eq!(m.heap.side_objects(), 2);
+            assert_eq!((m.heap.string(s), m.heap.slots(s).len(), m.heap.shape(s)), (Some(&b"with ivars"[..]), 4, 3 | SHAPE_FROZEN | SHAPE_SIDE));
+            for i in 0..3 {
+                assert_eq!(m.heap.string(m.heap.slots(s)[i]), Some(format!("iv{i}").as_bytes()));
+            }
+            let a = m.heap.slots(s)[3];
+            assert_eq!((m.heap.slots(a)[0], m.heap.string(m.heap.slots(a)[1]), m.heap.array(a).map(|e| e.len())), (a, Some(&b"deep"[..]), Some(0)));
+            m.heap.slots_mut(s)[1] = fix(11);
+            // `dup` of one with and of one without.
+            m.gc_point(Heap::string_bytes(16));
+            let d = m.heap.string_dup(m.roots[0]);
+            m.heap.copy_slots(m.roots[0], d);
+            m.roots.push(d);
+            assert_eq!((m.heap.shape(d), m.heap.slots(d).len(), m.heap.slots(d)[1], m.heap.side_objects()), (3 | SHAPE_SIDE, 4, fix(11), 3));
+            let plain = m.new_string("no ivars");
+            m.heap.copy_slots(plain, m.roots[1]);
+            assert_eq!((m.heap.shape(m.roots[1]), m.heap.slots(m.roots[1]).len(), m.heap.side_objects()), (SHAPE_SIDE, 0, 2));
+            // Removing: the others move down; the last one takes the entry with it.
+            let s = m.roots[0];
+            assert_eq!(m.heap.remove_slot(s, 1, 4), fix(11));
+            assert_eq!((m.heap.slots(s).len(), m.heap.string(m.heap.slots(s)[1])), (3, Some(&b"iv2"[..])));
+            for n in (1..=3).rev() {
+                m.heap.remove_slot(s, 0, n);
+            }
+            assert_eq!(m.heap.slots(s).len(), 0);
+            m.collect();
+            assert_eq!((m.heap.side_objects(), m.heap.used()), (0, 2 * Heap::string_bytes(10)));
+        }
+    }
+}
+
+/// A caller's own loop (`Fibers::trace`, `trace_weak`): `drain` returns with the entries of
+/// what was reached traced.
+#[test]
+fn side_table_in_a_weak_pass() {
+    let mut m = Mini::new(cfg(Backing::Alloc, 0));
+    let (a, b) = (m.heap.new_array(ClassId::ARRAY, &[]), m.heap.new_array(ClassId::ARRAY, &[]));
+    let (x, y) = (m.new_string("x"), m.new_string("y"));
+    m.heap.push_slot(a, 0, b);
+    m.heap.push_slot(b, 0, x);
+    let weak = m.heap.new_array(ClassId::ARRAY, &[]);
+    m.heap.push_slot(weak, 0, y);
+    let mut c = m.heap.start();
+    let mut root = a;
+    c.forward(&mut root);
+    c.drain();
+    assert!(c.reached(b) && c.reached(x) && !c.reached(weak) && !c.reached(y));
+    // Reached later: its entry is traced by the next `drain`.
+    let mut w = weak;
+    c.forward(&mut w);
+    assert!(!c.reached(y));
+    c.drain();
+    assert!(c.reached(y));
+    m.heap.finish(c);
+    assert_eq!((m.heap.side_objects(), m.heap.string(m.heap.slots(w)[0])), (3, Some(&b"y"[..])));
+    assert_eq!(m.heap.string(m.heap.slots(m.heap.slots(root)[0])[0]), Some(&b"x"[..]));
 }
 
 struct Table {

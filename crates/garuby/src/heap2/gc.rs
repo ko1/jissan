@@ -24,14 +24,18 @@ pub struct Collector {
     ops: [Option<ExternalOps>; EXTERNAL_KINDS],
     /// (class, shape id) of each object put back in line.
     pub(super) hints: Vec<(ClassId, u32)>,
+    /// The side table (docs/heap2.md 6.4.1): entries not traced yet by the object's old
+    /// address, and the traced ones by its new address.
+    side: Vec<(usize, Vec<Value>)>,
+    pub(super) side_done: Vec<(usize, Vec<Value>)>,
     /// While the collection sweeps singleton classes: by `ClassId`, set for each class value
     /// forwarded.  Empty otherwise.
     pub class_marks: Vec<bool>,
 }
 
 impl Collector {
-    pub(super) fn new(from_base: usize, from_top: usize, to: usize, larges: Vec<*mut u8>, externals: Vec<usize>, ops: [Option<ExternalOps>; EXTERNAL_KINDS]) -> Collector {
-        Collector { from_base, from_top, to_base: to, to_top: to, scan: to, larges, externals, ops, hints: Vec::new(), class_marks: Vec::new() }
+    pub(super) fn new(from_base: usize, from_top: usize, to: usize, larges: Vec<*mut u8>, externals: Vec<usize>, ops: [Option<ExternalOps>; EXTERNAL_KINDS], side: Vec<(usize, Vec<Value>)>) -> Collector {
+        Collector { from_base, from_top, to_base: to, to_top: to, scan: to, larges, externals, ops, hints: Vec::new(), side, side_done: Vec::new(), class_marks: Vec::new() }
     }
 
     /// Rewrites a reference for to-space, copying its object if it is the first.  Not a
@@ -150,28 +154,54 @@ impl Collector {
     }
 
     /// What is copied is scanned in order, and what it refers to is copied after it.  Returns
-    /// when everything reachable from what was forwarded so far is copied.
+    /// when everything reachable from what was forwarded so far is copied, the instance
+    /// variables in the side table of the objects reached included.
     pub fn drain(&mut self) {
         let marking = !self.class_marks.is_empty();
-        while self.scan < self.to_top {
-            let a = self.scan;
-            if rd::<u32>(a) == BLOCK_MARK {
-                self.scan = a + rd::<u16>(a + BLOCK_WORDS) as usize * 8;
+        loop {
+            while self.scan < self.to_top {
+                let a = self.scan;
+                if rd::<u32>(a) == BLOCK_MARK {
+                    self.scan = a + rd::<u16>(a + BLOCK_WORDS) as usize * 8;
+                    continue;
+                }
+                let h: Header = rd(a);
+                let words = h.words as usize;
+                if h.kind == Kind::Plain as u8 || h.kind == Kind::Env as u8 {
+                    self.scan_values(a + OFF_SLOTS, words - HEADER_WORDS, marking);
+                } else if h.kind == Kind::Array as u8 {
+                    self.scan_values(rd(a + INDEXED_PTR), rd::<Value>(a + INDEXED_LEN).as_len(), marking);
+                } else if h.flags & EXTERNAL != 0 {
+                    let ops = external_index(h.kind).and_then(|k| self.ops[k]).expect("an external object of no type");
+                    (ops.trace)(rd(a + OFF_SLOTS), &mut |v| self.forward(v));
+                } else {
+                    self.scan_values(a + OFF_SLOTS, INLINE_VALUES[h.kind as usize] as usize, marking);
+                }
+                self.scan = a + words * 8;
+            }
+            if self.side.is_empty() || !self.trace_side() {
+                return;
+            }
+        }
+    }
+
+    /// Forwards the values of the entries whose object has been copied; whether there was one.
+    /// Not in `copy`: a test there would be on every object's path.
+    #[cold]
+    #[inline(never)]
+    fn trace_side(&mut self) -> bool {
+        let (mut any, mut i) = (false, 0);
+        while i < self.side.len() {
+            let old = self.side[i].0;
+            if rd::<u8>(old + OFF_FLAGS) & FORWARDED == 0 {
+                i += 1;
                 continue;
             }
-            let h: Header = rd(a);
-            let words = h.words as usize;
-            if h.kind == Kind::Plain as u8 || h.kind == Kind::Env as u8 {
-                self.scan_values(a + OFF_SLOTS, words - HEADER_WORDS, marking);
-            } else if h.kind == Kind::Array as u8 {
-                self.scan_values(rd(a + INDEXED_PTR), rd::<Value>(a + INDEXED_LEN).as_len(), marking);
-            } else if h.flags & EXTERNAL != 0 {
-                let ops = external_index(h.kind).and_then(|k| self.ops[k]).expect("an external object of no type");
-                (ops.trace)(rd(a + OFF_SLOTS), &mut |v| self.forward(v));
-            } else {
-                self.scan_values(a + OFF_SLOTS, INLINE_VALUES[h.kind as usize] as usize, marking);
-            }
-            self.scan = a + words * 8;
+            let (_, mut vals) = self.side.swap_remove(i);
+            vals.iter_mut().for_each(|v| self.forward(v));
+            self.side_done.push((rd(old), vals));
+            any = true;
         }
+        any
     }
 }

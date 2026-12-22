@@ -8,6 +8,7 @@
 
 use super::gc::Collector;
 use super::mem::{self, Backing, Space};
+use crate::insn::FxMap;
 use crate::value::{ClassId, Value};
 use std::any::TypeId;
 use std::cell::Cell;
@@ -89,6 +90,11 @@ const _: () = assert!(OFF_CLASS == 0 && OFF_FLAGS >= 8 && HEADER_BYTES % 8 == 0 
 pub const SHAPE_FROZEN: u32 = crate::shape::FROZEN;
 /// The slots are in a block; slot 0's place holds its address.
 pub const SHAPE_EXT: u32 = 1 << 30;
+/// The slots are not in the object: every object that is not `Kind::Plain` has it from its
+/// allocation on, so one shape compare keeps it out of every inline cache (docs/heap2.md 6.4.1).
+pub const SHAPE_SIDE: u32 = 1 << 29;
+/// What `set_shape` leaves as the object has it.
+const SHAPE_PLACE: u32 = SHAPE_EXT | SHAPE_SIDE;
 
 /// During a collection: the first word is the object's new address.
 pub const FORWARDED: u8 = 1 << 0;
@@ -367,6 +373,9 @@ pub struct Heap {
     externals: Vec<usize>,
     ops: [Option<ExternalOps>; EXTERNAL_KINDS],
     hints: Vec<(ClassId, u32)>,
+    /// The instance variables of the objects that are not plain, by address; rebuilt by each
+    /// collection, which treats an entry as part of its object.
+    side: FxMap<usize, Vec<Value>>,
     pub stats: GcStats,
 }
 
@@ -391,6 +400,7 @@ impl Heap {
             externals: Vec::new(),
             ops: [None; EXTERNAL_KINDS],
             hints: Vec::new(),
+            side: FxMap::default(),
             stats: GcStats::default(),
         }
     }
@@ -401,6 +411,8 @@ impl Heap {
     pub fn used(&self) -> usize { self.top - self.space.base() }
     pub fn large_blocks(&self) -> usize { self.larges.len() }
     pub fn external_objects(&self) -> usize { self.externals.len() }
+    /// The objects that are not plain and have instance variables.
+    pub fn side_objects(&self) -> usize { self.side.len() }
     pub fn stats(&self) -> GcStats { GcStats { total_bytes: self.stats.total_bytes + (self.top - self.gc_top) + self.charged, ..self.stats } }
 
     // ---- allocation -------------------------------------------------------------------
@@ -449,10 +461,11 @@ impl Heap {
         p
     }
 
-    /// Writes a header (identity 0) as its two words.
+    /// Writes a header (identity 0) as its two words.  `shape`: the id and `SHAPE_FROZEN`.
     #[inline(always)]
     fn header(p: usize, class: ClassId, shape: u32, kind: Kind, flags: u8, words: usize) {
-        debug_assert!(class.0 != BLOCK_MARK && words <= u16::MAX as usize);
+        debug_assert!(class.0 != BLOCK_MARK && words <= u16::MAX as usize && shape & SHAPE_PLACE == 0);
+        let shape = if matches!(kind, Kind::Plain) { shape } else { shape | SHAPE_SIDE };
         const { assert!(OFF_SHAPE < 8 && OFF_KIND >= 8 && OFF_WORDS >= 8 && OFF_IDENTITY >= 8 && HEADER_BYTES == 16 && cfg!(target_endian = "little")) };
         wr(p, (class.0 as u64) << (8 * OFF_CLASS) | (shape as u64) << (8 * OFF_SHAPE));
         wr(p + 8, (kind as u64) << (8 * (OFF_KIND - 8)) | (flags as u64) << (8 * (OFF_FLAGS - 8)) | (words as u64) << (8 * (OFF_WORDS - 8)));
@@ -483,12 +496,17 @@ impl Heap {
     pub const fn array_bytes(cap: usize) -> usize { INDEXED_BYTES + BLOCK_BYTES + cap * 8 }
     pub const fn string_bytes(cap: usize) -> usize { INDEXED_BYTES + BLOCK_BYTES + cap.div_ceil(8) * 8 }
     pub const fn env_bytes(vars: usize) -> usize { ENV_VARS + vars * 8 }
+    pub const FLOAT_BYTES: usize = HEADER_BYTES + 8;
+    pub const RANGE_BYTES: usize = HEADER_BYTES + 24;
+    pub const FIBER_BYTES: usize = HEADER_BYTES + 8;
+    /// The object of a Rust payload (what the payload charges is not bumped).
+    pub const EXTERNAL_BYTES: usize = HEADER_BYTES + 8;
 
     /// A plain object with `cap` slots (the class's hint), all nil.
     #[inline]
     pub fn new_object(&mut self, class: ClassId, shape: u32, cap: usize) -> Value {
         let cap = cap.max(MIN_SLOTS);
-        assert!(cap <= MAX_SLOTS && shape & SHAPE_EXT == 0);
+        assert!(cap <= MAX_SLOTS && shape & SHAPE_PLACE == 0);
         let p = self.bump(HEADER_BYTES + cap * 8);
         Self::header(p, class, shape, Kind::Plain, 0, HEADER_WORDS + cap);
         slice_mut::<Value>(p + OFF_SLOTS, cap).fill(Value::NIL);
@@ -622,11 +640,11 @@ impl Heap {
     pub fn set_class(&mut self, v: Value, c: ClassId) { wr(self.obj(v) + OFF_CLASS, c.0) }
     #[inline]
     pub fn shape(&self, v: Value) -> u32 { rd(self.obj(v) + OFF_SHAPE) }
-    /// Sets the shape id and the frozen bit; `SHAPE_EXT` stays as the object is.
+    /// Sets the shape id and the frozen bit; `SHAPE_EXT` and `SHAPE_SIDE` stay as the object is.
     #[inline]
     pub fn set_shape(&mut self, v: Value, shape: u32) {
         let a = self.obj(v);
-        wr(a + OFF_SHAPE, shape & !SHAPE_EXT | rd::<u32>(a + OFF_SHAPE) & SHAPE_EXT);
+        wr(a + OFF_SHAPE, shape & !SHAPE_PLACE | rd::<u32>(a + OFF_SHAPE) & SHAPE_PLACE);
     }
     pub fn kind(&self, v: Value) -> Kind { KINDS[rd::<u8>(self.obj(v) + OFF_KIND) as usize] }
 
@@ -655,17 +673,99 @@ impl Heap {
         }
     }
 
-    /// The slots of a plain object (the unused ones are nil).
+    #[inline(always)]
+    fn is_plain(a: usize) -> bool { rd::<u8>(a + OFF_KIND) == Kind::Plain as u8 }
+
+    /// The instance variables' slots.  A plain object's: as many as its capacity, the unused
+    /// ones nil (the count is the shape's, `Shapes::len`).  Another object's: as many as it has
+    /// (docs/heap2.md 6.4.1).
     #[inline]
     pub fn slots(&self, v: Value) -> &[Value] {
-        let (p, n) = Self::slots_at(self.expect(v, Kind::Plain));
+        let a = self.obj(v);
+        if !Self::is_plain(a) {
+            return self.side_slots(a);
+        }
+        let (p, n) = Self::slots_at(a);
         slice(p, n)
     }
 
     #[inline]
     pub fn slots_mut(&mut self, v: Value) -> &mut [Value] {
-        let (p, n) = Self::slots_at(self.expect(v, Kind::Plain));
+        let a = self.obj(v);
+        if !Self::is_plain(a) {
+            return self.side_slots_mut(a);
+        }
+        let (p, n) = Self::slots_at(a);
         slice_mut(p, n)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn side_slots(&self, a: usize) -> &[Value] { self.side.get(&a).map_or(&[], |s| s) }
+
+    #[cold]
+    #[inline(never)]
+    fn side_slots_mut(&mut self, a: usize) -> &mut [Value] { self.side.get_mut(&a).map_or(Default::default(), |s| s) }
+
+    /// Stores `x` in slot `i`, the slot of the name just added (the caller sets the shape that
+    /// has it).  Not a GC point.  True if a plain object's slots are out of line after it: the
+    /// caller then tells the class (`Vm::note_slots(class, i + 1)`, docs/heap2.md 6.4.2).
+    pub fn push_slot(&mut self, v: Value, i: usize, x: Value) -> bool {
+        let a = self.obj(v);
+        if !Self::is_plain(a) {
+            let s = self.side.entry(a).or_default();
+            debug_assert!(i == s.len());
+            let before = s.capacity();
+            s.push(x);
+            let grown = (s.capacity() - before) * 8;
+            self.charge(grown);
+            return false;
+        }
+        if i >= Self::slots_at(a).1 {
+            self.grow_slots(v, i + 1);
+        }
+        wr(Self::slots_at(a).0 + i * 8, x);
+        rd::<u32>(a + OFF_SHAPE) & SHAPE_EXT != 0
+    }
+
+    /// Takes slot `i` of the `n` in use out; the ones after it move down.
+    pub fn remove_slot(&mut self, v: Value, i: usize, n: usize) -> Value {
+        let a = self.obj(v);
+        if !Self::is_plain(a) {
+            let s = self.side.get_mut(&a).expect("no such slot");
+            debug_assert!(n == s.len());
+            let x = s.remove(i);
+            if s.is_empty() {
+                self.side.remove(&a);
+            }
+            return x;
+        }
+        let (p, cap) = Self::slots_at(a);
+        let s = slice_mut::<Value>(p, cap);
+        let x = s[i];
+        s.copy_within(i + 1..n, i);
+        s[n - 1] = Value::NIL;
+        x
+    }
+
+    /// `to` gets the shape (not frozen) and the slots of `from`, an object of the same kind:
+    /// `dup`.  Not a GC point.
+    pub fn copy_slots(&mut self, from: Value, to: Value) {
+        let (f, t) = (self.obj(from), self.obj(to));
+        assert!(Self::is_plain(f) == Self::is_plain(t), "copy_slots between a plain object and another");
+        if Self::is_plain(f) {
+            let n = Self::slots_at(f).1;
+            self.grow_slots(to, n);
+            let (p, cap) = Self::slots_at(t);
+            copy_words(Self::slots_at(f).0, p, n);
+            slice_mut::<Value>(p + n * 8, cap - n).fill(Value::NIL);
+        } else if let Some(s) = self.side.get(&f).cloned() {
+            self.charge(s.capacity() * 8);
+            self.side.insert(t, s);
+        } else {
+            self.side.remove(&t);
+        }
+        wr(t + OFF_SHAPE, rd::<u32>(f + OFF_SHAPE) & !(SHAPE_FROZEN | SHAPE_PLACE) | rd::<u32>(t + OFF_SHAPE) & SHAPE_PLACE);
     }
 
     /// Makes room for `cap` slots: past what the object has, they move to a block and the
@@ -895,7 +995,8 @@ impl Heap {
     /// allocated in between.
     pub fn start(&mut self) -> Collector {
         let to = self.space.to_space(self.top);
-        Collector::new(self.space.base(), self.top, to, std::mem::take(&mut self.larges), std::mem::take(&mut self.externals), self.ops)
+        let side = std::mem::take(&mut self.side).into_iter().collect();
+        Collector::new(self.space.base(), self.top, to, std::mem::take(&mut self.larges), std::mem::take(&mut self.externals), self.ops, side)
     }
 
     pub fn finish(&mut self, mut c: Collector) {
@@ -921,6 +1022,11 @@ impl Heap {
             } else {
                 Self::free_large(p);
             }
+        }
+        // The entries of the objects copied, under their new addresses; the others go.
+        for (new, s) in std::mem::take(&mut c.side_done) {
+            live += s.capacity() * 8;
+            self.side.insert(new, s);
         }
         self.space.flip(c.to_base);
         self.stats.collections += 1;
