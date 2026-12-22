@@ -102,6 +102,60 @@ impl<'p> Vm<'p> {
         Some(r)
     }
 
+    /// `run` when machine code exists: a frame at its start (one just pushed, `ENTRY`) whose
+    /// function has a body runs in it, called from here as machine code calls a callee
+    /// (`NATIVE`: the body returns the frame's value or `EXC`, and `jit_leave` finishes a
+    /// frame that leaves its body).  No `run` loop, no `Enter` op, no `enter_jit`.
+    #[inline(never)]
+    pub(crate) fn run_jit(&mut self) -> Result {
+        let n = self.ec.frames.len();
+        let f = &mut self.ec.frames[n - 1];
+        if f.pc != 0 {
+            return self.run_interp();
+        }
+        let code = self.codes[f.func.0 as usize];
+        let at = match code.ops[0].get() {
+            Op::Enter(e) if e >= crate::code::ENTER_JIT => (e - crate::code::ENTER_JIT) as usize,
+            _ => return self.run_interp(),
+        };
+        let (base, pushed, blk) = (f.base as usize, f.flags & PUSHED != 0, f.blk);
+        f.flags |= NATIVE;
+        let outer = std::mem::replace(&mut self.ec.sp, base + code.frame as usize);
+        self.jit.ran[4] += 1;
+        let r = match self.jit.entries.get(at) {
+            Some(e) => {
+                let regs = self.ec.regs[base..].as_ptr() as usize;
+                let frame = self.ec.frames[n - 1..].as_ptr() as usize;
+                enter::call(self, e.body, regs, frame)
+            }
+            None => match self.jit_call_calls(at & !(crate::code::ENTER_CALLS as usize), n, base) {
+                Some(r) => r,
+                // The interpreter's: its `Enter` counts again (the op was replaced).
+                None => {
+                    self.ec.frames[n - 1].flags &= !NATIVE;
+                    self.ec.sp = outer;
+                    return self.run_interp();
+                }
+            },
+        };
+        self.ec.sp = outer;
+        match r {
+            EXC => Err(self.jit_err.take().expect("EXC without an exception")),
+            CONT => unreachable!("a body entered as a native callee returned CONT"),
+            x => {
+                // The body returned: the frame is there (and those above it, for all the
+                // length says).  A nested `run` finished it (`jit_leave`): it is gone.
+                if self.ec.frames.len() >= n {
+                    self.ec.frames.truncate(n - 1);
+                    if pushed {
+                        self.ec.blocks.truncate(blk as usize);
+                    }
+                }
+                Ok(Value::from_raw(x))
+            }
+        }
+    }
+
     /// `frames` as machine code has them: `frame` (its `r13`) is the record of the frame on
     /// top.  Machine code pushes a frame by writing its record and pops it by returning, so
     /// the length is brought up to date here, before the interpreter's code reads `frames`.

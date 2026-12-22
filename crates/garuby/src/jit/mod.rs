@@ -403,8 +403,9 @@ pub struct Jit {
     /// `GARUBY_JIT_STATS`: the calls of `jit_op` in machine code, (function, pc, how often).
     pub(crate) counted: Vec<(u32, u32, u64)>,
     /// How often the interpreter entered a body (`enter_jit`), and how often machine code had
-    /// a frame run by a `run` of its own: one an op pushed, one that left its body, the thunk's.
-    pub(crate) ran: [u64; 4],
+    /// a frame run by a `run` of its own: one an op pushed, one that left its body, the thunk's
+    /// (each may be a body's again: `run_jit`); how often `run_jit` called a body.
+    pub(crate) ran: [u64; 5],
     perf_map: Option<std::fs::File>,
 }
 
@@ -767,7 +768,7 @@ impl<'p> Vm<'p> {
         s += &format!("jit: native calls: {} sites in bodies not patched, {} cells; {} bodies patched\n", j.deps.len(), j.cell_keys.len(), j.invalidated);
         let made: usize = j.fills.iter().map(|&n| n as usize).sum();
         s += &format!("jit: frame records: {} call sites; about {} made by helpers; {} functions whose callers write them\n", j.descs.len(), made, j.full.iter().filter(|f| **f).count());
-        s += &format!("jit: bodies entered by the interpreter {} times; frames run by a nested interpreter: {} an op pushed, {} that left their body, {} called through the thunk\n", j.ran[0], j.ran[1], j.ran[2], j.ran[3]);
+        s += &format!("jit: bodies entered by the interpreter's loop {} times, called for a frame Rust code pushed {} times; frames machine code had run by `run`: {} an op pushed, {} that left their body, {} called through the thunk\n", j.ran[0], j.ran[4], j.ran[1], j.ran[2], j.ran[3]);
         // The calls of `jit_op`, by the op's name, and the sites that made most.
         let mut by_op: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
         for &(f, pc, n) in &j.counted {
