@@ -1,10 +1,12 @@
 use super::*;
 use crate::value::ClassId;
 use std::cell::Cell;
+use std::ffi::OsString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
-const BACKINGS: [Backing; 3] = [Backing::Semispaces, Backing::FreshRanges, Backing::Alloc];
+/// Under Miri every space is `Alloc` (`Space::new`): the other two would only repeat it.
+const BACKINGS: &[Backing] = if cfg!(miri) { &[Backing::Alloc] } else { &[Backing::Semispaces, Backing::FreshRanges, Backing::Alloc] };
 /// What the range asserts are compiled for (object.rs `CHECK`).
 const CHECK: bool = cfg!(any(debug_assertions, feature = "gc_check"));
 
@@ -140,7 +142,7 @@ fn values() {
 
 #[test]
 fn collection_moves_and_keeps_what_is_reachable() {
-    for b in BACKINGS {
+    for &b in BACKINGS {
         let mut h = Heap::new(cfg(b, 0));
         h.new_string(ClassId::STRING, b"garbage");
         let s = h.new_string(ClassId::STRING, b"kept");
@@ -171,7 +173,7 @@ fn collection_moves_and_keeps_what_is_reachable() {
 
 #[test]
 fn plain_objects_slots_and_ext() {
-    for b in BACKINGS {
+    for &b in BACKINGS {
         for stress in [0, 1] {
             let mut m = Mini::new(cfg(b, stress));
             let o = m.heap.new_object(ClassId(50), 9 | SHAPE_FROZEN, 0);
@@ -301,21 +303,21 @@ fn payloads(c: Config) {
 
 #[test]
 fn payloads_grow_shrink_dup_and_large() {
-    for b in BACKINGS {
+    for &b in BACKINGS {
         payloads(cfg(b, 0));
     }
 }
 
 #[test]
 fn payloads_under_stress() {
-    for b in BACKINGS {
+    for &b in BACKINGS {
         payloads(cfg(b, 1));
     }
 }
 
 #[test]
 fn environments_and_inline_kinds() {
-    for b in BACKINGS {
+    for &b in BACKINGS {
         let mut m = Mini::new(cfg(b, 0));
         let outer = m.heap.new_env(ClassId::OBJECT, Value::NIL, 2);
         m.roots.push(outer);
@@ -381,7 +383,7 @@ impl External for Big {
 
 #[test]
 fn external_payloads() {
-    for b in BACKINGS {
+    for &b in BACKINGS {
         for stress in [0, 1] {
             let drops = Rc::new(Cell::new(0));
             let mut m = Mini::new(cfg(b, stress));
@@ -483,7 +485,7 @@ fn stale_references_are_caught_by_the_asserts() {
     if !CHECK {
         return;
     }
-    for b in BACKINGS {
+    for &b in BACKINGS {
         let mut m = Mini::new(cfg(b, 0));
         let a = m.heap.new_array(ClassId::ARRAY, &[fix(1)]);
         m.roots.push(a);
@@ -522,8 +524,9 @@ fn in_child() -> Option<u64> { std::env::var("HEAP2_CHILD").ok().and_then(|n| n.
 #[ignore]
 fn child_stale() {
     let Some(n) = in_child() else { return };
-    install_fault_handler();
-    let mut m = Mini::new(cfg(Backing::FreshRanges, 0));
+    let c = cfg(Backing::FreshRanges, 0);
+    assert!(init_checks(&c) && init_checks(&c));
+    let mut m = Mini::new(c);
     m.collect();
     let a = m.heap.new_array(ClassId::ARRAY, &[fix(1)]);
     for _ in 0..n {
@@ -540,7 +543,7 @@ fn child_overflow() {
     if in_child().is_none() {
         return;
     }
-    install_fault_handler();
+    assert!(init_checks(&cfg(Backing::FreshRanges, 0)));
     let _m = Mini::new(cfg(Backing::FreshRanges, 0));
     fn deep(n: u64) -> u64 {
         let pad = std::hint::black_box([n; 64]);
@@ -576,7 +579,7 @@ fn other_faults_stay() {
 
 #[test]
 fn workloads() {
-    for b in BACKINGS {
+    for &b in BACKINGS {
         let mut m = Mini::new(cfg(b, 0));
         assert_eq!(churn(&mut m, 200_000, 1023), 199_680);
         // 12.8 MB through a 64 KiB threshold.
@@ -589,7 +592,7 @@ fn workloads() {
 
 #[test]
 fn workloads_under_stress() {
-    for b in BACKINGS {
+    for &b in BACKINGS {
         let mut m = Mini::new(cfg(b, 1));
         assert_eq!(churn(&mut m, 3000, 63), 2944);
         assert_eq!(m.heap.stats.collections, 2999);
@@ -597,6 +600,52 @@ fn workloads_under_stress() {
         assert_eq!(trees(&mut m, 3, 7), 255);
         assert_eq!(m.heap.stats.collections, 3 * 255 - 1);
     }
+}
+
+fn vars<'a>(t: &'a [(&str, &str)]) -> impl Fn(&str) -> Option<OsString> + 'a { move |k| t.iter().find(|(n, _)| *n == k).map(|(_, v)| v.into()) }
+
+#[test]
+fn config_from_the_environment() {
+    let d = Config::default();
+    assert_eq!(Config::from_vars(vars(&[])), Ok(d));
+    assert_eq!(Config::from_vars(vars(&[("GARUBY_GC_STRESS", "1"), ("GARUBY_GC_THRESHOLD_MIN", "65536"), ("GARUBY_GC_QUIET", "1")])), Ok(Config { stress: 1, threshold_min: 65536, ..d }));
+    assert_eq!(Config::from_vars(vars(&[("GARUBY_GC_STRESS", "0")])), Ok(d));
+    for (name, b) in [("semispaces", Backing::Semispaces), ("fresh-ranges", Backing::FreshRanges), ("alloc", Backing::Alloc)] {
+        assert_eq!(Config::from_vars(vars(&[("GARUBY_GC_BACKING", name)])), Ok(Config::new(b)));
+        assert_eq!(Config::from_vars(vars(&[("GARUBY_GC_BACKING", name), ("GARUBY_GC_RESERVE", "1048576")])), Ok(Config { reserve: 1 << 20, ..Config::new(b) }));
+    }
+    // heap.rs takes these for the default (or 0); here they are errors that name the variable.
+    for bad in [("GARUBY_GC_STRESS", "x"), ("GARUBY_GC_STRESS", "-1"), ("GARUBY_GC_STRESS", ""), ("GARUBY_GC_STRESS", " 1"), ("GARUBY_GC_THRESHOLD_MIN", "0"), ("GARUBY_GC_THRESHOLD_MIN", "4M"), ("GARUBY_GC_BACKING", "fresh"), ("GARUBY_GC_RESERVE", "0"), ("GARUBY_GC_RESERVE", "99999999999999999999")] {
+        let e = Config::from_vars(vars(&[bad])).unwrap_err();
+        assert!(e.starts_with(&format!("garuby: {}={:?}", bad.0, bad.1)), "{e}");
+    }
+    use std::os::unix::ffi::OsStringExt;
+    let e = Config::from_vars(|k| (k == "GARUBY_GC_STRESS").then(|| OsString::from_vec(vec![0xff]))).unwrap_err();
+    assert!(e.contains("GARUBY_GC_STRESS") && e.contains("not UTF-8"), "{e}");
+}
+
+#[test]
+fn banner_and_stats_line() {
+    assert_eq!(stress_banner(&cfg(Backing::Alloc, 0)), None);
+    // heap.rs's line, word for word.
+    assert_eq!(stress_banner(&cfg(Backing::Alloc, 3)).as_deref(), Some("garuby: GC stress (a collection after every 3 allocations)"));
+    let mut m = Mini::new(cfg(Backing::Alloc, 1));
+    let s = m.new_string("kept");
+    m.roots.push(s);
+    m.new_string("garbage");
+    m.new_string("garbage");
+    // The kept one and the last garbage, made after the second collection.
+    let line = stats_line(&m.heap, 40, 41);
+    assert_eq!(line, format!("gc: 2 collections, {} bytes allocated, {} bytes live after the last one, 2 objects at the end, 40 classes and modules (41 slots)", 3 * Heap::string_bytes(7), Heap::string_bytes(4)));
+    // What tests/run.rs reads out of main.rs's line.
+    let objects: usize = line.split(" bytes live after the last one, ").nth(1).and_then(|s| s.split(' ').next()).and_then(|n| n.parse().ok()).unwrap();
+    assert_eq!(objects, 2);
+}
+
+#[test]
+fn checks_only_for_fresh_ranges() {
+    // `FreshRanges` installs a process-wide handler: only the children of the fault tests do.
+    assert!(!init_checks(&cfg(Backing::Semispaces, 0)) && !init_checks(&cfg(Backing::Alloc, 1)));
 }
 
 fn perf_n() -> u64 { std::env::var("HEAP2_N").ok().and_then(|n| n.parse().ok()).unwrap_or(0) }

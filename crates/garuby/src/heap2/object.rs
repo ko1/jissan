@@ -315,7 +315,7 @@ pub struct GcStats {
     pub live_bytes: usize,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
     pub backing: Backing,
     /// Address space of a semispace (of all ranges for `FreshRanges`), not memory.
