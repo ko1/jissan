@@ -1,7 +1,7 @@
 //! Hash: entries in insertion order, and an index from the hash of a key to its entries.
 //!
 //! The hash of a key is computed in Rust for Integers, Symbols, Strings and Arrays of them, and
-//! from the object id for an object (ids do not change when objects move, heap.rs).  An object
+//! from the object id for an object (ids do not change when objects move, heap/).  An object
 //! whose class defines `hash` / `eql?` is asked in Ruby, which may collect: the Hash and the key
 //! are on `Vm::roots` while that runs, and every entry is read again after it.
 
@@ -40,7 +40,7 @@ impl Default for RHash {
 }
 
 impl RHash {
-    /// The bytes it counts for in the GC's accounting (heap.rs).
+    /// The bytes it counts for in the GC's accounting (heap/).
     pub fn bytes(&self) -> usize { self.entries.capacity() * size_of::<(Value, Value, u64)>() + self.index.capacity() * (size_of::<(u64, Vec<u32>)>() + size_of::<u32>()) }
 
     pub fn len(&self) -> usize { self.live }

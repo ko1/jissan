@@ -1,7 +1,6 @@
-//! The heap of docs/heap2.md, not wired into the interpreter yet (H1a and H1b's commit A): a
-//! reference is the address of its object, objects are a 16-byte header and their slots in raw
-//! memory, and Cheney's collector copies bytes.  H1b replaces heap.rs with it and renames it
-//! `heap`.
+//! The heap (docs/heap2.md, docs/gc.md): a reference is the address of its object, objects are
+//! a 16-byte header and their slots in raw memory, and Cheney's collector copies bytes.  It was
+//! `heap2` until it replaced heap.rs, the table of Rust values behind handles (2026-12-22).
 //!
 //! * `crate::value::Value` is the one-word value; its reference here is an address (`is_ref`).
 //! * mem.rs: the spaces (`mmap`), the checking mode's ranges that fault, its fault handler.

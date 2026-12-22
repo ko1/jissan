@@ -1,11 +1,11 @@
 //! Method and UnboundMethod: `obj.method(:x)`, `call`, `unbind` / `bind`.
 //!
-//! A Method holds the receiver and the method entry found when it was made (heap.rs
+//! A Method holds the receiver and the method entry found when it was made (heap/
 //! `MethodData`); `call` calls that entry whatever its visibility, as CRuby.  A name only
 //! `method_missing` answers (`respond_to_missing?` is true) gives a Method that calls it.
 
 use crate::builtins::inspect;
-use crate::heap2::MethodData;
+use crate::heap::MethodData;
 use crate::insn::intern;
 use crate::insn::Sym;
 use crate::value::{ClassId, Kind, Value};

@@ -18,7 +18,7 @@
 //! running (`Vm::ec`, a `Ctx`; "`Vm::frames`" and the like below are its fields).  A fiber has a
 //! context of its own, which a switch puts in `Vm::ec` (fiber.rs, docs/frames.md 8).
 //!
-//! Garbage collection (heap.rs, docs/gc.md): an allocation (`Vm::alloc`) collects when a
+//! Garbage collection (heap/, docs/gc.md): an allocation (`Vm::alloc`) collects when a
 //! collection is due, as in ASTro and ASTrust; every allocation and every call is a GC point.
 //! The roots are the registers below `Vm::sp` (the frames, and a builtin's arguments), the
 //! blocks, constants, globals, the instance variables of classes, `Vm::roots`, and the object
@@ -28,7 +28,7 @@
 use crate::code::{ClassDef, Code, CodeRef, Op, SendSite, SiteBlock, code_ref};
 use crate::compile::{CompileState, FuncInfo, Unit};
 use crate::shape::{ShapeId, Shapes};
-use crate::heap2::{ArrayBuf, BindingData, Config as HeapConfig, ExceptionData, External, Heap, Jump, Kind as HeapKind, MethodData, Pending, Place, ProcData, StrBuf};
+use crate::heap::{ArrayBuf, BindingData, Config as HeapConfig, ExceptionData, External, Heap, Jump, Kind as HeapKind, MethodData, Pending, Place, ProcData, StrBuf};
 use crate::insn::{BLOCK_GIVEN, BinaryOp, CheckMatchType, DefinedType, FuncId, NOT, Sym, intern};
 use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
 use std::collections::HashMap;
@@ -619,7 +619,7 @@ impl Ctx {
     }
 
     /// Forwards the roots of a context that does not run (not its native stack: docs/gc.md).
-    pub(crate) fn forward_roots(&mut self, c: &mut crate::heap2::Collector) {
+    pub(crate) fn forward_roots(&mut self, c: &mut crate::heap::Collector) {
         for v in self.regs[..self.sp].iter_mut().chain(self.roots.iter_mut()) {
             c.forward(v);
         }
@@ -875,10 +875,10 @@ impl<'p> Vm<'p> {
         vm
     }
 
-    pub fn gc_stats(&self) -> crate::heap2::GcStats { self.heap.stats() }
+    pub fn gc_stats(&self) -> crate::heap::GcStats { self.heap.stats() }
     pub fn heap_len(&self) -> usize { self.heap.len() }
     /// `GARUBY_GC_STATS=1`'s line.
-    pub fn gc_stats_line(&self) -> String { crate::heap2::stats_line(&self.heap, self.class_count(), self.class_slots()) }
+    pub fn gc_stats_line(&self) -> String { crate::heap::stats_line(&self.heap, self.class_count(), self.class_slots()) }
     /// The classes and modules, singleton classes included, and the slots of `classes` (released ones too).
     pub fn class_count(&self) -> usize { self.classes.iter().filter(|k| !k.is_free()).count() }
     pub fn class_slots(&self) -> usize { self.classes.len() }
@@ -1114,7 +1114,7 @@ impl<'p> Vm<'p> {
         let sweep = self.sclass_made > 0 && self.sclass_made >= self.sclass_live.max(if self.heap.stressed() { 1 } else { sclass_gc::SWEEP_MIN });
         let family = if sweep { self.sclass_families() } else { Vec::new() };
         let weak = |k: usize| family.get(k).is_some_and(|&r| r != sclass_gc::NONE);
-        if crate::heap2::CHECK {
+        if crate::heap::CHECK {
             self.check_roots();
         }
         let mut c = self.heap.start();
@@ -2174,26 +2174,26 @@ impl<'p> Vm<'p> {
     /// `Kernel#binding`: what a Binding keeps of the Ruby frame nearest below the builtin running
     /// (docs/eval.md 3.2).
     /// Its `blk` is nil: `caller_block` is the frame's block, to make a Proc of.
-    pub(crate) fn caller_binding(&self) -> Option<crate::heap2::BindingData> { Some(self.frame_binding(self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0)?)) }
+    pub(crate) fn caller_binding(&self) -> Option<crate::heap::BindingData> { Some(self.frame_binding(self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0)?)) }
 
     /// The block of the Ruby frame nearest below the builtin running (`block_to_proc` makes it a Proc).
     pub(crate) fn caller_block(&self) -> Blk { self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(NO_BLOCK, |f| self.real_blk(f)) }
 
     /// `TOPLEVEL_BINDING` (docs/eval.md 8 E4): the main script's top level.  Its frame, if it
     /// runs in this context; else (before the script, in a Fiber) no environment, only the names.
-    pub(crate) fn toplevel_binding(&self) -> crate::heap2::BindingData {
+    pub(crate) fn toplevel_binding(&self) -> crate::heap::BindingData {
         let main = self.units.iter().find(|u| u.file == crate::compile::SCRIPT).map(|u| u.main);
         match self.ec.frames.iter().find(|f| Some(f.func) == main) {
             // `return` in its eval ends the script (CRuby too).
-            Some(f) => crate::heap2::BindingData { line: 0, ..self.frame_binding(f) },
+            Some(f) => crate::heap::BindingData { line: 0, ..self.frame_binding(f) },
             None => {
                 let func = main.unwrap_or(self.units[0].main);
-                crate::heap2::BindingData { env: Value::NIL, self_v: self.main, blk: Value::NIL, func, cref: 0, method: None, home: 0, file: self.codes[func.0 as usize].file, line: 0 }
+                crate::heap::BindingData { env: Value::NIL, self_v: self.main, blk: Value::NIL, func, cref: 0, method: None, home: 0, file: self.codes[func.0 as usize].file, line: 0 }
             }
         }
     }
 
-    fn frame_binding(&self, f: &Frame) -> crate::heap2::BindingData {
+    fn frame_binding(&self, f: &Frame) -> crate::heap::BindingData {
         let code = &self.codes[f.func.0 as usize];
         let env = match self.scope_info(f.func).and_then(|s| s.env_reg) {
             Some(r) => self.ec.regs[f.base as usize + r as usize],
@@ -2202,7 +2202,7 @@ impl<'p> Vm<'p> {
             None => Value::NIL,
         };
         let line = code.lines[(f.pc as usize).saturating_sub(1)];
-        crate::heap2::BindingData { env, self_v: self.ec.regs[f.base as usize], blk: Value::NIL, func: f.func, cref: f.cref, method: f.method(), home: f.home, file: code.file, line }
+        crate::heap::BindingData { env, self_v: self.ec.regs[f.base as usize], blk: Value::NIL, func: f.func, cref: f.cref, method: f.method(), home: f.home, file: code.file, line }
     }
 
     /// `Module.nesting`: the lexical scopes of the Ruby frame nearest below the builtin running,
@@ -2733,7 +2733,7 @@ impl<'p> Vm<'p> {
             Kind::Object => {
                 let len = self.shapes.set(&mut self.heap, obj, name, v);
                 if len != 0 {
-                    if self.heap.shape(obj) & crate::heap2::SHAPE_EXT != 0 {
+                    if self.heap.shape(obj) & crate::heap::SHAPE_EXT != 0 {
                         self.slots_went_out(obj, len);
                     } else {
                         self.note_slots(self.heap.class(obj), len);
@@ -2795,7 +2795,7 @@ impl<'p> Vm<'p> {
     fn ivar_slot(shape: ShapeId, i: Option<u32>) -> u32 {
         match i {
             None => NO_SLOT,
-            Some(i) if shape & (crate::heap2::SHAPE_EXT | crate::heap2::SHAPE_SIDE) != 0 => i | SLOW_SLOT,
+            Some(i) if shape & (crate::heap::SHAPE_EXT | crate::heap::SHAPE_SIDE) != 0 => i | SLOW_SLOT,
             Some(i) => i,
         }
     }
@@ -3641,7 +3641,7 @@ impl<'p> Vm<'p> {
     /// was made of, in the environment `env`.  `implicit`: that frame is the caller's, and
     /// `yield` in the code calls its block.
     /// Otherwise the Binding's block (a Proc) is.
-    pub(crate) fn run_eval(&mut self, a: &Args, func: FuncId, d: &crate::heap2::BindingData, env: Value, implicit: bool) -> Result {
+    pub(crate) fn run_eval(&mut self, a: &Args, func: FuncId, d: &crate::heap::BindingData, env: Value, implicit: bool) -> Result {
         let mark = self.ec.blocks.len();
         let outer = match self.proc_data(d.blk) {
             _ if implicit => self.caller_block(),
@@ -5440,7 +5440,7 @@ impl<'p> Vm<'p> {
         self.heap.request_tidy();
     }
 
-    // --- The readers and writers; the rest are `self.heap`'s (heap.rs "The accessors").
+    // --- The readers and writers; the rest are `self.heap`'s (heap/object.rs).
 
     #[inline]
     pub(crate) fn string_bytes(&self, v: Value) -> Option<&[u8]> { self.heap.string(v) }

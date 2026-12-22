@@ -13,7 +13,7 @@
 //! What goes through a switch (values, or an exception to raise there) is left in `Fibers`.
 
 use crate::fiber_os::{self, Host, STACK_BYTES, Stack};
-use crate::heap2::Collector;
+use crate::heap::Collector;
 use crate::insn::intern;
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Ctx, NO_BLOCK, Result, RubyError, Vm, err};

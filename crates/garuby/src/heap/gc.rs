@@ -1,4 +1,4 @@
-//! Cheney's collector over raw memory (docs/heap2.md 4.4), with the interface of heap.rs:
+//! Cheney's collector over raw memory (docs/heap2.md 4.4), with the interface of the old heap.rs:
 //! `Heap::start`, `forward` each root, `drain`, `reached`, `Heap::finish`.
 //!
 //! To-space is its own queue.  An object is copied with its payload block right behind it

@@ -1,5 +1,9 @@
 # garuby: the heap and the object layout for the JIT (design)
 
+**Now (2026-12-23, heap4-e): H1b is done through E.  The heap of this memo is `Vm::heap`, in
+`crates/garuby/src/heap/` (it was `heap2/` until E, and this memo keeps that name for it; the
+old heap.rs is deleted).  As built: 6.7 to 6.11; what it is today: docs/gc.md.**
+
 Status (2026-12-22, heap-0): **design and measurements only; no code in `crates/` changed.**
 Since then: H1a (section 6.1) is built as `crates/garuby/src/heap2/`, not wired in; H0a
 (section 6.2) put the accessor API on today's heap and moved vm.rs's helpers to it, and H0b

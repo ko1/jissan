@@ -16,7 +16,7 @@ pub mod float;
 pub mod hash;
 pub mod math;
 #[allow(unsafe_code)] // the heap over raw memory (docs/heap2.md, docs/unsafe.md 4)
-pub mod heap2;
+pub mod heap;
 pub mod insn;
 pub mod jit;
 pub mod method;

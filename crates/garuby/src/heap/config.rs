@@ -1,5 +1,5 @@
 //! The heap's settings from the environment, and what garuby prints about the heap, with the
-//! names and meanings of heap.rs and main.rs (docs/gc.md "Checking"):
+//! names and meanings of the old heap.rs and main.rs (docs/gc.md "Checking"):
 //!
 //! * `GARUBY_GC_STRESS=N`: a collection after every N allocations (0: off).
 //! * `GARUBY_GC_STRESS_CALLS=0|1`: a collection before every call from Rust code into a method or
@@ -11,8 +11,8 @@
 //!   for a release build without `fresh-ranges`).
 //! * `GARUBY_GC_QUIET`: no stress banner.  `GARUBY_GC_STATS=1`: the line of `stats_line` at the end.
 //!
-//! Unlike heap.rs, a value that does not parse is an error, not the default.
-//! Not wired in: H1b calls `Config::from_env` and `init_checks` at start-up (docs/heap2.md 6.3).
+//! Unlike the old heap.rs, a value that does not parse is an error, not the default.
+//! main.rs calls `Config::from_env` and `init_checks` at start-up (docs/heap2.md 6.3).
 
 use super::mem::{Backing, install_fault_handler};
 use super::object::{Config, Heap};
@@ -78,7 +78,7 @@ impl Config {
     }
 }
 
-/// heap.rs's banner under stress (the caller prints it to stderr unless `GARUBY_GC_QUIET` is set).
+/// the old heap.rs's banner under stress (the caller prints it to stderr unless `GARUBY_GC_QUIET` is set).
 pub fn stress_banner(c: &Config) -> Option<String> {
     (c.stress > 0).then(|| format!("garuby: GC stress (a collection after every {} allocations)", c.stress))
 }

@@ -12,14 +12,14 @@
 |---|---:|---:|---|
 | `crates/garuby/src/prism.rs` | 2 | 2 | prism（C）の FFI。fiber-1 より前からある |
 | `crates/garuby/src/fiber_os.rs` | 11 | 10 | Fiber の機械スタックと切り替え（下の 2 章） |
-| `crates/garuby/src/heap2/` | 21 | 22 | 生メモリの上のヒープ（下の 4 章。`mem.rs` 11、`object.rs` 10、`gc.rs`・`buf.rs`・`data.rs`・`config.rs`・`tests.rs` 0）。インタプリタには未接続（docs/heap2.md の H1a、6.7） |
+| `crates/garuby/src/heap/`（heap4-e の改名までは `heap2/`） | 21 | 22 | 生メモリの上のヒープ（下の 4 章。`mem.rs` 11、`object.rs` 10、`gc.rs`・`buf.rs`・`data.rs`・`config.rs`・`tests.rs` 0）。インタプリタには未接続（docs/heap2.md の H1a、6.7） |
 | `crates/bassan` | 0 | 0 | `#![forbid(unsafe_code)]` |
 | `crates/garuby/src/jit/enter.rs` | 12 | 12 | JIT: 機械語の呼び出し 1（J3 の garuby 側）、機械語が呼ぶ入口の `&mut *vm` 8（J4a〜c と、jit3-calls の J4a'・J4g・J4h、jit3-builtin の J4i・J4j。J4j は macro `op_entries!` の中の 1 つで、展開すると入口 18 個）、side exit が保存したレジスタの slice 1（J4d）、frame の記録の生ポインタ 1（J4e）、frame stack の `set_len` 1（J4f。下の 3.3） |
-| ほかの garuby のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `prism`・`fiber_os`・`heap2` と `jit::enter`（`jit/mod.rs` の宣言）の 4 モジュールだけ。KASSAN・builder・lowering・helper の本体（`jit/rt.rs`）は safe |
+| ほかの garuby のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `prism`・`fiber_os`・`heap`（heap4-e までは `heap2`）と `jit::enter`（`jit/mod.rs` の宣言）の 4 モジュールだけ。KASSAN・builder・lowering・helper の本体（`jit/rt.rs`）は safe |
 | `crates/jissan/src/mem.rs` | 9 | 6 | JIT の実行可能メモリと生成コードへの入口（下の 3 章） |
 | ほかの jissan のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `mem` の 1 モジュールだけ。TOSSAN（LIR）・検証器・レジスタ割り付け・アセンブラ・emitter は safe |
 
-合計 55 キーワード（garuby 46 + jissan 9）。fiber_os でキーワードが操作より 1 つ多いのは、naked 関数 `switch_stack` が `#[unsafe(naked)]` と `unsafe extern "C" fn` の 2 つを持つため。heap2 で操作が 1 つ多いのは、#6 が 1 つの block で `mprotect` と `madvise` を呼ぶため。
+合計 55 キーワード（garuby 46 + jissan 9）。fiber_os でキーワードが操作より 1 つ多いのは、naked 関数 `switch_stack` が `#[unsafe(naked)]` と `unsafe extern "C" fn` の 2 つを持つため。heap で操作が 1 つ多いのは、#6 が 1 つの block で `mprotect` と `madvise` を呼ぶため。
 
 関門の `grep -rn unsafe crates/*/src | wc -l` は属性とコメントの行も数える: heap1-newheap の前 38（jit-s1 の後）→ 後 79（+41 = heap2 のキーワードの行 19 + `// unsafe N:` のコメント 19 + doc コメント 2〔`mod.rs`・`object.rs`〕+ `lib.rs` の `allow` 1）。
 
@@ -148,7 +148,7 @@ docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定�
 
 確かめたこと: `cargo test --release`（`ruby_programs_with_jit*` の 4 モードで tests/rb の 360 本を JIT threshold 1 で走らせる。GC stress・exit stress 3 と 1・no-opt）、`make test JIT=1`（数は docs/jit.md 5.2）。Miri では流していない（機械語は Miri の外）。
 
-## 4. 生メモリの上のヒープ（`heap2/`、H1a）
+## 4. 生メモリの上のヒープ（`heap/`。H1a〜H1b の commit D までは `heap2/`、heap4-e が改名）
 
 設計は docs/heap2.md（参照 = object のアドレス、16 バイトの header と slot を生メモリに並べる、Cheney）。5.6 の見積もりは約 60、実際は 21（H1a の 19 と、heap4-a の #20・#21）: 生の読み書きを 5 つの小さな関数（#12〜#16）に集め、collector（`gc.rs`）・accessor・Array / String の view（`buf.rs`）はそれだけを使う。H1b でインタプリタにつなぐまで、`heap2` を使うコードは単体テストだけ。
 
@@ -180,7 +180,7 @@ docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定�
 
 ### 4.1 safe な口が守らせていること / 守らせていないこと
 
-`Heap` と `Collector` の `pub` な関数はどれも safe。`heap2` の中で検査していること:
+`Heap` と `Collector` の `pub` な関数はどれも safe。`heap` の中で検査していること:
 
 - **参照を作るのは `heap2` だけ**（heap4-a から可視性ではなく grep の決まり、docs/heap2.md 6.4.3）: `Value` は `crate::value::Value` 1 つになり、`from_addr` / `addr` / `from_len` / `as_len` は value.rs の `pub(crate)`（value.rs は `heap2/` の外なので `pub(in ..)` にできない）。検査は `grep -rn 'from_addr' crates/garuby/src` が value.rs の定義と `heap2/` だけに当たること（heap4-a で確かめた）。機械語の語を `Value` にする `from_raw` は `jit/` だけ。
 - **in-line の struct の型**（#20・#21）: `Inline` は sealed で、kind ごとに型は 1 つ（`ProcData` = `Kind::Proc`、`BindingData` = `Kind::Binding`、`MethodData` = `Kind::Method`、data.rs）。その kind の object を作るのは `new_inline_of::<T>` だけで、型なしの `new_inline` は private（Float・Range・Fiber 用）。`Value` の field が先頭の語に並び、数が `Kind::inline_values` と同じことは data.rs の `const` の assert が見る（collector はその語だけを辿り、残りは `copy_words` で写す）。struct の padding を整数として読む経路は無い（`inline_raw` は消した）。

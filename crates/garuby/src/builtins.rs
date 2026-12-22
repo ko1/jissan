@@ -3,7 +3,7 @@
 //! keeps other heap values in `Vm::roots` across such calls (vm.rs, docs/gc.md).
 
 use crate::hash::RHash;
-use crate::heap2::{ExceptionData, Kind as HeapKind};
+use crate::heap::{ExceptionData, Kind as HeapKind};
 use crate::regexp_stub::RegexpData;
 use crate::insn::{BinaryOp, Sym, intern};
 use crate::value::{ClassId, Kind, Value, symbol_inspect};
@@ -4480,7 +4480,7 @@ pub(crate) enum Rec {
 }
 
 // The walks are in the execution context (`Ctx::walking`: a fiber has its own, as its Rust
-// frames are on its own native stack), by object id (heap.rs: ids do not change when objects
+// frames are on its own native stack), by object id (heap/: ids do not change when objects
 // move), not by Value.
 
 fn oid(vm: &Vm, v: Value) -> u64 { if v.is_object() { vm.heap.identity(v) as u64 } else { 0 } }
