@@ -56,7 +56,7 @@ struct Interner {
 
 static SYMS: LazyLock<Mutex<Interner>> = LazyLock::new(|| {
     let mut t = Interner::default();
-    for (i, name) in BinaryOp::ALL.iter().map(|op| op.method()).chain(["!", "[]=", "block_given?"]).enumerate() {
+    for (i, name) in BinaryOp::ALL.iter().map(|op| op.method()).chain(["!", "[]=", "block_given?", "initialize", "@__alloc_like"]).enumerate() {
         t.ids.insert(name.to_string(), i as u32);
         t.names.push(name.to_string());
     }
@@ -98,6 +98,10 @@ pub const NOT: Sym = Sym(BinaryOp::ALL.len() as u32);
 pub const ASET: Sym = Sym(BinaryOp::ALL.len() as u32 + 1);
 /// `block_given?`, interned after `[]=`.
 pub const BLOCK_GIVEN: Sym = Sym(BinaryOp::ALL.len() as u32 + 2);
+/// `initialize` (`Class#new`), interned after `block_given?`.
+pub const INITIALIZE: Sym = Sym(BinaryOp::ALL.len() as u32 + 3);
+/// `@__alloc_like` (`builtins::dup_class`), interned after `initialize`.
+pub const ALLOC_LIKE: Sym = Sym(BinaryOp::ALL.len() as u32 + 4);
 
 /// The binary operators with an instruction of their own.  The names are YARV's (`opt_plus`, ...):
 /// the name of the symbol, since what it does depends on the receiver.
