@@ -2213,8 +2213,9 @@ impl<'p> Vm<'p> {
             Ok(n) => (fast, n),
             Err(_) => (0, 0),
         };
-        // An `attr_reader`'s cache starts without its instance variable (`send_slow` fills it).
-        let args = if let Method::AttrReader(_) = m { crate::shape::NO_SHAPE } else { s.args.start };
+        // An `attr_reader`'s / `attr_writer`'s cache starts without its instance variable
+        // (`send_slow` fills it).
+        let args = if let Method::AttrReader(_) | Method::AttrWriter(_) = m { crate::shape::NO_SHAPE } else { s.args.start };
         self.caches[site as usize] = Cache { serial: self.serial, class, method: m, fast, nargs, args };
         m
     }
@@ -4286,48 +4287,58 @@ impl<'p> Vm<'p> {
         self.send_op_other(code, base, top, pc, d, r, class, site)
     }
 
-    /// `send_op` of a heap object past its fast call: an `attr_reader` whose instance variable
-    /// is cached for the object's shape is read here, a builtin called plainly (`Cache::fast`)
+    /// `send_op` of a heap object past its fast call: an `attr_reader` / `attr_writer` whose
+    /// instance variable is cached for the object's shape is read / set here, a builtin called plainly (`Cache::fast`)
     /// is called here; the others go to `send_slow`.  Not in `send_op`: there it cost fib
     /// +2.0 % (the fast call's registers).
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn send_op_other(&mut self, code: &Code, base: usize, top: usize, pc: usize, d: u32, r: Value, class: ClassId, site: u32) -> Result<bool> {
         let c = &self.caches[site as usize];
-        if let Method::AttrReader(_) = c.method
-            && c.serial == self.serial
-            && c.class == class
-            && let o = self.heap.get(r)
-            && o.shape == c.args
-        {
-            self.ec.regs[base + d as usize] = o.ivars.get(c.nargs as usize).copied().unwrap_or(Value::NIL);
-            return Ok(false);
+        match c.method {
+            Method::AttrReader(_) if c.serial == self.serial && c.class == class => {
+                let o = self.heap.get(r);
+                if o.shape == c.args {
+                    self.ec.regs[base + d as usize] = o.ivars.get(c.nargs as usize).copied().unwrap_or(Value::NIL);
+                    return Ok(false);
+                }
+            }
+            // The shape is not frozen and has the slot: no FrozenError, no new shape.
+            Method::AttrWriter(_) if c.serial == self.serial && c.class == class => {
+                let (shape, slot, x) = (c.args, c.nargs as usize, self.ec.regs[base + c.fast as usize]);
+                let o = self.heap.get_mut(r);
+                if o.shape == shape {
+                    o.ivars[slot] = x;
+                    self.ec.regs[base + d as usize] = x;
+                    return Ok(false);
+                }
+            }
+            m @ Method::Builtin(..) if c.fast != 0 && c.serial == self.serial && c.class == class => {
+                if let Some(f) = self.ec.frames.last_mut() {
+                    f.pc = pc as u32;
+                }
+                if c.fast == SEND_SYMBOL {
+                    let s = self.sites[site as usize];
+                    if self.send_symbol(code, base, top, d, r, s) {
+                        return Ok(true);
+                    }
+                    return self.send_slow(code, base, top, d, r, class, site);
+                }
+                // As `call_site`: the receiver and the arguments at `top`, the builtin's `Args`.
+                let args = &code.pool[c.args as usize..][..c.nargs as usize];
+                self.reserve(top + 1 + args.len())?;
+                for (i, a) in args.iter().enumerate() {
+                    self.ec.regs[top + 1 + i] = self.ec.regs[base + a.index()];
+                }
+                self.ec.regs[top] = r;
+                let v = self.invoke(m, Args { at: top, argc: args.len(), blk: NO_BLOCK, kw: false })?;
+                self.ec.regs[base + d as usize] = v;
+                return Ok(false);
+            }
+            _ => {}
         }
         if let Some(f) = self.ec.frames.last_mut() {
             f.pc = pc as u32;
-        }
-        if let m @ Method::Builtin(..) = c.method
-            && c.fast != 0
-            && c.serial == self.serial
-            && c.class == class
-        {
-            if c.fast == SEND_SYMBOL {
-                let s = self.sites[site as usize];
-                if self.send_symbol(code, base, top, d, r, s) {
-                    return Ok(true);
-                }
-                return self.send_slow(code, base, top, d, r, class, site);
-            }
-            // As `call_site`: the receiver and the arguments at `top`, the builtin's `Args`.
-            let args = &code.pool[c.args as usize..][..c.nargs as usize];
-            self.reserve(top + 1 + args.len())?;
-            for (i, a) in args.iter().enumerate() {
-                self.ec.regs[top + 1 + i] = self.ec.regs[base + a.index()];
-            }
-            self.ec.regs[top] = r;
-            let v = self.invoke(m, Args { at: top, argc: args.len(), blk: NO_BLOCK, kw: false })?;
-            self.ec.regs[base + d as usize] = v;
-            return Ok(false);
         }
         self.send_slow(code, base, top, d, r, class, site)
     }
@@ -4393,8 +4404,10 @@ impl<'p> Vm<'p> {
                     return Ok(false);
                 }
                 (Method::AttrWriter(name), 1) => {
-                    let at = base + s.args.get(&code.pool)[0].index();
+                    let a = s.args.get(&code.pool)[0].index();
+                    let at = base + a;
                     self.set_ivar(r, name, self.ec.regs[at])?;
+                    self.fill_attrw_cache(site, class, r, name, a);
                     // Read again: the register is the root if setting it collected.
                     self.ec.regs[base + d as usize] = self.ec.regs[at];
                     return Ok(false);
@@ -4425,6 +4438,22 @@ impl<'p> Vm<'p> {
         let c = &mut self.caches[site as usize];
         if c.serial == self.serial && c.class == class && matches!(c.method, Method::AttrReader(n) if n == name) {
             (c.args, c.nargs) = (shape, slot);
+        }
+    }
+
+    /// The slot of an `attr_writer` in the cache of `site` (valid for `class`) for the shape `r`
+    /// has after setting it (`Cache::args`, `nargs`; `fast` is the argument's register), so that
+    /// `send_op_other` sets it itself while the shape stays.
+    fn fill_attrw_cache(&mut self, site: u32, class: ClassId, r: Value, name: Sym, arg: usize) {
+        if !r.is_object() {
+            return;
+        }
+        let shape = self.heap.get(r).shape;
+        let (Some(slot), Ok(arg)) = (self.shapes.index(shape, name), u16::try_from(arg)) else { return };
+        let Ok(slot) = u16::try_from(slot) else { return };
+        let c = &mut self.caches[site as usize];
+        if c.serial == self.serial && c.class == class && matches!(c.method, Method::AttrWriter(n) if n == name) {
+            (c.args, c.nargs, c.fast) = (shape, slot, arg);
         }
     }
 
