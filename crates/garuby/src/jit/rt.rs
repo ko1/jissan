@@ -760,25 +760,25 @@ impl<'p> Vm<'p> {
     #[inline(always)]
     pub(crate) fn jit_getlocal(&self, e: Value, p: u32) -> u64 {
         let e = Self::env_in(&self.heap, e, p >> 24);
-        self.heap.env_vars(e)[(p & 0xff_ffff) as usize].raw()
+        self.heap.env_var(e, (p & 0xff_ffff) as usize).raw()
     }
 
     /// `set_local`.
     #[inline(always)]
     pub(crate) fn jit_setlocal(&mut self, e: Value, p: u32, x: Value) -> u64 {
         let e = Self::env_in(&self.heap, e, p >> 24);
-        self.heap.env_vars_mut(e)[(p & 0xff_ffff) as usize] = x;
+        self.heap.set_env_var(e, (p & 0xff_ffff) as usize, x);
         0
     }
 
     /// `jit_getlocal` of a variable of `e` itself (no hops): without the walk's set-up.
     #[inline(always)]
-    pub(crate) fn jit_getlocal0(&self, e: Value, i: u32) -> u64 { self.heap.env_vars(e)[i as usize].raw() }
+    pub(crate) fn jit_getlocal0(&self, e: Value, i: u32) -> u64 { self.heap.env_var(e, i as usize).raw() }
 
     /// `jit_setlocal`, as `jit_getlocal0`.
     #[inline(always)]
     pub(crate) fn jit_setlocal0(&mut self, e: Value, i: u32, x: Value) -> u64 {
-        self.heap.env_vars_mut(e)[i as usize] = x;
+        self.heap.set_env_var(e, i as usize, x);
         0
     }
 
@@ -788,7 +788,8 @@ impl<'p> Vm<'p> {
     pub(crate) fn jit_aref(&self, x: Value, i: Value) -> u64 {
         let redefined = self.redefined[BinaryOp::Aref as usize];
         if i.is_fixnum() && x.is_object() {
-            if redefined & ARRAY_FLAG == 0 && self.heap.class(x) == ClassId::ARRAY && let Some(v) = self.heap.array(x) {
+            if redefined & ARRAY_FLAG == 0 && self.heap.class(x) == ClassId::ARRAY {
+                let v = self.heap.elems(x);
                 let i = i.as_fixnum();
                 let i = if i < 0 { i.wrapping_add(v.len() as i64) } else { i };
                 return v.get(i as usize).copied().unwrap_or(Value::NIL).raw();
@@ -832,7 +833,7 @@ impl<'p> Vm<'p> {
     #[inline(always)]
     pub(crate) fn jit_ltlt(&mut self, r: Value, x: Value) -> u64 {
         if r.is_object() && self.redefined[BinaryOp::Ltlt as usize] & ARRAY_FLAG == 0 {
-            if self.heap.class(r) == ClassId::ARRAY && !crate::shape::is_frozen(self.heap.shape(r)) && self.heap.array(r).is_some() {
+            if self.heap.class(r) == ClassId::ARRAY && !crate::shape::is_frozen(self.heap.shape(r)) {
                 self.heap.array_push(r, x);
                 return r.raw();
             }
@@ -846,7 +847,7 @@ impl<'p> Vm<'p> {
     #[inline(always)]
     pub(crate) fn jit_getivar(&self, s: Value, shape: u32, index: u32) -> u64 {
         if s.is_object() && self.heap.shape(s) == shape {
-            return self.heap.slots(s).get(index as usize).copied().unwrap_or(Value::NIL).raw();
+            return Self::ivar_hit(&self.heap, s, index).raw();
         }
         MISS
     }
@@ -855,7 +856,7 @@ impl<'p> Vm<'p> {
     #[inline(always)]
     pub(crate) fn jit_setivar(&mut self, s: Value, x: Value, shape: u32, index: u32) -> u64 {
         if s.is_object() && self.heap.shape(s) == shape {
-            self.heap.slots_mut(s)[index as usize] = x;
+            Self::ivar_store(&mut self.heap, s, index, x);
             return 0;
         }
         MISS
@@ -869,10 +870,10 @@ impl<'p> Vm<'p> {
         if s.is_object() {
             let now = self.heap.shape(s);
             if now == shape {
-                return self.heap.slots(s).get(index as usize).copied().unwrap_or(Value::NIL).raw();
+                return Self::ivar_hit(&self.heap, s, index).raw();
             }
             if let Op::GetInstanceVariable(_, shape, index) | Op::GetInstanceVariableBranch(_, shape, index) = self.codes[(at >> 32) as usize].ops[at as u32 as usize].get() && now == shape {
-                return self.heap.slots(s).get(index as usize).copied().unwrap_or(Value::NIL).raw();
+                return Self::ivar_hit(&self.heap, s, index).raw();
             }
         }
         MISS
@@ -896,10 +897,10 @@ impl<'p> Vm<'p> {
     pub(crate) fn jit_attr_get(&self, r: Value, site: u32) -> u64 {
         if r.is_object() {
             // All three before the cache: one address for the object (nbody --jit +0.9 % otherwise).
-            let (class, shape, slots) = (self.heap.class(r), self.heap.shape(r), self.heap.slots(r));
+            let (class, shape) = (self.heap.class(r), self.heap.shape(r));
             let c = &self.caches[site as usize];
             if c.serial == self.serial && c.class == class && matches!(c.method, Method::AttrReader(_)) && shape == c.args {
-                return slots.get(c.nargs as usize).copied().unwrap_or(Value::NIL).raw();
+                return Self::ivar_hit(&self.heap, r, c.nargs as i16 as u32).raw();
             }
         }
         MISS
@@ -911,11 +912,11 @@ impl<'p> Vm<'p> {
     pub(crate) fn jit_attr_set(&mut self, r: Value, x: Value, site: u32) -> u64 {
         if r.is_object() {
             let c = &self.caches[site as usize];
-            let (serial, class, shape, slot, writer) = (c.serial, c.class, c.args, c.nargs as usize, matches!(c.method, Method::AttrWriter(_)));
+            let (serial, class, shape, slot, writer) = (c.serial, c.class, c.args, c.nargs as i16 as u32, matches!(c.method, Method::AttrWriter(_)));
             // Both before the tests, as `jit_attr_get`.
             let (class_now, shape_now) = (self.heap.class(r), self.heap.shape(r));
             if writer && serial == self.serial && class == class_now && shape_now == shape {
-                self.heap.slots_mut(r)[slot] = x;
+                Self::ivar_store(&mut self.heap, r, slot, x);
                 return 0;
             }
         }

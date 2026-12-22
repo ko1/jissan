@@ -1,6 +1,6 @@
 //! Proc: `proc { }`, `lambda { }`, `-> { }`, `&b`, `&:name`, and calling them.
 
-use crate::heap::ProcData;
+use crate::heap2::ProcData;
 use crate::insn::FuncId;
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Builtin, NO_BLOCK, Vm, err};

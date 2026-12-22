@@ -138,7 +138,7 @@ const THRESHOLD_MIN: usize = 4 << 20;
 const THRESHOLD_FACTOR: usize = 2;
 
 /// Assert that references are current where the memory cannot fault for it.
-pub(super) const CHECK: bool = cfg!(any(debug_assertions, feature = "gc_check"));
+pub const CHECK: bool = cfg!(any(debug_assertions, feature = "gc_check"));
 
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -480,6 +480,14 @@ impl Heap {
         self.soft_limit = 0;
     }
 
+    /// `request_collection` for objects whose slots are out of line, which the collection puts
+    /// back: not when the last one was just now (it copies everything alive).
+    pub fn request_tidy(&mut self) {
+        if (self.top - self.gc_top) + self.charged >= self.stats.live_bytes / 4 {
+            self.request_collection();
+        }
+    }
+
     /// Never a GC point: past the limit it only makes the next `due` true (an allocation
     /// right after a collection, the growth of a payload).
     #[inline(always)]
@@ -583,6 +591,16 @@ impl Heap {
     pub fn new_array(&mut self, class: ClassId, elems: &[Value]) -> Value {
         let p = self.new_indexed(class, Kind::Array, Kind::Elems, elems.len(), elems.len());
         slice_mut::<Value>(rd(p + INDEXED_PTR), elems.len()).copy_from_slice(elems);
+        Value::from_addr(p)
+    }
+
+    /// An Array of `n` elements, element `i` being `f(i)`.
+    #[inline]
+    pub fn new_array_from(&mut self, class: ClassId, n: usize, mut f: impl FnMut(usize) -> Value) -> Value {
+        let p = self.new_indexed(class, Kind::Array, Kind::Elems, n, n);
+        for (i, e) in slice_mut::<Value>(rd(p + INDEXED_PTR), n).iter_mut().enumerate() {
+            *e = f(i);
+        }
         Value::from_addr(p)
     }
 
@@ -693,6 +711,11 @@ impl Heap {
         }
     }
 
+    /// A checking build with a space that does not fault: `v` is no reference, or one into the
+    /// space in use.  Otherwise true.
+    #[inline(always)]
+    pub fn is_current(&self, v: Value) -> bool { !(CHECK && self.range_check) || !v.is_ref() || self.space.base() <= v.addr() && v.addr() < self.top }
+
     #[inline]
     pub fn class(&self, v: Value) -> ClassId { ClassId(rd(self.obj(v) + OFF_CLASS)) }
     pub fn set_class(&mut self, v: Value, c: ClassId) { wr(self.obj(v) + OFF_CLASS, c.0) }
@@ -794,6 +817,20 @@ impl Heap {
         rd::<u32>(a + OFF_SHAPE) & SHAPE_EXT != 0
     }
 
+    /// `push_slot` and `set_shape` in one (the cached transition of an ivar set).
+    #[inline(always)]
+    pub fn push_slot_to(&mut self, v: Value, i: usize, x: Value, shape: u32) -> bool {
+        let a = self.obj(v);
+        if !Self::is_plain(a) || i >= Self::slots_at(a).1 {
+            self.set_shape(v, shape);
+            return self.push_slot(v, i, x);
+        }
+        let old: u32 = rd(a + OFF_SHAPE);
+        wr(a + OFF_SHAPE, shape & !SHAPE_PLACE | old & SHAPE_PLACE);
+        wr(Self::slots_at(a).0 + i * 8, x);
+        old & SHAPE_EXT != 0
+    }
+
     /// Takes slot `i` of the `n` in use out; the ones after it move down.
     pub fn remove_slot(&mut self, v: Value, i: usize, n: usize) -> Value {
         let a = self.obj(v);
@@ -849,6 +886,92 @@ impl Heap {
         slice_mut::<Value>(b + n * 8, cap - n).fill(Value::NIL);
         wr(a + OFF_SLOTS, b);
         wr(a + OFF_SHAPE, rd::<u32>(a + OFF_SHAPE) | SHAPE_EXT);
+    }
+
+    // ---- the fast paths (docs/heap2.md 4.5; docs/unsafe.md 4, #22).  In a release build they
+    // test nothing: what the caller compared (a shape, the class Array) or the compiler laid
+    // out (an environment) is the test.  A checking build asserts it.
+
+    /// Slot `i` of a plain object whose slots are in line: the caller compared its shape word
+    /// with a shape that has slot `i` and neither `SHAPE_EXT` nor `SHAPE_SIDE`.
+    #[inline(always)]
+    pub fn slot(&self, v: Value, i: usize) -> Value {
+        let a = self.obj(v);
+        if CHECK {
+            Self::check_slot(a, i);
+        }
+        rd(a + OFF_SLOTS + i * 8)
+    }
+
+    /// As `slot`.
+    #[inline(always)]
+    pub fn set_slot(&mut self, v: Value, i: usize, x: Value) {
+        let a = self.obj(v);
+        if CHECK {
+            Self::check_slot(a, i);
+        }
+        wr(a + OFF_SLOTS + i * 8, x)
+    }
+
+    fn check_slot(a: usize, i: usize) {
+        let h: Header = rd(a);
+        assert!(h.kind == Kind::Plain as u8 && h.shape & SHAPE_PLACE == 0 && i < h.words as usize - HEADER_WORDS, "slot {i} of {a:#x}: kind {}, shape {:#x}, {} words", h.kind, h.shape, h.words);
+    }
+
+    /// The environment around `e`, an environment (the compiler's `get_local` / `set_local`).
+    #[inline(always)]
+    pub fn env_outer(&self, e: Value) -> Value {
+        let a = self.obj(e);
+        if CHECK {
+            Self::check_env(a, 0);
+        }
+        rd(a + ENV_PARENT)
+    }
+
+    /// Variable `i` of the environment `e` (the compiler's index).
+    #[inline(always)]
+    pub fn env_var(&self, e: Value, i: usize) -> Value {
+        let a = self.obj(e);
+        if CHECK {
+            Self::check_env(a, i);
+        }
+        rd(a + ENV_VARS + i * 8)
+    }
+
+    /// As `env_var`.
+    #[inline(always)]
+    pub fn set_env_var(&mut self, e: Value, i: usize, x: Value) {
+        let a = self.obj(e);
+        if CHECK {
+            Self::check_env(a, i);
+        }
+        wr(a + ENV_VARS + i * 8, x)
+    }
+
+    fn check_env(a: usize, i: usize) {
+        let h: Header = rd(a);
+        assert!(h.kind == Kind::Env as u8 && i < h.words as usize - ENV_VARS / 8, "variable {i} of {a:#x}: kind {}, {} words", h.kind, h.words);
+    }
+
+    /// The elements of `v`, whose class the caller found to be `ClassId::ARRAY`: only an Array
+    /// has that class (`set_class` gives an object a singleton class of its own class).
+    #[inline(always)]
+    pub fn elems(&self, v: Value) -> &[Value] {
+        let a = self.obj(v);
+        if CHECK {
+            assert!(rd::<u8>(a + OFF_KIND) == Kind::Array as u8, "class Array, kind {}", rd::<u8>(a + OFF_KIND));
+        }
+        slice(rd(a + INDEXED_PTR), Self::len_at(a))
+    }
+
+    /// As `elems`.
+    #[inline(always)]
+    pub fn elems_mut(&mut self, v: Value) -> &mut [Value] {
+        let a = self.obj(v);
+        if CHECK {
+            assert!(rd::<u8>(a + OFF_KIND) == Kind::Array as u8, "class Array, kind {}", rd::<u8>(a + OFF_KIND));
+        }
+        slice_mut(rd(a + INDEXED_PTR), Self::len_at(a))
     }
 
     /// (class, shape id) of the objects the last collections put back in line: the class's hint

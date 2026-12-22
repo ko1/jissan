@@ -1591,6 +1591,206 @@ went down: binary_trees and alloc_small (above), and blocks with `--jit` (taken 
   (`Cache`, `SendCache`: whether a `Method` in them can hold a reference), `jit.exits` /
   `exit_moves` / `Desc` / the cells.
 
+### 6.9 Commit C: the checklist (heap4-c, 2026-12-22)
+
+Every place that holds a reference in Rust across a GC point, or assumes the bits of one, at
+1867449 (grep `Value` in struct fields, statics and thread-locals of `crates/garuby/src` and
+`crates/jissan/src`; `is_object`; `.raw()`; `identity(`).  One line each: **forwarded** (the
+collector rewrites it), **dropped** (thrown away at a collection), **none** (holds no
+reference), **window** (a Rust value that no GC point may cross; what keeps that true), or
+**changed** in C.  The heap moves every live object at every collection, so a place that is
+in none of these classes is a bug that a release build does not show; the dynamic check is
+6.5.3 (1) (`GARUBY_GC_STRESS=1` with `GARUBY_GC_BACKING=fresh-ranges`).
+
+**Roots and tables of the VM**
+
+| place | | |
+|---|---|---|
+| `Ctx::regs[..sp]`, `roots`, `errinfo`, `last_match`, `blocks[].self_v` / `.env` (`BlockRef`) | forwarded | the running context in `collect_heap`, the others in `Ctx::forward_roots` (from `Fibers::trace` / `trace_weak`) |
+| `Ctx::regs[sp..]` | none | not roots; an op writes a register before it reads it, and `sp` covers the frame |
+| `Ctx::regs_base: *const Value`, `frames_base` | none | addresses of the `Vec`s (not of the heap), which machine code holds |
+| `Ctx::walking` (`inspect` / `==` / `hash` recursion guards) | none | identities (`Heap::identity`) and raw bits of immediates, not references (builtins.rs `oid`) |
+| `Frame` (base, pc, dst, blk, home, flags ..) | none | indices and serials |
+| `Vm::main`, `globals`, `bmethods` | forwarded | `collect_heap`; `bmethods` of a class being swept are weak (sclass_gc.rs) |
+| `Class::constants` (`ConstTable::map`), `ivars`, `cvars` | forwarded | `collect_heap`; weak for a singleton class being swept |
+| `Class::slots_hint`, `alloc`, `Vm::methods` (`Method`), `visibility`, `crefs` .. | none | `Method::Proc` is an index into `bmethods`; no variant holds a `Value` |
+| `Vm::caches` (`Cache`), `send_cache` (`SendCache`) | none | class, serial, `Method` |
+| `Vm::ivcs` (`IvarCache`) | none | shapes and indices.  A shape may carry `SHAPE_EXT` (the object's bits are compared as they are; the collector clears `EXT`, which is a miss) |
+| `Vm::const_caches` (`ConstCache::value`) | dropped | `const_cache_objects` → `const_changed()` in `Vm::collect` |
+| `Vm::scratch` | window | filled and emptied inside one op (`other_op`'s splat), no allocation between; holds stale words afterwards that nothing reads (`clear` before use) |
+| `Vm::jit_err`, `RubyError::obj` / `extra` / `jump.value` | window | an exception in flight is a Rust value from the raise to `unwind`'s handler or `exception_value`; nothing allocates while it passes (`fill_backtrace` makes Rust data).  A builtin that catches an `Err`, allocates and passes it on must root `exception_obj()` (the same rule as before; the stress run is the check) |
+| `Fibers::xfer`, `Fiber::obj`, `Fiber::block`, each fiber's `Ctx` | forwarded | `Fibers::trace`; a suspended fiber's native stack holds no reference (docs/frames.md 8.3) |
+| `RHash::entries` (key, value), `default`, `default_proc` | forwarded | `RHash::each_value_mut` (`External::trace`); the stored hash is of the identity or the contents, never of the address |
+| `ExceptionData::jump.value` | forwarded | `External::trace` |
+| `ProcData`, `BindingData`, `MethodData` (`self_v`, `env`, `outer` / `blk`, `recv`) | forwarded | the first words of the in-line object (`Kind::inline_values`) |
+| instance variables of objects that are not plain (`Heap::side`) | forwarded | `Collector::trace_side`, rekeyed by the new address in `finish` |
+| symbols (`intern`), `Shapes`, `CompileState`, `eval_cache`, `Code` (`Op::Lit`'s `V`) | none | the compiler has no heap: a literal is an immediate (a String or Float literal is an op that allocates) |
+| thread-locals and statics (vm.rs `NAMING`, `CONST_SERIAL`; regexp_stub.rs `STEPS`, `CACHE`; require.rs; builtins.rs `REPORT_ON_EXCEPTION`; fiber_os.rs) | none | no `Value` |
+| `Rng`, `MathState`, `StringScope`, `attr_locs`, `const_places` | none | no `Value` |
+| array.rs `Plain { path, out }` (`flatten_plain`) | window | takes `&Vm`: cannot allocate |
+
+**Keyed by a `Value`, compared or hashed**
+
+| place | | |
+|---|---|---|
+| a `HashMap` / `HashSet` keyed by `Value` | none | there is none (grep) |
+| `v == w` of two references | — | identity, of two current references (as before: the old handle held the GC count) |
+| `key_hash`, `identity_hash` (hash.rs), `proc.rs` `key`, `oid` (builtins.rs) | — | `Heap::identity` for a reference, `raw()` only after `!is_object()` |
+| `object_id` (builtins.rs) | changed | `8 * identity`; the numbers differ from before (objects get one when asked) |
+| `raw()` in hash.rs (keyword names) | none | Symbols |
+
+**The bits of a reference**
+
+| place | | |
+|---|---|---|
+| `Value::is_object`, `kind()`, `Kind::Object(u32)`, `Value::object`, `object_parts`, `TAG_OBJECT` | changed | `is_object` is `is_ref`'s test; `Kind::Object` has no payload and is tested right after Fixnum; the constructors are gone (`from_addr`, in `heap/` only) |
+| `is_object()` callers (vm.rs 17, jit/rt.rs 9, builtins.rs 5, hash.rs 3, jit/build.rs 3, array.rs 2, float.rs 1, proc.rs 1) | — | all mean "a heap object": nothing to change |
+| `EXC` 0x44, `CONT` 0x54, `UNDEF` 0x34 and the other immediates | none | low bits 100, 1 or 10: never a reference; `false` stays 0 |
+| `POISON` | none | low bits 100: `kind()` reaches its `unreachable!` |
+
+**JIT**
+
+| place | | |
+|---|---|---|
+| machine code's constants (`Kassan::Const`, build.rs's three `Insn::Lit(d, v) if !v.is_object()`) | none | a literal that is a reference is never a constant (and no `Lit` is one: above) |
+| machine registers and the native frame across a call | window | docs/jit.md 3.1: every live value is in its VM register before a call and read again after (5.1); `saved` words at a side exit are copied to registers with no allocation between (`jit_exit`, `exit_buf`) |
+| `Jit::exits`, `exit_moves`, `entries`, `Desc`, `Layout`, `Cells`, `Recv` (the profile), patch points | none | pcs, register numbers, classes, shapes, offsets into `Ctx` (`b_self` / `b_env` are `BlockRef` fields, which are forwarded and read again) |
+| the helpers of jit/rt.rs and jit/enter.rs (`jit_aref`, `jit_getlocal`, `jit_attr_get` ..) | window | they take words from machine code (`Value::from_raw`), read through the accessors and return before any allocation, or call into the VM's ops, which follow the VM's rule |
+| jit/lower.rs truthiness (`v & !NIL`), `flag * TRUE`, Fixnum / flonum tags | none | immediates only |
+| `crates/jissan` | none | no `Value` |
+
+**Changed in C besides the encoding** (each a line of 6.8's table): the constructors on
+`due(bytes)`; `Vm::collect` drains `take_slot_hints`; `Shapes` masks `FROZEN | SHAPE_EXT |
+SHAPE_SIDE`; `Heap::push_slot_to`; main.rs (`Config::from_env`, `init_checks`, the banner,
+`stats_line`); `Place`, `Jump`, `ExceptionData`, `Pending` in `heap2/data.rs`.
+
+jit-3b's merges after 1867449 are checked against this list when they are merged (6.10).
+
+### 6.10 Commit C (and D) as built (heap4-c, 2026-12-22)
+
+Commits, on 1867449 and then merged with master 52390b9 (jit-3b's OSR): the checklist (6.9), **C** the switch, the
+rooting fixes that STRESS with fresh ranges found, **D** the fast paths.  E (rename `heap2` → `heap`) and F (the
+rewrite of docs/gc.md, design.md) are not done.
+
+**C, what changed.**  `Vm::heap` is `heap2::Heap`; heap.rs is deleted (`Place` / `Jump` / `ExceptionData` and the
+`Pending` trait moved to heap2/data.rs).  A reference is the object's address: `Value::is_object` is
+`v & 7 == 0 && v != 0`, `Kind::Object` has no payload and is tested right after Fixnum, `TAG_OBJECT` /
+`Value::object` / `object_parts` are gone.  shape.rs masks `FROZEN | SHAPE_EXT | SHAPE_SIDE` (`shape::BITS`) out of
+a shape word before it indexes the tree.  The typed constructors ask `heap.due(bytes)` first and collect with the
+values they were handed as pending roots; `new_external` boxes the payload before the collection, so the payload is
+traced as a pending root too.  `Vm::collect` drains `take_slot_hints` into `note_slots` (by the real class, not a
+singleton class).  main.rs reads `Config::from_env` before the VM's thread starts (a value that does not parse:
+message and exit 1), calls `init_checks`, and prints the STRESS banner unless `GARUBY_GC_QUIET`.  `object_id`s are
+the header's identity word (numbers differ from before).
+
+**Slots out of line.**  An object that gets more ivars than it was born with moves its slots to a block
+(`SHAPE_EXT`).  Measured on nbody at first: +15 %, because the first instance of a class stayed out of line as long
+as no collection ran and every site that saw it and its in-line siblings missed.  Now `Vm::slots_went_out` notes the
+class's number of slots (the next instances are born with room) and calls `Heap::request_tidy`, which makes the
+next allocation collect unless less than a quarter of the live size was allocated since the last collection (a limit
+against one collection per object); the collector puts the slots back in line.  A cache for an object whose slots
+are not in line (or that is not plain) carries `SLOW_SLOT` (bit 31; in the 16-bit form of a send cache, the sign
+bit) and is served through `Heap::slots` in `other_op` / `ivar_hit_slow`, not in `run_body`.
+
+**D, the fast paths** (4.5).  `Heap::slot` / `set_slot` (ivar hit: compare of the shape word, load at
+`OFF_SLOTS + 8 i`), `env_outer` / `env_var` / `set_env_var` (GetLocal / SetLocal), `elems` / `elems_mut` (after
+`class == ARRAY`), used by `run_body`, `send_op_other`'s attr hits, and the JIT's helpers in jit/rt.rs.  They test
+nothing in a release build and assert in a checking build; what the caller must have compared is docs/unsafe.md
+4.1, 7.  No machine code reads the heap in line (stage 4).  Two findings on the way:
+- a `#[cold]` call inside `run_body` for the slow hit cost loop +0.87 % (hot variables went to the stack): the slow
+  hit is in `other_op`;
+- LLVM merged the two tests of `is_object` in `send_op` into six flag instructions; giving each test its own target
+  (`send_op_full` / a cold `send_op_false`) keeps four (callgrind: fib −1 instruction per call there).
+
+**Rooting leaks found** (step 3 of the brief).  crates/garuby/tests/rb (its .rb files, 380 at the end) under `GARUBY_GC_STRESS=1
+GARUBY_GC_BACKING=fresh-ranges`, interpreter and `GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1`: 0 files fault (the build of
+C, and the final tree).  The whole rubyharness under the same (`make test STRESS=1 INTERP="env GARUBY_GC_BACKING=fresh-ranges …"`)
+on the build of C: WHOLE_CRASH 31.  All were builtins that kept a reference in a Rust variable across a call into
+Ruby.  They are older than the switch: the old heap moved objects too, and in a release build a stale handle read
+whichever object had its index after the collection (a wrong answer or a panic of a safe `Vec`, never a fault; only
+a checking build compared the GC count, and the whole suite was not run with one).  Commit b9d271f's message says
+"the handles of the old heap hid it", which is this:
+- random.rs: Array#sample / shuffle / shuffle! kept the receiver and the `random:` object across the object's
+  `rand` (`Src::Obj(Value)` is now `Src::Reg(i)` / `Src::Root(i)`, read at each use);
+- array.rs: Array#min / max (`ary_best` stored the unrooted `v` as the best after `<=>`, and read `best` after the
+  block), `pair_cmp` (Enumerable#minmax; the pair and the block's result across the calls), `nb_cmp` (min(n) / max(n)
+  with a block), Range#min / max (the ends across `<=>`);
+- float.rs `negative_pow`: the real part across the allocation of the imaginary part;
+- vm.rs `check_special_global`: `$0 =` / `$. =` kept the value across `to_str` / `to_int`.
+After the fixes the 31 files run to the end under the checking build.  To find the places, a checking build now
+panics with the builtin's name when a builtin returns a stale reference (`Vm::invoke`), and `Vm::check_roots` names
+the frame and register (or `roots[i]`) that holds one before each collection (the collector only says "a stale
+root").  Semispaces cannot catch a reference that is two collections old (its address is in the space in use again):
+fresh ranges can.
+
+**Tests added**: heap2/tests.rs `faults_on_a_fiber_stack` (6.5.5): a stale reference followed on a Fiber's stack
+dies with the handler's message ("of collection 0 (now 1)"), and running into the stack's guard page dies of
+SIGSEGV without that message.
+
+**Instruction counts** (`instructions:u`, min of 3, bench.sh of gates/jit-3; before = master 3d8356d, after = the
+tree merged with it, 7484523.  The first merged tree, 7977957 against master 52390b9, had the same counts without
+the JIT; both rounds are in gates/heap-4/heap4-c-bench.txt):
+
+| bench | no JIT before | no JIT after | `GARUBY_JIT=1` before | `GARUBY_JIT=1` after |
+|---|---:|---:|---:|---:|
+| fib | 10,095,809,590 | 9,916,640,710 | 1,228,526,008 | 1,228,516,597 |
+| tak | 33,153,833,504 | 32,558,576,385 | 4,459,625,048 | 4,459,620,249 |
+| loop | 5,717,764,196 | 5,717,760,389 | 568,743,115 | 568,736,662 |
+| gcd | 7,041,552,529 | 7,023,550,150 | 789,415,174 | 789,408,941 |
+| optcarrot | 47,853,060,509 | 45,337,649,487 | 29,553,782,838 | 26,483,586,977 |
+| nbody | 14,984,875,925 | 14,240,678,236 | 4,981,968,626 | 4,697,135,626 |
+| mandelbrot | 6,915,458,070 | 6,911,388,847 | 1,791,047,179 | 1,786,707,919 |
+| binary_trees | 9,334,048,106 | 7,135,766,714 | 7,385,385,455 | 5,104,966,239 |
+| alloc_small | 19,797,210,097 | 12,068,268,651 | 19,406,155,194 | 11,573,198,968 |
+| blocks | 3,689,351,934 | 3,389,118,300 | 2,692,494,373 | 2,346,362,941 |
+| yield | 5,817,639,839 | 5,482,081,135 | 1,717,639,380 | 1,322,002,636 |
+
+No bench is above its count before.  alloc_small meets its target (≤ 15G).  **binary_trees misses its target**
+(≤ 7G) by 1.9 %: what is left is the call path of `Class#new`, not the heap (callgrind: `send_slow` about 10 %,
+`invoke` 9 %, `other_op` 9 %, `class_new` 5 %, `send_kw` 5 %; the collector's `drain` 1.4 %) — docs/todo.md.
+`p 1`: 17,664,202 → 17,659,362.  fib per call ((fib(30) − fib(20)) / 2,670,646): 337.5 → 331.5.  Optcarrot's
+checksum is 59662.
+
+**unsafe**: `grep -rn unsafe crates/*/src | wc -l` 101 → 102 (a comment line; no new `unsafe` block.  The unchecked
+accessors of D are a new rule that callers keep, docs/unsafe.md 4.1, 7).
+
+**Checks run on the first merged tree** (7977957 = master 52390b9 merged; raw output in
+`~/ruby/src/trials/2026-12-22-garuby-jit-teams/gates/heap-4/heap4-c-*.txt`):
+
+| check | result |
+|---|---|
+| `cargo build --release`, `cargo test --release` | warnings 0; lib 43 passed / 5 ignored, run.rs 24 passed |
+| `cargo test` (debug: fresh ranges by default) | lib 43 passed / 5 ignored, run.rs 24 passed (2,018 s) |
+| `make test` | PASS 422,067, FAIL 477,407, CRASH 0, WHOLE_CRASH 0, TIMEOUT 2: the same five numbers as jit-3b's run of its tree on the same day's suite (422,067 / 477,407 / 0 / 0 / 2) |
+| `make test STRESS=1` with `GARUBY_GC_BACKING=fresh-ranges` | PASS 417,564, FAIL 476,981, CRASH 0, WHOLE_CRASH 0 (the build of C: 31), TIMEOUT 4 |
+| `make test JIT=1 STRESS=1` | PASS 417,594, FAIL 476,974, CRASH 0, WHOLE_CRASH 0, TIMEOUT 2 |
+| Miri, `cargo +nightly miri test -p garuby --lib heap2::` | 28 passed, 5 ignored, no undefined behavior (1,033 s) |
+| STRESS is on | tests/rb/fiber_builtin.rb: 0 collections without, 21,137 with `GARUBY_GC_STRESS=1` |
+
+Not compared on the same suite: the two STRESS runs (rubyharness grew since the last ones: heap-3's STRESS run had
+PASS 415,567 and TIMEOUT 1, jit-3's `JIT=1 STRESS=1` PASS 416,647, WHOLE_CRASH 1 and TIMEOUT 1; that WHOLE_CRASH,
+cov_implconv349_1202.rb at random.rs:523, is one of the leaks fixed here).  The TIMEOUTs past the known
+bf25_invalid_retry_1218.rb are const_owner_weak_1120.rb, cov_comb304_1201.rb and inspect_addr_order_1206.rb (the first
+and the last only with fresh ranges, cov_comb304 also in `JIT=1 STRESS=1`).  Timed alone under STRESS on the loaded
+machine (load about 30, a limit of 100 s; master / this tree / this tree with fresh ranges):
+const_owner_weak 90 s / 65 s / over the limit (201,921 collections), cov_comb304 over the limit in all three,
+inspect_addr_order over / 62 s (200,066 collections) / over.  Fresh ranges cost two system calls per collection.
+They are slow under STRESS before and after, not hangs; they are not added to the skip list.
+
+**Checks run on the final tree** (7484523 = master 3d8356d merged, jit3b-builtin and the passes over KASSAN;
+`heap2/` is the same as in 7977957): `cargo build --release` warnings 0; `cargo test --release` lib 50 passed / 5
+ignored, run.rs 25 passed; `make test` PASS 421,831, FAIL 477,692, CRASH 0, WHOLE_CRASH 0, TIMEOUT 2 (jit-3b's run
+of its tree within the hour: 421,797 / 477,677 / 0 / 0 / 2); `make test JIT=1 STRESS=1` PASS 418,026, FAIL 477,430,
+CRASH 0, WHOLE_CRASH 0, TIMEOUT 1 (jit-3b's: 416,485 / 476,067 / 0 / 1 / 2); crates/garuby/tests/rb (380 files)
+under `GARUBY_GC_STRESS=1 GARUBY_GC_BACKING=fresh-ranges`, interpreter and `GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1`: no
+file faults or panics.  Not run again on the final tree: the whole `make test STRESS=1` with fresh ranges, `cargo
+test` in a debug build, Miri.  `p 1` and fib per call above are of the first merged tree.
+
+**After the last merge** (master 180866e, the passes over KASSAN on by default again; it arrived while the checks
+above ran): `cargo build --release` warnings 0, `cargo test --release` lib 50 passed / 5 ignored, run.rs 25 passed,
+and crates/garuby/tests/rb under STRESS with fresh ranges (interpreter and JIT) with no fault.  The three `make
+test` and the instruction counts were not run again on it (the counts with the JIT change with the passes).
+
 ## 7. What it costs the interpreter, and the risks
 
 Expected instruction counts (estimates; each is a gate above):

@@ -1,7 +1,7 @@
 use super::*;
 use crate::bigint::BigInt;
 use crate::hash::RHash;
-use crate::heap::{ExceptionData, Jump, Place};
+use super::{ExceptionData, Jump, Place};
 use crate::insn::{FuncId, Sym};
 use crate::value::{ClassId, Value};
 use std::cell::Cell;
@@ -142,11 +142,9 @@ fn values() {
     assert_eq!(Value::from_i32(7), fix(7));
     assert_eq!(Value::class(ClassId::ARRAY).as_class(), Some(ClassId::ARRAY));
     assert!(Value::fixnum(Value::FIXNUM_MAX + 1).is_none() && !Value::NIL.truthy() && !Value::FALSE.truthy() && fix(0).truthy());
-    // Today's handle (heap.rs) and an address are never taken for each other.
-    assert!(!Value::object(1, 0).is_ref() && !Value::object(u32::MAX, u16::MAX).is_ref());
     let mut h = Heap::new(cfg(Backing::Alloc, 0));
     let o = h.new_object(ClassId::OBJECT, 0, 0);
-    assert!(o.is_ref() && !o.is_object() && !o.is_fixnum() && !o.is_flonum() && o.truthy());
+    assert!(o.is_ref() && o.is_object() && !o.is_fixnum() && !o.is_flonum() && o.truthy());
 }
 
 #[test]
@@ -1046,6 +1044,56 @@ fn other_faults_stay() {
     let (signal, err) = child("child_overflow", 0);
     // std's handler still gets a stack overflow (it prints and aborts).
     assert!(signal == Some(6) && err.contains("has overflowed its stack") && !err.contains("stale"), "{signal:?} {err}");
+}
+
+/// A fiber (fiber_os.rs) that follows a stale reference, or runs off its stack.
+struct OnFiber {
+    stacks: Vec<crate::fiber_os::Stack<OnFiber>>,
+    mini: Mini,
+    stale: Option<Value>,
+}
+
+impl crate::fiber_os::Host for OnFiber {
+    fn stack(&mut self, i: usize) -> &mut crate::fiber_os::Stack<Self> { &mut self.stacks[i] }
+    fn fiber_main(&mut self) -> ! {
+        fn deep(n: u64) -> u64 {
+            let pad = std::hint::black_box([n; 64]);
+            if n == 0 { 0 } else { std::hint::black_box(deep(n - 1) + pad[1]) }
+        }
+        match self.stale {
+            Some(v) => eprintln!("len {:?}", self.mini.heap.array(v).map(|e| e.len())),
+            None => eprintln!("depth {}", deep(u64::MAX)),
+        }
+        std::process::exit(0)
+    }
+}
+
+/// The child of `faults_on_a_fiber_stack`: `HEAP2_CHILD` 1 follows a stale reference there, 0
+/// runs into the stack's guard page.
+#[test]
+#[ignore]
+fn child_fiber() {
+    let Some(n) = in_child() else { return };
+    let c = cfg(Backing::FreshRanges, 0);
+    assert!(init_checks(&c));
+    let mut m = Mini::new(c);
+    let a = m.heap.new_array(ClassId::ARRAY, &[fix(1)]);
+    m.collect();
+    let mut h = OnFiber { stacks: vec![crate::fiber_os::Stack::thread(), crate::fiber_os::Stack::new().unwrap()], mini: m, stale: (n == 1).then_some(a) };
+    crate::fiber_os::switch(&mut h, 0, 1);
+}
+
+#[test]
+fn faults_on_a_fiber_stack() {
+    if cfg!(miri) {
+        return;
+    }
+    // The handler runs on the thread's alternate stack, whichever stack faulted.
+    let (signal, err) = child("child_fiber", 1);
+    assert!(signal == Some(6) && err.contains("garuby: a stale reference 0x") && err.contains(" of collection 0 (now 1)") && !err.contains("len "), "{signal:?} {err}");
+    // A fiber's guard page is no range of the heap and no stack std knows: the plain SIGSEGV it was.
+    let (signal, err) = child("child_fiber", 0);
+    assert!(signal == Some(11) && !err.contains("stale") && !err.contains("depth "), "{signal:?} {err}");
 }
 
 #[test]

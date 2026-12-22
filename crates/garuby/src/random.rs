@@ -170,8 +170,26 @@ fn seed_value(s: i64) -> Value { Value::fixnum(s).expect("a seed is a fixnum") }
 #[derive(Clone, Copy)]
 enum Src {
     Gen(usize),
-    /// Any other object: `obj.rand(limit + 1)`.
-    Obj(Value),
+    /// Any other object: `obj.rand(limit + 1)`.  The object is read again at each use (its
+    /// `rand` may collect): from a register, or from a root that `end_src` pops.
+    Reg(usize),
+    Root(usize),
+}
+
+/// The object of a source that is not a generator.
+fn src_obj(vm: &Vm, s: Src) -> Value {
+    match s {
+        Src::Reg(i) => vm.ec.regs[i],
+        Src::Root(i) => vm.root(i),
+        Src::Gen(_) => unreachable!("a generator"),
+    }
+}
+
+/// Ends a source that `src_of` made (the last root pushed).
+fn end_src(vm: &mut Vm, s: Src) {
+    if let Src::Root(_) = s {
+        vm.pop_root();
+    }
 }
 
 fn default_idx(vm: &mut Vm) -> usize {
@@ -207,7 +225,7 @@ fn src_of(vm: &mut Vm, v: Value) -> Src {
     }
     match v.kind() {
         Kind::Class(c) if Some(c) == random_class(vm) => return Src::Gen(default_idx(vm)),
-        Kind::Object(_) => {
+        Kind::Object => {
             let i = vm.get_ivar(v, intern("@__rng"));
             if i.is_fixnum() {
                 return Src::Gen(i.as_fixnum() as usize);
@@ -215,20 +233,23 @@ fn src_of(vm: &mut Vm, v: Value) -> Src {
         }
         _ => {}
     }
-    Src::Obj(v)
+    Src::Root(vm.push_root(v))
 }
 
 fn recv_src(vm: &mut Vm, a: &Args) -> Src {
     let r = vm.recv(a);
-    src_of(vm, r)
+    let s = src_of(vm, r);
+    // The receiver has a register of its own.
+    end_src(vm, s);
+    if let Src::Root(_) = s { Src::Reg(a.at) } else { s }
 }
 
 fn limited(vm: &mut Vm, s: Src, limit: u64, top: usize) -> Result<u64> {
     match s {
         Src::Gen(i) => Ok(vm.rng.gens[i].limited(limit)),
-        Src::Obj(o) => {
+        s => {
             let lim = Value::fixnum(limit as i64 + 1).unwrap_or(Value::NIL);
-            let v = vm.send(o, intern("rand"), &[lim], top)?;
+            let v = vm.send(src_obj(vm, s), intern("rand"), &[lim], top)?;
             if !v.is_fixnum() {
                 return err(ClassId::TYPE_ERROR, "no implicit conversion into Integer");
             }
@@ -247,8 +268,8 @@ fn limited(vm: &mut Vm, s: Src, limit: u64, top: usize) -> Result<u64> {
 fn real(vm: &mut Vm, s: Src, excl: bool, top: usize) -> Result<f64> {
     match s {
         Src::Gen(i) => Ok(vm.rng.gens[i].real(excl)),
-        Src::Obj(o) => {
-            let b = vm.send(o, intern("bytes"), &[Value::fixnum(8).unwrap()], top)?;
+        s => {
+            let b = vm.send(src_obj(vm, s), intern("bytes"), &[Value::fixnum(8).unwrap()], top)?;
             let b = vm.string_bytes(b).map(|b| b.to_vec()).unwrap_or_default();
             if b.len() < 8 {
                 return err(ClassId::TYPE_ERROR, "bytes must return a String of 8 bytes");
@@ -314,9 +335,9 @@ fn rand_range(vm: &mut Vm, s: Src, r: Value, top: usize) -> Result<Option<Option
 
 /// limited_big_rand: [0, limit] for a limit past a fixnum, 32 bits at a time from the top.
 fn limited_big(vm: &mut Vm, s: Src, limit: &BigInt, top: usize) -> Result<BigInt> {
-    if let Src::Obj(o) = s {
+    if !matches!(s, Src::Gen(_)) {
         let lim = vm.new_integer(limit.add(&BigInt::from_i64(1)));
-        let v = vm.send(o, intern("rand"), &[lim], top)?;
+        let v = vm.send(src_obj(vm, s), intern("rand"), &[lim], top)?;
         let Some(b) = vm.big_of(v) else { return err(ClassId::TYPE_ERROR, "no implicit conversion into Integer") };
         if b.neg || b.cmp(limit) == std::cmp::Ordering::Greater {
             return err(ClassId::RANGE_ERROR, "random number out of range");
@@ -480,9 +501,12 @@ pub fn define(vm: &mut Vm) {
     let ary = ClassId::ARRAY;
     vm.def(ary, "shuffle!", -1, |vm, a| {
         let s = shuffle_src(vm, &a)?;
+        let n = vm.array(vm.recv(&a)).unwrap().len();
+        let swaps = shuffle_swaps(vm, s, n, a.top());
+        end_src(vm, s);
+        let swaps = swaps?;
+        // After the object's `rand`, which may collect.
         let me = vm.recv(&a);
-        let n = vm.array(me).unwrap().len();
-        let swaps = shuffle_swaps(vm, s, n, a.top())?;
         vm.with_array(me, |arr| {
             for (i, j) in swaps {
                 if i < arr.len() && j < arr.len() {
@@ -494,9 +518,12 @@ pub fn define(vm: &mut Vm) {
     });
     vm.def(ary, "shuffle", -1, |vm, a| {
         let s = shuffle_src(vm, &a)?;
-        let me = vm.recv(&a);
-        let mut e = vm.array(me).unwrap().to_vec();
-        let swaps = shuffle_swaps(vm, s, e.len(), a.top())?;
+        let n = vm.array(vm.recv(&a)).unwrap().len();
+        let swaps = shuffle_swaps(vm, s, n, a.top());
+        end_src(vm, s);
+        let swaps = swaps?;
+        // After the object's `rand`, which may collect.
+        let mut e = vm.array(vm.recv(&a)).unwrap().to_vec();
         for (i, j) in swaps {
             if i < e.len() && j < e.len() {
                 e.swap(i, j);
@@ -511,16 +538,19 @@ pub fn define(vm: &mut Vm) {
         }
         let rv = keyword_arg(vm, &a, "random");
         let s = src_of(vm, rv);
-        let me = vm.recv(&a);
         let top = a.top();
-        let len = vm.array(me).unwrap().len();
+        let len = vm.array(vm.recv(&a)).unwrap().len();
+        // The receiver is read again after the object's `rand`, which may collect.
         if argc == 0 {
-            let i = if len < 2 { 0 } else { limited(vm, s, len as u64 - 1, top)? as usize };
-            return Ok(vm.array(me).and_then(|e| e.get(i).copied()).unwrap_or(Value::NIL));
+            let i = if len < 2 { Ok(0) } else { limited(vm, s, len as u64 - 1, top) };
+            end_src(vm, s);
+            let i = i? as usize;
+            return Ok(vm.array(vm.recv(&a)).and_then(|e| e.get(i).copied()).unwrap_or(Value::NIL));
         }
-        let n = count_arg(vm, &a).or_else(|_| err(ClassId::ARGUMENT_ERROR, "negative sample number"))?.min(len);
-        let idx = sample_indexes(vm, s, len, n, top)?;
-        let e = vm.array(me).unwrap();
+        let idx = count_arg(vm, &a).or_else(|_| err(ClassId::ARGUMENT_ERROR, "negative sample number")).and_then(|n| sample_indexes(vm, s, len, n.min(len), top));
+        end_src(vm, s);
+        let idx = idx?;
+        let e = vm.array(vm.recv(&a)).unwrap();
         let out: Vec<Value> = idx.into_iter().filter_map(|i| e.get(i).copied()).collect();
         Ok(vm.new_array(out))
     });

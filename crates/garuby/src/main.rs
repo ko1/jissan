@@ -64,6 +64,12 @@ fn main() {
     // before its end, for what a builtin uses past the check.
     const STACK_BYTES: usize = 256 << 20;
     const NATIVE_MARGIN: usize = 32 << 20;
+    // The heap's settings; the heap itself is made on the interpreter's thread (docs/heap2.md 6.5.4).
+    let heap_cfg = garuby::heap2::Config::from_env().unwrap_or_else(|e| die(&e));
+    garuby::heap2::init_checks(&heap_cfg);
+    if let Some(b) = garuby::heap2::stress_banner(&heap_cfg).filter(|_| std::env::var_os(garuby::heap2::config::QUIET).is_none()) {
+        eprintln!("{b}");
+    }
     let file_name = file.clone();
     // On the thread of the large stack: the parse and the compilation too (and those of `require`).
     let run = move || {
@@ -115,7 +121,7 @@ fn main() {
             return Ok(());
         }
         let out = Box::new(std::io::BufWriter::new(std::io::stdout()));
-        let mut vm = vm::Vm::new(st, out);
+        let mut vm = vm::Vm::new(st, out, heap_cfg);
         let jit_stats = jit.stats != 0;
         vm.set_jit(jit);
         for u in units {
@@ -126,9 +132,8 @@ fn main() {
         vm.set_requires(&requires);
         vm.set_native_limit(STACK_BYTES - NATIVE_MARGIN);
         let r = vm.run_main(&file);
-        if std::env::var("GARUBY_GC_STATS").is_ok_and(|v| v == "1") {
-            let s = vm.gc_stats();
-            eprintln!("gc: {} collections, {} bytes allocated, {} bytes live after the last one, {} objects at the end, {} classes and modules ({} slots)", s.collections, s.total_bytes, s.live_bytes, vm.heap_len(), vm.class_count(), vm.class_slots());
+        if std::env::var(garuby::heap2::config::STATS).is_ok_and(|v| v == "1") {
+            eprintln!("{}", vm.gc_stats_line());
         }
         if jit_stats {
             eprint!("{}", vm.jit_stats());
