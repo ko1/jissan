@@ -43,6 +43,8 @@ pub struct Code {
     /// The bytes as installed (`--jit-dump=asm`).
     pub bytes: Vec<u8>,
     pub patch_points: Vec<PatchSite>,
+    /// The offset of each block's code, in layout order.
+    pub blocks: Vec<(crate::tossan::Block, usize)>,
 }
 
 pub struct Jit {
@@ -63,7 +65,7 @@ impl Jit {
         let entry = self.mem.install(&a.bytes)?;
         let patch_points =
             a.patch_points.iter().map(|p| PatchSite { exit: p.exit, at: entry + p.at, stub: entry + p.stub }).collect();
-        Ok(Code { entry, bytes: a.bytes, patch_points })
+        Ok(Code { entry, bytes: a.bytes, patch_points, blocks: a.blocks })
     }
 
     /// Installs bytes made with the assembler directly (stubs that are not TOSSAN).

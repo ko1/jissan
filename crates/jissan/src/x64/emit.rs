@@ -140,13 +140,29 @@ pub fn assemble(f: &Func, opts: &Options) -> Assembled {
         blocks.push((b, e.a.here()));
         e.block(b, order.get(n + 1).copied());
     }
+    // A stub is its moves and its exit's argument; the call and the return are shared by the
+    // stubs of one helper (docs/jit-survey.md C4).
+    let mut tails: Vec<(usize, Label)> = Vec::new();
     for s in std::mem::take(&mut e.stubs) {
         let exit = &f.exits[s.exit.0 as usize];
         e.a.bind(s.label);
         e.parallel(s.moves);
+        e.a.mov_ri(R10, exit.arg);
+        let tail = match tails.iter().find(|(h, _)| *h == exit.helper) {
+            Some(&(_, l)) => l,
+            None => {
+                let l = e.a.label();
+                tails.push((exit.helper, l));
+                l
+            }
+        };
+        e.a.jmp(tail);
+    }
+    for (helper, tail) in tails {
+        e.a.bind(tail);
         e.a.mov_rr(RDI, R12);
-        e.a.mov_ri(RSI, exit.arg);
-        let l = e.pool(exit.helper);
+        e.a.mov_rr(RSI, R10);
+        let l = e.pool(helper);
         e.a.call_m(Addr::Rip(l));
         e.leave();
     }
