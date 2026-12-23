@@ -119,6 +119,7 @@ op_entries! {
     jit_attr_get(r: Value::from_raw, site: low);
     jit_attr_set(r: Value::from_raw, x: Value::from_raw, site: low);
     jit_const(frame: id, ic: low);
+    jit_cref(frame: id);
     jit_to_array(x: Value::from_raw);
     jit_array_element(x: Value::from_raw, i: low);
     jit_new_float(bits: id, frame: id);

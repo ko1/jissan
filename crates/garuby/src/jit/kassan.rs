@@ -109,6 +109,12 @@ pub enum Kassan {
     /// A patch point for the builtin that the instructions after it stand for
     /// (`Kfunc::deps[dep]`): leaves by `state` once a method table changed for its name.
     GuardMethod { dep: u32, state: Value },
+    /// Leaves by `state` unless the frame's lexical scope is `cref`, which the constants of the
+    /// body were found in.  `block`: the function is a block's, whose record is made if it was
+    /// not; a method's is of the scope if its caller's machine code wrote it (`Jit::scopes`).
+    GuardCref { cref: u32, block: bool, state: Value },
+    /// The value of the constant `key` (`Jit::const_keys`), after the patch point for it.
+    LoadConst { dst: Value, key: u32 },
     /// A builtin of one Float (`a` as `FloatArith`'s operands; so is the result).  Leaves by
     /// `state` if a result with a word has no flonum; `Sqrt` also for a negative number or
     /// NaN (the builtin raises for the first).
@@ -351,6 +357,9 @@ pub struct AttrSite {
     pub writer: bool,
 }
 
+/// In `Kfunc::deps`, in place of a class: the dependency is a constant.
+pub const CONST_DEP: u32 = u32::MAX;
+
 pub struct Kfunc {
     pub f: Func<Kassan>,
     pub snaps: Vec<Snap>,
@@ -387,7 +396,7 @@ pub struct Kfunc {
     /// Of `builtins`: those with a helper, and where the arguments are in the pool.
     pub leaves: std::collections::HashMap<u32, (Leaf, u32)>,
     /// What the `GuardMethod`s stand for: (the receiver's class, the method's name).  As
-    /// `Jit::deps` has the native calls.
+    /// `Jit::deps` has the native calls.  Or a constant: (`CONST_DEP`, its key).
     pub deps: Vec<(u32, u32)>,
     /// The block its `yield`s expect, and by the pc of a `yield` that it takes: the site's
     /// descriptor (`Jit::descs`).
@@ -405,7 +414,7 @@ impl Kassan {
     pub fn state(&self) -> Option<Value> {
         match *self {
             GuardFixnum { state, .. } | GuardFlonum { state, .. } | GuardNotRedefined { state, .. } | FixnumArith { state, .. } | FloatArith { state, .. } | IntToFloat { state, .. } | Call { state, .. } | Attr { state, .. } | Leave { state } => Some(state),
-            NumToFloat { state, .. } | GuardIs { state, .. } | GuardMethod { state, .. } | FloatUn { state, .. } | FloatToInt { state, .. } => Some(state),
+            NumToFloat { state, .. } | GuardIs { state, .. } | GuardMethod { state, .. } | GuardCref { state, .. } | FloatUn { state, .. } | FloatToInt { state, .. } => Some(state),
             GuardClass { state, .. } | GuardRoom { state, .. } | Heap { state, .. } | Bail { state } => Some(state),
             _ => None,
         }
@@ -420,19 +429,19 @@ impl Inst for Kassan {
     fn def(&self) -> Option<Value> {
         match *self {
             Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } | FloatArith { dst: d, .. } | FloatCmp { dst: d, .. } | IntToFloat { dst: d, .. } | FloatOrInterp { dst: d, .. } | Call { dst: d, .. } | Attr { dst: d, .. } => Some(d),
-            NumToFloat { dst: d, .. } | FloatUn { dst: d, .. } | FloatToInt { dst: d, .. } => Some(d),
+            NumToFloat { dst: d, .. } | FloatUn { dst: d, .. } | FloatToInt { dst: d, .. } | LoadConst { dst: d, .. } => Some(d),
             Interp { dst, .. } | Heap { dst, .. } => dst,
             Finish { dst, .. } => Some(dst),
-            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | GuardIs { .. } | GuardMethod { .. } | Leave { .. } | GuardClass { .. } | GuardRoom { .. } | CountRun { .. } | Bail { .. } => None,
+            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | GuardIs { .. } | GuardMethod { .. } | GuardCref { .. } | Leave { .. } | GuardClass { .. } | GuardRoom { .. } | CountRun { .. } | Bail { .. } => None,
         }
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
         match self {
             Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } | FloatArith { dst: d, .. } | FloatCmp { dst: d, .. } | IntToFloat { dst: d, .. } | FloatOrInterp { dst: d, .. } | Call { dst: d, .. } | Attr { dst: d, .. } => Some(d),
-            NumToFloat { dst: d, .. } | FloatUn { dst: d, .. } | FloatToInt { dst: d, .. } => Some(d),
+            NumToFloat { dst: d, .. } | FloatUn { dst: d, .. } | FloatToInt { dst: d, .. } | LoadConst { dst: d, .. } => Some(d),
             Interp { dst, .. } | Heap { dst, .. } => dst.as_mut(),
             Finish { dst, .. } => Some(dst),
-            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | GuardIs { .. } | GuardMethod { .. } | Leave { .. } | GuardClass { .. } | GuardRoom { .. } | CountRun { .. } | Bail { .. } => None,
+            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | GuardIs { .. } | GuardMethod { .. } | GuardCref { .. } | Leave { .. } | GuardClass { .. } | GuardRoom { .. } | CountRun { .. } | Bail { .. } => None,
         }
     }
     fn operands(&self, f: &mut dyn FnMut(Value)) {
@@ -441,7 +450,7 @@ impl Inst for Kassan {
     }
     fn operands_mut(&mut self, f: &mut dyn FnMut(&mut Value)) {
         match self {
-            Const(..) | Snapshot { .. } | Interp { .. } | Finish { .. } | CountRun { .. } => {}
+            Const(..) | LoadConst { .. } | Snapshot { .. } | Interp { .. } | Finish { .. } | CountRun { .. } => {}
             GuardClass { v, state, .. } => {
                 f(v);
                 f(state);
@@ -451,7 +460,7 @@ impl Inst for Kassan {
                 f(v);
                 f(state);
             }
-            GuardNotRedefined { state, .. } | GuardMethod { state, .. } | Call { state, .. } | Leave { state } => f(state),
+            GuardNotRedefined { state, .. } | GuardMethod { state, .. } | GuardCref { state, .. } | Call { state, .. } | Leave { state } => f(state),
             FixnumArith { a, b, state, .. } | FloatArith { a, b, state, .. } => {
                 f(a);
                 f(b);
@@ -499,6 +508,8 @@ impl Inst for Kassan {
             NumToFloat { dst, v, state } => write!(f, "{dst} = num_to_float {v} @{state}"),
             GuardIs { v, bits, state } => write!(f, "guard_is {v}, {bits:#x} @{state}"),
             GuardMethod { dep, state } => write!(f, "guard_method d{dep} @{state}"),
+            GuardCref { cref, state, .. } => write!(f, "guard_cref {cref} @{state}"),
+            LoadConst { dst, key } => write!(f, "{dst} = load_const k{key}"),
             FloatUn { op, dst, a, state } => write!(f, "{dst} = float_{} {a} @{state}", low(format!("{op:?}"))),
             FloatToInt { dst, a, state } => write!(f, "{dst} = float_to_int {a} @{state}"),
             FloatOrInterp { op, dst, a, b, inst, uses, .. } => {
@@ -569,7 +580,10 @@ impl fmt::Display for Kfunc {
             writeln!(f, "inlined: {}func{func}, {insts} instructions, {bails} bails", "  ".repeat(*depth as usize))?;
         }
         for (i, (class, name)) in self.deps.iter().enumerate() {
-            writeln!(f, "d{i}: class {class}, :{}", crate::insn::Sym(*name).name())?;
+            match *class {
+                CONST_DEP => writeln!(f, "d{i}: constant k{name}")?,
+                _ => writeln!(f, "d{i}: class {class}, :{}", crate::insn::Sym(*name).name())?,
+            }
         }
         Ok(())
     }
@@ -753,7 +767,7 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                 FloatOrInterp { a, b, uses: l, .. } | Attr { recv: a, arg: b, uses: l, .. } => [a, b].iter().chain(l.get(&f.pool)).for_each(|v| value(*v)),
                 Snapshot { vals: l, .. } | Interp { uses: l, .. } | Call { uses: l, .. } | Heap { uses: l, .. } | Finish { vals: l, .. } => l.get(&f.pool).iter().for_each(|v| value(*v)),
                 GuardClass { v, .. } => value(v),
-                Const(..) | GuardNotRedefined { .. } | GuardMethod { .. } | Leave { .. } | GuardRoom { .. } | CountRun { .. } | Bail { .. } => {}
+                Const(..) | LoadConst { .. } | GuardNotRedefined { .. } | GuardMethod { .. } | GuardCref { .. } | Leave { .. } | GuardRoom { .. } | CountRun { .. } | Bail { .. } => {}
             }
             if matches!(inst, Leave { .. }) && (i + 1 != b.insts.len() || !matches!(b.term, Term::Unreachable)) {
                 errs.push(format!("{at}: a leave that does not end its block"));

@@ -134,6 +134,10 @@ impl Vm<'_> {
         if s.path.len() > MAX_DEPTH {
             return Err("too deep");
         }
+        // (its constants are those of one scope)
+        if !self.jit_one_scope(c.func, c.cref) {
+            return Err("several lexical scopes");
+        }
         if self.jit.no_clone.contains(&c.func) {
             return Err("its clones left too often");
         }
@@ -182,7 +186,8 @@ impl Vm<'_> {
         if this && self.jit.opts.heap {
             self.jit_ivar_caches(code);
         }
-        let sites = self.jit_clone_sites(code, ClassId(c.class));
+        let mut sites = self.jit_clone_sites(code, ClassId(c.class));
+        sites.consts = self.jit_const_sites(c.func, c.cref, code);
         let Ok((mut k, _)) = build::build(f, map, code, &self.jit.profile, &sites, made > 1, true, false, None) else { return Err("not built") };
         if !inline::cut(&mut k) || k.f.blocks[0].insts.iter().any(|i| matches!(i, Kassan::Bail { .. })) {
             return Err("an op with no form in line");

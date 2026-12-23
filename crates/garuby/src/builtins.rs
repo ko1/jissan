@@ -2634,6 +2634,7 @@ fn module_const_defined(vm: &mut Vm) {
         let Some(v) = vm.classes[c.0 as usize].constants.remove(&name) else {
             return err_named(ClassId::NAME_ERROR, format!("constant {}::{} not defined", vm.class_display(c), name.name()), name, Value::class(c));
         };
+        vm.consts_changed(Some(name), false);
         vm.forget_const_place(c, name);
         Ok(v)
     });
@@ -2680,6 +2681,7 @@ fn module_const_defined(vm: &mut Vm) {
             }
             vm.classes[c.0 as usize].constants.set_deprecated(name);
             vm.any_deprecated_consts = true;
+            vm.consts_changed(Some(name), true);
         }
         Ok(vm.recv(&a))
     });

@@ -197,6 +197,27 @@ impl Default for Cells {
     fn default() -> Self { Cells([0; CELLS]) }
 }
 
+/// The constants that machine code reads without the interpreter: at most so many.
+pub const CONSTS: usize = 512;
+/// A constant found changed this often is the interpreter's from then on.
+pub const MAX_CONST_CHANGES: u8 = 3;
+
+/// `Jit::const_vals`: at a fixed place in the VM, as `Cells`.  Roots of the collector.
+pub struct ConstVals(pub(crate) [crate::value::Value; CONSTS]);
+
+impl Default for ConstVals {
+    fn default() -> Self { ConstVals([crate::value::Value::NIL; CONSTS]) }
+}
+
+/// A constant that a body depends on: `name` as the scope `cref` finds it.
+#[derive(Clone, Copy, Debug)]
+pub struct ConstKey {
+    pub name: u32,
+    pub cref: u32,
+    /// How often it was found changed.
+    pub changes: u8,
+}
+
 /// Where machine code finds what a native call reads and writes: the fields of a frame
 /// record, and (from the VM) the frame serial, the limit of native calls and the cells.
 #[derive(Clone, Copy, Debug)]
@@ -227,6 +248,8 @@ pub struct Layout {
     pub b_self: i32,
     pub b_env: i32,
     pub vm_blocks: i32,
+    /// `Jit::const_vals`.
+    pub vm_consts: i32,
 }
 
 /// A native call site, for the callee's frame record (`Vm::jit_fill`): the callee and its
@@ -279,6 +302,8 @@ pub struct Helpers {
     pub attr_set: usize,
     /// `enter::jit_const`.
     pub constant: usize,
+    /// `enter::jit_cref`.
+    pub cref: usize,
     /// `enter::jit_to_array`, `enter::jit_array_element`.
     pub to_array: usize,
     /// `enter::jit_new_float`.
@@ -337,6 +362,7 @@ fn helpers(native: bool, stats: bool, heap: bool) -> Helpers {
         attr_get: addr(enter::jit_attr_get as *const ()),
         attr_set: addr(enter::jit_attr_set as *const ()),
         constant: addr(enter::jit_const as *const ()),
+        cref: addr(enter::jit_cref as *const ()),
         to_array: addr(enter::jit_to_array as *const ()),
         new_float: if native { addr(enter::jit_new_float as *const ()) } else { addr(enter::jit_new_float_top as *const ()) },
         array_element: addr(enter::jit_array_element as *const ()),
@@ -560,6 +586,19 @@ pub struct Jit {
     /// (body, class): the body makes objects of the class in line, of the size the class's
     /// hint gave (`kassan::Alloc`); `Vm::jit_slots_grew` retires it when the hint grows.
     pub(crate) alloc_deps: Vec<(u32, u32)>,
+    /// (body, key): the constants of the bodies not patched; the keys, and by key the value.
+    pub(crate) const_deps: Vec<(u32, u32)>,
+    pub(crate) const_keys: Vec<ConstKey>,
+    pub(crate) const_vals: ConstVals,
+    /// `CONST_SERIAL` when the values were compared last.
+    #[cfg(any(debug_assertions, feature = "gc_check"))]
+    pub(crate) const_seen: u64,
+    /// By function: the lexical scope of its frames as far as the compiler met it; None: there
+    /// are several.  The record of a method's frame that machine code pushed does not say its
+    /// scope, so the constants of a method are in line only while there is one.
+    pub(crate) scopes: std::collections::HashMap<u32, Option<u32>>,
+    /// The functions whose constants are the interpreter's: a body left for its scope.
+    pub(crate) no_consts: std::collections::HashSet<u32>,
     patch_sites: Vec<jissan::PatchSite>,
     /// The descriptors of the native call sites; machine code stores an index.
     pub(crate) descs: Vec<Desc>,
@@ -707,6 +746,7 @@ impl Jit {
     pub(crate) fn has_bodies(&self) -> bool { !self.entries.is_empty() }
 
     pub(crate) fn cells_offset() -> usize { std::mem::offset_of!(Jit, cells) }
+    pub(crate) fn const_vals_offset() -> usize { std::mem::offset_of!(Jit, const_vals) }
     pub(crate) fn clone_runs_offset() -> usize { std::mem::offset_of!(Jit, clone_runs) }
 
     /// The number of the frames that the snapshot `s` pushes.
@@ -1079,7 +1119,8 @@ impl<'p> Vm<'p> {
         // points that end them.
         let entry = self.jit.entries.len() as u32;
         self.jit.deps.extend(k.calls.iter().map(|c| (entry, c.class, c.name)));
-        self.jit.deps.extend(k.deps.iter().map(|&(class, name)| (entry, class, name)));
+        self.jit.deps.extend(k.deps.iter().filter(|d| d.0 != kassan::CONST_DEP).map(|&(class, name)| (entry, class, name)));
+        self.jit.const_deps.extend(k.deps.iter().filter(|d| d.0 == kassan::CONST_DEP).map(|&(_, key)| (entry, key)));
         self.jit.deps.extend(k.attr_sites.iter().map(|a| (entry, a.class, a.name)));
         // (`Class#new` in line: the class's `initialize`, and its size)
         self.jit.deps.extend(k.calls.iter().filter_map(|c| c.alloc).map(|a| (entry, a.class, crate::insn::INITIALIZE.0)));

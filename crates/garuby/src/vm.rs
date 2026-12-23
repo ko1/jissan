@@ -41,6 +41,8 @@ mod sclass_gc;
 mod jit_rt;
 #[path = "jit/alloc.rs"]
 mod jit_alloc;
+#[path = "jit/consts.rs"]
+mod jit_consts;
 #[path = "jit/clone.rs"]
 pub(crate) mod jit_clone;
 
@@ -1184,7 +1186,8 @@ impl<'p> Vm<'p> {
                 }
             }
         }
-        for v in self.globals.values_mut().chain(self.ec.roots.iter_mut()) {
+        let consts = self.jit.const_keys.len();
+        for v in self.globals.values_mut().chain(self.ec.roots.iter_mut()).chain(self.jit.const_vals.0[..consts].iter_mut()) {
             c.forward(v);
         }
         for (v, &o) in self.bmethods.iter_mut().zip(&self.bmethod_owners) {
@@ -1425,6 +1428,7 @@ impl<'p> Vm<'p> {
         self.add_meta(c);
         self.link_meta(c);
         self.classes[under.0 as usize].constants.insert(name, Value::class(c));
+        self.consts_changed(Some(name), false);
         self.note_const_place(under, name);
         c
     }
@@ -1440,7 +1444,9 @@ impl<'p> Vm<'p> {
         if c == ClassId::OBJECT && !self.lazy_made {
             self.lazy_names(name);
         }
-        if self.classes[c.0 as usize].constants.insert(name, v).is_some() && self.global(intern("$VERBOSE")) != Value::NIL {
+        let old = self.classes[c.0 as usize].constants.insert(name, v);
+        self.consts_changed(Some(name), false);
+        if old.is_some() && self.global(intern("$VERBOSE")) != Value::NIL {
             self.resolve_anon_name(c);
             let full = if c == ClassId::OBJECT { name.name() } else { format!("{}::{}", self.class_name(c), name.name()) };
             let mut msg = String::new();
@@ -1675,6 +1681,7 @@ impl<'p> Vm<'p> {
             for (n, v) in own {
                 self.classes[ClassId::OBJECT.0 as usize].constants.insert(n, v);
             }
+            self.consts_changed(None, false);
         }
     }
 
@@ -1744,6 +1751,7 @@ impl<'p> Vm<'p> {
         }
         let v = crate::binding::toplevel(self);
         self.classes[ClassId::OBJECT.0 as usize].constants.insert(name, v);
+        self.consts_changed(Some(name), false);
         Ok(v)
     }
 
@@ -1861,6 +1869,7 @@ impl<'p> Vm<'p> {
             }
         }
         self.serial += 1;
+        self.consts_changed(None, false);
         if self.jit.has_deps() {
             self.jit_methods_changed(None);
         }

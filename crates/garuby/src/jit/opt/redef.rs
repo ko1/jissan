@@ -22,10 +22,12 @@ struct Avail {
     /// `guard_room` for as many frames passed: for good, the frame and the limit are the same
     /// as long as the body runs.
     room: u32,
+    /// `guard_cref` passed: for good too, a frame's scope does not change.
+    cref: bool,
 }
 
-const ALL: Avail = Avail { ops: !0, any: true, room: u32::MAX };
-const NOTHING: Avail = Avail { ops: 0, any: false, room: 0 };
+const ALL: Avail = Avail { ops: !0, any: true, room: u32::MAX, cref: true };
+const NOTHING: Avail = Avail { ops: 0, any: false, room: 0, cref: false };
 
 fn bit(op: BinaryOp, class: Num) -> u64 { 1 << (op as u32 + 32 * class as u32) }
 
@@ -45,8 +47,11 @@ fn step(a: &mut Avail, inst: &Kassan, patchable: bool) -> bool {
         a.room = a.room.max(depth);
         return covered;
     }
+    if let Kassan::GuardCref { .. } = *inst {
+        return std::mem::replace(&mut a.cref, true);
+    }
     if inst.has_effect() {
-        *a = Avail { room: a.room, ..NOTHING };
+        *a = Avail { room: a.room, cref: a.cref, ..NOTHING };
     }
     false
 }
@@ -54,7 +59,7 @@ fn step(a: &mut Avail, inst: &Kassan, patchable: bool) -> bool {
 /// Removes the covered guards.  Returns how many.
 pub fn run(k: &mut Kfunc, cfg: &Cfg, patchable: bool) -> u32 {
     let nb = k.f.blocks.len();
-    if !k.f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Kassan::GuardNotRedefined { .. } | Kassan::GuardMethod { .. } | Kassan::GuardRoom { .. }))) {
+    if !k.f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Kassan::GuardNotRedefined { .. } | Kassan::GuardMethod { .. } | Kassan::GuardRoom { .. } | Kassan::GuardCref { .. }))) {
         return 0;
     }
     // None: not reached yet (everything holds).
@@ -70,7 +75,7 @@ pub fn run(k: &mut Kfunc, cfg: &Cfg, patchable: bool) -> u32 {
                 let mut at = ALL;
                 let mut reached = false;
                 for o in cfg.preds[bi].iter().filter_map(|p| outs[p.index()]) {
-                    at = Avail { ops: at.ops & o.ops, any: at.any && o.any, room: at.room.min(o.room) };
+                    at = Avail { ops: at.ops & o.ops, any: at.any && o.any, room: at.room.min(o.room), cref: at.cref && o.cref };
                     reached = true;
                 }
                 if !reached {

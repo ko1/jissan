@@ -162,6 +162,11 @@ pub struct Sites {
     /// By send site: the cache held this builtin for a receiver of the class, under the
     /// name; the send is plain and has the builtin's arguments (`Vm::jit_known`).
     pub known: std::collections::HashMap<u32, (Known, u32, u32)>,
+    /// By the pc of a `get_constant`: the constant's key (`Jit::const_keys`), and its bits if it
+    /// is a Fixnum or a flonum; the scope they are found in, and is the function a block's
+    /// (None for a clone: the call's method has the scope).
+    pub consts: std::collections::HashMap<u32, (u32, Option<u64>)>,
+    pub scope: Option<(u32, bool)>,
     /// (for a clone) `!` of nil, false and true is the builtin.
     pub not: bool,
     /// `Kfunc::yield_to`, `Kfunc::yields`.
@@ -294,6 +299,14 @@ impl Build<'_> {
         self.sites.known.get(&site).copied().filter(|_| self.profile.get(site as usize).is_none_or(|p| p & SAW_OTHER == 0))
     }
 
+    /// What the `get_constant` at `n` gives without the interpreter (`Sites::consts`).  A
+    /// number that a branch tests is read as any other value: a branch takes no immediate.
+    fn constant_at(&self, n: usize, d: Value) -> Option<(u32, Option<u64>)> {
+        let (key, bits) = *self.sites.consts.get(&self.map.inst_pc[n])?;
+        let tested = |b: &BlockData<Insn>| matches!(b.term, Term::Branch { cond, .. } | Term::BranchNil { cond, .. } if cond == d);
+        Some((key, bits.filter(|_| !self.func.blocks.iter().any(tested))))
+    }
+
     /// The patch point for the builtin of `class` found by `name`.
     fn dep(&mut self, class: u32, name: u32, state: Value, out: &mut Vec<Kassan>) {
         let dep = self.deps.iter().position(|d| *d == (class, name)).unwrap_or_else(|| {
@@ -418,6 +431,10 @@ impl Build<'_> {
                     Insn::Lit(d, v) if !v.is_object() => {
                         self.consts[d.index()] = Some(v.raw());
                         g[d.index()] = [Num::Fix, Num::Flo].into_iter().find(|n| n.is(v.raw())).map(|n| (n, true));
+                    }
+                    Insn::GetConstant(d, _) if let Some((_, Some(bits))) = self.constant_at(n, d) => {
+                        self.consts[d.index()] = Some(bits);
+                        g[d.index()] = [Num::Fix, Num::Flo].into_iter().find(|n| n.is(bits)).map(|n| (n, true));
                     }
                     Insn::Binary { dst, .. } => {
                         self.kinds[n] = self.typed_at(inst, n, &g);
@@ -634,6 +651,18 @@ impl Build<'_> {
                 let arg = if a.writer { args.get(&self.func.pool)[0] } else { recv };
                 self.attr_sites.push(a);
                 out.push(Kassan::Attr { dst, recv, arg, site: self.attr_sites.len() as u32 - 1, inst: i, uses, state });
+            }
+            // The constant as it was found when the body is made, under a patch point.
+            Insn::GetConstant(dst, _) if let Some((key, bits)) = self.constant_at(n, dst) => {
+                let state = self.snapshot(pc, out);
+                self.dep(super::kassan::CONST_DEP, key, state, out);
+                if let Some((cref, block)) = self.sites.scope {
+                    out.push(Kassan::GuardCref { cref, block, state });
+                }
+                out.push(match bits {
+                    Some(bits) => Kassan::Const(dst, bits),
+                    None => Kassan::LoadConst { dst, key },
+                });
             }
             _ if let Some(hi) = self.sites.clone => self.clone_op(inst, n, hi, out)?,
             _ => out.push(self.interp(inst, n)?),
