@@ -461,6 +461,10 @@ pub struct Jit {
     pub(crate) learn: u32,
     /// The body whose exit made it learn: given up when its function's profile grows.
     pub(crate) learn_for: Option<u32>,
+    /// (body, site, bits): what a body put in the profile that nothing had seen (its guess
+    /// of a site that had not recorded).  Taken back when the body is given up for a type
+    /// the profile had not seen: a guess after a wrong one is no better.
+    pub(crate) assumed: Vec<(u32, u32, u8)>,
     /// The bodies given up, and the functions that will have no other.
     pub(crate) given_up: (u32, u32),
     /// Exit stress: the guards run.
@@ -911,7 +915,11 @@ impl<'p> Vm<'p> {
             if self.jit.profile.len() <= s as usize {
                 self.jit.profile.resize(s as usize + 1, 0);
             }
+            let new = saw & !self.jit.profile[s as usize];
             self.jit.profile[s as usize] |= saw;
+            if new != 0 {
+                self.jit.assumed.push((self.jit.entries.len() as u32, s, new));
+            }
         }
         self.jit.compiled += 1;
         self.jit.code_bytes += c.bytes.len();
@@ -919,6 +927,8 @@ impl<'p> Vm<'p> {
         // points that end them.
         let entry = self.jit.entries.len() as u32;
         self.jit.deps.extend(k.calls.iter().map(|c| (entry, c.class, c.name)));
+        self.jit.deps.extend(k.deps.iter().map(|&(class, name)| (entry, class, name)));
+        self.jit.native |= !k.deps.is_empty();
         if patch_redef {
             self.jit.redef_deps.extend(redef.iter().map(|&(op, bit)| (entry, op, bit)));
         }

@@ -7,7 +7,7 @@ use bassan::{Term, Value};
 
 /// Returns how many values became doubles.
 pub fn run(k: &mut Kfunc) -> u32 {
-    if !k.f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Kassan::FloatArith { .. } | Kassan::IntToFloat { .. }))) {
+    if !k.f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Kassan::FloatArith { .. } | Kassan::IntToFloat { .. } | Kassan::NumToFloat { .. } | Kassan::FloatUn { .. }))) {
         return 0;
     }
     let rules = Doubles::new(k);

@@ -6,8 +6,8 @@
 //! Guards that a loop of typed ops alone would run on every turn are run once, at the end of
 //! each block that enters it (`Pre`, docs/jit.md 5.4).
 
-use super::kassan::{Arith, Callee, Cmp, Entry, FloatOp, Kassan, Kfunc, Num, Place, RecvGuard, Snap};
-use super::{SAW_FIXNUM, SAW_FIX_FLO, SAW_FLOAT, SAW_FLONUM, SAW_FLO_FIX};
+use super::kassan::{Arith, Callee, Cmp, Entry, FloatOp, Kassan, Kfunc, Num, Place, RecvGuard, Snap, Unary};
+use super::{SAW_FIXNUM, SAW_FIX_FLO, SAW_FLOAT, SAW_FLONUM, SAW_FLO_FIX, SAW_OTHER};
 use crate::code::{Code, LowerMap, NO_PC, NO_REG, Op, live_values};
 use crate::insn::{BinaryOp, Insn};
 use bassan::{ArgList, BlockData, Cfg, Edge, Func, Inst, Liveness, Term, Value};
@@ -50,6 +50,20 @@ fn typed(op: BinaryOp, num: Num) -> Option<Typed> {
     })
 }
 
+/// A builtin that the body does with instructions of its own (docs/jit-opt.md 10).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Known {
+    /// `Math.sqrt(x)`; the word of `Math`, and whether `Integer#to_f` is the builtin (the
+    /// double of an Integer `x` is its result, as in CRuby).
+    Sqrt(u64, bool),
+    /// Of a Float: `abs`, `-@`, `to_f`.
+    Float(Unary),
+    /// `Float#to_i`.
+    FloatToI,
+    /// `Integer#to_f`.
+    IntToF,
+}
+
 /// At the end of a block that jumps into a loop of typed ops alone: the guards of the loop,
 /// under a snapshot of the frame as the header's `loop_head` op expects it.
 struct Pre {
@@ -77,6 +91,10 @@ struct Build<'a> {
     /// By instruction: its typed form (`guess`); true: a flonum op that does not leave
     /// (`FloatOrInterp`).
     kinds: Vec<Option<(Typed, Num, bool)>>,
+    /// By instruction: the send of a builtin done here, with the receiver's class and the
+    /// name it is found by (`Sites::known`).
+    sends: Vec<Option<(Known, u32, u32)>>,
+    deps: Vec<(u32, u32)>,
     /// By instruction, a flonum op on a Fixnum and a flonum: the Fixnum is the receiver (1)
     /// or the argument (2).
     mixed: Vec<u8>,
@@ -126,6 +144,9 @@ pub struct Sites {
     pub attrs: std::collections::HashMap<u32, (bool, u32)>,
     /// `Kfunc::builtins`.
     pub builtins: std::collections::HashSet<u32>,
+    /// By send site: the cache held this builtin for a receiver of the class, under the
+    /// name; the send is plain and has the builtin's arguments (`Vm::jit_known`).
+    pub known: std::collections::HashMap<u32, (Known, u32, u32)>,
     /// `Kfunc::yield_to`, `Kfunc::yields`.
     pub yield_to: Option<super::kassan::YieldTo>,
     pub yields: std::collections::HashMap<u32, u32>,
@@ -189,7 +210,7 @@ impl Build<'_> {
         // A Fixnum and a flonum, one way round only and nothing else (`Vm::opt_float`), or
         // never run and sure to be so: the flonum op on the Fixnum's double.
         let mixed = saw & (SAW_FIX_FLO | SAW_FLO_FIX);
-        if !self.last && saw == mixed && matches!(op, BinaryOp::Plus | BinaryOp::Minus | BinaryOp::Mult | BinaryOp::Div | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge) {
+        if !self.last && saw == mixed && matches!(op, BinaryOp::Plus | BinaryOp::Minus | BinaryOp::Mult | BinaryOp::Div | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge | BinaryOp::Eq | BinaryOp::Neq) {
             let (fix, flo) = (Some((Num::Fix, true)), Some((Num::Flo, true)));
             let m = match mixed {
                 SAW_FIX_FLO if ga != flo && gb != fix => 1,
@@ -223,6 +244,78 @@ impl Build<'_> {
             self.assumed.push((s, SAW_FLONUM));
         }
         Some((t, num, soft || num == Num::Flo && self.last))
+    }
+
+    /// The builtin that the send `n` is done as: its site's cache held it when the body is
+    /// made, and no body was given up for leaving there (`Vm::jit_exit` records
+    /// `SAW_OTHER`).  Not in the last body: these instructions leave.
+    fn known_at(&self, n: usize) -> Option<(Known, u32, u32)> {
+        let pc = self.map.inst_pc[n];
+        if pc == NO_PC || self.last {
+            return None;
+        }
+        let Op::Send(_, _, site) = self.code.ops[pc as usize].get() else { return None };
+        self.sites.known.get(&site).copied().filter(|_| self.profile.get(site as usize).is_none_or(|p| p & SAW_OTHER == 0))
+    }
+
+    /// The patch point for the builtin of `class` found by `name`.
+    fn dep(&mut self, class: u32, name: u32, state: Value, out: &mut Vec<Kassan>) {
+        let dep = self.deps.iter().position(|d| *d == (class, name)).unwrap_or_else(|| {
+            self.deps.push((class, name));
+            self.deps.len() - 1
+        });
+        out.push(Kassan::GuardMethod { dep: dep as u32, state });
+    }
+
+    /// The send `n` of a builtin as instructions, under one snapshot before it: the patch
+    /// point of the method, the guards of the receiver and the argument, the op.
+    fn known_send(&mut self, k: Known, class: u32, name: u32, dst: Value, recv: Value, args: &[Value], pc: u32, blk: bassan::Block, cfg: &Cfg, out: &mut Vec<Kassan>) {
+        let state = self.snapshot(pc, out);
+        self.dep(class, name, state, out);
+        let flo = |s: &mut Self, out: &mut Vec<Kassan>| {
+            if !s.known(recv, Num::Flo, blk, cfg) {
+                s.guard(recv, Num::Flo, state, blk, out);
+            }
+        };
+        match k {
+            Known::Sqrt(bits, ints) => {
+                out.push(Kassan::GuardIs { v: recv, bits, state });
+                let x = args[0];
+                let a = if self.known(x, Num::Flo, blk, cfg) {
+                    x
+                } else if !ints {
+                    self.guard(x, Num::Flo, state, blk, out);
+                    x
+                } else {
+                    // An Integer's double is the builtin `Integer#to_f`'s (CRuby asks too).
+                    self.dep(crate::value::ClassId::INTEGER.0, crate::insn::intern("to_f").0, state, out);
+                    if self.known(x, Num::Fix, blk, cfg) {
+                        self.to_float(x, Some(state), out)
+                    } else {
+                        let c = self.fresh();
+                        self.is[Num::Flo as usize][c.index()] = true;
+                        out.push(Kassan::NumToFloat { dst: c, v: x, state });
+                        c
+                    }
+                };
+                out.push(Kassan::FloatUn { op: Unary::Sqrt, dst, a, state });
+            }
+            Known::Float(op) => {
+                flo(self, out);
+                out.push(Kassan::FloatUn { op, dst, a: recv, state });
+            }
+            Known::FloatToI => {
+                flo(self, out);
+                out.push(Kassan::FloatToInt { dst, a: recv, state });
+            }
+            Known::IntToF => {
+                if !self.known(recv, Num::Fix, blk, cfg) {
+                    self.guard(recv, Num::Fix, state, blk, out);
+                }
+                let a = self.to_float(recv, Some(state), out);
+                out.push(Kassan::FloatUn { op: Unary::Same, dst, a, state });
+            }
+        }
     }
 
     /// Decides the typed ops (`kinds`), dominators first: a constant and a typed op's result
@@ -259,6 +352,19 @@ impl Build<'_> {
                             }
                             Some((Typed::Arith(_), num, true)) => g[dst.index()] = Some((num, false)),
                             _ => {}
+                        }
+                    }
+                    Insn::Send { dst, recv, args, .. } => {
+                        // (a constant that has no double: the send)
+                        let no_double = |s: &Self, v: Value, ints: bool| s.consts[v.index()].is_some_and(|b| !Num::Flo.is(b) && (!ints || float_of(b).is_none()));
+                        self.sends[n] = self.known_at(n).filter(|k| match k.0 {
+                            Known::Sqrt(_, ints) => !args.get(&func.pool).first().is_none_or(|x| no_double(self, *x, ints)),
+                            _ => !no_double(self, recv, true),
+                        });
+                        if let Some((k, ..)) = self.sends[n] {
+                            let num = if k == Known::FloatToI { Num::Fix } else { Num::Flo };
+                            g[dst.index()] = Some((num, true));
+                            self.is[num as usize][dst.index()] = true;
                         }
                     }
                     _ => {}
@@ -430,6 +536,10 @@ impl Build<'_> {
                     (Typed::Cmp(op), Num::Flo) => out.push(Kassan::FloatCmp { op, dst, a: recv, b: arg }),
                     (Typed::Arith(_), _) => {}
                 }
+            }
+            Insn::Send { dst, recv, args, .. } if let Some((k, class, name)) = self.sends[n] => {
+                let args = args.get(&self.func.pool).to_vec();
+                self.known_send(k, class, name, dst, recv, &args, pc, blk, cfg, out);
             }
             // The site is the lowered op's (a unit's cache numbers are rebased when it is added).
             Insn::Send { dst, recv, args, .. } if pc != NO_PC && let Op::Send(_, _, site) = self.code.ops[pc as usize].get() && let Some(call) = self.callee(site, recv) => {
@@ -618,6 +728,8 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
         last,
         kinds: vec![None; map.inst_pc.len()],
         mixed: vec![0; map.inst_pc.len()],
+        sends: vec![None; map.inst_pc.len()],
+        deps: Vec::new(),
         assumed: Vec::new(),
         live: osr.map_or_else(|| live_values(func), |o| o.0.live.clone()),
         pool: Vec::new(),
@@ -765,5 +877,5 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
     }
     let self_class = sites.self_class.filter(|_| b.spec);
     let repr = vec![super::kassan::Repr::Word; reg.len()];
-    Ok((Kfunc { f, snaps: b.snaps, reg, repr, nregs: code.nregs, frame: code.frame, calls: b.calls, self_class, attrs: sites.attrs.clone(), builtins: sites.builtins.clone(), yield_to: sites.yield_to, yields: sites.yields.clone() }, b.assumed))
+    Ok((Kfunc { f, snaps: b.snaps, reg, repr, nregs: code.nregs, frame: code.frame, calls: b.calls, self_class, attrs: sites.attrs.clone(), builtins: sites.builtins.clone(), deps: b.deps, yield_to: sites.yield_to, yields: sites.yields.clone() }, b.assumed))
 }

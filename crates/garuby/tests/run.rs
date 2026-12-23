@@ -214,6 +214,67 @@ fn jit_float_mixed() {
     assert!(opt.contains(" = int_to_float v") && opt.contains("guard_fixnum") && opt.contains("float_mul") && !opt.contains("interp #"), "{opt}");
 }
 
+/// Builtins done as instructions (docs/jit-opt.md 10): `Math.sqrt`, `Float#abs` / `-@` /
+/// `to_i` / `to_f`, `Integer#to_f`, `==` / `!=` of a Fixnum and a Float.  The edges of each
+/// (what the builtin raises for, what has no flonum or no Fixnum), the other classes at the
+/// same sites, the methods and `Math` redefined while the bodies run; CRuby's output.
+#[test]
+fn jit_known_sends() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rb/jit_known_sends.rb");
+    let expected = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rb/jit_known_sends.expected")).unwrap();
+    // (the opt ops are sends too: the same without them)
+    for env in [&[][..], &[("GARUBY_NO_OPT", "1")]] {
+        let (out, err, ok) = garuby_env(&[path], env);
+        assert!(ok && out == expected, "{env:?}: {err}");
+    }
+    let t = |n: &'static str| ("GARUBY_JIT_THRESHOLD", n);
+    let (gc, poison) = (("GARUBY_GC_STRESS", "1"), ("GARUBY_GC_POISON", "1"));
+    let stress = |n: &'static str| ("GARUBY_JIT_EXIT_STRESS", n);
+    for env in [&[t("1")][..], &[t("2")], &[t("3")], &[t("30")], &[t("1"), ("GARUBY_NO_OPT", "1")], &[t("1"), ("GARUBY_JIT_OPT", "0")], &[t("30"), ("GARUBY_JIT_OPT", "0")], &[t("1"), gc, poison], &[t("30"), gc, poison], &[t("1"), stress("2")], &[t("1"), stress("3")], &[t("1"), stress("11")], &[t("30"), stress("3")], &[t("3"), stress("3"), gc]] {
+        let env = [&[("GARUBY_JIT", "1")], env].concat();
+        let (out, err, ok) = garuby_env(&[path], &env);
+        assert!(ok && out == expected, "{env:?}: {err}");
+    }
+    let src = "def f(x, n)\n  s = 0.0\n  i = 0\n  while i < n\n    s += Math.sqrt(x * i).abs + (-x).to_i.to_f\n    i += 1\n  end\n  s\nend\n40.times { f(1.5, 3) }\np f(1.5, 100), f(2, 3)\ndef Math.sqrt(x) = 1.0\np f(1.5, 100)";
+    let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=30", "--jit-dump=kassan", "-e", src], &[("GARUBY_JIT_STATS", "1")]);
+    assert!(ok && out == "710.1233520801461\n-2.585786437626905\n0.0\n", "{out}{err}");
+    let kassan = err.split("; kassan of func").nth(1).and_then(|o| o.split("; opt of").next()).unwrap_or_else(|| panic!("{err}"));
+    for i in ["guard_method d0 @", "guard_is v", " = float_sqrt v", " = float_abs v", " = float_neg v", " = float_to_int v", " = int_to_float v", " = float_same v", ": class 2, :to_f"] {
+        assert!(kassan.contains(i), "no {i}: {kassan}");
+    }
+    // the sends are none of the interpreter's ops; `def Math.sqrt` patched the bodies
+    let ops = err.lines().find(|l| l.starts_with("jit: ops done by the interpreter's code:")).unwrap_or_else(|| panic!("{err}"));
+    assert!(!ops.contains("Send"), "{ops}");
+    let calls = err.lines().find(|l| l.starts_with("jit: native calls:")).unwrap_or_else(|| panic!("{err}"));
+    let patched: u32 = calls.split("cells; ").nth(1).and_then(|s| s.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{calls}"));
+    assert!(patched >= 1, "{calls}");
+    // A body with no native call, whose only assumption is the builtin: the VM tells it too.
+    let src = "i = 0\ns = 0.0\nwhile i < 100\n  s += Math.sqrt(4.0)\n  (def Math.sqrt(x) = 1.0) if i == 60\n  i += 1\nend\np s";
+    let (out, err, ok) = garuby_env(&["--jit", "--jit-dump=kassan", "-e", src], &[]);
+    assert!(ok && out == "161.0\n" && err.contains(" = float_sqrt v"), "{out}{err}");
+    // A site that keeps leaving (a Float that is no flonum) is the send in the next body.
+    let src = "def f(x) = x.abs\ni = 0\nwhile i < 2000\n  f(-1.0e300)\n  i += 1\nend\np f(-1.0e300), f(-2.5)";
+    let (out, err, ok) = garuby_env(&["--jit", "-e", src], &[("GARUBY_JIT_STATS", "1")]);
+    assert!(ok && out == "1.0e+300\n2.5\n", "{out}{err}");
+    let exits = err.lines().find(|l| l.starts_with("jit: exits:") && l.contains("side exits taken")).unwrap_or_else(|| panic!("{err}"));
+    let taken: u32 = exits.split("stores; ").nth(1).and_then(|s| s.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{exits}"));
+    assert!((100..400).contains(&taken), "{exits}");
+}
+
+/// A body's guess of a site that had recorded nothing (two flonums done in `run`) is taken
+/// back when the body is given up for a type the profile had not seen: `q * r` below was
+/// guessed "a Fixnum and a Float" from `d * d` guessed Fixnums, and after the interpreter
+/// saw two flonums there it is the flonum op, not the one that may be the interpreter's.
+#[test]
+fn jit_guess_taken_back() {
+    let src = "class P\n  attr_accessor :x\n  def initialize(x) = @x = x\nend\ndef f(a, b, n)\n  i = 0\n  s = 0.0\n  while i < n\n    d = a.x - b.x\n    q = d * d\n    r = Math.sqrt(q)\n    s += q * r\n    i += 1\n  end\n  s\nend\np f(P.new(3.5), P.new(1.5), 2000)";
+    let (out, err, ok) = garuby_env(&["--jit", "--jit-dump=kassan", "-e", src], &[]);
+    assert!(ok && out == "16000.0\n", "{out}{err}");
+    let bodies: Vec<&str> = err.split("; opt of func").skip(1).filter(|b| b.contains("\nfunc f\n")).collect();
+    let last = bodies.last().unwrap_or_else(|| panic!("{err}")).split("; kassan of").next().unwrap();
+    assert!(bodies.len() >= 2 && bodies[0].contains("fixnum_mul") && last.contains("float_sqrt") && last.matches("float_mul").count() == 2 && !last.contains(" or interp #"), "{err}");
+}
+
 /// `GARUBY_JIT_STATS` counts what is left to the interpreter's code.
 #[test]
 fn jit_op_helpers() {

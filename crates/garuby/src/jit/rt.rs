@@ -1019,6 +1019,10 @@ impl<'p> Vm<'p> {
             self.ec.frames[depth - 1].pc = head + 1;
         }
         if limit != 0 && e.count + 1 >= limit {
+            // A send done as instructions that keeps leaving: the send, in the next body.
+            if let Op::Send(_, _, site) = code.ops[e.pc as usize].get() {
+                self.jit_record(site, crate::jit::SAW_OTHER);
+            }
             // Guards before a loop that fail and teach the profile nothing: at their ops next time.
             self.jit.no_hoist[self.jit.entries[e.entry as usize].func as usize] |= pre;
             self.jit_give_up(e.entry as usize);
@@ -1322,6 +1326,7 @@ impl<'p> Vm<'p> {
         let (mut callees, mut twice) = (std::collections::HashMap::new(), Vec::new());
         let mut attrs = std::collections::HashMap::new();
         let mut builtins = std::collections::HashSet::new();
+        let mut known = std::collections::HashMap::new();
         let base = self.cur().base as usize;
         let class = self.class_of(self.ec.regs[base]);
         for (pc, op) in code.ops.iter().enumerate() {
@@ -1355,6 +1360,9 @@ impl<'p> Vm<'p> {
                 // `send_op_other`'s plain call of a builtin, or `send` of a Symbol
                 // (`SEND_SYMBOL`): `send_builtin`.
                 builtins.insert(site);
+                if let Some(k) = self.jit_known(site, &c, code) {
+                    known.insert(site, k);
+                }
             } else if c.serial == self.serial && matches!(c.method, Method::AttrReader(_) | Method::AttrWriter(_)) {
                 // `send_slow`'s plain call of an `attr_*` method.
                 let st = self.sites[site as usize];
@@ -1370,7 +1378,36 @@ impl<'p> Vm<'p> {
         callees.retain(|s, _| !twice.contains(s));
         let (yield_to, yields) = self.jit_yield_sites(code);
         let self_class = (!self.jit.poly[fi]).then_some(class.0);
-        Some(crate::jit::build::Sites { callees, self_class, attrs, builtins, yield_to, yields })
+        Some(crate::jit::build::Sites { callees, self_class, attrs, builtins, known, yield_to, yields })
+    }
+
+    /// The builtin of the plain send at `site` that a body does with its own instructions
+    /// (docs/jit-opt.md 10), by the site's cache `c`: the method as `Vm::def` made it (an
+    /// alias has the name it was made under), for a receiver of the class it is defined in.
+    /// With the class and the name it is found by: the body's dependency.
+    fn jit_known(&self, site: u32, c: &Cache, code: &Code) -> Option<(crate::jit::build::Known, u32, u32)> {
+        use crate::jit::build::Known;
+        use crate::jit::kassan::Unary;
+        let st = self.sites[site as usize];
+        let Method::Builtin(_, _, owner, name) = c.method else { return None };
+        if c.fast != 1 || owner != c.class || name != st.mid || !matches!(st.block, SiteBlock::None) || st.splat || st.kw {
+            return None;
+        }
+        let nargs = st.args.get(&code.pool).len();
+        let k = match (&*name.name(), nargs) {
+            ("sqrt", 1) if self.math.made() && self.classes[self.math.module.0 as usize].meta == Some(owner) => {
+                let to_f = crate::insn::intern("to_f");
+                let ints = matches!(self.lookup_entry(ClassId::INTEGER, to_f), Some((Method::Builtin(_, _, ClassId::INTEGER, m), _, _)) if m == to_f);
+                Known::Sqrt(Value::class(self.math.module).raw(), ints)
+            }
+            ("abs", 0) if owner == ClassId::FLOAT => Known::Float(Unary::Abs),
+            ("-@", 0) if owner == ClassId::FLOAT => Known::Float(Unary::Neg),
+            ("to_f", 0) if owner == ClassId::FLOAT => Known::Float(Unary::Same),
+            ("to_i", 0) if owner == ClassId::FLOAT => Known::FloatToI,
+            ("to_f", 0) if owner == ClassId::INTEGER => Known::IntToF,
+            _ => return None,
+        };
+        Some((k, c.class.0, name.0))
     }
 
     /// What the plain `yield`s of `code` may call natively without asking (docs/jit.md 5.10):
@@ -1450,17 +1487,38 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     pub(crate) fn jit_profile(&mut self, op: Op, site: u32, x: Value, y: Value) {
         use crate::jit::{SAW_FIXNUM, SAW_FLOAT, SAW_FLONUM, SAW_OTHER};
-        let num = |v: Value| v.is_fixnum() || v.is_flonum() || v.is_object() && self.class_of(v) == ClassId::FLOAT;
+        let imm = |v: Value| v.is_fixnum() || v.is_flonum();
+        let num = |v: Value| imm(v) || v.is_object() && self.class_of(v) == ClassId::FLOAT;
         let saw = match () {
             _ if x.both_fixnum(y) => SAW_FIXNUM,
             _ if x.both_flonum(y) && matches!(op.binary_op(), Some(BinaryOp::Eq | BinaryOp::Neq)) => SAW_FLONUM,
+            // (a tail call: nothing more is alive across `class_of` below for it)
+            _ if imm(x) && imm(y) => return self.jit_profile_mixed(op, site, x, y),
             _ if num(x) && num(y) => SAW_FLOAT,
             _ => SAW_OTHER,
         };
         self.jit_record(site, saw);
     }
 
-    /// `saw` at `site`.  If that is new to a function one of whose bodies just left for what
+    /// `jit_profile` of a Fixnum and a flonum (or two flonums, for an operator that is not
+    /// `==` or `!=`): for `==` and `!=`, a Fixnum that a double holds (comparing the doubles
+    /// is exact) and a flonum are told apart, as `Vm::opt_float` does for the other
+    /// operators.  Apart from `jit_profile`: what is no number pays nothing for it (the
+    /// `+` of a String comes there; alloc_small, 11 instructions an op when it was inside).
+    #[cold]
+    #[inline(never)]
+    fn jit_profile_mixed(&mut self, op: Op, site: u32, x: Value, y: Value) {
+        use crate::jit::{SAW_FIX_FLO, SAW_FLO_FIX, SAW_FLOAT};
+        let small = |v: Value| v.is_fixnum() && v.as_fixnum().unsigned_abs() <= 1 << 53;
+        let saw = match () {
+            _ if !matches!(op.binary_op(), Some(BinaryOp::Eq | BinaryOp::Neq)) => SAW_FLOAT,
+            _ if small(x) && y.is_flonum() => SAW_FIX_FLO,
+            _ if x.is_flonum() && small(y) => SAW_FLO_FIX,
+            _ => SAW_FLOAT,
+        };
+        self.jit_record(site, saw);
+    }
+
     /// may be a type the profile had not seen (`jit_exit`), the body is given up at once.
     #[inline(always)]
     fn jit_record(&mut self, site: u32, saw: u8) {
@@ -1479,6 +1537,10 @@ impl<'p> Vm<'p> {
         p[site as usize] |= saw;
         if let Some(entry) = self.jit.learn_for && self.jit.entries[entry as usize].func == self.cur_func().0 {
             self.jit.learn_for = None;
+            let j = &mut self.jit;
+            // (not the bit that was seen just now)
+            j.assumed.iter().filter(|a| a.0 == entry).for_each(|a| j.profile[a.1 as usize] &= !a.2 | if a.1 == site { saw } else { 0 });
+            j.assumed.retain(|a| a.0 != entry);
             self.jit_give_up(entry as usize);
         }
     }

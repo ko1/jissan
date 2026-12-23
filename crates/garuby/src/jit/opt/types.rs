@@ -7,9 +7,12 @@
 //! at the start of a block are those that hold at the end of every predecessor.  Solved from
 //! "everything holds" downwards over the reachable blocks, so a loop's parameter that is
 //! entered with a Fixnum and stepped by `fixnum_add` is one.
+//!
+//! A `num_to_float` of a value known to be one of the two becomes the conversion of that one
+//! (`int_to_float`, or the Float itself).
 
 use super::retain;
-use crate::jit::kassan::{Kassan, Kfunc, Num};
+use crate::jit::kassan::{Kassan, Kfunc, Num, Unary};
 use bassan::{Cfg, Edge, Inst, Value};
 
 const NONE: u32 = u32::MAX;
@@ -76,7 +79,8 @@ impl Facts {
     }
 }
 
-/// Removes the `guard_fixnum` / `guard_flonum` of values known to pass.  Returns how many.
+/// Removes the `guard_fixnum` / `guard_flonum` of values known to pass (returns how many),
+/// and narrows the `num_to_float`s.
 pub fn run(k: &mut Kfunc, cfg: &Cfg) -> u32 {
     let nv = k.f.num_values as usize;
     let nb = k.f.blocks.len();
@@ -94,8 +98,13 @@ pub fn run(k: &mut Kfunc, cfg: &Cfg) -> u32 {
         for inst in &b.insts {
             match *inst {
                 Kassan::Const(d, bits) => fx.base[d.index()] = (Num::Fix.is(bits) as u8) << Num::Fix as u8 | (Num::Flo.is(bits) as u8) << Num::Flo as u8,
-                Kassan::FixnumArith { dst, .. } => fx.base[dst.index()] = 1 << Num::Fix as u8,
-                Kassan::FloatArith { dst, .. } | Kassan::IntToFloat { dst, .. } => fx.base[dst.index()] = 1 << Num::Flo as u8,
+                Kassan::FixnumArith { dst, .. } | Kassan::FloatToInt { dst, .. } => fx.base[dst.index()] = 1 << Num::Fix as u8,
+                Kassan::FloatArith { dst, .. } | Kassan::IntToFloat { dst, .. } | Kassan::FloatUn { dst, .. } => fx.base[dst.index()] = 1 << Num::Flo as u8,
+                Kassan::NumToFloat { dst, v, .. } => {
+                    fx.base[dst.index()] = 1 << Num::Flo as u8;
+                    track(&mut fx, v);
+                    guards += 1;
+                }
                 Kassan::GuardFixnum { v, .. } | Kassan::GuardFlonum { v, .. } => {
                     track(&mut fx, v);
                     guards += 1;
@@ -164,6 +173,17 @@ pub fn run(k: &mut Kfunc, cfg: &Cfg) -> u32 {
                 !known
             })
             .collect();
+        let mut s = ins[bi].clone().unwrap();
+        for inst in &mut k.f.blocks[bi].insts {
+            if let Kassan::NumToFloat { dst, v, state } = *inst {
+                if fx.has(&s, v, Num::Fix) {
+                    *inst = Kassan::IntToFloat { dst, v, state };
+                } else if fx.has(&s, v, Num::Flo) {
+                    *inst = Kassan::FloatUn { op: Unary::Same, dst, a: v, state };
+                }
+            }
+            fx.inst(&mut s, inst);
+        }
         removed += retain(&mut k.f.blocks[bi], &keep);
     }
     removed

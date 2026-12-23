@@ -42,6 +42,19 @@ pub enum FloatOp {
     Cmp(Cmp),
 }
 
+/// A builtin of one Float whose result is a Float.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Unary {
+    /// `Math.sqrt`: of a number that is not negative (0.0 of -0.0, as CRuby).
+    Sqrt,
+    /// `Float#abs`.
+    Abs,
+    /// `Float#-@`.
+    Neg,
+    /// `Float#to_f`, and the Float of a conversion (`Integer#to_f`).
+    Same,
+}
+
 /// The two classes of typed ops: a Fixnum, or a flonum (a Float that is an immediate).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Num {
@@ -84,6 +97,21 @@ pub enum Kassan {
     /// The double of the Fixnum `v`, which a double holds exactly: leaves by `state` unless
     /// |v| <= 2^53.  `dst` is a `Repr::Double` with no register.
     IntToFloat { dst: Value, v: Value, state: Value },
+    /// The double of `v`, a flonum or a Fixnum as `IntToFloat` takes: leaves by `state` for
+    /// anything else.  `dst` as `IntToFloat`'s.
+    NumToFloat { dst: Value, v: Value, state: Value },
+    /// Leaves by `state` unless `v` is the word `bits` (a class or a module: an immediate).
+    GuardIs { v: Value, bits: u64, state: Value },
+    /// A patch point for the builtin that the instructions after it stand for
+    /// (`Kfunc::deps[dep]`): leaves by `state` once a method table changed for its name.
+    GuardMethod { dep: u32, state: Value },
+    /// A builtin of one Float (`a` as `FloatArith`'s operands; so is the result).  Leaves by
+    /// `state` if a result with a word has no flonum; `Sqrt` also for a negative number or
+    /// NaN (the builtin raises for the first).
+    FloatUn { op: Unary, dst: Value, a: Value, state: Value },
+    /// `Float#to_i`: the Fixnum of the Float `a` without its fraction.  Leaves by `state` if
+    /// there is none (too large, NaN: the builtin gives a Bignum or raises).
+    FloatToInt { dst: Value, a: Value, state: Value },
     /// On two flonums: true or false.
     FloatCmp { op: Cmp, dst: Value, a: Value, b: Value },
     /// `Interp` of a binary `opt_*` op with its case of two flonums in line: taken if both are
@@ -212,6 +240,9 @@ pub struct Kfunc {
     /// The send sites whose cache held a builtin called plainly (no block, splat or keywords;
     /// not `send`): `Vm::send_builtin` calls it by the cache.
     pub builtins: std::collections::HashSet<u32>,
+    /// What the `GuardMethod`s stand for: (the receiver's class, the method's name).  As
+    /// `Jit::deps` has the native calls.
+    pub deps: Vec<(u32, u32)>,
     /// The block its `yield`s expect, and by the pc of a `yield` that it takes: the site's
     /// descriptor (`Jit::descs`).
     pub yield_to: Option<YieldTo>,
@@ -224,6 +255,7 @@ impl Kassan {
     pub fn state(&self) -> Option<Value> {
         match *self {
             GuardFixnum { state, .. } | GuardFlonum { state, .. } | GuardNotRedefined { state, .. } | FixnumArith { state, .. } | FloatArith { state, .. } | IntToFloat { state, .. } | Call { state, .. } | Leave { state } => Some(state),
+            NumToFloat { state, .. } | GuardIs { state, .. } | GuardMethod { state, .. } | FloatUn { state, .. } | FloatToInt { state, .. } => Some(state),
             _ => None,
         }
     }
@@ -235,15 +267,17 @@ impl Inst for Kassan {
     fn def(&self) -> Option<Value> {
         match *self {
             Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } | FloatArith { dst: d, .. } | FloatCmp { dst: d, .. } | IntToFloat { dst: d, .. } | FloatOrInterp { dst: d, .. } | Call { dst: d, .. } => Some(d),
+            NumToFloat { dst: d, .. } | FloatUn { dst: d, .. } | FloatToInt { dst: d, .. } => Some(d),
             Interp { dst, .. } => dst,
-            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | Leave { .. } => None,
+            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | GuardIs { .. } | GuardMethod { .. } | Leave { .. } => None,
         }
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
         match self {
             Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } | FloatArith { dst: d, .. } | FloatCmp { dst: d, .. } | IntToFloat { dst: d, .. } | FloatOrInterp { dst: d, .. } | Call { dst: d, .. } => Some(d),
+            NumToFloat { dst: d, .. } | FloatUn { dst: d, .. } | FloatToInt { dst: d, .. } => Some(d),
             Interp { dst, .. } => dst.as_mut(),
-            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | Leave { .. } => None,
+            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | GuardIs { .. } | GuardMethod { .. } | Leave { .. } => None,
         }
     }
     fn operands(&self, f: &mut dyn FnMut(Value)) {
@@ -253,11 +287,11 @@ impl Inst for Kassan {
     fn operands_mut(&mut self, f: &mut dyn FnMut(&mut Value)) {
         match self {
             Const(..) | Snapshot { .. } | Interp { .. } => {}
-            GuardFixnum { v, state } | GuardFlonum { v, state } | IntToFloat { v, state, .. } => {
+            GuardFixnum { v, state } | GuardFlonum { v, state } | IntToFloat { v, state, .. } | NumToFloat { v, state, .. } | GuardIs { v, state, .. } | FloatUn { a: v, state, .. } | FloatToInt { a: v, state, .. } => {
                 f(v);
                 f(state);
             }
-            GuardNotRedefined { state, .. } | Call { state, .. } | Leave { state } => f(state),
+            GuardNotRedefined { state, .. } | GuardMethod { state, .. } | Call { state, .. } | Leave { state } => f(state),
             FixnumArith { a, b, state, .. } | FloatArith { a, b, state, .. } => {
                 f(a);
                 f(b);
@@ -297,6 +331,11 @@ impl Inst for Kassan {
             FloatArith { op, dst, a, b, state } => write!(f, "{dst} = float_{} {a}, {b} @{state}", low(format!("{op:?}"))),
             FloatCmp { op, dst, a, b } => write!(f, "{dst} = float_{} {a}, {b}", low(format!("{op:?}"))),
             IntToFloat { dst, v, state } => write!(f, "{dst} = int_to_float {v} @{state}"),
+            NumToFloat { dst, v, state } => write!(f, "{dst} = num_to_float {v} @{state}"),
+            GuardIs { v, bits, state } => write!(f, "guard_is {v}, {bits:#x} @{state}"),
+            GuardMethod { dep, state } => write!(f, "guard_method d{dep} @{state}"),
+            FloatUn { op, dst, a, state } => write!(f, "{dst} = float_{} {a} @{state}", low(format!("{op:?}"))),
+            FloatToInt { dst, a, state } => write!(f, "{dst} = float_to_int {a} @{state}"),
             FloatOrInterp { op, dst, a, b, inst, uses, .. } => {
                 let op = match op {
                     FloatOp::Arith(op) => low(format!("{op:?}")),
@@ -338,6 +377,9 @@ impl fmt::Display for Kfunc {
         for (i, c) in self.calls.iter().enumerate() {
             writeln!(f, "c{i}: func{} ({:?}, class {}), {} registers, cell {}", c.func, c.guard, c.class, c.frame, c.cell)?;
         }
+        for (i, (class, name)) in self.deps.iter().enumerate() {
+            writeln!(f, "d{i}: class {class}, :{}", crate::insn::Sym(*name).name())?;
+        }
         Ok(())
     }
 }
@@ -363,7 +405,7 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
     // 0: a block parameter or an interpreter's result (may be a heap reference), 1: a constant,
     // 2: a Fixnum, a flonum, true or false, 3: a snapshot, 4: not defined
     let mut kind = vec![4u8; nv];
-    // the result of an `IntToFloat`
+    // the result of an `IntToFloat` or a `NumToFloat`
     let mut conv = vec![false; nv];
     let mut float = vec![false; nv];
     for b in &f.blocks {
@@ -376,12 +418,12 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
             if let Some(d) = inst.def() {
                 kind[d.index()] = match inst {
                     Const(..) => 1,
-                    FixnumArith { .. } | FixnumCmp { .. } | FloatArith { .. } | FloatCmp { .. } | IntToFloat { .. } => 2,
+                    FixnumArith { .. } | FixnumCmp { .. } | FloatArith { .. } | FloatCmp { .. } | IntToFloat { .. } | NumToFloat { .. } | FloatUn { .. } | FloatToInt { .. } => 2,
                     Snapshot { .. } => 3,
                     _ => 0,
                 };
-                conv[d.index()] = matches!(inst, IntToFloat { .. });
-                float[d.index()] = matches!(inst, FloatArith { .. } | IntToFloat { .. });
+                conv[d.index()] = matches!(inst, IntToFloat { .. } | NumToFloat { .. });
+                float[d.index()] = matches!(inst, FloatArith { .. } | IntToFloat { .. } | NumToFloat { .. } | FloatUn { .. });
             }
         }
     }
@@ -448,6 +490,9 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                             Some(_) => {}
                         }
                     }
+                    if let GuardMethod { dep, .. } = inst && *dep as usize >= k.deps.len() {
+                        errs.push(format!("{at}: no dependency d{dep}"));
+                    }
                     if let FloatArith { op: Arith::Mod | Arith::And | Arith::Or, .. } | FloatOrInterp { op: FloatOp::Arith(Arith::Mod | Arith::And | Arith::Or), .. } = inst {
                         errs.push(format!("{at}: no such Float op"));
                     }
@@ -460,14 +505,14 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                 }
             };
             match *inst {
-                GuardFixnum { v, .. } | GuardFlonum { v, .. } | IntToFloat { v, .. } => value(v),
+                GuardFixnum { v, .. } | GuardFlonum { v, .. } | IntToFloat { v, .. } | NumToFloat { v, .. } | GuardIs { v, .. } | FloatUn { a: v, .. } | FloatToInt { a: v, .. } => value(v),
                 FixnumArith { a, b, .. } | FixnumCmp { a, b, .. } | FloatArith { a, b, .. } | FloatCmp { a, b, .. } => {
                     value(a);
                     value(b);
                 }
                 FloatOrInterp { a, b, uses: l, .. } => [a, b].iter().chain(l.get(&f.pool)).for_each(|v| value(*v)),
                 Snapshot { vals: l, .. } | Interp { uses: l, .. } | Call { uses: l, .. } => l.get(&f.pool).iter().for_each(|v| value(*v)),
-                Const(..) | GuardNotRedefined { .. } | Leave { .. } => {}
+                Const(..) | GuardNotRedefined { .. } | GuardMethod { .. } | Leave { .. } => {}
             }
             if matches!(inst, Leave { .. }) && (i + 1 != b.insts.len() || !matches!(b.term, Term::Unreachable)) {
                 errs.push(format!("{at}: a leave that does not end its block"));
@@ -512,10 +557,10 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
     for b in &f.blocks {
         let mut word = |v: Value| {
             if conv[v.index()] {
-                errs.push(format!("{v} is an int_to_float's result and its word is read"));
+                errs.push(format!("{v} is a conversion's result and its word is read"));
             }
         };
-        b.insts.iter().filter(|i| !matches!(i, FloatArith { .. } | FloatCmp { .. })).for_each(|i| f.inst_uses(i, &mut word));
+        b.insts.iter().filter(|i| !matches!(i, FloatArith { .. } | FloatCmp { .. } | FloatUn { .. } | FloatToInt { .. })).for_each(|i| f.inst_uses(i, &mut word));
         f.term_uses(&b.term, &mut word);
     }
     for v in 0..nv {
@@ -531,7 +576,7 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
 pub struct Doubles {
     cfg: bassan::Cfg,
     lv: bassan::Liveness,
-    /// By value: a `float_*` or `int_to_float` result (1), a parameter that every edge into
+    /// By value: a `float_*` or conversion's result (1), a parameter that every edge into
     /// its block has an argument for (2), else 0.
     kind: Vec<u8>,
     /// By value: the constant is a flonum.
@@ -553,7 +598,7 @@ impl Doubles {
             }
             for inst in &b.insts {
                 match *inst {
-                    FloatArith { dst, .. } | IntToFloat { dst, .. } => kind[dst.index()] = 1,
+                    FloatArith { dst, .. } | IntToFloat { dst, .. } | NumToFloat { dst, .. } | FloatUn { dst, .. } => kind[dst.index()] = 1,
                     Const(d, bits) => flonum[d.index()] = Num::Flo.is(bits),
                     GuardFlonum { v, .. } => guards[v.index()].push(bassan::Block(bi as u32)),
                     _ => {}
@@ -616,7 +661,7 @@ impl Doubles {
                             }
                         }
                     }
-                    FloatArith { .. } | FloatCmp { .. } => {}
+                    FloatArith { .. } | FloatCmp { .. } | FloatUn { .. } | FloatToInt { .. } => {}
                     Interp { .. } | Call { .. } | FloatOrInterp { .. } => f.inst_uses(inst, &mut |v| {
                         if d[v.index()] && later(i, v) {
                             bad.push((v.index(), "its word is read before its last use"));
@@ -674,7 +719,7 @@ mod tests {
         let b = BlockData { params: vec![Value(0)], insts, term: Term::Return(Value(0)), lines: Vec::new() };
         let f = Func { name: "t".to_string(), blocks: vec![b], pool, num_values: reg.len() as u32 };
         let repr = vec![Repr::Word; reg.len()];
-        Kfunc { f, snaps: vec![Snap { pc: 1, entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }] }], reg, repr, nregs: 2, frame: 2, calls: Vec::new(), self_class: None, attrs: Default::default(), builtins: Default::default(), yield_to: None, yields: Default::default() }
+        Kfunc { f, snaps: vec![Snap { pc: 1, entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }] }], reg, repr, nregs: 2, frame: 2, calls: Vec::new(), self_class: None, attrs: Default::default(), builtins: Default::default(), deps: Vec::new(), yield_to: None, yields: Default::default() }
     }
     const VALS: ArgList = ArgList { start: 0, len: 1 };
     const NONE: ArgList = ArgList { start: 0, len: 0 };
@@ -704,6 +749,23 @@ mod tests {
         let rem = FloatArith { op: Arith::Mod, dst: Value(2), a: Value(0), b: Value(0), state: Value(1) };
         let k = func([guards, vec![rem]].concat(), vec![Value(0)], vec![0, NO_REG, 1]);
         assert!(errs(&k).contains("no such Float op"), "{}", errs(&k));
+    }
+
+    #[test]
+    fn known_sends() {
+        // v0 is Math and the argument at once: the forms only
+        let insts = |dep| vec![snap(), GuardMethod { dep, state: Value(1) }, GuardIs { v: Value(0), bits: 0x2c, state: Value(1) }, NumToFloat { dst: Value(2), v: Value(0), state: Value(1) }, FloatUn { op: Unary::Sqrt, dst: Value(3), a: Value(2), state: Value(1) }, FloatToInt { dst: Value(4), a: Value(3), state: Value(1) }];
+        let mut k = func(insts(0), vec![Value(0)], vec![0, NO_REG, NO_REG, 1, 1]);
+        k.deps = vec![(7, 0)];
+        assert_eq!(errs(&k), "");
+        let s = k.to_string();
+        assert!(s.contains("guard_method d0 @v1") && s.contains("guard_is v0, 0x2c @v1") && s.contains("v2 = num_to_float v0 @v1") && s.contains("v3 = float_sqrt v2 @v1") && s.contains("v4 = float_to_int v3 @v1") && s.contains("d0: class 7, :"), "{s}");
+        k.deps.clear();
+        assert!(errs(&k).contains("no dependency d0"), "{}", errs(&k));
+        // a conversion's result has no word
+        let mut k = func([insts(0), vec![GuardFlonum { v: Value(2), state: Value(1) }]].concat(), vec![Value(0)], vec![0, NO_REG, NO_REG, 1, 1]);
+        k.deps = vec![(7, 0)];
+        assert!(errs(&k).contains("v2 is a conversion's result and its word is read"), "{}", errs(&k));
     }
 
     #[test]
