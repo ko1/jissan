@@ -2637,8 +2637,12 @@ all caught but one.
 Not caught, cannot be wrong: a method whose body was made when nothing called it natively is
 not retired.  Its cell then holds the thunk, and the interpreter enters the body: slower only.
 
-**Not checked.**  Times (sp4).  jitfuzz's generator writes `send` of a constant Symbol only: a
-Symbol that changes at a site and `send(*array)` are tested by the file above only.
+jitfuzz: 1,000 seeds of the grammar and 600 of the new mix `jit` 0, `crash` 0; 600 focused
+programs of `dispatch` (Symbols that change at a site), `yields` and `fibers` and 400 of all
+the pieces: `jit` 0, `crash` 0.  A checking build with `GARUBY_GC_STRESS_CALLS` collects in
+`jit_send_sym` after the frame is pushed: the test gives the same output.
+
+**Not checked.**  Times (sp4).
 
 The interpreter's part: 80a7320 (registers past the parameters start nil) had put a second fill
 in `enter_func`, in line in `invoke` and `send_slow` (binary_trees without the JIT 7,135.7M ->
