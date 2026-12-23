@@ -488,8 +488,9 @@ pub struct Jit {
     /// By function: a body was entered with `self` of another class than it assumed (the next
     /// assumes none).
     pub(crate) poly: Vec<bool>,
-    /// The native calls of the bodies not patched: (body, the receiver's class, the name sent:
-    /// `Callee::name`, which is not the method's own for an alias).
+    /// What the bodies not patched assume of the method tables (native calls, `attr_*`
+    /// methods in line): (body, the receiver's class, the name sent: `Callee::name`, which is
+    /// not the method's own for an alias).
     pub(crate) deps: Vec<(u32, u32, u32)>,
     /// (body, operator, the class's bit in `Vm::redefined`): a body whose typed ops are behind
     /// patch points.
@@ -517,8 +518,6 @@ pub struct Jit {
     pub(crate) yielded: Vec<bool>,
     /// By send site: a body was compiled when its cache held a method to call natively.
     pub(crate) site_seen: Vec<bool>,
-    /// A body with native calls or an assumed class exists: the VM tells of changes.
-    native: bool,
     /// The bodies patched.
     invalidated: u32,
     /// By send site, as far as one's cache missed.
@@ -599,10 +598,11 @@ impl Jit {
     /// Is `body` code the backend installed?
     pub(crate) fn owns(&self, body: usize) -> bool { self.backend.as_ref().is_some_and(|b| b.mem().contains(body)) }
 
-    /// Does machine code assume anything of the method tables or of classes?  (Then the VM
-    /// tells: `Vm::jit_methods_changed` and the others.)
+    /// Does machine code assume anything of the method tables?  (Then the VM tells:
+    /// `Vm::jit_methods_changed`.)  By the list itself: whatever puts an assumption there,
+    /// a native call, an `attr_*` method in line or another, is told of a change.
     #[inline]
-    pub(crate) fn has_calls(&self) -> bool { self.native }
+    pub(crate) fn has_deps(&self) -> bool { !self.deps.is_empty() }
 
     /// Is any function entered by machine code?
     #[inline]
@@ -773,7 +773,6 @@ impl<'p> Vm<'p> {
                 let n = self.jit.entries.len() - 1;
                 // `enter_jit_calls` for a body that calls natively or assumes `self`'s class
                 let at = n as u32 | if calls || info.self_class.is_some() { ENTER_CALLS } else { 0 };
-                self.jit.native |= at & ENTER_CALLS != 0;
                 if is_loop {
                     self.jit.loop_bodies.insert((f.0, head), made + 1);
                     self.jit.loops.push((f.0, head, n as u32));

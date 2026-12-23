@@ -1806,7 +1806,7 @@ impl<'p> Vm<'p> {
             }
         }
         self.serial += 1;
-        if self.jit.has_calls() {
+        if self.jit.has_deps() {
             self.jit_methods_changed(None);
         }
         let before = self.redefined;
@@ -2473,7 +2473,7 @@ impl<'p> Vm<'p> {
     /// inline caches and, for an operator of `redefined`, updates it.
     pub(crate) fn methods_changed(&mut self, mid: Option<Sym>) {
         self.serial += 1;
-        if self.jit.has_calls() {
+        if self.jit.has_deps() {
             self.jit_methods_changed(mid);
         }
         if mid.is_none_or(|m| m.0 < NBOPS as u32) {

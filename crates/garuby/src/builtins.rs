@@ -123,7 +123,7 @@ fn dup_class(vm: &mut Vm, c: ClassId, top: usize) -> Result {
         vm.classes[n.0 as usize].constants.set_private(s, true);
     }
     vm.serial += 1;
-    if vm.jit.has_calls() {
+    if vm.jit.has_deps() {
         vm.jit_methods_changed(None);
     }
     let copy = Value::class(n);
