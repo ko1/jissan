@@ -1,0 +1,211 @@
+# Floats that go round loops as doubles and get their words late (docs/jit-opt.md 9): the
+# object made of one double is one object, wherever it is read.
+BIG = [1.5, 1.0e40, -2.5e39, 3.0e-40, 0.75]
+
+def acc(x, y, n)
+  s = 0.0
+  i = 0
+  while i < n
+    s = s + x * y
+    i += 1
+  end
+  s
+end
+
+def acc2(x, y, n)
+  a = x
+  b = y
+  i = 0
+  while i < n
+    t = a * b - b
+    b = a + t * 0.5
+    a = t
+    i += 1
+  end
+  [a, b, a.equal?(a), [a, a].uniq.size]
+end
+
+def same(x, y)
+  a = x * y
+  b = a
+  c = [a, b, a]
+  [a.equal?(b), c[0].equal?(c[2]), c[1].equal?(a), a.equal?(x * y), a.class]
+end
+
+def keep(x, y)
+  a = x * y
+  @kept = a
+  h = { a => 1 }
+  [@kept.equal?(a), h.key(1).equal?(a), a]
+end
+
+def pass(a, b) = [a.equal?(b), a]
+def give(x, y)
+  a = x * y + x
+  pass(a, a)
+end
+
+def ret(x, y, n)
+  s = x
+  i = 0
+  while i < n
+    s = s * y
+    i += 1
+  end
+  return s
+end
+
+def merge(x, y, n)
+  i = 0
+  s = x
+  while i < n
+    if i % 3 == 0
+      s = s * y
+    else
+      s = s - x
+    end
+    i += 1
+  end
+  s
+end
+
+def mixed_merge(x, flag)
+  s = flag ? x * x : 3
+  t = flag ? 4 : x * x
+  [s, t, s.class, t.class]
+end
+
+def raising(x, y, n, at)
+  s = x
+  i = 0
+  while i < n
+    s = s * y
+    raise "at #{i}: #{s}" if i == at
+    i += 1
+  end
+  s
+rescue => e
+  [e.message, s, i]
+end
+
+def bound(x, y, n, at)
+  s = x
+  i = 0
+  r = nil
+  while i < n
+    s = s * y + x
+    r = binding.local_variable_get(:s) if i == at
+    i += 1
+  end
+  [s, r, r.equal?(s)]
+end
+
+def captured(x, y, n)
+  s = x
+  i = 0
+  f = nil
+  while i < n
+    s = s * y
+    f = -> { s } if i == 1
+    i += 1
+  end
+  [s, f && f.call, f && f.call.equal?(s)]
+end
+
+def blk(x, y)
+  s = x * y
+  [1, 2, 3].each { |k| s = s * y + k }
+  s
+end
+
+def cmp(x, y, n)
+  s = x
+  i = 0
+  c = 0
+  while i < n
+    s = s * y
+    c += 1 if s > x
+    c += 2 if s == s
+    c += 4 if s < y
+    i += 1
+  end
+  [c, s]
+end
+
+def many(x, y, n)
+  a = []
+  i = 0
+  s = x
+  while i < n
+    s = s * y
+    a << s
+    i += 1
+  end
+  [a.size, a.uniq.size, a[0], a[-1], a.sum, a[0].equal?(a[0])]
+end
+
+BIG.each do |x|
+  BIG.each do |y|
+    p acc(x, y, 3), acc2(x, y, 4), same(x, y), keep(x, y), give(x, y), ret(x, y, 5), merge(x, y, 7)
+    p mixed_merge(x, true), mixed_merge(y, false), raising(x, y, 6, 2), raising(x, y, 3, 9)
+    p bound(x, y, 5, 2), captured(x, y, 4), blk(x, y), cmp(x, y, 6), many(x, y, 9)
+  end
+end
+
+# a body of its own for each pair: its first exits are taken with the loop's doubles alive
+n = 0
+BIG.each do |x|
+  BIG.each do |y|
+    n += 1
+    eval <<~RUBY
+      def flow#{n}(x, y, n, k)
+        s = x * y
+        t = s - x
+        i = 0
+        while i < n
+          s = s * y + t
+          t = t * x
+          i += k[i % 2]
+        end
+        [s, t, s.equal?(s), i]
+      end
+    RUBY
+    p send("flow#{n}", x, y, 4, [1, 1]), send("flow#{n}", x, y, 6, [1, 1]), send("flow#{n}", x, y, 4, [1, 1.5]), (send("flow#{n}", x, 2, 4, [1, 1]) rescue :e)
+  end
+end
+
+# a loop entered while it runs (OSR), read after it; then the same with objects
+def long(x, y, n)
+  s = x
+  t = y
+  i = 0
+  while i < n
+    s = s * 1.0000001 + t
+    t = t * 0.9999999
+    i += 1
+  end
+  [s, t, i]
+end
+p long(1.5, 2.5, 400), long(1.0e40, 1.0e38, 400), long(-3.0e-40, 1.0e-42, 400), long(1.0e76, 1.0e75, 2000)
+
+def grow(n)
+  s = 1.0
+  i = 0
+  a = []
+  while i < n
+    s = s * 16.0
+    a << s if i % 50 == 0
+    i += 1
+  end
+  [s, a]
+end
+p grow(300)
+
+# not Floats in the end: the same code with Integers, Rationals, nil
+p acc(2, 3, 4), acc(1.5, 2, 3), (acc(nil, 1.0, 2) rescue :err), ret(1.5, 2, 3), merge(3, 1.5, 5), same(2, 3), same(2**70, 1.5), acc(1r, 2.0, 2)
+
+class Float
+  alias mul_ *
+  def *(o) = mul_(o) + 1.0
+end
+p acc(1.5, 2.5, 3), ret(1.5, 1.0e40, 3), same(1.5, 1.0e40), many(1.0e40, 2.5, 4)

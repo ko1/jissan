@@ -77,9 +77,13 @@ pub enum Kassan {
     FixnumArith { op: Arith, dst: Value, a: Value, b: Value, state: Value },
     /// On two Fixnums: true or false.
     FixnumCmp { op: Cmp, dst: Value, a: Value, b: Value },
-    /// On two flonums (`Add`, `Sub`, `Mul`, `Div`).  Leaves by `state` if the result has no
-    /// flonum, unless `dst` is a `Repr::Double`.
+    /// On two Floats (`Add`, `Sub`, `Mul`, `Div`): flonums, or values whose double the
+    /// lowering has (a `float_*` result, a `Repr::Double`).  A result with a word is a
+    /// flonum: the op leaves by `state` if it has none.
     FloatArith { op: Arith, dst: Value, a: Value, b: Value, state: Value },
+    /// The double of the Fixnum `v`, which a double holds exactly: leaves by `state` unless
+    /// |v| <= 2^53.  `dst` is a `Repr::Double` with no register.
+    IntToFloat { dst: Value, v: Value, state: Value },
     /// On two flonums: true or false.
     FloatCmp { op: Cmp, dst: Value, a: Value, b: Value },
     /// `Interp` of a binary `opt_*` op with its case of two flonums in line: taken if both are
@@ -107,8 +111,10 @@ pub enum Kassan {
 pub enum Repr {
     /// A tagged word.
     Word,
-    /// A double and no word: a `FloatArith`'s result that only float ops and snapshots
-    /// read.  It need not have a flonum: its op does not leave.
+    /// A double: a `float_*` result or a block's parameter that float ops, snapshots and
+    /// edges into such parameters read (`Doubles`).  It need not have a flonum.  Its word
+    /// is made where an instruction of the interpreter reads it, which is the last thing
+    /// that reads the value: so one Float is made of it, there or at an exit.
     Double,
 }
 
@@ -119,9 +125,8 @@ pub enum Place {
     Val(u32),
     /// These bits.
     Const(u64),
-    /// The `n`-th value of the list, a `FloatArith`'s result, as its double: the exit makes
-    /// the Float (a flonum or an object), after it stored the other registers.  The only
-    /// place of a `Repr::Double` value.
+    /// The `n`-th value of the list, a `Repr::Double`: the exit makes the Float (a flonum
+    /// or an object), after it stored the other registers.
     Double(u32),
 }
 
@@ -218,7 +223,7 @@ use Kassan::*;
 impl Kassan {
     pub fn state(&self) -> Option<Value> {
         match *self {
-            GuardFixnum { state, .. } | GuardFlonum { state, .. } | GuardNotRedefined { state, .. } | FixnumArith { state, .. } | FloatArith { state, .. } | Call { state, .. } | Leave { state } => Some(state),
+            GuardFixnum { state, .. } | GuardFlonum { state, .. } | GuardNotRedefined { state, .. } | FixnumArith { state, .. } | FloatArith { state, .. } | IntToFloat { state, .. } | Call { state, .. } | Leave { state } => Some(state),
             _ => None,
         }
     }
@@ -229,14 +234,14 @@ impl Kassan {
 impl Inst for Kassan {
     fn def(&self) -> Option<Value> {
         match *self {
-            Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } | FloatArith { dst: d, .. } | FloatCmp { dst: d, .. } | FloatOrInterp { dst: d, .. } | Call { dst: d, .. } => Some(d),
+            Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } | FloatArith { dst: d, .. } | FloatCmp { dst: d, .. } | IntToFloat { dst: d, .. } | FloatOrInterp { dst: d, .. } | Call { dst: d, .. } => Some(d),
             Interp { dst, .. } => dst,
             GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | Leave { .. } => None,
         }
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
         match self {
-            Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } | FloatArith { dst: d, .. } | FloatCmp { dst: d, .. } | FloatOrInterp { dst: d, .. } | Call { dst: d, .. } => Some(d),
+            Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } | FloatArith { dst: d, .. } | FloatCmp { dst: d, .. } | IntToFloat { dst: d, .. } | FloatOrInterp { dst: d, .. } | Call { dst: d, .. } => Some(d),
             Interp { dst, .. } => dst.as_mut(),
             GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | Leave { .. } => None,
         }
@@ -248,7 +253,7 @@ impl Inst for Kassan {
     fn operands_mut(&mut self, f: &mut dyn FnMut(&mut Value)) {
         match self {
             Const(..) | Snapshot { .. } | Interp { .. } => {}
-            GuardFixnum { v, state } | GuardFlonum { v, state } => {
+            GuardFixnum { v, state } | GuardFlonum { v, state } | IntToFloat { v, state, .. } => {
                 f(v);
                 f(state);
             }
@@ -291,6 +296,7 @@ impl Inst for Kassan {
             FixnumCmp { op, dst, a, b } => write!(f, "{dst} = fixnum_{} {a}, {b}", low(format!("{op:?}"))),
             FloatArith { op, dst, a, b, state } => write!(f, "{dst} = float_{} {a}, {b} @{state}", low(format!("{op:?}"))),
             FloatCmp { op, dst, a, b } => write!(f, "{dst} = float_{} {a}, {b}", low(format!("{op:?}"))),
+            IntToFloat { dst, v, state } => write!(f, "{dst} = int_to_float {v} @{state}"),
             FloatOrInterp { op, dst, a, b, inst, uses, .. } => {
                 let op = match op {
                     FloatOp::Arith(op) => low(format!("{op:?}")),
@@ -353,10 +359,12 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
         return Err(vec![format!("{} registers and {} representations for {nv} values", k.reg.len(), k.repr.len())]);
     }
     let double = |v: Value| k.repr[v.index()] == Repr::Double;
+    let any_double = k.repr.contains(&Repr::Double);
     // 0: a block parameter or an interpreter's result (may be a heap reference), 1: a constant,
     // 2: a Fixnum, a flonum, true or false, 3: a snapshot, 4: not defined
     let mut kind = vec![4u8; nv];
-    // a `FloatArith`'s result
+    // the result of an `IntToFloat`
+    let mut conv = vec![false; nv];
     let mut float = vec![false; nv];
     for b in &f.blocks {
         b.params.iter().for_each(|p| kind[p.index()] = 0);
@@ -368,11 +376,12 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
             if let Some(d) = inst.def() {
                 kind[d.index()] = match inst {
                     Const(..) => 1,
-                    FixnumArith { .. } | FixnumCmp { .. } | FloatArith { .. } | FloatCmp { .. } => 2,
+                    FixnumArith { .. } | FixnumCmp { .. } | FloatArith { .. } | FloatCmp { .. } | IntToFloat { .. } => 2,
                     Snapshot { .. } => 3,
                     _ => 0,
                 };
-                float[d.index()] = matches!(inst, FloatArith { .. });
+                conv[d.index()] = matches!(inst, IntToFloat { .. });
+                float[d.index()] = matches!(inst, FloatArith { .. } | IntToFloat { .. });
             }
         }
     }
@@ -401,10 +410,11 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                                 match e.place {
                                     Place::Val(v) | Place::Double(v) if v as usize >= n => errs.push(format!("{at}: s{id} names value #{v} of {n}")),
                                     Place::Double(v) => {
-                                        named[v as usize] = true;
-                                        if !float[vals.get(&f.pool)[v as usize].index()] {
-                                            errs.push(format!("{at}: s{id} takes the double of #{v}, which is no float_* result"));
+                                        let x = vals.get(&f.pool)[v as usize];
+                                        if !double(x) && !float[x.index()] {
+                                            errs.push(format!("{at}: s{id} takes the double of #{v}, which is none"));
                                         }
+                                        named[v as usize] = true;
                                     }
                                     Place::Val(v) => {
                                         named[v as usize] = true;
@@ -450,7 +460,7 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                 }
             };
             match *inst {
-                GuardFixnum { v, .. } | GuardFlonum { v, .. } => value(v),
+                GuardFixnum { v, .. } | GuardFlonum { v, .. } | IntToFloat { v, .. } => value(v),
                 FixnumArith { a, b, .. } | FixnumCmp { a, b, .. } | FloatArith { a, b, .. } | FloatCmp { a, b, .. } => {
                     value(a);
                     value(b);
@@ -458,14 +468,6 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                 FloatOrInterp { a, b, uses: l, .. } => [a, b].iter().chain(l.get(&f.pool)).for_each(|v| value(*v)),
                 Snapshot { vals: l, .. } | Interp { uses: l, .. } | Call { uses: l, .. } => l.get(&f.pool).iter().for_each(|v| value(*v)),
                 Const(..) | GuardNotRedefined { .. } | Leave { .. } => {}
-            }
-            // A double has no word: float ops read it, and snapshots by `Place::Double`.
-            if !matches!(inst, Snapshot { .. } | FloatArith { .. } | FloatCmp { .. }) {
-                f.inst_uses(inst, &mut |v| {
-                    if double(v) {
-                        errs.push(format!("{at}: {v} is a double and its word is read"));
-                    }
-                });
             }
             if matches!(inst, Leave { .. }) && (i + 1 != b.insts.len() || !matches!(b.term, Term::Unreachable)) {
                 errs.push(format!("{at}: a leave that does not end its block"));
@@ -478,9 +480,6 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
         f.term_uses(&b.term, &mut |v| {
             if kind[v.index()] == 3 {
                 errs.push(format!("b{bi}: the terminator reads the snapshot {v}"));
-            }
-            if double(v) {
-                errs.push(format!("b{bi}: {v} is a double and the terminator reads its word"));
             }
         });
     }
@@ -506,15 +505,163 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
             }
         }
     }
+    if any_double {
+        let d: Vec<bool> = k.repr.iter().map(|r| *r == Repr::Double).collect();
+        errs.extend(Doubles::new(k).faults(k, &d).into_iter().map(|(v, why)| format!("v{v} is a double and {why}")));
+    }
+    for b in &f.blocks {
+        let mut word = |v: Value| {
+            if conv[v.index()] {
+                errs.push(format!("{v} is an int_to_float's result and its word is read"));
+            }
+        };
+        b.insts.iter().filter(|i| !matches!(i, FloatArith { .. } | FloatCmp { .. })).for_each(|i| f.inst_uses(i, &mut word));
+        f.term_uses(&b.term, &mut word);
+    }
     for v in 0..nv {
-        if k.repr[v] == Repr::Double && !float[v] {
-            errs.push(format!("v{v} is a double and no float_* result"));
-        }
         if kind[v] == 0 && read[v] && k.reg[v] == NO_REG {
             errs.push(format!("v{v} may be a heap reference and has no register"));
         }
     }
     if errs.is_empty() { Ok(()) } else { Err(errs) }
+}
+
+/// What makes a set of values the `Repr::Double`s of a function (docs/jit-opt.md 9): the
+/// pass that chooses them (`opt::repr`) and the verifier ask the same questions.
+pub struct Doubles {
+    cfg: bassan::Cfg,
+    lv: bassan::Liveness,
+    /// By value: a `float_*` or `int_to_float` result (1), a parameter that every edge into
+    /// its block has an argument for (2), else 0.
+    kind: Vec<u8>,
+    /// By value: the constant is a flonum.
+    flonum: Vec<bool>,
+    /// By value: the blocks with a `guard_flonum` of it.
+    guards: Vec<Vec<bassan::Block>>,
+}
+
+impl Doubles {
+    pub fn new(k: &Kfunc) -> Doubles {
+        let f = &k.f;
+        let nv = f.num_values as usize;
+        let cfg = bassan::Cfg::new(f);
+        let lv = bassan::Liveness::new(f, &cfg);
+        let (mut kind, mut flonum, mut guards) = (vec![0u8; nv], vec![false; nv], vec![Vec::new(); nv]);
+        for (bi, b) in f.blocks.iter().enumerate() {
+            if bi != 0 {
+                b.params.iter().for_each(|p| kind[p.index()] = 2);
+            }
+            for inst in &b.insts {
+                match *inst {
+                    FloatArith { dst, .. } | IntToFloat { dst, .. } => kind[dst.index()] = 1,
+                    Const(d, bits) => flonum[d.index()] = Num::Flo.is(bits),
+                    GuardFlonum { v, .. } => guards[v.index()].push(bassan::Block(bi as u32)),
+                    _ => {}
+                }
+            }
+        }
+        for b in &f.blocks {
+            for e in b.term.edges() {
+                let params = &f.blocks[e.block.index()].params;
+                // (the first parameter of a handler has no argument)
+                let fixed = params.len().saturating_sub(e.args.len as usize);
+                params[..fixed].iter().for_each(|p| kind[p.index()] = 0);
+            }
+        }
+        Doubles { cfg, lv, kind, flonum, guards }
+    }
+
+    /// Is `v` the result of an op (not a parameter)?
+    pub fn result(&self, v: usize) -> bool { self.kind[v] == 1 }
+
+    /// The values that can be doubles at all.
+    pub fn candidates(&self) -> Vec<bool> { self.kind.iter().map(|k| *k != 0).collect() }
+
+    /// The values of `d` that cannot be doubles while the others are, each with the reason.
+    /// A double is read by float ops, by snapshots and as the argument of an edge into a
+    /// parameter that is one; an instruction of the interpreter (`Interp`, `Call`,
+    /// `FloatOrInterp`, a `Try`'s, `return`) reads its word if nothing reads the value after
+    /// it.  A parameter is a double if each of its arguments is a flonum constant, a value
+    /// with a `guard_flonum` before the edge, or a double that nothing reads after the edge
+    /// and that the edge passes once (a Float object is one value's at a time: no two are
+    /// made of it).
+    pub fn faults(&self, k: &Kfunc, d: &[bool]) -> Vec<(usize, &'static str)> {
+        let f = &k.f;
+        let mut bad: Vec<(usize, &'static str)> = Vec::new();
+        for (v, on) in d.iter().enumerate() {
+            if *on && self.kind[v] == 0 {
+                bad.push((v, "neither a float_* result nor a parameter with an argument on every edge"));
+            }
+        }
+        for (bi, b) in f.blocks.iter().enumerate() {
+            let blk = bassan::Block(bi as u32);
+            let out = &self.lv.live_out[bi];
+            // Is `v` read after instruction `i` of the block?
+            let later = |i: usize, v: Value| {
+                let mut hit = out.contains(v.index());
+                for inst in &b.insts[i + 1..] {
+                    f.inst_uses(inst, &mut |u| hit |= u == v);
+                }
+                f.term_uses(&b.term, &mut |u| hit |= u == v);
+                hit
+            };
+            for (i, inst) in b.insts.iter().enumerate() {
+                match inst {
+                    Snapshot { id, vals, .. } => {
+                        // (one register each: an exit makes one Float of a double)
+                        let (vals, entries) = (vals.get(&f.pool), &k.snaps[*id as usize].entries);
+                        for (n, v) in vals.iter().enumerate().filter(|(_, v)| d[v.index()]) {
+                            if entries.iter().filter(|e| matches!(e.place, Place::Val(x) | Place::Double(x) if x as usize == n)).count() > 1 {
+                                bad.push((v.index(), "a snapshot has it in two registers"));
+                            }
+                        }
+                    }
+                    FloatArith { .. } | FloatCmp { .. } => {}
+                    Interp { .. } | Call { .. } | FloatOrInterp { .. } => f.inst_uses(inst, &mut |v| {
+                        if d[v.index()] && later(i, v) {
+                            bad.push((v.index(), "its word is read before its last use"));
+                        }
+                    }),
+                    _ => f.inst_uses(inst, &mut |v| {
+                        if d[v.index()] {
+                            bad.push((v.index(), "its word is read by an instruction that may leave"));
+                        }
+                    }),
+                }
+            }
+            match &b.term {
+                Term::Branch { cond, .. } | Term::BranchNil { cond, .. } if d[cond.index()] => bad.push((cond.index(), "a branch reads its word")),
+                Term::Try { inst, .. } => f.inst_uses(inst, &mut |v| {
+                    if d[v.index()] && out.contains(v.index()) {
+                        bad.push((v.index(), "its word is read before its last use"));
+                    }
+                }),
+                _ => {}
+            }
+            for e in b.term.edges() {
+                let (ti, args) = (e.block.index(), e.args.get(&f.pool));
+                let params = &f.blocks[ti].params;
+                let fixed = params.len().saturating_sub(args.len());
+                for (&p, &a) in params[fixed..].iter().zip(args) {
+                    match (d[p.index()], d[a.index()]) {
+                        (false, false) => {}
+                        (false, true) => bad.push((a.index(), "the argument of an edge into a parameter with a word")),
+                        (true, false) => {
+                            if !self.flonum[a.index()] && !self.guards[a.index()].iter().any(|g| *g == blk || self.cfg.dominates(*g, blk)) {
+                                bad.push((p.index(), "an argument is not known to be a Float"));
+                            }
+                        }
+                        (true, true) => {
+                            if self.lv.live_in[ti].contains(a.index()) || args.iter().filter(|x| **x == a).count() > 1 || matches!(&b.term, Term::Try { .. }) {
+                                bad.push((p.index(), "an argument is read after the edge, or passed twice"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        bad
+    }
 }
 
 #[cfg(test)]
@@ -601,17 +748,29 @@ mod tests {
         assert_eq!(errs(&k), "");
         assert!(k.to_string().contains("s1: pc 2 [r0 <- #0, r1 <- double #1]"), "{k}");
         // a value with a word may be taken as its double too
-        assert_eq!(errs(&build(Place::Double(1), Repr::Word, vec![cmp])), "");
+        assert_eq!(errs(&build(Place::Double(1), Repr::Word, vec![cmp.clone()])), "");
         let e = errs(&build(Place::Val(1), Repr::Double, vec![]));
         assert!(e.contains("s1 takes the word of #1, which has none"), "{e}");
         let e = errs(&build(Place::Double(0), Repr::Word, vec![]));
-        assert!(e.contains("s1 takes the double of #0, which is no float_* result") && e.contains("a value without a place"), "{e}");
-        let e = errs(&build(Place::Double(1), Repr::Double, vec![Interp { dst: None, inst: 0, uses: ArgList { start: 2, len: 1 } }]));
-        assert!(e.contains("v2 is a double and its word is read"), "{e}");
+        assert!(e.contains("s1 takes the double of #0, which is none") && e.contains("a value without a place"), "{e}");
+        // the interpreter reads its word: the last thing that reads it, or not
+        let interp = Interp { dst: None, inst: 0, uses: ArgList { start: 2, len: 1 } };
+        assert_eq!(errs(&build(Place::Double(1), Repr::Double, vec![interp.clone()])), "");
+        let e = errs(&build(Place::Double(1), Repr::Double, vec![interp, cmp.clone()]));
+        assert!(e.contains("v2 is a double and its word is read before its last use"), "{e}");
+        let e = errs(&build(Place::Double(1), Repr::Double, vec![GuardFixnum { v: Value(2), state: Value(3) }]));
+        assert!(e.contains("v2 is a double and its word is read by an instruction that may leave"), "{e}");
+        // two registers: an exit would make two Floats of it
+        let mut k = build(Place::Double(1), Repr::Double, vec![]);
+        k.snaps[1].entries.push(Entry { frame: 0, slot: 1, place: Place::Double(1) });
+        k.snaps[1].entries[1].slot = 0;
+        k.snaps[1].entries.remove(0);
+        let e = errs(&k);
+        assert!(e.contains("v2 is a double and a snapshot has it in two registers"), "{e}");
         let mut k = build(Place::Double(1), Repr::Word, vec![]);
         k.repr[0] = Repr::Double;
         let e = errs(&k);
-        assert!(e.contains("v0 is a double and no float_* result") && e.contains("v0 is a double and the terminator reads its word"), "{e}");
+        assert!(e.contains("v0 is a double and neither a float_* result nor a parameter") && e.contains("v0 is a double and its word is read by an instruction that may leave"), "{e}");
     }
 
     #[test]

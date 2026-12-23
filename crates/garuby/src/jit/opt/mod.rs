@@ -359,13 +359,21 @@ mod tests {
         let st = run(&mut k, true);
         assert_eq!(verify(&k), Ok(()), "{k}");
         let s = k.to_string();
-        assert_eq!(st.doubles, 1, "{s}");
-        assert_eq!((k.repr[3], k.repr[4]), (Repr::Double, Repr::Word));
+        // (v4: the interpreter reads it, so its op makes its word; v10: no double comes in)
+        assert_eq!((st.doubles, k.repr[3], k.repr[4], k.repr[10]), (1, Repr::Double, Repr::Word, Repr::Word), "{s}");
         assert!(s.contains("[r0 <- #0, r1 <- #1, r3 <- double #2, r4 <- #3]") && s.contains("[r0 <- #0, r3 <- double #1]"), "{s}");
-        // the interpreter, an op that may be the interpreter's, an edge
-        for word in 1..=3 {
-            let (s, st) = opt(build(word), true);
-            assert!(st.doubles == 0 && !s.contains("double"), "{word}: {s}");
+        // the interpreter, or an op that may be the interpreter's, before the last reader
+        for word in 1..=2 {
+            let mut k = build(word);
+            run(&mut k, true);
+            assert_eq!(verify(&k), Ok(()), "{k}");
+            assert_eq!((k.repr[3], k.repr[4]), (Repr::Word, Repr::Word), "{word}: {k}");
         }
+        // an edge into a parameter that `return` alone reads (the other edge: a guarded
+        // flonum): the parameter's word is made at the return
+        let mut k = build(3);
+        let st = run(&mut k, true);
+        assert_eq!(verify(&k), Ok(()), "{k}");
+        assert_eq!((st.doubles, k.repr[3], k.repr[4], k.repr[10]), (2, Repr::Double, Repr::Word, Repr::Double), "{k}");
     }
 }
