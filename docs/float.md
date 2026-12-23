@@ -1,4 +1,6 @@
-# Float（最小限）
+# Float
+
+**はじめの最小限（2026-11-27）の記録。** 値の表現（flonum）は今もこのとおり。メソッドはその後に広がり（`divmod`・`Math`・Integer や Rational との混合など。`crates/garuby/src/float.rs`・`math.rs`）、`--jit` では計算の途中の Float を箱に入れない（docs/jit-opt.md 8〜10）。
 
 user 2026-11-27「最小限を入れる」（`docs/current_goals.md`）。値の表現は garuby が持つ（flonum）。メソッドは Optcarrot の既定の起動が使う分と、それを確かめるのに要る分だけ。
 

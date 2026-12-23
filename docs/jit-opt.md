@@ -1,10 +1,14 @@
 # garuby JIT: the optimizer (stage 5)
 
-Status (2026-12-23): design, and a breakdown of the machine code of master 8d24686 (the JIT
-of stage 3: docs/jit.md 5.9).  **Bundle O1 is built** (section 7).  docs/jit.md 6 lists stage 5 as (a)–(h); this memo orders them by what the breakdown
+Status (2026-12-24, master c69ed6a): **built: O1 (section 7), O3 (8, 9), O7 (10), and the first
+half of O5 (heap accesses in line; docs/jit.md 5.14 to 5.16)**.  O6 is designed in
+docs/jit-inline.md.  Not begun: the second half of O5 (one shape test per region, loads
+forwarded), O2, O4, O8, O9, O10.  Sections 1 to 6 are the design as written on 2026-12-23
+from the machine code of master 8d24686 (the JIT of stage 3: docs/jit.md 5.9): their counts are
+of that code.  A list of all optimizations by level: docs/optimizations.md.  docs/jit.md 6 lists stage 5 as (a)–(h); this memo orders them by what the breakdown
 says and cuts them into bundles a team can take.  Names: KASSAN (HIR), TOSSAN (LIR).
 
-Until now the JIT has no pass: the builder (jit/build.rs) translates BASSAN 1:1 and decides
+Before O1 the JIT had no pass: the builder (jit/build.rs) translates BASSAN 1:1 and decides
 guards while it builds (a guard is left out if a constant, a typed op's result or a guard in a
 dominating block proves it; redefinition guards are kept as a set per block; a loop of typed
 ops alone gets its guards before it, `Pre`).  Everything below runs on the KASSAN after that.

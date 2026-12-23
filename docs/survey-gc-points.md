@@ -1,5 +1,7 @@
 <!-- 2026-11-26: survey by a Claude subagent (web search + primary sources). 【確認】 checked in a primary source, 【記憶】 from memory, 【推測】 inference.  Page: ~/ruby/src/trials/2026-11-26-gc-point-survey/, https://claude.ai/artifact/V1EWuPN65BuLSoVd6B9YQg -->
 
+**2026-11-26 の調べの記録。** ここから決めたことと、いまの姿は docs/gc.md。
+
 # 割り当て時に GC するか、safepoint まで遅らせるか: 言語処理系の調査
 
 ## 結論

@@ -40,40 +40,38 @@ ASTro 系との対応関係は以下の通り。
 - SSA-based register VM によるインタプリタを実装する。
 - 従来型の JIT compiler を実装する。
 - Precise Moving GC を当初からサポートする。
-- JIT backend は現時点では限定しない。
+- JIT backend は自前で持つ（2026-12-22 に決定。それまでは「限定しない」。8.3）。
 - 実装の複雑化を避け、まず素直な処理系を構築する。
+
+この文書は最初に全体の設計として書き、決まったことを後から書き込んでいる。5〜7 章の「当初」「初期実装」は最初の設計で、いまの姿は各章の「実装の現状」と、そこから指す文書にある。
 
 ## 4. 全体アーキテクチャ
 
     Ruby source
         |
         v
-       AST
+    prism AST
         |
-        | AST-to-BASSAN compiler (garuby)
+        | AST-to-BASSAN compiler (crates/garuby/src/compile.rs)
         v
-    BASSAN IR
+    BASSAN（SSA bytecode、crates/bassan）
         |
-        +-----------------------+
-        |                       |
-        v                       v
-    Interpreter          JIT compiler
-                                |
-                         Type specialization
-                         SSA optimization
-                         Lowering
-                                |
-                                v
-                         Native code backend
-                                |
-                                v
-                           Native code
+        +-----------------------------+
+        | lower (code.rs)             | build (jit/build.rs)、--jit のとき
+        v                             v
+    線形のコード                   KASSAN（HIR: guard・型つき演算・snapshot）
+        |                             |   pass (jit/opt/): 型・再定義 guard・定数・不要コード・Float の表現
+        v                             v
+    Interpreter (vm.rs)            TOSSAN（LIR、crates/jissan）
+                                      |   レジスタ割り当て、x86-64 の emitter
+                                      v
+                                   機械語
 
-    Runtime / Object model / GC
+    Runtime / Object model / GC (crates/garuby)
 
 garuby が Ruby の意味論、オブジェクトモデル、ランタイム、AST から BASSAN への変換を提供する。
 
-JISSAN は BASSAN の表現、実行機構、JIT compilation infrastructure などを提供する。
+crate の分け方: `crates/bassan` は BASSAN の表現・builder・検証器、`crates/jissan` は JIT の後半（TOSSAN から機械語まで。Ruby を知らない）、`crates/garuby` は残り全部（インタプリタ、JIT の前半、ヒープと GC、組み込みクラス）。
 
 ## 5. BASSAN: SSA-based bytecode
 
@@ -186,6 +184,8 @@ JIT compiler における命令の lowering は別途実装する。
 
 ### 6.1 VM register
 
+実装の現状: 値と register の対応は 6.6 のレジスタ割り当てで決める。下の「SSA value ID をそのまま」は 2026-12-10 までの形。
+
 最初の実装では、SSA value ID をそのまま VM register slot のインデックスとして利用する。
 
     SSA value v0 -> regs[0]
@@ -224,7 +224,7 @@ Operand stack は存在しないが、メソッド呼び出しのための regis
 
 Control frame と VALUE を保持する register 領域は、論理的に区別する。
 
-具体的なメモリレイアウトは未決定である。
+実装の現状: control frame の列（`Ctx::frames`）と register の列（`Ctx::regs`）を context（main と Fiber）ごとに持つ。どちらも固定容量で、伸ばすときに動かさない（JIT のコードが先頭のアドレスを持てるように）。docs/frames.md 6、docs/jit.md 3.2。
 
 ### 6.3 メソッド呼び出し
 
@@ -336,6 +336,8 @@ VM register slot を GC root の格納場所として利用する。
 
 ### 7.3 Liveness-based root map
 
+実装の現状: まだ無い。frame は積むときに nil で埋め、register を全部走査する。JIT のコードの frame だけは、埋めずに済ませる案が docs/jit-opt.md 4.7（O8）にある。
+
 BASSAN は SSA form であるため、liveness analysis により各 safepoint で必要となる register を決定できる。
 
     RootMap {
@@ -354,6 +356,8 @@ GC 時には live register のみを走査する。
 例外経路、非局所脱出、runtime helper が使用する operand なども含めて、正しい root map を構築する必要がある。
 
 ### 7.4 Runtime helper と slots ABI
+
+実装の現状: 組み込みのメソッドは引数を register の位置（`Args`）で受け取り、割り当てや Ruby の呼び出しの後で読み直す。守れているかは `GARUBY_GC_STRESS`・検査 build・`tools/gc_audit.rb` で見る（docs/gc.md）。
 
 ASTro の slots ABI に相当する方式を利用する。
 
@@ -382,220 +386,71 @@ Moving GC を維持しながら、GC safepoint の通過頻度と root の保存
 
 ## 8. JIT Compiler
 
+2026-12-22 から実装した。`--jit` のときだけ動く（既定は切）。詳しい設計と「できたもの」の記録は docs/jit.md、最適化は docs/jit-opt.md、インライン化は docs/jit-inline.md、ほかの処理系の調査は docs/jit-survey.md。ここには決めたことだけを書く。
+
 ### 8.1 基本方針
 
-従来型の JIT compiler を実装する。
-
-BASSAN 命令ごとの lowering、型特殊化、ガード挿入、最適化を明示的に記述する。
-
-初期段階では、多くの命令を runtime helper の呼び出しに変換するだけでもよい。
-
-段階的に言語固有の最適化を追加する。
+- メソッド（とブロック）を単位に、呼ばれた回数かループの回数がしきい値（既定 30）に達したらコンパイルする。走っているループは途中から機械語に入る（OSR）。
+- 最初の段で、どの関数もコンパイルできる形にした: 特殊化しない命令は、インタプリタのその命令の関数を呼ぶ（KASSAN の `Interp`）。そこから、よく通る命令を順に機械語へ展開してきた。
+- 型は、インタプリタが集めた inline cache と型の記録から推測し、guard で確かめる。
 
 ### 8.2 IR の階層
 
-    BASSAN IR
-        |
-        v
-    Type specialization
-    Inlining
-    Speculative optimization
-        |
-        v
-    Low-level SSA IR
-        |
-        v
-    Native code backend
-        |
-        v
-    Machine code
+BASSAN → KASSAN（HIR）→ TOSSAN（LIR）→ 機械語の 3 段。
 
-Low-level IR では以下のような処理を表現する。
-
-- 型ガード
-- Unboxing / boxing
-- 整数・浮動小数点演算
-- Overflow check
-- Load / store
-- Runtime call
-- Safepoint
-- Deoptimization
-
-独自の low-level IR を設けるか、backend の IR を直接利用するかは未決定である。
+- KASSAN は BASSAN と同じ枠組み（block parameter つきの SSA、検証器、liveness）に別の命令の組を載せたもの（`bassan::Func<Kassan>`）。guard、型つきの演算、インタプリタの状態を表す snapshot を持つ。最適化はここで行う。
+- TOSSAN は機械語のすぐ上の SSA。整数と浮動小数点のレジスタの値、load / store、呼び出し、side exit。
+- BASSAN から直接 TOSSAN にしない理由と、命令の一覧は docs/jit.md 2 章。
 
 ### 8.3 Native code backend
 
-候補：
+自前の x86-64（`crates/jissan`: 線形走査のレジスタ割り当て、アセンブラ、実行可能メモリ、書き換え）。2026-12-22 に user が了承（「いいよ」）。
 
-| Backend | 特徴 |
-|---|---|
-| Cranelift | SSA-based IR、高速なコード生成、Rust との親和性 |
-| LLVM | 強力な最適化、stack map、既存ツールとの連携 |
-| MIR | 軽量な JIT compiler |
-| SLJIT | CPU 非依存の低レベルコード生成 |
-| 独自 backend | GC、deopt、calling convention の自由度 |
-
-Cranelift は有力候補だが、採用を確定しない。
-
-必要な機能、生成コード品質、コンパイル時間、実装コストに基づいて選択する。
+検討した候補は Cranelift・LLVM・MIR・SLJIT・自前。Cranelift にしなかった主な理由は、できたコードを後から書き換えられないこと（再定義のときに guard を無効にする patch point に要る）。比較の表は docs/jit.md 2.4。arm64 は TOSSAN の下にもう 1 つ emitter を書く（まだ）。
 
 ### 8.4 最適化
 
-段階的に以下を導入する。
+入っているもの: 型の伝播と guard の除去、再定義の検査を patch point に、定数の畳み込み、不要コードの除去、Float を箱に入れない（ループをまたぐ分、整数との混合も）、instance variable・配列・捕まえた変数の読み書きと割り当ての展開、`Math.sqrt` などを命令に、機械語どうしの直接の呼び出し（`yield`、Symbol の `send` も）。
 
-- Inline cache
-- Type profiling
-- Type propagation
-- Speculative type specialization
-- Constant propagation
-- Dead code elimination
-- Unboxing
-- Method inlining
-- その他の SSA-based optimization
-
-Interpreter の quickening と JIT compiler の型プロファイルを共有することも検討する。
+これから: インライン化（docs/jit-inline.md。メソッドの分は実装中）、同じ object の検査と読みの使い回し、割り当ての除去、ループの外への移動、値の置き場とレジスタ割り当ての改良。層ごとの一覧と効果、候補の展望は docs/optimizations.md、束の順番と見込みは docs/jit-opt.md 5 章。
 
 ## 9. Deoptimization
 
-SSA value と interpreter state の対応を利用する。
-
-各 deopt point において、インタプリタを再開するために必要な状態を定義する。
-
-    DeoptPoint {
-        resume_pc,
-        live_values,
-        frames
-    }
-
-各値について、以下の情報を持つことが考えられる。
-
-    VM register -> SSA value
-    VM register -> Box(SSA value)
-    VM register -> Constant
-
-インライン化したメソッドの frame を復元する場合は、複数の論理 frame の状態を保持する。
+9.1 の side exit を採った。
 
 ### 9.1 明示的な side exit
 
-型ガード失敗時などに side exit block へ分岐する。
+guard が外れたら、その場所の snapshot（resume する pc と、register ごとの値の在りか）に従って VM register へ値を書き、インタプリタがその frame の続きを実行する。
 
-Side exit block で必要な SSA value を VM register slot に保存し、インタプリタを再開する。
-
-この方式であれば backend の特別な deopt 機能に依存しない。
+- 出口は小さい stub と、値の在りかを並べたデータ。値を書くのは共通の 1 つの関数（`Vm::jit_exit`、docs/jit.md 5.4）。
+- 箱に入れていない Float は、出口で Float に戻す（docs/jit-opt.md 8）。
+- 同じ出口が何度も使われたら、その間に見た型でコンパイルし直す。3 回作ってだめならインタプリタに任せる。
+- インライン化した呼び出しの出口は、複数の frame を作り直す（docs/jit-inline.md）。
 
 ### 9.2 Stack map による復元
 
-より汎用的な方式として、各 SSA value の物理的な格納位置を stack map から取得する。
-
-    VM state
-        |
-        v
-    SSA value
-        |
-        v
-    Machine register / Stack slot / Constant
-
-これにより共通の deoptimization trampoline を利用できる可能性がある。
+採らなかった。GC の root は VM register にあるので（10 章）、deopt のためだけに stack map を持つ理由が無い。
 
 ## 10. JIT Code と Moving GC
 
-Moving GC では、GC 発生後に object reference が変更される可能性がある。
+**呼び出し（GC が起きうる所）をまたぐ値は、必ず VM register に置く。** 機械語のレジスタや native のスタックには、呼び出しをまたいで heap の参照を残さない。collector は VM register だけを走査し、書き換える。呼び出しの後は VM register から読み直す。
 
-これは通常の SSA における「同一 SSA value は同じ値を表す」という前提に影響する。
+- stack map は無い。インタプリタと同じ決まり（docs/gc.md）がそのまま JIT の決まりになる。
+- 機械語に object のアドレスは書かない。class と shape は番号で比べる（docs/jit.md 5.14）。
+- TOSSAN の検証器は、object から取り出したアドレスが呼び出しをまたいで生きていたら拒否する。
+- 割り当ての速い経路は機械語の中で済ませ、領域が足りないときだけインタプリタの命令を呼ぶ（docs/jit.md 5.15）。
+- 代償は、呼び出しをまたぐ値の store と load。整数や Float と分かっている値はレジスタに残せる余地がある（docs/jit-opt.md 4.7）。
 
-したがって、GC をまたぐ object reference の更新を JIT IR 上でも正しく表現する必要がある。
-
-### 10.1 Cranelift の stack map
-
-Cranelift は GC reference を safepoint の前に stack slot へ spill し、その後 reload する方式を採用している。
-
-Moving GC 後の参照を新しい SSA value として扱うことで、通常の最適化パスとの整合性を維持する。
-
-利点：
-
-- Moving GC と SSA optimization の整合性を確保しやすい。
-
-欠点：
-
-- GC が実際に発生しなくても spill/reload が発生し得る。
-- Stack map が deopt に必要な value identity を直接提供するとは限らない。
-
-### 10.2 将来的な検討事項
-
-- Register location を含む stack map
-- GC が実際に必要となった場合のみ register を保存する方式
-- Safepoint の削減
-- GC slow path における deoptimization
-- GC 用 stack map と deopt 用 location map の分離
-
-Moving GC 対応を失わない範囲で、通常実行時のコストを最小化する。
+Cranelift の stack map（GC の前に spill して後で reload）も同じ形に行き着くので、比べる対象にはならなかった。
 
 ## 11. JIT Calling Convention
 
-Interpreter と JIT の calling convention を同一にする必要はない。
+11.1 の native call / return を採った（2026-12-22 user「基本は call/ret で」）。VM continuation（frame と continuation を自前で回し、jump で移る）は採らなかった。
 
-以下の実行境界が存在する。
-
-| Caller | Callee |
-|---|---|
-| Interpreter | Interpreter |
-| Interpreter | JIT code |
-| JIT code | Interpreter |
-| JIT code | JIT code |
-
-Interpreter 間では VM register slot に引数をコピーする方式を採用する。
-
-JIT code 間では、以下の二つの方式を検討する。
-
-### 11.1 Native call / return
-
-通常の native function call を利用する。
-
-利点：
-
-- Backend の register allocation を最大限利用できる。
-- Machine register による引数渡しが可能。
-- 標準的な native calling convention を利用できる。
-- GDB、perf、native stack unwinding などとの親和性が高い。
-
-課題：
-
-- Ruby の例外処理・非局所脱出
-- Deoptimization
-- Fiber
-- Interpreter frame と native frame の混在
-- Moving GC における native frame の走査
-
-例外処理には native unwinding や明示的な status return などが考えられる。
-
-Deopt した frame だけをインタプリタ実行に切り替え、正常終了後に native caller へ戻る方式も検討する。
-
-### 11.2 VM continuation
-
-Ruby のメソッド呼び出しを native call とせず、VM frame と continuation を利用して実行する。
-
-Tail call や jump により制御を移す。
-
-利点：
-
-- VM stack を native stack から独立させられる。
-- 例外処理や非局所脱出を実装しやすい。
-- Interpreter と JIT の混在を扱いやすい。
-
-課題：
-
-- Call をまたぐ SSA value の保存が必要。
-- Backend の register allocation が分断される。
-- 独自の実行規約が必要となる。
-- GDB や perf との連携が複雑になる。
-
-### 11.3 現時点の結論
-
-Calling convention は未決定である。
-
-独自の calling convention や control stack は既存のデバッグ・プロファイリング環境との連携コストがあるため、安易には採用しない。
-
-通常の native ABI を利用する方式も有力な候補として残す。
+- 機械語どうしは `call` / `ret`。引数は呼ばれる側の VM register に直接書く。control frame の記録は、呼び出しごとに 1 語だけ書き、残りは要るとき（GC・例外・backtrace・`binding`）に埋める（docs/jit.md 5.7）。
+- 例外・`break`・遠い `return` は、戻り値の特別な印で 1 段ずつ伝える（docs/jit.md 3.4）。
+- 機械語からインタプリタへは、入れ子の `Vm::run` で入る。出口で抜けた frame は、その `run` が終わらせて、元の機械語へ値を返す。
+- `perf` で関数の名前が見える（`GARUBY_JIT_PERF_MAP=1`）。
 
 ## 12. Ruby 固有の課題
 
@@ -619,11 +474,13 @@ garuby では以下について個別の設計が必要となる。
 
 通常のローカル変数は SSA value として表現し、外部から観測・変更され得る変数については environment slot などを利用する。
 
-詳細な変換規則は今後設計する。
+どれも実装済み。それぞれの記録: 捕まえた変数と環境・`binding`・`eval` は docs/eval.md、例外・`ensure`・非局所脱出・Fiber・backtrace は docs/frames.md、inline cache は docs/ivar.md と docs/jit.md 5.6、object identity は docs/gc.md。
 
 ## 13. 実装ロードマップ
 
 ### Phase 1: BASSAN
+
+状態（2026-12-24）: 済み。
 
 - SSA IR のデータ構造
 - Basic block と block parameter
@@ -635,6 +492,8 @@ garuby では以下について個別の設計が必要となる。
 
 ### Phase 2: JISSAN Interpreter
 
+状態（2026-12-24）: 済み。
+
 - Register-based interpreter
 - Register frame stack
 - Control frame
@@ -643,6 +502,8 @@ garuby では以下について個別の設計が必要となる。
 - GC safepoint と root enumeration
 
 ### Phase 3: garuby
+
+状態（2026-12-24）: 済み（組み込みの範囲は広げながら。Optcarrot は 2026-11-27 から動く）。
 
 - Ruby runtime
 - Object model
@@ -655,6 +516,8 @@ garuby では以下について個別の設計が必要となる。
 
 ### Phase 4: Baseline JIT
 
+状態（2026-12-24）: 済み（2026-12-22）。
+
 - Native code backend の選定
 - BASSAN instruction lowering
 - Runtime helper call
@@ -663,6 +526,8 @@ garuby では以下について個別の設計が必要となる。
 - 基本的な side exit
 
 ### Phase 5: Optimizing JIT
+
+状態（2026-12-24）: 途中（インライン化から先が残り。docs/jit-opt.md 5 章）。
 
 - Type profiling
 - Speculative specialization
@@ -673,6 +538,8 @@ garuby では以下について個別の設計が必要となる。
 - Calling convention の最適化
 
 ### Phase 6: Performance Engineering
+
+状態（2026-12-24）: 途中（register allocation は済み。root map は未着手）。
 
 - Interpreter dispatch の最適化
 - VM register allocation
@@ -704,19 +571,17 @@ ASTro との比較も可能だが、JISSAN / garuby 自体の設計を ASTro と
 
 ## 15. 未決定事項
 
-- BASSAN の具体的な命令セット
-- Bytecode の binary encoding
-- 命令定義の形式
-- JISSAN と garuby の Rust API
-- GC infrastructure の具体的な再利用方法
-- Runtime helper の ABI
-- Native code backend
-- JIT 用 low-level IR の構造
-- JIT calling convention
-- Native stack unwinding
-- Deoptimization metadata
-- Moving GC における spill/reload の最適化
-- Ruby の例外・環境・Fiber の実装方法
+最初に未決定としたもののうち、backend・low-level IR・calling convention・deopt の記録・JIT での moving GC は 8〜11 章のとおり決まった。命令セットは docs/bassan.html、GC は自前（7.1）、例外・環境・Fiber は 12 章のとおり。
+
+残っているもの:
+
+- liveness-based root map（7.3）と、JIT で値を VM register に書くのを減らす範囲
+- 世代別 GC を入れるか（docs/heap2.md の H3。要るベンチが出てから）
+- 捨てた機械語の回収（いまは解放しない。docs/jit.md 4.7）
+- `--jit` を既定で入れるか
+- arm64
+- per-String の encoding と、本物の Regexp engine
+- BASSAN を file に保存する形（要るかどうかから）
 
 ## 16. キャッチコピー
 
@@ -724,5 +589,5 @@ ASTro との比較も可能だが、JISSAN / garuby 自体の設計を ASTro と
 
 A new Ruby implementation built on old, proven technologies.
 
-Powered by JISSAN and BASSAN.
+Powered by JISSAN, BASSAN, KASSAN and TOSSAN.
 
