@@ -87,6 +87,14 @@ if filling the registers costs too much).
 
 ## Fibers (fiber-gc-1, 2026-12-16)
 
+Read again for the heap of addresses (heap4-e, 2026-12-23): the steps are the same.  A context
+that does not run holds addresses (`regs[..sp]`, `blocks`, `roots`, `errinfo`), and tracing it
+rewrites them in place; the Fiber object is a heap object whose payload is the index in the
+table, so the table is what the collector reads, not the native stack.  The value a switch
+carries (`xfer`) is traced; the error it carries (`xfer_err`) is not, and nothing allocates
+between its store and its take (fiber.rs `switch`, read).  The figures below are of the heap
+of 2026-12-16.
+
 A fiber that does not run is reachable only through its Fiber object, as in CRuby (cont.c: the
 fiber's stack is marked from the fiber object, and a fiber nothing refers to is freed without
 running its `ensure`).  Before this, every fiber that had not ended was a root until the end of
@@ -102,7 +110,7 @@ after), and `cov_enum114_1130.rb` took 106–348 s under stress (1.7 s after).
    set (it waits in `resume`, or was resumed: something switches back to it without its
    object), and one whose object is not allocated yet (`Fiber.new` allocates it after the entry).
 2. Cheney's scan runs to the end (`Collector::drain`); then each other fiber whose Fiber object
-   has been copied (`Collector::reached`: its from-space slot is `Moved`) is traced the same way;
+   has been copied (`Collector::reached`: its old header has `FORWARDED`) is traced the same way;
    repeat until a pass traces none (a context can refer to another fiber's object).
 3. Every fiber left is released (`State::Free`, its index on `Fibers::free` for the next
    `Fiber.new`): its context is dropped and its native stack goes back to the pool.  An ended
@@ -141,6 +149,12 @@ transfer), and `abandoned_fibers_are_collected` in tests/run.rs (live objects un
 stress ("a fiber without a native stack").
 
 ## Singleton classes (sclass-gc-1, 2026-12-16)
+
+Read again for the heap of addresses (heap4-e, 2026-12-23): unchanged in what is weak and what
+marks.  "A heap object copied" is read from to-space: `Collector::each_copied` walks the
+objects copied since the position the last pass ended at, and `Collector::class` /
+`class_refs` read the class and the `ClassId`s of each.  The figures below are of the heap of
+2026-12-16.
 
 The singleton class of an object (`extend`, `def o.x`, `define_singleton_method`,
 `class << o`, `singleton_class`) is released when nothing names it any more, as CRuby frees it
@@ -268,12 +282,111 @@ returns.
   koruby's `BARUBY_GC_STRESS=N`), and prints a line to stderr saying so (`GARUBY_GC_QUIET=1`
   hides it).  With `N=1` every allocation collects, so a value that some Rust code keeps
   outside of the roots across one is stale at its next use.
+* `GARUBY_GC_STRESS_CALLS=1` (a checking build only; another build refuses it) collects before
+  every call from Rust code into a method or a block (`Vm::call_kw`, `Vm::invoke_block`): what
+  a builtin keeps in a variable across `send` / `yield_block` / a conversion is stale even when
+  the callee does not allocate (`to_ary` that returns nil, `Encoding#to_s`).  The values of
+  the call are the collection's pending roots.  Not on the paths of the interpreter's own
+  calls (`call_site`) or of machine code.
 * The tests run every program of `tests/rb` three ways: as it is, with `GARUBY_GC_STRESS=1`, and
   with `GARUBY_GC_THRESHOLD_MIN=65536`; they are debug builds, so stale references are checked.
   `tests/rb/fiber_builtin.rb` suspends fibers inside builtins (their blocks and callbacks) while
   the other side allocates.
 * `GARUBY_GC_STATS=1` prints the collections, the bytes allocated, the live bytes after the last
   collection, the objects at the end, and the classes and modules (and the slots of `Vm::classes`).
+
+## The audit of the rule (heap4-e, 2026-12-23)
+
+Before this the rule was checked by what the tests reach.  Two more ways, both partial:
+
+* **Reading**, from the list of `ruby tools/gc_audit.rb FILE.rs` (a variable that may hold a
+  reference, a GC point after it, a use after that; no types, no control flow, so most lines
+  are false: `count_arg(&Vm)` cannot collect, a `usize` is not a reference).
+* **`GARUBY_GC_STRESS_CALLS=1`** with `GARUBY_GC_STRESS=1` and fresh ranges, a `gc_check`
+  build: `tests/rb` (380 files) and rubyharness.  29 categories first (r1), which gave the two finds below marked
+  STRESS_CALLS; then the whole of `t/` with the fixes (r2, 120 s per file): CRASH 0, WCRASH 0,
+  TIMEOUT 19 (docs/todo.md; not looked at), PASS 416,628 / FAIL 480,571 lines.  The FAIL
+  lines were not compared with a run without the checks (one file, `sort_merge_paths.rb`,
+  was: the same output as the release build).
+
+Found and fixed (7; "repro" is a case of `tests/rb/gc_root_conv.rb` that faults on 9f6b3d1
+under `GARUBY_GC_STRESS=1 GARUBY_GC_BACKING=fresh-ranges` and equals CRuby after):
+
+| where | what was read after the GC point | found by | repro |
+|---|---|---|---|
+| hash.rs `elem_pair` (`to_h` with a block) | the element, for the TypeError after `to_ary` gave nil | STRESS_CALLS, `to_h_block.rb` | yes (3 cases) |
+| builtins.rs `int_at_value` (`String#[]` with a Range) | the end of the Range, after its `to_int` | reading | yes |
+| builtins.rs `String.try_convert` | the argument, after its `to_str` | reading | yes |
+| float.rs `sprintf` (`%1$*2$s`, `%<a>*d`) | the value of `n$` / `<name>`, after the `to_int` of `*`; the Hash, before `default` | reading | yes (3 cases) |
+| builtins.rs `Module#const_set` | the value returned, after `Warning.warn` | reading | yes |
+| structs.rs `struct_build` | `keyword_init`, after the allocation of the members' Array | reading | no: struct.rb passes only `true` / `false` / `nil` |
+| builtins.rs `Integer#chr` | the argument, after `Encoding#to_s` | STRESS_CALLS, rubyharness `cov_chr318` | no: `to_s` does not allocate, and the result (NotImplementedError) is not CRuby's |
+
+Read (the function, every path; "hits" are the lines of gc_audit.rb for the file):
+
+* vm.rs (333 functions, 24 hits, all viewed), about 50 read whole: `other_op`, `enter_block`,
+  `block_args`, `lay_out_params`, `enter_values_block`, `yield_values`, `call_site`,
+  `splat_args`, `yield_splat`, `check_match`, `to_ary`, `splat_to_a`, `block_arg0`,
+  `check_array_type`, `set_constant`, `make_lazy_classes`, `missing_error_named`,
+  `method_missing`, `defined`, `set_global_checked`, `check_special_global`, `op_super`,
+  `yield_under`, `block_to_proc`, `push_proc`, `push_passed_block`, `push_to_proc`,
+  `call_proc_with`, `unwind`, `exception_value`, `after_block_call`, `send_kw`, `call_kw`,
+  `invoke`, `send_miss`, `send_slow`, `through_send_slow`, the `opt_*` of send / plain / aset /
+  not / size / block_given; `singleton_class` (it charges the heap and does not collect),
+  `open_class`, `open_module`, `hook`, `call_method_added`; the head of `invoke_bmethod`.
+* jit/rt.rs: `jit_direct`, `send_builtin`, `jit_yield` / `_to` / `_miss`, `jit_aset`,
+  `jit_size`, `jit_ltlt`.
+* hash.rs (41 functions, 44 builtins, 13 hits, all viewed): the hashing and comparing
+  (`key_hash`, `range_hash`, `hash_contents_hash`, `array_hash`, `key_eql`,
+  `hash_eql_entries`, `hash_find*`, `hash_get` / `hash_set_as` / `hash_delete`), `to_h_block`,
+  `elem_pair`, `Hash.[]`, `to_h`, `[]`, the iteration, `__except`, `dup`.
+* array.rs (62 functions, 96 builtins, 48 hits, all viewed): the functions of the hits
+  (element access, `fetch`, `pop` / `shift`, `rindex`, `uniq`, `transpose`, `fill`, `inspect`,
+  `flatten`, `<=>`, min / max, `sort`, `sum`, `[]=`, `unshift` / `insert` / `concat` /
+  `rotate!`, the Range methods).
+* builtins.rs (156 functions, 313 builtins, 58 hits, all viewed): every call of a conversion
+  (`to_s`, `to_str`, `to_int`, `to_ary`, `coerce`, `<=>`; 43 places over the files), `__conv`,
+  `raise`, Integer `**` / `to_s` / `chr`, `Kernel#Array` / `String`, String `<=>` and `[]`,
+  `coerce_op`, `key_cmp`, `int_at*`, `str_at`, `minmax_by`, the Integer operators, `puts` /
+  `print` / `p`, `public_send`, `dup_with`, the backtrace methods, `Exception#initialize` /
+  `==`, `NameError#initialize`, `Thread.current` / `[]` / `[]=`, `const_get` / `const_set`,
+  `warn`, `count`, `split`, `include_modules`, `eval_target` and its two callers.
+* The hits and the conversions of: regexp_stub.rs (`strings_array`, `do_match`, `=~`, the heads
+  of `sub_gsub` and `scan`, `special_global`), float.rs (`float_arith`, `float_cmp`, `<=>`,
+  `fdiv`, `%`, `sprintf`), math.rs (`sqrt`, the converters), random.rs (`rand_range`,
+  `random_rand`, `shuffle`, the head of `sample`), method.rs (`call`, `unbind`, `==`, `bind`,
+  `bind_call`, `super_method`, `inspect`), binding.rs (`eval`, the local variable methods),
+  fiber.rs (the switch and its callers), structs.rs (`struct_build`, `lazy_stub`), bignum.rs
+  (`count`).
+
+* strings.rs, proc.rs, stdio.rs, cvar.rs, env.rs, structs.rs, bignum.rs: the 43 lines of
+  `--all` viewed (class ids, file descriptors, `BigInt`s, values re-read from roots); their
+  functions without a line were not read.
+
+Not read (so not audited; docs/todo.md):
+
+* vm.rs: `get_constant`, `lazy_const` / `const_missing` / `lazy_lib_const` /
+  `lazy_file_const`, `opt_ltlt`, `opt_float`, `send_op*`, `send_symbol`, `through_send`,
+  `define_method` / `alias_method` / `undef_method`, `global_miss`, `warn_*`, `run_eval`,
+  `enter_func`, `invoke_missing`, and the rest (about 280 functions; most do not hold a
+  reference, which was not checked one by one).
+* jit/: the rest of rt.rs, enter.rs, osr.rs, mod.rs.
+* builtins.rs outside the list above (about 250 of the 313 builtins: the class and module
+  methods, most String methods, the Time / File / Errno stubs, Comparable / Enumerable), and
+  the `let?` lines of `--all` (145) not viewed.
+* require.rs, sclass_gc.rs; the functions without a line of the script in strings.rs,
+  proc.rs, stdio.rs, cvar.rs, env.rs, structs.rs, bignum.rs; the bodies of regexp_stub.rs,
+  float.rs, random.rs, math.rs beyond the list; array.rs and hash.rs builtins without a hit
+  (about 50 and 30).
+
+What the reading does not see: a reference inside a Rust struct or a closure's capture; an
+error in flight that a builtin holds while it allocates (`RubyError` has the exception object
+once it was a value, and the value of a `break`: `let r = vm.send(..); <an allocation>; r?`
+is listed, `Err(e) => { <an allocation>; Err(e) }` is not: a search for that shape over
+`src/*.rs` and `jit/*.rs` gave 3 blocks, none holding a `RubyError` across the call;
+`lazy_const` keeps its `e` across a load, and that `e` names a class only); and a function that is a GC point only through a callee in another file with the same name as a
+local one (the script resolves a name in its own file first).  What STRESS_CALLS does not see:
+a path no test takes.
 
 ## Compared with ASTro's `copy` backend (docs/gc_runtime.md 2.4 in ASTro)
 

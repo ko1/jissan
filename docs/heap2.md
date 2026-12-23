@@ -1795,6 +1795,59 @@ above ran): `cargo build --release` warnings 0, `cargo test --release` lib 50 pa
 and crates/garuby/tests/rb under STRESS with fresh ranges (interpreter and JIT) with no fault.  The three `make
 test` and the instruction counts were not run again on it (the counts with the JIT change with the passes).
 
+### 6.11 Commits E and F, and the audit of the rooting rule (heap4-e, 2026-12-23)
+
+On 9f6b3d1, merged with master cba87fb (docs only since 9f6b3d1 under `crates/`: none).
+
+**The audit** (the first task, before E): docs/gc.md "The audit of the rule" has the method,
+the 7 places fixed, and the lists of what was read and what was not.  New for it:
+`GARUBY_GC_STRESS_CALLS=1` (a checking build collects before every call from Rust code:
+`Vm::call_kw`, `Vm::invoke_block`; `Config::stress_calls`, constant false in a release build
+through `CHECK`), and `tools/gc_audit.rb` (a reading list).  6.10 named the shape "a builtin
+reads its argument for the error message after the conversion": 4 of the 7 are that shape.
+
+**E.**  `crates/garuby/src/heap2/` is `crates/garuby/src/heap/`; `crate::heap::`.  This memo
+keeps `heap2` for the module in the sections written before (6.1 to 6.10), as docs/unsafe.md's
+records do.
+
+**F.**  docs/gc.md: "Fibers" and "Singleton classes" read against the code and noted at their
+heads (one stale name, `Moved`); "Validation" has the check at calls.  docs/unsafe.md 1 and 4:
+"not wired in" is gone, main.rs's lines are today's.  design.md 7.1 says what was built.
+
+**Checked** (heap4-e's gate; the commands are in section 9):
+
+| what | result |
+|---|---|
+| `cargo build --release`, `cargo test --release` | no warning; 50 + 25 passed, 0 failed (5 ignored) |
+| `cargo test` (debug) | 50 + 25 passed, 0 failed (run.rs 2,139 s) |
+| tests/rb (381 files), `GARUBY_GC_STRESS=1 GARUBY_GC_BACKING=fresh-ranges`, release | 0 differ; with `GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1`: 0 differ |
+| tests/rb (380), the same with `GARUBY_GC_STRESS_CALLS=1`, `gc_check` build, before the fixes | 1 faults (`to_h_block.rb`) |
+| rubyharness, the whole of `t/`, `gc_check` build, STRESS + STRESS_CALLS + fresh ranges, after the fixes | CRASH 0, WCRASH 0, TIMEOUT 19 (120 s) |
+| Miri, `cargo +nightly miri test -p garuby --lib heap::` (a copy of a4c0fe3) | 28 passed, 5 ignored, no UB reported, 1,033 s |
+| `grep -rn unsafe crates/*/src \| wc -l` | 102 before, 102 after |
+| Optcarrot `-f 180` | checksum 59662 without the JIT and with `GARUBY_JIT=1` |
+
+Instructions (user), one run each, 9f6b3d1 → a4c0fe3 (the check at calls is `CHECK && ..`,
+constant false in a release build):
+
+| bench | no JIT | `GARUBY_JIT=1` |
+|---|---|---|
+| fib | 9,916,640,132 → 9,916,641,240 | 1,213,603,774 → 1,213,603,499 |
+| tak | 32,558,576,886 → 32,558,577,044 | 4,434,830,439 → 4,434,830,755 |
+| loop | 5,717,759,881 → 5,717,761,617 | 568,746,115 → 568,747,126 |
+| gcd | 7,023,550,178 → 7,023,551,162 | 783,443,695 → 783,444,831 |
+| optcarrot | 45,343,688,063 → 45,343,681,118 | 26,478,247,135 → 26,480,577,816 (+0.009 %) |
+| nbody | 14,240,678,007 → 14,240,678,788 | 4,659,802,036 → 4,659,686,321 |
+| mandelbrot | 6,911,389,109 → 6,911,389,654 | 1,680,145,448 → 1,680,053,522 (−0.005 %) |
+| binary_trees | 7,135,767,196 → 7,135,767,108 | 5,105,111,007 → 5,105,106,687 |
+| alloc_small | 12,068,265,354 → 12,068,268,678 | 11,561,384,531 → 11,561,404,748 |
+| blocks | 3,389,117,835 → 3,389,118,348 | 2,344,430,720 → 2,344,430,692 |
+| yield | 5,482,081,367 → 5,482,082,463 | 1,292,092,950 → 1,292,099,242 |
+
+Every difference is below 0.01 %.
+
+Not done here: `make test STRESS=1` of the whole (the manager's), time on sp4.
+
 ## 7. What it costs the interpreter, and the risks
 
 Expected instruction counts (estimates; each is a gate above):
@@ -1873,7 +1926,25 @@ Checked (the command or the place):
   files and lines cited in section 2 (read there, not run);
 * ASTrust's direct pointers and Rust-owned payloads: its gc_moving.md section 1.
 
-Not checked (estimates, or from knowledge):
+Since the switch (H1b, 6.7 to 6.11), what of the list below was settled:
+
+* "Nothing here ran garuby on the new layout": it runs on it since heap4-c; the instruction
+  counts per bench are in 6.10 (before and after the switch) and 6.11.  The expected figures
+  of sections 3, 6 and 7 stay estimates; 6.10 says which were met (binary_trees misses its
+  7G by 1.9 %, docs/todo.md);
+* the `unsafe` count: 21 keywords in `heap/` (docs/unsafe.md 1; the estimate was about 60);
+* `mprotect` per collection under stress: `make test STRESS=1` with fresh ranges ran in the
+  gate of heap4-c (6.10), and tests/rb under STRESS with fresh ranges in 6.11;
+* the rooting rule in Rust code (5.2): read in part and checked at calls, docs/gc.md "The
+  audit of the rule"; the ranges not read are listed there;
+* Miri on the module after the rename: 6.11.
+
+Still not checked: time on any machine after the switch (sp4), the interpreter's per-access
+cost counted per path, what the JIT's backend emits for the sequences of section 3 (stage O5,
+docs/jit-opt.md 5), NaN-boxing, generations, `RHash` tables in the heap, a `false` that is not
+0 (4.1), and the items of docs/todo.md under "ヒープと object の配置の作り直し".
+
+Not checked when this memo was written (estimates, or from knowledge):
 
 * every "expected" figure of sections 3 (the 1.6G on Optcarrot), 6 and 7: multiplications of
   measured counts by modelled differences.  Nothing here ran garuby on the new layout;
