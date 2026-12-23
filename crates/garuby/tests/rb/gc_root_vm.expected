@@ -1,0 +1,255 @@
+["ab", ["cd", "ef"]]
+["ab", "opt", [], "kw", nil]
+["ab", "cd", ["ef"], "gh", "xy!"]
+["ab", ["cd"]]
+"ab"
+ArgumentError: wrong number of arguments (given 0, expected 1)
+["ab", ["cd"]]
+["qr", "opt", [], "st", nil]
+[:foo, ["ab", "cd"], {z: "kw"}, "blkblk"]
+3
+3
+NoMethodError: undefined method 'nosuch' for an instance of String
+:nosuch_var
+main
+NoMethodError: undefined method 'zork' for class NmC
+NoMethodError: undefined method 'zork' for class InspC
+"ab!"
+"ab!"
+TypeError: can't convert TPBad into Proc (TPBad#to_proc gives String)
+[97, 99]
+[[97, 98], [99, 100]]
+"ab"
+["abcd0"]
+warning: already initialized constant GX
+"cd"
+"cm-Nope"
+"xy"
+["ab", Module, "cd"]
+["ab", 0, "cd"]
+["ab", Class, "cd"]
+["ab", Class, "cd"]
+["ab", 3, "cd"]
+["ab", Module, "cd"]
+["ab", Binding, "cd"]
+["ab", Module, "cd"]
+["ab", Class, "cd"]
+NameError: uninitialized constant NoSuchConst
+NameError: uninitialized constant String::NoSuchConst
+NameError: private constant PC::X referenced
+"progname"
+TypeError: can't convert TSBad into String (TSBad#to_str gives Integer)
+7
+"sep"
+"sep"
+TypeError: value of $/ must be String
+TypeError: wrong argument type String (expected MatchData)
+warning: global variable '$gc_root_undefined_global' not initialized
+nil
+#<RuntimeError: ab>
+Array
+["xy"]
+"progname"
+sadded singleton_method_added
+sadded inherited
+added a
+sadded b
+added c
+added d
+added e
+added e=
+added f
+NameError
+inherited H2
+added g
+"abcd!"
+"abcd?"
+"zz"
+m added mf
+"abmf"
+TypeError: can't make subclass of singleton class
+TypeError: can't make subclass of Class
+FrozenError: can't modify frozen FZ: #<FZ>
+FrozenError: can't modify frozen FZ: #<FZ>
+FrozenError: can't modify frozen FZ: #<FZ>
+FrozenError: can't modify frozen String: "ab"
+FrozenError: can't modify frozen Array: ["ab"]
+FrozenError: can't modify frozen Array: ["ab"]
+FrozenError: can't modify frozen FZ: #<FZ>
+FrozenError: can't modify frozen Class: KK
+FrozenError: can't modify frozen Class: KK
+FrozenError: can't modify frozen FZ: #<FZ>
+["ab", "cd"]
+TypeError: can't convert TA into Array (TA#to_ary gives String)
+["ab", ["cd", "ef"], "kw"]
+["ab", "cd"]
+["ab", "cd", nil, [], nil]
+["ab", "cd", "ef", "dd"]
+["ab", "x"]
+TypeError: can't convert TAb into Array (TAb#to_a gives Integer)
+["ma", "sg"]
+["one", "two", ["three", "four"], "five"]
+TypeError: can't convert TA into Array (TA#to_ary gives Integer)
+["ab", ["cd"], "ef", {z: "gh"}, "blk"]
+["ab", ["cd"], "dk", {z: "gh"}, nil]
+["1", "bb", [], "2", "3"]
+["1", "2", ["3", "4"], "5", "6"]
+ArgumentError: wrong number of arguments (given 1, expected 3+)
+["ab", ["cd"]]
+["xy", []]
+["ab", "b", []]
+["x", "y", ["z"]]
+["q", "r", []]
+"brk1"
+"ret1"
+["nxt1", "nxt2"]
+"prret"
+"throw"
+"loop"
+"while"
+"ab"
+["ab"]
+RuntimeError: boom
+LocalJumpError: break from proc-closure
+"lb"
+["[3]s", "[4]s"]
+"abrk"
+"outer"
+"done3"
+"e1"
+"custom"
+Array
+:hit
+"te"
+"invalid value for Integer(): \"zz\""
+"gs-ab-1.5e+301-1180591620717411303424--sym"
+["a", "b", "c"]
+2
+["v3", "v2"]
+["ab", "cd", 1, 2, 3]
+["st"]
+"lambda"
+"ap"
+"sc"
+"method"
+nil
+nil
+nil
+nil
+nil
+nil
+"nv"
+:symbol
+:a1b
+1
+true
+0
+2
+"abcd"
+NoMethodError
+[1, 2, nil, nil, nil, "five"]
+{"key" => "val"}
+"a0b"
+[0, "x"]
+1.5e+300
+18446744073709551616
+"a1b"
+[1, "x"]
+1.5e+300
+18446744073709551617
+"a2b"
+[2, "x"]
+1.5e+300
+18446744073709551618
+"a3b"
+[3, "x"]
+1.5e+300
+18446744073709551619
+"a4b"
+[4, "x"]
+1.5e+300
+18446744073709551620
+"AB0"
+"abc0"
+"q"
+"P(13,24)"
+"AB1"
+"abc1"
+"q"
+"P(13,24)"
+"AB2"
+"abc2"
+"q"
+"P(13,24)"
+"AB3"
+"abc3"
+"q"
+"P(13,24)"
+"AB4"
+"abc4"
+"q"
+"P(13,24)"
+["a0!", "b!"]
+"sx0y"
+["a1!", "b!"]
+"sx1y"
+["a2!", "b!"]
+"sx2y"
+["a3!", "b!"]
+"sx3y"
+true
+4611686018427388684
+["s0", "s1", "s2", "s3", "s4", "s5"]
+true
+4611686018427388684
+["s0", "s1", "s2", "s3", "s4", "s5"]
+true
+4611686018427388684
+["s0", "s1", "s2", "s3", "s4", "s5"]
+"r4321.r4r4r4r3"
+"r4321.r4r4r4r3"
+"r4321.r4r4r4r3"
+"z"
+:nosuch
+"zx"
+:nosuch
+"zxx"
+:nosuch
+"zxxx"
+:nosuch
+"boom"
+"boome"
+"boomee"
+"boomeee"
+["a0a0", "bb"]
+["a1a1", "bb"]
+["a2a2", "bb"]
+["a3a3", "bb"]
+["P(a0b0a0b0,b0b0)", "P(a1b1a1b1,b1b1)", "P(a2b2a2b2,b2b2)", "P(a3b3a3b3,b3b3)"]
+{"k0" => ["0", 0.0], "k1" => ["1", 1.0e+300], "k2" => ["2", 2.0e+300]}
+["P(a0b0a0b0,b0b0)", "P(a1b1a1b1,b1b1)", "P(a2b2a2b2,b2b2)", "P(a3b3a3b3,b3b3)"]
+{"k0" => ["0", 0.0], "k1" => ["1", 1.0e+300], "k2" => ["2", 2.0e+300]}
+["P(a0b0a0b0,b0b0)", "P(a1b1a1b1,b1b1)", "P(a2b2a2b2,b2b2)", "P(a3b3a3b3,b3b3)"]
+{"k0" => ["0", 0.0], "k1" => ["1", 1.0e+300], "k2" => ["2", 2.0e+300]}
+["ab00"]
+8.0e+300
+["a0", "b0"]
+["ab10"]
+8.0e+300
+["a1", "b1"]
+["ab20"]
+8.0e+300
+["a2", "b2"]
+["ab30"]
+8.0e+300
+["a3", "b3"]
+34
+34
+34
+"q2222222222222222222222222222222"
+"q2222222222222222222222222222222"
+"q2222222222222222222222222222222"
+"101111111111"
+NoMethodError
+NoMethodError
+NoMethodError
