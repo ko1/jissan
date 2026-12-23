@@ -11,6 +11,30 @@ use super::*;
 use crate::jit::kassan::{Callee, RecvGuard};
 use crate::jit::{CONT, EXC, Entry, Layout, MISS, enter};
 
+/// A builtin's calls of its block, one argument each (`Vm::block_call`, docs/jit.md 5.13).  No
+/// value of the heap is kept: `self` and the environment are read from the block at each call.
+pub(crate) struct BlockCall<'p> {
+    /// The block's function, if its body is called at once.
+    code: Option<CodeRef<'p>>,
+    func: FuncId,
+    /// Its `enter` op's number when this was made: the body is `body` while the op is that.
+    enter: u32,
+    /// The block takes the argument (else it has no parameter).
+    takes: bool,
+    /// The function's frame is more than 8 registers.
+    big: bool,
+    nregs: u32,
+    body: usize,
+    /// The frame stack's length at the calls.
+    depth: usize,
+    top: usize,
+    /// `Ctx::sp` and `Ctx::jit_limit` (0: as it is) while the body runs.
+    sp: usize,
+    limit: usize,
+    /// The bodies made when this was.
+    seen: usize,
+}
+
 impl<'p> Vm<'p> {
     /// `Op::Enter` of a compiled function: runs the frame on top in its machine code.  As `slow_op`: true, `run`
     /// continues with the frame on top.
@@ -154,6 +178,120 @@ impl<'p> Vm<'p> {
                 Ok(Value::from_raw(x))
             }
         }
+    }
+
+    /// For a builtin that calls its block with one argument in a loop (docs/jit.md 5.13): None
+    /// without machine code (the builtin's loop is then as it was), else what `block_yield`
+    /// needs to call the block's body at once.
+    #[inline]
+    pub(crate) fn block_call(&mut self, a: &Args) -> Option<BlockCall<'p>> {
+        if !self.jit.has_bodies() {
+            return None;
+        }
+        Some(self.block_call_at(a.blk, a.top()))
+    }
+
+    /// What is the same for every call of the block `h` at `top` by one builtin's frame: the
+    /// checks of `enter_block_fast` on the block's function, `run`'s of the native stack,
+    /// `run_jit`'s of the function's body and `jit_call_calls`' of `self`'s class and of the
+    /// room for native calls.  `code` None: the calls are `invoke_block`'s.
+    #[inline(never)]
+    fn block_call_at(&mut self, h: Blk, top: usize) -> BlockCall<'p> {
+        let seen = self.jit.entries.len();
+        let none = BlockCall { code: None, func: NO_FUNC, enter: 0, takes: false, big: false, nregs: 0, body: 0, depth: 0, top, sp: 0, limit: 0, seen };
+        let Some(br) = self.ec.blocks.get(h as usize).copied() else { return none };
+        if br.sym.is_some() || br.lambda {
+            return none;
+        }
+        let code = self.codes[br.func.0 as usize];
+        let n = code.fast_lo as usize;
+        let depth = self.ec.frames.len();
+        let sp = top + code.frame as usize;
+        if !code.fast_block || 1usize.wrapping_sub(n) > code.fast_span as usize || depth >= MAX_FRAMES || self.ec.regs.len() < top + SMALL_FRAME || code.nregs as usize >= SMALL_FRAME {
+            return none;
+        }
+        let enter = match code.ops[0].get() {
+            Op::Enter(e) if e >= crate::code::ENTER_JIT => e,
+            _ => return none,
+        };
+        if self.ec.native_base.saturating_sub(native_sp()) > self.ec.native_limit {
+            return none;
+        }
+        let at = (enter - crate::code::ENTER_JIT) as usize;
+        let (body, limit) = match self.jit.entries.get(at) {
+            Some(e) => (e.body, 0),
+            None => {
+                let at = at & !(crate::code::ENTER_CALLS as usize);
+                // (`invoke_block`'s way retires the body, and the next look finds another)
+                if let Some(class) = self.jit.info[at].self_class && self.class_of(br.self_v).0 != class {
+                    return none;
+                }
+                let _ = self.reserve(sp + NATIVE_ROOM);
+                // As `jit_call_calls`: the block's frame will be frame `depth`.  The registers
+                // only get more while the builtin runs.
+                let most = (depth + (self.ec.regs.len() - sp) / SMALL_FRAME).min(MAX_FRAMES - 1);
+                (self.jit.entries[at].body, self.ec.frames_base as usize + most * size_of::<Frame>())
+            }
+        };
+        BlockCall { code: Some(code), func: br.func, enter, takes: n == 1, big: code.frame > 8, nregs: code.nregs, body, depth, top, sp, limit, seen }
+    }
+
+    /// `yield_block(a, &[x])` by a builtin that asked `block_call`: the block's frame is
+    /// pushed as `enter_block_fast` pushes it and its body is called as `run_jit` calls it,
+    /// while the block's function has the body `c` was made for and the frame stack is as
+    /// deep as it was.  Else `invoke_block`, and `c` is made again when bodies were made.
+    #[inline(never)]
+    pub(crate) fn block_yield(&mut self, c: &mut BlockCall<'p>, a: &Args, x: Value) -> Result {
+        let h = a.blk;
+        if let Some(code) = c.code
+            && let Some(br) = self.ec.blocks.get(h as usize)
+            && br.func == c.func
+            && matches!(code.ops[0].get(), Op::Enter(e) if e == c.enter)
+            && self.ec.frames.len() == c.depth
+            && let Some(callee) = self.ec.regs.get_mut(c.top..).and_then(|r| r.first_chunk_mut::<SMALL_FRAME>())
+        {
+            callee[0] = br.self_v;
+            if c.big {
+                callee[1..].fill(Value::NIL);
+            } else {
+                callee[1..8].fill(Value::NIL);
+            }
+            if c.takes {
+                callee[1] = x;
+            }
+            callee[c.nregs as usize] = br.env;
+            let regs = callee.as_ptr() as usize;
+            let f = Frame { func: br.func, base: c.top as u32, pc: 0, dst: 0, blk: br.outer, own: h, cref: br.cref, flags: ENTRY | NATIVE, method: br.method.unwrap_or((NO_CLASS, Sym(0))), home: br.home };
+            self.ec.frames.push(f);
+            self.jit.ran[5] += 1;
+            let frame = self.ec.frames[c.depth..].as_ptr() as usize;
+            let outer = std::mem::replace(&mut self.ec.sp, c.sp);
+            let r = if c.limit != 0 {
+                let limit = std::mem::replace(&mut self.ec.jit_limit, c.limit);
+                let r = enter::call(self, c.body, regs, frame);
+                self.ec.jit_limit = limit;
+                r
+            } else {
+                enter::call(self, c.body, regs, frame)
+            };
+            self.ec.sp = outer;
+            return match r {
+                EXC => Err(self.jit_err.take().expect("EXC without an exception")),
+                CONT => unreachable!("a body entered as a native callee returned CONT"),
+                x => {
+                    // As `run_jit`.
+                    if self.ec.frames.len() > c.depth {
+                        self.ec.frames.truncate(c.depth);
+                    }
+                    Ok(Value::from_raw(x))
+                }
+            };
+        }
+        let r = self.invoke_block(h, &[x], false, NO_BLOCK, a.top());
+        if r.is_ok() && (c.code.is_some() || c.seen != self.jit.entries.len()) {
+            *c = self.block_call_at(h, a.top());
+        }
+        r
     }
 
     /// `frames` as machine code has them: `frame` (its `r13`) is the record of the frame on
@@ -369,7 +507,102 @@ impl<'p> Vm<'p> {
             self.ec.regs[base + d as usize] = v;
             return Ok(false);
         }
+        // The builtin is `send` (`SEND_SYMBOL`): the method it names is called here.
+        if c.fast == SEND_SYMBOL && c.serial == self.serial && c.class == class && matches!(c.method, Method::Builtin(..)) {
+            let s = self.sites[site as usize];
+            if let Some(r) = self.send_symbol_body(code, base, top, r, class, s) {
+                self.ec.regs[base + d as usize] = r?;
+                return Ok(false);
+            }
+        }
         self.send_op(code, base, top, pc)
+    }
+
+    /// `send_symbol` for machine code (docs/jit.md 5.13): the same call (a Symbol's method of
+    /// `class`, the receiver's, that is a simple function given all its arguments), when the
+    /// function has a body: its frame is pushed as `send_symbol` pushes it and the body is
+    /// called as `run_jit` calls it.  None, and nothing done: the send is `send_op`'s.
+    /// (Not in line: `send_builtin`'s call of a plain builtin pays for the registers this
+    /// saves, nbody +0.12 %.)
+    #[inline(never)]
+    fn send_symbol_body(&mut self, code: &Code, base: usize, top: usize, r: Value, class: ClassId, s: crate::code::SendSite) -> Option<Result> {
+        let mut argv = [Value::NIL; SMALL_FRAME];
+        let args = s.args.get(&code.pool);
+        let n = if s.splat {
+            let v = self.heap.array(self.ec.regs[base + args[0].index()])?;
+            match *v {
+                [a] => argv[0] = a,
+                [a, b] => argv[..2].copy_from_slice(&[a, b]),
+                [a, b, c] => argv[..3].copy_from_slice(&[a, b, c]),
+                [a, b, c, d] => argv[..4].copy_from_slice(&[a, b, c, d]),
+                _ => argv.get_mut(..v.len())?.copy_from_slice(v),
+            }
+            v.len()
+        } else {
+            for (x, a) in argv.get_mut(..args.len())?.iter_mut().zip(args) {
+                *x = self.ec.regs[base + a.index()];
+            }
+            args.len()
+        };
+        let Kind::Symbol(name) = argv[0].kind() else { return None };
+        let Some(Method::Func(id, owner, mid, cref)) = self.send_lookup(class, name) else { return None };
+        let callee = self.codes[id.0 as usize];
+        let depth = self.ec.frames.len();
+        if !callee.simple || callee.nparams as usize + 1 != n || callee.frame as usize > SMALL_FRAME || depth >= MAX_FRAMES {
+            return None;
+        }
+        // `run_jit`'s look at the function's first op, `run`'s at the native stack.
+        let at = match callee.ops[0].get() {
+            Op::Enter(e) if e >= crate::code::ENTER_JIT => (e - crate::code::ENTER_JIT) as usize,
+            _ => return None,
+        };
+        if self.ec.native_base.saturating_sub(native_sp()) > self.ec.native_limit || self.ec.regs.len() < top + SMALL_FRAME {
+            return None;
+        }
+        let sp = top + callee.frame as usize;
+        let (body, limit) = match self.jit.entries.get(at) {
+            Some(e) => (e.body, 0),
+            None => {
+                // As `jit_call_calls` (a `self` of another class: its way retires the body).
+                let at = at & !(crate::code::ENTER_CALLS as usize);
+                if let Some(k) = self.jit.info[at].self_class && class.0 != k {
+                    return None;
+                }
+                let _ = self.reserve(sp + NATIVE_ROOM);
+                let most = (depth + (self.ec.regs.len() - sp) / SMALL_FRAME).min(MAX_FRAMES - 1);
+                (self.jit.entries[at].body, self.ec.frames_base as usize + most * size_of::<Frame>())
+            }
+        };
+        let frame = self.ec.regs[top..].first_chunk_mut::<SMALL_FRAME>()?;
+        // `argv` is nil past the arguments: the registers past them start nil.
+        frame[0] = r;
+        frame[1..].copy_from_slice(&argv[1..]);
+        let regs = frame.as_ptr() as usize;
+        let home = self.next_frame();
+        self.ec.frames.push(Frame { func: id, base: top as u32, pc: 0, dst: 0, blk: NO_BLOCK, own: NO_BLOCK, cref, flags: IS_HOME | ENTRY | NATIVE, method: (owner, mid), home });
+        self.jit.ran[4] += 1;
+        let record = self.ec.frames[depth..].as_ptr() as usize;
+        let outer = std::mem::replace(&mut self.ec.sp, sp);
+        let x = if limit != 0 {
+            let limit = std::mem::replace(&mut self.ec.jit_limit, limit);
+            let x = enter::call(self, body, regs, record);
+            self.ec.jit_limit = limit;
+            x
+        } else {
+            enter::call(self, body, regs, record)
+        };
+        self.ec.sp = outer;
+        Some(match x {
+            EXC => Err(self.jit_err.take().expect("EXC without an exception")),
+            CONT => unreachable!("a body entered as a native callee returned CONT"),
+            x => {
+                // As `run_jit`.
+                if self.ec.frames.len() > depth {
+                    self.ec.frames.truncate(depth);
+                }
+                Ok(Value::from_raw(x))
+            }
+        })
     }
 
     /// One op, if it is done by a case `run` has in its loop: true.  False: `slow_op` does it.
@@ -1064,11 +1297,12 @@ impl<'p> Vm<'p> {
                 // the caller's pc while the callee runs: past the send
                 let desc = self.jit.desc(crate::jit::Desc { func: id.0, owner: owner.0, mid: mid.0, cref, frame: code.frame, pc: pc as u32 + 1, block: false });
                 // One op a site: the descriptor has the op's pc.
-                if callees.insert(site, Callee { func: id.0, owner: owner.0, mid: mid.0, cref, frame: c.fast as u32, class: c.class.0, cell, desc, full: self.jit.full.get(id.0 as usize).is_some_and(|f| *f), guard }).is_some() {
+                if callees.insert(site, Callee { func: id.0, owner: owner.0, mid: mid.0, name: self.sites[site as usize].mid.0, cref, frame: c.fast as u32, class: c.class.0, cell, desc, full: self.jit.full.get(id.0 as usize).is_some_and(|f| *f), guard }).is_some() {
                     twice.push(site);
                 }
-            } else if c.serial == self.serial && c.fast == 1 && matches!(c.method, Method::Builtin(..)) {
-                // `send_op_other`'s plain call of a builtin (not `send`: `SEND_SYMBOL`).
+            } else if c.serial == self.serial && c.fast != 0 && matches!(c.method, Method::Builtin(..)) {
+                // `send_op_other`'s plain call of a builtin, or `send` of a Symbol
+                // (`SEND_SYMBOL`): `send_builtin`.
                 builtins.insert(site);
             } else if c.serial == self.serial && matches!(c.method, Method::AttrReader(_) | Method::AttrWriter(_)) {
                 // `send_slow`'s plain call of an `attr_*` method.
