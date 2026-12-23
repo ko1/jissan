@@ -32,11 +32,14 @@ pub struct Collector {
     /// While the collection sweeps singleton classes: by `ClassId`, set for each class value
     /// forwarded.  Empty otherwise.
     pub class_marks: Vec<bool>,
+    /// Homes of frames that are gone, sorted, and whether a Proc or Binding of the frame has been
+    /// reached (`Vm::matches`).
+    pub homes: Vec<(u64, bool)>,
 }
 
 impl Collector {
     pub(super) fn new(from_base: usize, from_top: usize, to: usize, larges: Vec<*mut u8>, externals: Vec<usize>, ops: [Option<ExternalOps>; EXTERNAL_KINDS], side: Vec<(usize, Vec<Value>)>) -> Collector {
-        Collector { from_base, from_top, to_base: to, to_top: to, scan: to, larges, externals, ops, hints: Vec::new(), side, side_done: Vec::new(), class_marks: Vec::new() }
+        Collector { from_base, from_top, to_base: to, to_top: to, scan: to, larges, externals, ops, hints: Vec::new(), side, side_done: Vec::new(), class_marks: Vec::new(), homes: Vec::new() }
     }
 
     /// Rewrites a reference for to-space, copying its object if it is the first.  Not a
@@ -53,6 +56,20 @@ impl Collector {
     fn mark_class(&mut self, v: Value) {
         if let Some(m) = v.as_class().and_then(|c| self.class_marks.get_mut(c.0 as usize)) {
             *m = true;
+        }
+    }
+
+    /// The Proc or Binding `v` (in to-space) keeps what belongs to the frame it was made in.
+    #[cold]
+    #[inline(never)]
+    fn mark_home(&mut self, v: Value) {
+        let home = match self.class_refs(v) {
+            ClassRefs::Proc(p) => p.home,
+            ClassRefs::Binding(b) => b.home,
+            _ => return,
+        };
+        if let Ok(i) = self.homes.binary_search_by_key(&home, |h| h.0) {
+            self.homes[i].1 = true;
         }
     }
 
@@ -190,6 +207,9 @@ impl Collector {
                     (ops.trace)(rd(a + OFF_SLOTS), &mut |v| self.forward(v));
                 } else {
                     self.scan_values(a + OFF_SLOTS, INLINE_VALUES[h.kind as usize] as usize, marking);
+                    if !self.homes.is_empty() {
+                        self.mark_home(Value::from_addr(a));
+                    }
                 }
                 self.scan = a + words * 8;
             }

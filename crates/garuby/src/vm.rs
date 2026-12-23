@@ -601,8 +601,9 @@ pub(crate) struct Ctx {
     /// The `catch`es running, innermost last: (the tag, a number of its own).  Per fiber: a
     /// `throw` does not reach another fiber's.
     catches: Vec<(Value, usize)>,
-    /// `$~`: the last match of this fiber (regexp_stub.rs; CRuby keeps it per method frame).
-    pub(crate) last_match: Value,
+    /// In a fiber: the home of its block, and the key of `Vm::matches` it has instead.
+    pub(crate) root_home: u64,
+    pub(crate) root_match: u64,
     /// The objects that `inspect`, `==`, `hash`, ... are walking (builtins.rs `rec_enter`), in
     /// the order of the Rust frames that do: those are on this context's native stack.
     pub(crate) walking: std::cell::RefCell<Vec<(crate::builtins::Rec, u64, u64)>>,
@@ -639,7 +640,6 @@ impl Ctx {
         }
         c.forward(&mut self.errinfo);
         self.catches.iter_mut().for_each(|t| c.forward(&mut t.0));
-        c.forward(&mut self.last_match);
         for b in &mut self.blocks {
             c.forward(&mut b.self_v);
             c.forward(&mut b.env);
@@ -691,6 +691,9 @@ pub struct Vm<'p> {
     /// The code of each `eval` compiled (docs/eval.md 3.5): no heap values in it, so it runs again.
     pub(crate) eval_cache: HashMap<crate::binding::EvalKey, (&'static Unit, u32)>,
     globals: HashMap<Sym, Value>,
+    /// `$~` of the methods that matched, by the serial of their frame (`match_home`); not
+    /// there: nil.  A return does not take its entry out, a collection does (`dead_matches`).
+    matches: crate::insn::FxMap<u64, Value>,
     /// Where each constant set by a program was set: (file, line).
     const_places: HashMap<(ClassId, Sym), (u32, u32)>,
     /// `alias $new $old`: the name of the entry each alias reads and writes (the entry of a
@@ -806,6 +809,7 @@ impl<'p> Vm<'p> {
             string_index: HashMap::new(),
             eval_cache: HashMap::new(),
             globals: HashMap::new(),
+            matches: Default::default(),
             const_places: HashMap::new(),
             global_aliases: HashMap::new(),
             main: Value::NIL,
@@ -1221,7 +1225,6 @@ impl<'p> Vm<'p> {
         }
         c.forward(&mut self.ec.errinfo);
         self.ec.catches.iter_mut().for_each(|t| c.forward(&mut t.0));
-        c.forward(&mut self.ec.last_match);
         for (i, class) in self.classes.iter_mut().enumerate() {
             if !weak(i) {
                 for (_, v) in class.ivars.iter_mut().chain(class.cvars.iter_mut()) {
@@ -1230,12 +1233,18 @@ impl<'p> Vm<'p> {
             }
         }
         c.forward(&mut self.main);
+        if !self.matches.is_empty() {
+            self.trace_matches(&mut c, sweep);
+        }
         // Last: a fiber that does not run is traced once its Fiber object is reached.
         let freed = if sweep {
             self.trace_weak(&mut c, class, pending, &family)
         } else {
             self.fibers.trace(&mut c)
         };
+        if !c.homes.is_empty() {
+            self.dead_matches(&mut c);
+        }
         self.heap.finish(c);
         if freed {
             self.default_visibility.retain(|e| self.fibers.is_live(e.2));
@@ -3066,10 +3075,91 @@ impl<'p> Vm<'p> {
     /// `$!`: the exception of the innermost `rescue` clause running, or nil.
     pub(crate) fn errinfo(&self) -> Value { self.ec.errinfo }
 
-    /// `$~`.
-    pub(crate) fn last_match(&self) -> Value { self.ec.last_match }
+    /// `$~` of the method running (of the caller, for a builtin).
+    pub(crate) fn last_match(&self) -> Value { self.matches.get(&self.match_home()).copied().unwrap_or(Value::NIL) }
 
-    pub(crate) fn set_last_match(&mut self, md: Value) { self.ec.last_match = md; }
+    pub(crate) fn set_last_match(&mut self, md: Value) {
+        let home = self.match_home();
+        if md == Value::NIL {
+            self.matches.remove(&home);
+        } else {
+            self.matches.insert(home, md);
+        }
+    }
+
+    /// Whose `$~` it is now: the method frame's serial, for a block that of the method it was
+    /// made in.  Found here by walking the frames, so that calls pay nothing for it.
+    fn match_home(&self) -> u64 {
+        let frames = &self.ec.frames;
+        let mut i = frames.len();
+        let f = loop {
+            let Some(at) = frames[..i].iter().rposition(|f| f.flags & BUILTIN == 0) else { return 0 };
+            let f = &frames[at];
+            if !self.match_is_callers(f) {
+                break f;
+            }
+            // (its block: the caller of the method, not what yields to the block)
+            i = frames[..=at].iter().rposition(|h| h.flags & (IS_HOME | BUILTIN) == IS_HOME && h.home == f.home).unwrap_or(at);
+        };
+        let mut home = self.frame_match_home(f);
+        // A block in a lambda: its home is the lambda's frame, while that runs.
+        while let Some(l) = frames.iter().rev().find(|l| l.flags & (IS_HOME | BUILTIN) == IS_HOME && l.home == home) {
+            let outer = self.frame_match_home(l);
+            if outer == home {
+                break;
+            }
+            home = outer;
+        }
+        if home == self.ec.root_home && self.ec.root_match != 0 { self.ec.root_match } else { home }
+    }
+
+    fn frame_match_home(&self, f: &Frame) -> u64 {
+        match self.ec.blocks.get(f.own as usize) {
+            Some(b) if b.lambda => b.home,
+            _ => f.home,
+        }
+    }
+
+    /// A method of the core written in Ruby that sets its caller's `$~`, as CRuby's in C does
+    /// (`String#index`, `Array#grep`, ...), and its blocks.  The other sources have their own.
+    fn match_is_callers(&self, f: &Frame) -> bool {
+        let file = &self.files[self.codes[f.func.0 as usize].file as usize];
+        let Some(name) = file.strip_prefix("<internal:") else { return false };
+        matches!(name, "prelude>" | "ext>" | "enumx>" | "lazy>" | "late>") && !matches!(f.method.1.name().as_str(), "full_message" | "hex")
+    }
+
+    /// The first step of a collection for `matches`: forwards those of the frames there are
+    /// (`all`: every one); the others wait in `Collector::homes` for a Proc or a Binding that
+    /// was made in the frame.
+    fn trace_matches(&mut self, c: &mut crate::heap::Collector, all: bool) {
+        let mut live = std::collections::HashSet::new();
+        if !all {
+            for ec in self.fibers.contexts().chain([&self.ec]) {
+                live.extend(ec.frames.iter().map(|f| f.home).chain(ec.blocks.iter().map(|b| b.home)).chain([ec.root_match]).filter(|h| self.matches.contains_key(h)));
+            }
+        }
+        for (home, v) in &mut self.matches {
+            if all || live.contains(home) {
+                c.forward(v);
+            } else {
+                c.homes.push((*home, false));
+            }
+        }
+        c.homes.sort_unstable();
+    }
+
+    /// The last step, once everything else is copied.
+    fn dead_matches(&mut self, c: &mut crate::heap::Collector) {
+        // (again: a MatchData may have a Proc in an instance variable)
+        while let Some(i) = c.homes.iter().position(|h| h.1) {
+            let (home, _) = c.homes.remove(i);
+            c.forward(self.matches.get_mut(&home).expect("a match"));
+            c.drain();
+        }
+        for (home, _) in std::mem::take(&mut c.homes) {
+            self.matches.remove(&home);
+        }
+    }
 
     /// A global nothing set: nil, one of the match variables (`$~`, `$1`, ...), or an alias
     /// (whose name is never set itself).
@@ -3471,7 +3561,7 @@ impl<'p> Vm<'p> {
         }
     }
 
-    fn next_frame(&mut self) -> u64 {
+    pub(crate) fn next_frame(&mut self) -> u64 {
         self.frame_serial += 1;
         self.frame_serial
     }
@@ -5016,7 +5106,8 @@ impl<'p> Vm<'p> {
                 // `outer` is in the object being allocated (a root of that allocation); the
                 // registers are read after it was made.
                 let outer = self.block_to_proc(self.real_blk(self.cur()));
-                let data = ProcData { func, self_v: reg!(0), env: reg!(e), method: self.cur().method(), cref: self.cur().cref, home: 0, lambda: true, sym: None, outer, brk: NO_BLOCK };
+                let home = self.frame_match_home(self.cur());
+                let data = ProcData { func, self_v: reg!(0), env: reg!(e), method: self.cur().method(), cref: self.cur().cref, home, lambda: true, sym: None, outer, brk: NO_BLOCK };
                 (d, self.new_proc(data))
             }
             Op::DefineMethod(mid, func) | Op::DefineSingletonMethod(_, mid, func) => {

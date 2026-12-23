@@ -8,9 +8,11 @@
 //! made, not when the file is compiled): lookbehind, atomic and possessive, `\p{..}`, `\k<n>`,
 //! nested classes, `&&`.  Strings are matched as UTF-8 (bytes that are not are single chars).
 //!
-//! Differences from CRuby: `$~` is per fiber (`Ctx::last_match`), not per method frame; a
-//! literal makes its Regexp at each evaluation (the compiled program is cached by source and
-//! flags) through `Regexp.new`; positions are in characters but computed by counting.
+//! `$~` is per method frame (`Vm::matches`, docs/frames.md 1.3).
+//!
+//! Differences from CRuby: a literal makes its Regexp at each evaluation (the compiled program is
+//! cached by source and flags) through `Regexp.new`; positions are in characters but computed by
+//! counting.
 
 use crate::insn::{Sym, intern};
 use crate::value::{ClassId, Kind, Value};
@@ -1444,7 +1446,7 @@ pub fn special_defined(vm: &Vm, name: Sym) -> Option<bool> {
     })
 }
 
-/// The special globals `$~ $& $` $' $+ $1..$9` (from the last match of the running fiber), by
+/// The special globals `$~ $& $` $' $+ $1..$9` (from the last match of the running method), by
 /// `GetGlobal` when no global has the name.  `None`: not one of them.
 #[cold]
 pub fn special_global(vm: &mut Vm, name: Sym) -> Option<Value> {

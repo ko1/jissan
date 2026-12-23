@@ -282,7 +282,7 @@ fn proc_binding(vm: &mut Vm, a: Args) -> Result {
         let p = vm.proc_data(vm.recv(&a)).expect("a Proc");
         let code = &vm.codes[p.func.0 as usize];
         let func = vm.scope_info(p.func).and_then(|s| s.parent).unwrap_or(p.func);
-        BindingData { env: p.env, self_v: p.self_v, blk: p.outer, func, cref: p.cref, method: p.method, home: p.home, file: code.file, line: code.lines.first().copied().unwrap_or(0) }
+        BindingData { env: p.env, self_v: p.self_v, blk: p.outer, func, cref: p.cref, method: p.method, home: if p.lambda { 0 } else { p.home }, file: code.file, line: code.lines.first().copied().unwrap_or(0) }
     }))
 }
 

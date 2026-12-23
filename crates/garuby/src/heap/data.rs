@@ -62,7 +62,8 @@ pub struct ProcData {
     /// The block of the method it was made in, as a Proc (nil if none): what `yield` in it
     /// calls, also after the method returned (as CRuby's vm_block_handler_escape).
     pub outer: Value,
-    /// The serial of the frame `return` in it leaves (0: none).
+    /// The serial of the frame `return` in it leaves (0: none); a lambda's: that of the method
+    /// it was made in, whose `$~` it sees (`Vm::match_home`).
     pub home: u64,
     pub func: FuncId,
     /// The method it was made in (for `super`).

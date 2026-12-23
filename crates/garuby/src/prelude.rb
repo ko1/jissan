@@ -75,7 +75,16 @@ module Enumerable
   # Enumerable's select (an Array) even where Hash#select returns a Hash.
   alias find_all select
 
-  def grep(pat, &b) = (r = select { |x| pat === x }; b ? r.map(&b) : r)
+  # (without a block a Regexp does not set `$~`, as CRuby)
+  def grep(pat)
+    unless block_given?
+      return select { |x| (String === x || Symbol === x) && pat.match?(x) } if Regexp === pat
+      return select { |x| pat === x }
+    end
+    a = []
+    each { |__pv| a << yield(__pv) if pat === __pv }
+    a
+  end
 
   def reject
     return __enum(:reject, :size) unless block_given?

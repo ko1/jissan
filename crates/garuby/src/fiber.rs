@@ -195,6 +195,9 @@ impl<'p> Host for Vm<'p> {
         // Nothing that owns memory is left in this frame at the last switch: it never returns.
         let r = {
             let args = std::mem::take(&mut self.fibers.xfer);
+            // The block's own `$~`, not that of the method it was made in (CRuby's `root_svar`).
+            self.ec.root_home = self.proc_data(self.fibers.list[me].block).map_or(0, |p| p.home);
+            self.ec.root_match = self.next_frame();
             self.call_proc_with(self.fibers.list[me].block, &args, false, NO_BLOCK, 0)
         };
         let r = match r {

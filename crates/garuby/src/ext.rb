@@ -750,7 +750,15 @@ module Enumerable
     a
   end
 
-  def grep_v(pat, &b) = (r = reject { |x| pat === x }; b ? r.map(&b) : r)
+  def grep_v(pat)
+    unless block_given?
+      return reject { |x| (String === x || Symbol === x) && pat.match?(x) } if Regexp === pat
+      return reject { |x| pat === x }
+    end
+    a = []
+    each { |__pv| a << yield(__pv) unless pat === __pv }
+    a
+  end
 
   def partition
     return __enum(:partition, :size) unless block_given?
