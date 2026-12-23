@@ -1057,6 +1057,18 @@ impl<'p> Vm<'p> {
         assert!(i < a.argc, "argument {i} of {} read by {}", a.argc, self.ec.frames.last().map_or(String::new(), |f| self.method_label(f.method.0, f.method.1)));
         self.ec.regs[a.at + 1 + i]
     }
+    /// Runs `f` with `x` as the argument of a call of one argument whose registers are after
+    /// `a`'s: for what converts an argument, on a value from elsewhere.  A root, as any.
+    pub(crate) fn with_item<R>(&mut self, a: &Args, x: Value, f: impl FnOnce(&mut Vm, &Args) -> Result<R>) -> Result<R> {
+        let item = Args { at: a.top(), argc: 1, blk: NO_BLOCK, kw: false };
+        self.reserve(item.top())?;
+        self.ec.regs[item.at] = Value::NIL;
+        self.ec.regs[item.at + 1] = x;
+        let outer = std::mem::replace(&mut self.ec.sp, item.top());
+        let r = f(self, &item);
+        self.ec.sp = outer;
+        r
+    }
     pub fn push_root(&mut self, v: Value) -> usize {
         self.ec.roots.push(v);
         self.ec.roots.len() - 1
