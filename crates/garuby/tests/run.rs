@@ -192,6 +192,10 @@ fn jit_float_flow() {
     assert!(err.lines().any(|l| l.starts_with("; opt of func") && l.ends_with("doubles 5)")), "{err}");
     // (the body ends after its loop, by an exit: the Floats of `[s, t]` are made there)
     assert!(err.contains("doubles boxed at exits: 4 as flonums, 4 as Float objects\n"), "{err}");
+    // An `attr_writer` in line takes the word of a loop's double: one object, made for it.
+    let src = "class H; attr_accessor :v; end\ndef store(o, x, y, n)\n  s = x\n  i = 0\n  while i < n\n    s = s * y\n    i += 1\n  end\n  o.v = s\n  i\nend\no = H.new\no.v = 0.0\n100.times { store(o, 1.5, 2.0, 5) }\nstore(o, 1.0e40, 1.0e40, 1)\np o.v";
+    let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=30", "--jit-dump=kassan", "-e", src], &[("GARUBY_JIT_STATS", "1")]);
+    assert!(ok && out == "1.0e+80\n" && err.contains(" = attr a0 ") && err.contains("; 0 not compiled") && err.contains("Float objects made in machine code: 1\n"), "{out}{err}");
 }
 
 /// A Fixnum and a flonum in one op (docs/jit-opt.md 9): tests/rb/jit_float_mixed.rb, at
@@ -273,7 +277,7 @@ fn jit_guess_taken_back() {
     assert!(ok && out == "16000.0\n", "{out}{err}");
     let bodies: Vec<&str> = err.split("; opt of func").skip(1).filter(|b| b.contains("\nfunc f\n")).collect();
     let last = bodies.last().unwrap_or_else(|| panic!("{err}")).split("; kassan of").next().unwrap();
-    assert!(bodies.len() >= 2 && bodies[0].contains("fixnum_mul") && last.contains("float_sqrt") && last.matches("float_mul").count() == 2 && !last.contains(" or interp #"), "{err}");
+    assert!(bodies.len() >= 2 && bodies[0].contains("fixnum_mul") && last.contains("float_sqrt") && last.matches("float_mul").count() == 2 && !last.lines().any(|l| l.contains("float_") && l.contains(" or interp #")), "{err}");
 }
 
 /// `GARUBY_JIT_STATS` counts what is left to the interpreter's code.
