@@ -368,3 +368,20 @@ def cls(x) = S1.make(x)
 p cls(1), cls(1.5)
 S1.define_singleton_method(:make) { |x| [x] }
 p cls(1)
+
+# 12. an operator that a clone does as an instruction, and `!`, redefined at the end
+def ops(v, n)
+  r = []
+  i = 0
+  while i < n
+    r << v.xor(i, 1) << v.not(i.even?) if i % 25 == 0 || i > n - 4
+    v.xor(i, 1)
+    v.not(true)
+    yield if i == n - 6
+    i += 1
+  end
+  r
+end
+p ops(V.new(1, 2), 60) {}
+p(ops(V.new(1, 2), 60) { class Integer; def ^(o) = [:xor, o]; end })
+p(ops(V.new(1, 2), 60) { class TrueClass; def ! = :no; end })

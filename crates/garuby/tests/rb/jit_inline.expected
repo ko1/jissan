@@ -101,3 +101,6 @@ true
 2
 2.5
 [1]
+[1, false, 24, true, 51, false, 56, true, 59, false, 58, true]
+[1, false, 24, true, 51, false, [:xor, 1], true, [:xor, 1], false, [:xor, 1], true]
+[[:xor, 1], false, [:xor, 1], true, [:xor, 1], false, [:xor, 1], true, [:xor, 1], :no, [:xor, 1], true]
