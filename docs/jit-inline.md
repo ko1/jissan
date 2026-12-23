@@ -627,6 +627,11 @@ finishes the whole method that was given the block (`Finish`), which is `ENTRY`.
 The `BlockRef` is made before an exit makes a double's Float; its `self` is never one, because the
 receiver's class guard reads the word (the verifier checks it).
 
+**Constants** in a block's clone are looked for in the scope of the function that the literal is in,
+not of the method that yields: under a `guard_cref` of the frame compiled if that is the function
+(docs/jit-opt.md 11), without one in a clone of it, whose frame has the scope of the call's method
+(`clone.rs`, `Lexical`).
+
 **Not inlined**: a send in a `begin`, `&b`, a block with a loop or a handler, blocks that
 spread an Array.
 

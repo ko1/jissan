@@ -34,6 +34,17 @@ type Made = HashMap<(u32, u32, u32), std::result::Result<Rc<Kfunc>, &'static str
 /// The class of a block's `self`, which nothing is known of.
 const NO_SELF: u32 = u32::MAX;
 
+/// Where the constants of a function are looked for.
+#[derive(Clone, Copy)]
+struct Lexical {
+    cref: u32,
+    /// It is the scope that the running frame has now: a body assumes so for its frame, under
+    /// a `GuardCref` (is the function a block's).  None: a clone's frame, whose scope is known.
+    guard: Option<bool>,
+    /// None are read in line: a method whose frames are of several scopes.
+    none: bool,
+}
+
 struct Inliner {
     made: Made,
     /// The functions around: a clone of one would be recursion.
@@ -43,6 +54,9 @@ struct Inliner {
     this: bool,
     /// The same of the function that calls it, whose `self` a block literal sees.
     outer_this: bool,
+    /// The scope of the innermost of them, and of the function that calls it: a block literal's.
+    lex: Lexical,
+    outer_lex: Lexical,
     /// The calls of the function compiled that are to be inlined.
     chosen: Vec<u32>,
 }
@@ -58,7 +72,10 @@ fn body_of(c: &Callee) -> u32 {
 impl Vm<'_> {
     /// Splices the callees of `k`, the KASSAN of `func`, that are worth it.
     pub(crate) fn jit_inline(&mut self, k: &mut Kfunc, func: u32) {
-        let mut s = Inliner { made: HashMap::new(), path: vec![func], left: MAX_ADDED, this: true, outer_this: false, chosen: Vec::new() };
+        let (cref, block) = (self.cur().cref, self.codes[func as usize].block_level > 0);
+        // (as `jit_sites`)
+        let lex = Lexical { cref, guard: Some(block), none: !block && !self.jit_one_scope(func, cref) };
+        let mut s = Inliner { made: HashMap::new(), path: vec![func], left: MAX_ADDED, this: true, outer_this: false, lex, outer_lex: lex, chosen: Vec::new() };
         // A clone saves about the same whatever its size: the small ones first.
         let mut sizes: Vec<(usize, u32)> = Vec::new();
         for i in k.f.blocks.iter().flat_map(|b| &b.insts) {
@@ -149,6 +166,11 @@ impl Vm<'_> {
         if s.path.len() > MAX_DEPTH {
             return Err("too deep");
         }
+        // (its constants are those of one scope)
+        // (a block's is the caller's, and an iterator has none)
+        if matches!(c.block, BlockUse::None | BlockUse::Given(_)) && !self.jit_one_scope(c.func, c.cref) {
+            return Err("several lexical scopes");
+        }
         if self.jit.no_clone.contains(&c.func) {
             return Err("its clones left too often");
         }
@@ -185,9 +207,9 @@ impl Vm<'_> {
             let mut k = inline::iterator(iter, self.jit_yield_callee(b, 0, 0));
             s.path.push(c.func);
             // (only the function compiled has one: the block's `self` is its)
-            let outer = std::mem::replace(&mut s.outer_this, s.this);
+            let outer = (std::mem::replace(&mut s.outer_this, s.this), std::mem::replace(&mut s.outer_lex, s.lex));
             let r = self.jit_inline_in(&mut k, s, false);
-            s.outer_this = outer;
+            (s.outer_this, s.outer_lex) = outer;
             s.path.pop();
             return r.map(|()| k);
         }
@@ -221,7 +243,13 @@ impl Vm<'_> {
             self.jit_ivar_caches(code);
         }
         let given = if let BlockUse::Given(b) = c.block { Some(b) } else { None };
-        let sites = self.jit_clone_sites(code, (!block).then_some(ClassId(c.class)), given);
+        let mut sites = self.jit_clone_sites(code, (!block).then_some(ClassId(c.class)), given);
+        // A block sees the constants of the function that its literal is in.
+        let lex = if block { s.outer_lex } else { Lexical { cref: c.cref, guard: None, none: false } };
+        if !lex.none {
+            sites.consts = self.jit_const_sites(c.func, lex.cref, code);
+            sites.scope = lex.guard.map(|b| (lex.cref, b));
+        }
         let Ok((mut k, _)) = build::build(f, map, code, &self.jit.profile, &sites, made > 1, true, false, None) else { return Err("not built") };
         if !inline::cut(&mut k) || k.f.blocks[0].insts.iter().any(|i| matches!(i, Kassan::Bail { .. })) {
             return Err("an op with no form in line");
@@ -243,10 +271,10 @@ impl Vm<'_> {
             k.repr.push(crate::jit::kassan::Repr::Word);
         }
         s.path.push(c.func);
-        let outer = (std::mem::replace(&mut s.this, this), s.outer_this);
-        s.outer_this = outer.0;
+        let outer = (std::mem::replace(&mut s.this, this), s.outer_this, std::mem::replace(&mut s.lex, lex), s.outer_lex);
+        (s.outer_this, s.outer_lex) = (outer.0, outer.2);
         let r = self.jit_inline_in(&mut k, s, false);
-        (s.this, s.outer_this) = outer;
+        (s.this, s.outer_this, s.lex, s.outer_lex) = outer;
         s.path.pop();
         r.map(|()| k)
     }
@@ -256,7 +284,7 @@ impl Vm<'_> {
     /// block) and without cells: a call left in a clone is no clone.
     /// `class`: of `self` (None: a block's clone).  `given`: the block that the method is given.
     fn jit_clone_sites(&mut self, code: &Code, class: Option<ClassId>, given: Option<Literal>) -> Sites {
-        let mut st = Sites { self_class: class.map(|c| c.0), self_heap: class.is_some_and(|c| self.jit_heap_class(c)), block: class.is_none(), clone: Some(Self::jit_heap(self.jit.opts.heap)), ..Default::default() };
+        let mut st = Sites { self_class: class.map(|c| c.0), self_heap: class.is_some_and(|c| self.jit_heap_class(c)), block: class.is_none(), clone: Some(Self::jit_heap(self.jit.opts.heap)), same: Some(self.redefined[BinaryOp::Eqq as usize]), ..Default::default() };
         st.not = [ClassId::NIL_CLASS, ClassId::FALSE_CLASS, ClassId::TRUE_CLASS].iter().all(|&c| matches!(self.lookup_entry(c, NOT), Some((Method::Builtin(_, _, ClassId::BASIC_OBJECT, NOT), _, _))));
         if let Some(class) = class && code.ops.iter().any(|o| matches!(o.get(), Op::OptBlockGiven(..))) && matches!(self.lookup_entry(class, crate::insn::BLOCK_GIVEN), Some((Method::Builtin(_, _, ClassId::KERNEL, crate::insn::BLOCK_GIVEN), _, _))) {
             st.block_given = Some((given.is_some(), class.0));

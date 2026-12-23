@@ -103,6 +103,8 @@ pub const BLOCK_HEAD_BACK: usize = BLOCK_BYTES;
 const _: () = assert!(BLOCK_WORDS == 0 && cfg!(target_endian = "little"));
 /// A large block: its capacity in words, then its `BlockHeader`.
 const LARGE_PREFIX: usize = 8 + BLOCK_BYTES;
+/// For machine code: a large block's capacity in words is in the word this far before its payload.
+pub const LARGE_CAP_BACK: usize = LARGE_PREFIX;
 
 // A forwarding address replaces the first word and leaves `flags`; sizes are in words.
 const _: () = assert!(OFF_CLASS == 0 && OFF_FLAGS >= 8 && HEADER_BYTES % 8 == 0 && BLOCK_BYTES == 8 && INDEXED_BYTES % 8 == 0 && BLOCK_MARK_AT == OFF_SHAPE);

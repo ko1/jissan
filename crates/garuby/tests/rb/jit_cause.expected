@@ -1,0 +1,83 @@
+1: ZeroDivisionError(divided by 0) <- RuntimeError(a) ZeroDivisionError
+2: NoMethodError(undefined method 'foo' for nil) <- RuntimeError(a) NoMethodError
+3: ArgumentError(invalid value for Integer(): "z") <- RuntimeError(a) ArgumentError
+4: TypeError(no implicit conversion of String into Integer) <- RuntimeError(a) TypeError
+5: TypeError(no implicit conversion of Integer into String) <- RuntimeError(a) TypeError
+6: NameError(uninitialized constant UndefinedConst) <- RuntimeError(a) NameError
+7: NameError(undefined local variable or method 'undefined_local' for main) <- RuntimeError(a) NameError
+8: FrozenError(can't modify frozen String: "a") <- RuntimeError(a) FrozenError
+9: ArgumentError(wrong number of arguments (given 0, expected 1)) <- RuntimeError(a) ArgumentError
+10: ZeroDivisionError(divided by 0) <- RuntimeError(b) <- RuntimeError(a) ZeroDivisionError
+11: ArgumentError(comparison of Integer with 1 failed: comparator returned nil) <- RuntimeError(a) ArgumentError
+12: RuntimeError(x) RuntimeError
+13: RuntimeError(x) <- RuntimeError(given) RuntimeError
+14: RuntimeError(a) RuntimeError
+15: RuntimeError(a) RuntimeError
+16: ZeroDivisionError(divided by 0) <- RuntimeError(m) ZeroDivisionError
+#<RuntimeError: a>
+17: RuntimeError(a) RuntimeError
+18: ZeroDivisionError(divided by 0) <- RuntimeError(a) ZeroDivisionError
+19: ZeroDivisionError(divided by 0) ZeroDivisionError
+20: ZeroDivisionError(divided by 0) <- RuntimeError(a) ZeroDivisionError
+21: RuntimeError(fresh) <- RuntimeError(a) RuntimeError
+22: NoMethodError(undefined method 'foo' for an instance of Integer) <- RuntimeError(a) NoMethodError
+23: none
+24: StopIteration(iteration reached an end) <- RuntimeError(a) StopIteration
+25: KeyError(key not found: :a) <- RuntimeError(a) KeyError
+#<RuntimeError: a>
+26: none
+27: ZeroDivisionError(divided by 0) <- RuntimeError(a) ZeroDivisionError
+28: ZeroDivisionError(divided by 0) <- RuntimeError(a) ZeroDivisionError
+29: ZeroDivisionError(divided by 0) <- RuntimeError(a) ZeroDivisionError
+30: ArgumentError(invalid value for Float(): "x") <- RuntimeError(a) ArgumentError
+31: IndexError(index 9 outside of array bounds: -2...2) <- RuntimeError(a) IndexError
+32: SystemStackError(stack level too deep) SystemStackError
+34: ArgumentError(min argument must be less than or equal to max argument) <- RuntimeError(a) ArgumentError
+35: NoMethodError(undefined method 'bar' for nil) <- RuntimeError(a) NoMethodError
+36: LoadError(cannot load such file -- nonexistent_zz) <- RuntimeError(a) LoadError
+37: UncaughtThrowError(uncaught throw :b) <- RuntimeError(a) UncaughtThrowError
+39: LocalJumpError(unexpected return) <- RuntimeError(a) LocalJumpError
+40: ArgumentError(circular causes) <- RuntimeError(a) <- RuntimeError(b) ArgumentError
+41: RuntimeError(a) RuntimeError
+42: RuntimeError(2) <- RuntimeError(1) RuntimeError
+43: ArgumentError(struct size differs) <- RuntimeError(a) ArgumentError
+44: NoMethodError(undefined method 'b=' for nil) <- RuntimeError(a) NoMethodError
+47: TypeError(exception class/object expected) <- RuntimeError(a) TypeError
+48: ArgumentError(wrong number of arguments (given 4, expected 0..3)) <- RuntimeError(a) ArgumentError
+49: SystemExit(exit) <- RuntimeError(a) SystemExit
+51: ZeroDivisionError(divided by 0) <- RuntimeError(a) ZeroDivisionError
+52: ZeroDivisionError(divided by 0) <- RuntimeError(a) ZeroDivisionError
+53: ZeroDivisionError(divided by 0) ZeroDivisionError
+54: ZeroDivisionError(divided by 0) <- ZeroDivisionError(divided by 0) ZeroDivisionError
+#<RuntimeError: in>
+55: TypeError(TypeError) <- RuntimeError(in) TypeError
+#<RuntimeError: a>
+#<RuntimeError: a>
+#<RuntimeError: a>
+#<RuntimeError: a>
+[]
+6
+F:65:in 'Integer#/': divided by 0 (ZeroDivisionError)
+	from F:65:in 'block in <main>'
+	from F:13:in 'Object#r'
+	from F:65:in '<main>'
+F:13:in 'Object#r': a (RuntimeError)
+	from F:65:in '<main>'
+RuntimeError(a)
+RuntimeError(a)
+RuntimeError(a)
+TypeError(exception object expected)
+RuntimeError(a) <- RuntimeError(n)
+RuntimeError(a) <- RuntimeError(n)
+RuntimeError(a) <- RuntimeError(n)
+RuntimeError(a) <- RuntimeError(n)
+ArgumentError(circular causes) <- RuntimeError(a) <- RuntimeError(b)
+#<RuntimeError: n>
+#<RuntimeError: n>
+nil
+#<RuntimeError: m>
+#<RuntimeError: m>
+nil
+#<RuntimeError: m>
+nil
+nil

@@ -1,0 +1,40 @@
+125
+0
+1
+2
+-2
+-5
+92278693213514494337
+0
+1
+0
+792
+"RangeError: Integer#pow() 1st argument cannot be negative when 2nd argument specified"
+"TypeError: Integer#pow() 2nd argument not allowed unless a 1st argument is integer"
+"ZeroDivisionError: divided by 0"
+"TypeError: Integer#pow() 2nd argument not allowed unless all arguments are integers"
+1024
+(1/2)
+"TypeError: Integer#pow() 2nd argument not allowed unless all arguments are integers"
+nil
+false
+true
+nil
+false
+true
+nil
+false
+true
+true
+5
+5
+7
+["begin; raise 'r'; rescue; [1].each { retry }; end", true]
+["begin; raise 'r'; rescue; -> { retry }; end", true]
+["begin; 1; ensure; retry; end", true]
+["retry", true]
+["begin; raise 'r'; rescue; begin; nil; ensure; retry; end; end", true]
+10
+3
+125
+792

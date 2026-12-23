@@ -28,7 +28,7 @@
 use crate::code::{ClassDef, Code, CodeRef, Op, SendSite, SiteBlock, code_ref};
 use crate::compile::{CompileState, FuncInfo, Unit};
 use crate::shape::{ShapeId, Shapes};
-use crate::heap::{ArrayBuf, BindingData, Config as HeapConfig, ExceptionData, External, Heap, Jump, Kind as HeapKind, MethodData, Pending, Place, ProcData, StrBuf};
+use crate::heap::{ArrayBuf, BindingData, ClassRefs, Config as HeapConfig, ExceptionData, External, Heap, Jump, JumpKind, Kind as HeapKind, MethodData, Pending, Place, ProcData, StrBuf};
 use crate::insn::{BLOCK_GIVEN, BinaryOp, CheckMatchType, DefinedType, FuncId, NOT, Sym, intern};
 use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
 use std::collections::HashMap;
@@ -41,6 +41,8 @@ mod sclass_gc;
 mod jit_rt;
 #[path = "jit/alloc.rs"]
 mod jit_alloc;
+#[path = "jit/consts.rs"]
+mod jit_consts;
 #[path = "jit/clone.rs"]
 pub(crate) mod jit_clone;
 
@@ -126,6 +128,9 @@ pub struct RubyError {
     obj: Option<Value>,
     /// NameError#name and #receiver, set on the object when it is made (no GC point in between).
     extra: Option<(Sym, Value)>,
+    /// `$!` where it was raised (nil if none), the `cause` of the object when it is made: by
+    /// then `$!` may have been set back.
+    cause: Value,
     pub(crate) jump: Option<Jump>,
     /// The frames it has been through, innermost first.
     backtrace: Vec<Place>,
@@ -140,16 +145,20 @@ impl RubyError {
 
 pub type Result<T = Value> = std::result::Result<T, Box<RubyError>>;
 
-pub fn err<T>(class: ClassId, msg: impl Into<String>) -> Result<T> { Err(Box::new(RubyError { class, msg: msg.into(), obj: None, extra: None, jump: None, backtrace: Vec::new() })) }
+pub fn err<T>(class: ClassId, msg: impl Into<String>) -> Result<T> { Err(Box::new(RubyError { class, msg: msg.into(), obj: None, extra: None, cause: Value::NIL, jump: None, backtrace: Vec::new() })) }
 
 /// A NameError / NoMethodError with its `name` and `receiver`.
 pub fn err_named<T>(class: ClassId, msg: impl Into<String>, name: Sym, recv: Value) -> Result<T> {
-    Err(Box::new(RubyError { class, msg: msg.into(), obj: None, extra: Some((name, recv)), jump: None, backtrace: Vec::new() }))
+    Err(Box::new(RubyError { class, msg: msg.into(), obj: None, extra: Some((name, recv)), cause: Value::NIL, jump: None, backtrace: Vec::new() }))
 }
 
-fn jump<T>(is_break: bool, tag: usize, value: Value) -> Result<T> {
-    let msg = if is_break { "break from proc-closure" } else { "unexpected return" };
-    Err(Box::new(RubyError { class: ClassId::JUMP, msg: msg.into(), obj: None, extra: None, jump: Some(Jump { is_break, tag, value }), backtrace: Vec::new() }))
+fn jump<T>(kind: JumpKind, tag: usize, value: Value) -> Result<T> {
+    let msg = match kind {
+        JumpKind::Break => "break from proc-closure",
+        JumpKind::Return => "unexpected return",
+        JumpKind::Throw => "throw",
+    };
+    Err(Box::new(RubyError { class: ClassId::JUMP, msg: msg.into(), obj: None, extra: None, cause: Value::NIL, jump: Some(Jump { kind, tag, value }), backtrace: Vec::new() }))
 }
 
 /// The handle of a block on `Vm::blocks`.
@@ -473,6 +482,10 @@ const FLONUM_OPS: [BinaryOp; 8] = [BinaryOp::Plus, BinaryOp::Minus, BinaryOp::Mu
 const STRING_FLAG: u16 = 1 << 2;
 const ARRAY_FLAG: u16 = 1 << 3;
 const HASH_FLAG: u16 = 1 << 4;
+const SYMBOL_FLAG: u16 = 1 << 5;
+const NIL_FLAG: u16 = 1 << 6;
+const TRUE_FLAG: u16 = 1 << 7;
+const FALSE_FLAG: u16 = 1 << 8;
 /// The operators of `Vm::redefined`, by the number of their name (insn.rs): those of `BinaryOp`
 /// (by `as usize`), then `!`, `[]=`, `size`, `length` and `to_s`.
 const BOP_NOT: usize = BinaryOp::ALL.len();
@@ -497,6 +510,19 @@ fn flo_op(op: BinaryOp, x: f64, y: f64) -> Option<Value> {
         BinaryOp::Ge => Some(Value::bool(x >= y)),
         _ => None,
     }
+}
+
+/// The class of the word `bits` if it is nil, true, false or a Symbol and `===` is not
+/// redefined for it (`redefined`: the bits of `===`).
+pub(crate) fn word_class(bits: u64, redefined: u16) -> Option<ClassId> {
+    let c = match Value::from_raw(bits).kind() {
+        Kind::Nil => ClassId::NIL_CLASS,
+        Kind::True => ClassId::TRUE_CLASS,
+        Kind::False => ClassId::FALSE_CLASS,
+        Kind::Symbol(_) => ClassId::SYMBOL,
+        _ => return None,
+    };
+    (redefined & bop_flag(c) == 0).then_some(c)
 }
 
 /// The bit of `c` in `Vm::redefined` (0 for a class it does not follow).
@@ -547,6 +573,8 @@ pub struct Uncaught {
     pub class: String,
     pub msg: String,
     pub backtrace: Vec<String>,
+    /// Its cause, the cause's cause, ...
+    pub causes: Vec<Uncaught>,
     /// The status of an uncaught SystemExit: the process ends with it, nothing is printed.
     pub exit_status: Option<i32>,
 }
@@ -591,8 +619,12 @@ pub(crate) struct Ctx {
     /// `$!`: the exception of the innermost `rescue` clause running, or nil (not in
     /// `Vm::globals`; CRuby keeps it in the execution context too).
     errinfo: Value,
-    /// `$~`: the last match of this fiber (regexp_stub.rs; CRuby keeps it per method frame).
-    pub(crate) last_match: Value,
+    /// The `catch`es running, innermost last: (the tag, a number of its own).  Per fiber: a
+    /// `throw` does not reach another fiber's.
+    catches: Vec<(Value, usize)>,
+    /// In a fiber: the home of its block, and the key of `Vm::matches` it has instead.
+    pub(crate) root_home: u64,
+    pub(crate) root_match: u64,
     /// The objects that `inspect`, `==`, `hash`, ... are walking (builtins.rs `rec_enter`), in
     /// the order of the Rust frames that do: those are on this context's native stack.
     pub(crate) walking: std::cell::RefCell<Vec<(crate::builtins::Rec, u64, u64)>>,
@@ -628,7 +660,7 @@ impl Ctx {
             c.forward(v);
         }
         c.forward(&mut self.errinfo);
-        c.forward(&mut self.last_match);
+        self.catches.iter_mut().for_each(|t| c.forward(&mut t.0));
         for b in &mut self.blocks {
             c.forward(&mut b.self_v);
             c.forward(&mut b.env);
@@ -680,6 +712,9 @@ pub struct Vm<'p> {
     /// The code of each `eval` compiled (docs/eval.md 3.5): no heap values in it, so it runs again.
     pub(crate) eval_cache: HashMap<crate::binding::EvalKey, (&'static Unit, u32)>,
     globals: HashMap<Sym, Value>,
+    /// `$~` of the methods that matched, by the serial of their frame (`match_home`); not
+    /// there: nil.  A return does not take its entry out, a collection does (`trace_dead_matches`).
+    matches: crate::insn::FxMap<u64, Value>,
     /// Where each constant set by a program was set: (file, line).
     const_places: HashMap<(ClassId, Sym), (u32, u32)>,
     /// `alias $new $old`: the name of the entry each alias reads and writes (the entry of a
@@ -795,6 +830,7 @@ impl<'p> Vm<'p> {
             string_index: HashMap::new(),
             eval_cache: HashMap::new(),
             globals: HashMap::new(),
+            matches: Default::default(),
             const_places: HashMap::new(),
             global_aliases: HashMap::new(),
             main: Value::NIL,
@@ -875,7 +911,7 @@ impl<'p> Vm<'p> {
         vm.main = vm.new_object(ClassId::OBJECT);
         crate::builtins::define(&mut vm);
         crate::require::define(&mut vm);
-        vm.update_redefined();
+        vm.update_redefined(None);
         vm
     }
 
@@ -896,6 +932,13 @@ impl<'p> Vm<'p> {
     pub fn def_private(&mut self, class: ClassId, name: &str, arity: i32, f: Builtin) {
         self.def(class, name, arity, f);
         self.visibility.insert((class, intern(name)), Visibility::Private);
+    }
+
+    /// `def_private` of what is defined after the program started (`ext_natives`): not in place of the program's own.
+    pub(crate) fn def_private_late(&mut self, class: ClassId, name: &str, arity: i32, f: Builtin) {
+        if !self.user_defs.contains_key(&(class, intern(name))) {
+            self.def_private(class, name, arity, f);
+        }
     }
 
     /// Appends the tables of `u` (numbered after those there: one `CompileState` compiled all) to
@@ -958,11 +1001,13 @@ impl<'p> Vm<'p> {
         }
         // Read before the at_exit blocks: a collection there moves the exception object.
         let mut status = self.system_exit_status(&r);
+        let mut causes = self.uncaught_causes(&r);
         // at_exit blocks run before the uncaught error is reported (as CRuby); an error in one replaces `r`.
         if self.globals.contains_key(&intern("$__at_exit")) {
             if let Err(e) = self.send(Value::NIL, intern("__run_at_exit"), &[], 0) {
                 r = Err(e);
                 status = self.system_exit_status(&r);
+                causes = self.uncaught_causes(&r);
             }
         }
         self.out.flush().ok();
@@ -971,8 +1016,27 @@ impl<'p> Vm<'p> {
         r.map_err(|e| {
             let class = if e.jump.is_some() { "LocalJumpError".to_string() } else { self.classes[e.class.0 as usize].name.clone() };
             let backtrace = e.backtrace.iter().map(|p| self.place_string(p)).collect();
-            Uncaught { class, msg: e.msg, backtrace, exit_status: status }
+            Uncaught { class, msg: e.msg, backtrace, causes, exit_status: status }
         })
+    }
+
+    /// The causes of an uncaught exception, each the cause of the one before.
+    fn uncaught_causes(&self, r: &std::result::Result<Value, Box<RubyError>>) -> Vec<Uncaught> {
+        let Err(e) = r else { return Vec::new() };
+        let cause = |v| self.get_ivar(v, crate::builtins::cause_sym());
+        let mut seen: Vec<Value> = e.obj.into_iter().collect();
+        let mut c = e.obj.map_or(e.cause, cause);
+        let mut out = Vec::new();
+        while let Some(d) = self.heap.external::<ExceptionData>(c) {
+            if seen.contains(&c) {
+                break;
+            }
+            let class = self.class_name(self.real_class(self.heap.class(c))).to_string();
+            out.push(Uncaught { class, msg: d.msg.clone(), backtrace: d.backtrace.iter().map(|p| self.place_string(p)).collect(), causes: Vec::new(), exit_status: None });
+            seen.push(c);
+            c = cause(c);
+        }
+        out
     }
 
     /// The status of an uncaught SystemExit.
@@ -1184,7 +1248,8 @@ impl<'p> Vm<'p> {
                 }
             }
         }
-        for v in self.globals.values_mut().chain(self.ec.roots.iter_mut()) {
+        let consts = self.jit.const_keys.len();
+        for v in self.globals.values_mut().chain(self.ec.roots.iter_mut()).chain(self.jit.const_vals.0[..consts].iter_mut()) {
             c.forward(v);
         }
         for (v, &o) in self.bmethods.iter_mut().zip(&self.bmethod_owners) {
@@ -1193,7 +1258,7 @@ impl<'p> Vm<'p> {
             }
         }
         c.forward(&mut self.ec.errinfo);
-        c.forward(&mut self.ec.last_match);
+        self.ec.catches.iter_mut().for_each(|t| c.forward(&mut t.0));
         for (i, class) in self.classes.iter_mut().enumerate() {
             if !weak(i) {
                 for (_, v) in class.ivars.iter_mut().chain(class.cvars.iter_mut()) {
@@ -1202,12 +1267,24 @@ impl<'p> Vm<'p> {
             }
         }
         c.forward(&mut self.main);
+        let mut dead_matches = if self.matches.is_empty() { Vec::new() } else { self.trace_matches(&mut c, sweep) };
         // Last: a fiber that does not run is traced once its Fiber object is reached.
         let freed = if sweep {
             self.trace_weak(&mut c, class, pending, &family)
         } else {
-            self.fibers.trace(&mut c)
+            let mut traced = self.fibers.trace_roots(&mut c);
+            let mut scanned = None;
+            loop {
+                c.drain();
+                if !self.fibers.trace_reached(&mut c, &mut traced) && (dead_matches.is_empty() || !self.trace_dead_matches(&mut c, &mut dead_matches, &mut scanned)) {
+                    break;
+                }
+            }
+            self.fibers.release(&traced)
         };
+        for home in dead_matches {
+            self.matches.remove(&home);
+        }
         self.heap.finish(c);
         if freed {
             self.default_visibility.retain(|e| self.fibers.is_live(e.2));
@@ -1408,12 +1485,13 @@ impl<'p> Vm<'p> {
             return None;
         }
         let me = Value::class(c);
+        // (in the order they were set: `iter` is in no order)
         (0..self.classes.len()).find_map(|u| {
             let k = &self.classes[u];
             if k.is_singleton {
                 return None;
             }
-            k.constants.iter().find(|&(_, &v)| v == me).map(|(n, _)| if u == ClassId::OBJECT.0 as usize { n.name() } else { format!("{}::{}", k.name, n.name()) })
+            k.constants.names().iter().find(|n| k.constants.get(n) == Some(&me)).map(|n| if u == ClassId::OBJECT.0 as usize { n.name() } else { format!("{}::{}", k.name, n.name()) })
         })
     }
 
@@ -1425,6 +1503,7 @@ impl<'p> Vm<'p> {
         self.add_meta(c);
         self.link_meta(c);
         self.classes[under.0 as usize].constants.insert(name, Value::class(c));
+        self.consts_changed(Some(name), false);
         self.note_const_place(under, name);
         c
     }
@@ -1440,7 +1519,9 @@ impl<'p> Vm<'p> {
         if c == ClassId::OBJECT && !self.lazy_made {
             self.lazy_names(name);
         }
-        if self.classes[c.0 as usize].constants.insert(name, v).is_some() && self.global(intern("$VERBOSE")) != Value::NIL {
+        let old = self.classes[c.0 as usize].constants.insert(name, v);
+        self.consts_changed(Some(name), false);
+        if old.is_some() && self.global(intern("$VERBOSE")) != Value::NIL {
             self.resolve_anon_name(c);
             let full = if c == ClassId::OBJECT { name.name() } else { format!("{}::{}", self.class_name(c), name.name()) };
             let mut msg = String::new();
@@ -1675,6 +1756,7 @@ impl<'p> Vm<'p> {
             for (n, v) in own {
                 self.classes[ClassId::OBJECT.0 as usize].constants.insert(n, v);
             }
+            self.consts_changed(None, false);
         }
     }
 
@@ -1744,6 +1826,7 @@ impl<'p> Vm<'p> {
         }
         let v = crate::binding::toplevel(self);
         self.classes[ClassId::OBJECT.0 as usize].constants.insert(name, v);
+        self.consts_changed(Some(name), false);
         Ok(v)
     }
 
@@ -1803,7 +1886,9 @@ impl<'p> Vm<'p> {
     /// `Module#const_source_location`: `None` if there is no such constant, `Some(None)` for a
     /// builtin one (no place), else the file and line of its (last) assignment.
     pub(crate) fn const_source_location(&self, c: ClassId, name: Sym, inherit: bool) -> Option<Option<(String, u32)>> {
-        let mut from = if inherit { self.const_ancestors(c) } else { vec![c] };
+        // (each class before its prepends, the superclasses too: CRuby's rb_const_location_from
+        // is not rb_const_search)
+        let mut from = if inherit { self.const_order(c, true) } else { vec![c] };
         if inherit && self.classes[c.0 as usize].is_module {
             from.push(ClassId::OBJECT);
         }
@@ -1811,15 +1896,24 @@ impl<'p> Vm<'p> {
         Some(self.const_places.get(&(k, name)).map(|&(file, line)| (self.files[file as usize].clone(), line)))
     }
 
-    /// The classes and modules a constant is looked up in from `c`: a class before its prepends
-    /// (CRuby looks from the class, not its origin).
-    pub(crate) fn const_ancestors(&self, c: ClassId) -> Vec<ClassId> {
+    /// The classes and modules a constant is looked up in from `c`: `c` before its own prepends
+    /// (CRuby looks from the class, not its origin), a superclass after its own.
+    pub(crate) fn const_ancestors(&self, c: ClassId) -> Vec<ClassId> { self.const_order(c, false) }
+
+    /// `own_first`: a superclass before its prepends too, as CRuby walks the classes for
+    /// `const_source_location`, `constants` and `defined?(A::B)`.
+    pub(crate) fn const_order(&self, c: ClassId, own_first: bool) -> Vec<ClassId> {
         let mut out = Vec::new();
         let mut class = Some(c);
         while let Some(c) = class {
             let k = &self.classes[c.0 as usize];
-            out.push(c);
-            out.extend(&k.prepends);
+            if own_first || out.is_empty() {
+                out.push(c);
+                out.extend(&k.prepends);
+            } else {
+                out.extend(&k.prepends);
+                out.push(c);
+            }
             out.extend(&k.includes);
             class = k.superclass;
         }
@@ -1861,6 +1955,7 @@ impl<'p> Vm<'p> {
             }
         }
         self.serial += 1;
+        self.consts_changed(None, false);
         if self.jit.has_deps() {
             self.jit_methods_changed(None);
         }
@@ -1900,6 +1995,13 @@ impl<'p> Vm<'p> {
     /// Is `c` the class or module `of`, or does it inherit, include or prepend it?
     pub(crate) fn subclass_of(&self, c: ClassId, of: ClassId) -> bool {
         let mut class = Some(c);
+        // (a class is no one's mixin)
+        if !self.classes[of.0 as usize].is_module {
+            while class.is_some_and(|c| c != of) {
+                class = class.and_then(|c| self.classes[c.0 as usize].superclass);
+            }
+            return class.is_some();
+        }
         while let Some(c) = class {
             let k = &self.classes[c.0 as usize];
             if c == of || k.includes.contains(&of) || k.prepends.contains(&of) {
@@ -2130,6 +2232,10 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn ext_defines(&self, mid: Sym) -> bool {
         let name = mid.name();
+        // `ext_natives` has them, not ext.rb.
+        if matches!(name.as_str(), "catch" | "throw") {
+            return true;
+        }
         // `  def name` or `  alias name old`
         include_str!("ext.rb").lines().any(|l| l.strip_prefix("  def ").or_else(|| l.strip_prefix("  alias ")).is_some_and(|r| r.strip_prefix(name.as_str()).is_some_and(|t| t.is_empty() || t.starts_with(['(', ' ']))))
     }
@@ -2162,6 +2268,9 @@ impl<'p> Vm<'p> {
         crate::builtins::ext_natives(self);
         crate::require::load_source(self, "<internal:ext>", include_bytes!("ext.rb"), top).map(|_| ())
     }
+
+    /// The method `mid` of `v` is one the program defined.
+    pub(crate) fn program_defines(&self, v: Value, mid: Sym) -> bool { self.lookup_entry(self.class_of(v), mid).is_some_and(|(_, _, c)| self.user_defs.contains_key(&(c, mid))) }
 
     /// The method `mid` of instances of `c`.
     pub(crate) fn lookup(&self, c: ClassId, mid: Sym) -> Option<Method> { self.lookup_entry(c, mid).map(|e| e.0) }
@@ -2539,9 +2648,9 @@ impl<'p> Vm<'p> {
         }
         if mid.is_none_or(|m| m.0 < NBOPS as u32) {
             if self.jit.redef_deps.is_empty() {
-                self.update_redefined();
+                self.update_redefined(mid);
             } else {
-                self.update_redefined_jit();
+                self.update_redefined_jit(mid);
             }
         }
     }
@@ -2549,9 +2658,9 @@ impl<'p> Vm<'p> {
     /// `update_redefined` when bodies assume operators not redefined (`Jit::redef_deps`).
     #[cold]
     #[inline(never)]
-    fn update_redefined_jit(&mut self) {
+    fn update_redefined_jit(&mut self, mid: Option<Sym>) {
         let before = self.redefined;
-        self.update_redefined();
+        self.update_redefined(mid);
         self.jit_bops_redefined(&before);
     }
 
@@ -2560,11 +2669,14 @@ impl<'p> Vm<'p> {
 
     /// Recomputes `redefined`: a class's bit is clear when its instances find a builtin method of
     /// that name, public (only aliasing could make another builtin's entry of the name).  Unlike
-    /// YARV's flags, a bit clears again when the redefinition goes (`remove_method`).
+    /// YARV's flags, a bit clears again when the redefinition goes (`remove_method`).  `mid`: the
+    /// name whose methods changed (None: any).
     #[cold]
     #[inline(never)]
-    fn update_redefined(&mut self) {
-        for i in 0..NBOPS {
+    fn update_redefined(&mut self, mid: Option<Sym>) {
+        // (`!=` and `===` depend on `==`)
+        let also = |i: usize| i == BinaryOp::Neq as usize || i == BinaryOp::Eqq as usize;
+        for i in (0..NBOPS).filter(|&i| mid.is_none_or(|m| m.0 as usize == i || m == BinaryOp::Eq.sym() && also(i))) {
             self.recompute_redefined(i, u16::MAX);
         }
     }
@@ -2578,6 +2690,7 @@ impl<'p> Vm<'p> {
                 self.recompute_redefined(i, classes);
                 if i == BinaryOp::Eq as usize {
                     self.recompute_redefined(BinaryOp::Neq as usize, classes);
+                    self.recompute_redefined(BinaryOp::Eqq as usize, classes);
                 }
             }
         }
@@ -2593,8 +2706,8 @@ impl<'p> Vm<'p> {
                 continue;
             }
             let mut redefined = !builtin(self, c, mid(i));
-            // The builtin `!=` is Object's, which sends `==`.
-            if i == BinaryOp::Neq as usize {
+            // The builtin `!=` is Object's, which sends `==`; so does `===`.
+            if i == BinaryOp::Neq as usize || i == BinaryOp::Eqq as usize {
                 redefined |= !builtin(self, c, mid(BinaryOp::Eq as usize));
             }
             if redefined {
@@ -2677,7 +2790,11 @@ impl<'p> Vm<'p> {
             DefinedType::Const => self.lookup_const(fr.cref, name).is_ok() || name.name() == "TOPLEVEL_BINDING" || (!self.math.made() && name.name() == "Math") || self.lazy_names(name),
             DefinedType::ConstFrom => match recv.kind() {
                 Kind::Class(ClassId::OBJECT) if self.lazy_names(name) => self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&name),
-                Kind::Class(c) => (!self.any_private_consts || self.private_const_owner(c, name).is_none()) && self.const_ancestors(c).into_iter().any(|a| (a != ClassId::OBJECT || c == ClassId::OBJECT) && self.classes[a.0 as usize].constants.contains_key(&name)),
+                Kind::Class(c) => {
+                    // (without Object's own, but with what is mixed into it)
+                    let mut from = self.const_order(c, true).into_iter().filter(|&a| a != ClassId::OBJECT || c == ClassId::OBJECT);
+                    from.find(|a| self.classes[a.0 as usize].constants.contains_key(&name)).is_some_and(|a| !self.classes[a.0 as usize].constants.is_private(name))
+                }
                 _ => false,
             },
             DefinedType::Func => self.lookup(self.class_of(recv), name).is_some(),
@@ -3006,7 +3123,7 @@ impl<'p> Vm<'p> {
 
     /// The exception as a Ruby value, for a handler.
     fn exception_value(&mut self, e: RubyError) -> Value {
-        let RubyError { class, msg, obj, extra, jump, backtrace } = e;
+        let RubyError { class, msg, obj, extra, cause, jump, backtrace } = e;
         match obj {
             Some(v) => {
                 if let Some(d) = self.heap.external_mut::<ExceptionData>(v) {
@@ -3016,10 +3133,14 @@ impl<'p> Vm<'p> {
             }
             None => {
                 let data = ExceptionData { msg, backtrace, jump };
-                match extra {
-                    Some((name, recv)) => self.new_exception(class, data, &[(intern("name"), Value::symbol(name)), (intern("receiver"), recv)]),
-                    None => self.new_exception(class, data, &[]),
+                let mut ivars = Vec::new();
+                if let Some((name, recv)) = extra {
+                    ivars.extend([(intern("name"), Value::symbol(name)), (intern("receiver"), recv)]);
                 }
+                if cause != Value::NIL {
+                    ivars.push((crate::builtins::cause_sym(), cause));
+                }
+                self.new_exception(class, data, &ivars)
             }
         }
     }
@@ -3029,6 +3150,108 @@ impl<'p> Vm<'p> {
 
     /// `$!`: the exception of the innermost `rescue` clause running, or nil.
     pub(crate) fn errinfo(&self) -> Value { self.ec.errinfo }
+
+    /// `$~` of the method running (of the caller, for a builtin).
+    pub(crate) fn last_match(&self) -> Value { self.matches.get(&self.match_home()).copied().unwrap_or(Value::NIL) }
+
+    pub(crate) fn set_last_match(&mut self, md: Value) {
+        let home = self.match_home();
+        if md == Value::NIL {
+            self.matches.remove(&home);
+        } else {
+            self.matches.insert(home, md);
+        }
+    }
+
+    /// Whose `$~` it is now: the method frame's serial, for a block that of the method it was
+    /// made in.  Found here by walking the frames, so that calls pay nothing for it.
+    fn match_home(&self) -> u64 {
+        let frames = &self.ec.frames;
+        let mut i = frames.len();
+        let f = loop {
+            let Some(at) = frames[..i].iter().rposition(|f| f.flags & BUILTIN == 0) else { return 0 };
+            let f = &frames[at];
+            if !self.match_is_callers(f) {
+                break f;
+            }
+            // (its block: the caller of the method, not what yields to the block)
+            i = frames[..=at].iter().rposition(|h| h.flags & (IS_HOME | BUILTIN) == IS_HOME && h.home == f.home).unwrap_or(at);
+        };
+        let mut home = self.frame_match_home(f);
+        // A block in a lambda: its home is the lambda's frame, while that runs.
+        while let Some(l) = frames.iter().rev().find(|l| l.flags & (IS_HOME | BUILTIN) == IS_HOME && l.home == home) {
+            let outer = self.frame_match_home(l);
+            if outer == home {
+                break;
+            }
+            home = outer;
+        }
+        if home == self.ec.root_home && self.ec.root_match != 0 { self.ec.root_match } else { home }
+    }
+
+    fn frame_match_home(&self, f: &Frame) -> u64 {
+        match self.ec.blocks.get(f.own as usize) {
+            Some(b) if b.lambda => b.home,
+            _ => f.home,
+        }
+    }
+
+    /// A method of the core written in Ruby that sets its caller's `$~`, as CRuby's in C does
+    /// (`String#index`, `Array#grep`, ...), and its blocks.  The other sources have their own.
+    fn match_is_callers(&self, f: &Frame) -> bool {
+        let file = &self.files[self.codes[f.func.0 as usize].file as usize];
+        let Some(name) = file.strip_prefix("<internal:") else { return false };
+        matches!(name, "prelude>" | "ext>" | "enumx>" | "lazy>" | "late>" | "yielder>") && !matches!(f.method.1.name().as_str(), "full_message" | "hex")
+    }
+
+    /// The first step of a collection for `matches`: forwards those of the frames there are
+    /// (`all`: every one); the homes of the others wait for a Proc or a Binding that was made
+    /// in the frame (`trace_dead_matches`).
+    fn trace_matches(&mut self, c: &mut crate::heap::Collector, all: bool) -> Vec<u64> {
+        let mut live = std::collections::HashSet::new();
+        if !all {
+            for ec in self.fibers.contexts().chain([&self.ec]) {
+                live.extend(ec.frames.iter().map(|f| f.home).chain(ec.blocks.iter().map(|b| b.home)).chain([ec.root_match]).filter(|h| self.matches.contains_key(h)));
+            }
+        }
+        let mut dead = Vec::new();
+        for (home, v) in &mut self.matches {
+            if all || live.contains(home) {
+                c.forward(v);
+            } else {
+                dead.push(*home);
+            }
+        }
+        dead.sort_unstable();
+        dead
+    }
+
+    /// One pass (after a drain): looks at the objects copied since `scanned` (none has a walk to
+    /// pay for unless a frame that matched is gone) and forwards the matches of the Procs and
+    /// Bindings among them.  Whether there was one (a MatchData may have more in an instance
+    /// variable).
+    #[cold]
+    #[inline(never)]
+    fn trace_dead_matches(&mut self, c: &mut crate::heap::Collector, dead: &mut Vec<u64>, scanned: &mut Option<crate::heap::Pos>) -> bool {
+        let mut reached = Vec::new();
+        *scanned = Some(c.each_copied(*scanned, |v| {
+            let home = match c.class_refs(v) {
+                ClassRefs::Proc(p) => p.home,
+                ClassRefs::Binding(b) => b.home,
+                _ => return,
+            };
+            if dead.binary_search(&home).is_ok() {
+                reached.push(home);
+            }
+        }));
+        reached.sort_unstable();
+        reached.dedup();
+        for home in &reached {
+            c.forward(self.matches.get_mut(home).expect("a match"));
+        }
+        dead.retain(|h| reached.binary_search(h).is_err());
+        !reached.is_empty()
+    }
 
     /// A global nothing set: nil, one of the match variables (`$~`, `$1`, ...), or an alias
     /// (whose name is never set itself).
@@ -3089,6 +3312,10 @@ impl<'p> Vm<'p> {
             return Ok(());
         }
         let v = self.check_special_global(&tn, &name.name(), v, top)?;
+        if tn.as_str() == "$~" {
+            self.set_last_match(v);
+            return Ok(());
+        }
         // Stored first, as CRuby: the warning's own `print` sees `$\`.
         self.globals.insert(t, v);
         if v != Value::NIL && matches!(tn.as_str(), "$/" | "$," | "$\\" | "$;") {
@@ -3182,9 +3409,9 @@ impl<'p> Vm<'p> {
     /// What `raise v` raises: an exception object.
     pub(crate) fn error_from(&self, v: Value) -> Box<RubyError> {
         if let Some(d) = self.heap.external::<ExceptionData>(v) {
-            return Box::new(RubyError { class: self.real_class(self.heap.class(v)), msg: d.msg.clone(), obj: Some(v), extra: None, jump: d.jump, backtrace: d.backtrace.clone() });
+            return Box::new(RubyError { class: self.real_class(self.heap.class(v)), msg: d.msg.clone(), obj: Some(v), extra: None, cause: Value::NIL, jump: d.jump, backtrace: d.backtrace.clone() });
         }
-        Box::new(RubyError { class: ClassId::TYPE_ERROR, msg: "exception class/object expected".into(), obj: None, extra: None, jump: None, backtrace: Vec::new() })
+        Box::new(RubyError { class: ClassId::TYPE_ERROR, msg: "exception class/object expected".into(), obj: None, extra: None, cause: Value::NIL, jump: None, backtrace: Vec::new() })
     }
 
     // --- calls
@@ -3426,7 +3653,7 @@ impl<'p> Vm<'p> {
         }
     }
 
-    fn next_frame(&mut self) -> u64 {
+    pub(crate) fn next_frame(&mut self) -> u64 {
         self.frame_serial += 1;
         self.frame_serial
     }
@@ -3851,7 +4078,7 @@ impl<'p> Vm<'p> {
         let j = e.jump.as_mut().unwrap();
         let b = self.ec.blocks[j.tag & !UNRESOLVED_BREAK];
         if b.lambda {
-            j.is_break = false;
+            j.kind = JumpKind::Return;
             j.tag = self.cur().home as usize;
         } else if b.brk == NO_BLOCK {
             *e = err::<()>(ClassId::LOCAL_JUMP_ERROR, "break from proc-closure").unwrap_err();
@@ -4008,6 +4235,29 @@ impl<'p> Vm<'p> {
         (target, Args { argc: a.argc - 1, ..a })
     }
 
+    /// `v`, given to a handler, is a `Jump` and not an exception.
+    fn is_jump(&self, v: Value) -> bool { v.is_object() && self.heap.class(v) == ClassId::JUMP }
+
+    /// `Kernel#catch(tag) { }`: calls the block with the tag; a `throw` to it is the value.
+    pub(crate) fn catch_tag(&mut self, a: &Args, tag: Value) -> Result {
+        let depth = self.ec.catches.len();
+        let id = self.next_frame() as usize;
+        self.ec.catches.push((tag, id));
+        let r = self.yield_block(a, &[tag]);
+        self.ec.catches.truncate(depth);
+        match r {
+            Err(e) if e.jump.is_some_and(|j| j.kind == JumpKind::Throw && j.tag == id) => Ok(e.jump.unwrap().value),
+            r => r,
+        }
+    }
+
+    /// `Kernel#throw`: leaves for the innermost `catch` of the same object `tag`; None: there
+    /// is none in this fiber.
+    pub(crate) fn throw_tag(&self, tag: Value, value: Value) -> Option<Result> {
+        let &(_, id) = self.ec.catches.iter().rev().find(|c| c.0 == tag)?;
+        Some(jump(JumpKind::Throw, id, value))
+    }
+
     /// After a call that was given the block `blk` it pushed: drops the block; `break` in it is
     /// the value of the call.
     #[cold]
@@ -4015,7 +4265,7 @@ impl<'p> Vm<'p> {
     fn after_block_call(&mut self, v: Result, blk: Blk) -> Result {
         self.ec.blocks.truncate(blk as usize);
         match v {
-            Err(e) if e.jump.is_some_and(|j| j.is_break && j.tag == blk as usize) => Ok(e.jump.unwrap().value),
+            Err(e) if e.jump.is_some_and(|j| j.kind == JumpKind::Break && j.tag == blk as usize) => Ok(e.jump.unwrap().value),
             v => v,
         }
     }
@@ -4057,6 +4307,9 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn check_match(&mut self, kind: CheckMatchType, target: usize, pattern: usize, top: usize) -> Result {
+        if kind == CheckMatchType::Jump {
+            return Ok(Value::bool(self.is_jump(self.ec.regs[target])));
+        }
         let mut i = 0;
         // The Array and the target are read from their registers after each `===`.
         while let Some(&e) = self.array(self.ec.regs[pattern]).unwrap().get(i) {
@@ -4285,6 +4538,7 @@ impl<'p> Vm<'p> {
                 Op::OptAnd(d, a, b, _) => binop!(And, d, a, b, |x, y| Some(x.fix_and(y))),
                 Op::OptOr(d, a, b, _) => binop!(Or, d, a, b, |x, y| Some(x.fix_or(y))),
                 Op::OptGtgt(d, a, b, _) => binop!(Gtgt, d, a, b, |x, y| x.fix_shr(y)),
+                Op::OptEqq(d, a, b, _) => binop!(Eqq, d, a, b, |x, y| Some(Value::bool(x == y))),
                 Op::OptPlusImm(d, a, i, _) => binop_imm!(Plus, d, a, i, |x, y| x.fix_add(y)),
                 Op::OptMinusImm(d, a, i, _) => binop_imm!(Minus, d, a, i, |x, y| x.fix_sub(y)),
                 Op::OptLtImm(d, a, i, _) => binop_imm!(Lt, d, a, i, |x, y| Some(Value::bool(x.fix_cmp(y).is_lt()))),
@@ -4404,7 +4658,22 @@ impl<'p> Vm<'p> {
     /// `skip_top`).  A builtin's line is its caller's.
     #[cold]
     #[inline(never)]
-    fn fill_backtrace(&self, e: &mut RubyError, skip_top: bool) { e.backtrace = self.frame_places(skip_top); }
+    pub(crate) fn fill_backtrace(&self, e: &mut RubyError, skip_top: bool) {
+        e.backtrace = self.frame_places(skip_top);
+        // (CRuby's SystemStackError has none.)
+        if e.obj.is_none() && e.class != ClassId::SYSTEM_STACK_ERROR {
+            e.cause = self.ec.errinfo;
+        }
+    }
+
+    /// `e` came from another fiber and is raised here: `$!` is its cause if it has none.
+    pub(crate) fn cause_here(&mut self, e: &mut RubyError) {
+        match e.obj {
+            Some(v) => crate::builtins::set_cause(self, v, None).unwrap_or(()),
+            None if e.cause == Value::NIL => e.cause = self.ec.errinfo,
+            None => {}
+        }
+    }
 
     /// The places of the frames now, innermost first (`Kernel#caller_locations`, `fill_backtrace`).
     #[cold]
@@ -4487,13 +4756,17 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn unwind(&mut self, mut e: Box<RubyError>) -> std::result::Result<(), Result> {
-        if e.jump.is_some_and(|j| j.is_break && j.tag & UNRESOLVED_BREAK != 0) {
+        if e.jump.is_some_and(|j| j.kind == JumpKind::Break && j.tag & UNRESOLVED_BREAK != 0) {
             self.resolve_break(&mut e);
         }
         // Raised here: the frames are still those it was raised in.  (One raised before, and
         // raised again, keeps its backtrace.)
         if e.jump.is_none() && e.backtrace.is_empty() {
             self.fill_backtrace(&mut e, false);
+            // (an object the compiled code made: a pattern that did not match)
+            if e.obj.is_some() {
+                self.cause_here(&mut e);
+            }
         }
         loop {
             let fr = *self.cur();
@@ -4511,8 +4784,8 @@ impl<'p> Vm<'p> {
             }
             // `return` in a block of this method or in this lambda; `break` in its block.
             let value = match e.jump {
-                Some(j) if !j.is_break && fr.flags & IS_HOME != 0 && j.tag == fr.home as usize => Some(j.value),
-                Some(j) if j.is_break && fr.flags & PUSHED != 0 && j.tag == fr.blk as usize => Some(j.value),
+                Some(j) if j.kind == JumpKind::Return && fr.flags & IS_HOME != 0 && j.tag == fr.home as usize => Some(j.value),
+                Some(j) if j.kind == JumpKind::Break && fr.flags & PUSHED != 0 && j.tag == fr.blk as usize => Some(j.value),
                 _ => None,
             };
             match value {
@@ -4892,6 +5165,19 @@ impl<'p> Vm<'p> {
             // `==` and `!=` have no Float case: the test of the operands here would cost every other `==` 18 instructions.
             Op::OptEq(..) | Op::OptNeq(..) | Op::OptEqImm(..) | Op::OptNeqImm(..) | Op::OptAndImm(..) | Op::OptOrImm(..) | Op::OptModImm(..) | Op::OptMod(..) | Op::OptAnd(..) | Op::OptOr(..) | Op::OptGtgt(..) => return self.opt_send(op, base, top),
             Op::OptEqBranch(..) | Op::OptNeqBranch(..) | Op::OptEqImmBranch(..) | Op::OptNeqImmBranch(..) => return self.opt_send(op.unfused(), base, top),
+            Op::OptEqq(d, a, b, s) => {
+                let (r, x) = (reg!(a), reg!(b));
+                match self.eqq(r, x, s.get()) {
+                    Some(v) => {
+                        // (it is no Fixnum op to the compiler)
+                        if self.jit.opts.on && !r.both_fixnum(x) {
+                            self.jit_profile(op, s.get(), r, x);
+                        }
+                        (d, Value::bool(v))
+                    }
+                    None => return self.opt_send(op, base, top),
+                }
+            }
             // `slow_op` sends the first three to their fallbacks itself.
             Op::OptAref(..) => return self.opt_plain(code, base, top, pc),
             Op::OptLtlt(..) => return self.opt_ltlt(code, base, top, pc),
@@ -4914,13 +5200,13 @@ impl<'p> Vm<'p> {
             }
             Op::CheckMatch(d, t, p, kind) => (d, self.check_match(kind, base + t as usize, base + p as usize, top)?),
             Op::Defined(d, what, recv, name) => (d, Value::bool(self.defined(what, reg!(recv), name, reg!(0)))),
-            Op::Break(v) => return jump(true, self.cur().own as usize | UNRESOLVED_BREAK, reg!(v)),
+            Op::Break(v) => return jump(JumpKind::Break, self.cur().own as usize | UNRESOLVED_BREAK, reg!(v)),
             Op::NonlocalReturn(v) => {
                 let home = self.cur().home;
                 if !self.ec.frames.iter().rev().any(|f| f.flags & IS_HOME != 0 && f.home == home) {
                     return err(ClassId::LOCAL_JUMP_ERROR, "unexpected return");
                 }
-                return jump(false, self.cur().home as usize, reg!(v));
+                return jump(JumpKind::Return, self.cur().home as usize, reg!(v));
             }
             Op::NewEnv(d, outer, size) => {
                 (d, self.new_env(reg!(outer), size as usize))
@@ -4930,7 +5216,8 @@ impl<'p> Vm<'p> {
                 // `outer` is in the object being allocated (a root of that allocation); the
                 // registers are read after it was made.
                 let outer = self.block_to_proc(self.real_blk(self.cur()));
-                let data = ProcData { func, self_v: reg!(0), env: reg!(e), method: self.cur().method(), cref: self.cur().cref, home: 0, lambda: true, sym: None, outer, brk: NO_BLOCK };
+                let home = self.frame_match_home(self.cur());
+                let data = ProcData { func, self_v: reg!(0), env: reg!(e), method: self.cur().method(), cref: self.cur().cref, home, lambda: true, sym: None, outer, brk: NO_BLOCK };
                 (d, self.new_proc(data))
             }
             Op::DefineMethod(mid, func) | Op::DefineSingletonMethod(_, mid, func) => {
@@ -5036,7 +5323,10 @@ impl<'p> Vm<'p> {
                 None => (d, self.global_miss(name, top)?),
             },
             Op::SetGlobal(name, v) if name == self.errinfo_sym => {
-                self.ec.errinfo = reg!(v);
+                // (an `ensure` clause that a `break`, `return` or `throw` passes: no exception)
+                if !self.is_jump(reg!(v)) {
+                    self.ec.errinfo = reg!(v);
+                }
                 return Ok(false);
             }
             Op::SetGlobal(name, v) => {
@@ -5273,7 +5563,7 @@ impl<'p> Vm<'p> {
         let (d, recv, arg, site) = match op {
             Op::OptPlus(d, a, b, s) | Op::OptMinus(d, a, b, s) | Op::OptMult(d, a, b, s) | Op::OptDiv(d, a, b, s) | Op::OptMod(d, a, b, s) => (d, a, Some(b), s.get()),
             Op::OptLt(d, a, b, s) | Op::OptLe(d, a, b, s) | Op::OptGt(d, a, b, s) | Op::OptGe(d, a, b, s) | Op::OptEq(d, a, b, s) | Op::OptNeq(d, a, b, s) => (d, a, Some(b), s.get()),
-            Op::OptAref(d, a, b, s) | Op::OptLtlt(d, a, b, s) | Op::OptAnd(d, a, b, s) | Op::OptOr(d, a, b, s) | Op::OptGtgt(d, a, b, s) => (d, a, Some(b), s.get()),
+            Op::OptAref(d, a, b, s) | Op::OptLtlt(d, a, b, s) | Op::OptAnd(d, a, b, s) | Op::OptOr(d, a, b, s) | Op::OptGtgt(d, a, b, s) | Op::OptEqq(d, a, b, s) => (d, a, Some(b), s.get()),
             Op::OptPlusImm(d, a, i, s) | Op::OptMinusImm(d, a, i, s) | Op::OptLtImm(d, a, i, s) | Op::OptLeImm(d, a, i, s) | Op::OptGtImm(d, a, i, s) | Op::OptGeImm(d, a, i, s) | Op::OptEqImm(d, a, i, s) | Op::OptNeqImm(d, a, i, s) | Op::OptAndImm(d, a, i, s) | Op::OptOrImm(d, a, i, s) | Op::OptModImm(d, a, i, s) => {
                 // The argument goes to the scratch register: the send reads its arguments there.
                 let scratch = self.code(self.cur().func).nregs - 1;
@@ -5321,6 +5611,54 @@ impl<'p> Vm<'p> {
         let m = self.site_method(r, s.get(), base);
         let scratch = base + code.nregs as usize - 1;
         self.call_site(m, r, &[bassan::Value(i), bassan::Value(v)], SiteBlock::None, NO_BLOCK, base, top, scratch, false, false)
+    }
+
+    /// `r === x` (`opt_eqq`) where the builtin answers and no Ruby code runs; None: the send at
+    /// `site`.  The numbers of a `when`, Symbols, nil, true and false, a String; a Range of Integers,
+    /// a class or a module, which have no bit in `redefined`: their method is the cache's.
+    #[inline(always)]
+    fn eqq(&self, r: Value, x: Value, site: u32) -> Option<bool> {
+        let redefined = self.redefined[BinaryOp::Eqq as usize];
+        let own = |class: ClassId, owner: ClassId| {
+            let e = &self.caches[site as usize];
+            e.serial == self.serial && e.class == class && matches!(e.method, Method::Builtin(_, _, o, m) if o == owner && m == BinaryOp::Eqq.sym())
+        };
+        if r.is_object() {
+            let class = self.heap.class(r);
+            if class == ClassId::RANGE && x.is_fixnum() && own(class, class) {
+                // `Range#cover?` of Integers (`array::compare_or_none`)
+                let (b, e, excl) = self.heap.range(r)?;
+                let int = |v: Value| v == Value::NIL || v.is_fixnum();
+                return (int(b) && int(e)).then(|| (b == Value::NIL || b.fix_cmp(x).is_le()) && (e == Value::NIL || if excl { x.fix_cmp(e).is_lt() } else { x.fix_cmp(e).is_le() }));
+            }
+            if class != ClassId::STRING || redefined & STRING_FLAG != 0 {
+                return None;
+            }
+            // (an object that is no String may have `to_str`: the builtin's to say)
+            return if x.is_object() { Some(self.string_bytes(x)? == self.string_bytes(r)?) } else { Some(false) };
+        }
+        match r.kind() {
+            // Kernel#=== asks `==` of another Integer, `x == r` of what is no number.
+            _ if r.is_fixnum() => (redefined & INTEGER_FLAG == 0 && (x.is_fixnum() || !x.is_object() && !x.is_flonum() && self.is_plain_eq(x))).then_some(r == x),
+            _ if r.is_flonum() => (redefined & FLOAT_FLAG == 0 && x.is_flonum()).then(|| r.as_flonum() == x.as_flonum()),
+            Kind::Class(c) => {
+                own(self.class_of(r), ClassId::MODULE).then(|| self.subclass_of(self.class_of(x), c))
+            }
+            _ => self.is_plain_eq(r).then_some(r == x),
+        }
+    }
+
+    /// `v` is nil, true, false or a Symbol whose `===` and `==` are the builtins (the same object).
+    #[inline(always)]
+    pub(crate) fn is_plain_eq(&self, v: Value) -> bool {
+        let flag = match v.kind() {
+            Kind::Nil => NIL_FLAG,
+            Kind::True => TRUE_FLAG,
+            Kind::False => FALSE_FLAG,
+            Kind::Symbol(_) => SYMBOL_FLAG,
+            _ => return false,
+        };
+        self.redefined[BinaryOp::Eqq as usize] & flag == 0
     }
 
     /// `opt_not`: `!` without a call while it is the builtin's.

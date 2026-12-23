@@ -177,6 +177,7 @@ fn compile_in(vm: &mut Vm, d: &BindingData, src: &[u8], path: &str, line: i64, o
     let (unit, size) = match compile_eval(&mut vm.compile, &pr, file_index, path, &outer) {
         Ok(u) => u,
         Err(e) if e.too_deep => return err(ClassId::SYSTEM_STACK_ERROR, e.msg),
+        Err(e) if e.syntax => return err(ClassId::SYNTAX_ERROR, format!("{path}:{}: syntax error found\n{}", e.line, e.msg)),
         // A local in a register (docs/eval.md 2.4): the message is all.
         Err(e) if e.line == 0 => return err(ClassId::NOT_IMPLEMENTED_ERROR, e.msg),
         Err(e) => return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("{path}:{}: {}", e.line, e.msg)),

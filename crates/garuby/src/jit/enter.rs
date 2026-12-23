@@ -112,6 +112,7 @@ op_entries! {
     jit_aset(r: Value::from_raw, i: Value::from_raw, y: Value::from_raw);
     jit_size(x: Value::from_raw, bop: low);
     jit_ltlt(r: Value::from_raw, x: Value::from_raw);
+    jit_eqq(r: Value::from_raw, x: Value::from_raw, site: low);
     jit_rotate(r: Value::from_raw, n: Value::from_raw, site: low);
     jit_aset_part(r: Value::from_raw, at: Value::from_raw, n: Value::from_raw, with: Value::from_raw, site: low);
     jit_getivar_at(s: Value::from_raw, shape: low, index: low, at: id);
@@ -119,6 +120,7 @@ op_entries! {
     jit_attr_get(r: Value::from_raw, site: low);
     jit_attr_set(r: Value::from_raw, x: Value::from_raw, site: low);
     jit_const(frame: id, ic: low);
+    jit_cref(frame: id);
     jit_to_array(x: Value::from_raw);
     jit_array_element(x: Value::from_raw, i: low);
     jit_new_float(bits: id, frame: id);

@@ -354,10 +354,16 @@ module JitFuzz
           emit('r')
         end
       end
+      # the callers may be in a module, whose constant has the name of one at the top level
+      @kc = "KC#{@u}"
+      emit("#{@kc} = #{pick('2', '0.5', ':top')}")
+      mod = "Q#{@u}" if pct(50)
+      emit("module #{mod}; extend self; #{@kc} = #{pick('7', '1.5', '"q"', '[1]')}; end") if mod
       o = "$o#{@u}"
       emit("#{o} = #{c}.new(3)")
       callers = Array.new(@r.range(1, 3)) do
         f = "call#{uid}"
+        emit("module #{mod}") if mod
         block("def #{f}(o, n, x, l)") do
           emit("t = #{pick('0', '0', '1', '0.5', 'x')}")
           emit("u = #{pick('0', '1', 'n', '1.5', 'nil')}")
@@ -385,7 +391,8 @@ module JitFuzz
           emit("r = [r, #{iterate_call('o', ys, 'n', 1)}]") if pct(30)
           emit("[r, t, u#{', w' if w}#{', f' if fl}]")
         end
-        f
+        emit('end') if mod
+        mod ? "#{mod}.#{f}" : f
       end
       odd = @r.weighted([[20, 'nil'], [20, '1.5'], [12, '"s"'], [12, '2**62'], [8, '4611686018427387903'], [8, '1.0e300'], [6, ':y'], [6, 'true']])
       from = @r.pick(AT + [44, 50, 60])
@@ -404,7 +411,9 @@ module JitFuzz
         "#{c}.send(:private, :#{name})",
         "#{c}.send(:undef_method, :#{name})",
         "class #{c}; def block_given? = false; end",
-        "#{o}.l = Class.new(Array).new([1, 2])"
+        "#{o}.l = Class.new(Array).new([1, 2])",
+        "#{mod || 'Object'}.send(:remove_const, :#{@kc}); #{"#{mod}::" if mod}#{@kc} = #{pick('9', '2.5', ':new')}",
+        "Object.send(:remove_const, :#{@kc})"
       ]) do |i|
         callers.each { |f| shown(i, "#{f}(#{o}, #{pick('4', '3', "#{i} % 7", '0', '1')}, #{format(x, i)}, #{format(l, i)})") }
         emit("puts __sh($log)") if pct(20)
@@ -439,7 +448,7 @@ module JitFuzz
         b << "#{rare} if #{pick("#{v} == #{@r.range(0, 4)}", "#{v} == #{@r.range(1, 3)}", "$n % #{@r.range(9, 40)} == 3", "x.nil?", cond('$n'))}"
       end
       b << iterate_call(o, ys, pick('2', v == 't' ? '1' : v, '3'), depth - 1) if depth > 1 && pct(25)
-      b << @r.weighted([[14, "#{v} + 1"], [10, v], [10, 't'], [8, "#{v} * x"], [6, "#{v} * 0.5"], [5, 'nil'], [5, "[#{v}, t]"], [5, "#{v} > 1"], [4, "l[#{v}]"], [4, "x + #{ps[-1]}"], [4, 'l.size'], [3, "\"\#{#{v}}\""], [3, 'o.a'], [3, "(t = #{v})"], [2, 'self.class']])
+      b << @r.weighted([[14, "#{v} + 1"], [10, v], [10, 't'], [8, "#{v} * x"], [6, "#{v} * 0.5"], [5, 'nil'], [5, "[#{v}, t]"], [5, "#{v} > 1"], [4, "l[#{v}]"], [4, "x + #{ps[-1]}"], [4, 'l.size'], [3, "\"\#{#{v}}\""], [3, 'o.a'], [3, "(t = #{v})"], [2, 'self.class'], [9, @kc], [5, "[#{v}, #{@kc}]"], [4, "#{v} * #{@kc}"]])
       b.join('; ')
     end
 

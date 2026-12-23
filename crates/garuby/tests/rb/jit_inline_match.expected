@@ -1,0 +1,24 @@
+[nil, nil]
+["bc", "c"]
+[["a", "d", "z", "e"], "bz"]
+nil
+"6"
+[nil, nil]
+[nil, "6"]
+["9", nil]
+["9", "6"]
+[["a", "7"], "7"]
+"q"
+[nil, nil]
+[:got, 2]
+:none
+[2, [2]]
+3
+[3, 3]
+:none
+[UncaughtThrowError, "uncaught throw :nobody"]
+3
+:none
+[ArgumentError, ArgumentError]
+nil
+[NoMethodError, "first"]

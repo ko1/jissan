@@ -419,6 +419,8 @@ impl<'p> Vm<'p> {
     /// frame the op pushed is run here first, as a call from Rust (`invoke`).
     #[inline(always)]
     fn jit_done(&mut self, r: Result<bool>, depth: usize) -> u64 {
+        #[cfg(any(debug_assertions, feature = "gc_check"))]
+        self.jit_check_consts();
         match r {
             Ok(false) => 0,
             Ok(true) if self.ec.frames.len() == depth + 1 => {
@@ -748,6 +750,7 @@ impl<'p> Vm<'p> {
                 if let Some(b) = self.jit.live.get(id.0 as usize).copied().flatten() && !self.jit.info[b as usize].native {
                     self.jit_retire(b as usize, Retired::Late);
                 }
+                self.jit_one_scope(id.0, cref);
                 e = SymSend { func: id, owner, mid, cref, cell, frame: callee.frame, ..e };
             }
         }
@@ -859,6 +862,10 @@ impl<'p> Vm<'p> {
         }
         MISS
     }
+
+    /// `opt_eqq`'s cases (`Vm::eqq`).  Else `MISS`.
+    #[inline(always)]
+    pub(crate) fn jit_eqq(&self, r: Value, x: Value, site: u32) -> u64 { self.eqq(r, x, site).map_or(MISS, |v| Value::bool(v).raw()) }
 
     /// `run`'s case of `get_instance_variable`: `self` has the shape.  Else `MISS`.
     #[inline(always)]
@@ -1040,6 +1047,15 @@ impl<'p> Vm<'p> {
         }
         let func = code.0;
         let code = self.code(code);
+        // The patch point of a constant, or a frame of another scope: nothing of types.
+        if e.chain == NO_CHAIN && matches!(code.ops[e.pc as usize].get(), Op::GetConstant(..)) {
+            let limit = self.jit.entries[e.entry as usize].limit;
+            if limit != 0 && e.count + 1 >= limit {
+                self.jit.no_consts.insert(func);
+                self.jit_retire(e.entry as usize, Retired::Late);
+            }
+            return self.jit_leave(depth - 1);
+        }
         // The way out before an inlined send, for its receiver, a method table or the room:
         // too often, it is a call again.
         if let Op::Send(_, _, site) = code.ops[e.pc as usize].get() && self.jit.inlined_sites.contains(&site) {
@@ -1297,6 +1313,7 @@ impl<'p> Vm<'p> {
         self.jit.deps.retain(|d| d.0 as usize != entry);
         self.jit.redef_deps.retain(|d| d.0 as usize != entry);
         self.jit.alloc_deps.retain(|d| d.0 as usize != entry);
+        self.jit.const_deps.retain(|d| d.0 as usize != entry);
         self.jit_retire(entry, why);
     }
 
@@ -1448,6 +1465,7 @@ impl<'p> Vm<'p> {
                 if c.fast as usize > SMALL_FRAME {
                     continue;
                 }
+                self.jit_one_scope(id.0, cref);
                 let Some(cell) = self.jit.cell(id.0, c.class.0) else { continue };
                 // The callee's body was made when nothing called it natively (`BodyInfo::native`):
                 // its next one can be.
@@ -1499,12 +1517,16 @@ impl<'p> Vm<'p> {
         }
         callees.retain(|s, _| !twice.contains(s));
         let (yield_to, yields) = self.jit_yield_sites(code);
+        // (after the callees: their scopes are known)
+        let same = Some(self.redefined[BinaryOp::Eqq as usize]);
+        let scope = (self.cur().cref, code.block_level > 0);
+        let consts = if scope.1 || self.jit_one_scope(func.0, scope.0) { self.jit_const_sites(func.0, scope.0, code) } else { Default::default() };
         let self_class = (!self.jit.poly[fi]).then_some(class.0);
         // (the classes of immediates: of numbers, of nil, true, false and Symbols, and those of classes)
         let this = self.ec.regs[base];
         let self_heap = this.is_object() && self.jit_heap_class(class);
         let heap = if self.jit.opts.heap { self.jit_heap_sites(code) } else { Default::default() };
-        Some(crate::jit::build::Sites { callees, self_class, self_heap, attr_sites, attrs, builtins, leaves, known, yield_to, yields, sym_sends, heap, clone: None, not: false, yield_calls: Default::default(), block_given: None, block: false })
+        Some(crate::jit::build::Sites { callees, self_class, self_heap, attr_sites, attrs, builtins, leaves, known, yield_to, yields, sym_sends, heap, consts, scope: Some(scope), same, clone: None, not: false, yield_calls: Default::default(), block_given: None, block: false })
     }
 
     /// The helper that the plain send at `site` of a builtin of Array has, by its cache `c`.
@@ -1565,7 +1587,7 @@ impl<'p> Vm<'p> {
     /// With the class and the name it is found by: the body's dependency.
     pub(super) fn jit_known(&self, site: u32, c: &Cache, code: &Code) -> Option<(crate::jit::build::Known, u32, u32)> {
         use crate::jit::build::Known;
-        use crate::jit::kassan::Unary;
+        use crate::jit::kassan::{Arith, Unary};
         let st = self.sites[site as usize];
         let Method::Builtin(_, _, owner, name) = c.method else { return None };
         if c.fast != 1 || owner != c.class || name != st.mid || !matches!(st.block, SiteBlock::None) || st.splat || st.kw {
@@ -1584,6 +1606,13 @@ impl<'p> Vm<'p> {
             ("to_i", 0) if owner == ClassId::FLOAT => Known::FloatToI,
             ("to_f", 0) if owner == ClassId::INTEGER => Known::IntToF,
             ("^", 1) if owner == ClassId::INTEGER => Known::Xor,
+            ("even?", 0) if owner == ClassId::INTEGER => Known::Parity(true),
+            ("odd?", 0) if owner == ClassId::INTEGER => Known::Parity(false),
+            ("zero?", 0) if owner == ClassId::INTEGER => Known::Zero,
+            ("-@", 0) if owner == ClassId::INTEGER => Known::Int(Arith::Sub, 0),
+            ("~", 0) if owner == ClassId::INTEGER => Known::Int(Arith::Xor, -1),
+            ("succ" | "next", 0) if owner == ClassId::INTEGER => Known::Int(Arith::Add, 1),
+            ("pred", 0) if owner == ClassId::INTEGER => Known::Int(Arith::Sub, 1),
             _ => return None,
         };
         Some((k, c.class.0, name.0))
@@ -1656,6 +1685,7 @@ impl<'p> Vm<'p> {
             b_self: at(offset_of!(BlockRef, self_v)),
             b_env: at(offset_of!(BlockRef, env)),
             vm_blocks: at(offset_of!(Vm, ec) + offset_of!(Ctx, blocks_base)),
+            vm_consts: at(offset_of!(Vm, jit) + crate::jit::Jit::const_vals_offset()),
         }
     }
 
@@ -1774,7 +1804,7 @@ impl<'p> Vm<'p> {
         let (x, y) = match op {
             Op::OptPlus(_, a, b, _) | Op::OptMinus(_, a, b, _) | Op::OptMult(_, a, b, _) | Op::OptDiv(_, a, b, _) | Op::OptMod(_, a, b, _) => (reg(a), reg(b)),
             Op::OptLt(_, a, b, _) | Op::OptLe(_, a, b, _) | Op::OptGt(_, a, b, _) | Op::OptGe(_, a, b, _) | Op::OptEq(_, a, b, _) | Op::OptNeq(_, a, b, _) => (reg(a), reg(b)),
-            Op::OptAnd(_, a, b, _) | Op::OptOr(_, a, b, _) => (reg(a), reg(b)),
+            Op::OptAnd(_, a, b, _) | Op::OptOr(_, a, b, _) | Op::OptGtgt(_, a, b, _) | Op::OptEqq(_, a, b, _) => (reg(a), reg(b)),
             Op::OptPlusImm(_, a, i, _) | Op::OptMinusImm(_, a, i, _) | Op::OptLtImm(_, a, i, _) | Op::OptLeImm(_, a, i, _) | Op::OptGtImm(_, a, i, _) | Op::OptGeImm(_, a, i, _) => (reg(a), Value::from_i32(i)),
             Op::OptEqImm(_, a, i, _) | Op::OptNeqImm(_, a, i, _) | Op::OptAndImm(_, a, i, _) | Op::OptModImm(_, a, i, _) | Op::OptOrImm(_, a, i, _) => (reg(a), Value::from_i32(i)),
             // a patch point: nothing of types

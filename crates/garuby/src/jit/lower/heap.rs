@@ -13,7 +13,7 @@
 
 use super::*;
 use crate::jit::kassan::HeapOp;
-use crate::heap::{BLOCK_HEAD_BACK, ENV_PARENT, ENV_VARS, HEADER_WORDS, INDEXED_LEN, INDEXED_PTR, OFF_CLASS, OFF_KIND, OFF_SHAPE, OFF_SLOTS, OFF_WORDS, SHAPE_EXT, SHAPE_SIDE};
+use crate::heap::{BLOCK_HEAD_BACK, LARGE_CAP_BACK, ENV_PARENT, ENV_VARS, HEADER_WORDS, INDEXED_LEN, INDEXED_PTR, OFF_CLASS, OFF_KIND, OFF_SHAPE, OFF_SLOTS, OFF_WORDS, SHAPE_EXT, SHAPE_SIDE};
 use crate::insn::BinaryOp;
 use crate::shape::{FROZEN, NO_SHAPE};
 use crate::value::ClassId;
@@ -131,7 +131,16 @@ impl Lower<'_> {
         let words = self.f.ins(self.cur, Op::Bin(BinOp::And, head.into(), Opnd::Imm(0xffff)));
         let room = self.f.ins(self.cur, Op::Bin(BinOp::Shl, words.into(), Opnd::Imm(1)));
         let need = self.f.ins(self.cur, Op::Bin(BinOp::Add, len.into(), Opnd::Imm(1)));
-        self.must(Test::Cmp(Cond::Ult, need.into(), room.into()), Fail::To(slow));
+        let (push, large) = (self.f.block(), self.f.block());
+        self.f.term(self.cur, Term::Br(Test::Cmp(Cond::Ult, need.into(), room.into()), push.into(), large.into()));
+        // A large block says its room in the word before.
+        self.cur = large;
+        self.must(Test::Cmp(Cond::Eq, words.into(), Opnd::Imm(0)), Fail::To(slow));
+        let cap = self.load(Mem::new(p, -(LARGE_CAP_BACK as i32)), Width::W64);
+        let room = self.f.ins(self.cur, Op::Bin(BinOp::Shl, cap.into(), Opnd::Imm(1)));
+        self.must(Test::Cmp(Cond::Ult, len.into(), room.into()), Fail::To(slow));
+        self.f.term(self.cur, Term::Jmp(push.into()));
+        self.cur = push;
         let s = self.f.ins(self.cur, Op::Bin(BinOp::Shl, len.into(), Opnd::Imm(2)));
         let at = self.f.derived();
         self.f.ins_to(self.cur, at, Op::Bin(BinOp::Add, p.into(), s.into()));

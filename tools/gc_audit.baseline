@@ -147,9 +147,11 @@
 1 binding.rs new_layer: `unit` new_env
 1 binding.rs string_eval_under: `cref` eval
 1 builtins.rs attr: `at` method_added
+1 builtins.rs backtrace_location: `class` new_string
 1 builtins.rs backtrace_location: `loc` caller
 1 builtins.rs backtrace_location: `t` new_object
-1 builtins.rs backtrace_location: `thread` new_object
+1 builtins.rs backtrace_location: `thread` new_string
+1 builtins.rs backtrace_location: `tsc` new_string
 1 builtins.rs caller: `arr` new_string
 1 builtins.rs caller: `lines` new_array
 1 builtins.rs caller: `r` new_string
@@ -207,6 +209,8 @@
 1 builtins.rs exception: `ro` send
 1 builtins.rs exception: `rs` send
 1 builtins.rs exception: `x` send
+1 builtins.rs ext_natives: `e` send
+1 builtins.rs ext_natives: `msg` new_string
 1 builtins.rs file_helpers: `errno` new_string
 1 builtins.rs file_helpers: `msg` new_string
 1 builtins.rs inspect_plain: `v` to_s
@@ -230,7 +234,7 @@
 1 builtins.rs kernel: `basic` send
 1 builtins.rs kernel: `class` new_object
 1 builtins.rs kernel: `class` new_string
-1 builtins.rs kernel: `e` send
+1 builtins.rs kernel: `e` check_funcall_arg
 1 builtins.rs kernel: `fs` to_s
 1 builtins.rs kernel: `kernel` check_array_type
 1 builtins.rs kernel: `kind` check_array_type
@@ -244,7 +248,6 @@
 1 builtins.rs kernel: `rs` to_s
 1 builtins.rs kernel: `s` new_string
 1 builtins.rs kernel: `symbol` new_string
-1 builtins.rs kernel: `x` send
 1 builtins.rs key_cmp: `key` send
 1 builtins.rs key_cmp: `x` send
 1 builtins.rs key_cmp: `y` send
@@ -295,7 +298,8 @@
 1 builtins.rs string_aref: `i` send
 1 builtins.rs string_aref: `text` num2long
 1 builtins.rs string_more: `from` str_at
-1 builtins.rs string_more: `pieces` new_array
+1 builtins.rs string_more: `pieces` new_string
+1 builtins.rs string_more: `plain` implicit
 1 builtins.rs string_more: `r` new_string
 1 builtins.rs string_more: `string` int_at
 1 builtins.rs tally_up: `h` hash_get
@@ -489,6 +493,9 @@
 1 regexp_stub.rs define: `string` do_match
 1 regexp_stub.rs define_sub: `string` sub_gsub
 1 regexp_stub.rs do_match: `start` new_external
+1 regexp_stub.rs emit: `split` emit
+1 regexp_stub.rs emit: `top` emit
+1 regexp_stub.rs emit: `x` emit
 1 regexp_stub.rs scan: `b` new_string
 1 regexp_stub.rs scan: `e` new_string
 1 regexp_stub.rs scan: `has_block` new_array
@@ -498,6 +505,14 @@
 1 regexp_stub.rs scan: `s` new_array
 1 regexp_stub.rs special_global: `b` group_string
 1 regexp_stub.rs special_global: `m` group_string
+1 regexp_stub.rs split: `has_block` new_array
+1 regexp_stub.rs split: `prog` new_array
+1 regexp_stub.rs split: `ro` new_string
+1 regexp_stub.rs split: `s` new_array
+1 regexp_stub.rs split_pieces: `after_empty` set_match
+1 regexp_stub.rs split_pieces: `beg` set_match
+1 regexp_stub.rs split_pieces: `n` set_match
+1 regexp_stub.rs split_pieces: `start` set_match
 1 regexp_stub.rs strings_array: `md` group_string
 1 regexp_stub.rs sub_gsub: `b` new_external
 1 regexp_stub.rs sub_gsub: `copied` new_external
