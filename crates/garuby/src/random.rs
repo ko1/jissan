@@ -459,7 +459,8 @@ fn random_rand(vm: &mut Vm, a: Args) -> Result {
     }
     let n = int_at(vm, &a, 0)?;
     if n <= 0 {
-        return invalid_argument(vm, v, top);
+        // Read again: `to_int` may have collected.
+        return invalid_argument(vm, vm.arg(&a, 0), top);
     }
     rand_int(vm, s, n, top)
 }
