@@ -1058,10 +1058,14 @@ impl<'p> Vm<'p> {
             let limit = self.jit.entries[e.entry as usize].limit;
             if limit != 0 && e.count + 1 >= limit {
                 // (a send done as instructions, as below)
-                if let Op::Send(_, _, site) = code.ops[e.pc as usize].get() {
-                    self.jit_record(site, crate::jit::SAW_OTHER);
+                match code.ops[e.pc as usize].get().unfused() {
+                    Op::Send(_, _, site) => self.jit_record(site, crate::jit::SAW_OTHER),
+                    // (its helper is asked in the next body: `HeapOp::Size`, `Aref`)
+                    Op::OptSize(.., site) => self.jit_record(site & !crate::code::OPT_LENGTH, crate::jit::SAW_OTHER),
+                    Op::OptAref(.., site) => self.jit_record(site.get(), crate::jit::SAW_OTHER),
+                    _ => {}
                 }
-                self.jit_clone_left(e.entry as usize, func);
+                self.jit_clone_left(e.entry as usize, func, false);
             }
             return self.jit_leave(depth - 1);
         }
@@ -1657,7 +1661,7 @@ impl<'p> Vm<'p> {
             if self.jit.entries[entry as usize].func == func {
                 self.jit_give_up(entry as usize);
             } else {
-                self.jit_clone_left(entry as usize, func);
+                self.jit_clone_left(entry as usize, func, true);
             }
         }
     }

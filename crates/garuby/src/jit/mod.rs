@@ -1186,6 +1186,14 @@ impl<'p> Vm<'p> {
             if by_why.is_empty() { "none".to_string() } else { by_why.iter().map(|(why, n)| format!("{n} for {why}")).collect::<Vec<_>>().join(", ") }
         });
         if o.stats >= 2 {
+            let mut left: Vec<_> = j.exits.iter().filter(|e| e.count > 0 && e.pc != crate::code::NO_PC).collect();
+            left.sort_by_key(|e| std::cmp::Reverse(e.count));
+            for e in left.into_iter().take(20) {
+                let body = j.entries[e.entry as usize].func;
+                let func = j.chains.get(e.chain as usize).and_then(|c| c.0.last()).map_or(body, |c| c.0.func);
+                let (code, body) = (&self.codes[func as usize], &self.codes[body as usize]);
+                s += &format!("jit: {:>12} exits at {:?} in {} ({}:{}), of body {} of {}\n", e.count, code.ops[e.pc as usize].get(), code.name, self.files[code.file as usize], code.lines[e.pc as usize], e.entry, body.name);
+            }
             let mut at: Vec<_> = j.finishes.iter().filter(|f| f.count > 0).collect();
             at.sort_by_key(|f| std::cmp::Reverse(f.count));
             for f in at.into_iter().take(20) {

@@ -200,7 +200,7 @@ impl Vm<'_> {
     /// block) and without cells: a call left in a clone is no clone.
     fn jit_clone_sites(&mut self, code: &Code, class: ClassId) -> Sites {
         let mut st = Sites { self_class: Some(class.0), self_heap: self.jit_heap_class(class), clone: Some(Self::jit_heap(self.jit.opts.heap)), ..Default::default() };
-        st.not = [ClassId::NIL_CLASS, ClassId::FALSE_CLASS, ClassId::TRUE_CLASS].iter().all(|&c| matches!(self.lookup_entry(c, NOT), Some((Method::Builtin(_, _, ClassId::OBJECT, NOT), _, _))));
+        st.not = [ClassId::NIL_CLASS, ClassId::FALSE_CLASS, ClassId::TRUE_CLASS].iter().all(|&c| matches!(self.lookup_entry(c, NOT), Some((Method::Builtin(_, _, ClassId::BASIC_OBJECT, NOT), _, _))));
         for (pc, op) in code.ops.iter().enumerate() {
             let Op::Send(dst, _, site) = op.get() else { continue };
             let c = self.caches[site as usize];
@@ -318,12 +318,13 @@ impl Vm<'_> {
         }
     }
 
-    /// The body `entry` left often in a clone of `func`: it is made again, once with what was
-    /// learned, then without clones of the function.  Not counted against the body's function.
-    pub(super) fn jit_clone_left(&mut self, entry: usize, func: u32) {
+    /// The body `entry` left often in a clone of `func`, or (`learned`) the profile saw a new
+    /// type at an op where it left: it is made again.  After two of the first or four of the
+    /// second, without clones of the function.  Not counted against the body's function.
+    pub(super) fn jit_clone_left(&mut self, entry: usize, func: u32, learned: bool) {
         let n = self.jit.clone_left.entry(func).or_default();
-        *n += 1;
-        if *n >= 2 {
+        *n += if learned { 1 } else { 2 };
+        if *n >= 4 {
             self.jit.no_clone.insert(func);
         }
         self.jit_retire(entry, Retired::Late);

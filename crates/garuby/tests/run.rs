@@ -474,6 +474,8 @@ fn jit_inline() {
     let (_, err, ok) = garuby_env(&["--jit", path], &[("GARUBY_JIT_STATS", "1")]);
     assert!(ok && count(&err, "sends, and") >= 30 && count(&err, "in their callees") >= 10, "{err}");
     assert!(count(&err, "exits before one") >= 5 && count(&err, "inside;") >= 30 && count(&err, "callees finished") >= 5, "{err}");
+    let boxed = err.lines().find(|l| l.contains("doubles boxed at exits")).unwrap_or_else(|| panic!("{err}"));
+    assert!(boxed.ends_with(" as Float objects") && !boxed.contains(", 0 as Float objects"), "{boxed}");
     // A clone that is always finished by the interpreter, and one that always leaves: calls.
     let src = "def w(x) = x\ndef g(x, y)\n  return w(*[x]) if y\n  x\nend\ndef h(x, y) = g(x, y)\nh(1, true)\n40.times { h(1, nil) }\n3000.times { h(1, true) }\np h(2, 1)";
     let (out, err, ok) = garuby_env(&["--jit", "-e", src], &[("GARUBY_JIT_STATS", "1")]);

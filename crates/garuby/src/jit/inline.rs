@@ -85,7 +85,7 @@ fn takes(inst: &Kassan, uses: &[Value], bits: &dyn Fn(Value) -> Option<u64>) -> 
         Kassan::Heap { op, .. } => {
             let index = |v: Value| bits(v).is_none_or(|b| Num::Fix.is(b) && b <= 1 << 24);
             match op {
-                HeapOp::Aref | HeapOp::Aset => bits(uses[0]).is_none() && index(uses[1]),
+                HeapOp::Aref { .. } | HeapOp::Aset => bits(uses[0]).is_none() && index(uses[1]),
                 HeapOp::Ltlt => bits(uses[0]).is_none_or(|b| Num::Fix.is(b)),
                 _ => bits(uses[0]).is_none(),
             }

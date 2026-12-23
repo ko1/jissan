@@ -259,10 +259,21 @@ impl Lower<'_> {
                 self.heap_store(Mem::new(a, (OFF_SLOTS + 8 * slot as usize) as i32), u[1]);
                 vec![(self.cur, Some(u[1]))]
             }
-            HeapOp::Aref => self.plan(Plan::Aref(a, u[1]), slow, false)?,
+            HeapOp::Aref { any } => {
+                let (slow, more) = self.or_ask(any, self.h.aref, vec![Pin::Vm.into(), a, u[1]], slow);
+                let mut ends = self.plan(Plan::Aref(a, u[1]), slow, false)?;
+                ends.extend(more);
+                ends
+            }
             HeapOp::Aset => self.plan(Plan::Aset(a, u[1], u[2]), slow, false)?,
             HeapOp::Ltlt => self.plan(Plan::Ltlt(a, u[1]), slow, false)?,
-            HeapOp::Size { length } => self.plan(Plan::Size(a, if length { self.h.bops.1 } else { self.h.bops.0 }), slow, false)?,
+            HeapOp::Size { length, any } => {
+                let bop = if length { self.h.bops.1 } else { self.h.bops.0 };
+                let (slow, more) = self.or_ask(any, self.h.size, vec![Pin::Vm.into(), a, Opnd::Imm(bop as i64)], slow);
+                let mut ends = self.plan(Plan::Size(a, bop), slow, false)?;
+                ends.extend(more);
+                ends
+            }
             HeapOp::ToArray => self.plan(Plan::ToArray(a), slow, false)?,
             HeapOp::Element(i) => self.plan(Plan::Element(a, i), slow, false)?,
             HeapOp::Not => {
@@ -285,6 +296,18 @@ impl Lower<'_> {
         }
         self.cur = join;
         Ok(())
+    }
+
+    /// If `any`: a block that asks the helper of the op, which only reads (no collection, no
+    /// frame), and where that ends with the value; `slow` if it does not know either.
+    fn or_ask(&mut self, any: bool, helper: usize, args: Vec<Opnd>, slow: Block) -> (Block, Option<(Block, Option<Opnd>)>) {
+        if !any {
+            return (slow, None);
+        }
+        let (ask, there) = (self.f.block(), self.f.block());
+        let r = self.f.ins(ask, Op::CallRt { helper, args });
+        self.f.term(ask, Term::Br(Test::Cmp(Cond::Ne, r.into(), Opnd::Imm(MISS as i64)), there.into(), slow.into()));
+        (ask, Some((there, Some(r.into()))))
     }
 
     /// The case of `plan` in line; what it refuses goes to `slow`.  Where each path ends, with

@@ -642,16 +642,17 @@ impl Build<'_> {
         let this = *self.func.blocks[0].params.first()?;
         let known = self.sites.self_heap;
         let slot_at = |slot: u32| (slot != hi.no_slot).then_some(slot & !hi.slow_slot).filter(|i| (*i as usize) < MAX_SLOTS);
+        let left = |site: u32| self.profile.get(site as usize).is_some_and(|p| p & SAW_OTHER != 0);
         Some(match (self.code.ops[pc as usize].get().unfused(), inst) {
             (Op::GetInstanceVariable(_, shape, slot), Insn::GetInstanceVariable(..)) if shape != NO_SHAPE && shape & SHAPE_SIDE == 0 => {
                 let slot = if slot == hi.no_slot { None } else { Some(slot_at(slot)?) };
                 (HeapOp::GetIvar { shape: shape & !SHAPE_EXT, slot, known }, vec![this])
             }
             (Op::SetInstanceVariable(_, shape, slot), Insn::SetInstanceVariable(_, v)) if shape != NO_SHAPE && shape & (FROZEN | SHAPE_SIDE) == 0 => (HeapOp::SetIvar { shape: shape & !SHAPE_EXT, slot: slot_at(slot)?, known }, vec![this, *v]),
-            (Op::OptAref(..), Insn::Binary { op: BinaryOp::Aref, recv, arg, .. }) => (HeapOp::Aref, vec![*recv, *arg]),
+            (Op::OptAref(.., site), Insn::Binary { op: BinaryOp::Aref, recv, arg, .. }) => (HeapOp::Aref { any: left(site.get()) }, vec![*recv, *arg]),
             (Op::OptAset(..), Insn::Aset { recv, idx, val, .. }) => (HeapOp::Aset, vec![*recv, *idx, *val]),
             (Op::OptLtlt(..), Insn::Binary { op: BinaryOp::Ltlt, recv, arg, .. }) => (HeapOp::Ltlt, vec![*recv, *arg]),
-            (Op::OptSize(..), Insn::Size { recv, length, .. }) => (HeapOp::Size { length: *length }, vec![*recv]),
+            (Op::OptSize(.., site), Insn::Size { recv, length, .. }) => (HeapOp::Size { length: *length, any: left(site & !crate::code::OPT_LENGTH) }, vec![*recv]),
             (Op::ToArray(..), Insn::ToArray(_, v)) => (HeapOp::ToArray, vec![*v]),
             (Op::ArrayElement(..), Insn::ArrayElement(_, v, i)) if *i < 1 << 20 => (HeapOp::Element(*i), vec![*v]),
             // (the classes of nil, false and true: told of by the method's name)

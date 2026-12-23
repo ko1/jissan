@@ -173,10 +173,12 @@ pub enum HeapOp {
     /// The object, the value (which is the result).
     AttrSet { class: u32, shape: u32, slot: u32 },
     /// `a[i]`, `a[i] = v`, `a << x`, `a.size` (`length`), as the `opt_*` ops' usual cases.
-    Aref,
+    /// `any`: the op was seen to leave for another (an index from the end, a String): then its
+    /// helper is asked, which reads only.
+    Aref { any: bool },
     Aset,
     Ltlt,
-    Size { length: bool },
+    Size { length: bool, any: bool },
     ToArray,
     Element(u32),
     /// `!v` of nil, false or true.
@@ -695,7 +697,7 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                         let (n, value) = match op {
                             HeapOp::GetIvar { .. } | HeapOp::AttrGet { .. } | HeapOp::Size { .. } | HeapOp::ToArray | HeapOp::Element(_) | HeapOp::Not => (1, true),
                             HeapOp::SetIvar { .. } => (2, false),
-                            HeapOp::AttrSet { .. } | HeapOp::Aref | HeapOp::Ltlt => (2, true),
+                            HeapOp::AttrSet { .. } | HeapOp::Aref { .. } | HeapOp::Ltlt => (2, true),
                             HeapOp::Aset => (3, false),
                         };
                         if uses.len != n || dst.is_some() != value {

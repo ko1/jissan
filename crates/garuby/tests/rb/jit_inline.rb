@@ -418,3 +418,194 @@ begin
 rescue => e
   p e.message, lines(e.backtrace)
 end
+
+# 14. what the callee and its caller read of `self` after an exit inside the callee
+class Me
+  attr_reader :k
+  def initialize(k) = @k = k
+  def late(x)
+    @t = x + 1
+    @k
+  end
+  def me(x)
+    y = x + 1
+    self
+  end
+  def own(x)
+    y = x * 2
+    one(y)
+  end
+  def one(x) = @k
+  def both(x, o)
+    a = o.late(x)
+    a == @k
+  end
+  def outer(x, o)
+    a = o.me(x)
+    b = one(x)
+    a == self || b
+  end
+end
+def selves(a, b, x) = [a.late(x), a.me(x).k, a.own(x), a.both(x, b), b.outer(x, a), a.outer(x, a)]
+a = Me.new(:a)
+b = Me.new(:b)
+60.times { |i| selves(a, b, i) }
+p selves(a, b, 1), selves(a, b, 1.5), selves(a, b, 2**62 - 1), selves(a, b, 2r)
+
+# 15. a method table changes in a call right before an inlined send (no operator between)
+class Re
+  def f(x) = x
+  def g(x) = f(x)
+end
+def before(o, n, x, what)
+  r = nil
+  i = 0
+  while i < n
+    what.call(i)
+    r = o.f(x)
+    what.call(-i)
+    q = o.g(x)
+    i += 1
+  end
+  [r, q]
+end
+p before(Re.new, 60, :x, ->(i) { })
+p before(Re.new, 60, :x, ->(i) { Re.class_eval { def f(x) = [:new, x] } if i == 59 })
+p before(Re.new, 60, :x, ->(i) { Re.class_eval { def f(x) = [:newer, x] } if i == -59 })
+p before(Re.new, 60, :x, ->(i) { Re.class_eval { def g(x) = :g } if i == -59 })
+
+# 16. doubles that are no flonums any more, in both frames, made objects by an exit; the callee
+# has other objects in its registers meanwhile
+class Fl
+  def keep(x, w, y, s, l) = y * 2.0 + x + w * 0.5 + s.size + l.size
+  def keep2(x, w, y, s, l)
+    t = keep(x, w, y, s, l)
+    [t, x, w, s, l]
+  end
+  def keep3(x, w, y, s, l) = keep(x, w, y, s, l) + w
+end
+def grown(o, ys)
+  x = 1.0
+  w = 1.0
+  s = "str"
+  l = [1, "two"]
+  i = 0
+  r = nil
+  while i < ys.size
+    x = x * 100.0
+    w = w * 0.01
+    r = o.keep3(x, w, ys[i], s, l)
+    i += 1
+  end
+  [x, w, r, s, l]
+end
+p grown(Fl.new, [0.5] * 38)
+p grown(Fl.new, [0.5] * 60 + [1e250])
+p grown(Fl.new, [0.5] * 61 + [7])
+p grown(Fl.new, [0.5] * 45 + [1e250, 3, 0.5, 1e260, "a".size])
+
+# 17. the constant scope of a callee finished by the interpreter; `!` redefined in a call; two
+# levels finished, each value to its own caller; another class with the variable elsewhere
+KK = :top
+module Mo
+  KK = :mo
+  class In
+    attr_reader :q
+    def initialize(q) = (@q = q; @r = 1)
+    def c(x, f)
+      return [KK, x, Module.nesting] if f
+      x
+    end
+    def c2(x, f)
+      y = c(x, f)
+      [y, x, @q]
+    end
+    def c3(x, f)
+      return [] if x == :never
+      z = c(x, f)
+      z
+    end
+    def c4(x, f)
+      z = c3(x, f)
+      w = c3(:w, nil)
+      z ? w : z
+    end
+    def neg(x) = !x
+    def rd(o) = o.q
+  end
+  class Other
+    attr_reader :q
+    def initialize(q) = (@z = :z; @r = 2; @q = q)
+  end
+end
+def scopes(o, n)
+  r = nil
+  a = b = c = 0
+  i = 0
+  while i < n
+    f = i > n - 3
+    a = o.c(i, f)
+    b = o.c3(i, f)
+    c = o.c4(i, f)
+    r = [a, b, c, o.neg(true)]
+    yield i
+    i += 1
+  end
+  r
+end
+p scopes(Mo::In.new(1), 60) { }
+p Mo::In.new(1).c2(1, true)
+def negs(o, n, what)
+  r = nil
+  i = 0
+  while i < n
+    what.call(i)
+    r = o.neg(true)
+    i += 1
+  end
+  r
+end
+p negs(Mo::In.new(1), 60, ->(i) { })
+p negs(Mo::In.new(1), 60, ->(i) { TrueClass.class_eval { def ! = :nope } if i == 58 })
+def reads(o, l) = l.map { |x| o.rd(x) }
+two = [Mo::In.new(:in)] * 60 + [Mo::Other.new(:other), Mo::In.new(:in)]
+p reads(Mo::In.new(1), two).last(3)
+u = Mo::In.new(:u)
+u.instance_variable_set(:@more, 1)
+v2 = Mo::In.allocate
+v2.instance_variable_set(:@r, 8)
+v2.instance_variable_set(:@q, 9)
+p reads(Mo::In.new(1), [Mo::In.new(:in)] * 60 + [u, v2]).last(3)
+
+# 18. as 16, with the loop warm on flonums: the exit makes objects of the doubles
+class Fl; def mix(x, y, s) = y * 2.0 + x + s.size * 0.5; end
+def growing(o, ys)
+  x = 1.0
+  t = 0.0
+  s = "str"
+  i = 0
+  while i < ys.size
+    x = x * 100.0
+    y = ys[i]
+    t = t + o.mix(x, y, s)
+    i += 1
+  end
+  [x, t, s]
+end
+120.times { growing(Fl.new, [0.5] * 38) }
+p growing(Fl.new, [0.5] * 60 + [1e250])
+p growing(Fl.new, [0.5] * 61 + [7])
+p growing(Fl.new, [0.5] * 45 + [1e250, 3, 0.5, 1e260, "a".size])
+
+# 19. an index from the end, past it, and the size of a String or a Hash: often
+def ends(v, l, s, n)
+  r = 0
+  i = 0
+  while i < n
+    r += v.at(l, -1) + v.len(s) + (v.at(l, 9) ? 1 : 0)
+    i += 1
+  end
+  r
+end
+p ends(V.new(1, 2), [1, 2, 3], "string", 700), ends(V.new(1, 2), [1, 2, 3], { 1 => 2 }, 700)
+p ends(V.new(1, 2), [1, 2, 3], SubA.new([1]), 1) rescue p $!.class
