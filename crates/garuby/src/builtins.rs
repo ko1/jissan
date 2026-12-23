@@ -1957,7 +1957,7 @@ pub(crate) fn set_cause(vm: &mut Vm, e: Value, given: Option<Value>) -> std::res
         None if !vm.has_ivar(e, cause_sym()) => vm.errinfo(),
         None => return Ok(()),
     };
-    if c == Value::NIL || c == e {
+    if c == Value::NIL || c == e || vm.is_frozen(e) {
         return Ok(());
     }
     let mut x = vm.get_ivar(c, cause_sym());
@@ -1968,7 +1968,7 @@ pub(crate) fn set_cause(vm: &mut Vm, e: Value, given: Option<Value>) -> std::res
         }
         x = vm.get_ivar(x, cause_sym());
     }
-    vm.set_ivar_unchecked(e, cause_sym(), c).unwrap_or(()); // (a frozen exception: as it was)
+    vm.set_ivar_unchecked(e, cause_sym(), c).expect("not frozen");
     Ok(())
 }
 

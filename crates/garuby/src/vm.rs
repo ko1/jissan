@@ -694,7 +694,7 @@ pub struct Vm<'p> {
     pub(crate) eval_cache: HashMap<crate::binding::EvalKey, (&'static Unit, u32)>,
     globals: HashMap<Sym, Value>,
     /// `$~` of the methods that matched, by the serial of their frame (`match_home`); not
-    /// there: nil.  A return does not take its entry out, a collection does (`dead_matches`).
+    /// there: nil.  A return does not take its entry out, a collection does (`trace_dead_matches`).
     matches: crate::insn::FxMap<u64, Value>,
     /// Where each constant set by a program was set: (file, line).
     const_places: HashMap<(ClassId, Sym), (u32, u32)>,
@@ -1242,10 +1242,17 @@ impl<'p> Vm<'p> {
         let freed = if sweep {
             self.trace_weak(&mut c, class, pending, &family)
         } else {
-            self.fibers.trace(&mut c)
+            let mut traced = self.fibers.trace_roots(&mut c);
+            loop {
+                c.drain();
+                if !self.fibers.trace_reached(&mut c, &mut traced) && (c.homes.is_empty() || !self.trace_dead_matches(&mut c)) {
+                    break;
+                }
+            }
+            self.fibers.release(&traced)
         };
-        if !c.homes.is_empty() {
-            self.dead_matches(&mut c);
+        for (home, _) in std::mem::take(&mut c.homes) {
+            self.matches.remove(&home);
         }
         self.heap.finish(c);
         if freed {
@@ -3127,7 +3134,7 @@ impl<'p> Vm<'p> {
     fn match_is_callers(&self, f: &Frame) -> bool {
         let file = &self.files[self.codes[f.func.0 as usize].file as usize];
         let Some(name) = file.strip_prefix("<internal:") else { return false };
-        matches!(name, "prelude>" | "ext>" | "enumx>" | "lazy>" | "late>") && !matches!(f.method.1.name().as_str(), "full_message" | "hex")
+        matches!(name, "prelude>" | "ext>" | "enumx>" | "lazy>" | "late>" | "yielder>") && !matches!(f.method.1.name().as_str(), "full_message" | "hex")
     }
 
     /// The first step of a collection for `matches`: forwards those of the frames there are
@@ -3150,17 +3157,16 @@ impl<'p> Vm<'p> {
         c.homes.sort_unstable();
     }
 
-    /// The last step, once everything else is copied.
-    fn dead_matches(&mut self, c: &mut crate::heap::Collector) {
-        // (again: a MatchData may have a Proc in an instance variable)
-        while let Some(i) = c.homes.iter().position(|h| h.1) {
-            let (home, _) = c.homes.remove(i);
-            c.forward(self.matches.get_mut(&home).expect("a match"));
-            c.drain();
+    /// One pass (after a drain): forwards those whose Proc or Binding has been reached.
+    /// Whether there was one (a MatchData may have more in an instance variable).
+    fn trace_dead_matches(&mut self, c: &mut crate::heap::Collector) -> bool {
+        let (reached, wait) = std::mem::take(&mut c.homes).into_iter().partition(|h| h.1);
+        c.homes = wait;
+        let reached: Vec<(u64, bool)> = reached;
+        for (home, _) in &reached {
+            c.forward(self.matches.get_mut(home).expect("a match"));
         }
-        for (home, _) in std::mem::take(&mut c.homes) {
-            self.matches.remove(&home);
-        }
+        !reached.is_empty()
     }
 
     /// A global nothing set: nil, one of the match variables (`$~`, `$1`, ...), or an alias
@@ -4672,6 +4678,10 @@ impl<'p> Vm<'p> {
         // raised again, keeps its backtrace.)
         if e.jump.is_none() && e.backtrace.is_empty() {
             self.fill_backtrace(&mut e, false);
+            // (an object the compiled code made: a pattern that did not match)
+            if e.obj.is_some() {
+                self.cause_here(&mut e);
+            }
         }
         loop {
             let fr = *self.cur();
