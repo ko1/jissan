@@ -202,7 +202,8 @@ pub fn allocate(f: &Func, target: &Target) -> Alloc {
             }
         });
         let wanted = match hint[v as usize] {
-            _ if k > 0 => None,
+            // after a call: the register it had, so that a path without the call agrees
+            _ if k > 0 => segs[v as usize][..k].iter().rev().find_map(|s| s.reg),
             Some(Hint::Reg(r)) => Some(r),
             Some(Hint::Val(u)) => segs[u.0 as usize].iter().rev().find(|s| s.start <= start).and_then(|s| s.reg),
             None => None,

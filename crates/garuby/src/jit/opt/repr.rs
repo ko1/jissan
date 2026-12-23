@@ -36,7 +36,7 @@ pub fn run(k: &mut Kfunc) -> u32 {
                 }
             };
             for b in &k.f.blocks {
-                b.insts.iter().filter(|i| matches!(i, Kassan::Interp { .. } | Kassan::Call { .. } | Kassan::FloatOrInterp { .. })).for_each(|i| k.f.inst_uses(i, &mut word));
+                b.insts.iter().filter(|i| matches!(i, Kassan::Interp { .. } | Kassan::Call { .. } | Kassan::Attr { .. } | Kassan::FloatOrInterp { .. })).for_each(|i| k.f.inst_uses(i, &mut word));
                 match &b.term {
                     Term::Return(v) => word(*v),
                     Term::Try { inst, .. } => k.f.inst_uses(inst, &mut word),

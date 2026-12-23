@@ -627,8 +627,8 @@ a rule, until nothing does), and `kassan::verify` asks the same questions of the
   words: making their doubles on the edge and the word again later gains nothing).
 * A double is read by float ops, by snapshots (`Place::Double`, in one register only),
   and as the argument of an edge into a parameter that is a double.  An instruction of
-  the interpreter (`Interp`, `Call`, `float_* or interp`, a `Try`'s, `return`) reads its
-  **word**, if nothing reads the value after it.  Not a guard, a Fixnum op, a branch or
+  the interpreter (`Interp`, `Call`, `Attr`, `float_* or interp`, a `Try`'s, `return`)
+  reads its **word**, if nothing reads the value after it.  Not a guard, a Fixnum op, a branch or
   an edge into a parameter with a word.
 * The lowering: a double parameter is an `F64` parameter of TOSSAN with no home
   (`Lower::check` allows that); `Lower::edge` gives it the double of its argument
@@ -636,6 +636,9 @@ a rule, until nothing does), and `kassan::verify` asks the same questions of the
   where the interpreter reads it: `box_float`, and for a double with no flonum a call of
   `Vm::jit_new_float` (cold; `jit_new_float_top` in a body that is not native, which has
   no frame record of its own to bring up to date).
+* With the heap paths in line (jit.md 5.14, merged later): `Lower::interp` and `Lower::attr`
+  make the words before the path in line and its other path part, `attr` after its patch
+  point (an exit there makes the Float itself).
 
 **One Float of one double.**  A Float that is no flonum is an object: CRuby's `equal?`
 tells two apart (`a = x * y; [a, a]`: one object; `x * y` twice: two).  So a double may
