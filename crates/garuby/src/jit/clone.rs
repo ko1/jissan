@@ -6,7 +6,7 @@ use super::jit_rt::Retired;
 use super::*;
 use crate::jit::build::{self, Sites};
 use crate::jit::inline::{self, COUNTERS, MAX_ADDED, MAX_CALLEE, MAX_DEPTH, MIN_RUNS};
-use crate::jit::kassan::{AttrSite, Callee, Kassan, Kfunc, RecvGuard, SnapFrame};
+use crate::jit::kassan::{AttrSite, BlockUse, Callee, FrameKind, Kassan, Kfunc, Literal, RecvGuard, SnapFrame};
 use crate::jit::{EXC, MAX_BODIES, SAW_OTHER};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -27,8 +27,12 @@ pub(crate) struct FinishInfo {
     pub count: u32,
 }
 
-/// The clones made for one body: by function and receiver's class.
-type Made = HashMap<(u32, u32), std::result::Result<Rc<Kfunc>, &'static str>>;
+/// The clones made for one body: by function, receiver's class and the block given
+/// (`NO_FUNC`: none).
+type Made = HashMap<(u32, u32, u32), std::result::Result<Rc<Kfunc>, &'static str>>;
+
+/// The class of a block's `self`, which nothing is known of.
+const NO_SELF: u32 = u32::MAX;
 
 struct Inliner {
     made: Made,
@@ -37,6 +41,10 @@ struct Inliner {
     left: usize,
     /// `self` of the innermost of them is the running frame's.
     this: bool,
+    /// The same of the function that calls it, whose `self` a block literal sees.
+    outer_this: bool,
+    /// `self` of the innermost of them may be a Float.
+    float: bool,
     /// The calls of the function compiled that are to be inlined.
     chosen: Vec<u32>,
 }
@@ -44,7 +52,7 @@ struct Inliner {
 impl Vm<'_> {
     /// Splices the callees of `k`, the KASSAN of `func`, that are worth it.
     pub(crate) fn jit_inline(&mut self, k: &mut Kfunc, func: u32) {
-        let mut s = Inliner { made: HashMap::new(), path: vec![func], left: MAX_ADDED, this: true, chosen: Vec::new() };
+        let mut s = Inliner { made: HashMap::new(), path: vec![func], left: MAX_ADDED, this: true, outer_this: false, float: false, chosen: Vec::new() };
         // A clone saves about the same whatever its size: the small ones first.
         let mut sizes: Vec<(usize, u32)> = Vec::new();
         for i in k.f.blocks.iter().flat_map(|b| &b.insts) {
@@ -68,6 +76,7 @@ impl Vm<'_> {
         if !s.chosen.is_empty() {
             let _ = self.jit_inline_in(k, &mut s, true);
         }
+        inline::drop_block_calls(k);
     }
 
     /// Err (in a clone): a call is left, and why.
@@ -143,7 +152,11 @@ impl Vm<'_> {
         if self.jit.recv.get(c.site as usize).is_some_and(|r| r.n > 1 || r.more) {
             return Err("receivers of several classes");
         }
-        if let Some(r) = s.made.get(&(c.func, c.class)) {
+        let given = match c.block {
+            BlockUse::Given(b) => b.func,
+            _ => NO_FUNC.0,
+        };
+        if let Some(r) = s.made.get(&(c.func, c.class, given)) {
             let r = r.clone();
             // (made under other callers)
             if r.as_ref().is_ok_and(|k| k.clones.iter().any(|x| s.path.contains(&x.1)) || s.path.len() + k.depth as usize > MAX_DEPTH) {
@@ -153,7 +166,7 @@ impl Vm<'_> {
         }
         let r = self.jit_clone_new(c, s).map(Rc::new);
         if !matches!(r, Err("recursion" | "too deep")) {
-            s.made.insert((c.func, c.class), r.clone());
+            s.made.insert((c.func, c.class, given), r.clone());
         }
         r
     }
@@ -164,33 +177,63 @@ impl Vm<'_> {
         if map.inst_pc.len() > MAX_CALLEE {
             return Err("its size");
         }
-        if !code.simple || f.blocks[0].params.len() != code.nparams as usize + 1 || code.frame as usize > SMALL_FRAME {
+        let takes = match c.block {
+            BlockUse::Yield(b) => b.lo as usize,
+            _ => code.nparams as usize,
+        };
+        if !code.simple || f.blocks[0].params.len() != takes + 1 || code.frame as usize > SMALL_FRAME {
             return Err("parameters");
         }
         if !code.handlers.is_empty() || f.blocks.iter().any(|b| matches!(b.term, bassan::Term::Try { .. })) {
             return Err("a handler");
         }
-        if !map.loop_heads.is_empty() {
+        // (a loop costs far more than its call, unless the block is called in it)
+        if !map.loop_heads.is_empty() && !matches!(c.block, BlockUse::Given(_)) {
             return Err("a loop");
+        }
+        // The block's `self` is read from the caller's register when an exit makes its frame,
+        // where a Float that machine code keeps as a double is not yet.
+        if matches!(c.block, BlockUse::Given(_)) && s.float {
+            return Err("a block of a Float's");
         }
         let made = self.jit.bodies.get(c.func as usize).copied().unwrap_or(0);
         if made >= MAX_BODIES && self.jit.live.get(c.func as usize).is_none_or(|l| l.is_none()) {
             return Err("it is the interpreter's");
         }
         // (as the compiler does for the function itself: the variables of the frame's `self`)
-        let this = s.this && c.guard == RecvGuard::SelfClass;
+        let block = matches!(c.block, BlockUse::Yield(_));
+        let this = if block { s.outer_this } else { s.this && c.guard == RecvGuard::SelfClass };
         if this && self.jit.opts.heap {
             self.jit_ivar_caches(code);
         }
-        let sites = self.jit_clone_sites(code, ClassId(c.class));
+        let given = if let BlockUse::Given(b) = c.block { Some(b) } else { None };
+        let sites = self.jit_clone_sites(code, (!block).then_some(ClassId(c.class)), given);
         let Ok((mut k, _)) = build::build(f, map, code, &self.jit.profile, &sites, made > 1, true, false, None) else { return Err("not built") };
         if !inline::cut(&mut k) || k.f.blocks[0].insts.iter().any(|i| matches!(i, Kassan::Bail { .. })) {
             return Err("an op with no form in line");
         }
+        // What a method given a block needs to know of the block's `self`: its caller's.
+        if given.is_some() {
+            for _ in 0..2 {
+                let v = bassan::Value(k.f.num_values);
+                k.f.num_values += 1;
+                k.f.blocks[0].params.push(v);
+                k.reg.push(crate::code::NO_REG);
+                k.repr.push(crate::jit::kassan::Repr::Word);
+            }
+        } else if block {
+            let v = bassan::Value(k.f.num_values);
+            k.f.num_values += 1;
+            k.f.blocks[0].params.push(v);
+            k.reg.push(crate::code::NO_REG);
+            k.repr.push(crate::jit::kassan::Repr::Word);
+        }
         s.path.push(c.func);
-        let outer = std::mem::replace(&mut s.this, this);
+        let float = if block { s.float } else { ClassId(c.class) == ClassId::FLOAT };
+        let outer = (std::mem::replace(&mut s.this, this), std::mem::replace(&mut s.float, float), s.outer_this);
+        s.outer_this = outer.0;
         let r = self.jit_inline_in(&mut k, s, false);
-        s.this = outer;
+        (s.this, s.float, s.outer_this) = outer;
         s.path.pop();
         r.map(|()| k)
     }
@@ -198,26 +241,31 @@ impl Vm<'_> {
     /// What the sends of a method of `class` may be in a clone of it, by the inline caches as
     /// they are now: `jit_sites` without what is for the frame that runs (its `self`, its
     /// block) and without cells: a call left in a clone is no clone.
-    fn jit_clone_sites(&mut self, code: &Code, class: ClassId) -> Sites {
-        let mut st = Sites { self_class: Some(class.0), self_heap: self.jit_heap_class(class), clone: Some(Self::jit_heap(self.jit.opts.heap)), ..Default::default() };
+    /// `class`: of `self` (None: a block's clone).  `given`: the block that the method is given.
+    fn jit_clone_sites(&mut self, code: &Code, class: Option<ClassId>, given: Option<Literal>) -> Sites {
+        let mut st = Sites { self_class: class.map(|c| c.0), self_heap: class.is_some_and(|c| self.jit_heap_class(c)), block: class.is_none(), clone: Some(Self::jit_heap(self.jit.opts.heap)), ..Default::default() };
         st.not = [ClassId::NIL_CLASS, ClassId::FALSE_CLASS, ClassId::TRUE_CLASS].iter().all(|&c| matches!(self.lookup_entry(c, NOT), Some((Method::Builtin(_, _, ClassId::BASIC_OBJECT, NOT), _, _))));
+        if let Some(class) = class && matches!(self.lookup_entry(class, crate::insn::BLOCK_GIVEN), Some((Method::Builtin(_, _, ClassId::KERNEL, crate::insn::BLOCK_GIVEN), _, _))) {
+            st.block_given = Some((given.is_some(), class.0));
+        }
         for (pc, op) in code.ops.iter().enumerate() {
+            if let (Op::InvokeBlock(dst, _, len, false, false), Some(b)) = (op.get(), given) && len >= b.lo && len - b.lo <= b.span {
+                st.yield_calls.insert(pc as u32, Callee { func: b.func, owner: 0, mid: 0, name: 0, cref: 0, frame: b.frame, class: NO_SELF, cell: 0, site: u32::MAX, pc: pc as u32, dst, desc: 0, full: false, guard: RecvGuard::Class, alloc: None, block: BlockUse::Yield(b) });
+            }
             let Op::Send(dst, _, site) = op.get() else { continue };
             let c = self.caches[site as usize];
             if c.serial != self.serial {
                 continue;
             }
+            if let Some(callee) = self.jit_block_callee(&c, site, pc as u32, dst) {
+                st.callees.insert(site, callee);
+                continue;
+            }
             match c.method {
                 Method::Func(id, owner, mid, cref) if c.fast != 0 && c.fast as usize <= SMALL_FRAME => {
-                    let guard = if c.class == ClassId::INTEGER {
-                        RecvGuard::Fixnum
-                    } else if self.jit.opts.heap && self.jit_heap_class(c.class) {
-                        RecvGuard::Heap
-                    } else {
-                        RecvGuard::Class
-                    };
+                    let guard = self.jit_recv_guard(c.class);
                     let name = self.sites[site as usize].mid.0;
-                    st.callees.insert(site, Callee { func: id.0, owner: owner.0, mid: mid.0, name, cref, frame: c.fast as u32, class: c.class.0, cell: 0, site, pc: pc as u32, dst, desc: 0, full: false, guard, alloc: None });
+                    st.callees.insert(site, Callee { func: id.0, owner: owner.0, mid: mid.0, name, cref, frame: c.fast as u32, class: c.class.0, cell: 0, site, pc: pc as u32, dst, desc: 0, full: false, guard, alloc: None, block: BlockUse::None });
                 }
                 Method::Builtin(..) if c.fast != 0 => {
                     if let Some(k) = self.jit_known(site, &c, code) {
@@ -233,6 +281,37 @@ impl Vm<'_> {
             }
         }
         st
+    }
+
+    /// How a send to a receiver of `class` is guarded.
+    fn jit_recv_guard(&self, class: ClassId) -> RecvGuard {
+        if class == ClassId::INTEGER {
+            RecvGuard::Fixnum
+        } else if self.jit.opts.heap && self.jit_heap_class(class) {
+            RecvGuard::Heap
+        } else {
+            RecvGuard::Class
+        }
+    }
+
+    /// The callee of the send at `site` (its cache `c` is current) of a method of required
+    /// parameters given a block literal, for inlining only (docs/jit-inline.md 8).
+    pub(super) fn jit_block_callee(&self, c: &Cache, site: u32, pc: u32, dst: u32) -> Option<Callee> {
+        let st = self.sites[site as usize];
+        let (SiteBlock::Literal(func, env), Method::Func(id, owner, mid, cref)) = (st.block, c.method) else { return None };
+        let o = &self.jit.opts;
+        let callee = self.codes[id.0 as usize];
+        if !(o.opt && o.inline && o.heap) || st.splat || st.kw || !callee.simple || callee.nparams != st.args.len || callee.frame as usize > SMALL_FRAME {
+            return None;
+        }
+        let block = BlockUse::Given(self.jit_literal(func, env)?);
+        Some(Callee { func: id.0, owner: owner.0, mid: mid.0, name: st.mid.0, cref, frame: callee.frame, class: c.class.0, cell: 0, site, pc, dst, desc: 0, full: false, guard: self.jit_recv_guard(c.class), alloc: None, block })
+    }
+
+    /// The block literal of a send, if it is one that `enter_block_fast` takes in a small frame.
+    fn jit_literal(&self, func: FuncId, env: u32) -> Option<Literal> {
+        let code = self.codes[func.0 as usize];
+        (code.fast_block && code.frame as usize <= SMALL_FRAME).then_some(Literal { func: func.0, frame: code.frame, lo: code.fast_lo, span: code.fast_span, env, own_env: code.nregs })
     }
 
     /// The plain send at `site`, whose cache holds an `attr_*` method: whether it is a writer,
@@ -255,8 +334,9 @@ impl Vm<'_> {
     }
 
     /// Pushes the frames of `chain` over the frame on top, whose registers are from `base`.
-    /// What their registers hold is written before or after by who calls this, but for those
-    /// nothing is known of, which get nil here.  No allocation.
+    /// What their registers hold (and the register of the environment of a block that is made
+    /// here) was written by who calls this, but for those nothing is known of, which get nil
+    /// here, and those that get a double's Float later.  No allocation.
     pub(super) fn jit_push_chain(&mut self, chain: u32, base: usize) {
         for i in 0..self.jit.chains[chain as usize].0.len() {
             let (f, nil) = self.jit.chains[chain as usize].0[i];
@@ -267,7 +347,27 @@ impl Vm<'_> {
             }
             self.frame_serial += 1;
             debug_assert!(self.ec.frames.len() < MAX_FRAMES, "no room for a clone's frame");
-            self.ec.frames.push(Frame { func: FuncId(f.func), base: at as u32, pc: 0, dst: base as u32 + f.dst, blk: NO_BLOCK, own: NO_BLOCK, cref: f.cref, flags: IS_HOME, method: (ClassId(f.owner), Sym(f.mid)), home: self.frame_serial });
+            let mut frame = Frame { func: FuncId(f.func), base: at as u32, pc: 0, dst: base as u32 + f.dst, blk: NO_BLOCK, own: NO_BLOCK, cref: f.cref, flags: IS_HOME, method: (ClassId(f.owner), Sym(f.mid)), home: self.frame_serial };
+            match f.kind {
+                FrameKind::Method => {}
+                FrameKind::Given { func, env } => {
+                    // as `call_site`
+                    let fr = *self.cur();
+                    let brk = self.ec.blocks.len() as Blk;
+                    self.ec.push_block(BlockRef { func: FuncId(func), self_v: self.ec.regs[fr.base as usize], env: self.ec.regs[base + env as usize], outer: fr.blk, home: fr.home, method: fr.method(), cref: fr.cref, lambda: false, sym: None, brk });
+                    (frame.blk, frame.flags) = (brk, IS_HOME | PUSHED);
+                }
+                FrameKind::Block { env } => {
+                    // as `enter_block_fast`
+                    let h = self.cur().blk;
+                    let br = self.ec.blocks[h as usize];
+                    debug_assert!(br.func.0 == f.func, "another block than the clone's");
+                    self.ec.regs[at] = br.self_v;
+                    self.ec.regs[base + env as usize] = br.env;
+                    frame = Frame { func: br.func, blk: br.outer, own: h, cref: br.cref, flags: 0, method: br.method.unwrap_or((NO_CLASS, Sym(0))), home: br.home, ..frame };
+                }
+            }
+            self.ec.frames.push(frame);
         }
     }
 
@@ -279,6 +379,7 @@ impl Vm<'_> {
         let depth = self.jit_sync(frame);
         self.jit_sp(depth - 1);
         let base = self.ec.frames[depth - 1].base as usize;
+        let blocks = self.ec.blocks.len();
         self.jit_push_chain(e.chain, base);
         // `run` returns when the outermost of them does.
         self.ec.frames[depth].flags |= ENTRY;
@@ -290,6 +391,7 @@ impl Vm<'_> {
             Err(x) => {
                 // (`run` that finds the native stack at its end pops one frame only)
                 self.ec.frames.truncate(depth);
+                self.ec.blocks.truncate(blocks);
                 self.jit_err = Some(x);
                 EXC
             }

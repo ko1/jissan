@@ -183,11 +183,15 @@ pub enum HeapOp {
     Element(u32),
     /// `!v` of nil, false or true.
     Not,
+    /// The variable `hops << 24 | index` of the environment; the environment, the value.  The
+    /// compiler laid the environments out: they never leave.
+    GetLocal(u32),
+    SetLocal(u32),
 }
 
 impl HeapOp {
     /// Does it store into the heap?  (It redefines nothing: not `Kassan::has_effect`.)
-    pub fn writes(self) -> bool { matches!(self, HeapOp::SetIvar { .. } | HeapOp::AttrSet { .. } | HeapOp::Aset | HeapOp::Ltlt) }
+    pub fn writes(self) -> bool { matches!(self, HeapOp::SetIvar { .. } | HeapOp::AttrSet { .. } | HeapOp::Aset | HeapOp::Ltlt | HeapOp::SetLocal(_)) }
 }
 
 /// How the lowering keeps a value (docs/jit-opt.md 4.4): chosen by a pass (`opt::repr`).
@@ -222,6 +226,18 @@ pub struct Entry {
     pub place: Place,
 }
 
+/// What a frame that an exit pushes is, besides a method's.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum FrameKind {
+    Method,
+    /// A method given a block literal (`Literal`): the frame under it made the block, whose
+    /// environment is in its register `env` (from the start of frame 0).
+    Given { func: u32, env: u32 },
+    /// The block of the frame under it: `self` and all else but the parameters are from
+    /// `Ctx::blocks`, the environment goes to the frame's register `env`.
+    Block { env: u32 },
+}
+
 /// The frame of an inlined callee: what its record is made of when an exit pushes it.
 /// Registers are from the start of frame 0.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -236,6 +252,7 @@ pub struct SnapFrame {
     /// Where the frame under it goes on once it returned, and the register that gets its value.
     pub ret_pc: u32,
     pub dst: u32,
+    pub kind: FrameKind,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -300,6 +317,31 @@ pub struct Callee {
     /// `Class#new` (docs/jit.md 5.15): the send makes the object, and the callee is its
     /// `initialize`.
     pub alloc: Option<Alloc>,
+    /// The call is only there to be inlined (docs/jit-inline.md 8): there is no native call
+    /// of its kind, and one that is left is an `Interp` again (`inline::drop_block_calls`).
+    pub block: BlockUse,
+}
+
+/// What a `Call` has to do with a block literal.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BlockUse {
+    None,
+    /// A send given one: the environment is the last of the `Call`'s `uses`, after the arguments.
+    Given(Literal),
+    /// A `yield` in a clone, to the block the clone is made for; `uses` are the arguments.
+    Yield(Literal),
+}
+
+/// A block literal that `Vm::enter_block_fast` takes with `lo ..= lo + span` arguments: its
+/// function, and the registers of the environment in the frame that makes it and in its own.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Literal {
+    pub func: u32,
+    pub frame: u32,
+    pub lo: u32,
+    pub span: u32,
+    pub env: u32,
+    pub own_env: u32,
 }
 
 /// What a `Call` that is `Class#new` assumes: the receiver is the class `class`, whose
@@ -358,6 +400,8 @@ pub struct Kfunc {
     pub calls: Vec<Callee>,
     /// By call (`calls`).
     pub after: Vec<After>,
+    /// (a block's clone) What `outer_env` defines: the environment, its last parameter here.
+    pub outer: Vec<Value>,
     /// The clones, for the dump and the statistics: (depth, function, instructions, `Bail`s).
     pub clones: Vec<(u32, u32, u32, u32)>,
     pub attr_sites: Vec<AttrSite>,
@@ -570,10 +614,19 @@ fn chain(k: &Kfunc, s: &Snap, bad: &mut dyn FnMut(&str)) {
             bad("has a frame that is not after the one under it");
         }
         end = f.base + f.size;
-        if !s.entries.iter().any(|e| e.frame as usize == n + 1 && e.slot == 0) {
+        // (a block's `self` is its `BlockRef`'s)
+        if !matches!(f.kind, FrameKind::Block { .. }) && !s.entries.iter().any(|e| e.frame as usize == n + 1 && e.slot == 0) {
             bad("has a frame without self");
         }
-        if s.entries.iter().any(|e| e.frame as usize <= n && s.slot(e) == f.dst) {
+        let env = if let FrameKind::Given { env, .. } = f.kind { env } else { u32::MAX };
+        if env != u32::MAX && !s.entries.iter().any(|e| e.frame as usize == n && s.slot(e) == env) {
+            bad("has a frame given a block without its environment");
+        }
+        if matches!(f.kind, FrameKind::Block { .. }) && !(n > 0 && matches!(s.frames[n - 1].kind, FrameKind::Given { .. })) {
+            bad("has a block's frame over one that was given none");
+        }
+        // (the register of the result may be the environment's, which is read before)
+        if f.dst != env && s.entries.iter().any(|e| e.frame as usize <= n && s.slot(e) == f.dst) {
             bad("says what is in the register of a result");
         }
     }
@@ -683,7 +736,7 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                     }
                     if let Finish { id, vals, .. } = inst {
                         match k.snaps.get(*id as usize) {
-                            Some(s) if !s.frames.is_empty() && s.entries.iter().all(|e| e.frame != 0 && !matches!(e.place, Place::Double(_)) && !matches!(e.place, Place::Val(v) if v >= vals.len)) => chain(k, s, &mut |why| errs.push(format!("{at}: s{id} {why}"))),
+                            Some(s) if !s.frames.is_empty() && s.entries.iter().all(|e| (e.frame != 0 || matches!(s.frames[0].kind, FrameKind::Given { env, .. } if env == e.slot)) && !matches!(e.place, Place::Double(_)) && !matches!(e.place, Place::Val(v) if v >= vals.len)) => chain(k, s, &mut |why| errs.push(format!("{at}: s{id} {why}"))),
                             _ => errs.push(format!("{at}: a finish without the callee's frame")),
                         }
                         if std::mem::replace(&mut seen[*id as usize], true) {
@@ -695,8 +748,8 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                     }
                     if let Heap { op, dst, uses, .. } = inst {
                         let (n, value) = match op {
-                            HeapOp::GetIvar { .. } | HeapOp::AttrGet { .. } | HeapOp::Size { .. } | HeapOp::ToArray | HeapOp::Element(_) | HeapOp::Not => (1, true),
-                            HeapOp::SetIvar { .. } => (2, false),
+                            HeapOp::GetIvar { .. } | HeapOp::AttrGet { .. } | HeapOp::Size { .. } | HeapOp::ToArray | HeapOp::Element(_) | HeapOp::Not | HeapOp::GetLocal(_) => (1, true),
+                            HeapOp::SetIvar { .. } | HeapOp::SetLocal(_) => (2, false),
                             HeapOp::AttrSet { .. } | HeapOp::Aref { .. } | HeapOp::Ltlt => (2, true),
                             HeapOp::Aset => (3, false),
                         };
@@ -707,6 +760,7 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                     if let Call { call, uses, .. } = inst {
                         match k.calls.get(*call as usize) {
                             None => errs.push(format!("{at}: no callee c{call}")),
+                            Some(c) if c.block != BlockUse::None => errs.push(format!("{at}: c{call} is there to be inlined only")),
                             Some(c) if c.guard == RecvGuard::SelfClass && (k.self_class.is_none() || uses.get(&f.pool).first().is_none_or(|r| k.reg[r.index()] != 0)) => errs.push(format!("{at}: c{call} takes its receiver for self")),
                             Some(c) if uses.len as usize > c.frame as usize => errs.push(format!("{at}: more arguments than c{call} has registers")),
                             Some(_) if uses.len == 0 => errs.push(format!("{at}: a call without a receiver")),
@@ -942,7 +996,7 @@ mod tests {
         let b = BlockData { params: vec![Value(0)], insts, term: Term::Return(Value(0)), lines: Vec::new() };
         let f = Func { name: "t".to_string(), blocks: vec![b], pool, num_values: reg.len() as u32 };
         let repr = vec![Repr::Word; reg.len()];
-        Kfunc { f, snaps: vec![Snap { pc: 1, frames: Vec::new(), entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }] }], reg, repr, nregs: 2, frame: 2, window: 3, depth: 0, after: Vec::new(), clones: Vec::new(), calls: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), deps: Vec::new(), yield_to: None, yields: Default::default(), sym_sends: Default::default() }
+        Kfunc { f, snaps: vec![Snap { pc: 1, frames: Vec::new(), entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }] }], reg, repr, nregs: 2, frame: 2, window: 3, depth: 0, after: Vec::new(), outer: Vec::new(), clones: Vec::new(), calls: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), deps: Vec::new(), yield_to: None, yields: Default::default(), sym_sends: Default::default() }
     }
     const VALS: ArgList = ArgList { start: 0, len: 1 };
     const NONE: ArgList = ArgList { start: 0, len: 0 };

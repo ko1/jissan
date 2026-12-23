@@ -1016,6 +1016,11 @@ impl<'p> Vm<'p> {
         for &m in &self.jit.exit_moves[moves.clone()] {
             vals.push(self.jit.read_place(m, saved, |r| self.ec.regs[base + r as usize].raw()));
         }
+        // (before the frames are made: a block's needs its environment)
+        for (m, v) in self.jit.exit_moves[moves].iter().zip(&vals) {
+            self.ec.regs[base + m.slot as usize] = Value::from_raw(*v);
+        }
+        self.jit.exit_buf = vals;
         // In a clone: its frames, over this one (`GuardRoom` saw to the room).
         let (mut top, mut inner) = (depth - 1, base);
         if e.chain != NO_CHAIN {
@@ -1026,10 +1031,6 @@ impl<'p> Vm<'p> {
             (inner, code) = (f.base as usize, f.func);
             self.jit.clone_exits += !e.leave as u64;
         }
-        for (m, v) in self.jit.exit_moves[moves].iter().zip(&vals) {
-            self.ec.regs[base + m.slot as usize] = Value::from_raw(*v);
-        }
-        self.jit.exit_buf = vals;
         if e.doubles != 0 {
             self.jit_exit_box(&e, saved, base, top);
         }
@@ -1434,6 +1435,12 @@ impl<'p> Vm<'p> {
                 self.send_miss(class, site, base);
             }
             let c = self.caches[site as usize];
+            if c.serial == self.serial && c.fast == 0 && let Some(callee) = self.jit_block_callee(&c, site, pc as u32, dst) {
+                if callees.insert(site, callee).is_some() {
+                    twice.push(site);
+                }
+                continue;
+            }
             if c.serial == self.serial && c.fast != 0 && let Method::Func(id, owner, mid, cref) = c.method {
                 // Decided by this body, one way or the other (`jit_late`).
                 self.jit.see_site(site);
@@ -1456,7 +1463,7 @@ impl<'p> Vm<'p> {
                 // the caller's pc while the callee runs: past the send
                 let desc = self.jit.desc(crate::jit::Desc { func: id.0, owner: owner.0, mid: mid.0, cref, frame: code.frame, pc: pc as u32 + 1, block: false });
                 // One op a site: the descriptor has the op's pc.
-                if callees.insert(site, Callee { func: id.0, owner: owner.0, mid: mid.0, name: self.sites[site as usize].mid.0, cref, frame: c.fast as u32, class: c.class.0, cell, site, pc: pc as u32, dst, desc, full: self.jit.full.get(id.0 as usize).is_some_and(|f| *f), guard, alloc: None }).is_some() {
+                if callees.insert(site, Callee { func: id.0, owner: owner.0, mid: mid.0, name: self.sites[site as usize].mid.0, cref, frame: c.fast as u32, class: c.class.0, cell, site, pc: pc as u32, dst, desc, full: self.jit.full.get(id.0 as usize).is_some_and(|f| *f), guard, alloc: None, block: crate::jit::kassan::BlockUse::None }).is_some() {
                     twice.push(site);
                 }
             } else if c.serial == self.serial && c.fast != 0 && matches!(c.method, Method::Builtin(..)) {
@@ -1493,7 +1500,7 @@ impl<'p> Vm<'p> {
         let this = self.ec.regs[base];
         let self_heap = this.is_object() && self.jit_heap_class(class);
         let heap = if self.jit.opts.heap { self.jit_heap_sites(code) } else { Default::default() };
-        Some(crate::jit::build::Sites { callees, self_class, self_heap, attr_sites, attrs, builtins, known, yield_to, yields, sym_sends, heap, clone: None, not: false })
+        Some(crate::jit::build::Sites { callees, self_class, self_heap, attr_sites, attrs, builtins, known, yield_to, yields, sym_sends, heap, clone: None, not: false, yield_calls: Default::default(), block_given: None, block: false })
     }
 
     /// The builtin of the plain send at `site` that a body does with its own instructions

@@ -276,6 +276,21 @@ impl Lower<'_> {
             }
             HeapOp::ToArray => self.plan(Plan::ToArray(a), slow, false)?,
             HeapOp::Element(i) => self.plan(Plan::Element(a, i), slow, false)?,
+            HeapOp::GetLocal(p) => {
+                let v = match used {
+                    Some(_) => {
+                        let e = self.env(a, p >> 24);
+                        self.load(Mem::new(e, (ENV_VARS + 8 * (p & 0xff_ffff) as usize) as i32), Width::W64).into()
+                    }
+                    None => nil,
+                };
+                vec![(self.cur, Some(v))]
+            }
+            HeapOp::SetLocal(p) => {
+                let e = self.env(a, p >> 24);
+                self.heap_store(Mem::new(e, (ENV_VARS + 8 * (p & 0xff_ffff) as usize) as i32), u[1]);
+                vec![(self.cur, None)]
+            }
             HeapOp::Not => {
                 // (nil is 4, false 0, true 0x14: `GuardMethod` is for their `!`)
                 let (no, yes) = (self.f.block(), self.f.block());
