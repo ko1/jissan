@@ -101,9 +101,23 @@ pub fn to_s(d: f64) -> String {
     // `{:e}` gives the shortest round-trip digits: "d.ddde-x".
     let e = format!("{:e}", d.abs());
     let (mant, exp) = e.split_once('e').unwrap();
-    let digits: String = mant.chars().filter(|c| *c != '.').collect();
+    let mut digits: String = mant.chars().filter(|c| *c != '.').collect();
     let decpt = exp.parse::<i32>().unwrap() + 1;
     let n = digits.len() as i32;
+    // Rust's shortest formatter rounds halfway up; CRuby chooses the even last digit.
+    let bits = d.abs().to_bits();
+    let biased = (bits >> 52) as i32;
+    let significand = (bits & ((1 << 52) - 1)) | (u64::from(biased != 0) << 52);
+    let binary_exp = biased.max(1) - 1075 + significand.trailing_zeros() as i32;
+    let decimal_exp = decpt - n;
+    if significand != 0 && binary_exp == decimal_exp - 1 && digits.as_bytes()[n as usize - 1] % 2 != 0 {
+        // With explicit precision Rust rounds ties to even. Check the round trip at binade boundaries.
+        let rounded = format!("{:.*e}", n as usize - 1, d.abs());
+        let (mant, rounded_exp) = rounded.split_once('e').unwrap();
+        if rounded_exp == exp && rounded.parse::<f64>() == Ok(d.abs()) {
+            digits = mant.chars().filter(|c| *c != '.').collect();
+        }
+    }
     let mut s = String::from(if d.is_sign_negative() { "-" } else { "" });
     if decpt > 0 && decpt < n {
         s.push_str(&digits[..decpt as usize]);
