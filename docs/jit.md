@@ -1233,14 +1233,30 @@ steps, one frame each (tests/rb/jit_calls.rb 10, 11).
 
 **Invalidation: patch points, not a serial compare (4.3).**  Before each native call there is
 a patch point (5 bytes of `nop`, its exit resumes at the send).  The VM tells the JIT where
-`Vm::serial` changes (only when a body with native calls exists, `Jit::has_calls`):
+`Vm::serial` changes, if any body assumes something (`Jit::has_deps`: `Jit::deps` is not
+empty.  It was "a body with native calls exists" until 2026-12-23, and a body with nothing but
+`attr_*` methods in line, 5.14, was not told; tests/rb/jit_attr_only.rb).  So **an assumption
+about the method tables goes into `Jit::deps`**, and nothing else is needed for it to be told:
 
 | event | hook | bodies made invalid |
 |---|---|---|
 | a method defined, removed, undefined, its visibility changed (`methods_changed(mid)`) | `jit_methods_changed(Some(mid))` | those with a native call of a method of that **name** (`Jit::deps`: body, class, name) |
 | include / prepend / extend (`mix_in`), a class copied, the rest | `jit_methods_changed(None)` | all with native calls |
-| an object gets a singleton class | none | none: the singleton class has no method of its own until one is defined in it or a module is mixed in, which the rows above see (by name, whatever the class).  A receiver that is not `self` fails its class guard; an entry from the interpreter with such a `self` is a class mismatch |
+| an object gets a singleton class | `jit_class_changed` (`Vm::singleton_class`; for a class, `meta_of_singleton`) | those that assume the class it had for `self` and may be running with it as `self`: the function of a frame, in any fiber, whose `self` it is.  Their functions' next bodies assume no class (`Jit::poly`).  A receiver that is not `self` fails its class guard; a `self` of a later entry is compared there |
 | singleton classes released (their numbers are reused) | `jit_classes_released` | those that name a dead class (a call's or `self`'s) |
+
+The third row was "none" until 2026-12-23, by the argument that the singleton class has no
+method until one is defined, which the first rows see.  They see it by name: with `def go; bar;
+def self.baz ...; bar; end` and a `bar` that calls `baz`, `go` depends on `bar` only, and its
+second call of `bar` went to the cell of (`bar`, the old class), whose body calls the class's
+`baz` (tests/rb/jit_self_singleton.rb).  The other ways weighed: a compare of `self`'s class
+before each call (a load and a compare in every call of fib and tak), and one after each op
+that may run Ruby code (the same there: every call is such an op).  Finding the frames costs
+machine code nothing; it costs a look at every frame of every fiber when an object gets its
+singleton class and a body assumes its class (else a pass over `Jit::info`).  A builtin's
+loop over a block compares the class once (`BlockCall`, 5.13): `each`, `map`, `times`, `step`
+run no Ruby code between two calls of the block, so the block has a frame whenever its
+`self` can change; a builtin that runs some must not use `block_call`.
 
 Invalid: the body's patch points become jumps to their exits (`jissan::Jit::patch`), so a
 frame in it leaves at its next native call (not before: until then it has called nothing it
@@ -1718,7 +1734,13 @@ Without `--jit` nothing moves by more than 0.04 % (alloc_small 20,049,047,364 ->
   iterators as prelude Ruby that yields (then they take the path above, and stage 5 can
   inline the block), or a leaner entry for blocks.
 * A site expects one block.  A second block at the same site goes through the helper (about
-  150 instructions).  A site inside a `Try` region takes the same paths.
+  150 instructions).  A site inside a `Try` region takes the same paths, and stores the
+  op's registers and those the handler's path reads before the call (`Lower::native_call`,
+  the one place that makes a native call; `uses` of a `Try`).  Until 2026-12-23 it did not:
+  the handler is the interpreter's, so to jissan a value that only it reads is dead at the
+  call, and a constant is in no register at all, so that `rescue` read what the register had
+  held before (tests/rb/jit_try_yield.rb).  The other ops of a `Try`: heap reads in line and the
+  helpers of 5.9 raise nothing, and their other path is `interp_call`, which stores.
 
 **Stage 5 (block inlining).**  `Kfunc::yield_to` already names the block function a site
 expects and the guard that makes it so (`func` and not-lambda on the `BlockRef`); inlining
@@ -1740,8 +1762,9 @@ check (jit_yield.rb); the not-lambda guard in line and in the helper (only group
 jit_yield.rb, written for them: one function as a proc and as a lambda at one site, told
 apart by `return`).  **Not caught by any test**: (1) the nil fill of the callee's other
 registers: the compiler makes every local nil in the function itself, so the fill is only
-for the collector (no stale value in a register that is a root), and GC stress did not show
-it either; (2) the depth compare of the `yield`: every cycle of a recursion through blocks
+for the collector (no stale value in a register that is a root) (since 2026-12-23
+tests/rb/jit_frame_nil.rb does, under GC stress, and the same for a block of more than 8
+registers in `block_yield`); (2) the depth compare of the `yield`: every cycle of a recursion through blocks
 has a send, whose own compare stops it (group 21), so the `yield`'s is one frame of margin;
 (3) `poly` for the block's function, and (4) `Jit::target` giving a class-specific body
 to the `ANY_CLASS` cell: each alone is covered by the other (without `poly` the cell stays
@@ -2237,6 +2260,9 @@ Float, NilClass, TrueClass, FalseClass, Symbol, Class, Module, nor a class's own
 body with instance variable ops now assumes the class for this alone.  A function that is
 used with several classes (`Jit::poly`), and a block's body, test each time (two
 compare-and-branch pairs).
+
+A singleton class for `self` while the body runs does not change this: the object is still a
+heap object, and each access compares the shape (`Attr`: the class too).
 
 **Caches filled at compile time.**  An instance variable op that has not run when its
 function is compiled (a branch not taken in the first calls: 421 of Optcarrot's 1,631 reads

@@ -1,0 +1,101 @@
+0
+0
+RangeError: shift width too big
+-1
+20
+1
+-1
+0
+-1
+TypeError: no implicit conversion of nil into Integer
+TypeError: no implicit conversion of String into Integer
+2
+0
+1
+1
+1
+0
+0
+0
+1000
+0
+2000
+2000
+-1000
+ArgumentError: invalid rounding mode: foo
+ArgumentError: invalid rounding mode: 3
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+1000000000000000000000000000000
+1000000000000000000000000000000
+0
+RangeError: integer 1099511627776 too big to convert to 'int'
+0
+0
+65
+64
+62
+62
+6
+0
+0
+3541774862152233910272
+TypeError: not an integer
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ZeroDivisionError: divided by 0
+[-4, 0.5]
+FloatDomainError: Infinity
+[0, 7.0]
+[-1, Infinity]
+FloatDomainError: NaN
+TypeError: nil can't be coerced into Float
+[0, 0.0]
+-0.0
+FloatDomainError: Infinity
+ZeroDivisionError: divided by 0
+2
+TypeError: nil can't be coerced into Float
+TypeError: String can't be coerced into Float
+"11111111"
+ArgumentError: invalid radix 1
+TypeError: no implicit conversion of nil into Integer
+"6x5kxtvuwilukg"
+"abab"
+ArgumentError: negative argument
+TypeError: no implicit conversion of nil into Integer
+RangeError: bignum too big to convert into 'long'
+"1,2"
+TypeError: no implicit conversion of nil into Integer
+[1, 2, 1, 2]
+"1-2"
+TypeError: can't convert Object into String (Object#to_str gives Integer)
+"abcZ"
+IndexError: index 5 out of string
+IndexError: index -5 out of string
+ArgumentError: x
+["a:1", "b:2"]
+nil
+1
+TypeError: backtrace must be an Array of String or an Array of Thread::Backtrace::Location
+TypeError: exception class/object expected
+ArgumentError: wrong number of arguments (given 4, expected 0..3)
+"z"
+["q"]
+"in"
+["k"]
+8
+true
+17.5
+-1
+"C2 can't be coerced into Integer"
+"C2 can't be coerced into Integer"
+ArgumentError: comparison of Integer with :a failed: coercion was not possible
+TypeError: :a can't be coerced into Integer
+TypeError: :a can't be coerced into Float
+TypeError: nil can't be coerced into Integer
+TypeError: nil can't be coerced into Integer
+ArgumentError: comparison of Integer with nil failed: coercion was not possible
+ArgumentError: comparison of Integer with String failed: comparator returned nil
+ArgumentError: comparison of Integer with nil failed: comparator returned nil
+TypeError: nil can't be coerced into Integer
+7
+36

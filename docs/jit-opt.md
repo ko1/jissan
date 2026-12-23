@@ -808,8 +808,7 @@ are `Repr::Double` where the rules of 9 allow (`float_to_int`'s is a Fixnum word
   is the list of (class, name) the body depends on (printed `dN: class C, :name`); they go
   into `Jit::deps`, the same list as a native call's, so `Vm::jit_methods_changed` throws
   the body away when a method of that name is defined, removed or mixed in anywhere.  A
-  body with a dependency and no native call counts as `native` for this (the VM asks
-  `has_calls` before it tells the JIT).  `redef.rs`: a `guard_method` is a patch point
+  body with a dependency and no native call is told too (`Jit::has_deps`).  `redef.rs`: a `guard_method` is a patch point
   passed, so the redefinition guards after it in the block are covered as by any other.
 * `guard_is v, bits @state`: the word of `v` is `bits`.  Classes and modules are
   immediates, so "the receiver is `Math`" is one compare with a constant and reads nothing

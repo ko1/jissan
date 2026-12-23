@@ -1,0 +1,8 @@
+[TypeError, "m", ["bt:1", "other:2"]]
+[TypeError, "m", ["bt:1"]]
+[TypeError, "m", []]
+[TypeError, "m", ["bt:1"]]
+true
+backtrace must be an Array of String or an Array of Thread::Backtrace::Location
+[TraceError, "m", ["custom:3"]]
+[true, true]
