@@ -379,7 +379,11 @@ Registers that the interpreter expects to start nil (the dropped `lit nil`, desi
 are nil-filled at entry as the interpreter does (vm.rs:4106–4110), until root maps (4.2).
 
 Unboxed values (stage 5) never go to a VM slot unboxed: they spill to the native frame, are
-not roots, and a side exit boxes them (built for doubles: docs/jit-opt.md 8).
+not roots, and a side exit boxes them (built for doubles: docs/jit-opt.md 8).  Since
+jito3-float's stage 3 machine code also makes the Float of a double itself, where the
+interpreter reads a loop's Float: a flonum inline, or `Vm::jit_new_float`, an allocation
+in the middle of a body.  Every reference that is live across it is in its register of the
+frame, as for any helper that allocates (docs/jit-opt.md 9).
 
 ### 3.2 Stacks that do not move
 
@@ -931,6 +935,7 @@ entered with; the result of a `FloatOrInterp`).  By what the profile saw at the 
 | nothing | Float if an operand is sure to be a flonum, or one is thought to be and none a Fixnum; else Fixnum (as before) |
 | `SAW_FIXNUM` alone | Fixnum, unless a body was given up (as before) |
 | `SAW_FLOAT`, with `SAW_FLONUM` or both operands thought flonums | `FloatOrInterp` |
+| `SAW_FIX_FLO` alone or `SAW_FLO_FIX` alone (since jito3-float, docs/jit-opt.md 9), for `+ - * /` and `< <= > >=`; nothing, with one operand sure of each class | `IntToFloat` of the Fixnum, then `FloatArith` / `FloatCmp` |
 | anything else; one operand sure a Fixnum and one sure a flonum | `Interp` |
 
 In a function's last body (`MAX_BODIES`) every Float form is `FloatOrInterp`: no Float op can
@@ -1070,8 +1075,10 @@ integer registers, a word of padding, xmm0-15; docs/jit-opt.md 8).
 send of a binary `opt_*` op, i.e. what is left when the op's own case in `run` did not
 apply) in JIT mode only: `SAW_FIXNUM` (two Fixnums: an overflow, a zero divisor, a
 redefined operator), `SAW_FLONUM` (two flonums), `SAW_FLOAT` (Floats and Fixnums otherwise),
-`SAW_OTHER`.  `Vm::opt_float` (5.3) writes `SAW_FLONUM` / `SAW_FLOAT` for the Float ops it
-does without the send.  (Since 5.3: two flonums whose send ran are `SAW_FLOAT` but for `==` /
+`SAW_OTHER`.  `Vm::opt_float` (5.3) writes `SAW_FLONUM` for the Float ops it does without
+the send, and for a Fixnum (|n| <= 2^53) with a flonum `SAW_FIX_FLO` or `SAW_FLO_FIX` (which
+operand is the Fixnum; `SAW_FLOAT` before jito3-float's stage 4: the builder reads the two
+as `SAW_FLOAT` where it does not type the site, docs/jit-opt.md 9).  (Since 5.3: two flonums whose send ran are `SAW_FLOAT` but for `==` /
 `!=`; `run` does flonum ops itself in JIT mode, unseen; flonum sites are typed.)  Not 0 is the bit "its send ran".  **`run`'s own cases record nothing**, so
 that `--jit` off, and the interpreter's fast paths under `--jit`, cost what they did
 (`opt_send` tests `jit.opts.on`: 3 instructions on a path of some 450): the profile cannot

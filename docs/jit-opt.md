@@ -607,3 +607,171 @@ identity of one double in two registers (`same_place`): no stage-2 program can s
 since a `Double` has no word use.  The part of the gain that each of the three causes
 above gives.  The variant that keeps the flonum test for `Double`s.
 
+## 9. O3, stages 3 and 4 as built (jito3-float, 2026-12-23)
+
+The rest of 4.4, on stage 2 (8).  No new `unsafe`.  One new KASSAN instruction,
+`int_to_float` (a conversion of a Fixnum; there is still no `Box` / `Unbox`: which values
+are doubles is `Kfunc::repr`, and the lowering makes the conversions).
+
+**Stage 3: a block's parameter is a double** (bd8f782).  `kassan::Doubles` holds what makes
+a set of values the `Repr::Double`s of a function; `opt/repr.rs` takes the most that hold
+together (it starts from every float result and every parameter and takes out what breaks
+a rule, until nothing does), and `kassan::verify` asks the same questions of the result.
+
+* A double is a `float_*` or `int_to_float` result, or a parameter of a block other than
+  the first that every edge into the block has an argument for.
+* A parameter is a double if each argument is (a) a flonum constant, (b) a value with a
+  `guard_flonum` in the edge's block or one that dominates it, or (c) a double that
+  nothing reads after the edge and that the edge passes once (**one owner**: see below).
+  The pass also takes out a parameter that no double comes into (its arguments have
+  words: making their doubles on the edge and the word again later gains nothing).
+* A double is read by float ops, by snapshots (`Place::Double`, in one register only),
+  and as the argument of an edge into a parameter that is a double.  An instruction of
+  the interpreter (`Interp`, `Call`, `float_* or interp`, a `Try`'s, `return`) reads its
+  **word**, if nothing reads the value after it.  Not a guard, a Fixnum op, a branch or
+  an edge into a parameter with a word.
+* The lowering: a double parameter is an `F64` parameter of TOSSAN with no home
+  (`Lower::check` allows that); `Lower::edge` gives it the double of its argument
+  (`Fconst`, the flonum's decoding, or the double it is).  `Lower::word` makes the word
+  where the interpreter reads it: `box_float`, and for a double with no flonum a call of
+  `Vm::jit_new_float` (cold; `jit_new_float_top` in a body that is not native, which has
+  no frame record of its own to bring up to date).
+
+**One Float of one double.**  A Float that is no flonum is an object: CRuby's `equal?`
+tells two apart (`a = x * y; [a, a]`: one object; `x * y` twice: two).  So a double may
+become a word once: at the one instruction that reads its word (the last thing that reads
+the value), or at an exit taken before that (the body ends there).  An edge hands the
+double on to the parameter (c), which is then the one that may be made a word.  A value
+that would need two words (read by the interpreter and again later, passed twice, in two
+registers of a snapshot) is not a double: it has its word from its op, as in stage 2.
+`jit_exit_box`'s branch for one double in two registers is gone (a `debug_assert`).
+
+**The allocation is in machine code, so a collection is.**  `jit_new_float` sets `frames`
+and `sp` as `jit_exit_box` does and calls `new_float_object`.  What is live across the call
+is in its register of the frame (jissan's rule for a value with a home that lives across
+a call) or is a double (xmm or the native frame: no root).  A word made just before, for
+the same instruction, has the double's register as its home.
+
+**Not as 4.4 has it: a result's word is made by its op, not where it is needed.**  Built
+first the other way (every float result a double, its word made late or, with a word, by
+a call instead of leaving) and measured: nbody 4,282.0M -> 4,327.3M (+45M).  jissan's
+allocator cuts the range of every value that is live across a call *where the call stands
+in the layout*, also when the call is in a cold block that the fast path jumps over: each
+such call costs a store and a reload of the values around it.  So: a float **result**
+that the interpreter reads has its word from its op, which leaves if there is no flonum
+(stage 2); only a **parameter**'s word is made late (what goes round a loop pays once,
+after the loop).  With that nbody is 4,283.0M.  To do: a call that the allocator need not
+cut for (the callee saves every register), then results too (todo).
+
+**Stage 4: a Fixnum with a flonum** (bd8f782).
+
+* The interpreter's own case (`Vm::opt_float`) does `+ - * /` and `< <= > >=` on a flonum
+  and a Fixnum with |n| <= 2^53 as doubles, and the send otherwise.  2^53 is where a
+  double holds every Integer: there the double is the Integer, so the op on doubles is
+  the op on the numbers, for the comparisons too.  (CRuby adds with `(double)n` for any
+  Fixnum but compares exactly: `9007199254740992.0 < 9007199254740993` is true, and the
+  doubles are equal.  The JIT takes the same range as the interpreter, for both.)
+* The profile has two new bits, `SAW_FIX_FLO` and `SAW_FLO_FIX` (which operand is the
+  Fixnum; `opt_float` recorded `SAW_FLOAT` for both before).  `Build::typed_at`: a site
+  that saw one of the two and nothing else, or was never run and has one sure operand of
+  each class, is typed (not in a function's last body); a site with more is as with
+  `SAW_FLOAT` before.
+* KASSAN: `guard_fixnum` of the one operand, `guard_flonum` of the other,
+  `guard_not_redefined` of the **receiver's** class, `vN = int_to_float v @state`, and the
+  `float_*` op.  `int_to_float` leaves unless |n| <= 2^53 (`sar`, `add 2^53`, an unsigned
+  compare with 2^54, `cvtsi2sd`); its result has no register and is always a double.  Of
+  a constant, the lowering computes it (`Fconst`); the instruction is still there, under
+  the op's snapshot, so that the constant's register is live in that snapshot (the
+  interpreter's op reads it if the op leaves: found by tests/rb/jit_float_mixed.rb, where
+  `x * 2` read nil after an exit).  A comparison that cannot leave has a `const` instead.
+* `Build::hoist` takes each operand's class (a loop of mixed ops alone has its guards
+  before it).  `Vm::jit_exit_learn`: an exit at a site typed this way is given up as for
+  flonums (two Fixnums there are recorded; anything else the interpreter's send records).
+* `==` / `!=` of a Fixnum and a Float, `%`, `**`, `divmod`, `Float#coerce`: the
+  interpreter's op, as before.
+
+**instructions:u**, min of 3, master 315f990's binary -> bd8f782 (the stage 2 column of 8
+is between them; the branch has master 903e2e9 merged since):
+
+| bench | `--jit` before | after | | no JIT before | after |
+|---|---:|---:|---:|---:|---:|
+| fib | 1,213,608,730 | 1,213,614,960 | +6,230 | 9,916,641,198 | 9,916,642,158 |
+| tak | 4,434,832,928 | 4,434,842,976 | +10,048 | 32,558,576,104 | 32,558,577,178 |
+| loop | 568,747,593 | 568,753,630 | +6,037 | 5,717,761,617 | 5,717,762,775 |
+| gcd | 783,445,899 | 783,456,928 | +11,029 | 7,023,550,949 | 7,023,552,376 |
+| Optcarrot | 25,478,948,886 | 25,480,255,357 | +0.005 % | 45,336,712,572 | 45,342,749,496 |
+| nbody | 4,669,776,311 | 4,282,971,735 | −8.28 % | 14,240,677,486 | 14,240,679,951 |
+| mandelbrot | 1,680,154,150 | 235,800,879 | −85.97 % | 6,911,389,096 | 6,911,390,460 |
+| binary_trees | 5,120,832,296 | 5,120,855,528 | +23,232 | 7,135,767,074 | 7,135,767,958 |
+| alloc_small | 11,571,371,297 | 11,571,430,822 | +59,525 | 12,068,264,458 | 12,068,266,589 |
+| blocks | 1,753,928,258 | 1,753,946,011 | +17,753 | 3,393,658,946 | 3,393,660,061 |
+| yield | 1,292,100,249 | 1,292,110,343 | +10,094 | 5,482,082,191 | 5,482,083,014 |
+
+`p 1`: 17,652,799 -> 17,653,324; with `--jit` 18,330,280 -> 18,330,615 (min of 3, measured
+together).  mandelbrot from stage 2: 628,222,246 -> 235,800,879.
+
+**A turn of mandelbrot's inner loop: 69.0 -> 29.0 instructions** (8's method: the run with
+`max_iter` 1000 less the run with 100, 1,817,969,068 − 235,966,075, over 54,541,787
+turns).  `mandel_row`'s last body has no `interp` and no `float_* or interp`: `zr` and `zi`
+are parameters of the inner loop's header as doubles, `2.0 * x / w - 1.5` is
+`int_to_float` and float ops (`doubles 22`), and the body takes no exit in the run but its
+last.  Left in a turn: the 9 float ops and the compare, the counter's add with its
+overflow check, the two compares and branches of the loops, moves between xmm registers
+on the back edge.  `int_to_float` of `w` is computed again for every pixel (no CSE yet).
+
+**Why nbody lost 8.3 % in stage 2** (asked after 8; nothing in stages 3 and 4 changes
+nbody: its loops call `Math.sqrt` and read attributes, so no parameter is a double and the
+same 20 values are).  The last body of `advance` has 30 float results; 20 are doubles: 17
+of the 24 in the pair loop's block and 3 of the 6 in the block that moves a body
+(counted in `--jit-dump=kassan`: the values that a snapshot has as `double #n`, by
+block).  A step runs the first block 10 times and the second 5: 185 results a step
+that get no word.  The run has about 220,000 steps (2,199,931 sends of `Math.sqrt`, 10 a
+step), and 387.7M instructions less is 1,762 a step: **9.5 instructions for each result
+that is not boxed**.  That is the size of what the lowering emits for a word (the bits out
+of the xmm register, the rotation, the test for a flonum with its branch, and the store
+into the frame's register, which every value that lives across one of the loop's calls
+gets); which of these instructions it is was not measured one by one.
+
+**The findings of 8, after this.**
+
+* `zr`, `zi` go round the loop as words: no more (above).
+* An exit that makes a Float object teaches the profile, and the next body has
+  `float_* or interp` at the op it resumed at: still so.  Such an op reads its operands'
+  words; a double parameter that it reads last stays a double (its word is made there, by
+  the call if there is no flonum), a result does not.  Built and taken out again: a pass
+  that turns `float_* or interp` whose operands are proved Floats back into the typed op.
+  It needs the result not to leave for want of a flonum, or the body leaves at that op
+  for ever (the profile has nothing new to learn there), and a result with a word leaves
+  (above).  It waits for the same call as results do.
+* `same_place` (one double in two registers) could be made always false with no test
+  failing: the case cannot arise any more (the rule above, and the verifier's test of
+  it), and the branch is gone.
+* Exit stress: the box counts are of `GARUBY_JIT_EXIT_STRESS` 6, 7 and 8 for
+  jit_float_flow.rb (with 2 and 3 no exit is taken with a double alive there; 3 is what
+  jit_float_exit.rb is built for).
+
+**Tests.**  Unit tests of `Doubles` through the verifier (kassan.rs `doubles`: the word
+read as the last use or before it, by an instruction that may leave, two registers) and
+of the pass (opt/mod.rs `doubles`: an edge into a parameter that `return` reads).
+tests/rb/jit_float_flow.rb and jit_float_mixed.rb against CRuby master's output, in
+tests/run.rs (`jit_float_flow`, `jit_float_mixed`): thresholds 1, 3 and 30, GC stress, exit
+stress 3, 6, 7, 8, `GARUBY_JIT_OPT=0`; `jit_float_flow` checks that Floats are made at
+exits (as flonums and as objects) and in machine code (more than 15 objects, also under
+GC stress).  flow: accumulators read after their loop, by `return`, in an Array, an ivar,
+an argument, `binding`, a block, the message of an exception raised in the turn; `equal?`
+of the same value at two places; a local that is a Float on one branch and an Integer on
+the other; the loop entered while it runs (OSR); Integers, Rationals and nil at the same
+sites; `Float#*` redefined.  mixed: 15 Floats (flonums and not, NaN, infinities, both
+zeros, 2^53, 2^62) with 15 Integers (0, ±1, 2^53 − 1, 2^53, 2^53 + 1, 2^62 − 1, −2^62,
+2^62, 2^64, −2^70) through every typed op both ways round, constants, loops whose counter
+is an operand, then `Float#coerce`, `Integer#+`, `Float#*`, `Integer#<`, `Integer#*`
+redefined one after the other.  Then bodies that saw a flonum and a small Fixnum only, called
+at 2^53 − 1, 2^53, 2^53 + 1 and 2^62 − 1 (the comparisons tell `int_to_float`'s range), and
+in flow two loops in a row whose Floats the second takes over (`two_loops`, `twice`).
+
+**The fuzzer** (generator 7ff95e0: `st_fflow`, Floats that leave a loop as objects and a
+Float with an Integer at 2^53), the binary of bd8f782: seeds 130001-131000, 700001-701000
+and 820001-821000 have no crash; one seed of 3,000 is counted `jit` (820897), and is the
+interpreter's bug, not the JIT's: a method with a required and a rest parameter whose
+value is nil, called with a splat, returns a value of the caller's frame without `--jit`
+(master 315f990's binary too; `tools/jitfuzz/found/interp_splat_call_nil_result.rb`, todo).

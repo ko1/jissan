@@ -144,6 +144,71 @@ def many(x, y, n)
   [a.size, a.uniq.size, a[0], a[-1], a.sum, a[0].equal?(a[0])]
 end
 
+# one loop's Float into the next: read after the edge (s), or passed on as two locals (a, b);
+# the second loop has an op of the interpreter's, so no guard stands before it
+def two_loops(x, y, n, m)
+  s = x
+  i = 0
+  while i < n
+    s = s * y
+    i += 1
+  end
+  u = s
+  j = 0
+  q = []
+  while j < m
+    u = u + x
+    q << j
+    j += 1
+  end
+  [s, u]
+end
+
+def twice(x, y, n, m)
+  s = x
+  i = 0
+  while i < n
+    s = s * y
+    i += 1
+  end
+  a = s
+  b = s
+  j = 0
+  q = []
+  while j < m
+    a = a + x
+    b = b - x
+    q << j
+    j += 1
+  end
+  [a, b]
+end
+
+# the op of a `begin` reads the Float that the code after it reads too
+def tried(x, y, n)
+  s = x
+  i = 0
+  r = nil
+  while i < n
+    s = s * y
+    begin
+      r = binding.local_variable_get(:s)
+    rescue
+      r = 0
+    end
+    i += 1
+  end
+  [r.equal?(s), r, s]
+end
+
+same2 = ->(r) { [r[0].equal?(r[1]), r] }
+# flonums only until the bodies are made (no site sees another Float), then Floats that are
+# none, made of the loops' doubles after them: one object, if the second loop does not turn
+40.times { |k| two_loops(1.0e30, 1.0e30, 1, k % 2); twice(1.0e30, 1.0e30, 1, k % 2) }
+[[1.0e30, 1.0e30], [-1.0e30, 1.0e-30], [3.0e-30, 1.0e-30], [1.5, 2.5]].each do |x, y|
+  4.times { |k| p same2[two_loops(x, y, 3, k % 2)], same2[twice(x, y, 3, k % 2)], same2[two_loops(x, y, 4, 0)], same2[twice(x, y, 4, 0)], tried(x, y, 3) }
+end
+
 BIG.each do |x|
   BIG.each do |y|
     p acc(x, y, 3), acc2(x, y, 4), same(x, y), keep(x, y), give(x, y), ret(x, y, 5), merge(x, y, 7)

@@ -65,6 +65,28 @@ show = ->(v) { v.is_a?(Float) ? [v, 1.0 / v > 0] : v }
     p consts(x), loop_sum(x, 5), loop_int(x, 30), loop_lim(x + 4), loop_grow(x, 3)
   end
 end
+# bodies that have seen a flonum and a small Fixnum only, at the edge of what a double holds:
+# the doubles of 2^53 and 2^53 + 1 are equal, the numbers are not
+def e_lt(x, n) = x < n
+def e_le(n, x) = n <= x
+def e_gt(x, n) = x > n
+def e_ge(n, x) = n >= x
+def e_add(x, n) = x + n
+def e_loop(x, n, lim)
+  c = 0
+  while n < lim
+    c += 1 if x < n
+    c += 2 if n <= x
+    n += 1
+  end
+  c
+end
+40.times { e_lt(1.5, 3); e_le(3, 1.5); e_gt(1.5, 3); e_ge(3, 1.5); e_add(1.5, 3); e_loop(1.5, 0, 4) }
+[9007199254740992.0, -9007199254740992.0, 9007199254740994.0, 4611686018427387904.0].each do |x|
+  [9007199254740991, 9007199254740992, 9007199254740993, -9007199254740992, -9007199254740993, 4611686018427387903, -4611686018427387904].each do |n|
+    p [e_lt(x, n), e_le(n, x), e_gt(x, n), e_ge(n, x), e_add(x, n), e_loop(x, n - 2, n + 3)]
+  end
+end
 # then everything
 FS.each do |x|
   NS.each do |n|
