@@ -77,58 +77,76 @@ fn ruby_constants(vm: &mut Vm) {
     }
 }
 
-/// `Class#dup` / `Module#dup` (CRuby's rb_mod_init_copy): an unnamed class with the same superclass,
+/// A copy of a class or module (CRuby's rb_mod_init_copy): an unnamed class with the same superclass,
 /// modules, methods (and those of the singleton class), constants, class variables and instance variables.
-fn dup_class(vm: &mut Vm, c: ClassId, top: usize) -> Result {
+fn dup_class(vm: &mut Vm, c: ClassId, initialize_copy: bool, top: usize) -> Result {
     let k = &vm.classes[c.0 as usize];
     if k.is_singleton {
         return err(ClassId::TYPE_ERROR, "can't copy singleton class");
     }
     let (sup, is_module) = (k.superclass, k.is_module);
     let n = if is_module { vm.new_anon_module() } else { vm.new_anon_class(sup.unwrap_or(ClassId::OBJECT)) };
-    let k = &vm.classes[c.0 as usize];
-    let (includes, prepends, ivars, cvars) = (k.includes.clone(), k.prepends.clone(), k.ivars.clone(), k.cvars.clone());
-    let consts: Vec<(Sym, Value)> = k.constants.names().iter().map(|&s| (s, k.constants[&s])).collect();
-    let (meta, nmeta) = (k.meta, vm.classes[n.0 as usize].meta);
+    copy_class_contents(vm, c, n);
     let nk = &mut vm.classes[n.0 as usize];
-    (nk.includes, nk.prepends, nk.ivars, nk.cvars) = (includes, prepends, ivars, cvars);
     // Instances of the copy are made like those of `c` (a copy of String has String's body).
     if !is_module && !nk.ivars.iter().any(|(n, _)| *n == crate::insn::ALLOC_LIKE) {
         nk.ivars.push((crate::insn::ALLOC_LIKE, Value::class(c)));
     }
-    for (s, v) in consts {
-        nk.constants.insert(s, v);
-    }
-    // The copies belong to the new class (`super` and `owner` follow it).
-    let mut pairs = vec![(c, n)];
-    pairs.extend(meta.zip(nmeta));
-    for (from, to) in pairs {
-        let copies: Vec<(Sym, Method)> = vm.methods.iter().filter(|((k, _), _)| *k == from).map(|((_, m), v)| (*m, *v)).collect();
-        for (m, v) in copies {
-            let v = match v {
-                Method::Func(f, _, name, cref) => Method::Func(f, to, name, cref),
-                Method::Builtin(f, arity, _, name) => Method::Builtin(f, arity, to, name),
-                Method::Proc(i, _, name) => Method::Proc(i, to, name),
-                v => v,
-            };
-            vm.methods.insert((to, m), v);
-            if let Some(&vis) = vm.visibility.get(&(from, m)) {
-                vm.visibility.insert((to, m), vis);
-            }
-        }
-    }
-    vm.copy_const_places(c, n);
-    let private = vm.classes[c.0 as usize].constants.private_names().to_vec();
-    for s in private {
-        vm.classes[n.0 as usize].constants.set_private(s, true);
-    }
+    copy_metaclasses(vm, c, n)?;
     vm.serial += 1;
     if vm.jit.has_deps() {
         vm.jit_methods_changed(None);
     }
     let copy = Value::class(n);
-    vm.send(copy, intern("initialize_copy"), &[Value::class(c)], top)?;
+    if initialize_copy {
+        vm.send(copy, intern("initialize_copy"), &[Value::class(c)], top)?;
+    }
     Ok(copy)
+}
+
+fn copy_methods(vm: &mut Vm, from: ClassId, to: ClassId) {
+    let copies: Vec<(Sym, Method)> = vm.methods.iter().filter(|((k, _), _)| *k == from).map(|((_, m), v)| (*m, *v)).collect();
+    for (m, v) in copies {
+        let v = match v {
+            Method::Func(f, _, name, cref) => Method::Func(f, to, name, cref),
+            Method::Builtin(f, arity, _, name) => Method::Builtin(f, arity, to, name),
+            Method::Proc(i, _, name) => Method::Proc(i, to, name),
+            v => v,
+        };
+        vm.methods.insert((to, m), v);
+        if let Some(&vis) = vm.visibility.get(&(from, m)) {
+            vm.visibility.insert((to, m), vis);
+        }
+        if let Some(&place) = vm.attr_locs.get(&(from, m)) {
+            vm.attr_locs.insert((to, m), place);
+        }
+    }
+}
+
+fn copy_class_contents(vm: &mut Vm, from: ClassId, to: ClassId) {
+    let s = &vm.classes[from.0 as usize];
+    let (includes, prepends, ivars, cvars) = (s.includes.clone(), s.prepends.clone(), s.ivars.clone(), s.cvars.clone());
+    let constants: Vec<_> = s.constants.names().iter().map(|&name| (name, s.constants[&name])).collect();
+    let private = s.constants.private_names().to_vec();
+    let t = &mut vm.classes[to.0 as usize];
+    (t.includes, t.prepends, t.ivars, t.cvars) = (includes, prepends, ivars, cvars);
+    for (name, value) in constants {
+        t.constants.insert(name, value);
+    }
+    for name in private {
+        t.constants.set_private(name, true);
+    }
+    vm.copy_const_places(from, to);
+    copy_methods(vm, from, to);
+}
+
+fn copy_metaclasses(vm: &mut Vm, mut from: ClassId, mut to: ClassId) -> Result<()> {
+    while let Some(meta) = vm.classes[from.0 as usize].meta {
+        to = vm.singleton_class(Value::class(to))?;
+        copy_class_contents(vm, meta, to);
+        from = meta;
+    }
+    Ok(())
 }
 
 fn kernel(vm: &mut Vm) {
@@ -505,17 +523,24 @@ fn kernel(vm: &mut Vm) {
     // For the mutators written in Ruby: raises FrozenError (with the receiver) before they do anything.
     vm.def_private(kernel, "__check_frozen", 0, |vm, a| vm.recv_mut(&a));
     vm.def_private(kernel, "initialize_copy", 1, |vm, a| Ok(vm.recv(&a)));
-    // Plain objects, Strings and Ranges (Array and Hash have their own); the copy is not frozen, and no singleton class is carried over.
-    // `dup` sends initialize_dup(orig); `__copy0` (for clone, late.rb) sends nothing: clone sends initialize_clone itself.
+    // `__copy0` installs the singleton class before late.rb calls initialize_clone.
     fn dup_with(vm: &mut Vm, a: Args, hook: Option<Sym>) -> Result {
         let r = vm.recv(&a);
         if !r.is_object() {
-            return if let Kind::Class(c) = r.kind() { dup_class(vm, c, a.top()) } else { Ok(r) };
+            return if let Kind::Class(c) = r.kind() { dup_class(vm, c, hook.is_some(), a.top()) } else { Ok(r) };
         }
         let class = vm.real_class(vm.heap.class(r));
         // What a constructor is handed is a root of its allocation; `r` is read again after it.
         let copy = match vm.heap.kind(r) {
             HeapKind::Plain => vm.new_object(class),
+            HeapKind::Array => {
+                let elements = vm.array(r).unwrap().to_vec();
+                vm.new_array_of(class, elements)
+            }
+            HeapKind::Hash => {
+                let hash = vm.hash(r).unwrap().clone();
+                vm.new_external(class, hash)
+            }
             HeapKind::String => {
                 let s = vm.heap.string(r).unwrap().to_vec();
                 vm.new_string_of(class, s)
@@ -544,15 +569,23 @@ fn kernel(vm: &mut Vm) {
             _ => return err(ClassId::TYPE_ERROR, format!("can't dup {}", vm.class_name(class))),
         };
         vm.heap.copy_slots(vm.recv(&a), copy);
-        vm.push_root(copy);
         let copy = match hook {
             Some(h) => {
+                vm.push_root(copy);
                 let r = vm.send(copy, h, &[vm.recv(&a)], a.top());
                 let copy = vm.pop_root();
                 r?;
                 copy
             }
-            None => vm.pop_root(),
+            None => {
+                let from = vm.heap.class(vm.recv(&a));
+                if vm.classes[from.0 as usize].is_singleton {
+                    let to = vm.singleton_class(copy)?;
+                    copy_class_contents(vm, from, to);
+                    copy_metaclasses(vm, from, to)?;
+                }
+                copy
+            }
         };
         Ok(copy)
     }
@@ -1077,7 +1110,7 @@ fn alloc_kind(vm: &Vm, c: ClassId) -> Option<HeapKind> {
 fn new_of_kind(vm: &mut Vm, c: ClassId, kind: HeapKind) -> Value {
     match kind {
         HeapKind::Exception => {
-            let data = ExceptionData { msg: vm.class_name(c).to_string(), backtrace: Vec::new(), jump: None };
+            let data = ExceptionData { msg: vm.class_display(c), backtrace: Vec::new(), jump: None };
             vm.new_exception(c, data, &[])
         }
         HeapKind::String => vm.new_string_of(c, Vec::new()),
@@ -1704,7 +1737,7 @@ fn string_aref(vm: &mut Vm, a: Args) -> Result {
     let n = text.chars().count() as i64;
     // The characters [start, start + len), or None (nil).
     let span: Option<(i64, i64)> = if a.argc == 2 {
-        let (start, len) = (int_at(vm, &a, 0)?, int_at(vm, &a, 1)?);
+        let (start, len) = (num2long(vm, &a, 0)?, num2long(vm, &a, 1)?);
         let start = if start < 0 { start + n } else { start };
         (len >= 0 && (0..=n).contains(&start)).then(|| (start, len.min(n - start)))
     } else if let Some((b, _, excl)) = vm.heap.range(i) {
@@ -1722,7 +1755,7 @@ fn string_aref(vm: &mut Vm, a: Args) -> Result {
         let k = if i.as_fixnum() < 0 { i.as_fixnum() + n } else { i.as_fixnum() };
         (0..n).contains(&k).then_some((k, 1))
     } else {
-        let k = int_at(vm, &a, 0)?;
+        let k = num2long(vm, &a, 0)?;
         let k = if k < 0 { k + n } else { k };
         (0..n).contains(&k).then_some((k, 1))
     };

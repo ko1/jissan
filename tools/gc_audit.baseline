@@ -1,17 +1,17 @@
 # ruby tools/gc_audit.rb --update (the places of --all that were read; see gc_audit.rb)
 2 array.rs array: `c` block_yield
 1 array.rs array: `class` check_array_type
-1 array.rs array: `i` int_at
+1 array.rs array: `i` num2long
 1 array.rs array: `i` yield_block
-1 array.rs array: `n` int_at
+1 array.rs array: `n` num2long
 1 array.rs array: `r` block_call
 1 array.rs array: `r` new_array
 1 array.rs array: `rows` new_array
 1 array.rs array: `rs` new_hash
-1 array.rs array: `s` int_at
+1 array.rs array: `s` num2long
 1 array.rs array: `s` yield_block
-1 array.rs array_more: `block` int_arg
-1 array.rs array_more: `class` int_arg
+1 array.rs array_more: `block` num2long
+1 array.rs array_more: `class` num2long
 1 array.rs array_more: `i` yield_block
 1 array.rs array_more: `rs` new_hash
 1 array.rs array_more: `s` yield_block
@@ -23,6 +23,9 @@
 1 array.rs ary_cmp: `rv` compare_or_none
 1 array.rs ary_cmp: `v` compare_or_none
 1 array.rs compare: `msg` send
+1 array.rs delete: `last` send
+1 array.rs delete: `read` send
+1 array.rs delete: `write` send
 1 array.rs enum_minmax: `at` pair_cmp
 1 array.rs enum_minmax: `mn` pair_cmp
 1 array.rs enum_minmax: `mx` pair_cmp
@@ -252,7 +255,7 @@
 1 builtins.rs string: `x` check_array_type
 1 builtins.rs string_aref: `excl` int_at_value
 1 builtins.rs string_aref: `i` send
-1 builtins.rs string_aref: `text` int_at
+1 builtins.rs string_aref: `text` num2long
 1 builtins.rs string_more: `from` str_at
 1 builtins.rs string_more: `pieces` new_array
 1 builtins.rs string_more: `r` new_string

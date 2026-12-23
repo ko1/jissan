@@ -183,10 +183,12 @@ pub(crate) fn binop(vm: &mut Vm, a: &Args, op: &str) -> Result {
 
 /// A unary Integer method on a Bignum receiver.
 pub(crate) fn unary(vm: &mut Vm, a: &Args, name: &str) -> Result {
-    let x = vm.big_of(vm.recv(a)).unwrap();
+    let recv = vm.recv(a);
+    let x = vm.bignum_of(recv).unwrap();
     let one = BigInt::from_i64(1);
     let r = match name {
         "-@" => x.neg(),
+        "abs" | "magnitude" if !x.neg => return Ok(recv),
         "abs" | "magnitude" => x.abs(),
         "succ" | "next" => x.add(&one),
         "pred" => x.sub(&one),

@@ -356,12 +356,12 @@ class Complex < Numeric
   end
 
   def to_i
-    __exact_zero_imag("Integer")
+    raise RangeError, "can't convert #{self} into Integer" if @image.is_a?(Float) || @image != 0
     @real.to_i
   end
 
   def to_f
-    __exact_zero_imag("Float")
+    raise RangeError, "can't convert #{self} into Float" if @image.is_a?(Float) || @image != 0
     @real.to_f
   end
 
@@ -386,32 +386,33 @@ class Complex < Numeric
 end
 
 module Kernel
-  def Complex(a, b = nil, exception: true)
+  def Complex(a, b = (missing = true), exception: true)
     raise ArgumentError, "expected true or false as exception: #{exception.inspect}" unless exception == true || exception == false
-    if a.is_a?(String)
-      c = Complex.__parse(a, true)
-      raise ArgumentError, "invalid value for convert(): #{a.inspect}" unless c || !exception
-      a = c
-      return nil unless a
+    begin
+      raise TypeError, "can't convert nil into Complex" if !missing && b.nil?
+      if a.is_a?(String)
+        c = Complex.__parse(a, true)
+        raise ArgumentError, "invalid value for convert(): #{a.inspect}" unless c || !exception
+        a = c
+        return nil unless a
+      end
+      return Complex.__conv(a) if missing
+      if b.is_a?(String)
+        c = Complex.__parse(b, true)
+        raise ArgumentError, "invalid value for convert(): #{b.inspect}" unless c || !exception
+        b = c
+        return nil unless b
+      end
+      if a.is_a?(Complex) || b.is_a?(Complex)
+        return Complex.__conv(a) + Complex.__conv(b) * Complex::I
+      end
+      a = Complex.__check(a)
+      b = Complex.__check(b)
+      Complex.__new(a, b)
+    rescue TypeError, ArgumentError
+      raise if exception
+      nil
     end
-    if b.is_a?(String)
-      c = Complex.__parse(b, true)
-      raise ArgumentError, "invalid value for convert(): #{b.inspect}" unless c || !exception
-      b = c
-      return nil unless b
-    end
-    if b.nil?
-      return Complex.__conv(a)
-    end
-    if a.is_a?(Complex) || b.is_a?(Complex)
-      return Complex.__conv(a) + Complex.__conv(b) * Complex::I
-    end
-    a = Complex.__check(a)
-    b = Complex.__check(b)
-    Complex.__new(a, b)
-  rescue TypeError, ArgumentError
-    raise if exception
-    nil
   end
   private :Complex
 
