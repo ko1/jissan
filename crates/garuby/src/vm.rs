@@ -3182,6 +3182,10 @@ impl<'p> Vm<'p> {
         if code.rest_or_post {
             let given = self.ec.regs[a.at + 1..end].to_vec();
             self.lay_out_params(id, a.at, &given, keywords);
+            // Those past the parameters go to `*rest` (or a post parameter): the code takes the
+            // other registers of the frame for nil.
+            let rest = (a.at + 1 + code.nparams as usize).min(a.at + frame);
+            self.ec.regs[rest..a.top().min(a.at + frame).max(rest)].fill(Value::NIL);
         } else {
             self.ec.regs[end..a.at + 1 + npos].fill(Value::UNDEF);
             if code.kw {
