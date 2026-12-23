@@ -51,6 +51,18 @@ fn ruby_programs_under_gc_stress() { run_programs(&[("GARUBY_GC_STRESS", "1")]) 
 #[test]
 fn ruby_programs_with_a_small_heap() { run_programs(&[("GARUBY_GC_THRESHOLD_MIN", "65536")]) }
 
+/// The programs written for the rooting rule (`gc_root_*`), with a collection also where a GC
+/// point is one only on some paths (`GARUBY_GC_STRESS_CALLS`, docs/gc.md "Validation"), with
+/// and without machine code.  A checking build only: another refuses the variable.
+#[test]
+fn gc_root_programs_under_stress_calls() {
+    if cfg!(any(debug_assertions, feature = "gc_check")) {
+        let env = [("GARUBY_GC_STRESS", "1"), ("GARUBY_GC_STRESS_CALLS", "1")];
+        run_programs_named(&env, "gc_root_");
+        run_programs_named(&[env[0], env[1], JIT[0], JIT[1]], "gc_root_");
+    }
+}
+
 /// The same without the `opt_*` instructions (their sends instead): the output must not change.
 #[test]
 fn ruby_programs_without_opt() { run_programs(&[("GARUBY_NO_OPT", "1")]) }

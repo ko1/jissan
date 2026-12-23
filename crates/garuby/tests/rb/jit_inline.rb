@@ -385,3 +385,36 @@ end
 p ops(V.new(1, 2), 60) {}
 p(ops(V.new(1, 2), 60) { class Integer; def ^(o) = [:xor, o]; end })
 p(ops(V.new(1, 2), 60) { class TrueClass; def ! = :no; end })
+
+# 13. `send` of a Symbol: in a clone (the callee is not inlined, or finished by the interpreter),
+# and of a method that is inlined elsewhere
+class Sy
+  def one(x) = x + 1
+  def via(x) = send(:one, x)
+  def seldom(x, f)
+    return send(f, x) if f
+    x
+  end
+  def two(x) = one(x) + one(x)
+end
+def syms(o, n)
+  r = []
+  i = 0
+  while i < n
+    a = o.via(i)
+    b = o.seldom(i, i % 20 == 19 ? :one : nil)
+    c = o.send(:two, i)
+    d = o.two(i)
+    r << [a, b, c, d] if i % 19 == 0 || i > n - 4
+    yield i
+    i += 1
+  end
+  r
+end
+p syms(Sy.new, 60) { }
+p(syms(Sy.new, 60) { |i| class Sy; def one(x) = x * 10; end if i == 57 })
+begin
+  syms(Sy.new, 60) { |i| class Sy; def one(x) = raise("one #{x}"); end if i == 57 }
+rescue => e
+  p e.message, lines(e.backtrace)
+end

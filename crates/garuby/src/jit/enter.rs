@@ -123,6 +123,7 @@ op_entries! {
     jit_new_float_top(bits: id, frame: id);
     jit_yield(frame: id, regs: id, at: id, argc: id);
     jit_finish_clone(n: slot, frame: slot);
+    jit_send_sym(frame: id, regs: id, at: id, x: Value::from_raw, sn: id);
     jit_do_send(pc: id, frame: id, regs: id, func: id);
     jit_do_ltlt(pc: id, frame: id, regs: id, func: id);
     jit_do_plain(pc: id, frame: id, regs: id, func: id);

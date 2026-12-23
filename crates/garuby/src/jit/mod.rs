@@ -286,6 +286,7 @@ pub struct Helpers {
     pub yield_block: usize,
     /// `enter::jit_finish_clone`.
     pub finish: usize,
+    pub send_sym: usize,
     /// By `DIRECT_*`.
     pub direct: [usize; 10],
     /// The offset of `Vm::redefined[0]` (16-bit entries), Integer's bit and Float's.
@@ -338,6 +339,7 @@ fn helpers(native: bool, stats: bool, heap: bool) -> Helpers {
         array_element: addr(enter::jit_array_element as *const ()),
         yield_block: addr(enter::jit_yield as *const ()),
         finish: addr(enter::jit_finish_clone as *const ()),
+        send_sym: addr(enter::jit_send_sym as *const ()),
         direct: [
             addr(enter::jit_do_send as *const ()),
             addr(enter::jit_do_ltlt as *const ()),
@@ -458,6 +460,32 @@ impl Options {
     }
 }
 
+/// An entry of `Jit::sym_sends`: `send(:name, ...)` of `argc - 1` arguments to an object of
+/// `class` calls the function `func` by the cell `cell` (`NO_CELL`: no method that machine
+/// code may call), while `Vm::serial` is `serial` (docs/jit.md 5.16).  No value of the heap.
+#[derive(Clone, Copy)]
+pub(crate) struct SymSend {
+    pub(crate) serial: u64,
+    pub(crate) class: crate::value::ClassId,
+    pub(crate) name: crate::insn::Sym,
+    pub(crate) argc: u32,
+    pub(crate) func: crate::insn::FuncId,
+    pub(crate) owner: crate::value::ClassId,
+    pub(crate) mid: crate::insn::Sym,
+    pub(crate) cref: u32,
+    pub(crate) cell: u32,
+    /// The function's frame (registers).
+    pub(crate) frame: u32,
+}
+
+pub(crate) const NO_CELL: u32 = u32::MAX;
+/// The entries of `Jit::sym_sends` (Optcarrot's CPU sends about 60 Symbols to one class).
+pub(crate) const SYM_SENDS: usize = 256;
+
+/// `Jit::sym_sends`: made when the first entry is.
+#[derive(Default)]
+pub(crate) struct SymSends(pub(crate) Vec<SymSend>);
+
 /// The JIT's state in the VM.
 #[derive(Default)]
 pub struct Jit {
@@ -562,6 +590,9 @@ pub struct Jit {
     /// a frame run by a `run` of its own: one an op pushed, one that left its body, the thunk's
     /// (each may be a body's again: `run_jit`); how often `run_jit` called a body.
     pub(crate) ran: [u64; 6],
+    /// `Vm::jit_send_sym`: by a hash of the receiver's class and the Symbol; the frames it pushed.
+    pub(crate) sym_sends: SymSends,
+    pub(crate) sym_sent: u64,
     /// `Vm::jit_yield`: the blocks it gave machine code to call, and those it left to the
     /// interpreter.
     pub(crate) yielded_by_helper: (u64, u64),
@@ -763,6 +794,10 @@ impl Jit {
         }
     }
 
+    /// What the cell `c` holds.
+    #[inline]
+    pub(crate) fn cell_now(&self, c: u32) -> usize { self.cells.0[c as usize] }
+
     /// After `func` got a body or lost it.
     pub(crate) fn refresh_cells(&mut self, func: u32) {
         for c in 0..self.cell_keys.len() {
@@ -943,7 +978,8 @@ impl<'p> Vm<'p> {
             kassan::verify(&k).map_err(|e| format!("invalid KASSAN: {}", e.join("; ")))?;
         }
         // A plain `yield` calls the block's body natively (`Vm::jit_yield`): as a native call.
-        let yields = code.ops.iter().any(|o| matches!(o.get(), Op::InvokeBlock(.., false)));
+        // (and a `send` of a Symbol the method's: `Vm::jit_send_sym`)
+        let yields = !k.sym_sends.is_empty() || code.ops.iter().any(|o| matches!(o.get(), Op::InvokeBlock(.., false)));
         let native = !k.calls.is_empty() || yields || self.jit.cell_keys.iter().any(|c| c.0 == f.0) || self.jit.yielded.get(f.0 as usize).is_some_and(|y| *y);
         // The operators its typed ops need not redefined: patch points, unless one is now.
         let mut redef: Vec<(u8, u16)> = Vec::new();
@@ -1103,6 +1139,7 @@ impl<'p> Vm<'p> {
         let made: usize = j.fills.iter().map(|&n| n as usize).sum();
         s += &format!("jit: frame records: {} call sites; about {} made by helpers; {} functions whose callers write them\n", j.descs.iter().filter(|d| !d.block).count(), made, j.full.iter().filter(|f| **f).count());
         s += &format!("jit: yields: {} sites call the cell of the block they expect; the helper gave {} other blocks to call and left {} to the interpreter\n", j.descs.iter().filter(|d| d.block).count(), j.yielded_by_helper.0, j.yielded_by_helper.1);
+        s += &format!("jit: sends of a Symbol: the helper gave {} methods to call, by {} entries of its cache\n", j.sym_sent, j.sym_sends.0.iter().filter(|e| e.serial != 0).count());
         s += &format!("jit: bodies entered by the interpreter's loop {} times, called for a frame Rust code pushed {} times ({} of them a block in a builtin's loop); frames machine code had run by `run`: {} an op pushed, {} that left their body, {} called through the thunk\n", j.ran[0], j.ran[4] + j.ran[5], j.ran[5], j.ran[1], j.ran[2], j.ran[3]);
         // The calls of `jit_op`, by the op's name, and the sites that made most.
         let mut by_op: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();

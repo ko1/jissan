@@ -1050,7 +1050,13 @@ impl<'p> Vm<'p> {
         self.check_frozen(r)?;
         Ok(self.ec.regs[a.at])
     }
-    pub fn arg(&self, a: &Args, i: usize) -> Value { self.ec.regs[a.at + 1 + i] }
+    pub fn arg(&self, a: &Args, i: usize) -> Value {
+        // A checking build: an argument that was not given is no register of the call (what an
+        // earlier call left there, maybe a stale reference).
+        #[cfg(any(debug_assertions, feature = "gc_check"))]
+        assert!(i < a.argc, "argument {i} of {} read by {}", a.argc, self.ec.frames.last().map_or(String::new(), |f| self.method_label(f.method.0, f.method.1)));
+        self.ec.regs[a.at + 1 + i]
+    }
     pub fn push_root(&mut self, v: Value) -> usize {
         self.ec.roots.push(v);
         self.ec.roots.len() - 1
@@ -1080,14 +1086,40 @@ impl<'p> Vm<'p> {
         }
     }
 
-    /// `GARUBY_GC_STRESS_CALLS` (a checking build): a call from Rust collects before it, so the
-    /// caller's Rust variables are stale after it even when the callee allocates nothing.
-    /// `vals`: what the callee gets.
-    #[cold]
-    #[inline(never)]
-    fn collect_at_call(&mut self, mut vals: Vec<Value>) -> Vec<Value> {
-        self.collect(ClassId::OBJECT, &mut vals);
+    /// `GARUBY_GC_STRESS_CALLS` (the macro `gc_point!`, a checking build): a collection where a
+    /// function may reach one on a path it is not taking (a call whose callee allocates
+    /// nothing, a conversion of what needs none), so that what its callers keep in Rust
+    /// variables across it is stale every time.  `vals`: the function's own references, which
+    /// it goes on with.
+    #[cfg(any(debug_assertions, feature = "gc_check"))]
+    #[inline]
+    pub(crate) fn gc_point<const N: usize>(&mut self, mut vals: [Value; N]) -> [Value; N] {
+        if self.heap.stress_calls() {
+            self.collect(ClassId::OBJECT, &mut vals);
+        }
         vals
+    }
+
+    /// `gc_point` before a call whose receiver and arguments are in `regs[at..end]` (they may
+    /// be past `sp`).
+    #[cfg(any(debug_assertions, feature = "gc_check"))]
+    pub(crate) fn gc_point_regs(&mut self, at: usize, end: usize) {
+        if self.heap.stress_calls() {
+            let mut vals = self.ec.regs[at..end].to_vec();
+            self.collect(ClassId::OBJECT, &mut vals);
+            self.ec.regs[at..end].copy_from_slice(&vals);
+        }
+    }
+
+    /// `gc_point` by a helper of machine code that pushed frame `at`: `sp` is the frame's
+    /// (machine code keeps none, jit/rt.rs `jit_sp`).
+    #[cfg(any(debug_assertions, feature = "gc_check"))]
+    pub(crate) fn gc_point_frame(&mut self, at: usize) {
+        if self.heap.stress_calls() {
+            let f = &self.ec.frames[at];
+            self.ec.sp = f.base as usize + self.codes[f.func.0 as usize].frame as usize;
+            self.collect(ClassId::OBJECT, &mut ());
+        }
     }
 
     /// A checking build, before a collection: names the frame and the register (or the root)
@@ -1921,6 +1953,7 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     pub(crate) fn hook(&mut self, recv: Value, name: &str, arg: Value, top: usize) -> Result<()> {
+        gc_point!(self, recv, arg);
         match self.lookup(self.class_of(recv), intern(name)) {
             Some(Method::Builtin(f, ..)) if std::ptr::fn_addr_eq(f, nop_hook as Builtin) => Ok(()),
             Some(m) => self.call(m, recv, &[arg], NO_BLOCK, top).map(|_| ()),
@@ -2375,6 +2408,11 @@ impl<'p> Vm<'p> {
         self.set_method(meta, mid, m, Visibility::Public);
         self.method_added(meta, mid, top)
     }
+
+    /// The ArgumentError of a builtin of any arity (-1) that takes `min..=max` arguments
+    /// (`u32::MAX`: any more): before it reads one.
+    #[inline]
+    pub(crate) fn check_args(a: &Args, min: u32, max: u32) -> Result<()> { Self::check_arity(a.argc, min, max) }
 
     #[inline]
     fn check_arity(given: usize, min: u32, max: u32) -> Result<()> {
@@ -3147,10 +3185,6 @@ impl<'p> Vm<'p> {
         self.reserve(top + 1 + args.len())?;
         self.ec.regs[top] = recv;
         self.ec.regs[top + 1..top + 1 + args.len()].copy_from_slice(args);
-        if self.heap.stress_calls() {
-            let vals = self.collect_at_call(self.ec.regs[top..top + 1 + args.len()].to_vec());
-            self.ec.regs[top..top + 1 + args.len()].copy_from_slice(&vals);
-        }
         self.invoke(m, Args { at: top, argc: args.len(), blk, kw })
     }
 
@@ -3175,18 +3209,12 @@ impl<'p> Vm<'p> {
         let npos = code.nparams as usize - code.kw as usize;
         let end = a.at + 1 + argc;
         Self::check_arity(argc, code.nrequired, if code.rest { u32::MAX } else { npos as u32 })?;
-        // The registers past the arguments start nil: a value left by an earlier frame is
-        // no root.  This comes before the allocation of `*rest`, when the frame is a root.
-        // (More arguments than registers, for `*rest`: they are past the frame.)
-        self.ec.regs[a.top().max(a.at + 1 + code.nparams as usize).min(a.at + frame)..a.at + frame].fill(Value::NIL);
         if code.rest_or_post {
-            let given = self.ec.regs[a.at + 1..end].to_vec();
-            self.lay_out_params(id, a.at, &given, keywords);
-            // Those past the parameters go to `*rest` (or a post parameter): the code takes the
-            // other registers of the frame for nil.
-            let rest = (a.at + 1 + code.nparams as usize).min(a.at + frame);
-            self.ec.regs[rest..a.top().min(a.at + frame).max(rest)].fill(Value::NIL);
+            self.enter_rest(id, a, argc, keywords);
         } else {
+            // The registers past the parameters start nil: a value left by an earlier frame is
+            // no root.
+            self.ec.regs[(a.at + 1 + code.nparams as usize).min(a.at + frame)..a.at + frame].fill(Value::NIL);
             self.ec.regs[end..a.at + 1 + npos].fill(Value::UNDEF);
             if code.kw {
                 self.ec.regs[a.at + 1 + npos] = keywords;
@@ -3196,10 +3224,28 @@ impl<'p> Vm<'p> {
         self.push_frame(Frame { func: id, base: a.at as u32, pc: 0, dst, blk: a.blk, own: NO_BLOCK, cref, flags: flags | IS_HOME, method: (owner, mid), home })
     }
 
+    /// `enter_func` of a method with `*rest` or required parameters after the optional ones:
+    /// its `argc` positional arguments laid out.  (Not in line: binary_trees +0.3 %.)
+    #[inline(never)]
+    fn enter_rest(&mut self, id: FuncId, a: Args, argc: usize, keywords: Value) {
+        let code = self.code(id);
+        let frame = a.at + code.frame as usize;
+        let given = self.ec.regs[a.at + 1..a.at + 1 + argc].to_vec();
+        // The registers past the parameters start nil, those that held arguments too: before
+        // the allocation of `*rest`, when the frame is a root.
+        self.ec.regs[(a.at + 1 + code.nparams as usize).min(frame)..frame].fill(Value::NIL);
+        self.lay_out_params(id, a.at, &given, keywords);
+    }
+
     /// Calls `m` on the receiver and arguments in registers `a.at ..`, from Rust (a method runs
     /// in a `run` of its own).
     #[inline]
     fn invoke(&mut self, m: Method, a: Args) -> Result {
+        // (a function's frame: `run` does, once its registers are laid out)
+        #[cfg(any(debug_assertions, feature = "gc_check"))]
+        if !matches!(m, Method::Func(..)) {
+            self.gc_point_regs(a.at, a.top());
+        }
         match m {
             Method::Func(id, owner, mid, cref) => {
                 self.enter_func(id, owner, mid, cref, a, 0, ENTRY)?;
@@ -3379,8 +3425,10 @@ impl<'p> Vm<'p> {
     /// `kw`: the last argument is the Hash of keyword arguments.  From Rust: the block runs in a
     /// `run` of its own.
     fn invoke_block(&mut self, h: Blk, args: &[Value], kw: bool, blk: Blk, top: usize) -> Result {
+        #[cfg(any(debug_assertions, feature = "gc_check"))]
         if self.heap.stress_calls() {
-            let args = self.collect_at_call(args.to_vec());
+            let mut args = args.to_vec();
+            self.collect(ClassId::OBJECT, &mut args);
             return self.invoke_block_checked(h, &args, kw, blk, top);
         }
         self.invoke_block_checked(h, args, kw, blk, top)
@@ -3700,6 +3748,7 @@ impl<'p> Vm<'p> {
 
     /// The block `h` as a Proc; the block of its method (`yield` in it) is a Proc too.
     pub(crate) fn block_to_proc(&mut self, h: Blk) -> Value {
+        gc_point!(self);
         if h == NO_BLOCK {
             return Value::NIL;
         }
@@ -4063,6 +4112,11 @@ impl<'p> Vm<'p> {
                 code = self.code(f.func);
                 ops = &code.ops[..];
                 self.ec.sp = base + code.frame as usize;
+                // A frame at its start: the call into it, whoever made it.
+                #[cfg(any(debug_assertions, feature = "gc_check"))]
+                if pc == 0 {
+                    self.gc_point([]);
+                }
                 window!();
             }};
         }
@@ -5139,6 +5193,7 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     pub(crate) fn splat_to_a(&mut self, x: Value, top: usize) -> Result<Vec<Value>> {
+        gc_point!(self, x);
         let Some(m) = self.lookup(self.class_of(x), intern("to_a")) else { return Ok(vec![x]) };
         let c = self.class_name(self.real_class(self.class_of(x))).to_string();
         let r = self.push_root(x);
@@ -5174,6 +5229,7 @@ impl<'p> Vm<'p> {
     /// `x.to_ary` if it has one that gives an Array (`None` if not, or nil): CRuby's
     /// rb_check_array_type of something that is not an Array.  A GC point.
     pub(crate) fn check_array_type(&mut self, x: Value, top: usize) -> Result<Option<Value>> {
+        gc_point!(self, x);
         let Some(m) = self.lookup(self.class_of(x), intern("to_ary")) else { return Ok(None) };
         let c = self.class_name(self.real_class(self.class_of(x))).to_string();
         let a = self.call(m, x, &[], NO_BLOCK, top)?;

@@ -1,6 +1,21 @@
 //! garuby: Grand Ancestor Ruby.  Ruby source -> prism AST -> BASSAN -> interpreter.
 #![deny(unsafe_code)]
 
+/// `GARUBY_GC_STRESS_CALLS` (docs/gc.md "Validation"): `gc_point!(vm, x, y)` at the start of a
+/// function that may collect only on some of its paths collects on every path, in a checking
+/// build (debug, or the feature `gc_check`); `x`, `y`: its own references, bound again.
+/// Nothing in another build.
+#[cfg(any(debug_assertions, feature = "gc_check"))]
+macro_rules! gc_point {
+    ($vm:expr $(, $v:ident)*) => {
+        let [$($v),*] = $vm.gc_point([$($v),*]);
+    };
+}
+#[cfg(not(any(debug_assertions, feature = "gc_check")))]
+macro_rules! gc_point {
+    ($vm:expr $(, $v:ident)*) => {};
+}
+
 pub mod array;
 pub mod bigint;
 pub mod bignum;

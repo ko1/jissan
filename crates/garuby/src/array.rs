@@ -201,10 +201,8 @@ fn array(vm: &mut Vm) {
     vm.def(class, "unshift", -1, unshift);
     vm.def(class, "prepend", -1, unshift);
     vm.def(class, "insert", -1, |vm, a| {
+        Vm::check_args(&a, 1, u32::MAX)?;
         vm.recv_mut(&a)?;
-        if a.argc == 0 {
-            return wrong_args(0, "1+");
-        }
         if a.argc == 1 {
             return Ok(vm.recv(&a));
         }
@@ -1238,6 +1236,7 @@ fn find(vm: &mut Vm, a: &Args) -> Result<Option<usize>> {
 
 /// `x == y`, calling `==` unless both are immediates or Strings.
 pub fn equal(vm: &mut Vm, x: Value, y: Value, top: usize) -> Result<bool> {
+    gc_point!(vm, x, y);
     if x == y {
         return Ok(true);
     }
@@ -1284,6 +1283,7 @@ fn eql_in(vm: &Vm, x: Value, y: Value, path: &mut Vec<(Value, Value)>) -> bool {
 
 /// `x <=> y`, calling it unless both are Integers or Strings; an ArgumentError if it is nil.
 pub fn compare(vm: &mut Vm, x: Value, y: Value, top: usize) -> Result<Ordering> {
+    gc_point!(vm, x, y);
     if x.both_fixnum(y) {
         return Ok(x.fix_cmp(y));
     }
@@ -2385,6 +2385,7 @@ fn range(vm: &mut Vm) {
 
 /// `x <=> y` as an Ordering, `None` if it is not comparable.
 pub(crate) fn compare_or_none(vm: &mut Vm, x: Value, y: Value, top: usize) -> Result<Option<Ordering>> {
+    gc_point!(vm, x, y);
     if x.both_fixnum(y) {
         return Ok(Some(x.fix_cmp(y)));
     }

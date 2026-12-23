@@ -8,6 +8,13 @@
 # --all: also the `let`s whose right side does not look like a Value.
 # A line: file:line fn: `var` (how it was found) -> the GC point (line, callee) -> a use (line).
 #
+#   ruby tools/gc_audit.rb --check     the files of tools/gc_audit.baseline: exit 1 if a place is
+#                                      not in the baseline (a place = file, fn, variable, callee;
+#                                      no line numbers, so that edits elsewhere do not move it)
+#   ruby tools/gc_audit.rb --update    writes the baseline (after the new places were read)
+# The baseline holds the places that were read and are no leak (docs/gc.md "The audit of the
+# rule"): --check shows what a change added to the reading list, nothing more.
+#
 # A GC point: the constructors of the VM (SEEDS) and every function with `&mut Vm` / `&mut self`
 # that reaches one, by name (a call resolves to its own file's function first).  Not followed:
 # the methods of other receivers, and the functions of STOP that collect only when they fail
@@ -219,22 +226,38 @@ def audit(f, gc, all)
 end
 
 all = ARGV.delete("--all")
+check = ARGV.delete("--check")
+update = ARGV.delete("--update")
 src = File.expand_path("../crates/garuby/src", __dir__)
-files = ARGV.map { |f| File.expand_path(f) }
-abort "usage: gc_audit.rb [--all] FILE.rs..." if files.empty?
+BASELINE = File.expand_path("gc_audit.baseline", __dir__)
+# The files with a `Vm` in them (the others hold no reference across a GC point: docs/gc.md).
+BASE_FILES = %w[array bignum binding builtins cvar env fiber float hash math method proc random regexp_stub require
+                sclass_gc stdio strings structs vm jit/enter jit/mod jit/osr jit/rt].map { |n| "#{src}/#{n}.rs" }
+files = check || update ? BASE_FILES : ARGV.map { |f| File.expand_path(f) }
+abort "usage: gc_audit.rb [--all] FILE.rs... | --check | --update" if files.empty?
+# A place without its line numbers, counted: "file fn `var` callee" => how many.
+def keys(hits)
+  hits.map { |h| h.sub(/:\d+ /, " ").sub(/ \((let\??|param [^)]*)\) -> \d+ (\w+) -> use \d+( \(loop\))?\z/, ' \2') }.tally
+end
 every = (Dir["#{src}/*.rs"] + Dir["#{src}/*/*.rs"] + files).uniq.flat_map { |x| functions(x) }
 gc = gc_points(every)
 if ENV["GC_AUDIT_POINTS"]
   puts gc.keys.grep(String).sort.join(" ")
   exit
 end
-n = 0
-files.each do |file|
-  functions(file).each do |f|
-    audit(f, gc, all).each do |h|
-      puts h.sub("#{src}/", "")
-      n += 1
-    end
-  end
+hits = files.flat_map { |file| functions(file).flat_map { |f| audit(f, gc, all || check || update).map { |h| h.sub("#{src}/", "") } } }
+if update
+  File.write(BASELINE, "# ruby tools/gc_audit.rb --update (the places of --all that were read; see gc_audit.rb)\n" + keys(hits).sort.map { |k, n| "#{n} #{k}\n" }.join)
+  warn "#{hits.size} places written"
+elsif check
+  base = File.readlines(BASELINE, chomp: true).grep_v(/\A#/).to_h { |l| n, k = l.split(" ", 2); [k, n.to_i] }
+  now = keys(hits)
+  added = hits.select { |h| k = keys([h]).keys[0]; now[k] > base.fetch(k, 0) }
+  puts added
+  gone = base.count { |k, n| now.fetch(k, 0) < n }
+  warn "#{hits.size} places, #{added.size} not in the baseline#{gone > 0 ? ", #{gone} of the baseline gone (--update)" : ""}"
+  exit 1 unless added.empty?
+else
+  puts hits
+  warn "#{hits.size} places"
 end
-warn "#{n} places"
