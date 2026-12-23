@@ -39,6 +39,8 @@ mod sclass_gc;
 // The JIT's runtime: it is the interpreter's code for one op, so it lives in this module.
 #[path = "jit/rt.rs"]
 mod jit_rt;
+#[path = "jit/alloc.rs"]
+mod jit_alloc;
 
 thread_local! {
     /// `missing_error_named` is calling a `name` / `inspect` (one that fails the same way would recurse).
@@ -2314,7 +2316,7 @@ impl<'p> Vm<'p> {
         // (`send_slow` fills it).
         let args = if let Method::AttrReader(_) | Method::AttrWriter(_) = m { crate::shape::NO_SHAPE } else { s.args.start };
         self.caches[site as usize] = Cache { serial: self.serial, class, method: m, fast, nargs, args };
-        if fast != 0 && self.jit.has_bodies() && matches!(m, Method::Func(..)) {
+        if fast != 0 && self.jit.has_bodies() && (matches!(m, Method::Func(..)) || self.is_class_new(m)) {
             self.jit_late(site);
         }
         m
@@ -4333,6 +4335,11 @@ impl<'p> Vm<'p> {
         let mut at = (crate::compile::SCRIPT, 0);
         let mut places = Vec::with_capacity(frames.len());
         for f in frames {
+            // `Class#new` is in no backtrace: CRuby makes the object in the caller's frame
+            // (`opt_new`), and so does machine code (docs/jit.md 5.15).
+            if f.flags & BUILTIN != 0 && f.method == (ClassId::CLASS, crate::insn::NEW) {
+                continue;
+            }
             let func = if f.flags & BUILTIN == 0 {
                 let code = &self.codes[f.func.0 as usize];
                 at = (code.file, code.lines[(f.pc as usize).saturating_sub(1)]);
@@ -5428,7 +5435,12 @@ impl<'p> Vm<'p> {
     pub(crate) fn note_slots(&mut self, class: ClassId, slots: usize) {
         let class = self.real_class(class);
         let hint = &mut self.classes[class.0 as usize].slots_hint;
-        *hint = (*hint).max(slots as u32);
+        if (*hint as usize) < slots {
+            *hint = slots as u32;
+            if !self.jit.alloc_deps.is_empty() {
+                self.jit_slots_grew(class);
+            }
+        }
     }
 
     /// `o`'s slots are out of line after a set: its class learns the count, and a collection

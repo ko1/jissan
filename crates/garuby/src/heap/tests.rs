@@ -133,6 +133,32 @@ fn layout() {
     assert_eq!((h.class(o), h.shape(o), h.kind(o), h.kind(a)), (ClassId::OBJECT, 5, Kind::Plain, Kind::Array));
 }
 
+/// What machine code writes for an object in line (docs/jit.md 5.15) is what the
+/// constructors write: the words of `plain_header` and `literal_words`, at the same places.
+#[test]
+fn words_in_line() {
+    use super::object::rd;
+    let mut h = Heap::new(cfg(Backing::Alloc, 0));
+    for cap in [3, 4, 16] {
+        let before = h.used();
+        let o = h.new_object(ClassId::OBJECT, crate::shape::ROOT, cap);
+        assert_eq!(h.used() - before, Heap::object_bytes(cap));
+        assert_eq!([rd::<u64>(o.addr()), rd::<u64>(o.addr() + 8)], Heap::plain_header(ClassId::OBJECT, cap));
+        assert!((0..cap).all(|i| rd::<Value>(o.addr() + OFF_SLOTS + 8 * i) == Value::NIL));
+    }
+    for (string, n) in [(false, 0), (false, 3), (false, 8), (true, 0), (true, 1), (true, 8), (true, 9), (true, 24)] {
+        let before = h.used();
+        let v = if string { h.new_string(ClassId::STRING, &vec![b'x'; n]) } else { h.new_array(ClassId::ARRAY, &vec![fix(1); n]) };
+        let (head, block, cap) = Heap::literal_words(string, n).unwrap();
+        let a = v.addr();
+        assert_eq!(h.used() - before, Heap::array_bytes(cap));
+        assert_eq!([rd::<u64>(a), rd::<u64>(a + 8)], head);
+        assert_eq!((rd::<usize>(a + INDEXED_PTR), rd::<u64>(a + INDEXED_LEN), rd::<u64>(a + INDEXED_BYTES)), (a + INDEXED_BYTES + BLOCK_HEAD_BACK, 2 * n as u64 + 1, block));
+    }
+    assert!(Heap::literal_words(false, LARGE_BYTES / 8 - 1).is_some() && Heap::literal_words(false, LARGE_BYTES / 8).is_none());
+    assert!(Heap::literal_words(true, LARGE_BYTES - 8).is_some() && Heap::literal_words(true, LARGE_BYTES - 7).is_none());
+}
+
 #[test]
 fn values() {
     for v in [Value::NIL, Value::TRUE, Value::FALSE, Value::UNDEF, fix(0), fix(-1), Value::class(ClassId::ARRAY), Value::symbol(crate::insn::Sym(3))] {

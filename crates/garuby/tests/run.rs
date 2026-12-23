@@ -95,6 +95,18 @@ fn jit_programs_with_filled_caches() {
     }
 }
 
+/// The JIT's own programs with a collection every few kilobytes: machine code that makes
+/// objects in line (docs/jit.md 5.15) does so only while no collection is due, which GC
+/// stress never lets it; here it runs, and collections come between its objects.  With the
+/// space a collection leaves overwritten, a word that is read without being written is found;
+/// without, a slot that was not written holds an old reference, which the collector follows.
+#[test]
+fn jit_programs_with_frequent_collections() {
+    for (threshold, poison) in [("1", "1"), ("1", "0"), ("30", "1"), ("30", "0")] {
+        run_programs_named(&[("GARUBY_JIT", "1"), ("GARUBY_JIT_THRESHOLD", threshold), ("GARUBY_GC_THRESHOLD_MIN", "4096"), ("GARUBY_GC_POISON", poison)], "jit_");
+    }
+}
+
 /// Machine code does the ops of `run`'s loop and `attr_*` sends by helpers of their own, and
 /// a block that a builtin calls runs in its body without a `run` (docs/jit.md 5.9):
 /// The passes over KASSAN (docs/jit-opt.md) run on a function when it is compiled:

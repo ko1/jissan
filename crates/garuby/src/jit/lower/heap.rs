@@ -12,7 +12,7 @@
 //! then `jit_op`), not to a side exit: the two paths join, and nothing is assumed after them.
 
 use super::*;
-use crate::heap::{BLOCK_HEAD_BACK, ENV_PARENT, ENV_VARS, INDEXED_LEN, INDEXED_PTR, OFF_CLASS, OFF_KIND, OFF_SHAPE, OFF_SLOTS, SHAPE_EXT, SHAPE_SIDE};
+use crate::heap::{BLOCK_HEAD_BACK, ENV_PARENT, ENV_VARS, HEADER_WORDS, INDEXED_LEN, INDEXED_PTR, OFF_CLASS, OFF_KIND, OFF_SHAPE, OFF_SLOTS, OFF_WORDS, SHAPE_EXT, SHAPE_SIDE};
 use crate::insn::BinaryOp;
 use crate::shape::{FROZEN, NO_SHAPE};
 use crate::value::ClassId;
@@ -22,6 +22,11 @@ enum Plan {
     /// The slot (None: the shape has no such variable, nil) of `self` if it has the shape.
     GetIvar(Opnd, u32, Option<u32>),
     SetIvar(Opnd, u32, u32, Opnd),
+    /// An Array literal of these elements; a String literal of these bytes.
+    NewArray(Vec<Opnd>),
+    NewString(Vec<u8>),
+    /// A set that adds the variable: `self`, the shape before and after, the slot, the value.
+    AddIvar(Opnd, u32, u32, u32, Opnd),
     /// `a[i]`: an Array's element, or a Fixnum's bit.
     Aref(Opnd, Opnd),
     Aset(Opnd, Opnd, Opnd),
@@ -38,7 +43,7 @@ enum Plan {
 impl Lower<'_> {
     /// **The one place that stores a value into a heap object** (a write barrier would go
     /// here: docs/heap2.md 4.6).
-    fn heap_store(&mut self, at: Mem, x: Opnd) { self.f.effect(self.cur, Op::Store(at, x, Width::W64)); }
+    pub(super) fn heap_store(&mut self, at: Mem, x: Opnd) { self.f.effect(self.cur, Op::Store(at, x, Width::W64)); }
 
     fn load(&mut self, at: Mem, w: Width) -> Val { self.f.ins(self.cur, Op::Load(at, w)) }
 
@@ -50,7 +55,7 @@ impl Lower<'_> {
     }
 
     /// `x` is a reference (`Value::is_object`), or `slow`.
-    fn must_object(&mut self, x: Opnd, slow: Block) {
+    pub(super) fn must_object(&mut self, x: Opnd, slow: Block) {
         self.must(Test::Bits(false, x, Opnd::Imm(7)), Fail::To(slow));
         self.must(Test::Cmp(Cond::Ne, x, Opnd::Imm(0)), Fail::To(slow));
     }
@@ -64,6 +69,14 @@ impl Lower<'_> {
         self.must_object(a, slow);
         let k = self.load(Mem::new(a, OFF_CLASS as i32), Width::W32);
         self.must(Test::Cmp(Cond::Eq, k.into(), Opnd::Imm(ClassId::ARRAY.0 as i64)), Fail::To(slow));
+    }
+
+    /// `x` is a heap object whose header has the class number `class` (a class that no
+    /// immediate has: `RecvGuard::Heap`), or `slow`.
+    pub(super) fn must_class(&mut self, x: Opnd, class: u32, slow: Block) {
+        self.must_object(x, slow);
+        let k = self.load(Mem::new(x, OFF_CLASS as i32), Width::W32);
+        self.must(Test::Cmp(Cond::Eq, k.into(), Opnd::Imm(class as i64)), Fail::To(slow));
     }
 
     /// Integer's method (entry `bop` of `Vm::redefined`) is the builtin, or `slow`.
@@ -160,6 +173,23 @@ impl Lower<'_> {
                 (Some(s), Some(i), Some(v)) => Plan::SetIvar(s, shape & !SHAPE_EXT, i, v),
                 _ => return Ok(false),
             },
+            // The op has no cache of its own, or one for objects that have the variable: the
+            // set that adds it is tried (the transition of `Vm::ivcs`, `Sites::ivar_adds`).
+            C::SetInstanceVariable(v, ..) if used.is_none() && self.hs.ivar_adds.contains_key(&pc) => match (self.this, any(self, v)) {
+                (Some(s), Some(v)) => {
+                    let (shape, next, slot) = self.hs.ivar_adds[&pc];
+                    Plan::AddIvar(s, shape, next, slot, v)
+                }
+                _ => return Ok(false),
+            },
+            C::NewArray(_, start, len) if used.is_some() && len as usize <= super::alloc::MAX_LITERAL_ELEMS => {
+                let regs = &self.code.pool[start as usize..(start + len) as usize];
+                match regs.iter().map(|r| any(self, r.index() as u32)).collect::<Option<Vec<_>>>() {
+                    Some(elems) => Plan::NewArray(elems),
+                    None => return Ok(false),
+                }
+            }
+            C::NewString(..) if used.is_some() && self.hs.strings.contains_key(&pc) => Plan::NewString(self.hs.strings[&pc].clone()),
             C::OptAref(_, a, i, _) if used.is_some() => match (val(self, a), index(self, i)) {
                 (Some(a), Some(i)) => Plan::Aref(a, i),
                 _ => return Ok(false),
@@ -208,6 +238,26 @@ impl Lower<'_> {
             Plan::SetIvar(s, shape, slot, v) => {
                 self.must_shape(s, shape, slow);
                 self.heap_store(Mem::new(s, (OFF_SLOTS + 8 * slot as usize) as i32), v);
+                ends.push((self.cur, None));
+            }
+            Plan::NewArray(elems) => {
+                let p = self.new_literal(&elems, None, slow)?;
+                ends.push((self.cur, Some(p.into())));
+            }
+            Plan::NewString(bytes) => {
+                let p = self.new_literal(&[], Some(&bytes), slow)?;
+                ends.push((self.cur, Some(p.into())));
+            }
+            Plan::AddIvar(s, shape, next, slot, v) => {
+                self.must_shape(s, shape, slow);
+                // Room in line: the object's words (the high half of the 32 bits at `OFF_KIND`)
+                // are the header's and more than `slot`.
+                const _: () = assert!(OFF_WORDS == OFF_KIND + 2 && cfg!(target_endian = "little"));
+                let w = self.load(Mem::new(s, OFF_KIND as i32), Width::W32);
+                self.must(Test::Cmp(Cond::Uge, w.into(), Opnd::Imm(((HEADER_WORDS as i64) + slot as i64 + 1) << 16)), Fail::To(slow));
+                self.heap_store(Mem::new(s, (OFF_SLOTS + 8 * slot as usize) as i32), v);
+                // (not a reference: the shape's number)
+                self.f.effect(self.cur, Op::Store(Mem::new(s, OFF_SHAPE as i32), Opnd::Imm(next as i64), Width::W32));
                 ends.push((self.cur, None));
             }
             Plan::Aref(a, i) => {

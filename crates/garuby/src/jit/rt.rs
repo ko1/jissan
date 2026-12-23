@@ -1111,7 +1111,7 @@ impl<'p> Vm<'p> {
     /// again, the cells that held the body hold the thunk.  Given up for its exits, it counts
     /// (after `MAX_BODIES` the function stays the interpreter's); retired for what it assumed
     /// of the world, or for the sends it could call natively by now, it does not.
-    fn jit_retire(&mut self, entry: usize, why: Retired) {
+    pub(super) fn jit_retire(&mut self, entry: usize, why: Retired) {
         let counted = why == Retired::Exits;
         let e = &mut self.jit.entries[entry];
         e.limit = 0;
@@ -1167,13 +1167,14 @@ impl<'p> Vm<'p> {
     /// 4.3), and the body is retired.
     #[cold]
     #[inline(never)]
-    fn jit_invalidate(&mut self, entry: usize, why: Retired) {
+    pub(super) fn jit_invalidate(&mut self, entry: usize, why: Retired) {
         if std::mem::replace(&mut self.jit.info[entry].patched, true) {
             return;
         }
         self.jit.patch(entry);
         self.jit.deps.retain(|d| d.0 as usize != entry);
         self.jit.redef_deps.retain(|d| d.0 as usize != entry);
+        self.jit.alloc_deps.retain(|d| d.0 as usize != entry);
         self.jit_retire(entry, why);
     }
 
@@ -1294,17 +1295,30 @@ impl<'p> Vm<'p> {
                 if let Some(e) = self.jit.live.get(id.0 as usize).copied().flatten() && !self.jit.info[e as usize].native {
                     self.jit_retire(e as usize, Retired::Late);
                 }
-                let guard = if c.class == ClassId::INTEGER { RecvGuard::Fixnum } else { RecvGuard::Class };
+                let guard = if c.class == ClassId::INTEGER {
+                    RecvGuard::Fixnum
+                } else if self.jit.opts.heap && self.jit_heap_class(c.class) {
+                    RecvGuard::Heap
+                } else {
+                    RecvGuard::Class
+                };
                 // the caller's pc while the callee runs: past the send
                 let desc = self.jit.desc(crate::jit::Desc { func: id.0, owner: owner.0, mid: mid.0, cref, frame: code.frame, pc: pc as u32 + 1, block: false });
                 // One op a site: the descriptor has the op's pc.
-                if callees.insert(site, Callee { func: id.0, owner: owner.0, mid: mid.0, name: self.sites[site as usize].mid.0, cref, frame: c.fast as u32, class: c.class.0, cell, desc, full: self.jit.full.get(id.0 as usize).is_some_and(|f| *f), guard }).is_some() {
+                if callees.insert(site, Callee { func: id.0, owner: owner.0, mid: mid.0, name: self.sites[site as usize].mid.0, cref, frame: c.fast as u32, class: c.class.0, cell, desc, full: self.jit.full.get(id.0 as usize).is_some_and(|f| *f), guard, alloc: None }).is_some() {
                     twice.push(site);
                 }
             } else if c.serial == self.serial && c.fast != 0 && matches!(c.method, Method::Builtin(..)) {
                 // `send_op_other`'s plain call of a builtin, or `send` of a Symbol
                 // (`SEND_SYMBOL`): `send_builtin`.
                 builtins.insert(site);
+                // `Class#new` of a class whose objects are made in line (docs/jit.md 5.15).
+                if self.jit.opts.heap && self.is_class_new(c.method) {
+                    self.jit.see_site(site);
+                    if let Some(callee) = self.jit_new_site(code, pc, recv, site) && callees.insert(site, callee).is_some() {
+                        twice.push(site);
+                    }
+                }
             } else if c.serial == self.serial && matches!(c.method, Method::AttrReader(_) | Method::AttrWriter(_)) {
                 // `send_slow`'s plain call of an `attr_*` method.
                 let st = self.sites[site as usize];
@@ -1334,8 +1348,9 @@ impl<'p> Vm<'p> {
         let self_class = (!self.jit.poly[fi]).then_some(class.0);
         // (the classes of immediates: of numbers, of nil, true, false and Symbols, and those of classes)
         let this = self.ec.regs[base];
-        let self_heap = this.is_object() && !matches!(class, ClassId::INTEGER | ClassId::FLOAT | ClassId::NIL_CLASS | ClassId::TRUE_CLASS | ClassId::FALSE_CLASS | ClassId::SYMBOL | ClassId::CLASS | ClassId::MODULE) && self.classes[class.0 as usize].attached.is_none();
-        Some(crate::jit::build::Sites { callees, self_class, self_heap, attr_sites, attrs, builtins, yield_to, yields })
+        let self_heap = this.is_object() && self.jit_heap_class(class);
+        let heap = if self.jit.opts.heap { self.jit_heap_sites(code) } else { Default::default() };
+        Some(crate::jit::build::Sites { callees, self_class, self_heap, attr_sites, attrs, builtins, yield_to, yields, heap })
     }
 
     /// What the plain `yield`s of `code` may call natively without asking (docs/jit.md 5.10):
@@ -1550,7 +1565,11 @@ impl<'p> Vm<'p> {
     }
 
     /// What machine code that reads the heap in line knows of the VM (jit/lower/heap.rs).
-    pub(crate) fn jit_heap(on: bool) -> crate::jit::HeapInfo { crate::jit::HeapInfo { on, array_flag: ARRAY_FLAG as i64, aset: BOP_ASET as u32, no_slot: NO_SLOT, slow_slot: SLOW_SLOT } }
+    pub(crate) fn jit_heap(on: bool) -> crate::jit::HeapInfo {
+        // `Vm` holds the `Heap` by value: `top` and `limit` are at fixed places from the VM (docs/heap2.md 6.4.5).
+        let heap = std::mem::offset_of!(Vm, heap);
+        crate::jit::HeapInfo { on, array_flag: ARRAY_FLAG as i64, aset: BOP_ASET as u32, no_slot: NO_SLOT, slow_slot: SLOW_SLOT, top: (heap + crate::heap::HEAP_TOP) as i32, limit: (heap + crate::heap::HEAP_LIMIT) as i32 }
+    }
 
     /// Where machine code finds `redefined[0]` in the VM, and the bits of Integer and Float.
     pub(crate) fn jit_redefined() -> (usize, i64, i64) { (std::mem::offset_of!(Vm, redefined), INTEGER_FLAG as i64, FLOAT_FLAG as i64) }
@@ -1558,7 +1577,7 @@ impl<'p> Vm<'p> {
 
 /// Why a body is retired (`Vm::jit_retire`).
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Retired {
+pub(super) enum Retired {
     /// One of its exits was taken too often.
     Exits,
     /// What it assumed of the method tables or of `self`'s class is gone.
