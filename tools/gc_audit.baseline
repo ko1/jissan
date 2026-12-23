@@ -114,6 +114,7 @@
 1 bignum.rs range_take: `i` new_integer
 1 bignum.rs range_take: `one` new_integer
 1 bignum.rs range_take: `r` new_integer
+1 bignum.rs round: `nd` call
 1 binding.rs define_class: `b` new_layer
 1 binding.rs define_class: `d` new_string
 1 binding.rs define_class: `name` new_layer
@@ -131,6 +132,7 @@
 1 builtins.rs caller: `arr` new_string
 1 builtins.rs caller: `lines` new_array
 1 builtins.rs caller: `r` new_string
+1 builtins.rs check_funcall_arg: `call` call
 1 builtins.rs class_method_visibility: `meta` set_visibility
 1 builtins.rs classes: `class` new_array
 1 builtins.rs classes: `inherit` load_ext_for
@@ -139,8 +141,7 @@
 1 builtins.rs classes: `name` module_function
 1 builtins.rs classes: `new` alias_method
 1 builtins.rs coerce_op: `r` send
-1 builtins.rs coerce_op: `x` send
-1 builtins.rs coerce_op: `y` send
+1 builtins.rs coerce_op: `relop` check_funcall_arg
 1 builtins.rs count: `from` enumerator
 1 builtins.rs count: `to` enumerator
 1 builtins.rs defined_with: `inherit` load_ext_for
@@ -179,6 +180,7 @@
 1 builtins.rs integer: `int` int_arith
 1 builtins.rs integer: `r` new_string
 1 builtins.rs integer: `s` send
+1 builtins.rs integer: `to_s` num2int
 1 builtins.rs integer_bits: `i` block_call
 1 builtins.rs integer_bits: `int` int_bitop
 1 builtins.rs kernel: `all` load_ext_for
@@ -187,6 +189,7 @@
 1 builtins.rs kernel: `basic` send
 1 builtins.rs kernel: `class` new_object
 1 builtins.rs kernel: `class` new_string
+1 builtins.rs kernel: `e` send
 1 builtins.rs kernel: `fs` to_s
 1 builtins.rs kernel: `kernel` check_array_type
 1 builtins.rs kernel: `kind` check_array_type
@@ -282,14 +285,13 @@
 1 fiber.rs fiber_main: `me` call_proc_with
 1 fiber.rs fiber_transfer: `args` passed
 1 fiber.rs fiber_transfer: `f` passed
-1 float.rs define: `float` new_float
+1 float.rs define: `float` to_integer
 1 float.rs define: `int` new_float
+1 float.rs define: `m` new_float
 1 float.rs define: `name` new_float
 1 float.rs define: `x` int_at
 1 float.rs define: `x` send
-1 float.rs define: `y` arith
 1 float.rs define: `y` send
-1 float.rs float_arith: `y` arith
 1 float.rs float_cmp: `x` coerce_op
 1 float.rs float_cmp: `y` coerce_op
 1 float.rs int_operand: `v` to_integer

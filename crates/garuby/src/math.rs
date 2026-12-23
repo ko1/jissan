@@ -3,7 +3,7 @@
 //! from fdlibm.rs.
 
 use crate::bigint::BigInt;
-use crate::builtins::operand_name;
+use crate::builtins::{num2int, operand_name};
 use crate::fdlibm;
 use crate::insn::intern;
 use crate::value::{ClassId, Value};
@@ -330,51 +330,6 @@ fn frexp(vm: &mut Vm, a: Args) -> Result {
     };
     let m = vm.new_float(m);
     Ok(vm.new_array(vec![m, Value::fixnum(e).unwrap()]))
-}
-
-/// `NUM2INT` of argument `i`.
-fn num2int(vm: &mut Vm, a: &Args, i: usize) -> Result<i32> {
-    gc_point!(vm);
-    let v = vm.arg(a, i);
-    let n = if v.is_fixnum() {
-        v.as_fixnum()
-    } else if let Some(d) = vm.float_of(v) {
-        // CRuby's `rb_num2long`: the range of a long, then truncated.
-        if !(d < 9223372036854775808.0 && d > -9223372036854777856.0) {
-            let s = if d.is_nan() {
-                "NaN".to_string()
-            } else if d.is_infinite() {
-                (if d < 0.0 { "-Inf" } else { "Inf" }).to_string()
-            } else {
-                format!("{}{}", if d < 0.0 { "-" } else { "" }, crate::float::fmt_g(d.abs(), 10, false))
-            };
-            return err(ClassId::RANGE_ERROR, format!("float {s} out of range of integer"));
-        }
-        d as i64
-    } else if vm.bignum_of(v).is_some() {
-        return err(ClassId::RANGE_ERROR, "bignum too big to convert into 'long'");
-    } else {
-        let from = operand_name(vm, v);
-        let m = match v.kind() {
-            crate::value::Kind::Nil | crate::value::Kind::True | crate::value::Kind::False => None,
-            _ => vm.lookup(vm.class_of(v), intern("to_int")),
-        };
-        let Some(m) = m else {
-            return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {from} into Integer"));
-        };
-        let r = vm.call(m, v, &[], NO_BLOCK, a.top())?;
-        if r.is_fixnum() {
-            r.as_fixnum()
-        } else if vm.bignum_of(r).is_some() {
-            return err(ClassId::RANGE_ERROR, "bignum too big to convert into 'long'");
-        } else {
-            return err(ClassId::TYPE_ERROR, format!("can't convert {from} to Integer ({from}#to_int gives {})", operand_name(vm, r)));
-        }
-    };
-    match i32::try_from(n) {
-        Ok(n) => Ok(n),
-        Err(_) => err(ClassId::RANGE_ERROR, format!("integer {n} too {} to convert to 'int'", if n < 0 { "small" } else { "big" })),
-    }
 }
 
 fn ldexp(vm: &mut Vm, a: Args) -> Result {

@@ -2,7 +2,7 @@
 //! that calls Ruby code (`yield`, `==`, `<=>`, `inspect`) reads the receiver again after each
 //! call, and keeps other heap values in `Vm::roots` (docs/gc.md).
 
-use crate::builtins::{Rec, int_at, rec_enter, rec_leave};
+use crate::builtins::{Rec, check_funcall_arg, int_at, num2long, operand_name, rec_enter, rec_leave};
 use crate::regexp_stub::RegexpData;
 use crate::insn::intern;
 use crate::value::{ClassId, Kind, Value};
@@ -376,7 +376,16 @@ fn array(vm: &mut Vm) {
             let sep = sep.to_vec();
             return join(vm, &a, &sep);
         }
-        let n = int(vm, x)?;
+        if let Some(sep) = check_funcall_arg(vm, &a, 0, "to_str", |_| [])? && sep != Value::NIL {
+            let Some(bytes) = vm.string_bytes(sep) else {
+                let from = operand_name(vm, vm.arg(&a, 0));
+                let got = operand_name(vm, sep);
+                return err(ClassId::TYPE_ERROR, format!("can't convert {from} into String ({from}#to_str gives {got})"));
+            };
+            let bytes = bytes.to_vec();
+            return join(vm, &a, &bytes);
+        }
+        let n = num2long(vm, &a, 0)?;
         if n < 0 {
             return err(ClassId::ARGUMENT_ERROR, "negative argument");
         }

@@ -308,8 +308,9 @@ returns.
     locals): machine code may keep references in machine registers across those;
   * **the functions that call Ruby only for some values**: `key_hash`, `key_eql`,
     `hash_find_rooted` (under `hash_get` / `hash_set` / `hash_delete`: `hash` / `eql?` of a
-    key that is no builtin), `int_at`, `implicit`, `str_bytes_at` (`str_at`), `to_s`;
-    array.rs `int_arg`, `equal`, `compare`, `compare_or_none`; math.rs `dbl`, `num2int`;
+    key that is no builtin), `int_at`, `num2long` (`num2int`), `to_int_arg`,
+    `check_funcall_arg`, `implicit`, `str_bytes_at` (`str_at`), `to_s`;
+    array.rs `int_arg`, `equal`, `compare`, `compare_or_none`; math.rs `dbl`;
     float.rs `num2int`, `int_operand`; `hook`, `splat_to_a`, `check_array_type`;
   * **the constructors that allocate only for some values**: `new_float` (not for a
     flonum), `new_integer` / `new_integer_i128` and float.rs `to_integer` (not for a
