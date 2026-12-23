@@ -911,7 +911,7 @@ impl<'p> Vm<'p> {
         vm.main = vm.new_object(ClassId::OBJECT);
         crate::builtins::define(&mut vm);
         crate::require::define(&mut vm);
-        vm.update_redefined();
+        vm.update_redefined(None);
         vm
     }
 
@@ -2648,9 +2648,9 @@ impl<'p> Vm<'p> {
         }
         if mid.is_none_or(|m| m.0 < NBOPS as u32) {
             if self.jit.redef_deps.is_empty() {
-                self.update_redefined();
+                self.update_redefined(mid);
             } else {
-                self.update_redefined_jit();
+                self.update_redefined_jit(mid);
             }
         }
     }
@@ -2658,9 +2658,9 @@ impl<'p> Vm<'p> {
     /// `update_redefined` when bodies assume operators not redefined (`Jit::redef_deps`).
     #[cold]
     #[inline(never)]
-    fn update_redefined_jit(&mut self) {
+    fn update_redefined_jit(&mut self, mid: Option<Sym>) {
         let before = self.redefined;
-        self.update_redefined();
+        self.update_redefined(mid);
         self.jit_bops_redefined(&before);
     }
 
@@ -2669,11 +2669,14 @@ impl<'p> Vm<'p> {
 
     /// Recomputes `redefined`: a class's bit is clear when its instances find a builtin method of
     /// that name, public (only aliasing could make another builtin's entry of the name).  Unlike
-    /// YARV's flags, a bit clears again when the redefinition goes (`remove_method`).
+    /// YARV's flags, a bit clears again when the redefinition goes (`remove_method`).  `mid`: the
+    /// name whose methods changed (None: any).
     #[cold]
     #[inline(never)]
-    fn update_redefined(&mut self) {
-        for i in 0..NBOPS {
+    fn update_redefined(&mut self, mid: Option<Sym>) {
+        // (`!=` and `===` depend on `==`)
+        let also = |i: usize| i == BinaryOp::Neq as usize || i == BinaryOp::Eqq as usize;
+        for i in (0..NBOPS).filter(|&i| mid.is_none_or(|m| m.0 as usize == i || m == BinaryOp::Eq.sym() && also(i))) {
             self.recompute_redefined(i, u16::MAX);
         }
     }
