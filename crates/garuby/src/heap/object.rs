@@ -91,6 +91,10 @@ pub(super) const BLOCK_BYTES: usize = size_of::<BlockHeader>();
 pub(super) const BLOCK_FLAGS: usize = offset_of!(BlockHeader, flags);
 pub(super) const BLOCK_WORDS: usize = offset_of!(BlockHeader, words);
 pub(super) const BLOCK_MARK_AT: usize = offset_of!(BlockHeader, mark);
+/// For machine code (docs/jit.md 5.14): the 32-bit word this far before a payload has the
+/// block's `words` in its low 16 bits (0: a large block).
+pub const BLOCK_HEAD_BACK: usize = BLOCK_BYTES;
+const _: () = assert!(BLOCK_WORDS == 0 && cfg!(target_endian = "little"));
 /// A large block: its capacity in words, then its `BlockHeader`.
 const LARGE_PREFIX: usize = 8 + BLOCK_BYTES;
 

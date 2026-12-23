@@ -16,6 +16,8 @@ use crate::value::Value as V;
 use bassan::{Term as KTerm, Value};
 use jissan::tossan::{BinOp, Block, Class, Cond, Edge, Exit, ExitId, FBinOp, FCond, Func, Mem, Op, Opnd, Pin, Term, Test, UnOp, Val, Width};
 
+mod heap;
+
 pub struct Lowered {
     pub f: Func,
     /// The pc to go on at, by an exit's `arg` less 1 (`EXIT_EXC` has none).
@@ -157,6 +159,14 @@ impl Lower<'_> {
     /// An op with a helper of its own: that (`fast_op`), which may go on in another block.
     fn interp(&mut self, b: Block, dst: Option<Value>, inst: u32, uses: &[Value]) -> Result<(), String> {
         debug_assert!(b == self.cur);
+        if self.heap_op(dst, inst, uses)? {
+            return Ok(());
+        }
+        self.interp_plain(b, dst, inst, uses)
+    }
+
+    /// `interp` without the heap reads in line (`heap_op`, whose other path this is).
+    fn interp_plain(&mut self, b: Block, dst: Option<Value>, inst: u32, uses: &[Value]) -> Result<(), String> {
         if self.fast_op(dst, inst, uses)? || self.yield_op(dst, inst, uses)? {
             return Ok(());
         }

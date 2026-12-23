@@ -95,7 +95,7 @@ mod tests {
         }
         fn done(self, nv: u32) -> Kfunc {
             let f = Func { name: "t".to_string(), blocks: self.blocks, pool: self.pool, num_values: nv };
-            let k = Kfunc { f, snaps: self.snaps, reg: (0..nv).collect(), nregs: nv, frame: nv, calls: Vec::new(), self_class: None, attrs: Default::default(), builtins: Default::default(), yield_to: None, yields: Default::default() };
+            let k = Kfunc { f, snaps: self.snaps, reg: (0..nv).collect(), nregs: nv, frame: nv, calls: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), yield_to: None, yields: Default::default() };
             assert_eq!(verify(&k), Ok(()), "{k}");
             k
         }

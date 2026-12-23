@@ -113,6 +113,8 @@ pub struct Sites {
     pub callees: std::collections::HashMap<u32, Callee>,
     /// The class of `self` in the frame that is compiled, if the body may assume it.
     pub self_class: Option<u32>,
+    /// `self` in that frame is a heap object, and no value of its class is an immediate.
+    pub self_heap: bool,
     /// `Kfunc::attrs`.
     pub attrs: std::collections::HashMap<u32, (bool, u32)>,
     /// `Kfunc::builtins`.
@@ -671,6 +673,8 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
             });
         }
     }
-    let self_class = sites.self_class.filter(|_| b.spec);
-    Ok((Kfunc { f, snaps: b.snaps, reg, nregs: code.nregs, frame: code.frame, calls: b.calls, self_class, attrs: sites.attrs.clone(), builtins: sites.builtins.clone(), yield_to: sites.yield_to, yields: sites.yields.clone() }, b.assumed))
+    // Its instance variables in line need no test of `self` if the body assumes the class.
+    let self_heap = sites.self_heap && sites.self_class.is_some() && code.ops.iter().any(|o| matches!(o.get().unfused(), Op::GetInstanceVariable(..) | Op::SetInstanceVariable(..)));
+    let self_class = sites.self_class.filter(|_| b.spec || self_heap);
+    Ok((Kfunc { f, snaps: b.snaps, reg, nregs: code.nregs, frame: code.frame, calls: b.calls, self_class, self_heap, attrs: sites.attrs.clone(), builtins: sites.builtins.clone(), yield_to: sites.yield_to, yields: sites.yields.clone() }, b.assumed))
 }
