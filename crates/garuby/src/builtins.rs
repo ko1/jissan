@@ -80,6 +80,12 @@ fn ruby_constants(vm: &mut Vm) {
 /// A copy of a class or module (CRuby's rb_mod_init_copy): an unnamed class with the same superclass,
 /// modules, methods (and those of the singleton class), constants, class variables and instance variables.
 fn dup_class(vm: &mut Vm, c: ClassId, initialize_copy: bool, top: usize) -> Result {
+    // A core class whose Ruby part is not loaded (Time, File, Dir): the copy would have the
+    // `method_missing` that loads it, for ever.
+    let mm = intern("method_missing");
+    if let Some(&m @ Method::Builtin(..)) = vm.classes[c.0 as usize].meta.and_then(|meta| vm.methods.get(&(meta, mm))) {
+        vm.call(m, Value::class(c), &[Value::symbol(intern("class"))], NO_BLOCK, top)?;
+    }
     let k = &vm.classes[c.0 as usize];
     if k.is_singleton {
         return err(ClassId::TYPE_ERROR, "can't copy singleton class");
@@ -347,20 +353,21 @@ fn kernel(vm: &mut Vm) {
             // `$!` again, or a RuntimeError ("unhandled exception", whose message CRuby leaves empty).
             0 if vm.errinfo() != Value::NIL => return Err(vm.error_from(vm.errinfo())),
             0 => return err(ClassId::RUNTIME_ERROR, ""),
-            1 => {
-                let x = vm.arg(&a, 0);
-                if vm.string_bytes(x).is_some() {
-                    vm.send(Value::class(ClassId::RUNTIME_ERROR), intern("new"), &[x], a.top())?
-                } else {
-                    match x.kind() {
-                        Kind::Class(_) => vm.send(x, intern("new"), &[], a.top())?,
-                        _ => x,
-                    }
-                }
+            1 if vm.string_bytes(vm.arg(&a, 0)).is_some() => vm.send(Value::class(ClassId::RUNTIME_ERROR), intern("new"), &[vm.arg(&a, 0)], a.top())?,
+            // What `exception` of the core does: `new` of a class, the object itself.
+            1 | 2 if raises_by_new(vm, vm.arg(&a, 0)) => {
+                let args: Vec<Value> = (1..argc).map(|i| vm.arg(&a, i)).collect();
+                vm.send(vm.arg(&a, 0), intern("new"), &args, a.top())?
             }
-            2 => {
-                let (class, msg) = (vm.arg(&a, 0), vm.arg(&a, 1));
-                vm.send(class, intern("new"), &[msg], a.top())?
+            1 if vm.heap.is_a(vm.arg(&a, 0), HeapKind::Exception) && !vm.program_defines(vm.arg(&a, 0), intern("exception")) => vm.arg(&a, 0),
+            1 | 2 => {
+                vm.load_ext_for(intern("exception"), a.top())?;
+                let e = if argc == 1 { check_funcall_arg(vm, &a, 0, "exception", |_| [])? } else { check_funcall_arg(vm, &a, 0, "exception", |vm| [vm.arg(&a, 1)])? };
+                match e {
+                    None => return raise_caused(vm, ClassId::TYPE_ERROR, "exception class/object expected", a.top()),
+                    Some(e) if !vm.heap.is_a(e, HeapKind::Exception) => return raise_caused(vm, ClassId::TYPE_ERROR, "exception object expected", a.top()),
+                    Some(e) => e,
+                }
             }
             3 => {
                 vm.load_ext_for(intern("exception"), a.top())?;
@@ -388,8 +395,8 @@ fn kernel(vm: &mut Vm) {
         if vm.heap.is_a(e, HeapKind::Exception) {
             // Read after the `new` above: a collection moves the objects.
             let cause = if has_cause { vm.hash(vm.arg(&a, argc)).and_then(|h| h.pairs().next()).map(|(_, v)| v) } else { None };
-            if let Err(bad) = set_cause(vm, e, cause) {
-                return raise_caused(vm, ClassId::TYPE_ERROR, &bad, a.top());
+            if let Err((class, msg)) = set_cause(vm, e, cause) {
+                return raise_caused(vm, class, msg, a.top());
             }
         }
         Err(vm.error_from(e))
@@ -1691,13 +1698,29 @@ fn string(vm: &mut Vm) {
         let s = vm.string_bytes(vm.recv(&a)).unwrap();
         Ok(Value::bool(o.is_empty() || s.windows(o.len()).any(|w| w == o.as_bytes())))
     });
-    vm.def(string, "start_with?", 1, |vm, a| {
-        let o = str_at(vm, &a, 0)?;
-        Ok(Value::bool(vm.string_bytes(vm.recv(&a)).unwrap().starts_with(o.as_bytes())))
+    vm.def(string, "start_with?", -1, |vm, a| {
+        for i in 0..a.argc {
+            let hit = match crate::regexp_stub::start_with(vm, vm.recv(&a), vm.arg(&a, i))? {
+                Some(hit) => hit,
+                None => {
+                    let o = str_bytes_at(vm, &a, i)?;
+                    vm.string_bytes(vm.recv(&a)).unwrap().starts_with(&o)
+                }
+            };
+            if hit {
+                return Ok(Value::TRUE);
+            }
+        }
+        Ok(Value::FALSE)
     });
-    vm.def(string, "end_with?", 1, |vm, a| {
-        let o = str_at(vm, &a, 0)?;
-        Ok(Value::bool(vm.string_bytes(vm.recv(&a)).unwrap().ends_with(o.as_bytes())))
+    vm.def(string, "end_with?", -1, |vm, a| {
+        for i in 0..a.argc {
+            let o = str_bytes_at(vm, &a, i)?;
+            if vm.string_bytes(vm.recv(&a)).unwrap().ends_with(&o) {
+                return Ok(Value::TRUE);
+            }
+        }
+        Ok(Value::FALSE)
     });
     vm.def(string, "[]", -1, string_aref);
     vm.def(string, "slice", -1, string_aref);
@@ -1924,37 +1947,44 @@ fn exception(vm: &mut Vm) {
 fn backtrace_sym() -> Sym { intern("__backtrace__") }
 
 /// The hidden instance variable (no `@`) and keyword for `Exception#cause`.
-fn cause_sym() -> Sym { intern("cause") }
+pub(crate) fn cause_sym() -> Sym { intern("cause") }
 
-/// What `raise` does with the cause: `given` (`cause:`), else `$!` unless `e` has one already.
-fn set_cause(vm: &mut Vm, e: Value, given: Option<Value>) -> std::result::Result<(), String> {
-    let is_exc = |vm: &Vm, v: Value| vm.heap.is_a(v, HeapKind::Exception);
+/// What `raise` does with the cause: `given` (`cause:`; nil: none is set), else `$!` unless `e`
+/// has one already.  Err: the class and message of the error to raise instead.
+pub(crate) fn set_cause(vm: &mut Vm, e: Value, given: Option<Value>) -> std::result::Result<(), (ClassId, &'static str)> {
     let c = match given {
-        Some(c) if c != Value::NIL && !is_exc(vm, c) => return Err("exception object expected".into()),
+        Some(c) if c != Value::NIL && !vm.heap.is_a(c, HeapKind::Exception) => return Err((ClassId::TYPE_ERROR, "exception object expected")),
         Some(c) => c,
-        None if vm.errinfo() != Value::NIL && !vm.has_ivar(e, cause_sym()) => vm.errinfo(),
+        None if !vm.has_ivar(e, cause_sym()) => vm.errinfo(),
         None => return Ok(()),
     };
-    // Not itself, and not a cause whose chain leads back to `e` (CRuby copies `e` then).
-    let mut x = c;
-    for _ in 0..1000 {
+    if c == Value::NIL || c == e || vm.is_frozen(e) {
+        return Ok(());
+    }
+    let mut x = vm.get_ivar(c, cause_sym());
+    while x != Value::NIL {
         if x == e {
-            return Ok(());
-        }
-        if x == Value::NIL {
-            break;
+            // (`$!`: `e` is raised again while it is handled)
+            return if given.is_some() { Err((ClassId::ARGUMENT_ERROR, "circular causes")) } else { Ok(()) };
         }
         x = vm.get_ivar(x, cause_sym());
     }
-    vm.set_ivar_unchecked(e, cause_sym(), c).map_err(|_| String::new())
+    vm.set_ivar_unchecked(e, cause_sym(), c).expect("not frozen");
+    Ok(())
 }
+
+/// `v` is an exception class whose `exception` the program did not define: `raise` calls `new`.
+fn raises_by_new(vm: &Vm, v: Value) -> bool { matches!(v.kind(), Kind::Class(c) if vm.subclass_of(c, ClassId::EXCEPTION)) && !vm.program_defines(v, intern("exception")) }
 
 /// Raises an error made by `raise` itself: it has `$!` as its cause too.
 fn raise_caused(vm: &mut Vm, class: ClassId, msg: &str, top: usize) -> Result {
     let m = vm.new_string(msg.as_bytes().to_vec());
     let e = vm.send(Value::class(class), intern("new"), &[m], top)?;
     let _ = set_cause(vm, e, None);
-    Err(vm.error_from(e))
+    // `raise` is in its backtrace.
+    let mut e = vm.error_from(e);
+    vm.fill_backtrace(&mut e, false);
+    Err(e)
 }
 
 /// `exc.backtrace`.
@@ -2140,6 +2170,17 @@ fn backtrace_location(vm: &mut Vm) {
         REPORT_ON_EXCEPTION.with(|c| c.set(v.truthy()));
         Ok(v)
     });
+    for name in ["new", "start", "fork"] {
+        vm.def(tsc, name, -1, |vm, a| {
+            if a.blk == NO_BLOCK {
+                let class = Value::class(const_class(vm, ClassId::OBJECT, "ThreadError").unwrap_or(ClassId::STANDARD_ERROR));
+                let msg = vm.new_string(b"must be called with a block".to_vec());
+                let e = vm.send(class, intern("new"), &[msg], a.top())?;
+                return Err(vm.error_from(e));
+            }
+            err(ClassId::NOT_IMPLEMENTED_ERROR, "threads are not supported")
+        });
+    }
     // `Thread.current[:k]`: fiber-local storage of the one (main) thread, in a Hash kept in a global.
     vm.def(tsc, "current", 0, |vm, a| {
         let Kind::Class(thread) = vm.recv(&a).kind() else { unreachable!() };
@@ -2362,18 +2403,19 @@ fn int_shift(vm: &mut Vm, a: &Args, right: bool) -> Result {
     crate::bignum::shift(vm, &n, &s, right)
 }
 
-/// String#split (without a Regexp), #tr, #bytes and #sum.
+/// String#split (by a Regexp: regexp_stub.rs), #tr, #bytes and #sum.
 fn string_more(vm: &mut Vm) {
     let string = ClassId::STRING;
     vm.def(string, "split", -1, |vm, a| {
-        if a.blk != NO_BLOCK {
-            return err(ClassId::NOT_IMPLEMENTED_ERROR, "String#split with a block");
-        }
         if a.argc > 2 {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..2)", a.argc));
         }
         let lim = if a.argc > 1 { int_at(vm, &a, 1)? } else { 0 };
         let mut sep = if a.argc > 0 { vm.arg(&a, 0) } else { Value::NIL };
+        let plain = crate::regexp_stub::split_as_string(vm, sep);
+        if vm.heap.is_a(sep, HeapKind::Regexp) && lim != 1 && plain.is_none() {
+            return crate::regexp_stub::split(vm, &a, lim);
+        }
         if sep != Value::NIL && vm.string_bytes(sep).is_none() && vm.lookup(vm.class_of(sep), intern("to_str")).is_some() {
             sep = implicit(vm, &a, 0, "to_str", "String")?;
         }
@@ -2382,9 +2424,17 @@ fn string_more(vm: &mut Vm) {
             _ if sep == Value::NIL => None,
             Some(b" ") => None,
             Some(b) => Some(b.to_vec()),
+            None if vm.heap.is_a(sep, HeapKind::Regexp) => plain, // (or `lim` is 1: not used)
             None => return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Regexp)", operand_name(vm, sep))),
         };
         let pieces = split_bytes(vm.string_bytes(vm.recv(&a)).unwrap(), sep.as_deref(), lim);
+        if a.blk != NO_BLOCK {
+            for p in pieces {
+                let x = vm.new_string(p);
+                vm.yield_block(&a, &[x])?;
+            }
+            return Ok(vm.recv(&a));
+        }
         let out = vm.new_array(Vec::new());
         let r = vm.push_root(out);
         for p in pieces {
@@ -3142,6 +3192,52 @@ fn tally_up(vm: &mut Vm, a: Args) -> Result {
 pub(crate) fn ext_natives(vm: &mut Vm) {
     let e = const_class(vm, ClassId::OBJECT, "Enumerable").unwrap();
     vm.def_private(e, "__tally_up", 2, tally_up);
+    // Integer#pow(e, m) (not by the operators: the program may redefine them).
+    vm.def_private(ClassId::INTEGER, "__powmod", 2, |vm, a| {
+        let (Some(b), Some(e), Some(m)) = (vm.big_of(vm.recv(&a)), vm.big_of(vm.arg(&a, 0)), vm.big_of(vm.arg(&a, 1))) else {
+            let what = if vm.is_integer(vm.arg(&a, 0)) { "all arguments are integers" } else { "a 1st argument is integer" };
+            return err(ClassId::TYPE_ERROR, format!("Integer#pow() 2nd argument not allowed unless {what}"));
+        };
+        if e.cmp(&crate::bigint::BigInt::from_i64(0)).is_lt() {
+            return err(ClassId::RANGE_ERROR, "Integer#pow() 1st argument cannot be negative when 2nd argument specified");
+        }
+        if m.is_zero() {
+            return err(ClassId::ZERO_DIVISION_ERROR, "divided by 0");
+        }
+        let mut b = b.divmod_floor(&m).1;
+        let mut r = crate::bigint::BigInt::from_i64(1).divmod_floor(&m).1;
+        for i in 0..e.bits() {
+            if e.bit(i) {
+                r = r.mul(&b).divmod_floor(&m).1;
+            }
+            if i + 1 < e.bits() {
+                b = b.mul(&b).divmod_floor(&m).1;
+            }
+        }
+        Ok(vm.new_integer(r))
+    });
+    vm.def_private_late(ClassId::KERNEL, "catch", -1, |vm, a| {
+        Vm::check_args(&a, 0, 1)?;
+        if a.blk == NO_BLOCK {
+            return err(ClassId::LOCAL_JUMP_ERROR, "no block given");
+        }
+        let tag = if a.argc == 1 { vm.arg(&a, 0) } else { vm.new_object(ClassId::OBJECT) };
+        vm.catch_tag(&a, tag)
+    });
+    vm.def_private_late(ClassId::KERNEL, "throw", -1, |vm, a| {
+        Vm::check_args(&a, 1, 2)?;
+        let value = |vm: &Vm| if a.argc == 2 { vm.arg(&a, 1) } else { Value::NIL };
+        if let Some(r) = vm.throw_tag(vm.arg(&a, 0), value(vm)) {
+            return r;
+        }
+        let shown = vm.send(vm.arg(&a, 0), intern("inspect"), &[], a.top())?;
+        let msg = [b"uncaught throw ", vm.string_bytes(shown).unwrap_or_default()].concat();
+        let msg = vm.new_string(msg);
+        let class = const_class(vm, ClassId::OBJECT, "UncaughtThrowError").expect("ext.rb");
+        let e = vm.send(Value::class(class), intern("new"), &[vm.arg(&a, 0), value(vm), msg], a.top())?;
+        let _ = set_cause(vm, e, None);
+        Err(vm.error_from(e))
+    });
     fn find(vm: &Vm, a: &Args, last: bool) -> Option<usize> {
         let h = vm.string_bytes(vm.recv(a))?;
         let n = vm.string_bytes(vm.arg(a, 0))?;

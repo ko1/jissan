@@ -1,0 +1,26 @@
+cause.rb:9:in '<main>': ArgumentError (ArgumentError)
+cause.rb:6:in 'Integer#/': divided by 0 (ZeroDivisionError)
+	from cause.rb:6:in '<main>'
+cause.rb:1:in 'Object#deep': a (RuntimeError)
+b
+	from cause.rb:1:in 'Object#deep'
+	from cause.rb:1:in 'Object#deep'
+	from cause.rb:1:in 'Object#deep'
+	from cause.rb:1:in 'Object#deep'
+	from cause.rb:1:in 'Object#deep'
+	from cause.rb:1:in 'Object#deep'
+	from cause.rb:1:in 'Object#deep'
+	from cause.rb:1:in 'Object#deep'
+	from cause.rb:1:in 'Object#deep'
+	from cause.rb:1:in 'Object#deep'
+	from cause.rb:1:in 'Object#deep'
+	from cause.rb:1:in 'Object#deep'
+	from cause.rb:1:in 'Object#deep'
+	from cause.rb:1:in 'Object#deep'
+	from cause.rb:1:in 'Object#deep'
+	from cause.rb:1:in 'Object#deep'
+	from cause.rb:1:in 'Object#deep'
+	from cause.rb:1:in 'Object#deep'
+	from cause.rb:1:in 'Object#deep'
+	from cause.rb:1:in 'Object#deep'
+	from cause.rb:4:in '<main>'

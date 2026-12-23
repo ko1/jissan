@@ -1,0 +1,160 @@
+1
+#<MatchData "q">
+nil
+2
+[#<MatchData "b">]
+#<MatchData "b">
+3
+#<MatchData "l">
+4
+#<MatchData "bm">
+#<MatchData "bm">
+5
+nil
+#<MatchData "f">
+#<MatchData "a">
+6
+#<MatchData "p">
+7
+["a", "b"]
+nil
+8
+#<MatchData "-">
+#<MatchData "b">
+#<MatchData "a">
+#<MatchData "-">
+#<MatchData "a">
+nil
+9
+["ab"]
+#<MatchData "z">
+["b"]
+nil
+10
+true
+#<MatchData "ab" 1:"b">
+false
+nil
+#<MatchData "x">
+11
+"abbc"
+#<MatchData "b">
+12
+#<MatchData "ev">
+#<MatchData "ev">
+#<MatchData "bi">
+13
+#<MatchData "sy">
+"sy"
+#<MatchData "b">
+14
+nil
+nil
+#<MatchData "a">
+15
+[#<MatchData "d">, #<MatchData "d">]
+#<MatchData "a">
+16
+#<MatchData "c">
+#<MatchData "a">
+17
+[#<MatchData "n">, 0, #<MatchData "n">]
+"abc"
+#<MatchData "c">
+18
+true
+#<MatchData "a">
+#<MatchData "a">
+19
+"3"
+#<MatchData "out">
+20
+#<MatchData "in">
+#<MatchData "blk">
+21
+[0]
+#<MatchData "ei">
+22
+#<MatchData "ne">
+#<MatchData "ie">
+#<MatchData "is">
+#<MatchData "fi">
+23
+#<MatchData "a">
+24
+#<MatchData "en">
+25
+nil
+26
+false
+#<MatchData "s">
+27
+#<MatchData "al">
+nil
+"global-variable"
+nil
+nil
+"global-variable"
+nil
+28
+#<MatchData "b">
+#<MatchData "b">
+nil
+"b"
+#<MatchData "b" nm:"b">
+nil
+29
+#<MatchData "b">
+#<MatchData "b">
+#<MatchData "b">
+#<MatchData "b">
+#<MatchData "b">
+#<MatchData "b">
+#<MatchData "b">
+#<MatchData "c">
+#<MatchData "a">
+30
+"ab"
+"de"
+[[["mk"], ["mk"], ["mk"]]]
+[#<MatchData "in">, #<MatchData "in">]
+[#<MatchData "x">, [#<MatchData "x">]]
+#<MatchData "x">
+#<MatchData "a">
+#<MatchData "top">
+#<MatchData "a">
+#<MatchData "b">
+#<MatchData "top">
+#<MatchData "deep">
+["a", "b"]
+#<MatchData "b">
+[[#<MatchData "b" 1:"b">, "b"], [#<MatchData "d" 1:"d">, "d"]]
+#<MatchData "d" 1:"d">
+[nil]
+nil
+[:ab]
+[[:a, 1]]
+[2, 3]
+[4, 6]
+[2, 8, 10]
+[2, 4]
+[[[1, 2], 0]]
+#<MatchData "b">
+#<MatchData "b">
+"f"
+#<MatchData "a">
+#<MatchData "x">
+#<MatchData "e">
+"wrong argument type Integer (expected MatchData)"
+[#<MatchData "s">, "s", "w", ""]
+#<MatchData "a">
+3
+"x2y3"
+"x11"
+"a+b"
+#<MatchData "st">
+["1", "2"]
+["1", "2"]
+#<MatchData "2">
+true
+#<MatchData "2">

@@ -67,6 +67,15 @@ struct CFrame {
 
 **動かないスタック**（jit-s0、2026-12-22、docs/jit.md 3.2）: 2 本とも、context（`Ctx`）を作るときに容量いっぱいを 1 度だけ確保し（`Ctx::with_stacks` の `Vec::with_capacity`）、以後は再確保しない。JIT のコードが `regs` と `frames` の中のアドレスを呼び出しをまたいで持つため。`regs` の長さは容量の中で伸ばす（`Vm::grow` の `resize`。容量の中なので動かない）ので、使っていない容量は resident にならない。`Ctx::regs_base` / `frames_base` は確保した場所の写しで、debug build は `grow` と `push_frame` のたびに「動いていない」ことを assert する。足りなくなったら SystemStackError（6 章）。`Ctx::default()` は走らない context の置き場所（Fiber の表の空き・root の身代わり）で、容量 0。
 
+### 1.3 `$~`（sem-1、2026-12-23）
+
+`$~` はメソッドのフレームごと（block・lambda・`define_method`・`eval` は、作られたメソッドのものを共有する。Fiber の block は自分のものを持つ）。フレームには場所を足さず、`Vm::matches`（メソッドのフレームの serial → MatchData、無ければ nil）に置く。
+
+- 読み書きのときだけ、フレームを上から見て持ち主を探す（`Vm::match_home`）。builtin のフレームと、呼び出し元の `$~` を設定する core のメソッド（`String#index`、`grep` ほか。`match_is_callers`）は飛ばす（その block からは、そのメソッドの呼び出し元へ）。block は `home`、lambda は `BlockRef::home`（lambda の `Frame::home` は自分の serial なので空いていた欄。`ProcData::home` も同じ）を使う。呼び出しと戻りは何もしない。
+- 戻ったフレームの分は、戻るときには消さず、GC が消す: 積まれているフレームと block の `home` の分は root、残りは Proc か Binding（`home` がその serial）に届いたときだけ残す（`trace_dead_matches`。戻ったフレームの分があるときだけ、写した object を見て回る）。singleton class を掃除する GC では全部残す。
+- 分かっている違い: lambda の中の block を Proc にして、lambda が戻ったあとに呼ぶと、外のメソッドの `$~` ではなく自分たちだけのものになる（lambda の中で取った `binding` も）。
+- 費用は match の側: `=~` 1 回で約 540 命令（メソッドごとに 1 回 match する loop、regexp の約 10 %。GC の分を含む）。block の持ち主は積まれたフレームを下へ探すので、深いところで呼ばれる block の match は深さに比例する。
+
 ## 2. 呼び出しと戻り
 
 ### 2.1 `run` の形
@@ -178,6 +187,9 @@ loop {
 }
 ```
 
+- `throw`（sem-1、2026-12-23）も `Jump`（`JumpKind::Throw`）。`catch` は `Ctx::catches`（Fiber ごと）に tag と番号を積んで block を呼び、その番号の `Jump` が戻ってきたら値にする。`throw` は積まれた tag を内側から探し、無ければ UncaughtThrowError。
+- `rescue` の節に式がある handler は、先に `checkmatch ..., jump` で `Jump` かどうかを見て、そうなら節の式を評価せず `===` も呼ばずに投げ直す。`ensure` が `$!` に `Jump` を入れることもない（`set_global $!` が無視する）。
+- 処理系の例外の `cause` は backtrace と同時に取る（`fill_backtrace`。object を作るのは handler に入るときで、そのころには `$!` が戻っていることがある）。別の Fiber から来た例外は、投げ直す側の `$!`（`cause_here`）。
 - いまの `catch` と同じ判定を、フレームの列の上で回すだけ。`ensure` はいまどおり「何でも受ける handler」（`Jump` も受けて、最後に投げ直す）なので、`break` / `return` が `ensure` を通る順もいまと同じ。
 - **builtin の境目を越えるとき**: `ENTRY` のフレームを降ろしたら `run` が `Err(e)` を返す。Rust の側（builtin、`yield_block` を呼んだもの）はいまどおり `?` で返し、`invoke` が `BUILTIN` のフレームを降ろし、外の `run` の `slow_op` → `unwind` が続きを巻き戻す。`each` のような builtin に渡した block の `break` は、いまどおり `call_site` が builtin の戻りで値に変える（tag は `blocks` の handle）。
 - `return` の orphan の判定（`Op::NonlocalReturn`）は `homes` の代わりに `frames` の `IS_HOME` を後ろから探す（いまと同じく線形。todo「`return` の orphan 判定が線形」はそのまま残る）。

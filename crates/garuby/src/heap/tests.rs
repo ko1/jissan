@@ -823,7 +823,7 @@ fn the_vm_payloads_and_class_refs() {
             m.roots[0] = h;
             m.gc_point(Heap::EXTERNAL_BYTES);
             let place = Place { func: None, method: Some((ClassId(80), Sym(1))), at: (2, 3) };
-            let e = m.heap.new_external(ClassId::EXCEPTION, Box::new(ExceptionData { msg: "boom".into(), backtrace: vec![place; 2], jump: Some(Jump { is_break: true, tag: 9, value: m.roots[1] }) }));
+            let e = m.heap.new_external(ClassId::EXCEPTION, Box::new(ExceptionData { msg: "boom".into(), backtrace: vec![place; 2], jump: Some(Jump { kind: JumpKind::Break, tag: 9, value: m.roots[1] }) }));
             m.roots[1] = e;
             m.gc_point(Heap::EXTERNAL_BYTES);
             let n = m.heap.new_external(ClassId::INTEGER, Box::new(BigInt { neg: true, mag: vec![1, 2, 3] }));
@@ -858,7 +858,7 @@ fn the_vm_payloads_and_class_refs() {
             let h = m.heap.external::<RHash>(d.self_v).unwrap();
             assert_eq!((m.heap.string(h.default), h.default_proc, h.len()), (Some(&b"default"[..]), Value::NIL, 0));
             let e = m.heap.external::<ExceptionData>(d.env).unwrap();
-            assert_eq!((e.msg.as_str(), e.backtrace.len(), e.jump.map(|j| (j.is_break, j.tag, m.heap.string(j.value)))), ("boom", 2, Some((true, 9, Some(&b"jump"[..])))));
+            assert_eq!((e.msg.as_str(), e.backtrace.len(), e.jump.map(|j| (j.kind, j.tag, m.heap.string(j.value)))), ("boom", 2, Some((JumpKind::Break, 9, Some(&b"jump"[..])))));
             assert_eq!(m.heap.string(m.heap.slots(d.env)[0]), Some(&b"ivar"[..]));
             let n = m.heap.external::<BigInt>(d.outer).unwrap();
             assert_eq!((n.neg, &n.mag[..]), (true, &[1, 2, 3][..]));

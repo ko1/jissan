@@ -1,0 +1,2 @@
+cause_at_exit.rb:1:in '<main>': undefined method 'foo' for nil (NoMethodError)
+cause_at_exit.rb:1:in '<main>': x (RuntimeError)

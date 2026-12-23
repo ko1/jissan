@@ -1,0 +1,2 @@
+cause_given.rb:4:in '<main>': z (RuntimeError)
+cause_given.rb: never raised (StandardError)

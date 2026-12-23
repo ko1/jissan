@@ -1,0 +1,378 @@
+"".split(/-/, nil) = [] nil true true
+"".split(/-/, 2) = [] nil true true
+"".split(/-/, 3) = [] nil true true
+"".split(/-/, -1) = [] nil true true
+"".split(//, nil) = [] nil true true
+"".split(//, 2) = [] nil true true
+"".split(//, 3) = [] nil true true
+"".split(//, -1) = [] nil true true
+"".split(/(-)/, nil) = [] nil true true
+"".split(/(-)/, 2) = [] nil true true
+"".split(/(-)/, 3) = [] nil true true
+"".split(/(-)/, -1) = [] nil true true
+"".split(/\s*/, nil) = [] nil true true
+"".split(/\s*/, 2) = [] nil true true
+"".split(/\s*/, 3) = [] nil true true
+"".split(/\s*/, -1) = [] nil true true
+"".split(/(?=b)/, nil) = [] nil true true
+"".split(/(?=b)/, 2) = [] nil true true
+"".split(/(?=b)/, 3) = [] nil true true
+"".split(/(?=b)/, -1) = [] nil true true
+"".split(/(x)*/, nil) = [] nil true true
+"".split(/(x)*/, 2) = [] nil true true
+"".split(/(x)*/, 3) = [] nil true true
+"".split(/(x)*/, -1) = [] nil true true
+"".split(/[a-z]/, nil) = [] nil true true
+"".split(/[a-z]/, 2) = [] nil true true
+"".split(/[a-z]/, 3) = [] nil true true
+"".split(/[a-z]/, -1) = [] nil true true
+"".split(/^/, nil) = [] nil true true
+"".split(/^/, 2) = [] nil true true
+"".split(/^/, 3) = [] nil true true
+"".split(/^/, -1) = [] nil true true
+"".split(/\b/, nil) = [] nil true true
+"".split(/\b/, 2) = [] nil true true
+"".split(/\b/, 3) = [] nil true true
+"".split(/\b/, -1) = [] nil true true
+"".split(/ /, nil) = [] nil true true
+"".split(/ /, 2) = [] nil true true
+"".split(/ /, 3) = [] nil true true
+"".split(/ /, -1) = [] nil true true
+"".split(/(-)?/, nil) = [] nil true true
+"".split(/(-)?/, 2) = [] nil true true
+"".split(/(-)?/, 3) = [] nil true true
+"".split(/(-)?/, -1) = [] nil true true
+"".split(/a|/, nil) = [] nil true true
+"".split(/a|/, 2) = [] nil true true
+"".split(/a|/, 3) = [] nil true true
+"".split(/a|/, -1) = [] nil true true
+"a".split(/-/, nil) = ["a"] nil true true
+"a".split(/-/, 2) = ["a"] nil true true
+"a".split(/-/, 3) = ["a"] nil true true
+"a".split(/-/, -1) = ["a"] nil true true
+"a".split(//, nil) = ["a"] nil true true
+"a".split(//, 2) = ["a", ""] nil true true
+"a".split(//, 3) = ["a", ""] nil true true
+"a".split(//, -1) = ["a", ""] nil true true
+"a".split(/(-)/, nil) = ["a"] nil true true
+"a".split(/(-)/, 2) = ["a"] nil true true
+"a".split(/(-)/, 3) = ["a"] nil true true
+"a".split(/(-)/, -1) = ["a"] nil true true
+"a".split(/\s*/, nil) = ["a"] nil true true
+"a".split(/\s*/, 2) = ["a", ""] #<MatchData ""> true true
+"a".split(/\s*/, 3) = ["a", ""] nil true true
+"a".split(/\s*/, -1) = ["a", ""] nil true true
+"a".split(/(?=b)/, nil) = ["a"] nil true true
+"a".split(/(?=b)/, 2) = ["a"] nil true true
+"a".split(/(?=b)/, 3) = ["a"] nil true true
+"a".split(/(?=b)/, -1) = ["a"] nil true true
+"a".split(/(x)*/, nil) = ["a"] nil true true
+"a".split(/(x)*/, 2) = ["a", ""] #<MatchData "" 1:nil> true true
+"a".split(/(x)*/, 3) = ["a", ""] nil true true
+"a".split(/(x)*/, -1) = ["a", ""] nil true true
+"a".split(/[a-z]/, nil) = [] nil true true
+"a".split(/[a-z]/, 2) = ["", ""] #<MatchData "a"> true true
+"a".split(/[a-z]/, 3) = ["", ""] nil true true
+"a".split(/[a-z]/, -1) = ["", ""] nil true true
+"a".split(/^/, nil) = ["a"] nil true true
+"a".split(/^/, 2) = ["a"] nil true true
+"a".split(/^/, 3) = ["a"] nil true true
+"a".split(/^/, -1) = ["a"] nil true true
+"a".split(/\b/, nil) = ["a"] nil true true
+"a".split(/\b/, 2) = ["a", ""] #<MatchData ""> true true
+"a".split(/\b/, 3) = ["a", ""] nil true true
+"a".split(/\b/, -1) = ["a", ""] nil true true
+"a".split(/ /, nil) = ["a"] nil true true
+"a".split(/ /, 2) = ["a"] nil true true
+"a".split(/ /, 3) = ["a"] nil true true
+"a".split(/ /, -1) = ["a"] nil true true
+"a".split(/(-)?/, nil) = ["a"] nil true true
+"a".split(/(-)?/, 2) = ["a", ""] #<MatchData "" 1:nil> true true
+"a".split(/(-)?/, 3) = ["a", ""] nil true true
+"a".split(/(-)?/, -1) = ["a", ""] nil true true
+"a".split(/a|/, nil) = [] nil true true
+"a".split(/a|/, 2) = ["", ""] #<MatchData "a"> true true
+"a".split(/a|/, 3) = ["", ""] nil true true
+"a".split(/a|/, -1) = ["", ""] nil true true
+"-a-b-".split(/-/, nil) = ["", "a", "b"] nil true true
+"-a-b-".split(/-/, 2) = ["", "a-b-"] #<MatchData "-"> true true
+"-a-b-".split(/-/, 3) = ["", "a", "b-"] #<MatchData "-"> true true
+"-a-b-".split(/-/, -1) = ["", "a", "b", ""] nil true true
+"-a-b-".split(//, nil) = ["-", "a", "-", "b", "-"] nil true true
+"-a-b-".split(//, 2) = ["-", "a-b-"] nil true true
+"-a-b-".split(//, 3) = ["-", "a", "-b-"] nil true true
+"-a-b-".split(//, -1) = ["-", "a", "-", "b", "-", ""] nil true true
+"-a-b-".split(/(-)/, nil) = ["", "-", "a", "-", "b", "-"] nil true true
+"-a-b-".split(/(-)/, 2) = ["", "-", "a-b-"] #<MatchData "-" 1:"-"> true true
+"-a-b-".split(/(-)/, 3) = ["", "-", "a", "-", "b-"] #<MatchData "-" 1:"-"> true true
+"-a-b-".split(/(-)/, -1) = ["", "-", "a", "-", "b", "-", ""] nil true true
+"-a-b-".split(/\s*/, nil) = ["-", "a", "-", "b", "-"] nil true true
+"-a-b-".split(/\s*/, 2) = ["-", "a-b-"] #<MatchData ""> true true
+"-a-b-".split(/\s*/, 3) = ["-", "a", "-b-"] #<MatchData ""> true true
+"-a-b-".split(/\s*/, -1) = ["-", "a", "-", "b", "-", ""] nil true true
+"-a-b-".split(/(?=b)/, nil) = ["-a-", "b-"] nil true true
+"-a-b-".split(/(?=b)/, 2) = ["-a-", "b-"] #<MatchData ""> true true
+"-a-b-".split(/(?=b)/, 3) = ["-a-", "b-"] nil true true
+"-a-b-".split(/(?=b)/, -1) = ["-a-", "b-"] nil true true
+"-a-b-".split(/(x)*/, nil) = ["-", "a", "-", "b", "-"] nil true true
+"-a-b-".split(/(x)*/, 2) = ["-", "a-b-"] #<MatchData "" 1:nil> true true
+"-a-b-".split(/(x)*/, 3) = ["-", "a", "-b-"] #<MatchData "" 1:nil> true true
+"-a-b-".split(/(x)*/, -1) = ["-", "a", "-", "b", "-", ""] nil true true
+"-a-b-".split(/[a-z]/, nil) = ["-", "-", "-"] nil true true
+"-a-b-".split(/[a-z]/, 2) = ["-", "-b-"] #<MatchData "a"> true true
+"-a-b-".split(/[a-z]/, 3) = ["-", "-", "-"] #<MatchData "b"> true true
+"-a-b-".split(/[a-z]/, -1) = ["-", "-", "-"] nil true true
+"-a-b-".split(/^/, nil) = ["-a-b-"] nil true true
+"-a-b-".split(/^/, 2) = ["-a-b-"] nil true true
+"-a-b-".split(/^/, 3) = ["-a-b-"] nil true true
+"-a-b-".split(/^/, -1) = ["-a-b-"] nil true true
+"-a-b-".split(/\b/, nil) = ["-", "a", "-", "b", "-"] nil true true
+"-a-b-".split(/\b/, 2) = ["-", "a-b-"] #<MatchData ""> true true
+"-a-b-".split(/\b/, 3) = ["-", "a", "-b-"] #<MatchData ""> true true
+"-a-b-".split(/\b/, -1) = ["-", "a", "-", "b", "-"] nil true true
+"-a-b-".split(/ /, nil) = ["-a-b-"] nil true true
+"-a-b-".split(/ /, 2) = ["-a-b-"] nil true true
+"-a-b-".split(/ /, 3) = ["-a-b-"] nil true true
+"-a-b-".split(/ /, -1) = ["-a-b-"] nil true true
+"-a-b-".split(/(-)?/, nil) = ["", "-", "a", "-", "b", "-"] nil true true
+"-a-b-".split(/(-)?/, 2) = ["", "-", "a-b-"] #<MatchData "-" 1:"-"> true true
+"-a-b-".split(/(-)?/, 3) = ["", "-", "a", "-", "b-"] #<MatchData "-" 1:"-"> true true
+"-a-b-".split(/(-)?/, -1) = ["", "-", "a", "-", "b", "-", ""] nil true true
+"-a-b-".split(/a|/, nil) = ["-", "-", "b", "-"] nil true true
+"-a-b-".split(/a|/, 2) = ["-", "-b-"] #<MatchData "a"> true true
+"-a-b-".split(/a|/, 3) = ["-", "-", "b-"] #<MatchData ""> true true
+"-a-b-".split(/a|/, -1) = ["-", "-", "b", "-", ""] nil true true
+"--a--".split(/-/, nil) = ["", "", "a"] nil true true
+"--a--".split(/-/, 2) = ["", "-a--"] #<MatchData "-"> true true
+"--a--".split(/-/, 3) = ["", "", "a--"] #<MatchData "-"> true true
+"--a--".split(/-/, -1) = ["", "", "a", "", ""] nil true true
+"--a--".split(//, nil) = ["-", "-", "a", "-", "-"] nil true true
+"--a--".split(//, 2) = ["-", "-a--"] nil true true
+"--a--".split(//, 3) = ["-", "-", "a--"] nil true true
+"--a--".split(//, -1) = ["-", "-", "a", "-", "-", ""] nil true true
+"--a--".split(/(-)/, nil) = ["", "-", "", "-", "a", "-", "", "-"] nil true true
+"--a--".split(/(-)/, 2) = ["", "-", "-a--"] #<MatchData "-" 1:"-"> true true
+"--a--".split(/(-)/, 3) = ["", "-", "", "-", "a--"] #<MatchData "-" 1:"-"> true true
+"--a--".split(/(-)/, -1) = ["", "-", "", "-", "a", "-", "", "-", ""] nil true true
+"--a--".split(/\s*/, nil) = ["-", "-", "a", "-", "-"] nil true true
+"--a--".split(/\s*/, 2) = ["-", "-a--"] #<MatchData ""> true true
+"--a--".split(/\s*/, 3) = ["-", "-", "a--"] #<MatchData ""> true true
+"--a--".split(/\s*/, -1) = ["-", "-", "a", "-", "-", ""] nil true true
+"--a--".split(/(?=b)/, nil) = ["--a--"] nil true true
+"--a--".split(/(?=b)/, 2) = ["--a--"] nil true true
+"--a--".split(/(?=b)/, 3) = ["--a--"] nil true true
+"--a--".split(/(?=b)/, -1) = ["--a--"] nil true true
+"--a--".split(/(x)*/, nil) = ["-", "-", "a", "-", "-"] nil true true
+"--a--".split(/(x)*/, 2) = ["-", "-a--"] #<MatchData "" 1:nil> true true
+"--a--".split(/(x)*/, 3) = ["-", "-", "a--"] #<MatchData "" 1:nil> true true
+"--a--".split(/(x)*/, -1) = ["-", "-", "a", "-", "-", ""] nil true true
+"--a--".split(/[a-z]/, nil) = ["--", "--"] nil true true
+"--a--".split(/[a-z]/, 2) = ["--", "--"] #<MatchData "a"> true true
+"--a--".split(/[a-z]/, 3) = ["--", "--"] nil true true
+"--a--".split(/[a-z]/, -1) = ["--", "--"] nil true true
+"--a--".split(/^/, nil) = ["--a--"] nil true true
+"--a--".split(/^/, 2) = ["--a--"] nil true true
+"--a--".split(/^/, 3) = ["--a--"] nil true true
+"--a--".split(/^/, -1) = ["--a--"] nil true true
+"--a--".split(/\b/, nil) = ["--", "a", "--"] nil true true
+"--a--".split(/\b/, 2) = ["--", "a--"] #<MatchData ""> true true
+"--a--".split(/\b/, 3) = ["--", "a", "--"] #<MatchData ""> true true
+"--a--".split(/\b/, -1) = ["--", "a", "--"] nil true true
+"--a--".split(/ /, nil) = ["--a--"] nil true true
+"--a--".split(/ /, 2) = ["--a--"] nil true true
+"--a--".split(/ /, 3) = ["--a--"] nil true true
+"--a--".split(/ /, -1) = ["--a--"] nil true true
+"--a--".split(/(-)?/, nil) = ["", "-", "", "-", "a", "-", "", "-"] nil true true
+"--a--".split(/(-)?/, 2) = ["", "-", "-a--"] #<MatchData "-" 1:"-"> true true
+"--a--".split(/(-)?/, 3) = ["", "-", "", "-", "a--"] #<MatchData "-" 1:"-"> true true
+"--a--".split(/(-)?/, -1) = ["", "-", "", "-", "a", "-", "", "-", ""] nil true true
+"--a--".split(/a|/, nil) = ["-", "-", "-", "-"] nil true true
+"--a--".split(/a|/, 2) = ["-", "-a--"] #<MatchData ""> true true
+"--a--".split(/a|/, 3) = ["-", "-", "--"] #<MatchData "a"> true true
+"--a--".split(/a|/, -1) = ["-", "-", "-", "-", ""] nil true true
+" a  b ".split(/-/, nil) = [" a  b "] nil true true
+" a  b ".split(/-/, 2) = [" a  b "] nil true true
+" a  b ".split(/-/, 3) = [" a  b "] nil true true
+" a  b ".split(/-/, -1) = [" a  b "] nil true true
+" a  b ".split(//, nil) = [" ", "a", " ", " ", "b", " "] nil true true
+" a  b ".split(//, 2) = [" ", "a  b "] nil true true
+" a  b ".split(//, 3) = [" ", "a", "  b "] nil true true
+" a  b ".split(//, -1) = [" ", "a", " ", " ", "b", " ", ""] nil true true
+" a  b ".split(/(-)/, nil) = [" a  b "] nil true true
+" a  b ".split(/(-)/, 2) = [" a  b "] nil true true
+" a  b ".split(/(-)/, 3) = [" a  b "] nil true true
+" a  b ".split(/(-)/, -1) = [" a  b "] nil true true
+" a  b ".split(/\s*/, nil) = ["", "a", "b"] nil true true
+" a  b ".split(/\s*/, 2) = ["", "a  b "] #<MatchData " "> true true
+" a  b ".split(/\s*/, 3) = ["", "a", "b "] #<MatchData "  "> true true
+" a  b ".split(/\s*/, -1) = ["", "a", "b", ""] nil true true
+" a  b ".split(/(?=b)/, nil) = [" a  ", "b "] nil true true
+" a  b ".split(/(?=b)/, 2) = [" a  ", "b "] #<MatchData ""> true true
+" a  b ".split(/(?=b)/, 3) = [" a  ", "b "] nil true true
+" a  b ".split(/(?=b)/, -1) = [" a  ", "b "] nil true true
+" a  b ".split(/(x)*/, nil) = [" ", "a", " ", " ", "b", " "] nil true true
+" a  b ".split(/(x)*/, 2) = [" ", "a  b "] #<MatchData "" 1:nil> true true
+" a  b ".split(/(x)*/, 3) = [" ", "a", "  b "] #<MatchData "" 1:nil> true true
+" a  b ".split(/(x)*/, -1) = [" ", "a", " ", " ", "b", " ", ""] nil true true
+" a  b ".split(/[a-z]/, nil) = [" ", "  ", " "] nil true true
+" a  b ".split(/[a-z]/, 2) = [" ", "  b "] #<MatchData "a"> true true
+" a  b ".split(/[a-z]/, 3) = [" ", "  ", " "] #<MatchData "b"> true true
+" a  b ".split(/[a-z]/, -1) = [" ", "  ", " "] nil true true
+" a  b ".split(/^/, nil) = [" a  b "] nil true true
+" a  b ".split(/^/, 2) = [" a  b "] nil true true
+" a  b ".split(/^/, 3) = [" a  b "] nil true true
+" a  b ".split(/^/, -1) = [" a  b "] nil true true
+" a  b ".split(/\b/, nil) = [" ", "a", "  ", "b", " "] nil true true
+" a  b ".split(/\b/, 2) = [" ", "a  b "] #<MatchData ""> true true
+" a  b ".split(/\b/, 3) = [" ", "a", "  b "] #<MatchData ""> true true
+" a  b ".split(/\b/, -1) = [" ", "a", "  ", "b", " "] nil true true
+" a  b ".split(/ /, nil) = ["", "a", "", "b"] nil true true
+" a  b ".split(/ /, 2) = ["", "a  b "] nil true true
+" a  b ".split(/ /, 3) = ["", "a", " b "] nil true true
+" a  b ".split(/ /, -1) = ["", "a", "", "b", ""] nil true true
+" a  b ".split(/(-)?/, nil) = [" ", "a", " ", " ", "b", " "] nil true true
+" a  b ".split(/(-)?/, 2) = [" ", "a  b "] #<MatchData "" 1:nil> true true
+" a  b ".split(/(-)?/, 3) = [" ", "a", "  b "] #<MatchData "" 1:nil> true true
+" a  b ".split(/(-)?/, -1) = [" ", "a", " ", " ", "b", " ", ""] nil true true
+" a  b ".split(/a|/, nil) = [" ", " ", " ", "b", " "] nil true true
+" a  b ".split(/a|/, 2) = [" ", "  b "] #<MatchData "a"> true true
+" a  b ".split(/a|/, 3) = [" ", " ", " b "] #<MatchData ""> true true
+" a  b ".split(/a|/, -1) = [" ", " ", " ", "b", " ", ""] nil true true
+"あ-い".split(/-/, nil) = ["あ", "い"] nil true true
+"あ-い".split(/-/, 2) = ["あ", "い"] #<MatchData "-"> true true
+"あ-い".split(/-/, 3) = ["あ", "い"] nil true true
+"あ-い".split(/-/, -1) = ["あ", "い"] nil true true
+"あ-い".split(//, nil) = ["あ", "-", "い"] nil true true
+"あ-い".split(//, 2) = ["あ", "-い"] nil true true
+"あ-い".split(//, 3) = ["あ", "-", "い"] nil true true
+"あ-い".split(//, -1) = ["あ", "-", "い", ""] nil true true
+"あ-い".split(/(-)/, nil) = ["あ", "-", "い"] nil true true
+"あ-い".split(/(-)/, 2) = ["あ", "-", "い"] #<MatchData "-" 1:"-"> true true
+"あ-い".split(/(-)/, 3) = ["あ", "-", "い"] nil true true
+"あ-い".split(/(-)/, -1) = ["あ", "-", "い"] nil true true
+"あ-い".split(/\s*/, nil) = ["あ", "-", "い"] nil true true
+"あ-い".split(/\s*/, 2) = ["あ", "-い"] #<MatchData ""> true true
+"あ-い".split(/\s*/, 3) = ["あ", "-", "い"] #<MatchData ""> true true
+"あ-い".split(/\s*/, -1) = ["あ", "-", "い", ""] nil true true
+"あ-い".split(/(?=b)/, nil) = ["あ-い"] nil true true
+"あ-い".split(/(?=b)/, 2) = ["あ-い"] nil true true
+"あ-い".split(/(?=b)/, 3) = ["あ-い"] nil true true
+"あ-い".split(/(?=b)/, -1) = ["あ-い"] nil true true
+"あ-い".split(/(x)*/, nil) = ["あ", "-", "い"] nil true true
+"あ-い".split(/(x)*/, 2) = ["あ", "-い"] #<MatchData "" 1:nil> true true
+"あ-い".split(/(x)*/, 3) = ["あ", "-", "い"] #<MatchData "" 1:nil> true true
+"あ-い".split(/(x)*/, -1) = ["あ", "-", "い", ""] nil true true
+"あ-い".split(/[a-z]/, nil) = ["あ-い"] nil true true
+"あ-い".split(/[a-z]/, 2) = ["あ-い"] nil true true
+"あ-い".split(/[a-z]/, 3) = ["あ-い"] nil true true
+"あ-い".split(/[a-z]/, -1) = ["あ-い"] nil true true
+"あ-い".split(/^/, nil) = ["あ-い"] nil true true
+"あ-い".split(/^/, 2) = ["あ-い"] nil true true
+"あ-い".split(/^/, 3) = ["あ-い"] nil true true
+"あ-い".split(/^/, -1) = ["あ-い"] nil true true
+"あ-い".split(/\b/, nil) = ["あ", "-", "い"] nil true true
+"あ-い".split(/\b/, 2) = ["あ", "-い"] #<MatchData ""> true true
+"あ-い".split(/\b/, 3) = ["あ", "-", "い"] #<MatchData ""> true true
+"あ-い".split(/\b/, -1) = ["あ", "-", "い", ""] nil true true
+"あ-い".split(/ /, nil) = ["あ-い"] nil true true
+"あ-い".split(/ /, 2) = ["あ-い"] nil true true
+"あ-い".split(/ /, 3) = ["あ-い"] nil true true
+"あ-い".split(/ /, -1) = ["あ-い"] nil true true
+"あ-い".split(/(-)?/, nil) = ["あ", "-", "い"] nil true true
+"あ-い".split(/(-)?/, 2) = ["あ", "-", "い"] #<MatchData "-" 1:"-"> true true
+"あ-い".split(/(-)?/, 3) = ["あ", "-", "い", ""] #<MatchData "" 1:nil> true true
+"あ-い".split(/(-)?/, -1) = ["あ", "-", "い", ""] nil true true
+"あ-い".split(/a|/, nil) = ["あ", "-", "い"] nil true true
+"あ-い".split(/a|/, 2) = ["あ", "-い"] #<MatchData ""> true true
+"あ-い".split(/a|/, 3) = ["あ", "-", "い"] #<MatchData ""> true true
+"あ-い".split(/a|/, -1) = ["あ", "-", "い", ""] nil true true
+"a\nb\n".split(/-/, nil) = ["a\nb\n"] nil true true
+"a\nb\n".split(/-/, 2) = ["a\nb\n"] nil true true
+"a\nb\n".split(/-/, 3) = ["a\nb\n"] nil true true
+"a\nb\n".split(/-/, -1) = ["a\nb\n"] nil true true
+"a\nb\n".split(//, nil) = ["a", "\n", "b", "\n"] nil true true
+"a\nb\n".split(//, 2) = ["a", "\nb\n"] nil true true
+"a\nb\n".split(//, 3) = ["a", "\n", "b\n"] nil true true
+"a\nb\n".split(//, -1) = ["a", "\n", "b", "\n", ""] nil true true
+"a\nb\n".split(/(-)/, nil) = ["a\nb\n"] nil true true
+"a\nb\n".split(/(-)/, 2) = ["a\nb\n"] nil true true
+"a\nb\n".split(/(-)/, 3) = ["a\nb\n"] nil true true
+"a\nb\n".split(/(-)/, -1) = ["a\nb\n"] nil true true
+"a\nb\n".split(/\s*/, nil) = ["a", "b"] nil true true
+"a\nb\n".split(/\s*/, 2) = ["a", "b\n"] #<MatchData "\n"> true true
+"a\nb\n".split(/\s*/, 3) = ["a", "b", ""] #<MatchData "\n"> true true
+"a\nb\n".split(/\s*/, -1) = ["a", "b", ""] nil true true
+"a\nb\n".split(/(?=b)/, nil) = ["a\n", "b\n"] nil true true
+"a\nb\n".split(/(?=b)/, 2) = ["a\n", "b\n"] #<MatchData ""> true true
+"a\nb\n".split(/(?=b)/, 3) = ["a\n", "b\n"] nil true true
+"a\nb\n".split(/(?=b)/, -1) = ["a\n", "b\n"] nil true true
+"a\nb\n".split(/(x)*/, nil) = ["a", "\n", "b", "\n"] nil true true
+"a\nb\n".split(/(x)*/, 2) = ["a", "\nb\n"] #<MatchData "" 1:nil> true true
+"a\nb\n".split(/(x)*/, 3) = ["a", "\n", "b\n"] #<MatchData "" 1:nil> true true
+"a\nb\n".split(/(x)*/, -1) = ["a", "\n", "b", "\n", ""] nil true true
+"a\nb\n".split(/[a-z]/, nil) = ["", "\n", "\n"] nil true true
+"a\nb\n".split(/[a-z]/, 2) = ["", "\nb\n"] #<MatchData "a"> true true
+"a\nb\n".split(/[a-z]/, 3) = ["", "\n", "\n"] #<MatchData "b"> true true
+"a\nb\n".split(/[a-z]/, -1) = ["", "\n", "\n"] nil true true
+"a\nb\n".split(/^/, nil) = ["a\n", "b\n"] nil true true
+"a\nb\n".split(/^/, 2) = ["a\n", "b\n"] #<MatchData ""> true true
+"a\nb\n".split(/^/, 3) = ["a\n", "b\n"] nil true true
+"a\nb\n".split(/^/, -1) = ["a\n", "b\n"] nil true true
+"a\nb\n".split(/\b/, nil) = ["a", "\n", "b", "\n"] nil true true
+"a\nb\n".split(/\b/, 2) = ["a", "\nb\n"] #<MatchData ""> true true
+"a\nb\n".split(/\b/, 3) = ["a", "\n", "b\n"] #<MatchData ""> true true
+"a\nb\n".split(/\b/, -1) = ["a", "\n", "b", "\n"] nil true true
+"a\nb\n".split(/ /, nil) = ["a\nb\n"] nil true true
+"a\nb\n".split(/ /, 2) = ["a\nb\n"] nil true true
+"a\nb\n".split(/ /, 3) = ["a\nb\n"] nil true true
+"a\nb\n".split(/ /, -1) = ["a\nb\n"] nil true true
+"a\nb\n".split(/(-)?/, nil) = ["a", "\n", "b", "\n"] nil true true
+"a\nb\n".split(/(-)?/, 2) = ["a", "\nb\n"] #<MatchData "" 1:nil> true true
+"a\nb\n".split(/(-)?/, 3) = ["a", "\n", "b\n"] #<MatchData "" 1:nil> true true
+"a\nb\n".split(/(-)?/, -1) = ["a", "\n", "b", "\n", ""] nil true true
+"a\nb\n".split(/a|/, nil) = ["", "\n", "b", "\n"] nil true true
+"a\nb\n".split(/a|/, 2) = ["", "\nb\n"] #<MatchData "a"> true true
+"a\nb\n".split(/a|/, 3) = ["", "\n", "b\n"] #<MatchData ""> true true
+"a\nb\n".split(/a|/, -1) = ["", "\n", "b", "\n", ""] nil true true
+"a"
+"b"
+"c"
+"a b c"
+"a"
+"b-c"
+"a-b-c"
+"a"
+"a"
+#<MatchData "1">
+"b"
+#<MatchData "2">
+"c"
+nil
+"a1b2c"
+true
+#<MatchData "x">
+false
+nil
+false
+true
+"b"
+false
+true
+true
+true
+"no implicit conversion of Integer into String"
+"no implicit conversion of Regexp into String"
+"wrong argument type Integer (expected Regexp)"
+"no implicit conversion of String into Integer"
+true
+["a-b"]
+[String, String]
+#<MatchData "x">
+#<MatchData "x">
+nil
+">a\n"
+2
+nil
+">\n>\n"
+0
+nil

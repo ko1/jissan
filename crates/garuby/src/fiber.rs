@@ -61,6 +61,8 @@ pub(crate) struct Fibers<'p> {
     /// the block's value; or the exception to raise in the fiber switched to.
     xfer: Vec<Value>,
     xfer_err: Option<Box<RubyError>>,
+    /// `xfer_err` is what ended a fiber, raised on in the one switched to.
+    xfer_ended: bool,
     /// The entries of `list` that are `State::Free`, for the next `Fiber.new`.
     free: Vec<usize>,
 }
@@ -69,7 +71,7 @@ impl Fibers<'_> {
     pub(crate) fn new() -> Self {
         // The root's context is `Vm::ec` while it runs; this one only takes its place.
         let root = Fiber { ec: Ctx::default(), stack: Some(Stack::thread()), state: State::Resumed, yielding: false, prev: None, resuming: None, obj: Value::NIL, block: Value::NIL };
-        Fibers { list: vec![root], cur: 0, zombie: None, xfer: Vec::new(), xfer_err: None, free: Vec::new() }
+        Fibers { list: vec![root], cur: 0, zombie: None, xfer: Vec::new(), xfer_err: None, xfer_ended: false, free: Vec::new() }
     }
 
     /// Drops every fiber but the root (which must be running): their suspended code never runs.
@@ -113,23 +115,13 @@ impl Fibers<'_> {
         i == 0 || i == self.cur || f.prev.is_some() || f.resuming.is_some() || (f.obj == Value::NIL && f.state != State::Free)
     }
 
-    /// The GC's last step before `Heap::finish`, after every other root is forwarded: traces
-    /// the roots of the table (`is_root`), then the context and block of each fiber whose
-    /// Fiber object the collection has reached, until a pass reaches no more; releases the
-    /// others (their suspended code never runs, as CRuby: no `ensure`).  Whether one was released.
-    pub(crate) fn trace(&mut self, c: &mut Collector) -> bool {
-        let mut traced = self.trace_roots(c);
-        // A pass per link of a chain of fibers that refer to each other only from their contexts.
-        loop {
-            c.drain();
-            if !self.trace_reached(c, &mut traced) {
-                break;
-            }
-        }
-        self.release(&traced)
-    }
+    // The GC's last step before `Heap::finish`, after every other root is forwarded: traces the
+    // roots of the table (`trace_roots`), then the context and block of each fiber whose Fiber
+    // object the collection has reached, until a pass reaches no more (`trace_reached`, a pass
+    // per link of a chain of fibers that refer to each other only from their contexts); releases
+    // the others (`release`: their suspended code never runs, as CRuby: no `ensure`).
 
-    /// The first step of `trace`: the roots of the table.  What has been traced, by index.
+    /// The first step: the roots of the table.  What has been traced, by index.
     pub(crate) fn trace_roots(&mut self, c: &mut Collector) -> Vec<bool> {
         self.xfer.iter_mut().for_each(|v| c.forward(v));
         let mut traced = vec![false; self.list.len()];
@@ -142,7 +134,7 @@ impl Fibers<'_> {
         traced
     }
 
-    /// One pass of `trace` (after a drain): traces each fiber whose object has been reached.
+    /// One pass (after a drain): traces each fiber whose object has been reached.
     /// Whether it traced one.
     pub(crate) fn trace_reached(&mut self, c: &mut Collector, traced: &mut [bool]) -> bool {
         let mut more = false;
@@ -156,7 +148,7 @@ impl Fibers<'_> {
         more
     }
 
-    /// The last step of `trace`: releases the fibers not traced.  Whether it released one.
+    /// The last step: releases the fibers not traced.  Whether it released one.
     pub(crate) fn release(&mut self, traced: &[bool]) -> bool {
         let mut freed = false;
         for (i, &t) in traced.iter().enumerate() {
@@ -195,6 +187,9 @@ impl<'p> Host for Vm<'p> {
         // Nothing that owns memory is left in this frame at the last switch: it never returns.
         let r = {
             let args = std::mem::take(&mut self.fibers.xfer);
+            // The block's own `$~`, not that of the method it was made in (CRuby's `root_svar`).
+            self.ec.root_home = self.proc_data(self.fibers.list[me].block).map_or(0, |p| p.home);
+            self.ec.root_match = self.next_frame();
             self.call_proc_with(self.fibers.list[me].block, &args, false, NO_BLOCK, 0)
         };
         let r = match r {
@@ -222,7 +217,7 @@ impl<'p> Host for Vm<'p> {
         };
         match r {
             Ok(v) => self.fibers.xfer.push(v),
-            Err(e) => self.fibers.xfer_err = Some(e),
+            Err(e) => (self.fibers.xfer_err, self.fibers.xfer_ended) = (Some(e), true),
         }
         self.fibers.zombie = Some(me);
         self.fiber_switch_raw(to);
@@ -267,11 +262,18 @@ impl Vm<'_> {
 
     /// `fiber_switch_raw`, passing `args` (or raising `exc` there); its value is what the
     /// switch back passes, or the exception it raises here.
-    fn fiber_switch(&mut self, to: usize, args: Vec<Value>, exc: Option<Box<RubyError>>) -> Result {
+    fn fiber_switch(&mut self, to: usize, args: Vec<Value>, mut exc: Option<Box<RubyError>>) -> Result {
+        // `Fiber#raise`: the cause is `$!` here, not there.
+        if let Some(e) = &mut exc {
+            self.cause_here(e);
+        }
         (self.fibers.xfer, self.fibers.xfer_err) = (args, exc);
         self.fiber_switch_raw(to);
         self.fiber_reap();
-        if let Some(e) = self.fibers.xfer_err.take() {
+        if let Some(mut e) = self.fibers.xfer_err.take() {
+            if std::mem::take(&mut self.fibers.xfer_ended) {
+                self.cause_here(&mut e);
+            }
             return Err(e);
         }
         let args = std::mem::take(&mut self.fibers.xfer);
@@ -288,7 +290,11 @@ impl Vm<'_> {
     }
 
     /// `Fiber#resume` (CRuby's fiber_resume_kw).
-    fn fiber_resume(&mut self, i: usize, args: Vec<Value>, exc: Option<Box<RubyError>>) -> Result {
+    fn fiber_resume(&mut self, i: usize, args: Vec<Value>, mut exc: Option<Box<RubyError>>) -> Result {
+        // `Fiber#raise`: the cause is `$!` here, not there.
+        if let Some(e) = &mut exc {
+            self.cause_here(e);
+        }
         let cur = self.fibers.cur;
         let f = &self.fibers.list[i];
         let refused = match f.state {
@@ -320,7 +326,11 @@ impl Vm<'_> {
     }
 
     /// `Fiber#transfer` (CRuby's fiber_transfer_kw).
-    fn fiber_transfer(&mut self, i: usize, args: Vec<Value>, exc: Option<Box<RubyError>>) -> Result {
+    fn fiber_transfer(&mut self, i: usize, args: Vec<Value>, mut exc: Option<Box<RubyError>>) -> Result {
+        // `Fiber#raise`: the cause is `$!` here, not there.
+        if let Some(e) = &mut exc {
+            self.cause_here(e);
+        }
         let f = &self.fibers.list[i];
         if f.resuming.is_some() {
             return err(ClassId::FIBER_ERROR, "attempt to transfer to a resuming fiber");
