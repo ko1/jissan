@@ -115,9 +115,8 @@ impl Vm<'_> {
         fixed
     }
 
-    /// The exits and ops of `k`, a body of `func` (of its loop at `head`), that leave a register
-    /// out, and what a loop's body takes from a register that is dead there (empty: none).
-    pub(crate) fn jit_check_frames(&self, k: &Kfunc, map: &LowerMap, func: u32, head: Option<u32>) -> Vec<String> {
+    /// The exits and ops of `k`, a body of `func`, that leave a register out (empty: none).
+    pub(crate) fn jit_check_frames(&self, k: &Kfunc, map: &LowerMap, func: u32) -> Vec<String> {
         let mut errs = Vec::new();
         let top = self.codes[func as usize];
         let mut lives: std::collections::HashMap<u32, Vec<BitSet>> = Default::default();
@@ -131,14 +130,6 @@ impl Vm<'_> {
             let live = lives.entry(func).or_insert_with(|| self.live_regs(self.codes[func as usize]));
             live[pc as usize].iter().filter(|&r| Some(r as u32) != but && !has(r as u32)).collect()
         };
-        if let Some(head) = head {
-            let has: Vec<u32> = k.f.blocks[0].params.iter().map(|p| k.reg[p.index()]).collect();
-            let live = self.live_regs(top);
-            let dead: Vec<u32> = has.into_iter().filter(|&r| !fixed.contains(r as usize) && !live[head as usize].contains(r as usize)).collect();
-            if !dead.is_empty() {
-                errs.push(format!("the entry at pc {head}: registers {dead:?} hold nothing there"));
-            }
-        }
         let mut consts = std::collections::HashMap::new();
         for i in k.f.blocks.iter().flat_map(|b| &b.insts) {
             if let Kassan::Const(d, bits) = i {

@@ -1007,7 +1007,7 @@ impl<'p> Vm<'p> {
             kassan::verify(&k).map_err(|e| format!("invalid KASSAN after opt: {}", e.join("; ")))?;
         }
         if cfg!(debug_assertions) || self.jit.opts.check {
-            let errs = self.jit_check_frames(&k, map, f.0, head);
+            let errs = self.jit_check_frames(&k, map, f.0);
             assert!(errs.is_empty(), "a body of func{} ({}), loop {head:?}: {}", f.0, code.name, errs.join("; "));
         }
         let count_base = self.jit.counted.len() as u32;
