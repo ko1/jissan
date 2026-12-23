@@ -2,10 +2,11 @@
 //! snapshots no guard names.  A snapshot's list is a use: a value only an exit reads stays.
 //! A typed op that is removed takes its way out with it (the interpreter would compute a
 //! value nobody reads); its guards stay.  A Fixnum division or remainder stays: a zero
-//! divisor raises.
+//! divisor raises.  So do `float_sqrt`, `float_to_int` and `num_to_float`: where they
+//! leave, the builtin may raise (a negative number, NaN, what is no number).
 
 use super::retain;
-use crate::jit::kassan::{Arith, Kassan, Kfunc};
+use crate::jit::kassan::{Arith, Kassan, Kfunc, Unary};
 use bassan::Inst;
 
 /// Returns how many instructions were removed.
@@ -23,6 +24,7 @@ pub fn run(k: &mut Kfunc) -> u32 {
                 Kassan::FixnumArith { op, .. } => !matches!(op, Arith::Div | Arith::Mod),
                 // (`Float#%` raises too; today no typed op is one)
                 Kassan::FloatArith { op, .. } => !matches!(op, Arith::Mod),
+                Kassan::FloatUn { op, .. } => !matches!(op, Unary::Sqrt),
                 Kassan::Const(..) | Kassan::Snapshot { .. } | Kassan::FixnumCmp { .. } | Kassan::FloatCmp { .. } | Kassan::IntToFloat { .. } => true,
                 _ => false,
             };

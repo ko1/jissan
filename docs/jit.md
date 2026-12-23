@@ -269,7 +269,7 @@ What the implementation settled:
 * **The ops**: `Mov`, `Fconst`, `Bin` (add sub mul and or xor shl shr sar), `BinOvf` (add sub
   mul with an exit), `Un` (neg not), `Lea`, `Load` / `Store` (`[base + disp]`, 8 / 32 / 64
   bits, a load zero-extends), `LoadSlot` / `StoreSlot`, `Set`, `Guard`, `FBin` (add sub mul
-  div), `IntToFloat`, `FloatToInt`, `BitsToFloat`, `FloatToBits`, `CallRt`, `CallJit`,
+  div), `FSqrt` (docs/jit-opt.md 10), `IntToFloat`, `FloatToInt`, `BitsToFloat`, `FloatToBits`, `CallRt`, `CallJit`,
   `PatchPoint`; terminators `Jmp`, `Br`, `Ret`, `Exit`.  An operand is a value, an immediate or
   a pin (`Pin::Regs` / `Vm` / `Frame`), so helper arguments and addresses name the pinned
   registers directly.
@@ -935,7 +935,7 @@ entered with; the result of a `FloatOrInterp`).  By what the profile saw at the 
 | nothing | Float if an operand is sure to be a flonum, or one is thought to be and none a Fixnum; else Fixnum (as before) |
 | `SAW_FIXNUM` alone | Fixnum, unless a body was given up (as before) |
 | `SAW_FLOAT`, with `SAW_FLONUM` or both operands thought flonums | `FloatOrInterp` |
-| `SAW_FIX_FLO` alone or `SAW_FLO_FIX` alone (since jito3-float, docs/jit-opt.md 9), for `+ - * /` and `< <= > >=`; nothing, with one operand sure of each class | `IntToFloat` of the Fixnum, then `FloatArith` / `FloatCmp` |
+| `SAW_FIX_FLO` alone or `SAW_FLO_FIX` alone (since jito3-float, docs/jit-opt.md 9), for `+ - * /` and `< <= > >=`, and for `==` / `!=` (docs/jit-opt.md 10); nothing, with one operand sure of each class | `IntToFloat` of the Fixnum, then `FloatArith` / `FloatCmp` |
 | anything else; one operand sure a Fixnum and one sure a flonum | `Interp` |
 
 In a function's last body (`MAX_BODIES`) every Float form is `FloatOrInterp`: no Float op can
@@ -1078,7 +1078,7 @@ redefined operator), `SAW_FLONUM` (two flonums), `SAW_FLOAT` (Floats and Fixnums
 `SAW_OTHER`.  `Vm::opt_float` (5.3) writes `SAW_FLONUM` for the Float ops it does without
 the send, and for a Fixnum (|n| <= 2^53) with a flonum `SAW_FIX_FLO` or `SAW_FLO_FIX` (which
 operand is the Fixnum; `SAW_FLOAT` before jito3-float's stage 4: the builder reads the two
-as `SAW_FLOAT` where it does not type the site, docs/jit-opt.md 9).  (Since 5.3: two flonums whose send ran are `SAW_FLOAT` but for `==` /
+as `SAW_FLOAT` where it does not type the site, docs/jit-opt.md 9; `jit_profile` writes the two for `==` / `!=`, whose send ran, docs/jit-opt.md 10).  (Since 5.3: two flonums whose send ran are `SAW_FLOAT` but for `==` /
 `!=`; `run` does flonum ops itself in JIT mode, unseen; flonum sites are typed.)  Not 0 is the bit "its send ran".  **`run`'s own cases record nothing**, so
 that `--jit` off, and the interpreter's fast paths under `--jit`, cost what they did
 (`opt_send` tests `jit.opts.on`: 3 instructions on a path of some 450): the profile cannot
@@ -1510,6 +1510,14 @@ between are in bodies with typed ops of it, the definition taken back and the bo
 again, 12 times over (past `MAX_REDONE`); `Integer.prepend` of a module with `*`) and the
 redefinition tests of jit_fixnum.rb / jit_float.rb, in the 8 modes.  Breakages caught: no hook in `methods_changed`; none in `mix_in`; patch
 points in a body compiled while the operator is redefined; the patch point left out.
+
+**Since O7 (docs/jit-opt.md 10)** a send of a known builtin (`Math.sqrt`, `Float#abs` / `-@` /
+`to_i` / `to_f`, `Integer#to_f`) is a patch point of the same kind: `guard_method dN`, with
+(class, name) in `Kfunc::deps` and `Jit::deps`, patched by `Vm::jit_methods_changed` as a
+native call's dependency is.  KASSAN's instructions for them: `guard_is`, `num_to_float`,
+`float_sqrt` / `float_abs` / `float_neg` / `float_same`, `float_to_int`; TOSSAN's `fsqrt`.
+A body that is given up for types it had not seen takes what it assumed back out of the
+profile (`Jit::assumed`).
 
 ### 5.9 Stage 3: ops and blocks without the generic helper (jit3-builtin, bundles 4 and 5, 2026-12-22)
 

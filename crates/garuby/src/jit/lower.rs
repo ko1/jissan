@@ -9,7 +9,7 @@
 //! of the records of its stubs (`Jit::exits`).  The body returns the frame's value, `CONT` (the interpreter goes on
 //! with the frame on top, at its pc) or `EXC`.
 
-use super::kassan::{Arith, Callee, Cmp, FloatOp, Kassan, Kfunc, Num, Place, RecvGuard, Repr};
+use super::kassan::{Arith, Callee, Cmp, FloatOp, Kassan, Kfunc, Num, Place, RecvGuard, Repr, Unary};
 use super::{DIRECT_BINARY, EXC, EXIT_EXC, Helpers, MISS, STEP};
 use crate::code::{Code, LowerMap, NO_REG};
 use crate::value::Value as V;
@@ -1003,6 +1003,107 @@ impl Lower<'_> {
                     }
                 };
                 self.dbl[dst.index()].push((self.kb, d));
+            }
+            Kassan::NumToFloat { dst, v, state } => {
+                let d = match (self.double(v), self.opnd[v.index()]) {
+                    (Ok(d), _) => d,
+                    (_, None) => return Err(format!("{v} is read and was not made")),
+                    (_, Some(Opnd::Imm(bits))) => match V::from_raw(bits as u64) {
+                        x if x.is_flonum() => self.f.ins(b, Op::Fconst(x.as_flonum().to_bits())),
+                        x if x.is_fixnum() && x.as_fixnum().unsigned_abs() <= 1 << 53 => self.f.ins(b, Op::Fconst((x.as_fixnum() as f64).to_bits())),
+                        _ => return Err(format!("num_to_float of the constant {bits:#x}")),
+                    },
+                    (_, Some(o)) => {
+                        let e = self.exit(state)?;
+                        let (fix, flo, join) = (self.f.block(), self.f.block(), self.f.block());
+                        let d = self.f.val(Class::F64);
+                        self.f.param(join, d);
+                        self.f.term(b, Term::Br(Test::Bits(true, o, FIXNUM), fix.into(), flo.into()));
+                        // as `IntToFloat`
+                        let n = self.f.ins(fix, Op::Bin(BinOp::Sar, o, Opnd::Imm(1)));
+                        let t = self.f.ins(fix, Op::Bin(BinOp::Add, n.into(), Opnd::Imm(1 << 53)));
+                        self.guard(fix, Test::Cmp(Cond::Ule, t.into(), Opnd::Imm(1 << 54)), e);
+                        let x = self.f.ins(fix, Op::IntToFloat(n.into()));
+                        self.f.term(fix, Term::Jmp(Edge::new(join, &[x.into()])));
+                        let low = self.f.ins(flo, Op::Bin(BinOp::Sub, o, Opnd::Imm(2)));
+                        self.guard(flo, Test::Bits(false, low.into(), Opnd::Imm(3)), e);
+                        // (the double is of this branch only: `v`'s is not kept)
+                        self.cur = flo;
+                        self.aside = true;
+                        let y = self.unbox(v)?;
+                        self.aside = false;
+                        self.f.term(self.cur, Term::Jmp(Edge::new(join, &[y.into()])));
+                        self.cur = join;
+                        d
+                    }
+                };
+                self.dbl[dst.index()].push((self.kb, d));
+            }
+            Kassan::GuardIs { v, bits, state } => match self.opnd(v)? {
+                Opnd::Imm(i) if i as u64 == bits => {}
+                Opnd::Imm(i) => return Err(format!("guard_is of the constant {i:#x}")),
+                o => {
+                    let e = self.exit(state)?;
+                    self.guard(b, Test::Cmp(Cond::Eq, o, Opnd::Imm(bits as i64)), e);
+                }
+            },
+            Kassan::GuardMethod { state, .. } => {
+                // The builtin when the body was made: `Vm::jit_methods_changed` patches it.
+                let e = self.exit(state)?;
+                self.stress(b, e);
+                self.f.effect(b, Op::PatchPoint(e));
+            }
+            Kassan::FloatUn { op: Unary::Same, dst, a, .. } if self.k.repr[dst.index()] == Repr::Word && self.reg(dst) != NO_REG && self.k.repr[a.index()] == Repr::Word && self.opnd[a.index()].is_some() => {
+                // a flonum: its word is the result's
+                let o = self.opnd(a)?;
+                let d = self.new_val(dst, true)?;
+                self.f.ins_to(b, d, Op::Mov(o));
+            }
+            Kassan::FloatUn { op, dst, a, state } => {
+                let e = self.exit(state)?;
+                let x = self.unbox(a)?;
+                let c = self.cur;
+                let r = match op {
+                    Unary::Same => x,
+                    Unary::Sqrt => {
+                        // (NaN leaves too)
+                        let zero = self.f.ins(c, Op::Fconst(0));
+                        self.guard(c, Test::FCmp(FCond::Ge, x, zero), e);
+                        // 0.0 of -0.0, as the builtin gives
+                        let p = self.f.ins(c, Op::FBin(FBinOp::Add, x, zero));
+                        self.f.ins(c, Op::FSqrt(p))
+                    }
+                    Unary::Abs => {
+                        let bits = self.f.ins(c, Op::FloatToBits(x));
+                        let t = self.f.ins(c, Op::Bin(BinOp::Shl, bits.into(), Opnd::Imm(1)));
+                        let t = self.f.ins(c, Op::Bin(BinOp::Shr, t.into(), Opnd::Imm(1)));
+                        self.f.ins(c, Op::BitsToFloat(t.into()))
+                    }
+                    Unary::Neg => {
+                        // the sign bit, as bit 0
+                        let bits = self.f.ins(c, Op::FloatToBits(x));
+                        let t = self.f.ins(c, Op::Bin(BinOp::Rol, bits.into(), Opnd::Imm(1)));
+                        let t = self.f.ins(c, Op::Bin(BinOp::Xor, t.into(), Opnd::Imm(1)));
+                        let t = self.f.ins(c, Op::Bin(BinOp::Ror, t.into(), Opnd::Imm(1)));
+                        self.f.ins(c, Op::BitsToFloat(t.into()))
+                    }
+                };
+                if self.k.repr[dst.index()] == Repr::Word && self.reg(dst) != NO_REG {
+                    let d = self.box_float(r, self.reg(dst), Fail::Exit(e));
+                    self.opnd[dst.index()] = Some(Opnd::Val(d));
+                }
+                self.dbl[dst.index()].push((self.kb, r));
+            }
+            Kassan::FloatToInt { dst, a, state } => {
+                let e = self.exit(state)?;
+                let x = self.unbox(a)?;
+                let c = self.cur;
+                // `i64::MIN` for what has no i64: twice it overflows, as a number past a Fixnum.
+                let n = self.f.ins(c, Op::FloatToInt(x));
+                self.stress(c, e);
+                let t = self.f.ins(c, Op::BinOvf(BinOp::Add, n.into(), n.into(), e));
+                let d = self.new_val(dst, true)?;
+                self.f.ins_to(c, d, Op::Bin(BinOp::Add, t.into(), Opnd::Imm(1)));
             }
             Kassan::FloatCmp { op, dst, a, b: y } => {
                 let (x, y) = (self.unbox(a)?, self.unbox(y)?);

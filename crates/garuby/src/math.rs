@@ -12,6 +12,8 @@ use crate::vm::{Args, Builtin, Method, NO_BLOCK, Result, Vm, err};
 /// The VM's Math state.
 #[derive(Clone, Copy)]
 pub struct MathState {
+    /// `Math` (`OBJECT` before it is made).
+    pub(crate) module: ClassId,
     pub(crate) domain_error: ClassId,
     /// `Vm::serial` when `int_to_f` was found, and whether Integer#to_f is the builtin.
     to_f_serial: u64,
@@ -19,7 +21,7 @@ pub struct MathState {
 }
 
 impl MathState {
-    pub(crate) fn new() -> Self { MathState { domain_error: ClassId::STANDARD_ERROR, to_f_serial: 0, int_to_f: true } }
+    pub(crate) fn new() -> Self { MathState { module: ClassId::OBJECT, domain_error: ClassId::STANDARD_ERROR, to_f_serial: 0, int_to_f: true } }
     /// Has `define` run (a `defined?(Math)` before is true)?
     pub(crate) fn made(&self) -> bool { self.domain_error != ClassId::STANDARD_ERROR }
 }
@@ -60,6 +62,7 @@ pub(crate) fn define(vm: &mut Vm) {
     let math = vm.new_class(ClassId::OBJECT, intern("Math"), None, true);
     let de = vm.new_class(math, intern("DomainError"), Some(ClassId::STANDARD_ERROR), false);
     vm.math.domain_error = de;
+    vm.math.module = math;
     // Built-in: no "previous definition" place (the line that happened to make them).
     vm.forget_const_place(ClassId::OBJECT, intern("Math"));
     vm.forget_const_place(math, intern("DomainError"));
