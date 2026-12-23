@@ -1452,7 +1452,7 @@ NoMethodError: undefined method 'rotate!' for an instance of String
 [9]
 [9, 3]
 [0, 2, [9]]
-"ArgumentError: wrong number of arguments (given 1, expected 0)"
+["ArgumentError: wrong number of arguments (given 1, expected 0)", "ArgumentError: wrong number of arguments (given 1, expected 0)", "ArgumentError: wrong number of arguments (given 1, expected 0)"]
 [4, 5]
 [4, 5, 3]
 nil

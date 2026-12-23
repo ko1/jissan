@@ -60,7 +60,7 @@ class Array
   alias []= old_set
 end
 $last = nil
-p try { rot([1, 2, 3], 1) }, part(b, 0, 1, [4, 5]), b, $last
+p 3.times.map { try { rot([1, 2, 3], 1) } }, part(b, 0, 1, [4, 5]), b, $last
 class Array
   alias rotate! old_rot
 end
