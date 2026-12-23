@@ -182,7 +182,10 @@ impl<'p> Vm<'p> {
 
     /// For a builtin that calls its block with one argument in a loop (docs/jit.md 5.13): None
     /// without machine code (the builtin's loop is then as it was), else what `block_yield`
-    /// needs to call the block's body at once.
+    /// needs to call the block's body at once.  The class of the block's `self` is compared
+    /// here, not at each call: **between two calls the builtin must run no Ruby code** (no
+    /// `<=>`, `hash`, `to_ary`), which could give that object a singleton class while the
+    /// block has no frame for `jit_class_changed` to see.
     #[inline]
     pub(crate) fn block_call(&mut self, a: &Args) -> Option<BlockCall<'p>> {
         if !self.jit.has_bodies() {
@@ -1278,6 +1281,34 @@ impl<'p> Vm<'p> {
         let func = self.jit.entries[entry].func as usize;
         self.jit.poly[func] = true;
         self.jit_retire(entry, Retired::World);
+    }
+
+    /// The object `v`, of class `was`, has a singleton class from now on.  A body that assumes
+    /// `self`'s class (`RecvGuard::SelfClass`) compares it only when it is entered, so the
+    /// bodies that may be running with `v` as `self` leave at their next native call (their
+    /// patch points), and the functions' next bodies assume no class: those of the frames of
+    /// every fiber whose `self` is `v`.  Any other body meets `v` where the class is compared
+    /// (for a builtin's loop over a block: see `block_call`).  Its other assumption, that
+    /// `self` is a heap object (`self_heap`), still holds.  Nothing in machine code pays for
+    /// this; making a singleton class looks at the frames if a body assumes the class at all.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn jit_class_changed(&mut self, v: Value, was: ClassId) {
+        let assumes = |i: &crate::jit::BodyInfo| !i.patched && i.self_class == Some(was.0);
+        if !self.jit.info.iter().any(assumes) {
+            return;
+        }
+        let mut funcs: Vec<u32> = Vec::new();
+        for ec in std::iter::once(&self.ec).chain(self.fibers.contexts()) {
+            funcs.extend(ec.frames.iter().filter(|f| ec.regs.get(f.base as usize) == Some(&v)).map(|f| f.func.0));
+        }
+        // (retired bodies too: a frame may be in one)
+        let hit: Vec<usize> = (0..self.jit.info.len()).filter(|&e| assumes(&self.jit.info[e]) && funcs.contains(&self.jit.entries[e].func)).collect();
+        for e in hit {
+            let func = self.jit.entries[e].func as usize;
+            self.jit.poly[func] = true;
+            self.jit_invalidate(e, Retired::World);
+        }
     }
 
     /// The profile of a send site's receivers (docs/jit-survey.md 1.9): the site's cache

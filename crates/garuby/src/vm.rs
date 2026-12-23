@@ -1219,6 +1219,9 @@ impl<'p> Vm<'p> {
                 self.heap.charge(std::mem::size_of::<Class>() + self.classes[s.0 as usize].name.len());
                 self.heap.set_class(v, s);
                 self.classes[s.0 as usize].frozen = self.is_frozen(v);
+                if self.jit.has_bodies() {
+                    self.jit_class_changed(v, k);
+                }
                 Ok(s)
             }
             _ => err(ClassId::TYPE_ERROR, "can't define singleton"),
@@ -1300,6 +1303,10 @@ impl<'p> Vm<'p> {
         let m = self.classes[c.0 as usize].meta.unwrap();
         self.classes[m.0 as usize].superclass = Some(sup);
         const_changed();
+        // (`class_of` the class was Class until now)
+        if self.jit.has_bodies() {
+            self.jit_class_changed(Value::class(c), ClassId::CLASS);
+        }
         m
     }
 
@@ -1808,7 +1815,7 @@ impl<'p> Vm<'p> {
             }
         }
         self.serial += 1;
-        if self.jit.has_calls() {
+        if self.jit.has_deps() {
             self.jit_methods_changed(None);
         }
         let before = self.redefined;
@@ -2475,7 +2482,7 @@ impl<'p> Vm<'p> {
     /// inline caches and, for an operator of `redefined`, updates it.
     pub(crate) fn methods_changed(&mut self, mid: Option<Sym>) {
         self.serial += 1;
-        if self.jit.has_calls() {
+        if self.jit.has_deps() {
             self.jit_methods_changed(mid);
         }
         if mid.is_none_or(|m| m.0 < NBOPS as u32) {
