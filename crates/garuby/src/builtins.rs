@@ -3207,9 +3207,205 @@ fn complex_load(vm: &mut Vm, a: &Args, name: &str) -> Result {
         Ok(vm.new_float(r))
     });
     crate::require::load_source(vm, "<internal:complex>", include_bytes!("complex.rb"), a.top())?;
+    let class = const_class(vm, ClassId::OBJECT, "Complex").unwrap();
+    let meta = vm.classes[class.0 as usize].meta.unwrap();
+    vm.def(meta, "__sign_neg?", 1, |vm, a| Ok(Value::bool(complex_negative(vm, vm.arg(&a, 0), a.top())?)));
+    vm.def(class, "__fmt", 1, complex_format);
+    vm.def(class, "-@", 0, |vm, a| complex_negate(vm, &a, true));
+    vm.def(class, "conjugate", 0, |vm, a| complex_negate(vm, &a, false));
+    vm.def(class, "conj", 0, |vm, a| complex_negate(vm, &a, false));
+    vm.def(class, "<=>", 1, complex_compare);
+    vm.def(class, "==", 1, complex_equal);
+    vm.def(class, "zero?", 0, |vm, a| {
+        let r = vm.get_ivar(vm.recv(&a), intern("@real"));
+        if !complex_zero(vm, r, a.top())? {
+            return Ok(Value::FALSE);
+        }
+        let i = vm.get_ivar(vm.recv(&a), intern("@image"));
+        Ok(Value::bool(complex_zero(vm, i, a.top())?))
+    });
     let recv = vm.recv(a);
     let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(a, i)).collect();
     vm.send_kw(recv, intern(name), &args, a.blk, a.kw, a.top())
+}
+
+fn complex_negative(vm: &mut Vm, x: Value, top: usize) -> Result<bool> {
+    if let Some(f) = vm.float_of(x) {
+        return Ok(!f.is_nan() && f.is_sign_negative());
+    }
+    if vm.is_integer(x) {
+        return Ok(crate::bignum::integer_sign(vm, x).is_lt());
+    }
+    if const_class(vm, ClassId::OBJECT, "Rational") == Some(vm.real_class(vm.class_of(x))) {
+        let n = crate::bignum::rational_parts(vm, x).0;
+        return Ok(crate::bignum::integer_sign(vm, n).is_lt());
+    }
+    Ok(vm.send(x, intern("<"), &[Value::fixnum(0).unwrap()], top)?.truthy())
+}
+
+fn complex_zero(vm: &mut Vm, x: Value, top: usize) -> Result<bool> {
+    let zero = Value::fixnum(0).unwrap();
+    if vm.is_integer(x) {
+        return Ok(x == zero);
+    }
+    if let Some(f) = vm.float_of(x) {
+        return Ok(f == 0.0);
+    }
+    if const_class(vm, ClassId::OBJECT, "Rational") == Some(vm.real_class(vm.class_of(x))) {
+        return Ok(crate::bignum::rational_parts(vm, x).0 == zero);
+    }
+    Ok(vm.send(x, intern("=="), &[zero], top)?.truthy())
+}
+
+fn complex_compare(vm: &mut Vm, a: Args) -> Result {
+    let other = vm.arg(&a, 0);
+    if !vm.subclass_of(vm.class_of(other), ClassId::NUMERIC) {
+        return coerce_op(vm, &a, "<=>").unwrap_or(Ok(Value::NIL));
+    }
+    let (real, imag) = (intern("@real"), intern("@image"));
+    if !complex_zero(vm, vm.get_ivar(vm.recv(&a), imag), a.top())? {
+        return Ok(Value::NIL);
+    }
+    let other = vm.arg(&a, 0);
+    let other = if vm.real_class(vm.class_of(other)) == vm.real_class(vm.class_of(vm.recv(&a))) {
+        if !complex_zero(vm, vm.get_ivar(other, imag), a.top())? {
+            return Ok(Value::NIL);
+        }
+        vm.get_ivar(vm.arg(&a, 0), real)
+    } else {
+        other
+    };
+    vm.send(vm.get_ivar(vm.recv(&a), real), intern("<=>"), &[other], a.top())
+}
+
+fn complex_equal(vm: &mut Vm, a: Args) -> Result {
+    let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
+    let (real, imag) = (intern("@real"), intern("@image"));
+    let same_class = vm.real_class(vm.class_of(s)) == vm.real_class(vm.class_of(o));
+    if same_class {
+        if !complex_part_equal(vm, vm.get_ivar(s, real), vm.get_ivar(o, real), a.top())? {
+            return Ok(Value::FALSE);
+        }
+        let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
+        return Ok(Value::bool(complex_part_equal(vm, vm.get_ivar(s, imag), vm.get_ivar(o, imag), a.top())?));
+    }
+    if vm.subclass_of(vm.class_of(o), ClassId::NUMERIC) && numeric_real(vm, o, a.top())? {
+        let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
+        if !complex_part_equal(vm, vm.get_ivar(s, real), o, a.top())? {
+            return Ok(Value::FALSE);
+        }
+        return Ok(Value::bool(complex_zero(vm, vm.get_ivar(vm.recv(&a), imag), a.top())?));
+    }
+    Ok(Value::bool(complex_part_equal(vm, vm.arg(&a, 0), vm.recv(&a), a.top())?))
+}
+
+fn numeric_real(vm: &mut Vm, x: Value, top: usize) -> Result<bool> {
+    if vm.is_integer(x) || vm.float_of(x).is_some()
+        || const_class(vm, ClassId::OBJECT, "Rational") == Some(vm.real_class(vm.class_of(x)))
+    {
+        return Ok(true);
+    }
+    Ok(vm.send(x, intern("real?"), &[], top)?.truthy())
+}
+
+fn complex_part_equal(vm: &mut Vm, x: Value, y: Value, top: usize) -> Result<bool> {
+    if vm.float_of(x).is_some() || vm.float_of(y).is_some() {
+        if let (Some(x), Some(y)) = (vm.num_of(x), vm.num_of(y)) {
+            return Ok(x == y);
+        }
+    } else if x == y || x.both_fixnum(y) {
+        return Ok(x == y);
+    }
+    Ok(vm.send(x, intern("=="), &[y], top)?.truthy())
+}
+
+fn complex_negate(vm: &mut Vm, a: &Args, both: bool) -> Result {
+    let r = vm.get_ivar(vm.recv(a), intern("@real"));
+    let r = if both { complex_negate_part(vm, r, a.top())? } else { r };
+    vm.push_root(r);
+    let i = vm.get_ivar(vm.recv(a), intern("@image"));
+    let i = complex_negate_part(vm, i, a.top());
+    let r = vm.pop_root();
+    let c = vm.real_class(vm.class_of(vm.recv(a)));
+    vm.send(Value::class(c), intern("__new"), &[r, i?], a.top())
+}
+
+fn complex_negate_part(vm: &mut Vm, x: Value, top: usize) -> Result {
+    if x.is_fixnum() {
+        return Ok(vm.new_integer_i128(-(x.as_fixnum() as i128)));
+    }
+    if let Some(b) = vm.bignum_of(x) {
+        let b = b.neg();
+        return Ok(vm.new_integer(b));
+    }
+    if let Some(f) = vm.float_of(x) {
+        return Ok(vm.new_float(-f));
+    }
+    if let Some(class) = const_class(vm, ClassId::OBJECT, "Rational")
+        && class == vm.real_class(vm.class_of(x))
+    {
+        let (n, d) = crate::bignum::rational_parts(vm, x);
+        let Some(n) = vm.big_of(n) else {
+            return err(ClassId::TYPE_ERROR, "not an integer");
+        };
+        vm.push_root(d);
+        let n = vm.new_integer(n.neg());
+        let d = vm.pop_root();
+        return vm.send(Value::class(class), intern("__new"), &[n, d], top);
+    }
+    vm.send(x, intern("-@"), &[], top)
+}
+
+fn complex_format(vm: &mut Vm, a: Args) -> Result {
+    let Kind::Symbol(mid) = vm.arg(&a, 0).kind() else {
+        return err(ClassId::TYPE_ERROR, "expected Symbol");
+    };
+    let imag = intern("@image");
+    let negative = complex_negative(vm, vm.get_ivar(vm.recv(&a), imag), a.top())?;
+    let r = vm.get_ivar(vm.recv(&a), intern("@real"));
+    let r = vm.send(r, mid, &[], a.top())?;
+    let Some(r) = vm.string_bytes(r) else {
+        return err(ClassId::TYPE_ERROR, "expected String");
+    };
+    let mut bytes = r.to_vec();
+    bytes.push(if negative { b'-' } else { b'+' });
+
+    let i = vm.get_ivar(vm.recv(&a), imag);
+    let magnitude = if i.is_fixnum() {
+        vm.new_integer_i128((i.as_fixnum() as i128).abs())
+    } else if let Some(n) = vm.bignum_of(i) {
+        let n = n.abs();
+        vm.new_integer(n)
+    } else if let Some(f) = vm.float_of(i) {
+        vm.new_float(f.abs())
+    } else if let Some(class) = const_class(vm, ClassId::OBJECT, "Rational")
+        && class == vm.real_class(vm.class_of(i))
+    {
+        let (n, d) = crate::bignum::rational_parts(vm, i);
+        if negative {
+            let Some(n) = vm.big_of(n) else {
+                return err(ClassId::TYPE_ERROR, "not an integer");
+            };
+            vm.push_root(d);
+            let n = vm.new_integer(n.abs());
+            let d = vm.pop_root();
+            vm.send(Value::class(class), intern("__new"), &[n, d], a.top())?
+        } else {
+            i
+        }
+    } else {
+        vm.send(i, intern("abs"), &[], a.top())?
+    };
+    let s = vm.send(magnitude, mid, &[], a.top())?;
+    let Some(s) = vm.string_bytes(s) else {
+        return err(ClassId::TYPE_ERROR, "expected String");
+    };
+    bytes.extend_from_slice(s);
+    if !s.last().is_some_and(u8::is_ascii_digit) {
+        bytes.push(b'*');
+    }
+    bytes.push(b'i');
+    Ok(vm.new_string(bytes))
 }
 
 /// Kernel#Integer beyond the plain one-argument case (and its errors): kinteger.rb's `__integer_slow`.
@@ -3268,6 +3464,8 @@ fn rational_stubs(vm: &mut Vm) {
 #[inline(never)]
 fn rational_load(vm: &mut Vm, a: &Args, name: &str) -> Result {
     crate::require::load_source(vm, "<internal:rational>", include_bytes!("rational.rb"), a.top())?;
+    let class = const_class(vm, ClassId::OBJECT, "Rational").unwrap();
+    crate::bignum::rational_natives(vm, class);
     // Read after the load (a GC point): the receiver and block stay rooted in the args.
     let recv = vm.recv(a);
     let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(a, i)).collect();
