@@ -1900,7 +1900,9 @@ impl<'p> Vm<'p> {
     /// (CRuby looks from the class, not its origin), a superclass after its own.
     pub(crate) fn const_ancestors(&self, c: ClassId) -> Vec<ClassId> { self.const_order(c, false) }
 
-    fn const_order(&self, c: ClassId, own_first: bool) -> Vec<ClassId> {
+    /// `own_first`: a superclass before its prepends too, as CRuby walks the classes for
+    /// `const_source_location`, `constants` and `defined?(A::B)`.
+    pub(crate) fn const_order(&self, c: ClassId, own_first: bool) -> Vec<ClassId> {
         let mut out = Vec::new();
         let mut class = Some(c);
         while let Some(c) = class {
@@ -2785,7 +2787,11 @@ impl<'p> Vm<'p> {
             DefinedType::Const => self.lookup_const(fr.cref, name).is_ok() || name.name() == "TOPLEVEL_BINDING" || (!self.math.made() && name.name() == "Math") || self.lazy_names(name),
             DefinedType::ConstFrom => match recv.kind() {
                 Kind::Class(ClassId::OBJECT) if self.lazy_names(name) => self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&name),
-                Kind::Class(c) => (!self.any_private_consts || self.private_const_owner(c, name).is_none()) && self.const_ancestors(c).into_iter().any(|a| (a != ClassId::OBJECT || c == ClassId::OBJECT) && self.classes[a.0 as usize].constants.contains_key(&name)),
+                Kind::Class(c) => {
+                    // (without Object's own, but with what is mixed into it)
+                    let mut from = self.const_order(c, true).into_iter().filter(|&a| a != ClassId::OBJECT || c == ClassId::OBJECT);
+                    from.find(|a| self.classes[a.0 as usize].constants.contains_key(&name)).is_some_and(|a| !self.classes[a.0 as usize].constants.is_private(name))
+                }
                 _ => false,
             },
             DefinedType::Func => self.lookup(self.class_of(recv), name).is_some(),

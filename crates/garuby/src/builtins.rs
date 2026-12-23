@@ -401,14 +401,17 @@ fn kernel(vm: &mut Vm) {
         }
         Err(vm.error_from(e))
     });
-    // rb_equal: the same object, or `==` (Integer#=== does not call a redefined #==).
-    vm.def(kernel, "===", 1, |vm, a| {
+    // rb_equal: the same object, or `==`.
+    let case_eq: Builtin = |vm, a| {
         let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
-        if s == o || (s.is_fixnum() && o.is_fixnum()) {
-            return Ok(Value::bool(s == o));
+        if s == o {
+            return Ok(Value::TRUE);
         }
         Ok(Value::bool(vm.send(s, BinaryOp::Eq.sym(), &[o], a.top())?.truthy()))
-    });
+    };
+    for c in [kernel, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS] {
+        vm.def(c, "===", 1, case_eq);
+    }
     vm.def(kernel, "extend", -1, |vm, a| {
         if a.argc == 0 {
             return err(ClassId::ARGUMENT_ERROR, "wrong number of arguments (given 0, expected 1+)");
@@ -809,6 +812,8 @@ fn classes(vm: &mut Vm) {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         Ok(Value::bool(vm.classes[c.0 as usize].is_singleton))
     });
+    // (its own, whatever Kernel's becomes)
+    vm.def(module, "==", 1, |vm, a| Ok(Value::bool(vm.recv(&a) == vm.arg(&a, 0))));
     vm.def(module, "===", 1, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         Ok(Value::bool(vm.subclass_of(vm.class_of(vm.arg(&a, 0)), c)))
@@ -2704,7 +2709,7 @@ fn module_const_defined(vm: &mut Vm) {
         }
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         let inherit = a.argc == 0 || vm.arg(&a, 0).truthy();
-        let chain = if inherit { vm.const_ancestors(c) } else { vec![c] };
+        let chain = if inherit { vm.const_order(c, true) } else { vec![c] };
         let mut seen = std::collections::HashSet::new();
         let mut names = Vec::new();
         for k in chain {
@@ -2712,7 +2717,8 @@ fn module_const_defined(vm: &mut Vm) {
                 break;
             }
             for &n in vm.classes[k.0 as usize].constants.names() {
-                if const_name_ok(&n.name()) && !vm.classes[k.0 as usize].constants.is_private(n) && seen.insert(n) {
+                // (a private one hides the ones after it)
+                if const_name_ok(&n.name()) && seen.insert(n) && !vm.classes[k.0 as usize].constants.is_private(n) {
                     names.push(Value::symbol(n));
                 }
             }

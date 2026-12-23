@@ -848,3 +848,4 @@ puts [1,2].sum
 - [x] `case` / `when`（lead 2026-12-24）: BASSAN に `opt_eqq` を足した。
 - [x] 親クラスに `prepend` した module の定数（rev-oc5 2026-12-24）: `module X; K = :x; end; class P; K = :p; end; class I < P; end; P.prepend(X); I::K` #=> `:p` (expected: `:x`)。`Vm::const_ancestors` が、親でも自分を prepend より先に見ていた。
 - [x] `Integer#next`: `1.next` #=> NoMethodError (expected: 2)。
+- [x] ⑥' の review（rev-eqq 2026-12-24）で出たもの。親クラスに prepend した module があるときの `Module#constants` の順と、`defined?(B::X)` の可視性（どちらも定数の探索順を直した c0d6eb0 で入った後退）。`Integer`・`Float`・`nil`・`true`・`false` の `===` は自分のもの（`case Float::NAN when Float::NAN` #=> 1 (expected: 2)、`Kernel#===` の再定義が効かない）。private な `===` を `when`・`in`・`rescue` が呼べる。tests/rb/eqq_owners.rb・const_prepend_order.rb。
