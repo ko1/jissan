@@ -322,7 +322,7 @@ fn jit_op_helpers() {
                o = C.new; r = 0; 1000.times { r += f(o, [1]); o.set(1); r += g(3) }; p r";
     let (expected, _, ok) = garuby(&["-e", src]);
     assert!(ok && expected == "15999\n", "{expected}");
-    let (out, err, ok) = garuby_env(&["--jit", "-e", src], &[("GARUBY_JIT_STATS", "1")]);
+    let (out, err, ok) = garuby_env(&["--jit", "-e", src], &[("GARUBY_JIT_STATS", "1"), ("GARUBY_JIT_INLINE", "0")]);
     assert!(ok && out == expected, "{out}{err}");
     let ops = err.lines().find(|l| l.starts_with("jit: ops done by the interpreter's code:")).unwrap_or_else(|| panic!("{err}"));
     for op in ["GetInstanceVariable", "SetInstanceVariable", "OptAref", "OptSize", "OptLtlt", "GetLocal", "SetLocal", "OuterEnv"] {
@@ -485,6 +485,63 @@ fn jit_inline() {
     assert!(ok && out == "(2/1)\n" && (100..=200).contains(&count(&err, "inside;")) && err.contains("; 0 functions left to the interpreter"), "{err}");
 }
 
+/// The number before `what` in the line of `GARUBY_JIT_STATS` on inlining.
+fn inlining(err: &str, what: &str) -> u32 {
+    let line = err.lines().find(|l| l.starts_with("jit: inlined: ")).unwrap_or_else(|| panic!("{err}"));
+    let before = line.split(what).next().unwrap().trim_end().rsplit(' ').next().unwrap();
+    before.parse().unwrap_or_else(|_| panic!("{what}: {line}"))
+}
+
+/// The last KASSAN of `name` that the passes made.
+fn last_kassan(err: &str, name: &str) -> String { err.rsplit("; opt of ").find(|k| k.contains(&format!("\nfunc {name}\n"))).unwrap_or_else(|| panic!("no {name}: {err}")).split("\n; ").next().unwrap().to_string() }
+
+/// A method that yields is inlined with the literal block it is given (docs/jit-inline.md 8):
+/// no `yield` and no call is left in the caller, whose snapshots have both frames, the
+/// method's with the block it was given; tests/rb/jit_inline_block.rb leaves such clones and
+/// has them finished; the switch.
+#[test]
+fn jit_inline_block() {
+    let src = "def up(n)\n  i = 0\n  while i < n\n    yield i\n    i += 1\n  end\nend\ndef f(n, k)\n  t = 0\n  up(n) { |i| t += i * k }\n  t\nend\ni = 0\nr = 0\nwhile i < 100\n  r = f(100, 2)\n  i += 1\nend\np r";
+    let (out, err, ok) = garuby_env(&["--jit", "--jit-dump=kassan", "-e", src], &[]);
+    assert!(ok && out == "9900\n", "{out}{err}");
+    let k = last_kassan(&err, "f");
+    assert!(k.contains("guard_room 2") && k.contains("heap GetLocal") && k.contains("heap SetLocal") && k.contains("inlined: func") && k.contains("inlined:   func"), "{k}");
+    // (what is left to the interpreter: the environment and the two reads of `f` itself)
+    assert!(!k.contains(" = call c") && k.contains(" given func") && k.contains(" f2: block func"), "{k}");
+    let (out, err, ok) = garuby_env(&["--jit", "--jit-dump=kassan", "-e", src], &[("GARUBY_JIT_INLINE", "0")]);
+    assert!(ok && out == "9900\n" && !err.contains("inlined:") && !err.contains("invalid"), "{out}{err}");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rb/jit_inline_block.rb");
+    let (_, err, ok) = garuby_env(&["--jit", path], &[("GARUBY_JIT_STATS", "1")]);
+    assert!(ok && inlining(&err, "sends, and") >= 20 && inlining(&err, "in their callees") >= 20, "{err}");
+    assert!(inlining(&err, "inside;") >= 5 && inlining(&err, "callees finished") >= 20, "{err}");
+}
+
+/// `Integer#times`, `Array#each` and `Array#map` given a literal block are loops
+/// (docs/jit-inline.md 9): no call and no exit in the loop but the block's own;
+/// tests/rb/jit_inline_iter.rb leaves the block and has the runtime finish the iterators.  A
+/// block that leaves at every call is the builtin's again.
+#[test]
+fn jit_inline_iter() {
+    let src = "def f(a, k)\n  t = 0\n  a.each { |x| t += x * k }\n  m = a.map { |x| x + k }\n  9.times { |i| t += i }\n  t + m[1]\nend\ni = 0\nr = 0\nwhile i < 100\n  r = f([1, 2, 3], 2)\n  i += 1\nend\np r";
+    let (out, err, ok) = garuby_env(&["--jit", "--jit-dump=kassan", "-e", src], &[("GARUBY_JIT_STATS", "1")]);
+    assert!(ok && out == "52\n" && inlining(&err, "sends, and") >= 3, "{out}{err}");
+    let k = last_kassan(&err, "f");
+    for op in ["iter_more", "iter_elem", "iter_new", "iter_push", "iter_next", "f1: Each given func", "f1: Map given func", "f1: Times given func"] {
+        assert!(k.contains(op), "{op}: {k}");
+    }
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rb/jit_inline_iter.rb");
+    let (_, err, ok) = garuby_env(&["--jit", path], &[("GARUBY_JIT_STATS", "1")]);
+    assert!(ok && inlining(&err, "sends, and") >= 30 && inlining(&err, "exits before one") >= 5, "{err}");
+    assert!(inlining(&err, "inside;") >= 50 && inlining(&err, "callees finished") >= 10 && inlining(&err, "iterators finished") >= 60, "{err}");
+    let boxed = err.lines().find(|l| l.contains("doubles boxed at exits")).unwrap_or_else(|| panic!("{err}"));
+    assert!(boxed.ends_with(" as Float objects") && !boxed.contains(", 0 as Float objects"), "{boxed}");
+    for (block, turns) in [("x + 1", "1r"), ("x == 1 ? 1 : w(*[x])", "2")] {
+        let src = format!("def w(x) = x\ndef h(a) = a.map {{ |x| {block} }}\n40.times {{ h([1]) }}\n3000.times {{ h([1, {turns}]) }}\np h([1, {turns}]).size");
+        let (out, err, ok) = garuby_env(&["--jit", "-e", &src], &[("GARUBY_JIT_STATS", "1")]);
+        assert!(ok && out == "2\n" && (100..=300).contains(&inlining(&err, "iterators finished")) && err.contains("; 0 functions left to the interpreter"), "{err}");
+    }
+}
+
 /// A plain `yield` calls the block's body natively (docs/jit.md 5.10): `each2`'s two sites
 /// call the cell of the block `f` gives (the block of the frame `each2`'s body was made in);
 /// `g`'s block comes to the same sites later and is called through the helper, and what the
@@ -496,7 +553,7 @@ fn jit_native_yield() {
                while i < 200\n  r += g(2)\n  i += 1\nend\nl = lambda { |y| y }\nr += each2(&l) + each2 { |a, b| a }\np r, (each2 rescue 0)";
     let (expected, _, ok) = garuby(&["-e", src]);
     assert!(ok && expected == "611\n0\n", "{expected}");
-    let (out, err, ok) = garuby_env(&["--jit", "-e", src], &[("GARUBY_JIT_STATS", "1")]);
+    let (out, err, ok) = garuby_env(&["--jit", "-e", src], &[("GARUBY_JIT_STATS", "1"), ("GARUBY_JIT_INLINE", "0")]);
     assert!(ok && out == expected, "{out}{err}");
     let line = err.lines().find(|l| l.starts_with("jit: yields: ")).unwrap_or_else(|| panic!("{err}"));
     let n: Vec<u64> = line.split(' ').filter_map(|w| w.parse().ok()).collect();

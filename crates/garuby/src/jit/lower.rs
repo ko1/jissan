@@ -1221,6 +1221,27 @@ impl Lower<'_> {
             }
             Kassan::CountRun { counter } => self.f.effect(b, Op::AddMem(Mem::new(Pin::Vm, self.h.layout.vm_clone_runs + 8 * counter as i32), 1)),
             Kassan::Heap { op, dst, uses, state } => self.heap_in_clone(op, dst, uses.get(&self.k.f.pool), state)?,
+            Kassan::IterMore { dst, recv, i } => {
+                let t = Test::CmpMem(Cond::Ult, self.opnd(i)?, Mem::new(self.opnd(recv)?, crate::heap::INDEXED_LEN as i32));
+                if last && self.uses[dst.index()] == 1 && matches!(term, KTerm::Branch { cond, .. } if *cond == dst) {
+                    return Ok(Some(t));
+                }
+                return Err("an iter_more that is not its block's branch".to_string());
+            }
+            Kassan::IterElem { dst, recv, i } => self.iter_elem(dst, recv, i)?,
+            Kassan::IterNext { dst, a } => {
+                let a = self.opnd(a)?;
+                let d = self.new_val(dst, true)?;
+                self.f.ins_to(b, d, Op::Bin(BinOp::Add, a, Opnd::Imm(2)));
+            }
+            Kassan::IterNew { dst, recv } => {
+                // (it may collect: as `box_alloc`)
+                let r = self.opnd(recv)?;
+                let r = self.f.ins(b, Op::CallRt { helper: self.h.iter_new, args: vec![Pin::Vm.into(), r, Pin::Frame.into()] });
+                let d = self.new_val(dst, false)?;
+                self.f.ins_to(b, d, Op::Mov(r.into()));
+            }
+            Kassan::IterPush { arr, v } => self.iter_push(arr, v)?,
             Kassan::Bail { .. } => return Err("a bail that was not made a finish".to_string()),
             Kassan::Finish { dst, id, vals, counter } => {
                 let (s, vals) = (&self.k.snaps[id as usize], vals.get(&self.k.f.pool));

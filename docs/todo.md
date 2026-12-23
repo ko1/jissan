@@ -10,8 +10,8 @@
 
 ## いまの作業と次
 
-- [ ] `[P1][L]` 要旨: インライン化（O6、docs/jit-inline.md、docs/jit-opt.md 4.5）。小さいメソッドの inline 化は済み（段 1〜3、docs/jit-inline.md 7）。次は `yield` と literal の block、その次に `times` / `each` / `map`。段 1〜3（メソッド）の残り: 複製した本体に足せるのは定数・`Integer#>>`・省略可能な引数・`Class#new`・中に残る call と `send(:sym)`、`render_pixel`（55 op、Optcarrot の call の 16 %）。再帰は対象外。builtin が呼ぶ block は 1 回約 129 命令で、`BlockCall` を使うのは引数 1 個の 5 つだけ（旧 L40・L56 (1)・L57 (1)(2)）。
-- [ ] `[P1][M]` 要旨: alloc_small で負けている（sp4: 0.481 秒、YJIT 0.373・ZJIT 0.317・monoruby 0.301）。開発機の命令数は `--jit` 9.14G（確認 12-24。ZJIT 6.13G）。残りは割り当てではなく String の builtin の本体と send の経路: 1 回あたり `+` 約 1,300 命令・`<<` 約 950・`dup` 約 1,000・式展開 約 975・`size` 約 90。次: bytes を heap の block に直接書く速い道、その後 `<<` / `+` / `size` を機械語に（旧 L35）。
+- [ ] `[P1][L]` 要旨: インライン化（O6、docs/jit-inline.md、docs/jit-opt.md 4.5）の残り。小さいメソッド（段 1〜3）・`yield`（段 4）・`times` / `each` / `map`（段 5）は済み（同 7〜9 章）。残り: (1) 複製した本体の中に残る call（定数・`Integer#>>`・省略可能な引数・`Class#new`・`send(:sym)`、`render_pixel` は 55 op で Optcarrot の call の 16 %）。再帰は対象外。(2) block を呼ぶ builtin の `step`・`upto`・`each_with_index`・`Range#each`（Optcarrot の `main_loop` は `0.step(248, 8)` で、block が 86・108 op と大きく call が残るので、(1) が要る）。(3) prelude の `inject`・`map`（Range）: block の中の `yield` が call のまま残る（blocks の残りの大半、1 回約 260 命令）。(4) `begin` の中の send、`&b`、Array を分配する block。builtin が呼ぶ block で `BlockCall` を使うのは引数 1 個の 5 つだけ（旧 L40・L56 (1)・L57 (1)(2)）。
+- [ ] `[P1][M]` 要旨: alloc_small で負けている（sp4 12-24: 0.487 秒、YJIT 0.396・ZJIT 0.321・monoruby 0.308）。開発機の命令数は `--jit` 9.14G（確認 12-24。ZJIT 6.13G）。残りは割り当てではなく String の builtin の本体と send の経路: 1 回あたり `+` 約 1,300 命令・`<<` 約 950・`dup` 約 1,000・式展開 約 975・`size` 約 90。次: bytes を heap の block に直接書く速い道、その後 `<<` / `+` / `size` を機械語に（旧 L35）。
 - [ ] `[P1][M]` 要旨: Optcarrot の monoruby との差の残り（内訳: `~/ruby/src/trials/2026-12-24-garuby-optcarrot-gap/README.md`。①〜⑤ は済み、定常 1 フレーム 49.0M → 約 37.9M 命令、monoruby 16.6M）。残り: ⑥ `self` の shape の検査の使い回し（次の項目）、⑦ `render_pixel` の inline 化、⑧ ivar の型、⑨ Symbol の send を site の小さい表で、⑩ block つき `step` / `each` の inline 化。
 - [ ] `[P1][M]` 要旨: 同じ object の検査と読みの使い回し（O5 の後半、docs/jit.md 5.14「Not done」）。いまは op ごとに shape / class を検査して、外れたら helper に行くので、後ろのコードが検査の結果に頼れない。検査を KASSAN の guard にして `jit/opt/` の事実にする。あわせて、block の body と `Jit::poly` の関数の `self` の検査、`cmp dword [m], imm`、cold な呼び出しをまたぐ値の slot との出し入れ（旧 L33）。
 - [ ] `[P1][L]` 要旨: 11 本以外のプログラムで測る。いまの数字は目標にしてきたベンチのもの。ruby-bench の `fib.rb` は harness ごと動いた（確認 12-24、ほかは試していない）。動くものを数え、動かないものの理由をここに足す（旧 L91）。
@@ -190,7 +190,6 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 ## 計測
 
 - [ ] `[P2][S]` 要旨: 割り込みの検査を入れたら何 % 遅くなるかを測る小さい実験（lead 2026-12-24、user と話した）。いま garuby は検査をしない。YJIT / ZJIT は loop の戻りなどで毎回している（README「Speed」の注）。loop の戻りに検査を 1 つ入れて、11 本をベンチごとに前後で比べる。呼び出しの側は、深さの検査の上限（`Ctx::jit_limit`）を書き換えて引っ掛ける案で、検査を増やさずに済む。掛かったら side exit でインタプリタに降り、`trap` などはインタプリタが実行する。結果は下の「Thread を入れるか」の材料にもなる。
-- [ ] `[P2][S]` 要旨: インライン化の merge の後に、sp4 で 11 本と monoruby を測り直す。前の表は 46eb070（trials `2026-12-23-garuby-jit-stage5-sp4`）。
 - [ ] `[P3][M]` 要旨: ベンチを増やす: 例外を投げるもの、`rescue` / `ensure`、メソッド探索、文字列。最適化を決めるときの偏りを減らす（旧 L496）。
 - [ ] `[P3][S]` 要旨: LTO の効果を時間で裏取りする（命令数では 6〜14 % 減、`ideas/measuring/garuby-release-lto.md`）（旧 L500）。
 
@@ -212,3 +211,7 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - user 2026-11-29「おまかせします。sonnet で解決する todo をじゃんじゃか解決しちゃって。」: 照合先のはっきりした `[S]` は sonnet に出してよい（旧 L27）。
 - user 2026-11-27「テスト中の異常な待ちは生産性を下げるので注意してください」「並列度は他のセッションも走ってるから低く行きましょう」: 関門の回し方と `JOBS` 2 は CLAUDE.md（旧 L150〜L155）。
 - user 2026-11-30「11-26 はインチキしていたのを是正したんだね」: ブロック・移動する GC・例外の `Result` の無い版の数字は目標にしない（旧 L85）。
+- [ ] `[P3][S]` 要旨: `catch(:c) { p caller_locations(0).map { |k| [k.lineno, k.label] } }` の `Kernel#catch` の行が actual 196（prelude の行）/ expected は呼び出し元の行（jitfuzz の `iterate`、jit-inline2 2026-12-24。`--jit` 無しで出る）。
+- [ ] `[P3][S]` 要旨: `Array` / `String` / `Hash` に自前の `freeze` が無い（jit-inline2 2026-12-24）。`Array.instance_method(:freeze).owner` が actual `Kernel` / expected `Array`（String・Hash も同じ）。そのためトップレベルの `def freeze(a)` が優先され、`[1].freeze` が actual `NoMethodError: private method 'freeze' called` / expected は凍る。
+- [ ] `[P3][S]` 要旨: singleton class はあるがメソッドは無い object の NoMethodError の文面（jitfuzz `iterate` seed 1735、2026-12-24、JIT とは無関係）。`o = C.new; o.singleton_class; o.none` が actual `undefined method 'none' for an instance of C` / expected `undefined method 'none' for #<C:0x...>`。凍った object への `def o.x`（FrozenError）の後も同じ。
+- [ ] `[P3][S]` 要旨: 凍った Array への `a << 1` の backtrace に `'Array#<<'` の行が余分に出る（review のプログラム a4、2026-12-24、JIT とは無関係）。actual `["1:in 'Array#<<'", "1:in ..."]` / expected は呼び出し元の行だけ（CRuby の `opt_ltlt` は frame を作らない）。

@@ -13,7 +13,7 @@
 //! An op with no form in line is a `Bail`: from there the callee is the interpreter's
 //! (`Finish`), and its value comes back to the caller's machine code.
 
-use super::kassan::{Callee, Entry, HeapOp, Kassan, Kfunc, Num, Place, RecvGuard, Repr, Snap, SnapFrame};
+use super::kassan::{After, BlockUse, Callee, Cmp, Entry, FrameKind, ITER_FRAME, Iter, HeapOp, Kassan, Kfunc, Num, Place, RecvGuard, Repr, Snap, SnapFrame};
 use crate::code::NO_REG;
 use bassan::{ArgList, Block, BlockData, Cfg, Edge, Inst, Term, Value};
 use std::collections::HashMap;
@@ -60,6 +60,99 @@ fn prune(k: &mut Kfunc) {
 /// How many `Bail`s are in `k`.
 pub fn bails(k: &Kfunc) -> u32 { k.f.blocks.iter().flat_map(|b| &b.insts).filter(|i| matches!(i, Kassan::Bail { .. })).count() as u32 }
 
+/// The loop that stands for the builtin `iter` around a `yield` to its block (`call`), as the
+/// KASSAN of a method would be: its parameters are the receiver and what every clone given a
+/// block has (`splice`).  Its registers: `FrameKind::Iter`.
+///
+/// The receiver's length and elements are read anew at each turn: the block may change it.
+/// Nothing here leaves: what an exit in the block has to go on with is the turn.
+pub fn iterator(iter: Iter, call: Callee) -> Kfunc {
+    let BlockUse::Yield(block) = call.block else { unreachable!("not a yield") };
+    let v = Value;
+    let (recv, this, env, first, i, more, x, y, next, out, state) = (v(0), v(1), v(2), v(3), v(4), v(5), v(6), v(7), v(8), v(9), v(10));
+    let takes = block.lo > 0;
+    let map = iter == Iter::Map;
+    // The element has the home of the block's parameter; the block's value one that is written
+    // by an exit only.
+    let reg = vec![0, NO_REG, NO_REG, NO_REG, 1, NO_REG, ITER_FRAME + 1, 0, 1, 2, NO_REG];
+    let mut pool = Vec::new();
+    let mut edge = |to: u32, args: &[Value]| Edge { block: Block(to), args: list(&mut pool, args) };
+    let (start, body, done, back) = (edge(1, &[first]), edge(2, &[]), edge(3, &[]), edge(1, &[next]));
+    let block_of = |params: Vec<Value>, insts: Vec<Kassan>, term: Term<Kassan>| BlockData { params, insts, term, lines: Vec::new() };
+    let mut head = vec![Kassan::Const(first, crate::value::Value::fixnum(0).expect("0").raw())];
+    if map {
+        head.push(Kassan::IterNew { dst: out, recv });
+    }
+    let test = match iter {
+        Iter::Times => Kassan::FixnumCmp { op: Cmp::Lt, dst: more, a: i, b: recv },
+        Iter::Each | Iter::Map => Kassan::IterMore { dst: more, recv, i },
+    };
+    let mut turn = Vec::new();
+    let elem = if iter == Iter::Times { i } else { x };
+    if takes && elem == x {
+        turn.push(Kassan::IterElem { dst: x, recv, i });
+    }
+    let uses = if takes { list(&mut pool, &[elem]) } else { ArgList::default() };
+    turn.push(Kassan::Call { dst: y, call: 0, inst: 0, uses, state });
+    if map {
+        turn.push(Kassan::IterPush { arr: out, v: y });
+    }
+    turn.push(Kassan::IterNext { dst: next, a: i });
+    let blocks = vec![
+        block_of(vec![recv, this, env], head, Term::Jump(start)),
+        block_of(vec![i], vec![test], Term::Branch { cond: more, to: [body, done] }),
+        block_of(Vec::new(), turn, Term::Jump(back)),
+        block_of(Vec::new(), Vec::new(), Term::Return(if map { out } else { recv })),
+    ];
+    let mut after = After { entries: vec![Entry { frame: 0, slot: 1, place: Place::Val(0) }], vals: vec![i] };
+    if map {
+        after.entries.push(Entry { frame: 0, slot: 2, place: Place::Val(1) });
+        after.vals.push(out);
+    }
+    let n = reg.len();
+    let f = bassan::Func { name: format!("{iter:?}"), blocks, pool, num_values: n as u32 };
+    Kfunc { f, snaps: Vec::new(), reg, repr: vec![Repr::Word; n], nregs: ITER_FRAME, frame: ITER_FRAME, window: ITER_FRAME, depth: 0, calls: vec![call], after: vec![after], outer: Vec::new(), clones: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), leaves: Default::default(), deps: Vec::new(), yield_to: None, yields: Default::default(), sym_sends: Default::default() }
+}
+
+/// The calls that are only there to be inlined and were not are the interpreter's again.
+pub fn drop_block_calls(k: &mut Kfunc) {
+    if k.calls.iter().all(|c| c.block == BlockUse::None) {
+        return;
+    }
+    let mut spliced = vec![true; k.calls.len()];
+    for b in &mut k.f.blocks {
+        for i in &mut b.insts {
+            if let Kassan::Call { dst, call, inst, uses, .. } = *i {
+                spliced[call as usize] = false;
+                if k.calls[call as usize].block != BlockUse::None {
+                    // (each value once, as `Build::reads`)
+                    let mut v: Vec<Value> = Vec::new();
+                    for x in uses.get(&k.f.pool).to_vec() {
+                        if k.reg[x.index()] != NO_REG && !v.contains(&x) {
+                            v.push(x);
+                        }
+                    }
+                    *i = Kassan::Interp { dst: Some(dst), inst, uses: list(&mut k.f.pool, &v) };
+                }
+            }
+        }
+    }
+    // One that was inlined stays, as a call's does: the body is entered with room for frames.
+    let keep: Vec<bool> = k.calls.iter().zip(&spliced).map(|(c, s)| *s || c.block == BlockUse::None).collect();
+    let to: Vec<u32> = (0..keep.len()).map(|i| keep[..i].iter().filter(|k| **k).count() as u32).collect();
+    for b in &mut k.f.blocks {
+        for i in &mut b.insts {
+            if let Kassan::Call { call, .. } = i {
+                *call = to[*call as usize];
+            }
+        }
+    }
+    let mut it = keep.iter();
+    k.calls.retain(|_| *it.next().unwrap());
+    let mut it = keep.iter();
+    k.after.retain(|_| *it.next().unwrap());
+}
+
 /// The bits of the constants of `k`.
 fn consts(k: &Kfunc) -> HashMap<Value, u64> {
     k.f.blocks.iter().flat_map(|b| &b.insts).filter_map(|i| if let Kassan::Const(d, bits) = *i { Some((d, bits)) } else { None }).collect()
@@ -100,20 +193,43 @@ fn takes(inst: &Kassan, uses: &[Value], bits: &dyn Fn(Value) -> Option<u64>) -> 
 /// as it was.
 pub fn splice(k: &mut Kfunc, bi: usize, at: usize, c: &Callee, ck: &Kfunc, root: Option<u32>) -> Result<(), &'static str> {
     let Kassan::Call { dst, call, uses, state, .. } = k.f.blocks[bi].insts[at] else { unreachable!("not a call") };
-    let args: Vec<Value> = uses.get(&k.f.pool).to_vec();
+    let mut args: Vec<Value> = uses.get(&k.f.pool).to_vec();
+    // `self` of the frame that calls, whose blocks see it.
+    let this = |k: &Kfunc| k.f.blocks[0].params.first().copied().filter(|p| k.reg[p.index()] == 0);
+    match c.block {
+        BlockUse::None => {}
+        // (the last two parameters of the clone: the block's `self` and its environment)
+        BlockUse::Given(_) | BlockUse::Iter(..) => {
+            let at = args.len() - 1;
+            args.insert(at, this(k).ok_or("no self")?);
+        }
+        // `k` is the clone given the block.
+        BlockUse::Yield(b) => {
+            let p = &k.f.blocks[0].params;
+            let (this, env) = (p[p.len() - 2], p[p.len() - 1]);
+            args.truncate(b.lo as usize);
+            args.insert(0, this);
+            args.push(env);
+        }
+    }
     let params = &ck.f.blocks[0].params;
     if params.len() != args.len() {
         return Err("parameters");
     }
     let known = consts(k);
     let recv = known.get(&args[0]).copied();
-    if recv.is_some_and(|b| !(c.guard == RecvGuard::Fixnum && Num::Fix.is(b))) {
+    let yields = matches!(c.block, BlockUse::Yield(_));
+    if !yields && recv.is_some_and(|b| !(c.guard == RecvGuard::Fixnum && Num::Fix.is(b))) {
         return Err("a constant receiver");
+    }
+    if matches!(c.block, BlockUse::Iter(_, Iter::Times)) && c.guard != RecvGuard::Fixnum {
+        return Err("times of what may be a Bignum");
     }
     // The clone's values: its parameters are the arguments, the others are new.
     let nv = k.f.num_values;
     let mut to: Vec<Value> = (0..ck.f.num_values).map(|v| Value(nv + v)).collect();
     params.iter().zip(&args).for_each(|(p, a)| to[p.index()] = *a);
+    ck.outer.iter().for_each(|d| to[d.index()] = args[args.len() - 1]);
     let own = consts(ck);
     let of_param = |v: Value| params.iter().position(|p| *p == v).and_then(|i| known.get(&args[i]).copied());
     let bits = |v: Value| own.get(&v).copied().or_else(|| of_param(v));
@@ -130,12 +246,26 @@ pub fn splice(k: &mut Kfunc, bi: usize, at: usize, c: &Callee, ck: &Kfunc, root:
     k.depth = k.depth.max(1 + ck.depth);
     k.deps.extend(&ck.deps);
     let after = k.after[call as usize].clone();
-    let me = SnapFrame { func: c.func, base: off, size: c.frame, owner: c.owner, mid: c.mid, cref: c.cref, ret_pc: c.pc + 1, dst: c.dst };
+    let kind = match c.block {
+        BlockUse::None => FrameKind::Method,
+        BlockUse::Given(b) => FrameKind::Given { func: b.func, env: b.env },
+        BlockUse::Yield(b) => FrameKind::Block { env: off + b.own_env },
+        BlockUse::Iter(b, iter) => FrameKind::Iter { iter, func: b.func, env: b.env },
+    };
+    let me = SnapFrame { func: c.func, base: off, size: c.frame, owner: c.owner, mid: c.mid, cref: c.cref, ret_pc: c.pc + 1, dst: c.dst, kind };
 
     // A snapshot of the clone: the caller's frame under its frames.
     let snap = |s: &Snap, vals: &[Value], outer: bool| -> (Snap, Vec<Value>) {
         let mut frames = vec![me];
-        frames.extend(s.frames.iter().map(|f| SnapFrame { base: f.base + off, dst: f.dst + off, ..*f }));
+        frames.extend(s.frames.iter().map(|f| {
+            let kind = match f.kind {
+                FrameKind::Method => FrameKind::Method,
+                FrameKind::Given { func, env } => FrameKind::Given { func, env: env + off },
+                FrameKind::Block { env } => FrameKind::Block { env: env + off },
+                FrameKind::Iter { iter, func, env } => FrameKind::Iter { iter, func, env: env + off },
+            };
+            SnapFrame { base: f.base + off, dst: f.dst + off, kind, ..*f }
+        }));
         let (mut entries, mut out): (Vec<Entry>, Vec<Value>) = (Vec::new(), Vec::new());
         let mut put = |frame: u16, slot: u32, v: Value, b: Option<u64>| {
             let place = match b {
@@ -155,8 +285,13 @@ pub fn splice(k: &mut Kfunc, bi: usize, at: usize, c: &Callee, ck: &Kfunc, root:
                 }
             }
         }
+        // The block that the exit makes for the callee: its environment, in the register that
+        // the send reads it from (the caller may be done with it).
+        if let BlockUse::Given(b) | BlockUse::Iter(b, _) = c.block && !(outer && after.entries.iter().any(|e| e.slot == b.env)) {
+            put(0, b.env, args[args.len() - 1], known.get(&args[args.len() - 1]).copied());
+        }
         // The interpreter reads `self` without an SSA use.
-        if !s.entries.iter().any(|e| e.frame == 0 && e.slot == 0) {
+        if !yields && !s.entries.iter().any(|e| e.frame == 0 && e.slot == 0) {
             put(1, 0, args[0], recv);
         }
         for e in &s.entries {
@@ -263,10 +398,15 @@ pub fn splice(k: &mut Kfunc, bi: usize, at: usize, c: &Callee, ck: &Kfunc, root:
     let rest = k.f.blocks[bi].insts.split_off(at);
     let term = std::mem::replace(&mut k.f.blocks[bi].term, Term::Jump(Edge { block: Block(nb), args: ArgList::default() }));
     let dep = k.deps.len() as u32;
-    k.deps.push((c.class, c.name));
+    // (the block of a `yield` is known, and needs no guard)
+    if !yields {
+        k.deps.push((c.class, c.name));
+    }
     let insts = &mut k.f.blocks[bi].insts;
-    insts.push(Kassan::GuardMethod { dep, state });
-    if c.guard != RecvGuard::SelfClass && recv.is_none() {
+    if !yields {
+        insts.push(Kassan::GuardMethod { dep, state });
+    }
+    if !yields && c.guard != RecvGuard::SelfClass && recv.is_none() {
         insts.push(Kassan::GuardClass { v: args[0], class: c.class, guard: c.guard, state });
     }
     if let Some(counter) = root {

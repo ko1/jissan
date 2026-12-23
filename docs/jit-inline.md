@@ -11,7 +11,8 @@ The starting point is `ef740f8`. File names below are relative to
 `crates/garuby/src/` unless qualified. The bounds and costs are proposals.
 
 Merges 1–3 of section 5 are built (section 7: what is there, and where it differs from
-sections 2, 3 and 5).  Blocks and iterators (section 4) are not.
+sections 2, 3 and 5), and so are merges 4 and 5 (sections 8 and 9, where they differ from
+section 4).
 
 ## 1. What exists
 
@@ -588,3 +589,134 @@ owner), and the tests of `self`, `sp` and the nil registers did not reach what t
 **Not done**: constants in a clone (`GetConstant` is a `Bail`), `>>`, Float ops that saw what is no
 flonum, optional parameters, `Class#new`, a call left in a clone, recursion, sends in a `begin`, blocks
 (section 4).  Time was not measured (sp4: lead).
+
+## 8. Merge 4 as built: methods that yield (jit-inline2, 2026-12-24)
+
+**What was counted first** (block frames entered in the interpreter, by the block and by who
+yields):
+
+| bench | block calls | of these in reach of merges 4 and 5 |
+|---|---|---|
+| yield | 10,000,000 | all: a small method with a loop, given a literal (merge 4) |
+| blocks | 8,220,100 | `Array#each` 2.0M, `Array#map` 2.0M, `Integer#times` 0.2M (merge 5).  `inject` (Ruby, `*args`): 2.0M of its own `each` block and 2.0M `yield`s in that block, which stay calls |
+| Optcarrot, 180 frames | 6,682,800 | about 0.4M (`add_mappings`, `poke_2007`, `pack`), nearly all while it starts.  4.5M are `(a..b).map` when it loads (Ruby's `map` over `Range#each`, a block that yields); 1.72M are `0.step(248, 8)` in `main_loop`, whose blocks have 86 and 108 ops and calls that need frames |
+| nbody, mandelbrot, binary_trees, alloc_small, fib, tak, loop, gcd | 0 | |
+
+So merge 4 can change yield, merge 5 blocks, and neither Optcarrot.
+
+**The calls.**  A send with a literal block of a method of required parameters is a `Call` with
+`BlockUse::Given` (the environment is the last of its `uses`).  It is there only to be inlined:
+one that is left is an `Interp` again (`inline::drop_block_calls`), as it was before.  The clone
+of the method has two parameters more, the block's `self` and environment, which the splice
+gives it from the caller.  In it a `yield` whose arguments `enter_block_fast` would take is a `Call`
+with `BlockUse::Yield`, and the block's clone is spliced there; if it cannot be, there is no
+clone of the method.  No guard is needed for the block.  Unlike other callees, such a method may
+have loops.  `outer_env` is the environment parameter; `block_given?` is a constant under the
+patch point of its name; `get_local` / `set_local` are heap ops that never leave.
+
+**The frames** (`FrameKind`).  `Given`: `jit_push_chain` makes the `BlockRef` as `call_site`
+does, from the caller's frame and the register the send reads the environment from, so every
+snapshot under such a frame stores that register, also when the caller is done with it.
+`Block`: the block of the frame under it, as `enter_block_fast` pushes it; `self` and the
+environment come from the `BlockRef`.  `jit_exit` writes the registers before it makes the frames.
+
+`break`, `return`, `throw`, `proc`, `binding`, a call that is not inlined: a `Bail`, so the interpreter
+finishes the whole method that was given the block (`Finish`), which is `ENTRY`.  `redo` and
+`next` are edges.
+
+The `BlockRef` is made before an exit makes a double's Float; its `self` is never one, because the
+receiver's class guard reads the word (the verifier checks it).
+
+**Constants** in a block's clone are looked for in the scope of the function that the literal is in,
+not of the method that yields: under a `guard_cref` of the frame compiled if that is the function
+(docs/jit-opt.md 11), without one in a clone of it, whose frame has the scope of the call's method
+(`clone.rs`, `Lexical`).
+
+**Not inlined**: a send in a `begin`, `&b`, a block with a loop or a handler, blocks that
+spread an Array.
+
+## 9. Merge 5 as built: `times`, `each`, `map` (jit-inline2, 2026-12-24)
+
+`Integer#times`, `Array#each` and `Array#map` of a literal block, when the site's cache held the
+builtin for a Fixnum or an object of class Array exactly.  The receiver of `times` is guarded to
+be a Fixnum also when it is `self`: the body assumes `self`'s class, and a Bignum is of class
+Integer too.  Only in the function compiled, not in
+a clone.  `inline::iterator` makes the KASSAN that a method doing the same would have
+(`BlockUse::Iter`): a loop with a `yield`, spliced as section 8's.
+
+    entry:   [out = iter_new recv]
+    turn(i): iter_more recv, i  (times: fixnum_lt i, recv) ? body : done
+    body:    x = iter_elem recv, i; v = <the block>(x); [iter_push out, v]; turn(iter_next i)
+    done:    recv, or out
+
+The length and the element are read at every turn.  None of these ops leaves, so the only exits
+are the block's own, and a turn has two phases less than section 4 planned: before the block
+and after it there is nothing to go back to.  `iter_new` may collect; it has room for the
+elements there are, up to 64.
+
+**An exit** makes a `BUILTIN` frame (`FrameKind::Iter`: the receiver, the turn, the Array of
+`map`) and the block's over it.  `Vm::jit_iterate` runs the block's frame to its end, does the
+turns that are left as the builtin does (`block_yield`), and drops the frame and the block; its
+value goes to the send's register and the caller goes on after the send (`jit_leave_chain`).  A
+`Finish` in the block does the same and goes on in machine code.  So an exit costs the rest of
+one iterator, at the speed it had before.
+
+**Giving up** is by the block's function, as section 7 has it for callees.  `inject`'s block is
+given up this way: it always yields.
+
+**What is written twice, and why it stays.**
+
+* The environment register of the frame that made the block (`splice`, `BlockUse::Given` and
+  `Iter`).  The caller may be done with it after the send, so its own liveness does not store it,
+  and the `BlockRef` of an exit is made from the register.  Without it `kassan::verify` refuses the
+  function, which then stays interpreted: no output changes, so no program shows it.
+* The hidden environment slot of the block's frame (`jit_push_chain`).  `outer_env` has run and
+  its register is in the snapshot, so most blocks never read the slot again.  `binding` in a block
+  with no variables of its own does (`Vm::frame_binding`; both tests).
+* `sp` after the block's turn (`jit_iterate`).  `block_yield` and `run` set their own.  Only
+  `invoke_block`, taken when the block has no body that may be called, reads it before that, and
+  only a checking build collects there.
+
+## 10. Numbers and checks of merges 4 and 5
+
+Instructions:u on the development machine, min of 3, `--jit`; before is master 92ad734:
+
+| bench | before | after | |
+|---|---|---|---|
+| fib | 1,212,907,296 | 1,212,901,950 | -0.00 % |
+| tak | 4,384,528,104 | 4,384,531,719 | +0.00 % |
+| loop | 568,028,511 | 568,023,267 | -0.00 % |
+| gcd | 782,747,025 | 782,737,834 | -0.00 % |
+| optcarrot | 9,803,552,394 | 9,825,878,704 | +0.23 % |
+| nbody | 1,702,716,980 | 1,702,738,013 | +0.00 % |
+| mandelbrot | 235,191,707 | 235,167,354 | -0.01 % |
+| binary_trees | 635,875,033 | 635,877,862 | +0.00 % |
+| alloc_small | 9,142,430,856 | 9,142,411,994 | -0.00 % |
+| blocks | 1,405,168,868 | 706,560,719 | -49.72 % |
+| yield | 750,847,920 | 305,261,130 | -59.34 % |
+| inline_getter | 493,033,397 | 493,078,845 | +0.01 % |
+| inline_arith | 367,431,502 | 367,506,341 | +0.02 % |
+
+Without `--jit` every bench is within 0.01 %.  Of the iterators alone (one-line programs, 2M turns,
+on an earlier version of the branch): `each` 189 to 32 instructions a turn, `map` 223 to 48, `times` 251 to 38 (with
+the loop around), `inject` 258 as before.  What is left of blocks is mostly `inject`.
+
+Optcarrot has none of these blocks where it is hot: the machine code is the same 756,080 bytes, and
+the difference is there after 60 frames already.  Between frames 180 and 600 a frame costs the same
+within the spread (4 runs).  With `GARUBY_JIT_INLINE=0` there was no difference, so it is taken for
+time in the inliner; which function was not found.
+
+**Checked.**  tests/rb/jit_inline_block.rb, jit_inline_iter.rb, jit_inline_const.rb and
+jit_inline_match.rb give CRuby master's output under 44 combinations of switches with
+`GARUBY_JIT_CHECK=1`; the first two, with seven others, also under 21 combinations each of thresholds, GC stress, fresh ranges, poison
+and `GARUBY_GC_STRESS_CALLS=1`.  jitfuzz: the new shape `iterate` (blocks given to methods and
+iterators), 3,150 programs in four runs, and 2,000 of the whole generator: no difference of a JIT
+mode.  Two reviews: one error, `times` of a `self` that is a Bignum.  Merging with the constants of
+jit-opt.md 11 would have made another (the scope above); its reproduction came first.
+
+Mutations, 22 of one line each: 13 were found by the two new tests or the fuzzer at once, one by
+`jit_inline.rb` and one by `kassan::verify`.  Tests were added for two (`self` and the environment of
+a block's frame).  The verifier now checks two more (that `guard_room` is for as many frames as an exit
+makes; that a block's `self` is no double, where the test it replaced was not needed).  A left out
+entry of a block's frame is found by the tests.  `times` of a `self` that may be a Bignum is stopped by a second
+check, and `sp` after a turn (above) shows only in a checking build, by reading: no run did.

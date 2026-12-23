@@ -6,7 +6,7 @@
 //! Guards that a loop of typed ops alone would run on every turn are run once, at the end of
 //! each block that enters it (`Pre`, docs/jit.md 5.4).
 
-use super::kassan::{After, Arith, Callee, Cmp, Entry, FloatOp, HeapOp, Kassan, Kfunc, Num, Place, RecvGuard, Snap, Unary};
+use super::kassan::{After, Arith, BlockUse, Callee, Cmp, Entry, FloatOp, HeapOp, Iter, Kassan, Kfunc, Num, Place, RecvGuard, Snap, Unary};
 use super::{SAW_FIXNUM, SAW_FIX_FLO, SAW_FLOAT, SAW_FLONUM, SAW_FLO_FIX, SAW_OTHER};
 use crate::code::{Code, LowerMap, NO_PC, NO_REG, Op, live_values};
 use crate::insn::{BinaryOp, Insn};
@@ -140,6 +140,8 @@ struct Build<'a> {
     /// The snapshots of `Leave`s.  Until what is live is known they read all of their frame,
     /// constants too: every exit before must store those.
     leave_snaps: Vec<u32>,
+    /// `Kfunc::outer`.
+    outer: Vec<Value>,
 }
 
 /// What the inline caches say of the function's sends, when it is compiled.
@@ -165,7 +167,8 @@ pub struct Sites {
     pub known: std::collections::HashMap<u32, (Known, u32, u32)>,
     /// By the pc of a `get_constant`: the constant's key (`Jit::const_keys`), and its bits if it
     /// is a Fixnum or a flonum; the scope they are found in, and is the function a block's
-    /// (None for a clone: the call's method has the scope).
+    /// (None for a method's clone: the call's method has the scope; a block's is of the frame
+    /// that is compiled if its literal is in that function).
     pub consts: std::collections::HashMap<u32, (u32, Option<u64>)>,
     pub scope: Option<(u32, bool)>,
     /// `Vm::redefined` of `===`; None: not looked at (a function that is made without what its
@@ -182,6 +185,14 @@ pub struct Sites {
     /// The function is built to be spliced into another (`super::inline`): no instruction is
     /// left to the interpreter's code, but by a `Bail` before it.
     pub clone: Option<super::HeapInfo>,
+    /// (for a clone) The block literal its method is given: by the pc of a `yield` that the
+    /// block takes, the call of it.
+    pub yield_calls: std::collections::HashMap<u32, Callee>,
+    /// (for a clone) What `block_given?` gives, and the class it is found in, if that is the
+    /// builtin.
+    pub block_given: Option<(bool, u32)>,
+    /// The clone is a block's: `outer_env` is its last parameter.
+    pub block: bool,
 }
 
 /// A String literal of more bytes than this is not made in line.
@@ -540,8 +551,11 @@ impl Build<'_> {
             if c.class != class {
                 return None;
             }
-            c.guard = RecvGuard::SelfClass;
-            self.spec = true;
+            // (`times` counts to a Fixnum: of a `self` of class Integer that is not known)
+            if !matches!(c.block, BlockUse::Iter(_, Iter::Times)) {
+                c.guard = RecvGuard::SelfClass;
+                self.spec = true;
+            }
         }
         self.calls.push(c);
         Some(self.calls.len() as u32 - 1)
@@ -653,11 +667,14 @@ impl Build<'_> {
                 self.known_send(k, class, name, dst, recv, &args, pc, blk, cfg, out);
             }
             // The site is the lowered op's (a unit's cache numbers are rebased when it is added).
-            Insn::Send { dst, recv, args, .. } if pc != NO_PC && let Op::Send(_, _, site) = self.code.ops[pc as usize].get() && let Some(call) = self.callee(site, recv) => {
+            Insn::Send { dst, recv, args, block, .. } if pc != NO_PC && let Op::Send(_, _, site) = self.code.ops[pc as usize].get() && let Some(call) = self.callee(site, recv) => {
                 let state = self.snapshot(pc, out);
                 // the callee may redefine anything
                 self.redef = 0;
-                let uses: Vec<Value> = std::iter::once(recv).chain(args.get(&self.func.pool).iter().copied()).collect();
+                let mut uses: Vec<Value> = std::iter::once(recv).chain(args.get(&self.func.pool).iter().copied()).collect();
+                if let crate::insn::BlockArg::Literal(_, env) = block {
+                    uses.push(env);
+                }
                 out.push(Kassan::Call { dst, call, inst: n as u32, uses: self.list(&uses), state });
             }
             // An `attr_*` method with its variable in line; the interpreter's send otherwise.
@@ -694,7 +711,27 @@ impl Build<'_> {
         if pc == NO_PC {
             return Err(format!("instruction {n} has no op"));
         }
+        // (`splice` gives the clone the environment)
+        if let Insn::OuterEnv(d) = *inst && self.sites.block {
+            self.outer.push(d);
+            return Ok(());
+        }
         let state = self.snapshot(pc, out);
+        if let Insn::InvokeBlock(dst, args, ..) = *inst && let Some(c) = self.sites.yield_calls.get(&pc) {
+            self.calls.push(*c);
+            self.redef = 0;
+            let uses = args.get(&self.func.pool).to_vec();
+            out.push(Kassan::Call { dst, call: self.calls.len() as u32 - 1, inst: n as u32, uses: self.list(&uses), state });
+            return Ok(());
+        }
+        if let Insn::BlockGiven { dst, recv, .. } = *inst
+            && let Some((given, class)) = self.sites.block_given
+            && self.func.blocks[0].params.first() == Some(&recv)
+        {
+            self.dep(class, crate::insn::intern("block_given?").0, state, out);
+            out.push(Kassan::Const(dst, crate::value::Value::bool(given).raw()));
+            return Ok(());
+        }
         if let Insn::Send { dst, recv, args, .. } = *inst
             && let Op::Send(_, _, site) = self.code.ops[pc as usize].get()
             && let Some(a) = self.sites.attr_sites.get(&site).copied()
@@ -741,6 +778,8 @@ impl Build<'_> {
             (Op::OptSize(.., site), Insn::Size { recv, length, .. }) => (HeapOp::Size { length: *length, any: left(site & !crate::code::OPT_LENGTH) }, vec![*recv]),
             (Op::ToArray(..), Insn::ToArray(_, v)) => (HeapOp::ToArray, vec![*v]),
             (Op::ArrayElement(..), Insn::ArrayElement(_, v, i)) if *i < 1 << 20 => (HeapOp::Element(*i), vec![*v]),
+            (Op::GetLocal(_, _, p), Insn::GetLocal(_, e, ..)) => (HeapOp::GetLocal(p), vec![*e]),
+            (Op::SetLocal(_, p, _), Insn::SetLocal(e, _, _, v)) => (HeapOp::SetLocal(p), vec![*e, *v]),
             // (the classes of nil, false and true: told of by the method's name)
             (Op::OptNot(..), Insn::Not { recv, .. }) if self.sites.not => {
                 self.dep(crate::value::ClassId::OBJECT.0, crate::insn::intern("!").0, state, out);
@@ -965,6 +1004,7 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
         spec: false,
         seeds: osr.map_or(&[], |o| o.1),
         leave_snaps: Vec::new(),
+        outer: Vec::new(),
     };
     let cfg = Cfg::new(func);
     b.guess(&cfg);
@@ -1080,5 +1120,5 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
     let self_heap = sites.self_heap && sites.self_class.is_some() && code.ops.iter().any(|o| matches!(o.get().unfused(), Op::GetInstanceVariable(..) | Op::SetInstanceVariable(..)));
     let self_class = sites.self_class.filter(|_| b.spec || self_heap);
     let repr = vec![super::kassan::Repr::Word; reg.len()];
-    Ok((Kfunc { f, snaps: b.snaps, reg, repr, nregs: code.nregs, frame: code.frame, window: code.nregs + 1, depth: 0, after, clones: Vec::new(), calls: b.calls, attr_sites: b.attr_sites, self_class, self_heap, attrs: sites.attrs.clone(), builtins: sites.builtins.clone(), leaves: sites.leaves.clone(), deps: b.deps, yield_to: sites.yield_to, yields: sites.yields.clone(), sym_sends: sites.sym_sends.clone() }, b.assumed))
+    Ok((Kfunc { f, snaps: b.snaps, reg, repr, nregs: code.nregs, frame: code.frame, window: code.nregs + 1, depth: 0, after, outer: b.outer, clones: Vec::new(), calls: b.calls, attr_sites: b.attr_sites, self_class, self_heap, attrs: sites.attrs.clone(), builtins: sites.builtins.clone(), leaves: sites.leaves.clone(), deps: b.deps, yield_to: sites.yield_to, yields: sites.yields.clone(), sym_sends: sites.sym_sends.clone() }, b.assumed))
 }

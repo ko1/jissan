@@ -36,23 +36,25 @@ KASSAN (HIR) and TOSSAN (LIR) (the type `Kassan`, the module `jissan::tossan`).
 
 ## 1. Where we are
 
-**Now** (sp4, 2026-12-24, garuby 46eb070, wall seconds, median of 5; all configurations and the
-spread in `~/ruby/src/trials/2026-12-23-garuby-jit-stage5-sp4/`, a table with CRuby's interpreter
+**Now** (sp4, 2026-12-24, garuby ea1eb91, wall seconds, median of 5; all configurations and the
+spread in `~/ruby/src/trials/2026-12-24-garuby-jit-blocks-sp4/`, a table with CRuby's interpreter
 and monoruby in README.md):
 
 | bench | `--jit` | YJIT | ZJIT |
 |---|---:|---:|---:|
-| Optcarrot (fps) | 397.6 | 300.0 | 345.1 |
-| fib | 0.050 | 0.086 | 0.084 |
-| tak | 0.188 | 0.258 | 0.274 |
-| loop | 0.033 | 0.608 | 0.567 |
-| gcd | 0.112 | 0.256 | 0.253 |
-| nbody | 0.066 | 0.217 | 0.199 |
-| mandelbrot | 0.028 | 0.235 | 0.267 |
-| binary_trees | 0.050 | 0.087 | 0.070 |
-| alloc_small | 0.481 | 0.373 | 0.317 |
-| blocks | 0.067 | 0.100 | 0.101 |
-| yield | 0.032 | 0.055 | 0.047 |
+| Optcarrot (fps) | 670.2 | 305.5 | 348.6 |
+| fib | 0.050 | 0.087 | 0.086 |
+| tak | 0.188 | 0.258 | 0.259 |
+| loop | 0.032 | 0.531 | 0.503 |
+| gcd | 0.112 | 0.253 | 0.278 |
+| nbody | 0.062 | 0.217 | 0.199 |
+| mandelbrot | 0.019 | 0.235 | 0.265 |
+| binary_trees | 0.045 | 0.087 | 0.070 |
+| alloc_small | 0.487 | 0.396 | 0.321 |
+| blocks | 0.037 | 0.099 | 0.099 |
+| yield | 0.012 | 0.055 | 0.046 |
+| inline_getter | 0.021 | 0.067 | 0.063 |
+| inline_arith | 0.026 | 0.182 | 0.178 |
 
 The rest of this section is where it started from, on 2026-12-22.
 
@@ -777,7 +779,10 @@ and compared with the KASSAN that is lowered: a snapshot of an exit or a `Leave`
 register read from its pc on, in every frame it makes (a frame under an inlined callee: from the
 return pc, without the result's register); an op done by the interpreter's code (`Interp` and the
 other path of a `Call`, an `Attr`, a flonum op) names those it reads and, in a `Try`, those its
-handler reads, with no two values for one register.  Left out: a
+handler reads, with no two values for one register.  The frame of a
+builtin iterator has no ops: it names what `Vm::jit_iterate` goes on with, and the frame under one
+given a block names the block's environment.  Left out: `self` of a block's frame (from its
+`BlockRef`), a
 register nothing writes (as the frame was made; an exit gives nil to those of an inlined callee).
 It does not see a wrong value in a register that is named, nor what a loop's entry reads: a local
 that is only handed from turn to turn is live in SSA and dead in the ops (jitfuzz 1401023).

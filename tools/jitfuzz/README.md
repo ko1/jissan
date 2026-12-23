@@ -77,6 +77,9 @@ about in a `begin` whose `rescue` / `else` / `ensure` / `retry` reads locals tha
   one site for several classes.  Changes: `initialize` / `new` redefined, removed, prepended,
   private, also from inside a running `initialize`; the constant given another class; the object
   frozen.  `tree`: small trees made and walked again and again.
+* `iterate`: a class of methods that yield and callers that give them, `times`, `each` and `map` a
+  block literal over captured variables, with a jump out of the block, an op with no form in line, a
+  change of the Array or another type at some turns (docs/jit-inline.md 8, 9).
 * `small`: a class of getters, setters, predicates and arithmetic of two or three levels of small
   methods, called on an object by callers that keep locals across the calls and read them after
   them and in handlers: what the JIT inlines (docs/jit-inline.md).  From a turn on, or at some, an

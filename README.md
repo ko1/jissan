@@ -43,30 +43,32 @@ stack switch are x86-64 (arm64 is planned, docs/jit.md 6).
 
 Wall time of the whole process in seconds (startup and compilation included; Optcarrot in
 frames per second, higher is better).  Median of 5 runs on an AMD Ryzen 9 8945HS, 2026-12-24,
-garuby 46eb070, CRuby 4.1.0dev 8c579c076a, monoruby 3ddbd0275d5c.  Every run's output was
+garuby ea1eb91, CRuby 4.1.0dev 97ba7325bc, monoruby 3ddbd0275d5c.  Every run's output was
 compared with CRuby's.
 
 | bench | garuby | garuby --jit | CRuby | YJIT | ZJIT | monoruby |
 |---|---:|---:|---:|---:|---:|---:|
-| Optcarrot (fps) | 75.3 | 397.6 | 61.6 | 300.0 | 345.1 | 1335.9 |
-| fib | 0.487 | 0.050 | 0.620 | 0.086 | 0.084 | 0.107 |
-| tak | 1.602 | 0.188 | 1.993 | 0.258 | 0.274 | 0.344 |
-| loop | 0.281 | 0.033 | 0.527 | 0.608 | 0.567 | 0.051 |
-| gcd | 0.440 | 0.112 | 0.720 | 0.256 | 0.253 | 0.150 |
-| nbody | 0.620 | 0.066 | 0.799 | 0.217 | 0.199 | 0.094 |
-| mandelbrot | 0.357 | 0.028 | 0.750 | 0.235 | 0.267 | 0.045 |
-| binary_trees | 0.377 | 0.050 | 0.262 | 0.087 | 0.070 | 0.069 |
-| alloc_small | 0.554 | 0.481 | 0.502 | 0.373 | 0.317 | 0.301 |
-| blocks | 0.157 | 0.067 | 0.201 | 0.100 | 0.101 | 0.052 |
-| yield | 0.231 | 0.032 | 0.286 | 0.055 | 0.047 | 0.045 |
+| Optcarrot (fps) | 75.5 | 670.2 | 60.7 | 305.5 | 348.6 | 1334.5 |
+| fib | 0.522 | 0.050 | 0.620 | 0.087 | 0.086 | 0.107 |
+| tak | 1.599 | 0.188 | 1.994 | 0.258 | 0.259 | 0.368 |
+| loop | 0.279 | 0.032 | 0.524 | 0.531 | 0.503 | 0.051 |
+| gcd | 0.446 | 0.112 | 0.727 | 0.253 | 0.278 | 0.149 |
+| nbody | 0.629 | 0.062 | 0.821 | 0.217 | 0.199 | 0.090 |
+| mandelbrot | 0.359 | 0.019 | 0.771 | 0.235 | 0.265 | 0.045 |
+| binary_trees | 0.381 | 0.045 | 0.267 | 0.087 | 0.070 | 0.069 |
+| alloc_small | 0.559 | 0.487 | 0.507 | 0.396 | 0.321 | 0.308 |
+| blocks | 0.161 | 0.037 | 0.201 | 0.099 | 0.099 | 0.052 |
+| yield | 0.240 | 0.012 | 0.298 | 0.055 | 0.046 | 0.045 |
+| inline_getter | 0.304 | 0.021 | 0.436 | 0.067 | 0.063 | 0.043 |
+| inline_arith | 0.496 | 0.026 | 0.677 | 0.182 | 0.178 | 0.068 |
 
-These are the eleven programs the work was aimed at, not a sample of Ruby programs.  With
+These are the thirteen programs the work was aimed at, not a sample of Ruby programs.  With
 `--jit` garuby is slower than YJIT and ZJIT on alloc_small, and slower than monoruby on
-Optcarrot, alloc_small and blocks.  garuby has no threads and handles no signals, so its code
+Optcarrot and alloc_small.  garuby has no threads and handles no signals, so its code
 never polls for interrupts, which CRuby and its JITs do at loop ends and returns: a part of the
 advantage (not measured) would go with them.  Without `--jit`, garuby is slower than CRuby's interpreter on
 binary_trees and alloc_small.  Method, spread and raw output:
-`~/ruby/src/trials/2026-12-23-garuby-jit-stage5-sp4/`.
+`~/ruby/src/trials/2026-12-24-garuby-jit-blocks-sp4/`.
 
 ## The JIT, by level
 
@@ -74,11 +76,11 @@ A method, a block or a running loop is compiled after 30 calls or turns.  What i
 (every item with its effect, and what may come next: [docs/optimizations.md](docs/optimizations.md)):
 
 * **BASSAN -> KASSAN** (`jit/build.rs`, `osr.rs`): typed operations and call targets from what
-  the interpreter saw, checks moved before loops, a loop entered while it runs (OSR), builtins
-  such as `Math.sqrt` as instructions
+  the interpreter saw, checks moved before loops, a loop entered while it runs (OSR), values of
+  constants, `case` / `when` compared in place, builtins such as `Math.sqrt` as instructions
 * **on KASSAN** (`jit/opt/`): type propagation, redundant redefinition checks, constant folding,
   dead code, Floats kept out of their boxes (also around loops), small methods inlined into
-  their callers
+  their callers, and `yield`, `times`, `each` and `map` with their blocks
 * **KASSAN -> TOSSAN** (`jit/lower.rs`): instance variables, Array elements, captured variables
   and allocation in line; native calls of methods, blocks (`yield`) and `send(:name)`;
   redefinition checks as patch points
