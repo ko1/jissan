@@ -312,7 +312,7 @@ module Kernel
 end
 
 module Kernel
-  # clone(freeze: nil): keeps the frozen state unless freeze: says otherwise (singleton methods are not copied yet).
+  # clone(freeze: nil): keeps the frozen state unless freeze: says otherwise.
   def clone(freeze: nil)
     unless freeze.nil? || freeze == true || freeze == false
       raise ArgumentError, "unexpected value for freeze: #{freeze.class}"
@@ -320,12 +320,8 @@ module Kernel
     if freeze == false && (Integer === self || Float === self || Symbol === self || nil == self || true == self || false == self || Rational === self || Complex === self)
       raise ArgumentError, "can't unfreeze #{self.class}"
     end
-    # Array / Hash / Module have their own dup (which calls initialize_copy itself): no clone hook there yet.
-    own = Module === self || method(:dup).owner != Kernel
-    c = own ? dup : __copy0
-    unless own
-      freeze.nil? ? c.__send__(:initialize_clone, self) : c.__send__(:initialize_clone, self, freeze: freeze)
-    end
+    c = __copy0
+    freeze.nil? ? c.__send__(:initialize_clone, self) : c.__send__(:initialize_clone, self, freeze: freeze)
     c.freeze if freeze.nil? ? frozen? : freeze
     c
   end
