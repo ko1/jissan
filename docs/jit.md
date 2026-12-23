@@ -2126,6 +2126,30 @@ fib 1,213.62M → 1,213.62M, tak 4,434.86M → 4,434.86M, loop 568.76M → 568.7
 1,684.42M, binary_trees 7,391.84M → 7,391.77M, alloc_small 19,399.8M → 19,394.8M, blocks
 2,101.44M → 2,101.92M, yield 1,687.70M → 1,687.69M.
 
+**Under the moving heap (master cba87fb merged; 9f6b3d1 made references addresses).**  Read
+again for a value or a slice of the heap kept across a GC point; none found, nothing changed.
+`BlockCall` has no value: `block_yield` reads the block's `self` and environment from
+`Ctx::blocks` (a root) at each call and writes them and the argument to the callee's
+registers before the body runs.  The builtins' loops read the receiver from its register and
+the element by index at each turn (`Array#map`'s result is on `Vm::roots`).
+`send_symbol_body` copies the arguments (a splat's elements) to a Rust array and from it to
+the registers with no allocation between: `send_lookup`, `reserve` and `next_frame` do not
+allocate in the heap.  Tests added: jit_builtin_block.rb 15 (GC in the block while the
+receiver grows / shrinks), jit_send_symbol.rb 14 (GC in the method).  The three tests of this
+section and jit_yield, jit_osr, jit_builtin_call, jit_const_array, at thresholds 1, 3, 30:
+plain, GC stress, exit stress 3, `GARUBY_NO_OPT=1`, `GARUBY_GC_BACKING=fresh-ranges` (plain,
+with GC stress, with `GARUBY_GC_THRESHOLD_MIN=65536`), `GARUBY_GC_POISON=1` (plain, with GC
+stress, with GC and exit stress): 231 runs equal to CRuby's output.  jitfuzz: 130001 to
+131000 `jit` 0, `crash` 0, `timeout` 0; 700001 to 701000 `jit` 0, `crash` 0, `timeout` 1
+(700211).  Instructions, cba87fb → merged, `--jit`: fib 1,213.60M → 1,213.61M, tak 4,434.83M
+→ 4,434.83M, loop 568.75M → 568.75M, gcd 783.44M → 783.45M, Optcarrot 26,482.5M → 25,479.2M,
+nbody 4,659.7M → 4,669.7M (+0.21 %), mandelbrot 1,680.14M → 1,680.16M, binary_trees 5,105.1M
+→ 5,120.8M (+0.31 %), alloc_small 11,561.4M → 11,571.4M (+0.09 %), blocks 2,344.4M →
+1,753.9M, yield 1,292.11M → 1,292.09M; without `--jit` the largest change is blocks 3,389.1M
+→ 3,393.7M (+0.13 %).  Not checked: whether a mutant that keeps a stale value is caught by
+the new groups; where nbody's and binary_trees' instructions go (`send_builtin`'s added
+case is the candidate, not measured).
+
 **Not checked.**  Times (sp4).  `make test` and `make test STRESS=1` (the manager's).  The
 other builtins that call blocks (`each_with_index`, `Hash#each`, `select`, `upto`, ...: their
 calls are `invoke_block`'s as before).
