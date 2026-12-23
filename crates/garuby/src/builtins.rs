@@ -4378,7 +4378,7 @@ fn key_cmp(vm: &mut Vm, a: &Args, i: usize, j: usize) -> Result<i64> {
 }
 
 /// `rb_to_int` for an argument, including Float's `to_int`.
-fn to_int_arg(vm: &mut Vm, a: &Args, i: usize) -> Result {
+pub(crate) fn to_int_arg(vm: &mut Vm, a: &Args, i: usize) -> Result {
     gc_point!(vm);
     let v = vm.arg(a, i);
     if vm.is_integer(v) {

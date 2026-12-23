@@ -1045,6 +1045,16 @@ impl Heap {
         f(&mut Buf::new(self, a))
     }
 
+    /// The elements `at` of Array `v` become those of another Array, `with`.  Not a GC point,
+    /// as `with_array`.
+    pub fn array_splice(&mut self, v: Value, at: std::ops::Range<usize>, with: Value) {
+        let (a, w) = (self.expect(v, Kind::Array), self.expect(with, Kind::Array));
+        // Another Array has another block, which a growth of this one leaves where it is.
+        assert!(a != w, "array_splice of an Array into itself");
+        let (p, n) = (rd(w + INDEXED_PTR), Self::len_at(w));
+        Buf::<Value>::new(self, a).gap(at, n).copy_from_slice(slice(p, n));
+    }
+
     pub fn array_capacity(&self, v: Value) -> usize { block_cap(rd(self.expect(v, Kind::Array) + INDEXED_PTR)) }
 
     /// Moves the payload of `a` to a block of at least `need` words (twice the old one).

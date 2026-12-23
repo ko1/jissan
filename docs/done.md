@@ -11,6 +11,9 @@
 - [x] `raise e, "n"`（例外の object に message を渡す）が NoMethodError: `exception` を呼ぶ（上書きしたもの、例外でない object の `exception` も）。CRuby master では複製は元の backtrace を持つ（tests/rb/jit_raise_object.rb）
 - [x] `[P2]` `Thread.new` / `start` / `fork` が何も言わずに何もしない: NotImplementedError
 - [x] `[P2]` ハング 3 件: `Integer#pow(e, m)` を Rust に（jitfuzz 840466・840511）、`ensure` と block の中の `retry` は SyntaxError、`Time.dup`（`File.dup` / `Dir.dup` も）は元の class を読み込んでから写す（tests/rb/small_sem1.rb）
+## 2026-12-24（jit-fix4）
+
+- [x] `[P1]` `--jit` で局所変数が別の値になる（jitfuzz seed 1300218）: ループだけの本体（OSR）の途中の exit が、ループの後でしか読まない literal を register へ書いていなかった。`Leave` の snapshot が literal を先に定数へ畳み、生存解析から見えなくなっていた（jit/build.rs、docs/jit.md 5.11）。tests/rb/jit_loop_leaves_const.rb。同じ種類の漏れは `GARUBY_JIT_CHECK=1` の検査（jit/frames.rs、docs/jit.md 4.6。debug build と jitfuzz の JIT の mode では常に）で捕まえる
 
 ## 2026-12-24 の整理（todo-groom）
 
