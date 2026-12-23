@@ -629,7 +629,7 @@ impl Doubles {
     /// it.  A parameter is a double if each of its arguments is a flonum constant, a value
     /// with a `guard_flonum` before the edge, or a double that nothing reads after the edge
     /// and that the edge passes once (a Float object is one value's at a time: no two are
-    /// made of it).
+    /// made of it; so a `float_same` of a double takes it over, or has a word).
     pub fn faults(&self, k: &Kfunc, d: &[bool]) -> Vec<(usize, &'static str)> {
         let f = &k.f;
         let mut bad: Vec<(usize, &'static str)> = Vec::new();
@@ -661,6 +661,8 @@ impl Doubles {
                             }
                         }
                     }
+                    // (`Float#to_f` gives its receiver: the two are one object)
+                    FloatUn { op: Unary::Same, dst, a, .. } if d[dst.index()] && d[a.index()] && later(i, *a) => bad.push((dst.index(), "a float_same of a double that is read after it")),
                     FloatArith { .. } | FloatCmp { .. } | FloatUn { .. } | FloatToInt { .. } => {}
                     Interp { .. } | Call { .. } | FloatOrInterp { .. } => f.inst_uses(inst, &mut |v| {
                         if d[v.index()] && later(i, v) {

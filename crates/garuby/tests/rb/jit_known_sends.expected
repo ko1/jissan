@@ -111,6 +111,37 @@ NaN
 ["18 'Float#to_i'", "18 'Object#ti'", "155 '<main>'"]
 can't convert String into Float
 ["14 'Math.sqrt'", "14 'Object#sq'", "160 '<main>'"]
+true
+true
+false
+true
+true
+true
+Infinity
+0.5
+Infinity
+Infinity
+160.0
+520.0
+100.0
+700.0
+200.0
+400.0
+0.0(+)
+0.0(+)
+0.0(+)
+Math::DomainError: Numerical argument is out of domain - sqrt
+2.0(+)
+Math::DomainError: Numerical argument is out of domain - sqrt
+Symbol:after
+FloatDomainError: Infinity
+Symbol:after
+FloatDomainError: Infinity
+FloatDomainError: Infinity
+Symbol:after
+Integer:100000000000000005928380124081487003706362488767045328864850074482999577828473980652023296508018124569151792237293382948229697163514582401024
+Integer:9000000000000000000
+Integer:4611686018427387904
 171.61578800450062(+)
 Math::DomainError: Numerical argument is out of domain - sqrt
 [:other, 4.0]

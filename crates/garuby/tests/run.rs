@@ -258,7 +258,8 @@ fn jit_known_sends() {
     assert!(ok && out == "1.0e+300\n2.5\n", "{out}{err}");
     let exits = err.lines().find(|l| l.starts_with("jit: exits:") && l.contains("side exits taken")).unwrap_or_else(|| panic!("{err}"));
     let taken: u32 = exits.split("stores; ").nth(1).and_then(|s| s.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{exits}"));
-    assert!((100..400).contains(&taken), "{exits}");
+    // (without the record the second body leaves 200 times more)
+    assert!((100..150).contains(&taken), "{exits}");
 }
 
 /// A body's guess of a site that had recorded nothing (two flonums done in `run`) is taken

@@ -162,6 +162,110 @@ rescue TypeError => e
   puts e.message, e.backtrace.map { |l| l.sub(/\A.*:(\d+):in /, '\1 ') }.inspect
 end
 
+# Float#to_f is its receiver: one object, also when both go round loops as doubles, at an
+# exit with the two alive (a Fixnum that overflows), and by an edge.
+def tf_same(x, y, n, m)
+  s = x
+  i = 0
+  while i < n
+    s = s * y
+    i += 1
+  end
+  u = s.to_f
+  j = 0
+  while j < m
+    u = u * y
+    j += 1
+  end
+  s.equal?(u)
+end
+def tf_exit(x, y, n, k)
+  s = x
+  i = 0
+  while i < n
+    s = s * y
+    i += 1
+  end
+  u = s.to_f
+  j = 0
+  while j < 1
+    k = k + 1
+    j += 1
+  end
+  s.equal?(u)
+end
+100.times { tf_same(1.5, 1.01, 3, 3); tf_exit(1.5, 1.01, 3, 3) }
+p tf_same(1.0e40, 1.0e40, 1, 0), tf_same(1.5, 1.0, 1, 0), tf_same(1.0e40, 1.0e40, 1, 1)
+p tf_exit(1.0e40, 1.0e40, 1, 0), tf_exit(1.0e40, 1.0e40, 1, 2**62 - 1), tf_exit(1.5, 1.0, 1, 2**62 - 1)
+
+# The sign of a zero that only a double op reads.
+def inv_sq(x) = 1.0 / Math.sqrt(-x)
+def inv_mul(x, y) = 1.0 / Math.sqrt(x * y)
+100.times { inv_sq(-4.0); inv_mul(2.0, 2.0) }
+p inv_sq(0.0), inv_sq(-4.0), inv_mul(0.0, -1.0), inv_mul(-1.0, 0.0)
+
+# Redefined by the call that makes the argument (the receiver): nothing else stands between
+# that call and the builtin.
+class << Math; alias_method :late_sqrt, :sqrt; end
+class Float; alias_method :late_abs, :abs; end
+def arg_of(i, at)
+  if i == at
+    def Math.sqrt(x) = 1.0
+  end
+  4.0
+end
+def sum_sq(at)
+  s = 0.0
+  i = 0
+  while i < 100
+    s += Math.sqrt(arg_of(i, at))
+    i += 1
+  end
+  s
+end
+def recv_of(i, at)
+  if i == at
+    Float.class_eval { def abs = 7.0 }
+  end
+  -4.0
+end
+def sum_abs(at)
+  s = 0.0
+  i = 0
+  while i < 100
+    s += recv_of(i, at).abs
+    i += 1
+  end
+  s
+end
+3.times { sum_sq(-1); sum_abs(-1) }
+p sum_sq(60), sum_abs(60), sum_sq(-1), sum_abs(-1)
+class << Math; alias_method :sqrt, :late_sqrt; end
+class Float; alias_method :abs, :late_abs; end
+p sum_sq(-1), sum_abs(-1)
+
+# The sqrt of a double that is -0.0; results that nothing reads still raise.
+def sq_neg(x) = Math.sqrt(-x)
+def sq_mul(x, y) = Math.sqrt(x * y)
+def unused_sq(x)
+  Math.sqrt(x)
+  :after
+end
+def unused_ti(x)
+  x.to_i
+  :after
+end
+def unused_inf(x)
+  y = x * x
+  (y * y * y).to_i
+  :after
+end
+def big_ti(x) = (x * x).to_i
+40.times { sq_neg(-4.0); sq_mul(2.0, 2.0); unused_sq(4.0); unused_ti(1.5); unused_inf(1.5); big_ti(1.5) }
+puts try { sq_neg(0.0) }, try { sq_mul(0.0, -1.0) }, try { sq_mul(-1.0, 0.0) }, try { sq_neg(4.0) }, try { sq_neg(-4.0) }
+puts try { unused_sq(-1.0) }, try { unused_sq(4.0) }, try { unused_ti(Float::INFINITY) }, try { unused_ti(1.0e300) }
+puts try { unused_inf(1.0e70) }, try { unused_inf(-1.0e70) }, try { unused_inf(2.0) }, try { big_ti(1.0e70) }, try { big_ti(-3.0e9) }, try { big_ti(2147483648.0) }
+
 # include Math: no receiver named Math.
 class Inc
   include Math

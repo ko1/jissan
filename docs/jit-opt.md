@@ -775,3 +775,146 @@ and 820001-821000 have no crash; one seed of 3,000 is counted `jit` (820897), an
 interpreter's bug, not the JIT's: a method with a required and a rest parameter whose
 value is nil, called with a splat, returns a value of the caller's frame without `--jit`
 (master 315f990's binary too; `tools/jitfuzz/found/interp_splat_call_nil_result.rb`, todo).
+
+## 10. O7, sends of known builtins as instructions (jito3-float, 2026-12-23)
+
+The first part of the bundle O7 (5): six builtins whose send becomes one instruction, on
+the doubles of 8 and 9.  No new `unsafe` (102 before and after).  Commit 6019a5c; the
+generator is 42e2204.
+
+**Which sends.**  `Vm::jit_known` (rt.rs) reads a send site's inline cache when the body is
+built.  The site is known if the cache holds a builtin that `Vm::def` made for the
+receiver's own class under the name of the send (not an alias, not a module's method, no
+block, splat or keywords), and it is one of:
+
+| send | instructions (after one snapshot and `guard_method`) | leaves when |
+|---|---|---|
+| `Math.sqrt(x)` | `guard_is recv, <Math>`; `num_to_float x` (or `guard_flonum`); `float_sqrt` | the receiver is not the module; `x` is no flonum and no Fixnum of at most 2^53; `x` < 0 or NaN |
+| `Float#abs`, `-@`, `to_f` | `guard_flonum recv`; `float_abs` / `float_neg` / `float_same` | the receiver is no flonum |
+| `Float#to_i` | `guard_flonum recv`; `float_to_int` | no flonum; the result is no Fixnum (NaN and the infinities too) |
+| `Integer#to_f` | `guard_fixnum recv`; `int_to_float`; `float_same` | no Fixnum; \|n\| > 2^53 |
+
+Whatever leaves is done by the interpreter's send at the same pc, so an exception
+(`Math::DomainError`, `FloatDomainError`, `TypeError`), its message and its backtrace are
+the interpreter's, and so are a Bignum, a Rational, a Float that is no flonum.  The results
+are `Repr::Double` where the rules of 9 allow (`float_to_int`'s is a Fixnum word).
+
+**The new instructions** (kassan.rs; printed by `--jit-dump=kassan`, checked by `verify`):
+
+* `guard_method dN @state`: a patch point and nothing else in machine code.  `Kfunc::deps`
+  is the list of (class, name) the body depends on (printed `dN: class C, :name`); they go
+  into `Jit::deps`, the same list as a native call's, so `Vm::jit_methods_changed` throws
+  the body away when a method of that name is defined, removed or mixed in anywhere.  A
+  body with a dependency and no native call counts as `native` for this (the VM asks
+  `has_calls` before it tells the JIT).  `redef.rs`: a `guard_method` is a patch point
+  passed, so the redefinition guards after it in the block are covered as by any other.
+* `guard_is v, bits @state`: the word of `v` is `bits`.  Classes and modules are
+  immediates, so "the receiver is `Math`" is one compare with a constant and reads nothing
+  from the heap.  The constant `Math` itself is still read by `jit_const` (below).
+* `num_to_float v @state`: the double of a flonum or of a Fixnum of at most 2^53, leaves
+  for anything else.  types.rs makes it `int_to_float` or `float_same` when it knows which.
+  It has no register: its word is never read (`verify` says so).
+* `float_sqrt` / `float_abs` / `float_neg` / `float_same` (`FloatUn`), `float_to_int`.
+  `float_sqrt` is `guard x >= 0.0` (false for NaN), `x + 0.0` (so that -0.0 gives 0.0, as
+  the builtin does), `fsqrt` (TOSSAN's new op: `sqrtsd`).  `float_abs` and `float_neg`
+  work on the bits.  `float_to_int` is `cvttsd2si`, whose answer for what has no i64 is
+  `i64::MIN`; doubling it for the tag overflows there as it does past a Fixnum.
+* `Float#to_f` gives its receiver, the same object.  So a `float_same` breaks "one Float of
+  one double" (9) if both are doubles and the receiver is read later: `Doubles::faults`
+  takes the result out then (it has a word, or leaves if there is no flonum).  6019a5c had
+  not that rule: `s.equal?(s.to_f)` #=> false for a Float past the flonums that had gone
+  round a loop (expected: true; the audit before the merge, 2026-12-23).  The generator now asks it
+  (`__ftf`): it found the old binary's error in 4 of 200 programs.
+* dce: `float_abs`, `float_neg`, `float_same` are pure; `float_sqrt`, `float_to_int` and
+  `num_to_float` stay when nothing reads them, because they may leave (the mistake of O1
+  with the zero divisor).
+
+**What tells the cases apart.**
+
+* `Math.sqrt` redefined (a singleton method of `Math`, or `sqrt` defined anywhere): the
+  patch point of d(Math's singleton class, :sqrt).
+* `Math` rebound to another module: the receiver is another word, `guard_is` leaves.
+* `sqrt(x)` after `include Math`: the cache's class is not Math's singleton class, the
+  site is not known and stays a send.
+* `Integer#to_f` redefined: CRuby's `Math.sqrt` calls it for an Integer.  `jit_known` looks
+  at build time whether it is the builtin; if so the body depends on (Integer, :to_f) too
+  and converts Fixnums itself; if not, the argument has `guard_flonum`.  (Found by the
+  test at threshold 2 and exit stress 11: a body rebuilt after the redefinition converted
+  the Fixnum itself; the dependency alone guards later changes only.)
+* A site that keeps leaving: when a body is given up for the exits of a `Send`'s pc,
+  `SAW_OTHER` is recorded at the site, and the next body has the send there.  In a
+  function's last body (`MAX_BODIES`) no site is known.
+
+**`==` and `!=` of a flonum and a Fixnum** (left as `Interp` in 9): `jit_profile` records
+`SAW_FIX_FLO` / `SAW_FLO_FIX` for them when the Fixnum is of at most 2^53, and the site is
+`int_to_float` and `float_eq` / `float_neq`.  Comparing the doubles is exact in that range,
+as CRuby's comparison is; past it the op leaves.  The test for the mixed case is in a
+function of its own (`jit_profile_mixed`) that only two immediates reach: inside
+`jit_profile` it cost alloc_small 11 instructions an op done by the interpreter (+0.62 %;
+its `+` of a String comes through there), found with callgrind by function.
+
+**A guess taken back.**  A body built before the profile saw anything guesses Fixnums and
+puts what it assumed into the profile (so that an exit there teaches nothing new, 5.3 of
+jit.md).  In nbody the first body of `advance` assumed "Fixnum and flonum" at sites that
+only ever see flonums (a `float_sqrt` result is surely a Float, the other operand was
+guessed); after it was given up the profile had `SAW_FIX_FLO` and `SAW_FLONUM` there, and
+the next body had `float_* or interp`.  With the sqrt as an instruction nbody went from
+4,283M to 4,206M only.  `Jit::assumed` now holds (body, site, bits newly set), and
+`jit_record_new` takes them out again when that body is given up for types it had not
+seen (but for the bit just seen).  tests/run.rs `jit_guess_taken_back`.
+
+**Numbers** (instructions, user mode, the development machine; `garuby-s4` = 2df74ed
+against 6019a5c, one run each: runs of one binary differ by less than 0.001 % here).
+
+| bench | `--jit` before | `--jit` after | | no JIT before | no JIT after |
+|---|---|---|---|---|---|
+| fib | 1,213,615,034 | 1,213,617,799 | +0.000 % | 9,916,642,090 | 9,916,642,010 |
+| tak | 4,434,842,260 | 4,434,845,500 | +0.000 % | 32,558,576,694 | 32,558,577,614 |
+| loop | 568,753,784 | 568,755,005 | +0.000 % | 5,717,762,584 | 5,717,761,975 |
+| gcd | 783,456,305 | 783,454,005 | -0.000 % | 7,023,551,702 | 7,023,552,406 |
+| optcarrot | 25,481,509,694 | 25,482,945,912 | +0.006 % | 45,336,702,067 | 45,336,708,385 |
+| nbody | 4,283,058,737 | 3,577,714,230 | -16.468 % | 14,240,678,837 | 14,240,680,138 |
+| mandelbrot | 235,804,996 | 235,845,493 | +0.017 % | 6,911,390,029 | 6,911,391,028 |
+| binary_trees | 5,120,876,278 | 5,120,897,875 | +0.000 % | 7,135,767,838 | 7,135,768,323 |
+| alloc_small | 11,571,389,393 | 11,559,447,784 | -0.103 % | 12,068,268,029 | 12,068,269,271 |
+| blocks | 1,753,939,138 | 1,753,963,824 | +0.001 % | 3,393,659,579 | 3,393,659,698 |
+| yield | 1,292,129,932 | 1,292,104,664 | -0.002 % | 5,482,083,378 | 5,482,083,961 |
+
+`p 1`: 17,654,150 -> 17,653,894 without the JIT, 18,330,045 -> 18,330,275 with `--jit`.
+nbody's ops done by the interpreter's code: `Send` 2,199,931 -> 199,971 (the 1,999,960
+sends of `Math.sqrt` are gone; `GARUBY_JIT_STATS`).  A loop of `s += Math.sqrt(x)`: 462 ->
+135 instructions a turn, most of what is left being the constant's read.  Time was not
+measured (no sp4 run).
+
+**Not done.**
+
+* The constant `Math` is still `jit_const` (a call into the VM each time; about 1 % of
+  nbody).  A constant under a patch point needs the VM to tell the JIT when a constant is
+  set or removed and a guard of the cref; that is in the frames' and caches' area.
+* Other `Math` functions by a helper (`sin`, `cos`, ...): none of the 11 benches calls one.
+* A loop with a known send keeps its guards inside (the hoisting of 4.6 is not built).
+* `Float#==` with a Float that is no flonum, `Integer#to_f` past 2^53, `Float#to_i` past a
+  Fixnum: the interpreter's send, as before.
+
+**Tests.**  tests/rb/jit_known_sends.rb against CRuby master's output, in
+tests/run.rs `jit_known_sends`: the interpreter, `GARUBY_NO_OPT=1`, thresholds 1, 2, 3 and
+30, `GARUBY_JIT_OPT=0`, GC stress with poison, exit stress 2, 3 and 11; then that the
+instructions are in the dump, that a body whose only dependency is a builtin is thrown
+away when the method is defined, and that a site that keeps leaving becomes a send.  The
+program: `Math.sqrt` of negatives, -0.0, NaN, the infinities, Fixnums up to 2^53 and past
+it, a Bignum, a Rational, a String, nil; `Math.sqrt` redefined in the middle of a loop,
+`Math` rebound, `include Math`, `Integer#to_f` redefined; `Float#to_i` at the Fixnum
+limits, of NaN and the infinities; `-0.0.abs`, `-(0.0)`, `0.0 == -0.0`, `NaN == NaN`,
+`1 == 1.0`, `2**53 + 1 == (2**53 + 1).to_f`; each of the Float methods redefined; the line
+of an exception in the backtrace.  Unit tests `known_sends` (kassan.rs: the verifier;
+opt/mod.rs: the passes).
+
+**Mutations** (each applied alone, the tests of known sends and of Floats run): the
+receiver's guard, the class guard, `x >= 0`, the Fixnum range of `to_i`, NaN under `==` and
+`!=`, `float_sqrt` / `float_to_int` made pure in dce, the `Integer#to_f` question, the
+flonum test of `num_to_float`, `SAW_OTHER`, the guess taken back, the second site's
+dependency: each fails a test.  Two passed at first and have tests now: no patch point (the
+method redefined by the very call that makes the argument, with no other patch point
+between) and no `x + 0.0` (`1.0 / Math.sqrt(-0.0)`, where only a double op reads the
+result's sign).  One passes and is no error: without the 2^53 test of `num_to_float`,
+`cvtsi2sd` rounds as `(double)n` in C does, which is what CRuby takes the root of.

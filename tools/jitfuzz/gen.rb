@@ -673,6 +673,7 @@ module JitFuzz
         end
       end
       @mult = old
+      emit("$log << __sh([[#{a}, #{neg_safe(@r.pick(FSCALE))}], [#{@r.pick(%w[1.0e40 -3.0e39])}, 1.0e40], [#{a}, #{b}]].map { |x, y| __ftf(x, y, #{@r.pick([0, 1, 1, 2])}, #{@r.pick([0, 0, 1])}, #{@r.pick(%w[0 1 4611686018427387903])}) }) if $log.size < 40") if @r.pct(40)
       emit("#{arr} = [#{s}, #{a}, #{s}, #{b}]")
       emit("@fv#{u} = #{s}")
       emit("$log << __sh([#{arr}[0].equal?(#{s}), #{arr}[2].equal?(#{arr}[0]), @fv#{u}.equal?(#{s}), __fid(#{s}, #{s}), __fid(#{a}, #{arr}[1])]) if $log.size < 40")
@@ -1227,6 +1228,9 @@ module JitFuzz
         emit('s.size > 160 ? "#{s[0, 160]}..#{s.size}" : s')
       end
       emit('def __fid(a, b) = [a.equal?(b), a.class, (a.is_a?(Float) && b.is_a?(Float) ? a * 1.0 == b : a == b)]')
+      # (Float#to_f is its receiver: one object, also when loops take the two as doubles)
+      emit('def __ftf(x, y, n, m, k) = (i = 0; while i < n do x = x * y; i += 1; end; t = x.to_f; i = 0; while i < m do t = t * y; k = k + 1; i += 1; end; x.equal?(t))')
+      emit('40.times { __ftf(1.5, 1.01, 3, 2, 0) }')
       emit('def __fret(a, k) = k ? a * 1.0 : a')
       emit('class MInc; include Math; def s(x) = sqrt(x); end')
       emit('$minc = MInc.new')
