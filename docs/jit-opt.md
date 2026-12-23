@@ -987,7 +987,7 @@ the rest is the helper `jit_eqq`.
 **What tests found.**  `Sites` of a function made again too often (`MAX_REDONE`) is the default one: `same: 0` there said "`===` is not
 redefined" (`words(1)` #=> nil, expected :false, after four classes had `===` redefined in turn).  It is an `Option` now.
 
-**Mutations** (gates/oc-5/mut.py: 28, each built and run on the new tests in 21 modes): 24 are found, five of them only after
+**Mutations** (gates/oc-5/mut.py: 28, each built and run on the new tests in 21 modes): 24 are found, six of them only after
 tests/rb/jit_const_scopes.rb and two more cases were written.  The other four change no output: `push-room` compares a tagged
 length with an even number, so `<=` is `<`; without the two that ask for deprecated constants only a warning is missed, which
 garuby does not print to a program that has not set `Warning[:deprecated]`; `const-branch` makes a number that a branch tests an
