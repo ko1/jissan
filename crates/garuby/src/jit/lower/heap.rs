@@ -354,6 +354,8 @@ impl Lower<'_> {
         let e = self.exit(state)?;
         self.stress(self.cur, e);
         self.f.effect(self.cur, Op::PatchPoint(e));
+        // (after the way out, as in `call`; `recv` and `arg` are among `uses`)
+        self.words(uses)?;
         let (r, x) = (self.opnd(recv)?, self.opnd(arg)?);
         if !matches!(r, Opnd::Val(_)) {
             return self.interp_plain(self.cur, Some(dst), inst, uses);
