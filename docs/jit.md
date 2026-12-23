@@ -2237,7 +2237,10 @@ shape without that bit, which is the one the object has from then on.
 
 **Instruction counts** (`instructions:u`, the minimum of 3, `gates/jit-3b/bench.sh`; before =
 master 315f990, after = dc66e20; raw output in the worker's scratch, `bench-base-*.txt` /
-`bench-new-*.txt`):
+`bench-dc66e20-*.txt`.  After the merge of master 903e2e9, against that master's binary, the
+branch's 7b799c4 is the same picture: Optcarrot 25,478.1M → 14,067.3M, nbody 4,669.8M →
+3,029.4M, blocks 1,753.9M → 1,405.4M, yield 1,292.1M → 751.4M, tak −1.12 %, alloc_small
+−1.36 %, binary_trees +0.05 %, the other four and all eleven without the JIT within ±0.01 %):
 
 | bench | no JIT before | no JIT after | `GARUBY_JIT=1` before | `GARUBY_JIT=1` after |
 |---|---:|---:|---:|---:|
@@ -2281,7 +2284,7 @@ hand with thresholds 2, 5 and 30, `GARUBY_JIT_OPT=0`, `GARUBY_JIT_HEAP=0`, GC st
 `GARUBY_GC_STRESS=1 GARUBY_GC_BACKING=fresh-ranges GARUBY_GC_POISON=1` (a stale address
 faults), and the same with a `gc_check` build and `GARUBY_GC_STRESS_CALLS=1`: 0 differ.
 jitfuzz seeds 130001–131000 (generator of 315f990): jit 0, crash 0 (interp 29, invalid 5:
-not about the JIT).  `--jit-dump=kassan,tossan` read for an `attr` site and the Array ops.
+not about the JIT); 130001–130400 again at 7b799c4: jit 0, crash 0.  `--jit-dump=kassan,tossan` read for an `attr` site and the Array ops.
 
 Mutations (each built, the five test files run in 13 mode sets; 30 mutants): 24 are caught —
 the shape compare, the object test of `self` and of a receiver (low bits; zero, which is
