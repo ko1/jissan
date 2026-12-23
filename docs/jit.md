@@ -2351,7 +2351,7 @@ apply to them.
 
 | op | made in line when | the path in line |
 |---|---|---|
-| send of `new` (`Kassan::Call` with `Callee::alloc`) | the site's cache is of the builtin `Class#new`; the receiver's likely class C (from the cache's class if it is C's own class, else the constant the receiver was read from) is no singleton, not `Class` / `Module`, makes plain objects (`class_alloc_kind`), of at most 16 slots; `initialize` is BasicObject's and the site passes nothing, or a method that a native call can enter (5.6: simple parameters, as many as the arguments, a small frame); no block, splat or keywords (the site would not be a `Call`) | a patch point; `receiver == C` (classes are immediates: one compare with a constant); [the native call's depth test]; the bump; two header words; nil in each slot; [arguments and `self` into the callee's registers, the frame's word, `call [cell]`, the exception test] |
+| send of `new` (`Kassan::Call` with `Callee::alloc`) | the site's cache is of the builtin `Class#new`; the receiver's likely class C (the class whose own class the cache holds) is no singleton, not `Class` / `Module`, makes plain objects (`class_alloc_kind`), of at most 16 slots; `initialize` is BasicObject's and the site passes nothing, or a method that a native call can enter (5.6: simple parameters, as many as the arguments, a small frame); no block, splat or keywords (the site would not be a `Call`) | a patch point; `receiver == C` (classes are immediates: one compare with a constant); [the native call's depth test]; the bump; two header words; nil in each slot; [arguments and `self` into the callee's registers, the frame's word, `call [cell]`, the exception test] |
 | `new_array` of up to 8 elements | always (elements are values the code has) | the bump of object and block as one; 4 words of the object, the block's header, the elements |
 | `new_string` of up to 24 bytes, not frozen | always | the same; the bytes as immediates, 8 at a time |
 | `set_instance_variable` that adds its variable | the op's transition cache (`Vm::ivcs`) is filled, or, with threshold 1, the transition is predicted from `self`'s shape in the frame that triggers the compile, set by set in op order | `self`'s shape is the cache's; the object's `words` (header) include the slot; store (`heap_store`); the next shape's number into the shape word |
@@ -2400,6 +2400,15 @@ binary_trees is below ZJIT's 1.11G.  alloc_small without the JIT moved by `dup` 
 name was interned on each call).  `p 1`: 17,647,863 → 17,669,138 (three more names interned
 at start), with `--jit` 18,325,801 → 18,357,850.  Optcarrot's checksum is 59662 both ways.
 
+After the merge of master f68780c (jit-o3's Float stages 1 and 2; the three `Kfunc` literals
+conflicted, nothing else), the same script on the merged binary: with `--jit` binary_trees
+801,633,801, alloc_small 9,172,816,683, mandelbrot 628,148,669 (master 628,238,358), nbody
+2,505,177,475 (master 4,281,945,348; before the merge 3,029,322,298), the other seven within
+0.01 % of the column above; without the JIT all eleven within 0.01 % of it.  `p 1`
+17,663,440 (master 17,647,264).  The tests of **Checked** below were run again on it
+(`cargo test --release`: 53 + 27 passed; tests/rb, 395 files, in the four stress forms;
+jitfuzz 130001–130400 with master's generator: jit 0, crash 0, interp 12).
+
 **What is left** (perf, `instructions:u`).  binary_trees 0.80G: `jit_const` 12.4 % (31
 instructions a constant: the cache is a `Vec` whose base the code does not have),
 `Collector::drain` 12.2 % and memmove 4.1 % (the live tree is copied; before this bundle the
@@ -2446,7 +2455,7 @@ overrun: a panic), each word of a literal (length, `ptr`, block header, header, 
 frozen String literal, the shape compare of an adding set, its room test (dropped, and off
 by one), the store of the next shape, shapes with variables beside the object, the class
 and object tests of `RecvGuard::Heap`, the hidden `Class#new` frame.
-Twelve are not caught; eleven need not be, and one is open:
+Twelve are not caught; eleven need not be, and one is of dead code:
 * `alloc_deps` (the body retired when the class's hint grows) and `jit_late` for a `new`
   site: performance only (an object too small sends its sets to the helper).
 * `Class` / `Module` as the class, and a builtin `initialize` that is not BasicObject's:
@@ -2463,12 +2472,14 @@ Twelve are not caught; eleven need not be, and one is open:
   tests "a reference" before it loads, so a class with immediate values only loses the
   path in line.  (For `self_heap`, 5.14, the witness `this.is_object()` covers them.)
 
-* **open**: `jit_new_site`'s test that the predicted class's own class is the one the site's
-  cache holds (the method `new` was looked up there).  The case it is for — the constant is
-  given a class with its own `new` after the send last ran, its argument raises, and the
-  function is compiled at the next call — is in jit_new.rb (`mk_ka` .. `mk_kd`, for
-  thresholds 3 and 30), but the mutant still predicts the old class there and gives the
-  right result; why was not found (docs/todo.md).  The test is kept.
+* **dead code, to remove**: `jit_new_site`'s test that the predicted class's own class is the
+  one the site's cache holds, and the second half of `jit_new_class` that it guards (the
+  class read from the constant when the cache's class names no class).  Every class gets a
+  class of its own when it is made (`Vm::add_meta`; only a singleton class has none until
+  asked, and `jit_new_site` refuses those), so the cache of a `new` always names the class
+  and the first half answers.  A build without the second half makes the same 120 sites in
+  line in jit_new.rb.  (jit_new.rb's `mk_ka` .. `mk_kd`, written to reach it, stay as a test
+  of a constant given another class.)  docs/todo.md.
 
 **Not checked.**  Times (sp4).  `make test` (the manager's).  A generational barrier (none
 exists: `init_store` is where "no barrier needed" is claimed, `heap_store` where one goes).
