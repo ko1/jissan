@@ -336,6 +336,50 @@ Read (the function, every path; "hits" are the lines of gc_audit.rb for the file
   `open_class`, `open_module`, `hook`, `call_method_added`; the head of `invoke_bmethod`.
 * jit/rt.rs: `jit_direct`, `send_builtin`, `jit_yield` / `_to` / `_miss`, `jit_aset`,
   `jit_size`, `jit_ltlt`.
+* The rest of vm.rs, jit/ and require.rs, sclass_gc.rs (heap5-vm, 2026-12-23, at c2b696a;
+  each function on every path, not only the hits): vm.rs whole (312 `fn`s: the about 260
+  outside the list above, among them `get_constant`, `lazy_const` / `const_missing` /
+  `lazy_lib_const` / `lazy_file_const`, `opt_ltlt`, `opt_float`, `send_op*`, `send_symbol`,
+  `through_send`, `define_method` / `alias_method` / `undef_method`, `global_miss`, `warn_*`,
+  `run_eval`, `enter_func`, `invoke_missing`, the rest of `invoke_bmethod`, `run_body`,
+  `frozen_error`, the `new_*` constructors); jit/rt.rs whole (81), jit/enter.rs (12),
+  jit/osr.rs (7), jit/mod.rs (24); require.rs (18); sclass_gc.rs (9).  **No leak found in
+  them.**  Why the places that look like one are not:
+  * An error in flight (`RubyError`: the exception object, the receiver of a NameError, the
+    value of a `break` / `return`) is a reference outside the roots.  In vm.rs and jit/rt.rs
+    nothing allocates between the `Err` and `unwind`'s `exception_value`, whose allocation
+    takes them as its pending roots (`ExceptionData`, the instance variables); `Vm::jit_err`
+    holds one only while machine code takes its `EXIT_EXC` exit, which calls no helper that
+    allocates before `jit_leave` takes it.  `run_main` keeps the error across `at_exit`'s
+    blocks and reads only its class, message and places after (the status of a SystemExit
+    is read before).  `lazy_const` / `const_missing` keep a NameError whose receiver is a
+    class (not a heap object).
+  * `Ctx::sp` (the end of the roots) under machine code, the cause of
+    `jit_gc_stale_root_after_unwind.rb` (ff852b1): every helper that reaches an allocation
+    or a nested `run` sets it for its own frame first (`jit_op` of a native body,
+    `jit_direct`, `jit_leave`, `jit_run`); `jit_op_top` is of a body that makes no native
+    call, so `sp` is the interpreter's; `run_jit`, `block_yield`, `send_symbol_body` set the
+    callee's and put the caller's back; `jit_yield`, `jit_fill`, `jit_exit` (before
+    `jit_leave`), the retiring and profiling functions do not allocate.  `sp` is never put
+    back to a value saved while it was a returned frame's.
+  * Every way into a frame writes all `Code::frame` registers before the first GC point in
+    it (`enter_func` + `lay_out_params`, `enter_block*`, `block_args`, `send_op*`,
+    `send_symbol`, `send_symbol_body`, `block_yield`, `jit_yield_to`, `run_toplevel`), so a
+    register below `sp` is never a value from before a collection that did not see it.
+  * jit/mod.rs and jit/osr.rs hold no `Value` of the heap (`compile` reads the type bits
+    of the registers a loop is entered with; a literal that is a heap object is not put in
+    a body).  sclass_gc.rs is the collector's own pass; a class id that Rust code keeps
+    across a GC point is of a class some root reaches (the object in a register, the
+    frame's cref).  The words `jit_exit` reads from machine registers are written to the
+    frame before anything allocates.
+  * Probes (`tests/rb/gc_root_vm.rb`, 118 cases: a callee, a conversion, a hook
+    (`method_added`, `inherited`, `const_missing`, `Warning.warn`, `to_proc`, `to_ary`,
+    `to_str` of `$0 =`), a lazy load (ext.rb through `method_missing`, the lazy constants)
+    or an `ensure` allocates while the call's values are heap objects; also under `--jit`)
+    do not fault on c2b696a in a `gc_check` build with `GARUBY_GC_STRESS=1
+    GARUBY_GC_STRESS_CALLS=1 GARUBY_GC_BACKING=fresh-ranges`: a regression test, not a
+    repro.  One probe faulted outside these files: builtins.rs `const_get_or_missing`
+    (the value of a deprecated constant, read before `Warning.warn`).
 * hash.rs (41 functions, 44 builtins, 13 hits, all viewed): the hashing and comparing
   (`key_hash`, `range_hash`, `hash_contents_hash`, `array_hash`, `key_eql`,
   `hash_eql_entries`, `hash_find*`, `hash_get` / `hash_set_as` / `hash_delete`), `to_h_block`,
@@ -365,12 +409,6 @@ Read (the function, every path; "hits" are the lines of gc_audit.rb for the file
 
 Not read (so not audited; docs/todo.md):
 
-* vm.rs: `get_constant`, `lazy_const` / `const_missing` / `lazy_lib_const` /
-  `lazy_file_const`, `opt_ltlt`, `opt_float`, `send_op*`, `send_symbol`, `through_send`,
-  `define_method` / `alias_method` / `undef_method`, `global_miss`, `warn_*`, `run_eval`,
-  `enter_func`, `invoke_missing`, and the rest (about 280 functions; most do not hold a
-  reference, which was not checked one by one).
-* jit/: the rest of rt.rs, enter.rs, osr.rs, mod.rs.
 * builtins.rs outside the list above (about 250 of the 313 builtins: the class and module
   methods, most String methods, the Time / File / Errno stubs, Comparable / Enumerable), and
   the `let?` lines of `--all` (145) not viewed.
