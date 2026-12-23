@@ -16,7 +16,36 @@ design.md 3 の基本方針から:
 3. CRuby 互換（照合先は CRuby master）
 4. 性能（実測に基づいて足す、design.md 14）
 
-## いまの最優先（user 2026-12-09 夜 JST「とりあえず optcarrot で CRuby に勝ちたいねえ」）
+## いまの最優先（user 2026-12-22〜23 JST）: JIT で最速に
+
+「fable team 使っていいので JIT 進めましょう。」「最高速の Ruby 処理系作りましょう。」「ZJIT 超えたいね」「unsafe は最小限でいきましょう。ただ、要るのもわかるので、躊躇しないでいいです。」下の順位の 3 と 4 の間では、当面こちらを先にする。
+
+いまの位置（sp4、2026-12-24 01:24 JST、46eb070、`~/ruby/src/trials/2026-12-23-garuby-jit-stage5-sp4/`。11 本の表は README の「Speed」）:
+
+- `--jit` は 11 本中 10 本で YJIT と ZJIT の両方より速い（Optcarrot 397.6 fps 対 300.0 / 345.1）。負けは alloc_small（0.481 秒 対 0.373 / 0.317）
+- monoruby には Optcarrot（1335.9 fps）・alloc_small（0.301）・blocks（0.052 対 0.067）で負けている
+- `--jit` 無しは、CRuby のインタプリタより binary_trees と alloc_small で遅い
+
+次にすること（詳しい順番は docs/jit-opt.md 5 章、個別の件は todo）:
+
+1. インライン化（docs/jit-inline.md）: メソッド → `yield` のブロック → `times` / `each` / `map`
+2. alloc_small の残り（文字列の組み込みの側）と、Optcarrot の monoruby との差の内訳
+3. 同じ object の検査と読みの使い回し、割り当ての除去、残った検査の整理
+4. 11 本以外のプログラムで測る（いまの数字は、目標にしてきたベンチのもの）
+
+守ること:
+
+- **正しさを先に。** 機械語・GC に触る変更は、merge の前に (1) `tools/jitfuzz` を 1,000 seed 以上、(2) 実装したのとは別の agent による review、(3) GC stress・exit stress を含むテスト。2026-12-23 に、fuzzer を通った変更から review で誤った結果が 3 件見つかった
+- ベンチは 1 本ずつ前後を出し、平均を書かない。区切りごとに sp4 で時間を測る
+- 互換性の作業（CRuby との違いを直す）は、これと並べて続ける。組み込みの足し方は下の「builtin の足し方」のまま
+
+まだ目標にしないもの: arm64、`--jit` を既定で入れること、世代別 GC、Ractor / Thread。
+
+## 経緯
+
+ここから下は、それまでの目標と決定の記録（新しい順ではない）。書かれている数字と「いま」は、その日のもの。「builtin の足し方」と、2026-11-27 の決定（Fiber の作り方など）は今も有効。
+
+### 2026-12-09 からの最優先（済み: 2026-12-10 に sp4 で CRuby のインタプリタを上回った。user 夜 JST「とりあえず optcarrot で CRuby に勝ちたいねえ」）
 
 11-30 の「今は性能よりも互換性拡充」を置き換える。lead の解釈: 相手は CRuby master のインタプリタ（JIT なし。JIT はまだ目標にしない）、指標は sp4 の `bin/optcarrot --benchmark -f 180 examples/Lan_Master.nes` の fps（checksum 59662 のまま）。出発点は garuby 15.5 fps・CRuby 59.5 fps（sp4、11-28 / 12-01）で、約 4 倍の差。
 
@@ -26,7 +55,7 @@ design.md 3 の基本方針から:
 - user 2026-12-10 0x JST「止まらずにどんどん他のことでも進めてね」: lead は返事を待って止まらない。決めかねる点は問いを出したうえで、返事を待たずに別の作業（中核と重ならないもの）を進める。同じ返事で opt-1 の fib 約 +3 % を受け入れた（「いいよ」）
 - user 2026-12-10 夕 JST「お任せします。打倒 CRuby!」: sp4 で master ffbfa10 が CRuby master を約 2 % 上回った（55.1 vs 54.1 fps）後、差を広げる。次の構造的な一歩はレジスタ割り当て（phi のコピーの合併を含む、ra-1）。nil 埋めをなくす root map はその後（docs/gc.md、design.md 7.3）
 
-## いまの目標（user 2026-11-27「builtin を増やさない方針の見直し 以外を全部やって」）
+### 2026-11-27 の目標（済み。user「builtin を増やさない方針の見直し 以外を全部やって」）
 
 lead が 3 つの候補（control frame stack / JIT なしで Optcarrot / builtin を増やさない方針の見直し）を出したのに対する答え。方針の見直しはしないので、builtin を増やさない方針（下）はそのまま。
 
@@ -45,14 +74,14 @@ lead が 3 つの候補（control frame stack / JIT なしで Optcarrot / builti
 
 順序: control frame stack を先にし、Optcarrot の調べ（コードに触らない）はそれと並べて進める。Optcarrot のための中核の修正は、control frame stack のマージの後か、触る部分が重ならないことを確かめてから。
 
-## これまでの最優先（2026-11-26〜27、ほぼ済み）: 言語の中核を広げる
+### それより前の最優先（2026-11-26〜27、ほぼ済み）: 言語の中核を広げる
 
 - 2026-11-26 の方針（todo「Ruby の機能」）: builtin は増やさず、コンパイラと VM の言語の中核を進める。順は `docs/coverage.md` の rubyharness の集計による。
 - 済み: `A::B`（306）、`def obj.x`（149）、`class << x`（59）（fde8655 / 1b807a3）、`&.`（37）、`defined?`（35）、`__FILE__`（31）、`alias`（27）（2c286b2）、ブロックのキーワード引数・`&b`（36）、`*rest` の後の必須引数（17）（845a1d1）、Splat（26）、ネストした多重代入・引数の分解（25）、クラス変数（22）、補間つき Symbol（20）、`...` の転送（12）（4a845e1）、`private` / `public`（17）、`def` の中の `def`（15）、`undef`（15）、`alias_method`（12）、ブロックの中の引数なし `super`（5）、Proc の中の `yield`（69be3eb）、`case ... in`（13）（1e98dda）、`$!` ほか core-1〜5 の残り（e5b92bc）
 - 2026-11-27 の coverage（docs/coverage.md）: 構文で止まるのは 32 ファイル。止まりどころの大半は範囲外の builtin（1158）と Regexp（399）・Float 系（376）
 - 後回し: Regexp と Float。runtime の側で、ASTrust を待つ（Float の値の表現、flonum だけは garuby が持つ）。Float は 2026-11-27 に最小限を入れた。Regexp は user 2026-11-27「もうちょっと待とうか」「間に合わせるためにインチキ実装くらい作ろうか」: 本物は ASTrust を待ち、Optcarrot に要る分だけ間に合わせを作る（ASTrust のものが来たら置き換える）
 
-## いまの重点（user 2026-11-30 11:4x JST「今は性能よりも互換性拡充（runtime 以外）に注力しておこう」）
+### 2026-11-30 からの重点（user 11:4x JST「今は性能よりも互換性拡充（runtime 以外）に注力しておこう」）
 
 lead が sp4 で性能を測り（`~/ruby/src/trials/2026-11-30-garuby-sp4-perf/`）、fib / tak がまだ 11-26 の版より遅い理由を話した直後の指示。決まり: 性能の作業（todo「fib / tak が 11-26 の版より遅い」ほか）はいまは起こさない。互換性は runtime（builtin のメソッド・クラス）の外、つまりコンパイラと VM の言語の機能から進める（todo「構文だけで止まるファイル」の項など）。builtin は下の「最小限」の決まりのまま（lead の解釈: 禁止ではなく、重点を言語の機能に置く）。設計の作業（文字列の `eval` など）を opus で進めるかは user「2 は、もうちょっと待とうか」（2026-11-30）で待つ
 
@@ -62,16 +91,16 @@ lead が sp4 で性能を測り（`~/ruby/src/trials/2026-11-30-garuby-sp4-perf/
 
 2026-12-06 16:3x JST: user「token が復活したので、token 消費を節約するモードに入ってください。」。決まり（lead の解釈）: agent は sonnet で同時に 1 本まで、`[S]` だけ。opus の作業は待つ。重点は同じ
 
-## builtin の足し方（user 2026-11-30「じゃあ最小限で」）
+### builtin の足し方（user 2026-11-30「じゃあ最小限で」）
 
 lead が「rubyharness で止まるファイルの多い順に sonnet で builtin を足し続けるか」と聞いた答え（2026-11-29 に 8 本で builtin を足し、起動の命令数 +1.7 %、1 本あたり PASS +100〜+240 と減ってきていた）。lead は最初「足さない」と読み違え、user「ああいや、最小限の追加なら認めますって意味」で訂正。決まり: rubyharness で止まるファイルの多い順に builtin を足してよい。ただし 1 つずつ最小限（止まっているファイルが要る形だけ。周りのメソッドや option を先回りして揃えない）。起動の命令数を増やさない（Rust で書くか、Data / Struct のように初めて使うときに読む。prelude に足すのは避ける）。Float・Regexp・Bignum・Rational の本体は ASTrust を待つ（2026-11-27 の決定のまま）
 
-## 低い優先度で続けるもの
+### 低い優先度で続けるもの（2026-11 の時点）
 
 - カバレッジの集計を取り直す（照合先は master。2026-11-27 に取り直した）。目標の区切りごとに coverage.md を更新する
 - 計測: sp4 で CRuby と並べて測る、ベンチを増やす（todo「計測」）
 
-## まだ目標にしないもの
+### まだ目標にしないもの（2026-11 の時点。JIT は 2026-12-22 に解除）
 
 - JIT（Phase 4 以降）
 - builtin の拡充（runtime を ASTrust と共有するかが決まってから）。上の Optcarrot に要る最小限は別

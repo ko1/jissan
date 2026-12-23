@@ -1,14 +1,13 @@
 # garuby: the JIT compiler (design)
 
-Status (2026-12-22): jit-0 wrote the design; **stage 0 (the runway, section 6) is implemented**
-(jit-s0: fixed stacks, the lowering map, `--jit` counting; what it settled is marked "stage 0:"
-below and its numbers are in 5.1) and **stage 1 (the backend, `crates/jissan`) exists**
-(jit-s1, section 2.6 says what it settled and where it differs from the plan); **stage 2
-(first light) is built**: machine code runs under `--jit` (5.2), and its gate is met (5.4,
-which also has exits as data, the profile of `opt_*` ops and the exit limit); **stage 3's
-JIT -> JIT calls are built** (5.6: native calls through cells, patch points for
-invalidation; 5.7: a native call writes one word of the callee's frame record; 5.8:
-redefinition guards are patch points).  Asked for by the user on
+Status (2026-12-24, master c69ed6a): **stages 0 to 4 are built, and stage 5 in part** (section 6
+says what of each).  Machine code runs under `--jit`, which is off by default.  Sections 1 to 4
+are the design as written on 2026-12-22, with notes where the code went another way; sections
+5.1 to 5.16 say, bundle by bundle, what was built, measured and checked.  The optimizer has a
+document of its own (docs/jit-opt.md), and so has inlining (docs/jit-inline.md).  For what the
+JIT is now in one page: design.md 8 to 11.
+
+Asked for by the user on
 2026-12-22 ("JIT 進めましょう。IR は BASSAN で十分だろうか？さらに IR 要る？ … 最高速の Ruby
 処理系作りましょう。unsafe は最小限でいきましょう。ただ、要るのもわかるので、躊躇しないでいいです。").
 It fills in design.md 8–11 and 15 (backend, low-level IR, calling convention, deopt metadata,
@@ -31,11 +30,31 @@ KASSAN (HIR) and TOSSAN (LIR) (the type `Kassan`, the module `jissan::tossan`).
 | GC in JIT code | No stack maps.  The interpreter's rule (no heap value outside the roots across a GC point, docs/gc.md) is the JIT's rule | 4.2 |
 | Calls | Native `call` / `ret` between JIT code, a control frame record (`Frame`) per call as today, an exception status in the return value; the interpreter is entered by a nested `run` | 3.3, 4.4 |
 | Deopt | Explicit side exits (design.md 9.1): write the live values to their slots, set the frame's pc, let the interpreter finish the frame | 3.5 |
-| Invalidation | Stages 2–4 need none: every assumption is checked in line, as the interpreter checks it.  Patch points come with the optimizer (stage 5).  (As built: native calls have patch points already, 5.6) | 4.3 |
-| Heap layout | Keep `Value` = handle and `Vec<Object>` through stage 4; decide a redesign on sp4 numbers after it | 4.1 |
+| Invalidation | As built: patch points, for the methods a body calls or puts in line (5.6, docs/jit-opt.md 10) and for redefined operators (5.8).  (The plan was to check every assumption in line until stage 5) | 4.3 |
+| Heap layout | Redesigned before the heap reads of stage 4: a reference is the object's address, slots in line, bump allocation (docs/heap2.md; the user's "性能を最優先で").  (The plan was to keep handles through stage 4) | 4.1 |
 | First target | fib below ZJIT in instruction count at stage 3 (the model of 1.2 says it is reachable without stack maps or patch points) | 1.2, 6 |
 
 ## 1. Where we are
+
+**Now** (sp4, 2026-12-24, garuby 46eb070, wall seconds, median of 5; all configurations and the
+spread in `~/ruby/src/trials/2026-12-23-garuby-jit-stage5-sp4/`, a table with CRuby's interpreter
+and monoruby in README.md):
+
+| bench | `--jit` | YJIT | ZJIT |
+|---|---:|---:|---:|
+| Optcarrot (fps) | 397.6 | 300.0 | 345.1 |
+| fib | 0.050 | 0.086 | 0.084 |
+| tak | 0.188 | 0.258 | 0.274 |
+| loop | 0.033 | 0.608 | 0.567 |
+| gcd | 0.112 | 0.256 | 0.253 |
+| nbody | 0.066 | 0.217 | 0.199 |
+| mandelbrot | 0.028 | 0.235 | 0.267 |
+| binary_trees | 0.050 | 0.087 | 0.070 |
+| alloc_small | 0.481 | 0.373 | 0.317 |
+| blocks | 0.067 | 0.100 | 0.101 |
+| yield | 0.032 | 0.055 | 0.047 |
+
+The rest of this section is where it started from, on 2026-12-22.
 
 ### 1.1 Numbers
 
@@ -2658,12 +2677,12 @@ docs/unsafe.md.
 
 | stage | what | gate | risk |
 |---|---|---|---|
-| **0 runway** (interpreter; no machine code) | 5's first five rows; `--jit` flags that count and report but compile nothing; the test modes | `--jit` off: the five benches within ±0.3 %; `--jit` on: all tests pass, stats show the counters | the call path (CLAUDE.md: measure every change to it) |
+| **0 runway** (interpreter; no machine code) **done 2026-12-22, 5.1** | 5's first five rows; `--jit` flags that count and report but compile nothing; the test modes | `--jit` off: the five benches within ±0.3 %; `--jit` on: all tests pass, stats show the counters | the call path (CLAUDE.md: measure every change to it) |
 | **1 backend** (`crates/jissan`; no Ruby) **done 2026-12-22, 2.6** | TOSSAN, linear scan, x86-64 assembler, code memory, patching; tests that build TOSSAN by hand and run it (arithmetic, loops, calls to Rust, side-exit stubs, a patched jump) and compare encodings with bytes from GNU `as` | `cargo test -p jissan`; J1–J2 in docs/unsafe.md | encoder bugs (hence the byte tests); the allocator at calls and block parameters |
 | **2 first light** **built 2026-12-22, 5.2; the gcd gate met in the second round (5.4: 2.23G)** | `Kassan`, the builder (1:1, Fixnum `opt_*` with guards and snapshots, everything else `Interp`), the lowering, `EnterJit`, `jit_op`, `jit_exit`, `EXC`; J3–J4 | gcd <= 2.5G (now 7.04G; YJIT 3.73G, ZJIT 4.55G; expected about 1.5G: 39.1M loop turns at ~14 instructions, the caller's loop still interpreted); every test under JIT threshold 1, + GC stress, + exit stress | the two-way bridge and `ENTRY` frames; nested `run` depth |
 | **3 calls** (sp4) **Float ops built 2026-12-22, 5.3 (the stage's first bundle); JIT -> JIT calls built 2026-12-22, 5.6 (the second: both gates met); helpers for single ops, `attr_*` and blocks in their bodies, 5.9 (bundles 4 and 5: Optcarrot 32.2G, below the interpreter); native `yield`, 5.10 (yield 1.82G, blocks 2.74G); builtins by the cache, constants and Array ops by helpers, 5.12 (Optcarrot 29.6G, nbody 4.98G); a builtin's loop and `send` of a Symbol call the body at once, 5.13 (Optcarrot 28.5G, blocks 2.10G)** | (decided, docs/jit-survey.md C6: the 1-store frame is the stage's second commit, measured before and after) JIT -> JIT calls on the send caches (frame record, depth check, class and serial guards), builtins called from JIT code, `attr_reader` / `attr_writer` in line, exceptions through native frames | fib <= 1.80G total, i.e. <= 60 a call (now 10.10G; ZJIT 2.00G, YJIT 2.10G; expected 56.5 a call); tak below ZJIT's 6.47G | `unwind` split across native frames; `break` / `return` through JIT frames |
-| **4 heap and loops** (sp4) **OSR built, 5.11; ivar get / set, `attr_*`, `Array#[]` / `[]=` / `<<` / `size`, Integer `[]` / `<<`, `GetLocal` / `SetLocal` in line built 2026-12-23, 5.14 (Optcarrot 14.06G, yield 0.75G)** | OSR entries; ivar get / set, `Array#[]` / `[]=` / `<<`, Integer `[]`, constants, `GetLocal` / `SetLocal`, `yield` to JIT code, `send(sym, ...)`; J5 | loop <= 0.6G (now 5.72G; the JITs 11.49G; expected about 0.3G: 6 instructions a turn); Optcarrot <= 24G (now 47.8G; YJIT 17.4G, ZJIT 17.3G), checksum 59662 | the layout probe; shape and class invariants; the estimate for Optcarrot is the least sure of all |
-| **5 optimizer** (several tasks, each with a gate; order by profile) | (a) type propagation and guard removal; (b) patch points and assumptions, serial and redefinition checks gone; (c) inlining of small methods, `attr_*`, blocks into prelude iterators; (d) unboxed Float and Integer; (e) recompilation on exits; (f) frame records elided or compacted; (g) root maps, no nil-fill; (h) code GC | Optcarrot below ZJIT's 17.3G, then by time on sp4; fib below 40 a call | deopt of inlined frames; invalidation while frames are live |
+| **4 heap and loops** (sp4) **done 2026-12-23: OSR, 5.11; ivar get / set, `attr_*`, `Array#[]` / `[]=` / `<<` / `size`, Integer `[]` / `<<`, `GetLocal` / `SetLocal` in line, 5.14 (Optcarrot 14.06G, yield 0.75G); allocation in line, 5.15 (binary_trees 0.80G); `send(sym, ...)` as a native call, 5.16 (Optcarrot 13.17G).  Constants are still read by a helper** | OSR entries; ivar get / set, `Array#[]` / `[]=` / `<<`, Integer `[]`, constants, `GetLocal` / `SetLocal`, `yield` to JIT code, `send(sym, ...)`; J5 | loop <= 0.6G (now 5.72G; the JITs 11.49G; expected about 0.3G: 6 instructions a turn); Optcarrot <= 24G (now 47.8G; YJIT 17.4G, ZJIT 17.3G), checksum 59662 | the layout probe; shape and class invariants; the estimate for Optcarrot is the least sure of all |
+| **5 optimizer** (several tasks, each with a gate; order by profile) **in part: (a), (b), (e) and (f) as in 5.4, 5.7, 5.8 and docs/jit-opt.md 7; (d) for Floats, docs/jit-opt.md 8 to 10; (c) designed in docs/jit-inline.md; not begun: (g), (h)** | (a) type propagation and guard removal; (b) patch points and assumptions, serial and redefinition checks gone; (c) inlining of small methods, `attr_*`, blocks into prelude iterators; (d) unboxed Float and Integer; (e) recompilation on exits; (f) frame records elided or compacted; (g) root maps, no nil-fill; (h) code GC | Optcarrot below ZJIT's 17.3G, then by time on sp4; fib below 40 a call | deopt of inlined frames; invalidation while frames are live |
 | **6 arm64** | a second emitter under the TOSSAN | the same tests on an arm64 machine | — |
 
 Decided 2026-12-22: C2 of docs/jit-survey.md is outside stage 2.
@@ -2698,6 +2717,11 @@ oracle is `as`.
   three stress modes and the checked-emit mode; they cover the paths the tests take.
 
 ## 8. Questions for the user
+
+All answered on 2026-12-22 (docs/todo.md, the user's request of that day): 1 our own backend,
+2 three levels, 3 native `call` / `ret`, 4 the redesign first, 5 accepted, 6 off by default, 7 arm64
+later.  The questions as they were asked:
+
 
 1. **Backend: do we write our own x86-64 backend, or use Cranelift?**  Own: no dependency, code
    patching, our calling convention, about 5–10K lines, arm64 to be written later.  Cranelift:

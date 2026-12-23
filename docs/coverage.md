@@ -7,6 +7,21 @@
 garuby はファイル全体を先にコンパイルするので、未対応の構文が 1 つあるとファイルの
 出力は全部なくなる。行単位の PASS 数は、ほとんど「コンパイルできたファイル」の数で決まる。
 
+## 2026-12-23（garuby 4763265 = interp3 の merge の直前、正解は CRuby master 8c579c076a）
+
+関門として流した `make test` の集計（`~/ruby/src/trials/2026-12-22-garuby-jit-teams/gates/interp3/make-test-new.txt`、`JOBS=2`、`--jit` 無し）。単位は出力行。
+
+| category | PASS | FAIL | CRASH | WCRASH | TIMEO | REFTO | REFBAD |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| cov | 1468 | 2460 | 0 | 0 | 0 | 0 | 0 |
+| hand | 438559 | 483464 | 0 | 0 | 3 | 1 | 1 |
+| syntax | 45 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+- TIMEO の 3 本: `bf25_invalid_retry_1218.rb` と `w88fix_time_class_dup_1223.rb` は前から。`cov_branch14_1128.rb` は単独なら約 9 秒で終わり、負荷による
+- REFTO / REFBAD は CRuby の側の時間切れと、比べられない出力
+- 数は、同じ binary でも数行から十数行動く。rubyharness の中身も毎日増えるので、日をまたいだ差は比べられない。変更の前後は、同じ回に 2 つの binary を流して比べる
+- 止まった理由の集計（`ruby tools/why.rb`）は、この日は取っていない。下の表は 2026-11-27 のもので、そこにある構文・Float・Bignum・Rational の多くは、いまは動く
+
 ## 2026-11-27（garuby 0073844、rubyharness b2ed08d、正解は CRuby master）
 
 - 照合先: `~/ruby/install/master/bin/ruby` = `ruby 4.1.0dev (2026-11-25T20:48:00Z HEAD 4282b7110c) +PRISM`（Makefile の `RUBY` の既定）

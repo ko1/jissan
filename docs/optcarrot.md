@@ -1,5 +1,7 @@
 # Optcarrot が garuby で何に止まるか
 
+**2026-11-27 の調べの記録。** Optcarrot はこの日のうちに動くようになり（checksum 59662）、下の「止まる所」は全部片付いている。いまの速さは README の「Speed」。
+
 目標「JIT なしで Optcarrot を動かす」（`docs/current_goals.md`）の最初の一歩。**garuby のコードには触らずに**、止まる理由を現れた順に調べた記録。
 避け方は調べを先へ進めるための一時しのぎで、解決策ではない。
 
