@@ -43,8 +43,6 @@ struct Inliner {
     this: bool,
     /// The same of the function that calls it, whose `self` a block literal sees.
     outer_this: bool,
-    /// `self` of the innermost of them may be a Float.
-    float: bool,
     /// The calls of the function compiled that are to be inlined.
     chosen: Vec<u32>,
 }
@@ -60,7 +58,7 @@ fn body_of(c: &Callee) -> u32 {
 impl Vm<'_> {
     /// Splices the callees of `k`, the KASSAN of `func`, that are worth it.
     pub(crate) fn jit_inline(&mut self, k: &mut Kfunc, func: u32) {
-        let mut s = Inliner { made: HashMap::new(), path: vec![func], left: MAX_ADDED, this: true, outer_this: false, float: false, chosen: Vec::new() };
+        let mut s = Inliner { made: HashMap::new(), path: vec![func], left: MAX_ADDED, this: true, outer_this: false, chosen: Vec::new() };
         // A clone saves about the same whatever its size: the small ones first.
         let mut sizes: Vec<(usize, u32)> = Vec::new();
         for i in k.f.blocks.iter().flat_map(|b| &b.insts) {
@@ -212,11 +210,6 @@ impl Vm<'_> {
         if !map.loop_heads.is_empty() && !matches!(c.block, BlockUse::Given(_)) {
             return Err("a loop");
         }
-        // The block's `self` is read from the caller's register when an exit makes its frame,
-        // where a Float that machine code keeps as a double is not yet.
-        if matches!(c.block, BlockUse::Given(_)) && s.float {
-            return Err("a block of a Float's");
-        }
         let made = self.jit.bodies.get(c.func as usize).copied().unwrap_or(0);
         if made >= MAX_BODIES && self.jit.live.get(c.func as usize).is_none_or(|l| l.is_none()) {
             return Err("it is the interpreter's");
@@ -250,11 +243,10 @@ impl Vm<'_> {
             k.repr.push(crate::jit::kassan::Repr::Word);
         }
         s.path.push(c.func);
-        let float = if block { s.float } else { ClassId(c.class) == ClassId::FLOAT };
-        let outer = (std::mem::replace(&mut s.this, this), std::mem::replace(&mut s.float, float), s.outer_this);
+        let outer = (std::mem::replace(&mut s.this, this), s.outer_this);
         s.outer_this = outer.0;
         let r = self.jit_inline_in(&mut k, s, false);
-        (s.this, s.float, s.outer_this) = outer;
+        (s.this, s.outer_this) = outer;
         s.path.pop();
         r.map(|()| k)
     }

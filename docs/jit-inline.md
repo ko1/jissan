@@ -624,8 +624,10 @@ environment come from the `BlockRef`.  `jit_exit` writes the registers before it
 finishes the whole method that was given the block (`Finish`), which is `ENTRY`.  `redo` and
 `next` are edges.
 
-**Not inlined**: a caller whose `self` may be a Float (the `BlockRef` is made before an exit
-makes a double's Float), a send in a `begin`, `&b`, a block with a loop or a handler, blocks that
+The `BlockRef` is made before an exit makes a double's Float; its `self` is never one, because the
+receiver's class guard reads the word (the verifier checks it).
+
+**Not inlined**: a send in a `begin`, `&b`, a block with a loop or a handler, blocks that
 spread an Array.
 
 ## 9. Merge 5 as built: `times`, `each`, `map` (jit-inline2, 2026-12-24)

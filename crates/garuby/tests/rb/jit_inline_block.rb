@@ -405,3 +405,29 @@ def bnd(y, n)
 end
 50.times { bnd(Y0, 3) }
 p bnd(Y0, 11)
+
+# 15. the method is another between two sends of one activation; Float selfs that are results
+class V
+  def up(n) = (yield n; :v1)
+end
+def seq(v, at)
+  r = []
+  i = 0
+  while i < 5
+    t = 0
+    r << v.up(2) { |x| t += x } << t
+    V.class_eval { def up(n) = (yield 50; :v2) } if i == at
+    i += 1
+  end
+  r
+end
+50.times { seq(V.new, 9) }
+p seq(V.new, 1), seq(V.new, 9)
+def fres(x, q, l)
+  y = x * q
+  z = y + 1.0
+  [y.fblk(1), z.fup(1) { |v| l[0] + v }, z]
+end
+60.times { fres(1.5, 2.0, [1]) }
+p fres(1.5, 2.0, [1]), fres(1.5, 1e300, [1]), fres(1e-300, 1e-5, [2**64])
+p (fres(2.0, 1e200, ["a"]) rescue $!.class)

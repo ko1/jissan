@@ -427,3 +427,27 @@ end
 p 3.cnt, (-(2**70)).cnt, (2**70).cnt, 3.cnt, -1.cnt
 p (-(2**64)).cnta([]), (2**64).cnta(l = []), l, 3.cnta([])
 p [1, 2].tot(3), Sub.new([1, 2]).tot(3)
+
+# 14. the iterator is another between two sends of one activation
+def seq(a, at)
+  r = []
+  i = 0
+  while i < 5
+    t = 0
+    a.each { |x| t += x }
+    u = 0
+    3.times { |x| u += x }
+    r << t << u << a.map { |x| x + 1 }
+    if i == at
+      Array.class_eval { alias oe each; alias om map; def each = yield(70); def map = [yield(80)] }
+      Integer.class_eval { alias ot times; def times = yield(90) }
+    end
+    i += 1
+  end
+  r
+end
+50.times { seq([1, 2], 9) }
+p seq([1, 2], 1)
+class Array; alias each oe; alias map om; end
+class Integer; alias times ot; end
+p seq([1, 2], 9)

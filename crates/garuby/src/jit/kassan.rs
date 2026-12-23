@@ -672,6 +672,11 @@ fn chain(k: &Kfunc, s: &Snap, bad: &mut dyn FnMut(&str)) {
             bad("has a frame without self");
         }
         let env = if let FrameKind::Given { env, .. } | FrameKind::Iter { env, .. } = f.kind { env } else { u32::MAX };
+        // (`Vm::jit_push_chain` reads it before the exit makes a double's Float.  It is none:
+        // the guard of the receiver's class reads its word)
+        if env != u32::MAX && s.entries.iter().any(|e| e.frame as usize == n && e.slot == 0 && matches!(e.place, Place::Double(_))) {
+            bad("has a frame whose block sees a double for self");
+        }
         if env != u32::MAX && !s.entries.iter().any(|e| e.frame as usize == n && s.slot(e) == env) {
             bad("has a frame given a block without its environment");
         }
