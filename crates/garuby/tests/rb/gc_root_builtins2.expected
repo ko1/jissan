@@ -1,0 +1,200 @@
+15.588457268119896
+5.5
+false
+1
+2.951479051793528e+21
+TypeError: CoBad can't be coerced into Integer
+ArgumentError: comparison of Integer with NoCmp failed: coercion was not possible
+TypeError: NoCmp can't be coerced into Integer
+4.0
+true
+1.2
+4.7223664828696455e+20
+ArgumentError: comparison of Float with NoCmp failed: coercion was not possible
+TypeError: NoCmp can't be coerced into Float
+1
+0
+nil
+"A"
+"Ĭ"
+[3, 4, 5]
+[5, 4, 3]
+[3, 6, 9]
+"ell"
+"ell"
+"l"
+TypeError: no implicit conversion of StrObj into Integer
+TypeError: can't convert IntObj into Integer (IntObj#to_int gives String)
+ArgumentError: bad value for range
+"l"
+"llo"
+"l"
+"he"
+" world"
+"l"
+1
+["hell", " w", "rld"]
+"hello worldaba"
+"hello you!"
+"hellO wOrld"
+"h311o wor1d"
+ll
+ld
+"hello world"
+["o ", "or"]
+"or"
+"ab"
+12
+[]
+[1]
+[1, 2]
+"bads!"
+"abcdef"
+"a"
+#<Cmp 1>
+#<Cmp 3>
+[#<Cmp 1>, #<Cmp 3>]
+[#<Cmp 1>, #<Cmp 2>, #<Cmp 3>]
+#<Cmp 3>
+[#<Cmp 3>, #<Cmp 2>]
+3
+1
+2
+ArgumentError: comparison of NoCmp with Cmp failed: comparator returned nil
+ArgumentError: comparison of Cmp with NoCmp failed: comparator returned nil
+ArgumentError: comparison of Cmp with NoCmp failed: comparator returned nil
+ArgumentError: comparison of NoCmp with NoCmp failed: comparator returned nil
+ArgumentError: comparison of Integer with 3 failed: comparator returned nil
+[3, 1, 2]
+3
+[1, 2, 3, 4, 5, 6]
+[1, 2]
+[[1, 3], [2, 4]]
+[2, 3]
+IntObj
+"1, x, 2, y, z, 4.5, "
+1.1805916207174113e+21
+4.5
+"ac1"
+TypeError: String can't be coerced into Integer
+[["c1", "ab"], ["k1", "v1"]]
+2
+ArgumentError: wrong element type Integer at 0 (expected array)
+ArgumentError: invalid number of elements (3 for 1..2)
+"two"
+"range"
+"ary"
+nil
+true
+4
+{"one" => Cmp, "two" => Cmp, "range" => Range, "ary" => Array}
+4
+true
+true
+true
+true
+"c5c5"
+"xx"
+"yy"
+3
+TypeError: wrong element type Integer (expected array)
+"two"
+3
+"one"
+true
+["range", "ary"]
+#<Cmp 1>
+#<Cmp 4>
+[#<Cmp 1>, #<Cmp 4>]
+true
+false
+true
+true
+true
+true
+true
+"#<Cmp 1>..#<Cmp 4>"
+ArgumentError: bad value for range
+["ax", "ay", "az", "ba", "bb", "bc"]
+true
+true
+["bc", "bb"]
+["ax", "ay"]
+["ax", "ay"]
+nil
+6
+true
+["a", "c", "e"]
+[1, 2]
+3
+[1.0, 1.5, 2.0]
+[4, 1]
+2.5
+[8, 9]
+TypeError: no implicit conversion of Range into Integer
+"xy  1.50|c1|"
+"   42|7   |"
+"c2 #<Cmp 3> 9 A 2.000000"
+"dflt-zz|    dflt-q|"
+"#<IntObj:XX>    3"
+TypeError: can't convert NoCmp into Integer
+[2, 3, 1]
+1
+[1, 2]
+[2, 3, 1]
+0
+0
+Float
+Integer
+1
+1.5
+ArgumentError: invalid argument - -1.5
+ArgumentError: invalid argument - 
+ArgumentError: invalid argument - 3..1
+E2: outer?
+"e2"
+"in"
+true
+Array
+Array
+["a:1", "b:2"]
+["c:3"]
+nil
+TypeError: backtrace must be an Array of String or an Array of Thread::Backtrace::Location
+"val"
+nil
+#<Iv:XX @a="st", @b=[#<Cmp 1>], @c=#<Iv:XX ...>>
+1
+c2
+
+s
+c3
+#<Cmp 4>
+#<Cmp 5>
+TypeError
+2.0
+5.0
+Float
+2.5
+0.7853981633974483
+"6.2"
+"v1"
+"v1"
+Array
+TypeError: GcB2::In::V::W does not refer to class/module
+#<Method: #<Object:XX>.sing(a, b=...)>
+UnboundMethod
+-2
+true
+"a"
+nil
+"bb"
+"b"
+"nv"
+"nvhe"
+main
+Array
+2
+RuntimeError: at
+#<struct St a="x", b=#<Cmp 1>>
+[:a, :b]

@@ -467,3 +467,143 @@ the fix 130001..131000 had jit 9.
 **Not done / not checked.**  Time.  Class and shape facts, types from comparisons (4.1).
 `make test` under GC stress and exit stress with the passes (only `cargo test`'s modes and
 `make test JIT=1`).  The entry's patch point and the `Call`'s (O2).
+
+## 8. O3, stages 1 and 2 as built (jito3-float, 2026-12-23)
+
+4.4 in four stages (the brief of the bundle); these are the first two.  Not built: doubles
+through block parameters and the word made where a word is needed (stage 3), a Fixnum with a
+Float (stage 4).  No new `unsafe`, no new KASSAN instruction.
+
+**Stage 1: an exit makes the Float of a double** (9d5e9a5; the machine code of a body does
+not change but for the tail of its exits).
+
+* jissan: an exit's store may be an `F64` value.  Its place is `Place::Xmm(n)` (word
+  `XMM_WORD + n` of the saved words) or `Place::StackF64(n)` (the native frame, as
+  `Stack(n)`).  The tail reserves 16 words above the seven integer registers
+  (`SAVED_WORDS` 8 -> 24: one `lea` where the `push` of the padding was) and writes
+  xmm0-15 there only in a function one of whose stubs has a double in a register (16
+  `movsd`, cold).
+* garuby: `ExitInfo::doubles` counts the stores whose place is a double; they are kept
+  after the others.  `Vm::jit_exit` stores the words, then `jit_exit_box` (cold) makes
+  each Float: `Value::flonum`, or `new_float_object` with `sp` set, and stores it in its
+  register before it makes the next (docs/jit.md 4.2: every root of the frame is in the
+  frame when the allocation collects).  One double in two registers is one object.
+* KASSAN: `Place::Double(n)`, value `n` of the snapshot's list as its double.
+
+**Stage 2: `Repr`** (edf8318).  `Kfunc::repr[v]` is `Word` or `Double`; `opt/repr.rs`
+runs last (after dce) and makes `Double` every `FloatArith` result whose uses are all
+operands of `FloatArith` / `FloatCmp` or entries of snapshots; it rewrites those entries to
+`Place::Double`.  A use by anything else (an `Interp`, a guard, an argument of an edge, a
+return or a branch) keeps the word, so a value that goes round a loop is a word (stage 3).
+The verifier: the word of a `Double` value is read nowhere, `Place::Double` names a
+`FloatArith` result, only such results are `Double`.  The lowering (`FloatArith`) makes
+no word of a `Double` result.
+
+* **A `Double`'s op does not leave** (4.4 says so of stage 3; the brief kept "leaves if
+  the result has no flonum" for stage 2).  The test for a flonum is the box itself (the
+  rotated word's low bits), and nothing in machine code reads the word; the double of
+  -0.0, an infinity or 1e300 is right as it is for the float ops that read it, and the
+  exit makes the Float object.  So the op's snapshot is used by its redefinition guard
+  only, and dce's "a typed op that is removed takes its way out with it" is not needed
+  for it.
+* **What that does to the profile.**  Before, a product that was -0.0 left machine code,
+  the interpreter did the op and recorded "a Float with no flonum" at the op that read
+  it, and the next body had `float_* or interp` there (docs/jit.md 5.3).  A `Double` is
+  not seen by the interpreter unless an exit is taken with it alive.  mandelbrot: the
+  last body of `mandel_row` had 2 such forms (`2.0 * zr * zi` and `+ ci`); it has none
+  (`--jit-dump=kassan`, both binaries), 5 bodies are compiled where 6 were, 1 exit is
+  taken where 2 were.  The other way round, an exit that makes a Float object teaches the
+  interpreter's profile at the op it resumes at, and the next body reads words there
+  (the value is no `Double` any more): right, and slower, until stage 3 makes the word in
+  machine code.
+* `GARUBY_JIT_OPT=0` runs no pass, so no value is `Double`.  `--jit-dump=kassan` prints
+  `doubles N` in the `; opt of` line and `rN <- double #n` in a snapshot.
+  `GARUBY_JIT_STATS`: `exits: N records with doubles; doubles boxed at exits: N as
+  flonums, N as Float objects`.
+
+**instructions:u**, min of 3, master 315f990's binary -> stage 2:
+
+| bench | `--jit` before | after | | no JIT before | after |
+|---|---:|---:|---:|---:|---:|
+| fib | 1,213,608,730 | 1,213,605,554 | −3,176 | 9,916,641,198 | 9,916,635,518 |
+| tak | 4,434,832,928 | 4,434,830,727 | −2,201 | 32,558,576,104 | 32,558,572,186 |
+| loop | 568,747,593 | 568,744,161 | −3,432 | 5,717,761,617 | 5,717,756,140 |
+| gcd | 783,445,899 | 783,435,934 | −9,965 | 7,023,550,949 | 7,023,545,631 |
+| Optcarrot | 25,478,948,886 | 25,479,431,392 | +0.002 % | 45,336,712,572 | 45,336,657,954 |
+| nbody | 4,669,776,311 | 4,282,032,583 | −8.30 % | 14,240,677,486 | 14,240,672,655 |
+| mandelbrot | 1,680,154,150 | 628,222,246 | −62.61 % | 6,911,389,096 | 6,911,384,407 |
+| binary_trees | 5,120,832,296 | 5,120,840,499 | +8,203 | 7,135,767,074 | 7,135,761,197 |
+| alloc_small | 11,571,371,297 | 11,571,401,565 | +30,268 | 12,068,264,458 | 12,068,262,668 |
+| blocks | 1,753,928,258 | 1,753,914,742 | −13,516 | 3,393,658,946 | 3,393,652,924 |
+| yield | 1,292,100,249 | 1,292,104,042 | +3,793 | 5,482,082,191 | 5,482,076,763 |
+
+`p 1`: 17,652,401 -> 17,646,929; with `--jit` 18,329,318 -> 18,323,736 (min of 3, measured
+together).  Stage 1 alone, `--jit`: every bench within 0.008 % of before (Optcarrot
++1,842,910, nbody −71,959, the others under 30,000).
+
+**A turn of mandelbrot's inner loop: 217.7 -> 69.0 instructions.**  Measured, not counted in
+the dump: the run with `max_iter` 1000 less the run with 100, divided by the 54,541,787
+turns between them (61,572,343 − 7,030,556, counted by CRuby); the same rows and pixels in
+both, so what differs is full turns.  (1.3's 237 is the static path before O1; O1 took 15.)
+4.4 expected about 180 for this stage: the six exit-only boxes.  It is less because 10 of
+the 12 Float results of the loop are `Double` (also `2.0 * zr`, its product, `cr` and
+`ci`), because their ops have no flonum test, and because the two `float_* or interp`
+forms are gone.  Which of the three gives how much was not measured.  nbody was not
+looked at.
+
+**Tests.**  jissan: `random_programs_d` (500 programs with doubles among the stores of
+their exits, compared with the reference evaluator; it checks that more than 20 exits read
+a double from a register and more than 20 from the native frame).  garuby: unit tests of
+the verifier's rules (kassan.rs `doubles`) and of the pass (opt/mod.rs `doubles`);
+tests/rb/jit_float_exit.rb against CRuby master's output, in the modes of tests/run.rs:
+exits taken with doubles alive that have a flonum and that have none (-0.0, NaN, the
+infinities, 2^-255 and its neighbours, 1e300), read after the exit by float ops, across a
+call, 18 at once (some in the native frame), three Float objects at one exit, by
+`ensure`, with an operator redefined in the
+middle, with a heap value read before the double is made (whether it is in a machine
+register at the exit was not looked at); `jit_doubles_at_exits`
+(tests/run.rs) reads the statistics: threshold 1, with GC stress, with exit stress 3, with
+both: more than 10 flonums and more than 4 Float objects made at exits each; none with
+`GARUBY_JIT_OPT=0`; mandelbrot's loop has `doubles 8`.
+
+* **Exit stress and doubles.**  `GARUBY_JIT_EXIT_STRESS=N` leaves at every N-th guard run
+  of the VM.  With N = 1 or 2 no exit is ever taken with a double alive (a double exists
+  after its op's guards passed: jit_float_exit.rb makes 0 Floats at exits under them).
+  With 3 the functions whose first float op guards two operands made none either; those
+  with one operand to guard (`x * 2.5`) do.
+  A function is compiled again after its exits, and a site that saw a Float object is
+  typed no more, so each function of the test is exercised a few times only: the test
+  defines one function per pair of operands (`first0` ...).
+
+**Mutations** (21 one-line wrong edits, each put in, built, the tests run, taken out):
+caught 20.  By jissan's tests: the offset of the xmm words in the tail, the tail never
+saving them, saving 8 of the 16, a double of the native frame reported as a word.  By the
+unit tests: the pass ignoring a terminator's use, an `Interp`'s use, not rewriting the
+places.  By `jit_doubles_at_exits` (the output or the counts): -0.0 made 0.0, the sign
+of a flonum, the sign of a Float object, a flonum for a double that has none, no Float
+made at all, `sp` not set before the allocation, another xmm word, an integer register
+read for an xmm word, the doubles stored before the words, a native-frame double taken
+for a word, the lowering boxing the wrong half.  Two were not caught at first and are
+since the test has `frame0`... and `order0`...: the native frame's slot off by one (18
+doubles alive, each another value), and the Floats of an exit stored only after all were
+made (three objects at one exit, under GC stress).  **Not caught: `same_place` always
+false** (one double in two registers makes two objects): no stage-2 program can see it.
+
+**jitfuzz.**  The generator first (c6c1ba7): Float `while` loops (the shape of
+mandelbrot's), `Math` (also with -1, Integers, a Rational, and `Math`'s functions
+redefined, undefined, prepended), Floats at the edges of the flonums (2^-255 and its
+neighbours, 2^257, 1e300, 1e-300, 2^53) and Integers past 2^53.  With it, master
+315f990's binary, seeds 800001..800300: jit 0, crash 0 (293 clean, 4 interp, 2 invalid,
+1 timeout: seed 800254, the interpreter's `Integer#gcd` with `%` redefined, in the todo).
+Stage 2's binary (edf8318): 130001..131000: jit 0, crash 0 (961 clean, 34 interp, 4 slow,
+1 invalid); 700001..701000: jit 0, crash 0 (972 clean, 23 interp, 2 slow, 3 invalid).
+rubyharness, the files `float* math* numeric* complex* rational* integer*` with
+`GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1`, with GC stress and with exit stress 3: the same
+PASS and FAIL lines as master's binary in each (float 362 / 34, math 107 / 0, numeric
+458 / 101, complex 231 / 64, rational 391 / 116, integer 148 / 47).
+
+**Not done / not checked.**  Time.  `make test` as a whole (the manager's gate).  The
+identity of one double in two registers (`same_place`): no stage-2 program can see it,
+since a `Double` has no word use.  The part of the gain that each of the three causes
+above gives.  The variant that keeps the flonum test for `Double`s.
+

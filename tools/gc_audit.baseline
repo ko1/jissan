@@ -371,6 +371,10 @@
 1 jit/rt.rs jit_direct: `code` send_op
 1 jit/rt.rs jit_direct: `depth` send_op
 1 jit/rt.rs jit_direct: `pc` send_op
+1 jit/rt.rs jit_exit: `base` jit_exit_box
+1 jit/rt.rs jit_exit: `depth` jit_exit_box
+1 jit/rt.rs jit_exit: `e` jit_exit_box
+1 jit/rt.rs jit_exit_box: `m` new_float_object
 1 jit/rt.rs jit_leave: `e` unwind
 1 jit/rt.rs run_jit: `base` call
 1 jit/rt.rs run_jit: `blk` call
