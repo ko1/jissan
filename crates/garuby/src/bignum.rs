@@ -5,8 +5,10 @@
 //! values: only the result is allocated, at the end.
 
 use crate::bigint::BigInt;
-use crate::value::{ClassId, Value};
-use crate::vm::{Args, Result, Vm, err};
+use crate::builtins::{keyword_arg, keyword_args, num2int, to_s as object_to_s};
+use crate::insn::intern;
+use crate::value::{ClassId, Kind, Value};
+use crate::vm::{Args, NO_BLOCK, Result, Vm, err};
 use std::cmp::Ordering;
 
 /// CRuby's limit for `**` (bignum.c BIGLEN_LIMIT: 32M words of 64 bits).
@@ -201,6 +203,81 @@ pub(crate) fn unary(vm: &mut Vm, a: &Args, name: &str) -> Result {
 /// Integer#to_s / inspect of any Integer in `base` (checked by the caller).
 pub(crate) fn to_s(vm: &Vm, v: Value, base: u32) -> String { vm.big_of(v).unwrap().to_str_radix(base) }
 
+fn round(vm: &mut Vm, a: Args) -> Result {
+    let argc = a.argc - usize::from(a.kw);
+    if argc == 0 {
+        return Ok(vm.recv(&a));
+    }
+    if argc > 1 {
+        return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {argc}, expected 0..1)"));
+    }
+    let nd = num2int(vm, &a, 0)?;
+    keyword_args(vm, &a, &["half"])?;
+    let mode = keyword_arg(vm, &a, "half");
+    let name = match mode.kind() {
+        Kind::Nil => "up".into(),
+        Kind::Symbol(s) => s.name(),
+        _ => {
+            let str = if vm.string_bytes(mode).is_some() {
+                mode
+            } else if let Some(m) = vm.lookup(vm.class_of(mode), intern("to_str")) {
+                vm.call(m, mode, &[], NO_BLOCK, a.top())?
+            } else {
+                Value::NIL
+            };
+            String::from_utf8_lossy(vm.string_bytes(str).unwrap_or_default()).into_owned()
+        }
+    };
+    let mode = name.to_ascii_lowercase();
+    if !matches!(mode.as_str(), "up" | "down" | "even") {
+        let s = object_to_s(vm, keyword_arg(vm, &a, "half"), a.top())?;
+        return err(ClassId::ARGUMENT_ERROR, format!("invalid rounding mode: {}", String::from_utf8_lossy(vm.string_bytes(s).unwrap())));
+    }
+    if nd >= 0 {
+        return Ok(vm.recv(&a));
+    }
+    let n = vm.big_of(vm.recv(&a)).unwrap();
+    let digits = u64::from(nd.unsigned_abs());
+    // If |n| is below half the unit, avoid constructing a potentially enormous power of ten.
+    if n.bits() < 3 * digits {
+        return Ok(Value::fixnum(0).unwrap());
+    }
+    let unit = BigInt::from_i64(10).pow(digits);
+    let (q, rem) = n.abs().divrem_trunc(&unit);
+    let up = match rem.shl(1).cmp(&unit) {
+        Ordering::Less => false,
+        Ordering::Greater => true,
+        Ordering::Equal => mode == "up" || (mode == "even" && q.bit(0)),
+    };
+    let rounded = if up { q.add(&BigInt::from_i64(1)) } else { q }.mul(&unit);
+    Ok(vm.new_integer(if n.neg { rounded.neg() } else { rounded }))
+}
+
+fn gcd(mut x: BigInt, mut y: BigInt) -> BigInt {
+    while !y.is_zero() {
+        let r = x.divrem_trunc(&y).1;
+        x = y;
+        y = r;
+    }
+    x
+}
+
+fn gcd_or_lcm(vm: &mut Vm, a: Args, lcm: bool) -> Result {
+    let Some(y) = vm.big_of(vm.arg(&a, 0)) else {
+        return err(ClassId::TYPE_ERROR, "not an integer");
+    };
+    let (x, y) = (vm.big_of(vm.recv(&a)).unwrap().abs(), y.abs());
+    let n = if !lcm {
+        gcd(x, y)
+    } else if x.is_zero() || y.is_zero() {
+        BigInt::from_i64(0)
+    } else {
+        let d = gcd(x.clone(), y.clone());
+        x.divrem_trunc(&d).0.mul(&y)
+    };
+    Ok(vm.new_integer(n))
+}
+
 /// The value of an Integer literal's digits past a Fixnum: `__bignum(neg, w0, w1, ...)` with the
 /// 32-bit words, low first (compile.rs).
 pub(crate) fn define(vm: &mut Vm) {
@@ -213,6 +290,21 @@ pub(crate) fn define(vm: &mut Vm) {
         let (x, y) = (vm.recv(&a), vm.arg(&a, 0));
         Ok(Value::bool(x == y || matches!((vm.bignum_of(x), vm.bignum_of(y)), (Some(p), Some(q)) if p == q)))
     });
+    vm.def(ClassId::INTEGER, "round", -1, round);
+    vm.def(ClassId::INTEGER, "bit_length", 0, |vm, a| {
+        let n = vm.recv(&a);
+        let bits = if n.is_fixnum() {
+            let n = n.as_fixnum();
+            let magnitude = if n < 0 { !n } else { n };
+            i64::BITS as u64 - magnitude.leading_zeros() as u64
+        } else {
+            let n = vm.bignum_of(n).unwrap();
+            if n.neg { n.not().bits() } else { n.bits() }
+        };
+        Ok(vm.new_integer_i128(i128::from(bits)))
+    });
+    vm.def(ClassId::INTEGER, "gcd", 1, |vm, a| gcd_or_lcm(vm, a, false));
+    vm.def(ClassId::INTEGER, "lcm", 1, |vm, a| gcd_or_lcm(vm, a, true));
 }
 
 /// Integer#upto (`step` 1) / #downto (-1) when the receiver or the limit is a Bignum.

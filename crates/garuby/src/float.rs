@@ -170,12 +170,16 @@ pub fn num_eq(vm: &Vm, x: Value, y: Value) -> Option<bool> {
     Some(num_cmp(vm, x, y) == Some(Ordering::Equal))
 }
 
-/// Float#% (CRuby's flodivmod): the sign of the divisor.
-fn float_mod(x: f64, y: f64) -> Result<f64> {
+fn float_remainder(x: f64, y: f64) -> Result<f64> {
     if y == 0.0 {
         return err(ClassId::ZERO_DIVISION_ERROR, "divided by 0");
     }
-    let m = if y.is_infinite() && !x.is_infinite() { x } else { x % y };
+    Ok(if y.is_nan() { y } else if x == 0.0 || (y.is_infinite() && !x.is_infinite()) { x } else { x % y })
+}
+
+/// Float#% (CRuby's flodivmod): the sign of the divisor.
+fn float_mod(x: f64, y: f64) -> Result<f64> {
+    let m = float_remainder(x, y)?;
     Ok(if y * m < 0.0 { m + y } else { m })
 }
 
@@ -318,6 +322,23 @@ pub fn to_integer(vm: &mut Vm, d: f64) -> Result {
 
 pub fn define(vm: &mut Vm) {
     let float = ClassId::FLOAT;
+    vm.def(float, "divmod", 1, |vm, a| {
+        let x = recv_f(vm, &a);
+        let Some(y) = vm.num_of(vm.arg(&a, 0)) else {
+            return crate::builtins::coerce_op(vm, &a, "divmod").unwrap_or_else(|| crate::builtins::coerce_failed(vm, &a, "Float"));
+        };
+        let mut m = float_remainder(x, y)?;
+        let mut q = if x.is_infinite() && y.is_finite() { x } else { ((x - m) / y).round() };
+        if y * m < 0.0 {
+            m += y;
+            q -= 1.0;
+        }
+        let q = to_integer(vm, q)?;
+        vm.push_root(q);
+        let m = vm.new_float(m);
+        let q = vm.pop_root();
+        Ok(vm.new_array(vec![q, m]))
+    });
     // Only the constants the stopping rubyharness files use (user 2026-11-30); each is stored right after its allocation.
     for (name, d) in [("INFINITY", f64::INFINITY), ("NAN", f64::NAN), ("MAX", f64::MAX), ("MIN", f64::MIN_POSITIVE), ("EPSILON", f64::EPSILON)] {
         let v = vm.new_float(d);

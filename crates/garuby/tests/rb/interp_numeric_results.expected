@@ -1,0 +1,23 @@
+20
+18446744073709551620
+-20
+20
+0
+RangeError: integer 2147483648 too big to convert to 'int'
+15
+18446744073709551620
+FloatDomainError: -Infinity
+FloatDomainError: Infinity
+FloatDomainError: Infinity
+FloatDomainError: NaN
+FloatDomainError: NaN
+ZeroDivisionError: divided by 0
+[0, -0.0]
+[-3, 1.0]
+[-1, Infinity]
+0
+[0, 2.0]
+[6148914691236516864, 1.0]
+ArgumentError: comparison of String with Integer failed: comparator returned nil
+ArgumentError: comparison of String with 7 failed: comparator returned nil
+ArgumentError: comparison of String with 2.5 failed: comparator returned nil

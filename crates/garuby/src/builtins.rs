@@ -397,6 +397,13 @@ fn kernel(vm: &mut Vm) {
     });
     vm.def(kernel, "nil?", 0,|vm, a| Ok(Value::bool(vm.recv(&a) == Value::NIL)));
     vm.def(kernel, "class", 0, |vm, a| Ok(Value::class(vm.real_class(vm.class_of(vm.recv(&a))))));
+    vm.def(kernel, "__cmpint", 2, |vm, a| {
+        let c = vm.arg(&a, 0);
+        if c == Value::NIL {
+            return err(ClassId::ARGUMENT_ERROR, cmp_failed_msg(vm, vm.recv(&a), vm.arg(&a, 1)));
+        }
+        Ok(c)
+    });
     let is_a: Builtin = |vm, a| match vm.arg(&a, 0).kind() {
         Kind::Class(c) => Ok(Value::bool(vm.subclass_of(vm.class_of(vm.recv(&a)), c))),
         _ => err(ClassId::TYPE_ERROR, "class or module required"),
