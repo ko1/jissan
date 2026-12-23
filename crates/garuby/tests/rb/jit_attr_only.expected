@@ -1,0 +1,19 @@
+1091
+1199
+{1 => 61, def: 59}
+{1 => 61, alias: 59}
+{1 => 61, prepend: 59}
+{1 => 61, singleton: 59}
+{1 => 61, extend: 59}
+{1 => 61, sub: 59}
+{1 => 61, include: 59}
+{1 => 61, bmethod: 59}
+NoMethodError
+NoMethodError
+NoMethodError
+[119]
+-119
+FrozenError
+:new
+700
+44400

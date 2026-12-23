@@ -1219,6 +1219,9 @@ impl<'p> Vm<'p> {
                 self.heap.charge(std::mem::size_of::<Class>() + self.classes[s.0 as usize].name.len());
                 self.heap.set_class(v, s);
                 self.classes[s.0 as usize].frozen = self.is_frozen(v);
+                if self.jit.has_bodies() {
+                    self.jit_class_changed(v, k);
+                }
                 Ok(s)
             }
             _ => err(ClassId::TYPE_ERROR, "can't define singleton"),
@@ -1300,6 +1303,10 @@ impl<'p> Vm<'p> {
         let m = self.classes[c.0 as usize].meta.unwrap();
         self.classes[m.0 as usize].superclass = Some(sup);
         const_changed();
+        // (`class_of` the class was Class until now)
+        if self.jit.has_bodies() {
+            self.jit_class_changed(Value::class(c), ClassId::CLASS);
+        }
         m
     }
 
@@ -1808,7 +1815,7 @@ impl<'p> Vm<'p> {
             }
         }
         self.serial += 1;
-        if self.jit.has_calls() {
+        if self.jit.has_deps() {
             self.jit_methods_changed(None);
         }
         let before = self.redefined;
@@ -2475,7 +2482,7 @@ impl<'p> Vm<'p> {
     /// inline caches and, for an operator of `redefined`, updates it.
     pub(crate) fn methods_changed(&mut self, mid: Option<Sym>) {
         self.serial += 1;
-        if self.jit.has_calls() {
+        if self.jit.has_deps() {
             self.jit_methods_changed(mid);
         }
         if mid.is_none_or(|m| m.0 < NBOPS as u32) {
@@ -3811,7 +3818,7 @@ impl<'p> Vm<'p> {
                 self.ec.push_block(b);
                 (self.ec.blocks.len() as Blk - 1, true)
             }
-            SiteBlock::Pass(r) => {
+            SiteBlock::Pass(r) | SiteBlock::Forward(r) => {
                 let v = self.ec.regs[base + r as usize];
                 let h = match self.push_passed_block(v)? {
                     TO_PROC => {
@@ -4345,10 +4352,8 @@ impl<'p> Vm<'p> {
         let frames = &self.ec.frames[..self.ec.frames.len() - skip_top as usize];
         let mut at = (crate::compile::SCRIPT, 0);
         let mut places = Vec::with_capacity(frames.len());
-        for f in frames {
-            // `Class#new` is in no backtrace: CRuby makes the object in the caller's frame
-            // (`opt_new`), and so does machine code (docs/jit.md 5.15).
-            if f.flags & BUILTIN != 0 && f.method == (ClassId::CLASS, crate::insn::NEW) {
+        for (i, f) in frames.iter().enumerate() {
+            if f.flags & BUILTIN != 0 && f.method == (ClassId::CLASS, crate::insn::NEW) && i > 0 && self.is_opt_new(&frames[i - 1], f) {
                 continue;
             }
             let func = if f.flags & BUILTIN == 0 {
@@ -4363,6 +4368,24 @@ impl<'p> Vm<'p> {
         }
         places.reverse();
         places
+    }
+
+    /// `caller` calls `Class#new` (the frame `f`) as CRuby's `opt_new` does, which makes the
+    /// object in the caller's frame, as machine code does (docs/jit.md 5.15): by a send named
+    /// `new` without a block or `&b`, to a class whose `new` is `Class#new` in CRuby too (Array
+    /// and Class have their own).
+    fn is_opt_new(&self, caller: &Frame, f: &Frame) -> bool {
+        if caller.flags & BUILTIN != 0 {
+            return false;
+        }
+        let Op::Send(_, _, site) = self.codes[caller.func.0 as usize].ops[(caller.pc as usize).saturating_sub(1)].get() else { return false };
+        let s = &self.sites[site as usize];
+        let Kind::Class(c) = self.ec.regs[f.base as usize].kind() else { return false };
+        s.mid == crate::insn::NEW
+            && matches!(s.block, SiteBlock::None | SiteBlock::Forward(_))
+            && c != ClassId::CLASS
+            && !self.classes[c.0 as usize].is_singleton
+            && !self.subclass_of(c, ClassId::ARRAY)
     }
 
     /// Pops the frame running, which returns `x`: true if it was entered from Rust (`run`
@@ -4722,8 +4745,8 @@ impl<'p> Vm<'p> {
         // The receiver's class decides whose operator it is.
         let case = match () {
             _ if x.both_flonum(y) => Some((x.as_flonum(), y.as_flonum(), FLOAT_FLAG, crate::jit::SAW_FLONUM)),
-            _ if x.is_flonum() && small(y) => Some((x.as_flonum(), y.as_fixnum() as f64, FLOAT_FLAG, crate::jit::SAW_FLOAT)),
-            _ if y.is_flonum() && small(x) => Some((x.as_fixnum() as f64, y.as_flonum(), INTEGER_FLAG, crate::jit::SAW_FLOAT)),
+            _ if x.is_flonum() && small(y) => Some((x.as_flonum(), y.as_fixnum() as f64, FLOAT_FLAG, crate::jit::SAW_FLO_FIX)),
+            _ if y.is_flonum() && small(x) => Some((x.as_fixnum() as f64, y.as_flonum(), INTEGER_FLAG, crate::jit::SAW_FIX_FLO)),
             _ => None,
         };
         if let Some((p, q, flag, saw)) = case

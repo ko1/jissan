@@ -55,6 +55,10 @@ struct Lower<'a> {
     cur: Block,
     /// (block, index of the call, the stores it needs before it): checked at the end.
     interps: Vec<(Block, usize, Vec<(u32, Opnd)>)>,
+    /// The native calls (`native_call`): (block, index), checked at the end.
+    natives: Vec<(Block, usize)>,
+    /// The op being lowered is a `Try`'s: its `uses` are what the handler's path reads too.
+    in_try: bool,
     cfg: bassan::Cfg,
     /// The KASSAN block being lowered.
     kb: bassan::Block,
@@ -62,6 +66,8 @@ struct Lower<'a> {
     dbl: Vec<Vec<(bassan::Block, Val)>>,
     /// On a path that not all of the KASSAN block takes: a double made here is not kept.
     aside: bool,
+    /// By KASSAN value, a `Repr::Double`: the block where its word was made (`word`).
+    boxed: Vec<Option<bassan::Block>>,
     /// `Lowered::counted`, and the number of its first.
     counted: Vec<u32>,
     count_base: u32,
@@ -162,10 +168,11 @@ impl Lower<'_> {
     /// An op with a helper of its own: that (`fast_op`), which may go on in another block.
     fn interp(&mut self, b: Block, dst: Option<Value>, inst: u32, uses: &[Value]) -> Result<(), String> {
         debug_assert!(b == self.cur);
+        self.words(uses)?;
         if self.heap_op(dst, inst, uses)? {
             return Ok(());
         }
-        self.interp_plain(b, dst, inst, uses)
+        self.interp_plain(self.cur, dst, inst, uses)
     }
 
     /// `interp` without the heap reads in line (`heap_op`, whose other path this is).
@@ -381,7 +388,7 @@ impl Lower<'_> {
                 // (as `frame_record`: the descriptor and `COMPACT`)
                 let word = (0x8000_0000u32 | desc) as i32 as i64;
                 self.f.effect(b, Op::Store(Mem::new(Pin::Frame, l.frame_size + l.f_cref), Opnd::Imm(word), Width::W64));
-                let r = self.f.ins(b, Op::CallJitMem { cell: Mem::new(Pin::Vm, l.vm_cells + 8 * y.cell as i32), regs_adv: base, frame_adv: l.frame_size });
+                let r = self.native_call(b, Op::CallJitMem { cell: Mem::new(Pin::Vm, l.vm_cells + 8 * y.cell as i32), regs_adv: base, frame_adv: l.frame_size }, uses)?;
                 done(self, b, r);
             }
             _ => self.f.term(self.cur, Term::Jmp(other.into())),
@@ -393,7 +400,7 @@ impl Lower<'_> {
         let body = self.f.ins(other, Op::CallRt { helper: self.h.yield_block, args: vec![Pin::Vm.into(), Pin::Frame.into(), Pin::Regs.into(), Opnd::Imm(at), Opnd::Imm(len as i64)] });
         let call = self.f.block();
         self.f.term(other, Term::Br(Test::Cmp(Cond::Ne, body.into(), Opnd::Imm(0)), call.into(), slow.into()));
-        let r = self.f.ins(call, Op::CallJit { target: body.into(), regs_adv: base, frame_adv: l.frame_size });
+        let r = self.native_call(call, Op::CallJit { target: body.into(), regs_adv: base, frame_adv: l.frame_size }, uses)?;
         done(self, call, r);
         self.interp_call(slow, inst, uses, false)?;
         match used {
@@ -457,7 +464,7 @@ impl Lower<'_> {
         let body = self.f.ins(b, Op::CallRt { helper: self.h.send_sym, args: vec![Pin::Vm.into(), Pin::Frame.into(), Pin::Regs.into(), Opnd::Imm(at), args[0], Opnd::Imm(sn)] });
         let call = self.f.block();
         self.f.term(b, Term::Br(Test::Cmp(Cond::Ne, body.into(), Opnd::Imm(0)), call.into(), slow.into()));
-        let v = self.f.ins(call, Op::CallJit { target: body.into(), regs_adv: base, frame_adv: l.frame_size });
+        let v = self.native_call(call, Op::CallJit { target: body.into(), regs_adv: base, frame_adv: l.frame_size }, uses)?;
         let out: &[Opnd] = if used.is_some() { &[Opnd::Val(v)] } else { &[] };
         self.f.term(call, Term::Br(Test::Cmp(Cond::Eq, v.into(), Opnd::Imm(EXC as i64)), exc.into(), Edge::new(join, out)));
         self.interp_call(slow, inst, uses, false)?;
@@ -475,6 +482,31 @@ impl Lower<'_> {
         Ok(true)
     }
 
+    /// The one place that calls a body (`op`: `CallJit`, `CallJitMem`).  An exception out of
+    /// the callee goes to the handler of a `Try`, which the interpreter runs: it reads
+    /// registers, and machine code never enters it, so to the backend a value that only the
+    /// handler reads is dead at the call, and a constant has no register at all.  So the
+    /// call of a `Try` stores what `interp_call` stores: `uses`, the op's and the handler's.
+    fn native_call(&mut self, b: Block, op: Op, uses: &[Value]) -> Result<Val, String> {
+        if self.in_try {
+            let stores = self.store_uses(b, uses)?;
+            self.interps.push((b, self.f.bd(b).insts.len(), stores));
+        }
+        self.natives.push((b, self.f.bd(b).insts.len()));
+        Ok(self.f.ins(b, op))
+    }
+
+    /// Stores `uses` to their registers.
+    fn store_uses(&mut self, b: Block, uses: &[Value]) -> Result<Vec<(u32, Opnd)>, String> {
+        let mut stores = Vec::new();
+        for &u in uses {
+            let (r, o) = (self.reg(u), self.opnd(u)?);
+            self.f.effect(b, Op::StoreSlot(r, o));
+            stores.push((r, o));
+        }
+        Ok(stores)
+    }
+
     /// `step`: the op may be one of `Vm::jit_step`'s.
     fn interp_call(&mut self, b: Block, inst: u32, uses: &[Value], step: bool) -> Result<(), String> {
         let pc = self.map.inst_pc[inst as usize];
@@ -483,12 +515,7 @@ impl Lower<'_> {
             self.counted.push(pc);
             self.f.ins(b, Op::CallRt { helper: self.h.count, args: vec![Pin::Vm.into(), Opnd::Imm(n)] });
         }
-        let mut stores = Vec::new();
-        for &u in uses {
-            let (r, o) = (self.reg(u), self.opnd(u)?);
-            self.f.effect(b, Op::StoreSlot(r, o));
-            stores.push((r, o));
-        }
+        let stores = self.store_uses(b, uses)?;
         self.interps.push((b, self.f.bd(b).insts.len(), stores));
         // `jit_op` (the pc, `r13`, `rbx`, the function) or `jit_op_top` (the pc); an op that
         // is none of `jit_step`'s: the function that does it (`Vm::jit_direct`)
@@ -627,6 +654,33 @@ impl Lower<'_> {
         Ok(d)
     }
 
+    /// The word of a `Repr::Double` that the interpreter reads here: made now (a flonum, or
+    /// a Float object), for this instruction, which is the last that reads the value
+    /// (`kassan::Doubles`).
+    fn word(&mut self, v: Value) -> Result<(), String> {
+        if self.k.repr[v.index()] == Repr::Double && self.boxed[v.index()] != Some(self.kb) {
+            let d = self.double(v)?;
+            let w = self.box_alloc(d, self.reg(v));
+            self.opnd[v.index()] = Some(Opnd::Val(w));
+            self.boxed[v.index()] = Some(self.kb);
+        }
+        Ok(())
+    }
+
+    fn words(&mut self, vs: &[Value]) -> Result<(), String> { vs.iter().try_for_each(|v| self.word(*v)) }
+
+    /// `box_float` that does not fail: a double with no flonum gets a Float object
+    /// (`Vm::jit_new_float`).  The call may collect: what is live across it is in its
+    /// register of the frame (jissan's rule of homes) or is no reference.
+    fn box_alloc(&mut self, r: Val, home: u32) -> Val {
+        let alloc = self.f.block();
+        let d = self.box_float(r, home, Fail::To(alloc));
+        let bits = self.f.ins(alloc, Op::FloatToBits(r));
+        let w = self.f.ins(alloc, Op::CallRt { helper: self.h.new_float, args: vec![Pin::Vm.into(), bits.into(), Pin::Frame.into()] });
+        self.f.term(alloc, Term::Jmp(Edge::new(self.cur, &[w.into()])));
+        d
+    }
+
     /// The double of `v` that a typed op made before (in a block that dominates this one).
     fn double(&self, v: Value) -> Result<Val, String> {
         let kb = self.kb;
@@ -699,10 +753,12 @@ impl Lower<'_> {
     /// tags are 10 and Float's bit is 2: nothing of the three words less 2 is left under 3),
     /// the op on doubles, the result boxed; whatever fails goes to the call of `jit_op`.
     fn float_or_interp(&mut self, op: FloatOp, bop: crate::insn::BinaryOp, dst: Value, a: Value, y: Value, inst: u32, uses: &[Value]) -> Result<(), String> {
-        let b = self.cur;
         if self.uses[dst.index()] == 0 || self.reg(dst) == NO_REG {
-            return self.interp(b, Some(dst), inst, uses);
+            return self.interp(self.cur, Some(dst), inst, uses);
         }
+        self.words(uses)?;
+        self.words(&[a, y])?;
+        let b = self.cur;
         let (slow, join) = (self.f.block(), self.f.block());
         let (disp, _, flo) = self.h.redefined;
         let t = self.f.ins(b, Op::Load(Mem::new(Pin::Vm, (disp + 2 * bop as usize) as i32), Width::W8));
@@ -787,6 +843,8 @@ impl Lower<'_> {
         let (e, l) = (self.exit(state)?, self.h.layout);
         self.stress(self.cur, e);
         self.f.effect(self.cur, Op::PatchPoint(e));
+        // (after the way out: one Float is made of a double)
+        self.words(uses)?;
         let (slow, join) = (self.f.block(), self.f.block());
         let recv = self.opnd(uses[0])?;
         match c.guard {
@@ -815,7 +873,7 @@ impl Lower<'_> {
             self.f.effect(b, Op::Store(Mem::new(Pin::Regs, base + 8 * i as i32), o, Width::W64));
         }
         self.frame_record(b, &c, self.map.inst_pc[inst as usize]);
-        let r = self.f.ins(b, Op::CallJitMem { cell: Mem::new(Pin::Vm, l.vm_cells + 8 * c.cell as i32), regs_adv: base, frame_adv: l.frame_size });
+        let r = self.native_call(b, Op::CallJitMem { cell: Mem::new(Pin::Vm, l.vm_cells + 8 * c.cell as i32), regs_adv: base, frame_adv: l.frame_size }, uses)?;
         let exc = self.f.block();
         self.f.term(exc, Term::Exit(self.exc));
         let used = self.uses[dst.index()] > 0;
@@ -926,6 +984,26 @@ impl Lower<'_> {
                 }
                 self.dbl[dst.index()].push((self.kb, r));
             }
+            Kassan::IntToFloat { dst, v, state } => {
+                let d = match self.opnd(v)? {
+                    Opnd::Imm(bits) => {
+                        let n = V::from_raw(bits as u64).as_fixnum();
+                        if n.unsigned_abs() > 1 << 53 {
+                            return Err(format!("int_to_float of the constant {n}"));
+                        }
+                        self.f.ins(b, Op::Fconst((n as f64).to_bits()))
+                    }
+                    o => {
+                        let e = self.exit(state)?;
+                        // |n| <= 2^53: n + 2^53 is at most 2^54, as an unsigned number
+                        let n = self.f.ins(b, Op::Bin(BinOp::Sar, o, Opnd::Imm(1)));
+                        let t = self.f.ins(b, Op::Bin(BinOp::Add, n.into(), Opnd::Imm(1 << 53)));
+                        self.guard(b, Test::Cmp(Cond::Ule, t.into(), Opnd::Imm(1 << 54)), e);
+                        self.f.ins(b, Op::IntToFloat(n.into()))
+                    }
+                };
+                self.dbl[dst.index()].push((self.kb, d));
+            }
             Kassan::FloatCmp { op, dst, a, b: y } => {
                 let (x, y) = (self.unbox(a)?, self.unbox(y)?);
                 let t = Test::FCmp(Self::fcond(op), x, y);
@@ -945,8 +1023,16 @@ impl Lower<'_> {
         Ok(None)
     }
 
-    fn edge(&self, e: &bassan::Edge) -> Result<Edge, String> {
-        let args = e.args.get(&self.k.f.pool).iter().map(|a| self.opnd(*a)).collect::<Result<Vec<_>, _>>()?;
+    /// The edge, in the block being filled: a parameter that is a double takes the double
+    /// of its argument (a constant's, a flonum's, or the one it is).
+    fn edge(&mut self, e: &bassan::Edge) -> Result<Edge, String> {
+        let k = self.k;
+        let (params, list) = (&k.f.blocks[e.block.index()].params, e.args.get(&k.f.pool));
+        let fixed = params.len().checked_sub(list.len()).ok_or("more arguments than parameters")?;
+        let mut args = Vec::with_capacity(list.len());
+        for (p, a) in params[fixed..].iter().zip(list) {
+            args.push(if k.repr[p.index()] == Repr::Double { Opnd::Val(self.unbox(*a)?) } else { self.opnd(*a)? });
+        }
         Ok(Edge { to: Block(e.block.0), args })
     }
 
@@ -959,7 +1045,7 @@ impl Lower<'_> {
             fused = self.inst(self.cur, inst, i + 1 == bd.insts.len(), &bd.term)?;
         }
         let b = self.cur;
-        let two = |s: &Self, t: Test, to: &[bassan::Edge; 2]| -> Result<Term, String> { Ok(Term::Br(t, s.edge(&to[0])?, s.edge(&to[1])?)) };
+        let two = |s: &mut Self, t: Test, to: &[bassan::Edge; 2]| -> Result<Term, String> { Ok(Term::Br(t, s.edge(&to[0])?, s.edge(&to[1])?)) };
         let term = match &bd.term {
             KTerm::Jump(e) => Term::Jmp(self.edge(e)?),
             KTerm::Branch { cond, to } => match fused {
@@ -974,12 +1060,23 @@ impl Lower<'_> {
                     two(self, t, to)?
                 }
                 // everything but nil (4) and false (0)
-                None => two(self, Test::Bits(true, self.opnd(*cond)?, Opnd::Imm(!(V::NIL.raw() as i64))), to)?,
+                None => {
+                    let t = Test::Bits(true, self.opnd(*cond)?, Opnd::Imm(!(V::NIL.raw() as i64)));
+                    two(self, t, to)?
+                }
             },
-            KTerm::BranchNil { cond, to } => two(self, Test::Cmp(Cond::Eq, self.opnd(*cond)?, Opnd::Imm(V::NIL.raw() as i64)), to)?,
-            KTerm::Return(v) => Term::Ret(self.opnd(*v)?),
+            KTerm::BranchNil { cond, to } => {
+                let t = Test::Cmp(Cond::Eq, self.opnd(*cond)?, Opnd::Imm(V::NIL.raw() as i64));
+                two(self, t, to)?
+            }
+            KTerm::Return(v) => {
+                self.word(*v)?;
+                Term::Ret(self.opnd(*v)?)
+            }
             KTerm::Try { inst: Kassan::Interp { dst, inst, uses }, to } => {
+                self.in_try = true;
                 self.interp(b, *dst, *inst, uses.get(&self.k.f.pool))?;
+                self.in_try = false;
                 Term::Jmp(self.edge(&to[0])?)
             }
             KTerm::Try { .. } => return Err("a try of what is not an interp".to_string()),
@@ -993,8 +1090,8 @@ impl Lower<'_> {
     }
 
     /// The two rules the collector and the interpreter rely on (docs/jit.md 3.1, jissan's
-    /// rules of homes): before a call of `jit_op` every register it reads was stored, and no
-    /// value that may be a heap reference is without a home (it would live in the native frame).
+    /// rules of homes): before a call of `jit_op`, and before a native call of a `Try`, every
+    /// register the interpreter reads after it was stored, and no value that may be a heap reference is without a home (it would live in the native frame).
     fn check(&self) -> Result<(), String> {
         for (b, at, stores) in &self.interps {
             let insts = &self.f.bd(*b).insts;
@@ -1006,13 +1103,16 @@ impl Lower<'_> {
                     _ => None,
                 })
                 .collect();
-            if !matches!(insts[*at].op, Op::CallRt { .. }) || stores.iter().any(|s| !before.contains(s)) {
+            if !insts[*at].op.is_call() || stores.iter().any(|s| !before.contains(s)) {
                 return Err(format!("b{} #{at}: a register the interpreter reads is not stored before its call", b.0));
             }
         }
         for (bi, bd) in self.f.blocks.iter().enumerate() {
+            if let Some(at) = (0..bd.insts.len()).find(|&i| matches!(bd.insts[i].op, Op::CallJit { .. } | Op::CallJitMem { .. }) && !self.natives.contains(&(Block(bi as u32), i))) {
+                return Err(format!("b{bi} #{at}: a native call that `native_call` did not make"));
+            }
             // (a block made here takes raw integers)
-            if bi < self.k.f.blocks.len() && bd.params.iter().any(|p| self.f.info(*p).home.is_none()) {
+            if bi < self.k.f.blocks.len() && bd.params.iter().any(|p| self.f.info(*p).home.is_none() && self.f.info(*p).class != Class::F64) {
                 return Err("a block parameter without a home".to_string());
             }
             for i in &bd.insts {
@@ -1044,7 +1144,7 @@ pub fn lower<'a>(k: &'a Kfunc, map: &'a LowerMap, code: &'a Code, h: &'a Helpers
     let exc = f.exit(Exit { helper: h.exit, arg: EXIT_EXC as i64, stores: Vec::new() });
     let mut preds = vec![0u32; kf.blocks.len()];
     kf.blocks.iter().flat_map(|b| b.term.edges()).for_each(|e| preds[e.block.index()] += 1);
-    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, func, patch_redef, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new(), cfg: bassan::Cfg::new(kf), kb: bassan::Block(0), dbl: vec![Vec::new(); nv], aside: false, counted: Vec::new(), count_base, code, this: None, leave: None, leaves: Vec::new(), hs };
+    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, func, patch_redef, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new(), natives: Vec::new(), in_try: false, cfg: bassan::Cfg::new(kf), kb: bassan::Block(0), dbl: vec![Vec::new(); nv], aside: false, boxed: vec![None; nv], counted: Vec::new(), count_base, code, this: None, leave: None, leaves: Vec::new(), hs };
     // The blocks machine code reaches: a handler is entered by the interpreter only.
     let mut reach = vec![false; kf.blocks.len()];
     let mut order = Vec::new();
@@ -1082,6 +1182,10 @@ pub fn lower<'a>(k: &'a Kfunc, map: &'a LowerMap, code: &'a Code, h: &'a Helpers
                         l.this = Some(Opnd::Val(t));
                     }
                 }
+            } else if k.repr[p.index()] == Repr::Double {
+                let t = l.f.val(Class::F64);
+                l.f.param(Block(bi as u32), t);
+                l.dbl[p.index()].push((bassan::Block(bi as u32), t));
             } else {
                 let t = l.new_val(p, false)?;
                 l.f.param(Block(bi as u32), t);

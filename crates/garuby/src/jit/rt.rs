@@ -182,7 +182,10 @@ impl<'p> Vm<'p> {
 
     /// For a builtin that calls its block with one argument in a loop (docs/jit.md 5.13): None
     /// without machine code (the builtin's loop is then as it was), else what `block_yield`
-    /// needs to call the block's body at once.
+    /// needs to call the block's body at once.  The class of the block's `self` is compared
+    /// here, not at each call: **between two calls the builtin must run no Ruby code** (no
+    /// `<=>`, `hash`, `to_ary`), which could give that object a singleton class while the
+    /// block has no frame for `jit_class_changed` to see.
     #[inline]
     pub(crate) fn block_call(&mut self, a: &Args) -> Option<BlockCall<'p>> {
         if !self.jit.has_bodies() {
@@ -960,6 +963,26 @@ impl<'p> Vm<'p> {
         MISS
     }
 
+    /// The Float object of a double that has no flonum, for machine code in the frame whose
+    /// record is at `frame`.  It may collect: the frame's registers are the roots.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn jit_new_float(&mut self, bits: u64, frame: u64) -> u64 {
+        let depth = self.jit_sync(frame as usize);
+        self.jit_sp(depth - 1);
+        self.jit.floats_made += 1;
+        self.new_float_object(f64::from_bits(bits)).raw()
+    }
+
+    /// `jit_new_float` in a body that makes no native calls and is not called natively:
+    /// `frames` and `sp` are as the interpreter left them (`jit_op`).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn jit_new_float_top(&mut self, bits: u64, _frame: u64) -> u64 {
+        self.jit.floats_made += 1;
+        self.new_float_object(f64::from_bits(bits)).raw()
+    }
+
     /// A side exit of the frame whose record is at `frame`: it goes on in the interpreter at
     /// the exit's pc, its registers as the exit's record says (`saved`: the machine registers
     /// and the native frame, `jissan::StubData`).  The `EXIT_EXC` exit: what `jit_op` (or a
@@ -1016,29 +1039,24 @@ impl<'p> Vm<'p> {
     /// the frame, so they are read after the other stores): each gets the Float, a flonum or
     /// an object.  The frame's other registers are stored, so an allocation here finds every
     /// root in the frame (docs/jit.md 4.2), and each Float is in its register before the next
-    /// one is made.  One double in two registers is one object.
+    /// one is made.  A double is in one register (`kassan::Doubles`): one Float is made of it.
     #[cold]
     #[inline(never)]
     fn jit_exit_box(&mut self, e: &crate::jit::ExitInfo, saved: &[u64], base: usize, at: usize) {
         let first = e.moves as usize + e.len as usize;
         for i in first..first + e.doubles as usize {
             let m = self.jit.exit_moves[i];
-            let same = self.jit.exit_moves[first..i].iter().find(|o| o.same_place(&m)).map(|o| o.slot);
-            let v = match same {
-                Some(s) => self.ec.regs[base + s as usize],
+            debug_assert!(!self.jit.exit_moves[first..i].iter().any(|o| o.same_place(&m)), "one double in two registers");
+            let d = f64::from_bits(self.jit.read_place(m, saved, |_| unreachable!("a double in a register of the frame")));
+            let v = match Value::flonum(d) {
+                Some(v) => {
+                    self.jit.exit_boxed.0 += 1;
+                    v
+                }
                 None => {
-                    let d = f64::from_bits(self.jit.read_place(m, saved, |_| unreachable!("a double in a register of the frame")));
-                    match Value::flonum(d) {
-                        Some(v) => {
-                            self.jit.exit_boxed.0 += 1;
-                            v
-                        }
-                        None => {
-                            self.jit.exit_boxed.1 += 1;
-                            self.jit_sp(at);
-                            self.new_float_object(d)
-                        }
-                    }
+                    self.jit.exit_boxed.1 += 1;
+                    self.jit_sp(at);
+                    self.new_float_object(d)
                 }
             };
             self.ec.regs[base + m.slot as usize] = v;
@@ -1269,6 +1287,34 @@ impl<'p> Vm<'p> {
         let func = self.jit.entries[entry].func as usize;
         self.jit.poly[func] = true;
         self.jit_retire(entry, Retired::World);
+    }
+
+    /// The object `v`, of class `was`, has a singleton class from now on.  A body that assumes
+    /// `self`'s class (`RecvGuard::SelfClass`) compares it only when it is entered, so the
+    /// bodies that may be running with `v` as `self` leave at their next native call (their
+    /// patch points), and the functions' next bodies assume no class: those of the frames of
+    /// every fiber whose `self` is `v`.  Any other body meets `v` where the class is compared
+    /// (for a builtin's loop over a block: see `block_call`).  Its other assumption, that
+    /// `self` is a heap object (`self_heap`), still holds.  Nothing in machine code pays for
+    /// this; making a singleton class looks at the frames if a body assumes the class at all.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn jit_class_changed(&mut self, v: Value, was: ClassId) {
+        let assumes = |i: &crate::jit::BodyInfo| !i.patched && i.self_class == Some(was.0);
+        if !self.jit.info.iter().any(assumes) {
+            return;
+        }
+        let mut funcs: Vec<u32> = Vec::new();
+        for ec in std::iter::once(&self.ec).chain(self.fibers.contexts()) {
+            funcs.extend(ec.frames.iter().filter(|f| ec.regs.get(f.base as usize) == Some(&v)).map(|f| f.func.0));
+        }
+        // (retired bodies too: a frame may be in one)
+        let hit: Vec<usize> = (0..self.jit.info.len()).filter(|&e| assumes(&self.jit.info[e]) && funcs.contains(&self.jit.entries[e].func)).collect();
+        for e in hit {
+            let func = self.jit.entries[e].func as usize;
+            self.jit.poly[func] = true;
+            self.jit_invalidate(e, Retired::World);
+        }
     }
 
     /// The profile of a send site's receivers (docs/jit-survey.md 1.9): the site's cache
@@ -1547,7 +1593,9 @@ impl<'p> Vm<'p> {
     /// the result is none): the interpreter's send records that, and the body is given up for
     /// one whose op there does not leave (`FloatOrInterp`).  True: the exit was before a loop.
     fn jit_exit_learn(&mut self, code: &Code, pc: u32, base: usize, entry: u32) -> bool {
-        use crate::jit::{SAW_FIXNUM, SAW_FLONUM};
+        use crate::jit::{SAW_FIX_FLO, SAW_FIXNUM, SAW_FLO_FIX, SAW_FLONUM};
+        // (typed as flonum ops: two flonums, or a Fixnum and a flonum)
+        const FLO: u8 = SAW_FLONUM | SAW_FIX_FLO | SAW_FLO_FIX;
         let op = code.ops[pc as usize].get().unfused();
         self.jit.learn_for = None;
         let reg = |v: u32| self.ec.regs[base + v as usize];
@@ -1570,10 +1618,10 @@ impl<'p> Vm<'p> {
         if x.both_flonum(y) && saw & SAW_FLONUM == 0 {
             self.jit.learn_for = Some(entry);
             self.jit_learn(true);
-        } else if x.both_fixnum(y) && saw & (SAW_FLONUM | SAW_FIXNUM) == SAW_FLONUM {
+        } else if x.both_fixnum(y) && saw & SAW_FIXNUM == 0 && saw & FLO != 0 {
             self.jit.learn_for = Some(entry);
             self.jit_record(site, SAW_FIXNUM);
-        } else if saw & SAW_FLONUM != 0 {
+        } else if saw & FLO != 0 {
             self.jit.learn_for = Some(entry);
         }
         false

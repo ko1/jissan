@@ -7,7 +7,7 @@
 //! each block that enters it (`Pre`, docs/jit.md 5.4).
 
 use super::kassan::{Arith, Callee, Cmp, Entry, FloatOp, Kassan, Kfunc, Num, Place, RecvGuard, Snap};
-use super::{SAW_FIXNUM, SAW_FLOAT, SAW_FLONUM};
+use super::{SAW_FIXNUM, SAW_FIX_FLO, SAW_FLOAT, SAW_FLONUM, SAW_FLO_FIX};
 use crate::code::{Code, LowerMap, NO_PC, NO_REG, Op, live_values};
 use crate::insn::{BinaryOp, Insn};
 use bassan::{ArgList, BlockData, Cfg, Edge, Func, Inst, Liveness, Term, Value};
@@ -20,6 +20,12 @@ enum Typed {
 
 /// The bit of `op` of `class` in a set of operators.
 fn redef_bit(op: BinaryOp, class: Num) -> u64 { 1 << (op as u32 + 32 * class as u32) }
+
+/// The flonum of a Fixnum constant that a double holds exactly (|n| <= 2^53).
+fn float_of(bits: u64) -> Option<u64> {
+    let v = crate::value::Value::from_raw(bits);
+    (v.is_fixnum() && v.as_fixnum().unsigned_abs() <= 1 << 53).then(|| crate::value::Value::flonum(v.as_fixnum() as f64)).flatten().map(|f| f.raw())
+}
 
 fn typed(op: BinaryOp, num: Num) -> Option<Typed> {
     // Float has `+ - * /` and the comparisons (`%` rounds as no machine instruction does).
@@ -71,8 +77,11 @@ struct Build<'a> {
     /// By instruction: its typed form (`guess`); true: a flonum op that does not leave
     /// (`FloatOrInterp`).
     kinds: Vec<Option<(Typed, Num, bool)>>,
-    /// The sites typed as flonum ops that the profile has not seen.
-    assumed: Vec<u32>,
+    /// By instruction, a flonum op on a Fixnum and a flonum: the Fixnum is the receiver (1)
+    /// or the argument (2).
+    mixed: Vec<u8>,
+    /// The sites typed as flonum ops that the profile has not seen, with what is assumed seen.
+    assumed: Vec<(u32, u8)>,
     live: Vec<bool>,
     pool: Vec<Value>,
     snaps: Vec<Snap>,
@@ -198,6 +207,28 @@ impl Build<'_> {
         let sure = |n: Num| ga == Some((n, true)) || gb == Some((n, true));
         let thought = |n: Num| ga.is_some_and(|g| g.0 == n) || gb.is_some_and(|g| g.0 == n);
         let both = ga.is_some_and(|g| g.0 == Num::Flo) && gb.is_some_and(|g| g.0 == Num::Flo);
+        // A Fixnum and a flonum, one way round only and nothing else (`Vm::opt_float`), or
+        // never run and sure to be so: the flonum op on the Fixnum's double.
+        let mixed = saw & (SAW_FIX_FLO | SAW_FLO_FIX);
+        if !self.last && saw == mixed && matches!(op, BinaryOp::Plus | BinaryOp::Minus | BinaryOp::Mult | BinaryOp::Div | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge) {
+            let (fix, flo) = (Some((Num::Fix, true)), Some((Num::Flo, true)));
+            let m = match mixed {
+                SAW_FIX_FLO if ga != flo && gb != fix => 1,
+                SAW_FLO_FIX if ga != fix && gb != flo => 2,
+                0 if ga == fix && gb == flo => 1,
+                0 if ga == flo && gb == fix => 2,
+                _ => 0,
+            };
+            let int = if m == 1 { recv } else { arg };
+            if m != 0 && self.consts[int.index()].is_none_or(|b| float_of(b).is_some()) {
+                self.mixed[n] = m;
+                if saw == 0 && let Some(s) = site {
+                    self.assumed.push((s, if m == 1 { SAW_FIX_FLO } else { SAW_FLO_FIX }));
+                }
+                return typed(op, Num::Flo).map(|t| (t, Num::Flo, false));
+            }
+        }
+        let saw = saw & !mixed | if mixed != 0 { SAW_FLOAT } else { 0 };
         let (num, soft) = match saw {
             // one of each: the send
             _ if sure(Num::Fix) && sure(Num::Flo) => return None,
@@ -210,7 +241,7 @@ impl Build<'_> {
         };
         let t = typed(op, num)?;
         if num == Num::Flo && saw == 0 && let Some(s) = site {
-            self.assumed.push(s);
+            self.assumed.push((s, SAW_FLONUM));
         }
         Some((t, num, soft || num == Num::Flo && self.last))
     }
@@ -256,6 +287,47 @@ impl Build<'_> {
             }
             done[bi] = true;
         }
+    }
+
+    /// The classes of the operands of the typed instruction `n` of `num`.
+    fn classes(&self, n: usize, num: Num) -> (Num, Num) {
+        match self.mixed[n] {
+            1 => (Num::Fix, Num::Flo),
+            2 => (Num::Flo, Num::Fix),
+            _ => (num, num),
+        }
+    }
+
+    /// A value of the builder's own, with no register.
+    fn fresh(&mut self) -> Value {
+        let c = Value(self.num_values);
+        self.num_values += 1;
+        let nv = self.num_values as usize;
+        self.consts.resize(nv, None);
+        for k in 0..2 {
+            self.is[k].resize(nv, false);
+            self.proved[k].resize(nv, Vec::new());
+        }
+        c
+    }
+
+    /// The Float of the Fixnum `x`, for a flonum op: by `int_to_float` under the op's
+    /// `state` (which reads `x`: the interpreter's op does, if the op leaves), or the
+    /// constant's, for an op that cannot leave.
+    fn to_float(&mut self, x: Value, state: Option<Value>, out: &mut Vec<Kassan>) -> Value {
+        let c = self.fresh();
+        match (state, self.consts[x.index()].and_then(float_of)) {
+            (Some(state), _) => {
+                self.is[Num::Flo as usize][c.index()] = true;
+                out.push(Kassan::IntToFloat { dst: c, v: x, state });
+            }
+            (None, Some(bits)) => {
+                self.consts[c.index()] = Some(bits);
+                out.push(Kassan::Const(c, bits));
+            }
+            (None, None) => unreachable!("a Fixnum that is no constant has a snapshot"),
+        }
+        c
     }
 
     fn known(&self, x: Value, num: Num, blk: bassan::Block, cfg: &Cfg) -> bool {
@@ -336,26 +408,44 @@ impl Build<'_> {
                 out.push(Kassan::FloatOrInterp { op: fop, bop: op, dst, a: recv, b: arg, inst, uses });
             }
             Insn::Binary { op, dst, recv, arg, .. } if let Some((t, num, false)) = self.kinds[n] => {
-                let bit = redef_bit(op, num);
-                let guarded: Vec<Value> = [recv, arg].into_iter().filter(|&x| !self.known(x, num, blk, cfg)).collect();
+                // (the receiver's class is whose operator it is)
+                let (ca, cb) = self.classes(n, num);
+                let bit = redef_bit(op, ca);
+                let guarded: Vec<(Value, Num)> = [(recv, ca), (arg, cb)].into_iter().filter(|&(x, c)| !self.known(x, c, blk, cfg)).collect();
+                let int = match self.mixed[n] {
+                    1 => Some(recv),
+                    2 => Some(arg),
+                    _ => None,
+                };
+                let convert = int.is_some_and(|x| self.consts[x.index()].is_none());
+                let (mut recv, mut arg, mut done) = (recv, arg, false);
+                let mut floats = |s: &mut Self, state: Option<Value>, out: &mut Vec<Kassan>| {
+                    if let Some(x) = int && !std::mem::replace(&mut done, true) {
+                        let c = s.to_float(x, state, out);
+                        if s.mixed[n] == 1 { recv = c } else { arg = c }
+                    }
+                    (recv, arg)
+                };
                 // A comparison that needs no guard cannot leave.
-                if matches!(t, Typed::Arith(_)) || self.redef & bit == 0 || !guarded.is_empty() {
+                if matches!(t, Typed::Arith(_)) || self.redef & bit == 0 || !guarded.is_empty() || convert {
                     let state = self.snapshot(pc, out);
                     if self.redef & bit == 0 {
-                        out.push(Kassan::GuardNotRedefined { op, class: num, state });
+                        out.push(Kassan::GuardNotRedefined { op, class: ca, state });
                         self.redef |= bit;
                     }
-                    for x in guarded {
-                        if !self.known(x, num, blk, cfg) {
-                            self.guard(x, num, state, blk, out);
+                    for (x, c) in guarded {
+                        if !self.known(x, c, blk, cfg) {
+                            self.guard(x, c, state, blk, out);
                         }
                     }
+                    let (recv, arg) = floats(self, Some(state), out);
                     match (t, num) {
                         (Typed::Arith(op), Num::Fix) => out.push(Kassan::FixnumArith { op, dst, a: recv, b: arg, state }),
                         (Typed::Arith(op), Num::Flo) => out.push(Kassan::FloatArith { op, dst, a: recv, b: arg, state }),
                         (Typed::Cmp(_), _) => {}
                     }
                 }
+                let (recv, arg) = floats(self, None, out);
                 match (t, num) {
                     (Typed::Cmp(op), Num::Fix) => out.push(Kassan::FixnumCmp { op, dst, a: recv, b: arg }),
                     (Typed::Cmp(op), Num::Flo) => out.push(Kassan::FloatCmp { op, dst, a: recv, b: arg }),
@@ -452,8 +542,9 @@ impl Build<'_> {
                     match *inst {
                         Insn::Lit(_, v) if !v.is_object() || map.inst_pc[map.inst(bi, i)] == NO_PC => {}
                         Insn::Binary { op, recv, arg, .. } if let Some((_, num, false)) = self.kinds[map.inst(bi, i)] => {
-                            ops |= redef_bit(op, num);
-                            used.extend([(recv, num), (arg, num)]);
+                            let (ca, cb) = self.classes(map.inst(bi, i), num);
+                            ops |= redef_bit(op, ca);
+                            used.extend([(recv, ca), (arg, cb)]);
                         }
                         _ => pure = false,
                     }
@@ -543,7 +634,7 @@ impl Build<'_> {
 /// that the profile has not seen.  `sites`: the sends that may be native calls.  `osr`: the
 /// function is a loop's (`func` and `map` are its), with what its entry's parameters are now.
 #[allow(clippy::too_many_arguments)]
-pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sites: &Sites, strict: bool, no_hoist: bool, last: bool, osr: Option<(&super::osr::Osr, &[(Value, Option<Num>)])>) -> Result<(Kfunc, Vec<u32>), String> {
+pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sites: &Sites, strict: bool, no_hoist: bool, last: bool, osr: Option<(&super::osr::Osr, &[(Value, Option<Num>)])>) -> Result<(Kfunc, Vec<(u32, u8)>), String> {
     let nv = func.num_values as usize;
     let nb = func.blocks.len();
     let mut b = Build {
@@ -555,6 +646,7 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
         no_hoist,
         last,
         kinds: vec![None; map.inst_pc.len()],
+        mixed: vec![0; map.inst_pc.len()],
         assumed: Vec::new(),
         live: osr.map_or_else(|| live_values(func), |o| o.0.live.clone()),
         pool: Vec::new(),

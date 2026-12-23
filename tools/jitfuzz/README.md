@@ -68,6 +68,10 @@ print each result or exception (class, message, lines of the backtrace in the sc
   for infinities, NaN, subnormals and zeros of both signs), whose locals are read after the
   loop and, at a chosen turn, by `binding`, a block, a `rescue` / `ensure` around the loop or
   the message of an exception raised in the turn.
+* Floats that leave a loop as objects (`st_fflow`): an accumulator read after its loop, a
+  local that is a Float on one branch and an Integer on the other, the same Float in an
+  Array, an ivar, an argument and a return value (`equal?` of them), and a Float with an
+  Integer at 2^53, 2^53 + 1, 2^62 - 1 and 2^62 (`+ - * /`, the comparisons, `==`).
 * Calls: recursion (linear and tree), optional / splat / keyword parameters, wrong numbers of
   arguments, `send` / `public_send` / `method(...).call` / `inject(:op)`; `yield`, blocks with
   `break` / `next` / `return`, writes to captured variables, procs and lambdas, closures that
@@ -77,6 +81,14 @@ print each result or exception (class, message, lines of the backtrace in the sc
   Array / Hash / String `[]`, `[]=`, `<<`, `size`.
 * Exceptions: `raise` / `rescue` / `ensure` / `retry`, `rescue` modifiers, the message and
   the lines of ZeroDivisionError, NoMethodError, TypeError, ...; `caller`, `binding`.
+* A `yield` in a `begin` whose `rescue` / `ensure` reads a local that nothing else reads (a
+  constant, a value, one assigned again after the `yield`), in the functions that yield
+  (`st_tryyield`); the blocks given to them raise for some arguments.  The same alone, and
+  with a call or a `send` for the `yield` (`try_driver`).
+* Loops of nothing but an `attr_*` method, which a proc changes at a turn (`attr_driver`).
+* Methods that send to `self` in a loop, a block, a recursion, a fiber or around a `yield`
+  (`gen_self_methods`), run by `self_driver` with a hook that gives `self` a singleton class in
+  the middle and then runs the same methods for other objects of the class.
 * Changes of the world after a number of calls or loop turns (2, 5, 28..33, 40, 50: before and
   after compilation), once each: a function or method redefined, aliased, removed, undefined;
   `prepend` / `include` / `extend`; singleton methods; `freeze`; operators of Integer and Float

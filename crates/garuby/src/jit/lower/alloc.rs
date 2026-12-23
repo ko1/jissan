@@ -81,6 +81,8 @@ impl Lower<'_> {
         let (e, l) = (self.exit(state)?, self.h.layout);
         self.stress(self.cur, e);
         self.f.effect(self.cur, Op::PatchPoint(e));
+        // (as `call`; before the object, for it may collect)
+        self.words(uses)?;
         let want = V::class(ClassId(a.class)).raw() as i64;
         let head = Heap::plain_header(ClassId(a.class), a.cap as usize);
         let recv = self.opnd(uses[0])?;
@@ -129,7 +131,7 @@ impl Lower<'_> {
             if used {
                 self.f.effect(b, Op::StoreSlot(self.reg(dst), p.into()));
             }
-            let r = self.f.ins(b, Op::CallJitMem { cell: Mem::new(Pin::Vm, l.vm_cells + 8 * c.cell as i32), regs_adv: base, frame_adv: l.frame_size });
+            let r = self.native_call(b, Op::CallJitMem { cell: Mem::new(Pin::Vm, l.vm_cells + 8 * c.cell as i32), regs_adv: base, frame_adv: l.frame_size }, uses)?;
             let (exc, back) = (self.f.block(), self.f.block());
             self.f.term(exc, Term::Exit(self.exc));
             self.f.term(b, Term::Br(Test::Cmp(Cond::Eq, r.into(), Opnd::Imm(EXC as i64)), exc.into(), back.into()));

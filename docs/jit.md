@@ -379,7 +379,11 @@ Registers that the interpreter expects to start nil (the dropped `lit nil`, desi
 are nil-filled at entry as the interpreter does (vm.rs:4106–4110), until root maps (4.2).
 
 Unboxed values (stage 5) never go to a VM slot unboxed: they spill to the native frame, are
-not roots, and a side exit boxes them (built for doubles: docs/jit-opt.md 8).
+not roots, and a side exit boxes them (built for doubles: docs/jit-opt.md 8).  Since
+jito3-float's stage 3 machine code also makes the Float of a double itself, where the
+interpreter reads a loop's Float: a flonum inline, or `Vm::jit_new_float`, an allocation
+in the middle of a body.  Every reference that is live across it is in its register of the
+frame, as for any helper that allocates (docs/jit-opt.md 9).
 
 ### 3.2 Stacks that do not move
 
@@ -931,6 +935,7 @@ entered with; the result of a `FloatOrInterp`).  By what the profile saw at the 
 | nothing | Float if an operand is sure to be a flonum, or one is thought to be and none a Fixnum; else Fixnum (as before) |
 | `SAW_FIXNUM` alone | Fixnum, unless a body was given up (as before) |
 | `SAW_FLOAT`, with `SAW_FLONUM` or both operands thought flonums | `FloatOrInterp` |
+| `SAW_FIX_FLO` alone or `SAW_FLO_FIX` alone (since jito3-float, docs/jit-opt.md 9), for `+ - * /` and `< <= > >=`; nothing, with one operand sure of each class | `IntToFloat` of the Fixnum, then `FloatArith` / `FloatCmp` |
 | anything else; one operand sure a Fixnum and one sure a flonum | `Interp` |
 
 In a function's last body (`MAX_BODIES`) every Float form is `FloatOrInterp`: no Float op can
@@ -1070,8 +1075,10 @@ integer registers, a word of padding, xmm0-15; docs/jit-opt.md 8).
 send of a binary `opt_*` op, i.e. what is left when the op's own case in `run` did not
 apply) in JIT mode only: `SAW_FIXNUM` (two Fixnums: an overflow, a zero divisor, a
 redefined operator), `SAW_FLONUM` (two flonums), `SAW_FLOAT` (Floats and Fixnums otherwise),
-`SAW_OTHER`.  `Vm::opt_float` (5.3) writes `SAW_FLONUM` / `SAW_FLOAT` for the Float ops it
-does without the send.  (Since 5.3: two flonums whose send ran are `SAW_FLOAT` but for `==` /
+`SAW_OTHER`.  `Vm::opt_float` (5.3) writes `SAW_FLONUM` for the Float ops it does without
+the send, and for a Fixnum (|n| <= 2^53) with a flonum `SAW_FIX_FLO` or `SAW_FLO_FIX` (which
+operand is the Fixnum; `SAW_FLOAT` before jito3-float's stage 4: the builder reads the two
+as `SAW_FLOAT` where it does not type the site, docs/jit-opt.md 9).  (Since 5.3: two flonums whose send ran are `SAW_FLOAT` but for `==` /
 `!=`; `run` does flonum ops itself in JIT mode, unseen; flonum sites are typed.)  Not 0 is the bit "its send ran".  **`run`'s own cases record nothing**, so
 that `--jit` off, and the interpreter's fast paths under `--jit`, cost what they did
 (`opt_send` tests `jit.opts.on`: 3 instructions on a path of some 450): the profile cannot
@@ -1226,14 +1233,30 @@ steps, one frame each (tests/rb/jit_calls.rb 10, 11).
 
 **Invalidation: patch points, not a serial compare (4.3).**  Before each native call there is
 a patch point (5 bytes of `nop`, its exit resumes at the send).  The VM tells the JIT where
-`Vm::serial` changes (only when a body with native calls exists, `Jit::has_calls`):
+`Vm::serial` changes, if any body assumes something (`Jit::has_deps`: `Jit::deps` is not
+empty.  It was "a body with native calls exists" until 2026-12-23, and a body with nothing but
+`attr_*` methods in line, 5.14, was not told; tests/rb/jit_attr_only.rb).  So **an assumption
+about the method tables goes into `Jit::deps`**, and nothing else is needed for it to be told:
 
 | event | hook | bodies made invalid |
 |---|---|---|
 | a method defined, removed, undefined, its visibility changed (`methods_changed(mid)`) | `jit_methods_changed(Some(mid))` | those with a native call of a method of that **name** (`Jit::deps`: body, class, name) |
 | include / prepend / extend (`mix_in`), a class copied, the rest | `jit_methods_changed(None)` | all with native calls |
-| an object gets a singleton class | none | none: the singleton class has no method of its own until one is defined in it or a module is mixed in, which the rows above see (by name, whatever the class).  A receiver that is not `self` fails its class guard; an entry from the interpreter with such a `self` is a class mismatch |
+| an object gets a singleton class | `jit_class_changed` (`Vm::singleton_class`; for a class, `meta_of_singleton`) | those that assume the class it had for `self` and may be running with it as `self`: the function of a frame, in any fiber, whose `self` it is.  Their functions' next bodies assume no class (`Jit::poly`).  A receiver that is not `self` fails its class guard; a `self` of a later entry is compared there |
 | singleton classes released (their numbers are reused) | `jit_classes_released` | those that name a dead class (a call's or `self`'s) |
+
+The third row was "none" until 2026-12-23, by the argument that the singleton class has no
+method until one is defined, which the first rows see.  They see it by name: with `def go; bar;
+def self.baz ...; bar; end` and a `bar` that calls `baz`, `go` depends on `bar` only, and its
+second call of `bar` went to the cell of (`bar`, the old class), whose body calls the class's
+`baz` (tests/rb/jit_self_singleton.rb).  The other ways weighed: a compare of `self`'s class
+before each call (a load and a compare in every call of fib and tak), and one after each op
+that may run Ruby code (the same there: every call is such an op).  Finding the frames costs
+machine code nothing; it costs a look at every frame of every fiber when an object gets its
+singleton class and a body assumes its class (else a pass over `Jit::info`).  A builtin's
+loop over a block compares the class once (`BlockCall`, 5.13): `each`, `map`, `times`, `step`
+run no Ruby code between two calls of the block, so the block has a frame whenever its
+`self` can change; a builtin that runs some must not use `block_call`.
 
 Invalid: the body's patch points become jumps to their exits (`jissan::Jit::patch`), so a
 frame in it leaves at its next native call (not before: until then it has called nothing it
@@ -1703,7 +1726,13 @@ Without `--jit` nothing moves by more than 0.04 % (alloc_small 20,049,047,364 ->
   iterators as prelude Ruby that yields (then they take the path above, and stage 5 can
   inline the block), or a leaner entry for blocks.
 * A site expects one block.  A second block at the same site goes through the helper (about
-  150 instructions).  A site inside a `Try` region takes the same paths.
+  150 instructions).  A site inside a `Try` region takes the same paths, and stores the
+  op's registers and those the handler's path reads before the call (`Lower::native_call`,
+  the one place that makes a native call; `uses` of a `Try`).  Until 2026-12-23 it did not:
+  the handler is the interpreter's, so to jissan a value that only it reads is dead at the
+  call, and a constant is in no register at all, so that `rescue` read what the register had
+  held before (tests/rb/jit_try_yield.rb).  The other ops of a `Try`: heap reads in line and the
+  helpers of 5.9 raise nothing, and their other path is `interp_call`, which stores.
 
 **Stage 5 (block inlining).**  `Kfunc::yield_to` already names the block function a site
 expects and the guard that makes it so (`func` and not-lambda on the `BlockRef`); inlining
@@ -1725,8 +1754,9 @@ check (jit_yield.rb); the not-lambda guard in line and in the helper (only group
 jit_yield.rb, written for them: one function as a proc and as a lambda at one site, told
 apart by `return`).  **Not caught by any test**: (1) the nil fill of the callee's other
 registers: the compiler makes every local nil in the function itself, so the fill is only
-for the collector (no stale value in a register that is a root), and GC stress did not show
-it either; (2) the depth compare of the `yield`: every cycle of a recursion through blocks
+for the collector (no stale value in a register that is a root) (since 2026-12-23
+tests/rb/jit_frame_nil.rb does, under GC stress, and the same for a block of more than 8
+registers in `block_yield`); (2) the depth compare of the `yield`: every cycle of a recursion through blocks
 has a send, whose own compare stops it (group 21), so the `yield`'s is one frame of margin;
 (3) `poly` for the block's function, and (4) `Jit::target` giving a class-specific body
 to the `ANY_CLASS` cell: each alone is covered by the other (without `poly` the cell stays
@@ -2224,6 +2254,9 @@ body with instance variable ops now assumes the class for this alone.  A functio
 used with several classes (`Jit::poly`), and a block's body, test each time (two
 compare-and-branch pairs).
 
+A singleton class for `self` while the body runs does not change this: the object is still a
+heap object, and each access compares the shape (`Attr`: the class too).
+
 **Caches filled at compile time.**  An instance variable op that has not run when its
 function is compiled (a branch not taken in the first calls: 421 of Optcarrot's 1,631 reads
 when their bodies were made, 8 of 14 in `render_pixel`) had an empty cache and stayed with
@@ -2364,9 +2397,24 @@ or when C's instances get more variables than the bodies give them slots
 (`Class::slots_hint` grows: `Jit::alloc_deps`, `Vm::jit_slots_grew`; an object too small is
 still correct, since the adding set tests `words`, but every object would then put variables
 out of line).  A site that first runs after its function was compiled is seen by
-`jit_late`, as 5.9's.  `Class#new` no longer shows in backtraces (`Vm::frame_places`),
-with or without the JIT: CRuby master hides it too, and machine code pushes no frame for
-it.  The receiver test of a native call learned one more form with this (`RecvGuard::Heap`:
+`jit_late`, as 5.9's.
+
+**Backtraces.**  Machine code pushes no frame for `new`, and that is CRuby's backtrace of the
+same send: `opt_new` makes the object in the caller's frame.  CRuby master compiles `opt_new`
+for a call named `new` without a block or a block argument (also with a splat, keywords, `&.`,
+and `...` where it is the method's only parameter); every other way to `Class#new` shows its
+frame: `Foo.new { }`, `Foo.new(&b)` (`&nil` too), `send(:new)`, `public_send`, `Method#call`,
+`map(&:new)`, an alias, `super`.  Array and Class have a `new` of their own, a frame in every
+form.  `Vm::frame_places` leaves the builtin's frame out by the same rule, read from the
+caller's send (`Vm::is_opt_new`; `BlockArg::Forward` marks the `...`), with or without the
+JIT; a site in line is one named `new`, without a block (`jit_new_site`), so the two agree.
+Nothing is recorded when the frame is pushed.  tests/rb/jit_new_backtrace.rb has the forms.
+
+**Doubles** (docs/jit-opt.md 9).  An argument of `new` or an element of a literal may be a value
+kept as a double: its word is made (`Lower::words`) before `top` is read, since making a Float
+object may collect.  tests/rb/jit_alloc_float.rb.
+
+The receiver test of a native call learned one more form with this (`RecvGuard::Heap`:
 a class none of whose values is an immediate is tested by the header's class word instead
 of the `jit_class` helper), which is what `node.left.check` needed.
 
@@ -2409,6 +2457,14 @@ conflicted, nothing else), the same script on the merged binary: with `--jit` bi
 17,663,440 (master 17,647,264).  The tests of **Checked** below were run again on it
 (`cargo test --release`: 53 + 27 passed; tests/rb, 395 files, in the four stress forms;
 jitfuzz 130001–130400 with master's generator: jit 0, crash 0, interp 12).
+
+As merged (master 00951a6: Float loop values as doubles, jitfix3's `Lower::native_call`, which
+`initialize` is called through; the rule for backtraces above), against master b8a204f, with
+`--jit`: binary_trees 5,122,899,255 → 801,320,557, alloc_small 11,405,061,807 → 9,172,431,966,
+Optcarrot 14,069,401,423 → 14,030,795,584, blocks +0.03 %, the other seven within 0.02 %.
+Without the JIT: alloc_small 12,059,908,748 → 11,385,861,248, binary_trees +0.26 %, nbody
++0.08 %, the other eight within 0.02 %.  jitfuzz 840001–841000 and 850001–851000: jit 0,
+crash 0.
 
 **What is left** (perf, `instructions:u`).  binary_trees 0.80G: `jit_const` 12.4 % (31
 instructions a constant: the cache is a `Vec` whose base the code does not have),

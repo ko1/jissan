@@ -84,6 +84,10 @@ pub const SAW_FLONUM: u8 = 2;
 /// Floats and Fixnums otherwise (also from `Vm::opt_float`).
 pub const SAW_FLOAT: u8 = 4;
 pub const SAW_OTHER: u8 = 8;
+/// A Fixnum that a double holds exactly (|n| <= 2^53) and a flonum, from `Vm::opt_float`.
+pub const SAW_FIX_FLO: u8 = 16;
+/// A flonum and such a Fixnum.
+pub const SAW_FLO_FIX: u8 = 32;
 
 /// A store of an exit, in 8 bytes: the register, and where its value is (`Jit::place`).
 #[derive(Clone, Copy, Debug)]
@@ -267,6 +271,8 @@ pub struct Helpers {
     pub constant: usize,
     /// `enter::jit_to_array`, `enter::jit_array_element`.
     pub to_array: usize,
+    /// `enter::jit_new_float`.
+    pub new_float: usize,
     pub array_element: usize,
     /// `enter::jit_yield`.
     pub yield_block: usize,
@@ -319,6 +325,7 @@ fn helpers(native: bool, stats: bool, heap: bool) -> Helpers {
         attr_set: addr(enter::jit_attr_set as *const ()),
         constant: addr(enter::jit_const as *const ()),
         to_array: addr(enter::jit_to_array as *const ()),
+        new_float: if native { addr(enter::jit_new_float as *const ()) } else { addr(enter::jit_new_float_top as *const ()) },
         array_element: addr(enter::jit_array_element as *const ()),
         yield_block: addr(enter::jit_yield as *const ()),
         send_sym: addr(enter::jit_send_sym as *const ()),
@@ -492,6 +499,8 @@ pub struct Jit {
     pub(crate) exit_buf: Vec<u64>,
     /// The doubles that exits made words of: flonums, Float objects.
     pub(crate) exit_boxed: (u64, u64),
+    /// `GARUBY_JIT_STATS`: Float objects that machine code made (`Vm::jit_new_float`).
+    pub(crate) floats_made: u64,
     /// By function: the bodies made of it.
     pub(crate) bodies: Vec<u8>,
     /// By function: its next body has no guards before loops (`build`).
@@ -519,8 +528,9 @@ pub struct Jit {
     /// By function: a body was entered with `self` of another class than it assumed (the next
     /// assumes none).
     pub(crate) poly: Vec<bool>,
-    /// The native calls of the bodies not patched: (body, the receiver's class, the name sent:
-    /// `Callee::name`, which is not the method's own for an alias).
+    /// What the bodies not patched assume of the method tables (native calls, `attr_*`
+    /// methods in line): (body, the receiver's class, the name sent: `Callee::name`, which is
+    /// not the method's own for an alias).
     pub(crate) deps: Vec<(u32, u32, u32)>,
     /// (body, operator, the class's bit in `Vm::redefined`): a body whose typed ops are behind
     /// patch points.
@@ -551,8 +561,6 @@ pub struct Jit {
     pub(crate) yielded: Vec<bool>,
     /// By send site: a body was compiled when its cache held a method to call natively.
     pub(crate) site_seen: Vec<bool>,
-    /// A body with native calls or an assumed class exists: the VM tells of changes.
-    native: bool,
     /// The bodies patched.
     invalidated: u32,
     /// By send site, as far as one's cache missed.
@@ -636,10 +644,11 @@ impl Jit {
     /// Is `body` code the backend installed?
     pub(crate) fn owns(&self, body: usize) -> bool { self.backend.as_ref().is_some_and(|b| b.mem().contains(body)) }
 
-    /// Does machine code assume anything of the method tables or of classes?  (Then the VM
-    /// tells: `Vm::jit_methods_changed` and the others.)
+    /// Does machine code assume anything of the method tables?  (Then the VM tells:
+    /// `Vm::jit_methods_changed`.)  By the list itself: whatever puts an assumption there,
+    /// a native call, an `attr_*` method in line or another, is told of a change.
     #[inline]
-    pub(crate) fn has_calls(&self) -> bool { self.native }
+    pub(crate) fn has_deps(&self) -> bool { !self.deps.is_empty() }
 
     /// Is any function entered by machine code?
     #[inline]
@@ -814,7 +823,6 @@ impl<'p> Vm<'p> {
                 let n = self.jit.entries.len() - 1;
                 // `enter_jit_calls` for a body that calls natively or assumes `self`'s class
                 let at = n as u32 | if calls || info.self_class.is_some() { ENTER_CALLS } else { 0 };
-                self.jit.native |= at & ENTER_CALLS != 0;
                 if is_loop {
                     self.jit.loop_bodies.insert((f.0, head), made + 1);
                     self.jit.loops.push((f.0, head, n as u32));
@@ -960,11 +968,11 @@ impl<'p> Vm<'p> {
             self.jit.exits.push(ExitInfo { pc, count: 0, moves, len, doubles, stack, entry: self.jit.entries.len() as u32, leave });
         }
         // What the body assumes is what the profile saw: an exit for it teaches nothing.
-        for s in assumed {
+        for (s, saw) in assumed {
             if self.jit.profile.len() <= s as usize {
                 self.jit.profile.resize(s as usize + 1, 0);
             }
-            self.jit.profile[s as usize] |= SAW_FLONUM;
+            self.jit.profile[s as usize] |= saw;
         }
         self.jit.compiled += 1;
         self.jit.code_bytes += c.bytes.len();
@@ -1023,6 +1031,7 @@ impl<'p> Vm<'p> {
         let records = j.exits.iter().filter(|e| e.pc != crate::code::NO_PC).count();
         s += &format!("jit: exits: {records} records, {} stores; {} side exits taken\n", j.exit_moves.len(), j.exits.iter().map(|e| e.count as u64).sum::<u64>());
         s += &format!("jit: exits: {} records with doubles; doubles boxed at exits: {} as flonums, {} as Float objects\n", j.exits.iter().filter(|e| e.doubles != 0).count(), j.exit_boxed.0, j.exit_boxed.1);
+        s += &format!("jit: Float objects made in machine code: {}\n", j.floats_made);
         let (mut bytes, mut values, mut insts) = (0, 0, 0);
         for m in self.all_units().iter().flat_map(|u| &u.maps) {
             bytes += m.bytes();

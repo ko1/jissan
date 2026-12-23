@@ -119,6 +119,8 @@ op_entries! {
     jit_const(frame: id, ic: low);
     jit_to_array(x: Value::from_raw);
     jit_array_element(x: Value::from_raw, i: low);
+    jit_new_float(bits: id, frame: id);
+    jit_new_float_top(bits: id, frame: id);
     jit_yield(frame: id, regs: id, at: id, argc: id);
     jit_send_sym(frame: id, regs: id, at: id, x: Value::from_raw, sn: id);
     jit_do_send(pc: id, frame: id, regs: id, func: id);

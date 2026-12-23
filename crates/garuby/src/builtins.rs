@@ -123,7 +123,7 @@ fn dup_class(vm: &mut Vm, c: ClassId, top: usize) -> Result {
         vm.classes[n.0 as usize].constants.set_private(s, true);
     }
     vm.serial += 1;
-    if vm.jit.has_calls() {
+    if vm.jit.has_deps() {
         vm.jit_methods_changed(None);
     }
     let copy = Value::class(n);
@@ -344,7 +344,28 @@ fn kernel(vm: &mut Vm) {
                 let (class, msg) = (vm.arg(&a, 0), vm.arg(&a, 1));
                 vm.send(class, intern("new"), &[msg], a.top())?
             }
-            _ => return err(ClassId::NOT_IMPLEMENTED_ERROR, "raise with a backtrace"),
+            3 => {
+                vm.load_ext_for(intern("exception"), a.top())?;
+                let Some(e) = check_funcall_arg(vm, &a, 0, "exception", |vm| [vm.arg(&a, 1)])? else {
+                    return raise_caused(vm, ClassId::TYPE_ERROR, "exception class/object expected", a.top());
+                };
+                if !vm.heap.is_a(e, HeapKind::Exception) {
+                    return raise_caused(vm, ClassId::TYPE_ERROR, "exception object expected", a.top());
+                }
+                let bt = vm.arg(&a, 2);
+                vm.push_root(e);
+                let result = vm.send(e, intern("set_backtrace"), &[bt], a.top());
+                let e = vm.pop_root();
+                result?;
+                if vm.arg(&a, 2) == Value::NIL && vm.get_ivar(e, backtrace_sym()) == Value::NIL {
+                    // An explicit nil asks the raise to capture fresh frames.
+                    vm.remove_ivar(e, backtrace_sym());
+                    vm.remove_ivar(e, intern("__backtrace_locations"));
+                    vm.heap.external_mut::<ExceptionData>(e).unwrap().backtrace.clear();
+                }
+                e
+            }
+            _ => return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {argc}, expected 0..3)")),
         };
         if vm.heap.is_a(e, HeapKind::Exception) {
             // Read after the `new` above: a collection moves the objects.
@@ -397,6 +418,13 @@ fn kernel(vm: &mut Vm) {
     });
     vm.def(kernel, "nil?", 0,|vm, a| Ok(Value::bool(vm.recv(&a) == Value::NIL)));
     vm.def(kernel, "class", 0, |vm, a| Ok(Value::class(vm.real_class(vm.class_of(vm.recv(&a))))));
+    vm.def(kernel, "__cmpint", 2, |vm, a| {
+        let c = vm.arg(&a, 0);
+        if c == Value::NIL {
+            return err(ClassId::ARGUMENT_ERROR, cmp_failed_msg(vm, vm.recv(&a), vm.arg(&a, 1)));
+        }
+        Ok(c)
+    });
     let is_a: Builtin = |vm, a| match vm.arg(&a, 0).kind() {
         Kind::Class(c) => Ok(Value::bool(vm.subclass_of(vm.class_of(vm.recv(&a)), c))),
         _ => err(ClassId::TYPE_ERROR, "class or module required"),
@@ -1239,7 +1267,7 @@ fn integer(vm: &mut Vm) {
             if let Some(r) = coerce_op(vm, &a, "**") {
                 return r;
             }
-            return err(ClassId::TYPE_ERROR, format!("{} can't be coerced into Integer", operand_name(vm, e)));
+            return coerce_failed(vm, &a, "Integer");
         }
         if let Some(v) = (s.both_fixnum(e)).then(|| u32::try_from(e.as_fixnum()).ok().and_then(|e| s.as_fixnum().checked_pow(e))).flatten().and_then(Value::fixnum) {
             return Ok(v);
@@ -1247,12 +1275,15 @@ fn integer(vm: &mut Vm) {
         crate::bignum::binop(vm, &a, "**")
     });
     let to_s: Builtin = |vm, a| {
-        let n = vm.recv(&a);
-        let base = if a.argc > 0 { vm.arg(&a, 0) } else { Value::fixnum(10).unwrap() };
-        if !base.is_fixnum() || !(2..=36).contains(&base.as_fixnum()) {
-            return err(ClassId::ARGUMENT_ERROR, format!("invalid radix {}", base.as_fixnum()));
+        if a.argc > 1 {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
         }
-        let text = if n.is_fixnum() { radix(n.as_fixnum(), base.as_fixnum() as u32) } else { crate::bignum::to_s(vm, n, base.as_fixnum() as u32) };
+        let base = if a.argc == 1 { num2int(vm, &a, 0)? } else { 10 };
+        if !(2..=36).contains(&base) {
+            return err(ClassId::ARGUMENT_ERROR, format!("invalid radix {base}"));
+        }
+        let n = vm.recv(&a);
+        let text = if n.is_fixnum() { radix(n.as_fixnum(), base as u32) } else { crate::bignum::to_s(vm, n, base as u32) };
         Ok(vm.new_string(text.into_bytes()))
     };
     // Strings carry no encoding yet: with an encoding argument only the bytes are made (UTF-8, US-ASCII, ASCII-8BIT).
@@ -1529,19 +1560,19 @@ fn string(vm: &mut Vm) {
         Ok(vm.new_string(b))
     });
     vm.def(string, "*", 1, |vm, a| {
-        let n = vm.arg(&a, 0);
-        if !n.is_fixnum() || n.as_fixnum() < 0 {
+        let n = num2long(vm, &a, 0)?;
+        if n < 0 {
             return err(ClassId::ARGUMENT_ERROR, "negative argument");
         }
         // CRuby: "argument too big" when the length overflows a long; below that, a size garuby will not allocate
         let len = vm.string_bytes(vm.recv(&a)).unwrap().len() as i64;
-        if len > 0 && n.as_fixnum() > i64::MAX / len {
+        if len > 0 && n > i64::MAX / len {
             return err(ClassId::ARGUMENT_ERROR, "argument too big");
         }
-        if len * n.as_fixnum() > crate::array::MAX_ALLOC_ELEMS {
+        if len * n > crate::array::MAX_ALLOC_ELEMS {
             return err(ClassId::ARGUMENT_ERROR, "string size too big");
         }
-        let b = vm.string_bytes(vm.recv(&a)).unwrap().repeat(n.as_fixnum() as usize);
+        let b = vm.string_bytes(vm.recv(&a)).unwrap().repeat(n as usize);
         Ok(vm.new_string(b))
     });
     // The pieces of `<<` / `concat`: a String, or an Integer codepoint.  Each piece is appended after all are read
@@ -2192,42 +2223,26 @@ fn integer_bits(vm: &mut Vm) {
         }
         Ok(Value::fixnum(!r.as_fixnum()).unwrap())
     });
-    vm.def(int, "<<", 1, |vm, a| {
-        let s = shift_width(vm, &a)?;
-        match s {
-            Some(s) if vm.recv(&a).is_fixnum() => int_shift(vm, &a, vm.recv(&a).as_fixnum(), s),
-            _ => crate::bignum::binop(vm, &a, "<<"),
-        }
-    });
-    vm.def(int, ">>", 1, |vm, a| {
-        let s = shift_width(vm, &a)?;
-        match s {
-            Some(s) if vm.recv(&a).is_fixnum() => int_shift(vm, &a, vm.recv(&a).as_fixnum(), -s),
-            _ => crate::bignum::binop(vm, &a, ">>"),
-        }
-    });
+    vm.def(int, "<<", 1, |vm, a| int_shift(vm, &a, false));
+    vm.def(int, ">>", 1, |vm, a| int_shift(vm, &a, true));
     vm.def(int, "[]", -1, |vm, a| {
         if a.argc != 1 {
             return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Integer#[] with {} arguments", a.argc));
         }
-        let i = vm.arg(&a, 0);
-        if let (Some(n), Some(i)) = (vm.big_of(vm.recv(&a)), vm.big_of(i))
-            && !(vm.recv(&a).both_fixnum(vm.arg(&a, 0)))
-        {
-            // Past the bits: the sign; a negative index: 0.
-            let bit = if i.neg { false } else { i.to_i64().map_or(n.neg, |i| n.bit(i as u64)) };
-            return Ok(Value::fixnum(bit as i64).unwrap());
+        if vm.heap.range(vm.arg(&a, 0)).is_some() {
+            return err(ClassId::NOT_IMPLEMENTED_ERROR, "Integer#[] with a Range");
         }
-        if !i.is_fixnum() {
-            if vm.heap.range(i).is_some() {
-                return err(ClassId::NOT_IMPLEMENTED_ERROR, "Integer#[] with a Range");
-            }
-            return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, i)));
-        }
-        let (n, i) = (vm.recv(&a).as_fixnum(), i.as_fixnum());
+        let i = to_int_arg(vm, &a, 0)?;
+        let n = vm.recv(&a);
         // Two's complement, infinitely sign-extended.
-        let bit = if i < 0 { 0 } else { (n >> i.min(63)) & 1 };
-        Ok(Value::fixnum(bit).unwrap())
+        let bit = if n.both_fixnum(i) {
+            let (n, i) = (n.as_fixnum(), i.as_fixnum());
+            i >= 0 && (n >> i.min(63)) & 1 != 0
+        } else {
+            let (n, i) = (vm.big_of(n).unwrap(), vm.big_of(i).unwrap());
+            !i.neg && i.to_i64().map_or(n.neg, |i| n.bit(i as u64))
+        };
+        Ok(Value::fixnum(bit as i64).unwrap())
     });
     vm.def(int, "step", -1, |vm, a| {
         // Everything but a Fixnum loop goes to Numeric#step (enumx.rb): keywords, no block (an ArithmeticSequence), Float and other numbers.
@@ -2291,30 +2306,22 @@ fn int_bitop(vm: &mut Vm, a: &Args, op: &str, f: fn(i64, i64) -> i64) -> Result 
     Ok(Value::fixnum(f(x.as_fixnum(), y.as_fixnum())).unwrap())
 }
 
-/// The width of a shift: `None` for a Bignum.
-fn shift_width(vm: &Vm, a: &Args) -> Result<Option<i64>> {
-    let s = vm.arg(a, 0);
-    if vm.bignum_of(s).is_some() {
-        return Ok(None);
+/// Integer shifts accept a negative width to shift in the opposite direction.
+fn int_shift(vm: &mut Vm, a: &Args, right: bool) -> Result {
+    let s = to_int_arg(vm, a, 0)?;
+    let n = vm.recv(a);
+    if n.both_fixnum(s) {
+        let (n, width) = (n.as_fixnum(), s.as_fixnum());
+        let width = if right { -width } else { width };
+        if width <= 0 {
+            return Ok(Value::fixnum(n >> width.unsigned_abs().min(63)).unwrap());
+        }
+        if width < 64 && let Some(v) = i64::try_from((n as i128) << width).ok().and_then(Value::fixnum) {
+            return Ok(v);
+        }
     }
-    if !s.is_fixnum() {
-        return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, s)));
-    }
-    Ok(Some(s.as_fixnum()))
-}
-
-/// `n << s` (a right shift if `s` is negative), rounding toward negative infinity.
-fn int_shift(vm: &mut Vm, a: &Args, n: i64, s: i64) -> Result {
-    if s <= 0 {
-        return Ok(Value::fixnum(n >> s.unsigned_abs().min(63)).unwrap());
-    }
-    if n == 0 {
-        return Ok(Value::fixnum(0).unwrap());
-    }
-    match (s < 64).then(|| (n as i128) << s).filter(|r| r >> s == n as i128).and_then(|r| i64::try_from(r).ok()).and_then(Value::fixnum) {
-        Some(v) => Ok(v),
-        None => crate::bignum::binop(vm, a, if vm.arg(a, 0).as_fixnum() < 0 { ">>" } else { "<<" }),
-    }
+    let (n, s) = (vm.big_of(n).unwrap(), vm.big_of(s).unwrap());
+    crate::bignum::shift(vm, &n, &s, right)
 }
 
 /// String#split (without a Regexp), #tr, #bytes and #sum.
@@ -3223,20 +3230,70 @@ fn rational_load(vm: &mut Vm, a: &Args, name: &str) -> Result {
     vm.send_kw(recv, intern(name), &args, a.blk, a.kw, a.top())
 }
 
+/// `rb_check_funcall` on an argument. Read the call's values again after the response checks.
+pub(crate) fn check_funcall_arg<const N: usize>(vm: &mut Vm, a: &Args, i: usize, name: &str, argv: impl Fn(&Vm) -> [Value; N]) -> Result<Option<Value>> {
+    let mid = intern(name);
+    let call = |vm: &mut Vm| vm.send(vm.arg(a, i), mid, &argv(vm), a.top());
+    let class = vm.class_of(vm.arg(a, i));
+    let respond_to = intern("respond_to?");
+    let mut responds = false;
+    if let Some(m) = vm.lookup(class, respond_to)
+        && !matches!(m, Method::Builtin(_, _, ClassId::KERNEL, n) if n == respond_to)
+    {
+        let argc = match crate::method::entry_arity(vm, m) {
+            1 => 1,
+            n if n > 2 => return err(ClassId::ARGUMENT_ERROR, format!("respond_to? must accept 1 or 2 arguments (requires {n})")),
+            _ => 2,
+        };
+        let args = [Value::symbol(mid), Value::TRUE];
+        responds = vm.call(m, vm.arg(a, i), &args[..argc], NO_BLOCK, a.top())?.truthy();
+        if !responds {
+            return Ok(None);
+        }
+    }
+    if vm.lookup(vm.class_of(vm.arg(a, i)), mid).is_some() {
+        return call(vm).map(Some);
+    }
+    let respond_missing = intern("respond_to_missing?");
+    let class = vm.class_of(vm.arg(a, i));
+    if let Some(m) = vm.lookup(class, respond_missing)
+        && !matches!(m, Method::Builtin(_, _, ClassId::KERNEL, n) if n == respond_missing)
+    {
+        if !vm.call(m, vm.arg(a, i), &[Value::symbol(mid), Value::TRUE], NO_BLOCK, a.top())?.truthy() {
+            return Ok(None);
+        }
+        responds = true;
+    }
+    let missing = intern("method_missing");
+    if vm.lookup(vm.class_of(vm.arg(a, i)), missing).is_none_or(|m| {
+        matches!(m, Method::Builtin(_, _, ClassId::BASIC_OBJECT, n) if n == missing)
+    }) {
+        return Ok(None);
+    }
+    match call(vm) {
+        Err(e) if !responds && vm.subclass_of(e.class, ClassId::NO_METHOD_ERROR)
+            && vm.lookup(vm.class_of(vm.arg(a, i)), mid).is_none() => Ok(None),
+        r => r.map(Some),
+    }
+}
+
 /// rb_num_coerce_bin / relop for an Integer or Float `x op y` whose `y` is neither: `y.coerce(x)` gives
 /// [x', y'], then `x' op y'`. None when `y` has no `coerce` (the caller raises its own error).
 #[cold]
 #[inline(never)]
 pub(crate) fn coerce_op(vm: &mut Vm, a: &Args, op: &str) -> Option<Result> {
-    let (x, y) = (vm.recv(a), vm.arg(a, 0));
-    vm.find_method(y, intern("coerce")).ok()?;
+    let relop = matches!(op, "<" | "<=" | ">" | ">=");
+    let pair = match check_funcall_arg(vm, a, 0, "coerce", |vm| [vm.recv(a)]) {
+        Ok(Some(Value::NIL)) if relop || op == "<=>" => return None,
+        Ok(pair) => pair?,
+        Err(e) => return Some(Err(e)),
+    };
     let r = (|| {
-        let pair = vm.send(y, intern("coerce"), &[x], a.top())?;
         let Some((p, q)) = vm.array(pair).and_then(|v| (v.len() == 2).then(|| (v[0], v[1]))) else {
             return err(ClassId::TYPE_ERROR, "coerce must return [x, y]");
         };
         let r = vm.send(p, intern(op), &[q], a.top())?;
-        if r == Value::NIL && matches!(op, "<" | "<=" | ">" | ">=") {
+        if r == Value::NIL && relop {
             // Read again after the calls (GC points).
             let (x, y) = (vm.recv(a), vm.arg(a, 0));
             return err(ClassId::ARGUMENT_ERROR, format!("{}: comparator returned nil", cmp_failed_head(vm, x, y)));
@@ -3968,8 +4025,59 @@ fn key_cmp(vm: &mut Vm, a: &Args, i: usize, j: usize) -> Result<i64> {
     err(ClassId::ARGUMENT_ERROR, cmp_failed_msg(vm, x, y))
 }
 
-/// `__minmax_by(xs, ks)`: [min, max] of `xs` by `ks`, in CRuby's pair order (an equal pair gives its earlier element for both).
-/// `x` itself if it is already an Integer / Hash, else its `to_int` / `to_hash` (TypeError if it has none or gives another class).
+/// `rb_to_int` for an argument, including Float's `to_int`.
+fn to_int_arg(vm: &mut Vm, a: &Args, i: usize) -> Result {
+    let v = vm.arg(a, i);
+    if vm.is_integer(v) {
+        return Ok(v);
+    }
+    let r = check_funcall_arg(vm, a, i, "to_int", |_| [])?;
+    let from = || operand_name(vm, vm.arg(a, i));
+    match r {
+        Some(r) if vm.is_integer(r) => Ok(r),
+        Some(r) => {
+            let from = from();
+            let got = operand_name(vm, r);
+            err(ClassId::TYPE_ERROR, format!("can't convert {from} into Integer ({from}#to_int gives {got})"))
+        }
+        _ => err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", from())),
+    }
+}
+
+/// `NUM2LONG` converts a Float directly and calls `to_int` for other non-Integers.
+pub(crate) fn num2long(vm: &mut Vm, a: &Args, i: usize) -> Result<i64> {
+    if let Some(d) = vm.float_of(vm.arg(a, i)) {
+        if (i64::MIN as f64..-(i64::MIN as f64)).contains(&d) {
+            return Ok(d as i64);
+        }
+        let s = if d.is_nan() {
+            "NaN".to_string()
+        } else if d.is_infinite() {
+            (if d < 0.0 { "-Inf" } else { "Inf" }).to_string()
+        } else {
+            format!("{}{}", if d < 0.0 { "-" } else { "" }, crate::float::fmt_g(d.abs(), 10, false))
+        };
+        return err(ClassId::RANGE_ERROR, format!("float {s} out of range of integer"));
+    }
+    let n = to_int_arg(vm, a, i)?;
+    if n.is_fixnum() {
+        return Ok(n.as_fixnum());
+    }
+    match vm.bignum_of(n).unwrap().to_i64() {
+        Some(n) => Ok(n),
+        None => err(ClassId::RANGE_ERROR, "bignum too big to convert into 'long'"),
+    }
+}
+
+/// `NUM2INT` checks the range of a C `int` after `NUM2LONG`.
+pub(crate) fn num2int(vm: &mut Vm, a: &Args, i: usize) -> Result<i32> {
+    let n = num2long(vm, a, i)?;
+    match i32::try_from(n) {
+        Ok(n) => Ok(n),
+        Err(_) => err(ClassId::RANGE_ERROR, format!("integer {n} too {} to convert to 'int'", if n < 0 { "small" } else { "big" })),
+    }
+}
+
 /// An Integer argument as a fixnum, with `to_int` (CRuby's NUM2LONG).  A conversion can call Ruby: read the receiver and other arguments again afterwards.
 pub(crate) fn int_at(vm: &mut Vm, a: &Args, i: usize) -> Result<i64> {
     let x = vm.arg(a, i);
@@ -4061,6 +4169,7 @@ pub(crate) fn implicit(vm: &mut Vm, a: &Args, i: usize, name: &str, target: &str
     err(ClassId::TYPE_ERROR, format!("can't convert {from} into {target} ({from}#{name} gives {})", operand_name(vm, r)))
 }
 
+/// `__minmax_by(xs, ks)`: [min, max] of `xs` by `ks`, in CRuby's pair order (an equal pair gives its earlier element for both).
 fn minmax_by(vm: &mut Vm, a: Args) -> Result {
     let n = vm.array(vm.arg(&a, 0)).unwrap().len();
     // Indices only: the arrays are arguments (roots), re-read after every call.
@@ -4396,6 +4505,16 @@ pub fn operand_name(vm: &Vm, v: Value) -> String {
     }
 }
 
+pub(crate) fn coerce_failed(vm: &Vm, a: &Args, target: &str) -> Result {
+    let y = vm.arg(a, 0);
+    let shown = if matches!(y.kind(), Kind::Symbol(_)) || vm.float_of(y).is_some() {
+        inspect_plain(vm, y)
+    } else {
+        operand_name(vm, y)
+    };
+    err(ClassId::TYPE_ERROR, format!("{shown} can't be coerced into {target}"))
+}
+
 fn int_arith(vm: &mut Vm, a: &Args, op: &str, f: fn(i64, i64) -> Option<i64>) -> Result {
     let (x, y) = (vm.recv(a), vm.arg(a, 0));
     if x.both_fixnum(y) {
@@ -4416,7 +4535,7 @@ fn int_arith(vm: &mut Vm, a: &Args, op: &str, f: fn(i64, i64) -> Option<i64>) ->
     if let Some(r) = coerce_op(vm, a, op) {
         return r;
     }
-    err(ClassId::TYPE_ERROR, format!("{} can't be coerced into Integer", operand_name(vm, y)))
+    coerce_failed(vm, a, "Integer")
 }
 
 fn int_cmp(vm: &mut Vm, a: &Args, op: &str, f: fn(Ordering) -> bool) -> Result {
@@ -4431,7 +4550,7 @@ fn int_cmp(vm: &mut Vm, a: &Args, op: &str, f: fn(Ordering) -> bool) -> Result {
         if let Some(r) = coerce_op(vm, a, op) {
             return r;
         }
-        return err(ClassId::ARGUMENT_ERROR, format!("{}: coercion was not possible", cmp_failed_head(vm, x, y)));
+        return err(ClassId::ARGUMENT_ERROR, format!("{}: coercion was not possible", cmp_failed_head(vm, vm.recv(a), vm.arg(a, 0))));
     }
     Ok(Value::bool(f(x.fix_cmp(y))))
 }
