@@ -10,7 +10,7 @@
 
 ## いまの作業と次
 
-- [ ] `[P1][L]` 要旨: インライン化（O6、docs/jit-inline.md、docs/jit-opt.md 4.5）。小さいメソッドの inline 化が branch jitinline で merge の直前。次は `yield` と literal の block、その次に `times` / `each` / `map`。builtin が呼ぶ block は 1 回約 129 命令で、`BlockCall` を使うのは引数 1 個の 5 つだけ（旧 L40・L56 (1)・L57 (1)(2)）。
+- [ ] `[P1][L]` 要旨: インライン化（O6、docs/jit-inline.md、docs/jit-opt.md 4.5）。小さいメソッドの inline 化が branch jitinline で merge の直前。次は `yield` と literal の block、その次に `times` / `each` / `map`。段 1〜3（メソッド）の残り: 複製した本体に足せるのは定数・`Integer#>>`・省略可能な引数・`Class#new`・中に残る call と `send(:sym)`、`render_pixel`（55 op、Optcarrot の call の 16 %）。再帰は対象外。builtin が呼ぶ block は 1 回約 129 命令で、`BlockCall` を使うのは引数 1 個の 5 つだけ（旧 L40・L56 (1)・L57 (1)(2)）。
 - [ ] `[P1][M]` 要旨: alloc_small で負けている（sp4: 0.481 秒、YJIT 0.373・ZJIT 0.317・monoruby 0.301）。開発機の命令数は `--jit` 9.14G（確認 12-24。ZJIT 6.13G）。残りは割り当てではなく String の builtin の本体と send の経路: 1 回あたり `+` 約 1,300 命令・`<<` 約 950・`dup` 約 1,000・式展開 約 975・`size` 約 90。次: bytes を heap の block に直接書く速い道、その後 `<<` / `+` / `size` を機械語に（旧 L35）。
 - [ ] `[P1][M]` 要旨: Optcarrot の monoruby との差の内訳を取る（sp4: 397.6 fps 対 1335.9）。何が 3 倍なのかをまだ調べていない。garuby の側で分かっている残り（開発機 13.17G 命令、jit4-send の後）: builtin の send、`block_yield`・`jit_yield`、512 要素以上の Array への `<<`、定数（旧 L39）。
 - [ ] `[P1][M]` 要旨: 同じ object の検査と読みの使い回し（O5 の後半、docs/jit.md 5.14「Not done」）。いまは op ごとに shape / class を検査して、外れたら helper に行くので、後ろのコードが検査の結果に頼れない。検査を KASSAN の guard にして `jit/opt/` の事実にする。あわせて、block の body と `Jit::poly` の関数の `self` の検査、`cmp dword [m], imm`、cold な呼び出しをまたぐ値の slot との出し入れ（旧 L33）。
