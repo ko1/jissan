@@ -106,3 +106,8 @@ nil
 "ZeroDivisionError: divided by 0"
 "ZeroDivisionError: divided by 0"
 [0, 0, :eight, 36, 100, 100, 1, 0, -4, 0]
+[12, 1.5, "obj", 90]
+[12, 1.5, "obj", 50]
+[nil, nil, nil, 0]
+12
+"obj"

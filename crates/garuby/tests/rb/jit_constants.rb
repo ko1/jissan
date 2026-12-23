@@ -186,3 +186,29 @@ class Integer
   def %(o) = o == 8 ? :eight : old_mod(o)
 end
 p mods(100)
+
+# a constant read in a loop and used only after it, as the loop's own body is left
+LEN = 12
+RAT = 1.5
+OBJ = "obj"
+def after_loop(n)
+  i = 0
+  a = b = c = nil
+  while i < n
+    a = LEN
+    b = RAT
+    c = OBJ
+    i += 1
+    break if i == 90
+  end
+  [a, b, c, i]
+end
+p after_loop(100), after_loop(50), after_loop(0)
+j = 0
+k = l = nil
+while j < 100
+  k = LEN
+  l = OBJ
+  j += 1
+end
+p k, l
