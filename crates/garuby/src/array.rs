@@ -372,7 +372,7 @@ fn array(vm: &mut Vm) {
             let sep = sep.to_vec();
             return join(vm, &a, &sep);
         }
-        if !x.is_fixnum() && let Some(sep) = check_funcall_arg(vm, &a, 0, "to_str", false)? && sep != Value::NIL {
+        if let Some(sep) = check_funcall_arg(vm, &a, 0, "to_str", |_| [])? && sep != Value::NIL {
             let Some(bytes) = vm.string_bytes(sep) else {
                 let from = operand_name(vm, vm.arg(&a, 0));
                 let got = operand_name(vm, sep);

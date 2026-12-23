@@ -344,7 +344,28 @@ fn kernel(vm: &mut Vm) {
                 let (class, msg) = (vm.arg(&a, 0), vm.arg(&a, 1));
                 vm.send(class, intern("new"), &[msg], a.top())?
             }
-            _ => return err(ClassId::NOT_IMPLEMENTED_ERROR, "raise with a backtrace"),
+            3 => {
+                vm.load_ext_for(intern("exception"), a.top())?;
+                let Some(e) = check_funcall_arg(vm, &a, 0, "exception", |vm| [vm.arg(&a, 1)])? else {
+                    return raise_caused(vm, ClassId::TYPE_ERROR, "exception class/object expected", a.top());
+                };
+                if !vm.heap.is_a(e, HeapKind::Exception) {
+                    return raise_caused(vm, ClassId::TYPE_ERROR, "exception object expected", a.top());
+                }
+                let bt = vm.arg(&a, 2);
+                vm.push_root(e);
+                let result = vm.send(e, intern("set_backtrace"), &[bt], a.top());
+                let e = vm.pop_root();
+                result?;
+                if vm.arg(&a, 2) == Value::NIL && vm.get_ivar(e, backtrace_sym()) == Value::NIL {
+                    // An explicit nil asks the raise to capture fresh frames.
+                    vm.remove_ivar(e, backtrace_sym());
+                    vm.remove_ivar(e, intern("__backtrace_locations"));
+                    vm.heap.external_mut::<ExceptionData>(e).unwrap().backtrace.clear();
+                }
+                e
+            }
+            _ => return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {argc}, expected 0..3)")),
         };
         if vm.heap.is_a(e, HeapKind::Exception) {
             // Read after the `new` above: a collection moves the objects.
@@ -3209,20 +3230,23 @@ fn rational_load(vm: &mut Vm, a: &Args, name: &str) -> Result {
     vm.send_kw(recv, intern(name), &args, a.blk, a.kw, a.top())
 }
 
-/// `rb_check_funcall` on an argument, with either no arguments or the builtin's receiver.
-pub(crate) fn check_funcall_arg(vm: &mut Vm, a: &Args, i: usize, name: &str, pass_recv: bool) -> Result<Option<Value>> {
+/// `rb_check_funcall` on an argument. Read the call's values again after the response checks.
+pub(crate) fn check_funcall_arg<const N: usize>(vm: &mut Vm, a: &Args, i: usize, name: &str, argv: impl Fn(&Vm) -> [Value; N]) -> Result<Option<Value>> {
     let mid = intern(name);
-    let call = |vm: &mut Vm| {
-        let argv = [vm.recv(a)];
-        vm.send(vm.arg(a, i), mid, &argv[..usize::from(pass_recv)], a.top())
-    };
+    let call = |vm: &mut Vm| vm.send(vm.arg(a, i), mid, &argv(vm), a.top());
     let class = vm.class_of(vm.arg(a, i));
     let respond_to = intern("respond_to?");
     let mut responds = false;
     if let Some(m) = vm.lookup(class, respond_to)
         && !matches!(m, Method::Builtin(_, _, ClassId::KERNEL, n) if n == respond_to)
     {
-        responds = vm.call(m, vm.arg(a, i), &[Value::symbol(mid), Value::TRUE], NO_BLOCK, a.top())?.truthy();
+        let argc = match crate::method::entry_arity(vm, m) {
+            1 => 1,
+            n if n > 2 => return err(ClassId::ARGUMENT_ERROR, format!("respond_to? must accept 1 or 2 arguments (requires {n})")),
+            _ => 2,
+        };
+        let args = [Value::symbol(mid), Value::TRUE];
+        responds = vm.call(m, vm.arg(a, i), &args[..argc], NO_BLOCK, a.top())?.truthy();
         if !responds {
             return Ok(None);
         }
@@ -3247,7 +3271,8 @@ pub(crate) fn check_funcall_arg(vm: &mut Vm, a: &Args, i: usize, name: &str, pas
         return Ok(None);
     }
     match call(vm) {
-        Err(e) if !responds && vm.subclass_of(e.class, ClassId::NO_METHOD_ERROR) => Ok(None),
+        Err(e) if !responds && vm.subclass_of(e.class, ClassId::NO_METHOD_ERROR)
+            && vm.lookup(vm.class_of(vm.arg(a, i)), mid).is_none() => Ok(None),
         r => r.map(Some),
     }
 }
@@ -3258,7 +3283,7 @@ pub(crate) fn check_funcall_arg(vm: &mut Vm, a: &Args, i: usize, name: &str, pas
 #[inline(never)]
 pub(crate) fn coerce_op(vm: &mut Vm, a: &Args, op: &str) -> Option<Result> {
     let relop = matches!(op, "<" | "<=" | ">" | ">=");
-    let pair = match check_funcall_arg(vm, a, 0, "coerce", true) {
+    let pair = match check_funcall_arg(vm, a, 0, "coerce", |vm| [vm.recv(a)]) {
         Ok(Some(Value::NIL)) if relop || op == "<=>" => return None,
         Ok(pair) => pair?,
         Err(e) => return Some(Err(e)),
@@ -4007,7 +4032,7 @@ fn to_int_arg(vm: &mut Vm, a: &Args, i: usize) -> Result {
     if vm.is_integer(v) {
         return Ok(v);
     }
-    let r = check_funcall_arg(vm, a, i, "to_int", false)?;
+    let r = check_funcall_arg(vm, a, i, "to_int", |_| [])?;
     let from = || operand_name(vm, vm.arg(a, i));
     match r {
         Some(r) if vm.is_integer(r) => Ok(r),

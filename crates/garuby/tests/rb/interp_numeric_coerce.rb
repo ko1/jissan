@@ -32,6 +32,20 @@ def o.coerce(_)
 end
 check { 1 + o }
 
+class ReportedCoercion < IndirectCoercion
+  def respond_to?(name)
+    "allocate".dup
+    name == :coerce
+  end
+
+  private
+
+  def respond_to_missing?(name, include_private)
+    name == :coerce && include_private
+  end
+end
+p((2**65) - ReportedCoercion.new)
+
 def o.coerce(_) = nil
 check { 1 <=> o }
 check { (2**64) < o }

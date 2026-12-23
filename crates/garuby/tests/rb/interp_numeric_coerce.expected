@@ -6,6 +6,7 @@ NoMethodError: undefined method '*' for an instance of Symbol
 [18446744073709551616, 2.7670116110564327e+19]
 TypeError: Object can't be coerced into Integer
 NoMethodError: inside coerce
+18446744073709551616
 nil
 ArgumentError: comparison of Integer with Object failed: coercion was not possible
 TypeError: coerce must return [x, y]
