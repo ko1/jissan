@@ -16,7 +16,9 @@ ruby tools/jitfuzz/reduce.rb --garuby $G --mode jit1 --match 'TypeError' found.r
 
 `run.rb` writes `log.txt` (one line per finding: seed, class, mode, key), `summary.txt` (the
 findings grouped by key) and `found/<class>/<seed>.rb` with a `.txt` report.  A seed means
-something only together with the commit of `gen.rb`.  Limits: 2 jobs at most, 10 s and 1 GiB
+something only together with the commit of `gen.rb` and `focus.rb`: a change of either
+changes the programs (2026-12-23 JST: `focus.rb` was added, and 30 % of the seeds became focused programs; the
+others are what they were before).  Limits: 2 jobs at most, 10 s and 1 GiB
 resident per run (no address-space limit: each fiber of garuby reserves 32 MiB); run the whole thing under `systemd-run ... timeout` as any test here.
 
 ## Modes (lib.rb `MODES`)
@@ -50,7 +52,72 @@ stdout, the exit status and stderr are compared between garuby's modes; stdout a
 The key of a finding is its first differing pair of lines with the digits blanked, so one
 cause mostly has one key.
 
-## What is generated (gen.rb)
+## What is generated
+
+30 % of the seeds are focused programs (focus.rb; `family=` in their first line names the
+pieces), the others are of the grammar of gen.rb.
+
+### Focused programs (focus.rb)
+
+One to three pieces, each a hot loop of 45 to 120 turns (`while`, `times`, `Range#each`,
+`Array#each`, or a method, at times in a Fiber) that calls small methods and prints the value or
+the exception of every turn, with up to three changes of the world at a turn (1, 2, 4, 28..34,
+40..42; in the loop's own code or in a proc).  Half of the small methods have the thing they are
+about in a `begin` whose `rescue` / `else` / `ensure` / `retry` reads locals that nothing else reads
+(`site_body`).
+
+* `construct`: one to three classes, at times each other's superclass, with a random `initialize`:
+  0..3 parameters, optional, rest, keyword, block; variables set in different orders and only
+  for some arguments, more than 16 of them; `raise`, `return`, `yield`, `super` in its forms.
+  Sites with the right and at times a wrong number of arguments, a splat, a block, `send(:new)`,
+  one site for several classes.  Changes: `initialize` / `new` redefined, removed, prepended,
+  private, also from inside a running `initialize`; the constant given another class; the object
+  frozen.  `tree`: small trees made and walked again and again.
+* `literals`: Arrays of 0..12 elements, Strings of 0..40 bytes and interpolations (around the
+  sizes made in line), with Floats, thrown away or kept, changed after they were made.
+* `locations`: labels and lines of `caller_locations` in `initialize`, a method, a block, through
+  `new`, `new { }`, `send(:new)`, `map`, `method(:new)`, `yield`.
+* `dispatch`: `send` / `__send__` / `public_send` of a name from an Array or a Hash (Symbols, a
+  String, names that do not exist), to `self` and to another object, one to three classes; the
+  methods are public, private, protected, raise for some arguments, take optional / rest / keyword
+  arguments, return from a block, throw, have 20 registers, send on.  Changes: undefined,
+  removed, redefined, aliased, made private, `send` itself redefined, `method_missing`, a
+  singleton method, `prepend`, new classes at the site.
+* `yields`: `yield` in its forms to blocks that raise, `break`, `next` for some arguments or from a turn
+  on, in a function or in a method that also calls `self`, to which the block may give a singleton
+  class.
+* `receivers`: one call site (a method or an `attr_*`) whose receivers grow to 2..6 classes.
+* `struct`: readers, writers, `[]` by name and number (also out of range), `==`, `to_a`, splat,
+  patterns, `dup`, a subclass; readers redefined (then `no-oracle`: see found/interp_focus.rb).
+* `recursion`: 500..3,000 levels, direct, mutual, by `send`, a block, `yield`, `new`, with
+  `ensure`; an exception or a redefinition at the bottom; endless recursion rescued as
+  SystemStackError, after which the same methods run on; no depth is printed.
+* `branches`: `case` in a `while` with Integers, Symbols, Classes, Ranges, a lambda, a splat,
+  an object with its own `===`; `||=`, `&&=`, multiple assignment, `next` / `break`.
+* `mixins`: a class with Comparable, one with Enumerable.
+* `fibers`: a Fiber, an external Enumerator, `catch` / `throw`, `define_method` and
+  `instance_exec`, all in one loop, past the end of both.
+* `hash_keys`: default values and procs, keys of all kinds (also Strings changed after), reading
+  in `each`, `delete`, `delete_if`, `shift`, a subclass, a frozen Hash.
+
+Paths reached with `--jit` (of 40 programs of each piece, `GARUBY_JIT_STATS=1` and
+`--jit-dump=kassan,tossan`, 860b1bd): a loop's own body (OSR) in 31..40 (`recursion`: 0, it has
+no such loop), a body patched by a redefinition in 36..40, `new` made in line in 40 of `tree`,
+19 of `construct`, 17 of `recursion`, native calls in 27 of `construct`, 29 of `dispatch`, 24 of
+`receivers`, 12 and more of the others.
+
+What finds known bugs (2026-12-23, seeds 950001..950600, about 180 of them focused; the binaries
+before the fixes, class `jit`): ef740f8 (`yield` in a `begin`, loops of `attr_*` only, `self` that gets a
+singleton class) 54 seeds, 3 of them focused (all `yields`; the first is 950292), the others by
+the grammar of gen.rb (`st_tryyield`, `try_driver`, `attr_driver`, `self_driver`); 7bf8629 (a native
+`send` in a `begin`, tests/rb/jit_send_symbol.rb 25) 59 seeds, the one that is new against ef740f8
+in a focused program is 950430 (`dispatch`).  Of 300 programs of one piece: `yields` 18 on ef740f8,
+`dispatch` 9 on 7bf8629; `construct`, `receivers`, `struct` and `dispatch` 0 on ef740f8.  So for the last
+two shapes of ef740f8 the focused programs are no substitute for the grammar.  On 9eaa7f3: seeds
+970001..970600 clean 596, interp 4; 1,500 focused programs (`PCT = 100`, 980001..981500) clean 1,499,
+interp 1.
+
+### The grammar of gen.rb
 
 Two to six functions, up to three classes, and one to three driver loops that call a function
 70 to 220 times (more than twice the JIT threshold: the loop itself is compiled at its 30th turn, OSR) with arguments from a "warm" pool (one type; in a quarter of the programs other
@@ -114,13 +181,16 @@ are only ever wrapped, never replaced.
   printed once (frames of builtins written in C carry the caller's line).
 * Methods garuby does not have (`Hash#<`, `Range#clamp`, `raise` with a backtrace, ...) show as
   `interp` findings with a NoMethodError / NotImplementedError key.
+* Focused programs avoid what found/interp_focus.rb shows (a block of `Hash#delete`, `Hash#dig` with a
+  redefined `[]`, `new` of a class of `Struct.new` redefined, equal elements in `sort`, whose order
+  is not specified).
 * The generator avoids, and so does not cover: object ids, addresses, `hash` values, time,
   randomness, the order of anything unordered, Struct, Regexp, refinements, threads, deep
   recursion to a SystemStackError, `ObjectSpace`, frozen string literals.
 
 ## Files
 
-`gen.rb` generator, `lib.rb` modes / running / classifying, `run.rb` many seeds, `one.rb` one
+`gen.rb` and `focus.rb` generator, `lib.rb` modes / running / classifying, `run.rb` many seeds, `one.rb` one
 program, `reduce.rb` reducer (whole constructs, then their wrapping, single lines, operands of
 parenthesized operators, loop bounds, statement modifiers), `found/` reduced findings with the
 outputs of each side.
