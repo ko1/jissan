@@ -833,3 +833,5 @@ puts [1,2].sum
 - [x] `Integer#>>`・`even?`・`odd?`・`zero?`・`-@`・`~`・`succ`・`pred` を命令に（④）。
 - [x] `[P1][M]` 定数の読みを patch point の下で（⑤、O7 の残り、旧 L32 (1)・L36）。`x % 2**k`・`x / 2**k` は除算なし。
 - [x] `case` / `when`（lead 2026-12-24）: BASSAN に `opt_eqq` を足した。
+- [x] 親クラスに `prepend` した module の定数（rev-oc5 2026-12-24）: `module X; K = :x; end; class P; K = :p; end; class I < P; end; P.prepend(X); I::K` #=> `:p` (expected: `:x`)。`Vm::const_ancestors` が、親でも自分を prepend より先に見ていた。
+- [x] `Integer#next`: `1.next` #=> NoMethodError (expected: 2)。

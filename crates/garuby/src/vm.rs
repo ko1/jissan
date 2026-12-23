@@ -1828,7 +1828,9 @@ impl<'p> Vm<'p> {
     /// `Module#const_source_location`: `None` if there is no such constant, `Some(None)` for a
     /// builtin one (no place), else the file and line of its (last) assignment.
     pub(crate) fn const_source_location(&self, c: ClassId, name: Sym, inherit: bool) -> Option<Option<(String, u32)>> {
-        let mut from = if inherit { self.const_ancestors(c) } else { vec![c] };
+        // (each class before its prepends, the superclasses too: CRuby's rb_const_location_from
+        // is not rb_const_search)
+        let mut from = if inherit { self.const_order(c, true) } else { vec![c] };
         if inherit && self.classes[c.0 as usize].is_module {
             from.push(ClassId::OBJECT);
         }
@@ -1836,15 +1838,22 @@ impl<'p> Vm<'p> {
         Some(self.const_places.get(&(k, name)).map(|&(file, line)| (self.files[file as usize].clone(), line)))
     }
 
-    /// The classes and modules a constant is looked up in from `c`: a class before its prepends
-    /// (CRuby looks from the class, not its origin).
-    pub(crate) fn const_ancestors(&self, c: ClassId) -> Vec<ClassId> {
+    /// The classes and modules a constant is looked up in from `c`: `c` before its own prepends
+    /// (CRuby looks from the class, not its origin), a superclass after its own.
+    pub(crate) fn const_ancestors(&self, c: ClassId) -> Vec<ClassId> { self.const_order(c, false) }
+
+    fn const_order(&self, c: ClassId, own_first: bool) -> Vec<ClassId> {
         let mut out = Vec::new();
         let mut class = Some(c);
         while let Some(c) = class {
             let k = &self.classes[c.0 as usize];
-            out.push(c);
-            out.extend(&k.prepends);
+            if own_first || out.is_empty() {
+                out.push(c);
+                out.extend(&k.prepends);
+            } else {
+                out.extend(&k.prepends);
+                out.push(c);
+            }
             out.extend(&k.includes);
             class = k.superclass;
         }

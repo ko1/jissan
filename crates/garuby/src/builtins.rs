@@ -1278,6 +1278,7 @@ fn integer(vm: &mut Vm) {
         })
     });
     vm.def(int, "succ", 0, |vm, a| int_unary(vm, &a, "succ", |n| n + 1));
+    vm.def(int, "next", 0, |vm, a| int_unary(vm, &a, "next", |n| n + 1));
     vm.def(int, "pred", 0, |vm, a| int_unary(vm, &a, "pred", |n| n - 1));
     vm.def(int, "abs", 0, |vm, a| int_unary(vm, &a, "abs", i128::abs));
     vm.def(int, "even?", 0, |vm, a| int_pred(vm, &a, "even?", |n| n % 2 == 0));
@@ -4076,29 +4077,16 @@ fn const_name_ok(s: &str) -> bool {
 /// The constant `name` of `c`: with `inherit`, of its ancestors too; `first` (rb_const_get) also
 /// Object's for a module, else (rb_const_get_from) not past Object unless `c` is Object.
 fn const_lookup(vm: &Vm, c: ClassId, sym: Sym, inherit: bool, first: bool) -> Option<Value> {
-    // A class or module, then its prepends and includes (already expanded), as rb_const_get.
-    fn with_includes(vm: &Vm, k: ClassId, sym: Sym) -> Option<Value> {
-        let class = &vm.classes[k.0 as usize];
-        std::iter::once(k).chain(class.prepends.iter().copied()).chain(class.includes.iter().copied()).find_map(|m| vm.classes[m.0 as usize].constants.get(&sym).copied())
+    let get = |k: ClassId| vm.classes[k.0 as usize].constants.get(&sym).copied();
+    // (most are the class's own)
+    if let Some(v) = get(c) {
+        return Some(v);
     }
-    let mut found = vm.classes[c.0 as usize].constants.get(&sym).copied();
-    let mut class = vm.classes[c.0 as usize].superclass;
-    if inherit {
-        found = with_includes(vm, c, sym);
-        while found.is_none()
-            && let Some(k) = class
-        {
-            if !first && k == ClassId::OBJECT {
-                break;
-            }
-            found = with_includes(vm, k, sym);
-            class = vm.classes[k.0 as usize].superclass;
-        }
-        if found.is_none() && first && vm.classes[c.0 as usize].is_module {
-            found = vm.classes[ClassId::OBJECT.0 as usize].constants.get(&sym).copied();
-        }
+    if !inherit {
+        return None;
     }
-    found
+    let object = first && vm.classes[c.0 as usize].is_module;
+    vm.const_ancestors(c).into_iter().take_while(|&k| first || k != ClassId::OBJECT || c == ClassId::OBJECT).find_map(get).or_else(|| if object { get(ClassId::OBJECT) } else { None })
 }
 
 /// The warning of a deprecated constant read by `const_get` (it calls into Ruby: the caller reads the value after it).

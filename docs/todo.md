@@ -127,7 +127,6 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P3][S]` 要旨: 定数の一覧（確認 12-24）: 遅く作る `Math`・`Mutex` などが `Object.constants` / `const_defined?` に出ない。`defined?(RbConfig)`・`defined?(Mutex)` が nil。自前の `const_missing` があると private な定数への参照の扱いが違う。`Warning[:deprecated]` を立てた `deprecate_constant` の参照は NotImplementedError（旧 L81・L122 (b)・L354）。
 - [ ] `[P3][S]` 要旨: `respond_to?` を上書きした object への暗黙の変換。`method_missing` の `to_ary` を見ず、上書きした `respond_to?` を先に呼ばない（確認 12-24）（旧 L3 (4)・L237 (2)）。
 - [ ] `[P3][S]` 要旨: メソッドの中の引数なしの `private` が既定の可視性に効かない扱い（CRuby は警告して private にする例があった、確認 12-24）、内部の source を読んでいる間の利用者の `def` の扱い、builtin からの呼び出しの可視性、`Proc` の `break` の生存の判定（同じリテラルの後の呼び出しに break しうる）、パターンの要素の読みで再定義した `[]` を呼ばないこと（最後の 3 つは確かめていない）（旧 L131・L257・L301・L306・L307）。
-- [ ] `[P3][S]` 要旨: `Integer#next` が無い（oc-5 2026-12-24）。`1.next` #=> NoMethodError (expected: 2)。
 - [ ] `[P3][S]` 要旨: Float の Range と NaN（oc-5 2026-12-24、CRuby master）。`(6.5..7.5) === Float::NAN` #=> `false` (expected: `ArgumentError: comparison of Float with NaN failed: comparator returned nil`)。`cover?`・`include?`・`1.5..`・`..1.5` も。Integer の Range は両方 false。
 - [ ] `[P3][S]` 要旨: Regexp が `to_str` を呼ばない（oc-5 2026-12-24）。`class A; def to_str = "abc"; end; /b/ === A.new` #=> `false` (expected: `true`)、`/b/ =~ A.new` #=> `TypeError` (expected: 1)。
 - [ ] `[P3][S]` 要旨: `case x when 1` で `x.==` が例外を投げたときの backtrace に `Kernel#===` と `Integer#==` の 2 段が出る（expected: `Integer#===` の 1 段。oc-5 2026-12-24）。

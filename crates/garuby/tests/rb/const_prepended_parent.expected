@@ -1,0 +1,26 @@
+["p", "p", "p", "p", "p", "p", "p", "p", "p", "g", "g", "NameError: uninitialized constant I::ONLY", "NameError: uninitialized constant I::ONLY", "p", "p"]
+["x", "x", "x", "x", "x", "x", "p", "p", "p", "g", "g", "x_only", "x_only", "x", "p"]
+[:K, :ONLY]
+[:K, :ONLY]
+false
+["y", "y", "y", "y", "y", "y", "p", "p", "p", "g", "g", "x_only", "x_only", "y", "p"]
+["y", "y", "y", "y", "y", "y", "p", "p", "p", "g", "g", "x_only", "x_only", "y", "p"]
+["own", "own", "own", "own", "own", "own", "p", "p", "p", "g", "g", "x_only", "x_only", "own", "p"]
+["i", "i", "i", "i", "own", "own", "p", "p", "p", "g", "g", "x_only", "x_only", "i", "p"]
+1
+2
+2
+3
+[:n, :n]
+:n
+:n
+:m
+2
+0
+4611686018427387904
+18446744073709551617
+:next
+0
+8
+4611686018427387904
+"ba"
