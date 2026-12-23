@@ -344,7 +344,7 @@ fn jit_counters() {
     assert_eq!(line("loop  <main> (-e:8)"), "2", "{err}");
     // At the threshold a function is compiled and counts no more, and so is a loop (its body
     // is entered at once: docs/jit.md 5.11); the loop of 2 turns is not.
-    let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=5", "-e", src], &[("GARUBY_JIT_STATS", "2")]);
+    let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=5", "-e", src], &[("GARUBY_JIT_STATS", "2"), ("GARUBY_JIT_INLINE", "0")]);
     assert!(ok && out == "7\n", "{out}{err}");
     assert!(err.starts_with("jit: on, threshold 5, 64 MiB of code; compiled 3 functions, ") && err.contains(" bytes; 0 not compiled\n"), "{err}");
     assert!(err.contains("jit: loops' bodies: 1 made, 1 entered by their loop_head now\n"), "{err}");
@@ -355,7 +355,7 @@ fn jit_counters() {
     let hot = |l: &str| -> u32 { err.lines().find(|x| x.starts_with(l)).and_then(|x| x.split(" entered, ").nth(1)).and_then(|x| x.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("no {l}: {err}")) };
     assert!(hot("jit: functions: ") == 2 && hot("jit: loops: ") == 1, "{err}");
     // The environment's switches are the same.
-    let (_, err2, ok) = garuby_env(&["-e", src], &[("GARUBY_JIT", "1"), ("GARUBY_JIT_THRESHOLD", "5"), ("GARUBY_JIT_STATS", "2")]);
+    let (_, err2, ok) = garuby_env(&["-e", src], &[("GARUBY_JIT", "1"), ("GARUBY_JIT_THRESHOLD", "5"), ("GARUBY_JIT_STATS", "2"), ("GARUBY_JIT_INLINE", "0")]);
     assert!(ok && err2 == err, "{err2}\n{err}");
     let (out, err, ok) = garuby_env(&["-e", src], &[("GARUBY_JIT_STATS", "1")]);
     assert!(ok && out == "7\n" && err == "jit: off\n", "{out}{err}");
@@ -379,7 +379,7 @@ fn jit_counters() {
 #[test]
 fn jit_profile() {
     let src = "def f(a, b) = a + b\ndef g(a, b) = a + b\ndef m(a, b) = a + b\n12.times { f(1.5, 2.5); g(1, 2); m(1.5, 2) }\np f(1.5, 2.5), g(1, 2), g(1.5, 2)";
-    let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=5", "--jit-dump=kassan", "-e", src], &[("GARUBY_JIT_STATS", "1")]);
+    let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=5", "--jit-dump=kassan", "-e", src], &[("GARUBY_JIT_STATS", "1"), ("GARUBY_JIT_INLINE", "0")]);
     assert!(ok && out == "4.0\n3\n3.5\n", "{out}{err}");
     let kassan = |name: &str| err.split("; kassan of ").filter(|k| k.contains(&format!("\nfunc {name}\n"))).map(|k| k.to_string()).collect::<Vec<_>>();
     let (f, g, m) = (kassan("f"), kassan("g"), kassan("m"));
@@ -436,6 +436,39 @@ fn jit_native_calls() {
     let (out, err, ok) = garuby_env(&["--jit", "-e", src], &[("GARUBY_JIT_STATS", "1")]);
     assert!(ok && out == "1\n", "{out}{err}");
     assert!(err.contains("jit: native calls: 0 sites in bodies not patched, 0 cells; 0 bodies patched\n"), "{err}");
+}
+
+/// Small methods inlined (docs/jit-inline.md): the clone and its callee's in the dump, no call
+/// left; tests/rb/jit_inline.rb does leave inside clones, has callees finished by the
+/// interpreter, and gives up what leaves too often; the switch.
+#[test]
+fn jit_inline() {
+    let src = "class V\n  def initialize = @a = 3\n  def get = @a\n  def twice(x) = x * 2 + get\nend\ndef f(v, n)\n  s = i = 0\n  while i < n\n    s += v.twice(i) + 1\n    i += 1\n  end\n  s\nend\np f(V.new, 100)";
+    let calls = |err: &str, name: &str| err.rsplit("; opt of ").find(|k| k.contains(&format!("\nfunc {name}\n"))).unwrap_or_else(|| panic!("no {name}: {err}")).to_string();
+    let (out, err, ok) = garuby_env(&["--jit", "--jit-dump=kassan", "-e", src], &[]);
+    assert!(ok && out == "10300\n", "{out}{err}");
+    let k = calls(&err, "f");
+    assert!(!k.contains(" = call c") && k.contains("guard_class v") && k.contains("guard_room 2") && k.contains("heap GetIvar"), "{k}");
+    assert!(k.contains("inlined: func") && k.contains("inlined:   func") && k.contains(" f1: func") && k.contains(" f2: func"), "{k}");
+    let (out, err, ok) = garuby_env(&["--jit", "--jit-dump=kassan", "-e", src], &[("GARUBY_JIT_INLINE", "0")]);
+    assert!(ok && out == "10300\n" && calls(&err, "f").contains(" = call c") && !err.contains("inlined:"), "{out}{err}");
+    // What the program that compares the outputs went through.
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rb/jit_inline.rb");
+    let count = |err: &str, what: &str| -> u32 {
+        let line = err.lines().find(|l| l.starts_with("jit: inlined: ")).unwrap_or_else(|| panic!("{err}"));
+        let before = line.split(what).next().unwrap().trim_end().rsplit([' ']).next().unwrap();
+        before.parse().unwrap_or_else(|_| panic!("{what}: {line}"))
+    };
+    let (_, err, ok) = garuby_env(&["--jit", path], &[("GARUBY_JIT_STATS", "1")]);
+    assert!(ok && count(&err, "sends, and") >= 30 && count(&err, "in their callees") >= 10, "{err}");
+    assert!(count(&err, "exits before one") >= 5 && count(&err, "inside;") >= 30 && count(&err, "callees finished") >= 5, "{err}");
+    // A clone that is always finished by the interpreter, and one that always leaves: calls.
+    let src = "def w(x) = x\ndef g(x, y)\n  return w(*[x]) if y\n  x\nend\ndef h(x, y) = g(x, y)\nh(1, true)\n40.times { h(1, nil) }\n3000.times { h(1, true) }\np h(2, 1)";
+    let (out, err, ok) = garuby_env(&["--jit", "-e", src], &[("GARUBY_JIT_STATS", "1")]);
+    assert!(ok && out == "2\n" && (100..=300).contains(&count(&err, "callees finished")) && count(&err, "functions not inlined") == 1, "{err}");
+    let src = "def g(x) = x + 1\ndef h(x) = g(x)\n40.times { h(1) }\n3000.times { h(1r) }\np h(1r)";
+    let (out, err, ok) = garuby_env(&["--jit", "-e", src], &[("GARUBY_JIT_STATS", "1")]);
+    assert!(ok && out == "(2/1)\n" && (100..=200).contains(&count(&err, "inside;")) && err.contains("; 0 functions left to the interpreter"), "{err}");
 }
 
 /// A plain `yield` calls the block's body natively (docs/jit.md 5.10): `each2`'s two sites
