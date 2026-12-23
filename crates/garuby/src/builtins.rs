@@ -4078,7 +4078,16 @@ fn to_int_arg(vm: &mut Vm, a: &Args, i: usize) -> Result {
 }
 
 /// `NUM2LONG` converts a Float directly and calls `to_int` for other non-Integers.
+#[inline]
 pub(crate) fn num2long(vm: &mut Vm, a: &Args, i: usize) -> Result<i64> {
+    let v = vm.arg(a, i);
+    if v.is_fixnum() {
+        return Ok(v.as_fixnum());
+    }
+    num2long_slow(vm, a, i)
+}
+
+fn num2long_slow(vm: &mut Vm, a: &Args, i: usize) -> Result<i64> {
     if let Some(d) = vm.float_of(vm.arg(a, i)) {
         if (i64::MIN as f64..-(i64::MIN as f64)).contains(&d) {
             return Ok(d as i64);
