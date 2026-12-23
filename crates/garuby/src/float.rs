@@ -18,6 +18,7 @@ impl Vm<'_> {
     }
 
     pub(crate) fn new_float(&mut self, d: f64) -> Value {
+        gc_point!(self);
         match Value::flonum(d) {
             Some(v) => v,
             None => self.new_float_object(d),
@@ -304,6 +305,7 @@ fn frexp(x: f64) -> (f64, i32) {
 }
 
 pub fn to_integer(vm: &mut Vm, d: f64) -> Result {
+    gc_point!(vm);
     if d.is_nan() {
         return err(ClassId::FLOAT_DOMAIN_ERROR, "NaN");
     }

@@ -31,6 +31,7 @@ impl Vm<'_> {
 
     /// The Integer of `b`: a Fixnum if it fits.
     pub(crate) fn new_integer(&mut self, b: BigInt) -> Value {
+        gc_point!(self);
         if let Some(v) = b.to_i64().and_then(Value::fixnum) {
             return v;
         }
@@ -38,6 +39,7 @@ impl Vm<'_> {
     }
 
     pub(crate) fn new_integer_i128(&mut self, n: i128) -> Value {
+        gc_point!(self);
         match i64::try_from(n).ok().and_then(Value::fixnum) {
             Some(v) => v,
             None => {

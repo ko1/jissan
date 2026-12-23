@@ -3715,6 +3715,7 @@ impl<'p> Vm<'p> {
 
     /// The block `h` as a Proc; the block of its method (`yield` in it) is a Proc too.
     pub(crate) fn block_to_proc(&mut self, h: Blk) -> Value {
+        gc_point!(self);
         if h == NO_BLOCK {
             return Value::NIL;
         }
