@@ -321,6 +321,8 @@ under `GARUBY_GC_STRESS=1 GARUBY_GC_BACKING=fresh-ranges` and equals CRuby after
 | builtins.rs `Module#const_set` | the value returned, after `Warning.warn` | reading | yes |
 | structs.rs `struct_build` | `keyword_init`, after the allocation of the members' Array | reading | no: struct.rb passes only `true` / `false` / `nil` |
 | builtins.rs `Integer#chr` | the argument, after `Encoding#to_s` | STRESS_CALLS, rubyharness `cov_chr318` | no: `to_s` does not allocate, and the result (NotImplementedError) is not CRuby's |
+| builtins.rs `const_get_or_missing` (`Module#const_get` of a deprecated constant) | the value returned, after `Warning.warn` | reading (heap5-builtins) | yes (2 cases, `tests/rb/gc_root_builtins.rb`, faults on c2b696a) |
+| random.rs `random_rand` (`Random.rand` / `Random#rand`) | the argument, for the ArgumentError after its `to_int` gave 0 or less | reading (heap5-builtins) | yes (2 cases, `tests/rb/gc_root_builtins.rb`) |
 
 Read (the function, every path; "hits" are the lines of gc_audit.rb for the file):
 
@@ -359,9 +361,15 @@ Read (the function, every path; "hits" are the lines of gc_audit.rb for the file
   fiber.rs (the switch and its callers), structs.rs (`struct_build`, `lazy_stub`), bignum.rs
   (`count`).
 
-* strings.rs, proc.rs, stdio.rs, cvar.rs, env.rs, structs.rs, bignum.rs: the 43 lines of
-  `--all` viewed (class ids, file descriptors, `BigInt`s, values re-read from roots); their
-  functions without a line were not read.
+* heap5-builtins (2026-12-23, c2b696a; every function and builtin read whole, with the `&Vm` /
+  `&mut Vm` of each callee looked up to decide whether it is a GC point): builtins.rs (156
+  functions, 313 builtins), array.rs (62, 96), hash.rs (41, 44), strings.rs (8, 22), proc.rs
+  (3, 15), stdio.rs (4, 11), cvar.rs (4, 5), env.rs (3, 5), structs.rs (17, 40), bignum.rs
+  (21, 2), math.rs (29, 2), method.rs (11, 25), binding.rs (22, 15), fiber.rs (25, 7);
+  regexp_stub.rs from `fn define` on and every function that takes a `Vm` (the engine above
+  it has none); float.rs but the body of `sprintf` (read by heap4-e); random.rs but the
+  generator (no `Vm`).  bigint.rs holds no `Value` / `ObjRef` (a search).  Two leaks (the
+  table).
 
 Not read (so not audited; docs/todo.md):
 
@@ -371,13 +379,7 @@ Not read (so not audited; docs/todo.md):
   `enter_func`, `invoke_missing`, and the rest (about 280 functions; most do not hold a
   reference, which was not checked one by one).
 * jit/: the rest of rt.rs, enter.rs, osr.rs, mod.rs.
-* builtins.rs outside the list above (about 250 of the 313 builtins: the class and module
-  methods, most String methods, the Time / File / Errno stubs, Comparable / Enumerable), and
-  the `let?` lines of `--all` (145) not viewed.
-* require.rs, sclass_gc.rs; the functions without a line of the script in strings.rs,
-  proc.rs, stdio.rs, cvar.rs, env.rs, structs.rs, bignum.rs; the bodies of regexp_stub.rs,
-  float.rs, random.rs, math.rs beyond the list; array.rs and hash.rs builtins without a hit
-  (about 50 and 30).
+* require.rs, sclass_gc.rs.
 
 What the reading does not see: a reference inside a Rust struct or a closure's capture; an
 error in flight that a builtin holds while it allocates (`RubyError` has the exception object
