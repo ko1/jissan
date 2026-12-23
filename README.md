@@ -62,7 +62,9 @@ compared with CRuby's.
 
 These are the eleven programs the work was aimed at, not a sample of Ruby programs.  With
 `--jit` garuby is slower than YJIT and ZJIT on alloc_small, and slower than monoruby on
-Optcarrot, alloc_small and blocks.  Without it, garuby is slower than CRuby's interpreter on
+Optcarrot, alloc_small and blocks.  garuby has no threads and handles no signals, so its code
+never polls for interrupts, which CRuby and its JITs do at loop ends and returns: a part of the
+advantage (not measured) would go with them.  Without `--jit`, garuby is slower than CRuby's interpreter on
 binary_trees and alloc_small.  Method, spread and raw output:
 `~/ruby/src/trials/2026-12-23-garuby-jit-stage5-sp4/`.
 
