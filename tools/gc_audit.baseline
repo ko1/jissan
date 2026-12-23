@@ -354,6 +354,7 @@
 1 jit/mod.rs compile: `dump` run
 1 jit/mod.rs compile: `k` run
 1 jit/mod.rs compile: `patch_redef` run
+1 jit/mod.rs compile: `sites` run
 1 jit/mod.rs compile: `yields` run
 1 jit/mod.rs count_op: `cell` enter_jit
 1 jit/mod.rs count_op: `f` compile
