@@ -609,3 +609,72 @@ def ends(v, l, s, n)
 end
 p ends(V.new(1, 2), [1, 2, 3], "string", 700), ends(V.new(1, 2), [1, 2, 3], { 1 => 2 }, 700)
 p ends(V.new(1, 2), [1, 2, 3], SubA.new([1]), 1) rescue p $!.class
+
+# 20. after an exit: a variable that was never read before (nothing says that the callee still
+# needs `self`), a nil that no op writes; what two levels give when the inner one is finished
+class Af
+  def initialize(k) = @k = k
+  def cold(x, f)
+    y = x + 1
+    return @k if f
+    y
+  end
+  def none(x)
+    y = x + 1
+    nil
+  end
+  def inner(x, f)
+    return [KK, x].size if f
+    x
+  end
+  def outer(x, f)
+    z = inner(x, f)
+    z == 2 ? 40 : 50
+  end
+  def fill(a, b, c, d)
+    e = a + b
+    f = e + c
+    [a, b, c, d, e, f].size
+  end
+  def mix(x, y, s) = y * 2.0 + x + s.size * 0.5
+end
+def colds(o, l, f)
+  r = q = nil
+  i = 0
+  while i < l.size
+    o.fill(i, 2, 3, 4) if i % 5 == 0 # (its frame was where the clones' would be)
+    r = o.cold(l[i], f && i == l.size - 1)
+    q = o.none(l[i])
+    i += 1
+  end
+  [r, q]
+end
+def outers(o, n)
+  r = 0
+  i = 0
+  while i < n
+    r += o.outer(i, i == n - 1)
+    i += 1
+  end
+  r
+end
+3.times { colds(Af.new(:k), [1] * 60, nil) }
+p colds(Af.new(:k), [1] * 60 + [1.5], true), colds(Af.new(:k), [1] * 60 + [2**62], nil)
+p outers(Af.new(1), 60)
+def refilled(o, ys)
+  x = 1.0
+  t = 0.0
+  i = 0
+  while i < ys.size
+    s = "str#{i % 7}"
+    o.fill(s, "b", "c", s) if i % 5 == 0
+    x = x * 100.0
+    y = ys[i]
+    t = t + o.mix(x, y, s)
+    i += 1
+  end
+  [x, t, s]
+end
+120.times { refilled(Af.new(1), [0.5] * 38) }
+p refilled(Af.new(1), [0.5] * 61 + [1e250])
+p refilled(Af.new(1), [0.5] * 63 + [7])
