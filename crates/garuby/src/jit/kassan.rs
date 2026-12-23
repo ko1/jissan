@@ -108,6 +108,9 @@ pub enum Place {
     Val(u32),
     /// These bits.
     Const(u64),
+    /// The `n`-th value of the list, a `FloatArith`'s result, as its double: the exit makes
+    /// the Float (a flonum or an object), after it stored the other registers.
+    Double(u32),
 }
 
 /// Register `slot` of frame `frame` (0: the function's own; inlined callees count up) is at `place`.
@@ -306,6 +309,7 @@ impl fmt::Display for Kfunc {
                     match e.place {
                         Place::Val(n) => format!("{at} <- #{n}"),
                         Place::Const(b) => format!("{at} <- {b:#x}"),
+                        Place::Double(n) => format!("{at} <- double #{n}"),
                     }
                 })
                 .collect();
@@ -337,6 +341,8 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
     // 0: a block parameter or an interpreter's result (may be a heap reference), 1: a constant,
     // 2: a Fixnum, a flonum, true or false, 3: a snapshot, 4: not defined
     let mut kind = vec![4u8; nv];
+    // a `FloatArith`'s result
+    let mut float = vec![false; nv];
     for b in &f.blocks {
         b.params.iter().for_each(|p| kind[p.index()] = 0);
         let try_inst = match &b.term {
@@ -351,6 +357,7 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                     Snapshot { .. } => 3,
                     _ => 0,
                 };
+                float[d.index()] = matches!(inst, FloatArith { .. });
             }
         }
     }
@@ -377,7 +384,13 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                                     errs.push(format!("{at}: s{id} names r{} twice", e.slot));
                                 }
                                 match e.place {
-                                    Place::Val(v) if v as usize >= n => errs.push(format!("{at}: s{id} names value #{v} of {n}")),
+                                    Place::Val(v) | Place::Double(v) if v as usize >= n => errs.push(format!("{at}: s{id} names value #{v} of {n}")),
+                                    Place::Double(v) => {
+                                        named[v as usize] = true;
+                                        if !float[vals.get(&f.pool)[v as usize].index()] {
+                                            errs.push(format!("{at}: s{id} takes the double of #{v}, which is no float_* result"));
+                                        }
+                                    }
                                     Place::Val(v) => named[v as usize] = true,
                                     Place::Const(_) => {}
                                 }

@@ -525,7 +525,7 @@ impl Lower<'_> {
     /// bit, rotated right by 3; 0.0 is apart.
     fn unbox(&mut self, v: Value) -> Result<Val, String> {
         let kb = self.kb;
-        if let Some(&(_, d)) = self.dbl[v.index()].iter().find(|(b, _)| *b == kb || self.cfg.dominates(*b, kb)) {
+        if let Ok(d) = self.double(v) {
             return Ok(d);
         }
         let b = self.cur;
@@ -547,6 +547,12 @@ impl Lower<'_> {
             self.dbl[v.index()].push((kb, d));
         }
         Ok(d)
+    }
+
+    /// The double of `v` that a typed op made before (in a block that dominates this one).
+    fn double(&self, v: Value) -> Result<Val, String> {
+        let kb = self.kb;
+        self.dbl[v.index()].iter().find(|(b, _)| *b == kb || self.cfg.dominates(*b, kb)).map(|&(_, d)| d).ok_or_else(|| format!("{v} has no double here"))
     }
 
     /// Goes on in the block being filled if the test holds; else `fail`.
@@ -776,6 +782,7 @@ impl Lower<'_> {
                         match e.place {
                             Place::Val(n) => self.opnd(vals[n as usize])?,
                             Place::Const(bits) => Opnd::Imm(bits as i64),
+                            Place::Double(n) => Opnd::Val(self.double(vals[n as usize])?),
                         },
                     ));
                 }

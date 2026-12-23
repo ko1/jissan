@@ -9,7 +9,7 @@
 
 mod support;
 
-use jissan::Options;
+use jissan::{Options, Place};
 use jissan::tossan::*;
 use std::collections::{HashMap, HashSet};
 use support::*;
@@ -63,6 +63,9 @@ struct G<'a> {
     budget: i32,
     depth: u32,
     exits: i64,
+    /// Exits store doubles too (the seeds of `random_programs_d`).
+    fexits: bool,
+    fstores: usize,
 }
 
 const CONDS: [Cond; 10] =
@@ -127,6 +130,15 @@ impl G<'_> {
             };
             if stores.iter().all(|(slot, _)| *slot != s.0) {
                 stores.push(s);
+            }
+        }
+        if self.fexits && !self.floats.is_empty() {
+            for _ in 0..self.r.below(3) {
+                let s = ((EXPL0 as u64 + self.r.below(EXPLN as u64)) as u32, self.r.pick(&self.floats).into());
+                if stores.iter().all(|(slot, _)| *slot != s.0) {
+                    stores.push(s);
+                    self.fstores += 1;
+                }
             }
         }
         self.exits += 1;
@@ -364,8 +376,10 @@ impl G<'_> {
     }
 }
 
-fn generate(h: &mut Harness, seed: u64) -> Func {
+fn generate(h: &mut Harness, seed: u64, fexits: bool) -> (Func, usize) {
     let mut g = G {
+        fexits,
+        fstores: 0,
         r: Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
         f: Func::new(&format!("random{seed}"), NSLOTS as u32),
         h,
@@ -394,8 +408,28 @@ fn generate(h: &mut Harness, seed: u64) -> Func {
         g.f.ins_to(g.cur, v, Op::LoadSlot(h));
         g.ints.push(v);
     }
+    // More doubles than float registers, alive to the end: some are in the native frame.
+    let many: Vec<Val> = if fexits && g.r.chance(50) {
+        (0..17)
+            .map(|_| {
+                let x = g.opnd();
+                g.f.ins(g.cur, Op::IntToFloat(x))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    g.floats.extend(&many);
     while g.budget > 0 {
         g.body();
+    }
+    if !many.is_empty() {
+        let stores: Vec<(u32, Opnd)> = many.iter().take(EXPLN).enumerate().map(|(i, v)| ((EXPL0 + i) as u32, (*v).into())).collect();
+        g.exits += 1;
+        g.fstores += stores.len();
+        let e = g.h.exit(&mut g.f, g.exits, &stores);
+        let t = g.test();
+        g.f.effect(g.cur, Op::Guard(t, e));
     }
     if g.r.chance(10) {
         let e = g.exit();
@@ -404,15 +438,23 @@ fn generate(h: &mut Harness, seed: u64) -> Func {
         let x = g.opnd();
         g.f.term(g.cur, Term::Ret(x));
     }
-    g.f
+    (g.f, g.fstores)
 }
 
 fn run_seeds(seeds: std::ops::Range<u64>) {
+    run(seeds, false);
+}
+
+/// `fexits`: the exits store doubles too, and exits were taken whose stubs have one in a float
+/// register, and one in the native frame.
+fn run(seeds: std::ops::Range<u64>, fexits: bool) {
     let mut h = Harness::new();
     let checked: Vec<usize> = (HOMES as usize..NSLOTS).collect();
     let (mut exits, mut calls, mut bytes) = (0, 0, 0);
+    let (mut in_reg, mut in_frame) = (0, 0);
     for seed in seeds {
-        let f = generate(&mut h, seed);
+        let (f, fstores) = generate(&mut h, seed, fexits);
+        assert!(fexits || fstores == 0);
         let check_mem = seed % 5 == 0;
         let opts = Options { check_mem: check_mem.then_some(h.check_helper), ..Options::default() };
         let code = h.compile_with(&f, &opts);
@@ -423,6 +465,12 @@ fn run_seeds(seeds: std::ops::Range<u64>) {
             let frame: Vec<u8> = (0..FRAME_BYTES).map(|_| r.next() as u8).collect();
             match h.compare(&code, &slots, &frame, &checked, check_mem) {
                 Ok(run) => {
+                    for e in run.exits() {
+                        // (stub numbers are not known here: the places of the exit's stubs)
+                        let of = |p: fn(&Place) -> bool| code.stubs.iter().filter(|st| f.exits[st.exit.0 as usize].arg as u64 == e).flat_map(|st| &st.moves).filter(|m| p(&m.1)).count();
+                        in_reg += of(|p| matches!(p, Place::Xmm(_)));
+                        in_frame += of(|p| matches!(p, Place::StackF64(_)));
+                    }
                     exits += run.exits().len();
                     calls += run.calls().len();
                 }
@@ -432,6 +480,7 @@ fn run_seeds(seeds: std::ops::Range<u64>) {
     }
     // the programs did something
     assert!(exits > 20 && calls > 200 && bytes > 10_000, "{exits} exits, {calls} calls, {bytes} bytes");
+    assert!(!fexits || (in_reg > 20 && in_frame > 20), "{in_reg} doubles in registers, {in_frame} in the frame at exits taken");
 }
 
 #[test]
@@ -447,4 +496,9 @@ fn random_programs_b() {
 #[test]
 fn random_programs_c() {
     run_seeds(800..1200);
+}
+
+#[test]
+fn random_programs_d() {
+    run(1200..1700, true);
 }
