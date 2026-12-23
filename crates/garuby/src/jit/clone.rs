@@ -204,7 +204,7 @@ impl Vm<'_> {
     /// they are now: `jit_sites` without what is for the frame that runs (its `self`, its
     /// block) and without cells: a call left in a clone is no clone.
     fn jit_clone_sites(&mut self, code: &Code, class: ClassId) -> Sites {
-        let mut st = Sites { self_class: Some(class.0), self_heap: self.jit_heap_class(class), clone: Some(Self::jit_heap(self.jit.opts.heap)), ..Default::default() };
+        let mut st = Sites { self_class: Some(class.0), self_heap: self.jit_heap_class(class), clone: Some(Self::jit_heap(self.jit.opts.heap)), same: Some(self.redefined[BinaryOp::Eqq as usize]), ..Default::default() };
         st.not = [ClassId::NIL_CLASS, ClassId::FALSE_CLASS, ClassId::TRUE_CLASS].iter().all(|&c| matches!(self.lookup_entry(c, NOT), Some((Method::Builtin(_, _, ClassId::BASIC_OBJECT, NOT), _, _))));
         for (pc, op) in code.ops.iter().enumerate() {
             let Op::Send(dst, _, site) = op.get() else { continue };

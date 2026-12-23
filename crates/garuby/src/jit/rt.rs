@@ -863,6 +863,10 @@ impl<'p> Vm<'p> {
         MISS
     }
 
+    /// `opt_eqq`'s cases (`Vm::eqq`).  Else `MISS`.
+    #[inline(always)]
+    pub(crate) fn jit_eqq(&self, r: Value, x: Value, site: u32) -> u64 { self.eqq(r, x, site).map_or(MISS, |v| Value::bool(v).raw()) }
+
     /// `run`'s case of `get_instance_variable`: `self` has the shape.  Else `MISS`.
     #[inline(always)]
     pub(crate) fn jit_getivar(&self, s: Value, shape: u32, index: u32) -> u64 {
@@ -1507,6 +1511,7 @@ impl<'p> Vm<'p> {
         callees.retain(|s, _| !twice.contains(s));
         let (yield_to, yields) = self.jit_yield_sites(code);
         // (after the callees: their scopes are known)
+        let same = Some(self.redefined[BinaryOp::Eqq as usize]);
         let scope = (self.cur().cref, code.block_level > 0);
         let consts = if scope.1 || self.jit_one_scope(func.0, scope.0) { self.jit_const_sites(func.0, scope.0, code) } else { Default::default() };
         let self_class = (!self.jit.poly[fi]).then_some(class.0);
@@ -1514,7 +1519,7 @@ impl<'p> Vm<'p> {
         let this = self.ec.regs[base];
         let self_heap = this.is_object() && self.jit_heap_class(class);
         let heap = if self.jit.opts.heap { self.jit_heap_sites(code) } else { Default::default() };
-        Some(crate::jit::build::Sites { callees, self_class, self_heap, attr_sites, attrs, builtins, leaves, known, yield_to, yields, sym_sends, heap, consts, scope: Some(scope), clone: None, not: false })
+        Some(crate::jit::build::Sites { callees, self_class, self_heap, attr_sites, attrs, builtins, leaves, known, yield_to, yields, sym_sends, heap, consts, scope: Some(scope), same, clone: None, not: false })
     }
 
     /// The helper that the plain send at `site` of a builtin of Array has, by its cache `c`.
@@ -1792,7 +1797,7 @@ impl<'p> Vm<'p> {
         let (x, y) = match op {
             Op::OptPlus(_, a, b, _) | Op::OptMinus(_, a, b, _) | Op::OptMult(_, a, b, _) | Op::OptDiv(_, a, b, _) | Op::OptMod(_, a, b, _) => (reg(a), reg(b)),
             Op::OptLt(_, a, b, _) | Op::OptLe(_, a, b, _) | Op::OptGt(_, a, b, _) | Op::OptGe(_, a, b, _) | Op::OptEq(_, a, b, _) | Op::OptNeq(_, a, b, _) => (reg(a), reg(b)),
-            Op::OptAnd(_, a, b, _) | Op::OptOr(_, a, b, _) | Op::OptGtgt(_, a, b, _) => (reg(a), reg(b)),
+            Op::OptAnd(_, a, b, _) | Op::OptOr(_, a, b, _) | Op::OptGtgt(_, a, b, _) | Op::OptEqq(_, a, b, _) => (reg(a), reg(b)),
             Op::OptPlusImm(_, a, i, _) | Op::OptMinusImm(_, a, i, _) | Op::OptLtImm(_, a, i, _) | Op::OptLeImm(_, a, i, _) | Op::OptGtImm(_, a, i, _) | Op::OptGeImm(_, a, i, _) => (reg(a), Value::from_i32(i)),
             Op::OptEqImm(_, a, i, _) | Op::OptNeqImm(_, a, i, _) | Op::OptAndImm(_, a, i, _) | Op::OptModImm(_, a, i, _) | Op::OptOrImm(_, a, i, _) => (reg(a), Value::from_i32(i)),
             // a patch point: nothing of types

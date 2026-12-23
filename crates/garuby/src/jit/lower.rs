@@ -104,7 +104,7 @@ enum Fast {
 /// Is `op` one that `Vm::jit_step` may do (so that `jit_op` tries)?
 fn steps(op: crate::code::Op) -> bool {
     use crate::code::Op as C;
-    matches!(op, C::Lit(..) | C::GetLocal(..) | C::SetLocal(..) | C::OuterEnv(_) | C::ArgumentMissing(..) | C::OptAref(..) | C::OptSize(..) | C::GetInstanceVariable(..) | C::SetInstanceVariable(..)) || op.binary_site().is_some()
+    !matches!(op, C::OptEqq(..)) && (matches!(op, C::Lit(..) | C::GetLocal(..) | C::SetLocal(..) | C::OuterEnv(_) | C::ArgumentMissing(..) | C::OptAref(..) | C::OptSize(..) | C::GetInstanceVariable(..) | C::SetInstanceVariable(..)) || op.binary_site().is_some())
 }
 
 /// The function that does `op` when `jit_step` does not (`DIRECT_*`), as `Vm::opt_op` finds it.
@@ -244,6 +244,10 @@ impl Lower<'_> {
             C::OptSize(_, a, site) => match by_reg(self, a) {
                 Some(a) => (h.size, vec![vm, a, imm(if site & crate::code::OPT_LENGTH != 0 { h.bops.1 } else { h.bops.0 })], Fast::Get),
                 None => return Ok(false),
+            },
+            C::OptEqq(_, a, x, site) => match (by_reg(self, a), by_reg(self, x)) {
+                (Some(a), Some(x)) => (h.eqq, vec![vm, a, x, imm(site.get())], Fast::Get),
+                _ => return Ok(false),
             },
             C::OptLtlt(_, a, x, _) => match (by_reg(self, a), by_reg(self, x)) {
                 (Some(a), Some(x)) => (h.ltlt, vec![vm, a, x], Fast::Get),

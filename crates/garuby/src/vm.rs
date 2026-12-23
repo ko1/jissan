@@ -475,6 +475,10 @@ const FLONUM_OPS: [BinaryOp; 8] = [BinaryOp::Plus, BinaryOp::Minus, BinaryOp::Mu
 const STRING_FLAG: u16 = 1 << 2;
 const ARRAY_FLAG: u16 = 1 << 3;
 const HASH_FLAG: u16 = 1 << 4;
+const SYMBOL_FLAG: u16 = 1 << 5;
+const NIL_FLAG: u16 = 1 << 6;
+const TRUE_FLAG: u16 = 1 << 7;
+const FALSE_FLAG: u16 = 1 << 8;
 /// The operators of `Vm::redefined`, by the number of their name (insn.rs): those of `BinaryOp`
 /// (by `as usize`), then `!`, `[]=`, `size`, `length` and `to_s`.
 const BOP_NOT: usize = BinaryOp::ALL.len();
@@ -499,6 +503,19 @@ fn flo_op(op: BinaryOp, x: f64, y: f64) -> Option<Value> {
         BinaryOp::Ge => Some(Value::bool(x >= y)),
         _ => None,
     }
+}
+
+/// The class of the word `bits` if it is nil, true, false or a Symbol and `===` is not
+/// redefined for it (`redefined`: the bits of `===`).
+pub(crate) fn word_class(bits: u64, redefined: u16) -> Option<ClassId> {
+    let c = match Value::from_raw(bits).kind() {
+        Kind::Nil => ClassId::NIL_CLASS,
+        Kind::True => ClassId::TRUE_CLASS,
+        Kind::False => ClassId::FALSE_CLASS,
+        Kind::Symbol(_) => ClassId::SYMBOL,
+        _ => return None,
+    };
+    (redefined & bop_flag(c) == 0).then_some(c)
 }
 
 /// The bit of `c` in `Vm::redefined` (0 for a class it does not follow).
@@ -1909,6 +1926,13 @@ impl<'p> Vm<'p> {
     /// Is `c` the class or module `of`, or does it inherit, include or prepend it?
     pub(crate) fn subclass_of(&self, c: ClassId, of: ClassId) -> bool {
         let mut class = Some(c);
+        // (a class is no one's mixin)
+        if !self.classes[of.0 as usize].is_module {
+            while class.is_some_and(|c| c != of) {
+                class = class.and_then(|c| self.classes[c.0 as usize].superclass);
+            }
+            return class.is_some();
+        }
         while let Some(c) = class {
             let k = &self.classes[c.0 as usize];
             if c == of || k.includes.contains(&of) || k.prepends.contains(&of) {
@@ -2587,6 +2611,7 @@ impl<'p> Vm<'p> {
                 self.recompute_redefined(i, classes);
                 if i == BinaryOp::Eq as usize {
                     self.recompute_redefined(BinaryOp::Neq as usize, classes);
+                    self.recompute_redefined(BinaryOp::Eqq as usize, classes);
                 }
             }
         }
@@ -2602,8 +2627,8 @@ impl<'p> Vm<'p> {
                 continue;
             }
             let mut redefined = !builtin(self, c, mid(i));
-            // The builtin `!=` is Object's, which sends `==`.
-            if i == BinaryOp::Neq as usize {
+            // The builtin `!=` is Object's, which sends `==`; so does `===`.
+            if i == BinaryOp::Neq as usize || i == BinaryOp::Eqq as usize {
                 redefined |= !builtin(self, c, mid(BinaryOp::Eq as usize));
             }
             if redefined {
@@ -4294,6 +4319,7 @@ impl<'p> Vm<'p> {
                 Op::OptAnd(d, a, b, _) => binop!(And, d, a, b, |x, y| Some(x.fix_and(y))),
                 Op::OptOr(d, a, b, _) => binop!(Or, d, a, b, |x, y| Some(x.fix_or(y))),
                 Op::OptGtgt(d, a, b, _) => binop!(Gtgt, d, a, b, |x, y| x.fix_shr(y)),
+                Op::OptEqq(d, a, b, _) => binop!(Eqq, d, a, b, |x, y| Some(Value::bool(x == y))),
                 Op::OptPlusImm(d, a, i, _) => binop_imm!(Plus, d, a, i, |x, y| x.fix_add(y)),
                 Op::OptMinusImm(d, a, i, _) => binop_imm!(Minus, d, a, i, |x, y| x.fix_sub(y)),
                 Op::OptLtImm(d, a, i, _) => binop_imm!(Lt, d, a, i, |x, y| Some(Value::bool(x.fix_cmp(y).is_lt()))),
@@ -4901,6 +4927,19 @@ impl<'p> Vm<'p> {
             // `==` and `!=` have no Float case: the test of the operands here would cost every other `==` 18 instructions.
             Op::OptEq(..) | Op::OptNeq(..) | Op::OptEqImm(..) | Op::OptNeqImm(..) | Op::OptAndImm(..) | Op::OptOrImm(..) | Op::OptModImm(..) | Op::OptMod(..) | Op::OptAnd(..) | Op::OptOr(..) | Op::OptGtgt(..) => return self.opt_send(op, base, top),
             Op::OptEqBranch(..) | Op::OptNeqBranch(..) | Op::OptEqImmBranch(..) | Op::OptNeqImmBranch(..) => return self.opt_send(op.unfused(), base, top),
+            Op::OptEqq(d, a, b, s) => {
+                let (r, x) = (reg!(a), reg!(b));
+                match self.eqq(r, x, s.get()) {
+                    Some(v) => {
+                        // (it is no Fixnum op to the compiler)
+                        if self.jit.opts.on && !r.both_fixnum(x) {
+                            self.jit_profile(op, s.get(), r, x);
+                        }
+                        (d, Value::bool(v))
+                    }
+                    None => return self.opt_send(op, base, top),
+                }
+            }
             // `slow_op` sends the first three to their fallbacks itself.
             Op::OptAref(..) => return self.opt_plain(code, base, top, pc),
             Op::OptLtlt(..) => return self.opt_ltlt(code, base, top, pc),
@@ -5282,7 +5321,7 @@ impl<'p> Vm<'p> {
         let (d, recv, arg, site) = match op {
             Op::OptPlus(d, a, b, s) | Op::OptMinus(d, a, b, s) | Op::OptMult(d, a, b, s) | Op::OptDiv(d, a, b, s) | Op::OptMod(d, a, b, s) => (d, a, Some(b), s.get()),
             Op::OptLt(d, a, b, s) | Op::OptLe(d, a, b, s) | Op::OptGt(d, a, b, s) | Op::OptGe(d, a, b, s) | Op::OptEq(d, a, b, s) | Op::OptNeq(d, a, b, s) => (d, a, Some(b), s.get()),
-            Op::OptAref(d, a, b, s) | Op::OptLtlt(d, a, b, s) | Op::OptAnd(d, a, b, s) | Op::OptOr(d, a, b, s) | Op::OptGtgt(d, a, b, s) => (d, a, Some(b), s.get()),
+            Op::OptAref(d, a, b, s) | Op::OptLtlt(d, a, b, s) | Op::OptAnd(d, a, b, s) | Op::OptOr(d, a, b, s) | Op::OptGtgt(d, a, b, s) | Op::OptEqq(d, a, b, s) => (d, a, Some(b), s.get()),
             Op::OptPlusImm(d, a, i, s) | Op::OptMinusImm(d, a, i, s) | Op::OptLtImm(d, a, i, s) | Op::OptLeImm(d, a, i, s) | Op::OptGtImm(d, a, i, s) | Op::OptGeImm(d, a, i, s) | Op::OptEqImm(d, a, i, s) | Op::OptNeqImm(d, a, i, s) | Op::OptAndImm(d, a, i, s) | Op::OptOrImm(d, a, i, s) | Op::OptModImm(d, a, i, s) => {
                 // The argument goes to the scratch register: the send reads its arguments there.
                 let scratch = self.code(self.cur().func).nregs - 1;
@@ -5330,6 +5369,54 @@ impl<'p> Vm<'p> {
         let m = self.site_method(r, s.get(), base);
         let scratch = base + code.nregs as usize - 1;
         self.call_site(m, r, &[bassan::Value(i), bassan::Value(v)], SiteBlock::None, NO_BLOCK, base, top, scratch, false, false)
+    }
+
+    /// `r === x` (`opt_eqq`) where the builtin answers and no Ruby code runs; None: the send at
+    /// `site`.  The numbers of a `when`, Symbols, nil, true and false, a String; a Range of Integers,
+    /// a class or a module, which have no bit in `redefined`: their method is the cache's.
+    #[inline(always)]
+    fn eqq(&self, r: Value, x: Value, site: u32) -> Option<bool> {
+        let redefined = self.redefined[BinaryOp::Eqq as usize];
+        let own = |class: ClassId, owner: ClassId| {
+            let e = &self.caches[site as usize];
+            e.serial == self.serial && e.class == class && matches!(e.method, Method::Builtin(_, _, o, m) if o == owner && m == BinaryOp::Eqq.sym())
+        };
+        if r.is_object() {
+            let class = self.heap.class(r);
+            if class == ClassId::RANGE && x.is_fixnum() && own(class, class) {
+                // `Range#cover?` of Integers (`array::compare_or_none`)
+                let (b, e, excl) = self.heap.range(r)?;
+                let int = |v: Value| v == Value::NIL || v.is_fixnum();
+                return (int(b) && int(e)).then(|| (b == Value::NIL || b.fix_cmp(x).is_le()) && (e == Value::NIL || if excl { x.fix_cmp(e).is_lt() } else { x.fix_cmp(e).is_le() }));
+            }
+            if class != ClassId::STRING || redefined & STRING_FLAG != 0 {
+                return None;
+            }
+            // (an object that is no String may have `to_str`: the builtin's to say)
+            return if x.is_object() { Some(self.string_bytes(x)? == self.string_bytes(r)?) } else { Some(false) };
+        }
+        match r.kind() {
+            // Kernel#=== asks `==` of another Integer, `x == r` of what is no number.
+            _ if r.is_fixnum() => (redefined & INTEGER_FLAG == 0 && (x.is_fixnum() || !x.is_object() && !x.is_flonum() && self.is_plain_eq(x))).then_some(r == x),
+            _ if r.is_flonum() => (redefined & FLOAT_FLAG == 0 && x.is_flonum()).then(|| r.as_flonum() == x.as_flonum()),
+            Kind::Class(c) => {
+                own(self.class_of(r), ClassId::MODULE).then(|| self.subclass_of(self.class_of(x), c))
+            }
+            _ => self.is_plain_eq(r).then_some(r == x),
+        }
+    }
+
+    /// `v` is nil, true, false or a Symbol whose `===` and `==` are the builtins (the same object).
+    #[inline(always)]
+    fn is_plain_eq(&self, v: Value) -> bool {
+        let flag = match v.kind() {
+            Kind::Nil => NIL_FLAG,
+            Kind::True => TRUE_FLAG,
+            Kind::False => FALSE_FLAG,
+            Kind::Symbol(_) => SYMBOL_FLAG,
+            _ => return false,
+        };
+        self.redefined[BinaryOp::Eqq as usize] & flag == 0
     }
 
     /// `opt_not`: `!` without a call while it is the builtin's.

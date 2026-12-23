@@ -29,7 +29,7 @@ fn float_of(bits: u64) -> Option<u64> {
 
 fn typed(op: BinaryOp, num: Num) -> Option<Typed> {
     // Float has `+ - * /` and the comparisons (`%` rounds as no machine instruction does).
-    if num == Num::Flo && matches!(op, BinaryOp::Mod | BinaryOp::And | BinaryOp::Or | BinaryOp::Gtgt) {
+    if num == Num::Flo && matches!(op, BinaryOp::Mod | BinaryOp::And | BinaryOp::Or | BinaryOp::Gtgt | BinaryOp::Eqq) {
         return None;
     }
     Some(match op {
@@ -45,7 +45,7 @@ fn typed(op: BinaryOp, num: Num) -> Option<Typed> {
         BinaryOp::Le => Typed::Cmp(Cmp::Le),
         BinaryOp::Gt => Typed::Cmp(Cmp::Gt),
         BinaryOp::Ge => Typed::Cmp(Cmp::Ge),
-        BinaryOp::Eq => Typed::Cmp(Cmp::Eq),
+        BinaryOp::Eq | BinaryOp::Eqq => Typed::Cmp(Cmp::Eq),
         BinaryOp::Neq => Typed::Cmp(Cmp::Neq),
         _ => return None,
     })
@@ -167,6 +167,9 @@ pub struct Sites {
     /// (None for a clone: the call's method has the scope).
     pub consts: std::collections::HashMap<u32, (u32, Option<u64>)>,
     pub scope: Option<(u32, bool)>,
+    /// `Vm::redefined` of `===`; None: not looked at (a function that is made without what its
+    /// sends may be, `MAX_REDONE`).
+    pub same: Option<u16>,
     /// (for a clone) `!` of nil, false and true is the builtin.
     pub not: bool,
     /// `Kfunc::yield_to`, `Kfunc::yields`.
@@ -240,6 +243,10 @@ impl Build<'_> {
         let pc = self.map.inst_pc[n];
         let Insn::Binary { op, recv, arg, .. } = *inst else { return None };
         if pc == NO_PC || self.code.ops[pc as usize].get().binary_op() != Some(op) {
+            return None;
+        }
+        // (of a `when` that has not run nothing is thought: only its number is known)
+        if op == BinaryOp::Eqq && self.consts[recv.index()].is_none_or(|b| !Num::Fix.is(b)) {
             return None;
         }
         let site = self.code.ops[pc as usize].get().binary_site();
@@ -631,6 +638,14 @@ impl Build<'_> {
                     (Typed::Cmp(op), Num::Flo) => out.push(Kassan::FloatCmp { op, dst, a: recv, b: arg }),
                     (Typed::Arith(_), _) => {}
                 }
+            }
+            // `===` of a Symbol, nil, true or false: the same word.
+            Insn::Binary { op: BinaryOp::Eqq, dst, recv, arg, .. } if pc != NO_PC && let Some(class) = self.consts[recv.index()].and_then(|b| crate::vm::word_class(b, self.sites.same?)) => {
+                let state = self.snapshot(pc, out);
+                for name in [BinaryOp::Eqq, BinaryOp::Eq] {
+                    self.dep(class.0, name.sym().0, state, out);
+                }
+                out.push(Kassan::FixnumCmp { op: Cmp::Eq, dst, a: arg, b: recv });
             }
             Insn::Send { dst, recv, args, .. } if let Some((k, class, name)) = self.sends[n] => {
                 let args = args.get(&self.func.pool).to_vec();

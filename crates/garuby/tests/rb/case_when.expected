@@ -1,0 +1,102 @@
+[0, nil, :zero, :other, nil, nil, :int, nil, nil, :true, [:int, 0], [false, false, false, false, true, false, false, false]]
+[1, :i1, :f1, :other, nil, nil, :int, :r13, :lit, :one, :lit, [true, false, false, false, true, true, false, false]]
+[2, :i23, nil, :other, nil, nil, :int, :r13, nil, :true, [:int, 2], [false, false, false, false, true, true, false, false]]
+[3, :i23, nil, :other, nil, nil, :int, :r13, nil, :true, [:int, 3], [false, false, false, false, true, true, false, false]]
+[5, nil, nil, :other, nil, nil, :int, :r45, nil, :true, [:int, 5], [false, false, false, false, true, false, false, false]]
+[6, nil, nil, :other, nil, nil, :int, nil, nil, :true, [:int, 6], [false, false, false, false, true, false, false, false]]
+[7, nil, nil, :other, nil, nil, :int, :rf, nil, :true, [:int, 7], [false, false, false, false, true, false, false, false]]
+[-5, :m5, nil, :other, nil, nil, :int, nil, nil, :true, [:int, -5], [false, false, false, false, true, false, false, false]]
+[10, nil, nil, :other, nil, nil, :int, :r10, nil, :true, [:int, 10], [false, false, false, false, true, false, false, false]]
+[-10, nil, nil, :other, nil, nil, :int, :rm10, nil, :true, [:int, -10], [false, false, false, false, true, false, false, false]]
+[-11, nil, nil, :other, nil, nil, :int, :rm10, nil, :true, [:int, -11], [false, false, false, false, true, false, false, false]]
+[4611686018427387903, :max, nil, :other, nil, nil, :int, :r10, nil, :true, [:int, 4611686018427387903], [false, false, false, false, true, false, false, false]]
+[4611686018427387904, :big, nil, :other, nil, nil, :int, :r10, nil, :true, [:int, 4611686018427387904], [false, false, false, false, true, false, false, false]]
+[-18446744073709551616, :nbig, nil, :other, nil, nil, :int, :rm10, nil, :true, [:int, -18446744073709551616], [false, false, false, false, true, false, false, false]]
+[1.0, :i1, :f1, :other, nil, nil, :cmp, :r13, :lit, :one, :lit, [true, false, false, false, false, true, false, false]]
+[2.5, nil, :f25, :other, nil, nil, :cmp, :r13, :flo, :true, :no, [false, false, false, false, false, true, false, false]]
+[7.0, nil, nil, :other, nil, nil, :cmp, :rf, :flo, :true, :no, [false, false, false, false, false, false, false, false]]
+[1.0e+300, nil, :f300, :other, nil, nil, :cmp, :r10, :flo, :true, :no, [false, false, false, false, false, false, false, false]]
+[-0.0, nil, :zero, :other, nil, nil, :cmp, nil, :flo, :true, :no, [false, false, false, false, false, false, false, false]]
+[0.0, nil, :zero, :other, nil, nil, :cmp, nil, :flo, :true, :no, [false, false, false, false, false, false, false, false]]
+["NaN", nil, nil, :other, nil, nil, :cmp, nil, :flo, :true, :no, [false, false, false, false, false, false, false, false]]
+[Infinity, nil, nil, :other, nil, nil, :cmp, :r10, :flo, :true, :no, [false, false, false, false, false, false, false, false]]
+[:a, nil, nil, :sa, nil, nil, :cmp, nil, :lit, :true, :lit, [false, true, false, false, false, false, false, false]]
+[:b, nil, nil, :sb, nil, nil, :cmp, nil, :re, :true, :no, [false, false, false, false, false, false, false, false]]
+[:"c d", nil, nil, :sb, nil, nil, :cmp, nil, nil, :true, :no, [false, false, false, false, false, false, false, false]]
+[:zz, nil, nil, :other, nil, nil, :cmp, nil, nil, :true, :no, [false, false, false, false, false, false, false, false]]
+[nil, nil, nil, :other, :nil, nil, :nt, nil, :lit, :no, :nil, [false, false, true, false, false, false, false, false]]
+[true, nil, nil, :other, :true, nil, :nt, nil, nil, :true, :no, [false, false, false, false, false, false, false, true]]
+[false, nil, nil, :other, :false, nil, nil, nil, nil, :no, :no, [false, false, false, false, false, false, false, false]]
+["abc", nil, nil, :other, nil, :abc, :string, :rs, :lit, :true, :s, [false, false, false, true, false, false, false, false]]
+["", nil, nil, :other, nil, :empty, :string, nil, nil, :true, :no, [false, false, false, false, false, false, false, false]]
+["d2", nil, nil, :other, nil, :d2, :string, nil, nil, :true, :no, [false, false, false, false, false, false, false, false]]
+["é", nil, nil, :other, nil, :e, :string, nil, nil, :true, :no, [false, false, false, false, false, false, false, false]]
+["b", nil, nil, :other, nil, nil, :string, :rs, :re, :true, :no, [false, false, false, false, false, false, false, false]]
+["abc", nil, nil, :other, nil, :abc, :str, :rs, :lit, :true, :s, [false, false, false, true, false, false, false, false]]
+[#<ToStr>, nil, nil, :other, nil, nil, nil, nil, nil, :true, :no, [false, false, false, false, false, false, false, false]]
+[[1], nil, nil, :other, nil, nil, nil, nil, :pr, :true, :ary, [false, false, false, false, false, false, false, false]]
+[[], nil, nil, :other, nil, nil, nil, nil, nil, :true, :no, [false, false, false, false, false, false, false, false]]
+[{}, nil, nil, :other, nil, nil, nil, nil, nil, :true, :no, [false, false, false, false, false, false, false, false]]
+[1..3, nil, nil, :other, nil, nil, nil, nil, nil, :true, :no, [false, false, false, false, false, false, false, false]]
+[Integer, nil, nil, :other, nil, nil, :class, nil, nil, :true, :no, [false, false, false, false, false, false, false, false]]
+[Mod, nil, nil, :other, nil, nil, nil, nil, nil, :true, :no, [false, false, false, false, false, false, false, false]]
+[#<WithMod>, nil, nil, :other, nil, nil, :mod, nil, nil, :true, :no, [false, false, false, false, false, false, false, false]]
+[#<WithMod>, nil, nil, :other, nil, nil, :mod, nil, nil, :true, :no, [false, false, false, false, false, false, false, false]]
+[#<Eq true>, :i1, :f1, :other, nil, nil, nil, :rm10, :lit, :one, :lit, [true, false, false, false, false, false, true, false]]
+[#<Eq false>, nil, nil, :other, nil, nil, nil, nil, nil, :true, :no, [false, false, false, false, false, false, false, false]]
+[#<Eq nil>, nil, nil, :other, nil, nil, nil, nil, nil, :true, :no, [false, false, false, false, false, false, false, false]]
+[(1/1), :i1, :f1, :other, nil, nil, :cmp, :r13, :lit, :one, :lit, [true, false, false, false, false, true, false, false]]
+[(0+1i), nil, nil, :other, nil, nil, :cmp, nil, nil, :true, :no, [false, false, false, false, false, false, false, false]]
+[#<ONCE>, nil, nil, :other, nil, nil, nil, nil, nil, :true, :no, [false, false, false, false, false, false, false, false]]
+:in
+:in
+:in
+:out
+{zero: 100, low: 200, mid: 200, hi: 200}
+== 1
+== 2
+:i23
+:other
+nil
+"RuntimeError: no =="
+:other
+in 'Bad#=='
+in '<main>'
+[:i1, :i23, nil, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [true, false, false, false, true, true, false, false]]
+[Integer, :===, [:i1, :i1, :i1, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [:new, false, false, false, true, true, false, false]], true]
+[:i1, :i1, :i1, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [:new, false, false, false, true, true, false, false]]
+[:i1, :i23, nil, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [true, false, false, false, true, true, false, false]]
+[Symbol, :===, [:i1, :i23, nil, :f1, :sa, :sa, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [true, :new, false, false, true, true, false, false]], true]
+[:i1, :i23, nil, :f1, :sa, :sa, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [true, :new, false, false, true, true, false, false]]
+[:i1, :i23, nil, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [true, false, false, false, true, true, false, false]]
+[NilClass, :===, [:i1, :i23, nil, :f1, :sa, :other, :nil, :nil, :nil, :abc, :int, :string, :r13, :r45, [true, false, :new, false, true, true, false, false]], true]
+[:i1, :i23, nil, :f1, :sa, :other, :nil, :nil, :nil, :abc, :int, :string, :r13, :r45, [true, false, :new, false, true, true, false, false]]
+[:i1, :i23, nil, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [true, false, false, false, true, true, false, false]]
+[FalseClass, :===, [:i1, :i23, nil, :f1, :sa, :other, :nil, :false, :false, :abc, :int, :string, :r13, :r45, [true, false, false, false, true, true, false, false]], true]
+[:i1, :i23, nil, :f1, :sa, :other, :nil, :false, :false, :abc, :int, :string, :r13, :r45, [true, false, false, false, true, true, false, false]]
+[:i1, :i23, nil, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [true, false, false, false, true, true, false, false]]
+[String, :===, [:i1, :i23, nil, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [true, false, false, :new, true, true, false, false]], true]
+[:i1, :i23, nil, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [true, false, false, :new, true, true, false, false]]
+[:i1, :i23, nil, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [true, false, false, false, true, true, false, false]]
+[Float, :===, [:i1, :i23, nil, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [true, false, false, false, true, true, :new, false]], true]
+[:i1, :i23, nil, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [true, false, false, false, true, true, :new, false]]
+[:i1, :i23, nil, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [true, false, false, false, true, true, false, false]]
+[Symbol, :==, [:i1, :i23, nil, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [true, false, false, false, true, true, false, false]], true]
+[:i1, :i23, nil, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [true, false, false, false, true, true, false, false]]
+[:i1, :i23, nil, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [true, false, false, false, true, true, false, false]]
+[NilClass, :==, [:i1, :i23, nil, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [true, false, false, false, true, true, false, false]], true]
+[:i1, :i23, nil, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [true, false, false, false, true, true, false, false]]
+[:i1, :i23, nil, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [true, false, false, false, true, true, false, false]]
+[String, :==, [:i1, :i23, nil, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [true, false, false, false, true, true, false, false]], true]
+[:i1, :i23, nil, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [true, false, false, false, true, true, false, false]]
+[:i1, :i23, nil, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [true, false, false, false, true, true, false, false]]
+[Range, :===, [:i1, :i23, nil, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, nil, :r13, [true, false, false, false, true, false, false, false]], true]
+[:i1, :i23, nil, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, nil, :r13, [true, false, false, false, true, false, false, false]]
+[:i1, :i23, nil, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [true, false, false, false, true, true, false, false]]
+:cmp
+:int
+:int
+:string
+[:i1, :i23, nil, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [true, false, false, false, true, true, false, false]]
+nil
+[:i1, :i23, nil, :f1, :sa, :other, :nil, nil, :false, :abc, :int, :string, :r13, :r45, [true, false, false, false, true, true, false, false]]

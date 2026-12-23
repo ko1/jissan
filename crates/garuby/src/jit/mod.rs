@@ -292,6 +292,7 @@ pub struct Helpers {
     pub aset: usize,
     pub size: usize,
     pub ltlt: usize,
+    pub eqq: usize,
     /// By `kassan::Leaf`.
     pub leaf: [usize; 2],
     /// `Vm::jit_size`'s operand for `size` and for `length`.
@@ -355,6 +356,7 @@ fn helpers(native: bool, stats: bool, heap: bool) -> Helpers {
         aset: addr(enter::jit_aset as *const ()),
         size: addr(enter::jit_size as *const ()),
         ltlt: addr(enter::jit_ltlt as *const ()),
+        eqq: addr(enter::jit_eqq as *const ()),
         leaf: [addr(enter::jit_rotate as *const ()), addr(enter::jit_aset_part as *const ())],
         bops: Vm::jit_size_bops(),
         getivar: addr(enter::jit_getivar_at as *const ()),

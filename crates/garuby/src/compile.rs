@@ -2888,8 +2888,12 @@ impl<'a> Compiler<'a> {
                         self.check_match(cx, c, target, kind)?
                     }
                     (_, Some(s)) => {
-                        let v = self.expr(cx, c)?;
-                        self.send(cx, v, intern("==="), &[s], false, false, BlockArg::None)
+                        // (a String literal is a frozen one, as in CRuby)
+                        let v = match &c.kind {
+                            Kind::StringNode { unescaped } => self.string_lit(cx, unescaped, true),
+                            _ => self.expr(cx, c)?,
+                        };
+                        self.send(cx, v, BinaryOp::Eqq.sym(), &[s], true, false, BlockArg::None)
                     }
                     (_, None) => self.expr(cx, c)?,
                 };
@@ -3056,7 +3060,7 @@ impl<'a> Compiler<'a> {
     /// A value pattern (and the constant of `Const(...)`): `pattern === v`.
     fn value_pattern(&mut self, cx: &mut Cx<'a>, p: &'a Node, v: Value, fail: Block, err: Option<PatternError>) -> Result<()> {
         let pv = self.expr(cx, p)?;
-        let r = self.send(cx, pv, intern("==="), &[v], false, false, BlockArg::None);
+        let r = self.send(cx, pv, BinaryOp::Eqq.sym(), &[v], true, false, BlockArg::None);
         self.pattern_test(cx, r, true, fail, err, &[Part::Inspect(pv), Part::Text(" === ".into()), Part::Inspect(v), Part::Text(" does not return true".into())]);
         Ok(())
     }
