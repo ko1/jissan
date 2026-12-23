@@ -2410,7 +2410,7 @@ fn range(vm: &mut Vm) {
     vm.def(class, "cover?", 1, |vm, a| {
         let x = vm.arg(&a, 0);
         if x.is_object() && vm.heap.range(x).is_some() {
-            return cover_range(vm, vm.recv(&a), x, a.top());
+            return cover_range(vm, &a);
         }
         cover(vm, a)
     });
@@ -2505,12 +2505,14 @@ fn r_less(vm: &mut Vm, x: Value, y: Value, top: usize) -> Result<i64> {
     Ok(compare_or_none(vm, x, y, top)?.map_or(i64::MAX, |c| c as i64))
 }
 
-/// `r.cover?(val)` for a Range `val` (CRuby's r_cover_range_p).  The endpoints stay in the two
-/// Ranges, which are rooted (the receiver and the argument).
-fn cover_range(vm: &mut Vm, r: Value, val: Value, top: usize) -> Result {
-    let (beg, end, excl) = range_parts(vm, r);
-    let (vbeg, vend, vexcl) = range_parts(vm, val);
+/// `r.cover?(val)` for a Range `val` (CRuby's r_cover_range_p).  `<=>` may run Ruby and move
+/// the objects: the Ranges (the receiver and the argument, rooted in `a`) and their ends are
+/// read again at each use.
+fn cover_range(vm: &mut Vm, a: &Args) -> Result {
+    let ends = |vm: &Vm| (range_parts(vm, vm.recv(a)), range_parts(vm, vm.arg(a, 0)));
+    let top = a.top();
     let nil = Value::NIL;
+    let ((beg, end, excl), (vbeg, vend, vexcl)) = ends(vm);
     if (end != nil && vend == nil) || (beg != nil && vbeg == nil) {
         return Ok(Value::FALSE);
     }
@@ -2518,12 +2520,21 @@ fn cover_range(vm: &mut Vm, r: Value, val: Value, top: usize) -> Result {
         return Ok(Value::FALSE);
     }
     if vbeg != nil {
-        let below = beg != nil && r_less(vm, beg, vbeg, top)? > 0;
-        let past = !below && end != nil && { let c = r_less(vm, vbeg, end, top)?; if excl { c >= 0 } else { c > 0 } };
-        if below || past {
-            return Ok(Value::FALSE);
+        if beg != nil {
+            let ((beg, ..), (vbeg, ..)) = ends(vm);
+            if r_less(vm, beg, vbeg, top)? > 0 {
+                return Ok(Value::FALSE);
+            }
+        }
+        if end != nil {
+            let ((_, end, excl), (vbeg, ..)) = ends(vm);
+            let c = r_less(vm, vbeg, end, top)?;
+            if if excl { c >= 0 } else { c > 0 } {
+                return Ok(Value::FALSE);
+            }
         }
     }
+    let ((_, end, _), (_, vend, _)) = ends(vm);
     let cmp_end = r_less(vm, end, vend, top)?;
     if excl == vexcl {
         return Ok(Value::bool(cmp_end >= 0));
@@ -2534,7 +2545,7 @@ fn cover_range(vm: &mut Vm, r: Value, val: Value, top: usize) -> Result {
     if cmp_end >= 0 {
         return Ok(Value::TRUE);
     }
-    let max = match vm.send(val, intern("max"), &[], top) {
+    let max = match vm.send(vm.arg(a, 0), intern("max"), &[], top) {
         Ok(m) => m,
         Err(e) if e.class == ClassId::TYPE_ERROR => return Ok(Value::FALSE),
         Err(e) => return Err(e),
@@ -2542,6 +2553,7 @@ fn cover_range(vm: &mut Vm, r: Value, val: Value, top: usize) -> Result {
     if max == nil {
         return Ok(Value::FALSE);
     }
+    let ((_, end, _), _) = ends(vm);
     Ok(Value::bool(r_less(vm, end, max, top)? >= 0))
 }
 
