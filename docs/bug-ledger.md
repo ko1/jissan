@@ -49,7 +49,10 @@ release build では、古い参照は黙って別のメモリを読む。だか
 | focused な program で 5 件（`Hash#delete` の block、`dig`、Struct の読み手の再定義ほか） | fuzzer（focus.rb） | tests/rb、広げる前の文法 | tests/rb `interp3_*`、t/hand `garuby_hash_delete_block_dig_1224`・`garuby_struct_reader_redefined_1224` | 4 件は e054df9 |
 | `Integer#bit_length`・`Rational(9, 4)`・`Integer#pow` が、演算子を再定義すると終わらない | fuzzer（seed 84・850693・840466） | tests/rb、rubyharness | t/hand `garuby_builtin_with_redefined_int_ops_1224`・`garuby_pow_redefined_ops_1224` | Rational は 4b6790d。`pow` は todo |
 | splat つきで呼ぶと、`*rest` の後ろの局所変数が nil で始まらない | fuzzer（seed 820897。`--jit` の差として出た） | tests/rb、rubyharness、jitfuzz の前の回 | tests/rb `rest_nil`、t/hand `garuby_rest_args_locals_nil_1224` | 80a7320 |
-| `String#split` に Regexp を渡せない、`throw` が `rescue Exception` に捕まる、`cause` が付かない、`$~` が Fiber ごと | todo の整理（約 640 の式を CRuby と比べた） | fuzzer（生成器が避けている形）。`throw`・`cause` は前から todo にあった | t/hand `garuby_split_regexp_1224`・`garuby_throw_nonlocal_1224`・`garuby_cause_runtime_error_1224`・`garuby_last_match_per_method_1224` | 81e8bdc の時点で todo `[P1]`（agent sem-1） |
+| `String#split` に Regexp を渡せない、`throw` が `rescue Exception` に捕まる、`cause` が付かない、`$~` が Fiber ごと | todo の整理（約 640 の式を CRuby と比べた） | fuzzer（生成器が避けている形）。`throw`・`cause` は前から todo にあった | t/hand `garuby_split_regexp_1224`・`garuby_throw_nonlocal_1224`・`garuby_cause_runtime_error_1224`・`garuby_last_match_per_method_1224` | 964ff86（agent sem-1 の merge） |
 | 定数・singleton class・Regexp literal の同一性など 6 件 | rubyharness に再現を入れる作業 | 上の全部 | t/hand の `garuby_*_1224` | todo |
 | 直しの束（codex interp3）が入れた退行 5 件（program が先に定義した `Rational` の method を上書き、NaN を持つ Struct の `==` ほか） | 手（別の agent の監査）。merge の前 | その束のテスト | tests/rb `interp3_*` | 4763265 |
-| ループの中の `class C; break; end`（`next` も）を受け付けず、file 全体が動かない（`not supported yet` / `1`） | CRuby の btest（2026-12-24 に初めて流した。[tests.md](tests.md)） | tests/rb、rubyharness、fuzzer、todo の整理 | まだ無い | todo |
+| クラスで `deprecate_constant` を呼んだ後に初めて使う `Math` が NameError | ruby/spec（core/math、2026-12-24 に初めて流した） | tests/rb、rubyharness、fuzzer | t/hand `garuby_constants_after_deprecate_1224` | todo `[P1]` |
+| ループの中の `class C; break; end`（`next` も）を受け付けず、file 全体が動かない | CRuby の btest（同） | 同上と todo の整理 | t/hand `garuby_break_in_class_body_1224` | todo。koruby・saruby も違う |
+| `0.instance_eval { def m … }` が Integer 全体のメソッドになる（TypeError） | btest | 同上 | t/hand `garuby_def_in_instance_eval_of_integer_1224` | todo |
+| 同じ Binding での入れ子の `eval` で変数が見えない | btest | 同上 | t/hand `garuby_eval_nested_same_binding_1224` | todo。koruby・saruby も同じ |

@@ -6,11 +6,9 @@ deep_nested_eq_stack_1124.rb
 gc_remset_overflow_1030.rb
 # correct under stress, 280 s (fix-29)
 pgo_stackline_1210.rb
-# also wrong without stress (Thread#value missing); 258 s under stress (fix-29), 55 s after suspended fibers are collected (fiber-gc-1, load 1)
-fiber_suspended_weak_1120.rb
-# also wrong without stress (Thread#value missing); 884 s under stress (fix-29), 70 s after suspended fibers are collected (fiber-gc-1, load 1)
+# also wrong without stress (Thread#value missing); 884 s under stress (fix-29), 70 s after suspended fibers are collected (fiber-gc-1, load 1), 101 s and 131 s (2026-12-24, load 11 and 24)
 fiber_pool_reuse_1122.rb
-# also wrong without stress (no SystemStackError from eval of a huge expression); 142 s under stress (fix-29)
+# also wrong without stress (no SystemStackError from eval of a huge expression); 142 s under stress (fix-29), 100 s (964ff86, load 9)
 cstack_overflow_1206.rb
 # slow only (coerce-1, 2026-12-15): 57 lines recurse ~10,000 deep to SystemStackError (coerce returns [o, self]) keeping
 # 2 objects per level in LOG, so each copies ~10k live objects at every allocation (2.8 s a line; CRuby GC.stress 77 s).

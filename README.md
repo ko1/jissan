@@ -127,6 +127,10 @@ ruby tools/jitfuzz/run.rb   # random programs: CRuby, the interpreter and the JI
 ruby tools/gc_audit.rb --check   # places where a heap value may be held across a collection
 ```
 
+tools/gate.sh runs these in stages (quick, jit, gc, full), against an older binary if one is given;
+tools/upstream/run.rb runs ruby/spec and CRuby's bootstraptest, which are not part of the gates yet.
+What each test guards, what to run for which change, and what nothing guards: [docs/tests.md](docs/tests.md).
+
 Switches that make rare paths common: `GARUBY_GC_STRESS=1` (collect at every allocation),
 `GARUBY_JIT_THRESHOLD=1`, `GARUBY_JIT_EXIT_STRESS=N` (take every N-th side exit),
 `GARUBY_NO_OPT=1`.  The rest: docs/gc.md, docs/jit.md 4.7, tools/jitfuzz/README.md.
@@ -144,6 +148,7 @@ Switches that make rare paths common: `GARUBY_GC_STRESS=1` (collect at every all
 | [optimizations.md](docs/optimizations.md) | the JIT's optimizations by level, with their effect, and the candidates (Japanese) |
 | [jit-survey.md](docs/jit-survey.md) | other JITs, and what to take from them |
 | [unsafe.md](docs/unsafe.md) | every `unsafe`, why, and the alternative |
+| [tests.md](docs/tests.md), [bug-ledger.md](docs/bug-ledger.md) | the tests: what each guards, what to run when, what is not guarded; the bugs found and by what (Japanese) |
 | [coverage.md](docs/coverage.md) | how far rubyharness runs |
 | [float.md](docs/float.md), [bignum.md](docs/bignum.md), [frozen.md](docs/frozen.md), [enumerator.md](docs/enumerator.md) | single topics |
 

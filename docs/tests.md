@@ -46,7 +46,7 @@ garuby は同じプログラムを何通りもの動かし方（JIT 有り無し
 
 | 試験 | 何を守るか | 由来 | 流し方 | 所要 | いつ流すか |
 |---|---|---|---|---|---|
-| `cargo test` | 下の「cargo test」の全部（単体、tests/rb を 10 通りの動かし方で） | 自作 | `cargo test --release` | @CARGO | commit ごと |
+| `cargo test` | 下の「cargo test」の全部（単体、tests/rb を 10 通りの動かし方で） | 自作 | `cargo test --release` | 11 分半（load 18〜30）。うち 10 分は tests/rb | commit ごと |
 | `make test`（素） | 言語と組み込みの出力が CRuby と同じ | rubyharness（koruby・saruby と共有） | `make test`、絞るなら `CAT=array` | 6〜15 分（2026-11-27 の記録） | commit ごとは `CAT=`、全体は区切りで 1 回 |
 | 同 `JIT=1` | 機械語（閾値 1）で同じ | 同じテスト | `make test JIT=1` | 素と同じくらい（未計測） | JIT を触ったら |
 | 同 閾値 30 + `GARUBY_JIT_CHECK=1` | 普段の設定の機械語。型の記録・ループの途中からの機械語・exit の書き戻し | 同じテスト | `make test INTERP="env GARUBY_JIT=1 GARUBY_JIT_CHECK=1 target/release/garuby"` | 同上 | JIT を触ったら |
@@ -54,14 +54,14 @@ garuby は同じプログラムを何通りもの動かし方（JIT 有り無し
 | 同 `JIT=1 STRESS=1` | 機械語が持つ参照 | 同じテスト | `make test JIT=1 STRESS=1` | 未計測 | JIT の割り当て・呼び出しを触ったら |
 | 同 exit stress | side exit の書き戻し | 同じテスト | 関門の段 `mt-exit` | 未計測 | exit・inline 化を触ったら |
 | 同 `GARUBY_NO_OPT=1` | `opt_*` 命令が無くても同じ | 同じテスト | 関門の段 `mt-noopt`・`mt-jitnoopt` | 未計測 | 命令・compiler を触ったら |
-| jitfuzz | CRuby・インタプリタ・JIT の 7 通り・GC stress が同じ結果 | 自作の生成器 | `ruby tools/jitfuzz/run.rb --garuby BIN --out DIR 1 1000` | @FUZZ | JIT・呼び出し・数値を触ったら。merge の**前** |
-| 検査 build | 古い参照を読んだら必ず止まる | tests/rb の `gc_root_*`・`jit_*` | 関門の段 `gcbuild`・`gcmodes` | 未計測 | GC・heap・割り当てを触ったら |
-| `gc_audit.rb --check` | 古い参照を持ちうる場所が増えていない（静的） | 自作 | `ruby tools/gc_audit.rb --check` | 1 秒未満 | 毎回 |
+| jitfuzz | CRuby・インタプリタ・JIT の 7 通り・GC stress が同じ結果 | 自作の生成器 | `ruby tools/jitfuzz/run.rb --garuby BIN --out DIR 1 1000` | 1,000 本で 9 分（load 12〜20、2 並列） | JIT・呼び出し・数値を触ったら。merge の**前** |
+| 検査 build | 古い参照を読んだら必ず止まる | tests/rb の `gc_root_*`・`jit_*` | 関門の段 `gcbuild`・`gcmodes` | @GCM | GC・heap・割り当てを触ったら |
+| `gc_audit.rb --check` | 古い参照を持ちうる場所が増えていない（静的） | 自作 | `ruby tools/gc_audit.rb --check` | 37 秒（load 19） | 毎回 |
 | Miri | heap の `unsafe` が Rust の決まりを破っていない | heap の単体テスト | `cargo +nightly miri test -p garuby --lib heap::` | 約 17 分（1,033 秒、a4c0fe3、2026-12-23） | `heap/` の `unsafe` を触ったら |
-| Optcarrot の checksum | 大きい実プログラムが正しく動く | mame/optcarrot（書き換えなし） | 関門の段 `checksum` | @CKSUM | 毎回 |
+| Optcarrot の checksum | 大きい実プログラムが正しく動く | mame/optcarrot（書き換えなし） | 関門の段 `checksum` | 14 秒（load 22） | 毎回 |
 | ruby/spec・btest | CRuby 自身のテスト | CRuby の木から | `ruby tools/upstream/run.rb --garuby BIN --out DIR spec` | 下の節 | 2026-12-24 に始めた。関門にはまだ無い |
 | docs の点検 | todo の付け忘れ、命令の表の抜け | 自作 | `ruby tools/check_todo.rb`・`ruby tools/check_bassan_doc.rb` | 1 秒未満 | 毎回 |
-| 命令数 | 遅くなっていない（試験ではないが、出力も確かめる） | 自作のベンチ 12 本 + Optcarrot | `tools/bench_counts.sh --dir DIR OLD NEW` | @BENCH | 性能・呼び出しを触ったら |
+| 命令数 | 遅くなっていない（試験ではないが、出力も確かめる） | 自作のベンチ 12 本 + Optcarrot | `tools/bench_counts.sh --dir DIR OLD NEW` | 約 4 分（2 つの binary、load 22） | 性能・呼び出しを触ったら |
 
 ## 比べる相手の CRuby と、テストの置き場
 
@@ -79,7 +79,7 @@ garuby は同じプログラムを何通りもの動かし方（JIT 有り無し
 
 ### 今ある食い違い（2026-12-24）
 
-- **tests/rb の期待値は、作った日の CRuby のもの。** CRuby master が変わっても気づかない。今の master で全部を流し直して比べる段は無い@STALE。
+- **tests/rb の期待値は、作った日の CRuby のもの。** CRuby master が変わっても気づかない。今の master で全部を流し直して比べる段は無い（2026-12-24 に 435 本を手で流し直すと、`fiber_builtin`・`stdio_lazy`・`stringio` の 3 本が違った。todo）。
 - **make test は rubyharness の作業の木を直接読む。** 別の session が足している途中のファイルも流れ、1 回の途中でも中身が変わる（2026-12-22〜24 に、古い版と新しい版の比較が 3 回これで狂った）。関門の script は、最初に clone して固定する。
 - 照合先は毎朝変わる。日をまたいだ PASS の数は比べられない。変更の前後は、同じ日に 2 つの binary を並べて流す。
 
@@ -90,13 +90,45 @@ CRuby の開発で使われているテストを、garuby に流しているか�
 | テスト | 何か | 定期に流しているか | 流した結果 |
 |---|---|---|---|
 | ruby/spec（`spec/ruby`） | Ruby の仕様をメソッドごとに書いたもの。3,859 ファイル（core 2,159、library 1,526、language 80 ほか、8c579c076a） | **いない** | 2026-12-24 に初めて流した（下） |
-| btest（`bootstraptest`） | 処理系の立ち上げに使う、小さいプログラムと期待値の組。test_*.rb 35 本 | **いない** | 2026-12-24 に初めて流した（下） |
-| test-all（`test/`） | CRuby の一番大きいテスト（test-unit で書かれている） | **いない** | 一度も流していない。`require "test/unit"` が動くかも未確認 |
+| btest（`bootstraptest`） | CRuby をビルドした直後に「まず動くか」を見る、小さいプログラムと期待値の組。test_*.rb 35 本・2,281 件 | **いない** | 2026-12-24 に初めて流した（下） |
+| test-all（`test/`） | CRuby の一番大きいテスト（test-unit で書かれている） | **いない** | 一度も流していない。garuby には `test/unit` が無く（`cannot load such file -- test/unit`、2026-12-24 に確かめた）、今は 1 本も動かない |
 | rubyharness の `t/cov/cruby`（38 本） | 名前は似ているが CRuby のものではない。koruby の作業が CRuby の `test/ruby` の形で生成したもの | `make test` に入っている | make test の数に含む |
 
 rubyharness に ruby/spec の写しは入っていない（README にある、式を抜き出した `t/spec` も今の木には無い）。
 
-@UPSTREAM
+### 2026-12-24 に初めて流した結果
+
+garuby 81e8bdc（`--jit` 無し）、テストは CRuby 8c579c076a のもの。書き換えずに `tools/upstream/run.rb` で流し、CRuby 自身にも同じ道具で流して対照にした。
+
+**ruby/spec の language と core**（2,239 ファイル。library・command_line・optional・security は流していない）:
+
+| | garuby | CRuby（対照） |
+|---|---:|---:|
+| 全部通ったファイル（例の数も CRuby と同じ） | 717 | 2,229 |
+| 数が取れなかったファイル | 2 | 0 |
+| 走った例 | 22,144 | 26,973 |
+| 失敗 + エラー | 10,957 | 35 |
+
+- エラー（途中の例外）が 9,487、値の違い（mspec の FAILED）が 1,462。エラーの多くは機能が無いもの: String ごとの encoding、`File.open`・`popen`、ARGF、TracePoint、`IO::Buffer`、Marshal など。
+- 通ったファイルの割合が高いもの: Float 41/50、Rational 24/32、Numeric 33/46、Integer 47/70、Struct 20/30。低いもの: String 19/153、Kernel 11/118、Module 10/86、IO 1/109。language は 27/80。
+- 1 つ無いだけでファイルごと読めないものが 213 本ある（`fork`・`autoload`・`refine`・トップレベルの `public` など）。足せば大きく増える見込み（未確認）。
+- CRuby 側の 35 は、道具（mspec の実行の仕方を簡単にした）と環境による分。
+- 流して分かった誤り: `deprecate_constant` の後で `Math` が消える（core/math が 0/29 だった原因）。
+
+**btest**（35 本・2,281 件）: garuby の失敗 649、CRuby の失敗 2。
+
+| 失敗の多いもの | 件数 | 理由 |
+|---|---:|---|
+| ractor・ractor_nt_switch | 272 | Ractor が無い |
+| insns | 198 / 391 | 195 は `set_trace_func` が無い（同じ試験を 2 通りで流す仕組みの片方） |
+| yjit | 70 / 422 | TracePoint・Ractor・トップレベルの `public` が無いなど |
+| thread | 37 / 57 | Thread が無い |
+| flow | 9 / 65 | **ループの中の class 本体からの `break`**（新しく見つけた違い） |
+| 残り | 63 | syntax 12、autoload 7、yjit_rust_port 7、eval 6 ほか |
+
+- `--jit`（閾値 1）では 652。増えた 3 件は、1 件の上限を 10 秒から 60 秒にすると `--jit` 無しと同じになった（時間切れだった。大きい関数を機械語にするのに時間がかかる）。道具の上限は 60 秒にした。
+- 30 分ほどで両方流せる（ruby/spec は garuby が約 6 分、btest は約 2 分、load 20）。
+- どちらもまだ関門には入れていない。基準の表が無いので「減ったら落とす」ができない（todo `[P1]`）。
 
 ## 何を変えたら何を流すか
 
@@ -146,7 +178,7 @@ rubyharness に ruby/spec の写しは入っていない（README にある、�
 ### make test（rubyharness）
 
 - 仕組み: `tools/run_specs.rb`（rubyharness の側）が 1 ファイルを 1 プロセスで流し、CRuby の出力をその場で作って、行の位置ごとに比べる。
-- garuby が流す分（rubyharness e2943e2、2026-12-24 に数えた）: 3,433 本から `tools/known-hangs.list` を引いた数。
+- garuby が流す分: 3,412 本（rubyharness e2943e2 に commit 済みのもの、2026-12-24 に数えた。作業の木には commit 前のファイルもあり、それも流れる）。
 
 | ディレクトリ | 本数 | 由来 |
 |---|---|---|
@@ -162,7 +194,14 @@ rubyharness に ruby/spec の写しは入っていない（README にある、�
   **半分以上が FAIL なのは、garuby に無い機能（encoding・Thread・Marshal など）で止まると、そのファイルの残りの行が全部 FAIL になるから。** 数えているのは行で、ファイルでも機能でもない。0 を目標にする数ではなく、変更の前後で減らないことを見る数。
 - 判定の列: `PASS` / `FAIL`（行）、`CRASH`（signal で死んだ行）、`WCRASH`（どの行か分からない crash）、`TIMEO`（時間切れ）、`REFTO` / `REFBAD`（CRuby の側が時間切れ・異常終了で、比べられない）。最後の 3 列を CRASH と読み違えた記録がある（2026-12-22）。
 
-@SCAN
+- ファイルで数えると（3,412 本、81e8bdc、CRuby 8c579c076a、2026-12-24 に 1 本ずつ流した）: 出力が全部同じなのは **991 本**。garuby が途中で例外で終わるのが 1,557 本。
+
+**この試験が見ていないもの**（2026-12-24 に確かめた）:
+
+- **標準エラーと終了コードを見ない。** 出力が同じなら、途中で落ちていても PASS になる。今そうなっているのは 4 本（例 `t45b_inspect_1219` は、257 byte 出したあと NotImplementedError で終わっている）。標準エラーが違うのは 62 本。
+- **garuby の Rust の panic を crash と数えない。** panic の終了コードは 101 で、crash と数えるのは 128 以上だけ。panic するだけの偽の処理系を流すと、最後まで出力した後の panic は「PASS、exit 0」になった。今の garuby で panic したファイルは 0 本。`tools/gate.sh` は panic を別に数える。
+- **何も試していないファイルが 57 本。** CRuby も何も出力しないので、いつも一致する。内訳は `t/cov/cases` 38・`t/cov/tools` 2（生成の元で、試験ではない）、fixture 2、`t/hand` 15（多くは、置き場の隣のファイルを読む試験が、写しで流されて CRuby でも落ちるもの。1 本は CRuby の時間切れ）。
+- 行の位置で比べるので、1 か所ずれると後ろが全部 FAIL になる。すでに FAIL の行の中の退行は見えない。
 
 ### jitfuzz
 
@@ -182,7 +221,7 @@ rubyharness に ruby/spec の写しは入っていない（README にある、�
 | `GARUBY_GC_THRESHOLD_MIN=4096` + `GARUBY_GC_POISON=1` | 上の速い道。古い場所を毒で上書きするので違いが出やすい | GC が来ない間の誤り |
 | `GARUBY_GC_BACKING=fresh-ranges` | 古い場所を読んだ瞬間に止まる（どの build でも使える） | 割り当てが起きなかった道 |
 | 検査 build + `GARUBY_GC_STRESS_CALLS=1` | 「呼び出し先がたまたま割り当てなかった」道でも GC する | 置いた地点（`gc_point!`）以外 |
-| `gc_audit.rb --check` | 参照を持ちうる場所の一覧（629 か所、81e8bdc）に、知らない行が増えていないか | 型も制御の流れも見ない。行の多くは無害 |
+| `gc_audit.rb --check` | 参照を持ちうる場所の一覧（644 か所、964ff86）に、知らない行が増えていないか | 型も制御の流れも見ない。行の多くは無害 |
 | Miri | `heap/` の `unsafe` が Rust の決まりを破る所 | heap の単体テストだけ。Ruby のプログラムは流していない |
 
 ### mutation（試験の試験）
@@ -223,7 +262,7 @@ tools/gate.sh --list full                                # 段の一覧
 | `cargo` | `cargo test --release` | ○ | ○ | ○ | ○ |
 | `checksum` | Optcarrot を `--jit` 有り無しで | ○ | ○ | ○ | ○ |
 | `rbcheck` | tests/rb 全部を閾値 1・3・30 と `GARUBY_JIT_CHECK=1` で | | ○ | | ○ |
-| `gcbuild`・`gcmodes` | 検査 build を作り、`gc_root_*`・`jit_*` を 7 通りで | | | ○ | ○ |
+| `gcbuild`・`gcmodes` | 検査 build を作り、`gc_root_*`・`jit_*` を 7 通りで（`jit_array_leaf` は検査 build だと 300 秒で終わらないので、そこだけ外す） | | | ○ | ○ |
 | `mt-plain` | make test（素） | `--cat` | ○ | ○ | ○ |
 | `mt-jit30` | 同（閾値 30 + `GARUBY_JIT_CHECK=1`） | `--cat` | ○ | | ○ |
 | `mt-jit1`・`mt-exit`・`mt-jitnoopt` | 同（閾値 1、+ exit stress 3、+ `opt_*` 無し） | | ○ | | ○ |
@@ -236,13 +275,21 @@ tools/gate.sh --list full                                # 段の一覧
 - **make test の判定**: new だけの crash・時間切れ・**Rust の panic**（rubyharness は数えない。下）と、PASS が 10 行より多く減ったこと（`PASS_SLACK`）。同じ binary でも数行動くので 0 にはしていない。1〜10 行の減りは表に数字で出る。
 - 判定は `--old` があるときの方が強い。無いと、時間切れになる既知のファイルでも FAIL になる。
 - 入れていないもの: Miri、mutation、review、命令数、ruby/spec・btest、debug build の cargo test（40 分でも終わらなかった、2026-12-24）。
-- 確かめたこと: @GATE
+- 確かめたこと: `quick`（`--cat garuby_`）・`jit`・`gc`（`--cat garuby_jit`）を 2026-12-24 に実際に流した。続きから流すと済んだ段を飛ばす。別の引数では断る（終了コード 2）。わざと panic する偽の garuby を渡すと、PASS の数が同じでも FAIL になる。**`full` と、`--cat` なしの make test の段は、まだ通して流していない**（ほかの作業と重なるため）。
+- 所要（load 11〜23）: `static` 37 秒、`build` 2 分、`cargo` 11 分半、`checksum` 10 秒、`rbcheck` 2 分半（1,305 回）、`gcbuild` 1 分半、`gcmodes` @GCM、`fuzz` 1,000 本 9 分
 
-`tools/known-hangs.list`（素）と `known-hangs-stress.list` は、時間切れまで待つだけのファイルの一覧で、make test と関門が飛ばす。@HANGS
+`tools/known-hangs.list`（素）と `known-hangs-stress.list` は、時間切れまで待つだけのファイルの一覧で、make test と関門が飛ばす。2026-12-24 に 1 本ずつ流して、今の要否を確かめた。
+
+| ファイル | 今（964ff86） | どうしたか |
+|---|---|---|
+| 素の一覧 | `timeslice_busy_main_1123t` は、すぐにエラーで終わるようになった（agent sem-1 が消した） | **一覧は空**。前から時間切れだった `bf25_invalid_retry_1218`・`w88fix_time_class_dup_1223` も 0.1 秒で終わる |
+| STRESS: `fiber_suspended_weak_1120` | 71〜89 秒で終わる（上限 120 秒） | 消した |
+| STRESS: `fiber_pool_reuse_1122`・`cstack_overflow_1206` | 100〜131 秒・100 秒 | 上限をまたぐので残した |
+| STRESS: `deep_nested_eq_stack_1124`・`gc_remset_overflow_1030`・`pgo_stackline_1210`・`cov_coerce300_1201` | 240 秒でも終わらない | 残した（遅いだけと記録にある） |
 
 ## 誤りの台帳から分かること
 
-1 件ずつの表は [bug-ledger.md](bug-ledger.md)（2026-12-22〜24 の分）。JIT 12 件・GC 6 行（約 30 か所）・言語 8 行。
+1 件ずつの表は [bug-ledger.md](bug-ledger.md)（2026-12-22〜24 の分）。JIT 12 件・GC 6 行（約 30 か所）・言語 11 行。
 
 | 見つけたもの | JIT（12 件） | 得意だったもの |
 |---|---:|---|
@@ -254,6 +301,7 @@ tools/gate.sh --list full                                # 段の一覧
 - JIT の誤りの種類は 3 つに偏る: 書き戻し・値の置き場（5 件）、無効化の漏れ（3 件）、前提や同一性の見落とし（残り）。
 - review が見つけた形は、その後に生成器へ足した。足す前の fuzzer は、その 3 件を 1 万本余りで 1 度も出していない。
 - GC の漏れは、**動く heap に替えて、読んだ瞬間に止まる仕掛け（fresh-ranges）を入れてから**まとまって出た。その後は「割り当てない道でも GC する」（STRESS_CALLS）と、コードを読むことの両方で見つかっていて、片方だけでは足りなかった。
+- 言語の違いは、CRuby 自身のテストを初めて流した 1 日で、fuzzer・rubyharness・todo の整理のどれも出していなかったものが 4 件出た。
 - merge の後に見つかった `--jit` の誤りは 8 件、merge の前に止めたものは 4 件。
 
 ## 検出力の記録
@@ -300,7 +348,22 @@ tools/gate.sh --list full                                # 段の一覧
 
 | # | 守られていない所 | 根拠 | 埋める案 | 大きさ |
 |---:|---|---|---|---|
-@GAPS
+| 1 | 標準エラー・終了コード・panic を make test が見ない | **確かめた**（上の「make test」。偽の処理系で PASS になり、本物でも 4 本） | `run_specs.rb` に終了コードの比較と panic の数を足す（共有の道具なので koruby・saruby と決める）。関門は panic だけ数えている | S |
+| 2 | CRuby 自身のテストが関門に無い | **確かめた**。初めて流した日に、知らなかった違いが 4 件出た | ruby/spec の language・core と btest を、ファイルごとの基準の表つきで段にする | M |
+| 3 | make test の比較が合計の行数だけ | **確かめた**（`gate.sh` の作り）。増えた PASS が減った PASS を隠す。PASS が 10 行減るまで通す | ファイルごと・行ごとに old と new を比べる（koruby の `ab_cmp.rb`） | M |
+| 4 | exit で書き戻した**値そのもの**の誤りと、OSR の入口 | 記録（jit-fix4）。`GARUBY_JIT_CHECK` は「書いたか」だけを見る | exit のたびに、インタプリタで同じ所まで走らせた値と比べる検査モード | L |
+| 5 | 機械語を作る `crates/jissan` のレジスタ割り付けに review が無い | 記録（引き継ぎに review の記載が無い）。守るのは乱数テスト 4 本と、上の層の試験 | 読む review を 1 回。乱数テストの長い版（`#[ignore]`）を定期に | S |
+| 6 | mutation で気づかれず、誤りになり得る検査が残っている | 記録（todo）。`jit_const` の `COMPACT`、`block_yield` の比較、レジスタ 8〜15 の nil 埋めなど | 衝突させるテストを書く | S |
+| 7 | GC の漏れの監査が、道具の外を見ていない | 記録（gc.md）。`gc_sites.rb` が「参照なし」とした 905 の呼び出しは読んでいない。検査 build で make test 全体を流した回は、FAIL の行を比べていない | 検査 build の make test を old / new で比べる。Rust の lint（todo、user に問い） | M |
+| 8 | 11 本のベンチと Optcarrot 以外の実プログラム | 記録（todo `[P1]`）。gem のテストも流していない | ruby-bench のうち動くものを数え、checksum の段に足す | M |
+| 9 | tests/rb の期待値が古くなっても気づかない | **確かめた**（435 本中 3 本が今の CRuby と違う） | 流し直して比べる script を週 1 回 | S |
+| 10 | 時間切れが 1 本 15 秒で、負荷で動く | 記録（`cstack_overflow_1206` ほか）と 12-24 の実測 | 命令数の上限に替えるか、時間切れだけ単独で流し直す段 | S |
+| 11 | fuzzer が作らない形 | README に一覧。Regexp・Struct の一部・文字列の `eval`・深い再帰・`ObjectSpace` | rubyharness と ruby/spec に任せるか、部品を足すかを形ごとに決める | M |
+| 12 | 長い時間動かす試験 | 記録なし。長くても 1 分ほど。機械語の領域（64 MiB）を使い切る道、shape・symbol が増え続ける道は、流した記録を見つけていない | 再定義しながら数十分回すプログラムを 1 本、小さい `--jit-code-size` でも | M |
+| 13 | Miri が Ruby のプログラムを通していない | 記録（gc.md）。heap の単体テストだけ | 小さい tests/rb を数本。FFI（prism）を越えられるかは未確認 | M |
+| 14 | debug build の cargo test 全体 | 記録（jit-fix4）。40 分の上限で終わらず、そこまでの失敗は 0 | GC stress の組だけ分けて、夜に | S |
+| 15 | Thread・signal・Ractor・refinement・encoding | 機能が無い（README の Not there）。`--jit` の機械語は割り込みを見ない | 機能を入れるときに、割り込みと機械語の組を試す試験を先に決める | L |
+| 16 | arm64 | 機械語を作る所が x86-64 だけ | 移植のときに `encode.rs` の形（`as` との byte 比較）を使う | L |
 
 ## 環境変数と、組み合わせの落とし穴
 
