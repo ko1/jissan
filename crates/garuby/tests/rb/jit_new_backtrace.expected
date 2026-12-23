@@ -1,0 +1,168 @@
+plain: Foo#initialize < Object#plain < block (2 levels) in <main>
+plain: Foo#initialize < Object#plain < block (2 levels) in <main>
+args: Foo#initialize < Object#args < block (2 levels) in <main>
+args: Foo#initialize < Object#args < block (2 levels) in <main>
+splat: Foo#initialize < Object#splat < block (2 levels) in <main>
+splat: Foo#initialize < Object#splat < block (2 levels) in <main>
+kw: Foo#initialize < Object#kw < block (2 levels) in <main>
+kw: Foo#initialize < Object#kw < block (2 levels) in <main>
+kwsplat: Foo#initialize < Object#kwsplat < block (2 levels) in <main>
+kwsplat: Foo#initialize < Object#kwsplat < block (2 levels) in <main>
+both: Foo#initialize < Object#both < block (2 levels) in <main>
+both: Foo#initialize < Object#both < block (2 levels) in <main>
+block: Foo#initialize < Class#new < Object#block < block (2 levels) in <main>
+block: Foo#initialize < Class#new < Object#block < block (2 levels) in <main>
+do_block: Foo#initialize < Class#new < Object#do_block < block (2 levels) in <main>
+do_block: Foo#initialize < Class#new < Object#do_block < block (2 levels) in <main>
+blockarg: Foo#initialize < Class#new < Object#blockarg < block (2 levels) in <main>
+blockarg: Foo#initialize < Class#new < Object#blockarg < block (2 levels) in <main>
+nilarg: Foo#initialize < Class#new < Object#nilarg < block (2 levels) in <main>
+nilarg: Foo#initialize < Class#new < Object#nilarg < block (2 levels) in <main>
+splat_blockarg: Foo#initialize < Class#new < Object#splat_blockarg < block (2 levels) in <main>
+splat_blockarg: Foo#initialize < Class#new < Object#splat_blockarg < block (2 levels) in <main>
+anon_block: Foo#initialize < Class#new < Object#anon_block < block (2 levels) in <main>
+anon_block: Foo#initialize < Class#new < Object#anon_block < block (2 levels) in <main>
+anon_rest: Foo#initialize < Object#anon_rest < block (2 levels) in <main>
+anon_rest: Foo#initialize < Object#anon_rest < block (2 levels) in <main>
+anon_kw: Foo#initialize < Object#anon_kw < block (2 levels) in <main>
+anon_kw: Foo#initialize < Object#anon_kw < block (2 levels) in <main>
+fwd: Foo#initialize < Object#fwd < block (2 levels) in <main>
+fwd: Foo#initialize < Object#fwd < block (2 levels) in <main>
+safe: Foo#initialize < Object#safe < block (2 levels) in <main>
+safe: Foo#initialize < Object#safe < block (2 levels) in <main>
+safe_block: Foo#initialize < Class#new < Object#safe_block < block (2 levels) in <main>
+safe_block: Foo#initialize < Class#new < Object#safe_block < block (2 levels) in <main>
+sent: Foo#initialize < Class#new < Object#sent < block (2 levels) in <main>
+sent: Foo#initialize < Class#new < Object#sent < block (2 levels) in <main>
+under_send: Foo#initialize < Class#new < Object#under_send < block (2 levels) in <main>
+under_send: Foo#initialize < Class#new < Object#under_send < block (2 levels) in <main>
+sent_block: Foo#initialize < Class#new < Object#sent_block < block (2 levels) in <main>
+sent_block: Foo#initialize < Class#new < Object#sent_block < block (2 levels) in <main>
+psent: Foo#initialize < Class#new < Kernel#public_send < Object#psent < block (2 levels) in <main>
+psent: Foo#initialize < Class#new < Kernel#public_send < Object#psent < block (2 levels) in <main>
+meth: Foo#initialize < Class#new < Method#call < Object#meth < block (2 levels) in <main>
+meth: Foo#initialize < Class#new < Method#call < Object#meth < block (2 levels) in <main>
+meth_sq: Foo#initialize < Class#new < Method#[] < Object#meth_sq < block (2 levels) in <main>
+meth_sq: Foo#initialize < Class#new < Method#[] < Object#meth_sq < block (2 levels) in <main>
+umeth: Foo#initialize < Class#new < UnboundMethod#bind_call < Object#umeth < block (2 levels) in <main>
+umeth: Foo#initialize < Class#new < UnboundMethod#bind_call < Object#umeth < block (2 levels) in <main>
+sym_proc: Foo#initialize < Class#new < Array#map < Object#sym_proc < block (2 levels) in <main>
+sym_proc: Foo#initialize < Class#new < Array#map < Object#sym_proc < block (2 levels) in <main>
+aliased: Foo#initialize < Class#new < Object#aliased < block (2 levels) in <main>
+aliased: Foo#initialize < Class#new < Object#aliased < block (2 levels) in <main>
+aliased_args: Foo#initialize < Class#new < Object#aliased_args < block (2 levels) in <main>
+aliased_args: Foo#initialize < Class#new < Object#aliased_args < block (2 levels) in <main>
+aliased_block: Foo#initialize < Class#new < Object#aliased_block < block (2 levels) in <main>
+aliased_block: Foo#initialize < Class#new < Object#aliased_block < block (2 levels) in <main>
+supered: Foo#initialize < Class#new < Sub.new < Object#supered < block (2 levels) in <main>
+supered: Foo#initialize < Class#new < Sub.new < Object#supered < block (2 levels) in <main>
+supered_z: Foo#initialize < Class#new < SubZ.new < Object#supered_z < block (2 levels) in <main>
+supered_z: Foo#initialize < Class#new < SubZ.new < Object#supered_z < block (2 levels) in <main>
+supered_b: Foo#initialize < Class#new < SubB.new < Object#supered_b < block (2 levels) in <main>
+supered_b: Foo#initialize < Class#new < SubB.new < Object#supered_b < block (2 levels) in <main>
+super_init: Foo#initialize < SubInit#initialize < Object#super_init < block (2 levels) in <main>
+super_init: Foo#initialize < SubInit#initialize < Object#super_init < block (2 levels) in <main>
+in_block: Foo#initialize < block in Object#in_block < Array#each < Object#in_block < block (2 levels) in <main>
+in_block: Foo#initialize < block in Object#in_block < Array#each < Object#in_block < block (2 levels) in <main>
+rescued: Foo#initialize < Object#rescued < block (2 levels) in <main>
+rescued: Foo#initialize < Object#rescued < block (2 levels) in <main>
+in_ensure: Foo#initialize < Object#in_ensure < block (2 levels) in <main>
+in_ensure: Foo#initialize < Object#in_ensure < block (2 levels) in <main>
+in_string: Foo#initialize < Object#in_string < block (2 levels) in <main>
+in_string: Foo#initialize < Object#in_string < block (2 levels) in <main>
+in_array: Foo#initialize < Object#in_array < block (2 levels) in <main>
+in_array: Foo#initialize < Object#in_array < block (2 levels) in <main>
+as_arg: Foo#initialize < Object#as_arg < block (2 levels) in <main>
+as_arg: Foo#initialize < Object#as_arg < block (2 levels) in <main>
+opasgn: Foo#initialize < Object#opasgn < block (2 levels) in <main>
+opasgn: Foo#initialize < Object#opasgn < block (2 levels) in <main>
+cond: Foo#initialize < Object#cond < block (2 levels) in <main>
+cond: Foo#initialize < Object#cond < block (2 levels) in <main>
+evaled: Foo#initialize < Object#evaled < Kernel#eval < Object#evaled < block (2 levels) in <main>
+evaled: Foo#initialize < Object#evaled < Kernel#eval < Object#evaled < block (2 levels) in <main>
+inst_ev: Foo#initialize < block in Object#inst_ev < BasicObject#instance_eval < Object#inst_ev < block (2 levels) in <main>
+inst_ev: Foo#initialize < block in Object#inst_ev < BasicObject#instance_eval < Object#inst_ev < block (2 levels) in <main>
+inst_ev_block: Foo#initialize < Class#new < block in Object#inst_ev_block < BasicObject#instance_eval < Object#inst_ev_block < block (2 levels) in <main>
+inst_ev_block: Foo#initialize < Class#new < block in Object#inst_ev_block < BasicObject#instance_eval < Object#inst_ev_block < block (2 levels) in <main>
+inst_exec: Foo#initialize < block in Object#inst_exec < BasicObject#instance_exec < Object#inst_exec < block (2 levels) in <main>
+inst_exec: Foo#initialize < block in Object#inst_exec < BasicObject#instance_exec < Object#inst_exec < block (2 levels) in <main>
+defined: Foo#initialize < block in <main> < block (2 levels) in <main>
+defined: Foo#initialize < block in <main> < block (2 levels) in <main>
+by_var: Foo#initialize < Object#by_var < block (2 levels) in <main>
+by_var: Foo#initialize < Object#by_var < block (2 levels) in <main>
+thn: Foo#initialize < block in Object#thn < Kernel#then < Object#thn < block (2 levels) in <main>
+thn: Foo#initialize < block in Object#thn < Kernel#then < Object#thn < block (2 levels) in <main>
+fwd args: Foo#initialize < Object#fwd < block in <main>
+fwd args: Foo#initialize < Object#fwd < block in <main>
+fwd block: Foo#initialize < Object#fwd < block in <main>
+fwd block: Foo#initialize < Object#fwd < block in <main>
+fwd1: Foo#initialize < Class#new < Object#fwd1 < block in <main>
+fwd1: Foo#initialize < Class#new < Object#fwd1 < block in <main>
+fwd_in_block: Foo#initialize < block in Object#fwd_in_block < Array#each < Object#fwd_in_block < block in <main>
+fwd_in_block: Foo#initialize < block in Object#fwd_in_block < Array#each < Object#fwd_in_block < block in <main>
+fwd_send: Foo#initialize < Class#new < Object#fwd_send < block in <main>
+fwd_send: Foo#initialize < Class#new < Object#fwd_send < block in <main>
+by_self: Foo#initialize < Foo.by_self < block (2 levels) in <main>
+by_self: Foo#initialize < Foo.by_self < block (2 levels) in <main>
+by_self_dot: Foo#initialize < Foo.by_self_dot < block (2 levels) in <main>
+by_self_dot: Foo#initialize < Foo.by_self_dot < block (2 levels) in <main>
+by_self_block: Foo#initialize < Class#new < Foo.by_self_block < block (2 levels) in <main>
+by_self_block: Foo#initialize < Class#new < Foo.by_self_block < block (2 levels) in <main>
+by_send: Foo#initialize < Class#new < Foo.by_send < block (2 levels) in <main>
+by_send: Foo#initialize < Class#new < Foo.by_send < block (2 levels) in <main>
+by_vcall_args: Foo#initialize < Foo.by_vcall_args < block (2 levels) in <main>
+by_vcall_args: Foo#initialize < Foo.by_vcall_args < block (2 levels) in <main>
+by_priv: Foo#initialize < Foo.priv_new < Foo.by_priv < block (2 levels) in <main>
+by_priv: Foo#initialize < Foo.priv_new < Foo.by_priv < block (2 levels) in <main>
+hot two: Two#initialize < Object#two < block (2 levels) in <main>
+hot two_alias: Two#initialize < Class#new < Object#two_alias < block (2 levels) in <main>
+hot two_block: Two#initialize < Class#new < Object#two_block < block (2 levels) in <main>
+hot two_send: Two#initialize < Class#new < Object#two_send < block (2 levels) in <main>
+hot two_arg: Two#initialize < Class#new < Object#two_arg < block (2 levels) in <main>
+plain: ["Object#b_plain", "block in <main>", "block in Object#three"]
+block: ["Class#new", "Object#b_block", "block in <main>"]
+send: ["Class#new", "Object#b_send", "block in <main>"]
+alias: ["Class#new", "Object#b_alias", "block in <main>"]
+caller plain: ["Cal#initialize", "Object#c_plain", "block in <main>"]
+caller block: ["Cal#initialize", "Class#new", "Object#c_block"]
+class_block: 4
+class_block: 4
+class_sup_block: 4
+class_sup_block: 4
+array_block: 5
+array_block: 5
+array_err: 4
+array_err: 4
+array_send: 4
+array_send: 4
+class_err: 3
+class_err: 3
+class_err_block: 3
+class_err_block: 3
+sclass_err: 3
+sclass_err: 3
+hash_sub_block: 4
+hash_sub_block: 4
+str_sub_block: 4
+str_sub_block: 4
+ar_sub: 4
+ar_sub: 4
+ar_sub_block: 4
+ar_sub_block: 4
+true
+object_err: BasicObject#initialize < Object#object_err < block (2 levels) in <main>
+object_err: BasicObject#initialize < Object#object_err < block (2 levels) in <main>
+object_err_block: BasicObject#initialize < Class#new < Object#object_err_block < block (2 levels) in <main>
+object_err_block: BasicObject#initialize < Class#new < Object#object_err_block < block (2 levels) in <main>
+basic_err: BasicObject#initialize < Object#basic_err < block (2 levels) in <main>
+basic_err: BasicObject#initialize < Object#basic_err < block (2 levels) in <main>
+int_err: Object#int_err < block (2 levels) in <main>
+int_err: Object#int_err < block (2 levels) in <main>
+hash_sub: Ha#initialize < Object#hash_sub < block (2 levels) in <main>
+hash_sub: Ha#initialize < Object#hash_sub < block (2 levels) in <main>
+str_sub: Str2#initialize < Object#str_sub < block (2 levels) in <main>
+str_sub: Str2#initialize < Object#str_sub < block (2 levels) in <main>
+str_err: String#initialize < Object#str_err < block (2 levels) in <main>
+str_err: String#initialize < Object#str_err < block (2 levels) in <main>
+ex_new: Ex#initialize < Object#ex_new < block (2 levels) in <main>
+ex_new: Ex#initialize < Object#ex_new < block (2 levels) in <main>

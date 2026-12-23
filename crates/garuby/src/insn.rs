@@ -56,7 +56,7 @@ struct Interner {
 
 static SYMS: LazyLock<Mutex<Interner>> = LazyLock::new(|| {
     let mut t = Interner::default();
-    for (i, name) in BinaryOp::ALL.iter().map(|op| op.method()).chain(["!", "[]=", "size", "length", "to_s", "block_given?", "initialize", "@__alloc_like"]).enumerate() {
+    for (i, name) in BinaryOp::ALL.iter().map(|op| op.method()).chain(["!", "[]=", "size", "length", "to_s", "block_given?", "initialize", "@__alloc_like", "new", "initialize_dup", "initialize_copy"]).enumerate() {
         t.ids.insert(name.to_string(), i as u32);
         t.names.push(name.to_string());
     }
@@ -90,6 +90,9 @@ pub enum BlockArg {
     Literal(FuncId, Value),
     /// `f(&x)`: a Proc, a Symbol (`&:to_s`) or nil.
     Pass(Value),
+    /// `f(...)` in a `def m(...)`: the method's block, as `Pass`.  Its own variant because CRuby
+    /// has no block argument there, so its `new` is an `opt_new` (`Vm::is_opt_new`).
+    Forward(Value),
 }
 
 /// `!`, interned after the operators of `BinaryOp::ALL`.
@@ -106,6 +109,11 @@ pub const BLOCK_GIVEN: Sym = Sym(BinaryOp::ALL.len() as u32 + 5);
 pub const INITIALIZE: Sym = Sym(BinaryOp::ALL.len() as u32 + 6);
 /// `@__alloc_like` (`builtins::dup_class`), interned after `initialize`.
 pub const ALLOC_LIKE: Sym = Sym(BinaryOp::ALL.len() as u32 + 7);
+/// `new`, interned after `@__alloc_like`.
+pub const NEW: Sym = Sym(BinaryOp::ALL.len() as u32 + 8);
+/// `initialize_dup` and `initialize_copy` (`Kernel#dup`), interned after `new`.
+pub const INITIALIZE_DUP: Sym = Sym(BinaryOp::ALL.len() as u32 + 9);
+pub const INITIALIZE_COPY: Sym = Sym(BinaryOp::ALL.len() as u32 + 10);
 
 /// The binary operators with an instruction of their own.  The names are YARV's (`opt_plus`, ...):
 /// the name of the symbol, since what it does depends on the receiver.
@@ -441,11 +449,11 @@ impl Inst for Insn {
             }
             Send { recv, block, .. } => {
                 f(recv);
-                if let BlockArg::Literal(_, v) | BlockArg::Pass(v) = block {
+                if let BlockArg::Literal(_, v) | BlockArg::Pass(v) | BlockArg::Forward(v) = block {
                     f(v);
                 }
             }
-            Super { block: BlockArg::Literal(_, v) | BlockArg::Pass(v), .. } => f(v),
+            Super { block: BlockArg::Literal(_, v) | BlockArg::Pass(v) | BlockArg::Forward(v), .. } => f(v),
             GetLocal(_, env, ..) | NewEnv(_, env, _) | NewLambda(_, _, env) => f(env),
             SetLocal(env, _, _, v) => {
                 f(env);
@@ -559,6 +567,7 @@ fn print_block(f: &mut fmt::Formatter<'_>, b: BlockArg) -> fmt::Result {
         BlockArg::None => Ok(()),
         BlockArg::Literal(func, env) => write!(f, " block func{}, {env}", func.0),
         BlockArg::Pass(v) => write!(f, " &{v}"),
+        BlockArg::Forward(v) => write!(f, " &{v} forward"),
     }
 }
 

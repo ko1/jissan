@@ -1233,14 +1233,30 @@ steps, one frame each (tests/rb/jit_calls.rb 10, 11).
 
 **Invalidation: patch points, not a serial compare (4.3).**  Before each native call there is
 a patch point (5 bytes of `nop`, its exit resumes at the send).  The VM tells the JIT where
-`Vm::serial` changes (only when a body with native calls exists, `Jit::has_calls`):
+`Vm::serial` changes, if any body assumes something (`Jit::has_deps`: `Jit::deps` is not
+empty.  It was "a body with native calls exists" until 2026-12-23, and a body with nothing but
+`attr_*` methods in line, 5.14, was not told; tests/rb/jit_attr_only.rb).  So **an assumption
+about the method tables goes into `Jit::deps`**, and nothing else is needed for it to be told:
 
 | event | hook | bodies made invalid |
 |---|---|---|
 | a method defined, removed, undefined, its visibility changed (`methods_changed(mid)`) | `jit_methods_changed(Some(mid))` | those with a native call of a method of that **name** (`Jit::deps`: body, class, name) |
 | include / prepend / extend (`mix_in`), a class copied, the rest | `jit_methods_changed(None)` | all with native calls |
-| an object gets a singleton class | none | none: the singleton class has no method of its own until one is defined in it or a module is mixed in, which the rows above see (by name, whatever the class).  A receiver that is not `self` fails its class guard; an entry from the interpreter with such a `self` is a class mismatch |
+| an object gets a singleton class | `jit_class_changed` (`Vm::singleton_class`; for a class, `meta_of_singleton`) | those that assume the class it had for `self` and may be running with it as `self`: the function of a frame, in any fiber, whose `self` it is.  Their functions' next bodies assume no class (`Jit::poly`).  A receiver that is not `self` fails its class guard; a `self` of a later entry is compared there |
 | singleton classes released (their numbers are reused) | `jit_classes_released` | those that name a dead class (a call's or `self`'s) |
+
+The third row was "none" until 2026-12-23, by the argument that the singleton class has no
+method until one is defined, which the first rows see.  They see it by name: with `def go; bar;
+def self.baz ...; bar; end` and a `bar` that calls `baz`, `go` depends on `bar` only, and its
+second call of `bar` went to the cell of (`bar`, the old class), whose body calls the class's
+`baz` (tests/rb/jit_self_singleton.rb).  The other ways weighed: a compare of `self`'s class
+before each call (a load and a compare in every call of fib and tak), and one after each op
+that may run Ruby code (the same there: every call is such an op).  Finding the frames costs
+machine code nothing; it costs a look at every frame of every fiber when an object gets its
+singleton class and a body assumes its class (else a pass over `Jit::info`).  A builtin's
+loop over a block compares the class once (`BlockCall`, 5.13): `each`, `map`, `times`, `step`
+run no Ruby code between two calls of the block, so the block has a frame whenever its
+`self` can change; a builtin that runs some must not use `block_call`.
 
 Invalid: the body's patch points become jumps to their exits (`jissan::Jit::patch`), so a
 frame in it leaves at its next native call (not before: until then it has called nothing it
@@ -1710,7 +1726,13 @@ Without `--jit` nothing moves by more than 0.04 % (alloc_small 20,049,047,364 ->
   iterators as prelude Ruby that yields (then they take the path above, and stage 5 can
   inline the block), or a leaner entry for blocks.
 * A site expects one block.  A second block at the same site goes through the helper (about
-  150 instructions).  A site inside a `Try` region takes the same paths.
+  150 instructions).  A site inside a `Try` region takes the same paths, and stores the
+  op's registers and those the handler's path reads before the call (`Lower::native_call`,
+  the one place that makes a native call; `uses` of a `Try`).  Until 2026-12-23 it did not:
+  the handler is the interpreter's, so to jissan a value that only it reads is dead at the
+  call, and a constant is in no register at all, so that `rescue` read what the register had
+  held before (tests/rb/jit_try_yield.rb).  The other ops of a `Try`: heap reads in line and the
+  helpers of 5.9 raise nothing, and their other path is `interp_call`, which stores.
 
 **Stage 5 (block inlining).**  `Kfunc::yield_to` already names the block function a site
 expects and the guard that makes it so (`func` and not-lambda on the `BlockRef`); inlining
@@ -1732,8 +1754,9 @@ check (jit_yield.rb); the not-lambda guard in line and in the helper (only group
 jit_yield.rb, written for them: one function as a proc and as a lambda at one site, told
 apart by `return`).  **Not caught by any test**: (1) the nil fill of the callee's other
 registers: the compiler makes every local nil in the function itself, so the fill is only
-for the collector (no stale value in a register that is a root), and GC stress did not show
-it either; (2) the depth compare of the `yield`: every cycle of a recursion through blocks
+for the collector (no stale value in a register that is a root) (since 2026-12-23
+tests/rb/jit_frame_nil.rb does, under GC stress, and the same for a block of more than 8
+registers in `block_yield`); (2) the depth compare of the `yield`: every cycle of a recursion through blocks
 has a send, whose own compare stops it (group 21), so the `yield`'s is one frame of margin;
 (3) `poly` for the block's function, and (4) `Jit::target` giving a class-specific body
 to the `ANY_CLASS` cell: each alone is covered by the other (without `poly` the cell stays
@@ -2230,6 +2253,9 @@ body with instance variable ops now assumes the class for this alone.  A functio
 used with several classes (`Jit::poly`), and a block's body, test each time (two
 compare-and-branch pairs).
 
+A singleton class for `self` while the body runs does not change this: the object is still a
+heap object, and each access compares the shape (`Attr`: the class too).
+
 **Caches filled at compile time.**  An instance variable op that has not run when its
 function is compiled (a branch not taken in the first calls: 421 of Optcarrot's 1,631 reads
 when their bodies were made, 8 of 14 in `render_pixel`) had an empty cache and stayed with
@@ -2286,7 +2312,7 @@ below 0.1 %.  nbody: `jit_attr_get` 19.7 % and `jit_attr_set` 6.3 % → not in t
 
 **Not done** (docs/todo.md): guards that later code relies on (one shape test per object per
 region, loads forwarded: the passes), `self` of a block's body untested, a push to a large
-block, constants, allocation in line, a wider compare (`cmp dword [m], imm` would save the
+block, constants, allocation in line (done: 5.15), a wider compare (`cmp dword [m], imm` would save the
 load of the shape: jissan's `CmpMem` is 64-bit only).
 
 **Checked.**  tests/rb/jit_heap_ivar.rb, jit_heap_array.rb, jit_heap_env.rb, jit_heap_int.rb,
@@ -2318,6 +2344,202 @@ Six are not caught, and need not be:
 
 **Not checked.**  Times (sp4).  `make test` (the manager's).  arm64 (no emitter).  A
 generational barrier (none exists; `heap_store` is where it goes).
+
+### 5.15 Stage 4: allocation in line (jit4-alloc, 2026-12-23)
+
+binary_trees with `--jit` was 5.12G instructions (ZJIT 1.11G) and the collector was not why
+(perf, `instructions:u`, 5f2e578: `Collector::drain` 2.2 %, memmove about 1 %).  The send of
+`new` was: `jit_do_builtin` 13.5 %, `invoke` 12.8 %, `other_op` 11.6 %, `class_new` 7.8 %,
+`send_kw` 7.3 %, `jit_do_other` 7.1 %, `run_jit` 6.9 %, `jit_setivar_at` 4.9 % (the sets of
+`initialize`, which add their variable and so missed 5.14's cache), `class_of` 4.1 %,
+`jit_const` 3.5 %, `new_object` 3.5 %.  Now the object is made by machine code and
+`initialize` is a native call (jit/alloc.rs: what the VM tells the compiler;
+jit/lower/alloc.rs: the code; `GARUBY_JIT_HEAP=0` turns all of it off, as 5.14's).
+
+**The bump.**  `p = [vm + top]; end = p + bytes; if end >u [vm + limit] goto slow; [vm + top]
+= end`, then a store of every word of the object.  `top` and `limit` are the first two
+words of the `Heap`, which the `Vm` holds by value (`HeapInfo::top` / `limit` from
+`offset_of!`): the code holds no address.  The compare is the whole of "no collection is
+due" (docs/heap2.md 6.4.5); when it fails **nothing was done** and the op is the
+interpreter's (a cold block that calls it and joins: not a side exit, so no deopt and no
+exit count), which collects by its own rules.
+
+**GC points.**  There is no call between the load of `top` and the last store, so no
+collection sees an object half made, and `p` (a `derived` TOSSAN value: jissan refuses one
+live across a call) needs no root in that stretch.  Every slot is written (nil): a semispace
+is reused without clearing.  For `new` with an `initialize` to call, `p` is stored into the
+callee's `self` register and into the send's own register before the call, and read from
+that register after it.  **GC stress**: `limit` is the space's base, so every allocation in
+line takes the interpreter's op and the count of `GARUBY_GC_STRESS=N` stays exact.  What
+tests the path in line is therefore not GC stress but `GARUBY_GC_THRESHOLD_MIN=4096` (a
+collection every few kilobytes, between objects made in line) with `GARUBY_GC_POISON=1`
+(`cargo test`: `jit_programs_with_frequent_collections`).
+
+**What is written** is what the heap's constructors write: `Heap::plain_header` and
+`Heap::literal_words` (`const fn`s of heap/object.rs that `Heap::header` shares), compared
+with `new_object` / `new_array` / `new_string` by heap/tests.rs `words_in_line`.  Stores into
+a new object go through `Lower::init_store` / `init_word`, not `heap_store`: the object is
+the youngest there is and nothing else has seen it, so a generational barrier would not
+apply to them.
+
+| op | made in line when | the path in line |
+|---|---|---|
+| send of `new` (`Kassan::Call` with `Callee::alloc`) | the site's cache is of the builtin `Class#new`; the receiver's likely class C (the class whose own class the cache holds) is no singleton, not `Class` / `Module`, makes plain objects (`class_alloc_kind`), of at most 16 slots; `initialize` is BasicObject's and the site passes nothing, or a method that a native call can enter (5.6: simple parameters, as many as the arguments, a small frame); no block, splat or keywords (the site would not be a `Call`) | a patch point; `receiver == C` (classes are immediates: one compare with a constant); [the native call's depth test]; the bump; two header words; nil in each slot; [arguments and `self` into the callee's registers, the frame's word, `call [cell]`, the exception test] |
+| `new_array` of up to 8 elements | always (elements are values the code has) | the bump of object and block as one; 4 words of the object, the block's header, the elements |
+| `new_string` of up to 24 bytes, not frozen | always | the same; the bytes as immediates, 8 at a time |
+| `set_instance_variable` that adds its variable | the op's transition cache (`Vm::ivcs`) is filled, or, with threshold 1, the transition is predicted from `self`'s shape in the frame that triggers the compile, set by set in op order | `self`'s shape is the cache's; the object's `words` (header) include the slot; store (`heap_store`); the next shape's number into the shape word |
+
+The patch point of `new` is taken back (the body is retired) when a method named `new`
+changes for the receiver's class (a redefined `allocate` is not called by `Class#new`, as in
+CRuby), when `initialize` changes for C (`Jit::deps`),
+or when C's instances get more variables than the bodies give them slots
+(`Class::slots_hint` grows: `Jit::alloc_deps`, `Vm::jit_slots_grew`; an object too small is
+still correct, since the adding set tests `words`, but every object would then put variables
+out of line).  A site that first runs after its function was compiled is seen by
+`jit_late`, as 5.9's.
+
+**Backtraces.**  Machine code pushes no frame for `new`, and that is CRuby's backtrace of the
+same send: `opt_new` makes the object in the caller's frame.  CRuby master compiles `opt_new`
+for a call named `new` without a block or a block argument (also with a splat, keywords, `&.`,
+and `...` where it is the method's only parameter); every other way to `Class#new` shows its
+frame: `Foo.new { }`, `Foo.new(&b)` (`&nil` too), `send(:new)`, `public_send`, `Method#call`,
+`map(&:new)`, an alias, `super`.  Array and Class have a `new` of their own, a frame in every
+form.  `Vm::frame_places` leaves the builtin's frame out by the same rule, read from the
+caller's send (`Vm::is_opt_new`; `BlockArg::Forward` marks the `...`), with or without the
+JIT; a site in line is one named `new`, without a block (`jit_new_site`), so the two agree.
+Nothing is recorded when the frame is pushed.  tests/rb/jit_new_backtrace.rb has the forms.
+
+**Doubles** (docs/jit-opt.md 9).  An argument of `new` or an element of a literal may be a value
+kept as a double: its word is made (`Lower::words`) before `top` is read, since making a Float
+object may collect.  tests/rb/jit_alloc_float.rb.
+
+The receiver test of a native call learned one more form with this (`RecvGuard::Heap`:
+a class none of whose values is an immediate is tested by the header's class word instead
+of the `jit_class` helper), which is what `node.left.check` needed.
+
+**Instructions.**  `P.new` (no `initialize`, 3 slots), counted in `--jit-dump=asm`: 13 — the
+patch point's nop, `cmp recv, C; jne`, `mov p, [vm+top]; lea end, [p+40]; cmp end,
+[vm+limit]; ja; mov [vm+top], end`, 5 `mov qword [p+..], imm`.  `N.new(a, b)` with
+`initialize(a, b)`: 30 at the site (the 13, `cmp frame, [vm+limit]; jae`, 4 stores of
+`self` / arguments / a nil local, the frame's word, the root, `add; add; call; sub; sub`,
+`cmp; jne`, the reload) and 20 in `initialize` for two sets that add (each `mov; cmp; jne;
+mov; cmp; jb; mov; mov`).  Per turn of a loop (the loop's own instructions and a `jit_const` of 31
+included): `P.new` 688 → 75, `N.new(i, i)` 1,462 → 116; `[i, i, i][1]` 277 → 69, `"ab".size`
+294 → 106.
+
+**Instruction counts** (the development machine, `perf stat -e instructions:u`, the least of
+3; before = 5f2e578, jit4-heapread):
+
+| | no JIT, before | after | `--jit`, before | after |
+|---|---|---|---|---|
+| fib | 9,916,637,571 | 9,916,613,554 (-0.00 %) | 1,213,604,698 | 1,213,617,922 (+0.00 %) |
+| tak | 32,558,573,242 | 32,558,572,516 (-0.00 %) | 4,385,229,196 | 4,385,271,622 (+0.00 %) |
+| loop | 5,717,757,387 | 5,717,834,958 (+0.00 %) | 568,746,051 | 568,764,826 (+0.00 %) |
+| gcd | 7,023,546,730 | 7,023,540,991 (-0.00 %) | 783,449,001 | 783,484,707 (+0.00 %) |
+| optcarrot | 45,336,665,594 | 45,313,618,470 (-0.05 %) | 14,065,768,781 | 14,023,937,381 (-0.30 %) |
+| nbody | 14,240,673,755 | 14,240,642,851 (-0.00 %) | 3,029,513,210 | 3,029,322,298 (-0.01 %) |
+| mandelbrot | 6,911,385,246 | 6,911,362,942 (-0.00 %) | 1,680,185,664 | 1,680,056,261 (-0.01 %) |
+| binary_trees | 7,135,763,061 | 7,135,740,172 (-0.00 %) | 5,123,162,535 | 801,639,538 (-84.35 %) |
+| alloc_small | 12,068,263,834 | 11,386,259,155 (-5.65 %) | 11,413,422,510 | 9,172,714,670 (-19.63 %) |
+| blocks | 3,393,653,997 | 3,393,652,530 (-0.00 %) | 1,405,352,617 | 1,405,399,700 (+0.00 %) |
+| yield | 5,482,077,801 | 5,482,065,577 (-0.00 %) | 751,419,293 | 751,442,649 (+0.00 %) |
+
+binary_trees is below ZJIT's 1.11G.  alloc_small without the JIT moved by `dup` (the hook's
+name was interned on each call).  `p 1`: 17,647,863 → 17,669,138 (three more names interned
+at start), with `--jit` 18,325,801 → 18,357,850.  Optcarrot's checksum is 59662 both ways.
+
+After the merge of master f68780c (jit-o3's Float stages 1 and 2; the three `Kfunc` literals
+conflicted, nothing else), the same script on the merged binary: with `--jit` binary_trees
+801,633,801, alloc_small 9,172,816,683, mandelbrot 628,148,669 (master 628,238,358), nbody
+2,505,177,475 (master 4,281,945,348; before the merge 3,029,322,298), the other seven within
+0.01 % of the column above; without the JIT all eleven within 0.01 % of it.  `p 1`
+17,663,440 (master 17,647,264).  The tests of **Checked** below were run again on it
+(`cargo test --release`: 53 + 27 passed; tests/rb, 395 files, in the four stress forms;
+jitfuzz 130001–130400 with master's generator: jit 0, crash 0, interp 12).
+
+As merged (master 00951a6: Float loop values as doubles, jitfix3's `Lower::native_call`, which
+`initialize` is called through; the rule for backtraces above), against master b8a204f, with
+`--jit`: binary_trees 5,122,899,255 → 801,320,557, alloc_small 11,405,061,807 → 9,172,431,966,
+Optcarrot 14,069,401,423 → 14,030,795,584, blocks +0.03 %, the other seven within 0.02 %.
+Without the JIT: alloc_small 12,059,908,748 → 11,385,861,248, binary_trees +0.26 %, nbody
++0.08 %, the other eight within 0.02 %.  jitfuzz 840001–841000 and 850001–851000: jit 0,
+crash 0.
+
+**What is left** (perf, `instructions:u`).  binary_trees 0.80G: `jit_const` 12.4 % (31
+instructions a constant: the cache is a `Vec` whose base the code does not have),
+`Collector::drain` 12.2 % and memmove 4.1 % (the live tree is copied; before this bundle the
+collector was 3 % of 5.12G, about as many instructions), the rest machine code.  alloc_small 9.17G
+(ZJIT 6.13G): not allocation any more but the String builtins and their sends — `other_op`
+6.7 %, `invoke` 6.5 %, `opt_send` 6.4 %, malloc and free 11.8 %, memmove 5.5 %, `send` 4.7 %;
+per call `String#+` about 1,300 instructions, `<<` 950, `dup` 1,000, an interpolation 975,
+`size` 90 (docs/todo.md).  The collector is not among the first twenty symbols there.
+
+**Not done** (docs/todo.md): Range and Hash literals and interpolation in line; `new` with
+optional / rest / keyword / block parameters or a block; classes of other kinds (Struct,
+exceptions, String ...); objects of more than 16 slots; a push to a large block; the
+constant cache in line; Float objects (jit-o3's).
+
+**Checked.**  tests/rb/jit_new.rb and jit_alloc_lit.rb (expected: CRuby master): `new` with
+and without `initialize`, arguments of each kind, wrong counts, `initialize` that raises,
+that calls `super`, that is private, that is redefined (also by an included module) while
+the frame runs, `new`
+redefined (singleton method, `extend`) while the frame runs and just before the send,
+`allocate` redefined, a singleton class, `Class.new`, Struct, an exception class,
+17 and more variables, recursion to `SystemStackError` (small and large
+frames), a frame record needed under one that has none, a constant given another class,
+variables added in different orders and to frozen objects, literals of each size, mutated
+after.  By `cargo test --release` in its modes (0 warnings, 0 failed), which now include the
+`jit_` programs with `GARUBY_GC_THRESHOLD_MIN=4096`, with and without `GARUBY_GC_POISON=1`,
+at thresholds 1 and 30; by hand in 20 mode sets (thresholds 1, 2, 3, 5, 30; exit stress 3
+and 1; GC stress 1 and 7 with poison; fresh ranges; `GARUBY_JIT_OPT=0`; `GARUBY_JIT_HEAP=0`;
+`GARUBY_NO_OPT=1`).  All of tests/rb (394 files) with the JIT at threshold 1: plain; under
+`GARUBY_GC_STRESS=1 GARUBY_GC_BACKING=fresh-ranges GARUBY_GC_POISON=1`; with
+`GARUBY_GC_THRESHOLD_MIN=4096 GARUBY_GC_BACKING=fresh-ranges`; and with a `gc_check` build
+under `GARUBY_GC_STRESS=1 GARUBY_GC_STRESS_CALLS=1` (fresh ranges) and under
+`GARUBY_GC_THRESHOLD_MIN=4096`: 0 differ in each.  jitfuzz seeds 130001–130400: jit 0, crash
+0 (interp 9, invalid 3, as before this bundle).  `--jit-dump=kassan,tossan,asm` read for
+`P.new` and `N.new(a, b)`.
+
+Mutations (each built, the two files run in the 20 mode sets; 48 mutants): 36 are caught —
+the receiver compare, the limit compare (inverted, and 8 bytes off), the store of `top`,
+each header word, the nil fill (all slots, and the last one: found only **without** poison,
+by the collector following what the slot held), `self` into the callee, the depth test, the
+test of this frame's record before a whole record is written above it, the root in the
+send's register, the exception test, the patch point, nil in the callee's other registers,
+the dependency on `initialize`, a singleton class refused, simple parameters, their count, the frame's size (the register stack is
+overrun: a panic), each word of a literal (length, `ptr`, block header, header, bytes), a
+frozen String literal, the shape compare of an adding set, its room test (dropped, and off
+by one), the store of the next shape, shapes with variables beside the object, the class
+and object tests of `RecvGuard::Heap`, the hidden `Class#new` frame.
+Twelve are not caught; eleven need not be, and one is of dead code:
+* `alloc_deps` (the body retired when the class's hint grows) and `jit_late` for a `new`
+  site: performance only (an object too small sends its sets to the helper).
+* `Class` / `Module` as the class, and a builtin `initialize` that is not BasicObject's:
+  `class_alloc_kind` already refuses each (every class with a builtin `initialize` makes
+  objects of another kind).  Kept: that is a fact about today's builtins.
+* BasicObject's `initialize` with arguments: KASSAN's verifier refuses the call (more
+  arguments than the callee has registers), so the function stays the interpreter's and the
+  `ArgumentError` is raised.
+* the limits of 16 slots and 8 elements: sizes of code, not conditions (a literal that would
+  need a large block has no `literal_words`, and its function is then not compiled).
+* `jit_ivar_adds` starting from a frozen or out-of-line shape of `self`: the filter at the
+  end refuses the same shapes (caught).
+* NilClass, Float, and classes' own classes left out of `jit_heap_class`: `must_class`
+  tests "a reference" before it loads, so a class with immediate values only loses the
+  path in line.  (For `self_heap`, 5.14, the witness `this.is_object()` covers them.)
+
+* **dead code, to remove**: `jit_new_site`'s test that the predicted class's own class is the
+  one the site's cache holds, and the second half of `jit_new_class` that it guards (the
+  class read from the constant when the cache's class names no class).  Every class gets a
+  class of its own when it is made (`Vm::add_meta`; only a singleton class has none until
+  asked, and `jit_new_site` refuses those), so the cache of a `new` always names the class
+  and the first half answers.  A build without the second half makes the same 120 sites in
+  line in jit_new.rb.  (jit_new.rb's `mk_ka` .. `mk_kd`, written to reach it, stay as a test
+  of a constant given another class.)  docs/todo.md.
+
+**Not checked.**  Times (sp4).  `make test` (the manager's).  A generational barrier (none
+exists: `init_store` is where "no barrier needed" is claimed, `heap_store` where one goes).
+Whether a redefined `allocate` should matter (it does not in CRuby; tested the same).
 
 ## 6. Stages
 

@@ -16,6 +16,7 @@ use crate::value::Value as V;
 use bassan::{Term as KTerm, Value};
 use jissan::tossan::{BinOp, Block, Class, Cond, Edge, Exit, ExitId, FBinOp, FCond, Func, Mem, Op, Opnd, Pin, Term, Test, UnOp, Val, Width};
 
+mod alloc;
 mod heap;
 
 pub struct Lowered {
@@ -54,6 +55,10 @@ struct Lower<'a> {
     cur: Block,
     /// (block, index of the call, the stores it needs before it): checked at the end.
     interps: Vec<(Block, usize, Vec<(u32, Opnd)>)>,
+    /// The native calls (`native_call`): (block, index), checked at the end.
+    natives: Vec<(Block, usize)>,
+    /// The op being lowered is a `Try`'s: its `uses` are what the handler's path reads too.
+    in_try: bool,
     cfg: bassan::Cfg,
     /// The KASSAN block being lowered.
     kb: bassan::Block,
@@ -73,6 +78,8 @@ struct Lower<'a> {
     /// The exit of the `Leave` that ends the block being lowered.
     leave: Option<ExitId>,
     leaves: Vec<bool>,
+    /// `Sites::heap`.
+    hs: &'a super::build::HeapSites,
 }
 
 /// What the helper of an op gives (`Lower::fast_op`).
@@ -381,7 +388,7 @@ impl Lower<'_> {
                 // (as `frame_record`: the descriptor and `COMPACT`)
                 let word = (0x8000_0000u32 | desc) as i32 as i64;
                 self.f.effect(b, Op::Store(Mem::new(Pin::Frame, l.frame_size + l.f_cref), Opnd::Imm(word), Width::W64));
-                let r = self.f.ins(b, Op::CallJitMem { cell: Mem::new(Pin::Vm, l.vm_cells + 8 * y.cell as i32), regs_adv: base, frame_adv: l.frame_size });
+                let r = self.native_call(b, Op::CallJitMem { cell: Mem::new(Pin::Vm, l.vm_cells + 8 * y.cell as i32), regs_adv: base, frame_adv: l.frame_size }, uses)?;
                 done(self, b, r);
             }
             _ => self.f.term(self.cur, Term::Jmp(other.into())),
@@ -393,7 +400,7 @@ impl Lower<'_> {
         let body = self.f.ins(other, Op::CallRt { helper: self.h.yield_block, args: vec![Pin::Vm.into(), Pin::Frame.into(), Pin::Regs.into(), Opnd::Imm(at), Opnd::Imm(len as i64)] });
         let call = self.f.block();
         self.f.term(other, Term::Br(Test::Cmp(Cond::Ne, body.into(), Opnd::Imm(0)), call.into(), slow.into()));
-        let r = self.f.ins(call, Op::CallJit { target: body.into(), regs_adv: base, frame_adv: l.frame_size });
+        let r = self.native_call(call, Op::CallJit { target: body.into(), regs_adv: base, frame_adv: l.frame_size }, uses)?;
         done(self, call, r);
         self.interp_call(slow, inst, uses, false)?;
         match used {
@@ -410,6 +417,31 @@ impl Lower<'_> {
         Ok(true)
     }
 
+    /// The one place that calls a body (`op`: `CallJit`, `CallJitMem`).  An exception out of
+    /// the callee goes to the handler of a `Try`, which the interpreter runs: it reads
+    /// registers, and machine code never enters it, so to the backend a value that only the
+    /// handler reads is dead at the call, and a constant has no register at all.  So the
+    /// call of a `Try` stores what `interp_call` stores: `uses`, the op's and the handler's.
+    fn native_call(&mut self, b: Block, op: Op, uses: &[Value]) -> Result<Val, String> {
+        if self.in_try {
+            let stores = self.store_uses(b, uses)?;
+            self.interps.push((b, self.f.bd(b).insts.len(), stores));
+        }
+        self.natives.push((b, self.f.bd(b).insts.len()));
+        Ok(self.f.ins(b, op))
+    }
+
+    /// Stores `uses` to their registers.
+    fn store_uses(&mut self, b: Block, uses: &[Value]) -> Result<Vec<(u32, Opnd)>, String> {
+        let mut stores = Vec::new();
+        for &u in uses {
+            let (r, o) = (self.reg(u), self.opnd(u)?);
+            self.f.effect(b, Op::StoreSlot(r, o));
+            stores.push((r, o));
+        }
+        Ok(stores)
+    }
+
     /// `step`: the op may be one of `Vm::jit_step`'s.
     fn interp_call(&mut self, b: Block, inst: u32, uses: &[Value], step: bool) -> Result<(), String> {
         let pc = self.map.inst_pc[inst as usize];
@@ -418,12 +450,7 @@ impl Lower<'_> {
             self.counted.push(pc);
             self.f.ins(b, Op::CallRt { helper: self.h.count, args: vec![Pin::Vm.into(), Opnd::Imm(n)] });
         }
-        let mut stores = Vec::new();
-        for &u in uses {
-            let (r, o) = (self.reg(u), self.opnd(u)?);
-            self.f.effect(b, Op::StoreSlot(r, o));
-            stores.push((r, o));
-        }
+        let stores = self.store_uses(b, uses)?;
         self.interps.push((b, self.f.bd(b).insts.len(), stores));
         // `jit_op` (the pc, `r13`, `rbx`, the function) or `jit_op_top` (the pc); an op that
         // is none of `jit_step`'s: the function that does it (`Vm::jit_direct`)
@@ -745,6 +772,9 @@ impl Lower<'_> {
     /// callee returns its value or `EXC` (never `CONT`: `Vm::jit_leave`).
     fn call(&mut self, dst: Value, call: u32, inst: u32, uses: &[Value], state: Value) -> Result<(), String> {
         let c = self.k.calls[call as usize];
+        if let Some(a) = c.alloc {
+            return self.new_call(dst, &c, a, inst, uses, state);
+        }
         let (e, l) = (self.exit(state)?, self.h.layout);
         self.stress(self.cur, e);
         self.f.effect(self.cur, Op::PatchPoint(e));
@@ -756,7 +786,8 @@ impl Lower<'_> {
             RecvGuard::SelfClass => {}
             RecvGuard::Fixnum if matches!(recv, Opnd::Imm(bits) if Num::Fix.is(bits as u64)) => {}
             RecvGuard::Fixnum => self.must(Test::Bits(true, recv, FIXNUM), Fail::To(slow)),
-            RecvGuard::Class => {
+            RecvGuard::Heap if matches!(recv, Opnd::Val(_)) => self.must_class(recv, c.class, slow),
+            RecvGuard::Class | RecvGuard::Heap => {
                 let k = self.f.ins(self.cur, Op::CallRt { helper: self.h.class_of, args: vec![Pin::Vm.into(), recv] });
                 self.must(Test::Cmp(Cond::Eq, k.into(), Opnd::Imm(c.class as i64)), Fail::To(slow));
             }
@@ -777,7 +808,7 @@ impl Lower<'_> {
             self.f.effect(b, Op::Store(Mem::new(Pin::Regs, base + 8 * i as i32), o, Width::W64));
         }
         self.frame_record(b, &c, self.map.inst_pc[inst as usize]);
-        let r = self.f.ins(b, Op::CallJitMem { cell: Mem::new(Pin::Vm, l.vm_cells + 8 * c.cell as i32), regs_adv: base, frame_adv: l.frame_size });
+        let r = self.native_call(b, Op::CallJitMem { cell: Mem::new(Pin::Vm, l.vm_cells + 8 * c.cell as i32), regs_adv: base, frame_adv: l.frame_size }, uses)?;
         let exc = self.f.block();
         self.f.term(exc, Term::Exit(self.exc));
         let used = self.uses[dst.index()] > 0;
@@ -978,7 +1009,9 @@ impl Lower<'_> {
                 Term::Ret(self.opnd(*v)?)
             }
             KTerm::Try { inst: Kassan::Interp { dst, inst, uses }, to } => {
+                self.in_try = true;
                 self.interp(b, *dst, *inst, uses.get(&self.k.f.pool))?;
+                self.in_try = false;
                 Term::Jmp(self.edge(&to[0])?)
             }
             KTerm::Try { .. } => return Err("a try of what is not an interp".to_string()),
@@ -992,8 +1025,8 @@ impl Lower<'_> {
     }
 
     /// The two rules the collector and the interpreter rely on (docs/jit.md 3.1, jissan's
-    /// rules of homes): before a call of `jit_op` every register it reads was stored, and no
-    /// value that may be a heap reference is without a home (it would live in the native frame).
+    /// rules of homes): before a call of `jit_op`, and before a native call of a `Try`, every
+    /// register the interpreter reads after it was stored, and no value that may be a heap reference is without a home (it would live in the native frame).
     fn check(&self) -> Result<(), String> {
         for (b, at, stores) in &self.interps {
             let insts = &self.f.bd(*b).insts;
@@ -1005,11 +1038,14 @@ impl Lower<'_> {
                     _ => None,
                 })
                 .collect();
-            if !matches!(insts[*at].op, Op::CallRt { .. }) || stores.iter().any(|s| !before.contains(s)) {
+            if !insts[*at].op.is_call() || stores.iter().any(|s| !before.contains(s)) {
                 return Err(format!("b{} #{at}: a register the interpreter reads is not stored before its call", b.0));
             }
         }
         for (bi, bd) in self.f.blocks.iter().enumerate() {
+            if let Some(at) = (0..bd.insts.len()).find(|&i| matches!(bd.insts[i].op, Op::CallJit { .. } | Op::CallJitMem { .. }) && !self.natives.contains(&(Block(bi as u32), i))) {
+                return Err(format!("b{bi} #{at}: a native call that `native_call` did not make"));
+            }
             // (a block made here takes raw integers)
             if bi < self.k.f.blocks.len() && bd.params.iter().any(|p| self.f.info(*p).home.is_none() && self.f.info(*p).class != Class::F64) {
                 return Err("a block parameter without a home".to_string());
@@ -1025,7 +1061,7 @@ impl Lower<'_> {
 }
 
 /// The TOSSAN of `k`.
-pub fn lower<'a>(k: &'a Kfunc, map: &'a LowerMap, code: &'a Code, h: &'a Helpers, func: u32, stress: bool, patch_redef: bool, count_base: u32) -> Result<Lowered, String> {
+pub fn lower<'a>(k: &'a Kfunc, map: &'a LowerMap, code: &'a Code, h: &'a Helpers, func: u32, stress: bool, patch_redef: bool, count_base: u32, hs: &'a super::build::HeapSites) -> Result<Lowered, String> {
     let kf = &k.f;
     let nv = kf.num_values as usize;
     let mut uses = vec![0u32; nv];
@@ -1043,7 +1079,7 @@ pub fn lower<'a>(k: &'a Kfunc, map: &'a LowerMap, code: &'a Code, h: &'a Helpers
     let exc = f.exit(Exit { helper: h.exit, arg: EXIT_EXC as i64, stores: Vec::new() });
     let mut preds = vec![0u32; kf.blocks.len()];
     kf.blocks.iter().flat_map(|b| b.term.edges()).for_each(|e| preds[e.block.index()] += 1);
-    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, func, patch_redef, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new(), cfg: bassan::Cfg::new(kf), kb: bassan::Block(0), dbl: vec![Vec::new(); nv], aside: false, boxed: vec![None; nv], counted: Vec::new(), count_base, code, this: None, leave: None, leaves: Vec::new() };
+    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, func, patch_redef, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new(), natives: Vec::new(), in_try: false, cfg: bassan::Cfg::new(kf), kb: bassan::Block(0), dbl: vec![Vec::new(); nv], aside: false, boxed: vec![None; nv], counted: Vec::new(), count_base, code, this: None, leave: None, leaves: Vec::new(), hs };
     // The blocks machine code reaches: a handler is entered by the interpreter only.
     let mut reach = vec![false; kf.blocks.len()];
     let mut order = Vec::new();

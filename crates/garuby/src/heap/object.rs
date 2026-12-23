@@ -65,7 +65,13 @@ pub(super) struct BlockHeader {
 
 impl BlockHeader {
     #[inline(always)]
-    pub(super) fn new(kind: Kind, words: usize) -> BlockHeader { BlockHeader { words: words as u16, kind: kind as u8, flags: BLOCK, mark: BLOCK_MARK } }
+    pub(super) const fn new(kind: Kind, words: usize) -> BlockHeader { BlockHeader { words: words as u16, kind: kind as u8, flags: BLOCK, mark: BLOCK_MARK } }
+
+    /// The header as the word it is in memory.
+    const fn bits(self) -> u64 {
+        const { assert!(BLOCK_WORDS == 0 && offset_of!(BlockHeader, kind) == 2 && BLOCK_FLAGS == 3 && BLOCK_MARK_AT == 4 && cfg!(target_endian = "little")) };
+        self.words as u64 | (self.kind as u64) << 16 | (self.flags as u64) << 24 | (self.mark as u64) << 32
+    }
 }
 
 pub const HEADER_BYTES: usize = size_of::<Header>();
@@ -527,10 +533,36 @@ impl Heap {
     fn header(p: usize, class: ClassId, shape: u32, kind: Kind, flags: u8, words: usize) {
         debug_assert!(words <= u16::MAX as usize && shape & SHAPE_PLACE == 0);
         let shape = if matches!(kind, Kind::Plain) { shape } else { shape | SHAPE_SIDE };
-        const { assert!(OFF_SHAPE < 8 && OFF_KIND >= 8 && OFF_WORDS >= 8 && OFF_IDENTITY >= 8 && HEADER_BYTES == 16 && cfg!(target_endian = "little")) };
-        wr(p, (class.0 as u64) << (8 * OFF_CLASS) | (shape as u64) << (8 * OFF_SHAPE));
-        wr(p + 8, (kind as u64) << (8 * (OFF_KIND - 8)) | (flags as u64) << (8 * (OFF_FLAGS - 8)) | (words as u64) << (8 * (OFF_WORDS - 8)));
+        let w = Self::header_words(class, shape, kind, flags, words);
+        wr(p, w[0]);
+        wr(p + 8, w[1]);
     }
+
+    /// The two words of a header (identity 0).  Machine code that makes an object in line
+    /// writes these (docs/jit.md 5.15): `plain_header`.
+    #[inline(always)]
+    const fn header_words(class: ClassId, shape: u32, kind: Kind, flags: u8, words: usize) -> [u64; 2] {
+        const { assert!(OFF_SHAPE < 8 && OFF_KIND >= 8 && OFF_WORDS >= 8 && OFF_IDENTITY >= 8 && HEADER_BYTES == 16 && cfg!(target_endian = "little")) };
+        [(class.0 as u64) << (8 * OFF_CLASS) | (shape as u64) << (8 * OFF_SHAPE), (kind as u64) << (8 * (OFF_KIND - 8)) | (flags as u64) << (8 * (OFF_FLAGS - 8)) | (words as u64) << (8 * (OFF_WORDS - 8))]
+    }
+
+    /// The header `new_object(class, ROOT, cap)` writes (`cap` at least `MIN_SLOTS`); its
+    /// slots, all nil, follow at `OFF_SLOTS`, and it bumps `object_bytes(cap)`.
+    /// What `new_array(ARRAY, ..)` of `n` elements (`string`: `new_string(STRING, ..)` of `n`
+    /// bytes) writes but the payload, for machine code that makes a literal in line: the
+    /// header's two words, the block's header (at `INDEXED_BYTES`; the payload follows it, and
+    /// `INDEXED_PTR` has its address), the block's capacity in words.  `INDEXED_LEN` is `n` as
+    /// a Fixnum, and the bump is `array_bytes` of the capacity.  None: the block is large.
+    pub const fn literal_words(string: bool, n: usize) -> Option<([u64; 2], u64, usize)> {
+        let cap = if string { n.div_ceil(8) } else { n };
+        if cap * 8 >= LARGE_BYTES {
+            return None;
+        }
+        let (class, kind, block) = if string { (ClassId::STRING, Kind::String, Kind::Bytes) } else { (ClassId::ARRAY, Kind::Array, Kind::Elems) };
+        Some((Self::header_words(class, crate::shape::ROOT | SHAPE_SIDE, kind, 0, INDEXED_BYTES / 8), BlockHeader::new(block, 1 + cap).bits(), cap))
+    }
+
+    pub const fn plain_header(class: ClassId, cap: usize) -> [u64; 2] { Self::header_words(class, crate::shape::ROOT, Kind::Plain, 0, HEADER_WORDS + cap) }
 
     /// A block of `cap` words in the space, or on the large list: (its payload, large?).
     fn new_block(&mut self, kind: Kind, cap: usize) -> (usize, bool) {

@@ -1868,6 +1868,28 @@ little-endian target) are the only change in `heap/`.  What the code relies on, 
 A change of any of these must change jit/lower/heap.rs with it (its tests: tests/rb/jit_heap_*.rb).
 A write barrier (4.6) goes into `Lower::heap_store`, the one place that stores a value.
 
+### 6.13 What machine code allocates (jit4-alloc, 2026-12-23)
+
+6.4.5 as built (docs/jit.md 5.15, jit/lower/alloc.rs): `Class#new` of a plain object, an Array
+literal of up to 8 elements and a String literal of up to 24 bytes are made by machine code
+with `p = [vm + top]; end = p + bytes; if end > [vm + limit] { the interpreter's op }; [vm +
+top] = end` and stores of every word.  `Vm::jit_heap` gives the two offsets
+(`offset_of!(Vm, heap) + HEAP_TOP` / `HEAP_LIMIT`).  The changes in `heap/` (object.rs):
+* `Heap::plain_header(class, cap)` and `Heap::literal_words(string, n)`, `const fn`s that give
+  the header's two words (and a literal's block header and capacity); `Heap::header` writes
+  what `header_words` gives, so the constructors and the machine code share the expression.
+  `BlockHeader::bits` likewise.  `literal_words` is `None` for a block that would be large.
+* heap/tests.rs `words_in_line`: the words of objects that `new_object`, `new_array` and
+  `new_string` made are those the two functions give.
+Unlike 6.4.5's sketch, a failed compare is not a side exit: the op's cold block calls the
+interpreter's op and joins (as the reads of 6.12), so GC stress costs no deopt and no exit
+count.  The in-line sequence for an object of 3 slots is 4 instructions and 5 stores
+(section 3's count was 13: `mov; lea; cmp; ja; mov` and two header words, three nils).
+A set that adds an instance variable in line relies on: the `words` field of the header
+(bits 16–31 of the second word, read as the 32 bits at `OFF_KIND`) counts the header's two
+words and the slots, and a shape without `SHAPE_EXT` / `SHAPE_SIDE` has its variable `i` in
+slot `i`.
+
 ## 7. What it costs the interpreter, and the risks
 
 Expected instruction counts (estimates; each is a gate above):
