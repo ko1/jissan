@@ -1558,7 +1558,7 @@ impl<'p> Vm<'p> {
     /// With the class and the name it is found by: the body's dependency.
     pub(super) fn jit_known(&self, site: u32, c: &Cache, code: &Code) -> Option<(crate::jit::build::Known, u32, u32)> {
         use crate::jit::build::Known;
-        use crate::jit::kassan::Unary;
+        use crate::jit::kassan::{Arith, Unary};
         let st = self.sites[site as usize];
         let Method::Builtin(_, _, owner, name) = c.method else { return None };
         if c.fast != 1 || owner != c.class || name != st.mid || !matches!(st.block, SiteBlock::None) || st.splat || st.kw {
@@ -1577,6 +1577,13 @@ impl<'p> Vm<'p> {
             ("to_i", 0) if owner == ClassId::FLOAT => Known::FloatToI,
             ("to_f", 0) if owner == ClassId::INTEGER => Known::IntToF,
             ("^", 1) if owner == ClassId::INTEGER => Known::Xor,
+            ("even?", 0) if owner == ClassId::INTEGER => Known::Parity(true),
+            ("odd?", 0) if owner == ClassId::INTEGER => Known::Parity(false),
+            ("zero?", 0) if owner == ClassId::INTEGER => Known::Zero,
+            ("-@", 0) if owner == ClassId::INTEGER => Known::Int(Arith::Sub, 0),
+            ("~", 0) if owner == ClassId::INTEGER => Known::Int(Arith::Xor, -1),
+            ("succ" | "next", 0) if owner == ClassId::INTEGER => Known::Int(Arith::Add, 1),
+            ("pred", 0) if owner == ClassId::INTEGER => Known::Int(Arith::Sub, 1),
             _ => return None,
         };
         Some((k, c.class.0, name.0))
@@ -1767,7 +1774,7 @@ impl<'p> Vm<'p> {
         let (x, y) = match op {
             Op::OptPlus(_, a, b, _) | Op::OptMinus(_, a, b, _) | Op::OptMult(_, a, b, _) | Op::OptDiv(_, a, b, _) | Op::OptMod(_, a, b, _) => (reg(a), reg(b)),
             Op::OptLt(_, a, b, _) | Op::OptLe(_, a, b, _) | Op::OptGt(_, a, b, _) | Op::OptGe(_, a, b, _) | Op::OptEq(_, a, b, _) | Op::OptNeq(_, a, b, _) => (reg(a), reg(b)),
-            Op::OptAnd(_, a, b, _) | Op::OptOr(_, a, b, _) => (reg(a), reg(b)),
+            Op::OptAnd(_, a, b, _) | Op::OptOr(_, a, b, _) | Op::OptGtgt(_, a, b, _) => (reg(a), reg(b)),
             Op::OptPlusImm(_, a, i, _) | Op::OptMinusImm(_, a, i, _) | Op::OptLtImm(_, a, i, _) | Op::OptLeImm(_, a, i, _) | Op::OptGtImm(_, a, i, _) | Op::OptGeImm(_, a, i, _) => (reg(a), Value::from_i32(i)),
             Op::OptEqImm(_, a, i, _) | Op::OptNeqImm(_, a, i, _) | Op::OptAndImm(_, a, i, _) | Op::OptModImm(_, a, i, _) | Op::OptOrImm(_, a, i, _) => (reg(a), Value::from_i32(i)),
             // a patch point: nothing of types

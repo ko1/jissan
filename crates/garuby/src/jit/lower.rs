@@ -603,6 +603,24 @@ impl Lower<'_> {
                 let d = self.new_val(dst, true)?;
                 self.f.ins_to(b, d, Op::Bin(BinOp::Add, t.into(), Opnd::Imm(1)));
             }
+            Arith::Shr => {
+                let count: Opnd = match y {
+                    Opnd::Imm(k) if (1..=125).contains(&k) => Opnd::Imm(k >> 1),
+                    y => {
+                        // tagged, unsigned: a negative width is above
+                        let y = match y {
+                            Opnd::Imm(_) => self.f.ins(b, Op::Mov(y)).into(),
+                            y => y,
+                        };
+                        self.guard(b, Test::Cmp(Cond::Ult, y, Opnd::Imm(127)), e);
+                        self.f.ins(b, Op::Bin(BinOp::Shr, y, Opnd::Imm(1))).into()
+                    }
+                };
+                // 2n + 1 shifted has the bits of n >> k above bit 0
+                let t = self.f.ins(b, Op::Bin(BinOp::Sar, x, count));
+                let d = self.new_val(dst, true)?;
+                self.f.ins_to(b, d, Op::Bin(BinOp::Or, t.into(), Opnd::Imm(1)));
+            }
             Arith::Div | Arith::Mod => {
                 // On 2n and 2m: the quotient is n / m, the remainder twice that of n by m.  2m
                 // is not -1, so the division does not trap once m is not 0.

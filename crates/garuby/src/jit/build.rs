@@ -29,7 +29,7 @@ fn float_of(bits: u64) -> Option<u64> {
 
 fn typed(op: BinaryOp, num: Num) -> Option<Typed> {
     // Float has `+ - * /` and the comparisons (`%` rounds as no machine instruction does).
-    if num == Num::Flo && matches!(op, BinaryOp::Mod | BinaryOp::And | BinaryOp::Or) {
+    if num == Num::Flo && matches!(op, BinaryOp::Mod | BinaryOp::And | BinaryOp::Or | BinaryOp::Gtgt) {
         return None;
     }
     Some(match op {
@@ -40,6 +40,7 @@ fn typed(op: BinaryOp, num: Num) -> Option<Typed> {
         BinaryOp::Mod => Typed::Arith(Arith::Mod),
         BinaryOp::And => Typed::Arith(Arith::And),
         BinaryOp::Or => Typed::Arith(Arith::Or),
+        BinaryOp::Gtgt => Typed::Arith(Arith::Shr),
         BinaryOp::Lt => Typed::Cmp(Cmp::Lt),
         BinaryOp::Le => Typed::Cmp(Cmp::Le),
         BinaryOp::Gt => Typed::Cmp(Cmp::Gt),
@@ -64,6 +65,11 @@ pub enum Known {
     IntToF,
     /// `Integer#^` of two Fixnums.
     Xor,
+    /// `Integer#even?` (true), `odd?`; `zero?`.
+    Parity(bool),
+    Zero,
+    /// Of a Fixnum and the number: `-@` (0 - n), `~` (n ^ -1), `succ` and `pred`.
+    Int(Arith, i64),
 }
 
 /// At the end of a block that jumps into a loop of typed ops alone: the guards of the loop,
@@ -346,6 +352,38 @@ impl Build<'_> {
                 }
                 out.push(Kassan::FixnumArith { op: Arith::Xor, dst, a: recv, b: args[0], state });
             }
+            Known::Parity(_) | Known::Zero | Known::Int(..) => {
+                if !self.known(recv, Num::Fix, blk, cfg) {
+                    self.guard(recv, Num::Fix, state, blk, out);
+                }
+                let int = |s: &mut Self, n: i64, out: &mut Vec<Kassan>| {
+                    let (c, bits) = (s.fresh(), crate::value::Value::fixnum(n).expect("a small number").raw());
+                    s.consts[c.index()] = Some(bits);
+                    out.push(Kassan::Const(c, bits));
+                    c
+                };
+                match k {
+                    Known::Int(Arith::Sub, 0) => {
+                        let a = int(self, 0, out);
+                        out.push(Kassan::FixnumArith { op: Arith::Sub, dst, a, b: recv, state });
+                    }
+                    Known::Int(op, n) => {
+                        let b = int(self, n, out);
+                        out.push(Kassan::FixnumArith { op, dst, a: recv, b, state });
+                    }
+                    _ => {
+                        let (mut a, mut want) = (recv, 0);
+                        if let Known::Parity(even) = k {
+                            let b = int(self, 1, out);
+                            a = self.fresh();
+                            out.push(Kassan::FixnumArith { op: Arith::And, dst: a, a: recv, b, state });
+                            want = !even as i64;
+                        }
+                        let b = int(self, want, out);
+                        out.push(Kassan::FixnumCmp { op: Cmp::Eq, dst, a, b });
+                    }
+                }
+            }
             Known::IntToF => {
                 if !self.known(recv, Num::Fix, blk, cfg) {
                     self.guard(recv, Num::Fix, state, blk, out);
@@ -398,10 +436,11 @@ impl Build<'_> {
                         self.sends[n] = self.known_at(n).filter(|k| match k.0 {
                             Known::Sqrt(_, ints) => !args.get(&func.pool).first().is_none_or(|x| no_double(self, *x, ints)),
                             Known::Xor => [recv, args.get(&func.pool)[0]].iter().all(|v| self.consts[v.index()].is_none_or(|b| Num::Fix.is(b))),
+                            Known::Parity(_) | Known::Zero | Known::Int(..) => self.consts[recv.index()].is_none_or(|b| Num::Fix.is(b)),
                             _ => !no_double(self, recv, true),
                         });
-                        if let Some((k, ..)) = self.sends[n] {
-                            let num = if matches!(k, Known::FloatToI | Known::Xor) { Num::Fix } else { Num::Flo };
+                        if let Some((k, ..)) = self.sends[n] && !matches!(k, Known::Parity(_) | Known::Zero) {
+                            let num = if matches!(k, Known::FloatToI | Known::Xor | Known::Int(..)) { Num::Fix } else { Num::Flo };
                             g[dst.index()] = Some((num, true));
                             self.is[num as usize][dst.index()] = true;
                         }

@@ -26,6 +26,8 @@ pub enum Arith {
     Or,
     /// `Integer#^`, a send (`build::Known::Xor`).
     Xor,
+    /// `>>`: leaves for a width that is not 0 to 62.
+    Shr,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -731,7 +733,7 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                     if let Attr { site, .. } = inst && k.attr_sites.get(*site as usize).is_none() {
                         errs.push(format!("{at}: no attr site a{site}"));
                     }
-                    if let FloatArith { op: Arith::Mod | Arith::And | Arith::Or | Arith::Xor, .. } | FloatOrInterp { op: FloatOp::Arith(Arith::Mod | Arith::And | Arith::Or | Arith::Xor), .. } = inst {
+                    if let FloatArith { op: Arith::Mod | Arith::And | Arith::Or | Arith::Xor | Arith::Shr, .. } | FloatOrInterp { op: FloatOp::Arith(Arith::Mod | Arith::And | Arith::Or | Arith::Xor | Arith::Shr), .. } = inst {
                         errs.push(format!("{at}: no such Float op"));
                     }
                 }
