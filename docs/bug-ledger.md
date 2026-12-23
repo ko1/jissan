@@ -24,7 +24,7 @@ JIT・GC・言語の誤りを 1 行ずつ: 何が起きたか、何が見つけ�
 | `Class#new` の行が backtrace からいつも消える。merge の前 | 省いた frame の見え方 | review | 記録なし | tests/rb `jit_new_backtrace`、t/hand `garuby_class_new_frame_1224` | d907d22 |
 | `s.equal?(s.to_f)` が `false`（`true`）。merge の前 | 1 つの double から Float を 2 個作る | 手（manager の監査） | その時点のテスト | tests/rb `jit_known_sends`、t/hand `garuby_jit_float_same_object_1224`、jitfuzz の `__ftf` | 975e2cd |
 | ループの中で入れた literal を、ループの後で読むと古い | exit の書き戻し（OSR の body） | fuzzer（seed 1300218、`jit` = 閾値 30 と `jit3`） | cargo test、`make test JIT=1`（閾値 1）、それまでの jitfuzz 1 万本余り、review 2 本 | `GARUBY_JIT_CHECK=1`、tests/rb `jit_loop_leaves_const`、t/hand `garuby_loop_exit_literal_1224`、jitfuzz の `after_loop` | 8b2ce1f |
-| Bignum の `self` の `times` を展開した形の誤り。merge の前（branch jitinline2） | 前提の型の見落とし | review（実装を読む側） | その branch のテスト・mutation | t/hand `garuby_times_bignum_self_1224` | branch の中（81e8bdc の時点で未 merge） |
+| Bignum の `self` の `times` を展開した形の誤り。merge の前 | 前提の型の見落とし | review（実装を読む側） | その branch のテスト・mutation | t/hand `garuby_times_bignum_self_1224` | branch の中、merge ea1eb91 |
 
 ## GC（動いた後の古い参照）
 
