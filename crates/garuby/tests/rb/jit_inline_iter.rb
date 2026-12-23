@@ -396,3 +396,13 @@ o = Fresh.new
 50.times { o.each([1]); o.map([1]); o.times(2); o.none([1]) }
 o.each([1, 9]); o.map([1, 9]); o.times(11)
 p o.instance_variables.map { |v| [v, o.instance_variable_get(v)] }, o.none([1, 9, 2]), nil.instance_variables
+
+# 12. `binding` in a block without variables of its own: the environment of its frame
+def bnd(n)
+  t = 0
+  s = nil
+  n.times { t += 1; s = binding.local_variable_get(:t) if t == 9 }
+  [t, s]
+end
+50.times { bnd(3) }
+p bnd(11)

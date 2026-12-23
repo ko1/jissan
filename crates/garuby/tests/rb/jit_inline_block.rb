@@ -395,3 +395,13 @@ o = Fresh.new
 50.times { o.go(Y0, 3); o.call(Y0, 3) }
 o.go(Y0, 11)
 p o.instance_variables, o.instance_variable_get(:@fresh), o.call(Y0, 10)
+
+# 14. `binding` in a block without variables of its own: the environment of its frame
+def bnd(y, n)
+  t = 0
+  s = nil
+  y.up(n) { t += 1; s = binding.local_variable_get(:t) if t == 9 }
+  [t, s]
+end
+50.times { bnd(Y0, 3) }
+p bnd(Y0, 11)

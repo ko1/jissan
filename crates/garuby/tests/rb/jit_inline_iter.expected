@@ -128,3 +128,4 @@ SystemStackError
 [[:@fresh, 9], [:@other, 9], [:@third, 9]]
 [1, :mine, 2]
 []
+[11, 9]
