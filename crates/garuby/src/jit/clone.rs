@@ -266,7 +266,7 @@ impl Vm<'_> {
     fn jit_clone_sites(&mut self, code: &Code, class: Option<ClassId>, given: Option<Literal>) -> Sites {
         let mut st = Sites { self_class: class.map(|c| c.0), self_heap: class.is_some_and(|c| self.jit_heap_class(c)), block: class.is_none(), clone: Some(Self::jit_heap(self.jit.opts.heap)), ..Default::default() };
         st.not = [ClassId::NIL_CLASS, ClassId::FALSE_CLASS, ClassId::TRUE_CLASS].iter().all(|&c| matches!(self.lookup_entry(c, NOT), Some((Method::Builtin(_, _, ClassId::BASIC_OBJECT, NOT), _, _))));
-        if let Some(class) = class && matches!(self.lookup_entry(class, crate::insn::BLOCK_GIVEN), Some((Method::Builtin(_, _, ClassId::KERNEL, crate::insn::BLOCK_GIVEN), _, _))) {
+        if let Some(class) = class && code.ops.iter().any(|o| matches!(o.get(), Op::OptBlockGiven(..))) && matches!(self.lookup_entry(class, crate::insn::BLOCK_GIVEN), Some((Method::Builtin(_, _, ClassId::KERNEL, crate::insn::BLOCK_GIVEN), _, _))) {
             st.block_given = Some((given.is_some(), class.0));
         }
         for (pc, op) in code.ops.iter().enumerate() {

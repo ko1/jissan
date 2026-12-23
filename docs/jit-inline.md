@@ -11,7 +11,8 @@ The starting point is `ef740f8`. File names below are relative to
 `crates/garuby/src/` unless qualified. The bounds and costs are proposals.
 
 Merges 1–3 of section 5 are built (section 7: what is there, and where it differs from
-sections 2, 3 and 5).  Blocks and iterators (section 4) are not.
+sections 2, 3 and 5), and so are merges 4 and 5 (sections 8 and 9, where they differ from
+section 4).
 
 ## 1. What exists
 
@@ -588,3 +589,68 @@ owner), and the tests of `self`, `sp` and the nil registers did not reach what t
 **Not done**: constants in a clone (`GetConstant` is a `Bail`), `>>`, Float ops that saw what is no
 flonum, optional parameters, `Class#new`, a call left in a clone, recursion, sends in a `begin`, blocks
 (section 4).  Time was not measured (sp4: lead).
+
+## 8. Merge 4 as built: methods that yield (jit-inline2, 2026-12-24)
+
+**What was counted first** (block frames entered in the interpreter, by the block and by who
+yields):
+
+| bench | block calls | of these in reach of merges 4 and 5 |
+|---|---|---|
+| yield | 10,000,000 | all: a small method with a loop, given a literal (merge 4) |
+| blocks | 8,220,100 | `Array#each` 2.0M, `Array#map` 2.0M, `Integer#times` 0.2M (merge 5).  `inject` (Ruby, `*args`): 2.0M of its own `each` block and 2.0M `yield`s in that block, which stay calls |
+| Optcarrot, 180 frames | 6,682,800 | about 0.4M (`add_mappings`, `poke_2007`, `pack`), nearly all while it starts.  4.5M are `(a..b).map` when it loads (Ruby's `map` over `Range#each`, a block that yields); 1.72M are `0.step(248, 8)` in `main_loop`, whose blocks have 86 and 108 ops and calls that need frames |
+| nbody, mandelbrot, binary_trees, alloc_small, fib, tak, loop, gcd | 0 | |
+
+So merge 4 can change yield, merge 5 blocks, and neither Optcarrot.
+
+**The calls.**  A send with a literal block of a method of required parameters is a `Call` with
+`BlockUse::Given` (the environment is the last of its `uses`).  It is there only to be inlined:
+one that is left is an `Interp` again (`inline::drop_block_calls`), as it was before.  The clone
+of the method has two parameters more, the block's `self` and environment, which the splice
+gives it from the caller.  In it a `yield` whose arguments `enter_block_fast` would take is a `Call`
+with `BlockUse::Yield`, and the block's clone is spliced there; if it cannot be, there is no
+clone of the method.  No guard is needed for the block.  Unlike other callees, such a method may
+have loops.  `outer_env` is the environment parameter; `block_given?` is a constant under the
+patch point of its name; `get_local` / `set_local` are heap ops that never leave.
+
+**The frames** (`FrameKind`).  `Given`: `jit_push_chain` makes the `BlockRef` as `call_site`
+does, from the caller's frame and the register the send reads the environment from, so every
+snapshot under such a frame stores that register, also when the caller is done with it.
+`Block`: the block of the frame under it, as `enter_block_fast` pushes it; `self` and the
+environment come from the `BlockRef`.  `jit_exit` writes the registers before it makes the frames.
+
+`break`, `return`, `throw`, `proc`, `binding`, a call that is not inlined: a `Bail`, so the interpreter
+finishes the whole method that was given the block (`Finish`), which is `ENTRY`.  `redo` and
+`next` are edges.
+
+**Not inlined**: a caller whose `self` may be a Float (the `BlockRef` is made before an exit
+makes a double's Float), a send in a `begin`, `&b`, a block with a loop or a handler, blocks that
+spread an Array.
+
+## 9. Merge 5 as built: `times`, `each`, `map` (jit-inline2, 2026-12-24)
+
+`Integer#times`, `Array#each` and `Array#map` of a literal block, when the site's cache held the
+builtin for a Fixnum or an object of class Array exactly.  Only in the function compiled, not in
+a clone.  `inline::iterator` makes the KASSAN that a method doing the same would have
+(`BlockUse::Iter`): a loop with a `yield`, spliced as section 8's.
+
+    entry:   [out = iter_new recv]
+    turn(i): iter_more recv, i  (times: fixnum_lt i, recv) ? body : done
+    body:    x = iter_elem recv, i; v = <the block>(x); [iter_push out, v]; turn(iter_next i)
+    done:    recv, or out
+
+The length and the element are read at every turn.  None of these ops leaves, so the only exits
+are the block's own, and a turn has two phases less than section 4 planned: before the block
+and after it there is nothing to go back to.  `iter_new` may collect; it has room for the
+elements there are, up to 64.
+
+**An exit** makes a `BUILTIN` frame (`FrameKind::Iter`: the receiver, the turn, the Array of
+`map`) and the block's over it.  `Vm::jit_iterate` runs the block's frame to its end, does the
+turns that are left as the builtin does (`block_yield`), and drops the frame and the block; its
+value goes to the send's register and the caller goes on after the send (`jit_leave_chain`).  A
+`Finish` in the block does the same and goes on in machine code.  So an exit costs the rest of
+one iterator, at the speed it had before.
+
+**Giving up** is by the block's function, as section 7 has it for callees.  `inject`'s block is
+given up this way: it always yields.
