@@ -4025,7 +4025,6 @@ fn key_cmp(vm: &mut Vm, a: &Args, i: usize, j: usize) -> Result<i64> {
     err(ClassId::ARGUMENT_ERROR, cmp_failed_msg(vm, x, y))
 }
 
-/// `__minmax_by(xs, ks)`: [min, max] of `xs` by `ks`, in CRuby's pair order (an equal pair gives its earlier element for both).
 /// `rb_to_int` for an argument, including Float's `to_int`.
 fn to_int_arg(vm: &mut Vm, a: &Args, i: usize) -> Result {
     let v = vm.arg(a, i);
@@ -4170,6 +4169,7 @@ pub(crate) fn implicit(vm: &mut Vm, a: &Args, i: usize, name: &str, target: &str
     err(ClassId::TYPE_ERROR, format!("can't convert {from} into {target} ({from}#{name} gives {})", operand_name(vm, r)))
 }
 
+/// `__minmax_by(xs, ks)`: [min, max] of `xs` by `ks`, in CRuby's pair order (an equal pair gives its earlier element for both).
 fn minmax_by(vm: &mut Vm, a: Args) -> Result {
     let n = vm.array(vm.arg(&a, 0)).unwrap().len();
     // Indices only: the arrays are arguments (roots), re-read after every call.
