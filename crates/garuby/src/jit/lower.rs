@@ -170,7 +170,7 @@ impl Lower<'_> {
 
     /// `interp` without the heap reads in line (`heap_op`, whose other path this is).
     fn interp_plain(&mut self, b: Block, dst: Option<Value>, inst: u32, uses: &[Value]) -> Result<(), String> {
-        if self.fast_op(dst, inst, uses)? || self.yield_op(dst, inst, uses)? {
+        if self.fast_op(dst, inst, uses)? || self.yield_op(dst, inst, uses)? || self.send_sym_op(dst, inst, uses)? {
             return Ok(());
         }
         let op = self.code.ops[self.map.inst_pc[inst as usize] as usize].get().unfused();
@@ -395,6 +395,71 @@ impl Lower<'_> {
         self.f.term(other, Term::Br(Test::Cmp(Cond::Ne, body.into(), Opnd::Imm(0)), call.into(), slow.into()));
         let r = self.f.ins(call, Op::CallJit { target: body.into(), regs_adv: base, frame_adv: l.frame_size });
         done(self, call, r);
+        self.interp_call(slow, inst, uses, false)?;
+        match used {
+            Some(d) => {
+                let t = self.f.homed(self.reg(d));
+                self.f.ins_to(slow, t, Op::LoadSlot(self.reg(d)));
+                self.f.term(slow, Term::Jmp(Edge::new(join, &[t.into()])));
+                let d = self.new_val(d, false)?;
+                self.f.param(join, d);
+            }
+            None => self.f.term(slow, Term::Jmp(join.into())),
+        }
+        self.cur = join;
+        Ok(true)
+    }
+
+    /// An `Interp` whose op is `send` / `__send__` at a site whose cache held the builtin when
+    /// the body was made (`Kfunc::sym_sends`, docs/jit.md 5.16): below the limit of native
+    /// calls, the receiver and the arguments after the Symbol go to the registers after the
+    /// frame's (a splat's elements: the helper puts them there), the helper
+    /// (`Vm::jit_send_sym`) finds the method by the receiver's class and the Symbol, pushes
+    /// its frame and gives what its cell holds, which is called as a native callee (its
+    /// value, or `EXC`).  0 from the helper: the op is the interpreter's, as before.  False:
+    /// not such an op, nothing is made.
+    fn send_sym_op(&mut self, dst: Option<Value>, inst: u32, uses: &[Value]) -> Result<bool, String> {
+        let pc = self.map.inst_pc[inst as usize];
+        let crate::code::Op::Send(_, recv, site) = self.code.ops[pc as usize].get() else { return Ok(false) };
+        let Some(&(splat, start, len)) = self.k.sym_sends.get(&site) else { return Ok(false) };
+        if !self.h.native || len == 0 || len as usize > crate::vm::SMALL_FRAME {
+            return Ok(false);
+        }
+        let by_reg = |s: &Self, r: u32| uses.iter().find(|u| s.reg(**u) == r).and_then(|u| s.opnd[u.index()]);
+        let Some(r) = by_reg(self, recv).or(self.this.filter(|_| recv == 0)) else { return Ok(false) };
+        let mut args = Vec::new();
+        for a in &self.code.pool[start as usize..(start + len) as usize] {
+            match by_reg(self, a.index() as u32) {
+                Some(o) => args.push(o),
+                None => return Ok(false),
+            }
+        }
+        let l = self.h.layout;
+        let (slow, join, exc) = (self.f.block(), self.f.block(), self.f.block());
+        self.f.term(exc, Term::Exit(self.exc));
+        let used = dst.filter(|d| self.uses[d.index()] > 0);
+        if self.stress {
+            // exit stress: the interpreter's send at some of them
+            let r = self.f.ins(self.cur, Op::CallRt { helper: self.h.stress, args: vec![Pin::Vm.into()] });
+            self.must(Test::Cmp(Cond::Eq, r.into(), Opnd::Imm(0)), Fail::To(slow));
+        }
+        self.must(Test::CmpMem(Cond::Ult, Pin::Frame.into(), Mem::new(Pin::Vm, l.vm_limit)), Fail::To(slow));
+        let b = self.cur;
+        let base = 8 * self.k.frame as i32;
+        self.f.effect(b, Op::Store(Mem::new(Pin::Regs, base), r, Width::W64));
+        if !splat {
+            for (i, o) in args.iter().enumerate().skip(1) {
+                self.f.effect(b, Op::Store(Mem::new(Pin::Regs, base + 8 * i as i32), *o, Width::W64));
+            }
+        }
+        let at = (self.k.frame as i64) << 32 | (pc as i64 + 1);
+        let sn = (site as i64) << 32 | if splat { 0 } else { len as i64 };
+        let body = self.f.ins(b, Op::CallRt { helper: self.h.send_sym, args: vec![Pin::Vm.into(), Pin::Frame.into(), Pin::Regs.into(), Opnd::Imm(at), args[0], Opnd::Imm(sn)] });
+        let call = self.f.block();
+        self.f.term(b, Term::Br(Test::Cmp(Cond::Ne, body.into(), Opnd::Imm(0)), call.into(), slow.into()));
+        let v = self.f.ins(call, Op::CallJit { target: body.into(), regs_adv: base, frame_adv: l.frame_size });
+        let out: &[Opnd] = if used.is_some() { &[Opnd::Val(v)] } else { &[] };
+        self.f.term(call, Term::Br(Test::Cmp(Cond::Eq, v.into(), Opnd::Imm(EXC as i64)), exc.into(), Edge::new(join, out)));
         self.interp_call(slow, inst, uses, false)?;
         match used {
             Some(d) => {

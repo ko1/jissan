@@ -249,6 +249,10 @@ pub struct Kfunc {
     /// descriptor (`Jit::descs`).
     pub yield_to: Option<YieldTo>,
     pub yields: std::collections::HashMap<u32, u32>,
+    /// By send site: the cache held the builtin `send` / `__send__` called without a block or
+    /// keywords when the body was made (docs/jit.md 5.16): the site is a splat, and its
+    /// arguments in the pool (start, length).
+    pub sym_sends: std::collections::HashMap<u32, (bool, u32, u32)>,
 }
 
 use Kassan::*;
@@ -581,7 +585,7 @@ mod tests {
         let b = BlockData { params: vec![Value(0)], insts, term: Term::Return(Value(0)), lines: Vec::new() };
         let f = Func { name: "t".to_string(), blocks: vec![b], pool, num_values: reg.len() as u32 };
         let repr = vec![Repr::Word; reg.len()];
-        Kfunc { f, snaps: vec![Snap { pc: 1, entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }] }], reg, repr, nregs: 2, frame: 2, calls: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), yield_to: None, yields: Default::default() }
+        Kfunc { f, snaps: vec![Snap { pc: 1, entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }] }], reg, repr, nregs: 2, frame: 2, calls: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), yield_to: None, yields: Default::default(), sym_sends: Default::default() }
     }
     const VALS: ArgList = ArgList { start: 0, len: 1 };
     const NONE: ArgList = ArgList { start: 0, len: 0 };
