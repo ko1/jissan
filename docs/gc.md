@@ -321,6 +321,8 @@ under `GARUBY_GC_STRESS=1 GARUBY_GC_BACKING=fresh-ranges` and equals CRuby after
 | builtins.rs `Module#const_set` | the value returned, after `Warning.warn` | reading | yes |
 | structs.rs `struct_build` | `keyword_init`, after the allocation of the members' Array | reading | no: struct.rb passes only `true` / `false` / `nil` |
 | builtins.rs `Integer#chr` | the argument, after `Encoding#to_s` | STRESS_CALLS, rubyharness `cov_chr318` | no: `to_s` does not allocate, and the result (NotImplementedError) is not CRuby's |
+| builtins.rs `const_get_or_missing` (`Module#const_get` of a deprecated constant) | the value returned, after `Warning.warn` | reading (heap5-builtins) | yes (2 cases, `tests/rb/gc_root_builtins.rb`, faults on c2b696a) |
+| random.rs `random_rand` (`Random.rand` / `Random#rand`) | the argument, for the ArgumentError after its `to_int` gave 0 or less | reading (heap5-builtins) | yes (2 cases, `tests/rb/gc_root_builtins.rb`) |
 
 Read (the function, every path; "hits" are the lines of gc_audit.rb for the file):
 
@@ -336,6 +338,50 @@ Read (the function, every path; "hits" are the lines of gc_audit.rb for the file
   `open_class`, `open_module`, `hook`, `call_method_added`; the head of `invoke_bmethod`.
 * jit/rt.rs: `jit_direct`, `send_builtin`, `jit_yield` / `_to` / `_miss`, `jit_aset`,
   `jit_size`, `jit_ltlt`.
+* The rest of vm.rs, jit/ and require.rs, sclass_gc.rs (heap5-vm, 2026-12-23, at c2b696a;
+  each function on every path, not only the hits): vm.rs whole (312 `fn`s: the about 260
+  outside the list above, among them `get_constant`, `lazy_const` / `const_missing` /
+  `lazy_lib_const` / `lazy_file_const`, `opt_ltlt`, `opt_float`, `send_op*`, `send_symbol`,
+  `through_send`, `define_method` / `alias_method` / `undef_method`, `global_miss`, `warn_*`,
+  `run_eval`, `enter_func`, `invoke_missing`, the rest of `invoke_bmethod`, `run_body`,
+  `frozen_error`, the `new_*` constructors); jit/rt.rs whole (81), jit/enter.rs (12),
+  jit/osr.rs (7), jit/mod.rs (24); require.rs (18); sclass_gc.rs (9).  **No leak found in
+  them.**  Why the places that look like one are not:
+  * An error in flight (`RubyError`: the exception object, the receiver of a NameError, the
+    value of a `break` / `return`) is a reference outside the roots.  In vm.rs and jit/rt.rs
+    nothing allocates between the `Err` and `unwind`'s `exception_value`, whose allocation
+    takes them as its pending roots (`ExceptionData`, the instance variables); `Vm::jit_err`
+    holds one only while machine code takes its `EXIT_EXC` exit, which calls no helper that
+    allocates before `jit_leave` takes it.  `run_main` keeps the error across `at_exit`'s
+    blocks and reads only its class, message and places after (the status of a SystemExit
+    is read before).  `lazy_const` / `const_missing` keep a NameError whose receiver is a
+    class (not a heap object).
+  * `Ctx::sp` (the end of the roots) under machine code, the cause of
+    `jit_gc_stale_root_after_unwind.rb` (ff852b1): every helper that reaches an allocation
+    or a nested `run` sets it for its own frame first (`jit_op` of a native body,
+    `jit_direct`, `jit_leave`, `jit_run`); `jit_op_top` is of a body that makes no native
+    call, so `sp` is the interpreter's; `run_jit`, `block_yield`, `send_symbol_body` set the
+    callee's and put the caller's back; `jit_yield`, `jit_fill`, `jit_exit` (before
+    `jit_leave`), the retiring and profiling functions do not allocate.  `sp` is never put
+    back to a value saved while it was a returned frame's.
+  * Every way into a frame writes all `Code::frame` registers before the first GC point in
+    it (`enter_func` + `lay_out_params`, `enter_block*`, `block_args`, `send_op*`,
+    `send_symbol`, `send_symbol_body`, `block_yield`, `jit_yield_to`, `run_toplevel`), so a
+    register below `sp` is never a value from before a collection that did not see it.
+  * jit/mod.rs and jit/osr.rs hold no `Value` of the heap (`compile` reads the type bits
+    of the registers a loop is entered with; a literal that is a heap object is not put in
+    a body).  sclass_gc.rs is the collector's own pass; a class id that Rust code keeps
+    across a GC point is of a class some root reaches (the object in a register, the
+    frame's cref).  The words `jit_exit` reads from machine registers are written to the
+    frame before anything allocates.
+  * Probes (`tests/rb/gc_root_vm.rb`, 118 cases: a callee, a conversion, a hook
+    (`method_added`, `inherited`, `const_missing`, `Warning.warn`, `to_proc`, `to_ary`,
+    `to_str` of `$0 =`), a lazy load (ext.rb through `method_missing`, the lazy constants)
+    or an `ensure` allocates while the call's values are heap objects; also under `--jit`)
+    do not fault on c2b696a in a `gc_check` build with `GARUBY_GC_STRESS=1
+    GARUBY_GC_STRESS_CALLS=1 GARUBY_GC_BACKING=fresh-ranges`: a regression test, not a
+    repro.  One probe faulted outside these files: builtins.rs `const_get_or_missing`
+    (the value of a deprecated constant, read before `Warning.warn`).
 * hash.rs (41 functions, 44 builtins, 13 hits, all viewed): the hashing and comparing
   (`key_hash`, `range_hash`, `hash_contents_hash`, `array_hash`, `key_eql`,
   `hash_eql_entries`, `hash_find*`, `hash_get` / `hash_set_as` / `hash_delete`), `to_h_block`,
@@ -359,25 +405,71 @@ Read (the function, every path; "hits" are the lines of gc_audit.rb for the file
   fiber.rs (the switch and its callers), structs.rs (`struct_build`, `lazy_stub`), bignum.rs
   (`count`).
 
-* strings.rs, proc.rs, stdio.rs, cvar.rs, env.rs, structs.rs, bignum.rs: the 43 lines of
-  `--all` viewed (class ids, file descriptors, `BigInt`s, values re-read from roots); their
-  functions without a line were not read.
+* heap5-builtins (2026-12-23, c2b696a; every function and builtin read whole, with the `&Vm` /
+  `&mut Vm` of each callee looked up to decide whether it is a GC point): builtins.rs (156
+  functions, 313 builtins), array.rs (62, 96), hash.rs (41, 44), strings.rs (8, 22), proc.rs
+  (3, 15), stdio.rs (4, 11), cvar.rs (4, 5), env.rs (3, 5), structs.rs (17, 40), bignum.rs
+  (21, 2), math.rs (29, 2), method.rs (11, 25), binding.rs (22, 15), fiber.rs (25, 7);
+  regexp_stub.rs from `fn define` on and every function that takes a `Vm` (the engine above
+  it has none); float.rs but the body of `sprintf` (read by heap4-e); random.rs but the
+  generator (no `Vm`).  bigint.rs holds no `Value` / `ObjRef` (a search).  Two leaks (the
+  table).
+* heap5-b2 (2026-12-23, 3979d2d): the same files a second time, **from the GC points**
+  instead of from the functions.  `ruby tools/gc_sites.rb FILE.rs` lists every call of a
+  function that may collect (the functions that reach `Vm::collect`: 436, of 414 names) with the
+  variables bound before the call and used after it; `--review` drops the variables that are
+  not references by their binding and the calls left with none.  No leak found.
+
+  | file | calls of GC points | read with the source (a variable or a flag left) |
+  |---|---|---|
+  | builtins.rs | 515 | 156 |
+  | array.rs | 266 | 101 |
+  | hash.rs | 107 | 32 |
+  | regexp_stub.rs | 62 | 21 |
+  | float.rs | 69 | 31 |
+  | strings.rs | 29 | 8 |
+  | structs.rs | 59 | 6 |
+  | method.rs | 32 | 18 |
+  | binding.rs | 26 | 9 |
+  | fiber.rs | 17 | 5 |
+  | random.rs | 64 | 41 |
+  | math.rs | 58 | 12 |
+  | proc.rs | 8 | 0 |
+  | stdio.rs | 9 | 3 |
+  | cvar.rs | 2 | 1 |
+  | env.rs | 14 | 3 |
+  | bignum.rs | 26 | 11 |
+
+  1,363 calls.  The 458 of the right column were read in their functions, each variable
+  judged (201 of them are bound to a reference: an argument, the receiver, a root's value, the
+  result of a call, the ends of a Range, a `BindingData` / `MethodData`): the use is in
+  another branch or after a `return`, or the variable is assigned again from its root, or the
+  use tests bits only (`== Value::NIL`, `is_fixnum`, `kind()` of a Symbol), or the call
+  collects only when it fails (`check_frozen`, `set_ivar`) or only on a path that returns
+  (`coerce_op` and `rand_range` give `None` before they call anything).  The other 905 have no
+  such variable by the script and were **not read one by one**: 45 picked at random were, and
+  none was wrong.  Also read whole: the 53 functions of these files that take a `Value` (or a
+  `Vec<Value>`, a `RubyError`, a `BindingData`) and `&mut Vm`, and the body of `sprintf`.
+  Searched over the files: a GC point in a struct literal or an iterator's closure (2, both
+  right), a closure that captures a value and is called after a GC point (none: `chr`'s tests
+  bits), an exit between `push_root` and its `pop_root` (34 lines, each in a closure whose
+  caller pops, or below a `truncate`; nothing restores `roots` when an error is rescued, so
+  one missed there would hand a caller another builtin's root), an indirect call with a `Vm`
+  (none).  `tests/rb/gc_root_builtins2.rb` (71 lines of calls through these paths, not
+  reproductions) gives CRuby's output in a `gc_check` build with `GARUBY_GC_STRESS=1
+  GARUBY_GC_STRESS_CALLS=1 GARUBY_GC_BACKING=fresh-ranges` (3,715 collections).
+  What this reading does not see: a binding the script does not parse (it knows `let`, `if
+  let` chains, `for`, `match` arms, closure parameters and the parameters of the function), a
+  GC point reached only through a method of another receiver (`x.f(vm)`), and what the first
+  reading's "What the reading does not see" says of types and names.
 
 Not read (so not audited; docs/todo.md):
 
-* vm.rs: `get_constant`, `lazy_const` / `const_missing` / `lazy_lib_const` /
-  `lazy_file_const`, `opt_ltlt`, `opt_float`, `send_op*`, `send_symbol`, `through_send`,
-  `define_method` / `alias_method` / `undef_method`, `global_miss`, `warn_*`, `run_eval`,
-  `enter_func`, `invoke_missing`, and the rest (about 280 functions; most do not hold a
-  reference, which was not checked one by one).
-* jit/: the rest of rt.rs, enter.rs, osr.rs, mod.rs.
-* builtins.rs outside the list above (about 250 of the 313 builtins: the class and module
-  methods, most String methods, the Time / File / Errno stubs, Comparable / Enumerable), and
-  the `let?` lines of `--all` (145) not viewed.
-* require.rs, sclass_gc.rs; the functions without a line of the script in strings.rs,
-  proc.rs, stdio.rs, cvar.rs, env.rs, structs.rs, bignum.rs; the bodies of regexp_stub.rs,
-  float.rs, random.rs, math.rs beyond the list; array.rs and hash.rs builtins without a hit
-  (about 50 and 30).
+* jit/build.rs, jit/lower.rs: the machine code's side of the rule (a value is written to its
+  slot before a call) was not read by heap-5.
+* The first reading of the builtin files (heap5-builtins) left the `sprintf` body of float.rs
+  and did not check the `let?` lines of `--all` as a list; a second reading that starts from
+  the GC points (heap5-b2) is recorded below when it lands.
 
 What the reading does not see: a reference inside a Rust struct or a closure's capture; an
 error in flight that a builtin holds while it allocates (`RubyError` has the exception object
