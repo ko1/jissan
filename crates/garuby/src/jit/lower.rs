@@ -21,12 +21,14 @@ mod heap;
 
 pub struct Lowered {
     pub f: Func,
-    /// The pc to go on at, by an exit's `arg` less 1 (`EXIT_EXC` has none).
+    /// The snapshot (`Kfunc::snaps`), by an exit's `arg` less 1 (`EXIT_EXC` has none).
     pub exits: Vec<u32>,
     /// `GARUBY_JIT_STATS`: the pcs of the calls of `jit_op`, each counted (`Jit::counted`).
     pub counted: Vec<u32>,
     /// By an exit's `arg` less 1: a `Leave` goes by it.
     pub leaves: Vec<bool>,
+    /// The `Finish`es, in the order of their numbers: (snapshot, counter).
+    pub finishes: Vec<(u32, u32)>,
 }
 
 struct Lower<'a> {
@@ -78,6 +80,9 @@ struct Lower<'a> {
     /// The exit of the `Leave` that ends the block being lowered.
     leave: Option<ExitId>,
     leaves: Vec<bool>,
+    /// `Lowered::finishes`, and the number of its first.
+    finishes: Vec<(u32, u32)>,
+    finish_base: u32,
     /// `Sites::heap`.
     hs: &'a super::build::HeapSites,
 }
@@ -157,6 +162,14 @@ impl Lower<'_> {
             let r = self.f.ins(b, Op::CallRt { helper: self.h.stress, args: vec![Pin::Vm.into()] });
             self.f.effect(b, Op::Guard(Test::Cmp(Cond::Eq, r.into(), Opnd::Imm(0)), e));
         }
+    }
+
+    /// A block that leaves by `e`.
+    fn leaving(&mut self, e: ExitId) -> Block {
+        let b = self.f.block();
+        self.f.set_cold(b);
+        self.f.term(b, Term::Exit(e));
+        b
     }
 
     fn guard(&mut self, b: Block, t: Test, e: ExitId) {
@@ -575,6 +588,12 @@ impl Lower<'_> {
                 let d = self.new_val(dst, true)?;
                 self.f.ins_to(b, d, Op::Bin(if op == Arith::And { BinOp::And } else { BinOp::Or }, x, y));
             }
+            Arith::Xor => {
+                // (the two tags are gone)
+                let t = self.f.ins(b, Op::Bin(BinOp::Xor, x, y));
+                let d = self.new_val(dst, true)?;
+                self.f.ins_to(b, d, Op::Bin(BinOp::Add, t.into(), Opnd::Imm(1)));
+            }
             Arith::Div | Arith::Mod => {
                 // On 2n and 2m: the quotient is n / m, the remainder twice that of n by m.  2m
                 // is not -1, so the division does not trap once m is not 0.
@@ -914,11 +933,8 @@ impl Lower<'_> {
                 let vals = vals.get(&self.k.f.pool);
                 let mut stores = Vec::new();
                 for e in &s.entries {
-                    if e.frame != 0 {
-                        return Err("a snapshot of an inlined frame".to_string());
-                    }
                     stores.push((
-                        e.slot,
+                        s.slot(e),
                         match e.place {
                             Place::Val(n) => self.opnd(vals[n as usize])?,
                             Place::Const(bits) => Opnd::Imm(bits as i64),
@@ -926,7 +942,7 @@ impl Lower<'_> {
                         },
                     ));
                 }
-                self.exits.push(s.pc);
+                self.exits.push(id);
                 self.leaves.push(false);
                 let arg = self.exits.len() as i64;
                 self.exit_of[dst.index()] = Some(self.f.exit(Exit { helper: self.h.exit, arg, stores }));
@@ -1117,6 +1133,53 @@ impl Lower<'_> {
                 self.f.ins_to(b, d, Op::Bin(BinOp::Mul, s.into(), Opnd::Imm(V::TRUE.raw() as i64)));
             }
             Kassan::FloatOrInterp { op, bop, dst, a, b: y, inst, uses } => self.float_or_interp(op, bop, dst, a, y, inst, uses.get(&self.k.f.pool))?,
+            Kassan::GuardClass { v, class, guard, state } => {
+                let e = self.exit(state)?;
+                self.stress(self.cur, e);
+                let slow = self.leaving(e);
+                match (guard, self.opnd(v)?) {
+                    (RecvGuard::SelfClass, _) => {}
+                    (RecvGuard::Fixnum, o) => self.must(Test::Bits(true, o, FIXNUM), Fail::To(slow)),
+                    (RecvGuard::Heap, o @ Opnd::Val(_)) => self.must_class(o, class, slow),
+                    (RecvGuard::Class | RecvGuard::Heap, o) => {
+                        // (a look at the class: no collection, no frame)
+                        let k = self.f.ins(self.cur, Op::CallRt { helper: self.h.class_of, args: vec![Pin::Vm.into(), o] });
+                        self.must(Test::Cmp(Cond::Eq, k.into(), Opnd::Imm(class as i64)), Fail::To(slow));
+                    }
+                }
+            }
+            Kassan::GuardRoom { depth, state } => {
+                // The frame `depth - 1` above this one could make a native call (`call`).
+                let (e, l) = (self.exit(state)?, self.h.layout);
+                let mut at: Opnd = Pin::Frame.into();
+                if depth > 1 {
+                    at = self.f.ins(b, Op::Lea(Mem::new(Pin::Frame, (depth as i32 - 1) * l.frame_size))).into();
+                }
+                self.guard(b, Test::CmpMem(Cond::Ult, at, Mem::new(Pin::Vm, l.vm_limit)), e);
+            }
+            Kassan::CountRun { counter } => self.f.effect(b, Op::AddMem(Mem::new(Pin::Vm, self.h.layout.vm_clone_runs + 8 * counter as i32), 1)),
+            Kassan::Heap { op, dst, uses, state } => self.heap_in_clone(op, dst, uses.get(&self.k.f.pool), state)?,
+            Kassan::Bail { .. } => return Err("a bail that was not made a finish".to_string()),
+            Kassan::Finish { dst, id, vals, counter } => {
+                let (s, vals) = (&self.k.snaps[id as usize], vals.get(&self.k.f.pool));
+                for e in &s.entries {
+                    let o = match e.place {
+                        Place::Val(n) => self.opnd(vals[n as usize])?,
+                        Place::Const(bits) => Opnd::Imm(bits as i64),
+                        Place::Double(_) => return Err("a finish that takes a double".to_string()),
+                    };
+                    self.f.effect(b, Op::Store(Mem::new(Pin::Regs, 8 * s.slot(e) as i32), o, Width::W64));
+                }
+                let n = self.finish_base as i64 + self.finishes.len() as i64;
+                self.finishes.push((id, counter));
+                let r = self.f.ins(b, Op::CallRt { helper: self.h.finish, args: vec![Pin::Vm.into(), Opnd::Imm(n), Pin::Frame.into()] });
+                self.f.effect(b, Op::Guard(Test::Cmp(Cond::Ne, r.into(), Opnd::Imm(EXC as i64)), self.exc));
+                self.f.set_cold(b);
+                if self.uses[dst.index()] > 0 {
+                    let d = self.new_val(dst, false)?;
+                    self.f.ins_to(b, d, Op::Mov(r.into()));
+                }
+            }
             Kassan::Call { dst, call, inst, uses, state } => self.call(dst, call, inst, uses.get(&self.k.f.pool), state)?,
             Kassan::Attr { dst, recv, arg, site, inst, uses, state } => self.attr(dst, recv, arg, site, inst, uses.get(&self.k.f.pool), state)?,
             Kassan::Interp { dst, inst, uses } => self.interp(b, dst, inst, uses.get(&self.k.f.pool))?,
@@ -1227,7 +1290,7 @@ impl Lower<'_> {
 }
 
 /// The TOSSAN of `k`.
-pub fn lower<'a>(k: &'a Kfunc, map: &'a LowerMap, code: &'a Code, h: &'a Helpers, func: u32, stress: bool, patch_redef: bool, count_base: u32, hs: &'a super::build::HeapSites) -> Result<Lowered, String> {
+pub fn lower<'a>(k: &'a Kfunc, map: &'a LowerMap, code: &'a Code, h: &'a Helpers, func: u32, stress: bool, patch_redef: bool, (count_base, finish_base): (u32, u32), hs: &'a super::build::HeapSites) -> Result<Lowered, String> {
     let kf = &k.f;
     let nv = kf.num_values as usize;
     let mut uses = vec![0u32; nv];
@@ -1237,15 +1300,15 @@ pub fn lower<'a>(k: &'a Kfunc, map: &'a LowerMap, code: &'a Code, h: &'a Helpers
         }
         kf.term_uses(&b.term, &mut |v| uses[v.index()] += 1);
     }
-    // (and the slot of the outer environment, past the registers)
-    let mut f = Func::new(&kf.name, k.nregs + 1);
+    // (and the slot of the outer environment, past the registers, and the clones' registers)
+    let mut f = Func::new(&kf.name, k.window);
     for _ in &kf.blocks {
         f.block();
     }
     let exc = f.exit(Exit { helper: h.exit, arg: EXIT_EXC as i64, stores: Vec::new() });
     let mut preds = vec![0u32; kf.blocks.len()];
     kf.blocks.iter().flat_map(|b| b.term.edges()).for_each(|e| preds[e.block.index()] += 1);
-    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, func, patch_redef, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new(), natives: Vec::new(), in_try: false, cfg: bassan::Cfg::new(kf), kb: bassan::Block(0), dbl: vec![Vec::new(); nv], aside: false, boxed: vec![None; nv], counted: Vec::new(), count_base, code, this: None, leave: None, leaves: Vec::new(), hs };
+    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, func, patch_redef, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new(), natives: Vec::new(), in_try: false, cfg: bassan::Cfg::new(kf), kb: bassan::Block(0), dbl: vec![Vec::new(); nv], aside: false, boxed: vec![None; nv], counted: Vec::new(), count_base, code, this: None, leave: None, leaves: Vec::new(), finishes: Vec::new(), finish_base, hs };
     // The blocks machine code reaches: a handler is entered by the interpreter only.
     let mut reach = vec![false; kf.blocks.len()];
     let mut order = Vec::new();
@@ -1305,5 +1368,5 @@ pub fn lower<'a>(k: &'a Kfunc, map: &'a LowerMap, code: &'a Code, h: &'a Helpers
         }
     }
     l.check()?;
-    Ok(Lowered { f: l.f, exits: l.exits, counted: l.counted, leaves: l.leaves })
+    Ok(Lowered { f: l.f, exits: l.exits, counted: l.counted, leaves: l.leaves, finishes: l.finishes })
 }

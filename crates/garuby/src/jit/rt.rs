@@ -9,7 +9,7 @@
 
 use super::*;
 use crate::jit::kassan::{Callee, RecvGuard};
-use crate::jit::{CONT, EXC, Entry, Layout, MISS, NO_CELL, SYM_SENDS, SymSend, enter};
+use crate::jit::{CONT, EXC, Entry, Layout, MISS, NO_CELL, NO_CHAIN, SYM_SENDS, SymSend, enter};
 
 /// A builtin's calls of its block, one argument each (`Vm::block_call`, docs/jit.md 5.13).  No
 /// value of the heap is kept: `self` and the environment are read from the block at each call.
@@ -304,7 +304,7 @@ impl<'p> Vm<'p> {
     /// the length is brought up to date here, before the interpreter's code reads `frames`.
     /// The frame's depth.
     #[inline]
-    fn jit_sync(&mut self, frame: usize) -> usize {
+    pub(super) fn jit_sync(&mut self, frame: usize) -> usize {
         let depth = self.jit_len(frame);
         // one test of the record on top (the length is `depth` now)
         if self.ec.frames.last().is_none_or(|f| f.flags == COMPACT) {
@@ -1007,7 +1007,7 @@ impl<'p> Vm<'p> {
         }
         let f = self.ec.frames.last_mut().expect("no frame");
         f.pc = e.pc;
-        let (base, code) = (f.base as usize, f.func);
+        let (base, mut code) = (f.base as usize, f.func);
         // Every place is read before a register is written (a value may be in another's
         // register).  No allocation between: the words from machine registers are not roots.
         let mut vals = std::mem::take(&mut self.jit.exit_buf);
@@ -1016,19 +1016,59 @@ impl<'p> Vm<'p> {
         for &m in &self.jit.exit_moves[moves.clone()] {
             vals.push(self.jit.read_place(m, saved, |r| self.ec.regs[base + r as usize].raw()));
         }
+        // In a clone: its frames, over this one (`GuardRoom` saw to the room).
+        let (mut top, mut inner) = (depth - 1, base);
+        if e.chain != NO_CHAIN {
+            self.jit_push_chain(e.chain, base);
+            top = self.ec.frames.len() - 1;
+            let f = &mut self.ec.frames[top];
+            f.pc = e.pc;
+            (inner, code) = (f.base as usize, f.func);
+            self.jit.clone_exits += !e.leave as u64;
+        }
         for (m, v) in self.jit.exit_moves[moves].iter().zip(&vals) {
             self.ec.regs[base + m.slot as usize] = Value::from_raw(*v);
         }
         self.jit.exit_buf = vals;
         if e.doubles != 0 {
-            self.jit_exit_box(&e, saved, base, depth - 1);
+            self.jit_exit_box(&e, saved, base, top);
         }
         // The end of a loop's body: nothing was assumed wrongly.
         if e.leave {
             return self.jit_leave(depth - 1);
         }
+        let func = code.0;
         let code = self.code(code);
-        let pre = self.jit_exit_learn(code, e.pc, base, e.entry);
+        // The way out before an inlined send, for its receiver, a method table or the room:
+        // too often, it is a call again.
+        if let Op::Send(_, _, site) = code.ops[e.pc as usize].get() && self.jit.inlined_sites.contains(&site) {
+            self.jit.send_exits += 1;
+            let near = self.ec.frames[top..].as_ptr() as usize + crate::jit::inline::MAX_DEPTH * size_of::<Frame>() >= self.ec.jit_limit;
+            if near {
+                // no room: nothing is wrong with the clone
+                self.jit.exits[id].count = e.count;
+            } else if self.jit.entries[e.entry as usize].limit != 0 && e.count + 1 >= self.jit.entries[e.entry as usize].limit {
+                self.jit_record(site, crate::jit::SAW_OTHER);
+                self.jit_retire(e.entry as usize, Retired::Late);
+            }
+            return self.jit_leave(depth - 1);
+        }
+        let pre = self.jit_exit_learn(code, e.pc, inner, e.entry, func);
+        if e.chain != NO_CHAIN {
+            let limit = self.jit.entries[e.entry as usize].limit;
+            if limit != 0 && e.count + 1 >= limit {
+                // (a send done as instructions, as below)
+                match code.ops[e.pc as usize].get().unfused() {
+                    Op::Send(_, _, site) => self.jit_record(site, crate::jit::SAW_OTHER),
+                    // (its helper is asked in the next body: `HeapOp::Size`, `Aref`)
+                    Op::OptSize(.., site) => self.jit_record(site & !crate::code::OPT_LENGTH, crate::jit::SAW_OTHER),
+                    Op::OptAref(.., site) => self.jit_record(site.get(), crate::jit::SAW_OTHER),
+                    _ => {}
+                }
+                self.jit_clone_left(e.entry as usize, func, false);
+            }
+            return self.jit_leave(depth - 1);
+        }
         let Entry { limit, head, .. } = self.jit.entries[e.entry as usize];
         // A guard before the body's own loop (in its entry block): the interpreter does a
         // turn first, or the `loop_head` would enter the body again with the same frame.
@@ -1051,7 +1091,7 @@ impl<'p> Vm<'p> {
     /// the frame, so they are read after the other stores): each gets the Float, a flonum or
     /// an object.  The frame's other registers are stored, so an allocation here finds every
     /// root in the frame (docs/jit.md 4.2), and each Float is in its register before the next
-    /// one is made.  A double is in one register (`kassan::Doubles`): one Float is made of it.
+    /// one is made.  One Float is made of a double that several registers get.
     #[cold]
     #[inline(never)]
     fn jit_exit_box(&mut self, e: &crate::jit::ExitInfo, saved: &[u64], base: usize, at: usize) {
@@ -1061,7 +1101,11 @@ impl<'p> Vm<'p> {
             // (a flonum allocates nothing: a checking build collects here for it too)
             #[cfg(any(debug_assertions, feature = "gc_check"))]
             self.gc_point_frame(at);
-            debug_assert!(!self.jit.exit_moves[first..i].iter().any(|o| o.same_place(&m)), "one double in two registers");
+            // (a caller's value that is its callee's argument: one Float)
+            if let Some(o) = self.jit.exit_moves[first..i].iter().find(|o| o.same_place(&m)) {
+                self.ec.regs[base + m.slot as usize] = self.ec.regs[base + o.slot as usize];
+                continue;
+            }
             let d = f64::from_bits(self.jit.read_place(m, saved, |_| unreachable!("a double in a register of the frame")));
             let v = match Value::flonum(d) {
                 Some(v) => {
@@ -1106,7 +1150,7 @@ impl<'p> Vm<'p> {
         // `run` under this may enter machine code for the frame again: then it is there to go on.
         self.ec.frames[at].flags &= !NATIVE;
         self.jit.ran[2] += 1;
-        self.jit_finish()
+        self.jit_finish(at)
     }
 
     /// `sp` for the frame `at`, before something allocates or `run` saves `sp` to put it back.
@@ -1115,16 +1159,18 @@ impl<'p> Vm<'p> {
     /// that were not roots of the collections in between.  (`jit_op` and `jit_direct` set it
     /// as they are entered.)
     #[inline]
-    fn jit_sp(&mut self, at: usize) {
+    pub(super) fn jit_sp(&mut self, at: usize) {
         let f = &self.ec.frames[at];
         self.ec.sp = f.base as usize + self.codes[f.func.0 as usize].frame as usize;
     }
 
-    /// Runs the frame on top (and the `ENTRY` frame it returns to) in the interpreter.
-    fn jit_finish(&mut self) -> u64 {
+    /// Runs the frame on top (and the `ENTRY` frame `at` it returns to) in the interpreter.
+    fn jit_finish(&mut self, at: usize) -> u64 {
         match self.run() {
             Ok(v) => v.raw(),
             Err(e) => {
+                // (`run` that finds the native stack at its end pops one frame only)
+                self.ec.frames.truncate(at);
                 self.jit_err = Some(e);
                 EXC
             }
@@ -1139,7 +1185,7 @@ impl<'p> Vm<'p> {
         self.jit_sp(depth - 1);
         self.ec.frames.last_mut().expect("no frame").flags &= !NATIVE;
         self.jit.ran[3] += 1;
-        self.jit_finish()
+        self.jit_finish(depth - 1)
     }
 
     /// A body one of whose exits is taken too often: its function counts again and gets
@@ -1381,7 +1427,7 @@ impl<'p> Vm<'p> {
         let base = self.cur().base as usize;
         let class = self.class_of(self.ec.regs[base]);
         for (pc, op) in code.ops.iter().enumerate() {
-            let Op::Send(_, recv, site) = op.get() else { continue };
+            let Op::Send(dst, recv, site) = op.get() else { continue };
             // A send to `self` that has not run (the second call of `fib` when the first
             // has not returned yet): its cache is filled as the send would fill it.
             if recv == 0 && self.caches[site as usize].serial != self.serial {
@@ -1410,7 +1456,7 @@ impl<'p> Vm<'p> {
                 // the caller's pc while the callee runs: past the send
                 let desc = self.jit.desc(crate::jit::Desc { func: id.0, owner: owner.0, mid: mid.0, cref, frame: code.frame, pc: pc as u32 + 1, block: false });
                 // One op a site: the descriptor has the op's pc.
-                if callees.insert(site, Callee { func: id.0, owner: owner.0, mid: mid.0, name: self.sites[site as usize].mid.0, cref, frame: c.fast as u32, class: c.class.0, cell, desc, full: self.jit.full.get(id.0 as usize).is_some_and(|f| *f), guard, alloc: None }).is_some() {
+                if callees.insert(site, Callee { func: id.0, owner: owner.0, mid: mid.0, name: self.sites[site as usize].mid.0, cref, frame: c.fast as u32, class: c.class.0, cell, site, pc: pc as u32, dst, desc, full: self.jit.full.get(id.0 as usize).is_some_and(|f| *f), guard, alloc: None }).is_some() {
                     twice.push(site);
                 }
             } else if c.serial == self.serial && c.fast != 0 && matches!(c.method, Method::Builtin(..)) {
@@ -1434,25 +1480,9 @@ impl<'p> Vm<'p> {
                 }
             } else if c.serial == self.serial && matches!(c.method, Method::AttrReader(_) | Method::AttrWriter(_)) {
                 // `send_slow`'s plain call of an `attr_*` method.
-                let st = self.sites[site as usize];
-                if matches!(st.block, SiteBlock::None) && !st.splat && !st.kw {
-                    let writer = match (c.method, st.args.get(&code.pool)) {
-                        (Method::AttrReader(_), []) => {
-                            attrs.insert(site, (false, 0));
-                            Some(false)
-                        }
-                        (Method::AttrWriter(_), [a]) => {
-                            attrs.insert(site, (true, a.index() as u32));
-                            Some(true)
-                        }
-                        _ => None,
-                    };
-                    // The variable in line (`Kassan::Attr`): the cache's shape and slot (16 bits:
-                    // all ones, none; the top bit, out of line until the next collection).
-                    let (shape, slot) = (c.args & !crate::heap::SHAPE_EXT, (c.nargs != u16::MAX).then_some((c.nargs & 0x7fff) as u32));
-                    if let Some(writer) = writer && self.jit.opts.heap && c.args != crate::shape::NO_SHAPE && shape & crate::heap::SHAPE_SIDE == 0 && !(writer && (slot.is_none() || crate::shape::is_frozen(shape))) {
-                        attr_sites.insert(site, crate::jit::kassan::AttrSite { class: c.class.0, name: st.mid.0, shape, slot, writer });
-                    }
+                if let Some((writer, arg, a)) = self.jit_attr_site(site, &c, code) {
+                    attrs.insert(site, (writer, arg));
+                    a.map(|a| attr_sites.insert(site, a));
                 }
             }
         }
@@ -1463,14 +1493,14 @@ impl<'p> Vm<'p> {
         let this = self.ec.regs[base];
         let self_heap = this.is_object() && self.jit_heap_class(class);
         let heap = if self.jit.opts.heap { self.jit_heap_sites(code) } else { Default::default() };
-        Some(crate::jit::build::Sites { callees, self_class, self_heap, attr_sites, attrs, builtins, known, yield_to, yields, sym_sends, heap })
+        Some(crate::jit::build::Sites { callees, self_class, self_heap, attr_sites, attrs, builtins, known, yield_to, yields, sym_sends, heap, clone: None, not: false })
     }
 
     /// The builtin of the plain send at `site` that a body does with its own instructions
     /// (docs/jit-opt.md 10), by the site's cache `c`: the method as `Vm::def` made it (an
     /// alias has the name it was made under), for a receiver of the class it is defined in.
     /// With the class and the name it is found by: the body's dependency.
-    fn jit_known(&self, site: u32, c: &Cache, code: &Code) -> Option<(crate::jit::build::Known, u32, u32)> {
+    pub(super) fn jit_known(&self, site: u32, c: &Cache, code: &Code) -> Option<(crate::jit::build::Known, u32, u32)> {
         use crate::jit::build::Known;
         use crate::jit::kassan::Unary;
         let st = self.sites[site as usize];
@@ -1490,6 +1520,7 @@ impl<'p> Vm<'p> {
             ("to_f", 0) if owner == ClassId::FLOAT => Known::Float(Unary::Same),
             ("to_i", 0) if owner == ClassId::FLOAT => Known::FloatToI,
             ("to_f", 0) if owner == ClassId::INTEGER => Known::IntToF,
+            ("^", 1) if owner == ClassId::INTEGER => Known::Xor,
             _ => return None,
         };
         Some((k, c.class.0, name.0))
@@ -1555,6 +1586,7 @@ impl<'p> Vm<'p> {
             vm_frame_serial: at(offset_of!(Vm, frame_serial)),
             vm_limit: at(offset_of!(Vm, ec) + offset_of!(Ctx, jit_limit)),
             vm_cells: at(offset_of!(Vm, jit) + crate::jit::Jit::cells_offset()),
+            vm_clone_runs: at(offset_of!(Vm, jit) + crate::jit::Jit::clone_runs_offset()),
             b_size: at(size_of::<BlockRef>()),
             b_func: at(offset_of!(BlockRef, func)),
             b_lambda: at(offset_of!(BlockRef, lambda)),
@@ -1620,13 +1652,17 @@ impl<'p> Vm<'p> {
             p.resize(site as usize + 1, 0);
         }
         p[site as usize] |= saw;
-        if let Some(entry) = self.jit.learn_for && self.jit.entries[entry as usize].func == self.cur_func().0 {
+        if let Some((entry, func)) = self.jit.learn_for && func == self.cur_func().0 {
             self.jit.learn_for = None;
             let j = &mut self.jit;
             // (not the bit that was seen just now)
             j.assumed.iter().filter(|a| a.0 == entry).for_each(|a| j.profile[a.1 as usize] &= !a.2 | if a.1 == site { saw } else { 0 });
             j.assumed.retain(|a| a.0 != entry);
-            self.jit_give_up(entry as usize);
+            if self.jit.entries[entry as usize].func == func {
+                self.jit_give_up(entry as usize);
+            } else {
+                self.jit_clone_left(entry as usize, func, true);
+            }
         }
     }
 
@@ -1665,7 +1701,7 @@ impl<'p> Vm<'p> {
     /// Where flonums were seen and these are not two Fixnums (a Float that is no flonum, or
     /// the result is none): the interpreter's send records that, and the body is given up for
     /// one whose op there does not leave (`FloatOrInterp`).  True: the exit was before a loop.
-    fn jit_exit_learn(&mut self, code: &Code, pc: u32, base: usize, entry: u32) -> bool {
+    fn jit_exit_learn(&mut self, code: &Code, pc: u32, base: usize, entry: u32, func: u32) -> bool {
         use crate::jit::{SAW_FIX_FLO, SAW_FIXNUM, SAW_FLO_FIX, SAW_FLONUM};
         // (typed as flonum ops: two flonums, or a Fixnum and a flonum)
         const FLO: u8 = SAW_FLONUM | SAW_FIX_FLO | SAW_FLO_FIX;
@@ -1680,8 +1716,10 @@ impl<'p> Vm<'p> {
             Op::OptEqImm(_, a, i, _) | Op::OptNeqImm(_, a, i, _) | Op::OptAndImm(_, a, i, _) | Op::OptModImm(_, a, i, _) | Op::OptOrImm(_, a, i, _) => (reg(a), Value::from_i32(i)),
             // a patch point: nothing of types
             Op::Send(..) => return false,
+            // an op on the heap in a clone (guards before a loop are the body's own)
+            _ if self.jit.entries[entry as usize].func != func => return false,
             _ => {
-                self.jit.learn_for = Some(entry);
+                self.jit.learn_for = Some((entry, func));
                 self.jit_learn(true);
                 return true;
             }
@@ -1689,13 +1727,13 @@ impl<'p> Vm<'p> {
         let Some(site) = op.binary_site() else { return false };
         let saw = self.jit.profile.get(site as usize).copied().unwrap_or(0);
         if x.both_flonum(y) && saw & SAW_FLONUM == 0 {
-            self.jit.learn_for = Some(entry);
+            self.jit.learn_for = Some((entry, func));
             self.jit_learn(true);
         } else if x.both_fixnum(y) && saw & SAW_FIXNUM == 0 && saw & FLO != 0 {
-            self.jit.learn_for = Some(entry);
+            self.jit.learn_for = Some((entry, func));
             self.jit_record(site, SAW_FIXNUM);
         } else if saw & FLO != 0 {
-            self.jit.learn_for = Some(entry);
+            self.jit.learn_for = Some((entry, func));
         }
         false
     }

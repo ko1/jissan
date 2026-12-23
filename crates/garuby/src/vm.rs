@@ -41,6 +41,8 @@ mod sclass_gc;
 mod jit_rt;
 #[path = "jit/alloc.rs"]
 mod jit_alloc;
+#[path = "jit/clone.rs"]
+pub(crate) mod jit_clone;
 
 thread_local! {
     /// `missing_error_named` is calling a `name` / `inspect` (one that fails the same way would recurse).
