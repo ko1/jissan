@@ -201,6 +201,8 @@ pub enum Op {
     /// Leaves by the exit if the test does **not** hold.
     Guard(Test, ExitId),
     FBin(FBinOp, Val, Val),
+    /// The square root; NaN of a negative number.
+    FSqrt(Val),
     IntToFloat(Opnd),
     /// Truncates; `i64::MIN` if out of range or NaN.
     FloatToInt(Val),
@@ -347,7 +349,7 @@ impl Func {
     pub fn ins(&mut self, b: Block, op: Op) -> Val {
         let class = match &op {
             Op::Mov(Opnd::Val(v)) => self.class(*v),
-            Op::Fconst(_) | Op::FBin(..) | Op::IntToFloat(_) | Op::BitsToFloat(_) => Class::F64,
+            Op::Fconst(_) | Op::FBin(..) | Op::FSqrt(_) | Op::IntToFloat(_) | Op::BitsToFloat(_) => Class::F64,
             _ => Class::I64,
         };
         let dst = self.val(class);
@@ -429,7 +431,7 @@ impl Op {
                 f(Opnd::Val(*a));
                 f(Opnd::Val(*b))
             }
-            Op::FloatToInt(a) | Op::FloatToBits(a) => f(Opnd::Val(*a)),
+            Op::FSqrt(a) | Op::FloatToInt(a) | Op::FloatToBits(a) => f(Opnd::Val(*a)),
             Op::CallRt { args, .. } => args.iter().for_each(|a| f(*a)),
             Op::CallJit { target, .. } => f(*target),
             Op::CallJitMem { cell, .. } => f(cell.base),
@@ -535,6 +537,7 @@ impl fmt::Display for Op {
             Op::Set(t) => write!(f, "set {t}"),
             Op::Guard(t, e) => write!(f, "guard {t} exit{}", e.0),
             Op::FBin(o, a, b) => write!(f, "f{} v{}, v{}", low(format!("{o:?}")), a.0, b.0),
+            Op::FSqrt(a) => write!(f, "fsqrt v{}", a.0),
             Op::IntToFloat(a) => write!(f, "int_to_float {a}"),
             Op::FloatToInt(a) => write!(f, "float_to_int v{}", a.0),
             Op::BitsToFloat(a) => write!(f, "bits_to_float {a}"),

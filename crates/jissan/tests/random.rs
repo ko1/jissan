@@ -263,8 +263,9 @@ impl G<'_> {
                 }
             }
             87..95 => {
-                let op = match self.r.below(4) {
+                let op = match self.r.below(5) {
                     _ if self.floats.len() < 2 => Op::IntToFloat(self.opnd()),
+                    4 => Op::FSqrt(self.r.pick(&self.floats)),
                     0 => Op::IntToFloat(self.opnd()),
                     1 => {
                         let x = self.r.pick(&self.floats);

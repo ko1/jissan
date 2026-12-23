@@ -595,6 +595,7 @@ impl Model<'_> {
                             .to_bits(),
                         )
                     }
+                    Op::FSqrt(x) => Some(fl(*x).sqrt().to_bits()),
                     Op::IntToFloat(x) => Some((o(self, *x) as i64 as f64).to_bits()),
                     Op::FloatToInt(x) => Some(float_to_int(fl(*x)) as u64),
                     Op::BitsToFloat(x) => Some(o(self, *x)),

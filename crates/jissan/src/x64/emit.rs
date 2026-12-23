@@ -842,6 +842,14 @@ impl Emit<'_> {
                 }
                 self.done(dst(), at, Loc::Xmm(t));
             }
+            Op::FSqrt(x) => {
+                let t = self.fdef(dst(), at);
+                match self.loc(*x, at) {
+                    Loc::Xmm(r) => self.a.sse_rr(Sse::Sqrt, t, r),
+                    m => self.a.sse_rm(Sse::Sqrt, t, mem(m)),
+                }
+                self.done(dst(), at, Loc::Xmm(t));
+            }
             Op::IntToFloat(x) => {
                 let t = self.fdef(dst(), at);
                 match self.src(*x, at) {

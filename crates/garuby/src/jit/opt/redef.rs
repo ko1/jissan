@@ -5,7 +5,8 @@
 //! guard of the same operator and class in between is not needed.  When the body's guards are
 //! patch points (`patchable`: no operator it names is redefined when it is compiled,
 //! docs/jit.md 5.8), an invalidation patches every one of the body's, so any guard covers
-//! every other until the next effect.  The body's dependencies are taken from the KASSAN
+//! every other until the next effect.  A `guard_method` is a patch point always: one, or a
+//! patched `guard_not_redefined`, covers it.  The body's dependencies are taken from the KASSAN
 //! before this pass (jit/mod.rs): removing a guard removes no dependency.
 
 use super::retain;
@@ -13,7 +14,7 @@ use crate::insn::BinaryOp;
 use crate::jit::kassan::{Kassan, Kfunc, Num};
 use bassan::Cfg;
 
-/// The guards checked with no effect since: a bit per (operator, class), and "any".
+/// The guards checked with no effect since: a bit per (operator, class), and "a patch point".
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Avail {
     ops: u64,
@@ -30,8 +31,11 @@ fn step(a: &mut Avail, inst: &Kassan, patchable: bool) -> bool {
     if let Kassan::GuardNotRedefined { op, class, .. } = *inst {
         let covered = a.ops & bit(op, class) != 0 || patchable && a.any;
         a.ops |= bit(op, class);
-        a.any = true;
+        a.any |= patchable;
         return covered;
+    }
+    if let Kassan::GuardMethod { .. } = *inst {
+        return std::mem::replace(&mut a.any, true);
     }
     if inst.has_effect() {
         *a = NOTHING;
@@ -42,7 +46,7 @@ fn step(a: &mut Avail, inst: &Kassan, patchable: bool) -> bool {
 /// Removes the covered guards.  Returns how many.
 pub fn run(k: &mut Kfunc, cfg: &Cfg, patchable: bool) -> u32 {
     let nb = k.f.blocks.len();
-    if !k.f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Kassan::GuardNotRedefined { .. }))) {
+    if !k.f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Kassan::GuardNotRedefined { .. } | Kassan::GuardMethod { .. }))) {
         return 0;
     }
     // None: not reached yet (everything holds).
