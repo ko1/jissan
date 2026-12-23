@@ -228,7 +228,7 @@ pub fn define_late(vm: &mut Vm) {
     vm.def(ClassId::FLOAT, "nonzero?", 0, |vm, a| late_load(vm, a, "nonzero?"));
     vm.def(ClassId::NUMERIC, "nonzero?", 0, |vm, a| late_load(vm, a, "nonzero?"));
     vm.def(ClassId::NUMERIC, "to_int", 0, |vm, a| late_load(vm, a, "to_int"));
-    vm.def(ClassId::ARRAY, "pack", -1, |vm, a| pack_load(vm, a, "pack"));
+    crate::pack::define(vm);
     vm.def(ClassId::STRING, "unpack", -1, |vm, a| pack_load(vm, a, "unpack"));
     vm.def(ClassId::STRING, "unpack1", -1, |vm, a| pack_load(vm, a, "unpack1"));
     vm.def_private(ClassId::KERNEL, "`", 1, |vm, a| late_load(vm, a, "`"));
@@ -293,15 +293,10 @@ pub(crate) fn late_load(vm: &mut Vm, a: Args, name: &str) -> Result {
     vm.send_kw(recv, intern(name), &args, a.blk, a.kw, a.top())
 }
 
-/// pack.rb (Array#pack, String#unpack, unpack1): loaded at the first call of any; the float natives come with it.
+/// pack.rb (String#unpack, unpack1): loaded at the first call of either; the float native comes with it.
 #[cold]
 #[inline(never)]
 fn pack_load(vm: &mut Vm, a: Args, name: &str) -> Result {
-    vm.def_private(ClassId::FLOAT, "__fbytes", 1, |vm, a| {
-        let x = vm.float_of(vm.recv(&a)).unwrap_or(0.0);
-        let b = if vm.arg(&a, 0).as_fixnum() == 4 { (x as f32).to_le_bytes().to_vec() } else { x.to_le_bytes().to_vec() };
-        Ok(vm.new_string(b))
-    });
     vm.def_private(ClassId::STRING, "__bytes_float", 0, |vm, a| {
         let b = vm.string_bytes(vm.recv(&a)).unwrap();
         let x = if b.len() == 4 { f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64 } else { f64::from_le_bytes(b.try_into().unwrap()) };

@@ -9,7 +9,7 @@
 //! of the records of its stubs (`Jit::exits`).  The body returns the frame's value, `CONT` (the interpreter goes on
 //! with the frame on top, at its pc) or `EXC`.
 
-use super::kassan::{Arith, Callee, Cmp, FloatOp, Kassan, Kfunc, Num, Place, RecvGuard, Repr, Unary};
+use super::kassan::{Arith, Callee, Cmp, FloatOp, Kassan, Kfunc, Leaf, Num, Place, RecvGuard, Repr, Unary};
 use super::{DIRECT_BINARY, EXC, EXIT_EXC, Helpers, MISS, STEP};
 use crate::code::{Code, LowerMap, NO_REG};
 use crate::value::Value as V;
@@ -267,6 +267,15 @@ impl Lower<'_> {
                 Some(v) => (h.array_element, vec![vm, v, imm(i)], Fast::Get),
                 None => return Ok(false),
             },
+            C::Send(_, recv, site) if let Some(&(leaf, start)) = self.k.leaves.get(&site) => {
+                let n = match leaf {
+                    Leaf::Rotate => 1,
+                    Leaf::AsetPart => 3,
+                };
+                let regs = self.code.pool[start as usize..start as usize + n].iter().map(|r| r.index() as u32);
+                let Some(opnds) = std::iter::once(recv).chain(regs).map(|r| by_reg(self, r)).collect::<Option<Vec<_>>>() else { return Ok(false) };
+                (h.leaf[leaf as usize], [vec![vm], opnds, vec![imm(site)]].concat(), Fast::Get)
+            }
             C::GetConstant(_, _, ic) => (h.constant, vec![vm, Pin::Frame.into(), imm(ic)], Fast::Get),
             C::Send(_, recv, site) => match (self.k.attrs.get(&site), by_reg(self, recv).or(self.this.filter(|_| recv == 0))) {
                 (Some(&(false, _)), Some(r)) => (h.attr_get, vec![vm, r, imm(site)], Fast::Get),
