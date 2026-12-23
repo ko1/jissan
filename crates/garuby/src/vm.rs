@@ -4751,8 +4751,8 @@ impl<'p> Vm<'p> {
         // The receiver's class decides whose operator it is.
         let case = match () {
             _ if x.both_flonum(y) => Some((x.as_flonum(), y.as_flonum(), FLOAT_FLAG, crate::jit::SAW_FLONUM)),
-            _ if x.is_flonum() && small(y) => Some((x.as_flonum(), y.as_fixnum() as f64, FLOAT_FLAG, crate::jit::SAW_FLOAT)),
-            _ if y.is_flonum() && small(x) => Some((x.as_fixnum() as f64, y.as_flonum(), INTEGER_FLAG, crate::jit::SAW_FLOAT)),
+            _ if x.is_flonum() && small(y) => Some((x.as_flonum(), y.as_fixnum() as f64, FLOAT_FLAG, crate::jit::SAW_FLO_FIX)),
+            _ if y.is_flonum() && small(x) => Some((x.as_fixnum() as f64, y.as_flonum(), INTEGER_FLAG, crate::jit::SAW_FIX_FLO)),
             _ => None,
         };
         if let Some((p, q, flag, saw)) = case

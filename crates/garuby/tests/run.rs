@@ -157,9 +157,73 @@ fn jit_doubles_at_exits() {
     let src = "def f(x, y, n)\n  i = 0\n  zr = 0.0\n  zi = 0.0\n  while i < n\n    tr = zr * zr - zi * zi + x\n    zi = 2.0 * zr * zi + y\n    zr = tr\n    break if zr * zr + zi * zi > 4.0\n    i = i + 1\n  end\n  i\nend\np f(0.25, 0.5, 50)\np f(0.25, 0.5, 50)";
     let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=1", "--jit-dump=kassan", "-e", src], &[]);
     assert!(ok && out == "50\n50\n", "{out}{err}");
-    // zr * zr, zi * zi, their difference, 2.0 * zr and its product, the squares of the test and their sum
-    assert!(err.lines().any(|l| l.starts_with("; opt of func") && l.ends_with("doubles 8)")), "{err}");
+    // zr and zi round the loop, tr, zi and zr of the turn; zr * zr, zi * zi, their difference,
+    // 2.0 * zr and its product, the squares of the test and their sum
+    assert!(err.lines().any(|l| l.starts_with("; opt of func") && l.ends_with("doubles 12)")), "{err}");
     assert!(err.contains("<- double #"), "{err}");
+}
+
+/// Floats that go round loops as doubles, and get their words where the interpreter reads
+/// them (docs/jit-opt.md 9): tests/rb/jit_float_flow.rb reads them after their loops, in
+/// Arrays, ivars, arguments, `binding`, blocks and exceptions' messages, and asks whether
+/// they are one object.  Float objects are made in machine code (also under GC stress) and
+/// at exits taken with the loops' doubles alive.
+#[test]
+fn jit_float_flow() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rb/jit_float_flow.rb");
+    let expected = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rb/jit_float_flow.expected")).unwrap();
+    // (flonums made at exits, objects made at exits, objects made in machine code)
+    let made = |env: &[(&str, &str)]| -> (u32, u32, u32) {
+        let env = [&[("GARUBY_JIT", "1"), ("GARUBY_JIT_STATS", "1")], env].concat();
+        let (out, err, ok) = garuby_env(&[path], &env);
+        assert!(ok && out == expected, "{env:?}: {err}");
+        let nums = |what: &str| -> Vec<u32> {
+            let line = err.lines().find(|l| l.contains(what)).unwrap_or_else(|| panic!("{err}"));
+            line.split(|c: char| !c.is_ascii_digit()).filter(|w| !w.is_empty()).map(|w| w.parse().unwrap()).collect()
+        };
+        (nums("doubles boxed at exits")[1], nums("doubles boxed at exits")[2], nums("Float objects made in machine code")[0])
+    };
+    for gc in [&[][..], &[("GARUBY_GC_STRESS", "1")]] {
+        for threshold in ["1", "3"] {
+            let env = [&[("GARUBY_JIT_THRESHOLD", threshold)], gc].concat();
+            let (flonums, objects, code) = made(&env);
+            assert!(flonums > 5 && objects > 2 && code > 15, "{env:?}: {flonums} flonums, {objects} objects, {code} in machine code");
+        }
+        for stress in ["6", "7", "8"] {
+            let env = [&[("GARUBY_JIT_THRESHOLD", "1"), ("GARUBY_JIT_EXIT_STRESS", stress)], gc].concat();
+            let (flonums, objects, _) = made(&env);
+            assert!(flonums > 500 && objects > 8, "{env:?}: {flonums} flonums, {objects} objects");
+        }
+    }
+    made(&[("GARUBY_JIT_THRESHOLD", "1"), ("GARUBY_JIT_OPT", "0")]);
+    made(&[("GARUBY_JIT_THRESHOLD", "1"), ("GARUBY_JIT_EXIT_STRESS", "3")]);
+    // the loop's Floats are its parameters, as doubles: no word in a turn
+    let src = "def f(x, y, n)\n  s = 0.0\n  t = x\n  i = 0\n  while i < n\n    s = s + t * y\n    t = t - s\n    i += 1\n  end\n  [s, t]\nend\np f(1.5, 2.5, 4)\np f(1.5, 2.5, 4)\np f(1.0e30, 1.0e30, 3)\np f(1.0e30, 1.0e30, 3)";
+    let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=1", "--jit-dump=kassan,tossan", "-e", src], &[("GARUBY_JIT_STATS", "1")]);
+    assert!(ok && out == "[3.28125, -0.84375]\n[3.28125, -0.84375]\n[1.0000000000000003e+120, -1.0000000000000003e+120]\n[1.0000000000000003e+120, -1.0000000000000003e+120]\n", "{out}{err}");
+    assert!(err.lines().any(|l| l.starts_with("; opt of func") && l.ends_with("doubles 5)")), "{err}");
+    // (the body ends after its loop, by an exit: the Floats of `[s, t]` are made there)
+    assert!(err.contains("doubles boxed at exits: 4 as flonums, 4 as Float objects\n"), "{err}");
+}
+
+/// A Fixnum and a flonum in one op (docs/jit-opt.md 9): tests/rb/jit_float_mixed.rb, at
+/// the edges of what a double holds (2^53, 2^62), with the other classes at the same sites
+/// and the operators redefined; the typed form is `int_to_float`.
+#[test]
+fn jit_float_mixed() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rb/jit_float_mixed.rb");
+    let expected = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rb/jit_float_mixed.expected")).unwrap();
+    for env in [&[("GARUBY_JIT_THRESHOLD", "1")][..], &[("GARUBY_JIT_THRESHOLD", "3")], &[("GARUBY_JIT_THRESHOLD", "30")], &[("GARUBY_JIT_THRESHOLD", "30"), ("GARUBY_GC_STRESS", "1")], &[("GARUBY_JIT_THRESHOLD", "30"), ("GARUBY_JIT_EXIT_STRESS", "3")], &[("GARUBY_JIT_THRESHOLD", "3"), ("GARUBY_JIT_EXIT_STRESS", "7")], &[("GARUBY_JIT_THRESHOLD", "30"), ("GARUBY_JIT_OPT", "0")]] {
+        let env = [&[("GARUBY_JIT", "1")], env].concat();
+        let (out, err, ok) = garuby_env(&[path], &env);
+        assert!(ok && out == expected, "{env:?}: {err}");
+    }
+    let src = "def f(x, n)\n  s = 0.0\n  i = 0\n  while i < n\n    s = s + x * i + 1\n    i += 1\n  end\n  s\nend\n40.times { f(1.5, 3) }\np f(1.5, 4), f(1.5, 2.0), f(2, 3), f(1.0e300, 3)";
+    let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=30", "--jit-dump=kassan", "-e", src], &[]);
+    assert!(ok && out == "13.0\n3.5\n9.0\n3.0e+300\n", "{out}{err}");
+    let opt = err.split("; opt of func").nth(1).and_then(|o| o.split("; kassan of").next()).unwrap_or_else(|| panic!("{err}"));
+    // x * i: the counter's double; + 1: the constant's
+    assert!(opt.contains(" = int_to_float v") && opt.contains("guard_fixnum") && opt.contains("float_mul") && !opt.contains("interp #"), "{opt}");
 }
 
 /// `GARUBY_JIT_STATS` counts what is left to the interpreter's code.
@@ -247,7 +311,8 @@ fn jit_profile() {
     assert!(f.len() == 2 && f[0].contains("guard_fixnum") && f[0].contains("fixnum_add"), "{f:?}");
     assert!(f[1].contains("guard_not_redefined Float Plus") && f[1].contains("guard_flonum") && f[1].contains("float_add") && !f[1].contains(" = interp #"), "{f:?}");
     assert!(g.len() == 1 && g[0].contains("guard_fixnum") && g[0].contains("fixnum_add") && !g[0].contains(" = interp #"), "{g:?}");
-    assert!(m.len() == 1 && m[0].contains(" = interp #") && !m[0].contains("guard") && !m[0].contains("_add"), "{m:?}");
+    // a flonum and a Fixnum, seen by `Vm::opt_float`: the flonum op on the Fixnum's double
+    assert!(m.len() == 1 && m[0].contains("guard_not_redefined Float Plus") && m[0].contains("guard_flonum v1") && m[0].contains("guard_fixnum v2") && m[0].contains(" = int_to_float v2") && m[0].contains("float_add") && !m[0].contains(" = interp #"), "{m:?}");
     // f's `+` (when the interpreter learned), m's, and g's last one
     assert!(err.contains("jit: profile: the sends of 3 opt ops ran\n"), "{err}");
     // f left once (and its body was given up), g at the end
