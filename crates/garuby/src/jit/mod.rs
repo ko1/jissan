@@ -294,6 +294,9 @@ pub struct HeapInfo {
     pub aset: u32,
     pub no_slot: u32,
     pub slow_slot: u32,
+    /// Where the heap's `top` and `limit` are from the VM (an allocation in line).
+    pub top: i32,
+    pub limit: i32,
 }
 
 /// `native`: the body calls natively or may be called so.
@@ -504,6 +507,9 @@ pub struct Jit {
     /// (body, operator, the class's bit in `Vm::redefined`): a body whose typed ops are behind
     /// patch points.
     pub(crate) redef_deps: Vec<(u32, u8, u16)>,
+    /// (body, class): the body makes objects of the class in line, of the size the class's
+    /// hint gave (`kassan::Alloc`); `Vm::jit_slots_grew` retires it when the hint grows.
+    pub(crate) alloc_deps: Vec<(u32, u32)>,
     patch_sites: Vec<jissan::PatchSite>,
     /// The descriptors of the native call sites; machine code stores an index.
     pub(crate) descs: Vec<Desc>,
@@ -887,7 +893,7 @@ impl<'p> Vm<'p> {
             kassan::verify(&k).map_err(|e| format!("invalid KASSAN after opt: {}", e.join("; ")))?;
         }
         let count_base = self.jit.counted.len() as u32;
-        let l = lower::lower(&k, map, code, &helpers(native, self.jit.opts.stats != 0, self.jit.opts.heap), f.0, self.jit.opts.exit_stress != 0, patch_redef, count_base)?;
+        let l = lower::lower(&k, map, code, &helpers(native, self.jit.opts.stats != 0, self.jit.opts.heap), f.0, self.jit.opts.exit_stress != 0, patch_redef, count_base, &sites.heap)?;
         self.jit.counted.extend(l.counted.iter().map(|&pc| (f.0, pc, 0)));
         if dump & DUMP_TOSSAN != 0 {
             eprint!("; tossan of func{}\n{}", f.0, l.f);
@@ -939,6 +945,9 @@ impl<'p> Vm<'p> {
         let entry = self.jit.entries.len() as u32;
         self.jit.deps.extend(k.calls.iter().map(|c| (entry, c.class, c.name)));
         self.jit.deps.extend(k.attr_sites.iter().map(|a| (entry, a.class, a.name)));
+        // (`Class#new` in line: the class's `initialize`, and its size)
+        self.jit.deps.extend(k.calls.iter().filter_map(|c| c.alloc).map(|a| (entry, a.class, crate::insn::INITIALIZE.0)));
+        self.jit.alloc_deps.extend(k.calls.iter().filter_map(|c| c.alloc).map(|a| (entry, a.class)));
         if patch_redef {
             self.jit.redef_deps.extend(redef.iter().map(|&(op, bit)| (entry, op, bit)));
         }

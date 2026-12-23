@@ -134,6 +134,20 @@ pub struct Sites {
     /// `Kfunc::yield_to`, `Kfunc::yields`.
     pub yield_to: Option<super::kassan::YieldTo>,
     pub yields: std::collections::HashMap<u32, u32>,
+    pub heap: HeapSites,
+}
+
+/// A String literal of more bytes than this is not made in line.
+pub const MAX_LITERAL_BYTES: usize = 24;
+
+/// What the lowering of the heap's ops in line is told of the function (docs/jit.md 5.15).
+#[derive(Default)]
+pub struct HeapSites {
+    /// By the pc of a `set_instance_variable` that adds its variable to an object of `self`'s
+    /// shape here: (the shape before, the shape after, the slot) (`Vm::jit_ivar_adds`).
+    pub ivar_adds: std::collections::HashMap<u32, (u32, u32, u32)>,
+    /// By the pc of a `new_string` of a short literal that is not frozen: its bytes.
+    pub strings: std::collections::HashMap<u32, Vec<u8>>,
 }
 
 impl Build<'_> {
