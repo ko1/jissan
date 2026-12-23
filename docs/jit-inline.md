@@ -520,7 +520,9 @@ native frame gets larger than machine code may call (7 words) is made again with
 **Giving up.**  Exits in clones never count against the function compiled.  At the exit limit
 (100, twice that for the next body): an exit before an inlined send marks the site (`SAW_OTHER`)
 and the body is made again; one inside a clone makes it again with what the profile learned, and
-the second time for the same callee without clones of it.  A clone that has a `Finish` counts its
+the second time for the same callee without clones of it (a body made again because the profile
+saw a new type counts half).  A `size` or an `a[i]` that left asks its helper in the next body: it
+only reads.  A clone that has a `Finish` counts its
 entries (`add_mem`, one instruction); once it was finished 100 times and more than once in 16
 entries, the callee is not inlined any more.  Suppression is by function and by site, not by
 clone path (section 3 wanted the path).
@@ -528,14 +530,60 @@ clone path (section 3 wanted the path).
 **Also**: `Integer#^` is an instruction (`Known::Xor`, jit-opt.md 10): `scroll_clock_x` has it on one of
 34 calls.
 
-**Numbers** (instructions:u on the development machine, min of 3; base = c247e41):
+**Numbers** (instructions:u on the development machine, min of 3):
 
-@@NUM@@
+| bench | `--jit` before (c69ed6a) | `--jit` after | |
+|---|---|---|---|
+| fib | 1,213,275,528 | 1,213,296,506 | +0.00 % |
+| tak | 4,384,922,835 | 4,384,941,804 | +0.00 % |
+| loop | 568,407,005 | 568,422,012 | +0.00 % |
+| gcd | 783,131,536 | 783,155,149 | +0.00 % |
+| Optcarrot (checksum 59662) | 13,167,929,858 | 12,290,452,272 | −6.66 % |
+| nbody | 1,795,622,902 | 1,795,415,706 | −0.01 % |
+| mandelbrot | 235,535,710 | 235,544,952 | +0.00 % |
+| binary_trees | 801,331,149 | 801,479,179 | +0.02 % |
+| alloc_small | 9,138,462,498 | 9,138,537,587 | +0.00 % |
+| blocks | 1,405,555,469 | 1,405,570,904 | +0.00 % |
+| yield | 751,152,820 | 751,264,435 | +0.01 % |
+| inline_getter (new: getters, a predicate, a setter) | 896,159,986 | 493,578,584 | −44.9 % |
+| inline_arith (new: two levels, Integer and Float) | 1,561,260,413 | 367,861,720 | −76.4 % |
 
-Without `--jit` every bench is within +0.00 %.  Compilation is 4.4 % of Optcarrot's instructions
-(2.7 % before), its machine code 874 KB (817 KB).
+Only Optcarrot of the eleven has a send that is inlined: 633, and 100 in their callees; its
+clones left 463 times and were finished by the interpreter 19,144 times.  In the others no
+send is, by what the compiler said of each: fib 2 and tak 4 "recursion"; gcd 1, mandelbrot 1 and
+alloc_small 2 "a loop" in the callee; binary_trees 7 "recursion", 4 "Class#new", 1 "an op with no
+form in line"; yield 2 of the last; loop, nbody and blocks have no such send (nbody's are
+`attr_*`, blocks' take a block).
 
-**Checked.**  @@CHECK@@
+Without `--jit` every bench is within +0.00 %.  `p 1` is 17,284,706
+(17,275,102), with `--jit` 17,969,339 (17,958,759).  Compilation was 4.4 % of Optcarrot's
+instructions (2.7 % without inlining; perf, an earlier version of the branch), its machine code
+898 KB (817 KB without, on 5e81651).
+
+**Checked.**  tests/rb/jit_inline.rb (20 groups) gives CRuby master's output under 44 combinations of
+switches (threshold 1 / 3 / 30 with `GARUBY_JIT_INLINE=0`, `GARUBY_NO_OPT=1`, `GARUBY_JIT_OPT=0`,
+`GARUBY_JIT_HEAP=0`, exit stress 1 / 2 / 3 / 7, exit limits 0 and 2, GC stress); tests/run.rs
+`jit_inline` checks by the statistics that sends were inlined two deep, left before and inside, were
+finished, given up, and that an exit made Float objects.  It and eleven other programs also run
+on a checking build with `GARUBY_GC_STRESS_CALLS=1`, with fresh ranges and with poison (216
+runs).  jitfuzz: the new shape `small`, 5,021 programs in four runs, and 3,000 programs of the whole
+generator, on two versions of the branch: two differences of a JIT mode, both on master too
+(`*rest`, fixed there; docs/todo.md, seed 1300218).  Two reviews of 1c3de2b found nothing wrong.
+
+Mutations (one line broken at a time), each found by the test (T) or by `small` (F): the caller's
+registers not restored (T, F), another value for `self` (T, F), the caller's pc (T, F), the register
+of the result (T, F), nil not written (F), no receiver guard (T), no patch point (T), the
+callee's own dependencies dropped (T, F), no room check (T, only with exit stress), the method's
+name (T, F), its constant scope (T), `sp` while a Float is made (T, only with GC stress), a double's
+register not nil until then (T, only with GC stress and fresh ranges, as nil not written), the pc of a `Finish` (T, F), `ENTRY` on
+the wrong frame (T, F), no dependency on `!` (T), no shape compare for `attr_*` (T, F), the inner
+frame's result register (F, and the verifier for most).  Leaving out the store of `self` changes no
+output because `kassan::verify` refuses the function ("has a frame without self") and it stays
+interpreted.  Reading the operands for the profile at the caller's base was not found: it
+changes only what the next body guesses.
+
+What the mutations showed: `!` in line had never run (it was compared with the wrong
+owner), and the tests of `self`, `sp` and the nil registers did not reach what they were for.
 
 **Not done**: constants in a clone (`GetConstant` is a `Bail`), `>>`, Float ops that saw what is no
 flonum, optional parameters, `Class#new`, a call left in a clone, recursion, sends in a `begin`, blocks
