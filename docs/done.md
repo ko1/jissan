@@ -2,6 +2,62 @@
 
 `docs/todo.md` の整理で、済みの項目をここへ移す（文面は変えない。元の節見出しの下に、新しい順）。
 
+## 2026-12-24 の整理（todo-groom）
+
+user 依頼 2026-12-24「せっかくなら TODO もかな」（README と docs を今に合わせる作業の続き）。「旧 L30」は整理の前の `docs/todo.md` の行番号で、全文は `git show 9543ee4:docs/todo.md`。確かめ方: 9543ee4 の release binary（`--jit` 無しと `--jit` threshold 1）と CRuby master に、約 640 の短い式と rubyharness の 29 本を流して stdout / stderr を比べた（式と比べる script は `~/ruby/src/trials/2026-12-22-garuby-jit-teams/gates/todo-groom/`）。「直っている」はその式で一致したことで、周りの端まで一致したという意味ではない。いつの commit で直ったかは、書いてあるもの以外は調べていない。
+
+### 済み
+
+- [x] user 依頼 2026-12-06「Opus つかっていいよ」: 文字列の eval E1〜E5（docs/eval.md 8 章）。残る問い 4 つは todo「後で決めること」（旧 L18）
+- [x] user 依頼 2026-11-27「builtin を増やさない方針の見直し 以外を全部やって」: control frame stack と、JIT なしの Optcarrot（旧 L130。子の残りは todo の各節へ）
+- [x] user 依頼 2026-11-27「テスト中の異常な待ち」: 既知のハングを直した。`range_huge_walk2_1125`・`array_join_recursive`・`puts_recursive_array`・`recursive_and_lazy`・`hash_recursive`・`inspect_recursive`・`range_nmin_stream_1125` は CRuby と同じ出力ですぐ終わり、`array_1124c` もすぐ終わる（差は encoding）。`known-hangs.list` に残るのは Thread の 1 本（旧 L140・L144・L150〜L157・L334）
+- [x] user 依頼 2026-12-09「とりあえず optcarrot で CRuby に勝ちたいねえ」: 2026-12-10 に上回った。いま sp4 で 75.3 fps（`--jit` 397.6）対 61.6（旧 L459・L475・L476）
+- [x] fib / tak が 11-26 の版より遅い: 11-26 は fib 0.649・tak 2.021 秒、いま（46eb070、sp4）は 0.487・1.602 秒。日の違う計測（旧 L85〜L90）
+- [x] 段 0・段 3 の表と見出しだけの残り、docs/jit-survey.md の指摘 C1〜C10 と問い 6 つ: user の返事（2026-12-22）どおり進み、snapshot・1-store frame・profile・side exit は docs/jit.md 5 章に入った（旧 L68・L75）
+- [x] Float と割り当ての 4 本が遅い原因（float-1）: I1〜I4・I6・I7 と JIT 側の Float。I5 の残りは `dup` の `intern("initialize_dup")`（builtins.rs、旧 L199 は下の「小さい残り」）（旧 L76）
+- [x] ベンチ 6 本と monoruby: sp4 の表（README「Speed」）に入った（旧 L83）
+- [x] heap の作り直し H1: docs/heap2.md 6.11。残り（H2・H3）は todo（旧 L404・L420）
+- [x] jitfuzz を関門に入れるか: 入れた（docs/current_goals.md「守ること」、1,000 seed 以上）（旧 L44）
+- [x] 必須と rest の引数を持つメソッドを splat つきで呼ぶと、nil でなく呼び出し側の値が返る: 80a7320（jit4-send）で直った。todo では `[P1]` の未解決のままだった（旧 L30）
+- [x] `String#center` / `ljust` / `rjust` を引数なしで呼ぶと前の frame の値を読む: ArgumentError になった（旧 L71）
+- [x] 凍結した object への `@x = 1` と attr_writer が FrozenError にならない: 直っている（旧 L474・L493）
+- [x] float.rs の Complex を返す経路の rooting: `im` の割り当ての後に `pop_root` で読み直す形になっている（旧 L82）
+- [x] 定数の参照に cache が無い: `Vm::const_caches`（opt-7 2026-12-10）（旧 L296・L303・L389〜L393）
+- [x] `->(a, b = 後で決まるローカル) { }` を呼ぶと panic: 直っている（旧 L268）
+- [x] `1.5 + :s`・`1 + :a` の TypeError の文面（旧 L193・L142）、`5[1.0]`・`1 << 1.5`（旧 L471）、`5.to_s(Object.new)`（旧 L516）
+- [x] `defined?(@@x)`・`defined?($1)`・`defined?($&)`、`String::Comparable` の NameError、補間のある Symbol の `alias`（旧 L252・L329・L330・L332）
+- [x] 3 引数の `raise`、循環した `cause`（旧 L94・L132）
+- [x] `for *a in c`、`Class.new` の `inherited`、`super_method`、`END { }` / `at_exit`、eval の中の `super`、`__ENCODING__`、`Kernel.binding`、`binding.local_variable_get`（旧 L19・L105・L119・L124・L131）
+- [x] `Proc` の `curry`・`>>`・`<<`・`parameters`・`==`・`inspect`、`attr_*` の `Method#source_location`、`Method#==`（alias）（旧 L22・L274・L279・L339〜L345・L373）
+- [x] `Module#constants` / `const_defined?` / `nesting` / `const_missing` / `private_constant`、`public_method_defined?`、`NameError#name` / `receiver`（旧 L313・L349〜L354）
+- [x] Hash: `default_proc=`・`to_proc`・`replace`・`transform_*!`・`select!` / `reject!`・`rehash`・`key`・キーの String の凍結、反復中の `replace` の RuntimeError（旧 L120 (f)・L227・L233・L358〜L363・L512 (1)）
+- [x] 凍結: `!` 版と `<<` ・ `[]=` ・`default=`・Struct の setter の FrozenError（旧 L108・L110）
+- [x] Range: String の Range（`to_a`・`step`・`include?`）、Rational と負の `step`、`(..5).max(2)`、`(1..2**40).min(2)`、`minmax_by`、ArithmeticSequence（旧 L95・L102・L128・L141・L232）
+- [x] Enumerable の複数の値の yield（`tally`・`group_by`・`inject`・`each_slice`・`zip` ほか）、`Enumerator.produce`、`with_object`、`StopIteration#result`（旧 L113・L231・L240）
+- [x] Struct: ブロックつきの `new`・`instance_variables`・`deconstruct_keys`・`values_at`・Hash のキー・再帰した `inspect`・`Struct.new("Name")`・`Struct.constants`（旧 L97・L98・L137）
+- [x] Integer・Float・format: `floor(2)`・`divmod`・`coerce`・`digits`・`%g` / `%a` / `%<a>`・`Float("0x1p3")`・`sum` の Kahan-Babuska、`Integer#finite?`・`Float#quo`・`Integer.sqrt`、`Time.at(0.1)` と `subsec`、`"%d" % to_int を持つ object`（旧 L9・L120 (b)・L144・L266・L279）
+- [x] `String#succ` の UTF-8 と繰り上がり（`"あ"`・`"Zz9"`・`""`）（旧 L514）、`Exception#detailed_message`（旧 L302）、特異メソッドを持つ object の NoMethodError の文面（旧 L310）、`self` と同じ値の受け手への private な演算子（旧 L295）
+- [x] `Array#fill` のブロック・`rfind`・`assoc` / `rassoc`・`<=>`・`fetch_values`・`pack` の一通り（旧 L5・L6・L142・L233）
+- [x] 正規表現の名前つき捕捉からの代入（MatchWriteNode）、`$~ = nil`、`sub` / `gsub` / `scan`、数字の後方参照（旧 L97・L119・L136）
+- [x] StringIO への `printf`・`putc`・`display`・`puts`（旧 L127 (5)）、`Mutex` / `Queue`（Fiber が持ち主）（旧 L259）、`Kernel#clone(freeze:)`、`Class#dup`（旧 L109・L121）
+- [x] 100,000 段の入れ子の Array の `inspect` / `flatten` / `==` に深さの検査（旧 L133）
+- [x] 標準ライブラリで読めるようになったもの: optparse・open3・tempfile・pp・securerandom・fileutils・tmpdir・delegate・forwardable・set・strscan・prettyprint・English・weakref・find（旧 L23・L24・L125・L139・L278）
+- [x] jitfuzz seed 700211 が終わらない: いまはすぐ終わり CRuby と同じ出力（旧 L58）。300210 も終わるが、当時の生成器（branch jit3b-osr）でなく b1a94bc の生成器で作ったので、同じ program かは確かめていない（旧 L50）
+
+### 取り下げ
+
+- 対象なしの `case/in` は unsupported: CRuby も SyntaxError（旧 L300）
+- `unexpected write target` の 3 本: CRuby も SyntaxError（旧 L4 (3)・L124 (2)・L251）
+- 命令名は YARV の `opt_*` に合わせる: 作業でなく決まりで、CLAUDE.md にある（旧 L172）
+- Integer や Symbol の特異メソッドは TypeError: CRuby と同じで、やることが無い（旧 L387）
+- 「Float」（最小限だけ持つ）と「Regexp は ASTrust を待つ」: runtime は自前で持つことになった（user 2026-12-09）。Regexp は todo「String・Regexp・Encoding」と「後で決めること」へ（旧 L370・L372）
+- 方針 2026-11-26「builtin は増やさない」: user 2026-11-30「じゃあ最小限で」に置き換わった。current_goals.md「builtin の足し方」（旧 L283）
+- Symbol のヒープ化、「runtime を saruby と共有するか」: 共有しないと決まった（user 2026-12-09）。動的な Symbol を回収したい理由が出たら起こす（旧 L355）
+- インタプリタの命令数の 1 % 前後の増減と、その原因の未確認: gcd +0.17 %・+0.54 %、opt-1 の fib +2.4 %、ivar-1 の while +13 %、I7 の後の +0.1 % 台、11-30 比の Optcarrot −5 %、opt-5〜opt-9・ra-1・comp-1・comp-2・ivar-2 の「次の候補」。その後にレジスタ割り当て・新しい heap・呼び出しの経路が入り、比べる相手のコードが無い。残る見方は todo「ホットな経路の費用」「計測は番地に敏感」の 2 項目に（旧 L77・L369・L464〜L491・L495）
+- H1b が済んだので消えた項目: accessor の費用の比較の一部、heap2 の test driver の 132.5 命令、block の header の `pub const fn`（JIT の割り当ては jit/alloc.rs に入った）（旧 L415・L420）
+- jit3-builtin・jit3b-builtin・jit3b-yield の「heap の読みは helper」の部分: 機械語になった（docs/jit.md 5.14）。Symbol の `send` も 5.16（旧 L55・L56 (3)(4)・L57 (3)・L62 (1)・L69 (3)）
+- why.rb の止まりの上位を並べた集計（fix-2〜fix-49 ほか）: 本数が古い。残るものは todo の「無い機能」「IO の中核」「String ごとの encoding」に。数え直すときは `ruby tools/why.rb`（旧 L2〜L17・L115・L119〜L123・L225〜L281・L314・L319・L438）
+
 ## user 依頼
 - [x] `[P1][M]` 要旨: Symbol の `send` を native call に（jit4-send 2026-12-23、docs/jit.md 5.16。「jit3b-frames の残り」の (3)）: 機械語が receiver と引数を callee のレジスタに置き、`Vm::jit_send_sym` が (class, Symbol, 引数の数) の cache（256 個、`Vm::serial` で無効、heap の値を持たない）からメソッドの cell の中身を返して、native に呼ぶ。`send(*D[i & 1])` のループ 1 周 502 → 315 命令、Optcarrot `--jit` 14,024.3M → 13,182.1M。tests/rb/jit_send_symbol.rb 25 組、guard 22 個を 1 つずつ壊して、遅くなるだけの 1 個以外は捕まる。あわせて `*rest` の引数の配置を `enter_rest` に出した（80a7320 で `--jit` 無しの binary_trees が 7,135.7M → 7,157.8M になっていたのが 7,113.6M）
 - [x] `[P1][M]` 要旨: 最適化器の束 O7、builtin を命令にする（docs/jit-opt.md 5 章）: `Math.sqrt` と定数の読みを patch point の下で。nbody は `Math.sqrt` の send が約 22 %、定数 4.5 %（jit-opt.md 1.4）。その後は stats で熱い builtin から。build.rs・lower.rs・mod.rs（依存の登録） → **済み（`Math.sqrt`・`Float#abs` / `-@` / `to_i` / `to_f`・`Integer#to_f`、jito3-float 2026-12-23、6019a5c、docs/jit-opt.md 10 章）**: inline cache が受け手の class 自身の builtin を持つ send を、snapshot・`guard_method dN`（patch point。`Jit::deps` に (class, name)）・受け手と引数の guard・命令（`float_sqrt` / `float_abs` / `float_neg` / `float_same` / `float_to_int` / `num_to_float`、`guard_is`、TOSSAN `fsqrt`）にする。結果は `Repr::Double`。外れたものはインタプリタの send（例外・文面・backtrace はそのまま）。監査で見つけた `s.equal?(s.to_f)` の誤り（actual false、expected true）は `Doubles` の規則で直した。`==` / `!=` の flonum と Fixnum（2^53 以下）も float op に。捨てた body の仮定を profile から戻す（`Jit::assumed`）。nbody `--jit` 4,283,058,737 → 3,577,714,230 命令（`Math.sqrt` の send 1,999,960 回が消えた）。ほかの 10 本は −0.103 %（alloc_small）〜 +0.017 %（mandelbrot）。定数の読みと残りは todo の「O7 の残り」
