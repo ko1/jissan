@@ -658,3 +658,17 @@ one iterator, at the speed it had before.
 
 **Giving up** is by the block's function, as section 7 has it for callees.  `inject`'s block is
 given up this way: it always yields.
+
+**What is written twice, and why it stays.**
+
+* The environment register of the frame that made the block (`splice`, `BlockUse::Given` and
+  `Iter`).  The caller may be done with it after the send, so its own liveness does not store it,
+  and the `BlockRef` of an exit is made from the register.  Without it `kassan::verify` refuses the
+  function, which then stays interpreted: no output changes, so no program shows it.
+* The hidden environment slot of the block's frame (`jit_push_chain`).  `outer_env` has run and
+  its register is in the snapshot, so most blocks never read the slot again.  `binding` in a block
+  with no variables of its own does (`Vm::frame_binding`; both tests).
+* `sp` after the block's turn (`jit_iterate`).  `block_yield` and `run` set their own.  Only
+  `invoke_block`, taken when the block has no body that may be called, reads it before that, and
+  only a checking build collects there.
+
