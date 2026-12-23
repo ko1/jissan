@@ -12,6 +12,7 @@
 pub mod build;
 #[allow(unsafe_code)] // the call of machine code and the entries it calls (docs/unsafe.md J3, J4)
 pub(crate) mod enter;
+mod frames;
 pub mod inline;
 pub mod kassan;
 pub mod lower;
@@ -269,6 +270,8 @@ pub struct Helpers {
     pub aset: usize,
     pub size: usize,
     pub ltlt: usize,
+    /// By `kassan::Leaf`.
+    pub leaf: [usize; 2],
     /// `Vm::jit_size`'s operand for `size` and for `length`.
     pub bops: (u32, u32),
     pub getivar: usize,
@@ -331,6 +334,7 @@ fn helpers(native: bool, stats: bool, heap: bool) -> Helpers {
         aset: addr(enter::jit_aset as *const ()),
         size: addr(enter::jit_size as *const ()),
         ltlt: addr(enter::jit_ltlt as *const ()),
+        leaf: [addr(enter::jit_rotate as *const ()), addr(enter::jit_aset_part as *const ())],
         bops: Vm::jit_size_bops(),
         getivar: addr(enter::jit_getivar_at as *const ()),
         setivar: addr(enter::jit_setivar_at as *const ()),
@@ -397,12 +401,14 @@ pub struct Options {
     pub opt: bool,
     /// `GARUBY_JIT_HEAP=0`: no heap read or write in line (docs/jit.md 5.14).
     pub heap: bool,
+    /// `GARUBY_JIT_CHECK=1`: `jit_check_frames` for every body (a debug build always does).
+    pub check: bool,
     /// `GARUBY_JIT_INLINE=0`: no callee inlined (docs/jit-inline.md); nor is one without the passes.
     pub inline: bool,
 }
 
 impl Default for Options {
-    fn default() -> Self { Options { on: false, threshold: DEFAULT_THRESHOLD, stats: 0, exit_stress: 0, exit_limit: DEFAULT_EXIT_LIMIT, dump: 0, code_mib: DEFAULT_CODE_MIB, perf_map: false, opt: true, heap: true, inline: true } }
+    fn default() -> Self { Options { on: false, threshold: DEFAULT_THRESHOLD, stats: 0, exit_stress: 0, exit_limit: DEFAULT_EXIT_LIMIT, dump: 0, code_mib: DEFAULT_CODE_MIB, perf_map: false, opt: true, heap: true, check: false, inline: true } }
 }
 
 impl Options {
@@ -430,6 +436,7 @@ impl Options {
         o.perf_map = std::env::var("GARUBY_JIT_PERF_MAP").is_ok_and(|v| v == "1");
         o.opt = !std::env::var("GARUBY_JIT_OPT").is_ok_and(|v| v == "0");
         o.heap = !std::env::var("GARUBY_JIT_HEAP").is_ok_and(|v| v == "0");
+        o.check = std::env::var("GARUBY_JIT_CHECK").is_ok_and(|v| v == "1");
         o.inline = !std::env::var("GARUBY_JIT_INLINE").is_ok_and(|v| v == "0");
         Ok(o)
     }
@@ -1008,6 +1015,10 @@ impl<'p> Vm<'p> {
                 eprint!("; opt of func{} ({stats})\n{k}", f.0);
             }
             kassan::verify(&k).map_err(|e| format!("invalid KASSAN after opt: {}", e.join("; ")))?;
+        }
+        if cfg!(debug_assertions) || self.jit.opts.check {
+            let errs = self.jit_check_frames(&k, map, f.0);
+            assert!(errs.is_empty(), "a body of func{} ({}), loop {head:?}: {}", f.0, code.name, errs.join("; "));
         }
         let count_base = self.jit.counted.len() as u32;
         let l = lower::lower(&k, map, code, &helpers(native, self.jit.opts.stats != 0, self.jit.opts.heap), f.0, self.jit.opts.exit_stress != 0, patch_redef, (count_base, self.jit.finishes.len() as u32), &sites.heap)?;

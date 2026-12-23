@@ -35,6 +35,10 @@ resident per run (no address-space limit: each fiber of garuby reserves 32 MiB);
 | `jit1-noopt` | threshold 1, `GARUBY_NO_OPT=1` | `noopt` |
 | `jit1-gc` | threshold 1, `GARUBY_GC_STRESS=1` | `gc` (run only when it differs from `interp`) |
 
+Every mode with `--jit` also sets `GARUBY_JIT_CHECK=1` (docs/jit.md 4.6): an exit that does not store a
+register the interpreter reads is a panic (class `crash`, `a body of func...` on stderr), whether or not
+the program would have shown it.
+
 stdout, the exit status and stderr are compared between garuby's modes; stdout and the status
 (and the first line of stderr) with CRuby.
 
@@ -104,6 +108,11 @@ about in a `begin` whose `rescue` / `else` / `ensure` / `retry` reads locals tha
   SystemStackError, after which the same methods run on; no depth is printed.
 * `branches`: `case` in a `while` with Integers, Symbols, Classes, Ranges, a lambda, a splat,
   an object with its own `===`; `||=`, `&&=`, multiple assignment, `next` / `break`.
+* `after_loop` (alone, in the seeds with `seed % 25 == 18`; the other seeds' programs did not change
+  when it was added): a method of one to three loops of 2..33 turns that set locals, mostly to
+  literals, which only the code after the loop or a handler reads, with an op that sees another type
+  at some calls.  On 9e75f24, whose loops' exits lost such literals (seed 1300218), 100
+  programs: 2 differ in what they print (`jit3`), 46 fail the check (`jit` and `jit3`; `jit1` 25).
 * `mixins`: a class with Comparable, one with Enumerable.
 * `fibers`: a Fiber, an external Enumerator, `catch` / `throw`, `define_method` and
   `instance_exec`, all in one loop, past the end of both.

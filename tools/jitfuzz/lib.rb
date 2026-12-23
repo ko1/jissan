@@ -10,6 +10,7 @@ module JitFuzz
     def same?(o) = status == o.status && out == o.out && err == o.err
   end
 
+  # (with every JIT mode: the check of the exits against the ops, a panic if it fails)
   # name => [environment, arguments, the mode it is compared with]
   MODES = {
     'interp' => [{}, [], nil],
@@ -24,8 +25,8 @@ module JitFuzz
     'jit1-gc' => [{ 'GARUBY_JIT_THRESHOLD' => '1', 'GARUBY_GC_STRESS' => '1', 'GARUBY_GC_QUIET' => '1' }, ['--jit'], 'gc'],
     # run only when jit1-gc differs from interp
     'gc' => [{ 'GARUBY_GC_STRESS' => '1', 'GARUBY_GC_QUIET' => '1' }, [], 'interp'],
-  }.freeze
-  CLEAR = %w[GARUBY_JIT GARUBY_JIT_THRESHOLD GARUBY_JIT_EXIT_STRESS GARUBY_JIT_EXIT_LIMIT GARUBY_JIT_STATS
+  }.each { |_, (env, args)| env['GARUBY_JIT_CHECK'] = '1' if args.include?('--jit') }.freeze
+  CLEAR = %w[GARUBY_JIT GARUBY_JIT_THRESHOLD GARUBY_JIT_EXIT_STRESS GARUBY_JIT_EXIT_LIMIT GARUBY_JIT_STATS GARUBY_JIT_CHECK
              GARUBY_NO_OPT GARUBY_GC_STRESS GARUBY_GC_QUIET RUBYOPT RUBYLIB].freeze
 
   class Runner

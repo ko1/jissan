@@ -539,10 +539,7 @@ fn array(vm: &mut Vm) {
         }
         let n = if a.argc > 0 { num2long(vm, &a, 0)? } else { 1 };
         let mut e = elems(vm, &a);
-        if !e.is_empty() {
-            let k = n.rem_euclid(e.len() as i64) as usize;
-            e.rotate_left(k);
-        }
+        rotate(&mut e, n);
         Ok(vm.new_array(e))
     });
     vm.def(class, "compact", 0, |vm, a| {
@@ -645,6 +642,16 @@ fn array(vm: &mut Vm) {
         }
         Ok(vm.pop_root())
     });
+}
+
+/// Element `k` (any number, modulo the length) becomes the first.
+pub(crate) fn rotate(e: &mut [Value], k: i64) {
+    if !e.is_empty() {
+        let n = e.len();
+        // (a division only for what needs one)
+        let k = if (0..n as i64).contains(&k) { k } else { k.rem_euclid(n as i64) } as usize;
+        e.rotate_left(k);
+    }
 }
 
 /// The count of `pop(n)` / `shift(n)`: a non-negative Integer.
@@ -854,18 +861,12 @@ fn array_more(vm: &mut Vm) {
         Ok(vm.new_array(part))
     });
     vm.def(class, "rotate!", -1, |vm, a| {
-        vm.recv_mut(&a)?;
         if a.argc > 1 {
             return wrong_args(a.argc, "0..1");
         }
-        let k = if a.argc > 0 { int_at(vm, &a, 0)? } else { 1 };
-        let s = vm.recv(&a);
-        vm.with_array(s, |arr| {
-            if !arr.is_empty() {
-                let k = k.rem_euclid(arr.len() as i64) as usize;
-                arr.rotate_left(k);
-            }
-        });
+        let k = if a.argc > 0 { num2long(vm, &a, 0)? } else { 1 };
+        let s = vm.recv_mut(&a)?;
+        rotate(vm.heap.array_mut(s).unwrap(), k);
         Ok(s)
     });
     vm.def_private(class, "__pack", -1, |vm, a| {
@@ -943,9 +944,14 @@ fn aset_part(vm: &mut Vm, a: &Args) -> Result {
         let (st, c) = (num2long(vm, a, 0)?, num2long(vm, a, 1)?);
         Some((st, c))
     } else {
+        // (what is wrong with the range is said before `to_ary` runs)
+        range_beg_len(vm, vm.arg(a, 0), len(vm, vm.recv(a)), false)?;
         None
     };
-    // `to_int` may run Ruby: the receiver is read after it.
+    let v = vm.arg(a, a.argc - 1);
+    let with = if v.is_object() && vm.array(v).is_none() { vm.check_array_type(v, a.top())? } else { None };
+    // `to_int` and `to_ary` may run Ruby: the receiver and the value are read after them.
+    let with = with.unwrap_or(vm.arg(a, a.argc - 1));
     let n = len(vm, vm.recv(a));
     let (beg, count) = if let Some((st, c)) = conv {
         if c < 0 {
@@ -962,20 +968,27 @@ fn aset_part(vm: &mut Vm, a: &Args) -> Result {
     if beg as i64 >= MAX_ALLOC_ELEMS {
         return err(ClassId::INDEX_ERROR, format!("index {beg} too big"));
     }
-    let v = vm.arg(a, a.argc - 1);
-    let rpl = match vm.array(v) {
-        Some(e) => e.to_vec(),
-        None => vec![v],
-    };
-    let s = vm.recv(a);
-    vm.with_array(s, |arr| {
-        if beg > arr.len() {
-            arr.resize(beg, Value::NIL);
-        }
-        let end = beg.saturating_add(count).min(arr.len());
-        arr.splice(beg..end, rpl);
-    });
-    Ok(v)
+    let s = vm.recv_mut(a)?;
+    aset_part_at(vm, s, beg, count, with);
+    Ok(vm.arg(a, a.argc - 1))
+}
+
+/// The `count` elements from `beg` of Array `s` become the elements of `v`, or `v` if it is no
+/// Array (nil up to `beg` if that is past the end).  No collection.
+fn aset_part_at(vm: &mut Vm, s: Value, beg: usize, count: usize, v: Value) {
+    // (itself: its elements as they are before anything changes)
+    let own = (v == s).then(|| vm.array(s).unwrap().to_vec());
+    let mut n = len(vm, s);
+    if beg > n {
+        vm.with_array(s, |arr| arr.resize(beg, Value::NIL));
+        n = beg;
+    }
+    let at = beg..beg.saturating_add(count).min(n);
+    match own {
+        Some(own) => vm.with_array(s, |arr| arr.splice(at, own)),
+        None if vm.array(v).is_some() => vm.heap.array_splice(s, at, v),
+        None => vm.with_array(s, |arr| arr.gap(at, 1)[0] = v),
+    }
 }
 
 /// CRuby's rb_range_beg_len: (start, length) of Range `r` over `n` elements.  `clamp` (`slice!`):

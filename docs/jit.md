@@ -768,7 +768,22 @@ listed here so that each has a test or an assertion:
 
 Checks: (3) by `GARUBY_GC_STRESS` in debug builds (the GC count panics on a stale reference);
 (1), (2) by a debug mode of the emitter that adds bounds checks before each store and load
-(`GARUBY_JIT_CHECK=1`); the TOSSAN verifier rejects a heap-derived value live across a call.
+(not made); the TOSSAN verifier rejects a heap-derived value live across a call.
+
+**Exits against the ops** (jit/frames.rs, 2026-12-24 JST; `GARUBY_JIT_CHECK=1`, always in a debug
+build, set by every JIT mode of jitfuzz; a failure is a panic).  The registers the interpreter
+reads from each pc on are computed from the `Op`s alone (after `compact`, `copy_tails`, fusing),
+and compared with the KASSAN that is lowered: a snapshot of an exit or a `Leave` names each
+register read from its pc on, in every frame it makes (a frame under an inlined callee: from the
+return pc, without the result's register); an op done by the interpreter's code (`Interp` and the
+other path of a `Call`, an `Attr`, a flonum op) names those it reads and, in a `Try`, those its
+handler reads, with no two values for one register.  The frame of a
+builtin iterator has no ops: it names what `Vm::jit_iterate` goes on with, and the frame under one
+given a block names the block's environment.  Left out: `self` of a block's frame (from its
+`BlockRef`), a
+register nothing writes (as the frame was made; an exit gives nil to those of an inlined callee).
+It does not see a wrong value in a register that is named, nor what a loop's entry reads: a local
+that is only handed from turn to turn is live in SSA and dead in the ops (jitfuzz 1401023).
 
 ### 4.7 Code memory and switches
 
@@ -788,7 +803,7 @@ Checks: (3) by `GARUBY_GC_STRESS` in debug builds (the GC count panics on a stal
   helper calls by op: the check that a run did use the JIT, as the GC count is for stress);
   `GARUBY_JIT_EXIT_STRESS=N` (every N-th guard execution takes its side exit: the deopt paths'
   equivalent of GC stress); `GARUBY_JIT_EXIT_LIMIT=N` (5.4: an exit taken N times gives its
-  body up; 0: never); `--jit-dump=kassan,tossan,asm` (asm as hex bytes and offsets; `objdump -D
+  body up; 0: never); `GARUBY_JIT_CHECK=1` (4.6: each body's exits checked against the ops); `--jit-dump=kassan,tossan,asm` (asm as hex bytes and offsets; `objdump -D
   -b binary -mi386:x86-64` reads them: no disassembler dependency).
 * **Tests both ways**: `tests/run.rs` runs every program of `tests/rb` plain, under GC stress,
   with a small heap and without opt (run.rs:42–56); add JIT (threshold 1), JIT + GC stress,
@@ -1875,6 +1890,11 @@ continuation into the function's body).  `LoopHead` reaches `enter_jit` through 
 (a call more than `Enter`'s arm in `opt_op`; it is once per entry, not per turn).  Times
 (sp4).
 
+**A literal that only the code after the loop reads** (2026-12-24 JST, jitfuzz 1300218).  `Leave`'s
+snapshot was made with literals as constants at once, so the literals were not among the values it
+reads, liveness ended before it, and the other exits of the body did not store them: `k = 7` in
+the turn that left, k's register as before the loop.  Now that snapshot reads its whole frame until
+liveness is computed, and is turned into places with the others.  tests/rb/jit_loop_leaves_const.rb.
 
 ### 5.12 Stage 3: what was left to the interpreter's code without the heap's layout (jit3b-builtin, 2026-12-23)
 

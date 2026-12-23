@@ -112,6 +112,8 @@ op_entries! {
     jit_aset(r: Value::from_raw, i: Value::from_raw, y: Value::from_raw);
     jit_size(x: Value::from_raw, bop: low);
     jit_ltlt(r: Value::from_raw, x: Value::from_raw);
+    jit_rotate(r: Value::from_raw, n: Value::from_raw, site: low);
+    jit_aset_part(r: Value::from_raw, at: Value::from_raw, n: Value::from_raw, with: Value::from_raw, site: low);
     jit_getivar_at(s: Value::from_raw, shape: low, index: low, at: id);
     jit_setivar_at(s: Value::from_raw, x: Value::from_raw, shape: low, index: low, at: id);
     jit_attr_get(r: Value::from_raw, site: low);

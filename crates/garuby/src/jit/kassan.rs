@@ -399,6 +399,16 @@ pub struct YieldTo {
     pub cell: u32,
 }
 
+/// A builtin that a send calls by a helper of its own (`lower::fast_op`), which does the usual
+/// case and nothing that collects, raises or calls Ruby code: every other is the send's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Leaf {
+    /// `Array#rotate!(n)`.
+    Rotate,
+    /// `Array#[]=(start, length, array)`.
+    AsetPart,
+}
+
 /// What an `Attr` assumes: the receiver's class `class` has the attr method `name`, and an
 /// object of the shape word `shape` has the variable in slot `slot` in line (None: it has
 /// none, a reader gives nil).
@@ -446,6 +456,8 @@ pub struct Kfunc {
     /// The send sites whose cache held a builtin called plainly (no block, splat or keywords;
     /// not `send`): `Vm::send_builtin` calls it by the cache.
     pub builtins: std::collections::HashSet<u32>,
+    /// Of `builtins`: those with a helper, and where the arguments are in the pool.
+    pub leaves: std::collections::HashMap<u32, (Leaf, u32)>,
     /// What the `GuardMethod`s stand for: (the receiver's class, the method's name).  As
     /// `Jit::deps` has the native calls.
     pub deps: Vec<(u32, u32)>,
@@ -1044,7 +1056,7 @@ mod tests {
         let b = BlockData { params: vec![Value(0)], insts, term: Term::Return(Value(0)), lines: Vec::new() };
         let f = Func { name: "t".to_string(), blocks: vec![b], pool, num_values: reg.len() as u32 };
         let repr = vec![Repr::Word; reg.len()];
-        Kfunc { f, snaps: vec![Snap { pc: 1, frames: Vec::new(), entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }] }], reg, repr, nregs: 2, frame: 2, window: 3, depth: 0, after: Vec::new(), outer: Vec::new(), clones: Vec::new(), calls: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), deps: Vec::new(), yield_to: None, yields: Default::default(), sym_sends: Default::default() }
+        Kfunc { f, snaps: vec![Snap { pc: 1, frames: Vec::new(), entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }] }], reg, repr, nregs: 2, frame: 2, window: 3, depth: 0, after: Vec::new(), outer: Vec::new(), clones: Vec::new(), calls: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), leaves: Default::default(), deps: Vec::new(), yield_to: None, yields: Default::default(), sym_sends: Default::default() }
     }
     const VALS: ArgList = ArgList { start: 0, len: 1 };
     const NONE: ArgList = ArgList { start: 0, len: 0 };

@@ -16,6 +16,8 @@ module JitFuzz
 
     def self.generate(seed)
       r = Rng.new(seed ^ 0x5BD1E9955BD1E995)
+      # (by the seed, not the weights: the other seeds' programs stay what they were)
+      return new(seed, r).generate([:after_loop]) if seed % 25 == 18
       r.pct(PCT) ? new(seed, r).generate : nil
     end
 
@@ -27,8 +29,8 @@ module JitFuzz
       @uid = 0
     end
 
-    def generate
-      names = Array.new(@r.range(1, 3)) { @r.weighted(PIECES.map { |k, w| [w, k] }) }
+    def generate(names = nil)
+      names ||= Array.new(@r.range(1, 3)) { @r.weighted(PIECES.map { |k, w| [w, k] }) }
       emit("# jitfuzz seed=#{@seed} family=#{names.join(',')}")
       prologue
       names.each do |n|
@@ -1015,6 +1017,56 @@ module JitFuzz
                       "#{own}.define_singleton_method(:===) { |o| o == 1 }", "O#{@u}.freeze", "class Symbol; def ===(o) = o == 3; end", "#{own}.class_eval { def a = nil }"]
                      .map { |c| c.start_with?('class Symbol') ? 'Symbol.class_eval { def ===(o) = equal?(o) || o == 3 }' : c }) do |i|
         shown(i, "br#{@u}(#{i}, O#{@u})")
+      end
+    end
+
+    # What a loop leaves in locals (mostly literals) and only the code after it reads: a method
+    # of one to three loops of few turns, so that the loops are compiled before the method, with an
+    # op that sees another type at some calls; registers are shared with what came before.
+    def after_loop
+      names = %w[p q s t]
+      lit = -> { pick('7', '0', '-3', 'nil', 'true', 'false', ':k', '1.5', '2.0', '9', '4611686018427387903') }
+      block("def al#{@u}(n, a#{pick('', ', *r', ', o = 5', ', o = n, *r')})") do
+        emit('g = 0')
+        emit(pick('case n', 'case [n, a]', 'case a'))
+        emit("when #{pick('Integer', 'Numeric', 'Array', 'Object')} then g = #{pick('1', 'n', 'a')}")
+        emit('end')
+        names.each { |x| emit("#{x} = #{pick(lit.call, 'n', '[n]', 'a')}") if pct(75) }
+        @r.range(1, 3).times do |j|
+          c = "c#{j}"
+          body = lambda do
+            emit("#{c} += 1")
+            some(names, 1, 3).uniq.each do |x|
+              emit("#{x} = #{pct(75) ? lit.call : pick(c, "#{c} * 2", 'n', 'a', "[#{c}]", *names)}#{pick('', '', '', " if #{c} == #{@r.range(1, 4)}", ' if n.odd?')}")
+            end
+            emit(pick('$g = $g + a', 'g = g + a', 'g = a', 'g += 1 if a', "g = a < #{c}", '$g = a * 2', "g = a.to_s.size + #{c}", "g = [a, #{c}]", '__iv(a)'))
+            emit("#{pick('next', 'break')} if #{c} == #{@r.range(2, 9)}") if pct(25)
+          end
+          n = @r.pick([2, 3, 5, 8, 26, 33])
+          emit("#{c} = 0")
+          safe = pct(30)
+          run = -> { pct(50) ? block("while #{c} < #{n}", &body) : block('begin', "end while #{c} < #{n}", &body) }
+          if safe
+            block('begin') do
+              run.call
+              mid(pick('rescue TypeError, NoMethodError => e', 'ensure'))
+              emit("g = [g.class, #{names.join(', ')}]")
+            end
+          else
+            run.call
+          end
+          x = @r.pick(names)
+          emit(pick("g = #{x}", "#{x} = #{x} == 7 ? 3 : #{x}", "$log << __iv(#{x}) if $log.size < 30", "g = (#{x} % -2 rescue #{x})", '')) if pct(70)
+        end
+        emit("[g.class, #{names.join(', ')}]")
+      end
+      emit('$g = 0')
+      odd = ['1.5', 'nil', '"s"', '4611686018427387903', '[1]', ':y', '2**64', "i#{@u} * 0.5"]
+      at = [@r.range(1, 6), @r.pick(AT)]
+      drive do |i|
+        emit("a = #{i} % #{@r.range(5, 9)} == #{at[0] % 5} || #{i} > #{at[1]} && #{i} < #{at[1] + 4} ? #{@r.pick(odd)} : #{pick(i, '1', '2.5')}")
+        emit("$g = 0 if #{i} % 4 == 0")
+        shown(i, "al#{@u}(#{i}, a)")
       end
     end
 

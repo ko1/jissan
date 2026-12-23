@@ -8,7 +8,7 @@
 //! way, the frame's pc is after the op that raised.
 
 use super::*;
-use crate::jit::kassan::{Callee, RecvGuard};
+use crate::jit::kassan::{Callee, Leaf, RecvGuard};
 use crate::jit::{CONT, EXC, Entry, Layout, MISS, NO_CELL, NO_CHAIN, SYM_SENDS, SymSend, enter};
 
 /// A builtin's calls of its block, one argument each (`Vm::block_call`, docs/jit.md 5.13).  No
@@ -1423,6 +1423,7 @@ impl<'p> Vm<'p> {
         let mut attrs = std::collections::HashMap::new();
         let mut attr_sites = std::collections::HashMap::new();
         let mut builtins = std::collections::HashSet::new();
+        let mut leaves = std::collections::HashMap::new();
         let mut sym_sends = std::collections::HashMap::new();
         let mut known = std::collections::HashMap::new();
         let base = self.cur().base as usize;
@@ -1474,6 +1475,9 @@ impl<'p> Vm<'p> {
                     sym_sends.insert(site, (s.splat, s.args.start, s.args.len));
                 } else {
                     builtins.insert(site);
+                    if let Some(l) = self.jit_leaf(site, &c) {
+                        leaves.insert(site, (l, c.args));
+                    }
                     if let Some(k) = self.jit_known(site, &c, code) {
                         known.insert(site, k);
                     }
@@ -1500,7 +1504,59 @@ impl<'p> Vm<'p> {
         let this = self.ec.regs[base];
         let self_heap = this.is_object() && self.jit_heap_class(class);
         let heap = if self.jit.opts.heap { self.jit_heap_sites(code) } else { Default::default() };
-        Some(crate::jit::build::Sites { callees, self_class, self_heap, attr_sites, attrs, builtins, known, yield_to, yields, sym_sends, heap, clone: None, not: false, yield_calls: Default::default(), block_given: None, block: false })
+        Some(crate::jit::build::Sites { callees, self_class, self_heap, attr_sites, attrs, builtins, leaves, known, yield_to, yields, sym_sends, heap, clone: None, not: false, yield_calls: Default::default(), block_given: None, block: false })
+    }
+
+    /// The helper that the plain send at `site` of a builtin of Array has, by its cache `c`.
+    fn jit_leaf(&self, site: u32, c: &Cache) -> Option<Leaf> {
+        if c.fast != 1 || !self.jit_own_builtin(site, ClassId::ARRAY) {
+            return None;
+        }
+        match (&*self.sites[site as usize].mid.name(), c.nargs) {
+            ("rotate!", 1) => Some(Leaf::Rotate),
+            ("[]=", 3) => Some(Leaf::AsetPart),
+            _ => None,
+        }
+    }
+
+    /// Does the cache of `site` hold, for receivers of `class`, the builtin that the class
+    /// defines under the name the site sends?
+    #[inline(always)]
+    fn jit_own_builtin(&self, site: u32, class: ClassId) -> bool {
+        let c = &self.caches[site as usize];
+        c.class == class && c.serial == self.serial && matches!(c.method, Method::Builtin(_, _, owner, mid) if owner == class && mid == self.sites[site as usize].mid)
+    }
+
+    /// `r` is an Array that is not frozen, and the send at `site` calls Array's own builtin.
+    #[inline(always)]
+    fn jit_leaf_array(&self, r: Value, site: u32) -> bool {
+        r.is_object() && self.heap.class(r) == ClassId::ARRAY && !crate::shape::is_frozen(self.heap.shape(r)) && self.jit_own_builtin(site, ClassId::ARRAY)
+    }
+
+    /// `rotate!(n)` of an Array that may be changed: itself.  Else `MISS`.
+    #[inline(always)]
+    pub(crate) fn jit_rotate(&mut self, r: Value, n: Value, site: u32) -> u64 {
+        if !n.is_fixnum() || !self.jit_leaf_array(r, site) {
+            return MISS;
+        }
+        crate::array::rotate(self.heap.elems_mut(r), n.as_fixnum());
+        r.raw()
+    }
+
+    /// `r[at, n] = with` of an Array that may be changed, a place in it and another Array:
+    /// `with`.  Else `MISS`.  No collection (a growth is charged).
+    #[inline(always)]
+    pub(crate) fn jit_aset_part(&mut self, r: Value, at: Value, n: Value, with: Value, site: u32) -> u64 {
+        if !at.both_fixnum(n) || r == with || !self.jit_leaf_array(r, site) || !with.is_object() || self.heap.array(with).is_none() {
+            return MISS;
+        }
+        let (at, n, len) = (at.as_fixnum(), n.as_fixnum(), self.heap.elems(r).len());
+        if at < 0 || n < 0 || at as usize > len {
+            return MISS;
+        }
+        let at = at as usize;
+        self.heap.array_splice(r, at..at + (n as usize).min(len - at), with);
+        with.raw()
     }
 
     /// The builtin of the plain send at `site` that a body does with its own instructions
