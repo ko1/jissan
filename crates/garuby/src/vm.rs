@@ -1644,19 +1644,17 @@ impl<'p> Vm<'p> {
         Ok(self.eval_scopes.get(&cref).copied().unwrap_or(self.crefs[cref as usize].0))
     }
 
-    /// The constant `name` of `c` or its ancestors (Object's too if `c` is a module).
+    /// The constant `name` of `c` or its ancestors (Object's, and what is mixed into it, too if `c` is a module).
     fn const_in_ancestors(&self, c: ClassId, name: Sym) -> Option<Value> {
-        let found = self.const_ancestors(c).into_iter().find_map(|a| self.classes[a.0 as usize].constants.get(&name).copied());
-        if found.is_none() && self.classes[c.0 as usize].is_module {
-            return self.classes[ClassId::OBJECT.0 as usize].constants.get(&name).copied();
-        }
-        found
+        let o = self.const_owner_from(c, name, false)?;
+        self.classes[o.0 as usize].constants.get(&name).copied()
     }
 
-    /// `c::name`: the constant of `c` or its ancestors up to Object, past it only if `c` is
-    /// Object (CRuby's `exclude`: no top-level constant through `A::B`).
+    /// `c::name`: the constant of `c` or its ancestors, but not Object's own (CRuby's `exclude`:
+    /// no top-level constant through `A::B`; what is mixed into Object is found).
     fn const_from(&self, c: ClassId, name: Sym) -> Option<Value> {
-        self.const_ancestors(c).into_iter().take_while(|&a| a != ClassId::OBJECT || c == ClassId::OBJECT).find_map(|a| self.classes[a.0 as usize].constants.get(&name).copied())
+        let o = self.const_owner_from(c, name, true)?;
+        self.classes[o.0 as usize].constants.get(&name).copied()
     }
 
     /// The class whose constant `name` a lexical reference in `cref` finds.
@@ -1674,17 +1672,20 @@ impl<'p> Vm<'p> {
         self.const_owner_from(self.crefs[cref as usize].0, name, false)
     }
 
-    /// The class whose constant `name` is found from `c`: its ancestors (`strict`: up to Object, as `c::name`), and Object's for a module.
+    /// The class whose constant `name` is found from `c`: the first of its ancestors that has it
+    /// (`strict`, as `c::name`: none if that is Object, unless `c` is Object); for a module (not
+    /// `strict`) then Object and its ancestors (CRuby's rb_const_search).
     #[cold]
     #[inline(never)]
     pub(crate) fn const_owner_from(&self, c: ClassId, name: Sym, strict: bool) -> Option<ClassId> {
-        let mut chain = self.const_ancestors(c);
-        if strict {
-            chain.truncate(chain.iter().position(|&a| a == ClassId::OBJECT && c != ClassId::OBJECT).unwrap_or(chain.len()));
-        } else if self.classes[c.0 as usize].is_module {
-            chain.push(ClassId::OBJECT);
+        let has = |a: &ClassId| self.classes[a.0 as usize].constants.contains_key(&name);
+        if let Some(a) = self.const_ancestors(c).into_iter().find(has) {
+            return if strict && a == ClassId::OBJECT && c != ClassId::OBJECT { None } else { Some(a) };
         }
-        chain.into_iter().find(|&a| self.classes[a.0 as usize].constants.contains_key(&name))
+        if !strict && self.classes[c.0 as usize].is_module {
+            return self.const_ancestors(ClassId::OBJECT).into_iter().find(has);
+        }
+        None
     }
 
     /// CRuby's rb_const_warn_if_deprecated: "constant A::B is deprecated" (category :deprecated); `site`: a syntactic reference.
@@ -1712,7 +1713,7 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn private_const_owner(&self, c: ClassId, name: Sym) -> Option<ClassId> {
-        let owner = self.const_ancestors(c).into_iter().take_while(|&a| a != ClassId::OBJECT || c == ClassId::OBJECT).find(|&a| self.classes[a.0 as usize].constants.contains_key(&name))?;
+        let owner = self.const_owner_from(c, name, true)?;
         self.classes[owner.0 as usize].constants.is_private(name).then_some(owner)
     }
 
@@ -1890,7 +1891,7 @@ impl<'p> Vm<'p> {
         // is not rb_const_search)
         let mut from = if inherit { self.const_order(c, true) } else { vec![c] };
         if inherit && self.classes[c.0 as usize].is_module {
-            from.push(ClassId::OBJECT);
+            from.extend(self.const_order(ClassId::OBJECT, true));
         }
         let k = from.into_iter().find(|&a| self.classes[a.0 as usize].constants.contains_key(&name))?;
         Some(self.const_places.get(&(k, name)).map(|&(file, line)| (self.files[file as usize].clone(), line)))

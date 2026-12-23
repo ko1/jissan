@@ -4181,16 +4181,15 @@ fn const_name_ok(s: &str) -> bool {
 /// The constant `name` of `c`: with `inherit`, of its ancestors too; `first` (rb_const_get) also
 /// Object's for a module, else (rb_const_get_from) not past Object unless `c` is Object.
 fn const_lookup(vm: &Vm, c: ClassId, sym: Sym, inherit: bool, first: bool) -> Option<Value> {
-    let get = |k: ClassId| vm.classes[k.0 as usize].constants.get(&sym).copied();
-    // (most are the class's own)
-    if let Some(v) = get(c) {
-        return Some(v);
+    if let Some(v) = vm.classes[c.0 as usize].constants.get(&sym) {
+        // (most are the class's own)
+        return Some(*v);
     }
     if !inherit {
         return None;
     }
-    let object = first && vm.classes[c.0 as usize].is_module;
-    vm.const_ancestors(c).into_iter().take_while(|&k| first || k != ClassId::OBJECT || c == ClassId::OBJECT).find_map(get).or_else(|| if object { get(ClassId::OBJECT) } else { None })
+    let o = vm.const_owner_from(c, sym, !first)?;
+    vm.classes[o.0 as usize].constants.get(&sym).copied()
 }
 
 /// The warning of a deprecated constant read by `const_get` (it calls into Ruby: the caller reads the value after it).
