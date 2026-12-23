@@ -153,7 +153,7 @@ fn pow(vm: &mut Vm, x: &BigInt, y: &BigInt) -> Result {
 }
 
 /// `x << y` (`right`: `x >> y`), rounding toward negative infinity.
-fn shift(vm: &mut Vm, x: &BigInt, y: &BigInt, right: bool) -> Result {
+pub(crate) fn shift(vm: &mut Vm, x: &BigInt, y: &BigInt, right: bool) -> Result {
     let left = y.neg == right;
     let n = y.abs();
     if !left {

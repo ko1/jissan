@@ -354,7 +354,7 @@ class String
       i = a < 0 ? a + size : a
       raise IndexError, "negative length #{len}" if len && len < 0
       val = __sconv(val)
-      raise IndexError, "index #{a} out of string" if i < 0 || i > size || (len.nil? && i >= size)
+      raise IndexError, "index #{a} out of string" if i < 0 || i > size
       __splice(i, len || 1, val)
     when Range
       s = a.begin || 0

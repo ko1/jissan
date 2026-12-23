@@ -1,0 +1,11 @@
+TypeError: nil can't be coerced into Integer
+TypeError: :sym can't be coerced into Integer
+TypeError: :"with space" can't be coerced into Float
+NoMethodError: undefined method '-' for an instance of Symbol
+NoMethodError: undefined method '*' for an instance of Symbol
+[18446744073709551616, 2.7670116110564327e+19]
+TypeError: Object can't be coerced into Integer
+NoMethodError: inside coerce
+nil
+ArgumentError: comparison of Integer with Object failed: coercion was not possible
+TypeError: coerce must return [x, y]

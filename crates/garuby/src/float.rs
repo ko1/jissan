@@ -225,7 +225,7 @@ fn float_arith(vm: &mut Vm, a: &Args, op: &str) -> Result {
         Some(y) => arith(vm, op, x, y, a.top()),
         None => match crate::builtins::coerce_op(vm, a, op) {
             Some(r) => r,
-            None => err(ClassId::TYPE_ERROR, format!("{} can't be coerced into Float", operand_name(vm, y))),
+            None => crate::builtins::coerce_failed(vm, a, "Float"),
         },
     }
 }
@@ -236,7 +236,7 @@ fn float_cmp(vm: &mut Vm, a: &Args, op: &str, f: fn(Ordering) -> bool) -> Result
         if let Some(r) = crate::builtins::coerce_op(vm, a, op) {
             return r;
         }
-        return err(ClassId::ARGUMENT_ERROR, format!("{}: coercion was not possible", crate::builtins::cmp_failed_head(vm, x, y)));
+        return err(ClassId::ARGUMENT_ERROR, format!("{}: coercion was not possible", crate::builtins::cmp_failed_head(vm, vm.recv(a), vm.arg(a, 0))));
     }
     Ok(Value::bool(num_cmp(vm, x, y).is_some_and(f)))
 }
@@ -486,7 +486,7 @@ pub fn define(vm: &mut Vm) {
         }
         match vm.num_of(y) {
             Some(y) => arith(vm, "/", x, y, a.top()),
-            None => crate::builtins::coerce_op(vm, &a, "fdiv").unwrap_or_else(|| err(ClassId::TYPE_ERROR, format!("{} can't be coerced into Float", operand_name(vm, y)))),
+            None => crate::builtins::coerce_op(vm, &a, "fdiv").unwrap_or_else(|| crate::builtins::coerce_failed(vm, &a, "Integer")),
         }
     });
     vm.def(int, "==", 1, |vm, a| {
