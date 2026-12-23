@@ -308,7 +308,7 @@ impl Build<'_> {
     }
 
     /// What the `get_constant` at `n` gives without the interpreter (`Sites::consts`).  A
-    /// number that a branch tests is read as any other value: a branch takes no immediate.
+    /// number that a branch tests is read as any other value, as opt/fold.rs keeps it.
     fn constant_at(&self, n: usize, d: Value) -> Option<(u32, Option<u64>)> {
         let (key, bits) = *self.sites.consts.get(&self.map.inst_pc[n])?;
         let tested = |b: &BlockData<Insn>| matches!(b.term, Term::Branch { cond, .. } | Term::BranchNil { cond, .. } if cond == d);
