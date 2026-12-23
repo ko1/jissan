@@ -1,31 +1,53 @@
-//! Which values the lowering keeps as doubles (docs/jit-opt.md 4.4, 8): a `FloatArith`'s
-//! result that nothing reads as a word.  Float ops read its double; a snapshot's place for
-//! it becomes `Place::Double`, and the exit makes the Float.  Its op does not leave: the
-//! double need not have a flonum, since no word is made of it in machine code.
+//! Which values the lowering keeps as doubles (docs/jit-opt.md 4.4, 9): the most that
+//! `kassan::Doubles` allows together.  A snapshot's place for one becomes `Place::Double`,
+//! and the exit makes the Float.
 
-use crate::jit::kassan::{Kassan, Kfunc, Place, Repr};
+use crate::jit::kassan::{Doubles, Kassan, Kfunc, Place, Repr};
+use bassan::{Term, Value};
 
 /// Returns how many values became doubles.
 pub fn run(k: &mut Kfunc) -> u32 {
-    let mut double = vec![false; k.f.num_values as usize];
-    let mut any = false;
-    for i in k.f.blocks.iter().flat_map(|b| &b.insts) {
-        if let Kassan::FloatArith { dst, .. } = i {
-            double[dst.index()] = true;
-            any = true;
-        }
-    }
-    if !any {
+    if !k.f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Kassan::FloatArith { .. } | Kassan::IntToFloat { .. }))) {
         return 0;
     }
-    for b in &k.f.blocks {
-        for i in &b.insts {
-            // (a float op's other operand is its snapshot)
-            if !matches!(i, Kassan::Snapshot { .. } | Kassan::FloatArith { .. } | Kassan::FloatCmp { .. }) {
-                k.f.inst_uses(i, &mut |v| double[v.index()] = false);
+    let rules = Doubles::new(k);
+    let mut double = rules.candidates();
+    // (each round takes values out, so it ends)
+    loop {
+        let mut bad: Vec<usize> = rules.faults(k, &double).into_iter().map(|(v, _)| v).collect();
+        if bad.is_empty() {
+            // A parameter that no double comes into gains nothing: its arguments have words.
+            let mut fed = vec![false; double.len()];
+            for b in &k.f.blocks {
+                for e in b.term.edges() {
+                    let (params, args) = (&k.f.blocks[e.block.index()].params, e.args.get(&k.f.pool));
+                    let fixed = params.len().saturating_sub(args.len());
+                    params[fixed..].iter().zip(args).filter(|(_, a)| double[a.index()]).for_each(|(p, _)| fed[p.index()] = true);
+                }
+            }
+            bad = k.f.blocks.iter().skip(1).flat_map(|b| &b.params).map(|p| p.index()).filter(|p| double[*p] && !fed[*p]).collect();
+            // A result whose word the interpreter reads has it from its op (which leaves
+            // if there is no flonum): made later, it would be by a call, and a call costs
+            // every value that is live across where it stands (jissan cuts their ranges).
+            // A parameter's word is made late: what goes round a loop pays once, after it.
+            let mut word = |v: Value| {
+                if double[v.index()] && rules.result(v.index()) {
+                    bad.push(v.index());
+                }
+            };
+            for b in &k.f.blocks {
+                b.insts.iter().filter(|i| matches!(i, Kassan::Interp { .. } | Kassan::Call { .. } | Kassan::Attr { .. } | Kassan::FloatOrInterp { .. })).for_each(|i| k.f.inst_uses(i, &mut word));
+                match &b.term {
+                    Term::Return(v) => word(*v),
+                    Term::Try { inst, .. } => k.f.inst_uses(inst, &mut word),
+                    _ => {}
+                }
+            }
+            if bad.is_empty() {
+                break;
             }
         }
-        k.f.term_uses(&b.term, &mut |v| double[v.index()] = false);
+        bad.iter().for_each(|v| double[*v] = false);
     }
     for i in k.f.blocks.iter().flat_map(|b| &b.insts) {
         if let Kassan::Snapshot { id, vals, .. } = i {

@@ -81,6 +81,8 @@ impl Lower<'_> {
         let (e, l) = (self.exit(state)?, self.h.layout);
         self.stress(self.cur, e);
         self.f.effect(self.cur, Op::PatchPoint(e));
+        // (as `call`; before the object, for it may collect)
+        self.words(uses)?;
         let want = V::class(ClassId(a.class)).raw() as i64;
         let head = Heap::plain_header(ClassId(a.class), a.cap as usize);
         let recv = self.opnd(uses[0])?;

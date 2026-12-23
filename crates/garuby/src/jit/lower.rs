@@ -62,6 +62,8 @@ struct Lower<'a> {
     dbl: Vec<Vec<(bassan::Block, Val)>>,
     /// On a path that not all of the KASSAN block takes: a double made here is not kept.
     aside: bool,
+    /// By KASSAN value, a `Repr::Double`: the block where its word was made (`word`).
+    boxed: Vec<Option<bassan::Block>>,
     /// `Lowered::counted`, and the number of its first.
     counted: Vec<u32>,
     count_base: u32,
@@ -162,10 +164,11 @@ impl Lower<'_> {
     /// An op with a helper of its own: that (`fast_op`), which may go on in another block.
     fn interp(&mut self, b: Block, dst: Option<Value>, inst: u32, uses: &[Value]) -> Result<(), String> {
         debug_assert!(b == self.cur);
+        self.words(uses)?;
         if self.heap_op(dst, inst, uses)? {
             return Ok(());
         }
-        self.interp_plain(b, dst, inst, uses)
+        self.interp_plain(self.cur, dst, inst, uses)
     }
 
     /// `interp` without the heap reads in line (`heap_op`, whose other path this is).
@@ -562,6 +565,33 @@ impl Lower<'_> {
         Ok(d)
     }
 
+    /// The word of a `Repr::Double` that the interpreter reads here: made now (a flonum, or
+    /// a Float object), for this instruction, which is the last that reads the value
+    /// (`kassan::Doubles`).
+    fn word(&mut self, v: Value) -> Result<(), String> {
+        if self.k.repr[v.index()] == Repr::Double && self.boxed[v.index()] != Some(self.kb) {
+            let d = self.double(v)?;
+            let w = self.box_alloc(d, self.reg(v));
+            self.opnd[v.index()] = Some(Opnd::Val(w));
+            self.boxed[v.index()] = Some(self.kb);
+        }
+        Ok(())
+    }
+
+    fn words(&mut self, vs: &[Value]) -> Result<(), String> { vs.iter().try_for_each(|v| self.word(*v)) }
+
+    /// `box_float` that does not fail: a double with no flonum gets a Float object
+    /// (`Vm::jit_new_float`).  The call may collect: what is live across it is in its
+    /// register of the frame (jissan's rule of homes) or is no reference.
+    fn box_alloc(&mut self, r: Val, home: u32) -> Val {
+        let alloc = self.f.block();
+        let d = self.box_float(r, home, Fail::To(alloc));
+        let bits = self.f.ins(alloc, Op::FloatToBits(r));
+        let w = self.f.ins(alloc, Op::CallRt { helper: self.h.new_float, args: vec![Pin::Vm.into(), bits.into(), Pin::Frame.into()] });
+        self.f.term(alloc, Term::Jmp(Edge::new(self.cur, &[w.into()])));
+        d
+    }
+
     /// The double of `v` that a typed op made before (in a block that dominates this one).
     fn double(&self, v: Value) -> Result<Val, String> {
         let kb = self.kb;
@@ -634,10 +664,12 @@ impl Lower<'_> {
     /// tags are 10 and Float's bit is 2: nothing of the three words less 2 is left under 3),
     /// the op on doubles, the result boxed; whatever fails goes to the call of `jit_op`.
     fn float_or_interp(&mut self, op: FloatOp, bop: crate::insn::BinaryOp, dst: Value, a: Value, y: Value, inst: u32, uses: &[Value]) -> Result<(), String> {
-        let b = self.cur;
         if self.uses[dst.index()] == 0 || self.reg(dst) == NO_REG {
-            return self.interp(b, Some(dst), inst, uses);
+            return self.interp(self.cur, Some(dst), inst, uses);
         }
+        self.words(uses)?;
+        self.words(&[a, y])?;
+        let b = self.cur;
         let (slow, join) = (self.f.block(), self.f.block());
         let (disp, _, flo) = self.h.redefined;
         let t = self.f.ins(b, Op::Load(Mem::new(Pin::Vm, (disp + 2 * bop as usize) as i32), Width::W8));
@@ -722,6 +754,8 @@ impl Lower<'_> {
         let (e, l) = (self.exit(state)?, self.h.layout);
         self.stress(self.cur, e);
         self.f.effect(self.cur, Op::PatchPoint(e));
+        // (after the way out: one Float is made of a double)
+        self.words(uses)?;
         let (slow, join) = (self.f.block(), self.f.block());
         let recv = self.opnd(uses[0])?;
         match c.guard {
@@ -861,6 +895,26 @@ impl Lower<'_> {
                 }
                 self.dbl[dst.index()].push((self.kb, r));
             }
+            Kassan::IntToFloat { dst, v, state } => {
+                let d = match self.opnd(v)? {
+                    Opnd::Imm(bits) => {
+                        let n = V::from_raw(bits as u64).as_fixnum();
+                        if n.unsigned_abs() > 1 << 53 {
+                            return Err(format!("int_to_float of the constant {n}"));
+                        }
+                        self.f.ins(b, Op::Fconst((n as f64).to_bits()))
+                    }
+                    o => {
+                        let e = self.exit(state)?;
+                        // |n| <= 2^53: n + 2^53 is at most 2^54, as an unsigned number
+                        let n = self.f.ins(b, Op::Bin(BinOp::Sar, o, Opnd::Imm(1)));
+                        let t = self.f.ins(b, Op::Bin(BinOp::Add, n.into(), Opnd::Imm(1 << 53)));
+                        self.guard(b, Test::Cmp(Cond::Ule, t.into(), Opnd::Imm(1 << 54)), e);
+                        self.f.ins(b, Op::IntToFloat(n.into()))
+                    }
+                };
+                self.dbl[dst.index()].push((self.kb, d));
+            }
             Kassan::FloatCmp { op, dst, a, b: y } => {
                 let (x, y) = (self.unbox(a)?, self.unbox(y)?);
                 let t = Test::FCmp(Self::fcond(op), x, y);
@@ -880,8 +934,16 @@ impl Lower<'_> {
         Ok(None)
     }
 
-    fn edge(&self, e: &bassan::Edge) -> Result<Edge, String> {
-        let args = e.args.get(&self.k.f.pool).iter().map(|a| self.opnd(*a)).collect::<Result<Vec<_>, _>>()?;
+    /// The edge, in the block being filled: a parameter that is a double takes the double
+    /// of its argument (a constant's, a flonum's, or the one it is).
+    fn edge(&mut self, e: &bassan::Edge) -> Result<Edge, String> {
+        let k = self.k;
+        let (params, list) = (&k.f.blocks[e.block.index()].params, e.args.get(&k.f.pool));
+        let fixed = params.len().checked_sub(list.len()).ok_or("more arguments than parameters")?;
+        let mut args = Vec::with_capacity(list.len());
+        for (p, a) in params[fixed..].iter().zip(list) {
+            args.push(if k.repr[p.index()] == Repr::Double { Opnd::Val(self.unbox(*a)?) } else { self.opnd(*a)? });
+        }
         Ok(Edge { to: Block(e.block.0), args })
     }
 
@@ -894,7 +956,7 @@ impl Lower<'_> {
             fused = self.inst(self.cur, inst, i + 1 == bd.insts.len(), &bd.term)?;
         }
         let b = self.cur;
-        let two = |s: &Self, t: Test, to: &[bassan::Edge; 2]| -> Result<Term, String> { Ok(Term::Br(t, s.edge(&to[0])?, s.edge(&to[1])?)) };
+        let two = |s: &mut Self, t: Test, to: &[bassan::Edge; 2]| -> Result<Term, String> { Ok(Term::Br(t, s.edge(&to[0])?, s.edge(&to[1])?)) };
         let term = match &bd.term {
             KTerm::Jump(e) => Term::Jmp(self.edge(e)?),
             KTerm::Branch { cond, to } => match fused {
@@ -909,10 +971,19 @@ impl Lower<'_> {
                     two(self, t, to)?
                 }
                 // everything but nil (4) and false (0)
-                None => two(self, Test::Bits(true, self.opnd(*cond)?, Opnd::Imm(!(V::NIL.raw() as i64))), to)?,
+                None => {
+                    let t = Test::Bits(true, self.opnd(*cond)?, Opnd::Imm(!(V::NIL.raw() as i64)));
+                    two(self, t, to)?
+                }
             },
-            KTerm::BranchNil { cond, to } => two(self, Test::Cmp(Cond::Eq, self.opnd(*cond)?, Opnd::Imm(V::NIL.raw() as i64)), to)?,
-            KTerm::Return(v) => Term::Ret(self.opnd(*v)?),
+            KTerm::BranchNil { cond, to } => {
+                let t = Test::Cmp(Cond::Eq, self.opnd(*cond)?, Opnd::Imm(V::NIL.raw() as i64));
+                two(self, t, to)?
+            }
+            KTerm::Return(v) => {
+                self.word(*v)?;
+                Term::Ret(self.opnd(*v)?)
+            }
             KTerm::Try { inst: Kassan::Interp { dst, inst, uses }, to } => {
                 self.interp(b, *dst, *inst, uses.get(&self.k.f.pool))?;
                 Term::Jmp(self.edge(&to[0])?)
@@ -947,7 +1018,7 @@ impl Lower<'_> {
         }
         for (bi, bd) in self.f.blocks.iter().enumerate() {
             // (a block made here takes raw integers)
-            if bi < self.k.f.blocks.len() && bd.params.iter().any(|p| self.f.info(*p).home.is_none()) {
+            if bi < self.k.f.blocks.len() && bd.params.iter().any(|p| self.f.info(*p).home.is_none() && self.f.info(*p).class != Class::F64) {
                 return Err("a block parameter without a home".to_string());
             }
             for i in &bd.insts {
@@ -979,7 +1050,7 @@ pub fn lower<'a>(k: &'a Kfunc, map: &'a LowerMap, code: &'a Code, h: &'a Helpers
     let exc = f.exit(Exit { helper: h.exit, arg: EXIT_EXC as i64, stores: Vec::new() });
     let mut preds = vec![0u32; kf.blocks.len()];
     kf.blocks.iter().flat_map(|b| b.term.edges()).for_each(|e| preds[e.block.index()] += 1);
-    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, func, patch_redef, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new(), cfg: bassan::Cfg::new(kf), kb: bassan::Block(0), dbl: vec![Vec::new(); nv], aside: false, counted: Vec::new(), count_base, code, this: None, leave: None, leaves: Vec::new(), hs };
+    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, func, patch_redef, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new(), cfg: bassan::Cfg::new(kf), kb: bassan::Block(0), dbl: vec![Vec::new(); nv], aside: false, boxed: vec![None; nv], counted: Vec::new(), count_base, code, this: None, leave: None, leaves: Vec::new(), hs };
     // The blocks machine code reaches: a handler is entered by the interpreter only.
     let mut reach = vec![false; kf.blocks.len()];
     let mut order = Vec::new();
@@ -1017,6 +1088,10 @@ pub fn lower<'a>(k: &'a Kfunc, map: &'a LowerMap, code: &'a Code, h: &'a Helpers
                         l.this = Some(Opnd::Val(t));
                     }
                 }
+            } else if k.repr[p.index()] == Repr::Double {
+                let t = l.f.val(Class::F64);
+                l.f.param(Block(bi as u32), t);
+                l.dbl[p.index()].push((bassan::Block(bi as u32), t));
             } else {
                 let t = l.new_val(p, false)?;
                 l.f.param(Block(bi as u32), t);

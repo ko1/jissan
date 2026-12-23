@@ -1,0 +1,23 @@
+RangeError: bignum too big to convert into 'long'
+"abab"
+[1, 2, 1, 2]
+1
+4
+36893488147419103232
+0
+0
+"111"
+RangeError: float -1e+20 out of range of integer
+""
+RangeError: float Inf out of range of integer
+RangeError: integer 4294967296 too big to convert to 'int'
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+36893488147419103232
+1
+FloatDomainError: NaN
+["ababab", ["ab", "ab", "ab"], "11112220022122120101211020120210210211221", 147573952589676412928, 1]
+[0, 36893488147419103232, 36893488147419103232]
+TypeError: can't convert Count into Integer (Count#to_int gives nil)
+TypeError: can't convert Count into Integer (Count#to_int gives String)
+"1:2"
+["a", "b", "a", "b"]

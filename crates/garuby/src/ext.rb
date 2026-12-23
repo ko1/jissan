@@ -354,7 +354,7 @@ class String
       i = a < 0 ? a + size : a
       raise IndexError, "negative length #{len}" if len && len < 0
       val = __sconv(val)
-      raise IndexError, "index #{a} out of string" if i < 0 || i > size || (len.nil? && i >= size)
+      raise IndexError, "index #{a} out of string" if i < 0 || i > size
       __splice(i, len || 1, val)
     when Range
       s = a.begin || 0
@@ -542,20 +542,6 @@ class Integer
     r
   end
 
-  def bit_length
-    n = self < 0 ? ~self : self
-    c = 0
-    while n >= 0x100000000
-      n >>= 32
-      c += 32
-    end
-    while n > 0
-      n >>= 1
-      c += 1
-    end
-    c
-  end
-
   def pow(e, mod = nil)
     return self**e unless mod
     raise TypeError, "Integer#pow() 2nd argument not allowed unless all arguments are integers" unless e.is_a?(Integer) && mod.is_a?(Integer)
@@ -568,20 +554,6 @@ class Integer
       e >>= 1
     end
     r
-  end
-
-  def gcd(o)
-    raise TypeError, "not an integer" unless o.is_a?(Integer)
-    a = abs
-    b = o.abs
-    a, b = b, a % b while b != 0
-    a
-  end
-
-  def lcm(o)
-    raise TypeError, "not an integer" unless o.is_a?(Integer)
-    return 0 if self == 0 || o == 0
-    (self / gcd(o) * o).abs
   end
 
   def ceildiv(o) = -div(0 - o)
@@ -645,17 +617,6 @@ class Integer
     self < 0 ? -(-self).floor(nd) : floor(nd)
   end
 
-  def round(nd = 0, half: nil)
-    return self if nd >= 0
-    raise ArgumentError, "invalid rounding mode: #{half}" unless [nil, :up, :even, :down].include?(half)
-    p = 10**-nd
-    a = abs
-    q, r = a / p, a % p
-    twice = r * 2
-    q += 1 if twice > p || (twice == p && (half == :even ? q.odd? : half != :down))
-    q *= p
-    self < 0 ? -q : q
-  end
 end
 
 class Float
@@ -667,8 +628,8 @@ class Float
   alias modulo %
 
   def div(o)
-    return divmod(o)[0] if o.is_a?(Integer) || o.is_a?(Float)
-    __coerce_bin(o, :div)
+    raise ZeroDivisionError, "divided by 0" if 0 == o
+    (self / o).floor
   end
 
   def remainder(o)
@@ -688,12 +649,6 @@ class Float
   end
   private :__coerce_bin
 
-  def divmod(o)
-    return __coerce_bin(o, :divmod) unless o.is_a?(Integer) || o.is_a?(Float)
-    raise ZeroDivisionError, "divided by 0" if o == 0
-    m = self % o
-    [((self - m) / o).round, m]
-  end
 end
 
 class Range

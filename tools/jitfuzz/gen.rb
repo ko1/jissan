@@ -419,7 +419,7 @@ module JitFuzz
              [ctx.catch ? 5 : 0, :throw], [ctx.counters.empty? ? 0 : 3, :change], [deep || !@f_exc ? 0 : 2, :catch],
              [2, :rescue_mod], [2, :orasgn], [3, :sink], [ctx.meth == true ? 2 : 0, :sink2], [deep || !@f_iter ? 0 : 2, :enum],
              [deep || !@f_iter || ctx.fiber ? 0 : 2, :fiber], [ctx.fiber ? 8 : 0, :fyield], [2, :closure],
-             [deep || !@f_float ? 0 : ctx.float ? 9 : 4, :floop]]
+             [deep || !@f_float ? 0 : ctx.float ? 9 : 4, :floop], [deep || !@f_float ? 0 : ctx.float ? 7 : 3, :fflow]]
       send(:"st_#{@r.weighted(tab)}", ctx)
     end
 
@@ -640,6 +640,40 @@ module JitFuzz
       @mult = old
       emit("$log << __sh([#{x}, #{y}]) if $log.size < 40") if @r.pct(50)
       emit("#{target(ctx)} = #{@r.pick([x, y, "#{x} + #{y}", "(#{x} <=> #{y})", "#{x}.to_s.size"])}")
+    end
+
+    # Floats that go round a loop and are read as objects after it, that meet an Integer where
+    # two branches join, that are passed, returned, kept in an ivar and in an Array (is it the
+    # same object everywhere?), and a Float with an Integer at the edge of what a double holds.
+    def st_fflow(ctx)
+      n = loop_count or return st_assign(ctx)
+      u = uid
+      a, b, s, i, arr = %w[fa fb fs fi fr].map { |v| "#{v}#{u}" }
+      big = -> { @r.pick(%w[9007199254740992 9007199254740993 -9007199254740993 9007199254740991 4611686018427387903 -4611686018427387904 4611686018427387904 2**62 3 1 0 -1]) }
+      emit("#{a} = #{@r.pct(60) ? float_lit : "#{num(ctx, 1)}.to_f"}")
+      emit("#{b} = #{cond(ctx)} ? #{a} #{@r.pick(%w[* + -])} #{neg_safe(float_lit)} : #{@r.pct(60) ? int_lit : neg_safe(float_lit)}")
+      emit("#{s} = #{@r.pick(['0.0', a, "#{a} * 1.0", '0', b])}")
+      emit("#{i} = 0")
+      at = @r.pick([1, 2, 3, 29, 30, 31])
+      old = @mult
+      @mult *= n
+      block("while #{i} < #{n}") do
+        emit("#{i} += 1")
+        emit("#{s} = #{s} #{@r.pick(%w[+ - *])} #{b} #{@r.pick(%w[* / + -])} #{@r.weighted([[35, i], [25, neg_safe(float_lit)], [20, "(#{big.call})"], [20, a]])}")
+        emit("#{b} = #{@r.weighted([[40, "#{b} * 0.5"], [20, "#{s} - #{a}"], [20, "#{i} * #{a}"], [20, "#{a} / (#{big.call})"]])}") if @r.pct(50)
+        if @r.pct(40)
+          what = @r.weighted([[30, "#{b} = #{@r.pick([int_lit, s, "#{s} * 2.0", 'nil.to_a.size'])}"], [20, "#{arr} = [#{s}, #{b}, #{s}]"], [20, "@fv#{u} = #{s}"],
+                              [15, "$log << __fid(#{s}, #{s}) if $log.size < 40"], [15, "#{target(ctx)} = __fret(#{s}, #{i})"]])
+          block("if #{i} == #{at}") { emit(what) }
+        end
+      end
+      @mult = old
+      emit("#{arr} = [#{s}, #{a}, #{s}, #{b}]")
+      emit("@fv#{u} = #{s}")
+      emit("$log << __sh([#{arr}[0].equal?(#{s}), #{arr}[2].equal?(#{arr}[0]), @fv#{u}.equal?(#{s}), __fid(#{s}, #{s}), __fid(#{a}, #{arr}[1])]) if $log.size < 40")
+      m = big.call
+      emit("$log << __sh([#{s}, #{b}, (#{s} + (#{m}) rescue :e), ((#{m}) * #{a} rescue :e), ((#{m}) - #{s} rescue :e), (#{a} / (#{m}) rescue :e), (#{a} < (#{m}) rescue :e), ((#{m}) <= #{s} rescue :e), (#{a} == (#{m}) rescue :e)]) if $log.size < 40")
+      emit("#{target(ctx)} = #{@r.pick(["__fret(#{s}, #{@r.pick(%w[nil 1])})", "__fret(#{a}, 1)", "#{arr}[#{@r.int(4)}]", "@fv#{u}", "(#{s} <=> #{b})"])}")
     end
 
     def st_loopctl(ctx)
@@ -1181,6 +1215,8 @@ module JitFuzz
         emit('s = v.inspect')
         emit('s.size > 160 ? "#{s[0, 160]}..#{s.size}" : s')
       end
+      emit('def __fid(a, b) = [a.equal?(b), a.class, (a.is_a?(Float) && b.is_a?(Float) ? a * 1.0 == b : a == b)]')
+      emit('def __fret(a, k) = k ? a * 1.0 : a')
       emit('def __bt = (caller(0).select { |l| l.start_with?("t.rb:") }.map { |l| l.split(":")[1] }.uniq[1, 4] || []).join(",")')
       block('def __ex(e)') do
         emit('bt = e.backtrace')
