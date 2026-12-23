@@ -1942,7 +1942,7 @@ impl<'p> Vm<'p> {
         if chain.contains(&c) {
             return err(ClassId::ARGUMENT_ERROR, if prepend { "cyclic prepend detected" } else { "cyclic include detected" });
         }
-        self.insert_mixins(c, &chain, 0, prepend);
+        self.insert_mixins(c, &chain, 0, prepend, true);
         if self.classes[c.0 as usize].is_module {
             for k in 0..self.classes.len() {
                 let k = ClassId(k as u32);
@@ -1950,12 +1950,19 @@ impl<'p> Vm<'p> {
                     continue;
                 }
                 let kc = &self.classes[k.0 as usize];
+                // (a prepend goes before the ones `c` has already, which `k` has before `c`)
+                let at = |list: &[ClassId], i: usize| {
+                    if !prepend {
+                        return i + 1;
+                    }
+                    self.classes[c.0 as usize].prepends.iter().filter_map(|p| list.iter().position(|x| x == p)).filter(|&j| j < i).min().unwrap_or(i)
+                };
                 if let Some(i) = kc.includes.iter().position(|&x| x == c) {
-                    let at = if prepend { i } else { i + 1 };
-                    self.insert_mixins(k, &chain, at, false);
+                    let at = at(&kc.includes, i);
+                    self.insert_mixins(k, &chain, at, false, false);
                 } else if let Some(i) = kc.prepends.iter().position(|&x| x == c) {
-                    let at = if prepend { i } else { i + 1 };
-                    self.insert_mixins(k, &chain, at, true);
+                    let at = at(&kc.prepends, i);
+                    self.insert_mixins(k, &chain, at, true, false);
                 }
             }
         }
@@ -1972,8 +1979,11 @@ impl<'p> Vm<'p> {
         Ok(())
     }
 
-    /// Inserts `chain` into the includes (prepends) of `c` from the index `at`.
-    fn insert_mixins(&mut self, c: ClassId, chain: &[ClassId], mut at: usize, prepend: bool) {
+    /// Inserts `chain` into the includes (prepends) of `c` from the index `at`.  `search_super`
+    /// (an `include` into `c` itself): a module `c`'s superclasses have is skipped; not for what
+    /// is passed on from a module (CRuby's include_modules_at: it then looks no further than
+    /// `c`'s own prepends).
+    fn insert_mixins(&mut self, c: ClassId, chain: &[ClassId], mut at: usize, prepend: bool, search_super: bool) {
         let sup = self.classes[c.0 as usize].superclass;
         let in_supers = |vm: &Self, x: ClassId| sup.is_some_and(|s| vm.subclass_of(s, x));
         for &x in chain {
@@ -1983,7 +1993,7 @@ impl<'p> Vm<'p> {
                 at = at.max(i + 1);
                 continue;
             }
-            if !prepend && (other.contains(&x) || in_supers(self, x)) {
+            if !prepend && (other.contains(&x) || search_super && in_supers(self, x)) {
                 continue;
             }
             let k = &mut self.classes[c.0 as usize];
