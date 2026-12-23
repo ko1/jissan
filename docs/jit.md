@@ -2167,6 +2167,158 @@ case is the candidate, not measured).
 other builtins that call blocks (`each_with_index`, `Hash#each`, `select`, `upto`, ...: their
 calls are `invoke_block`'s as before).
 
+### 5.14 Stage 4: heap reads and writes in line (jit4-heapread, 2026-12-23)
+
+The helpers that read the heap for one op (`jit_getivar_at`, `jit_setivar_at`, `jit_aref`,
+`jit_aset`, `jit_ltlt`, `jit_size`, `jit_getlocal` / `jit_setlocal`, `jit_attr_get` /
+`jit_attr_set`, `jit_to_array`, `jit_array_element`) were 40 % of Optcarrot's instructions with
+`--jit` (perf, `instructions:u`: `jit_getivar_at` alone 32.9 %).  Their usual cases are now
+machine code (jit/lower/heap.rs; `GARUBY_JIT_HEAP=0` turns it off, for bisecting).
+
+**No address in the code.**  With the heap of docs/heap2.md a reference is the object's
+address and the collector moves objects, so machine code may hold no address of one.  It
+does not need to: what it compares are **numbers that no collection changes** — a class is a
+`ClassId` (classes are not heap objects), a shape is a `ShapeId` (an index into `Vm::shapes`),
+both 32 bits in the header's first word — and what it loads is at a fixed offset from the
+value it was handed.  The alternative, a table of addresses that the collector rewrites (or
+patching the code), would be needed only for constants that are heap objects, which this
+bundle does not put in line.  A class number can be given to another class once a singleton
+class is released: every body that names one depends on it (`Jit::deps`,
+`jit_classes_released`), as native calls did; `ClassId::ARRAY` is never released.
+
+**Where the base is valid.**  The object's value is a KASSAN value with a home (docs/jit.md
+3.1): after any call it is read from its register again, by jissan's allocator.  An address
+*taken from* an object (an Array's `ptr`, an outer environment) is a `derived` TOSSAN value,
+which jissan's verifier refuses to see live across a call; a path in line contains no call
+(the exit-stress call comes before the first load).
+
+**One place stores.**  `Lower::heap_store` is the only function that writes a value into a
+heap object from machine code (instance variables, elements, captured variables); a write
+barrier for generations (docs/heap2.md 4.6) goes there.  (The length of an Array is written
+next to it in `<<`: not a reference.)
+
+**The shape of an op in line**: tests, then loads and stores; a test that fails goes to the
+op's old path (`interp_plain`: the helper, then `jit_op`), in a block marked cold, and the
+two paths join.  It is not a side exit: nothing after the join assumes the test held, so a
+site that sees two shapes costs the helper and no deopt.  (Guards that later code can rely
+on, to drop repeated tests, are for the passes: docs/jit-opt.md O5's second half.)
+
+| op | tests | then |
+|---|---|---|
+| `get_instance_variable` | `self` is a reference (not tested if the body assumes `self`'s class, below); its shape word is the one of the op's cache | load `[self + 16 + 8 slot]`; nil if the shape has no such variable |
+| `set_instance_variable` | the same; the cache is never of a frozen shape (the frozen bit is in the shape word, so a frozen object fails the compare and the interpreter's code raises `FrozenError`) | store |
+| `attr_reader` / `attr_writer` send (`Kassan::Attr`) | a patch point (a method of the name changed: `Jit::deps`); the receiver is a reference; its first word (class and shape, one 8-byte compare) is the cache's | load / store (the send's value is the argument) |
+| `opt_aref` | a Fixnum receiver: Integer's `[]` not redefined, index a Fixnum 0..62 → the bit.  Else: Array's `[]` not redefined, a reference, class word `ARRAY`, index a Fixnum, `index <u length` (both tagged; a negative index is above every length) | load `[ptr + 8 i]` |
+| `opt_aset` | as `opt_aref`'s Array case with `[]=`, and not frozen | store |
+| `opt_ltlt` | a Fixnum receiver: `<<` not redefined, count a Fixnum 0..62, nothing lost (shift back and compare).  Else: Array, not frozen, the block has room (`2 * words > length + 1` on the tagged length; a large block has 0 words and goes to the helper) | store the element, the length + 1 |
+| `opt_size` (`length`) | Array, not redefined | the length word (it is kept as a Fixnum) |
+| `get_local` / `set_local` | none (the compiler laid the environments out) | a load per hop, then the load / the store |
+| `to_array`, `array_element` | a reference whose kind byte is Array | itself / the element or nil |
+
+Only an Array has the class number `ARRAY` (a subclass and a singleton class have their
+own), so the class word is the test for "its elements are at `ptr`, `len`", as `Heap::elems`
+says.  Past the end, a negative index, growth, another class, a redefined method, a frozen
+receiver: the helper or the interpreter's send, as before.  `GARUBY_NO_OPT=1` compiles no
+`opt_*` op, so none of the Array cases exist then.
+
+**`self` is a reference.**  A body that assumes `self`'s class (`Kfunc::self_class`, checked
+at every entry: `jit_call_calls`, `Jit::target`, the block's and the loop's entries) and was
+made in a frame whose `self` is a heap object of a class that no immediate has (not Integer,
+Float, NilClass, TrueClass, FalseClass, Symbol, Class, Module, nor a class's own class:
+`Vm::jit_sites`) does not test `self` before each instance variable (`Kfunc::self_heap`).  A
+body with instance variable ops now assumes the class for this alone.  A function that is
+used with several classes (`Jit::poly`), and a block's body, test each time (two
+compare-and-branch pairs).
+
+**Caches filled at compile time.**  An instance variable op that has not run when its
+function is compiled (a branch not taken in the first calls: 421 of Optcarrot's 1,631 reads
+when their bodies were made, 8 of 14 in `render_pixel`) had an empty cache and stayed with
+the helper for ever.  `Vm::jit_ivar_caches` fills such a cache as the op's first run would,
+for the `self` of the frame being compiled (a set: only if the object has the variable).
+Optcarrot 18.52G → 14.24G by this alone (one run each).  A cache of slots out of line (`SHAPE_EXT`: the
+first objects of a class, until the next collection puts them in line) is compiled for the
+shape without that bit, which is the one the object has from then on.
+
+**jissan** (two changes the paths in line needed):
+* regalloc.rs: the piece of a value after a call asks for the register the piece before had
+  (it took the first free one).  Then a path without the call and the path with it agree at
+  their join, and the join needs no moves (a loop turn with one `@a`: 32 → 29).
+* x64/emit.rs `layout`: the code of cold blocks (`BlockData::cold`, and blocks reached only
+  from them) is put after the others, so the path in line falls through to the join.  The
+  allocation still numbers positions in reverse postorder; only the order of the code
+  changes (Optcarrot 18.80G → 18.53G).
+
+**Instruction counts** (`instructions:u`, the minimum of 3, `gates/jit-3b/bench.sh`; before =
+master 315f990, after = dc66e20; raw output in the worker's scratch, `bench-base-*.txt` /
+`bench-dc66e20-*.txt`.  After the merge of master 903e2e9, against that master's binary, the
+branch's 7b799c4 is the same picture: Optcarrot 25,478.1M → 14,067.3M, nbody 4,669.8M →
+3,029.4M, blocks 1,753.9M → 1,405.4M, yield 1,292.1M → 751.4M, tak −1.12 %, alloc_small
+−1.36 %, binary_trees +0.05 %, the other four and all eleven without the JIT within ±0.01 %):
+
+| bench | no JIT before | no JIT after | `GARUBY_JIT=1` before | `GARUBY_JIT=1` after |
+|---|---:|---:|---:|---:|
+| fib | 9,916,641,579 | 9,916,636,833 (-0.00 %) | 1,213,608,592 | 1,213,604,350 (-0.00 %) |
+| tak | 32,558,575,986 | 32,558,572,055 (-0.00 %) | 4,434,832,664 | 4,385,229,361 (-1.12 %) |
+| loop | 5,717,761,024 | 5,717,756,952 (-0.00 %) | 568,747,170 | 568,746,701 (-0.00 %) |
+| gcd | 7,023,550,994 | 7,023,546,199 (-0.00 %) | 783,445,751 | 783,448,723 (+0.00 %) |
+| optcarrot | 45,336,708,071 | 45,336,658,056 (-0.00 %) | 25,478,755,132 | 14,064,185,868 (-44.80 %) |
+| nbody | 14,240,677,201 | 14,240,672,761 (-0.00 %) | 4,669,703,466 | 3,029,412,152 (-35.13 %) |
+| mandelbrot | 6,911,389,160 | 6,911,382,734 (-0.00 %) | 1,680,137,488 | 1,680,044,403 (-0.01 %) |
+| binary_trees | 7,135,767,380 | 7,135,762,963 (-0.00 %) | 5,120,842,931 | 5,123,161,559 (+0.05 %) |
+| alloc_small | 12,068,264,752 | 12,068,262,605 (-0.00 %) | 11,571,400,790 | 11,405,427,202 (-1.43 %) |
+| blocks | 3,393,659,027 | 3,393,654,728 (-0.00 %) | 1,753,921,921 | 1,405,352,687 (-19.87 %) |
+| yield | 5,482,082,551 | 5,482,077,586 (-0.00 %) | 1,292,100,245 | 751,410,827 (-41.85 %) |
+
+Optcarrot is below ZJIT's 17.3G and yield below its 0.97G (the round's marks).  tak and
+alloc_small moved by the allocator's change alone (no heap op in tak).  `p 1`: 17,652,222 →
+17,647,392.  A read of an instance variable is 4 instructions in a body that assumes `self`'s
+class (`mov r32, [self + 4]; cmp; jne; mov r, [self + 16 + 8 i]`), 8 otherwise; before, the call
+of the helper: a loop turn with one `@a` went from 58 instructions to 28.  yield.rb: 129 → 75
+instructions a turn (10M turns), all of it machine code (perf: 96 % in the two bodies).
+
+**What is left in Optcarrot** (perf, `instructions:u`, dc66e20; 14.06G): machine code 47 %;
+`send_symbol_body` 7.7 % and `jit_do_builtin` 6.5 % (sends of Symbols and builtins: not heap
+reads), `block_yield` 3.5 %, `jit_yield` 3.0 %, **`jit_ltlt` 3.0 %** (a push to an Array whose
+block is large, 512 elements or more, has no room test in line: the capacity is in another
+word), `jit_const` 1.1 % (the constant cache is a `Vec` without a mirror of its base).
+`jit_getivar_at` 32.9 % → 0.07 %, `jit_setivar_at` 6.8 % → below 0.05 %, `jit_aref` 6.7 % →
+below 0.1 %.  nbody: `jit_attr_get` 19.7 % and `jit_attr_set` 6.3 % → not in the profile.
+
+**Not done** (docs/todo.md): guards that later code relies on (one shape test per object per
+region, loads forwarded: the passes), `self` of a block's body untested, a push to a large
+block, constants, allocation in line, a wider compare (`cmp dword [m], imm` would save the
+load of the shape: jissan's `CmpMem` is 64-bit only).
+
+**Checked.**  tests/rb/jit_heap_ivar.rb, jit_heap_array.rb, jit_heap_env.rb, jit_heap_int.rb,
+jit_heap_attr.rb (expected: CRuby master), by `cargo test --release` in its modes (no JIT,
+`--no-opt`, JIT with threshold 1, with GC stress, exit stress 3 and 1, `--no-opt`), and by
+hand with thresholds 2, 5 and 30, `GARUBY_JIT_OPT=0`, `GARUBY_JIT_HEAP=0`, GC stress with
+`GARUBY_GC_POISON=1`.  All of tests/rb (389 files) with the JIT at threshold 1 under
+`GARUBY_GC_STRESS=1 GARUBY_GC_BACKING=fresh-ranges GARUBY_GC_POISON=1` (a stale address
+faults), and the same with a `gc_check` build and `GARUBY_GC_STRESS_CALLS=1`: 0 differ.
+jitfuzz seeds 130001–131000 (generator of 315f990): jit 0, crash 0 (interp 29, invalid 5:
+not about the JIT); 130001–130400 again at 7b799c4: jit 0, crash 0.  `--jit-dump=kassan,tossan` read for an `attr` site and the Array ops.
+
+Mutations (each built, the five test files run in 13 mode sets; 30 mutants): 24 are caught —
+the shape compare, the object test of `self` and of a receiver (low bits; zero, which is
+`false`), Integer excluded from `self_heap`, Array's redefinition byte, the class word,
+frozen, the index a Fixnum, the bound (`<u` and off by one), room for a push, a cache of a
+shape with its variables beside the object (get, attr), Integer's redefinition, the shift's
+count and lost bits, the bit's count, the kind byte, the attr's word (class not compared),
+its patch point, its dependency, its object test, a frozen object in `jit_ivar_caches`.
+Six are not caught, and need not be:
+* `self_heap` without "the value is a reference", and without "not a class's own class":
+  each covers the other today (a class is an immediate, and every other class in the list of
+  immediates is named); both are kept because the list is the weaker argument.
+* a negative literal index not refused when the op is made: it fails the unsigned bound.
+* a frozen shape in a set's cache, in the lowering and in `jit_sites` for a writer: no cache
+  holds one (the interpreter fills it after the store; `jit_ivar_caches` tests it, caught).
+* compiling an `EXT` cache for the shape with the bit: correct (only slots in line are read),
+  but the code is unused after the next collection.
+
+**Not checked.**  Times (sp4).  `make test` (the manager's).  arm64 (no emitter).  A
+generational barrier (none exists; `heap_store` is where it goes).
+
 ## 6. Stages
 
 Each is one agent task that merges on its own.  Instruction counts are on this machine against
@@ -2181,7 +2333,7 @@ docs/unsafe.md.
 | **1 backend** (`crates/jissan`; no Ruby) **done 2026-12-22, 2.6** | TOSSAN, linear scan, x86-64 assembler, code memory, patching; tests that build TOSSAN by hand and run it (arithmetic, loops, calls to Rust, side-exit stubs, a patched jump) and compare encodings with bytes from GNU `as` | `cargo test -p jissan`; J1–J2 in docs/unsafe.md | encoder bugs (hence the byte tests); the allocator at calls and block parameters |
 | **2 first light** **built 2026-12-22, 5.2; the gcd gate met in the second round (5.4: 2.23G)** | `Kassan`, the builder (1:1, Fixnum `opt_*` with guards and snapshots, everything else `Interp`), the lowering, `EnterJit`, `jit_op`, `jit_exit`, `EXC`; J3–J4 | gcd <= 2.5G (now 7.04G; YJIT 3.73G, ZJIT 4.55G; expected about 1.5G: 39.1M loop turns at ~14 instructions, the caller's loop still interpreted); every test under JIT threshold 1, + GC stress, + exit stress | the two-way bridge and `ENTRY` frames; nested `run` depth |
 | **3 calls** (sp4) **Float ops built 2026-12-22, 5.3 (the stage's first bundle); JIT -> JIT calls built 2026-12-22, 5.6 (the second: both gates met); helpers for single ops, `attr_*` and blocks in their bodies, 5.9 (bundles 4 and 5: Optcarrot 32.2G, below the interpreter); native `yield`, 5.10 (yield 1.82G, blocks 2.74G); builtins by the cache, constants and Array ops by helpers, 5.12 (Optcarrot 29.6G, nbody 4.98G); a builtin's loop and `send` of a Symbol call the body at once, 5.13 (Optcarrot 28.5G, blocks 2.10G)** | (decided, docs/jit-survey.md C6: the 1-store frame is the stage's second commit, measured before and after) JIT -> JIT calls on the send caches (frame record, depth check, class and serial guards), builtins called from JIT code, `attr_reader` / `attr_writer` in line, exceptions through native frames | fib <= 1.80G total, i.e. <= 60 a call (now 10.10G; ZJIT 2.00G, YJIT 2.10G; expected 56.5 a call); tak below ZJIT's 6.47G | `unwind` split across native frames; `break` / `return` through JIT frames |
-| **4 heap and loops** (sp4) | OSR entries; ivar get / set, `Array#[]` / `[]=` / `<<`, Integer `[]`, constants, `GetLocal` / `SetLocal`, `yield` to JIT code, `send(sym, ...)`; J5 | loop <= 0.6G (now 5.72G; the JITs 11.49G; expected about 0.3G: 6 instructions a turn); Optcarrot <= 24G (now 47.8G; YJIT 17.4G, ZJIT 17.3G), checksum 59662 | the layout probe; shape and class invariants; the estimate for Optcarrot is the least sure of all |
+| **4 heap and loops** (sp4) **OSR built, 5.11; ivar get / set, `attr_*`, `Array#[]` / `[]=` / `<<` / `size`, Integer `[]` / `<<`, `GetLocal` / `SetLocal` in line built 2026-12-23, 5.14 (Optcarrot 14.06G, yield 0.75G)** | OSR entries; ivar get / set, `Array#[]` / `[]=` / `<<`, Integer `[]`, constants, `GetLocal` / `SetLocal`, `yield` to JIT code, `send(sym, ...)`; J5 | loop <= 0.6G (now 5.72G; the JITs 11.49G; expected about 0.3G: 6 instructions a turn); Optcarrot <= 24G (now 47.8G; YJIT 17.4G, ZJIT 17.3G), checksum 59662 | the layout probe; shape and class invariants; the estimate for Optcarrot is the least sure of all |
 | **5 optimizer** (several tasks, each with a gate; order by profile) | (a) type propagation and guard removal; (b) patch points and assumptions, serial and redefinition checks gone; (c) inlining of small methods, `attr_*`, blocks into prelude iterators; (d) unboxed Float and Integer; (e) recompilation on exits; (f) frame records elided or compacted; (g) root maps, no nil-fill; (h) code GC | Optcarrot below ZJIT's 17.3G, then by time on sp4; fib below 40 a call | deopt of inlined frames; invalidation while frames are live |
 | **6 arm64** | a second emitter under the TOSSAN | the same tests on an arm64 machine | — |
 

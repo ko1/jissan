@@ -281,10 +281,23 @@ pub struct Helpers {
     /// The offset of `Vm::redefined[0]` (16-bit entries), Integer's bit and Float's.
     pub redefined: (usize, i64, i64),
     pub layout: Layout,
+    pub heap: HeapInfo,
+}
+
+/// For heap reads in line (`Vm::jit_heap`): whether they are made (`GARUBY_JIT_HEAP=0`: not),
+/// Array's bit in `Vm::redefined`, the entry of `[]=` there, and the two marks of a cached
+/// slot that is not a plain object's in-line one.
+#[derive(Clone, Copy)]
+pub struct HeapInfo {
+    pub on: bool,
+    pub array_flag: i64,
+    pub aset: u32,
+    pub no_slot: u32,
+    pub slow_slot: u32,
 }
 
 /// `native`: the body calls natively or may be called so.
-fn helpers(native: bool, stats: bool) -> Helpers {
+fn helpers(native: bool, stats: bool, heap: bool) -> Helpers {
     let addr = |f: *const ()| f as usize;
     Helpers {
         native,
@@ -324,6 +337,7 @@ fn helpers(native: bool, stats: bool) -> Helpers {
             addr(enter::jit_do_builtin as *const ()),
         ],
         redefined: Vm::jit_redefined(),
+        heap: Vm::jit_heap(heap),
         layout: Vm::jit_layout(),
     }
 }
@@ -360,10 +374,12 @@ pub struct Options {
     pub perf_map: bool,
     /// `GARUBY_JIT_OPT=0`: no pass over the KASSAN (docs/jit-opt.md).
     pub opt: bool,
+    /// `GARUBY_JIT_HEAP=0`: no heap read or write in line (docs/jit.md 5.14).
+    pub heap: bool,
 }
 
 impl Default for Options {
-    fn default() -> Self { Options { on: false, threshold: DEFAULT_THRESHOLD, stats: 0, exit_stress: 0, exit_limit: DEFAULT_EXIT_LIMIT, dump: 0, code_mib: DEFAULT_CODE_MIB, perf_map: false, opt: true } }
+    fn default() -> Self { Options { on: false, threshold: DEFAULT_THRESHOLD, stats: 0, exit_stress: 0, exit_limit: DEFAULT_EXIT_LIMIT, dump: 0, code_mib: DEFAULT_CODE_MIB, perf_map: false, opt: true, heap: true } }
 }
 
 impl Options {
@@ -390,6 +406,7 @@ impl Options {
         }
         o.perf_map = std::env::var("GARUBY_JIT_PERF_MAP").is_ok_and(|v| v == "1");
         o.opt = !std::env::var("GARUBY_JIT_OPT").is_ok_and(|v| v == "0");
+        o.heap = !std::env::var("GARUBY_JIT_HEAP").is_ok_and(|v| v == "0");
         Ok(o)
     }
 
@@ -834,6 +851,9 @@ impl<'p> Vm<'p> {
         }
         let dump = self.jit.opts.dump;
         let no_hoist = self.jit.no_hoist.get(f.0 as usize).copied().unwrap_or(false);
+        if self.jit.opts.heap {
+            self.jit_ivar_caches(code);
+        }
         let sites = self.jit_sites(f, code).unwrap_or_default();
         let (mut k, assumed) = build::build(func, map, code, &self.jit.profile, &sites, made > 0, no_hoist, made + 1 >= MAX_BODIES, osr.as_ref().map(|o| (o, &seeds[..])))?;
         if dump & DUMP_KASSAN != 0 {
@@ -868,7 +888,7 @@ impl<'p> Vm<'p> {
             kassan::verify(&k).map_err(|e| format!("invalid KASSAN after opt: {}", e.join("; ")))?;
         }
         let count_base = self.jit.counted.len() as u32;
-        let l = lower::lower(&k, map, code, &helpers(native, self.jit.opts.stats != 0), f.0, self.jit.opts.exit_stress != 0, patch_redef, count_base)?;
+        let l = lower::lower(&k, map, code, &helpers(native, self.jit.opts.stats != 0, self.jit.opts.heap), f.0, self.jit.opts.exit_stress != 0, patch_redef, count_base)?;
         self.jit.counted.extend(l.counted.iter().map(|&pc| (f.0, pc, 0)));
         if dump & DUMP_TOSSAN != 0 {
             eprint!("; tossan of func{}\n{}", f.0, l.f);
@@ -919,6 +939,7 @@ impl<'p> Vm<'p> {
         // points that end them.
         let entry = self.jit.entries.len() as u32;
         self.jit.deps.extend(k.calls.iter().map(|c| (entry, c.class, c.name)));
+        self.jit.deps.extend(k.attr_sites.iter().map(|a| (entry, a.class, a.name)));
         if patch_redef {
             self.jit.redef_deps.extend(redef.iter().map(|&(op, bit)| (entry, op, bit)));
         }

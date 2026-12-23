@@ -1848,6 +1848,26 @@ Every difference is below 0.01 %.
 
 Not done here: `make test STRESS=1` of the whole (the manager's), time on sp4.
 
+### 6.12 What machine code reads (jit4-heapread, 2026-12-23)
+
+The JIT's paths in line (docs/jit.md 5.14) read the layout through the constants of
+heap/object.rs: `OFF_CLASS`, `OFF_SHAPE`, `OFF_KIND`, `OFF_SLOTS`, `INDEXED_PTR`, `INDEXED_LEN`,
+`ENV_PARENT`, `ENV_VARS`, and one new one, `BLOCK_HEAD_BACK` (a block's header is the word
+before its payload; its low 16 bits are the block's `words`, 0 for a large block), which `<<`
+in line needs for "is there room".  That constant and its assertion (`BLOCK_WORDS == 0`, a
+little-endian target) are the only change in `heap/`.  What the code relies on, beyond what
+`Heap::slot` / `elems` / `env_var` already ask of their callers (docs/unsafe.md 4.1, 7):
+* the frozen bit is bit 31 of the shape word (the byte at `OFF_SHAPE + 3`, bit 7);
+* an Array's length word is a Fixnum (it is given as `size`'s value as it is, and compared
+  with a tagged index);
+* a block of `words` words holds `words - 1` elements; a push in line writes element `len`
+  and the length, as `Heap::array_push` does when it does not grow;
+* **a collection that puts slots back in line only clears `SHAPE_EXT`** in the shape word
+  and keeps the slot numbers: the code for an op whose cache was of an `EXT` shape is made
+  for the shape without the bit.
+A change of any of these must change jit/lower/heap.rs with it (its tests: tests/rb/jit_heap_*.rb).
+A write barrier (4.6) goes into `Lower::heap_store`, the one place that stores a value.
+
 ## 7. What it costs the interpreter, and the risks
 
 Expected instruction counts (estimates; each is a gate above):

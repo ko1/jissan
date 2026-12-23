@@ -266,6 +266,63 @@ def grow(n)
 end
 p grow(300)
 
+# a loop's double stored by the paths in line (jit.md 5.14): an attr_writer, an instance
+# variable, an element, `<<` and a captured variable get its word, one object
+class Holder
+  attr_accessor :v
+  def put(x, y, n)
+    s = x
+    i = 0
+    while i < n
+      s = s * y
+      i += 1
+    end
+    @w = s
+    [@w, @w.equal?(@w)]
+  end
+end
+def store(o, x, y, n)
+  s = x
+  i = 0
+  while i < n
+    s = s * y
+    i += 1
+  end
+  o.v = s
+  o.v
+end
+def store_all(o, ary, x, y, n)
+  s = x
+  t = y
+  u = 1.0
+  i = 0
+  while i < n
+    s = s * y
+    t = t + x
+    u = u * x
+    i += 1
+  end
+  ary[0] = s
+  o.v = t
+  ary << u
+  k = nil
+  1.times { k = ary[0] }
+  [ary[0], ary[0].equal?(k), ary.last, ary.last.equal?(ary[-1]), o.v]
+end
+class Odd
+  def v=(x)
+    @l = [x, x.class]
+  end
+  def v = @l
+end
+o = Holder.new
+o.v = 0.0
+40.times { store(o, 1.5, 1.01, 3); o.put(1.5, 1.01, 3); store_all(o, [0.0], 1.5, 1.01, 3) }
+p store(o, 1.5, 2.0, 5), store(o, 1.0e40, 2.0, 5), o.put(1.5, 2.0, 5), o.put(-1.0e40, 2.0, 5)
+p store_all(o, [0.0], 1.5, 2.0, 5), store_all(o, [0.0], 1.0e40, 2.0, 3), store_all(Odd.new, [0], 1.0e40, 2.0, 3)
+p store(Odd.new, 1.0e-300, 0.5, 4), (store(o.dup.freeze, 1.5, 2.0, 5) rescue $!.class), (store_all(o, [0].freeze, 1.5, 2.0, 5) rescue $!.class)
+p store(nil, 1.5, 2.0, 5) rescue p($!.class)
+
 # not Floats in the end: the same code with Integers, Rationals, nil
 p acc(2, 3, 4), acc(1.5, 2, 3), (acc(nil, 1.0, 2) rescue :err), ret(1.5, 2, 3), merge(3, 1.5, 5), same(2, 3), same(2**70, 1.5), acc(1r, 2.0, 2)
 

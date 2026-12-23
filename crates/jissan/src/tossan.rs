@@ -276,6 +276,9 @@ pub struct BlockData {
     pub params: Vec<Val>,
     pub insts: Vec<Inst>,
     pub term: Option<Term>,
+    /// Rarely run: its code, and that of the blocks only it leads to, is laid out after
+    /// the others (`Func::set_cold`).  The allocation does not depend on it.
+    pub cold: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -369,6 +372,10 @@ impl Func {
 
     pub fn bd(&self, b: Block) -> &BlockData {
         &self.blocks[b.0 as usize]
+    }
+
+    pub fn set_cold(&mut self, b: Block) {
+        self.blocks[b.0 as usize].cold = true;
     }
 
     /// The values an exit stores.
