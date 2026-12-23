@@ -282,12 +282,61 @@ returns.
   koruby's `BARUBY_GC_STRESS=N`), and prints a line to stderr saying so (`GARUBY_GC_QUIET=1`
   hides it).  With `N=1` every allocation collects, so a value that some Rust code keeps
   outside of the roots across one is stale at its next use.
-* `GARUBY_GC_STRESS_CALLS=1` (a checking build only; another build refuses it) collects before
-  every call from Rust code into a method or a block (`Vm::call_kw`, `Vm::invoke_block`): what
-  a builtin keeps in a variable across `send` / `yield_block` / a conversion is stale even when
-  the callee does not allocate (`to_ary` that returns nil, `Encoding#to_s`).  The values of
-  the call are the collection's pending roots.  Not on the paths of the interpreter's own
-  calls (`call_site`) or of machine code.
+* `GARUBY_GC_STRESS_CALLS=1` (a checking build only; another build refuses it) collects where
+  a GC point is one only on some paths, so that what the caller keeps in a variable across
+  it is stale on every path: a call whose callee does not allocate (`to_ary` that returns
+  nil, `Encoding#to_s`), a conversion of a value that needs none.  The places are the macro
+  `gc_point!(vm, x, ..)` (lib.rs; `x`: the function's own references, the collection's
+  pending roots, bound again) and three calls of `Vm::gc_point_*`, all compiled only in a
+  checking build: the functions of a plain release build are byte for byte the size they
+  were without them (heap5-tools, 2026-12-23: `nm -S` of both builds).  They are at:
+  * **every way into a call**: `run_body` when it takes up a frame at its start (pc 0: a
+    function or a block, whoever pushed the frame: `call_site`, `send_op*`, `send_symbol`,
+    the `yield` ops, `invoke` from Rust, a helper of machine code); `invoke` of what is not a
+    function (a builtin, an attribute, a `define_method` method, `method_missing`), which is
+    how `call_site`, `send_op_other`, `send_builtin` and `call_kw` (so `send`, `call`, every
+    conversion) call one; `invoke_block` (`yield_block`);
+  * **machine code**: `run_jit`, `block_yield`, `send_symbol_body` (a body entered from
+    Rust), `jit_op` and `jit_direct` (the helpers that may reach an allocation: before the
+    op, with `sp` set, so a value that machine code has not written to its register is
+    stale after it), `jit_yield_to` (a native `yield`, once the block's frame is pushed).
+    Not: a native call (machine code calls the callee's body with no helper between; the
+    callee's first helper or allocation collects), `jit_exit` and the helpers that never
+    collect (`jit_aset`, `jit_ltlt`, `jit_setivar*`, `jit_attr_*`, `jit_const`, the
+    locals): machine code may keep references in machine registers across those;
+  * **the functions that call Ruby only for some values**: `key_hash`, `key_eql`,
+    `hash_find_rooted` (under `hash_get` / `hash_set` / `hash_delete`: `hash` / `eql?` of a
+    key that is no builtin), `int_at`, `implicit`, `str_bytes_at` (`str_at`), `to_s`;
+    array.rs `int_arg`, `equal`, `compare`, `compare_or_none`; math.rs `dbl`, `num2int`;
+    float.rs `num2int`, `int_operand`; `hook`, `splat_to_a`, `check_array_type`;
+  * **the constructors that allocate only for some values**: `new_float` (not for a
+    flonum), `new_integer` / `new_integer_i128` and float.rs `to_integer` (not for a
+    Fixnum), `block_to_proc` (not without a block).  Only builtins call them: the
+    interpreter's and machine code's Float cases make flonums only (`flo_op`).
+  Not: a function that collects only when it fails and returns the error (`check_frozen`,
+  `recv_mut`, `check_class_frozen`, `frozen_error`): a caller that passes
+  the error on with `?` uses nothing afterwards, and all 57 calls of the four frozen checks
+  do (a search: no call without `?` or `return`).  A caller that goes on after such an
+  error would have to be read.
+  An allocation itself needs no such place: with `GARUBY_GC_STRESS=1` every constructor of
+  `Vm` (`new_string`, `new_array`, ..: the only callers of `Heap::due`) collects whatever
+  room there is; the growth of an Array's or a String's block and of a Rust payload
+  (`Heap::charge`) never collects, by design ("Never a GC point", heap/object.rs).
+  How to run it: `cargo build --release --features garuby/gc_check`, then
+  `GARUBY_GC_STRESS=1 GARUBY_GC_STRESS_CALLS=1 GARUBY_GC_BACKING=fresh-ranges garuby x.rb`
+  (also with `--jit`, `GARUBY_JIT_THRESHOLD=1`); a stale use ends with "a stale reference
+  0x.. of collection N (now M)" (the handler aborts), and `GARUBY_GC_BACKING=semispaces
+  RUST_BACKTRACE=1` names the place.  It costs 5 to 7 times the collections of
+  `GARUBY_GC_STRESS=1` alone (a loop of 1,000 calls, 1,000 `h[k]`, 1,000 `times` turns:
+  35 collections; 1,054 with the two places of heap4-e; 7,074 with these, 8,200 under
+  `--jit`).
+* A checking build asserts in `Vm::arg(a, i)` that `i < a.argc` ("argument 0 of 0 read by
+  Array#fetch"): a builtin of any arity (`-1`) that reads an argument before it looks at the
+  number given reads the register past the call's arguments, which holds what an earlier
+  call left there (after a collection, a reference to where an object was).  That is no
+  variable kept across a GC point, so the reading list does not have it; STRESS_CALLS found
+  the first two as stale references, the assertion (no stress needed) the rest: 15 files of
+  rubyharness `t/hand`, 12 methods (heap5-tools, the table below).
 * The tests run every program of `tests/rb` three ways: as it is, with `GARUBY_GC_STRESS=1`, and
   with `GARUBY_GC_THRESHOLD_MIN=65536`; they are debug builds, so stale references are checked.
   `tests/rb/fiber_builtin.rb` suspends fibers inside builtins (their blocks and callbacks) while
@@ -323,6 +372,8 @@ under `GARUBY_GC_STRESS=1 GARUBY_GC_BACKING=fresh-ranges` and equals CRuby after
 | builtins.rs `Integer#chr` | the argument, after `Encoding#to_s` | STRESS_CALLS, rubyharness `cov_chr318` | no: `to_s` does not allocate, and the result (NotImplementedError) is not CRuby's |
 | builtins.rs `const_get_or_missing` (`Module#const_get` of a deprecated constant) | the value returned, after `Warning.warn` | reading (heap5-builtins) | yes (2 cases, `tests/rb/gc_root_builtins.rb`, faults on c2b696a) |
 | random.rs `random_rand` (`Random.rand` / `Random#rand`) | the argument, for the ArgumentError after its `to_int` gave 0 or less | reading (heap5-builtins) | yes (2 cases, `tests/rb/gc_root_builtins.rb`) |
+| array.rs `Array#[]` / `slice`, `fetch`, `insert`; builtins.rs `String#center` / `ljust` / `rjust` (`pad`), `byteslice`; regexp_stub.rs `Regexp#match`, `match?`, `String#match`, `match?` | argument 0 (or 1) that was not given: the register past the call's, with what an earlier call left | STRESS_CALLS as widened (heap5-tools: rubyharness `cov_branch44_1129`, `cov_fn199_1130`), then the assertion in `Vm::arg` | yes (`tests/rb/gc_root_tools.rb`: 15 calls; CRuby raises ArgumentError) |
+| builtins.rs `Thread#[]=` | the value returned, after `hash_set` | STRESS_CALLS as widened (`key_hash`; rubyharness `cov_prelude13_1128`, `cov_setconv204_1130`, `cov_tls174_1130`) | in a checking build only: with the Symbol key it takes, `hash_set` does not collect in a plain run |
 
 Read (the function, every path; "hits" are the lines of gc_audit.rb for the file):
 
@@ -415,6 +466,48 @@ Read (the function, every path; "hits" are the lines of gc_audit.rb for the file
   generator (no `Vm`).  bigint.rs holds no `Value` / `ObjRef` (a search).  Two leaks (the
   table).
 
+* heap5-tools (2026-12-23), the runs with STRESS_CALLS as widened ("Validation"): a
+  `gc_check` build with `GARUBY_GC_STRESS=1 GARUBY_GC_STRESS_CALLS=1
+  GARUBY_GC_BACKING=fresh-ranges`, each file's output compared with the plain release build
+  of the same commit without the variables (so a difference is the checks', not CRuby's),
+  120 s per file, two at a time.  SAME: the same output and status.
+  * `tests/rb` (387 files): interpreter SAME 383, TIMEOUT 4; `--jit` threshold 1 SAME 385,
+    TIMEOUT 2; no CRASH, no difference.  One at a time with 600 s: 5 of the 6 SAME; the
+    sixth (`enum_dup_frozen_loop_range_sum.rb`) ends in 5 min 33 s on an idle machine
+    (26.0M collections; 2.1 s without STRESS_CALLS).
+  * jitfuzz `jit1-gc`, seeds 560001 to 561000, `--jit` threshold 1 against the plain
+    interpreter (60 s): SAME 987, TIMEOUT 13, no CRASH, no difference; the 13 are SAME
+    with 600 s.
+  * rubyharness `t/hand` (3,204 files; `tools/known-hangs-stress.list` skipped),
+    interpreter: SAME 3,139, CRASH 7, DIFF 30, TIMEOUT 26, the reference timed out too 2
+    (`bf25_invalid_retry_1218`, `w88fix_time_class_dup_1223`: docs/todo.md).  The 7
+    CRASH are the two rows of the table above (4 files: an argument not given; 3:
+    `Thread#[]=`), SAME with the fixes.  The 30 DIFF: 17 are the same once addresses and
+    the program's name are masked, 11 differ between two runs of the plain build too
+    (`Array#sample`, a reference read as a number: docs/todo.md), 1 prints `GC.count`,
+    1 is `w71a_frozen_sing_import_1221` (the FrozenError of a frozen object's singleton
+    class names the class under `GARUBY_GC_STRESS=1`, in the plain build of 9b71a41 too:
+    docs/todo.md; not a variable of Rust code).  The 26 TIMEOUT: 14 are SAME with 600 s
+    (70 to 460 s each); 3 (`ary_shared_slice_1115`, `for_loop_preempt_1120`,
+    `range_nmin_stream_1125`) pass 600 s and are SAME in 6 to 16 s without STRESS_CALLS;
+    the 9 `uniprop_*` build an Array of 1.1M Integers, and a collection in `new_integer`
+    for each element copies it: 5 collections per element, 0.87 / 2.74 / 9.68 / 35.35 s
+    for 5,000 / 10,000 / 20,000 / 40,000 elements (quadratic: hours for 1.1M), 0.9 s
+    without STRESS_CALLS.  So: slow, none seen hung.
+  * `t/hand` with `--jit` threshold 1 against the plain interpreter: SAME 3,142, DIFF 38,
+    TIMEOUT 22 (all among the 26 above; not run again), the reference timed out too 2, no
+    CRASH.  The 38 DIFF: 7 left after the masking and the two-run test; 2 are the
+    `GC.count` and `w71a` above, 5 are the plain interpreter's own (a `nil` after a call
+    with a splat, docs/todo.md: `--jit` without any check prints the same as here).
+  * `GARUBY_GC_STRESS=1 GARUBY_GC_POISON=1`, the plain release build: `tests/rb` SAME 387
+    (and 387 with `--jit`); `t/hand` SAME 3,174, DIFF 29 (18 masked, 10 two-run, `w71a`),
+    the reference timed out too 1, no CRASH, no TIMEOUT.
+  * The assertion of `Vm::arg`, no stress, `tests/rb` and `t/hand` (3,591 files): 15 files
+    stopped by it before the fixes (`Array#[]` 5, `fetch` 2, `insert` 2, `String#center`
+    2, `byteslice` 2, `match?` 1, `Regexp#match` 1), none after.
+  * Another team's jitfuzz ran on the machine during most of this (load 12 to 50): the
+    timeouts of the first pass are of a loaded machine.
+
 Not read (so not audited; docs/todo.md):
 
 * jit/build.rs, jit/lower.rs: the machine code's side of the rule (a value is written to its
@@ -431,6 +524,78 @@ is listed, `Err(e) => { <an allocation>; Err(e) }` is not: a search for that sha
 `lazy_const` keeps its `e` across a load, and that `e` names a class only); and a function that is a GC point only through a callee in another file with the same name as a
 local one (the script resolves a name in its own file first).  What STRESS_CALLS does not see:
 a path no test takes.
+
+## Preventing it by construction (heap5-tools, 2026-12-23; a study, nothing of it is built)
+
+The rule is kept by reading and by running.  Of the leaks in the table above, most were on
+paths no test took (found by reading), and reading is done once for a commit.  What could
+make a leak not compile, or fail a check that needs no test to reach it?  The size of the
+question in garuby (c2b696a..9b71a41, the files of the runtime, without the compiler and
+prism): 1,620 functions, 642 of them take `&mut Vm` (so may be GC points), 365 have a
+`Value` among their parameters (131 of those with `&mut Vm`), 622 builtins are closures
+`|vm, a|`; `let x = vm.recv(..)` / `vm.arg(..)` 176 times, `push_root` 138 times.
+
+| way | what it catches | what it misses | change to garuby | run time | `unsafe` |
+|---|---|---|---|---|---|
+| 1. run with checks (now): `gc_check` + STRESS + STRESS_CALLS + fresh ranges | a stale use on a path a test takes, in Rust code and in machine code | a path no test takes | none (32 places, compiled in checking builds only) | none in a plain build; the test run is 5 to 7 times `STRESS=1` | 0 |
+| 2. the reading list as a ratchet (now): `gc_audit.rb --check` | a new variable + GC point + later use, by name (no types, no control flow) | what the script takes for no reference, or for no GC point; about 580 places of the baseline are false | none | none | 0 |
+| 3. a lint on MIR ("hazard analysis") | a local whose type holds a reference, live across a call that may collect: every path, tested or not, with types and control flow; fields of structs, captures of closures, `RubyError` | machine code (jit/lower.rs emits it; its values are not Rust locals); a reference kept as a `u64`; false hits where a `Value` is always an immediate | none to the runtime, but for a few attributes on functions that collect only when they fail; a crate of its own, about 1,000 lines, built with nightly (`rustc_private`) | none | 0 |
+| 4. a lint on types (`#[must_root]`) | a marked type in a local, anywhere | n/a: garuby holds `Value` in locals between GC points everywhere (that is the rule), so every function is a hit | all of it | none | 0 |
+| 5. a borrow: `Value<'gc>` | the same as 3, as a compile error, and a `Value` stored where no root is | machine code; whatever is turned into the raw form by hand | every function with a `Value` or a `&mut Vm` in its signature and their callers: on the order of 10,000 of the 35,000 lines; `RubyError` must become a root | none (a zero-sized token) | 0 more, in principle |
+| 6. handles for everything (`Rooted<T>`, a handle scope) | a reference outside a root cannot be written | machine code | as 5, and every access is through the root | a load more for every use of a value (the registers already are this for a builtin's arguments) | 0 |
+
+**1 and 2** are what there is.  1 was widened here (Validation); 2 got `--check` against
+`tools/gc_audit.baseline` (the places already read): a change that adds a place fails it, and
+the new place is read, then `--update`.  It is a list for a reader, not a proof.
+
+**3, the lint on MIR**, is what SpiderMonkey does for C++: its engine keeps values in
+`Rooted<T>` by convention, and a static analysis of the whole program (the rooting hazard
+analysis: the call graph says which functions can GC, and a GC pointer that is live across a
+call of one of them, outside a root, is a hazard) is a build's gate; `AutoCheckCannotGC` /
+`AutoSuppressGCAnalysis` mark what the analysis cannot know.  V8 has the same kind of tool
+(gcmole, over clang) beside its handle scopes.  For garuby it would be: the functions that
+may collect = the call graph from `Vm::collect` over MIR `Call` terminators (a call through a
+`Builtin` pointer or a closure: may collect); in each body, the liveness of the locals whose
+type reaches `Value` (through `Option`, `Vec`, tuples, `Box<RubyError>`, a closure's
+captures); a hit = such a local live after a call that may collect and not given to it.  The
+false hits expected: a function that collects only where it returns an error
+(`check_frozen`: an attribute, and the lint checks that the callers pass the error on), a
+`Value` that is an immediate by construction (a Symbol, a class), the interpreter's `run`
+(its window of the registers is a slice, not a `Value`: no hit).  A baseline file as in 2
+takes what was read.  It needs `rustc-dev` of a pinned nightly (nightly is here for Miri;
+`rustc-dev` is not installed) and breaks when rustc's internals change: the pin is moved by
+hand.  It changes no line of the runtime, costs nothing at run time, and is the only one of
+these that covers the paths that reading covered until now.  **Recommended next.**
+
+**4**, Servo's `#[must_root]` (the `crown` lint), forbids a marked type on the stack unless
+it is inside a root type.  It fits a design where nothing unrooted is ever held (6); garuby's
+rule allows a `Value` in a local up to the next GC point, which a lint on types cannot see.
+
+**5, a borrow**: the collector's right to move is a `&mut` of something, and a `Value<'gc>`
+borrows that thing shared, so the compiler ends every `Value` at a call that may collect.
+gc-arena (`Gc<'gc, T>`) has the brand but collects only between `mutate` calls, when no
+`Gc` is on the stack: garuby collects inside an allocation ("When it collects"; the safepoint
+variant was removed 2026-11-27), so that shape does not fit.  Josephine (SpiderMonkey from Rust) and
+ocaml-interop (`OCaml<'a, T>` borrowed from `&'a OCamlRuntime`, an allocation takes
+`&mut OCamlRuntime`, `BoxRoot` keeps a value) are the shape that does.  In garuby the thing
+borrowed cannot be `Vm` itself: a builtin changes the VM with `&mut Vm` all the time without
+collecting (`set_ivar`, `with_array`, `push_root`, a register), and each such call would end
+its values too.  So a token of its own (zero-sized: `&mut Gc` to collect, `&'gc Gc` in a
+`Value<'gc>`) next to `vm` in every one of the 642 functions and 622 closures, the registers
+and roots hold a raw form, and what holds a reference outside them (`RubyError` in flight,
+the `Vec<Value>` of `splat_to_a`) has to become a root or a raw form that is
+read back under the token.  No run-time cost and no `unsafe`, but it is a rewrite of the
+builtin files' signatures while two JIT teams write the same files, and the hole moves to
+wherever the raw form is made.  **Not now**; if 3 shows many real leaks over time, again.
+
+**6**, V8's and SpiderMonkey's own way (`Local<T>` in a `HandleScope`, `Rooted<T>`): a
+value lives in a root from the start and code holds the root's index.  garuby already does
+this for a builtin's receiver and arguments (`Args`: registers) and with `push_root`; doing
+it for every temporary costs a load per use in the builtins and the same rewrite as 5.
+CRuby needs none of this for C locals: it scans the machine stack conservatively and does
+not move what the stack points to (`RB_GC_GUARD` for what the compiler optimizes away);
+garuby's collector moves every object and has no pinning, and a conservative scan would
+need it (a mostly-copying collector: a design change of the heap, docs/heap2.md).
 
 ## Compared with ASTro's `copy` backend (docs/gc_runtime.md 2.4 in ASTro)
 
