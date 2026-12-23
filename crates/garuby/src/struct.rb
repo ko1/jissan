@@ -75,7 +75,7 @@ class Struct
   end
 
   def members = self.class.members
-  def to_a = self.class.members.map { |m| instance_variable_get("@#{m}") }
+  def to_a = __vals(self, nil)
   alias deconstruct to_a
   alias values to_a
   def size = self.class.members.size
@@ -112,7 +112,7 @@ class Struct
   def values_at(*idx)
     idx.flat_map do |i|
       if i.is_a?(Range)
-        Struct.instance_method(:values).bind_call(self).values_at(i)
+        __vals(self, nil).values_at(i)
       else
         [self[i]]
       end
@@ -160,23 +160,13 @@ class Struct
   def ==(other)
     return true if equal?(other)
     return false unless other.class == self.class
-    __guarded(:eq, other) do
-      self.class.members.all? do |m|
-        name = "@#{m}"
-        instance_variable_get(name) == other.instance_variable_get(name)
-      end
-    end
+    __guarded(:eq, other) { __vals(self, nil) == __vals(other, nil) }
   end
 
   def eql?(other)
     return true if equal?(other)
     return false unless other.class == self.class
-    __guarded(:eql, other) do
-      self.class.members.all? do |m|
-        name = "@#{m}"
-        instance_variable_get(name).eql?(other.instance_variable_get(name))
-      end
-    end
+    __guarded(:eql, other) { __vals(self, nil).eql?(__vals(other, nil)) }
   end
 
   def hash
@@ -184,13 +174,13 @@ class Struct
     return 0 if g.any? { |e| e[0] == :hash && e[1].equal?(self) }
     g << [:hash, self, nil]
     begin
-      [self.class, Struct.instance_method(:values).bind_call(self)].hash
+      [self.class, __vals(self, nil)].hash
     ensure
       g.pop
     end
   end
 
-  def [](k) = instance_variable_get("@#{self.class.members[__index(k)]}")
+  def [](k) = __vals(self, __index(k))
 
   def []=(k, v)
     instance_variable_set("@#{self.class.members[__index(k)]}", v)

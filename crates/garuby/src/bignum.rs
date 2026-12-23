@@ -5,7 +5,7 @@
 //! values: only the result is allocated, at the end.
 
 use crate::bigint::BigInt;
-use crate::builtins::{keyword_arg, keyword_args, num2int, to_s as object_to_s};
+use crate::builtins::{def_lazy, keyword_arg, keyword_args, num2int, to_s as object_to_s};
 use crate::insn::intern;
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Args, NO_BLOCK, Result, Vm, err};
@@ -268,7 +268,7 @@ fn gcd(mut x: BigInt, mut y: BigInt) -> BigInt {
 
 pub(crate) fn rational_natives(vm: &mut Vm, class: ClassId) {
     let meta = vm.classes[class.0 as usize].meta.unwrap();
-    vm.def(meta, "__reduce", 2, |vm, a| {
+    def_lazy(vm, meta, "__reduce", 2, |vm, a| {
         let (n, d) = (vm.arg(&a, 0), vm.arg(&a, 1));
         if n.both_fixnum(d) {
             return make_rational_small(vm, &a, n.as_fixnum() as i128, d.as_fixnum() as i128);
@@ -277,17 +277,6 @@ pub(crate) fn rational_natives(vm: &mut Vm, class: ClassId) {
             return err(ClassId::TYPE_ERROR, "not an integer");
         };
         make_rational_big(vm, &a, n, d, true)
-    });
-    vm.def(meta, "__gcd", 2, |vm, a| {
-        let (x, y) = (vm.arg(&a, 0), vm.arg(&a, 1));
-        if x.both_fixnum(y) {
-            let g = gcd_u128(x.as_fixnum().unsigned_abs() as u128, y.as_fixnum().unsigned_abs() as u128);
-            return Ok(vm.new_integer_i128(g as i128));
-        }
-        let (Some(x), Some(y)) = (vm.big_of(x), vm.big_of(y)) else {
-            return err(ClassId::TYPE_ERROR, "not an integer");
-        };
-        Ok(vm.new_integer(gcd(x.abs(), y.abs())))
     });
     for (name, op) in [("+", "+"), ("-", "-"), ("*", "*"), ("/", "/"), ("quo", "/"), ("<=>", "<=>"), ("==", "==")] {
         let f = match op {
@@ -298,20 +287,14 @@ pub(crate) fn rational_natives(vm: &mut Vm, class: ClassId) {
             "<=>" => rat_cmp,
             _ => rat_eq,
         };
-        vm.def(class, name, 1, f);
+        def_lazy(vm, class, name, 1, f);
     }
-    vm.def(class, "__muldiv", 2, |vm, a| {
-        let (n, d) = (vm.arg(&a, 0), vm.arg(&a, 1));
-        if !vm.is_integer(n) || !vm.is_integer(d) {
-            return err(ClassId::TYPE_ERROR, "not an integer");
-        }
-        rational_arithmetic(vm, &a, "*", (n, d))
-    });
-    vm.def(class, "-@", 0, |vm, a| rational_change_sign(vm, &a, false));
-    vm.def(class, "abs", 0, |vm, a| rational_change_sign(vm, &a, true));
-    vm.def(class, "zero?", 0, |vm, a| Ok(Value::bool(rational_parts(vm, vm.recv(&a)).0 == Value::fixnum(0).unwrap())));
-    vm.def(class, "negative?", 0, |vm, a| Ok(Value::bool(integer_sign(vm, rational_parts(vm, vm.recv(&a)).0).is_lt())));
-    vm.def(class, "positive?", 0, |vm, a| Ok(Value::bool(integer_sign(vm, rational_parts(vm, vm.recv(&a)).0).is_gt())));
+    def_lazy(vm, class, "-@", 0, |vm, a| rational_change_sign(vm, &a, false));
+    for name in ["abs", "magnitude"] {
+        def_lazy(vm, class, name, 0, |vm, a| rational_change_sign(vm, &a, true));
+    }
+    def_lazy(vm, class, "negative?", 0, |vm, a| Ok(Value::bool(integer_sign(vm, rational_parts(vm, vm.recv(&a)).0).is_lt())));
+    def_lazy(vm, class, "positive?", 0, |vm, a| Ok(Value::bool(integer_sign(vm, rational_parts(vm, vm.recv(&a)).0).is_gt())));
 }
 
 fn gcd_u128(mut x: u128, mut y: u128) -> u128 {
@@ -323,6 +306,12 @@ fn gcd_u128(mut x: u128, mut y: u128) -> u128 {
 
 pub(crate) fn rational_parts(vm: &Vm, v: Value) -> (Value, Value) {
     (vm.get_ivar(v, intern("@numerator")), vm.get_ivar(v, intern("@denominator")))
+}
+
+/// Rational#to_f (None: not made yet by `__new`).
+pub(crate) fn rational_f64(vm: &Vm, v: Value) -> Option<f64> {
+    let (n, d) = rational_parts(vm, v);
+    Some(fdiv(&vm.big_of(n)?, &vm.big_of(d)?))
 }
 
 pub(crate) fn integer_sign(vm: &Vm, v: Value) -> Ordering {
@@ -407,11 +396,9 @@ fn rational_binary(vm: &mut Vm, a: &Args, op: &str) -> Result {
         return rational_arithmetic(vm, a, op, rational_parts(vm, other));
     }
     if let Some(y) = vm.float_of(other) {
-        let (n, d) = rational_parts(vm, vm.recv(a));
-        let (Some(n), Some(d)) = (vm.big_of(n), vm.big_of(d)) else {
+        let Some(x) = rational_f64(vm, vm.recv(a)) else {
             return err(ClassId::TYPE_ERROR, "not an integer");
         };
-        let x = fdiv(&n, &d);
         return match op {
             "==" => Ok(Value::bool(x == y)),
             "<=>" => Ok(x.partial_cmp(&y).map_or(Value::NIL, |o| Value::fixnum(o as i64).unwrap())),

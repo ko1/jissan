@@ -4,7 +4,7 @@
 
 use crate::builtins::{Rec, check_funcall_arg, int_at, num2long, operand_name, rec_enter, rec_leave};
 use crate::regexp_stub::RegexpData;
-use crate::insn::intern;
+use crate::insn::{BinaryOp, intern};
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Args, Builtin, Method, NO_BLOCK, Result, Vm, err};
 use std::cmp::Ordering;
@@ -679,12 +679,12 @@ fn array_end(vm: &mut Vm, a: &Args, first: bool) -> Result {
 
 fn delete(vm: &mut Vm, a: Args) -> Result {
     let last = vm.push_root(vm.arg(&a, 0));
-    let eq = crate::insn::BinaryOp::Eq.sym();
+    let eq = BinaryOp::Eq.sym();
     let result = (|| {
         let (mut read, mut write) = (0, 0);
         while let Some(&element) = vm.array(vm.recv(&a)).unwrap().get(read) {
             let target = vm.arg(&a, 0);
-            let (element, matches) = match delete_equal(vm, eq, element, target) {
+            let (element, matches) = match delete_equal(vm, element, target) {
                 Some(matches) => (element, matches),
                 None => {
                     vm.push_root(element);
@@ -719,7 +719,8 @@ fn delete(vm: &mut Vm, a: Args) -> Result {
     result
 }
 
-fn delete_equal(vm: &Vm, eq: crate::insn::Sym, x: Value, y: Value) -> Option<bool> {
+/// `x == y` when it needs no call (rb_equal_opt): the same object, two Fixnums, two Strings.
+fn delete_equal(vm: &Vm, x: Value, y: Value) -> Option<bool> {
     if x == y {
         return Some(true);
     }
@@ -732,12 +733,18 @@ fn delete_equal(vm: &Vm, eq: crate::insn::Sym, x: Value, y: Value) -> Option<boo
     } else {
         return None;
     };
-    match vm.lookup(class, eq) {
-        Some(Method::Builtin(_, _, owner, mid)) if owner == class && mid == eq => {
-            Some(class == ClassId::STRING && vm.string_bytes(x) == vm.string_bytes(y))
-        }
-        _ => None,
-    }
+    builtin_op(vm, class, BinaryOp::Eq).then(|| class == ClassId::STRING && vm.string_bytes(x) == vm.string_bytes(y))
+}
+
+/// Whether instances of `class` find its own builtin method `op` (not redefined).
+fn builtin_op(vm: &Vm, class: ClassId, op: BinaryOp) -> bool {
+    use crate::jit::kassan::Num;
+    let num = match class {
+        ClassId::INTEGER => Num::Fix,
+        ClassId::FLOAT => Num::Flo,
+        _ => return matches!(vm.lookup(class, op.sym()), Some(Method::Builtin(_, _, owner, mid)) if owner == class && mid == op.sym()),
+    };
+    !vm.jit_is_redefined(op as u8, Vm::jit_redef_bit(num))
 }
 
 /// The methods Optcarrot needs (docs/optcarrot.md 4).
@@ -1553,6 +1560,12 @@ fn blk_ord(vm: &mut Vm, r: Value, x: Value, y: Value, top: usize) -> Result<Orde
     if let Some(n) = vm.bignum_of(r) {
         return Ok(if n.neg { Ordering::Less } else { Ordering::Greater });
     }
+    if let Some(f) = vm.float_of(r)
+        && builtin_op(vm, ClassId::FLOAT, BinaryOp::Gt)
+        && builtin_op(vm, ClassId::FLOAT, BinaryOp::Lt)
+    {
+        return Ok(f.partial_cmp(&0.0).unwrap_or(Ordering::Equal));
+    }
     if r == Value::NIL {
         return err(ClassId::ARGUMENT_ERROR, crate::builtins::cmp_failed_msg(vm, x, y));
     }
@@ -2044,14 +2057,14 @@ fn range(vm: &mut Vm) {
         Ok(vm.new_range(class, b, e, excl))
     });
     let first: Builtin = |vm, a| {
+        if range_parts(vm, vm.recv(&a)).0 == Value::NIL {
+            return err(ClassId::RANGE_ERROR, "cannot get the first element of beginless range");
+        }
         if a.argc > 1 {
-            return wrong_args(a.argc, "0..1");
+            return wrong_args(a.argc, "1");
         }
         if let Some(r) = via_array(vm, &a, "first")? {
             return Ok(r);
-        }
-        if range_parts(vm, vm.recv(&a)).0 == Value::NIL {
-            return err(ClassId::RANGE_ERROR, "cannot get the first element of beginless range");
         }
         if a.argc == 1 {
             let n = num2long(vm, &a, 0)?;
@@ -2100,6 +2113,9 @@ fn range(vm: &mut Vm) {
             if int_range && b != Value::NIL && e.as_fixnum() - excl as i64 - b.as_fixnum() + 1 <= 0 {
                 return Ok(vm.new_array(vec![]));
             }
+            if let Some(r) = via_array(vm, &a, "last")? {
+                return Ok(r);
+            }
             let n = num2long(vm, &a, 0)?;
             if n < 0 {
                 return err(ClassId::ARGUMENT_ERROR, "negative array size");
@@ -2119,6 +2135,11 @@ fn range(vm: &mut Vm) {
                 }
                 let v = (0..cnt).map(|k| Value::fixnum(hi - cnt + 1 + k).unwrap()).collect();
                 return Ok(vm.new_array(v));
+            }
+            if let Some((from, Some(last))) = crate::bignum::big_range(vm, b, e, excl) {
+                let r = crate::bignum::range_take_last(vm, from, last, n as u64)?;
+                vm.with_array(r, |o| o.reverse());
+                return Ok(r);
             }
             let all = vm.range_to_vec(vm.recv(&a))?;
             return Ok(vm.new_array(all[all.len().saturating_sub(n as usize)..].to_vec()));
@@ -2390,13 +2411,23 @@ fn range(vm: &mut Vm) {
     };
     vm.def(class, "inspect", 0, inspect);
     vm.def(class, "to_s", 0, |vm, a| {
+        let to_s = intern("to_s");
+        let plain = matches!(vm.lookup(ClassId::INTEGER, to_s), Some(Method::Builtin(_, _, ClassId::INTEGER, m)) if m == to_s);
+        let end = |vm: &mut Vm, out: &mut Vec<u8>, v: Value| -> Result<()> {
+            if plain && v.is_fixnum() {
+                out.extend_from_slice(v.as_fixnum().to_string().as_bytes());
+            } else {
+                let s = crate::builtins::to_s(vm, v, a.top())?;
+                out.extend_from_slice(vm.string_bytes(s).unwrap());
+            }
+            Ok(())
+        };
         let (b, _, excl) = range_parts(vm, vm.recv(&a));
-        let s = crate::builtins::to_s(vm, b, a.top())?;
-        let mut out = vm.string_bytes(s).unwrap().to_vec();
+        let mut out = Vec::new();
+        end(vm, &mut out, b)?;
         out.extend_from_slice(if excl { b"..." } else { b".." });
         let (_, e, _) = range_parts(vm, vm.recv(&a));
-        let s = crate::builtins::to_s(vm, e, a.top())?;
-        out.extend_from_slice(vm.string_bytes(s).unwrap());
+        end(vm, &mut out, e)?;
         Ok(vm.new_string(out))
     });
     vm.def(class, "==", 1, |vm, a| {

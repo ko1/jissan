@@ -167,7 +167,7 @@ fn kernel(vm: &mut Vm) {
     });
     // Implicit conversions for the Ruby-written builtins (CRuby's NUM2LONG / rb_convert_type).
     // `__conv(x, kind)`: kind 0..3 = x as an Integer with the size check of Enumerable#take / drop / each_slice / each_cons; 4 = x as a Hash;
-    // 5 = rb_check_array_type. 6 = tally's checked Integer increment (rb_enum_tally_up).
+    // 5 = x itself if an Array, else its to_ary or nil (rb_check_array_type, for flat_map).
     // One method: every Kernel method costs startup instructions.
     vm.def_private(kernel, "__conv", 2, |vm, a| {
         let kind = vm.arg(&a, 1).as_fixnum() as usize;
@@ -177,17 +177,6 @@ fn kernel(vm: &mut Vm) {
         }
         if kind == 4 {
             return implicit(vm, &a, 0, "to_hash", "Hash");
-        }
-        if kind == 6 {
-            let n = vm.arg(&a, 0);
-            if n.is_fixnum() && n.as_fixnum() < Value::FIXNUM_MAX {
-                return Ok(Value::fixnum(n.as_fixnum() + 1).unwrap());
-            }
-            if let Some(n) = vm.bignum_of(n) {
-                let n = n.add(&crate::bigint::BigInt::from_i64(1));
-                return Ok(vm.new_integer(n));
-            }
-            return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Integer)", operand_name(vm, n)));
         }
         let n = implicit(vm, &a, 0, "to_int", "Integer")?;
         // NUM2LONG: a Bignum within a long stays a Bignum (callers only compare it)
@@ -3129,9 +3118,30 @@ fn complex_stubs(vm: &mut Vm) {
     stubs!("real", "imaginary", "imag", "real?", "conj", "conjugate", "abs2", "arg", "angle", "phase", "polar", "rect", "rectangular", "i", "to_c");
 }
 
+/// `__tally_up(h, k)`: Enumerable#tally's count of `k` in the Hash `h` (rb_enum_tally_up).
+fn tally_up(vm: &mut Vm, a: Args) -> Result {
+    let (h, k) = (vm.arg(&a, 0), vm.arg(&a, 1));
+    let count = match vm.hash_get(h, k, a.top())? {
+        None => Value::fixnum(1).unwrap(),
+        Some(n) if n.is_fixnum() && n.as_fixnum() < Value::FIXNUM_MAX => Value::fixnum(n.as_fixnum() + 1).unwrap(),
+        Some(n) => {
+            let Some(b) = vm.bignum_of(n) else {
+                return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Integer)", operand_name(vm, n)));
+            };
+            let b = b.add(&crate::bigint::BigInt::from_i64(1));
+            vm.new_integer(b)
+        }
+    };
+    let (h, k) = (vm.arg(&a, 0), vm.arg(&a, 1));
+    vm.hash_set(h, k, count, a.top())?;
+    Ok(Value::NIL)
+}
+
 /// The natives of ext.rb: byte-wise substring search (`__bindex(sub, from)` first at or after `from`,
 /// `__brindex(sub, from)` last starting at or before `from`) and the codepoint of the first character.
 pub(crate) fn ext_natives(vm: &mut Vm) {
+    let e = const_class(vm, ClassId::OBJECT, "Enumerable").unwrap();
+    vm.def_private(e, "__tally_up", 2, tally_up);
     fn find(vm: &Vm, a: &Args, last: bool) -> Option<usize> {
         let h = vm.string_bytes(vm.recv(a))?;
         let n = vm.string_bytes(vm.arg(a, 0))?;
@@ -3214,24 +3224,24 @@ fn complex_load(vm: &mut Vm, a: &Args, name: &str) -> Result {
     crate::require::load_source(vm, "<internal:complex>", include_bytes!("complex.rb"), a.top())?;
     let class = const_class(vm, ClassId::OBJECT, "Complex").unwrap();
     let meta = vm.classes[class.0 as usize].meta.unwrap();
-    vm.def(meta, "__sign_neg?", 1, |vm, a| Ok(Value::bool(complex_negative(vm, vm.arg(&a, 0), a.top())?)));
-    vm.def(class, "__fmt", 1, complex_format);
-    vm.def(class, "-@", 0, |vm, a| complex_negate(vm, &a, true));
-    vm.def(class, "conjugate", 0, |vm, a| complex_negate(vm, &a, false));
-    vm.def(class, "conj", 0, |vm, a| complex_negate(vm, &a, false));
-    vm.def(class, "<=>", 1, complex_compare);
-    vm.def(class, "==", 1, complex_equal);
-    vm.def(class, "zero?", 0, |vm, a| {
-        let r = vm.get_ivar(vm.recv(&a), intern("@real"));
-        if !complex_zero(vm, r, a.top())? {
-            return Ok(Value::FALSE);
-        }
-        let i = vm.get_ivar(vm.recv(&a), intern("@image"));
-        Ok(Value::bool(complex_zero(vm, i, a.top())?))
-    });
+    def_lazy(vm, meta, "__sign_neg?", 1, |vm, a| Ok(Value::bool(complex_negative(vm, vm.arg(&a, 0), a.top())?)));
+    def_lazy(vm, class, "__fmt", 1, complex_format);
+    def_lazy(vm, class, "-@", 0, |vm, a| complex_negate(vm, &a, true));
+    def_lazy(vm, class, "conjugate", 0, |vm, a| complex_negate(vm, &a, false));
+    def_lazy(vm, class, "conj", 0, |vm, a| complex_negate(vm, &a, false));
+    def_lazy(vm, class, "<=>", 1, complex_compare);
+    def_lazy(vm, class, "==", 1, complex_equal);
     let recv = vm.recv(a);
     let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(a, i)).collect();
     vm.send_kw(recv, intern(name), &args, a.blk, a.kw, a.top())
+}
+
+/// `Vm::def` for a class whose Ruby source was just loaded: a method the program defined before stays (`Vm::set_method`).
+pub(crate) fn def_lazy(vm: &mut Vm, class: ClassId, name: &str, arity: i32, f: Builtin) {
+    let mid = intern(name);
+    vm.internal_load += 1;
+    vm.set_method(class, mid, Method::Builtin(f, arity, class, mid), Visibility::Public);
+    vm.internal_load -= 1;
 }
 
 fn complex_negative(vm: &mut Vm, x: Value, top: usize) -> Result<bool> {
@@ -3315,7 +3325,12 @@ fn numeric_real(vm: &mut Vm, x: Value, top: usize) -> Result<bool> {
 
 fn complex_part_equal(vm: &mut Vm, x: Value, y: Value, top: usize) -> Result<bool> {
     if vm.float_of(x).is_some() || vm.float_of(y).is_some() {
-        if let (Some(x), Some(y)) = (vm.num_of(x), vm.num_of(y)) {
+        // NUM2DBL of both (f_eqeq_p of complex.c)
+        let rational = const_class(vm, ClassId::OBJECT, "Rational");
+        let num = |v: Value| {
+            vm.num_of(v).or_else(|| (rational == Some(vm.real_class(vm.class_of(v)))).then(|| crate::bignum::rational_f64(vm, v))?)
+        };
+        if let (Some(x), Some(y)) = (num(x), num(y)) {
             return Ok(x == y);
         }
     } else if x == y || x.both_fixnum(y) {
@@ -3362,17 +3377,12 @@ fn complex_negate_part(vm: &mut Vm, x: Value, top: usize) -> Result {
 }
 
 fn complex_format(vm: &mut Vm, a: Args) -> Result {
-    let Kind::Symbol(mid) = vm.arg(&a, 0).kind() else {
-        return err(ClassId::TYPE_ERROR, "expected Symbol");
-    };
+    let show = if vm.arg(&a, 0) == Value::symbol(intern("inspect")) { inspect } else { to_s };
     let imag = intern("@image");
     let negative = complex_negative(vm, vm.get_ivar(vm.recv(&a), imag), a.top())?;
     let r = vm.get_ivar(vm.recv(&a), intern("@real"));
-    let r = vm.send(r, mid, &[], a.top())?;
-    let Some(r) = vm.string_bytes(r) else {
-        return err(ClassId::TYPE_ERROR, "expected String");
-    };
-    let mut bytes = r.to_vec();
+    let r = show(vm, r, a.top())?;
+    let mut bytes = vm.string_bytes(r).unwrap().to_vec();
     bytes.push(if negative { b'-' } else { b'+' });
 
     let i = vm.get_ivar(vm.recv(&a), imag);
@@ -3401,10 +3411,8 @@ fn complex_format(vm: &mut Vm, a: Args) -> Result {
     } else {
         vm.send(i, intern("abs"), &[], a.top())?
     };
-    let s = vm.send(magnitude, mid, &[], a.top())?;
-    let Some(s) = vm.string_bytes(s) else {
-        return err(ClassId::TYPE_ERROR, "expected String");
-    };
+    let s = show(vm, magnitude, a.top())?;
+    let s = vm.string_bytes(s).unwrap();
     bytes.extend_from_slice(s);
     if !s.last().is_some_and(u8::is_ascii_digit) {
         bytes.push(b'*');

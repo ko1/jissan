@@ -180,7 +180,7 @@ class Rational < Numeric
   def hash = [Rational, @numerator, @denominator].hash
   def eql?(o) = o.is_a?(Rational) && self == o
   def to_s = "#{@numerator}/#{@denominator}"
-  def inspect = "(#{@numerator}/#{@denominator})"
+  def inspect = "(#{@numerator.inspect}/#{@denominator.inspect})"
   def to_f = @numerator.fdiv(@denominator)
   def to_r = self
   def to_i = truncate
@@ -188,7 +188,6 @@ class Rational < Numeric
   def real? = true
   def finite? = true
   def infinite? = nil
-  alias magnitude abs
   def fdiv(o) = o.is_a?(Complex) ? (self / o).to_f : o.is_a?(Numeric) ? to_f / o : __coerced(:fdiv, o)
   def div(o) = (self / o).floor
   def modulo(o) = self - o * div(o)

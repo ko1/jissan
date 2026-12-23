@@ -889,7 +889,7 @@ module Enumerable
   def tally(h = {})
     h = __conv(h, 4)
     h.__send__(:__check_frozen)
-    each { |__pv| h[__pv] = __conv(h.fetch(__pv, 0), 6) }
+    each { |__pv| __tally_up(h, __pv) }
     h
   end
 

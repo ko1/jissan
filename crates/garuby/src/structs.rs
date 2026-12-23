@@ -50,10 +50,23 @@ fn struct_new(vm: &mut Vm, a: Args) -> Result {
     let st = struct_class(vm);
     if vm.classes[st.0 as usize].constants.get(&intern("__Loaded")).is_none() {
         vm.classes[st.0 as usize].constants.insert(intern("__Loaded"), Value::TRUE);
+        vm.def_private(st, "__vals", 2, struct_values);
         crate::require::load_source(vm, "<internal:struct>", include_bytes!("struct.rb"), a.top())?;
     }
     let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
     vm.send_kw(Value::class(recv), intern("__create"), &args, a.blk, a.kw, a.top())
+}
+
+/// `__vals(struct, i)`: the value of member `i`, or (nil) an Array of all, not through the accessors (hidden, for struct.rb).
+fn struct_values(vm: &mut Vm, a: Args) -> Result {
+    let (s, i) = (vm.arg(&a, 0), vm.arg(&a, 1));
+    let members = vm.array(class_ivar(vm, vm.real_class(vm.class_of(s)), "@__members")).unwrap_or_default();
+    let value = |m: &Value| if let Kind::Symbol(m) = m.kind() { vm.get_ivar(s, intern(&format!("@{}", m.name()))) } else { Value::NIL };
+    if i.is_fixnum() {
+        return Ok(members.get(i.as_fixnum() as usize).map_or(Value::NIL, value));
+    }
+    let values = members.iter().map(value).collect();
+    Ok(vm.new_array(values))
 }
 
 fn struct_class(vm: &Vm) -> ClassId {
