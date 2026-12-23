@@ -1287,9 +1287,9 @@ impl<'p> Vm<'p> {
     /// bodies that may be running with `v` as `self` leave at their next native call (their
     /// patch points), and the functions' next bodies assume no class: those of the frames of
     /// every fiber whose `self` is `v`.  Any other body meets `v` where the class is compared
-    /// (for a builtin's loop over a block: see `block_call`).  Its other assumption, that `self` is a heap object
-    /// (`self_heap`), still holds.  Nothing in machine code pays for this; making a
-    /// singleton class looks at the frames if a body assumes the class at all.
+    /// (for a builtin's loop over a block: see `block_call`).  Its other assumption, that
+    /// `self` is a heap object (`self_heap`), still holds.  Nothing in machine code pays for
+    /// this; making a singleton class looks at the frames if a body assumes the class at all.
     #[cold]
     #[inline(never)]
     pub(super) fn jit_class_changed(&mut self, v: Value, was: ClassId) {
