@@ -742,6 +742,9 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
             }
         }
     }
+    // The frames that a `guard_room` saw to: an exit that pushes more would write past the
+    // frame stack.  (One that is removed is behind another of as many, `opt::redef`.)
+    let room = f.blocks.iter().flat_map(|b| &b.insts).filter_map(|i| if let GuardRoom { depth, .. } = i { Some(*depth as usize) } else { None }).max().unwrap_or(0);
     let mut seen = vec![false; k.snaps.len()];
     let (mut open, mut era) = (vec![0u32; nv], 0u32);
     for (bi, b) in f.blocks.iter().enumerate() {
@@ -873,6 +876,11 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                 errs.push(format!("b{bi}: the terminator reads the snapshot {v}"));
             }
         });
+    }
+    for (id, s) in k.snaps.iter().enumerate().filter(|(id, _)| seen[*id]) {
+        if s.frames.len() > room {
+            errs.push(format!("s{id} makes {} frames and there is room for {room}", s.frames.len()));
+        }
     }
     // Homes: what may be a heap reference and is read has a register (the GC's roots are the
     // registers, docs/jit.md 3.1), and so has what the interpreter reads.
