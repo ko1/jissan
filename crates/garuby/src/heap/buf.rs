@@ -162,16 +162,23 @@ impl<'h, T: Elem> Buf<'h, T> {
     /// Replaces the elements of `r` by `with` (`Vec::splice`, without its result).
     pub fn splice(&mut self, r: impl RangeBounds<usize>, with: impl IntoIterator<Item = T>) {
         let with: Vec<T> = with.into_iter().collect();
-        let n = self.count();
-        let (start, end) = bounds(r, n);
-        let after = start + with.len();
-        let new = after + (n - end);
-        if new > n {
-            self.resize(new, with[0]);
+        self.gap(r, with.len()).copy_from_slice(&with);
+    }
+
+    /// The elements of `r` become `n` places, which the caller fills: what is there is old
+    /// elements.  The ones after `r` move, the length changes by the difference.
+    pub fn gap(&mut self, r: impl RangeBounds<usize>, n: usize) -> &mut [T] {
+        let len = self.count();
+        let (start, end) = bounds(r, len);
+        let after = start + n;
+        let new = after + (len - end);
+        if after != end {
+            self.room(new);
+            // (inside the capacity: the longer of the two)
+            slice_mut::<T>(self.ptr(), new.max(len)).copy_within(end..len, after);
+            self.set_len(new);
         }
-        self.copy_within(end..n, after);
-        self[start..after].copy_from_slice(&with);
-        self.set_len(new);
+        &mut self[start..after]
     }
 
     /// All the elements, which leave the buffer empty (`std::mem::take` of a `Vec`).

@@ -151,6 +151,8 @@ pub struct Sites {
     pub attrs: std::collections::HashMap<u32, (bool, u32)>,
     /// `Kfunc::builtins`.
     pub builtins: std::collections::HashSet<u32>,
+    /// `Kfunc::leaves`.
+    pub leaves: std::collections::HashMap<u32, (super::kassan::Leaf, u32)>,
     /// By send site: the cache held this builtin for a receiver of the class, under the
     /// name; the send is plain and has the builtin's arguments (`Vm::jit_known`).
     pub known: std::collections::HashMap<u32, (Known, u32, u32)>,
@@ -1005,5 +1007,5 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
     let self_heap = sites.self_heap && sites.self_class.is_some() && code.ops.iter().any(|o| matches!(o.get().unfused(), Op::GetInstanceVariable(..) | Op::SetInstanceVariable(..)));
     let self_class = sites.self_class.filter(|_| b.spec || self_heap);
     let repr = vec![super::kassan::Repr::Word; reg.len()];
-    Ok((Kfunc { f, snaps: b.snaps, reg, repr, nregs: code.nregs, frame: code.frame, window: code.nregs + 1, depth: 0, after, clones: Vec::new(), calls: b.calls, attr_sites: b.attr_sites, self_class, self_heap, attrs: sites.attrs.clone(), builtins: sites.builtins.clone(), deps: b.deps, yield_to: sites.yield_to, yields: sites.yields.clone(), sym_sends: sites.sym_sends.clone() }, b.assumed))
+    Ok((Kfunc { f, snaps: b.snaps, reg, repr, nregs: code.nregs, frame: code.frame, window: code.nregs + 1, depth: 0, after, clones: Vec::new(), calls: b.calls, attr_sites: b.attr_sites, self_class, self_heap, attrs: sites.attrs.clone(), builtins: sites.builtins.clone(), leaves: sites.leaves.clone(), deps: b.deps, yield_to: sites.yield_to, yields: sites.yields.clone(), sym_sends: sites.sym_sends.clone() }, b.assumed))
 }
