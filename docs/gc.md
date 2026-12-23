@@ -414,6 +414,54 @@ Read (the function, every path; "hits" are the lines of gc_audit.rb for the file
   it has none); float.rs but the body of `sprintf` (read by heap4-e); random.rs but the
   generator (no `Vm`).  bigint.rs holds no `Value` / `ObjRef` (a search).  Two leaks (the
   table).
+* heap5-b2 (2026-12-23, 3979d2d): the same files a second time, **from the GC points**
+  instead of from the functions.  `ruby tools/gc_sites.rb FILE.rs` lists every call of a
+  function that may collect (the functions that reach `Vm::collect`: 436, of 414 names) with the
+  variables bound before the call and used after it; `--review` drops the variables that are
+  not references by their binding and the calls left with none.  No leak found.
+
+  | file | calls of GC points | read with the source (a variable or a flag left) |
+  |---|---|---|
+  | builtins.rs | 515 | 156 |
+  | array.rs | 266 | 101 |
+  | hash.rs | 107 | 32 |
+  | regexp_stub.rs | 62 | 21 |
+  | float.rs | 69 | 31 |
+  | strings.rs | 29 | 8 |
+  | structs.rs | 59 | 6 |
+  | method.rs | 32 | 18 |
+  | binding.rs | 26 | 9 |
+  | fiber.rs | 17 | 5 |
+  | random.rs | 64 | 41 |
+  | math.rs | 58 | 12 |
+  | proc.rs | 8 | 0 |
+  | stdio.rs | 9 | 3 |
+  | cvar.rs | 2 | 1 |
+  | env.rs | 14 | 3 |
+  | bignum.rs | 26 | 11 |
+
+  1,363 calls.  The 458 of the right column were read in their functions, each variable
+  judged (201 of them are bound to a reference: an argument, the receiver, a root's value, the
+  result of a call, the ends of a Range, a `BindingData` / `MethodData`): the use is in
+  another branch or after a `return`, or the variable is assigned again from its root, or the
+  use tests bits only (`== Value::NIL`, `is_fixnum`, `kind()` of a Symbol), or the call
+  collects only when it fails (`check_frozen`, `set_ivar`) or only on a path that returns
+  (`coerce_op` and `rand_range` give `None` before they call anything).  The other 905 have no
+  such variable by the script and were **not read one by one**: 45 picked at random were, and
+  none was wrong.  Also read whole: the 53 functions of these files that take a `Value` (or a
+  `Vec<Value>`, a `RubyError`, a `BindingData`) and `&mut Vm`, and the body of `sprintf`.
+  Searched over the files: a GC point in a struct literal or an iterator's closure (2, both
+  right), a closure that captures a value and is called after a GC point (none: `chr`'s tests
+  bits), an exit between `push_root` and its `pop_root` (34 lines, each in a closure whose
+  caller pops, or below a `truncate`; nothing restores `roots` when an error is rescued, so
+  one missed there would hand a caller another builtin's root), an indirect call with a `Vm`
+  (none).  `tests/rb/gc_root_builtins2.rb` (71 lines of calls through these paths, not
+  reproductions) gives CRuby's output in a `gc_check` build with `GARUBY_GC_STRESS=1
+  GARUBY_GC_STRESS_CALLS=1 GARUBY_GC_BACKING=fresh-ranges` (3,715 collections).
+  What this reading does not see: a binding the script does not parse (it knows `let`, `if
+  let` chains, `for`, `match` arms, closure parameters and the parameters of the function), a
+  GC point reached only through a method of another receiver (`x.f(vm)`), and what the first
+  reading's "What the reading does not see" says of types and names.
 
 Not read (so not audited; docs/todo.md):
 
