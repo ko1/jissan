@@ -113,7 +113,9 @@ the grammar of gen.rb (`st_tryyield`, `try_driver`, `attr_driver`, `self_driver`
 `send` in a `begin`, tests/rb/jit_send_symbol.rb 25) 59 seeds, the one that is new against ef740f8
 in a focused program is 950430 (`dispatch`).  Of 300 programs of one piece: `yields` 18 on ef740f8,
 `dispatch` 9 on 7bf8629; `construct`, `receivers`, `struct` and `dispatch` 0 on ef740f8.  So for the last
-two shapes of ef740f8 the focused programs are no substitute for the grammar.
+two shapes of ef740f8 the focused programs are no substitute for the grammar.  On 9eaa7f3: seeds
+970001..970600 clean 596, interp 4; 1,500 focused programs (`PCT = 100`, 980001..981500) clean 1,499,
+interp 1.
 
 ### The grammar of gen.rb
 
