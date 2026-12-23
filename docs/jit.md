@@ -2457,6 +2457,14 @@ conflicted, nothing else), the same script on the merged binary: with `--jit` bi
 (`cargo test --release`: 53 + 27 passed; tests/rb, 395 files, in the four stress forms;
 jitfuzz 130001–130400 with master's generator: jit 0, crash 0, interp 12).
 
+As merged (master 00951a6: Float loop values as doubles, jitfix3's `Lower::native_call`, which
+`initialize` is called through; the rule for backtraces above), against master b8a204f, with
+`--jit`: binary_trees 5,122,899,255 → 801,320,557, alloc_small 11,405,061,807 → 9,172,431,966,
+Optcarrot 14,069,401,423 → 14,030,795,584, blocks +0.03 %, the other seven within 0.02 %.
+Without the JIT: alloc_small 12,059,908,748 → 11,385,861,248, binary_trees +0.26 %, nbody
++0.08 %, the other eight within 0.02 %.  jitfuzz 840001–841000 and 850001–851000: jit 0,
+crash 0.
+
 **What is left** (perf, `instructions:u`).  binary_trees 0.80G: `jit_const` 12.4 % (31
 instructions a constant: the cache is a `Vec` whose base the code does not have),
 `Collector::drain` 12.2 % and memmove 4.1 % (the live tree is copied; before this bundle the
