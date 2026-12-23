@@ -2578,8 +2578,11 @@ and is not touched.
 * **Moving objects.**  An entry is ids and numbers (class, Symbol, function, scope, cell).
   Neither it nor the machine code holds a reference or an address of the heap.  The helper
   does not allocate; the values are in the frame's registers before the call.
-* **Exceptions** leave as a native call's: `EXC` takes the op's exit, which `rescue` and
-  `ensure` read their registers from (group 18).
+* **Exceptions** leave as a native call's: `EXC` takes the op's exit.  In a `begin` the call
+  goes through `native_call`, which first stores what the handler reads: to the backend a
+  value that only the handler reads is dead at the call, and a constant has no register.
+  Without it `k = 11; begin; send(m, n); rescue; return k; end` gave nil (expected: 11)
+  from the method's body; the mutations and jitfuzz had not shown it, group 25 does.
 
 No new `unsafe` (102 lines with the word, as before).
 
@@ -2605,7 +2608,7 @@ entries.  Least of 3, before = 4fb8bdb:
 **Not done.**  Comparing the Symbol with the few that a site saw in machine code, each with
 its own cell, was not written or measured: Optcarrot's largest site (1.77M of the sends) has 28.
 
-**Checked.**  tests/rb/jit_send_symbol.rb (24 groups; expected from CRuby master) at
+**Checked.**  tests/rb/jit_send_symbol.rb (25 groups; expected from CRuby master) at
 thresholds 1, 3 and 30, each plain, with GC stress (also with poison, with fresh ranges),
 `GARUBY_GC_THRESHOLD_MIN=4096`, exit stress 1, 2 and 3, `GARUBY_NO_OPT=1`,
 `GARUBY_JIT_HEAP=0`, `GARUBY_JIT_OPT=0`, and without the JIT: 41 runs, 0 differ.

@@ -528,3 +528,50 @@ class G24
 end
 40.times { |i| g.go(:fill, i) }
 p (0...8).map { |i| [g.go(:junk, i), g.go(:"h#{i}", i), g.go(:junk, i), g.go(:"h#{i}", i)] }
+
+# 25. what only the handler reads after the method raised: constants, computed values, objects,
+# Floats, a parameter; in `rescue`, `ensure`, `retry`, `else`, nested
+class X25
+  def die(n) = n % 4 == 3 ? raise("d#{n}") : n
+  def die2(n, x) = n % 4 == 3 ? raise("e#{x}") : [n, x]
+  def imm(n, m); k = 11; s = :sym; t = true; z = nil; begin; send(m, n); rescue; return [k, s, t, z]; end; 0; end
+  def one(n, m); k = 11; begin; send(m, n); rescue; return k; end; 0; end
+  def one_s(n, a); k = 11; begin; __send__(*a, n); rescue; return k; end; 0; end
+  def splat(n, a); k = 11; begin; send(*a); rescue; return k; end; 0; end
+  def calc(n, m); k = n * 3 + 1; j = n - 100; begin; send(m, n); rescue; return [k, j]; end; 0; end
+  def flo(n, m); f = n * 0.5; g = f + 1e300; begin; send(m, n); rescue; return [f, g]; end; 0; end
+  def heap(n, m); s = "s#{n}"; a = [n, s]; begin; send(m, n); rescue => e; return [s, a, e.message]; end; 0; end
+  def par(n, m, q); begin; send(m, n); rescue; return q; end; 0; end
+  def arg(n, m, x); begin; send(m, n, x); rescue => e; return [x, e.message]; end; 0; end
+  def els(n, m); k = 7; j = n + 1; begin; r = send(m, n); rescue; [:res, k, j]; else; [:els, r, k, j]; end; end
+  def ens(n, m, o); k = 5; j = n * 2; begin; send(m, n); ensure; o << k << j; end; end
+  def ret(n, m); k = 9; c = 0; begin; c += 1; send(m, n - c + 1); rescue; retry if c < 3 && k == 9; [k, c]; end; end
+  def nest(n, m)
+    k = 1; j = n + 10
+    begin
+      l = 2
+      begin; send(m, n); rescue ArgumentError; return :no; ensure; k += l; end
+    rescue => e
+      return [k, j, l, e.message]
+    end
+    [k, j, l]
+  end
+  def loop25(n, m); t = 0; i = 0; while i < n; k = 3; j = i * 2; begin; send(m, i); rescue; t += k + j; end; i += 1; end; t; end
+  def twice(n, m); k = 4; begin; send(m, n); k = 5; send(m, n + 1); rescue; return k; end; 0; end
+end
+x = X25.new
+n = 240
+p n.times.map { |i| x.one(i, :die) }.tally, n.times.map { |i| x.one_s(i, [:die]) }.tally, n.times.map { |i| x.splat(i, [:die, i]) }.tally
+p n.times.map { |i| x.imm(i, :die) }.tally, n.times.map { |i| x.twice(i, :die) }.tally
+p n.times.count { |i| x.calc(i, :die) == (i % 4 == 3 ? [i * 3 + 1, i - 100] : 0) }
+p n.times.count { |i| x.flo(i, :die) == (i % 4 == 3 ? [i * 0.5, i * 0.5 + 1e300] : 0) }
+p n.times.count { |i| x.heap(i, :die) == (i % 4 == 3 ? ["s#{i}", [i, "s#{i}"], "d#{i}"] : 0) }
+p n.times.count { |i| x.par(i, :die, "q#{i}") == (i % 4 == 3 ? "q#{i}" : 0) }
+p n.times.count { |i| x.arg(i, :die2, "q#{i}") == (i % 4 == 3 ? ["q#{i}", "eq#{i}"] : 0) }
+p n.times.count { |i| x.els(i, :die) == (i % 4 == 3 ? [:res, 7, i + 1] : [:els, i, 7, i + 1]) }
+o = []
+n.times { |i| x.ens(i, :die, o) rescue o << $!.message }
+p o.size, o.last(6), o.each_slice(9).count { |s| s[0] == 5 && s[2] == 5 }
+p n.times.map { |i| x.ret(i, :die) }.tally.size, n.times.map { |i| x.ret(i, :die) }.last(6), n.times.map { |i| x.nest(i, :die) }.last(4)
+p n.times.count { |i| x.nest(i, :die) == (i % 4 == 3 ? [3, i + 10, 2, "d#{i}"] : [3, i + 10, 2]) }
+p x.loop25(400, :die), (0...40).map { |i| x.loop25(i, :die) }.sum
