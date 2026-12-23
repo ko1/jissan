@@ -236,7 +236,8 @@ pub fn verify(f: &Func, max_args: usize) -> Result<(), String> {
         v.at = format!("exit{i}");
         for (s, o) in &e.stores {
             v.slot(*s)?;
-            v.int(*o)?;
+            // (a double: the exit's helper makes its word)
+            v.class(*o)?;
         }
     }
 

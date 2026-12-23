@@ -35,6 +35,10 @@ pub enum Place {
     Slot(u32),
     Imm(i64),
     Pin(Pin),
+    /// Word `XMM_WORD + n` of the saved registers: the double in the float register `n`.
+    Xmm(u8),
+    /// As `Stack`, of a double.
+    StackF64(u32),
 }
 
 /// A stub: what one or more guards jump to.  Its code is its number and a jump to the code
@@ -48,8 +52,11 @@ pub struct StubData {
     pub moves: Vec<(u32, Place)>,
 }
 
-/// The words saved below the native frame at an exit: the allocatable integer registers, one of padding.
-pub const SAVED_WORDS: usize = 8;
+/// The words saved below the native frame at an exit: the allocatable integer registers, one
+/// of padding, `xmm0`-`xmm15` (written only if a stub of the function has a double's place).
+pub const SAVED_WORDS: usize = 24;
+/// The first word of the float registers among the saved words.
+pub const XMM_WORD: usize = 8;
 
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Options {
@@ -159,7 +166,8 @@ fn imm32(i: i64) -> Option<i32> {
 struct Stub {
     label: Label,
     exit: ExitId,
-    moves: Vec<(Loc, Src)>,
+    /// (the slot, where its value is, the value is a double)
+    moves: Vec<(Loc, Src, bool)>,
 }
 
 struct Emit<'a> {
@@ -192,37 +200,45 @@ pub fn assemble(f: &Func, opts: &Options) -> Assembled {
     }
     // A stub is its number; the registers are saved and the helper called by code that the
     // stubs of one helper share (docs/jit-survey.md C4).
-    let mut tails: Vec<(usize, Label)> = Vec::new();
+    let mut tails: Vec<(usize, Label, bool)> = Vec::new();
     let mut stubs = Vec::new();
     for (n, s) in std::mem::take(&mut e.stubs).into_iter().enumerate() {
         let exit = &f.exits[s.exit.0 as usize];
         e.a.bind(s.label);
         e.a.mov_ri(R10, (opts.stub_base + n as u64) as i64);
-        let tail = match tails.iter().find(|(h, _)| *h == exit.helper) {
-            Some(&(_, l)) => l,
+        let tail = match tails.iter().position(|(h, ..)| *h == exit.helper) {
+            Some(i) => i,
             None => {
-                let l = e.a.label();
-                tails.push((exit.helper, l));
-                l
+                tails.push((exit.helper, e.a.label(), false));
+                tails.len() - 1
             }
         };
-        e.a.jmp(tail);
-        let place = |src: Src| match src {
+        e.a.jmp(tails[tail].1);
+        tails[tail].2 |= s.moves.iter().any(|m| matches!(m.1, Src::Loc(Loc::Xmm(_))));
+        let place = |src: Src, double: bool| match src {
             Src::Imm(i) => Place::Imm(i),
             Src::Loc(Loc::Slot(s)) => Place::Slot(s),
+            Src::Loc(Loc::Stack(k)) if double => Place::StackF64(k),
             Src::Loc(Loc::Stack(k)) => Place::Stack(k),
             Src::Loc(Loc::Reg(r)) => match INT_REGS.iter().position(|x| *x == r) {
                 Some(i) => Place::Reg(i as u8),
                 None => Place::Pin([Pin::Regs, Pin::Vm, Pin::Frame].into_iter().find(|p| pin(*p) == r).expect("an exit's value in a scratch register")),
             },
-            Src::Loc(Loc::Xmm(_)) => unreachable!("verified: an exit stores integers"),
+            Src::Loc(Loc::Xmm(x)) => Place::Xmm(x.0),
         };
-        stubs.push(StubData { exit: s.exit, moves: s.moves.iter().map(|&(d, src)| (if let Loc::Slot(s) = d { s } else { unreachable!() }, place(src))).collect() });
+        stubs.push(StubData { exit: s.exit, moves: s.moves.iter().map(|&(d, src, double)| (if let Loc::Slot(s) = d { s } else { unreachable!() }, place(src, double))).collect() });
     }
-    for (helper, tail) in tails {
+    for (helper, tail, floats) in tails {
         e.a.bind(tail);
-        // the padding first: the stack stays aligned, the registers are in their order
-        e.a.push(R10);
+        // The float registers' words and the padding (the stack stays aligned), then the
+        // integer registers in their order.  (`lea`: one instruction, as the `push` of the
+        // padding was.)
+        e.a.lea(RSP, Addr::Base(RSP, -8 * (SAVED_WORDS - INT_REGS.len()) as i32));
+        if floats {
+            for i in 0..16 {
+                e.a.movsd_mr(Addr::Base(RSP, 8 * (XMM_WORD - INT_REGS.len() + i) as i32), Xmm(i as u8));
+            }
+        }
         for r in INT_REGS.iter().rev() {
             e.a.push(*r);
         }
@@ -414,7 +430,8 @@ impl Emit<'_> {
                     continue;
                 }
             }
-            moves.push((dst, self.src(o, at)));
+            let double = matches!(o, Opnd::Val(v) if self.f.class(v) == Class::F64);
+            moves.push((dst, self.src(o, at), double));
         }
         // guards of one op share their exit and, mostly, where the values are
         let of = self.stubs_of.entry(e.0).or_default();

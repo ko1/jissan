@@ -40,13 +40,19 @@ module JitFuzz
     4611686018427387902 2305843009213693952 3037000500 -3037000500
     2147483647 2147483648 -2147483648 4294967296 1073741823 1073741824
     9223372036854775807 9223372036854775808 -9223372036854775808 18446744073709551616
+    9007199254740992 9007199254740993 -9007199254740993
     1267650600228229401496703205376 -1267650600228229401496703205376
   ].freeze
   FLOATS = %w[
     0.0 -0.0 1.5 -2.5 0.1 3.0 0.5 1.0e308 -1.0e308 5.0e-324 1.0e-320 2.0e-310 1.0e100 1.0e20
     4611686018427387904.0 9007199254740993.0 Float::NAN Float::INFINITY -Float::INFINITY
     Float::MAX Float::MIN Float::EPSILON 1.0e-5 123456.789 -1.0e-100
+    1.0e300 1.0e-300 1.7272337110188889e-77 -1.7272337110188889e-77 1.7272337110188893e-77 1.0e-77
+    2.315841784746324e77 2.3158417847463236e77 1.0e78 9007199254740992.0
   ].freeze
+  # scales that take a Float out of the flonums in a few turns, and signs of zero
+  FSCALE = %w[1.0e-30 1.0e30 -1.0e-40 0.5 -0.0 2.0 1.0e-77 -1.5 1.0e150].freeze
+  MATH = [[60, 'sqrt'], [8, 'cbrt'], [8, 'hypot'], [5, 'sin'], [5, 'cos'], [5, 'log'], [4, 'exp'], [5, 'atan2']].freeze
   ODD = ['nil', 'true', 'false', '"ab"', '""', ':sym', '[1, 2]', '[]', '{1 => 2}', '(1..3)', '"7"', '[nil]'].freeze
   EXC = %w[ArgumentError TypeError RuntimeError E0 ZeroDivisionError RangeError KeyError IndexError StopIteration].freeze
   RESCUE = ['ZeroDivisionError', 'TypeError', 'NoMethodError', 'ZeroDivisionError, TypeError', 'ArgumentError',
@@ -194,8 +200,16 @@ module JitFuzz
       end
     end
 
+    def math(ctx, d)
+      f = @r.weighted(MATH)
+      a = num(ctx, d - 1)
+      a = @r.pick(["#{a}.abs", "#{a}.to_r", "#{a}.to_i", '-1', '-0.0', '4', '(2**70)', 'Rational(9, 4)']) if @r.pct(25)
+      %w[hypot atan2].include?(f) ? "Math.#{f}(#{a}, #{num(ctx, d - 1)})" : "Math.#{f}(#{a})"
+    end
+
     def num(ctx, d = 2)
       return leaf(ctx) if d <= 0 || @r.pct(28)
+      return math(ctx, d) if @f_float && @r.pct(ctx.float ? 6 : 1.5)
       case @r.int(100)
       when 0...40
         op = @r.pick(ctx.float ? %w[+ + + + - - - * * / %] : %w[+ + + + - - - * / % % & | ^])
@@ -404,7 +418,8 @@ module JitFuzz
              [deep ? 0 : 3, :case], [deep ? 0 : 3, :yieldcall], [ctx.loop ? 6 : 0, :loopctl], [ctx.blk ? 6 : 0, :blkctl],
              [ctx.catch ? 5 : 0, :throw], [ctx.counters.empty? ? 0 : 3, :change], [deep || !@f_exc ? 0 : 2, :catch],
              [2, :rescue_mod], [2, :orasgn], [3, :sink], [ctx.meth == true ? 2 : 0, :sink2], [deep || !@f_iter ? 0 : 2, :enum],
-             [deep || !@f_iter || ctx.fiber ? 0 : 2, :fiber], [ctx.fiber ? 8 : 0, :fyield], [2, :closure]]
+             [deep || !@f_iter || ctx.fiber ? 0 : 2, :fiber], [ctx.fiber ? 8 : 0, :fyield], [2, :closure],
+             [deep || !@f_float ? 0 : ctx.float ? 9 : 4, :floop]]
       send(:"st_#{@r.weighted(tab)}", ctx)
     end
 
@@ -560,6 +575,71 @@ module JitFuzz
         stmts(c, @r.range(1, 4))
       end
       @mult = old
+    end
+
+    # A `while` that turns Floats in locals (mandelbrot's inner loop, or a scaling that leaves
+    # the flonums): the locals are read after it, and in some by a `rescue`, `binding`, a block
+    # or the backtrace of an exception raised in a turn.
+    def st_floop(ctx)
+      n = loop_count or return st_assign(ctx)
+      u = uid
+      i, x, y, cx, cy = %w[i zr zi cr ci].map { |v| "#{v}#{u}" }
+      start = -> { @r.pct(55) ? float_lit : @r.pct(60) ? "#{num(ctx, 1)}.to_f" : num(ctx, 1) }
+      emit("#{x} = #{start.call}")
+      emit("#{y} = #{start.call}")
+      emit("#{cx} = #{@r.pct(70) ? @r.pick(%w[0.25 -0.5 0.0 -1.5 0.3 1.0e-3]) : num(ctx, 1)}")
+      emit("#{cy} = #{@r.pct(70) ? @r.pick(%w[0.5 -0.25 0.0 0.1 -0.0 2]) : num(ctx, 1)}")
+      emit("#{i} = 0")
+      guard = @r.weighted([[45, :none], [25, :rescue], [15, :ensure], [15, :block]])
+      at = @r.pick([1, 2, 3, 5, 29, 30, 31, 33, 40])
+      old = @mult
+      @mult *= n
+      body = lambda do
+        block("while #{i} < #{n}") do
+          emit("#{i} += 1")
+          case @r.int(100)
+          when 0...50
+            t = "tr#{u}"
+            emit("#{t} = #{x} * #{x} - #{y} * #{y} + #{cx}")
+            emit("#{y} = 2.0 * #{x} * #{y} + #{cy}")
+            emit("#{x} = #{t}")
+            emit("break if #{x} * #{x} + #{y} * #{y} > #{@r.pick(%w[4.0 4.0 1.0e300 1.0e-300])}") if @r.pct(60)
+          when 50...75
+            emit("#{x} = #{x} * #{neg_safe(@r.pick(FSCALE))}#{@r.pct(40) ? " + #{cx}" : ''}")
+            emit("#{y} = #{y} #{@r.pick(%w[+ - * /])} #{x}")
+          else
+            emit("#{x} = (#{x} + #{y}) #{@r.pick(%w[* / -])} #{neg_safe(float_lit)}")
+            emit("#{y} = #{y} #{@r.pick(%w[+ - *])} #{cy} #{@r.pick(%w[+ - *])} #{i}")
+          end
+          if @r.pct(45)
+            what = @r.weighted([
+              [20, "$log << binding.local_variable_get(:#{@r.pick([x, y])}) if $log.size < 40"],
+              [15, "$log << [#{x}, #{y}].map { |q| q.equal?(#{x}) } if $log.size < 40"],
+              [20, "raise E0, \"f\#{#{x}}\""],
+              [15, "#{target(ctx)} = #{x}"],
+              [10, "#{x} = #{num(ctx, 1)}"],
+              [10, "$log << #{x}.#{@r.pick(SINK)} if $log.size < 40"],
+              [10, "[1].each { $log << #{y} if $log.size < 40 }"],
+            ])
+            block("if #{i} == #{at}") { emit(what) }
+          end
+        end
+      end
+      case guard
+      when :none then body.call
+      when :block then block('1.times do') { body.call }
+      else
+        block('begin') do
+          body.call
+          @ind -= 1
+          emit(guard == :rescue ? 'rescue => fe' : 'ensure')
+          @ind += 1
+          emit("$log << __sh([#{'fe.class, ' if guard == :rescue}#{x}, #{y}, #{i}]) if $log.size < 40")
+        end
+      end
+      @mult = old
+      emit("$log << __sh([#{x}, #{y}]) if $log.size < 40") if @r.pct(50)
+      emit("#{target(ctx)} = #{@r.pick([x, y, "#{x} + #{y}", "(#{x} <=> #{y})", "#{x}.to_s.size"])}")
     end
 
     def st_loopctl(ctx)
@@ -777,7 +857,7 @@ module JitFuzz
 
     def change_code
       tab = [[@fns.empty? ? 0 : 18, :fn], [@classes.empty? ? 0 : 22, :klass], [@f_core ? 26 : 0, :int], [@f_core && @f_float ? 10 : 0, :float],
-             [@f_core ? 8 : 0, :core], [4, :glob], [3, :gc]]
+             [@f_core ? 8 : 0, :core], [4, :glob], [3, :gc], [@f_float ? 6 : 0, :math]]
       case @r.weighted(tab)
       when :fn
         g = @r.pick(@fns)
@@ -876,6 +956,16 @@ module JitFuzz
           'Integer.class_eval { def a = 5 }',
           'Hash.class_eval { def a = 6 }',
           'Float.class_eval { def a = 7 }',
+        ])]
+      when :math
+        f = @r.weighted(MATH)
+        ar = %w[hypot atan2].include?(f) ? '(x, y)' : '(x)'
+        [@r.weighted([
+          [30, "def Math.#{f}#{ar} = #{@r.pick(%w[x 1.5 nil 0 x.to_f -0.0 Float::NAN :s])}"],
+          [25, "Math.singleton_class.class_eval { alias_method :__m_#{f}, :#{f}; def #{f}#{ar} = ($log << :#{f} if $log.size < 40; __m_#{f}#{ar}) }"],
+          [15, "Math.singleton_class.class_eval { undef_method :#{f} }"],
+          [15, "Math.singleton_class.prepend(Module.new { def #{f}#{ar} = super.to_s.size })"],
+          [15, "def Math.#{f}#{ar} = raise(E0, \"mredef\")"],
         ])]
       when :glob
         ["$g#{@r.int(@nglob)} = #{odd_value}"]
