@@ -558,14 +558,33 @@ Read (the function, every path; "hits" are the lines of gc_audit.rb for the file
     2, `byteslice` 2, `match?` 1, `Regexp#match` 1), none after.
   * Another team's jitfuzz ran on the machine during most of this (load 12 to 50): the
     timeouts of the first pass are of a loaded machine.
+* heap-5's takeover (2026-12-23), the same checks over the JIT code that came later: heap
+  reads and writes in line (docs/jit.md 5.14), allocation in line (5.15), Floats as doubles
+  (jit-opt.md 8 to 10).  jit/lower/heap.rs, the shared part of jit/lower/alloc.rs, and the
+  changes of rt.rs were read; no leak found, no CRASH, no DIFF in any run.
+  * Under `GARUBY_GC_STRESS=1` an allocation in line never takes its path in line (`limit`
+    is the space's base), so those runs test the slow path only.  The path in line needs
+    `GARUBY_GC_STRESS_CALLS=1` with STRESS off and `GARUBY_GC_THRESHOLD_MIN=4096`: a
+    collection at every call and helper, objects made in line between them.
+  * 21dcda0 (master ef740f8): `tests/rb` `--jit` threshold 1 SAME 392 of 394; with
+    `GARUBY_JIT_EXIT_STRESS=5` and a collection in `jit_exit` SAME 393; jitfuzz 610001 to
+    610500 SAME 499, both ways.  The files that timed out are SAME with 2,400 s.
+  * 7f6de74 (master 860b1bd): `tests/rb` (415 files) interpreter, `--jit`, `--jit` with the
+    path in line, the last with exit stress 5: SAME 414 each; jitfuzz 650001 to 650500 with
+    the path in line SAME 499.  Not finished in 300 s: `enum_dup_frozen_loop_range_sum.rb`
+    (SAME in 676 s on 21dcda0); the one seed (650129, 120 s) is SAME with 1,800 s on 1b4ae8d.
+  * 1b4ae8d (master 9eaa7f3): the same files but that one, `--jit`, and the path in line
+    with exit stress 5: SAME 415 of 415 each.
 
 Not read (so not audited; docs/todo.md):
 
 * jit/build.rs, jit/lower.rs: the machine code's side of the rule (a value is written to its
-  slot before a call) was not read by heap-5.
+  slot before a call) was not read by heap-5.  (jissan's verifier refuses a `derived` address that is live across a call; a value
+  without a home that is live across one it does not refuse, and the lowering has to keep
+  that no such value is a reference.)
 * The first reading of the builtin files (heap5-builtins) left the `sprintf` body of float.rs
   and did not check the `let?` lines of `--all` as a list; a second reading that starts from
-  the GC points (heap5-b2) is recorded below; the checking runs after it (heap5-tools) found
+  the GC points (heap5-b2) is recorded above; the checking runs after it (heap5-tools) found
   13 more places in those files, so the readings do not show that none is left.
 
 What the reading does not see: a reference inside a Rust struct or a closure's capture; an
