@@ -3479,6 +3479,24 @@ impl<'a> Compiler<'a> {
         cx.b.seal(handler);
         cx.b.switch_to(handler);
         let outer_retry = cx.retry.replace((start, cx.ensures.len()));
+        // A `break`, `return` or `throw` that passes is no exception: the classes are not
+        // evaluated for it, nor asked.
+        let mut listed = Some(rescue);
+        while let Some(c) = listed {
+            let Kind::RescueNode { exceptions, subsequent, .. } = &c.kind else { break };
+            if !exceptions.is_empty() {
+                let is_jump = cx.ins(|dst| Insn::CheckMatch { dst, target: exc, pattern: exc, kind: CheckMatchType::Jump });
+                let (pass, exception) = (cx.b.new_block(), cx.b.new_block());
+                cx.b.branch(is_jump, pass, exception);
+                cx.b.seal(pass);
+                cx.b.seal(exception);
+                cx.b.switch_to(pass);
+                cx.reraise(exc);
+                cx.b.switch_to(exception);
+                break;
+            }
+            listed = subsequent.as_deref();
+        }
         let mut clause = Some(rescue);
         while let Some(c) = clause {
             let Kind::RescueNode { exceptions, reference, statements, subsequent } = &c.kind else { return self.unsupported(c, pa::kind_name(&c.kind)) };

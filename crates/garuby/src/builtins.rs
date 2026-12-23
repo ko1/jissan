@@ -388,8 +388,8 @@ fn kernel(vm: &mut Vm) {
         if vm.heap.is_a(e, HeapKind::Exception) {
             // Read after the `new` above: a collection moves the objects.
             let cause = if has_cause { vm.hash(vm.arg(&a, argc)).and_then(|h| h.pairs().next()).map(|(_, v)| v) } else { None };
-            if let Err(bad) = set_cause(vm, e, cause) {
-                return raise_caused(vm, ClassId::TYPE_ERROR, &bad, a.top());
+            if let Err((class, msg)) = set_cause(vm, e, cause) {
+                return raise_caused(vm, class, msg, a.top());
             }
         }
         Err(vm.error_from(e))
@@ -1940,29 +1940,30 @@ fn exception(vm: &mut Vm) {
 fn backtrace_sym() -> Sym { intern("__backtrace__") }
 
 /// The hidden instance variable (no `@`) and keyword for `Exception#cause`.
-fn cause_sym() -> Sym { intern("cause") }
+pub(crate) fn cause_sym() -> Sym { intern("cause") }
 
-/// What `raise` does with the cause: `given` (`cause:`), else `$!` unless `e` has one already.
-fn set_cause(vm: &mut Vm, e: Value, given: Option<Value>) -> std::result::Result<(), String> {
-    let is_exc = |vm: &Vm, v: Value| vm.heap.is_a(v, HeapKind::Exception);
+/// What `raise` does with the cause: `given` (`cause:`; nil: none is set), else `$!` unless `e`
+/// has one already.  Err: the class and message of the error to raise instead.
+pub(crate) fn set_cause(vm: &mut Vm, e: Value, given: Option<Value>) -> std::result::Result<(), (ClassId, &'static str)> {
     let c = match given {
-        Some(c) if c != Value::NIL && !is_exc(vm, c) => return Err("exception object expected".into()),
+        Some(c) if c != Value::NIL && !vm.heap.is_a(c, HeapKind::Exception) => return Err((ClassId::TYPE_ERROR, "exception object expected")),
         Some(c) => c,
-        None if vm.errinfo() != Value::NIL && !vm.has_ivar(e, cause_sym()) => vm.errinfo(),
+        None if !vm.has_ivar(e, cause_sym()) => vm.errinfo(),
         None => return Ok(()),
     };
-    // Not itself, and not a cause whose chain leads back to `e` (CRuby copies `e` then).
-    let mut x = c;
-    for _ in 0..1000 {
+    if c == Value::NIL || c == e {
+        return Ok(());
+    }
+    let mut x = vm.get_ivar(c, cause_sym());
+    while x != Value::NIL {
         if x == e {
-            return Ok(());
-        }
-        if x == Value::NIL {
-            break;
+            // (`$!`: `e` is raised again while it is handled)
+            return if given.is_some() { Err((ClassId::ARGUMENT_ERROR, "circular causes")) } else { Ok(()) };
         }
         x = vm.get_ivar(x, cause_sym());
     }
-    vm.set_ivar_unchecked(e, cause_sym(), c).map_err(|_| String::new())
+    vm.set_ivar_unchecked(e, cause_sym(), c).unwrap_or(()); // (a frozen exception: as it was)
+    Ok(())
 }
 
 /// Raises an error made by `raise` itself: it has `$!` as its cause too.
@@ -3167,6 +3168,28 @@ fn tally_up(vm: &mut Vm, a: Args) -> Result {
 pub(crate) fn ext_natives(vm: &mut Vm) {
     let e = const_class(vm, ClassId::OBJECT, "Enumerable").unwrap();
     vm.def_private(e, "__tally_up", 2, tally_up);
+    vm.def_private_late(ClassId::KERNEL, "catch", -1, |vm, a| {
+        Vm::check_args(&a, 0, 1)?;
+        if a.blk == NO_BLOCK {
+            return err(ClassId::LOCAL_JUMP_ERROR, "no block given");
+        }
+        let tag = if a.argc == 1 { vm.arg(&a, 0) } else { vm.new_object(ClassId::OBJECT) };
+        vm.catch_tag(&a, tag)
+    });
+    vm.def_private_late(ClassId::KERNEL, "throw", -1, |vm, a| {
+        Vm::check_args(&a, 1, 2)?;
+        let value = |vm: &Vm| if a.argc == 2 { vm.arg(&a, 1) } else { Value::NIL };
+        if let Some(r) = vm.throw_tag(vm.arg(&a, 0), value(vm)) {
+            return r;
+        }
+        let shown = vm.send(vm.arg(&a, 0), intern("inspect"), &[], a.top())?;
+        let msg = [b"uncaught throw ", vm.string_bytes(shown).unwrap_or_default()].concat();
+        let msg = vm.new_string(msg);
+        let class = const_class(vm, ClassId::OBJECT, "UncaughtThrowError").expect("ext.rb");
+        let e = vm.send(Value::class(class), intern("new"), &[vm.arg(&a, 0), value(vm), msg], a.top())?;
+        let _ = set_cause(vm, e, None);
+        Err(vm.error_from(e))
+    });
     fn find(vm: &Vm, a: &Args, last: bool) -> Option<usize> {
         let h = vm.string_bytes(vm.recv(a))?;
         let n = vm.string_bytes(vm.arg(a, 0))?;

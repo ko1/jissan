@@ -25,12 +25,21 @@ pub struct Place {
     pub at: (u32, u32),
 }
 
-/// `break` / `return` out of a block, passing through the frames between.
+/// Where a `Jump` goes, by its `tag`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum JumpKind {
+    /// `break`: the handle of the block (its call returns `value`).
+    Break,
+    /// `return` in a block: the serial of the method's frame (the method returns `value`).
+    Return,
+    /// `Kernel#throw`: the number of the `catch` (`Ctx::catches`), which returns `value`.
+    Throw,
+}
+
+/// `break` / `return` out of a block, or a `throw`, passing through the frames between.
 #[derive(Clone, Copy, Debug)]
 pub struct Jump {
-    /// `break`: the handle of the block (its call returns `value`); `return`: the base of the
-    /// method's frame (the method returns `value`).
-    pub is_break: bool,
+    pub kind: JumpKind,
     pub tag: usize,
     pub value: Value,
 }

@@ -271,7 +271,8 @@ impl Vm<'_> {
         (self.fibers.xfer, self.fibers.xfer_err) = (args, exc);
         self.fiber_switch_raw(to);
         self.fiber_reap();
-        if let Some(e) = self.fibers.xfer_err.take() {
+        if let Some(mut e) = self.fibers.xfer_err.take() {
+            self.cause_here(&mut e);
             return Err(e);
         }
         let args = std::mem::take(&mut self.fibers.xfer);

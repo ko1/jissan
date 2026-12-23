@@ -5,23 +5,11 @@
 class UncaughtThrowError < ArgumentError
   attr_reader :tag, :value
 
-  def initialize(tag, value, msg)
+  def initialize(tag, value, *rest)
     @tag = tag
     @value = value
-    super(msg)
+    super(*rest)
   end
-end
-
-class ThrowSignal < Exception
-  attr_reader :tag, :value
-
-  def initialize(tag, value)
-    @tag = tag
-    @value = value
-    super("throw")
-  end
-
-  TAGS = []
 end
 
 class SystemExit < Exception
@@ -177,6 +165,7 @@ module Kernel
       $stderr.puts msg
       raise SystemExit.new(1, msg)
     end
+    $stderr.print $!.full_message(highlight: false) if $!
     raise SystemExit.new(1, "exit")
   end
 
@@ -188,23 +177,6 @@ module Kernel
     raise TypeError, "can't convert #{secs.class} into time interval" unless secs.is_a?(Numeric)
     raise ArgumentError, "time interval must not be negative" if secs < 0
     __sleep(secs.to_f)
-  end
-
-  def catch(tag = Object.new)
-    ThrowSignal::TAGS.push(tag)
-    begin
-      yield tag
-    rescue ThrowSignal => e
-      raise unless e.tag.equal?(tag)
-      e.value
-    ensure
-      ThrowSignal::TAGS.pop
-    end
-  end
-
-  def throw(tag, value = nil)
-    raise UncaughtThrowError.new(tag, value, "uncaught throw #{tag.inspect}") unless ThrowSignal::TAGS.any? { |t| t.equal?(tag) }
-    raise ThrowSignal.new(tag, value)
   end
 
   def printf(*args)

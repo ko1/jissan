@@ -28,7 +28,7 @@
 use crate::code::{ClassDef, Code, CodeRef, Op, SendSite, SiteBlock, code_ref};
 use crate::compile::{CompileState, FuncInfo, Unit};
 use crate::shape::{ShapeId, Shapes};
-use crate::heap::{ArrayBuf, BindingData, Config as HeapConfig, ExceptionData, External, Heap, Jump, Kind as HeapKind, MethodData, Pending, Place, ProcData, StrBuf};
+use crate::heap::{ArrayBuf, BindingData, Config as HeapConfig, ExceptionData, External, Heap, Jump, JumpKind, Kind as HeapKind, MethodData, Pending, Place, ProcData, StrBuf};
 use crate::insn::{BLOCK_GIVEN, BinaryOp, CheckMatchType, DefinedType, FuncId, NOT, Sym, intern};
 use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
 use std::collections::HashMap;
@@ -124,6 +124,9 @@ pub struct RubyError {
     obj: Option<Value>,
     /// NameError#name and #receiver, set on the object when it is made (no GC point in between).
     extra: Option<(Sym, Value)>,
+    /// `$!` where it was raised (nil if none), the `cause` of the object when it is made: by
+    /// then `$!` may have been set back.
+    cause: Value,
     pub(crate) jump: Option<Jump>,
     /// The frames it has been through, innermost first.
     backtrace: Vec<Place>,
@@ -138,16 +141,20 @@ impl RubyError {
 
 pub type Result<T = Value> = std::result::Result<T, Box<RubyError>>;
 
-pub fn err<T>(class: ClassId, msg: impl Into<String>) -> Result<T> { Err(Box::new(RubyError { class, msg: msg.into(), obj: None, extra: None, jump: None, backtrace: Vec::new() })) }
+pub fn err<T>(class: ClassId, msg: impl Into<String>) -> Result<T> { Err(Box::new(RubyError { class, msg: msg.into(), obj: None, extra: None, cause: Value::NIL, jump: None, backtrace: Vec::new() })) }
 
 /// A NameError / NoMethodError with its `name` and `receiver`.
 pub fn err_named<T>(class: ClassId, msg: impl Into<String>, name: Sym, recv: Value) -> Result<T> {
-    Err(Box::new(RubyError { class, msg: msg.into(), obj: None, extra: Some((name, recv)), jump: None, backtrace: Vec::new() }))
+    Err(Box::new(RubyError { class, msg: msg.into(), obj: None, extra: Some((name, recv)), cause: Value::NIL, jump: None, backtrace: Vec::new() }))
 }
 
-fn jump<T>(is_break: bool, tag: usize, value: Value) -> Result<T> {
-    let msg = if is_break { "break from proc-closure" } else { "unexpected return" };
-    Err(Box::new(RubyError { class: ClassId::JUMP, msg: msg.into(), obj: None, extra: None, jump: Some(Jump { is_break, tag, value }), backtrace: Vec::new() }))
+fn jump<T>(kind: JumpKind, tag: usize, value: Value) -> Result<T> {
+    let msg = match kind {
+        JumpKind::Break => "break from proc-closure",
+        JumpKind::Return => "unexpected return",
+        JumpKind::Throw => "throw",
+    };
+    Err(Box::new(RubyError { class: ClassId::JUMP, msg: msg.into(), obj: None, extra: None, cause: Value::NIL, jump: Some(Jump { kind, tag, value }), backtrace: Vec::new() }))
 }
 
 /// The handle of a block on `Vm::blocks`.
@@ -545,6 +552,8 @@ pub struct Uncaught {
     pub class: String,
     pub msg: String,
     pub backtrace: Vec<String>,
+    /// Its cause, the cause's cause, ...
+    pub causes: Vec<Uncaught>,
     /// The status of an uncaught SystemExit: the process ends with it, nothing is printed.
     pub exit_status: Option<i32>,
 }
@@ -589,6 +598,9 @@ pub(crate) struct Ctx {
     /// `$!`: the exception of the innermost `rescue` clause running, or nil (not in
     /// `Vm::globals`; CRuby keeps it in the execution context too).
     errinfo: Value,
+    /// The `catch`es running, innermost last: (the tag, a number of its own).  Per fiber: a
+    /// `throw` does not reach another fiber's.
+    catches: Vec<(Value, usize)>,
     /// `$~`: the last match of this fiber (regexp_stub.rs; CRuby keeps it per method frame).
     pub(crate) last_match: Value,
     /// The objects that `inspect`, `==`, `hash`, ... are walking (builtins.rs `rec_enter`), in
@@ -626,6 +638,7 @@ impl Ctx {
             c.forward(v);
         }
         c.forward(&mut self.errinfo);
+        self.catches.iter_mut().for_each(|t| c.forward(&mut t.0));
         c.forward(&mut self.last_match);
         for b in &mut self.blocks {
             c.forward(&mut b.self_v);
@@ -896,6 +909,13 @@ impl<'p> Vm<'p> {
         self.visibility.insert((class, intern(name)), Visibility::Private);
     }
 
+    /// `def_private` of what is defined after the program started (`ext_natives`): not in place of the program's own.
+    pub(crate) fn def_private_late(&mut self, class: ClassId, name: &str, arity: i32, f: Builtin) {
+        if !self.user_defs.contains_key(&(class, intern(name))) {
+            self.def_private(class, name, arity, f);
+        }
+    }
+
     /// Appends the tables of `u` (numbered after those there: one `CompileState` compiled all) to
     /// the VM's.
     pub fn add_unit(&mut self, u: &'p Unit) {
@@ -956,11 +976,13 @@ impl<'p> Vm<'p> {
         }
         // Read before the at_exit blocks: a collection there moves the exception object.
         let mut status = self.system_exit_status(&r);
+        let mut causes = self.uncaught_causes(&r);
         // at_exit blocks run before the uncaught error is reported (as CRuby); an error in one replaces `r`.
         if self.globals.contains_key(&intern("$__at_exit")) {
             if let Err(e) = self.send(Value::NIL, intern("__run_at_exit"), &[], 0) {
                 r = Err(e);
                 status = self.system_exit_status(&r);
+                causes = self.uncaught_causes(&r);
             }
         }
         self.out.flush().ok();
@@ -969,8 +991,27 @@ impl<'p> Vm<'p> {
         r.map_err(|e| {
             let class = if e.jump.is_some() { "LocalJumpError".to_string() } else { self.classes[e.class.0 as usize].name.clone() };
             let backtrace = e.backtrace.iter().map(|p| self.place_string(p)).collect();
-            Uncaught { class, msg: e.msg, backtrace, exit_status: status }
+            Uncaught { class, msg: e.msg, backtrace, causes, exit_status: status }
         })
+    }
+
+    /// The causes of an uncaught exception, each the cause of the one before.
+    fn uncaught_causes(&self, r: &std::result::Result<Value, Box<RubyError>>) -> Vec<Uncaught> {
+        let Err(e) = r else { return Vec::new() };
+        let cause = |v| self.get_ivar(v, crate::builtins::cause_sym());
+        let mut seen: Vec<Value> = e.obj.into_iter().collect();
+        let mut c = e.obj.map_or(e.cause, cause);
+        let mut out = Vec::new();
+        while let Some(d) = self.heap.external::<ExceptionData>(c) {
+            if seen.contains(&c) {
+                break;
+            }
+            let class = self.class_name(self.real_class(self.heap.class(c))).to_string();
+            out.push(Uncaught { class, msg: d.msg.clone(), backtrace: d.backtrace.iter().map(|p| self.place_string(p)).collect(), causes: Vec::new(), exit_status: None });
+            seen.push(c);
+            c = cause(c);
+        }
+        out
     }
 
     /// The status of an uncaught SystemExit.
@@ -1179,6 +1220,7 @@ impl<'p> Vm<'p> {
             }
         }
         c.forward(&mut self.ec.errinfo);
+        self.ec.catches.iter_mut().for_each(|t| c.forward(&mut t.0));
         c.forward(&mut self.ec.last_match);
         for (i, class) in self.classes.iter_mut().enumerate() {
             if !weak(i) {
@@ -2116,6 +2158,10 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn ext_defines(&self, mid: Sym) -> bool {
         let name = mid.name();
+        // `ext_natives` has them, not ext.rb.
+        if matches!(name.as_str(), "catch" | "throw") {
+            return true;
+        }
         // `  def name` or `  alias name old`
         include_str!("ext.rb").lines().any(|l| l.strip_prefix("  def ").or_else(|| l.strip_prefix("  alias ")).is_some_and(|r| r.strip_prefix(name.as_str()).is_some_and(|t| t.is_empty() || t.starts_with(['(', ' ']))))
     }
@@ -2992,7 +3038,7 @@ impl<'p> Vm<'p> {
 
     /// The exception as a Ruby value, for a handler.
     fn exception_value(&mut self, e: RubyError) -> Value {
-        let RubyError { class, msg, obj, extra, jump, backtrace } = e;
+        let RubyError { class, msg, obj, extra, cause, jump, backtrace } = e;
         match obj {
             Some(v) => {
                 if let Some(d) = self.heap.external_mut::<ExceptionData>(v) {
@@ -3002,10 +3048,14 @@ impl<'p> Vm<'p> {
             }
             None => {
                 let data = ExceptionData { msg, backtrace, jump };
-                match extra {
-                    Some((name, recv)) => self.new_exception(class, data, &[(intern("name"), Value::symbol(name)), (intern("receiver"), recv)]),
-                    None => self.new_exception(class, data, &[]),
+                let mut ivars = Vec::new();
+                if let Some((name, recv)) = extra {
+                    ivars.extend([(intern("name"), Value::symbol(name)), (intern("receiver"), recv)]);
                 }
+                if cause != Value::NIL {
+                    ivars.push((crate::builtins::cause_sym(), cause));
+                }
+                self.new_exception(class, data, &ivars)
             }
         }
     }
@@ -3177,9 +3227,9 @@ impl<'p> Vm<'p> {
     /// What `raise v` raises: an exception object.
     pub(crate) fn error_from(&self, v: Value) -> Box<RubyError> {
         if let Some(d) = self.heap.external::<ExceptionData>(v) {
-            return Box::new(RubyError { class: self.real_class(self.heap.class(v)), msg: d.msg.clone(), obj: Some(v), extra: None, jump: d.jump, backtrace: d.backtrace.clone() });
+            return Box::new(RubyError { class: self.real_class(self.heap.class(v)), msg: d.msg.clone(), obj: Some(v), extra: None, cause: Value::NIL, jump: d.jump, backtrace: d.backtrace.clone() });
         }
-        Box::new(RubyError { class: ClassId::TYPE_ERROR, msg: "exception class/object expected".into(), obj: None, extra: None, jump: None, backtrace: Vec::new() })
+        Box::new(RubyError { class: ClassId::TYPE_ERROR, msg: "exception class/object expected".into(), obj: None, extra: None, cause: Value::NIL, jump: None, backtrace: Vec::new() })
     }
 
     // --- calls
@@ -3846,7 +3896,7 @@ impl<'p> Vm<'p> {
         let j = e.jump.as_mut().unwrap();
         let b = self.ec.blocks[j.tag & !UNRESOLVED_BREAK];
         if b.lambda {
-            j.is_break = false;
+            j.kind = JumpKind::Return;
             j.tag = self.cur().home as usize;
         } else if b.brk == NO_BLOCK {
             *e = err::<()>(ClassId::LOCAL_JUMP_ERROR, "break from proc-closure").unwrap_err();
@@ -4003,6 +4053,29 @@ impl<'p> Vm<'p> {
         (target, Args { argc: a.argc - 1, ..a })
     }
 
+    /// `v`, given to a handler, is a `Jump` and not an exception.
+    fn is_jump(&self, v: Value) -> bool { v.is_object() && self.heap.class(v) == ClassId::JUMP }
+
+    /// `Kernel#catch(tag) { }`: calls the block with the tag; a `throw` to it is the value.
+    pub(crate) fn catch_tag(&mut self, a: &Args, tag: Value) -> Result {
+        let depth = self.ec.catches.len();
+        let id = self.next_frame() as usize;
+        self.ec.catches.push((tag, id));
+        let r = self.yield_block(a, &[tag]);
+        self.ec.catches.truncate(depth);
+        match r {
+            Err(e) if e.jump.is_some_and(|j| j.kind == JumpKind::Throw && j.tag == id) => Ok(e.jump.unwrap().value),
+            r => r,
+        }
+    }
+
+    /// `Kernel#throw`: leaves for the innermost `catch` of the same object `tag`; None: there
+    /// is none in this fiber.
+    pub(crate) fn throw_tag(&self, tag: Value, value: Value) -> Option<Result> {
+        let &(_, id) = self.ec.catches.iter().rev().find(|c| c.0 == tag)?;
+        Some(jump(JumpKind::Throw, id, value))
+    }
+
     /// After a call that was given the block `blk` it pushed: drops the block; `break` in it is
     /// the value of the call.
     #[cold]
@@ -4010,7 +4083,7 @@ impl<'p> Vm<'p> {
     fn after_block_call(&mut self, v: Result, blk: Blk) -> Result {
         self.ec.blocks.truncate(blk as usize);
         match v {
-            Err(e) if e.jump.is_some_and(|j| j.is_break && j.tag == blk as usize) => Ok(e.jump.unwrap().value),
+            Err(e) if e.jump.is_some_and(|j| j.kind == JumpKind::Break && j.tag == blk as usize) => Ok(e.jump.unwrap().value),
             v => v,
         }
     }
@@ -4052,6 +4125,9 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn check_match(&mut self, kind: CheckMatchType, target: usize, pattern: usize, top: usize) -> Result {
+        if kind == CheckMatchType::Jump {
+            return Ok(Value::bool(self.is_jump(self.ec.regs[target])));
+        }
         let mut i = 0;
         // The Array and the target are read from their registers after each `===`.
         while let Some(&e) = self.array(self.ec.regs[pattern]).unwrap().get(i) {
@@ -4399,7 +4475,22 @@ impl<'p> Vm<'p> {
     /// `skip_top`).  A builtin's line is its caller's.
     #[cold]
     #[inline(never)]
-    fn fill_backtrace(&self, e: &mut RubyError, skip_top: bool) { e.backtrace = self.frame_places(skip_top); }
+    fn fill_backtrace(&self, e: &mut RubyError, skip_top: bool) {
+        e.backtrace = self.frame_places(skip_top);
+        // (CRuby's SystemStackError has none.)
+        if e.obj.is_none() && e.class != ClassId::SYSTEM_STACK_ERROR {
+            e.cause = self.ec.errinfo;
+        }
+    }
+
+    /// `e` came from another fiber and is raised here: `$!` is its cause if it has none.
+    pub(crate) fn cause_here(&mut self, e: &mut RubyError) {
+        match e.obj {
+            Some(v) => crate::builtins::set_cause(self, v, None).unwrap_or(()),
+            None if e.cause == Value::NIL => e.cause = self.ec.errinfo,
+            None => {}
+        }
+    }
 
     /// The places of the frames now, innermost first (`Kernel#caller_locations`, `fill_backtrace`).
     #[cold]
@@ -4482,7 +4573,7 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn unwind(&mut self, mut e: Box<RubyError>) -> std::result::Result<(), Result> {
-        if e.jump.is_some_and(|j| j.is_break && j.tag & UNRESOLVED_BREAK != 0) {
+        if e.jump.is_some_and(|j| j.kind == JumpKind::Break && j.tag & UNRESOLVED_BREAK != 0) {
             self.resolve_break(&mut e);
         }
         // Raised here: the frames are still those it was raised in.  (One raised before, and
@@ -4506,8 +4597,8 @@ impl<'p> Vm<'p> {
             }
             // `return` in a block of this method or in this lambda; `break` in its block.
             let value = match e.jump {
-                Some(j) if !j.is_break && fr.flags & IS_HOME != 0 && j.tag == fr.home as usize => Some(j.value),
-                Some(j) if j.is_break && fr.flags & PUSHED != 0 && j.tag == fr.blk as usize => Some(j.value),
+                Some(j) if j.kind == JumpKind::Return && fr.flags & IS_HOME != 0 && j.tag == fr.home as usize => Some(j.value),
+                Some(j) if j.kind == JumpKind::Break && fr.flags & PUSHED != 0 && j.tag == fr.blk as usize => Some(j.value),
                 _ => None,
             };
             match value {
@@ -4909,13 +5000,13 @@ impl<'p> Vm<'p> {
             }
             Op::CheckMatch(d, t, p, kind) => (d, self.check_match(kind, base + t as usize, base + p as usize, top)?),
             Op::Defined(d, what, recv, name) => (d, Value::bool(self.defined(what, reg!(recv), name, reg!(0)))),
-            Op::Break(v) => return jump(true, self.cur().own as usize | UNRESOLVED_BREAK, reg!(v)),
+            Op::Break(v) => return jump(JumpKind::Break, self.cur().own as usize | UNRESOLVED_BREAK, reg!(v)),
             Op::NonlocalReturn(v) => {
                 let home = self.cur().home;
                 if !self.ec.frames.iter().rev().any(|f| f.flags & IS_HOME != 0 && f.home == home) {
                     return err(ClassId::LOCAL_JUMP_ERROR, "unexpected return");
                 }
-                return jump(false, self.cur().home as usize, reg!(v));
+                return jump(JumpKind::Return, self.cur().home as usize, reg!(v));
             }
             Op::NewEnv(d, outer, size) => {
                 (d, self.new_env(reg!(outer), size as usize))
@@ -5031,7 +5122,10 @@ impl<'p> Vm<'p> {
                 None => (d, self.global_miss(name, top)?),
             },
             Op::SetGlobal(name, v) if name == self.errinfo_sym => {
-                self.ec.errinfo = reg!(v);
+                // (an `ensure` clause that a `break`, `return` or `throw` passes: no exception)
+                if !self.is_jump(reg!(v)) {
+                    self.ec.errinfo = reg!(v);
+                }
                 return Ok(false);
             }
             Op::SetGlobal(name, v) => {
