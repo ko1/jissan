@@ -300,8 +300,9 @@ What the implementation settled:
 * **A side exit** is `Exit { helper, arg, stores: [(slot, operand)] }`: the stub stores (as one
   parallel move; a value kept in memory at that very slot costs nothing), calls
   `helper(Pin::Vm, arg)` and returns the helper's result as the body's.  Guards with the same
-  exit and the same moves share one stub.  "Boxes to make" (3.1,
-  unboxed values) are not there yet: an exit can store integers only.
+  exit and the same moves share one stub.  A store may be an `F64` value ("boxes to make",
+  3.1; since jito3-float, docs/jit-opt.md 8): the helper finds the double in the saved
+  words and makes the Float.
 * **`call_jit`** takes the target as a value (an address) and two byte counts by which `rbx` and
   `r13` are advanced for the time of the call.  A direct, patchable `call rel32` is stage 3's.
 * **A patch point** is a 5-byte no-op; `Jit::patch` makes it `jmp rel32` to its exit's stub,
@@ -378,7 +379,7 @@ Registers that the interpreter expects to start nil (the dropped `lit nil`, desi
 are nil-filled at entry as the interpreter does (vm.rs:4106–4110), until root maps (4.2).
 
 Unboxed values (stage 5) never go to a VM slot unboxed: they spill to the native frame, are
-not roots, and a side exit boxes them.
+not roots, and a side exit boxes them (built for doubles: docs/jit-opt.md 8).
 
 ### 3.2 Stacks that do not move
 
@@ -578,7 +579,9 @@ Things that follow:
 * the heap base and anything derived from a reference (an object address, a `Vec` pointer) are
   dead after a call: the TOSSAN marks them as clobbered by calls, so the allocator cannot keep
   them;
-* a side exit that must box (stage 5) stores the heap values first, then allocates;
+* a side exit that must box (stage 5) stores the heap values first, then allocates
+  (`Vm::jit_exit_box`: after all the words are in the frame, and each Float is in its
+  register before the next is made; docs/jit-opt.md 8);
 * **liveness-based root maps** (design.md 7.3, docs/gc.md "Not yet") are an optimization on
   top, for the interpreter as much as for the JIT: with a map (pc -> live registers) per call
   site, frames need no nil-fill (6 of 52.5 instructions in the model; 8 fixed stores in
@@ -949,7 +952,9 @@ value is needed as both is not hoisted, nor is one with a `FloatOrInterp`.
   8 instructions.  A value's double is kept (`Lower::dbl`) for the KASSAN blocks its block
   dominates, so a value is unboxed once on a path, and a `FloatArith`'s result not at all
   (its double is the one that was boxed).  Doubles live in xmm registers, across calls in
-  the native frame; they are no roots and no exit stores one.
+  the native frame; they are no roots.  (Since jito3-float an exit can store one: a
+  `FloatArith` result that only float ops and snapshots read is not boxed at all and does
+  not leave, docs/jit-opt.md 8.)
 * box (rb_float_new_inline): the bits rotated left by 3 plus their sign bit must end in 10
   (`rol 3; shr 63; add; lea -2; test 3`); the word of 2^-255 (which is 0.0's) leaves; the
   bits 0 give 0.0's word.  12 instructions on the way through, in two more TOSSAN blocks.
@@ -1057,8 +1062,9 @@ and the same places share a stub, as before.  garuby keeps a record per stub (`E
 an index into `Jit::exit_consts`).  `Vm::jit_exit` reads every place, then writes the
 registers (the stores are parallel: a value may be in another's register).  The `EXIT_EXC`
 exit is a record with no pc.  New `unsafe`: J4d, the saved words as a slice (docs/unsafe.md).
-Not there: values in xmm registers (stage 5 (d): the tail would save them too), frames
-other than 0.
+Not there: frames other than 0.  Values in xmm registers and doubles in the native frame
+are places since jito3-float (`Place::Xmm`, `StackF64`; `SAVED_WORDS` is 24: the seven
+integer registers, a word of padding, xmm0-15; docs/jit-opt.md 8).
 
 **The profile (C8).**  `Jit::profile` is a byte per send site, written by `Vm::opt_send` (the
 send of a binary `opt_*` op, i.e. what is left when the op's own case in `run` did not

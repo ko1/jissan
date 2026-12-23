@@ -11,7 +11,7 @@
 use jissan::tossan::*;
 use jissan::live::Liveness;
 use jissan::x64::asm::*;
-use jissan::{Code, Jit, Options, Place, SAVED_WORDS};
+use jissan::{Code, Jit, Options, Place, SAVED_WORDS, XMM_WORD};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -117,7 +117,8 @@ extern "sysv64" fn exit_helper(vm: u64, stub: u64, saved: *const u64) -> u64 {
             let v = match p {
                 // the words the stub's code pushed, and the native frame above them
                 Place::Reg(n) => unsafe { *saved.add(n as usize) },
-                Place::Stack(k) => unsafe { *saved.add(SAVED_WORDS + k as usize) },
+                Place::Stack(k) | Place::StackF64(k) => unsafe { *saved.add(SAVED_WORDS + k as usize) },
+                Place::Xmm(n) => unsafe { *saved.add(XMM_WORD + n as usize) },
                 Place::Slot(s) => w.slots[s as usize].get(),
                 Place::Imm(i) => i as u64,
                 Place::Pin(Pin::Vm) => vm,

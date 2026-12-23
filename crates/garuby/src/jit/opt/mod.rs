@@ -9,6 +9,7 @@ use std::fmt;
 mod dce;
 mod fold;
 mod redef;
+mod repr;
 mod types;
 
 /// What the passes did to a function.
@@ -22,10 +23,12 @@ pub struct Stats {
     pub folded: u32,
     /// Values and snapshots nothing reads, removed.
     pub dead: u32,
+    /// Float results kept as doubles, with no word.
+    pub doubles: u32,
 }
 
 impl fmt::Display for Stats {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "types -{}, redef -{}, folded {}, dead -{}", self.type_guards, self.redef_guards, self.folded, self.dead) }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "types -{}, redef -{}, folded {}, dead -{}, doubles {}", self.type_guards, self.redef_guards, self.folded, self.dead, self.doubles) }
 }
 
 /// `patchable`: the body's redefinition guards will be patch points (`redef`).
@@ -40,7 +43,8 @@ pub fn run(k: &mut Kfunc, patchable: bool) -> Stats {
         (0, 0)
     };
     let dead = dce::run(k);
-    Stats { type_guards, redef_guards, folded, dead }
+    let doubles = repr::run(k);
+    Stats { type_guards, redef_guards, folded, dead, doubles }
 }
 
 /// Keeps the instructions of `b` marked in `keep` (and their lines).  Returns how many went.
@@ -61,7 +65,7 @@ fn retain(b: &mut BlockData<Kassan>, keep: &[bool]) -> u32 {
 mod tests {
     use super::*;
     use crate::insn::BinaryOp;
-    use crate::jit::kassan::{Arith, Cmp, Entry, Num, Place, Snap, verify};
+    use crate::jit::kassan::{Arith, Cmp, Entry, Num, Place, Repr, Snap, verify};
     use bassan::{ArgList, Block, Edge, Func, Term, Value};
 
     const FLO: u64 = 0x8000_0000_0000_0002; // 0.0
@@ -95,7 +99,7 @@ mod tests {
         }
         fn done(self, nv: u32) -> Kfunc {
             let f = Func { name: "t".to_string(), blocks: self.blocks, pool: self.pool, num_values: nv };
-            let k = Kfunc { f, snaps: self.snaps, reg: (0..nv).collect(), nregs: nv, frame: nv, calls: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), yield_to: None, yields: Default::default() };
+            let k = Kfunc { f, snaps: self.snaps, reg: (0..nv).collect(), repr: vec![Repr::Word; nv as usize], nregs: nv, frame: nv, calls: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), yield_to: None, yields: Default::default() };
             assert_eq!(verify(&k), Ok(()), "{k}");
             k
         }
@@ -132,7 +136,7 @@ mod tests {
         // entered with a constant, stepped by fixnum_add: the guard and its snapshot go
         let (s, st) = opt(counter(1, 7), true);
         assert!(!s.contains("guard_fixnum") && !s.contains("v3 = snapshot") && s.contains("v7 = fixnum_add v2, v5 @v6"), "{s}");
-        assert_eq!(st, Stats { type_guards: 1, redef_guards: 0, folded: 0, dead: 1 });
+        assert_eq!(st, Stats { type_guards: 1, redef_guards: 0, folded: 0, dead: 1, doubles: 0 });
         // the back edge passes the interpreter's result: not known
         let (s, st) = opt(counter(1, 4), true);
         assert!(s.contains("guard_fixnum v2 @v3"), "{s}");
@@ -300,7 +304,7 @@ mod tests {
         let (s, st) = opt(t.done(14), true);
         assert!(s.contains("v4 = const 0x7") && s.contains("v6 = fixnum_add v5, v2 @v1") && s.contains(&format!("v9 = const {:#x}", f(3.0))), "{s}");
         assert!(!s.contains("v10 =") && !s.contains("v11 =") && !s.contains("v3 = const") && !s.contains("v7 = const") && s.contains("v2 = const") && s.contains("v13 = snapshot s1 [v0, v6]"), "{s}");
-        assert_eq!(st, Stats { type_guards: 0, redef_guards: 0, folded: 2, dead: 5 });
+        assert_eq!(st, Stats { type_guards: 0, redef_guards: 0, folded: 2, dead: 5, doubles: 0 });
         // a division nothing reads stays (a zero divisor raises); a product goes
         for (op, stays) in [(Arith::Div, true), (Arith::Mod, true), (Arith::Mul, false)] {
             let mut t = T::default();
@@ -326,5 +330,42 @@ mod tests {
         let (s, st) = opt(t.done(4), true);
         assert!(s.contains("v3 = fixnum_add v2, v2 @v1"), "{s}");
         assert_eq!(st.folded, 0);
+    }
+
+    /// A float result that float ops and snapshots alone read is a double, and its places
+    /// say so; one whose word something reads stays a word.
+    #[test]
+    fn doubles() {
+        use crate::jit::kassan::FloatOp;
+        let mul = |dst, a, b, s| Kassan::FloatArith { op: Arith::Mul, dst: v(dst), a: v(a), b: v(b), state: v(s) };
+        // v3 = v0 * v1; v4 = v3 * v0 (the interpreter reads it); v8 = v3 < v0; `word`: one more reader of v3
+        let build = |word: u32| {
+            let mut t = T::default();
+            let (s1, s2) = (t.snap(2, &[0, 1]), t.snap(5, &[0, 1, 3, 4]));
+            let i = t.interp(6, &if word == 1 { vec![4, 3] } else { vec![4] });
+            let s3 = t.snap(7, &[0, 3]);
+            let mut insts = vec![s1, gflo(0, 2), gflo(1, 2), mul(3, 0, 1, 2), mul(4, 3, 0, 2), s2, redef(BinaryOp::Plus, 5), i, s3, redef(BinaryOp::Lt, 7)];
+            if word == 2 {
+                let uses = t.list(&[0]);
+                insts.push(Kassan::FloatOrInterp { op: FloatOp::Arith(Arith::Add), bop: BinaryOp::Plus, dst: v(9), a: v(3), b: v(0), inst: 0, uses });
+            }
+            insts.push(Kassan::FloatCmp { op: Cmp::Lt, dst: v(8), a: v(3), b: v(0) });
+            let (a, b) = (t.edge(1, &if word == 3 { vec![3] } else { vec![0] }), t.edge(1, &[0]));
+            t.block(&[0, 1], insts, Term::Branch { cond: v(8), to: [a, b] });
+            t.block(&[10], vec![], Term::Return(v(10)));
+            t.done(11)
+        };
+        let mut k = build(0);
+        let st = run(&mut k, true);
+        assert_eq!(verify(&k), Ok(()), "{k}");
+        let s = k.to_string();
+        assert_eq!(st.doubles, 1, "{s}");
+        assert_eq!((k.repr[3], k.repr[4]), (Repr::Double, Repr::Word));
+        assert!(s.contains("[r0 <- #0, r1 <- #1, r3 <- double #2, r4 <- #3]") && s.contains("[r0 <- #0, r3 <- double #1]"), "{s}");
+        // the interpreter, an op that may be the interpreter's, an edge
+        for word in 1..=3 {
+            let (s, st) = opt(build(word), true);
+            assert!(st.doubles == 0 && !s.contains("double"), "{word}: {s}");
+        }
     }
 }

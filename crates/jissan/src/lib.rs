@@ -24,4 +24,4 @@ pub mod mem;
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use jit::{Code, Error, Jit, PatchSite};
-pub use x64::emit::{Options, Place, SAVED_WORDS, StubData};
+pub use x64::emit::{Options, Place, SAVED_WORDS, StubData, XMM_WORD};

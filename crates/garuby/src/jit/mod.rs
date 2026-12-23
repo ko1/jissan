@@ -62,9 +62,11 @@ pub struct ExitInfo {
     pub pc: u32,
     /// How often it was taken.
     pub count: u32,
-    /// Its stores: `len` of `Jit::exit_moves` from `moves`.
+    /// Its stores: `len` of `Jit::exit_moves` from `moves`, then `doubles` more whose places
+    /// hold doubles: their words are made after the others are stored (`Vm::jit_exit_box`).
     pub moves: u32,
     pub len: u16,
+    pub doubles: u16,
     /// The words of its body's native frame (above the saved registers).
     pub stack: u16,
     /// Its body (`Jit::entries`).
@@ -90,6 +92,10 @@ pub struct ExitMove {
     place: u32,
 }
 
+impl ExitMove {
+    pub(crate) fn same_place(&self, o: &ExitMove) -> bool { self.place == o.place }
+}
+
 /// `ExitMove::place`: the kind in the top 3 bits.
 const PLACE_REG: u32 = 0;
 const PLACE_STACK: u32 = 1;
@@ -98,6 +104,9 @@ const PLACE_SLOT: u32 = 2;
 const PLACE_IMM: u32 = 3;
 /// `Jit::exit_consts[n]`.
 const PLACE_CONST: u32 = 4;
+/// A double: in the saved float register `n`, in word `n` of the native frame.
+const PLACE_XMM: u32 = 5;
+const PLACE_FSTACK: u32 = 6;
 const PLACE_SHIFT: u32 = 29;
 
 /// What the cache misses of a send site saw (`Vm::jit_saw_class`): the classes of its
@@ -450,6 +459,8 @@ pub struct Jit {
     exit_consts: Vec<u64>,
     /// `jit_exit`'s values between reading and writing them.
     pub(crate) exit_buf: Vec<u64>,
+    /// The doubles that exits made words of: flonums, Float objects.
+    pub(crate) exit_boxed: (u64, u64),
     /// By function: the bodies made of it.
     pub(crate) bodies: Vec<u8>,
     /// By function: its next body has no guards before loops (`build`).
@@ -564,8 +575,12 @@ impl Jit {
                 pack(PLACE_CONST, n as u32)
             }
             jissan::Place::Pin(_) => Err("an exit stores a pinned register".to_string()),
+            jissan::Place::Xmm(n) => pack(PLACE_XMM, n as u32),
+            jissan::Place::StackF64(n) => pack(PLACE_FSTACK, n),
         }
     }
+
+    fn is_double(p: jissan::Place) -> bool { matches!(p, jissan::Place::Xmm(_) | jissan::Place::StackF64(_)) }
 
     /// The value at a place: `saved` is what the stub's code saved (`jissan::StubData`),
     /// `slot` reads a register of the frame.
@@ -573,7 +588,8 @@ impl Jit {
         let n = m.place & ((1 << PLACE_SHIFT) - 1);
         match m.place >> PLACE_SHIFT {
             PLACE_REG => saved[n as usize],
-            PLACE_STACK => saved[jissan::SAVED_WORDS + n as usize],
+            PLACE_STACK | PLACE_FSTACK => saved[jissan::SAVED_WORDS + n as usize],
+            PLACE_XMM => saved[jissan::XMM_WORD + n as usize],
             PLACE_SLOT => slot(n),
             PLACE_IMM => ((n as i32) << 3 >> 3) as i64 as u64,
             _ => self.exit_consts[n as usize],
@@ -882,7 +898,9 @@ impl<'p> Vm<'p> {
         let stack = u16::try_from(c.stack_slots).map_err(|_| "a native frame too large for an exit's record")?;
         for st in &c.stubs {
             let moves = self.jit.exit_moves.len() as u32;
-            for &(slot, p) in &st.moves {
+            // (the doubles last: `ExitInfo::doubles`)
+            let doubles = st.moves.iter().filter(|m| Jit::is_double(m.1)).count();
+            for &(slot, p) in st.moves.iter().filter(|m| !Jit::is_double(m.1)).chain(st.moves.iter().filter(|m| Jit::is_double(m.1))) {
                 let place = self.jit.place(p)?;
                 self.jit.exit_moves.push(ExitMove { slot, place });
             }
@@ -890,13 +908,14 @@ impl<'p> Vm<'p> {
                 EXIT_EXC => crate::code::NO_PC,
                 n => l.exits[n - 1],
             };
-            let len = u16::try_from(st.moves.len()).map_err(|_| "too many stores in an exit")?;
+            let len = u16::try_from(st.moves.len() - doubles).map_err(|_| "too many stores in an exit")?;
+            let doubles = u16::try_from(doubles).map_err(|_| "too many stores in an exit")?;
             // the body's number: `count_op` pushes it next
             let leave = match l.f.exits[st.exit.0 as usize].arg as usize {
                 EXIT_EXC => false,
                 n => l.leaves[n - 1],
             };
-            self.jit.exits.push(ExitInfo { pc, count: 0, moves, len, stack, entry: self.jit.entries.len() as u32, leave });
+            self.jit.exits.push(ExitInfo { pc, count: 0, moves, len, doubles, stack, entry: self.jit.entries.len() as u32, leave });
         }
         // What the body assumes is what the profile saw: an exit for it teaches nothing.
         for s in assumed {
@@ -958,6 +977,7 @@ impl<'p> Vm<'p> {
         s += &format!("jit: profile: the sends of {} opt ops ran\n", j.profile.iter().filter(|p| **p != 0).count());
         let records = j.exits.iter().filter(|e| e.pc != crate::code::NO_PC).count();
         s += &format!("jit: exits: {records} records, {} stores; {} side exits taken\n", j.exit_moves.len(), j.exits.iter().map(|e| e.count as u64).sum::<u64>());
+        s += &format!("jit: exits: {} records with doubles; doubles boxed at exits: {} as flonums, {} as Float objects\n", j.exits.iter().filter(|e| e.doubles != 0).count(), j.exit_boxed.0, j.exit_boxed.1);
         let (mut bytes, mut values, mut insts) = (0, 0, 0);
         for m in self.all_units().iter().flat_map(|u| &u.maps) {
             bytes += m.bytes();
