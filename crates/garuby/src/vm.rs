@@ -3172,6 +3172,9 @@ impl<'p> Vm<'p> {
         self.ec.regs[a.top().max(a.at + 1 + code.nparams as usize).min(a.at + frame)..a.at + frame].fill(Value::NIL);
         if code.rest_or_post {
             let given = self.ec.regs[a.at + 1..end].to_vec();
+            // Arguments past the parameters sit in registers that the body expects nil.
+            let past = (a.at + 1 + code.nparams as usize).min(a.at + frame);
+            self.ec.regs[past..a.top().clamp(past, a.at + frame)].fill(Value::NIL);
             self.lay_out_params(id, a.at, &given, keywords);
         } else {
             self.ec.regs[end..a.at + 1 + npos].fill(Value::UNDEF);
