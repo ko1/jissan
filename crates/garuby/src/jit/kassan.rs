@@ -77,7 +77,8 @@ pub enum Kassan {
     FixnumArith { op: Arith, dst: Value, a: Value, b: Value, state: Value },
     /// On two Fixnums: true or false.
     FixnumCmp { op: Cmp, dst: Value, a: Value, b: Value },
-    /// On two flonums (`Add`, `Sub`, `Mul`, `Div`).  Leaves by `state` if the result has no flonum.
+    /// On two flonums (`Add`, `Sub`, `Mul`, `Div`).  Leaves by `state` if the result has no
+    /// flonum, unless `dst` is a `Repr::Double`.
     FloatArith { op: Arith, dst: Value, a: Value, b: Value, state: Value },
     /// On two flonums: true or false.
     FloatCmp { op: Cmp, dst: Value, a: Value, b: Value },
@@ -101,6 +102,16 @@ pub enum Kassan {
     Interp { dst: Option<Value>, inst: u32, uses: ArgList },
 }
 
+/// How the lowering keeps a value (docs/jit-opt.md 4.4): chosen by a pass (`opt::repr`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Repr {
+    /// A tagged word.
+    Word,
+    /// A double and no word: a `FloatArith`'s result that only float ops and snapshots
+    /// read.  It need not have a flonum: its op does not leave.
+    Double,
+}
+
 /// Where a snapshot finds the value of a register.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Place {
@@ -109,7 +120,8 @@ pub enum Place {
     /// These bits.
     Const(u64),
     /// The `n`-th value of the list, a `FloatArith`'s result, as its double: the exit makes
-    /// the Float (a flonum or an object), after it stored the other registers.
+    /// the Float (a flonum or an object), after it stored the other registers.  The only
+    /// place of a `Repr::Double` value.
     Double(u32),
 }
 
@@ -180,6 +192,8 @@ pub struct Kfunc {
     pub snaps: Vec<Snap>,
     /// The register of each value, or `NO_REG`.
     pub reg: Vec<u32>,
+    /// By value.
+    pub repr: Vec<Repr>,
     /// The registers of the frame.
     pub nregs: u32,
     /// The frame's size (registers and environment): a callee's registers start there.
@@ -335,9 +349,10 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
     let f = &k.f;
     let mut errs = Vec::new();
     let nv = f.num_values as usize;
-    if k.reg.len() != nv {
-        return Err(vec![format!("{} registers for {nv} values", k.reg.len())]);
+    if k.reg.len() != nv || k.repr.len() != nv {
+        return Err(vec![format!("{} registers and {} representations for {nv} values", k.reg.len(), k.repr.len())]);
     }
+    let double = |v: Value| k.repr[v.index()] == Repr::Double;
     // 0: a block parameter or an interpreter's result (may be a heap reference), 1: a constant,
     // 2: a Fixnum, a flonum, true or false, 3: a snapshot, 4: not defined
     let mut kind = vec![4u8; nv];
@@ -391,7 +406,12 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                                             errs.push(format!("{at}: s{id} takes the double of #{v}, which is no float_* result"));
                                         }
                                     }
-                                    Place::Val(v) => named[v as usize] = true,
+                                    Place::Val(v) => {
+                                        named[v as usize] = true;
+                                        if double(vals.get(&f.pool)[v as usize]) {
+                                            errs.push(format!("{at}: s{id} takes the word of #{v}, which has none"));
+                                        }
+                                    }
                                     Place::Const(_) => {}
                                 }
                             }
@@ -439,6 +459,14 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                 Snapshot { vals: l, .. } | Interp { uses: l, .. } | Call { uses: l, .. } => l.get(&f.pool).iter().for_each(|v| value(*v)),
                 Const(..) | GuardNotRedefined { .. } | Leave { .. } => {}
             }
+            // A double has no word: float ops read it, and snapshots by `Place::Double`.
+            if !matches!(inst, Snapshot { .. } | FloatArith { .. } | FloatCmp { .. }) {
+                f.inst_uses(inst, &mut |v| {
+                    if double(v) {
+                        errs.push(format!("{at}: {v} is a double and its word is read"));
+                    }
+                });
+            }
             if matches!(inst, Leave { .. }) && (i + 1 != b.insts.len() || !matches!(b.term, Term::Unreachable)) {
                 errs.push(format!("{at}: a leave that does not end its block"));
             }
@@ -450,6 +478,9 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
         f.term_uses(&b.term, &mut |v| {
             if kind[v.index()] == 3 {
                 errs.push(format!("b{bi}: the terminator reads the snapshot {v}"));
+            }
+            if double(v) {
+                errs.push(format!("b{bi}: {v} is a double and the terminator reads its word"));
             }
         });
     }
@@ -476,6 +507,9 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
         }
     }
     for v in 0..nv {
+        if k.repr[v] == Repr::Double && !float[v] {
+            errs.push(format!("v{v} is a double and no float_* result"));
+        }
         if kind[v] == 0 && read[v] && k.reg[v] == NO_REG {
             errs.push(format!("v{v} may be a heap reference and has no register"));
         }
@@ -492,7 +526,8 @@ mod tests {
     fn func(insts: Vec<Kassan>, pool: Vec<Value>, reg: Vec<u32>) -> Kfunc {
         let b = BlockData { params: vec![Value(0)], insts, term: Term::Return(Value(0)), lines: Vec::new() };
         let f = Func { name: "t".to_string(), blocks: vec![b], pool, num_values: reg.len() as u32 };
-        Kfunc { f, snaps: vec![Snap { pc: 1, entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }] }], reg, nregs: 2, frame: 2, calls: Vec::new(), self_class: None, attrs: Default::default(), builtins: Default::default(), yield_to: None, yields: Default::default() }
+        let repr = vec![Repr::Word; reg.len()];
+        Kfunc { f, snaps: vec![Snap { pc: 1, entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }] }], reg, repr, nregs: 2, frame: 2, calls: Vec::new(), self_class: None, attrs: Default::default(), builtins: Default::default(), yield_to: None, yields: Default::default() }
     }
     const VALS: ArgList = ArgList { start: 0, len: 1 };
     const NONE: ArgList = ArgList { start: 0, len: 0 };
@@ -547,6 +582,36 @@ mod tests {
         k.snaps[0].entries = vec![Entry { frame: 0, slot: 2, place: Place::Val(1) }];
         let e = errs(&k);
         assert!(e.contains("names r2 of 2 registers") && e.contains("names value #1 of 1") && e.contains("a value without a place"), "{e}");
+    }
+
+    #[test]
+    fn doubles() {
+        // v2 = v0 * v0 under s0, which says nothing of it; then a snapshot that takes its double
+        let guards = vec![snap(), GuardFlonum { v: Value(0), state: Value(1) }];
+        let mul = FloatArith { op: Arith::Mul, dst: Value(2), a: Value(0), b: Value(0), state: Value(1) };
+        let build = |place: Place, repr: Repr, more: Vec<Kassan>| {
+            let s = Snapshot { dst: Value(3), id: 1, vals: ArgList { start: 1, len: 2 } };
+            let mut k = func([guards.clone(), vec![mul.clone(), s, GuardFixnum { v: Value(0), state: Value(3) }], more].concat(), vec![Value(0), Value(0), Value(2)], vec![0, NO_REG, 1, NO_REG, 1]);
+            k.snaps.push(Snap { pc: 2, entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }, Entry { frame: 0, slot: 1, place }] });
+            k.repr[2] = repr;
+            k
+        };
+        let cmp = FloatCmp { op: Cmp::Lt, dst: Value(4), a: Value(2), b: Value(0) };
+        let k = build(Place::Double(1), Repr::Double, vec![cmp.clone()]);
+        assert_eq!(errs(&k), "");
+        assert!(k.to_string().contains("s1: pc 2 [r0 <- #0, r1 <- double #1]"), "{k}");
+        // a value with a word may be taken as its double too
+        assert_eq!(errs(&build(Place::Double(1), Repr::Word, vec![cmp])), "");
+        let e = errs(&build(Place::Val(1), Repr::Double, vec![]));
+        assert!(e.contains("s1 takes the word of #1, which has none"), "{e}");
+        let e = errs(&build(Place::Double(0), Repr::Word, vec![]));
+        assert!(e.contains("s1 takes the double of #0, which is no float_* result") && e.contains("a value without a place"), "{e}");
+        let e = errs(&build(Place::Double(1), Repr::Double, vec![Interp { dst: None, inst: 0, uses: ArgList { start: 2, len: 1 } }]));
+        assert!(e.contains("v2 is a double and its word is read"), "{e}");
+        let mut k = build(Place::Double(1), Repr::Word, vec![]);
+        k.repr[0] = Repr::Double;
+        let e = errs(&k);
+        assert!(e.contains("v0 is a double and no float_* result") && e.contains("v0 is a double and the terminator reads its word"), "{e}");
     }
 
     #[test]

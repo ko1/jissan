@@ -9,7 +9,7 @@
 //! of the records of its stubs (`Jit::exits`).  The body returns the frame's value, `CONT` (the interpreter goes on
 //! with the frame on top, at its pc) or `EXC`.
 
-use super::kassan::{Arith, Callee, Cmp, FloatOp, Kassan, Kfunc, Num, Place, RecvGuard};
+use super::kassan::{Arith, Callee, Cmp, FloatOp, Kassan, Kfunc, Num, Place, RecvGuard, Repr};
 use super::{DIRECT_BINARY, EXC, EXIT_EXC, Helpers, MISS, STEP};
 use crate::code::{Code, LowerMap, NO_REG};
 use crate::value::Value as V;
@@ -837,8 +837,11 @@ impl Lower<'_> {
                 let e = self.exit(state)?;
                 let (x, y) = (self.unbox(a)?, self.unbox(y)?);
                 let r = self.f.ins(self.cur, Op::FBin(Self::fbin(op)?, x, y));
-                let d = self.box_float(r, self.reg(dst), Fail::Exit(e));
-                self.opnd[dst.index()] = Some(Opnd::Val(d));
+                // (a double: no word, so nothing to leave for)
+                if self.k.repr[dst.index()] == Repr::Word {
+                    let d = self.box_float(r, self.reg(dst), Fail::Exit(e));
+                    self.opnd[dst.index()] = Some(Opnd::Val(d));
+                }
                 self.dbl[dst.index()].push((self.kb, r));
             }
             Kassan::FloatCmp { op, dst, a, b: y } => {

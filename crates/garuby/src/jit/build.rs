@@ -672,5 +672,6 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
         }
     }
     let self_class = sites.self_class.filter(|_| b.spec);
-    Ok((Kfunc { f, snaps: b.snaps, reg, nregs: code.nregs, frame: code.frame, calls: b.calls, self_class, attrs: sites.attrs.clone(), builtins: sites.builtins.clone(), yield_to: sites.yield_to, yields: sites.yields.clone() }, b.assumed))
+    let repr = vec![super::kassan::Repr::Word; reg.len()];
+    Ok((Kfunc { f, snaps: b.snaps, reg, repr, nregs: code.nregs, frame: code.frame, calls: b.calls, self_class, attrs: sites.attrs.clone(), builtins: sites.builtins.clone(), yield_to: sites.yield_to, yields: sites.yields.clone() }, b.assumed))
 }
