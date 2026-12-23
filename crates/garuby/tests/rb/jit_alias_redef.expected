@@ -1,0 +1,36 @@
+[[:f1, 38], [:f1, 39]]
+[:new_f0, 1]
+[[:new_f0, 38], [:new_f0, 39]]
+[:f1, 2]
+[39, 40]
+[39, 40]
+2
+101
+[39, 40]
+[138, 139]
+-99
+101
+[-62, -61]
+[[:real, 38], [:real, 39]]
+[[:real, 38], [:real, 39]]
+[:b0, 1]
+[[:b0, 38], [:b0, 39]]
+[:b0, 2]
+[[:real, 38], [:real, 39]]
+[[:real, 38], [:real, 39]]
+[:real, 3]
+"private method 'name2' called for an instance of B"
+"undefined method 'name2' for an instance of B"
+[[:c, 38], [:c, 39]]
+[[:c, 38], [:c, 39]]
+[:c, 1]
+[:d_al, 1]
+[[:d_al, 38], [:d_al, 39]]
+[:m_al, [:c, 2]]
+[[:m_al, [:c, 38]], [:m_al, [:c, 39]]]
+[:single, 3]
+[[:single, 38], [:single, 39]]
+["IndexError: b[1, 0]", "ZeroDivisionError: divided by 0", "ZeroDivisionError: divided by 0", "ZeroDivisionError: divided by 0", "ZeroDivisionError: divided by 0", "ZeroDivisionError: divided by 0"]
+[[:tgt, 38], [:tgt, 39]]
+[:al2, 1]
+[[:al2, 38], [:al2, 39]]

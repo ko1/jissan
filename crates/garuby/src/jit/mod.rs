@@ -460,7 +460,8 @@ pub struct Jit {
     /// By function: a body was entered with `self` of another class than it assumed (the next
     /// assumes none).
     pub(crate) poly: Vec<bool>,
-    /// The native calls of the bodies not patched: (body, the receiver's class, the method's name).
+    /// The native calls of the bodies not patched: (body, the receiver's class, the name sent:
+    /// `Callee::name`, which is not the method's own for an alias).
     pub(crate) deps: Vec<(u32, u32, u32)>,
     /// (body, operator, the class's bit in `Vm::redefined`): a body whose typed ops are behind
     /// patch points.
@@ -499,7 +500,7 @@ pub struct Jit {
     /// How often the interpreter entered a body (`enter_jit`), and how often machine code had
     /// a frame run by a `run` of its own: one an op pushed, one that left its body, the thunk's
     /// (each may be a body's again: `run_jit`); how often `run_jit` called a body.
-    pub(crate) ran: [u64; 5],
+    pub(crate) ran: [u64; 6],
     /// `Vm::jit_yield`: the blocks it gave machine code to call, and those it left to the
     /// interpreter.
     pub(crate) yielded_by_helper: (u64, u64),
@@ -889,7 +890,7 @@ impl<'p> Vm<'p> {
         // What it assumes: its native calls (told of by `jit_methods_changed`), and the patch
         // points that end them.
         let entry = self.jit.entries.len() as u32;
-        self.jit.deps.extend(k.calls.iter().map(|c| (entry, c.class, c.mid)));
+        self.jit.deps.extend(k.calls.iter().map(|c| (entry, c.class, c.name)));
         if patch_redef {
             self.jit.redef_deps.extend(redef.iter().map(|&(op, bit)| (entry, op, bit)));
         }
@@ -946,7 +947,7 @@ impl<'p> Vm<'p> {
         let made: usize = j.fills.iter().map(|&n| n as usize).sum();
         s += &format!("jit: frame records: {} call sites; about {} made by helpers; {} functions whose callers write them\n", j.descs.iter().filter(|d| !d.block).count(), made, j.full.iter().filter(|f| **f).count());
         s += &format!("jit: yields: {} sites call the cell of the block they expect; the helper gave {} other blocks to call and left {} to the interpreter\n", j.descs.iter().filter(|d| d.block).count(), j.yielded_by_helper.0, j.yielded_by_helper.1);
-        s += &format!("jit: bodies entered by the interpreter's loop {} times, called for a frame Rust code pushed {} times; frames machine code had run by `run`: {} an op pushed, {} that left their body, {} called through the thunk\n", j.ran[0], j.ran[4], j.ran[1], j.ran[2], j.ran[3]);
+        s += &format!("jit: bodies entered by the interpreter's loop {} times, called for a frame Rust code pushed {} times ({} of them a block in a builtin's loop); frames machine code had run by `run`: {} an op pushed, {} that left their body, {} called through the thunk\n", j.ran[0], j.ran[4] + j.ran[5], j.ran[5], j.ran[1], j.ran[2], j.ran[3]);
         // The calls of `jit_op`, by the op's name, and the sites that made most.
         let mut by_op: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
         for &(f, pc, n) in &j.counted {
