@@ -383,3 +383,16 @@ p mine(A)
 def mixed(l) = l.map { |a| a.each { |x| x } }
 50.times { mixed([[1], [2]]) }
 p mixed([[1], { a: 1 }, 1..2])
+
+# 11. `self` of the block's frame when nothing in line read it: a set that adds a variable
+class Fresh
+  def each(a) = a.each { |x| @fresh = x if x == 9; x }
+  def map(a) = a.map { |x| @other = x if x == 9; x }
+  def times(n) = n.times { |x| @third = x if x == 9; x }
+  def none(a) = a.map { |x| x == 9 ? helper : x }
+  def helper = :mine
+end
+o = Fresh.new
+50.times { o.each([1]); o.map([1]); o.times(2); o.none([1]) }
+o.each([1, 9]); o.map([1, 9]); o.times(11)
+p o.instance_variables.map { |v| [v, o.instance_variable_get(v)] }, o.none([1, 9, 2]), nil.instance_variables

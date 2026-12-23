@@ -384,3 +384,14 @@ while j < 300
 end
 p top
 p [Y0.one(3) { |x| x }, Y0.one(nil) { |x| x }]
+
+# 13. `self` of the block's frame when nothing in line read it: a set that adds a variable
+class Fresh
+  def go(y, n) = y.up(n) { |i| @fresh = i if i == 9; i }
+  def call(y, n) = y.last(n) { |i| i == 9 ? helper : i }
+  def helper = :mine
+end
+o = Fresh.new
+50.times { o.go(Y0, 3); o.call(Y0, 3) }
+o.go(Y0, 11)
+p o.instance_variables, o.instance_variable_get(:@fresh), o.call(Y0, 10)
