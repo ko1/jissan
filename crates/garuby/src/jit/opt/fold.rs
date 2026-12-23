@@ -13,6 +13,7 @@ fn fixnum(op: Arith, a: u64, b: u64) -> Option<u64> {
         Arith::Mul => x.checked_mul(y)?,
         Arith::And => x & y,
         Arith::Or => x | y,
+        Arith::Xor => x ^ y,
         Arith::Div | Arith::Mod => return None,
     };
     V::fixnum(r).map(|v| v.raw())

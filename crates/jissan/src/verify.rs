@@ -114,6 +114,10 @@ impl V<'_> {
                     c => c,
                 }
             }
+            Op::AddMem(m, _) => {
+                self.mem(m)?;
+                None
+            }
             Op::Store(m, v, w) => {
                 self.mem(m)?;
                 if self.class(*v)? == F64 && *w != Width::W64 {

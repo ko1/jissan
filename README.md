@@ -77,8 +77,8 @@ A method, a block or a running loop is compiled after 30 calls or turns.  What i
   the interpreter saw, checks moved before loops, a loop entered while it runs (OSR), builtins
   such as `Math.sqrt` as instructions
 * **on KASSAN** (`jit/opt/`): type propagation, redundant redefinition checks, constant folding,
-  dead code, Floats kept out of their boxes (also around loops); inlining of methods is built
-  and about to be merged
+  dead code, Floats kept out of their boxes (also around loops), small methods inlined into
+  their callers
 * **KASSAN -> TOSSAN** (`jit/lower.rs`): instance variables, Array elements, captured variables
   and allocation in line; native calls of methods, blocks (`yield`) and `send(:name)`;
   redefinition checks as patch points

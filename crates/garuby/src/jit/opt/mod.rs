@@ -35,7 +35,7 @@ impl fmt::Display for Stats {
 pub fn run(k: &mut Kfunc, patchable: bool) -> Stats {
     let folded = fold::run(k);
     // (removing instructions leaves the blocks and their edges as they are)
-    let guards = k.f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Kassan::GuardFixnum { .. } | Kassan::GuardFlonum { .. } | Kassan::GuardNotRedefined { .. } | Kassan::GuardMethod { .. } | Kassan::NumToFloat { .. })));
+    let guards = k.f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Kassan::GuardFixnum { .. } | Kassan::GuardFlonum { .. } | Kassan::GuardNotRedefined { .. } | Kassan::GuardMethod { .. } | Kassan::GuardRoom { .. } | Kassan::NumToFloat { .. })));
     let (type_guards, redef_guards) = if guards {
         let cfg = Cfg::new(&k.f);
         (types::run(k, &cfg), redef::run(k, &cfg, patchable))
@@ -90,7 +90,7 @@ mod tests {
         /// `dst = snapshot [vals]`, each value in its own register.
         fn snap(&mut self, dst: u32, vals: &[u32]) -> Kassan {
             let entries = vals.iter().enumerate().map(|(i, &n)| Entry { frame: 0, slot: n, place: Place::Val(i as u32) }).collect();
-            self.snaps.push(Snap { pc: 1, entries });
+            self.snaps.push(Snap { pc: 1, frames: Vec::new(), entries });
             Kassan::Snapshot { dst: v(dst), id: self.snaps.len() as u32 - 1, vals: self.list(vals) }
         }
         fn interp(&mut self, dst: u32, uses: &[u32]) -> Kassan { Kassan::Interp { dst: Some(v(dst)), inst: 0, uses: self.list(uses) } }
@@ -100,7 +100,7 @@ mod tests {
         }
         fn done(self, nv: u32) -> Kfunc {
             let f = Func { name: "t".to_string(), blocks: self.blocks, pool: self.pool, num_values: nv };
-            let k = Kfunc { f, snaps: self.snaps, reg: (0..nv).collect(), repr: vec![Repr::Word; nv as usize], nregs: nv, frame: nv, calls: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), deps: self.deps, yield_to: None, yields: Default::default(), sym_sends: Default::default() };
+            let k = Kfunc { f, snaps: self.snaps, reg: (0..nv).collect(), repr: vec![Repr::Word; nv as usize], nregs: nv, frame: nv, window: nv + 1, depth: 0, after: Vec::new(), clones: Vec::new(), calls: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), deps: self.deps, yield_to: None, yields: Default::default(), sym_sends: Default::default() };
             assert_eq!(verify(&k), Ok(()), "{k}");
             k
         }

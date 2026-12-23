@@ -1,0 +1,287 @@
+//! Splicing a callee's KASSAN into its caller's (docs/jit-inline.md; O6).
+//!
+//! A **clone** is the KASSAN of a small method built for the class of its receiver
+//! (`build::Sites::clone`), with every call in it spliced already.  The `Call` becomes the
+//! patch point of the method, the receiver's guard and the room for the frames an exit may
+//! push, then a jump to the clone's blocks, whose returns jump to what followed the call.  No
+//! frame is made on the way.  The callee's parameters are the caller's values; its other
+//! values have their homes where its frame would be, after the caller's.
+//!
+//! A snapshot in the clone has the chain of frames (`Snap::frames`): the caller's registers as
+//! they are while the callee runs (`Kfunc::after`), and the callee's.
+//!
+//! An op with no form in line is a `Bail`: from there the callee is the interpreter's
+//! (`Finish`), and its value comes back to the caller's machine code.
+
+use super::kassan::{Callee, Entry, HeapOp, Kassan, Kfunc, Num, Place, RecvGuard, Repr, Snap, SnapFrame};
+use crate::code::NO_REG;
+use bassan::{ArgList, Block, BlockData, Cfg, Edge, Inst, Term, Value};
+use std::collections::HashMap;
+
+/// A callee has at most this many BASSAN instructions, its own clones not counted.
+pub const MAX_CALLEE: usize = 48;
+/// The clones of one body have at most this many together.
+pub const MAX_ADDED: usize = 480;
+/// Clones in clones: the frames an exit pushes at most.
+pub const MAX_DEPTH: usize = 3;
+/// Fewer entries of a clone for each time it was finished by the interpreter: it costs more
+/// than a call would (a call is about 17 instructions, a `Finish` 200 to 300).
+pub const MIN_RUNS: u64 = 16;
+/// The clones with a `Finish` that are counted (`Jit::clone_runs`), by the function called.
+pub const COUNTERS: usize = 1024;
+
+/// Cuts the blocks of a clone at their `Bail`s, and empties the blocks nothing reaches then.
+/// False: no way to a `return` is left.
+pub fn cut(k: &mut Kfunc) -> bool {
+    let mut any = false;
+    for b in &mut k.f.blocks {
+        if let Some(at) = b.insts.iter().position(|i| matches!(i, Kassan::Bail { .. })) {
+            b.insts.truncate(at + 1);
+            b.term = Term::Unreachable;
+            any = true;
+        }
+    }
+    if any {
+        prune(k);
+    }
+    k.f.blocks.iter().any(|b| matches!(b.term, Term::Return(_)))
+}
+
+/// Empties the blocks nothing reaches.
+fn prune(k: &mut Kfunc) {
+    let cfg = Cfg::new(&k.f);
+    for (bi, b) in k.f.blocks.iter_mut().enumerate() {
+        if !cfg.reachable(Block(bi as u32)) {
+            *b = BlockData { params: Vec::new(), insts: Vec::new(), term: Term::Unreachable, lines: Vec::new() };
+        }
+    }
+}
+
+/// How many `Bail`s are in `k`.
+pub fn bails(k: &Kfunc) -> u32 { k.f.blocks.iter().flat_map(|b| &b.insts).filter(|i| matches!(i, Kassan::Bail { .. })).count() as u32 }
+
+/// The bits of the constants of `k`.
+fn consts(k: &Kfunc) -> HashMap<Value, u64> {
+    k.f.blocks.iter().flat_map(|b| &b.insts).filter_map(|i| if let Kassan::Const(d, bits) = *i { Some((d, bits)) } else { None }).collect()
+}
+
+fn list(pool: &mut Vec<Value>, vals: &[Value]) -> ArgList {
+    let start = pool.len() as u32;
+    pool.extend_from_slice(vals);
+    ArgList { start, len: vals.len() as u32 }
+}
+
+/// Can `inst` of the clone be lowered with the constants its operands are?  (Its own
+/// instructions were built for values: a constant argument may be of another class.)
+fn takes(inst: &Kassan, uses: &[Value], bits: &dyn Fn(Value) -> Option<u64>) -> bool {
+    let small = |b: u64| Num::Fix.is(b) && ((b as i64) >> 1).unsigned_abs() <= 1 << 53;
+    match *inst {
+        Kassan::GuardFixnum { v, .. } => bits(v).is_none_or(|b| Num::Fix.is(b)),
+        Kassan::GuardFlonum { v, .. } => bits(v).is_none_or(|b| Num::Flo.is(b)),
+        Kassan::GuardIs { v, bits: b, .. } => bits(v).is_none_or(|x| x == b),
+        Kassan::GuardClass { v, guard, .. } => bits(v).is_none_or(|b| guard == RecvGuard::Fixnum && Num::Fix.is(b)),
+        Kassan::IntToFloat { v, .. } => bits(v).is_none_or(small),
+        Kassan::NumToFloat { v, .. } => bits(v).is_none_or(|b| small(b) || Num::Flo.is(b)),
+        Kassan::Heap { op, .. } => {
+            let index = |v: Value| bits(v).is_none_or(|b| Num::Fix.is(b) && b <= 1 << 24);
+            match op {
+                HeapOp::Aref { .. } | HeapOp::Aset => bits(uses[0]).is_none() && index(uses[1]),
+                HeapOp::Ltlt => bits(uses[0]).is_none_or(|b| Num::Fix.is(b)),
+                _ => bits(uses[0]).is_none(),
+            }
+        }
+        _ => true,
+    }
+}
+
+/// Splices the clone `ck` of the callee `c` for the `Call` at instruction `at` of block `bi`.
+/// `root`: `k` is the function compiled, not a clone itself; its `Bail`s become `Finish`es,
+/// and an entry of a clone with one is counted by this counter.  Err: why it cannot be; `k` is
+/// as it was.
+pub fn splice(k: &mut Kfunc, bi: usize, at: usize, c: &Callee, ck: &Kfunc, root: Option<u32>) -> Result<(), &'static str> {
+    let Kassan::Call { dst, call, uses, state, .. } = k.f.blocks[bi].insts[at] else { unreachable!("not a call") };
+    let args: Vec<Value> = uses.get(&k.f.pool).to_vec();
+    let params = &ck.f.blocks[0].params;
+    if params.len() != args.len() {
+        return Err("parameters");
+    }
+    let known = consts(k);
+    let recv = known.get(&args[0]).copied();
+    if recv.is_some_and(|b| !(c.guard == RecvGuard::Fixnum && Num::Fix.is(b))) {
+        return Err("a constant receiver");
+    }
+    // The clone's values: its parameters are the arguments, the others are new.
+    let nv = k.f.num_values;
+    let mut to: Vec<Value> = (0..ck.f.num_values).map(|v| Value(nv + v)).collect();
+    params.iter().zip(&args).for_each(|(p, a)| to[p.index()] = *a);
+    let own = consts(ck);
+    let of_param = |v: Value| params.iter().position(|p| *p == v).and_then(|i| known.get(&args[i]).copied());
+    let bits = |v: Value| own.get(&v).copied().or_else(|| of_param(v));
+    if !ck.f.blocks.iter().flat_map(|b| &b.insts).all(|i| takes(i, i.arg_list().map_or(&[], |l| l.get(&ck.f.pool)), &bits)) {
+        return Err("a constant argument of another class");
+    }
+
+    let off = k.frame;
+    let (nb, ns, nd) = (k.f.blocks.len() as u32, k.snaps.len() as u32, k.deps.len() as u32);
+    let cont = Block(nb + ck.f.blocks.len() as u32);
+    k.f.num_values += ck.f.num_values;
+    k.reg.extend(ck.reg.iter().map(|&r| if r == NO_REG { NO_REG } else { off + r }));
+    k.window = k.window.max(off + ck.window);
+    k.depth = k.depth.max(1 + ck.depth);
+    k.deps.extend(&ck.deps);
+    let after = k.after[call as usize].clone();
+    let me = SnapFrame { func: c.func, base: off, size: c.frame, owner: c.owner, mid: c.mid, cref: c.cref, ret_pc: c.pc + 1, dst: c.dst };
+
+    // A snapshot of the clone: the caller's frame under its frames.
+    let snap = |s: &Snap, vals: &[Value], outer: bool| -> (Snap, Vec<Value>) {
+        let mut frames = vec![me];
+        frames.extend(s.frames.iter().map(|f| SnapFrame { base: f.base + off, dst: f.dst + off, ..*f }));
+        let (mut entries, mut out): (Vec<Entry>, Vec<Value>) = (Vec::new(), Vec::new());
+        let mut put = |frame: u16, slot: u32, v: Value, b: Option<u64>| {
+            let place = match b {
+                Some(b) => Place::Const(b),
+                None => Place::Val(out.iter().position(|x| *x == v).unwrap_or_else(|| {
+                    out.push(v);
+                    out.len() - 1
+                }) as u32),
+            };
+            entries.push(Entry { frame, slot, place });
+        };
+        if outer {
+            for e in &after.entries {
+                match e.place {
+                    Place::Const(b) => put(0, e.slot, Value(0), Some(b)),
+                    Place::Val(n) | Place::Double(n) => put(0, e.slot, after.vals[n as usize], None),
+                }
+            }
+        }
+        // The interpreter reads `self` without an SSA use.
+        if !s.entries.iter().any(|e| e.frame == 0 && e.slot == 0) {
+            put(1, 0, args[0], recv);
+        }
+        for e in &s.entries {
+            match e.place {
+                Place::Const(b) => put(e.frame + 1, e.slot, Value(0), Some(b)),
+                Place::Val(n) | Place::Double(n) => put(e.frame + 1, e.slot, to[vals[n as usize].index()], of_param(vals[n as usize])),
+            }
+        }
+        (Snap { pc: s.pc, frames, entries }, out)
+    };
+
+    let read = {
+        let mut n = 0;
+        for b in &k.f.blocks {
+            b.insts.iter().for_each(|i| k.f.inst_uses(i, &mut |v| n += (v == dst) as u32));
+            k.f.term_uses(&b.term, &mut |v| n += (v == dst) as u32);
+        }
+        n + k.after.iter().map(|a| a.vals.contains(&dst) as u32).sum::<u32>() > 0
+    };
+    k.snaps.resize(k.snaps.len() + ck.snaps.len(), Snap::default());
+    let (mut counted, mut folded) = (false, false);
+    let mut blocks: Vec<BlockData<Kassan>> = Vec::with_capacity(ck.f.blocks.len() + 1);
+    for (i, b) in ck.f.blocks.iter().enumerate() {
+        let mut insts = Vec::with_capacity(b.insts.len());
+        // (the snapshot instruction before a `Bail`: its number in the clone, its values)
+        let mut last: Option<(u32, Vec<Value>)> = None;
+        for inst in &b.insts {
+            match inst {
+                Kassan::Snapshot { dst, id, vals } => {
+                    let vals = vals.get(&ck.f.pool).to_vec();
+                    let (s, out) = snap(&ck.snaps[*id as usize], &vals, true);
+                    k.snaps[(ns + id) as usize] = s;
+                    insts.push(Kassan::Snapshot { dst: to[dst.index()], id: ns + id, vals: list(&mut k.f.pool, &out) });
+                    last = Some((*id, vals));
+                    continue;
+                }
+                // (constants the splice made of arguments: proved by `takes`)
+                Kassan::GuardFixnum { v, .. } | Kassan::GuardFlonum { v, .. } | Kassan::GuardClass { v, .. } if bits(*v).is_some() => continue,
+                Kassan::Bail { .. } if root.is_some() => {
+                    let (id, vals) = last.take().ok_or("a bail without a snapshot")?;
+                    let (s, out) = snap(&ck.snaps[id as usize], &vals, false);
+                    let d = Value(k.f.num_values);
+                    k.f.num_values += 1;
+                    k.reg.push(c.dst);
+                    k.snaps.push(s);
+                    insts.push(Kassan::Finish { dst: d, id: k.snaps.len() as u32 - 1, vals: list(&mut k.f.pool, &out), counter: root.unwrap_or(0) });
+                    let args = if read { list(&mut k.f.pool, &[d]) } else { ArgList::default() };
+                    blocks.push(BlockData { params: b.params.iter().map(|p| to[p.index()]).collect(), insts: std::mem::take(&mut insts), term: Term::Jump(Edge { block: cont, args }), lines: Vec::new() });
+                    counted = true;
+                    break;
+                }
+                _ => {}
+            }
+            let mut inst = inst.clone();
+            if let Some(d) = inst.def_mut() {
+                *d = to[d.index()];
+            }
+            inst.operands_mut(&mut |v| *v = to[v.index()]);
+            if let Some(l) = inst.arg_list_mut() {
+                let vals: Vec<Value> = l.get(&ck.f.pool).iter().map(|v| to[v.index()]).collect();
+                *l = list(&mut k.f.pool, &vals);
+            }
+            if let Kassan::GuardMethod { dep, .. } = &mut inst {
+                *dep += nd;
+            }
+            insts.push(inst);
+        }
+        if blocks.len() > i {
+            continue;
+        }
+        let mut edge = |e: &Edge| {
+            let vals: Vec<Value> = e.args.get(&ck.f.pool).iter().map(|v| to[v.index()]).collect();
+            Edge { block: Block(nb + e.block.0), args: list(&mut k.f.pool, &vals) }
+        };
+        let term = match &b.term {
+            Term::Jump(e) => Term::Jump(edge(e)),
+            // (a branch on a constant argument)
+            Term::Branch { cond, to: e } => match bits(*cond) {
+                Some(b) => {
+                    folded = true;
+                    Term::Jump(edge(&e[!crate::value::Value::from_raw(b).truthy() as usize]))
+                }
+                None => Term::Branch { cond: to[cond.index()], to: [edge(&e[0]), edge(&e[1])] },
+            },
+            Term::BranchNil { cond, to: e } => match bits(*cond) {
+                Some(b) => {
+                    folded = true;
+                    Term::Jump(edge(&e[(b != crate::value::Value::NIL.raw()) as usize]))
+                }
+                None => Term::BranchNil { cond: to[cond.index()], to: [edge(&e[0]), edge(&e[1])] },
+            },
+            Term::Return(v) => Term::Jump(Edge { block: cont, args: if read { list(&mut k.f.pool, &[to[v.index()]]) } else { ArgList::default() } }),
+            Term::Unreachable => Term::Unreachable,
+            Term::Try { .. } => unreachable!("a clone with a try"),
+        };
+        let params = if i == 0 { Vec::new() } else { b.params.iter().map(|p| to[p.index()]).collect() };
+        blocks.push(BlockData { params, insts, term, lines: Vec::new() });
+    }
+    if let Some(b) = blocks.first_mut() {
+        b.params.clear();
+    }
+
+    // The call's block: up to the call, then what lets the clone run.
+    let rest = k.f.blocks[bi].insts.split_off(at);
+    let term = std::mem::replace(&mut k.f.blocks[bi].term, Term::Jump(Edge { block: Block(nb), args: ArgList::default() }));
+    let dep = k.deps.len() as u32;
+    k.deps.push((c.class, c.name));
+    let insts = &mut k.f.blocks[bi].insts;
+    insts.push(Kassan::GuardMethod { dep, state });
+    if c.guard != RecvGuard::SelfClass && recv.is_none() {
+        insts.push(Kassan::GuardClass { v: args[0], class: c.class, guard: c.guard, state });
+    }
+    if let Some(counter) = root {
+        insts.push(Kassan::GuardRoom { depth: 1 + ck.depth, state });
+        if counted {
+            insts.push(Kassan::CountRun { counter });
+        }
+    }
+    k.f.blocks.extend(blocks);
+    k.f.blocks.push(BlockData { params: if read { vec![dst] } else { Vec::new() }, insts: rest.into_iter().skip(1).collect(), term, lines: Vec::new() });
+    k.repr.resize(k.f.num_values as usize, Repr::Word);
+    k.clones.push((0, c.func, ck.f.blocks.iter().map(|b| b.insts.len() as u32).sum(), bails(ck)));
+    k.clones.extend(ck.clones.iter().map(|&(d, f, n, b)| (d + 1, f, n, b)));
+    if folded {
+        prune(k);
+    }
+    Ok(())
+}
