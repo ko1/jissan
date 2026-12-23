@@ -29,6 +29,8 @@ jissan でキーワードが操作より 3 つ多いのは、J3 が `pub unsafe 
 
 jit2-light（段 2）の前 79 → 後 87（+8 = `jit/enter.rs` のキーワード 4 行と先頭の doc コメント 1 行、`jit/mod.rs` の `allow` 1 行、`mem.rs` の `call` の 2 行）。jit2-gate（段 2 の第 2 回）の後 88（+1 = `jit/enter.rs` の J4d）。jit3-calls（段 3 の呼び出し）の後 93（+5 = `jit/enter.rs` のキーワード 5 行: J4a'・J4e・J4f・J4g・J4h）。jit3-calls 束 3（1-store frame と再定義 guard の patch point）の後も 93（増減なし。J4e の場所が変わっただけ）。jit3-builtin（段 3 の束 4・5: op ごとの helper）の後 95（+2 = `jit/enter.rs` のキーワード 2 行: J4i・J4j）。
 
+jit-inline（O6 の段 1〜3、docs/jit-inline.md 7）の前 102 → 後 102（`unsafe` は足していない。機械語から呼ぶ helper `jit_finish_clone` は `enter.rs` の `op_entries!` の行で、`unsafe` のキーワードは macro の中の既存の 1 つ〔J4j〕。生成コードが書く場所が 2 種増えた: clone の frame の register〔`rbx` からの固定 offset。`guard_room` が通った後の `Finish` の前だけで、初期化済みの範囲〕と `Vm` の固定 offset の計数〔`Jit::clone_runs`〕）。
+
 jito3-float（O3 の段 3・4: block 引数の double、Fixnum と flonum の混合、docs/jit-opt.md 9）の前 102 → 後 102（`unsafe` は足していない。機械語から呼ぶ helper `jit_new_float` / `jit_new_float_top` は `enter.rs` の `op_entries!` の行で、`unsafe` のキーワードは macro の中の既存の 1 つ）。
 
 jito3-float（O3 の段 1・2: exit が double を Float にする、docs/jit-opt.md 8）の前 102 → 後 102（`unsafe` は足していない。J4d の slice が 16 語長くなっただけで、長さは同じ `SAVED_WORDS` から来る。xmm の語は、その関数の stub に xmm の place が 1 つでもある時だけ tail が書く: 無い関数の exit の記録は xmm の語を読まない）。

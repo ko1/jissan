@@ -10,6 +10,9 @@ This extends [jit-opt.md 2 and 4.5](jit-opt.md) and [jit.md 3 and 5.6–5.14](ji
 The starting point is `ef740f8`. File names below are relative to
 `crates/garuby/src/` unless qualified. The bounds and costs are proposals.
 
+Merges 1–3 of section 5 are built (section 7: what is there, and where it differs from
+sections 2, 3 and 5).  Blocks and iterators (section 4) are not.
+
 ## 1. What exists
 
 | Part | What it records today | What O6 needs |
@@ -441,3 +444,99 @@ only moved the workload to another entry/compilation path.
 
 Checked by reading the source at `ef740f8` and the cited design records.
 O6's implementation, runtime semantics and performance remain to be checked.
+
+## 7. Merges 1–3 as built (jit-inline, 2026-12-23)
+
+**Files.**  `jit/inline.rs`: the splice, on KASSAN alone.  `jit/clone.rs` (a submodule of
+`vm`): which sends, the inline caches of a callee, the frames an exit pushes, `Finish`, giving
+a clone up.  `build.rs`: `Sites::clone` builds a function to be spliced.  `kassan.rs`:
+`Snap::frames`, `After`, the new instructions.  `GARUBY_JIT_INLINE=0` turns it off (so does
+`GARUBY_JIT_OPT=0`); `--jit-dump=kassan` has the function a third time, "inlined into", with the
+clones as a tree and the frames of each snapshot; `GARUBY_JIT_STATS` has the sends inlined, the
+exits before one and inside, the callees finished, and why the others were not (`=2`: by callee,
+and the ops that finished most).
+
+**What was counted first** (calls of Ruby methods of required parameters, by site, in the
+interpreter):
+
+| bench | such calls | in a small callee without a loop or a handler |
+|---|---|---|
+| Optcarrot, 180 frames | 68,815,021 | `wait_one_clock` 13.2M, `render_pixel` 11.0M (55 ops, too large), `update_address_line` 7.1M, `evaluate_sprites_*` 12.1M, `open_*` 7.2M, `fetch` 3.5M, `fetch_*` 5.7M, others: most of the rest |
+| nbody | 200,005 (and 49.0M `attr_*`, in line already) | none that is hot |
+| alloc_small | 2,001 | none |
+| blocks | 20,001 | none (blocks: section 4) |
+| binary_trees | 6,313,311 | all recursive |
+
+The hot callees read and write instance variables, Arrays and Fixnums; several have a branch
+that is seldom taken with an op that must have a frame (`Fiber.yield if ...`: 0.04 % of the calls).
+So two things were added to the plan: heap ops in a clone, and `Finish`.
+
+**A clone** is built by `build` with the receiver's class for `self`'s.  An instruction that
+would be `Interp` is instead
+
+* `Heap { op, uses, state }`: the usual case of an instance variable read or write, `attr_*`,
+  `a[i]`, `a[i] = v`, `a << x`, `size` / `length`, `!` of nil / true / false, the destructuring ops, by
+  the code of jit.md 5.14, whose other path is the exit by `state`, before anything was stored; or
+* `Bail { state }`: everything else.  A clone with one in its first block, or with no way to a
+  `return` left, is not made.
+
+Its own calls are spliced first, or there is no clone.  `cut` runs after the builder computed
+liveness, so an entry of a snapshot is what the interpreter reads, also past a `Bail`.
+
+**The splice** substitutes the arguments for the parameters, gives the other values the
+registers their frame would have (`Kfunc::window`), and puts before the clone `guard_method`
+(a patch point, with (class, name sent) in `Jit::deps`), `guard_class` (none for a receiver that is
+`self` of a body or of a clone made for its class) and `guard_room`.  A constant argument decides
+a branch on it; one of a class the clone's guards refuse stops the splice.  `Kfunc::after` has the
+caller's registers that are live after the call.
+
+**`Finish`** (not in the plan; section 6 put it off).  A `Bail` does not leave the body.
+Machine code stores the registers of the clone's frames, and `Vm::jit_finish_clone` pushes the
+frames, marks the outermost `ENTRY` and runs the interpreter until it returned; its value goes on
+in the caller's machine code, an exception takes the path of a native call's.  To the caller it
+is a call: live values are in their registers, effects end what the passes know.  So the caller
+needs no snapshot, and what a rare branch costs is one callee, not the rest of the caller.
+No value of a clone is alive after it, and there is no other GC point in a clone: `guard_class`
+of a class that immediates have calls a helper that only looks.  A `Repr::Double` never goes
+into a `Finish`.
+
+**Exits.**  `ExitInfo::chain` names the frames (`Jit::chains`, each list once) with a mask of the
+registers that no store reaches, which get nil (a double's too, until its Float is made).
+`jit_exit` reads all words, pushes the frames, writes, boxes with `sp` at the innermost frame's
+end, and leaves as before: `jit_leave` finishes a native frame up to the physical `ENTRY`.  An exit
+without a chain does what it did.  One double may be in registers of two frames: one Float is made.
+
+**`guard_room`** is one compare for the deepest clone of the tree; a second one that a first
+dominates is removed (frame and limit are the same as long as the body runs).  An exit near the
+limit is not counted against the clone.
+
+**Limits.**  A callee of at most 48 BASSAN instructions, 480 for all clones of a body, the small
+ones first (a clone saves about the same whatever its size), three deep.  Optcarrot `--jit` with
+others (instructions, one version of the code): 48 / 480 13,182M, 30 / 480 13,228M, 40 / 300
+13,214M, 48 / 300 13,217M, 48 / 700 13,207M, 64 / 480 13,288M, 64 / 1000 13,339M.  A body whose
+native frame gets larger than machine code may call (7 words) is made again without clones
+(none in Optcarrot).
+
+**Giving up.**  Exits in clones never count against the function compiled.  At the exit limit
+(100, twice that for the next body): an exit before an inlined send marks the site (`SAW_OTHER`)
+and the body is made again; one inside a clone makes it again with what the profile learned, and
+the second time for the same callee without clones of it.  A clone that has a `Finish` counts its
+entries (`add_mem`, one instruction); once it was finished 100 times and more than once in 16
+entries, the callee is not inlined any more.  Suppression is by function and by site, not by
+clone path (section 3 wanted the path).
+
+**Also**: `Integer#^` is an instruction (`Known::Xor`, jit-opt.md 10): `scroll_clock_x` has it on one of
+34 calls.
+
+**Numbers** (instructions:u on the development machine, min of 3; base = c247e41):
+
+@@NUM@@
+
+Without `--jit` every bench is within +0.00 %.  Compilation is 4.4 % of Optcarrot's instructions
+(2.7 % before), its machine code 874 KB (817 KB).
+
+**Checked.**  @@CHECK@@
+
+**Not done**: constants in a clone (`GetConstant` is a `Bail`), `>>`, Float ops that saw what is no
+flonum, optional parameters, `Class#new`, a call left in a clone, recursion, sends in a `begin`, blocks
+(section 4).  Time was not measured (sp4: lead).
