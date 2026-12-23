@@ -1,0 +1,16 @@
+[1, 2]
+1
+false
+"#<struct S1 a=1, b=2>"
+1
+2
+false
+[TypeError, "no implicit conversion of Integer into String"]
+#<struct S4 a=1>
+#<struct S5 a=1>
+[:subclass, #<struct S6 a=1>]
+[:no, 5]
+nil
+3
+5
+1

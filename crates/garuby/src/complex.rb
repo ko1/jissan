@@ -51,10 +51,6 @@ class Complex < Numeric
       __new(r * c, r * s)
     end
 
-    def __sign_neg?(x)
-      x.is_a?(Float) ? (x < 0 || (x == 0 && 1.0 / x < 0)) : x < 0
-    end
-
     def __quo(a, b)
       if a.is_a?(Float) || b.is_a?(Float)
         a.to_f / b
@@ -190,10 +186,6 @@ class Complex < Numeric
   alias phase arg
 
   def polar = [abs, arg]
-  def conjugate = Complex.__new(@real, -@image)
-  alias conj conjugate
-
-  def -@ = Complex.__new(-@real, -@image)
   def +@ = self
 
   def +(o)
@@ -298,22 +290,6 @@ class Complex < Numeric
     __coerced(:**, o)
   end
 
-  def ==(o)
-    case o
-    when Complex then @real == o.real && @image == o.imag
-    when Integer, Float, Rational then @real == o && @image == 0
-    else o == self
-    end
-  end
-
-  def <=>(o)
-    if o.is_a?(Complex)
-      @image == 0 && o.imag == 0 ? @real <=> o.real : nil
-    elsif Complex.__real?(o)
-      @image == 0 ? @real <=> o : nil
-    end
-  end
-
   def coerce(o)
     case o
     when Integer, Float, Rational then [Complex.__new(o, 0), self]
@@ -334,19 +310,8 @@ class Complex < Numeric
   def hash = [Complex, @real, @image].hash
   def eql?(o) = o.is_a?(Complex) && @real.class == o.real.class && @image.class == o.imag.class && self == o
 
-  def zero? = @real == 0 && @image == 0
   def finite? = !(@real.is_a?(Float) && !@real.finite?) && !(@image.is_a?(Float) && !@image.finite?)
   def infinite? = ((@real.is_a?(Float) && @real.infinite?) || (@image.is_a?(Float) && @image.infinite?)) ? 1 : nil
-
-  def __fmt(m)
-    r = @real.__send__(m)
-    i = @image
-    neg = Complex.__sign_neg?(i)
-    s = (neg ? -i : i).__send__(m)
-    last = s[-1]
-    star = (last >= "0" && last <= "9") ? "" : "*"
-    "#{r}#{neg ? '-' : '+'}#{s}#{star}i"
-  end
 
   def to_s = __fmt(:to_s)
   def inspect = "(#{__fmt(:inspect)})"

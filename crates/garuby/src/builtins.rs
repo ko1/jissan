@@ -1175,6 +1175,7 @@ fn attr(vm: &mut Vm, a: &Args, reader: bool, writer: bool) -> Result {
         DefaultVisibility::ModuleFunction => Visibility::Private,
     };
     let at = vm.frame_places(false).first().map_or((0, 0), |p| p.at);
+    let mut defined = Vec::with_capacity(a.argc * (reader as usize + writer as usize));
     for i in 0..a.argc {
         let name = vm.name_arg(a, i)?.name();
         let ivar = intern(&format!("@{name}"));
@@ -1183,15 +1184,17 @@ fn attr(vm: &mut Vm, a: &Args, reader: bool, writer: bool) -> Result {
             vm.attr_locs.insert((c, mid), at);
             vm.set_method(c, mid, Method::AttrReader(ivar), vis);
             vm.method_added(c, mid, a.top())?;
+            defined.push(Value::symbol(mid));
         }
         if writer {
             let mid = intern(&format!("{name}="));
             vm.attr_locs.insert((c, mid), at);
             vm.set_method(c, mid, Method::AttrWriter(ivar), vis);
             vm.method_added(c, mid, a.top())?;
+            defined.push(Value::symbol(mid));
         }
     }
-    Ok(Value::NIL)
+    Ok(vm.new_array(defined))
 }
 
 /// The names `private` and the others are given: Symbols or Strings, or one Array of them.
@@ -1370,7 +1373,7 @@ fn integer(vm: &mut Vm) {
     vm.def(ClassId::MODULE, "autoload?", -1, |_vm, _a| Ok(Value::NIL));
     vm.def_private(ClassId::KERNEL, "autoload?", -1, |_vm, _a| Ok(Value::NIL));
     vm.def(int, "to_s", -1, to_s);
-    vm.def(int, "inspect", 0, to_s);
+    vm.def(int, "inspect", -1, to_s);
     vm.def(int, "times", 0, |vm, a| {
         let r = vm.recv(&a);
         // A Bignum receiver: the count never gets there (but a `break`).
@@ -3115,9 +3118,30 @@ fn complex_stubs(vm: &mut Vm) {
     stubs!("real", "imaginary", "imag", "real?", "conj", "conjugate", "abs2", "arg", "angle", "phase", "polar", "rect", "rectangular", "i", "to_c");
 }
 
+/// `__tally_up(h, k)`: Enumerable#tally's count of `k` in the Hash `h` (rb_enum_tally_up).
+fn tally_up(vm: &mut Vm, a: Args) -> Result {
+    let (h, k) = (vm.arg(&a, 0), vm.arg(&a, 1));
+    let count = match vm.hash_get(h, k, a.top())? {
+        None => Value::fixnum(1).unwrap(),
+        Some(n) if n.is_fixnum() && n.as_fixnum() < Value::FIXNUM_MAX => Value::fixnum(n.as_fixnum() + 1).unwrap(),
+        Some(n) => {
+            let Some(b) = vm.bignum_of(n) else {
+                return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Integer)", operand_name(vm, n)));
+            };
+            let b = b.add(&crate::bigint::BigInt::from_i64(1));
+            vm.new_integer(b)
+        }
+    };
+    let (h, k) = (vm.arg(&a, 0), vm.arg(&a, 1));
+    vm.hash_set(h, k, count, a.top())?;
+    Ok(Value::NIL)
+}
+
 /// The natives of ext.rb: byte-wise substring search (`__bindex(sub, from)` first at or after `from`,
 /// `__brindex(sub, from)` last starting at or before `from`) and the codepoint of the first character.
 pub(crate) fn ext_natives(vm: &mut Vm) {
+    let e = const_class(vm, ClassId::OBJECT, "Enumerable").unwrap();
+    vm.def_private(e, "__tally_up", 2, tally_up);
     fn find(vm: &Vm, a: &Args, last: bool) -> Option<usize> {
         let h = vm.string_bytes(vm.recv(a))?;
         let n = vm.string_bytes(vm.arg(a, 0))?;
@@ -3198,9 +3222,203 @@ fn complex_load(vm: &mut Vm, a: &Args, name: &str) -> Result {
         Ok(vm.new_float(r))
     });
     crate::require::load_source(vm, "<internal:complex>", include_bytes!("complex.rb"), a.top())?;
+    let class = const_class(vm, ClassId::OBJECT, "Complex").unwrap();
+    let meta = vm.classes[class.0 as usize].meta.unwrap();
+    def_lazy(vm, meta, "__sign_neg?", 1, |vm, a| Ok(Value::bool(complex_negative(vm, vm.arg(&a, 0), a.top())?)));
+    def_lazy(vm, class, "__fmt", 1, complex_format);
+    def_lazy(vm, class, "-@", 0, |vm, a| complex_negate(vm, &a, true));
+    def_lazy(vm, class, "conjugate", 0, |vm, a| complex_negate(vm, &a, false));
+    def_lazy(vm, class, "conj", 0, |vm, a| complex_negate(vm, &a, false));
+    def_lazy(vm, class, "<=>", 1, complex_compare);
+    def_lazy(vm, class, "==", 1, complex_equal);
     let recv = vm.recv(a);
     let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(a, i)).collect();
     vm.send_kw(recv, intern(name), &args, a.blk, a.kw, a.top())
+}
+
+/// `Vm::def` for a class whose Ruby source was just loaded: a method the program defined before stays (`Vm::set_method`).
+pub(crate) fn def_lazy(vm: &mut Vm, class: ClassId, name: &str, arity: i32, f: Builtin) {
+    let mid = intern(name);
+    vm.internal_load += 1;
+    vm.set_method(class, mid, Method::Builtin(f, arity, class, mid), Visibility::Public);
+    vm.internal_load -= 1;
+}
+
+fn complex_negative(vm: &mut Vm, x: Value, top: usize) -> Result<bool> {
+    if let Some(f) = vm.float_of(x) {
+        return Ok(!f.is_nan() && f.is_sign_negative());
+    }
+    if vm.is_integer(x) {
+        return Ok(crate::bignum::integer_sign(vm, x).is_lt());
+    }
+    if const_class(vm, ClassId::OBJECT, "Rational") == Some(vm.real_class(vm.class_of(x))) {
+        let n = crate::bignum::rational_parts(vm, x).0;
+        return Ok(crate::bignum::integer_sign(vm, n).is_lt());
+    }
+    Ok(vm.send(x, intern("<"), &[Value::fixnum(0).unwrap()], top)?.truthy())
+}
+
+fn complex_zero(vm: &mut Vm, x: Value, top: usize) -> Result<bool> {
+    let zero = Value::fixnum(0).unwrap();
+    if vm.is_integer(x) {
+        return Ok(x == zero);
+    }
+    if let Some(f) = vm.float_of(x) {
+        return Ok(f == 0.0);
+    }
+    if const_class(vm, ClassId::OBJECT, "Rational") == Some(vm.real_class(vm.class_of(x))) {
+        return Ok(crate::bignum::rational_parts(vm, x).0 == zero);
+    }
+    Ok(vm.send(x, intern("=="), &[zero], top)?.truthy())
+}
+
+fn complex_compare(vm: &mut Vm, a: Args) -> Result {
+    let other = vm.arg(&a, 0);
+    if !vm.subclass_of(vm.class_of(other), ClassId::NUMERIC) {
+        return coerce_op(vm, &a, "<=>").unwrap_or(Ok(Value::NIL));
+    }
+    let (real, imag) = (intern("@real"), intern("@image"));
+    if !complex_zero(vm, vm.get_ivar(vm.recv(&a), imag), a.top())? {
+        return Ok(Value::NIL);
+    }
+    let other = vm.arg(&a, 0);
+    let other = if vm.real_class(vm.class_of(other)) == vm.real_class(vm.class_of(vm.recv(&a))) {
+        if !complex_zero(vm, vm.get_ivar(other, imag), a.top())? {
+            return Ok(Value::NIL);
+        }
+        vm.get_ivar(vm.arg(&a, 0), real)
+    } else {
+        other
+    };
+    vm.send(vm.get_ivar(vm.recv(&a), real), intern("<=>"), &[other], a.top())
+}
+
+fn complex_equal(vm: &mut Vm, a: Args) -> Result {
+    let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
+    let (real, imag) = (intern("@real"), intern("@image"));
+    let same_class = vm.real_class(vm.class_of(s)) == vm.real_class(vm.class_of(o));
+    if same_class {
+        if !complex_part_equal(vm, vm.get_ivar(s, real), vm.get_ivar(o, real), a.top())? {
+            return Ok(Value::FALSE);
+        }
+        let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
+        return Ok(Value::bool(complex_part_equal(vm, vm.get_ivar(s, imag), vm.get_ivar(o, imag), a.top())?));
+    }
+    if vm.subclass_of(vm.class_of(o), ClassId::NUMERIC) && numeric_real(vm, o, a.top())? {
+        let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
+        if !complex_part_equal(vm, vm.get_ivar(s, real), o, a.top())? {
+            return Ok(Value::FALSE);
+        }
+        return Ok(Value::bool(complex_zero(vm, vm.get_ivar(vm.recv(&a), imag), a.top())?));
+    }
+    Ok(Value::bool(complex_part_equal(vm, vm.arg(&a, 0), vm.recv(&a), a.top())?))
+}
+
+fn numeric_real(vm: &mut Vm, x: Value, top: usize) -> Result<bool> {
+    if vm.is_integer(x) || vm.float_of(x).is_some()
+        || const_class(vm, ClassId::OBJECT, "Rational") == Some(vm.real_class(vm.class_of(x)))
+    {
+        return Ok(true);
+    }
+    Ok(vm.send(x, intern("real?"), &[], top)?.truthy())
+}
+
+fn complex_part_equal(vm: &mut Vm, x: Value, y: Value, top: usize) -> Result<bool> {
+    if vm.float_of(x).is_some() || vm.float_of(y).is_some() {
+        // NUM2DBL of both (f_eqeq_p of complex.c)
+        let rational = const_class(vm, ClassId::OBJECT, "Rational");
+        let num = |v: Value| {
+            vm.num_of(v).or_else(|| (rational == Some(vm.real_class(vm.class_of(v)))).then(|| crate::bignum::rational_f64(vm, v))?)
+        };
+        if let (Some(x), Some(y)) = (num(x), num(y)) {
+            return Ok(x == y);
+        }
+    } else if x == y || x.both_fixnum(y) {
+        return Ok(x == y);
+    }
+    Ok(vm.send(x, intern("=="), &[y], top)?.truthy())
+}
+
+fn complex_negate(vm: &mut Vm, a: &Args, both: bool) -> Result {
+    let r = vm.get_ivar(vm.recv(a), intern("@real"));
+    let r = if both { complex_negate_part(vm, r, a.top())? } else { r };
+    vm.push_root(r);
+    let i = vm.get_ivar(vm.recv(a), intern("@image"));
+    let i = complex_negate_part(vm, i, a.top());
+    let r = vm.pop_root();
+    let c = vm.real_class(vm.class_of(vm.recv(a)));
+    vm.send(Value::class(c), intern("__new"), &[r, i?], a.top())
+}
+
+fn complex_negate_part(vm: &mut Vm, x: Value, top: usize) -> Result {
+    if x.is_fixnum() {
+        return Ok(vm.new_integer_i128(-(x.as_fixnum() as i128)));
+    }
+    if let Some(b) = vm.bignum_of(x) {
+        let b = b.neg();
+        return Ok(vm.new_integer(b));
+    }
+    if let Some(f) = vm.float_of(x) {
+        return Ok(vm.new_float(-f));
+    }
+    if let Some(class) = const_class(vm, ClassId::OBJECT, "Rational")
+        && class == vm.real_class(vm.class_of(x))
+    {
+        let (n, d) = crate::bignum::rational_parts(vm, x);
+        let Some(n) = vm.big_of(n) else {
+            return err(ClassId::TYPE_ERROR, "not an integer");
+        };
+        vm.push_root(d);
+        let n = vm.new_integer(n.neg());
+        let d = vm.pop_root();
+        return vm.send(Value::class(class), intern("__new"), &[n, d], top);
+    }
+    vm.send(x, intern("-@"), &[], top)
+}
+
+fn complex_format(vm: &mut Vm, a: Args) -> Result {
+    let show = if vm.arg(&a, 0) == Value::symbol(intern("inspect")) { inspect } else { to_s };
+    let imag = intern("@image");
+    let negative = complex_negative(vm, vm.get_ivar(vm.recv(&a), imag), a.top())?;
+    let r = vm.get_ivar(vm.recv(&a), intern("@real"));
+    let r = show(vm, r, a.top())?;
+    let mut bytes = vm.string_bytes(r).unwrap().to_vec();
+    bytes.push(if negative { b'-' } else { b'+' });
+
+    let i = vm.get_ivar(vm.recv(&a), imag);
+    let magnitude = if i.is_fixnum() {
+        vm.new_integer_i128((i.as_fixnum() as i128).abs())
+    } else if let Some(n) = vm.bignum_of(i) {
+        let n = n.abs();
+        vm.new_integer(n)
+    } else if let Some(f) = vm.float_of(i) {
+        vm.new_float(f.abs())
+    } else if let Some(class) = const_class(vm, ClassId::OBJECT, "Rational")
+        && class == vm.real_class(vm.class_of(i))
+    {
+        let (n, d) = crate::bignum::rational_parts(vm, i);
+        if negative {
+            let Some(n) = vm.big_of(n) else {
+                return err(ClassId::TYPE_ERROR, "not an integer");
+            };
+            vm.push_root(d);
+            let n = vm.new_integer(n.abs());
+            let d = vm.pop_root();
+            vm.send(Value::class(class), intern("__new"), &[n, d], a.top())?
+        } else {
+            i
+        }
+    } else {
+        vm.send(i, intern("abs"), &[], a.top())?
+    };
+    let s = show(vm, magnitude, a.top())?;
+    let s = vm.string_bytes(s).unwrap();
+    bytes.extend_from_slice(s);
+    if !s.last().is_some_and(u8::is_ascii_digit) {
+        bytes.push(b'*');
+    }
+    bytes.push(b'i');
+    Ok(vm.new_string(bytes))
 }
 
 /// Kernel#Integer beyond the plain one-argument case (and its errors): kinteger.rb's `__integer_slow`.
@@ -3259,6 +3477,8 @@ fn rational_stubs(vm: &mut Vm) {
 #[inline(never)]
 fn rational_load(vm: &mut Vm, a: &Args, name: &str) -> Result {
     crate::require::load_source(vm, "<internal:rational>", include_bytes!("rational.rb"), a.top())?;
+    let class = const_class(vm, ClassId::OBJECT, "Rational").unwrap();
+    crate::bignum::rational_natives(vm, class);
     // Read after the load (a GC point): the receiver and block stay rooted in the args.
     let recv = vm.recv(a);
     let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(a, i)).collect();
@@ -4191,6 +4411,22 @@ pub(crate) fn str_bytes_at(vm: &mut Vm, a: &Args, i: usize) -> Result<Vec<u8>> {
     Ok(vm.string_bytes(x).unwrap().to_vec())
 }
 
+pub(crate) fn check_string_arg(vm: &mut Vm, a: &Args, i: usize) -> Result<Option<Value>> {
+    let x = vm.arg(a, i);
+    if vm.string_bytes(x).is_some() {
+        return Ok(Some(x));
+    }
+    match check_funcall_arg(vm, a, i, "to_str", |_| [])? {
+        None | Some(Value::NIL) => Ok(None),
+        Some(s) if vm.string_bytes(s).is_some() => Ok(Some(s)),
+        Some(s) => {
+            let from = operand_name(vm, vm.arg(a, i));
+            let got = operand_name(vm, s);
+            err(ClassId::TYPE_ERROR, format!("can't convert {from} into String ({from}#to_str gives {got})"))
+        }
+    }
+}
+
 pub(crate) fn implicit(vm: &mut Vm, a: &Args, i: usize, name: &str, target: &str) -> Result {
     gc_point!(vm);
     let x = vm.arg(a, i);
@@ -4518,6 +4754,9 @@ pub(crate) fn aseq(vm: &mut Vm, a: &Args, name: &str) -> Result {
 fn count(vm: &mut Vm, a: &Args, step: i64) -> Result {
     let (from, to) = (vm.recv(a), vm.arg(a, 0));
     if !from.is_fixnum() || vm.bignum_of(to).is_some() {
+        if !vm.is_integer(to) && vm.float_of(to).is_none() && a.blk != NO_BLOCK {
+            return count_other(vm, a, step);
+        }
         return crate::bignum::count(vm, a, step);
     }
     // A Float limit comes to a Fixnum bound (floor for upto, ceil for downto); NaN yields nothing.
@@ -4525,7 +4764,8 @@ fn count(vm: &mut Vm, a: &Args, step: i64) -> Result {
         Some(f) if f.is_nan() => None,
         Some(f) => Some((if step > 0 { f.floor() } else { f.ceil() }).clamp(-4.0e18, 4.0e18) as i64),
         None if to.is_fixnum() => Some(to.as_fixnum()),
-        None => None,
+        None if a.blk == NO_BLOCK => None,
+        None => return count_other(vm, a, step),
     };
     if a.blk == NO_BLOCK {
         let n = match bound {
@@ -4534,9 +4774,6 @@ fn count(vm: &mut Vm, a: &Args, step: i64) -> Result {
         };
         return enumerator(vm, a, if step > 0 { "upto" } else { "downto" }, n);
     }
-    if !to.is_fixnum() && vm.float_of(to).is_none() {
-        return err(ClassId::ARGUMENT_ERROR, format!("comparison of Integer with {} failed", operand_name(vm, to)));
-    }
     let Some(to) = bound else { return Ok(vm.recv(a)) };
     let mut i = from.as_fixnum();
     while (step > 0 && i <= to) || (step < 0 && i >= to) {
@@ -4544,6 +4781,29 @@ fn count(vm: &mut Vm, a: &Args, step: i64) -> Result {
         i += step;
     }
     Ok(vm.recv(a))
+}
+
+#[cold]
+fn count_other(vm: &mut Vm, a: &Args, step: i64) -> Result {
+    let (cmp, op) = if step > 0 { (">", "+") } else { ("<", "-") };
+    let (cmp, op) = (intern(cmp), intern(op));
+    let one = Value::fixnum(1).unwrap();
+    let r = vm.push_root(vm.recv(a));
+    let result = (|| {
+        loop {
+            let end = vm.send(vm.root(r), cmp, &[vm.arg(a, 0)], a.top())?;
+            if end.truthy() {
+                return Ok(vm.recv(a));
+            }
+            if end == Value::NIL {
+                return err(ClassId::ARGUMENT_ERROR, cmp_failed_msg(vm, vm.root(r), vm.arg(a, 0)));
+            }
+            vm.yield_block(a, &[vm.root(r)])?;
+            vm.ec.roots[r] = vm.send(vm.root(r), op, &[one], a.top())?;
+        }
+    })();
+    vm.pop_root();
+    result
 }
 
 /// How an operand of the wrong type is named in a TypeError / ArgumentError message.

@@ -887,25 +887,9 @@ module Enumerable
   end
 
   def tally(h = {})
-    unless Hash === h
-      type = ->(v) do
-        case v
-        when nil, true, false then v.inspect
-        else ::Kernel.instance_method(:class).bind_call(v)
-        end
-      end
-      unless ::Kernel.instance_method(:respond_to?).bind_call(h, :to_hash, true)
-        raise TypeError, "no implicit conversion of #{type.call(h)} into Hash"
-      end
-      converted = h.__send__(:to_hash)
-      unless Hash === converted
-        from = type.call(h)
-        raise TypeError, "can't convert #{from} into Hash (#{from}#to_hash gives #{type.call(converted)})"
-      end
-      h = converted
-    end
+    h = __conv(h, 4)
     h.__send__(:__check_frozen)
-    each { |__pv| h[__pv] = h.fetch(__pv, 0) + 1 }
+    each { |__pv| __tally_up(h, __pv) }
     h
   end
 

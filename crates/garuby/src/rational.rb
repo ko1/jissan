@@ -10,24 +10,6 @@ class Rational < Numeric
       r.__set(n, d)
     end
 
-    def __reduce(n, d)
-      raise ZeroDivisionError, "divided by 0" if d == 0
-      if d < 0
-        n = -n
-        d = -d
-      end
-      g = __gcd(n, d)
-      __new(n / g, d / g)
-    end
-
-    def __gcd(a, b)
-      a = -a if a < 0
-      while b != 0
-        a, b = b, a % b
-      end
-      a
-    end
-
     # Kernel#Rational's conversion of one argument: an Integer or a Rational.
     def __conv(a, single)
       case a
@@ -147,50 +129,6 @@ class Rational < Numeric
 
   attr_reader :numerator, :denominator
 
-  def +(o)
-    case o
-    when Rational then Rational.__reduce(@numerator * o.denominator + o.numerator * @denominator, @denominator * o.denominator)
-    when Integer then Rational.__new(@numerator + o * @denominator, @denominator)
-    when Float then to_f + o
-    else __coerced(:+, o)
-    end
-  end
-
-  def -(o)
-    case o
-    when Rational then Rational.__reduce(@numerator * o.denominator - o.numerator * @denominator, @denominator * o.denominator)
-    when Integer then Rational.__new(@numerator - o * @denominator, @denominator)
-    when Float then to_f - o
-    else __coerced(:-, o)
-    end
-  end
-
-  def *(o)
-    case o
-    when Rational, Integer then __muldiv(o.numerator, o.denominator)
-    when Float then to_f * o
-    else __coerced(:*, o)
-    end
-  end
-
-  def /(o)
-    case o
-    when Rational, Integer
-      raise ZeroDivisionError, "divided by 0" if o == 0
-      o.numerator < 0 ? __muldiv(-o.denominator, -o.numerator) : __muldiv(o.denominator, o.numerator)
-    when Float then to_f / o
-    else __coerced(:/, o)
-    end
-  end
-  alias quo /
-
-  # self * (n/d), crossing the gcds first (CRuby's f_muldiv) to keep the products small.
-  def __muldiv(n, d)
-    g1 = Rational.__gcd(@numerator, d)
-    g2 = Rational.__gcd(n, @denominator)
-    Rational.__new((@numerator / g1) * (n / g2), (@denominator / g2) * (d / g1))
-  end
-
   def **(o)
     o = o.numerator if o.is_a?(Rational) && o.denominator == 1
     if o.is_a?(Integer)
@@ -217,28 +155,7 @@ class Rational < Numeric
     end
   end
 
-  def -@ = Rational.__new(-@numerator, @denominator)
   def +@ = self
-
-  def <=>(o)
-    case o
-    when Rational, Integer then (@numerator * o.denominator) <=> (o.numerator * @denominator)
-    when Float then to_f <=> o
-    else
-      return nil unless o.respond_to?(:coerce)
-      a, b = o.coerce(self)
-      a <=> b
-    end
-  end
-
-  def ==(o)
-    case o
-    when Rational then @numerator == o.numerator && @denominator == o.denominator
-    when Integer then @denominator == 1 && @numerator == o
-    when Float then to_f == o
-    else o == self
-    end
-  end
 
   def coerce(o)
     case o
@@ -263,19 +180,14 @@ class Rational < Numeric
   def hash = [Rational, @numerator, @denominator].hash
   def eql?(o) = o.is_a?(Rational) && self == o
   def to_s = "#{@numerator}/#{@denominator}"
-  def inspect = "(#{@numerator}/#{@denominator})"
+  def inspect = "(#{@numerator.inspect}/#{@denominator.inspect})"
   def to_f = @numerator.fdiv(@denominator)
   def to_r = self
   def to_i = truncate
-  def zero? = @numerator == 0
-  def positive? = @numerator > 0
-  def negative? = @numerator < 0
   def integer? = false
   def real? = true
   def finite? = true
   def infinite? = nil
-  def abs = @numerator < 0 ? -self : self
-  alias magnitude abs
   def fdiv(o) = o.is_a?(Complex) ? (self / o).to_f : o.is_a?(Numeric) ? to_f / o : __coerced(:fdiv, o)
   def div(o) = (self / o).floor
   def modulo(o) = self - o * div(o)
@@ -409,6 +321,7 @@ module Kernel
       raise if exception
       return nil
     end
+    return Rational.__reduce(x, y) if x.is_a?(Integer) && y.is_a?(Integer)
     x = Rational.__new(x, 1) if x.is_a?(Integer)
     x / y
   end

@@ -1,0 +1,16 @@
+"1, 2"
+[1, 2]
+[8, 9]
+true
+[TypeError, "IntObj can't be coerced into Integer"]
+"b1..b4"
+[ArgumentError, "comparison of Symbol with 0 failed: comparator returned nil"]
+[ArgumentError, "comparison of Integer with String failed: coercion was not possible"]
+[ArgumentError, "invalid radix 0"]
+"101"
+["an", "an"]
+{a: 1}
+[:xy, :xy=, :z, :z=]
+[FrozenError, "can't modify frozen Class: FrozenCvar"]
+[FrozenError, "can't modify frozen Array: [1]"]
+[5, 4]

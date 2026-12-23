@@ -20,6 +20,7 @@ pub fn define(vm: &mut Vm) {
     });
     vm.def(m, "class_variable_set", 2, |vm, a| {
         let (c, name) = recv_name(vm, &a)?;
+        vm.recv_mut(&a)?;
         let v = vm.arg(&a, 1);
         if let Some(slot) = vm.classes[c.0 as usize].cvars.iter_mut().find(|(n, _)| *n == name) {
             slot.1 = v;
