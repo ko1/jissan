@@ -3,7 +3,7 @@
 //! keeps other heap values in `Vm::roots` across such calls (vm.rs, docs/gc.md).
 
 use crate::hash::RHash;
-use crate::heap2::{ExceptionData, Kind as HeapKind};
+use crate::heap::{ExceptionData, Kind as HeapKind};
 use crate::regexp_stub::RegexpData;
 use crate::insn::{BinaryOp, Sym, intern};
 use crate::value::{ClassId, Kind, Value, symbol_inspect};
@@ -2407,8 +2407,9 @@ fn string_more(vm: &mut Vm) {
         }
         let r = vm.send(x, intern("to_str"), &[], a.top())?;
         if r != Value::NIL && vm.string_bytes(r).is_none() {
-            let (from, got) = (operand_name(vm, x), vm.class_name(vm.real_class(vm.class_of(r))).to_string());
-            return err(ClassId::TYPE_ERROR, format!("can't convert {from} to String ({from}#to_str gives {got})"));
+            // `to_str` may have collected: the argument is read again.
+            let (from, got) = (operand_name(vm, vm.arg(&a, 0)), vm.class_name(vm.real_class(vm.class_of(r))).to_string());
+            return err(ClassId::TYPE_ERROR, format!("can't convert {from} into String ({from}#to_str gives {got})"));
         }
         Ok(r)
     });
@@ -2707,7 +2708,8 @@ fn module_const_get(vm: &mut Vm) {
         }
         let v = vm.arg(&a, 1);
         vm.set_constant(c, name, v, a.top())?;
-        Ok(v)
+        // Read again: the warning of a constant set twice calls `Warning.warn`.
+        Ok(vm.arg(&a, 1))
     });
     vm.def(ClassId::MODULE, "const_source_location", -1, |vm, a| {
         if !(1..=2).contains(&a.argc) {
@@ -3983,13 +3985,20 @@ fn int_at_value(vm: &mut Vm, x: Value, top: usize) -> Result<i64> {
     let Some(m) = vm.lookup(vm.class_of(x), intern("to_int")) else {
         return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, x)));
     };
-    let r = vm.call(m, x, &[], NO_BLOCK, top)?;
+    // `to_int` may collect: `x` is read again for the message.
+    vm.push_root(x);
+    let r = vm.call(m, x, &[], NO_BLOCK, top);
+    let x = vm.pop_root();
+    let r = r?;
     if r.is_fixnum() {
         return Ok(r.as_fixnum());
     }
     match vm.bignum_of(r) {
         Some(b) => b.to_i64().map_or_else(|| err(ClassId::RANGE_ERROR, "bignum too big to convert into 'long'"), Ok),
-        None => err(ClassId::TYPE_ERROR, format!("can't convert {} into Integer", operand_name(vm, x))),
+        None => {
+            let (from, got) = (operand_name(vm, x), operand_name(vm, r));
+            err(ClassId::TYPE_ERROR, format!("can't convert {from} into Integer ({from}#to_int gives {got})"))
+        }
     }
 }
 
@@ -4482,7 +4491,7 @@ pub(crate) enum Rec {
 }
 
 // The walks are in the execution context (`Ctx::walking`: a fiber has its own, as its Rust
-// frames are on its own native stack), by object id (heap.rs: ids do not change when objects
+// frames are on its own native stack), by object id (heap/: ids do not change when objects
 // move), not by Value.
 
 fn oid(vm: &Vm, v: Value) -> u64 { if v.is_object() { vm.heap.identity(v) as u64 } else { 0 } }

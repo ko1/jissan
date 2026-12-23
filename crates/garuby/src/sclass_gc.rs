@@ -6,7 +6,7 @@
 //! the families nothing names are released, their slots reused.
 
 use super::{Class, Cref, Ctx, Method, NO_CLASS, Vm};
-use crate::heap2::{ClassRefs, Collector, Pending};
+use crate::heap::{ClassRefs, Collector, Pending};
 use crate::value::{ClassId, Value};
 
 /// A collection sweeps once as many singleton classes were made since the last sweep as it

@@ -2,7 +2,7 @@
 
 A precise, moving collector: Cheney's copying GC on two semispaces of raw memory, with the
 trigger policy of ASTro's `copy` backend (as koruby_precise builds it), so that the two can be
-compared.  Code: `crates/garuby/src/heap2/` (the only module of the heap with `unsafe`,
+compared.  Code: `crates/garuby/src/heap/` (the only module of the heap with `unsafe`,
 docs/unsafe.md 4), the roots and the collection in `src/vm.rs`, the builtin ABI in
 `src/builtins.rs`.  The design and its history (the heap until 2026-12-22 was a table of Rust
 values behind handles, `heap.rs`): docs/heap2.md.
@@ -73,7 +73,7 @@ Then the spaces trade places.  **Every reference changes at every collection**: 
   `$~`, its block (a Proc); and the values a switch is passing.  **The native stack of a
   suspended fiber is not a root**: the rule below holds across a switch as across any call, so
   Rust code suspended there uses no heap value it read before (docs/frames.md 8.3);
-* what the allocation was handed for the object it is about to make (`heap2::Pending`,
+* what the allocation was handed for the object it is about to make (`heap::Pending`,
   ASTrust's `pending`; docs/heap2.md 6.8): those values are not in any register;
 * the `self` and the environment of each block on the context's `blocks`;
 * constants, global variables, the instance variables of classes, the top-level `self`;

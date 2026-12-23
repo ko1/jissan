@@ -1,7 +1,9 @@
 //! The heap's settings from the environment, and what garuby prints about the heap, with the
-//! names and meanings of heap.rs and main.rs (docs/gc.md "Checking"):
+//! names and meanings of the old heap.rs and main.rs (docs/gc.md "Checking"):
 //!
 //! * `GARUBY_GC_STRESS=N`: a collection after every N allocations (0: off).
+//! * `GARUBY_GC_STRESS_CALLS=0|1`: a collection before every call from Rust code into a method or
+//!   a block (a checking build only: debug, or the feature `gc_check`).
 //! * `GARUBY_GC_THRESHOLD_MIN=BYTES`: no collection is due below it (more than 0).
 //! * `GARUBY_GC_BACKING=semispaces|fresh-ranges|alloc` and `GARUBY_GC_RESERVE=BYTES` (address
 //!   space; new with this heap): `Config::default()`'s otherwise.
@@ -9,14 +11,15 @@
 //!   for a release build without `fresh-ranges`).
 //! * `GARUBY_GC_QUIET`: no stress banner.  `GARUBY_GC_STATS=1`: the line of `stats_line` at the end.
 //!
-//! Unlike heap.rs, a value that does not parse is an error, not the default.
-//! Not wired in: H1b calls `Config::from_env` and `init_checks` at start-up (docs/heap2.md 6.3).
+//! Unlike the old heap.rs, a value that does not parse is an error, not the default.
+//! main.rs calls `Config::from_env` and `init_checks` at start-up (docs/heap2.md 6.3).
 
 use super::mem::{Backing, install_fault_handler};
 use super::object::{Config, Heap};
 use std::ffi::OsString;
 
 pub const STRESS: &str = "GARUBY_GC_STRESS";
+pub const STRESS_CALLS: &str = "GARUBY_GC_STRESS_CALLS";
 pub const THRESHOLD_MIN: &str = "GARUBY_GC_THRESHOLD_MIN";
 pub const BACKING: &str = "GARUBY_GC_BACKING";
 pub const RESERVE: &str = "GARUBY_GC_RESERVE";
@@ -60,6 +63,12 @@ impl Config {
         if let Some(n) = num(STRESS, 0)? {
             c.stress = n;
         }
+        match num(STRESS_CALLS, 0)? {
+            None | Some(0) => {}
+            Some(1) if super::object::CHECK => c.stress_calls = true,
+            Some(1) => return Err(format!("garuby: {STRESS_CALLS}=1: needs a checking build (debug, or the feature gc_check)")),
+            Some(n) => return Err(format!("garuby: {STRESS_CALLS}={n}: not 0 or 1")),
+        }
         match num(POISON, 0)? {
             None => {}
             Some(n @ 0..=1) => c.poison = n == 1,
@@ -69,7 +78,7 @@ impl Config {
     }
 }
 
-/// heap.rs's banner under stress (the caller prints it to stderr unless `GARUBY_GC_QUIET` is set).
+/// the old heap.rs's banner under stress (the caller prints it to stderr unless `GARUBY_GC_QUIET` is set).
 pub fn stress_banner(c: &Config) -> Option<String> {
     (c.stress > 0).then(|| format!("garuby: GC stress (a collection after every {} allocations)", c.stress))
 }

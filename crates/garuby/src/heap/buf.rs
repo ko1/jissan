@@ -1,5 +1,5 @@
 //! The elements of an Array / the bytes of a String as `Heap::with_array` / `with_string` hand
-//! them out: a slice (`Deref`) with the methods of `Vec` that change the length, heap.rs's
+//! them out: a slice (`Deref`) with the methods of `Vec` that change the length, the old heap.rs's
 //! `Buf<T>` method for method.  Here it is a view: the heap and the object, whose block holds
 //! the elements (docs/heap2.md 4.2, 6.7).
 //!

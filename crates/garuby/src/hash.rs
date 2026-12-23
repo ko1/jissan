@@ -1,7 +1,7 @@
 //! Hash: entries in insertion order, and an index from the hash of a key to its entries.
 //!
 //! The hash of a key is computed in Rust for Integers, Symbols, Strings and Arrays of them, and
-//! from the object id for an object (ids do not change when objects move, heap.rs).  An object
+//! from the object id for an object (ids do not change when objects move, heap/).  An object
 //! whose class defines `hash` / `eql?` is asked in Ruby, which may collect: the Hash and the key
 //! are on `Vm::roots` while that runs, and every entry is read again after it.
 
@@ -40,7 +40,7 @@ impl Default for RHash {
 }
 
 impl RHash {
-    /// The bytes it counts for in the GC's accounting (heap.rs).
+    /// The bytes it counts for in the GC's accounting (heap/).
     pub fn bytes(&self) -> usize { self.entries.capacity() * size_of::<(Value, Value, u64)>() + self.index.capacity() * (size_of::<(u64, Vec<u32>)>() + size_of::<u32>()) }
 
     pub fn len(&self) -> usize { self.live }
@@ -485,9 +485,11 @@ pub(crate) fn dig(vm: &mut Vm, a: &Args, getter: &str) -> Result {
 /// The key and value of `e` as a pair (an Array or its `to_ary`); `at` is the index in the messages of Enumerable#to_h.
 /// No allocation after the values are read: the caller uses them at once.
 fn elem_pair(vm: &mut Vm, e: Value, top: usize, at: Option<usize>) -> Result<(Value, Value)> {
+    // The class for the message is read first: `to_ary` may collect.
+    let c = vm.real_class(vm.class_of(e));
     let arr = if vm.array(e).is_some() { Some(e) } else { vm.check_array_type(e, top)? };
     let Some(arr) = arr else {
-        let c = vm.class_name(vm.real_class(vm.class_of(e))).to_string();
+        let c = vm.class_name(c).to_string();
         let w = at.map(|i| format!(" at {i}")).unwrap_or_default();
         return err(ClassId::TYPE_ERROR, format!("wrong element type {c}{w} (expected array)"));
     };

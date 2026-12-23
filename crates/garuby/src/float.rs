@@ -764,7 +764,8 @@ fn sprintf(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result<Vec<u8>> 
         }
         let mut spec = Spec::default();
         let (mut fwidth, mut fprec, mut fprec0) = (false, false, false);
-        let mut value: Option<Value> = None;
+        // The root that holds the value given by `n$` / `<name>`: `*`'s `to_int` may collect.
+        let mut value: Option<usize> = None;
         let mut named_prev: Option<String> = None;
         let mut conv;
         let mut braced = false;
@@ -794,7 +795,8 @@ fn sprintf(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result<Vec<u8>> 
                     if value.is_some() {
                         return err(ClassId::ARGUMENT_ERROR, format!("value given twice - {n}$"));
                     }
-                    value = Some(pos_arg!(n));
+                    pos_arg!(n);
+                    value = Some(base + n - 1);
                     i += 1;
                 } else {
                     if fwidth {
@@ -832,15 +834,14 @@ fn sprintf(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result<Vec<u8>> 
                 let v = match vm.hash_get(h, key, top)? {
                     Some(v) => v,
                     None => {
-                        let d = vm.send(h, intern("default"), &[key], top)?;
+                        let d = vm.send(vm.root(base), intern("default"), &[key], top)?;
                         if d == Value::NIL {
                             return err(ClassId::KEY_ERROR, format!("key{whole} not found"));
                         }
                         d
                     }
                 };
-                vm.push_root(v);
-                value = Some(v);
+                value = Some(vm.push_root(v));
                 named_prev = Some(name);
                 if term == b'}' {
                     conv = b's';
@@ -890,7 +891,7 @@ fn sprintf(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result<Vec<u8>> 
         macro_rules! get_arg {
             () => {
                 match value {
-                    Some(v) => v,
+                    Some(k) => vm.root(k),
                     None => next_arg!(),
                 }
             };

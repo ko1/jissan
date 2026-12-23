@@ -42,7 +42,7 @@ fn garuby_env(args: &[&str], env: &[(&str, &str)]) -> (String, String, bool) {
 fn ruby_programs() { run_programs(&[]) }
 
 /// The same with a collection at every safepoint: a heap value that a builtin or the
-/// interpreter keeps outside of the roots across a collection is found here (heap.rs).
+/// interpreter keeps outside of the roots across a collection is found here (heap/).
 #[test]
 fn ruby_programs_under_gc_stress() { run_programs(&[("GARUBY_GC_STRESS", "1")]) }
 

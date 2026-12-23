@@ -65,9 +65,9 @@ fn main() {
     const STACK_BYTES: usize = 256 << 20;
     const NATIVE_MARGIN: usize = 32 << 20;
     // The heap's settings; the heap itself is made on the interpreter's thread (docs/heap2.md 6.5.4).
-    let heap_cfg = garuby::heap2::Config::from_env().unwrap_or_else(|e| die(&e));
-    garuby::heap2::init_checks(&heap_cfg);
-    if let Some(b) = garuby::heap2::stress_banner(&heap_cfg).filter(|_| std::env::var_os(garuby::heap2::config::QUIET).is_none()) {
+    let heap_cfg = garuby::heap::Config::from_env().unwrap_or_else(|e| die(&e));
+    garuby::heap::init_checks(&heap_cfg);
+    if let Some(b) = garuby::heap::stress_banner(&heap_cfg).filter(|_| std::env::var_os(garuby::heap::config::QUIET).is_none()) {
         eprintln!("{b}");
     }
     let file_name = file.clone();
@@ -132,7 +132,7 @@ fn main() {
         vm.set_requires(&requires);
         vm.set_native_limit(STACK_BYTES - NATIVE_MARGIN);
         let r = vm.run_main(&file);
-        if std::env::var(garuby::heap2::config::STATS).is_ok_and(|v| v == "1") {
+        if std::env::var(garuby::heap::config::STATS).is_ok_and(|v| v == "1") {
             eprintln!("{}", vm.gc_stats_line());
         }
         if jit_stats {

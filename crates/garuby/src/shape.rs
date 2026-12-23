@@ -3,7 +3,7 @@
 //! same order share it, so an inline cache keyed by the shape gives the slot.  The table holds no
 //! heap values (the collector does not see it).
 
-use crate::heap2::Heap;
+use crate::heap::Heap;
 use crate::insn::{FxMap, Sym};
 use crate::value::Value;
 
@@ -21,7 +21,7 @@ pub const FROZEN: ShapeId = 1 << 31;
 
 /// The bits of `Heap::shape` that are not the id: frozen, and where the heap keeps the slots
 /// (`SHAPE_EXT`, `SHAPE_SIDE`: docs/heap2.md 4.1, 6.4.1).  An id is below them.
-pub const BITS: ShapeId = FROZEN | crate::heap2::SHAPE_EXT | crate::heap2::SHAPE_SIDE;
+pub const BITS: ShapeId = FROZEN | crate::heap::SHAPE_EXT | crate::heap::SHAPE_SIDE;
 
 #[inline]
 pub fn is_frozen(s: ShapeId) -> bool { s & FROZEN != 0 }
@@ -124,7 +124,7 @@ mod tests {
     fn same_order_same_shape_and_remove() {
         let mut t = Shapes::new();
         let (a, b, c) = (intern("@a"), intern("@b"), intern("@c"));
-        let mut h = Heap::new(crate::heap2::Config::default());
+        let mut h = Heap::new(crate::heap::Config::default());
         let [x, y, z] = [(); 3].map(|_| h.new_object(ClassId::OBJECT, ROOT, 0));
         for (n, v) in [(a, 1), (b, 2), (c, 3)] {
             assert_eq!(t.set(&mut h, x, n, Value::fixnum(v).unwrap()), v as usize);

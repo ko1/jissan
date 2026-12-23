@@ -8,7 +8,7 @@
 
 use crate::builtins::{int_at, operand_name, str_bytes_at};
 use crate::compile::{EvalOuter, Slot, compile_eval};
-use crate::heap2::{BindingData, Kind as HeapKind};
+use crate::heap::{BindingData, Kind as HeapKind};
 use crate::insn::{FuncId, Sym, intern};
 use crate::prism::{self, ParseOpts};
 use crate::value::{ClassId, Kind, Value};

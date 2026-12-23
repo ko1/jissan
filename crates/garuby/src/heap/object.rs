@@ -365,6 +365,9 @@ pub struct Config {
     pub threshold_min: usize,
     /// A collection is due after every `stress` allocations (0: off).
     pub stress: u64,
+    /// Checking builds: a call from Rust into a method or a block collects first, so a
+    /// reference kept across a call that happens not to allocate is stale too.
+    pub stress_calls: bool,
     /// Fill the space each collection leaves with `POISON`, where it stays readable
     /// (`Semispaces`, `Alloc`): a stale reference then reads no object, in a release build too.
     pub poison: bool,
@@ -377,7 +380,7 @@ impl Config {
             Backing::FreshRanges => 1 << 40,
             Backing::Alloc => 64 << 20,
         };
-        Config { backing, reserve, threshold_min: THRESHOLD_MIN, stress: 0, poison: false }
+        Config { backing, reserve, threshold_min: THRESHOLD_MIN, stress: 0, stress_calls: false, poison: false }
     }
 }
 
@@ -400,6 +403,7 @@ pub struct Heap {
     range_check: bool,
     threshold_min: usize,
     stress: u64,
+    stress_calls: bool,
     poison: bool,
     allocs_since_gc: u64,
     /// `top` after the last collection, and what was charged since, for the statistics.
@@ -431,6 +435,7 @@ impl Heap {
             range_check: space.backing() != Backing::FreshRanges,
             threshold_min: cfg.threshold_min,
             stress: cfg.stress,
+            stress_calls: cfg.stress_calls,
             poison: cfg.poison && space.backing() != Backing::FreshRanges,
             allocs_since_gc: 0,
             gc_top: base,
@@ -448,6 +453,9 @@ impl Heap {
 
     pub fn backing(&self) -> Backing { self.space.backing() }
     pub fn stressed(&self) -> bool { self.stress > 0 }
+    /// `Config::stress_calls`; constant false in a build that does not check.
+    #[inline]
+    pub fn stress_calls(&self) -> bool { CHECK && self.stress_calls }
     /// The bytes of the active space in use.
     pub fn used(&self) -> usize { self.top - self.space.base() }
     pub fn large_blocks(&self) -> usize { self.larges.len() }

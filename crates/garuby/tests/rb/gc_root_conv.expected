@@ -1,0 +1,9 @@
+TypeError: wrong element type NilAry at 0 (expected array)
+TypeError: wrong element type NilAry (expected array)
+TypeError: wrong element type NilAry at 0 (expected array)
+TypeError: can't convert BadInt into Integer (BadInt#to_int gives String)
+TypeError: can't convert BadStr into String (BadStr#to_str gives Integer)
+"    abcd|"
+"abcd    |"
+"10000000000000000159028911097599180468360808563945281389781327557747838772170381060813469985856815104.00000000"
+"abcd"
