@@ -1,0 +1,55 @@
+# 見つかった誤りの台帳（2026-12-22〜24）
+
+JIT・GC・言語の誤りを 1 行ずつ: 何が起きたか、何が見つけたか、どの試験をすり抜けていたか、今は何が守るか。
+試験の全体は [tests.md](tests.md)。そこの「どの試験がどの種類に強いか」は、この表から数えたもの。
+
+- 元にした記録: `~/ruby/src/trials/2026-12-22-garuby-jit-teams/`（`TEAMS.md`・`gates/`・`handoff/`）、[jit.md](jit.md)、[jit-opt.md](jit-opt.md)、[jit-inline.md](jit-inline.md)、[gc.md](gc.md)、git log。
+- 「すり抜けた」は、その誤りがある版で実際に流れていて、差を出さなかったと記録から言える試験だけを書いた。言えないものは「記録なし」。
+- `tests/rb` は `crates/garuby/tests/rb/`、`t/hand` は `~/ruby/rubyharness/t/hand/`（どちらもファイル名の `.rb` は省いた）。
+- 速さだけの問題（命令数の増え、機械語にならなかった関数）は載せていない。
+- 新しい誤りを直したら、ここに 1 行足す。
+
+## JIT（`--jit` のときだけ結果が違う・落ちる）
+
+| 何が起きたか（actual / expected） | 原因の種類 | 見つけたもの | すり抜けた試験 | 今守るもの | 直し |
+|---|---|---|---|---|---|
+| `opt_*` の右辺の literal の代わりに、同じレジスタの古い定数を使う（`29` / TypeError） | 値の置き場 | fuzzer（jitfuzz seed 126、`jit`） | cargo test、make test（素・`JIT=1`・STRESS・exit stress） | tests/rb `jit_interp_op_stale_const`、t/hand `garuby_jit_op_after_literal_1224` | 2fd8c89 |
+| GC stress と閾値 1 で panic（index out of bounds） | GC の root の範囲（古い `sp`） | fuzzer（seed 71122・81034、`jit1-gc`） | 同上 | tests/rb `jit_gc_stale_root_after_unwind`、t/hand `garuby_jit_unwind_then_gc_1224` | ff852b1 |
+| 結果を読まない Fixnum の `/`・`%` が消えて、例外が出ない（なし / ZeroDivisionError） | 最適化の pass（副作用のある命令を消した） | fuzzer（seed 700155 ほか 8）。**merge の後** | cargo test、`make test JIT=1`、mutation 12 件 | tests/rb `jit_opt`、pass の単体テスト、t/hand `garuby_jit_unread_division_1224` | 180866e |
+| `alias_method` した名前を再定義・削除しても、古い本体を呼び続ける | 無効化の漏れ | fuzzer（seed 130061） | cargo test、make test の 7 構成、jitfuzz 600001〜601000 | tests/rb `jit_alias_redef`、t/hand `garuby_jit_alias_redefined_1224` | 9ab97de |
+| `begin` の中の `yield` が例外で抜けると、handler だけが読む値が古い（`nil` / `77`） | exit の書き戻し（handler の読み） | review（`handoff/rev-heap/try_yield*.rb`） | cargo test、make test、jitfuzz（文法にこの形が無かった） | tests/rb `jit_try_yield`、t/hand `garuby_jit_handler_only_locals_1224`、jitfuzz の `st_tryyield` | a475e3c |
+| `attr_*` だけのループで、その method を変えても古い値を読む | 無効化の漏れ | review（`rev-heap/attronly*.rb`） | 同上 | tests/rb `jit_attr_only`、t/hand `garuby_jit_attr_redefined_in_loop_1224`、jitfuzz の `attr_driver` | 7274d4e |
+| 実行中の `self` に特異クラスができても、元のクラスの method を呼ぶ（`11` / `12`） | 無効化の漏れ | review（`rev-heap/selfclass*.rb`） | 同上 | tests/rb `jit_self_singleton`、t/hand `garuby_jit_self_gets_singleton_1224`、jitfuzz の `self_driver` | 8521212 |
+| `begin` の中の `send(:sym)` で、handler だけが読む値が古い（`nil` / `11`）。merge の前 | exit の書き戻し（上の `yield` と同じ形） | 手（`yield` を直した agent が、同じ形を別の branch で探した） | その branch の監査・mutation・jitfuzz | tests/rb `jit_send_symbol`（25 組目）、jitfuzz の `dispatch` | 7bf8629 の branch の中、merge 46eb070 |
+| `Class#new` の行が backtrace からいつも消える。merge の前 | 省いた frame の見え方 | review | 記録なし | tests/rb `jit_new_backtrace`、t/hand `garuby_class_new_frame_1224` | d907d22 |
+| `s.equal?(s.to_f)` が `false`（`true`）。merge の前 | 1 つの double から Float を 2 個作る | 手（manager の監査） | その時点のテスト | tests/rb `jit_known_sends`、t/hand `garuby_jit_float_same_object_1224`、jitfuzz の `__ftf` | 975e2cd |
+| ループの中で入れた literal を、ループの後で読むと古い | exit の書き戻し（OSR の body） | fuzzer（seed 1300218、`jit` = 閾値 30 と `jit3`） | cargo test、`make test JIT=1`（閾値 1）、それまでの jitfuzz 1 万本余り、review 2 本 | `GARUBY_JIT_CHECK=1`、tests/rb `jit_loop_leaves_const`、t/hand `garuby_loop_exit_literal_1224`、jitfuzz の `after_loop` | 8b2ce1f |
+| Bignum の `self` の `times` を展開した形の誤り。merge の前（branch jitinline2） | 前提の型の見落とし | review（実装を読む側） | その branch のテスト・mutation | t/hand `garuby_times_bignum_self_1224` | branch の中（81e8bdc の時点で未 merge） |
+
+## GC（動いた後の古い参照）
+
+release build では、古い参照は黙って別のメモリを読む。だから普通の試験では「たまたま合う」。
+
+| 何が起きたか | 見つけたもの | すり抜けた試験 | 今守るもの | 直し |
+|---|---|---|---|---|
+| `Array#sample` / `shuffle`、`min` / `max` / `minmax`、`Range#min` / `max`、`Float#**`、`$0 =` / `$. =` が、呼び出しをまたいで受け手や引数を持つ | `make test STRESS=1` + `GARUBY_GC_BACKING=fresh-ranges`（WHOLE_CRASH 31 本） | 前の heap での STRESS（handle だったので隠れていた。`sample` の 1 本だけは前から WHOLE_CRASH に出ていた） | 同じ組、t/hand の該当 file | b9d271f |
+| `to_h` の block、`Integer#chr` | `GARUBY_GC_STRESS_CALLS`（検査 build） | STRESS + fresh-ranges の全体 | tests/rb `gc_root_conv` | c335392・a4c0fe3 |
+| `String#[]`（Range）、`String.try_convert`、`sprintf` の `*`、`Module#const_set`、Struct の `keyword_init` | 手（`gc_audit.rb` の一覧からコードを読んだ） | 同上 | tests/rb `gc_root_conv`（`keyword_init` は再現が作れず、テスト無し） | c335392 |
+| `Module#const_get`（deprecated な定数）、`Random.rand` | 手（コードを読んだ） | 同上と、上の監査の 1 回目 | tests/rb `gc_root_builtins` | 8677ae0 |
+| 与えられていない引数を読む builtin 12（`Array#[]`・`fetch`・`insert`、`String#center`・`ljust`・`rjust`・`byteslice`・`match` ほか） | 広げた `GARUBY_GC_STRESS_CALLS` で 2、`Vm::arg` の assert で残り | STRESS のどの組も。読む監査も（変数ではないので一覧に出ない） | tests/rb `gc_root_tools`、検査 build の assert | 8d114e3 |
+| `Thread#[]=` の返す値 | 広げた `GARUBY_GC_STRESS_CALLS` | 同上 | 検査 build でだけ見える | d0c962a |
+
+## 言語・組み込み（`--jit` と関係ない）
+
+まとまりごとに 1 行。1 件ずつの actual / expected は出典にある。
+
+| 何が起きたか | 見つけたもの | すり抜けた試験 | 今守るもの | 直し・状態 |
+|---|---|---|---|---|
+| CRuby と違う 25 件（Integer / Float の変換・丸め・文面ほか、`tools/jitfuzz/found/interp_vs_cruby.rb`） | fuzzer（`interp`、6,053 本中 181 本） | tests/rb。rubyharness は差を出していたかもしれない（FAIL が約 48 万行あり、見分けていない） | tests/rb `interp_numeric_edges` ほか | 21 件は 06a57df・6fce2e4・ad96bba、残りは後の束 |
+| focused な program で 5 件（`Hash#delete` の block、`dig`、Struct の読み手の再定義ほか） | fuzzer（focus.rb） | tests/rb、広げる前の文法 | tests/rb `interp3_*`、t/hand `garuby_hash_delete_block_dig_1224`・`garuby_struct_reader_redefined_1224` | 4 件は e054df9 |
+| `Integer#bit_length`・`Rational(9, 4)`・`Integer#pow` が、演算子を再定義すると終わらない | fuzzer（seed 84・850693・840466） | tests/rb、rubyharness | t/hand `garuby_builtin_with_redefined_int_ops_1224`・`garuby_pow_redefined_ops_1224` | Rational は 4b6790d。`pow` は todo |
+| splat つきで呼ぶと、`*rest` の後ろの局所変数が nil で始まらない | fuzzer（seed 820897。`--jit` の差として出た） | tests/rb、rubyharness、jitfuzz の前の回 | tests/rb `rest_nil`、t/hand `garuby_rest_args_locals_nil_1224` | 80a7320 |
+| `String#split` に Regexp を渡せない、`throw` が `rescue Exception` に捕まる、`cause` が付かない、`$~` が Fiber ごと | todo の整理（約 640 の式を CRuby と比べた） | fuzzer（生成器が避けている形）。`throw`・`cause` は前から todo にあった | t/hand `garuby_split_regexp_1224`・`garuby_throw_nonlocal_1224`・`garuby_cause_runtime_error_1224`・`garuby_last_match_per_method_1224` | 81e8bdc の時点で todo `[P1]`（agent sem-1） |
+| 定数・singleton class・Regexp literal の同一性など 6 件 | rubyharness に再現を入れる作業 | 上の全部 | t/hand の `garuby_*_1224` | todo |
+| 直しの束（codex interp3）が入れた退行 5 件（program が先に定義した `Rational` の method を上書き、NaN を持つ Struct の `==` ほか） | 手（別の agent の監査）。merge の前 | その束のテスト | tests/rb `interp3_*` | 4763265 |
+| ループの中の `class C; break; end`（`next` も）を受け付けず、file 全体が動かない（`not supported yet` / `1`） | CRuby の btest（2026-12-24 に初めて流した。[tests.md](tests.md)） | tests/rb、rubyharness、fuzzer、todo の整理 | まだ無い | todo |

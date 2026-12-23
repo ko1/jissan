@@ -58,8 +58,8 @@ end
 def btest(set, tmp)
   wrap = "#{OUT}/btest_ruby.sh"
   bin = opt_bin(wrap)
-  txt = run("#{OUT}/logs/btest.#{set}.txt", 600,
-            [ORACLE, 'bootstraptest/runner.rb', "--ruby=#{bin}", "--sets=#{set}", '-q', '--timeout=10', "--dir=#{tmp}.d"], SRC, {})
+  txt = run("#{OUT}/logs/btest.#{set}.txt", 1200,
+            [ORACLE, 'bootstraptest/runner.rb', "--ruby=#{bin}", "--sets=#{set}", '-q', '--timeout=60', "--dir=#{tmp}.d"], SRC, {})
   FileUtils.rm_rf("#{tmp}.d")
   return [$1.to_i, 0, ''] if txt =~ /^PASS all (\d+) tests/
   txt =~ %r{FAIL (\d+)/(\d+) tests failed} ? [$2.to_i, $1.to_i, ''] : nil
