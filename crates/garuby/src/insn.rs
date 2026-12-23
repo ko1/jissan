@@ -90,6 +90,9 @@ pub enum BlockArg {
     Literal(FuncId, Value),
     /// `f(&x)`: a Proc, a Symbol (`&:to_s`) or nil.
     Pass(Value),
+    /// `f(...)` in a `def m(...)`: the method's block, as `Pass`.  Its own variant because CRuby
+    /// has no block argument there, so its `new` is an `opt_new` (`Vm::is_opt_new`).
+    Forward(Value),
 }
 
 /// `!`, interned after the operators of `BinaryOp::ALL`.
@@ -446,11 +449,11 @@ impl Inst for Insn {
             }
             Send { recv, block, .. } => {
                 f(recv);
-                if let BlockArg::Literal(_, v) | BlockArg::Pass(v) = block {
+                if let BlockArg::Literal(_, v) | BlockArg::Pass(v) | BlockArg::Forward(v) = block {
                     f(v);
                 }
             }
-            Super { block: BlockArg::Literal(_, v) | BlockArg::Pass(v), .. } => f(v),
+            Super { block: BlockArg::Literal(_, v) | BlockArg::Pass(v) | BlockArg::Forward(v), .. } => f(v),
             GetLocal(_, env, ..) | NewEnv(_, env, _) | NewLambda(_, _, env) => f(env),
             SetLocal(env, _, _, v) => {
                 f(env);
@@ -564,6 +567,7 @@ fn print_block(f: &mut fmt::Formatter<'_>, b: BlockArg) -> fmt::Result {
         BlockArg::None => Ok(()),
         BlockArg::Literal(func, env) => write!(f, " block func{}, {env}", func.0),
         BlockArg::Pass(v) => write!(f, " &{v}"),
+        BlockArg::Forward(v) => write!(f, " &{v} forward"),
     }
 }
 

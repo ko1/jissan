@@ -2350,7 +2350,12 @@ impl<'a> Compiler<'a> {
         let block = match block.as_deref() {
             Some(b) => self.block_arg(cx, b)?,
             // `g(...)` passes the method's block on.
-            None if forwards(arguments.as_deref()) => BlockArg::Pass(cx.ins(Insn::BlockProc)),
+            None if forwards(arguments.as_deref()) => {
+                let b = cx.ins(Insn::BlockProc);
+                // `def m(a, ...)`: a block argument in CRuby too.
+                let alone = self.method_params.last().is_some_and(|p| matches!(p[..], [Param { kind: ParamKind::Rest, .. }, _]));
+                if alone { BlockArg::Forward(b) } else { BlockArg::Pass(b) }
+            }
             None => BlockArg::None,
         };
         let name = self.name(*name);

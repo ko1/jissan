@@ -44,6 +44,10 @@ impl Vm<'_> {
     /// its receiver is likely a class whose instances are plain objects, and `initialize` is
     /// BasicObject's or a method that a native call can enter with the site's arguments.
     pub(super) fn jit_new_site(&mut self, code: &Code, pc: usize, recv: u32, site: u32) -> Option<Callee> {
+        // An alias of `new` shows `Class#new` in a backtrace (`is_opt_new`): it needs the frame.
+        if self.sites[site as usize].mid != NEW {
+            return None;
+        }
         let c = self.caches[site as usize];
         let class = self.jit_new_class(code, pc, recv, c.class)?;
         let k = &self.classes[class.0 as usize];

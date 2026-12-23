@@ -3800,7 +3800,7 @@ impl<'p> Vm<'p> {
                 self.ec.push_block(b);
                 (self.ec.blocks.len() as Blk - 1, true)
             }
-            SiteBlock::Pass(r) => {
+            SiteBlock::Pass(r) | SiteBlock::Forward(r) => {
                 let v = self.ec.regs[base + r as usize];
                 let h = match self.push_passed_block(v)? {
                     TO_PROC => {
@@ -4334,10 +4334,8 @@ impl<'p> Vm<'p> {
         let frames = &self.ec.frames[..self.ec.frames.len() - skip_top as usize];
         let mut at = (crate::compile::SCRIPT, 0);
         let mut places = Vec::with_capacity(frames.len());
-        for f in frames {
-            // `Class#new` is in no backtrace: CRuby makes the object in the caller's frame
-            // (`opt_new`), and so does machine code (docs/jit.md 5.15).
-            if f.flags & BUILTIN != 0 && f.method == (ClassId::CLASS, crate::insn::NEW) {
+        for (i, f) in frames.iter().enumerate() {
+            if f.flags & BUILTIN != 0 && f.method == (ClassId::CLASS, crate::insn::NEW) && i > 0 && self.is_opt_new(&frames[i - 1], f) {
                 continue;
             }
             let func = if f.flags & BUILTIN == 0 {
@@ -4352,6 +4350,24 @@ impl<'p> Vm<'p> {
         }
         places.reverse();
         places
+    }
+
+    /// `caller` calls `Class#new` (the frame `f`) as CRuby's `opt_new` does, which makes the
+    /// object in the caller's frame, as machine code does (docs/jit.md 5.15): by a send named
+    /// `new` without a block or `&b`, to a class whose `new` is `Class#new` in CRuby too (Array
+    /// and Class have their own).
+    fn is_opt_new(&self, caller: &Frame, f: &Frame) -> bool {
+        if caller.flags & BUILTIN != 0 {
+            return false;
+        }
+        let Op::Send(_, _, site) = self.codes[caller.func.0 as usize].ops[(caller.pc as usize).saturating_sub(1)].get() else { return false };
+        let s = &self.sites[site as usize];
+        let Kind::Class(c) = self.ec.regs[f.base as usize].kind() else { return false };
+        s.mid == crate::insn::NEW
+            && matches!(s.block, SiteBlock::None | SiteBlock::Forward(_))
+            && c != ClassId::CLASS
+            && !self.classes[c.0 as usize].is_singleton
+            && !self.subclass_of(c, ClassId::ARRAY)
     }
 
     /// Pops the frame running, which returns `x`: true if it was entered from Rust (`run`

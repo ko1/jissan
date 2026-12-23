@@ -2363,9 +2363,20 @@ or when C's instances get more variables than the bodies give them slots
 (`Class::slots_hint` grows: `Jit::alloc_deps`, `Vm::jit_slots_grew`; an object too small is
 still correct, since the adding set tests `words`, but every object would then put variables
 out of line).  A site that first runs after its function was compiled is seen by
-`jit_late`, as 5.9's.  `Class#new` no longer shows in backtraces (`Vm::frame_places`),
-with or without the JIT: CRuby master hides it too, and machine code pushes no frame for
-it.  The receiver test of a native call learned one more form with this (`RecvGuard::Heap`:
+`jit_late`, as 5.9's.
+
+**Backtraces.**  Machine code pushes no frame for `new`, and that is CRuby's backtrace of the
+same send: `opt_new` makes the object in the caller's frame.  CRuby master compiles `opt_new`
+for a call named `new` without a block or a block argument (also with a splat, keywords, `&.`,
+and `...` where it is the method's only parameter); every other way to `Class#new` shows its
+frame: `Foo.new { }`, `Foo.new(&b)` (`&nil` too), `send(:new)`, `public_send`, `Method#call`,
+`map(&:new)`, an alias, `super`.  Array and Class have a `new` of their own, a frame in every
+form.  `Vm::frame_places` leaves the builtin's frame out by the same rule, read from the
+caller's send (`Vm::is_opt_new`; `BlockArg::Forward` marks the `...`), with or without the
+JIT; a site in line is one named `new`, without a block (`jit_new_site`), so the two agree.
+Nothing is recorded when the frame is pushed.  tests/rb/jit_new_backtrace.rb has the forms.
+
+The receiver test of a native call learned one more form with this (`RecvGuard::Heap`:
 a class none of whose values is an immediate is tested by the header's class word instead
 of the `jit_class` helper), which is what `node.left.check` needed.
 
