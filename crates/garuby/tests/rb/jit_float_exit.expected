@@ -1,0 +1,792 @@
+chain 0 [3.0, 0.3333333333333333, false, true] [6.0, 0.16666666666666666, false, true] 1
+over_call 0 [3.0, 0.3333333333333333, false, true] [-0.5, -2.0, false, true] 1 "s0"
+many 0 [32.0, 0.03125, false, true] [9.875, 0.10126582278481013, false, true] [3.125, 0.32, false, true] [-2.625, -0.38095238095238093, false, true] 1
+twice 0 [3.0, 0.3333333333333333, false, true] [3.0, 0.3333333333333333, false, true] false true 1
+turns 0 [0.0014982205852166045, 667.4584569637491, false, true] [0.0020060108936300106, 498.50177941478336, false, true] 40 0
+phase 0 [3.0, 0.3333333333333333, false, true] true 0
+reg_root 0 "a0a0a0" [3.75, 0.26666666666666666, false, true] 1
+chain 1 [-1.25, -0.8, false, true] [2.8125, 0.35555555555555557, false, true] 2
+over_call 1 [-1.25, -0.8, false, true] [-3.0, -0.3333333333333333, false, true] 2 "s1"
+many 1 [-1.6875, -0.5925925925925926, false, true] [23.5625, 0.042440318302387266, false, true] [41.9375, 0.02384500745156483, false, true] [-22.5, -0.044444444444444446, false, true] 2
+twice 1 [-1.25, -0.8, false, true] [-1.25, -0.8, false, true] false true 2
+turns 1 [-0.0024940273520769204, -400.9579121765615, false, true] [0.0004975183512476562, 2009.9761094083078, false, true] 40 3
+phase 1 [-1.25, -0.8, false, true] true 1
+reg_root 1 "a1a1a1" [2.5e+77, 4.0e-78, false, false] 2
+chain 2 [0.0, Infinity, false, true] [0.0, Infinity, false, true] 3
+over_call 2 [0.0, Infinity, false, true] [-3.0, -0.3333333333333333, false, true] 3 "s2"
+many 2 [3.0, 0.3333333333333333, false, true] [57.0, 0.017543859649122806, false, true] [-9.0, -0.1111111111111111, false, true] [-0.0, -Infinity, false, false] 3
+twice 2 [0.0, Infinity, false, true] [0.0, Infinity, false, true] false true 3
+turns 2 [-8.999595030615187e-06, -111116.11095812195, false, true] [0.0029999460034017115, 333.3393330633537, false, true] 40 6
+phase 2 [0.0, Infinity, false, true] true 2
+reg_root 2 "a2a2a2" [0.0, Infinity, false, true] 3
+chain 3 [-0.0, -Infinity, false, false] [0.0, Infinity, false, true] 4
+over_call 3 [-0.0, -Infinity, false, false] [1.0, 1.0, false, true] 4 "s3"
+many 3 [-1.0, -1.0, false, true] [5.0, 0.2, false, true] [-1.0, -1.0, false, true] [-0.0, -Infinity, false, false] 4
+twice 3 [-0.0, -Infinity, false, false] [-0.0, -Infinity, false, false] false true 4
+turns 3 [-9.999950000419995e-07, -1000004.9999830002, false, true] [-0.0009999980000139999, -1000.0019999900001, false, true] 40 9
+phase 3 [-0.0, -Infinity, false, false] false 3
+reg_root 3 "a3a3a3" [2.5e+77, 4.0e-78, false, false] 4
+chain 4 [-0.0, -Infinity, false, false] [0.0, Infinity, false, true] 5
+over_call 4 [-0.0, -Infinity, false, false] [3.0, 0.3333333333333333, false, true] 5 "s4"
+many 4 [-3.0, -0.3333333333333333, false, true] [51.0, 0.0196078431372549, false, true] [-9.0, -0.1111111111111111, false, true] [-0.0, -Infinity, false, false] 5
+twice 4 [-0.0, -Infinity, false, false] [-0.0, -Infinity, false, false] false true 5
+turns 4 [-8.999595030615187e-06, -111116.11095812195, false, true] [-0.0029999460034017115, -333.3393330633537, false, true] 40 12
+phase 4 [-0.0, -Infinity, false, false] false 4
+reg_root 4 "a4a4a4" [0.0, Infinity, false, true] 5
+chain 5 [Infinity, 0.0, false, false] [NaN, NaN, true, false] 6
+over_call 5 [Infinity, 0.0, false, false] [0.0, Infinity, false, true] 6 "s5"
+many 5 [Infinity, 0.0, false, false] [NaN, NaN, true, false] [NaN, NaN, true, false] [NaN, NaN, true, false] 6
+twice 5 [Infinity, 0.0, false, false] [Infinity, 0.0, false, false] false true 6
+turns 5 [NaN, NaN, true, false] [NaN, NaN, true, false] 40 15
+phase 5 [Infinity, 0.0, false, false] true 5
+reg_root 5 "a5a5a5" [2.5e+77, 4.0e-78, false, false] 6
+chain 6 [-Infinity, -0.0, false, false] [Infinity, 0.0, false, false] 7
+over_call 6 [-Infinity, -0.0, false, false] [-2.0e+200, -5.0e-201, false, false] 7 "s6"
+many 6 [NaN, NaN, true, false] [NaN, NaN, true, false] [NaN, NaN, true, false] [NaN, NaN, true, false] 7
+twice 6 [-Infinity, -0.0, false, false] [-Infinity, -0.0, false, false] false true 7
+phase 6 [-Infinity, -0.0, false, false] false 6
+reg_root 6 "a6a6a6" [-2.4999999999999998e+200, -4.0000000000000005e-201, false, false] 7
+chain 7 [1.0e-320, Infinity, false, false] [-1.0e-320, -Infinity, false, false] 8
+over_call 7 [1.0e-320, Infinity, false, false] [0.0, Infinity, false, true] 8 "s7"
+many 7 [2.0e-160, 5.0e+159, false, false] [-2.0e-160, -5.0e+159, false, false] [-2.0e-320, -Infinity, false, false] [0.0, Infinity, false, true] 8
+twice 7 [1.0e-320, Infinity, false, false] [1.0e-320, Infinity, false, false] false true 8
+phase 7 [1.0e-320, Infinity, false, false] true 0
+reg_root 7 "a7a7a7" [2.5e+77, 4.0e-78, false, false] 8
+chain 8 [-0.0, -Infinity, false, false] [0.0, Infinity, false, true] 9
+over_call 8 [-0.0, -Infinity, false, false] [-2.0e-200, -5.0e+199, false, false] 9 "s8"
+many 8 [0.0, Infinity, false, true] [4.0e-200, 2.5e+199, false, false] [0.0, Infinity, false, true] [0.0, Infinity, false, true] 9
+twice 8 [-0.0, -Infinity, false, false] [-0.0, -Infinity, false, false] false true 9
+phase 8 [-0.0, -Infinity, false, false] true 1
+reg_root 8 "a8a8a8" [-2.5e-200, -4.0e+199, false, false] 9
+chain 9 [1.727233711018889e-77, 5.78960446186581e+76, false, false] [-1.727233711018889e-77, -5.78960446186581e+76, false, true] 10
+over_call 9 [1.727233711018889e-77, 5.78960446186581e+76, false, false] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] 10 "s9"
+many 9 [8.816207631167156e-39, 1.1342745564031281e+38, false, true] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] [-5.181701133056667e-77, -1.9298681539552698e+76, false, true] [-1.3150856094050418e-192, -7.604067696036992e+191, false, false] 10
+twice 9 [1.727233711018889e-77, 5.78960446186581e+76, false, false] [1.727233711018889e-77, 5.78960446186581e+76, false, false] false true 10
+phase 9 [1.727233711018889e-77, 5.78960446186581e+76, false, false] true 2
+reg_root 9 "a9a9a9" [2.5e+77, 4.0e-78, false, false] 10
+chain 10 [-1.727233711018889e-77, -5.78960446186581e+76, false, true] [1.727233711018889e-77, 5.78960446186581e+76, false, false] 11
+over_call 10 [-1.727233711018889e-77, -5.78960446186581e+76, false, true] [-8.816207631167156e-39, -1.1342745564031281e+38, false, true] 11 "s10"
+many 10 [2.938735877055719e-39, 3.402823669209385e+38, false, true] [1.4693679385278594e-38, 6.80564733841877e+37, false, true] [-1.727233711018889e-77, -5.78960446186581e+76, false, true] [3.9452568282151255e-192, 2.5346892320123305e+191, false, false] 11
+twice 10 [-1.727233711018889e-77, -5.78960446186581e+76, false, true] [-1.727233711018889e-77, -5.78960446186581e+76, false, true] false true 11
+phase 10 [-1.727233711018889e-77, -5.78960446186581e+76, false, true] true 3
+reg_root 10 "a10a10a10" [-7.346839692639297e-39, -1.361129467683754e+38, false, true] 11
+chain 11 [3.454467422037778e-77, 2.894802230932905e+76, false, true] [-3.454467422037778e-77, -2.894802230932905e+76, false, true] 12
+over_call 11 [3.454467422037778e-77, 2.894802230932905e+76, false, true] [0.0, Infinity, false, true] 12 "s11"
+many 11 [1.1754943508222875e-38, 8.507059173023462e+37, false, true] [-1.1754943508222875e-38, -8.507059173023462e+37, false, true] [-6.908934844075556e-77, -1.4474011154664524e+76, false, true] [0.0, Infinity, false, true] 12
+twice 11 [3.454467422037778e-77, 2.894802230932905e+76, false, true] [3.454467422037778e-77, 2.894802230932905e+76, false, true] false true 12
+phase 11 [3.454467422037778e-77, 2.894802230932905e+76, false, true] true 4
+reg_root 11 "a11a11a11" [2.5e+77, 4.0e-78, false, false] 12
+chain 12 [8.636168555094445e-78, 1.157920892373162e+77, false, false] [-8.636168555094445e-78, -1.157920892373162e+77, false, false] 13
+over_call 12 [8.636168555094445e-78, 1.157920892373162e+77, false, false] [0.0, Infinity, false, true] 13 "s12"
+many 12 [5.877471754111438e-39, 1.7014118346046923e+38, false, true] [-5.877471754111438e-39, -1.7014118346046923e+38, false, true] [-1.727233711018889e-77, -5.78960446186581e+76, false, true] [0.0, Infinity, false, true] 13
+twice 12 [8.636168555094445e-78, 1.157920892373162e+77, false, false] [8.636168555094445e-78, 1.157920892373162e+77, false, false] false true 13
+phase 12 [8.636168555094445e-78, 1.157920892373162e+77, false, false] true 5
+reg_root 12 "a12a12a12" [7.346839692639297e-39, 1.361129467683754e+38, false, true] 13
+chain 13 [1.157920892373162e+77, 8.636168555094445e-78, false, true] [1.3407807929942597e+154, 7.458340731200207e-155, false, false] 14
+over_call 13 [1.157920892373162e+77, 8.636168555094445e-78, false, true] [0.0, Infinity, false, true] 14 "s13"
+many 13 [1.3407807929942597e+154, 7.458340731200207e-155, false, false] [-4.022342378982779e+154, -2.4861135770667354e-155, false, false] [1.3407807929942597e+154, 7.458340731200207e-155, false, false] [0.0, Infinity, false, true] 14
+twice 13 [1.157920892373162e+77, 8.636168555094445e-78, false, true] [1.157920892373162e+77, 8.636168555094445e-78, false, true] false true 14
+phase 13 [1.157920892373162e+77, 8.636168555094445e-78, false, true] true 6
+reg_root 13 "a13a13a13" [2.5e+77, 4.0e-78, false, false] 14
+chain 14 [2.315841784746324e+77, 4.3180842775472223e-78, false, false] [5.363123171977039e+154, 1.8645851828000517e-155, false, false] 15
+over_call 14 [2.315841784746324e+77, 4.3180842775472223e-78, false, false] [-3.402823669209385e+38, -2.938735877055719e-39, false, true] 15 "s14"
+many 14 [5.363123171977039e+154, 1.8645851828000517e-155, false, false] [8.212393111719951e+193, 1.2176718605602238e-194, false, false] [-4.562440617622195e+193, -2.1918093490084032e-194, false, false] [-2.737464370573317e+193, -3.6530155816806715e-194, false, false] 15
+twice 14 [2.315841784746324e+77, 4.3180842775472223e-78, false, false] [2.315841784746324e+77, 4.3180842775472223e-78, false, false] false true 15
+phase 14 [2.315841784746324e+77, 4.3180842775472223e-78, false, false] true 0
+reg_root 14 "a14a14a14" [8.507059173023462e+38, 1.1754943508222876e-39, false, true] 15
+chain 15 [5.78960446186581e+76, 1.727233711018889e-77, false, true] [3.3519519824856493e+153, 2.983336292480083e-154, false, false] 16
+over_call 15 [5.78960446186581e+76, 1.727233711018889e-77, false, true] [1.7014118346046923e+38, 5.877471754111438e-39, false, true] 16 "s15"
+many 15 [3.3519519824856493e+153, 2.983336292480083e-154, false, false] [2.566372847412485e+192, 3.8965499537927163e-193, false, false] [1.425762693006936e+192, 7.01378991682689e-193, false, false] [-8.554576158041616e+191, -1.1689649861378149e-192, false, false] 16
+twice 15 [5.78960446186581e+76, 1.727233711018889e-77, false, true] [5.78960446186581e+76, 1.727233711018889e-77, false, true] false true 16
+phase 15 [5.78960446186581e+76, 1.727233711018889e-77, false, true] true 1
+reg_root 15 "a15a15a15" [2.5e+77, 4.0e-78, false, false] 16
+chain 16 [9.999999999999999e+299, 1.0e-300, false, false] [Infinity, 0.0, false, false] 17
+over_call 16 [9.999999999999999e+299, 1.0e-300, false, false] [0.0, Infinity, false, true] 17 "s16"
+many 16 [Infinity, 0.0, false, false] [NaN, NaN, true, false] [NaN, NaN, true, false] [NaN, NaN, true, false] 17
+twice 16 [9.999999999999999e+299, 1.0e-300, false, false] [9.999999999999999e+299, 1.0e-300, false, false] false true 17
+phase 16 [9.999999999999999e+299, 1.0e-300, false, false] true 2
+reg_root 16 "a16a16a16" [2.5e+150, 4.0e-151, false, false] 17
+chain 17 [1.0e-300, 9.999999999999999e+299, false, false] [-1.0e-300, -9.999999999999999e+299, false, false] 18
+over_call 17 [1.0e-300, 9.999999999999999e+299, false, false] [0.0, Infinity, false, true] 18 "s17"
+many 17 [2.0e-150, 5.0e+149, false, false] [-2.0e-150, -5.0e+149, false, false] [-2.0e-300, -4.9999999999999995e+299, false, false] [0.0, Infinity, false, true] 18
+twice 17 [1.0e-300, 9.999999999999999e+299, false, false] [1.0e-300, 9.999999999999999e+299, false, false] false true 18
+phase 17 [1.0e-300, 9.999999999999999e+299, false, false] true 3
+reg_root 17 "a17a17a17" [2.5e+77, 4.0e-78, false, false] 18
+chain 18 [2.9999999999999998e-77, 3.3333333333333335e+76, false, true] [-2.9999999999999998e-77, -3.3333333333333335e+76, false, true] 19
+over_call 18 [2.9999999999999998e-77, 3.3333333333333335e+76, false, true] [3.0, 0.3333333333333333, false, true] 19 "s18"
+many 18 [3.0, 0.3333333333333333, false, true] [36.0, 0.027777777777777776, false, true] [2.3999999999999992e-76, 4.166666666666668e+75, false, true] [-8.1e-76, -1.234567901234568e+75, false, true] 19
+twice 18 [2.9999999999999998e-77, 3.3333333333333335e+76, false, true] [2.9999999999999998e-77, 3.3333333333333335e+76, false, true] false true 19
+phase 18 [2.9999999999999998e-77, 3.3333333333333335e+76, false, true] false 4
+reg_root 18 "a18a18a18" [7.5, 0.13333333333333333, false, true] 19
+chain 19 [2.4e+77, 4.166666666666667e-78, false, false] [5.759999999999999e+154, 1.7361111111111113e-155, false, false] 20
+over_call 19 [2.4e+77, 4.166666666666667e-78, false, false] [1.0e+77, 1.0e-77, false, true] 20 "s19"
+many 19 [8.159999999999999e+154, 1.2254901960784315e-155, false, false] [NaN, NaN, true, false] [NaN, NaN, true, false] [-Infinity, -0.0, false, false] 20
+twice 19 [2.4e+77, 4.166666666666667e-78, false, false] [2.4e+77, 4.166666666666667e-78, false, false] false true 20
+phase 19 [2.4e+77, 4.166666666666667e-78, false, false] true 5
+reg_root 19 "a19a19a19" [2.5e+77, 4.0e-78, false, false] 20
+chain 20 [0.020000000000000004, 49.99999999999999, false, true] [-0.019600000000000003, -51.0204081632653, false, true] 21
+over_call 20 [0.020000000000000004, 49.99999999999999, false, true] [-0.1, -10.0, false, true] 21 "s20"
+many 20 [0.3664000000000001, 2.7292576419213965, false, true] [0.20698, 4.831384674847811, false, true] [-0.05850000000000001, -17.09401709401709, false, true] [-6.000000000000003e-05, -16666.666666666657, false, true] 21
+twice 20 [0.020000000000000004, 49.99999999999999, false, true] [0.020000000000000004, 49.99999999999999, false, true] false true 21
+phase 20 [0.020000000000000004, 49.99999999999999, false, true] true 6
+reg_root 20 "a20a20a20" [0.25, 4.0, false, true] 21
+chain 21 [-1.2345678900000001, -0.810000007371, false, true] [2.7587257650190526, 0.3624861929663725, false, true] 22
+over_call 21 [-1.2345678900000001, -0.810000007371, false, true] [123456.78901000001, 8.1000000730539e-06, false, true] 22 "s21"
+many 21 [-28961.178045875593, -3.452898215728526e-05, false, true] [-3.205834182578273e+15, -3.1193129246496337e-16, false, true] [-2.323019594643321e+15, -4.304741993162314e-16, false, true] [2.323057228170761e+15, 4.304672256341388e-16, false, true] 22
+twice 21 [-1.2345678900000001, -0.810000007371, false, true] [-1.2345678900000001, -0.810000007371, false, true] false true 22
+phase 21 [-1.2345678900000001, -0.810000007371, false, true] false 0
+reg_root 21 "a21a21a21" [2.5e+77, 4.0e-78, false, false] 22
+chain 0 [3.0, 0.3333333333333333, false, true] [6.0, 0.16666666666666666, false, true] 3
+over_call 0 [3.0, 0.3333333333333333, false, true] [-0.5, -2.0, false, true] 3 "s2"
+many 0 [32.0, 0.03125, false, true] [9.875, 0.10126582278481013, false, true] [3.125, 0.32, false, true] [-2.625, -0.38095238095238093, false, true] 3
+twice 0 [3.0, 0.3333333333333333, false, true] [3.0, 0.3333333333333333, false, true] false true 3
+turns 0 [0.0014982205852166045, 667.4584569637491, false, true] [0.0020060108936300106, 498.50177941478336, false, true] 40 6
+phase 0 [3.0, 0.3333333333333333, false, true] true 1
+reg_root 0 "a0a0a0" [3.75, 0.26666666666666666, false, true] 3
+chain 1 [-1.25, -0.8, false, true] [2.8125, 0.35555555555555557, false, true] 4
+over_call 1 [-1.25, -0.8, false, true] [-3.0, -0.3333333333333333, false, true] 4 "s3"
+many 1 [-1.6875, -0.5925925925925926, false, true] [23.5625, 0.042440318302387266, false, true] [41.9375, 0.02384500745156483, false, true] [-22.5, -0.044444444444444446, false, true] 4
+twice 1 [-1.25, -0.8, false, true] [-1.25, -0.8, false, true] false true 4
+turns 1 [-0.0024940273520769204, -400.9579121765615, false, true] [0.0004975183512476562, 2009.9761094083078, false, true] 40 9
+phase 1 [-1.25, -0.8, false, true] true 2
+reg_root 1 "a1a1a1" [2.5e+77, 4.0e-78, false, false] 4
+chain 2 [0.0, Infinity, false, true] [0.0, Infinity, false, true] 4611686018427387904
+over_call 2 [0.0, Infinity, false, true] [-3.0, -0.3333333333333333, false, true] 4611686018427387904 "s4611686018427387903"
+many 2 [3.0, 0.3333333333333333, false, true] [57.0, 0.017543859649122806, false, true] [-9.0, -0.1111111111111111, false, true] [-0.0, -Infinity, false, false] 4611686018427387904
+twice 2 [0.0, Infinity, false, true] [0.0, Infinity, false, true] false true 4611686018427387904
+turns 2 [-8.999595030615187e-06, -111116.11095812195, false, true] [0.0029999460034017115, 333.3393330633537, false, true] 40 13835058055282163709
+phase 2 [0.0, Infinity, false, true] true 3
+reg_root 2 "a2a2a2" [0.0, Infinity, false, true] 4611686018427387904
+chain 3 [-0.0, -Infinity, false, false] [0.0, Infinity, false, true] [3.5, 0.2857142857142857, false, true]
+over_call 3 [-0.0, -Infinity, false, false] [1.0, 1.0, false, true] [3.5, 0.2857142857142857, false, true] "s2.5"
+many 3 [-1.0, -1.0, false, true] [5.0, 0.2, false, true] [-1.0, -1.0, false, true] [-0.0, -Infinity, false, false] [3.5, 0.2857142857142857, false, true]
+twice 3 [-0.0, -Infinity, false, false] [-0.0, -Infinity, false, false] false true [3.5, 0.2857142857142857, false, true]
+turns 3 [-9.999950000419995e-07, -1000004.9999830002, false, true] [-0.0009999980000139999, -1000.0019999900001, false, true] 40 [7.5, 0.13333333333333333, false, true]
+phase 3 [-0.0, -Infinity, false, false] false 4
+reg_root 3 "a3a3a3" [2.5e+77, 4.0e-78, false, false] [3.5, 0.2857142857142857, false, true]
+chain 4 NoMethodError: undefined method '+' for nil
+over_call 4 NoMethodError: undefined method '+' for nil
+many 4 NoMethodError: undefined method '+' for nil
+twice 4 NoMethodError: undefined method '+' for nil
+turns 4 TypeError: nil can't be coerced into Integer
+phase 4 [-0.0, -Infinity, false, false] false 5
+reg_root 4 NoMethodError: undefined method '+' for nil
+chain 5 [Infinity, 0.0, false, false] [NaN, NaN, true, false] 2
+over_call 5 [Infinity, 0.0, false, false] [0.0, Infinity, false, true] 2 "s1"
+many 5 [Infinity, 0.0, false, false] [NaN, NaN, true, false] [NaN, NaN, true, false] [NaN, NaN, true, false] 2
+twice 5 [Infinity, 0.0, false, false] [Infinity, 0.0, false, false] false true 2
+turns 5 [NaN, NaN, true, false] [NaN, NaN, true, false] 40 3
+phase 5 [Infinity, 0.0, false, false] true 6
+reg_root 5 "a5a5a5" [2.5e+77, 4.0e-78, false, false] 2
+chain 6 TypeError: no implicit conversion of Integer into String
+over_call 6 TypeError: no implicit conversion of Integer into String
+many 6 TypeError: no implicit conversion of Integer into String
+twice 6 TypeError: no implicit conversion of Integer into String
+turns 6 TypeError: String can't be coerced into Integer
+phase 6 [-Infinity, -0.0, false, false] false 0
+reg_root 6 TypeError: no implicit conversion of Integer into String
+chain 7 [1.0e-320, Infinity, false, false] [-1.0e-320, -Infinity, false, false] 1180591620717411303425
+over_call 7 [1.0e-320, Infinity, false, false] [0.0, Infinity, false, true] 1180591620717411303425 "s1180591620717411303424"
+many 7 [2.0e-160, 5.0e+159, false, false] [-2.0e-160, -5.0e+159, false, false] [-2.0e-320, -Infinity, false, false] [0.0, Infinity, false, true] 1180591620717411303425
+twice 7 [1.0e-320, Infinity, false, false] [1.0e-320, Infinity, false, false] false true 1180591620717411303425
+turns 7 [1.0e-163, 1.0000000000000001e+163, false, false] [1.0e-163, 1.0000000000000001e+163, false, false] 40 3541774862152233910272
+phase 7 [1.0e-320, Infinity, false, false] true 1
+reg_root 7 "a7a7a7" [2.5e+77, 4.0e-78, false, false] 1180591620717411303425
+chain 8 [-0.0, -Infinity, false, false] [0.0, Infinity, false, true] 2
+over_call 8 [-0.0, -Infinity, false, false] [-2.0e-200, -5.0e+199, false, false] 2 "s1"
+many 8 [0.0, Infinity, false, true] [4.0e-200, 2.5e+199, false, false] [0.0, Infinity, false, true] [0.0, Infinity, false, true] 2
+twice 8 [-0.0, -Infinity, false, false] [-0.0, -Infinity, false, false] false true 2
+turns 8 [-1.0e-203, -1.0e+203, false, false] [1.0e-203, 1.0e+203, false, false] 40 3
+phase 8 [-0.0, -Infinity, false, false] true 2
+reg_root 8 "a8a8a8" [-2.5e-200, -4.0e+199, false, false] 2
+chain 9 [1.727233711018889e-77, 5.78960446186581e+76, false, false] [-1.727233711018889e-77, -5.78960446186581e+76, false, true] 8
+over_call 9 [1.727233711018889e-77, 5.78960446186581e+76, false, false] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] 8 "s7"
+many 9 [8.816207631167156e-39, 1.1342745564031281e+38, false, true] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] [-5.181701133056667e-77, -1.9298681539552698e+76, false, true] [-1.3150856094050418e-192, -7.604067696036992e+191, false, false] 8
+twice 9 [1.727233711018889e-77, 5.78960446186581e+76, false, false] [1.727233711018889e-77, 5.78960446186581e+76, false, false] false true 8
+turns 9 [2.938735877055719e-42, 3.4028236692093846e+41, false, true] [5.877471754111438e-42, 1.7014118346046923e+41, false, true] 40 21
+phase 9 [1.727233711018889e-77, 5.78960446186581e+76, false, false] true 3
+reg_root 9 "a9a9a9" [2.5e+77, 4.0e-78, false, false] 8
+chain 10 [-1.727233711018889e-77, -5.78960446186581e+76, false, true] [1.727233711018889e-77, 5.78960446186581e+76, false, false] 2
+over_call 10 [-1.727233711018889e-77, -5.78960446186581e+76, false, true] [-8.816207631167156e-39, -1.1342745564031281e+38, false, true] 2 "s1"
+many 10 [2.938735877055719e-39, 3.402823669209385e+38, false, true] [1.4693679385278594e-38, 6.80564733841877e+37, false, true] [-1.727233711018889e-77, -5.78960446186581e+76, false, true] [3.9452568282151255e-192, 2.5346892320123305e+191, false, false] 2
+twice 10 [-1.727233711018889e-77, -5.78960446186581e+76, false, true] [-1.727233711018889e-77, -5.78960446186581e+76, false, true] false true 2
+turns 10 [-2.938735877055719e-42, -3.4028236692093846e+41, false, true] [5.877471754111438e-42, 1.7014118346046923e+41, false, true] 40 3
+phase 10 [-1.727233711018889e-77, -5.78960446186581e+76, false, true] true 4
+reg_root 10 "a10a10a10" [-7.346839692639297e-39, -1.361129467683754e+38, false, true] 2
+chain 11 [3.454467422037778e-77, 2.894802230932905e+76, false, true] [-3.454467422037778e-77, -2.894802230932905e+76, false, true] 3
+over_call 11 [3.454467422037778e-77, 2.894802230932905e+76, false, true] [0.0, Infinity, false, true] 3 "s2"
+many 11 [1.1754943508222875e-38, 8.507059173023462e+37, false, true] [-1.1754943508222875e-38, -8.507059173023462e+37, false, true] [-6.908934844075556e-77, -1.4474011154664524e+76, false, true] [0.0, Infinity, false, true] 3
+twice 11 [3.454467422037778e-77, 2.894802230932905e+76, false, true] [3.454467422037778e-77, 2.894802230932905e+76, false, true] false true 3
+turns 11 [5.877471754111438e-42, 1.7014118346046923e+41, false, true] [5.877471754111438e-42, 1.7014118346046923e+41, false, true] 40 6
+phase 11 [3.454467422037778e-77, 2.894802230932905e+76, false, true] true 5
+reg_root 11 "a11a11a11" [2.5e+77, 4.0e-78, false, false] 3
+chain 12 [8.636168555094445e-78, 1.157920892373162e+77, false, false] [-8.636168555094445e-78, -1.157920892373162e+77, false, false] 4
+over_call 12 [8.636168555094445e-78, 1.157920892373162e+77, false, false] [0.0, Infinity, false, true] 4 "s3"
+many 12 [5.877471754111438e-39, 1.7014118346046923e+38, false, true] [-5.877471754111438e-39, -1.7014118346046923e+38, false, true] [-1.727233711018889e-77, -5.78960446186581e+76, false, true] [0.0, Infinity, false, true] 4
+twice 12 [8.636168555094445e-78, 1.157920892373162e+77, false, false] [8.636168555094445e-78, 1.157920892373162e+77, false, false] false true 4
+turns 12 [2.938735877055719e-42, 3.4028236692093846e+41, false, true] [2.938735877055719e-42, 3.4028236692093846e+41, false, true] 40 9
+phase 12 [8.636168555094445e-78, 1.157920892373162e+77, false, false] true 6
+reg_root 12 "a12a12a12" [7.346839692639297e-39, 1.361129467683754e+38, false, true] 4
+chain 13 [1.157920892373162e+77, 8.636168555094445e-78, false, true] [1.3407807929942597e+154, 7.458340731200207e-155, false, false] 4611686018427387904
+over_call 13 [1.157920892373162e+77, 8.636168555094445e-78, false, true] [0.0, Infinity, false, true] 4611686018427387904 "s4611686018427387903"
+many 13 [1.3407807929942597e+154, 7.458340731200207e-155, false, false] [-4.022342378982779e+154, -2.4861135770667354e-155, false, false] [1.3407807929942597e+154, 7.458340731200207e-155, false, false] [0.0, Infinity, false, true] 4611686018427387904
+twice 13 [1.157920892373162e+77, 8.636168555094445e-78, false, true] [1.157920892373162e+77, 8.636168555094445e-78, false, true] false true 4611686018427387904
+turns 13 [3.402823669209385e+35, 2.9387358770557188e-36, false, true] [2.315841784746324e+71, 4.3180842775472223e-72, false, true] 0 13835058055282163709
+phase 13 [1.157920892373162e+77, 8.636168555094445e-78, false, true] true 0
+reg_root 13 "a13a13a13" [2.5e+77, 4.0e-78, false, false] 4611686018427387904
+chain 14 [2.315841784746324e+77, 4.3180842775472223e-78, false, false] [5.363123171977039e+154, 1.8645851828000517e-155, false, false] [3.5, 0.2857142857142857, false, true]
+over_call 14 [2.315841784746324e+77, 4.3180842775472223e-78, false, false] [-3.402823669209385e+38, -2.938735877055719e-39, false, true] [3.5, 0.2857142857142857, false, true] "s2.5"
+many 14 [5.363123171977039e+154, 1.8645851828000517e-155, false, false] [8.212393111719951e+193, 1.2176718605602238e-194, false, false] [-4.562440617622195e+193, -2.1918093490084032e-194, false, false] [-2.737464370573317e+193, -3.6530155816806715e-194, false, false] [3.5, 0.2857142857142857, false, true]
+twice 14 [2.315841784746324e+77, 4.3180842775472223e-78, false, false] [2.315841784746324e+77, 4.3180842775472223e-78, false, false] false true [3.5, 0.2857142857142857, false, true]
+turns 14 [-3.473762677119486e+71, -2.878722851698148e-72, false, true] [4.631683569492648e+71, 2.1590421387736112e-72, false, true] 0 [7.5, 0.13333333333333333, false, true]
+phase 14 [2.315841784746324e+77, 4.3180842775472223e-78, false, false] true 1
+reg_root 14 "a14a14a14" [8.507059173023462e+38, 1.1754943508222876e-39, false, true] [3.5, 0.2857142857142857, false, true]
+chain 15 NoMethodError: undefined method '+' for nil
+over_call 15 NoMethodError: undefined method '+' for nil
+many 15 NoMethodError: undefined method '+' for nil
+twice 15 NoMethodError: undefined method '+' for nil
+turns 15 TypeError: nil can't be coerced into Integer
+phase 15 [5.78960446186581e+76, 1.727233711018889e-77, false, true] true 2
+reg_root 15 NoMethodError: undefined method '+' for nil
+chain 16 [9.999999999999999e+299, 1.0e-300, false, false] [Infinity, 0.0, false, false] 2
+over_call 16 [9.999999999999999e+299, 1.0e-300, false, false] [0.0, Infinity, false, true] 2 "s1"
+many 16 [Infinity, 0.0, false, false] [NaN, NaN, true, false] [NaN, NaN, true, false] [NaN, NaN, true, false] 2
+twice 16 [9.999999999999999e+299, 1.0e-300, false, false] [9.999999999999999e+299, 1.0e-300, false, false] false true 2
+turns 16 [1.0e+147, 1.0e-147, false, false] [1.9999999999999998e+294, 5.0e-295, false, false] 0 3
+phase 16 [9.999999999999999e+299, 1.0e-300, false, false] true 3
+reg_root 16 "a16a16a16" [2.5e+150, 4.0e-151, false, false] 2
+chain 17 TypeError: no implicit conversion of Integer into String
+over_call 17 TypeError: no implicit conversion of Integer into String
+many 17 TypeError: no implicit conversion of Integer into String
+twice 17 TypeError: no implicit conversion of Integer into String
+turns 17 TypeError: String can't be coerced into Integer
+phase 17 [1.0e-300, 9.999999999999999e+299, false, false] true 4
+reg_root 17 TypeError: no implicit conversion of Integer into String
+chain 18 [2.9999999999999998e-77, 3.3333333333333335e+76, false, true] [-2.9999999999999998e-77, -3.3333333333333335e+76, false, true] 1180591620717411303425
+over_call 18 [2.9999999999999998e-77, 3.3333333333333335e+76, false, true] [3.0, 0.3333333333333333, false, true] 1180591620717411303425 "s1180591620717411303424"
+many 18 [3.0, 0.3333333333333333, false, true] [36.0, 0.027777777777777776, false, true] [2.3999999999999992e-76, 4.166666666666668e+75, false, true] [-8.1e-76, -1.234567901234568e+75, false, true] 1180591620717411303425
+twice 18 [2.9999999999999998e-77, 3.3333333333333335e+76, false, true] [2.9999999999999998e-77, 3.3333333333333335e+76, false, true] false true 1180591620717411303425
+turns 18 [0.0030090544084329096, 332.330315197189, false, true] [1.006054545731917e-80, 9.939818911831343e+79, false, false] 40 3541774862152233910272
+phase 18 [2.9999999999999998e-77, 3.3333333333333335e+76, false, true] false 5
+reg_root 18 "a18a18a18" [7.5, 0.13333333333333333, false, true] 1180591620717411303425
+chain 19 [2.4e+77, 4.166666666666667e-78, false, false] [5.759999999999999e+154, 1.7361111111111113e-155, false, false] 2
+over_call 19 [2.4e+77, 4.166666666666667e-78, false, false] [1.0e+77, 1.0e-77, false, true] 2 "s1"
+many 19 [8.159999999999999e+154, 1.2254901960784315e-155, false, false] [NaN, NaN, true, false] [NaN, NaN, true, false] [-Infinity, -0.0, false, false] 2
+twice 19 [2.4e+77, 4.166666666666667e-78, false, false] [2.4e+77, 4.166666666666667e-78, false, false] false true 2
+turns 19 [9.999999999999999e+147, 1.0000000000000001e-148, false, false] [4.8e+71, 2.0833333333333335e-72, false, true] 0 3
+phase 19 [2.4e+77, 4.166666666666667e-78, false, false] true 6
+reg_root 19 "a19a19a19" [2.5e+77, 4.0e-78, false, false] 2
+chain 20 [0.020000000000000004, 49.99999999999999, false, true] [-0.019600000000000003, -51.0204081632653, false, true] 8
+over_call 20 [0.020000000000000004, 49.99999999999999, false, true] [-0.1, -10.0, false, true] 8 "s7"
+many 20 [0.3664000000000001, 2.7292576419213965, false, true] [0.20698, 4.831384674847811, false, true] [-0.05850000000000001, -17.09401709401709, false, true] [-6.000000000000003e-05, -16666.666666666657, false, true] 8
+twice 20 [0.020000000000000004, 49.99999999999999, false, true] [0.020000000000000004, 49.99999999999999, false, true] false true 8
+turns 20 [9.996997799650575e-05, 10003.003101940794, false, true] [0.0002000399959879947, 4999.000300220035, false, true] 40 21
+phase 20 [0.020000000000000004, 49.99999999999999, false, true] true 0
+reg_root 20 "a20a20a20" [0.25, 4.0, false, true] 8
+chain 21 [-1.2345678900000001, -0.810000007371, false, true] [2.7587257650190526, 0.3624861929663725, false, true] 2
+over_call 21 [-1.2345678900000001, -0.810000007371, false, true] [123456.78901000001, 8.1000000730539e-06, false, true] 2 "s1"
+many 21 [-28961.178045875593, -3.452898215728526e-05, false, true] [-3.205834182578273e+15, -3.1193129246496337e-16, false, true] [-2.323019594643321e+15, -4.304741993162314e-16, false, true] [2.323057228170761e+15, 4.304672256341388e-16, false, true] 2
+twice 21 [-1.2345678900000001, -0.810000007371, false, true] [-1.2345678900000001, -0.810000007371, false, true] false true 2
+turns 21 [15365.035539190521, 6.508283026416502e-05, false, true] [-2.47913578e-06, -403366.3698726497, false, true] 0 3
+phase 21 [-1.2345678900000001, -0.810000007371, false, true] false 1
+reg_root 21 "a21a21a21" [2.5e+77, 4.0e-78, false, false] 2
+chain 0 [3.0, 0.3333333333333333, false, true] [6.0, 0.16666666666666666, false, true] 4
+over_call 0 [3.0, 0.3333333333333333, false, true] [-0.5, -2.0, false, true] 4 "s3"
+many 0 [32.0, 0.03125, false, true] [9.875, 0.10126582278481013, false, true] [3.125, 0.32, false, true] [-2.625, -0.38095238095238093, false, true] 4
+twice 0 [3.0, 0.3333333333333333, false, true] [3.0, 0.3333333333333333, false, true] false true 4
+turns 0 [0.0014982205852166045, 667.4584569637491, false, true] [0.0020060108936300106, 498.50177941478336, false, true] 40 9
+phase 0 [3.0, 0.3333333333333333, false, true] true 2
+reg_root 0 "a0a0a0" [3.75, 0.26666666666666666, false, true] 4
+chain 1 [-1.25, -0.8, false, true] [2.8125, 0.35555555555555557, false, true] 4611686018427387904
+over_call 1 [-1.25, -0.8, false, true] [-3.0, -0.3333333333333333, false, true] 4611686018427387904 "s4611686018427387903"
+many 1 [-1.6875, -0.5925925925925926, false, true] [23.5625, 0.042440318302387266, false, true] [41.9375, 0.02384500745156483, false, true] [-22.5, -0.044444444444444446, false, true] 4611686018427387904
+twice 1 [-1.25, -0.8, false, true] [-1.25, -0.8, false, true] false true 4611686018427387904
+turns 1 [-0.0024940273520769204, -400.9579121765615, false, true] [0.0004975183512476562, 2009.9761094083078, false, true] 40 13835058055282163709
+phase 1 [-1.25, -0.8, false, true] true 3
+reg_root 1 "a1a1a1" [2.5e+77, 4.0e-78, false, false] 4611686018427387904
+chain 2 [0.0, Infinity, false, true] [0.0, Infinity, false, true] [3.5, 0.2857142857142857, false, true]
+over_call 2 [0.0, Infinity, false, true] [-3.0, -0.3333333333333333, false, true] [3.5, 0.2857142857142857, false, true] "s2.5"
+many 2 [3.0, 0.3333333333333333, false, true] [57.0, 0.017543859649122806, false, true] [-9.0, -0.1111111111111111, false, true] [-0.0, -Infinity, false, false] [3.5, 0.2857142857142857, false, true]
+twice 2 [0.0, Infinity, false, true] [0.0, Infinity, false, true] false true [3.5, 0.2857142857142857, false, true]
+turns 2 [-8.999595030615187e-06, -111116.11095812195, false, true] [0.0029999460034017115, 333.3393330633537, false, true] 40 [7.5, 0.13333333333333333, false, true]
+phase 2 [0.0, Infinity, false, true] true 4
+reg_root 2 "a2a2a2" [0.0, Infinity, false, true] [3.5, 0.2857142857142857, false, true]
+chain 3 NoMethodError: undefined method '+' for nil
+over_call 3 NoMethodError: undefined method '+' for nil
+many 3 NoMethodError: undefined method '+' for nil
+twice 3 NoMethodError: undefined method '+' for nil
+turns 3 TypeError: nil can't be coerced into Integer
+phase 3 [-0.0, -Infinity, false, false] false 5
+reg_root 3 NoMethodError: undefined method '+' for nil
+chain 4 [-0.0, -Infinity, false, false] [0.0, Infinity, false, true] 2
+over_call 4 [-0.0, -Infinity, false, false] [3.0, 0.3333333333333333, false, true] 2 "s1"
+many 4 [-3.0, -0.3333333333333333, false, true] [51.0, 0.0196078431372549, false, true] [-9.0, -0.1111111111111111, false, true] [-0.0, -Infinity, false, false] 2
+twice 4 [-0.0, -Infinity, false, false] [-0.0, -Infinity, false, false] false true 2
+turns 4 [-8.999595030615187e-06, -111116.11095812195, false, true] [-0.0029999460034017115, -333.3393330633537, false, true] 40 3
+phase 4 [-0.0, -Infinity, false, false] false 6
+reg_root 4 "a4a4a4" [0.0, Infinity, false, true] 2
+chain 5 TypeError: no implicit conversion of Integer into String
+over_call 5 TypeError: no implicit conversion of Integer into String
+many 5 TypeError: no implicit conversion of Integer into String
+twice 5 TypeError: no implicit conversion of Integer into String
+turns 5 TypeError: String can't be coerced into Integer
+phase 5 [Infinity, 0.0, false, false] true 0
+reg_root 5 TypeError: no implicit conversion of Integer into String
+chain 6 [-Infinity, -0.0, false, false] [Infinity, 0.0, false, false] 1180591620717411303425
+over_call 6 [-Infinity, -0.0, false, false] [-2.0e+200, -5.0e-201, false, false] 1180591620717411303425 "s1180591620717411303424"
+many 6 [NaN, NaN, true, false] [NaN, NaN, true, false] [NaN, NaN, true, false] [NaN, NaN, true, false] 1180591620717411303425
+twice 6 [-Infinity, -0.0, false, false] [-Infinity, -0.0, false, false] false true 1180591620717411303425
+turns 6 [NaN, NaN, true, false] [NaN, NaN, true, false] 40 3541774862152233910272
+phase 6 [-Infinity, -0.0, false, false] false 1
+reg_root 6 "a6a6a6" [-2.4999999999999998e+200, -4.0000000000000005e-201, false, false] 1180591620717411303425
+chain 7 [1.0e-320, Infinity, false, false] [-1.0e-320, -Infinity, false, false] 2
+over_call 7 [1.0e-320, Infinity, false, false] [0.0, Infinity, false, true] 2 "s1"
+many 7 [2.0e-160, 5.0e+159, false, false] [-2.0e-160, -5.0e+159, false, false] [-2.0e-320, -Infinity, false, false] [0.0, Infinity, false, true] 2
+twice 7 [1.0e-320, Infinity, false, false] [1.0e-320, Infinity, false, false] false true 2
+turns 7 [1.0e-163, 1.0000000000000001e+163, false, false] [1.0e-163, 1.0000000000000001e+163, false, false] 40 3
+phase 7 [1.0e-320, Infinity, false, false] true 2
+reg_root 7 "a7a7a7" [2.5e+77, 4.0e-78, false, false] 2
+chain 8 [-0.0, -Infinity, false, false] [0.0, Infinity, false, true] 8
+over_call 8 [-0.0, -Infinity, false, false] [-2.0e-200, -5.0e+199, false, false] 8 "s7"
+many 8 [0.0, Infinity, false, true] [4.0e-200, 2.5e+199, false, false] [0.0, Infinity, false, true] [0.0, Infinity, false, true] 8
+twice 8 [-0.0, -Infinity, false, false] [-0.0, -Infinity, false, false] false true 8
+turns 8 [-1.0e-203, -1.0e+203, false, false] [1.0e-203, 1.0e+203, false, false] 40 21
+phase 8 [-0.0, -Infinity, false, false] true 3
+reg_root 8 "a8a8a8" [-2.5e-200, -4.0e+199, false, false] 8
+chain 9 [1.727233711018889e-77, 5.78960446186581e+76, false, false] [-1.727233711018889e-77, -5.78960446186581e+76, false, true] 2
+over_call 9 [1.727233711018889e-77, 5.78960446186581e+76, false, false] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] 2 "s1"
+many 9 [8.816207631167156e-39, 1.1342745564031281e+38, false, true] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] [-5.181701133056667e-77, -1.9298681539552698e+76, false, true] [-1.3150856094050418e-192, -7.604067696036992e+191, false, false] 2
+twice 9 [1.727233711018889e-77, 5.78960446186581e+76, false, false] [1.727233711018889e-77, 5.78960446186581e+76, false, false] false true 2
+turns 9 [2.938735877055719e-42, 3.4028236692093846e+41, false, true] [5.877471754111438e-42, 1.7014118346046923e+41, false, true] 40 3
+phase 9 [1.727233711018889e-77, 5.78960446186581e+76, false, false] true 4
+reg_root 9 "a9a9a9" [2.5e+77, 4.0e-78, false, false] 2
+chain 10 [-1.727233711018889e-77, -5.78960446186581e+76, false, true] [1.727233711018889e-77, 5.78960446186581e+76, false, false] 3
+over_call 10 [-1.727233711018889e-77, -5.78960446186581e+76, false, true] [-8.816207631167156e-39, -1.1342745564031281e+38, false, true] 3 "s2"
+many 10 [2.938735877055719e-39, 3.402823669209385e+38, false, true] [1.4693679385278594e-38, 6.80564733841877e+37, false, true] [-1.727233711018889e-77, -5.78960446186581e+76, false, true] [3.9452568282151255e-192, 2.5346892320123305e+191, false, false] 3
+twice 10 [-1.727233711018889e-77, -5.78960446186581e+76, false, true] [-1.727233711018889e-77, -5.78960446186581e+76, false, true] false true 3
+turns 10 [-2.938735877055719e-42, -3.4028236692093846e+41, false, true] [5.877471754111438e-42, 1.7014118346046923e+41, false, true] 40 6
+phase 10 [-1.727233711018889e-77, -5.78960446186581e+76, false, true] true 5
+reg_root 10 "a10a10a10" [-7.346839692639297e-39, -1.361129467683754e+38, false, true] 3
+chain 11 [3.454467422037778e-77, 2.894802230932905e+76, false, true] [-3.454467422037778e-77, -2.894802230932905e+76, false, true] 4
+over_call 11 [3.454467422037778e-77, 2.894802230932905e+76, false, true] [0.0, Infinity, false, true] 4 "s3"
+many 11 [1.1754943508222875e-38, 8.507059173023462e+37, false, true] [-1.1754943508222875e-38, -8.507059173023462e+37, false, true] [-6.908934844075556e-77, -1.4474011154664524e+76, false, true] [0.0, Infinity, false, true] 4
+twice 11 [3.454467422037778e-77, 2.894802230932905e+76, false, true] [3.454467422037778e-77, 2.894802230932905e+76, false, true] false true 4
+turns 11 [5.877471754111438e-42, 1.7014118346046923e+41, false, true] [5.877471754111438e-42, 1.7014118346046923e+41, false, true] 40 9
+phase 11 [3.454467422037778e-77, 2.894802230932905e+76, false, true] true 6
+reg_root 11 "a11a11a11" [2.5e+77, 4.0e-78, false, false] 4
+chain 12 [8.636168555094445e-78, 1.157920892373162e+77, false, false] [-8.636168555094445e-78, -1.157920892373162e+77, false, false] 4611686018427387904
+over_call 12 [8.636168555094445e-78, 1.157920892373162e+77, false, false] [0.0, Infinity, false, true] 4611686018427387904 "s4611686018427387903"
+many 12 [5.877471754111438e-39, 1.7014118346046923e+38, false, true] [-5.877471754111438e-39, -1.7014118346046923e+38, false, true] [-1.727233711018889e-77, -5.78960446186581e+76, false, true] [0.0, Infinity, false, true] 4611686018427387904
+twice 12 [8.636168555094445e-78, 1.157920892373162e+77, false, false] [8.636168555094445e-78, 1.157920892373162e+77, false, false] false true 4611686018427387904
+turns 12 [2.938735877055719e-42, 3.4028236692093846e+41, false, true] [2.938735877055719e-42, 3.4028236692093846e+41, false, true] 40 13835058055282163709
+phase 12 [8.636168555094445e-78, 1.157920892373162e+77, false, false] true 0
+reg_root 12 "a12a12a12" [7.346839692639297e-39, 1.361129467683754e+38, false, true] 4611686018427387904
+chain 13 [1.157920892373162e+77, 8.636168555094445e-78, false, true] [1.3407807929942597e+154, 7.458340731200207e-155, false, false] [3.5, 0.2857142857142857, false, true]
+over_call 13 [1.157920892373162e+77, 8.636168555094445e-78, false, true] [0.0, Infinity, false, true] [3.5, 0.2857142857142857, false, true] "s2.5"
+many 13 [1.3407807929942597e+154, 7.458340731200207e-155, false, false] [-4.022342378982779e+154, -2.4861135770667354e-155, false, false] [1.3407807929942597e+154, 7.458340731200207e-155, false, false] [0.0, Infinity, false, true] [3.5, 0.2857142857142857, false, true]
+twice 13 [1.157920892373162e+77, 8.636168555094445e-78, false, true] [1.157920892373162e+77, 8.636168555094445e-78, false, true] false true [3.5, 0.2857142857142857, false, true]
+turns 13 [3.402823669209385e+35, 2.9387358770557188e-36, false, true] [2.315841784746324e+71, 4.3180842775472223e-72, false, true] 0 [7.5, 0.13333333333333333, false, true]
+phase 13 [1.157920892373162e+77, 8.636168555094445e-78, false, true] true 1
+reg_root 13 "a13a13a13" [2.5e+77, 4.0e-78, false, false] [3.5, 0.2857142857142857, false, true]
+chain 14 NoMethodError: undefined method '+' for nil
+over_call 14 NoMethodError: undefined method '+' for nil
+many 14 NoMethodError: undefined method '+' for nil
+twice 14 NoMethodError: undefined method '+' for nil
+turns 14 TypeError: nil can't be coerced into Integer
+phase 14 [2.315841784746324e+77, 4.3180842775472223e-78, false, false] true 2
+reg_root 14 NoMethodError: undefined method '+' for nil
+chain 15 [5.78960446186581e+76, 1.727233711018889e-77, false, true] [3.3519519824856493e+153, 2.983336292480083e-154, false, false] 2
+over_call 15 [5.78960446186581e+76, 1.727233711018889e-77, false, true] [1.7014118346046923e+38, 5.877471754111438e-39, false, true] 2 "s1"
+many 15 [3.3519519824856493e+153, 2.983336292480083e-154, false, false] [2.566372847412485e+192, 3.8965499537927163e-193, false, false] [1.425762693006936e+192, 7.01378991682689e-193, false, false] [-8.554576158041616e+191, -1.1689649861378149e-192, false, false] 2
+twice 15 [5.78960446186581e+76, 1.727233711018889e-77, false, true] [5.78960446186581e+76, 1.727233711018889e-77, false, true] false true 2
+turns 15 [8.684406692798715e+70, 1.1514891406792592e-71, false, true] [1.157920892373162e+71, 8.636168555094445e-72, false, true] 0 3
+phase 15 [5.78960446186581e+76, 1.727233711018889e-77, false, true] true 3
+reg_root 15 "a15a15a15" [2.5e+77, 4.0e-78, false, false] 2
+chain 16 TypeError: no implicit conversion of Integer into String
+over_call 16 TypeError: no implicit conversion of Integer into String
+many 16 TypeError: no implicit conversion of Integer into String
+twice 16 TypeError: no implicit conversion of Integer into String
+turns 16 TypeError: String can't be coerced into Integer
+phase 16 [9.999999999999999e+299, 1.0e-300, false, false] true 4
+reg_root 16 TypeError: no implicit conversion of Integer into String
+chain 17 [1.0e-300, 9.999999999999999e+299, false, false] [-1.0e-300, -9.999999999999999e+299, false, false] 1180591620717411303425
+over_call 17 [1.0e-300, 9.999999999999999e+299, false, false] [0.0, Infinity, false, true] 1180591620717411303425 "s1180591620717411303424"
+many 17 [2.0e-150, 5.0e+149, false, false] [-2.0e-150, -5.0e+149, false, false] [-2.0e-300, -4.9999999999999995e+299, false, false] [0.0, Infinity, false, true] 1180591620717411303425
+twice 17 [1.0e-300, 9.999999999999999e+299, false, false] [1.0e-300, 9.999999999999999e+299, false, false] false true 1180591620717411303425
+turns 17 [1.0e-153, 1.0e+153, false, false] [1.0e-153, 1.0e+153, false, false] 40 3541774862152233910272
+phase 17 [1.0e-300, 9.999999999999999e+299, false, false] true 5
+reg_root 17 "a17a17a17" [2.5e+77, 4.0e-78, false, false] 1180591620717411303425
+chain 18 [2.9999999999999998e-77, 3.3333333333333335e+76, false, true] [-2.9999999999999998e-77, -3.3333333333333335e+76, false, true] 2
+over_call 18 [2.9999999999999998e-77, 3.3333333333333335e+76, false, true] [3.0, 0.3333333333333333, false, true] 2 "s1"
+many 18 [3.0, 0.3333333333333333, false, true] [36.0, 0.027777777777777776, false, true] [2.3999999999999992e-76, 4.166666666666668e+75, false, true] [-8.1e-76, -1.234567901234568e+75, false, true] 2
+twice 18 [2.9999999999999998e-77, 3.3333333333333335e+76, false, true] [2.9999999999999998e-77, 3.3333333333333335e+76, false, true] false true 2
+turns 18 [0.0030090544084329096, 332.330315197189, false, true] [1.006054545731917e-80, 9.939818911831343e+79, false, false] 40 3
+phase 18 [2.9999999999999998e-77, 3.3333333333333335e+76, false, true] false 6
+reg_root 18 "a18a18a18" [7.5, 0.13333333333333333, false, true] 2
+chain 19 [2.4e+77, 4.166666666666667e-78, false, false] [5.759999999999999e+154, 1.7361111111111113e-155, false, false] 8
+over_call 19 [2.4e+77, 4.166666666666667e-78, false, false] [1.0e+77, 1.0e-77, false, true] 8 "s7"
+many 19 [8.159999999999999e+154, 1.2254901960784315e-155, false, false] [NaN, NaN, true, false] [NaN, NaN, true, false] [-Infinity, -0.0, false, false] 8
+twice 19 [2.4e+77, 4.166666666666667e-78, false, false] [2.4e+77, 4.166666666666667e-78, false, false] false true 8
+turns 19 [9.999999999999999e+147, 1.0000000000000001e-148, false, false] [4.8e+71, 2.0833333333333335e-72, false, true] 0 21
+phase 19 [2.4e+77, 4.166666666666667e-78, false, false] true 0
+reg_root 19 "a19a19a19" [2.5e+77, 4.0e-78, false, false] 8
+chain 20 [0.020000000000000004, 49.99999999999999, false, true] [-0.019600000000000003, -51.0204081632653, false, true] 2
+over_call 20 [0.020000000000000004, 49.99999999999999, false, true] [-0.1, -10.0, false, true] 2 "s1"
+many 20 [0.3664000000000001, 2.7292576419213965, false, true] [0.20698, 4.831384674847811, false, true] [-0.05850000000000001, -17.09401709401709, false, true] [-6.000000000000003e-05, -16666.666666666657, false, true] 2
+twice 20 [0.020000000000000004, 49.99999999999999, false, true] [0.020000000000000004, 49.99999999999999, false, true] false true 2
+turns 20 [9.996997799650575e-05, 10003.003101940794, false, true] [0.0002000399959879947, 4999.000300220035, false, true] 40 3
+phase 20 [0.020000000000000004, 49.99999999999999, false, true] true 1
+reg_root 20 "a20a20a20" [0.25, 4.0, false, true] 2
+chain 21 [-1.2345678900000001, -0.810000007371, false, true] [2.7587257650190526, 0.3624861929663725, false, true] 3
+over_call 21 [-1.2345678900000001, -0.810000007371, false, true] [123456.78901000001, 8.1000000730539e-06, false, true] 3 "s2"
+many 21 [-28961.178045875593, -3.452898215728526e-05, false, true] [-3.205834182578273e+15, -3.1193129246496337e-16, false, true] [-2.323019594643321e+15, -4.304741993162314e-16, false, true] [2.323057228170761e+15, 4.304672256341388e-16, false, true] 3
+twice 21 [-1.2345678900000001, -0.810000007371, false, true] [-1.2345678900000001, -0.810000007371, false, true] false true 3
+turns 21 [15365.035539190521, 6.508283026416502e-05, false, true] [-2.47913578e-06, -403366.3698726497, false, true] 0 6
+phase 21 [-1.2345678900000001, -0.810000007371, false, true] false 2
+reg_root 21 "a21a21a21" [2.5e+77, 4.0e-78, false, false] 3
+first 0 [3.0, 0.3333333333333333, false, true] [1.5, 0.6666666666666666, false, true] true false 1
+first 0 [3.0, 0.3333333333333333, false, true] [1.5, 0.6666666666666666, false, true] true false 2
+first 0 [3.0, 0.3333333333333333, false, true] [1.5, 0.6666666666666666, false, true] true false 3
+first 0 [3.0, 0.3333333333333333, false, true] [1.5, 0.6666666666666666, false, true] true false 4
+first 0 [3.0, 0.3333333333333333, false, true] [1.5, 0.6666666666666666, false, true] true false 5
+first 0 NoMethodError: undefined method '+' for nil
+first 0 [3.0, 0.3333333333333333, false, true] [1.5, 0.6666666666666666, false, true] true false 7
+first 1 [-1.25, -0.8, false, true] [1.25, 0.8, false, true] false false 1
+first 1 [-1.25, -0.8, false, true] [1.25, 0.8, false, true] false false 2
+first 1 [-1.25, -0.8, false, true] [1.25, 0.8, false, true] false false 3
+first 1 [-1.25, -0.8, false, true] [1.25, 0.8, false, true] false false 4
+first 1 [-1.25, -0.8, false, true] [1.25, 0.8, false, true] false false 5
+first 1 NoMethodError: undefined method '+' for nil
+first 1 [-1.25, -0.8, false, true] [1.25, 0.8, false, true] false false 7
+first 2 [0.0, Infinity, false, true] [0.0, Infinity, false, true] false true 1
+first 2 [0.0, Infinity, false, true] [0.0, Infinity, false, true] false true 2
+first 2 [0.0, Infinity, false, true] [0.0, Infinity, false, true] false true 3
+first 2 [0.0, Infinity, false, true] [0.0, Infinity, false, true] false true 4
+first 2 [0.0, Infinity, false, true] [0.0, Infinity, false, true] false true 5
+first 2 NoMethodError: undefined method '+' for nil
+first 2 [0.0, Infinity, false, true] [0.0, Infinity, false, true] false true 7
+first 3 [-0.0, -Infinity, false, false] [-0.0, -Infinity, false, false] false true 1
+first 3 [-0.0, -Infinity, false, false] [-0.0, -Infinity, false, false] false true 2
+first 3 [-0.0, -Infinity, false, false] [-0.0, -Infinity, false, false] false true 3
+first 3 [-0.0, -Infinity, false, false] [-0.0, -Infinity, false, false] false true 4
+first 3 [-0.0, -Infinity, false, false] [-0.0, -Infinity, false, false] false true 5
+first 3 NoMethodError: undefined method '+' for nil
+first 3 [-0.0, -Infinity, false, false] [-0.0, -Infinity, false, false] false true 7
+first 4 [-0.0, -Infinity, false, false] [-0.0, -Infinity, false, false] false true 1
+first 4 [-0.0, -Infinity, false, false] [-0.0, -Infinity, false, false] false true 2
+first 4 [-0.0, -Infinity, false, false] [-0.0, -Infinity, false, false] false true 3
+first 4 [-0.0, -Infinity, false, false] [-0.0, -Infinity, false, false] false true 4
+first 4 [-0.0, -Infinity, false, false] [-0.0, -Infinity, false, false] false true 5
+first 4 NoMethodError: undefined method '+' for nil
+first 4 [-0.0, -Infinity, false, false] [-0.0, -Infinity, false, false] false true 7
+first 5 [Infinity, 0.0, false, false] [Infinity, 0.0, false, false] false true 1
+first 5 [Infinity, 0.0, false, false] [Infinity, 0.0, false, false] false true 2
+first 5 [Infinity, 0.0, false, false] [Infinity, 0.0, false, false] false true 3
+first 5 [Infinity, 0.0, false, false] [Infinity, 0.0, false, false] false true 4
+first 5 [Infinity, 0.0, false, false] [Infinity, 0.0, false, false] false true 5
+first 5 NoMethodError: undefined method '+' for nil
+first 5 [Infinity, 0.0, false, false] [Infinity, 0.0, false, false] false true 7
+first 6 [-Infinity, -0.0, false, false] [-Infinity, -0.0, false, false] false true 1
+first 6 [-Infinity, -0.0, false, false] [-Infinity, -0.0, false, false] false true 2
+first 6 [-Infinity, -0.0, false, false] [-Infinity, -0.0, false, false] false true 3
+first 6 [-Infinity, -0.0, false, false] [-Infinity, -0.0, false, false] false true 4
+first 6 [-Infinity, -0.0, false, false] [-Infinity, -0.0, false, false] false true 5
+first 6 NoMethodError: undefined method '+' for nil
+first 6 [-Infinity, -0.0, false, false] [-Infinity, -0.0, false, false] false true 7
+first 7 [1.0e-320, Infinity, false, false] [-1.0e-160, -1.0e+160, false, false] true false 1
+first 7 [1.0e-320, Infinity, false, false] [-1.0e-160, -1.0e+160, false, false] true false 2
+first 7 [1.0e-320, Infinity, false, false] [-1.0e-160, -1.0e+160, false, false] true false 3
+first 7 [1.0e-320, Infinity, false, false] [-1.0e-160, -1.0e+160, false, false] true false 4
+first 7 [1.0e-320, Infinity, false, false] [-1.0e-160, -1.0e+160, false, false] true false 5
+first 7 NoMethodError: undefined method '+' for nil
+first 7 [1.0e-320, Infinity, false, false] [-1.0e-160, -1.0e+160, false, false] true false 7
+first 8 [-0.0, -Infinity, false, false] [1.0e-200, 1.0e+200, false, false] false false 1
+first 8 [-0.0, -Infinity, false, false] [1.0e-200, 1.0e+200, false, false] false false 2
+first 8 [-0.0, -Infinity, false, false] [1.0e-200, 1.0e+200, false, false] false false 3
+first 8 [-0.0, -Infinity, false, false] [1.0e-200, 1.0e+200, false, false] false false 4
+first 8 [-0.0, -Infinity, false, false] [1.0e-200, 1.0e+200, false, false] false false 5
+first 8 NoMethodError: undefined method '+' for nil
+first 8 [-0.0, -Infinity, false, false] [1.0e-200, 1.0e+200, false, false] false false 7
+first 9 [1.727233711018889e-77, 5.78960446186581e+76, false, false] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] true false 1
+first 9 [1.727233711018889e-77, 5.78960446186581e+76, false, false] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] true false 2
+first 9 [1.727233711018889e-77, 5.78960446186581e+76, false, false] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] true false 3
+first 9 [1.727233711018889e-77, 5.78960446186581e+76, false, false] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] true false 4
+first 9 [1.727233711018889e-77, 5.78960446186581e+76, false, false] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] true false 5
+first 9 NoMethodError: undefined method '+' for nil
+first 9 [1.727233711018889e-77, 5.78960446186581e+76, false, false] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] true false 7
+first 10 [-1.727233711018889e-77, -5.78960446186581e+76, false, true] [2.938735877055719e-39, 3.402823669209385e+38, false, true] false false 1
+first 10 [-1.727233711018889e-77, -5.78960446186581e+76, false, true] [2.938735877055719e-39, 3.402823669209385e+38, false, true] false false 2
+first 10 [-1.727233711018889e-77, -5.78960446186581e+76, false, true] [2.938735877055719e-39, 3.402823669209385e+38, false, true] false false 3
+first 10 [-1.727233711018889e-77, -5.78960446186581e+76, false, true] [2.938735877055719e-39, 3.402823669209385e+38, false, true] false false 4
+first 10 [-1.727233711018889e-77, -5.78960446186581e+76, false, true] [2.938735877055719e-39, 3.402823669209385e+38, false, true] false false 5
+first 10 NoMethodError: undefined method '+' for nil
+first 10 [-1.727233711018889e-77, -5.78960446186581e+76, false, true] [2.938735877055719e-39, 3.402823669209385e+38, false, true] false false 7
+first 11 [3.454467422037778e-77, 2.894802230932905e+76, false, true] [-5.877471754111438e-39, -1.7014118346046923e+38, false, true] true false 1
+first 11 [3.454467422037778e-77, 2.894802230932905e+76, false, true] [-5.877471754111438e-39, -1.7014118346046923e+38, false, true] true false 2
+first 11 [3.454467422037778e-77, 2.894802230932905e+76, false, true] [-5.877471754111438e-39, -1.7014118346046923e+38, false, true] true false 3
+first 11 [3.454467422037778e-77, 2.894802230932905e+76, false, true] [-5.877471754111438e-39, -1.7014118346046923e+38, false, true] true false 4
+first 11 [3.454467422037778e-77, 2.894802230932905e+76, false, true] [-5.877471754111438e-39, -1.7014118346046923e+38, false, true] true false 5
+first 11 NoMethodError: undefined method '+' for nil
+first 11 [3.454467422037778e-77, 2.894802230932905e+76, false, true] [-5.877471754111438e-39, -1.7014118346046923e+38, false, true] true false 7
+first 12 [8.636168555094445e-78, 1.157920892373162e+77, false, false] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] true false 1
+first 12 [8.636168555094445e-78, 1.157920892373162e+77, false, false] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] true false 2
+first 12 [8.636168555094445e-78, 1.157920892373162e+77, false, false] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] true false 3
+first 12 [8.636168555094445e-78, 1.157920892373162e+77, false, false] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] true false 4
+first 12 [8.636168555094445e-78, 1.157920892373162e+77, false, false] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] true false 5
+first 12 NoMethodError: undefined method '+' for nil
+first 12 [8.636168555094445e-78, 1.157920892373162e+77, false, false] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] true false 7
+first 13 [1.157920892373162e+77, 8.636168555094445e-78, false, true] [1.157920892373162e+77, 8.636168555094445e-78, false, true] false true 1
+first 13 [1.157920892373162e+77, 8.636168555094445e-78, false, true] [1.157920892373162e+77, 8.636168555094445e-78, false, true] false true 2
+first 13 [1.157920892373162e+77, 8.636168555094445e-78, false, true] [1.157920892373162e+77, 8.636168555094445e-78, false, true] false true 3
+first 13 [1.157920892373162e+77, 8.636168555094445e-78, false, true] [1.157920892373162e+77, 8.636168555094445e-78, false, true] false true 4
+first 13 [1.157920892373162e+77, 8.636168555094445e-78, false, true] [1.157920892373162e+77, 8.636168555094445e-78, false, true] false true 5
+first 13 NoMethodError: undefined method '+' for nil
+first 13 [1.157920892373162e+77, 8.636168555094445e-78, false, true] [1.157920892373162e+77, 8.636168555094445e-78, false, true] false true 7
+first 14 [2.315841784746324e+77, 4.3180842775472223e-78, false, false] [2.315841784746324e+77, 4.3180842775472223e-78, false, false] false true 1
+first 14 [2.315841784746324e+77, 4.3180842775472223e-78, false, false] [2.315841784746324e+77, 4.3180842775472223e-78, false, false] false true 2
+first 14 [2.315841784746324e+77, 4.3180842775472223e-78, false, false] [2.315841784746324e+77, 4.3180842775472223e-78, false, false] false true 3
+first 14 [2.315841784746324e+77, 4.3180842775472223e-78, false, false] [2.315841784746324e+77, 4.3180842775472223e-78, false, false] false true 4
+first 14 [2.315841784746324e+77, 4.3180842775472223e-78, false, false] [2.315841784746324e+77, 4.3180842775472223e-78, false, false] false true 5
+first 14 NoMethodError: undefined method '+' for nil
+first 14 [2.315841784746324e+77, 4.3180842775472223e-78, false, false] [2.315841784746324e+77, 4.3180842775472223e-78, false, false] false true 7
+first 15 [5.78960446186581e+76, 1.727233711018889e-77, false, true] [5.78960446186581e+76, 1.727233711018889e-77, false, true] false true 1
+first 15 [5.78960446186581e+76, 1.727233711018889e-77, false, true] [5.78960446186581e+76, 1.727233711018889e-77, false, true] false true 2
+first 15 [5.78960446186581e+76, 1.727233711018889e-77, false, true] [5.78960446186581e+76, 1.727233711018889e-77, false, true] false true 3
+first 15 [5.78960446186581e+76, 1.727233711018889e-77, false, true] [5.78960446186581e+76, 1.727233711018889e-77, false, true] false true 4
+first 15 [5.78960446186581e+76, 1.727233711018889e-77, false, true] [5.78960446186581e+76, 1.727233711018889e-77, false, true] false true 5
+first 15 NoMethodError: undefined method '+' for nil
+first 15 [5.78960446186581e+76, 1.727233711018889e-77, false, true] [5.78960446186581e+76, 1.727233711018889e-77, false, true] false true 7
+first 16 [9.999999999999999e+299, 1.0e-300, false, false] [9.999999999999999e+299, 1.0e-300, false, false] false true 1
+first 16 [9.999999999999999e+299, 1.0e-300, false, false] [9.999999999999999e+299, 1.0e-300, false, false] false true 2
+first 16 [9.999999999999999e+299, 1.0e-300, false, false] [9.999999999999999e+299, 1.0e-300, false, false] false true 3
+first 16 [9.999999999999999e+299, 1.0e-300, false, false] [9.999999999999999e+299, 1.0e-300, false, false] false true 4
+first 16 [9.999999999999999e+299, 1.0e-300, false, false] [9.999999999999999e+299, 1.0e-300, false, false] false true 5
+first 16 NoMethodError: undefined method '+' for nil
+first 16 [9.999999999999999e+299, 1.0e-300, false, false] [9.999999999999999e+299, 1.0e-300, false, false] false true 7
+first 17 [1.0e-300, 9.999999999999999e+299, false, false] [-1.0e-150, -1.0e+150, false, false] true false 1
+first 17 [1.0e-300, 9.999999999999999e+299, false, false] [-1.0e-150, -1.0e+150, false, false] true false 2
+first 17 [1.0e-300, 9.999999999999999e+299, false, false] [-1.0e-150, -1.0e+150, false, false] true false 3
+first 17 [1.0e-300, 9.999999999999999e+299, false, false] [-1.0e-150, -1.0e+150, false, false] true false 4
+first 17 [1.0e-300, 9.999999999999999e+299, false, false] [-1.0e-150, -1.0e+150, false, false] true false 5
+first 17 NoMethodError: undefined method '+' for nil
+first 17 [1.0e-300, 9.999999999999999e+299, false, false] [-1.0e-150, -1.0e+150, false, false] true false 7
+first 18 [2.9999999999999998e-77, 3.3333333333333335e+76, false, true] [-3.0, -0.3333333333333333, false, true] true false 1
+first 18 [2.9999999999999998e-77, 3.3333333333333335e+76, false, true] [-3.0, -0.3333333333333333, false, true] true false 2
+first 18 [2.9999999999999998e-77, 3.3333333333333335e+76, false, true] [-3.0, -0.3333333333333333, false, true] true false 3
+first 18 [2.9999999999999998e-77, 3.3333333333333335e+76, false, true] [-3.0, -0.3333333333333333, false, true] true false 4
+first 18 [2.9999999999999998e-77, 3.3333333333333335e+76, false, true] [-3.0, -0.3333333333333333, false, true] true false 5
+first 18 NoMethodError: undefined method '+' for nil
+first 18 [2.9999999999999998e-77, 3.3333333333333335e+76, false, true] [-3.0, -0.3333333333333333, false, true] true false 7
+first 19 [2.4e+77, 4.166666666666667e-78, false, false] [1.3999999999999997e+77, 7.142857142857144e-78, false, true] true false 1
+first 19 [2.4e+77, 4.166666666666667e-78, false, false] [1.3999999999999997e+77, 7.142857142857144e-78, false, true] true false 2
+first 19 [2.4e+77, 4.166666666666667e-78, false, false] [1.3999999999999997e+77, 7.142857142857144e-78, false, true] true false 3
+first 19 [2.4e+77, 4.166666666666667e-78, false, false] [1.3999999999999997e+77, 7.142857142857144e-78, false, true] true false 4
+first 19 [2.4e+77, 4.166666666666667e-78, false, false] [1.3999999999999997e+77, 7.142857142857144e-78, false, true] true false 5
+first 19 NoMethodError: undefined method '+' for nil
+first 19 [2.4e+77, 4.166666666666667e-78, false, false] [1.3999999999999997e+77, 7.142857142857144e-78, false, true] true false 7
+first 20 [0.020000000000000004, 49.99999999999999, false, true] [-0.08, -12.5, false, true] true false 1
+first 20 [0.020000000000000004, 49.99999999999999, false, true] [-0.08, -12.5, false, true] true false 2
+first 20 [0.020000000000000004, 49.99999999999999, false, true] [-0.08, -12.5, false, true] true false 3
+first 20 [0.020000000000000004, 49.99999999999999, false, true] [-0.08, -12.5, false, true] true false 4
+first 20 [0.020000000000000004, 49.99999999999999, false, true] [-0.08, -12.5, false, true] true false 5
+first 20 NoMethodError: undefined method '+' for nil
+first 20 [0.020000000000000004, 49.99999999999999, false, true] [-0.08, -12.5, false, true] true false 7
+first 21 [-1.2345678900000001, -0.810000007371, false, true] [-123458.02356789, -8.099919074519255e-06, false, true] true false 1
+first 21 [-1.2345678900000001, -0.810000007371, false, true] [-123458.02356789, -8.099919074519255e-06, false, true] true false 2
+first 21 [-1.2345678900000001, -0.810000007371, false, true] [-123458.02356789, -8.099919074519255e-06, false, true] true false 3
+first 21 [-1.2345678900000001, -0.810000007371, false, true] [-123458.02356789, -8.099919074519255e-06, false, true] true false 4
+first 21 [-1.2345678900000001, -0.810000007371, false, true] [-123458.02356789, -8.099919074519255e-06, false, true] true false 5
+first 21 NoMethodError: undefined method '+' for nil
+first 21 [-1.2345678900000001, -0.810000007371, false, true] [-123458.02356789, -8.099919074519255e-06, false, true] true false 7
+frame 0 [277.5, 0.0036036036036036037, false, true] [262.5, 0.0038095238095238095, false, true] [247.5, 0.00404040404040404, false, true] [232.5, 0.004301075268817204, false, true] [217.5, 0.004597701149425287, false, true] [202.5, 0.0049382716049382715, false, true] [187.5, 0.005333333333333333, false, true] [172.5, 0.005797101449275362, false, true] [157.5, 0.006349206349206349, false, true] [142.5, 0.007017543859649123, false, true] [127.5, 0.00784313725490196, false, true] [112.5, 0.008888888888888889, false, true] [97.5, 0.010256410256410256, false, true] [82.5, 0.012121212121212121, false, true] [67.5, 0.014814814814814815, false, true] [52.5, 0.01904761904761905, false, true] [37.5, 0.02666666666666667, false, true] [22.5, 0.044444444444444446, false, true] 1
+order 0 [6.750000000000001e+70, 1.4814814814814811e-71, false, true] [2.2500000000000003e+70, 4.444444444444444e-71, false, true] [3.3750000000000006e+70, 2.9629629629629623e-71, false, true] [1.1250000000000001e+70, 8.888888888888888e-71, false, true] [1.5000000000000002e+70, 6.6666666666666656e-71, false, true] [7.500000000000001e+69, 1.3333333333333331e-70, false, true] 1
+frame 0 [277.5, 0.0036036036036036037, false, true] [262.5, 0.0038095238095238095, false, true] [247.5, 0.00404040404040404, false, true] [232.5, 0.004301075268817204, false, true] [217.5, 0.004597701149425287, false, true] [202.5, 0.0049382716049382715, false, true] [187.5, 0.005333333333333333, false, true] [172.5, 0.005797101449275362, false, true] [157.5, 0.006349206349206349, false, true] [142.5, 0.007017543859649123, false, true] [127.5, 0.00784313725490196, false, true] [112.5, 0.008888888888888889, false, true] [97.5, 0.010256410256410256, false, true] [82.5, 0.012121212121212121, false, true] [67.5, 0.014814814814814815, false, true] [52.5, 0.01904761904761905, false, true] [37.5, 0.02666666666666667, false, true] [22.5, 0.044444444444444446, false, true] 2
+order 0 [6.750000000000001e+70, 1.4814814814814811e-71, false, true] [2.2500000000000003e+70, 4.444444444444444e-71, false, true] [3.3750000000000006e+70, 2.9629629629629623e-71, false, true] [1.1250000000000001e+70, 8.888888888888888e-71, false, true] [1.5000000000000002e+70, 6.6666666666666656e-71, false, true] [7.500000000000001e+69, 1.3333333333333331e-70, false, true] 2
+frame 0 NoMethodError: undefined method '+' for nil
+order 0 NoMethodError: undefined method '+' for nil
+frame 0 [277.5, 0.0036036036036036037, false, true] [262.5, 0.0038095238095238095, false, true] [247.5, 0.00404040404040404, false, true] [232.5, 0.004301075268817204, false, true] [217.5, 0.004597701149425287, false, true] [202.5, 0.0049382716049382715, false, true] [187.5, 0.005333333333333333, false, true] [172.5, 0.005797101449275362, false, true] [157.5, 0.006349206349206349, false, true] [142.5, 0.007017543859649123, false, true] [127.5, 0.00784313725490196, false, true] [112.5, 0.008888888888888889, false, true] [97.5, 0.010256410256410256, false, true] [82.5, 0.012121212121212121, false, true] [67.5, 0.014814814814814815, false, true] [52.5, 0.01904761904761905, false, true] [37.5, 0.02666666666666667, false, true] [22.5, 0.044444444444444446, false, true] 4
+order 0 [6.750000000000001e+70, 1.4814814814814811e-71, false, true] [2.2500000000000003e+70, 4.444444444444444e-71, false, true] [3.3750000000000006e+70, 2.9629629629629623e-71, false, true] [1.1250000000000001e+70, 8.888888888888888e-71, false, true] [1.5000000000000002e+70, 6.6666666666666656e-71, false, true] [7.500000000000001e+69, 1.3333333333333331e-70, false, true] 4
+frame 1 [-46.25, -0.021621621621621623, false, true] [-43.75, -0.022857142857142857, false, true] [-41.25, -0.024242424242424242, false, true] [-38.75, -0.025806451612903226, false, true] [-36.25, -0.027586206896551724, false, true] [-33.75, -0.02962962962962963, false, true] [-31.25, -0.032, false, true] [-28.75, -0.034782608695652174, false, true] [-26.25, -0.0380952380952381, false, true] [-23.75, -0.042105263157894736, false, true] [-21.25, -0.047058823529411764, false, true] [-18.75, -0.05333333333333334, false, true] [-16.25, -0.06153846153846154, false, true] [-13.75, -0.07272727272727272, false, true] [-11.25, -0.08888888888888889, false, true] [-8.75, -0.11428571428571428, false, true] [-6.25, -0.16, false, true] [-3.75, -0.26666666666666666, false, true] 1
+order 1 [-1.1250000000000001e+70, -8.888888888888888e-71, false, true] [-3.7500000000000005e+69, -2.6666666666666662e-70, false, true] [-5.625000000000001e+69, -1.7777777777777777e-70, false, true] [-1.8750000000000002e+69, -5.3333333333333325e-70, false, true] [-2.5e+69, -4.0e-70, false, true] [-1.25e+69, -8.0e-70, false, true] 1
+frame 1 [-46.25, -0.021621621621621623, false, true] [-43.75, -0.022857142857142857, false, true] [-41.25, -0.024242424242424242, false, true] [-38.75, -0.025806451612903226, false, true] [-36.25, -0.027586206896551724, false, true] [-33.75, -0.02962962962962963, false, true] [-31.25, -0.032, false, true] [-28.75, -0.034782608695652174, false, true] [-26.25, -0.0380952380952381, false, true] [-23.75, -0.042105263157894736, false, true] [-21.25, -0.047058823529411764, false, true] [-18.75, -0.05333333333333334, false, true] [-16.25, -0.06153846153846154, false, true] [-13.75, -0.07272727272727272, false, true] [-11.25, -0.08888888888888889, false, true] [-8.75, -0.11428571428571428, false, true] [-6.25, -0.16, false, true] [-3.75, -0.26666666666666666, false, true] 2
+order 1 [-1.1250000000000001e+70, -8.888888888888888e-71, false, true] [-3.7500000000000005e+69, -2.6666666666666662e-70, false, true] [-5.625000000000001e+69, -1.7777777777777777e-70, false, true] [-1.8750000000000002e+69, -5.3333333333333325e-70, false, true] [-2.5e+69, -4.0e-70, false, true] [-1.25e+69, -8.0e-70, false, true] 2
+frame 1 NoMethodError: undefined method '+' for nil
+order 1 NoMethodError: undefined method '+' for nil
+frame 1 [-46.25, -0.021621621621621623, false, true] [-43.75, -0.022857142857142857, false, true] [-41.25, -0.024242424242424242, false, true] [-38.75, -0.025806451612903226, false, true] [-36.25, -0.027586206896551724, false, true] [-33.75, -0.02962962962962963, false, true] [-31.25, -0.032, false, true] [-28.75, -0.034782608695652174, false, true] [-26.25, -0.0380952380952381, false, true] [-23.75, -0.042105263157894736, false, true] [-21.25, -0.047058823529411764, false, true] [-18.75, -0.05333333333333334, false, true] [-16.25, -0.06153846153846154, false, true] [-13.75, -0.07272727272727272, false, true] [-11.25, -0.08888888888888889, false, true] [-8.75, -0.11428571428571428, false, true] [-6.25, -0.16, false, true] [-3.75, -0.26666666666666666, false, true] 4
+order 1 [-1.1250000000000001e+70, -8.888888888888888e-71, false, true] [-3.7500000000000005e+69, -2.6666666666666662e-70, false, true] [-5.625000000000001e+69, -1.7777777777777777e-70, false, true] [-1.8750000000000002e+69, -5.3333333333333325e-70, false, true] [-2.5e+69, -4.0e-70, false, true] [-1.25e+69, -8.0e-70, false, true] 4
+frame 2 [1.8500000000000001e+78, 5.405405405405405e-79, false, false] [1.75e+78, 5.714285714285714e-79, false, false] [1.65e+78, 6.060606060606061e-79, false, false] [1.5500000000000001e+78, 6.451612903225806e-79, false, false] [1.45e+78, 6.896551724137931e-79, false, false] [1.35e+78, 7.407407407407407e-79, false, false] [1.25e+78, 8.0e-79, false, false] [1.15e+78, 8.695652173913042e-79, false, false] [1.05e+78, 9.523809523809523e-79, false, false] [9.5e+77, 1.0526315789473685e-78, false, false] [8.5e+77, 1.176470588235294e-78, false, false] [7.500000000000001e+77, 1.3333333333333333e-78, false, false] [6.5e+77, 1.5384615384615385e-78, false, false] [5.5e+77, 1.818181818181818e-78, false, false] [4.5e+77, 2.222222222222222e-78, false, false] [3.5e+77, 2.857142857142857e-78, false, false] [2.5e+77, 4.0e-78, false, false] [1.5000000000000002e+77, 6.666666666666666e-78, false, true] 1
+order 2 [4.500000000000001e+146, 2.2222222222222218e-147, false, false] [1.5000000000000002e+146, 6.666666666666665e-147, false, false] [2.2500000000000006e+146, 4.4444444444444436e-147, false, false] [7.500000000000001e+145, 1.333333333333333e-146, false, false] [1.0000000000000002e+146, 9.999999999999998e-147, false, false] [5.000000000000001e+145, 1.9999999999999996e-146, false, false] 1
+frame 2 [1.8500000000000001e+78, 5.405405405405405e-79, false, false] [1.75e+78, 5.714285714285714e-79, false, false] [1.65e+78, 6.060606060606061e-79, false, false] [1.5500000000000001e+78, 6.451612903225806e-79, false, false] [1.45e+78, 6.896551724137931e-79, false, false] [1.35e+78, 7.407407407407407e-79, false, false] [1.25e+78, 8.0e-79, false, false] [1.15e+78, 8.695652173913042e-79, false, false] [1.05e+78, 9.523809523809523e-79, false, false] [9.5e+77, 1.0526315789473685e-78, false, false] [8.5e+77, 1.176470588235294e-78, false, false] [7.500000000000001e+77, 1.3333333333333333e-78, false, false] [6.5e+77, 1.5384615384615385e-78, false, false] [5.5e+77, 1.818181818181818e-78, false, false] [4.5e+77, 2.222222222222222e-78, false, false] [3.5e+77, 2.857142857142857e-78, false, false] [2.5e+77, 4.0e-78, false, false] [1.5000000000000002e+77, 6.666666666666666e-78, false, true] 2
+order 2 [4.500000000000001e+146, 2.2222222222222218e-147, false, false] [1.5000000000000002e+146, 6.666666666666665e-147, false, false] [2.2500000000000006e+146, 4.4444444444444436e-147, false, false] [7.500000000000001e+145, 1.333333333333333e-146, false, false] [1.0000000000000002e+146, 9.999999999999998e-147, false, false] [5.000000000000001e+145, 1.9999999999999996e-146, false, false] 2
+frame 2 NoMethodError: undefined method '+' for nil
+order 2 NoMethodError: undefined method '+' for nil
+frame 2 [1.8500000000000001e+78, 5.405405405405405e-79, false, false] [1.75e+78, 5.714285714285714e-79, false, false] [1.65e+78, 6.060606060606061e-79, false, false] [1.5500000000000001e+78, 6.451612903225806e-79, false, false] [1.45e+78, 6.896551724137931e-79, false, false] [1.35e+78, 7.407407407407407e-79, false, false] [1.25e+78, 8.0e-79, false, false] [1.15e+78, 8.695652173913042e-79, false, false] [1.05e+78, 9.523809523809523e-79, false, false] [9.5e+77, 1.0526315789473685e-78, false, false] [8.5e+77, 1.176470588235294e-78, false, false] [7.500000000000001e+77, 1.3333333333333333e-78, false, false] [6.5e+77, 1.5384615384615385e-78, false, false] [5.5e+77, 1.818181818181818e-78, false, false] [4.5e+77, 2.222222222222222e-78, false, false] [3.5e+77, 2.857142857142857e-78, false, false] [2.5e+77, 4.0e-78, false, false] [1.5000000000000002e+77, 6.666666666666666e-78, false, true] 4
+order 2 [4.500000000000001e+146, 2.2222222222222218e-147, false, false] [1.5000000000000002e+146, 6.666666666666665e-147, false, false] [2.2500000000000006e+146, 4.4444444444444436e-147, false, false] [7.500000000000001e+145, 1.333333333333333e-146, false, false] [1.0000000000000002e+146, 9.999999999999998e-147, false, false] [5.000000000000001e+145, 1.9999999999999996e-146, false, false] 4
+frame 3 [-1.85e-74, -5.405405405405405e+73, false, true] [-1.7499999999999999e-74, -5.714285714285715e+73, false, true] [-1.6499999999999998e-74, -6.060606060606062e+73, false, true] [-1.5499999999999999e-74, -6.451612903225807e+73, false, true] [-1.45e-74, -6.896551724137931e+73, false, true] [-1.3499999999999999e-74, -7.407407407407409e+73, false, true] [-1.25e-74, -8.0e+73, false, true] [-1.15e-74, -8.695652173913044e+73, false, true] [-1.05e-74, -9.523809523809523e+73, false, true] [-9.5e-75, -1.0526315789473686e+74, false, true] [-8.499999999999999e-75, -1.1764705882352942e+74, false, true] [-7.499999999999999e-75, -1.3333333333333334e+74, false, true] [-6.499999999999999e-75, -1.5384615384615386e+74, false, true] [-5.499999999999999e-75, -1.8181818181818184e+74, false, true] [-4.499999999999999e-75, -2.2222222222222226e+74, false, true] [-3.5e-75, -2.8571428571428573e+74, false, true] [-2.5e-75, -4.0000000000000003e+74, false, true] [-1.5e-75, -6.666666666666667e+74, false, true] 1
+order 3 [-4.5e-06, -222222.22222222222, false, true] [-1.5e-06, -666666.6666666666, false, true] [-2.25e-06, -444444.44444444444, false, true] [-7.5e-07, -1333333.3333333333, false, true] [-1.0e-06, -1000000.0, false, true] [-5.0e-07, -2000000.0, false, true] 1
+frame 3 [-1.85e-74, -5.405405405405405e+73, false, true] [-1.7499999999999999e-74, -5.714285714285715e+73, false, true] [-1.6499999999999998e-74, -6.060606060606062e+73, false, true] [-1.5499999999999999e-74, -6.451612903225807e+73, false, true] [-1.45e-74, -6.896551724137931e+73, false, true] [-1.3499999999999999e-74, -7.407407407407409e+73, false, true] [-1.25e-74, -8.0e+73, false, true] [-1.15e-74, -8.695652173913044e+73, false, true] [-1.05e-74, -9.523809523809523e+73, false, true] [-9.5e-75, -1.0526315789473686e+74, false, true] [-8.499999999999999e-75, -1.1764705882352942e+74, false, true] [-7.499999999999999e-75, -1.3333333333333334e+74, false, true] [-6.499999999999999e-75, -1.5384615384615386e+74, false, true] [-5.499999999999999e-75, -1.8181818181818184e+74, false, true] [-4.499999999999999e-75, -2.2222222222222226e+74, false, true] [-3.5e-75, -2.8571428571428573e+74, false, true] [-2.5e-75, -4.0000000000000003e+74, false, true] [-1.5e-75, -6.666666666666667e+74, false, true] 2
+order 3 [-4.5e-06, -222222.22222222222, false, true] [-1.5e-06, -666666.6666666666, false, true] [-2.25e-06, -444444.44444444444, false, true] [-7.5e-07, -1333333.3333333333, false, true] [-1.0e-06, -1000000.0, false, true] [-5.0e-07, -2000000.0, false, true] 2
+frame 3 NoMethodError: undefined method '+' for nil
+order 3 NoMethodError: undefined method '+' for nil
+frame 3 [-1.85e-74, -5.405405405405405e+73, false, true] [-1.7499999999999999e-74, -5.714285714285715e+73, false, true] [-1.6499999999999998e-74, -6.060606060606062e+73, false, true] [-1.5499999999999999e-74, -6.451612903225807e+73, false, true] [-1.45e-74, -6.896551724137931e+73, false, true] [-1.3499999999999999e-74, -7.407407407407409e+73, false, true] [-1.25e-74, -8.0e+73, false, true] [-1.15e-74, -8.695652173913044e+73, false, true] [-1.05e-74, -9.523809523809523e+73, false, true] [-9.5e-75, -1.0526315789473686e+74, false, true] [-8.499999999999999e-75, -1.1764705882352942e+74, false, true] [-7.499999999999999e-75, -1.3333333333333334e+74, false, true] [-6.499999999999999e-75, -1.5384615384615386e+74, false, true] [-5.499999999999999e-75, -1.8181818181818184e+74, false, true] [-4.499999999999999e-75, -2.2222222222222226e+74, false, true] [-3.5e-75, -2.8571428571428573e+74, false, true] [-2.5e-75, -4.0000000000000003e+74, false, true] [-1.5e-75, -6.666666666666667e+74, false, true] 4
+order 3 [-4.5e-06, -222222.22222222222, false, true] [-1.5e-06, -666666.6666666666, false, true] [-2.25e-06, -444444.44444444444, false, true] [-7.5e-07, -1333333.3333333333, false, true] [-1.0e-06, -1000000.0, false, true] [-5.0e-07, -2000000.0, false, true] 4
+frame 4 [-3.7000000000000003e+78, -2.7027027027027027e-79, false, false] [-3.5e+78, -2.857142857142857e-79, false, false] [-3.3e+78, -3.0303030303030305e-79, false, false] [-3.1000000000000003e+78, -3.225806451612903e-79, false, false] [-2.9e+78, -3.4482758620689654e-79, false, false] [-2.7e+78, -3.7037037037037035e-79, false, false] [-2.5e+78, -4.0e-79, false, false] [-2.3e+78, -4.347826086956521e-79, false, false] [-2.1e+78, -4.7619047619047616e-79, false, false] [-1.9e+78, -5.2631578947368425e-79, false, false] [-1.7e+78, -5.88235294117647e-79, false, false] [-1.5000000000000001e+78, -6.666666666666667e-79, false, false] [-1.3e+78, -7.692307692307693e-79, false, false] [-1.1e+78, -9.09090909090909e-79, false, false] [-9.0e+77, -1.111111111111111e-78, false, false] [-7.0e+77, -1.4285714285714284e-78, false, false] [-5.0e+77, -2.0e-78, false, false] [-3.0000000000000003e+77, -3.333333333333333e-78, false, false] 1
+order 4 [-9.000000000000002e+146, -1.1111111111111109e-147, false, false] [-3.0000000000000005e+146, -3.3333333333333327e-147, false, false] [-4.500000000000001e+146, -2.2222222222222218e-147, false, false] [-1.5000000000000002e+146, -6.666666666666665e-147, false, false] [-2.0000000000000003e+146, -4.999999999999999e-147, false, false] [-1.0000000000000002e+146, -9.999999999999998e-147, false, false] 1
+frame 4 [-3.7000000000000003e+78, -2.7027027027027027e-79, false, false] [-3.5e+78, -2.857142857142857e-79, false, false] [-3.3e+78, -3.0303030303030305e-79, false, false] [-3.1000000000000003e+78, -3.225806451612903e-79, false, false] [-2.9e+78, -3.4482758620689654e-79, false, false] [-2.7e+78, -3.7037037037037035e-79, false, false] [-2.5e+78, -4.0e-79, false, false] [-2.3e+78, -4.347826086956521e-79, false, false] [-2.1e+78, -4.7619047619047616e-79, false, false] [-1.9e+78, -5.2631578947368425e-79, false, false] [-1.7e+78, -5.88235294117647e-79, false, false] [-1.5000000000000001e+78, -6.666666666666667e-79, false, false] [-1.3e+78, -7.692307692307693e-79, false, false] [-1.1e+78, -9.09090909090909e-79, false, false] [-9.0e+77, -1.111111111111111e-78, false, false] [-7.0e+77, -1.4285714285714284e-78, false, false] [-5.0e+77, -2.0e-78, false, false] [-3.0000000000000003e+77, -3.333333333333333e-78, false, false] 2
+order 4 [-9.000000000000002e+146, -1.1111111111111109e-147, false, false] [-3.0000000000000005e+146, -3.3333333333333327e-147, false, false] [-4.500000000000001e+146, -2.2222222222222218e-147, false, false] [-1.5000000000000002e+146, -6.666666666666665e-147, false, false] [-2.0000000000000003e+146, -4.999999999999999e-147, false, false] [-1.0000000000000002e+146, -9.999999999999998e-147, false, false] 2
+frame 4 NoMethodError: undefined method '+' for nil
+order 4 NoMethodError: undefined method '+' for nil
+frame 4 [-3.7000000000000003e+78, -2.7027027027027027e-79, false, false] [-3.5e+78, -2.857142857142857e-79, false, false] [-3.3e+78, -3.0303030303030305e-79, false, false] [-3.1000000000000003e+78, -3.225806451612903e-79, false, false] [-2.9e+78, -3.4482758620689654e-79, false, false] [-2.7e+78, -3.7037037037037035e-79, false, false] [-2.5e+78, -4.0e-79, false, false] [-2.3e+78, -4.347826086956521e-79, false, false] [-2.1e+78, -4.7619047619047616e-79, false, false] [-1.9e+78, -5.2631578947368425e-79, false, false] [-1.7e+78, -5.88235294117647e-79, false, false] [-1.5000000000000001e+78, -6.666666666666667e-79, false, false] [-1.3e+78, -7.692307692307693e-79, false, false] [-1.1e+78, -9.09090909090909e-79, false, false] [-9.0e+77, -1.111111111111111e-78, false, false] [-7.0e+77, -1.4285714285714284e-78, false, false] [-5.0e+77, -2.0e-78, false, false] [-3.0000000000000003e+77, -3.333333333333333e-78, false, false] 4
+order 4 [-9.000000000000002e+146, -1.1111111111111109e-147, false, false] [-3.0000000000000005e+146, -3.3333333333333327e-147, false, false] [-4.500000000000001e+146, -2.2222222222222218e-147, false, false] [-1.5000000000000002e+146, -6.666666666666665e-147, false, false] [-2.0000000000000003e+146, -4.999999999999999e-147, false, false] [-1.0000000000000002e+146, -9.999999999999998e-147, false, false] 4
+seen 0 [3.0, 0.3333333333333333, false, true] [3.0, 4.5] [-1.5, -0.6666666666666666, false, true] 1
+ensured 0 [3.0, 0.3333333333333333, false, true]
+seen 1 [-1.25, -0.8, false, true] [-1.25, -3.75] [2.5, 0.4, false, true] 2
+ensured 1 [-1.25, -0.8, false, true]
+seen 2 [0.0, Infinity, false, true] [0.0, 0.0] [0.0, Infinity, false, true] 3
+ensured 2 [0.0, Infinity, false, true]
+seen 3 ArgumentError: t=-0.0 u=0.0
+ensured 3 [0.0, Infinity, false, true]
+seen 4 [-0.0, -Infinity, false, false] [-0.0, 0.0] [-0.0, -Infinity, false, false] 5
+ensured 4 [0.0, Infinity, false, true]
+seen 5 [Infinity, 0.0, false, false] [Infinity, Infinity] [NaN, NaN, true, false] 1
+ensured 5 [NaN, NaN, true, false]
+seen 6 [-Infinity, -0.0, false, false] [-Infinity, -Infinity] [NaN, NaN, true, false] 2
+ensured 6 [NaN, NaN, true, false]
+seen 7 [1.0e-320, Infinity, false, false] [1.0e-320, 1.0e-160] [-1.0e-160, -1.0e+160, false, false] 3
+ensured 7 [1.0e-320, Infinity, false, false]
+seen 8 ArgumentError: t=-0.0 u=-1.0e-200
+ensured 8 [0.0, Infinity, false, true]
+seen 9 [1.727233711018889e-77, 5.78960446186581e+76, false, false] [1.727233711018889e-77, 2.938735877055719e-39] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] 5
+ensured 9 [1.727233711018889e-77, 5.78960446186581e+76, false, false]
+seen 10 [-1.727233711018889e-77, -5.78960446186581e+76, false, true] [-1.727233711018889e-77, -2.938735877055719e-39] [2.938735877055719e-39, 3.402823669209385e+38, false, true] 1
+ensured 10 [-1.727233711018889e-77, -5.78960446186581e+76, false, true]
+seen 11 [3.454467422037778e-77, 2.894802230932905e+76, false, true] [3.454467422037778e-77, 5.877471754111438e-39] [-5.877471754111438e-39, -1.7014118346046923e+38, false, true] 2
+ensured 11 [3.454467422037778e-77, 2.894802230932905e+76, false, true]
+seen 12 [8.636168555094445e-78, 1.157920892373162e+77, false, false] [8.636168555094445e-78, 2.938735877055719e-39] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] 3
+ensured 12 [8.636168555094445e-78, 1.157920892373162e+77, false, false]
+seen 13 ArgumentError: t=1.157920892373162e+77 u=1.157920892373162e+77
+ensured 13 [1.157920892373162e+77, 8.636168555094445e-78, false, true]
+seen 14 [2.315841784746324e+77, 4.3180842775472223e-78, false, false] [2.315841784746324e+77, 2.315841784746324e+77] [0.0, Infinity, false, true] 5
+ensured 14 [2.315841784746324e+77, 4.3180842775472223e-78, false, false]
+seen 15 [5.78960446186581e+76, 1.727233711018889e-77, false, true] [5.78960446186581e+76, 5.78960446186581e+76] [0.0, Infinity, false, true] 1
+ensured 15 [5.78960446186581e+76, 1.727233711018889e-77, false, true]
+seen 16 [9.999999999999999e+299, 1.0e-300, false, false] [9.999999999999999e+299, 9.999999999999999e+299] [0.0, Infinity, false, true] 2
+ensured 16 [9.999999999999999e+299, 1.0e-300, false, false]
+seen 17 [1.0e-300, 9.999999999999999e+299, false, false] [1.0e-300, 1.0e-150] [-1.0e-150, -1.0e+150, false, false] 3
+ensured 17 [1.0e-300, 9.999999999999999e+299, false, false]
+seen 18 ArgumentError: t=2.9999999999999998e-77 u=3.0
+ensured 18 [2.9999999999999998e-77, 3.3333333333333335e+76, false, true]
+seen 19 [2.4e+77, 4.166666666666667e-78, false, false] [2.4e+77, 3.4e+77] [-1.0000000000000001e+77, -1.0e-77, false, true] 5
+ensured 19 [2.4e+77, 4.166666666666667e-78, false, false]
+seen 20 [0.020000000000000004, 49.99999999999999, false, true] [0.020000000000000004, 0.12000000000000001] [-0.1, -10.0, false, true] 1
+ensured 20 [0.020000000000000004, 49.99999999999999, false, true]
+seen 21 [-1.2345678900000001, -0.810000007371, false, true] [-1.2345678900000001, 123455.55443211] [-123456.789, -8.10000007371e-06, false, true] 2
+ensured 21 [-1.2345678900000001, -0.810000007371, false, true]
+seen 0 [3.0, 0.3333333333333333, false, true] [3.0, 4.5] [-1.5, -0.6666666666666666, false, true] 2
+ensured 0 [3.0, 0.3333333333333333, false, true]
+seen 1 [-1.25, -0.8, false, true] [-1.25, -3.75] [2.5, 0.4, false, true] 3
+ensured 1 [-1.25, -0.8, false, true]
+seen 2 ArgumentError: t=0.0 u=0.0
+ensured 2 [0.0, Infinity, false, true]
+seen 3 [-0.0, -Infinity, false, false] [-0.0, 0.0] [-0.0, -Infinity, false, false] 4611686018427387904
+ensured 3 [0.0, Infinity, false, true]
+seen 4 [-0.0, -Infinity, false, false] [-0.0, 0.0] [-0.0, -Infinity, false, false] [3.5, 0.2857142857142857, false, true]
+ensured 4 [0.0, Infinity, false, true]
+seen 5 NoMethodError [Infinity, 0.0, false, false] [Infinity, 0.0, false, false] [NaN, NaN, true, false] [Infinity, 0.0, false, false] true
+ensured 5 NoMethodError: undefined method '+' for nil
+seen 6 [-Infinity, -0.0, false, false] [-Infinity, -Infinity] [NaN, NaN, true, false] 2
+ensured 6 [NaN, NaN, true, false]
+seen 7 TypeError [1.0e-320, Infinity, false, false] [1.0e-160, 1.0e+160, false, false] [-1.0e-160, -1.0e+160, false, false] [1.0e-160, 1.0e+160, false, false] true
+ensured 7 TypeError: no implicit conversion of Integer into String
+seen 8 [-0.0, -Infinity, false, false] [-0.0, -1.0e-200] [1.0e-200, 1.0e+200, false, false] 1180591620717411303425
+ensured 8 [0.0, Infinity, false, true]
+seen 9 [1.727233711018889e-77, 5.78960446186581e+76, false, false] [1.727233711018889e-77, 2.938735877055719e-39] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] 2
+ensured 9 [1.727233711018889e-77, 5.78960446186581e+76, false, false]
+seen 10 [-1.727233711018889e-77, -5.78960446186581e+76, false, true] [-1.727233711018889e-77, -2.938735877055719e-39] [2.938735877055719e-39, 3.402823669209385e+38, false, true] 8
+ensured 10 [-1.727233711018889e-77, -5.78960446186581e+76, false, true]
+seen 11 [3.454467422037778e-77, 2.894802230932905e+76, false, true] [3.454467422037778e-77, 5.877471754111438e-39] [-5.877471754111438e-39, -1.7014118346046923e+38, false, true] 2
+ensured 11 [3.454467422037778e-77, 2.894802230932905e+76, false, true]
+seen 12 [8.636168555094445e-78, 1.157920892373162e+77, false, false] [8.636168555094445e-78, 2.938735877055719e-39] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] 3
+ensured 12 [8.636168555094445e-78, 1.157920892373162e+77, false, false]
+seen 13 ArgumentError: t=1.157920892373162e+77 u=1.157920892373162e+77
+ensured 13 [1.157920892373162e+77, 8.636168555094445e-78, false, true]
+seen 14 [2.315841784746324e+77, 4.3180842775472223e-78, false, false] [2.315841784746324e+77, 2.315841784746324e+77] [0.0, Infinity, false, true] 4611686018427387904
+ensured 14 [2.315841784746324e+77, 4.3180842775472223e-78, false, false]
+seen 15 [5.78960446186581e+76, 1.727233711018889e-77, false, true] [5.78960446186581e+76, 5.78960446186581e+76] [0.0, Infinity, false, true] [3.5, 0.2857142857142857, false, true]
+ensured 15 [5.78960446186581e+76, 1.727233711018889e-77, false, true]
+seen 16 NoMethodError [9.999999999999999e+299, 1.0e-300, false, false] [9.999999999999999e+299, 1.0e-300, false, false] [0.0, Infinity, false, true] [9.999999999999999e+299, 1.0e-300, false, false] true
+ensured 16 NoMethodError: undefined method '+' for nil
+seen 17 [1.0e-300, 9.999999999999999e+299, false, false] [1.0e-300, 1.0e-150] [-1.0e-150, -1.0e+150, false, false] 2
+ensured 17 [1.0e-300, 9.999999999999999e+299, false, false]
+seen 18 TypeError [2.9999999999999998e-77, 3.3333333333333335e+76, false, true] [3.0, 0.3333333333333333, false, true] [-3.0, -0.3333333333333333, false, true] [3.0, 0.3333333333333333, false, true] true
+ensured 18 TypeError: no implicit conversion of Integer into String
+seen 19 [2.4e+77, 4.166666666666667e-78, false, false] [2.4e+77, 3.4e+77] [-1.0000000000000001e+77, -1.0e-77, false, true] 1180591620717411303425
+ensured 19 [2.4e+77, 4.166666666666667e-78, false, false]
+seen 20 [0.020000000000000004, 49.99999999999999, false, true] [0.020000000000000004, 0.12000000000000001] [-0.1, -10.0, false, true] 2
+ensured 20 [0.020000000000000004, 49.99999999999999, false, true]
+seen 21 [-1.2345678900000001, -0.810000007371, false, true] [-1.2345678900000001, 123455.55443211] [-123456.789, -8.10000007371e-06, false, true] 8
+ensured 21 [-1.2345678900000001, -0.810000007371, false, true]
+[3.0, 0.3333333333333333, false, true] [6.0, 0.16666666666666666, false, true] [3.0, 0.3333333333333333, false, true] 1
+[-1.25, -0.8, false, true] [-2.5, -0.4, false, true] [-1.25, -0.8, false, true] 2
+[0.0, Infinity, false, true] [0.0, Infinity, false, true] [0.0, Infinity, false, true] 3
+[-0.0, -Infinity, false, false] [-0.0, -Infinity, false, false] [0.0, Infinity, false, true] 4
+[-0.0, -Infinity, false, false] [-0.0, -Infinity, false, false] [0.0, Infinity, false, true] 5
+[Infinity, 0.0, false, false] [Infinity, 0.0, false, false] [NaN, NaN, true, false] 1
+[-Infinity, -0.0, false, false] [-Infinity, -0.0, false, false] [NaN, NaN, true, false] 2
+[1.0e-320, Infinity, false, false] [2.0e-320, Infinity, false, false] [1.0e-320, Infinity, false, false] 3
+[-0.0, -Infinity, false, false] [-0.0, -Infinity, false, false] [0.0, Infinity, false, true] 4
+[1.727233711018889e-77, 5.78960446186581e+76, false, false] [3.454467422037778e-77, 2.894802230932905e+76, false, true] [1.727233711018889e-77, 5.78960446186581e+76, false, false] 5
+[-1.727233711018889e-77, -5.78960446186581e+76, false, true] [-3.454467422037778e-77, -2.894802230932905e+76, false, true] [-1.727233711018889e-77, -5.78960446186581e+76, false, true] 1
+[3.454467422037778e-77, 2.894802230932905e+76, false, true] [6.908934844075556e-77, 1.4474011154664524e+76, false, true] [3.454467422037778e-77, 2.894802230932905e+76, false, true] 2
+[8.636168555094445e-78, 1.157920892373162e+77, false, false] [1.727233711018889e-77, 5.78960446186581e+76, false, false] [8.636168555094445e-78, 1.157920892373162e+77, false, false] 3
+[1.157920892373162e+77, 8.636168555094445e-78, false, true] [2.315841784746324e+77, 4.3180842775472223e-78, false, false] [1.157920892373162e+77, 8.636168555094445e-78, false, true] 4
+[2.315841784746324e+77, 4.3180842775472223e-78, false, false] [4.631683569492648e+77, 2.1590421387736112e-78, false, false] [2.315841784746324e+77, 4.3180842775472223e-78, false, false] 5
+[5.78960446186581e+76, 1.727233711018889e-77, false, true] [1.157920892373162e+77, 8.636168555094445e-78, false, true] [5.78960446186581e+76, 1.727233711018889e-77, false, true] 1
+[9.999999999999999e+299, 1.0e-300, false, false] [1.9999999999999998e+300, 5.0e-301, false, false] [9.999999999999999e+299, 1.0e-300, false, false] 2
+[1.0e-300, 9.999999999999999e+299, false, false] [2.0e-300, 4.9999999999999995e+299, false, false] [1.0e-300, 9.999999999999999e+299, false, false] 3
+[2.9999999999999998e-77, 3.3333333333333335e+76, false, true] [5.9999999999999996e-77, 1.6666666666666667e+76, false, true] [2.9999999999999998e-77, 3.3333333333333335e+76, false, true] 4
+[2.4e+77, 4.166666666666667e-78, false, false] [4.8e+77, 2.0833333333333334e-78, false, false] [2.4e+77, 4.166666666666667e-78, false, false] 5
+[0.020000000000000004, 49.99999999999999, false, true] [0.04000000000000001, 24.999999999999996, false, true] [0.020000000000000004, 49.99999999999999, false, true] 1
+[-1.2345678900000001, -0.810000007371, false, true] [-2.4691357800000002, -0.4050000036855, false, true] [-1.2345678900000001, -0.810000007371, false, true] 2
+[3.0, 0.3333333333333333, false, true] [6.0, 0.16666666666666666, false, true] [3.0, 0.3333333333333333, false, true] 2
+[-1.25, -0.8, false, true] [-2.5, -0.4, false, true] [-1.25, -0.8, false, true] 3
+[0.0, Infinity, false, true] [0.0, Infinity, false, true] [0.0, Infinity, false, true] 4
+[-0.0, -Infinity, false, false] [-0.0, -Infinity, false, false] [0.0, Infinity, false, true] 4611686018427387904
+[-0.0, -Infinity, false, false] [-0.0, -Infinity, false, false] [0.0, Infinity, false, true] [3.5, 0.2857142857142857, false, true]
+[Infinity, 0.0, false, false] [Infinity, 0.0, false, false] [0.0, Infinity, false, true] 0
+[-Infinity, -0.0, false, false] [-Infinity, -0.0, false, false] [NaN, NaN, true, false] 2
+[1.0e-320, Infinity, false, false] [2.0e-320, Infinity, false, false] [0.0, Infinity, false, true] 0
+[-0.0, -Infinity, false, false] [-0.0, -Infinity, false, false] [0.0, Infinity, false, true] 1180591620717411303425
+[1.727233711018889e-77, 5.78960446186581e+76, false, false] [3.454467422037778e-77, 2.894802230932905e+76, false, true] [1.727233711018889e-77, 5.78960446186581e+76, false, false] 2
+[-1.727233711018889e-77, -5.78960446186581e+76, false, true] [-3.454467422037778e-77, -2.894802230932905e+76, false, true] [-1.727233711018889e-77, -5.78960446186581e+76, false, true] 8
+[3.454467422037778e-77, 2.894802230932905e+76, false, true] [6.908934844075556e-77, 1.4474011154664524e+76, false, true] [3.454467422037778e-77, 2.894802230932905e+76, false, true] 2
+[8.636168555094445e-78, 1.157920892373162e+77, false, false] [1.727233711018889e-77, 5.78960446186581e+76, false, false] [8.636168555094445e-78, 1.157920892373162e+77, false, false] 3
+[1.157920892373162e+77, 8.636168555094445e-78, false, true] [2.315841784746324e+77, 4.3180842775472223e-78, false, false] [1.157920892373162e+77, 8.636168555094445e-78, false, true] 4
+[2.315841784746324e+77, 4.3180842775472223e-78, false, false] [4.631683569492648e+77, 2.1590421387736112e-78, false, false] [2.315841784746324e+77, 4.3180842775472223e-78, false, false] 4611686018427387904
+[5.78960446186581e+76, 1.727233711018889e-77, false, true] [1.157920892373162e+77, 8.636168555094445e-78, false, true] [5.78960446186581e+76, 1.727233711018889e-77, false, true] [3.5, 0.2857142857142857, false, true]
+[9.999999999999999e+299, 1.0e-300, false, false] [1.9999999999999998e+300, 5.0e-301, false, false] [0.0, Infinity, false, true] 0
+[1.0e-300, 9.999999999999999e+299, false, false] [2.0e-300, 4.9999999999999995e+299, false, false] [1.0e-300, 9.999999999999999e+299, false, false] 2
+[2.9999999999999998e-77, 3.3333333333333335e+76, false, true] [5.9999999999999996e-77, 1.6666666666666667e+76, false, true] [0.0, Infinity, false, true] 0
+[2.4e+77, 4.166666666666667e-78, false, false] [4.8e+77, 2.0833333333333334e-78, false, false] [2.4e+77, 4.166666666666667e-78, false, false] 1180591620717411303425
+[0.020000000000000004, 49.99999999999999, false, true] [0.04000000000000001, 24.999999999999996, false, true] [0.020000000000000004, 49.99999999999999, false, true] 2
+[-1.2345678900000001, -0.810000007371, false, true] [-2.4691357800000002, -0.4050000036855, false, true] [-1.2345678900000001, -0.810000007371, false, true] 8
+redef 0 [Infinity, 0.0, false, false] [Infinity, 0.0, false, false] 1
+redef 1 [Infinity, 0.0, false, false] [Infinity, 0.0, false, false] 2
+redef 2 [Infinity, 0.0, false, false] [Infinity, 0.0, false, false] 3
+redef 3 [Infinity, 0.0, false, false] [Infinity, 0.0, false, false] 4
+redef 4 [Infinity, 0.0, false, false] [Infinity, 0.0, false, false] 5
+redef 5 [Infinity, 0.0, false, false] [Infinity, 0.0, false, false] 42
+redef 6 [Infinity, 0.0, false, false] [Infinity, 0.0, false, false] 42
+redef 7 [Infinity, 0.0, false, false] [Infinity, 0.0, false, false] 42
+redef2 0 [-2.938735877055719e-39, -3.402823669209385e+38, false, true] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] 1
+redef2 1 [-2.938735877055719e-39, -3.402823669209385e+38, false, true] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] 2
+redef2 2 [-2.938735877055719e-39, -3.402823669209385e+38, false, true] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] 3
+redef2 3 [-2.938735877055719e-39, -3.402823669209385e+38, false, true] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] 4
+redef2 4 [-2.938735877055719e-39, -3.402823669209385e+38, false, true] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] 5
+redef2 5 [-2.938735877055719e-39, -3.402823669209385e+38, false, true] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] 42
+redef2 6 [-2.938735877055719e-39, -3.402823669209385e+38, false, true] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] 42
+redef2 7 [-2.938735877055719e-39, -3.402823669209385e+38, false, true] [-2.938735877055719e-39, -3.402823669209385e+38, false, true] 42
+redef3 0 [-1.5, -0.6666666666666666, false, false] [-3.0, -0.3333333333333333, false, false] 42 [Infinity, 0.0, false, false] [NaN, NaN, true, false] 42
+redef3 1 [-1.5, -0.6666666666666666, false, false] [-3.0, -0.3333333333333333, false, false] 42 [Infinity, 0.0, false, false] [NaN, NaN, true, false] 42
+redef3 2 [-1.5, -0.6666666666666666, false, false] [-3.0, -0.3333333333333333, false, false] 42 [Infinity, 0.0, false, false] [NaN, NaN, true, false] 42
+redef3 3 [-1.5, -0.6666666666666666, false, false] [-3.0, -0.3333333333333333, false, false] 42 [Infinity, 0.0, false, false] [NaN, NaN, true, false] 42

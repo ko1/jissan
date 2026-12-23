@@ -9,7 +9,7 @@
 //! of the records of its stubs (`Jit::exits`).  The body returns the frame's value, `CONT` (the interpreter goes on
 //! with the frame on top, at its pc) or `EXC`.
 
-use super::kassan::{Arith, Callee, Cmp, FloatOp, Kassan, Kfunc, Num, Place, RecvGuard};
+use super::kassan::{Arith, Callee, Cmp, FloatOp, Kassan, Kfunc, Num, Place, RecvGuard, Repr};
 use super::{DIRECT_BINARY, EXC, EXIT_EXC, Helpers, MISS, STEP};
 use crate::code::{Code, LowerMap, NO_REG};
 use crate::value::Value as V;
@@ -538,7 +538,7 @@ impl Lower<'_> {
     /// bit, rotated right by 3; 0.0 is apart.
     fn unbox(&mut self, v: Value) -> Result<Val, String> {
         let kb = self.kb;
-        if let Some(&(_, d)) = self.dbl[v.index()].iter().find(|(b, _)| *b == kb || self.cfg.dominates(*b, kb)) {
+        if let Ok(d) = self.double(v) {
             return Ok(d);
         }
         let b = self.cur;
@@ -560,6 +560,12 @@ impl Lower<'_> {
             self.dbl[v.index()].push((kb, d));
         }
         Ok(d)
+    }
+
+    /// The double of `v` that a typed op made before (in a block that dominates this one).
+    fn double(&self, v: Value) -> Result<Val, String> {
+        let kb = self.kb;
+        self.dbl[v.index()].iter().find(|(b, _)| *b == kb || self.cfg.dominates(*b, kb)).map(|&(_, d)| d).ok_or_else(|| format!("{v} has no double here"))
     }
 
     /// Goes on in the block being filled if the test holds; else `fail`.
@@ -793,6 +799,7 @@ impl Lower<'_> {
                         match e.place {
                             Place::Val(n) => self.opnd(vals[n as usize])?,
                             Place::Const(bits) => Opnd::Imm(bits as i64),
+                            Place::Double(n) => Opnd::Val(self.double(vals[n as usize])?),
                         },
                     ));
                 }
@@ -847,8 +854,11 @@ impl Lower<'_> {
                 let e = self.exit(state)?;
                 let (x, y) = (self.unbox(a)?, self.unbox(y)?);
                 let r = self.f.ins(self.cur, Op::FBin(Self::fbin(op)?, x, y));
-                let d = self.box_float(r, self.reg(dst), Fail::Exit(e));
-                self.opnd[dst.index()] = Some(Opnd::Val(d));
+                // (a double: no word, so nothing to leave for)
+                if self.k.repr[dst.index()] == Repr::Word {
+                    let d = self.box_float(r, self.reg(dst), Fail::Exit(e));
+                    self.opnd[dst.index()] = Some(Opnd::Val(d));
+                }
                 self.dbl[dst.index()].push((self.kb, r));
             }
             Kassan::FloatCmp { op, dst, a, b: y } => {

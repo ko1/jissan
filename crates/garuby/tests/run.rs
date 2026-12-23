@@ -123,12 +123,43 @@ fn jit_opt_passes() {
     let after = &err[at..];
     let line = after.lines().find(|l| l.starts_with("; opt of func")).unwrap_or_else(|| panic!("no dump after the passes: {err}"));
     let nums: Vec<u32> = line.split(|c: char| !c.is_ascii_digit()).filter(|w| !w.is_empty()).skip(1).map(|w| w.parse().unwrap()).collect();
-    assert!(nums.len() == 4 && nums[0] >= 2 && nums[1] >= 1 && nums[2] == 1 && nums[3] >= 1, "{line}");
+    assert!(nums.len() == 5 && nums[4] == 0 && nums[0] >= 2 && nums[1] >= 1 && nums[2] == 1 && nums[3] >= 1, "{line}");
     let (before, opt) = after.split_once("; opt of func").unwrap();
     let opt = opt.split("; kassan of").next().unwrap();
     assert!(before.contains("guard_fixnum v6 ") && before.contains("guard_fixnum v7 ") && !opt.contains("guard_fixnum v6 ") && !opt.contains("guard_fixnum v7 ") && opt.contains("= const 0x7\n"), "{before}{opt}");
     let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=1", "--jit-dump=kassan", "-e", src], &[("GARUBY_JIT_STATS", "1"), ("GARUBY_JIT_OPT", "0")]);
     assert!(ok && out == "3\n9\n" && !err.contains("; opt of") && err.contains("guard_fixnum") && err.contains(" bytes; 0 not compiled\n"), "{out}{err}");
+}
+
+/// Float results that machine code keeps as doubles are made Floats by the side exits that
+/// are taken with them alive (docs/jit-opt.md 8): tests/rb/jit_float_exit.rb takes such
+/// exits, for flonums and for Float objects, also under exit stress and GC stress, and the
+/// mandelbrot loop keeps doubles; without the passes there is none.
+#[test]
+fn jit_doubles_at_exits() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rb/jit_float_exit.rb");
+    let expected = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rb/jit_float_exit.expected")).unwrap();
+    // (records with doubles, flonums made, objects made)
+    let boxed = |env: &[(&str, &str)]| -> (u32, u32, u32) {
+        let env = [JIT, &[("GARUBY_JIT_STATS", "1")], env].concat();
+        let (out, err, ok) = garuby_env(&[path], &env);
+        assert!(ok && out == expected, "{env:?}: {err}");
+        let line = err.lines().find(|l| l.contains("doubles boxed at exits")).unwrap_or_else(|| panic!("{err}"));
+        let n: Vec<u32> = line.split(|c: char| !c.is_ascii_digit()).filter(|w| !w.is_empty()).map(|w| w.parse().unwrap()).collect();
+        assert!(n.len() == 3, "{line}");
+        (n[0], n[1], n[2])
+    };
+    for env in [&[][..], &[("GARUBY_GC_STRESS", "1")], &[("GARUBY_JIT_EXIT_STRESS", "3")], &[("GARUBY_JIT_EXIT_STRESS", "3"), ("GARUBY_GC_STRESS", "1")]] {
+        let (records, flonums, objects) = boxed(env);
+        assert!(records > 20 && flonums > 10 && objects > 4, "{env:?}: {records} records, {flonums} flonums, {objects} objects");
+    }
+    assert_eq!(boxed(&[("GARUBY_JIT_OPT", "0")]), (0, 0, 0));
+    let src = "def f(x, y, n)\n  i = 0\n  zr = 0.0\n  zi = 0.0\n  while i < n\n    tr = zr * zr - zi * zi + x\n    zi = 2.0 * zr * zi + y\n    zr = tr\n    break if zr * zr + zi * zi > 4.0\n    i = i + 1\n  end\n  i\nend\np f(0.25, 0.5, 50)\np f(0.25, 0.5, 50)";
+    let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=1", "--jit-dump=kassan", "-e", src], &[]);
+    assert!(ok && out == "50\n50\n", "{out}{err}");
+    // zr * zr, zi * zi, their difference, 2.0 * zr and its product, the squares of the test and their sum
+    assert!(err.lines().any(|l| l.starts_with("; opt of func") && l.ends_with("doubles 8)")), "{err}");
+    assert!(err.contains("<- double #"), "{err}");
 }
 
 /// `GARUBY_JIT_STATS` counts what is left to the interpreter's code.

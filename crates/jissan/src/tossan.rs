@@ -253,7 +253,7 @@ pub enum Term {
 }
 
 /// A side exit is data (docs/jit.md 2.3, 3.5): `stores` (slot, value) is what the frame must
-/// hold when it is taken.  Its code calls `helper(Pin::Vm, the stub's number, the saved
+/// hold when it is taken (for an `F64` value: the word its helper makes of the double).  Its code calls `helper(Pin::Vm, the stub's number, the saved
 /// registers)`, which does the stores (the backend says where each value is, per stub) and
 /// whose result the function returns.  `arg` is for whoever built the exit.
 #[derive(Clone, PartialEq, Debug)]

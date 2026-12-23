@@ -983,6 +983,9 @@ impl<'p> Vm<'p> {
             self.ec.regs[base + m.slot as usize] = Value::from_raw(*v);
         }
         self.jit.exit_buf = vals;
+        if e.doubles != 0 {
+            self.jit_exit_box(&e, saved, base, depth - 1);
+        }
         // The end of a loop's body: nothing was assumed wrongly.
         if e.leave {
             return self.jit_leave(depth - 1);
@@ -1001,6 +1004,39 @@ impl<'p> Vm<'p> {
             self.jit_give_up(e.entry as usize);
         }
         self.jit_leave(depth - 1)
+    }
+
+    /// The registers of exit `e` whose values are doubles (in `saved`, not in registers of
+    /// the frame, so they are read after the other stores): each gets the Float, a flonum or
+    /// an object.  The frame's other registers are stored, so an allocation here finds every
+    /// root in the frame (docs/jit.md 4.2), and each Float is in its register before the next
+    /// one is made.  One double in two registers is one object.
+    #[cold]
+    #[inline(never)]
+    fn jit_exit_box(&mut self, e: &crate::jit::ExitInfo, saved: &[u64], base: usize, at: usize) {
+        let first = e.moves as usize + e.len as usize;
+        for i in first..first + e.doubles as usize {
+            let m = self.jit.exit_moves[i];
+            let same = self.jit.exit_moves[first..i].iter().find(|o| o.same_place(&m)).map(|o| o.slot);
+            let v = match same {
+                Some(s) => self.ec.regs[base + s as usize],
+                None => {
+                    let d = f64::from_bits(self.jit.read_place(m, saved, |_| unreachable!("a double in a register of the frame")));
+                    match Value::flonum(d) {
+                        Some(v) => {
+                            self.jit.exit_boxed.0 += 1;
+                            v
+                        }
+                        None => {
+                            self.jit.exit_boxed.1 += 1;
+                            self.jit_sp(at);
+                            self.new_float_object(d)
+                        }
+                    }
+                }
+            };
+            self.ec.regs[base + m.slot as usize] = v;
+        }
     }
 
     /// The frame `at` leaves its machine code: the interpreter goes on with the frame on top
