@@ -90,6 +90,7 @@ fn int_to_f_basic(vm: &mut Vm) -> bool {
 /// Argument `i` as a double (CRuby's `rb_num_to_dbl`).
 #[inline]
 fn dbl(vm: &mut Vm, a: &Args, i: usize) -> Result<f64> {
+    gc_point!(vm);
     let v = vm.arg(a, i);
     if v.is_flonum() {
         return Ok(v.as_flonum());
@@ -333,6 +334,7 @@ fn frexp(vm: &mut Vm, a: Args) -> Result {
 
 /// `NUM2INT` of argument `i`.
 fn num2int(vm: &mut Vm, a: &Args, i: usize) -> Result<i32> {
+    gc_point!(vm);
     let v = vm.arg(a, i);
     let n = if v.is_fixnum() {
         v.as_fixnum()

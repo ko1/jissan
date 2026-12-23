@@ -3972,6 +3972,7 @@ fn key_cmp(vm: &mut Vm, a: &Args, i: usize, j: usize) -> Result<i64> {
 /// `x` itself if it is already an Integer / Hash, else its `to_int` / `to_hash` (TypeError if it has none or gives another class).
 /// An Integer argument as a fixnum, with `to_int` (CRuby's NUM2LONG).  A conversion can call Ruby: read the receiver and other arguments again afterwards.
 pub(crate) fn int_at(vm: &mut Vm, a: &Args, i: usize) -> Result<i64> {
+    gc_point!(vm);
     let x = vm.arg(a, i);
     if x.is_fixnum() {
         return Ok(x.as_fixnum());
@@ -4030,11 +4031,13 @@ pub(crate) fn str_at(vm: &mut Vm, a: &Args, i: usize) -> Result<String> {
 
 /// The bytes of argument `i`, a String or what has `to_str` (a TypeError otherwise).
 pub(crate) fn str_bytes_at(vm: &mut Vm, a: &Args, i: usize) -> Result<Vec<u8>> {
+    gc_point!(vm);
     let x = if vm.string_bytes(vm.arg(a, i)).is_some() { vm.arg(a, i) } else { implicit(vm, a, i, "to_str", "String")? };
     Ok(vm.string_bytes(x).unwrap().to_vec())
 }
 
 pub(crate) fn implicit(vm: &mut Vm, a: &Args, i: usize, name: &str, target: &str) -> Result {
+    gc_point!(vm);
     let x = vm.arg(a, i);
     let is = |vm: &Vm, v: Value| match target {
         "Integer" => vm.is_integer(v),
@@ -4215,6 +4218,7 @@ fn puts(vm: &mut Vm, x: Value, top: usize) -> Result<()> {
 
 /// `v.to_s` as a String object (`#<Foo>` if `to_s` does not give a String).
 pub(crate) fn to_s(vm: &mut Vm, v: Value, top: usize) -> Result {
+    gc_point!(vm, v);
     if vm.string_bytes(v).is_some() {
         return Ok(v);
     }

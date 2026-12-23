@@ -656,6 +656,7 @@ pub(crate) fn fmt_g(d: f64, p: usize, alt: bool) -> String {
 
 /// `v` as an `int` (CRuby's NUM2INT): an Integer, or what has `to_int`.
 fn num2int(vm: &mut Vm, v: Value, top: usize) -> Result<i64> {
+    gc_point!(vm, v);
     let n = if v.is_fixnum() {
         v.as_fixnum()
     } else if let Some(d) = vm.float_of(v).filter(|d| d.abs() < 1e15) {
@@ -1048,6 +1049,7 @@ fn sprintf(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result<Vec<u8>> 
 
 /// An argument of `%d` and the like: an Integer, or a Float truncated, or what `Integer()` makes of it.
 fn int_operand(vm: &mut Vm, v: Value, top: usize) -> Result<crate::bigint::BigInt> {
+    gc_point!(vm, v);
     if let Some(b) = vm.big_of(v) {
         return Ok(b);
     }
