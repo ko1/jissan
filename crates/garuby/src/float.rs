@@ -374,10 +374,12 @@ pub fn define(vm: &mut Vm) {
     vm.def(float, "<=", 1, |vm, a| float_cmp(vm, &a, "<=", Ordering::is_le));
     vm.def(float, ">", 1, |vm, a| float_cmp(vm, &a, ">", Ordering::is_gt));
     vm.def(float, ">=", 1, |vm, a| float_cmp(vm, &a, ">=", Ordering::is_ge));
-    vm.def(float, "==", 1, |vm, a| match num_eq(vm, vm.recv(&a), vm.arg(&a, 0)) {
+    let eq: Builtin = |vm, a| match num_eq(vm, vm.recv(&a), vm.arg(&a, 0)) {
         Some(b) => Ok(Value::bool(b)),
         None => crate::builtins::coerce_eq(vm, &a),
-    });
+    };
+    vm.def(float, "==", 1, eq);
+    vm.def(float, "===", 1, eq);
     vm.def(float, "<=>", 1, |vm, a| {
         let y = vm.arg(&a, 0);
         if !vm.is_integer(y) && vm.float_of(y).is_none() {
@@ -526,7 +528,7 @@ pub fn define(vm: &mut Vm) {
             None => crate::builtins::coerce_op(vm, &a, "fdiv").unwrap_or_else(|| crate::builtins::coerce_failed(vm, &a, "Integer")),
         }
     });
-    vm.def(int, "==", 1, |vm, a| {
+    let eq: Builtin = |vm, a| {
         let (x, y) = (vm.recv(&a), vm.arg(&a, 0));
         if let (Some(p), Some(q)) = (vm.big_of(x), vm.big_of(y)) {
             return Ok(Value::bool(p == q));
@@ -535,7 +537,9 @@ pub fn define(vm: &mut Vm) {
             Some(b) => Ok(Value::bool(b)),
             None => crate::builtins::coerce_eq(vm, &a),
         }
-    });
+    };
+    vm.def(int, "==", 1, eq);
+    vm.def(int, "===", 1, eq);
 
     // The numbers of Process.clock_gettime(Process::CLOCK_MONOTONIC) count from the boot of garuby.
     let start = std::time::Instant::now();

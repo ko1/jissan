@@ -12,9 +12,8 @@
 
 - [ ] `[P1][L]` 要旨: インライン化（O6、docs/jit-inline.md、docs/jit-opt.md 4.5）。小さいメソッドの inline 化は済み（段 1〜3、docs/jit-inline.md 7）。次は `yield` と literal の block、その次に `times` / `each` / `map`。段 1〜3（メソッド）の残り: 複製した本体に足せるのは定数・`Integer#>>`・省略可能な引数・`Class#new`・中に残る call と `send(:sym)`、`render_pixel`（55 op、Optcarrot の call の 16 %）。再帰は対象外。builtin が呼ぶ block は 1 回約 129 命令で、`BlockCall` を使うのは引数 1 個の 5 つだけ（旧 L40・L56 (1)・L57 (1)(2)）。
 - [ ] `[P1][M]` 要旨: alloc_small で負けている（sp4: 0.481 秒、YJIT 0.373・ZJIT 0.317・monoruby 0.301）。開発機の命令数は `--jit` 9.14G（確認 12-24。ZJIT 6.13G）。残りは割り当てではなく String の builtin の本体と send の経路: 1 回あたり `+` 約 1,300 命令・`<<` 約 950・`dup` 約 1,000・式展開 約 975・`size` 約 90。次: bytes を heap の block に直接書く速い道、その後 `<<` / `+` / `size` を機械語に（旧 L35）。
-- [ ] `[P1][M]` 要旨: Optcarrot の monoruby との差の内訳を取る（sp4: 397.6 fps 対 1335.9）。何が 3 倍なのかをまだ調べていない。garuby の側で分かっている残り（開発機 13.17G 命令、jit4-send の後）: builtin の send、`block_yield`・`jit_yield`、512 要素以上の Array への `<<`、定数（旧 L39）。
+- [ ] `[P1][M]` 要旨: Optcarrot の monoruby との差の残り（内訳: `~/ruby/src/trials/2026-12-24-garuby-optcarrot-gap/README.md`。①〜⑤ は済み、定常 1 フレーム 49.0M → 約 37.9M 命令、monoruby 16.6M）。残り: ⑥ `self` の shape の検査の使い回し（次の項目）、⑦ `render_pixel` の inline 化、⑧ ivar の型、⑨ Symbol の send を site の小さい表で、⑩ block つき `step` / `each` の inline 化。
 - [ ] `[P1][M]` 要旨: 同じ object の検査と読みの使い回し（O5 の後半、docs/jit.md 5.14「Not done」）。いまは op ごとに shape / class を検査して、外れたら helper に行くので、後ろのコードが検査の結果に頼れない。検査を KASSAN の guard にして `jit/opt/` の事実にする。あわせて、block の body と `Jit::poly` の関数の `self` の検査、`cmp dword [m], imm`、cold な呼び出しをまたぐ値の slot との出し入れ（旧 L33）。
-- [ ] `[P1][M]` 要旨: 定数の読みを patch point の下で（O7 の残り）。`jit_const` は毎回 VM への call で、binary_trees `--jit` の 12.4 %・Optcarrot の 1.1 %（perf）。軽い案は `Vm::const_caches` の base を `Vm` の固定 offset に置くこと。本筋は定数の代入・削除を JIT に知らせる口と cref の guard（旧 L32 (1)・L36）。
 - [ ] `[P1][L]` 要旨: 11 本以外のプログラムで測る。いまの数字は目標にしてきたベンチのもの。ruby-bench の `fib.rb` は harness ごと動いた（確認 12-24、ほかは試していない）。動くものを数え、動かないものの理由をここに足す（旧 L91）。
 
 ## JIT
@@ -32,7 +31,8 @@
 
 - [ ] `[P2][M]` 要旨: polymorphic な `yield`。site が期待する block は 1 つで、違う block は helper（約 150 命令）、lambda・`&:sym`・splat つきはインタプリタの op。共有の iterator を Ruby で書く案（測って見送った、docs/jit.md 5.13）はこれと、再定義の影響を受けない loop 用の op が前提（旧 L57 (1)・L62 (3)）。
 - [ ] `[P2][M]` 要旨: builtin の send は 1 回約 355 命令（`Math.sqrt` を命令にする前の計測）。オペランドを即値で渡し、機械語が引数を callee の frame に書く（旧 L56 (2)）。
-- [ ] `[P2][S]` 要旨: 512 要素以上の Array への `<<` を機械語に。空きの検査が block の header の `words`（large は 0）だけを見るので helper に行く（Optcarrot の 3.0 %、perf）（旧 L34）。
+- [ ] `[P2][S]` 要旨: `when "literal"` は String を毎回作る（1 回約 200 命令、oc-5 2026-12-24）。凍結した String なので、GC の root になる表に 1 つ置いて読めばよい（`Jit::const_vals` と同じ形）。`when 1..3` の Range も同じ。
+- [ ] `[P3][S]` 要旨: in line の `[]`・`[]=`・`<<`・`size` の再定義の検査（読みと比較で 2〜3 命令、Optcarrot で 1 フレーム約 1M）を patch point に。op ごとに snapshot が要り、効果のある op の後ごとに patch point も要る（docs/jit-opt.md 11「Not done」）。
 - [ ] `[P2][M]` 要旨: native call の上限と粗さ（docs/jit.md 5.6）。cell は 1024 個で、尽きた send は `Interp` のまま。無効化はメソッド名単位で class を見ない。`Try` の中の send は `Interp`。7 語を超える native frame は thunk 経由。例外と `ensure` を安くするのは、`rescue` を多用するベンチが入ってから（旧 L55 (3)・L69）。
 - [ ] `[P2][M]` 要旨: 1-store frame の残り（docs/jit.md 5.7）。記録を全部書く形への切り替えが回数だけで決まり、比率を見ず戻らない。call site ごとに caller を作り直す。frame の記録 1 つ約 35 命令を、記述子の雛形の copy にする（旧 L70）。
 - [ ] `[P2][M]` 要旨: OSR の残り（docs/jit.md 5.11）。loop を抜けた後はインタプリタのまま。呼び先に機械語ができるたびに作り直す（回数は測っていない）。irreducible な loop は対象外（旧 L61）。
@@ -125,6 +125,11 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P3][S]` 要旨: 定数の一覧（確認 12-24）: 遅く作る `Math`・`Mutex` などが `Object.constants` / `const_defined?` に出ない。`defined?(RbConfig)`・`defined?(Mutex)` が nil。自前の `const_missing` があると private な定数への参照の扱いが違う。`Warning[:deprecated]` を立てた `deprecate_constant` の参照は NotImplementedError（旧 L81・L122 (b)・L354）。
 - [ ] `[P3][S]` 要旨: `respond_to?` を上書きした object への暗黙の変換。`method_missing` の `to_ary` を見ず、上書きした `respond_to?` を先に呼ばない（確認 12-24）（旧 L3 (4)・L237 (2)）。
 - [ ] `[P3][S]` 要旨: メソッドの中の引数なしの `private` が既定の可視性に効かない扱い（CRuby は警告して private にする例があった、確認 12-24）、内部の source を読んでいる間の利用者の `def` の扱い、builtin からの呼び出しの可視性、`Proc` の `break` の生存の判定（同じリテラルの後の呼び出しに break しうる）、パターンの要素の読みで再定義した `[]` を呼ばないこと（最後の 3 つは確かめていない）（旧 L131・L257・L301・L306・L307）。
+- [ ] `[P2][S]` 要旨: `Object` に include / prepend した module の定数が、module の中と `A::K` から見えない（rev-eqq 2026-12-24、lead が master 964ff86 で再現）。`module M; K = 1; end; Object.include(M); module Mod; def self.k = K; end; Mod.k` #=> NameError (expected: 1)、`class A; end; A::K` #=> NameError。module の fallback が Object の表だけを見る（vm.rs `const_in_ancestors`、builtins.rs `const_lookup`）。直したら JIT の `lookup_const_now` は同じ関数を通る。
+- [ ] `[P3][S]` 要旨: Integer の Range の `===` / `cover?` が再定義した `Integer#<=>` を呼ばない（rev-eqq 2026-12-24）。`class Integer; def <=>(o) = nil; end; (2..5) === 3` #=> `true` (expected: `false`)。array.rs `compare_or_none` と `Vm::eqq` の Range の場合。
+- [ ] `[P3][S]` 要旨: `extend` 済みの module に後から `prepend` すると、singleton class の `ancestors` が 1 つ足りない（rev-eqq 2026-12-24、確かめていない）。
+- [ ] `[P3][S]` 要旨: Float の Range と NaN（oc-5 2026-12-24、CRuby master）。`(6.5..7.5) === Float::NAN` #=> `false` (expected: `ArgumentError: comparison of Float with NaN failed: comparator returned nil`)。`cover?`・`include?`・`1.5..`・`..1.5` も。Integer の Range は両方 false。
+- [ ] `[P3][S]` 要旨: Regexp が `to_str` を呼ばない（oc-5 2026-12-24）。`class A; def to_str = "abc"; end; /b/ === A.new` #=> `false` (expected: `true`)、`/b/ =~ A.new` #=> `TypeError` (expected: 1)。
 - [ ] `[P3][S]` 要旨: `opt_not` の 2 つ目の速い経路が効いていない。`!` は BasicObject に定義されているのに `ClassId::OBJECT` と比べる（vm.rs、コードを確認 12-24）。結果は正しい。
 
 ### String・Regexp・Encoding

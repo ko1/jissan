@@ -73,6 +73,7 @@ impl Vm<'_> {
                     return None;
                 }
                 let cell = self.jit.cell(id.0, class.0)?;
+                self.jit_one_scope(id.0, cref);
                 // (as a native call's callee: `jit_sites`)
                 if let Some(e) = self.jit.live.get(id.0 as usize).copied().flatten() && !self.jit.info[e as usize].native {
                     self.jit_retire(e as usize, Retired::Late);

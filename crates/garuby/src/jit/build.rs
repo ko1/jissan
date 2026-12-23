@@ -29,7 +29,7 @@ fn float_of(bits: u64) -> Option<u64> {
 
 fn typed(op: BinaryOp, num: Num) -> Option<Typed> {
     // Float has `+ - * /` and the comparisons (`%` rounds as no machine instruction does).
-    if num == Num::Flo && matches!(op, BinaryOp::Mod | BinaryOp::And | BinaryOp::Or) {
+    if num == Num::Flo && matches!(op, BinaryOp::Mod | BinaryOp::And | BinaryOp::Or | BinaryOp::Gtgt | BinaryOp::Eqq) {
         return None;
     }
     Some(match op {
@@ -40,11 +40,12 @@ fn typed(op: BinaryOp, num: Num) -> Option<Typed> {
         BinaryOp::Mod => Typed::Arith(Arith::Mod),
         BinaryOp::And => Typed::Arith(Arith::And),
         BinaryOp::Or => Typed::Arith(Arith::Or),
+        BinaryOp::Gtgt => Typed::Arith(Arith::Shr),
         BinaryOp::Lt => Typed::Cmp(Cmp::Lt),
         BinaryOp::Le => Typed::Cmp(Cmp::Le),
         BinaryOp::Gt => Typed::Cmp(Cmp::Gt),
         BinaryOp::Ge => Typed::Cmp(Cmp::Ge),
-        BinaryOp::Eq => Typed::Cmp(Cmp::Eq),
+        BinaryOp::Eq | BinaryOp::Eqq => Typed::Cmp(Cmp::Eq),
         BinaryOp::Neq => Typed::Cmp(Cmp::Neq),
         _ => return None,
     })
@@ -64,6 +65,11 @@ pub enum Known {
     IntToF,
     /// `Integer#^` of two Fixnums.
     Xor,
+    /// `Integer#even?` (true), `odd?`; `zero?`.
+    Parity(bool),
+    Zero,
+    /// Of a Fixnum and the number: `-@` (0 - n), `~` (n ^ -1), `succ` and `pred`.
+    Int(Arith, i64),
 }
 
 /// At the end of a block that jumps into a loop of typed ops alone: the guards of the loop,
@@ -157,6 +163,14 @@ pub struct Sites {
     /// By send site: the cache held this builtin for a receiver of the class, under the
     /// name; the send is plain and has the builtin's arguments (`Vm::jit_known`).
     pub known: std::collections::HashMap<u32, (Known, u32, u32)>,
+    /// By the pc of a `get_constant`: the constant's key (`Jit::const_keys`), and its bits if it
+    /// is a Fixnum or a flonum; the scope they are found in, and is the function a block's
+    /// (None for a clone: the call's method has the scope).
+    pub consts: std::collections::HashMap<u32, (u32, Option<u64>)>,
+    pub scope: Option<(u32, bool)>,
+    /// `Vm::redefined` of `===`; None: not looked at (a function that is made without what its
+    /// sends may be, `MAX_REDONE`).
+    pub same: Option<u16>,
     /// (for a clone) `!` of nil, false and true is the builtin.
     pub not: bool,
     /// `Kfunc::yield_to`, `Kfunc::yields`.
@@ -232,6 +246,10 @@ impl Build<'_> {
         if pc == NO_PC || self.code.ops[pc as usize].get().binary_op() != Some(op) {
             return None;
         }
+        // (of a `when` that has not run nothing is thought: only its number is known)
+        if op == BinaryOp::Eqq && self.consts[recv.index()].is_none_or(|b| !Num::Fix.is(b)) {
+            return None;
+        }
         let site = self.code.ops[pc as usize].get().binary_site();
         let saw = site.and_then(|s| self.profile.get(s as usize)).copied().unwrap_or(0);
         let (ga, gb) = (g[recv.index()], g[arg.index()]);
@@ -287,6 +305,14 @@ impl Build<'_> {
         }
         let Op::Send(_, _, site) = self.code.ops[pc as usize].get() else { return None };
         self.sites.known.get(&site).copied().filter(|_| self.profile.get(site as usize).is_none_or(|p| p & SAW_OTHER == 0))
+    }
+
+    /// What the `get_constant` at `n` gives without the interpreter (`Sites::consts`).  A
+    /// number that a branch tests is read as any other value, as opt/fold.rs keeps it.
+    fn constant_at(&self, n: usize, d: Value) -> Option<(u32, Option<u64>)> {
+        let (key, bits) = *self.sites.consts.get(&self.map.inst_pc[n])?;
+        let tested = |b: &BlockData<Insn>| matches!(b.term, Term::Branch { cond, .. } | Term::BranchNil { cond, .. } if cond == d);
+        Some((key, bits.filter(|_| !self.func.blocks.iter().any(tested))))
     }
 
     /// The patch point for the builtin of `class` found by `name`.
@@ -347,6 +373,38 @@ impl Build<'_> {
                 }
                 out.push(Kassan::FixnumArith { op: Arith::Xor, dst, a: recv, b: args[0], state });
             }
+            Known::Parity(_) | Known::Zero | Known::Int(..) => {
+                if !self.known(recv, Num::Fix, blk, cfg) {
+                    self.guard(recv, Num::Fix, state, blk, out);
+                }
+                let int = |s: &mut Self, n: i64, out: &mut Vec<Kassan>| {
+                    let (c, bits) = (s.fresh(), crate::value::Value::fixnum(n).expect("a small number").raw());
+                    s.consts[c.index()] = Some(bits);
+                    out.push(Kassan::Const(c, bits));
+                    c
+                };
+                match k {
+                    Known::Int(Arith::Sub, 0) => {
+                        let a = int(self, 0, out);
+                        out.push(Kassan::FixnumArith { op: Arith::Sub, dst, a, b: recv, state });
+                    }
+                    Known::Int(op, n) => {
+                        let b = int(self, n, out);
+                        out.push(Kassan::FixnumArith { op, dst, a: recv, b, state });
+                    }
+                    _ => {
+                        let (mut a, mut want) = (recv, 0);
+                        if let Known::Parity(even) = k {
+                            let b = int(self, 1, out);
+                            a = self.fresh();
+                            out.push(Kassan::FixnumArith { op: Arith::And, dst: a, a: recv, b, state });
+                            want = !even as i64;
+                        }
+                        let b = int(self, want, out);
+                        out.push(Kassan::FixnumCmp { op: Cmp::Eq, dst, a, b });
+                    }
+                }
+            }
             Known::IntToF => {
                 if !self.known(recv, Num::Fix, blk, cfg) {
                     self.guard(recv, Num::Fix, state, blk, out);
@@ -382,6 +440,10 @@ impl Build<'_> {
                         self.consts[d.index()] = Some(v.raw());
                         g[d.index()] = [Num::Fix, Num::Flo].into_iter().find(|n| n.is(v.raw())).map(|n| (n, true));
                     }
+                    Insn::GetConstant(d, _) if let Some((_, Some(bits))) = self.constant_at(n, d) => {
+                        self.consts[d.index()] = Some(bits);
+                        g[d.index()] = [Num::Fix, Num::Flo].into_iter().find(|n| n.is(bits)).map(|n| (n, true));
+                    }
                     Insn::Binary { dst, .. } => {
                         self.kinds[n] = self.typed_at(inst, n, &g);
                         match self.kinds[n] {
@@ -399,10 +461,11 @@ impl Build<'_> {
                         self.sends[n] = self.known_at(n).filter(|k| match k.0 {
                             Known::Sqrt(_, ints) => !args.get(&func.pool).first().is_none_or(|x| no_double(self, *x, ints)),
                             Known::Xor => [recv, args.get(&func.pool)[0]].iter().all(|v| self.consts[v.index()].is_none_or(|b| Num::Fix.is(b))),
+                            Known::Parity(_) | Known::Zero | Known::Int(..) => self.consts[recv.index()].is_none_or(|b| Num::Fix.is(b)),
                             _ => !no_double(self, recv, true),
                         });
-                        if let Some((k, ..)) = self.sends[n] {
-                            let num = if matches!(k, Known::FloatToI | Known::Xor) { Num::Fix } else { Num::Flo };
+                        if let Some((k, ..)) = self.sends[n] && !matches!(k, Known::Parity(_) | Known::Zero) {
+                            let num = if matches!(k, Known::FloatToI | Known::Xor | Known::Int(..)) { Num::Fix } else { Num::Flo };
                             g[dst.index()] = Some((num, true));
                             self.is[num as usize][dst.index()] = true;
                         }
@@ -577,6 +640,14 @@ impl Build<'_> {
                     (Typed::Arith(_), _) => {}
                 }
             }
+            // `===` of a Symbol, nil, true or false: the same word.
+            Insn::Binary { op: BinaryOp::Eqq, dst, recv, arg, .. } if pc != NO_PC && let Some(class) = self.consts[recv.index()].and_then(|b| crate::vm::word_class(b, self.sites.same?)) => {
+                let state = self.snapshot(pc, out);
+                for name in [BinaryOp::Eqq, BinaryOp::Eq] {
+                    self.dep(class.0, name.sym().0, state, out);
+                }
+                out.push(Kassan::FixnumCmp { op: Cmp::Eq, dst, a: arg, b: recv });
+            }
             Insn::Send { dst, recv, args, .. } if let Some((k, class, name)) = self.sends[n] => {
                 let args = args.get(&self.func.pool).to_vec();
                 self.known_send(k, class, name, dst, recv, &args, pc, blk, cfg, out);
@@ -596,6 +667,18 @@ impl Build<'_> {
                 let arg = if a.writer { args.get(&self.func.pool)[0] } else { recv };
                 self.attr_sites.push(a);
                 out.push(Kassan::Attr { dst, recv, arg, site: self.attr_sites.len() as u32 - 1, inst: i, uses, state });
+            }
+            // The constant as it was found when the body is made, under a patch point.
+            Insn::GetConstant(dst, _) if let Some((key, bits)) = self.constant_at(n, dst) => {
+                let state = self.snapshot(pc, out);
+                self.dep(super::kassan::CONST_DEP, key, state, out);
+                if let Some((cref, block)) = self.sites.scope {
+                    out.push(Kassan::GuardCref { cref, block, state });
+                }
+                out.push(match bits {
+                    Some(bits) => Kassan::Const(dst, bits),
+                    None => Kassan::LoadConst { dst, key },
+                });
             }
             _ if let Some(hi) = self.sites.clone => self.clone_op(inst, n, hi, out)?,
             _ => out.push(self.interp(inst, n)?),

@@ -1,0 +1,48 @@
+[Integer, Float, NilClass, TrueClass, FalseClass, Symbol, String]
+2
+false
+true
+true
+true
+true
+[:in, :in, :in, :in, :in, :in, :in, :in, :out, :out, :in]
+true
+true
+false
+false
+false
+1
+2
+1
+2
+1
+2
+:err
+:runtime
+"NoMethodError: private method '===' called for class Priv"
+false
+false
+false
+false
+false
+false
+false
+false
+:kernel
+:out
+:out
+:out
+2
+4
+3
+false
+false
+false
+4
+Module
+1
+"NoMethodError: private method '===' called for class Integer"
+2
+3
+true
+:in
