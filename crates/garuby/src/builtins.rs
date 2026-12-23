@@ -401,14 +401,17 @@ fn kernel(vm: &mut Vm) {
         }
         Err(vm.error_from(e))
     });
-    // rb_equal: the same object, or `==` (Integer#=== does not call a redefined #==).
-    vm.def(kernel, "===", 1, |vm, a| {
+    // rb_equal: the same object, or `==`.
+    let case_eq: Builtin = |vm, a| {
         let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
-        if s == o || (s.is_fixnum() && o.is_fixnum()) {
-            return Ok(Value::bool(s == o));
+        if s == o {
+            return Ok(Value::TRUE);
         }
         Ok(Value::bool(vm.send(s, BinaryOp::Eq.sym(), &[o], a.top())?.truthy()))
-    });
+    };
+    for c in [kernel, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS] {
+        vm.def(c, "===", 1, case_eq);
+    }
     vm.def(kernel, "extend", -1, |vm, a| {
         if a.argc == 0 {
             return err(ClassId::ARGUMENT_ERROR, "wrong number of arguments (given 0, expected 1+)");
@@ -715,6 +718,8 @@ fn kernel(vm: &mut Vm) {
         vm.def(c, "^", 1, |vm, a| Ok(Value::bool(vm.arg(&a, 0).truthy())));
     }
     let symbol = ClassId::SYMBOL;
+    // (its own: it does not ask a redefined `==`)
+    vm.def(symbol, "===", 1, |vm, a| Ok(Value::bool(vm.recv(&a) == vm.arg(&a, 0))));
     vm.def(symbol, "to_sym", 0, |vm, a| Ok(vm.recv(&a)));
     vm.def(symbol, "to_s", 0, |vm, a| {
         let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
@@ -807,6 +812,8 @@ fn classes(vm: &mut Vm) {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         Ok(Value::bool(vm.classes[c.0 as usize].is_singleton))
     });
+    // (its own, whatever Kernel's becomes)
+    vm.def(module, "==", 1, |vm, a| Ok(Value::bool(vm.recv(&a) == vm.arg(&a, 0))));
     vm.def(module, "===", 1, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         Ok(Value::bool(vm.subclass_of(vm.class_of(vm.arg(&a, 0)), c)))
@@ -1285,6 +1292,7 @@ fn integer(vm: &mut Vm) {
         })
     });
     vm.def(int, "succ", 0, |vm, a| int_unary(vm, &a, "succ", |n| n + 1));
+    vm.def(int, "next", 0, |vm, a| int_unary(vm, &a, "next", |n| n + 1));
     vm.def(int, "pred", 0, |vm, a| int_unary(vm, &a, "pred", |n| n - 1));
     vm.def(int, "abs", 0, |vm, a| int_unary(vm, &a, "abs", i128::abs));
     vm.def(int, "even?", 0, |vm, a| int_pred(vm, &a, "even?", |n| n % 2 == 0));
@@ -2684,6 +2692,7 @@ fn module_const_defined(vm: &mut Vm) {
         let Some(v) = vm.classes[c.0 as usize].constants.remove(&name) else {
             return err_named(ClassId::NAME_ERROR, format!("constant {}::{} not defined", vm.class_display(c), name.name()), name, Value::class(c));
         };
+        vm.consts_changed(Some(name), false);
         vm.forget_const_place(c, name);
         Ok(v)
     });
@@ -2700,7 +2709,7 @@ fn module_const_defined(vm: &mut Vm) {
         }
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         let inherit = a.argc == 0 || vm.arg(&a, 0).truthy();
-        let chain = if inherit { vm.const_ancestors(c) } else { vec![c] };
+        let chain = if inherit { vm.const_order(c, true) } else { vec![c] };
         let mut seen = std::collections::HashSet::new();
         let mut names = Vec::new();
         for k in chain {
@@ -2708,7 +2717,8 @@ fn module_const_defined(vm: &mut Vm) {
                 break;
             }
             for &n in vm.classes[k.0 as usize].constants.names() {
-                if const_name_ok(&n.name()) && !vm.classes[k.0 as usize].constants.is_private(n) && seen.insert(n) {
+                // (a private one hides the ones after it)
+                if const_name_ok(&n.name()) && seen.insert(n) && !vm.classes[k.0 as usize].constants.is_private(n) {
                     names.push(Value::symbol(n));
                 }
             }
@@ -2730,6 +2740,7 @@ fn module_const_defined(vm: &mut Vm) {
             }
             vm.classes[c.0 as usize].constants.set_deprecated(name);
             vm.any_deprecated_consts = true;
+            vm.consts_changed(Some(name), true);
         }
         Ok(vm.recv(&a))
     });
@@ -3661,7 +3672,7 @@ pub(crate) fn coerce_op(vm: &mut Vm, a: &Args, op: &str) -> Option<Result> {
 pub(crate) fn coerce_eq(vm: &mut Vm, a: &Args) -> Result {
     let (x, y) = (vm.recv(a), vm.arg(a, 0));
     // Integer == Integer reaches here only without the opt_eq path (GARUBY_NO_OPT).  Else `y == x` decides, as CRuby's num_equal.
-    if y.is_fixnum() || !y.is_object() {
+    if y.is_fixnum() || !y.is_object() && vm.is_plain_eq(y) {
         return Ok(Value::bool(x == y));
     }
     let r = vm.send(y, intern("=="), &[x], a.top())?;
@@ -4170,29 +4181,16 @@ fn const_name_ok(s: &str) -> bool {
 /// The constant `name` of `c`: with `inherit`, of its ancestors too; `first` (rb_const_get) also
 /// Object's for a module, else (rb_const_get_from) not past Object unless `c` is Object.
 fn const_lookup(vm: &Vm, c: ClassId, sym: Sym, inherit: bool, first: bool) -> Option<Value> {
-    // A class or module, then its prepends and includes (already expanded), as rb_const_get.
-    fn with_includes(vm: &Vm, k: ClassId, sym: Sym) -> Option<Value> {
-        let class = &vm.classes[k.0 as usize];
-        std::iter::once(k).chain(class.prepends.iter().copied()).chain(class.includes.iter().copied()).find_map(|m| vm.classes[m.0 as usize].constants.get(&sym).copied())
+    let get = |k: ClassId| vm.classes[k.0 as usize].constants.get(&sym).copied();
+    // (most are the class's own)
+    if let Some(v) = get(c) {
+        return Some(v);
     }
-    let mut found = vm.classes[c.0 as usize].constants.get(&sym).copied();
-    let mut class = vm.classes[c.0 as usize].superclass;
-    if inherit {
-        found = with_includes(vm, c, sym);
-        while found.is_none()
-            && let Some(k) = class
-        {
-            if !first && k == ClassId::OBJECT {
-                break;
-            }
-            found = with_includes(vm, k, sym);
-            class = vm.classes[k.0 as usize].superclass;
-        }
-        if found.is_none() && first && vm.classes[c.0 as usize].is_module {
-            found = vm.classes[ClassId::OBJECT.0 as usize].constants.get(&sym).copied();
-        }
+    if !inherit {
+        return None;
     }
-    found
+    let object = first && vm.classes[c.0 as usize].is_module;
+    vm.const_ancestors(c).into_iter().take_while(|&k| first || k != ClassId::OBJECT || c == ClassId::OBJECT).find_map(get).or_else(|| if object { get(ClassId::OBJECT) } else { None })
 }
 
 /// The warning of a deprecated constant read by `const_get` (it calls into Ruby: the caller reads the value after it).

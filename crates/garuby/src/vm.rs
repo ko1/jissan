@@ -41,6 +41,8 @@ mod sclass_gc;
 mod jit_rt;
 #[path = "jit/alloc.rs"]
 mod jit_alloc;
+#[path = "jit/consts.rs"]
+mod jit_consts;
 #[path = "jit/clone.rs"]
 pub(crate) mod jit_clone;
 
@@ -480,6 +482,10 @@ const FLONUM_OPS: [BinaryOp; 8] = [BinaryOp::Plus, BinaryOp::Minus, BinaryOp::Mu
 const STRING_FLAG: u16 = 1 << 2;
 const ARRAY_FLAG: u16 = 1 << 3;
 const HASH_FLAG: u16 = 1 << 4;
+const SYMBOL_FLAG: u16 = 1 << 5;
+const NIL_FLAG: u16 = 1 << 6;
+const TRUE_FLAG: u16 = 1 << 7;
+const FALSE_FLAG: u16 = 1 << 8;
 /// The operators of `Vm::redefined`, by the number of their name (insn.rs): those of `BinaryOp`
 /// (by `as usize`), then `!`, `[]=`, `size`, `length` and `to_s`.
 const BOP_NOT: usize = BinaryOp::ALL.len();
@@ -504,6 +510,19 @@ fn flo_op(op: BinaryOp, x: f64, y: f64) -> Option<Value> {
         BinaryOp::Ge => Some(Value::bool(x >= y)),
         _ => None,
     }
+}
+
+/// The class of the word `bits` if it is nil, true, false or a Symbol and `===` is not
+/// redefined for it (`redefined`: the bits of `===`).
+pub(crate) fn word_class(bits: u64, redefined: u16) -> Option<ClassId> {
+    let c = match Value::from_raw(bits).kind() {
+        Kind::Nil => ClassId::NIL_CLASS,
+        Kind::True => ClassId::TRUE_CLASS,
+        Kind::False => ClassId::FALSE_CLASS,
+        Kind::Symbol(_) => ClassId::SYMBOL,
+        _ => return None,
+    };
+    (redefined & bop_flag(c) == 0).then_some(c)
 }
 
 /// The bit of `c` in `Vm::redefined` (0 for a class it does not follow).
@@ -892,7 +911,7 @@ impl<'p> Vm<'p> {
         vm.main = vm.new_object(ClassId::OBJECT);
         crate::builtins::define(&mut vm);
         crate::require::define(&mut vm);
-        vm.update_redefined();
+        vm.update_redefined(None);
         vm
     }
 
@@ -1229,7 +1248,8 @@ impl<'p> Vm<'p> {
                 }
             }
         }
-        for v in self.globals.values_mut().chain(self.ec.roots.iter_mut()) {
+        let consts = self.jit.const_keys.len();
+        for v in self.globals.values_mut().chain(self.ec.roots.iter_mut()).chain(self.jit.const_vals.0[..consts].iter_mut()) {
             c.forward(v);
         }
         for (v, &o) in self.bmethods.iter_mut().zip(&self.bmethod_owners) {
@@ -1483,6 +1503,7 @@ impl<'p> Vm<'p> {
         self.add_meta(c);
         self.link_meta(c);
         self.classes[under.0 as usize].constants.insert(name, Value::class(c));
+        self.consts_changed(Some(name), false);
         self.note_const_place(under, name);
         c
     }
@@ -1498,7 +1519,9 @@ impl<'p> Vm<'p> {
         if c == ClassId::OBJECT && !self.lazy_made {
             self.lazy_names(name);
         }
-        if self.classes[c.0 as usize].constants.insert(name, v).is_some() && self.global(intern("$VERBOSE")) != Value::NIL {
+        let old = self.classes[c.0 as usize].constants.insert(name, v);
+        self.consts_changed(Some(name), false);
+        if old.is_some() && self.global(intern("$VERBOSE")) != Value::NIL {
             self.resolve_anon_name(c);
             let full = if c == ClassId::OBJECT { name.name() } else { format!("{}::{}", self.class_name(c), name.name()) };
             let mut msg = String::new();
@@ -1733,6 +1756,7 @@ impl<'p> Vm<'p> {
             for (n, v) in own {
                 self.classes[ClassId::OBJECT.0 as usize].constants.insert(n, v);
             }
+            self.consts_changed(None, false);
         }
     }
 
@@ -1802,6 +1826,7 @@ impl<'p> Vm<'p> {
         }
         let v = crate::binding::toplevel(self);
         self.classes[ClassId::OBJECT.0 as usize].constants.insert(name, v);
+        self.consts_changed(Some(name), false);
         Ok(v)
     }
 
@@ -1861,7 +1886,9 @@ impl<'p> Vm<'p> {
     /// `Module#const_source_location`: `None` if there is no such constant, `Some(None)` for a
     /// builtin one (no place), else the file and line of its (last) assignment.
     pub(crate) fn const_source_location(&self, c: ClassId, name: Sym, inherit: bool) -> Option<Option<(String, u32)>> {
-        let mut from = if inherit { self.const_ancestors(c) } else { vec![c] };
+        // (each class before its prepends, the superclasses too: CRuby's rb_const_location_from
+        // is not rb_const_search)
+        let mut from = if inherit { self.const_order(c, true) } else { vec![c] };
         if inherit && self.classes[c.0 as usize].is_module {
             from.push(ClassId::OBJECT);
         }
@@ -1869,15 +1896,24 @@ impl<'p> Vm<'p> {
         Some(self.const_places.get(&(k, name)).map(|&(file, line)| (self.files[file as usize].clone(), line)))
     }
 
-    /// The classes and modules a constant is looked up in from `c`: a class before its prepends
-    /// (CRuby looks from the class, not its origin).
-    pub(crate) fn const_ancestors(&self, c: ClassId) -> Vec<ClassId> {
+    /// The classes and modules a constant is looked up in from `c`: `c` before its own prepends
+    /// (CRuby looks from the class, not its origin), a superclass after its own.
+    pub(crate) fn const_ancestors(&self, c: ClassId) -> Vec<ClassId> { self.const_order(c, false) }
+
+    /// `own_first`: a superclass before its prepends too, as CRuby walks the classes for
+    /// `const_source_location`, `constants` and `defined?(A::B)`.
+    pub(crate) fn const_order(&self, c: ClassId, own_first: bool) -> Vec<ClassId> {
         let mut out = Vec::new();
         let mut class = Some(c);
         while let Some(c) = class {
             let k = &self.classes[c.0 as usize];
-            out.push(c);
-            out.extend(&k.prepends);
+            if own_first || out.is_empty() {
+                out.push(c);
+                out.extend(&k.prepends);
+            } else {
+                out.extend(&k.prepends);
+                out.push(c);
+            }
             out.extend(&k.includes);
             class = k.superclass;
         }
@@ -1919,6 +1955,7 @@ impl<'p> Vm<'p> {
             }
         }
         self.serial += 1;
+        self.consts_changed(None, false);
         if self.jit.has_deps() {
             self.jit_methods_changed(None);
         }
@@ -1958,6 +1995,13 @@ impl<'p> Vm<'p> {
     /// Is `c` the class or module `of`, or does it inherit, include or prepend it?
     pub(crate) fn subclass_of(&self, c: ClassId, of: ClassId) -> bool {
         let mut class = Some(c);
+        // (a class is no one's mixin)
+        if !self.classes[of.0 as usize].is_module {
+            while class.is_some_and(|c| c != of) {
+                class = class.and_then(|c| self.classes[c.0 as usize].superclass);
+            }
+            return class.is_some();
+        }
         while let Some(c) = class {
             let k = &self.classes[c.0 as usize];
             if c == of || k.includes.contains(&of) || k.prepends.contains(&of) {
@@ -2604,9 +2648,9 @@ impl<'p> Vm<'p> {
         }
         if mid.is_none_or(|m| m.0 < NBOPS as u32) {
             if self.jit.redef_deps.is_empty() {
-                self.update_redefined();
+                self.update_redefined(mid);
             } else {
-                self.update_redefined_jit();
+                self.update_redefined_jit(mid);
             }
         }
     }
@@ -2614,9 +2658,9 @@ impl<'p> Vm<'p> {
     /// `update_redefined` when bodies assume operators not redefined (`Jit::redef_deps`).
     #[cold]
     #[inline(never)]
-    fn update_redefined_jit(&mut self) {
+    fn update_redefined_jit(&mut self, mid: Option<Sym>) {
         let before = self.redefined;
-        self.update_redefined();
+        self.update_redefined(mid);
         self.jit_bops_redefined(&before);
     }
 
@@ -2625,11 +2669,14 @@ impl<'p> Vm<'p> {
 
     /// Recomputes `redefined`: a class's bit is clear when its instances find a builtin method of
     /// that name, public (only aliasing could make another builtin's entry of the name).  Unlike
-    /// YARV's flags, a bit clears again when the redefinition goes (`remove_method`).
+    /// YARV's flags, a bit clears again when the redefinition goes (`remove_method`).  `mid`: the
+    /// name whose methods changed (None: any).
     #[cold]
     #[inline(never)]
-    fn update_redefined(&mut self) {
-        for i in 0..NBOPS {
+    fn update_redefined(&mut self, mid: Option<Sym>) {
+        // (`!=` and `===` depend on `==`)
+        let also = |i: usize| i == BinaryOp::Neq as usize || i == BinaryOp::Eqq as usize;
+        for i in (0..NBOPS).filter(|&i| mid.is_none_or(|m| m.0 as usize == i || m == BinaryOp::Eq.sym() && also(i))) {
             self.recompute_redefined(i, u16::MAX);
         }
     }
@@ -2643,6 +2690,7 @@ impl<'p> Vm<'p> {
                 self.recompute_redefined(i, classes);
                 if i == BinaryOp::Eq as usize {
                     self.recompute_redefined(BinaryOp::Neq as usize, classes);
+                    self.recompute_redefined(BinaryOp::Eqq as usize, classes);
                 }
             }
         }
@@ -2658,8 +2706,8 @@ impl<'p> Vm<'p> {
                 continue;
             }
             let mut redefined = !builtin(self, c, mid(i));
-            // The builtin `!=` is Object's, which sends `==`.
-            if i == BinaryOp::Neq as usize {
+            // The builtin `!=` is Object's, which sends `==`; so does `===`.
+            if i == BinaryOp::Neq as usize || i == BinaryOp::Eqq as usize {
                 redefined |= !builtin(self, c, mid(BinaryOp::Eq as usize));
             }
             if redefined {
@@ -2742,7 +2790,11 @@ impl<'p> Vm<'p> {
             DefinedType::Const => self.lookup_const(fr.cref, name).is_ok() || name.name() == "TOPLEVEL_BINDING" || (!self.math.made() && name.name() == "Math") || self.lazy_names(name),
             DefinedType::ConstFrom => match recv.kind() {
                 Kind::Class(ClassId::OBJECT) if self.lazy_names(name) => self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&name),
-                Kind::Class(c) => (!self.any_private_consts || self.private_const_owner(c, name).is_none()) && self.const_ancestors(c).into_iter().any(|a| (a != ClassId::OBJECT || c == ClassId::OBJECT) && self.classes[a.0 as usize].constants.contains_key(&name)),
+                Kind::Class(c) => {
+                    // (without Object's own, but with what is mixed into it)
+                    let mut from = self.const_order(c, true).into_iter().filter(|&a| a != ClassId::OBJECT || c == ClassId::OBJECT);
+                    from.find(|a| self.classes[a.0 as usize].constants.contains_key(&name)).is_some_and(|a| !self.classes[a.0 as usize].constants.is_private(name))
+                }
                 _ => false,
             },
             DefinedType::Func => self.lookup(self.class_of(recv), name).is_some(),
@@ -4486,6 +4538,7 @@ impl<'p> Vm<'p> {
                 Op::OptAnd(d, a, b, _) => binop!(And, d, a, b, |x, y| Some(x.fix_and(y))),
                 Op::OptOr(d, a, b, _) => binop!(Or, d, a, b, |x, y| Some(x.fix_or(y))),
                 Op::OptGtgt(d, a, b, _) => binop!(Gtgt, d, a, b, |x, y| x.fix_shr(y)),
+                Op::OptEqq(d, a, b, _) => binop!(Eqq, d, a, b, |x, y| Some(Value::bool(x == y))),
                 Op::OptPlusImm(d, a, i, _) => binop_imm!(Plus, d, a, i, |x, y| x.fix_add(y)),
                 Op::OptMinusImm(d, a, i, _) => binop_imm!(Minus, d, a, i, |x, y| x.fix_sub(y)),
                 Op::OptLtImm(d, a, i, _) => binop_imm!(Lt, d, a, i, |x, y| Some(Value::bool(x.fix_cmp(y).is_lt()))),
@@ -5112,6 +5165,19 @@ impl<'p> Vm<'p> {
             // `==` and `!=` have no Float case: the test of the operands here would cost every other `==` 18 instructions.
             Op::OptEq(..) | Op::OptNeq(..) | Op::OptEqImm(..) | Op::OptNeqImm(..) | Op::OptAndImm(..) | Op::OptOrImm(..) | Op::OptModImm(..) | Op::OptMod(..) | Op::OptAnd(..) | Op::OptOr(..) | Op::OptGtgt(..) => return self.opt_send(op, base, top),
             Op::OptEqBranch(..) | Op::OptNeqBranch(..) | Op::OptEqImmBranch(..) | Op::OptNeqImmBranch(..) => return self.opt_send(op.unfused(), base, top),
+            Op::OptEqq(d, a, b, s) => {
+                let (r, x) = (reg!(a), reg!(b));
+                match self.eqq(r, x, s.get()) {
+                    Some(v) => {
+                        // (it is no Fixnum op to the compiler)
+                        if self.jit.opts.on && !r.both_fixnum(x) {
+                            self.jit_profile(op, s.get(), r, x);
+                        }
+                        (d, Value::bool(v))
+                    }
+                    None => return self.opt_send(op, base, top),
+                }
+            }
             // `slow_op` sends the first three to their fallbacks itself.
             Op::OptAref(..) => return self.opt_plain(code, base, top, pc),
             Op::OptLtlt(..) => return self.opt_ltlt(code, base, top, pc),
@@ -5497,7 +5563,7 @@ impl<'p> Vm<'p> {
         let (d, recv, arg, site) = match op {
             Op::OptPlus(d, a, b, s) | Op::OptMinus(d, a, b, s) | Op::OptMult(d, a, b, s) | Op::OptDiv(d, a, b, s) | Op::OptMod(d, a, b, s) => (d, a, Some(b), s.get()),
             Op::OptLt(d, a, b, s) | Op::OptLe(d, a, b, s) | Op::OptGt(d, a, b, s) | Op::OptGe(d, a, b, s) | Op::OptEq(d, a, b, s) | Op::OptNeq(d, a, b, s) => (d, a, Some(b), s.get()),
-            Op::OptAref(d, a, b, s) | Op::OptLtlt(d, a, b, s) | Op::OptAnd(d, a, b, s) | Op::OptOr(d, a, b, s) | Op::OptGtgt(d, a, b, s) => (d, a, Some(b), s.get()),
+            Op::OptAref(d, a, b, s) | Op::OptLtlt(d, a, b, s) | Op::OptAnd(d, a, b, s) | Op::OptOr(d, a, b, s) | Op::OptGtgt(d, a, b, s) | Op::OptEqq(d, a, b, s) => (d, a, Some(b), s.get()),
             Op::OptPlusImm(d, a, i, s) | Op::OptMinusImm(d, a, i, s) | Op::OptLtImm(d, a, i, s) | Op::OptLeImm(d, a, i, s) | Op::OptGtImm(d, a, i, s) | Op::OptGeImm(d, a, i, s) | Op::OptEqImm(d, a, i, s) | Op::OptNeqImm(d, a, i, s) | Op::OptAndImm(d, a, i, s) | Op::OptOrImm(d, a, i, s) | Op::OptModImm(d, a, i, s) => {
                 // The argument goes to the scratch register: the send reads its arguments there.
                 let scratch = self.code(self.cur().func).nregs - 1;
@@ -5545,6 +5611,54 @@ impl<'p> Vm<'p> {
         let m = self.site_method(r, s.get(), base);
         let scratch = base + code.nregs as usize - 1;
         self.call_site(m, r, &[bassan::Value(i), bassan::Value(v)], SiteBlock::None, NO_BLOCK, base, top, scratch, false, false)
+    }
+
+    /// `r === x` (`opt_eqq`) where the builtin answers and no Ruby code runs; None: the send at
+    /// `site`.  The numbers of a `when`, Symbols, nil, true and false, a String; a Range of Integers,
+    /// a class or a module, which have no bit in `redefined`: their method is the cache's.
+    #[inline(always)]
+    fn eqq(&self, r: Value, x: Value, site: u32) -> Option<bool> {
+        let redefined = self.redefined[BinaryOp::Eqq as usize];
+        let own = |class: ClassId, owner: ClassId| {
+            let e = &self.caches[site as usize];
+            e.serial == self.serial && e.class == class && matches!(e.method, Method::Builtin(_, _, o, m) if o == owner && m == BinaryOp::Eqq.sym())
+        };
+        if r.is_object() {
+            let class = self.heap.class(r);
+            if class == ClassId::RANGE && x.is_fixnum() && own(class, class) {
+                // `Range#cover?` of Integers (`array::compare_or_none`)
+                let (b, e, excl) = self.heap.range(r)?;
+                let int = |v: Value| v == Value::NIL || v.is_fixnum();
+                return (int(b) && int(e)).then(|| (b == Value::NIL || b.fix_cmp(x).is_le()) && (e == Value::NIL || if excl { x.fix_cmp(e).is_lt() } else { x.fix_cmp(e).is_le() }));
+            }
+            if class != ClassId::STRING || redefined & STRING_FLAG != 0 {
+                return None;
+            }
+            // (an object that is no String may have `to_str`: the builtin's to say)
+            return if x.is_object() { Some(self.string_bytes(x)? == self.string_bytes(r)?) } else { Some(false) };
+        }
+        match r.kind() {
+            // Kernel#=== asks `==` of another Integer, `x == r` of what is no number.
+            _ if r.is_fixnum() => (redefined & INTEGER_FLAG == 0 && (x.is_fixnum() || !x.is_object() && !x.is_flonum() && self.is_plain_eq(x))).then_some(r == x),
+            _ if r.is_flonum() => (redefined & FLOAT_FLAG == 0 && x.is_flonum()).then(|| r.as_flonum() == x.as_flonum()),
+            Kind::Class(c) => {
+                own(self.class_of(r), ClassId::MODULE).then(|| self.subclass_of(self.class_of(x), c))
+            }
+            _ => self.is_plain_eq(r).then_some(r == x),
+        }
+    }
+
+    /// `v` is nil, true, false or a Symbol whose `===` and `==` are the builtins (the same object).
+    #[inline(always)]
+    pub(crate) fn is_plain_eq(&self, v: Value) -> bool {
+        let flag = match v.kind() {
+            Kind::Nil => NIL_FLAG,
+            Kind::True => TRUE_FLAG,
+            Kind::False => FALSE_FLAG,
+            Kind::Symbol(_) => SYMBOL_FLAG,
+            _ => return false,
+        };
+        self.redefined[BinaryOp::Eqq as usize] & flag == 0
     }
 
     /// `opt_not`: `!` without a call while it is the builtin's.

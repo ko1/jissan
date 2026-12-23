@@ -2206,7 +2206,7 @@ impl<'a> Compiler<'a> {
                 cx.b.seal(handler);
                 cx.b.switch_to(handler);
                 let class = cx.lit(V::class(ClassId::STANDARD_ERROR));
-                let m = self.send(cx, class, intern("==="), &[exc], false, false, BlockArg::None);
+                let m = self.send_fc(cx, class, intern("==="), &[exc], true);
                 cx.b.branch(m, hit, miss);
                 cx.b.seal(hit);
                 cx.b.seal(miss);
@@ -2455,7 +2455,7 @@ impl<'a> Compiler<'a> {
         cx.b.seal(handler);
         cx.b.switch_to(handler);
         let class = cx.lit(V::class(ClassId::EXCEPTION));
-        let m = self.send(cx, class, intern("==="), &[exc], false, false, BlockArg::None);
+        let m = self.send_fc(cx, class, intern("==="), &[exc], true);
         let jump = cx.b.new_block();
         cx.b.branch(m, fail, jump);
         cx.b.seal(jump);
@@ -2892,8 +2892,13 @@ impl<'a> Compiler<'a> {
                         self.check_match(cx, c, target, kind)?
                     }
                     (_, Some(s)) => {
-                        let v = self.expr(cx, c)?;
-                        self.send(cx, v, intern("==="), &[s], false, false, BlockArg::None)
+                        // (a String literal is a frozen one, as in CRuby)
+                        let v = match &c.kind {
+                            Kind::StringNode { unescaped } => self.string_lit(cx, unescaped, true),
+                            _ => self.expr(cx, c)?,
+                        };
+                        // (as a function call: a private one too)
+                        self.binop(cx, BinaryOp::Eqq, v, s, true)
                     }
                     (_, None) => self.expr(cx, c)?,
                 };
@@ -3060,7 +3065,7 @@ impl<'a> Compiler<'a> {
     /// A value pattern (and the constant of `Const(...)`): `pattern === v`.
     fn value_pattern(&mut self, cx: &mut Cx<'a>, p: &'a Node, v: Value, fail: Block, err: Option<PatternError>) -> Result<()> {
         let pv = self.expr(cx, p)?;
-        let r = self.send(cx, pv, intern("==="), &[v], false, false, BlockArg::None);
+        let r = self.binop(cx, BinaryOp::Eqq, pv, v, true);
         self.pattern_test(cx, r, true, fail, err, &[Part::Inspect(pv), Part::Text(" === ".into()), Part::Inspect(v), Part::Text(" does not return true".into())]);
         Ok(())
     }
@@ -3517,7 +3522,7 @@ impl<'a> Compiler<'a> {
             let eqq = intern("===");
             if exceptions.is_empty() {
                 let class = cx.lit(V::class(ClassId::STANDARD_ERROR));
-                let m = self.send(cx, class, eqq, &[exc], false, false, BlockArg::None);
+                let m = self.send_fc(cx, class, eqq, &[exc], true);
                 cx.b.branch(m, hit, miss);
             }
             for (i, e) in exceptions.iter().enumerate() {
@@ -3525,7 +3530,7 @@ impl<'a> Compiler<'a> {
                     self.check_match(cx, e, exc, CheckMatchType::Rescue)?
                 } else {
                     let class = self.expr(cx, e)?;
-                    self.send(cx, class, eqq, &[exc], false, false, BlockArg::None)
+                    self.send_fc(cx, class, eqq, &[exc], true)
                 };
                 if i + 1 == exceptions.len() {
                     cx.b.branch(m, hit, miss);

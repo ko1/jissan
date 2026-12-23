@@ -104,7 +104,7 @@ enum Fast {
 /// Is `op` one that `Vm::jit_step` may do (so that `jit_op` tries)?
 fn steps(op: crate::code::Op) -> bool {
     use crate::code::Op as C;
-    matches!(op, C::Lit(..) | C::GetLocal(..) | C::SetLocal(..) | C::OuterEnv(_) | C::ArgumentMissing(..) | C::OptAref(..) | C::OptSize(..) | C::GetInstanceVariable(..) | C::SetInstanceVariable(..)) || op.binary_site().is_some()
+    !matches!(op, C::OptEqq(..)) && (matches!(op, C::Lit(..) | C::GetLocal(..) | C::SetLocal(..) | C::OuterEnv(_) | C::ArgumentMissing(..) | C::OptAref(..) | C::OptSize(..) | C::GetInstanceVariable(..) | C::SetInstanceVariable(..)) || op.binary_site().is_some())
 }
 
 /// The function that does `op` when `jit_step` does not (`DIRECT_*`), as `Vm::opt_op` finds it.
@@ -244,6 +244,10 @@ impl Lower<'_> {
             C::OptSize(_, a, site) => match by_reg(self, a) {
                 Some(a) => (h.size, vec![vm, a, imm(if site & crate::code::OPT_LENGTH != 0 { h.bops.1 } else { h.bops.0 })], Fast::Get),
                 None => return Ok(false),
+            },
+            C::OptEqq(_, a, x, site) => match (by_reg(self, a), by_reg(self, x)) {
+                (Some(a), Some(x)) => (h.eqq, vec![vm, a, x, imm(site.get())], Fast::Get),
+                _ => return Ok(false),
             },
             C::OptLtlt(_, a, x, _) => match (by_reg(self, a), by_reg(self, x)) {
                 (Some(a), Some(x)) => (h.ltlt, vec![vm, a, x], Fast::Get),
@@ -602,6 +606,35 @@ impl Lower<'_> {
                 let t = self.f.ins(b, Op::Bin(BinOp::Xor, x, y));
                 let d = self.new_val(dst, true)?;
                 self.f.ins_to(b, d, Op::Bin(BinOp::Add, t.into(), Opnd::Imm(1)));
+            }
+            Arith::Shr => {
+                let count: Opnd = match y {
+                    Opnd::Imm(k) if (1..=125).contains(&k) => Opnd::Imm(k >> 1),
+                    y => {
+                        // tagged, unsigned: a negative width is above
+                        let y = match y {
+                            Opnd::Imm(_) => self.f.ins(b, Op::Mov(y)).into(),
+                            y => y,
+                        };
+                        self.guard(b, Test::Cmp(Cond::Ult, y, Opnd::Imm(127)), e);
+                        self.f.ins(b, Op::Bin(BinOp::Shr, y, Opnd::Imm(1))).into()
+                    }
+                };
+                // 2n + 1 shifted has the bits of n >> k above bit 0
+                let t = self.f.ins(b, Op::Bin(BinOp::Sar, x, count));
+                let d = self.new_val(dst, true)?;
+                self.f.ins_to(b, d, Op::Bin(BinOp::Or, t.into(), Opnd::Imm(1)));
+            }
+            // By 2^k, on the tagged word: Ruby rounds down, so the remainder is the low k bits
+            // of n, negative or not, and the quotient n shifted.
+            Arith::Mod if let Opnd::Imm(i) = y && i > 1 && (i >> 1).count_ones() == 1 => {
+                let d = self.new_val(dst, true)?;
+                self.f.ins_to(b, d, Op::Bin(BinOp::And, x, Opnd::Imm(i - 2)));
+            }
+            Arith::Div if let Opnd::Imm(i) = y && i > 1 && (i >> 1).count_ones() == 1 => {
+                let t = self.f.ins(b, Op::Bin(BinOp::Sar, x, Opnd::Imm((i >> 1).trailing_zeros() as i64)));
+                let d = self.new_val(dst, true)?;
+                self.f.ins_to(b, d, Op::Bin(BinOp::Or, t.into(), Opnd::Imm(1)));
             }
             Arith::Div | Arith::Mod => {
                 // On 2n and 2m: the quotient is n / m, the remainder twice that of n by m.  2m
@@ -1077,6 +1110,26 @@ impl Lower<'_> {
                 let e = self.exit(state)?;
                 self.stress(b, e);
                 self.f.effect(b, Op::PatchPoint(e));
+            }
+            Kassan::GuardCref { cref, block, state } => {
+                let e = self.exit(state)?;
+                self.stress(b, e);
+                let t = self.f.ins(b, Op::Load(Mem::new(Pin::Frame, self.h.layout.f_cref), Width::W32));
+                let (ok, other) = (self.f.block(), self.f.block());
+                self.f.set_cold(other);
+                self.f.term(b, Term::Br(Test::Cmp(Cond::Eq, t.into(), Opnd::Imm(cref as i64)), ok.into(), other.into()));
+                // A record that machine code wrote has its descriptor there, under the sign bit.
+                let t = if block { self.f.ins(other, Op::CallRt { helper: self.h.cref, args: vec![Pin::Vm.into(), Pin::Frame.into()] }) } else { t };
+                let (c, x) = if block { (Cond::Eq, cref as i64) } else { (Cond::Ugt, i32::MAX as i64) };
+                self.f.effect(other, Op::Guard(Test::Cmp(c, t.into(), Opnd::Imm(x)), e));
+                self.f.term(other, Term::Jmp(ok.into()));
+                self.cur = ok;
+            }
+            Kassan::LoadConst { dst, key } => {
+                if self.uses[dst.index()] > 0 {
+                    let d = self.new_val(dst, false)?;
+                    self.f.ins_to(b, d, Op::Load(Mem::new(Pin::Vm, self.h.layout.vm_consts + 8 * key as i32), Width::W64));
+                }
             }
             Kassan::FloatUn { op: Unary::Same, dst, a, .. } if self.k.repr[dst.index()] == Repr::Word && self.reg(dst) != NO_REG && self.k.repr[a.index()] == Repr::Word && self.opnd[a.index()].is_some() => {
                 // a flonum: its word is the result's
