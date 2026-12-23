@@ -19,10 +19,13 @@ use bassan::Cfg;
 struct Avail {
     ops: u64,
     any: bool,
+    /// `guard_room` for as many frames passed: for good, the frame and the limit are the same
+    /// as long as the body runs.
+    room: u32,
 }
 
-const ALL: Avail = Avail { ops: !0, any: true };
-const NOTHING: Avail = Avail { ops: 0, any: false };
+const ALL: Avail = Avail { ops: !0, any: true, room: u32::MAX };
+const NOTHING: Avail = Avail { ops: 0, any: false, room: 0 };
 
 fn bit(op: BinaryOp, class: Num) -> u64 { 1 << (op as u32 + 32 * class as u32) }
 
@@ -37,8 +40,13 @@ fn step(a: &mut Avail, inst: &Kassan, patchable: bool) -> bool {
     if let Kassan::GuardMethod { .. } = *inst {
         return std::mem::replace(&mut a.any, true);
     }
+    if let Kassan::GuardRoom { depth, .. } = *inst {
+        let covered = a.room >= depth;
+        a.room = a.room.max(depth);
+        return covered;
+    }
     if inst.has_effect() {
-        *a = NOTHING;
+        *a = Avail { room: a.room, ..NOTHING };
     }
     false
 }
@@ -46,7 +54,7 @@ fn step(a: &mut Avail, inst: &Kassan, patchable: bool) -> bool {
 /// Removes the covered guards.  Returns how many.
 pub fn run(k: &mut Kfunc, cfg: &Cfg, patchable: bool) -> u32 {
     let nb = k.f.blocks.len();
-    if !k.f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Kassan::GuardNotRedefined { .. } | Kassan::GuardMethod { .. }))) {
+    if !k.f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Kassan::GuardNotRedefined { .. } | Kassan::GuardMethod { .. } | Kassan::GuardRoom { .. }))) {
         return 0;
     }
     // None: not reached yet (everything holds).
@@ -62,7 +70,7 @@ pub fn run(k: &mut Kfunc, cfg: &Cfg, patchable: bool) -> u32 {
                 let mut at = ALL;
                 let mut reached = false;
                 for o in cfg.preds[bi].iter().filter_map(|p| outs[p.index()]) {
-                    at = Avail { ops: at.ops & o.ops, any: at.any && o.any };
+                    at = Avail { ops: at.ops & o.ops, any: at.any && o.any, room: at.room.min(o.room) };
                     reached = true;
                 }
                 if !reached {

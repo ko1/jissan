@@ -12,6 +12,7 @@
 //! then `jit_op`), not to a side exit: the two paths join, and nothing is assumed after them.
 
 use super::*;
+use crate::jit::kassan::HeapOp;
 use crate::heap::{BLOCK_HEAD_BACK, ENV_PARENT, ENV_VARS, HEADER_WORDS, INDEXED_LEN, INDEXED_PTR, OFF_CLASS, OFF_KIND, OFF_SHAPE, OFF_SLOTS, OFF_WORDS, SHAPE_EXT, SHAPE_SIDE};
 use crate::insn::BinaryOp;
 use crate::shape::{FROZEN, NO_SHAPE};
@@ -223,12 +224,78 @@ impl Lower<'_> {
             let r = self.f.ins(self.cur, Op::CallRt { helper: self.h.stress, args: vec![Pin::Vm.into()] });
             self.must(Test::Cmp(Cond::Eq, r.into(), Opnd::Imm(0)), Fail::To(slow));
         }
-        // where each path in line ends, with the op's value
+        let ends = self.plan(plan, slow, self.k.self_heap)?;
+        self.join(ends, slow, dst, inst, uses)?;
+        Ok(true)
+    }
+
+    /// `Heap`: the op's usual case, or out by `state`.
+    pub(super) fn heap_in_clone(&mut self, op: HeapOp, dst: Option<Value>, uses: &[Value], state: Value) -> Result<(), String> {
+        let e = self.exit(state)?;
+        self.stress(self.cur, e);
+        let slow = self.leaving(e);
+        let u: Vec<Opnd> = uses.iter().map(|v| self.opnd(*v)).collect::<Result<_, _>>()?;
+        let a = u[0];
+        let used = dst.filter(|d| self.uses[d.index()] > 0);
+        let word = |class: u32, shape: u32| Opnd::Imm(((shape as u64) << 32 | class as u64) as i64);
+        let nil = Opnd::Imm(V::NIL.raw() as i64);
+        let ends = match op {
+            HeapOp::GetIvar { shape, slot, known } => self.plan(Plan::GetIvar(a, shape, slot), slow, known)?,
+            HeapOp::SetIvar { shape, slot, known } => self.plan(Plan::SetIvar(a, shape, slot, u[1]), slow, known)?,
+            HeapOp::AttrGet { class, shape, slot } => {
+                self.must_object(a, slow);
+                let w = self.load(Mem::new(a, 0), Width::W64);
+                self.must(Test::Cmp(Cond::Eq, w.into(), word(class, shape)), Fail::To(slow));
+                let v = match slot {
+                    Some(i) => self.load(Mem::new(a, (OFF_SLOTS + 8 * i as usize) as i32), Width::W64).into(),
+                    None => nil,
+                };
+                vec![(self.cur, Some(v))]
+            }
+            HeapOp::AttrSet { class, shape, slot } => {
+                self.must_object(a, slow);
+                let w = self.load(Mem::new(a, 0), Width::W64);
+                self.must(Test::Cmp(Cond::Eq, w.into(), word(class, shape)), Fail::To(slow));
+                self.heap_store(Mem::new(a, (OFF_SLOTS + 8 * slot as usize) as i32), u[1]);
+                vec![(self.cur, Some(u[1]))]
+            }
+            HeapOp::Aref => self.plan(Plan::Aref(a, u[1]), slow, false)?,
+            HeapOp::Aset => self.plan(Plan::Aset(a, u[1], u[2]), slow, false)?,
+            HeapOp::Ltlt => self.plan(Plan::Ltlt(a, u[1]), slow, false)?,
+            HeapOp::Size { length } => self.plan(Plan::Size(a, if length { self.h.bops.1 } else { self.h.bops.0 }), slow, false)?,
+            HeapOp::ToArray => self.plan(Plan::ToArray(a), slow, false)?,
+            HeapOp::Element(i) => self.plan(Plan::Element(a, i), slow, false)?,
+            HeapOp::Not => {
+                // (nil is 4, false 0, true 0x14: `GuardMethod` is for their `!`)
+                let (no, yes) = (self.f.block(), self.f.block());
+                self.f.term(self.cur, Term::Br(Test::Bits(false, a, Opnd::Imm(!(V::NIL.raw() as i64))), yes.into(), no.into()));
+                self.cur = no;
+                self.must(Test::Cmp(Cond::Eq, a, Opnd::Imm(V::TRUE.raw() as i64)), Fail::To(slow));
+                vec![(yes, Some(Opnd::Imm(V::TRUE.raw() as i64))), (self.cur, Some(Opnd::Imm(V::FALSE.raw() as i64)))]
+            }
+        };
+        let join = self.f.block();
+        for (b, x) in ends {
+            let args = if used.is_some() { vec![x.ok_or("a heap op with a value and none made")?] } else { Vec::new() };
+            self.f.term(b, Term::Jmp(Edge::new(join, &args)));
+        }
+        if let Some(d) = used {
+            let t = self.new_val(d, false)?;
+            self.f.param(join, t);
+        }
+        self.cur = join;
+        Ok(())
+    }
+
+    /// The case of `plan` in line; what it refuses goes to `slow`.  Where each path ends, with
+    /// the op's value.  `known`: the object of an instance variable is a heap object for sure.
+    fn plan(&mut self, plan: Plan, slow: Block, known: bool) -> Result<Vec<(Block, Option<Opnd>)>, String> {
+        let hi = self.h.heap;
         let mut ends: Vec<(Block, Option<Opnd>)> = Vec::new();
         let nil = Opnd::Imm(V::NIL.raw() as i64);
         match plan {
             Plan::GetIvar(s, shape, slot) => {
-                self.must_shape(s, shape, slow);
+                self.must_shape(s, shape, slow, known);
                 let v = match slot {
                     Some(i) => self.load(Mem::new(s, (OFF_SLOTS + 8 * i as usize) as i32), Width::W64).into(),
                     None => nil,
@@ -236,7 +303,7 @@ impl Lower<'_> {
                 ends.push((self.cur, Some(v)));
             }
             Plan::SetIvar(s, shape, slot, v) => {
-                self.must_shape(s, shape, slow);
+                self.must_shape(s, shape, slow, known);
                 self.heap_store(Mem::new(s, (OFF_SLOTS + 8 * slot as usize) as i32), v);
                 ends.push((self.cur, None));
             }
@@ -249,7 +316,7 @@ impl Lower<'_> {
                 ends.push((self.cur, Some(p.into())));
             }
             Plan::AddIvar(s, shape, next, slot, v) => {
-                self.must_shape(s, shape, slow);
+                self.must_shape(s, shape, slow, known);
                 // Room in line: the object's words (the high half of the 32 bits at `OFF_KIND`)
                 // are the header's and more than `slot`.
                 const _: () = assert!(OFF_WORDS == OFF_KIND + 2 && cfg!(target_endian = "little"));
@@ -365,8 +432,7 @@ impl Lower<'_> {
                 ends.push((self.cur, Some(v.into())));
             }
         }
-        self.join(ends, slow, dst, inst, uses)?;
-        Ok(true)
+        Ok(ends)
     }
 
     /// The paths in line (`ends`: where each ends, with the op's value) and the op's other
@@ -435,9 +501,9 @@ impl Lower<'_> {
     }
 
     /// `self` (`s`) has the shape word `shape`, or `slow`.  A body that assumes `self`'s
-    /// class knows it for a reference (`Kfunc::self_heap`).
-    fn must_shape(&mut self, s: Opnd, shape: u32, slow: Block) {
-        if !self.k.self_heap {
+    /// class knows it for a reference (`known`: `Kfunc::self_heap`).
+    fn must_shape(&mut self, s: Opnd, shape: u32, slow: Block, known: bool) {
+        if !known {
             self.must_object(s, slow);
         }
         let now = self.load(Mem::new(s, OFF_SHAPE as i32), Width::W32);

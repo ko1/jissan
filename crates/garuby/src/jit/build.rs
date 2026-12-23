@@ -6,7 +6,7 @@
 //! Guards that a loop of typed ops alone would run on every turn are run once, at the end of
 //! each block that enters it (`Pre`, docs/jit.md 5.4).
 
-use super::kassan::{Arith, Callee, Cmp, Entry, FloatOp, Kassan, Kfunc, Num, Place, RecvGuard, Snap, Unary};
+use super::kassan::{After, Arith, Callee, Cmp, Entry, FloatOp, HeapOp, Kassan, Kfunc, Num, Place, RecvGuard, Snap, Unary};
 use super::{SAW_FIXNUM, SAW_FIX_FLO, SAW_FLOAT, SAW_FLONUM, SAW_FLO_FIX, SAW_OTHER};
 use crate::code::{Code, LowerMap, NO_PC, NO_REG, Op, live_values};
 use crate::insn::{BinaryOp, Insn};
@@ -62,6 +62,8 @@ pub enum Known {
     FloatToI,
     /// `Integer#to_f`.
     IntToF,
+    /// `Integer#^` of two Fixnums.
+    Xor,
 }
 
 /// At the end of a block that jumps into a loop of typed ops alone: the guards of the loop,
@@ -152,10 +154,15 @@ pub struct Sites {
     /// By send site: the cache held this builtin for a receiver of the class, under the
     /// name; the send is plain and has the builtin's arguments (`Vm::jit_known`).
     pub known: std::collections::HashMap<u32, (Known, u32, u32)>,
+    /// (for a clone) `!` of nil, false and true is the builtin.
+    pub not: bool,
     /// `Kfunc::yield_to`, `Kfunc::yields`.
     pub yield_to: Option<super::kassan::YieldTo>,
     pub yields: std::collections::HashMap<u32, u32>,
     pub heap: HeapSites,
+    /// The function is built to be spliced into another (`super::inline`): no instruction is
+    /// left to the interpreter's code, but by a `Bail` before it.
+    pub clone: Option<super::HeapInfo>,
 }
 
 /// A String literal of more bytes than this is not made in line.
@@ -327,6 +334,14 @@ impl Build<'_> {
                 flo(self, out);
                 out.push(Kassan::FloatToInt { dst, a: recv, state });
             }
+            Known::Xor => {
+                for x in [recv, args[0]] {
+                    if !self.known(x, Num::Fix, blk, cfg) {
+                        self.guard(x, Num::Fix, state, blk, out);
+                    }
+                }
+                out.push(Kassan::FixnumArith { op: Arith::Xor, dst, a: recv, b: args[0], state });
+            }
             Known::IntToF => {
                 if !self.known(recv, Num::Fix, blk, cfg) {
                     self.guard(recv, Num::Fix, state, blk, out);
@@ -378,10 +393,11 @@ impl Build<'_> {
                         let no_double = |s: &Self, v: Value, ints: bool| s.consts[v.index()].is_some_and(|b| !Num::Flo.is(b) && (!ints || float_of(b).is_none()));
                         self.sends[n] = self.known_at(n).filter(|k| match k.0 {
                             Known::Sqrt(_, ints) => !args.get(&func.pool).first().is_none_or(|x| no_double(self, *x, ints)),
+                            Known::Xor => [recv, args.get(&func.pool)[0]].iter().all(|v| self.consts[v.index()].is_none_or(|b| Num::Fix.is(b))),
                             _ => !no_double(self, recv, true),
                         });
                         if let Some((k, ..)) = self.sends[n] {
-                            let num = if k == Known::FloatToI { Num::Fix } else { Num::Flo };
+                            let num = if matches!(k, Known::FloatToI | Known::Xor) { Num::Fix } else { Num::Flo };
                             g[dst.index()] = Some((num, true));
                             self.is[num as usize][dst.index()] = true;
                         }
@@ -467,7 +483,7 @@ impl Build<'_> {
         let state = Value(self.num_values);
         self.num_values += 1;
         out.push(Kassan::Snapshot { dst: state, id: self.snaps.len() as u32, vals: ArgList::default() });
-        self.snaps.push(Snap { pc, entries: Vec::new() });
+        self.snaps.push(Snap { pc, frames: Vec::new(), entries: Vec::new() });
         state
     }
 
@@ -503,7 +519,7 @@ impl Build<'_> {
             Insn::Lit(d, v) if !v.is_object() => out.push(Kassan::Const(d, v.raw())),
             // Nothing reads it (a heap literal has no immediate form).
             Insn::Lit(..) if pc == NO_PC => {}
-            Insn::Binary { op, dst, recv, arg, .. } if let Some((t, _, true)) = self.kinds[n] => {
+            Insn::Binary { op, dst, recv, arg, .. } if self.sites.clone.is_none() && let Some((t, _, true)) = self.kinds[n] => {
                 let Kassan::Interp { inst, uses, .. } = self.interp(inst, n)? else { unreachable!("an interp") };
                 let fop = match t {
                     Typed::Arith(a) => FloatOp::Arith(a),
@@ -569,16 +585,80 @@ impl Build<'_> {
                 out.push(Kassan::Call { dst, call, inst: n as u32, uses: self.list(&uses), state });
             }
             // An `attr_*` method with its variable in line; the interpreter's send otherwise.
-            Insn::Send { dst, recv, args, .. } if pc != NO_PC && let Op::Send(_, _, site) = self.code.ops[pc as usize].get() && let Some(a) = self.sites.attr_sites.get(&site).copied() => {
+            Insn::Send { dst, recv, args, .. } if self.sites.clone.is_none() && pc != NO_PC && let Op::Send(_, _, site) = self.code.ops[pc as usize].get() && let Some(a) = self.sites.attr_sites.get(&site).copied() => {
                 let state = self.snapshot(pc, out);
                 let Kassan::Interp { inst: i, uses, .. } = self.interp(inst, n)? else { unreachable!("an interp") };
                 let arg = if a.writer { args.get(&self.func.pool)[0] } else { recv };
                 self.attr_sites.push(a);
                 out.push(Kassan::Attr { dst, recv, arg, site: self.attr_sites.len() as u32 - 1, inst: i, uses, state });
             }
+            _ if let Some(hi) = self.sites.clone => self.clone_op(inst, n, hi, out)?,
             _ => out.push(self.interp(inst, n)?),
         }
         Ok(())
+    }
+
+    /// In a clone, an instruction that is `Interp` elsewhere: its usual case in line, which
+    /// leaves in every other; or a `Bail`, and the instruction for the liveness of what is
+    /// after it.
+    fn clone_op(&mut self, inst: &Insn, n: usize, hi: super::HeapInfo, out: &mut Vec<Kassan>) -> Result<(), String> {
+        let pc = self.map.inst_pc[n];
+        if pc == NO_PC {
+            return Err(format!("instruction {n} has no op"));
+        }
+        let state = self.snapshot(pc, out);
+        if let Insn::Send { dst, recv, args, .. } = *inst
+            && let Op::Send(_, _, site) = self.code.ops[pc as usize].get()
+            && let Some(a) = self.sites.attr_sites.get(&site).copied()
+        {
+            self.dep(a.class, a.name, state, out);
+            let (op, uses) = match a.slot {
+                Some(slot) if a.writer => (HeapOp::AttrSet { class: a.class, shape: a.shape, slot }, vec![recv, args.get(&self.func.pool)[0]]),
+                slot => (HeapOp::AttrGet { class: a.class, shape: a.shape, slot }, vec![recv]),
+            };
+            out.push(Kassan::Heap { op, dst: Some(dst), uses: self.list(&uses), state });
+            return Ok(());
+        }
+        match self.leaf(inst, pc, hi, state, out) {
+            Some((op, uses)) => out.push(Kassan::Heap { op, dst: inst.def(), uses: self.list(&uses), state }),
+            None => {
+                out.push(Kassan::Bail { state });
+                out.push(self.interp(inst, n)?);
+            }
+        }
+        Ok(())
+    }
+
+    /// The form in line of the instruction whose op is at `pc`, with its operands (as
+    /// `lower::heap_op` finds it for an `Interp`: the caches as they are now).
+    fn leaf(&mut self, inst: &Insn, pc: u32, hi: super::HeapInfo, state: Value, out: &mut Vec<Kassan>) -> Option<(HeapOp, Vec<Value>)> {
+        use crate::heap::{MAX_SLOTS, SHAPE_EXT, SHAPE_SIDE};
+        use crate::shape::{FROZEN, NO_SHAPE};
+        if !hi.on {
+            return None;
+        }
+        let this = *self.func.blocks[0].params.first()?;
+        let known = self.sites.self_heap;
+        let slot_at = |slot: u32| (slot != hi.no_slot).then_some(slot & !hi.slow_slot).filter(|i| (*i as usize) < MAX_SLOTS);
+        Some(match (self.code.ops[pc as usize].get().unfused(), inst) {
+            (Op::GetInstanceVariable(_, shape, slot), Insn::GetInstanceVariable(..)) if shape != NO_SHAPE && shape & SHAPE_SIDE == 0 => {
+                let slot = if slot == hi.no_slot { None } else { Some(slot_at(slot)?) };
+                (HeapOp::GetIvar { shape: shape & !SHAPE_EXT, slot, known }, vec![this])
+            }
+            (Op::SetInstanceVariable(_, shape, slot), Insn::SetInstanceVariable(_, v)) if shape != NO_SHAPE && shape & (FROZEN | SHAPE_SIDE) == 0 => (HeapOp::SetIvar { shape: shape & !SHAPE_EXT, slot: slot_at(slot)?, known }, vec![this, *v]),
+            (Op::OptAref(..), Insn::Binary { op: BinaryOp::Aref, recv, arg, .. }) => (HeapOp::Aref, vec![*recv, *arg]),
+            (Op::OptAset(..), Insn::Aset { recv, idx, val, .. }) => (HeapOp::Aset, vec![*recv, *idx, *val]),
+            (Op::OptLtlt(..), Insn::Binary { op: BinaryOp::Ltlt, recv, arg, .. }) => (HeapOp::Ltlt, vec![*recv, *arg]),
+            (Op::OptSize(..), Insn::Size { recv, length, .. }) => (HeapOp::Size { length: *length }, vec![*recv]),
+            (Op::ToArray(..), Insn::ToArray(_, v)) => (HeapOp::ToArray, vec![*v]),
+            (Op::ArrayElement(..), Insn::ArrayElement(_, v, i)) if *i < 1 << 20 => (HeapOp::Element(*i), vec![*v]),
+            // (the classes of nil, false and true: told of by the method's name)
+            (Op::OptNot(..), Insn::Not { recv, .. }) if self.sites.not => {
+                self.dep(crate::value::ClassId::OBJECT.0, crate::insn::intern("!").0, state, out);
+                (HeapOp::Not, vec![*recv])
+            }
+            _ => return None,
+        })
     }
 
     /// The guards of the loops that block `bi` enters, at its end.
@@ -736,6 +816,26 @@ impl Build<'_> {
     }
 }
 
+/// The entries of frame 0 for (register, value) pairs, and the values they name.
+fn places(consts: &[Option<u64>], frame: &[(u32, usize)]) -> (Vec<Entry>, Vec<Value>) {
+    let (mut entries, mut vals): (Vec<Entry>, Vec<Value>) = (Vec::new(), Vec::new());
+    for &(slot, v) in frame {
+        let place = match consts[v] {
+            Some(bits) => Place::Const(bits),
+            None => Place::Val(vals.iter().position(|x| *x == Value(v as u32)).unwrap_or_else(|| {
+                vals.push(Value(v as u32));
+                vals.len() - 1
+            }) as u32),
+        };
+        // Several `lit nil` share a register that nothing else writes (`lower`).
+        let e = Entry { frame: 0, slot, place };
+        if !(matches!(place, Place::Const(_)) && entries.contains(&e)) {
+            entries.push(e);
+        }
+    }
+    (entries, vals)
+}
+
 /// The KASSAN of `func`, whose code is `code` and whose map is `map`.  Err: why it has none.
 /// `profile`, `strict`: which `opt_*` ops are not typed (`Build::typed_at`); `no_hoist`: no
 /// guards before loops; `last`: no flonum op leaves.  With it: the sites typed as flonum ops
@@ -847,6 +947,7 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
     // What is live at each snapshot, and across each `Try`: the interpreter reads it if the
     // frame goes on there.
     let lv = Liveness::new(&f, &Cfg::new(&f));
+    let mut after: Vec<After> = vec![After::default(); b.calls.len()];
     let has_reg = |v: usize| reg[v] != NO_REG;
     for bi in 0..f.blocks.len() {
         // a sorted set of the few live values: a bit set is read whole at every snapshot
@@ -866,8 +967,14 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
             if let Some(d) = inst.def() {
                 live.remove(&d.index());
             }
+            // The caller's frame while the callee runs, should its frame be made by an exit.
+            if let Kassan::Call { call, .. } = inst {
+                let c = &b.calls[call as usize];
+                let frame: Vec<(u32, usize)> = live.iter().copied().filter(|&v| has_reg(v) && reg[v] != c.dst).map(|v| (reg[v], v)).collect();
+                let (entries, vals) = places(&b.consts, &frame);
+                after[call as usize] = After { entries, vals };
+            }
             if let Kassan::Snapshot { id, .. } = inst && !b.leave_snaps.contains(&id) {
-                let mut vals = Vec::new();
                 // (register, value): what the interpreter reads if it goes on there
                 let mut frame: Vec<(u32, usize)> = Vec::new();
                 match b.edge_snaps.iter().find(|(s, _)| *s == id) {
@@ -879,20 +986,8 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
                     }
                     None => frame.extend(live.iter().copied().filter(|&v| has_reg(v)).map(|v| (reg[v], v))),
                 }
-                for (slot, v) in frame {
-                    let place = match b.consts[v] {
-                        Some(bits) => Place::Const(bits),
-                        None => Place::Val(vals.iter().position(|x| *x == Value(v as u32)).unwrap_or_else(|| {
-                            vals.push(Value(v as u32));
-                            vals.len() - 1
-                        }) as u32),
-                    };
-                    // Several `lit nil` share a register that nothing else writes (`lower`).
-                    let e = Entry { frame: 0, slot, place };
-                    if !(matches!(place, Place::Const(_)) && b.snaps[id as usize].entries.contains(&e)) {
-                        b.snaps[id as usize].entries.push(e);
-                    }
-                }
+                let (entries, vals) = places(&b.consts, &frame);
+                b.snaps[id as usize].entries = entries;
                 let start = f.pool.len() as u32;
                 f.pool.extend_from_slice(&vals);
                 let Kassan::Snapshot { vals: l, .. } = &mut f.blocks[bi].insts[i] else { unreachable!() };
@@ -907,5 +1002,5 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
     let self_heap = sites.self_heap && sites.self_class.is_some() && code.ops.iter().any(|o| matches!(o.get().unfused(), Op::GetInstanceVariable(..) | Op::SetInstanceVariable(..)));
     let self_class = sites.self_class.filter(|_| b.spec || self_heap);
     let repr = vec![super::kassan::Repr::Word; reg.len()];
-    Ok((Kfunc { f, snaps: b.snaps, reg, repr, nregs: code.nregs, frame: code.frame, calls: b.calls, attr_sites: b.attr_sites, self_class, self_heap, attrs: sites.attrs.clone(), builtins: sites.builtins.clone(), deps: b.deps, yield_to: sites.yield_to, yields: sites.yields.clone() }, b.assumed))
+    Ok((Kfunc { f, snaps: b.snaps, reg, repr, nregs: code.nregs, frame: code.frame, window: code.nregs + 1, depth: 0, after, clones: Vec::new(), calls: b.calls, attr_sites: b.attr_sites, self_class, self_heap, attrs: sites.attrs.clone(), builtins: sites.builtins.clone(), deps: b.deps, yield_to: sites.yield_to, yields: sites.yields.clone() }, b.assumed))
 }

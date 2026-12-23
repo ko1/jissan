@@ -12,6 +12,7 @@
 pub mod build;
 #[allow(unsafe_code)] // the call of machine code and the entries it calls (docs/unsafe.md J3, J4)
 pub(crate) mod enter;
+pub mod inline;
 pub mod kassan;
 pub mod lower;
 pub mod opt;
@@ -20,6 +21,7 @@ pub mod osr;
 use crate::code::{Code, ENTER_CALLS, ENTER_JIT, LowerMap, Op};
 use crate::insn::{FuncId, Insn};
 use crate::vm::Vm;
+use crate::vm::jit_clone::{Chain, FinishInfo};
 
 /// What a body returns when an exception is on its way (`Vm::jit_err`); no `Value` has these
 /// bits (docs/jit.md 3.4).
@@ -71,10 +73,15 @@ pub struct ExitInfo {
     pub stack: u16,
     /// Its body (`Jit::entries`).
     pub entry: u32,
+    /// In a clone: the frames it pushes (`Jit::chains`); else `NO_CHAIN`.
+    pub chain: u32,
     /// The end of a loop's body (`Kassan::Leave`): taken as often as the loop ends, and not
     /// counted against the body.
     pub leave: bool,
 }
+
+/// `ExitInfo::chain` of an exit that pushes no frame.
+pub const NO_CHAIN: u32 = u32::MAX;
 
 /// `Jit::profile`: what the send of a binary `opt_*` op saw (the op's own case in `run`, two
 /// Fixnums, records nothing).  Two Fixnums: an overflow, a zero divisor, a redefined operator.
@@ -211,6 +218,7 @@ pub struct Layout {
     pub vm_frame_serial: i32,
     pub vm_limit: i32,
     pub vm_cells: i32,
+    pub vm_clone_runs: i32,
     /// A block on `Ctx::blocks` (`BlockRef`): its size, its function, whether it is a lambda,
     /// its `self` and its environment; and where the VM has the address of the first.
     pub b_size: i32,
@@ -276,6 +284,8 @@ pub struct Helpers {
     pub array_element: usize,
     /// `enter::jit_yield`.
     pub yield_block: usize,
+    /// `enter::jit_finish_clone`.
+    pub finish: usize,
     /// By `DIRECT_*`.
     pub direct: [usize; 10],
     /// The offset of `Vm::redefined[0]` (16-bit entries), Integer's bit and Float's.
@@ -327,6 +337,7 @@ fn helpers(native: bool, stats: bool, heap: bool) -> Helpers {
         new_float: if native { addr(enter::jit_new_float as *const ()) } else { addr(enter::jit_new_float_top as *const ()) },
         array_element: addr(enter::jit_array_element as *const ()),
         yield_block: addr(enter::jit_yield as *const ()),
+        finish: addr(enter::jit_finish_clone as *const ()),
         direct: [
             addr(enter::jit_do_send as *const ()),
             addr(enter::jit_do_ltlt as *const ()),
@@ -379,10 +390,12 @@ pub struct Options {
     pub opt: bool,
     /// `GARUBY_JIT_HEAP=0`: no heap read or write in line (docs/jit.md 5.14).
     pub heap: bool,
+    /// `GARUBY_JIT_INLINE=0`: no callee inlined (docs/jit-inline.md); nor is one without the passes.
+    pub inline: bool,
 }
 
 impl Default for Options {
-    fn default() -> Self { Options { on: false, threshold: DEFAULT_THRESHOLD, stats: 0, exit_stress: 0, exit_limit: DEFAULT_EXIT_LIMIT, dump: 0, code_mib: DEFAULT_CODE_MIB, perf_map: false, opt: true, heap: true } }
+    fn default() -> Self { Options { on: false, threshold: DEFAULT_THRESHOLD, stats: 0, exit_stress: 0, exit_limit: DEFAULT_EXIT_LIMIT, dump: 0, code_mib: DEFAULT_CODE_MIB, perf_map: false, opt: true, heap: true, inline: true } }
 }
 
 impl Options {
@@ -410,6 +423,7 @@ impl Options {
         o.perf_map = std::env::var("GARUBY_JIT_PERF_MAP").is_ok_and(|v| v == "1");
         o.opt = !std::env::var("GARUBY_JIT_OPT").is_ok_and(|v| v == "0");
         o.heap = !std::env::var("GARUBY_JIT_HEAP").is_ok_and(|v| v == "0");
+        o.inline = !std::env::var("GARUBY_JIT_INLINE").is_ok_and(|v| v == "0");
         Ok(o)
     }
 
@@ -479,8 +493,9 @@ pub struct Jit {
     pub(crate) no_hoist: Vec<bool>,
     /// The Float ops left of the interpreter's learning (0: it is not).
     pub(crate) learn: u32,
-    /// The body whose exit made it learn: given up when its function's profile grows.
-    pub(crate) learn_for: Option<u32>,
+    /// The body whose exit made it learn, and the function of the op it left at (a clone's, or
+    /// its own): given up when that function's profile grows.
+    pub(crate) learn_for: Option<(u32, u32)>,
     /// (body, site, bits): what a body put in the profile that nothing had seen (its guess
     /// of a site that had not recorded).  Taken back when the body is given up for a type
     /// the profile had not seen: a guess after a wrong one is no better.
@@ -557,6 +572,36 @@ pub struct Jit {
     pub(crate) loop_bodies: std::collections::HashMap<(u32, u32), u8>,
     /// The loops' bodies made.
     loops_made: u32,
+    /// The frames that exits in clones push, each list once.
+    pub(crate) chains: Vec<Chain>,
+    chain_of: std::collections::HashMap<Chain, u32>,
+    pub(crate) finishes: Vec<FinishInfo>,
+    /// By counter (`clone_counter`: a function's): the entries of its clones, which machine
+    /// code counts, and how many of them the interpreter finished.
+    pub(crate) clone_runs: CloneRuns,
+    pub(crate) clone_finished: Vec<u64>,
+    pub(crate) clone_counter: std::collections::HashMap<u32, u32>,
+    /// The functions that are not inlined any more; how often a body was given up for what
+    /// left in a clone of one.
+    pub(crate) no_clone: std::collections::HashSet<u32>,
+    pub(crate) clone_left: std::collections::HashMap<u32, u32>,
+    /// The send sites a body was made with a clone for.
+    pub(crate) inlined_sites: std::collections::HashSet<u32>,
+    /// For the statistics: the sends inlined (in the function compiled itself, in clones), why
+    /// others were not and of which function, the exits before an inlined send and inside clones, the `Finish`es.
+    pub(crate) inlined: (u32, u32),
+    pub(crate) not_inlined: std::collections::BTreeMap<(&'static str, u32), u32>,
+    pub(crate) send_exits: u64,
+    /// The bodies made without clones because of their native frame.
+    big_frames: u32,
+    pub(crate) clone_exits: u64,
+}
+
+/// `Jit::clone_runs`: at a fixed place in the VM, as `Cells`.
+pub struct CloneRuns(pub(crate) [u64; inline::COUNTERS]);
+
+impl Default for CloneRuns {
+    fn default() -> Self { CloneRuns([0; inline::COUNTERS]) }
 }
 
 /// A loop that is not compiled (any more): its `loop_head` op at `head` is a jump over
@@ -628,6 +673,24 @@ impl Jit {
     pub(crate) fn has_bodies(&self) -> bool { !self.entries.is_empty() }
 
     pub(crate) fn cells_offset() -> usize { std::mem::offset_of!(Jit, cells) }
+    pub(crate) fn clone_runs_offset() -> usize { std::mem::offset_of!(Jit, clone_runs) }
+
+    /// The number of the frames that the snapshot `s` pushes.
+    fn chain(&mut self, s: &kassan::Snap) -> u32 {
+        if s.frames.is_empty() {
+            return NO_CHAIN;
+        }
+        let frames = s.frames.iter().enumerate().map(|(n, f)| {
+            // (a double is made a Float after the other registers are stored: nil until then)
+            let stored = s.entries.iter().filter(|e| e.frame as usize == n + 1 && !matches!(e.place, kassan::Place::Double(_))).fold(0u16, |m, e| m | 1 << e.slot);
+            (*f, !stored)
+        });
+        let c = Chain(frames.collect());
+        *self.chain_of.entry(c.clone()).or_insert_with(|| {
+            self.chains.push(c);
+            self.chains.len() as u32 - 1
+        })
+    }
 
     /// The number of the descriptor (the same site compiled again has the same).
     pub(crate) fn desc(&mut self, d: Desc) -> u32 {
@@ -868,6 +931,13 @@ impl<'p> Vm<'p> {
         if dump & DUMP_KASSAN != 0 {
             eprint!("; kassan of func{}{}\n{k}", f.0, head.map_or(String::new(), |h| format!(", the loop at {h}")));
         }
+        if self.jit.opts.opt && self.jit.opts.inline {
+            self.jit_inline(&mut k, f.0);
+            self.jit.inlined.1 += k.clones.iter().filter(|c| c.0 > 0).count() as u32;
+            if dump & DUMP_KASSAN != 0 && !k.clones.is_empty() {
+                eprint!("; inlined into func{}\n{k}", f.0);
+            }
+        }
         // Verified once, after the passes; before them too in a debug build or without passes.
         if cfg!(debug_assertions) || !self.jit.opts.opt {
             kassan::verify(&k).map_err(|e| format!("invalid KASSAN: {}", e.join("; ")))?;
@@ -897,13 +967,22 @@ impl<'p> Vm<'p> {
             kassan::verify(&k).map_err(|e| format!("invalid KASSAN after opt: {}", e.join("; ")))?;
         }
         let count_base = self.jit.counted.len() as u32;
-        let l = lower::lower(&k, map, code, &helpers(native, self.jit.opts.stats != 0, self.jit.opts.heap), f.0, self.jit.opts.exit_stress != 0, patch_redef, count_base, &sites.heap)?;
+        let l = lower::lower(&k, map, code, &helpers(native, self.jit.opts.stats != 0, self.jit.opts.heap), f.0, self.jit.opts.exit_stress != 0, patch_redef, (count_base, self.jit.finishes.len() as u32), &sites.heap)?;
         self.jit.counted.extend(l.counted.iter().map(|&pc| (f.0, pc, 0)));
         if dump & DUMP_TOSSAN != 0 {
             eprint!("; tossan of func{}\n{}", f.0, l.f);
         }
         let opts = jissan::Options { stub_base: self.jit.exits.len() as u64, ..Default::default() };
         let c = self.jit.backend.as_mut().unwrap().compile(&l.f, &opts).map_err(|e| e.to_string())?;
+        // Machine code can call no body with a larger native frame: clones are not worth that.
+        // (what was installed stays unused)
+        if !k.clones.is_empty() && native && head.is_none() && c.stack_slots > MAX_NATIVE_WORDS {
+            self.jit.big_frames += 1;
+            let inline = std::mem::replace(&mut self.jit.opts.inline, false);
+            let r = self.compile(f, made, head);
+            self.jit.opts.inline = inline;
+            return r;
+        }
         if dump & DUMP_ASM != 0 {
             let blocks: Vec<String> = c.blocks.iter().map(|(b, at)| format!("b{} {at:#x}", b.0)).collect();
             eprintln!("; asm of func{} ({}): {} bytes at {:#x}; {}", f.0, code.name, c.bytes.len(), c.entry, blocks.join(", "));
@@ -922,9 +1001,12 @@ impl<'p> Vm<'p> {
                 let place = self.jit.place(p)?;
                 self.jit.exit_moves.push(ExitMove { slot, place });
             }
-            let pc = match l.f.exits[st.exit.0 as usize].arg as usize {
-                EXIT_EXC => crate::code::NO_PC,
-                n => l.exits[n - 1],
+            let (pc, chain) = match l.f.exits[st.exit.0 as usize].arg as usize {
+                EXIT_EXC => (crate::code::NO_PC, NO_CHAIN),
+                n => {
+                    let s = &k.snaps[l.exits[n - 1] as usize];
+                    (s.pc, self.jit.chain(s))
+                }
             };
             let len = u16::try_from(st.moves.len() - doubles).map_err(|_| "too many stores in an exit")?;
             let doubles = u16::try_from(doubles).map_err(|_| "too many stores in an exit")?;
@@ -933,7 +1015,13 @@ impl<'p> Vm<'p> {
                 EXIT_EXC => false,
                 n => l.leaves[n - 1],
             };
-            self.jit.exits.push(ExitInfo { pc, count: 0, moves, len, doubles, stack, entry: self.jit.entries.len() as u32, leave });
+            self.jit.exits.push(ExitInfo { pc, count: 0, moves, len, doubles, stack, entry: self.jit.entries.len() as u32, chain, leave });
+        }
+        // Its `Finish`es, by the numbers the code passes.
+        for &(snap, counter) in &l.finishes {
+            let s = &k.snaps[snap as usize];
+            let chain = self.jit.chain(s);
+            self.jit.finishes.push(FinishInfo { chain, pc: s.pc, entry: self.jit.entries.len() as u32, counter, count: 0 });
         }
         // What the body assumes is what the profile saw: an exit for it teaches nothing.
         for (s, saw) in assumed {
@@ -1052,6 +1140,23 @@ impl<'p> Vm<'p> {
             for (site, r) in poly.iter().take(20) {
                 let classes: Vec<&str> = r.classes[..r.n as usize].iter().map(|c| self.class_name(crate::value::ClassId(*c))).collect();
                 s += &format!("jit: {:>12} misses at a send of {}: {}{}\n", r.misses, self.jit_site_name(*site), classes.join(", "), if r.more { ", ..." } else { "" });
+            }
+        }
+        s += &format!("jit: inlined: {} sends, and {} in their callees; {} exits before one, {} inside; {} callees finished by the interpreter; {} functions not inlined any more; {} bodies made again without for their native frame\n", j.inlined.0, j.inlined.1, j.send_exits, j.clone_exits, j.finishes.iter().map(|f| f.count as u64).sum::<u64>(), j.no_clone.len(), j.big_frames);
+        s += &format!("jit: sends not inlined: {}\n", {
+            let mut by_why: std::collections::BTreeMap<&str, u32> = Default::default();
+            j.not_inlined.iter().for_each(|((why, _), n)| *by_why.entry(why).or_default() += n);
+            if by_why.is_empty() { "none".to_string() } else { by_why.iter().map(|(why, n)| format!("{n} for {why}")).collect::<Vec<_>>().join(", ") }
+        });
+        if o.stats >= 2 {
+            let mut at: Vec<_> = j.finishes.iter().filter(|f| f.count > 0).collect();
+            at.sort_by_key(|f| std::cmp::Reverse(f.count));
+            for f in at.into_iter().take(20) {
+                let (code, body) = (&self.codes[j.chains[f.chain as usize].0.last().map_or(0, |c| c.0.func) as usize], &self.codes[j.entries[f.entry as usize].func as usize]);
+                s += &format!("jit: {:>12} finished at {:?} in {} ({}:{}), inlined into {}\n", f.count, code.ops[f.pc as usize].get(), code.name, self.files[code.file as usize], code.lines[f.pc as usize], body.name);
+            }
+            for ((why, func), n) in &j.not_inlined {
+                s += &format!("jit: not inlined: {} (func{func}), {n} sends: {why}\n", self.codes[*func as usize].name);
             }
         }
         s += &format!("jit: given up: {} bodies (an exit taken {} times, twice that for the next body); {} functions left to the interpreter\n", j.given_up.0, o.exit_limit, j.given_up.1);

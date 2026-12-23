@@ -193,6 +193,8 @@ pub enum Op {
     /// Zero-extends.  With an `F64` destination the width is `W64`.
     Load(Mem, Width),
     Store(Mem, Opnd, Width),
+    /// Adds a number of 32 bits to the 64-bit word in memory (a counter).
+    AddMem(Mem, i32),
     /// The VM register `slot` of this frame.
     LoadSlot(u32),
     StoreSlot(u32, Opnd),
@@ -422,6 +424,7 @@ impl Op {
                 f(*b)
             }
             Op::Lea(m) | Op::Load(m, _) => f(m.base),
+            Op::AddMem(m, _) => f(m.base),
             Op::Store(m, v, _) => {
                 f(m.base);
                 f(*v)
@@ -531,6 +534,7 @@ impl fmt::Display for Op {
             Op::Un(o, a) => write!(f, "{} {a}", low(format!("{o:?}"))),
             Op::Lea(m) => write!(f, "lea {m}"),
             Op::Load(m, w) => write!(f, "load {m} {}", low(format!("{w:?}"))),
+            Op::AddMem(m, n) => write!(f, "add_mem {m}, {n}"),
             Op::Store(m, v, w) => write!(f, "store {m}, {v} {}", low(format!("{w:?}"))),
             Op::LoadSlot(s) => write!(f, "load_slot {s}"),
             Op::StoreSlot(s, v) => write!(f, "store_slot {s}, {v}"),

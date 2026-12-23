@@ -122,6 +122,7 @@ op_entries! {
     jit_new_float(bits: id, frame: id);
     jit_new_float_top(bits: id, frame: id);
     jit_yield(frame: id, regs: id, at: id, argc: id);
+    jit_finish_clone(n: slot, frame: slot);
     jit_do_send(pc: id, frame: id, regs: id, func: id);
     jit_do_ltlt(pc: id, frame: id, regs: id, func: id);
     jit_do_plain(pc: id, frame: id, regs: id, func: id);
@@ -137,6 +138,7 @@ op_entries! {
 /// An immediate operand of machine code.
 fn low(x: u64) -> u32 { x as u32 }
 fn id(x: u64) -> u64 { x }
+fn slot(x: u64) -> usize { x as usize }
 
 /// `GARUBY_JIT_STATS`: the call of `jit_op` numbered `n` is made.
 pub(crate) extern "sysv64" fn jit_count(vm: *mut Vm, n: u64) -> u64 {

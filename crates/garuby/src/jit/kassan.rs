@@ -24,6 +24,8 @@ pub enum Arith {
     Mod,
     And,
     Or,
+    /// `Integer#^`, a send (`build::Known::Xor`).
+    Xor,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -130,6 +132,24 @@ pub enum Kassan {
     /// `Interp` (same `inst`, `uses`).  `state`: as `Call`'s, the frame before the send, where
     /// the body leaves once a method of that name changed (a patch point).
     Attr { dst: Value, recv: Value, arg: Value, site: u32, inst: u32, uses: ArgList, state: Value },
+    /// Leaves by `state` unless `v` is of the class `class` (as a `Call`'s receiver: `guard`).
+    GuardClass { v: Value, class: u32, guard: RecvGuard, state: Value },
+    /// Leaves by `state` unless the stacks have room for `depth` more frames of at most
+    /// `SMALL_FRAME` registers (docs/jit-inline.md 3): what an exit inside a clone may push.
+    GuardRoom { depth: u32, state: Value },
+    /// A clone that has a `Finish` is entered: counted (`Jit::clone_runs`).
+    CountRun { counter: u32 },
+    /// An op on the heap in a clone (docs/jit-inline.md): its usual case in line, by the
+    /// operands in `uses`; leaves by `state`, before it did anything, in every other.
+    Heap { op: HeapOp, dst: Option<Value>, uses: ArgList, state: Value },
+    /// In a clone, before an op that has no form in line (which follows it until the clone is
+    /// spliced): the rest of the callee is the interpreter's, from `state`.
+    Bail { state: Value },
+    /// What a `Bail` is in the function compiled: the callee's frames are made as
+    /// `Kfunc::snaps[id]` says (`vals`: its values; it says nothing of frame 0), the interpreter
+    /// finishes them, and `dst` is the value of the outermost.
+    /// `counter`: as the clone's `CountRun`.
+    Finish { dst: Value, id: u32, vals: ArgList, counter: u32 },
     /// Leaves by `state`, always: the last instruction of a block where the body of a loop
     /// (docs/jit.md 5.11) ends, and the interpreter goes on.  Not a failed assumption: the exit
     /// is not counted against the body.
@@ -138,6 +158,34 @@ pub enum Kassan {
     /// for its op on the frame in memory.  `uses`: the values the interpreter reads from their
     /// registers for it (in a `Try`: also what the handler's path reads).
     Interp { dst: Option<Value>, inst: u32, uses: ArgList },
+}
+
+/// What a `Kassan::Heap` does.  The operands (`uses`) in the order they are named here.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HeapOp {
+    /// The slot (None: the shape has none, nil) of the object, if it has the shape word;
+    /// `known`: it is a heap object for sure.
+    GetIvar { shape: u32, slot: Option<u32>, known: bool },
+    /// The object, the value.
+    SetIvar { shape: u32, slot: u32, known: bool },
+    /// `GetIvar` if the object has the class and the shape.
+    AttrGet { class: u32, shape: u32, slot: Option<u32> },
+    /// The object, the value (which is the result).
+    AttrSet { class: u32, shape: u32, slot: u32 },
+    /// `a[i]`, `a[i] = v`, `a << x`, `a.size` (`length`), as the `opt_*` ops' usual cases.
+    Aref,
+    Aset,
+    Ltlt,
+    Size { length: bool },
+    ToArray,
+    Element(u32),
+    /// `!v` of nil, false or true.
+    Not,
+}
+
+impl HeapOp {
+    /// Does it store into the heap?  (It redefines nothing: not `Kassan::has_effect`.)
+    pub fn writes(self) -> bool { matches!(self, HeapOp::SetIvar { .. } | HeapOp::AttrSet { .. } | HeapOp::Aset | HeapOp::Ltlt) }
 }
 
 /// How the lowering keeps a value (docs/jit-opt.md 4.4): chosen by a pass (`opt::repr`).
@@ -172,11 +220,42 @@ pub struct Entry {
     pub place: Place,
 }
 
+/// The frame of an inlined callee: what its record is made of when an exit pushes it.
+/// Registers are from the start of frame 0.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SnapFrame {
+    pub func: u32,
+    /// Its first register, and how many it has.
+    pub base: u32,
+    pub size: u32,
+    pub owner: u32,
+    pub mid: u32,
+    pub cref: u32,
+    /// Where the frame under it goes on once it returned, and the register that gets its value.
+    pub ret_pc: u32,
+    pub dst: u32,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Snap {
-    /// The pc of the op the interpreter does next.
+    /// The pc of the op the interpreter does next, in the innermost frame.
     pub pc: u32,
+    /// The frames above frame 0, outermost first: frame `n` is `frames[n - 1]`.
+    pub frames: Vec<SnapFrame>,
     pub entries: Vec<Entry>,
+}
+
+impl Snap {
+    /// The register of an entry, from the start of frame 0.
+    pub fn slot(&self, e: &Entry) -> u32 { e.slot + if e.frame == 0 { 0 } else { self.frames[e.frame as usize - 1].base } }
+}
+
+/// What the caller's frame holds while a `Call` runs, as a snapshot's entries (without the
+/// register that gets the result).
+#[derive(Clone, Debug, Default)]
+pub struct After {
+    pub entries: Vec<Entry>,
+    pub vals: Vec<Value>,
 }
 
 /// How a native call knows that its receiver is of the class the method was found for.
@@ -207,6 +286,10 @@ pub struct Callee {
     pub frame: u32,
     pub class: u32,
     pub cell: u32,
+    /// The send: its site, the pc of its op, the register of its result.
+    pub site: u32,
+    pub pc: u32,
+    pub dst: u32,
     /// The call site's descriptor (`Jit::descs`): what the callee's frame record is made of.
     pub desc: u32,
     /// The callee's frames are known to need their record: the call writes all of it.
@@ -265,7 +348,16 @@ pub struct Kfunc {
     pub nregs: u32,
     /// The frame's size (registers and environment): a callee's registers start there.
     pub frame: u32,
+    /// The registers from the start of the frame that values have for a home: more than the
+    /// frame's if callees were inlined, whose frames are after it.
+    pub window: u32,
+    /// The most frames that an exit pushes.
+    pub depth: u32,
     pub calls: Vec<Callee>,
+    /// By call (`calls`).
+    pub after: Vec<After>,
+    /// The clones, for the dump and the statistics: (depth, function, instructions, `Bail`s).
+    pub clones: Vec<(u32, u32, u32, u32)>,
     pub attr_sites: Vec<AttrSite>,
     /// The class of `self` that the body assumes (a `Call` with `RecvGuard::SelfClass`).
     pub self_class: Option<u32>,
@@ -294,11 +386,14 @@ impl Kassan {
         match *self {
             GuardFixnum { state, .. } | GuardFlonum { state, .. } | GuardNotRedefined { state, .. } | FixnumArith { state, .. } | FloatArith { state, .. } | IntToFloat { state, .. } | Call { state, .. } | Attr { state, .. } | Leave { state } => Some(state),
             NumToFloat { state, .. } | GuardIs { state, .. } | GuardMethod { state, .. } | FloatUn { state, .. } | FloatToInt { state, .. } => Some(state),
+            GuardClass { state, .. } | GuardRoom { state, .. } | Heap { state, .. } | Bail { state } => Some(state),
             _ => None,
         }
     }
     /// Does it change anything the interpreter could see?
-    pub fn has_effect(&self) -> bool { matches!(self, Interp { .. } | FloatOrInterp { .. } | Call { .. } | Attr { .. }) }
+    pub fn has_effect(&self) -> bool { matches!(self, Interp { .. } | FloatOrInterp { .. } | Call { .. } | Attr { .. } | Finish { .. }) }
+    /// Does it change what the interpreter would do again after an exit by an earlier snapshot?
+    pub fn ends_snapshots(&self) -> bool { self.has_effect() || matches!(self, Heap { op, .. } if op.writes()) }
 }
 
 impl Inst for Kassan {
@@ -306,16 +401,18 @@ impl Inst for Kassan {
         match *self {
             Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } | FloatArith { dst: d, .. } | FloatCmp { dst: d, .. } | IntToFloat { dst: d, .. } | FloatOrInterp { dst: d, .. } | Call { dst: d, .. } | Attr { dst: d, .. } => Some(d),
             NumToFloat { dst: d, .. } | FloatUn { dst: d, .. } | FloatToInt { dst: d, .. } => Some(d),
-            Interp { dst, .. } => dst,
-            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | GuardIs { .. } | GuardMethod { .. } | Leave { .. } => None,
+            Interp { dst, .. } | Heap { dst, .. } => dst,
+            Finish { dst, .. } => Some(dst),
+            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | GuardIs { .. } | GuardMethod { .. } | Leave { .. } | GuardClass { .. } | GuardRoom { .. } | CountRun { .. } | Bail { .. } => None,
         }
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
         match self {
             Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } | FloatArith { dst: d, .. } | FloatCmp { dst: d, .. } | IntToFloat { dst: d, .. } | FloatOrInterp { dst: d, .. } | Call { dst: d, .. } | Attr { dst: d, .. } => Some(d),
             NumToFloat { dst: d, .. } | FloatUn { dst: d, .. } | FloatToInt { dst: d, .. } => Some(d),
-            Interp { dst, .. } => dst.as_mut(),
-            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | GuardIs { .. } | GuardMethod { .. } | Leave { .. } => None,
+            Interp { dst, .. } | Heap { dst, .. } => dst.as_mut(),
+            Finish { dst, .. } => Some(dst),
+            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | GuardIs { .. } | GuardMethod { .. } | Leave { .. } | GuardClass { .. } | GuardRoom { .. } | CountRun { .. } | Bail { .. } => None,
         }
     }
     fn operands(&self, f: &mut dyn FnMut(Value)) {
@@ -324,7 +421,12 @@ impl Inst for Kassan {
     }
     fn operands_mut(&mut self, f: &mut dyn FnMut(&mut Value)) {
         match self {
-            Const(..) | Snapshot { .. } | Interp { .. } => {}
+            Const(..) | Snapshot { .. } | Interp { .. } | Finish { .. } | CountRun { .. } => {}
+            GuardClass { v, state, .. } => {
+                f(v);
+                f(state);
+            }
+            GuardRoom { state, .. } | Heap { state, .. } | Bail { state } => f(state),
             GuardFixnum { v, state } | GuardFlonum { v, state } | IntToFloat { v, state, .. } | NumToFloat { v, state, .. } | GuardIs { v, state, .. } | FloatUn { a: v, state, .. } | FloatToInt { a: v, state, .. } => {
                 f(v);
                 f(state);
@@ -348,17 +450,17 @@ impl Inst for Kassan {
     }
     fn arg_list(&self) -> Option<ArgList> {
         match self {
-            Snapshot { vals: l, .. } | Interp { uses: l, .. } | FloatOrInterp { uses: l, .. } | Call { uses: l, .. } | Attr { uses: l, .. } => Some(*l),
+            Snapshot { vals: l, .. } | Interp { uses: l, .. } | FloatOrInterp { uses: l, .. } | Call { uses: l, .. } | Attr { uses: l, .. } | Heap { uses: l, .. } | Finish { vals: l, .. } => Some(*l),
             _ => None,
         }
     }
     fn arg_list_mut(&mut self) -> Option<&mut ArgList> {
         match self {
-            Snapshot { vals: l, .. } | Interp { uses: l, .. } | FloatOrInterp { uses: l, .. } | Call { uses: l, .. } | Attr { uses: l, .. } => Some(l),
+            Snapshot { vals: l, .. } | Interp { uses: l, .. } | FloatOrInterp { uses: l, .. } | Call { uses: l, .. } | Attr { uses: l, .. } | Heap { uses: l, .. } | Finish { vals: l, .. } => Some(l),
             _ => None,
         }
     }
-    fn can_raise(&self) -> bool { matches!(self, Interp { .. } | FloatOrInterp { .. } | Call { .. } | Attr { .. }) }
+    fn can_raise(&self) -> bool { self.has_effect() }
     fn print(&self, pool: &[Value], f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let list = |l: &ArgList| l.get(pool).iter().map(|v| v.to_string()).collect::<Vec<_>>().join(", ");
         let low = |s: String| s.to_lowercase();
@@ -387,6 +489,17 @@ impl Inst for Kassan {
                 write!(f, "{dst} = float_{op} {a}, {b} or interp #{inst} [{}]", list(uses))
             }
             Leave { state } => write!(f, "leave @{state}"),
+            GuardClass { v, class, guard, state } => write!(f, "guard_class {v}, {class} ({guard:?}) @{state}"),
+            GuardRoom { depth, state } => write!(f, "guard_room {depth} @{state}"),
+            CountRun { counter } => write!(f, "count_run n{counter}"),
+            Heap { op, dst, uses, state } => {
+                if let Some(d) = dst {
+                    write!(f, "{d} = ")?;
+                }
+                write!(f, "heap {op:?} [{}] @{state}", list(uses))
+            }
+            Bail { state } => write!(f, "bail @{state}"),
+            Finish { dst, id, vals, .. } => write!(f, "{dst} = finish s{id} [{}]", list(vals)),
             Attr { dst, recv, arg, site, inst, uses, state } => write!(f, "{dst} = attr a{site} {recv}, {arg} or interp #{inst} [{}] @{state}", list(uses)),
             Call { dst, call, inst, uses, state } => write!(f, "{dst} = call c{call} [{}] or interp #{inst} @{state}", list(uses)),
             Interp { dst, inst, uses } => {
@@ -416,7 +529,11 @@ impl fmt::Display for Kfunc {
                     }
                 })
                 .collect();
-            writeln!(f, "s{i}: pc {} [{}]", s.pc, e.join(", "))?;
+            write!(f, "s{i}: pc {} [{}]", s.pc, e.join(", "))?;
+            for (n, c) in s.frames.iter().enumerate() {
+                write!(f, " f{}: func{} at r{}, then pc {} with r{}", n + 1, c.func, c.base, c.ret_pc, c.dst)?;
+            }
+            writeln!(f)?;
         }
         for (i, a) in self.attr_sites.iter().enumerate() {
             writeln!(f, "a{i}: class {}, shape {:#x}, slot {:?}{}", a.class, a.shape, a.slot, if a.writer { ", a writer" } else { "" })?;
@@ -428,10 +545,34 @@ impl fmt::Display for Kfunc {
                 None => writeln!(f, "c{i}: func{} ({:?}, class {}), {} registers, cell {}", c.func, c.guard, c.class, c.frame, c.cell)?,
             }
         }
+        for (depth, func, insts, bails) in &self.clones {
+            writeln!(f, "inlined: {}func{func}, {insts} instructions, {bails} bails", "  ".repeat(*depth as usize))?;
+        }
         for (i, (class, name)) in self.deps.iter().enumerate() {
             writeln!(f, "d{i}: class {class}, :{}", crate::insn::Sym(*name).name())?;
         }
         Ok(())
+    }
+}
+
+/// The frames of a snapshot: each after the one under it, `self` in register 0 of each, and
+/// nothing said of the register that gets the value of the frame above.
+fn chain(k: &Kfunc, s: &Snap, bad: &mut dyn FnMut(&str)) {
+    let mut end = k.frame;
+    for (n, f) in s.frames.iter().enumerate() {
+        if f.base != end || f.size > crate::vm::SMALL_FRAME as u32 {
+            bad("has a frame that is not after the one under it");
+        }
+        end = f.base + f.size;
+        if !s.entries.iter().any(|e| e.frame as usize == n + 1 && e.slot == 0) {
+            bad("has a frame without self");
+        }
+        if s.entries.iter().any(|e| e.frame as usize <= n && s.slot(e) == f.dst) {
+            bad("says what is in the register of a result");
+        }
+    }
+    if s.frames.len() > k.depth as usize || !s.frames.is_empty() && end > k.window {
+        bad("has more frames than there is room for");
     }
 }
 
@@ -494,8 +635,9 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                             let n = vals.len as usize;
                             let mut named = vec![false; n];
                             for (j, e) in s.entries.iter().enumerate() {
-                                if e.frame == 0 && e.slot >= k.nregs {
-                                    errs.push(format!("{at}: s{id} names r{} of {} registers", e.slot, k.nregs));
+                                let size = if e.frame == 0 { k.nregs } else { s.frames.get(e.frame as usize - 1).map_or(0, |f| f.size) };
+                                if e.slot >= size {
+                                    errs.push(format!("{at}: s{id} names r{} of {size} registers", e.slot));
                                 }
                                 if s.entries[..j].iter().any(|o| (o.frame, o.slot) == (e.frame, e.slot)) {
                                     errs.push(format!("{at}: s{id} names r{} twice", e.slot));
@@ -518,6 +660,7 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                                     Place::Const(_) => {}
                                 }
                             }
+                            chain(k, s, &mut |why| errs.push(format!("{at}: s{id} {why}")));
                             if named.contains(&false) {
                                 errs.push(format!("{at}: s{id} has a value without a place"));
                             }
@@ -529,8 +672,31 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                     if let Some(s) = inst.state() && open[s.index()] != era {
                         errs.push(format!("{at}: {s} is not a snapshot of this block with no effect since"));
                     }
-                    if inst.has_effect() {
+                    if inst.ends_snapshots() {
                         era += 1;
+                    }
+                    if let Finish { id, vals, .. } = inst {
+                        match k.snaps.get(*id as usize) {
+                            Some(s) if !s.frames.is_empty() && s.entries.iter().all(|e| e.frame != 0 && !matches!(e.place, Place::Double(_)) && !matches!(e.place, Place::Val(v) if v >= vals.len)) => chain(k, s, &mut |why| errs.push(format!("{at}: s{id} {why}"))),
+                            _ => errs.push(format!("{at}: a finish without the callee's frame")),
+                        }
+                        if std::mem::replace(&mut seen[*id as usize], true) {
+                            errs.push(format!("{at}: s{id} belongs to two instructions"));
+                        }
+                    }
+                    if let Bail { .. } = inst {
+                        errs.push(format!("{at}: a bail that was not made a finish"));
+                    }
+                    if let Heap { op, dst, uses, .. } = inst {
+                        let (n, value) = match op {
+                            HeapOp::GetIvar { .. } | HeapOp::AttrGet { .. } | HeapOp::Size { .. } | HeapOp::ToArray | HeapOp::Element(_) | HeapOp::Not => (1, true),
+                            HeapOp::SetIvar { .. } => (2, false),
+                            HeapOp::AttrSet { .. } | HeapOp::Aref | HeapOp::Ltlt => (2, true),
+                            HeapOp::Aset => (3, false),
+                        };
+                        if uses.len != n || dst.is_some() != value {
+                            errs.push(format!("{at}: a heap op with {} operands", uses.len));
+                        }
                     }
                     if let Call { call, uses, .. } = inst {
                         match k.calls.get(*call as usize) {
@@ -547,7 +713,7 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                     if let Attr { site, .. } = inst && k.attr_sites.get(*site as usize).is_none() {
                         errs.push(format!("{at}: no attr site a{site}"));
                     }
-                    if let FloatArith { op: Arith::Mod | Arith::And | Arith::Or, .. } | FloatOrInterp { op: FloatOp::Arith(Arith::Mod | Arith::And | Arith::Or), .. } = inst {
+                    if let FloatArith { op: Arith::Mod | Arith::And | Arith::Or | Arith::Xor, .. } | FloatOrInterp { op: FloatOp::Arith(Arith::Mod | Arith::And | Arith::Or | Arith::Xor), .. } = inst {
                         errs.push(format!("{at}: no such Float op"));
                     }
                 }
@@ -565,8 +731,9 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                     value(b);
                 }
                 FloatOrInterp { a, b, uses: l, .. } | Attr { recv: a, arg: b, uses: l, .. } => [a, b].iter().chain(l.get(&f.pool)).for_each(|v| value(*v)),
-                Snapshot { vals: l, .. } | Interp { uses: l, .. } | Call { uses: l, .. } => l.get(&f.pool).iter().for_each(|v| value(*v)),
-                Const(..) | GuardNotRedefined { .. } | GuardMethod { .. } | Leave { .. } => {}
+                Snapshot { vals: l, .. } | Interp { uses: l, .. } | Call { uses: l, .. } | Heap { uses: l, .. } | Finish { vals: l, .. } => l.get(&f.pool).iter().for_each(|v| value(*v)),
+                GuardClass { v, .. } => value(v),
+                Const(..) | GuardNotRedefined { .. } | GuardMethod { .. } | Leave { .. } | GuardRoom { .. } | CountRun { .. } | Bail { .. } => {}
             }
             if matches!(inst, Leave { .. }) && (i + 1 != b.insts.len() || !matches!(b.term, Term::Unreachable)) {
                 errs.push(format!("{at}: a leave that does not end its block"));
@@ -595,7 +762,7 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
             _ => None,
         };
         for inst in b.insts.iter().chain(try_inst) {
-            if let Interp { uses, .. } | FloatOrInterp { uses, .. } | Call { uses, .. } | Attr { uses, .. } | Snapshot { vals: uses, .. } = inst {
+            if let Interp { uses, .. } | FloatOrInterp { uses, .. } | Call { uses, .. } | Attr { uses, .. } | Snapshot { vals: uses, .. } | Finish { vals: uses, .. } = inst {
                 for v in uses.get(&f.pool) {
                     if k.reg[v.index()] == NO_REG {
                         errs.push(format!("{v} has no register and the interpreter reads it"));
@@ -706,15 +873,9 @@ impl Doubles {
             };
             for (i, inst) in b.insts.iter().enumerate() {
                 match inst {
-                    Snapshot { id, vals, .. } => {
-                        // (one register each: an exit makes one Float of a double)
-                        let (vals, entries) = (vals.get(&f.pool), &k.snaps[*id as usize].entries);
-                        for (n, v) in vals.iter().enumerate().filter(|(_, v)| d[v.index()]) {
-                            if entries.iter().filter(|e| matches!(e.place, Place::Val(x) | Place::Double(x) if x as usize == n)).count() > 1 {
-                                bad.push((v.index(), "a snapshot has it in two registers"));
-                            }
-                        }
-                    }
+                    // (in several registers, of a callee's frame and its caller's: the exit
+                    // makes one Float and copies it, `Vm::jit_exit_box`)
+                    Snapshot { .. } => {}
                     // (`Float#to_f` gives its receiver: the two are one object)
                     FloatUn { op: Unary::Same, dst, a, .. } if d[dst.index()] && d[a.index()] && later(i, *a) => bad.push((dst.index(), "a float_same of a double that is read after it")),
                     FloatArith { .. } | FloatCmp { .. } | FloatUn { .. } | FloatToInt { .. } => {}
@@ -775,7 +936,7 @@ mod tests {
         let b = BlockData { params: vec![Value(0)], insts, term: Term::Return(Value(0)), lines: Vec::new() };
         let f = Func { name: "t".to_string(), blocks: vec![b], pool, num_values: reg.len() as u32 };
         let repr = vec![Repr::Word; reg.len()];
-        Kfunc { f, snaps: vec![Snap { pc: 1, entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }] }], reg, repr, nregs: 2, frame: 2, calls: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), deps: Vec::new(), yield_to: None, yields: Default::default() }
+        Kfunc { f, snaps: vec![Snap { pc: 1, frames: Vec::new(), entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }] }], reg, repr, nregs: 2, frame: 2, window: 3, depth: 0, after: Vec::new(), clones: Vec::new(), calls: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), deps: Vec::new(), yield_to: None, yields: Default::default() }
     }
     const VALS: ArgList = ArgList { start: 0, len: 1 };
     const NONE: ArgList = ArgList { start: 0, len: 0 };
@@ -857,7 +1018,7 @@ mod tests {
         let build = |place: Place, repr: Repr, more: Vec<Kassan>| {
             let s = Snapshot { dst: Value(3), id: 1, vals: ArgList { start: 1, len: 2 } };
             let mut k = func([guards.clone(), vec![mul.clone(), s, GuardFixnum { v: Value(0), state: Value(3) }], more].concat(), vec![Value(0), Value(0), Value(2)], vec![0, NO_REG, 1, NO_REG, 1]);
-            k.snaps.push(Snap { pc: 2, entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }, Entry { frame: 0, slot: 1, place }] });
+            k.snaps.push(Snap { pc: 2, frames: Vec::new(), entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }, Entry { frame: 0, slot: 1, place }] });
             k.repr[2] = repr;
             k
         };
@@ -878,13 +1039,6 @@ mod tests {
         assert!(e.contains("v2 is a double and its word is read before its last use"), "{e}");
         let e = errs(&build(Place::Double(1), Repr::Double, vec![GuardFixnum { v: Value(2), state: Value(3) }]));
         assert!(e.contains("v2 is a double and its word is read by an instruction that may leave"), "{e}");
-        // two registers: an exit would make two Floats of it
-        let mut k = build(Place::Double(1), Repr::Double, vec![]);
-        k.snaps[1].entries.push(Entry { frame: 0, slot: 1, place: Place::Double(1) });
-        k.snaps[1].entries[1].slot = 0;
-        k.snaps[1].entries.remove(0);
-        let e = errs(&k);
-        assert!(e.contains("v2 is a double and a snapshot has it in two registers"), "{e}");
         let mut k = build(Place::Double(1), Repr::Word, vec![]);
         k.repr[0] = Repr::Double;
         let e = errs(&k);

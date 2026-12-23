@@ -759,6 +759,11 @@ impl Emit<'_> {
                 }
                 self.done(dst(), at, Loc::Reg(t));
             }
+            Op::AddMem(m, n) => {
+                self.check_mem(m, at, 256 + bytes(Width::W64));
+                let base = self.gpr(self.src(m.base, at), R11);
+                self.a.alu_mi(Alu::Add, Addr::Base(base, m.disp), *n);
+            }
             Op::Store(m, v, w) => {
                 self.check_mem(m, at, 256 + bytes(*w));
                 let base = self.gpr(self.src(m.base, at), R11);

@@ -65,7 +65,7 @@ impl Vm<'_> {
         let alloc = |init| Some(Alloc { class: class.0, cap: cap as u32, init });
         let name = self.sites[site as usize].mid.0;
         match self.send_lookup(class, INITIALIZE)? {
-            Method::Builtin(_, 0, ClassId::BASIC_OBJECT, INITIALIZE) if c.nargs == 0 => Some(Callee { func: 0, owner: 0, mid: 0, name, cref: 0, frame: 1, class: c.class.0, cell: 0, desc: 0, full: false, guard: RecvGuard::Class, alloc: alloc(false) }),
+            Method::Builtin(_, 0, ClassId::BASIC_OBJECT, INITIALIZE) if c.nargs == 0 => Some(Callee { func: 0, owner: 0, mid: 0, name, cref: 0, frame: 1, class: c.class.0, cell: 0, site, pc: pc as u32, dst: 0, desc: 0, full: false, guard: RecvGuard::Class, alloc: alloc(false) }),
             Method::Func(id, owner, mid, cref) => {
                 let callee = &self.codes[id.0 as usize];
                 let frame = callee.nregs + callee.nenv;
@@ -79,7 +79,7 @@ impl Vm<'_> {
                 }
                 let desc = self.jit.desc(crate::jit::Desc { func: id.0, owner: owner.0, mid: mid.0, cref, frame: code.frame, pc: pc as u32 + 1, block: false });
                 let full = self.jit.full.get(id.0 as usize).is_some_and(|f| *f);
-                Some(Callee { func: id.0, owner: owner.0, mid: mid.0, name, cref, frame, class: c.class.0, cell, desc, full, guard: RecvGuard::Class, alloc: alloc(true) })
+                Some(Callee { func: id.0, owner: owner.0, mid: mid.0, name, cref, frame, class: c.class.0, cell, site, pc: pc as u32, dst: 0, desc, full, guard: RecvGuard::Class, alloc: alloc(true) })
             }
             _ => None,
         }
