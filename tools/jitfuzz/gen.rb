@@ -46,6 +46,7 @@ module JitFuzz
   FLOATS = %w[
     0.0 -0.0 1.5 -2.5 0.1 3.0 0.5 1.0e308 -1.0e308 5.0e-324 1.0e-320 2.0e-310 1.0e100 1.0e20
     4611686018427387904.0 9007199254740993.0 Float::NAN Float::INFINITY -Float::INFINITY
+    -4611686018427387904.0 4.611686018427387e18 -4.611686018427389e18 9007199254740992.0 -1.0
     Float::MAX Float::MIN Float::EPSILON 1.0e-5 123456.789 -1.0e-100
     1.0e300 1.0e-300 1.7272337110188889e-77 -1.7272337110188889e-77 1.7272337110188893e-77 1.0e-77
     2.315841784746324e77 2.3158417847463236e77 1.0e78 9007199254740992.0
@@ -79,6 +80,7 @@ module JitFuzz
   FLOAT_OPS = { '+' => '__f_add', '-' => '__f_sub', '*' => '__f_mul', '/' => '__f_div', '%' => '__f_mod',
                 '<' => '__f_lt', '>' => '__f_gt', '<=' => '__f_le', '>=' => '__f_ge', '==' => '__f_eq',
                 '**' => '__f_pow', 'to_i' => '__f_to_i', 'abs' => '__f_abs', '-@' => '__f_neg',
+                'to_f' => '__f_to_f', '!=' => '__f_ne',
                 'nan?' => '__f_nan', 'floor' => '__f_floor', 'coerce' => '__f_coerce' }.freeze
 
   Fn = Struct.new(:name, :params, :sig, :cost, :yields, :rec, :opt, :splat, :kw, :maxd, :float)
@@ -203,7 +205,10 @@ module JitFuzz
     def math(ctx, d)
       f = @r.weighted(MATH)
       a = num(ctx, d - 1)
-      a = @r.pick(["#{a}.abs", "#{a}.to_r", "#{a}.to_i", '-1', '-0.0', '4', '(2**70)', 'Rational(9, 4)']) if @r.pct(25)
+      a = @r.pick(["#{a}.abs", "#{a}.to_r", "#{a}.to_i", "#{a}.to_f", "#{a}.to_f.abs", '-1', '-0.0', '4', '(2**70)', 'Rational(9, 4)', '0', '9007199254740993',
+                   '4611686018427387904', 'Float::NAN', 'Float::INFINITY', '-1.0e-320', '1.0e300', '2.5e-320', 'nil']) if @r.pct(30)
+      # (no receiver named Math: `include Math`)
+      return "$minc.s(#{a})" if f == 'sqrt' && @r.pct(4)
       %w[hypot atan2].include?(f) ? "Math.#{f}(#{a}, #{num(ctx, d - 1)})" : "Math.#{f}(#{a})"
     end
 
@@ -890,8 +895,8 @@ module JitFuzz
     end
 
     def change_code
-      tab = [[@fns.empty? ? 0 : 18, :fn], [@classes.empty? ? 0 : 22, :klass], [@f_core ? 26 : 0, :int], [@f_core && @f_float ? 10 : 0, :float],
-             [@f_core ? 8 : 0, :core], [4, :glob], [3, :gc], [@f_float ? 6 : 0, :math]]
+      tab = [[@fns.empty? ? 0 : 18, :fn], [@classes.empty? ? 0 : 22, :klass], [@f_core ? 26 : 0, :int], [@f_core && @f_float ? 18 : 0, :float],
+             [@f_core ? 8 : 0, :core], [4, :glob], [3, :gc], [@f_float ? 16 : 0, :math]]
       case @r.weighted(tab)
       when :fn
         g = @r.pick(@fns)
@@ -938,7 +943,8 @@ module JitFuzz
                            [10, "Integer.class_eval { alias_method :#{op}, :#{al} }"]])
           [k]
         else
-          op, al = @r.pick(FREE_OPS.to_a)
+          op = @r.pct(12) ? 'to_f' : @r.pick(FREE_OPS.keys)
+          al = FREE_OPS[op]
           ar = %w[succ zero? abs to_f -@ even?].include?(op) ? '' : '(o)'
           call = ar.empty? ? al : "#{al}(o)"
           other = @r.pick(%w[__o_add __o_sub __o_mul __o_and])
@@ -956,8 +962,10 @@ module JitFuzz
         end
       when :float
         @redef_int = @redef_float = @no_oracle = true
-        op, al = @r.pick(FLOAT_OPS.to_a)
-        ar = %w[to_i abs -@ nan? floor].include?(op) ? '' : '(o)'
+        # (the methods the JIT has instructions for, more often)
+        op = @r.pct(40) ? @r.pick(%w[abs -@ to_i to_f == !=]) : @r.pick(FLOAT_OPS.keys)
+        al = FLOAT_OPS[op]
+        ar = %w[to_i abs -@ nan? floor to_f].include?(op) ? '' : '(o)'
         call = ar.empty? ? al : "#{al}(o)"
         [@r.weighted([
           [25, "Float.class_eval { def #{op}#{ar} = ($tc = $tc.__o_add(1); #{call}) }"],
@@ -1000,6 +1008,9 @@ module JitFuzz
           [15, "Math.singleton_class.class_eval { undef_method :#{f} }"],
           [15, "Math.singleton_class.prepend(Module.new { def #{f}#{ar} = super.to_s.size })"],
           [15, "def Math.#{f}#{ar} = raise(E0, \"mredef\")"],
+          # the constant names another module (the functions it has not are the old one's), and the old one again
+          [14, "$mm ||= Math; Object.send(:remove_const, :Math); Object.const_set(:Math, Module.new { def self.method_missing(n, *a) = $mm.send(n, *a); def self.#{f}#{ar} = #{@r.pick(%w[x 1.5 nil x.to_f -0.0 :s])} })"],
+          [6, "($mm ||= Math; Object.send(:remove_const, :Math); Object.const_set(:Math, $mm))"],
         ])]
       when :glob
         ["$g#{@r.int(@nglob)} = #{odd_value}"]
@@ -1217,6 +1228,8 @@ module JitFuzz
       end
       emit('def __fid(a, b) = [a.equal?(b), a.class, (a.is_a?(Float) && b.is_a?(Float) ? a * 1.0 == b : a == b)]')
       emit('def __fret(a, k) = k ? a * 1.0 : a')
+      emit('class MInc; include Math; def s(x) = sqrt(x); end')
+      emit('$minc = MInc.new')
       emit('def __bt = (caller(0).select { |l| l.start_with?("t.rb:") }.map { |l| l.split(":")[1] }.uniq[1, 4] || []).join(",")')
       block('def __ex(e)') do
         emit('bt = e.backtrace')
