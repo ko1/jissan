@@ -142,6 +142,8 @@ struct Build<'a> {
     leave_snaps: Vec<u32>,
     /// `Kfunc::outer`.
     outer: Vec<Value>,
+    /// Some instruction may test a shape: `Keep`s are made.
+    keep: bool,
 }
 
 /// What the inline caches say of the function's sends, when it is compiled.
@@ -709,7 +711,7 @@ impl Build<'_> {
             _ => out.push(self.interp(inst, n)?),
         }
         // The frame after an op that mostly changes nothing (`Kassan::Keep`).
-        if self.sites.ivars.is_some() && match out.last() {
+        if self.keep && match out.last() {
             Some(Kassan::FloatOrInterp { .. } | Kassan::Attr { .. }) => true,
             Some(Kassan::Interp { .. }) => self.keeps(inst, pc),
             _ => false,
@@ -1042,6 +1044,7 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
         seeds: osr.map_or(&[], |o| o.1),
         leave_snaps: Vec::new(),
         outer: Vec::new(),
+        keep: sites.ivars.is_some() && (!sites.callees.is_empty() || func.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Insn::GetInstanceVariable(..) | Insn::SetInstanceVariable(..))))),
     };
     let cfg = Cfg::new(func);
     b.guess(&cfg);

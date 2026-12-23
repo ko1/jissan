@@ -615,6 +615,12 @@ pub struct Jit {
     pub(crate) scopes: std::collections::HashMap<u32, Option<u32>>,
     /// By function: how often a body was given up for the shape of an object (`MAX_SHAPES_LEFT`).
     pub(crate) shapes_left: std::collections::HashMap<u32, u8>,
+    /// For the statistics: the shape tests left out, the guards after ops for that
+    /// (`opt::shapes`), the exits for a shape in the function compiled itself, the bodies made
+    /// again for slots that a collection put in line.
+    pub(crate) shape_tests: (u32, u32),
+    pub(crate) shape_exits: u64,
+    pub(crate) remade_in_line: u32,
     /// The function being compiled has a `self` with its slots out of line; the bodies made so.
     pub(crate) out_of_line: bool,
     pub(crate) made_out_of_line: Vec<u32>,
@@ -1065,6 +1071,8 @@ impl<'p> Vm<'p> {
         // The passes, after what the body depends on was read from it (`redef`, `k.calls`).
         if self.jit.opts.opt {
             let stats = opt::run(&mut k, patch_redef);
+            self.jit.shape_tests.0 += stats.shapes;
+            self.jit.shape_tests.1 += stats.shapes_again;
             if dump & DUMP_KASSAN != 0 {
                 eprint!("; opt of func{} ({stats})\n{k}", f.0);
             }
@@ -1205,6 +1213,7 @@ impl<'p> Vm<'p> {
         let records = j.exits.iter().filter(|e| e.pc != crate::code::NO_PC).count();
         s += &format!("jit: exits: {records} records, {} stores; {} side exits taken\n", j.exit_moves.len(), j.exits.iter().map(|e| e.count as u64).sum::<u64>());
         s += &format!("jit: exits: {} records with doubles; doubles boxed at exits: {} as flonums, {} as Float objects\n", j.exits.iter().filter(|e| e.doubles != 0).count(), j.exit_boxed.0, j.exit_boxed.1);
+        s += &format!("jit: shapes: {} tests left out, {} made after ops for that; {} exits for another shape, {} functions left for it; {} bodies retired for slots put in line\n", j.shape_tests.0, j.shape_tests.1, j.shape_exits, j.shapes_left.len(), j.remade_in_line);
         s += &format!("jit: Float objects made in machine code: {}\n", j.floats_made);
         let (mut bytes, mut values, mut insts) = (0, 0, 0);
         for m in self.all_units().iter().flat_map(|u| &u.maps) {

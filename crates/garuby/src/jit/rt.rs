@@ -1050,6 +1050,7 @@ impl<'p> Vm<'p> {
         // An object has another shape than the body was made for.  Too often: made again (the
         // caches have the shapes by now), then without ops that leave for it.
         if e.chain == NO_CHAIN && (e.shape || matches!(code.ops[e.pc as usize].get().unfused(), Op::GetInstanceVariable(..) | Op::SetInstanceVariable(..))) {
+            self.jit.shape_exits += 1;
             let crate::jit::Entry { limit, func, .. } = self.jit.entries[e.entry as usize];
             if limit != 0 && e.count + 1 >= limit {
                 *self.jit.shapes_left.entry(func).or_default() += 1;
@@ -1887,6 +1888,7 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     pub(crate) fn jit_slots_in_line(&mut self) {
         for e in std::mem::take(&mut self.jit.made_out_of_line) {
+            self.jit.remade_in_line += 1;
             self.jit_retire(e as usize, Retired::Late);
         }
     }
