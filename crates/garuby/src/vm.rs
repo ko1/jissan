@@ -3166,17 +3166,12 @@ impl<'p> Vm<'p> {
         let npos = code.nparams as usize - code.kw as usize;
         let end = a.at + 1 + argc;
         Self::check_arity(argc, code.nrequired, if code.rest { u32::MAX } else { npos as u32 })?;
-        // The registers past the arguments start nil: a value left by an earlier frame is
-        // no root.  This comes before the allocation of `*rest`, when the frame is a root.
-        // (More arguments than registers, for `*rest`: they are past the frame.)
-        self.ec.regs[a.top().max(a.at + 1 + code.nparams as usize).min(a.at + frame)..a.at + frame].fill(Value::NIL);
         if code.rest_or_post {
-            let given = self.ec.regs[a.at + 1..end].to_vec();
-            // Arguments past the parameters sit in registers that the body expects nil.
-            let past = (a.at + 1 + code.nparams as usize).min(a.at + frame);
-            self.ec.regs[past..a.top().clamp(past, a.at + frame)].fill(Value::NIL);
-            self.lay_out_params(id, a.at, &given, keywords);
+            self.enter_rest(id, a, argc, keywords);
         } else {
+            // The registers past the parameters start nil: a value left by an earlier frame is
+            // no root.
+            self.ec.regs[(a.at + 1 + code.nparams as usize).min(a.at + frame)..a.at + frame].fill(Value::NIL);
             self.ec.regs[end..a.at + 1 + npos].fill(Value::UNDEF);
             if code.kw {
                 self.ec.regs[a.at + 1 + npos] = keywords;
@@ -3184,6 +3179,19 @@ impl<'p> Vm<'p> {
         }
         let home = self.next_frame();
         self.push_frame(Frame { func: id, base: a.at as u32, pc: 0, dst, blk: a.blk, own: NO_BLOCK, cref, flags: flags | IS_HOME, method: (owner, mid), home })
+    }
+
+    /// `enter_func` of a method with `*rest` or required parameters after the optional ones:
+    /// its `argc` positional arguments laid out.  (Not in line: binary_trees +0.3 %.)
+    #[inline(never)]
+    fn enter_rest(&mut self, id: FuncId, a: Args, argc: usize, keywords: Value) {
+        let code = self.code(id);
+        let frame = a.at + code.frame as usize;
+        let given = self.ec.regs[a.at + 1..a.at + 1 + argc].to_vec();
+        // The registers past the parameters start nil, those that held arguments too: before
+        // the allocation of `*rest`, when the frame is a root.
+        self.ec.regs[(a.at + 1 + code.nparams as usize).min(frame)..frame].fill(Value::NIL);
+        self.lay_out_params(id, a.at, &given, keywords);
     }
 
     /// Calls `m` on the receiver and arguments in registers `a.at ..`, from Rust (a method runs
