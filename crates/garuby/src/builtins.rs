@@ -2319,6 +2319,12 @@ fn integer_bits(vm: &mut Vm) {
         if vm.heap.range(vm.arg(&a, 0)).is_some() {
             return err(ClassId::NOT_IMPLEMENTED_ERROR, "Integer#[] with a Range");
         }
+        // A Bignum takes a Float index as NUM2LONG does (a NaN: RangeError); a Fixnum's goes through `to_int`.
+        if !vm.recv(&a).is_fixnum() && vm.float_of(vm.arg(&a, 0)).is_some() {
+            let i = num2long_slow(vm, &a, 0)?;
+            let n = vm.big_of(vm.recv(&a)).unwrap();
+            return Ok(Value::fixnum((i >= 0 && n.bit(i as u64)) as i64).unwrap());
+        }
         let i = to_int_arg(vm, &a, 0)?;
         let n = vm.recv(&a);
         // Two's complement, infinitely sign-extended.
@@ -4444,6 +4450,10 @@ pub(crate) fn int_at(vm: &mut Vm, a: &Args, i: usize) -> Result<i64> {
     let x = vm.arg(a, i);
     if x.is_fixnum() {
         return Ok(x.as_fixnum());
+    }
+    // NUM2LONG takes a Float itself: a NaN or an Infinity is a RangeError, not `to_int`'s FloatDomainError.
+    if vm.float_of(x).is_some() {
+        return num2long_slow(vm, a, i);
     }
     let r = implicit(vm, a, i, "to_int", "Integer")?;
     if !r.is_fixnum() {

@@ -1,0 +1,34 @@
+a1: [-1, -Infinity]
+a2: 2.5
+a3: 7.0
+a4: [0, 7.0]
+a5: [-1, -Infinity]
+a6: [-1, Infinity]
+a7: -Infinity
+a8: [-1, -Infinity]
+a9: 1.8446744073709552e+19
+b1: [1]
+b2: [1]
+e1: "ArgumentError: wrong number of arguments (given 1, expected 0)"
+e2: "ArgumentError: wrong number of arguments (given 1, expected 0)"
+e3: "ArgumentError: wrong number of arguments (given 1, expected 0)"
+e4: "ArgumentError: wrong number of arguments (given 1, expected 0)"
+f1: "RangeError: float NaN out of range of integer"
+f2: "RangeError: float NaN out of range of integer"
+f3: "RangeError: float Inf out of range of integer"
+f4: "RangeError: float NaN out of range of integer"
+f5: "RangeError: float Inf out of range of integer"
+f6: "FloatDomainError: NaN"
+f7: "RangeError: float NaN out of range of integer"
+f8: "RangeError: float NaN out of range of integer"
+f9: "RangeError: float Inf out of range of integer"
+big1: 0
+big2: "FloatDomainError: Infinity"
+big3: "FloatDomainError: -Infinity"
+big4: 0
+big5: "RangeError: float 1e+30 out of range of integer"
+big6: "RangeError: float -1e+30 out of range of integer"
+big7: "RangeError: float NaN out of range of integer"
+big8: "RangeError: float -Inf out of range of integer"
+big9: "FloatDomainError: NaN"
+big10: 0
