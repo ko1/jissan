@@ -3800,8 +3800,11 @@ fn warn_deprecated_get(vm: &mut Vm, c: ClassId, name: &str, inherit: bool, first
 fn const_get_or_missing(vm: &mut Vm, c: ClassId, name: &str, inherit: bool, first: bool, top: usize) -> Result {
     match const_get_in(vm, c, name, inherit, first) {
         Ok(v) => {
-            warn_deprecated_get(vm, c, name, inherit, first, top)?;
-            Ok(v)
+            // `Warning.warn` may collect: `v` is a root across it.
+            vm.push_root(v);
+            let w = warn_deprecated_get(vm, c, name, inherit, first, top);
+            let v = vm.pop_root();
+            w.map(|()| v)
         }
         Err(e) => vm.const_missing(c, intern(name), e, top),
     }
