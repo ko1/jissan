@@ -137,7 +137,8 @@ struct Build<'a> {
     /// The body of a loop (docs/jit.md 5.11): what the entry's parameters are in the frame
     /// it is made for (None: neither a Fixnum nor a flonum).
     seeds: &'a [(Value, Option<Num>)],
-    /// The snapshots of `Leave`s: filled where they are made.
+    /// The snapshots of `Leave`s.  Until what is live is known they read all of their frame,
+    /// constants too: every exit before must store those.
     leave_snaps: Vec<u32>,
 }
 
@@ -990,26 +991,13 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
         b.pre(bi, &cfg, &mut insts);
         // The loop's body ends here: the frame as the interpreter goes on with it.
         if let Some(l) = osr.and_then(|o| o.0.leave[bi].as_ref()) {
-            let id = b.snaps.len();
+            let id = b.snaps.len() as u32;
             let state = b.snapshot(l.pc, &mut insts);
-            let mut vals = Vec::new();
-            for &(slot, v) in &l.frame {
-                let place = match b.consts[v.index()] {
-                    Some(bits) => Place::Const(bits),
-                    None => {
-                        vals.push(v);
-                        Place::Val(vals.len() as u32 - 1)
-                    }
-                };
-                let e = Entry { frame: 0, slot, place };
-                if !b.snaps[id].entries.contains(&e) {
-                    b.snaps[id].entries.push(e);
-                }
-            }
+            let vals: Vec<Value> = l.frame.iter().map(|f| f.1).collect();
             let vals = b.list(&vals);
             let Some(Kassan::Snapshot { vals: l, .. }) = insts.last_mut() else { unreachable!("a snapshot") };
             *l = vals;
-            b.leave_snaps.push(id as u32);
+            b.leave_snaps.push(id);
             insts.push(Kassan::Leave { state });
         }
         let term = match &bd.term {
@@ -1062,10 +1050,12 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
                 let (entries, vals) = places(&b.consts, &frame);
                 after[call as usize] = After { entries, vals };
             }
-            if let Kassan::Snapshot { id, .. } = inst && !b.leave_snaps.contains(&id) {
+            if let Kassan::Snapshot { id, .. } = inst {
                 // (register, value): what the interpreter reads if it goes on there
                 let mut frame: Vec<(u32, usize)> = Vec::new();
+                let leave = osr.and_then(|o| o.0.leave[bi].as_ref()).filter(|_| b.leave_snaps.contains(&id));
                 match b.edge_snaps.iter().find(|(s, _)| *s == id) {
+                    _ if let Some(l) = leave => frame.extend(l.frame.iter().map(|&(r, v)| (r, v.index()))),
                     // After the jump: the header's parameters are this edge's arguments.
                     Some(&(_, h)) => {
                         let Term::Jump(e) = &f.blocks[bi].term else { unreachable!("a loop is entered by jumps") };

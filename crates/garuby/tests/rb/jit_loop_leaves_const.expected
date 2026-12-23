@@ -1,0 +1,70 @@
+once 18: :set
+once 19: :set
+once 20: :set
+once 21: :set
+once 22: :set
+once 23: :raised
+once 24: :set
+once 25: :set
+once 26: :set
+once 27: :raised
+once 28: :set
+once 29: :set
+once 30: :set
+once 31: :raised
+once 32: :set
+once 33: :set
+once 34: :set
+once 35: :raised
+once 36: :set
+once 37: :set
+once 38: :set
+once 39: :raised
+once 18: :set
+once 19: :set
+once 20: :set
+once 21: :set
+once 22: :set
+once 23: :raised
+once 24: :set
+once 25: :set
+once 26: :set
+once 27: :raised
+once 28: :set
+once 29: :set
+once 30: :set
+once 31: :raised
+once 32: :set
+once 33: :set
+once 34: :set
+once 35: :raised
+once 36: :set
+once 37: :set
+once 38: :set
+once 39: :raised
+handled 14: [:two, 2.5]
+handled 15: [:two, 2.5]
+handled 16: [:two, 2.5]
+handled 17: [:two, 2.5, RuntimeError]
+handled 18: [:two, 2.5]
+handled 19: [nil, 2.5, NoMethodError]
+handled 20: [:two, 2.5]
+handled 21: [:two, 2.5]
+handled 22: [:two, 2.5]
+handled 23: [nil, 2.5, NoMethodError]
+handled 24: [:two, 2.5, RuntimeError]
+handled 25: [:two, 2.5]
+handled 26: [:two, 2.5]
+handled 27: [nil, 2.5, NoMethodError]
+handled 28: [:two, 2.5]
+handled 29: [:two, 2.5]
+handled 30: [:two, 2.5]
+handled 31: [nil, 2.5, NoMethodError]
+handled 32: [:two, 2.5]
+handled 33: [:two, 2.5]
+handled 34: [:two, 2.5]
+handled 35: [nil, 2.5, NoMethodError]
+handled 36: [:two, 2.5]
+handled 37: [:two, 2.5]
+handled 38: [:two, 2.5, RuntimeError]
+handled 39: [nil, 2.5, NoMethodError]

@@ -2,6 +2,10 @@
 
 `docs/todo.md` の整理で、済みの項目をここへ移す（文面は変えない。元の節見出しの下に、新しい順）。
 
+## 2026-12-24（jit-fix4）
+
+- [x] `[P1]` `--jit` で局所変数が別の値になる（jitfuzz seed 1300218）: ループだけの本体（OSR）の途中の exit が、ループの後でしか読まない literal を register へ書いていなかった。`Leave` の snapshot が literal を先に定数へ畳み、生存解析から見えなくなっていた（jit/build.rs、docs/jit.md 5.11）。tests/rb/jit_loop_leaves_const.rb。同じ種類の漏れは `GARUBY_JIT_CHECK=1` の検査（jit/frames.rs、docs/jit.md 4.6。debug build と jitfuzz の JIT の mode では常に）で捕まえる
+
 ## 2026-12-24 の整理（todo-groom）
 
 user 依頼 2026-12-24「せっかくなら TODO もかな」（README と docs を今に合わせる作業の続き）。「旧 L30」は整理の前の `docs/todo.md` の行番号で、全文は `git show 9543ee4:docs/todo.md`。確かめ方: 9543ee4 の release binary（`--jit` 無しと `--jit` threshold 1）と CRuby master に、約 640 の短い式と rubyharness の 29 本を流して stdout / stderr を比べた（式と比べる script は `~/ruby/src/trials/2026-12-22-garuby-jit-teams/gates/todo-groom/`）。「直っている」はその式で一致したことで、周りの端まで一致したという意味ではない。いつの commit で直ったかは、書いてあるもの以外は調べていない。

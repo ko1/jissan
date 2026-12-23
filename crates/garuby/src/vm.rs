@@ -661,8 +661,8 @@ pub struct Vm<'p> {
     /// The tables of all units, which the ops index (docs/require.md 1.3).
     pub(crate) codes: Vec<CodeRef<'p>>,
     pub(crate) infos: Vec<FuncInfo>,
-    sites: Vec<SendSite>,
-    class_defs: Vec<ClassDef>,
+    pub(crate) sites: Vec<SendSite>,
+    pub(crate) class_defs: Vec<ClassDef>,
     strings: Vec<&'p [u8]>,
     pub(crate) sigs: HashMap<u32, (String, u32)>,
     /// Where `attr_reader` / `attr_writer` / `attr_accessor` defined a method: (file, line), for `source_location`.
