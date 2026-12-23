@@ -84,6 +84,10 @@ pub const SAW_FLONUM: u8 = 2;
 /// Floats and Fixnums otherwise (also from `Vm::opt_float`).
 pub const SAW_FLOAT: u8 = 4;
 pub const SAW_OTHER: u8 = 8;
+/// A Fixnum that a double holds exactly (|n| <= 2^53) and a flonum, from `Vm::opt_float`.
+pub const SAW_FIX_FLO: u8 = 16;
+/// A flonum and such a Fixnum.
+pub const SAW_FLO_FIX: u8 = 32;
 
 /// A store of an exit, in 8 bytes: the register, and where its value is (`Jit::place`).
 #[derive(Clone, Copy, Debug)]
@@ -267,6 +271,8 @@ pub struct Helpers {
     pub constant: usize,
     /// `enter::jit_to_array`, `enter::jit_array_element`.
     pub to_array: usize,
+    /// `enter::jit_new_float`.
+    pub new_float: usize,
     pub array_element: usize,
     /// `enter::jit_yield`.
     pub yield_block: usize,
@@ -315,6 +321,7 @@ fn helpers(native: bool, stats: bool, heap: bool) -> Helpers {
         attr_set: addr(enter::jit_attr_set as *const ()),
         constant: addr(enter::jit_const as *const ()),
         to_array: addr(enter::jit_to_array as *const ()),
+        new_float: if native { addr(enter::jit_new_float as *const ()) } else { addr(enter::jit_new_float_top as *const ()) },
         array_element: addr(enter::jit_array_element as *const ()),
         yield_block: addr(enter::jit_yield as *const ()),
         direct: [
@@ -461,6 +468,8 @@ pub struct Jit {
     pub(crate) exit_buf: Vec<u64>,
     /// The doubles that exits made words of: flonums, Float objects.
     pub(crate) exit_boxed: (u64, u64),
+    /// `GARUBY_JIT_STATS`: Float objects that machine code made (`Vm::jit_new_float`).
+    pub(crate) floats_made: u64,
     /// By function: the bodies made of it.
     pub(crate) bodies: Vec<u8>,
     /// By function: its next body has no guards before loops (`build`).
@@ -917,11 +926,11 @@ impl<'p> Vm<'p> {
             self.jit.exits.push(ExitInfo { pc, count: 0, moves, len, doubles, stack, entry: self.jit.entries.len() as u32, leave });
         }
         // What the body assumes is what the profile saw: an exit for it teaches nothing.
-        for s in assumed {
+        for (s, saw) in assumed {
             if self.jit.profile.len() <= s as usize {
                 self.jit.profile.resize(s as usize + 1, 0);
             }
-            self.jit.profile[s as usize] |= SAW_FLONUM;
+            self.jit.profile[s as usize] |= saw;
         }
         self.jit.compiled += 1;
         self.jit.code_bytes += c.bytes.len();
@@ -977,6 +986,7 @@ impl<'p> Vm<'p> {
         let records = j.exits.iter().filter(|e| e.pc != crate::code::NO_PC).count();
         s += &format!("jit: exits: {records} records, {} stores; {} side exits taken\n", j.exit_moves.len(), j.exits.iter().map(|e| e.count as u64).sum::<u64>());
         s += &format!("jit: exits: {} records with doubles; doubles boxed at exits: {} as flonums, {} as Float objects\n", j.exits.iter().filter(|e| e.doubles != 0).count(), j.exit_boxed.0, j.exit_boxed.1);
+        s += &format!("jit: Float objects made in machine code: {}\n", j.floats_made);
         let (mut bytes, mut values, mut insts) = (0, 0, 0);
         for m in self.all_units().iter().flat_map(|u| &u.maps) {
             bytes += m.bytes();
