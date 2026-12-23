@@ -35,7 +35,7 @@ impl fmt::Display for Stats {
 pub fn run(k: &mut Kfunc, patchable: bool) -> Stats {
     let folded = fold::run(k);
     // (removing instructions leaves the blocks and their edges as they are)
-    let guards = k.f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Kassan::GuardFixnum { .. } | Kassan::GuardFlonum { .. } | Kassan::GuardNotRedefined { .. })));
+    let guards = k.f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Kassan::GuardFixnum { .. } | Kassan::GuardFlonum { .. } | Kassan::GuardNotRedefined { .. } | Kassan::GuardMethod { .. } | Kassan::NumToFloat { .. })));
     let (type_guards, redef_guards) = if guards {
         let cfg = Cfg::new(&k.f);
         (types::run(k, &cfg), redef::run(k, &cfg, patchable))
@@ -76,6 +76,7 @@ mod tests {
         blocks: Vec<BlockData<Kassan>>,
         pool: Vec<Value>,
         snaps: Vec<Snap>,
+        deps: Vec<(u32, u32)>,
     }
 
     fn v(n: u32) -> Value { Value(n) }
@@ -99,7 +100,7 @@ mod tests {
         }
         fn done(self, nv: u32) -> Kfunc {
             let f = Func { name: "t".to_string(), blocks: self.blocks, pool: self.pool, num_values: nv };
-            let k = Kfunc { f, snaps: self.snaps, reg: (0..nv).collect(), repr: vec![Repr::Word; nv as usize], nregs: nv, frame: nv, calls: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), yield_to: None, yields: Default::default() };
+            let k = Kfunc { f, snaps: self.snaps, reg: (0..nv).collect(), repr: vec![Repr::Word; nv as usize], nregs: nv, frame: nv, calls: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), deps: self.deps, yield_to: None, yields: Default::default() };
             assert_eq!(verify(&k), Ok(()), "{k}");
             k
         }
@@ -375,5 +376,56 @@ mod tests {
         let st = run(&mut k, true);
         assert_eq!(verify(&k), Ok(()), "{k}");
         assert_eq!((st.doubles, k.repr[3], k.repr[4], k.repr[10]), (2, Repr::Double, Repr::Word, Repr::Double), "{k}");
+    }
+
+    /// Builtins done as instructions (docs/jit-opt.md 10): one that leaves where the
+    /// builtin may raise stays when nothing reads it; a `num_to_float` of a value known to
+    /// be a Fixnum or a flonum is that one's conversion; a patch point covers the next ones
+    /// up to an effect.
+    #[test]
+    fn known_sends() {
+        use crate::jit::kassan::Unary;
+        let un = |op, dst, a, s| Kassan::FloatUn { op, dst: v(dst), a: v(a), state: v(s) };
+        let gm = |dep, s| Kassan::GuardMethod { dep, state: v(s) };
+        // v1: a number, v2: Math.  v4 = the double of v1; v5 = sqrt v4; [interp;] v6 = abs v5
+        // and v7 = to_i v5, which nothing reads
+        let build = |guard: u8, effect: bool| {
+            let mut t = T { deps: vec![(1, 2), (3, 4)], ..T::default() };
+            let s1 = t.snap(3, &[0, 1, 2]);
+            let mut insts = vec![s1, gm(0, 3), Kassan::GuardIs { v: v(2), bits: 0x2c, state: v(3) }];
+            match guard {
+                1 => insts.push(gfix(1, 3)),
+                2 => insts.push(gflo(1, 3)),
+                _ => {}
+            }
+            insts.extend([gm(1, 3), Kassan::NumToFloat { dst: v(4), v: v(1), state: v(3) }, un(Unary::Sqrt, 5, 4, 3)]);
+            if effect {
+                insts.push(t.interp(9, &[0]));
+            }
+            let s2 = t.snap(8, &[0, 5]);
+            insts.extend([s2, gm(0, 8), un(Unary::Abs, 6, 5, 8), Kassan::FloatToInt { dst: v(7), a: v(5), state: v(8) }]);
+            t.block(&[0, 1, 2], insts, Term::Return(v(0)));
+            t.done(10)
+        };
+        let (s, st) = opt(build(0, false), true);
+        assert!(s.contains("guard_method d0 @v3") && s.contains("guard_is v2, 0x2c @v3") && !s.contains("guard_method d1") && !s.contains("guard_method d0 @v8"), "{s}");
+        assert!(s.contains("v4 = num_to_float v1 @v3") && s.contains("v5 = float_sqrt v4 @v3") && !s.contains("float_abs") && s.contains("v7 = float_to_int v5 @v8"), "{s}");
+        assert!(s.contains("d0: class 1, :") && s.contains("d1: class 3, :"), "{s}");
+        assert_eq!((st.redef_guards, st.dead), (2, 1), "{s}");
+        let (s, st) = opt(build(0, true), true);
+        assert!(s.contains("guard_method d0 @v3") && s.contains("guard_method d0 @v8"), "{s}");
+        assert_eq!(st.redef_guards, 1, "{s}");
+        let (s, _) = opt(build(1, false), true);
+        assert!(s.contains("v4 = int_to_float v1 @v3") && !s.contains("num_to_float"), "{s}");
+        let (s, _) = opt(build(2, false), true);
+        assert!(s.contains("v4 = float_same v1 @v3") && !s.contains("num_to_float"), "{s}");
+        // nothing reads them: the pure ones go
+        let mut t = T::default();
+        let s1 = t.snap(3, &[0, 1, 2]);
+        let insts = vec![s1, gflo(1, 3), un(Unary::Sqrt, 4, 1, 3), un(Unary::Neg, 5, 1, 3), un(Unary::Same, 6, 1, 3), Kassan::FloatToInt { dst: v(7), a: v(1), state: v(3) }, Kassan::NumToFloat { dst: v(8), v: v(2), state: v(3) }];
+        t.block(&[0, 1, 2], insts, Term::Return(v(0)));
+        let (s, st) = opt(t.done(9), true);
+        assert!(s.contains("float_sqrt") && s.contains("float_to_int") && s.contains("num_to_float") && !s.contains("float_neg") && !s.contains("float_same"), "{s}");
+        assert_eq!(st.dead, 2, "{s}");
     }
 }

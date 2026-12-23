@@ -144,6 +144,10 @@ impl V<'_> {
                 self.float(*b)?;
                 Some(F64)
             }
+            Op::FSqrt(a) => {
+                self.float(*a)?;
+                Some(F64)
+            }
             Op::IntToFloat(a) | Op::BitsToFloat(a) => {
                 self.int(*a)?;
                 Some(F64)

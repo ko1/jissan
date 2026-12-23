@@ -60,8 +60,8 @@ print each result or exception (class, message, lines of the backtrace in the sc
 * Integer arithmetic around the Fixnum limits (`2**62`, `2**63`, `2**64`, overflow into
   Bignum, negative `/` and `%`, zero division, shifts by 0..70), Float (NaN, infinities,
   `-0.0`, values that are no flonum: the ends of the flonums' exponents, 2^-255 whose word
-  would be 0.0's, Integers past 2^53), `Math` (`sqrt` mostly; negative, Integer, Rational and
-  Bignum arguments), mixed Integer / Float, comparisons, `while` / `until` /
+  would be 0.0's, Integers past 2^53, the ends of `to_i`'s Fixnums at 2^62), `Math` (`sqrt` mostly; negative, Integer, Rational,
+  Bignum, NaN, infinite, subnormal and nil arguments; also by `include Math`, with no receiver), mixed Integer / Float, comparisons, `while` / `until` /
   `begin ... end while` / `loop`, nested, with `break` / `next`; loop counts on both sides of
   the JIT threshold (1..6, 28..36, 40..300).
 * Loops that turn Floats in locals (mandelbrot's inner loop; scalings that leave the flonums
@@ -93,7 +93,10 @@ print each result or exception (class, message, lines of the backtrace in the sc
   after compilation), once each: a function or method redefined, aliased, removed, undefined;
   `prepend` / `include` / `extend`; singleton methods; `freeze`; operators of Integer and Float
   redefined (wrapped and counted, replaced, undefined, prepended, restored); functions of
-  `Math` redefined (replaced, wrapped, undefined, prepended); methods added to
+  `Math` redefined (replaced, wrapped, undefined, prepended), the constant `Math` bound to
+  another module and back; `Float#abs` / `-@` / `to_i` / `to_f` / `==` / `!=` and
+  `Integer#to_f` more often than the other operators (the JIT has instructions for them,
+  docs/jit-opt.md 10); methods added to
   NilClass, String, Array, Object; other types and objects sent into integer sites.
 
 The programs end: every loop has a counter of its own with a literal bound, recursion a
