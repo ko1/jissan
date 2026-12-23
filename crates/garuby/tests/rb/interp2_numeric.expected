@@ -1,0 +1,18 @@
+["900719925474099.2", "900719925474099.2", true]
+["20.265579223632812", "20.265579223632812", true]
+["145220.53735351562", "145220.53735351562", true]
+["168454.66333007812", "168454.66333007812", true]
+["-20.265579223632812", "-20.265579223632812", true]
+["1.2345678901234567", "1.2345678901234567", true]
+["2.2250738585072014e-308", "2.2250738585072014e-308", true]
+["1.7976931348623157e+308", "1.7976931348623157e+308", true]
+["-0.0", "-0.0", true]
+[true, true, true, false]
+[0, 1, 0]
+[FloatDomainError, "NaN"]
+["can't convert 0+1i into Integer", "Complex#to_i"]
+["can't convert 0+1i into Float", "Complex#to_f"]
+(1+0i)
+nil
+[TypeError, "can't convert nil into Complex"]
+[ArgumentError, "expected true or false as exception: nil"]
