@@ -18,6 +18,7 @@ module JitFuzz
       r = Rng.new(seed ^ 0x5BD1E9955BD1E995)
       # (by the seed, not the weights: the other seeds' programs stay what they were)
       return new(seed, r).generate([:after_loop]) if seed % 25 == 18
+      return new(seed, r).generate([:shapes]) if seed % 25 == 3
       r.pct(PCT) ? new(seed, r).generate : nil
     end
 
@@ -1077,6 +1078,99 @@ module JitFuzz
         emit("$g = 0 if #{i} % 4 == 0")
         shown(i, "al#{@u}(#{i}, a)")
       end
+    end
+
+    # What changes the shape of the object `o` (or nothing it shows: `dup`, an assignment).
+    def shape_change(o)
+      pick("#{o}.instance_variable_set(:@n#{@r.int(3)}, $n)", "#{o}.remove_instance_variable(:@#{pick('a', 'b', 'c')})", "#{o}.freeze", "#{o}.freeze",
+           "#{o}.instance_eval { @a, @b = @b, @a }", "def #{o}.get0 = 50", "#{o}.singleton_class", "#{o}.grow($n)", "#{o}.grow($n)",
+           "#{o}.dup.instance_variable_set(:@m, 1)", "#{o}.clear", "$shapes[$n % 3].freeze", "$shapes[$n % 3].grow(2)", "GC.start")
+    end
+
+    # A statement of a method of the class of `shapes`; vs: its locals that are Integers.
+    def shape_stmt(depth, vs)
+      iv = -> { "@#{pick('a', 'b', 'c', 'd')}" }
+      n = -> { "(#{iv.call} || 0)" }
+      v = @r.pick(vs)
+      case @r.int(depth > 1 ? 13 : 18)
+      when 0..2 then emit("#{v} += #{n.call}")
+      when 3, 4 then emit("#{iv.call} = #{pick(v, '3', "#{v} + #{n.call}", 'nil')}")
+      when 5 then emit("#{iv.call} #{pick('+= 1', '||= 4', '= @arr.size')}")
+      when 6 then emit(pick("#{v} += @arr[#{pick('0', '1', "#{v} % 3", '9')}].to_i", "@arr[#{pick('0', '2')}] = #{v}", '@arr << 1', "#{v} += @arr.size", "@arr = #{pick('[1, 2]', '$bait || [3]')}"))
+      when 7 then emit("#{v} += #{pick('get0', 'get1', "set0(#{v})", 'both', 'o.get0', 'o.both', 'o.a.to_i', "o.set0(#{v})", 'rare', 'o.rare')}")
+      when 8 then emit("o.#{pick('a', 'b')} = #{pick(v, '6', 'nil')}")
+      when 9 then emit("#{v} += 1 if @f #{pick('<', '>', '+')} 1.0")
+      when 10, 11 then emit("$hook.call(#{pick('self', 'self', 'o')}) if $hook#{pick('', '', " && #{v}.odd?")}")
+      when 12 then emit("#{v} += K#{@u}")
+      when 13, 14 then block("if #{pick("#{v}.even?", "#{iv.call}", '$hook')}") { @r.range(1, 3).times { shape_stmt(depth + 1, vs) } }
+      when 15 then block("#{pick('2', '3', '[1, 2]')}.#{pick('times', 'each')} do |q|".then { |t| t.start_with?('[') ? t.sub('times', 'each') : t.sub('each', 'times') }) { @r.range(1, 3).times { shape_stmt(depth + 1, vs + ['q']) } }
+      when 16 then block('turns do |q|') { @r.range(1, 3).times { shape_stmt(depth + 1, vs + ['q']) } }
+      else
+        j = "j#{uid}"
+        emit("#{j} = 0")
+        block("while #{j} < #{@r.range(2, 5)}") do
+          @r.range(1, 4).times { shape_stmt(depth + 1, vs) }
+          emit("#{j} += 1")
+        end
+      end
+    end
+
+    # Methods that read and set variables of `self` and of another object, which may be the same
+    # one, with what changes a shape in between at a few of the calls (a hook, an operand with
+    # methods of its own): the tests of a shape that the JIT leaves out (docs/jit-opt.md 12).
+    def shapes
+      c = "S#{@u}"
+      emit("K#{@u} = 2")
+      emit('$hook = $bait = nil')
+      block("class #{c}") do
+        emit('attr_accessor :a, :b')
+        block('def initialize(k)') do
+          emit('@d = 1 if k == 1')
+          emit('@a = k; @b = 2; @c = 3; @arr = [1, 2, 3]')
+          emit("@f = #{pick('0.5', '1.5')}")
+          emit('@d = 4 if k == 2')
+        end
+        emit('def get0 = @a.to_i')
+        emit('def get1 = @c || 0')
+        emit('def both = (@a || 1) + (@b || 1)')
+        block('def set0(x)') { emit("@#{pick('a', 'b', 'c')} = x"); emit('x') }
+        block('def rare') { emit('@b = (@b || 0) + 1'); emit('$hook.call(self) if $hook'); emit('@b || 0') }
+        block('def turns') { emit('yield 1'); emit('@c = 1'); emit('yield @c || 5') }
+        emit('def clear = instance_variables.each { |v| remove_instance_variable(v) if v != :@arr && v != :@f }')
+        block('def grow(k)') { 7.times { |i| emit("@g#{i} = k if k > #{i}") } }
+        @r.range(1, 3).times do |m|
+          block("def go#{m}(o, x)") do
+            emit('y = x')
+            @r.range(3, 9).times { shape_stmt(0, %w[x y]) }
+            emit('x + y')
+          end
+        end
+        emit("def show = instance_variables.map { |v| \"\#{v}\" + __iv(instance_variable_get(v)) }.join(' ')")
+      end
+      gos = @out.reverse.take_while { |l| !l.start_with?('class') }.filter_map { |l| l[/def (go\d)/, 1] }.uniq
+      block("class Bait#{@u}") do
+        emit("def [](i) = ($hook&.call($cur); 1)")
+        emit("def []=(i, x)")
+        emit("  $hook&.call($cur)")
+        emit('end')
+        emit("def <<(x) = ($hook&.call($cur); self)")
+        emit("def size = ($hook&.call($cur); 2)")
+      end
+      emit("$hooks = [#{Array.new(3) { "proc { |t| #{shape_change('t')} }" }.join(', ')}]")
+      emit("$mk = -> { $shapes = [#{c}.new(0), #{c}.new(#{pick('0', '0', '1')}), #{c}.new(#{pick('0', '2')})] }")
+      emit('$mk.call')
+      ats = Array.new(3) { @r.pick(AT) }
+      again = @r.range(3, 11)
+      drive do |i|
+        emit("$mk.call if #{i} % #{again} == 0")
+        emit("$cur = $shapes[#{pick('0', '0', "#{i} % 2", "#{i} % 3")}]")
+        emit("$hook = #{i} % #{again} == #{again - 1} || #{i} == #{ats[0]} ? $hooks[#{i} % 3] : nil")
+        emit("$bait = #{i} % #{again} == #{again - 2} || #{i} == #{ats[1]} ? Bait#{@u}.new : nil")
+        emit('$cur.instance_variable_set(:@arr, $bait) if $bait && !$cur.frozen?')
+        gos.each { |g| shown(i, "$cur.#{g}($shapes[#{pick('0', '1', "#{i} % 3")}], #{i} % 5)") }
+        emit("puts $cur.show if $hook || #{i} % 7 == 0")
+      end
+      emit('$hook = $bait = nil')
     end
 
     def mixins
