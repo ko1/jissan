@@ -93,6 +93,7 @@ fn int_to_f_basic(vm: &mut Vm) -> bool {
 /// Argument `i` as a double (CRuby's `rb_num_to_dbl`).
 #[inline]
 fn dbl(vm: &mut Vm, a: &Args, i: usize) -> Result<f64> {
+    gc_point!(vm);
     let v = vm.arg(a, i);
     if v.is_flonum() {
         return Ok(v.as_flonum());

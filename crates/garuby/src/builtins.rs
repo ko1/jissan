@@ -1559,6 +1559,7 @@ fn string(vm: &mut Vm) {
     });
     // byteslice(start, len) / byteslice(start) / byteslice(range); the pieces are not checked as characters.
     vm.def(string, "byteslice", -1, |vm, a| {
+        Vm::check_args(&a, 1, 2)?;
         let n = vm.string_bytes(vm.recv(&a)).unwrap().len() as i64;
         let fix = |v: Value| if v.is_fixnum() { Ok(v.as_fixnum()) } else { err(ClassId::TYPE_ERROR, "no implicit conversion into Integer") };
         let a0 = vm.arg(&a, 0);
@@ -1780,6 +1781,7 @@ fn string_aref(vm: &mut Vm, a: Args) -> Result {
 
 /// String#ljust / rjust / center: pad on the left, the right or both to `width` characters.
 fn pad(vm: &mut Vm, a: &Args, left: bool, right: bool) -> Result {
+    Vm::check_args(a, 1, 2)?;
     let width = int_at(vm, a, 0)?;
     let fill: Vec<char> = if a.argc > 1 { str_at(vm, a, 1)?.chars().collect() } else { vec![' '] };
     if fill.is_empty() {
@@ -2175,7 +2177,7 @@ fn backtrace_location(vm: &mut Vm) {
         let k = Value::symbol(vm.name_arg(&a, 0)?);
         let (v, h) = (vm.arg(&a, 1), vm.get_ivar(vm.recv(&a), intern("@__locals")));
         vm.hash_set(h, k, v, a.top())?;
-        Ok(v)
+        Ok(vm.arg(&a, 1))
     });
     let bt = vm.new_class(thread, intern("Backtrace"), Some(ClassId::OBJECT), false);
     let loc = vm.new_class(bt, intern("Location"), Some(ClassId::OBJECT), false);
@@ -3477,6 +3479,7 @@ fn rational_load(vm: &mut Vm, a: &Args, name: &str) -> Result {
 
 /// `rb_check_funcall` on an argument. Read the call's values again after the response checks.
 pub(crate) fn check_funcall_arg<const N: usize>(vm: &mut Vm, a: &Args, i: usize, name: &str, argv: impl Fn(&Vm) -> [Value; N]) -> Result<Option<Value>> {
+    gc_point!(vm);
     let mid = intern(name);
     let call = |vm: &mut Vm| vm.send(vm.arg(a, i), mid, &argv(vm), a.top());
     let class = vm.class_of(vm.arg(a, i));
@@ -4272,6 +4275,7 @@ fn key_cmp(vm: &mut Vm, a: &Args, i: usize, j: usize) -> Result<i64> {
 
 /// `rb_to_int` for an argument, including Float's `to_int`.
 fn to_int_arg(vm: &mut Vm, a: &Args, i: usize) -> Result {
+    gc_point!(vm);
     let v = vm.arg(a, i);
     if vm.is_integer(v) {
         return Ok(v);
@@ -4292,6 +4296,7 @@ fn to_int_arg(vm: &mut Vm, a: &Args, i: usize) -> Result {
 /// `NUM2LONG` converts a Float directly and calls `to_int` for other non-Integers.
 #[inline]
 pub(crate) fn num2long(vm: &mut Vm, a: &Args, i: usize) -> Result<i64> {
+    gc_point!(vm);
     let v = vm.arg(a, i);
     if v.is_fixnum() {
         return Ok(v.as_fixnum());
@@ -4334,6 +4339,7 @@ pub(crate) fn num2int(vm: &mut Vm, a: &Args, i: usize) -> Result<i32> {
 
 /// An Integer argument as a fixnum, with `to_int` (CRuby's NUM2LONG).  A conversion can call Ruby: read the receiver and other arguments again afterwards.
 pub(crate) fn int_at(vm: &mut Vm, a: &Args, i: usize) -> Result<i64> {
+    gc_point!(vm);
     let x = vm.arg(a, i);
     if x.is_fixnum() {
         return Ok(x.as_fixnum());
@@ -4392,6 +4398,7 @@ pub(crate) fn str_at(vm: &mut Vm, a: &Args, i: usize) -> Result<String> {
 
 /// The bytes of argument `i`, a String or what has `to_str` (a TypeError otherwise).
 pub(crate) fn str_bytes_at(vm: &mut Vm, a: &Args, i: usize) -> Result<Vec<u8>> {
+    gc_point!(vm);
     let x = if vm.string_bytes(vm.arg(a, i)).is_some() { vm.arg(a, i) } else { implicit(vm, a, i, "to_str", "String")? };
     Ok(vm.string_bytes(x).unwrap().to_vec())
 }
@@ -4413,6 +4420,7 @@ pub(crate) fn check_string_arg(vm: &mut Vm, a: &Args, i: usize) -> Result<Option
 }
 
 pub(crate) fn implicit(vm: &mut Vm, a: &Args, i: usize, name: &str, target: &str) -> Result {
+    gc_point!(vm);
     let x = vm.arg(a, i);
     let is = |vm: &Vm, v: Value| match target {
         "Integer" => vm.is_integer(v),
@@ -4594,6 +4602,7 @@ fn puts(vm: &mut Vm, x: Value, top: usize) -> Result<()> {
 
 /// `v.to_s` as a String object (`#<Foo>` if `to_s` does not give a String).
 pub(crate) fn to_s(vm: &mut Vm, v: Value, top: usize) -> Result {
+    gc_point!(vm, v);
     if vm.string_bytes(v).is_some() {
         return Ok(v);
     }

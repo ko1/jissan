@@ -145,6 +145,7 @@ impl<'p> Vm<'p> {
         let (base, pushed, blk) = (f.base as usize, f.flags & PUSHED != 0, f.blk);
         f.flags |= NATIVE;
         let outer = std::mem::replace(&mut self.ec.sp, base + code.frame as usize);
+        gc_point!(self);
         self.jit.ran[4] += 1;
         let r = match self.jit.entries.get(at) {
             Some(e) => {
@@ -269,6 +270,7 @@ impl<'p> Vm<'p> {
             self.jit.ran[5] += 1;
             let frame = self.ec.frames[c.depth..].as_ptr() as usize;
             let outer = std::mem::replace(&mut self.ec.sp, c.sp);
+            gc_point!(self);
             let r = if c.limit != 0 {
                 let limit = std::mem::replace(&mut self.ec.jit_limit, c.limit);
                 let r = enter::call(self, c.body, regs, frame);
@@ -408,6 +410,7 @@ impl<'p> Vm<'p> {
             }
             None => self.ec.frames.len(),
         };
+        gc_point!(self);
         let r = self.slow_op(code, base, pc);
         self.jit_done(r, depth)
     }
@@ -463,6 +466,7 @@ impl<'p> Vm<'p> {
             self.jit_fill(depth);
             self.ec.frames[depth - 1].pc = pc as u32;
         }
+        gc_point!(self);
         let r = match K {
             DIRECT_SEND => self.send_op(code, base, top, pc),
             DIRECT_LTLT => self.opt_ltlt(code, base, top, pc),
@@ -586,6 +590,7 @@ impl<'p> Vm<'p> {
         self.jit.ran[4] += 1;
         let record = self.ec.frames[depth..].as_ptr() as usize;
         let outer = std::mem::replace(&mut self.ec.sp, sp);
+        gc_point!(self);
         let x = if limit != 0 {
             let limit = std::mem::replace(&mut self.ec.jit_limit, limit);
             let x = enter::call(self, body, regs, record);
@@ -741,6 +746,8 @@ impl<'p> Vm<'p> {
         self.ec.frames[depth - 1].pc = at as u32;
         let f = Frame { func: br.func, base: top as u32, pc: 0, dst: 0, blk: br.outer, own: h, cref: br.cref, flags: ENTRY | NATIVE, method: br.method.unwrap_or((NO_CLASS, Sym(0))), home: br.home };
         self.ec.frames.push(f);
+        #[cfg(any(debug_assertions, feature = "gc_check"))]
+        self.gc_point_frame(depth);
         self.jit.entries[entry].body as u64
     }
 
@@ -1044,6 +1051,9 @@ impl<'p> Vm<'p> {
         let first = e.moves as usize + e.len as usize;
         for i in first..first + e.doubles as usize {
             let m = self.jit.exit_moves[i];
+            // (a flonum allocates nothing: a checking build collects here for it too)
+            #[cfg(any(debug_assertions, feature = "gc_check"))]
+            self.gc_point_frame(at);
             debug_assert!(!self.jit.exit_moves[first..i].iter().any(|o| o.same_place(&m)), "one double in two registers");
             let d = f64::from_bits(self.jit.read_place(m, saved, |_| unreachable!("a double in a register of the frame")));
             let v = match Value::flonum(d) {

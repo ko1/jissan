@@ -1241,10 +1241,12 @@ pub fn define(vm: &mut Vm) {
         Ok(Value::bool(do_match(vm, &prog, s, from)?.0 != Value::NIL))
     });
     vm.def(re, "match", -1, |vm, a| {
+        Vm::check_args(&a, 1, 2)?;
         let Some((prog, s, from)) = match_args(vm, &a, true, Some(1))? else { return Ok(Value::NIL) };
         Ok(do_match(vm, &prog, s, from)?.0)
     });
     vm.def(re, "match?", -1, |vm, a| {
+        Vm::check_args(&a, 1, 2)?;
         let (r, x) = (vm.recv(&a), vm.arg(&a, 0));
         let (prog, _) = regexp_of(vm, r).unwrap();
         let Some(s) = subject(vm, x)? else { return Ok(Value::FALSE) };
@@ -1272,10 +1274,12 @@ pub fn define(vm: &mut Vm) {
         Ok(Value::fixnum(char_index(s, start) as i64).unwrap())
     });
     vm.def(string, "match", -1, |vm, a| {
+        Vm::check_args(&a, 1, 2)?;
         let Some((prog, s, from)) = match_args(vm, &a, false, Some(1))? else { return Ok(Value::NIL) };
         Ok(do_match(vm, &prog, s, from)?.0)
     });
     vm.def(string, "match?", -1, |vm, a| {
+        Vm::check_args(&a, 1, 2)?;
         let x = vm.arg(&a, 0);
         let prog = match regexp_of(vm, x) {
             Some((p, _)) => p,

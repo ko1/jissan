@@ -125,6 +125,7 @@ impl Vm<'_> {
 
     /// The hash of a key, as `Hash` uses it (and `#hash` returns).
     pub(crate) fn key_hash(&mut self, k: Value, top: usize) -> Result<u64> {
+        gc_point!(self, k);
         // A Float by its value, -0.0 as 0.0 (they are eql?).
         if let Some(d) = self.float_of(k) {
             return Ok(mix((d + 0.0).to_bits()));
@@ -245,6 +246,7 @@ impl Vm<'_> {
 
     /// `a.eql?(b)` as `Hash` compares keys.
     pub(crate) fn key_eql(&mut self, a: Value, b: Value, top: usize) -> Result<bool> {
+        gc_point!(self, a, b);
         if a == b {
             return Ok(true);
         }
@@ -352,6 +354,7 @@ impl Vm<'_> {
     fn identity_hash(&self, k: Value) -> u64 { if k.is_object() { mix(self.heap.identity(k) as u64) } else { mix(k.raw()) } }
 
     fn hash_find_rooted(&mut self, rh: usize, rk: usize, top: usize) -> Result<Option<usize>> {
+        gc_point!(self);
         if self.hash(self.root(rh)).unwrap().identity {
             let k = self.root(rk);
             let kh = self.identity_hash(k);
