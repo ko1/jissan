@@ -857,6 +857,7 @@ impl Lower<'_> {
             }
             Kassan::FloatOrInterp { op, bop, dst, a, b: y, inst, uses } => self.float_or_interp(op, bop, dst, a, y, inst, uses.get(&self.k.f.pool))?,
             Kassan::Call { dst, call, inst, uses, state } => self.call(dst, call, inst, uses.get(&self.k.f.pool), state)?,
+            Kassan::Attr { dst, recv, arg, site, inst, uses, state } => self.attr(dst, recv, arg, site, inst, uses.get(&self.k.f.pool), state)?,
             Kassan::Interp { dst, inst, uses } => self.interp(b, dst, inst, uses.get(&self.k.f.pool))?,
         }
         Ok(None)

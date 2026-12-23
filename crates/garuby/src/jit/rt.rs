@@ -1270,6 +1270,7 @@ impl<'p> Vm<'p> {
         }
         let (mut callees, mut twice) = (std::collections::HashMap::new(), Vec::new());
         let mut attrs = std::collections::HashMap::new();
+        let mut attr_sites = std::collections::HashMap::new();
         let mut builtins = std::collections::HashSet::new();
         let base = self.cur().base as usize;
         let class = self.class_of(self.ec.regs[base]);
@@ -1308,10 +1309,22 @@ impl<'p> Vm<'p> {
                 // `send_slow`'s plain call of an `attr_*` method.
                 let st = self.sites[site as usize];
                 if matches!(st.block, SiteBlock::None) && !st.splat && !st.kw {
-                    match (c.method, st.args.get(&code.pool)) {
-                        (Method::AttrReader(_), []) => drop(attrs.insert(site, (false, 0))),
-                        (Method::AttrWriter(_), [a]) => drop(attrs.insert(site, (true, a.index() as u32))),
-                        _ => {}
+                    let writer = match (c.method, st.args.get(&code.pool)) {
+                        (Method::AttrReader(_), []) => {
+                            attrs.insert(site, (false, 0));
+                            Some(false)
+                        }
+                        (Method::AttrWriter(_), [a]) => {
+                            attrs.insert(site, (true, a.index() as u32));
+                            Some(true)
+                        }
+                        _ => None,
+                    };
+                    // The variable in line (`Kassan::Attr`): the cache's shape and slot (16 bits:
+                    // all ones, none; the top bit, out of line until the next collection).
+                    let (shape, slot) = (c.args & !crate::heap::SHAPE_EXT, (c.nargs != u16::MAX).then_some((c.nargs & 0x7fff) as u32));
+                    if let Some(writer) = writer && self.jit.opts.heap && c.args != crate::shape::NO_SHAPE && shape & crate::heap::SHAPE_SIDE == 0 && !(writer && (slot.is_none() || crate::shape::is_frozen(shape))) {
+                        attr_sites.insert(site, crate::jit::kassan::AttrSite { class: c.class.0, name: st.mid.0, shape, slot, writer });
                     }
                 }
             }
@@ -1322,7 +1335,7 @@ impl<'p> Vm<'p> {
         // (the classes of immediates: of numbers, of nil, true, false and Symbols, and those of classes)
         let this = self.ec.regs[base];
         let self_heap = this.is_object() && !matches!(class, ClassId::INTEGER | ClassId::FLOAT | ClassId::NIL_CLASS | ClassId::TRUE_CLASS | ClassId::FALSE_CLASS | ClassId::SYMBOL | ClassId::CLASS | ClassId::MODULE) && self.classes[class.0 as usize].attached.is_none();
-        Some(crate::jit::build::Sites { callees, self_class, self_heap, attrs, builtins, yield_to, yields })
+        Some(crate::jit::build::Sites { callees, self_class, self_heap, attr_sites, attrs, builtins, yield_to, yields })
     }
 
     /// What the plain `yield`s of `code` may call natively without asking (docs/jit.md 5.10):

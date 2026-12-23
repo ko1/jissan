@@ -96,6 +96,7 @@ struct Build<'a> {
     /// What the sends may call natively.
     sites: &'a Sites,
     calls: Vec<Callee>,
+    attr_sites: Vec<super::kassan::AttrSite>,
     /// A `Call` takes `self` to be of `Sites::self_class`.
     spec: bool,
     /// The body of a loop (docs/jit.md 5.11): what the entry's parameters are in the frame
@@ -115,6 +116,8 @@ pub struct Sites {
     pub self_class: Option<u32>,
     /// `self` in that frame is a heap object, and no value of its class is an immediate.
     pub self_heap: bool,
+    /// By send site: what an `Attr` of it assumes (`Vm::jit_sites`).
+    pub attr_sites: std::collections::HashMap<u32, super::kassan::AttrSite>,
     /// `Kfunc::attrs`.
     pub attrs: std::collections::HashMap<u32, (bool, u32)>,
     /// `Kfunc::builtins`.
@@ -351,6 +354,14 @@ impl Build<'_> {
                 let uses: Vec<Value> = std::iter::once(recv).chain(args.get(&self.func.pool).iter().copied()).collect();
                 out.push(Kassan::Call { dst, call, inst: n as u32, uses: self.list(&uses), state });
             }
+            // An `attr_*` method with its variable in line; the interpreter's send otherwise.
+            Insn::Send { dst, recv, args, .. } if pc != NO_PC && let Op::Send(_, _, site) = self.code.ops[pc as usize].get() && let Some(a) = self.sites.attr_sites.get(&site).copied() => {
+                let state = self.snapshot(pc, out);
+                let Kassan::Interp { inst: i, uses, .. } = self.interp(inst, n)? else { unreachable!("an interp") };
+                let arg = if a.writer { args.get(&self.func.pool)[0] } else { recv };
+                self.attr_sites.push(a);
+                out.push(Kassan::Attr { dst, recv, arg, site: self.attr_sites.len() as u32 - 1, inst: i, uses, state });
+            }
             _ => out.push(self.interp(inst, n)?),
         }
         Ok(())
@@ -543,6 +554,7 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
         edge_snaps: Vec::new(),
         sites,
         calls: Vec::new(),
+        attr_sites: Vec::new(),
         spec: false,
         seeds: osr.map_or(&[], |o| o.1),
         leave_snaps: Vec::new(),
@@ -676,5 +688,5 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
     // Its instance variables in line need no test of `self` if the body assumes the class.
     let self_heap = sites.self_heap && sites.self_class.is_some() && code.ops.iter().any(|o| matches!(o.get().unfused(), Op::GetInstanceVariable(..) | Op::SetInstanceVariable(..)));
     let self_class = sites.self_class.filter(|_| b.spec || self_heap);
-    Ok((Kfunc { f, snaps: b.snaps, reg, nregs: code.nregs, frame: code.frame, calls: b.calls, self_class, self_heap, attrs: sites.attrs.clone(), builtins: sites.builtins.clone(), yield_to: sites.yield_to, yields: sites.yields.clone() }, b.assumed))
+    Ok((Kfunc { f, snaps: b.snaps, reg, nregs: code.nregs, frame: code.frame, calls: b.calls, attr_sites: b.attr_sites, self_class, self_heap, attrs: sites.attrs.clone(), builtins: sites.builtins.clone(), yield_to: sites.yield_to, yields: sites.yields.clone() }, b.assumed))
 }

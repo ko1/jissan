@@ -315,6 +315,14 @@ impl Lower<'_> {
                 ends.push((self.cur, Some(v.into())));
             }
         }
+        self.join(ends, slow, dst, inst, uses)?;
+        Ok(true)
+    }
+
+    /// The paths in line (`ends`: where each ends, with the op's value) and the op's other
+    /// path, made here in `slow`, join.
+    fn join(&mut self, ends: Vec<(Block, Option<Opnd>)>, slow: Block, dst: Option<Value>, inst: u32, uses: &[Value]) -> Result<(), String> {
+        let used = dst.filter(|d| self.uses[d.index()] > 0);
         self.cur = slow;
         self.interp_plain(slow, dst, inst, uses)?;
         let (slow, join) = (self.cur, self.f.block());
@@ -335,7 +343,43 @@ impl Lower<'_> {
             }
         }
         self.cur = join;
-        Ok(true)
+        Ok(())
+    }
+
+    /// `Attr`: the patch point; then, if the receiver's first word is the class and the shape
+    /// the site's cache had, the load or the store.  Else the send as `Interp` does it.
+    pub(super) fn attr(&mut self, dst: Value, recv: Value, arg: Value, site: u32, inst: u32, uses: &[Value], state: Value) -> Result<(), String> {
+        const _: () = assert!(OFF_CLASS == 0 && OFF_SHAPE == 4);
+        let a = self.k.attr_sites[site as usize];
+        let e = self.exit(state)?;
+        self.stress(self.cur, e);
+        self.f.effect(self.cur, Op::PatchPoint(e));
+        let (r, x) = (self.opnd(recv)?, self.opnd(arg)?);
+        if !matches!(r, Opnd::Val(_)) {
+            return self.interp_plain(self.cur, Some(dst), inst, uses);
+        }
+        let slow = self.f.block();
+        self.f.set_cold(slow);
+        if self.stress {
+            let r = self.f.ins(self.cur, Op::CallRt { helper: self.h.stress, args: vec![Pin::Vm.into()] });
+            self.must(Test::Cmp(Cond::Eq, r.into(), Opnd::Imm(0)), Fail::To(slow));
+        }
+        if !(self.k.self_heap && self.this == Some(r)) {
+            self.must_object(r, slow);
+        }
+        let w = self.load(Mem::new(r, 0), Width::W64);
+        let word = ((a.shape as u64) << 32 | a.class as u64) as i64;
+        self.must(Test::Cmp(Cond::Eq, w.into(), Opnd::Imm(word)), Fail::To(slow));
+        let v = match (a.writer, a.slot) {
+            (false, None) => Opnd::Imm(V::NIL.raw() as i64),
+            (false, Some(i)) => self.load(Mem::new(r, (OFF_SLOTS + 8 * i as usize) as i32), Width::W64).into(),
+            (true, Some(i)) => {
+                self.heap_store(Mem::new(r, (OFF_SLOTS + 8 * i as usize) as i32), x);
+                x
+            }
+            (true, None) => return Err("an attr_writer without a slot".to_string()),
+        };
+        self.join(vec![(self.cur, Some(v))], slow, Some(dst), inst, uses)
     }
 
     /// `self` (`s`) has the shape word `shape`, or `slow`.  A body that assumes `self`'s
