@@ -318,6 +318,7 @@ pub(crate) fn load_source(vm: &mut Vm, path: &str, src: &[u8], top: usize) -> Re
     let unit = match compile_unit(&mut vm.compile, &pr, file, path, TOP_REQUIRED) {
         Ok(u) => u,
         Err(e) if e.too_deep => return err(ClassId::SYSTEM_STACK_ERROR, e.msg),
+        Err(e) if e.syntax => return err(ClassId::SYNTAX_ERROR, format!("{path}:{}: syntax error found\n{}", e.line, e.msg)),
         Err(e) => {
             vm.out.flush().ok();
             eprintln!("{path}:{}: {}", e.line, e.msg);

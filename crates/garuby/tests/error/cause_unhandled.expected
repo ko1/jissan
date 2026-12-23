@@ -1,0 +1,2 @@
+cause_unhandled.rb:4:in '<main>': unhandled exception
+cause_unhandled.rb:2:in '<main>': x (RuntimeError)

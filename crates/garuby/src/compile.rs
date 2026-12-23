@@ -192,6 +192,8 @@ pub struct CompileError {
     pub msg: String,
     /// The nesting ran into `CompileState::native_floor`: the caller raises SystemStackError.
     pub too_deep: bool,
+    /// The program is wrong (a SyntaxError), not only unsupported.
+    pub syntax: bool,
 }
 
 type Result<T> = std::result::Result<T, CompileError>;
@@ -221,7 +223,7 @@ pub const TOP_REQUIRED: &str = "<top (required)>";
 pub fn compile_unit(st: &mut CompileState, pr: &ParseResult, file: u32, path: &str, label: &str) -> Result<Unit> {
     // `name` assumes UTF-8 names (the source encoding is not kept); refuse others here, not with a panic
     if file != PRELUDE && pr.constants.iter().any(|b| std::str::from_utf8(b).is_err()) {
-        return Err(CompileError { too_deep: false, line: 1, msg: "not supported yet: a name that is not UTF-8 (source encoding)".into() });
+        return Err(CompileError { too_deep: false, syntax: false, line: 1, msg: "not supported yet: a name that is not UTF-8 (source encoding)".into() });
     }
     let first_string = st.strings.len() as u32;
     let mut c = Compiler::new(st, pr, file);
@@ -278,7 +280,7 @@ fn hidden_name(c: Cst) -> Option<&'static str> {
 /// (0: the top level runs in the Binding's).
 pub fn compile_eval(st: &mut CompileState, pr: &ParseResult, file: u32, path: &str, outer: &EvalOuter) -> Result<(Unit, u32)> {
     if pr.constants.iter().any(|b| std::str::from_utf8(b).is_err()) {
-        return Err(CompileError { too_deep: false, line: 1, msg: "not supported yet: a name that is not UTF-8 (source encoding)".into() });
+        return Err(CompileError { too_deep: false, syntax: false, line: 1, msg: "not supported yet: a name that is not UTF-8 (source encoding)".into() });
     }
     let first_string = st.strings.len() as u32;
     let mut c = Compiler::new(st, pr, file);
@@ -614,7 +616,7 @@ impl Cx<'_> {
 
 impl<'a> Compiler<'a> {
     fn unsupported<T>(&self, n: &Node, what: &str) -> Result<T> {
-        Err(CompileError { too_deep: false, line: self.pr.line_of(n.loc.start), msg: format!("not supported yet: {what}") })
+        Err(CompileError { too_deep: false, syntax: false, line: self.pr.line_of(n.loc.start), msg: format!("not supported yet: {what}") })
     }
 
     fn name(&self, c: Cst) -> &'a str { std::str::from_utf8(&self.pr.constants[c as usize]).expect("a name that is not UTF-8") }
@@ -1086,7 +1088,7 @@ impl<'a> Compiler<'a> {
     /// The method's parameter `name` for `super` without arguments (in an eval: not in a register).
     fn zsuper_loc(&self, cx: &Cx, name: Cst) -> Result<Loc> {
         if self.eval_regs.first().is_some_and(|r| r.contains(&name)) {
-            return Err(CompileError { too_deep: false, line: 0, msg: self.in_register(name) });
+            return Err(CompileError { too_deep: false, syntax: false, line: 0, msg: self.in_register(name) });
         }
         Ok(self.param_loc(cx, name))
     }
@@ -1103,7 +1105,7 @@ impl<'a> Compiler<'a> {
         } else {
             match (0..self.envs.len()).rev().find(|&s| self.envs[s].contains_key(&name)) {
                 Some(scope) => self.var_in(cx, scope, name),
-                None if self.eval_regs.iter().any(|r| r.contains(&name)) => return Err(CompileError { too_deep: false, line: 0, msg: self.in_register(name) }),
+                None if self.eval_regs.iter().any(|r| r.contains(&name)) => return Err(CompileError { too_deep: false, syntax: false, line: 0, msg: self.in_register(name) }),
                 None => return self.unsupported(n, "an anonymous parameter outside of the method that has it"),
             }
         };
@@ -1161,7 +1163,7 @@ impl<'a> Compiler<'a> {
             return self.unsupported(n, "a variable of a scope outside of the method");
         };
         if self.eval_regs.get(scope).is_some_and(|r| r.contains(&name)) {
-            return Err(CompileError { too_deep: false, line: 0, msg: self.in_register(name) });
+            return Err(CompileError { too_deep: false, syntax: false, line: 0, msg: self.in_register(name) });
         }
         Ok(self.var_in(cx, scope, name))
     }
@@ -1627,7 +1629,7 @@ impl<'a> Compiler<'a> {
     #[cold]
     #[inline(never)]
     fn too_deep<T>(&self, n: &Node) -> Result<T> {
-        Err(CompileError { line: self.pr.line_of(n.loc.start), msg: "stack level too deep".into(), too_deep: true })
+        Err(CompileError { line: self.pr.line_of(n.loc.start), msg: "stack level too deep".into(), too_deep: true, syntax: false })
     }
 
     /// Compiles `n`; its instructions get its line.
@@ -2231,7 +2233,9 @@ impl<'a> Compiler<'a> {
                 Ok(cx.nil())
             }
             Kind::RetryNode => {
-                let Some((body, ensures)) = cx.retry else { return self.unsupported(n, "retry outside of a rescue clause") };
+                let Some((body, ensures)) = cx.retry else {
+                    return Err(CompileError { too_deep: false, syntax: true, line: self.pr.line_of(n.loc.start), msg: "Invalid retry without rescue".into() });
+                };
                 self.run_ensures(cx, ensures)?;
                 cx.b.jump(body);
                 cx.dead_block();
@@ -3397,7 +3401,7 @@ impl<'a> Compiler<'a> {
             let handlers = cx.handlers.split_off(e.handlers);
             let loops = cx.loops.split_off(e.loops);
             let r = match e.body {
-                EnsureBody::Clause(body) => self.opt(cx, body).map(|_| ()),
+                EnsureBody::Clause(body) => self.without_retry(cx, |this, cx| this.opt(cx, body)).map(|_| ()),
                 EnsureBody::Errinfo(old) => {
                     cx.push(Insn::SetGlobal(errinfo_sym(), old));
                     Ok(())
@@ -3425,15 +3429,23 @@ impl<'a> Compiler<'a> {
         cx.ensures.pop();
         let v = v?;
         // No exception: the clause, then on with the value of the body.
-        self.opt(cx, ensure_body)?;
+        self.without_retry(cx, |this, cx| this.opt(cx, ensure_body))?;
         let after = cx.b.current();
         // An exception: the clause, with the exception as `$!`, then the exception again.
         cx.b.seal(handler);
         cx.b.switch_to(handler);
-        self.with_errinfo(cx, exc, |this, cx| this.opt(cx, ensure_body))?;
+        self.without_retry(cx, |this, cx| this.with_errinfo(cx, exc, |this, cx| this.opt(cx, ensure_body)))?;
         cx.reraise(exc);
         cx.b.switch_to(after);
         Ok(v)
+    }
+
+    /// An `ensure` clause, where the `retry` of a `rescue` around it is a SyntaxError.
+    fn without_retry(&mut self, cx: &mut Cx<'a>, body: impl FnOnce(&mut Self, &mut Cx<'a>) -> Result<Value>) -> Result<Value> {
+        let retry = cx.retry.take();
+        let v = body(self, cx);
+        cx.retry = retry;
+        v
     }
 
     /// `body`, a `rescue` clause of `exc` (or an `ensure` clause run for it), with `exc` as `$!`.
@@ -3483,6 +3495,24 @@ impl<'a> Compiler<'a> {
         cx.b.seal(handler);
         cx.b.switch_to(handler);
         let outer_retry = cx.retry.replace((start, cx.ensures.len()));
+        // A `break`, `return` or `throw` that passes is no exception: the classes are not
+        // evaluated for it, nor asked.
+        let mut listed = Some(rescue);
+        while let Some(c) = listed {
+            let Kind::RescueNode { exceptions, subsequent, .. } = &c.kind else { break };
+            if !exceptions.is_empty() {
+                let is_jump = cx.ins(|dst| Insn::CheckMatch { dst, target: exc, pattern: exc, kind: CheckMatchType::Jump });
+                let (pass, exception) = (cx.b.new_block(), cx.b.new_block());
+                cx.b.branch(is_jump, pass, exception);
+                cx.b.seal(pass);
+                cx.b.seal(exception);
+                cx.b.switch_to(pass);
+                cx.reraise(exc);
+                cx.b.switch_to(exception);
+                break;
+            }
+            listed = subsequent.as_deref();
+        }
         let mut clause = Some(rescue);
         while let Some(c) = clause {
             let Kind::RescueNode { exceptions, reference, statements, subsequent } = &c.kind else { return self.unsupported(c, pa::kind_name(&c.kind)) };

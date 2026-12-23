@@ -145,28 +145,36 @@ fn main() {
         if let Some(code) = e.exit_status {
             exit(code);
         }
-        // As CRuby prints it: the innermost frame with the message, then the callers, the
-        // middle of a long backtrace left out.
-        let first = e.backtrace.first().cloned().unwrap_or_else(|| file.clone());
-        let mut out = if e.msg.is_empty() && e.class == "RuntimeError" { format!("{first}: unhandled exception") } else { {
-            // CRuby puts "(Class)" after the first line of a multi-line message.
-            let (line1, more) = e.msg.split_once('\n').unwrap_or((&e.msg, ""));
-            let more = more.strip_suffix('\n').unwrap_or(more);
-            if more.is_empty() { format!("{first}: {line1} ({})", e.class) } else { format!("{first}: {line1} ({})\n{more}", e.class) }
-        } };
-        let rest = e.backtrace.get(1..).unwrap_or(&[]);
-        let (head, tail) = if rest.len() > 12 { (&rest[..8], &rest[rest.len() - 4..]) } else { (rest, &rest[..0]) };
-        for b in head {
-            out += &format!("\n\tfrom {b}");
-        }
-        if !tail.is_empty() {
-            out += &format!("\n\t ... {} levels...", rest.len() - 12);
-            for b in tail {
-                out += &format!("\n\tfrom {b}");
-            }
-        }
+        let causes = e.causes.iter().map(|c| "\n".to_string() + &printed(c, &file));
+        let out: String = std::iter::once(printed(&e, &file)).chain(causes).collect();
         die(&out);
     }
+}
+
+/// As CRuby prints it: the innermost frame with the message, then the callers, the middle of a
+/// SystemStackError's long backtrace left out.
+fn printed(e: &garuby::vm::Uncaught, file: &str) -> String {
+    let first = e.backtrace.first().map_or(file, |s| s.as_str());
+    let mut out = if e.msg.is_empty() && e.class == "RuntimeError" {
+        format!("{first}: unhandled exception")
+    } else {
+        // CRuby puts "(Class)" after the first line of a multi-line message.
+        let (line1, more) = e.msg.split_once('\n').unwrap_or((&e.msg, ""));
+        let more = more.strip_suffix('\n').unwrap_or(more);
+        if more.is_empty() { format!("{first}: {line1} ({})", e.class) } else { format!("{first}: {line1} ({})\n{more}", e.class) }
+    };
+    let rest = e.backtrace.get(1..).unwrap_or(&[]);
+    let (head, tail) = if rest.len() > 12 && e.class == "SystemStackError" { (&rest[..8], &rest[rest.len() - 4..]) } else { (rest, &rest[..0]) };
+    for b in head {
+        out += &format!("\n\tfrom {b}");
+    }
+    if !tail.is_empty() {
+        out += &format!("\n\t ... {} levels...", rest.len() - 12);
+        for b in tail {
+            out += &format!("\n\tfrom {b}");
+        }
+    }
+    out
 }
 
 fn die(msg: &str) -> ! {

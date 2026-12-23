@@ -259,6 +259,9 @@ pub enum CheckMatchType {
     Case,
     /// `element === target`, and the element must be a class or module.
     Rescue,
+    /// No element: what a handler was given (`target`) is a `break`, `return` or `throw` that
+    /// passes, which no `rescue` clause sees.
+    Jump,
 }
 
 impl CheckMatchType {
@@ -267,6 +270,7 @@ impl CheckMatchType {
             CheckMatchType::When => "when",
             CheckMatchType::Case => "case",
             CheckMatchType::Rescue => "rescue",
+            CheckMatchType::Jump => "jump",
         }
     }
 }

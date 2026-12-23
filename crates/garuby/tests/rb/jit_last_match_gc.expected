@@ -1,0 +1,27 @@
+["in0", "in1", "in2", "in3", "in4", "in5", "in6", "in7", "in8", "in9", "in10", "in11", "in12", "in13", "in14", "in15", "in16", "in17", "in18", "in19"]
+["in100", "in101", "in102", "in103", "in104", "in105", "in106", "in107", "in108", "in109", "in110", "in111", "in112", "in113", "in114", "in115", "in116", "in117", "in118", "in119"]
+{"k" => 3000}
+#<MatchData "m">
+#<MatchData "m">
+#<MatchData "leak">
+5
+LocalJumpError
+#<MatchData "b">
+[#<MatchData "b">]
+#<MatchData "b">
+[["a"], ["b", "c"]]
+nil
+[["a", "b"], ["c"]]
+nil
+nil
+#<RuntimeError: o>
+nil
+#<RuntimeError: fr>
+#<RuntimeError: o>
+#<RuntimeError: o>
+#<RuntimeError: o>
+RuntimeError
+nil
+{"w2" => 300}
+45150
+{[ZeroDivisionError, true] => 100}
