@@ -130,3 +130,56 @@ x.each2 { |v| p v }
 # instance_variable_get / defined?
 class A; def has; [defined?(@a), defined?(@nope)]; end; end
 p A.new(1).has, A.new(1).instance_variable_get(:@b)
+# a body made for a heap number (a Bignum, a Float out of the immediates' range) meets an immediate
+class Integer; def iv2; @q; end; end
+class Float; def fv2; @q; end; end
+p (2**70).iv2, (2**71).iv2, 5.iv2, -6.iv2, (2**72).iv2
+p 1e300.fv2, 2e300.fv2, 1.5.fv2, 0.0.fv2, 3e300.fv2
+class FalseClass; def iv3; @q; end; end
+module M3; def m3; @a; end; end
+class E; include M3; end
+class FalseClass; include M3; end
+p false.iv3, false.iv3, E.new.m3, false.m3, E.new.m3, false.m3
+# more variables than the object was made with (out of line until a collection), in a body made then
+class Big2
+  def initialize; @a = 1; end
+  def grow; 40.times { |i| instance_variable_set("@v#{i}", i) }; end
+  def r; [@a, @v0, @v30, @v39]; end
+  def w(x); @v30 = x; @v39 = [x]; @a = x.to_s; end
+end
+b = Big2.new
+b.grow
+p b.r, b.w(:z), b.r, b.r
+GC.start
+p b.r, b.w(1), b.r
+c = Big2.new
+p c.r
+c.grow
+p c.r, c.w(2), c.r, b.r
+# variables of what is not a plain object: beside it, not in its slots
+class MyArr < Array; def initialize; super(3, :e); @v = 5; @w = [6]; end; def v; [@v, @w, size, self[0]]; end; def sv(x); @w = x; @v = self[1]; end; end
+class MyStr < String; def initialize(s); super; @v = 7; end; def v; [@v, size]; end; def sv(x); @v = x; end; end
+class MyErr < StandardError; def initialize; super("m"); @v = 8; end; def v; [@v, message]; end; def sv(x); @v = x; end; end
+class MyHash < Hash; def initialize; super; @v = 9; self[:k] = 1; end; def v; [@v, size]; end; def sv(x); @v = x; end; end
+xs = [MyArr.new, MyStr.new("str"), MyErr.new, MyHash.new, MyArr.new]
+3.times { |i| xs.each { |x| p x.v, x.sv(i), x.v } }
+p xs[0], xs[1], xs[3]
+# a cache filled by a plain object, the body made for a Bignum, then a Fixnum
+class Object
+  def c0; @a; end
+  def c1; @a; end
+  def c2; @a; end
+  def c4; @a; end
+  def c5; @a; end
+  def c29; @a; end
+  def c30; @a; end
+end
+e = E.new
+big = 2**70
+p [big.c0, 5.c0]
+e.c1; p [big.c1, 5.c1]
+2.times { e.c2 }; p [big.c2, 5.c2]
+4.times { e.c4 }; p [big.c4, 5.c4]
+5.times { e.c5 }; p [big.c5, 5.c5]
+29.times { e.c29 }; p [big.c29, 5.c29, 1.5.c29, nil.c29]
+30.times { e.c30 }; p [big.c30, 5.c30, :s.c30, e.c30]

@@ -79,3 +79,68 @@ NoMethodError
 1
 [:mm, :x, []]
 1
+nil
+1
+nil
+NoMethodError
+5
+[0]
+[0]
+[:e, :e, :e]
+7
+[0]
+[0]
+"abcdefgh"
+5
+[0]
+[0]
+[:e, :e, :e]
+[0]
+[1]
+[1]
+[:e, :e, :e]
+[0]
+[1]
+[1]
+"abcdefgh"
+[0]
+[1]
+[1]
+[:e, :e, :e]
+[1]
+[2]
+[2]
+[:e, :e, :e]
+[1]
+[2]
+[2]
+"abcdefgh"
+[1]
+[2]
+[2]
+[:e, :e, :e]
+NoMethodError
+[90, [1]]
+[90, [1, [:redef, 1]]]
+[90, [[:redef, 1]]]
+[90, [1, [:mm, :x]]]
+89
+[:redef, 89]
+[:redef, 89]
+FrozenError
+[90, [1]]
+[90, [:h2]]
+89
+:h2
+89
+:h2
+:h2
+4
+:h2
+3
+:redef3
+:redef3
+:redef4
+:redef4
+5
+[:w, 5]

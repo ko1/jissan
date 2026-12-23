@@ -93,3 +93,33 @@ NoMethodError
 18
 2
 18
+1
+:nm
+1
+:nm
+[1, 1]
+:nm
+1
+:nm
+[1, 2]
+[false, nil]
+1
+:nm
+1
+:nm
+[1, 1]
+:nm
+1
+:nm
+[1, 2]
+[false, nil]
+1
+:nm
+1
+:nm
+[1, 1]
+:nm
+1
+:nm
+[1, 2]
+[false, nil]

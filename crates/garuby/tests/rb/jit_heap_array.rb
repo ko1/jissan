@@ -153,3 +153,10 @@ end
 r = sz(a)
 class Array; alias length old_length; end
 p r, sz(a)
+# false is the word 0: not a reference
+def fa(a); a[0]; rescue NoMethodError; :nm; end
+def fs(a); a.size; rescue NoMethodError; :nm; end
+def fl(a); a << 1; rescue NoMethodError; :nm; end
+def fset(a); a[0] = 1; rescue NoMethodError; :nm; end
+def fm(a); x, y = a; [x, y]; end
+3.times { p fa([1]), fa(false), fs([1]), fs(false), fl([1]), fl(false), fset([1]), fset(false), fm([1, 2]), fm(false) }

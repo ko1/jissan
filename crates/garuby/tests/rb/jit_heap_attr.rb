@@ -138,3 +138,65 @@ p o.y
 # method_missing and respond_to? are not disturbed
 class MM; def method_missing(n, *a); [:mm, n, a]; end; def respond_to_missing?(*) = true; end
 p rx(MM.new), wy(MM.new, 1)
+# false is the word 0: not a reference
+class FalseClass; attr_reader :x; end
+p rx(false), rx(ps[0]), rx(false)
+begin; wy(false, 1); rescue NoMethodError => e; p e.class; end
+# variables of what is not a plain object
+class AArr < Array; attr_accessor :v; def initialize; super(3, :e); @v = 5; end; end
+class AStr < String; attr_accessor :v; def initialize(s); super; @v = 7; end; end
+def gv(o); o.v; end
+def sv(o, x); o.v = x; end
+ys = [AArr.new, AStr.new("abcdefgh"), AArr.new]
+3.times { |i| ys.each { |y| p gv(y), sv(y, [i]), gv(y), y } }
+begin; gv(Big.new); rescue NoMethodError => e; p e.class; end
+# the methods change under a body that runs with its caches filled
+class H1; attr_accessor :x; def initialize; @x = 1; end; end
+class H2; attr_accessor :x; def initialize; @x = 2; end; end
+def hot_r(o, n, at)
+  i = 0
+  r = []
+  while i < n
+    r << o.x
+    yield if i == at
+    i += 1
+  end
+  [r.size, r.uniq]
+end
+def hot_w(o, n, at)
+  i = 0
+  while i < n
+    o.x = i
+    yield if i == at
+    i += 1
+  end
+  o.x
+end
+h = H1.new
+p hot_r(h, 90, 200) {}, hot_r(h, 90, 60) { class H1; def x; [:redef, @x]; end; end }, hot_r(h, 90, 200) {}
+class H1; attr_reader :x; end
+p hot_r(h, 90, 60) { class H1; remove_method :x; def method_missing(n, *a) = [:mm, n]; end }
+class H1; attr_reader :x; remove_method :method_missing; end
+p hot_w(h, 90, 200) {}, hot_w(h, 90, 60) { class H1; def x=(v); @x = [:redef, v]; end; end }, hot_w(h, 90, 200) {}
+class H1; attr_writer :x; end
+p hot_w(h, 90, 60) { h.freeze } rescue p $!.class
+# the same shape number is not enough: the class is compared too
+h1, h2 = H1.new, H2.new
+class H2; def x; :h2; end; def x=(v); @x = [:h2, v]; end; end
+p hot_r(h1, 90, 200) {}, hot_r(h2, 90, 200) {}, hot_w(h1, 90, 200) {}, hot_w(h2, 90, 200) {}, h1.x, h2.x
+def one_r(o); o.x; end
+def one_w(o, v); o.x = v; end
+100.times { one_r(h1); one_w(h1, 3) }
+p one_r(h2), one_w(h2, 4), h2.x, one_r(h1)
+# the send right after the call that changed the method
+class H3; attr_accessor :x; def initialize; @x = 1; end; end
+def after_yield(o); yield; o.x; end
+def after_yield_w(o); yield; o.x = 5; end
+def after_call(o, k); k.call; o.x; end
+h3 = H3.new
+40.times { after_yield(h3) {}; after_yield_w(h3) {}; after_call(h3, -> {}) }
+p after_yield(h3) { class H3; def x; :redef3; end; end }, after_yield(h3) {}
+class H3; attr_reader :x; end
+40.times { after_yield(h3) {} }
+p after_call(h3, -> { class H3; def x; :redef4; end; end }), after_call(h3, -> {})
+p after_yield_w(h3) { class H3; def x=(v); @x = [:w, v]; end; end }, h3.instance_variable_get(:@x)
