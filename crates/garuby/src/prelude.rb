@@ -537,15 +537,6 @@ module Process
 end
 
 module Kernel
-  # rb_cmpint's nil check: the error rb_cmperr raises (`other` by inspect when immediate or Float).
-  def __cmpint(c, other)
-    if c.nil?
-      o = (other.nil? || other == true || other == false || Integer === other || Symbol === other || Float === other) ? other.inspect : other.class
-      raise ArgumentError, "comparison of #{self.class} with #{o} failed: comparator returned nil"
-    end
-    c
-  end
-
   def to_enum(meth = :each, *args, &size)
     Enumerator.new(self, meth, args, size)
   end
