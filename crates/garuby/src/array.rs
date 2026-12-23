@@ -1331,13 +1331,15 @@ fn eql_in(vm: &Vm, x: Value, y: Value, path: &mut Vec<(Value, Value)>) -> bool {
     matches!((vm.float_of(x), vm.float_of(y)), (Some(a), Some(b)) if a == b)
 }
 
-/// `x <=> y`, calling it unless both are Integers or Strings; an ArgumentError if it is nil.
+/// `x <=> y`, calling it unless both are Integers or Strings with the builtin `<=>`; an ArgumentError if it is nil.
 pub fn compare(vm: &mut Vm, x: Value, y: Value, top: usize) -> Result<Ordering> {
     gc_point!(vm, x, y);
-    if x.both_fixnum(y) {
+    if x.both_fixnum(y) && vm.cmp_builtin(INT_CMP) {
         return Ok(x.fix_cmp(y));
     }
-    if let (Some(a), Some(b)) = (vm.string_bytes(x), vm.string_bytes(y)) {
+    if let (Some(a), Some(b)) = (vm.string_bytes(x), vm.string_bytes(y))
+        && vm.cmp_builtin(STR_CMP)
+    {
         return Ok(a.cmp(b));
     }
     let msg = crate::builtins::cmp_failed_msg(vm, x, y);
@@ -2359,7 +2361,7 @@ fn range(vm: &mut Vm) {
         let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
         vm.send_with_block(arr, intern("count"), &args, a.blk, a.top())
     });
-    let cover: Builtin = |vm, a| {
+    fn cover(vm: &mut Vm, a: Args) -> Result {
         let (b, e, excl) = range_parts(vm, vm.recv(&a));
         let x = vm.arg(&a, 0);
         if b != Value::NIL && compare_or_none(vm, b, x, a.top())?.is_none_or(|c| c == Ordering::Greater) {
@@ -2376,7 +2378,7 @@ fn range(vm: &mut Vm) {
             Some(Ordering::Equal) => !excl,
             _ => false,
         }))
-    };
+    }
     // include? / member?: String ends are not a cover (CRuby's rb_str_include_range_p): one-char ends compare chars, else `upto`.
     let include: Builtin = |vm, a| {
         let (b, e, _) = range_parts(vm, vm.recv(&a));
@@ -2404,7 +2406,14 @@ fn range(vm: &mut Vm) {
     };
     vm.def(class, "include?", 1, include);
     vm.def(class, "member?", 1, include);
-    vm.def(class, "cover?", 1, cover);
+    // `cover?` of a Range argument (CRuby's r_cover_range_p); `===` is the element's.
+    vm.def(class, "cover?", 1, |vm, a| {
+        let x = vm.arg(&a, 0);
+        if x.is_object() && vm.heap.range(x).is_some() {
+            return cover_range(vm, vm.recv(&a), x, a.top());
+        }
+        cover(vm, a)
+    });
     vm.def(class, "===", 1, cover);
     let inspect: Builtin = |vm, a| {
         let mut out = Vec::new();
@@ -2489,13 +2498,63 @@ fn range(vm: &mut Vm) {
     });
 }
 
+use crate::vm::{INT_CMP, STR_CMP};
+
+/// `a <=> b` as CRuby's r_less: a negative, zero or positive number; i64::MAX if not comparable.
+fn r_less(vm: &mut Vm, x: Value, y: Value, top: usize) -> Result<i64> {
+    Ok(compare_or_none(vm, x, y, top)?.map_or(i64::MAX, |c| c as i64))
+}
+
+/// `r.cover?(val)` for a Range `val` (CRuby's r_cover_range_p).  The endpoints stay in the two
+/// Ranges, which are rooted (the receiver and the argument).
+fn cover_range(vm: &mut Vm, r: Value, val: Value, top: usize) -> Result {
+    let (beg, end, excl) = range_parts(vm, r);
+    let (vbeg, vend, vexcl) = range_parts(vm, val);
+    let nil = Value::NIL;
+    if (end != nil && vend == nil) || (beg != nil && vbeg == nil) {
+        return Ok(Value::FALSE);
+    }
+    if vbeg != nil && vend != nil && r_less(vm, vbeg, vend, top)? > if vexcl { -1 } else { 0 } {
+        return Ok(Value::FALSE);
+    }
+    if vbeg != nil {
+        let below = beg != nil && r_less(vm, beg, vbeg, top)? > 0;
+        let past = !below && end != nil && { let c = r_less(vm, vbeg, end, top)?; if excl { c >= 0 } else { c > 0 } };
+        if below || past {
+            return Ok(Value::FALSE);
+        }
+    }
+    let cmp_end = r_less(vm, end, vend, top)?;
+    if excl == vexcl {
+        return Ok(Value::bool(cmp_end >= 0));
+    }
+    if excl {
+        return Ok(Value::bool(cmp_end > 0));
+    }
+    if cmp_end >= 0 {
+        return Ok(Value::TRUE);
+    }
+    let max = match vm.send(val, intern("max"), &[], top) {
+        Ok(m) => m,
+        Err(e) if e.class == ClassId::TYPE_ERROR => return Ok(Value::FALSE),
+        Err(e) => return Err(e),
+    };
+    if max == nil {
+        return Ok(Value::FALSE);
+    }
+    Ok(Value::bool(r_less(vm, end, max, top)? >= 0))
+}
+
 /// `x <=> y` as an Ordering, `None` if it is not comparable.
 pub(crate) fn compare_or_none(vm: &mut Vm, x: Value, y: Value, top: usize) -> Result<Option<Ordering>> {
     gc_point!(vm, x, y);
-    if x.both_fixnum(y) {
+    // (while Integer's and String's `<=>` are the builtins')
+    if x.both_fixnum(y) && vm.cmp_builtin(INT_CMP) {
         return Ok(Some(x.fix_cmp(y)));
     }
-    if let (Some(p), Some(q)) = (vm.string_bytes(x), vm.string_bytes(y)) {
+    if let (Some(p), Some(q)) = (vm.string_bytes(x), vm.string_bytes(y))
+        && vm.cmp_builtin(STR_CMP)
+    {
         return Ok(Some(p.cmp(q)));
     }
     let c = vm.send(x, intern("<=>"), &[y], top)?;

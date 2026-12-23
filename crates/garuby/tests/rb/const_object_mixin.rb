@@ -36,7 +36,7 @@ t(:objK) { Object::K }
 t(:aob) { A::Object }
 t(:aobj) { A::KK }
 t(:mstr) { Mod.const_get(:String) }
-t(:src) { Mod.const_source_location(:K) }
+t(:src) { Mod.const_source_location(:K)&.last }
 t(:mod_str) { Mod::String }
 t(:modK) { Mod::K }
 t(:cnst) { Mod.constants.include?(:K) }

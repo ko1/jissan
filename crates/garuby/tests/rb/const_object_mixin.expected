@@ -22,7 +22,7 @@ objK: 1
 aob: "NameError: uninitialized constant A::Object"
 aobj: "NameError: uninitialized constant A::KK"
 mstr: String
-src: ["const_object_mixin.rb", 4]
+src: 4
 mod_str: "NameError: uninitialized constant Mod::String"
 modK: "NameError: uninitialized constant Mod::K"
 cnst: false

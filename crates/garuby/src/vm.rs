@@ -480,6 +480,9 @@ const FLOAT_PROFILE_FLAG: u16 = 1 << 15;
 /// The operators with a Float case (`flo_op`).
 const FLONUM_OPS: [BinaryOp; 8] = [BinaryOp::Plus, BinaryOp::Minus, BinaryOp::Mult, BinaryOp::Div, BinaryOp::Lt, BinaryOp::Le, BinaryOp::Gt, BinaryOp::Ge];
 const STRING_FLAG: u16 = 1 << 2;
+/// The classes `cmp_builtin` asks about.
+pub(crate) const INT_CMP: u16 = INTEGER_FLAG;
+pub(crate) const STR_CMP: u16 = STRING_FLAG;
 const ARRAY_FLAG: u16 = 1 << 3;
 const HASH_FLAG: u16 = 1 << 4;
 const SYMBOL_FLAG: u16 = 1 << 5;
@@ -487,13 +490,14 @@ const NIL_FLAG: u16 = 1 << 6;
 const TRUE_FLAG: u16 = 1 << 7;
 const FALSE_FLAG: u16 = 1 << 8;
 /// The operators of `Vm::redefined`, by the number of their name (insn.rs): those of `BinaryOp`
-/// (by `as usize`), then `!`, `[]=`, `size`, `length` and `to_s`.
+/// (by `as usize`), then `!`, `[]=`, `size`, `length`, `to_s` and `<=>`.
 const BOP_NOT: usize = BinaryOp::ALL.len();
 const BOP_ASET: usize = BOP_NOT + 1;
 const BOP_SIZE: usize = BOP_ASET + 1;
 const BOP_LENGTH: usize = BOP_SIZE + 1;
 const BOP_TO_S: usize = BOP_LENGTH + 1;
-const NBOPS: usize = BOP_TO_S + 1;
+pub(crate) const BOP_CMP: usize = BOP_TO_S + 1;
+const NBOPS: usize = BOP_CMP + 1;
 
 /// The Float case of a binary `opt_*` op, as the builtin does it (`run`, `opt_float`,
 /// `jit_step`).  None: the result has no flonum, or the op has no such case.
@@ -5626,7 +5630,7 @@ impl<'p> Vm<'p> {
         };
         if r.is_object() {
             let class = self.heap.class(r);
-            if class == ClassId::RANGE && x.is_fixnum() && own(class, class) {
+            if class == ClassId::RANGE && x.is_fixnum() && self.redefined[BOP_CMP] & INTEGER_FLAG == 0 && own(class, class) {
                 // `Range#cover?` of Integers (`array::compare_or_none`)
                 let (b, e, excl) = self.heap.range(r)?;
                 let int = |v: Value| v == Value::NIL || v.is_fixnum();
@@ -5648,6 +5652,10 @@ impl<'p> Vm<'p> {
             _ => self.is_plain_eq(r).then_some(r == x),
         }
     }
+
+    /// `<=>` is the builtin's for the class of the flag (`INT_CMP`, `STR_CMP`).
+    #[inline(always)]
+    pub(crate) fn cmp_builtin(&self, flag: u16) -> bool { self.redefined[BOP_CMP] & flag == 0 }
 
     /// `v` is nil, true, false or a Symbol whose `===` and `==` are the builtins (the same object).
     #[inline(always)]
