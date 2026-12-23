@@ -46,10 +46,6 @@ fn class_ivar(vm: &Vm, mut c: ClassId, name: &str) -> Value {
 
 fn struct_new(vm: &mut Vm, a: Args) -> Result {
     let Kind::Class(recv) = vm.recv(&a).kind() else { unreachable!() };
-    // `Foo.new(1, 2)` for a struct class `Foo` (it has members): an instance.
-    if class_ivar(vm, recv, "@__members") != Value::NIL {
-        return class_new(vm, a);
-    }
     // struct.rb (the instance side and `__create`) is compiled at the first `Struct.new`, not at every start.
     let st = struct_class(vm);
     if vm.classes[st.0 as usize].constants.get(&intern("__Loaded")).is_none() {
@@ -74,6 +70,10 @@ fn struct_build(vm: &mut Vm, a: Args) -> Result {
     vm.set_ivar(Value::class(c), intern("@__members"), list)?;
     // Read again: the allocation of the Array may have moved it.
     vm.set_ivar(Value::class(c), intern("@__kw"), vm.arg(&a, 1))?;
+    let meta = vm.classes[c.0 as usize].meta.unwrap();
+    for name in [intern("new"), intern("[]")] {
+        vm.set_method(meta, name, Method::Builtin(class_new, -1, meta, name), Visibility::Public);
+    }
     for m in members {
         let ivar = intern(&format!("@{}", m.name()));
         vm.set_method(c, m, Method::AttrReader(ivar), Visibility::Public);

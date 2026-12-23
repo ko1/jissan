@@ -6,7 +6,7 @@ use crate::builtins::{Rec, check_funcall_arg, int_at, num2long, operand_name, re
 use crate::regexp_stub::RegexpData;
 use crate::insn::intern;
 use crate::value::{ClassId, Kind, Value};
-use crate::vm::{Args, Builtin, NO_BLOCK, Result, Vm, err};
+use crate::vm::{Args, Builtin, Method, NO_BLOCK, Result, Vm, err};
 use std::cmp::Ordering;
 
 pub fn define(vm: &mut Vm) {
@@ -19,6 +19,12 @@ pub fn define(vm: &mut Vm) {
 fn elems(vm: &Vm, a: &Args) -> Vec<Value> { vm.array(vm.recv(a)).unwrap().to_vec() }
 
 fn len(vm: &Vm, v: Value) -> usize { vm.array(v).unwrap().len() }
+
+fn at(vm: &mut Vm, a: Args) -> Result {
+    let i = num2long(vm, &a, 0)?;
+    let s = vm.recv(&a);
+    Ok(index(i, len(vm, s)).map_or(Value::NIL, |i| vm.array(s).unwrap()[i]))
+}
 
 fn int(vm: &Vm, v: Value) -> Result<i64> {
     if v.is_fixnum() {
@@ -108,11 +114,7 @@ fn array(vm: &mut Vm) {
     };
     vm.def(class, "[]", -1, aref);
     vm.def(class, "slice", -1, aref);
-    vm.def(class, "at", 1, |vm, a| {
-        let i = num2long(vm, &a, 0)?;
-        let s = vm.recv(&a);
-        Ok(index(i, len(vm, s)).map_or(Value::NIL, |i| vm.array(s).unwrap()[i]))
-    });
+    vm.def(class, "at", 1, at);
     vm.def(class, "fetch", -1, |vm, a| {
         if !(1..=2).contains(&a.argc) {
             return wrong_args(a.argc, "1..2");
@@ -456,7 +458,7 @@ fn array(vm: &mut Vm) {
         let ord = len(vm, vm.recv(&a)).cmp(&len(vm, o));
         Ok(Value::fixnum(ord as i64).unwrap())
     });
-    vm.def(class, "dig", -1, |vm, a| crate::hash::dig(vm, &a, "at"));
+    vm.def(class, "dig", -1, |vm, a| crate::hash::dig(vm, &a, at));
     vm.def(class, "eql?", 1, |vm, a| {
         // Elements by their own eql? (a user's too), as Hash keys are.
         let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
@@ -674,18 +676,20 @@ fn array_end(vm: &mut Vm, a: &Args, first: bool) -> Result {
 
 fn delete(vm: &mut Vm, a: Args) -> Result {
     let last = vm.push_root(vm.arg(&a, 0));
+    let eq = crate::insn::BinaryOp::Eq.sym();
     let result = (|| {
         let (mut read, mut write) = (0, 0);
         while let Some(&element) = vm.array(vm.recv(&a)).unwrap().get(read) {
-            vm.push_root(element);
             let target = vm.arg(&a, 0);
-            let matches = if element == target {
-                Ok(true)
-            } else {
-                vm.send(element, intern("=="), &[target], a.top()).map(Value::truthy)
+            let (element, matches) = match delete_equal(vm, eq, element, target) {
+                Some(matches) => (element, matches),
+                None => {
+                    vm.push_root(element);
+                    let result = vm.send(element, eq, &[target], a.top());
+                    (vm.pop_root(), result?.truthy())
+                }
             };
-            let element = vm.pop_root();
-            if matches? {
+            if matches {
                 vm.ec.roots[last] = element;
             } else {
                 if write != read {
@@ -710,6 +714,27 @@ fn delete(vm: &mut Vm, a: Args) -> Result {
     })();
     vm.ec.roots.truncate(last);
     result
+}
+
+fn delete_equal(vm: &Vm, eq: crate::insn::Sym, x: Value, y: Value) -> Option<bool> {
+    if x == y {
+        return Some(true);
+    }
+    let class = if x.is_fixnum() && y.is_fixnum() {
+        ClassId::INTEGER
+    } else if x.is_object() && y.is_object()
+        && vm.class_of(x) == ClassId::STRING && vm.class_of(y) == ClassId::STRING
+    {
+        ClassId::STRING
+    } else {
+        return None;
+    };
+    match vm.lookup(class, eq) {
+        Some(Method::Builtin(_, _, owner, mid)) if owner == class && mid == eq => {
+            Some(class == ClassId::STRING && vm.string_bytes(x) == vm.string_bytes(y))
+        }
+        _ => None,
+    }
 }
 
 /// The methods Optcarrot needs (docs/optcarrot.md 4).

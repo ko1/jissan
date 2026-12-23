@@ -167,7 +167,7 @@ fn kernel(vm: &mut Vm) {
     });
     // Implicit conversions for the Ruby-written builtins (CRuby's NUM2LONG / rb_convert_type).
     // `__conv(x, kind)`: kind 0..3 = x as an Integer with the size check of Enumerable#take / drop / each_slice / each_cons; 4 = x as a Hash;
-    // 5 = x itself if an Array, else its to_ary or nil (rb_check_array_type, for flat_map).
+    // 5 = rb_check_array_type. 6 = tally's checked Integer increment (rb_enum_tally_up).
     // One method: every Kernel method costs startup instructions.
     vm.def_private(kernel, "__conv", 2, |vm, a| {
         let kind = vm.arg(&a, 1).as_fixnum() as usize;
@@ -177,6 +177,17 @@ fn kernel(vm: &mut Vm) {
         }
         if kind == 4 {
             return implicit(vm, &a, 0, "to_hash", "Hash");
+        }
+        if kind == 6 {
+            let n = vm.arg(&a, 0);
+            if n.is_fixnum() && n.as_fixnum() < Value::FIXNUM_MAX {
+                return Ok(Value::fixnum(n.as_fixnum() + 1).unwrap());
+            }
+            if let Some(n) = vm.bignum_of(n) {
+                let n = n.add(&crate::bigint::BigInt::from_i64(1));
+                return Ok(vm.new_integer(n));
+            }
+            return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Integer)", operand_name(vm, n)));
         }
         let n = implicit(vm, &a, 0, "to_int", "Integer")?;
         // NUM2LONG: a Bignum within a long stays a Bignum (callers only compare it)

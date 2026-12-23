@@ -461,13 +461,12 @@ fn to_h_block(vm: &mut Vm, a: &Args, rh: usize) -> Result<()> {
     }
 }
 
-/// `Array#dig` / `Hash#dig` (`getter` reads the first key): the rest goes to `dig` of the value; a TypeError if it has none.
-pub(crate) fn dig(vm: &mut Vm, a: &Args, getter: &str) -> Result {
+/// Read the first key with the builtin getter, then dispatch `dig` on the result.
+pub(crate) fn dig(vm: &mut Vm, a: &Args, getter: fn(&mut Vm, Args) -> Result) -> Result {
     if a.argc == 0 {
         return err(ClassId::ARGUMENT_ERROR, "wrong number of arguments (given 0, expected 1+)");
     }
-    let key = vm.arg(a, 0);
-    let v = vm.send(vm.recv(a), intern(getter), &[key], a.top())?;
+    let v = getter(vm, *a)?;
     if a.argc == 1 || v == Value::NIL {
         return Ok(v);
     }
@@ -480,6 +479,25 @@ pub(crate) fn dig(vm: &mut Vm, a: &Args, getter: &str) -> Result {
         return err(ClassId::TYPE_ERROR, format!("{n} does not have #dig method"));
     }
     vm.send(v, dig, &rest, a.top())
+}
+
+fn hash_aref<const DIG: bool>(vm: &mut Vm, a: Args) -> Result {
+    let (h, k) = (vm.recv(&a), vm.arg(&a, 0));
+    if let Some(v) = vm.hash_get(h, k, a.top())? {
+        return Ok(v);
+    }
+    let (h, k) = (vm.recv(&a), vm.arg(&a, 0));
+    if DIG {
+        let name = intern("default");
+        if !matches!(vm.lookup(vm.class_of(h), name), Some(Method::Builtin(_, _, ClassId::HASH, mid)) if mid == name) {
+            return vm.send(h, name, &[k], a.top());
+        }
+    }
+    let hash = vm.hash(h).unwrap();
+    if hash.default_proc != Value::NIL {
+        return vm.call_proc(hash.default_proc, &[h, k], a.top());
+    }
+    Ok(hash.default)
 }
 
 /// The key and value of `e` as a pair (an Array or its `to_ary`); `at` is the index in the messages of Enumerable#to_h.
@@ -571,20 +589,7 @@ pub fn define(vm: &mut Vm) {
         vm.hash_mut(vm.recv(&a)).default = d;
         Ok(Value::NIL)
     });
-    vm.def(class, "[]", 1, |vm, a| {
-        let (h, k) = (vm.recv(&a), vm.arg(&a, 0));
-        match vm.hash_get(h, k, a.top())? {
-            Some(v) => Ok(v),
-            None => {
-                let (h, k) = (vm.recv(&a), vm.arg(&a, 0));
-                let p = vm.hash(h).unwrap().default_proc;
-                if p != Value::NIL {
-                    return vm.call_proc(p, &[h, k], a.top());
-                }
-                Ok(vm.hash(h).unwrap().default)
-            }
-        }
-    });
+    vm.def(class, "[]", 1, hash_aref::<false>);
     let store: Builtin = |vm, a| {
         vm.recv_mut(&a)?;
         let (h, k, v) = (vm.recv(&a), vm.arg(&a, 0), vm.arg(&a, 1));
@@ -623,7 +628,11 @@ pub fn define(vm: &mut Vm) {
     vm.def(class, "delete", 1, |vm, a| {
         vm.recv_mut(&a)?;
         let (h, k) = (vm.recv(&a), vm.arg(&a, 0));
-        Ok(vm.hash_delete(h, k, a.top())?.unwrap_or(Value::NIL))
+        match vm.hash_delete(h, k, a.top())? {
+            Some(v) => Ok(v),
+            None if a.blk != NO_BLOCK => vm.yield_block(&a, &[vm.arg(&a, 0)]),
+            None => Ok(Value::NIL),
+        }
     });
     vm.def(class, "shift", 0, |vm, a| {
         vm.recv_mut(&a)?;
@@ -681,7 +690,7 @@ pub fn define(vm: &mut Vm) {
         vm.ec.roots.truncate(rh);
         r.map(|()| h)
     });
-    vm.def(class, "dig", -1, |vm, a| dig(vm, &a, "[]"));
+    vm.def(class, "dig", -1, |vm, a| dig(vm, &a, hash_aref::<true>));
     // Enumerable#to_h's per-element step (hidden): `self[e[0]] = e[1]`, `e` as CRuby's rb_check_array_type gives it.
     vm.def(class, "__add_pair", 2, |vm, a| {
         let (e, at) = (vm.arg(&a, 0), vm.arg(&a, 1).as_fixnum() as usize);

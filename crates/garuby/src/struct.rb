@@ -47,8 +47,6 @@ class Struct
     k
   end
 
-  def self.[](*args, **kw, &blk) = new(*args, **kw, &blk)
-
   def self.inspect
     s = super
     keyword_init? == true ? "#{s}(keyword_init: true)" : s
@@ -77,7 +75,7 @@ class Struct
   end
 
   def members = self.class.members
-  def to_a = self.class.members.map { |m| send(m) }
+  def to_a = self.class.members.map { |m| instance_variable_get("@#{m}") }
   alias deconstruct to_a
   alias values to_a
   def size = self.class.members.size
@@ -85,13 +83,13 @@ class Struct
 
   def each
     return to_enum(:each) { size } unless block_given?
-    to_a.each { |v| yield v }
+    self.class.members.each { |m| yield instance_variable_get("@#{m}") }
     self
   end
 
   def each_pair
     return to_enum(:each_pair) { size } unless block_given?
-    self.class.members.each { |m| yield [m, send(m)] }
+    self.class.members.each { |m| yield [m, instance_variable_get("@#{m}")] }
     self
   end
 
@@ -99,13 +97,13 @@ class Struct
     h = {}
     self.class.members.each do |m|
       if block_given?
-        r = yield m, send(m)
+        r = yield m, instance_variable_get("@#{m}")
         a = r.is_a?(Array) ? r : (r.respond_to?(:to_ary) ? r.to_ary : nil)
         raise TypeError, "wrong element type #{r.class} (expected array)" unless a.is_a?(Array)
         raise ArgumentError, "element has wrong array length (expected 2, was #{a.size})" unless a.size == 2
         h[a[0]] = a[1]
       else
-        h[m] = send(m)
+        h[m] = instance_variable_get("@#{m}")
       end
     end
     h
@@ -114,7 +112,7 @@ class Struct
   def values_at(*idx)
     idx.flat_map do |i|
       if i.is_a?(Range)
-        to_a.values_at(i)
+        Struct.instance_method(:values).bind_call(self).values_at(i)
       else
         [self[i]]
       end
@@ -162,13 +160,23 @@ class Struct
   def ==(other)
     return true if equal?(other)
     return false unless other.class == self.class
-    __guarded(:eq, other) { to_a == other.to_a }
+    __guarded(:eq, other) do
+      self.class.members.all? do |m|
+        name = "@#{m}"
+        instance_variable_get(name) == other.instance_variable_get(name)
+      end
+    end
   end
 
   def eql?(other)
     return true if equal?(other)
     return false unless other.class == self.class
-    __guarded(:eql, other) { to_a.eql?(other.to_a) }
+    __guarded(:eql, other) do
+      self.class.members.all? do |m|
+        name = "@#{m}"
+        instance_variable_get(name).eql?(other.instance_variable_get(name))
+      end
+    end
   end
 
   def hash
@@ -176,16 +184,16 @@ class Struct
     return 0 if g.any? { |e| e[0] == :hash && e[1].equal?(self) }
     g << [:hash, self, nil]
     begin
-      [self.class, to_a].hash
+      [self.class, Struct.instance_method(:values).bind_call(self)].hash
     ensure
       g.pop
     end
   end
 
-  def [](k) = send(self.class.members[__index(k)])
+  def [](k) = instance_variable_get("@#{self.class.members[__index(k)]}")
 
   def []=(k, v)
-    send("#{self.class.members[__index(k)]}=", v)
+    instance_variable_set("@#{self.class.members[__index(k)]}", v)
   end
 
   def __index(k)
@@ -211,7 +219,7 @@ class Struct
     return "#<struct #{name ? name + ':' : ''}...>" if g.any? { |e| e[0] == :inspect && e[1].equal?(self) }
     g << [:inspect, self, nil]
     begin
-      fields = self.class.members.map { |m| "#{m}=#{send(m).inspect}" }.join(", ")
+      fields = self.class.members.map { |m| "#{m}=#{instance_variable_get("@#{m}").inspect}" }.join(", ")
       "#<struct #{name ? name + ' ' : ''}#{fields}>"
     ensure
       g.pop
