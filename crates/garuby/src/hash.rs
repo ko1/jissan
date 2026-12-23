@@ -527,10 +527,21 @@ fn hash_s_create(vm: &mut Vm, a: Args) -> Result {
     let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
     if a.argc == 1 {
         let o = vm.arg(&a, 0);
-        if let Some(src) = vm.hash(o) {
+        let converted = if vm.hash(o).is_some() {
+            Some(o)
+        } else {
+            crate::builtins::check_funcall_arg(vm, &a, 0, "to_hash", |_| [])?
+        };
+        if let Some(h) = converted.filter(|&h| h != Value::NIL) {
+            let Some(src) = vm.hash(h) else {
+                let from = crate::builtins::operand_name(vm, vm.arg(&a, 0));
+                let got = crate::builtins::operand_name(vm, h);
+                return err(ClassId::TYPE_ERROR, format!("can't convert {from} into Hash ({from}#to_hash gives {got})"));
+            };
             let copy = RHash { default: Value::NIL, default_proc: Value::NIL, ..src.clone() };
             return Ok(vm.new_external(c, copy));
         }
+        let o = vm.arg(&a, 0);
         let arr = if vm.array(o).is_some() { Some(o) } else { vm.check_array_type(o, a.top())? };
         if let Some(arr) = arr {
             let ra = vm.push_root(arr);

@@ -1186,6 +1186,7 @@ fn attr(vm: &mut Vm, a: &Args, reader: bool, writer: bool) -> Result {
         DefaultVisibility::ModuleFunction => Visibility::Private,
     };
     let at = vm.frame_places(false).first().map_or((0, 0), |p| p.at);
+    let mut defined = Vec::with_capacity(a.argc * (reader as usize + writer as usize));
     for i in 0..a.argc {
         let name = vm.name_arg(a, i)?.name();
         let ivar = intern(&format!("@{name}"));
@@ -1194,15 +1195,17 @@ fn attr(vm: &mut Vm, a: &Args, reader: bool, writer: bool) -> Result {
             vm.attr_locs.insert((c, mid), at);
             vm.set_method(c, mid, Method::AttrReader(ivar), vis);
             vm.method_added(c, mid, a.top())?;
+            defined.push(Value::symbol(mid));
         }
         if writer {
             let mid = intern(&format!("{name}="));
             vm.attr_locs.insert((c, mid), at);
             vm.set_method(c, mid, Method::AttrWriter(ivar), vis);
             vm.method_added(c, mid, a.top())?;
+            defined.push(Value::symbol(mid));
         }
     }
-    Ok(Value::NIL)
+    Ok(vm.new_array(defined))
 }
 
 /// The names `private` and the others are given: Symbols or Strings, or one Array of them.
@@ -1381,7 +1384,7 @@ fn integer(vm: &mut Vm) {
     vm.def(ClassId::MODULE, "autoload?", -1, |_vm, _a| Ok(Value::NIL));
     vm.def_private(ClassId::KERNEL, "autoload?", -1, |_vm, _a| Ok(Value::NIL));
     vm.def(int, "to_s", -1, to_s);
-    vm.def(int, "inspect", 0, to_s);
+    vm.def(int, "inspect", -1, to_s);
     vm.def(int, "times", 0, |vm, a| {
         let r = vm.recv(&a);
         // A Bignum receiver: the count never gets there (but a `break`).
@@ -4393,6 +4396,22 @@ pub(crate) fn str_bytes_at(vm: &mut Vm, a: &Args, i: usize) -> Result<Vec<u8>> {
     Ok(vm.string_bytes(x).unwrap().to_vec())
 }
 
+pub(crate) fn check_string_arg(vm: &mut Vm, a: &Args, i: usize) -> Result<Option<Value>> {
+    let x = vm.arg(a, i);
+    if vm.string_bytes(x).is_some() {
+        return Ok(Some(x));
+    }
+    match check_funcall_arg(vm, a, i, "to_str", |_| [])? {
+        None | Some(Value::NIL) => Ok(None),
+        Some(s) if vm.string_bytes(s).is_some() => Ok(Some(s)),
+        Some(s) => {
+            let from = operand_name(vm, vm.arg(a, i));
+            let got = operand_name(vm, s);
+            err(ClassId::TYPE_ERROR, format!("can't convert {from} into String ({from}#to_str gives {got})"))
+        }
+    }
+}
+
 pub(crate) fn implicit(vm: &mut Vm, a: &Args, i: usize, name: &str, target: &str) -> Result {
     let x = vm.arg(a, i);
     let is = |vm: &Vm, v: Value| match target {
@@ -4718,6 +4737,9 @@ pub(crate) fn aseq(vm: &mut Vm, a: &Args, name: &str) -> Result {
 fn count(vm: &mut Vm, a: &Args, step: i64) -> Result {
     let (from, to) = (vm.recv(a), vm.arg(a, 0));
     if !from.is_fixnum() || vm.bignum_of(to).is_some() {
+        if !vm.is_integer(to) && vm.float_of(to).is_none() && a.blk != NO_BLOCK {
+            return count_other(vm, a, step);
+        }
         return crate::bignum::count(vm, a, step);
     }
     // A Float limit comes to a Fixnum bound (floor for upto, ceil for downto); NaN yields nothing.
@@ -4725,7 +4747,8 @@ fn count(vm: &mut Vm, a: &Args, step: i64) -> Result {
         Some(f) if f.is_nan() => None,
         Some(f) => Some((if step > 0 { f.floor() } else { f.ceil() }).clamp(-4.0e18, 4.0e18) as i64),
         None if to.is_fixnum() => Some(to.as_fixnum()),
-        None => None,
+        None if a.blk == NO_BLOCK => None,
+        None => return count_other(vm, a, step),
     };
     if a.blk == NO_BLOCK {
         let n = match bound {
@@ -4734,9 +4757,6 @@ fn count(vm: &mut Vm, a: &Args, step: i64) -> Result {
         };
         return enumerator(vm, a, if step > 0 { "upto" } else { "downto" }, n);
     }
-    if !to.is_fixnum() && vm.float_of(to).is_none() {
-        return err(ClassId::ARGUMENT_ERROR, format!("comparison of Integer with {} failed", operand_name(vm, to)));
-    }
     let Some(to) = bound else { return Ok(vm.recv(a)) };
     let mut i = from.as_fixnum();
     while (step > 0 && i <= to) || (step < 0 && i >= to) {
@@ -4744,6 +4764,29 @@ fn count(vm: &mut Vm, a: &Args, step: i64) -> Result {
         i += step;
     }
     Ok(vm.recv(a))
+}
+
+#[cold]
+fn count_other(vm: &mut Vm, a: &Args, step: i64) -> Result {
+    let (cmp, op) = if step > 0 { (">", "+") } else { ("<", "-") };
+    let (cmp, op) = (intern(cmp), intern(op));
+    let one = Value::fixnum(1).unwrap();
+    let r = vm.push_root(vm.recv(a));
+    let result = (|| {
+        loop {
+            let end = vm.send(vm.root(r), cmp, &[vm.arg(a, 0)], a.top())?;
+            if end.truthy() {
+                return Ok(vm.recv(a));
+            }
+            if end == Value::NIL {
+                return err(ClassId::ARGUMENT_ERROR, cmp_failed_msg(vm, vm.root(r), vm.arg(a, 0)));
+            }
+            vm.yield_block(a, &[vm.root(r)])?;
+            vm.ec.roots[r] = vm.send(vm.root(r), op, &[one], a.top())?;
+        }
+    })();
+    vm.pop_root();
+    result
 }
 
 /// How an operand of the wrong type is named in a TypeError / ArgumentError message.

@@ -1616,9 +1616,9 @@ fn scan(vm: &mut Vm, a: &Args) -> Result {
     let pat = vm.arg(a, 0);
     let prog = match regexp_of(vm, pat) {
         Some((p, _)) => p,
-        None => match vm.string_bytes(pat) {
-            Some(b) => literal_prog(&b.to_vec())?,
-            None => return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Regexp)", crate::builtins::operand_name(vm, pat))),
+        None => match crate::builtins::check_string_arg(vm, a, 0)? {
+            Some(s) => literal_prog(vm.string_bytes(s).unwrap())?,
+            None => return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Regexp)", crate::builtins::operand_name(vm, vm.arg(a, 0)))),
         },
     };
     let s = vm.string_bytes(vm.recv(a)).unwrap().to_vec();

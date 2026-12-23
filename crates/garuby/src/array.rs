@@ -318,6 +318,7 @@ fn array(vm: &mut Vm) {
         // Elements stay in the receiver (a root) until the block's result replaces them.
         while let Some(&x) = vm.array(vm.recv(&a)).unwrap().get(i) {
             let v = vm.yield_block(&a, &[x])?;
+            vm.recv_mut(&a)?;
             vm.with_array(vm.recv(&a), |arr| if let Some(slot) = arr.get_mut(i) { *slot = v });
             i += 1;
         }
@@ -394,7 +395,11 @@ fn array(vm: &mut Vm) {
         Ok(vm.new_array(e))
     });
     vm.def(class, "join", -1, |vm, a| {
-        let sep = if a.argc > 0 && vm.arg(&a, 0) != Value::NIL { vm.str_arg(&a, 0)?.into_bytes() } else { Vec::new() };
+        let sep = if a.argc > 0 && vm.arg(&a, 0) != Value::NIL {
+            crate::builtins::str_bytes_at(vm, &a, 0)?
+        } else {
+            Vec::new()
+        };
         join(vm, &a, &sep)
     });
     let inspect: Builtin = |vm, a| {
@@ -1503,7 +1508,7 @@ fn merge_sort(vm: &mut Vm, a: &Args, root: usize, v: &mut [usize], buf: &mut [us
         let c = if a.blk != NO_BLOCK {
             let r = vm.yield_block(a, &[x, y])?;
             let (x, y) = (vm.array(vm.root(root)).unwrap()[v[i]], vm.array(vm.root(root)).unwrap()[v[j]]);
-            blk_ord(vm, r, x, y)?
+            blk_ord(vm, r, x, y, a.top())?
         } else {
             compare(vm, x, y, a.top())?
         };
@@ -1541,17 +1546,24 @@ fn src_get(vm: &Vm, a: &Args, s: Src, i: usize) -> Option<Value> {
 }
 
 /// A comparator block's result as an Ordering (nil and non-numbers raise).
-fn blk_ord(vm: &Vm, r: Value, x: Value, y: Value) -> Result<Ordering> {
+fn blk_ord(vm: &mut Vm, r: Value, x: Value, y: Value, top: usize) -> Result<Ordering> {
     if r.is_fixnum() {
         return Ok(r.as_fixnum().cmp(&0));
     }
-    if let Some(o) = vm.float_of(r).and_then(|f| f.partial_cmp(&0.0)) {
-        return Ok(o);
+    if let Some(n) = vm.bignum_of(r) {
+        return Ok(if n.neg { Ordering::Less } else { Ordering::Greater });
     }
     if r == Value::NIL {
         return err(ClassId::ARGUMENT_ERROR, crate::builtins::cmp_failed_msg(vm, x, y));
     }
-    err(ClassId::ARGUMENT_ERROR, "comparison failed (the block did not return an Integer)")
+    let zero = Value::fixnum(0).unwrap();
+    vm.push_root(r);
+    let greater = vm.send(r, intern(">"), &[zero], top);
+    let r = vm.pop_root();
+    if greater?.truthy() {
+        return Ok(Ordering::Greater);
+    }
+    Ok(if vm.send(r, intern("<"), &[zero], top)?.truthy() { Ordering::Less } else { Ordering::Equal })
 }
 
 /// Compare two candidates (the keys when `by`): with the block as comparator, or by `<=>`.
@@ -1563,7 +1575,7 @@ fn nb_cmp(vm: &mut Vm, a: &Args, by: bool, x: Value, y: Value) -> Result<Orderin
         let r = vm.yield_block(a, &[x, y]);
         let (y, x) = (vm.pop_root(), vm.pop_root());
         debug_assert_eq!(rx, vm.ec.roots.len());
-        return blk_ord(vm, r?, x, y);
+        return blk_ord(vm, r?, x, y, a.top());
     }
     compare(vm, x, y, a.top())
 }
@@ -1882,20 +1894,20 @@ fn range_minmax(vm: &mut Vm, a: &Args, is_max: bool) -> Result {
         has_blk
     };
     if !has_blk && a.argc > 0 && let Some(pieces) = string_range(vm, b, e, excl)? {
-        let n = int(vm, vm.arg(a, 0))?;
+        let n = num2long(vm, a, 0)?;
         if n < 0 {
             return err(ClassId::ARGUMENT_ERROR, "negative array size (or size too big)");
         }
         let mut v = pieces;
         if is_max { v.reverse(); }
         v.truncate(n as usize);
-        return Ok(strings_array(vm, v, b));
+        return Ok(strings_array(vm, v, range_parts(vm, vm.recv(a)).0));
     }
     if is_max && !has_blk && let Some((from, Some(last))) = crate::bignum::big_range(vm, b, e, excl) && vm.is_integer(e) {
         if a.argc == 0 {
             return Ok(if last.cmp(&from).is_lt() { Value::NIL } else { vm.new_integer(last) });
         }
-        let n = int(vm, vm.arg(a, 0))?;
+        let n = num2long(vm, a, 0)?;
         if n < 0 {
             return err(ClassId::ARGUMENT_ERROR, "negative array size (or size too big)");
         }
@@ -1903,10 +1915,11 @@ fn range_minmax(vm: &mut Vm, a: &Args, is_max: bool) -> Result {
     }
     if !generic && is_max && a.argc > 0 {
         // max(n) is the first n of #reverse_each (no block)
-        let n = int(vm, vm.arg(a, 0))?;
+        let n = num2long(vm, a, 0)?;
         if n < 0 {
             return err(ClassId::ARGUMENT_ERROR, "negative array size (or size too big)");
         }
+        let (b, e, excl) = range_parts(vm, vm.recv(a));
         if !((b.is_fixnum() || b == Value::NIL) && e.is_fixnum()) {
             return err(ClassId::TYPE_ERROR, format!("can't iterate from {}", class_label(vm, b)));
         }
@@ -1914,6 +1927,10 @@ fn range_minmax(vm: &mut Vm, a: &Args, is_max: bool) -> Result {
         let cnt = if b == Value::NIL { n } else { (hi - b.as_fixnum() + 1).clamp(0, n) };
         if cnt >= MAX_ALLOC_ELEMS {
             return err(ClassId::ARGUMENT_ERROR, "array size too big");
+        }
+        if cnt > 0 && Value::fixnum(hi - cnt + 1).is_none() {
+            use crate::bigint::BigInt;
+            return crate::bignum::range_take_last(vm, BigInt::from_i64(hi - cnt + 1), BigInt::from_i64(hi), cnt as u64);
         }
         let v = (0..cnt).map(|k| Value::fixnum(hi - k).unwrap()).collect();
         return Ok(vm.new_array(v));
@@ -1966,7 +1983,7 @@ fn range_minmax(vm: &mut Vm, a: &Args, is_max: bool) -> Result {
     for x in lo + 1..=hi {
         let (xv, bv) = (Value::fixnum(x).unwrap(), Value::fixnum(best).unwrap());
         let r = vm.yield_block(a, &[xv, bv])?;
-        let o = blk_ord(vm, r, xv, bv)?;
+        let o = blk_ord(vm, r, xv, bv, a.top())?;
         if o == if is_max { Ordering::Greater } else { Ordering::Less } {
             best = x;
         }
@@ -2027,6 +2044,9 @@ fn range(vm: &mut Vm) {
         Ok(vm.new_range(class, b, e, excl))
     });
     let first: Builtin = |vm, a| {
+        if a.argc > 1 {
+            return wrong_args(a.argc, "0..1");
+        }
         if let Some(r) = via_array(vm, &a, "first")? {
             return Ok(r);
         }
@@ -2034,7 +2054,7 @@ fn range(vm: &mut Vm) {
             return err(ClassId::RANGE_ERROR, "cannot get the first element of beginless range");
         }
         if a.argc == 1 {
-            let n = int(vm, vm.arg(&a, 0))?;
+            let n = num2long(vm, &a, 0)?;
             if n < 0 {
                 return err(ClassId::ARGUMENT_ERROR, "negative array size (or size too big)");
             }
@@ -2080,10 +2100,11 @@ fn range(vm: &mut Vm) {
             if int_range && b != Value::NIL && e.as_fixnum() - excl as i64 - b.as_fixnum() + 1 <= 0 {
                 return Ok(vm.new_array(vec![]));
             }
-            let n = int(vm, vm.arg(&a, 0))?;
+            let n = num2long(vm, &a, 0)?;
             if n < 0 {
                 return err(ClassId::ARGUMENT_ERROR, "negative array size");
             }
+            let (b, e, excl) = range_parts(vm, vm.recv(&a));
             // beginless: the n numbers up to the end (past the fixnums too)
             if b == Value::NIL && vm.is_integer(e) {
                 let hi = vm.big_of(e).unwrap().sub(&crate::bigint::BigInt::from_i64(excl as i64));
@@ -2211,6 +2232,9 @@ fn range(vm: &mut Vm) {
             // Strings and any object with `+` / `<=>`: late.rb
             return crate::structs::late_load(vm, a, "__step_generic");
         }
+        if !vm.is_integer(st) {
+            return crate::builtins::coerce_failed(vm, &a, "Integer");
+        }
         let step = int(vm, st)?;
         if step == 0 {
             return err(ClassId::ARGUMENT_ERROR, "step can't be 0");
@@ -2327,18 +2351,22 @@ fn range(vm: &mut Vm) {
             return err(ClassId::TYPE_ERROR, "cannot determine inclusion in beginless/endless ranges");
         }
         let (Some(bl), Some(el)) = (bs, es) else { return vm.send(vm.recv(&a), intern("cover?"), &[vm.arg(&a, 0)], a.top()) };
-        let x = vm.arg(&a, 0);
-        let Some(xl) = vm.string_bytes(x).map(<[u8]>::len) else { return vm.send(vm.recv(&a), intern("cover?"), &[vm.arg(&a, 0)], a.top()) };
-        let ascii1 = |v: Value, vm: &Vm| vm.string_bytes(v).is_some_and(|s| s.len() == 1 && s[0] < 0x80);
-        if bl == 1 && el == 1 && ascii1(b, vm) && ascii1(e, vm) {
-            return Ok(Value::bool(xl == 1 && ascii1(x, vm) && vm.send(vm.recv(&a), intern("cover?"), &[vm.arg(&a, 0)], a.top())?.truthy()));
+        let Some(x) = crate::builtins::check_string_arg(vm, &a, 0)? else { return Ok(Value::FALSE) };
+        let bytes = vm.string_bytes(x).unwrap();
+        let (b, e, excl) = range_parts(vm, vm.recv(&a));
+        let (begin, end) = (vm.string_bytes(b).unwrap(), vm.string_bytes(e).unwrap());
+        if let ([b], [e], [x]) = (begin, end, bytes)
+            && b.is_ascii() && e.is_ascii() && x.is_ascii()
+        {
+            return Ok(Value::bool(b <= x && (x < e || (!excl && x == e))));
         }
-        if xl > bl.max(el) {
+        if bytes.len() > bl.max(el) || bytes.is_empty() && bl == 1 && el == 1 {
             return Ok(Value::FALSE);
         }
-        let (b, e, excl) = range_parts(vm, vm.recv(&a));
-        let en = vm.send(b, intern("upto"), &[e, Value::bool(excl)], a.top())?;
-        vm.send(en, intern("include?"), &[vm.arg(&a, 0)], a.top())
+        vm.push_root(x);
+        let en = vm.send(b, intern("upto"), &[e, Value::bool(excl)], a.top());
+        let x = vm.pop_root();
+        vm.send(en?, intern("include?"), &[x], a.top())
     };
     vm.def(class, "include?", 1, include);
     vm.def(class, "member?", 1, include);
@@ -2361,7 +2389,16 @@ fn range(vm: &mut Vm) {
         Ok(vm.new_string(out))
     };
     vm.def(class, "inspect", 0, inspect);
-    vm.def(class, "to_s", 0, inspect);
+    vm.def(class, "to_s", 0, |vm, a| {
+        let (b, _, excl) = range_parts(vm, vm.recv(&a));
+        let s = crate::builtins::to_s(vm, b, a.top())?;
+        let mut out = vm.string_bytes(s).unwrap().to_vec();
+        out.extend_from_slice(if excl { b"..." } else { b".." });
+        let (_, e, _) = range_parts(vm, vm.recv(&a));
+        let s = crate::builtins::to_s(vm, e, a.top())?;
+        out.extend_from_slice(vm.string_bytes(s).unwrap());
+        Ok(vm.new_string(out))
+    });
     vm.def(class, "==", 1, |vm, a| {
         let o = vm.arg(&a, 0);
         if vm.heap.range(o).is_none() {
