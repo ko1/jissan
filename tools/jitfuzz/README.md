@@ -68,6 +68,10 @@ print each result or exception (class, message, lines of the backtrace in the sc
   for infinities, NaN, subnormals and zeros of both signs), whose locals are read after the
   loop and, at a chosen turn, by `binding`, a block, a `rescue` / `ensure` around the loop or
   the message of an exception raised in the turn.
+* Floats that leave a loop as objects (`st_fflow`): an accumulator read after its loop, a
+  local that is a Float on one branch and an Integer on the other, the same Float in an
+  Array, an ivar, an argument and a return value (`equal?` of them), and a Float with an
+  Integer at 2^53, 2^53 + 1, 2^62 - 1 and 2^62 (`+ - * /`, the comparisons, `==`).
 * Calls: recursion (linear and tree), optional / splat / keyword parameters, wrong numbers of
   arguments, `send` / `public_send` / `method(...).call` / `inject(:op)`; `yield`, blocks with
   `break` / `next` / `return`, writes to captured variables, procs and lambdas, closures that
