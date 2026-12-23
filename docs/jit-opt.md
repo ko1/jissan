@@ -883,6 +883,10 @@ against 6019a5c, one run each: runs of one binary differ by less than 0.001 % he
 | yield | 1,292,129,932 | 1,292,104,664 | -0.002 % | 5,482,083,378 | 5,482,083,961 |
 
 `p 1`: 17,654,150 -> 17,653,894 without the JIT, 18,330,045 -> 18,330,275 with `--jit`.
+As merged, on master f63990b (heap paths and allocation in line; the least of 3 runs), with
+`--jit`: nbody 2,506,225,627 -> 1,795,879,512, alloc_small 9,172,416,463 -> 9,160,516,024,
+mandelbrot 235,449,974 -> 235,536,176, optcarrot 14,028,824,572 -> 14,033,240,963; the
+other seven at most +0.006 %; without `--jit` all eleven within 0.001 %.
 nbody's ops done by the interpreter's code: `Send` 2,199,931 -> 199,971 (the 1,999,960
 sends of `Math.sqrt` are gone; `GARUBY_JIT_STATS`).  A loop of `s += Math.sqrt(x)`: 462 ->
 135 instructions a turn, most of what is left being the constant's read.  Time was not
