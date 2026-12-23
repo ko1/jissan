@@ -23,7 +23,7 @@ mod object;
 
 pub use buf::{ArrayBuf, Buf, Elem, StrBuf};
 pub use config::{init_checks, stats_line, stress_banner};
-pub use data::{BindingData, ClassRefs, ExceptionData, Inline, Jump, MethodData, Pending, Place, ProcData};
+pub use data::{BindingData, ClassRefs, ExceptionData, Inline, Jump, JumpKind, MethodData, Pending, Place, ProcData};
 pub use gc::{Collector, Pos};
 pub use mem::{Backing, PAGE, install_fault_handler};
 pub use object::*;

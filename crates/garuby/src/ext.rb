@@ -5,23 +5,11 @@
 class UncaughtThrowError < ArgumentError
   attr_reader :tag, :value
 
-  def initialize(tag, value, msg)
+  def initialize(tag, value, *rest)
     @tag = tag
     @value = value
-    super(msg)
+    super(*rest)
   end
-end
-
-class ThrowSignal < Exception
-  attr_reader :tag, :value
-
-  def initialize(tag, value)
-    @tag = tag
-    @value = value
-    super("throw")
-  end
-
-  TAGS = []
 end
 
 class SystemExit < Exception
@@ -177,6 +165,7 @@ module Kernel
       $stderr.puts msg
       raise SystemExit.new(1, msg)
     end
+    $stderr.print $!.full_message(highlight: false) if $!
     raise SystemExit.new(1, "exit")
   end
 
@@ -188,23 +177,6 @@ module Kernel
     raise TypeError, "can't convert #{secs.class} into time interval" unless secs.is_a?(Numeric)
     raise ArgumentError, "time interval must not be negative" if secs < 0
     __sleep(secs.to_f)
-  end
-
-  def catch(tag = Object.new)
-    ThrowSignal::TAGS.push(tag)
-    begin
-      yield tag
-    rescue ThrowSignal => e
-      raise unless e.tag.equal?(tag)
-      e.value
-    ensure
-      ThrowSignal::TAGS.pop
-    end
-  end
-
-  def throw(tag, value = nil)
-    raise UncaughtThrowError.new(tag, value, "uncaught throw #{tag.inspect}") unless ThrowSignal::TAGS.any? { |t| t.equal?(tag) }
-    raise ThrowSignal.new(tag, value)
   end
 
   def printf(*args)
@@ -542,19 +514,7 @@ class Integer
     r
   end
 
-  def pow(e, mod = nil)
-    return self**e unless mod
-    raise TypeError, "Integer#pow() 2nd argument not allowed unless all arguments are integers" unless e.is_a?(Integer) && mod.is_a?(Integer)
-    raise RangeError, "Integer#pow() 1st argument cannot be negative when 2nd argument specified" if e < 0
-    r = 1 % mod
-    b = self % mod
-    while e > 0
-      r = r * b % mod if e.odd?
-      b = b * b % mod
-      e >>= 1
-    end
-    r
-  end
+  def pow(e, mod = (none = true; nil)) = none ? self**e : __powmod(e, mod)
 
   def ceildiv(o) = -div(0 - o)
 
@@ -778,7 +738,26 @@ module Enumerable
     a
   end
 
-  def grep_v(pat, &b) = (r = reject { |x| pat === x }; b ? r.map(&b) : r)
+  # (without a block a Regexp does not set `$~`, as CRuby)
+  def grep(pat)
+    unless block_given?
+      return select { |x| (String === x || Symbol === x) && pat.match?(x) } if Regexp === pat
+      return select { |x| pat === x }
+    end
+    a = []
+    each { |__pv| a << yield(__pv) if pat === __pv }
+    a
+  end
+
+  def grep_v(pat)
+    unless block_given?
+      return reject { |x| (String === x || Symbol === x) && pat.match?(x) } if Regexp === pat
+      return reject { |x| pat === x }
+    end
+    a = []
+    each { |__pv| a << yield(__pv) unless pat === __pv }
+    a
+  end
 
   def partition
     return __enum(:partition, :size) unless block_given?
@@ -1401,6 +1380,7 @@ end
 
 class String
   def squeeze(*sets)
+    delete(*sets) unless sets.empty? # (their types)
     out = +""
     prev = nil
     each_char do |c|

@@ -1,0 +1,74 @@
+1: 1 nil
+ens nil
+2: 1 nil
+3: 3 nil
+4: 4 nil
+5: 7 nil
+6: "UncaughtThrowError: uncaught throw :zz" nil
+:zz
+9
+"uncaught throw :zz"
+"uncaught throw :zz"
+["12:in 'Kernel#throw'", "12:in '<main>'"]
+ArgumentError
+7: 7 nil
+8: [:x] nil
+9: nil nil
+10: "UncaughtThrowError: uncaught throw \"s\"" nil
+11: 1 nil
+12: 2 nil
+13: "UncaughtThrowError: uncaught throw :x" nil
+14: 8 nil
+y1 nil
+y1 nil
+15: 2 nil
+16: ["a"] nil
+nil
+17: 1 nil
+18: 2 nil
+19: "RuntimeError: over" nil
+20: "LocalJumpError: no block given" nil
+21: "LocalJumpError: no block given" nil
+22: "ArgumentError: wrong number of arguments (given 0, expected 1..2)" nil
+23: "ArgumentError: wrong number of arguments (given 3, expected 1..2)" nil
+24: "ArgumentError: wrong number of arguments (given 2, expected 0..1)" nil
+25: 5 nil
+26: :sorted nil
+27: [:a, 1] nil
+28: :bm nil
+29: :lam nil
+30: 1 nil
+31: 1 nil
+32: 32 nil
+33: 33 nil
+34: 34 nil
+35: [2, 4, 6] nil
+36: :ok nil
+37: :ok nil
+a
+b
+38: 1 nil
+39: 2 nil
+40: "UncaughtThrowError: uncaught throw :x" nil
+41: 41 nil
+42: 42 nil
+43: "x" nil
+44: 44 nil
+45: 51 nil
+46: 1 nil
+47: 47 nil
+48: 48 nil
+49: 1 nil
+50: 1 nil
+y1 nil
+51: [1] nil
+y1 nil
+52: 52 nil
+53: "UncaughtThrowError: uncaught throw Object" nil
+"uncaught throw :\"a b\""
+54: "m" nil
+56: "ArgumentError: wrong number of arguments (given 0, expected 2+)" nil
+[true, true]
+"in 'Kernel#throw'"
+nil
+#<RuntimeError: x>
