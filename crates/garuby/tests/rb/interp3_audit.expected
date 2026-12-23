@@ -1,0 +1,48 @@
+:mine
+(0/1)
+:m
+(1/1)
+:mineq
+(0-1i)
+(0-1i)
+[:a=]
+[:b=, :c=]
+[:a]
+[:b, :c]
+[:d, :d=]
+[:e, :e=, :f, :f=]
+[]
+[:w=]
+[:x, :x=, :y, :y=]
+[:z]
+[:w=, :x, :x=, :y, :y=]
+[:z]
+[NoMethodError, "private method 'w=' called for an instance of Attrs"]
+[:a=]
+[NoMethodError, "private method 'a=' called for an instance of Module0"]
+true
+true
+true
+false
+false
+["d", "e"]
+["a", "b", "c", "d"]
+[:c]
+[]
+[4611686018427387904, 4611686018427387905]
+[18446744073709551618, 18446744073709551619]
+[18446744073709551616]
+[ArgumentError, "negative array size"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[RangeError, "cannot get the first element of beginless range"]
+[3.5, 2.5, 1.5]
+[2, 1]
+F> [1.5, 3.5]
+(<1>/<2>)
+(<1>+<2>*i)
+1/2
+1+2i
+Rational#==
+true
+<1>
+false

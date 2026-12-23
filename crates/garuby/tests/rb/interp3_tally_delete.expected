@@ -1,0 +1,14 @@
+[TypeError, "wrong argument type String (expected Integer)"]
+[TypeError, "wrong argument type nil (expected Integer)"]
+[TypeError, "wrong argument type Float (expected Integer)"]
+[TypeError, "wrong argument type Integer (expected Integer)"]
+1
+[2]
+true
+["b"]
+2
+[3]
+true
+["z"]
+nil
+["a", "b"]
