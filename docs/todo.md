@@ -510,3 +510,5 @@
 
 - [ ] `[P2][S]` fix-9 の残り: (2) `String#succ` は ASCII だけ（UTF-8 の文字・Unicode の繰り上がりは未対応）、Range の String は両端が String のときだけ（`Range#step` / `%`・`cover?` 以外の Rust 側の Range のメソッドで String の Range を `succ` で歩くものは `first` / `count` / `sum` / `reverse_each` 以外は未確認）。(3) `String#scan` の引数の `to_str` 変換は無い。（(1) `Kernel#frozen?` は freeze-1、(4) ENV の frozen は freeze-2 で済み、done.md）
 - [ ] `[P3][S]` 要旨: `cstack_overflow_1206.rb` は通常の `make test` でも 15 s の上限の際（bignum-1 2026-12-16、負荷 12 の機で base〔4ca54de〕10.8 s・bignum-1 の後 11.2 s、出力は同じ）。`make test` で 1 回 TIMEOUT になった。遅いのは Bignum と無関係（base でも同じ）。何に時間がかかっているかは未確認。
+
+- [ ] `[P3][S]` codex-interp2（2026-12-23）の残り: `[1].tally({1 => "a"})` の文面（actual: `no implicit conversion of Integer into String` / expected: `wrong argument type String (expected Integer)`）。`Array#delete` は要素ごとに `==` を送るようになった（CRuby と同じ意味。Fixnum・String だけの近道〔再定義されていないとき send をしない、CRuby の rb_equal_opt〕は無い）
