@@ -1,0 +1,83 @@
+[[], [0], [0, 0], [0, 1, 2], [0, 1, 0, 2, 0, 3, 0, 4], [0, 1, 0, 2, 0, 3, 0, 4, 0]]
+[[], [199], [199, 199], [199, 200, 201], [199, 1, 199, 2, 199, 3, 199, 4], [199, 1, 199, 2, 199, 3, 199, 4, 199]]
+4600
+303100
+[99, nil, true, :s, 1.5, "s99", [99], "99"]
+false
+false
+Array
+[[1, 1, 1, 1, 1, nil, nil, 1], 5, 8]
+1300
+[3, 6, [:changed, 6]]
+4950
+[3000, 13890]
+["a0", [0]]
+["a299", [299]]
+44850
+135450
+30000
+["", "a", "abcdefg", "abcdefgh", "abcdefghi", "0123456789abcdef", "0123456789abcdef01234567", "0123456789abcdef012345678"]
+["日本語 é", "a\nb\t\\"]
+[0, 255, 128, 1]
+[0, 1, 7, 8, 9, 16, 24, 25, 4, 5, 5]
+[0, 1, 7, 8, 9, 16, 24, 25, 4, 12, 5]
+11100
+[0, 255, 128, 1]
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+true
+true
+true
+["Xbcdef", 32, "K", "abc"]
+["Xbcdef"]
+false
+false
+[["orig", "orig+", "orig-"]]
+true
+FrozenError
+50
+33
+15000
+30000
+["x", "yy", "zzz"]
+[0, 1, 2, nil, nil, nil]
+[3, 2, 1, nil, nil, nil]
+[2, nil, nil, nil, nil, nil]
+[3, 8, nil, nil, nil, nil]
+[:@a, :@b, :@c]
+[:@c, :@b, :@a]
+[:@b, :@a]
+[0, 1, 2, 0, 0, 0]
+[3, 8, nil, 3, 3, 3]
+[:@c, :@b, :@a, :@d, :@e, :@f]
+260599
+[0, 1, 2, 1, 1, 1]
+[399, 404, nil, 1, 1, 1]
+181600
+50
+[:@a, :@b]
+[:@a]
+9900
+1225
+FrozenError
+20100
+2
+3
+1850
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+200
+3
+3
+:nil
+6
+[58, :nil, 66]
+9
+9
+20000300000
+true

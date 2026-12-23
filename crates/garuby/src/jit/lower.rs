@@ -16,6 +16,7 @@ use crate::value::Value as V;
 use bassan::{Term as KTerm, Value};
 use jissan::tossan::{BinOp, Block, Class, Cond, Edge, Exit, ExitId, FBinOp, FCond, Func, Mem, Op, Opnd, Pin, Term, Test, UnOp, Val, Width};
 
+mod alloc;
 mod heap;
 
 pub struct Lowered {
@@ -77,6 +78,8 @@ struct Lower<'a> {
     /// The exit of the `Leave` that ends the block being lowered.
     leave: Option<ExitId>,
     leaves: Vec<bool>,
+    /// `Sites::heap`.
+    hs: &'a super::build::HeapSites,
 }
 
 /// What the helper of an op gives (`Lower::fast_op`).
@@ -769,6 +772,9 @@ impl Lower<'_> {
     /// callee returns its value or `EXC` (never `CONT`: `Vm::jit_leave`).
     fn call(&mut self, dst: Value, call: u32, inst: u32, uses: &[Value], state: Value) -> Result<(), String> {
         let c = self.k.calls[call as usize];
+        if let Some(a) = c.alloc {
+            return self.new_call(dst, &c, a, inst, uses, state);
+        }
         let (e, l) = (self.exit(state)?, self.h.layout);
         self.stress(self.cur, e);
         self.f.effect(self.cur, Op::PatchPoint(e));
@@ -780,7 +786,8 @@ impl Lower<'_> {
             RecvGuard::SelfClass => {}
             RecvGuard::Fixnum if matches!(recv, Opnd::Imm(bits) if Num::Fix.is(bits as u64)) => {}
             RecvGuard::Fixnum => self.must(Test::Bits(true, recv, FIXNUM), Fail::To(slow)),
-            RecvGuard::Class => {
+            RecvGuard::Heap if matches!(recv, Opnd::Val(_)) => self.must_class(recv, c.class, slow),
+            RecvGuard::Class | RecvGuard::Heap => {
                 let k = self.f.ins(self.cur, Op::CallRt { helper: self.h.class_of, args: vec![Pin::Vm.into(), recv] });
                 self.must(Test::Cmp(Cond::Eq, k.into(), Opnd::Imm(c.class as i64)), Fail::To(slow));
             }
@@ -1155,7 +1162,7 @@ impl Lower<'_> {
 }
 
 /// The TOSSAN of `k`.
-pub fn lower<'a>(k: &'a Kfunc, map: &'a LowerMap, code: &'a Code, h: &'a Helpers, func: u32, stress: bool, patch_redef: bool, count_base: u32) -> Result<Lowered, String> {
+pub fn lower<'a>(k: &'a Kfunc, map: &'a LowerMap, code: &'a Code, h: &'a Helpers, func: u32, stress: bool, patch_redef: bool, count_base: u32, hs: &'a super::build::HeapSites) -> Result<Lowered, String> {
     let kf = &k.f;
     let nv = kf.num_values as usize;
     let mut uses = vec![0u32; nv];
@@ -1173,7 +1180,7 @@ pub fn lower<'a>(k: &'a Kfunc, map: &'a LowerMap, code: &'a Code, h: &'a Helpers
     let exc = f.exit(Exit { helper: h.exit, arg: EXIT_EXC as i64, stores: Vec::new() });
     let mut preds = vec![0u32; kf.blocks.len()];
     kf.blocks.iter().flat_map(|b| b.term.edges()).for_each(|e| preds[e.block.index()] += 1);
-    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, func, patch_redef, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new(), natives: Vec::new(), in_try: false, cfg: bassan::Cfg::new(kf), kb: bassan::Block(0), dbl: vec![Vec::new(); nv], aside: false, boxed: vec![None; nv], counted: Vec::new(), count_base, code, this: None, leave: None, leaves: Vec::new() };
+    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, func, patch_redef, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new(), natives: Vec::new(), in_try: false, cfg: bassan::Cfg::new(kf), kb: bassan::Block(0), dbl: vec![Vec::new(); nv], aside: false, boxed: vec![None; nv], counted: Vec::new(), count_base, code, this: None, leave: None, leaves: Vec::new(), hs };
     // The blocks machine code reaches: a handler is entered by the interpreter only.
     let mut reach = vec![false; kf.blocks.len()];
     let mut order = Vec::new();

@@ -507,7 +507,7 @@ fn kernel(vm: &mut Vm) {
     vm.def_private(kernel, "initialize_copy", 1, |vm, a| Ok(vm.recv(&a)));
     // Plain objects, Strings and Ranges (Array and Hash have their own); the copy is not frozen, and no singleton class is carried over.
     // `dup` sends initialize_dup(orig); `__copy0` (for clone, late.rb) sends nothing: clone sends initialize_clone itself.
-    fn dup_with(vm: &mut Vm, a: Args, hook: Option<&str>) -> Result {
+    fn dup_with(vm: &mut Vm, a: Args, hook: Option<Sym>) -> Result {
         let r = vm.recv(&a);
         if !r.is_object() {
             return if let Kind::Class(c) = r.kind() { dup_class(vm, c, a.top()) } else { Ok(r) };
@@ -547,7 +547,7 @@ fn kernel(vm: &mut Vm) {
         vm.push_root(copy);
         let copy = match hook {
             Some(h) => {
-                let r = vm.send(copy, intern(h), &[vm.recv(&a)], a.top());
+                let r = vm.send(copy, h, &[vm.recv(&a)], a.top());
                 let copy = vm.pop_root();
                 r?;
                 copy
@@ -556,11 +556,11 @@ fn kernel(vm: &mut Vm) {
         };
         Ok(copy)
     }
-    vm.def(kernel, "dup", 0, |vm, a| dup_with(vm, a, Some("initialize_dup")));
+    vm.def(kernel, "dup", 0, |vm, a| dup_with(vm, a, Some(crate::insn::INITIALIZE_DUP)));
     vm.def_private(kernel, "__copy0", 0, |vm, a| dup_with(vm, a, None));
     vm.def_private(kernel, "initialize_dup", 1, |vm, a| {
         let r = vm.recv(&a);
-        vm.send(r, intern("initialize_copy"), &[vm.arg(&a, 0)], a.top())?;
+        vm.send(r, crate::insn::INITIALIZE_COPY, &[vm.arg(&a, 0)], a.top())?;
         Ok(vm.recv(&a))
     });
     vm.def(kernel, "clone", -1, |vm, a| crate::structs::late_load(vm, a, "clone"));
@@ -1031,7 +1031,7 @@ pub(crate) fn class_new(vm: &mut Vm, a: Args) -> Result {
 
 /// `alloc_kind` through `Class::alloc` (binary_trees: the walks were ≈1,080 instructions a `new`).
 #[inline]
-fn class_alloc_kind(vm: &mut Vm, c: ClassId) -> Option<HeapKind> {
+pub(crate) fn class_alloc_kind(vm: &mut Vm, c: ClassId) -> Option<HeapKind> {
     if let Some(k) = vm.classes[c.0 as usize].alloc {
         return k;
     }

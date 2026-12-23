@@ -186,6 +186,8 @@ pub enum RecvGuard {
     SelfClass,
     /// A Fixnum (the class is Integer): its tag.
     Fixnum,
+    /// A class that only heap objects have: the header's class number (docs/jit.md 5.15).
+    Heap,
     /// Anything else: a helper gives the class.
     Class,
 }
@@ -210,6 +212,20 @@ pub struct Callee {
     /// The callee's frames are known to need their record: the call writes all of it.
     pub full: bool,
     pub guard: RecvGuard,
+    /// `Class#new` (docs/jit.md 5.15): the send makes the object, and the callee is its
+    /// `initialize`.
+    pub alloc: Option<Alloc>,
+}
+
+/// What a `Call` that is `Class#new` assumes: the receiver is the class `class`, whose
+/// instances are plain objects of `cap` slots (`Class::slots_hint` when the body was made).
+/// `init`: `initialize` is a method to call (the callee); else it is BasicObject's, which
+/// does nothing.
+#[derive(Clone, Copy, Debug)]
+pub struct Alloc {
+    pub class: u32,
+    pub cap: u32,
+    pub init: bool,
 }
 
 /// The block that a `yield` of the body calls natively if the frame's block is of this
@@ -406,7 +422,11 @@ impl fmt::Display for Kfunc {
             writeln!(f, "a{i}: class {}, shape {:#x}, slot {:?}{}", a.class, a.shape, a.slot, if a.writer { ", a writer" } else { "" })?;
         }
         for (i, c) in self.calls.iter().enumerate() {
-            writeln!(f, "c{i}: func{} ({:?}, class {}), {} registers, cell {}", c.func, c.guard, c.class, c.frame, c.cell)?;
+            match c.alloc {
+                Some(a) if !a.init => writeln!(f, "c{i}: new of class {}, {} slots", a.class, a.cap)?,
+                Some(a) => writeln!(f, "c{i}: new of class {}, {} slots, then func{}, {} registers, cell {}", a.class, a.cap, c.func, c.frame, c.cell)?,
+                None => writeln!(f, "c{i}: func{} ({:?}, class {}), {} registers, cell {}", c.func, c.guard, c.class, c.frame, c.cell)?,
+            }
         }
         for (i, (class, name)) in self.deps.iter().enumerate() {
             writeln!(f, "d{i}: class {class}, :{}", crate::insn::Sym(*name).name())?;

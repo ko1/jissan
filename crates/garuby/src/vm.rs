@@ -39,6 +39,8 @@ mod sclass_gc;
 // The JIT's runtime: it is the interpreter's code for one op, so it lives in this module.
 #[path = "jit/rt.rs"]
 mod jit_rt;
+#[path = "jit/alloc.rs"]
+mod jit_alloc;
 
 thread_local! {
     /// `missing_error_named` is calling a `name` / `inspect` (one that fails the same way would recurse).
@@ -2321,7 +2323,7 @@ impl<'p> Vm<'p> {
         // (`send_slow` fills it).
         let args = if let Method::AttrReader(_) | Method::AttrWriter(_) = m { crate::shape::NO_SHAPE } else { s.args.start };
         self.caches[site as usize] = Cache { serial: self.serial, class, method: m, fast, nargs, args };
-        if fast != 0 && self.jit.has_bodies() && matches!(m, Method::Func(..)) {
+        if fast != 0 && self.jit.has_bodies() && (matches!(m, Method::Func(..)) || self.is_class_new(m)) {
             self.jit_late(site);
         }
         m
@@ -3805,7 +3807,7 @@ impl<'p> Vm<'p> {
                 self.ec.push_block(b);
                 (self.ec.blocks.len() as Blk - 1, true)
             }
-            SiteBlock::Pass(r) => {
+            SiteBlock::Pass(r) | SiteBlock::Forward(r) => {
                 let v = self.ec.regs[base + r as usize];
                 let h = match self.push_passed_block(v)? {
                     TO_PROC => {
@@ -4339,7 +4341,10 @@ impl<'p> Vm<'p> {
         let frames = &self.ec.frames[..self.ec.frames.len() - skip_top as usize];
         let mut at = (crate::compile::SCRIPT, 0);
         let mut places = Vec::with_capacity(frames.len());
-        for f in frames {
+        for (i, f) in frames.iter().enumerate() {
+            if f.flags & BUILTIN != 0 && f.method == (ClassId::CLASS, crate::insn::NEW) && i > 0 && self.is_opt_new(&frames[i - 1], f) {
+                continue;
+            }
             let func = if f.flags & BUILTIN == 0 {
                 let code = &self.codes[f.func.0 as usize];
                 at = (code.file, code.lines[(f.pc as usize).saturating_sub(1)]);
@@ -4352,6 +4357,24 @@ impl<'p> Vm<'p> {
         }
         places.reverse();
         places
+    }
+
+    /// `caller` calls `Class#new` (the frame `f`) as CRuby's `opt_new` does, which makes the
+    /// object in the caller's frame, as machine code does (docs/jit.md 5.15): by a send named
+    /// `new` without a block or `&b`, to a class whose `new` is `Class#new` in CRuby too (Array
+    /// and Class have their own).
+    fn is_opt_new(&self, caller: &Frame, f: &Frame) -> bool {
+        if caller.flags & BUILTIN != 0 {
+            return false;
+        }
+        let Op::Send(_, _, site) = self.codes[caller.func.0 as usize].ops[(caller.pc as usize).saturating_sub(1)].get() else { return false };
+        let s = &self.sites[site as usize];
+        let Kind::Class(c) = self.ec.regs[f.base as usize].kind() else { return false };
+        s.mid == crate::insn::NEW
+            && matches!(s.block, SiteBlock::None | SiteBlock::Forward(_))
+            && c != ClassId::CLASS
+            && !self.classes[c.0 as usize].is_singleton
+            && !self.subclass_of(c, ClassId::ARRAY)
     }
 
     /// Pops the frame running, which returns `x`: true if it was entered from Rust (`run`
@@ -5435,7 +5458,12 @@ impl<'p> Vm<'p> {
     pub(crate) fn note_slots(&mut self, class: ClassId, slots: usize) {
         let class = self.real_class(class);
         let hint = &mut self.classes[class.0 as usize].slots_hint;
-        *hint = (*hint).max(slots as u32);
+        if (*hint as usize) < slots {
+            *hint = slots as u32;
+            if !self.jit.alloc_deps.is_empty() {
+                self.jit_slots_grew(class);
+            }
+        }
     }
 
     /// `o`'s slots are out of line after a set: its class learns the count, and a collection
