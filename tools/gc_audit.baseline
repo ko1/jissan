@@ -430,15 +430,8 @@
 1 jit/rt.rs run_jit: `pushed` call
 1 jit/rt.rs run_jit: `r` call
 1 jit/rt.rs send_builtin: `args` reserve
-1 jit/rt.rs send_builtin: `c` reserve
 1 jit/rt.rs send_builtin: `m` reserve
 1 jit/rt.rs send_builtin: `r` reserve
-1 jit/rt.rs send_symbol_body: `argv` reserve
-1 jit/rt.rs send_symbol_body: `at` reserve
-1 jit/rt.rs send_symbol_body: `limit` call
-1 jit/rt.rs send_symbol_body: `outer` call
-1 jit/rt.rs send_symbol_body: `r` reserve
-1 jit/rt.rs send_symbol_body: `x` call
 1 math.rs atan2: `dx` dbl
 1 math.rs hypot: `y` dbl
 1 math.rs ldexp: `n` dbl
@@ -561,8 +554,8 @@
 1 vm.rs enter_block: `br` block_args
 1 vm.rs enter_block: `code` block_args
 1 vm.rs enter_block: `outer` new_array
-1 vm.rs enter_func: `code` lay_out_params
-1 vm.rs enter_func: `end` lay_out_params
+1 vm.rs enter_func: `code` enter_rest
+1 vm.rs enter_func: `end` enter_rest
 1 vm.rs invoke_bmethod: `args` invoke_block
 1 vm.rs invoke_bmethod: `h` invoke_block
 1 vm.rs lay_out_params: `nlead` new_array

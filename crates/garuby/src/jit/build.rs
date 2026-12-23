@@ -155,6 +155,8 @@ pub struct Sites {
     /// `Kfunc::yield_to`, `Kfunc::yields`.
     pub yield_to: Option<super::kassan::YieldTo>,
     pub yields: std::collections::HashMap<u32, u32>,
+    /// `Kfunc::sym_sends`.
+    pub sym_sends: std::collections::HashMap<u32, (bool, u32, u32)>,
     pub heap: HeapSites,
 }
 
@@ -907,5 +909,5 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
     let self_heap = sites.self_heap && sites.self_class.is_some() && code.ops.iter().any(|o| matches!(o.get().unfused(), Op::GetInstanceVariable(..) | Op::SetInstanceVariable(..)));
     let self_class = sites.self_class.filter(|_| b.spec || self_heap);
     let repr = vec![super::kassan::Repr::Word; reg.len()];
-    Ok((Kfunc { f, snaps: b.snaps, reg, repr, nregs: code.nregs, frame: code.frame, calls: b.calls, attr_sites: b.attr_sites, self_class, self_heap, attrs: sites.attrs.clone(), builtins: sites.builtins.clone(), deps: b.deps, yield_to: sites.yield_to, yields: sites.yields.clone() }, b.assumed))
+    Ok((Kfunc { f, snaps: b.snaps, reg, repr, nregs: code.nregs, frame: code.frame, calls: b.calls, attr_sites: b.attr_sites, self_class, self_heap, attrs: sites.attrs.clone(), builtins: sites.builtins.clone(), deps: b.deps, yield_to: sites.yield_to, yields: sites.yields.clone(), sym_sends: sites.sym_sends.clone() }, b.assumed))
 }

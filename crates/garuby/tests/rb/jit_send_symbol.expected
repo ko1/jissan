@@ -67,3 +67,60 @@ SystemStackError
 [:s1, 1]
 [[["gs:s43", "bbbbbbb", 3], "s43"], [["gs:s44", "bbbbbbbb", 3], "s44"]]
 [[["gs:p43", [43], 3], 3, "p43"], [["gs:p44", [44], 3], 3, "p44"]]
+438
+[[57, nil, nil, nil, nil, nil, nil, nil, nil, nil], :n0, [58, 2, 3], [58, nil, nil], [58, nil, nil, nil, nil, nil, nil, nil, nil, nil], [7, 8, 58], [58, nil, nil], [58, nil, nil, nil, nil, nil, nil, nil, nil, nil], :n0, [59, 2, 3], [59, nil, nil], [59, nil, nil, nil, nil, nil, nil, nil, nil, nil], [7, 8, 59], [59, nil, nil], [59, nil, nil, nil, nil, nil, nil, nil, nil, nil], :n0]
+[[4], [9], [14], [19], [24], [29], [34], [:redef, 39], [:redef, 44], [:opt, 49, 2], [:opt, 54, 2], NoMethodError, [:mm, :n1, [64]], [:again, 69], [:mm, :n1, [74]], [79, nil, nil], "84", "89"]
+[117, [:s, 58], [:nil, 58], [:c, 58], [:a, 58], [:b, 58], A16, Integer, 119, [:s, 59], [:nil, 59], [:single, 59], [:a, 59], [:b, 59], A16, Integer]
+[54, 58, 56]
+[57, 55, 59]
+[115, 118]
+[58, 116, 58, 39916800, ["odd 59", [330, 335, 340]], 118, 59, 479001600]
+SystemStackError
+SystemStackError
+SystemStackError
+120
+[0, 0, 0, [103, [3], "b3"], [104, [4], "b4"]]
+[-1, 0, 1, 2, 2]
+[0, 1, 2, "sb3", "sb4"]
+[[:plain, 39], [:plain, 39], [39, 2], [39], [39, nil], [:dm, 39], 39, 39, [:plain, 39], 39, K19, "nil is not a symbol nor a string", "1 is not a symbol nor a string"]
+[89700, 89700, 89700, 89700]
+0
+[]
+{true => 600}
+[[:pub, 59], [:priv, 59], 0]
+[[:pub, 59], NoMethodError, :zero]
+[[:pub, 59], NoMethodError]
+[:mine, :zero]
+"wrong number of arguments (given 2, expected 1)"
+[[:f, 59], [:f, 59]]
+[[:f, 0], [:f, 1], [:f, 2]]
+[:mine, :f, 1]
+[:mine, :f, 2]
+{0 => 172, zero: 228}
+{0 => 292, zero: 108}
+600
+600
+[1180, [59], 1180, [59]]
+[59, 78]
+["wrong number of arguments (given 14, expected 1)", "wrong number of arguments (given 15, expected 1)", "wrong number of arguments (given 16, expected 1)"]
+[[41, [0], 41, [0]], [41, [1], 41, [1]], [41, [2], 41, [2]], [41, [3], 41, [3]], [41, [4], 41, [4]], [41, [5], 41, [5]], [41, [6], 41, [6]], [41, [7], 41, [7]]]
+{0 => 180, 11 => 60}
+{0 => 180, 11 => 60}
+{0 => 180, 11 => 60}
+{0 => 180, [11, :sym, true, nil] => 60}
+{0 => 120, 5 => 60, 4 => 60}
+240
+240
+240
+240
+240
+240
+540
+[474, 5, 476, 5, 478, "d239"]
+60
+180
+[234, 234, 236, 237, 238, 238]
+[[3, 246, 2], [3, 247, 2], [3, 248, 2], [3, 249, 2, "d239"]]
+240
+40500
+5460
