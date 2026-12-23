@@ -1532,8 +1532,11 @@ module JitFuzz
     end
   end
 
-  def self.generate(seed, opts = {}) = Gen.new(seed, opts).generate
+  # a focused program (focus.rb) for some of the seeds; the others are what they were without it
+  def self.generate(seed, opts = {}) = Focus.generate(seed) || Gen.new(seed, opts).generate
 end
+
+require_relative 'focus'
 
 if $PROGRAM_NAME == __FILE__
   seed = Integer(ARGV[0] || abort('usage: gen.rb SEED'))
