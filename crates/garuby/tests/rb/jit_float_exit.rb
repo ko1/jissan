@@ -141,6 +141,34 @@ PAIRS.each_with_index do |(x, y), i|
   7.times { |j| run(:first, i) { send(:"first#{i}", x, j == 5 ? nil : j) } }
 end
 
+# 18 doubles alive at the exit of `k + 1`, each another value: some are in the native frame.
+# The Float objects of an exit are made one after the other: u's and v's are made (a
+# collection each, under GC stress) while t's is only in its register; then other Floats
+# are made before t is read.
+[1.5, -0.25, 1.0e76, -1.0e-76, -2.0e76].each_with_index do |x, i|
+  eval <<~RUBY
+    def frame#{i}(x, k)
+      a0 = x * 15.0; a1 = x * 25.0; a2 = x * 35.0; a3 = x * 45.0; a4 = x * 55.0; a5 = x * 65.0
+      a6 = x * 75.0; a7 = x * 85.0; a8 = x * 95.0; a9 = x * 105.0; a10 = x * 115.0; a11 = x * 125.0
+      a12 = x * 135.0; a13 = x * 145.0; a14 = x * 155.0; a15 = x * 165.0; a16 = x * 175.0; a17 = x * 185.0
+      c = k + 1
+      [a17 * 1.0, a16 * 1.0, a15 * 1.0, a14 * 1.0, a13 * 1.0, a12 * 1.0, a11 * 1.0, a10 * 1.0, a9 * 1.0,
+       a8 * 1.0, a7 * 1.0, a6 * 1.0, a5 * 1.0, a4 * 1.0, a3 * 1.0, a2 * 1.0, a1 * 1.0, a0 * 1.0, c]
+    end
+    def order#{i}(x, k)
+      t = x * 1.0e70
+      u = t * 3.0
+      v = u * 3.0
+      c = k + 1
+      [v * 0.5, u * 0.5, v * 0.25, u * 0.25, t * 1.0, t * 0.5, c]
+    end
+  RUBY
+  4.times do |j|
+    run(:frame, i) { send(:"frame#{i}", x, j == 2 ? nil : j) }
+    run(:order, i) { send(:"order#{i}", x, j == 2 ? nil : j) }
+  end
+end
+
 # exceptions, `binding`, blocks and backtraces that read Float locals: what they see is the
 # Float the op made
 def seen(x, y, k)
