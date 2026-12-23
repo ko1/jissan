@@ -12,6 +12,7 @@
 - [x] `[P2]` `Thread.new` / `start` / `fork` が何も言わずに何もしない: NotImplementedError
 - [x] `[P2]` ハング 3 件: `Integer#pow(e, m)` を Rust に（jitfuzz 840466・840511）、`ensure` と block の中の `retry` は SyntaxError、`Time.dup`（`File.dup` / `Dir.dup` も）は元の class を読み込んでから写す（tests/rb/small_sem1.rb）
 ## 2026-12-24（jit-fix4）
+- [x] インライン化の merge の後に、sp4 で 11 本（+ inline 2 本）と monoruby を測り直す: ea1eb91、trials `2026-12-24-garuby-jit-blocks-sp4`。Optcarrot `--jit` 397.6 → 670.2 fps
 
 - [x] `[P1]` `--jit` で局所変数が別の値になる（jitfuzz seed 1300218）: ループだけの本体（OSR）の途中の exit が、ループの後でしか読まない literal を register へ書いていなかった。`Leave` の snapshot が literal を先に定数へ畳み、生存解析から見えなくなっていた（jit/build.rs、docs/jit.md 5.11）。tests/rb/jit_loop_leaves_const.rb。同じ種類の漏れは `GARUBY_JIT_CHECK=1` の検査（jit/frames.rs、docs/jit.md 4.6。debug build と jitfuzz の JIT の mode では常に）で捕まえる
 

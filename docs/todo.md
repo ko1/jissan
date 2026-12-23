@@ -11,7 +11,7 @@
 ## いまの作業と次
 
 - [ ] `[P1][L]` 要旨: インライン化（O6、docs/jit-inline.md、docs/jit-opt.md 4.5）の残り。小さいメソッド（段 1〜3）・`yield`（段 4）・`times` / `each` / `map`（段 5）は済み（同 7〜9 章）。残り: (1) 複製した本体の中に残る call（定数・`Integer#>>`・省略可能な引数・`Class#new`・`send(:sym)`、`render_pixel` は 55 op で Optcarrot の call の 16 %）。再帰は対象外。(2) block を呼ぶ builtin の `step`・`upto`・`each_with_index`・`Range#each`（Optcarrot の `main_loop` は `0.step(248, 8)` で、block が 86・108 op と大きく call が残るので、(1) が要る）。(3) prelude の `inject`・`map`（Range）: block の中の `yield` が call のまま残る（blocks の残りの大半、1 回約 260 命令）。(4) `begin` の中の send、`&b`、Array を分配する block。builtin が呼ぶ block で `BlockCall` を使うのは引数 1 個の 5 つだけ（旧 L40・L56 (1)・L57 (1)(2)）。
-- [ ] `[P1][M]` 要旨: alloc_small で負けている（sp4: 0.481 秒、YJIT 0.373・ZJIT 0.317・monoruby 0.301）。開発機の命令数は `--jit` 9.14G（確認 12-24。ZJIT 6.13G）。残りは割り当てではなく String の builtin の本体と send の経路: 1 回あたり `+` 約 1,300 命令・`<<` 約 950・`dup` 約 1,000・式展開 約 975・`size` 約 90。次: bytes を heap の block に直接書く速い道、その後 `<<` / `+` / `size` を機械語に（旧 L35）。
+- [ ] `[P1][M]` 要旨: alloc_small で負けている（sp4 12-24: 0.487 秒、YJIT 0.396・ZJIT 0.321・monoruby 0.308）。開発機の命令数は `--jit` 9.14G（確認 12-24。ZJIT 6.13G）。残りは割り当てではなく String の builtin の本体と send の経路: 1 回あたり `+` 約 1,300 命令・`<<` 約 950・`dup` 約 1,000・式展開 約 975・`size` 約 90。次: bytes を heap の block に直接書く速い道、その後 `<<` / `+` / `size` を機械語に（旧 L35）。
 - [ ] `[P1][M]` 要旨: Optcarrot の monoruby との差の残り（内訳: `~/ruby/src/trials/2026-12-24-garuby-optcarrot-gap/README.md`。①〜⑤ は済み、定常 1 フレーム 49.0M → 約 37.9M 命令、monoruby 16.6M）。残り: ⑥ `self` の shape の検査の使い回し（次の項目）、⑦ `render_pixel` の inline 化、⑧ ivar の型、⑨ Symbol の send を site の小さい表で、⑩ block つき `step` / `each` の inline 化。
 - [ ] `[P1][M]` 要旨: 同じ object の検査と読みの使い回し（O5 の後半、docs/jit.md 5.14「Not done」）。いまは op ごとに shape / class を検査して、外れたら helper に行くので、後ろのコードが検査の結果に頼れない。検査を KASSAN の guard にして `jit/opt/` の事実にする。あわせて、block の body と `Jit::poly` の関数の `self` の検査、`cmp dword [m], imm`、cold な呼び出しをまたぐ値の slot との出し入れ（旧 L33）。
 - [ ] `[P1][L]` 要旨: 11 本以外のプログラムで測る。いまの数字は目標にしてきたベンチのもの。ruby-bench の `fib.rb` は harness ごと動いた（確認 12-24、ほかは試していない）。動くものを数え、動かないものの理由をここに足す（旧 L91）。
@@ -88,6 +88,8 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 
 ### 黙って違う結果になる・止まらない
 
+- [ ] `[P1][S]` 要旨: クラスで `deprecate_constant` を 1 度呼ぶと、その後に初めて使う `Math` が見つからない（確認 12-24、ruby/spec の core/math で見つけた）。`class A; X = 1; deprecate_constant :X; end; p Math` #=> `uninitialized constant Math (NameError)` (expected: `Math`)。遅延で作る定数の探し方（vm.rs `lazy_const` / `lazy_lib_const`）と `any_deprecated_consts` の組と見ているが、原因は確かめていない。再現は rubyharness `t/hand/garuby_constants_after_deprecate_1224.rb`。
+- [ ] `[P2][S]` 要旨: Integer・Symbol・flonum の `instance_eval` の中の `def` が、クラス全体のメソッドになる（確認 12-24、btest の test_eval.rb）。`0.instance_eval { def m = :m }; p 1.m` #=> `:m` (expected: `def` で TypeError)。`t/hand/garuby_def_in_instance_eval_of_integer_1224.rb`。
 - [ ] `[P3][S]` 要旨: sem-1 の残り（確認 12-23）。lambda の中の block を Proc にして lambda が戻った後に呼ぶと、その `$~` は外のメソッドと共有されない（docs/frames.md 1.3）。`"x" =~ 1` は actual TypeError・expected NoMethodError（`1 =~ "x"` を呼ぶ）。MatchData に `==` / `eql?` / `hash` が無く `uniq` が効かない。`String#byteindex` / `byterindex` / `count` が無い。`UncaughtThrowError#to_s` が message を tag で format しない。`Time#initialize_copy` が無い（`w88fix_time_class_dup_1223` の最後の 2 行、expected: TypeError）。凍結した例外の `raise` は backtrace を付けない（expected: nil）、`raise frozen, "m"` は FrozenError、例外クラスの上書きした `self.new` は `raise` から呼ばれない（actual はどれもふつうに投げる）。`Thread.new` はブロックなしのとき ThreadError でなく StandardError。
 - [ ] `[P2][S]` 要旨: 何もせずに成功したふりをする builtin（確認 12-24。coverage を広げれば、ほかにもありうる）。`[1, 2, 1].index(1, offset: 1)` が `offset:` を無視して `0`（expected: `2`。`find_index`・`rindex` も）、`$stdout = 1` が通る（expected: TypeError）、`ENV["X"] = "7"` が子プロセスに届かない、`ENV["TZ"]=` が効かない、`$;` を見ない、`attr_accessor "a b"` と凍結した class の `attr_accessor` が通る、`Object.new.instance_variable_get("a")` が NameError にならない、`# shareable_constant_value:` が凍結しない。使えない指定は、直すか NotImplementedError にする（旧 L7・L93・L122・L243・L518 (6)）。
 - [ ] `[P2][M]` 要旨: `ruby2_keywords` が何もしない（確認 12-24）。`ruby2_keywords def m(*a) = n(*a)` の `m(1, k: 2)` #=> `[[1, {k: 2}], {}]` (expected: `[[1], {k: 2}]`)。Hash の印と展開が要る（旧 L23・L122 (a)）。
@@ -109,6 +111,8 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 
 ### コンパイラと VM の言語機能
 
+- [ ] `[P2][M]` 要旨: ループの中の `class` / `module` の本体から外のループへの `break`・`next` を受け付けず、file 全体が動かない（確認 12-24、btest の test_flow.rb の 9 件）。actual `not supported yet: break / next outside of a loop or a block`、expected: 本体を抜けてループに効く。koruby・saruby も LocalJumpError になる。`t/hand/garuby_break_in_class_body_1224.rb`。
+- [ ] `[P3][S]` 要旨: 同じ Binding での入れ子の `eval` で、外の eval が後で代入する変数が内から見えない（確認 12-24、btest の test_eval.rb）。actual NameError、expected `[nil, 1]`。koruby・saruby も同じ。`t/hand/garuby_eval_nested_same_binding_1224.rb`。
 - [ ] `[P2][L]` 要旨: 無い機能（確認 12-24）: `refine`（why.rb で 52〜73 本）、`autoload`（21〜26 本。定数の inline cache に触る）、`TracePoint`、`Marshal`。`Module` のサブクラスの `new`、`Proc` のサブクラスの `new(args)`（旧 L2・L3・L279）。
 - [ ] `[P2][M]` 要旨: `__callee__` が無い（確認 12-24）。alias で呼んだ名前が frame に無い（旧 L6・L120 (a)）。
 - [ ] `[P2][S]` 要旨: `&:sym` で渡したブロックがキーワードを位置引数で渡す（確認 12-24）。`yield("ab", k: 1)` を `&:foo` で受けると actual ArgumentError・expected `["ab", {k: 1}]`（旧 L323）。
@@ -167,10 +171,15 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 
 ## テストと道具
 
+- [ ] `[P1][M]` 要旨: ruby/spec と btest を定期に流す（docs/tests.md「CRuby 自身のテスト」、2026-12-24 に初めて流した。`tools/upstream/run.rb`）。次: (1) file ごとの基準の表を置き、減ったら落とす段を `tools/gate.sh` に足す（koruby の `tools/spec_sweep/gate.rb` の形）。(2) 失敗のうち値が違うもの（mspec の FAILED 1,462 件）を仕分けて直す順を決める。(3) 1 つの機能が無いために file ごと読めない 213 本（`fork`・`autoload`・`refine`・`main.public` ほか）。
+- [ ] `[P2][S]` 要旨: rubyharness の `run_specs.rb` は garuby の Rust panic（終了コード 101）を crash と数えず、標準出力が合えば PASS にする（確認 12-24、偽の処理系で再現）。`tools/gate.sh` は wrapper で数えるが、素の `make test` では見えない。共有の道具なので、koruby・saruby の lead と決めて直す（`--panic-status 101` のような引数の案）。
+- [ ] `[P2][S]` 要旨: tests/rb の `.expected` のうち 3 本（`fiber_builtin`・`stdio_lazy`・`stringio`）が、いまの CRuby master（97ba7325bc）の出力と違う（確認 12-24）。CRuby が変わったのか、作ったときから違うのかを見て直す。全部を流し直す点検を `tools/` に置く。
+- [ ] `[P2][M]` 要旨: 関門の make test の比較を、合計の行数でなく file ごとにする（koruby の `ab_cmp.rb`）。いまは、増えた PASS が減った PASS を隠す。
+- [ ] `[P3][S]` 要旨: `tools/gc_audit.rb --check` が 37 秒かかる（12-24、load 19）。毎回の関門に入っているので、速くする。
 - [ ] `[P2][S]` 要旨: jitfuzz の残り（tools/jitfuzz/README.md）。`GARUBY_JIT_CHECK`・debug build での実行、site で変わる Symbol と `send(*array)`、Regexp / 文字列の eval、見つけた再現を tests/rb に足す仕組みが無い（旧 L44・L57 (6)）。
 - [ ] `[P2][S]` 要旨: rubyharness の runner が死ぬと garuby が孤児で残る。直す patch（`setpriv --pdeathsig KILL`）は rubyharness 側で未適用。patch は前の session の scratch にあったので、残っていなければ作り直す（旧 L508）。
 - [ ] `[P2][S]` 要旨: 照合先の CRuby が `cov_branch16_1128.rb`・`cov_branch26_1128.rb`・`todoAI_p3batch_1206.rb` で 4〜8 GB 以上を使い、`make test` を上限つきの scope に入れると runner ごと落ちる。CRuby の退行かテストの意図かは未調査（旧 L67 (8)）。
-- [ ] `[P3][S]` 要旨: 既知の timeout。`known-hangs.list` に残るのは Thread が要る `timeslice_busy_main_1123t` だけ。STRESS の list は遅いだけのもの（`deep_nested_eq_stack_1124`・`gc_remset_overflow_1030`・`pgo_stackline_1210`・`cov_coerce300_1201`）と Thread が要るもの。STRESS の上限の境目: `const_owner_weak_1120`・`weak_side_tables`・`string_scanner.rb`（stress なしでは CRuby と同じ出力、確認 12-24）（旧 L7 (10)・L140・L156・L334・L430・L485 (e)・L492）。
+- [ ] `[P3][S]` 要旨: 既知の timeout。`known-hangs.list` は空になった（12-24）。STRESS の list は遅いだけのもの（`deep_nested_eq_stack_1124`・`gc_remset_overflow_1030`・`pgo_stackline_1210`・`cov_coerce300_1201`）と Thread が要るもの。STRESS の上限の境目: `const_owner_weak_1120`・`weak_side_tables`・`string_scanner.rb`（stress なしでは CRuby と同じ出力、確認 12-24）（旧 L7 (10)・L140・L156・L334・L430・L485 (e)・L492）。
 - [ ] `[P3][S]` 要旨: 深い再帰は GC stress で遅い（`deep(300)` のブロックで数分）。JIT と無関係。debug の `cargo test` の `string_more.rb`（STRESS）は 60 秒の上限を超えることがある（旧 L62 (6)・L122・L425）。
 - [ ] `[P3][S]` 要旨: debug build の `cargo test` で `fiber_deep_nest.rb` が SEGV（2026-12-16）。Fiber のスタックの下限の見積もりを疑う。その後の debug の `cargo test` は全部通っているので、直っている見込み。流していない（旧 L237 (4)）。
 - [ ] `[P3][S]` 要旨: 数字の揺れ。PASS が回ごとに 1 行動く（乱数のテスト）、`p 0` の命令数が script の path で ±50K 動く（起動の関門は `-e 'p 1'`）、`make test` の間に rubyharness の corpus が変わる（旧 L72・L73・L99）。
@@ -181,7 +190,6 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 ## 計測
 
 - [ ] `[P2][S]` 要旨: 割り込みの検査を入れたら何 % 遅くなるかを測る小さい実験（lead 2026-12-24、user と話した）。いま garuby は検査をしない。YJIT / ZJIT は loop の戻りなどで毎回している（README「Speed」の注）。loop の戻りに検査を 1 つ入れて、11 本をベンチごとに前後で比べる。呼び出しの側は、深さの検査の上限（`Ctx::jit_limit`）を書き換えて引っ掛ける案で、検査を増やさずに済む。掛かったら side exit でインタプリタに降り、`trap` などはインタプリタが実行する。結果は下の「Thread を入れるか」の材料にもなる。
-- [ ] `[P2][S]` 要旨: インライン化の merge の後に、sp4 で 11 本と monoruby を測り直す。前の表は 46eb070（trials `2026-12-23-garuby-jit-stage5-sp4`）。
 - [ ] `[P3][M]` 要旨: ベンチを増やす: 例外を投げるもの、`rescue` / `ensure`、メソッド探索、文字列。最適化を決めるときの偏りを減らす（旧 L496）。
 - [ ] `[P3][S]` 要旨: LTO の効果を時間で裏取りする（命令数では 6〜14 % 減、`ideas/measuring/garuby-release-lto.md`）（旧 L500）。
 
