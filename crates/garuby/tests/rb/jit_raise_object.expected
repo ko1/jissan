@@ -1,0 +1,38 @@
+[RuntimeError, "n", "a", [7, 3, 7]]
+[RuntimeError, "n", nil, [8, 3, 8]]
+false
+"a"
+"n"
+[RuntimeError, "n", "a", [9, 3, 9]]
+[RuntimeError, "n", "c", [10, 3, 10]]
+[RuntimeError, "n", nil, [11, 3, 11]]
+[RuntimeError, "a", nil, [12, 3, 12]]
+[E1, "mine [\"y\"]", nil, [14, 3, 14]]
+[E1, "y", nil, [15, 3, 15]]
+[E2, "cls []", nil, [17, 3, 17]]
+[E2, "cls [\"y\"]", nil, [18, 3, 18]]
+[E2, "cls [\"y\"]", nil, [0]]
+[ArgumentError, "dflt", nil, [21, 3, 21]]
+[ArgumentError, "m", nil, [22, 3, 22]]
+[TypeError, "exception object expected", nil, [24, 24, 3, 24]]
+[TypeError, "exception object expected", nil, [25, 25, 3, 25]]
+[TypeError, "exception class/object expected", nil, [26, 26, 3, 26]]
+[TypeError, "exception class/object expected", nil, [27, 27, 3, 27]]
+[TypeError, "exception class/object expected", nil, [28, 28, 3, 28]]
+[TypeError, "exception class/object expected", nil, [29, 29, 3, 29]]
+[TypeError, "exception class/object expected", nil, [30, 30, 3, 30]]
+[TypeError, "exception class/object expected", nil, [31, 31, 3, 31]]
+[E3, "12", nil, [33, 3, 33]]
+[E3, "z", nil, [34, 3, 34]]
+3
+false
+[E4, "over", nil, [36, 3, 36]]
+["crates/garuby/tests/rb/jit_raise_object.rb:39:in '<main>'"]
+["crates/garuby/tests/rb/jit_raise_object.rb:39:in '<main>'"]
+[39]
+["crates/garuby/tests/rb/jit_raise_object.rb:39:in '<main>'"]
+[39]
+nil
+["crates/garuby/tests/rb/jit_raise_object.rb:39:in '<main>'"]
+["x:1"]
+["y:2"]

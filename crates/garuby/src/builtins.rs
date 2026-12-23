@@ -353,20 +353,21 @@ fn kernel(vm: &mut Vm) {
             // `$!` again, or a RuntimeError ("unhandled exception", whose message CRuby leaves empty).
             0 if vm.errinfo() != Value::NIL => return Err(vm.error_from(vm.errinfo())),
             0 => return err(ClassId::RUNTIME_ERROR, ""),
-            1 => {
-                let x = vm.arg(&a, 0);
-                if vm.string_bytes(x).is_some() {
-                    vm.send(Value::class(ClassId::RUNTIME_ERROR), intern("new"), &[x], a.top())?
-                } else {
-                    match x.kind() {
-                        Kind::Class(_) => vm.send(x, intern("new"), &[], a.top())?,
-                        _ => x,
-                    }
-                }
+            1 if vm.string_bytes(vm.arg(&a, 0)).is_some() => vm.send(Value::class(ClassId::RUNTIME_ERROR), intern("new"), &[vm.arg(&a, 0)], a.top())?,
+            // What `exception` of the core does: `new` of a class, the object itself.
+            1 | 2 if raises_by_new(vm, vm.arg(&a, 0)) => {
+                let args: Vec<Value> = (1..argc).map(|i| vm.arg(&a, i)).collect();
+                vm.send(vm.arg(&a, 0), intern("new"), &args, a.top())?
             }
-            2 => {
-                let (class, msg) = (vm.arg(&a, 0), vm.arg(&a, 1));
-                vm.send(class, intern("new"), &[msg], a.top())?
+            1 if vm.heap.is_a(vm.arg(&a, 0), HeapKind::Exception) && !vm.program_defines(vm.arg(&a, 0), intern("exception")) => vm.arg(&a, 0),
+            1 | 2 => {
+                vm.load_ext_for(intern("exception"), a.top())?;
+                let e = if argc == 1 { check_funcall_arg(vm, &a, 0, "exception", |_| [])? } else { check_funcall_arg(vm, &a, 0, "exception", |vm| [vm.arg(&a, 1)])? };
+                match e {
+                    None => return raise_caused(vm, ClassId::TYPE_ERROR, "exception class/object expected", a.top()),
+                    Some(e) if !vm.heap.is_a(e, HeapKind::Exception) => return raise_caused(vm, ClassId::TYPE_ERROR, "exception object expected", a.top()),
+                    Some(e) => e,
+                }
             }
             3 => {
                 vm.load_ext_for(intern("exception"), a.top())?;
@@ -1972,12 +1973,18 @@ pub(crate) fn set_cause(vm: &mut Vm, e: Value, given: Option<Value>) -> std::res
     Ok(())
 }
 
+/// `v` is an exception class whose `exception` the program did not define: `raise` calls `new`.
+fn raises_by_new(vm: &Vm, v: Value) -> bool { matches!(v.kind(), Kind::Class(c) if vm.subclass_of(c, ClassId::EXCEPTION)) && !vm.program_defines(v, intern("exception")) }
+
 /// Raises an error made by `raise` itself: it has `$!` as its cause too.
 fn raise_caused(vm: &mut Vm, class: ClassId, msg: &str, top: usize) -> Result {
     let m = vm.new_string(msg.as_bytes().to_vec());
     let e = vm.send(Value::class(class), intern("new"), &[m], top)?;
     let _ = set_cause(vm, e, None);
-    Err(vm.error_from(e))
+    // `raise` is in its backtrace.
+    let mut e = vm.error_from(e);
+    vm.fill_backtrace(&mut e, false);
+    Err(e)
 }
 
 /// `exc.backtrace`.

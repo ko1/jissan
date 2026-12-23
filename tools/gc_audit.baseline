@@ -234,7 +234,7 @@
 1 builtins.rs kernel: `basic` send
 1 builtins.rs kernel: `class` new_object
 1 builtins.rs kernel: `class` new_string
-1 builtins.rs kernel: `e` send
+1 builtins.rs kernel: `e` check_funcall_arg
 1 builtins.rs kernel: `fs` to_s
 1 builtins.rs kernel: `kernel` check_array_type
 1 builtins.rs kernel: `kind` check_array_type
@@ -248,7 +248,6 @@
 1 builtins.rs kernel: `rs` to_s
 1 builtins.rs kernel: `s` new_string
 1 builtins.rs kernel: `symbol` new_string
-1 builtins.rs kernel: `x` send
 1 builtins.rs key_cmp: `key` send
 1 builtins.rs key_cmp: `x` send
 1 builtins.rs key_cmp: `y` send

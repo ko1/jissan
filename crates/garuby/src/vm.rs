@@ -2213,6 +2213,9 @@ impl<'p> Vm<'p> {
         crate::require::load_source(self, "<internal:ext>", include_bytes!("ext.rb"), top).map(|_| ())
     }
 
+    /// The method `mid` of `v` is one the program defined.
+    pub(crate) fn program_defines(&self, v: Value, mid: Sym) -> bool { self.lookup_entry(self.class_of(v), mid).is_some_and(|(_, _, c)| self.user_defs.contains_key(&(c, mid))) }
+
     /// The method `mid` of instances of `c`.
     pub(crate) fn lookup(&self, c: ClassId, mid: Sym) -> Option<Method> { self.lookup_entry(c, mid).map(|e| e.0) }
 
@@ -4573,7 +4576,7 @@ impl<'p> Vm<'p> {
     /// `skip_top`).  A builtin's line is its caller's.
     #[cold]
     #[inline(never)]
-    fn fill_backtrace(&self, e: &mut RubyError, skip_top: bool) {
+    pub(crate) fn fill_backtrace(&self, e: &mut RubyError, skip_top: bool) {
         e.backtrace = self.frame_places(skip_top);
         // (CRuby's SystemStackError has none.)
         if e.obj.is_none() && e.class != ClassId::SYSTEM_STACK_ERROR {
