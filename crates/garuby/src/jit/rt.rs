@@ -863,6 +863,16 @@ impl<'p> Vm<'p> {
         MISS
     }
 
+    /// `GARUBY_JIT_CHECK=1`: machine code is about to use the instance variables of `r` without a
+    /// test (docs/jit-opt.md 12).  Whether an op may change a shape is decided once, for the pass
+    /// and for `kassan::verify` alike; this asks the object.
+    pub(crate) fn jit_check_shape(&self, r: Value, shape: u32, class: u32) -> u64 {
+        assert!(r.is_object(), "a shape test left out for what is no object: {:#x}", r.raw());
+        let now = (self.heap.shape(r), self.heap.class(r).0);
+        assert!(now.0 == shape && (class == u32::MAX || now.1 == class), "a shape test left out: shape {shape:#x} (class {class:#x}) is taken for granted, the object has {:#x} (class {:#x})", now.0, now.1);
+        0
+    }
+
     /// `opt_eqq`'s cases (`Vm::eqq`).  Else `MISS`.
     #[inline(always)]
     pub(crate) fn jit_eqq(&self, r: Value, x: Value, site: u32) -> u64 { self.eqq(r, x, site).map_or(MISS, |v| Value::bool(v).raw()) }

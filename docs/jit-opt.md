@@ -1044,3 +1044,9 @@ line has no such ops either, and is made again after the next collection.
 **The order**: fold, **shapes**, types, redef, dce, repr.  Before redef, because an op that became `heap` has no effect, so
 the patch points after it go.  `GuardShape` is made by this pass only.  `kassan::verify` solves the facts again on the result:
 each `checked` op and each `guard_shape` must have its fact.
+
+**The classification is asked of the objects** (`GARUBY_JIT_CHECK=1`, always in a debug build).  Whether an op may change a
+shape is written once (`Shapes::step`, `Kfunc::plain`, `Build::keeps`), so the verifier agrees with a mistake in it.  With the
+check every access whose test was left out first calls `Vm::jit_check_shape`, which panics if the object has another shape
+or class than was taken for granted.  So every program run with the check (jitfuzz, `make test` with it) tests the
+classification, also where the wrong slot would hold the right value.  Without it the machine code is the same as before.

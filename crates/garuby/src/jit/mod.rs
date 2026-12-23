@@ -299,6 +299,8 @@ pub struct Helpers {
     pub size: usize,
     pub ltlt: usize,
     pub eqq: usize,
+    /// `GARUBY_JIT_CHECK`: called before each access whose shape test was left out (0: none).
+    pub check_shape: usize,
     /// By `kassan::Leaf`.
     pub leaf: [usize; 2],
     /// `Vm::jit_size`'s operand for `size` and for `length`.
@@ -348,7 +350,7 @@ pub struct HeapInfo {
 }
 
 /// `native`: the body calls natively or may be called so.
-fn helpers(native: bool, stats: bool, heap: bool) -> Helpers {
+fn helpers(native: bool, stats: bool, heap: bool, check: bool) -> Helpers {
     let addr = |f: *const ()| f as usize;
     Helpers {
         native,
@@ -366,6 +368,7 @@ fn helpers(native: bool, stats: bool, heap: bool) -> Helpers {
         size: addr(enter::jit_size as *const ()),
         ltlt: addr(enter::jit_ltlt as *const ()),
         eqq: addr(enter::jit_eqq as *const ()),
+        check_shape: if check { addr(enter::jit_check_shape as *const ()) } else { 0 },
         leaf: [addr(enter::jit_rotate as *const ()), addr(enter::jit_aset_part as *const ())],
         bops: Vm::jit_size_bops(),
         getivar: addr(enter::jit_getivar_at as *const ()),
@@ -434,7 +437,8 @@ pub struct Options {
     pub opt: bool,
     /// `GARUBY_JIT_HEAP=0`: no heap read or write in line (docs/jit.md 5.14).
     pub heap: bool,
-    /// `GARUBY_JIT_CHECK=1`: `jit_check_frames` for every body (a debug build always does).
+    /// `GARUBY_JIT_CHECK=1`: `jit_check_frames` for every body, and `jit_check_shape` before every
+    /// access whose shape test was left out (a debug build always does).
     pub check: bool,
     /// `GARUBY_JIT_INLINE=0`: no callee inlined (docs/jit-inline.md); nor is one without the passes.
     pub inline: bool,
@@ -1083,7 +1087,7 @@ impl<'p> Vm<'p> {
             assert!(errs.is_empty(), "a body of func{} ({}), loop {head:?}: {}", f.0, code.name, errs.join("; "));
         }
         let count_base = self.jit.counted.len() as u32;
-        let l = lower::lower(&k, map, code, &helpers(native, self.jit.opts.stats != 0, self.jit.opts.heap), f.0, self.jit.opts.exit_stress != 0, patch_redef, (count_base, self.jit.finishes.len() as u32), &sites.heap)?;
+        let l = lower::lower(&k, map, code, &helpers(native, self.jit.opts.stats != 0, self.jit.opts.heap, cfg!(debug_assertions) || self.jit.opts.check), f.0, self.jit.opts.exit_stress != 0, patch_redef, (count_base, self.jit.finishes.len() as u32), &sites.heap)?;
         self.jit.counted.extend(l.counted.iter().map(|&pc| (f.0, pc, 0)));
         if dump & DUMP_TOSSAN != 0 {
             eprint!("; tossan of func{}\n{}", f.0, l.f);

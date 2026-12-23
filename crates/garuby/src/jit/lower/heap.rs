@@ -369,6 +369,10 @@ impl Lower<'_> {
 
     /// An instance variable of an object that was tested before.
     fn checked(&mut self, op: HeapOp, a: Opnd, u: &[Opnd]) -> Option<Opnd> {
+        if self.h.check_shape != 0 && let Some((shape, class)) = op.shape() {
+            let args = vec![Pin::Vm.into(), a, Opnd::Imm(shape as i64), Opnd::Imm(class.unwrap_or(u32::MAX) as i64)];
+            self.f.ins(self.cur, Op::CallRt { helper: self.h.check_shape, args });
+        }
         let at = |i: u32| Mem::new(a, (OFF_SLOTS + 8 * i as usize) as i32);
         match op {
             HeapOp::GetIvar { slot, .. } | HeapOp::AttrGet { slot, .. } => Some(match slot {
