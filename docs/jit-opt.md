@@ -997,3 +997,50 @@ the builder keeps to that.
 **Not done.**  The tests of `Vm::redefined` in line (`[]`, `[]=`, `<<`, `size`: a load and a test each): as patch points they need a
 snapshot each, and a patch point after every op with an effect, for half of about 1M a frame.  A String literal of a `when`
 is made each time (about 200 instructions).
+
+## 12. One shape test of an object until something may change it (oc-6, 2026-12-24)
+
+**Counted first** (exact counts, frames 60 to 90 of Optcarrot, master ea1eb91): 1,900,694 tests of an instance variable's
+object a frame, 3 instructions each.  They could be about 0.35M: one after each entry of a body (159K), native call (129K)
+and helper (61K).
+
+**The fact** is "the object of the value `v` has the shape word S" (or S and the class C: `attr_*`).  It is one of the
+value, so it is known wherever the value is, in clones too: a clone of a method sent to `self` has the caller's value for its
+own `self`.
+
+**What ends it.**  A shape or a class changes only while the interpreter's code, a helper that calls Ruby code, or a set
+that adds a variable runs.  So `freeze`, `remove_instance_variable`, `instance_variable_set`, a singleton class, an
+assignment in another method or block, by whatever name the object goes there, are all inside an instruction with an effect,
+and that ends **every** fact, not only those of the values it names: two values may be one object.
+
+| instruction | facts after it |
+|---|---|
+| `heap` get or set of a variable that the object has, `heap` ops on Arrays and environments, typed ops, guards, `iter_*` | as before: they change no shape |
+| `interp` of an op that runs no Ruby code and sets no variable (`Kfunc::plain`: literals, environments, reads of `self`'s variables) | as before |
+| any other `interp`, `call`, `attr`, `float_* or interp`, `finish` | none, but for those tested again (below) |
+| the definition of `v` | none of `v` (a loop's next turn defines it again) |
+| a block's start | those that hold at the end of every way in; none of its own parameters |
+| the entry of a function, also of a loop's body (OSR) | none |
+
+The collector moves objects and changes no shape number, but one bit: `SHAPE_EXT`, the slots are out of line, is cleared.  No
+fact is of a word with that bit.  The address is not remembered: the value is read from its register after a call as before.
+
+**Tested again on the slow path only.**  Most instructions with an effect have a usual case in line without one (`a[i]`,
+`a << x`, `attr_*`, Float ops) and a slow path that joins it.  A fact that held before such an op holds after its usual case,
+so it is the slow path that tests the shape again, at its end: `guard_shape` under a snapshot *after* the op.  The same after
+a `finish`, which is on the rare branch of a clone.  Such a snapshot is the frame at the pc after the op, with its value.
+
+**Which instance variable ops leave.**  An op whose shape test fails goes to its helper today, and the paths join, so nothing
+is known after it.  For the test to count it must leave.  `Ivar` is an op that may be either; the pass makes it
+
+* `heap` without a test (`checked`), if the fact holds before it;
+* `heap` with the test, which leaves, if a later op uses the fact;
+* `interp` as before, if nothing uses it.  So a function with one access has no new exit.
+
+A body left often there is made again (the caches have the new shape by then), and after the second time the function's
+ops are all `interp` (`Jit::shapes_left`).  It is not counted against the function.  A body made while `self`'s slots are out of
+line has no such ops either, and is made again after the next collection.
+
+**The order**: fold, **shapes**, types, redef, dce, repr.  Before redef, because an op that became `heap` has no effect, so
+the patch points after it go.  `GuardShape` is made by this pass only.  `kassan::verify` solves the facts again on the result:
+each `checked` op and each `guard_shape` must have its fact.

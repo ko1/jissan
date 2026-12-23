@@ -182,6 +182,8 @@ pub struct Sites {
     /// `Kfunc::sym_sends`.
     pub sym_sends: std::collections::HashMap<u32, (bool, u32, u32)>,
     pub heap: HeapSites,
+    /// The instance variables of `self` may be ops that leave (`Kassan::Ivar`).
+    pub ivars: Option<super::HeapInfo>,
     /// The function is built to be spliced into another (`super::inline`): no instruction is
     /// left to the interpreter's code, but by a `Bail` before it.
     pub clone: Option<super::HeapInfo>,
@@ -698,7 +700,22 @@ impl Build<'_> {
                 });
             }
             _ if let Some(hi) = self.sites.clone => self.clone_op(inst, n, hi, out)?,
+            _ if pc != NO_PC && let Some((op, uses)) = self.sites.ivars.and_then(|hi| self.ivar(inst, pc, hi)) => {
+                let state = self.snapshot(pc, out);
+                // (it may be the interpreter's)
+                self.redef = 0;
+                out.push(Kassan::Ivar { op, dst: inst.def(), inst: n as u32, uses: self.list(&uses), state });
+            }
             _ => out.push(self.interp(inst, n)?),
+        }
+        // The frame after an op that mostly changes nothing (`Kassan::Keep`).
+        if self.sites.ivars.is_some() && match out.last() {
+            Some(Kassan::FloatOrInterp { .. } | Kassan::Attr { .. }) => true,
+            Some(Kassan::Interp { .. }) => self.keeps(inst, pc),
+            _ => false,
+        } {
+            let state = self.snapshot(pc + 1, out);
+            out.push(Kassan::Keep { state });
         }
         Ok(())
     }
@@ -738,8 +755,8 @@ impl Build<'_> {
         {
             self.dep(a.class, a.name, state, out);
             let (op, uses) = match a.slot {
-                Some(slot) if a.writer => (HeapOp::AttrSet { class: a.class, shape: a.shape, slot }, vec![recv, args.get(&self.func.pool)[0]]),
-                slot => (HeapOp::AttrGet { class: a.class, shape: a.shape, slot }, vec![recv]),
+                Some(slot) if a.writer => (HeapOp::AttrSet { class: a.class, shape: a.shape, slot, checked: false }, vec![recv, args.get(&self.func.pool)[0]]),
+                slot => (HeapOp::AttrGet { class: a.class, shape: a.shape, slot, checked: false }, vec![recv]),
             };
             out.push(Kassan::Heap { op, dst: Some(dst), uses: self.list(&uses), state });
             return Ok(());
@@ -754,24 +771,44 @@ impl Build<'_> {
         Ok(())
     }
 
+    /// `leaf` for an instance variable of `self`.
+    fn ivar(&self, inst: &Insn, pc: u32, hi: super::HeapInfo) -> Option<(HeapOp, Vec<Value>)> {
+        use crate::heap::{MAX_SLOTS, SHAPE_EXT, SHAPE_SIDE};
+        use crate::shape::{FROZEN, NO_SHAPE};
+        let this = *self.func.blocks[0].params.first().filter(|p| self.map.reg[p.index()] == 0)?;
+        let known = self.sites.self_heap && self.sites.self_class.is_some();
+        let slot_at = |slot: u32| (slot != hi.no_slot).then_some(slot & !hi.slow_slot).filter(|i| (*i as usize) < MAX_SLOTS);
+        match (self.code.ops[pc as usize].get().unfused(), inst) {
+            (Op::GetInstanceVariable(_, shape, slot), Insn::GetInstanceVariable(..)) if shape != NO_SHAPE && shape & SHAPE_SIDE == 0 => {
+                let slot = if slot == hi.no_slot { None } else { Some(slot_at(slot)?) };
+                Some((HeapOp::GetIvar { shape: shape & !SHAPE_EXT, slot, known, checked: false }, vec![this]))
+            }
+            (Op::SetInstanceVariable(_, shape, slot), Insn::SetInstanceVariable(_, v)) if shape != NO_SHAPE && shape & (FROZEN | SHAPE_SIDE) == 0 => Some((HeapOp::SetIvar { shape: shape & !SHAPE_EXT, slot: slot_at(slot)?, known, checked: false }, vec![this, *v])),
+            _ => None,
+        }
+    }
+
+    /// Has the op of `inst` a usual case in line (or in a helper) that runs no Ruby code and
+    /// changes no object's shape?  Then `Lower::again` is on its other path.
+    fn keeps(&self, inst: &Insn, pc: u32) -> bool {
+        match *inst {
+            Insn::Binary { op: BinaryOp::Aref | BinaryOp::Ltlt | BinaryOp::Eqq, .. } | Insn::Aset { .. } | Insn::Size { .. } | Insn::ToArray(..) | Insn::ArrayElement(..) | Insn::GetConstant(..) => true,
+            Insn::Send { .. } => matches!(self.code.ops[pc as usize].get(), Op::Send(_, _, site) if self.sites.leaves.contains_key(&site)),
+            _ => false,
+        }
+    }
+
     /// The form in line of the instruction whose op is at `pc`, with its operands (as
     /// `lower::heap_op` finds it for an `Interp`: the caches as they are now).
     fn leaf(&mut self, inst: &Insn, pc: u32, hi: super::HeapInfo, state: Value, out: &mut Vec<Kassan>) -> Option<(HeapOp, Vec<Value>)> {
-        use crate::heap::{MAX_SLOTS, SHAPE_EXT, SHAPE_SIDE};
-        use crate::shape::{FROZEN, NO_SHAPE};
         if !hi.on {
             return None;
         }
-        let this = *self.func.blocks[0].params.first()?;
-        let known = self.sites.self_heap;
-        let slot_at = |slot: u32| (slot != hi.no_slot).then_some(slot & !hi.slow_slot).filter(|i| (*i as usize) < MAX_SLOTS);
+        if let Some(x) = self.ivar(inst, pc, hi) {
+            return Some(x);
+        }
         let left = |site: u32| self.profile.get(site as usize).is_some_and(|p| p & SAW_OTHER != 0);
         Some(match (self.code.ops[pc as usize].get().unfused(), inst) {
-            (Op::GetInstanceVariable(_, shape, slot), Insn::GetInstanceVariable(..)) if shape != NO_SHAPE && shape & SHAPE_SIDE == 0 => {
-                let slot = if slot == hi.no_slot { None } else { Some(slot_at(slot)?) };
-                (HeapOp::GetIvar { shape: shape & !SHAPE_EXT, slot, known }, vec![this])
-            }
-            (Op::SetInstanceVariable(_, shape, slot), Insn::SetInstanceVariable(_, v)) if shape != NO_SHAPE && shape & (FROZEN | SHAPE_SIDE) == 0 => (HeapOp::SetIvar { shape: shape & !SHAPE_EXT, slot: slot_at(slot)?, known }, vec![this, *v]),
             (Op::OptAref(.., site), Insn::Binary { op: BinaryOp::Aref, recv, arg, .. }) => (HeapOp::Aref { any: left(site.get()) }, vec![*recv, *arg]),
             (Op::OptAset(..), Insn::Aset { recv, idx, val, .. }) => (HeapOp::Aset, vec![*recv, *idx, *val]),
             (Op::OptLtlt(..), Insn::Binary { op: BinaryOp::Ltlt, recv, arg, .. }) => (HeapOp::Ltlt, vec![*recv, *arg]),
@@ -1119,6 +1156,16 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
     // Its instance variables in line need no test of `self` if the body assumes the class.
     let self_heap = sites.self_heap && sites.self_class.is_some() && code.ops.iter().any(|o| matches!(o.get().unfused(), Op::GetInstanceVariable(..) | Op::SetInstanceVariable(..)));
     let self_class = sites.self_class.filter(|_| b.spec || self_heap);
+    let mut plain = Vec::new();
+    if sites.ivars.is_some() {
+        plain = vec![false; map.inst_pc.len()];
+        for (bi, bd) in func.blocks.iter().enumerate() {
+            let try_inst = if let Term::Try { inst, .. } = &bd.term { Some(inst) } else { None };
+            for (i, inst) in bd.insts.iter().chain(try_inst).enumerate() {
+                plain[map.inst(bi, i)] = inst.keeps_ivars() && !matches!(inst, Insn::SetInstanceVariable(..));
+            }
+        }
+    }
     let repr = vec![super::kassan::Repr::Word; reg.len()];
-    Ok((Kfunc { f, snaps: b.snaps, reg, repr, nregs: code.nregs, frame: code.frame, window: code.nregs + 1, depth: 0, after, outer: b.outer, clones: Vec::new(), calls: b.calls, attr_sites: b.attr_sites, self_class, self_heap, attrs: sites.attrs.clone(), builtins: sites.builtins.clone(), leaves: sites.leaves.clone(), deps: b.deps, yield_to: sites.yield_to, yields: sites.yields.clone(), sym_sends: sites.sym_sends.clone() }, b.assumed))
+    Ok((Kfunc { f, snaps: b.snaps, reg, repr, nregs: code.nregs, frame: code.frame, window: code.nregs + 1, depth: 0, after, outer: b.outer, clones: Vec::new(), calls: b.calls, attr_sites: b.attr_sites, self_class, self_heap, attrs: sites.attrs.clone(), builtins: sites.builtins.clone(), leaves: sites.leaves.clone(), deps: b.deps, yield_to: sites.yield_to, yields: sites.yields.clone(), sym_sends: sites.sym_sends.clone(), plain }, b.assumed))
 }

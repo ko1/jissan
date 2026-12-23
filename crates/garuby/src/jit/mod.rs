@@ -79,6 +79,8 @@ pub struct ExitInfo {
     /// The end of a loop's body (`Kassan::Leave`): taken as often as the loop ends, and not
     /// counted against the body.
     pub leave: bool,
+    /// After an op, for an object's shape (`Kassan::GuardShape`): of no op in particular.
+    pub shape: bool,
 }
 
 /// `ExitInfo::chain` of an exit that pushes no frame.
@@ -183,6 +185,9 @@ pub const MAX_RELINKED: u8 = 4;
 /// The frames of a native call site that `Vm::jit_fill` makes before the callee's frames are
 /// taken to need their record, and the caller's body is made again to write it.
 pub const FILLS: u8 = 64;
+/// A function whose bodies were left this often, for good, for the shape of an object has no
+/// instance variable op that leaves (`Kassan::Ivar`).
+pub const MAX_SHAPES_LEFT: u8 = 2;
 /// The cells: the (function, class of `self`) pairs that machine code calls natively.  A
 /// send past them is the interpreter's.
 pub const CELLS: usize = 1024;
@@ -608,6 +613,11 @@ pub struct Jit {
     /// are several.  The record of a method's frame that machine code pushed does not say its
     /// scope, so the constants of a method are in line only while there is one.
     pub(crate) scopes: std::collections::HashMap<u32, Option<u32>>,
+    /// By function: how often a body was given up for the shape of an object (`MAX_SHAPES_LEFT`).
+    pub(crate) shapes_left: std::collections::HashMap<u32, u8>,
+    /// The function being compiled has a `self` with its slots out of line; the bodies made so.
+    pub(crate) out_of_line: bool,
+    pub(crate) made_out_of_line: Vec<u32>,
     /// The functions whose constants are the interpreter's: a body left for its scope.
     pub(crate) no_consts: std::collections::HashSet<u32>,
     patch_sites: Vec<jissan::PatchSite>,
@@ -1017,7 +1027,9 @@ impl<'p> Vm<'p> {
         if self.jit.opts.heap {
             self.jit_ivar_caches(code);
         }
+        self.jit.out_of_line = false;
         let sites = self.jit_sites(f, code).unwrap_or_default();
+        let out_of_line = std::mem::take(&mut self.jit.out_of_line) && code.ops.iter().any(|o| matches!(o.get().unfused(), Op::GetInstanceVariable(..) | Op::SetInstanceVariable(..)));
         let (mut k, assumed) = build::build(func, map, code, &self.jit.profile, &sites, made > 0, no_hoist, made + 1 >= MAX_BODIES, osr.as_ref().map(|o| (o, &seeds[..])))?;
         if dump & DUMP_KASSAN != 0 {
             eprint!("; kassan of func{}{}\n{k}", f.0, head.map_or(String::new(), |h| format!(", the loop at {h}")));
@@ -1111,7 +1123,8 @@ impl<'p> Vm<'p> {
                 EXIT_EXC => false,
                 n => l.leaves[n - 1],
             };
-            self.jit.exits.push(ExitInfo { pc, count: 0, moves, len, doubles, stack, entry: self.jit.entries.len() as u32, chain, leave });
+            let shape = matches!(l.f.exits[st.exit.0 as usize].arg as usize, n if n != EXIT_EXC && l.shapes[n - 1]);
+            self.jit.exits.push(ExitInfo { pc, count: 0, moves, len, doubles, stack, entry: self.jit.entries.len() as u32, chain, leave, shape });
         }
         // Its `Finish`es, by the numbers the code passes.
         for &(snap, counter) in &l.finishes {
@@ -1132,6 +1145,9 @@ impl<'p> Vm<'p> {
         }
         self.jit.compiled += 1;
         self.jit.code_bytes += c.bytes.len();
+        if out_of_line {
+            self.jit.made_out_of_line.push(self.jit.entries.len() as u32);
+        }
         // What it assumes: its native calls (told of by `jit_methods_changed`), and the patch
         // points that end them.
         let entry = self.jit.entries.len() as u32;

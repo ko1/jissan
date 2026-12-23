@@ -10,6 +10,7 @@ mod dce;
 mod fold;
 mod redef;
 mod repr;
+mod shapes;
 mod types;
 
 /// What the passes did to a function.
@@ -25,15 +26,19 @@ pub struct Stats {
     pub dead: u32,
     /// Float results kept as doubles, with no word.
     pub doubles: u32,
+    /// Shape tests of an object that was tested before, removed; `guard_shape`s made for that.
+    pub shapes: u32,
+    pub shapes_again: u32,
 }
 
 impl fmt::Display for Stats {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "types -{}, redef -{}, folded {}, dead -{}, doubles {}", self.type_guards, self.redef_guards, self.folded, self.dead, self.doubles) }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "types -{}, redef -{}, folded {}, dead -{}, doubles {}, shapes -{} +{}", self.type_guards, self.redef_guards, self.folded, self.dead, self.doubles, self.shapes, self.shapes_again) }
 }
 
 /// `patchable`: the body's redefinition guards will be patch points (`redef`).
 pub fn run(k: &mut Kfunc, patchable: bool) -> Stats {
     let folded = fold::run(k);
+    let (shapes, shapes_again) = shapes::run(k);
     // (removing instructions leaves the blocks and their edges as they are)
     let guards = k.f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Kassan::GuardFixnum { .. } | Kassan::GuardFlonum { .. } | Kassan::GuardNotRedefined { .. } | Kassan::GuardMethod { .. } | Kassan::GuardRoom { .. } | Kassan::NumToFloat { .. })));
     let (type_guards, redef_guards) = if guards {
@@ -44,7 +49,7 @@ pub fn run(k: &mut Kfunc, patchable: bool) -> Stats {
     };
     let dead = dce::run(k);
     let doubles = repr::run(k);
-    Stats { type_guards, redef_guards, folded, dead, doubles }
+    Stats { type_guards, redef_guards, folded, dead, doubles, shapes, shapes_again }
 }
 
 /// Keeps the instructions of `b` marked in `keep` (and their lines).  Returns how many went.
@@ -100,7 +105,7 @@ mod tests {
         }
         fn done(self, nv: u32) -> Kfunc {
             let f = Func { name: "t".to_string(), blocks: self.blocks, pool: self.pool, num_values: nv };
-            let k = Kfunc { f, snaps: self.snaps, reg: (0..nv).collect(), repr: vec![Repr::Word; nv as usize], nregs: nv, frame: nv, window: nv + 1, depth: 0, after: Vec::new(), outer: Vec::new(), clones: Vec::new(), calls: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), leaves: Default::default(), deps: self.deps, yield_to: None, yields: Default::default(), sym_sends: Default::default() };
+            let k = Kfunc { f, snaps: self.snaps, reg: (0..nv).collect(), repr: vec![Repr::Word; nv as usize], nregs: nv, frame: nv, window: nv + 1, depth: 0, after: Vec::new(), outer: Vec::new(), clones: Vec::new(), calls: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), leaves: Default::default(), deps: self.deps, yield_to: None, yields: Default::default(), sym_sends: Default::default(), plain: Vec::new() };
             assert_eq!(verify(&k), Ok(()), "{k}");
             k
         }
@@ -137,7 +142,7 @@ mod tests {
         // entered with a constant, stepped by fixnum_add: the guard and its snapshot go
         let (s, st) = opt(counter(1, 7), true);
         assert!(!s.contains("guard_fixnum") && !s.contains("v3 = snapshot") && s.contains("v7 = fixnum_add v2, v5 @v6"), "{s}");
-        assert_eq!(st, Stats { type_guards: 1, redef_guards: 0, folded: 0, dead: 1, doubles: 0 });
+        assert_eq!(st, Stats { type_guards: 1, redef_guards: 0, folded: 0, dead: 1, doubles: 0, ..Stats::default() });
         // the back edge passes the interpreter's result: not known
         let (s, st) = opt(counter(1, 4), true);
         assert!(s.contains("guard_fixnum v2 @v3"), "{s}");
@@ -305,7 +310,7 @@ mod tests {
         let (s, st) = opt(t.done(14), true);
         assert!(s.contains("v4 = const 0x7") && s.contains("v6 = fixnum_add v5, v2 @v1") && s.contains(&format!("v9 = const {:#x}", f(3.0))), "{s}");
         assert!(!s.contains("v10 =") && !s.contains("v11 =") && !s.contains("v3 = const") && !s.contains("v7 = const") && s.contains("v2 = const") && s.contains("v13 = snapshot s1 [v0, v6]"), "{s}");
-        assert_eq!(st, Stats { type_guards: 0, redef_guards: 0, folded: 2, dead: 5, doubles: 0 });
+        assert_eq!(st, Stats { type_guards: 0, redef_guards: 0, folded: 2, dead: 5, doubles: 0, ..Stats::default() });
         // a division nothing reads stays (a zero divisor raises); a product goes
         for (op, stays) in [(Arith::Div, true), (Arith::Mod, true), (Arith::Mul, false)] {
             let mut t = T::default();

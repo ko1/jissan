@@ -293,9 +293,10 @@ impl Lower<'_> {
         let word = |class: u32, shape: u32| Opnd::Imm(((shape as u64) << 32 | class as u64) as i64);
         let nil = Opnd::Imm(V::NIL.raw() as i64);
         let ends = match op {
-            HeapOp::GetIvar { shape, slot, known } => self.plan(Plan::GetIvar(a, shape, slot), slow, known)?,
-            HeapOp::SetIvar { shape, slot, known } => self.plan(Plan::SetIvar(a, shape, slot, u[1]), slow, known)?,
-            HeapOp::AttrGet { class, shape, slot } => {
+            _ if op.checked() => vec![(self.cur, self.checked(op, a, &u))],
+            HeapOp::GetIvar { shape, slot, known, .. } => self.plan(Plan::GetIvar(a, shape, slot), slow, known)?,
+            HeapOp::SetIvar { shape, slot, known, .. } => self.plan(Plan::SetIvar(a, shape, slot, u[1]), slow, known)?,
+            HeapOp::AttrGet { class, shape, slot, .. } => {
                 self.must_object(a, slow);
                 let w = self.load(Mem::new(a, 0), Width::W64);
                 self.must(Test::Cmp(Cond::Eq, w.into(), word(class, shape)), Fail::To(slow));
@@ -305,7 +306,7 @@ impl Lower<'_> {
                 };
                 vec![(self.cur, Some(v))]
             }
-            HeapOp::AttrSet { class, shape, slot } => {
+            HeapOp::AttrSet { class, shape, slot, .. } => {
                 self.must_object(a, slow);
                 let w = self.load(Mem::new(a, 0), Width::W64);
                 self.must(Test::Cmp(Cond::Eq, w.into(), word(class, shape)), Fail::To(slow));
@@ -364,6 +365,26 @@ impl Lower<'_> {
         }
         self.cur = join;
         Ok(())
+    }
+
+    /// An instance variable of an object that was tested before.
+    fn checked(&mut self, op: HeapOp, a: Opnd, u: &[Opnd]) -> Option<Opnd> {
+        let at = |i: u32| Mem::new(a, (OFF_SLOTS + 8 * i as usize) as i32);
+        match op {
+            HeapOp::GetIvar { slot, .. } | HeapOp::AttrGet { slot, .. } => Some(match slot {
+                Some(i) => self.load(at(i), Width::W64).into(),
+                None => Opnd::Imm(V::NIL.raw() as i64),
+            }),
+            HeapOp::SetIvar { slot, .. } => {
+                self.heap_store(at(slot), u[1]);
+                None
+            }
+            HeapOp::AttrSet { slot, .. } => {
+                self.heap_store(at(slot), u[1]);
+                Some(u[1])
+            }
+            _ => unreachable!("an op that tests no shape"),
+        }
     }
 
     /// If `any`: a block that asks the helper of the op, which only reads (no collection, no

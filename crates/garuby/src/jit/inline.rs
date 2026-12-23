@@ -111,7 +111,7 @@ pub fn iterator(iter: Iter, call: Callee) -> Kfunc {
     }
     let n = reg.len();
     let f = bassan::Func { name: format!("{iter:?}"), blocks, pool, num_values: n as u32 };
-    Kfunc { f, snaps: Vec::new(), reg, repr: vec![Repr::Word; n], nregs: ITER_FRAME, frame: ITER_FRAME, window: ITER_FRAME, depth: 0, calls: vec![call], after: vec![after], outer: Vec::new(), clones: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), leaves: Default::default(), deps: Vec::new(), yield_to: None, yields: Default::default(), sym_sends: Default::default() }
+    Kfunc { f, snaps: Vec::new(), reg, repr: vec![Repr::Word; n], nregs: ITER_FRAME, frame: ITER_FRAME, window: ITER_FRAME, depth: 0, calls: vec![call], after: vec![after], outer: Vec::new(), clones: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), leaves: Default::default(), deps: Vec::new(), yield_to: None, yields: Default::default(), sym_sends: Default::default(), plain: Vec::new() }
 }
 
 /// The calls that are only there to be inlined and were not are the interpreter's again.
@@ -338,6 +338,18 @@ pub fn splice(k: &mut Kfunc, bi: usize, at: usize, c: &Callee, ck: &Kfunc, root:
                     k.reg.push(c.dst);
                     k.snaps.push(s);
                     insts.push(Kassan::Finish { dst: d, id: k.snaps.len() as u32 - 1, vals: list(&mut k.f.pool, &out), counter: root.unwrap_or(0) });
+                    // (the caller's frame once the callee returned)
+                    let (mut entries, mut out) = (after.entries.clone(), after.vals.clone());
+                    if read {
+                        entries.push(Entry { frame: 0, slot: c.dst, place: Place::Val(out.len() as u32) });
+                        out.push(d);
+                    }
+                    let state = Value(k.f.num_values);
+                    k.f.num_values += 1;
+                    k.reg.push(NO_REG);
+                    k.snaps.push(Snap { pc: c.pc + 1, frames: Vec::new(), entries });
+                    insts.push(Kassan::Snapshot { dst: state, id: k.snaps.len() as u32 - 1, vals: list(&mut k.f.pool, &out) });
+                    insts.push(Kassan::Keep { state });
                     let args = if read { list(&mut k.f.pool, &[d]) } else { ArgList::default() };
                     blocks.push(BlockData { params: b.params.iter().map(|p| to[p.index()]).collect(), insts: std::mem::take(&mut insts), term: Term::Jump(Edge { block: cont, args }), lines: Vec::new() });
                     counted = true;

@@ -150,6 +150,16 @@ pub enum Kassan {
     /// An op on the heap in a clone (docs/jit-inline.md): its usual case in line, by the
     /// operands in `uses`; leaves by `state`, before it did anything, in every other.
     Heap { op: HeapOp, dst: Option<Value>, uses: ArgList, state: Value },
+    /// An instance variable op of the function compiled, which `opt::shapes` makes a `Heap` (it
+    /// leaves by `state`) or an `Interp` (`inst`; it does not).  `uses`: as the `Heap`'s.
+    Ivar { op: HeapOp, dst: Option<Value>, inst: u32, uses: ArgList, state: Value },
+    /// After an op with an effect that its usual case has not, or a `Finish`: `state` is the
+    /// frame after it.  `opt::shapes` puts the `GuardShape`s here.
+    Keep { state: Value },
+    /// Leaves by `state`, the frame after the op before, unless the object `v` still has the
+    /// shape word `shape` (and the class).  It had them before that op, so that only the paths
+    /// on which the op may have an effect test it (`Lower::again`).
+    GuardShape { v: Value, shape: u32, class: Option<u32>, state: Value },
     /// In a clone, before an op that has no form in line (which follows it until the clone is
     /// spliced): the rest of the callee is the interpreter's, from `state`.
     Bail { state: Value },
@@ -183,14 +193,15 @@ pub enum Kassan {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum HeapOp {
     /// The slot (None: the shape has none, nil) of the object, if it has the shape word;
-    /// `known`: it is a heap object for sure.
-    GetIvar { shape: u32, slot: Option<u32>, known: bool },
+    /// `known`: it is a heap object for sure.  `checked`, in these four: it was tested before
+    /// and nothing may have changed it since (`Shapes`), so the op tests nothing and never leaves.
+    GetIvar { shape: u32, slot: Option<u32>, known: bool, checked: bool },
     /// The object, the value.
-    SetIvar { shape: u32, slot: u32, known: bool },
+    SetIvar { shape: u32, slot: u32, known: bool, checked: bool },
     /// `GetIvar` if the object has the class and the shape.
-    AttrGet { class: u32, shape: u32, slot: Option<u32> },
+    AttrGet { class: u32, shape: u32, slot: Option<u32>, checked: bool },
     /// The object, the value (which is the result).
-    AttrSet { class: u32, shape: u32, slot: u32 },
+    AttrSet { class: u32, shape: u32, slot: u32, checked: bool },
     /// `a[i]`, `a[i] = v`, `a << x`, `a.size` (`length`), as the `opt_*` ops' usual cases.
     /// `any`: the op was seen to leave for another (an index from the end, a String): then its
     /// helper is asked, which reads only.
@@ -211,6 +222,21 @@ pub enum HeapOp {
 impl HeapOp {
     /// Does it store into the heap?  (It redefines nothing: not `Kassan::has_effect`.)
     pub fn writes(self) -> bool { matches!(self, HeapOp::SetIvar { .. } | HeapOp::AttrSet { .. } | HeapOp::Aset | HeapOp::Ltlt | HeapOp::SetLocal(_)) }
+
+    /// The shape word (and the class) that the op tests its object for, or was tested for.
+    pub fn shape(self) -> Option<(u32, Option<u32>)> {
+        match self {
+            HeapOp::GetIvar { shape, .. } | HeapOp::SetIvar { shape, .. } => Some((shape, None)),
+            HeapOp::AttrGet { class, shape, .. } | HeapOp::AttrSet { class, shape, .. } => Some((shape, Some(class))),
+            _ => None,
+        }
+    }
+    pub fn checked(self) -> bool { matches!(self, HeapOp::GetIvar { checked: true, .. } | HeapOp::SetIvar { checked: true, .. } | HeapOp::AttrGet { checked: true, .. } | HeapOp::AttrSet { checked: true, .. }) }
+    pub fn check_not_needed(&mut self) {
+        if let HeapOp::GetIvar { checked, .. } | HeapOp::SetIvar { checked, .. } | HeapOp::AttrGet { checked, .. } | HeapOp::AttrSet { checked, .. } = self {
+            *checked = true;
+        }
+    }
 }
 
 /// How the lowering keeps a value (docs/jit-opt.md 4.4): chosen by a pass (`opt::repr`).
@@ -480,6 +506,8 @@ pub struct Kfunc {
     /// keywords when the body was made (docs/jit.md 5.16): the site is a splat, and its
     /// arguments in the pool (start, length).
     pub sym_sends: std::collections::HashMap<u32, (bool, u32, u32)>,
+    /// By instruction (`Interp::inst`): its op runs no Ruby code and changes no object's shape.
+    pub plain: Vec<bool>,
 }
 
 use Kassan::*;
@@ -489,12 +517,12 @@ impl Kassan {
         match *self {
             GuardFixnum { state, .. } | GuardFlonum { state, .. } | GuardNotRedefined { state, .. } | FixnumArith { state, .. } | FloatArith { state, .. } | IntToFloat { state, .. } | Call { state, .. } | Attr { state, .. } | Leave { state } => Some(state),
             NumToFloat { state, .. } | GuardIs { state, .. } | GuardMethod { state, .. } | GuardCref { state, .. } | FloatUn { state, .. } | FloatToInt { state, .. } => Some(state),
-            GuardClass { state, .. } | GuardRoom { state, .. } | Heap { state, .. } | Bail { state } => Some(state),
+            GuardClass { state, .. } | GuardRoom { state, .. } | Heap { state, .. } | Bail { state } | Ivar { state, .. } | Keep { state } | GuardShape { state, .. } => Some(state),
             _ => None,
         }
     }
     /// Does it change anything the interpreter could see?
-    pub fn has_effect(&self) -> bool { matches!(self, Interp { .. } | FloatOrInterp { .. } | Call { .. } | Attr { .. } | Finish { .. } | IterNew { .. }) }
+    pub fn has_effect(&self) -> bool { matches!(self, Interp { .. } | FloatOrInterp { .. } | Call { .. } | Attr { .. } | Finish { .. } | IterNew { .. } | Ivar { .. }) }
     /// Does it change what the interpreter would do again after an exit by an earlier snapshot?
     pub fn ends_snapshots(&self) -> bool { self.has_effect() || matches!(self, Heap { op, .. } if op.writes()) || matches!(self, IterPush { .. }) }
 }
@@ -504,18 +532,18 @@ impl Inst for Kassan {
         match *self {
             Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } | FloatArith { dst: d, .. } | FloatCmp { dst: d, .. } | IntToFloat { dst: d, .. } | FloatOrInterp { dst: d, .. } | Call { dst: d, .. } | Attr { dst: d, .. } => Some(d),
             NumToFloat { dst: d, .. } | FloatUn { dst: d, .. } | FloatToInt { dst: d, .. } | LoadConst { dst: d, .. } => Some(d),
-            Interp { dst, .. } | Heap { dst, .. } => dst,
+            Interp { dst, .. } | Heap { dst, .. } | Ivar { dst, .. } => dst,
             Finish { dst, .. } | IterMore { dst, .. } | IterElem { dst, .. } | IterNext { dst, .. } | IterNew { dst, .. } => Some(dst),
-            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | GuardIs { .. } | GuardMethod { .. } | GuardCref { .. } | Leave { .. } | GuardClass { .. } | GuardRoom { .. } | CountRun { .. } | Bail { .. } | IterPush { .. } => None,
+            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | GuardIs { .. } | GuardMethod { .. } | GuardCref { .. } | Leave { .. } | GuardClass { .. } | GuardRoom { .. } | CountRun { .. } | Bail { .. } | IterPush { .. } | Keep { .. } | GuardShape { .. } => None,
         }
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
         match self {
             Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } | FloatArith { dst: d, .. } | FloatCmp { dst: d, .. } | IntToFloat { dst: d, .. } | FloatOrInterp { dst: d, .. } | Call { dst: d, .. } | Attr { dst: d, .. } => Some(d),
             NumToFloat { dst: d, .. } | FloatUn { dst: d, .. } | FloatToInt { dst: d, .. } | LoadConst { dst: d, .. } => Some(d),
-            Interp { dst, .. } | Heap { dst, .. } => dst.as_mut(),
+            Interp { dst, .. } | Heap { dst, .. } | Ivar { dst, .. } => dst.as_mut(),
             Finish { dst, .. } | IterMore { dst, .. } | IterElem { dst, .. } | IterNext { dst, .. } | IterNew { dst, .. } => Some(dst),
-            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | GuardIs { .. } | GuardMethod { .. } | GuardCref { .. } | Leave { .. } | GuardClass { .. } | GuardRoom { .. } | CountRun { .. } | Bail { .. } | IterPush { .. } => None,
+            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | GuardIs { .. } | GuardMethod { .. } | GuardCref { .. } | Leave { .. } | GuardClass { .. } | GuardRoom { .. } | CountRun { .. } | Bail { .. } | IterPush { .. } | Keep { .. } | GuardShape { .. } => None,
         }
     }
     fn operands(&self, f: &mut dyn FnMut(Value)) {
@@ -525,11 +553,11 @@ impl Inst for Kassan {
     fn operands_mut(&mut self, f: &mut dyn FnMut(&mut Value)) {
         match self {
             Const(..) | LoadConst { .. } | Snapshot { .. } | Interp { .. } | Finish { .. } | CountRun { .. } => {}
-            GuardClass { v, state, .. } => {
+            GuardClass { v, state, .. } | GuardShape { v, state, .. } => {
                 f(v);
                 f(state);
             }
-            GuardRoom { state, .. } | Heap { state, .. } | Bail { state } => f(state),
+            GuardRoom { state, .. } | Heap { state, .. } | Bail { state } | Ivar { state, .. } | Keep { state } => f(state),
             GuardFixnum { v, state } | GuardFlonum { v, state } | IntToFloat { v, state, .. } | NumToFloat { v, state, .. } | GuardIs { v, state, .. } | FloatUn { a: v, state, .. } | FloatToInt { a: v, state, .. } => {
                 f(v);
                 f(state);
@@ -554,13 +582,13 @@ impl Inst for Kassan {
     }
     fn arg_list(&self) -> Option<ArgList> {
         match self {
-            Snapshot { vals: l, .. } | Interp { uses: l, .. } | FloatOrInterp { uses: l, .. } | Call { uses: l, .. } | Attr { uses: l, .. } | Heap { uses: l, .. } | Finish { vals: l, .. } => Some(*l),
+            Snapshot { vals: l, .. } | Interp { uses: l, .. } | FloatOrInterp { uses: l, .. } | Call { uses: l, .. } | Attr { uses: l, .. } | Heap { uses: l, .. } | Ivar { uses: l, .. } | Finish { vals: l, .. } => Some(*l),
             _ => None,
         }
     }
     fn arg_list_mut(&mut self) -> Option<&mut ArgList> {
         match self {
-            Snapshot { vals: l, .. } | Interp { uses: l, .. } | FloatOrInterp { uses: l, .. } | Call { uses: l, .. } | Attr { uses: l, .. } | Heap { uses: l, .. } | Finish { vals: l, .. } => Some(l),
+            Snapshot { vals: l, .. } | Interp { uses: l, .. } | FloatOrInterp { uses: l, .. } | Call { uses: l, .. } | Attr { uses: l, .. } | Heap { uses: l, .. } | Ivar { uses: l, .. } | Finish { vals: l, .. } => Some(l),
             _ => None,
         }
     }
@@ -604,6 +632,14 @@ impl Inst for Kassan {
                 }
                 write!(f, "heap {op:?} [{}] @{state}", list(uses))
             }
+            Ivar { op, dst, inst, uses, state } => {
+                if let Some(d) = dst {
+                    write!(f, "{d} = ")?;
+                }
+                write!(f, "ivar {op:?} [{}] or interp #{inst} @{state}", list(uses))
+            }
+            Keep { state } => write!(f, "keep @{state}"),
+            GuardShape { v, shape, class, state } => write!(f, "guard_shape {v}, {shape:#x}{} @{state}", class.map_or(String::new(), |c| format!(", class {c}"))),
             Bail { state } => write!(f, "bail @{state}"),
             IterMore { dst, recv, i } => write!(f, "{dst} = iter_more {recv}, {i}"),
             IterElem { dst, recv, i } => write!(f, "{dst} = iter_elem {recv}, {i}"),
@@ -829,7 +865,7 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                     if let Bail { .. } = inst {
                         errs.push(format!("{at}: a bail that was not made a finish"));
                     }
-                    if let Heap { op, dst, uses, .. } = inst {
+                    if let Heap { op, dst, uses, .. } | Ivar { op, dst, uses, .. } = inst {
                         let (n, value) = match op {
                             HeapOp::GetIvar { .. } | HeapOp::AttrGet { .. } | HeapOp::Size { .. } | HeapOp::ToArray | HeapOp::Element(_) | HeapOp::Not | HeapOp::GetLocal(_) => (1, true),
                             HeapOp::SetIvar { .. } | HeapOp::SetLocal(_) => (2, false),
@@ -875,9 +911,9 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                     value(b);
                 }
                 FloatOrInterp { a, b, uses: l, .. } | Attr { recv: a, arg: b, uses: l, .. } => [a, b].iter().chain(l.get(&f.pool)).for_each(|v| value(*v)),
-                Snapshot { vals: l, .. } | Interp { uses: l, .. } | Call { uses: l, .. } | Heap { uses: l, .. } | Finish { vals: l, .. } => l.get(&f.pool).iter().for_each(|v| value(*v)),
-                GuardClass { v, .. } => value(v),
-                Const(..) | LoadConst { .. } | GuardNotRedefined { .. } | GuardMethod { .. } | GuardCref { .. } | Leave { .. } | GuardRoom { .. } | CountRun { .. } | Bail { .. } => {}
+                Snapshot { vals: l, .. } | Interp { uses: l, .. } | Call { uses: l, .. } | Heap { uses: l, .. } | Ivar { uses: l, .. } | Finish { vals: l, .. } => l.get(&f.pool).iter().for_each(|v| value(*v)),
+                GuardClass { v, .. } | GuardShape { v, .. } => value(v),
+                Const(..) | LoadConst { .. } | GuardNotRedefined { .. } | GuardMethod { .. } | GuardCref { .. } | Leave { .. } | GuardRoom { .. } | CountRun { .. } | Bail { .. } | Keep { .. } => {}
             }
             if matches!(inst, Leave { .. }) && (i + 1 != b.insts.len() || !matches!(b.term, Term::Unreachable)) {
                 errs.push(format!("{at}: a leave that does not end its block"));
@@ -938,7 +974,143 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
             errs.push(format!("v{v} may be a heap reference and has no register"));
         }
     }
+    Shapes::faults(k, &mut errs);
     if errs.is_empty() { Ok(()) } else { Err(errs) }
+}
+
+/// What is known of the shapes of objects (docs/jit-opt.md 12): a bit each for the shapes (and
+/// classes) that the function tests values for, set where the test holds.  `opt::shapes`
+/// plans with it, and the verifier asks it of what that made.
+pub struct Shapes {
+    facts: Vec<(Value, u32, Option<u32>)>,
+    /// By value that has any: its facts.
+    of: std::collections::HashMap<Value, u64>,
+}
+
+/// The facts at a point.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Known {
+    pub now: u64,
+    /// Those that held before the op just done, which may have ended them.
+    pub before: u64,
+}
+
+impl Shapes {
+    /// (Of more facts than there are bits the rest are never known.)
+    pub fn new(k: &Kfunc) -> Shapes {
+        let mut s = Shapes { facts: Vec::new(), of: Default::default() };
+        for inst in k.f.blocks.iter().flat_map(|b| &b.insts) {
+            if let Some((v, shape, class)) = Self::tested(k, inst) && s.facts.len() < 64 && !s.facts.contains(&(v, shape, class)) {
+                *s.of.entry(v).or_default() |= 1 << s.facts.len();
+                s.facts.push((v, shape, class));
+            }
+        }
+        s
+    }
+
+    /// The object whose shape `inst` tests, or was spared to test, and what for.
+    pub fn tested(k: &Kfunc, inst: &Kassan) -> Option<(Value, u32, Option<u32>)> {
+        match inst {
+            Heap { op, uses, .. } | Ivar { op, uses, .. } => op.shape().map(|(s, c)| (uses.get(&k.f.pool)[0], s, c)),
+            GuardShape { v, shape, class, .. } => Some((*v, *shape, *class)),
+            _ => None,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool { self.facts.is_empty() }
+
+    pub fn fact(&self, bit: u32) -> (Value, u32, Option<u32>) { self.facts[bit as usize] }
+
+    /// The bit of the fact (0: it has none).
+    pub fn bit(&self, t: (Value, u32, Option<u32>)) -> u64 { self.facts.iter().position(|f| *f == t).map_or(0, |i| 1 << i) }
+
+    /// What a test that passed says: also the shape without the class.
+    pub fn says(&self, (v, shape, class): (Value, u32, Option<u32>)) -> u64 { self.bit((v, shape, class)) | self.bit((v, shape, None)) }
+
+    /// `v` is defined: nothing is known of it.
+    pub fn defined(&self, a: &mut Known, v: Value) {
+        if let Some(of) = self.of.get(&v) {
+            a.now &= !of;
+            a.before &= !of;
+        }
+    }
+
+    /// The facts after `inst`.  `leave`: an `Ivar` is taken for the `Heap` it may become, and a
+    /// `Keep` for the guards it may (`opt::shapes`' plan).
+    pub fn step(&self, k: &Kfunc, a: &mut Known, inst: &Kassan, leave: bool) {
+        match inst {
+            Snapshot { .. } => {}
+            Keep { .. } => a.now |= if leave { a.before } else { 0 },
+            GuardShape { v, shape, class, .. } => a.now |= self.says((*v, *shape, *class)),
+            Heap { .. } | Ivar { .. } if leave || matches!(inst, Heap { .. }) => {
+                a.before = 0;
+                if let Some(t) = Self::tested(k, inst) {
+                    a.now |= self.says(t);
+                }
+            }
+            // (no Ruby code runs in it, no object changes)
+            Interp { inst, .. } if k.plain.get(*inst as usize).is_some_and(|p| *p) => a.before = 0,
+            IterNew { .. } => a.before = 0,
+            _ if inst.has_effect() => *a = Known { now: 0, before: a.now },
+            _ => a.before = 0,
+        }
+        if let Some(d) = inst.def() {
+            self.defined(a, d);
+        }
+    }
+
+    /// By block, the facts at its start: those of every way in, the most that hold together
+    /// (None: nothing reaches it).
+    pub fn solve(&self, k: &Kfunc, cfg: &bassan::Cfg, leave: bool) -> Vec<Option<u64>> {
+        let nb = k.f.blocks.len();
+        let (mut ins, mut outs): (Vec<Option<u64>>, Vec<Option<u64>>) = (vec![None; nb], vec![None; nb]);
+        let mut changed = true;
+        while std::mem::take(&mut changed) {
+            for &blk in &cfg.rpo {
+                let bi = blk.index();
+                let at = if bi == 0 { Some(0) } else { cfg.preds[bi].iter().filter_map(|p| outs[p.index()]).reduce(|a, b| a & b) };
+                let Some(at) = at else { continue };
+                let mut a = Known { now: at, before: 0 };
+                let b = &k.f.blocks[bi];
+                b.params.iter().for_each(|p| self.defined(&mut a, *p));
+                ins[bi] = Some(a.now);
+                b.insts.iter().for_each(|i| self.step(k, &mut a, i, leave));
+                if let Term::Try { inst, .. } = &b.term {
+                    self.step(k, &mut a, inst, leave);
+                }
+                if outs[bi] != Some(a.now) {
+                    outs[bi] = Some(a.now);
+                    changed = true;
+                }
+            }
+        }
+        ins
+    }
+
+    /// The ops that rely on a test which not every way to them has made, or after which the
+    /// object may have changed.
+    fn faults(k: &Kfunc, errs: &mut Vec<String>) {
+        let relies = |i: &Kassan| matches!(i, GuardShape { .. }) || matches!(i, Heap { op, .. } | Ivar { op, .. } if op.checked());
+        if !k.f.blocks.iter().any(|b| b.insts.iter().any(relies)) {
+            return;
+        }
+        let s = Shapes::new(k);
+        let ins = s.solve(k, &bassan::Cfg::new(&k.f), false);
+        for (bi, b) in k.f.blocks.iter().enumerate() {
+            let Some(now) = ins[bi] else { continue };
+            let mut a = Known { now, before: 0 };
+            for (i, inst) in b.insts.iter().enumerate() {
+                if relies(inst) {
+                    let bit = Shapes::tested(k, inst).map_or(0, |t| s.bit(t));
+                    let has = if let GuardShape { .. } = inst { a.before } else { a.now };
+                    if bit == 0 || has & bit == 0 {
+                        errs.push(format!("{}: the shape was not tested before", At(bi, i)));
+                    }
+                }
+                s.step(k, &mut a, inst, false);
+            }
+        }
+    }
 }
 
 /// What makes a set of values the `Repr::Double`s of a function (docs/jit-opt.md 9): the
@@ -1085,7 +1257,7 @@ mod tests {
         let b = BlockData { params: vec![Value(0)], insts, term: Term::Return(Value(0)), lines: Vec::new() };
         let f = Func { name: "t".to_string(), blocks: vec![b], pool, num_values: reg.len() as u32 };
         let repr = vec![Repr::Word; reg.len()];
-        Kfunc { f, snaps: vec![Snap { pc: 1, frames: Vec::new(), entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }] }], reg, repr, nregs: 2, frame: 2, window: 3, depth: 0, after: Vec::new(), outer: Vec::new(), clones: Vec::new(), calls: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), leaves: Default::default(), deps: Vec::new(), yield_to: None, yields: Default::default(), sym_sends: Default::default() }
+        Kfunc { f, snaps: vec![Snap { pc: 1, frames: Vec::new(), entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }] }], reg, repr, nregs: 2, frame: 2, window: 3, depth: 0, after: Vec::new(), outer: Vec::new(), clones: Vec::new(), calls: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), leaves: Default::default(), deps: Vec::new(), yield_to: None, yields: Default::default(), sym_sends: Default::default(), plain: Vec::new() }
     }
     const VALS: ArgList = ArgList { start: 0, len: 1 };
     const NONE: ArgList = ArgList { start: 0, len: 0 };

@@ -1156,7 +1156,11 @@ impl<'p> Vm<'p> {
         }
         self.collect_heap(class, pending);
         // The classes whose objects the collection put back in line (docs/heap2.md 6.4.2).
-        for (c, s) in self.heap.take_slot_hints() {
+        let hints = self.heap.take_slot_hints();
+        if !hints.is_empty() && !self.jit.made_out_of_line.is_empty() {
+            self.jit_slots_in_line();
+        }
+        for (c, s) in hints {
             let n = self.shapes.len(s);
             self.note_slots(c, n);
         }
