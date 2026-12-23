@@ -3,7 +3,7 @@
 //! indexes `Vm::rng.gens` (the table only grows); `gens[0]` is the default generator of Kernel#rand.
 
 use crate::bigint::BigInt;
-use crate::builtins::{int_at, keyword_arg, keyword_args};
+use crate::builtins::{int_at, keyword_arg, keyword_args, num2long};
 use crate::insn::intern;
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Args, Result, Vm, err};
@@ -537,18 +537,27 @@ pub fn define(vm: &mut Vm) {
         if argc > 1 {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {argc}, expected 0..1)"));
         }
+        let count = if argc == 0 {
+            None
+        } else {
+            let n = num2long(vm, &a, 0)?;
+            if n < 0 {
+                return err(ClassId::ARGUMENT_ERROR, "negative sample number");
+            }
+            Some(n as usize)
+        };
         let rv = keyword_arg(vm, &a, "random");
         let s = src_of(vm, rv);
         let top = a.top();
         let len = vm.array(vm.recv(&a)).unwrap().len();
         // The receiver is read again after the object's `rand`, which may collect.
-        if argc == 0 {
+        let Some(count) = count else {
             let i = if len < 2 { Ok(0) } else { limited(vm, s, len as u64 - 1, top) };
             end_src(vm, s);
             let i = i? as usize;
             return Ok(vm.array(vm.recv(&a)).and_then(|e| e.get(i).copied()).unwrap_or(Value::NIL));
-        }
-        let idx = count_arg(vm, &a).or_else(|_| err(ClassId::ARGUMENT_ERROR, "negative sample number")).and_then(|n| sample_indexes(vm, s, len, n.min(len), top));
+        };
+        let idx = sample_indexes(vm, s, len, count.min(len), top);
         end_src(vm, s);
         let idx = idx?;
         let e = vm.array(vm.recv(&a)).unwrap();

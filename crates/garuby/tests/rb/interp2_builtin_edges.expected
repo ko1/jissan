@@ -1,0 +1,12 @@
+[1, [2]]
+[1.0, [2]]
+"ABSENT"
+nil
+[FrozenError, "can't modify frozen Array: [1]"]
+["last", ["keep"]]
+[nil, []]
+[TypeError, "no implicit conversion of Array into Hash"]
+[TypeError, "can't convert TallyAsHash into Hash (TallyAsHash#to_hash gives nil)"]
+[FrozenError, "can't modify frozen Hash: {}"]
+[true, {1 => 3, 2 => 1}]
+[true, ""]
