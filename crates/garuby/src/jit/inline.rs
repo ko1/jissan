@@ -19,9 +19,9 @@ use bassan::{ArgList, Block, BlockData, Cfg, Edge, Inst, Term, Value};
 use std::collections::HashMap;
 
 /// A callee has at most this many BASSAN instructions, its own clones not counted.
-pub const MAX_CALLEE: usize = 48;
+pub const MAX_CALLEE: usize = 56;
 /// The clones of one body have at most this many together.
-pub const MAX_ADDED: usize = 480;
+pub const MAX_ADDED: usize = 800;
 /// Clones in clones: the frames an exit pushes at most.
 pub const MAX_DEPTH: usize = 3;
 /// Fewer entries of a clone for each time it was finished by the interpreter: it costs more
