@@ -1297,7 +1297,8 @@ fn integer(vm: &mut Vm) {
                 Ok(b) => Ok(vm.new_string(vec![b])),
                 Err(_) => out_of_range(),
             },
-            _ if vm.string_bytes(e).is_some() => err(ClassId::ARGUMENT_ERROR, format!("unknown encoding name - {}", String::from_utf8_lossy(vm.string_bytes(e).unwrap()))),
+            // The argument again: `Encoding#to_s` may have collected.
+            _ if vm.string_bytes(vm.arg(&a, 0)).is_some() => err(ClassId::ARGUMENT_ERROR, format!("unknown encoding name - {}", String::from_utf8_lossy(vm.string_bytes(vm.arg(&a, 0)).unwrap()))),
             _ => err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Integer#chr({name}) is not implemented")),
         }
     });
