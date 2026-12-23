@@ -319,6 +319,8 @@ Non-moving GC に限定することで実装を簡単にする方針は採用し
 
 ASTro / ASTrust の既存 GC infrastructure の設計および実装の再利用を検討する。
 
+実装の現状（2026-12-23）: 自前のヒープ（`crates/garuby/src/heap/`。参照は object のアドレス、16 バイトの header と slot を生メモリに並べ、bump で割り当て、Cheney の copy で動かす）。ASTro / ASTrust の実装は使わず、決まり（rooting・stress・古い参照の検査）を参考にした。いまの姿は docs/gc.md、配置を決めた経緯と計測は docs/heap2.md、`unsafe` は docs/unsafe.md 4 章。
+
 ### 7.2 Interpreter の root management
 
 VM register slot を GC root の格納場所として利用する。

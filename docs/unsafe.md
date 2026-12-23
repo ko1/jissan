@@ -12,7 +12,7 @@
 |---|---:|---:|---|
 | `crates/garuby/src/prism.rs` | 2 | 2 | prism（C）の FFI。fiber-1 より前からある |
 | `crates/garuby/src/fiber_os.rs` | 11 | 10 | Fiber の機械スタックと切り替え（下の 2 章） |
-| `crates/garuby/src/heap/`（heap4-e の改名までは `heap2/`） | 21 | 22 | 生メモリの上のヒープ（下の 4 章。`mem.rs` 11、`object.rs` 10、`gc.rs`・`buf.rs`・`data.rs`・`config.rs`・`tests.rs` 0）。インタプリタには未接続（docs/heap2.md の H1a、6.7） |
+| `crates/garuby/src/heap/`（heap4-e の改名までは `heap2/`） | 21 | 22 | 生メモリの上のヒープ（下の 4 章。`mem.rs` 11、`object.rs` 10、`gc.rs`・`buf.rs`・`data.rs`・`config.rs`・`tests.rs` 0）。heap4-c（H1b の commit C）からインタプリタのヒープ（`Vm::heap`、docs/heap2.md 6.10） |
 | `crates/bassan` | 0 | 0 | `#![forbid(unsafe_code)]` |
 | `crates/garuby/src/jit/enter.rs` | 12 | 12 | JIT: 機械語の呼び出し 1（J3 の garuby 側）、機械語が呼ぶ入口の `&mut *vm` 8（J4a〜c と、jit3-calls の J4a'・J4g・J4h、jit3-builtin の J4i・J4j。J4j は macro `op_entries!` の中の 1 つで、展開すると入口 18 個）、side exit が保存したレジスタの slice 1（J4d）、frame の記録の生ポインタ 1（J4e）、frame stack の `set_len` 1（J4f。下の 3.3） |
 | ほかの garuby のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `prism`・`fiber_os`・`heap`（heap4-e までは `heap2`）と `jit::enter`（`jit/mod.rs` の宣言）の 4 モジュールだけ。KASSAN・builder・lowering・helper の本体（`jit/rt.rs`）は safe |
@@ -22,6 +22,8 @@
 合計 55 キーワード（garuby 46 + jissan 9）。fiber_os でキーワードが操作より 1 つ多いのは、naked 関数 `switch_stack` が `#[unsafe(naked)]` と `unsafe extern "C" fn` の 2 つを持つため。heap で操作が 1 つ多いのは、#6 が 1 つの block で `mprotect` と `madvise` を呼ぶため。
 
 関門の `grep -rn unsafe crates/*/src | wc -l` は属性とコメントの行も数える: heap1-newheap の前 38（jit-s1 の後）→ 後 79（+41 = heap2 のキーワードの行 19 + `// unsafe N:` のコメント 19 + doc コメント 2〔`mod.rs`・`object.rs`〕+ `lib.rs` の `allow` 1）。
+
+heap4-e（rooting の読み直し、`GARUBY_GC_STRESS_CALLS`、`heap2` → `heap` の改名）の前 102 → 後 102（`unsafe` は足していない。`Vm::collect_at_call` と `Heap::stress_calls` は safe）。
 
 jissan でキーワードが操作より 3 つ多いのは、J3 が `pub unsafe fn call` とその中の `unsafe { }`、それを呼ぶ `pub unsafe fn enter` とその中の `unsafe { }` の 4 つを持つため（操作は trampoline の呼び出し 1 つ）。
 
@@ -150,7 +152,7 @@ docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定�
 
 ## 4. 生メモリの上のヒープ（`heap/`。H1a〜H1b の commit D までは `heap2/`、heap4-e が改名）
 
-設計は docs/heap2.md（参照 = object のアドレス、16 バイトの header と slot を生メモリに並べる、Cheney）。5.6 の見積もりは約 60、実際は 21（H1a の 19 と、heap4-a の #20・#21）: 生の読み書きを 5 つの小さな関数（#12〜#16）に集め、collector（`gc.rs`）・accessor・Array / String の view（`buf.rs`）はそれだけを使う。H1b でインタプリタにつなぐまで、`heap2` を使うコードは単体テストだけ。
+設計は docs/heap2.md（参照 = object のアドレス、16 バイトの header と slot を生メモリに並べる、Cheney）。5.6 の見積もりは約 60、実際は 21（H1a の 19 と、heap4-a の #20・#21）: 生の読み書きを 5 つの小さな関数（#12〜#16）に集め、collector（`gc.rs`）・accessor・Array / String の view（`buf.rs`）はそれだけを使う。heap4-c（H1b の commit C、2026-12-22）からインタプリタと JIT の helper がこれを使う（それまでは単体テストだけ）。module の名前は heap4-e（commit E、2026-12-23）で `heap2` から `heap` にした。下の記録の `heap2` はそのときの名前。
 
 番号はコードのコメント（`// unsafe N:`）と同じ。
 
@@ -161,18 +163,18 @@ docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定�
 | 3 | `mem.rs` `raw_free` の `dealloc` | 上の解放（collection の後の sweep、`Drop`）。`raw_alloc` が返したポインタ（large list と `Space` が持つ）で返す | 同上 | 同上 | 同上 |
 | 4 | `mem.rs` `info` の `p.as_ref()` | SIGSEGV handler と `Drop for Space` が、この thread の検査モードの space の一覧（`Box<Info>` の生ポインタの list）を読む | signal handler は借用を受け取れない。thread-local の list に生ポインタで置く | handler を入れない | A: stale な参照は素の SIGSEGV になり、fiber のガードページ・ほかの fault と区別が付かない（メッセージが出ない）。検査そのもの（fault）は残る |
 | 5 | `mem.rs` `Space::new` の `mmap` | space の予約（`MAP_NORESERVE`: semispace 2 つで 128 GiB、検査モードは 1 TiB のアドレス空間。触ったページだけ実体になる） | FFI。生のメモリ | `Vec<u64>` を space にする | A: 検査モードの「毎回新しい範囲・抜けた範囲を `PROT_NONE`」ができない（stale な参照の検査を失う）。伸ばすと再割り当てでヒープ全体が JIT コードの下で動く。実体は docs/heap2.md 5.6 の表 |
-| 6 | `mem.rs` `Space::flip` の `mprotect(PROT_NONE)` と `madvise(MADV_DONTNEED)` | 検査モード: collection が抜けた範囲を読めなくし、ページを返す | FFI。生きた object が残る範囲に行うと、正しい参照が fault する | 行わない（release build の構成 `Semispaces`） | M: 検査を失う。行う代償は collection 1 回に syscall 2 つ（`workloads_under_stress` は 3 構成それぞれ 3,763 回の collection をして debug build で計 0.17 s。全体のテストでの時間は H1b で測る） |
+| 6 | `mem.rs` `Space::flip` の `mprotect(PROT_NONE)` と `madvise(MADV_DONTNEED)` | 検査モード: collection が抜けた範囲を読めなくし、ページを返す | FFI。生きた object が残る範囲に行うと、正しい参照が fault する | 行わない（release build の構成 `Semispaces`） | M: 検査を失う。行う代償は collection 1 回に syscall 2 つ（`workloads_under_stress` は 3 構成それぞれ 3,763 回の collection をして debug build で計 0.17 s。全体のテストでの時間は docs/heap2.md 6.10、docs/todo.md） |
 | 7 | `mem.rs` `Drop for Space` の `munmap` | space を返す | FFI | 返さない | A: `Heap` を作るたびにアドレス空間が残る（テストは数十個作る） |
 | 8 | `mem.rs` `on_fault` の `(*si).addr` | handler が fault したアドレスを読む | kernel が渡す生ポインタ | 4 と同じ | 4 と同じ |
 | 9 | `mem.rs` `on_fault` の `write(2, ..)` | handler が「a stale reference 0x… of collection N (now M)」を出す | FFI（`eprintln!` は lock と割り当てをするので handler の中で使えない） | 4 と同じ | 4 と同じ |
 | 10 | `mem.rs` `on_fault` の `sigaction`（戻す） | ヒープの外の fault: 前の handler（std の stack overflow 検査、その先は既定）に戻して return する（同じ fault がもう一度起きて、そちらが処理する） | FFI | 4 と同じ | 4 と同じ |
-| 11 | `mem.rs` `install_fault_handler` の `sigaction` | handler を入れる（プロセスに 1 度。今は単体テストだけが呼ぶ） | FFI。プロセス全体の状態を変える | 4 と同じ | 4 と同じ |
+| 11 | `mem.rs` `install_fault_handler` の `sigaction` | handler を入れる（プロセスに 1 度。main.rs の起動で `init_checks` が呼ぶ。fresh ranges のときだけ） | FFI。プロセス全体の状態を変える | 4 と同じ | 4 と同じ |
 | 12 | `object.rs` `rd::<T>(addr)` | header の field・slot・block の語を読む | `Value` はコンパイラの知らないアドレス | docs/heap2.md 2 章の (a) / (b): `Vec<Object>` への index | M: ivar の読み 1 回に 4 命令と load 2 つ（docs/heap2.md 3 章）、割り当て 1 回 660〜740 命令（同 1 章。この heap は churn で 39.0） |
 | 13 | `object.rs` `wr::<T>(addr, v)` | 同じものを書く | 同上 | 同上 | 同上 |
 | 14 | `object.rs` `slice(addr, n)` | slot・要素・バイト列・in-line の語を `&[T]` にする（`Heap::slots` / `array` / `string` / `env_vars` / `inline_*`） | 同上。長さは header か block が持つ値 | 同上 | 同上 |
 | 15 | `object.rs` `slice_mut(addr, n)` | 同じものの `&mut [T]`（呼び出し元は `&mut Heap` を持つ） | 同上 | 同上 | 同上 |
 | 16 | `object.rs` `copy_words(from, to, n)` | object と block を to-space へ、伸ばした payload を新しい block へ写す | 同上 | 同上 | 同上 |
-| 17 | `object.rs` `payload::<T>(p)` | `EXTERNAL` な object が持つ Rust の値（今の `Box<RHash>` など）の `&T`。object の語は `Box` のポインタ（`*mut u8` で読み書きし、`copy_words` が provenance ごと写す） | 所有権が生メモリを通る | payload を `Vec` に置いて object からは index | A: Hash の操作 1 回に load が 1 つ増える（docs/heap2.md 5.6） |
+| 17 | `object.rs` `payload::<T>(p)` | `EXTERNAL` な object が持つ Rust の値（`Box<RHash>` など）の `&T`。object の語は `Box` のポインタ（`*mut u8` で読み書きし、`copy_words` が provenance ごと写す） | 所有権が生メモリを通る | payload を `Vec` に置いて object からは index | A: Hash の操作 1 回に load が 1 つ増える（docs/heap2.md 5.6） |
 | 18 | `object.rs` `payload_mut::<T>(p)` | 同じものの `&mut T`（`Heap::external_mut` と collector の trace） | 同上 | 同上 | 同上 |
 | 19 | `object.rs` `drop_payload::<T>(p)` の `Box::from_raw` | 写されなかった object の payload を drop する（collection の後、`Drop for Heap`） | 同上 | 同上 | 同上 |
 | 20 | `object.rs` `inline_ref::<T>(addr)` | Proc・Binding・Method の field（header の直後に置いた `repr(C)` の `ProcData` / `BindingData` / `MethodData`）を `&T` にする（`Heap::proc` / `method` / `binding`、`Collector::class_refs`）。heap4-a | アドレスを struct の参照にする cast。その kind の object に `T` が書いてあることはコンパイラには見えない | (a) 語を 1 つずつ `rd` して struct を組み立てて値で返す。(b) `EXTERNAL` にして `Box<ProcData>` を持つ | (a) M: `proc` / `binding` を読むたびに 72 バイト前後の copy（block の呼び出しごとに `Vm::proc_data` が読む）と、field を書き戻す関数が field ごとに要る。(b) A: Proc 1 つに割り当てが 1 つ増え、collection のたびに `externals` の list に載る |
@@ -197,7 +199,7 @@ docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定�
 2. **`start` から `finish` の間に割り当てない・accessor を呼ばない**（`Collector` が受け取った値は `Collector::class` / `each_copied` で読む）。検査していない。
 3. **slice は GC point をまたがない**: `&[Value]` は `&Heap` を借り、割り当ては `&mut Heap` を取るので借用検査が保証する。
 4. **generated code（JIT）が書いている間、Rust の参照がヒープの中に生きていない**（fiber_os #9 と同じ立場: どの参照も `Vm` を借りているので、生成コードへの呼び出しをまたがない）。H1a では生成コードはまだ無い。
-5. **`Heap` は thread をまたがない**: `Space` が `!Send`（検査モードの一覧は thread-local）。`Vm` を作るのは main.rs:118 の 1 か所で、main.rs:138 が起こす thread の中（読んで確かめた、docs/heap2.md 6.5.5）。
+5. **`Heap` は thread をまたがない**: `Space` が `!Send`（検査モードの一覧は thread-local）。`Vm` を作るのは main.rs:124 の 1 か所で、main.rs:143 が起こす thread の中（行は heap4-e 76af77d）（読んで確かめた、docs/heap2.md 6.5.5）。
 6. **`&Heap` 越しの書き込みは header の identity の語だけ**（heap3-design、`Heap::identity(&self)` が #13 の `wr` で書く。counter は `Cell`）: accessor が渡す slice（slot・変数・in-line の語は +16 から、要素とバイト列は block の中身）は header を含まないので、生きている `&[Value]` / `&[u8]` と重ならない（docs/heap2.md 6.4.4）。heap4-a の Miri（4.2）に含めた。
 7. **検査なしの accessor（#22、heap4-c の commit D、docs/heap2.md 4.5）は、呼び出し元が先に比べたものを信じる**: `Heap::slot` / `set_slot`（plain object の in-line の slot）、`env_outer` / `env_var` / `set_env_var`（環境）、`elems` / `elems_mut`（Array の要素）は、release build では kind も添字も見ずに #12〜#15 で読み書きする。呼び出し元が守ること: `slot(v, i)` は `v` の shape の語を「slot `i` を持ち、`SHAPE_EXT` も `SHAPE_SIDE` も立っていない shape」と比べて一致した後（inline cache の hit。cache の `SLOW_SLOT` が立っている index はこの経路に入れない）、`env_*` はコンパイラの出した深さと index（`GetLocal` / `SetLocal` の operand）で、`elems` は `class(v) == ClassId::ARRAY` を見た後（その class を持つのは Array だけ。singleton class を付けた Array は class が変わるので遅い経路に行く）。違えば別の object かその外を読み書きする。debug build と `gc_check` は kind・shape の bit・添字を assert する（`check_slot` / `check_env`）。場所: vm.rs の `run_body` の ivar・`GetLocal`・`SetLocal`・`OptAref`・`OptSize`、`ivar_hit` / `ivar_store`、`opt_aset` / `opt_ltlt`、jit/rt.rs の `jit_getlocal`・`jit_setlocal`・`jit_getlocal0`・`jit_setlocal0`・`jit_aref`・`jit_ltlt`。**safe な代わりの案と代償**: 検査つきの `Heap::slots(v)[i]` / `env_var` の検査つき版 / `Heap::array(v)` を使う（commit C の形）。計測（命令数、jit なし）: 検査つきの accessor だけの build（commit C の途中、`request_tidy` を入れる前、1 回ずつ）で fib 10.27G・optcarrot 48.99G・nbody 17.32G、D の後（3 回の最小）は 9.92G・45.34G・14.24G。差には `request_tidy` と `send_op` の分岐の形の変更も含み、accessor だけの差は切り分けていない（値は docs/heap2.md 6.10）。
 
@@ -208,6 +210,8 @@ docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定�
 - **Miri**（heap3-checks 2026-12-22、nightly 2026-12-21、d72c6c5 の写し）: `cargo +nightly miri test -p garuby --lib heap2::` で 18 本 ok・4 本 ignored（子プロセス用 2、計測用 2）、**UB の報告 0**、729 s（上限 50 分）。Miri では space はどれも `Alloc`（`std::alloc`、`mmap` と handler は使わない）なので、テストは `Alloc` だけで回し、4 本は大きさを絞る（docs/heap2.md 6.3）。子プロセスを起こす 2 本は Miri では何もしない。
 
 - **heap4-a（2026-12-22、H1b の commit A）**: `cargo test -p garuby --lib heap2::` は debug・release とも 27 本 ok・4 本 ignored。足したテスト: side table（entry だけから届く entry、自分を指す entry、死んだ object の entry、`dup`、`remove_slot`）、Plain の `push_slot` / `remove_slot` / `copy_slots`、Proc・Method・Binding・Fiber（関数ポインタを含む `Method` が collection をまたいで同じ）、`RHash`・`BigInt`・`ExceptionData` の payload と `Collector::class_refs`、`Buf<Value>` / `Buf<u8>` の全メソッドを `Vec` の同じ呼び出しと 4,000 手突き合わせる（large block の境をまたいで伸び縮み、間に collection）、`with_array` の中の伸長で collection が起きないこと、毒（`GARUBY_GC_POISON=1`）。Miri（nightly 2026-12-21、de94146 の写し、`cargo +nightly miri test -p garuby --lib heap2::`、上限 4 GiB・55 分）: **27 本 ok・4 本 ignored・UB の報告 0**、1,429 s（load average 20〜45 の間。heap3-checks の 18 本は 729 s）。`identity(&self)`（下の決まり 6）も含む。Miri では `buf_methods_*` は Array 600 手・String 150 手、`buf_growth_and_collections` は 280 周で collection は 16 割り当てごと。1 つ前の実行（f675044）は `method_binding_fiber` の assert が 1 つ落ちた: テストが「しまった関数ポインタ」と「もう一度取った関数ポインタ」を比べていて、Miri は関数をポインタにするたびに別のアドレスを与える（heap の不具合ではない。しまったポインタと比べるように直した）。log は `~/ruby/src/trials/2026-12-22-garuby-jit-teams/gates/heap-4/heap4-a-miri.txt`。
+
+- **heap4-e（2026-12-23、H1b の commit E: `heap2` → `heap` の改名）**: `cargo test --release -p garuby --lib heap::` は 28 本 ok・5 本 ignored（`config_from_the_environment` に `GARUBY_GC_STRESS_CALLS` の 3 つの場合を足した）。Miri（nightly 2026-12-21、a4c0fe3 の写し）: `cargo +nightly miri test -p garuby --lib heap::` で 28 本 ok・5 本 ignored、**UB の報告 0**、1,033 s。警告は前と同じ種類だけ（integer-to-pointer cast の 8 か所: 4.3、fdlibm.rs の `f64::INFINITY` の deprecated: docs/todo.md）。出力は `~/ruby/src/trials/2026-12-22-garuby-jit-teams/gates/heap-4/heap4-e-miri-a4c0fe3.txt`
 
 ### 4.3 provenance（整数からポインタへ）
 
