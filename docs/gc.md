@@ -414,13 +414,13 @@ Read (the function, every path; "hits" are the lines of gc_audit.rb for the file
     `jit_gc_stale_root_after_unwind.rb` (ff852b1): every helper that reaches an allocation
     or a nested `run` sets it for its own frame first (`jit_op` of a native body,
     `jit_direct`, `jit_leave`, `jit_run`); `jit_op_top` is of a body that makes no native
-    call, so `sp` is the interpreter's; `run_jit`, `block_yield`, `send_symbol_body` set the
-    callee's and put the caller's back; `jit_yield`, `jit_fill`, `jit_exit` (before
+    call, so `sp` is the interpreter's; `run_jit`, `block_yield` set the
+    callee's and put the caller's back; `jit_yield`, `jit_send_sym`, `jit_fill`, `jit_exit` (before
     `jit_leave`), the retiring and profiling functions do not allocate.  `sp` is never put
     back to a value saved while it was a returned frame's.
   * Every way into a frame writes all `Code::frame` registers before the first GC point in
     it (`enter_func` + `lay_out_params`, `enter_block*`, `block_args`, `send_op*`,
-    `send_symbol`, `send_symbol_body`, `block_yield`, `jit_yield_to`, `run_toplevel`), so a
+    `send_symbol`, `jit_send_sym`, `block_yield`, `jit_yield_to`, `run_toplevel`), so a
     register below `sp` is never a value from before a collection that did not see it.
   * jit/mod.rs and jit/osr.rs hold no `Value` of the heap (`compile` reads the type bits
     of the registers a loop is entered with; a literal that is a heap object is not put in
