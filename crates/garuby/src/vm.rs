@@ -1046,7 +1046,13 @@ impl<'p> Vm<'p> {
         self.check_frozen(r)?;
         Ok(self.ec.regs[a.at])
     }
-    pub fn arg(&self, a: &Args, i: usize) -> Value { self.ec.regs[a.at + 1 + i] }
+    pub fn arg(&self, a: &Args, i: usize) -> Value {
+        // A checking build: an argument that was not given is no register of the call (what an
+        // earlier call left there, maybe a stale reference).
+        #[cfg(any(debug_assertions, feature = "gc_check"))]
+        assert!(i < a.argc, "argument {i} of {} read by {}", a.argc, self.ec.frames.last().map_or(String::new(), |f| self.method_label(f.method.0, f.method.1)));
+        self.ec.regs[a.at + 1 + i]
+    }
     pub fn push_root(&mut self, v: Value) -> usize {
         self.ec.roots.push(v);
         self.ec.roots.len() - 1
@@ -2391,6 +2397,11 @@ impl<'p> Vm<'p> {
         self.set_method(meta, mid, m, Visibility::Public);
         self.method_added(meta, mid, top)
     }
+
+    /// The ArgumentError of a builtin of any arity (-1) that takes `min..=max` arguments
+    /// (`u32::MAX`: any more): before it reads one.
+    #[inline]
+    pub(crate) fn check_args(a: &Args, min: u32, max: u32) -> Result<()> { Self::check_arity(a.argc, min, max) }
 
     #[inline]
     fn check_arity(given: usize, min: u32, max: u32) -> Result<()> {

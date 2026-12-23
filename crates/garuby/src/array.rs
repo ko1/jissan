@@ -96,6 +96,7 @@ fn array(vm: &mut Vm) {
     vm.def(class, "length", 0, size);
     vm.def(class, "empty?", 0, |vm, a| Ok(Value::bool(len(vm, vm.recv(&a)) == 0)));
     let aref: Builtin = |vm, a| {
+        Vm::check_args(&a, 1, 2)?;
         let s = vm.recv(&a);
         let n = len(vm, s);
         let i = vm.arg(&a, 0);
@@ -121,6 +122,7 @@ fn array(vm: &mut Vm) {
         Ok(index(i, len(vm, s)).map_or(Value::NIL, |i| vm.array(s).unwrap()[i]))
     });
     vm.def(class, "fetch", -1, |vm, a| {
+        Vm::check_args(&a, 1, 2)?;
         let i = int_at(vm, &a, 0)?;
         let s = vm.recv(&a);
         match index(i, len(vm, s)) {
@@ -205,6 +207,7 @@ fn array(vm: &mut Vm) {
     vm.def(class, "unshift", -1, unshift);
     vm.def(class, "prepend", -1, unshift);
     vm.def(class, "insert", -1, |vm, a| {
+        Vm::check_args(&a, 1, u32::MAX)?;
         vm.recv_mut(&a)?;
         let i = int_at(vm, &a, 0)?;
         let s = vm.recv(&a);

@@ -53,3 +53,20 @@ class Base; def self.inherited(k) = (@subs ||= []) << k.name.to_s + "!"; def sel
 class Sub1 < Base; end
 class Sub2 < Base; def self.method_added(n) = (@added ||= []) << n.to_s; def f; end; def self.added = @added; end
 p Base.subs, Sub2.added
+
+# An argument that was not given is no register of the call: what an earlier call left there.
+t { p(/a/.match?("c" + "at", 1)) }
+t { p(/a/.match?) }
+t { p(/a/.match?("a", 0, 1)) }
+t { p(/a/.match) }
+t { p "c" + "at", "cat".match? }
+t { p "cat".match }
+t { p [1, "x" + "y"].send(:[]) }
+t { p [1, 2].slice }
+t { p [1, 2].send(:[], 0, 1, 2) }
+t { p ["u" + "v"].fetch }
+t { p [1, 2].insert }
+t { p "ab".center }
+t { p "ab".ljust }
+t { p "ab".rjust(1, "x", "y") }
+t { p "ab".byteslice }

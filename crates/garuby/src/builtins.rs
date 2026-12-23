@@ -1481,6 +1481,7 @@ fn string(vm: &mut Vm) {
     });
     // byteslice(start, len) / byteslice(start) / byteslice(range); the pieces are not checked as characters.
     vm.def(string, "byteslice", -1, |vm, a| {
+        Vm::check_args(&a, 1, 2)?;
         let n = vm.string_bytes(vm.recv(&a)).unwrap().len() as i64;
         let fix = |v: Value| if v.is_fixnum() { Ok(v.as_fixnum()) } else { err(ClassId::TYPE_ERROR, "no implicit conversion into Integer") };
         let a0 = vm.arg(&a, 0);
@@ -1702,6 +1703,7 @@ fn string_aref(vm: &mut Vm, a: Args) -> Result {
 
 /// String#ljust / rjust / center: pad on the left, the right or both to `width` characters.
 fn pad(vm: &mut Vm, a: &Args, left: bool, right: bool) -> Result {
+    Vm::check_args(a, 1, 2)?;
     let width = int_at(vm, a, 0)?;
     let fill: Vec<char> = if a.argc > 1 { str_at(vm, a, 1)?.chars().collect() } else { vec![' '] };
     if fill.is_empty() {
