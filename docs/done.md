@@ -2,6 +2,15 @@
 
 `docs/todo.md` の整理で、済みの項目をここへ移す（文面は変えない。元の節見出しの下に、新しい順）。
 
+## 2026-12-23 sem-1（正しさの `[P1]`）
+
+- [x] `[P1]` `String#split` に Regexp を渡せない: limit・block・捕捉・空の match・`//`・`/ /`。あわせて `start_with?(/re/)`（複数の引数も）、`squeeze` の型、`^` が最後の改行の後に合う誤り、`$~ = m` の後の match が見えない誤り（tests/rb/split_regexp.rb）
+- [x] `[P1]` `throw` が `rescue Exception` に捕まる: `break` / `return` と同じ非局所脱出にした（docs/frames.md 4 章、tests/rb/jit_throw.rb）。`rescue` の節の式と `===` が `break` / `return` / `throw` にも走る誤り、`ensure` の中の `$!` が `#<jump>` になる誤りも
+- [x] `[P1]` 処理系が出す例外の `cause`、捕まえない例外の表示の cause、`cause: nil`、`circular causes`、別の Fiber から来た例外（tests/rb/jit_cause.rb、tests/error/cause*.rb）。捕まえない例外の長い backtrace を省略していた誤りも（SystemStackError だけが省略）
+- [x] `[P1]` `$~` をメソッドの frame ごとに（docs/frames.md 1.3、tests/rb/jit_last_match.rb）。`grep` / `grep_v` のブロックが match のたびに呼ばれるように
+- [x] `[P2]` `Thread.new` / `start` / `fork` が何も言わずに何もしない: NotImplementedError
+- [x] `[P2]` ハング 3 件: `Integer#pow(e, m)` を Rust に（jitfuzz 840466・840511）、`ensure` と block の中の `retry` は SyntaxError、`Time.dup`（`File.dup` / `Dir.dup` も）は元の class を読み込んでから写す（tests/rb/small_sem1.rb）
+
 ## 2026-12-24 の整理（todo-groom）
 
 user 依頼 2026-12-24「せっかくなら TODO もかな」（README と docs を今に合わせる作業の続き）。「旧 L30」は整理の前の `docs/todo.md` の行番号で、全文は `git show 9543ee4:docs/todo.md`。確かめ方: 9543ee4 の release binary（`--jit` 無しと `--jit` threshold 1）と CRuby master に、約 640 の短い式と rubyharness の 29 本を流して stdout / stderr を比べた（式と比べる script は `~/ruby/src/trials/2026-12-22-garuby-jit-teams/gates/todo-groom/`）。「直っている」はその式で一致したことで、周りの端まで一致したという意味ではない。いつの commit で直ったかは、書いてあるもの以外は調べていない。

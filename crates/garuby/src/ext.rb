@@ -514,19 +514,7 @@ class Integer
     r
   end
 
-  def pow(e, mod = nil)
-    return self**e unless mod
-    raise TypeError, "Integer#pow() 2nd argument not allowed unless all arguments are integers" unless e.is_a?(Integer) && mod.is_a?(Integer)
-    raise RangeError, "Integer#pow() 1st argument cannot be negative when 2nd argument specified" if e < 0
-    r = 1 % mod
-    b = self % mod
-    while e > 0
-      r = r * b % mod if e.odd?
-      b = b * b % mod
-      e >>= 1
-    end
-    r
-  end
+  def pow(e, mod = (none = true; nil)) = none ? self**e : __powmod(e, mod)
 
   def ceildiv(o) = -div(0 - o)
 

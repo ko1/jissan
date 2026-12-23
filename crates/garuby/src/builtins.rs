@@ -80,6 +80,12 @@ fn ruby_constants(vm: &mut Vm) {
 /// A copy of a class or module (CRuby's rb_mod_init_copy): an unnamed class with the same superclass,
 /// modules, methods (and those of the singleton class), constants, class variables and instance variables.
 fn dup_class(vm: &mut Vm, c: ClassId, initialize_copy: bool, top: usize) -> Result {
+    // A core class whose Ruby part is not loaded (Time, File, Dir): the copy would have the
+    // `method_missing` that loads it, for ever.
+    let mm = intern("method_missing");
+    if let Some(&m @ Method::Builtin(..)) = vm.classes[c.0 as usize].meta.and_then(|meta| vm.methods.get(&(meta, mm))) {
+        vm.call(m, Value::class(c), &[Value::symbol(intern("class"))], NO_BLOCK, top)?;
+    }
     let k = &vm.classes[c.0 as usize];
     if k.is_singleton {
         return err(ClassId::TYPE_ERROR, "can't copy singleton class");
@@ -2157,6 +2163,17 @@ fn backtrace_location(vm: &mut Vm) {
         REPORT_ON_EXCEPTION.with(|c| c.set(v.truthy()));
         Ok(v)
     });
+    for name in ["new", "start", "fork"] {
+        vm.def(tsc, name, -1, |vm, a| {
+            if a.blk == NO_BLOCK {
+                let class = Value::class(const_class(vm, ClassId::OBJECT, "ThreadError").unwrap_or(ClassId::STANDARD_ERROR));
+                let msg = vm.new_string(b"must be called with a block".to_vec());
+                let e = vm.send(class, intern("new"), &[msg], a.top())?;
+                return Err(vm.error_from(e));
+            }
+            err(ClassId::NOT_IMPLEMENTED_ERROR, "threads are not supported")
+        });
+    }
     // `Thread.current[:k]`: fiber-local storage of the one (main) thread, in a Hash kept in a global.
     vm.def(tsc, "current", 0, |vm, a| {
         let Kind::Class(thread) = vm.recv(&a).kind() else { unreachable!() };
@@ -3168,6 +3185,30 @@ fn tally_up(vm: &mut Vm, a: Args) -> Result {
 pub(crate) fn ext_natives(vm: &mut Vm) {
     let e = const_class(vm, ClassId::OBJECT, "Enumerable").unwrap();
     vm.def_private(e, "__tally_up", 2, tally_up);
+    // Integer#pow(e, m) (not by the operators: the program may redefine them).
+    vm.def_private(ClassId::INTEGER, "__powmod", 2, |vm, a| {
+        let (Some(b), Some(e), Some(m)) = (vm.big_of(vm.recv(&a)), vm.big_of(vm.arg(&a, 0)), vm.big_of(vm.arg(&a, 1))) else {
+            let what = if vm.is_integer(vm.arg(&a, 0)) { "all arguments are integers" } else { "a 1st argument is integer" };
+            return err(ClassId::TYPE_ERROR, format!("Integer#pow() 2nd argument not allowed unless {what}"));
+        };
+        if e.cmp(&crate::bigint::BigInt::from_i64(0)).is_lt() {
+            return err(ClassId::RANGE_ERROR, "Integer#pow() 1st argument cannot be negative when 2nd argument specified");
+        }
+        if m.is_zero() {
+            return err(ClassId::ZERO_DIVISION_ERROR, "divided by 0");
+        }
+        let mut b = b.divmod_floor(&m).1;
+        let mut r = crate::bigint::BigInt::from_i64(1).divmod_floor(&m).1;
+        for i in 0..e.bits() {
+            if e.bit(i) {
+                r = r.mul(&b).divmod_floor(&m).1;
+            }
+            if i + 1 < e.bits() {
+                b = b.mul(&b).divmod_floor(&m).1;
+            }
+        }
+        Ok(vm.new_integer(r))
+    });
     vm.def_private_late(ClassId::KERNEL, "catch", -1, |vm, a| {
         Vm::check_args(&a, 0, 1)?;
         if a.blk == NO_BLOCK {

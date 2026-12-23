@@ -15,9 +15,6 @@
 - [ ] `[P1][M]` 要旨: Optcarrot の monoruby との差の内訳を取る（sp4: 397.6 fps 対 1335.9）。何が 3 倍なのかをまだ調べていない。garuby の側で分かっている残り（開発機 13.17G 命令、jit4-send の後）: builtin の send、`block_yield`・`jit_yield`、512 要素以上の Array への `<<`、定数（旧 L39）。
 - [ ] `[P1][M]` 要旨: 同じ object の検査と読みの使い回し（O5 の後半、docs/jit.md 5.14「Not done」）。いまは op ごとに shape / class を検査して、外れたら helper に行くので、後ろのコードが検査の結果に頼れない。検査を KASSAN の guard にして `jit/opt/` の事実にする。あわせて、block の body と `Jit::poly` の関数の `self` の検査、`cmp dword [m], imm`、cold な呼び出しをまたぐ値の slot との出し入れ（旧 L33）。
 - [ ] `[P1][M]` 要旨: 定数の読みを patch point の下で（O7 の残り）。`jit_const` は毎回 VM への call で、binary_trees `--jit` の 12.4 %・Optcarrot の 1.1 %（perf）。軽い案は `Vm::const_caches` の base を `Vm` の固定 offset に置くこと。本筋は定数の代入・削除を JIT に知らせる口と cref の guard（旧 L32 (1)・L36）。
-- [ ] `[P1][S]` 要旨: `String#split` に Regexp を渡せない（確認 12-24）。`"a-b".split(/-/)` #=> `TypeError: wrong argument type Regexp (expected Regexp)` (expected: `["a", "b"]`)。builtins.rs の `split` が String だけを見る。間に合わせの Regexp で `scan` と同じように回す。
-- [ ] `[P1][M]` 要旨: `throw` が `rescue Exception` に捕まる（確認 12-24）。`p(catch(:x) { begin; throw :x, 1; rescue Exception; end; 2 })` #=> `2` (expected: `1`)。ext.rb が `throw` を例外で運ぶため。別の Fiber の `catch` にも届く（expected: UncaughtThrowError）。例外でない非局所脱出として VM に入れる（旧 L120）。
-- [ ] `[P1][M]` 要旨: 処理系が出す例外に `cause` が付かない（確認 12-24）。`begin; begin; raise "a"; rescue; 1 / 0; end; rescue => e; p e.cause; end` #=> `nil` (expected: `#<RuntimeError: a>`)。捕まえない例外の表示にも cause が出ない。handler で遅れて例外を作るときには `$!` が戻っている（旧 L94）。
 - [ ] `[P1][L]` 要旨: 11 本以外のプログラムで測る。いまの数字は目標にしてきたベンチのもの。ruby-bench の `fib.rb` は harness ごと動いた（確認 12-24、ほかは試していない）。動くものを数え、動かないものの理由をここに足す（旧 L91）。
 
 ## JIT
@@ -91,13 +88,10 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 
 ### 黙って違う結果になる・止まらない
 
-- [ ] `[P1][M]` 要旨: `$~` が Fiber ごとで、メソッドの frame ごとでない（確認 12-24）。`def mt = "zz" =~ /z/; "qq" =~ /q/; mt; p $~[0]` #=> `"z"` (expected: `"q"`)。呼び出しの経路に触らない作りを考える（旧 L110・L136）。
-- [ ] `[P2][S]` 要旨: `Thread.new { puts 1 }` がブロックを実行せず、何も言わずに Thread の object を返す（確認 12-24。`start` / `fork` / `main` / `join` / `value` は NoMethodError）。`Thread.new` / `start` / `fork` を NotImplementedError にする（lead 2026-12-24）。
+- [ ] `[P3][S]` 要旨: sem-1 の残り（確認 12-23）。lambda の中の block を Proc にして lambda が戻った後に呼ぶと、その `$~` は外のメソッドと共有されない（docs/frames.md 1.3）。`"x" =~ 1` は actual TypeError・expected NoMethodError（`1 =~ "x"` を呼ぶ）。MatchData に `==` / `eql?` / `hash` が無く `uniq` が効かない。`String#byteindex` / `byterindex` / `count` が無い。`UncaughtThrowError#to_s` が message を tag で format しない。`Time#initialize_copy` が無い（`w88fix_time_class_dup_1223` の最後の 2 行、expected: TypeError）。`Thread.new` はブロックなしのとき ThreadError でなく StandardError。
 - [ ] `[P2][S]` 要旨: 何もせずに成功したふりをする builtin（確認 12-24。coverage を広げれば、ほかにもありうる）。`[1, 2, 1].index(1, offset: 1)` が `offset:` を無視して `0`（expected: `2`。`find_index`・`rindex` も）、`$stdout = 1` が通る（expected: TypeError）、`ENV["X"] = "7"` が子プロセスに届かない、`ENV["TZ"]=` が効かない、`$;` を見ない、`attr_accessor "a b"` と凍結した class の `attr_accessor` が通る、`Object.new.instance_variable_get("a")` が NameError にならない、`# shareable_constant_value:` が凍結しない。使えない指定は、直すか NotImplementedError にする（旧 L7・L93・L122・L243・L518 (6)）。
 - [ ] `[P2][M]` 要旨: `ruby2_keywords` が何もしない（確認 12-24）。`ruby2_keywords def m(*a) = n(*a)` の `m(1, k: 2)` #=> `[[1, {k: 2}], {}]` (expected: `[[1], {k: 2}]`)。Hash の印と展開が要る（旧 L23・L122 (a)）。
-- [ ] `[P2][S]` 要旨: 読み込みと eval で止まらない 2 つ（確認 12-24）。(1) `Time.dup.now` が timeext.rb を読み続ける（`w88fix_time_class_dup_1223` の TIMEOUT の原因）。(2) `rescue` の中の `ensure` の `retry`（`eval("begin; raise 'r'; rescue; begin; nil; ensure; retry; end; end")`）が無限に回る。expected: SyntaxError（`bf25_invalid_retry_1218` の TIMEOUT の原因。rescue の中のブロックの `retry` も、actual: NotImplementedError / expected: SyntaxError）（旧 L63・L64）。
 - [ ] `[P2][S]` 要旨: builtin の中から再定義された演算子を呼ぶ回数と場所の違い。`Integer#<` を再定義すると `3.times { }` が actual 0 回・expected 4 回。`Integer#==` を再定義すると `[1].include?(2)` が actual false・expected true（どちらも確認 12-24）。`Array#map` を上書きすると `collect` も変わる（確認 12-24、prelude の委譲）。Rational の丸め・べき乗と Complex の極形式には Ruby の算術が残る（旧 L49・L120・L195）。
-- [ ] `[P2][S]` 要旨: `Integer#pow(e, m)` が Ruby の実装（ext.rb の `e >>= 1`、554 行目）で、再定義された演算子を呼ぶ（確認 12-24）。`class Integer; def >>(o) = self + o; end; p 5.pow(3, 1000)` が終わらない（expected: `125`）。`%` を `1` に再定義すると `2147483648.pow(3, 1000)` が `1`（expected: `792`）。Rust に移す。jitfuzz seed 840466（生成器 d6a92e8）の「0 行で終わらない」の原因で、840511 も `>>` の再定義と `pow` を持つので同じ見込み（縮めていない）。縮めた program は trials の `gates/todo-groom/840466-min.rb`（旧 L50）。
 - [ ] `[P2][S]` 要旨: jitfuzz で見つかったインタプリタの遅さ（確認 12-24、出力は CRuby と同じ）。seed 200605（生成器 b1a94bc）は 19.4 秒（CRuby 0.4 秒）、940245（860b1bd）は 28.6 秒（0.6 秒）。原因は未調査。bignum の 2 乗の繰り返しも遅い（40688、流していない）（旧 L50・L51）。
 - [ ] `[P3][S]` 要旨: jitfuzz seed 992081（生成器 e054df9、確認 12-24）: actual `TypeError: no implicit conversion of K0 into Array`、expected `TypeError: Array can't be coerced into Integer`。`K0#a=` が Array を入れた後の演算で、原因は見ていない（旧 L519）。
 
