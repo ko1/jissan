@@ -184,6 +184,33 @@ struct Emit<'a> {
     frame: i32,
 }
 
+/// The order the blocks' code is in: as allocated (reverse postorder), but the cold blocks
+/// (`BlockData::cold`, and the blocks reached only from them) after the others, so that the
+/// usual path falls through.  The entry stays first.
+fn layout(f: &Func, order: &[Block]) -> Vec<Block> {
+    let nb = f.blocks.len();
+    let mut pos = vec![usize::MAX; nb];
+    order.iter().enumerate().for_each(|(i, b)| pos[b.0 as usize] = i);
+    // by block: (edges from earlier blocks, those from cold ones)
+    let mut from = vec![(0u32, 0u32); nb];
+    let mut cold = vec![false; nb];
+    let (mut hot, mut rest) = (Vec::new(), Vec::new());
+    for (i, &b) in order.iter().enumerate() {
+        let n = b.0 as usize;
+        cold[n] = i > 0 && (f.bd(b).cold || from[n].0 > 0 && from[n].0 == from[n].1);
+        if cold[n] { rest.push(b) } else { hot.push(b) }
+        for e in f.bd(b).term.as_ref().map(|t| t.edges()).unwrap_or_default() {
+            let to = e.to.0 as usize;
+            if to < nb && pos[to] != usize::MAX && pos[to] > i {
+                from[to].0 += 1;
+                from[to].1 += cold[n] as u32;
+            }
+        }
+    }
+    hot.extend(rest);
+    hot
+}
+
 pub fn assemble(f: &Func, opts: &Options) -> Assembled {
     let al = allocate(f, &TARGET);
     let mut a = Asm::new();
@@ -192,7 +219,7 @@ pub fn assemble(f: &Func, opts: &Options) -> Assembled {
     let frame = 8 * (al.stack_slots | 1) as i32;
     let mut e = Emit { f, al, a, opts: *opts, labels, stubs: Vec::new(), stubs_of: Default::default(), pool: Vec::new(), patches: Vec::new(), frame };
     e.a.alu_ri(Alu::Sub, RSP, frame);
-    let order = e.al.live.order.clone();
+    let order = layout(f, &e.al.live.order);
     let mut blocks = Vec::new();
     for (n, &b) in order.iter().enumerate() {
         blocks.push((b, e.a.here()));
