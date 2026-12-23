@@ -821,3 +821,15 @@ puts [1,2].sum
 - [x] 小さな互換性差 15 件（`tests/rb/interp3_small.rb`）。`Array#join` の `to_str` と `map!` の block 後の凍結チェック。`Range#first` / `last` / `max` の個数変換、`include?` の `to_str`、`step` の coercion エラー、端点の `to_s`。`Array#sort` の比較結果と `Integer#upto` の上限の文面、`Integer#inspect` の基数。`String#scan` の `to_str`、`Hash.[]` の `to_hash`、凍結した Class への `class_variable_set`、`attr_accessor` の戻り値。heap5-b2 の `3.fdiv(NoCmp.new)` と `Array#*` の `to_int` / `to_str` は変更前から同じ式で CRuby master と一致した。
 - [x] 引き継ぎの監査で直したもの（opus 2026-12-23、`tests/rb/interp3_audit.rb`）。(1) 最初の Rational / Complex より前に program が定義したメソッド（`class Rational; def +(o) = :mine; end; p 1r + 1`）が Rust の native で上書きされていた: actual `(2/1)` / expected `:mine`（`builtins.rs` の `def_lazy`）。(2) `Rational#zero?` / `Complex#zero?` が再定義した `==` を呼ばなかった（CRuby は Numeric#zero? が呼ぶ）。(3) 値が同じ NaN の Struct の `==` は actual false / expected true。(4) `Range#first(1, 2)` の文面と、beginless の RangeError との順。(5) 遅くした所を戻した: `sort` のブロックが Float を返すとき（命令数 +60 %）、`Struct#[]`（+13 %）、`tally`（+10 %）、`Range#to_s`（+53 %）。あわせて `("a".."e").last(2)` と端が Bignum の `last(n)`（actual: TypeError "can't iterate from ..."）、`Rational#inspect` が部品の `inspect` を呼ぶこと。
 - [x] `attr_writer :a` の戻り値が nil で `private attr_writer :a` が TypeError になる件（lead 2026-12-23）。expected `[:a=]`。`attr_reader` / `attr_accessor` / 複数の名前も `tests/rb/interp3_audit.rb` で照合。
+
+## oc-5（2026-12-24、Optcarrot の定常 1 フレーム）
+
+設計と数字: docs/jit-opt.md 11。関門: `~/ruby/src/trials/2026-12-22-garuby-jit-teams/gates/oc-5/`。
+
+- [x] `[P1][M]` Optcarrot の monoruby との差の内訳を取る（旧 L39）: `~/ruby/src/trials/2026-12-24-garuby-optcarrot-gap/`（ocgap）。残りは todo「差の残り」。
+- [x] `Array#rotate!` と `a[i, n] = b`（①）: 写し直さず、その場で。機械語からは専用の helper（`kassan::Leaf`）。直した違い: `a[1, 1] = o`（`o.to_ary`）#=> `[1, o, 3]` (expected: `[1, 7, 8, 3]`)、`rotate!(2**62)` #=> RangeError (expected: 回る)、`rotate!(NaN)`、凍結した Array の `rotate!("x")`。
+- [x] `Array#pack` を Rust に（②）: 直した違いは tests/rb/array_pack.rb の 337 行（`s<<`、`to_int` が Integer を返さない、`r` / `R`、`x!4` など）。
+- [x] `[P2][S]` 512 要素以上の Array への `<<` を機械語に（③、旧 L34）。
+- [x] `Integer#>>`・`even?`・`odd?`・`zero?`・`-@`・`~`・`succ`・`pred` を命令に（④）。
+- [x] `[P1][M]` 定数の読みを patch point の下で（⑤、O7 の残り、旧 L32 (1)・L36）。`x % 2**k`・`x / 2**k` は除算なし。
+- [x] `case` / `when`（lead 2026-12-24）: BASSAN に `opt_eqq` を足した。

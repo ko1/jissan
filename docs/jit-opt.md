@@ -928,3 +928,65 @@ method redefined by the very call that makes the argument, with no other patch p
 between) and no `x + 0.0` (`1.0 / Math.sqrt(-0.0)`, where only a double op reads the
 result's sign).  One passes and is no error: without the 2^53 test of `num_to_float`,
 `cvtsi2sd` rounds as `(double)n` in C does, which is what CRuby takes the root of.
+
+## 11. What Optcarrot's steady frame did outside of machine code (oc-5, 2026-12-24)
+
+The breakdown is ~/ruby/src/trials/2026-12-24-garuby-optcarrot-gap/README.md.  Numbers: `--jit`, instructions,
+the development machine.  A turn of a loop with the operation, the empty loop (7) included:
+
+| operation | before | after |
+|---|---:|---:|
+| `@r.rotate!(8)`, 16 elements | 430 | 168 |
+| `@r[3, 8] = @s` | 738 | 191 |
+| `@t.pack("v*")`, 10 elements | 45,651 | 1,132 |
+| `@o << 1`, 512 elements and more | 94 | 57 |
+| `-@a` | 294 | 22 |
+| `K`, a constant | 54 | 15 |
+| `@a % 8` | 31 | 19 |
+| `case` of an Integer, the third of `when 2, 3, 4, 5` | 834 | 19 |
+| `case` of a Symbol, the third of three | 1,282 | 17 |
+| `case` of a Float, `when Integer, String, Float` | 1,232 | 553 |
+
+**Leaves** (`kassan::Leaf`): a builtin with a helper of its own.  `rotate!(n)` and `a[i, n] = b` are plain sends; when the
+site's cache holds Array's builtin as the body is made, machine code calls `Vm::jit_rotate` / `jit_aset_part` with the
+operands.  The helper asks the cache again (serial, class, owner and name of the method), the frozen bit and its own usual
+case; anything else is `MISS` and the send as before, so errors and conversions have one place.  A helper of this kind
+does not collect, raise or call Ruby code.  There is no patch point: the cache's test is the guard.
+
+**A push to a large block**: `words` 0 in the block's header says "large", the capacity is in the word before
+(`heap::LARGE_CAP_BACK`).  Read only when the small test failed, so a small Array pays nothing.
+
+**`>>`** is `fixnum_shr`: a width of 0 to 62, any other leaves.  On tagged words `(x sar k) | 1`.  dce keeps it, for a negative
+width may raise.  `even?`, `odd?`, `zero?`, `-@`, `~`, `succ`, `pred` are known sends (10) made of the ops there are.
+
+**Constants** (jit/consts.rs).  A `get_constant` is the value that the lookup gives when the body is made:
+
+* A Fixnum or a flonum is a `const`, so that the ops on it are typed and fold.  Anything else is `load_const kN`, one load from
+  `Jit::const_vals`, an array at a fixed place in the VM that the collector traces; the code holds no address.
+* `guard_method dN` with a dependency of the kind `CONST_DEP` is the patch point.  `Vm::consts_changed(name)` is called after
+  whatever changes a table of constants or what is searched (a constant set, a class made, `remove_const`,
+  `deprecate_constant`, `include`): each constant of the name is looked up again, and the bodies that depend on one whose value
+  is another now are thrown away.  A constant that changed three times stays the interpreter's.  A checking build compares all
+  of them after each helper (`Vm::jit_check_consts`): a missing notice is a panic there.
+* `guard_cref c`: the frame's lexical scope is the one the constants were found in.  Once a body (a frame's scope does not
+  change).  The record of a frame that machine code pushed does not say its scope: `Jit::scopes` has the scope of each function
+  as far as the compiler met it, and when it meets a second one the function's bodies with constants are thrown away.  A block's
+  record is made for the question (`Vm::jit_cref`).
+* Not in line: a constant that is not defined yet, one of a scope with an object's singleton class (it would keep the class
+  alive), and any once a constant is deprecated.
+
+**`%` and `/` by 2^k**: `x and (2^(k+1) - 1)` and `(x sar k) | 1` on the tagged word.  Ruby rounds down, so both hold for a negative `x`.
+Another constant divisor would be a multiplication by its reciprocal.  Counted by hand, not built: about 8 instructions
+for the 10 there are, and a new op of jissan (the high half of a product).  So it saves next to no instructions, only the
+latency of the division, which was not measured.  Not done.
+
+**`opt_eqq`** (docs/bassan.html) is `===`.  `Vm::eqq` answers without a call while the method is the builtin.  In a body a Fixnum of a
+`when` is `fixnum_cmp`; a Symbol, nil, true or false is the same compare of words, under patch points of `===` and `==` of its class;
+the rest is the helper `jit_eqq`.
+
+**What tests found.**  `Sites` of a function made again too often (`MAX_REDONE`) is the default one: `same: 0` there said "`===` is not
+redefined" (`words(1)` #=> nil, expected :false, after four classes had `===` redefined in turn).  It is an `Option` now.
+
+**Not done.**  The tests of `Vm::redefined` in line (`[]`, `[]=`, `<<`, `size`: a load and a test each): as patch points they need a
+snapshot each, and a patch point after every op with an effect, for half of about 1M a frame.  A String literal of a `when`
+is made each time (about 200 instructions).

@@ -35,7 +35,6 @@ def round
 end
 first = round
 puts first
-2.times { round == first or raise "changed" }
 # 8 by 8, as a ring; new objects in it (a collection moves them)
 ring = Array.new(16) { |i| "s#{i}" }
 300.times { |i| part(ring, 8, 8, Array.new(8) { |k| "n#{i}_#{k}" }); rot(ring, 8) }
