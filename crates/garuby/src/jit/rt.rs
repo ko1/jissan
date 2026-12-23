@@ -1044,6 +1044,9 @@ impl<'p> Vm<'p> {
         let first = e.moves as usize + e.len as usize;
         for i in first..first + e.doubles as usize {
             let m = self.jit.exit_moves[i];
+            // (a flonum allocates nothing: a checking build collects here for it too)
+            #[cfg(any(debug_assertions, feature = "gc_check"))]
+            self.gc_point_frame(at);
             debug_assert!(!self.jit.exit_moves[first..i].iter().any(|o| o.same_place(&m)), "one double in two registers");
             let d = f64::from_bits(self.jit.read_place(m, saved, |_| unreachable!("a double in a register of the frame")));
             let v = match Value::flonum(d) {

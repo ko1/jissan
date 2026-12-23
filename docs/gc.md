@@ -299,10 +299,12 @@ returns.
   * **machine code**: `run_jit`, `block_yield`, `send_symbol_body` (a body entered from
     Rust), `jit_op` and `jit_direct` (the helpers that may reach an allocation: before the
     op, with `sp` set, so a value that machine code has not written to its register is
-    stale after it), `jit_yield_to` (a native `yield`, once the block's frame is pushed).
+    stale after it), `jit_yield_to` (a native `yield`, once the block's frame is pushed),
+    `jit_exit_box` (an exit that makes Floats of doubles: before each one).
+    `jit_new_float` always allocates.
     Not: a native call (machine code calls the callee's body with no helper between; the
-    callee's first helper or allocation collects), `jit_exit` and the helpers that never
-    collect (`jit_aset`, `jit_ltlt`, `jit_setivar*`, `jit_attr_*`, `jit_const`, the
+    callee's first helper or allocation collects), an exit whose places hold no double, and
+    the helpers that never collect (`jit_aset`, `jit_ltlt`, `jit_setivar*`, `jit_attr_*`, `jit_const`, the
     locals): machine code may keep references in machine registers across those;
   * **the functions that call Ruby only for some values**: `key_hash`, `key_eql`,
     `hash_find_rooted` (under `hash_get` / `hash_set` / `hash_delete`: `hash` / `eql?` of a
