@@ -222,6 +222,9 @@ pub fn splice(k: &mut Kfunc, bi: usize, at: usize, c: &Callee, ck: &Kfunc, root:
     if !yields && recv.is_some_and(|b| !(c.guard == RecvGuard::Fixnum && Num::Fix.is(b))) {
         return Err("a constant receiver");
     }
+    if matches!(c.block, BlockUse::Iter(_, Iter::Times)) && c.guard != RecvGuard::Fixnum {
+        return Err("times of what may be a Bignum");
+    }
     // The clone's values: its parameters are the arguments, the others are new.
     let nv = k.f.num_values;
     let mut to: Vec<Value> = (0..ck.f.num_values).map(|v| Value(nv + v)).collect();

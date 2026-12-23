@@ -631,7 +631,9 @@ spread an Array.
 ## 9. Merge 5 as built: `times`, `each`, `map` (jit-inline2, 2026-12-24)
 
 `Integer#times`, `Array#each` and `Array#map` of a literal block, when the site's cache held the
-builtin for a Fixnum or an object of class Array exactly.  Only in the function compiled, not in
+builtin for a Fixnum or an object of class Array exactly.  The receiver of `times` is guarded to
+be a Fixnum also when it is `self`: the body assumes `self`'s class, and a Bignum is of class
+Integer too.  Only in the function compiled, not in
 a clone.  `inline::iterator` makes the KASSAN that a method doing the same would have
 (`BlockUse::Iter`): a loop with a `yield`, spliced as section 8's.
 

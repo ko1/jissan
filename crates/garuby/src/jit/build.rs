@@ -6,7 +6,7 @@
 //! Guards that a loop of typed ops alone would run on every turn are run once, at the end of
 //! each block that enters it (`Pre`, docs/jit.md 5.4).
 
-use super::kassan::{After, Arith, Callee, Cmp, Entry, FloatOp, HeapOp, Kassan, Kfunc, Num, Place, RecvGuard, Snap, Unary};
+use super::kassan::{After, Arith, BlockUse, Callee, Cmp, Entry, FloatOp, HeapOp, Iter, Kassan, Kfunc, Num, Place, RecvGuard, Snap, Unary};
 use super::{SAW_FIXNUM, SAW_FIX_FLO, SAW_FLOAT, SAW_FLONUM, SAW_FLO_FIX, SAW_OTHER};
 use crate::code::{Code, LowerMap, NO_PC, NO_REG, Op, live_values};
 use crate::insn::{BinaryOp, Insn};
@@ -484,8 +484,11 @@ impl Build<'_> {
             if c.class != class {
                 return None;
             }
-            c.guard = RecvGuard::SelfClass;
-            self.spec = true;
+            // (`times` counts to a Fixnum: of a `self` of class Integer that is not known)
+            if !matches!(c.block, BlockUse::Iter(_, Iter::Times)) {
+                c.guard = RecvGuard::SelfClass;
+                self.spec = true;
+            }
         }
         self.calls.push(c);
         Some(self.calls.len() as u32 - 1)

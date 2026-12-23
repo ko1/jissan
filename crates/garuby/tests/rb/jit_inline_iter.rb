@@ -406,3 +406,24 @@ def bnd(n)
 end
 50.times { bnd(3) }
 p bnd(11)
+
+# 13. `self` is an Integer that is no Fixnum (`times` of `self`), or an Array of another class
+class Integer
+  def cnt
+    n = 0
+    r = times { |i| n += 1; return [:many, n] if n > 5 }
+    [n, r]
+  end
+  def cnta(l) = (times { |i| l << i; break :b if i == 3 })
+end
+class Array
+  def tot(k)
+    t = 0
+    r = each { |x| t += x * k }
+    [t, r.class, map { |x| x + k }.class]
+  end
+end
+60.times { 3.cnt; 2.cnta([]); [1, 2].tot(2) }
+p 3.cnt, (-(2**70)).cnt, (2**70).cnt, 3.cnt, -1.cnt
+p (-(2**64)).cnta([]), (2**64).cnta(l = []), l, 3.cnta([])
+p [1, 2].tot(3), Sub.new([1, 2]).tot(3)
