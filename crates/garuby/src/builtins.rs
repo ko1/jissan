@@ -1691,13 +1691,29 @@ fn string(vm: &mut Vm) {
         let s = vm.string_bytes(vm.recv(&a)).unwrap();
         Ok(Value::bool(o.is_empty() || s.windows(o.len()).any(|w| w == o.as_bytes())))
     });
-    vm.def(string, "start_with?", 1, |vm, a| {
-        let o = str_at(vm, &a, 0)?;
-        Ok(Value::bool(vm.string_bytes(vm.recv(&a)).unwrap().starts_with(o.as_bytes())))
+    vm.def(string, "start_with?", -1, |vm, a| {
+        for i in 0..a.argc {
+            let hit = match crate::regexp_stub::start_with(vm, vm.recv(&a), vm.arg(&a, i))? {
+                Some(hit) => hit,
+                None => {
+                    let o = str_bytes_at(vm, &a, i)?;
+                    vm.string_bytes(vm.recv(&a)).unwrap().starts_with(&o)
+                }
+            };
+            if hit {
+                return Ok(Value::TRUE);
+            }
+        }
+        Ok(Value::FALSE)
     });
-    vm.def(string, "end_with?", 1, |vm, a| {
-        let o = str_at(vm, &a, 0)?;
-        Ok(Value::bool(vm.string_bytes(vm.recv(&a)).unwrap().ends_with(o.as_bytes())))
+    vm.def(string, "end_with?", -1, |vm, a| {
+        for i in 0..a.argc {
+            let o = str_bytes_at(vm, &a, i)?;
+            if vm.string_bytes(vm.recv(&a)).unwrap().ends_with(&o) {
+                return Ok(Value::TRUE);
+            }
+        }
+        Ok(Value::FALSE)
     });
     vm.def(string, "[]", -1, string_aref);
     vm.def(string, "slice", -1, string_aref);
@@ -2362,18 +2378,19 @@ fn int_shift(vm: &mut Vm, a: &Args, right: bool) -> Result {
     crate::bignum::shift(vm, &n, &s, right)
 }
 
-/// String#split (without a Regexp), #tr, #bytes and #sum.
+/// String#split (by a Regexp: regexp_stub.rs), #tr, #bytes and #sum.
 fn string_more(vm: &mut Vm) {
     let string = ClassId::STRING;
     vm.def(string, "split", -1, |vm, a| {
-        if a.blk != NO_BLOCK {
-            return err(ClassId::NOT_IMPLEMENTED_ERROR, "String#split with a block");
-        }
         if a.argc > 2 {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..2)", a.argc));
         }
         let lim = if a.argc > 1 { int_at(vm, &a, 1)? } else { 0 };
         let mut sep = if a.argc > 0 { vm.arg(&a, 0) } else { Value::NIL };
+        let plain = crate::regexp_stub::split_as_string(vm, sep);
+        if vm.heap.is_a(sep, HeapKind::Regexp) && lim != 1 && plain.is_none() {
+            return crate::regexp_stub::split(vm, &a, lim);
+        }
         if sep != Value::NIL && vm.string_bytes(sep).is_none() && vm.lookup(vm.class_of(sep), intern("to_str")).is_some() {
             sep = implicit(vm, &a, 0, "to_str", "String")?;
         }
@@ -2382,9 +2399,17 @@ fn string_more(vm: &mut Vm) {
             _ if sep == Value::NIL => None,
             Some(b" ") => None,
             Some(b) => Some(b.to_vec()),
+            None if vm.heap.is_a(sep, HeapKind::Regexp) => plain, // (or `lim` is 1: not used)
             None => return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Regexp)", operand_name(vm, sep))),
         };
         let pieces = split_bytes(vm.string_bytes(vm.recv(&a)).unwrap(), sep.as_deref(), lim);
+        if a.blk != NO_BLOCK {
+            for p in pieces {
+                let x = vm.new_string(p);
+                vm.yield_block(&a, &[x])?;
+            }
+            return Ok(vm.recv(&a));
+        }
         let out = vm.new_array(Vec::new());
         let r = vm.push_root(out);
         for p in pieces {

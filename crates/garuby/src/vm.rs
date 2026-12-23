@@ -3016,6 +3016,11 @@ impl<'p> Vm<'p> {
     /// `$!`: the exception of the innermost `rescue` clause running, or nil.
     pub(crate) fn errinfo(&self) -> Value { self.ec.errinfo }
 
+    /// `$~`.
+    pub(crate) fn last_match(&self) -> Value { self.ec.last_match }
+
+    pub(crate) fn set_last_match(&mut self, md: Value) { self.ec.last_match = md; }
+
     /// A global nothing set: nil, one of the match variables (`$~`, `$1`, ...), or an alias
     /// (whose name is never set itself).
     #[cold]
@@ -3075,6 +3080,10 @@ impl<'p> Vm<'p> {
             return Ok(());
         }
         let v = self.check_special_global(&tn, &name.name(), v, top)?;
+        if tn.as_str() == "$~" {
+            self.set_last_match(v);
+            return Ok(());
+        }
         // Stored first, as CRuby: the warning's own `print` sees `$\`.
         self.globals.insert(t, v);
         if v != Value::NIL && matches!(tn.as_str(), "$/" | "$," | "$\\" | "$;") {

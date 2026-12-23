@@ -768,7 +768,8 @@ impl Prog {
                     }
                     _ => false,
                 },
-                Inst::Bol => (pos == 0 || s[pos - 1] == b'\n').then(|| pc += 1).is_some(),
+                // (as Onigmo: no line starts after a newline that ends the string)
+                Inst::Bol => (pos == 0 || (pos < s.len() && s[pos - 1] == b'\n')).then(|| pc += 1).is_some(),
                 Inst::Eol => (pos == s.len() || s[pos] == b'\n').then(|| pc += 1).is_some(),
                 Inst::StrStart => (pos == 0).then(|| pc += 1).is_some(),
                 Inst::StrEnd => (pos == s.len()).then(|| pc += 1).is_some(),
@@ -852,13 +853,26 @@ impl Prog {
     /// `search`, but a pattern that runs over the step limit is a RegexpError (CRuby has none,
     /// but this engine is exponential where Onigmo's optimizations are not).
     pub fn search_checked(&self, s: &[u8], from: usize) -> Result<Option<Vec<Option<(usize, usize)>>>> {
+        self.checked(|p| p.search(s, from))
+    }
+
+    fn checked<T>(&self, f: impl FnOnce(&Self) -> Option<T>) -> Result<Option<T>> {
         STEPS.with(|c| c.set(STEP_LIMIT));
-        let r = self.search(s, from);
+        let r = f(self);
         if r.is_none() && STEPS.with(|c| c.get()) == 0 {
             return err(ClassId::REGEXP_ERROR, "regexp too complex for the stopgap engine (step limit)");
         }
         Ok(r)
     }
+
+    /// The match that starts at byte `st`.
+    fn match_at(&self, s: &[u8], st: usize) -> Option<Vec<Option<(usize, usize)>>> {
+        let mut regs = vec![UNSET; self.nregs];
+        self.run(s, 0, st, &mut regs)?;
+        Some(self.caps(&regs))
+    }
+
+    fn caps(&self, regs: &[usize]) -> Vec<Option<(usize, usize)>> { (0..self.ncap).map(|k| (regs[2 * k] != UNSET && regs[2 * k + 1] != UNSET).then(|| (regs[2 * k], regs[2 * k + 1]))).collect() }
 
     /// The first match at or after byte `from`: (start, end) of the whole match and of each group.
     pub fn search(&self, s: &[u8], from: usize) -> Option<Vec<Option<(usize, usize)>>> {
@@ -872,7 +886,7 @@ impl Prog {
             }
             regs.fill(UNSET);
             if self.run(s, 0, st, &mut regs).is_some() {
-                return Some((0..self.ncap).map(|k| (regs[2 * k] != UNSET && regs[2 * k + 1] != UNSET).then(|| (regs[2 * k], regs[2 * k + 1]))).collect());
+                return Some(self.caps(&regs));
             }
             if anchored {
                 break;
@@ -977,17 +991,36 @@ fn byte_index(s: &[u8], chars: i64) -> Option<usize> {
     Some(s.len())
 }
 
+/// Sets `$~` to the match `caps` of `prog` in `s`.  A GC point.
+fn set_match(vm: &mut Vm, s: &[u8], caps: &[Option<(usize, usize)>], prog: &Arc<Prog>) -> Value {
+    let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: s.to_vec(), caps: caps.to_vec(), names: prog.clone() });
+    vm.set_last_match(md);
+    md
+}
+
+/// `String#start_with?` of the Regexp `re` (None: it is not one).  Sets `$~`.
+pub(crate) fn start_with(vm: &mut Vm, s: Value, re: Value) -> Result<Option<bool>> {
+    let Some((prog, _)) = regexp_of(vm, re) else { return Ok(None) };
+    let s = vm.string_bytes(s).unwrap().to_vec();
+    let Some(caps) = prog.checked(|p| p.match_at(&s, 0))? else {
+        vm.set_last_match(Value::NIL);
+        return Ok(Some(false));
+    };
+    set_match(vm, &s, &caps, &prog);
+    Ok(Some(true))
+}
+
 /// Matches and sets `$~`; the MatchData (nil if none) and the match's start in bytes.  A GC point.
 fn do_match(vm: &mut Vm, prog: &Arc<Prog>, s: Vec<u8>, from: usize) -> Result<(Value, usize)> {
     match prog.search_checked(&s, from)? {
         Some(caps) => {
             let start = caps[0].unwrap().0;
             let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: s, caps, names: prog.clone() });
-            vm.ec.last_match = md;
+            vm.set_last_match(md);
             Ok((md, start))
         }
         None => {
-            vm.ec.last_match = Value::NIL;
+            vm.set_last_match(Value::NIL);
             Ok((Value::NIL, 0))
         }
     }
@@ -1006,7 +1039,7 @@ fn match_args(vm: &mut Vm, a: &Args, re_is_recv: bool, pos_arg: Option<usize>) -
         },
     };
     let Some(s) = subject(vm, s_v)? else {
-        vm.ec.last_match = Value::NIL;
+        vm.set_last_match(Value::NIL);
         return Ok(None);
     };
     let mut from = 0;
@@ -1018,7 +1051,7 @@ fn match_args(vm: &mut Vm, a: &Args, re_is_recv: bool, pos_arg: Option<usize>) -
         match byte_index(&s, p.as_fixnum()) {
             Some(b) => from = b,
             None => {
-                vm.ec.last_match = Value::NIL;
+                vm.set_last_match(Value::NIL);
                 return Ok(None);
             }
         }
@@ -1178,7 +1211,7 @@ pub fn define(vm: &mut Vm) {
     vm.def(meta, "escape", 1, escape);
     vm.def(meta, "quote", 1, escape);
     vm.def(meta, "last_match", -1, |vm, a| {
-        let m = vm.ec.last_match;
+        let m = vm.last_match();
         if a.argc == 0 || m == Value::NIL {
             return Ok(m);
         }
@@ -1234,7 +1267,7 @@ pub fn define(vm: &mut Vm) {
         // Not a String or Symbol: false, not a TypeError.
         let x = vm.arg(&a, 0);
         if vm.string_bytes(x).is_none() && !matches!(x.kind(), Kind::Symbol(_)) {
-            vm.ec.last_match = Value::NIL;
+            vm.set_last_match(Value::NIL);
             return Ok(Value::FALSE);
         }
         let Some((prog, s, from)) = match_args(vm, &a, true, None)? else { return Ok(Value::FALSE) };
@@ -1403,7 +1436,7 @@ pub fn special_defined(vm: &Vm, name: Sym) -> Option<bool> {
     if b[1] == b'~' {
         return Some(true);
     }
-    let Some(d) = md_of(vm, vm.ec.last_match) else { return Some(false) };
+    let Some(d) = md_of(vm, vm.last_match()) else { return Some(false) };
     Some(match b[1] {
         b'&' | b'`' | b'\'' => true,
         b'+' => d.caps.iter().skip(1).any(|c| c.is_some()),
@@ -1420,7 +1453,7 @@ pub fn special_global(vm: &mut Vm, name: Sym) -> Option<Value> {
     if b.len() != 2 || b[0] != b'$' {
         return None;
     }
-    let m = vm.ec.last_match;
+    let m = vm.last_match();
     let group = |vm: &mut Vm, k: usize| if m == Value::NIL { Value::NIL } else { group_string(vm, m, k) };
     Some(match b[1] {
         b'~' => m,
@@ -1573,7 +1606,7 @@ fn sub_gsub(vm: &mut Vm, a: &Args, global: bool, bang: bool) -> Result {
         } else {
             // `$~` is the match while the block (or the Hash's default proc) runs.
             let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: s.clone(), caps: caps.clone(), names: prog.clone() });
-            vm.ec.last_match = md;
+            vm.set_last_match(md);
             let m = vm.new_string(s[b..e].to_vec());
             let r = if hash { vm.send(vm.arg(a, 1), intern("[]"), &[m], a.top())? } else { vm.yield_block(a, &[m])? };
             out.extend(result_bytes(vm, r, a.top())?);
@@ -1601,12 +1634,12 @@ fn sub_gsub(vm: &mut Vm, a: &Args, global: bool, bang: bool) -> Result {
         }
     }
     let Some(caps) = last else {
-        vm.ec.last_match = Value::NIL;
+        vm.set_last_match(Value::NIL);
         return Ok(if bang { Value::NIL } else { vm.new_string(s) });
     };
     out.extend_from_slice(&s[copied..]);
     let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: s, caps, names: prog });
-    vm.ec.last_match = md;
+    vm.set_last_match(md);
     if bang {
         let r = vm.recv(a);
         vm.with_string(r, |b| b.set(out));
@@ -1659,7 +1692,7 @@ fn scan(vm: &mut Vm, a: &Args) -> Result {
         if has_block {
             let ri = vm.push_root(item);
             let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: s.clone(), caps: caps.clone(), names: prog.clone() });
-            vm.ec.last_match = md;
+            vm.set_last_match(md);
             let y = vm.yield_block(a, &[vm.root(ri)]);
             vm.pop_root();
             if y.is_err() {
@@ -1674,13 +1707,105 @@ fn scan(vm: &mut Vm, a: &Args) -> Result {
     match last {
         Some(caps) => {
             let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: s, caps, names: prog });
-            vm.ec.last_match = md;
+            vm.set_last_match(md);
         }
-        None => vm.ec.last_match = Value::NIL,
+        None => vm.set_last_match(Value::NIL),
     }
     // Re-read: a collection may have moved the Array.
     let out = vm.pop_root();
     Ok(if has_block { vm.recv(a) } else { out })
+}
+
+/// The Regexp `v` is one that `split` takes as a String (`//` and `/ /`, not awk's): that
+/// String.  It does not set `$~` then, as CRuby.
+pub(crate) fn split_as_string(vm: &Vm, v: Value) -> Option<Vec<u8>> { vm.heap.external::<RegexpData>(v).filter(|r| matches!(r.source[..], [] | [b' '])).map(|r| r.source.clone()) }
+
+/// The width of the character at `i` (1 at the end of `s`).
+fn char_width(s: &[u8], i: usize) -> usize {
+    match s.get(i) {
+        Some(0xc0..=0xdf) => 2,
+        Some(0xe0..=0xef) => 3,
+        Some(0xf0..=0xf7) => 4,
+        _ => 1,
+    }
+    .min(s.len() - i)
+    .max(1)
+}
+
+/// `String#split` by the Regexp `arg(0)` (rb_str_split_m's SPLIT_TYPE_REGEXP); `lim` is not 1.
+/// Each search sets `$~`, which a block given the pieces sees.
+pub(crate) fn split(vm: &mut Vm, a: &Args, lim: i64) -> Result {
+    let (prog, _) = regexp_of(vm, vm.arg(a, 0)).expect("a Regexp");
+    let s = vm.string_bytes(vm.recv(a)).unwrap().to_vec();
+    let has_block = a.blk != crate::vm::NO_BLOCK;
+    let out = vm.new_array(Vec::new());
+    let ro = vm.push_root(out);
+    let r = split_pieces(vm, &prog, &s, lim, |vm, piece| {
+        let x = vm.new_string(piece.to_vec());
+        if has_block {
+            return vm.yield_block(a, &[x]).map(|_| ());
+        }
+        vm.with_array(vm.root(ro), |o| o.push(x));
+        Ok(())
+    });
+    let out = vm.pop_root();
+    r?;
+    Ok(if has_block { vm.recv(a) } else { out })
+}
+
+fn split_pieces(vm: &mut Vm, prog: &Arc<Prog>, s: &[u8], lim: i64, mut emit: impl FnMut(&mut Vm, &[u8]) -> Result<()>) -> Result<()> {
+    // Empty pieces not given yet: without a limit the trailing ones never are.
+    let mut empties = 0;
+    let mut give = |vm: &mut Vm, piece: &[u8]| -> Result<()> {
+        if lim == 0 && piece.is_empty() {
+            empties += 1;
+            return Ok(());
+        }
+        for _ in 0..std::mem::take(&mut empties) {
+            emit(vm, b"")?;
+        }
+        emit(vm, piece)
+    };
+    if s.is_empty() {
+        vm.set_last_match(Value::NIL);
+        return Ok(());
+    }
+    let (mut beg, mut start, mut after_empty, mut n) = (0, 0, false, 1);
+    loop {
+        let found = if start <= s.len() { prog.search_checked(s, start)? } else { None };
+        let Some(caps) = found else {
+            vm.set_last_match(Value::NIL);
+            break;
+        };
+        set_match(vm, s, &caps, prog);
+        let (b, e) = caps[0].unwrap();
+        if start == b && b == e {
+            // An empty match where the search began: the next character is a piece, unless the
+            // Regexp matches something else from there.
+            if !after_empty {
+                start += char_width(s, start);
+                after_empty = true;
+                continue;
+            }
+            give(vm, &s[beg..start])?;
+            beg = start;
+        } else {
+            give(vm, &s[beg..b])?;
+            (beg, start) = (e, e);
+        }
+        after_empty = false;
+        for &(x, y) in caps[1..].iter().flatten() {
+            give(vm, &s[x..y])?;
+        }
+        n += 1;
+        if lim > 0 && lim <= n {
+            break;
+        }
+    }
+    if lim != 0 || s.len() > beg {
+        give(vm, &s[beg.min(s.len())..])?;
+    }
+    Ok(())
 }
 
 pub fn define_sub(vm: &mut Vm) {

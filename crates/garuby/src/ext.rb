@@ -1401,6 +1401,7 @@ end
 
 class String
   def squeeze(*sets)
+    sets = sets.map { |x| __sconv(x) }
     out = +""
     prev = nil
     each_char do |c|
