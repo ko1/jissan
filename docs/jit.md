@@ -2004,6 +2004,7 @@ in `send_symbol` by site, not committed; callgrind for instructions a call).
    native calls), pushes the frame as `send_symbol` does and calls the body.  Else `send_op`.
    The method is looked up at every send (`send_lookup`'s cache by class and name): a cache
    by site would hold one Symbol, and no site of Optcarrot has one.  532 -> 381 a send.
+   (Replaced by a native call from the site: 5.16.)
 
 No heap layout in machine code, no reference kept, no `Body::` and no `heap.get`.  No new
 `unsafe` (101 lines with the word, as before: the calls are `enter::call`'s).  No BASSAN
@@ -2484,6 +2485,97 @@ Twelve are not caught; eleven need not be, and one is of dead code:
 **Not checked.**  Times (sp4).  `make test` (the manager's).  A generational barrier (none
 exists: `init_store` is where "no barrier needed" is claimed, `heap_store` where one goes).
 Whether a redefined `allocate` should matter (it does not in CRuby; tested the same).
+
+### 5.16 Stage 4: `send` of a Symbol as a native call (jit4-send, 2026-12-23)
+
+Optcarrot sends a Symbol 3.57M times at 11 sites, none of which sees one Symbol only (5.13's
+table): a cache by site does not help, and a site whose Symbol is a literal, which could be
+compiled as the plain send, is not among them.  5.13 left it as `jit_do_builtin` ->
+`send_symbol_body`: the arguments staged, `send_lookup`, the checks of `run` and `run_jit`,
+the trampoline.
+
+**As built.**  A site whose inline cache holds the builtin `send` / `__send__` when the body
+is made, called without a block or keywords, is one of `Kfunc::sym_sends`.  Machine code
+(`Lower::send_sym_op`):
+
+1. tests the limit of native calls (`Ctx::jit_limit`: frames and registers), writes the
+   receiver and the arguments after the Symbol to the callee's registers, and calls the
+   helper with the Symbol (or the Array of a splat) in a register;
+2. the helper (`Vm::jit_send_sym`) tests that the site's cache still holds the builtin for
+   the receiver's class at this `Vm::serial`, copies a splat's elements, and looks in
+   `Jit::sym_sends`: 256 entries, direct mapped by (class, Symbol), an entry good for one
+   serial and one number of arguments.  It fills the registers past the arguments with nil,
+   pushes the method's frame as `send_symbol` does (`ENTRY | NATIVE`) and returns what the
+   method's cell holds: its body, or the thunk that runs the interpreter;
+3. calls that address as a native callee (the value, or `EXC`).
+
+0 from the helper means nothing was done: the op is the interpreter's `send`, as before.  So
+are the first send after a change of the world, a name that is no Symbol, a method that a
+native call cannot enter (optional or rest parameters, over 16 registers, a builtin,
+`attr_*`, `define_method`, none) and `method_missing`.  `public_send` is not `SEND_SYMBOL`
+and is not touched.
+
+* **Redefinition.**  Every change of a method table, of an ancestor list or of a visibility
+  raises `Vm::serial`; the site's cache and the entry are both compared with it at each send,
+  so there is no patch point and no entry in `Jit::deps`.  Releasing a dead singleton class
+  raises it too, before its id is used again (group 21).
+* **Moving objects.**  An entry is ids and numbers (class, Symbol, function, scope, cell).
+  Neither it nor the machine code holds a reference or an address of the heap.  The helper
+  does not allocate; the values are in the frame's registers before the call.
+* **Exceptions** leave as a native call's: `EXC` takes the op's exit, which `rescue` and
+  `ensure` read their registers from (group 18).
+
+No new `unsafe` (102 lines with the word, as before).
+
+**instructions:u.**  A turn of `while i < n; send(*D[i & 1]); i += 1; end` (two Symbols, one
+argument; the difference of n = 2M and 1M): 502.0 -> 315.0.  The same loop with `D[i & 1];
+a(1)` is 126.0.  Optcarrot (180 frames): the helper gave 3,571,554 methods to call from 51
+entries.  Least of 3, before = 4fb8bdb:
+
+| bench | `--jit` before | `--jit` after | no `--jit` before | no `--jit` after |
+|---|---:|---:|---:|---:|
+| fib | 1,213,615,082 | 1,213,615,348 | 9,916,608,194 | 9,916,607,133 |
+| tak | 4,385,271,502 | 4,385,270,270 | 32,558,567,780 | 32,558,565,510 |
+| loop | 568,761,881 | 568,760,838 | 5,717,829,121 | 5,717,828,536 |
+| gcd | 783,487,835 | 783,487,534 | 7,023,534,898 | 7,023,533,882 |
+| optcarrot | 14,024,279,155 | 13,182,056,895 | 45,313,585,507 | 45,312,064,483 |
+| nbody | 2,505,270,809 | 2,493,220,981 | 14,240,635,918 | 14,248,635,792 |
+| mandelbrot | 628,139,062 | 628,128,078 | 6,911,357,733 | 6,911,251,718 |
+| binary_trees | 801,630,256 | 801,641,038 | 7,135,734,393 | 7,113,637,024 |
+| alloc_small | 9,172,734,841 | 9,148,729,952 | 11,386,253,722 | 11,372,252,028 |
+| blocks | 1,405,406,485 | 1,405,966,451 | 3,393,646,497 | 3,394,305,624 |
+| yield | 751,466,825 | 751,454,115 | 5,482,059,172 | 5,482,049,398 |
+
+**Not done.**  Comparing the Symbol with the few that a site saw in machine code, each with
+its own cell, was not written or measured: Optcarrot's largest site (1.77M of the sends) has 28.
+
+**Checked.**  tests/rb/jit_send_symbol.rb (24 groups; expected from CRuby master) at
+thresholds 1, 3 and 30, each plain, with GC stress (also with poison, with fresh ranges),
+`GARUBY_GC_THRESHOLD_MIN=4096`, exit stress 1, 2 and 3, `GARUBY_NO_OPT=1`,
+`GARUBY_JIT_HEAP=0`, `GARUBY_JIT_OPT=0`, and without the JIT: 41 runs, 0 differ.
+One-line breakages (an environment variable in a build that is not committed; 12 runs each):
+all caught but one.
+
+| guard switched off | caught by |
+|---|---|
+| the site's cache: `SEND_SYMBOL` / the serial / the class / a builtin | group 22 (12 runs) / 22 (11) / 13 (8) / 22 (8) |
+| the name is a Symbol | 12 runs (group 20: an Integer with the Symbol's bits) |
+| the entry: serial / class / Symbol / number of arguments | 12 / group 23 (6: 600 classes) / 9 / 11 |
+| no cell; the nil fill | 12; 3 |
+| the caller's pc; the records made before it (`jit_fill`) | 12; 9 |
+| the callee: `simple` / number of arguments / frame of at most 16 registers | 10 / 12 / group 24 (3) |
+| the limit of native calls; the test of `EXC` | 9; 12 |
+| a splat's length; `IS_HOME`; the first argument's store | group 24 (12); 12; 12 |
+
+Not caught, cannot be wrong: a method whose body was made when nothing called it natively is
+not retired.  Its cell then holds the thunk, and the interpreter enters the body: slower only.
+
+**Not checked.**  Times (sp4).  jitfuzz's generator writes `send` of a constant Symbol only: a
+Symbol that changes at a site and `send(*array)` are tested by the file above only.
+
+The interpreter's part: 80a7320 (registers past the parameters start nil) had put a second fill
+in `enter_func`, in line in `invoke` and `send_slow` (binary_trees without the JIT 7,135.7M ->
+7,157.8M); `enter_rest` is that branch out of line, with one fill (7,113.6M).
 
 ## 6. Stages
 
