@@ -820,6 +820,10 @@ fn classes(vm: &mut Vm) {
     });
     vm.def(module, "name", 0, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        // (a singleton class has the name `inspect` shows, but Module#name is nil)
+        if vm.classes[c.0 as usize].is_singleton {
+            return Ok(Value::NIL);
+        }
         vm.resolve_anon_name(c);
         if vm.class_name(c).is_empty() { Ok(Value::NIL) } else { Ok(vm.new_string(vm.class_name(c).as_bytes().to_vec())) }
     });
