@@ -67,6 +67,7 @@ else
   key > "$D/key"
 fi
 G=$D/garuby-new
+[ -n "$SEEDS" ] || { [ "$LEVEL" = quick ] && SEEDS=1-200 || SEEDS=1-1000; }
 echo "gate $LEVEL: tree $(git -C "$T" describe --always --dirty), harness $(git -C "$D/harness" rev-parse --short HEAD), $("$RUBY" -v), load $(cut -d' ' -f1 /proc/loadavg)"
 
 # Every stage function prints one line (the detail) and returns 0 only if all it wanted was there and right.
@@ -200,7 +201,7 @@ st_mt-stress()    { mt stress 120 known-hangs-stress.list GARUBY_GC_STRESS=1 GAR
 st_mt-jitstress() { mt jitstress 120 known-hangs-stress.list GARUBY_GC_STRESS=1 GARUBY_GC_QUIET=1 GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1; }
 st_fuzz() {
   local a b o=$D/out/fuzz rc x
-  if [ -n "$SEEDS" ]; then a=${SEEDS%-*} b=${SEEDS#*-}; elif [ "$LEVEL" = quick ]; then a=1 b=200; else a=1 b=1000; fi
+  a=${SEEDS%-*} b=${SEEDS#*-}
   rm -rf "${o:?}"
   cap 4G 10800 "$RUBY" "$T/tools/jitfuzz/run.rb" --garuby "$G" --out "$o" --quiet "$a" "$b" > "$o.txt" 2>&1; rc=$?
   [ -s "$o/summary.txt" ] || { echo "no summary (exit $rc): out/fuzz.txt"; return 1; }
@@ -211,12 +212,13 @@ st_fuzz() {
 
 R=$D/results.tsv; touch "$R"; RC=0
 for s in $STAGES; do
-  if [ -f "$D/done/$s" ]; then echo "-- $s: passed before"; continue; fi
+  d=$D/done/$s; [ $s = fuzz ] && d=$d-$SEEDS   # quick's seeds do not stand for jit's
+  if [ -f "$d" ]; then echo "-- $s: passed before"; continue; fi
   case $s in checksum|rbcheck|gcmodes|mt-*|fuzz) [ -x "$G" ] || { echo "-- $s: no garuby-new (stage build)"; printf '%s\tFAIL\t0\tno garuby-new\n' "$s" >> "$R"; RC=1; continue; };; esac
   echo "-- $s ($(date +%H:%M:%S))"
   t0=$SECONDS
   msg=$("st_$s"); rc=$?
-  [ $rc = 0 ] && { v=ok; touch "$D/done/$s"; } || { v=FAIL; RC=1; }
+  [ $rc = 0 ] && { v=ok; touch "$d"; } || { v=FAIL; RC=1; }
   printf '%s\t%s\t%s\t%s\n' "$s" "$v" $((SECONDS - t0)) "$(echo "$msg" | tr '\n\t' '  ')" >> "$R"
 done
 echo; printf '%-12s %-5s %6s  %s\n' stage result sec detail
