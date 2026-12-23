@@ -1,6 +1,6 @@
 # `require` / `require_relative` を実行時に読んでコンパイルする作り（設計）
 
-todo「`require` / `require_relative` を実行時に読んでコンパイルする作り」、docs/optcarrot.md 5 節。**設計だけで、コードはまだ無い。** lead が読み、user の確認を取ってから実装する。
+todo「`require` / `require_relative` を実行時に読んでコンパイルする作り」、docs/optcarrot.md 5 節。**実装済み**（`$LOAD_PATH`・`-I`・`-r`・標準ライブラリの読み込みも。C 拡張は読めない）。この文書は実装の前に書いた設計で、「まだ無い」「これから」はその時点のもの。
 
 - 書いた日: 2026-11-27（JST）。garuby: commit `5e757fc`
 - 照合先: `~/ruby/install/master/bin/ruby`（`ruby 4.1.0dev (2026-11-25T20:48:00Z HEAD 4282b7110c)`）、二番目 `~/ruby/install/ruby_4_0/bin/ruby`（`ruby 4.0.10`）
