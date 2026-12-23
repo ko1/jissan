@@ -777,7 +777,10 @@ and compared with the KASSAN that is lowered: a snapshot of an exit or a `Leave`
 register read from its pc on, in every frame it makes (a frame under an inlined callee: from the
 return pc, without the result's register); an op done by the interpreter's code (`Interp` and the
 other path of a `Call`, an `Attr`, a flonum op) names those it reads and, in a `Try`, those its
-handler reads, with no two values for one register.  Left out: a
+handler reads, with no two values for one register.  The frame of a
+builtin iterator has no ops: it names what `Vm::jit_iterate` goes on with, and the frame under one
+given a block names the block's environment.  Left out: `self` of a block's frame (from its
+`BlockRef`), a
 register nothing writes (as the frame was made; an exit gives nil to those of an inlined callee).
 It does not see a wrong value in a register that is named, nor what a loop's entry reads: a local
 that is only handed from turn to turn is live in SSA and dead in the ops (jitfuzz 1401023).

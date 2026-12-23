@@ -7,7 +7,7 @@ module JitFuzz
   class Focus
     PCT = 30
     PIECES = { construct: 16, tree: 4, literals: 8, locations: 6, dispatch: 20, yields: 9, struct: 9, receivers: 11,
-               recursion: 5, branches: 9, mixins: 6, fibers: 8, hash_keys: 8, small: 22 }.freeze
+               recursion: 5, branches: 9, mixins: 6, fibers: 8, hash_keys: 8, small: 22, iterate: 22 }.freeze
     TURNS = [45, 70, 90, 120].freeze
     AT = [1, 2, 4, 28, 29, 30, 31, 32, 34, 40, 41, 42].freeze
 
@@ -320,6 +320,136 @@ module JitFuzz
         callers.each { |f| shown(i, "#{f}(#{o}, #{format(x, i, i)})") }
         emit("puts __sh($log)") if pct(20)
       end
+    end
+
+    # ---- block literals, which the JIT puts into the method they are given to ----------------
+    # A class with methods that yield, and callers that give them, `times`, `each` and `map` a
+    # block over a few captured variables: common ops, and at some turns something with no form
+    # in line, a jump out of the block, another type, or a change of what is iterated.
+    def iterate
+      c = "I#{@u}"
+      ys = { up: 1, sum: 1, one: 1, two: 2, none: 0, last: 1 }
+      block("class #{c}") do
+        emit('attr_accessor :a, :l')
+        emit('def initialize(a) = (@a = a; @l = [a, 2, 3])')
+        block('def up(n)') do
+          emit('i = 0')
+          block('while i < n') { emit('yield i'); emit('i += 1') }
+          emit(pick('i', ':up', 'self.a', 'n + @a'))
+        end
+        block('def sum(n)') do
+          emit("s = #{pick('0', '0.5', '@a')}")
+          emit('i = 0')
+          block('while i < n') { emit(pick('s += yield(i)', 's = yield(i) + s', 'v = yield(i); s += v if v')); emit('i += 1') }
+          emit('s')
+        end
+        emit("def one(x) = #{pick('yield(x)', 'yield(x) + 1', '(yield x; x)', '[yield(x), x]')}")
+        emit("def two(x) = #{pick('yield(x, @a)', 'yield(x, 2) + yield(@a, x)', 'yield([x, 3])')}")
+        emit('def none = yield')
+        block('def last(n)') do
+          emit('return :none unless block_given?') if pct(60)
+          emit('i = 0')
+          emit('r = nil')
+          block('while i < n') { emit('r = yield(i)'); emit('i += 1') }
+          emit('r')
+        end
+      end
+      # the callers may be in a module, whose constant has the name of one at the top level
+      @kc = "KC#{@u}"
+      emit("#{@kc} = #{pick('2', '0.5', ':top')}")
+      mod = "Q#{@u}" if pct(50)
+      emit("module #{mod}; extend self; #{@kc} = #{pick('7', '1.5', '"q"', '[1]')}; end") if mod
+      o = "$o#{@u}"
+      emit("#{o} = #{c}.new(3)")
+      callers = Array.new(@r.range(1, 3)) do
+        f = "call#{uid}"
+        emit("module #{mod}") if mod
+        block("def #{f}(o, n, x, l)") do
+          emit("t = #{pick('0', '0', '1', '0.5', 'x')}")
+          emit("u = #{pick('0', '1', 'n', '1.5', 'nil')}")
+          emit('w = "w"') if (w = pct(40))
+          emit("f = n * #{pick('0.5', '1.0e200')}") if (fl = pct(40))
+          call = iterate_call('o', ys, 'n', 2)
+          case @r.int(8)
+          when 0..4 then emit("r = #{call}")
+          when 5
+            block('begin') do
+              emit("r = #{call}")
+              mid('rescue => e')
+              emit("r = [__ex(e), t, u]")
+            end
+          when 6 then emit("r = catch(:c) { #{call} }")
+          else
+            emit('r = nil')
+            emit('q = 0')
+            block('while q < 4') do
+              emit("r = #{call}")
+              emit("t = #{pick('0', 't', 'q')}")
+              emit('q += 1')
+            end
+          end
+          emit("r = [r, #{iterate_call('o', ys, 'n', 1)}]") if pct(30)
+          emit("[r, t, u#{', w' if w}#{', f' if fl}]")
+        end
+        emit('end') if mod
+        mod ? "#{mod}.#{f}" : f
+      end
+      odd = @r.weighted([[20, 'nil'], [20, '1.5'], [12, '"s"'], [12, '2**62'], [8, '4611686018427387903'], [8, '1.0e300'], [6, ':y'], [6, 'true']])
+      from = @r.pick(AT + [44, 50, 60])
+      x = @r.weighted([[50, "(%s == #{from} ? #{odd} : 2)"], [20, "(%s >= #{from} ? #{odd} : 2)"], [20, "(%s %% #{@r.range(5, 40)} == 3 ? #{odd} : 2)"], [10, '%s']])
+      l = @r.weighted([[60, "[1, %s, 3]"], [20, '(0..%s %% 9).to_a'], [10, '[]'], [10, "Array.new(%s %% 70, 1)"]])
+      name = @r.pick(ys.keys)
+      drive(changes: [
+        "class #{c}; def #{name}(*) = :new; end",
+        "class #{c}; def #{name}(*) = yield(7); end",
+        "def (#{o}).#{name}(*) = (yield 1; :own)",
+        "#{o}.a = #{pick('1.5', 'nil', '2**62', '"a"')}",
+        "#{o}.freeze",
+        "#{o} = #{c}.new(1.5)",
+        "#{o} = Class.new(#{c}).new(5)",
+        "#{c}.prepend(Module.new { def #{name}(*) = [super] })",
+        "#{c}.send(:private, :#{name})",
+        "#{c}.send(:undef_method, :#{name})",
+        "class #{c}; def block_given? = false; end",
+        "#{o}.l = Class.new(Array).new([1, 2])",
+        "#{mod || 'Object'}.send(:remove_const, :#{@kc}); #{"#{mod}::" if mod}#{@kc} = #{pick('9', '2.5', ':new')}",
+        "Object.send(:remove_const, :#{@kc})"
+      ]) do |i|
+        callers.each { |f| shown(i, "#{f}(#{o}, #{pick('4', '3', "#{i} % 7", '0', '1')}, #{format(x, i)}, #{format(l, i)})") }
+        emit("puts __sh($log)") if pct(20)
+      end
+    end
+
+    # A call with a block literal.  depth: how many literals deep it may go.
+    def iterate_call(o, ys, n, depth)
+      name, ar = @r.weighted([[22, ['l.each', 1]], [22, ['l.map', 1]], [18, ["#{n}.times", 1]], [6, ["#{@r.range(0, 6)}.times", 1]], [4, ['o.l.each', 1]], [40, nil]])
+      unless name
+        m, ar = @r.pick(ys.to_a)
+        name = "#{o}.#{m}#{ar.zero? ? '' : "(#{m == :one || m == :two ? pick('x', n, '1') : n})"}"
+      end
+      ps = %w[i j].first(ar).map { |v| depth < 2 ? "#{v}#{depth}" : v }
+      ps = [] if pct(8)
+      ps = ps.first(1) if ps.size > 1 && pct(20)
+      ps += ['z'] if ps.size == 1 && pct(5)
+      "#{name} { #{"|#{ps.join(', ')}| " unless ps.empty?}#{iterate_body(ps.empty? ? ['t'] : ps, o, ys, depth)} }"
+    end
+
+    def iterate_body(ps, o, ys, depth)
+      v = ps[0]
+      b = []
+      b << "t #{pick('+', '+', '-', '*')}= #{pick(v, v, '1', 'x', "#{v} * 2", 'u.to_i')}" if pct(60)
+      b << "u = #{pick(v, 't', 'x', "#{ps[-1]}")}" if pct(30)
+      b << "l[#{pick('0', '1', v)}] = #{pick(v, 't', '1.5', 'nil')}" if pct(6)
+      b << "#{pick('l << 1 if l.size < 9', 'l.pop', 'l.clear', 'l.shift', 'l.replace([5, 6, 7, 8])', 'l.freeze', 'l = [1, 2]')} if #{v} == #{@r.range(0, 4)}" if pct(12)
+      if pct(45)
+        rare = @r.weighted([[10, "next #{pick('', v, 'nil')}"], [10, "break #{pick('', v, '[t]')}"], [8, 'return [:ret, t]'], [6, "raise(E0, \"r\")"], [6, 'throw(:c, t)'],
+                            [8, '$log = caller_locations(0).map { |k| [k.lineno, k.label] }.first(5)'], [5, '$log = binding.local_variables.sort'], [5, 'GC.start'], [5, '$log = [__method__, block_given?]'],
+                            [5, "t = [t].flatten[0]"], [4, "$pr = proc { [#{v}, t] }"], [4, "$log = [t, \"\#{u}\"]"], [4, "$log = $pr&.call"], [3, 'l.each { |g| t = g }']])
+        b << "#{rare} if #{pick("#{v} == #{@r.range(0, 4)}", "#{v} == #{@r.range(1, 3)}", "$n % #{@r.range(9, 40)} == 3", "x.nil?", cond('$n'))}"
+      end
+      b << iterate_call(o, ys, pick('2', v == 't' ? '1' : v, '3'), depth - 1) if depth > 1 && pct(25)
+      b << @r.weighted([[14, "#{v} + 1"], [10, v], [10, 't'], [8, "#{v} * x"], [6, "#{v} * 0.5"], [5, 'nil'], [5, "[#{v}, t]"], [5, "#{v} > 1"], [4, "l[#{v}]"], [4, "x + #{ps[-1]}"], [4, 'l.size'], [3, "\"\#{#{v}}\""], [3, 'o.a'], [3, "(t = #{v})"], [2, 'self.class'], [9, @kc], [5, "[#{v}, #{@kc}]"], [4, "#{v} * #{@kc}"]])
+      b.join('; ')
     end
 
     def small_call(recv, name, n, x)
