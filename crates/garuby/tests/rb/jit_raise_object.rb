@@ -1,4 +1,5 @@
 # raise with an object: `exception` is what it calls (the message given: a copy)
+def base(e) = e.backtrace.map { |l| File.basename(l) }
 def t
   yield
 rescue Exception => e
@@ -41,24 +42,24 @@ rescue => e
   begin
     raise e, "n"
   rescue => f
-    p f.backtrace, e.backtrace, f.backtrace_locations&.map(&:lineno)
+    p base(f), base(e), f.backtrace_locations&.map(&:lineno)
   end
   g = e.exception("q")
-  p g.backtrace, g.backtrace_locations&.map(&:lineno), g.cause
+  p base(g), g.backtrace_locations&.map(&:lineno), g.cause
   begin
     raise g
   rescue => h
-    p h.backtrace
+    p base(h)
   end
   e.set_backtrace(["x:1"])
   begin
     raise e, "n2"
   rescue => f
-    p f.backtrace
+    p base(f)
   end
   begin
     raise e, "n3", ["y:2"]
   rescue => f
-    p f.backtrace
+    p base(f)
   end
 end

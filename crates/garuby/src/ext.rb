@@ -738,6 +738,17 @@ module Enumerable
     a
   end
 
+  # (without a block a Regexp does not set `$~`, as CRuby)
+  def grep(pat)
+    unless block_given?
+      return select { |x| (String === x || Symbol === x) && pat.match?(x) } if Regexp === pat
+      return select { |x| pat === x }
+    end
+    a = []
+    each { |__pv| a << yield(__pv) if pat === __pv }
+    a
+  end
+
   def grep_v(pat)
     unless block_given?
       return reject { |x| (String === x || Symbol === x) && pat.match?(x) } if Regexp === pat
@@ -1369,7 +1380,7 @@ end
 
 class String
   def squeeze(*sets)
-    sets = sets.map { |x| __sconv(x) }
+    delete(*sets) unless sets.empty? # (their types)
     out = +""
     prev = nil
     each_char do |c|

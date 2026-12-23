@@ -72,7 +72,7 @@ struct CFrame {
 `$~` はメソッドのフレームごと（block・lambda・`define_method`・`eval` は、作られたメソッドのものを共有する。Fiber の block は自分のものを持つ）。フレームには場所を足さず、`Vm::matches`（メソッドのフレームの serial → MatchData、無ければ nil）に置く。
 
 - 読み書きのときだけ、フレームを上から見て持ち主を探す（`Vm::match_home`）。builtin のフレームと、呼び出し元の `$~` を設定する core のメソッド（`String#index`、`grep` ほか。`match_is_callers`）は飛ばす（その block からは、そのメソッドの呼び出し元へ）。block は `home`、lambda は `BlockRef::home`（lambda の `Frame::home` は自分の serial なので空いていた欄。`ProcData::home` も同じ）を使う。呼び出しと戻りは何もしない。
-- 戻ったフレームの分は、戻るときには消さず、GC が消す: 積まれているフレームと block の `home` の分は root、残りは Proc か Binding（`home` がその serial）に届いたときだけ残す（`Collector::homes`）。singleton class を掃除する GC では全部残す。
+- 戻ったフレームの分は、戻るときには消さず、GC が消す: 積まれているフレームと block の `home` の分は root、残りは Proc か Binding（`home` がその serial）に届いたときだけ残す（`trace_dead_matches`。戻ったフレームの分があるときだけ、写した object を見て回る）。singleton class を掃除する GC では全部残す。
 - 分かっている違い: lambda の中の block を Proc にして、lambda が戻ったあとに呼ぶと、外のメソッドの `$~` ではなく自分たちだけのものになる（lambda の中で取った `binding` も）。
 - 費用は match の側: `=~` 1 回で約 540 命令（メソッドごとに 1 回 match する loop、regexp の約 10 %。GC の分を含む）。block の持ち主は積まれたフレームを下へ探すので、深いところで呼ばれる block の match は深さに比例する。
 

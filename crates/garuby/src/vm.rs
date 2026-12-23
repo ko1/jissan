@@ -28,7 +28,7 @@
 use crate::code::{ClassDef, Code, CodeRef, Op, SendSite, SiteBlock, code_ref};
 use crate::compile::{CompileState, FuncInfo, Unit};
 use crate::shape::{ShapeId, Shapes};
-use crate::heap::{ArrayBuf, BindingData, Config as HeapConfig, ExceptionData, External, Heap, Jump, JumpKind, Kind as HeapKind, MethodData, Pending, Place, ProcData, StrBuf};
+use crate::heap::{ArrayBuf, BindingData, ClassRefs, Config as HeapConfig, ExceptionData, External, Heap, Jump, JumpKind, Kind as HeapKind, MethodData, Pending, Place, ProcData, StrBuf};
 use crate::insn::{BLOCK_GIVEN, BinaryOp, CheckMatchType, DefinedType, FuncId, NOT, Sym, intern};
 use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
 use std::collections::HashMap;
@@ -1235,23 +1235,22 @@ impl<'p> Vm<'p> {
             }
         }
         c.forward(&mut self.main);
-        if !self.matches.is_empty() {
-            self.trace_matches(&mut c, sweep);
-        }
+        let mut dead_matches = if self.matches.is_empty() { Vec::new() } else { self.trace_matches(&mut c, sweep) };
         // Last: a fiber that does not run is traced once its Fiber object is reached.
         let freed = if sweep {
             self.trace_weak(&mut c, class, pending, &family)
         } else {
             let mut traced = self.fibers.trace_roots(&mut c);
+            let mut scanned = None;
             loop {
                 c.drain();
-                if !self.fibers.trace_reached(&mut c, &mut traced) && (c.homes.is_empty() || !self.trace_dead_matches(&mut c)) {
+                if !self.fibers.trace_reached(&mut c, &mut traced) && (dead_matches.is_empty() || !self.trace_dead_matches(&mut c, &mut dead_matches, &mut scanned)) {
                     break;
                 }
             }
             self.fibers.release(&traced)
         };
-        for (home, _) in std::mem::take(&mut c.homes) {
+        for home in dead_matches {
             self.matches.remove(&home);
         }
         self.heap.finish(c);
@@ -1454,12 +1453,13 @@ impl<'p> Vm<'p> {
             return None;
         }
         let me = Value::class(c);
+        // (in the order they were set: `iter` is in no order)
         (0..self.classes.len()).find_map(|u| {
             let k = &self.classes[u];
             if k.is_singleton {
                 return None;
             }
-            k.constants.iter().find(|&(_, &v)| v == me).map(|(n, _)| if u == ClassId::OBJECT.0 as usize { n.name() } else { format!("{}::{}", k.name, n.name()) })
+            k.constants.names().iter().find(|n| k.constants.get(n) == Some(&me)).map(|n| if u == ClassId::OBJECT.0 as usize { n.name() } else { format!("{}::{}", k.name, n.name()) })
         })
     }
 
@@ -3141,34 +3141,51 @@ impl<'p> Vm<'p> {
     }
 
     /// The first step of a collection for `matches`: forwards those of the frames there are
-    /// (`all`: every one); the others wait in `Collector::homes` for a Proc or a Binding that
-    /// was made in the frame.
-    fn trace_matches(&mut self, c: &mut crate::heap::Collector, all: bool) {
+    /// (`all`: every one); the homes of the others wait for a Proc or a Binding that was made
+    /// in the frame (`trace_dead_matches`).
+    fn trace_matches(&mut self, c: &mut crate::heap::Collector, all: bool) -> Vec<u64> {
         let mut live = std::collections::HashSet::new();
         if !all {
             for ec in self.fibers.contexts().chain([&self.ec]) {
                 live.extend(ec.frames.iter().map(|f| f.home).chain(ec.blocks.iter().map(|b| b.home)).chain([ec.root_match]).filter(|h| self.matches.contains_key(h)));
             }
         }
+        let mut dead = Vec::new();
         for (home, v) in &mut self.matches {
             if all || live.contains(home) {
                 c.forward(v);
             } else {
-                c.homes.push((*home, false));
+                dead.push(*home);
             }
         }
-        c.homes.sort_unstable();
+        dead.sort_unstable();
+        dead
     }
 
-    /// One pass (after a drain): forwards those whose Proc or Binding has been reached.
-    /// Whether there was one (a MatchData may have more in an instance variable).
-    fn trace_dead_matches(&mut self, c: &mut crate::heap::Collector) -> bool {
-        let (reached, wait) = std::mem::take(&mut c.homes).into_iter().partition(|h| h.1);
-        c.homes = wait;
-        let reached: Vec<(u64, bool)> = reached;
-        for (home, _) in &reached {
+    /// One pass (after a drain): looks at the objects copied since `scanned` (none has a walk to
+    /// pay for unless a frame that matched is gone) and forwards the matches of the Procs and
+    /// Bindings among them.  Whether there was one (a MatchData may have more in an instance
+    /// variable).
+    #[cold]
+    #[inline(never)]
+    fn trace_dead_matches(&mut self, c: &mut crate::heap::Collector, dead: &mut Vec<u64>, scanned: &mut Option<crate::heap::Pos>) -> bool {
+        let mut reached = Vec::new();
+        *scanned = Some(c.each_copied(*scanned, |v| {
+            let home = match c.class_refs(v) {
+                ClassRefs::Proc(p) => p.home,
+                ClassRefs::Binding(b) => b.home,
+                _ => return,
+            };
+            if dead.binary_search(&home).is_ok() {
+                reached.push(home);
+            }
+        }));
+        reached.sort_unstable();
+        reached.dedup();
+        for home in &reached {
             c.forward(self.matches.get_mut(home).expect("a match"));
         }
+        dead.retain(|h| reached.binary_search(h).is_err());
         !reached.is_empty()
     }
 
