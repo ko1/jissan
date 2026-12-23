@@ -82,7 +82,7 @@ ensure
   p all
 end
 [Integer, Symbol, NilClass, FalseClass, String, Float].each { |k| redefine(k, :===, ->(o) { :new }) }
-[Symbol, NilClass, String].each { |k| redefine(k, :==, ->(o) { o.nil? }) }
+[Symbol, NilClass, String].each { |k| redefine(k, :==, ->(o) { 1.equal?(o) || o.nil? }) }
 redefine(Range, :===, ->(o) { o == 5 })
 class << Integer; def ===(o) = o == "s"; end
 p classes(1), classes("s")

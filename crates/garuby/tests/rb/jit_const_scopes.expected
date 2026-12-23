@@ -1,0 +1,26 @@
+:one
+11
+:one
+:two
+12
+:two
+:one
+11
+:one
+:one
+:two
+[:one, [:one, :one, 1]]
+[:two, [:two, :two, 2]]
+[:three, [:three, :three, 3]]
+[[:one, 1, :one, [:one, [:one, :one, 1]], :one, 100, :one], [:two, 2, :two, [:two, [:two, :two, 2]], :two, 200, :two], [:three, 3, :three, [:three, [:three, :three, 3]], :three, 300, :three]]
+[:one]
+[:two]
+[:one]
+[:two]
+[:one]
+[:one, :new, :three]
+[:one, :new, :three]
+[:new]
+Out::KLASS
+Out::KLASS
+Out2::MODU

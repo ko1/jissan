@@ -708,6 +708,8 @@ fn kernel(vm: &mut Vm) {
         vm.def(c, "^", 1, |vm, a| Ok(Value::bool(vm.arg(&a, 0).truthy())));
     }
     let symbol = ClassId::SYMBOL;
+    // (its own: it does not ask a redefined `==`)
+    vm.def(symbol, "===", 1, |vm, a| Ok(Value::bool(vm.recv(&a) == vm.arg(&a, 0))));
     vm.def(symbol, "to_sym", 0, |vm, a| Ok(vm.recv(&a)));
     vm.def(symbol, "to_s", 0, |vm, a| {
         let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
@@ -3568,7 +3570,7 @@ pub(crate) fn coerce_op(vm: &mut Vm, a: &Args, op: &str) -> Option<Result> {
 pub(crate) fn coerce_eq(vm: &mut Vm, a: &Args) -> Result {
     let (x, y) = (vm.recv(a), vm.arg(a, 0));
     // Integer == Integer reaches here only without the opt_eq path (GARUBY_NO_OPT).  Else `y == x` decides, as CRuby's num_equal.
-    if y.is_fixnum() || !y.is_object() {
+    if y.is_fixnum() || !y.is_object() && vm.is_plain_eq(y) {
         return Ok(Value::bool(x == y));
     }
     let r = vm.send(y, intern("=="), &[x], a.top())?;

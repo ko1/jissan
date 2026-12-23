@@ -5417,7 +5417,7 @@ impl<'p> Vm<'p> {
 
     /// `v` is nil, true, false or a Symbol whose `===` and `==` are the builtins (the same object).
     #[inline(always)]
-    fn is_plain_eq(&self, v: Value) -> bool {
+    pub(crate) fn is_plain_eq(&self, v: Value) -> bool {
         let flag = match v.kind() {
             Kind::Nil => NIL_FLAG,
             Kind::True => TRUE_FLAG,
