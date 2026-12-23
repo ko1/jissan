@@ -412,7 +412,7 @@ BASSAN → KASSAN（HIR）→ TOSSAN（LIR）→ 機械語の 3 段。
 
 入っているもの: 型の伝播と guard の除去、再定義の検査を patch point に、定数の畳み込み、不要コードの除去、Float を箱に入れない（ループをまたぐ分、整数との混合も）、instance variable・配列・捕まえた変数の読み書きと割り当ての展開、`Math.sqrt` などを命令に、機械語どうしの直接の呼び出し（`yield`、Symbol の `send` も）。
 
-これから: インライン化（docs/jit-inline.md。メソッドの分は実装中）、同じ object の検査と読みの使い回し、割り当ての除去、ループの外への移動、値の置き場とレジスタ割り当ての改良。層ごとの一覧と効果、候補の展望は docs/optimizations.md、束の順番と見込みは docs/jit-opt.md 5 章。
+小さいメソッドのインライン化（docs/jit-inline.md）も入っている。これから: ブロックのインライン化、同じ object の検査と読みの使い回し、割り当ての除去、ループの外への移動、値の置き場とレジスタ割り当ての改良。層ごとの一覧と効果、候補の展望は docs/optimizations.md、束の順番と見込みは docs/jit-opt.md 5 章。
 
 ## 9. Deoptimization
 
