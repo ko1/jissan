@@ -123,6 +123,8 @@ module JitFuzz
       @f_odd = @r.pct(80)    # other types into the integer sites
       # other types from the first call on: sites whose profile is not Integer / Float before they are compiled
       @f_hostile = @f_odd && @r.pct(25)
+      @f_self = @f_obj && @r.pct(40)
+      @f_attr = @f_obj && @r.pct(30)
       @nglob = @r.range(1, 2)
     end
 
@@ -419,7 +421,7 @@ module JitFuzz
              [ctx.catch ? 5 : 0, :throw], [ctx.counters.empty? ? 0 : 3, :change], [deep || !@f_exc ? 0 : 2, :catch],
              [2, :rescue_mod], [2, :orasgn], [3, :sink], [ctx.meth == true ? 2 : 0, :sink2], [deep || !@f_iter ? 0 : 2, :enum],
              [deep || !@f_iter || ctx.fiber ? 0 : 2, :fiber], [ctx.fiber ? 8 : 0, :fyield], [2, :closure],
-             [deep || !@f_float ? 0 : ctx.float ? 9 : 4, :floop]]
+             [deep || !@f_float ? 0 : ctx.float ? 9 : 4, :floop], [ctx.yielder && !deep ? 14 : 0, :tryyield]]
       send(:"st_#{@r.weighted(tab)}", ctx)
     end
 
@@ -701,6 +703,42 @@ module JitFuzz
       end
     end
 
+    # A `yield` in a `begin` whose handler reads a local that nothing else reads then: a
+    # constant (no machine register holds it) or a value, maybe assigned again after the
+    # `yield`.  (Where blocks raise: `blk_raise`.)
+    def st_tryyield(ctx)
+      v = "y#{uid}"
+      w = target(ctx)
+      emit("#{v} = #{@r.pick([lit(ctx), ':s', 'nil', 'true', num(ctx, 1), num(ctx, 1), '1.5', '-0.0'])}")
+      emit("#{v} = #{lit(ctx)} if #{cond(ctx, 0)}") if @r.pct(30)
+      block('begin') do
+        emit("#{w} = __lim(yield(#{num(ctx, 0)}))")
+        if @r.pct(50)
+          emit("#{v} = #{lit(ctx)}")
+          emit("yield(#{num(ctx, 0)}, #{num(ctx, 0)})")
+        end
+        @ind -= 1
+        k = @r.int(4)
+        emit(k == 0 ? 'ensure' : "rescue#{@r.pick(['', ' => e0', ' E0, StandardError'])}")
+        @ind += 1
+        emit("$log << __iv(#{v}) if $log.size < 60")
+        emit("#{w} = #{v}") if k == 1
+        if k == 2
+          @ind -= 1
+          emit('ensure')
+          @ind += 1
+          emit("$log << [__iv(#{v})] if $log.size < 60")
+        end
+      end
+      emit("#{w} = 1 unless #{w}.is_a?(Numeric)") if @r.pct(70)
+    end
+
+    # in a block given to a function that yields
+    def blk_raise(ps)
+      return unless @f_exc && @r.pct(40)
+      emit("raise #{@r.pick(['E0', 'ArgumentError', '"blk"'])} if #{ps[0]}.is_a?(Integer) && #{ps[0]} % #{@r.range(2, 7)} == #{@r.int(3)}")
+    end
+
     def st_catch(ctx)
       v = target(ctx)
       tag = ":t#{uid}"
@@ -841,7 +879,10 @@ module JitFuzz
         return
       end
       ps = blk_params(@r.range(1, 2))
-      block("#{v} = #{g.name}(#{as}) do |#{ps.join(', ')}|") { blk_body(ctx, ps, g.yields) }
+      block("#{v} = #{g.name}(#{as}) do |#{ps.join(', ')}|") do
+        blk_raise(ps)
+        blk_body(ctx, ps, g.yields)
+      end
       emit("#{v} = __lim(#{v})")
     end
 
@@ -1151,6 +1192,139 @@ module JitFuzz
         emit('def to_s = "' + name + '(#{__iv(@a)})"') if @r.pct(40)
         emit('def inspect = "#<' + name + ' #{__iv(@a)} #{__iv(@b)}>"')
       end
+      gen_self_methods(name) if @f_self
+      emit('')
+    end
+
+    # Methods that send to `self`, and that at some turn, or in the middle of one call, give
+    # `self` a singleton class with another method of the name (by a hook, so that nothing
+    # else is in the body); other objects of the class then run the same methods, so that
+    # these are compiled for the class again before `self` goes on.
+    def gen_self_methods(name)
+      block("class #{name}") do
+        emit("def p0(x) = #{simple_expr(%w[x x @a @b])}")
+        emit("def p1(x) = #{@r.pick(['p0(x)', '__lim(p0(x))', 'p0(x + 1)', '[p0(x), @a]', 'send(:p0, x)', '(@a; p0(x))'])}")
+        emit("def sl(n, k)\n    i = 0\n    r = nil\n    while i < n\n      $hook.call(self) if i == k\n      r = p1(i)\n      i += 1\n    end\n    [r, @a]\n  end")
+        emit("def sb(n, k)\n    r = nil\n    #{@r.pick(['n.times', '(0...n).each', '(0...n).to_a.each', '0.upto(n - 1)'])} { |i| $hook.call(self) if i == k; r = p1(i) }\n    r\n  end")
+        emit("def s1(n, k)\n    a = p1(n)\n    $hook.call(self) if k > 0\n    @a = @a\n    [a, p1(n), @a, @b]\n  end")
+        emit("def sr(n, k)\n    $hook.call(self) if n == 3 && k > 0\n    return p1(0) if n <= 0\n    a = sr(n > 6 ? 5 : n - 1, k)\n    [a, p1(n)].last\n  end")
+        emit("def sy(n, k)\n    a = p1(n)\n    yield self if k > 0\n    [a, p1(n)]\n  end")
+        emit("def sf(n, k)\n    i = 0\n    r = nil\n    while i < n\n      Fiber.yield if i == k\n      r = p1(i)\n      i += 1\n    end\n    r\n  end")
+      end
+    end
+
+    def self_driver
+      k = @r.pick(@classes)
+      m = @r.pick(%w[sl sb s1 sr sy sf])
+      new = "#{k}.new(#{value_of(:num, true)}, #{value_of(:num, true)})"
+      ch = @r.pick(['def o.p0(x) = :s0', 'def o.p1(x) = [:s1, p0(x)]', 'o.extend(MS)', 'o.singleton_class.prepend(MS)',
+                    'o.define_singleton_method(:p0) { |x| x }', 'class << o; def p0(x) = @a; end',
+                    'class << o; attr_reader :p2; end', 'o.instance_variable_set(:@z, 1); def o.zz = 1', 'o.singleton_class'])
+      n = @r.pick([5, 35, 60, 90])
+      at = @r.pick([1, 2, 29, 31, 40])
+      blk = m == 'sy' ? ' { |o| $hook.call(o) }' : ''
+      emit("module MS; def p0(x) = [:ms, super]; end") unless @ms
+      @ms = true
+      emit("$hook = proc { |o| #{ch}; w = #{new}; #{@r.pick([0, 5, 40])}.times { |z| w.p1(z); w.#{m == 'sf' ? 's1' : m}(3, -1)#{blk} } }")
+      warm = m == 'sf' ? "Fiber.new { o.sf(4, 9) }.resume" : "o.#{m}(#{@r.pick([3, 40])}, #{%w[s1 sr sy].include?(m) ? 0 : -1})#{blk}"
+      emit("#{@r.pick([0, 2, 35, 40])}.times { o = #{new}; #{warm} }")
+      block('2.times do') do
+        emit("o = #{new}")
+        block('begin') do
+          if m == 'sf'
+            emit("f = Fiber.new { o.sf(#{n}, #{at}) }")
+            emit('f.resume')
+            emit('$hook.call(o)')
+            emit('puts "sf #{__sh(f.alive? ? f.resume : nil)}"')
+          else
+            emit("puts \"#{m} \#{__sh(o.#{m}(#{n}, #{at})#{blk})}\"")
+          end
+          @ind -= 1
+          emit('rescue => e')
+          @ind += 1
+          emit('puts __ex(e)')
+        end
+      end
+      emit('')
+    end
+
+    # `st_tryyield` alone: one to three locals read only after an exception out of a `yield`
+    # (or a call, or a `send`), called often enough to be compiled, by a block that raises for some
+    # arguments, from the start or from some turn on.
+    def try_driver
+      f = "ty#{uid}"
+      vs = Array.new(@r.range(1, 3)) { |i| "y#{i}" }
+      val = -> { @r.pick([@r.pick(INT_SMALL), @r.pick(INT_SMALL), ':s', 'nil', 'true', '1.5', '-0.0', 'n', 'n + 1', 'n * 0.5', 'n * 1.0e300', '[n]', '"z"']) }
+      op = -> { @r.pick(['yield(n)', 'yield(n)', 'yield(n)', 'yield', 'yield(n, 1)', 'w = yield(n)', '[n].each { |x| yield x }', "#{f}r(n)", "send(:#{f}r, n)"]) }
+      emit("def #{f}r(n) = n % 5 == 3 ? raise(E0, 'r') : n")
+      turns = @r.pick([1, 1, 3, 40])
+      block("def #{f}(n)") do
+        emit('r = []')
+        emit('i = 0')
+        block("while i < #{turns}") do
+          vs.each { |v| emit("#{v} = #{val.call}") }
+          emit("#{@r.pick(vs)} = #{val.call} if n.odd?") if @r.pct(40)
+          block('begin') do
+            emit(op.call)
+            if @r.pct(50)
+              emit("#{@r.pick(vs)} = #{val.call}")
+              emit(op.call)
+            end
+            @ind -= 1
+            k = @r.int(3)
+            emit(k == 0 ? 'ensure' : "rescue#{@r.pick(['', ' => e', ' ArgumentError, E0'])}")
+            @ind += 1
+            emit("r << [#{vs.join(', ')}]")
+            emit('n += 1') if @r.pct(20)
+            if k == 2
+              @ind -= 1
+              emit('ensure')
+              @ind += 1
+              emit("r << #{vs[0]}")
+            end
+          end
+          emit('i += 1')
+        end
+        emit('r')
+      end
+      emit('i = 0')
+      block("while i < #{@r.pick([50, 90])}") do
+        emit("$i = i")
+        from = @r.pick([0, 0, 29, 31, 40])
+        emit("r = (#{f}(i) { |x| raise E0, 'b' if $i >= #{from} && $i % #{@r.range(1, 5)} == 0; x } rescue [:out, $!.class])")
+        emit('puts "ty #{i} #{__sh(r)}"')
+        emit('i += 1')
+      end
+      emit('')
+    end
+
+    # A loop of nothing but an `attr_*` method, which changes at a turn (by a proc, so that
+    # the loop has no other send).
+    def attr_driver
+      o = "$objs[#{@r.int(@nobjs)}]"
+      w = @r.pct(40)
+      at = @r.pick([2, 29, 31, 40, 60])
+      k = "oa.class.ancestors.find { |c| c.instance_methods(false).include?(:a) }"
+      emit("oa = #{o}")
+      block('chg = proc do') do
+        @r.pct(15) ? emit_change : emit(@r.pick(["(#{k} || K0).class_eval { def a = :new }", "(#{k} || K0).class_eval { alias_method :a, :b }",
+                                                 "(#{k} || K0).class_eval { def a=(v); @a = -v; end }", "(#{k} || K0).prepend(MP)", '(def oa.a = 78)', 'oa.extend(MP)',
+                                                 "K0.class_eval { def a=(v); @a = [v]; end }", '(def oa.a=(v); @a = 0; end)', 'K0.class_eval { alias_method :a, :b }']))
+      end
+      # (a method: in a `begin` of its own frame the send would be another op)
+      al = "al#{uid}"
+      block("def #{al}(o, r, chg)") do
+        emit('i = 0')
+        block("while i < #{@r.pick([50, 90, 120])}") do
+          emit(w ? 'o.a = i' : 'r << o.a')
+          emit("chg.call if i == #{at}")
+          emit('i += 1')
+        end
+      end
+      emit('r = []')
+      emit("(#{al}(oa, r, chg)) rescue puts(__ex($!))")
+      emit('puts __sh(r.map { |x| __iv(x) }.tally)')
+      emit('puts __sh(oa.instance_variable_get(:@a))')
       emit('')
     end
 
@@ -1262,6 +1436,7 @@ module JitFuzz
             ctx.asg << 'r'
             emit('r = 0')
             block("r = #{g.name}(#{idx.join(', ')}) do |#{ps.join(', ')}|") do
+              blk_raise(ps)
               emit(rhs(ctx, 2))
             end
           when :splat then emit("r = #{g.name}(*args)")
@@ -1301,7 +1476,15 @@ module JitFuzz
         objs = Array.new(@nobjs) { "#{@r.pick(@classes)}.new(#{value_of(:num, true, @r.pick(%i[int int float]))}, #{value_of(:num, true)})" }
         emit("$objs = [#{objs.join(', ')}]")
       end
+      # (before the changes of the drivers, or after them)
+      # (first: no body with another assumption exists then)
+      @r.range(1, 2).times { attr_driver } if @f_attr
+      extra = (@f_self ? Array.new(@r.range(1, 3), :self_driver) : []) +
+              (@f_exc && @r.pct(25) ? Array.new(@r.range(1, 2), :try_driver) : [])
+      early = @r.pct(60)
+      extra.each { |d| send(d) } if early
       @r.range(1, 3).times { |di| driver(di) }
+      extra.each { |d| send(d) } unless early
       emit('p $tc')
       emit('puts __sh($log)')
       @nglob.times { |i| emit("puts __sh($g#{i})") }
