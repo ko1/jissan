@@ -73,6 +73,13 @@ about in a `begin` whose `rescue` / `else` / `ensure` / `retry` reads locals tha
   one site for several classes.  Changes: `initialize` / `new` redefined, removed, prepended,
   private, also from inside a running `initialize`; the constant given another class; the object
   frozen.  `tree`: small trees made and walked again and again.
+* `small`: a class of getters, setters, predicates and arithmetic of two or three levels of small
+  methods, called on an object by callers that keep locals across the calls and read them after
+  them and in handlers: what the JIT inlines (docs/jit-inline.md).  From a turn on, or at some, an
+  argument is nil, a Float, a String, past the Fixnums or an object whose `coerce` records
+  `caller_locations`; the variables get other types and another shape; a method of any level is
+  redefined, aliased, made private, undefined, prepended, or is the object's own; some have a branch
+  seldom taken with `raise`, `caller_locations`, `binding`, an interpolation.
 * `literals`: Arrays of 0..12 elements, Strings of 0..40 bytes and interpolations (around the
   sizes made in line), with Floats, thrown away or kept, changed after they were made.
 * `locations`: labels and lines of `caller_locations` in `initialize`, a method, a block, through

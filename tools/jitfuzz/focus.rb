@@ -7,7 +7,7 @@ module JitFuzz
   class Focus
     PCT = 30
     PIECES = { construct: 16, tree: 4, literals: 8, locations: 6, dispatch: 20, yields: 9, struct: 9, receivers: 11,
-               recursion: 5, branches: 9, mixins: 6, fibers: 8, hash_keys: 8 }.freeze
+               recursion: 5, branches: 9, mixins: 6, fibers: 8, hash_keys: 8, small: 22 }.freeze
     TURNS = [45, 70, 90, 120].freeze
     AT = [1, 2, 4, 28, 29, 30, 31, 32, 34, 40, 41, 42].freeze
 
@@ -217,6 +217,151 @@ module JitFuzz
           end
         end
         emit(kind == 3 ? '[x, q]' : 'x')
+      end
+    end
+
+    # ---- small methods, which the JIT puts into their callers -------------------------------
+    # A class of getters, predicates, setters and arithmetic of two or three levels, and a
+    # caller that keeps values of its own across the calls, reads them in its handlers and
+    # after them.  From a turn on the arguments, the variables or the methods are others.
+    def small
+      c = "S#{@u}"
+      m = "m#{@u}"
+      ivs = %w[@a @b @l]
+      levels = Array.new(@r.range(2, 3)) { [] }
+      sup = pct(20)
+      emit("class #{c}0; def base(x) = #{small_expr('x', [])}; end") if sup
+      block("class #{c}#{sup ? " < #{c}0" : ''}") do
+        emit("attr_accessor :a, :b#{pct(50) ? ', :l' : ''}")
+        block('def initialize(a)') do
+          emit('@a = a')
+          emit("@b = #{pct(70) ? 'a + 1' : '0.5'}")
+          emit('@l = [a, 2, 3, 4.5]')
+        end
+        levels[0] << [:base, 1] if sup
+        levels.each_with_index do |ms, lv|
+          @r.range(2, 4).times do |k|
+            name = "#{m}_#{lv}#{k}"
+            n = @r.weighted([[25, 0], [55, 1], [20, 2]])
+            small_method(name, n, ivs, lv.zero? ? [] : levels[0...lv].flatten(1))
+            ms << [name.to_sym, n]
+          end
+        end
+        block('def coerce(o)') do
+          emit('$log = caller_locations(0).map { |l| [l.lineno, l.label] }.first(6)')
+          emit("[#{pick('1', '2.5')}, 1]")
+        end
+      end
+      all = levels.flatten(1)
+      o = "$o#{@u}"
+      emit("#{o} = #{c}.new(3)")
+      # the callers
+      callers = Array.new(@r.range(1, 2)) do
+        f = "call#{uid}"
+        t, n = @r.pick(levels.last)
+        t2, n2 = @r.pick(all)
+        block("def #{f}(o, x)") do
+          case @r.int(6)
+          when 0 then emit(small_call('o', t, n, 'x'))
+          when 1..3
+            vs = { 'k' => val('$n'), 'j' => 'x', 'f' => pick('0.25', '1.0e300', '3'), 's' => '"s"' }.to_a.first(@r.range(2, 4))
+            vs.each { |v, e| emit("#{v} = #{e}") }
+            emit("k, j = j, k") if pct(40)
+            emit("f = f * 1.5") if vs.size > 2 && pct(60)
+            emit("r = #{small_call('o', t, n, 'x')}")
+            emit("k = #{small_call('o', t2, n2, 'x')}") if pct(50)
+            emit("[r, #{vs.map(&:first).join(', ')}]")
+          else site_body(small_call('o', t, n, 'x'), '$n', again: small_call('o', t2, n2, 'x'))
+          end
+        end
+        f
+      end
+      # a loop that the call is in itself
+      if pct(40)
+        f = "call#{uid}"
+        t, n = @r.pick(levels.last)
+        block("def #{f}(o, x)") do
+          emit('i = 0')
+          emit("t = #{pick('0', '0.5', '1.0e300')}")
+          emit('r = nil')
+          block('while i < 5') do
+            emit("r = #{small_call('o', t, n, pick('i', 'x'))}")
+            emit("t += #{pick('i', '0.5', '1')}")
+            emit('i += 1')
+          end
+          emit('[r, t, i]')
+        end
+        callers << f
+      end
+      odd = @r.weighted([[20, 'nil'], [20, '1.5'], [12, '"s"'], [12, '2**62'], [8, '4611686018427387903'], [8, '1.0e300'], [6, ':y'], [14, "#{c}.new(1)"], [6, 'true']])
+      from = @r.pick(AT + [44, 50, 60])
+      x = @r.weighted([[50, "(%s == #{from} ? #{odd} : %s)"], [20, "(%s >= #{from} ? #{odd} : %s)"], [20, "(%s %% #{@r.range(5, 40)} == 3 ? #{odd} : %s)"], [10, '(%s; %s)']])
+      name, n = @r.pick(all)
+      ps = %w[x y].first(n).join(', ')
+      drive(changes: [
+        "class #{c}; def #{name}(#{ps}) = #{n > 0 ? 'x' : '@b'}; end",
+        "class #{c}; def #{name}(#{ps}) = [#{n > 0 ? 'x' : '@a'}, :new]; end",
+        "def (#{o}).#{name}(#{ps}) = :own",
+        "#{o}.instance_variable_set(:@z, 1)",
+        "#{o}.instance_variable_set(:@a, #{pick('1.5', 'nil', '2**62', '"a"')})",
+        "#{o}.a = #{pick('2.5', '[1]', '2**62 - 1')}",
+        "#{o}.freeze",
+        "#{o} = #{c}.new(1.5)",
+        "#{o} = Class.new(#{c}).new(5)",
+        "#{o}.b = #{c}.new(2)",
+        "#{c}.prepend(Module.new { def #{name}(#{ps}) = [super] })",
+        "#{c}.send(:private, :#{name})",
+        "#{c}.send(:undef_method, :#{name})",
+        "class #{c}; alias_method :#{name}, :#{(all.select { |a| a[1] == n } - [[name, n]]).then { |l| l.empty? ? name : @r.pick(l)[0] }}; end",
+        "class #{c}; attr_reader :zz; def a = 7; end"
+      ]) do |i|
+        callers.each { |f| shown(i, "#{f}(#{o}, #{format(x, i, i)})") }
+        emit("puts __sh($log)") if pct(20)
+      end
+    end
+
+    def small_call(recv, name, n, x)
+      "#{recv}.#{name}#{n.zero? ? '' : "(#{([x] + [@r.weighted([[50, x], [30, @r.range(1, 9).to_s], [10, 'nil'], [10, 'true']])]).first(n).join(', ')})"}"
+    end
+
+    # One expression of a small method: ms are the methods it may call.
+    def small_expr(v, ms)
+      call = lambda do
+        name, n = @r.pick(ms)
+        n.zero? ? name.to_s : "#{name}(#{[v, @r.pick([v, '2', '@a'])].first(n).join(', ')})"
+      end
+      return "#{call.call} #{pick('+', '-', '*')} #{pct(50) ? call.call : @r.pick([v, '1', '@a'])}" if !ms.empty? && pct(60)
+      return call.call if !ms.empty? && pct(50)
+      @r.weighted([[14, "#{v} + #{@r.range(1, 9)}"], [10, "#{v} * 2 - @a"], [8, "@a + #{v}"], [6, "#{v} * 0.5"], [5, "@a > #{v}"], [5, "#{v} == @b"],
+                   [6, '@a'], [4, '@nope'], [5, "@l[#{pick(v, '1', '3')}]"], [4, '@l.size'], [3, "!#{v}"], [4, "#{v} ^ 5"], [3, "#{v} % 7"], [3, "#{v} & 6"],
+                   [3, 'a + b'], [3, 'self.b'], [2, "@l << #{v}"], [2, "@l[1] = #{v}"], [2, "(@b = #{v})"], [2, "#{v} / 3"], [2, "#{v}.abs"]])
+    end
+
+    def small_method(name, n, _ivs, ms)
+      ps = %w[x y].first(n)
+      v = n.zero? ? '@b' : @r.pick(ps)
+      head = "def #{name}#{n.zero? ? '' : "(#{ps.join(', ')})"}"
+      case @r.int(8)
+      when 0..3 then emit("#{head} = #{small_expr(v, ms)}")
+      when 4, 5
+        block(head) do
+          emit("#{pick('t', '@b', '@c')} = #{small_expr(v, ms)}")
+          emit(small_expr(v, ms))
+        end
+      when 6
+        block(head) do
+          block("if #{pick(v, '@a', "#{v} == 3", "#{v} > 20", '@nope')}") do
+            emit(small_expr(v, ms))
+            mid('else')
+            emit(small_expr(v, ms))
+          end
+        end
+      else
+        # a branch that is seldom taken, with what has no form in line
+        block(head) do
+          emit("return #{@r.pick(["[#{v}, __method__]", 'caller_locations(0).map { |l| [l.lineno, l.label] }.first(5)', "raise(E0, \"r\")", "\"\#{@a}\"", 'binding.local_variables.sort', 'block_given?', "(@b = #{v}; [@b])"])} if #{cond(n.zero? ? '$n' : v)}")
+          emit(small_expr(v, ms))
+        end
       end
     end
 
