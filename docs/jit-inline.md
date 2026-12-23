@@ -677,3 +677,46 @@ given up this way: it always yields.
   `invoke_block`, taken when the block has no body that may be called, reads it before that, and
   only a checking build collects there.
 
+## 10. Numbers and checks of merges 4 and 5
+
+Instructions:u on the development machine, min of 3, `--jit`; before is master 92ad734:
+
+| bench | before | after | |
+|---|---|---|---|
+| fib | 1,212,907,296 | 1,212,901,950 | -0.00 % |
+| tak | 4,384,528,104 | 4,384,531,719 | +0.00 % |
+| loop | 568,028,511 | 568,023,267 | -0.00 % |
+| gcd | 782,747,025 | 782,737,834 | -0.00 % |
+| optcarrot | 9,803,552,394 | 9,825,878,704 | +0.23 % |
+| nbody | 1,702,716,980 | 1,702,738,013 | +0.00 % |
+| mandelbrot | 235,191,707 | 235,167,354 | -0.01 % |
+| binary_trees | 635,875,033 | 635,877,862 | +0.00 % |
+| alloc_small | 9,142,430,856 | 9,142,411,994 | -0.00 % |
+| blocks | 1,405,168,868 | 706,560,719 | -49.72 % |
+| yield | 750,847,920 | 305,261,130 | -59.34 % |
+| inline_getter | 493,033,397 | 493,078,845 | +0.01 % |
+| inline_arith | 367,431,502 | 367,506,341 | +0.02 % |
+
+Without `--jit` every bench is within 0.01 %.  Of the iterators alone (one-line programs, 2M turns,
+on an earlier version of the branch): `each` 189 to 32 instructions a turn, `map` 223 to 48, `times` 251 to 38 (with
+the loop around), `inject` 258 as before.  What is left of blocks is mostly `inject`.
+
+Optcarrot has none of these blocks where it is hot: the machine code is the same 756,080 bytes, and
+the difference is there after 60 frames already.  Between frames 180 and 600 a frame costs the same
+within the spread (4 runs).  With `GARUBY_JIT_INLINE=0` there was no difference, so it is taken for
+time in the inliner; which function was not found.
+
+**Checked.**  tests/rb/jit_inline_block.rb, jit_inline_iter.rb, jit_inline_const.rb and
+jit_inline_match.rb give CRuby master's output under 44 combinations of switches with
+`GARUBY_JIT_CHECK=1`; the first two, with seven others, also under 21 combinations each of thresholds, GC stress, fresh ranges, poison
+and `GARUBY_GC_STRESS_CALLS=1`.  jitfuzz: the new shape `iterate` (blocks given to methods and
+iterators), 3,150 programs in four runs, and 2,000 of the whole generator: no difference of a JIT
+mode.  Two reviews: one error, `times` of a `self` that is a Bignum.  Merging with the constants of
+jit-opt.md 11 would have made another (the scope above); its reproduction came first.
+
+Mutations, 22 of one line each: 13 were found by the two new tests or the fuzzer at once, one by
+`jit_inline.rb` and one by `kassan::verify`.  Tests were added for two (`self` and the environment of
+a block's frame).  The verifier now checks two more (that `guard_room` is for as many frames as an exit
+makes; that a block's `self` is no double, where the test it replaced was not needed).  A left out
+entry of a block's frame is found by the tests.  `times` of a `self` that may be a Bignum is stopped by a second
+check, and `sp` after a turn (above) shows only in a checking build, by reading: no run did.
