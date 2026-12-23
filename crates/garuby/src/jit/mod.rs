@@ -286,6 +286,9 @@ pub struct Helpers {
     pub yield_block: usize,
     /// `enter::jit_finish_clone`.
     pub finish: usize,
+    /// `enter::jit_iter_new`, `enter::jit_iter_push`.
+    pub iter_new: usize,
+    pub iter_push: usize,
     pub send_sym: usize,
     /// By `DIRECT_*`.
     pub direct: [usize; 10],
@@ -339,6 +342,8 @@ fn helpers(native: bool, stats: bool, heap: bool) -> Helpers {
         array_element: addr(enter::jit_array_element as *const ()),
         yield_block: addr(enter::jit_yield as *const ()),
         finish: addr(enter::jit_finish_clone as *const ()),
+        iter_new: addr(enter::jit_iter_new as *const ()),
+        iter_push: addr(enter::jit_iter_push as *const ()),
         send_sym: addr(enter::jit_send_sym as *const ()),
         direct: [
             addr(enter::jit_do_send as *const ()),
@@ -626,6 +631,8 @@ pub struct Jit {
     /// The bodies made without clones because of their native frame.
     big_frames: u32,
     pub(crate) clone_exits: u64,
+    /// Builtin iterators finished by `Vm::jit_iterate`.
+    pub(crate) iterated: u64,
 }
 
 /// `Jit::clone_runs`: at a fixed place in the VM, as `Cells`.
@@ -1179,7 +1186,7 @@ impl<'p> Vm<'p> {
                 s += &format!("jit: {:>12} misses at a send of {}: {}{}\n", r.misses, self.jit_site_name(*site), classes.join(", "), if r.more { ", ..." } else { "" });
             }
         }
-        s += &format!("jit: inlined: {} sends, and {} in their callees; {} exits before one, {} inside; {} callees finished by the interpreter; {} functions not inlined any more; {} bodies made again without for their native frame\n", j.inlined.0, j.inlined.1, j.send_exits, j.clone_exits, j.finishes.iter().map(|f| f.count as u64).sum::<u64>(), j.no_clone.len(), j.big_frames);
+        s += &format!("jit: inlined: {} sends, and {} in their callees; {} exits before one, {} inside; {} callees finished by the interpreter; {} functions not inlined any more; {} bodies made again without for their native frame; {} iterators finished by the runtime\n", j.inlined.0, j.inlined.1, j.send_exits, j.clone_exits, j.finishes.iter().map(|f| f.count as u64).sum::<u64>(), j.no_clone.len(), j.big_frames, j.iterated);
         s += &format!("jit: sends not inlined: {}\n", {
             let mut by_why: std::collections::BTreeMap<&str, u32> = Default::default();
             j.not_inlined.iter().for_each(|((why, _), n)| *by_why.entry(why).or_default() += n);

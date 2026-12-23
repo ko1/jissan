@@ -121,6 +121,50 @@ impl Lower<'_> {
         }
     }
 
+    /// The Array `a` gets the element `x`, if there is room for it, or `slow`.
+    fn push(&mut self, a: Opnd, x: Opnd, slow: Block) {
+        // Room in the block: its words (the header's one too; 0 for a large block)
+        // are more than the length and 1, compared doubled as the length is tagged.
+        let len = self.load(Mem::new(a, INDEXED_LEN as i32), Width::W64);
+        let p = self.load_derived(Mem::new(a, INDEXED_PTR as i32));
+        let head = self.load(Mem::new(p, -(BLOCK_HEAD_BACK as i32)), Width::W32);
+        let words = self.f.ins(self.cur, Op::Bin(BinOp::And, head.into(), Opnd::Imm(0xffff)));
+        let room = self.f.ins(self.cur, Op::Bin(BinOp::Shl, words.into(), Opnd::Imm(1)));
+        let need = self.f.ins(self.cur, Op::Bin(BinOp::Add, len.into(), Opnd::Imm(1)));
+        self.must(Test::Cmp(Cond::Ult, need.into(), room.into()), Fail::To(slow));
+        let s = self.f.ins(self.cur, Op::Bin(BinOp::Shl, len.into(), Opnd::Imm(2)));
+        let at = self.f.derived();
+        self.f.ins_to(self.cur, at, Op::Bin(BinOp::Add, p.into(), s.into()));
+        self.heap_store(Mem::new(at, -4), x);
+        let n = self.f.ins(self.cur, Op::Bin(BinOp::Add, len.into(), Opnd::Imm(2)));
+        self.f.effect(self.cur, Op::Store(Mem::new(a, INDEXED_LEN as i32), n.into(), Width::W64));
+    }
+
+    /// `IterElem`: the index is below the length.
+    pub(super) fn iter_elem(&mut self, dst: Value, recv: Value, i: Value) -> Result<(), String> {
+        let (a, i) = (self.opnd(recv)?, self.opnd(i)?);
+        let p = self.load_derived(Mem::new(a, INDEXED_PTR as i32));
+        let s = self.f.ins(self.cur, Op::Bin(BinOp::Shl, i, Opnd::Imm(2)));
+        let at = self.f.derived();
+        self.f.ins_to(self.cur, at, Op::Bin(BinOp::Add, p.into(), s.into()));
+        let t = self.new_val(dst, false)?;
+        self.f.ins_to(self.cur, t, Op::Load(Mem::new(at, -4), Width::W64));
+        Ok(())
+    }
+
+    /// `IterPush`: in line, or the helper that makes room (it does not collect).
+    pub(super) fn iter_push(&mut self, arr: Value, v: Value) -> Result<(), String> {
+        let (a, x) = (self.opnd(arr)?, self.opnd(v)?);
+        let (slow, join) = (self.f.block(), self.f.block());
+        self.f.set_cold(slow);
+        self.push(a, x, slow);
+        self.f.term(self.cur, Term::Jmp(join.into()));
+        self.f.ins(slow, Op::CallRt { helper: self.h.iter_push, args: vec![Pin::Vm.into(), a, x] });
+        self.f.term(slow, Term::Jmp(join.into()));
+        self.cur = join;
+        Ok(())
+    }
+
     /// The environment `hops` around `e`.
     fn env(&mut self, e: Opnd, hops: u32) -> Opnd {
         (0..hops).fold(e, |e, _| self.load_derived(Mem::new(e, ENV_PARENT as i32)).into())
@@ -405,21 +449,7 @@ impl Lower<'_> {
                     self.cur = array;
                     self.must_array(a, BinaryOp::Ltlt as u32, slow);
                     self.must_not_frozen(a, slow);
-                    // Room in the block: its words (the header's one too; 0 for a large block)
-                    // are more than the length and 1, compared doubled as the length is tagged.
-                    let len = self.load(Mem::new(a, INDEXED_LEN as i32), Width::W64);
-                    let p = self.load_derived(Mem::new(a, INDEXED_PTR as i32));
-                    let head = self.load(Mem::new(p, -(BLOCK_HEAD_BACK as i32)), Width::W32);
-                    let words = self.f.ins(self.cur, Op::Bin(BinOp::And, head.into(), Opnd::Imm(0xffff)));
-                    let room = self.f.ins(self.cur, Op::Bin(BinOp::Shl, words.into(), Opnd::Imm(1)));
-                    let need = self.f.ins(self.cur, Op::Bin(BinOp::Add, len.into(), Opnd::Imm(1)));
-                    self.must(Test::Cmp(Cond::Ult, need.into(), room.into()), Fail::To(slow));
-                    let s = self.f.ins(self.cur, Op::Bin(BinOp::Shl, len.into(), Opnd::Imm(2)));
-                    let at = self.f.derived();
-                    self.f.ins_to(self.cur, at, Op::Bin(BinOp::Add, p.into(), s.into()));
-                    self.heap_store(Mem::new(at, -4), x);
-                    let n = self.f.ins(self.cur, Op::Bin(BinOp::Add, len.into(), Opnd::Imm(2)));
-                    self.f.effect(self.cur, Op::Store(Mem::new(a, INDEXED_LEN as i32), n.into(), Width::W64));
+                    self.push(a, x, slow);
                     ends.push((self.cur, Some(a)));
                     self.cur = shift;
                 }

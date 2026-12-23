@@ -6,7 +6,7 @@ use super::jit_rt::Retired;
 use super::*;
 use crate::jit::build::{self, Sites};
 use crate::jit::inline::{self, COUNTERS, MAX_ADDED, MAX_CALLEE, MAX_DEPTH, MIN_RUNS};
-use crate::jit::kassan::{AttrSite, BlockUse, Callee, FrameKind, Kassan, Kfunc, Literal, RecvGuard, SnapFrame};
+use crate::jit::kassan::{AttrSite, BlockUse, Callee, FrameKind, ITER_FRAME, Iter, Kassan, Kfunc, Literal, RecvGuard, SnapFrame};
 use crate::jit::{EXC, MAX_BODIES, SAW_OTHER};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -49,6 +49,14 @@ struct Inliner {
     chosen: Vec<u32>,
 }
 
+/// The function of `c` that is a program's: an iterator's block.
+fn body_of(c: &Callee) -> u32 {
+    match c.block {
+        BlockUse::Iter(b, _) => b.func,
+        _ => c.func,
+    }
+}
+
 impl Vm<'_> {
     /// Splices the callees of `k`, the KASSAN of `func`, that are worth it.
     pub(crate) fn jit_inline(&mut self, k: &mut Kfunc, func: u32) {
@@ -60,7 +68,7 @@ impl Vm<'_> {
                 let c = k.calls[*call as usize];
                 match self.jit_clone(&c, &mut s) {
                     Ok(ck) => sizes.push((self.jit_clone_size(&c, &ck), *call)),
-                    Err(why) => *self.jit.not_inlined.entry((why, c.func)).or_default() += 1,
+                    Err(why) => *self.jit.not_inlined.entry((why, body_of(&c))).or_default() += 1,
                 }
             }
         }
@@ -70,7 +78,7 @@ impl Vm<'_> {
                 s.left -= size;
                 s.chosen.push(call);
             } else {
-                *self.jit.not_inlined.entry(("the body's limit", k.calls[call as usize].func)).or_default() += 1;
+                *self.jit.not_inlined.entry(("the body's limit", body_of(&k.calls[call as usize]))).or_default() += 1;
             }
         }
         if !s.chosen.is_empty() {
@@ -92,7 +100,7 @@ impl Vm<'_> {
                     continue;
                 }
                 let r = self.jit_clone(&c, s).and_then(|ck| {
-                    let counter = if root { Some(self.jit_counter(c.func).ok_or("no counter")?) } else { None };
+                    let counter = if root { Some(self.jit_counter(body_of(&c)).ok_or("no counter")?) } else { None };
                     inline::splice(k, bi, at, &c, &ck, counter)
                 });
                 match r {
@@ -103,7 +111,7 @@ impl Vm<'_> {
                         self.jit.inlined_sites.insert(c.site);
                     }
                     Err(why) if root => {
-                        *self.jit.not_inlined.entry((why, c.func)).or_default() += 1;
+                        *self.jit.not_inlined.entry((why, body_of(&c))).or_default() += 1;
                         from = at + 1;
                     }
                     Err(why) => return Err(why),
@@ -153,7 +161,7 @@ impl Vm<'_> {
             return Err("receivers of several classes");
         }
         let given = match c.block {
-            BlockUse::Given(b) => b.func,
+            BlockUse::Given(b) | BlockUse::Iter(b, _) => b.func,
             _ => NO_FUNC.0,
         };
         if let Some(r) = s.made.get(&(c.func, c.class, given)) {
@@ -172,6 +180,19 @@ impl Vm<'_> {
     }
 
     fn jit_clone_new(&mut self, c: &Callee, s: &mut Inliner) -> std::result::Result<Kfunc, &'static str> {
+        if let BlockUse::Iter(b, iter) = c.block {
+            if b.lo > 1 || 1 - b.lo > b.span {
+                return Err("parameters");
+            }
+            let mut k = inline::iterator(iter, self.jit_yield_callee(b, 0, 0));
+            s.path.push(c.func);
+            // (only the function compiled has one: the block's `self` is its)
+            let outer = std::mem::replace(&mut s.outer_this, s.this);
+            let r = self.jit_inline_in(&mut k, s, false);
+            s.outer_this = outer;
+            s.path.pop();
+            return r.map(|()| k);
+        }
         let code = self.codes[c.func as usize];
         let Some((f, map)) = self.jit_input(FuncId(c.func)) else { return Err("no BASSAN") };
         if map.inst_pc.len() > MAX_CALLEE {
@@ -250,14 +271,14 @@ impl Vm<'_> {
         }
         for (pc, op) in code.ops.iter().enumerate() {
             if let (Op::InvokeBlock(dst, _, len, false, false), Some(b)) = (op.get(), given) && len >= b.lo && len - b.lo <= b.span {
-                st.yield_calls.insert(pc as u32, Callee { func: b.func, owner: 0, mid: 0, name: 0, cref: 0, frame: b.frame, class: NO_SELF, cell: 0, site: u32::MAX, pc: pc as u32, dst, desc: 0, full: false, guard: RecvGuard::Class, alloc: None, block: BlockUse::Yield(b) });
+                st.yield_calls.insert(pc as u32, self.jit_yield_callee(b, pc as u32, dst));
             }
             let Op::Send(dst, _, site) = op.get() else { continue };
             let c = self.caches[site as usize];
             if c.serial != self.serial {
                 continue;
             }
-            if let Some(callee) = self.jit_block_callee(&c, site, pc as u32, dst) {
+            if let Some(callee) = self.jit_block_callee(&c, site, pc as u32, dst, false) {
                 st.callees.insert(site, callee);
                 continue;
             }
@@ -294,14 +315,37 @@ impl Vm<'_> {
         }
     }
 
+    /// The `yield` at `pc` of a clone, with its value to `dst`, to the block literal `b`.
+    fn jit_yield_callee(&self, b: Literal, pc: u32, dst: u32) -> Callee {
+        Callee { func: b.func, owner: 0, mid: 0, name: 0, cref: 0, frame: b.frame, class: NO_SELF, cell: 0, site: u32::MAX, pc, dst, desc: 0, full: false, guard: RecvGuard::Class, alloc: None, block: BlockUse::Yield(b) }
+    }
+
     /// The callee of the send at `site` (its cache `c` is current) of a method of required
-    /// parameters given a block literal, for inlining only (docs/jit-inline.md 8).
-    pub(super) fn jit_block_callee(&self, c: &Cache, site: u32, pc: u32, dst: u32) -> Option<Callee> {
+    /// parameters given a block literal, for inlining only (docs/jit-inline.md 8).  `root`: in
+    /// the function compiled, where a builtin iterator is one too (9).
+    pub(super) fn jit_block_callee(&self, c: &Cache, site: u32, pc: u32, dst: u32, root: bool) -> Option<Callee> {
         let st = self.sites[site as usize];
-        let (SiteBlock::Literal(func, env), Method::Func(id, owner, mid, cref)) = (st.block, c.method) else { return None };
+        let SiteBlock::Literal(func, env) = st.block else { return None };
         let o = &self.jit.opts;
+        if !(o.opt && o.inline && o.heap) || st.splat || st.kw {
+            return None;
+        }
+        if let Method::Builtin(_, _, owner, mid) = c.method {
+            if !root || owner != c.class || st.args.len != 0 {
+                return None;
+            }
+            let iter = match (owner, &*mid.name()) {
+                (ClassId::INTEGER, "times") => Iter::Times,
+                (ClassId::ARRAY, "each") => Iter::Each,
+                (ClassId::ARRAY, "map") => Iter::Map,
+                _ => return None,
+            };
+            let block = BlockUse::Iter(self.jit_literal(func, env)?, iter);
+            return Some(Callee { func: NO_FUNC.0, owner: owner.0, mid: mid.0, name: st.mid.0, cref: 0, frame: ITER_FRAME, class: c.class.0, cell: 0, site, pc, dst, desc: 0, full: false, guard: self.jit_recv_guard(c.class), alloc: None, block });
+        }
+        let Method::Func(id, owner, mid, cref) = c.method else { return None };
         let callee = self.codes[id.0 as usize];
-        if !(o.opt && o.inline && o.heap) || st.splat || st.kw || !callee.simple || callee.nparams != st.args.len || callee.frame as usize > SMALL_FRAME {
+        if !callee.simple || callee.nparams != st.args.len || callee.frame as usize > SMALL_FRAME {
             return None;
         }
         let block = BlockUse::Given(self.jit_literal(func, env)?);
@@ -350,12 +394,16 @@ impl Vm<'_> {
             let mut frame = Frame { func: FuncId(f.func), base: at as u32, pc: 0, dst: base as u32 + f.dst, blk: NO_BLOCK, own: NO_BLOCK, cref: f.cref, flags: IS_HOME, method: (ClassId(f.owner), Sym(f.mid)), home: self.frame_serial };
             match f.kind {
                 FrameKind::Method => {}
-                FrameKind::Given { func, env } => {
+                FrameKind::Given { func, env } | FrameKind::Iter { func, env, .. } => {
                     // as `call_site`
                     let fr = *self.cur();
                     let brk = self.ec.blocks.len() as Blk;
                     self.ec.push_block(BlockRef { func: FuncId(func), self_v: self.ec.regs[fr.base as usize], env: self.ec.regs[base + env as usize], outer: fr.blk, home: fr.home, method: fr.method(), cref: fr.cref, lambda: false, sym: None, brk });
                     (frame.blk, frame.flags) = (brk, IS_HOME | PUSHED);
+                    if matches!(f.kind, FrameKind::Iter { .. }) {
+                        // as `invoke`
+                        (frame.dst, frame.flags, frame.home) = (0, BUILTIN, 0);
+                    }
                 }
                 FrameKind::Block { env } => {
                     // as `enter_block_fast`
@@ -381,12 +429,17 @@ impl Vm<'_> {
         let base = self.ec.frames[depth - 1].base as usize;
         let blocks = self.ec.blocks.len();
         self.jit_push_chain(e.chain, base);
-        // `run` returns when the outermost of them does.
-        self.ec.frames[depth].flags |= ENTRY;
         self.ec.frames.last_mut().expect("no frame").pc = e.pc;
         self.jit.finishes[id].count += 1;
         self.jit_count_finish(&e);
-        match self.run() {
+        let r = if let Some(iter) = self.jit_iter_of(e.chain) {
+            self.jit_iterate(iter, depth)
+        } else {
+            // `run` returns when the outermost of them does.
+            self.ec.frames[depth].flags |= ENTRY;
+            self.run()
+        };
+        match r {
             Ok(v) => v.raw(),
             Err(x) => {
                 // (`run` that finds the native stack at its end pops one frame only)
@@ -396,6 +449,106 @@ impl Vm<'_> {
                 EXC
             }
         }
+    }
+
+    /// The iterator whose block the frames of `chain` are in.
+    fn jit_iter_of(&self, chain: u32) -> Option<Iter> {
+        match self.jit.chains[chain as usize].0.first()?.0.kind {
+            FrameKind::Iter { iter, .. } => Some(iter),
+            _ => None,
+        }
+    }
+
+    /// The end of an exit: `jit_leave` of the frame `at`.  In the block of an iterator, the
+    /// iterator is finished first, as the builtin would have: the frame `at` goes on after the
+    /// send, with its value or with what it raised.
+    pub(super) fn jit_leave_chain(&mut self, chain: u32, at: usize) -> u64 {
+        if chain != crate::jit::NO_CHAIN && let Some(iter) = self.jit_iter_of(chain) {
+            let dst = self.jit.chains[chain as usize].0[0].0.dst as usize;
+            match self.jit_iterate(iter, at + 1) {
+                Ok(v) => {
+                    let base = self.ec.frames[at].base as usize;
+                    self.ec.regs[base + dst] = v;
+                }
+                Err(e) => self.jit_err = Some(e),
+            }
+        }
+        self.jit_leave(at)
+    }
+
+    /// Goes on with the builtin iterator whose frame is `at` (`FrameKind::Iter`), in a turn: the
+    /// frames over it are its block's, which the interpreter finishes; then come the turns that
+    /// are left, as the builtin does them.  Drops its frame and its block.
+    fn jit_iterate(&mut self, iter: Iter, at: usize) -> Result {
+        self.jit.iterated += 1;
+        let (regs, blk) = (self.ec.frames[at].base as usize, self.ec.frames[at].blk);
+        // (the registers of the turn and of the Array are arguments: roots)
+        let a = Args { at: regs, argc: ITER_FRAME as usize - 1, blk, kw: false };
+        self.ec.frames[at + 1].flags |= ENTRY;
+        let r = self.run();
+        self.ec.frames.truncate(at + 1);
+        self.ec.sp = a.top();
+        let r = r.and_then(|v| self.jit_iterate_on(iter, &a, v));
+        let r = match r {
+            // (as `invoke`)
+            Err(mut e) if e.jump.is_none() && e.backtrace.is_empty() => {
+                self.fill_backtrace(&mut e, false);
+                Err(e)
+            }
+            r => r,
+        };
+        self.ec.frames.truncate(at);
+        self.after_block_call(r, blk)
+    }
+
+    /// `jit_iterate` after the turn it was in, whose value is `v`.
+    fn jit_iterate_on(&mut self, iter: Iter, a: &Args, v: Value) -> Result {
+        let mut i = self.arg(a, 0).as_fixnum() as usize;
+        if iter == Iter::Map {
+            let out = self.arg(a, 1);
+            self.heap.array_push(out, v);
+        }
+        let mut c = self.block_call(a);
+        loop {
+            i += 1;
+            let recv = self.recv(a);
+            let x = match iter {
+                Iter::Times if (i as i64) < recv.as_fixnum() => Value::fixnum(i as i64).expect("below a Fixnum"),
+                Iter::Times => return Ok(recv),
+                Iter::Each | Iter::Map => match self.array(recv).expect("not an Array").get(i) {
+                    Some(&x) => x,
+                    None if iter == Iter::Each => return Ok(recv),
+                    None => return Ok(self.arg(a, 1)),
+                },
+            };
+            let y = match &mut c {
+                Some(c) => self.block_yield(c, a, x)?,
+                None => self.yield_block(a, &[x])?,
+            };
+            if iter == Iter::Map {
+                let out = self.arg(a, 1);
+                self.heap.array_push(out, y);
+            }
+        }
+    }
+
+    /// The Array that `map` of `recv` makes, for the machine code of the frame whose record is
+    /// at `frame`: with room for the elements there are, up to 64.  It may collect, as
+    /// `jit_new_float`.
+    pub(crate) fn jit_iter_new(&mut self, recv: Value, frame: usize) -> u64 {
+        let depth = self.jit_sync(frame);
+        self.jit_sp(depth - 1);
+        let cap = self.array(recv).map_or(0, |a| a.len()).min(64);
+        if self.heap.due(Heap::array_bytes(cap)) {
+            self.collect(ClassId::ARRAY, &mut ());
+        }
+        self.heap.new_array_with_capacity(ClassId::ARRAY, cap).raw()
+    }
+
+    /// `IterPush` where the Array has no room.  No collection (`jit_ltlt`).
+    pub(crate) fn jit_iter_push(&mut self, arr: Value, v: Value) -> u64 {
+        self.heap.array_push(arr, v);
+        0
     }
 
     /// Too many of a function's clones are finished here for how often they are entered (by

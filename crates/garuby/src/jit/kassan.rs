@@ -150,6 +150,17 @@ pub enum Kassan {
     /// finishes them, and `dst` is the value of the outermost.
     /// `counter`: as the clone's `CountRun`.
     Finish { dst: Value, id: u32, vals: ArgList, counter: u32 },
+    /// In the loop that stands for a builtin iterator (docs/jit-inline.md 9), none of which leaves.
+    /// Is the Fixnum `i` below the length of the Array `recv`, as it is now?
+    IterMore { dst: Value, recv: Value, i: Value },
+    /// Element `i` of the Array `recv`, after an `IterMore` that said so and no effect since.
+    IterElem { dst: Value, recv: Value, i: Value },
+    /// The Fixnum after `a`, which is below another Fixnum.
+    IterNext { dst: Value, a: Value },
+    /// The new Array of `map`, with room for the elements of `recv`.  It may collect.
+    IterNew { dst: Value, recv: Value },
+    /// `arr << v` of that Array, which no program has seen: the builtin's own.
+    IterPush { arr: Value, v: Value },
     /// Leaves by `state`, always: the last instruction of a block where the body of a loop
     /// (docs/jit.md 5.11) ends, and the interpreter goes on.  Not a failed assumption: the exit
     /// is not counted against the body.
@@ -236,7 +247,24 @@ pub enum FrameKind {
     /// The block of the frame under it: `self` and all else but the parameters are from
     /// `Ctx::blocks`, the environment goes to the frame's register `env`.
     Block { env: u32 },
+    /// The builtin `iter` given a block literal as `Given`: its registers are the receiver, the
+    /// turn it is at and the Array `map` makes.  The last turn's value and the turns after it are
+    /// `Vm::jit_iterate`'s.
+    Iter { iter: Iter, func: u32, env: u32 },
 }
+
+/// The builtins done as a loop around their block.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Iter {
+    /// `Integer#times` of a Fixnum.
+    Times,
+    /// `Array#each`, `Array#map`.
+    Each,
+    Map,
+}
+
+/// The registers of a `FrameKind::Iter`.
+pub const ITER_FRAME: u32 = 3;
 
 /// The frame of an inlined callee: what its record is made of when an exit pushes it.
 /// Registers are from the start of frame 0.
@@ -330,6 +358,8 @@ pub enum BlockUse {
     Given(Literal),
     /// A `yield` in a clone, to the block the clone is made for; `uses` are the arguments.
     Yield(Literal),
+    /// A send of a builtin iterator given one, as `Given`.  `Callee::func` is the block's.
+    Iter(Literal, Iter),
 }
 
 /// A block literal that `Vm::enter_block_fast` takes with `lo ..= lo + span` arguments: its
@@ -441,9 +471,9 @@ impl Kassan {
         }
     }
     /// Does it change anything the interpreter could see?
-    pub fn has_effect(&self) -> bool { matches!(self, Interp { .. } | FloatOrInterp { .. } | Call { .. } | Attr { .. } | Finish { .. }) }
+    pub fn has_effect(&self) -> bool { matches!(self, Interp { .. } | FloatOrInterp { .. } | Call { .. } | Attr { .. } | Finish { .. } | IterNew { .. }) }
     /// Does it change what the interpreter would do again after an exit by an earlier snapshot?
-    pub fn ends_snapshots(&self) -> bool { self.has_effect() || matches!(self, Heap { op, .. } if op.writes()) }
+    pub fn ends_snapshots(&self) -> bool { self.has_effect() || matches!(self, Heap { op, .. } if op.writes()) || matches!(self, IterPush { .. }) }
 }
 
 impl Inst for Kassan {
@@ -452,8 +482,8 @@ impl Inst for Kassan {
             Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } | FloatArith { dst: d, .. } | FloatCmp { dst: d, .. } | IntToFloat { dst: d, .. } | FloatOrInterp { dst: d, .. } | Call { dst: d, .. } | Attr { dst: d, .. } => Some(d),
             NumToFloat { dst: d, .. } | FloatUn { dst: d, .. } | FloatToInt { dst: d, .. } => Some(d),
             Interp { dst, .. } | Heap { dst, .. } => dst,
-            Finish { dst, .. } => Some(dst),
-            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | GuardIs { .. } | GuardMethod { .. } | Leave { .. } | GuardClass { .. } | GuardRoom { .. } | CountRun { .. } | Bail { .. } => None,
+            Finish { dst, .. } | IterMore { dst, .. } | IterElem { dst, .. } | IterNext { dst, .. } | IterNew { dst, .. } => Some(dst),
+            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | GuardIs { .. } | GuardMethod { .. } | Leave { .. } | GuardClass { .. } | GuardRoom { .. } | CountRun { .. } | Bail { .. } | IterPush { .. } => None,
         }
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
@@ -461,8 +491,8 @@ impl Inst for Kassan {
             Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } | FloatArith { dst: d, .. } | FloatCmp { dst: d, .. } | IntToFloat { dst: d, .. } | FloatOrInterp { dst: d, .. } | Call { dst: d, .. } | Attr { dst: d, .. } => Some(d),
             NumToFloat { dst: d, .. } | FloatUn { dst: d, .. } | FloatToInt { dst: d, .. } => Some(d),
             Interp { dst, .. } | Heap { dst, .. } => dst.as_mut(),
-            Finish { dst, .. } => Some(dst),
-            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | GuardIs { .. } | GuardMethod { .. } | Leave { .. } | GuardClass { .. } | GuardRoom { .. } | CountRun { .. } | Bail { .. } => None,
+            Finish { dst, .. } | IterMore { dst, .. } | IterElem { dst, .. } | IterNext { dst, .. } | IterNew { dst, .. } => Some(dst),
+            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | GuardIs { .. } | GuardMethod { .. } | Leave { .. } | GuardClass { .. } | GuardRoom { .. } | CountRun { .. } | Bail { .. } | IterPush { .. } => None,
         }
     }
     fn operands(&self, f: &mut dyn FnMut(Value)) {
@@ -487,7 +517,8 @@ impl Inst for Kassan {
                 f(b);
                 f(state);
             }
-            FixnumCmp { a, b, .. } | FloatCmp { a, b, .. } | FloatOrInterp { a, b, .. } => {
+            IterNext { a, .. } | IterNew { recv: a, .. } => f(a),
+            FixnumCmp { a, b, .. } | FloatCmp { a, b, .. } | FloatOrInterp { a, b, .. } | IterMore { recv: a, i: b, .. } | IterElem { recv: a, i: b, .. } | IterPush { arr: a, v: b } => {
                 f(a);
                 f(b);
             }
@@ -549,6 +580,11 @@ impl Inst for Kassan {
                 write!(f, "heap {op:?} [{}] @{state}", list(uses))
             }
             Bail { state } => write!(f, "bail @{state}"),
+            IterMore { dst, recv, i } => write!(f, "{dst} = iter_more {recv}, {i}"),
+            IterElem { dst, recv, i } => write!(f, "{dst} = iter_elem {recv}, {i}"),
+            IterNext { dst, a } => write!(f, "{dst} = iter_next {a}"),
+            IterNew { dst, recv } => write!(f, "{dst} = iter_new {recv}"),
+            IterPush { arr, v } => write!(f, "iter_push {arr}, {v}"),
             Finish { dst, id, vals, .. } => write!(f, "{dst} = finish s{id} [{}]", list(vals)),
             Attr { dst, recv, arg, site, inst, uses, state } => write!(f, "{dst} = attr a{site} {recv}, {arg} or interp #{inst} [{}] @{state}", list(uses)),
             Call { dst, call, inst, uses, state } => write!(f, "{dst} = call c{call} [{}] or interp #{inst} @{state}", list(uses)),
@@ -581,7 +617,12 @@ impl fmt::Display for Kfunc {
                 .collect();
             write!(f, "s{i}: pc {} [{}]", s.pc, e.join(", "))?;
             for (n, c) in s.frames.iter().enumerate() {
-                write!(f, " f{}: func{} at r{}, then pc {} with r{}", n + 1, c.func, c.base, c.ret_pc, c.dst)?;
+                match c.kind {
+                    FrameKind::Method => write!(f, " f{}: func{} at r{}, then pc {} with r{}", n + 1, c.func, c.base, c.ret_pc, c.dst)?,
+                    FrameKind::Given { func, env } => write!(f, " f{}: func{} given func{func} of r{env} at r{}, then pc {} with r{}", n + 1, c.func, c.base, c.ret_pc, c.dst)?,
+                    FrameKind::Iter { iter, func, env } => write!(f, " f{}: {iter:?} given func{func} of r{env} at r{}, then pc {} with r{}", n + 1, c.base, c.ret_pc, c.dst)?,
+                    FrameKind::Block { .. } => write!(f, " f{}: block func{} at r{}, then pc {} with r{}", n + 1, c.func, c.base, c.ret_pc, c.dst)?,
+                }
             }
             writeln!(f)?;
         }
@@ -618,15 +659,21 @@ fn chain(k: &Kfunc, s: &Snap, bad: &mut dyn FnMut(&str)) {
         if !matches!(f.kind, FrameKind::Block { .. }) && !s.entries.iter().any(|e| e.frame as usize == n + 1 && e.slot == 0) {
             bad("has a frame without self");
         }
-        let env = if let FrameKind::Given { env, .. } = f.kind { env } else { u32::MAX };
+        let env = if let FrameKind::Given { env, .. } | FrameKind::Iter { env, .. } = f.kind { env } else { u32::MAX };
         if env != u32::MAX && !s.entries.iter().any(|e| e.frame as usize == n && s.slot(e) == env) {
             bad("has a frame given a block without its environment");
         }
-        if matches!(f.kind, FrameKind::Block { .. }) && !(n > 0 && matches!(s.frames[n - 1].kind, FrameKind::Given { .. })) {
+        if matches!(f.kind, FrameKind::Block { .. }) && !(n > 0 && matches!(s.frames[n - 1].kind, FrameKind::Given { .. } | FrameKind::Iter { .. })) {
             bad("has a block's frame over one that was given none");
         }
-        // (the register of the result may be the environment's, which is read before)
-        if f.dst != env && s.entries.iter().any(|e| e.frame as usize <= n && s.slot(e) == f.dst) {
+        // (only the function compiled has the cursor of an iterator)
+        if matches!(f.kind, FrameKind::Iter { .. }) && (n != 0 || s.frames.len() < 2 || !s.entries.iter().any(|e| e.frame == 1 && e.slot == 1)) {
+            bad("has an iterator's frame without its turn or its block");
+        }
+        // (the register of the result may be the environment's, which is read before; the
+        // value of an iterator's block goes to no register)
+        let in_iter = n > 0 && matches!(s.frames[n - 1].kind, FrameKind::Iter { .. });
+        if f.dst != env && !in_iter && s.entries.iter().any(|e| e.frame as usize <= n && s.slot(e) == f.dst) {
             bad("says what is in the register of a result");
         }
     }
@@ -669,7 +716,7 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
             if let Some(d) = inst.def() {
                 kind[d.index()] = match inst {
                     Const(..) => 1,
-                    FixnumArith { .. } | FixnumCmp { .. } | FloatArith { .. } | FloatCmp { .. } | IntToFloat { .. } | NumToFloat { .. } | FloatUn { .. } | FloatToInt { .. } => 2,
+                    FixnumArith { .. } | FixnumCmp { .. } | FloatArith { .. } | FloatCmp { .. } | IntToFloat { .. } | NumToFloat { .. } | FloatUn { .. } | FloatToInt { .. } | IterMore { .. } | IterNext { .. } => 2,
                     Snapshot { .. } => 3,
                     _ => 0,
                 };
@@ -736,7 +783,7 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                     }
                     if let Finish { id, vals, .. } = inst {
                         match k.snaps.get(*id as usize) {
-                            Some(s) if !s.frames.is_empty() && s.entries.iter().all(|e| (e.frame != 0 || matches!(s.frames[0].kind, FrameKind::Given { env, .. } if env == e.slot)) && !matches!(e.place, Place::Double(_)) && !matches!(e.place, Place::Val(v) if v >= vals.len)) => chain(k, s, &mut |why| errs.push(format!("{at}: s{id} {why}"))),
+                            Some(s) if !s.frames.is_empty() && s.entries.iter().all(|e| (e.frame != 0 || matches!(s.frames[0].kind, FrameKind::Given { env, .. } | FrameKind::Iter { env, .. } if env == e.slot)) && !matches!(e.place, Place::Double(_)) && !matches!(e.place, Place::Val(v) if v >= vals.len)) => chain(k, s, &mut |why| errs.push(format!("{at}: s{id} {why}"))),
                             _ => errs.push(format!("{at}: a finish without the callee's frame")),
                         }
                         if std::mem::replace(&mut seen[*id as usize], true) {
@@ -786,7 +833,8 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
             };
             match *inst {
                 GuardFixnum { v, .. } | GuardFlonum { v, .. } | IntToFloat { v, .. } | NumToFloat { v, .. } | GuardIs { v, .. } | FloatUn { a: v, .. } | FloatToInt { a: v, .. } => value(v),
-                FixnumArith { a, b, .. } | FixnumCmp { a, b, .. } | FloatArith { a, b, .. } | FloatCmp { a, b, .. } => {
+                IterNext { a, .. } | IterNew { recv: a, .. } => value(a),
+                FixnumArith { a, b, .. } | FixnumCmp { a, b, .. } | FloatArith { a, b, .. } | FloatCmp { a, b, .. } | IterMore { recv: a, i: b, .. } | IterElem { recv: a, i: b, .. } | IterPush { arr: a, v: b } => {
                     value(a);
                     value(b);
                 }

@@ -1052,7 +1052,7 @@ impl<'p> Vm<'p> {
                 self.jit_record(site, crate::jit::SAW_OTHER);
                 self.jit_retire(e.entry as usize, Retired::Late);
             }
-            return self.jit_leave(depth - 1);
+            return self.jit_leave_chain(e.chain, depth - 1);
         }
         let pre = self.jit_exit_learn(code, e.pc, inner, e.entry, func);
         if e.chain != NO_CHAIN {
@@ -1068,7 +1068,7 @@ impl<'p> Vm<'p> {
                 }
                 self.jit_clone_left(e.entry as usize, func, false);
             }
-            return self.jit_leave(depth - 1);
+            return self.jit_leave_chain(e.chain, depth - 1);
         }
         let Entry { limit, head, .. } = self.jit.entries[e.entry as usize];
         // A guard before the body's own loop (in its entry block): the interpreter does a
@@ -1129,7 +1129,7 @@ impl<'p> Vm<'p> {
     /// by a native call (`NATIVE`) nothing under it can go on with the frame, so it is
     /// finished here, in a nested `run` (docs/jit.md 3.5), and the body returns the frame's
     /// value, or `EXC` with the frame gone.
-    fn jit_leave(&mut self, at: usize) -> u64 {
+    pub(super) fn jit_leave(&mut self, at: usize) -> u64 {
         if self.ec.frames.get(at).is_none_or(|f| f.flags & NATIVE == 0) {
             return if self.jit_err.is_some() { EXC } else { CONT };
         }
@@ -1435,7 +1435,7 @@ impl<'p> Vm<'p> {
                 self.send_miss(class, site, base);
             }
             let c = self.caches[site as usize];
-            if c.serial == self.serial && c.fast == 0 && let Some(callee) = self.jit_block_callee(&c, site, pc as u32, dst) {
+            if c.serial == self.serial && c.fast == 0 && let Some(callee) = self.jit_block_callee(&c, site, pc as u32, dst, true) {
                 if callees.insert(site, callee).is_some() {
                     twice.push(site);
                 }

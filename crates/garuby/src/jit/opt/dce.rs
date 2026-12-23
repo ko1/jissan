@@ -26,6 +26,7 @@ pub fn run(k: &mut Kfunc) -> u32 {
                 Kassan::FloatArith { op, .. } => !matches!(op, Arith::Mod),
                 Kassan::FloatUn { op, .. } => !matches!(op, Unary::Sqrt),
                 Kassan::Const(..) | Kassan::Snapshot { .. } | Kassan::FixnumCmp { .. } | Kassan::FloatCmp { .. } | Kassan::IntToFloat { .. } => true,
+                Kassan::IterElem { .. } | Kassan::IterNext { .. } => true,
                 _ => false,
             };
             let keep: Vec<bool> = b.insts.iter().map(|i| !(pure(i) && i.def().is_some_and(|d| uses[d.index()] == 0))).collect();
