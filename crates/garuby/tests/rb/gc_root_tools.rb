@@ -70,3 +70,6 @@ t { p "ab".center }
 t { p "ab".ljust }
 t { p "ab".rjust(1, "x", "y") }
 t { p "ab".byteslice }
+
+# The value of an assignment builtin is read again after the store.
+t { p(Thread.current[:gc_root_tools] = "t" + "v") }

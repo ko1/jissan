@@ -2099,7 +2099,7 @@ fn backtrace_location(vm: &mut Vm) {
         let k = Value::symbol(vm.name_arg(&a, 0)?);
         let (v, h) = (vm.arg(&a, 1), vm.get_ivar(vm.recv(&a), intern("@__locals")));
         vm.hash_set(h, k, v, a.top())?;
-        Ok(v)
+        Ok(vm.arg(&a, 1))
     });
     let bt = vm.new_class(thread, intern("Backtrace"), Some(ClassId::OBJECT), false);
     let loc = vm.new_class(bt, intern("Location"), Some(ClassId::OBJECT), false);
