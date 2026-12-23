@@ -92,6 +92,12 @@ pub enum Kassan {
     /// arguments in order).  `state`: the frame before the send, where the body leaves once
     /// the method table changed under it (a patch point, docs/jit.md 4.3).
     Call { dst: Value, call: u32, inst: u32, uses: ArgList, state: Value },
+    /// A send of an `attr_reader` or `attr_writer` method (`Kfunc::attr_sites[site]`, from the
+    /// site's inline cache) with the instance variable in line: if `recv` has the class and
+    /// the shape, its slot is read, or gets `arg` (a reader: `arg` is `recv` again); else
+    /// `Interp` (same `inst`, `uses`).  `state`: as `Call`'s, the frame before the send, where
+    /// the body leaves once a method of that name changed (a patch point).
+    Attr { dst: Value, recv: Value, arg: Value, site: u32, inst: u32, uses: ArgList, state: Value },
     /// Leaves by `state`, always: the last instruction of a block where the body of a loop
     /// (docs/jit.md 5.11) ends, and the interpreter goes on.  Not a failed assumption: the exit
     /// is not counted against the body.
@@ -187,6 +193,18 @@ pub struct YieldTo {
     pub cell: u32,
 }
 
+/// What an `Attr` assumes: the receiver's class `class` has the attr method `name`, and an
+/// object of the shape word `shape` has the variable in slot `slot` in line (None: it has
+/// none, a reader gives nil).
+#[derive(Clone, Copy, Debug)]
+pub struct AttrSite {
+    pub class: u32,
+    pub name: u32,
+    pub shape: u32,
+    pub slot: Option<u32>,
+    pub writer: bool,
+}
+
 pub struct Kfunc {
     pub f: Func<Kassan>,
     pub snaps: Vec<Snap>,
@@ -199,8 +217,12 @@ pub struct Kfunc {
     /// The frame's size (registers and environment): a callee's registers start there.
     pub frame: u32,
     pub calls: Vec<Callee>,
+    pub attr_sites: Vec<AttrSite>,
     /// The class of `self` that the body assumes (a `Call` with `RecvGuard::SelfClass`).
     pub self_class: Option<u32>,
+    /// `self` is a heap object in every frame of the body (`Sites::self_heap`; the body
+    /// assumes `self_class`): its instance variables are read without the test.
+    pub self_heap: bool,
     /// By send site: the cache held an `attr_reader` (false) or an `attr_writer` (true, and
     /// the register of its argument) when the body was made; the send first asks the cache.
     pub attrs: std::collections::HashMap<u32, (bool, u32)>,
@@ -218,25 +240,25 @@ use Kassan::*;
 impl Kassan {
     pub fn state(&self) -> Option<Value> {
         match *self {
-            GuardFixnum { state, .. } | GuardFlonum { state, .. } | GuardNotRedefined { state, .. } | FixnumArith { state, .. } | FloatArith { state, .. } | Call { state, .. } | Leave { state } => Some(state),
+            GuardFixnum { state, .. } | GuardFlonum { state, .. } | GuardNotRedefined { state, .. } | FixnumArith { state, .. } | FloatArith { state, .. } | Call { state, .. } | Attr { state, .. } | Leave { state } => Some(state),
             _ => None,
         }
     }
     /// Does it change anything the interpreter could see?
-    pub fn has_effect(&self) -> bool { matches!(self, Interp { .. } | FloatOrInterp { .. } | Call { .. }) }
+    pub fn has_effect(&self) -> bool { matches!(self, Interp { .. } | FloatOrInterp { .. } | Call { .. } | Attr { .. }) }
 }
 
 impl Inst for Kassan {
     fn def(&self) -> Option<Value> {
         match *self {
-            Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } | FloatArith { dst: d, .. } | FloatCmp { dst: d, .. } | FloatOrInterp { dst: d, .. } | Call { dst: d, .. } => Some(d),
+            Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } | FloatArith { dst: d, .. } | FloatCmp { dst: d, .. } | FloatOrInterp { dst: d, .. } | Call { dst: d, .. } | Attr { dst: d, .. } => Some(d),
             Interp { dst, .. } => dst,
             GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | Leave { .. } => None,
         }
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
         match self {
-            Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } | FloatArith { dst: d, .. } | FloatCmp { dst: d, .. } | FloatOrInterp { dst: d, .. } | Call { dst: d, .. } => Some(d),
+            Const(d, _) | Snapshot { dst: d, .. } | FixnumArith { dst: d, .. } | FixnumCmp { dst: d, .. } | FloatArith { dst: d, .. } | FloatCmp { dst: d, .. } | FloatOrInterp { dst: d, .. } | Call { dst: d, .. } | Attr { dst: d, .. } => Some(d),
             Interp { dst, .. } => dst.as_mut(),
             GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | Leave { .. } => None,
         }
@@ -262,21 +284,26 @@ impl Inst for Kassan {
                 f(a);
                 f(b);
             }
+            Attr { recv, arg, state, .. } => {
+                f(recv);
+                f(arg);
+                f(state);
+            }
         }
     }
     fn arg_list(&self) -> Option<ArgList> {
         match self {
-            Snapshot { vals: l, .. } | Interp { uses: l, .. } | FloatOrInterp { uses: l, .. } | Call { uses: l, .. } => Some(*l),
+            Snapshot { vals: l, .. } | Interp { uses: l, .. } | FloatOrInterp { uses: l, .. } | Call { uses: l, .. } | Attr { uses: l, .. } => Some(*l),
             _ => None,
         }
     }
     fn arg_list_mut(&mut self) -> Option<&mut ArgList> {
         match self {
-            Snapshot { vals: l, .. } | Interp { uses: l, .. } | FloatOrInterp { uses: l, .. } | Call { uses: l, .. } => Some(l),
+            Snapshot { vals: l, .. } | Interp { uses: l, .. } | FloatOrInterp { uses: l, .. } | Call { uses: l, .. } | Attr { uses: l, .. } => Some(l),
             _ => None,
         }
     }
-    fn can_raise(&self) -> bool { matches!(self, Interp { .. } | FloatOrInterp { .. } | Call { .. }) }
+    fn can_raise(&self) -> bool { matches!(self, Interp { .. } | FloatOrInterp { .. } | Call { .. } | Attr { .. }) }
     fn print(&self, pool: &[Value], f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let list = |l: &ArgList| l.get(pool).iter().map(|v| v.to_string()).collect::<Vec<_>>().join(", ");
         let low = |s: String| s.to_lowercase();
@@ -299,6 +326,7 @@ impl Inst for Kassan {
                 write!(f, "{dst} = float_{op} {a}, {b} or interp #{inst} [{}]", list(uses))
             }
             Leave { state } => write!(f, "leave @{state}"),
+            Attr { dst, recv, arg, site, inst, uses, state } => write!(f, "{dst} = attr a{site} {recv}, {arg} or interp #{inst} [{}] @{state}", list(uses)),
             Call { dst, call, inst, uses, state } => write!(f, "{dst} = call c{call} [{}] or interp #{inst} @{state}", list(uses)),
             Interp { dst, inst, uses } => {
                 if let Some(d) = dst {
@@ -328,6 +356,9 @@ impl fmt::Display for Kfunc {
                 })
                 .collect();
             writeln!(f, "s{i}: pc {} [{}]", s.pc, e.join(", "))?;
+        }
+        for (i, a) in self.attr_sites.iter().enumerate() {
+            writeln!(f, "a{i}: class {}, shape {:#x}, slot {:?}{}", a.class, a.shape, a.slot, if a.writer { ", a writer" } else { "" })?;
         }
         for (i, c) in self.calls.iter().enumerate() {
             writeln!(f, "c{i}: func{} ({:?}, class {}), {} registers, cell {}", c.func, c.guard, c.class, c.frame, c.cell)?;
@@ -438,6 +469,9 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                             Some(_) => {}
                         }
                     }
+                    if let Attr { site, .. } = inst && k.attr_sites.get(*site as usize).is_none() {
+                        errs.push(format!("{at}: no attr site a{site}"));
+                    }
                     if let FloatArith { op: Arith::Mod | Arith::And | Arith::Or, .. } | FloatOrInterp { op: FloatOp::Arith(Arith::Mod | Arith::And | Arith::Or), .. } = inst {
                         errs.push(format!("{at}: no such Float op"));
                     }
@@ -455,7 +489,7 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                     value(a);
                     value(b);
                 }
-                FloatOrInterp { a, b, uses: l, .. } => [a, b].iter().chain(l.get(&f.pool)).for_each(|v| value(*v)),
+                FloatOrInterp { a, b, uses: l, .. } | Attr { recv: a, arg: b, uses: l, .. } => [a, b].iter().chain(l.get(&f.pool)).for_each(|v| value(*v)),
                 Snapshot { vals: l, .. } | Interp { uses: l, .. } | Call { uses: l, .. } => l.get(&f.pool).iter().for_each(|v| value(*v)),
                 Const(..) | GuardNotRedefined { .. } | Leave { .. } => {}
             }
@@ -497,7 +531,7 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
             _ => None,
         };
         for inst in b.insts.iter().chain(try_inst) {
-            if let Interp { uses, .. } | FloatOrInterp { uses, .. } | Call { uses, .. } | Snapshot { vals: uses, .. } = inst {
+            if let Interp { uses, .. } | FloatOrInterp { uses, .. } | Call { uses, .. } | Attr { uses, .. } | Snapshot { vals: uses, .. } = inst {
                 for v in uses.get(&f.pool) {
                     if k.reg[v.index()] == NO_REG {
                         errs.push(format!("{v} has no register and the interpreter reads it"));
@@ -527,7 +561,7 @@ mod tests {
         let b = BlockData { params: vec![Value(0)], insts, term: Term::Return(Value(0)), lines: Vec::new() };
         let f = Func { name: "t".to_string(), blocks: vec![b], pool, num_values: reg.len() as u32 };
         let repr = vec![Repr::Word; reg.len()];
-        Kfunc { f, snaps: vec![Snap { pc: 1, entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }] }], reg, repr, nregs: 2, frame: 2, calls: Vec::new(), self_class: None, attrs: Default::default(), builtins: Default::default(), yield_to: None, yields: Default::default() }
+        Kfunc { f, snaps: vec![Snap { pc: 1, entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }] }], reg, repr, nregs: 2, frame: 2, calls: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), yield_to: None, yields: Default::default() }
     }
     const VALS: ArgList = ArgList { start: 0, len: 1 };
     const NONE: ArgList = ArgList { start: 0, len: 0 };
