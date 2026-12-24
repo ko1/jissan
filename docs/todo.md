@@ -219,7 +219,10 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 
 ## 計測
 
-- [ ] `[P2][S]` 要旨: 割り込みの検査を入れたら何 % 遅くなるかを測る小さい実験（lead 2026-12-24、user と話した）。いま garuby は検査をしない。YJIT / ZJIT は loop の戻りなどで毎回している（README「Speed」の注）。loop の戻りに検査を 1 つ入れて、11 本をベンチごとに前後で比べる。呼び出しの側は、深さの検査の上限（`Ctx::jit_limit`）を書き換えて引っ掛ける案で、検査を増やさずに済む。掛かったら side exit でインタプリタに降り、`trap` などはインタプリタが実行する。結果は下の「Thread を入れるか」の材料にもなる。
+- [ ] `[P2][M]` 要旨: 割り込みの残り（int-1 2026-12-24、docs/interrupts.md）。(a) 機械語の loop の検査（1 周 2 命令）を、loop の戻りの飛び先の書き換え（0 命令）に替えると、sp4 の時間で差が見えるのは yield（約 9 %）と inline_getter（約 3 %）だけ。数命令の loop でしか効かないので見送った。patch は trials `2026-12-24-garuby-interrupt-check/int1-jump.patch`（build も試験もしていない）。(b) インライン化した `times` / `each` / `map` は、割り込みで抜けた後、残りの周を Rust の loop で回す（元の機械語に戻らない）。Thread の切り替えに使うと、長い `n.times { }` が最初の切り替えの後ずっと遅くなる。(d) handler の中で作った Fiber の中で signal が来たときの順が CRuby と違う（review 12-24）。(e) `trap(sig, "文字列")` の文字列の SyntaxError の場所の書き方、`Signal.signame` の encoding（expected: ASCII-8BIT）。(c) Regexp の照合 1 回と、とても大きい Bignum の演算 1 回の途中では signal を見ない（CRuby は見る）。
+- [ ] `[P3][S]` 要旨: Rust から block の機械語を呼ぶたびの割り込みの費用（blocks `--jit` の命令数 +3.6 %、int-1 2026-12-24）。機械語の呼び出しの上限を 2 語に書いている（真の値と、signal が 0 にする値。docs/interrupts.md 2）。案: 組み込みの反復の間は上限を書いたままにして最後に戻す（途中で抜ける道の全部で戻す必要がある）、上限が同じなら書かない。
+- [ ] `[P2][S]` 要旨: `while true; puts "x"; end` を `| head -1` につなぐと終わらない（書き込みの EPIPE を捨てている。expected: Errno::EPIPE で終わる。review 12-24、前から）。
+- [ ] `[P3][S]` 要旨: backtrace に `<internal:…>` の行と `Kernel#__sleep` などの内部の名前が見える（review 12-24、前から）。
 - [ ] `[P3][M]` 要旨: ベンチを増やす: 例外を投げるもの、`rescue` / `ensure`、メソッド探索、文字列。最適化を決めるときの偏りを減らす（旧 L496）。
 - [ ] `[P3][S]` 要旨: LTO の効果を時間で裏取りする（命令数では 6〜14 % 減、`ideas/measuring/garuby-release-lto.md`）（旧 L500）。
 
@@ -228,7 +231,7 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P2][M]` 要旨: rooting を静的に検査する lint（MIR の hazard analysis）を作るか。A: 作る（別 crate 約 1,000 行、nightly と `rustc-dev` の導入が要る、実行時の変更 0）。B: 動的な検査だけで行く（いまの STRESS_CALLS と fresh-ranges）。C: `Value<'gc>` に作り直す（642 関数の署名）。おすすめは A（docs/gc.md「Preventing it by construction」）。user の返事待ちで、その間は B（旧 L517）。
 - [ ] `[P2][L]` 要旨: 本物の Regexp をいつ作るか。ASTrust を待つ（user 2026-11-27）と決めた後で、runtime は自前で持つ（user 2026-12-09「じゃあ 1 で。」）になった。erb・uri・shellwords が止まる。返事が無い間は間に合わせに最小限を足す（旧 L136・L372）。
 - [ ] `[P2][M]` 要旨: File / IO のメソッドを増やすか。いまは増やさない方針。`File.open`・`IO.pipe`・`popen` で why.rb の 100 本超が止まる（旧 L11・L278）。
-- [ ] `[P3][L]` 要旨: Thread を入れるか。Fiber の上に、同時に 1 本だけ動く形。JIT の機械語にも中断の検査が要る（上の「割り込みの検査」の実験で費用を見る）。user と 2026-12-24 に話した時点では、優先度は低い。
+- [ ] `[P3][L]` 要旨: Thread を入れるか。Fiber の上に、同時に 1 本だけ動く形。中断の検査は入った（docs/interrupts.md 6 に、足すもの）。user と 2026-12-24 に話した時点では、優先度は低い。
 - [ ] `[P3][S]` 要旨: eval の問い 4 つ（docs/eval.md 7 章）は既定で作った。変えるなら `PROC_BINDING_ALL_LOCALS` / `TOPLEVEL_BINDING_ALWAYS`、違う文字列の eval のコードの漏れ（問い 4 の (a)）（旧 L18・L25 (7)）。
 - [ ] `[P3][S]` 要旨: `Did you mean?` と error_highlight を出すか。いまは出さず、テストの期待値は `--disable-error_highlight` で作る（旧 L453）。
 - [ ] `[P3][S]` 要旨: `cargo test --release` と debug のどちらを関門にするか。両方を流す回と片方の回がある（旧 L118）。

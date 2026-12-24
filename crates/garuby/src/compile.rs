@@ -1599,6 +1599,10 @@ impl<'a> Compiler<'a> {
             // The ensure clauses entered inside the loop run first.
             let keep = cx.ensures.iter().take_while(|e| e.loops < cx.loops.len()).count();
             self.run_ensures(cx, keep)?;
+            // (past the check at the loop's start)
+            if exit == Exit::Redo {
+                cx.push(Insn::CheckInts(true));
+            }
             // `break v`: the value of the loop; `next v` evaluates `v` only.
             if exit == Exit::Break {
                 cx.b.def_var(l.value, v);
@@ -1614,6 +1618,7 @@ impl<'a> Compiler<'a> {
             return Ok(cx.nil());
         } else if let (Exit::Redo, Some(start)) = (exit, cx.redo) {
             self.run_ensures(cx, 0)?;
+            cx.push(Insn::CheckInts(true));
             cx.b.jump(start);
         } else if cx.exits.is_some() {
             self.run_ensures(cx, 0)?;
@@ -2386,6 +2391,7 @@ impl<'a> Compiler<'a> {
                 cx.reraise(exc);
                 cx.b.switch_to(hit);
                 let v = self.with_errinfo(cx, exc, |this, cx| this.expr(cx, rescue_expression))?;
+                cx.push(Insn::CheckInts(false));
                 cx.b.def_var(tmp, v);
                 cx.b.jump(join);
                 cx.b.seal(join);
@@ -2402,6 +2408,7 @@ impl<'a> Compiler<'a> {
                     return Err(CompileError { too_deep: false, syntax: true, line: self.pr.line_of(n.loc.start), msg: "Invalid retry without rescue".into() });
                 };
                 self.run_ensures(cx, ensures)?;
+                cx.push(Insn::CheckInts(true));
                 cx.b.jump(body);
                 cx.dead_block();
                 Ok(cx.nil())
@@ -3495,6 +3502,7 @@ impl<'a> Compiler<'a> {
             let (body_b, head, exit) = (cx.b.new_block(), cx.b.new_block(), cx.b.new_block());
             cx.b.jump(body_b);
             cx.b.switch_to(body_b);
+            cx.push(Insn::CheckInts(true));
             cx.loops.push(Loop { next: head, brk: exit, redo: body_b, value });
             let r = self.opt(cx, body);
             cx.loops.pop();
@@ -3517,6 +3525,7 @@ impl<'a> Compiler<'a> {
         let (head, body_b, exit) = (cx.b.new_block(), cx.b.new_block(), cx.b.new_block());
         cx.b.jump(head);
         cx.b.switch_to(head);
+        cx.push(Insn::CheckInts(true));
         cx.loops.push(Loop { next: head, brk: exit, redo: body_b, value });
         let c = self.expr(cx, pred);
         cx.loops.pop();
@@ -3722,6 +3731,8 @@ impl<'a> Compiler<'a> {
         }
         // `$!` is the exception from here: the expressions and the `===` of the classes see it too.
         let v = self.with_errinfo(cx, exc, |this, cx| this.rescue_clauses(cx, rescue, exc))?;
+        // (CRuby's clause is a frame, and looks for signals as it returns)
+        cx.push(Insn::CheckInts(false));
         cx.b.def_var(tmp, v);
         cx.b.jump(join);
         cx.retry = outer_retry;

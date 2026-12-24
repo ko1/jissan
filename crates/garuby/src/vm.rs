@@ -45,6 +45,8 @@ mod jit_alloc;
 mod jit_consts;
 #[path = "jit/clone.rs"]
 pub(crate) mod jit_clone;
+#[path = "signals.rs"]
+pub(crate) mod signals;
 
 thread_local! {
     /// `missing_error_named` is calling a `name` / `inspect` (one that fails the same way would recurse).
@@ -481,6 +483,11 @@ const FLOAT_PROFILE_FLAG: u16 = 1 << 15;
 /// The operators with a Float case (`flo_op`).
 const FLONUM_OPS: [BinaryOp; 8] = [BinaryOp::Plus, BinaryOp::Minus, BinaryOp::Mult, BinaryOp::Div, BinaryOp::Lt, BinaryOp::Le, BinaryOp::Gt, BinaryOp::Ge];
 const STRING_FLAG: u16 = 1 << 2;
+
+/// The bits that `run` tests, of an entry of `Vm::redefined`, in a byte (`interrupt::OPS`): Integer's, and
+/// Float's, which is on too while the JIT learns.  A byte: `test byte [mem], imm` is one instruction.
+pub(crate) const fn ops_word(redefined: u16) -> u8 { (redefined & (INTEGER_FLAG | FLOAT_FLAG)) as u8 | if redefined & FLOAT_PROFILE_FLAG != 0 { FLOAT_FLAG as u8 } else { 0 } }
+
 /// The classes `cmp_builtin` asks about.
 pub(crate) const INT_CMP: u16 = INTEGER_FLAG;
 pub(crate) const STR_CMP: u16 = STRING_FLAG;
@@ -498,7 +505,7 @@ const BOP_SIZE: usize = BOP_ASET + 1;
 const BOP_LENGTH: usize = BOP_SIZE + 1;
 const BOP_TO_S: usize = BOP_LENGTH + 1;
 pub(crate) const BOP_CMP: usize = BOP_TO_S + 1;
-const NBOPS: usize = BOP_CMP + 1;
+pub(crate) const NBOPS: usize = BOP_CMP + 1;
 
 /// The Float case of a binary `opt_*` op, as the builtin does it (`run`, `opt_float`,
 /// `jit_step`).  None: the result has no flonum, or the op has no such case.
@@ -574,14 +581,51 @@ const PREDEFINED_GLOBALS: [&str; 31] = [
 pub(crate) const NO_CLASS: ClassId = ClassId(u32::MAX);
 
 /// An exception that nothing rescued: its class, message and backtrace ("file:line:in 'label'").
+#[derive(Default)]
 pub struct Uncaught {
     pub class: String,
     pub msg: String,
     pub backtrace: Vec<String>,
     /// Its cause, the cause's cause, ...
     pub causes: Vec<Uncaught>,
-    /// The status of an uncaught SystemExit: the process ends with it, nothing is printed.
+    /// The status of an uncaught SystemExit, or what an `at_exit` block made of it (None: 1).
     pub exit_status: Option<i32>,
+    /// The signal of an uncaught SignalException: the process ends by it.
+    pub signal: Option<i32>,
+    /// It is printed.
+    pub reported: bool,
+}
+
+impl Uncaught {
+    /// It and its causes, as CRuby prints them; `file`: for one without a backtrace.
+    pub fn text(&self, file: &str) -> String { std::iter::once(self.one(file)).chain(self.causes.iter().map(|c| "\n".to_string() + &c.one(file))).collect() }
+
+    /// As CRuby prints it: the innermost frame with the message, then the callers, the middle of a
+    /// SystemStackError's long backtrace left out.
+    fn one(&self, file: &str) -> String {
+        let e = self;
+        let first = e.backtrace.first().map_or(file, |s| s.as_str());
+        let mut out = if e.msg.is_empty() {
+            format!("{first}: {}", if e.class == "RuntimeError" { "unhandled exception" } else { &e.class })
+        } else {
+            // CRuby puts "(Class)" after the first line of a multi-line message.
+            let (line1, more) = e.msg.split_once('\n').unwrap_or((&e.msg, ""));
+            let more = more.strip_suffix('\n').unwrap_or(more);
+            if more.is_empty() { format!("{first}: {line1} ({})", e.class) } else { format!("{first}: {line1} ({})\n{more}", e.class) }
+        };
+        let rest = e.backtrace.get(1..).unwrap_or(&[]);
+        let (head, tail) = if rest.len() > 12 && e.class == "SystemStackError" { (&rest[..8], &rest[rest.len() - 4..]) } else { (rest, &rest[..0]) };
+        for b in head {
+            out += &format!("\n\tfrom {b}");
+        }
+        if !tail.is_empty() {
+            out += &format!("\n\t ... {} levels...", rest.len() - 12);
+            for b in tail {
+                out += &format!("\n\tfrom {b}");
+            }
+        }
+        out
+    }
 }
 
 /// An execution context (CRuby's `rb_execution_context_t`): what a fiber has of its own, besides
@@ -608,10 +652,12 @@ pub(crate) struct Ctx {
     /// Where `blocks` is now (`push_block` keeps it): machine code reads a frame's block there
     /// for `yield` (docs/jit.md 5.10).
     blocks_base: *const BlockRef,
-    /// Machine code calls natively from a frame whose record is below this address: the
-    /// callee's record is within `MAX_FRAMES`, and its registers (at most `SMALL_FRAME`) are
-    /// below `regs.len()` (`Vm::enter_jit_calls` sets it, docs/jit.md 3.3).
+    /// While another context runs: its `interrupt::Words::jit_limit`.  Machine code calls natively from a
+    /// frame whose record is below that address: the callee's record is within `MAX_FRAMES`, and its registers
+    /// (at most `SMALL_FRAME`) are below `regs.len()` (`Vm::enter_jit_calls` sets it, docs/jit.md 3.3).
     pub(crate) jit_limit: usize,
+    /// While another context runs: a signal's handler was running in this one (`interrupt::hold`).
+    held: bool,
     /// Values a builtin keeps across a call that may collect (push, read with `root`, pop).
     pub(crate) roots: Vec<Value>,
     /// The top of the native stack it runs on (where `run_main` started), and how far below it
@@ -646,8 +692,8 @@ impl Ctx {
     }
 
     /// The context of a fiber whose native stack ends at `base`: a nested `run` may start down
-    /// to `limit` bytes below it.
-    pub(crate) fn on_stack(base: usize, limit: usize) -> Self { Ctx { native_base: base, native_limit: limit, ..Ctx::with_stacks(FIBER_REG_LIMIT) } }
+    /// to `limit` bytes below it.  Signals wait in it if they do where it is made (as CRuby's `interrupt_mask`).
+    pub(crate) fn on_stack(base: usize, limit: usize) -> Self { Ctx { native_base: base, native_limit: limit, held: crate::interrupt::held(), ..Ctx::with_stacks(FIBER_REG_LIMIT) } }
 
     /// The context of the main thread's native stack.
     fn main() -> Self { Ctx::with_stacks(REG_LIMIT) }
@@ -730,6 +776,18 @@ pub struct Vm<'p> {
     /// YARV's `ruby_vm_redefined_flag`: for each operator an `opt_*` op may do itself (`BOP_*`),
     /// the bits (`*_FLAG`) of the classes whose instances do not find the builtin method.
     redefined: [u16; NBOPS],
+    /// What an interrupt changes for machine code (docs/interrupts.md).
+    pub(crate) ints: crate::interrupt::Words,
+    /// `GARUBY_INT_STRESS=N`: every N-th event is an interrupt (0: none); the events so far.
+    pub(crate) int_stress: u32,
+    int_events: u32,
+    /// By number: the program set what the signal does.
+    trapped: [bool; crate::interrupt::NSIG],
+    /// Processes of backquotes that an exception left: their ends are to be taken (structs.rs).
+    pub(crate) children: Vec<std::process::Child>,
+    /// The checks that found a signal, and the side exits for one.
+    int_served: u64,
+    int_exits: u64,
     pub(crate) methods: crate::insn::FxMap<(ClassId, Sym), Method>,
     /// The Procs of the `Method::Proc` methods (roots; never dropped, as the method entries
     /// that a Method object or an inline cache may hold refer to them by index).
@@ -843,6 +901,13 @@ impl<'p> Vm<'p> {
             global_aliases: HashMap::new(),
             main: Value::NIL,
             redefined: [0; NBOPS],
+            ints: Default::default(),
+            int_stress: 0,
+            int_events: 0,
+            trapped: [false; crate::interrupt::NSIG],
+            children: Vec::new(),
+            int_served: 0,
+            int_exits: 0,
             methods: Default::default(),
             bmethods: Vec::new(),
             bmethod_owners: Vec::new(),
@@ -999,6 +1064,8 @@ impl<'p> Vm<'p> {
             // After the prelude (unit 0), before the script.
             if i == 1 {
                 crate::builtins::file_stub(self);
+                // (until here they wait: no handler and no exception could run in half a prelude)
+                self.signals_start();
                 self.track_defs = true;
                 r = self.run_requires();
                 if r.is_err() {
@@ -1010,40 +1077,95 @@ impl<'p> Vm<'p> {
                 break;
             }
         }
-        // Read before the at_exit blocks: a collection there moves the exception object.
-        let mut status = self.system_exit_status(&r);
-        let mut causes = self.uncaught_causes(&r);
-        // at_exit blocks run before the uncaught error is reported (as CRuby); an error in one replaces `r`.
-        if self.globals.contains_key(&intern("$__at_exit")) {
-            if let Err(e) = self.send(Value::NIL, intern("__run_at_exit"), &[], 0) {
-                r = Err(e);
-                status = self.system_exit_status(&r);
-                causes = self.uncaught_causes(&r);
-            }
-        }
+        let end = self.finish(r);
         self.out.flush().ok();
+        crate::signal_os::disconnect();
         // No code suspended in a fiber outlives this borrow of the Vm (docs/unsafe.md 2.1).
         self.fibers.reset();
-        r.map_err(|e| {
-            let class = if e.jump.is_some() { "LocalJumpError".to_string() } else { self.classes[e.class.0 as usize].name.clone() };
-            let backtrace = e.backtrace.iter().map(|p| self.place_string(p)).collect();
-            Uncaught { class, msg: e.msg, backtrace, causes, exit_status: status }
-        })
+        end
     }
 
-    /// The causes of an uncaught exception, each the cause of the one before.
-    fn uncaught_causes(&self, r: &std::result::Result<Value, Box<RubyError>>) -> Vec<Uncaught> {
-        let Err(e) = r else { return Vec::new() };
+    /// `trap("EXIT")` and the `at_exit` blocks, after the program ended with `r` (CRuby's rb_ec_cleanup).  What one
+    /// of them raises is the process's status, and reported at once (the trap's: at the end); the others run all the same.
+    /// What the program raised is reported at the end.
+    fn finish(&mut self, r: Result) -> std::result::Result<Value, Uncaught> {
+        let mut end = match r {
+            Ok(_) => None,
+            Err(e) => {
+                let u = self.uncaught(&e, Value::NIL);
+                self.ec.errinfo = self.exception_value(*e);
+                Some(u)
+            }
+        };
+        // `$!` for each block: what was raised last.
+        let last = self.push_root(self.ec.errinfo);
+        let (mut trap, mut late) = (true, None);
+        loop {
+            // (CRuby names what the program raised as the cause of what `trap("EXIT")` raises, not of an `at_exit` block's)
+            let named = std::mem::take(&mut trap);
+            let r = if named {
+                self.run_trap_exit()
+            } else {
+                let list = self.global(intern("$__at_exit"));
+                let Some(p) = (list != Value::NIL).then(|| self.heap.array_pop(list)).flatten() else { break };
+                self.call_proc(p, &[], 0).map(|_| ())
+            };
+            self.ec.errinfo = self.root(last);
+            let Err(e) = r else { continue };
+            let u = self.uncaught(&e, if named { Value::NIL } else { self.root(last) });
+            if u.reported {
+                let text = u.text(&self.script_name());
+                if named {
+                    late = Some(text);
+                } else {
+                    self.flush_out();
+                    eprintln!("{text}");
+                }
+            }
+            if !named {
+                self.ec.errinfo = self.exception_value(*e);
+                self.ec.roots[last] = self.ec.errinfo;
+            }
+            let end = end.get_or_insert_with(|| Uncaught { reported: false, ..Uncaught::default() });
+            if end.signal.is_none() {
+                end.signal = u.signal;
+            }
+            if u.signal.is_none() {
+                end.exit_status = Some(u.exit_status.unwrap_or(1));
+            }
+        }
+        self.pop_root();
+        if let Some(t) = late {
+            self.flush_out();
+            eprintln!("{t}");
+        }
+        end.map_or(Ok(Value::NIL), Err)
+    }
+
+    /// `but`: the exception that is not told of as a cause (nil: none).
+    fn uncaught(&self, e: &RubyError, but: Value) -> Uncaught {
+        let class = if e.jump.is_some() { "LocalJumpError".to_string() } else { self.classes[e.class.0 as usize].name.clone() };
+        let backtrace = e.backtrace.iter().map(|p| self.place_string(p)).collect();
+        let (exit_status, signal) = (self.system_exit_status(e), self.exit_signal(e));
+        let reported = exit_status.is_none() && signal.is_none_or(|s| s.1);
+        Uncaught { class, msg: e.msg.clone(), backtrace, causes: self.uncaught_causes(e, but), exit_status, signal: signal.map(|s| s.0), reported }
+    }
+
+    /// `$0` as the program was started.
+    fn script_name(&self) -> String { self.files.get(crate::compile::SCRIPT as usize).cloned().unwrap_or_default() }
+
+    /// The causes of an uncaught exception, each the cause of the one before, up to `but`.
+    fn uncaught_causes(&self, e: &RubyError, but: Value) -> Vec<Uncaught> {
         let cause = |v| self.get_ivar(v, crate::builtins::cause_sym());
         let mut seen: Vec<Value> = e.obj.into_iter().collect();
         let mut c = e.obj.map_or(e.cause, cause);
         let mut out = Vec::new();
         while let Some(d) = self.heap.external::<ExceptionData>(c) {
-            if seen.contains(&c) {
+            if seen.contains(&c) || c == but {
                 break;
             }
             let class = self.class_name(self.real_class(self.heap.class(c))).to_string();
-            out.push(Uncaught { class, msg: d.msg.clone(), backtrace: d.backtrace.iter().map(|p| self.place_string(p)).collect(), causes: Vec::new(), exit_status: None });
+            out.push(Uncaught { class, msg: d.msg.clone(), backtrace: d.backtrace.iter().map(|p| self.place_string(p)).collect(), reported: true, ..Uncaught::default() });
             seen.push(c);
             c = cause(c);
         }
@@ -1051,8 +1173,7 @@ impl<'p> Vm<'p> {
     }
 
     /// The status of an uncaught SystemExit.
-    fn system_exit_status(&self, r: &std::result::Result<Value, Box<RubyError>>) -> Option<i32> {
-        let Err(e) = r else { return None };
+    fn system_exit_status(&self, e: &RubyError) -> Option<i32> {
         if e.jump.is_some() || self.classes[e.class.0 as usize].name != "SystemExit" {
             return None;
         }
@@ -2798,6 +2919,7 @@ impl<'p> Vm<'p> {
         for i in (0..NBOPS).filter(|&i| mid.is_none_or(|m| m.0 as usize == i || m == BinaryOp::Eq.sym() && also(i))) {
             self.recompute_redefined(i, u16::MAX);
         }
+        crate::interrupt::set_ops(&self.redefined);
     }
 
     /// `update_redefined` after `chain` was mixed into `c`: only the operators the modules define,
@@ -2813,6 +2935,7 @@ impl<'p> Vm<'p> {
                 }
             }
         }
+        crate::interrupt::set_ops(&self.redefined);
     }
 
     /// Recomputes the bits `classes` of `redefined[i]`.
@@ -2877,12 +3000,7 @@ impl<'p> Vm<'p> {
                 (m, skip) = self.find_super(r, self.cur().method(), self.super_skip())?;
             }
         }
-        let n = self.ec.frames.len();
-        let v = self.call_site(m, r, args, s.block, self.real_blk(self.cur()), base, top, dst, s.splat, s.kw);
-        if skip > 0 && v.is_ok() && self.ec.frames.len() > n && self.ec.frames[n].flags & IS_HOME != 0 {
-            self.ec.frames[n].flags |= skip << SUPER_SKIP_SHIFT;
-        }
-        v
+        self.call_site_flags(m, r, args, s.block, self.real_blk(self.cur()), base, top, dst, s.splat, s.kw, skip << SUPER_SKIP_SHIFT)
     }
 
     /// The home a `return` in the block running leaves: its method's or lambda's frame, None if that
@@ -3949,8 +4067,10 @@ impl<'p> Vm<'p> {
         let mut br = self.ec.blocks[h as usize];
         if let Some(name) = br.sym {
             let Some((&recv, rest)) = args.split_first() else { return err(ClassId::ARGUMENT_ERROR, "no receiver given") };
+            // (a builtin has no frame that `run` runs: this is the check of a loop around the block)
             let rest = rest.to_vec();
-            return self.send_kw(recv, name, &rest, NO_BLOCK, kw, top).map(Some);
+            let v = self.send_kw(recv, name, &rest, NO_BLOCK, kw, top)?;
+            return if crate::interrupt::pending() { self.check_ints_with(v) } else { Ok(v) }.map(Some);
         }
         let code = self.code(br.func);
         if code.block_args_slow {
@@ -4257,7 +4377,15 @@ impl<'p> Vm<'p> {
     /// pushed (true: `run` continues in it); anything else is called here.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    fn call_site(&mut self, m: Method, mut recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: bool, kw: bool) -> Result<bool> {
+    fn call_site(&mut self, m: Method, recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: bool, kw: bool) -> Result<bool> {
+        self.call_site_flags(m, recv, args, block, pass, base, top, dst, splat, kw, 0)
+    }
+
+    /// `call_site`; `flags`: more of the frame of the method, if it is one of the program's (they are there before it runs:
+    /// it may have run to its end when this returns, `run_pushed`).
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn call_site_flags(&mut self, m: Method, mut recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: bool, kw: bool, flags: u32) -> Result<bool> {
         let (blk, pushed) = match block {
             SiteBlock::Literal(func, env) => {
                 let fr = self.cur();
@@ -4298,12 +4426,12 @@ impl<'p> Vm<'p> {
         let a = a?;
         let (m, a) = self.through_send(m, a);
         if let Method::Func(id, owner, mid, cref) = m {
-            let r = self.enter_func(id, owner, mid, cref, a, dst as u32, if pushed { PUSHED } else { 0 });
+            let r = self.enter_func(id, owner, mid, cref, a, dst as u32, if pushed { PUSHED } else { 0 } | flags);
             if r.is_err() && pushed {
                 self.ec.blocks.truncate(blk as usize);
             }
             r?;
-            return Ok(true);
+            return if crate::interrupt::pending() { self.run_pushed(dst) } else { Ok(true) };
         }
         let v = self.invoke(m, a);
         let v = if pushed { self.after_block_call(v, blk) } else { v };
@@ -4429,7 +4557,9 @@ impl<'p> Vm<'p> {
         let r = self.yield_block(a, &[tag]);
         self.ec.catches.truncate(depth);
         match r {
-            Err(e) if e.jump.is_some_and(|j| j.kind == JumpKind::Throw && j.tag == id) => Ok(e.jump.unwrap().value),
+            Err(e) if e.jump.is_some_and(|j| j.kind == JumpKind::Throw && j.tag == id) => {
+                self.taken(e.jump.unwrap().value)
+            }
             r => r,
         }
     }
@@ -4448,7 +4578,7 @@ impl<'p> Vm<'p> {
     fn after_block_call(&mut self, v: Result, blk: Blk) -> Result {
         self.ec.blocks.truncate(blk as usize);
         match v {
-            Err(e) if e.jump.is_some_and(|j| j.kind == JumpKind::Break && j.tag == blk as usize) => Ok(e.jump.unwrap().value),
+            Err(e) if e.jump.is_some_and(|j| j.kind == JumpKind::Break && j.tag == blk as usize) => self.taken(e.jump.unwrap().value),
             v => v,
         }
     }
@@ -4522,12 +4652,25 @@ impl<'p> Vm<'p> {
 
     /// Runs the frame on top of `frames` (pushed with `ENTRY`) until it returns, and pops it.
     /// The registers of the frames are roots meanwhile.
+    /// (In its callers, `invoke_block` above all: a call of it is 5 instructions a block.)
+    #[inline(always)]
     fn run(&mut self) -> Result {
         // (`NO_NATIVE_LIMIT`: never)
         if self.ec.native_base.saturating_sub(native_sp()) > self.ec.native_limit {
             self.ec.frames.pop();
             return Self::stack_too_deep();
         }
+        // Here pass all calls that Rust makes: a recursion through builtins has no other check.  (The
+        // handlers run when the frame has returned.)
+        if crate::interrupt::pending() {
+            return self.run_checked();
+        }
+        self.run_now()
+    }
+
+    /// `run` once an interrupt was looked for.
+    #[inline(always)]
+    fn run_now(&mut self) -> Result {
         // A frame whose function has machine code runs there (docs/jit.md 5.9).
         if self.jit.has_bodies() {
             return self.run_jit();
@@ -4547,6 +4690,7 @@ impl<'p> Vm<'p> {
     #[inline]
     fn run_body(&mut self) -> Result {
         // The frame's top is `self.ec.sp`, not a local: one fewer value to keep in a register.
+        use crate::interrupt::OPS;
         let (mut code, mut base, mut pc, mut ops): (CodeRef<'p>, usize, usize, &[std::cell::Cell<Op>]);
         // The frame's registers, so that an access does not reload `regs`' pointer and length.
         // Taken again after anything that may grow `regs` or move what is in it (GC): every
@@ -4615,11 +4759,13 @@ impl<'p> Vm<'p> {
                 }
             }};
         }
-        // A comparison of two Fixnums and the `Branch` after it (`Op::OptLtBranch` etc.).
+        // A comparison of two Fixnums and the `Branch` after it (`Op::OptLtBranch` etc.).  `OPS`: a signal
+        // makes these ops slow, and `other_op` runs its handlers.  No other op: between the operands of `x += 1`
+        // and its store CRuby looks for no signal either (docs/interrupts.md).
         macro_rules! cmp_branch {
             ($op:ident, $d:expr, $x:expr, $y:expr, $fix:expr, |$a:ident, $b:ident| $cmp:expr) => {{
                 let ($a, $b) = ($x, $y);
-                if $fix && self.redefined[BinaryOp::$op as usize] & INTEGER_FLAG == 0 {
+                if $fix && OPS.get(BinaryOp::$op as usize) & INTEGER_FLAG as u8 == 0 {
                     let c = $cmp;
                     reg!($d) = Value::bool(c);
                     let Op::Branch(_, t, f) = ops[pc].get() else { unreachable!("no branch after a fused op") };
@@ -4632,14 +4778,14 @@ impl<'p> Vm<'p> {
         macro_rules! fcmp_branch {
             ($op:ident, $d:expr, $x:expr, $y:expr, |$a:ident, $b:ident| $cmp:expr, |$p:ident, $q:ident| $fcmp:expr) => {{
                 let ($a, $b) = ($x, $y);
-                if $a.both_fixnum($b) && self.redefined[BinaryOp::$op as usize] & INTEGER_FLAG == 0 {
+                if $a.both_fixnum($b) && OPS.get(BinaryOp::$op as usize) & INTEGER_FLAG as u8 == 0 {
                     let c = $cmp;
                     reg!($d) = Value::bool(c);
                     let Op::Branch(_, t, f) = ops[pc].get() else { unreachable!("no branch after a fused op") };
                     pc = if c { t } else { f } as usize;
                     continue;
                 }
-                if $a.both_flonum($b) && self.redefined[BinaryOp::$op as usize] & (FLOAT_FLAG | FLOAT_PROFILE_FLAG) == 0 {
+                if $a.both_flonum($b) && OPS.get(BinaryOp::$op as usize) & FLOAT_FLAG as u8 == 0 {
                     let ($p, $q) = ($a.as_flonum(), $b.as_flonum());
                     let c = $fcmp;
                     reg!($d) = Value::bool(c);
@@ -4836,7 +4982,7 @@ impl<'p> Vm<'p> {
                 | Op::NewHash(..) | Op::ConcatArray(..) | Op::ToArray(..) | Op::ArrayElement(..) | Op::ArrayRest(..) | Op::ArrayPost(..)
                 | Op::NewRange(..) | Op::NewRangeExclusive(..) | Op::ConcatStrings(..) | Op::ToS(..) | Op::Intern(..)
                 | Op::GetClassVariable(..) | Op::SetClassVariable(..) | Op::Break(..) | Op::NonlocalReturn(..) | Op::Unreachable
-                | Op::Enter(..) | Op::LoopHead(..) => {}
+                | Op::Enter(..) | Op::LoopHead(..) | Op::CheckInts(_) => {}
             }
             resume!(self.slow_op(&code, base, pc));
         }
@@ -5017,7 +5163,8 @@ impl<'p> Vm<'p> {
         if c.serial == self.serial && c.class == class && c.fast != 0 && let Method::Func(id, owner, mid, cref) = c.method {
             let frame = c.fast as usize;
             let ec = &mut self.ec;
-            if frame <= SMALL_FRAME
+            // (`SMALL_FRAME`; 0 when a signal came: `send_op_full` checks)
+            if c.fast <= crate::interrupt::SMALL.get(0)
                 && ec.frames.len() < MAX_FRAMES
                 && let Some((caller, rest)) = ec.regs.split_at_mut_checked(top)
                 && let Some(callee) = rest.first_chunk_mut::<SMALL_FRAME>()
@@ -5084,7 +5231,7 @@ impl<'p> Vm<'p> {
                 if c.fast == SEND_SYMBOL {
                     let s = self.sites[site as usize];
                     if self.send_symbol(code, base, top, d, r, s) {
-                        return Ok(true);
+                        return if crate::interrupt::pending() { self.run_pushed(base + d as usize) } else { Ok(true) };
                     }
                     return self.send_slow(code, base, top, d, r, class, site);
                 }
@@ -5146,7 +5293,7 @@ impl<'p> Vm<'p> {
                 }
                 let home = self.next_frame();
                 self.ec.frames.push(Frame { func: id, base: top as u32, pc: 0, dst: (base + d as usize) as u32, blk: NO_BLOCK, own: NO_BLOCK, cref, flags: IS_HOME, method: (owner, mid), home });
-                return Ok(true);
+                return if crate::interrupt::pending() { self.run_pushed(base + d as usize) } else { Ok(true) };
             }
         }
         self.send_slow(code, base, top, d, r, class, site)
@@ -5180,7 +5327,7 @@ impl<'p> Vm<'p> {
             }
         }
         if matches!(s.block, SiteBlock::None) && !s.kw && self.is_send(m) && self.send_symbol(code, base, top, d, r, s) {
-            return Ok(true);
+            return if crate::interrupt::pending() { self.run_pushed(base + d as usize) } else { Ok(true) };
         }
         self.call_site(m, r, s.args.get(&code.pool), s.block, NO_BLOCK, base, top, base + d as usize, s.splat, s.kw)
     }
@@ -5243,7 +5390,7 @@ impl<'p> Vm<'p> {
             Op::OptSize(..) => self.opt_size(code, base, top, pc),
             Op::GetConstant(..) => self.get_constant(code, base, top, pc),
             Op::InvokeBlock(.., false) => self.invoke_block_op(code, base, top, pc),
-            Op::Enter(n) if n >= crate::code::ENTER_JIT => self.enter_jit((n - crate::code::ENTER_JIT) as usize),
+            Op::Enter(n) if n >= crate::code::ENTER_JIT && !crate::interrupt::came() => self.enter_jit((n - crate::code::ENTER_JIT) as usize),
             Op::Enter(_) => self.count_op(code, pc),
             Op::ConcatStrings(..) => self.concat_strings(code, base, top, pc),
             Op::ToS(..) => self.op_to_s(code, base, top, pc),
@@ -5443,19 +5590,27 @@ impl<'p> Vm<'p> {
                 };
             }
             Op::OptLtBranch(_, a, b, _) | Op::OptLeBranch(_, a, b, _) | Op::OptGtBranch(_, a, b, _) | Op::OptGeBranch(_, a, b, _) => {
+                self.check_branch()?;
                 return if reg!(a).is_flonum() || reg!(a).is_fixnum() && reg!(b).is_flonum() { self.opt_float(op.unfused(), base, top) } else { self.opt_send(op.unfused(), base, top) };
             }
             Op::OptPlusImm(_, a, _, _) | Op::OptMinusImm(_, a, _, _) | Op::OptLtImm(_, a, _, _) | Op::OptLeImm(_, a, _, _) | Op::OptGtImm(_, a, _, _) | Op::OptGeImm(_, a, _, _) => {
                 return if reg!(a).is_flonum() { self.opt_float(op, base, top) } else { self.opt_send(op, base, top) };
             }
             Op::OptLtImmBranch(_, a, _, _) | Op::OptLeImmBranch(_, a, _, _) | Op::OptGtImmBranch(_, a, _, _) | Op::OptGeImmBranch(_, a, _, _) => {
+                self.check_branch()?;
                 return if reg!(a).is_flonum() { self.opt_float(op.unfused(), base, top) } else { self.opt_send(op.unfused(), base, top) };
             }
             // `==` and `!=` have no Float case: the test of the operands here would cost every other `==` 18 instructions.
             Op::OptEq(..) | Op::OptNeq(..) => return self.opt_str(op, base, top),
             Op::OptEqImm(..) | Op::OptNeqImm(..) | Op::OptAndImm(..) | Op::OptOrImm(..) | Op::OptModImm(..) | Op::OptMod(..) | Op::OptAnd(..) | Op::OptOr(..) | Op::OptGtgt(..) => return self.opt_send(op, base, top),
-            Op::OptEqBranch(..) | Op::OptNeqBranch(..) => return self.opt_str(op.unfused(), base, top),
-            Op::OptEqImmBranch(..) | Op::OptNeqImmBranch(..) => return self.opt_send(op.unfused(), base, top),
+            Op::OptEqBranch(..) | Op::OptNeqBranch(..) => {
+                self.check_branch()?;
+                return self.opt_str(op.unfused(), base, top);
+            }
+            Op::OptEqImmBranch(..) | Op::OptNeqImmBranch(..) => {
+                self.check_branch()?;
+                return self.opt_send(op.unfused(), base, top);
+            }
             Op::OptEqq(d, a, b, s) => {
                 let (r, x) = (reg!(a), reg!(b));
                 match self.eqq(r, x, s.get()) {
@@ -5752,6 +5907,7 @@ impl<'p> Vm<'p> {
             Op::Raise(v) => return Err(self.error_from(reg!(v))),
             Op::Unreachable => unreachable!("{}: reached an unreachable op", code.name),
             Op::Enter(_) | Op::LoopHead(_) => return self.count_op(code, pc),
+            Op::CheckInts(_) => return self.check_ints().map(|()| false),
             Op::Lit(..) | Op::Move(..) | Op::Jump(_) | Op::Branch(..) | Op::BranchNil(..) | Op::Return(_) | Op::Send(..) | Op::GetLocal(..) | Op::SetLocal(..) | Op::OuterEnv(_) | Op::ArgumentMissing(..) => {
                 unreachable!("{op:?} is done by run")
             }

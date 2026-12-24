@@ -1,0 +1,21 @@
+until: 0
+while true: 0
+times: 0
+each: 0
+begin end while: 0
+array: 0
+ivar: 0
+ivar if: 0
+ivar twice: 0
+attr: 0
+succ: 0
+float: 0
+bignum: 0
+argument: 0
+index and value: 0
+reads agree: 0
+reads agree in a branch: 0
+argument and callee: 0
+two arguments: 0
+ternary: 0
+captured local: 0
