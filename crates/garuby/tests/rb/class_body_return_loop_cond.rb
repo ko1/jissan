@@ -55,3 +55,16 @@ t(:f1) { [1, 2, 3, 4].map { |x| (x == 1)..((next :n if x < 3); x == 4) ? :ff : :
 t(:f2) { [1, 2, 3].map { |x| (begin; ((x == 1)..(raise "a" if x == 1; false)) ? :ff : :no; rescue; :r; end) } }
 t(:f3) { [1, 2, 3, 4].map { |x| (x == 1)...(x == 1 || x == 3) ? :ff : :no } }
 t(:f4) { [1, 2, 3, 4].map { |x| (x == 1)..(x == 1 || x == 3) ? :ff : :no } }
+t(:rc1) { begin; begin; raise "a"; rescue Nope; end; rescue NameError => e; e.cause; end }
+class CmQ; def self.const_missing(n) = ($l << $!; StandardError); end
+t(:rc2) { $l = []; begin; raise "a"; rescue CmQ::Zork; end; $l }
+class Q < StandardError; def self.===(e) = ($l << $!; $l.size > 1); end
+t(:rc3) { $l = []; begin; raise "a"; rescue Q; 0; rescue Q => x; [$l, x, $!]; end }
+class Q2 < StandardError; def self.===(e) = raise("z"); end
+t(:rc4) { begin; begin; raise "a"; rescue Q2; end; rescue => e; [e, e.cause]; end }
+t(:rc5) { begin; begin; raise "a"; rescue TypeError; end; rescue => e; [e, e.cause, $!]; end + [$!] }
+t(:rc6) { i = 0; begin; i += 1; raise "a#{i}" if i < 3; [i, $!]; rescue RuntimeError; retry; end }
+t(:rc7) { [1, 2].map { |k| begin; raise "a"; rescue (next k if k == 1; StandardError); $!; end } + [$!] }
+t(:rc8) { begin; raise "a"; rescue TypeError; 1; ensure; $l = [$!]; end rescue [$l, $!] }
+h = {}
+t(:ks) { [[**{}], [1, **{}], [**h], [**nil], [1, *[2], **h], [**{a: 1}], [1, **h, **{b: 2}], [h], [1, a: 2, **h]] }

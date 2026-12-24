@@ -2,7 +2,7 @@
 //! through the same path as `Kernel#puts` (`Vm::out` for stdout).  Only `sync`, `sync=`, `flush`,
 //! `fileno`, `write`, `<<`, `print`, `puts` and `inspect`; no files, pipes or reading.
 
-use crate::builtins::to_s;
+use crate::builtins::{str_at, to_s};
 use crate::insn::intern;
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Args, Method, Result, Vm, err};
@@ -95,6 +95,14 @@ fn define_methods(vm: &mut Vm, io: ClassId) {
             emit(vm, fd, &bytes);
         }
         Ok(Value::fixnum(total as i64).unwrap())
+    });
+    // (`$stdout.putc` found Kernel's private one through `method_missing`, once)
+    vm.def(io, "putc", 1, |vm, a| {
+        let c = vm.arg(&a, 0);
+        let bytes = if c.is_fixnum() { vec![c.as_fixnum() as u8] } else { str_at(vm, &a, 0)?.chars().take(1).collect::<String>().into_bytes() };
+        let s = vm.new_string(bytes);
+        vm.send(vm.recv(&a), intern("write"), &[s], a.top())?;
+        Ok(vm.arg(&a, 0))
     });
     // As rb_io_print: no argument prints `$_`; `$,` goes between, `$\` after.
     vm.def(io, "print", -1, |vm, a| {

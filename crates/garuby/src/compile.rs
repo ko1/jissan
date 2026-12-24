@@ -1996,6 +1996,28 @@ impl<'a> Compiler<'a> {
                 Ok(cx.nil())
             }
             Kind::ArrayNode { elements } => {
+                // `[1, **h]`: no element if `h` is empty
+                if let Some((Node { kind: Kind::KeywordHashNode { elements: kw }, .. }, lead)) = elements.split_last()
+                    && kw.iter().all(|e| matches!(e.kind, Kind::AssocSplatNode { .. }))
+                {
+                    let arr = self.array_of(cx, lead)?;
+                    let h = self.hash_of(cx, kw)?;
+                    let tmp = cx.temp();
+                    cx.b.def_var(tmp, arr);
+                    let empty = self.send(cx, h, intern("empty?"), &[], false, false, BlockArg::None);
+                    let (some, join) = (cx.b.new_block(), cx.b.new_block());
+                    cx.b.branch(empty, join, some);
+                    cx.b.seal(some);
+                    cx.b.switch_to(some);
+                    let list = cx.b.list(&[h]);
+                    let last = cx.ins(|d| Insn::NewArray(d, list));
+                    let all = cx.ins(|d| Insn::ConcatArray(d, arr, last));
+                    cx.b.def_var(tmp, all);
+                    cx.b.jump(join);
+                    cx.b.seal(join);
+                    cx.b.switch_to(join);
+                    return Ok(cx.b.use_var(tmp));
+                }
                 if n.flags & pa::ARRAY_NODE_FLAGS_CONTAINS_SPLAT != 0 {
                     return self.array_of(cx, elements);
                 }
@@ -2953,9 +2975,12 @@ impl<'a> Compiler<'a> {
         if positive { self.cond(cx, pred, then_b, else_b)? } else { self.cond(cx, pred, else_b, then_b)? }
         cx.b.seal(then_b);
         cx.b.seal(else_b);
-        for (blk, body) in [(then_b, then), (else_b, els)] {
+        // The branch that a literal condition never takes is not compiled, as in CRuby
+        // (`yield if false` is no error outside of a method).
+        let known = literal_truth(pred).map(|t| t == positive);
+        for (blk, body, side) in [(then_b, then, true), (else_b, els, false)] {
             cx.b.switch_to(blk);
-            let v = self.opt(cx, body)?;
+            let v = if known == Some(!side) { cx.nil() } else { self.opt(cx, body)? };
             cx.b.def_var(tmp, v);
             cx.b.jump(join);
         }
@@ -3592,6 +3617,69 @@ impl<'a> Compiler<'a> {
         Ok(v)
     }
 
+    /// The `rescue` clauses for `exc`: the value of the one that takes it; if none does, `exc`
+    /// goes on (in the `with_errinfo` of `begin_rescue`, which it leaves first).
+    fn rescue_clauses(&mut self, cx: &mut Cx<'a>, rescue: &'a Node, exc: Value) -> Result<Value> {
+        let (tmp, join) = (cx.temp(), cx.b.new_block());
+        let mut clause = Some(rescue);
+        while let Some(c) = clause {
+            let Kind::RescueNode { exceptions, reference, statements, subsequent } = &c.kind else { return self.unsupported(c, pa::kind_name(&c.kind)) };
+            // The clause takes the exception if `class === exc` for one of its classes.
+            let (hit, miss) = (cx.b.new_block(), cx.b.new_block());
+            let eqq = intern("===");
+            if exceptions.is_empty() {
+                let class = cx.lit(V::class(ClassId::STANDARD_ERROR));
+                let m = self.send_fc(cx, class, eqq, &[exc], true);
+                cx.b.branch(m, hit, miss);
+            }
+            for (i, e) in exceptions.iter().enumerate() {
+                let m = match &e.kind {
+                    Kind::SplatNode { .. } => self.check_match(cx, e, exc, CheckMatchType::Rescue)?,
+                    // (a constant that is no class is not checked: it would cost every `rescue Foo`)
+                    Kind::ConstantReadNode { .. } | Kind::ConstantPathNode { .. } => {
+                        let class = self.expr(cx, e)?;
+                        self.send_fc(cx, class, eqq, &[exc], true)
+                    }
+                    _ => {
+                        let class = self.expr(cx, e)?;
+                        let list = cx.b.list(&[class]);
+                        let pattern = cx.ins(|d| Insn::NewArray(d, list));
+                        cx.ins(|dst| Insn::CheckMatch { dst, target: exc, pattern, kind: CheckMatchType::Rescue })
+                    }
+                };
+                if i + 1 == exceptions.len() {
+                    cx.b.branch(m, hit, miss);
+                } else {
+                    let next = cx.b.new_block();
+                    cx.b.branch(m, hit, next);
+                    cx.b.seal(next);
+                    cx.b.switch_to(next);
+                }
+            }
+            cx.b.seal(hit);
+            cx.b.seal(miss);
+            cx.b.switch_to(hit);
+            if let Some(r) = reference.as_deref() {
+                self.assign_target(cx, r, exc)?;
+            }
+            let v = self.opt(cx, statements.as_deref())?;
+            cx.b.def_var(tmp, v);
+            cx.b.jump(join);
+            cx.b.switch_to(miss);
+            clause = subsequent.as_deref();
+        }
+        // No clause took it: out of the `with_errinfo`, and on.
+        let keep = cx.ensures.len() - 1;
+        let handlers = cx.ensures[keep].handlers;
+        self.run_ensures(cx, keep)?;
+        let inner = cx.handlers.split_off(handlers);
+        cx.reraise(exc);
+        cx.handlers.extend(inner);
+        cx.b.seal(join);
+        cx.b.switch_to(join);
+        Ok(cx.b.use_var(tmp))
+    }
+
     fn begin_rescue(&mut self, cx: &mut Cx<'a>, body: Option<&'a Node>, rescue: Option<&'a Node>, els: Option<&'a Node>) -> Result<Value> {
         let Some(rescue) = rescue else { return self.opt(cx, body) };
         let tmp = cx.temp();
@@ -3632,52 +3720,10 @@ impl<'a> Compiler<'a> {
             }
             listed = subsequent.as_deref();
         }
-        let mut clause = Some(rescue);
-        while let Some(c) = clause {
-            let Kind::RescueNode { exceptions, reference, statements, subsequent } = &c.kind else { return self.unsupported(c, pa::kind_name(&c.kind)) };
-            // The clause takes the exception if `class === exc` for one of its classes.
-            let (hit, miss) = (cx.b.new_block(), cx.b.new_block());
-            let eqq = intern("===");
-            if exceptions.is_empty() {
-                let class = cx.lit(V::class(ClassId::STANDARD_ERROR));
-                let m = self.send_fc(cx, class, eqq, &[exc], true);
-                cx.b.branch(m, hit, miss);
-            }
-            for (i, e) in exceptions.iter().enumerate() {
-                let m = if matches!(e.kind, Kind::SplatNode { .. }) {
-                    self.with_errinfo(cx, exc, |this, cx| this.check_match(cx, e, exc, CheckMatchType::Rescue))?
-                } else if !matches!(e.kind, Kind::ConstantReadNode { .. } | Kind::ConstantPathNode { .. }) {
-                    // It may be no class (a TypeError).
-                    let class = self.with_errinfo(cx, exc, |this, cx| this.expr(cx, e))?;
-                    let list = cx.b.list(&[class]);
-                    let pattern = cx.ins(|d| Insn::NewArray(d, list));
-                    cx.ins(|dst| Insn::CheckMatch { dst, target: exc, pattern, kind: CheckMatchType::Rescue })
-                } else {
-                    let class = self.expr(cx, e)?;
-                    self.send_fc(cx, class, eqq, &[exc], true)
-                };
-                if i + 1 == exceptions.len() {
-                    cx.b.branch(m, hit, miss);
-                } else {
-                    let next = cx.b.new_block();
-                    cx.b.branch(m, hit, next);
-                    cx.b.seal(next);
-                    cx.b.switch_to(next);
-                }
-            }
-            cx.b.seal(hit);
-            cx.b.seal(miss);
-            cx.b.switch_to(hit);
-            if let Some(r) = reference.as_deref() {
-                self.assign_target(cx, r, exc)?;
-            }
-            let v = self.with_errinfo(cx, exc, |this, cx| this.opt(cx, statements.as_deref()))?;
-            cx.b.def_var(tmp, v);
-            cx.b.jump(join);
-            cx.b.switch_to(miss);
-            clause = subsequent.as_deref();
-        }
-        cx.reraise(exc); // no clause took it
+        // `$!` is the exception from here: the expressions and the `===` of the classes see it too.
+        let v = self.with_errinfo(cx, exc, |this, cx| this.rescue_clauses(cx, rescue, exc))?;
+        cx.b.def_var(tmp, v);
+        cx.b.jump(join);
         cx.retry = outer_retry;
         cx.b.seal(start);
         cx.b.seal(join);
@@ -3721,6 +3767,18 @@ fn param_names(params: &[Param]) -> Vec<Cst> {
         }
     }
     out
+}
+
+/// Whether the condition `n` is true, if it is a literal (CRuby's pm_static_literal_p).
+fn literal_truth(n: &Node) -> Option<bool> {
+    match &n.kind {
+        Kind::FalseNode | Kind::NilNode => Some(false),
+        Kind::TrueNode | Kind::IntegerNode { .. } | Kind::FloatNode { .. } | Kind::StringNode { .. } | Kind::SymbolNode { .. } => Some(true),
+        Kind::ArrayNode { elements } if elements.iter().all(|e| literal_truth(e).is_some()) => Some(true),
+        Kind::ParenthesesNode { body: Some(b) } => literal_truth(b),
+        Kind::StatementsNode { body } => literal_truth(body.last()?),
+        _ => None,
+    }
 }
 
 /// `n` has a `redo` anywhere.

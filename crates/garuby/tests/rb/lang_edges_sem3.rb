@@ -1,6 +1,6 @@
 # Found by ruby/spec's language files: `**nil`, `_` twice and super, blocks with keywords and one Array,
 # defined? and respond_to_missing?, rescue of no class, to_ary through respond_to?, private constants.
-def t(n) = (r = begin; yield; rescue Exception => e; [e.class, e.message.lines.first.chomp]; end; puts "#{n}: #{r.inspect}".gsub(/0x\h+/, "XX"))
+def t(n) = (r = begin; yield; rescue Exception => e; [e.class, e.message.lines.first.chomp]; end; puts "#{n}: #{r.inspect}".gsub(/0x\h+/, "XX").gsub(%r{/\S*/(?=lang_edges)}, ""))
 @iv = 1; $gv = 1; lv = 1
 t(:frz) { [defined?(self), defined?(nil), defined?([1]), defined?(@iv), defined?($gv), defined?(lv), defined?(String), defined?(puts), defined?(a = 1), defined?(1.to_s)].map(&:frozen?) }
 def kw(*a, **k) = [a, k]

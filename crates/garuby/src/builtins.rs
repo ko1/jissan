@@ -3242,6 +3242,14 @@ fn tally_up(vm: &mut Vm, a: Args) -> Result {
 /// The natives of ext.rb: byte-wise substring search (`__bindex(sub, from)` first at or after `from`,
 /// `__brindex(sub, from)` last starting at or before `from`) and the codepoint of the first character.
 pub(crate) fn ext_natives(vm: &mut Vm) {
+    // rb_check_array_type
+    vm.def_private(ClassId::KERNEL, "__check_array_type", 1, |vm, a| {
+        let x = vm.arg(&a, 0);
+        if vm.array(x).is_some() {
+            return Ok(x);
+        }
+        Ok(vm.check_array_type(x, a.top())?.unwrap_or(Value::NIL))
+    });
     let e = const_class(vm, ClassId::OBJECT, "Enumerable").unwrap();
     vm.def_private(e, "__tally_up", 2, tally_up);
     // Integer#pow(e, m) (not by the operators: the program may redefine them).

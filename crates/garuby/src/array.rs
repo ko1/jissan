@@ -1140,7 +1140,14 @@ fn flatten_depth(vm: &mut Vm, a: &Args) -> Result<i64> {
     if a.argc > 1 {
         return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
     }
-    if a.argc == 0 || vm.arg(a, 0) == Value::NIL { Ok(-1) } else { int_at(vm, a, 0) }
+    if a.argc == 0 || vm.arg(a, 0) == Value::NIL { Ok(-1) } else {
+        let n = int_at(vm, a, 0)?;
+        // NUM2INT
+        if i32::try_from(n).is_err() {
+            return err(ClassId::RANGE_ERROR, format!("integer {n} too {} to convert to 'int'", if n > 0 { "big" } else { "small" }));
+        }
+        Ok(n)
+    }
 }
 
 /// The receiver flattened to `depth` (CRuby's flatten), and for `bang` whether an element of the
@@ -2387,7 +2394,7 @@ fn range(vm: &mut Vm) {
         if (bs.is_some() && e == Value::NIL) || (es.is_some() && b == Value::NIL) {
             return err(ClassId::TYPE_ERROR, "cannot determine inclusion in beginless/endless ranges");
         }
-        let (Some(bl), Some(el)) = (bs, es) else { return vm.send(vm.recv(&a), intern("cover?"), &[vm.arg(&a, 0)], a.top()) };
+        let (Some(bl), Some(el)) = (bs, es) else { return cover(vm, a) };
         let Some(x) = crate::builtins::check_string_arg(vm, &a, 0)? else { return Ok(Value::FALSE) };
         let bytes = vm.string_bytes(x).unwrap();
         let (b, e, excl) = range_parts(vm, vm.recv(&a));

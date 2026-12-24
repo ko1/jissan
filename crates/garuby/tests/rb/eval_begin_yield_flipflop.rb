@@ -1,5 +1,5 @@
 # BEGIN { }, a yield outside of a method, and flip-flops in the code of an eval.
-def t(n) = (r = begin; yield; rescue Exception => e; [e.class, e.message.lines.last.chomp]; end; puts "#{n}: #{r.inspect}")
+def t(n) = (r = begin; yield; rescue Exception => e; [e.class, e.message.lines.last.chomp]; end; puts "#{n}: #{r.inspect}".gsub(%r{/\S*/(?=eval_begin)}, ""))
 t(1) { eval("BEGIN { $x = 1 }; $x") }
 t(2) { eval("$x = 5; BEGIN { $x = 1 }; $x") }
 t(3) { eval("y = $x; BEGIN { zz = 3 }; [zz, y]") }

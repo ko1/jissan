@@ -166,7 +166,7 @@
 1 builtins.rs caller: `lines` new_array
 1 builtins.rs caller: `r` new_string
 1 builtins.rs check_funcall: `call` call
-1 builtins.rs check_funcall: `recv` (param impl Fn(&Vm) -> Value) -> 3645 send -> use 3646
+1 builtins.rs check_funcall: `recv` (param impl Fn(&Vm) -> Value) -> 3653 send -> use 3654
 1 builtins.rs class_method_visibility: `meta` set_visibility
 1 builtins.rs classes: `class` new_array
 1 builtins.rs classes: `inherit` load_ext_for
@@ -495,7 +495,7 @@
 1 random.rs define: `len` limited
 1 random.rs define: `s` limited
 2 random.rs define: `s` shuffle_swaps
-1 random.rs define_class: `rsc` int_at
+1 random.rs define_class: `rsc` to_int_at
 1 random.rs kernel_rand: `s` rand_range
 1 random.rs kernel_rand: `v` send
 1 random.rs rand_range: `b` limited

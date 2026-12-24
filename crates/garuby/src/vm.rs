@@ -1995,8 +1995,12 @@ impl<'p> Vm<'p> {
                     self.classes[c.0 as usize].prepends.iter().filter_map(|p| list.iter().position(|x| x == p)).filter(|&j| j < i).min().unwrap_or(i)
                 };
                 if let Some(i) = kc.includes.iter().position(|&x| x == c) {
+                    // (an `include` that `k` has already from there on is not passed on: rb_include_module)
+                    if !prepend && (kc.includes[i..].contains(&m) || kc.superclass.is_some_and(|s| self.subclass_of(s, m))) {
+                        continue;
+                    }
                     let at = at(&kc.includes, i);
-                    self.insert_mixins(k, &chain, at, false, false);
+                    self.insert_mixins(k, &chain, at, false, !prepend);
                 } else if let Some(i) = kc.prepends.iter().position(|&x| x == c) {
                     let at = at(&kc.prepends, i);
                     self.insert_mixins(k, &chain, at, true, false);
@@ -2017,9 +2021,9 @@ impl<'p> Vm<'p> {
     }
 
     /// Inserts `chain` into the includes (prepends) of `c` from the index `at`.  `search_super`
-    /// (an `include` into `c` itself): a module `c`'s superclasses have is skipped; not for what
-    /// is passed on from a module (CRuby's include_modules_at: it then looks no further than
-    /// `c`'s own prepends).
+    /// (an `include`): a module `c`'s superclasses have is skipped; not for a `prepend` that is
+    /// passed on from a module (CRuby's include_modules_at: it then looks no further than `c`'s
+    /// own prepends).
     fn insert_mixins(&mut self, c: ClassId, chain: &[ClassId], mut at: usize, prepend: bool, search_super: bool) {
         let sup = self.classes[c.0 as usize].superclass;
         let in_supers = |vm: &Self, x: ClassId| sup.is_some_and(|s| vm.subclass_of(s, x));
@@ -5669,7 +5673,7 @@ impl<'p> Vm<'p> {
     fn check_conversion(&mut self, x: Value, name: &str, top: usize) -> Result<Option<Value>> {
         let builtin = |vm: &Self, name: &str| matches!(vm.lookup(vm.class_of(x), intern(name)), None | Some(Method::Builtin(..)));
         let m = self.lookup(self.class_of(x), intern(name));
-        if builtin(self, if m.is_some() { "respond_to?" } else { "method_missing" }) {
+        if builtin(self, "respond_to?") && (m.is_some() || builtin(self, "method_missing")) {
             return m.map(|m| self.call(m, x, &[], NO_BLOCK, top)).transpose();
         }
         let r = self.push_root(x);
@@ -5954,7 +5958,12 @@ impl<'p> Vm<'p> {
         if self.heap.due(Heap::RANGE_BYTES) {
             self.collect(class, &mut ends);
         }
-        self.heap.new_range(class, ends[0], ends[1], excl)
+        let r = self.heap.new_range(class, ends[0], ends[1], excl);
+        if class != ClassId::RANGE {
+            // (only Range itself makes frozen ones: range_initialize)
+            self.heap.set_shape(r, self.heap.shape(r) & !crate::shape::FROZEN);
+        }
+        r
     }
 
     /// An environment of `n` variables (nil) inside `parent`.
