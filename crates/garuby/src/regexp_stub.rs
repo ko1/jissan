@@ -6,7 +6,7 @@
 //! `( ) (?: ) (?<n> ) (?= ) (?! ) (?i-mx: ) (?i)`, `|`, `* + ? {n,m}` and the lazy forms,
 //! backreferences `\1`, flags `i m x`.  Not supported (NotImplementedError when the Regexp is
 //! made, not when the file is compiled): lookbehind, atomic and possessive, `\p{..}`, `\k<n>`,
-//! nested classes, `&&`.  Strings are matched as UTF-8 (bytes that are not are single chars).
+//! nested classes, `&&`.  A String is matched in its encoding (docs/encoding.md), a broken one never.
 //!
 //! `$~` is per method frame (`Vm::matches`, docs/frames.md 1.3).
 //!
@@ -14,7 +14,10 @@
 //! cached by source and flags) through `Regexp.new`; positions are in characters but computed by
 //! counting.
 
+use crate::enc::{self, CR_ASCII, CR_UNKNOWN, Enc, RAW, Str, Tag};
 use crate::insn::{Sym, intern};
+use crate::strings::{Own, own, own_arg};
+use crate::vm_str::Builder;
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Args, Builtin, Result, Vm, err};
 use std::collections::HashMap;
@@ -23,6 +26,12 @@ use std::sync::Arc;
 pub const IGNORECASE: u8 = 1;
 pub const EXTENDED: u8 = 2;
 pub const MULTILINE: u8 = 4;
+/// It matches Strings of its own encoding, and ASCII ones, only.
+pub const FIXED: u8 = 16;
+/// `/../n`
+pub const NOENC: u8 = 32;
+/// Of a literal with an interpolation: what is wrong with its bytes is an ArgumentError (compile.rs).
+pub const DYNAMIC: u8 = 64;
 
 // ---------------------------------------------------------------- the engine
 
@@ -112,33 +121,31 @@ thread_local! {
     static STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-fn decode(s: &[u8], pos: usize) -> Option<(char, usize)> {
-    let b = *s.get(pos)?;
-    if b < 0x80 {
-        return Some((b as char, 1));
-    }
-    let len = match b {
-        0xc0..=0xdf => 2,
-        0xe0..=0xef => 3,
-        0xf0..=0xf7 => 4,
-        _ => return Some((char::REPLACEMENT_CHARACTER, 1)),
-    };
-    match s.get(pos..pos + len).and_then(|w| std::str::from_utf8(w).ok()).and_then(|t| t.chars().next()) {
-        Some(c) => Some((c, len)),
-        None => Some((char::REPLACEMENT_CHARACTER, 1)),
-    }
+/// What is matched: the bytes and how they are characters (BINARY for an ASCII text).
+#[derive(Clone, Copy)]
+struct Sub<'a> {
+    b: &'a [u8],
+    e: Enc,
 }
 
-fn prev_char(s: &[u8], pos: usize) -> Option<char> {
-    if pos == 0 {
-        return None;
+/// The engine's characters are `char`s: a character of an encoding that is not Unicode's is one of
+/// an unassigned plane (none is in a class, or has a case).
+fn other_char(c: u32) -> char { char::from_u32(if c <= 0xffff { 0x40000 + c } else { 0x50000 + (c & 0xffff) }).unwrap_or(char::REPLACEMENT_CHARACTER) }
+
+#[inline]
+fn decode(s: Sub, pos: usize) -> Option<(char, usize)> {
+    let b = *s.b.get(pos)?;
+    if b < 0x80 && s.e.ascii_compat() {
+        return Some((b as char, 1));
     }
-    let mut st = pos - 1;
-    while st > 0 && pos - st < 4 && s[st] & 0xc0 == 0x80 {
-        st -= 1;
+    let (c, n) = s.e.char_at(&s.b[pos..])?;
+    if c & RAW != 0 {
+        return Some((char::REPLACEMENT_CHARACTER, 1));
     }
-    decode(s, st).map(|c| c.0)
+    Some((if s.e.unicode() { char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER) } else { other_char(c) }, n))
 }
+
+fn prev_char(s: Sub, pos: usize) -> Option<char> { if pos == 0 { None } else { decode(s, s.e.head(s.b, pos - 1)).map(|c| c.0) } }
 
 fn fold(c: char) -> char {
     if c.is_ascii() {
@@ -165,7 +172,7 @@ fn is_space(c: char) -> bool { matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' |
 fn posix(name: &str, c: char) -> bool {
     match name {
         "alpha" => c.is_alphabetic(),
-        "digit" => c.is_ascii_digit(),
+        "digit" => enc::uni::digit(c as u32),
         "alnum" => c.is_alphanumeric(),
         "upper" => c.is_uppercase(),
         "lower" => c.is_lowercase(),
@@ -175,8 +182,8 @@ fn posix(name: &str, c: char) -> bool {
         "word" => is_word(c),
         "blank" => c == ' ' || c == '\t',
         "cntrl" => c.is_control(),
-        "print" => !c.is_control(),
-        "graph" => !c.is_control() && !c.is_whitespace(),
+        "print" => enc::uni::print(c as u32),
+        "graph" => enc::uni::print(c as u32) && !c.is_whitespace(),
         _ => false,
     }
 }
@@ -186,7 +193,8 @@ impl ClassSet {
         self.items.iter().any(|it| match *it {
             ClassItem::Range(a, b) => a <= c && c <= b,
             ClassItem::Digit(n) => c.is_ascii_digit() != n,
-            ClassItem::Word(n) => is_word(c) != n,
+            // (ASCII only, unlike `[[:word:]]` and `\\b`)
+            ClassItem::Word(n) => (c == '_' || c.is_ascii_alphanumeric()) != n,
             ClassItem::Space(n) => is_space(c) != n,
             ClassItem::Hex(n) => c.is_ascii_hexdigit() != n,
             ClassItem::Posix(name, n) => posix(name, c) != n,
@@ -714,9 +722,9 @@ enum Bt {
 }
 
 impl Prog {
-    fn compile(src: &[u8], flags: u8) -> PResult<Prog> {
-        let text = String::from_utf8_lossy(src);
-        let p: Vec<char> = text.chars().collect();
+    fn compile(src: &[u8], e: Enc, flags: u8) -> PResult<Prog> {
+        let (sub, mut i) = (Sub { b: src, e }, 0);
+        let p: Vec<char> = std::iter::from_fn(|| decode(sub, i).map(|(c, n)| { i += n; c })).collect();
         let named = p.windows(3).enumerate().any(|(k, w)| {
             w[0] == '(' && w[1] == '?' && (w[2] == '\'' || (w[2] == '<' && !matches!(p.get(k + 3), Some('=') | Some('!'))))
         });
@@ -734,7 +742,8 @@ impl Prog {
         Ok(Prog { insts: em.insts, ncap, nregs: 2 * ncap + em.nslots, names: ps.names })
     }
 
-    fn run(&self, s: &[u8], pc0: usize, pos0: usize, regs: &mut [usize]) -> Option<usize> {
+    fn run(&self, sub: Sub, pc0: usize, pos0: usize, regs: &mut [usize]) -> Option<usize> {
+        let s = sub.b;
         let mut stack: Vec<Bt> = Vec::new();
         let (mut pc, mut pos) = (pc0, pos0);
         loop {
@@ -746,7 +755,7 @@ impl Prog {
                 return None;
             }
             let ok = match &self.insts[pc] {
-                Inst::Char(c, ic) => match decode(s, pos) {
+                Inst::Char(c, ic) => match decode(sub, pos) {
                     Some((x, l)) if (if *ic { fold(x) } else { x }) == *c => {
                         pos += l;
                         pc += 1;
@@ -754,7 +763,7 @@ impl Prog {
                     }
                     _ => false,
                 },
-                Inst::Any(m) => match decode(s, pos) {
+                Inst::Any(m) => match decode(sub, pos) {
                     Some((x, l)) if *m || x != '\n' => {
                         pos += l;
                         pc += 1;
@@ -762,7 +771,7 @@ impl Prog {
                     }
                     _ => false,
                 },
-                Inst::Class(set) => match decode(s, pos) {
+                Inst::Class(set) => match decode(sub, pos) {
                     Some((x, l)) if set.matches(x) => {
                         pos += l;
                         pc += 1;
@@ -777,8 +786,8 @@ impl Prog {
                 Inst::StrEnd => (pos == s.len()).then(|| pc += 1).is_some(),
                 Inst::StrEndNl => (pos == s.len() || (pos + 1 == s.len() && s[pos] == b'\n')).then(|| pc += 1).is_some(),
                 Inst::WordB | Inst::NotWordB => {
-                    let a = prev_char(s, pos).is_some_and(is_word);
-                    let b = decode(s, pos).is_some_and(|c| is_word(c.0));
+                    let a = prev_char(sub, pos).is_some_and(is_word);
+                    let b = decode(sub, pos).is_some_and(|c| is_word(c.0));
                     ((a != b) == matches!(self.insts[pc], Inst::WordB)).then(|| pc += 1).is_some()
                 }
                 Inst::Split(a, b) => {
@@ -802,26 +811,26 @@ impl Prog {
                     if a == UNSET || b == UNSET || a > b {
                         false
                     } else {
-                        let sub = &s[a..b];
+                        let group = &s[a..b];
                         let hit = if *ic {
-                            let (x, y) = (String::from_utf8_lossy(sub).to_lowercase(), s.get(pos..pos + sub.len()).map(|t| String::from_utf8_lossy(t).to_lowercase()));
+                            let (x, y) = (String::from_utf8_lossy(group).to_lowercase(), s.get(pos..pos + group.len()).map(|t| String::from_utf8_lossy(t).to_lowercase()));
                             y.is_some_and(|y| x == y)
                         } else {
-                            s.get(pos..pos + sub.len()) == Some(sub)
+                            s.get(pos..pos + group.len()) == Some(group)
                         };
                         if hit {
-                            pos += sub.len();
+                            pos += group.len();
                             pc += 1;
                         }
                         hit
                     }
                 }
                 Inst::Look { neg, end } => {
-                    let mut sub = regs.to_vec();
-                    let found = self.run(s, pc + 1, pos, &mut sub).is_some();
+                    let mut inner = regs.to_vec();
+                    let found = self.run(sub, pc + 1, pos, &mut inner).is_some();
                     if found != *neg {
                         if found {
-                            for (k, v) in sub.iter().enumerate() {
+                            for (k, v) in inner.iter().enumerate() {
                                 if regs[k] != *v {
                                     stack.push(Bt::Restore(k, regs[k]));
                                     regs[k] = *v;
@@ -854,7 +863,7 @@ impl Prog {
 
     /// `search`, but a pattern that runs over the step limit is a RegexpError (CRuby has none,
     /// but this engine is exponential where Onigmo's optimizations are not).
-    pub fn search_checked(&self, s: &[u8], from: usize) -> Result<Option<Vec<Option<(usize, usize)>>>> {
+    fn search_checked(&self, s: Sub, from: usize) -> Result<Option<Vec<Option<(usize, usize)>>>> {
         self.checked(|p| p.search(s, from))
     }
 
@@ -868,7 +877,7 @@ impl Prog {
     }
 
     /// The match that starts at byte `st`.
-    fn match_at(&self, s: &[u8], st: usize) -> Option<Vec<Option<(usize, usize)>>> {
+    fn match_at(&self, s: Sub, st: usize) -> Option<Vec<Option<(usize, usize)>>> {
         let mut regs = vec![UNSET; self.nregs];
         self.run(s, 0, st, &mut regs)?;
         Some(self.caps(&regs))
@@ -877,15 +886,11 @@ impl Prog {
     fn caps(&self, regs: &[usize]) -> Vec<Option<(usize, usize)>> { (0..self.ncap).map(|k| (regs[2 * k] != UNSET && regs[2 * k + 1] != UNSET).then(|| (regs[2 * k], regs[2 * k + 1]))).collect() }
 
     /// The first match at or after byte `from`: (start, end) of the whole match and of each group.
-    pub fn search(&self, s: &[u8], from: usize) -> Option<Vec<Option<(usize, usize)>>> {
+    fn search(&self, s: Sub, from: usize) -> Option<Vec<Option<(usize, usize)>>> {
         let anchored = matches!(self.insts.get(1), Some(Inst::StrStart));
         let mut regs = vec![UNSET; self.nregs];
         let mut st = from;
-        while st <= s.len() {
-            if st < s.len() && s[st] & 0xc0 == 0x80 && st > from {
-                st += 1;
-                continue;
-            }
+        while st <= s.b.len() {
             regs.fill(UNSET);
             if self.run(s, 0, st, &mut regs).is_some() {
                 return Some(self.caps(&regs));
@@ -893,7 +898,7 @@ impl Prog {
             if anchored {
                 break;
             }
-            st += 1;
+            st += if st < s.b.len() { s.e.step(&s.b[st..]) } else { 1 };
         }
         None
     }
@@ -902,13 +907,31 @@ impl Prog {
 // ---------------------------------------------------------------- the objects
 
 pub struct RegexpData {
+    /// In the encoding `enc`.
     pub source: Vec<u8>,
+    /// The options, `FIXED` and `NOENC` too.
     pub flags: u8,
+    pub enc: Enc,
     prog: Arc<Prog>,
+}
+
+/// A Regexp out of the heap.
+#[derive(Clone)]
+struct Re {
+    prog: Arc<Prog>,
+    enc: Enc,
+    flags: u8,
+}
+
+/// What `sub`, `scan` and the others look for: a Regexp, or a String as it is.
+enum Pat {
+    Re(Re),
+    Str(Own),
 }
 
 pub struct MatchDataData {
     string: Vec<u8>,
+    tag: Tag,
     caps: Vec<Option<(usize, usize)>>,
     names: Arc<Prog>,
 }
@@ -917,6 +940,9 @@ impl RegexpData {
     pub fn bytes(&self) -> usize { self.source.capacity() }
 }
 impl MatchDataData {
+    fn new(s: Str, caps: Vec<Option<(usize, usize)>>, prog: &Arc<Prog>) -> Self { MatchDataData { string: s.b.to_vec(), tag: s.tag, caps, names: prog.clone() } }
+    fn chars_to(&self, byte: usize) -> usize { Str { b: &self.string[..byte], tag: self.tag.part() }.count() }
+    fn part(&self, x: usize, y: usize) -> Str<'_> { Str { b: &self.string[x..y], tag: self.tag.part() } }
     pub fn bytes(&self) -> usize { self.string.capacity() + self.caps.capacity() * size_of::<Option<(usize, usize)>>() }
 }
 
@@ -928,31 +954,251 @@ impl std::fmt::Debug for MatchDataData {
 }
 
 thread_local! {
-    static CACHE: std::cell::RefCell<HashMap<(Vec<u8>, u8), Arc<Prog>>> = std::cell::RefCell::new(HashMap::new());
+    static CACHE: std::cell::RefCell<HashMap<(Vec<u8>, Enc, u8), Compiled>> = std::cell::RefCell::new(HashMap::new());
 }
 
-fn compile_cached(src: &[u8], flags: u8) -> Result<Arc<Prog>> {
-    if let Some(p) = CACHE.with(|c| c.borrow().get(&(src.to_vec(), flags)).cloned()) {
-        return Ok(p);
-    }
-    match Prog::compile(src, flags) {
-        Ok(p) => {
-            let p = Arc::new(p);
-            CACHE.with(|c| c.borrow_mut().insert((src.to_vec(), flags), p.clone()));
-            Ok(p)
+/// The program, the encoding of the Regexp and its flags.
+type Compiled = (Arc<Prog>, Enc, u8);
+
+fn compile_cached(src: Str, flags: u8) -> Result<Re> {
+    let (dynamic, flags) = (flags & DYNAMIC != 0, flags & !DYNAMIC);
+    let key = (src.b.to_vec(), src.enc(), flags);
+    let hit = CACHE.with(|c| c.borrow().get(&key).cloned());
+    let (prog, enc, flags) = match hit {
+        Some(c) => c,
+        None => match initialize(src, flags) {
+            Ok(c) => {
+                CACHE.with(|t| t.borrow_mut().insert(key, c.clone()));
+                c
+            }
+            Err(e) => {
+                let shown = String::from_utf8(expr_bytes(src, Enc::UTF8)).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+                return match e {
+                    ParseError::Syntax(m) if dynamic && preprocess(src.b, src.enc()).is_err() => err(ClassId::ARGUMENT_ERROR, m),
+                    ParseError::Syntax(m) => err(ClassId::REGEXP_ERROR, format!("{m}: /{shown}/")),
+                    ParseError::Unsupported(m) => err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Regexp stopgap does not support {m}: /{shown}/")),
+                };
+            }
+        },
+    };
+    Ok(Re { prog, enc, flags })
+}
+
+/// `rb_reg_initialize_str`: the encoding a Regexp of `src` has, from what is in it.
+fn initialize(src: Str, flags: u8) -> PResult<Compiled> {
+    let mut e = src.enc();
+    if flags & NOENC != 0 && e != Enc::BINARY {
+        if !src.is_ascii() {
+            return syntax("/.../n has a non escaped non ASCII character in non ASCII-8BIT script");
         }
-        Err(ParseError::Syntax(m)) => err(ClassId::REGEXP_ERROR, format!("{m}: /{}/", String::from_utf8_lossy(src))),
-        Err(ParseError::Unsupported(m)) => err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Regexp stopgap does not support {m}: /{}/", String::from_utf8_lossy(src))),
+        e = Enc::BINARY;
+    }
+    if e.dummy() {
+        return syntax("can't make regexp with dummy encoding");
+    }
+    let (text, fixed) = preprocess(src.b, e)?;
+    let mut flags = flags;
+    match fixed {
+        Some(f) => {
+            if f != e && flags & FIXED != 0 || f != Enc::BINARY && flags & NOENC != 0 {
+                return syntax("incompatible character encoding");
+            }
+            if f != Enc::BINARY {
+                e = f;
+            }
+            flags |= FIXED;
+        }
+        None if flags & FIXED == 0 => e = Enc::US_ASCII,
+        None => {}
+    }
+    Ok((Arc::new(Prog::compile(&text, e, flags)?), e, flags))
+}
+
+/// `rb_reg_preprocess`: the escapes that stand for characters over 127 (`\xE3\x81\x82`, `\u3042`)
+/// become those, and the encoding that fixes the Regexp's, if there is one.
+fn preprocess(s: &[u8], e: Enc) -> PResult<(Vec<u8>, Option<Enc>)> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut fixed = if e.ascii_compat() { None } else { Some(e) };
+    let mut fix = |to: Enc, m: &str| -> PResult<()> { if *fixed.get_or_insert(to) == to { Ok(()) } else { syntax(m) } };
+    let hex = |at: usize, max: usize| s[at.min(s.len())..].iter().take(max).take_while(|c| c.is_ascii_hexdigit()).count();
+    let num = |x: &[u8], r: u32| u32::from_str_radix(std::str::from_utf8(x).unwrap_or(""), r).unwrap_or(u32::MAX);
+    // A `\xHH` or `\OOO` at `at`: the byte and what is after it.
+    let byte = |at: usize| -> Option<(u8, usize)> {
+        if s.get(at) != Some(&b'\\') {
+            return None;
+        }
+        match s.get(at + 1)? {
+            b'x' => { let n = hex(at + 2, 2); (n > 0).then(|| (num(&s[at + 2..at + 2 + n], 16) as u8, at + 2 + n)) }
+            b'0'..=b'7' => { let n = s[at + 1..].iter().take(3).take_while(|c| matches!(c, b'0'..=b'7')).count(); Some((num(&s[at + 1..at + 1 + n], 8) as u8, at + 1 + n)) }
+            _ => None,
+        }
+    };
+    let mut i = 0;
+    while i < s.len() {
+        let Some(n) = e.precise_len(&s[i..]) else { return syntax("invalid multibyte character") };
+        if n > 1 || s[i] >= 0x80 {
+            fix(e, "non ASCII character in UTF-8 regexp")?;
+            out.extend_from_slice(&s[i..i + n]);
+            i += n;
+            continue;
+        }
+        if s[i] != b'\\' || i + 1 == s.len() {
+            out.push(s[i]);
+            i += 1;
+            continue;
+        }
+        match s[i + 1] {
+            b'x' | b'0'..=b'7' if e != Enc::US_ASCII && byte(i).is_some_and(|b| b.0 >= 0x80) => {
+                let (mut c, mut at) = (Vec::new(), i);
+                while c.len() < 6 && e.precise_len(&c).is_none() {
+                    let Some((b, next)) = byte(at) else { return syntax(if at == s.len() || c.is_empty() { "too short escape sequence" } else { "invalid multibyte escape" }) };
+                    c.push(b);
+                    at = next;
+                }
+                if e.precise_len(&c) != Some(c.len()) {
+                    return syntax("invalid multibyte escape");
+                }
+                fix(e, "escaped non ASCII character in UTF-8 regexp")?;
+                out.extend_from_slice(&c);
+                i = at;
+            }
+            b'u' => {
+                let mut put = |c: u32| -> PResult<()> {
+                    if c > 0x10ffff {
+                        return syntax("invalid Unicode range");
+                    }
+                    if c < 0x80 {
+                        out.extend_from_slice(format!("\\x{c:02X}").as_bytes());
+                        return Ok(());
+                    }
+                    if Enc::UTF8.encode(c, &mut out).is_err() {
+                        return syntax("invalid Unicode range");
+                    }
+                    fix(Enc::UTF8, "UTF-8 character in non UTF-8 regexp")
+                };
+                if s.get(i + 2) == Some(&b'{') {
+                    let mut at = i + 3;
+                    let mut any = false;
+                    loop {
+                        at += s[at..].iter().take_while(|c| matches!(c, b' ' | b'\t' | b'\n')).count();
+                        let n = hex(at, 8);
+                        if n == 0 {
+                            break;
+                        }
+                        any = true;
+                        put(num(&s[at..at + n], 16))?;
+                        at += n;
+                    }
+                    if !any || s.get(at) != Some(&b'}') {
+                        return syntax("invalid Unicode list");
+                    }
+                    i = at + 1;
+                } else {
+                    if hex(i + 2, 4) != 4 {
+                        return syntax("invalid Unicode escape");
+                    }
+                    put(num(&s[i + 2..i + 6], 16))?;
+                    i += 6;
+                }
+            }
+            c => {
+                out.push(b'\\');
+                if c < 0x80 {
+                    out.push(c);
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+    Ok((out, fixed))
+}
+
+fn new_regexp(vm: &mut Vm, src: Own, flags: u8) -> Result {
+    let Re { prog, enc, flags } = compile_cached(src.str(), flags)?;
+    Ok(vm.new_external(ClassId::REGEXP, RegexpData { source: src.b, flags, enc, prog }))
+}
+
+fn regexp_of(vm: &Vm, v: Value) -> Option<Re> {
+    vm.heap.external::<RegexpData>(v).map(|r| Re { prog: r.prog.clone(), enc: r.enc, flags: r.flags })
+}
+
+/// The encoding of the Regexp `v`.
+pub(crate) fn encoding_of(vm: &Vm, v: Value) -> Option<Enc> { vm.heap.external::<RegexpData>(v).map(|r| r.enc) }
+
+/// `rb_reg_prepare_enc`: `s` can be matched by `re`, and in which encoding.
+fn prepare(vm: &mut Vm, re: &Re, s: Str, top: usize) -> Result<Enc> {
+    if s.tag.ascii() && (re.enc == Enc::US_ASCII || re.enc.ascii_compat()) {
+        return Ok(Enc::BINARY);
+    }
+    let (e, cr) = (s.enc(), s.cr());
+    if cr == enc::CR_BROKEN {
+        return crate::strings::broken(e);
+    }
+    let ascii = cr == CR_ASCII;
+    if re.enc == e || ascii && re.enc == Enc::US_ASCII {
+        return Ok(if ascii { Enc::BINARY } else { e });
+    }
+    if !e.ascii_compat() || re.flags & FIXED != 0 && (!re.enc.ascii_compat() || !ascii) {
+        let c = vm.encoding_class("CompatibilityError", top)?;
+        return err(c, format!("incompatible encoding regexp match ({} regexp with {} string)", re.enc.shown(), e.shown()));
+    }
+    if re.flags & NOENC != 0 && e != Enc::BINARY && !ascii {
+        vm.warn_here(&format!("historical binary regexp match /.../n against {} string", e.name()), top)?;
+    }
+    Ok(if ascii { Enc::BINARY } else { e })
+}
+
+/// The program of no groups, for a match of a String.
+fn no_groups() -> Arc<Prog> {
+    thread_local! {
+        static NONE: Arc<Prog> = Arc::new(Prog { insts: Vec::new(), ncap: 1, nregs: 2, names: Vec::new() });
+    }
+    NONE.with(Arc::clone)
+}
+
+impl Pat {
+    fn prog(&self) -> Arc<Prog> {
+        match self {
+            Pat::Re(r) => r.prog.clone(),
+            Pat::Str(_) => no_groups(),
+        }
+    }
+
+    /// The encoding that `s` is searched in.
+    fn prepare(&self, vm: &mut Vm, s: Str, top: usize) -> Result<Enc> {
+        match self {
+            Pat::Re(r) => prepare(vm, r, s, top),
+            Pat::Str(o) => crate::strings::check(vm, s, o.str(), top),
+        }
+    }
+
+    fn search(&self, s: Sub, from: usize) -> Result<Option<Vec<Option<(usize, usize)>>>> {
+        match self {
+            Pat::Re(r) => r.prog.search_checked(s, from),
+            Pat::Str(o) if o.str().is_broken() => Ok(None),
+            Pat::Str(o) => Ok(crate::strings::search(s.b, &o.b, from, s.e).map(|i| vec![Some((i, i + o.b.len()))])),
+        }
     }
 }
 
-fn new_regexp(vm: &mut Vm, src: Vec<u8>, flags: u8) -> Result {
-    let prog = compile_cached(&src, flags)?;
-    Ok(vm.new_external(ClassId::REGEXP, RegexpData { source: src, flags, prog }))
-}
-
-fn regexp_of(vm: &Vm, v: Value) -> Option<(Arc<Prog>, u8)> {
-    vm.heap.external::<RegexpData>(v).map(|r| (r.prog.clone(), r.flags))
+/// Argument 0 as a pattern: a Regexp, or a String (what has `to_str`).
+fn pat_arg(vm: &mut Vm, a: &Args) -> Result<Pat> {
+    if let Some(r) = regexp_of(vm, vm.arg(a, 0)) {
+        return Ok(Pat::Re(r));
+    }
+    match crate::builtins::check_string_arg(vm, a, 0)? {
+        Some(s) => {
+            let o = own(vm, s);
+            if o.str().is_broken() {
+                // (the RegexpError of a pattern that is broken)
+                compile_cached(o.str(), 0)?;
+            }
+            Ok(Pat::Str(o))
+        }
+        None => err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Regexp)", crate::builtins::operand_name(vm, vm.arg(a, 0)))),
+    }
 }
 
 fn md_of<'a>(vm: &'a Vm<'_>, v: Value) -> Option<&'a MatchDataData> {
@@ -960,64 +1206,53 @@ fn md_of<'a>(vm: &'a Vm<'_>, v: Value) -> Option<&'a MatchDataData> {
 }
 
 /// The text of a String or Symbol argument (nil: None); a TypeError otherwise.
-fn subject(vm: &Vm, v: Value) -> Result<Option<Vec<u8>>> {
+fn subject(vm: &Vm, v: Value) -> Result<Option<Own>> {
     if v == Value::NIL {
         return Ok(None);
     }
-    if let Some(b) = vm.string_bytes(v) {
-        return Ok(Some(b.to_vec()));
+    if vm.str(v).is_some() {
+        return Ok(Some(own(vm, v)));
     }
     if let Kind::Symbol(s) = v.kind() {
-        return Ok(Some(s.name().into_bytes()));
+        return Ok(Some(crate::builtins::sym_own(s)));
     }
     err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into String", crate::builtins::operand_name(vm, v)))
 }
 
-fn char_index(s: &[u8], byte: usize) -> usize { s[..byte].iter().filter(|&&b| b & 0xc0 != 0x80).count() }
-
-fn byte_index(s: &[u8], chars: i64) -> Option<usize> {
-    let n = char_index(s, s.len()) as i64;
+/// The byte where character `chars` of `s` is (from the end if negative).
+fn byte_index(s: Str, chars: i64) -> Option<usize> {
+    let n = s.count() as i64;
     let c = if chars < 0 { chars + n } else { chars };
-    if c < 0 || c > n {
-        return None;
-    }
-    let mut seen = 0;
-    for (i, &b) in s.iter().enumerate() {
-        if b & 0xc0 != 0x80 {
-            if seen == c {
-                return Some(i);
-            }
-            seen += 1;
-        }
-    }
-    Some(s.len())
+    (0..=n).contains(&c).then(|| crate::strings::char_span(s, c as usize, 0).0)
 }
 
 /// Sets `$~` to the match `caps` of `prog` in `s`.  A GC point.
-fn set_match(vm: &mut Vm, s: &[u8], caps: &[Option<(usize, usize)>], prog: &Arc<Prog>) -> Value {
-    let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: s.to_vec(), caps: caps.to_vec(), names: prog.clone() });
+fn set_match(vm: &mut Vm, s: Str, caps: &[Option<(usize, usize)>], prog: &Arc<Prog>) -> Value {
+    let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData::new(s, caps.to_vec(), prog));
     vm.set_last_match(md);
     md
 }
 
-/// `String#start_with?` of the Regexp `re` (None: it is not one).  Sets `$~`.
-pub(crate) fn start_with(vm: &mut Vm, s: Value, re: Value) -> Result<Option<bool>> {
-    let Some((prog, _)) = regexp_of(vm, re) else { return Ok(None) };
-    let s = vm.string_bytes(s).unwrap().to_vec();
-    let Some(caps) = prog.checked(|p| p.match_at(&s, 0))? else {
+/// `String#start_with?` of argument `i` if it is a Regexp (None: it is not one).  Sets `$~`.
+pub(crate) fn start_with(vm: &mut Vm, a: &Args, i: usize) -> Result<Option<bool>> {
+    let Some(re) = regexp_of(vm, vm.arg(a, i)) else { return Ok(None) };
+    let s = own(vm, vm.recv(a));
+    let e = prepare(vm, &re, s.str(), a.top())?;
+    let Some(caps) = re.prog.checked(|p| p.match_at(Sub { b: &s.b, e }, 0))? else {
         vm.set_last_match(Value::NIL);
         return Ok(Some(false));
     };
-    set_match(vm, &s, &caps, &prog);
+    set_match(vm, s.str(), &caps, &re.prog);
     Ok(Some(true))
 }
 
 /// Matches and sets `$~`; the MatchData (nil if none) and the match's start in bytes.  A GC point.
-fn do_match(vm: &mut Vm, prog: &Arc<Prog>, s: Vec<u8>, from: usize) -> Result<(Value, usize)> {
-    match prog.search_checked(&s, from)? {
+fn do_match(vm: &mut Vm, re: &Re, s: Own, from: usize, top: usize) -> Result<(Value, usize)> {
+    let e = prepare(vm, re, s.str(), top)?;
+    match re.prog.search_checked(Sub { b: &s.b, e }, from)? {
         Some(caps) => {
             let start = caps[0].unwrap().0;
-            let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: s, caps, names: prog.clone() });
+            let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: s.b, tag: s.tag, caps, names: re.prog.clone() });
             vm.set_last_match(md);
             Ok((md, start))
         }
@@ -1030,13 +1265,13 @@ fn do_match(vm: &mut Vm, prog: &Arc<Prog>, s: Vec<u8>, from: usize) -> Result<(V
 
 /// `Regexp#=~` / `String#=~` (`want_index`) and `match` (MatchData): the receiver and the argument
 /// are a Regexp and a subject in either order.
-fn match_args(vm: &mut Vm, a: &Args, re_is_recv: bool, pos_arg: Option<usize>) -> Result<Option<(Arc<Prog>, Vec<u8>, usize)>> {
+fn match_args(vm: &mut Vm, a: &Args, re_is_recv: bool, pos_arg: Option<usize>) -> Result<Option<(Re, Own, usize)>> {
     let (re_v, s_v) = if re_is_recv { (vm.recv(a), vm.arg(a, 0)) } else { (vm.arg(a, 0), vm.recv(a)) };
     let prog = match regexp_of(vm, re_v) {
-        Some((p, _)) => p,
-        None => match vm.string_bytes(re_v) {
+        Some(r) => r,
+        None => match vm.str(re_v) {
             // `"abc".match("b")` makes a Regexp of the String.
-            Some(b) if pos_arg.is_some() => compile_cached(&b.to_vec(), 0)?,
+            Some(s) if pos_arg.is_some() => compile_cached(s, 0)?,
             _ => return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Regexp)", crate::builtins::operand_name(vm, re_v))),
         },
     };
@@ -1050,7 +1285,7 @@ fn match_args(vm: &mut Vm, a: &Args, re_is_recv: bool, pos_arg: Option<usize>) -
         if !p.is_fixnum() {
             return err(ClassId::TYPE_ERROR, "no implicit conversion into Integer");
         }
-        match byte_index(&s, p.as_fixnum()) {
+        match byte_index(s.str(), p.as_fixnum()) {
             Some(b) => from = b,
             None => {
                 vm.set_last_match(Value::NIL);
@@ -1062,12 +1297,14 @@ fn match_args(vm: &mut Vm, a: &Args, re_is_recv: bool, pos_arg: Option<usize>) -
 }
 
 fn group_string(vm: &mut Vm, md: Value, k: usize) -> Value {
-    let bytes = md_of(vm, md).and_then(|m| m.caps.get(k).copied().flatten().map(|(a, b)| m.string[a..b].to_vec()));
-    match bytes {
-        Some(b) => vm.new_string(b),
+    let part = md_of(vm, md).and_then(|m| m.caps.get(k).copied().flatten().map(|(a, b)| owned(m.part(a, b))));
+    match part {
+        Some(o) => vm.new_string_tagged(ClassId::STRING, &o.b, o.tag),
         None => Value::NIL,
     }
 }
+
+fn owned(s: Str) -> Own { Own { b: s.b.to_vec(), tag: s.tag } }
 
 /// An Array of the strings of groups `ks` of `md` (nil for one that did not match).
 fn strings_array(vm: &mut Vm, md: Value, ks: std::ops::Range<usize>) -> Value {
@@ -1111,23 +1348,37 @@ fn group_index(vm: &Vm, md: Value, x: Value) -> Result<Option<usize>> {
     }
 }
 
-fn regexp_inspect_bytes(src: &[u8], flags: u8) -> Vec<u8> {
-    let mut out = vec![b'/'];
+/// The source as `inspect` shows it (`rb_reg_expr_str`) in the encoding `res`.
+fn expr_bytes(src: Str, res: Enc) -> Vec<u8> {
+    let (b, e) = (src.b, src.enc());
+    let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
-    while i < src.len() {
-        match src[i] {
-            b'\\' if i + 1 < src.len() => {
-                out.extend_from_slice(&src[i..i + 2]);
-                i += 2;
-                continue;
-            }
-            b'/' => out.extend_from_slice(b"\\/"),
-            c => out.push(c),
+    while let Some((c, n)) = e.char_at(&b[i..]) {
+        if c == b'\\' as u32 && i + n < b.len() {
+            let n = n + e.step(&b[i + n..]);
+            out.extend_from_slice(&b[i..i + n]);
+            i += n;
+            continue;
         }
-        i += 1;
+        match c {
+            0x2f => out.extend_from_slice(b"\\/"),
+            9..=13 | 0x20..=0x7e => out.extend_from_slice(&b[i..i + n]),
+            _ if c & RAW != 0 => out.extend_from_slice(format!("\\x{:02X}", c as u8).as_bytes()),
+            0..=0x7f => out.extend_from_slice(format!("\\x{c:02X}").as_bytes()),
+            _ if e == res => out.extend_from_slice(&b[i..i + n]),
+            _ if e.unicode() => out.extend_from_slice(if c > 0xffff { format!("\\u{{{c:X}}}") } else { format!("\\u{c:04X}") }.as_bytes()),
+            _ => out.extend_from_slice(if c > 0xff { format!("\\x{{{c:X}}}") } else { format!("\\x{c:02X}") }.as_bytes()),
+        }
+        i += n;
     }
+    out
+}
+
+fn regexp_inspect_bytes(src: Str, flags: u8, res: Enc) -> Vec<u8> {
+    let mut out = vec![b'/'];
+    out.extend(expr_bytes(src, res));
     out.push(b'/');
-    for (bit, ch) in [(MULTILINE, b'm'), (IGNORECASE, b'i'), (EXTENDED, b'x')] {
+    for (bit, ch) in [(MULTILINE, b'm'), (IGNORECASE, b'i'), (EXTENDED, b'x'), (NOENC, b'n')] {
         if flags & bit != 0 {
             out.push(ch);
         }
@@ -1162,7 +1413,7 @@ fn flags_arg(vm: &Vm, v: Value) -> Result<u8> {
         }
         return Ok(f);
     }
-    Ok(if v.is_fixnum() { (v.as_fixnum() & 7) as u8 } else if v.truthy() { IGNORECASE } else { 0 })
+    Ok(if v.is_fixnum() { (v.as_fixnum() & (7 | FIXED | NOENC | DYNAMIC) as i64) as u8 } else if v.truthy() { IGNORECASE } else { 0 })
 }
 
 // ---------------------------------------------------------------- the methods
@@ -1170,7 +1421,7 @@ fn flags_arg(vm: &Vm, v: Value) -> Result<u8> {
 pub fn define(vm: &mut Vm) {
     let re = ClassId::REGEXP;
     let md = ClassId::MATCH_DATA;
-    for (name, v) in [("IGNORECASE", IGNORECASE), ("EXTENDED", EXTENDED), ("MULTILINE", MULTILINE)] {
+    for (name, v) in [("IGNORECASE", IGNORECASE), ("EXTENDED", EXTENDED), ("MULTILINE", MULTILINE), ("FIXEDENCODING", FIXED), ("NOENCODING", NOENC)] {
         vm.classes[re.0 as usize].constants.insert(intern(name), Value::fixnum(v as i64).unwrap());
     }
     let meta = vm.classes[re.0 as usize].meta.unwrap();
@@ -1180,10 +1431,11 @@ pub fn define(vm: &mut Vm) {
         }
         let x = vm.arg(&a, 0);
         if let Some(r) = vm.heap.external::<RegexpData>(x) {
-            let (src, flags) = (r.source.clone(), r.flags);
+            let (src, flags) = (Own { b: r.source.clone(), tag: Tag::new(r.enc, CR_UNKNOWN) }, r.flags);
             return new_regexp(vm, src, flags);
         }
-        let src = vm.bytes_arg(&a, 0)?;
+        vm.str_arg(&a, 0)?;
+        let src = own(vm, x);
         let flags = if a.argc > 1 { flags_arg(vm, vm.arg(&a, 1))? } else { 0 };
         new_regexp(vm, src, flags)
     };
@@ -1191,24 +1443,35 @@ pub fn define(vm: &mut Vm) {
     vm.def(meta, "compile", -1, new);
     let escape: Builtin = |vm, a| {
         let s = match vm.arg(&a, 0).kind() {
-            Kind::Symbol(sym) => sym.name().as_bytes().to_vec(),
-            _ => vm.bytes_arg(&a, 0)?,
+            Kind::Symbol(sym) => crate::builtins::sym_own(sym),
+            _ => own_arg(vm, &a, 0)?,
         };
-        let mut out = Vec::new();
-        for &b in &s {
-            match b {
-                b'.' | b'*' | b'?' | b'+' | b'^' | b'$' | b'|' | b'\\' | b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'-' | b'#' => {
-                    out.push(b'\\');
-                    out.push(b);
-                }
-                b'\n' => out.extend_from_slice(b"\\n"),
-                b'\t' => out.extend_from_slice(b"\\t"),
-                b'\r' => out.extend_from_slice(b"\\r"),
-                b' ' => out.extend_from_slice(b"\\ "),
-                _ => out.push(b),
+        let e = s.tag.enc();
+        let mut out = Vec::with_capacity(s.b.len());
+        let mut i = 0;
+        while let Some((c, n)) = e.char_at(&s.b[i..]) {
+            if c & RAW != 0 {
+                return err(ClassId::REGEXP_ERROR, "invalid multibyte character");
             }
+            let quoted = match u8::try_from(c).unwrap_or(0) {
+                b'\n' => 'n' as u32,
+                b'\t' => 't' as u32,
+                b'\r' => 'r' as u32,
+                0x0b => 'v' as u32,
+                0x0c => 'f' as u32,
+                b if b".*?+^$|\\()[]{}-# ".contains(&b) => c,
+                _ => 0,
+            };
+            if quoted != 0 {
+                e.put('\\' as u32, &mut out);
+                e.put(quoted, &mut out);
+            } else {
+                out.extend_from_slice(&s.b[i..i + n]);
+            }
+            i += n;
         }
-        Ok(vm.new_string(out))
+        let tag = if s.str().is_ascii() { Tag::ASCII } else { Tag::new(e, CR_UNKNOWN) };
+        Ok(vm.new_string_tagged(ClassId::STRING, &out, tag))
     };
     vm.def(meta, "escape", 1, escape);
     vm.def(meta, "quote", 1, escape);
@@ -1226,44 +1489,48 @@ pub fn define(vm: &mut Vm) {
 
     vm.def(re, "source", 0, |vm, a| {
         let Some(r) = vm.heap.external::<RegexpData>(vm.recv(&a)) else { unreachable!() };
-        let s = r.source.clone();
-        Ok(vm.new_string(s))
+        let (s, e) = (r.source.clone(), r.enc);
+        Ok(vm.new_str(s, e))
     });
     vm.def(re, "options", 0, |vm, a| {
         let Some(r) = vm.heap.external::<RegexpData>(vm.recv(&a)) else { unreachable!() };
         Ok(Value::fixnum(r.flags as i64).unwrap())
+    });
+    vm.def(re, "fixed_encoding?", 0, |vm, a| {
+        let Some(r) = vm.heap.external::<RegexpData>(vm.recv(&a)) else { unreachable!() };
+        Ok(Value::bool(r.flags & FIXED != 0))
     });
     vm.def(re, "casefold?", 0, |vm, a| {
         let Some(r) = vm.heap.external::<RegexpData>(vm.recv(&a)) else { unreachable!() };
         Ok(Value::bool(r.flags & IGNORECASE != 0))
     });
     vm.def(re, "inspect", 0, |vm, a| {
+        let res = vm.inspect_enc();
         let Some(r) = vm.heap.external::<RegexpData>(vm.recv(&a)) else { unreachable!() };
-        let s = regexp_inspect_bytes(&r.source, r.flags);
-        Ok(vm.new_string(s))
+        let (s, e) = (regexp_inspect_bytes(Str { b: &r.source, tag: Tag::new(r.enc, CR_UNKNOWN) }, r.flags, res), r.enc);
+        Ok(vm.new_str(s, e))
     });
     vm.def(re, "to_s", 0, |vm, a| {
         let Some(r) = vm.heap.external::<RegexpData>(vm.recv(&a)) else { unreachable!() };
-        let s = regexp_to_s_bytes(&r.source, r.flags);
-        Ok(vm.new_string(s))
+        let (s, e) = (regexp_to_s_bytes(&r.source, r.flags), r.enc);
+        Ok(vm.new_str(s, e))
     });
     let eq: Builtin = |vm, a| {
         let (x, y) = (vm.recv(&a), vm.arg(&a, 0));
         Ok(Value::bool(match (vm.heap.external::<RegexpData>(x), vm.heap.external::<RegexpData>(y)) {
-            (Some(p), Some(q)) => p.source == q.source && p.flags == q.flags,
+            (Some(p), Some(q)) => p.source == q.source && p.enc == q.enc && (p.flags ^ q.flags) & !NOENC == 0,
             _ => false,
         }))
     };
     vm.def(re, "==", 1, eq);
     vm.def(re, "eql?", 1, eq);
     vm.def(re, "=~", 1, |vm, a| {
-        let Some((prog, s, from)) = match_args(vm, &a, true, None)? else { return Ok(Value::NIL) };
-        let (m, start) = do_match(vm, &prog, s, from)?;
+        let Some((re, s, from)) = match_args(vm, &a, true, None)? else { return Ok(Value::NIL) };
+        let (m, start) = do_match(vm, &re, s, from, a.top())?;
         if m == Value::NIL {
             return Ok(m);
         }
-        let s = &md_of(vm, m).unwrap().string;
-        Ok(Value::fixnum(char_index(s, start) as i64).unwrap())
+        Ok(Value::fixnum(md_of(vm, m).unwrap().chars_to(start) as i64).unwrap())
     });
     vm.def(re, "===", 1, |vm, a| {
         // Not a String or Symbol: false, not a TypeError.
@@ -1272,27 +1539,28 @@ pub fn define(vm: &mut Vm) {
             vm.set_last_match(Value::NIL);
             return Ok(Value::FALSE);
         }
-        let Some((prog, s, from)) = match_args(vm, &a, true, None)? else { return Ok(Value::FALSE) };
-        Ok(Value::bool(do_match(vm, &prog, s, from)?.0 != Value::NIL))
+        let Some((re, s, from)) = match_args(vm, &a, true, None)? else { return Ok(Value::FALSE) };
+        Ok(Value::bool(do_match(vm, &re, s, from, a.top())?.0 != Value::NIL))
     });
     vm.def(re, "match", -1, |vm, a| {
         Vm::check_args(&a, 1, 2)?;
-        let Some((prog, s, from)) = match_args(vm, &a, true, Some(1))? else { return Ok(Value::NIL) };
-        Ok(do_match(vm, &prog, s, from)?.0)
+        let Some((re, s, from)) = match_args(vm, &a, true, Some(1))? else { return Ok(Value::NIL) };
+        Ok(do_match(vm, &re, s, from, a.top())?.0)
     });
     vm.def(re, "match?", -1, |vm, a| {
         Vm::check_args(&a, 1, 2)?;
         let (r, x) = (vm.recv(&a), vm.arg(&a, 0));
-        let (prog, _) = regexp_of(vm, r).unwrap();
+        let re = regexp_of(vm, r).unwrap();
         let Some(s) = subject(vm, x)? else { return Ok(Value::FALSE) };
         let mut from = 0;
         if a.argc > 1 {
-            match byte_index(&s, vm.arg(&a, 1).as_fixnum()) {
+            match byte_index(s.str(), vm.arg(&a, 1).as_fixnum()) {
                 Some(b) => from = b,
                 None => return Ok(Value::FALSE),
             }
         }
-        Ok(Value::bool(prog.search_checked(&s, from)?.is_some()))
+        let e = prepare(vm, &re, s.str(), a.top())?;
+        Ok(Value::bool(re.prog.search_checked(Sub { b: &s.b, e }, from)?.is_some()))
     });
 
     let string = ClassId::STRING;
@@ -1300,35 +1568,38 @@ pub fn define(vm: &mut Vm) {
         if vm.string_bytes(vm.arg(&a, 0)).is_some() {
             return err(ClassId::TYPE_ERROR, "type mismatch: String given");
         }
-        let Some((prog, s, from)) = match_args(vm, &a, false, None)? else { return Ok(Value::NIL) };
-        let (m, start) = do_match(vm, &prog, s, from)?;
+        let Some((re, s, from)) = match_args(vm, &a, false, None)? else { return Ok(Value::NIL) };
+        let (m, start) = do_match(vm, &re, s, from, a.top())?;
         if m == Value::NIL {
             return Ok(m);
         }
-        let s = &md_of(vm, m).unwrap().string;
-        Ok(Value::fixnum(char_index(s, start) as i64).unwrap())
+        Ok(Value::fixnum(md_of(vm, m).unwrap().chars_to(start) as i64).unwrap())
     });
     vm.def(string, "match", -1, |vm, a| {
         Vm::check_args(&a, 1, 2)?;
-        let Some((prog, s, from)) = match_args(vm, &a, false, Some(1))? else { return Ok(Value::NIL) };
-        Ok(do_match(vm, &prog, s, from)?.0)
+        let Some((re, s, from)) = match_args(vm, &a, false, Some(1))? else { return Ok(Value::NIL) };
+        Ok(do_match(vm, &re, s, from, a.top())?.0)
     });
     vm.def(string, "match?", -1, |vm, a| {
         Vm::check_args(&a, 1, 2)?;
         let x = vm.arg(&a, 0);
-        let prog = match regexp_of(vm, x) {
-            Some((p, _)) => p,
-            None => compile_cached(&vm.bytes_arg(&a, 0)?, 0)?,
+        let re = match regexp_of(vm, x) {
+            Some(r) => r,
+            None => {
+                vm.str_arg(&a, 0)?;
+                compile_cached(own(vm, x).str(), 0)?
+            }
         };
-        let s = vm.string_bytes(vm.recv(&a)).unwrap().to_vec();
+        let s = own(vm, vm.recv(&a));
         let mut from = 0;
         if a.argc > 1 {
-            match byte_index(&s, vm.arg(&a, 1).as_fixnum()) {
+            match byte_index(s.str(), vm.arg(&a, 1).as_fixnum()) {
                 Some(b) => from = b,
                 None => return Ok(Value::FALSE),
             }
         }
-        Ok(Value::bool(prog.search_checked(&s, from)?.is_some()))
+        let e = prepare(vm, &re, s.str(), a.top())?;
+        Ok(Value::bool(re.prog.search_checked(Sub { b: &s.b, e }, from)?.is_some()))
     });
     // Symbol#match / match? / =~ are String's on `to_s`.
     vm.def(ClassId::SYMBOL, "match", -1, |vm, a| symbol_via_string(vm, &a, "match"));
@@ -1365,18 +1636,19 @@ pub fn define(vm: &mut Vm) {
         Ok(group_string(vm, m, 0))
     });
     vm.def(md, "string", 0, |vm, a| {
-        let s = md_of(vm, vm.recv(&a)).unwrap().string.clone();
-        Ok(vm.new_string(s))
+        let m = md_of(vm, vm.recv(&a)).unwrap();
+        let o = owned(m.part(0, m.string.len()));
+        Ok(vm.new_string_tagged(ClassId::STRING, &o.b, o.tag))
     });
     vm.def(md, "pre_match", 0, |vm, a| {
         let m = md_of(vm, vm.recv(&a)).unwrap();
-        let s = m.string[..m.caps[0].unwrap().0].to_vec();
-        Ok(vm.new_string(s))
+        let o = owned(m.part(0, m.caps[0].unwrap().0));
+        Ok(vm.new_string_tagged(ClassId::STRING, &o.b, o.tag))
     });
     vm.def(md, "post_match", 0, |vm, a| {
         let m = md_of(vm, vm.recv(&a)).unwrap();
-        let s = m.string[m.caps[0].unwrap().1..].to_vec();
-        Ok(vm.new_string(s))
+        let o = owned(m.part(m.caps[0].unwrap().1, m.string.len()));
+        Ok(vm.new_string_tagged(ClassId::STRING, &o.b, o.tag))
     });
     vm.def(md, "names", 0, |vm, a| {
         let mut names: Vec<String> = Vec::new();
@@ -1387,7 +1659,7 @@ pub fn define(vm: &mut Vm) {
         }
         let mark = vm.ec.roots.len();
         for n in &names {
-            let s = vm.new_string(n.clone().into_bytes());
+            let s = vm.new_text(n.clone());
             vm.push_root(s);
         }
         let elems = vm.ec.roots[mark..].to_vec();
@@ -1400,9 +1672,10 @@ pub fn define(vm: &mut Vm) {
         vm.def(md, name, 1, f);
     }
     vm.def(md, "inspect", 0, |vm, a| {
+        let res = vm.inspect_enc();
         let m = md_of(vm, vm.recv(&a)).unwrap();
         let text = |c: Option<(usize, usize)>| match c {
-            Some((x, y)) => crate::builtins::string_inspect(&m.string[x..y]),
+            Some((x, y)) => crate::builtins::string_inspect(m.part(x, y), res),
             None => "nil".to_string(),
         };
         let mut out = format!("#<MatchData {}", text(m.caps[0]));
@@ -1420,7 +1693,7 @@ fn offset(vm: &mut Vm, a: &Args, end: bool) -> Result {
     let Some(k) = group_index(vm, m, x)? else { return err(ClassId::INDEX_ERROR, format!("index {} out of matches", crate::builtins::inspect_plain(vm, x))) };
     let d = md_of(vm, m).unwrap();
     Ok(match d.caps[k] {
-        Some((b, e)) => Value::fixnum(char_index(&d.string, if end { e } else { b }) as i64).unwrap(),
+        Some((b, e)) => Value::fixnum(d.chars_to(if end { e } else { b }) as i64).unwrap(),
         None => Value::NIL,
     })
 }
@@ -1467,8 +1740,8 @@ pub fn special_global(vm: &mut Vm, name: Sym) -> Option<Value> {
             }
             let d = md_of(vm, m).unwrap();
             let (x, y) = d.caps[0].unwrap();
-            let s = if b[1] == b'`' { d.string[..x].to_vec() } else { d.string[y..].to_vec() };
-            vm.new_string(s)
+            let o = owned(if b[1] == b'`' { d.part(0, x) } else { d.part(y, d.string.len()) });
+            vm.new_string_tagged(ClassId::STRING, &o.b, o.tag)
         }
         b'+' => {
             if m == Value::NIL {
@@ -1487,74 +1760,63 @@ pub fn special_global(vm: &mut Vm, name: Sym) -> Option<Value> {
 
 // ---------------------------------------------------------------- String#sub / gsub
 
-/// A String pattern is searched as the Regexp of its escaped text (as CRuby does).
-fn literal_prog(b: &[u8]) -> Result<Arc<Prog>> {
-    let mut src = Vec::with_capacity(b.len() + 4);
-    for &c in b {
-        if b".*?+^$|\\()[]{}-#".contains(&c) {
-            src.push(b'\\');
-        }
-        src.push(c);
-    }
-    compile_cached(&src, 0)
-}
-
 /// `rb_reg_regsub`: the replacement String `rep` with `\0 \& \1..\9 \+ \k<name> \` \' \\` expanded.
-fn expand_replacement(rep: &[u8], s: &[u8], caps: &[Option<(usize, usize)>], prog: &Prog, out: &mut Vec<u8>) -> Result<()> {
-    let group = |k: usize, out: &mut Vec<u8>| {
-        if let Some(Some((a, b))) = caps.get(k) {
-            out.extend_from_slice(&s[*a..*b]);
-        }
-    };
-    let mut i = 0;
-    while i < rep.len() {
-        let c = rep[i];
-        if c != b'\\' || i + 1 == rep.len() {
-            out.push(c);
-            i += 1;
+fn expand_replacement(vm: &mut Vm, rep: &Own, s: Str, caps: &[Option<(usize, usize)>], prog: &Prog, top: usize) -> Result<Builder> {
+    let re = rep.tag.enc();
+    let mut out = Builder::new(Enc::BINARY);
+    let mut bad = None;
+    let r = &rep.b;
+    // The pieces: of `rep`, or of `s`.
+    let mut put = |out: &mut Builder, x: &[u8], of: Tag| if let Err(e) = out.push(Str { b: x, tag: of.byte_part() }) { bad = bad.or(Some(e)) };
+    let (mut i, mut from) = (0, 0);
+    while i < r.len() {
+        if r[i] != b'\\' || i + 1 >= r.len() {
+            i += re.step(&r[i..]);
             continue;
         }
-        let d = rep[i + 1];
-        i += 2;
-        match d {
-            b'0'..=b'9' => group((d - b'0') as usize, out),
-            b'&' => group(0, out),
-            b'`' => out.extend_from_slice(&s[..caps[0].unwrap().0]),
-            b'\'' => out.extend_from_slice(&s[caps[0].unwrap().1..]),
-            b'\\' => out.push(b'\\'),
-            b'+' => {
-                if let Some(k) = (1..caps.len()).rev().find(|&k| caps[k].is_some()) {
-                    group(k, out);
-                }
-            }
-            b'k' if rep.get(i) == Some(&b'<') => {
-                let Some(len) = rep[i + 1..].iter().position(|&x| x == b'>') else {
+        put(&mut out, &r[from..i], rep.tag);
+        let d = r[i + 1];
+        let at = i;
+        i += 1 + re.step(&r[i + 1..]);
+        from = i;
+        let k = match d {
+            b'0'..=b'9' => (d - b'0') as usize,
+            b'&' => 0,
+            b'`' => { put(&mut out, &s.b[..caps[0].unwrap().0], s.tag); continue }
+            b'\'' => { put(&mut out, &s.b[caps[0].unwrap().1..], s.tag); continue }
+            b'\\' => { put(&mut out, b"\\", rep.tag); continue }
+            b'+' => match (1..caps.len()).rev().find(|&k| caps[k].is_some()) {
+                Some(k) => k,
+                None => continue,
+            },
+            b'k' if r.get(i) == Some(&b'<') => {
+                let Some(len) = r[i + 1..].iter().position(|&x| x == b'>') else {
                     return err(ClassId::RUNTIME_ERROR, "invalid group name reference format");
                 };
-                let name = String::from_utf8_lossy(&rep[i + 1..i + 1 + len]).into_owned();
+                let name = crate::vm_str::text(Str { b: &r[i + 1..i + 1 + len], tag: rep.tag });
                 let k = prog.names.iter().rev().find(|(n, k)| *n == name && caps.get(*k).is_some_and(|c| c.is_some())).or_else(|| prog.names.iter().find(|(n, _)| *n == name));
+                i += len + 2;
+                from = i;
                 match k {
-                    Some((_, k)) => group(*k, out),
+                    Some((_, k)) => *k,
                     None => return err(ClassId::INDEX_ERROR, format!("undefined group name reference: {name}")),
                 }
-                i += len + 2;
             }
-            _ => {
-                out.push(b'\\');
-                out.push(d);
-            }
+            _ => { put(&mut out, &r[at..i], rep.tag); continue }
+        };
+        if let Some(Some((x, y))) = caps.get(k) {
+            put(&mut out, &s.b[*x..*y], s.tag);
         }
     }
-    Ok(())
-}
-
-/// The text of a block's / Hash's result (`to_s` if it is not a String).
-fn result_bytes(vm: &mut Vm, r: Value, top: usize) -> Result<Vec<u8>> {
-    if let Some(b) = vm.string_bytes(r) {
-        return Ok(b.to_vec());
+    if from == 0 {
+        out = Builder { b: r.clone(), tag: rep.tag };
+    } else {
+        put(&mut out, &r[from..], rep.tag);
     }
-    let t = vm.send(r, intern("to_s"), &[], top)?;
-    Ok(vm.string_bytes(t).map(<[u8]>::to_vec).unwrap_or_default())
+    match bad {
+        Some((x, y)) => vm.incompatible(x, y, top),
+        None => Ok(out),
+    }
 }
 
 /// `sub` / `gsub` / `sub!` / `gsub!`.
@@ -1578,40 +1840,55 @@ fn sub_gsub(vm: &mut Vm, a: &Args, global: bool, bang: bool) -> Result {
     if a.argc == 0 || a.argc > 2 {
         return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..2)", a.argc));
     }
-    let pat = vm.arg(a, 0);
-    let prog = match regexp_of(vm, pat) {
-        Some((p, _)) => p,
-        None if vm.string_bytes(pat).is_some() || vm.lookup(vm.class_of(pat), intern("to_str")).is_some() => literal_prog(&crate::builtins::str_bytes_at(vm, a, 0)?)?,
-        None => return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Regexp)", crate::builtins::operand_name(vm, pat))),
-    };
+    let pat = pat_arg(vm, a)?;
+    let prog = pat.prog();
     // The replacement: a String, a Hash (re-read from its register at each match), or the block.
-    let mut rep: Option<Vec<u8>> = None;
+    let mut rep: Option<Own> = None;
     let mut hash = false;
     if a.argc == 2 {
         let r = vm.arg(a, 1);
         if vm.heap.external::<crate::hash::RHash>(r).is_some() {
             hash = true;
         } else {
-            rep = Some(crate::builtins::str_bytes_at(vm, a, 1)?);
+            rep = Some(own_arg(vm, a, 1)?);
         }
     }
-    let s = vm.string_bytes(vm.recv(a)).unwrap().to_vec();
-    let mut out = Vec::with_capacity(s.len());
+    let own_s = own(vm, vm.recv(a));
+    let en = pat.prepare(vm, own_s.str(), a.top())?;
+    let (st, s) = (own_s.str(), &own_s.b);
+    let sub = Sub { b: s, e: en };
+    let part = |x: usize, y: usize| Str { b: &s[x..y], tag: st.tag.part() };
+    let mut out = Builder::new(st.enc());
+    out.b.reserve(s.len());
+    // Appends to `out`, or raises.
+    let push = |vm: &mut Vm, out: &mut Builder, p: Str| match out.push(p) {
+        Ok(()) => Ok(()),
+        // (`sub` puts the replacement into the String: that is what does not go with it)
+        Err((x, y)) if !global && y == st.enc() => vm.incompatible(y, x, a.top()),
+        Err((x, y)) => vm.incompatible(x, y, a.top()),
+    };
     let (mut pos, mut copied) = (0, 0);
     let mut last = None;
     while pos <= s.len() {
-        let Some(caps) = prog.search_checked(&s, pos)? else { break };
+        let Some(caps) = pat.search(sub, pos)? else { break };
         let (b, e) = caps[0].unwrap();
-        out.extend_from_slice(&s[copied..b]);
+        push(vm, &mut out, part(copied, b))?;
         if let Some(rep) = &rep {
-            expand_replacement(rep, &s, &caps, &prog, &mut out)?;
+            if rep.b.contains(&b'\\') {
+                let r = expand_replacement(vm, rep, st, &caps, &prog, a.top())?;
+                push(vm, &mut out, r.str())?;
+            } else {
+                push(vm, &mut out, rep.str())?;
+            }
         } else {
             // `$~` is the match while the block (or the Hash's default proc) runs.
-            let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: s.clone(), caps: caps.clone(), names: prog.clone() });
+            let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData::new(st, caps.clone(), &prog));
             vm.set_last_match(md);
-            let m = vm.new_string(s[b..e].to_vec());
+            let m = vm.new_string_tagged(ClassId::STRING, &s[b..e], st.tag.part());
             let r = if hash { vm.send(vm.arg(a, 1), intern("[]"), &[m], a.top())? } else { vm.yield_block(a, &[m])? };
-            out.extend(result_bytes(vm, r, a.top())?);
+            // (`to_s` if it is not a String)
+            let r = if vm.str(r).is_some() { r } else { crate::builtins::to_s(vm, r, a.top())? };
+            crate::strings::add(vm, &mut out, r, a.top())?;
             // CRuby's str_mod_check (non-bang `sub` works on a copy, so it has none); only the length is visible here.
             if (global || bang) && vm.string_bytes(vm.recv(a)).map(<[u8]>::len) != Some(s.len()) {
                 return err(ClassId::RUNTIME_ERROR, "string modified");
@@ -1627,8 +1904,8 @@ fn sub_gsub(vm: &mut Vm, a: &Args, global: bool, bang: bool) -> Result {
             if e >= s.len() {
                 break;
             }
-            let w = match s[e] { 0xc0..=0xdf => 2, 0xe0..=0xef => 3, 0xf0..=0xf7 => 4, _ => 1 }.min(s.len() - e);
-            out.extend_from_slice(&s[e..e + w]);
+            let w = en.whole_step(&s[e..]);
+            push(vm, &mut out, part(e, e + w))?;
             copied = e + w;
             pos = e + w;
         } else {
@@ -1637,37 +1914,37 @@ fn sub_gsub(vm: &mut Vm, a: &Args, global: bool, bang: bool) -> Result {
     }
     let Some(caps) = last else {
         vm.set_last_match(Value::NIL);
-        return Ok(if bang { Value::NIL } else { vm.new_string(s) });
+        return Ok(if bang { Value::NIL } else { vm.new_string_tagged(ClassId::STRING, s, st.tag) });
     };
-    out.extend_from_slice(&s[copied..]);
-    let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: s, caps, names: prog });
+    push(vm, &mut out, part(copied, s.len()))?;
+    let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData::new(st, caps, &prog));
     vm.set_last_match(md);
     if bang {
         let r = vm.recv(a);
-        vm.with_string(r, |b| b.set(out));
+        crate::strings::set(vm, r, out.b, out.tag);
         return Ok(r);
     }
-    Ok(vm.new_string(out))
+    Ok(out.finish(vm))
 }
 
 /// `String#scan`: the matches (or, with groups, arrays of the groups); with a block, yields each and returns self.
 fn scan(vm: &mut Vm, a: &Args) -> Result {
-    let pat = vm.arg(a, 0);
-    let prog = match regexp_of(vm, pat) {
-        Some((p, _)) => p,
-        None => match crate::builtins::check_string_arg(vm, a, 0)? {
-            Some(s) => literal_prog(vm.string_bytes(s).unwrap())?,
-            None => return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Regexp)", crate::builtins::operand_name(vm, vm.arg(a, 0)))),
-        },
-    };
-    let s = vm.string_bytes(vm.recv(a)).unwrap().to_vec();
+    let pat = pat_arg(vm, a)?;
+    let prog = pat.prog();
+    let own_s = own(vm, vm.recv(a));
+    if own_s.str().is_broken() {
+        return crate::strings::broken(own_s.tag.enc());
+    }
+    let en = pat.prepare(vm, own_s.str(), a.top())?;
+    let (st, s) = (own_s.str(), &own_s.b);
+    let tag = st.tag.part();
     let has_block = a.blk != crate::vm::NO_BLOCK;
     let out = vm.new_array(Vec::new());
     let ro = vm.push_root(out);
     let mut pos = 0;
     let mut last = None;
     while pos <= s.len() {
-        let found = match prog.search_checked(&s, pos) {
+        let found = match pat.search(Sub { b: s, e: en }, pos) {
             Ok(f) => f,
             Err(e) => {
                 vm.pop_root();
@@ -1677,23 +1954,23 @@ fn scan(vm: &mut Vm, a: &Args) -> Result {
         let Some(caps) = found else { break };
         let (b, e) = caps[0].unwrap();
         let item = if caps.len() == 1 {
-            vm.new_string(s[b..e].to_vec())
+            vm.new_string_tagged(ClassId::STRING, &s[b..e], tag)
         } else {
             let arr = vm.new_array(Vec::new());
             let ra = vm.push_root(arr);
             for c in &caps[1..] {
-                let x = match c { Some((x, y)) => vm.new_string(s[*x..*y].to_vec()), None => Value::NIL };
+                let x = match c { Some((x, y)) => vm.new_string_tagged(ClassId::STRING, &s[*x..*y], tag), None => Value::NIL };
                 vm.with_array(vm.root(ra), |o| o.push(x));
             }
             vm.pop_root()
         };
         pos = if e == b {
             // An empty match consumes one character of the input.
-            e + match s.get(e) { Some(0xc0..=0xdf) => 2, Some(0xe0..=0xef) => 3, Some(0xf0..=0xf7) => 4, _ => 1 }.min(s.len() - e).max(1)
+            e + if e < s.len() { en.whole_step(&s[e..]) } else { 1 }
         } else { e };
         if has_block {
             let ri = vm.push_root(item);
-            let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: s.clone(), caps: caps.clone(), names: prog.clone() });
+            let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData::new(st, caps.clone(), &prog));
             vm.set_last_match(md);
             let y = vm.yield_block(a, &[vm.root(ri)]);
             vm.pop_root();
@@ -1708,7 +1985,7 @@ fn scan(vm: &mut Vm, a: &Args) -> Result {
     }
     match last {
         Some(caps) => {
-            let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: s, caps, names: prog });
+            let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData::new(st, caps, &prog));
             vm.set_last_match(md);
         }
         None => vm.set_last_match(Value::NIL),
@@ -1720,30 +1997,20 @@ fn scan(vm: &mut Vm, a: &Args) -> Result {
 
 /// The Regexp `v` is one that `split` takes as a String (`//` and `/ /`, not awk's): that
 /// String.  It does not set `$~` then, as CRuby.
-pub(crate) fn split_as_string(vm: &Vm, v: Value) -> Option<Vec<u8>> { vm.heap.external::<RegexpData>(v).filter(|r| matches!(r.source[..], [] | [b' '])).map(|r| r.source.clone()) }
-
-/// The width of the character at `i` (1 at the end of `s`).
-fn char_width(s: &[u8], i: usize) -> usize {
-    match s.get(i) {
-        Some(0xc0..=0xdf) => 2,
-        Some(0xe0..=0xef) => 3,
-        Some(0xf0..=0xf7) => 4,
-        _ => 1,
-    }
-    .min(s.len() - i)
-    .max(1)
-}
+pub(crate) fn split_as_string(vm: &Vm, v: Value) -> Option<Own> { vm.heap.external::<RegexpData>(v).filter(|r| matches!(r.source[..], [] | [b' '])).map(|r| Own { b: r.source.clone(), tag: Tag::new(r.enc, CR_ASCII) }) }
 
 /// `String#split` by the Regexp `arg(0)` (rb_str_split_m's SPLIT_TYPE_REGEXP); `lim` is not 1.
 /// Each search sets `$~`, which a block given the pieces sees.
 pub(crate) fn split(vm: &mut Vm, a: &Args, lim: i64) -> Result {
-    let (prog, _) = regexp_of(vm, vm.arg(a, 0)).expect("a Regexp");
-    let s = vm.string_bytes(vm.recv(a)).unwrap().to_vec();
+    let re = regexp_of(vm, vm.arg(a, 0)).expect("a Regexp");
+    let s = own(vm, vm.recv(a));
+    let e = if s.b.is_empty() { Enc::BINARY } else { prepare(vm, &re, s.str(), a.top())? };
+    let tag = s.tag.part();
     let has_block = a.blk != crate::vm::NO_BLOCK;
     let out = vm.new_array(Vec::new());
     let ro = vm.push_root(out);
-    let r = split_pieces(vm, &prog, &s, lim, |vm, piece| {
-        let x = vm.new_string(piece.to_vec());
+    let r = split_pieces(vm, &re.prog, s.str(), e, lim, |vm, piece| {
+        let x = vm.new_string_tagged(ClassId::STRING, piece, tag);
         if has_block {
             return vm.yield_block(a, &[x]).map(|_| ());
         }
@@ -1755,7 +2022,8 @@ pub(crate) fn split(vm: &mut Vm, a: &Args, lim: i64) -> Result {
     Ok(if has_block { vm.recv(a) } else { out })
 }
 
-fn split_pieces(vm: &mut Vm, prog: &Arc<Prog>, s: &[u8], lim: i64, mut emit: impl FnMut(&mut Vm, &[u8]) -> Result<()>) -> Result<()> {
+fn split_pieces(vm: &mut Vm, prog: &Arc<Prog>, st: Str, e: Enc, lim: i64, mut emit: impl FnMut(&mut Vm, &[u8]) -> Result<()>) -> Result<()> {
+    let s = st.b;
     // Empty pieces not given yet: without a limit the trailing ones never are.
     let mut empties = 0;
     let mut give = |vm: &mut Vm, piece: &[u8]| -> Result<()> {
@@ -1774,18 +2042,18 @@ fn split_pieces(vm: &mut Vm, prog: &Arc<Prog>, s: &[u8], lim: i64, mut emit: imp
     }
     let (mut beg, mut start, mut after_empty, mut n) = (0, 0, false, 1);
     loop {
-        let found = if start <= s.len() { prog.search_checked(s, start)? } else { None };
+        let found = if start <= s.len() { prog.search_checked(Sub { b: s, e }, start)? } else { None };
         let Some(caps) = found else {
             vm.set_last_match(Value::NIL);
             break;
         };
-        set_match(vm, s, &caps, prog);
-        let (b, e) = caps[0].unwrap();
-        if start == b && b == e {
+        set_match(vm, st, &caps, prog);
+        let (b, end) = caps[0].unwrap();
+        if start == b && b == end {
             // An empty match where the search began: the next character is a piece, unless the
             // Regexp matches something else from there.
             if !after_empty {
-                start += char_width(s, start);
+                start += if start < s.len() { e.step(&s[start..]) } else { 1 };
                 after_empty = true;
                 continue;
             }
@@ -1793,7 +2061,7 @@ fn split_pieces(vm: &mut Vm, prog: &Arc<Prog>, s: &[u8], lim: i64, mut emit: imp
             beg = start;
         } else {
             give(vm, &s[beg..b])?;
-            (beg, start) = (e, e);
+            (beg, start) = (end, end);
         }
         after_empty = false;
         for &(x, y) in caps[1..].iter().flatten() {

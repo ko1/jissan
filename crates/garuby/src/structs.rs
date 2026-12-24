@@ -278,7 +278,7 @@ fn xsh(vm: &mut Vm, a: Args) -> Result {
         Err(e) => return Ok(Value::fixnum(e.raw_os_error().unwrap_or(5) as i64).unwrap()),
     };
     let raw = out.status.into_raw();
-    let s = vm.new_string(out.stdout);
+    let s = vm.new_external_string(out.stdout);
     vm.push_root(s);
     let r = vm.new_array(vec![s, Value::fixnum(pid as i64).unwrap(), Value::fixnum(raw as i64).unwrap()]);
     vm.pop_root();

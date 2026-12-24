@@ -2,6 +2,8 @@
 //! (`Args`); after anything that may run Ruby code (a call, `yield`) it reads them again, and it
 //! keeps other heap values in `Vm::roots` across such calls (vm.rs, docs/gc.md).
 
+use crate::enc::{CR_ASCII, CR_UNKNOWN, CR_VALID, Enc, RAW, Str, Tag};
+use crate::vm_str::Builder;
 use crate::hash::RHash;
 use crate::heap::{ExceptionData, Kind as HeapKind};
 use crate::regexp_stub::RegexpData;
@@ -68,7 +70,7 @@ fn ruby_constants(vm: &mut Vm) {
     ];
     for (name, v) in strings {
         if let Some(v) = v {
-            let s = vm.new_string(v.into_bytes());
+            let s = vm.new_text(v);
             vm.classes[ClassId::OBJECT.0 as usize].constants.insert(intern(name), s);
         }
     }
@@ -489,15 +491,15 @@ fn kernel(vm: &mut Vm) {
     vm.def(kernel, "to_s", 0, |vm, a| {
         let s = vm.recv(&a);
         let text = if s == vm.main { "main".to_string() } else { addr_to_s(vm, s) };
-        Ok(vm.new_string(text.into_bytes()))
+        Ok(vm.new_formatted(text))
     });
     vm.def(kernel, "inspect", 0, |vm, a| {
         let s = vm.recv(&a);
         if s == vm.main {
-            return Ok(vm.new_string(b"main".to_vec()));
+            return Ok(vm.new_formatted("main".into()));
         }
         let text = object_inspect(vm, s, a.top())?;
-        Ok(vm.new_string(text.into_bytes()))
+        Ok(vm.new_formatted(text))
     });
     vm.def(kernel, "instance_variable_get", 1, |vm, a| {
         let name = vm.name_arg(&a, 0)?;
@@ -603,11 +605,11 @@ fn kernel(vm: &mut Vm) {
     let nil = ClassId::NIL_CLASS;
     // Frozen as CRuby master's (a new String each time there; the same one in CRuby).
     vm.def(nil, "to_s", 0, |vm, _| {
-        let s = vm.new_string(Vec::new());
+        let s = vm.new_ascii(b"");
         vm.freeze(s);
         Ok(s)
     });
-    vm.def(nil, "inspect", 0, |vm, _| Ok(vm.new_string(b"nil".to_vec())));
+    vm.def(nil, "inspect", 0, |vm, _| Ok(vm.new_ascii(b"nil")));
     vm.def(nil, "to_i", 0, |_, _| Ok(Value::fixnum(0).unwrap()));
     vm.def(nil, "to_a", 0, |vm, _| Ok(vm.new_array(Vec::new())));
     vm.def(nil, "to_f", 0, |vm, _| Ok(vm.new_float(0.0)));
@@ -629,13 +631,13 @@ fn kernel(vm: &mut Vm) {
         // Frozen, as CRuby master's (to_s and inspect are the same method there).
         let f: Builtin = if name == "true" {
             |vm, _| {
-                let s = vm.new_string(b"true".to_vec());
+                let s = vm.new_ascii(b"true");
                 vm.freeze(s);
                 Ok(s)
             }
         } else {
             |vm, _| {
-                let s = vm.new_string(b"false".to_vec());
+                let s = vm.new_ascii(b"false");
                 vm.freeze(s);
                 Ok(s)
             }
@@ -658,20 +660,24 @@ fn kernel(vm: &mut Vm) {
     vm.def(symbol, "to_sym", 0, |vm, a| Ok(vm.recv(&a)));
     vm.def(symbol, "to_s", 0, |vm, a| {
         let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
-        let n = vm.new_string(s.name().into_bytes());
+        let n = vm.symbol_string(s);
         vm.freeze(n);
         Ok(n)
     });
     // Frozen, but a new String each time (CRuby gives back the same one).
     vm.def(symbol, "name", 0, |vm, a| {
         let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
-        let n = vm.new_string(s.name().into_bytes());
+        let n = vm.symbol_string(s);
         vm.freeze(n);
         Ok(n)
     });
     vm.def(symbol, "inspect", 0, |vm, a| {
         let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
-        Ok(vm.new_string(symbol_inspect(&s.name()).into_bytes()))
+        if let Some((b, e)) = s.raw() {
+            let r = vm.inspect_enc();
+            return Ok(vm.new_text(format!(":{}", string_inspect(Str { b: &b, tag: Tag::new(e, CR_UNKNOWN) }, r))));
+        }
+        Ok(vm.new_text(symbol_inspect(&s.name())))
     });
     // Their own `==` (identity), as CRuby: a module mixed into Object must not come before it
     for c in [symbol, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS] {
@@ -679,12 +685,21 @@ fn kernel(vm: &mut Vm) {
     }
     vm.def(symbol, "<=>", 1, |vm, a| {
         let (Kind::Symbol(s), Kind::Symbol(o)) = (vm.recv(&a).kind(), vm.arg(&a, 0).kind()) else { return Ok(Value::NIL) };
-        Ok(Value::fixnum(s.name().as_bytes().cmp(o.name().as_bytes()) as i64).unwrap())
+        let (x, y) = (sym_own(s), sym_own(o));
+        Ok(Value::fixnum(crate::enc::compare(x.str(), y.str()) as i64).unwrap())
     });
     vm.def(symbol, "size", 0, |vm, a| {
         let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
-        Ok(Value::fixnum(s.name().chars().count() as i64).unwrap())
+        Ok(Value::fixnum(sym_own(s).str().count() as i64).unwrap())
     });
+}
+
+/// A Symbol's name as a String's bytes.
+pub(crate) fn sym_own(s: Sym) -> crate::strings::Own {
+    match s.raw() {
+        Some((b, e)) => crate::strings::Own { b, tag: Tag::new(e, CR_UNKNOWN) },
+        None => { let n = s.name(); crate::strings::Own { tag: if n.is_ascii() { Tag::ASCII } else { Tag::new(Enc::UTF8, CR_VALID) }, b: n.into_bytes() } }
+    }
 }
 
 fn classes(vm: &mut Vm) {
@@ -760,7 +775,7 @@ fn classes(vm: &mut Vm) {
             return Ok(Value::NIL);
         }
         vm.resolve_anon_name(c);
-        if vm.class_name(c).is_empty() { Ok(Value::NIL) } else { Ok(vm.new_string(vm.class_name(c).as_bytes().to_vec())) }
+        if vm.class_name(c).is_empty() { Ok(Value::NIL) } else { Ok(vm.new_text(vm.class_name(c).to_string())) }
     });
     // A class with no name yet (`Struct.new(...)` before `X = `) shows as `#<Class:0x...>`.
     let to_s: Builtin = |vm, a| {
@@ -768,9 +783,9 @@ fn classes(vm: &mut Vm) {
         vm.resolve_anon_name(c);
         if vm.class_name(c).is_empty() {
             let kind = if vm.classes[c.0 as usize].is_module { "Module" } else { "Class" };
-            return Ok(vm.new_string(format!("#<{kind}:0x{:016x}>", 0x1000 + 8 * c.0 as u64).into_bytes()));
+            return Ok(vm.new_formatted(format!("#<{kind}:0x{:016x}>", 0x1000 + 8 * c.0 as u64)));
         }
-        Ok(vm.new_string(vm.class_name(c).as_bytes().to_vec()))
+        Ok(vm.new_text(vm.class_name(c).to_string()))
     };
     vm.def(module, "to_s", 0, to_s);
     vm.def(module, "inspect", 0, to_s);
@@ -1080,10 +1095,10 @@ fn alloc_kind(vm: &Vm, c: ClassId) -> Option<HeapKind> {
 fn new_of_kind(vm: &mut Vm, c: ClassId, kind: HeapKind) -> Value {
     match kind {
         HeapKind::Exception => {
-            let data = ExceptionData { msg: vm.class_display(c), backtrace: Vec::new(), jump: None };
+            let data = ExceptionData { msg: vm.class_display(c), enc: Enc::US_ASCII, raw: None, backtrace: Vec::new(), jump: None };
             vm.new_exception(c, data, &[])
         }
-        HeapKind::String => vm.new_string_of(c, Vec::new()),
+        HeapKind::String => vm.new_string_tagged(c, b"", Tag::BINARY),
         HeapKind::Array => vm.new_array_of(c, Vec::new()),
         HeapKind::Hash => vm.new_external(c, RHash::default()),
         HeapKind::Plain => vm.new_object(c),
@@ -1181,7 +1196,7 @@ fn name_of(vm: &Vm, v: Value) -> Result<Sym> {
     match v.kind() {
         Kind::Symbol(s) => Ok(s),
         _ => match vm.string_bytes(v) {
-            Some(b) => Ok(intern(&String::from_utf8_lossy(b))),
+            Some(b) => Ok(intern(&text_or_raw(b))),
             None => err(ClassId::TYPE_ERROR, format!("{} is not a symbol nor a string", inspect_plain(vm, v))),
         },
     }
@@ -1299,54 +1314,32 @@ fn integer(vm: &mut Vm) {
             return Ok(vm.new_decimal(n.as_fixnum()));
         }
         let text = if n.is_fixnum() { radix(n.as_fixnum(), base as u32) } else { crate::bignum::to_s(vm, n, base as u32) };
-        Ok(vm.new_string(text.into_bytes()))
+        Ok(vm.new_ascii(text))
     };
-    // Strings carry no encoding yet: with an encoding argument only the bytes are made (UTF-8, US-ASCII, ASCII-8BIT).
     vm.def(int, "chr", -1, |vm, a| {
-        let r = vm.recv(&a);
-        let n = if r.is_fixnum() { r.as_fixnum() } else { -1 };
-        let out_of_range = || err(ClassId::RANGE_ERROR, format!("{} out of char range", if r.is_fixnum() { n.to_string() } else { "bignum".into() }));
         if a.argc > 1 {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
         }
-        if a.argc == 0 {
-            return match u8::try_from(n) {
-                Ok(b) => Ok(vm.new_string(vec![b])),
-                Err(_) => out_of_range(),
-            };
-        }
-        let e = vm.arg(&a, 0);
-        let name = if vm.string_bytes(e).is_some() {
-            e
-        } else if vm.class_name(vm.real_class(vm.class_of(e))) == "Encoding" {
-            vm.send(e, intern("to_s"), &[], a.top())?
-        } else {
-            return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into String", operand_name(vm, e)));
+        let r = vm.recv(&a);
+        let n = if r.is_fixnum() { u32::try_from(r.as_fixnum()).ok() } else { None };
+        let Some(c) = n else {
+            return err(ClassId::RANGE_ERROR, if r.is_fixnum() { format!("{} out of char range", r.as_fixnum()) } else { "bignum out of char range".into() });
         };
-        let name = String::from_utf8_lossy(vm.string_bytes(name).unwrap()).to_ascii_uppercase();
-        match name.as_str() {
-            "UTF-8" | "UTF8" => {
-                if !(0..=0x10ffff).contains(&n) || !r.is_fixnum() {
-                    return out_of_range();
-                }
-                match char::from_u32(n as u32) {
-                    Some(c) => Ok(vm.new_string(c.to_string().into_bytes())),
-                    None => err(ClassId::RANGE_ERROR, format!("invalid codepoint 0x{n:X} in UTF-8")),
-                }
+        if a.argc == 0 {
+            if c < 0x80 {
+                return Ok(vm.new_ascii([c as u8]));
             }
-            "US-ASCII" | "ASCII" | "ANSI_X3.4-1968" | "646" => match u8::try_from(n) {
-                Ok(b) if b < 128 => Ok(vm.new_string(vec![b])),
-                Ok(b) => err(ClassId::RANGE_ERROR, format!("invalid codepoint 0x{b:X} in US-ASCII")),
-                Err(_) => out_of_range(),
-            },
-            "ASCII-8BIT" | "BINARY" => match u8::try_from(n) {
-                Ok(b) => Ok(vm.new_string(vec![b])),
-                Err(_) => out_of_range(),
-            },
-            // The argument again: `Encoding#to_s` may have collected.
-            _ if vm.string_bytes(vm.arg(&a, 0)).is_some() => err(ClassId::ARGUMENT_ERROR, format!("unknown encoding name - {}", String::from_utf8_lossy(vm.string_bytes(vm.arg(&a, 0)).unwrap()))),
-            _ => err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Integer#chr({name}) is not implemented")),
+            if c < 0x100 {
+                return Ok(vm.new_str(vec![c as u8], Enc::BINARY));
+            }
+            // (`Encoding.default_internal`, if there is one)
+            let Some(e) = vm.default_internal else { return err(ClassId::RANGE_ERROR, format!("{c} out of char range")) };
+            let b = crate::strings::chr(c, e)?;
+            return Ok(vm.new_str(b, e));
         }
+        let e = to_enc(vm, vm.arg(&a, 0), a.top())?;
+        let b = crate::strings::chr(c, e)?;
+        Ok(vm.new_str(b, e))
     });
     // autoload is not implemented, so nothing is ever registered.
     vm.def(ClassId::MODULE, "autoload?", -1, |_vm, _a| Ok(Value::NIL));
@@ -1399,7 +1392,7 @@ fn dup_with(vm: &mut Vm, a: Args, hook: Option<Sym>) -> Result {
         }
         HeapKind::String => {
             let n = vm.heap.string(r).unwrap().len();
-            vm.new_string_part(class, r, 0, n)
+            vm.new_string_part(class, r, 0, n, true)
         }
         HeapKind::Range => {
             let (b, e, x) = vm.heap.range(r).unwrap();
@@ -1408,7 +1401,7 @@ fn dup_with(vm: &mut Vm, a: Args, hook: Option<Sym>) -> Result {
         HeapKind::Float | HeapKind::Bignum => return Ok(r),
         HeapKind::Exception => {
             let d = vm.heap.external::<ExceptionData>(r).unwrap();
-            let d = ExceptionData { msg: d.msg.clone(), backtrace: d.backtrace.clone(), jump: None };
+            let d = ExceptionData { msg: d.msg.clone(), enc: d.enc, raw: d.raw.clone(), backtrace: d.backtrace.clone(), jump: None };
             vm.new_exception(class, d, &[])
         }
         HeapKind::Proc => {
@@ -1450,12 +1443,29 @@ fn dup_with(vm: &mut Vm, a: Args, hook: Option<Sym>) -> Result {
 
 fn string(vm: &mut Vm) {
     let string = ClassId::STRING;
+    // String.new(str = "", encoding: nil, capacity: nil); `alloc_body` made it empty and BINARY.
     vm.def(string, "initialize", -1, |vm, a| {
-        if a.argc > 0 {
+        let argc = keyword_args(vm, &a, &["encoding", "capacity"])?;
+        if argc > 1 {
+            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {argc}, expected 0..1)"));
+        }
+        if a.kw {
+            let cap = keyword_arg(vm, &a, "capacity");
+            if cap != Value::NIL && !vm.is_integer(cap) {
+                return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, cap)));
+            }
+        }
+        if argc == 1 {
             vm.recv_mut(&a)?;
-            let b = vm.str_arg(&a, 0)?.into_bytes();
-            let s = vm.recv(&a);
-            vm.with_string(s, |bytes| bytes.set(b));
+            let o = crate::strings::own_arg(vm, &a, 0)?;
+            let s = vm.recv_mut(&a)?;
+            crate::strings::set(vm, s, o.b, o.tag);
+        }
+        let e = keyword_arg(vm, &a, "encoding");
+        if a.kw && e != Value::NIL {
+            let e = to_enc(vm, e, a.top())?;
+            let s = vm.recv_mut(&a)?;
+            vm.heap.set_tag(s, Tag::new(e, CR_UNKNOWN));
         }
         Ok(Value::NIL)
     });
@@ -1464,26 +1474,28 @@ fn string(vm: &mut Vm) {
         let r = vm.recv(&a);
         if vm.heap.class(r) == ClassId::STRING && !vm.heap.has_side(r) {
             let n = vm.string_bytes(r).unwrap().len();
-            return Ok(vm.new_string_part(ClassId::STRING, r, 0, n));
+            return Ok(vm.new_string_part(ClassId::STRING, r, 0, n, true));
         }
         dup_with(vm, a, Some(crate::insn::INITIALIZE_DUP))
     });
     // (the bytes of the other, as `replace`)
     vm.def_private(string, "initialize_copy", 1, |vm, a| {
         vm.recv_mut(&a)?;
-        let b = str_bytes_at(vm, &a, 0)?;
+        let o = crate::strings::own_arg(vm, &a, 0)?;
         let r = vm.recv_mut(&a)?;
-        vm.with_string(r, |bytes| bytes.set(b));
+        crate::strings::set(vm, r, o.b, o.tag);
         Ok(r)
     });
     let itself: Builtin = |vm, a| Ok(vm.recv(&a));
     vm.def(string, "to_s", 0, itself);
     vm.def(string, "to_str", 0, itself);
     vm.def(string, "inspect", 0, |vm, a| {
-        let text = string_inspect(vm.string_bytes(vm.recv(&a)).unwrap());
-        Ok(vm.new_string(text.into_bytes()))
+        let e = vm.inspect_enc();
+        let text = string_inspect(vm.recv_str(&a), e);
+        let tag = if text.is_ascii() { CR_ASCII } else { CR_UNKNOWN };
+        Ok(vm.new_string_tagged(ClassId::STRING, text.as_bytes(), Tag::new(e, tag)))
     });
-    let to_sym: Builtin = |vm, a| Ok(Value::symbol(intern(&String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap()))));
+    let to_sym: Builtin = |vm, a| Ok(Value::symbol(vm.intern_string(vm.recv(&a))?));
     vm.def(string, "to_sym", 0, to_sym);
     vm.def(string, "intern", 0, to_sym);
     // Kernel#Integer(str): decimal or 0x / 0b / 0o / 0 prefixed, `_` between digits; no Float, no base.
@@ -1597,7 +1609,7 @@ fn string(vm: &mut Vm) {
             None => Ok(Value::fixnum(0).unwrap()),
         }
     });
-    let size: Builtin = |vm, a| Ok(Value::fixnum(char_len(vm.string_bytes(vm.recv(&a)).unwrap()) as i64).unwrap());
+    let size: Builtin = |vm, a| Ok(Value::fixnum(vm.str_size(vm.recv(&a)) as i64).unwrap());
     vm.def(string, "size", 0, size);
     vm.def(string, "length", 0, size);
     vm.def(string, "bytesize", 0, |vm, a| Ok(Value::fixnum(vm.string_bytes(vm.recv(&a)).unwrap().len() as i64).unwrap()));
@@ -1642,11 +1654,11 @@ fn string(vm: &mut Vm) {
             return Ok(Value::NIL);
         }
         let end = (start + len).min(n);
-        Ok(vm.new_string_part(ClassId::STRING, vm.recv(&a), start as usize, end as usize))
+        Ok(vm.new_string_part(ClassId::STRING, vm.recv(&a), start as usize, end as usize, (start, end) == (0, n)))
     });
     vm.def(string, "empty?", 0, |vm, a| Ok(Value::bool(vm.string_bytes(vm.recv(&a)).unwrap().is_empty())));
     fn eql(vm: &mut Vm, a: Args) -> Result {
-        Ok(Value::bool(vm.string_bytes(vm.arg(&a, 0)).is_some_and(|o| o == vm.string_bytes(vm.recv(&a)).unwrap())))
+        Ok(Value::bool(vm.str(vm.arg(&a, 0)).is_some_and(|o| crate::enc::equal(vm.recv_str(&a), o))))
     }
     // What is no String but has `to_str` is asked `==` itself (rb_str_equal).
     let eq: Builtin = |vm, a| {
@@ -1665,12 +1677,16 @@ fn string(vm: &mut Vm) {
         if vm.string_bytes(other).is_none() && vm.lookup(vm.class_of(other), intern("to_str")).is_some() {
             other = vm.send(other, intern("to_str"), &[], a.top())?;
         }
-        let Some(o) = vm.string_bytes(other) else { return Ok(Value::NIL) };
-        Ok(Value::fixnum(vm.string_bytes(vm.recv(&a)).unwrap().cmp(o) as i64).unwrap())
+        let Some(o) = vm.str(other) else { return Ok(Value::NIL) };
+        Ok(Value::fixnum(crate::enc::compare(vm.recv_str(&a), o) as i64).unwrap())
     });
     vm.def(string, "+", 1, |vm, a| {
         let o = str_value_at(vm, &a, 0)?;
-        Ok(vm.new_string_sum(vm.recv(&a), o))
+        let r = vm.recv(&a);
+        let e = vm.enc_check(r, o, a.top())?;
+        let (x, y) = (vm.heap.tag(r), vm.heap.tag(o));
+        let cr = if x.valid() && y.valid() { x.cr() & y.cr() } else { CR_UNKNOWN };
+        Ok(vm.new_string_sum(r, o, Tag::new(e, cr)))
     });
     vm.def(string, "*", 1, |vm, a| {
         let n = num2long(vm, &a, 0)?;
@@ -1688,61 +1704,86 @@ fn string(vm: &mut Vm) {
         let total = (len * n) as usize;
         let s = vm.new_string_with_capacity(total);
         if total > 0 {
-            vm.heap.string_append(s, vm.recv(&a));
+            let tag = vm.heap.tag(vm.recv(&a));
+            vm.heap.string_append(s, vm.recv(&a), tag);
             vm.with_string(s, |b| {
                 while b.len() < total {
                     b.repeat_front(b.len().min(total - b.len()));
                 }
             });
         }
+        let tag = vm.heap.tag(vm.recv(&a)).part();
+        vm.heap.set_tag(s, tag);
         Ok(s)
     });
-    // The pieces of `<<` / `concat`: a String, or an Integer codepoint.  Each piece is appended after all are read
-    // (`s.concat(s, s)` appends the original twice).
-    fn concat_piece(vm: &mut Vm, a: &Args, i: usize) -> Result<Vec<u8>> {
-        let x = vm.arg(a, i);
-        if x.is_fixnum() {
-            let n = x.as_fixnum();
-            if !(0..1 << 32).contains(&n) {
-                return err(ClassId::RANGE_ERROR, format!("{n} out of char range"));
-            }
-            return match char::from_u32(n as u32) {
-                Some(c) => Ok(c.to_string().into_bytes()),
-                None => err(ClassId::RANGE_ERROR, format!("invalid codepoint 0x{n:X} in UTF-8")),
-            };
-        }
-        if vm.bignum_of(x).is_some() {
+    // The codepoint `x` (an Integer) after the text `out` (rb_str_concat): a byte over 127 makes a US-ASCII one BINARY.
+    fn push_code(out: &mut Builder, x: Value, broken: bool) -> Result<()> {
+        if !x.is_fixnum() {
             return err(ClassId::RANGE_ERROR, "bignum out of char range");
         }
-        str_bytes_at(vm, a, i)
+        let n = x.as_fixnum();
+        let Some(c) = u32::try_from(n).ok() else { return err(ClassId::RANGE_ERROR, format!("{n} out of char range")) };
+        let e = out.tag.enc();
+        if e == Enc::BINARY || e == Enc::US_ASCII && c > 127 {
+            let Ok(b) = u8::try_from(c) else { return err(ClassId::RANGE_ERROR, format!("{c} out of char range")) };
+            out.b.push(b);
+            // (a broken one stays as it is, as in CRuby)
+            out.tag = Tag::new(if broken { e } else { Enc::BINARY }, CR_UNKNOWN);
+            return Ok(());
+        }
+        let b = crate::strings::chr(c, e)?;
+        out.b.extend_from_slice(&b);
+        out.tag = Tag::new(e, if c < 0x80 && out.tag.ascii() { CR_ASCII } else { CR_UNKNOWN });
+        Ok(())
+    }
+    // `s << x`
+    fn push_value(vm: &mut Vm, a: &Args, i: usize) -> Result {
+        let x = vm.arg(a, i);
+        if vm.is_integer(x) {
+            let t = vm.heap.tag(vm.recv(a));
+            let mut out = Builder { b: Vec::new(), tag: t };
+            push_code(&mut out, x, vm.recv_str(a).is_broken())?;
+            let s = vm.recv_mut(a)?;
+            vm.with_string(s, |bytes| bytes.extend_from_slice(&out.b));
+            vm.heap.set_tag(s, out.tag);
+            return Ok(s);
+        }
+        let x = str_value_at(vm, a, i)?;
+        // (a `to_str` may have frozen it)
+        let s = vm.recv_mut(a)?;
+        vm.string_concat(s, x, a.top())?;
+        Ok(vm.recv(a))
     }
     vm.def(string, "<<", 1, |vm, a| {
-        let r = vm.recv_mut(&a)?;
-        let x = vm.arg(&a, 0);
-        if vm.string_bytes(x).is_some() {
-            vm.heap.string_append(r, x);
-            return Ok(r);
-        }
-        let o = concat_piece(vm, &a, 0)?;
-        // (a `to_str` may have frozen it)
-        let s = vm.recv_mut(&a)?;
-        vm.with_string(s, |bytes| bytes.extend_from_slice(&o));
-        Ok(s)
+        vm.recv_mut(&a)?;
+        push_value(vm, &a, 0)
     });
     vm.def(string, "concat", -1, |vm, a| {
         vm.recv_mut(&a)?;
-        let mut all = Vec::new();
+        if a.argc == 1 {
+            return push_value(vm, &a, 0);
+        }
+        // Each piece is appended after all are read (`s.concat(s, s)` appends the original twice).
+        let mut all = Builder::new(vm.recv_str(&a).enc());
         for i in 0..a.argc {
-            all.extend(concat_piece(vm, &a, i)?);
+            let x = vm.arg(&a, i);
+            if vm.is_integer(x) {
+                push_code(&mut all, x, false)?;
+            } else {
+                let x = str_value_at(vm, &a, i)?;
+                crate::strings::add(vm, &mut all, x, a.top())?;
+            }
         }
         let s = vm.recv_mut(&a)?;
-        vm.with_string(s, |bytes| bytes.extend_from_slice(&all));
-        Ok(s)
+        match crate::enc::append_tag(vm.str(s).unwrap(), all.str()) {
+            Some(tag) => {
+                vm.with_string(s, |bytes| bytes.extend_from_slice(&all.b));
+                vm.heap.set_tag(s, tag);
+                Ok(s)
+            }
+            None => vm.incompatible(vm.heap.tag(s).enc(), all.tag.enc(), a.top()),
+        }
     });
-    fn map(vm: &mut Vm, a: &Args, f: fn(&str) -> String) -> Result {
-        let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(a)).unwrap()).into_owned();
-        Ok(vm.new_string(f(&s).into_bytes()))
-    }
     // +s: s if it is not frozen, else an unfrozen copy.  -s: s if it is frozen, else a frozen copy
     // (CRuby gives an interned String; there is no table of them here).
     fn plus_minus(vm: &mut Vm, a: &Args, frozen: bool) -> Result {
@@ -1750,7 +1791,7 @@ fn string(vm: &mut Vm) {
         if vm.is_frozen(s) == frozen {
             return Ok(s);
         }
-        let c = vm.new_string_part(ClassId::STRING, s, 0, vm.string_bytes(s).unwrap().len());
+        let c = vm.new_string_part(ClassId::STRING, s, 0, vm.string_bytes(s).unwrap().len(), true);
         if frozen {
             vm.freeze(c);
         }
@@ -1776,45 +1817,8 @@ fn string(vm: &mut Vm) {
         vm.def(string, name, -1, f);
         vm.def(string, &format!("{name}!"), -1, fb);
     }
-    vm.def(string, "reverse", 0, |vm, a| map(vm, &a, |s| s.chars().rev().collect()));
-    vm.def(string, "include?", 1, |vm, a| {
-        let o = str_value_at(vm, &a, 0)?;
-        Ok(Value::bool(contains_bytes(vm.string_bytes(vm.recv(&a)).unwrap(), vm.string_bytes(o).unwrap())))
-    });
-    vm.def(string, "start_with?", -1, |vm, a| {
-        for i in 0..a.argc {
-            let hit = match crate::regexp_stub::start_with(vm, vm.recv(&a), vm.arg(&a, i))? {
-                Some(hit) => hit,
-                None => {
-                    let o = str_bytes_at(vm, &a, i)?;
-                    vm.string_bytes(vm.recv(&a)).unwrap().starts_with(&o)
-                }
-            };
-            if hit {
-                return Ok(Value::TRUE);
-            }
-        }
-        Ok(Value::FALSE)
-    });
-    vm.def(string, "end_with?", -1, |vm, a| {
-        for i in 0..a.argc {
-            let o = str_bytes_at(vm, &a, i)?;
-            if vm.string_bytes(vm.recv(&a)).unwrap().ends_with(&o) {
-                return Ok(Value::TRUE);
-            }
-        }
-        Ok(Value::FALSE)
-    });
     vm.def(string, "[]", -1, string_aref);
     vm.def(string, "slice", -1, string_aref);
-    for (name, left, right) in [("ljust", false, true), ("rjust", true, false), ("center", true, true)] {
-        let f: Builtin = match (left, right) {
-            (false, true) => |vm, a| pad(vm, &a, false, true),
-            (true, false) => |vm, a| pad(vm, &a, true, false),
-            _ => |vm, a| pad(vm, &a, true, true),
-        };
-        vm.def(string, name, -1, f);
-    }
 }
 
 /// String#[] / slice: (index), (start, length), (range) or (substring) or (Regexp[, capture]).
@@ -1844,7 +1848,7 @@ fn string_aref(vm: &mut Vm, a: Args) -> Result {
     }
     // A `to_int` may run Ruby, which may change the receiver: the length is taken after it, but
     // for a Range (rb_range_beg_len is given it), whose characters are cut to what is there then.
-    let len = |vm: &Vm| char_len(vm.string_bytes(vm.recv(&a)).unwrap()) as i64;
+    let len = |vm: &Vm| vm.str_size(vm.recv(&a)) as i64;
     let from_end = |k: i64, n: i64| if k < 0 { k + n } else { k };
     // The characters [start, start + len), or None (nil).
     let span: Option<(i64, i64)> = if a.argc == 2 {
@@ -1863,11 +1867,11 @@ fn string_aref(vm: &mut Vm, a: Args) -> Result {
         let now = len(vm);
         (0..=n.min(now)).contains(&start).then(|| (start, (end.min(n).min(now) - start).max(0)))
     } else if let Some(o) = vm.string_bytes(i) {
-        if !contains_bytes(vm.string_bytes(vm.recv(&a)).unwrap(), o) {
+        let k = o.len();
+        if !crate::strings::includes(vm, vm.recv(&a), i, a.top())? {
             return Ok(Value::NIL);
         }
-        let k = o.len();
-        return Ok(vm.new_string_part(ClassId::STRING, i, 0, k));
+        return Ok(vm.new_string_part(ClassId::STRING, vm.arg(&a, 0), 0, k, true));
     } else {
         let k = if i.is_fixnum() { i.as_fixnum() } else { num2long(vm, &a, 0)? };
         let n = len(vm);
@@ -1876,66 +1880,18 @@ fn string_aref(vm: &mut Vm, a: Args) -> Result {
     };
     let Some((start, k)) = span else { return Ok(Value::NIL) };
     let r = vm.recv(&a);
-    let (from, to) = char_span(vm.string_bytes(r).unwrap(), start as usize, k as usize);
-    Ok(vm.new_string_part(ClassId::STRING, r, from, to))
+    let (from, to) = crate::strings::char_span(vm.str(r).unwrap(), start as usize, k as usize);
+    Ok(vm.new_string_part(ClassId::STRING, r, from, to, true))
 }
 
-/// Is `o` in `s`?  Never if `o` is not UTF-8 (CRuby's rb_strseq_index).
-fn contains_bytes(s: &[u8], o: &[u8]) -> bool {
-    match (std::str::from_utf8(s), std::str::from_utf8(o)) {
-        (Ok(s), Ok(o)) => s.contains(o),
-        (_, Ok(o)) => o.is_empty() || s.windows(o.len()).any(|w| w == o.as_bytes()),
-        _ => false,
+/// The message of exception `e` becomes the String `m`.
+fn set_message(vm: &mut Vm, e: Value, m: Value) {
+    let s = vm.str(m).unwrap();
+    let (msg, enc) = (crate::vm_str::text(s), s.enc());
+    let raw = (msg.as_bytes() != s.b).then(|| s.b.into());
+    if let Some(d) = vm.heap.external_mut::<ExceptionData>(e) {
+        (d.msg, d.enc, d.raw) = (msg, enc, raw);
     }
-}
-
-/// Where in the bytes `b` the characters `start..start + n` are, as `char_len` counts them.
-fn char_span(b: &[u8], start: usize, n: usize) -> (usize, usize) {
-    if b.is_ascii() {
-        return (start, start + n);
-    }
-    if let Ok(s) = std::str::from_utf8(b) {
-        let mut offs = s.char_indices().map(|(i, _)| i);
-        let from = offs.nth(start).unwrap_or(b.len());
-        return (from, if n == 0 { from } else { offs.nth(n - 1).unwrap_or(b.len()) });
-    }
-    // The offset of each character: a byte of an invalid sequence is one.
-    let mut at = 0;
-    let mut offs = b.utf8_chunks().flat_map(|c| {
-        let (valid, invalid) = (c.valid(), c.invalid().len());
-        let from = at;
-        at += valid.len() + invalid;
-        valid.char_indices().map(move |(i, _)| from + i).chain((0..invalid).map(move |i| from + valid.len() + i))
-    });
-    let from = offs.nth(start).unwrap_or(b.len());
-    let to = if n == 0 { from } else { offs.nth(n - 1).unwrap_or(b.len()) };
-    (from, to)
-}
-
-/// String#ljust / rjust / center: pad on the left, the right or both to `width` characters.
-fn pad(vm: &mut Vm, a: &Args, left: bool, right: bool) -> Result {
-    Vm::check_args(a, 1, 2)?;
-    // (a Bignum within a long is a width too: a negative one pads nothing)
-    let width = match vm.bignum_of(vm.arg(a, 0)).and_then(|b| b.to_i64()) {
-        Some(w) => w,
-        None => int_at(vm, a, 0)?,
-    };
-    let fill: Vec<char> = if a.argc > 1 { str_at(vm, a, 1)?.chars().collect() } else { vec![' '] };
-    if fill.is_empty() {
-        return err(ClassId::ARGUMENT_ERROR, "zero width padding");
-    }
-    let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(a)).unwrap()).into_owned();
-    let total = width.saturating_sub(s.chars().count() as i64).max(0) as usize;
-    if total > 1 << 32 {
-        return err(ClassId::ARGUMENT_ERROR, "argument too big");
-    }
-    let (l, r) = match (left, right) {
-        (true, true) => (total / 2, total - total / 2),
-        (true, false) => (total, 0),
-        _ => (0, total),
-    };
-    let out: String = fill.iter().cycle().take(l).chain(s.chars().collect::<Vec<_>>().iter()).chain(fill.iter().cycle().take(r)).collect();
-    Ok(vm.new_string(out.into_bytes()))
 }
 
 fn exception(vm: &mut Vm) {
@@ -1946,25 +1902,33 @@ fn exception(vm: &mut Vm) {
         }
         if a.argc == 1 && vm.arg(&a, 0) != Value::NIL {
             let m = to_s(vm, vm.arg(&a, 0), a.top())?;
-            let msg = String::from_utf8_lossy(vm.string_bytes(m).unwrap()).into_owned();
-            if let Some(d) = vm.heap.external_mut::<ExceptionData>(vm.recv(&a)) {
-                d.msg = msg;
-            }
+            set_message(vm, vm.recv(&a), m);
         }
         Ok(Value::NIL)
     });
     let message: Builtin = |vm, a| {
-        let msg = vm.heap.external::<ExceptionData>(vm.recv(&a)).map_or_else(String::new, |d| d.msg.clone());
-        Ok(vm.new_string(msg.into_bytes()))
+        let Some(d) = vm.heap.external::<ExceptionData>(vm.recv(&a)) else { return Ok(vm.new_ascii(b"")) };
+        let (b, e) = (d.raw.as_ref().map_or_else(|| d.msg.as_bytes().to_vec(), |r| r.to_vec()), d.enc);
+        Ok(vm.new_str(b, e))
     };
     vm.def(exc, "message", 0, message);
     vm.def(exc, "to_s", 0, message);
     vm.def(exc, "inspect", 0, |vm, a| {
         let s = vm.recv(&a);
         let class = vm.class_name(vm.real_class(vm.class_of(s))).to_string();
-        let msg = vm.heap.external::<ExceptionData>(s).map_or_else(String::new, |d| d.msg.clone());
-        let text = if msg.is_empty() { class } else { format!("#<{class}: {msg}>") };
-        Ok(vm.new_string(text.into_bytes()))
+        let (mut msg, raw) = vm.heap.external::<ExceptionData>(s).map_or_else(Default::default, |d| (d.msg.clone(), d.raw.clone().map(|r| (r, d.enc))));
+        if msg.is_empty() {
+            return Ok(vm.new_text(class));
+        }
+        if let Some((r, e)) = raw {
+            return Ok(vm.new_str([format!("#<{class}: ").as_bytes(), &r, b">"].concat(), e));
+        }
+        if msg.contains('\n') {
+            let e = vm.inspect_enc();
+            msg = format!("{}>", string_inspect(Str { b: msg.as_bytes(), tag: Tag::UTF8 }, e));
+            return Ok(vm.new_formatted(format!("#<{class}:{msg}")));
+        }
+        Ok(vm.new_formatted(format!("#<{class}: {msg}>")))
     });
     // Exception#==: the same class, and `message` and `backtrace` ==.
     vm.def(exc, "==", 1, |vm, a| {
@@ -2018,10 +1982,7 @@ fn exception(vm: &mut Vm) {
         }
         if argc >= 1 && vm.arg(&a, 0) != Value::NIL {
             let m = to_s(vm, vm.arg(&a, 0), a.top())?;
-            let msg = String::from_utf8_lossy(vm.string_bytes(m).unwrap()).into_owned();
-            if let Some(d) = vm.heap.external_mut::<ExceptionData>(vm.recv(&a)) {
-                d.msg = msg;
-            }
+            set_message(vm, vm.recv(&a), m);
         }
         if argc == 2 {
             let (r, n) = (vm.recv(&a), vm.arg(&a, 1));
@@ -2055,10 +2016,7 @@ fn exception(vm: &mut Vm) {
         }
         if argc == 1 && vm.arg(&a, 0) != Value::NIL {
             let m = to_s(vm, vm.arg(&a, 0), a.top())?;
-            let msg = String::from_utf8_lossy(vm.string_bytes(m).unwrap()).into_owned();
-            if let Some(d) = vm.heap.external_mut::<ExceptionData>(vm.recv(&a)) {
-                d.msg = msg;
-            }
+            set_message(vm, vm.recv(&a), m);
         }
         if a.kw {
             let want = Value::symbol(intern("receiver"));
@@ -2537,64 +2495,9 @@ fn int_shift(vm: &mut Vm, a: &Args, right: bool) -> Result {
     crate::bignum::shift(vm, &n, &s, right)
 }
 
-/// String#split (by a Regexp: regexp_stub.rs), #tr, #bytes and #sum.
+/// String#bytes and #sum.
 fn string_more(vm: &mut Vm) {
     let string = ClassId::STRING;
-    vm.def(string, "split", -1, |vm, a| {
-        if a.argc > 2 {
-            return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..2)", a.argc));
-        }
-        let lim = if a.argc > 1 { int_at(vm, &a, 1)? } else { 0 };
-        let mut sep = if a.argc > 0 { vm.arg(&a, 0) } else { Value::NIL };
-        let plain = crate::regexp_stub::split_as_string(vm, sep);
-        if vm.heap.is_a(sep, HeapKind::Regexp) && lim != 1 && plain.is_none() {
-            return crate::regexp_stub::split(vm, &a, lim);
-        }
-        if sep != Value::NIL && vm.string_bytes(sep).is_none() && vm.lookup(vm.class_of(sep), intern("to_str")).is_some() {
-            sep = implicit(vm, &a, 0, "to_str", "String")?;
-        }
-        // nil and " " split at runs of whitespace (awk); `$;` is not looked at.
-        let sep = match vm.string_bytes(sep) {
-            _ if sep == Value::NIL => None,
-            Some(b" ") => None,
-            Some(b) => Some(b.to_vec()),
-            None if vm.heap.is_a(sep, HeapKind::Regexp) => plain, // (or `lim` is 1: not used)
-            None => return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Regexp)", operand_name(vm, sep))),
-        };
-        let pieces = split_bytes(vm.string_bytes(vm.recv(&a)).unwrap(), sep.as_deref(), lim);
-        if a.blk != NO_BLOCK {
-            for p in pieces {
-                let x = vm.new_string(p);
-                vm.yield_block(&a, &[x])?;
-            }
-            return Ok(vm.recv(&a));
-        }
-        let out = vm.new_array(Vec::new());
-        let r = vm.push_root(out);
-        for p in pieces {
-            let x = vm.new_string(p);
-            vm.with_array(vm.root(r), |o| o.push(x));
-        }
-        Ok(vm.pop_root())
-    });
-    vm.def(string, "tr", 2, |vm, a| {
-        let from: Vec<char> = str_at(vm, &a, 0)?.chars().collect();
-        let to: Vec<char> = str_at(vm, &a, 1)?.chars().collect();
-        let (negate, from) = if from.len() > 1 && from[0] == '^' { (true, &from[1..]) } else { (false, &from[..]) };
-        let (from, to) = (tr_expand(from)?, tr_expand(&to)?);
-        let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap()).into_owned();
-        let mut out = String::with_capacity(s.len());
-        for c in s.chars() {
-            // The last one wins when a character is in `from` twice (as CRuby's table).
-            let to_at = |k: usize| to.get(k.min(to.len().wrapping_sub(1))).copied();
-            match (negate, from.iter().rposition(|&f| f == c)) {
-                (false, None) | (true, Some(_)) => out.push(c),
-                (false, Some(k)) => out.extend(to_at(k)),
-                (true, None) => out.extend(to.last()),
-            }
-        }
-        Ok(vm.new_string(out.into_bytes()))
-    });
     vm.def(string, "bytes", 0, |vm, a| {
         if a.blk != NO_BLOCK {
             return err(ClassId::NOT_IMPLEMENTED_ERROR, "String#bytes with a block");
@@ -2610,21 +2513,6 @@ fn string_more(vm: &mut Vm) {
         let total: u64 = vm.string_bytes(vm.recv(&a)).unwrap().iter().map(|&b| b as u64).sum();
         let r = if (1..63).contains(&bits) { total & ((1 << bits) - 1) } else { total };
         Ok(vm.new_integer(crate::bigint::BigInt::from_u64(r)))
-    });
-    // The characters in all of the sets (each as `tr`'s: `^` negates, ranges).
-    vm.def(string, "delete", -1, |vm, a| {
-        if a.argc == 0 {
-            return err(ClassId::ARGUMENT_ERROR, "wrong number of arguments (given 0, expected 1+)");
-        }
-        let mut sets = Vec::new();
-        for i in 0..a.argc {
-            let set: Vec<char> = str_at(vm, &a, i)?.chars().collect();
-            let (negate, body) = if set.len() > 1 && set[0] == '^' { (true, &set[1..]) } else { (false, &set[..]) };
-            sets.push((negate, tr_expand(body)?));
-        }
-        let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap()).into_owned();
-        let out: String = s.chars().filter(|c| !sets.iter().all(|(neg, set)| set.contains(c) != *neg)).collect();
-        Ok(vm.new_string(out.into_bytes()))
     });
     let meta = vm.singleton_class(Value::class(string)).expect("String's singleton class");
     vm.def(meta, "try_convert", 1, |vm, a| {
@@ -2650,111 +2538,6 @@ fn int_arg(vm: &Vm, v: Value) -> Result<i64> {
         return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", operand_name(vm, v)));
     }
     Ok(v.as_fixnum())
-}
-
-/// rb_str_split_m without a Regexp: `sep` None is awk-style (runs of ASCII whitespace), empty is
-/// by character.  `lim` > 0: at most that many pieces; 0: no trailing empty ones; < 0: all.
-fn split_bytes(s: &[u8], sep: Option<&[u8]>, lim: i64) -> Vec<Vec<u8>> {
-    if lim == 1 {
-        return if s.is_empty() { Vec::new() } else { vec![s.to_vec()] };
-    }
-    let limited = lim > 0;
-    let mut out = Vec::new();
-    let (mut i, mut beg) = (1, 0);
-    match sep {
-        None => {
-            let space = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r');
-            let (mut skip, mut end, mut p) = (true, 0, 0);
-            while p < s.len() {
-                let c = s[p];
-                p += 1;
-                if skip {
-                    if space(c) {
-                        beg = p;
-                    } else {
-                        end = p;
-                        skip = false;
-                        if limited && lim <= i {
-                            break;
-                        }
-                    }
-                } else if space(c) {
-                    out.push(s[beg..end].to_vec());
-                    skip = true;
-                    beg = p;
-                    i += 1;
-                } else {
-                    end = p;
-                }
-            }
-        }
-        Some([]) => {
-            let mut p = 0;
-            while p < s.len() {
-                let n = match s[p] {
-                    0xf0.. => 4,
-                    0xe0.. => 3,
-                    0xc0.. => 2,
-                    _ => 1,
-                }
-                .min(s.len() - p);
-                out.push(s[p..p + n].to_vec());
-                p += n;
-                i += 1;
-                if limited && lim <= i {
-                    break;
-                }
-            }
-            beg = p;
-        }
-        Some(sep) => {
-            let mut p = 0;
-            while p < s.len()
-                && let Some(off) = s[p..].windows(sep.len()).position(|w| w == sep)
-            {
-                out.push(s[p..p + off].to_vec());
-                p += off + sep.len();
-                i += 1;
-                if limited && lim <= i {
-                    break;
-                }
-            }
-            beg = p;
-        }
-    }
-    if !s.is_empty() && (limited || s.len() > beg || lim < 0) {
-        out.push(s[beg..].to_vec());
-    }
-    if lim == 0 {
-        while out.last().is_some_and(Vec::is_empty) {
-            out.pop();
-        }
-    }
-    out
-}
-
-/// The characters of a String#tr set: `a-z` ranges, `\` quotes the next one.
-fn tr_expand(s: &[char]) -> Result<Vec<char>> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < s.len() {
-        if s[i] == '\\' && i + 1 < s.len() {
-            i += 1;
-        }
-        let c = s[i];
-        i += 1;
-        if i + 1 < s.len() && s[i] == '-' {
-            let c2 = s[i + 1];
-            i += 2;
-            if c > c2 {
-                return err(ClassId::ARGUMENT_ERROR, format!("invalid range \"{c}-{c2}\" in string transliteration"));
-            }
-            out.extend((c as u32..=c2 as u32).filter_map(char::from_u32));
-        } else {
-            out.push(c);
-        }
-    }
-    Ok(out)
 }
 
 /// Module#const_defined?: as rb_mod_const_defined (a path stops with false at the first segment that is not defined).
@@ -3068,11 +2851,13 @@ fn file_helpers(vm: &mut Vm) {
     vm.def_private(ClassId::KERNEL, "__file_basename", 2, |vm, a| {
         let path = vm.bytes_arg(&a, 0)?;
         let suffix = if vm.arg(&a, 1) == Value::NIL { Vec::new() } else { vm.bytes_arg(&a, 1)? };
-        Ok(vm.new_string(path_basename(&path, &suffix).to_vec()))
+        let e = vm.heap.tag(vm.arg(&a, 0)).enc();
+        Ok(vm.new_str(path_basename(&path, &suffix).to_vec(), e))
     });
     vm.def_private(ClassId::KERNEL, "__file_extname", 1, |vm, a| {
         let path = vm.bytes_arg(&a, 0)?;
-        Ok(vm.new_string(path_extname(path_base(&path)).to_vec()))
+        let e = vm.heap.tag(vm.arg(&a, 0)).enc();
+        Ok(vm.new_str(path_extname(path_base(&path)).to_vec(), e))
     });
     // The contents, or [errno, message] if the file cannot be read.
     // The message of a SystemCallError: "<strerror> @ <func> - <message>" (errno nil: "unknown error").
@@ -3097,7 +2882,7 @@ fn file_helpers(vm: &mut Vm) {
         let path = vm.bytes_arg(&a, 0)?;
         use std::os::unix::ffi::OsStrExt;
         match std::fs::read(std::ffi::OsStr::from_bytes(&path)) {
-            Ok(bytes) => Ok(vm.new_string(bytes)),
+            Ok(bytes) => Ok(vm.new_str(bytes, Enc::BINARY)),
             Err(e) => {
                 let msg = e.to_string();
                 let msg = msg.split(" (os error").next().unwrap_or("").as_bytes().to_vec();
@@ -3148,7 +2933,7 @@ pub(crate) fn time_stub(vm: &mut Vm) {
         if let Err(e) = read {
             return err(ClassId::RUNTIME_ERROR, e.to_string());
         }
-        Ok(vm.new_string(buf))
+        Ok(vm.new_str(buf, Enc::BINARY))
     });
     crate::random::define_class(vm, random);
     let dir = vm.new_class(ClassId::OBJECT, intern("Dir"), Some(ClassId::OBJECT), false);
@@ -3183,7 +2968,7 @@ pub(crate) fn time_stub(vm: &mut Vm) {
             }
             let mark = vm.ec.roots.len();
             for n in names {
-                let v = vm.new_string(n);
+                let v = vm.new_external_string(n);
                 vm.push_root(v);
             }
             let elems: Vec<Value> = vm.ec.roots[mark..].to_vec();
@@ -3210,7 +2995,7 @@ pub(crate) fn time_stub(vm: &mut Vm) {
         vm.def_private(ClassId::KERNEL, "__dir_pwd", 0, |vm, _a| {
             use std::os::unix::ffi::OsStrExt;
             match std::env::current_dir() {
-                Ok(p) => Ok(vm.new_string(p.as_os_str().as_bytes().to_vec())),
+                Ok(p) => Ok(vm.new_external_string(p.as_os_str().as_bytes().to_vec())),
                 Err(e) => Ok(Value::fixnum(e.raw_os_error().unwrap_or(0) as i64).unwrap()),
             }
         });
@@ -3256,48 +3041,60 @@ pub(crate) fn time_stub(vm: &mut Vm) {
 
 /// The String methods that need an Encoding: each loads encoding.rb (which redefines them all) and calls itself again.
 fn encoding_stubs(vm: &mut Vm) {
-    vm.def_private(ClassId::KERNEL, "__encoding", 0, |vm, a| encoding_load(vm, &a, intern("__encoding"), 0));
+    vm.def_private(ClassId::KERNEL, "__encoding", 1, |vm, a| encoding_load(vm, &a, intern("__encoding"), 0));
     macro_rules! stubs {
         ($($n:literal),*) => { $( vm.def(ClassId::STRING, $n, -1, |vm, a| encoding_load(vm, &a, intern($n), 0)); )* };
     }
     stubs!("encoding", "force_encoding", "encode", "encode!", "scrub", "scrub!");
+    vm.def(ClassId::SYMBOL, "encoding", 0, |vm, a| encoding_load(vm, &a, intern("encoding"), 0));
+    vm.def(ClassId::REGEXP, "encoding", 0, |vm, a| encoding_load(vm, &a, intern("encoding"), 0));
 }
 
 /// Loads encoding.rb and sends `name` (the arguments from `skip`) to the receiver again.
 #[cold]
 #[inline(never)]
 fn encoding_load(vm: &mut Vm, a: &Args, name: Sym, skip: usize) -> Result {
-    // The byte ranges of a String that are not UTF-8 (one per maximal invalid subpart), for `scrub`.
-    vm.def_private(ClassId::STRING, "__invalid_ranges", 0, |vm, a| {
-        let mut r = Vec::new();
-        let b = vm.string_bytes(vm.recv(&a)).unwrap();
-        let mut i = 0;
-        while i < b.len() {
-            match std::str::from_utf8(&b[i..]) {
-                Ok(_) => break,
-                Err(e) => {
-                    let start = i + e.valid_up_to();
-                    let n = e.error_len().unwrap_or(b.len() - start);
-                    r.push((start, n));
-                    i = start + n;
-                }
-            }
-        }
-        let vals: Vec<Value> = r.iter().flat_map(|&(s, n)| [Value::fixnum(s as i64).unwrap(), Value::fixnum(n as i64).unwrap()]).collect();
-        Ok(vm.new_array(vals))
-    });
-    crate::require::load_source(vm, "<internal:encoding>", include_bytes!("encoding.rb"), a.top())?;
-    let class = vm.classes[ClassId::OBJECT.0 as usize].constants[&intern("Encoding")];
-    let sc = vm.singleton_class(class)?;
-    for m in ["method_missing", "const_missing"] {
-        vm.methods.remove(&(sc, intern(m)));
-        vm.visibility.remove(&(sc, intern(m)));
-    }
+    load_encoding(vm, a.top())?;
     // Read after the load (a GC point): the receiver and block stay rooted in the args.
     let recv = vm.recv(a);
     let args: Vec<Value> = (skip..a.argc).map(|i| vm.arg(a, i)).collect();
     vm.send_kw(recv, name, &args, a.blk, a.kw, a.top())
 }
+
+/// Loads encoding.rb, if it is not yet.
+#[cold]
+#[inline(never)]
+pub(crate) fn load_encoding(vm: &mut Vm, top: usize) -> Result<()> {
+    vm.make_lazy_classes();
+    let class = vm.classes[ClassId::OBJECT.0 as usize].constants[&intern("Encoding")];
+    let sc = vm.singleton_class(class)?;
+    if !vm.methods.contains_key(&(sc, intern("const_missing"))) {
+        return Ok(());
+    }
+    for m in ["method_missing", "const_missing"] {
+        vm.methods.remove(&(sc, intern(m)));
+        vm.visibility.remove(&(sc, intern(m)));
+    }
+    crate::encoding::natives(vm);
+    crate::require::load_source(vm, "<internal:encoding>", include_bytes!("encoding.rb"), top)?;
+    Ok(())
+}
+
+/// An argument that names an encoding: an Encoding or a String (`rb_to_encoding`).
+pub(crate) fn to_enc(vm: &mut Vm, v: Value, top: usize) -> Result<Enc> {
+    if let Some(s) = vm.str(v) {
+        if let Some(e) = s.enc().ascii_compat().then(|| Enc::find(s.b)).flatten() {
+            return Ok(e);
+        }
+    }
+    load_encoding(vm, top)?;
+    let class = vm.classes[ClassId::OBJECT.0 as usize].constants[&intern("Encoding")];
+    let i = vm.send(class, intern("__index"), &[v], top)?;
+    Ok(Enc::at(i.as_fixnum() as usize).expect("an encoding's number"))
+}
+
+/// The bytes of a name as a text: those that are no UTF-8 as escapes.
+fn text_or_raw(b: &[u8]) -> String { crate::vm_str::text(Str { b, tag: Tag::UTF8 }) }
 
 /// The methods that make the first Complex: each loads complex.rb (which redefines them all) and calls itself again.
 fn complex_stubs(vm: &mut Vm) {
@@ -3394,21 +3191,6 @@ pub(crate) fn ext_natives(vm: &mut Vm) {
         let _ = set_cause(vm, e, None);
         Err(vm.error_from(e))
     });
-    fn find(vm: &Vm, a: &Args, last: bool) -> Option<usize> {
-        let h = vm.string_bytes(vm.recv(a))?;
-        let n = vm.string_bytes(vm.arg(a, 0))?;
-        let from = vm.arg(a, 1).as_fixnum().max(0) as usize;
-        if n.len() > h.len() {
-            return None;
-        }
-        if last {
-            (0..=from.min(h.len() - n.len())).rev().find(|&i| h[i..].starts_with(n))
-        } else {
-            (from..=h.len() - n.len()).find(|&i| h[i..].starts_with(n))
-        }
-    }
-    vm.def_private(ClassId::STRING, "__bindex", 2, |vm, a| Ok(find(vm, &a, false).map_or(Value::NIL, |i| Value::fixnum(i as i64).unwrap())));
-    vm.def_private(ClassId::STRING, "__brindex", 2, |vm, a| Ok(find(vm, &a, true).map_or(Value::NIL, |i| Value::fixnum(i as i64).unwrap())));
     vm.def_private(ClassId::FLOAT, "__next_float", 1, |vm, a| {
         let x = vm.float_of(vm.recv(&a)).unwrap_or(0.0);
         let r = if vm.arg(&a, 0).as_fixnum() > 0 { x.next_up() } else { x.next_down() };
@@ -3445,14 +3227,6 @@ pub(crate) fn ext_natives(vm: &mut Vm) {
         let t = std::time::Instant::now();
         std::thread::sleep(std::time::Duration::from_secs_f64(secs.clamp(0.0, 1e9)));
         Ok(Value::fixnum(t.elapsed().as_secs_f64().round() as i64).unwrap())
-    });
-    vm.def_private(ClassId::STRING, "__ord", 0, |vm, a| {
-        let b = vm.string_bytes(vm.recv(&a)).unwrap_or(&[]);
-        let first = (1..=b.len().min(4)).find_map(|n| std::str::from_utf8(&b[..n]).ok()).and_then(|t| t.chars().next());
-        match first {
-            Some(ch) => Ok(Value::fixnum(ch as i64).unwrap()),
-            None => err(ClassId::ARGUMENT_ERROR, "invalid byte sequence in UTF-8"),
-        }
     });
 }
 
@@ -3685,11 +3459,15 @@ fn integer_slow(vm: &mut Vm, a: &Args) -> Result {
 #[cold]
 #[inline(never)]
 fn integer_retry(vm: &mut Vm, a: &Args) -> Result {
-    let r = integer_send(vm, a, "__integer_try")?;
-    if r != Value::NIL {
-        return Ok(r);
+    // (only ASCII is a number: a broken String is not looked at further)
+    if vm.str(vm.arg(a, 0)).is_some_and(|s| s.is_ascii()) {
+        let r = integer_send(vm, a, "__integer_try")?;
+        if r != Value::NIL {
+            return Ok(r);
+        }
     }
-    let text = string_inspect(vm.string_bytes(vm.arg(a, 0)).unwrap());
+    let e = vm.inspect_enc();
+    let text = string_inspect(vm.str(vm.arg(a, 0)).unwrap(), e);
     err(ClassId::ARGUMENT_ERROR, format!("invalid value for Integer(): {text}"))
 }
 
@@ -4236,7 +4014,7 @@ fn warning(vm: &mut Vm) {
         let c = keyword_arg(vm, &a, "category");
         if c.truthy() {
             let c = match vm.string_bytes(c) {
-                Some(b) => Value::symbol(intern(&String::from_utf8_lossy(b))),
+                Some(b) => Value::symbol(intern(&text_or_raw(b))),
                 None => c,
             };
             if !matches!(c.kind(), Kind::Symbol(_)) {
@@ -4405,7 +4183,7 @@ impl Vm<'_> {
         let argv = self.new_array(Vec::new());
         self.classes[ClassId::OBJECT.0 as usize].constants.insert(intern("ARGV"), argv);
         for a in args {
-            let s = self.new_string(a.clone());
+            let s = self.new_external_string(a.clone());
             let argv = self.classes[ClassId::OBJECT.0 as usize].constants[&intern("ARGV")];
             self.with_array(argv, |v| v.push(s));
         }
@@ -4431,7 +4209,7 @@ impl Vm<'_> {
         match self.arg(a, i).kind() {
             Kind::Symbol(s) => Ok(s),
             _ => match self.string_bytes(self.arg(a, i)) {
-                Some(b) => Ok(intern(&String::from_utf8_lossy(b))),
+                Some(b) => Ok(intern(&text_or_raw(b))),
                 None => err(ClassId::TYPE_ERROR, format!("{} is not a symbol nor a string", inspect_plain(self, self.arg(a, i)))),
             },
         }
@@ -4460,7 +4238,7 @@ fn errno_classes(vm: &mut Vm) {
         let n = vm.arg(&a, a.argc.min(2) - 1);
         let n = n.as_fixnum();
         let k = errno_class_of(vm, n).unwrap_or(c);
-        let data = ExceptionData { msg: vm.class_name(k).to_string(), backtrace: Vec::new(), jump: None };
+        let data = ExceptionData { msg: vm.class_name(k).to_string(), enc: Enc::US_ASCII, raw: None, backtrace: Vec::new(), jump: None };
         let obj = vm.new_exception(k, data, &[]);
         vm.push_root(obj);
         // Values are read after the allocations: a collection moves them.
@@ -4680,7 +4458,7 @@ pub(crate) fn str_bytes_at(vm: &mut Vm, a: &Args, i: usize) -> Result<Vec<u8>> {
 }
 
 /// Argument `i`, a String, or what its `to_str` gives (a TypeError otherwise).  In no root.
-fn str_value_at(vm: &mut Vm, a: &Args, i: usize) -> Result {
+pub(crate) fn str_value_at(vm: &mut Vm, a: &Args, i: usize) -> Result {
     gc_point!(vm);
     let x = vm.arg(a, i);
     if vm.string_bytes(x).is_some() { Ok(x) } else { implicit(vm, a, i, "to_str", "String") }
@@ -4783,37 +4561,56 @@ fn title_case(c: char) -> Box<dyn Iterator<Item = char>> {
     Box::new(std::iter::once(a).chain(b))
 }
 
-/// The new bytes of `upcase` (0) / `downcase` (1) / `capitalize` (2) / `swapcase` (3) of the receiver.
+/// The new bytes of `upcase` (0) / `downcase` (1) / `capitalize` (2) / `swapcase` (3) of the
+/// receiver.  Outside Unicode's encodings only ASCII letters have a case here.
 fn case_conv(vm: &Vm, a: &Args, kind: u8) -> Result<Vec<u8>> {
     let ascii = case_ascii(vm, a, kind == 1)?;
-    let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(a)).unwrap()).into_owned();
-    let out: String = if ascii {
-        match kind {
-            0 => s.to_ascii_uppercase(),
-            1 => s.to_ascii_lowercase(),
-            2 => {
-                let mut c = s.chars();
-                c.next().map_or(String::new(), |f| f.to_ascii_uppercase().to_string() + &c.as_str().to_ascii_lowercase())
+    let st = vm.recv_str(a);
+    let e = st.enc();
+    let swap = |c: u8| if c.is_ascii_lowercase() { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() };
+    if ascii || st.is_ascii() || !e.unicode() {
+        let mut out = Vec::with_capacity(st.b.len());
+        for (i, p) in e.pieces(st.b).enumerate() {
+            match p {
+                [c] => out.push(match kind {
+                    0 => c.to_ascii_uppercase(),
+                    1 => c.to_ascii_lowercase(),
+                    2 => if i == 0 { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() },
+                    _ => swap(*c),
+                }),
+                _ => out.extend_from_slice(p),
             }
-            _ => s.chars().map(|c| if c.is_ascii_lowercase() { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() }).collect(),
         }
-    } else {
-        match kind {
-            0 => s.to_uppercase(),
-            1 => s.to_lowercase(),
-            2 => {
-                let mut c = s.chars();
-                c.next().map_or(String::new(), |f| title_case(f).chain(c.flat_map(char::to_lowercase)).collect())
-            }
-            _ => s.chars().flat_map(|c| if c.is_lowercase() { c.to_uppercase().collect::<Vec<_>>() } else { c.to_lowercase().collect() }).collect(),
+        return Ok(out);
+    }
+    if st.is_broken() {
+        return err(ClassId::ARGUMENT_ERROR, "input string invalid");
+    }
+    let s: String = if e == Enc::UTF8 { String::from_utf8(st.b.to_vec()).expect("valid UTF-8") } else { e.chars(st.b).filter_map(char::from_u32).collect() };
+    let out: String = match kind {
+        0 => s.to_uppercase(),
+        1 => s.to_lowercase(),
+        2 => {
+            let mut c = s.chars();
+            c.next().map_or(String::new(), |f| title_case(f).chain(c.flat_map(char::to_lowercase)).collect())
         }
+        _ => s.chars().flat_map(|c| if c.is_lowercase() { c.to_uppercase().collect::<Vec<_>>() } else { c.to_lowercase().collect() }).collect(),
     };
-    Ok(out.into_bytes())
+    if e == Enc::UTF8 {
+        return Ok(out.into_bytes());
+    }
+    let mut b = Vec::new();
+    out.chars().for_each(|c| e.put(c as u32, &mut b));
+    Ok(b)
 }
+
+/// The tag of the receiver's text in another case.
+fn case_tag(vm: &Vm, a: &Args) -> Tag { vm.recv_str(a).tag.byte_part() }
 
 fn case_map(vm: &mut Vm, a: &Args, kind: u8) -> Result {
     let b = case_conv(vm, a, kind)?;
-    Ok(vm.new_string(b))
+    let tag = case_tag(vm, a);
+    Ok(vm.new_string_tagged(ClassId::STRING, &b, tag))
 }
 
 fn case_bang(vm: &mut Vm, a: &Args, kind: u8) -> Result {
@@ -4823,7 +4620,8 @@ fn case_bang(vm: &mut Vm, a: &Args, kind: u8) -> Result {
     if vm.string_bytes(s).unwrap() == b.as_slice() {
         return Ok(Value::NIL);
     }
-    vm.with_string(s, |v| v.set(b));
+    let tag = case_tag(vm, a);
+    crate::strings::set(vm, s, b, tag);
     Ok(s)
 }
 
@@ -4947,7 +4745,7 @@ fn object_inspect(vm: &mut Vm, v: Value, top: usize) -> Result<String> {
 pub(crate) fn inspect_plain(vm: &Vm, v: Value) -> String {
     match v.kind() {
         Kind::Object => match (vm.string_bytes(v), vm.float_of(v)) {
-            (Some(b), _) => string_inspect(b),
+            (Some(_), _) => string_inspect(vm.str(v).unwrap(), vm.default_external.unwrap_or(Enc::UTF8)),
             (_, Some(d)) => crate::float::to_s(d),
             _ if vm.bignum_of(v).is_some() => crate::bignum::to_s(vm, v, 10),
             _ => vm.any_to_s(v),
@@ -4957,26 +4755,51 @@ pub(crate) fn inspect_plain(vm: &Vm, v: Value) -> String {
     }
 }
 
-/// String#inspect
-pub fn string_inspect(bytes: &[u8]) -> String {
-    let mut out = String::from("\"");
-    let s = String::from_utf8_lossy(bytes);
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            '\x1b' => out.push_str("\\e"),
-            '\x07' => out.push_str("\\a"),
-            '\x08' => out.push_str("\\b"),
-            '\x0c' => out.push_str("\\f"),
-            '\x0b' => out.push_str("\\v"),
-            '#' if matches!(chars.peek(), Some('{' | '$' | '@')) => out.push_str("\\#"),
-            c if (c as u32) < 0x20 || c == '\x7f' => out.push_str(&format!("\\u{:04X}", c as u32).replace("\\u00", "\\x")),
-            c => out.push(c),
+/// String#inspect in the encoding `res` (`rb_str_inspect`).  What has to be shown of another
+/// encoding, or is not printable, is an escape.
+pub fn string_inspect(s: Str, res: Enc) -> String {
+    use std::fmt::Write;
+    let e = s.enc();
+    let mut out = String::with_capacity(s.b.len() + 2);
+    out.push('"');
+    let (unicode, ascii) = (e.unicode(), e.ascii_compat());
+    let mut i = 0;
+    while let Some((c, n)) = e.char_at(&s.b[i..]) {
+        if c & RAW != 0 {
+            for b in &s.b[i..(i + e.min_len()).min(s.b.len())] {
+                write!(out, "\\x{b:02X}").unwrap();
+            }
+            i = (i + e.min_len()).min(s.b.len());
+            continue;
+        }
+        i += n;
+        if c < 0x80 && (ascii || unicode) {
+            match c as u8 {
+                b'"' => out.push_str("\\\""),
+                b'\\' => out.push_str("\\\\"),
+                b'#' if e.char_at(s.b.get(i..).unwrap_or(&[])).is_some_and(|x| matches!(x.0, 0x7b | 0x24 | 0x40)) => out.push_str("\\#"),
+                b'\n' => out.push_str("\\n"),
+                b'\t' => out.push_str("\\t"),
+                b'\r' => out.push_str("\\r"),
+                0x1b => out.push_str("\\e"),
+                0x07 => out.push_str("\\a"),
+                0x08 => out.push_str("\\b"),
+                0x0c => out.push_str("\\f"),
+                0x0b => out.push_str("\\v"),
+                0x20..=0x7e => out.push(c as u8 as char),
+                _ if unicode => write!(out, "\\u{c:04X}").unwrap(),
+                _ => write!(out, "\\x{c:02X}").unwrap(),
+            }
+        } else if e == res && e == Enc::UTF8 && crate::enc::uni::print(c) {
+            out.push(char::from_u32(c).unwrap_or('?'));
+        } else {
+            match (unicode, c) {
+                (true, 0..=0xffff) => write!(out, "\\u{c:04X}"),
+                (true, _) => write!(out, "\\u{{{c:X}}}"),
+                (_, 0..=0xff) => write!(out, "\\x{c:02X}"),
+                _ => write!(out, "\\x{{{c:X}}}"),
+            }
+            .unwrap();
         }
     }
     out.push('"');
@@ -5242,17 +5065,4 @@ pub(crate) fn hash_rec_enter(vm: &Vm, x: Value) -> HashWalk {
 pub(crate) fn hash_rec_leave(vm: &Vm, outermost: bool) -> bool {
     vm.ec.walking.borrow_mut().pop();
     outermost && vm.ec.hash_recursed.replace(false)
-}
-
-/// The characters of a UTF-8 String (`String#size`): a byte of a broken sequence is one, as
-/// CRuby's rb_enc_strlen.
-#[inline]
-pub(crate) fn char_len(b: &[u8]) -> usize {
-    if b.is_ascii() {
-        return b.len();
-    }
-    match std::str::from_utf8(b) {
-        Ok(s) => s.chars().count(),
-        Err(_) => b.utf8_chunks().map(|c| c.valid().chars().count() + c.invalid().len()).sum(),
-    }
 }

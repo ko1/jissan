@@ -179,8 +179,8 @@ class Rational < Numeric
 
   def hash = [Rational, @numerator, @denominator].hash
   def eql?(o) = o.is_a?(Rational) && self == o
-  def to_s = "#{@numerator}/#{@denominator}"
-  def inspect = "(#{@numerator.inspect}/#{@denominator.inspect})"
+  def to_s = __ascii("#{@numerator}/#{@denominator}")
+  def inspect = __ascii("(#{@numerator.inspect}/#{@denominator.inspect})")
   def to_f = @numerator.fdiv(@denominator)
   def to_r = self
   def to_i = truncate

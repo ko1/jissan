@@ -27,6 +27,7 @@
 
 use crate::code::{ClassDef, Code, CodeRef, Op, SendSite, SiteBlock, code_ref};
 use crate::compile::{CompileState, FuncInfo, Unit};
+use crate::enc::{CR_ASCII, CR_UNKNOWN, CR_VALID, Enc, Str, Tag};
 use crate::shape::{ShapeId, Shapes};
 use crate::heap::{ArrayBuf, BindingData, ClassRefs, Config as HeapConfig, ExceptionData, External, Heap, Jump, JumpKind, Kind as HeapKind, MethodData, Pending, Place, ProcData, StrBuf};
 use crate::insn::{BLOCK_GIVEN, BinaryOp, CheckMatchType, DefinedType, FuncId, NOT, Sym, intern};
@@ -681,7 +682,10 @@ pub struct Vm<'p> {
     pub(crate) infos: Vec<FuncInfo>,
     pub(crate) sites: Vec<SendSite>,
     pub(crate) class_defs: Vec<ClassDef>,
-    strings: Vec<&'p [u8]>,
+    strings: Vec<(&'p [u8], Tag)>,
+    /// None: not asked for yet (`default_external`), or nil.
+    pub(crate) default_external: Option<Enc>,
+    pub(crate) default_internal: Option<Enc>,
     pub(crate) sigs: HashMap<u32, (String, u32)>,
     /// Where `attr_reader` / `attr_writer` / `attr_accessor` defined a method: (file, line), for `source_location`.
     pub(crate) attr_locs: HashMap<(ClassId, Sym), (u32, u32)>,
@@ -819,6 +823,8 @@ impl<'p> Vm<'p> {
             sites: Vec::new(),
             class_defs: Vec::new(),
             strings: Vec::new(),
+            default_external: None,
+            default_internal: None,
             sigs: HashMap::new(),
             attr_locs: HashMap::new(),
             files: Vec::new(),
@@ -961,7 +967,7 @@ impl<'p> Vm<'p> {
         self.infos.extend_from_slice(&u.infos);
         self.sites.extend_from_slice(&u.sites);
         self.class_defs.extend_from_slice(&u.class_defs);
-        self.strings.extend(u.strings.iter().map(|s| &s[..]));
+        self.strings.extend(u.strings.iter().map(|(s, t)| (&s[..], *t)));
         self.sigs.extend(u.sigs.iter().map(|(&k, v)| (k, v.clone())));
         self.files.push(u.path.clone());
         let empty = Cache { serial: 0, class: ClassId::OBJECT, method: Method::AttrReader(Sym(0)), fast: 0, nargs: 0, args: 0 };
@@ -1157,7 +1163,7 @@ impl<'p> Vm<'p> {
     /// allocation that found the collection due was handed, for an object of `class`.
     #[cold]
     #[inline(never)]
-    fn collect(&mut self, class: ClassId, pending: &mut dyn Pending) {
+    pub(crate) fn collect(&mut self, class: ClassId, pending: &mut dyn Pending) {
         // The caches hold values the collector does not move: they go if one is a heap object.
         // (Forwarding the valid caches instead cost GC stress +0.64 % on cov_enum114_1130:
         // every collection walked all of them.)
@@ -1563,6 +1569,15 @@ impl<'p> Vm<'p> {
             self.send(w, intern("warn"), &[msg], top)?;
         }
         Ok(())
+    }
+
+    /// `Warning.warn("file:line: warning: msg\n")` unless `$VERBOSE` is nil.
+    pub(crate) fn warn_here(&mut self, msg: &str, top: usize) -> Result<()> {
+        if self.global(intern("$VERBOSE")) == Value::NIL {
+            return Ok(());
+        }
+        let place = self.here().map_or(String::new(), |(file, line)| format!("{}:{line}: ", self.files[file as usize]));
+        self.warning_warn(format!("{place}warning: {msg}\n"), top)
     }
 
     /// `Warning.warn("file:line: warning: msg\n", category: :deprecated)` when that category is on.
@@ -3282,7 +3297,9 @@ impl<'p> Vm<'p> {
                 v
             }
             None => {
-                let data = ExceptionData { msg, backtrace, jump };
+                // (as `rb_raise` makes it; a NameError's is made of names)
+                let enc = if !msg.is_ascii() { Enc::UTF8 } else if matches!(class, ClassId::NAME_ERROR | ClassId::NO_METHOD_ERROR) { Enc::US_ASCII } else { Enc::BINARY };
+                let data = ExceptionData { msg, enc, raw: None, backtrace, jump };
                 let mut ivars = Vec::new();
                 if let Some((name, recv)) = extra {
                     ivars.extend([(intern("name"), Value::symbol(name)), (intern("receiver"), recv)]);
@@ -5307,10 +5324,13 @@ impl<'p> Vm<'p> {
             && self.redefined[BinaryOp::Ltlt as usize] & STRING_FLAG == 0
             && !crate::shape::is_frozen(self.heap.shape(r))
             && self.heap.string(x).is_some();
-        if done {
-            self.heap.string_append(r, x);
+        if !done {
+            return false;
         }
-        done
+        // (incompatible, or it takes a look at the bytes: the send's)
+        let Some(tag) = self.heap.tag(r).join(self.heap.tag(x)) else { return false };
+        self.heap.string_append(r, x, tag);
+        true
     }
 
     /// `opt_plus`, `opt_eq` and `opt_neq` of two Strings, the receiver of the class String
@@ -5323,12 +5343,15 @@ impl<'p> Vm<'p> {
         if r.is_object()
             && self.heap.class(r) == ClassId::STRING
             && self.redefined[bop as usize] & STRING_FLAG == 0
-            && let (Some(s), Some(t)) = (self.heap.string(r), self.heap.string(x))
+            && let (Some(s), Some(t)) = (self.heap.str(r), self.heap.str(x))
         {
             let v = match bop {
-                BinaryOp::Plus => self.new_string_sum(r, x),
-                BinaryOp::Eq => Value::bool(s == t),
-                _ => Value::bool(s != t),
+                BinaryOp::Plus => match s.tag.join(t.tag) {
+                    Some(tag) => self.new_string_sum(r, x, tag),
+                    None => return self.opt_send(op, base, top),
+                },
+                BinaryOp::Eq => Value::bool(crate::enc::equal(s, t)),
+                _ => Value::bool(!crate::enc::equal(s, t)),
             };
             if self.jit.opts.on {
                 self.jit_saw_other(site.get());
@@ -5342,21 +5365,32 @@ impl<'p> Vm<'p> {
     /// `concat_strings`: the literals of the template `t` between the Strings in the registers
     /// `pool[start..][..len]`.  Not in `other_op`, as `op_to_s`: they use few of its registers.
     #[inline(never)]
-    fn concat_strings(&mut self, code: &Code, base: usize, _top: usize, pc: usize) -> Result<bool> {
+    fn concat_strings(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
         let Op::ConcatStrings(d, start, len, t) = code.ops[pc - 1].get() else { unreachable!("not concat_strings") };
         let parts = &code.pool[start as usize..][..len.get() as usize];
-        let mut lits = self.strings[t as usize];
+        let (mut lits, lit_tag) = self.strings[t as usize];
         // The template is a length (4 bytes) and the bytes before, between and after the parts.
         let mut n = lits.len() - 4 * (parts.len() + 1);
+        // An interpolation starts as an empty String of the literal's encoding: in a UTF-8 one,
+        // UTF-8 and what is known to be ASCII need no look at the bytes.
+        let (mut common, mut fast) = (lit_tag.0, lit_tag.enc() == Enc::UTF8);
         for a in parts {
-            n += self.heap.string(self.ec.regs[base + a.index()]).expect("a part of an interpolation that is not a String").len();
+            let s = self.heap.str(self.ec.regs[base + a.index()]).expect("a part of an interpolation that is not a String");
+            n += s.b.len();
+            common &= s.tag.0;
+            fast &= s.enc() == Enc::UTF8 || s.tag.ascii();
         }
+        if !fast {
+            self.set_pc(pc);
+            return self.concat_strings_mixed(base, top, d, parts, lits, lit_tag);
+        }
+        let tag = Tag::new(Enc::UTF8, if common & CR_VALID != 0 { common & CR_ASCII } else { CR_UNKNOWN });
         // The parts are read after the collection, if there is one: they are in registers.
         if self.heap.due(Heap::string_bytes(n)) {
             self.collect(ClassId::STRING, &mut ());
         }
         let regs = &self.ec.regs;
-        let s = self.heap.new_string_filled(ClassId::STRING, n, |f| {
+        let s = self.heap.new_string_filled(ClassId::STRING, n, tag, |f| {
             for a in parts {
                 let (n, rest) = lits.split_first_chunk::<4>().expect("a template");
                 let (l, rest) = rest.split_at(u32::from_le_bytes(*n) as usize);
@@ -5366,6 +5400,39 @@ impl<'p> Vm<'p> {
             }
             f.bytes(&lits[4..]);
         });
+        self.ec.regs[base + d as usize] = s;
+        Ok(false)
+    }
+
+    /// `concat_strings` of other encodings (`rb_str_concat_literals`): a String of the literal's
+    /// encoding, to which each is appended; one that is US-ASCII takes the next one's.
+    #[cold]
+    #[inline(never)]
+    fn concat_strings_mixed(&mut self, base: usize, top: usize, d: u32, parts: &[bassan::Value], mut lits: &[u8], lit_tag: Tag) -> Result<bool> {
+        let mut o = crate::vm_str::Builder::new(lit_tag.enc());
+        let mut bad = None;
+        let mut add = |s: Str| {
+            if let Err(e) = o.push(s) {
+                bad = bad.or(Some(e));
+            } else if o.tag.enc() == Enc::US_ASCII && s.enc() != Enc::US_ASCII {
+                o.tag = Tag::new(s.enc(), if s.enc().ascii_compat() { o.tag.cr() } else { CR_UNKNOWN });
+            }
+        };
+        for i in 0..=parts.len() {
+            let (n, rest) = lits.split_first_chunk::<4>().expect("a template");
+            let (l, rest) = rest.split_at(u32::from_le_bytes(*n) as usize);
+            if !l.is_empty() {
+                add(Str { b: l, tag: lit_tag });
+            }
+            if let Some(a) = parts.get(i) {
+                add(self.heap.str(self.ec.regs[base + a.index()]).expect("a String"));
+            }
+            lits = rest;
+        }
+        if let Some((x, y)) = bad {
+            return self.incompatible(x, y, top);
+        }
+        let s = o.finish(self);
         self.ec.regs[base + d as usize] = s;
         Ok(false)
     }
@@ -5640,7 +5707,8 @@ impl<'p> Vm<'p> {
                 return Ok(false);
             }
             Op::NewString(d, i) => {
-                let s = self.new_string_from(ClassId::STRING, self.strings[(i & !crate::insn::FROZEN_STRING) as usize]);
+                let (b, tag) = self.strings[(i & !crate::insn::FROZEN_STRING) as usize];
+                let s = self.new_string_tagged(ClassId::STRING, b, tag);
                 if i & crate::insn::FROZEN_STRING != 0 {
                     self.freeze(s);
                 }
@@ -5650,8 +5718,8 @@ impl<'p> Vm<'p> {
             Op::ConcatStrings(..) => return self.concat_strings(code, base, top, pc),
             Op::ToS(..) => return self.op_to_s(code, base, top, pc),
             Op::Intern(d, v) => {
-                let name = String::from_utf8_lossy(self.string_bytes(reg!(v)).expect("intern of something that is not a String"));
-                (d, Value::symbol(intern(&name)))
+                let name = self.intern_string(reg!(v))?;
+                (d, Value::symbol(name))
             }
             Op::NewArray(d, start, len) => {
                 // The registers are read after the collection, if there is one.
@@ -5929,7 +5997,7 @@ impl<'p> Vm<'p> {
                 return None;
             }
             // (an object that is no String may have `to_str`: the builtin's to say)
-            return if x.is_object() { Some(self.string_bytes(x)? == self.string_bytes(r)?) } else { Some(false) };
+            return if x.is_object() { Some(crate::enc::equal(self.heap.str(x)?, self.heap.str(r)?)) } else { Some(false) };
         }
         match r.kind() {
             // Kernel#=== asks `==` of another Integer, `x == r` of what is no number.
@@ -6014,13 +6082,13 @@ impl<'p> Vm<'p> {
         }
         let (flag, b) = match x.kind() {
             _ if x.is_flonum() => (FLOAT_FLAG, crate::float::to_s(x.as_flonum()).into_bytes()),
-            Kind::Symbol(s) => (bop_flag(ClassId::SYMBOL), s.name().into_bytes()),
+            Kind::Symbol(s) => return (redefined & bop_flag(ClassId::SYMBOL) == 0).then(|| self.symbol_string(s)),
             _ if x == Value::NIL => (bop_flag(ClassId::NIL_CLASS), Vec::new()),
             _ if x == Value::TRUE => (bop_flag(ClassId::TRUE_CLASS), b"true".to_vec()),
             _ if x == Value::FALSE => (bop_flag(ClassId::FALSE_CLASS), b"false".to_vec()),
             _ => return None,
         };
-        (redefined & flag == 0).then(|| self.new_string(b))
+        (redefined & flag == 0).then(|| self.new_ascii(b))
     }
 
     /// A String with the decimal digits of `n`.
@@ -6038,7 +6106,7 @@ impl<'p> Vm<'p> {
             i -= 1;
             buf[i] = b'-';
         }
-        self.new_string_from(ClassId::STRING, &buf[i..])
+        self.new_string_tagged(ClassId::STRING, &buf[i..], Tag::ASCII)
     }
 
     /// `opt_block_given`: the frame's block, without a call while it is the builtin's.
@@ -6079,10 +6147,6 @@ impl<'p> Vm<'p> {
     #[inline]
     pub(crate) fn new_string(&mut self, bytes: Vec<u8>) -> Value { self.new_string_from(ClassId::STRING, &bytes) }
 
-    /// A String of `class` (String or a subclass).
-    #[inline]
-    pub(crate) fn new_string_of(&mut self, class: ClassId, bytes: Vec<u8>) -> Value { self.new_string_from(class, &bytes) }
-
     /// A String of `class` with a copy of `bytes` (which are not the heap's).
     #[inline]
     pub(crate) fn new_string_from(&mut self, class: ClassId, bytes: &[u8]) -> Value {
@@ -6092,16 +6156,16 @@ impl<'p> Vm<'p> {
         self.heap.new_string(class, bytes)
     }
 
-    /// `a + b` of two Strings.
+    /// `a + b` of two Strings, whose tag is `tag`.
     #[inline]
-    pub(crate) fn new_string_sum(&mut self, a: Value, b: Value) -> Value {
+    pub(crate) fn new_string_sum(&mut self, a: Value, b: Value, tag: Tag) -> Value {
         let len = |s: Value| self.heap.string(s).expect("a String").len();
         let n = len(a) + len(b);
         let mut v = [a, b];
         if self.heap.due(Heap::string_bytes(n)) {
             self.collect(ClassId::STRING, &mut v);
         }
-        self.heap.new_string_filled(ClassId::STRING, n, |f| {
+        self.heap.new_string_filled(ClassId::STRING, n, tag, |f| {
             f.string(v[0]);
             f.string(v[1]);
         })
@@ -6116,14 +6180,14 @@ impl<'p> Vm<'p> {
         self.heap.new_string_with_capacity(ClassId::STRING, n)
     }
 
-    /// A String of `class` with the bytes `start..end` of the String `s`.
+    /// A String of `class` with the bytes `start..end` of the String `s`; `chars`: cut between characters.
     #[inline]
-    pub(crate) fn new_string_part(&mut self, class: ClassId, s: Value, start: usize, end: usize) -> Value {
+    pub(crate) fn new_string_part(&mut self, class: ClassId, s: Value, start: usize, end: usize, chars: bool) -> Value {
         let mut v = [s];
         if self.heap.due(Heap::string_bytes(end - start)) {
             self.collect(class, &mut v);
         }
-        self.heap.new_string_part(class, v[0], start, end)
+        self.heap.new_string_part(class, v[0], start, end, chars)
     }
 
     #[inline]
@@ -6280,7 +6344,7 @@ impl<'p> Vm<'p> {
         if class == ClassId::ARRAY && redefined & ARRAY_FLAG == 0 {
             Some(self.heap.elems(r).len())
         } else if class == ClassId::STRING && redefined & STRING_FLAG == 0 {
-            self.heap.string(r).map(crate::builtins::char_len)
+            Some(self.str_size(r))
         } else if class == ClassId::HASH && redefined & HASH_FLAG == 0 {
             self.heap.external::<crate::hash::RHash>(r).map(|h| h.len())
         } else {

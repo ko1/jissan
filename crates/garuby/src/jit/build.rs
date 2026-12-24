@@ -209,7 +209,7 @@ pub struct HeapSites {
     /// shape here: (the shape before, the shape after, the slot) (`Vm::jit_ivar_adds`).
     pub ivar_adds: std::collections::HashMap<u32, (u32, u32, u32)>,
     /// By the pc of a `new_string` of a short literal that is not frozen: its bytes.
-    pub strings: std::collections::HashMap<u32, Vec<u8>>,
+    pub strings: std::collections::HashMap<u32, (Vec<u8>, crate::enc::Tag)>,
 }
 
 impl Build<'_> {

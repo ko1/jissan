@@ -185,6 +185,10 @@ impl Collector {
                     self.scan_values(a + OFF_SLOTS, words - HEADER_WORDS, marking);
                 } else if h.kind == Kind::Array as u8 {
                     self.scan_values(rd(a + INDEXED_PTR), rd::<Value>(a + INDEXED_LEN).as_len(), marking);
+                } else if h.kind == Kind::String as u8 {
+                    // (nothing to trace; its `words` has the encoding in it)
+                    self.scan = a + INDEXED_BYTES;
+                    continue;
                 } else if h.flags & EXTERNAL != 0 {
                     let ops = external_index(h.kind).and_then(|k| self.ops[k]).expect("an external object of no type");
                     (ops.trace)(rd(a + OFF_SLOTS), &mut |v| self.forward(v));

@@ -2,6 +2,9 @@
 //! comparisons with Floats and Integers, a few methods, `format` / `String#%`, and the monotonic
 //! clock that `Process.clock_gettime` reads.
 
+use crate::enc::{CR_UNKNOWN, Enc, Str, Tag};
+use crate::strings::{Own, own};
+use crate::vm_str::Builder;
 use crate::builtins::{inspect, operand_name};
 use crate::insn::intern;
 use crate::value::{ClassId, Value};
@@ -497,7 +500,7 @@ pub fn define(vm: &mut Vm) {
         }
         Ok(vm.new_float(t.parse::<f64>().unwrap_or(0.0)))
     });
-    let to_s: Builtin = |vm, a| Ok(vm.new_string(to_s(recv_f(vm, &a)).into_bytes()));
+    let to_s: Builtin = |vm, a| Ok(vm.new_ascii(to_s(recv_f(vm, &a))));
     vm.def(float, "to_s", 0, to_s);
     vm.def(float, "inspect", 0, to_s);
     vm.def(float, "nan?", 0, |vm, a| Ok(Value::bool(recv_f(vm, &a).is_nan())));
@@ -562,7 +565,8 @@ pub fn define(vm: &mut Vm) {
         if a.argc == 0 {
             return err(ClassId::ARGUMENT_ERROR, "too few arguments");
         }
-        let fmt = vm.bytes_arg(&a, 0)?;
+        vm.str_arg(&a, 0)?;
+        let fmt = own(vm, vm.arg(&a, 0));
         let base = vm.ec.roots.len();
         for i in 1..a.argc {
             vm.push_root(vm.arg(&a, i));
@@ -581,7 +585,7 @@ pub fn define(vm: &mut Vm) {
                 x = vm.arg(&a, 0);
             }
         }
-        let fmt = vm.string_bytes(vm.recv(&a)).unwrap().to_vec();
+        let fmt = own(vm, vm.recv(&a));
         let base = vm.ec.roots.len();
         match vm.array(x) {
             Some(elems) => {
@@ -601,11 +605,11 @@ pub fn define(vm: &mut Vm) {
 static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 /// `format(fmt, *args)` with the arguments in `vm.ec.roots[base..]`, which it pops.
-fn sprintf_rooted(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result {
-    let r = sprintf(vm, fmt, base, top);
+fn sprintf_rooted(vm: &mut Vm, fmt: &Own, base: usize, top: usize) -> Result {
+    let r = sprintf(vm, fmt.str(), base, top);
     vm.ec.roots.truncate(base);
     let out = r?;
-    Ok(vm.new_string(out))
+    Ok(out.finish(vm))
 }
 
 #[derive(Default)]
@@ -640,8 +644,8 @@ impl Spec {
         }
     }
 
-    fn pad(&self, s: &[u8]) -> Vec<u8> {
-        let n = String::from_utf8_lossy(s).chars().count();
+    fn pad(&self, s: &[u8], e: Enc) -> Vec<u8> {
+        let n = e.count(s);
         if n >= self.width {
             return s.to_vec();
         }
@@ -726,11 +730,16 @@ fn num2int(vm: &mut Vm, v: Value, top: usize) -> Result<i64> {
 
 /// Kernel#format for the conversions `d i u f e E g G s p x X o b B c %` with the flags `- 0 + space #`,
 /// a width and a precision (numbers or `*`), `n$` arguments and `<name>` / `{name}` hash references.
-fn sprintf(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result<Vec<u8>> {
+fn sprintf(vm: &mut Vm, format: Str, base: usize, top: usize) -> Result<Builder> {
+    let (fmt, fenc) = (format.b, format.enc());
+    if !fenc.ascii_compat() {
+        let c = vm.encoding_class("CompatibilityError", top)?;
+        return err(c, format!("incompatible character encodings: {} and US-ASCII", fenc.shown()));
+    }
     let nargs = vm.ec.roots.len() - base;
     let mut mode = Mode::None;
     let mut nextarg = 0usize;
-    let mut out = Vec::new();
+    let mut out = Builder::new(fenc);
     let mut i = 0;
     macro_rules! nth {
         ($n:expr) => {{
@@ -805,7 +814,10 @@ fn sprintf(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result<Vec<u8>> 
         let c = fmt[i];
         i += 1;
         if c != b'%' {
-            out.push(c);
+            out.b.push(c);
+            if c >= 0x80 {
+                out.tag = Tag::new(out.tag.enc(), CR_UNKNOWN);
+            }
             continue;
         }
         let mut spec = Spec::default();
@@ -948,13 +960,13 @@ fn sprintf(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result<Vec<u8>> 
                 if fwidth || fprec0 || spec.minus || spec.zero || spec.plus || spec.space || spec.alt {
                     return err(ClassId::ARGUMENT_ERROR, "invalid format character - %");
                 }
-                out.push(b'%');
+                out.b.push(b'%');
             }
             b'%' => {
                 if fwidth || fprec0 || spec.minus || spec.zero || spec.plus || spec.space || spec.alt {
                     return err(ClassId::ARGUMENT_ERROR, "invalid format character - %");
                 }
-                out.push(b'%');
+                out.b.push(b'%');
             }
             b'd' | b'i' | b'u' => {
                 let n = int_operand(vm, get_arg!(), top)?;
@@ -962,7 +974,7 @@ fn sprintf(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result<Vec<u8>> 
                 if let Some(p) = spec.prec {
                     digits = zero_pad(&digits, p);
                 }
-                out.extend_from_slice(spec.pad_num(n.neg, &digits, spec.prec.is_none()).as_bytes());
+                out.b.extend_from_slice(spec.pad_num(n.neg, &digits, spec.prec.is_none()).as_bytes());
             }
             b'x' | b'X' | b'o' | b'b' | b'B' => {
                 let big = int_operand(vm, get_arg!(), top)?;
@@ -1003,7 +1015,7 @@ fn sprintf(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result<Vec<u8>> 
                     };
                 }
                 let neg = n < 0 && (spec.plus || spec.space);
-                out.extend_from_slice(spec.pad_num_p(neg, prefix, &digits, spec.prec.is_none() && !dotted).as_bytes());
+                out.b.extend_from_slice(spec.pad_num_p(neg, prefix, &digits, spec.prec.is_none() && !dotted).as_bytes());
             }
             b'f' | b'e' | b'E' | b'g' | b'G' => {
                 let v = get_arg!();
@@ -1029,30 +1041,47 @@ fn sprintf(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result<Vec<u8>> 
                     }
                 };
                 let neg = d.is_sign_negative() && !d.is_nan();
-                out.extend_from_slice(spec.pad_num(neg, &body, d.is_finite()).as_bytes());
+                out.b.extend_from_slice(spec.pad_num(neg, &body, d.is_finite()).as_bytes());
             }
             b's' | b'p' => {
                 let v = get_arg!();
                 let s = if conv == b's' { crate::builtins::to_s(vm, v, top)? } else { inspect(vm, v, top)? };
-                let mut bytes = vm.string_bytes(s).unwrap().to_vec();
-                if let Some(p) = spec.prec {
-                    bytes = String::from_utf8_lossy(&bytes).chars().take(p).collect::<String>().into_bytes();
+                let s = vm.str(s).unwrap();
+                let (e, tag) = (s.enc(), s.tag.part());
+                let bytes = match spec.prec {
+                    Some(p) => &s.b[..crate::strings::char_span(s, 0, p).1],
+                    None => s.b,
+                };
+                let r = if e.ascii_compat() { let b = spec.pad(bytes, e); out.push(Str { b: &b, tag }) } else { out.push(Str { b: bytes, tag }) };
+                if let Err((x, y)) = r {
+                    return vm.incompatible(x, y, top);
                 }
-                out.extend(spec.pad(&bytes));
             }
             b'c' => {
                 let v = get_arg!();
-                let bytes = match vm.string_bytes(v) {
-                    Some(b) => String::from_utf8_lossy(b).chars().next().map(String::from).unwrap_or_default().into_bytes(),
-                    None => {
-                        let n = num2int(vm, v, top)?;
-                        match u32::try_from(n).ok().and_then(char::from_u32) {
-                            Some(ch) => ch.to_string().into_bytes(),
-                            None => return err(ClassId::ARGUMENT_ERROR, "invalid character"),
-                        }
-                    }
-                };
-                out.extend(spec.pad(&bytes));
+                if vm.str(v).is_some() {
+                    let s = vm.str(v).unwrap();
+                    let (e, tag) = (s.enc(), s.tag.part());
+                    let b = spec.pad(e.pieces(s.b).next().unwrap_or(b""), e);
+                    // (the whole String has to go with what is there)
+                    let Some(whole) = crate::enc::append_tag(out.str(), Str { b: s.b, tag }) else {
+                        let x = out.tag.enc();
+                        return vm.incompatible(x, e, top);
+                    };
+                    out.b.extend_from_slice(&b);
+                    out.tag = Tag::new(whole.enc(), CR_UNKNOWN);
+                    continue;
+                }
+                let n = num2int(vm, v, top)?;
+                let e = out.tag.enc();
+                let mut b = Vec::new();
+                if u32::try_from(n).ok().is_none_or(|c| e.encode(c, &mut b).is_err()) {
+                    return err(ClassId::ARGUMENT_ERROR, "invalid character");
+                }
+                let b = spec.pad(&b, e);
+                if let Err((x, y)) = out.push(Str { b: &b, tag: Tag::new(e, CR_UNKNOWN) }) {
+                    return vm.incompatible(x, y, top);
+                }
             }
             b'a' | b'A' if spec.prec.is_none() => {
                 let v = get_arg!();
@@ -1080,7 +1109,7 @@ fn sprintf(vm: &mut Vm, fmt: &[u8], base: usize, top: usize) -> Result<Vec<u8>> 
                 let neg = d.is_sign_negative() && !d.is_nan();
                 // the `0x` stays before the zeros
                 let (prefix, rest) = if d.is_finite() { body.split_at(2) } else { ("", &body[..]) };
-                out.extend_from_slice(spec.pad_num_p(neg, prefix, rest, d.is_finite()).as_bytes());
+                out.b.extend_from_slice(spec.pad_num_p(neg, prefix, rest, d.is_finite()).as_bytes());
             }
             b'a' | b'A' => {
                 return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("format of %{} with a precision is not implemented", conv as char));

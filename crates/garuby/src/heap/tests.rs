@@ -1,4 +1,5 @@
 use super::*;
+use crate::enc::{CR_ASCII, Enc, Tag};
 use crate::bigint::BigInt;
 use crate::hash::RHash;
 use super::{ExceptionData, Jump, Place};
@@ -149,14 +150,19 @@ fn words_in_line() {
     for (string, n) in [(false, 0), (false, 3), (false, 8), (true, 0), (true, 1), (true, 8), (true, 9), (true, 24)] {
         let before = h.used();
         let v = if string { h.new_string(ClassId::STRING, &vec![b'x'; n]) } else { h.new_array(ClassId::ARRAY, &vec![fix(1); n]) };
-        let (head, block, cap) = Heap::literal_words(string, n).unwrap();
+        let tag = Tag::new(Enc(n as u8), CR_ASCII);
+        if string {
+            h.set_tag(v, tag);
+            assert_eq!(h.tag(v).0 & 0xff00_6000, tag.0);
+        }
+        let (head, block, cap) = Heap::literal_words(string.then_some(tag), n).unwrap();
         let a = v.addr();
         assert_eq!(h.used() - before, Heap::array_bytes(cap));
         assert_eq!([rd::<u64>(a), rd::<u64>(a + 8)], head);
         assert_eq!((rd::<usize>(a + INDEXED_PTR), rd::<u64>(a + INDEXED_LEN), rd::<u64>(a + INDEXED_BYTES)), (a + INDEXED_BYTES + BLOCK_HEAD_BACK, 2 * n as u64 + 1, block));
     }
-    assert!(Heap::literal_words(false, LARGE_BYTES / 8 - 1).is_some() && Heap::literal_words(false, LARGE_BYTES / 8).is_none());
-    assert!(Heap::literal_words(true, LARGE_BYTES - 8).is_some() && Heap::literal_words(true, LARGE_BYTES - 7).is_none());
+    assert!(Heap::literal_words(None, LARGE_BYTES / 8 - 1).is_some() && Heap::literal_words(None, LARGE_BYTES / 8).is_none());
+    assert!(Heap::literal_words(Some(Tag::UTF8), LARGE_BYTES - 8).is_some() && Heap::literal_words(Some(Tag::UTF8), LARGE_BYTES - 7).is_none());
 }
 
 #[test]
@@ -485,7 +491,7 @@ fn string_copies() {
                 m.roots[1] = m.heap.new_string(ClassId::STRING, &y);
                 m.gc_point(Heap::string_bytes(n + k + 1));
                 let (r, s) = (m.roots[0], m.roots[1]);
-                let t = m.heap.new_string_filled(ClassId(60), n + k + 1, |f| {
+                let t = m.heap.new_string_filled(ClassId(60), n + k + 1, Tag::UTF8, |f| {
                     f.string(r);
                     f.bytes(b"-");
                     f.string(s);
@@ -494,11 +500,11 @@ fn string_copies() {
                 let mut want = [&x[..], b"-", &y].concat();
                 assert_eq!((m.heap.string(t), m.heap.class(t)), (Some(&want[..]), ClassId(60)));
                 m.gc_point(Heap::string_bytes(n));
-                let part = m.heap.new_string_part(ClassId::STRING, m.roots[2], 1, n + 1);
+                let part = m.heap.new_string_part(ClassId::STRING, m.roots[2], 1, n + 1, true);
                 assert_eq!(m.heap.string(part), Some(&want[1..n + 1]));
-                m.heap.string_append(m.roots[2], m.roots[1]);
+                m.heap.string_append(m.roots[2], m.roots[1], Tag::UTF8);
                 want.extend_from_slice(&y);
-                m.heap.string_append(m.roots[2], m.roots[2]);
+                m.heap.string_append(m.roots[2], m.roots[2], Tag::UTF8);
                 want.extend_from_within(..);
                 m.heap.with_string(m.roots[2], |b| b.repeat_front(n));
                 want.extend_from_within(..n);
@@ -511,17 +517,17 @@ fn string_copies() {
         let s = m.heap.new_string(ClassId::STRING, b"abc");
         let a = m.heap.new_array(ClassId::ARRAY, &[]);
         let fails = |m: &mut Mini, f: &mut dyn FnMut(&mut Heap)| assert!(catch_unwind(AssertUnwindSafe(|| f(&mut m.heap))).is_err());
-        fails(&mut m, &mut |h| _ = h.new_string_filled(ClassId::STRING, 4, |f| f.string(s)));
-        fails(&mut m, &mut |h| _ = h.new_string_filled(ClassId::STRING, 2, |f| f.string(s)));
-        fails(&mut m, &mut |h| _ = h.new_string_filled(ClassId::STRING, 2, |f| f.bytes(b"abc")));
-        fails(&mut m, &mut |h| _ = h.new_string_filled(ClassId::STRING, 0, |f| f.string(a)));
-        fails(&mut m, &mut |h| _ = h.new_string_part(ClassId::STRING, s, 1, 4));
-        fails(&mut m, &mut |h| h.string_append(s, a));
-        fails(&mut m, &mut |h| h.string_append(a, s));
+        fails(&mut m, &mut |h| _ = h.new_string_filled(ClassId::STRING, 4, Tag::UTF8, |f| f.string(s)));
+        fails(&mut m, &mut |h| _ = h.new_string_filled(ClassId::STRING, 2, Tag::UTF8, |f| f.string(s)));
+        fails(&mut m, &mut |h| _ = h.new_string_filled(ClassId::STRING, 2, Tag::UTF8, |f| f.bytes(b"abc")));
+        fails(&mut m, &mut |h| _ = h.new_string_filled(ClassId::STRING, 0, Tag::UTF8, |f| f.string(a)));
+        fails(&mut m, &mut |h| _ = h.new_string_part(ClassId::STRING, s, 1, 4, true));
+        fails(&mut m, &mut |h| h.string_append(s, a, Tag::UTF8));
+        fails(&mut m, &mut |h| h.string_append(a, s, Tag::UTF8));
         fails(&mut m, &mut |h| h.with_string(s, |b| b.repeat_front(4)));
         // Lengths whose bytes wrap: no small block for them.
         for n in [usize::MAX, usize::MAX - 7, usize::MAX - 8, 1 << 63] {
-            fails(&mut m, &mut |h| _ = h.new_string_filled(ClassId::STRING, n, |f| f.string(s)));
+            fails(&mut m, &mut |h| _ = h.new_string_filled(ClassId::STRING, n, Tag::UTF8, |f| f.string(s)));
             fails(&mut m, &mut |h| _ = h.new_string_with_capacity(ClassId::STRING, n));
             fails(&mut m, &mut |h| _ = h.new_array_with_capacity(ClassId::ARRAY, n / 8 + 1));
             fails(&mut m, &mut |h| h.with_string(s, |b| b.resize(n, 0)));
@@ -886,7 +892,7 @@ fn the_vm_payloads_and_class_refs() {
             m.roots[0] = h;
             m.gc_point(Heap::EXTERNAL_BYTES);
             let place = Place { func: None, method: Some((ClassId(80), Sym(1))), at: (2, 3) };
-            let e = m.heap.new_external(ClassId::EXCEPTION, Box::new(ExceptionData { msg: "boom".into(), backtrace: vec![place; 2], jump: Some(Jump { kind: JumpKind::Break, tag: 9, value: m.roots[1] }) }));
+            let e = m.heap.new_external(ClassId::EXCEPTION, Box::new(ExceptionData { msg: "boom".into(), enc: Enc::UTF8, raw: None, backtrace: vec![place; 2], jump: Some(Jump { kind: JumpKind::Break, tag: 9, value: m.roots[1] }) }));
             m.roots[1] = e;
             m.gc_point(Heap::EXTERNAL_BYTES);
             let n = m.heap.new_external(ClassId::INTEGER, Box::new(BigInt { neg: true, mag: vec![1, 2, 3] }));

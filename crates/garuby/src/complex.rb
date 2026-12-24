@@ -313,8 +313,8 @@ class Complex < Numeric
   def finite? = !(@real.is_a?(Float) && !@real.finite?) && !(@image.is_a?(Float) && !@image.finite?)
   def infinite? = ((@real.is_a?(Float) && @real.infinite?) || (@image.is_a?(Float) && @image.infinite?)) ? 1 : nil
 
-  def to_s = __fmt(:to_s)
-  def inspect = "(#{__fmt(:inspect)})"
+  def to_s = __ascii(__fmt(:to_s))
+  def inspect = __ascii("(#{__fmt(:inspect)})")
 
   def __exact_zero_imag(what)
     raise RangeError, "can't convert #{self} into #{what}" if @image.is_a?(Float) || @image != 0

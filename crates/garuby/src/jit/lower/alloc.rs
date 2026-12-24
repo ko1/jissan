@@ -48,11 +48,12 @@ impl Lower<'_> {
         p
     }
 
-    /// An Array of `elems`, or (`bytes`) a String of them, as `Heap::new_array` and
+    /// An Array of `elems`, or (`string`) a String of the bytes with the tag, as `Heap::new_array` and
     /// `new_string` make one: the object and its block in one bump, or `slow`.
-    pub(super) fn new_literal(&mut self, elems: &[Opnd], bytes: Option<&[u8]>, slow: Block) -> Result<Val, String> {
+    pub(super) fn new_literal(&mut self, elems: &[Opnd], string: Option<(&[u8], crate::enc::Tag)>, slow: Block) -> Result<Val, String> {
+        let bytes = string.map(|s| s.0);
         let n = bytes.map_or(elems.len(), |b| b.len());
-        let (head, block, cap) = Heap::literal_words(bytes.is_some(), n).ok_or("a literal too large to make in line")?;
+        let (head, block, cap) = Heap::literal_words(string.map(|s| s.1), n).ok_or("a literal too large to make in line")?;
         let p = self.bump(Heap::array_bytes(cap), slow);
         self.init_word(Mem::new(p, 0), head[0]);
         self.init_word(Mem::new(p, 8), head[1]);
