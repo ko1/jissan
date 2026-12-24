@@ -20,6 +20,18 @@ $__int_todo = [
     $__int_ivars.push($__int_ivars.shift)
     TOPLEVEL_BINDING.receiver.instance_variable_set($__int_ivars.first, 1)
   },
+  -> { # the class and the shape of the program's objects (`$objs`), which may be `self` where this comes
+    if $objs
+      for o in $objs
+        begin
+          o.singleton_class
+          o.instance_variable_set(:@__int, 1)
+          o.remove_instance_variable(:@__int)
+        rescue TypeError, FrozenError
+        end
+      end
+    end
+  },
   -> { Array.new(50) { [nil, "x".dup] } },
   -> { Object.const_set(:INT_STRESS, nil); Object.__send__(:remove_const, :INT_STRESS) },
 ]

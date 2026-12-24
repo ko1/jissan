@@ -239,7 +239,7 @@ heap3-checks で、整数をポインタに戻す所を 10 → 6 にした（Mir
 | S3 | `set` | `sigaction` の呼び出し | handler の登録 | 無し | — |
 | S4 | `set_mask` | `pthread_sigmask` | signal をインタプリタの thread だけで受ける。handler が VM と同時に走らないことの根拠 | どの thread でも受けて、印だけ立てる | 印と上限の書き込みに、別の thread との順序（fence）が要る |
 | S5 | `send` | `kill` | `Process.kill` | `kill` コマンドを起こす | 自分宛ての signal が、戻る前に届く保証が無くなる |
-| S6 | `sleep` | `ppoll` | 「見てから待つ」の間に来た signal を取りこぼさない | `thread::sleep` を短く刻む | 起きる回数が増え、届くのが刻みの分遅れる |
+| S6 | `wait` | `ppoll`（`sleep` と、backquote の出力を待つ所） | 「見てから待つ」の間に来た signal を取りこぼさない | `thread::sleep` を短く刻む | 起きる回数が増え、届くのが刻みの分遅れる |
 | S7 | `Shared` の `Sync` | `UnsafeCell` の static | インタプリタの loop が読む表 | `AtomicU8` / `AtomicU16` | **測った**: LLVM が atomic の読みを `test` のメモリ operand に畳まない。演算 1 つにつき +1 命令。atomic の版は全体で loop +2.6 %、gcd +2.0 %、fib +1.4 %、tak +1.1 %（呼び出しの検査と `check_ints` の置き方の分も入った値）、今の形は 4 本とも 0.001 % 以下。1 byte にするのは、2 byte の volatile も畳まれなかったため |
 | S8・S9 | `Shared::get` / `set` | volatile の読みと書き | 同上 | 同上 | 同上 |
 

@@ -49,7 +49,7 @@ impl Vm<'_> {
     pub(crate) fn check_ints(&mut self) -> Result<()> { self.check_ints_at(self.ec.sp) }
 
     /// `check_ints` in a builtin, whose registers in use end at `top`.
-    fn check_ints_at(&mut self, top: usize) -> Result<()> {
+    pub(crate) fn check_ints_at(&mut self, top: usize) -> Result<()> {
         if self.int_stress != 0 {
             self.int_stress_tick();
         }
@@ -70,6 +70,33 @@ impl Vm<'_> {
         }
         // (`hold(false)` armed for those that the loop took since)
         Ok(())
+    }
+
+    /// `run`'s check: before the frame on top, just pushed, starts.  It is as at its start for the
+    /// collector, and gone if a handler raises.  A frame that goes on (`jit_leave`) comes to its own checks.
+    fn check_ints_entered(&mut self) -> Result<()> {
+        let (f, n) = (*self.cur(), self.ec.frames.len());
+        if f.pc != 0 {
+            return Ok(());
+        }
+        let outer = std::mem::replace(&mut self.ec.sp, f.base as usize + self.codes[f.func.0 as usize].frame as usize);
+        let r = self.check_ints();
+        self.ec.sp = outer;
+        if r.is_err() {
+            self.ec.frames.truncate(n - 1);
+            if f.flags & PUSHED != 0 {
+                self.ec.blocks.truncate(f.blk as usize);
+            }
+        }
+        r
+    }
+
+    /// (`run` stays as short as it was: this is all of its other way.)
+    #[cold]
+    #[inline(never)]
+    pub(super) fn run_checked(&mut self) -> Result {
+        self.check_ints_entered()?;
+        self.run_now()
     }
 
     /// `check_ints` of Rust code that holds `x`.
@@ -185,7 +212,8 @@ pub(crate) fn define(vm: &mut Vm) {
         let to = match str_at(vm, &a, 1)? {
             s if s == "IGNORE" => Action::Ignore,
             s if s == "SYSTEM_DEFAULT" => Action::Default,
-            s if s == "DEFAULT" && !CAUGHT.contains(&n) => Action::Default,
+            // (SIGPIPE is caught by default, for nothing: a write fails instead)
+            s if s == "DEFAULT" && !CAUGHT.contains(&n) && n != 13 => Action::Default,
             _ => Action::Catch,
         };
         match signal_os::set(n, to) {

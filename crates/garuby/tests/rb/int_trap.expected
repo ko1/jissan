@@ -62,3 +62,5 @@ SignalException: SIGTERM
 2
 2
 [3, "exit"]
+["DEFAULT", "IGNORE", "IGNORE", "DEFAULT", "SYSTEM_DEFAULT"]
+[nil, Proc, nil, "IGNORE", "SYSTEM_DEFAULT", nil]

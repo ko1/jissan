@@ -12,15 +12,17 @@ that are there anyway fail.  Whoever fails one goes the slow way, finds the inte
 |---|---|---|
 | interpreter, a loop in which every turn does arithmetic or a comparison by an `opt_*` op | "is the operator redefined" | the copy of that table that `run` reads (`interrupt::OPS`) becomes all ones |
 | interpreter, any other loop | none | the instruction `check_ints` at the start of a turn looks at `pending` |
-| interpreter, a call | "is the frame small" (`send_op`) | the size it compares with (`interrupt::SMALL`) becomes 0; a call that is not simple looks at `pending` |
+| interpreter, a call | "is the frame small" (`send_op`) | the size it compares with (`interrupt::SMALL`) becomes 0; a call that is not simple, and the call that an `opt_*` op makes (`call_site`), look at `pending` |
 | machine code: a native call, room for a clone | `cmp r13, [jit_limit]` | the limit becomes 0 |
 | machine code, a loop | none | section 3 |
-| Rust calling a block (`times`, `each`, `map`, `loop`, ...) | none | `pending` is looked at for each call of the block |
-| `sleep`, the one builtin that waits (IO is only written, there is no `Process.wait`) | | the signal ends the wait; after the handler it sleeps on |
+| Rust running a frame (`Vm::run`: a block of `times` or `each`, a method that `send`, `Method#call`, `Array#min` or a string's `to_s` calls) | none | `pending` is looked at before the frame starts |
+| a builtin's loop that calls the block's machine code at once (`block_yield`), and one around `&:name` | none | `pending` is looked at once a turn |
+| `sleep` and backquotes, the builtins that wait (IO is only written, there is no `Process.wait`) | | the signal ends the wait; after the handler it waits on.  A command that an exception leaves runs on; its end is taken at the next backquote |
 | `Process.kill` | | a signal to the process itself is dealt with before it returns, as in CRuby |
 
 So every way to run without end passes a check: a cycle in a program has a loop, a call of a method,
-or a block called from Rust.  (Calls that Rust makes for `send(:m)` or `Method#call` are not checks by themselves.)  CRuby looks at loops and at returns.  We look at calls, not returns: when
+or a frame that Rust runs.  tests/run.rs `signals_end_recursions` has 22 ways for a method to call itself; the first version
+missed 14 of them (review).  CRuby looks at loops and at returns.  We look at calls, not returns: when
 a signal is seen is "soon" in both.
 
 **Not checked**, and CRuby does see a signal there: inside one Regexp match and inside one operation on
@@ -38,6 +40,10 @@ a very large Bignum (CRuby looks at them now and then).  Not checked in either: 
   *first*, then puts every word back, then looks at `pending` again and arms if it is set.  A
   signal in between undoes some of that or has its own arming undone, and is seen by the last look.  The same
   look follows every store that the VM makes to an armed word otherwise (`set_jit_limit`, `set_ops`).
+* **The limit of native calls** has two words: the true one, which only the VM writes, and the one machine code reads,
+  which a signal makes 0.  (One word with a copy made by the handler lost the outer limit when a second signal came between two
+  instructions of `set_jit_limit`: too large a limit lets machine code write past the registers.  Found by a model that puts up to
+  three signals before every step of the code; it finds nothing now.)
 * **Redefined, or only armed?**  `Vm::redefined` is the truth and no handler touches it.  `OPS` is a copy, made
   anew from the truth after every change of it and at every disarm; nothing is learnt or written back from it.  So a
   redefinition while a signal is pending goes to the truth, and disarming shows it.  Machine code reads neither:
@@ -80,6 +86,8 @@ send, which has an effect for every pass already.
 * **A handler that raises.**  `check_ints` may raise, so in a `begin` it is a `Try` with an edge to the
   handler, and what only the `rescue` or `ensure` reads is live there.  In machine code the `Try` stays, with an op that
   does nothing, for that edge.
+* **A builtin's loop** may rely on no Ruby code running between two calls of its block (`Vm::block_call`: the class of the
+  block's `self` is compared once).  A handler is such code, so `block_yield` finds what it holds again after one.
 * **An inlined iterator** is left between two turns: the exit makes the builtin's frame, and `Vm::jit_iterate` does the
   turns that are left in Rust (calling the block's body).  It does not go back to the inlined loop.
 * **Not counted.**  An exit taken while a signal is pending counts against nothing (`Vm::jit_exit`): not for
@@ -87,8 +95,9 @@ send, which has an effect for every pass already.
 
 ## 5. What it costs
 
-`~/ruby/src/trials/2026-12-24-garuby-interrupt-check/` has all numbers.  Without `--jit`: nothing for loops and calls; blocks called from Rust 2 to 3
-instructions a call (blocks +0.37 %).  One interrupt, from the arrival until machine code runs again: 9,000 to 108,000
+`~/ruby/src/trials/2026-12-24-garuby-interrupt-check/` has all numbers.  Without `--jit`: nothing for loops and calls; blocks +0.39 %,
+binary_trees +0.44 % (what Rust runs, and calls that are not simple: 2 to 3 instructions each).  With `--jit`: two instructions a turn of a
+loop, blocks +3.6 %, Optcarrot +0.6 %, fib and tak nothing.  One interrupt, from the arrival until machine code runs again: 9,000 to 108,000
 instructions in six programs (a collection at every other one included).  At 100 a second that is at most 11M
 instructions a second, below 1 % of what a core does in one (an estimate from counts, not from times).
 

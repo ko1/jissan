@@ -186,7 +186,8 @@ impl<'p> Vm<'p> {
     /// needs to call the block's body at once.  The class of the block's `self` is compared
     /// here, not at each call: **between two calls the builtin must run no Ruby code** (no
     /// `<=>`, `hash`, `to_ary`), which could give that object a singleton class while the
-    /// block has no frame for `jit_class_changed` to see.
+    /// block has no frame for `jit_class_changed` to see.  (A signal's handler does: `block_yield` makes
+    /// the `BlockCall` again after one.)
     #[inline]
     pub(crate) fn block_call(&mut self, a: &Args) -> Option<BlockCall<'p>> {
         if !self.jit.has_bodies() {
@@ -287,7 +288,10 @@ impl<'p> Vm<'p> {
                 }
                 if r != EXC {
                     self.ec.frames.truncate(c.depth);
-                    return self.check_ints_with(Value::from_raw(r));
+                    let x = self.check_ints_with(Value::from_raw(r))?;
+                    // Ruby code ran between two calls of the block: what `c` holds is found again.
+                    *c = self.block_call_at(h, a.top());
+                    return Ok(x);
                 }
             }
             return match r {

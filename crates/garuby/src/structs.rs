@@ -7,6 +7,7 @@
 
 use crate::builtins::class_new;
 use crate::insn::intern;
+use crate::signal_os::{self, Action};
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Args, Method, Result, Visibility, Vm, err};
 
@@ -240,11 +241,51 @@ pub fn define_late(vm: &mut Vm) {
     });
 }
 
+const SIGCHLD: i32 = 17;
+
+/// Runs `c` and reads what it writes: (its pid, its status, that).  The handlers of a signal run
+/// meanwhile; one that raises leaves the child to itself (`Vm::children`).
+fn xsh_run(vm: &mut Vm, c: &mut std::process::Command, top: usize) -> Result<std::io::Result<(u32, i32, Vec<u8>)>> {
+    use std::io::Read;
+    use std::os::fd::AsFd;
+    use std::os::unix::process::ExitStatusExt;
+    // (SIGCHLD that the program traps comes while it waits here: as any)
+    let mut child = match c.spawn() {
+        Ok(ch) => ch,
+        Err(e) => return Ok(Err(e)),
+    };
+    let mut pipe = child.stdout.take().expect("piped");
+    let (mut out, mut buf, mut open) = (Vec::new(), [0; 4096], true);
+    loop {
+        if crate::interrupt::came() && let Err(e) = vm.check_ints_at(top) {
+            vm.children.push(child);
+            return Err(e);
+        }
+        if open {
+            if !signal_os::wait_readable(pipe.as_fd()) {
+                continue;
+            }
+            match pipe.read(&mut buf) {
+                Ok(0) => open = false,
+                Ok(n) => out.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Ok(Err(e)),
+            }
+            continue;
+        }
+        match child.try_wait() {
+            Ok(Some(s)) => return Ok(Ok((child.id(), s.into_raw(), out))),
+            // (it closed its output and runs on, or is about to end)
+            Ok(None) => signal_os::sleep(Some(std::time::Duration::from_millis(1))),
+            Err(e) => return Ok(Err(e)),
+        }
+    }
+}
+
 /// `__xsh(cmd)`: runs `cmd` (by the shell only if it needs one, as CRuby), stdin and stderr
 /// inherited; `[stdout, pid, raw wait status]`, or the errno Integer when it could not start.
 fn xsh(vm: &mut Vm, a: Args) -> Result {
     use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::process::ExitStatusExt;
     use std::process::{Command, Stdio};
     const META: &[u8] = b"*?{}[]<>()~&|\\$;'`\"\n#=%";
     const RESERVED: [&str; 28] = [".", ":", "break", "case", "continue", "do", "done", "elif", "else", "esac", "eval", "exec", "exit", "export", "fi", "for", "if", "in", "readonly", "return", "set", "shift", "then", "times", "trap", "unset", "until", "while"];
@@ -263,17 +304,19 @@ fn xsh(vm: &mut Vm, a: Args) -> Result {
         c
     };
     c.stdout(Stdio::piped());
-    let child = match c.spawn() {
-        Ok(ch) => ch,
+    // (the ends of those that an exception left behind)
+    vm.children.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+    // SIGCHLD ignored would take the child's status away.
+    let ignored = signal_os::set(SIGCHLD, Action::Default) == Ok(Action::Ignore);
+    let r = xsh_run(vm, &mut c, a.top());
+    if ignored {
+        let _ = signal_os::set(SIGCHLD, Action::Ignore);
+    }
+    let (pid, raw, out) = match r? {
+        Ok(r) => r,
         Err(e) => return Ok(Value::fixnum(e.raw_os_error().unwrap_or(2) as i64).unwrap()),
     };
-    let pid = child.id();
-    let out = match child.wait_with_output() {
-        Ok(o) => o,
-        Err(e) => return Ok(Value::fixnum(e.raw_os_error().unwrap_or(5) as i64).unwrap()),
-    };
-    let raw = out.status.into_raw();
-    let s = vm.new_string(out.stdout);
+    let s = vm.new_string(out);
     vm.push_root(s);
     let r = vm.new_array(vec![s, Value::fixnum(pid as i64).unwrap(), Value::fixnum(raw as i64).unwrap()]);
     vm.pop_root();

@@ -746,6 +746,8 @@ pub struct Vm<'p> {
     /// `GARUBY_INT_STRESS=N`: every N-th event is an interrupt (0: none); the events so far.
     pub(crate) int_stress: u32,
     int_events: u32,
+    /// Processes of backquotes that an exception left: their ends are to be taken (structs.rs).
+    pub(crate) children: Vec<std::process::Child>,
     /// The checks that found a signal, and the side exits for one.
     int_served: u64,
     int_exits: u64,
@@ -862,6 +864,7 @@ impl<'p> Vm<'p> {
             ints: Default::default(),
             int_stress: 0,
             int_events: 0,
+            children: Vec::new(),
             int_served: 0,
             int_exits: 0,
             methods: Default::default(),
@@ -1033,13 +1036,14 @@ impl<'p> Vm<'p> {
         let mut status = self.system_exit_status(&r);
         let mut causes = self.uncaught_causes(&r);
         let mut signal = self.exit_signal(&r);
-        if let Err(e) = self.run_trap_exit() {
+        // (what ends by a signal does so whatever is raised after)
+        if let Err(e) = self.run_trap_exit() && signal.is_none() {
             r = Err(e);
             (status, causes, signal) = (self.system_exit_status(&r), self.uncaught_causes(&r), self.exit_signal(&r));
         }
         // at_exit blocks run before the uncaught error is reported (as CRuby); an error in one replaces `r`.
         if self.globals.contains_key(&intern("$__at_exit")) {
-            if let Err(e) = self.send(Value::NIL, intern("__run_at_exit"), &[], 0) {
+            if let Err(e) = self.send(Value::NIL, intern("__run_at_exit"), &[], 0) && signal.is_none() {
                 r = Err(e);
                 status = self.system_exit_status(&r);
                 causes = self.uncaught_causes(&r);
@@ -3833,15 +3837,6 @@ impl<'p> Vm<'p> {
 
     #[inline(always)]
     fn invoke_block_checked(&mut self, h: Blk, args: &[Value], kw: bool, blk: Blk, top: usize) -> Result {
-        if crate::interrupt::pending() {
-            let args = self.check_ints_rooted(args, top)?;
-            return self.invoke_block_now(h, &args, kw, blk, top);
-        }
-        self.invoke_block_now(h, args, kw, blk, top)
-    }
-
-    #[inline(always)]
-    fn invoke_block_now(&mut self, h: Blk, args: &[Value], kw: bool, blk: Blk, top: usize) -> Result {
         if self.enter_block_fast(h, args, top, 0, ENTRY) {
             return self.run();
         }
@@ -3953,6 +3948,11 @@ impl<'p> Vm<'p> {
         let mut br = self.ec.blocks[h as usize];
         if let Some(name) = br.sym {
             let Some((&recv, rest)) = args.split_first() else { return err(ClassId::ARGUMENT_ERROR, "no receiver given") };
+            // (a builtin has no frame that `run` runs: this is the check of a loop around the block)
+            if crate::interrupt::pending() {
+                let v = self.check_ints_rooted(args, top)?;
+                return self.send(v[0], name, &v[1..], top).map(Some);
+            }
             let rest = rest.to_vec();
             return self.send(recv, name, &rest, top).map(Some);
         }
@@ -4262,6 +4262,10 @@ impl<'p> Vm<'p> {
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
     fn call_site(&mut self, m: Method, mut recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: bool, kw: bool) -> Result<bool> {
+        // The calls of `opt_*` ops, `super` and the like, whose frame `run_body` goes on with.
+        if crate::interrupt::came() {
+            recv = self.check_ints_with(recv)?;
+        }
         let (blk, pushed) = match block {
             SiteBlock::Literal(func, env) => {
                 let fr = self.cur();
@@ -4507,12 +4511,24 @@ impl<'p> Vm<'p> {
 
     /// Runs the frame on top of `frames` (pushed with `ENTRY`) until it returns, and pops it.
     /// The registers of the frames are roots meanwhile.
+    /// (In its callers, `invoke_block` above all: a call of it is 5 instructions a block.)
+    #[inline(always)]
     fn run(&mut self) -> Result {
         // (`NO_NATIVE_LIMIT`: never)
         if self.ec.native_base.saturating_sub(native_sp()) > self.ec.native_limit {
             self.ec.frames.pop();
             return Self::stack_too_deep();
         }
+        // Here pass all calls that Rust makes: a recursion through builtins has no other check.
+        if crate::interrupt::pending() {
+            return self.run_checked();
+        }
+        self.run_now()
+    }
+
+    /// `run` once an interrupt was looked for.
+    #[inline(always)]
+    fn run_now(&mut self) -> Result {
         // A frame whose function has machine code runs there (docs/jit.md 5.9).
         if self.jit.has_bodies() {
             return self.run_jit();

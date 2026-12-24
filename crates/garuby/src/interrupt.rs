@@ -33,8 +33,10 @@ pub static OPS: Shared<u8, NBOPS> = Shared::new([0; NBOPS]);
 #[repr(C)]
 #[derive(Default)]
 pub struct Words {
-    /// How deep machine code calls natively (docs/jit.md 5.6, "Depth and room"), or 0 (armed; `limit` has it).
+    /// How deep machine code calls natively (docs/jit.md 5.6, "Depth and room"), or 0 (armed).
     pub jit_limit: AtomicUsize,
+    /// The same, armed or not.  Only the VM writes it, never a signal: a limit that is too large would let
+    /// machine code write past the registers.
     limit: AtomicUsize,
     /// Not 0: armed.
     pub flag: AtomicU64,
@@ -66,11 +68,6 @@ fn arm() {
     SMALL.set(0, 0);
     (0..NBOPS).for_each(|i| OPS.set(i, !0));
     if let Some(w) = crate::signal_os::words() {
-        // (0: it is armed already)
-        match w.jit_limit.load(Relaxed) {
-            0 => {}
-            l => w.limit.store(l, Relaxed),
-        }
         w.jit_limit.store(0, Relaxed);
         w.flag.store(1, Relaxed);
     }
@@ -97,37 +94,26 @@ fn again() {
     }
 }
 
-/// `Words::jit_limit` gets `to`; what it was.  (If that was 0, the limit of no machine code, a signal just
-/// now makes it `to`: nothing calls natively until it is set again.)
+/// The limit of native calls gets `to`; what it was.
 #[inline(always)]
 pub fn set_jit_limit(words: &Words, to: usize) -> usize {
-    let was = words.jit_limit.load(Relaxed);
-    words.jit_limit.store(to, Relaxed);
+    let was = words.limit.load(Relaxed);
+    put_jit_limit(words, to);
     compiler_fence(SeqCst);
-    if came() { set_jit_limit_armed(words, was, to) } else { was }
+    if came() {
+        words.jit_limit.store(0, Relaxed);
+    }
+    was
 }
 
 /// `set_jit_limit` by who looks at `pending` next, and calls that if there is something.
 #[inline(always)]
-pub fn put_jit_limit(words: &Words, to: usize) { words.jit_limit.store(to, Relaxed); }
-
-/// A signal came before `to` was stored, or after.
-#[cold]
-#[inline(never)]
-fn set_jit_limit_armed(words: &Words, was: usize, to: usize) -> usize {
-    let was = if was == 0 { words.limit.load(Relaxed) } else { was };
+pub fn put_jit_limit(words: &Words, to: usize) {
     words.limit.store(to, Relaxed);
-    words.jit_limit.store(0, Relaxed);
-    was
+    words.jit_limit.store(to, Relaxed);
 }
 
-/// The limit, armed or not.
-pub fn jit_limit(words: &Words) -> usize {
-    match words.jit_limit.load(Relaxed) {
-        0 => words.limit.load(Relaxed),
-        l => l,
-    }
-}
+pub fn jit_limit(words: &Words) -> usize { words.limit.load(Relaxed) }
 
 pub fn set_ops(redefined: &[u16; NBOPS]) {
     redefined.iter().enumerate().for_each(|(i, r)| OPS.set(i, crate::vm::ops_word(*r)));

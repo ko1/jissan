@@ -842,10 +842,77 @@ fn ends_by_signals() {
         ("trap(:USR1, 'EXIT'); Process.kill(:USR1, $$); puts :no", "", Some(0), None),
         ("trap(:TERM, 'SYSTEM_DEFAULT'); at_exit { puts :no }; Process.kill(:TERM, $$); sleep", "", None, Some(15)),
         ("trap(:INT, 'IGNORE'); Process.kill(:INT, $$); puts :on", "on\n", Some(0), None),
+        ("at_exit { exit 3 }; raise SignalException, 'TERM'", "", None, Some(15)),
+        ("trap(:EXIT) { raise 'x' }; Process.kill(:TERM, $$)", "", None, Some(15)),
+        ("at_exit { raise SignalException, 'TERM' }; exit 2", "", None, Some(15)),
+        ("trap('PIPE', 'DEFAULT'); Process.kill(:PIPE, $$); puts :on", "on\n", Some(0), None),
+        ("trap('PIPE', 'SYSTEM_DEFAULT'); Process.kill(:PIPE, $$); puts :no", "", None, Some(13)),
     ] {
         for env in [&[][..], JIT] {
             let o = output(Command::new("env").args(["--default-signal", env!("CARGO_BIN_EXE_garuby"), "-e", src]).envs(env.iter().copied()));
             assert_eq!((String::from_utf8(o.stdout).unwrap().as_str(), o.status.code(), o.status.signal()), (out, code, signal), "{src}");
         }
+    }
+}
+
+/// Programs that would run for years and have no loop: each calls itself another way, many of them through
+/// a builtin or an op (the review of int-1 found 14 that no signal reached).  SIGINT ends each in time.
+#[test]
+fn signals_end_recursions() {
+    use std::os::unix::process::ExitStatusExt;
+    let ways = [
+        (r#"send"#, r##"def r(n); n<2 ? n : send(:r,n-1)+send(:r,n-2); end; r(60)"##),
+        (r#"send1"#, r##"def r(n); if n then send(:r,n.nil? ? nil : n); end; end; def q(n)= n==0 ? 0 : (send(:q,n-1);send(:q,n-1)); q(60)"##),
+        (r#"__send__"#, r##"def q(n)= n==0 ? 0 : (__send__(:q,n-1);__send__(:q,n-1)); q(60)"##),
+        (r#"public_send"#, r##"def self.q(n)= n==0 ? 0 : (public_send(:q,n-1);public_send(:q,n-1)); q(60)"##),
+        (r#"Method#call"#, r##"def q(n)= n==0 ? 0 : (M.call(n-1);M.call(n-1)); M=method(:q); q(60)"##),
+        (r#"Class#new"#, r##"class K; def initialize(n); if n>0; K.new(n-1); K.new(n-1); end; end; end; K.new(60)"##),
+        (r#"size"#, r##"class L; def initialize(l)=@l=l; def size; if @l; @l.size; @l.size; end; 1; end; end; l=nil; 60.times{l=L.new(l)}; l.size"##),
+        (r#"aset"#, r##"class L; def initialize(l)=@l=l; def []=(a,b); if @l; @l[1]=2; @l[1]=2; end; 1; end; end; l=nil; 60.times{l=L.new(l)}; l[1]=2"##),
+        (r#"not"#, r##"class L; def initialize(l)=@l=l; def !; if @l; !@l; !@l; end; true; end; end; l=nil; 60.times{l=L.new(l)}; !l"##),
+        (r#"to_s"#, r##"class L; def initialize(l)=@l=l; def to_s; if @l; "#{@l}"; "#{@l}"; end; "a"; end; end; l=nil; 60.times{l=L.new(l)}; "#{l}""##),
+        (r#"eqq"#, r##"class L; def initialize(l)=@l=l; def ===(x); if @l; case 1; when @l; end; case 1; when @l; end; end; true; end; end; l=nil; 60.times{l=L.new(l)}; case 1; when l; end"##),
+        (r#"aref"#, r##"class L; def initialize(l)=@l=l; def [](x); if @l; @l[1]; @l[1]; end; true; end; end; l=nil; 60.times{l=L.new(l)}; l[1]"##),
+        (r#"ltlt"#, r##"class L; def initialize(l)=@l=l; def <<(x); if @l; @l<<1; @l<<1; end; true; end; end; l=nil; 60.times{l=L.new(l)}; l<<1"##),
+        (r#"minus@"#, r##"class L; def initialize(l)=@l=l; def -@; if @l; -@l; -@l; end; true; end; end; l=nil; 60.times{l=L.new(l)}; -l"##),
+        (r#"hash"#, r##"class L; def initialize(l)=@l=l; def hash; if @l; {@l=>1}; {@l=>1}; end; 1; end; end; l=nil; 60.times{l=L.new(l)}; {l=>1}"##),
+        (r#"to_proc"#, r##"class L; def initialize(l)=@l=l; def to_ary; if @l; a,b=@l; a,b=@l; end; [1]; end; end; l=nil; 60.times{l=L.new(l)}; a,b=l"##),
+        (r#"yield"#, r##"def w; yield; end; def q(n)= n==0 ? 0 : (w{q(n-1)};w{q(n-1)}); q(60)"##),
+        (r#"splat"#, r##"def q(*a)= a[0]==0 ? 0 : (q(*[a[0]-1]);q(*[a[0]-1])); q(60)"##),
+        (r#"kw"#, r##"def q(n:)= n==0 ? 0 : (q(n: n-1);q(n: n-1)); q(n: 60)"##),
+        (r#"instance_exec"#, r##"def q(n)= n==0 ? 0 : (instance_exec(n-1,&P);instance_exec(n-1,&P)); P=proc{|n| q(n)}; q(60)"##),
+        (r#"sym_proc"#, r##"class Integer; def q() = self==0 ? 0 : ([self-1].each(&:q);[self-1].each(&:q)); end; 60.q"##),
+        (r#"compare"#, r##"class L; include Comparable; def initialize(l)=@l=l; attr_reader :l; def <=>(x); if @l; [@l,@l].min; [@l,@l].min; end; 0; end; end; l=nil; 60.times{l=L.new(l)}; [l,l].min"##),
+    ];
+    for env in [&[][..], &[("GARUBY_NO_OPT", "1")], &[("GARUBY_JIT", "1")], JIT] {
+        for (name, src) in ways {
+            let mut child = Command::new("env").args(["--default-signal=INT", env!("CARGO_BIN_EXE_garuby"), "-e", src]).envs(env.iter().copied()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+            assert!(child.try_wait().unwrap().is_none(), "{env:?} {name}: it ended by itself");
+            Command::new("kill").args(["-INT", &child.id().to_string()]).status().unwrap();
+            let start = Instant::now();
+            let status = loop {
+                if let Some(s) = child.try_wait().unwrap() {
+                    break s;
+                }
+                if start.elapsed() > Duration::from_secs(20) {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    panic!("{env:?} {name}: SIGINT was not seen in 20 s");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            assert_eq!(status.signal(), Some(2), "{env:?} {name}");
+        }
+    }
+}
+
+/// A signal while a backquote waits for its command: the handler runs at once, not at the command's end.
+#[test]
+fn signals_in_backquotes() {
+    let src = "t = Process.clock_gettime(Process::CLOCK_MONOTONIC); $d = nil\ntrap(:USR1) { $d ||= Process.clock_gettime(Process::CLOCK_MONOTONIC) - t }\nx = `(sleep 0.3; kill -USR1 #{$$}; sleep 3; echo out)`\np x, $d < 2.5, $?.success?\ntrap(:USR1) { raise 'x' }\nbegin; `(sleep 0.3; kill -USR1 #{$$}; sleep 3)`; rescue => e; p e.message; end\ntrap(:CHLD, 'IGNORE'); p `echo a`, $?.success?";
+    for env in [&[][..], JIT] {
+        let (out, err, ok) = garuby_env(&["-e", src], env);
+        assert_eq!((out.as_str(), ok), ("\"out\\n\"\ntrue\ntrue\n\"x\"\n\"a\\n\"\ntrue\n", true), "{err}");
     }
 }

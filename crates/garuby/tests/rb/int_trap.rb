@@ -66,3 +66,5 @@ t { Interrupt.new.message }
 t { Interrupt.new.signo }
 t { SignalException.new("INT").signo }
 t { trap(:USR1) { exit 3 }; begin; Process.kill(:USR1, $$); rescue SystemExit => e; [e.status, e.message]; end }
+t { [trap(:CHLD, "IGNORE"), trap(:CHLD, "IGNORE"), trap(:CHLD, "DEFAULT"), trap(:CHLD, "SYSTEM_DEFAULT"), trap(:CHLD, "DEFAULT")] }
+t { [trap(:PIPE) { }, trap(:PIPE, "DEFAULT").class, trap(:PIPE, "IGNORE"), trap(:PIPE, "SYSTEM_DEFAULT"), trap(:PIPE, "DEFAULT"), trap(:PIPE, "DEFAULT")] }

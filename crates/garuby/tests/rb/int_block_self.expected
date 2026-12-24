@@ -1,0 +1,10 @@
+each: 10
+map: 10
+times: 10
+upto: 10
+step: 10
+hash: 10
+sort: 10
+with_index: 10
+select: 10
+inject: 10

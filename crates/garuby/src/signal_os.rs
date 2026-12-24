@@ -2,7 +2,7 @@
 //! registration, and what waits for a signal.
 
 use crate::interrupt::Words;
-use std::ffi::{c_int, c_void};
+use std::ffi::c_int;
 use std::sync::atomic::{AtomicPtr, Ordering::Relaxed};
 
 #[repr(C)]
@@ -23,7 +23,7 @@ unsafe extern "C" {
     fn sigaction(signo: c_int, new: *const SigAction, old: *mut SigAction) -> c_int;
     fn pthread_sigmask(how: c_int, set: *const [u64; 16], old: *mut [u64; 16]) -> c_int;
     fn kill(pid: c_int, signo: c_int) -> c_int;
-    fn ppoll(fds: *mut c_void, n: u64, timeout: *const TimeSpec, mask: *const [u64; 16]) -> c_int;
+    fn ppoll(fds: *mut PollFd, n: u64, timeout: *const TimeSpec, mask: *const [u64; 16]) -> c_int;
 }
 
 const SA_ONSTACK: c_int = 0x0800_0000;
@@ -134,14 +134,31 @@ pub fn end_by(signo: i32) {
     block(false);
 }
 
-/// Waits for `time` (None: for ever), or until a signal is pending.  One that comes between the
-/// look and the wait ends the wait: it is blocked from before the look, and let in by `ppoll`.
-pub fn sleep(time: Option<std::time::Duration>) {
+#[repr(C)]
+struct PollFd {
+    fd: c_int,
+    events: i16,
+    revents: i16,
+}
+
+/// Waits for `time` (None: for ever), or until a signal is pending.
+pub fn sleep(time: Option<std::time::Duration>) { wait(None, time); }
+
+/// Waits until `fd` can be read (or is at its end), or a signal is pending.  True: the first.
+pub fn wait_readable(fd: std::os::fd::BorrowedFd) -> bool { wait(Some(fd), None) }
+
+/// A signal that comes between the look and the wait ends the wait: it is blocked from before the
+/// look, and let in by `ppoll`.
+fn wait(fd: Option<std::os::fd::BorrowedFd>, time: Option<std::time::Duration>) -> bool {
+    use std::os::fd::AsRawFd;
+    const POLLIN: i16 = 1;
+    let mut p = PollFd { fd: fd.map_or(-1, |f| f.as_raw_fd()), events: POLLIN, revents: 0 };
     let ts = time.map(|t| TimeSpec { sec: t.as_secs() as i64, nsec: t.subsec_nanos() as i64 });
     let old = set_mask(&[!FAULTS; 16]);
     if !crate::interrupt::came() {
-        // S6: no descriptors, a timeout and a set of libc's layout.
-        unsafe { ppoll(std::ptr::null_mut(), 0, ts.as_ref().map_or(std::ptr::null(), |t| t), &old) };
+        // S6: one descriptor (-1: ignored), a timeout and a set, of libc's layout.
+        unsafe { ppoll(&mut p, 1, ts.as_ref().map_or(std::ptr::null(), |t| t), &old) };
     }
     set_mask(&old);
+    p.revents != 0
 }

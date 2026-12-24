@@ -95,6 +95,8 @@ module Signal
       was_os = Kernel.__send__(:__sigaction, n, how)
       raise SystemCallError.new("SIG#{signame(n)}", was_os) if was_os.is_a?(Integer)
     end
+    # (what CRuby has there from the start is no handler of its own)
+    was_os = nil if n == 13 && was.nil? && was_os != "SYSTEM_DEFAULT"
     list[n] = cmd
     case was
     when nil, true then was_os
