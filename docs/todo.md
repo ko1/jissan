@@ -65,7 +65,7 @@
 ## インタプリタ
 
 - [ ] **呼び出しの重い形を軽くする（束 call-1。enc-1・rails-1c・cext-1 が master に入ってから、opus 1 本）**: 53 種の操作の命令数を CRuby・YJIT と並べた（trials/2026-12-25-garuby-callkinds、826f879、loop の分を含む、garuby / `--jit` / CRuby / YJIT）。負けの大きいもの:
-  - `method_missing` で受ける呼び出し 325,090 / 325,224 / 1,503 / 1,365: `Vm::ext_defines` が、method が見つからないたびに ext.rb の全文を探す。「どの class に、どの名前があるか」の表を build 時に作り、受け手の祖先についてだけ引く。無かったことも method の cache に覚える（user 2026-12-25「クラスごとに探索するのでは？」。`respond_to?` の道 vm.rs:3286 と vm.rs:2547 も）
+  - `method_missing` で受ける呼び出し 325,090 / 325,224 / 1,503 / 1,365: `Vm::ext_defines` が、method が見つからないたびに ext.rb の全文を探す。「どの class に、どの名前があるか」の表を build 時に作り、受け手の祖先についてだけ引く。表は実行ファイルに埋める（user 2026-12-25「組み込みなら static に情報わかるので簡単なdbはexecutableに埋められるよね」）: (class, 名前) → どの file か、可視性、引数の形。後から読む file（late・pack・lazy・enumx・set）ごとに手で書いた名前の一覧（`load_late_for` ほか）もこの表に替え、`respond_to?`・`instance_methods`・`Method#arity` を file を読まずに答える。表と、実際に読んだ後の class の中身が同じことを cargo test で見る。無かったことも method の cache に覚える（user 2026-12-25「クラスごとに探索するのでは？」。`respond_to?` の道 vm.rs:3286 と vm.rs:2547 も）
   - `m(...)` の引き渡し 10,453 / 9,709 / 1,028 / 706、キーワード 1 つ 6,472 / 5,879 / 695 / 56、2 つ 9,785 / 8,934 / 712 / 94、渡さない既定値 2,841 / 2,362 / 493 / 55、`new` + キーワード 7,351 / 6,181 / 1,277 / 338: 静的に分かる名前の組は Hash を作らずに register へ置く
   - Hash literal 2,915 / 2,823 / 167 / 45（この形は YJIT では値を使わないので消えている可能性がある）、`h[:sym]` 1,226 / 1,140 / 378 / 156、`Thread.current[:x]` 1,876 / 1,566 / 667 / 162
   - `super` 1,315 / 1,103 / 774 / 137、省略できる引数 672 / 719 / 486 / 95（`--jit` でも機械語にならない）
