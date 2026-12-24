@@ -144,6 +144,10 @@ pub struct Point {
     pub nest: i32,
     /// The op that ends the innermost of those.
     pub done: u32,
+    /// The loops around it whose turn must not be empty (`null_ids`, the outermost first): from, how many.
+    /// What follows depends on whether their turns began at this very place, so there are places for 0 to all of
+    /// them: a turn of an inner loop does not begin before that of an outer one, so it is the inner ones that did.
+    pub nulls: (u32, u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -169,6 +173,7 @@ pub struct Prog {
     pub refs: Vec<Ref>,
     pub tables: Vec<Table>,
     pub nulls: u32,
+    pub null_ids: Vec<u32>,
     /// Groups, the whole match (0) included.
     pub ncap: usize,
     pub names: Vec<(String, Vec<usize>)>,
@@ -216,6 +221,8 @@ struct Comp<'a> {
     cur_rep: u32,
     inner: u64,
     nest: i32,
+    /// The loops with an empty check around, those outside of a look-around not (it does not know of them).
+    around: Vec<u32>,
 }
 
 /// A pattern that is wrong: the message, and what it was warned of before.
@@ -242,11 +249,11 @@ fn compile_to(src: &[u8], e: Enc, flags: u8, told: &mut Vec<(String, bool)>) -> 
     let n = t.nodes.len();
     let groups = t.mem.len();
     let p = Prog {
-        ops: Vec::new(), lits: Vec::new(), sets: Vec::new(), runs: Vec::new(), reps: Vec::new(), refs: Vec::new(), tables: Vec::new(), nulls: 0,
+        ops: Vec::new(), lits: Vec::new(), sets: Vec::new(), runs: Vec::new(), reps: Vec::new(), refs: Vec::new(), tables: Vec::new(), nulls: 0, null_ids: Vec::new(),
         ncap: groups, names, enc: e, needs_mem: false, calls: t.num_call > 0, linear: true, points: Vec::new(), point_of: Vec::new(), npoints: 0,
         start: Start::Any, prefix: Vec::new(), literal: false, first: None, must: Vec::new(), must_set: None, min: 0, warnings,
     };
-    let mut c = Comp { t: &mut t, m, p, len: vec![None; n], firsts: vec![None; n], group_at: vec![NONE; groups], cur_rep: NONE, inner: 0, nest: 0 };
+    let mut c = Comp { t: &mut t, m, p, len: vec![None; n], firsts: vec![None; n], group_at: vec![NONE; groups], cur_rep: NONE, inner: 0, nest: 0, around: Vec::new() };
     let opt = (flags & 7) as u32;
     c.size(root, opt)?;
     c.node(root, opt)?;
@@ -278,8 +285,9 @@ impl Comp<'_> {
     /// `op` may fail and be tried again at the same place.
     fn point(&mut self, op: u32) {
         let at = if self.cur_rep == NONE { &mut self.p.npoints } else { &mut self.inner };
-        let p = Point { at: *at, rep: self.cur_rep, nest: self.nest, done: NONE };
-        *at += 1;
+        let p = Point { at: *at, rep: self.cur_rep, nest: self.nest, done: NONE, nulls: (self.p.null_ids.len() as u32, self.around.len() as u32) };
+        *at += 1 + self.around.len() as u64;
+        self.p.null_ids.extend(&self.around);
         self.p.points.push(p);
         self.p.point_of.resize(op as usize, NONE);
         self.p.point_of.push(self.p.points.len() as u32 - 1);
@@ -534,7 +542,9 @@ impl Comp<'_> {
     fn nested(&mut self, nest: i32, of: Id, opt: u32, end: Op) -> PResult<()> {
         let outer = std::mem::replace(&mut self.nest, nest);
         let from = self.p.points.len();
+        let around = if nest > 0 { std::mem::take(&mut self.around) } else { self.around.clone() };
         self.node(of, opt)?;
+        self.around = around;
         let done = self.op(end);
         self.p.points[from..].iter_mut().filter(|p| p.done == NONE).for_each(|p| p.done = done);
         self.nest = outer;
@@ -643,14 +653,18 @@ impl Comp<'_> {
 
     fn alts(&mut self, v: &[Id], opt: u32) -> PResult<()> {
         let firsts: Vec<First> = v.iter().map(|&k| self.first(k, opt, 0)).collect();
+        // (of all after each)
+        let mut rests = firsts.clone();
+        for n in (0..v.len() - 1).rev() {
+            rests[n] = First { set: or(rests[n].set, rests[n + 1].set), null: rests[n].null || rests[n + 1].null };
+        }
         let mut jumps = Vec::new();
         for (n, &k) in v.iter().enumerate() {
             if n + 1 == v.len() {
                 self.node(k, opt)?;
                 break;
             }
-            let rest = firsts[n + 1..].iter().fold(First { set: [0; 4], null: false }, |a, b| First { set: or(a.set, b.set), null: a.null || b.null });
-            let c = self.choice(firsts[n], rest);
+            let c = self.choice(firsts[n], rests[n + 1]);
             self.node(k, opt)?;
             jumps.push(self.op(Op::Jmp(0)));
             let to = self.here();
@@ -786,7 +800,9 @@ impl Comp<'_> {
             return fail("too many null check");
         }
         self.op(Op::NullStart(id));
+        self.around.push(id);
         self.node(of, opt)?;
+        self.around.pop();
         self.p.needs_mem |= empty > Empty::Yes;
         self.op(match empty {
             Empty::Mem => Op::NullEndMem(id),
@@ -905,7 +921,7 @@ impl Comp<'_> {
         if self.p.must.is_empty() && self.p.prefix.is_empty() && self.t.enc.ascii_compat() {
             let mut best = (200, None);
             self.must_set(root, opt, &mut best);
-            self.p.must_set = best.1.map(|s| Box::new(std::array::from_fn(|b| s[b >> 6] >> (b & 63) & 1 != 0)));
+            self.p.must_set = best.1.map(|s| Box::new(std::array::from_fn(|b| s[b >> 6] >> (b & 63) & 1 != 0))).filter(|s| Some(s) != self.p.first.as_ref());
         }
     }
 
@@ -958,7 +974,7 @@ impl Comp<'_> {
         }
         match self.t.at(i) {
             // (a character may fold to three)
-            Node::Str { s, fold: true, .. } if !s.is_ascii() => self.t.enc.count(s).div_ceil(3),
+            Node::Str { s, fold: true, .. } if !s.is_ascii() || self.t.enc.min_len() > 1 => self.t.enc.count(s).div_ceil(3) * self.t.enc.min_len(),
             Node::Str { s, .. } => s.len(),
             Node::Class(_) | Node::Word { .. } | Node::Any => 1,
             Node::List(v) => v.iter().fold(0, |n, &k| n.saturating_add(self.min(k, depth + 1))),
@@ -980,6 +996,20 @@ impl Comp<'_> {
                 }
             }
             Node::List(v) => v.into_iter().for_each(|k| self.must_set(k, opt, best)),
+            // (one of what each of them must have)
+            Node::Alt(v) => {
+                let mut all = [0; 4];
+                for k in v {
+                    let mut one = (best.0, None);
+                    self.must_set(k, opt, &mut one);
+                    let Some(x) = one.1 else { return };
+                    all = or(all, x);
+                }
+                let n = all.iter().map(|x| x.count_ones()).sum();
+                if n < best.0 {
+                    *best = (n, Some(all));
+                }
+            }
             Node::Quant { of, lo, .. } if lo > 0 => self.must_set(of, opt, best),
             Node::Enclose { of, kind: Enclose::Option(o), .. } => self.must_set(of, o, best),
             Node::Enclose { of, kind: Enclose::Memory(_) | Enclose::Atomic, .. } => self.must_set(of, opt, best),

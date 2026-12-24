@@ -1,0 +1,92 @@
+[nil, nil]
+[nil, nil]
+[nil, nil]
+[1, ["b"]]
+[nil, nil]
+[nil, nil]
+[nil, nil]
+[1, ["b"]]
+[nil, nil]
+[nil, nil]
+[false, ["x"]]
+[1, ["b"]]
+[nil, nil]
+[nil, ["x"]]
+[nil, ["x"]]
+[nil, ["b"]]
+[nil, nil]
+true
+[TypeError, "uninitialized Regexp"]
+[TypeError, "uninitialized Regexp"]
+[TypeError, "uninitialized Regexp"]
+false
+false
+[TypeError, "uninitialized Regexp"]
+false
+nil
+[TypeError, "uninitialized Regexp"]
+[TypeError, "no implicit conversion of Integer into String"]
+nil
+[TypeError, "uninitialized Regexp"]
+false
+nil
+[TypeError, "uninitialized Regexp"]
+[TypeError, "uninitialized Regexp"]
+[:mine, ["a"], nil]
+3
+true
+0
+0
+"a"
+/a/
+[:mine, ["a"], nil]
+1
+true
+1
+[NoMethodError, "undefined method 'allocate' for class MatchData"]
+[NoMethodError, "undefined method 'new' for class MatchData"]
+false
+[RegexpError, "invalid group name <0>: /(a)\\g<+0>/"]
+[RegexpError, "invalid group name <-0>: /(a)\\g<-0>/"]
+[RegexpError, "invalid group name <-0>>: /(a)\\k<-0>/"]
+[RegexpError, "invalid group name <0>>: /(a)\\k<0>/"]
+0.333333333
+nil
+1.0e-09
+18446744073.709553
+0.5
+0.333333333
+[/e0/, /e1/, /e2/]
+[/\Aa\z/, /\Ab\z/, true]
+[1, 0, 4, 4]
+[true, true, true]
+[true, true, true]
+[IndexError, "undefined group name reference: 1"]
+"aHc"
+[RuntimeError, "string modified"]
+[RuntimeError, "string modified"]
+#<MatchData "z">
+#<MatchData "a">
+[ArgumentError, "wrong number of arguments (given 0, expected 2)"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1..2)"]
+[ArgumentError, "wrong number of arguments (given 1, expected 2)"]
+[ArgumentError, "wrong number of arguments (given 3, expected 2)"]
+[RangeError, "integer 1099511627776 too big to convert to 'int'"]
+[ArgumentError, "string contains null byte"]
+"#<MatchData \"a\">"
+[IndexError, "index 2 out of matches"]
+[true, "a", "c", "a", ["b"], [1, 2], true]
+[3, "ééé", "éééb"]
+["Fri Dec", ["Fri Dec", "Dec", nil, nil], "Fri Dec", nil]
+[TypeError, "no implicit conversion of Integer into String"]
+[TypeError, "no implicit conversion of nil into String"]
+[TypeError, "no implicit conversion of Integer into String"]
+[ArgumentError, "negative string size (or size too big)"]
+[Encoding::CompatibilityError, "incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)"]
+{"x" => nil}
+#<StringScanner 0/6 @ "a\x00\xFF\xE3\x81...">
+#<StringScanner 6/8 "...bcdef" @ "gh">
+["w29999x", false]
+[:mine, "a"]
+[/a/, true]
+:redefined

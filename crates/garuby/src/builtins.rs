@@ -1110,6 +1110,8 @@ fn alloc_kind(vm: &Vm, c: ClassId) -> Option<HeapKind> {
         HeapKind::Array
     } else if vm.subclass_of(b, ClassId::HASH) {
         HeapKind::Hash
+    } else if vm.subclass_of(b, ClassId::REGEXP) {
+        HeapKind::Regexp
     } else if [ClassId::INTEGER, ClassId::FLOAT, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS, ClassId::CLASS, ClassId::MODULE, ClassId::RANGE, ClassId::METHOD, ClassId::UNBOUND_METHOD, ClassId::MATCH_DATA].iter().any(|&k| vm.subclass_of(b, k)) {
         return None;
     } else {
@@ -1128,6 +1130,7 @@ fn new_of_kind(vm: &mut Vm, c: ClassId, kind: HeapKind) -> Value {
         HeapKind::String => vm.new_string_tagged(c, b"", Tag::BINARY),
         HeapKind::Array => vm.new_array_of(c, Vec::new()),
         HeapKind::Hash => vm.new_external(c, RHash::default()),
+        HeapKind::Regexp => crate::regexp::allocate(vm, c),
         HeapKind::Plain => vm.new_object(c),
         _ => unreachable!("alloc_kind gives no {kind:?}"),
     }
@@ -1138,9 +1141,6 @@ fn class_allocate(vm: &mut Vm, a: Args) -> Result {
     let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
     if vm.classes[c.0 as usize].is_singleton {
         return err(ClassId::TYPE_ERROR, "can't create instance of singleton class");
-    }
-    if vm.subclass_of(c, ClassId::REGEXP) {
-        return Ok(crate::regexp::allocate(vm, c));
     }
     // These have an allocator in CRuby, but need a payload that garuby does not make without arguments.
     if [ClassId::CLASS, ClassId::MODULE, ClassId::RANGE, ClassId::FIBER].iter().any(|&b| vm.subclass_of(c, b)) {
@@ -1915,7 +1915,7 @@ fn string_aref(vm: &mut Vm, a: Args) -> Result {
     };
     if vm.heap.external::<RegexpData>(i).is_some() {
         // Regexp#match sets `$~`; the capture is a number or a name, as MatchData#[].
-        let m = vm.send(i, intern("match"), &[vm.recv(&a)], a.top())?;
+        let m = vm.send(i, intern("__match"), &[vm.recv(&a)], a.top())?;
         if m == Value::NIL {
             return Ok(m);
         }

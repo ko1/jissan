@@ -26,6 +26,8 @@ pub trait Dec: Copy {
     /// Where the character before `p > 0` starts.
     fn before(self, s: &[u8], p: usize) -> usize;
     fn enc(self) -> Enc;
+    /// `len`, 1 at the end.
+    fn len_or(self, s: &[u8], p: usize) -> u32 { if p < s.len() { self.len(s, p) as u32 } else { 1 } }
 }
 
 /// UTF-8, and ASCII texts of all encodings that have it.
@@ -218,10 +220,10 @@ pub struct Matcher<'p> {
 
 const POLL: u64 = 4096;
 
-/// `GARUBY_RE_MEMO=1`: remember from the first failure on (a test of the memo, which few texts reach).
-fn always_memo() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("GARUBY_RE_MEMO").is_some_and(|v| !v.is_empty()))
+/// `GARUBY_RE_MEMO=1`: remember from the first failure on (a test of the memo, which few texts reach); `0`: never.
+fn always_memo() -> i8 {
+    static ON: std::sync::OnceLock<i8> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("GARUBY_RE_MEMO").map_or(0, |v| if v == "0" { -1 } else { !v.is_empty() as i8 }))
 }
 
 thread_local! {
@@ -270,6 +272,8 @@ impl<'p> Matcher<'p> {
         self
     }
 
+    /// The place where the match was tried.
+    pub fn began(&self) -> usize { self.at }
     pub fn whole(&self) -> (u32, u32) { (self.keep.min(self.pos as u32), self.pos as u32) }
     /// The groups, (UNSET, UNSET) for one that did not match.
     pub fn groups(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
@@ -282,7 +286,7 @@ impl<'p> Matcher<'p> {
             if s.len() > MAX_TEXT || self.at > s.len() {
                 return Stop::Fail;
             }
-            self.memo_from = if self.p.points.is_empty() { u64::MAX } else if always_memo() { 1 } else { (s.len() as u64 + 1) * self.p.npoints.min(1 << 20) + 256 };
+            self.memo_from = if self.p.points.is_empty() || always_memo() < 0 { u64::MAX } else if always_memo() > 0 { 1 } else { (s.len() as u64 + 1) * self.p.npoints.min(1 << 20) + 256 };
             self.due = self.poll.min(self.memo_from);
         }
         loop {
@@ -360,11 +364,10 @@ impl<'p> Matcher<'p> {
         let at = self.at;
         if self.back || self.once {
             let ok = |at: usize| s.len() - at >= p.min && p.first.as_ref().is_none_or(|f| at < s.len() && f[s[at] as usize]);
-            // (a look-behind has no part in `must`, so it is not before the place)
-            self.must_from(s, if self.once { at } else { 0 })?;
             if self.once {
                 return ok(at).then_some(at);
             }
+            self.must_from(s, 0)?;
             let mut at = at;
             while !ok(at) {
                 if at == 0 {
@@ -379,6 +382,14 @@ impl<'p> Matcher<'p> {
         }
         match p.start {
             Start::Text if at > 0 => return None,
+            // (`must` is looked for if it takes long: `look_up`)
+            Start::Text | Start::Pos => return Some(at),
+            _ => {}
+        }
+        if self.must_at < at || self.must_at == usize::MAX {
+            self.must_at = self.must_from(s, at)?;
+        }
+        match p.start {
             Start::Line => {
                 let mut at = at;
                 while at > 0 && !(s[at - 1] == b'\n' && at < s.len()) {
@@ -386,11 +397,7 @@ impl<'p> Matcher<'p> {
                 }
                 return Some(at);
             }
-            Start::Text | Start::Pos => return Some(at),
             _ => {}
-        }
-        if self.must_at < at || self.must_at == usize::MAX {
-            self.must_at = self.must_from(s, at)?;
         }
         if !p.prefix.is_empty() {
             let mut from = at;
@@ -419,7 +426,15 @@ impl<'p> Matcher<'p> {
     /// The number of the point of op `pc` at `pos`, twice the bit.
     fn key(&self, pc: usize, pos: usize) -> u64 {
         let pt = &self.p.points[self.p.point_of[pc] as usize];
-        let mut k = pt.at;
+        let regs = &self.regs[2 * self.ncap + self.p.reps.len()..];
+        // (the loops whose turn began here)
+        let ids = &self.p.null_ids[pt.nulls.0 as usize..][..pt.nulls.1 as usize];
+        let turns = ids.iter().rev().take_while(|&&i| self.stk[regs[i as usize] as usize].b as usize == pos).count();
+        self.key_of(pc, pos, turns)
+    }
+    fn key_of(&self, pc: usize, pos: usize, turns: usize) -> u64 {
+        let pt = &self.p.points[self.p.point_of[pc] as usize];
+        let mut k = pt.at + turns as u64;
         if pt.rep != NONE {
             let r = &self.p.reps[pt.rep as usize];
             let n = self.stk[self.regs[2 * self.ncap + pt.rep as usize] as usize].b;
@@ -463,12 +478,30 @@ impl<'p> Matcher<'p> {
         }
     }
 
+    /// The same for a run that is done with, whose loops are not as they were; not its first place, where
+    /// their turns may have begun.
+    fn put_done<D: Dec>(&mut self, s: &[u8], d: D, pc: usize, from: usize, to: usize, bits: u64) {
+        let mut q = from;
+        while q <= to {
+            self.memo.put(self.key_of(pc, q, 0), bits);
+            q += if q < s.len() { d.len(s, q) } else { 1 };
+        }
+    }
+
     /// `due` came: the memo starts, or the matcher stops, for the timeout or for a signal.
     #[cold]
     fn look_up(&mut self, s: &[u8]) -> Option<Stop> {
         let poll = self.work >= self.poll;
         if poll {
             self.poll = self.work + POLL;
+            // One place only: is there what each match has?  (A short match does not pay for a look at the whole
+            // text: a scanner goes through it piece by piece.  A look-behind has no part in `must`.)
+            if self.must_at == usize::MAX && !self.back {
+                self.must_at = 0;
+                if self.must_from(s, self.at).is_none() {
+                    return Some(Stop::Fail);
+                }
+            }
         }
         if self.work >= self.memo_from {
             self.start_memo(s);
@@ -517,14 +550,17 @@ impl<'p> Matcher<'p> {
                 }
                 // (the places that the run went through)
                 K::Greedy | K::Lazy | K::MemoRun if !matches!(self.memo, Memo::Off) && self.p.point_of[e.a as usize] != NONE => {
-                    let (from, to) = match e.k {
+                    let (lo, to) = match e.k {
                         K::Lazy => (e.d, e.b),
                         _ => (e.b, e.c),
                     };
                     let max = self.p.ops[e.a as usize];
                     let bounded = matches!(max, Op::Run(r) if self.p.runs[r as usize].max != UNSET);
-                    let from = if bounded { to } else { from };
-                    if self.p.points[self.p.point_of[e.a as usize] as usize].rep != NONE {
+                    let pt = &self.p.points[self.p.point_of[e.a as usize] as usize];
+                    // (a possessive run says in `d` that it is empty: its `b` may be its end)
+                    let first = pt.nulls.1 > 0 && (e.k != K::MemoRun || !bounded || e.d != 0);
+                    let from = if bounded && (to > lo || !first) { to } else if first { lo + d.len_or(s, lo as usize) } else { lo };
+                    if pt.rep != NONE || from > to {
                         // (its counter is not what it was there)
                         self.stk[i].k = K::Void;
                     } else if ahead {
@@ -541,7 +577,7 @@ impl<'p> Matcher<'p> {
         }
         let m = self.stk[i];
         for (pc, from, to) in runs {
-            self.put_run(s, d, pc as usize, from as usize, to as usize, 2);
+            self.put_done(s, d, pc as usize, from as usize, to as usize, 2);
         }
         if !keep {
             self.stk.truncate(i);
@@ -688,7 +724,11 @@ impl<'p> Matcher<'p> {
                 }
                 K::MemoRun | K::MemoRunAtomic => {
                     self.stk.pop();
-                    self.put_run(s, d, e.a as usize, e.b as usize, e.c as usize, if e.k == K::MemoRun { 1 } else { 2 });
+                    if e.k == K::MemoRun {
+                        self.put_run(s, d, e.a as usize, e.b as usize, e.c as usize, 1);
+                    } else {
+                        self.put_done(s, d, e.a as usize, e.b as usize, e.c as usize, 2);
+                    }
                 }
                 _ => {
                     self.stk.pop();
@@ -1226,7 +1266,7 @@ impl<'p> Matcher<'p> {
         self.work += (to - lo) as u64 / 4;
         *pos = to;
         if r.mode == Mode::Possessive {
-            self.push(K::MemoRun, at as u32, if exact { to as u32 } else { lo as u32 }, to as u32, 0);
+            self.push(K::MemoRun, at as u32, if exact { to as u32 } else { lo as u32 }, to as u32, (to == lo) as u32);
             if exact && self.memo.get(self.key(at, to)) & 1 != 0 {
                 return Hit::Fail;
             }

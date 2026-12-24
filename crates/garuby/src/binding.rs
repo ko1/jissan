@@ -201,7 +201,9 @@ fn compile_in(vm: &mut Vm, d: &BindingData, source: Str, path: &str, line: i64, 
     // The code lives as long as the process, as a required file's (docs/require.md 1.6).
     let unit: &'static _ = Box::leak(Box::new(unit));
     vm.add_unit(unit);
-    vm.eval_cache.insert(key, (unit, size));
+    if !unit.once {
+        vm.eval_cache.insert(key, (unit, size));
+    }
     Ok((unit, size))
 }
 

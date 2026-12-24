@@ -4,12 +4,11 @@
 class StringScanner
   class Error < StandardError; end
   Version = "3.2.1"
-  Id = "$Id$"
 
   def self.must_C_version = self
 
   def initialize(string, dup = false, fixed_anchor: false)
-    @string = string.is_a?(String) ? string : string.to_str
+    @string = String.try_convert(string) or raise TypeError, "no implicit conversion of #{__type(string)} into String"
     @fixed_anchor = fixed_anchor
     @pos = 0
     @prev = 0
@@ -20,7 +19,7 @@ class StringScanner
   def string = @string
 
   def string=(s)
-    @string = s.is_a?(String) ? s : s.to_str
+    @string = String.try_convert(s) or raise TypeError, "no implicit conversion of #{__type(s)} into String"
     @pos = 0
     @m = nil
     s
@@ -103,7 +102,10 @@ class StringScanner
 
   def peek_byte = @string.getbyte(@pos)
 
-  def peek(n) = @string.byteslice(@pos, n) || ""
+  def peek(n)
+    raise ArgumentError, "negative string size (or size too big)" if n < 0
+    @string.byteslice(@pos, n) || ""
+  end
 
   def scan_integer(base: 10)
     case base
@@ -132,36 +134,40 @@ class StringScanner
     return nil unless @m
     case i
     when Integer
-      @m[i]
+      # (`m[-size]` of a MatchData is nil)
+      i += @m.size if i < 0
+      i < 0 ? nil : @m[i]
     when String, Symbol
       raise IndexError, "undefined group name reference: #{i}" unless @m.names.include?(i.to_s)
       @m[i]
     else
       raise TypeError, "no implicit conversion of #{i.class} into Integer" unless i.is_a?(Numeric) || i.respond_to?(:to_int)
-      @m[i.is_a?(Numeric) ? i.to_i : i.to_int]
+      self[i.is_a?(Numeric) ? i.to_i : i.to_int]
     end
   end
 
   def size = @m && @m.size
   def integer_at(i, base = 10) = @m && @m.integer_at(i, base)
   def captures = @m && @m.captures
-  def values_at(*idx) = @m && idx.map { |i| self[i] }
-  def named_captures = @m ? @m.named_captures : {}
+  def values_at(*idx) = @m && @m.to_a.values_at(*idx)
+  def named_captures = @m ? @m.named_captures : @re ? @re.names.to_h { [_1, nil] } : {}
 
   def inspect
     return "#<StringScanner fin>" if eos?
     len = @string.bytesize
-    after = @string.byteslice(@pos, 5)
-    after += "..." if len - @pos > 5
+    after = @string.byteslice(@pos, 5).b
+    after << "..." if len - @pos > 5
     if @pos == 0
-      "#<StringScanner #{@pos}/#{len} @ #{after.inspect}>"
+      "#<StringScanner #{@pos}/#{len} @ #{after.inspect}>".b
     else
-      s = @pos > 5 ? "..." + @string.byteslice(@pos - 5, 5) : @string.byteslice(0, @pos)
-      "#<StringScanner #{@pos}/#{len} #{s.inspect} @ #{after.inspect}>"
+      s = (@pos > 5 ? "..." : "").b << @string.byteslice([@pos - 5, 0].max...@pos).b
+      "#<StringScanner #{@pos}/#{len} #{s.inspect} @ #{after.inspect}>".b
     end
   end
 
   private
+
+  def __type(x) = x.nil? || x == true || x == false ? x.inspect : x.class
 
   # A MatchData of a literal piece (getch, get_byte) for matched / pre_match / [].
   def __set_literal(c)
@@ -172,18 +178,22 @@ class StringScanner
   def __do(re, advance, ret_str, head, _)
     re = re.to_str if !re.is_a?(String) && !re.is_a?(Regexp) && re.respond_to?(:to_str)
     if re.is_a?(String)
+      # (raises the error)
+      @string + re if re.encoding != @string.encoding && !Encoding.compatible?(@string, re)
+      @re = nil
       i = head ? (@string.byteslice(@pos, re.bytesize) == re ? @pos : nil) : @string.byteindex(re, @pos)
       return (@m = nil) unless i
       @prev = @pos
       @base = i
-      @m = re.__send__(:__whole_match)
+      @m = @string.byteslice(i, re.bytesize).__send__(:__whole_match)
       len = i + re.bytesize - @pos
       s = @string.byteslice(@pos, len) if ret_str
       @pos += len if advance
       return ret_str ? s : len
     elsif !re.is_a?(Regexp)
-      raise TypeError, "wrong argument type #{re.class} (expected Regexp)"
+      raise TypeError, "no implicit conversion of #{__type(re)} into String"
     end
+    @re = re
     m = re.__send__(:__scan, @string, @pos > @string.bytesize ? (return @m = nil) : @pos, head, @fixed_anchor)
     unless m
       @m = nil

@@ -744,6 +744,7 @@ impl Parser<'_> {
 
     fn is_word(&self, c: u32) -> bool { super::class::is_ctype(self.e, c, uni::WORD) }
 
+    /// `end`: of what the message about 0 shows (for `\k` Onigmo's is the end of the pattern).
     fn name_number(&mut self, start: usize, end: usize) -> PResult<i64> {
         let neg = self.s[start] == b'-';
         let after = std::mem::replace(&mut self.p, start + neg as usize);
@@ -751,11 +752,8 @@ impl Parser<'_> {
         self.p = after;
         match n {
             Err(()) => fail("too big number"),
-            Ok(0) => self.named_error("invalid group name <%n>", start, self.s.len()),
-            Ok(n) => {
-                let _ = end;
-                Ok(if neg { -(n as i64) } else { n as i64 })
-            }
+            Ok(0) => self.named_error("invalid group name <%n>", start, end),
+            Ok(n) => Ok(if neg { -(n as i64) } else { n as i64 }),
         }
     }
 
@@ -814,7 +812,7 @@ impl Parser<'_> {
         if let Some(m) = bad {
             return self.named_error(m, start, end);
         }
-        let num = if kind == 0 { None } else { Some(self.name_number(start, end)?) };
+        let num = if kind == 0 { None } else { Some(self.name_number(start, self.s.len())?) };
         Ok(Name { text: self.s[start..end].to_vec(), num, level })
     }
 

@@ -279,11 +279,12 @@ class String
   def index(pat, pos = 0)
     pos = __iconv(pos)
     pos += size if pos < 0
-    return nil if pos < 0 || pos > size
     if pat.is_a?(Regexp)
-      m = pat.match(self, pos)
+      # (outside: nil, `$~` too)
+      m = pos < 0 || pos > size ? pat.__send__(:__match, nil) : pat.__send__(:__match, self, pos)
       return m ? m.begin(0) : nil
     end
+    return nil if pos < 0 || pos > size
     pat = __sconv(pat)
     bi = __bindex(pat, pos == 0 ? 0 : self[0, pos].bytesize)
     bi && byteslice(0, bi).size
@@ -292,7 +293,7 @@ class String
   def rindex(pat, pos = size)
     pos = __iconv(pos)
     pos += size if pos < 0
-    return nil if pos < 0
+    return (pat.__send__(:__match, nil) if pat.is_a?(Regexp)) if pos < 0
     pos = size if pos > size
     if pat.is_a?(Regexp)
       m = pat.__send__(:__rmatch, self, pos)
@@ -340,7 +341,7 @@ class String
       raise IndexError, "string not matched" unless i
       __splice(i, a.size, val)
     when Regexp
-      m = a.match(self)
+      m = a.__send__(:__match, self)
       raise IndexError, "regexp not matched" unless m
       cap = args[1] || 0
       if Integer === cap
@@ -381,7 +382,7 @@ class String
 
   def partition(pat)
     if pat.is_a?(Regexp)
-      m = pat.match(self)
+      m = pat.__send__(:__match, self)
       return m ? [m.pre_match, m[0], m.post_match] : [String.new(self), byteslice(0, 0), byteslice(0, 0)]
     end
     pat = __pconv(pat)
@@ -514,17 +515,17 @@ class String
   def byteindex(pat, pos = 0)
     pos = __iconv(pos)
     pos += bytesize if pos < 0
-    return nil if pos < 0 || pos > bytesize
+    return (pat.__send__(:__match, nil) if pat.is_a?(Regexp)) if pos < 0 || pos > bytesize
     __byte_pos(pos)
     return __bindex(__sconv(pat), pos) unless pat.is_a?(Regexp)
-    m = pat.match(self, byteslice(0, pos).size)
+    m = pat.__send__(:__match, self, byteslice(0, pos).size)
     m && m.bytebegin(0)
   end
 
   def byterindex(pat, pos = bytesize)
     pos = __iconv(pos)
     pos += bytesize if pos < 0
-    return nil if pos < 0
+    return (pat.__send__(:__match, nil) if pat.is_a?(Regexp)) if pos < 0
     __byte_pos(pos = pos > bytesize ? bytesize : pos)
     return __brindex(__sconv(pat), pos) unless pat.is_a?(Regexp)
     m = pat.__send__(:__rmatch, self, byteslice(0, pos).size)

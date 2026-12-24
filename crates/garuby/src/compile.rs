@@ -122,6 +122,8 @@ pub struct Unit {
     pub regexps: Vec<(Vec<u8>, Tag, u8)>,
     /// What compiling them warned of: the line, the message, for `$VERBOSE` only?
     pub warnings: Vec<(u32, String, bool)>,
+    /// It has a `/#{x}/o`, which each `eval` of the same text makes anew.
+    pub once: bool,
     /// Of each `def`'s function: its parameters as `Method#inspect` shows them, and its line.
     pub sigs: HashMap<u32, (String, u32)>,
     /// Of each function but the prelude's: its locals, for `binding` (docs/eval.md 3.1).
@@ -406,7 +408,7 @@ pub fn refined_copy(st: &mut CompileState, u: &Unit, id: FuncId, file: u32) -> U
     let sites = tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect();
     let refined = olds.iter().map(|&o| (new_id(o).unwrap(), u.refined.contains(&(o, true)))).collect();
     let main = FuncId(first_func);
-    Unit { file, path: u.path.clone(), main, first_func, funcs, maps, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string: st.strings.len() as u32, strings: Vec::new(), regexps: Vec::new(), warnings: Vec::new(), sigs, scopes, refined }
+    Unit { file, path: u.path.clone(), main, first_func, funcs, maps, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string: st.strings.len() as u32, strings: Vec::new(), regexps: Vec::new(), warnings: Vec::new(), once: u.once, sigs, scopes, refined }
 }
 
 /// The scopes around the code of an `eval` (docs/eval.md 3.3).
@@ -522,7 +524,7 @@ pub fn compile_eval(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
 impl<'a> Compiler<'a> {
     fn new(st: &mut CompileState, pr: &'a ParseResult, file: u32) -> Self {
         let first_func = st.next_func;
-        let mut c = Compiler { pr, file, opt: st.opt, refined: false, refined_funcs: Vec::new(), using_in_file: false, dynamic_using: false, first_func, funcs: Vec::new(), ncaches: st.nsites, native_floor: st.native_floor, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), first_regexp: st.nregexps, regexps: Vec::new(), warnings: Vec::new(), enc: Enc::find(pr.encoding.as_bytes()).unwrap_or(Enc::UTF8), method_params: Vec::new(), body_exits: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new(), scopes: HashMap::new(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new(), eval_zsuper: None, toplevel_binding: false, proc_binding: false, internal: file == PRELUDE };
+        let mut c = Compiler { pr, file, opt: st.opt, refined: false, refined_funcs: Vec::new(), using_in_file: false, dynamic_using: false, first_func, funcs: Vec::new(), ncaches: st.nsites, native_floor: st.native_floor, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), first_regexp: st.nregexps, regexps: Vec::new(), warnings: Vec::new(), once: false, enc: Enc::find(pr.encoding.as_bytes()).unwrap_or(Enc::UTF8), method_params: Vec::new(), body_exits: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new(), scopes: HashMap::new(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new(), eval_zsuper: None, toplevel_binding: false, proc_binding: false, internal: file == PRELUDE };
         // The prelude has no `redo`: looking for it there would cost every run.
         c.redo_in_file = file != PRELUDE && any_redo(&pr.root);
         c.flip_flop_in_file = file != PRELUDE && any_flip_flop(&pr.root);
@@ -569,7 +571,7 @@ impl<'a> Compiler<'a> {
         // A send in code that nothing reaches was dropped by the builder: its site stays unused.
         let unused = SendSite { mid: Sym(0), args: Default::default(), form: SiteForm::Call, fcall: false, block: SiteBlock::None, splat: false, kw: false };
         let sites = tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect();
-        Unit { file, path: path.to_string(), main, first_func, funcs, maps, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string, strings: c.new_strings, regexps: c.regexps, warnings: c.warnings, sigs: c.sigs, scopes, refined: c.refined_funcs }
+        Unit { file, path: path.to_string(), main, first_func, funcs, maps, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string, strings: c.new_strings, regexps: c.regexps, warnings: c.warnings, once: c.once, sigs: c.sigs, scopes, refined: c.refined_funcs }
     }
 }
 
@@ -594,6 +596,7 @@ struct Compiler<'a> {
     strings: HashMap<(Vec<u8>, u32), u32>,
     new_strings: Vec<(Vec<u8>, Tag)>,
     first_regexp: u32,
+    once: bool,
     warnings: Vec<(u32, String, bool)>,
     regexps: Vec<(Vec<u8>, Tag, u8)>,
     /// The source's encoding.
@@ -1470,6 +1473,7 @@ impl<'a> Compiler<'a> {
             }
             // `/#{x}/o`: made once, then a hidden global has it.
             Kind::InterpolatedRegularExpressionNode { parts } | Kind::InterpolatedMatchLastLineNode { parts } if n.flags & pa::REGULAR_EXPRESSION_FLAGS_ONCE != 0 => {
+                self.once = true;
                 let name = intern(&format!("$re_once#{}_{}", self.file, n.loc.start));
                 let done = cx.ins(|d| Insn::GetGlobal(d, name));
                 let (make, join) = (cx.b.new_block(), cx.b.new_block());

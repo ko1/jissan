@@ -74,13 +74,15 @@ enum Pat {
 #[derive(Clone)]
 pub struct Caps {
     n: u32,
+    /// Where the matcher began: `=~` is that (`\K` moves the start of the match only).
+    at: u32,
     few: [(u32, u32); 4],
     more: Vec<(u32, u32)>,
 }
 
 impl Caps {
     fn new(whole: (u32, u32), groups: impl Iterator<Item = (u32, u32)>, n: usize) -> Caps {
-        let mut c = Caps { n: n as u32, few: [(UNSET, UNSET); 4], more: Vec::new() };
+        let mut c = Caps { n: n as u32, at: whole.0, few: [(UNSET, UNSET); 4], more: Vec::new() };
         c.few[0] = whole;
         if n <= 4 {
             groups.enumerate().for_each(|(i, g)| c.few[i + 1] = g);
@@ -98,7 +100,8 @@ impl Caps {
 }
 
 pub struct MatchDataData {
-    string: Arc<[u8]>,
+    /// None: it is `shown`, the String that was matched itself (it is frozen).
+    string: Option<Arc<[u8]>>,
     tag: Tag,
     caps: Caps,
     names: Arc<Prog>,
@@ -113,9 +116,15 @@ impl RegexpData {
     fn same(&self, o: &RegexpData) -> bool { self.source == o.source && self.enc == o.enc && (self.flags ^ o.flags) & !NOENC == 0 }
 }
 impl MatchDataData {
-    fn chars_to(&self, byte: usize) -> usize { Str { b: &self.string[..byte], tag: self.tag.part() }.count() }
-    fn part(&self, x: usize, y: usize) -> Str<'_> { Str { b: &self.string[x..y], tag: self.tag.part() } }
-    pub fn bytes(&self) -> usize { self.string.len() + self.caps.more.capacity() * 8 }
+    fn text<'a>(&'a self, vm: &'a Vm) -> &'a [u8] {
+        match &self.string {
+            Some(s) => s,
+            None => vm.str(self.shown).expect("the String that was matched").b,
+        }
+    }
+    fn chars_to(&self, vm: &Vm, byte: usize) -> usize { self.part(vm, 0, byte).count() }
+    fn part<'a>(&'a self, vm: &'a Vm, x: usize, y: usize) -> Str<'a> { Str { b: &self.text(vm)[x..y], tag: self.tag.part() } }
+    pub fn bytes(&self) -> usize { self.string.as_ref().map_or(0, |s| s.len()) + self.caps.more.capacity() * 8 }
     pub fn trace(&mut self, f: &mut dyn FnMut(&mut Value)) {
         f(&mut self.re);
         f(&mut self.shown);
@@ -421,7 +430,9 @@ fn find(vm: &mut Vm, re: &Re, how: &How, t: Text, from: usize, way: Way, caps: b
         match if how.utf8 { m.search(s, Utf8) } else { m.search(s, how.enc) } {
             Stop::Match => {
                 let whole = m.whole();
-                return Ok(Some(if caps { Caps::new(whole, m.groups(), how.prog.ncap) } else { Caps::one(whole.0 as usize, whole.1 as usize) }));
+                let mut c = if caps { Caps::new(whole, m.groups(), how.prog.ncap) } else { Caps::one(whole.0 as usize, whole.1 as usize) };
+                c.at = m.began() as u32;
+                return Ok(Some(c));
             }
             Stop::Fail => return Ok(None),
             Stop::Timeout => {
@@ -689,36 +700,41 @@ fn subject(vm: &mut Vm, a: &Args, i: usize) -> Result<Option<Subject>> {
 /// A match in a subject.
 struct Found {
     caps: Caps,
+    /// Of the text that was matched (a handler may have changed the String).
+    tag: Tag,
     how: How,
     copy: Option<Vec<u8>>,
 }
 
 fn find_in(vm: &mut Vm, a: &Args, re: &Re, s: &Subject, from: usize, way: Way, caps: bool) -> Result<Option<Found>> {
     s.count(vm, a);
-    let seen = Seen::of(s.text(vm, a));
+    let t = s.text(vm, a);
+    let (seen, tag) = (Seen::of(t), t.tag);
     let how = prepare(vm, re, seen, a.top())?;
     let mut copy = None;
     let r = match s {
         Subject::Own(o) => find(vm, re, &how, Text::Bytes(&o.b), from, way, caps, &mut copy, a.top())?,
         _ => find(vm, re, &how, Text::Of(s.in_heap(vm, a).unwrap()), from, way, caps, &mut copy, a.top())?,
     };
-    Ok(r.map(|caps| Found { caps, how, copy }))
+    Ok(r.map(|caps| Found { caps, tag, how, copy }))
 }
 
 /// The MatchData of `f`.  `re`: the argument that is the Regexp (the receiver: None), nil in it if it is none.
 fn match_data(vm: &mut Vm, a: &Args, s: &Subject, f: Found, re: Option<usize>) -> Value {
-    let string: Arc<[u8]> = match &f.copy {
-        Some(c) => Arc::from(&c[..]),
-        None => Arc::from(s.text(vm, a).b),
+    // (a frozen String is the text itself: no copy)
+    let held = s.in_heap(vm, a).filter(|&v| f.copy.is_none() && vm.is_frozen(v));
+    let string: Option<Arc<[u8]>> = match (&f.copy, held) {
+        (Some(c), _) => Some(Arc::from(&c[..])),
+        (None, Some(_)) => None,
+        (None, None) => Some(Arc::from(s.text(vm, a).b)),
     };
-    let tag = s.text(vm, a).tag;
     let re = match re {
         Some(i) => vm.arg(a, i),
         None => vm.recv(a),
     };
     let re = if vm.heap.external::<RegexpData>(re).is_some() { re } else { Value::NIL };
     let names = f.how.prog.clone();
-    let md = MatchDataData { string, tag, caps: f.caps, names, re, shown: Value::NIL };
+    let md = MatchDataData { string, tag: f.tag, caps: f.caps, names, re, shown: held.unwrap_or(Value::NIL) };
     vm.new_external(ClassId::MATCH_DATA, md)
 }
 
@@ -750,7 +766,7 @@ fn recv_md<'a>(vm: &'a Vm<'_>, a: &Args) -> &'a MatchDataData { md_of(vm, vm.rec
 fn set_match(vm: &mut Vm, a: &Args, string: &Arc<[u8]>, tag: Tag, caps: Caps, names: &Arc<Prog>) -> Value {
     let re = vm.arg(a, 0);
     let re = if vm.heap.external::<RegexpData>(re).is_some() { re } else { Value::NIL };
-    let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: string.clone(), tag, caps, names: names.clone(), re, shown: Value::NIL });
+    let md = vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: Some(string.clone()), tag, caps, names: names.clone(), re, shown: Value::NIL });
     vm.set_last_match(md);
     md
 }
@@ -767,15 +783,21 @@ pub(crate) fn start_with(vm: &mut Vm, a: &Args, i: usize) -> Result<Option<bool>
 /// The MatchData of the whole receiver, a String that may be broken.
 pub(crate) fn whole_match(vm: &mut Vm, a: &Args) -> Value {
     let s = vm.recv_str(a);
-    let md = MatchDataData { string: Arc::from(s.b), tag: s.tag, caps: Caps::one(0, s.b.len()), names: no_groups(), re: Value::NIL, shown: Value::NIL };
+    let md = MatchDataData { string: Some(Arc::from(s.b)), tag: s.tag, caps: Caps::one(0, s.b.len()), names: no_groups(), re: Value::NIL, shown: Value::NIL };
     vm.new_external(ClassId::MATCH_DATA, md)
 }
 
 fn part_string(vm: &mut Vm, md: Value, span: Option<(usize, usize)>) -> Value {
     let Some((x, y)) = span else { return Value::NIL };
     let m = md_of(vm, md).expect("a MatchData");
-    let (s, tag) = (m.string.clone(), m.tag.part());
-    vm.new_string_tagged(ClassId::STRING, &s[x..y], tag)
+    let tag = m.tag.part();
+    match m.string.clone() {
+        Some(s) => vm.new_string_tagged(ClassId::STRING, &s[x..y], tag),
+        None => {
+            let b = m.text(vm)[x..y].to_vec();
+            vm.new_string_tagged(ClassId::STRING, &b, tag)
+        }
+    }
 }
 fn group_string(vm: &mut Vm, md: Value, k: usize) -> Value {
     let span = md_of(vm, md).and_then(|m| m.caps.get(k));
@@ -838,7 +860,8 @@ fn seconds(vm: &mut Vm, t: Value, top: usize) -> Result<Option<f64>> {
     vm.pop_root();
     let f = f?;
     match vm.float_of(f) {
-        Some(d) if d > 0.0 => Ok(Some(d)),
+        // (kept in nanoseconds: at most 2**64 - 1, none if that is 0)
+        Some(d) if d > 0.0 => Ok(Some((d * 1e9) as u64).filter(|n| *n > 0).map(|n| n as f64 / 1e9)),
         _ => err(ClassId::ARGUMENT_ERROR, format!("invalid timeout: {shown}")),
     }
 }
@@ -867,6 +890,9 @@ fn new_data(vm: &mut Vm, a: &Args) -> Result<RegexpData> {
 fn flags_arg(vm: &mut Vm, a: &Args, i: usize) -> Result<u8> {
     let v = vm.arg(a, i);
     if v.is_fixnum() {
+        if i32::try_from(v.as_fixnum()).is_err() {
+            return err(ClassId::RANGE_ERROR, format!("integer {} too {} to convert to 'int'", v.as_fixnum(), if v.as_fixnum() < 0 { "small" } else { "big" }));
+        }
         return Ok((v.as_fixnum() & (7 | FIXED | NOENC) as i64) as u8);
     }
     if v == Value::NIL || v == Value::FALSE || v == Value::TRUE {
@@ -874,6 +900,9 @@ fn flags_arg(vm: &mut Vm, a: &Args, i: usize) -> Result<u8> {
     }
     if let Some(s) = crate::builtins::check_string_arg(vm, a, i)? {
         let s = own(vm, s);
+        if s.b.contains(&0) {
+            return err(ClassId::ARGUMENT_ERROR, "string contains null byte");
+        }
         let mut f = 0;
         for &c in &s.b {
             f |= match c {
@@ -922,23 +951,7 @@ pub fn define(vm: &mut Vm) {
 
 fn define_class_methods(vm: &mut Vm) {
     let meta = vm.classes[ClassId::REGEXP.0 as usize].meta.unwrap();
-    let new: Builtin = |vm, a| {
-        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
-        if c == ClassId::REGEXP {
-            let d = new_data(vm, &a)?;
-            let v = vm.new_external(ClassId::REGEXP, d);
-            vm.freeze(v);
-            return Ok(v);
-        }
-        let v = allocate(vm, c);
-        let r = vm.push_root(v);
-        let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
-        let done = vm.send_kw(vm.root(r), intern("initialize"), &args, a.blk, a.kw, a.top());
-        let v = vm.pop_root();
-        done.map(|_| v)
-    };
-    vm.def(meta, "new", -1, new);
-    vm.def(meta, "compile", -1, new);
+    vm.def(meta, "compile", -1, crate::builtins::class_new);
     vm.def_private(ClassId::REGEXP, "initialize", -1, |vm, a| {
         let r = vm.recv(&a);
         vm.check_frozen(r)?;
@@ -948,7 +961,10 @@ fn define_class_methods(vm: &mut Vm) {
         let d = new_data(vm, &a)?;
         let r = vm.recv(&a);
         *vm.heap.external_mut::<RegexpData>(r).expect("a Regexp") = d;
-        Ok(Value::NIL)
+        if vm.class_of(r) == ClassId::REGEXP {
+            vm.freeze(r);
+        }
+        Ok(r)
     });
     vm.def_private(ClassId::REGEXP, "initialize_copy", 1, |vm, a| {
         let x = vm.arg(&a, 0);
@@ -1073,7 +1089,7 @@ fn define_regexp(vm: &mut Vm) {
                     let end = caps.iter().flatten().map(|c| c.1).max().unwrap_or(0);
                     let string = Arc::from(&t[..end]);
                     drop(m);
-                    let md = MatchDataData { string, tag: tag.byte_part(), caps, names: how.prog, re: vm.recv(&a), shown: Value::NIL };
+                    let md = MatchDataData { string: Some(string), tag: tag.byte_part(), caps, names: how.prog, re: vm.recv(&a), shown: Value::NIL };
                     return Ok(vm.new_external(ClassId::MATCH_DATA, md));
                 }
                 Stop::Fail => return Ok(Value::NIL),
@@ -1097,24 +1113,27 @@ fn define_regexp(vm: &mut Vm) {
     });
     let eq: Builtin = |vm, a| {
         let (x, y) = (vm.recv(&a), vm.arg(&a, 0));
-        Ok(Value::bool(x == y || match (vm.heap.external::<RegexpData>(x), vm.heap.external::<RegexpData>(y)) {
-            (Some(p), Some(q)) => p.same(q),
-            _ => false,
-        }))
+        if x == y {
+            return Ok(Value::TRUE);
+        }
+        let (Some(p), Some(q)) = (vm.heap.external::<RegexpData>(x), vm.heap.external::<RegexpData>(y)) else { return Ok(Value::FALSE) };
+        if p.core.is_none() || q.core.is_none() {
+            return err(ClassId::TYPE_ERROR, "uninitialized Regexp");
+        }
+        Ok(Value::bool(p.same(q)))
     };
     vm.def(re, "==", 1, eq);
     vm.def(re, "eql?", 1, eq);
     vm.def(re, "=~", 1, |vm, a| {
-        let re = recv_re(vm, &a)?;
         let Some(s) = subject(vm, &a, 0)? else {
             vm.set_last_match(Value::NIL);
             return Ok(Value::NIL);
         };
+        let re = recv_re(vm, &a)?;
         let m = do_match(vm, &a, &re, &s, 0, Way::On, None)?;
         Ok(start_of(vm, m))
     });
     vm.def(re, "===", 1, |vm, a| {
-        let re = recv_re(vm, &a)?;
         // Not a String or Symbol: false, not a TypeError.
         let x = vm.arg(&a, 0);
         let s = match x.kind() {
@@ -1128,15 +1147,16 @@ fn define_regexp(vm: &mut Vm) {
                 }
             },
         };
+        let re = recv_re(vm, &a)?;
         Ok(Value::bool(do_match(vm, &a, &re, &s, 0, Way::On, None)? != Value::NIL))
     });
-    vm.def(re, "match", -1, |vm, a| {
+    let of_string: Builtin = |vm, a| {
         Vm::check_args(&a, 1, 2)?;
-        let re = recv_re(vm, &a)?;
         let Some(s) = subject(vm, &a, 0)? else {
             vm.set_last_match(Value::NIL);
             return Ok(Value::NIL);
         };
+        let re = recv_re(vm, &a)?;
         let m = match from_arg(vm, &a, 1, &s, true)? {
             Some(from) => do_match(vm, &a, &re, &s, from, Way::On, None)?,
             None => {
@@ -1145,21 +1165,24 @@ fn define_regexp(vm: &mut Vm) {
             }
         };
         if m != Value::NIL && a.blk != crate::vm::NO_BLOCK { vm.yield_block(&a, &[m]) } else { Ok(m) }
-    });
+    };
+    vm.def(re, "match", -1, of_string);
+    // (what the methods of String call: a subclass may have a `match` of its own)
+    vm.def_private(re, "__match", -1, of_string);
     vm.def(re, "match?", -1, |vm, a| {
         Vm::check_args(&a, 1, 2)?;
-        let re = recv_re(vm, &a)?;
         let Some(s) = subject(vm, &a, 0)? else { return Ok(Value::FALSE) };
+        let re = recv_re(vm, &a)?;
         let Some(from) = from_arg(vm, &a, 1, &s, false)? else { return Ok(Value::FALSE) };
         Ok(Value::bool(find_in(vm, &a, &re, &s, from, Way::On, false)?.is_some()))
     });
     vm.def(re, "~", 0, |vm, a| {
-        let re = recv_re(vm, &a)?;
         let line = vm.global(intern("$_"));
         if vm.str(line).is_none() {
             vm.set_last_match(Value::NIL);
             return Ok(Value::NIL);
         }
+        let re = recv_re(vm, &a)?;
         let s = Subject::Own(own(vm, line));
         let m = do_match(vm, &a, &re, &s, 0, Way::On, None)?;
         Ok(start_of(vm, m))
@@ -1190,8 +1213,8 @@ fn define_regexp(vm: &mut Vm) {
     });
 }
 
-/// The character where MatchData `m` starts; nil of nil.
-fn start_of(vm: &Vm, m: Value) -> Value { md_of(vm, m).map_or(Value::NIL, |d| Value::fixnum(d.chars_to(d.caps.whole().0) as i64).unwrap()) }
+/// The character where the match `m` was found (`=~`); nil of nil.
+fn start_of(vm: &Vm, m: Value) -> Value { md_of(vm, m).map_or(Value::NIL, |d| Value::fixnum(d.chars_to(vm, d.caps.at as usize) as i64).unwrap()) }
 
 fn names_array(vm: &mut Vm, p: &Prog) -> Value {
     let mark = vm.ec.roots.len();
@@ -1221,6 +1244,12 @@ fn define_string(vm: &mut Vm) {
     });
     vm.def(string, "match", -1, |vm, a| {
         Vm::check_args(&a, 1, 2)?;
+        let x = vm.arg(&a, 0);
+        if vm.heap.external::<RegexpData>(x).is_some() && !matches!(vm.lookup(vm.class_of(x), intern("match")), Some(crate::vm::Method::Builtin(..))) {
+            let args: Vec<Value> = std::iter::once(vm.recv(&a)).chain((1..a.argc).map(|i| vm.arg(&a, i))).collect();
+            let m = vm.send(x, intern("match"), &args, a.top())?;
+            return if m != Value::NIL && a.blk != crate::vm::NO_BLOCK { vm.yield_block(&a, &[m]) } else { Ok(m) };
+        }
         let re = re_arg(vm, &a)?;
         let m = match from_arg(vm, &a, 1, &Subject::Recv, true)? {
             Some(from) => do_match(vm, &a, &re, &Subject::Recv, from, Way::On, Some(0))?,
@@ -1263,6 +1292,26 @@ fn symbol_via_string(vm: &mut Vm, a: &Args, name: &str) -> Result<Value> {
     vm.send_with_block(s, intern(name), &args, a.blk, a.top())
 }
 
+/// The same match of the same text by the same Regexp (None: not two MatchData).
+pub(crate) fn md_eql(vm: &Vm, x: Value, y: Value) -> Option<bool> {
+    let (m, n) = (md_of(vm, x)?, md_of(vm, y)?);
+    let re = match (vm.heap.external::<RegexpData>(m.re), vm.heap.external::<RegexpData>(n.re)) {
+        (Some(p), Some(q)) => p.same(q),
+        (None, None) => m.part(vm, m.caps.whole().0, m.caps.whole().1).b == n.part(vm, n.caps.whole().0, n.caps.whole().1).b,
+        _ => false,
+    };
+    Some(re && enc::equal(m.part(vm, 0, m.text(vm).len()), n.part(vm, 0, n.text(vm).len())) && m.caps.all() == n.caps.all())
+}
+pub(crate) fn md_hash(vm: &Vm, m: &MatchDataData) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    (m.text(vm), m.caps.all()).hash(&mut h);
+    if let Some(r) = vm.heap.external::<RegexpData>(m.re) {
+        r.source.hash(&mut h);
+    }
+    h.finish()
+}
+
 fn define_match_data(vm: &mut Vm) {
     let md = ClassId::MATCH_DATA;
     vm.def(md, "[]", -1, |vm, a| {
@@ -1291,7 +1340,7 @@ fn define_match_data(vm: &mut Vm) {
     vm.def(md, "string", 0, |vm, a| {
         let m = recv_md(vm, &a);
         if m.shown == Value::NIL {
-            let n = m.string.len();
+            let n = m.text(vm).len();
             let s = part_string(vm, vm.recv(&a), Some((0, n)));
             vm.freeze(s);
             let r = vm.recv(&a);
@@ -1305,7 +1354,7 @@ fn define_match_data(vm: &mut Vm) {
     });
     vm.def(md, "post_match", 0, |vm, a| {
         let m = recv_md(vm, &a);
-        let span = (m.caps.whole().1, m.string.len());
+        let span = (m.caps.whole().1, m.text(vm).len());
         Ok(part_string(vm, vm.recv(&a), Some(span)))
     });
     vm.def(md, "names", 0, |vm, a| {
@@ -1319,7 +1368,7 @@ fn define_match_data(vm: &mut Vm) {
         }
         // (that of the String that was looked for)
         let (x, y) = m.caps.whole();
-        let s = m.part(x, y);
+        let s = m.part(vm, x, y);
         let q = quote(&Own { b: s.b.to_vec(), tag: s.tag })?;
         let re = new_regexp(vm, q, 0, a.top())?;
         let m = vm.recv(&a);
@@ -1330,12 +1379,13 @@ fn define_match_data(vm: &mut Vm) {
     fn place(vm: &mut Vm, a: &Args, what: usize) -> Result {
         let m = vm.recv(a);
         let Some(k) = group_index(vm, a, 0, m)?.filter(|_| !vm.arg(a, 0).is_fixnum() || vm.arg(a, 0).as_fixnum() >= 0) else {
-            return err(ClassId::INDEX_ERROR, format!("index {} out of matches", crate::builtins::inspect_plain(vm, vm.arg(a, 0))));
+            let k = crate::builtins::int_at(vm, a, 0)?;
+            return err(ClassId::INDEX_ERROR, format!("index {k} out of matches"));
         };
         let d = recv_md(vm, a);
         Ok(d.caps.get(k).map_or(Value::NIL, |(x, y)| {
             let b = if what & 1 == 0 { x } else { y };
-            Value::fixnum(if what & 2 == 0 { d.chars_to(b) } else { b } as i64).unwrap()
+            Value::fixnum(if what & 2 == 0 { d.chars_to(vm, b) } else { b } as i64).unwrap()
         }))
     }
     vm.def(md, "begin", 1, |vm, a| place(vm, &a, 0));
@@ -1354,32 +1404,22 @@ fn define_match_data(vm: &mut Vm) {
     });
     let eq: Builtin = |vm, a| {
         let (x, y) = (vm.recv(&a), vm.arg(&a, 0));
-        let (Some(m), Some(n)) = (md_of(vm, x), md_of(vm, y)) else { return Ok(Value::FALSE) };
-        if x == y {
-            return Ok(Value::TRUE);
-        }
-        let same = enc::equal(m.part(0, m.string.len()), n.part(0, n.string.len())) && m.caps.all() == n.caps.all();
-        let re = match (vm.heap.external::<RegexpData>(m.re), vm.heap.external::<RegexpData>(n.re)) {
-            (Some(p), Some(q)) => p.same(q),
-            (None, None) => m.part(m.caps.whole().0, m.caps.whole().1).b == n.part(n.caps.whole().0, n.caps.whole().1).b,
-            _ => false,
-        };
-        Ok(Value::bool(same && re))
+        Ok(Value::bool(x == y || md_eql(vm, x, y).unwrap_or(false)))
     };
     vm.def(md, "==", 1, eq);
     vm.def(md, "eql?", 1, eq);
     vm.def(md, "inspect", 0, |vm, a| {
         let res = vm.inspect_enc();
-        let class = vm.class_of(vm.recv(&a));
+        let class = vm.real_class(vm.class_of(vm.recv(&a)));
         let m = recv_md(vm, &a);
         let text = |c: Option<(usize, usize)>| match c {
-            Some((x, y)) => crate::builtins::string_inspect(m.part(x, y), res),
+            Some((x, y)) => crate::builtins::string_inspect(m.part(vm, x, y), res),
             None => "nil".to_string(),
         };
         let mut out = format!("#<{}", vm.class_name(class));
         if m.re == Value::NIL {
             let (x, y) = m.caps.whole();
-            out += &format!(": {}>", crate::vm_str::text(m.part(x, y)));
+            out += &format!(": {}>", crate::vm_str::text(m.part(vm, x, y)));
             return Ok(vm.new_text(out));
         }
         for (k, c) in m.caps.iter().enumerate() {
@@ -1405,15 +1445,13 @@ fn define_match_data(vm: &mut Vm) {
         Ok(k.map_or(Value::NIL, |k| group_string(vm, vm.recv(&a), k)))
     });
     vm.def(md, "hash", 0, |vm, a| {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let m = recv_md(vm, &a);
-        let mut h = DefaultHasher::new();
-        (&m.string[..], m.caps.all()).hash(&mut h);
-        if let Some(r) = vm.heap.external::<RegexpData>(m.re) {
-            r.source.hash(&mut h);
-        }
-        Ok(Value::fixnum(h.finish() as i64 >> 2).unwrap())
+        let h = md_hash(vm, recv_md(vm, &a));
+        Ok(Value::fixnum(h as i64 >> 2).unwrap())
     });
+    let meta = vm.classes[md.0 as usize].meta.expect("made with the class");
+    for name in ["allocate", "new"] {
+        vm.set_method(meta, intern(name), crate::vm::Method::Undef, crate::vm::Visibility::Public);
+    }
 }
 
 // ---------------------------------------------------------------- `$~` and the variables made of it
@@ -1467,7 +1505,7 @@ pub fn special_global(vm: &mut Vm, name: Sym) -> Option<Value> {
             }
             let d = md_of(vm, m).unwrap();
             let (x, y) = d.caps.whole();
-            let span = if b[1] == b'`' { (0, x) } else { (y, d.string.len()) };
+            let span = if b[1] == b'`' { (0, x) } else { (y, d.text(vm).len()) };
             part_string(vm, m, Some(span))
         }
         b'+' => {
@@ -1527,9 +1565,7 @@ fn expand_replacement(vm: &mut Vm, rep: &Own, s: Str, caps: &Caps, prog: &Prog, 
                 let name = crate::vm_str::text(Str { b: &r[i + 1..i + 1 + len], tag: rep.tag });
                 i += len + 2;
                 from = i;
-                // (a number too)
-                let num = if name.bytes().all(|b| b.is_ascii_digit()) { name.parse::<usize>().ok() } else { None };
-                match num.or_else(|| named(prog, caps, &name)) {
+                match named(prog, caps, &name) {
                     Some(k) => k,
                     None => return err(ClassId::INDEX_ERROR, format!("undefined group name reference: {name}")),
                 }
@@ -1560,6 +1596,22 @@ fn shared_recv(vm: &Vm, a: &Args) -> (Arc<[u8]>, Tag) {
 
 /// `sub` / `gsub` / `sub!` / `gsub!`.
 fn sub_gsub(vm: &mut Vm, a: &Args, global: bool, bang: bool) -> Result {
+    let r = if a.argc == 2 { vm.arg(a, 1) } else { Value::NIL };
+    if r.is_object() && vm.str(r).is_none() && vm.heap.external::<crate::hash::RHash>(r).is_none() {
+        // (`to_hash` is asked before `to_str`)
+        let h = crate::builtins::check_funcall_arg(vm, a, 1, "to_hash", |_| [])?.unwrap_or(Value::NIL);
+        if vm.hash(h).is_some() {
+            let at = vm.push_root(h);
+            let r = sub_gsub_by(vm, a, global, bang, Some(at));
+            vm.pop_root();
+            return r;
+        }
+    }
+    sub_gsub_by(vm, a, global, bang, None)
+}
+
+/// `made`: the root of the Hash that argument 1 was converted to.
+fn sub_gsub_by(vm: &mut Vm, a: &Args, global: bool, bang: bool, made: Option<usize>) -> Result {
     let name = match (global, bang) {
         (false, false) => "sub",
         (false, true) => "sub!",
@@ -1577,7 +1629,9 @@ fn sub_gsub(vm: &mut Vm, a: &Args, global: bool, bang: bool) -> Result {
         return err(ClassId::ARGUMENT_ERROR, "wrong number of arguments (given 1, expected 2)");
     }
     if a.argc == 0 || a.argc > 2 {
-        return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..2)", a.argc));
+        // (without a block `sub` wants both)
+        let want = if global || has_block { "1..2" } else { "2" };
+        return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected {want})", a.argc));
     }
     // The replacement: a String, a Hash (re-read from its register at each match), or the block.
     let mut rep: Option<Own> = None;
@@ -1585,6 +1639,8 @@ fn sub_gsub(vm: &mut Vm, a: &Args, global: bool, bang: bool) -> Result {
     if a.argc == 2 {
         let r = vm.arg(a, 1);
         if vm.heap.external::<crate::hash::RHash>(r).is_some() {
+            hash = true;
+        } else if made.is_some() {
             hash = true;
         } else {
             rep = Some(own_arg(vm, a, 1)?);
@@ -1608,7 +1664,7 @@ fn sub_gsub(vm: &mut Vm, a: &Args, global: bool, bang: bool) -> Result {
     let mut last = None;
     // A Hash that runs nothing of the program when it is asked.
     let quiet = hash && {
-        let h = vm.arg(a, 1);
+        let h = made.map_or_else(|| vm.arg(a, 1), |i| vm.root(i));
         vm.class_of(h) == ClassId::HASH && vm.hash(h).is_some_and(|h| h.default_proc == Value::NIL) && matches!(vm.lookup(ClassId::HASH, intern("[]")), Some(crate::vm::Method::Builtin(..)))
     };
     let plain = rep.as_ref().is_some_and(|r| !r.b.contains(&b'\\'));
@@ -1632,7 +1688,7 @@ fn sub_gsub(vm: &mut Vm, a: &Args, global: bool, bang: bool) -> Result {
                 set_match(vm, a, &s, tag, caps.clone(), &prog);
             }
             let m = vm.new_string_tagged(ClassId::STRING, &s[b..e], tag.part());
-            let r = if hash { vm.send(vm.arg(a, 1), intern("[]"), &[m], a.top())? } else { vm.yield_block(a, &[m])? };
+            let r = if hash { vm.send(made.map_or_else(|| vm.arg(a, 1), |i| vm.root(i)), intern("[]"), &[m], a.top())? } else { vm.yield_block(a, &[m])? };
             // (`to_s` if it is not a String)
             let r = if vm.str(r).is_some() { r } else { crate::builtins::to_s(vm, r, a.top())? };
             crate::strings::add(vm, &mut out, r, a.top())?;
@@ -1664,7 +1720,10 @@ fn sub_gsub(vm: &mut Vm, a: &Args, global: bool, bang: bool) -> Result {
         return Ok(if bang { Value::NIL } else { vm.new_string_tagged(ClassId::STRING, &s, tag) });
     };
     push(vm, &mut out, part(copied, s.len()))?;
-    set_match(vm, a, &s, tag, caps, &prog);
+    // (`sub` leaves the `$~` that the block left)
+    if global || rep.is_some() || quiet {
+        set_match(vm, a, &s, tag, caps, &prog);
+    }
     if bang {
         let r = vm.recv_mut(a)?;
         crate::strings::set(vm, r, out.b, out.tag);
@@ -1716,6 +1775,9 @@ fn scan(vm: &mut Vm, a: &Args) -> Result {
                 let y = vm.yield_block(a, &[vm.root(ri)]);
                 vm.pop_root();
                 y?;
+                if vm.string_bytes(vm.recv(a)).map(<[u8]>::len) != Some(s.len()) {
+                    return err(ClassId::RUNTIME_ERROR, "string modified");
+                }
             } else {
                 vm.with_array(vm.root(ro), |o| o.push(item));
             }
@@ -1750,7 +1812,11 @@ pub(crate) fn split(vm: &mut Vm, a: &Args, lim: i64) -> Result {
     let r = split_pieces(vm, a, &pat, &s, tag, lim, |vm, piece| {
         let x = vm.new_string_tagged(ClassId::STRING, piece, tag.part());
         if has_block {
-            return vm.yield_block(a, &[x]).map(|_| ());
+            vm.yield_block(a, &[x])?;
+            if vm.string_bytes(vm.recv(a)).map(<[u8]>::len) != Some(s.len()) {
+                return err(ClassId::RUNTIME_ERROR, "string modified");
+            }
+            return Ok(());
         }
         vm.with_array(vm.root(ro), |o| o.push(x));
         Ok(())
