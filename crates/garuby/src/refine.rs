@@ -307,11 +307,11 @@ impl<'p> Vm<'p> {
     fn lookup_steps(&self, steps: &[(ClassId, bool, Holder)], mid: Sym, set: SetId) -> Option<(Method, Visibility, ClassId, usize)> {
         let table = self.refine.as_ref();
         let mut vis = None;
-        let mut look = |k: ClassId| match self.methods.get(&(k, mid)) {
+        let mut look = |k: ClassId| match self.entry_at(k, mid) {
             None => None,
             Some(Method::Undef) => Some(None),
-            Some(&m) => {
-                let v = *vis.get_or_insert_with(|| (self.visibility.get(&(k, mid)).copied().unwrap_or(Visibility::Public), k));
+            Some(m) => {
+                let v = *vis.get_or_insert_with(|| (self.entry_visibility(k, mid, m), k));
                 (!matches!(m, Method::ZSuper)).then_some(Some((m, v.0, v.1)))
             }
         };
@@ -1038,6 +1038,7 @@ fn import_methods(vm: &mut Vm, a: Args) -> Result {
         .collect();
     let own = t.set_id(fixed);
     for m in modules {
+        vm.load_core_of(m, a.top())?;
         let mut all: Vec<(Sym, Method)> = vm.methods.iter().filter(|(k, _)| k.0 == m).map(|(k, &e)| (k.1, e)).collect();
         all.sort_by_key(|e| e.0.0);
         for (mid, e) in all {

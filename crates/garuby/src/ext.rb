@@ -40,15 +40,21 @@ module Process
 
   # (signals.rs has the real one: `__define_signals`)
   def kill(*) = nil
+  #: private :kill
+  #: def self.kill(*)
 end
 
 module Signal
   LIST = {"EXIT" => 0, "HUP" => 1, "INT" => 2, "QUIT" => 3, "ILL" => 4, "TRAP" => 5, "ABRT" => 6, "IOT" => 6, "FPE" => 8, "KILL" => 9, "BUS" => 7, "SEGV" => 11, "SYS" => 31, "PIPE" => 13, "ALRM" => 14, "TERM" => 15, "URG" => 23, "STOP" => 19, "TSTP" => 20, "CONT" => 18, "CHLD" => 17, "CLD" => 17, "TTIN" => 21, "TTOU" => 22, "IO" => 29, "XCPU" => 24, "XFSZ" => 25, "VTALRM" => 26, "PROF" => 27, "WINCH" => 28, "USR1" => 10, "USR2" => 12, "PWR" => 30, "POLL" => 29}.freeze
 
-  private_constant :LIST
+  private_constant :LIST # (the first one defines `public_constant`)
 
   def self.list = LIST.dup
 end
+
+#: class Module
+  #: def public_constant(*)
+#: end
 
 class SignalException < Exception
   attr_reader :signo
@@ -186,6 +192,7 @@ module Kernel
   module_function :exit, :exit!, :abort, :sleep, :catch, :throw, :printf, :putc, :Hash
 
   __define_signals
+  #: module_function :trap
 
   def itself = self
 
@@ -679,7 +686,6 @@ class Integer
   end
 
   def ord = self
-  def integer? = true
   def finite? = true
   def infinite? = nil
   # A Fixnum is 8 bytes; a Bignum the bytes of its magnitude (CRuby's rb_absint_numwords).

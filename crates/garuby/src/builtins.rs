@@ -89,6 +89,10 @@ fn dup_class(vm: &mut Vm, c: ClassId, initialize_copy: bool, top: usize) -> Resu
     if let Some(&m @ Method::Builtin(..)) = vm.classes[c.0 as usize].meta.and_then(|meta| vm.methods.get(&(meta, mm))) {
         vm.call(m, Value::class(c), &[Value::symbol(intern("class"))], NO_BLOCK, top)?;
     }
+    vm.load_core_of(c, top)?;
+    if let Some(meta) = vm.classes[c.0 as usize].meta {
+        vm.load_core_of(meta, top)?;
+    }
     let k = &vm.classes[c.0 as usize];
     if k.is_singleton {
         return err(ClassId::TYPE_ERROR, "can't copy singleton class");
@@ -332,8 +336,8 @@ fn kernel(vm: &mut Vm) {
         let name = vm.name_arg(&a, 0)?;
         let recv = vm.recv(&a);
         let args: Vec<Value> = (1..a.argc).map(|i| vm.arg(&a, i)).collect();
-        match vm.lookup_entry(vm.class_of(recv), name) {
-            Some((_, vis @ (Visibility::Private | Visibility::Protected), _)) => vm.method_missing(recv, name, &args, a.blk, a.kw, a.top(), Vm::missing_of(vis)),
+        match vm.send_entry(vm.class_of(recv), name) {
+            Some((_, vis @ (Visibility::Private | Visibility::Protected))) => vm.method_missing(recv, name, &args, a.blk, a.kw, a.top(), Vm::missing_of(vis)),
             _ => vm.send_passing(recv, name, &args, &a),
         }
     });
@@ -373,7 +377,6 @@ fn kernel(vm: &mut Vm) {
             }
             1 if vm.heap.is_a(vm.arg(&a, 0), HeapKind::Exception) && !vm.program_defines(vm.arg(&a, 0), intern("exception")) => vm.arg(&a, 0),
             1 | 2 => {
-                vm.load_ext_for(intern("exception"), a.top())?;
                 let e = if argc == 1 { check_funcall_arg(vm, &a, 0, "exception", |_| [])? } else { check_funcall_arg(vm, &a, 0, "exception", |vm| [vm.arg(&a, 1)])? };
                 match e {
                     None => return raise_caused(vm, ClassId::TYPE_ERROR, "exception class/object expected", a.top()),
@@ -382,7 +385,6 @@ fn kernel(vm: &mut Vm) {
                 }
             }
             3 => {
-                vm.load_ext_for(intern("exception"), a.top())?;
                 let Some(e) = check_funcall_arg(vm, &a, 0, "exception", |vm| [vm.arg(&a, 1)])? else {
                     return raise_caused(vm, ClassId::TYPE_ERROR, "exception class/object expected", a.top());
                 };
@@ -450,7 +452,6 @@ fn kernel(vm: &mut Vm) {
         if a.argc > 1 {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
         }
-        vm.load_ext_all(a.top())?;
         let all = a.argc == 0 || vm.arg(&a, 0).truthy();
         let names = singleton_methods(vm, vm.class_of(vm.recv(&a)), all);
         Ok(vm.new_array(names.into_iter().map(Value::symbol).collect()))
@@ -486,16 +487,15 @@ fn kernel(vm: &mut Vm) {
             }
         };
         let all = a.argc == 2 && vm.arg(&a, 1).truthy();
-        if vm.lookup_entry(vm.class_of(vm.recv(&a)), name).is_none() {
-            vm.load_ext_for(name, a.top())?;
+        if vm.send_entry(vm.class_of(vm.recv(&a)), name).is_none() {
             vm.load_stubbed(vm.recv(&a), name, a.top())?;
         }
-        if vm.lookup_entry(vm.class_of(vm.recv(&a)), name).is_some_and(|(_, vis, _)| all || vis == Visibility::Public) {
+        if vm.send_entry(vm.class_of(vm.recv(&a)), name).is_some_and(|(_, vis)| all || vis == Visibility::Public) {
             return Ok(Value::TRUE);
         }
         // Not found or not visible: as CRuby's basic_obj_respond_to, ask respond_to_missing?.
         // A BasicObject subclass has none: false.
-        let Some(m) = vm.lookup(vm.class_of(vm.recv(&a)), intern("respond_to_missing?")) else { return Ok(Value::FALSE) };
+        let Some(m) = vm.send_lookup(vm.class_of(vm.recv(&a)), intern("respond_to_missing?")) else { return Ok(Value::FALSE) };
         let r = vm.call(m, vm.recv(&a), &[Value::symbol(name), Value::bool(all)], NO_BLOCK, a.top())?;
         Ok(Value::bool(r.truthy()))
     });
@@ -555,7 +555,6 @@ fn kernel(vm: &mut Vm) {
         vm.send(r, crate::insn::INITIALIZE_COPY, &[vm.arg(&a, 0)], a.top())?;
         Ok(vm.recv(&a))
     });
-    vm.def(kernel, "clone", -1, |vm, a| crate::structs::late_load(vm, a, "Kernel", "clone"));
     vm.def(kernel, "hash", 0, |vm, a| {
         // Array#hash itself is not the recursion-checked walk: its elements are (CRuby's rb_ary_hash).
         let h = if vm.array(vm.recv(&a)).is_some() { vm.array_hash(vm.recv(&a), a.top())? } else { vm.key_hash(vm.recv(&a), a.top())? };
@@ -843,11 +842,7 @@ fn classes(vm: &mut Vm) {
         vm.check_class_frozen(c)?;
         for i in 0..a.argc {
             let name = vm.name_arg(&a, i)?;
-            vm.load_late_for(name, a.top())?;
-            if !vm.methods.contains_key(&(c, name)) {
-                vm.load_ext_for(name, a.top())?;
-            }
-            let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+            vm.settle_own(c, name, a.top())?;
             match vm.methods.get(&(c, name)) {
                 Some(Method::Undef | Method::ZSuper) | None => return err(ClassId::NAME_ERROR, format!("method '{}' not defined in {}", name.name(), vm.class_label(c))),
                 Some(_) => {
@@ -867,20 +862,12 @@ fn classes(vm: &mut Vm) {
         }
         let name = vm.name_arg(&a, 0)?;
         if a.argc == 2 && !vm.arg(&a, 1).truthy() {
-            if !matches!(vm.methods.get(&(c, name)), Some(m) if !matches!(m, Method::Undef)) {
-                vm.load_ext_for(name, a.top())?;
-            }
-            let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
-            let own = match vm.methods.get(&(c, name)) {
+            let own = match vm.entry_at(c, name) {
                 None | Some(Method::Undef) => false,
-                Some(_) => vm.visibility.get(&(c, name)).copied().unwrap_or(Visibility::Public) != Visibility::Private,
+                Some(m) => vm.entry_visibility(c, name, m) != Visibility::Private,
             };
             return Ok(Value::bool(own));
         }
-        if vm.lookup_entry(c, name).is_none() {
-            vm.load_ext_for(name, a.top())?;
-        }
-        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         Ok(Value::bool(vm.lookup_entry(c, name).is_some_and(|(_, vis, _)| vis != Visibility::Private)))
     });
     // `inherit` false looks at the class's own method table only (CRuby's check_definition).
@@ -891,16 +878,12 @@ fn classes(vm: &mut Vm) {
         }
         let name = vm.name_arg(a, 0)?;
         let inherit = a.argc < 2 || vm.arg(a, 1).truthy();
-        if (inherit && vm.lookup_entry(c, name).is_none()) || (!inherit && !vm.methods.contains_key(&(c, name))) {
-            vm.load_ext_for(name, a.top())?;
-        }
-        let Kind::Class(c) = vm.recv(a).kind() else { unreachable!() };
         let vis = if inherit {
             vm.lookup_entry(c, name).map(|(_, v, _)| v)
         } else {
-            match vm.methods.get(&(c, name)) {
+            match vm.entry_at(c, name) {
                 None | Some(Method::Undef) => None,
-                Some(_) => Some(vm.visibility.get(&(c, name)).copied().unwrap_or(Visibility::Public)),
+                Some(m) => Some(vm.entry_visibility(c, name, m)),
             }
         };
         Ok(Value::bool(vis == Some(want)))
@@ -926,6 +909,7 @@ fn classes(vm: &mut Vm) {
             return Ok(Value::NIL);
         }
         for name in visibility_names(vm, &a)? {
+            vm.settle(c, name, a.top())?;
             let Some(m) = vm.lookup(c, name) else {
                 return err(ClassId::NAME_ERROR, format!("undefined method '{}' for module '{}'", name.name(), vm.class_display(c)));
             };
@@ -1002,6 +986,7 @@ fn singleton_methods(vm: &Vm, mut c: ClassId, all: bool) -> Vec<Sym> {
         .filter(|&(&(k, mid), m)| owners.contains(&k) && !matches!(m, Method::Undef | Method::ZSuper) && vm.visibility.get(&(k, mid)) != Some(&Visibility::Private))
         .map(|(&(_, mid), _)| mid)
         .collect();
+    names.extend(owners.iter().flat_map(|&k| vm.lazy_methods(k)).filter(|e| e.1 != Visibility::Private).map(|e| e.0));
     names.sort_by_key(|s| s.0);
     names.dedup();
     names
@@ -2871,6 +2856,7 @@ pub(crate) fn ruby2_keywords(vm: &mut Vm, a: &Args, c: ClassId) -> Result {
     vm.check_class_frozen(c)?;
     for i in 0..a.argc {
         let name = vm.name_arg_conv(a, i)?;
+        vm.settle_own(c, name, a.top())?;
         let why = match vm.methods.get(&(c, name)).copied() {
             Some(Method::Undef) => return no_method_of(vm, c, name),
             None if vm.lookup_from(c, name).is_none() => return no_method_of(vm, c, name),
@@ -3021,7 +3007,6 @@ fn module_const_get(vm: &mut Vm) {
     vm.def(ClassId::MODULE, "private_instance_methods", -1, |vm, a| instance_methods(vm, &a, &[Visibility::Private]));
     vm.def(ClassId::MODULE, "protected_instance_methods", -1, |vm, a| instance_methods(vm, &a, &[Visibility::Protected]));
     vm.def(ClassId::KERNEL, "methods", -1, |vm, a| {
-        vm.load_ext_all(a.top())?;
         if a.argc == 1 && !vm.arg(&a, 0).truthy() {
             let names = singleton_methods(vm, vm.class_of(vm.recv(&a)), true);
             return Ok(vm.new_array(names.into_iter().map(Value::symbol).collect()));
@@ -3041,7 +3026,6 @@ fn instance_methods(vm: &mut Vm, a: &Args, vis: &[Visibility]) -> Result {
     if a.argc > 1 {
         return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
     }
-    vm.load_ext_all(a.top())?;
     let Kind::Class(c) = vm.recv(a).kind() else { unreachable!() };
     let inherit = a.argc == 0 || vm.arg(a, 0).truthy();
     let mut owners = if inherit { vm.ancestor_list(c) } else { vec![c] };
@@ -3057,7 +3041,6 @@ fn object_methods(vm: &mut Vm, a: &Args, vis: &[Visibility]) -> Result {
     if a.argc > 1 {
         return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
     }
-    vm.load_ext_all(a.top())?;
     let c = vm.class_of(vm.recv(a));
     let mut owners = vm.ancestor_list(c);
     if a.argc == 1 && !vm.arg(a, 0).truthy() {
@@ -3080,6 +3063,7 @@ fn method_list(vm: &mut Vm, owners: &[ClassId], vis: &[Visibility]) -> Value {
             .filter(|&(&(o, _), _)| o == k)
             .map(|(&(_, mid), m)| (mid, if matches!(m, Method::Undef) { None } else { Some(vm.visibility.get(&(k, mid)).copied().unwrap_or(Visibility::Public)) }))
             .collect();
+        own.extend(vm.lazy_methods(k).into_iter().map(|(n, v)| (n, Some(v))));
         own.sort_by_key(|e| e.0.0);
         for (mid, v) in own {
             if seen.contains(&mid) {

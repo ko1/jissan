@@ -1,5 +1,8 @@
+mod build_lazy;
+
 // Builds the vendored prism (C) into a static library.
 fn main() {
+    build_lazy::generate();
     let mut build = cc::Build::new();
     build.include("vendor/prism/include").std("c99").warnings(false);
     for e in std::fs::read_dir("vendor/prism/src").unwrap() {

@@ -52,6 +52,8 @@ mod jit_consts;
 pub(crate) mod jit_clone;
 #[path = "signals.rs"]
 pub(crate) mod signals;
+#[path = "lazydefs.rs"]
+pub mod lazydefs;
 
 thread_local! {
     /// `missing_error_named` is calling a `name` / `inspect` (one that fails the same way would recurse).
@@ -394,8 +396,11 @@ pub enum Method {
     /// entry's, the method is found further on (CRuby's ZSUPER method entry).
     ZSuper,
     /// What a call that found no method calls: `method_missing` (the name called, why).  Only
-    /// `send_miss` and `find_super` give it, and it is never cached.
+    /// `send_miss` and `find_super` give it.
     Missing(Sym, Missing),
+    /// A method of a core file that is not loaded yet (the index in `lazydefs::DEFS`): only a
+    /// lookup gives it (`Vm::entry_at`), no table and no inline cache has it.
+    Lazy(u16),
 }
 
 /// The visibility of a method.  Not in `Method` (nor in the inline caches): a call site caches
@@ -447,6 +452,7 @@ struct SendCache {
     class: ClassId,
     name: Sym,
     method: Option<Method>,
+    vis: Visibility,
 }
 /// An inline cache's slot of an instance variable no object of the shape has (`Vm::ivar_slot`).
 const NO_SLOT: u32 = u32::MAX;
@@ -933,12 +939,8 @@ pub struct Vm<'p> {
     lazy_made: bool,
     /// Encoding, once it is made (`make_lazy_classes`).
     pub(crate) encoding: Option<ClassId>,
-    ext_loaded: bool,
-    /// late.rb is loaded: a stub kept by an alias (lazy.rb `SUPER_METHODS`) does not load it again.
-    pub(crate) late_loaded: bool,
-    pub(crate) pack_loaded: bool,
-    pub(crate) lazy_loaded: bool,
-    pub(crate) enumx_loaded: bool,
+    /// The core files loaded at their first use (docs/lazy-core.md).
+    lazy: lazydefs::LazyDefs,
     /// Methods the program defined (after the prelude): an `<internal:...>` source loaded later must not replace them.
     user_defs: crate::insn::FxMap<(ClassId, Sym), ()>,
     /// Nesting depth of `<internal:...>` loads (require.rs `load_source`).
@@ -1022,7 +1024,7 @@ impl<'p> Vm<'p> {
             raise_sym: intern("raise"),
             missing_sym: intern("method_missing"),
             send_syms: [intern("send"), intern("__send__")],
-            send_cache: vec![SendCache { serial: 0, class: NO_CLASS, name: Sym(0), method: None }; SEND_CACHE],
+            send_cache: vec![SendCache { serial: 0, class: NO_CLASS, name: Sym(0), method: None, vis: Visibility::Public }; SEND_CACHE],
             hooks: 0,
             autoloads: Default::default(),
             to_ary_defined: false,
@@ -1040,11 +1042,7 @@ impl<'p> Vm<'p> {
             any_private_consts: false,
             lazy_made: false,
             encoding: None,
-            ext_loaded: false,
-            late_loaded: false,
-            pack_loaded: false,
-            lazy_loaded: false,
-            enumx_loaded: false,
+            lazy: lazydefs::LazyDefs::new(),
             user_defs: Default::default(),
             internal_load: 0,
             track_defs: false,
@@ -1170,6 +1168,7 @@ impl<'p> Vm<'p> {
             // After the prelude (unit 0), before the script.
             if i == 1 {
                 crate::builtins::file_stub(self);
+                self.lazy_defs_start();
                 // (until here they wait: no handler and no exception could run in half a prelude)
                 self.signals_start();
                 self.track_defs = true;
@@ -2130,7 +2129,7 @@ impl<'p> Vm<'p> {
                 crate::math::define(self);
                 return Some(Ok(()));
             }
-            "SystemExit" | "SignalException" | "Interrupt" | "Signal" if !self.ext_loaded => return Some(self.load_ext(top)),
+            "SystemExit" | "SignalException" | "Interrupt" | "Signal" if !self.core_loaded(lazydefs::File::Ext) => return Some(self.load_core(lazydefs::File::Ext, top)),
             "Mutex" | "ConditionVariable" | "Queue" | "SizedQueue" | "ClosedQueueError" => ("<internal:sync>", include_bytes!("sync.rb")),
             _ => return None,
         };
@@ -2213,7 +2212,7 @@ impl<'p> Vm<'p> {
         let made = |n: Sym| self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&n);
         match name.name().as_str() {
             "Math" | "ObjectSpace" | "RbConfig" | "TOPLEVEL_BINDING" => !made(name),
-            "SystemExit" | "SignalException" | "Interrupt" | "Signal" => !self.ext_loaded,
+            "SystemExit" | "SignalException" | "Interrupt" | "Signal" => !self.core_loaded(lazydefs::File::Ext),
             "Mutex" | "ConditionVariable" | "Queue" | "SizedQueue" | "ClosedQueueError" => !made(intern("Mutex")),
             _ => false,
         }
@@ -2636,33 +2635,14 @@ impl<'p> Vm<'p> {
 
     /// A call of `mid` on `recv` that found no method it may call: `recv.method_missing(:mid,
     /// *args, &blk)`, or the error if that is the default one (CRuby's method_missing in
-    /// vm_eval.c).  Never cached: the method may be defined by the next call.
+    /// vm_eval.c).
     #[cold]
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn method_missing(&mut self, recv: Value, mid: Sym, args: &[Value], blk: Blk, kw: bool, top: usize, why: Missing) -> Result {
-        if matches!(why, Missing::NoEntry | Missing::Vcall) && !self.ext_loaded && self.ext_defines(mid) {
-            // The load is a GC point (moving): the receiver and the arguments are read back from the roots.
-            let base = self.push_root(recv);
-            for &v in args {
-                self.push_root(v);
-            }
-            let r = self.load_ext(top);
-            let recv = self.root(base);
-            let argv: Vec<Value> = (0..args.len()).map(|k| self.root(base + 1 + k)).collect();
-            for _ in 0..=args.len() {
-                self.pop_root();
-            }
-            r?;
-            if let Some(m) = self.lookup(self.class_of(recv), mid) {
-                return self.call_kw(m, recv, &argv, blk, kw, top);
-            }
-            // No such method after all: the error / method_missing below, with the values as they are now.
-            return self.method_missing(recv, mid, &argv, blk, kw, top, why);
-        }
         self.ec.missing_reason = why;
         let mm = self.missing_sym;
-        match self.lookup(self.class_of(recv), mm) {
+        match self.send_lookup(self.class_of(recv), mm) {
             Some(m) if mid != mm && !matches!(m, Method::Builtin(_, _, ClassId::BASIC_OBJECT, s) if s == mm) => {
                 let mut argv = Vec::with_capacity(args.len() + 1);
                 argv.push(Value::symbol(mid));
@@ -2671,52 +2651,6 @@ impl<'p> Vm<'p> {
             }
             _ => self.missing_error_named(recv, mid, why, top),
         }
-    }
-
-    /// Whether ext.rb (core methods of later additions) defines `mid` (it is not loaded yet).
-    #[cold]
-    #[inline(never)]
-    fn ext_defines(&self, mid: Sym) -> bool {
-        let name = mid.name();
-        // `ext_natives` has them, not ext.rb.
-        if matches!(name.as_str(), "catch" | "throw") {
-            return true;
-        }
-        // `  def name` or `  alias name old`
-        include_str!("ext.rb").lines().any(|l| l.strip_prefix("  def ").or_else(|| l.strip_prefix("  alias ")).is_some_and(|r| r.strip_prefix(name.as_str()).is_some_and(|t| t.is_empty() || t.starts_with(['(', ' ']))))
-    }
-
-    /// A method still a stub of late.rb or pack.rb is made real before the program copies, hides, removes or reflects on it
-    /// (`alias`, `instance_method`, `private`, `remove_method`...): the stub's name and owner would show.
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn load_late_for(&mut self, mid: Sym, top: usize) -> Result<()> {
-        if !self.late_loaded && matches!(mid.name().as_str(), "collect_concat" | "cycle" | "zip" | "sum" | "__enum_sum" | "with_object" | "each_with_index" | "values_at" | "product" | "at_exit" | "nonzero?" | "to_int" | "`" | "clone" | "__round_kw" | "__step_generic") {
-            crate::structs::load_late(self, top)?;
-        }
-        if !self.pack_loaded && matches!(mid.name().as_str(), "unpack" | "unpack1") {
-            crate::structs::load_pack(self, top)?;
-        }
-        if !self.lazy_loaded && mid.name() == "lazy" {
-            crate::structs::load_lazy(self, top)?;
-        }
-        if !self.enumx_loaded && matches!(mid.name().as_str(), "chain" | "next_values" | "peek_values" | "feed" | "next" | "peek" | "rewind" | "initialize_copy" | "produce" | "step" | "__nstep" | "__aseq" | "__each_args") {
-            crate::structs::load_enumx(self, top)?;
-        }
-        if mid.name() == "to_set" {
-            crate::structs::load_set(self, top)?;
-        }
-        Ok(())
-    }
-
-    /// `respond_to?` / `method_defined?` of a name only ext.rb defines: loads it (a GC point), so the answer is true.
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn load_ext_for(&mut self, mid: Sym, top: usize) -> Result<()> {
-        if !self.ext_loaded && self.ext_defines(mid) {
-            return self.load_ext(top);
-        }
-        Ok(())
     }
 
     /// The methods of an IO, of File, Dir, Time or Encoding are not made until a call of one
@@ -2730,25 +2664,6 @@ impl<'p> Vm<'p> {
             Some((Method::Builtin(..), _, owner)) if owner != ClassId::BASIC_OBJECT && !mid.name().starts_with("to_") => self.send(v, mm, &[Value::symbol(intern("object_id"))], top).map(|_| ()),
             _ => Ok(()),
         }
-    }
-
-    /// A listing (`instance_methods`, `methods`, `singleton_methods`...): loads ext.rb on the first call,
-    /// since it defines methods of many classes (a name set check per class would not be cheaper).
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn load_ext_all(&mut self, top: usize) -> Result<()> {
-        if !self.ext_loaded {
-            return self.load_ext(top);
-        }
-        Ok(())
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn load_ext(&mut self, top: usize) -> Result<()> {
-        self.ext_loaded = true;
-        crate::builtins::ext_natives(self);
-        crate::require::load_source(self, "<internal:ext>", include_bytes!("ext.rb"), top).map(|_| ())
     }
 
     /// The program defined the method `mid` of `c`.
@@ -2768,11 +2683,11 @@ impl<'p> Vm<'p> {
         while let Some(c) = class {
             let kc = &self.classes[c.0 as usize];
             for k in kc.prepends.iter().copied().chain(std::iter::once(c)).chain(kc.includes.iter().copied()) {
-                match self.methods.get(&(k, mid)) {
+                match self.entry_at(k, mid) {
                     None => {}
                     Some(Method::Undef) => return None,
-                    Some(&m) => {
-                        let v = *vis.get_or_insert_with(|| (self.visibility.get(&(k, mid)).copied().unwrap_or(Visibility::Public), k));
+                    Some(m) => {
+                        let v = *vis.get_or_insert_with(|| (self.entry_visibility(k, mid, m), k));
                         if !matches!(m, Method::ZSuper) {
                             return Some((m, v.0, v.1));
                         }
@@ -2895,10 +2810,7 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     pub(crate) fn set_visibility(&mut self, c: ClassId, mid: Sym, vis: Visibility, top: usize) -> Result<()> {
         let is_module = self.classes[c.0 as usize].is_module;
-        self.load_late_for(mid, top)?;
-        if self.lookup_entry(c, mid).is_none() && (!is_module || self.lookup_entry(ClassId::OBJECT, mid).is_none()) {
-            self.load_ext_for(mid, top)?;
-        }
+        self.settle(c, mid, top)?;
         let Some((_, old, _)) = self.lookup_from(c, mid) else {
             let what = if is_module { "module" } else { "class" };
             return err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), self.class_label(c)));
@@ -2939,7 +2851,12 @@ impl<'p> Vm<'p> {
         if self.jit.opts.on {
             self.jit_saw_class(site, class);
         }
-        let Some((m, vis, owner)) = self.lookup_entry(class, s.mid) else { return Method::Missing(s.mid, if s.form.vcall() { Missing::Vcall } else { Missing::NoEntry }) };
+        let Some((m, vis, owner)) = self.lookup_entry(class, s.mid) else {
+            let m = Method::Missing(s.mid, if s.form.vcall() { Missing::Vcall } else { Missing::NoEntry });
+            // (a definition, an `include` or a load changes the serial)
+            self.caches[site as usize] = Cache { serial: self.serial, class, method: m, fast: 0, nargs: 0, args: 0 };
+            return m;
+        };
         match vis {
             Visibility::Private if !s.fcall => return Method::Missing(s.mid, Missing::Private),
             Visibility::Protected if !s.fcall => {
@@ -2951,6 +2868,8 @@ impl<'p> Vm<'p> {
             _ => {}
         }
         let fast = match m {
+            // (the call loads its file: the next one finds the method)
+            Method::Lazy(_) => return m,
             Method::Func(id, ..) => {
                 let callee = &self.codes[id.0 as usize];
                 let simple = callee.simple && callee.nparams as usize == s.args.len as usize && matches!(s.block, SiteBlock::None) && !s.splat && !s.kw;
@@ -3082,11 +3001,7 @@ impl<'p> Vm<'p> {
     pub(crate) fn alias_method(&mut self, c: ClassId, new: Sym, old: Sym, top: usize) -> Result<()> {
         self.check_class_frozen(c)?;
         let is_module = self.classes[c.0 as usize].is_module;
-        self.load_late_for(old, top)?;
-        // (a method only ext.rb defines: loaded now)
-        if self.lookup_entry(c, old).is_none() && (!is_module || self.lookup_entry(ClassId::OBJECT, old).is_none()) {
-            self.load_ext_for(old, top)?;
-        }
+        self.settle(c, old, top)?;
         let Some((m, vis, _)) = self.lookup_from(c, old) else {
             let what = if is_module { "module" } else { "class" };
             return err_named(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", old.name(), self.class_label(c)), old, Value::class(c));
@@ -3114,10 +3029,6 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     pub(crate) fn undef_method(&mut self, c: ClassId, mid: Sym, top: usize) -> Result<()> {
         self.check_class_frozen(c)?;
-        self.load_late_for(mid, top)?;
-        if self.lookup(c, mid).is_none() {
-            self.load_ext_for(mid, top)?;
-        }
         if self.lookup(c, mid).is_none() && (self.refined_class(c).is_none() || self.lookup_from(c, mid).is_none()) {
             let what = if self.classes[c.0 as usize].is_module { "module" } else { "class" };
             return err_named(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), self.class_label(c)), mid, Value::class(c));
@@ -3252,10 +3163,10 @@ impl<'p> Vm<'p> {
             None => mro.len(),
         };
         for &(k, h) in &mro[after..] {
-            match self.methods.get(&(k, mid)) {
+            match self.entry_at(k, mid) {
                 Some(Method::Undef) => break,
                 Some(Method::ZSuper) | None => {}
-                Some(&m) => return Ok((m, h)),
+                Some(m) => return Ok((m, h)),
             }
         }
         Ok((Method::Missing(mid, Missing::Super), Holder::NONE))
@@ -3389,10 +3300,10 @@ impl<'p> Vm<'p> {
         let mro = self.mro(c);
         let after = self.place_in(&mro, owner, place).map_or(mro.len(), |i| i + 1);
         for &(k, h) in &mro[after..] {
-            match self.methods.get(&(k, mid)) {
+            match self.entry_at(k, mid) {
                 Some(Method::Undef) => break,
                 Some(Method::ZSuper) | None => {}
-                Some(&m) => {
+                Some(m) => {
                     self.check_super_self(recv, k)?;
                     return Ok((m, h));
                 }
@@ -3453,16 +3364,8 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn op_super(&mut self, s: SendSite, args: &[bassan::Value], base: usize, top: usize, dst: usize) -> Result<bool> {
-        let mut r = self.ec.regs[base];
-        let (mut m, mut holder) = self.find_super(r, self.cur().method(), self.super_place())?;
-        // `super` into a method only ext.rb defines (Enumerable#tally from a user's override): load it, look again.
-        if let Method::Missing(mid, Missing::Super) = m {
-            if !self.ext_loaded && self.ext_defines(mid) {
-                self.load_ext(top)?;
-                r = self.ec.regs[base];
-                (m, holder) = self.find_super(r, self.cur().method(), self.super_place())?;
-            }
-        }
+        let r = self.ec.regs[base];
+        let (m, holder) = self.find_super(r, self.cur().method(), self.super_place())?;
         self.call_site_flags(m, r, args, s.block, self.real_blk(self.cur()), base, top, dst, s.splat, s.kw, holder.flags())
     }
 
@@ -4274,6 +4177,7 @@ impl<'p> Vm<'p> {
             }
             Method::Proc(i, owner, mid) => self.invoke_bmethod(i, owner, mid, a),
             Method::Missing(mid, why) => self.invoke_missing(mid, why, a),
+            Method::Lazy(i) => self.invoke_lazy(i, a),
             Method::Undef | Method::ZSuper => unreachable!("a call of an entry that is not a method"),
         }
     }
@@ -5021,7 +4925,10 @@ impl<'p> Vm<'p> {
             self.ec.blocks.truncate(blk as usize);
         }
         let a = a?;
-        let (m, a) = self.through_send(m, a);
+        let (m, a) = match m {
+            Method::Missing(mid, why) => self.through_missing(mid, why, a),
+            m => self.through_send(m, a),
+        };
         if let Method::Func(id, owner, mid, cref) = m {
             let r = self.enter_func(id, owner, mid, cref, a, dst as u32, if pushed { PUSHED } else { 0 } | flags);
             if r.is_err() && pushed {
@@ -5053,18 +4960,54 @@ impl<'p> Vm<'p> {
         (m, a)
     }
 
+    /// A call that found no method, of a receiver whose `method_missing` is a `def`: that method, its
+    /// arguments shifted up for the name.  Else `m` as it is (`invoke_missing`).
+    #[inline(never)]
+    fn through_missing(&mut self, mid: Sym, why: Missing, a: Args) -> (Method, Args) {
+        let (class, mm) = (self.class_of(self.ec.regs[a.at]), self.missing_sym);
+        if mid != mm
+            && let Some(m @ Method::Func(..)) = self.send_lookup(class, mm)
+            && self.reserve(a.top() + 1).is_ok()
+        {
+            self.ec.missing_reason = why;
+            self.ec.regs.copy_within(a.at + 1..a.top(), a.at + 2);
+            self.ec.regs[a.at + 1] = Value::symbol(mid);
+            return (m, Args { argc: a.argc + 1, ..a });
+        }
+        (Method::Missing(mid, why), a)
+    }
+
     /// `lookup` through `send_cache`.  Optcarrot's CPU sends a Symbol a few times per instruction
     /// (`send(*DISPATCH[op])`, `send(mode, ...)`).
     #[inline]
-    fn send_lookup(&mut self, class: ClassId, name: Sym) -> Option<Method> {
-        let i = (class.0.wrapping_mul(0x9e37_79b9) ^ name.0) as usize & (SEND_CACHE - 1);
-        let e = self.send_cache[i];
+    pub(crate) fn send_lookup(&mut self, class: ClassId, name: Sym) -> Option<Method> {
+        let i = Self::send_slot(class, name);
+        let e = &self.send_cache[i];
         if e.serial == self.serial && e.class == class && e.name == name {
             return e.method;
         }
-        let method = self.lookup(class, name);
-        self.send_cache[i] = SendCache { serial: self.serial, class, name, method };
-        method
+        self.send_cache_miss(i, class, name).map(|e| e.0)
+    }
+
+    #[inline]
+    fn send_slot(class: ClassId, name: Sym) -> usize { (class.0.wrapping_mul(0x9e37_79b9) ^ name.0) as usize & (SEND_CACHE - 1) }
+
+    #[inline(never)]
+    fn send_cache_miss(&mut self, i: usize, class: ClassId, name: Sym) -> Option<(Method, Visibility)> {
+        let entry = self.lookup_entry(class, name).map(|e| (e.0, e.1));
+        self.send_cache[i] = SendCache { serial: self.serial, class, name, method: entry.map(|e| e.0), vis: entry.map_or(Visibility::Public, |e| e.1) };
+        entry
+    }
+
+    /// `lookup_entry` through `send_cache` (that there is no method, too).
+    #[inline]
+    pub(crate) fn send_entry(&mut self, class: ClassId, name: Sym) -> Option<(Method, Visibility)> {
+        let i = Self::send_slot(class, name);
+        let e = &self.send_cache[i];
+        if e.serial == self.serial && e.class == class && e.name == name {
+            return e.method.map(|m| (m, e.vis));
+        }
+        self.send_cache_miss(i, class, name)
     }
 
     /// Are `initialize_dup` and `initialize_copy` of `class` the builtins (Kernel's change nothing,
@@ -5081,6 +5024,7 @@ impl<'p> Vm<'p> {
         match self.lookup(c, mid) {
             None => true,
             Some(Method::Builtin(_, _, _, m)) => m == mid,
+            Some(Method::Lazy(_)) => true,
             Some(_) => false,
         }
     }

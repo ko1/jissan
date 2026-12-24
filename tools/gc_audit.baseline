@@ -190,14 +190,12 @@
 1 builtins.rs caller: `r` new_string
 1 builtins.rs case_bang: `s` set
 1 builtins.rs check_funcall_id: `call` call
-1 builtins.rs check_funcall_id: `recv` (param impl Fn(&Vm) -> Value) -> 3784 send -> use 3785
+1 builtins.rs check_funcall_id: `recv` (param impl Fn(&Vm) -> Value) -> 3768 send -> use 3769
 1 builtins.rs class_method_visibility: `meta` visibility_names
 1 builtins.rs classes: `class` new_array
-1 builtins.rs classes: `inherit` load_ext_for
 1 builtins.rs classes: `module` include_modules
-2 builtins.rs classes: `name` load_ext_for
-1 builtins.rs classes: `name` load_late_for
-1 builtins.rs classes: `name` module_function
+1 builtins.rs classes: `name` settle
+1 builtins.rs classes: `name` settle_own
 1 builtins.rs classes: `new` alias_method
 1 builtins.rs coerce_op: `r` send
 1 builtins.rs coerce_op: `relop` check_funcall_arg
@@ -223,8 +221,6 @@
 1 builtins.rs count_other: `one` send
 1 builtins.rs count_other: `op` send
 1 builtins.rs count_other: `r` send
-1 builtins.rs defined_with: `inherit` load_ext_for
-1 builtins.rs defined_with: `name` load_ext_for
 1 builtins.rs dup_class: `copy` send
 1 builtins.rs dup_class: `is_module` new_module_of
 1 builtins.rs dup_class: `sup` new_module_of
@@ -267,7 +263,7 @@
 1 builtins.rs integer: `to_s` num2int
 1 builtins.rs integer_bits: `i` block_call
 1 builtins.rs integer_bits: `int` int_bitop
-1 builtins.rs kernel: `all` load_ext_for
+1 builtins.rs kernel: `all` load_stubbed
 1 builtins.rs kernel: `argc` send
 1 builtins.rs kernel: `args` method_missing
 1 builtins.rs kernel: `basic` send
@@ -337,6 +333,7 @@
 1 builtins.rs puts_to_obj: `r` new_string
 1 builtins.rs rb_inspect: `s` new_text
 1 builtins.rs redirected: `v` make_methods
+1 builtins.rs ruby2_keywords: `name` settle_own
 1 builtins.rs ruby_constants: `name` new_text
 1 builtins.rs set_argv: `argv` new_external_string
 1 builtins.rs string: `a0` num2long
@@ -525,8 +522,8 @@
 1 method.rs define: `class` new_string
 1 method.rs define: `main_class` method_body
 1 method.rs define: `mid` define_method_from_builtin
-2 method.rs define: `mid` load_ext_for
 2 method.rs define: `mid` method_added
+2 method.rs define: `mid` settle
 2 method.rs define: `r` new_array
 1 method.rs method_body: `mid` block_to_proc
 1 method.rs method_inspect: `d` inspect
@@ -560,6 +557,8 @@
 1 refine.rs call_refined_sym: `recv` call_kw
 1 refine.rs define: `meta` new_array
 1 refine.rs define: `module` new_array
+1 refine.rs import_methods: `m` load_core_of
+2 refine.rs import_methods: `own` load_core_of
 1 refine.rs inject: `args` name_arg
 1 refine.rs inject: `h` call
 1 refine.rs inject: `recv` name_arg
@@ -691,20 +690,15 @@
 1 structs.rs define: `meta` new_array
 1 structs.rs define_data: `meta` data_stub
 1 structs.rs define_late: `st` set_global
-1 structs.rs define_set: `e` set_stub
-1 structs.rs define_set: `meta` set_stub
-1 structs.rs define_yielder: `e` late_load
-1 structs.rs define_yielder: `name` load_enumx
-1 structs.rs load_enumx: `n` new_float
+1 structs.rs define_yielder: `e` send_kw
+1 structs.rs define_yielder: `name` load_core
+1 structs.rs enumx_natives: `n` new_float
 1 structs.rs struct_build: `c` new_array
-1 structs.rs stub_run: `args` call_kw
-1 structs.rs stub_run: `recv` call_kw
 1 structs.rs xsh: `was` set
 1 structs.rs xsh_run: `buf` check_ints_at
 1 structs.rs xsh_run: `open` check_ints_at
 1 structs.rs xsh_run: `out` check_ints_at
 1 structs.rs xsh_run: `pipe` check_ints_at
-1 vm.rs alias_method: `is_module` load_late_for
 1 vm.rs alias_method: `m` taken
 1 vm.rs alias_method: `taken` taken
 1 vm.rs block_arg0: `r` check_array_type
@@ -715,10 +709,10 @@
 1 vm.rs block_args: `outer` block_to_proc
 1 vm.rs block_args: `rest` block_arg0
 1 vm.rs call_proc_with: `h` invoke_block
-2 vm.rs call_site_flags: `a` enter_func
+2 vm.rs call_site_flags: `a` through_missing
 1 vm.rs call_site_flags: `args` push_to_proc
 1 vm.rs call_site_flags: `h` push_to_proc
-1 vm.rs call_site_flags: `m` enter_func
+1 vm.rs call_site_flags: `m` through_missing
 1 vm.rs call_site_flags: `recv` splat_marked
 1 vm.rs catch_tag: `r` taken
 1 vm.rs check_match: `e` call
@@ -758,8 +752,6 @@
 1 vm.rs lay_out_params: `p` new_array
 1 vm.rs make_lazy_classes: `names` time_stub
 1 vm.rs make_lazy_classes: `own` time_stub
-1 vm.rs method_missing: `args` load_ext
-1 vm.rs method_missing: `base` load_ext
 1 vm.rs method_missing: `recv` call_kw
 1 vm.rs missing_error_named: `cv` call
 1 vm.rs missing_error_named: `inspect` call
@@ -768,9 +760,6 @@
 1 vm.rs mix_in: `chain` at
 1 vm.rs mix_in: `k` at
 1 vm.rs mix_in: `kc` at
-1 vm.rs op_super: `args` load_ext
-1 vm.rs op_super: `holder` load_ext
-1 vm.rs op_super: `m` load_ext
 1 vm.rs op_to_s: `x` to_s_fast
 1 vm.rs open_class: `c` const_added
 1 vm.rs open_class: `sup` const_added
@@ -807,7 +796,6 @@
 1 vm.rs set_global_checked: `t` exc_set_backtrace
 1 vm.rs set_global_checked: `tn` exc_set_backtrace
 1 vm.rs set_global_checked: `v` check_special_global
-1 vm.rs set_visibility: `is_module` load_late_for
 1 vm.rs splat_marked: `h` keyword_hash
 1 vm.rs splat_marked: `outer` keyword_hash
 1 vm.rs splat_to_a: `r` check_conversion
