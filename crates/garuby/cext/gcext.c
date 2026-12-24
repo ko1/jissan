@@ -1022,6 +1022,13 @@ rb_string_value_cstr(volatile VALUE *p)
 API VALUE rb_obj_as_string(VALUE v) { if (RB_TYPE_P(v, T_STRING)) return v; const VALUE s = SEND0(v, "to_s"); return RB_TYPE_P(s, T_STRING) ? s : rb_any_to_s(v); }
 API st_index_t rb_memhash(const void *p, long n) { return rb_st_hash(p, (size_t)n, 0); }
 
+API const char ruby_hexdigits[] = "0123456789abcdef0123456789ABCDEF";
+API VALUE rb_usascii_str_new_static(const char *p, long n) { return rb_usascii_str_new(p, n); }
+API VALUE rb_filesystem_str_new(const char *p, long n) { return rb_enc_str_new(p, n, rb_filesystem_encoding()); }
+API VALUE rb_filesystem_str_new_cstr(const char *p) { return rb_filesystem_str_new(p, (long)strlen(p)); }
+API VALUE rb_locale_str_new(const char *p, long n) { return rb_enc_str_new(p, n, rb_locale_encoding()); }
+API VALUE rb_locale_str_new_cstr(const char *p) { return rb_locale_str_new(p, (long)strlen(p)); }
+
 /* printf's formats, and PRIsVALUE ("%li\v": to_s, with + inspect), appended to `out` */
 static void
 format_to(VALUE out, const char *fmt, va_list ap)
@@ -1166,6 +1173,7 @@ API int rb_enc_mbminlen(rb_encoding *e) { return api->enc_is(ENC_INDEX(e), 0); }
 API int rb_enc_mbmaxlen(rb_encoding *e) { return api->enc_is(ENC_INDEX(e), 1); }
 API int rb_enc_asciicompat(rb_encoding *e) { return api->enc_is(ENC_INDEX(e), 2); }
 API int rb_enc_str_asciicompat_p(VALUE s) { return rb_enc_asciicompat(rb_enc_get(s)); }
+API int rb_enc_dummy_p(rb_encoding *e) { return RTEST(SEND0(rb_enc_from_encoding(e), "dummy?")); }
 API VALUE rb_enc_default_external(void) { return SEND0(rb_cEncoding, "default_external"); }
 API VALUE rb_enc_default_internal(void) { return SEND0(rb_cEncoding, "default_internal"); }
 API rb_encoding *rb_default_external_encoding(void) { return rb_enc_from_index(rb_to_encoding_index(rb_enc_default_external())); }
@@ -1353,6 +1361,17 @@ API VALUE rb_obj_frozen_p(VALUE o) { return api->frozen(o) ? Qtrue : Qfalse; }
 API VALUE rb_obj_dup(VALUE o) { return CORE0(rb_mKernel, o, "dup"); }
 API VALUE rb_obj_clone(VALUE o) { return CORE0(rb_mKernel, o, "clone"); }
 API VALUE rb_obj_id(VALUE o) { return CORE0(rb_mKernel, o, "object_id"); }
+/* (one ractor: what is left of it is that the object is frozen, as `Ractor.make_shareable` does to all it reaches) */
+static int freeze_ivar(ID id, VALUE v, st_data_t a) { (void)id; (void)a; rb_ractor_make_shareable(v); return ST_CONTINUE; }
+API VALUE
+rb_ractor_make_shareable(VALUE o)
+{
+    if (RB_SPECIAL_CONST_P(o) || RB_CLASS_VALUE_P(o) || api->frozen(o)) return o;
+    rb_obj_freeze(o);
+    if (RB_TYPE_P(o, T_ARRAY)) for (long i = 0; i < RARRAY_LEN(o); i++) rb_ractor_make_shareable(rb_ary_entry(o, i));
+    rb_ivar_foreach(o, freeze_ivar, 0);
+    return o;
+}
 API VALUE rb_obj_hide(VALUE o) { return o; }
 API VALUE rb_obj_reveal(VALUE o, VALUE klass) { (void)klass; return o; }
 API VALUE rb_obj_method(VALUE o, VALUE name) { return CORE1(rb_mKernel, o, "method", name); }
@@ -1861,6 +1880,39 @@ API void rb_ractor_local_storage_ptr_set(rb_ractor_local_key_t k, void *p) { k->
 API rb_ractor_local_key_t rb_ractor_local_storage_value_newkey(void) { rb_ractor_local_key_t const k = rb_ractor_local_storage_ptr_newkey(NULL); rb_gc_register_address(&k->val); return k; }
 API VALUE rb_ractor_local_storage_value(rb_ractor_local_key_t k) { return k->val; }
 API void rb_ractor_local_storage_value_set(rb_ractor_local_key_t k, VALUE v) { k->val = v; }
+
+/* An IO by its descriptor: the parts of rb_io_t that extensions which hand a socket to a C library look at. */
+API int rb_io_descriptor(VALUE io) { return NUM2INT(SEND0(io, "fileno")); }
+API rb_io_t *
+rb_io_get_fptr(VALUE io)
+{
+    rb_io_t *const f = api->buffer_new(sizeof *f);     /* (as long as the call; it names `io`) */
+    f->fd = rb_io_descriptor(io);
+    f->self = io;
+    f->mode = 3;
+    return f;
+}
+API VALUE rb_io_taint_check(VALUE io) { rb_check_frozen(io); return io; }
+API void rb_io_check_closed(rb_io_t *f) { if (f->fd < 0) rb_raise(rb_eIOError, "closed stream"); }
+API void rb_io_check_readable(rb_io_t *f) { rb_io_check_closed(f); }
+API void rb_io_check_writable(rb_io_t *f) { rb_io_check_closed(f); }
+API void rb_io_set_nonblock(rb_io_t *f) { const int fl = fcntl(f->fd, F_GETFL); if (fl >= 0 && !(fl & O_NONBLOCK)) (void)fcntl(f->fd, F_SETFL, fl | O_NONBLOCK); }
+API VALUE rb_io_timeout(VALUE io) { return SEND0(io, "timeout"); }
+API VALUE
+rb_io_wait(VALUE io, VALUE events, VALUE timeout)
+{
+    const long ev = NUM2LONG(events);
+    if (NIL_P(timeout)) timeout = rb_io_timeout(io);
+    const VALUE one = rb_ary_new_from_values(1, &io);
+    const VALUE a[4] = { ev & RUBY_IO_READABLE ? one : Qnil, ev & RUBY_IO_WRITABLE ? one : Qnil, Qnil, timeout };
+    return NIL_P(SENDV(rb_cIO, "select", 4, a)) ? Qfalse : events;
+}
+API VALUE
+rb_io_maybe_wait(int error, VALUE io, VALUE events, VALUE timeout)
+{
+    if (error == EAGAIN || error == EWOULDBLOCK || error == EINTR) return rb_io_wait(io, events, timeout);
+    rb_syserr_fail(error, NULL);
+}
 
 /* ---- st_table: entries in order, and an index of entry numbers + 1 by linear probing.  A
  * deleted entry stays until the table grows, so a callback of st_foreach may insert. ---- */
