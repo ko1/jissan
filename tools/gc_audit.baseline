@@ -448,7 +448,6 @@
 1 jit/rt.rs run_jit: `pushed` call
 1 jit/rt.rs run_jit: `r` call
 1 jit/rt.rs send_builtin: `args` reserve
-1 jit/rt.rs send_builtin: `m` reserve
 1 jit/rt.rs send_builtin: `r` reserve
 1 math.rs atan2: `dx` dbl
 1 math.rs hypot: `y` dbl
@@ -605,6 +604,7 @@
 1 vm.rs op_super: `args` load_ext
 1 vm.rs op_super: `m` load_ext
 1 vm.rs op_super: `skip` load_ext
+1 vm.rs op_to_s: `x` to_s_fast
 1 vm.rs open_class: `c` hook
 1 vm.rs opt_str: `s` new_string_sum
 1 vm.rs opt_str: `t` new_string_sum
@@ -620,7 +620,6 @@
 1 vm.rs other_op: `re` compare_or_none
 2 vm.rs other_op: `since` call
 1 vm.rs other_op: `v` opt_float
-1 vm.rs other_op: `x` to_s_fast
 1 vm.rs run_interp: `outer` run_body
 1 vm.rs run_main: `r` file_stub
 1 vm.rs run_toplevel: `since` run

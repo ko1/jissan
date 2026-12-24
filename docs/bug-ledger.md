@@ -56,3 +56,4 @@ release build では、古い参照は黙って別のメモリを読む。だか
 | ループの中の `class C; break; end`（`next` も）を受け付けず、file 全体が動かない | CRuby の btest（同） | 同上と todo の整理 | t/hand `garuby_break_in_class_body_1224` | todo。koruby・saruby も違う |
 | `0.instance_eval { def m … }` が Integer 全体のメソッドになる（TypeError） | btest | 同上 | t/hand `garuby_def_in_instance_eval_of_integer_1224` | todo |
 | 同じ Binding での入れ子の `eval` で変数が見えない | btest | 同上 | t/hand `garuby_eval_nested_same_binding_1224` | todo。koruby・saruby も同じ |
+| UTF-8 でない String の byte が `+`・`<<`・`concat`・`*`・`[]` で U+FFFD に変わる（`("a" + "\xff").bytes`）、素の String の `dup` が `initialize_copy` を呼ぶ | String の本体を書き直すときに CRuby と比べた（str-1） | tests/rb、rubyharness、fuzzer（不正な byte と hook を作らない） | tests/rb `string_direct`・`string_redefined`、t/hand `garuby_string_invalid_bytes_1224`・`garuby_string_dup_hooks_1224` | 072be7b |
