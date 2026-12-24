@@ -780,6 +780,13 @@ api! {
         let Ok(name) = CString::new(text(symbol, len)) else { return 0 };
         vm.cext.libs.iter().find(|l| l.0.ends_with(&end)).map_or(0, |l| ffi::symbol(l.1, &name))
     }
+
+    // `n` bytes more from malloc for extensions.  Not a GC point.
+    fn malloced(n: i64) {
+        if !ffi::during_gc() {
+            ffi::vm().heap.charge(n as usize);
+        }
+    }
 }
 
 /// The String of the bytes of `v`, which is frozen, that lives; else `v`, from now on.
