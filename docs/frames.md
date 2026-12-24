@@ -202,9 +202,13 @@ loop {
 VM には何も足さず、コンパイラだけで書き換える（`compile.rs` の `Exit`・`leave`・`class_exits`）:
 
 - 外へ出るジャンプ（自分のループ・ブロックの中のものは除く）を持つクラス本体は、値の代わりに Array を返す。ふつうの終わりは `[値]`、ジャンプは `[値, ..]` の、そのジャンプの番号（`Exit`: 1 から順に `break`・`next`・`redo`・`return`）の所が `true`。ジャンプの前に、本体の中の `ensure` を、メソッドの `return` と同じく出してから戻る。
+- どのジャンプがあるかは、AST を先読みせず、本体のコンパイルで `leave` が実際に出したもので決める（`Cx::exits`。一致しない所を作らない）。
 - 外側は `DefineClass` / `SingletonClass` の後で、本体にあるジャンプの番号だけを `array_element` で読んで分岐し、そこに同じジャンプを書いたのと同じコードを出す（ループの `break` なら外側の `ensure` を出してから出口へ、ブロックなら `Break`、外側もクラス本体ならまた Array を返す）。
 - だから、`ensure` の順・`$!`・cref・既定の可視性の後始末は、どれも「クラス本体が普通に終わる」道と「外側でふつうに `break` する」道のもの。フレームの巻き戻し（4 章の `unwind`）は通らない。`--jit` も同じで、新しい op は無い。
 - 外へ出るジャンプの無いクラス本体のコードは変わらない（Array を作らない）。
+- 本体の中の block の `return`（`class << self; [1].each { return 2 }; end`）は、この Array ではなく `NonlocalReturn`。クラス本体の frame を行き先にせず、その下の frame（クラスを開いた所）の home へ進む（`Vm::return_home`、CRuby の `vm_throw_start` と同じ）。だから、クラス本体の呼び出しが戻す値はいつもコンパイラの作った Array か、普通の値。クラスを通って最上位に着いたら LocalJumpError。`IS_HOME` と `home` は、既定の可視性と `$~` の持ち主なので変えていない。
+  - 最初の版（7032ecb）はここを見落とし、block の `return` の値を Array と取り違えて panic した（review が見つけた。`return [7, nil, nil, nil, true]` は黙って 7 になった）。
+- ループの条件の中のジャンプも、そのループのもの（`while (break if x; y)`。前は外側のループに効いていた）。
 - 採らなかった案: `Jump`（例外の道）に「ループの出口」を足す。ループは今 `unwind` に出てこない（関数の中の分岐だけ）ので、ループごとに handler の表が要る。
 
 ## 5. backtrace

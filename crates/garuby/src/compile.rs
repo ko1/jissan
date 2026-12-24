@@ -45,6 +45,9 @@ pub struct FuncInfo {
     /// (`values`): its `yield(__mv)` gives the block of its method those values as they came.
     pub pack: bool,
     pub values: bool,
+    /// A class or module body, or that of `class << x`: a `return` in a block of it goes on to
+    /// the method around it (`Vm::return_home`).
+    pub class_body: bool,
     /// The source file (an index into `Program::files`).
     pub file: u32,
 }
@@ -352,7 +355,7 @@ pub fn compile_eval(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
 impl<'a> Compiler<'a> {
     fn new(st: &mut CompileState, pr: &'a ParseResult, file: u32) -> Self {
         let first_func = st.next_func;
-        let mut c = Compiler { pr, file, opt: st.opt, first_func, funcs: Vec::new(), ncaches: st.nsites, native_floor: st.native_floor, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new(), scopes: HashMap::new(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new(), eval_zsuper: None, toplevel_binding: false, proc_binding: false, internal: file == PRELUDE };
+        let mut c = Compiler { pr, file, opt: st.opt, first_func, funcs: Vec::new(), ncaches: st.nsites, native_floor: st.native_floor, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), body_exits: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new(), scopes: HashMap::new(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new(), eval_zsuper: None, toplevel_binding: false, proc_binding: false, internal: file == PRELUDE };
         // The prelude has no `redo`: looking for it there would cost every run.
         c.redo_in_file = file != PRELUDE && any_redo(&pr.root);
         c.flip_flop_in_file = file != PRELUDE && any_flip_flop(&pr.root);
@@ -417,6 +420,8 @@ struct Compiler<'a> {
     /// The parameters of the method bodies (and other method scopes) around, innermost last:
     /// what `super` without arguments in a block passes.
     method_params: Vec<Vec<Param<'a>>>,
+    /// The `Exit`s of the class body compiled last (`Cx::exits`).
+    body_exits: Vec<Exit>,
     /// The file has a `redo` (a block's body gets a start to go back to only then).
     redo_in_file: bool,
     /// The file has a flip-flop (the prelude has none: looking for it there would cost every run).
@@ -585,8 +590,8 @@ struct Cx<'a> {
     loops: Vec<Loop>,
     /// In a block: the start of its body, where `redo` outside of a loop goes.
     redo: Option<Block>,
-    /// A class body with an `Exit` out of it: it returns an Array.
-    exits: bool,
+    /// A class body: the `Exit`s out of it that were compiled.  With one it returns an Array.
+    exits: Option<Vec<Exit>>,
     /// Enclosing handler blocks; an instruction that can raise goes to the last one.
     handlers: Vec<Block>,
     ensures: Vec<Ensure<'a>>,
@@ -741,7 +746,7 @@ impl<'a> Compiler<'a> {
         let (pack, values) = (matches!(pack, Some("__pv" | "__mv")), pack == Some("__mv"));
         // A block in it would take `VALUES_BLOCK` as its outer block (`Vm::real_blk` reads only one level).
         assert!(!values || !body.is_some_and(has_block), "a block in a |__mv| block");
-        Ok((f, FuncInfo { nenv, block: scope == Scope::Block, nrequired, npost, block_level, rest, kw, kw_required, block_param, pack, values, file: self.file }))
+        Ok((f, FuncInfo { nenv, block: scope == Scope::Block, nrequired, npost, block_level, rest, kw, kw_required, block_param, pack, values, class_body: definee == Definee::SelfClass && scope == Scope::Method, file: self.file }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -765,7 +770,7 @@ impl<'a> Compiler<'a> {
             next_var: 0,
             loops: Vec::new(),
             redo: None,
-            exits: definee == Definee::SelfClass && scope == Scope::Method && body.is_some_and(|b| !exits(b).is_empty()),
+            exits: (definee == Definee::SelfClass && scope == Scope::Method).then(Vec::new),
             handlers: Vec::new(),
             ensures: Vec::new(),
             retry: None,
@@ -858,10 +863,11 @@ impl<'a> Compiler<'a> {
             cx.redo = Some(start);
         }
         let mut v = self.opt(&mut cx, body)?;
-        if cx.exits {
+        if cx.exits.as_ref().is_some_and(|e| !e.is_empty()) {
             let list = cx.b.list(&[v]);
             v = cx.ins(|d| Insn::NewArray(d, list));
         }
+        self.body_exits = cx.exits.take().unwrap_or_default();
         cx.b.ret(v);
         if let Some(start) = cx.redo {
             cx.b.seal(start);
@@ -1369,7 +1375,12 @@ impl<'a> Compiler<'a> {
                         Some(v) => self.expr(cx, v)?,
                         None => self.anonymous(cx, e, ANON_KWREST)?,
                     };
-                    self.update_unless_nil(cx, h, v);
+                    if self.internal {
+                        // (never nil there, and the test costs every startup)
+                        self.send(cx, h, intern("update"), &[v], false, false, BlockArg::None);
+                    } else {
+                        self.update_unless_nil(cx, h, v);
+                    }
                 }
                 k => return self.unsupported(e, pa::kind_name(k)),
             }
@@ -1604,8 +1615,12 @@ impl<'a> Compiler<'a> {
         } else if let (Exit::Redo, Some(start)) = (exit, cx.redo) {
             self.run_ensures(cx, 0)?;
             cx.b.jump(start);
-        } else if cx.exits {
+        } else if cx.exits.is_some() {
             self.run_ensures(cx, 0)?;
+            let exits = cx.exits.as_mut().unwrap();
+            if !exits.contains(&exit) {
+                exits.push(exit);
+            }
             let (nil, yes) = (cx.nil(), cx.lit(V::TRUE));
             let mut list = vec![nil; exit as usize + 1];
             list[0] = v;
@@ -1624,9 +1639,8 @@ impl<'a> Compiler<'a> {
         Ok(cx.nil())
     }
 
-    /// What the class body `body` gave (`r`): its value, or one of its `Exit`s, which goes on here.
-    fn class_exits(&mut self, cx: &mut Cx<'a>, n: &'a Node, body: Option<&'a Node>, r: Value) -> Result<Value> {
-        let exits = body.map_or(Vec::new(), exits);
+    /// What a class body with the `exits` gave (`r`): its value, or one of its `Exit`s, which goes on here.
+    fn class_exits(&mut self, cx: &mut Cx<'a>, n: &'a Node, exits: Vec<Exit>, r: Value) -> Result<Value> {
         if exits.is_empty() {
             return Ok(r);
         }
@@ -2196,28 +2210,31 @@ impl<'a> Compiler<'a> {
                 };
                 let id = self.new_func();
                 let f = self.function(id, &format!("<class:{}>", self.name(*name)), Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref(), false)?;
+                let exits = std::mem::take(&mut self.body_exits);
                 self.put_func(id, f);
                 let name = intern(self.name(*name));
                 let v = cx.ins(|dst| Insn::DefineClass { dst, name, superclass, body: id, module: false, under });
-                self.class_exits(cx, n, body.as_deref(), v)
+                self.class_exits(cx, n, exits, v)
             }
             Kind::ModuleNode { locals, constant_path, body, name } => {
                 let under = self.class_under(cx, constant_path)?;
                 let superclass = cx.nil();
                 let id = self.new_func();
                 let f = self.function(id, &format!("<module:{}>", self.name(*name)), Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref(), false)?;
+                let exits = std::mem::take(&mut self.body_exits);
                 self.put_func(id, f);
                 let name = intern(self.name(*name));
                 let v = cx.ins(|dst| Insn::DefineClass { dst, name, superclass, body: id, module: true, under });
-                self.class_exits(cx, n, body.as_deref(), v)
+                self.class_exits(cx, n, exits, v)
             }
             Kind::SingletonClassNode { locals, expression, body } => {
                 let target = self.expr(cx, expression)?;
                 let id = self.new_func();
                 let f = self.function(id, "singleton class", Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref(), false)?;
+                let exits = std::mem::take(&mut self.body_exits);
                 self.put_func(id, f);
                 let v = cx.ins(|dst| Insn::SingletonClass { dst, target, body: id });
-                self.class_exits(cx, n, body.as_deref(), v)
+                self.class_exits(cx, n, exits, v)
             }
             Kind::SuperNode { arguments, block } => {
                 let (args, splat, kw) = self.call_args(cx, arguments.as_deref())?;
@@ -2879,14 +2896,12 @@ impl<'a> Compiler<'a> {
             self.write(cx, loc, t);
             cx.b.jump(join);
         } else {
-            let b = self.flip_flop_cond(cx, right)?;
-            let (stay, stop) = (cx.b.new_block(), cx.b.new_block());
-            cx.b.branch(b, stop, stay);
-            cx.b.seal(stay);
-            cx.b.seal(stop);
-            cx.b.switch_to(stay);
+            // (written first: `b` may leave with a jump or an exception)
             self.write(cx, loc, t);
-            cx.b.jump(join);
+            let b = self.flip_flop_cond(cx, right)?;
+            let stop = cx.b.new_block();
+            cx.b.branch(b, stop, join);
+            cx.b.seal(stop);
             cx.b.switch_to(stop);
             self.write(cx, loc, f);
             cx.b.jump(join);
@@ -3460,11 +3475,15 @@ impl<'a> Compiler<'a> {
             cx.loops.pop();
             r?;
             cx.b.jump(head);
-            cx.b.seal(head);
             cx.b.switch_to(head);
-            let c = self.expr(cx, pred)?;
+            // (a `break` or `next` in the condition is this loop's too)
+            cx.loops.push(Loop { next: head, brk: exit, redo: body_b, value });
+            let c = self.expr(cx, pred);
+            cx.loops.pop();
+            let c = c?;
             cx.b.def_var(value, nil);
             if positive { cx.b.branch(c, body_b, exit) } else { cx.b.branch(c, exit, body_b) }
+            cx.b.seal(head);
             cx.b.seal(body_b);
             cx.b.seal(exit);
             cx.b.switch_to(exit);
@@ -3473,7 +3492,10 @@ impl<'a> Compiler<'a> {
         let (head, body_b, exit) = (cx.b.new_block(), cx.b.new_block(), cx.b.new_block());
         cx.b.jump(head);
         cx.b.switch_to(head);
-        let c = self.expr(cx, pred)?;
+        cx.loops.push(Loop { next: head, brk: exit, redo: body_b, value });
+        let c = self.expr(cx, pred);
+        cx.loops.pop();
+        let c = c?;
         cx.b.def_var(value, nil);
         if positive { cx.b.branch(c, body_b, exit) } else { cx.b.branch(c, exit, body_b) }
         cx.b.switch_to(body_b);
@@ -3623,10 +3645,10 @@ impl<'a> Compiler<'a> {
             }
             for (i, e) in exceptions.iter().enumerate() {
                 let m = if matches!(e.kind, Kind::SplatNode { .. }) {
-                    self.check_match(cx, e, exc, CheckMatchType::Rescue)?
+                    self.with_errinfo(cx, exc, |this, cx| this.check_match(cx, e, exc, CheckMatchType::Rescue))?
                 } else if !matches!(e.kind, Kind::ConstantReadNode { .. } | Kind::ConstantPathNode { .. }) {
                     // It may be no class (a TypeError).
-                    let class = self.expr(cx, e)?;
+                    let class = self.with_errinfo(cx, exc, |this, cx| this.expr(cx, e))?;
                     let list = cx.b.list(&[class]);
                     let pattern = cx.ins(|d| Insn::NewArray(d, list));
                     cx.ins(|dst| Insn::CheckMatch { dst, target: exc, pattern, kind: CheckMatchType::Rescue })
@@ -3701,34 +3723,6 @@ fn param_names(params: &[Param]) -> Vec<Cst> {
     out
 }
 
-/// The jumps out of the class body `body` (`Exit`), each once.
-fn exits(body: &Node) -> Vec<Exit> {
-    fn walk(n: &Node, in_loop: bool, out: &mut Vec<Exit>) {
-        let exit = match &n.kind {
-            Kind::BreakNode { .. } if !in_loop => Some(Exit::Break),
-            Kind::NextNode { .. } if !in_loop => Some(Exit::Next),
-            Kind::RedoNode if !in_loop => Some(Exit::Redo),
-            Kind::ReturnNode { .. } => Some(Exit::Return),
-            _ => None,
-        };
-        if let Some(e) = exit
-            && !out.contains(&e)
-        {
-            out.push(e);
-        }
-        match &n.kind {
-            Kind::BlockNode { .. } | Kind::LambdaNode { .. } | Kind::PostExecutionNode { .. } => {}
-            Kind::DefNode { receiver, .. } => receiver.iter().for_each(|r| walk(r, in_loop, out)),
-            Kind::ForNode { collection, .. } => walk(collection, in_loop, out),
-            Kind::WhileNode { .. } | Kind::UntilNode { .. } => n.children().into_iter().for_each(|c| walk(c, true, out)),
-            _ => n.children().into_iter().for_each(|c| walk(c, in_loop, out)),
-        }
-    }
-    let mut out = Vec::new();
-    walk(body, false, &mut out);
-    out
-}
-
 /// `n` has a `redo` anywhere.
 fn any_redo(n: &Node) -> bool { matches!(n.kind, Kind::RedoNode) || n.children().into_iter().any(any_redo) }
 
@@ -3737,7 +3731,8 @@ fn end_bad_jump(n: &Node, in_loop: bool) -> bool {
     match &n.kind {
         Kind::RedoNode => true,
         Kind::BreakNode { .. } | Kind::NextNode { .. } if !in_loop => true,
-        Kind::DefNode { .. } | Kind::BlockNode { .. } | Kind::LambdaNode { .. } => false,
+        Kind::DefNode { receiver, .. } => receiver.as_deref().is_some_and(|r| end_bad_jump(r, in_loop)),
+        Kind::BlockNode { .. } | Kind::LambdaNode { .. } => false,
         Kind::WhileNode { .. } | Kind::UntilNode { .. } | Kind::ForNode { .. } => n.children().into_iter().any(|c| end_bad_jump(c, true)),
         _ => n.children().into_iter().any(|c| end_bad_jump(c, in_loop)),
     }
@@ -3751,7 +3746,8 @@ fn any_flip_flop(n: &Node) -> bool { matches!(n.kind, Kind::FlipFlopNode { .. })
 fn has_redo(n: &Node) -> bool {
     match &n.kind {
         Kind::RedoNode => true,
-        Kind::DefNode { .. } | Kind::BlockNode { .. } | Kind::LambdaNode { .. } => false,
+        Kind::DefNode { receiver, .. } => receiver.as_deref().is_some_and(has_redo),
+        Kind::BlockNode { .. } | Kind::LambdaNode { .. } => false,
         _ => n.children().into_iter().any(has_redo),
     }
 }

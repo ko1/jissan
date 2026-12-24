@@ -2842,6 +2842,26 @@ impl<'p> Vm<'p> {
         v
     }
 
+    /// The home a `return` in the block running leaves: its method's or lambda's frame, None if that
+    /// has ended.  A class body is not one (vm_throw_start): the `return` goes on to where the
+    /// class was opened, but does not end the top level.
+    #[cold]
+    #[inline(never)]
+    fn return_home(&self) -> Option<u64> {
+        let frames = &self.ec.frames;
+        let (mut end, mut home, mut in_class) = (frames.len(), self.cur().home, false);
+        loop {
+            let i = frames[..end].iter().rposition(|f| f.flags & IS_HOME != 0 && f.home == home)?;
+            let info = &self.infos[frames[i].func.0 as usize];
+            if !info.class_body {
+                let top_level = !info.block && frames[i].method().is_none();
+                return if in_class && top_level { None } else { Some(home) };
+            }
+            // The frame below opened the class.
+            (end, home, in_class) = (i, frames[i.checked_sub(1)?].home, true);
+        }
+    }
+
     /// The program's `respond_to_missing?` of `recv` answers true for `name` (`defined?(recv.name)`;
     /// what it raises is "not defined").
     fn responds_missing(&mut self, recv: Value, name: Sym, private: bool) -> bool {
@@ -5304,11 +5324,10 @@ impl<'p> Vm<'p> {
             Op::Defined(d, what, recv, name) => (d, Value::bool(self.defined(what, reg!(recv), name, reg!(0)))),
             Op::Break(v) => return jump(JumpKind::Break, self.cur().own as usize | UNRESOLVED_BREAK, reg!(v)),
             Op::NonlocalReturn(v) => {
-                let home = self.cur().home;
-                if !self.ec.frames.iter().rev().any(|f| f.flags & IS_HOME != 0 && f.home == home) {
+                let Some(home) = self.return_home() else {
                     return err(ClassId::LOCAL_JUMP_ERROR, "unexpected return");
-                }
-                return jump(JumpKind::Return, self.cur().home as usize, reg!(v));
+                };
+                return jump(JumpKind::Return, home as usize, reg!(v));
             }
             Op::NewEnv(d, outer, size) => {
                 (d, self.new_env(reg!(outer), size as usize))
