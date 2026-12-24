@@ -831,13 +831,29 @@ fn pad(vm: &mut Vm, a: &Args, left: bool, right: bool) -> Result {
         (true, false) => (total, 0),
         _ => (0, total),
     };
-    let mut out = Vec::with_capacity(s.b.len() + total);
-    let put = |out: &mut Vec<u8>, k: usize| units.iter().cycle().take(k).for_each(|u| out.extend_from_slice(u));
-    put(&mut out, l);
-    out.extend_from_slice(s.b);
-    put(&mut out, r);
+    // The bytes of `k` characters of the padding, and many of them at once.
+    let size = |k: usize| k / units.len() * fill.b.len() + units[..k % units.len()].iter().map(|u| u.len()).sum::<usize>();
+    let (l, r) = (size(l), size(r));
+    let block = fill.b.repeat((l.max(r).min(1 << 12) / fill.b.len()).max(1));
     let cr = if s.tag.ascii() && fill.tag.ascii() { CR_ASCII } else { CR_UNKNOWN };
-    Ok(vm.new_string_tagged(ClassId::STRING, &out, Tag::new(e, cr)))
+    let n = l + s.b.len() + r;
+    // (made in the heap: a width of 2 GB is there once)
+    if vm.heap.due(crate::heap::Heap::string_bytes(n)) {
+        vm.collect(ClassId::STRING, &mut ());
+    }
+    let recv = vm.recv(a);
+    Ok(vm.heap.new_string_filled(ClassId::STRING, n, Tag::new(e, cr), |f| {
+        let put = |f: &mut crate::heap::Filler, mut k: usize| {
+            while k > 0 {
+                let m = k.min(block.len());
+                f.bytes(&block[..m]);
+                k -= m;
+            }
+        };
+        put(f, l);
+        f.string(recv);
+        put(f, r);
+    }))
 }
 
 /// String#split without a Regexp (that is regexp.rs's).

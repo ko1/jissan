@@ -518,12 +518,13 @@ impl<'p> Vm<'p> {
     /// `Method#super_method`, with the refinements of the scope of the method `d`: the method, its
     /// owner and place.
     pub(crate) fn super_method_refined(&self, d: &MethodData, class: ClassId) -> Option<(Method, ClassId, u32)> {
-        let (cref, mid) = match d.entry {
-            Method::Func(_, _, mid, cref) => (cref, mid),
-            Method::Proc(i, _, mid) => (self.proc_data(self.bmethods[i as usize]).map_or(0, |p| p.cref), mid),
-            Method::Builtin(_, _, _, mid) => (0, mid),
-            _ => (0, d.mid),
+        let cref = match d.entry {
+            Method::Func(.., cref) => cref,
+            Method::Proc(i, ..) => self.proc_data(self.bmethods[i as usize]).map_or(0, |p| p.cref),
+            _ => 0,
         };
+        // (by the name asked for: an alias's is not that of the method it was made of)
+        let mid = d.mid;
         let steps = self.steps(class);
         let refined = self.refined_class(d.owner);
         let after = self.after_step(&steps, refined.unwrap_or(d.owner), refined.is_some(), d.at)?;
