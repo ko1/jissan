@@ -1,0 +1,11 @@
+[:m, [:P, [1]]]
+[:r, [:m, [:P, [2]]]]
+"m#<"
+Q
+:greet
+[[:m, [:P, [3]]]]
+undefined method 'zork' for class '#<Class:0x>'
+undefined method 'zork' for class '#<Class:0x>'
+undefined method 'zork' for class '#<Class:0x>'
+method 'zork' not defined in #<Class:0x>
+undefined method 'zork' for class '#<Class:0x>'

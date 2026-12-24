@@ -2,6 +2,13 @@
 
 `docs/todo.md` の整理で、済みの項目をここへ移す（文面は変えない。元の節見出しの下に、新しい順）。
 
+## 2026-12-24 cext-1（C 拡張の互換層、段 1。docs/cext.md）
+
+- [x] rails 束 4 の段 1: CRuby の C API の互換層の仕組みと、json（parser・generator）・racc（cparse）。ソースは変えていない。2639bdc。
+- [x] `[P2][M]` 要旨: Integer 以外の Range の反復（`(Date.new(..)..Date.new(..)).each`・`succ` を持つ object・`to_a`・`step`）が actual TypeError「can't iterate from Date」・expected 反復する（cext-1 12-24、C 拡張の試験で見つけた。array.rs の Range#each・`range_to_vec`）。Rails は日付の範囲で使う
+  - 直し: cext-1（array.rs の `walk`。`each`・`to_a`・`first(n)`・`min` / `max` の block と n・`count`・`reverse_each` ほか）。tests/rb `range_succ_1224`、t/hand `garuby_range_succ_1224`。
+- [x] `Time.local` / `Time.mktime` が無い（actual NoMethodError）。timezone の表は無いままで、local は UTC。tests/rb `time_local_1224`。
+
 ## 2026-12-24 int-1（割り込みの検査、`trap`・Ctrl-C。docs/interrupts.md）
 
 - [x] `[P2][S]` 要旨: 割り込みの検査を入れたら何 % 遅くなるかを測る小さい実験（lead 2026-12-24、user と話した）。いま garuby は検査をしない。YJIT / ZJIT は loop の戻りなどで毎回している（README「Speed」の注）。loop の戻りに検査を 1 つ入れて、11 本をベンチごとに前後で比べる。呼び出しの側は、深さの検査の上限（`Ctx::jit_limit`）を書き換えて引っ掛ける案で、検査を増やさずに済む。掛かったら side exit でインタプリタに降り、`trap` などはインタプリタが実行する。結果は下の「Thread を入れるか」の材料にもなる。

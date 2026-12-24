@@ -2,7 +2,8 @@
 //! required, into a unit of its own (compile.rs), whose top level runs in a nested `run`
 //! (docs/require.md).  `$LOADED_FEATURES` and `$LOAD_PATH` are Ruby Arrays (globals, so roots),
 //! read again at every `require` as CRuby does.  The standard library is the oracle's pure-Ruby
-//! one (its `rubylibdir`, last in `$LOAD_PATH`); an extension (`.so`) is a LoadError.
+//! one (its `rubylibdir`, last in `$LOAD_PATH`); a C extension is a
+//! `.garuby.so` (docs/cext.md), and CRuby's `.so` is not looked at.
 
 use crate::compile::{TOP_REQUIRED, compile_unit};
 use crate::insn::intern;
@@ -216,31 +217,27 @@ fn find(vm: &Vm, name: &str, base: Option<PathBuf>) -> Result<Found> {
     }
     let file = match ext {
         Some("rb") => name.to_string(),
-        Some("so" | "o" | "dll" | "bundle" | "dylib") => return if base.is_none() && loaded(&features, name) { Ok(Found::Loaded) } else { not_found() },
+        Some(e @ ("so" | "o" | "dll" | "bundle" | "dylib")) => {
+            if base.is_none() && loaded(&features, name) {
+                return Ok(Found::Loaded);
+            }
+            // (`x.garuby.so` too, as the name of the file itself)
+            let stem = name.strip_suffix(crate::cext::EXT).unwrap_or(&name[..name.len() - e.len() - 1]);
+            return find_ext(vm, stem, &base, &features).map_or_else(not_found, Ok);
+        }
         _ => format!("{name}.rb"),
     };
     if base.is_none() && loaded(&features, &file) {
         return Ok(Found::Loaded);
     }
-    let candidates: Vec<PathBuf> = match &base {
-        Some(b) => vec![b.join(&file)],
-        None if Path::new(&file).is_absolute() || file.starts_with("./") || file.starts_with("../") => vec![PathBuf::from(&file)],
-        None => string_list(vm, "$LOAD_PATH").iter().map(|d| Path::new(d).join(&file)).collect(),
-    };
-    for c in candidates {
-        if c.is_file() {
-            let real = std::fs::canonicalize(&c).unwrap_or(c).to_string_lossy().into_owned();
-            if loaded(&features, &real) {
-                return Ok(Found::Loaded);
-            }
-            if vm.loading.contains(&real) {
-                return Ok(Found::Loading(real));
-            }
-            return Ok(Found::File(real));
-        }
+    if let Some(f) = find_file(vm, &file, &base, &features, false) {
+        return Ok(f);
     }
     if base.is_none() && ext.is_none() && loaded(&features, &format!("{name}.so")) {
         return Ok(Found::Loaded);
+    }
+    if ext != Some("rb") && let Some(f) = find_ext(vm, name, &base, &features) {
+        return Ok(f);
     }
     not_found()
 }
@@ -259,6 +256,30 @@ pub(crate) fn provided(vm: &Vm, feature: &str) -> Provided {
         Ok(Found::File(_) | Found::Embedded(..)) | Err(_) => Provided::No,
     }
 }
+
+/// `file` under `base`, as a path, or in the directories of `$LOAD_PATH` (`ext`: then of `GARUBY_EXTDIR`).
+fn find_file(vm: &Vm, file: &str, base: &Option<PathBuf>, features: &[String], ext: bool) -> Option<Found> {
+    let candidates: Vec<PathBuf> = match base {
+        Some(b) => vec![b.join(file)],
+        None if Path::new(file).is_absolute() || file.starts_with("./") || file.starts_with("../") => vec![PathBuf::from(file)],
+        None => {
+            let own = if ext { std::env::var_os("GARUBY_EXTDIR").filter(|d| !d.is_empty()) } else { None };
+            string_list(vm, "$LOAD_PATH").into_iter().map(PathBuf::from).chain(own.map(PathBuf::from)).map(|d| d.join(file)).collect()
+        }
+    };
+    let c = candidates.into_iter().find(|c| c.is_file())?;
+    let real = std::fs::canonicalize(&c).unwrap_or(c).to_string_lossy().into_owned();
+    Some(if loaded(features, &real) {
+        Found::Loaded
+    } else if vm.loading.contains(&real) {
+        Found::Loading(real)
+    } else {
+        Found::File(real)
+    })
+}
+
+/// The C extension `name` (without its suffix) built for garuby (docs/cext.md 6).
+fn find_ext(vm: &Vm, name: &str, base: &Option<PathBuf>, features: &[String]) -> Option<Found> { find_file(vm, &format!("{name}{}", crate::cext::EXT), base, features, true) }
 
 /// The file `load name` reads, as CRuby names it (its `__FILE__`): a path given as absolute, or
 /// starting with `./` or `../`, made absolute; else the first directory of `$LOAD_PATH` that has
@@ -335,7 +356,7 @@ pub(crate) fn require(vm: &mut Vm, name: &str, base: Option<PathBuf>, top: usize
         }
     };
     vm.loading.push(path.clone());
-    let r = load_file(vm, &path, top);
+    let r = if path.ends_with(crate::cext::EXT) { crate::cext::load(vm, &path, top) } else { load_file(vm, &path, top) };
     vm.loading.pop();
     r?;
     push_feature(vm, path);

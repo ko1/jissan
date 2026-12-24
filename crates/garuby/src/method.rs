@@ -111,20 +111,24 @@ pub fn define(vm: &mut Vm) {
         let d = MethodData { recv: Value::UNDEF, from: vm.class_of(d0.recv), ..d0 };
         Ok(vm.new_method(ClassId::UNBOUND_METHOD, d))
     });
-    vm.def(class, "==", 1, |vm, a| {
+    let eq: Builtin = |vm, a| {
         let (x, y) = (data(vm, &a), vm.arg(&a, 0));
         Ok(Value::bool(match vm.heap.method(y) {
             Some(o) if vm.class_of(y) == ClassId::METHOD => x.recv == o.recv && x.owner == o.owner && same_entry(x.entry, o.entry),
             _ => false,
         }))
-    });
-    vm.def(ClassId::UNBOUND_METHOD, "==", 1, |vm, a| {
+    };
+    let unbound_eq: Builtin = |vm, a| {
         let (x, y) = (data(vm, &a), vm.arg(&a, 0));
         Ok(Value::bool(match vm.heap.method(y) {
             Some(o) if vm.class_of(y) == ClassId::UNBOUND_METHOD => x.owner == o.owner && same_entry(x.entry, o.entry),
             _ => false,
         }))
-    });
+    };
+    for name in ["==", "eql?"] {
+        vm.def(class, name, 1, eq);
+        vm.def(ClassId::UNBOUND_METHOD, name, 1, unbound_eq);
+    }
     vm.def(ClassId::UNBOUND_METHOD, "bind", 1, |vm, a| {
         let d = data(vm, &a);
         check_bind(vm, d, vm.arg(&a, 0))?;
@@ -146,11 +150,24 @@ pub fn define(vm: &mut Vm) {
     });
     for class in [ClassId::METHOD, ClassId::UNBOUND_METHOD] {
         vm.def(class, "name", 0, |vm, a| Ok(Value::symbol(data(vm, &a).mid)));
+        vm.def(class, "hash", 0, |vm, a| {
+            let d = data(vm, &a);
+            let entry = match d.entry {
+                Method::Func(f, ..) => f.0 as u64,
+                Method::Builtin(f, ..) => f as usize as u64,
+                Method::Proc(p, ..) => p as u64,
+                Method::AttrReader(s) | Method::AttrWriter(s) | Method::Missing(s, _) => s.0 as u64,
+                Method::Undef | Method::ZSuper => 0,
+            };
+            let recv = if d.recv.is_object() { vm.heap.identity(d.recv) as u64 } else { d.recv.raw() };
+            let h = crate::hash::mix(crate::hash::mix(recv ^ (d.owner.0 as u64) << 40) ^ entry);
+            Ok(Value::fixnum(h as i64 >> 2).unwrap())
+        });
         // The name the entry was defined under (an alias keeps it).
         vm.def(class, "original_name", 0, |vm, a| {
             let d = data(vm, &a);
             Ok(Value::symbol(match d.entry {
-                Method::Func(_, _, n, _) | Method::Builtin(_, _, _, n) | Method::Proc(_, _, n) => n,
+                Method::Func(_, _, n, _) | Method::Builtin(_, _, _, n) | Method::Proc(_, _, n) => n.plain(),
                 _ => d.mid,
             }))
         });
@@ -357,6 +374,8 @@ fn method_body(vm: &mut Vm, a: &Args, c: ClassId) -> Result<(Sym, Method)> {
                     vm.label_owners.insert((id.0, into), label);
                     Method::Func(id, into, n, cref)
                 }
+                // (`rb_call_super` of a C extension's)
+                Method::Builtin(f, arity, _, n) if n.plain() == d.mid => Method::Builtin(f, arity, into, n),
                 Method::Proc(i, owner, n) if n == d.mid && owner != into => {
                     let p = vm.bmethods[i as usize];
                     vm.bmethod(p, into, n)

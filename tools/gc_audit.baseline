@@ -83,6 +83,7 @@
 1 array.rs pair_cmp_rooted: `y` compare_or_none
 1 array.rs pair_cmp_value: `zero` send
 1 array.rs range: `arr` new_array
+1 array.rs range: `at` walk
 1 array.rs range: `b` check_range_ends
 1 array.rs range: `b` check_string_arg
 1 array.rs range: `b` new_float
@@ -112,9 +113,11 @@
 1 array.rs range: `st` new_float
 1 array.rs range: `step` yield_block
 1 array.rs range: `symbols` range_piece
+1 array.rs range_minmax: `b` new_integer
 1 array.rs range_minmax: `b` string_range
 1 array.rs range_minmax: `best` yield_block
 1 array.rs range_minmax: `bv` yield_block
+1 array.rs range_minmax: `e` new_integer
 1 array.rs range_minmax: `e` string_range
 1 array.rs range_minmax: `en` num2long
 1 array.rs range_minmax: `excl` string_range
@@ -146,6 +149,14 @@
 1 array.rs uniq_kept: `rk` hash_get
 1 array.rs uniq_kept: `x` yield_block
 1 array.rs via_array: `b` string_range
+1 array.rs via_array: `e` string_range
+1 array.rs via_array: `first` by_succ
+1 array.rs walk: `e` compare_or_none
+1 array.rs walk: `excl` compare_or_none
+1 array.rs walk: `f` (param impl FnMut(&mut Vm, Value) -> Result<bool>) -> 1961 compare_or_none -> use 1969
+1 array.rs walk: `x` compare_or_none
+1 array.rs walked: `at` new_array
+1 array.rs walked: `to` walk
 1 bignum.rs count: `d` new_integer
 1 bignum.rs count: `from` new_integer
 1 bignum.rs int_op: `q` new_integer
@@ -178,8 +189,8 @@
 1 builtins.rs caller: `lines` new_array
 1 builtins.rs caller: `r` new_string
 1 builtins.rs case_bang: `s` set
-1 builtins.rs check_funcall: `call` call
-1 builtins.rs check_funcall: `recv` (param impl Fn(&Vm) -> Value) -> 3737 send -> use 3738
+1 builtins.rs check_funcall_id: `call` call
+1 builtins.rs check_funcall_id: `recv` (param impl Fn(&Vm) -> Value) -> 3778 send -> use 3779
 1 builtins.rs class_method_visibility: `meta` visibility_names
 1 builtins.rs classes: `class` new_array
 1 builtins.rs classes: `inherit` load_ext_for
@@ -241,6 +252,7 @@
 1 builtins.rs file_helpers: `errno` new_string
 1 builtins.rs file_helpers: `msg` new_string
 1 builtins.rs file_stub: `sc` mix_in
+1 builtins.rs gc_module: `meta` start_collection
 1 builtins.rs inspect_plain: `v` to_s
 1 builtins.rs int_arith: `x` binop
 1 builtins.rs int_arith: `y` binop
@@ -790,6 +802,7 @@
 1 vm.rs send_op_other: `r` run_pushed
 1 vm.rs send_slow: `r` run_pushed
 1 vm.rs send_slow: `s` run_pushed
+1 vm.rs send_with_proc: `h` send_as
 1 vm.rs set_constant: `v` lazy_names
 1 vm.rs set_global_checked: `t` exc_set_backtrace
 1 vm.rs set_global_checked: `tn` exc_set_backtrace
@@ -804,5 +817,6 @@
 1 vm.rs unwind: `base` exception_value
 1 vm.rs unwind: `fr` exception_value
 1 vm.rs unwind: `h` exception_value
+1 vm.rs yield_block_with: `h` invoke_block
 1 vm.rs yield_splat: `at` keyword_hash
 1 vm.rs yield_under_kw: `br` invoke_block
