@@ -37,19 +37,19 @@ design.md 3 の基本方針から:
 
 - **正しさを先に。** 機械語・GC に触る変更は、merge の前に (1) `tools/jitfuzz` を 1,000 seed 以上、(2) 実装したのとは別の agent による review、(3) GC stress・exit stress を含むテスト。2026-12-23 に、fuzzer を通った変更から review で誤った結果が 3 件見つかった
 - ベンチは 1 本ずつ前後を出し、平均を書かない。区切りごとに sp4 で時間を測る
-- 互換性の作業（CRuby との違いを直す）は、これと並べて続ける。組み込みの足し方は下の「builtin の足し方」のまま
+- 互換性の作業（CRuby との違いを直す）は、これと並べて続ける。組み込みは足してよい（2026-12-24 から。CLAUDE.md）
 
 まだ目標にしないもの: arm64、`--jit` を既定で入れること、世代別 GC、Ractor。Thread は「その次」の 2。
 
 ## その次（user 2026-12-24 JST）: garuby をまともにして、フェアな条件で比べる
 
-「高速化がひと段落したら、garuby をまともにしていきましょう。フェアな条件で比べてみたい」
+「高速化がひと段落したら、garuby をまともにしていきましょう。フェアな条件で比べてみたい」「じゃあよろしく　railsbench 行けるまでがんばりましょう」
+
+**目標: ruby-bench の railsbench が、CRuby と同じ応答を返して動くこと**（`~/ruby/var/ruby-bench/benchmarks/railsbench`、Rails 8.1）。その先が、下の「フェアな比べ方」。2026-12-24 19:06 JST の計測（13 本すべてで YJIT・ZJIT より速い）で、高速化は「ひと段落」とした。
 
 いまの garuby は、割り込みの検査・Thread・signal・String ごとの encoding が無い分、身軽で得をしている。比べる前に、相手と同じ仕事をするようにする。
 
-「ひと段落」（lead の案。user が変えたら直す）: Optcarrot の ⑥（oc-6）と String の組み込み（str-1）が master に入り、sp4 で測り直したところ。
-
-順番（lead の案）:
+順番（lead の案。railsbench に何が要るかの調査〔rails-0、trials `2026-12-24-garuby-rails-gap`〕が出たら直す）:
 
 1. **割り込みの検査**: loop の戻りと呼び出しに入れ、`trap` と Ctrl-C（Interrupt）を動かす。費用をベンチごとに出す。速さの数字に直接効くので最初
 2. **Thread**: Fiber の上に、同時に 1 本だけ動く形。Mutex・Queue・ConditionVariable
@@ -67,7 +67,7 @@ design.md 3 の基本方針から:
 
 ## 経緯
 
-ここから下は、それまでの目標と決定の記録（新しい順ではない）。書かれている数字と「いま」は、その日のもの。「builtin の足し方」と、2026-11-27 の決定（Fiber の作り方など）は今も有効。
+ここから下は、それまでの目標と決定の記録（新しい順ではない）。書かれている数字と「いま」は、その日のもの。2026-11-27 の決定（Fiber の作り方など）は今も有効。
 
 ### 2026-12-09 からの最優先（済み: 2026-12-10 に sp4 で CRuby のインタプリタを上回った。user 夜 JST「とりあえず optcarrot で CRuby に勝ちたいねえ」）
 
@@ -115,7 +115,7 @@ lead が sp4 で性能を測り（`~/ruby/src/trials/2026-11-30-garuby-sp4-perf/
 
 2026-12-06 16:3x JST: user「token が復活したので、token 消費を節約するモードに入ってください。」。決まり（lead の解釈）: agent は sonnet で同時に 1 本まで、`[S]` だけ。opus の作業は待つ。重点は同じ
 
-### builtin の足し方（user 2026-11-30「じゃあ最小限で」）
+### builtin の足し方（user 2026-11-30「じゃあ最小限で」。2026-12-24 に取り下げ: 足してよい）
 
 lead が「rubyharness で止まるファイルの多い順に sonnet で builtin を足し続けるか」と聞いた答え（2026-11-29 に 8 本で builtin を足し、起動の命令数 +1.7 %、1 本あたり PASS +100〜+240 と減ってきていた）。lead は最初「足さない」と読み違え、user「ああいや、最小限の追加なら認めますって意味」で訂正。決まり: rubyharness で止まるファイルの多い順に builtin を足してよい。ただし 1 つずつ最小限（止まっているファイルが要る形だけ。周りのメソッドや option を先回りして揃えない）。起動の命令数を増やさない（Rust で書くか、Data / Struct のように初めて使うときに読む。prelude に足すのは避ける）。Float・Regexp・Bignum・Rational の本体は ASTrust を待つ（2026-11-27 の決定のまま）
 
