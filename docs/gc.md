@@ -529,6 +529,9 @@ Read (the function, every path; "hits" are the lines of gc_audit.rb for the file
     `special_global` and of `gsub`'s block (the last argument of the call that collects, or another arm of
     the `match`); `md` of `strings_array` is read from its root in each turn; `x` of `offset` / `byteoffset`
     is an Integer or nil; `r` of `sub_gsub` is after `strings::set`, which grows a block and does not collect.
+  * Read again after the reviews (23 places new or renamed): `x` of `split`'s pieces and `m` of `String#match` are the
+    last argument of the `yield`; a MatchData of a frozen String has the String itself (`shown`, traced), and
+    `part_string` copies the bytes out before it allocates; the Hash that `gsub` made by `to_hash` is a root.
   * What this rests on: `with_array` / `with_string` are not GC points, `inspect_plain` and `operand_name`
     take `&Vm`, and `new_external` traces its payload before it is on the heap.
   * A match holds its text by the `Value` and borrows the bytes for one turn of the matcher.  When a signal
