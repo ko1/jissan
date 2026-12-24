@@ -38,7 +38,10 @@ class NullableG
   end
   # what is entered from several places and left again after it matched
   def pattern
-    return pattern0 if @r.rand(2) == 0
+    case @r.rand(6)
+    when 0, 1, 2 then return pattern0
+    when 3 then return around
+    end
     loop1 = "(?:#{Array.new(2 + @r.rand(2)) { Array.new(1 + @r.rand(3)) { x = pick(%w[a b c d a? b? d? c? (?:d|) (?:b|) (?:d?|b?) [ab] [ab]? a* b*? c{0,2} (?<=a) (?!c) \\b]); x }.join }.join('|')})#{pick(%w[* + *? {2,} {3,12} {2,4} * +? {0,11} {12} {1,3}?])}"
     @nest = 1
     tail = pick(['c', 'c', 'b', '\z', '$', 'cb?', ''])
@@ -46,6 +49,15 @@ class NullableG
     open = pick(['(?=', '(?=', '(?>', '(?!', '(?:'])
     @nest = 0
     head + open + loop1 + tail + ')' + pick(['ab', 'b', 'c', 'a', 'abc', '', 'ca', '[ab]c', 'aa', 'bb', '\z', 'a?b\z', '[abc]\z'])
+  end
+  # atomic groups and possessive runs in loops whose turn may be empty: what follows the group depends on the loop
+  def around
+    bit = -> { pick(%w[a? b? a* b* c? a b (?:a|) [ab]? [ab]* a{0,2} b*? a??]) }
+    atom = -> { pick(["(?>#{bit[]}#{bit[]})", "(?>#{bit[]}|#{bit[]})", "(?>(?:#{bit[]}|#{bit[]})*)", "(?>[ab]*)", "a*+", "[ab]*+", "(?>(?:#{bit[]}(?>#{bit[]}))*)"]) }
+    turn = -> { Array.new(2 + @r.rand(3)) { @r.rand(2) == 0 ? atom[] : bit[] }.join }
+    loops = "(?:#{Array.new(1 + @r.rand(3)) { turn[] }.join('|')})#{pick(%w[* * + *? {2,}])}"
+    loops = "(?:#{loops}#{pick(['', 'a', 'b?', 'c?'])})#{pick(%w[* + *?])}" if @r.rand(2) == 0
+    pick(['', '', 'a*', '[ab]*', '\\A']) + loops + pick(['c', '\\z', 'b\\z', 'cb?', 'ab\\z', '(?<=b)c', '\\b', ''])
   end
   def pattern0 = cat(3) + (@r.rand(3) == 0 ? pick(['\z', '$', 'c\z', '\K' + ch]) : '')
   def text(long) = (a = pick([%w[a b], %w[a b c], ['a', 'b', 'c', "\n"], %w[a a a b]]); Array.new(long ? @r.rand(20..70) : @r.rand(1..11)) { pick(a) }.join)

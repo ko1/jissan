@@ -837,6 +837,21 @@ fn signals_from_outside() {
     }
 }
 
+/// Matches that CRuby has wrong (docs/regexp.md 5; add84 to add86 of the trials directory named there), so not in tests/rb.
+#[test]
+fn regexps_not_as_cruby() {
+    let prog = r#"
+        m = /((?:a|b|c|d|e|f|g|h|i|j|k)?|-){2}a/.match("a")
+        p m.byteoffset(1), m[1]
+        p(/(?:(x??)c?){3,40}?-/.match("abbbbbc-")&.byteoffset(0))
+        p(/\A[ab]*(?=(?:a?(?:d|)|b)*c)abababc/.match("abababc")&.byteoffset(0))
+    "#;
+    for env in [&[][..], &[("GARUBY_RE_MEMO", "1")], &[("GARUBY_RE_MEMO", "0")]] {
+        let (out, err, ok) = garuby_env(&["-e", prog], env);
+        assert!(ok && out == "[0, 0]\n\"\"\n[7, 8]\n[0, 7]\n", "{env:?}: {out}{err}");
+    }
+}
+
 /// How the process ends: (program, stdout, exit code or none, signal or none), as CRuby.
 #[test]
 fn ends_by_signals() {

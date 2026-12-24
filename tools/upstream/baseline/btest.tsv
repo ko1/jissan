@@ -11,11 +11,11 @@ eval	49	4	45	45
 exception	34	2	32	32
 fiber	7	1	6	6
 finalizer	2	1	1	1
-flip	1	1	0	0
+flip	1	0	1	1
 flow	65	0	65	65
 fork	5	4	1	1
 gc	3	0	3	3
-insns	391	197	194	194
+insns	391	196	195	195
 io	18	3	15	15
 jump	29	0	29	29
 literal	205	1	204	204

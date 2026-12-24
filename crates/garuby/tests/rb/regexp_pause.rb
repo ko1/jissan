@@ -39,3 +39,13 @@ begin
 rescue Regexp::TimeoutError => e
   p e.message
 end
+# A match that never fails on its way stops between two steps, not at a failure: it must go on from there.
+trap(:USR1) { hits += 1; GC.start }
+long = "ab," * 100_000
+[/\A(?:\w+,)*\z/, /\A(?:ab,|c)*\z/, /\A(?:(?=\w*,)\w*,){3,}\z/].each do |r|
+  before = hits
+  from[0.02]
+  all = []
+  all << (long =~ r) while hits == before
+  p all.uniq
+end

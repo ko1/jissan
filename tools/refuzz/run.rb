@@ -41,7 +41,8 @@ File.open("#{o['out']}/diff.txt", 'w') do |f|
       if ys.values.all? { |y| y[s] == x[s] }
         same += 1
         errors += 1 if x[s] =~ /RegexpError:/
-      elsif x[s] =~ /ENDED|TIMEOUT/
+      elsif x[s] =~ /ENDED|TIMEOUT/ || memo && ys.values.all? { |y| y[s] == x[s] || y[s] =~ /TIMEOUT/ }
+        # (the patterns of memo.rb are at the edge of its time limit: which side of it depends on the load)
         skipped += 1
       elsif known.any? { |k| k.match?(x[s].to_s) }
         skipped += 1
