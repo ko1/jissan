@@ -1,0 +1,30 @@
+builtin: ["abc", "xyc", [false, true], [true, false], [2, 2], "ab", "[ab]", "[12]", "[y]"]
+builtin hooks: ["ab", "sub", "iv", [1], {1 => 2}, [1], 1..2] []
+initialize_copy: ["ab", "sub", "iv", [1], {1 => 2}, [1], 1..2] [[:copy, Sub], [:copy, String], [:copy, Iv]]
+initialize_copy removed: ["ab", "sub", "iv", [1], {1 => 2}, [1], 1..2] []
+initialize_dup: ["ab", "sub", "iv", [1], {1 => 2}, [1], 1..2] [[:dup, Sub], [:dup, String], [:dup, Iv]]
+initialize_dup removed: ["ab", "sub", "iv", [1], {1 => 2}, [1], 1..2] []
++: ["plus(ab,c)", "xyc", [false, true], [true, false], [2, 2], "ab", "[ab]", "[12]", "[y]"]
++ again: ["abc", "xyc", [false, true], [true, false], [2, 2], "ab", "[ab]", "[12]", "[y]"]
+<<: ["abc", "xy!c", [false, true], [true, false], [2, 2], "ab", "[ab]", "[12]", "[y]"]
+<< again: ["abc", "xyc", [false, true], [true, false], [2, 2], "ab", "[ab]", "[12]", "[y]"]
+==: [false, true, true, false]
+[true, false]
+[false, true]
+size: ["abc", "xyc", [false, true], [true, false], [1002, 2], "ab", "[ab]", "[12]", "[y]"]
+Integer#to_s: ["abc", "xyc", [false, true], [true, false], [2, 2], "ab", "[ab]", "[int12]", "[y]"]
+String#to_s: ["abc", "xyc", [false, true], [true, false], [2, 2], "ab", "[ab]", "[12]", "[y]"]
+again: ["abc", "xyc", [false, true], [true, false], [2, 2], "ab", "[ab]", "[12]", "[y]"]
+prepended: [[:loud, "abc"], "xycc", [false, true], [true, false], [2, 2], "ab", "[ab]", "[12]", "[y]"]
+"single"
+:shifted
+[:same, false]
+"one"
+"[one]"
+[:loud, "xone"]
+[true, false]
+"xoneone"
+[:loud, "ab"]
+"abb"
+[:loud, "ab"]
+[:loud, [:+, ["b"]]]

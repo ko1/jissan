@@ -857,6 +857,9 @@ impl<'p> Vm<'p> {
                 self.heap.array_push(r, x);
                 return r.raw();
             }
+            if self.append_string(r, x) {
+                return r.raw();
+            }
         } else if r.both_fixnum(x) && self.redefined[BinaryOp::Ltlt as usize] & INTEGER_FLAG == 0 && let Some(v) = r.fix_shl(x) {
             return v.raw();
         }
@@ -1708,6 +1711,14 @@ impl<'p> Vm<'p> {
             _ => SAW_OTHER,
         };
         self.jit_record(site, saw);
+    }
+
+    /// `jit_profile` of an op on two Strings that `opt_str` did without its send.
+    #[inline(always)]
+    pub(crate) fn jit_saw_other(&mut self, op: Op) {
+        if let Some(site) = op.binary_site() {
+            self.jit_record(site, crate::jit::SAW_OTHER);
+        }
     }
 
     /// `jit_profile` of a Fixnum and a flonum (or two flonums, for an operator that is not

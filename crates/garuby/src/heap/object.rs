@@ -272,6 +272,53 @@ pub(super) fn copy_words(from: usize, to: usize, n: usize) {
     unsafe { std::ptr::copy_nonoverlapping(std::ptr::with_exposed_provenance::<u64>(from), std::ptr::with_exposed_provenance_mut::<u64>(to), n) }
 }
 
+/// Copies `n` bytes between places that do not overlap (one String's to another's).  Up to 16
+/// without the call of `memcpy`: two loads and stores, which overlap in the middle.
+#[inline(always)]
+fn copy_bytes(from: usize, to: usize, n: usize) {
+    macro_rules! ends {
+        ($k:literal) => {{
+            let (a, b) = (rd::<[u8; $k]>(from), rd::<[u8; $k]>(from + n - $k));
+            wr(to, a);
+            wr(to + n - $k, b);
+        }};
+    }
+    match n {
+        0 => {}
+        1 => wr(to, rd::<u8>(from)),
+        2..=3 => ends!(2),
+        4..=7 => ends!(4),
+        8..=16 => ends!(8),
+        _ => slice_mut::<u8>(to, n).copy_from_slice(slice(from, n)),
+    }
+}
+
+/// What `Heap::new_string_filled` hands out: where the next byte of the new String goes.
+pub struct Filler<'h> {
+    heap: &'h Heap,
+    to: usize,
+    end: usize,
+}
+
+impl Filler<'_> {
+    #[inline(always)]
+    fn put(&mut self, from: usize, n: usize) {
+        assert!(n <= self.end - self.to, "a new String has no room for {n} bytes");
+        copy_bytes(from, self.to, n);
+        self.to += n;
+    }
+
+    /// The bytes of the String `v`.
+    #[inline(always)]
+    pub fn string(&mut self, v: Value) {
+        let a = self.heap.expect(v, Kind::String);
+        self.put(rd(a + INDEXED_PTR), Heap::len_at(a));
+    }
+
+    #[inline(always)]
+    pub fn bytes(&mut self, b: &[u8]) { self.put(b.as_ptr().expose_provenance(), b.len()) }
+}
+
 /// The capacity in words of the block whose payload is at `p`.
 #[inline]
 pub(super) fn block_cap(p: usize) -> usize {
@@ -659,6 +706,7 @@ impl Heap {
         Value::from_addr(p)
     }
 
+    #[inline]
     pub fn new_string_with_capacity(&mut self, class: ClassId, cap: usize) -> Value { Value::from_addr(self.new_indexed(class, Kind::String, Kind::Bytes, cap.div_ceil(8), 0)) }
 
     /// An environment of `vars` variables, all nil.
@@ -908,13 +956,24 @@ impl Heap {
             let (p, cap) = Self::slots_at(t);
             copy_words(Self::slots_at(f).0, p, n);
             slice_mut::<Value>(p + n * 8, cap - n).fill(Value::NIL);
-        } else if let Some(s) = self.side.get(&f).cloned() {
+        } else if !self.side.is_empty() {
+            self.copy_side(f, t);
+        }
+        wr(t + OFF_SHAPE, rd::<u32>(f + OFF_SHAPE) & !(SHAPE_FROZEN | SHAPE_PLACE) | rd::<u32>(t + OFF_SHAPE) & SHAPE_PLACE);
+    }
+
+    /// Has `v`, an object that is not plain, instance variables?
+    #[inline]
+    pub fn has_side(&self, v: Value) -> bool { !self.side.is_empty() && self.side.contains_key(&self.obj(v)) }
+
+    #[inline(never)]
+    fn copy_side(&mut self, f: usize, t: usize) {
+        if let Some(s) = self.side.get(&f).cloned() {
             self.charge(s.capacity() * 8);
             self.side.insert(t, s);
         } else {
             self.side.remove(&t);
         }
-        wr(t + OFF_SHAPE, rd::<u32>(f + OFF_SHAPE) & !(SHAPE_FROZEN | SHAPE_PLACE) | rd::<u32>(t + OFF_SHAPE) & SHAPE_PLACE);
     }
 
     /// Makes room for `cap` slots: past what the object has, they move to a block and the
@@ -1155,6 +1214,51 @@ impl Heap {
         }
         slice_mut::<u8>(rd::<usize>(a + INDEXED_PTR) + len, bytes.len()).copy_from_slice(bytes);
         wr(a + INDEXED_LEN, Value::from_len(len + bytes.len()));
+    }
+
+    /// `to << from`, both Strings (`from` may be `to`).  Not a GC point, as `string_extend`.
+    #[inline]
+    pub fn string_append(&mut self, to: Value, from: Value) {
+        let (t, f) = (self.expect(to, Kind::String), self.expect(from, Kind::String));
+        let (n, k) = (Self::len_at(t), Self::len_at(f));
+        if n + k > block_cap(rd(t + INDEXED_PTR)) * 8 {
+            return self.string_append_growing(to, from);
+        }
+        copy_bytes(rd(f + INDEXED_PTR), rd::<usize>(t + INDEXED_PTR) + n, k);
+        wr(t + INDEXED_LEN, Value::from_len(n + k));
+    }
+
+    /// `string_append` past the capacity.  Not in it: the call costs the others their registers.
+    #[inline(never)]
+    fn string_append_growing(&mut self, to: Value, from: Value) {
+        let (t, k) = (to.addr(), self.string(from).map_or(0, <[u8]>::len));
+        let n = Self::len_at(t);
+        self.grow(t, Kind::Bytes, n.div_ceil(8), (n + k).div_ceil(8));
+        // (`from`'s block is read after the growth, which moves it if it is `to`'s)
+        self.string_append(to, from);
+    }
+
+    /// A String of `class` with `n` bytes, which `fill` gives in order (all of them, or it is
+    /// a panic): pieces of the program's and of other Strings of the heap, without a buffer.
+    #[inline(always)]
+    pub fn new_string_filled(&mut self, class: ClassId, n: usize, fill: impl FnOnce(&mut Filler)) -> Value {
+        let p = self.new_indexed(class, Kind::String, Kind::Bytes, n.div_ceil(8), n);
+        let to: usize = rd(p + INDEXED_PTR);
+        let mut f = Filler { heap: self, to, end: to + n };
+        fill(&mut f);
+        assert!(f.to == f.end, "a new String is short of {} bytes", f.end - f.to);
+        Value::from_addr(p)
+    }
+
+    /// A String of `class` with the bytes `start..end` of String `v`.
+    #[inline]
+    pub fn new_string_part(&mut self, class: ClassId, v: Value, start: usize, end: usize) -> Value {
+        let f = self.expect(v, Kind::String);
+        assert!(start <= end && end <= Self::len_at(f), "the bytes {start}..{end} of a String of {}", Self::len_at(f));
+        let n = end - start;
+        let p = self.new_indexed(class, Kind::String, Kind::Bytes, n.div_ceil(8), n);
+        copy_bytes(rd::<usize>(f + INDEXED_PTR) + start, rd(p + INDEXED_PTR), n);
+        Value::from_addr(p)
     }
 
     pub fn string_truncate(&mut self, v: Value, n: usize) {

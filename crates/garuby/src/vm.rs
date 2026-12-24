@@ -4190,6 +4190,13 @@ impl<'p> Vm<'p> {
         method
     }
 
+    /// Are `initialize_dup` and `initialize_copy` of `class` Kernel's (which change nothing)?
+    #[inline]
+    pub(crate) fn copies_plainly(&mut self, class: ClassId) -> bool {
+        use crate::insn::{INITIALIZE_COPY, INITIALIZE_DUP};
+        [INITIALIZE_DUP, INITIALIZE_COPY].iter().all(|&h| matches!(self.send_lookup(class, h), Some(Method::Builtin(_, _, ClassId::KERNEL, m)) if m == h))
+    }
+
     /// Is `m` the builtin `send` / `__send__`?
     #[inline]
     fn is_send(&self, m: Method) -> bool {
@@ -5124,7 +5131,47 @@ impl<'p> Vm<'p> {
         self.other_op(code, base, top, pc)
     }
 
-    /// `opt_ltlt` on an Array (the builtin's push); the others go to `opt_send`.  Not in `run`:
+    /// `r << x` of two Strings (`x` of any class of Strings), if `r` is no subclass's nor
+    /// frozen and `String#<<` is the builtin.  Not a GC point.
+    #[inline(always)]
+    pub(crate) fn append_string(&mut self, r: Value, x: Value) -> bool {
+        let done = self.heap.class(r) == ClassId::STRING
+            && self.redefined[BinaryOp::Ltlt as usize] & STRING_FLAG == 0
+            && !crate::shape::is_frozen(self.heap.shape(r))
+            && self.heap.string(x).is_some();
+        if done {
+            self.heap.string_append(r, x);
+        }
+        done
+    }
+
+    /// `opt_plus`, `opt_eq` and `opt_neq` of two Strings, the receiver of the class String
+    /// itself, whose builtin is not redefined; the others go to `opt_send`.
+    #[inline(never)]
+    fn opt_str(&mut self, op: Op, base: usize, top: usize) -> Result<bool> {
+        let (Op::OptPlus(d, a, b, _) | Op::OptEq(d, a, b, _) | Op::OptNeq(d, a, b, _)) = op else { unreachable!("no String case") };
+        let (r, x) = (self.ec.regs[base + a as usize], self.ec.regs[base + b as usize]);
+        let bop = op.binary_op().expect("a binary op");
+        if r.is_object()
+            && self.heap.class(r) == ClassId::STRING
+            && self.redefined[bop as usize] & STRING_FLAG == 0
+            && let (Some(s), Some(t)) = (self.heap.string(r), self.heap.string(x))
+        {
+            let v = match bop {
+                BinaryOp::Plus => self.new_string_sum(r, x),
+                BinaryOp::Eq => Value::bool(s == t),
+                _ => Value::bool(s != t),
+            };
+            if self.jit.opts.on {
+                self.jit_saw_other(op);
+            }
+            self.ec.regs[base + d as usize] = v;
+            return Ok(false);
+        }
+        self.opt_send(op, base, top)
+    }
+
+    /// `opt_ltlt` on an Array (the builtin's push) and on a String; the others go to `opt_send`.  Not in `run`:
     /// a push may call the allocator.  Not through `other_op`: its prologue and dispatch cost a
     /// push about 100 instructions (Optcarrot ~14M a run).
     #[inline(never)]
@@ -5135,6 +5182,10 @@ impl<'p> Vm<'p> {
             let x = self.ec.regs[base + b as usize];
             if self.heap.class(r) == ClassId::ARRAY && !crate::shape::is_frozen(self.heap.shape(r)) {
                 self.heap.array_push(r, x);
+                self.ec.regs[base + d as usize] = r;
+                return Ok(false);
+            }
+            if self.append_string(r, x) {
                 self.ec.regs[base + d as usize] = r;
                 return Ok(false);
             }
@@ -5166,7 +5217,13 @@ impl<'p> Vm<'p> {
         let (d, v) = match op {
             // A flonum receiver, or a flonum to a Fixnum: `opt_float` first.  A fused op's `Branch` is the next op.
             Op::OptPlus(_, a, b, _) | Op::OptMinus(_, a, b, _) | Op::OptMult(_, a, b, _) | Op::OptDiv(_, a, b, _) | Op::OptLt(_, a, b, _) | Op::OptLe(_, a, b, _) | Op::OptGt(_, a, b, _) | Op::OptGe(_, a, b, _) => {
-                return if reg!(a).is_flonum() || reg!(a).is_fixnum() && reg!(b).is_flonum() { self.opt_float(op, base, top) } else { self.opt_send(op, base, top) };
+                return if reg!(a).is_flonum() || reg!(a).is_fixnum() && reg!(b).is_flonum() {
+                    self.opt_float(op, base, top)
+                } else if let Op::OptPlus(..) = op {
+                    self.opt_str(op, base, top)
+                } else {
+                    self.opt_send(op, base, top)
+                };
             }
             Op::OptLtBranch(_, a, b, _) | Op::OptLeBranch(_, a, b, _) | Op::OptGtBranch(_, a, b, _) | Op::OptGeBranch(_, a, b, _) => {
                 return if reg!(a).is_flonum() || reg!(a).is_fixnum() && reg!(b).is_flonum() { self.opt_float(op.unfused(), base, top) } else { self.opt_send(op.unfused(), base, top) };
@@ -5178,8 +5235,10 @@ impl<'p> Vm<'p> {
                 return if reg!(a).is_flonum() { self.opt_float(op.unfused(), base, top) } else { self.opt_send(op.unfused(), base, top) };
             }
             // `==` and `!=` have no Float case: the test of the operands here would cost every other `==` 18 instructions.
-            Op::OptEq(..) | Op::OptNeq(..) | Op::OptEqImm(..) | Op::OptNeqImm(..) | Op::OptAndImm(..) | Op::OptOrImm(..) | Op::OptModImm(..) | Op::OptMod(..) | Op::OptAnd(..) | Op::OptOr(..) | Op::OptGtgt(..) => return self.opt_send(op, base, top),
-            Op::OptEqBranch(..) | Op::OptNeqBranch(..) | Op::OptEqImmBranch(..) | Op::OptNeqImmBranch(..) => return self.opt_send(op.unfused(), base, top),
+            Op::OptEq(..) | Op::OptNeq(..) => return self.opt_str(op, base, top),
+            Op::OptEqImm(..) | Op::OptNeqImm(..) | Op::OptAndImm(..) | Op::OptOrImm(..) | Op::OptModImm(..) | Op::OptMod(..) | Op::OptAnd(..) | Op::OptOr(..) | Op::OptGtgt(..) => return self.opt_send(op, base, top),
+            Op::OptEqBranch(..) | Op::OptNeqBranch(..) => return self.opt_str(op.unfused(), base, top),
+            Op::OptEqImmBranch(..) | Op::OptNeqImmBranch(..) => return self.opt_send(op.unfused(), base, top),
             Op::OptEqq(d, a, b, s) => {
                 let (r, x) = (reg!(a), reg!(b));
                 match self.eqq(r, x, s.get()) {
@@ -5358,26 +5417,39 @@ impl<'p> Vm<'p> {
             Op::ConcatStrings(d, start, len, t) => {
                 let parts = &pool[start as usize..(start + len.get()) as usize];
                 let mut lits = self.strings[t as usize];
-                let mut bytes = Vec::with_capacity(lits.len() + 16 * parts.len());
-                let mut lit = |bytes: &mut Vec<u8>| {
-                    let (n, rest) = lits.split_first_chunk::<4>().expect("a template");
-                    let (l, rest) = rest.split_at(u32::from_le_bytes(*n) as usize);
-                    bytes.extend_from_slice(l);
-                    lits = rest;
-                };
-                lit(&mut bytes);
+                // The template is a length (4 bytes) and the bytes before, between and after the parts.
+                let mut len = lits.len() - 4 * (parts.len() + 1);
                 for a in parts {
-                    bytes.extend_from_slice(self.heap.string(reg!(a.0)).expect("a part of an interpolation that is not a String"));
-                    lit(&mut bytes);
+                    len += self.heap.string(reg!(a.0)).expect("a part of an interpolation that is not a String").len();
                 }
-                (d, self.new_string(bytes))
+                // The parts are read after the collection, if there is one: they are in registers.
+                if self.heap.due(Heap::string_bytes(len)) {
+                    self.collect(ClassId::STRING, &mut ());
+                }
+                let regs = &self.ec.regs;
+                let s = self.heap.new_string_filled(ClassId::STRING, len, |f| {
+                    let mut lit = |f: &mut crate::heap::Filler| {
+                        let (n, rest) = lits.split_first_chunk::<4>().expect("a template");
+                        let (l, rest) = rest.split_at(u32::from_le_bytes(*n) as usize);
+                        if !l.is_empty() {
+                            f.bytes(l);
+                        }
+                        lits = rest;
+                    };
+                    lit(f);
+                    for a in parts {
+                        f.string(regs[base + a.index()]);
+                        lit(f);
+                    }
+                });
+                (d, s)
             }
             Op::ToS(d, v) => {
                 let x = reg!(v);
                 if self.string_bytes(x).is_some() {
                     (d, x)
-                } else if let Some(b) = self.to_s_fast(x) {
-                    (d, self.new_string(b))
+                } else if let Some(s) = self.to_s_fast(x) {
+                    (d, s)
                 } else {
                     let s = self.send(x, crate::insn::TO_S, &[], top)?;
                     if self.string_bytes(s).is_some() { (d, s) } else { (d, self.new_string(self.any_to_s(reg!(v)).into_bytes())) }
@@ -5726,12 +5798,14 @@ impl<'p> Vm<'p> {
         self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false)
     }
 
-    /// The bytes of `x.to_s` for a Fixnum, flonum, Symbol, nil, true or false whose class's
-    /// builtin `to_s` is not redefined (CRuby's vm_objtostring), without its call.
-    fn to_s_fast(&self, x: Value) -> Option<Vec<u8>> {
+    /// `x.to_s` for a Fixnum, flonum, Symbol, nil, true or false whose class's builtin `to_s`
+    /// is not redefined (CRuby's vm_objtostring), without its call.
+    fn to_s_fast(&mut self, x: Value) -> Option<Value> {
         let redefined = self.redefined[BOP_TO_S];
+        if x.is_fixnum() {
+            return (redefined & INTEGER_FLAG == 0).then(|| self.new_decimal(x.as_fixnum()));
+        }
         let (flag, b) = match x.kind() {
-            _ if x.is_fixnum() => (INTEGER_FLAG, x.as_fixnum().to_string().into_bytes()),
             _ if x.is_flonum() => (FLOAT_FLAG, crate::float::to_s(x.as_flonum()).into_bytes()),
             Kind::Symbol(s) => (bop_flag(ClassId::SYMBOL), s.name().into_bytes()),
             _ if x == Value::NIL => (bop_flag(ClassId::NIL_CLASS), Vec::new()),
@@ -5739,7 +5813,25 @@ impl<'p> Vm<'p> {
             _ if x == Value::FALSE => (bop_flag(ClassId::FALSE_CLASS), b"false".to_vec()),
             _ => return None,
         };
-        (redefined & flag == 0).then_some(b)
+        (redefined & flag == 0).then(|| self.new_string(b))
+    }
+
+    /// A String with the decimal digits of `n`.
+    pub(crate) fn new_decimal(&mut self, n: i64) -> Value {
+        // From the end: 19 digits and the sign at most.
+        let (mut buf, mut i, mut m) = ([0u8; 20], 20, n.unsigned_abs());
+        while m >= 10 {
+            i -= 1;
+            buf[i] = b'0' + (m % 10) as u8;
+            m /= 10;
+        }
+        i -= 1;
+        buf[i] = b'0' + m as u8;
+        if n < 0 {
+            i -= 1;
+            buf[i] = b'-';
+        }
+        self.new_string_from(ClassId::STRING, &buf[i..])
     }
 
     /// `opt_block_given`: the frame's block, without a call while it is the builtin's.
@@ -5791,6 +5883,40 @@ impl<'p> Vm<'p> {
             self.collect(class, &mut ());
         }
         self.heap.new_string(class, bytes)
+    }
+
+    /// `a + b` of two Strings.
+    #[inline]
+    pub(crate) fn new_string_sum(&mut self, a: Value, b: Value) -> Value {
+        let len = |s: Value| self.heap.string(s).expect("a String").len();
+        let n = len(a) + len(b);
+        let mut v = [a, b];
+        if self.heap.due(Heap::string_bytes(n)) {
+            self.collect(ClassId::STRING, &mut v);
+        }
+        self.heap.new_string_filled(ClassId::STRING, n, |f| {
+            f.string(v[0]);
+            f.string(v[1]);
+        })
+    }
+
+    /// An empty String with room for `n` bytes.
+    #[inline]
+    pub(crate) fn new_string_with_capacity(&mut self, n: usize) -> Value {
+        if self.heap.due(Heap::string_bytes(n)) {
+            self.collect(ClassId::STRING, &mut ());
+        }
+        self.heap.new_string_with_capacity(ClassId::STRING, n)
+    }
+
+    /// A String of `class` with the bytes `start..end` of the String `s`.
+    #[inline]
+    pub(crate) fn new_string_part(&mut self, class: ClassId, s: Value, start: usize, end: usize) -> Value {
+        let mut v = [s];
+        if self.heap.due(Heap::string_bytes(end - start)) {
+            self.collect(class, &mut v);
+        }
+        self.heap.new_string_part(class, v[0], start, end)
     }
 
     #[inline]
