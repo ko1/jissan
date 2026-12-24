@@ -1580,6 +1580,7 @@ class Fiber
     class << self
       alias_method :__new_plain, :new
       def new(storage: true, **kw, &blk)
+        raise ArgumentError, "tried to create Proc object without a block" unless blk
         parent = Fiber.current.instance_variable_get(:@__storage)
         st = storage == true ? (parent && parent.dup) : storage
         return __new_plain(**kw, &blk) unless st && !st.empty?
@@ -1620,8 +1621,9 @@ module Process
                   CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID: 2}.freeze
 
   def self.clock_getres(id, unit = :float_second)
+    orig = id
     id = CLOCK_SYMS__[id] if id.is_a?(Symbol)
-    raise Errno::EINVAL, "clock_getres(#{id.inspect})" unless id.is_a?(Integer) && id >= 0 && id <= 7
+    raise Errno::EINVAL, "clock_getres(#{orig.inspect})" unless id.is_a?(Integer) && id >= 0 && id <= 7
     ns = id == 2 || id == 3 ? 1 : 1
     case unit
     when :float_second then ns / 1_000_000_000.0
