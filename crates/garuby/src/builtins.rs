@@ -811,7 +811,7 @@ fn classes(vm: &mut Vm) {
             }
             let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
             match vm.methods.get(&(c, name)) {
-                Some(Method::Undef | Method::ZSuper) | None => return err(ClassId::NAME_ERROR, format!("method '{}' not defined in {}", name.name(), vm.class_name(c))),
+                Some(Method::Undef | Method::ZSuper) | None => return err(ClassId::NAME_ERROR, format!("method '{}' not defined in {}", name.name(), vm.class_label(c))),
                 Some(_) => {
                     vm.methods.remove(&(c, name));
                     vm.visibility.remove(&(c, name));

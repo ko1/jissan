@@ -390,6 +390,9 @@ impl<'p> Vm<'p> {
     /// refinement refines, Object for a module.
     pub(super) fn lookup_from(&self, c: ClassId, mid: Sym) -> Option<(Method, Visibility, ClassId)> {
         let k = self.refined_class(c);
+        if k.is_some() && matches!(self.methods.get(&(c, mid)), Some(Method::Undef)) {
+            return None;
+        }
         let found = self.lookup_entry(c, mid).or_else(|| self.lookup_entry(k?, mid));
         found.or_else(|| if self.classes[k.unwrap_or(c).0 as usize].is_module { self.lookup_entry(ClassId::OBJECT, mid) } else { None })
     }

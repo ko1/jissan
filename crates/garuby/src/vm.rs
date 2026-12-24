@@ -2758,7 +2758,7 @@ impl<'p> Vm<'p> {
         if self.lookup(c, mid).is_none() {
             self.load_ext_for(mid, top)?;
         }
-        if self.lookup(c, mid).is_none() && self.refined_class(c).is_none_or(|k| self.lookup(k, mid).is_none()) {
+        if self.lookup(c, mid).is_none() && (self.refined_class(c).is_none() || self.lookup_from(c, mid).is_none()) {
             let what = if self.classes[c.0 as usize].is_module { "module" } else { "class" };
             return err_named(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), self.class_label(c)), mid, Value::class(c));
         }
