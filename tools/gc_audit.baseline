@@ -487,7 +487,7 @@
 1 method.rs define: `d` new_method
 1 method.rs define: `main_class` method_body
 1 method.rs define: `mid` define_method_from_builtin
-2 method.rs define: `mid` load_late_for
+2 method.rs define: `mid` load_ext_for
 2 method.rs define: `mid` method_added
 2 method.rs define: `r` new_array
 1 method.rs define: `unbound` new_method
@@ -581,7 +581,6 @@
 1 structs.rs load_enumx: `n` new_float
 1 structs.rs struct_build: `c` new_array
 1 structs.rs stub_run: `args` call_kw
-1 structs.rs stub_run: `direct` load
 1 structs.rs stub_run: `recv` call_kw
 1 structs.rs xsh: `pid` new_string
 1 structs.rs xsh: `raw` new_string
