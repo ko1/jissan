@@ -1,0 +1,13 @@
+[1, [:using, 2], [2, 2], 3, nil]
+[:myusing, 5]
+"66"
+[[:myusing, 3], 45, 2]
+[0, 2, 6]
+:db1
+"Uusing"
+"I"
+3
+6
+1
+["in 'block in <main>'", "in 'Object#refine'", "in '<main>'"]
+"v1"

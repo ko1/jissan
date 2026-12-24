@@ -11,12 +11,13 @@
 //! a block are instructions that leave through the handlers like an exception, so `ensure`
 //! clauses run on the way and `rescue` clauses do not take them.
 
-use crate::code::{SendSite, SiteBlock, Tables, UnitCode, lower, unit_code};
-use crate::insn::{BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, Sym, intern};
+use crate::enc::{Enc, Tag};
+use crate::code::{SendSite, SiteBlock, SiteForm, Tables, UnitCode, lower, unit_code};
+use crate::insn::{ASET, BLOCK_GIVEN, BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, LENGTH, NOT, SIZE, Sym, intern};
 use crate::prism::{Cst, ParseResult};
 use crate::prism_ast::{self as pa, Kind, Node};
 use crate::value::{ClassId, Value as V};
-use bassan::{Block, Builder, Func, Inst, Value, Var};
+use bassan::{ArgList, Block, Builder, Func, Inst, Term, Value, Var};
 use std::collections::{HashMap, HashSet};
 
 /// What the interpreter needs to know of a function besides its code.
@@ -116,11 +117,14 @@ pub struct Unit {
     pub nivcs: u32,
     /// The bytes of the string literals new in this unit (`new_string`, `first_string + i`).
     pub first_string: u32,
-    pub strings: Vec<Vec<u8>>,
+    pub strings: Vec<(Vec<u8>, Tag)>,
     /// Of each `def`'s function: its parameters as `Method#inspect` shows them, and its line.
     pub sigs: HashMap<u32, (String, u32)>,
     /// Of each function but the prelude's: its locals, for `binding` (docs/eval.md 3.1).
     pub scopes: HashMap<u32, ScopeInfo>,
+    /// The functions rewritten by `refine_func` (docs/refinements.md), and whether each calls
+    /// `using` itself.
+    pub refined: Vec<(FuncId, bool)>,
 }
 
 /// Where a local variable of a function lives: the slot of its own environment, or a register.
@@ -132,7 +136,7 @@ pub enum Slot {
 
 /// A function's locals for `binding` and `eval` (docs/eval.md 3.1): a side table, not `FuncInfo`,
 /// which the call path reads.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ScopeInfo {
     /// The function around a block; None for a method, class body or top level.
     pub parent: Option<FuncId>,
@@ -179,7 +183,7 @@ pub struct CompileState {
     nsites: u32,
     nclass_defs: u32,
     nivcs: u32,
-    strings: HashMap<Vec<u8>, u32>,
+    strings: HashMap<(Vec<u8>, u32), u32>,
     /// The lowest native stack address the compiler's recursion may reach (0: unchecked); set
     /// by the caller, as a Fiber's stack is much smaller than the main thread's.
     pub native_floor: usize,
@@ -245,6 +249,161 @@ pub fn compile_unit(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
 /// The top level `statements` has a `BEGIN { }`.
 fn has_begin(statements: &Node) -> bool { matches!(&statements.kind, Kind::StatementsNode { body } if body.iter().any(|s| matches!(s.kind, Kind::PreExecutionNode { .. }))) }
 
+fn has_using_literal(n: &Node) -> bool {
+    match &n.kind {
+        Kind::SymbolNode { unescaped } | Kind::StringNode { unescaped } if unescaped == b"using" => true,
+        _ => n.children().into_iter().any(has_using_literal),
+    }
+}
+
+/// `n` has a call `using(m)` (of self), or one that may be: `send(:using, m)`, `method("using")`, and with
+/// `dynamic` (the file has the literal somewhere) `send(name, m)`; in the scope of `n` only, or (`deep`)
+/// in the method, class and module bodies in it too.
+fn names_using(n: &Node, pr: &ParseResult, deep: bool, dynamic: bool) -> bool {
+    let named = |a: &Option<Box<Node>>| match a.as_deref() {
+        Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) => match arguments.first().map(|a| &a.kind) {
+            Some(Kind::SymbolNode { unescaped } | Kind::StringNode { unescaped }) => unescaped == b"using",
+            Some(_) => dynamic,
+            None => false,
+        },
+        _ => false,
+    };
+    match &n.kind {
+        Kind::DefNode { .. } | Kind::ClassNode { .. } | Kind::ModuleNode { .. } | Kind::SingletonClassNode { .. } if !deep => false,
+        Kind::CallNode { name, receiver, arguments, .. } if pr.constants[*name as usize] == b"using" && one_arg_of_self(receiver, arguments) => true,
+        Kind::CallNode { name, arguments, .. } if matches!(&pr.constants[*name as usize][..], b"send" | b"__send__" | b"public_send" | b"method") && named(arguments) => true,
+        _ => n.children().into_iter().any(|c| names_using(c, pr, deep, dynamic)),
+    }
+}
+
+/// A call without a receiver or with `self`, and with one argument (`using m`, `refine(c) { }`).
+fn one_arg_of_self(receiver: &Option<Box<Node>>, arguments: &Option<Box<Node>>) -> bool {
+    matches!(receiver.as_deref(), None | Some(Node { kind: Kind::SelfNode, .. })) && matches!(arguments.as_deref(), Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) if arguments.len() == 1)
+}
+
+/// Rewrites `f`, a function in a scope with refinements (docs/refinements.md): every call is a
+/// `send` that looks the method up with them (no `opt_*`), the `to_s` of an interpolation too.
+fn refine_func(f: &mut Func<Insn>) {
+    let Func { blocks, pool, num_values, .. } = f;
+    let mut send = |dst, recv, mid, args: &[Value], cache, fcall| {
+        let start = pool.len() as u32;
+        pool.extend_from_slice(args);
+        Insn::Send { dst, recv, mid, args: ArgList { start, len: args.len() as u32 }, cache, vcall: false, fcall, block: BlockArg::None, splat: false, kw: false, refined: true }
+    };
+    let insts = blocks.iter_mut().flat_map(|b| {
+        let last = match &mut b.term {
+            Term::Try { inst, .. } => Some(inst),
+            _ => None,
+        };
+        b.insts.iter_mut().chain(last)
+    });
+    for i in insts {
+        match i {
+            Insn::Send { refined, .. } => *refined = true,
+            Insn::Binary { op, dst, recv, arg, cache, fcall } => *i = send(*dst, *recv, op.sym(), &[*arg], *cache, *fcall),
+            Insn::Aset { recv, idx, val, cache, fcall } => {
+                *num_values += 1;
+                *i = send(Value(*num_values - 1), *recv, ASET, &[*idx, *val], *cache, *fcall);
+            }
+            Insn::Not { dst, recv, cache, fcall } => *i = send(*dst, *recv, NOT, &[], *cache, *fcall),
+            Insn::BlockGiven { dst, recv, cache } => *i = send(*dst, *recv, BLOCK_GIVEN, &[], *cache, true),
+            Insn::Size { dst, recv, cache, length } => *i = send(*dst, *recv, if *length { LENGTH } else { SIZE }, &[], *cache, false),
+            Insn::ToS(dst, v) => *i = Insn::ToSRefined(*dst, *v),
+            _ => {}
+        }
+    }
+}
+
+/// A copy of the function `id` of `u` and of those in it, rewritten by `refine_func`, as a unit of
+/// its own (`Refinement#import_methods`: the methods run with the refinements of the `refine`
+/// block, which their own scope does not have).  Its `main` is the copy.
+pub fn refined_copy(st: &mut CompileState, u: &Unit, id: FuncId, file: u32) -> Unit {
+    let inner = |f: &Func<Insn>| {
+        let mut ids = Vec::new();
+        let mut look = |i: &Insn| match i {
+            Insn::Send { block: BlockArg::Literal(id, _), .. } | Insn::Super { block: BlockArg::Literal(id, _), .. } => ids.push(*id),
+            Insn::NewLambda(_, id, _) | Insn::DefineMethod { func: id, .. } | Insn::DefineSingletonMethod { func: id, .. } | Insn::DefineClass { body: id, .. } | Insn::SingletonClass { body: id, .. } => ids.push(*id),
+            _ => {}
+        };
+        for b in &f.blocks {
+            b.insts.iter().for_each(&mut look);
+            if let Term::Try { inst, .. } = &b.term {
+                look(inst);
+            }
+        }
+        ids
+    };
+    let at = |id: FuncId| (id.0 - u.first_func) as usize;
+    let mut olds = vec![id];
+    let mut i = 0;
+    while i < olds.len() {
+        olds.extend(inner(&u.funcs[at(olds[i])]));
+        i += 1;
+    }
+    let first_func = st.next_func;
+    let new_id = |old: FuncId| olds.iter().position(|&o| o == old).map(|i| FuncId(first_func + i as u32));
+    let first_site = st.nsites;
+    let mut ncaches = first_site;
+    let mut funcs = Vec::new();
+    for &old in &olds {
+        let mut f = u.funcs[at(old)].clone();
+        let mut renumber = |i: &mut Insn| match i {
+            Insn::Send { cache, block, .. } | Insn::Super { cache, block, .. } => {
+                *cache = ncaches;
+                ncaches += 1;
+                if let BlockArg::Literal(id, _) = block {
+                    *id = new_id(*id).expect("a block of the function");
+                }
+            }
+            Insn::Binary { cache, .. } | Insn::Aset { cache, .. } | Insn::Not { cache, .. } | Insn::BlockGiven { cache, .. } | Insn::Size { cache, .. } => {
+                *cache = ncaches;
+                ncaches += 1;
+            }
+            Insn::NewLambda(_, id, _) | Insn::DefineMethod { func: id, .. } | Insn::DefineSingletonMethod { func: id, .. } | Insn::DefineClass { body: id, .. } | Insn::SingletonClass { body: id, .. } => {
+                *id = new_id(*id).expect("a body in the function");
+            }
+            _ => {}
+        };
+        for b in &mut f.blocks {
+            b.insts.iter_mut().for_each(&mut renumber);
+            if let Term::Try { inst, .. } = &mut b.term {
+                renumber(inst);
+            }
+        }
+        refine_func(&mut f);
+        funcs.push(f);
+    }
+    let infos: Vec<FuncInfo> = olds.iter().map(|&o| FuncInfo { file, ..u.infos[at(o)] }).collect();
+    let mut tables = Tables { first_site, sites: vec![None; (ncaches - first_site) as usize], first_class_def: st.nclass_defs, class_defs: Vec::new(), first_ivc: st.nivcs, nivcs: 0 };
+    let mut maps = Vec::new();
+    let (mut scopes, mut sigs) = (HashMap::new(), HashMap::new());
+    let codes = funcs.iter().zip(&infos).zip(&olds).map(|((f, i), old)| {
+        let (code, reg, map) = lower(f, i, &mut tables, st.jit);
+        maps.extend(map);
+        let new = new_id(*old).unwrap().0;
+        if let Some(s) = u.scopes.get(&old.0) {
+            let mut s = s.clone();
+            s.parent = s.parent.map(|p| new_id(p).unwrap_or(p));
+            // (the value of the `new_env`, as `finish`)
+            s.env_reg = s.env_reg.and_then(|_| f.blocks[0].insts.iter().find_map(|i| if let Insn::NewEnv(d, ..) = i { Some(reg[d.index()]) } else { None }));
+            scopes.insert(new, s);
+        }
+        if let Some(s) = u.sigs.get(&old.0) {
+            sigs.insert(new, s.clone());
+        }
+        unit_code(code)
+    }).collect();
+    st.next_func = first_func + funcs.len() as u32;
+    st.nsites = ncaches;
+    st.nclass_defs += tables.class_defs.len() as u32;
+    st.nivcs += tables.nivcs;
+    let unused = SendSite { mid: Sym(0), args: Default::default(), form: SiteForm::Call, fcall: false, block: SiteBlock::None, splat: false, kw: false };
+    let sites = tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect();
+    let refined = olds.iter().map(|&o| (new_id(o).unwrap(), u.refined.contains(&(o, true)))).collect();
+    let main = FuncId(first_func);
+    Unit { file, path: u.path.clone(), main, first_func, funcs, maps, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string: st.strings.len() as u32, strings: Vec::new(), sigs, scopes, refined }
+}
+
 /// The scopes around the code of an `eval` (docs/eval.md 3.3).
 pub struct EvalOuter {
     /// Outermost first: each scope's named locals and whether it has an environment (a step of
@@ -259,6 +418,8 @@ pub struct EvalOuter {
     pub label: String,
     /// The parameters of the method the scopes are in (None: not in a method).
     pub zsuper: Option<Vec<ZsuperParam>>,
+    /// The Binding's lexical scope has refinements (docs/refinements.md).
+    pub refined: bool,
 }
 
 /// The constant of the name `n` of an outer scope in an eval's parse; the anonymous `*` / `**` are
@@ -312,6 +473,7 @@ pub fn compile_eval(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
         c.for_envs.push(false);
         c.eval_regs.push(regs);
     }
+    c.refined = outer.refined;
     c.eval_top = true;
     c.eval_label = outer.label.clone();
     // `super` without arguments passes the method's parameters: by the names of this parse.
@@ -355,7 +517,7 @@ pub fn compile_eval(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
 impl<'a> Compiler<'a> {
     fn new(st: &mut CompileState, pr: &'a ParseResult, file: u32) -> Self {
         let first_func = st.next_func;
-        let mut c = Compiler { pr, file, opt: st.opt, first_func, funcs: Vec::new(), ncaches: st.nsites, native_floor: st.native_floor, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), body_exits: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new(), scopes: HashMap::new(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new(), eval_zsuper: None, toplevel_binding: false, proc_binding: false, internal: file == PRELUDE };
+        let mut c = Compiler { pr, file, opt: st.opt, refined: false, refined_funcs: Vec::new(), using_in_file: false, dynamic_using: false, first_func, funcs: Vec::new(), ncaches: st.nsites, native_floor: st.native_floor, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), enc: Enc::find(pr.encoding.as_bytes()).unwrap_or(Enc::UTF8), method_params: Vec::new(), body_exits: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new(), scopes: HashMap::new(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new(), eval_zsuper: None, toplevel_binding: false, proc_binding: false, internal: file == PRELUDE };
         // The prelude has no `redo`: looking for it there would cost every run.
         c.redo_in_file = file != PRELUDE && any_redo(&pr.root);
         c.flip_flop_in_file = file != PRELUDE && any_flip_flop(&pr.root);
@@ -363,6 +525,10 @@ impl<'a> Compiler<'a> {
             c.marks = pr.constants.iter().enumerate().filter(|(_, b)| MARK_NAMES.contains(&&b[..])).map(|(i, _)| i as Cst).collect();
             // The switches of docs/eval.md 7 questions 3 and 2.
             c.toplevel_binding = file == SCRIPT && (TOPLEVEL_BINDING_ALWAYS || pr.constants.iter().any(|b| b == b"TOPLEVEL_BINDING"));
+            // (`send(name, m)` may be a `using` if the file has the name as a literal)
+            let dynamic = has_using_literal(&pr.root);
+            c.dynamic_using = dynamic;
+            c.using_in_file = names_using(&pr.root, pr, true, dynamic);
             c.proc_binding = PROC_BINDING_ALL_LOCALS && pr.constants.iter().any(|b| b == b"binding");
         }
         c
@@ -372,9 +538,13 @@ impl<'a> Compiler<'a> {
     fn finish(self, st: &mut CompileState, path: &str, main: FuncId, first_string: u32) -> Unit {
         let (file, first_func) = (self.file, self.first_func);
         let c = self;
-        let (funcs, infos): (Vec<Func<Insn>>, Vec<FuncInfo>) = c.funcs.into_iter().map(Option::unwrap).unzip();
+        let (mut funcs, infos): (Vec<Func<Insn>>, Vec<FuncInfo>) = c.funcs.into_iter().map(Option::unwrap).unzip();
         let first_site = st.nsites;
-        let mut tables = Tables { first_site, sites: vec![None; (c.ncaches - first_site) as usize], first_class_def: st.nclass_defs, class_defs: Vec::new(), first_ivc: st.nivcs, nivcs: 0 };
+        let ncaches = c.ncaches;
+        for &(id, _) in &c.refined_funcs {
+            refine_func(&mut funcs[(id.0 - first_func) as usize]);
+        }
+        let mut tables = Tables { first_site, sites: vec![None; (ncaches - first_site) as usize], first_class_def: st.nclass_defs, class_defs: Vec::new(), first_ivc: st.nivcs, nivcs: 0 };
         let mut scopes = c.scopes;
         let mut maps = Vec::new();
         let codes = funcs.iter().zip(&infos).enumerate().map(|(k, (f, i))| {
@@ -387,13 +557,13 @@ impl<'a> Compiler<'a> {
             unit_code(code)
         }).collect();
         st.next_func = first_func + funcs.len() as u32;
-        st.nsites = c.ncaches;
+        st.nsites = ncaches;
         st.nclass_defs += tables.class_defs.len() as u32;
         st.nivcs += tables.nivcs;
         // A send in code that nothing reaches was dropped by the builder: its site stays unused.
-        let unused = SendSite { mid: Sym(0), args: Default::default(), vcall: false, fcall: false, block: SiteBlock::None, splat: false, kw: false };
+        let unused = SendSite { mid: Sym(0), args: Default::default(), form: SiteForm::Call, fcall: false, block: SiteBlock::None, splat: false, kw: false };
         let sites = tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect();
-        Unit { file, path: path.to_string(), main, first_func, funcs, maps, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string, strings: c.new_strings, sigs: c.sigs, scopes }
+        Unit { file, path: path.to_string(), main, first_func, funcs, maps, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string, strings: c.new_strings, sigs: c.sigs, scopes, refined: c.refined_funcs }
     }
 }
 
@@ -415,8 +585,10 @@ struct Compiler<'a> {
     /// depth of a variable.
     for_envs: Vec<bool>,
     /// The index of each string literal of all units so far; those new in this one.
-    strings: HashMap<Vec<u8>, u32>,
-    new_strings: Vec<Vec<u8>>,
+    strings: HashMap<(Vec<u8>, u32), u32>,
+    new_strings: Vec<(Vec<u8>, Tag)>,
+    /// The source's encoding.
+    enc: Enc,
     /// The parameters of the method bodies (and other method scopes) around, innermost last:
     /// what `super` without arguments in a block passes.
     method_params: Vec<Vec<Param<'a>>>,
@@ -452,6 +624,13 @@ struct Compiler<'a> {
     /// `PROC_BINDING_ALL_LOCALS` and the file names `binding`: a function that makes a block keeps
     /// all its locals in its environment.
     proc_binding: bool,
+    /// The code being compiled is in a scope that may have refinements (docs/refinements.md).
+    refined: bool,
+    refined_funcs: Vec<(FuncId, bool)>,
+    /// The file names `using` (looked for in each scope only then).
+    using_in_file: bool,
+    /// The file has a literal `:using` or `"using"`.
+    dynamic_using: bool,
     /// The prelude or an `<internal:...>` source: `|__pv|` / `|__mv|` blocks pack (`FuncInfo::pack`).
     internal: bool,
 }
@@ -708,7 +887,14 @@ impl<'a> Compiler<'a> {
         }
         let parent = if scope == Scope::Block { self.scope_ids.last().copied() } else { None };
         self.scope_ids.push(id);
+        let using = self.using_in_file && body.is_some_and(|n| names_using(n, self.pr, false, self.dynamic_using));
+        let refined = self.refined;
+        self.refined |= using;
+        if self.refined {
+            self.refined_funcs.push((id, using));
+        }
         let r = self.function_body(name, scope, block_level, definee, params, locals, body, eval_top);
+        self.refined = refined;
         self.scope_ids.pop();
         // (Not the prelude's: the names cost every run.)
         let named = if self.file != PRELUDE { self.scope_locals(locals, params) } else { Vec::new() };
@@ -1267,32 +1453,62 @@ impl<'a> Compiler<'a> {
         cx.reraise(exc);
     }
 
-    /// A new String with the bytes of a literal.
-    /// A Regexp literal: `Regexp.new(source, flags)` (regexp_stub.rs; its programs are cached).
-    fn regexp_new(&mut self, cx: &mut Cx, source: Value, prism_flags: u32) -> Value {
-        // prism's IGNORE_CASE 4, EXTENDED 8, MULTI_LINE 16 are Ruby's 1, 2, 4.
-        let flags = cx.lit(V::fixnum(i64::from(prism_flags >> 2 & 7)).unwrap());
+    /// A Regexp literal: `Regexp.new(source, flags)`; `Regexp.__dynamic(pieces, flags)` of an Array of the `pieces` of an interpolation (regexp_stub.rs; its programs are cached).
+    fn regexp_new(&mut self, cx: &mut Cx, source: Value, prism_flags: u32, pieces: bool) -> Value {
+        // prism's IGNORE_CASE 4, EXTENDED 8, MULTI_LINE 16 are Ruby's 1, 2, 4; a `u`, `e` or `s`
+        // is FIXEDENCODING (16), an `n` NOENCODING (32).
+        let fixed = pa::REGULAR_EXPRESSION_FLAGS_UTF_8 | pa::REGULAR_EXPRESSION_FLAGS_EUC_JP | pa::REGULAR_EXPRESSION_FLAGS_WINDOWS_31J;
+        let enc = if prism_flags & fixed != 0 { 16 } else if prism_flags & pa::REGULAR_EXPRESSION_FLAGS_ASCII_8BIT != 0 { 32 } else { 0 };
+        let flags = cx.lit(V::fixnum(i64::from(prism_flags >> 2 & 7) | enc).unwrap());
         let class = cx.lit(V::class(ClassId::REGEXP));
-        self.send(cx, class, intern("new"), &[source, flags], false, false, BlockArg::None)
+        self.send_fc(cx, class, intern(if pieces { "__dynamic" } else { "new" }), &[source, flags], pieces)
     }
 
-    fn string(&mut self, cx: &mut Cx, bytes: &[u8]) -> Value { self.string_lit(cx, bytes, false) }
+    /// The encoding of a Regexp literal's source.
+    fn regexp_enc(&self, flags: u32) -> Enc {
+        let any = |f: u32| flags & f != 0;
+        if any(pa::REGULAR_EXPRESSION_FLAGS_UTF_8) {
+            Enc::UTF8
+        } else if any(pa::REGULAR_EXPRESSION_FLAGS_EUC_JP) {
+            Enc::EUC_JP
+        } else if any(pa::REGULAR_EXPRESSION_FLAGS_WINDOWS_31J) {
+            Enc::WINDOWS_31J
+        } else {
+            self.enc
+        }
+    }
+
+    fn string(&mut self, cx: &mut Cx, bytes: &[u8]) -> Value { self.string_lit(cx, bytes, self.enc, false) }
+
+    /// The encoding of a literal: the source's, or what an escape in it asks for (`\u`: UTF-8).
+    /// The flags of a StringNode, an XStringNode, a SymbolNode and an interpolation are the same bits.
+    fn lit_enc(&self, flags: u32) -> Enc {
+        const _: () = assert!(pa::STRING_FLAGS_FORCED_UTF8_ENCODING == pa::SYMBOL_FLAGS_FORCED_UTF8_ENCODING && pa::STRING_FLAGS_FORCED_BINARY_ENCODING == pa::SYMBOL_FLAGS_FORCED_BINARY_ENCODING);
+        if flags & pa::STRING_FLAGS_FORCED_UTF8_ENCODING != 0 {
+            Enc::UTF8
+        } else if flags & pa::STRING_FLAGS_FORCED_BINARY_ENCODING != 0 {
+            Enc::BINARY
+        } else {
+            self.enc
+        }
+    }
 
     /// `new_string`; `frozen` (`# frozen_string_literal: true`) sets `FROZEN_STRING` in its operand.
-    fn string_lit(&mut self, cx: &mut Cx, bytes: &[u8], frozen: bool) -> Value {
-        let i = self.literal(bytes);
+    fn string_lit(&mut self, cx: &mut Cx, bytes: &[u8], enc: Enc, frozen: bool) -> Value {
+        let i = self.literal(bytes, Tag::new(enc, enc.scan(bytes)));
         let i = if frozen { i | crate::insn::FROZEN_STRING } else { i };
         cx.ins(|d| Insn::NewString(d, i))
     }
 
-    /// The index of the program's literal `bytes`.
-    fn literal(&mut self, bytes: &[u8]) -> u32 {
-        match self.strings.get(bytes) {
+    /// The index of the program's literal `bytes` (or template) with the tag.
+    fn literal(&mut self, bytes: &[u8], tag: Tag) -> u32 {
+        let key = (bytes.to_vec(), tag.0);
+        match self.strings.get(&key) {
             Some(&i) => i,
             None => {
                 let i = self.strings.len() as u32;
-                self.strings.insert(bytes.to_vec(), i);
-                self.new_strings.push(bytes.to_vec());
+                self.strings.insert(key, i);
+                self.new_strings.push((bytes.to_vec(), tag));
                 i
             }
         }
@@ -1837,10 +2053,10 @@ impl<'a> Compiler<'a> {
                     Ok(self.send_fc(cx, s, intern("__float_bits"), &[hi, lo], true))
                 }
             },
-            Kind::StringNode { unescaped } => Ok(self.string_lit(cx, unescaped, n.flags & pa::STRING_FLAGS_FROZEN != 0)),
+            Kind::StringNode { unescaped } => Ok(self.string_lit(cx, unescaped, self.lit_enc(n.flags), n.flags & pa::STRING_FLAGS_FROZEN != 0)),
             // A method call on self, as CRuby: a user-defined Kernel#` is used.
             Kind::XStringNode { unescaped } => {
-                let s = self.string(cx, unescaped);
+                let s = self.string_lit(cx, unescaped, self.lit_enc(n.flags), false);
                 Ok(self.send_fc(cx, cx.self_v, intern("`"), &[s], true))
             }
             Kind::InterpolatedXStringNode { parts } => {
@@ -1848,23 +2064,36 @@ impl<'a> Compiler<'a> {
                 Ok(self.send_fc(cx, cx.self_v, intern("`"), &[s], true))
             }
             Kind::RegularExpressionNode { unescaped } => {
-                let s = self.string(cx, unescaped);
-                Ok(self.regexp_new(cx, s, n.flags))
+                let s = self.string_lit(cx, unescaped, self.regexp_enc(n.flags), false);
+                Ok(self.regexp_new(cx, s, n.flags, false))
             }
             Kind::InterpolatedRegularExpressionNode { parts } => {
-                let s = self.interpolation(cx, parts)?;
-                Ok(self.regexp_new(cx, s, n.flags))
+                let (mut vals, mut lits, mut enc) = (Vec::with_capacity(parts.len()), vec![Vec::new()], None);
+                self.interpolation_parts(cx, parts, &mut vals, &mut lits, &mut enc, true)?;
+                // The pieces apart: each is looked at in its own encoding (`rb_reg_preprocess_dregexp`).
+                let own = if vals.len() == 1 && lits.iter().all(Vec::is_empty) { None } else { Some(self.regexp_enc(n.flags)) };
+                let mut pieces = Vec::with_capacity(vals.len() + lits.len());
+                for (i, l) in lits.iter().enumerate() {
+                    if !l.is_empty() {
+                        pieces.push(self.string_lit(cx, l, enc.or(own).unwrap_or(self.enc), true));
+                    }
+                    pieces.extend(vals.get(i));
+                }
+                let list = cx.b.list(&pieces);
+                let s = cx.ins(|d| Insn::NewArray(d, list));
+                Ok(self.regexp_new(cx, s, n.flags, true))
             }
             Kind::NumberedReferenceReadNode { number } => Ok(cx.ins(|d| Insn::GetGlobal(d, intern(&format!("${number}"))))),
             Kind::BackReferenceReadNode { name } => {
                 let name = intern(self.name(*name));
                 Ok(cx.ins(|d| Insn::GetGlobal(d, name)))
             }
-            Kind::SourceFileNode { filepath } => Ok(self.string(cx, filepath)),
-            // `__ENCODING__`: `__encoding` (encoding.rb), as `__rational`; every source is UTF-8.
+            Kind::SourceFileNode { filepath } => Ok(self.string_lit(cx, filepath, Enc::UTF8, false)),
+            // `__ENCODING__`: `__encoding` (encoding.rb), as `__rational`, of the encoding's number.
             Kind::SourceEncodingNode => {
                 let s = cx.self_v;
-                Ok(self.send_fc(cx, s, intern("__encoding"), &[], true))
+                let i = cx.lit(V::fixnum(self.enc.index() as i64).unwrap());
+                Ok(self.send_fc(cx, s, intern("__encoding"), &[i], true))
             }
             Kind::SourceLineNode => Ok(cx.lit(V::fixnum(self.pr.line_of(n.loc.start) as i64).unwrap())),
             // `[a, k: v]`: the keywords of an Array literal are a Hash element.
@@ -2140,8 +2369,9 @@ impl<'a> Compiler<'a> {
                 self.logical_write(cx, cur, value, false, |this, cx, v| this.write(cx, Loc::Cvar(name), v))
             }
             Kind::SymbolNode { unescaped } => match std::str::from_utf8(unescaped) {
-                Ok(name) => Ok(cx.lit(V::symbol(intern(name)))),
-                Err(_) => self.unsupported(n, "a Symbol that is not UTF-8"),
+                Ok(name) if name.is_ascii() || self.lit_enc(n.flags) == Enc::UTF8 => Ok(cx.lit(V::symbol(intern(name)))),
+                _ if self.lit_enc(n.flags).scan(unescaped) != crate::enc::CR_BROKEN => Ok(cx.lit(V::symbol(crate::insn::intern_raw(unescaped, self.lit_enc(n.flags))))),
+                _ => self.unsupported(n, "a broken Symbol"),
             },
             Kind::CaseNode { predicate, conditions, else_clause } => self.case(cx, predicate.as_deref(), conditions, else_clause.as_deref()),
             Kind::CaseMatchNode { predicate, conditions, else_clause } => match predicate.as_deref() {
@@ -2494,6 +2724,13 @@ impl<'a> Compiler<'a> {
         let Kind::CallNode { receiver, name, arguments, block, .. } = &n.kind else { unreachable!() };
         let (args, splat, kw) = self.call_args(cx, arguments.as_deref())?;
         let block = match block.as_deref() {
+            // The block of `refine` sees the refinements of its module.
+            Some(b) if self.name(*name) == "refine" && one_arg_of_self(receiver, arguments) => {
+                let refined = std::mem::replace(&mut self.refined, true);
+                let b = self.block_arg(cx, b);
+                self.refined = refined;
+                b?
+            }
             Some(b) => self.block_arg(cx, b)?,
             // `g(...)` passes the method's block on.
             None if forwards(arguments.as_deref()) => {
@@ -2542,29 +2779,77 @@ impl<'a> Compiler<'a> {
 
     /// A new String of the parts of an interpolation (`"a#{x}"`, `:"a#{x}"`).
     fn interpolation(&mut self, cx: &mut Cx<'a>, parts: &'a [Node]) -> Result<Value> {
-        let (mut vals, mut lits) = (Vec::with_capacity(parts.len()), vec![Vec::new()]);
-        self.interpolation_parts(cx, parts, &mut vals, &mut lits)?;
-        Ok(self.concat_strings(cx, &vals, &lits))
+        let (mut vals, mut lits, mut enc) = (Vec::with_capacity(parts.len()), vec![Vec::new()], None);
+        self.interpolation_parts(cx, parts, &mut vals, &mut lits, &mut enc, true)?;
+        Ok(self.concat_strings(cx, &vals, &lits, enc.unwrap_or(self.enc)))
     }
 
-    /// `ConcatStrings` of `vals` between the literal parts `lits` (one more than `vals`).
-    fn concat_strings(&mut self, cx: &mut Cx<'a>, vals: &[Value], lits: &[Vec<u8>]) -> Value {
-        let t = self.literal(&crate::insn::concat_template(lits));
+    /// `ConcatStrings` of `vals` between the literal parts `lits` (one more than `vals`) of the
+    /// encoding `enc`.
+    fn concat_strings(&mut self, cx: &mut Cx<'a>, vals: &[Value], lits: &[Vec<u8>], enc: Enc) -> Value {
+        // (what is known of all the parts; a broken one is unknown)
+        let cr = lits.iter().fold(crate::enc::CR_ASCII, |cr, l| cr & enc.scan(l));
+        let cr = if cr & crate::enc::CR_VALID != 0 { cr } else { crate::enc::CR_UNKNOWN };
+        let t = self.literal(&crate::insn::concat_template(lits), Tag::new(enc, cr));
         let list = cx.b.list(vals);
         cx.ins(|d| Insn::ConcatStrings(d, list, t))
     }
 
     /// The Strings of `parts`, in order, and the literal text before, between and after them
     /// (`lits`, each literal part appended to the last).  `"a#{x}" "b#{y}"` (literals next to
-    /// each other) is one interpolation.
-    fn interpolation_parts(&mut self, cx: &mut Cx<'a>, parts: &'a [Node], vals: &mut Vec<Value>, lits: &mut Vec<Vec<u8>>) -> Result<()> {
-        for p in parts {
+    /// each other) is one interpolation.  `outer`: not one in another.
+    #[allow(clippy::too_many_arguments)]
+    fn interpolation_parts(&mut self, cx: &mut Cx<'a>, parts: &'a [Node], vals: &mut Vec<Value>, lits: &mut Vec<Vec<u8>>, enc: &mut Option<Enc>, outer: bool) -> Result<()> {
+        for (i, p) in parts.iter().enumerate() {
+            // `#{"a"}`, and `#{"a#{x}"}` at the end, are parts of this one, as in CRuby (its two
+            // concatstrings in a row become one): which ones are shows in the encoding.
+            let part = p;
+            let mut lone = false;
+            let p = match &p.kind {
+                Kind::EmbeddedStatementsNode { statements: Some(b) } => match &b.kind {
+                    Kind::StatementsNode { body } if body.len() == 1 => match &body[0].kind {
+                        Kind::StringNode { .. } => &body[0],
+                        Kind::InterpolatedStringNode { .. } if outer && i + 1 == parts.len() => &body[0],
+                        _ => p,
+                    },
+                    _ => p,
+                },
+                Kind::InterpolatedStringNode { parts } => {
+                    lone = parts.len() == 1;
+                    p
+                }
+                _ => p,
+            };
             let v = match &p.kind {
                 Kind::InterpolatedStringNode { parts } => {
-                    self.interpolation_parts(cx, parts, vals, lits)?;
+                    // Its text at the start is apart from the one before it: an empty one makes a US-ASCII
+                    // String before it one of this encoding, and one that is not ASCII comes after that.
+                    let other = |p: &Node| text_of(p).is_some_and(|t| !t.is_ascii());
+                    let apart = if lits.last().is_some_and(Vec::is_empty) { text_of(&parts[0]).is_none() } else { !std::ptr::eq(p, part) && parts.iter().take_while(|p| text_of(p).is_some()).any(other) };
+                    if !lone && !vals.is_empty() && apart {
+                        vals.push(self.string_lit(cx, b"", self.enc, true));
+                        lits.push(Vec::new());
+                    }
+                    self.interpolation_parts(cx, parts, vals, lits, enc, false)?;
                     continue;
                 }
                 Kind::StringNode { unescaped } => {
+                    // (`#{""}` is a text too: it makes a US-ASCII String before it one of this encoding)
+                    if unescaped.is_empty() && !std::ptr::eq(p, part) && !vals.is_empty() && lits.last().is_some_and(Vec::is_empty) {
+                        vals.push(self.string_lit(cx, b"", self.enc, true));
+                        lits.push(Vec::new());
+                        continue;
+                    }
+                    // The encoding of the literal parts is one: the first's that is not ASCII.
+                    let e = self.lit_enc(p.flags);
+                    if !unescaped.is_ascii() && enc.is_some_and(|x| x != e) {
+                        vals.push(self.string_lit(cx, unescaped, e, true));
+                        lits.push(Vec::new());
+                        continue;
+                    }
+                    if !unescaped.is_ascii() {
+                        *enc = Some(e);
+                    }
                     lits.last_mut().expect("a literal part").extend_from_slice(unescaped);
                     continue;
                 }
@@ -2589,7 +2874,7 @@ impl<'a> Compiler<'a> {
         let what = self.defined_check(cx, n, fail);
         cx.handlers.pop();
         let what = what?;
-        let s = self.string_lit(cx, what.as_bytes(), true);
+        let s = self.string_lit(cx, what.as_bytes(), Enc::US_ASCII, true);
         cx.b.def_var(tmp, s);
         let join = cx.b.new_block();
         cx.b.jump(join);
@@ -2830,7 +3115,7 @@ impl<'a> Compiler<'a> {
         let args = cx.b.list(args);
         let cache = self.new_cache();
         let fcall = fcall || vcall;
-        cx.ins(|dst| Insn::Send { dst, recv, mid, args, cache, vcall, fcall, block, splat, kw })
+        cx.ins(|dst| Insn::Send { dst, recv, mid, args, cache, vcall, fcall, block, splat, kw, refined: false })
     }
 
     /// `recv <op> arg`.
@@ -3037,7 +3322,7 @@ impl<'a> Compiler<'a> {
                     (_, Some(s)) => {
                         // (a String literal is a frozen one, as in CRuby)
                         let v = match &c.kind {
-                            Kind::StringNode { unescaped } => self.string_lit(cx, unescaped, true),
+                            Kind::StringNode { unescaped } => self.string_lit(cx, unescaped, self.lit_enc(c.flags), true),
                             _ => self.expr(cx, c)?,
                         };
                         // (as a function call: a private one too)
@@ -3125,7 +3410,7 @@ impl<'a> Compiler<'a> {
                 let why = cx.b.use_var(e.msg);
                 let why = cx.ins(|d| Insn::ToS(d, why));
                 let msg = self.message(cx, &[Part::Inspect(v), Part::Text(": ".into())]);
-                let msg = self.concat_strings(cx, &[msg, why], &[Vec::new(), Vec::new(), Vec::new()]);
+                let msg = self.concat_strings(cx, &[msg, why], &[Vec::new(), Vec::new(), Vec::new()], Enc::UTF8);
                 let key_error = cx.b.use_var(e.key_error);
                 let (key_b, plain) = (cx.b.new_block(), cx.b.new_block());
                 cx.b.branch(key_error, key_b, plain);
@@ -3160,12 +3445,13 @@ impl<'a> Compiler<'a> {
             match p {
                 Part::Text(t) => lits.last_mut().expect("a literal part").extend_from_slice(t.as_bytes()),
                 Part::Inspect(v) => {
-                    vals.push(self.send(cx, *v, intern("inspect"), &[], false, false, BlockArg::None));
+                    let nil = cx.nil();
+                    vals.push(self.send_fc(cx, nil, intern("__inspected"), &[*v], true));
                     lits.push(Vec::new());
                 }
             }
         }
-        self.concat_strings(cx, &vals, &lits)
+        self.concat_strings(cx, &vals, &lits, Enc::UTF8)
     }
 
     /// Goes on if `cond` (is false, `!positive`), else to `fail`; on the way there a pattern
@@ -3936,4 +4222,19 @@ fn captured(params: &[Param], body: Option<&Node>, zsuper: &[Cst]) -> Vec<Cst> {
 /// Whether the arguments (an ArgumentsNode) have a `*x`.
 fn has_splat(a: Option<&Node>) -> bool {
     matches!(a, Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) if arguments.iter().any(|x| matches!(x.kind, Kind::SplatNode { .. })))
+}
+
+/// A part of an interpolation that is a literal text: `a` or `#{"a"}`.
+fn text_of<'b>(p: &'b Node) -> Option<&'b [u8]> {
+    match &p.kind {
+        Kind::StringNode { unescaped } => Some(unescaped),
+        Kind::EmbeddedStatementsNode { statements: Some(b) } => match &b.kind {
+            Kind::StatementsNode { body } if body.len() == 1 => match &body[0].kind {
+                Kind::StringNode { unescaped } => Some(unescaped),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
 }

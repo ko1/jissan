@@ -1554,6 +1554,9 @@ module JitFuzz
 end
 
 require_relative 'shapes_mix'
+require_relative 'refine_mix'
+require_relative 'super_mix'
+require_relative 'strings_mix'
 require_relative 'focus'
 
 if $PROGRAM_NAME == __FILE__

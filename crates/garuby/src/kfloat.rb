@@ -4,7 +4,11 @@ module Kernel
   def Float(x, exception: true)
     raise ArgumentError, "expected true or false as exception: #{exception.inspect}" unless exception == true || exception == false
     if x.is_a?(String)
-      s = x.strip
+      if x.__send__(:__number).b.include?("\0")
+        return nil unless exception
+        raise ArgumentError, "string for Float contains null byte"
+      end
+      s = x.ascii_only? ? x.strip : ""
       if s.match?(/\A[+-]?(?:\d+(?:_\d+)*)?(?:\.(?:\d+(?:_\d+)*)?)?(?:[eE][+-]?\d+(?:_\d+)*)?\z/) && s.match?(/\A[+-]?\.?\d/)
         return s.sub(/\.(?=\D|\z)/, ".0").to_f
       elsif s.match?(/\A[+-]?0[xX][0-9a-fA-F]+(?:_[0-9a-fA-F]+)*\z/)

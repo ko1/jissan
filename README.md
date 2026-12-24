@@ -64,11 +64,11 @@ compared with CRuby's.
 
 These are the thirteen programs the work was aimed at, not a sample of Ruby programs.  With
 `--jit` garuby is slower than monoruby on Optcarrot only.  garuby does less than the others: it
-has no threads and has one encoding for every String.  The table is from before it looked for
-interrupts (signals; [docs/interrupts.md](docs/interrupts.md)), which costs, in cycles with
-`--jit`, 0.1 % on Optcarrot, 9 % on yield, 3 % on inline_getter, 2 % on blocks and under 0.5 %
-on the others (`~/ruby/src/trials/2026-12-24-garuby-interrupt-check/`); the rest is not measured.
-Without `--jit`, garuby is slower than CRuby's interpreter on binary_trees.  Method,
+has no threads.  The numbers are from before Strings had an encoding, which is not measured in time
+(docs/encoding.md 7 has instructions), and from before it looked for interrupts (signals;
+[docs/interrupts.md](docs/interrupts.md)), which costs two instructions a turn of a loop in machine
+code: 0 to 9 % of the cycles on these programs, about 0.6 % on Optcarrot
+(`~/ruby/src/trials/2026-12-24-garuby-interrupt-check/`).  Without `--jit`, garuby is slower than CRuby's interpreter on binary_trees.  Method,
 spread and raw output:
 `~/ruby/src/trials/2026-12-24-garuby-string-builtins/sp4/`.
 
@@ -107,7 +107,7 @@ is listed below.
 
 * The language: every parameter kind, blocks, Proc and lambda, pattern matching, `eval` of
   Strings and `Binding`, exceptions, `catch` / `throw`, `method_missing`, `prepend`, `super`,
-  singleton classes, `at_exit` / `END`, backtraces as CRuby prints them
+  singleton classes, refinements, `at_exit` / `END`, backtraces as CRuby prints them
 * Integer (with Bignum), Float, Rational, Complex, `Math`, String, Symbol, Array, Hash, Range,
   Set, Struct, Data, Comparable, Enumerable, Enumerator (external and lazy), Fiber, Random,
   Time (part), IO (files, pipes, `popen`, `select`, non-blocking reads: docs/io.md), File and Dir (`File::Stat`, `FileTest`, `Dir.glob`, `fnmatch`), backquotes, `pack` / `unpack`
@@ -115,7 +115,10 @@ is listed below.
   `optparse`, ...)
 * [Optcarrot](https://github.com/mame/optcarrot) unmodified (checksum 59662)
 
-Not there: encodings other than UTF-8 per String (`force_encoding`, `encode`), refinements,
+Strings have an encoding ([docs/encoding.md](docs/encoding.md)): all of CRuby's by name, conversion
+between UTF-8/16/32, US-ASCII, BINARY, ISO-8859-1 and Windows-1252 only.
+
+Not there: `Encoding::Converter` and the other conversions (EUC-JP, Shift_JIS, ...),
 Thread (beyond a stub), Ractor, Marshal, `ObjectSpace.each_object`, `TracePoint`, `autoload`, C
 extensions (so `json`, `date`, `ripper`, ...).  The Regexp engine is a stand-in (no look-behind,
 for one).  Builtins are added only as needed; what is known to be missing or different is in

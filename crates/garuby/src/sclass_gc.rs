@@ -71,6 +71,8 @@ impl Marker<'_> {
         match refs {
             ClassRefs::Proc(p) => {
                 self.named(marks, p.method);
+                mark(marks, p.self_class);
+                mark(marks, super::holder_of(p.place));
                 self.cref(marks, p.cref);
             }
             ClassRefs::Binding(b) => {
@@ -93,7 +95,9 @@ impl Marker<'_> {
             self.cref(marks, f.cref);
         }
         for b in &ec.blocks {
-            self.named(marks, b.method);
+            mark(marks, b.method.0);
+            mark(marks, b.self_class);
+            mark(marks, super::holder_of(b.place));
             self.cref(marks, b.cref);
         }
     }
@@ -128,6 +132,7 @@ impl Vm<'_> {
         // copied by `define_method` / `alias_method` keeps its owner and lexical scope).
         marker.object(&mut marks, class, pending.class_refs());
         marker.ctx(&mut marks, &self.ec);
+        self.refined_targets().for_each(|k| mark(&mut marks, k));
         for ec in self.fibers.contexts() {
             marker.ctx(&mut marks, ec);
         }
@@ -221,6 +226,7 @@ impl Vm<'_> {
         self.user_defs.retain(|&(k, _), _| !is_dead(k));
         self.attr_locs.retain(|&(k, _), _| !is_dead(k));
         self.const_places.retain(|&(k, _), _| !is_dead(k));
+        self.mixin_times.retain(|&(k, ..), _| !is_dead(k));
         // A string scope keeps the receiver's class (`Module.nesting`): not the next one's.
         // The other scope indexes are by (class, outer scope) only, so they hold for the next.
         self.string_index.retain(|&(k, _, _), _| !is_dead(k));

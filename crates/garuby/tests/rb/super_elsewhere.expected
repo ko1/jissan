@@ -1,0 +1,18 @@
+[:Q2, [:inner, [:lam, [:Q2, :end]]]]
+[:M, 3, [:O, 3]]
+[:M, 3, [:O, 3]]
+[:C4, [:M, 3, [:O, 3]]]
+[:C4, [:M, 3, [:M, 3, [:O, 3]]]]
+C1
+DO
+"self has wrong type to call super in this context: Z (expected IA)"
+[:DD, [:DD, [:J0, 2]]]
+[:DD, [:DD, [:J0, 1]]]
+[:D, [:I2, [:D, [:I0]]]]
+"to_proc"
+[:D, [:I2, [:D, [:I0]]]]
+"self has wrong type to call super in this context: Integer (expected Sub)"
+"self has wrong type to call super in this context: Array (expected Sub)"
+7
+[:W, [:W2, [:W, :w0]]]
+[:W, [:W2, [:W, :w0]]]

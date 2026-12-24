@@ -2,6 +2,9 @@
 //! that calls Ruby code (`yield`, `==`, `<=>`, `inspect`) reads the receiver again after each
 //! call, and keeps other heap values in `Vm::roots` (docs/gc.md).
 
+use crate::enc::{self, Enc};
+use crate::strings::{Own, own};
+use crate::vm_str::Builder;
 use crate::builtins::{Rec, check_funcall_arg, int_at, num2long, operand_name, rec_enter, rec_leave};
 use crate::regexp_stub::RegexpData;
 use crate::insn::{BinaryOp, intern};
@@ -369,18 +372,18 @@ fn array(vm: &mut Vm) {
     vm.def(class, "-", 1, |vm, a| set_op(vm, &a, SetOp::Diff));
     vm.def(class, "*", 1, |vm, a| {
         let x = vm.arg(&a, 0);
-        if let Some(sep) = vm.string_bytes(x) {
-            let sep = sep.to_vec();
+        if vm.str(x).is_some() {
+            let sep = own(vm, x);
             return join(vm, &a, &sep);
         }
         if let Some(sep) = check_funcall_arg(vm, &a, 0, "to_str", |_| [])? && sep != Value::NIL {
-            let Some(bytes) = vm.string_bytes(sep) else {
+            if vm.str(sep).is_none() {
                 let from = operand_name(vm, vm.arg(&a, 0));
                 let got = operand_name(vm, sep);
                 return err(ClassId::TYPE_ERROR, format!("can't convert {from} into String ({from}#to_str gives {got})"));
-            };
-            let bytes = bytes.to_vec();
-            return join(vm, &a, &bytes);
+            }
+            let sep = own(vm, sep);
+            return join(vm, &a, &sep);
         }
         let n = num2long(vm, &a, 0)?;
         if n < 0 {
@@ -402,15 +405,15 @@ fn array(vm: &mut Vm) {
     });
     vm.def(class, "join", -1, |vm, a| {
         let sep = if a.argc > 0 && vm.arg(&a, 0) != Value::NIL {
-            crate::builtins::str_bytes_at(vm, &a, 0)?
+            crate::strings::own_arg(vm, &a, 0)?
         } else {
-            Vec::new()
+            Own { b: Vec::new(), tag: crate::enc::Tag::ASCII }
         };
         join(vm, &a, &sep)
     });
     let inspect: Builtin = |vm, a| {
         if rec_enter(vm, Rec::Inspect, vm.recv(&a), Value::NIL) {
-            return Ok(vm.new_string(b"[...]".to_vec()));
+            return Ok(vm.new_ascii(b"[...]"));
         }
         let r = inspect_elements(vm, a);
         rec_leave(vm);
@@ -724,7 +727,7 @@ fn delete_equal(vm: &Vm, x: Value, y: Value) -> Option<bool> {
     } else {
         return None;
     };
-    builtin_op(vm, class, BinaryOp::Eq).then(|| class == ClassId::STRING && vm.string_bytes(x) == vm.string_bytes(y))
+    builtin_op(vm, class, BinaryOp::Eq).then(|| class == ClassId::STRING && enc::equal(vm.str(x).unwrap(), vm.str(y).unwrap()))
 }
 
 /// Whether instances of `class` find its own builtin method `op` (not redefined).
@@ -878,7 +881,7 @@ fn array_more(vm: &mut Vm) {
             return Ok(vm.new_string(out.into_bytes()));
         }
         if fmt != b"C*" {
-            return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Array#pack with {} (only \"C*\" and \"U*\" are implemented)", crate::builtins::string_inspect(fmt)));
+            return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Array#pack with {} (only \"C*\" and \"U*\" are implemented)", crate::vm_str::text(vm.str(f).unwrap())));
         }
         let mut out = Vec::with_capacity(len(vm, vm.recv(&a)));
         for &x in vm.array(vm.recv(&a)).unwrap() {
@@ -887,7 +890,7 @@ fn array_more(vm: &mut Vm) {
             }
             out.push(x.as_fixnum() as u8);
         }
-        Ok(vm.new_string(out))
+        Ok(vm.new_str(out, Enc::BINARY))
     });
 }
 
@@ -1017,18 +1020,19 @@ fn slice(vm: &mut Vm, s: Value, start: i64, count: i64) -> Value {
 }
 
 fn inspect_elements(vm: &mut Vm, a: Args) -> Result {
-    let mut out = b"[".to_vec();
+    let mut out = Pieces::default();
+    out.text("[");
     let mut i = 0;
     while let Some(&x) = vm.array(vm.recv(&a)).unwrap().get(i) {
         if i > 0 {
-            out.extend_from_slice(b", ");
+            out.text(", ");
         }
         let s = vm.send(x, intern("inspect"), &[], a.top())?;
-        out.extend_from_slice(vm.string_bytes(s).unwrap_or(b"?"));
+        out.inspected(vm, s, a.top())?;
         i += 1;
     }
-    out.push(b']');
-    Ok(vm.new_string(out))
+    out.text("]");
+    Ok(out.finish(vm))
 }
 
 fn equal_elements(vm: &mut Vm, a: Args) -> Result {
@@ -1057,37 +1061,106 @@ fn cmp_elements(vm: &mut Vm, a: &Args, r: usize) -> Result<Option<Value>> {
     Ok(None)
 }
 
-fn join(vm: &mut Vm, a: &Args, sep: &[u8]) -> Result {
-    let mut out = Vec::new();
-    join_into(vm, vm.recv(a), sep, a.top(), &mut out)?;
-    Ok(vm.new_string(out))
+/// A String made of pieces that takes the encoding of the first (US-ASCII without one), as
+/// `Array#join` and the `inspect` of the containers do.
+#[derive(Default)]
+pub(crate) struct Pieces {
+    /// The ASCII text before the first piece.
+    head: Vec<u8>,
+    out: Option<Builder>,
+}
+
+impl Pieces {
+    /// ASCII text between the pieces.
+    pub fn text(&mut self, s: &str) {
+        match &mut self.out {
+            Some(o) => o.ascii(s),
+            None => self.head.extend_from_slice(s.as_bytes()),
+        }
+    }
+
+    /// String `v`; a CompatibilityError if it does not go with the ones before.
+    pub fn piece(&mut self, vm: &mut Vm, v: Value, top: usize) -> Result<()> {
+        let e = vm.heap.tag(v).enc();
+        let head = &mut self.head;
+        let out = self.out.get_or_insert_with(|| {
+            let mut o = Builder::new(if e.ascii_compat() || head.is_empty() { e } else { Enc::US_ASCII });
+            o.b = std::mem::take(head);
+            o
+        });
+        crate::strings::add(vm, out, v, top)
+    }
+
+    /// What an `inspect` gave (`rb_inspect`): escaped if it is in another encoding than `inspect`'s.
+    pub fn inspected(&mut self, vm: &mut Vm, v: Value, top: usize) -> Result<()> {
+        if vm.str(v).is_none() {
+            self.text("?");
+            return Ok(());
+        }
+        let res = vm.inspect_enc();
+        if let Some(t) = crate::builtins::escaped(vm.str(v).unwrap(), res) {
+            let v = vm.new_text(t);
+            return self.piece(vm, v, top);
+        }
+        self.piece(vm, v, top)
+    }
+
+    pub fn finish(self, vm: &mut Vm) -> Value {
+        match self.out {
+            Some(o) => o.finish(vm),
+            None => vm.new_ascii(self.head),
+        }
+    }
+}
+
+fn join(vm: &mut Vm, a: &Args, sep: &Own) -> Result {
+    let mut out = Builder::new(Enc::US_ASCII);
+    join_into(vm, vm.recv(a), sep, a.top(), &mut out, true)?;
+    Ok(out.finish(vm))
+}
+
+/// Appends String `s`: the first element gives the encoding, if it is no Array.
+fn join_piece(vm: &mut Vm, out: &mut Builder, s: Value, first: bool, top: usize) -> Result<()> {
+    if first {
+        *out = Builder::new(vm.heap.tag(s).enc());
+    }
+    crate::strings::add(vm, out, s, top)
 }
 
 /// The elements of `arr` joined with `sep` (a nested Array too), appended to `out`.
-fn join_into(vm: &mut Vm, arr: Value, sep: &[u8], top: usize, out: &mut Vec<u8>) -> Result<()> {
+fn join_into(vm: &mut Vm, arr: Value, sep: &Own, top: usize, out: &mut Builder, first: bool) -> Result<()> {
     vm.check_native_stack()?;
     let r = vm.push_root(arr);
     let mut i = 0;
     let result = loop {
         let Some(&x) = vm.array(vm.root(r)).unwrap().get(i) else { break Ok(()) };
-        if i > 0 {
-            out.extend_from_slice(sep);
+        if i > 0 && !sep.b.is_empty() {
+            if let Err((p, q)) = out.push(sep.str()) {
+                vm.pop_root();
+                return vm.incompatible(p, q, top);
+            }
         }
         if vm.array(x).is_some() {
             if x == vm.root(r) || rec_enter(vm, Rec::Join, x, Value::NIL) {
                 break err(ClassId::ARGUMENT_ERROR, "recursive array join");
             }
-            let nested = join_into(vm, x, sep, top, out);
+            let nested = join_into(vm, x, sep, top, out, false);
             rec_leave(vm);
             if let Err(e) = nested {
                 break Err(e);
             }
-        } else if let Some(b) = vm.string_bytes(x) {
-            out.extend_from_slice(b);
+        } else if vm.str(x).is_some() {
+            if let Err(e) = join_piece(vm, out, x, first && i == 0, top) {
+                break Err(e);
+            }
         } else if let Some(m) = vm.lookup(vm.class_of(x), intern("to_str")) {
             // to_str, then to_ary (joined as a nested Array), then to_s
             match vm.call(m, x, &[], NO_BLOCK, top) {
-                Ok(s) if vm.string_bytes(s).is_some() => out.extend_from_slice(vm.string_bytes(s).unwrap()),
+                Ok(s) if vm.str(s).is_some() => {
+                    if let Err(e) = join_piece(vm, out, s, first && i == 0, top) {
+                        break Err(e);
+                    }
+                }
                 Ok(_) => break err(ClassId::TYPE_ERROR, "can't convert to String"),
                 Err(e) => break Err(e),
             }
@@ -1102,7 +1175,7 @@ fn join_into(vm: &mut Vm, arr: Value, sep: &[u8], top: usize, out: &mut Vec<u8>)
                     if rec_enter(vm, Rec::Join, x, Value::NIL) {
                         break err(ClassId::ARGUMENT_ERROR, "recursive array join");
                     }
-                    let nested = join_into(vm, ary, sep, top, out);
+                    let nested = join_into(vm, ary, sep, top, out, false);
                     rec_leave(vm);
                     if let Err(e) = nested {
                         break Err(e);
@@ -1112,8 +1185,12 @@ fn join_into(vm: &mut Vm, arr: Value, sep: &[u8], top: usize, out: &mut Vec<u8>)
                 Err(e) => break Err(e),
             }
         } else {
-            match vm.send(x, intern("to_s"), &[], top) {
-                Ok(s) => out.extend_from_slice(vm.string_bytes(s).unwrap_or(b"")),
+            match crate::builtins::to_s(vm, x, top) {
+                Ok(s) => {
+                    if let Err(e) = join_piece(vm, out, s, first && i == 0, top) {
+                        break Err(e);
+                    }
+                }
                 Err(e) => break Err(e),
             }
         }
@@ -1281,8 +1358,8 @@ pub fn equal(vm: &mut Vm, x: Value, y: Value, top: usize) -> Result<bool> {
     if x == y {
         return Ok(true);
     }
-    if let (Some(a), Some(b)) = (vm.string_bytes(x), vm.string_bytes(y)) {
-        return Ok(a == b);
+    if let (Some(a), Some(b)) = (vm.str(x), vm.str(y)) {
+        return Ok(enc::equal(a, b));
     }
     if let Some(r) = crate::float::num_eq(vm, x, y) {
         return Ok(r);
@@ -1301,11 +1378,11 @@ fn eql_in(vm: &Vm, x: Value, y: Value, path: &mut Vec<(Value, Value)>) -> bool {
     if x == y {
         return true;
     }
-    if let (Some(a), Some(b)) = (vm.string_bytes(x), vm.string_bytes(y)) {
-        return a == b;
+    if let (Some(a), Some(b)) = (vm.str(x), vm.str(y)) {
+        return enc::equal(a, b);
     }
     if let (Some(a), Some(b)) = (vm.heap.external::<RegexpData>(x), vm.heap.external::<RegexpData>(y)) {
-        return a.source == b.source && a.flags == b.flags;
+        return a.source == b.source && a.enc == b.enc && a.flags == b.flags;
     }
     if let (Some(a), Some(b)) = (vm.array(x), vm.array(y)) {
         if a.len() != b.len() {
@@ -1328,10 +1405,10 @@ pub fn compare(vm: &mut Vm, x: Value, y: Value, top: usize) -> Result<Ordering> 
     if x.both_fixnum(y) && vm.cmp_builtin(INT_CMP) {
         return Ok(x.fix_cmp(y));
     }
-    if let (Some(a), Some(b)) = (vm.string_bytes(x), vm.string_bytes(y))
+    if let (Some(a), Some(b)) = (vm.str(x), vm.str(y))
         && vm.cmp_builtin(STR_CMP)
     {
-        return Ok(a.cmp(b));
+        return Ok(enc::compare(a, b));
     }
     let msg = crate::builtins::cmp_failed_msg(vm, x, y);
     let c = vm.send(x, intern("<=>"), &[y], top)?;
@@ -1783,19 +1860,24 @@ fn nbest(vm: &mut Vm, a: &Args, src: Src, n: i64, dir: i32, by: bool) -> Result 
 }
 
 /// The pieces of a Range of Strings (both ends Strings), or None for any other Range.
-fn string_range(vm: &Vm, b: Value, e: Value, excl: bool) -> Result<Option<Vec<Vec<u8>>>> {
-    if let (Kind::Symbol(x), Kind::Symbol(y)) = (b.kind(), e.kind()) {
-        return crate::strings::str_upto(x.name().as_bytes(), y.name().as_bytes(), excl).map(Some);
-    }
-    match (vm.string_bytes(b), vm.string_bytes(e)) {
-        (Some(x), Some(y)) => crate::strings::str_upto(x, y, excl).map(Some),
-        _ => Ok(None),
-    }
+fn string_range(vm: &mut Vm, b: Value, e: Value, excl: bool, top: usize) -> Result<Option<crate::strings::Upto>> {
+    let (x, y) = match (b.kind(), e.kind()) {
+        (Kind::Symbol(x), Kind::Symbol(y)) => (crate::builtins::sym_own(x), crate::builtins::sym_own(y)),
+        _ if vm.str(b).is_some() && vm.str(e).is_some() => (own(vm, b), own(vm, e)),
+        _ => return Ok(None),
+    };
+    crate::strings::str_upto(vm, x.str(), y.str(), excl, top).map(Some)
 }
 
 /// A piece of a Symbol Range is a Symbol (the Range of its names, `to_sym`'d).
-fn range_piece(vm: &mut Vm, b: Value, p: Vec<u8>) -> Value {
-    if matches!(b.kind(), Kind::Symbol(_)) { Value::symbol(intern(&String::from_utf8_lossy(&p))) } else { vm.new_string(p) }
+fn range_piece(vm: &mut Vm, symbols: bool, p: Vec<u8>, e: Enc) -> Value {
+    if !symbols {
+        return vm.new_str(p, e);
+    }
+    Value::symbol(match std::str::from_utf8(&p) {
+        Ok(s) if s.is_ascii() || e == Enc::UTF8 => intern(s),
+        _ => crate::insn::intern_raw(&p, e),
+    })
 }
 
 /// One step of Kahan-Babuska summation, the same branches as `__sum_step` in late.rb.
@@ -1864,8 +1946,15 @@ fn sum_head(vm: &mut Vm, a: Args) -> Result {
 /// For a Range of Strings: the same method sent to the Array of its elements (None for any other Range).
 fn via_array(vm: &mut Vm, a: &Args, name: &str) -> Result<Option<Value>> {
     let (b, e, excl) = range_parts(vm, vm.recv(a));
-    let Some(pieces) = string_range(vm, b, e, excl)? else { return Ok(None) };
-    let arr = strings_array(vm, pieces, b);
+    let Some(u) = string_range(vm, b, e, excl, a.top())? else { return Ok(None) };
+    // (`first(n)` makes no more than it gives)
+    let (pieces, en) = if name == "first" && a.argc == 1 && vm.arg(a, 0).is_fixnum() && vm.arg(a, 0).as_fixnum() >= 0 {
+        let en = u.enc;
+        (u.take(vm.arg(a, 0).as_fixnum() as usize).collect(), en)
+    } else {
+        all_pieces(u)?
+    };
+    let arr = strings_array(vm, pieces, en, b);
     let r = vm.push_root(arr);
     let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(a, i)).collect();
     let res = vm.send_kw(vm.root(r), intern(name), &args, a.blk, a.kw, a.top());
@@ -1874,11 +1963,22 @@ fn via_array(vm: &mut Vm, a: &Args, name: &str) -> Result<Option<Value>> {
 }
 
 /// An Array of new Strings (each allocated while the Array is rooted).
-fn strings_array(vm: &mut Vm, pieces: Vec<Vec<u8>>, b: Value) -> Value {
+
+/// All the pieces of a Range, if they are not too many.
+fn all_pieces(u: crate::strings::Upto) -> Result<(Vec<Vec<u8>>, Enc)> {
+    const MAX: usize = 1 << 24;
+    let e = u.enc;
+    let v: Vec<Vec<u8>> = u.take(MAX).collect();
+    if v.len() == MAX { err(ClassId::ARGUMENT_ERROR, "array size too big") } else { Ok((v, e)) }
+}
+
+/// An Array of new Strings (each allocated while the Array is rooted).
+fn strings_array(vm: &mut Vm, pieces: Vec<Vec<u8>>, e: Enc, b: Value) -> Value {
+    let symbols = matches!(b.kind(), Kind::Symbol(_));
     let out = vm.new_array(Vec::new());
     let r = vm.push_root(out);
     for p in pieces {
-        let x = range_piece(vm, b, p);
+        let x = range_piece(vm, symbols, p, e);
         vm.with_array(vm.root(r), |o| o.push(x));
     }
     vm.pop_root()
@@ -1912,7 +2012,8 @@ fn range_minmax(vm: &mut Vm, a: &Args, is_max: bool) -> Result {
         }
         has_blk
     };
-    if !has_blk && a.argc > 0 && let Some(pieces) = string_range(vm, b, e, excl)? {
+    if !has_blk && a.argc > 0 && let Some(u) = string_range(vm, b, e, excl, top)? {
+        let (pieces, en) = all_pieces(u)?;
         let n = num2long(vm, a, 0)?;
         if n < 0 {
             return err(ClassId::ARGUMENT_ERROR, "negative array size (or size too big)");
@@ -1920,7 +2021,7 @@ fn range_minmax(vm: &mut Vm, a: &Args, is_max: bool) -> Result {
         let mut v = pieces;
         if is_max { v.reverse(); }
         v.truncate(n as usize);
-        return Ok(strings_array(vm, v, range_parts(vm, vm.recv(a)).0));
+        return Ok(strings_array(vm, v, en, range_parts(vm, vm.recv(a)).0));
     }
     if is_max && !has_blk && let Some((from, Some(last))) = crate::bignum::big_range(vm, b, e, excl) && vm.is_integer(e) {
         if a.argc == 0 {
@@ -2163,9 +2264,11 @@ fn range(vm: &mut Vm) {
     vm.def(class, "each", 0, |vm, a| {
         if a.blk == NO_BLOCK { return sized_enumerator(vm, &a, "each"); }
         let (b, e, excl) = range_parts(vm, vm.recv(&a));
-        if let Some(pieces) = string_range(vm, b, e, excl)? {
+        if let Some(pieces) = string_range(vm, b, e, excl, a.top())? {
+            let en = pieces.enc;
+            let symbols = matches!(b.kind(), Kind::Symbol(_));
             for p in pieces {
-                let x = range_piece(vm, b, p);
+                let x = range_piece(vm, symbols, p, en);
                 vm.yield_block(&a, &[x])?;
             }
             return Ok(vm.recv(&a));
@@ -2292,8 +2395,9 @@ fn range(vm: &mut Vm) {
             return err(ClassId::TYPE_ERROR, "can't iterate from NilClass");
         }
         let (b, e, excl) = range_parts(vm, vm.recv(&a));
-        if let Some(pieces) = string_range(vm, b, e, excl)? {
-            return Ok(strings_array(vm, pieces, b));
+        if let Some(u) = string_range(vm, b, e, excl, a.top())? {
+            let (pieces, en) = all_pieces(u)?;
+            return Ok(strings_array(vm, pieces, en, b));
         }
         if let Some((from, last)) = crate::bignum::big_range(vm, b, e, excl) {
             return crate::bignum::range_take(vm, from, last, None);
@@ -2416,42 +2520,42 @@ fn range(vm: &mut Vm) {
     });
     vm.def(class, "===", 1, cover);
     let inspect: Builtin = |vm, a| {
-        let mut out = Vec::new();
+        let mut out = Pieces::default();
         for i in 0..2 {
             // Read the Range again each time: `inspect` of its begin may have moved its end.
             let (b, e, excl) = range_parts(vm, vm.recv(&a));
             if i == 1 {
-                out.extend_from_slice(if excl { b"..." } else { b".." });
+                out.text(if excl { "..." } else { ".." });
             }
             let x = if i == 0 { b } else { e };
             // (as range_inspect: a nil end is not shown but in `nil..nil`)
             if x != Value::NIL || b == e {
                 let s = vm.send(x, intern("inspect"), &[], a.top())?;
-                out.extend_from_slice(vm.string_bytes(s).unwrap_or(b"?"));
+                out.inspected(vm, s, a.top())?;
             }
         }
-        Ok(vm.new_string(out))
+        Ok(out.finish(vm))
     };
     vm.def(class, "inspect", 0, inspect);
     vm.def(class, "to_s", 0, |vm, a| {
         let to_s = intern("to_s");
         let plain = matches!(vm.lookup(ClassId::INTEGER, to_s), Some(Method::Builtin(_, _, ClassId::INTEGER, m)) if m == to_s);
-        let end = |vm: &mut Vm, out: &mut Vec<u8>, v: Value| -> Result<()> {
+        let end = |vm: &mut Vm, out: &mut Pieces, v: Value| -> Result<()> {
             if plain && v.is_fixnum() {
-                out.extend_from_slice(v.as_fixnum().to_string().as_bytes());
+                out.text(&v.as_fixnum().to_string());
             } else {
                 let s = crate::builtins::to_s(vm, v, a.top())?;
-                out.extend_from_slice(vm.string_bytes(s).unwrap());
+                out.piece(vm, s, a.top())?;
             }
             Ok(())
         };
         let (b, _, excl) = range_parts(vm, vm.recv(&a));
-        let mut out = Vec::new();
+        let mut out = Pieces::default();
         end(vm, &mut out, b)?;
-        out.extend_from_slice(if excl { b"..." } else { b".." });
+        out.text(if excl { "..." } else { ".." });
         let (_, e, _) = range_parts(vm, vm.recv(&a));
         end(vm, &mut out, e)?;
-        Ok(vm.new_string(out))
+        Ok(out.finish(vm))
     });
     vm.def(class, "==", 1, |vm, a| {
         let o = vm.arg(&a, 0);
@@ -2565,10 +2669,10 @@ pub(crate) fn compare_or_none(vm: &mut Vm, x: Value, y: Value, top: usize) -> Re
     if x.both_fixnum(y) && vm.cmp_builtin(INT_CMP) {
         return Ok(Some(x.fix_cmp(y)));
     }
-    if let (Some(p), Some(q)) = (vm.string_bytes(x), vm.string_bytes(y))
+    if let (Some(p), Some(q)) = (vm.str(x), vm.str(y))
         && vm.cmp_builtin(STR_CMP)
     {
-        return Ok(Some(p.cmp(q)));
+        return Ok(Some(enc::compare(p, q)));
     }
     let c = vm.send(x, intern("<=>"), &[y], top)?;
     Ok(c.is_fixnum().then(|| c.as_fixnum().cmp(&0)))

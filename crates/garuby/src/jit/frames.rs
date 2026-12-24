@@ -28,7 +28,7 @@ impl Vm<'_> {
                 read(b);
                 Some(d)
             }
-            Op::OptPlusImm(d, a, ..) | Op::OptMinusImm(d, a, ..) | Op::OptLtImm(d, a, ..) | Op::OptLeImm(d, a, ..) | Op::OptGtImm(d, a, ..) | Op::OptGeImm(d, a, ..) | Op::OptEqImm(d, a, ..) | Op::OptNeqImm(d, a, ..) | Op::OptAndImm(d, a, ..) | Op::OptModImm(d, a, ..) | Op::OptOrImm(d, a, ..) | Op::OptNot(d, a, _) | Op::SingletonClass(d, a, _) | Op::GetConstantFrom(d, a, _) | Op::OptBlockGiven(d, a, _) | Op::Defined(d, _, a, _) | Op::GetLocal(d, a, _) | Op::NewEnv(d, a, _) | Op::NewLambda(d, a, _) | Op::ArgumentMissing(d, a) | Op::SplatArray(d, a, _) | Op::ToArray(d, a) | Op::ArrayElement(d, a, _) | Op::ArrayRest(d, a, _) | Op::ArrayPost(d, a, _) | Op::ToS(d, a) | Op::Intern(d, a) | Op::Move(d, a) | Op::OptSize(d, a, _) => {
+            Op::OptPlusImm(d, a, ..) | Op::OptMinusImm(d, a, ..) | Op::OptLtImm(d, a, ..) | Op::OptLeImm(d, a, ..) | Op::OptGtImm(d, a, ..) | Op::OptGeImm(d, a, ..) | Op::OptEqImm(d, a, ..) | Op::OptNeqImm(d, a, ..) | Op::OptAndImm(d, a, ..) | Op::OptModImm(d, a, ..) | Op::OptOrImm(d, a, ..) | Op::OptNot(d, a, _) | Op::SingletonClass(d, a, _) | Op::GetConstantFrom(d, a, _) | Op::OptBlockGiven(d, a, _) | Op::Defined(d, _, a, _) | Op::GetLocal(d, a, _) | Op::NewEnv(d, a, _) | Op::NewLambda(d, a, _) | Op::ArgumentMissing(d, a) | Op::SplatArray(d, a, _) | Op::ToArray(d, a) | Op::ArrayElement(d, a, _) | Op::ArrayRest(d, a, _) | Op::ArrayPost(d, a, _) | Op::ToS(d, a) | Op::ToSRefined(d, a) | Op::Intern(d, a) | Op::Move(d, a) | Op::OptSize(d, a, _) => {
                 read(a);
                 Some(d)
             }

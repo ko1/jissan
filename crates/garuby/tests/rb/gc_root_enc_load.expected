@@ -1,0 +1,4 @@
+"abc"
+#<Encoding:US-ASCII>
+[ArgumentError, "unknown encoding name - bogus-enc"]
+[233]

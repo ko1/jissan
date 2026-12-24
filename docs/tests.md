@@ -230,7 +230,7 @@ garuby 81e8bdc（`--jit` 無し）、テストは CRuby 8c579c076a のもの。�
 - 割り込みの mode（`int`・`jit-int`・`jit3-int`・`jit1-int`、2026-12-24）: `GARUBY_INT_STRESS` と `tools/jitfuzz/int_handler.rb`（GC する・メソッドの表を変える・演算子を一瞬だけ再定義する handler）。
 - プログラムの 7 割は文法から、3 割は狙いを絞った部品（constructor、名前での `send`、ループの後で読む変数など 14 種）から作る。
 - 途中でメソッドや演算子を再定義する・特異クラスを作る・凍らせるなど、「機械語にした後で前提が変わる」形を多く含む。
-- 作らないもの: object id、時刻、乱数、Regexp、refinement、thread、`ObjectSpace`、文字列の `eval`。
+- 作らないもの: object id、時刻、乱数、Regexp、thread、`ObjectSpace`、文字列の `eval`。
 
 ### GC の試験
 
@@ -242,6 +242,7 @@ garuby 81e8bdc（`--jit` 無し）、テストは CRuby 8c579c076a のもの。�
 | `GARUBY_GC_THRESHOLD_MIN=4096` + `GARUBY_GC_POISON=1` | 上の速い道。古い場所を毒で上書きするので違いが出やすい | GC が来ない間の誤り |
 | `GARUBY_GC_BACKING=fresh-ranges` | 古い場所を読んだ瞬間に止まる（どの build でも使える） | 割り当てが起きなかった道 |
 | 検査 build + `GARUBY_GC_STRESS_CALLS=1` | 「呼び出し先がたまたま割り当てなかった」道でも GC する | 置いた地点（`gc_point!`）以外 |
+| 検査 build の collector が見る String の印（heap/object.rs の `check_string`、2026-12-24） | header の coderange が中身と違う String（CRuby と同じ出力でも止まる） | GC のときに生きていない String |
 | `gc_audit.rb --check` | 参照を持ちうる場所の一覧（644 か所、964ff86）に、知らない行が増えていないか | 型も制御の流れも見ない。行の多くは無害 |
 | Miri | `heap/` の `unsafe` が Rust の決まりを破る所 | heap の単体テストだけ。Ruby のプログラムは流していない |
 
@@ -383,11 +384,11 @@ tools/gate.sh --list full                                # 段の一覧
 | 7 | GC の漏れの監査が、道具の外を見ていない | 記録（gc.md）。`gc_sites.rb` が「参照なし」とした 905 の呼び出しは読んでいない。検査 build で make test 全体を流した回は、FAIL の行を比べていない | 検査 build の make test を old / new で比べる。Rust の lint（todo、user に問い） | M |
 | 8 | 11 本のベンチと Optcarrot 以外の実プログラム | 記録（todo `[P1]`）。gem のテストも流していない | ruby-bench のうち動くものを数え、checksum の段に足す | M |
 | 10 | 時間切れが 1 本 15 秒で、負荷で動く | 記録（`cstack_overflow_1206` ほか）と 12-24 の実測。spec・btest は悪くなったファイルを並列 1 で流し直すようにした。make test は未 | 命令数の上限に替えるか、時間切れだけ単独で流し直す段 | S |
-| 11 | fuzzer が作らない形 | README に一覧。Regexp・文字列の `eval`・`ObjectSpace`・refinement など | rubyharness と ruby/spec に任せるか、部品を足すかを形ごとに決める | M |
+| 11 | fuzzer が作らない形 | README に一覧。Regexp・文字列の `eval`・`ObjectSpace` など（refinement は 2026-12-24 に `refine_mix` を足した） | rubyharness と ruby/spec に任せるか、部品を足すかを形ごとに決める | M |
 | 12 | 長い時間動かす試験 | 記録なし。長くても 1 分ほど。機械語の領域（64 MiB）を使い切る道、shape・symbol が増え続ける道は、流した記録を見つけていない | 再定義しながら数十分回すプログラムを 1 本、小さい `--jit-code-size` でも | M |
 | 13 | Miri が Ruby のプログラムを通していない | 記録（gc.md）。heap の単体テストだけ | 小さい tests/rb を数本。FFI（prism）を越えられるかは未確認 | M |
 | 14 | debug build の cargo test 全体 | 記録（jit-fix4）。40 分の上限で終わらず、そこまでの失敗は 0 | GC stress の組だけ分けて、夜に | S |
-| 15 | Thread・Ractor・refinement・encoding | 機能が無い（README の Not there）。signal は入った（2026-12-24、docs/interrupts.md） | Thread を入れるときは、割り込みの stress を切り替えにも使う | L |
+| 15 | Thread・Ractor・encoding | 機能が無い（README の Not there）。signal は入った（2026-12-24、docs/interrupts.md） | Thread を入れるときは、割り込みの stress を切り替えにも使う | L |
 | 16 | arm64 | 機械語を作る所が x86-64 だけ | 移植のときに `encode.rs` の形（`as` との byte 比較）を使う | L |
 
 ## 環境変数と、組み合わせの落とし穴

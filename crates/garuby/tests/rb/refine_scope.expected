@@ -1,0 +1,103 @@
+"C"
+[]
+[]
+["C", "M", "M", "M"]
+"M"
+"C"
+"M"
+"M"
+"M"
+"M"
+[M]
+[#<refinement:C@M>, #<refinement:C@M>]
+"M"
+[M]
+"Cg"
+"N(C)"
+"Ng"
+"M"
+"C"
+"M"
+[N, M]
+[#<refinement:C@N>, #<refinement:C@M>]
+["N(C)", "Ng"]
+["N(C)"]
+RuntimeError
+"main.using is permitted only at toplevel"
+RuntimeError
+"main.using is permitted only at toplevel"
+RuntimeError
+"Module#using is not permitted in methods"
+TypeError
+"wrong argument type Integer (expected Module)"
+TypeError
+"wrong argument type Class (expected Module)"
+ArgumentError
+"no block given"
+TypeError
+"wrong argument type Integer (expected Class or Module)"
+ArgumentError
+"can't pass a Proc as a block to Module#refine"
+ArgumentError
+"can't pass a Proc as a block to Module#refine"
+true
+"N(C)"
+"private method 'using' called for module Q"
+RuntimeError
+"Module#using is not called on self"
+TypeError
+"wrong argument type Integer (expected Module)"
+ArgumentError
+"wrong number of arguments (given 0, expected 1)"
+TypeError
+"wrong argument type Class (expected Module)"
+"main"
+true
+true
+true
+true
+true
+undefined method 'refine' for class NotMod
+"Ng"
+[#<refinement:C@M>]
+[#<refinement:C@N>]
+[]
+Refinement
+Module
+[:target]
+[:import_methods]
+C
+undefined method 'refined_class' for module #<refinement:C@M>
+#<refinement:C@M>
+"R0"
+"#<refinement:C@M>"
+[#<refinement:C@M>]
+true
+[:f]
+TypeError
+"Cannot include refinement"
+TypeError
+"Cannot prepend refinement"
+TypeError
+"Cannot extend object with refinement"
+TypeError
+"Refinement#include has been removed"
+TypeError
+"Refinement#prepend has been removed"
+TypeError
+"Refinement#include has been removed"
+undefined method 'append_features' for module R0
+undefined method 'prepend_features' for module R0
+undefined method 'extend_object' for module R0
+"#<refinement:C@#<Module:XX>>"
+:z
+[]
+[M]
+Kernel
+undefined method 'g' for an instance of C
+undefined method 'h' for an instance of C
+refine_scope.rb:86:in 'boom'
+refine_scope.rb:88:in '<main>'
+:loc
+private method 'pv' called for an instance of C
+undefined method 'nope' for an instance of C

@@ -133,7 +133,7 @@ fn main() {
             }
             for u in units {
                 for (i, s) in u.sites.iter().enumerate() {
-                    println!("; site{}: :{}, {} arguments{}", u.first_site as usize + i, s.mid.name(), s.args.len, if s.vcall { ", vcall" } else { "" });
+                    println!("; site{}: :{}, {} arguments{}", u.first_site as usize + i, s.mid.name(), s.args.len, if s.form.vcall() { ", vcall" } else { "" });
                 }
             }
         }

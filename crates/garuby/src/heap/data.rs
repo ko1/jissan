@@ -46,7 +46,11 @@ pub struct Jump {
 
 #[derive(Debug)]
 pub struct ExceptionData {
+    /// The message as a text; `raw` has its bytes if they are not that text's.
     pub msg: String,
+    /// Its encoding.
+    pub enc: crate::enc::Enc,
+    pub raw: Option<Box<[u8]>>,
     pub backtrace: Vec<Place>,
     pub jump: Option<Jump>,
 }
@@ -74,8 +78,14 @@ pub struct ProcData {
     /// that call runs (`Vm::push_proc` checks the block there is still it); `NO_BLOCK` if none.
     pub brk: u32,
     /// `&:name`: calls `name` on its first argument.
-    pub sym: Option<Sym>,
+    pub sym: Option<crate::insn::SymKey>,
     pub lambda: bool,
+    /// Which of the places its owner has in the ancestors `method` ran as when the Proc was made
+    /// (`Vm::super_place`), for `super`.
+    pub place: u32,
+    /// The class of the method's self, if the Proc has another one (`instance_exec`); else `NO_CLASS`
+    /// (`BlockRef::self_class`).
+    pub self_class: ClassId,
 }
 
 /// A Binding (binding.rs): the frame it was made of, as far as it outlives the frame.
@@ -103,8 +113,9 @@ pub struct BindingData {
 pub struct MethodData {
     pub recv: Value,
     pub entry: crate::vm::Method,
-    /// Where in the ancestors of `from` (of the receiver's class for a Method) the entry was found; usize::MAX if unknown.  A module included twice has two places.
-    pub at: usize,
+    /// The place of `owner` in the ancestors that the entry was found at (as `ProcData::place`): a module
+    /// may be there twice.
+    pub at: u32,
     pub owner: ClassId,
     pub mid: Sym,
     /// The class an UnboundMethod was taken from (where `super_method` searches).

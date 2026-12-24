@@ -266,7 +266,7 @@ impl<'p> Vm<'p> {
             }
             callee[c.nregs as usize] = br.env;
             let regs = callee.as_ptr() as usize;
-            let f = Frame { func: br.func, base: c.top as u32, pc: 0, dst: 0, blk: br.outer, own: h, cref: br.cref, flags: ENTRY | NATIVE, method: br.method.unwrap_or((NO_CLASS, Sym(0))), home: br.home };
+            let f = Frame { func: br.func, base: c.top as u32, pc: 0, dst: 0, blk: br.outer, own: h, cref: br.cref, flags: ENTRY | NATIVE, method: br.method, home: br.home };
             self.ec.frames.push(f);
             self.jit.ran[5] += 1;
             let frame = self.ec.frames[c.depth..].as_ptr() as usize;
@@ -359,7 +359,7 @@ impl<'p> Vm<'p> {
                 below.pc = d.pc;
                 let (base, h) = (below.base + d.frame, below.blk);
                 let br = self.ec.blocks[h as usize];
-                self.ec.frames[i] = Frame { func: br.func, base, pc: 0, dst: 0, blk: br.outer, own: h, cref: br.cref, flags: ENTRY | NATIVE, method: br.method.unwrap_or((NO_CLASS, Sym(0))), home: br.home };
+                self.ec.frames[i] = Frame { func: br.func, base, pc: 0, dst: 0, blk: br.outer, own: h, cref: br.cref, flags: ENTRY | NATIVE, method: br.method, home: br.home };
                 continue;
             }
             // Often: the caller's next body writes the record (`Callee::full`).
@@ -676,7 +676,7 @@ impl<'p> Vm<'p> {
         }
         callee[code.nregs as usize] = br.env;
         self.ec.frames[depth - 1].pc = at as u32;
-        let f = Frame { func: br.func, base: top as u32, pc: 0, dst: 0, blk: br.outer, own: h, cref: br.cref, flags: ENTRY | NATIVE, method: br.method.unwrap_or((NO_CLASS, Sym(0))), home: br.home };
+        let f = Frame { func: br.func, base: top as u32, pc: 0, dst: 0, blk: br.outer, own: h, cref: br.cref, flags: ENTRY | NATIVE, method: br.method, home: br.home };
         self.ec.frames.push(f);
         #[cfg(any(debug_assertions, feature = "gc_check"))]
         self.gc_point_frame(depth);

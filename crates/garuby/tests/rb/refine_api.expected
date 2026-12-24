@@ -1,0 +1,78 @@
+"M"
+"Mg"
+#<UnboundMethod: #<refinement:C@M>#g(x=...)
+#<Method: C(#<refinement:C@M>)#g(x=...)
+#<UnboundMethod: #<refinement:C@M>#g(x=...)
+#<refinement:C@M>
+C
+#<Method: C#f()
+nil
+true
+true
+false
+[:f, :g]
+#<Method: main.using(_)>
+RuntimeError
+"main.using is permitted only at toplevel"
+"N2"
+NoMethodError
+"private method 'using' called for main"
+"N3"
+"N3"
+"N3"
+"N5"
+"N5"
+"N6"
+"N6"
+"N7"
+"N6"
+"N7"
+"N6"
+"N6"
+"N8"
+"N8"
+"N6"
+#<refinement:C@Nest>
+[#<refinement:C@Nest>]
+"undefined method 'nn' for an instance of Integer"
+"If/2/[\"If\"]/h"
+ArgumentError
+true
+TypeError
+"wrong argument type Integer (expected Module)"
+"private method 'import_methods' called for module #<refinement:C@M>"
+6
+"late2"
+"late2"
+NoMethodError
+"Sub(If)"
+"If"
+"If"
+1
+"private method 'hid' called for an instance of C"
+"private method 'f' called for an instance of C"
+"Pv:If"
+1
+"Pre(C)"
+NoMethodError
+3
+3
+NameError
+NameError
+[:f, :priv]
+"Pre(C)"
+"cm"
+"cm"
+[1, 9, [Cv]]
+[[1, 9, [Cv]], [Outer]]
+[NoMethodError, false]
+14
+[1, [2], 3, {z: 4}, 5]
+[1, [2], 9, {}, nil]
+"Pre(C)"
+[1, [], 1, {}, nil]
+"Pre(C)"
+"Pre(C)"
+"Pre(C)"
+["Pre(C)"]
+["Pre(C)"]

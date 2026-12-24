@@ -5,6 +5,8 @@
 //! whose class defines `hash` / `eql?` is asked in Ruby, which may collect: the Hash and the key
 //! are on `Vm::roots` while that runs, and every entry is read again after it.
 
+use crate::array::Pieces;
+use crate::enc::{Enc, Str};
 use crate::builtins::{HashWalk, Rec, hash_rec_enter, hash_rec_leave, rec_enter, rec_leave};
 use crate::regexp_stub::RegexpData;
 use crate::insn::intern;
@@ -112,6 +114,14 @@ fn bytes_hash(b: &[u8]) -> u64 {
     mix(h)
 }
 
+/// A String's hash: equal Strings may be of two encodings only if they are ASCII or empty.
+/// (`Object#hash` drops the low bits.)
+#[inline]
+fn str_hash(s: Str) -> u64 {
+    let h = bytes_hash(s.b);
+    if s.enc() == Enc::UTF8 || s.b.is_empty() || s.is_ascii() { h } else { h ^ (s.enc().0 as u64) << 8 }
+}
+
 impl Vm<'_> {
     pub(crate) fn new_hash(&mut self) -> Value { self.new_external(ClassId::HASH, RHash::default()) }
 
@@ -136,12 +146,13 @@ impl Vm<'_> {
         if let Some(b) = self.bignum_of(k) {
             return Ok(mix(b.hash64()));
         }
-        if let Some(b) = self.string_bytes(k) {
-            return Ok(bytes_hash(b));
+        if let Some(s) = self.heap.str(k) {
+            return Ok(str_hash(s));
         }
         // A Regexp by source and flags, as Regexp#eql? compares (else a literal evaluated again is a new key).
         if let Some(r) = self.heap.external::<RegexpData>(k) {
-            return Ok(mix(bytes_hash(&r.source).wrapping_add(r.flags as u64)));
+            // (the options but `n` and `u`, as CRuby)
+            return Ok(mix(bytes_hash(&r.source).wrapping_add(r.flags as u64 & 7)));
         }
         if self.heap.range(k).is_some() && self.class_of(k) == ClassId::RANGE {
             return self.range_hash(k, top);
@@ -259,11 +270,11 @@ impl Vm<'_> {
         if let (Some(x), Some(y)) = (self.bignum_of(a), self.bignum_of(b)) {
             return Ok(x == y);
         }
-        if let (Some(x), Some(y)) = (self.string_bytes(a), self.string_bytes(b)) {
-            return Ok(x == y);
+        if let (Some(x), Some(y)) = (self.heap.str(a), self.heap.str(b)) {
+            return Ok(crate::enc::equal(x, y));
         }
         if let (Some(x), Some(y)) = (self.heap.external::<RegexpData>(a), self.heap.external::<RegexpData>(b)) {
-            return Ok(x.source == y.source && x.flags == y.flags);
+            return Ok(x.source == y.source && x.enc == y.enc && x.flags == y.flags);
         }
         if let (Some(x), Some(y)) = (self.array(a), self.array(b)) {
             if x.len() != y.len() {
@@ -409,8 +420,8 @@ impl Vm<'_> {
             let k = self.root(rk);
             let key = match self.string_bytes(k) {
                 Some(b) if COPY && !identity && !self.is_frozen(k) => {
-                    let b = b.to_vec();
-                    let c = self.new_string(b);
+                    let n = b.len();
+                    let c = self.new_string_part(ClassId::STRING, k, 0, n, true);
                     // A subclass instance stays one, and (as in CRuby) is not frozen.
                     let class = self.real_class(self.class_of(self.root(rk)));
                     if class == ClassId::STRING {
@@ -628,7 +639,7 @@ pub fn define(vm: &mut Vm) {
             return Ok(vm.arg(&a, 1));
         }
         let k = vm.arg(&a, 0);
-        let s = vm.send(k, intern("inspect"), &[], a.top())?;
+        let s = crate::builtins::rb_inspect(vm, k, a.top())?;
         err(ClassId::KEY_ERROR, format!("key not found: {}", String::from_utf8_lossy(vm.string_bytes(s).unwrap_or(b"?"))))
     });
     let has: Builtin = |vm, a| {
@@ -813,7 +824,7 @@ pub fn define(vm: &mut Vm) {
     });
     let inspect: Builtin = |vm, a| {
         if rec_enter(vm, Rec::Inspect, vm.recv(&a), Value::NIL) {
-            return Ok(vm.new_string(b"{...}".to_vec()));
+            return Ok(vm.new_ascii(b"{...}"));
         }
         let r = inspect_entries(vm, a);
         rec_leave(vm);
@@ -942,7 +953,8 @@ pub fn define(vm: &mut Vm) {
 
 
 fn inspect_entries(vm: &mut Vm, a: Args) -> Result {
-    let mut out = b"{".to_vec();
+    let mut out = Pieces::default();
+    out.text("{");
     let mut i = 0;
     let mut first = true;
     loop {
@@ -952,7 +964,7 @@ fn inspect_entries(vm: &mut Vm, a: Args) -> Result {
         }
         if let Some((k, _)) = h.entry(i) {
             if !first {
-                out.extend_from_slice(b", ");
+                out.text(", ");
             }
             first = false;
             match k.kind() {
@@ -962,30 +974,35 @@ fn inspect_entries(vm: &mut Vm, a: Args) -> Result {
                     let ins = symbol_inspect(&name);
                     let body = name.strip_suffix(['?', '!']).unwrap_or(&name);
                     let label = !body.is_empty() && !body.starts_with(|c: char| c.is_ascii_digit()) && body.chars().all(|c| c.is_alphanumeric() || c == '_');
-                    if label {
-                        out.extend_from_slice(name.as_bytes());
+                    let shown = if s.raw().is_some() {
+                        let res = vm.inspect_enc();
+                        vm.new_text(crate::builtins::string_inspect(crate::builtins::sym_own(s).str(), res))
+                    } else if label {
+                        vm.symbol_string(s)
                     } else if let Some(q) = ins.strip_prefix(':').filter(|q| q.starts_with('"')) {
-                        out.extend_from_slice(q.as_bytes());
+                        vm.new_text(q.to_string())
                     } else {
-                        out.extend_from_slice(crate::builtins::string_inspect(name.as_bytes()).as_bytes());
-                    }
-                    out.extend_from_slice(b": ");
+                        let res = vm.inspect_enc();
+                        vm.new_text(crate::builtins::string_inspect(crate::builtins::sym_own(s).str(), res))
+                    };
+                    out.inspected(vm, shown, a.top())?;
+                    out.text(": ");
                 }
                 _ => {
                     let s = vm.send(k, intern("inspect"), &[], a.top())?;
-                    out.extend_from_slice(vm.string_bytes(s).unwrap_or(b"?"));
-                    out.extend_from_slice(b" => ");
+                    out.inspected(vm, s, a.top())?;
+                    out.text(" => ");
                 }
             }
             // The value is read after the key's `inspect`, which may have moved it.
             let v = vm.hash(vm.recv(&a)).unwrap().entry(i).map_or(Value::NIL, |e| e.1);
             let s = vm.send(v, intern("inspect"), &[], a.top())?;
-            out.extend_from_slice(vm.string_bytes(s).unwrap_or(b"?"));
+            out.inspected(vm, s, a.top())?;
         }
         i += 1;
     }
-    out.push(b'}');
-    Ok(vm.new_string(out))
+    out.text("}");
+    Ok(out.finish(vm))
 }
 
 fn equal_entries(vm: &mut Vm, a: Args) -> Result {

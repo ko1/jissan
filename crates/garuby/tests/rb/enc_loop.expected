@@ -1,0 +1,75 @@
+utf8 << x: UTF-8 true ok
+utf8 << 97: UTF-8 true ok
+utf8 << 200: UTF-8 true ok
+utf8 concat: UTF-8 true ok
+utf8 insert: UTF-8 true ok
+utf8 []=: UTF-8 true ok
+utf8 setbyte: UTF-8 false ok
+utf8 interpolation: UTF-8 true ok
+utf8 valid: UTF-8 true ok
+utf8 byteslice: UTF-8 true ok
+ascii << x: UTF-8 true ok
+ascii << 97: UTF-8 true ok
+ascii << 200: UTF-8 true ok
+ascii concat: UTF-8 true ok
+ascii insert: UTF-8 true ok
+ascii []=: UTF-8 true ok
+ascii setbyte: UTF-8 true ok
+ascii interpolation: UTF-8 true ok
+ascii valid: UTF-8 true ok
+ascii byteslice: UTF-8 true ok
+bin << x: ASCII-8BIT true ok
+bin << 97: ASCII-8BIT true ok
+bin << 200: ASCII-8BIT true ok
+bin concat: ASCII-8BIT true ok
+bin insert: ASCII-8BIT true ok
+bin []=: ASCII-8BIT true ok
+bin setbyte: ASCII-8BIT true ok
+bin interpolation: ASCII-8BIT true ok
+bin valid: ASCII-8BIT true ok
+bin byteslice: ASCII-8BIT true ok
+bin7 << x: ASCII-8BIT true ok
+bin7 << 97: ASCII-8BIT true ok
+bin7 << 200: ASCII-8BIT true ok
+bin7 concat: ASCII-8BIT true ok
+bin7 insert: ASCII-8BIT true ok
+bin7 []=: ASCII-8BIT true ok
+bin7 setbyte: ASCII-8BIT true ok
+bin7 interpolation: ASCII-8BIT true ok
+bin7 valid: ASCII-8BIT true ok
+bin7 byteslice: ASCII-8BIT true ok
+us << x: US-ASCII true ok
+us << 97: US-ASCII true ok
+us << 200: ASCII-8BIT true ok
+us concat: US-ASCII true ok
+us insert: US-ASCII true ok
+us []=: US-ASCII true ok
+us setbyte: US-ASCII true ok
+us interpolation: US-ASCII true ok
+us valid: US-ASCII true ok
+us byteslice: US-ASCII true ok
+us broken << x: US-ASCII false ok
+us broken << 97: US-ASCII false ok
+us broken << 200: US-ASCII false ok
+us broken concat: US-ASCII false ok
+us broken insert: US-ASCII false ok
+us broken []=: US-ASCII true ok
+us broken setbyte: US-ASCII true ok
+us broken interpolation: US-ASCII false ok
+us broken valid: US-ASCII false ok
+us broken byteslice: US-ASCII false ok
+utf8 and us << x: UTF-8 true ok
+utf8 and us << 97: UTF-8 true ok
+utf8 and us << 200: UTF-8 true ok
+utf8 and us concat: UTF-8 true ok
+utf8 and us insert: UTF-8 true ok
+utf8 and us []=: UTF-8 true ok
+utf8 and us setbyte: UTF-8 false ok
+utf8 and us interpolation: UTF-8 true ok
+utf8 and us valid: UTF-8 true ok
+utf8 and us byteslice: UTF-8 true ok
+match? ok
+match? at ok
+start_with? ok
+=~ ok
+=== ok

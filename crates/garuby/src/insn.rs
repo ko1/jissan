@@ -1,5 +1,6 @@
 //! garuby's BASSAN instructions.  In every function v0 is `self` and v1.. are the arguments.
 
+use crate::enc::Enc;
 use crate::value::Value as V;
 use bassan::{ArgList, Inst, Value};
 use std::collections::HashMap;
@@ -48,10 +49,27 @@ impl std::hash::Hasher for FxHasher {
 
 pub type FxMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FxHasher>>;
 
+/// `FxHasher` for the names: its low bits, which choose the bucket, know only the first bytes of
+/// each word, and names often differ in the others (`a1b`, `a2b`, ..).
+#[derive(Default, Clone, Copy)]
+struct NameHasher(FxHasher);
+
+impl std::hash::Hasher for NameHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) { self.0.write(bytes) }
+    #[inline]
+    fn write_u8(&mut self, i: u8) { self.0.write_u8(i) }
+    #[inline]
+    fn finish(&self) -> u64 { self.0.0.rotate_left(26) }
+}
+
 #[derive(Default)]
 struct Interner {
-    ids: FxMap<String, u32>,
+    ids: HashMap<String, u32, std::hash::BuildHasherDefault<NameHasher>>,
     names: Vec<String>,
+    /// The names that are no UTF-8 text: the bytes and the encoding (`names` has a text to show).
+    raw: HashMap<(Vec<u8>, Enc), u32>,
+    raw_names: FxMap<u32, (Vec<u8>, Enc)>,
 }
 
 static SYMS: LazyLock<Mutex<Interner>> = LazyLock::new(|| {
@@ -74,8 +92,38 @@ pub fn intern(name: &str) -> Sym {
     Sym(i)
 }
 
+/// The name `bytes` of the encoding `e`, for those `intern` cannot take: not ASCII, and not UTF-8.
+pub fn intern_raw(bytes: &[u8], e: Enc) -> Sym {
+    let mut t = SYMS.lock().unwrap();
+    let key = (bytes.to_vec(), e);
+    if let Some(&i) = t.raw.get(&key) {
+        return Sym(i);
+    }
+    let i = t.names.len() as u32;
+    let shown: String = bytes.iter().map(|b| if b.is_ascii_graphic() { (*b as char).to_string() } else { format!("\\x{b:02X}") }).collect();
+    t.names.push(format!("\"{shown}\""));
+    t.raw_names.insert(i, key.clone());
+    t.raw.insert(key, i);
+    Sym(i)
+}
+
 impl Sym {
+    /// The bytes and the encoding of a name that `intern_raw` made.
+    pub fn raw(self) -> Option<(Vec<u8>, Enc)> {
+        let t = SYMS.lock().unwrap();
+        if t.raw_names.is_empty() { None } else { t.raw_names.get(&self.0).cloned() }
+    }
+
     pub fn name(self) -> String { SYMS.lock().unwrap().names[self.0 as usize].clone() }
+}
+
+/// A `Sym` whose `Option` is 4 bytes (`ProcData`, `BlockRef`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SymKey(std::num::NonZeroU32);
+
+impl SymKey {
+    pub fn new(s: Sym) -> Self { SymKey(std::num::NonZeroU32::new(s.0 + 1).expect("a Symbol's number")) }
+    pub fn get(self) -> Sym { Sym(self.0.get() - 1) }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -298,7 +346,9 @@ pub enum Insn {
     /// method.  `block` is the function of a block literal.
     /// `splat`: the only argument is an Array whose elements are the arguments (`f(*a)`).
     /// `kw`: the last argument is the Hash of keyword arguments (`f(a, k: 1)`).
-    Send { dst: Value, recv: Value, mid: Sym, args: ArgList, cache: u32, vcall: bool, fcall: bool, block: BlockArg, splat: bool, kw: bool },
+    /// `refined`: the method is looked up with the refinements of the lexical scope, and the
+    /// inline cache is never filled (docs/refinements.md).
+    Send { dst: Value, recv: Value, mid: Sym, args: ArgList, cache: u32, vcall: bool, fcall: bool, block: BlockArg, splat: bool, kw: bool, refined: bool },
     /// A new Array of the values in the list.
     NewArray(Value, ArgList),
     /// `*v` in a list: a new Array of the elements of `v` (an Array), `[]` for nil, else `[v]`.
@@ -358,6 +408,8 @@ pub enum Insn {
     ConcatStrings(Value, ArgList, u32),
     /// `v` if it is a String, else `v.to_s` (a String in any case): a part of an interpolation.
     ToS(Value, Value),
+    /// `ToS` in a scope with refinements (docs/refinements.md): `v.to_s` may be a refined one.
+    ToSRefined(Value, Value),
     /// The Symbol of the String `v` (`:"a#{x}"`; YARV's `intern`).
     Intern(Value, Value),
     /// `@name` of `self` (nil if it was never set).
@@ -431,7 +483,7 @@ impl Inst for Insn {
             GetConstantFrom(d, ..) | SingletonClass { dst: d, .. } => Some(d),
             InvokeBlock(d, ..) | BlockGiven { dst: d, .. } | Size { dst: d, .. } | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } | CheckMatch { dst: d, .. } => Some(d),
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
-            NewString(d, _) | ConcatStrings(d, ..) | ToS(d, _) | Intern(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
+            NewString(d, _) | ConcatStrings(d, ..) | ToS(d, _) | ToSRefined(d, _) | Intern(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
             NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | ArrayPost(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
             Aset { .. } | DefineMethod { .. } | DefineSingletonMethod { .. } | SetMethodAlias(..) | UndefMethod(_) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) | SetClassVariable(..) | CheckInts(_) => None,
         }
@@ -442,7 +494,7 @@ impl Inst for Insn {
             GetConstantFrom(d, ..) | SingletonClass { dst: d, .. } => Some(d),
             InvokeBlock(d, ..) | BlockGiven { dst: d, .. } | Size { dst: d, .. } | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } | CheckMatch { dst: d, .. } => Some(d),
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
-            NewString(d, _) | ConcatStrings(d, ..) | ToS(d, _) | Intern(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
+            NewString(d, _) | ConcatStrings(d, ..) | ToS(d, _) | ToSRefined(d, _) | Intern(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
             NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | ArrayPost(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
             Aset { .. } | DefineMethod { .. } | DefineSingletonMethod { .. } | SetMethodAlias(..) | UndefMethod(_) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) | SetClassVariable(..) | CheckInts(_) => None,
         }
@@ -486,7 +538,7 @@ impl Inst for Insn {
                 f(v);
             }
             Not { recv: v, .. } | BlockGiven { recv: v, .. } | Size { recv: v, .. } | Defined { recv: v, .. } | DefineSingletonMethod { obj: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) | UndefMethod(v) => f(v),
-            Break(v) | NonlocalReturn(v) | ArgumentMissing(_, v) | ToS(_, v) | Intern(_, v) | SetInstanceVariable(_, v) | SetClassVariable(_, v) => f(v),
+            Break(v) | NonlocalReturn(v) | ArgumentMissing(_, v) | ToS(_, v) | ToSRefined(_, v) | Intern(_, v) | SetInstanceVariable(_, v) | SetClassVariable(_, v) => f(v),
             SplatArray(_, v) | ToArray(_, v) | ArrayElement(_, v, _) | ArrayRest(_, v, ..) | ArrayPost(_, v, ..) => f(v),
             Lit(..) | DefineMethod { .. } | SetMethodAlias(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | Super { .. } | OuterEnv(_) | BlockProc(_) | CheckInts(_) => {}
             NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | GetClassVariable(..) | NewArray(..) | NewHash(..) => {}
@@ -504,16 +556,19 @@ impl Inst for Insn {
             _ => None,
         }
     }
-    fn can_raise(&self) -> bool { !matches!(self, Lit(..) | Defined { .. } | GetLocal(..) | SetLocal(..) | OuterEnv(_) | BlockProc(_) | ArgumentMissing(..) | NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | NewArray(..) | ConcatArray(..) | ArrayElement(..) | ArrayRest(..) | ArrayPost(..)) }
+    fn can_raise(&self) -> bool { !matches!(self, Lit(..) | Defined { .. } | GetLocal(..) | SetLocal(..) | OuterEnv(_) | BlockProc(_) | ArgumentMissing(..) | NewString(..) | GetInstanceVariable(..) | NewArray(..) | ConcatArray(..) | ArrayElement(..) | ArrayRest(..) | ArrayPost(..)) }
     fn print(&self, pool: &[Value], f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Lit(d, v) => write!(f, "{d} = lit {}", v.literal_inspect()),
             Binary { op, dst, recv, arg, fcall, .. } => write!(f, "{dst} = {} {recv}, {arg}{}", op.name(), if fcall { " fcall" } else { "" }),
             Aset { recv, idx, val, fcall, .. } => write!(f, "opt_aset {recv}, {idx}, {val}{}", if fcall { " fcall" } else { "" }),
             Not { dst, recv, fcall, .. } => write!(f, "{dst} = opt_not {recv}{}", if fcall { " fcall" } else { "" }),
-            Send { dst, recv, mid, args, vcall, fcall, block, splat, kw, .. } => {
+            Send { dst, recv, mid, args, vcall, fcall, block, splat, kw, refined, .. } => {
                 write!(f, "{dst} = send :{}, {recv}, {}{:?}{}", mid.name(), if splat { "*" } else { "" }, args.get(pool), if kw { " keywords" } else { "" })?;
                 print_block(f, block)?;
+                if refined {
+                    f.write_str(" refined")?;
+                }
                 if vcall {
                     f.write_str(" vcall")
                 } else if fcall {
@@ -547,6 +602,7 @@ impl Inst for Insn {
             NewRange { dst, begin, end, exclusive } => write!(f, "{dst} = new_range {begin}, {end}{}", if exclusive { ", exclusive" } else { "" }),
             ConcatStrings(d, args, t) => write!(f, "{d} = concat_strings string{t}, {:?}", args.get(pool)),
             ToS(d, v) => write!(f, "{d} = to_s {v}"),
+            ToSRefined(d, v) => write!(f, "{d} = to_s {v} refined"),
             Intern(d, v) => write!(f, "{d} = intern {v}"),
             GetInstanceVariable(d, name) => write!(f, "{d} = get_instance_variable :{}", name.name()),
             SetInstanceVariable(name, v) => write!(f, "set_instance_variable :{}, {v}", name.name()),

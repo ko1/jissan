@@ -221,23 +221,29 @@ class String
     raise TypeError, "can't convert #{__tname(o)} to Integer (#{__tname(o)}#to_int gives #{__tname(r)})" unless Integer === r
     r
   end
-  private :__tname, :__sconv, :__iconv
+  # The pattern of `partition`: a String, or what has `to_str`.
+  def __pconv(o)
+    String.try_convert(o) or raise TypeError, "type mismatch: #{__tname(o)} given"
+  end
+  private :__tname, :__sconv, :__iconv, :__pconv
 
   def upto(max, excl = false)
     return to_enum(:upto, max, excl) unless block_given?
     max = __sconv(max)
-    if size == 1 && max.size == 1 && ascii_only? && max.ascii_only?
+    __bindex(max, 0) # (a CompatibilityError if the two do not go together)
+    ascii = ascii_only? && max.ascii_only?
+    if size == 1 && max.size == 1 && ascii
       c, e = ord, max.ord
       return self if c > e || (excl && c == e)
       loop do
-        yield c.chr
+        yield __byte(c)
         break if !excl && c == e
         c += 1
         break if excl && c == e
       end
       return self
     end
-    if /\A\d+\z/.match?(self) && /\A\d+\z/.match?(max)
+    if ascii && /\A\d+\z/.match?(self) && /\A\d+\z/.match?(max)
       width = size
       b, e = to_i, max.to_i
       e -= 1 if excl
@@ -254,18 +260,19 @@ class String
       break if nxt.nil?
       cur = nxt
       break if excl && cur == max
-      break if cur.size > max.size || cur.size == 0
+      break if cur.bytesize > max.bytesize || cur.empty?
     end
     self
   end
 
   def setbyte(i, b)
     __check_frozen
-    i = Integer(i)
+    i = __iconv(i)
+    c = Integer === b ? b : __iconv(b)
+    __check_frozen
     n = bytesize
     raise IndexError, "index #{i} out of string" if i >= n || i < -n
-    i += n if i < 0
-    __setbyte(i, Integer(b) & 0xff)
+    __setbyte(i < 0 ? i + n : i, c & 0xff)
     b
   end
 
@@ -301,6 +308,13 @@ class String
     bi && byteslice(0, bi).size
   end
 
+  def __range_end(i)
+    i = __iconv(i)
+    raise RangeError, "bignum too big to convert into 'long'" if i.bit_length > 63
+    i
+  end
+  private :__range_end
+
   def []=(*args)
     __check_frozen
     val = args.pop
@@ -313,15 +327,16 @@ class String
       i = a < 0 ? a + size : a
       raise IndexError, "negative length #{len}" if len && len < 0
       val = __sconv(val)
-      raise IndexError, "index #{a} out of string" if i < 0 || i > size
+      if i < 0 || i > size
+        self + val # (a CompatibilityError comes first)
+        raise IndexError, "index #{a} out of string"
+      end
       __splice(i, len || 1, val)
     when Range
-      s = a.begin || 0
-      s = s.to_int unless s.is_a?(Integer)
+      s = __range_end(a.begin || 0)
       s += size if s < 0
       raise RangeError, "#{a} out of range" if s < 0 || s > size
-      e = a.end || size
-      e = e.to_int unless e.is_a?(Integer)
+      e = __range_end(a.end || size)
       e += size if e < 0
       e += 1 if !a.exclude_end? && a.end
       __splice(s, [e - s, 0].max, val)
@@ -342,11 +357,6 @@ class String
     val
   end
 
-  def __splice(i, len, val)
-    replace(self[0, i] + __sconv(val) + (self[i + len..] || ""))
-  end
-  private :__splice
-
   def slice!(*args)
     __check_frozen
     r = self[*args]
@@ -366,23 +376,24 @@ class String
 
   def prepend(*ss)
     __check_frozen
-    replace(ss.map { |x| __sconv(x) }.join + self)
+    return self if ss.empty?
+    __splice(0, 0, ss.size == 1 ? ss[0] : ss.map { |x| __sconv(x) }.join)
   end
-
-  def clear = replace("")
 
   def partition(pat)
     if pat.is_a?(Regexp)
       m = pat.match(self)
-      return m ? [m.pre_match, m[0], m.post_match] : [dup, "", ""]
+      return m ? [m.pre_match, m[0], m.post_match] : [String.new(self), byteslice(0, 0), byteslice(0, 0)]
     end
-    i = index(pat)
-    i ? [self[0, i], pat, self[i + pat.size..]] : [dup, "", ""]
+    pat = __pconv(pat)
+    i = __bindex(pat, 0)
+    i ? [byteslice(0, i), pat, byteslice(i + pat.bytesize..)] : [String.new(self), byteslice(0, 0), byteslice(0, 0)]
   end
 
   def rpartition(pat)
+    pat = __pconv(pat) unless pat.is_a?(Regexp)
     i = rindex(pat)
-    return ["", "", dup] unless i
+    return [byteslice(0, 0), byteslice(0, 0), String.new(self)] unless i
     if pat.is_a?(Regexp)
       m = pat.match(self, i)
       [self[0, i], m[0], m.post_match]
@@ -392,37 +403,224 @@ class String
   end
 
   def delete_prefix(p)
-    p = __sconv(p)
-    start_with?(p) ? self[p.size..] : dup
+    byteslice(__prefix(p)..)
   end
 
   def delete_suffix(s)
-    s = __sconv(s)
-    end_with?(s) ? self[0, size - s.size] : dup
+    byteslice(0, bytesize - __suffix(s))
   end
 
   def delete_prefix!(p)
     __check_frozen
-    p = __sconv(p)
-    return nil unless start_with?(p)
-    replace(self[p.size..])
+    n = __prefix(p)
+    n == 0 ? nil : replace(byteslice(n..))
   end
 
   def delete_suffix!(s)
     __check_frozen
-    s = __sconv(s)
-    return nil unless end_with?(s)
-    replace(self[0, size - s.size])
+    n = __suffix(s)
+    n == 0 ? nil : replace(byteslice(0, bytesize - n))
   end
 
   def casecmp(o)
     o = String.try_convert(o) or return nil
-    tr("A-Z", "a-z") <=> o.tr("A-Z", "a-z")
+    __casecmp(o)
   end
 
   def casecmp?(o)
     o = String.try_convert(o) or return nil
+    return nil if __casecmp(o).nil?
     downcase == o.downcase
+  end
+
+  def chr = byteslice(0, 0) + (self[0] || "")
+
+  def oct
+    s = __number.b.sub(/\A\s+/, "").delete("_")
+    neg = s.start_with?("-")
+    s = s.sub(/\A[-+]/, "")
+    base = 8
+    if (m = /\A0([xXbBdDoO])/.match(s))
+      base = { "x" => 16, "b" => 2, "d" => 10, "o" => 8 }[m[1].downcase]
+      s = s[2..]
+    end
+    n = s.to_i(base)
+    neg ? -n : n
+  end
+
+  def reverse! = (__check_frozen; replace(reverse))
+
+  def each_grapheme_cluster(&b)
+    return to_enum(:each_grapheme_cluster) { grapheme_clusters.size } unless b
+    grapheme_clusters(&b)
+  end
+
+  # As CRuby: lib/unicode_normalize, read at the first call.  (There is no Ractor, in
+  # which it keeps its tables.)
+  def __normalizer
+    return if defined?(::UnicodeNormalize.normalize)
+    unless defined?(::Ractor)
+      r = Module.new do
+        @kept = {}
+        def self.store_if_absent(k) = @kept.fetch(k) { @kept[k] = yield }
+      end
+      Object.const_set(:UnicodeNormalize, Module.new).const_set(:Ractor, r)
+      ::UnicodeNormalize.private_constant(:Ractor)
+    end
+    require "unicode_normalize/normalize"
+  end
+  private :__normalizer
+
+  def unicode_normalize(form = :nfc)
+    __normalizer
+    UnicodeNormalize.normalize(self, form)
+  end
+
+  def unicode_normalize!(form = :nfc) = replace(unicode_normalize(form))
+
+  def unicode_normalized?(form = :nfc)
+    __normalizer
+    UnicodeNormalize.normalized?(self, form)
+  end
+
+  def __byte_pos(pos)
+    raise IndexError, "offset #{pos} does not land on character boundary" unless __at_char?(pos)
+    pos
+  end
+
+  # The bytes `r` names, for `bytesplice`.
+  def __byte_range(r)
+    raise TypeError, "wrong argument type #{__tname(r)} (expected Range)" unless r.is_a?(Range)
+    b = r.begin ? __iconv(r.begin) : 0
+    e = r.end ? __iconv(r.end) : -1
+    t = bytesize
+    b += t if b < 0
+    raise RangeError, "#{r} out of range" if b < 0 || b > t
+    e += t if e < 0
+    e += 1 unless r.exclude_end? && r.end
+    e = t if e > t
+    [b, e > b ? e - b : 0]
+  end
+
+  # `len` bytes from `i`, inside the String and between characters (`str_check_beg_len`).
+  def __byte_span(i, len)
+    raise IndexError, "negative length #{len}" if len < 0
+    t = bytesize
+    raise IndexError, "index #{i} out of string" if i > t || i < -t
+    i += t if i < 0
+    len = t - i if len > t - i
+    [__byte_pos(i), __byte_pos(i + len) - i]
+  end
+  private :__byte_pos, :__byte_range, :__byte_span
+
+  def byteindex(pat, pos = 0)
+    pos = __iconv(pos)
+    pos += bytesize if pos < 0
+    return nil if pos < 0 || pos > bytesize
+    __byte_pos(pos)
+    return __bindex(__sconv(pat), pos) unless pat.is_a?(Regexp)
+    m = pat.match(self, byteslice(0, pos).size)
+    m && m.pre_match.bytesize
+  end
+
+  def byterindex(pat, pos = bytesize)
+    pos = __iconv(pos)
+    pos += bytesize if pos < 0
+    return nil if pos < 0
+    __byte_pos(pos = pos > bytesize ? bytesize : pos)
+    return __brindex(__sconv(pat), pos) unless pat.is_a?(Regexp)
+    i = rindex(pat, byteslice(0, pos).size)
+    i && self[0, i].bytesize
+  end
+
+  def bytesplice(*a)
+    __check_frozen
+    n = a.size
+    raise ArgumentError, "wrong number of arguments (given #{n}, expected 2..5)" if n < 2 || n > 5
+    raise ArgumentError, "wrong number of arguments (given #{n}, expected 2, 3, or 5)" if n == 4
+    if n == 2 || n == 3 && !a[0].is_a?(Integer)
+      i, len = __byte_range(a[0])
+      val = __sconv(a[1])
+      from = val.__send__(:__byte_range, a[2]) if n == 3
+    else
+      i, len = __iconv(a[0]), __iconv(a[1])
+      val = __sconv(a[2])
+      from = [__iconv(a[3]), __iconv(a[4])] if n == 5
+    end
+    # (after every conversion: one may have changed either String)
+    i, len = __byte_span(i, len)
+    __bsplice(i, len, val, *(from ? val.__send__(:__byte_span, *from) : [0, val.bytesize]))
+  end
+
+  def append_as_bytes(*objs)
+    __check_frozen
+    objs.each { |o| raise TypeError, "wrong argument type #{o.class} (expected String or Integer)" unless Integer === o || String === o }
+    objs.each { |o| __bput(bytesize, Integer === o ? __byte(o & 0xff) : o) }
+    self
+  end
+
+  def undump
+    raise RuntimeError, "non-ASCII character detected" unless ascii_only?
+    raise RuntimeError, "string contains null byte" if include?("\0")
+    raise RuntimeError, 'invalid dumped string; not wrapped with \'"\' nor \'"...".force_encoding("...")\' form' unless bytesize >= 2 && start_with?('"')
+    out = byteslice(0, 0)
+    utf8 = binary = false
+    i = 1
+    n = bytesize
+    loop do
+      raise RuntimeError, "unterminated dumped string" if i >= n
+      c = byteslice(i)
+      i += 1
+      if c == '"'
+        break if i == n
+        rest = byteslice(i..)
+        raise RuntimeError, "hex escape and Unicode escape are mixed" if utf8 && rest.include?("force_encoding")
+        m = /\A(?:\.dup)?\.force_encoding\("([^"]+)"\)\z/.match(rest) or raise RuntimeError, rest.start_with?(".force_encoding", ".dup.force_encoding") ? "unterminated dumped string" : 'invalid dumped string; not wrapped with \'"\' nor \'"...".force_encoding("...")\' form'
+        out.force_encoding(m[1])
+        break
+      end
+      next out << c unless c == "\\"
+      raise RuntimeError, "invalid escape" if i >= n
+      c = byteslice(i)
+      i += 1
+      case c
+      when "\\", '"', "#" then out << c
+      when "n", "r", "t", "f", "v", "b", "a", "e"
+        out << { "n" => "\n", "r" => "\r", "t" => "\t", "f" => "\f", "v" => "\v", "b" => "\b", "a" => "\a", "e" => "\e" }[c]
+      when "u"
+        raise RuntimeError, "hex escape and Unicode escape are mixed" if binary
+        utf8 = true
+        out.force_encoding("UTF-8")
+        if byteslice(i) == "{"
+          j = __bindex("}", i) or raise RuntimeError, "unterminated Unicode escape"
+          list = byteslice(i + 1, j - i - 1).split
+          i = j + 1
+        else
+          list = [byteslice(i, 4)]
+          raise RuntimeError, "invalid Unicode escape" unless list[0].size == 4
+          i += 4
+        end
+        list.each do |h|
+          raise RuntimeError, "invalid Unicode escape" unless h.match?(/\A[0-9a-fA-F]{1,6}\z/)
+          k = h.to_i(16)
+          raise RuntimeError, "invalid Unicode codepoint (too large)" if k > 0x10ffff
+          raise RuntimeError, "invalid Unicode codepoint" if (0xd800..0xdfff).cover?(k)
+          out << k
+        end
+      when "x"
+        h = byteslice(i, 2)
+        raise RuntimeError, "invalid hex escape" unless h && h.match?(/\A[0-9a-fA-F]{2}\z/)
+        k = h.to_i(16)
+        if k > 127
+          raise RuntimeError, "hex escape and Unicode escape are mixed" if utf8
+          binary = true
+        end
+        out.append_as_bytes(k)
+        i += 2
+      else out << "\\" << c
+      end
+    end
+    out
   end
 
   def ord
@@ -430,7 +628,12 @@ class String
     __ord
   end
 
-  def codepoints = chars.map { |c| c.ord }
+  def codepoints(&b)
+    r = __codepoints
+    return r unless b
+    r.each(&b)
+    self
+  end
 
   def each_codepoint(&b)
     return codepoints.each unless b
@@ -445,7 +648,7 @@ class String
   end
 
   def hex
-    s = strip
+    s = __number.b.sub(/\A\s+/, "")
     neg = s.start_with?("-")
     s = s.sub(/\A[-+]/, "")
     s = s.sub(/\A0[xX]/, "")
@@ -464,6 +667,8 @@ class Symbol
   def downcase = to_s.downcase.to_sym
   def capitalize = to_s.capitalize.to_sym
   def swapcase = to_s.swapcase.to_sym
+  def casecmp(o) = Symbol === o ? to_s.casecmp(o.to_s) : nil
+  def casecmp?(o) = Symbol === o ? to_s.casecmp?(o.to_s) : nil
   def [](*a) = to_s[*a]
 end
 
@@ -1368,49 +1573,6 @@ class MatchData
   end
 end
 
-class String
-  def squeeze(*sets)
-    delete(*sets) unless sets.empty? # (their types)
-    out = +""
-    prev = nil
-    each_char do |c|
-      next if c == prev && (sets.empty? || c.delete(*sets).empty?)
-      out << c
-      prev = c
-    end
-    out
-  end
-
-  def squeeze!(*sets)
-    r = squeeze(*sets)
-    return nil if r == self
-    replace(r)
-  end
-
-  def tr_s(from, to)
-    out = +""
-    last = nil
-    each_char do |c|
-      if c.delete(from).empty?
-        t = c.tr(from, to)
-        next if last == t
-        out << t
-        last = t
-      else
-        out << c
-        last = nil
-      end
-    end
-    out
-  end
-
-  def tr_s!(from, to)
-    r = tr_s(from, to)
-    return nil if r == self
-    replace(r)
-  end
-end
-
 # ---- rails1d (2026-12-24): small core methods railsbench's libraries call
 
 class LoadError
@@ -1439,99 +1601,6 @@ class Hash
     reject! { |_, v| v.nil? }
     n == size ? nil : self
   end
-end
-
-class String
-  def tr!(from, to)
-    r = tr(from, to)
-    r == self ? nil : replace(r)
-  end
-
-  def delete!(*sets)
-    r = delete(*sets)
-    r == self ? nil : replace(r)
-  end
-
-  def count(*sets)
-    raise ArgumentError, "wrong number of arguments (given 0, expected 1+)" if sets.empty?
-    size - delete(*sets).size
-  end
-
-  DUMP_ESC = {"\n" => "\\n", "\t" => "\\t", "\r" => "\\r", "\e" => "\\e", "\f" => "\\f", "\v" => "\\v", "\b" => "\\b", "\a" => "\\a", "\"" => "\\\"", "\\" => "\\\\"}.freeze
-
-  def dump
-    out = +"\""
-    n = size
-    i = 0
-    while i < n
-      c = self[i]
-      i += 1
-      if (e = DUMP_ESC[c])
-        out << e
-      elsif c == "#"
-        nx = self[i]
-        out << ((nx == "{" || nx == "$" || nx == "@") ? "\\#" : "#")
-      else
-        cp = c.ord
-        if cp >= 0x20 && cp < 0x7f
-          out << c
-        elsif cp < 0x80
-          out << format("\\x%02X", cp)
-        elsif cp <= 0xFFFF
-          out << format("\\u%04X", cp)
-        else
-          out << format("\\u{%X}", cp)
-        end
-      end
-    end
-    out << "\""
-  end
-
-  def undump
-    raise RuntimeError, "invalid dumped string; not wrapped with '\"' nor '\"...\".force_encoding(\"...\")' form" unless size >= 2 && self[0] == "\"" && self[-1] == "\""
-    out = +""
-    body = self[1...-1]
-    i = 0
-    n = body.size
-    while i < n
-      c = body[i]
-      i += 1
-      if c != "\\"
-        out << c
-        next
-      end
-      e = body[i]
-      i += 1
-      case e
-      when "n" then out << "\n"
-      when "t" then out << "\t"
-      when "r" then out << "\r"
-      when "e" then out << "\e"
-      when "f" then out << "\f"
-      when "v" then out << "\v"
-      when "b" then out << "\b"
-      when "a" then out << "\a"
-      when "x"
-        out << body[i, 2].hex.chr
-        i += 2
-      when "u"
-        if body[i] == "{"
-          j = body.index("}", i)
-          body[i + 1...j].split.each { |h| out << h.hex.chr(Encoding::UTF_8) }
-          i = j + 1
-        else
-          out << body[i, 4].hex.chr(Encoding::UTF_8)
-          i += 4
-        end
-      else out << e
-      end
-    end
-    out
-  end
-end
-
-module Kernel
-  # Kernel.require, Kernel.load are public singleton methods (module_function); see require.rs.
 end
 
 class Thread
