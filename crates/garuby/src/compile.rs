@@ -1462,7 +1462,7 @@ impl<'a> Compiler<'a> {
         cx.reraise(exc);
     }
 
-    /// A Regexp literal without interpolations: a global of its own, made when it is first read (`Vm::global_miss`).
+    /// A Regexp literal without interpolations: checked here, made when it is first evaluated.
     fn regexp_lit(&mut self, cx: &mut Cx, n: &Node, src: &[u8]) -> Result<Value> {
         let enc = self.regexp_enc(n.flags);
         let tag = Tag::new(enc, enc.scan(src));
@@ -1473,8 +1473,8 @@ impl<'a> Compiler<'a> {
             Err(msg) => return Err(CompileError { too_deep: false, syntax: true, line, msg }),
         }
         self.regexps.push((src.to_vec(), tag, flags));
-        let name = intern(&format!("{}{}", crate::insn::REGEXP_LITERAL, self.first_regexp as usize + self.regexps.len() - 1));
-        Ok(cx.ins(|d| Insn::GetGlobal(d, name)))
+        let i = self.first_regexp as usize + self.regexps.len() - 1;
+        Ok(cx.ins(|d| Insn::GetRegexp(d, i as u32)))
     }
 
     fn interpolated_regexp(&mut self, cx: &mut Cx<'a>, parts: &'a [Node], flags: u32) -> Result<Value> {
@@ -2134,7 +2134,7 @@ impl<'a> Compiler<'a> {
             Kind::InterpolatedRegularExpressionNode { parts } => self.interpolated_regexp(cx, parts, n.flags),
             // (a number too large for prism is 0)
             Kind::NumberedReferenceReadNode { number: 0 } => Ok(cx.nil()),
-            Kind::NumberedReferenceReadNode { number } => Ok(cx.ins(|d| Insn::GetGlobal(d, intern(&format!("${number}"))))),
+            Kind::NumberedReferenceReadNode { number } => Ok(cx.ins(|d| Insn::GetSpecial(d, *number))),
             Kind::BackReferenceReadNode { name } => {
                 let name = intern(self.name(*name));
                 Ok(cx.ins(|d| Insn::GetGlobal(d, name)))

@@ -421,7 +421,7 @@ pub fn to_s(src: Str, flags: u8, term: Option<u8>) -> Vec<u8> {
         }
         if p.len() >= 2 && p[0] == b':' && p.last() == Some(&b')') {
             let inner = &p[1..p.len() - 1];
-            let ok = preprocess(inner, e, opts).is_ok_and(|q| q.fixed.is_none_or(|f| f == e) && super::compile::compile(&q.text, e, opts).is_ok());
+            let ok = preprocess(inner, e, opts).is_ok_and(|q| q.fixed.is_none_or(|f| f == e) && super::compile::compile_pattern(&q.text, e, opts).is_ok());
             if ok {
                 b = inner;
                 break;

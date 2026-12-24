@@ -191,6 +191,8 @@ pub struct Prog {
     pub first: Option<Box<[bool; 256]>>,
     /// These bytes are in every match.
     pub must: Vec<u8>,
+    /// If there are none: a byte of this set is.
+    pub must_set: Option<Box<[bool; 256]>>,
     pub min: usize,
     pub warnings: Vec<(String, bool)>,
 }
@@ -226,7 +228,7 @@ impl From<String> for Bad {
     fn from(msg: String) -> Bad { Bad { msg, warnings: Vec::new() } }
 }
 
-pub fn compile(src: &[u8], e: Enc, flags: u8) -> Result<Prog, Bad> {
+pub fn compile_pattern(src: &[u8], e: Enc, flags: u8) -> Result<Prog, Bad> {
     let mut warnings = Vec::new();
     compile_to(src, e, flags, &mut warnings).map_err(|msg| Bad { msg, warnings })
 }
@@ -242,7 +244,7 @@ fn compile_to(src: &[u8], e: Enc, flags: u8, told: &mut Vec<(String, bool)>) -> 
     let p = Prog {
         ops: Vec::new(), lits: Vec::new(), sets: Vec::new(), runs: Vec::new(), reps: Vec::new(), refs: Vec::new(), tables: Vec::new(), nulls: 0,
         ncap: groups, names, enc: e, needs_mem: false, calls: t.num_call > 0, linear: true, points: Vec::new(), point_of: Vec::new(), npoints: 0,
-        start: Start::Any, prefix: Vec::new(), literal: false, first: None, must: Vec::new(), min: 0, warnings,
+        start: Start::Any, prefix: Vec::new(), literal: false, first: None, must: Vec::new(), must_set: None, min: 0, warnings,
     };
     let mut c = Comp { t: &mut t, m, p, len: vec![None; n], firsts: vec![None; n], group_at: vec![NONE; groups], cur_rep: NONE, inner: 0, nest: 0 };
     let opt = (flags & 7) as u32;
@@ -889,6 +891,11 @@ impl Comp<'_> {
         if self.p.prefix.starts_with(&self.p.must) {
             self.p.must.clear();
         }
+        if self.p.must.is_empty() && self.p.prefix.is_empty() && self.t.enc.ascii_compat() {
+            let mut best = (200, None);
+            self.must_set(root, opt, &mut best);
+            self.p.must_set = best.1.map(|s| Box::new(std::array::from_fn(|b| s[b >> 6] >> (b & 63) & 1 != 0)));
+        }
     }
 
     /// Appends the bytes it starts with; true if that is all of it.
@@ -948,6 +955,24 @@ impl Comp<'_> {
             Node::Quant { of, lo, .. } if *lo > 0 => self.min(*of, depth + 1).saturating_mul(*lo as usize),
             Node::Enclose { of, kind, .. } if *kind != Enclose::Absent => self.min(*of, depth + 1),
             _ => 0,
+        }
+    }
+
+    /// The smallest set of bytes that one is of in every match (the first of a character).
+    fn must_set(&mut self, i: Id, opt: u32, best: &mut (u32, Option<[u64; 4]>)) {
+        match self.t.at(i).clone() {
+            Node::Str { .. } | Node::Class(_) | Node::Word { .. } | Node::Any => {
+                let f = self.first(i, opt, 0);
+                let n = f.set.iter().map(|x| x.count_ones()).sum();
+                if !f.null && n < best.0 {
+                    *best = (n, Some(f.set));
+                }
+            }
+            Node::List(v) => v.into_iter().for_each(|k| self.must_set(k, opt, best)),
+            Node::Quant { of, lo, .. } if lo > 0 => self.must_set(of, opt, best),
+            Node::Enclose { of, kind: Enclose::Option(o), .. } => self.must_set(of, o, best),
+            Node::Enclose { of, kind: Enclose::Memory(_) | Enclose::Atomic, .. } => self.must_set(of, opt, best),
+            _ => {}
         }
     }
 

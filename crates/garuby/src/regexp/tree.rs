@@ -545,8 +545,8 @@ fn expand_str(t: &mut Tree, i: Id, in_behind: bool) {
     let mut run: Vec<u8> = Vec::new();
     let mut alts = 1;
     let mut p = 0;
-    let folded = |t: &mut Tree, s: &[u8]| { let s = fold_str(e, s); t.add(Node::Str { s, raw: false, fold: true }) };
-    let text = |t: &mut Tree, s: Vec<u8>| t.add(Node::Str { s, raw: false, fold: false });
+    let folded = |t: &mut Tree, s: &[u8]| { let s = fold_str(e, s); t.add_node(Node::Str { s, raw: false, fold: true }) };
+    let text = |t: &mut Tree, s: Vec<u8>| t.add_node(Node::Str { s, raw: false, fold: false });
     while p < s.len() {
         let items = fold_items(e, &s[p..]);
         let len = e.step(&s[p..]);
@@ -573,12 +573,12 @@ fn expand_str(t: &mut Tree, i: Id, in_behind: bool) {
                 same.push(n);
             } else if p + x.bytes < s.len() {
                 let rem = folded(t, &s[p + x.bytes..]);
-                other.push(t.add(Node::List(vec![n, rem])));
+                other.push(t.add_node(Node::List(vec![n, rem])));
             } else {
                 other.push(n);
             }
         }
-        let alt = t.add(Node::Alt(same));
+        let alt = t.add_node(Node::Alt(same));
         if other.is_empty() {
             lists.last_mut().unwrap().push(alt);
         } else {
@@ -598,10 +598,10 @@ fn expand_str(t: &mut Tree, i: Id, in_behind: bool) {
     }
     while let Some(other) = rest_alts.pop() {
         let inner = lists.pop().unwrap();
-        let first = t.add(Node::List(inner));
+        let first = t.add_node(Node::List(inner));
         let mut v = vec![first];
         v.extend(other);
-        let alt = t.add(Node::Alt(v));
+        let alt = t.add_node(Node::Alt(v));
         lists.last_mut().unwrap().push(alt);
     }
     let top = lists.pop().unwrap();
@@ -687,7 +687,7 @@ fn pass(t: &mut Tree, i: Id, opt: u32, st: u32, m: &mut Mem) -> PResult<()> {
                         *up -= n as u32;
                     }
                     let q = t.at(i).clone();
-                    let (a, b) = (t.add(long), t.add(q));
+                    let (a, b) = (t.add_node(long), t.add_node(q));
                     *t.at_mut(i) = Node::List(vec![a, b]);
                 } else {
                     *t.at_mut(i) = long;
@@ -740,7 +740,7 @@ fn pass(t: &mut Tree, i: Id, opt: u32, st: u32, m: &mut Mem) -> PResult<()> {
                         for k in v {
                             // (Onigmo gets the length when it compiles)
                             let Chars::Fixed(n) = char_len(t, k, 0) else { return fail(LOOK_BEHIND) };
-                            out.push(t.add(Node::Anchor { kind, of: Some(k), chars: n as i32 }));
+                            out.push(t.add_node(Node::Anchor { kind, of: Some(k), chars: n as i32 }));
                         }
                         *t.at_mut(i) = if not { Node::List(out) } else { Node::Alt(out) };
                     }
@@ -770,7 +770,7 @@ fn next_setup(t: &mut Tree, mut i: Id, next: Id, opt: u32, st: u32) {
         && excludes(t, x, y)
     {
         let q = t.at(i).clone();
-        let q = t.add(q);
+        let q = t.add_node(q);
         *t.at_mut(i) = Node::Enclose { of: q, kind: Enclose::Atomic, st: State::default() };
     }
 }

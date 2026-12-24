@@ -34,8 +34,8 @@ case $LEVEL in
   quick) STAGES="static build cargo checksum mt-plain mt-jit30 fuzz";;
   jit)   STAGES="static build cargo checksum rbcheck mt-plain mt-jit1 mt-jit30 mt-exit mt-jitnoopt fuzz";;
   gc)    STAGES="static build cargo checksum gcbuild gcmodes mt-plain mt-stress mt-jitstress fuzz";;
-  full)  STAGES="static build cargo checksum rbcheck gcbuild gcmodes mt-plain mt-jit1 mt-jit30 mt-exit mt-jitnoopt mt-noopt mt-stress mt-jitstress spec btest spec-jit rbexp fuzz";;
-  lang)  STAGES="static build cargo checksum mt-plain mt-noopt spec btest rbexp fuzz";;
+  full)  STAGES="static build cargo checksum rbcheck gcbuild gcmodes mt-plain mt-jit1 mt-jit30 mt-exit mt-jitnoopt mt-noopt mt-stress mt-jitstress spec btest spec-jit rbexp refuzz fuzz";;
+  lang)  STAGES="static build cargo checksum mt-plain mt-noopt spec btest rbexp refuzz fuzz";;
   *) usage;;
 esac
 # quick runs rubyharness only for a --cat
@@ -258,6 +258,16 @@ st_rbexp() {
   x=$(ruby "$T/tools/rb_expected_check.rb" --dir "$D/out/rbexp" --jobs "$JOBS" | tail -4)
   echo "$x" | head -3 | tr '\n' ' '
   echo "$x" | grep -q 'RBEXP-END rc=0'
+}
+# random regexps (tools/refuzz), as they are and with every failure remembered from the first on
+st_refuzz() {
+  local m x r=0 line=
+  for m in '' 1; do
+    x=$(GARUBY_RE_MEMO=$m cap 4G 3600 "$RUBY" "$T/tools/refuzz/run.rb" --garuby "$G" --out "$D/out/refuzz$m" --show 0 1 10000 2>&1 | tail -1) || r=1
+    line="$line${m:+; with the memo} ${x#refuzz: }"
+  done
+  echo "$line"
+  [ $r = 0 ]
 }
 st_fuzz() {
   local a b o=$D/out/fuzz rc x

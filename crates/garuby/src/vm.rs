@@ -911,8 +911,8 @@ pub struct Vm<'p> {
     /// late.rb is loaded: a stub kept by an alias (lazy.rb `SUPER_METHODS`) does not load it again.
     pub(crate) late_loaded: bool,
     pub(crate) regexp_loaded: bool,
-    /// The Regexp literals of the program: source, encoding, options (`regexp_literal`).
-    regexps: Vec<(&'p [u8], Tag, u8)>,
+    /// The Regexp literals of the program: source, encoding, options; the object, nil until it is first evaluated.
+    regexps: Vec<(&'p [u8], Tag, u8, Value)>,
     pub(crate) pack_loaded: bool,
     pub(crate) lazy_loaded: bool,
     pub(crate) enumx_loaded: bool,
@@ -1102,7 +1102,7 @@ impl<'p> Vm<'p> {
         self.sites.extend_from_slice(&u.sites);
         self.class_defs.extend_from_slice(&u.class_defs);
         self.strings.extend(u.strings.iter().map(|(s, t)| (&s[..], *t)));
-        self.regexps.extend(u.regexps.iter().map(|(s, t, f)| (&s[..], *t, *f)));
+        self.regexps.extend(u.regexps.iter().map(|(s, t, f)| (&s[..], *t, *f, Value::NIL)));
         self.sigs.extend(u.sigs.iter().map(|(&k, v)| (k, v.clone())));
         self.files.push(u.path.clone());
         let empty = Cache { serial: 0, class: ClassId::OBJECT, method: Method::AttrReader(Sym(0)), fast: 0, nargs: 0, args: 0 };
@@ -1476,7 +1476,7 @@ impl<'p> Vm<'p> {
             }
         }
         let consts = self.jit.const_keys.len();
-        for v in self.globals.values_mut().chain(self.ec.roots.iter_mut()).chain(self.jit.const_vals.0[..consts].iter_mut()) {
+        for v in self.globals.values_mut().chain(self.regexps.iter_mut().map(|r| &mut r.3)).chain(self.ec.roots.iter_mut()).chain(self.jit.const_vals.0[..consts].iter_mut()) {
             c.forward(v);
         }
         for (v, &o) in self.bmethods.iter_mut().zip(&self.bmethod_owners) {
@@ -3836,18 +3836,20 @@ impl<'p> Vm<'p> {
         !reached.is_empty()
     }
 
+    #[cold]
+    #[inline(never)]
+    fn regexp_literal(&mut self, i: usize) -> Result {
+        let (src, tag, flags, _) = self.regexps[i];
+        let v = crate::regexp::literal(self, src, tag, flags)?;
+        self.regexps[i].3 = v;
+        Ok(v)
+    }
+
     /// A global nothing set: nil, one of the match variables (`$~`, `$1`, ...), or an alias
     /// (whose name is never set itself).
     #[cold]
     #[inline(never)]
     fn global_miss(&mut self, name: Sym, top: usize) -> Result {
-        if let Some(i) = name.name().strip_prefix(crate::insn::REGEXP_LITERAL) {
-            // A Regexp literal evaluated for the first time: one object from now on.
-            let (src, tag, flags) = self.regexps[i.parse::<usize>().expect("a number")];
-            let v = crate::regexp::literal(self, src, tag, flags)?;
-            self.globals.insert(name, v);
-            return Ok(v);
-        }
         // `$VERBOSE = true`: reading a global that is not defined warns (CRuby -w).
         if self.global(intern("$VERBOSE")) == Value::TRUE && !name.name().contains('#') && !self.defined(DefinedType::Gvar, Value::NIL, name, Value::NIL) {
             let mut msg = String::new();
@@ -5332,7 +5334,7 @@ impl<'p> Vm<'p> {
                 // table (2 instructions an op).
                 Op::OptLtlt(..) | Op::OptAset(..) | Op::OptNot(..) | Op::Send(..) | Op::DefineMethod(..) | Op::DefineSingletonMethod(..)
                 | Op::SingletonClass(..) | Op::SetMethodAlias(..) | Op::UndefMethod(..) | Op::Super(..) | Op::DefineClass(..)
-                | Op::GetConstant(..) | Op::SetConstant(..) | Op::GetConstantFrom(..) | Op::SetConstantIn(..) | Op::GetGlobal(..)
+                | Op::GetConstant(..) | Op::SetConstant(..) | Op::GetConstantFrom(..) | Op::SetConstantIn(..) | Op::GetGlobal(..) | Op::GetRegexp(..) | Op::GetSpecial(..)
                 | Op::SetGlobal(..) | Op::Raise(..) | Op::InvokeBlock(..) | Op::CheckMatch(..) | Op::OptBlockGiven(..) | Op::Defined(..)
                 | Op::NewEnv(..) | Op::BlockProc(..) | Op::NewLambda(..) | Op::NewString(..) | Op::NewArray(..) | Op::SplatArray(..)
                 | Op::NewHash(..) | Op::ConcatArray(..) | Op::ToArray(..) | Op::ArrayElement(..) | Op::ArrayRest(..) | Op::ArrayPost(..)
@@ -6192,6 +6194,11 @@ impl<'p> Vm<'p> {
                 self.set_constant(c, name, reg!(v), top)?;
                 return Ok(false);
             }
+            Op::GetRegexp(d, i) => {
+                let v = self.regexps[i as usize].3;
+                (d, if v != Value::NIL { v } else { self.regexp_literal(i as usize)? })
+            }
+            Op::GetSpecial(d, k) => (d, crate::regexp::last_group(self, k as usize)),
             Op::GetGlobal(d, name) if name == self.errinfo_sym => (d, self.ec.errinfo),
             Op::GetGlobal(d, name) => match self.globals.get(&name) {
                 Some(&v) => (d, v),

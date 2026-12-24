@@ -107,15 +107,15 @@ pub struct Tree {
 }
 
 impl Tree {
-    pub fn add(&mut self, n: Node) -> Id {
+    pub fn add_node(&mut self, n: Node) -> Id {
         self.nodes.push(n);
         self.nodes.len() as Id - 1
     }
     pub fn at(&self, i: Id) -> &Node { &self.nodes[i as usize] }
     pub fn at_mut(&mut self, i: Id) -> &mut Node { &mut self.nodes[i as usize] }
-    pub fn str(&mut self, s: Vec<u8>, raw: bool) -> Id { self.add(Node::Str { s, raw, fold: false }) }
-    pub fn enclose(&mut self, kind: Enclose, of: Id) -> Id { self.add(Node::Enclose { of, kind, st: State::default() }) }
-    pub fn quant(&mut self, lo: u32, up: u32, greedy: bool, of: Id) -> Id { self.add(Node::Quant { of, lo, up, greedy, empty: Empty::No, referred: false, in_repeat: false, next: None }) }
+    pub fn str_node(&mut self, s: Vec<u8>, raw: bool) -> Id { self.add_node(Node::Str { s, raw, fold: false }) }
+    pub fn enclose(&mut self, kind: Enclose, of: Id) -> Id { self.add_node(Node::Enclose { of, kind, st: State::default() }) }
+    pub fn quant(&mut self, lo: u32, up: u32, greedy: bool, of: Id) -> Id { self.add_node(Node::Quant { of, lo, up, greedy, empty: Empty::No, referred: false, in_repeat: false, next: None }) }
     pub fn groups(&self) -> usize { self.mem.len() - 1 }
 }
 
@@ -1119,7 +1119,7 @@ impl Parser<'_> {
     fn check_code(&self, c: u32) -> PResult<()> { if self.e.unicode() && char::from_u32(c).is_none() { fail("invalid code point value") } else { Ok(()) } }
 
     /// `[..]`, from after the `[` to after the `]`.
-    fn class(&mut self) -> PResult<Pair> {
+    fn char_class(&mut self) -> PResult<Pair> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return fail("parse depth limit over");
@@ -1226,7 +1226,7 @@ impl Parser<'_> {
                     }
                 },
                 Tok::Nested => {
-                    let inner = self.class()?;
+                    let inner = self.char_class()?;
                     let r = w.cc.or(&inner.cc, self.e, &mut self.dup);
                     self.bad_class(r)?;
                     if let (Some(a), Some(b)) = (&mut w.asc, &inner.asc) {
@@ -1371,24 +1371,24 @@ impl Parser<'_> {
             }
             Ok(())
         })?;
-        let id = self.t.add(Node::Class(Box::new(cc)));
+        let id = self.t.add_node(Node::Class(Box::new(cc)));
         if strs.is_empty() {
             return Ok(id);
         }
         let mut alts = vec![id];
-        alts.extend(strs.into_iter().map(|s| self.t.add(Node::Str { s, raw: false, fold: true })));
-        Ok(self.t.add(Node::Alt(alts)))
+        alts.extend(strs.into_iter().map(|s| self.t.add_node(Node::Str { s, raw: false, fold: true })));
+        Ok(self.t.add_node(Node::Alt(alts)))
     }
 
-    fn class_of(&mut self, name: &str) -> PResult<CClass> {
+    fn prop_class(&mut self, name: &str) -> PResult<CClass> {
         let mut c = CClass::default();
         let t = uni::property(name.as_bytes()).ok_or("invalid character property name")?;
         self.add_ctype(&mut c, t, false, false)?;
         Ok(c)
     }
     fn class_id(&mut self, name: &str) -> PResult<Id> {
-        let c = self.class_of(name)?;
-        Ok(self.t.add(Node::Class(Box::new(c))))
+        let c = self.prop_class(name)?;
+        Ok(self.t.add_node(Node::Class(Box::new(c))))
     }
     fn repeated(&mut self, name: &str, lo: u32, up: u32) -> PResult<Id> {
         let c = self.class_id(name)?;
@@ -1403,7 +1403,7 @@ impl Parser<'_> {
     /// `\R`: `(?>\r\n|[\n-\r\u{85}\u{2028}\u{2029}])`
     fn linebreak(&mut self) -> PResult<Id> {
         let s = self.encoded(&[13, 10]);
-        let left = self.t.str(s, true);
+        let left = self.t.str_node(s, true);
         let mut c = CClass::default();
         if self.e.min_len() > 1 {
             let r = c.add(10, 13, None);
@@ -1415,41 +1415,41 @@ impl Parser<'_> {
             let r = c.add(0x85, 0x85, None).and_then(|_| c.add(0x2028, 0x2029, None));
             self.bad_class(r)?;
         }
-        let right = self.t.add(Node::Class(Box::new(c)));
-        let alt = self.t.add(Node::Alt(vec![left, right]));
+        let right = self.t.add_node(Node::Class(Box::new(c)));
+        let alt = self.t.add_node(Node::Alt(vec![left, right]));
         Ok(self.t.enclose(Enclose::Atomic, alt))
     }
 
     /// `\X` (UAX #29, as `node_extended_grapheme_cluster` has it).
     fn grapheme(&mut self) -> PResult<Id> {
         let s = self.encoded(&[13, 10]);
-        let crlf = self.t.str(s, true);
-        let any = self.t.add(Node::Any);
+        let crlf = self.t.str_node(s, true);
+        let any = self.t.add_node(Node::Any);
         let any = self.t.enclose(Enclose::Option(self.option | MULTILINE), any);
         if !self.e.unicode() {
-            let alt = self.t.add(Node::Alt(vec![crlf, any]));
+            let alt = self.t.add_node(Node::Alt(vec![crlf, any]));
             return Ok(self.t.enclose(Enclose::Atomic, alt));
         }
         const B: &str = "graphemeclusterbreak=";
         let wide = self.e.min_len() > 1;
-        let mut control = self.class_of(&format!("{B}control"))?;
+        let mut control = self.prop_class(&format!("{B}control"))?;
         for c in [10, 13] {
             if wide { let _ = control.add(c, c, None); } else { control.set(c) }
         }
         let mut other = control.clone();
         other.not = true;
-        let control = self.t.add(Node::Class(Box::new(control)));
+        let control = self.t.add_node(Node::Class(Box::new(control)));
         let prepend = self.repeated(&format!("{B}prepend"), 0, INF)?;
         // L* (V+ | LV V* | LVT) T*
         let v1 = self.repeated(&format!("{B}v"), 1, INF)?;
         let lv = self.class_id(&format!("{B}lv"))?;
         let v0 = self.repeated(&format!("{B}v"), 0, INF)?;
-        let lvv = self.t.add(Node::List(vec![lv, v0]));
+        let lvv = self.t.add_node(Node::List(vec![lv, v0]));
         let lvt = self.class_id(&format!("{B}lvt"))?;
-        let mid = self.t.add(Node::Alt(vec![v1, lvv, lvt]));
+        let mid = self.t.add_node(Node::Alt(vec![v1, lvv, lvt]));
         let l0 = self.repeated(&format!("{B}l"), 0, INF)?;
         let t0 = self.repeated(&format!("{B}t"), 0, INF)?;
-        let hangul = self.t.add(Node::List(vec![l0, mid, t0]));
+        let hangul = self.t.add_node(Node::List(vec![l0, mid, t0]));
         let l1 = self.repeated(&format!("{B}l"), 1, INF)?;
         let t1 = self.repeated(&format!("{B}t"), 1, INF)?;
         let ri = self.repeated("regionalindicator", 2, 2)?;
@@ -1457,37 +1457,37 @@ impl Parser<'_> {
         let pict = self.class_id("extendedpictographic")?;
         let ext = self.repeated(&format!("{B}extend"), 0, INF)?;
         let s = self.encoded(&[0x200d]);
-        let zwj = self.t.str(s, true);
+        let zwj = self.t.str_node(s, true);
         let pict2 = self.class_id("extendedpictographic")?;
-        let more = self.t.add(Node::List(vec![ext, zwj, pict2]));
+        let more = self.t.add_node(Node::List(vec![ext, zwj, pict2]));
         let more = self.t.quant(0, INF, true, more);
-        let picts = self.t.add(Node::List(vec![pict, more]));
+        let picts = self.t.add_node(Node::List(vec![pict, more]));
         let conjunct = |p: &mut Self, extend_only: bool| -> PResult<Id> {
-            let mut l = p.class_of("incb=linker")?;
+            let mut l = p.prop_class("incb=linker")?;
             if extend_only {
-                let x = p.class_of(&format!("{B}extend"))?;
+                let x = p.prop_class(&format!("{B}extend"))?;
                 let r = l.and(&x, p.e);
                 p.bad_class(r)?;
             }
-            let l = p.t.add(Node::Class(Box::new(l)));
+            let l = p.t.add_node(Node::Class(Box::new(l)));
             let x = p.repeated("incb=extend", 0, INF)?;
             let c = p.class_id("incb=consonant")?;
-            Ok(p.t.add(Node::List(vec![l, x, c])))
+            Ok(p.t.add_node(Node::List(vec![l, x, c])))
         };
         let linker = conjunct(self, false)?;
-        let other = self.t.add(Node::Class(Box::new(other)));
-        let core = self.t.add(Node::Alt(vec![hangul, l1, t1, ri, picts, linker, other]));
+        let other = self.t.add_node(Node::Class(Box::new(other)));
+        let core = self.t.add_node(Node::Alt(vec![hangul, l1, t1, ri, picts, linker, other]));
         let post1 = conjunct(self, true)?;
-        let mut x = self.class_of(&format!("{B}extend"))?;
+        let mut x = self.prop_class(&format!("{B}extend"))?;
         let sp = uni::property(format!("{B}spacingmark").as_bytes()).ok_or("invalid character property name")?;
         self.add_ctype(&mut x, sp, false, false)?;
         let r = x.add(0x200d, 0x200d, None);
         self.bad_class(r)?;
-        let post2 = self.t.add(Node::Class(Box::new(x)));
-        let post = self.t.add(Node::Alt(vec![post1, post2]));
+        let post2 = self.t.add_node(Node::Class(Box::new(x)));
+        let post = self.t.add_node(Node::Alt(vec![post1, post2]));
         let post = self.t.quant(0, INF, true, post);
-        let cluster = self.t.add(Node::List(vec![prepend, core, post]));
-        let alt = self.t.add(Node::Alt(vec![crlf, control, cluster, any]));
+        let cluster = self.t.add_node(Node::List(vec![prepend, core, post]));
+        let alt = self.t.add_node(Node::Alt(vec![crlf, control, cluster, any]));
         let atomic = self.t.enclose(Enclose::Atomic, alt);
         Ok(self.t.enclose(Enclose::Option(self.option & !IGNORECASE), atomic))
     }
@@ -1507,7 +1507,7 @@ impl Parser<'_> {
             return fail("end pattern with unmatched parenthesis");
         }
         self.depth -= 1;
-        Ok(if alts.len() == 1 { alts[0] } else { self.t.add(Node::Alt(alts)) })
+        Ok(if alts.len() == 1 { alts[0] } else { self.t.add_node(Node::Alt(alts)) })
     }
 
     fn ends_branch(&self, group: bool) -> bool { matches!(self.tok, Tok::Eot | Tok::Alt) || group && matches!(self.tok, Tok::Close) }
@@ -1525,7 +1525,7 @@ impl Parser<'_> {
                 _ => items.push(n),
             }
         }
-        Ok(self.t.add(Node::List(items)))
+        Ok(self.t.add_node(Node::List(items)))
     }
 
     /// The characters from the token on that are a string; the token after them is read.
@@ -1538,7 +1538,7 @@ impl Parser<'_> {
                     self.check_code(c)?;
                     self.put_code(c, &mut s)?;
                 }
-                _ => return Ok(self.t.str(s, false)),
+                _ => return Ok(self.t.str_node(s, false)),
             }
         }
     }
@@ -1547,7 +1547,7 @@ impl Parser<'_> {
     /// One expression with what repeats it; the token after it is read.
     fn exp(&mut self, group: bool) -> PResult<Id> {
         if self.ends_branch(group) {
-            return Ok(self.t.str(Vec::new(), false));
+            return Ok(self.t.str_node(Vec::new(), false));
         }
         let mut depth = self.depth;
         let mut grouped = false;
@@ -1573,7 +1573,7 @@ impl Parser<'_> {
             Tok::Close => return fail("unmatched close parenthesis"),
             Tok::LineBreak => self.linebreak()?,
             Tok::Grapheme => self.grapheme()?,
-            Tok::Keep => self.t.add(Node::Anchor { kind: Anchor::Keep, of: None, chars: -1 }),
+            Tok::Keep => self.t.add_node(Node::Anchor { kind: Anchor::Keep, of: None, chars: -1 }),
             Tok::Str => {
                 read = true;
                 self.string(self.s[self.back..self.p].to_vec())?
@@ -1589,13 +1589,13 @@ impl Parser<'_> {
                 self.put_code(c, &mut s)?;
                 self.string(s)?
             }
-            Tok::Type(uni::WORD, not) => self.t.add(Node::Word { not, ascii: self.option & ASCII_RANGE != 0 }),
+            Tok::Type(uni::WORD, not) => self.t.add_node(Node::Word { not, ascii: self.option & ASCII_RANGE != 0 }),
             Tok::Type(t, not) => {
                 let mut c = CClass::default();
                 self.add_ctype(&mut c, t, false, self.option & ASCII_RANGE != 0)?;
                 c.not = not;
                 self.count_class(&c)?;
-                self.t.add(Node::Class(Box::new(c)))
+                self.t.add_node(Node::Class(Box::new(c)))
             }
             Tok::Prop(not) => {
                 let t = self.property_name()?;
@@ -1603,10 +1603,10 @@ impl Parser<'_> {
                 self.add_ctype(&mut c, t, false, false)?;
                 c.not = not;
                 self.count_class(&c)?;
-                if self.option & IGNORECASE != 0 && t != uni::ASCII { self.fold_class(c, None)? } else { self.t.add(Node::Class(Box::new(c))) }
+                if self.option & IGNORECASE != 0 && t != uni::ASCII { self.fold_class(c, None)? } else { self.t.add_node(Node::Class(Box::new(c))) }
             }
             Tok::ClassOpen => {
-                let w = self.class()?;
+                let w = self.char_class()?;
                 if let Some(c) = w.cc.only() {
                     read = true;
                     let mut s = Vec::new();
@@ -1614,15 +1614,15 @@ impl Parser<'_> {
                     self.string(s)?
                 } else {
                     self.count_class(&w.cc)?;
-                    if self.option & IGNORECASE != 0 { self.fold_class(w.cc, w.asc.as_ref())? } else { self.t.add(Node::Class(Box::new(w.cc))) }
+                    if self.option & IGNORECASE != 0 { self.fold_class(w.cc, w.asc.as_ref())? } else { self.t.add_node(Node::Class(Box::new(w.cc))) }
                 }
             }
-            Tok::Any => self.t.add(Node::Any),
+            Tok::Any => self.t.add_node(Node::Any),
             Tok::Backref { nums, named, level } => {
                 let varlen = self.option & IGNORECASE != 0 && !self.e.single() && !matches!(self.e.kind(), crate::enc::Kind::Utf32(_));
                 // (a reference in the group itself)
                 let recursion = nums.iter().any(|&n| n <= self.t.groups() && self.t.mem[n].is_none());
-                self.t.add(Node::Backref { nums, named, level, recursion, varlen })
+                self.t.add_node(Node::Backref { nums, named, level, recursion, varlen })
             }
             Tok::Call { name, mut num, rel } => {
                 if num < 0 || rel {
@@ -1638,9 +1638,9 @@ impl Parser<'_> {
                     }
                 }
                 self.t.num_call += 1;
-                self.t.add(Node::Call { name, num: num as usize, recursion: false })
+                self.t.add_node(Node::Call { name, num: num as usize, recursion: false })
             }
-            Tok::Anchor(kind) => self.t.add(Node::Anchor { kind, of: None, chars: -1 }),
+            Tok::Anchor(kind) => self.t.add_node(Node::Anchor { kind, of: None, chars: -1 }),
             Tok::Repeat { .. } => return fail("target of repeat operator is not specified"),
             _ => return fail("internal parser error (bug)"),
         };
@@ -1663,7 +1663,7 @@ impl Parser<'_> {
             match split {
                 Split::Same => new = target,
                 Split::Last(head) => {
-                    let list = self.t.add(Node::List(vec![head, new]));
+                    let list = self.t.add_node(Node::List(vec![head, new]));
                     self.replace(&mut top, target, list);
                     target = new;
                     self.token()?;
@@ -1696,11 +1696,11 @@ impl Parser<'_> {
                 match self.e.precise_len(&s) {
                     Some(n) if n == s.len() => {
                         self.token()?;
-                        return Ok(self.t.str(s, false));
+                        return Ok(self.t.str_node(s, false));
                     }
                     _ if self.e.single() => {
                         self.token()?;
-                        return Ok(self.t.str(s, false));
+                        return Ok(self.t.str_node(s, false));
                     }
                     _ if self.e.bad_len(&s).1 => {}
                     _ => return fail("invalid code point value"),
@@ -1729,8 +1729,8 @@ impl Parser<'_> {
                     at += n;
                 }
                 if n > 0 && n < s.len() {
-                    let last = self.t.str(s[s.len() - n..].to_vec(), raw);
-                    let head = self.t.str(s[..s.len() - n].to_vec(), raw);
+                    let last = self.t.str_node(s[s.len() - n..].to_vec(), raw);
+                    let head = self.t.str_node(s[..s.len() - n].to_vec(), raw);
                     if let Node::Quant { of, .. } = self.t.at_mut(q) {
                         *of = last;
                     }
@@ -1843,14 +1843,14 @@ impl Parser<'_> {
                 *of = if matches!(self.t.at(inner), Node::Alt(_)) {
                     inner
                 } else {
-                    let empty = self.t.str(Vec::new(), false);
-                    self.t.add(Node::Alt(vec![inner, empty]))
+                    let empty = self.t.str_node(Vec::new(), false);
+                    self.t.add_node(Node::Alt(vec![inner, empty]))
                 };
             }
             Node::Enclose { of, .. } => *of = inner,
             _ => unreachable!(),
         }
-        let id = self.t.add(node);
+        let id = self.t.add_node(node);
         if let Node::Enclose { kind: Enclose::Memory(n), .. } = *self.t.at(id) {
             self.t.mem[n] = Some(id);
         }

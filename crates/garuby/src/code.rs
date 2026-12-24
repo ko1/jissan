@@ -93,6 +93,8 @@ pub enum Op {
     /// (scope, name, value)
     SetConstantIn(u32, Sym, u32),
     GetGlobal(u32, Sym),
+    GetRegexp(u32, u32),
+    GetSpecial(u32, u32),
     SetGlobal(Sym, u32),
     Raise(u32),
     /// (destination, start and length of the arguments in the function's pool, the last one is
@@ -1617,6 +1619,8 @@ fn op_of(inst: &Insn, tables: &mut Tables, imm: Option<i32>) -> Op {
         Insn::UndefMethod(v) => Op::UndefMethod(v.0),
         Insn::SetConstantIn(scope, name, v) => Op::SetConstantIn(scope.0, name, v.0),
         Insn::GetGlobal(d, name) => Op::GetGlobal(d.0, name),
+        Insn::GetRegexp(d, i) => Op::GetRegexp(d.0, i),
+        Insn::GetSpecial(d, k) => Op::GetSpecial(d.0, k),
         Insn::SetGlobal(name, v) => Op::SetGlobal(name, v.0),
         Insn::InvokeBlock(d, args, kw, splat) => Op::InvokeBlock(d.0, args.start, args.len, kw, splat),
         Insn::CheckMatch { dst, target, pattern, kind } => Op::CheckMatch(dst.0, target.0, pattern.0, kind),
@@ -1699,6 +1703,8 @@ impl fmt::Display for Code {
                 Op::SetMethodAlias(new, old) => write!(f, "set_method_alias :{}, :{}", new.name(), old.name())?,
                 Op::SetConstantIn(scope, name, v) => write!(f, "set_constant_in v{scope}, :{}, v{v}", name.name())?,
                 Op::GetGlobal(d, name) => write!(f, "v{d} = get_global :{}", name.name())?,
+                Op::GetRegexp(d, i) => write!(f, "v{d} = get_regexp regexp{i}")?,
+                Op::GetSpecial(d, k) => write!(f, "v{d} = get_special {k}")?,
                 Op::SetGlobal(name, v) => write!(f, "set_global :{}, v{v}", name.name())?,
                 Op::InvokeBlock(d, start, len, kw, splat) => write!(f, "v{d} = invoke_block {}pool[{start}..{}]{}", if splat { "*" } else { "" }, start + len, if kw { " keywords" } else { "" })?,
                 Op::CheckMatch(d, t, p, kind) => write!(f, "v{d} = checkmatch v{t}, v{p}, {}, array", kind.name())?,

@@ -208,6 +208,8 @@ pub struct Matcher<'p> {
     back: bool,
     once: bool,
     caps: bool,
+    /// `must` is there.
+    must_at: usize,
 }
 
 const POLL: u64 = 4096;
@@ -250,7 +252,7 @@ impl<'p> Matcher<'p> {
         r.regs.resize(2 * p.ncap + p.reps.len() + p.nulls as usize, UNSET);
         Matcher {
             p, stk: r.stk, regs: r.regs, ncap: p.ncap, keep: 0, from, at: from, end: 0, no_end: false, pc: 0, pos: 0, paused: false, work: 0, poll: POLL,
-            memo_from: 0, memo: Memo::Off, deadline: None, back: false, once: false, caps: caps || p.needs_mem,
+            memo_from: 0, memo: Memo::Off, deadline: None, back: false, once: false, caps: caps || p.needs_mem, must_at: usize::MAX,
         }
     }
     /// Matches at the start only.
@@ -334,6 +336,19 @@ impl<'p> Matcher<'p> {
         true
     }
 
+    /// A place from `at` on that has something that each match has; none: there is no match.
+    #[inline]
+    fn must_from(&self, s: &[u8], at: usize) -> Option<usize> {
+        let p = self.p;
+        if !p.must.is_empty() {
+            return find(s, &p.must, at);
+        }
+        match &p.must_set {
+            Some(m) => s[at..].iter().position(|b| m[*b as usize]).map(|i| at + i),
+            None => Some(at),
+        }
+    }
+
     /// The first place from `at` on where there may be a match.
     fn next_start<D: Dec>(&mut self, s: &[u8], d: D) -> Option<usize> {
         let p = self.p;
@@ -341,9 +356,7 @@ impl<'p> Matcher<'p> {
         if self.back || self.once {
             let ok = |at: usize| s.len() - at >= p.min && p.first.as_ref().is_none_or(|f| at < s.len() && f[s[at] as usize]);
             // (a look-behind has no part in `must`, so it is not before the place)
-            if !p.must.is_empty() {
-                find(s, &p.must, if self.once { at } else { 0 })?;
-            }
+            self.must_from(s, if self.once { at } else { 0 })?;
             if self.once {
                 return ok(at).then_some(at);
             }
@@ -371,8 +384,8 @@ impl<'p> Matcher<'p> {
             Start::Text | Start::Pos => return Some(at),
             _ => {}
         }
-        if !p.must.is_empty() {
-            find(s, &p.must, at)?;
+        if self.must_at < at || self.must_at == usize::MAX {
+            self.must_at = self.must_from(s, at)?;
         }
         if !p.prefix.is_empty() {
             let mut from = at;
@@ -803,7 +816,7 @@ impl<'p> Matcher<'p> {
                 }
                 Op::Lit(a, n) => {
                     let l = &prog.lits[a as usize..(a + n) as usize];
-                    if !s[pos..self.end].starts_with(l) {
+                    if !starts(&s[pos..self.end], l) {
                         fail!()
                     }
                     pos += l.len();
@@ -1327,7 +1340,7 @@ pub fn find_byte(s: &[u8], b: u8, p: usize) -> Option<usize> {
     // (the compiler makes the test of a block one of vectors)
     let mut i = 0;
     for c in t.chunks_exact(32) {
-        if c.iter().fold(false, |f, x| f | (*x == b)) {
+        if c.iter().fold(0u8, |f, x| f | (*x == b) as u8) != 0 {
             break;
         }
         i += 32;
@@ -1335,17 +1348,33 @@ pub fn find_byte(s: &[u8], b: u8, p: usize) -> Option<usize> {
     t[i..].iter().position(|x| *x == b).map(|k| p + i + k)
 }
 
+/// `starts_with`, without a call: most are short, or differ at once.
+#[inline(always)]
+fn starts(s: &[u8], l: &[u8]) -> bool { s.len() >= l.len() && s[0] == l[0] && s.iter().zip(l).all(|(x, y)| x == y) }
+
 /// The first `l` (not empty) in `s` from `p` on.
 pub fn find(s: &[u8], l: &[u8], mut p: usize) -> Option<usize> {
     let last = s.len().checked_sub(l.len())?;
-    loop {
-        if p > last {
-            return None;
+    let (a, z, k) = (l[0], l[l.len() - 1], l.len() - 1);
+    // Blocks where its first and its last byte are nowhere as far apart as they should be are passed over.
+    while p + 32 <= last + 1 {
+        let (x, y) = (&s[p..p + 32], &s[p + k..p + k + 32]);
+        if x.iter().zip(y).fold(0u8, |f, (x, y)| f | ((*x == a) & (*y == z)) as u8) != 0 {
+            for i in p..p + 32 {
+                if s[i] == a && s[i + k] == z && s[i..].starts_with(l) {
+                    return Some(i);
+                }
+            }
         }
-        let i = find_byte(&s[..=last], l[0], p)?;
-        if s[i..].starts_with(l) {
-            return Some(i);
+        p += 32;
+        // (the last block is not a whole one: it overlaps with the one before)
+        if p <= last && p + 32 > last + 1 {
+            p = last + 1 - 32;
+            let (x, y) = (&s[p..p + 32], &s[p + k..p + k + 32]);
+            if x.iter().zip(y).fold(0u8, |f, (x, y)| f | ((*x == a) & (*y == z)) as u8) == 0 {
+                return None;
+            }
         }
-        p = i + 1;
     }
+    (p..=last).find(|&i| s[i] == a && s[i + k] == z && s[i..].starts_with(l))
 }

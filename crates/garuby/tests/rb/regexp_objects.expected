@@ -1,0 +1,725 @@
+0 "(" 0 RegexpError: end pattern with unmatched parenthesis: /(/
+0 "(" 7 RegexpError: end pattern with unmatched parenthesis: /(/mix
+0 lit SyntaxError
+1 ")" 0 RegexpError: unmatched close parenthesis: /)/
+1 ")" 7 RegexpError: unmatched close parenthesis: /)/mix
+1 lit SyntaxError
+2 "[" 0 RegexpError: premature end of char-class: /[/
+2 "[" 7 RegexpError: premature end of char-class: /[/mix
+2 lit SyntaxError
+3 "[]" 0 RegexpError: empty char-class: /[]/
+3 "[]" 7 RegexpError: empty char-class: /[]/mix
+3 lit SyntaxError
+4 "[a" 0 RegexpError: premature end of char-class: /[a/
+4 "[a" 7 RegexpError: premature end of char-class: /[a/mix
+4 lit SyntaxError
+5 "a**" 0 [/a**/, "(?-mix:a**)", "a**", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+5 "a**" 7 [/a**/mix, "(?mix:a**)", "a**", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+5 lit /a**/
+5 n /a**/n /a**/ UTF-8
+6 "*" 0 RegexpError: target of repeat operator is not specified: /*/
+6 "*" 7 RegexpError: target of repeat operator is not specified: /*/mix
+6 lit SyntaxError
+7 "+" 0 RegexpError: target of repeat operator is not specified: /+/
+7 "+" 7 RegexpError: target of repeat operator is not specified: /+/mix
+7 lit SyntaxError
+8 "?" 0 RegexpError: target of repeat operator is not specified: /?/
+8 "?" 7 RegexpError: target of repeat operator is not specified: /?/mix
+8 lit SyntaxError
+9 "a{2,1}" 0 RegexpError: upper is smaller than lower in repeat range: /a{2,1}/
+9 "a{2,1}" 7 RegexpError: upper is smaller than lower in repeat range: /a{2,1}/mix
+9 lit SyntaxError
+10 "a{100001}" 0 RegexpError: too big number for repeat range: /a{100001}/
+10 "a{100001}" 7 RegexpError: too big number for repeat range: /a{100001}/mix
+10 lit SyntaxError
+11 "\\" 0 RegexpError: too short escape sequence: /\/
+11 "\\" 7 RegexpError: too short escape sequence: /\/mix
+11 lit SyntaxError
+12 "(?" 0 RegexpError: end pattern in group: /(?/
+12 "(?" 7 RegexpError: end pattern in group: /(?/mix
+12 lit SyntaxError
+13 "(?<" 0 RegexpError: end pattern with unmatched parenthesis: /(?</
+13 "(?<" 7 RegexpError: end pattern with unmatched parenthesis: /(?</mix
+13 lit SyntaxError
+14 "(?<>a)" 0 RegexpError: group name is empty: /(?<>a)/
+14 "(?<>a)" 7 RegexpError: group name is empty: /(?<>a)/mix
+14 lit SyntaxError
+15 "(?<1>a)" 0 RegexpError: invalid group name <1>: /(?<1>a)/
+15 "(?<1>a)" 7 RegexpError: invalid group name <1>: /(?<1>a)/mix
+15 lit SyntaxError
+16 "(?<a" 0 RegexpError: invalid group name <a>: /(?<a/
+16 "(?<a" 7 RegexpError: invalid group name <a>: /(?<a/mix
+16 lit SyntaxError
+17 "(?<a>" 0 RegexpError: end pattern with unmatched parenthesis: /(?<a>/
+17 "(?<a>" 7 RegexpError: end pattern with unmatched parenthesis: /(?<a>/mix
+17 lit SyntaxError
+18 "(?<a-b>x)" 0 [/(?<a-b>x)/, "(?-mix:(?<a-b>x))", "(?<a-b>x)", 0, #<Encoding:US-ASCII>, false, ["a-b"], {"a-b" => [1]}, true, false, true, true, false]
+18 "(?<a-b>x)" 7 [/(?<a-b>x)/mix, "(?mix:(?<a-b>x))", "(?<a-b>x)", 7, #<Encoding:US-ASCII>, false, ["a-b"], {"a-b" => [1]}, true, true, true, true, false]
+18 lit /(?<a-b>x)/
+18 n /(?<a-b>x)/n /(?<a-b>x)/ UTF-8
+19 "\\k<a>" 0 RegexpError: undefined name <a> reference: /\k<a>/
+19 "\\k<a>" 7 RegexpError: undefined name <a> reference: /\k<a>/mix
+19 lit SyntaxError
+20 "\\k<1>" 0 RegexpError: invalid backref number/name: /\k<1>/
+20 "\\k<1>" 7 RegexpError: invalid backref number/name: /\k<1>/mix
+20 lit SyntaxError
+21 "(a)\\k<2>" 0 RegexpError: invalid backref number/name: /(a)\k<2>/
+21 "(a)\\k<2>" 7 RegexpError: invalid backref number/name: /(a)\k<2>/mix
+21 lit SyntaxError
+22 "\\k<-1>" 0 RegexpError: invalid backref number/name: /\k<-1>/
+22 "\\k<-1>" 7 RegexpError: invalid backref number/name: /\k<-1>/mix
+22 lit SyntaxError
+23 "(a)\\k<-1>" 0 [/(a)\k<-1>/, "(?-mix:(a)\\k<-1>)", "(a)\\k<-1>", 0, #<Encoding:US-ASCII>, false, [], {}, false, false, true, true, false]
+23 "(a)\\k<-1>" 7 [/(a)\k<-1>/mix, "(?mix:(a)\\k<-1>)", "(a)\\k<-1>", 7, #<Encoding:US-ASCII>, false, [], {}, false, true, true, true, false]
+23 lit /(a)\k<-1>/
+23 n /(a)\k<-1>/n /(a)\k<-1>/ UTF-8
+24 "\\g<a>" 0 RegexpError: undefined name <a> reference: /\g<a>/
+24 "\\g<a>" 7 RegexpError: undefined name <a> reference: /\g<a>/mix
+24 lit SyntaxError
+25 "\\g<1>" 0 RegexpError: undefined group <1> reference: /\g<1>/
+25 "\\g<1>" 7 RegexpError: undefined group <1> reference: /\g<1>/mix
+25 lit SyntaxError
+26 "(?<a>a)\\1" 0 RegexpError: numbered backref/call is not allowed. (use name): /(?<a>a)\1/
+26 "(?<a>a)\\1" 7 RegexpError: numbered backref/call is not allowed. (use name): /(?<a>a)\1/mix
+26 lit SyntaxError
+27 "(?<a>a)(b)\\k<a>" 0 [/(?<a>a)(b)\k<a>/, "(?-mix:(?<a>a)(b)\\k<a>)", "(?<a>a)(b)\\k<a>", 0, #<Encoding:US-ASCII>, false, ["a"], {"a" => [1]}, false, false, true, true, false]
+27 "(?<a>a)(b)\\k<a>" 7 [/(?<a>a)(b)\k<a>/mix, "(?mix:(?<a>a)(b)\\k<a>)", "(?<a>a)(b)\\k<a>", 7, #<Encoding:US-ASCII>, false, ["a"], {"a" => [1]}, false, true, true, true, false]
+27 lit /(?<a>a)(b)\k<a>/
+27 n /(?<a>a)(b)\k<a>/n /(?<a>a)(b)\k<a>/ UTF-8
+28 "(?<a>\\g<a>)" 0 RegexpError: never ending recursion: /(?<a>\g<a>)/
+28 "(?<a>\\g<a>)" 7 RegexpError: never ending recursion: /(?<a>\g<a>)/mix
+28 lit SyntaxError
+29 "(?<a>x)(?<a>y)\\g<a>" 0 RegexpError: multiplex definition name <a> call: /(?<a>x)(?<a>y)\g<a>/
+29 "(?<a>x)(?<a>y)\\g<a>" 7 RegexpError: multiplex definition name <a> call: /(?<a>x)(?<a>y)\g<a>/mix
+29 lit SyntaxError
+30 "(?<=a*)b" 0 RegexpError: invalid pattern in look-behind: /(?<=a*)b/
+30 "(?<=a*)b" 7 RegexpError: invalid pattern in look-behind: /(?<=a*)b/mix
+30 lit SyntaxError
+31 "(?<=a|bc)d" 0 [/(?<=a|bc)d/, "(?-mix:(?<=a|bc)d)", "(?<=a|bc)d", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+31 "(?<=a|bc)d" 7 [/(?<=a|bc)d/mix, "(?mix:(?<=a|bc)d)", "(?<=a|bc)d", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+31 lit /(?<=a|bc)d/
+31 n /(?<=a|bc)d/n /(?<=a|bc)d/ UTF-8
+32 "(?<=(?:a|bc))d" 0 [/(?<=(?:a|bc))d/, "(?-mix:(?<=(?:a|bc))d)", "(?<=(?:a|bc))d", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+32 "(?<=(?:a|bc))d" 7 [/(?<=(?:a|bc))d/mix, "(?mix:(?<=(?:a|bc))d)", "(?<=(?:a|bc))d", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+32 lit /(?<=(?:a|bc))d/
+32 n /(?<=(?:a|bc))d/n /(?<=(?:a|bc))d/ UTF-8
+33 "(?<!(a))b" 0 RegexpError: invalid pattern in look-behind: /(?<!(a))b/
+33 "(?<!(a))b" 7 RegexpError: invalid pattern in look-behind: /(?<!(a))b/mix
+33 lit SyntaxError
+34 "(?<=(a))b" 0 [/(?<=(a))b/, "(?-mix:(?<=(a))b)", "(?<=(a))b", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+34 "(?<=(a))b" 7 [/(?<=(a))b/mix, "(?mix:(?<=(a))b)", "(?<=(a))b", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+34 lit /(?<=(a))b/
+34 n /(?<=(a))b/n /(?<=(a))b/ UTF-8
+35 "(?<=a(?=b))" 0 RegexpError: invalid pattern in look-behind: /(?<=a(?=b))/
+35 "(?<=a(?=b))" 7 RegexpError: invalid pattern in look-behind: /(?<=a(?=b))/mix
+35 lit SyntaxError
+36 "[b-a]" 0 RegexpError: empty range in char class: /[b-a]/
+36 "[b-a]" 7 RegexpError: empty range in char class: /[b-a]/mix
+36 lit SyntaxError
+37 "[a-\\d]" 0 RegexpError: char-class value at end of range: /[a-\d]/
+37 "[a-\\d]" 7 RegexpError: char-class value at end of range: /[a-\d]/mix
+37 lit SyntaxError
+38 "[\\d-a]" 0 RegexpError: unmatched range specifier in char-class: /[\d-a]/
+38 "[\\d-a]" 7 RegexpError: unmatched range specifier in char-class: /[\d-a]/mix
+38 lit SyntaxError
+39 "[a-c-e]" 0 [/[a-c-e]/, "(?-mix:[a-c-e])", "[a-c-e]", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+39 "[a-c-e]" 7 [/[a-c-e]/mix, "(?mix:[a-c-e])", "[a-c-e]", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+39 lit /[a-c-e]/
+39 n /[a-c-e]/n /[a-c-e]/ UTF-8
+40 "[a&&]" 0 [/[a&&]/, "(?-mix:[a&&])", "[a&&]", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+40 "[a&&]" 7 [/[a&&]/mix, "(?mix:[a&&])", "[a&&]", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+40 lit /[a&&]/
+40 n /[a&&]/n /[a&&]/ UTF-8
+41 "[&&a]" 0 [/[&&a]/, "(?-mix:[&&a])", "[&&a]", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+41 "[&&a]" 7 [/[&&a]/mix, "(?mix:[&&a])", "[&&a]", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+41 lit /[&&a]/
+41 n /[&&a]/n /[&&a]/ UTF-8
+42 "[[:foo:]]" 0 RegexpError: invalid POSIX bracket type: /[[:foo:]]/
+42 "[[:foo:]]" 7 RegexpError: invalid POSIX bracket type: /[[:foo:]]/mix
+42 lit SyntaxError
+43 "[[:alpha]]" 0 [/[[:alpha]]/, "(?-mix:[[:alpha]])", "[[:alpha]]", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+43 "[[:alpha]]" 7 [/[[:alpha]]/mix, "(?mix:[[:alpha]])", "[[:alpha]]", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+43 lit /[[:alpha]]/
+43 n /[[:alpha]]/n /[[:alpha]]/ UTF-8
+44 "[[:alpha:]" 0 RegexpError: premature end of char-class: /[[:alpha:]/
+44 "[[:alpha:]" 7 RegexpError: premature end of char-class: /[[:alpha:]/mix
+44 lit SyntaxError
+45 "\\p{foo}" 0 RegexpError: invalid character property name {foo}: /\p{foo}/
+45 "\\p{foo}" 7 RegexpError: invalid character property name {foo}: /\p{foo}/mix
+45 lit SyntaxError
+46 "\\p{" 0 RegexpError: invalid character property name {}: /\p{/
+46 "\\p{" 7 RegexpError: invalid character property name {}: /\p{/mix
+46 lit SyntaxError
+47 "\\pL" 0 [/\pL/, "(?-mix:\\pL)", "\\pL", 16, #<Encoding:UTF-8>, true, [], {}, true, false, true, true, false]
+47 "\\pL" 7 [/\pL/mix, "(?mix:\\pL)", "\\pL", 23, #<Encoding:UTF-8>, true, [], {}, true, true, true, true, false]
+47 lit /\pL/
+47 n /\pL/n /\pL/ UTF-8
+48 "\\p{^Alpha}" 0 [/\p{^Alpha}/, "(?-mix:\\p{^Alpha})", "\\p{^Alpha}", 16, #<Encoding:UTF-8>, true, [], {}, true, false, true, true, false]
+48 "\\p{^Alpha}" 7 [/\p{^Alpha}/mix, "(?mix:\\p{^Alpha})", "\\p{^Alpha}", 23, #<Encoding:UTF-8>, true, [], {}, true, true, true, true, false]
+48 lit /\p{^Alpha}/
+48 n /\p{^Alpha}/n /\p{^Alpha}/ UTF-8
+49 "(?i" 0 RegexpError: end pattern in group: /(?i/
+49 "(?i" 7 RegexpError: end pattern in group: /(?i/mix
+49 lit SyntaxError
+50 "(?z)" 0 RegexpError: undefined group option: /(?z)/
+50 "(?z)" 7 RegexpError: undefined group option: /(?z)/mix
+50 lit SyntaxError
+51 "(?i-m" 0 RegexpError: end pattern in group: /(?i-m/
+51 "(?i-m" 7 RegexpError: end pattern in group: /(?i-m/mix
+51 lit SyntaxError
+52 "(?i-a:x)" 0 RegexpError: undefined group option: /(?i-a:x)/
+52 "(?i-a:x)" 7 RegexpError: undefined group option: /(?i-a:x)/mix
+52 lit SyntaxError
+53 "(?(1)a|b)" 0 RegexpError: invalid backref number/name: /(?(1)a|b)/
+53 "(?(1)a|b)" 7 RegexpError: invalid backref number/name: /(?(1)a|b)/mix
+53 lit SyntaxError
+54 "(a)(?(1)b|c|d)" 0 RegexpError: invalid conditional pattern: /(a)(?(1)b|c|d)/
+54 "(a)(?(1)b|c|d)" 7 RegexpError: invalid conditional pattern: /(a)(?(1)b|c|d)/mix
+54 lit SyntaxError
+55 "(?(x)a)" 0 RegexpError: invalid conditional pattern: /(?(x)a)/
+55 "(?(x)a)" 7 RegexpError: invalid conditional pattern: /(?(x)a)/mix
+55 lit SyntaxError
+56 "(?<n>a)(?(1)b)" 0 RegexpError: numbered backref/call is not allowed. (use name): /(?<n>a)(?(1)b)/
+56 "(?<n>a)(?(1)b)" 7 RegexpError: numbered backref/call is not allowed. (use name): /(?<n>a)(?(1)b)/mix
+56 lit SyntaxError
+57 "(?~" 0 RegexpError: end pattern with unmatched parenthesis: /(?~/
+57 "(?~" 7 RegexpError: end pattern with unmatched parenthesis: /(?~/mix
+57 lit SyntaxError
+58 "(?#" 0 RegexpError: end pattern in group: /(?#/
+58 "(?#" 7 RegexpError: invalid conditional pattern: /(?#/mix
+58 lit SyntaxError
+59 "(?#a)b" 0 [/(?#a)b/, "(?-mix:(?#a)b)", "(?#a)b", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+59 "(?#a)b" 7 [/(?#a)b/mix, "(?mix:(?#a)b)", "(?#a)b", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+59 lit /(?#a)b/
+59 n /(?#a)b/n /(?#a)b/ UTF-8
+60 "a]" 0 [/a]/, "(?-mix:a])", "a]", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+60 "a]" 7 [/a]/mix, "(?mix:a])", "a]", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+60 lit /a]/
+60 n /a]/n /a]/ UTF-8
+61 "[a]]" 0 [/[a]]/, "(?-mix:[a]])", "[a]]", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+61 "[a]]" 7 [/[a]]/mix, "(?mix:[a]])", "[a]]", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+61 lit /[a]]/
+61 n /[a]]/n /[a]]/ UTF-8
+62 "[]a]" 0 [/[]a]/, "(?-mix:[]a])", "[]a]", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+62 "[]a]" 7 [/[]a]/mix, "(?mix:[]a])", "[]a]", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+62 lit /[]a]/
+62 n /[]a]/n /[]a]/ UTF-8
+63 "[^]a]" 0 [/[^]a]/, "(?-mix:[^]a])", "[^]a]", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+63 "[^]a]" 7 [/[^]a]/mix, "(?mix:[^]a])", "[^]a]", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+63 lit /[^]a]/
+63 n /[^]a]/n /[^]a]/ UTF-8
+64 "[-a]" 0 [/[-a]/, "(?-mix:[-a])", "[-a]", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+64 "[-a]" 7 [/[-a]/mix, "(?mix:[-a])", "[-a]", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+64 lit /[-a]/
+64 n /[-a]/n /[-a]/ UTF-8
+65 "[a-]" 0 [/[a-]/, "(?-mix:[a-])", "[a-]", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+65 "[a-]" 7 [/[a-]/mix, "(?mix:[a-])", "[a-]", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+65 lit /[a-]/
+65 n /[a-]/n /[a-]/ UTF-8
+66 "[a[b]c]" 0 [/[a[b]c]/, "(?-mix:[a[b]c])", "[a[b]c]", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+66 "[a[b]c]" 7 [/[a[b]c]/mix, "(?mix:[a[b]c])", "[a[b]c]", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+66 lit /[a[b]c]/
+66 n /[a[b]c]/n /[a[b]c]/ UTF-8
+67 "[a&&&b]" 0 [/[a&&&b]/, "(?-mix:[a&&&b])", "[a&&&b]", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+67 "[a&&&b]" 7 [/[a&&&b]/mix, "(?mix:[a&&&b])", "[a&&&b]", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+67 lit /[a&&&b]/
+67 n /[a&&&b]/n /[a&&&b]/ UTF-8
+68 "[aa]" 0 [/[aa]/, "(?-mix:[aa])", "[aa]", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+68 "[aa]" 7 [/[aa]/mix, "(?mix:[aa])", "[aa]", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+68 lit /[aa]/
+68 n /[aa]/n /[aa]/ UTF-8
+69 "[a-ca]" 0 [/[a-ca]/, "(?-mix:[a-ca])", "[a-ca]", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+69 "[a-ca]" 7 [/[a-ca]/mix, "(?mix:[a-ca])", "[a-ca]", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+69 lit /[a-ca]/
+69 n /[a-ca]/n /[a-ca]/ UTF-8
+70 "[\\w\\d]" 0 [/[\w\d]/, "(?-mix:[\\w\\d])", "[\\w\\d]", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+70 "[\\w\\d]" 7 [/[\w\d]/mix, "(?mix:[\\w\\d])", "[\\w\\d]", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+70 lit /[\w\d]/
+70 n /[\w\d]/n /[\w\d]/ UTF-8
+71 "[a--]" 0 RegexpError: empty range in char class: /[a--]/
+71 "[a--]" 7 RegexpError: empty range in char class: /[a--]/mix
+71 lit SyntaxError
+72 "[[a]-b]" 0 [/[[a]-b]/, "(?-mix:[[a]-b])", "[[a]-b]", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+72 "[[a]-b]" 7 [/[[a]-b]/mix, "(?mix:[[a]-b])", "[[a]-b]", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+72 lit /[[a]-b]/
+72 n /[[a]-b]/n /[[a]-b]/ UTF-8
+73 "\\x" 0 RegexpError: invalid hex escape: /\x/
+73 "\\x" 7 RegexpError: invalid hex escape: /\x/mix
+73 lit SyntaxError
+74 "\\xg" 0 RegexpError: invalid hex escape: /\xg/
+74 "\\xg" 7 RegexpError: invalid hex escape: /\xg/mix
+74 lit SyntaxError
+75 "\\u12" 0 RegexpError: invalid Unicode escape: /\u12/
+75 "\\u12" 7 RegexpError: invalid Unicode escape: /\u12/mix
+75 lit SyntaxError
+76 "\\u{}" 0 RegexpError: invalid Unicode list: /\u{}/
+76 "\\u{}" 7 RegexpError: invalid Unicode list: /\u{}/mix
+76 lit SyntaxError
+77 "\\u{110000}" 0 RegexpError: invalid Unicode range: /\u{110000}/
+77 "\\u{110000}" 7 RegexpError: invalid Unicode range: /\u{110000}/mix
+77 lit SyntaxError
+78 "\\u{41 42}" 0 [/\u{41 42}/, "(?-mix:\\u{41 42})", "\\u{41 42}", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+78 "\\u{41 42}" 7 [/\u{41 42}/mix, "(?mix:\\u{41 42})", "\\u{41 42}", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+78 lit /\u{41 42}/
+78 n /\u{41 42}/n /\u{41 42}/ UTF-8
+79 "\\u{d800}" 0 RegexpError: invalid Unicode range: /\u{d800}/
+79 "\\u{d800}" 7 RegexpError: invalid Unicode range: /\u{d800}/mix
+79 lit SyntaxError
+80 "\\M" 0 RegexpError: too short meta escape: /\M/
+80 "\\M" 7 RegexpError: too short meta escape: /\M/mix
+80 lit SyntaxError
+81 "\\M-" 0 RegexpError: too short meta escape: /\M-/
+81 "\\M-" 7 RegexpError: too short meta escape: /\M-/mix
+81 lit SyntaxError
+82 "\\M-a" 0 RegexpError: too short escaped multibyte character: /\M-a/
+82 "\\M-a" 7 RegexpError: too short escaped multibyte character: /\M-a/mix
+82 lit SyntaxError
+83 "\\C-a" 0 [/\C-a/, "(?-mix:\\C-a)", "\\C-a", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+83 "\\C-a" 7 [/\C-a/mix, "(?mix:\\C-a)", "\\C-a", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+83 lit /\x01/
+83 n /\C-a/n /\C-a/ UTF-8
+84 "\\ca" 0 [/\ca/, "(?-mix:\\ca)", "\\ca", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+84 "\\ca" 7 [/\ca/mix, "(?mix:\\ca)", "\\ca", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+84 lit /\x01/
+84 n /\ca/n /\ca/ UTF-8
+85 "\\c" 0 RegexpError: too short control escape: /\c/
+85 "\\c" 7 RegexpError: too short control escape: /\c/mix
+85 lit SyntaxError
+86 "\\xff" 0 RegexpError: invalid multibyte escape: /\xff/
+86 "\\xff" 7 RegexpError: invalid multibyte escape: /\xff/mix
+86 lit SyntaxError
+87 "é\\xff" 0 RegexpError: invalid multibyte escape: /é\xff/
+87 "é\\xff" 7 RegexpError: invalid multibyte escape: /é\xff/mix
+87 lit SyntaxError
+88 "\\377" 0 RegexpError: invalid multibyte escape: /\377/
+88 "\\377" 7 RegexpError: invalid multibyte escape: /\377/mix
+88 lit SyntaxError
+89 "\\400" 0 RegexpError: invalid escape code: /\400/
+89 "\\400" 7 RegexpError: invalid escape code: /\400/mix
+89 lit SyntaxError
+90 "\\8" 0 RegexpError: invalid backref number/name: /\8/
+90 "\\8" 7 RegexpError: invalid backref number/name: /\8/mix
+90 lit SyntaxError
+91 "\\18" 0 [/\18/, "(?-mix:\\18)", "\\18", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+91 "\\18" 7 [/\18/mix, "(?mix:\\18)", "\\18", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+91 lit /\18/
+91 n /\18/n /\18/ UTF-8
+92 "\\0" 0 [/\0/, "(?-mix:\\0)", "\\0", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+92 "\\0" 7 [/\0/mix, "(?mix:\\0)", "\\0", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+92 lit /\0/
+92 n /\0/n /\0/ UTF-8
+93 "\\q" 0 [/\q/, "(?-mix:\\q)", "\\q", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+93 "\\q" 7 [/\q/mix, "(?mix:\\q)", "\\q", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+93 lit /\q/
+93 n /\q/n /\q/ UTF-8
+94 "\\y" 0 [/\y/, "(?-mix:\\y)", "\\y", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+94 "\\y" 7 [/\y/mix, "(?mix:\\y)", "\\y", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+94 lit /\y/
+94 n /\y/n /\y/ UTF-8
+95 "a{,3}" 0 [/a{,3}/, "(?-mix:a{,3})", "a{,3}", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+95 "a{,3}" 7 [/a{,3}/mix, "(?mix:a{,3})", "a{,3}", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+95 lit /a{,3}/
+95 n /a{,3}/n /a{,3}/ UTF-8
+96 "a{,}" 0 [/a{,}/, "(?-mix:a{,})", "a{,}", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+96 "a{,}" 7 [/a{,}/mix, "(?mix:a{,})", "a{,}", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+96 lit /a{,}/
+96 n /a{,}/n /a{,}/ UTF-8
+97 "a{1" 0 [/a{1/, "(?-mix:a{1)", "a{1", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+97 "a{1" 7 [/a{1/mix, "(?mix:a{1)", "a{1", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+97 lit /a{1/
+97 n /a{1/n /a{1/ UTF-8
+98 "{" 0 [/{/, "(?-mix:{)", "{", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+98 "{" 7 [/{/mix, "(?mix:{)", "{", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+98 lit /{/
+98 n /{/n /{/ UTF-8
+99 "a{1,2}{3}" 0 [/a{1,2}{3}/, "(?-mix:a{1,2}{3})", "a{1,2}{3}", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+99 "a{1,2}{3}" 7 [/a{1,2}{3}/mix, "(?mix:a{1,2}{3})", "a{1,2}{3}", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+99 lit /a{1,2}{3}/
+99 n /a{1,2}{3}/n /a{1,2}{3}/ UTF-8
+100 "(?:a+)+" 0 [/(?:a+)+/, "(?-mix:(?:a+)+)", "(?:a+)+", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+100 "(?:a+)+" 7 [/(?:a+)+/mix, "(?mix:(?:a+)+)", "(?:a+)+", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+100 lit /(?:a+)+/
+100 n /(?:a+)+/n /(?:a+)+/ UTF-8
+101 "(?:a?)*" 0 [/(?:a?)*/, "(?-mix:(?:a?)*)", "(?:a?)*", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+101 "(?:a?)*" 7 [/(?:a?)*/mix, "(?mix:(?:a?)*)", "(?:a?)*", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+101 lit /(?:a?)*/
+101 n /(?:a?)*/n /(?:a?)*/ UTF-8
+102 "(?:a*)?" 0 [/(?:a*)?/, "(?-mix:(?:a*)?)", "(?:a*)?", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+102 "(?:a*)?" 7 [/(?:a*)?/mix, "(?mix:(?:a*)?)", "(?:a*)?", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+102 lit /(?:a*)?/
+102 n /(?:a*)?/n /(?:a*)?/ UTF-8
+103 "(?:a+)?" 0 [/(?:a+)?/, "(?-mix:(?:a+)?)", "(?:a+)?", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+103 "(?:a+)?" 7 [/(?:a+)?/mix, "(?mix:(?:a+)?)", "(?:a+)?", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+103 lit /(?:a+)?/
+103 n /(?:a+)?/n /(?:a+)?/ UTF-8
+104 "(?:a??)*" 0 [/(?:a??)*/, "(?-mix:(?:a??)*)", "(?:a??)*", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+104 "(?:a??)*" 7 [/(?:a??)*/mix, "(?mix:(?:a??)*)", "(?:a??)*", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+104 lit /(?:a??)*/
+104 n /(?:a??)*/n /(?:a??)*/ UTF-8
+105 "(?:a*?)+" 0 [/(?:a*?)+/, "(?-mix:(?:a*?)+)", "(?:a*?)+", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+105 "(?:a*?)+" 7 [/(?:a*?)+/mix, "(?mix:(?:a*?)+)", "(?:a*?)+", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+105 lit /(?:a*?)+/
+105 n /(?:a*?)+/n /(?:a*?)+/ UTF-8
+106 "a+*" 0 [/a+*/, "(?-mix:a+*)", "a+*", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+106 "a+*" 7 [/a+*/mix, "(?mix:a+*)", "a+*", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+106 lit /a+*/
+106 n /a+*/n /a+*/ UTF-8
+107 "\\z*" 0 [/\z*/, "(?-mix:\\z*)", "\\z*", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+107 "\\z*" 7 [/\z*/mix, "(?mix:\\z*)", "\\z*", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+107 lit /\z*/
+107 n /\z*/n /\z*/ UTF-8
+108 "^*" 0 [/^*/, "(?-mix:^*)", "^*", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+108 "^*" 7 [/^*/mix, "(?mix:^*)", "^*", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+108 lit /^*/
+108 n /^*/n /^*/ UTF-8
+109 "\\b+" 0 [/\b+/, "(?-mix:\\b+)", "\\b+", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+109 "\\b+" 7 [/\b+/mix, "(?mix:\\b+)", "\\b+", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+109 lit /\b+/
+109 n /\b+/n /\b+/ UTF-8
+110 "(?=a)*" 0 [/(?=a)*/, "(?-mix:(?=a)*)", "(?=a)*", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+110 "(?=a)*" 7 [/(?=a)*/mix, "(?mix:(?=a)*)", "(?=a)*", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+110 lit /(?=a)*/
+110 n /(?=a)*/n /(?=a)*/ UTF-8
+111 "(?:)*" 0 [/(?:)*/, "(?-mix:(?:)*)", "(?:)*", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+111 "(?:)*" 7 [/(?:)*/mix, "(?mix:(?:)*)", "(?:)*", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+111 lit /(?:)*/
+111 n /(?:)*/n /(?:)*/ UTF-8
+112 "\\R" 0 [/\R/, "(?-mix:\\R)", "\\R", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+112 "\\R" 7 [/\R/mix, "(?mix:\\R)", "\\R", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+112 lit /\R/
+112 n /\R/n /\R/ UTF-8
+113 "\\X" 0 [/\X/, "(?-mix:\\X)", "\\X", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+113 "\\X" 7 [/\X/mix, "(?mix:\\X)", "\\X", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+113 lit /\X/
+113 n /\X/n /\X/ UTF-8
+114 "\\K" 0 [/\K/, "(?-mix:\\K)", "\\K", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+114 "\\K" 7 [/\K/mix, "(?mix:\\K)", "\\K", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+114 lit /\K/
+114 n /\K/n /\K/ UTF-8
+115 "a\\Kb" 0 [/a\Kb/, "(?-mix:a\\Kb)", "a\\Kb", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+115 "a\\Kb" 7 [/a\Kb/mix, "(?mix:a\\Kb)", "a\\Kb", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+115 lit /a\Kb/
+115 n /a\Kb/n /a\Kb/ UTF-8
+116 "/" 0 [/\//, "(?-mix:\\/)", "/", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+116 "/" 7 [/\//mix, "(?mix:\\/)", "/", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+116 lit SyntaxError
+117 "a/b" 0 [/a\/b/, "(?-mix:a\\/b)", "a/b", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+117 "a/b" 7 [/a\/b/mix, "(?mix:a\\/b)", "a/b", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+117 lit SyntaxError
+118 "\\/" 0 [/\//, "(?-mix:\\/)", "\\/", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+118 "\\/" 7 [/\//mix, "(?mix:\\/)", "\\/", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+118 lit /\//
+118 n /\//n /\// UTF-8
+119 "\n" 0 [/
+/, "(?-mix:\n)", "\n", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+119 "\n" 7 [/
+/mix, "(?mix:\n)", "\n", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+119 lit /
+/
+119 n /
+/n /
+/ UTF-8
+120 "\t" 0 [/	/, "(?-mix:\t)", "\t", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+120 "\t" 7 [/	/mix, "(?mix:\t)", "\t", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+120 lit /	/
+120 n /	/n /	/ UTF-8
+121 "\e" 0 [/\x1B/, "(?-mix:\\x1B)", "\e", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+121 "\e" 7 [/\x1B/mix, "(?mix:\\x1B)", "\e", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+121 lit /\x1B/
+121 n /\x1B/n /\x1B/ UTF-8
+122 "é" 0 [/é/, "(?-mix:é)", "é", 16, #<Encoding:UTF-8>, true, [], {}, true, false, true, true, false]
+122 "é" 7 [/é/mix, "(?mix:é)", "é", 23, #<Encoding:UTF-8>, true, [], {}, true, true, true, true, false]
+122 lit /é/
+122 n RegexpError: /.../n has a non escaped non ASCII character in non ASCII-8BIT script: /é/ /\xC3\xA9/ UTF-8
+123 "日" 0 [/日/, "(?-mix:日)", "日", 16, #<Encoding:UTF-8>, true, [], {}, true, false, true, true, false]
+123 "日" 7 [/日/mix, "(?mix:日)", "日", 23, #<Encoding:UTF-8>, true, [], {}, true, true, true, true, false]
+123 lit /日/
+123 n RegexpError: /.../n has a non escaped non ASCII character in non ASCII-8BIT script: /日/ /\xE6\x97\xA5/ UTF-8
+124 "(?a)\\w" 0 [/(?a)\w/, "(?a-mix:\\w)", "(?a)\\w", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+124 "(?a)\\w" 7 [/(?a)\w/mix, "(?mixa:\\w)", "(?a)\\w", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+124 lit /(?a)\w/
+124 n /(?a)\w/n /(?a)\w/ UTF-8
+125 "(?u)\\w" 0 [/(?u)\w/, "(?u-mix:\\w)", "(?u)\\w", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+125 "(?u)\\w" 7 [/(?u)\w/mix, "(?mixu:\\w)", "(?u)\\w", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+125 lit /(?u)\w/
+125 n /(?u)\w/n /(?u)\w/ UTF-8
+126 "(?d)\\w" 0 [/(?d)\w/, "(?d-mix:\\w)", "(?d)\\w", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+126 "(?d)\\w" 7 [/(?d)\w/mix, "(?mixd:\\w)", "(?d)\\w", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+126 lit /(?d)\w/
+126 n /(?d)\w/n /(?d)\w/ UTF-8
+127 "(?au)x" 0 [/(?au)x/, "(?u-mix:x)", "(?au)x", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+127 "(?au)x" 7 [/(?au)x/mix, "(?mixu:x)", "(?au)x", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+127 lit /(?au)x/
+127 n /(?au)x/n /(?au)x/ UTF-8
+128 "(?<é>a)\\k<é>" 0 [/(?<é>a)\k<é>/, "(?-mix:(?<é>a)\\k<é>)", "(?<é>a)\\k<é>", 16, #<Encoding:UTF-8>, true, ["é"], {"\xC3\xA9" => [1]}, false, false, true, true, false]
+128 "(?<é>a)\\k<é>" 7 [/(?<é>a)\k<é>/mix, "(?mix:(?<é>a)\\k<é>)", "(?<é>a)\\k<é>", 23, #<Encoding:UTF-8>, true, ["é"], {"\xC3\xA9" => [1]}, false, true, true, true, false]
+128 lit /(?<é>a)\k<é>/
+128 n RegexpError: /.../n has a non escaped non ASCII character in non ASCII-8BIT script: /(?<é>a)\k<é>/ /(?<\xC3\xA9>a)\k<\xC3\xA9>/ UTF-8
+129 "x #c" 0 [/x #c/, "(?-mix:x #c)", "x #c", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+129 "x #c" 7 [/x #c/mix, "(?mix:x #c\n)", "x #c", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+129 lit /x #c/
+129 n /x #c/n /x #c/ UTF-8
+130 "(?x) a #c" 0 [/(?x) a #c/, "(?x-mi: a #c\n)", "(?x) a #c", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+130 "(?x) a #c" 7 [/(?x) a #c/mix, "(?mix: a #c\n)", "(?x) a #c", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+130 lit /(?x) a #c/
+130 n /(?x) a #c/n /(?x) a #c/ UTF-8
+131 "(?x: a b #c\n)" 0 [/(?x: a b #c
+)/, "(?x-mi: a b #c\n)", "(?x: a b #c\n)", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+131 "(?x: a b #c\n)" 7 [/(?x: a b #c
+)/mix, "(?mix: a b #c\n)", "(?x: a b #c\n)", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+131 lit /(?x: a b #c
+)/
+131 n /(?x: a b #c
+)/n /(?x: a b #c
+)/ UTF-8
+132 "\\p{Script=Greek}" 0 RegexpError: invalid character property name {Script=Greek}: /\p{Script=Greek}/
+132 "\\p{Script=Greek}" 7 RegexpError: invalid character property name {Script=Greek}: /\p{Script=Greek}/mix
+132 lit SyntaxError
+133 "\\p{Greek}" 0 [/\p{Greek}/, "(?-mix:\\p{Greek})", "\\p{Greek}", 16, #<Encoding:UTF-8>, true, [], {}, true, false, true, true, false]
+133 "\\p{Greek}" 7 [/\p{Greek}/mix, "(?mix:\\p{Greek})", "\\p{Greek}", 23, #<Encoding:UTF-8>, true, [], {}, true, true, true, true, false]
+133 lit /\p{Greek}/
+133 n RegexpError: invalid character property name {Greek}: /\p{Greek}/ RegexpError: invalid character property name {Greek}: /\p{Greek}/ UTF-8
+134 "\\p{Age=6.0}" 0 [/\p{Age=6.0}/, "(?-mix:\\p{Age=6.0})", "\\p{Age=6.0}", 16, #<Encoding:UTF-8>, true, [], {}, true, false, true, true, false]
+134 "\\p{Age=6.0}" 7 [/\p{Age=6.0}/mix, "(?mix:\\p{Age=6.0})", "\\p{Age=6.0}", 23, #<Encoding:UTF-8>, true, [], {}, true, true, true, true, false]
+134 lit /\p{Age=6.0}/
+134 n RegexpError: invalid character property name {Age=6.0}: /\p{Age=6.0}/ RegexpError: invalid character property name {Age=6.0}: /\p{Age=6.0}/ UTF-8
+135 "\\p{In_Basic_Latin}" 0 [/\p{In_Basic_Latin}/, "(?-mix:\\p{In_Basic_Latin})", "\\p{In_Basic_Latin}", 16, #<Encoding:UTF-8>, true, [], {}, true, false, true, true, false]
+135 "\\p{In_Basic_Latin}" 7 [/\p{In_Basic_Latin}/mix, "(?mix:\\p{In_Basic_Latin})", "\\p{In_Basic_Latin}", 23, #<Encoding:UTF-8>, true, [], {}, true, true, true, true, false]
+135 lit /\p{In_Basic_Latin}/
+135 n RegexpError: invalid character property name {In_Basic_Latin}: /\p{In_Basic_Latin}/ RegexpError: invalid character property name {In_Basic_Latin}: /\p{In_Basic_Latin}/ UTF-8
+136 "\\p{InBasicLatin}" 0 [/\p{InBasicLatin}/, "(?-mix:\\p{InBasicLatin})", "\\p{InBasicLatin}", 16, #<Encoding:UTF-8>, true, [], {}, true, false, true, true, false]
+136 "\\p{InBasicLatin}" 7 [/\p{InBasicLatin}/mix, "(?mix:\\p{InBasicLatin})", "\\p{InBasicLatin}", 23, #<Encoding:UTF-8>, true, [], {}, true, true, true, true, false]
+136 lit /\p{InBasicLatin}/
+136 n RegexpError: invalid character property name {InBasicLatin}: /\p{InBasicLatin}/ RegexpError: invalid character property name {InBasicLatin}: /\p{InBasicLatin}/ UTF-8
+137 "\\p{Block=Basic_Latin}" 0 RegexpError: invalid character property name {Block=Basic_Latin}: /\p{Block=Basic_Latin}/
+137 "\\p{Block=Basic_Latin}" 7 RegexpError: invalid character property name {Block=Basic_Latin}: /\p{Block=Basic_Latin}/mix
+137 lit SyntaxError
+138 "\\p{Emoji}" 0 [/\p{Emoji}/, "(?-mix:\\p{Emoji})", "\\p{Emoji}", 16, #<Encoding:UTF-8>, true, [], {}, true, false, true, true, false]
+138 "\\p{Emoji}" 7 [/\p{Emoji}/mix, "(?mix:\\p{Emoji})", "\\p{Emoji}", 23, #<Encoding:UTF-8>, true, [], {}, true, true, true, true, false]
+138 lit /\p{Emoji}/
+138 n RegexpError: invalid character property name {Emoji}: /\p{Emoji}/ RegexpError: invalid character property name {Emoji}: /\p{Emoji}/ UTF-8
+139 "\\p{L}" 0 [/\p{L}/, "(?-mix:\\p{L})", "\\p{L}", 16, #<Encoding:UTF-8>, true, [], {}, true, false, true, true, false]
+139 "\\p{L}" 7 [/\p{L}/mix, "(?mix:\\p{L})", "\\p{L}", 23, #<Encoding:UTF-8>, true, [], {}, true, true, true, true, false]
+139 lit /\p{L}/
+139 n RegexpError: invalid character property name {L}: /\p{L}/ RegexpError: invalid character property name {L}: /\p{L}/ UTF-8
+140 "\\p{Letter}" 0 [/\p{Letter}/, "(?-mix:\\p{Letter})", "\\p{Letter}", 16, #<Encoding:UTF-8>, true, [], {}, true, false, true, true, false]
+140 "\\p{Letter}" 7 [/\p{Letter}/mix, "(?mix:\\p{Letter})", "\\p{Letter}", 23, #<Encoding:UTF-8>, true, [], {}, true, true, true, true, false]
+140 lit /\p{Letter}/
+140 n RegexpError: invalid character property name {Letter}: /\p{Letter}/ RegexpError: invalid character property name {Letter}: /\p{Letter}/ UTF-8
+141 "\\p{Lu}" 0 [/\p{Lu}/, "(?-mix:\\p{Lu})", "\\p{Lu}", 16, #<Encoding:UTF-8>, true, [], {}, true, false, true, true, false]
+141 "\\p{Lu}" 7 [/\p{Lu}/mix, "(?mix:\\p{Lu})", "\\p{Lu}", 23, #<Encoding:UTF-8>, true, [], {}, true, true, true, true, false]
+141 lit /\p{Lu}/
+141 n RegexpError: invalid character property name {Lu}: /\p{Lu}/ RegexpError: invalid character property name {Lu}: /\p{Lu}/ UTF-8
+142 "\\p{scx=Grek}" 0 RegexpError: invalid character property name {scx=Grek}: /\p{scx=Grek}/
+142 "\\p{scx=Grek}" 7 RegexpError: invalid character property name {scx=Grek}: /\p{scx=Grek}/mix
+142 lit SyntaxError
+143 "\\p{Script_Extensions=Greek}" 0 RegexpError: invalid character property name {Script_Extensions=Greek}: /\p{Script_Extensions=Greek}/
+143 "\\p{Script_Extensions=Greek}" 7 RegexpError: invalid character property name {Script_Extensions=Greek}: /\p{Script_Extensions=Greek}/mix
+143 lit SyntaxError
+144 "\\p{ASCII}" 0 [/\p{ASCII}/, "(?-mix:\\p{ASCII})", "\\p{ASCII}", 16, #<Encoding:UTF-8>, true, [], {}, true, false, true, true, false]
+144 "\\p{ASCII}" 7 [/\p{ASCII}/mix, "(?mix:\\p{ASCII})", "\\p{ASCII}", 23, #<Encoding:UTF-8>, true, [], {}, true, true, true, true, false]
+144 lit /\p{ASCII}/
+144 n /\p{ASCII}/n /\p{ASCII}/ UTF-8
+145 "\\p{Any}" 0 [/\p{Any}/, "(?-mix:\\p{Any})", "\\p{Any}", 16, #<Encoding:UTF-8>, true, [], {}, true, false, true, true, false]
+145 "\\p{Any}" 7 [/\p{Any}/mix, "(?mix:\\p{Any})", "\\p{Any}", 23, #<Encoding:UTF-8>, true, [], {}, true, true, true, true, false]
+145 lit /\p{Any}/
+145 n RegexpError: invalid character property name {Any}: /\p{Any}/ RegexpError: invalid character property name {Any}: /\p{Any}/ UTF-8
+146 "\\p{Assigned}" 0 [/\p{Assigned}/, "(?-mix:\\p{Assigned})", "\\p{Assigned}", 16, #<Encoding:UTF-8>, true, [], {}, true, false, true, true, false]
+146 "\\p{Assigned}" 7 [/\p{Assigned}/mix, "(?mix:\\p{Assigned})", "\\p{Assigned}", 23, #<Encoding:UTF-8>, true, [], {}, true, true, true, true, false]
+146 lit /\p{Assigned}/
+146 n RegexpError: invalid character property name {Assigned}: /\p{Assigned}/ RegexpError: invalid character property name {Assigned}: /\p{Assigned}/ UTF-8
+147 "\\p{word}" 0 [/\p{word}/, "(?-mix:\\p{word})", "\\p{word}", 16, #<Encoding:UTF-8>, true, [], {}, true, false, true, true, false]
+147 "\\p{word}" 7 [/\p{word}/mix, "(?mix:\\p{word})", "\\p{word}", 23, #<Encoding:UTF-8>, true, [], {}, true, true, true, true, false]
+147 lit /\p{word}/
+147 n /\p{word}/n /\p{word}/ UTF-8
+148 "\\p{punct}" 0 [/\p{punct}/, "(?-mix:\\p{punct})", "\\p{punct}", 16, #<Encoding:UTF-8>, true, [], {}, true, false, true, true, false]
+148 "\\p{punct}" 7 [/\p{punct}/mix, "(?mix:\\p{punct})", "\\p{punct}", 23, #<Encoding:UTF-8>, true, [], {}, true, true, true, true, false]
+148 lit /\p{punct}/
+148 n /\p{punct}/n /\p{punct}/ UTF-8
+149 "\\p{Grapheme_Cluster_Break=Extend}" 0 [/\p{Grapheme_Cluster_Break=Extend}/, "(?-mix:\\p{Grapheme_Cluster_Break=Extend})", "\\p{Grapheme_Cluster_Break=Extend}", 16, #<Encoding:UTF-8>, true, [], {}, true, false, true, true, false]
+149 "\\p{Grapheme_Cluster_Break=Extend}" 7 [/\p{Grapheme_Cluster_Break=Extend}/mix, "(?mix:\\p{Grapheme_Cluster_Break=Extend})", "\\p{Grapheme_Cluster_Break=Extend}", 23, #<Encoding:UTF-8>, true, [], {}, true, true, true, true, false]
+149 lit /\p{Grapheme_Cluster_Break=Extend}/
+149 n RegexpError: invalid character property name {Grapheme_Cluster_Break=Extend}: /\p{Grapheme_Cluster_Break=Extend}/ RegexpError: invalid character property name {Grapheme_Cluster_Break=Extend}: /\p{Grapheme_Cluster_Break=Extend}/ UTF-8
+150 "(((((((((((a)))))))))))\\11" 0 [/(((((((((((a)))))))))))\11/, "(?-mix:(((((((((((a)))))))))))\\11)", "(((((((((((a)))))))))))\\11", 0, #<Encoding:US-ASCII>, false, [], {}, false, false, true, true, false]
+150 "(((((((((((a)))))))))))\\11" 7 [/(((((((((((a)))))))))))\11/mix, "(?mix:(((((((((((a)))))))))))\\11)", "(((((((((((a)))))))))))\\11", 7, #<Encoding:US-ASCII>, false, [], {}, false, true, true, true, false]
+150 lit /(((((((((((a)))))))))))\11/
+150 n /(((((((((((a)))))))))))\11/n /(((((((((((a)))))))))))\11/ UTF-8
+151 "(a)\\2" 0 RegexpError: invalid backref number/name: /(a)\2/
+151 "(a)\\2" 7 RegexpError: invalid backref number/name: /(a)\2/mix
+151 lit SyntaxError
+152 "\\1(a)" 0 [/\1(a)/, "(?-mix:\\1(a))", "\\1(a)", 0, #<Encoding:US-ASCII>, false, [], {}, false, false, true, true, false]
+152 "\\1(a)" 7 [/\1(a)/mix, "(?mix:\\1(a))", "\\1(a)", 7, #<Encoding:US-ASCII>, false, [], {}, false, true, true, true, false]
+152 lit /\1(a)/
+152 n /\1(a)/n /\1(a)/ UTF-8
+153 "(?<x>.)\\k<x+0>" 0 [/(?<x>.)\k<x+0>/, "(?-mix:(?<x>.)\\k<x+0>)", "(?<x>.)\\k<x+0>", 0, #<Encoding:US-ASCII>, false, ["x"], {"x" => [1]}, false, false, true, true, false]
+153 "(?<x>.)\\k<x+0>" 7 [/(?<x>.)\k<x+0>/mix, "(?mix:(?<x>.)\\k<x+0>)", "(?<x>.)\\k<x+0>", 7, #<Encoding:US-ASCII>, false, ["x"], {"x" => [1]}, false, true, true, true, false]
+153 lit /(?<x>.)\k<x+0>/
+153 n /(?<x>.)\k<x+0>/n /(?<x>.)\k<x+0>/ UTF-8
+154 "\\k<x+>" 0 RegexpError: invalid group name <x+>>: /\k<x+>/
+154 "\\k<x+>" 7 RegexpError: invalid group name <x+>>: /\k<x+>/mix
+154 lit SyntaxError
+155 "(?>a" 0 RegexpError: end pattern with unmatched parenthesis: /(?>a/
+155 "(?>a" 7 RegexpError: end pattern with unmatched parenthesis: /(?>a/mix
+155 lit SyntaxError
+156 "(?'a'b)" 0 [/(?'a'b)/, "(?-mix:(?'a'b))", "(?'a'b)", 0, #<Encoding:US-ASCII>, false, ["a"], {"a" => [1]}, true, false, true, true, false]
+156 "(?'a'b)" 7 [/(?'a'b)/mix, "(?mix:(?'a'b))", "(?'a'b)", 7, #<Encoding:US-ASCII>, false, ["a"], {"a" => [1]}, true, true, true, true, false]
+156 lit /(?'a'b)/
+156 n /(?'a'b)/n /(?'a'b)/ UTF-8
+157 "(?'a" 0 RegexpError: invalid group name <a>: /(?'a/
+157 "(?'a" 7 RegexpError: invalid group name <a>: /(?'a/mix
+157 lit SyntaxError
+158 "(?&a)" 0 RegexpError: undefined group option: /(?&a)/
+158 "(?&a)" 7 RegexpError: undefined group option: /(?&a)/mix
+158 lit SyntaxError
+159 "(?P<a>b)" 0 RegexpError: undefined group option: /(?P<a>b)/
+159 "(?P<a>b)" 7 RegexpError: undefined group option: /(?P<a>b)/mix
+159 lit SyntaxError
+160 "(?R)" 0 RegexpError: undefined group option: /(?R)/
+160 "(?R)" 7 RegexpError: undefined group option: /(?R)/mix
+160 lit SyntaxError
+161 "a{0}" 0 [/a{0}/, "(?-mix:a{0})", "a{0}", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+161 "a{0}" 7 [/a{0}/mix, "(?mix:a{0})", "a{0}", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+161 lit /a{0}/
+161 n /a{0}/n /a{0}/ UTF-8
+162 "(a){0}\\g<1>" 0 [/(a){0}\g<1>/, "(?-mix:(a){0}\\g<1>)", "(a){0}\\g<1>", 0, #<Encoding:US-ASCII>, false, [], {}, false, false, true, true, false]
+162 "(a){0}\\g<1>" 7 [/(a){0}\g<1>/mix, "(?mix:(a){0}\\g<1>)", "(a){0}\\g<1>", 7, #<Encoding:US-ASCII>, false, [], {}, false, true, true, true, false]
+162 lit /(a){0}\g<1>/
+162 n /(a){0}\g<1>/n /(a){0}\g<1>/ UTF-8
+163 "a|*" 0 RegexpError: target of repeat operator is not specified: /a|*/
+163 "a|*" 7 RegexpError: target of repeat operator is not specified: /a|*/mix
+163 lit SyntaxError
+164 "a|" 0 [/a|/, "(?-mix:a|)", "a|", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+164 "a|" 7 [/a|/mix, "(?mix:a|)", "a|", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+164 lit /a|/
+164 n /a|/n /a|/ UTF-8
+165 "|" 0 [/|/, "(?-mix:|)", "|", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+165 "|" 7 [/|/mix, "(?mix:|)", "|", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+165 lit /|/
+165 n /|/n /|/ UTF-8
+166 "(|)" 0 [/(|)/, "(?-mix:(|))", "(|)", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+166 "(|)" 7 [/(|)/mix, "(?mix:(|))", "(|)", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+166 lit /(|)/
+166 n /(|)/n /(|)/ UTF-8
+167 "()" 0 [/()/, "(?-mix:())", "()", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+167 "()" 7 [/()/mix, "(?mix:())", "()", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+167 lit /()/
+167 n /()/n /()/ UTF-8
+168 "(?:)" 0 [/(?:)/, "(?-mix:)", "(?:)", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+168 "(?:)" 7 [/(?:)/mix, "(?mix:)", "(?:)", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+168 lit /(?:)/
+168 n /(?:)/n /(?:)/ UTF-8
+169 "(?i:a)b" 0 [/(?i:a)b/, "(?-mix:(?i:a)b)", "(?i:a)b", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+169 "(?i:a)b" 7 [/(?i:a)b/mix, "(?mix:(?i:a)b)", "(?i:a)b", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+169 lit /(?i:a)b/
+169 n /(?i:a)b/n /(?i:a)b/ UTF-8
+170 "(?m-ix:a)" 0 [/(?m-ix:a)/, "(?m-ix:a)", "(?m-ix:a)", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, true]
+170 "(?m-ix:a)" 7 [/(?m-ix:a)/mix, "(?m-ix:a)", "(?m-ix:a)", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+170 lit /(?m-ix:a)/
+170 n /(?m-ix:a)/n /(?m-ix:a)/ UTF-8
+171 "(?mix)a" 0 [/(?mix)a/, "(?mix:a)", "(?mix)a", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+171 "(?mix)a" 7 [/(?mix)a/mix, "(?mix:a)", "(?mix)a", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+171 lit /(?mix)a/
+171 n /(?mix)a/n /(?mix)a/ UTF-8
+172 "(?-mix:a)(b)" 0 [/(?-mix:a)(b)/, "(?-mix:(?-mix:a)(b))", "(?-mix:a)(b)", 0, #<Encoding:US-ASCII>, false, [], {}, true, false, true, true, false]
+172 "(?-mix:a)(b)" 7 [/(?-mix:a)(b)/mix, "(?mix:(?-mix:a)(b))", "(?-mix:a)(b)", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
+172 lit /(?-mix:a)(b)/
+172 n /(?-mix:a)(b)/n /(?-mix:a)(b)/ UTF-8
+regexp_objects.rb:16: warning: regular expression has ']' without escape: /a]/
+regexp_objects.rb:16: warning: regular expression has ']' without escape: /[a]]/
+regexp_objects.rb:16: warning: character class has ']' without escape: /[]a]/
+regexp_objects.rb:16: warning: character class has '-' without escape: /[a-c-e]/
+regexp_objects.rb:16: warning: character class has duplicated range: /[aa]/
+regexp_objects.rb:16: warning: character class has '-' without escape: /[a--z]/
+regexp_objects.rb:16: warning: regular expression has redundant nested repeat operator '*': /(?:a*)*/
+regexp_objects.rb:16: warning: nested repeat operator '+' and '?' was replaced with '*' in regular expression: /(?:a+)?/
+regexp_objects.rb:16: warning: Unknown escape \q is ignored: /\q/
+regexp_objects.rb:16: warning: character class has '-' without escape: /[a&&-b]/
+(eval at regexp_objects.rb:17):1: warning: character class has duplicated range: /[bb]/
+(?-mix:(?!))
+/a\.b|(?i-mx:c)/
+/a/
+/é|(?m-ix:b)/
+ArgumentError: incompatible encodings: UTF-8 and ASCII-8BIT
+/a/
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Symbol into String
+/a\nb|\#/
+a\.b\*c\n\t\ é\#\-\[\]\{\}\(\)\|\^\$\\\?\+\ \v\f\r
+a\ b
+TypeError: no implicit conversion of Integer into String
+regexp_objects.rb:21: warning: flags ignored
+/a/mix
+ArgumentError: unknown regexp option: q
+/a/i
+/a/
+/a/i
+/a/i
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+TypeError: no implicit conversion of Integer into String
+ArgumentError: wrong number of arguments (given 3, expected 1..2)
+ArgumentError: wrong number of arguments (given 4, expected 1..2)
+1.5
+ArgumentError: invalid timeout: -1
+ArgumentError: invalid timeout: 0
+ArgumentError: unknown keyword: :foo
+nil
+3.0
+ArgumentError: invalid timeout: -1
+nil
+TypeError: no implicit conversion of String into Float
+
+/a/
+nil
+nil
+TypeError: no implicit conversion of Integer into String
+0
+nil
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+false
+false
+true
+#<MatchData "a">
+"aa"
+TypeError: type mismatch: String given
+RegexpError: end pattern with unmatched parenthesis: /(/
+TypeError: wrong argument type Integer (expected Regexp)
+TypeError: wrong argument type Integer (expected Regexp)
+"NoMethodError: undefined method '=~' for an instance of Object"
+1
+#<MatchData "a">
+/ab/
+R2
+false
+true
+true
+true
+/a/
+TypeError: uninitialized Regexp
+FrozenError: can't modify frozen Regexp: /a/
+ArgumentError: invalid byte sequence in UTF-16LE
+ArgumentError: invalid byte sequence in UTF-8
+0
+"Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)"
+Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+nil
+1
+/0/
+/0/
+/0/
+/a.b|a\.b/
+/a.b/i
+/\/a.b/
+/(?i-mx:a)b/
+/ab/
+/(?<q>a.b)/
+"2024"
+"06"
+nil
+"j"
+"k"
+nil
+"global-variable"
+nil
+"42"
+#<MatchData "x">
+0
