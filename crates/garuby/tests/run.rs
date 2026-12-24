@@ -845,10 +845,13 @@ fn regexps_not_as_cruby() {
         p m.byteoffset(1), m[1]
         p(/(?:(x??)c?){3,40}?-/.match("abbbbbc-")&.byteoffset(0))
         p(/\A[ab]*(?=(?:a?(?:d|)|b)*c)abababc/.match("abababc")&.byteoffset(0))
+        p(/(?:(x??)c?){3,40}?-/.match("ab" * 200 + "c-")&.byteoffset(0))
+        p(/\A[abc]*(?!(?:a*b?(?<=ba|ab)|c|b)*\z)/.match?("bba" * 7 + "c"))
+        p(/a?(?:(b??)(b??)b*){3,12}\z/.match("b")&.byteoffset(0))
     "#;
     for env in [&[][..], &[("GARUBY_RE_MEMO", "1")], &[("GARUBY_RE_MEMO", "0")]] {
         let (out, err, ok) = garuby_env(&["-e", prog], env);
-        assert!(ok && out == "[0, 0]\n\"\"\n[7, 8]\n[0, 7]\n", "{env:?}: {out}{err}");
+        assert!(ok && out == "[0, 0]\n\"\"\n[7, 8]\n[0, 7]\n[401, 402]\nfalse\n[0, 1]\n", "{env:?}: {out}{err}");
     }
 }
 

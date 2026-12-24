@@ -149,8 +149,18 @@ const CHUNK: usize = 64;
 /// Up to 64 MB.
 const FLAT_WORDS: u64 = 1 << 23;
 
+/// Of a group: not set, begun here, not empty, empty here, empty elsewhere.
+const STATES: u64 = 5;
+/// With more groups than that nothing is remembered.
+pub const STATE_GROUPS: usize = 4;
+/// Of a place that is not remembered.
+const NO_KEY: u64 = u64::MAX;
+
 impl Memo {
     fn get(&self, key: u64) -> u64 {
+        if key == NO_KEY {
+            return 0;
+        }
         let (w, sh) = (key >> 5, key as u32 % 32 * 2);
         match self {
             Memo::Off => 0,
@@ -159,6 +169,9 @@ impl Memo {
         }
     }
     fn put(&mut self, key: u64, bits: u64) {
+        if key == NO_KEY {
+            return;
+        }
         let (w, sh) = (key >> 5, key as u32 % 32 * 2);
         match self {
             Memo::Off => {}
@@ -286,7 +299,7 @@ impl<'p> Matcher<'p> {
             if s.len() > MAX_TEXT || self.at > s.len() {
                 return Stop::Fail;
             }
-            self.memo_from = if self.p.points.is_empty() || always_memo() < 0 { u64::MAX } else if always_memo() > 0 { 1 } else { (s.len() as u64 + 1) * self.p.npoints.min(1 << 20) + 256 };
+            self.memo_from = if self.p.points.is_empty() || self.p.state_groups.len() > STATE_GROUPS || always_memo() < 0 { u64::MAX } else if always_memo() > 0 { 1 } else { (s.len() as u64 + 1) * self.p.npoints.min(1 << 20) + 256 };
             self.due = self.poll.min(self.memo_from);
         }
         loop {
@@ -430,6 +443,10 @@ impl<'p> Matcher<'p> {
         // (the loops whose turn began here)
         let ids = &self.p.null_ids[pt.nulls.0 as usize..][..pt.nulls.1 as usize];
         let turns = ids.iter().rev().take_while(|&&i| self.stk[regs[i as usize] as usize].b as usize == pos).count();
+        // (is that turn empty if it ends here?  Its groups say it too, and they are not in the key: nothing is remembered)
+        if ids[ids.len() - turns..].iter().any(|&i| self.p.null_mem[i as usize]) {
+            return NO_KEY;
+        }
         self.key_of(pc, pos, turns)
     }
     fn key_of(&self, pc: usize, pos: usize, turns: usize) -> u64 {
@@ -440,7 +457,22 @@ impl<'p> Matcher<'p> {
             let n = self.stk[self.regs[2 * self.ncap + pt.rep as usize] as usize].b;
             k += r.base + r.inner * n.min(if r.up == UNSET { r.lo } else { r.up }) as u64;
         }
-        k + self.p.npoints * pos as u64
+        (k + self.p.npoints * pos as u64) * STATES.pow(self.p.state_groups.len() as u32) + self.states(pos)
+    }
+
+    /// What the groups that decide whether a turn is empty (`empty_turn`) are, for all places from `pos` on.
+    fn states(&self, pos: usize) -> u64 {
+        self.p.state_groups.iter().fold(0, |k, &g| {
+            let (a, b) = (self.regs[g as usize], self.regs[self.ncap + g as usize]);
+            let here = a as usize == pos;
+            k * STATES + match (a == UNSET, b == UNSET) {
+                (true, _) => 0,
+                // (its end is to come)
+                (_, true) => if here { 1 } else { 2 },
+                _ if a != b => 2,
+                _ => if here { 3 } else { 4 },
+            }
+        })
     }
 
     fn hit(&self, pc: usize, bits: u64) -> Hit {
@@ -520,7 +552,7 @@ impl<'p> Matcher<'p> {
     #[cold]
     fn start_memo(&mut self, s: &[u8]) {
         self.memo_from = u64::MAX;
-        let words = (self.p.npoints as u128 * (s.len() as u128 + 1)).div_ceil(32);
+        let words = (self.p.npoints as u128 * (s.len() as u128 + 1) * (STATES as u128).pow(self.p.state_groups.len() as u32)).div_ceil(32);
         if words > u64::MAX as u128 >> 8 {
             return;
         }
@@ -560,7 +592,7 @@ impl<'p> Matcher<'p> {
                     // (a possessive run says in `d` that it is empty: its `b` may be its end)
                     let first = pt.nulls.1 > 0 && (e.k != K::MemoRun || !bounded || e.d != 0);
                     let from = if bounded && (to > lo || !first) { to } else if first { lo + d.len_or(s, lo as usize) } else { lo };
-                    if pt.rep != NONE || from > to {
+                    if pt.rep != NONE || from > to || !self.p.state_groups.is_empty() {
                         // (its counter is not what it was there)
                         self.stk[i].k = K::Void;
                     } else if ahead {

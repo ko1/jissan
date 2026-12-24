@@ -174,6 +174,11 @@ pub struct Prog {
     pub tables: Vec<Table>,
     pub nulls: u32,
     pub null_ids: Vec<u32>,
+    /// By loop: its turn is not empty either if a group in it changed.
+    pub null_mem: Vec<bool>,
+    /// The groups in counted loops that such a turn leaves early: what they are decides about turns to come, so it is
+    /// in the key of what is remembered (`Matcher::states`).
+    pub state_groups: Vec<u32>,
     /// Groups, the whole match (0) included.
     pub ncap: usize,
     pub names: Vec<(String, Vec<usize>)>,
@@ -223,6 +228,9 @@ struct Comp<'a> {
     nest: i32,
     /// The loops with an empty check around, those outside of a look-around not (it does not know of them).
     around: Vec<u32>,
+    /// In a look-behind in such a loop: its places are before the one where the loop is, so nothing says whether a turn
+    /// began there, and none is remembered.
+    behind: bool,
 }
 
 /// A pattern that is wrong: the message, and what it was warned of before.
@@ -249,11 +257,11 @@ fn compile_to(src: &[u8], e: Enc, flags: u8, told: &mut Vec<(String, bool)>) -> 
     let n = t.nodes.len();
     let groups = t.mem.len();
     let p = Prog {
-        ops: Vec::new(), lits: Vec::new(), sets: Vec::new(), runs: Vec::new(), reps: Vec::new(), refs: Vec::new(), tables: Vec::new(), nulls: 0, null_ids: Vec::new(),
+        ops: Vec::new(), lits: Vec::new(), sets: Vec::new(), runs: Vec::new(), reps: Vec::new(), refs: Vec::new(), tables: Vec::new(), nulls: 0, null_ids: Vec::new(), null_mem: Vec::new(), state_groups: Vec::new(),
         ncap: groups, names, enc: e, needs_mem: false, calls: t.num_call > 0, linear: true, points: Vec::new(), point_of: Vec::new(), npoints: 0,
         start: Start::Any, prefix: Vec::new(), literal: false, first: None, must: Vec::new(), must_set: None, min: 0, warnings,
     };
-    let mut c = Comp { t: &mut t, m, p, len: vec![None; n], firsts: vec![None; n], group_at: vec![NONE; groups], cur_rep: NONE, inner: 0, nest: 0, around: Vec::new() };
+    let mut c = Comp { t: &mut t, m, p, len: vec![None; n], firsts: vec![None; n], group_at: vec![NONE; groups], cur_rep: NONE, inner: 0, nest: 0, around: Vec::new(), behind: false };
     let opt = (flags & 7) as u32;
     c.size(root, opt)?;
     c.node(root, opt)?;
@@ -284,6 +292,9 @@ impl Comp<'_> {
 
     /// `op` may fail and be tried again at the same place.
     fn point(&mut self, op: u32) {
+        if self.behind {
+            return;
+        }
         let at = if self.cur_rep == NONE { &mut self.p.npoints } else { &mut self.inner };
         let p = Point { at: *at, rep: self.cur_rep, nest: self.nest, done: NONE, nulls: (self.p.null_ids.len() as u32, self.around.len() as u32) };
         *at += 1 + self.around.len() as u64;
@@ -570,7 +581,10 @@ impl Comp<'_> {
             }
             Anchor::Behind => {
                 self.op(Op::Behind(chars as u32));
+                let was = self.behind;
+                self.behind |= !self.around.is_empty();
                 self.node(of.unwrap(), opt)?;
+                self.behind = was;
             }
             Anchor::WordBound(a) | Anchor::NotWordBound(a) => {
                 let s = self.set(word_set(e, false, a));
@@ -771,6 +785,9 @@ impl Comp<'_> {
                 if lo == 0 {
                     self.point(s);
                 }
+                if empty > Empty::Yes {
+                    self.groups_in(of);
+                }
                 let outer = (std::mem::replace(&mut self.cur_rep, id), std::mem::take(&mut self.inner));
                 self.empty_check(of, opt, empty)?;
                 let e = self.op(Op::RepInc(id));
@@ -790,6 +807,20 @@ impl Comp<'_> {
         Ok(())
     }
 
+    fn groups_in(&mut self, i: Id) {
+        match self.t.at(i).clone() {
+            Node::Enclose { of, kind, .. } => {
+                if let Enclose::Memory(n) = kind && !self.p.state_groups.contains(&(n as u32)) {
+                    self.p.state_groups.push(n as u32);
+                }
+                self.groups_in(of);
+            }
+            Node::Quant { of, .. } | Node::Anchor { of: Some(of), .. } => self.groups_in(of),
+            Node::List(v) | Node::Alt(v) => v.into_iter().for_each(|k| self.groups_in(k)),
+            _ => {}
+        }
+    }
+
     fn empty_check(&mut self, of: Id, opt: u32, empty: Empty) -> PResult<()> {
         if empty == Empty::No {
             return self.node(of, opt);
@@ -799,6 +830,7 @@ impl Comp<'_> {
         if self.p.nulls > 32767 {
             return fail("too many null check");
         }
+        self.p.null_mem.push(empty > Empty::Yes);
         self.op(Op::NullStart(id));
         self.around.push(id);
         self.node(of, opt)?;

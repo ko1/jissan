@@ -38,9 +38,11 @@ class NullableG
   end
   # what is entered from several places and left again after it matched
   def pattern
-    case @r.rand(6)
+    case @r.rand(8)
     when 0, 1, 2 then return pattern0
     when 3 then return around
+    when 4 then return behind
+    when 5 then return captured
     end
     loop1 = "(?:#{Array.new(2 + @r.rand(2)) { Array.new(1 + @r.rand(3)) { x = pick(%w[a b c d a? b? d? c? (?:d|) (?:b|) (?:d?|b?) [ab] [ab]? a* b*? c{0,2} (?<=a) (?!c) \\b]); x }.join }.join('|')})#{pick(%w[* + *? {2,} {3,12} {2,4} * +? {0,11} {12} {1,3}?])}"
     @nest = 1
@@ -58,6 +60,22 @@ class NullableG
     loops = "(?:#{Array.new(1 + @r.rand(3)) { turn[] }.join('|')})#{pick(%w[* * + *? {2,}])}"
     loops = "(?:#{loops}#{pick(['', 'a', 'b?', 'c?'])})#{pick(%w[* + *?])}" if @r.rand(2) == 0
     pick(['', '', 'a*', '[ab]*', '\\A']) + loops + pick(['c', '\\z', 'b\\z', 'cb?', 'ab\\z', '(?<=b)c', '\\b', ''])
+  end
+  # look-behinds that choose, in such loops: they look at places before the one where the loop is
+  def behind
+    back = -> { pick(['(?<=ba|ab)', '(?<=ab|bb|aa)', '(?<=b(?:a|b))', '(?<=a|b)', '(?<=(?:a|b)c)', '(?<!ab|ba)', '(?<=[ab]b|ca)', '(?<=a(?:|))', '\\b', '\\B', '\\G', '^']) }
+    bit = -> { pick(%w[a* b? a? b a c c? [ab]* b*? (?:a|) a{0,2} ab]) }
+    turn = -> { Array.new(1 + @r.rand(3)) { bit[] }.join + (@r.rand(3) == 0 ? '' : back[]) + (@r.rand(3) == 0 ? bit[] : '') }
+    loops = "(?:#{Array.new(1 + @r.rand(3)) { turn[] }.join('|')})#{pick(%w[* * + *? {2,} {1,9}])}"
+    open = pick(['(?!', '(?=', '(?>', '(?:', '(?:'])
+    pick(['\\A[abc]*', '[ab]*', 'a*', '']) + open + loops + pick(['\\z', 'c', 'c\\z', 'b', '']) + ')' + pick(['', 'c', 'b', '\\z', 'ab', '[abc]*\\z'])
+  end
+  # groups in counted loops: a turn that changed one is not empty
+  def captured
+    bit = -> { pick(['(a?)', '(b??)', '(a*)', '()', '(x??)', '(a|)', 'a?', 'c?', 'b*', '(?:(b)|a?)', '(c)?', '(a??b?)']) }
+    loops = "(?:#{Array.new(1 + @r.rand(2)) { Array.new(1 + @r.rand(3)) { bit[] }.join }.join('|')})#{pick(%w[{3,40}? {2,} {3,12} {1,4} * + {3,}? {2,5}? *? {4}])}"
+    loops = "(?:#{loops}#{pick(['', 'a?', 'c'])})#{pick(%w[* + {2,3}])}" if @r.rand(3) == 0
+    pick(['', '\\A', '[ab]*', 'a?']) + loops + pick(['c', '\\z', 'b', 'cb', '-', 'aa'])
   end
   def pattern0 = cat(3) + (@r.rand(3) == 0 ? pick(['\z', '$', 'c\z', '\K' + ch]) : '')
   def text(long) = (a = pick([%w[a b], %w[a b c], ['a', 'b', 'c', "\n"], %w[a a a b]]); Array.new(long ? @r.rand(20..70) : @r.rand(1..11)) { pick(a) }.join)
