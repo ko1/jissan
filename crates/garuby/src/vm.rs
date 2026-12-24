@@ -145,7 +145,15 @@ impl RubyError {
     pub(crate) fn clear_backtrace(&mut self) { self.backtrace.clear(); }
     /// The exception object, if it has been a Ruby value.
     pub(crate) fn exception_obj(&self) -> Option<Value> { self.obj }
+    /// Uncaught, it ends the process by that signal and is not reported (CRuby's `signo` of an EPIPE of STDOUT).
+    pub(crate) fn by_signal(mut self: Box<Self>, signo: i64) -> Box<Self> {
+        self.extra = Some((intern("signo"), Value::fixnum(signo).expect("a small number")));
+        self
+    }
+    pub(crate) fn ends_by(&self) -> Option<i32> { self.extra.filter(|x| x.1.is_fixnum() && x.0 == intern("signo")).map(|x| x.1.as_fixnum() as i32) }
 }
+
+pub(crate) const EPIPE: &str = "Errno::EPIPE";
 
 pub type Result<T = Value> = std::result::Result<T, Box<RubyError>>;
 
@@ -3750,6 +3758,7 @@ impl<'p> Vm<'p> {
 
     /// The exception as a Ruby value, for a handler.
     fn exception_value(&mut self, e: RubyError) -> Value {
+        let ends = self.classes[e.class.0 as usize].name == EPIPE;
         let RubyError { class, msg, obj, extra, cause, jump, backtrace } = e;
         match obj {
             Some(v) => {
@@ -3763,7 +3772,9 @@ impl<'p> Vm<'p> {
                 let enc = if !msg.is_ascii() { Enc::UTF8 } else if matches!(class, ClassId::NAME_ERROR | ClassId::NO_METHOD_ERROR) { Enc::US_ASCII } else { Enc::BINARY };
                 let data = ExceptionData { msg, enc, raw: None, backtrace, jump };
                 let mut ivars = Vec::new();
-                if let Some((name, recv)) = extra {
+                if let Some((name, recv)) = extra.filter(|_| ends) {
+                    ivars.push((name, recv));
+                } else if let Some((name, recv)) = extra {
                     ivars.extend([(intern("name"), Value::symbol(name)), (intern("receiver"), recv)]);
                 }
                 if cause != Value::NIL {

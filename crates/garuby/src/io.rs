@@ -11,6 +11,7 @@ use crate::enc::Enc;
 use crate::insn::intern;
 use crate::io_fd as sys;
 use crate::value::{ClassId, Kind, Value};
+use crate::encoding::One;
 use crate::vm::{Args, Result, Vm, err};
 use std::time::{Duration, Instant};
 
@@ -30,12 +31,12 @@ pub const STD: u32 = 1024;
 /// Reading, "\r\n" and "\r" are "\n"; writing, "\n" is "\r\n".
 pub const UNIVERSAL: u32 = 2048;
 pub const CRLF: u32 = 4096;
-/// (`UNIVERSAL`) The last byte read was "\r": it is given with the next.
-const HELD_CR: u32 = 8192;
 /// Unread data cannot be given back to the descriptor (a pipe).
 const NO_SEEK: u32 = 16384;
 /// (`dup`) The child is the other one's too: its end is not taken when this one is collected.
 const COPY: u32 = 32768;
+/// (UTF-16, UTF-32) The byte order mark is written.
+const MARKED: u32 = 65536;
 
 /// CRuby's IO_RBUF_CAPA_MIN and IO_WBUF_CAPA_MIN.  Seen by who shares the descriptor.
 const BUF: usize = 8192;
@@ -48,6 +49,11 @@ pub struct IoData {
     pub mode: u32,
     rbuf: Vec<u8>,
     rpos: usize,
+    /// Text that was converted already (CRuby's cbuf): what the character operations of a `converting` IO read.
+    cbuf: Vec<u8>,
+    cpos: usize,
+    /// What the byte order mark said (of UTF-16, UTF-32).
+    order: Option<Enc>,
     wbuf: Vec<u8>,
     pub lineno: i64,
     pub path: Option<Vec<u8>>,
@@ -61,7 +67,7 @@ pub struct IoData {
 
 impl Default for IoData {
     fn default() -> Self {
-        IoData { fd: -1, wfd: -1, mode: 0, rbuf: Vec::new(), rpos: 0, wbuf: Vec::new(), lineno: 0, path: None, pid: 0, ext: None, int: None, timeout: None }
+        IoData { fd: -1, wfd: -1, mode: 0, rbuf: Vec::new(), rpos: 0, cbuf: Vec::new(), cpos: 0, order: None, wbuf: Vec::new(), lineno: 0, path: None, pid: 0, ext: None, int: None, timeout: None }
     }
 }
 
@@ -123,6 +129,8 @@ impl IoData {
     pub fn set(&mut self, bit: u32, on: bool) { self.mode = if on { self.mode | bit } else { self.mode & !bit } }
 
     pub fn unread(&self) -> usize { self.rbuf.len() - self.rpos }
+    /// There is something to read without a system call.
+    fn waiting(&self) -> usize { self.unread() + self.converted() }
     fn ahead(&self) -> &[u8] { &self.rbuf[self.rpos..] }
     pub fn bytes(&self) -> usize { self.rbuf.capacity() + self.wbuf.capacity() }
 
@@ -165,7 +173,32 @@ impl IoData {
     fn drop_ahead(&mut self) {
         self.rbuf.clear();
         self.rpos = 0;
-        self.set(HELD_CR, false);
+        self.drop_text();
+    }
+
+    fn drop_text(&mut self) {
+        self.cbuf.clear();
+        self.cpos = 0;
+        self.order = None;
+    }
+
+    /// Its characters are not the bytes that are read (CRuby's NEED_READCONV).
+    fn converting(&self) -> bool { self.is(UNIVERSAL) || self.int.is_some() && self.ext != Some(Enc::BINARY) }
+    fn converted(&self) -> usize { self.cbuf.len() - self.cpos }
+
+    /// What the character operations read: `text` = `converting`.
+    fn text(&self, text: bool) -> &[u8] { if text { &self.cbuf[self.cpos..] } else { self.ahead() } }
+    fn take_text(&mut self, text: bool, n: usize) -> Vec<u8> {
+        if !text {
+            return self.take(n);
+        }
+        let b = self.cbuf[self.cpos..self.cpos + n].to_vec();
+        self.cpos += n;
+        if self.cpos == self.cbuf.len() {
+            self.cbuf.clear();
+            self.cpos = 0;
+        }
+        b
     }
 
     /// Writes the buffer out where no handler may run (a collection, the end of the program): errors are not told.
@@ -228,8 +261,11 @@ pub(crate) fn errno_error<T>(vm: &mut Vm, n: i64, func: Option<&str>, detail: Op
 
 /// The same of a system call on an IO: only one with a path names them (CRuby's rb_sys_fail_path).
 fn call_error<T>(vm: &mut Vm, s: At, n: i32, func: &str) -> Result<T> {
-    let path = vm.heap.external::<IoData>(vm.at(s)).and_then(|d| d.path.clone());
-    errno_error(vm, n as i64, path.as_ref().map(|_| func), path.as_deref())
+    let d = vm.heap.external::<IoData>(vm.at(s));
+    let path = d.and_then(|d| d.path.clone());
+    // (uncaught, it ends the program as the signal does: `| head -1`)
+    let silent = n == 32 && d.is_some_and(|d| d.is(STD) && d.fd == 1);
+    errno_error(vm, n as i64, path.as_ref().map(|_| func), path.as_deref()).map_err(|e| if silent { e.by_signal(13) } else { e })
 }
 
 fn no_memory<T>(vm: &Vm) -> Result<T> { err(class_named(vm, "NoMemoryError"), "failed to allocate memory") }
@@ -288,6 +324,24 @@ impl Vm<'_> {
         Ok(())
     }
 
+    /// To read what the program may have written into the buffer: that is written out first.
+    fn io_reads(&mut self, s: At, top: usize) -> Result<&mut IoData> {
+        let d = self.io(s, READABLE)?;
+        if !d.wbuf.is_empty() && d.wfd < 0 {
+            self.io_flush(s, top)?;
+        }
+        self.io(s, READABLE)
+    }
+
+    /// To write where the program is: what was read ahead goes back.
+    fn io_writes(&mut self, s: At) -> Result<&mut IoData> {
+        let d = self.io(s, WRITABLE)?;
+        if d.unread() > 0 && d.wfd < 0 {
+            d.give_back(true);
+        }
+        Ok(d)
+    }
+
     fn io_timed_out<T>(&mut self, top: usize) -> Result<T> {
         crate::stdio::load_io(self, top)?;
         let io = class_named(self, "IO");
@@ -321,16 +375,6 @@ impl Vm<'_> {
             let d = self.heap.external_mut::<IoData>(io).expect("an IO");
             d.rbuf = buf;
             match r {
-                Ok(k) if d.is(UNIVERSAL) => {
-                    let held = d.is(HELD_CR);
-                    if k == 0 && !held {
-                        return Ok(0);
-                    }
-                    d.newlines(at, k == 0);
-                    if d.rbuf.len() > at {
-                        return Ok(d.rbuf.len() - at);
-                    }
-                }
                 Ok(k) => return Ok(k),
                 Err(sys::EINTR) => self.io_ints(s, top)?,
                 Err(ETIMEDOUT) => return self.io_timed_out(top),
@@ -393,10 +437,7 @@ impl Vm<'_> {
 
     /// Writes `bytes`, as CRuby's io_binwrite: into the buffer, if they fit.
     pub(crate) fn io_write(&mut self, s: At, bytes: &[u8], top: usize) -> Result<()> {
-        let d = self.io(s, WRITABLE)?;
-        if d.unread() > 0 && d.wfd < 0 {
-            d.give_back(true);
-        }
+        let d = self.io_writes(s)?;
         let crlf: Vec<u8>;
         let bytes = if d.is(CRLF) && bytes.contains(&b'\n') {
             crlf = bytes.split_inclusive(|&c| c == b'\n').flat_map(|l| l.strip_suffix(b"\n").map_or([l, b""], |l| [l, b"\r\n"])).flatten().copied().collect();
@@ -409,8 +450,18 @@ impl Vm<'_> {
                 d.wbuf.extend_from_slice(bytes);
                 return Ok(());
             }
+            let had = d.wbuf.len();
             d.wbuf.extend_from_slice(bytes);
-            return self.io_flush(s, top);
+            let all = d.wbuf.len();
+            let r = self.io_flush_as(s, "rb_sys_fail_on_write", top)?;
+            if r.is_err() {
+                // (these bytes are gone, as in CRuby, which does not put them into the buffer; those that were there stay)
+                let v = self.at(s);
+                let d = self.heap.external_mut::<IoData>(v).expect("an IO");
+                let written = all - d.wbuf.len();
+                d.wbuf.truncate(had.saturating_sub(written));
+            }
+            return r;
         }
         // (on the stack until here; the operation owns what it writes)
         let bytes = bytes.to_vec();
@@ -436,7 +487,18 @@ impl Vm<'_> {
             self.pop_root();
             x = self.send(x, intern("encode"), &[to], top)?;
         }
-        let b = self.string_bytes(x).unwrap_or(&[]).to_vec();
+        let mut b = self.string_bytes(x).unwrap_or(&[]).to_vec();
+        // (one byte order mark, at the start)
+        let d = self.io(s, WRITABLE)?;
+        if let Some(e) = d.ext
+            && let Some(m) = match e.name() { "UTF-16" => Some(&b"\xFE\xFF"[..]), "UTF-32" => Some(&b"\0\0\xFE\xFF"[..]), _ => None }
+            && b.starts_with(m)
+        {
+            if d.is(MARKED) {
+                b.drain(..m.len());
+            }
+            d.set(MARKED, true);
+        }
         self.io_write(s, &b, top)?;
         let more = if self.io(s, 0)?.is(CRLF) { b.iter().filter(|&&c| c == b'\n').count() } else { 0 };
         Ok(b.len() + more)
@@ -506,31 +568,81 @@ impl Vm<'_> {
         let v = self.at(s);
         match self.heap.external::<IoData>(v) {
             Some(IoData { ext: Some(e), .. }) => *e,
-            Some(d) if d.is(BINMODE) => Enc::BINARY,
             _ => self.default_external(),
         }
     }
 
-    /// A String of what was read, converted to the internal encoding.
-    fn io_text(&mut self, s: At, b: Vec<u8>, top: usize) -> Result {
+    /// The encoding of the characters that it gives.
+    fn io_text_enc(&mut self, s: At) -> Enc {
         let e = self.io_enc(s);
         let v = self.at(s);
-        let int = self.heap.external::<IoData>(v).and_then(|d| d.int).filter(|&i| i != e && e != Enc::BINARY);
-        let r = self.new_str(b, e);
-        match int {
-            Some(i) if !self.str(r).is_some_and(|t| t.is_ascii() && e.ascii_compat() && i.ascii_compat()) => {
-                self.push_root(r);
-                let to = self.new_ascii(i.name());
-                let r = self.pop_root();
-                self.send(r, intern("encode"), &[to], top)
-            }
-            Some(i) => Ok(self.new_str(self.string_bytes(r).unwrap().to_vec(), i)),
-            None => Ok(r),
+        self.heap.external::<IoData>(v).and_then(|d| d.int).filter(|_| e != Enc::BINARY).unwrap_or(e)
+    }
+
+    /// Before the bytes are used as such: none may be in the converted text.
+    fn io_bytes(&mut self, s: At) -> Result<&mut IoData> {
+        if self.io(s, READABLE)?.converted() > 0 {
+            return io_error(self, "byte oriented read for character buffered IO");
         }
+        self.io(s, READABLE)
+    }
+
+    /// More to read for the character operations, up to where `until` says: false at the end.
+    ///
+    /// Of converted text no more than is asked for, as CRuby: what is after it is still bytes, and the position is there.
+    fn io_more(&mut self, s: At, text: bool, until: Until, top: usize) -> Result<bool> {
+        if !text {
+            return Ok(self.io_fill(s, BUF, "io_fillbuf", top)? > 0);
+        }
+        let ext = self.io_enc(s);
+        let to = self.io_text_enc(s);
+        let mut end = false;
+        loop {
+            let d = self.io(s, READABLE)?;
+            let mut from = d.order.unwrap_or(ext);
+            // UTF-16 and UTF-32: the byte order mark says which.
+            if from.dummy() && matches!(from.name(), "UTF-16" | "UTF-32") && to != from {
+                let (big, little): (&[u8], &[u8]) = if from.name() == "UTF-16" { (b"\xFE\xFF", b"\xFF\xFE") } else { (b"\0\0\xFE\xFF", b"\xFF\xFE\0\0") };
+                let mark = [(big, "BE"), (little, "LE")].into_iter().find(|m| d.ahead().starts_with(m.0));
+                if let Some((m, order)) = mark {
+                    d.take(m.len());
+                    from = Enc::find(format!("{}{order}", from.name()).as_bytes()).expect("in the table");
+                    d.order = Some(from);
+                } else if d.unread() < big.len() && !end {
+                    end = self.io_fill(s, BUF, "io_fillbuf", top)? == 0;
+                    continue;
+                }
+            }
+            let had = d.cbuf.len();
+            match d.convert(from, to, until, end) {
+                _ if d.cbuf.len() > had => return Ok(true),
+                One::Bad(n) => return self.io_bad_text(s, from, to, n, top),
+                One::Cut if end => {
+                    let n = self.io(s, READABLE)?.unread();
+                    return self.io_bad_text(s, from, to, n, top);
+                }
+                _ if end => return Ok(false),
+                _ => end = self.io_fill(s, BUF, "io_fillbuf", top)? == 0,
+            }
+        }
+    }
+
+    /// The exception of `String#encode` for the `n` bytes that are next, which are gone then.
+    fn io_bad_text(&mut self, s: At, from: Enc, to: Enc, n: usize, top: usize) -> Result<bool> {
+        let d = self.io(s, READABLE)?;
+        let b = d.ahead()[..d.unread().min(n + 4)].to_vec();
+        d.take(n);
+        let b = self.new_str(b, from);
+        self.push_root(b);
+        let to = self.new_ascii(to.name());
+        let b = self.pop_root();
+        self.send(b, intern("encode"), &[to], top)?;
+        Ok(false)
     }
 
     /// At most `n` bytes, waiting for all of them (CRuby's io_fread: nothing is read ahead).
     fn io_read_n(&mut self, s: At, n: usize, top: usize) -> Result<Vec<u8>> {
+        self.io_bytes(s)?;
         loop {
             let have = self.io(s, READABLE)?.unread();
             // (a length far beyond the data takes no memory before it comes)
@@ -543,8 +655,14 @@ impl Vm<'_> {
     }
 
     fn io_read_all(&mut self, s: At, top: usize) -> Result<Vec<u8>> {
-        // The rest of a file at once, and one byte more to see its end.
         let d = self.io(s, READABLE)?;
+        if d.converting() {
+            while self.io_more(s, true, Until::All, top)? {}
+            let d = self.io(s, READABLE)?;
+            let n = d.converted();
+            return Ok(d.take_text(true, n));
+        }
+        // The rest of a file at once, and one byte more to see its end.
         let left = sys::stat(d.fd).ok().filter(|m| m.is_file()).and_then(|m| m.len().checked_sub(sys::seek(d.fd, 0, 1).ok()? as u64)).unwrap_or(0) as usize;
         let mut n = left.clamp(BUF - 1, 1 << 30) + 1;
         while self.io_fill(s, n, "io_fread", top)? != 0 {
@@ -559,20 +677,24 @@ impl Vm<'_> {
     /// `sep` None: the rest; empty: a paragraph.
     fn io_gets(&mut self, s: At, sep: Option<&[u8]>, limit: Option<usize>, chomp: bool, top: usize) -> Result<Option<(Vec<u8>, bool)>> {
         let para = sep.is_some_and(<[u8]>::is_empty);
+        let text = self.io(s, READABLE)?.converting();
+        let enc = self.io_text_enc(s);
+        let nl = unit(enc, b'\n');
         if para {
-            self.io_skip_newlines(s, top)?;
+            self.io_skip_newlines(s, text, &nl, top)?;
         }
         if sep.is_none() && limit.is_none() {
             let b = self.io_read_all(s, top)?;
             return Ok((!b.is_empty()).then_some((b, true)));
         }
-        let enc = self.io_enc(s);
-        let sep: Option<&[u8]> = if para { Some(b"\n\n") } else { sep };
+        let two = if para { [&nl[..], &nl].concat() } else { Vec::new() };
+        let sep: Option<&[u8]> = if para { Some(&two) } else { sep };
         let (mut seen, mut limit) = (0, limit);
         let mut extra = 16;
         let (n, found) = loop {
             let d = self.io(s, READABLE)?;
-            let data = d.ahead();
+            let data = d.text(text);
+            let there = data.len();
             let data = &data[..data.len().min(limit.unwrap_or(usize::MAX))];
             if let Some(p) = sep
                 && let Some(i) = find_sep(data, p, seen, enc)
@@ -587,7 +709,7 @@ impl Vm<'_> {
                     if extra > 0 && enc.precise_len(&data[h..]).is_none() && enc.bad_len(&data[h..]).1 {
                         extra -= 1;
                         limit = Some(l + 1);
-                        if d.unread() > l {
+                        if there > l {
                             continue;
                         }
                     } else {
@@ -596,34 +718,39 @@ impl Vm<'_> {
                 }
                 _ => {}
             }
-            if self.io_fill(s, BUF, "io_fillbuf", top)? == 0 {
-                let n = self.io(s, READABLE)?.unread();
+            let until = match sep {
+                Some(p) if limit.is_none() => Until::Byte(p[p.len() - 1]),
+                _ => Until::Char,
+            };
+            if !self.io_more(s, text, until, top)? {
+                let n = self.io(s, READABLE)?.text(text).len();
                 break (n.min(limit.unwrap_or(n)), true);
             }
         };
         if n == 0 {
             return Ok(None);
         }
-        let mut line = self.io(s, READABLE)?.take(n);
+        let mut line = self.io(s, READABLE)?.take_text(text, n);
         if para {
-            self.io_skip_newlines(s, top)?;
+            self.io_skip_newlines(s, text, &nl, top)?;
         }
         if chomp && let Some(p) = sep && line.ends_with(p) {
             line.truncate(line.len() - p.len());
-            if p == b"\n" && line.ends_with(b"\r") {
-                line.pop();
+            let cr = unit(enc, b'\r');
+            if p == nl && line.ends_with(&cr) {
+                line.truncate(line.len() - cr.len());
             }
         }
         Ok(Some((line, found)))
     }
 
-    fn io_skip_newlines(&mut self, s: At, top: usize) -> Result<()> {
+    fn io_skip_newlines(&mut self, s: At, text: bool, nl: &[u8], top: usize) -> Result<()> {
         loop {
             let d = self.io(s, READABLE)?;
-            let n = d.ahead().iter().take_while(|&&c| c == b'\n').count();
-            let more = n == d.unread();
-            d.take(n);
-            if !more || self.io_fill(s, BUF, "io_fillbuf", top)? == 0 {
+            let n = d.text(text).chunks(nl.len()).take_while(|c| *c == nl).count() * nl.len();
+            let more = d.text(text).len() - n < nl.len();
+            d.take_text(text, n);
+            if !more || !self.io_more(s, text, Until::Char, top)? {
                 return Ok(());
             }
         }
@@ -631,22 +758,23 @@ impl Vm<'_> {
 
     /// One character's bytes.
     fn io_getc(&mut self, s: At, top: usize) -> Result<Option<Vec<u8>>> {
-        let enc = self.io_enc(s);
+        let text = self.io(s, READABLE)?.converting();
+        let enc = self.io_text_enc(s);
         loop {
             let d = self.io(s, READABLE)?;
-            let b = d.ahead();
+            let b = d.text(text);
             if !b.is_empty() {
                 if let Some(n) = enc.precise_len(&b[..b.len().min(16)]) {
-                    return Ok(Some(d.take(n)));
+                    return Ok(Some(d.take_text(text, n)));
                 }
                 if !enc.bad_len(&b[..b.len().min(16)]).1 || b.len() >= 16 {
-                    return Ok(Some(d.take(1)));
+                    return Ok(Some(d.take_text(text, 1)));
                 }
             }
-            if self.io_fill(s, BUF, "io_fillbuf", top)? == 0 {
+            if !self.io_more(s, text, Until::Char, top)? {
                 let d = self.io(s, READABLE)?;
-                let n = d.unread();
-                return Ok((n > 0).then(|| d.take(n)));
+                let n = d.text(text).len();
+                return Ok((n > 0).then(|| d.take_text(text, n)));
             }
         }
     }
@@ -719,29 +847,69 @@ impl Vm<'_> {
     }
 }
 
+/// How much text is converted at once: a character, all that is there, or up to one that ends with the byte.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Until {
+    Char,
+    All,
+    Byte(u8),
+}
+
 impl IoData {
-    /// "\r\n" and "\r" in what was read from `at` on become "\n".
-    fn newlines(&mut self, at: usize, end: bool) {
-        let mut out = Vec::with_capacity(self.rbuf.len() - at + 1);
-        let mut held = self.is(HELD_CR);
-        for &c in &self.rbuf[at..] {
-            if held {
-                out.push(b'\n');
-                held = false;
-                if c == b'\n' {
-                    continue;
-                }
+    /// Converts unread bytes to text: why it stopped (`Char`: `until`, or no byte is left).  `end`: no more will come.
+    fn convert(&mut self, from: Enc, to: Enc, until: Until, end: bool) -> One {
+        let universal = self.is(UNIVERSAL);
+        let nl = unit(from, b'\n');
+        let raw = &self.rbuf[self.rpos..];
+        let mut i = 0;
+        let why = loop {
+            if i == raw.len() {
+                break One::Char(0);
             }
-            if c == b'\r' { held = true } else { out.push(c) }
+            let at = self.cbuf.len();
+            let mut n = if from == to {
+                // (nothing is looked at but the ends of lines)
+                let n = if from.ascii_compat() { 1 } else { from.precise_len(&raw[i..]).unwrap_or(1) };
+                self.cbuf.extend_from_slice(&raw[i..i + n]);
+                n
+            } else {
+                match crate::encoding::convert_one(from, to, &raw[i..], &mut self.cbuf) {
+                    One::Char(n) => n,
+                    why => break why,
+                }
+            };
+            // "\r\n" and "\r" are "\n"
+            if universal && self.cbuf[at..] == b"\r"[..] {
+                let next = &raw[i + n..];
+                if next.len() < nl.len() && !end {
+                    self.cbuf.truncate(at);
+                    break One::Char(0);
+                }
+                if next.starts_with(&nl) {
+                    n += nl.len();
+                }
+                self.cbuf[at] = b'\n';
+            }
+            i += n;
+            if until == Until::Char || matches!(until, Until::Byte(b) if self.cbuf.last() == Some(&b)) {
+                break One::Char(0);
+            }
+        };
+        self.rpos += i;
+        if self.rpos == self.rbuf.len() {
+            self.rbuf.clear();
+            self.rpos = 0;
         }
-        if held && end {
-            out.push(b'\n');
-            held = false;
-        }
-        self.set(HELD_CR, held);
-        self.rbuf.truncate(at);
-        self.rbuf.extend_from_slice(&out);
+        why
     }
+}
+
+/// `c` (ASCII) in `e`.
+fn unit(e: Enc, c: u8) -> Vec<u8> {
+    let mut b = vec![0; if e.ascii_compat() { 1 } else { e.min_len().max(1) }];
+    let at = if matches!(e.kind(), crate::enc::Kind::Utf16(false) | crate::enc::Kind::Utf32(false)) { 0 } else { b.len() - 1 };
+    b[at] = c;
+    b
 }
 
 /// The first `sep` in `b` from `from` on, where a character starts.
@@ -893,7 +1061,6 @@ pub fn define_helpers(vm: &mut Vm) {
     });
     // __io_blocking(io): for a child that gets the descriptor (O_NONBLOCK is of the open file, which both have).
     vm.def_private(k, "__io_blocking", 1, |vm, a| {
-        vm.io_flush(a.at(0), a.top())?;
         let d = open_io(vm, vm.arg(&a, 0), 0)?;
         for fd in [d.fd, d.wfd] {
             if fd >= 0 {
@@ -926,7 +1093,7 @@ pub fn define_helpers(vm: &mut Vm) {
         let events = int(vm, &a, 1)? as i16;
         let time = seconds(vm, vm.arg(&a, 2))?;
         let d = open_io(vm, vm.arg(&a, 0), 0)?;
-        if events & 1 != 0 && d.unread() > 0 {
+        if events & 1 != 0 && d.waiting() > 0 {
             return Ok(fix(1));
         }
         let fd = if events == 4 { d.wfd() } else { d.fd };
@@ -949,7 +1116,7 @@ pub fn define_helpers(vm: &mut Vm) {
             let x = vm.array(vm.arg(&a, 0)).expect("an Array");
             let (io, ev) = (x[i], x[i + 1].as_fixnum() as i16);
             let d = open_io(vm, io, 0)?;
-            there.push(if ev == 1 && d.unread() > 0 { 1i64 } else { 0 });
+            there.push(if ev == 1 && d.waiting() > 0 { 1i64 } else { 0 });
             fds.push(crate::signal_os::PollFd::new(if ev == 4 { d.wfd() } else { d.fd }, ev));
         }
         let now = there.iter().any(|&t| t != 0);
@@ -983,6 +1150,8 @@ pub fn define_helpers(vm: &mut Vm) {
     vm.def_private(k, "__io_set_encs", 3, |vm, a| {
         let (e, i) = (enc_arg(vm.arg(&a, 1)), enc_arg(vm.arg(&a, 2)));
         let d = open_io(vm, vm.arg(&a, 0), 0)?;
+        d.drop_text();
+        d.set(MARKED, false);
         (d.ext, d.int) = (e, i.filter(|i| Some(*i) != e));
         Ok(Value::NIL)
     });
@@ -995,7 +1164,7 @@ pub fn define_helpers(vm: &mut Vm) {
         open_io(vm, vm.arg(&a, 0), 0)?.timeout = t;
         Ok(Value::NIL)
     });
-    vm.def_private(k, "__io_lineno", 1, |vm, a| Ok(fix(open_io(vm, vm.arg(&a, 0), READABLE)?.lineno)));
+    vm.def_private(k, "__io_lineno", 1, |vm, a| Ok(fix(vm.io_reads(a.at(0), a.top())?.lineno)));
     vm.def_private(k, "__io_set_lineno", 2, |vm, a| {
         let n = int(vm, &a, 1)?;
         open_io(vm, vm.arg(&a, 0), READABLE)?.lineno = n;
@@ -1006,7 +1175,8 @@ pub fn define_helpers(vm: &mut Vm) {
         let s = a.at(0);
         if vm.arg(&a, 1) == Value::NIL {
             let b = vm.io_read_all(s, a.top())?;
-            return vm.io_text(s, b, a.top());
+            let e = vm.io_text_enc(s);
+            return Ok(vm.new_str(b, e));
         }
         let n = int(vm, &a, 1)? as usize;
         let b = vm.io_read_n(s, n, a.top())?;
@@ -1017,7 +1187,7 @@ pub fn define_helpers(vm: &mut Vm) {
     vm.def_private(k, "__io_read_some", 3, |vm, a| {
         let (n, how) = (int(vm, &a, 1)? as usize, int(vm, &a, 2)?);
         let s = a.at(0);
-        let d = vm.io(s, READABLE)?;
+        let d = vm.io_bytes(s)?;
         if how == 2 && d.unread() > 0 {
             return io_error(vm, "sysread for buffered IO");
         }
@@ -1045,6 +1215,7 @@ pub fn define_helpers(vm: &mut Vm) {
     vm.def_private(k, "__io_write_some", 3, |vm, a| {
         let s = a.at(0);
         let b = vm.bytes_arg(&a, 1)?;
+        vm.io_writes(s)?;
         if vm.arg(&a, 2).truthy() {
             let n = b.len();
             vm.io_write_through(s, b, "rb_io_syswrite", a.top())?;
@@ -1063,7 +1234,18 @@ pub fn define_helpers(vm: &mut Vm) {
     });
     // __io_gets(io, sep, limit, chomp): sep is a String or nil (the rest); limit an Integer or nil.  Sets `$.`.
     vm.def_private(k, "__io_gets", 4, |vm, a| {
-        let sep = vm.string_bytes(vm.arg(&a, 1)).map(<[u8]>::to_vec);
+        let mut sep = vm.string_bytes(vm.arg(&a, 1)).map(<[u8]>::to_vec);
+        // (CRuby's check_getline_args)
+        if let Some(t) = vm.str(vm.arg(&a, 1)).filter(|t| !t.b.is_empty()) {
+            let (of, ascii) = (t.enc(), t.is_ascii());
+            let e = vm.io_text_enc(a.at(0));
+            if e != of && (!ascii || !e.ascii_compat()) {
+                if vm.arg(&a, 1) != vm.global(intern("$/")) || sep.as_deref() != Some(b"\n") {
+                    return err(ClassId::ARGUMENT_ERROR, format!("encoding mismatch: {} IO with {} RS", e.name(), of.name()));
+                }
+                sep = Some(unit(e, b'\n'));
+            }
+        }
         let limit = if vm.arg(&a, 2) == Value::NIL { None } else { Some(int(vm, &a, 2)? as usize) };
         let chomp = vm.arg(&a, 3).truthy();
         let s = a.at(0);
@@ -1075,27 +1257,39 @@ pub fn define_helpers(vm: &mut Vm) {
                     let n = d.lineno;
                     vm.set_global(intern("$."), fix(n));
                 }
-                vm.io_text(s, b, a.top())
+                let e = vm.io_text_enc(s);
+                Ok(vm.new_str(b, e))
             }
             None => Ok(Value::NIL),
         }
     });
     vm.def_private(k, "__io_getbyte", 1, |vm, a| {
-        if vm.io(a.at(0), READABLE)?.unread() == 0 && vm.io_fill(a.at(0), BUF, "io_fillbuf", a.top())? == 0 {
+        if vm.io_bytes(a.at(0))?.unread() == 0 && vm.io_fill(a.at(0), BUF, "io_fillbuf", a.top())? == 0 {
             return Ok(Value::NIL);
         }
         Ok(fix(vm.io(a.at(0), READABLE)?.take(1)[0] as i64))
     });
     vm.def_private(k, "__io_getc", 1, |vm, a| match vm.io_getc(a.at(0), a.top())? {
-        Some(b) => vm.io_text(a.at(0), b, a.top()),
+        Some(b) => {
+            let e = vm.io_text_enc(a.at(0));
+            Ok(vm.new_str(b, e))
+        }
         None => Ok(Value::NIL),
     });
-    vm.def_private(k, "__io_unget", 2, |vm, a| {
+    // __io_unget(io, string, characters): `ungetc`, or `ungetbyte`.
+    vm.def_private(k, "__io_unget", 3, |vm, a| {
         let b = vm.bytes_arg(&a, 1)?;
-        open_io(vm, vm.arg(&a, 0), READABLE)?.unget(&b);
+        let chars = vm.arg(&a, 2).truthy();
+        let d = if chars { vm.io_reads(a.at(0), a.top())? } else { vm.io_bytes(a.at(0))? };
+        if chars && d.converting() {
+            d.cbuf.splice(..d.cpos, b);
+            d.cpos = 0;
+        } else {
+            d.unget(&b);
+        }
         Ok(Value::NIL)
     });
-    vm.def_private(k, "__io_eof", 1, |vm, a| Ok(Value::bool(vm.io(a.at(0), READABLE)?.unread() == 0 && vm.io_fill(a.at(0), BUF, "io_fillbuf", a.top())? == 0)));
+    vm.def_private(k, "__io_eof", 1, |vm, a| Ok(Value::bool(vm.io(a.at(0), READABLE)?.waiting() == 0 && vm.io_fill(a.at(0), BUF, "io_fillbuf", a.top())? == 0)));
     // __io_seek(io, offset, whence, how): 1: `sysseek`, past the buffers; the new position.
     vm.def_private(k, "__io_seek", 4, |vm, a| {
         let (off, whence, sys_only) = (int(vm, &a, 1)?, int(vm, &a, 2)? as i32, vm.arg(&a, 3).truthy());
@@ -1131,7 +1325,8 @@ pub fn define_helpers(vm: &mut Vm) {
     });
     vm.def_private(k, "__io_pread", 3, |vm, a| {
         let (n, at) = (int(vm, &a, 1)? as usize, int(vm, &a, 2)?);
-        let d = open_io(vm, vm.arg(&a, 0), READABLE)?;
+        vm.io_reads(a.at(0), a.top())?;
+        let d = vm.io_bytes(a.at(0))?;
         let mut b = Vec::new();
         if b.try_reserve_exact(n).is_err() {
             return no_memory(vm);
@@ -1152,7 +1347,7 @@ pub fn define_helpers(vm: &mut Vm) {
     });
     vm.def_private(k, "__io_pwrite", 3, |vm, a| {
         let (b, at) = (vm.bytes_arg(&a, 1)?, int(vm, &a, 2)?);
-        let d = open_io(vm, vm.arg(&a, 0), WRITABLE)?;
+        let d = vm.io_writes(a.at(0))?;
         let r = if at < 0 { Err(std::io::Error::from_raw_os_error(sys::EINVAL)) } else { sys::pwrite(d.wfd(), &b, at as u64) };
         match r {
             Ok(k) => Ok(fix(k as i64)),
@@ -1375,6 +1570,7 @@ pub fn define_helpers(vm: &mut Vm) {
         }
         Ok(Value::NIL)
     });
+    // (with flags it is what the mode says, `Mode__#__finish`, and nothing of before)
     // __io_reopen(io, path, flags or nil, perm): the descriptor of `io` is on that file from now on.
     vm.def_private(k, "__io_reopen", 4, |vm, a| {
         let path = path_arg(vm, &a, 1)?;
@@ -1384,7 +1580,8 @@ pub fn define_helpers(vm: &mut Vm) {
             vm.io_flush(a.at(0), a.top())?;
         }
         let d = vm.heap.external::<IoData>(vm.arg(&a, 0)).expect("an IO");
-        let flags = if vm.arg(&a, 2) != Value::NIL {
+        let new = vm.arg(&a, 2) != Value::NIL;
+        let flags = if new {
             int(vm, &a, 2)? as i32
         } else {
             // (CRuby's rb_io_mode_oflags of the mode it has: a writer's file is made)
@@ -1412,7 +1609,11 @@ pub fn define_helpers(vm: &mut Vm) {
             let _ = sys::close_fd(std::mem::replace(&mut d.wfd, -1));
         }
         d.drop_ahead();
-        d.mode = d.mode & (STD | AUTOCLOSE | SYNC | BINMODE | UNIVERSAL | CRLF) | mode_of(flags) | INITED;
+        let keep = if new { STD | AUTOCLOSE } else { STD | AUTOCLOSE | SYNC | BINMODE | UNIVERSAL | CRLF };
+        if new {
+            (d.ext, d.int) = (None, None);
+        }
+        d.mode = d.mode & keep | mode_of(flags) | INITED;
         d.path = Some(path.into_bytes());
         d.look();
         Ok(Value::NIL)

@@ -1355,13 +1355,15 @@ pub(crate) fn live_values(f: &Func<Insn>) -> Vec<bool> {
     live
 }
 
-/// Which blocks' parameters are read only by the block's own terminator.
+/// Which blocks' parameters are read only by the block's own terminator, and need no register.
 fn local_params(f: &Func<Insn>) -> Vec<bool> {
     let mut owner = vec![usize::MAX; f.num_values as usize];
     for (bi, b) in f.blocks.iter().enumerate() {
         b.params.iter().for_each(|p| owner[p.0 as usize] = bi);
     }
     let mut local = vec![true; f.blocks.len()];
+    // (nor those that are written for what a variable has: an edge past the block would not write them)
+    f.clears.iter().filter_map(|v| owner.get(v.index())).filter(|&&o| o != usize::MAX).for_each(|&o| local[o] = false);
     for (bi, b) in f.blocks.iter().enumerate() {
         let mut out = |v: bassan::Value| {
             if let Some(&o) = owner.get(v.0 as usize) && o != usize::MAX {

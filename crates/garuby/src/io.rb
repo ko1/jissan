@@ -48,7 +48,7 @@ class IO
       if @bin && @ext.nil? && @int.nil? && !@encs
         @ext = Encoding::BINARY
       end
-      raise ArgumentError, "ASCII incompatible encoding needs binmode" if @ext && !@bin && (@flags & 3) != 1 && !@ext.ascii_compatible?
+      raise ArgumentError, "ASCII incompatible encoding needs binmode" if @ext && @int.nil? && !@bin && (@flags & 3) != 1 && !@ext.ascii_compatible?
       if @int.nil? && !@encs_int && !@bin && (@flags & 3) != 1 && (d = Encoding.default_internal)
         @ext ||= Encoding.default_external
         @int = d unless @ext == Encoding::BINARY
@@ -141,12 +141,12 @@ class IO
       else
         if x
           @encs = true
-          x.is_a?(Encoding) ? @ext = x : encodings(IO.__str(x).split(":")[0].to_s)
+          @ext = x.is_a?(Encoding) ? x : Encoding.find(IO.__str(x))
         end
         if opts.key?(:internal_encoding)
           @encs_int = true
           if i && i != "-"
-            @int = i.is_a?(Encoding) ? i : Mode__.find(IO.__str(i))
+            @int = i.is_a?(Encoding) ? i : Encoding.find(IO.__str(i))
             @ext ||= Encoding.default_external
             @int = nil if @int == @ext
           end
@@ -167,6 +167,13 @@ class IO
       @crlf = nl == :crlf
     end
     private :parse, :encodings, :options
+
+    # [external, internal] of "ext:int"
+    def self.pair(s)
+      m = allocate
+      m.__send__(:encodings, s)
+      [m.ext, m.int]
+    end
 
     def autoclose? = @autoclose.nil? || @autoclose ? true : false
 
@@ -521,16 +528,20 @@ class IO
   def set_encoding(ext, int = nil, **opts)
     __io_fd(self)
     if int.nil? && !ext.nil? && !ext.is_a?(Encoding)
-      s = IO.__str(ext)
-      m = Mode__.new("r:#{s}", nil, nil)
-      ext, int = m.ext, m.int
+      ext, int = Mode__.pair(IO.__str(ext))
     else
       ext = Mode__.find(ext) unless ext.nil?
       int = int == "-" ? nil : Mode__.find(int) unless int.nil?
-      int = nil if int == ext
+      int = nil if int == ext || ext == Encoding::BINARY
     end
+    __check_encs(ext) if int.nil?
     __send__(:__encs=, ext, int)
     self
+  end
+
+  # (the lines and characters of such a text are not those of its bytes)
+  private def __check_encs(ext)
+    raise ArgumentError, "ASCII incompatible encoding needs binmode" if ext && !ext.ascii_compatible? && __io_flags(self) & 17 == 1
   end
 
   private def __skip_bom
@@ -551,6 +562,7 @@ class IO
            end
     rest = s.byteslice(n..)
     ungetbyte(rest) unless rest.empty?
+    __check_encs(e) if internal_encoding.nil?
     __send__(:__encs=, e, internal_encoding) if e
     e
   end
@@ -713,7 +725,7 @@ class IO
     maxlen = __len(maxlen)
     offset = IO.__int(offset)
     outbuf = __buf(outbuf)
-    s = maxlen == 0 ? "" : __io_pread(self, maxlen, offset)
+    s = __io_pread(self, maxlen, offset)
     __into(outbuf, s) if outbuf
     raise EOFError, "end of file reached" if s.nil?
     outbuf || s
@@ -818,8 +830,8 @@ class IO
 
   def ungetc(c)
     raise IOError, "not opened for reading" if (__io_fd(self); __io_flags(self) & 1 == 0)
-    c = c.is_a?(Integer) ? c.chr(external_encoding || Encoding.default_external) : IO.__str(c)
-    __io_unget(self, c)
+    c = c.is_a?(Integer) ? c.chr(internal_encoding || external_encoding || Encoding.default_external) : IO.__str(c)
+    __io_unget(self, c, true)
     nil
   end
 
@@ -827,7 +839,7 @@ class IO
     raise IOError, "not opened for reading" if (__io_fd(self); __io_flags(self) & 1 == 0)
     return nil if c.nil?
     c = c.is_a?(Integer) ? [c & 0xff].pack("C") : IO.__str(c)
-    __io_unget(self, c)
+    __io_unget(self, c, false)
     nil
   end
 
@@ -838,7 +850,7 @@ class IO
       return self
     end
     m = IO.__mode(mode, nil, opts)
-    __io_reopen(self, IO.__path(other), m.given || opts[:flags] ? m.flags : nil, m.perm)
+    __io_reopen(self, IO.__path(other), m.given || !opts.empty? ? m.flags : nil, m.perm)
     m.__finish(self)
     self
   end

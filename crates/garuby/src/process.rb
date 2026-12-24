@@ -258,7 +258,10 @@ module Process
 
     # `more`: the ends of pipes, before the program's own redirections.
     def run(how, more = [])
-      fds = open_files(more + @fds)
+      fds = more + @fds
+      seen = {}
+      fds.each_slice(2) { |n, _| seen.key?(n) ? raise(ArgumentError, "fd #{n} specified twice") : seen[n] = true }
+      fds = open_files(fds)
       if @close_others
         targets = fds.each_slice(2).map(&:first)
         Kernel.__send__(:__fds).each { |n| fds << n << nil unless targets.include?(n) }

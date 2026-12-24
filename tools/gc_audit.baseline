@@ -179,7 +179,7 @@
 1 builtins.rs caller: `r` new_string
 1 builtins.rs case_bang: `s` set
 1 builtins.rs check_funcall: `call` call
-1 builtins.rs check_funcall: `recv` (param impl Fn(&Vm) -> Value) -> 3601 send -> use 3602
+1 builtins.rs check_funcall: `recv` (param impl Fn(&Vm) -> Value) -> 3612 send -> use 3613
 1 builtins.rs class_method_visibility: `meta` visibility_names
 1 builtins.rs classes: `class` new_array
 1 builtins.rs classes: `inherit` load_ext_for
@@ -348,6 +348,7 @@
 1 builtins.rs string_more: `string` new_array
 1 builtins.rs tally_up: `h` hash_get
 1 builtins.rs tally_up: `k` hash_get
+1 builtins.rs time_stub: `dsc` define
 1 builtins.rs time_stub: `random` new_str
 1 builtins.rs time_stub: `sc` complex_load
 1 builtins.rs time_stub: `sc` encoding_load

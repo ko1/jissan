@@ -3013,6 +3013,11 @@ pub(crate) fn time_stub(vm: &mut Vm) {
     let dir = vm.new_class(ClassId::OBJECT, intern("Dir"), Some(ClassId::OBJECT), false);
     let dsc = vm.singleton_class(Value::class(dir)).expect("Dir has a singleton class");
     vm.def_private(dsc, "method_missing", -1, |vm, a| {
+        if let Kind::Class(dir) = vm.classes[ClassId::OBJECT.0 as usize].constants[&intern("Dir")].kind() {
+            let dsc = vm.singleton_class(Value::class(dir))?;
+            vm.methods.remove(&(dsc, intern("new")));
+            vm.visibility.remove(&(dsc, intern("new")));
+        }
         crate::dirglob::define(vm);
         // nil, or the errno.
         vm.def_private(ClassId::KERNEL, "__dir_mkdir", 2, |vm, a| {
@@ -3078,9 +3083,6 @@ pub(crate) fn time_stub(vm: &mut Vm) {
     });
     // (Class#new, once dirext.rb has `initialize`)
     vm.def(dsc, "new", -1, |vm, a| {
-        let Kind::Class(dir) = vm.classes[ClassId::OBJECT.0 as usize].constants[&intern("Dir")].kind() else { return err(ClassId::RUNTIME_ERROR, "Dir is gone") };
-        let dsc = vm.singleton_class(Value::class(dir))?;
-        vm.methods.remove(&(dsc, intern("new")));
         let recv = vm.recv(&a);
         let args: Vec<Value> = std::iter::once(Value::symbol(intern("new"))).chain((0..a.argc).map(|i| vm.arg(&a, i))).collect();
         vm.send_kw(recv, intern("method_missing"), &args, a.blk, a.kw, a.top())
@@ -3817,6 +3819,8 @@ fn fileext_helpers(vm: &mut Vm) {
         };
         match expand_path(vm, &path, dir.as_deref(), vm.arg(&a, 2).truthy()) {
             Ok(r) => Ok(vm.new_str(r, e)),
+            // (the directory is gone)
+            Err(m) if m == "getcwd" => crate::io::errno_error(vm, 2, None, Some(b"getcwd")),
             Err(m) => err(ClassId::ARGUMENT_ERROR, m),
         }
     });
@@ -4240,7 +4244,7 @@ fn expand_path(vm: &Vm, path: &[u8], dir: Option<&[u8]>, tilde: bool) -> std::re
     } else {
         out = match dir {
             Some(d) => expand_path(vm, d, None, tilde)?,
-            None => std::env::current_dir().map(|p| p.as_os_str().as_bytes().to_vec()).unwrap_or_else(|_| b"/".to_vec()),
+            None => std::env::current_dir().map(|p| p.as_os_str().as_bytes().to_vec()).map_err(|_| "getcwd")?,
         };
     }
     for c in rest.split(|&c| c == b'/') {

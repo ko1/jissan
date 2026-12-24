@@ -1075,3 +1075,22 @@ fn a_socket_has_two_directions() {
     let out = child.wait_with_output().unwrap();
     assert_eq!((rest.as_str(), String::from_utf8_lossy(&out.stdout).as_ref()), ("q", "\"me\\n\"\n\"answer\"\n\"not opened for writing\"\ntrue\n"));
 }
+
+/// `| head -1`: a STDOUT that nobody reads ends the program as SIGPIPE does, without a word; a rescue still gets EPIPE.
+#[test]
+fn a_closed_stdout_ends_quietly() {
+    use std::io::Read;
+    use std::os::unix::process::ExitStatusExt;
+    let run = |src: &str| {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_garuby")).args(["-e", src]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let mut b = [0; 6];
+        let mut out = c.stdout.take().unwrap();
+        out.read_exact(&mut b).unwrap();
+        drop(out);
+        let r = c.wait_with_output().unwrap();
+        (r.status.signal(), r.status.code(), String::from_utf8_lossy(&r.stderr).to_string())
+    };
+    assert_eq!(run("50_000.times { |i| puts \"line#{i}\" }"), (Some(13), None, String::new()));
+    let src = "begin; 50_000.times { |i| puts \"line#{i}\" }; rescue Errno::EPIPE; $stderr.puts $!.message; exit 7; end";
+    assert_eq!(run(src), (None, Some(7), "Broken pipe @ rb_sys_fail_on_write - <STDOUT>\n".to_string()));
+}

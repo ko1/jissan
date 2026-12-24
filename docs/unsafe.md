@@ -18,7 +18,7 @@
 | `crates/garuby/src/io_fd.rs` | 20 | 19 | IO の system call（下の 6 章、IO1〜IO14）。rails1d の 2 つ（`OwnedFd::from_raw_fd` と `mkfifo`）を作り直した |
 | ほかの garuby のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `prism`・`fiber_os`・`signal_os`・`heap`（heap4-e までは `heap2`）・`io_fd`（rails1d）と `jit::enter`（`jit/mod.rs` の宣言）の 6 モジュールだけ。KASSAN・builder・lowering・helper の本体（`jit/rt.rs`）は safe |
 | `crates/jissan/src/mem.rs` | 9 | 6 | JIT の実行可能メモリと生成コードへの入口（下の 3 章） |
-| `crates/garuby/src/signal_os.rs` | 11 | 10 | signal の登録・待ち・インタプリタが読む表（下の 5 章、int-1。io-2 が `KICK` の登録を足した） |
+| `crates/garuby/src/signal_os.rs` | 13 | 12 | signal の登録・待ち・インタプリタが読む表（下の 5 章、int-1。io-2 が `KICK` の登録と `keeping` を足した） |
 | ほかの jissan のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `mem` の 1 モジュールだけ。TOSSAN（LIR）・検証器・レジスタ割り付け・アセンブラ・emitter は safe |
 
 合計は 85 キーワード（io-2 の後）。その前は 65（int-1 の後、b68452b）。int-1 の前は 55 キーワード（garuby 46 + jissan 9）。fiber_os でキーワードが操作より 1 つ多いのは、naked 関数 `switch_stack` が `#[unsafe(naked)]` と `unsafe extern "C" fn` の 2 つを持つため。heap で操作が 1 つ多いのは、#6 が 1 つの block で `mprotect` と `madvise` を呼ぶため。
@@ -271,4 +271,4 @@ io-2（docs/io.md）の前 115（int-1 の後）→ 後は下の 6 章。
 | IO13 | `pthread_kill`（blop の worker を止める） | `JoinHandle` を借りている間は join されていないので、id は有効 |
 | IO14 | `Command::pre_exec` | closure は fork の前に作った Vec を読み、system call だけをする（割り当て・lock なし） |
 
-`signal_os.rs` に足したもの: S3 と同じ `sigaction`（`KICK` = SIGVTALRM の、何もしない handler）、S6 の `ppoll` は 1 つの fd から slice になった。
+`signal_os.rs` に足したもの: S3 と同じ `sigaction`（`KICK` = SIGVTALRM の、何もしない handler。`keeping` = 失敗した `exec` の後に SIGPIPE を元へ戻す 2 つ）、S6 の `ppoll` は 1 つの fd から slice になった。

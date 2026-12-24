@@ -223,3 +223,29 @@ Dir.mktmpdir do |dir|
     p $o.tally
   end
 end
+
+# lf3
+Dir.mktmpdir do |dir|
+  Dir.chdir(dir) do
+    $rd = {}
+    $id = 0
+    def nid = $id += 1
+    def mk(i) = (a = IO.pipe; $rd[i] = a[0]; a[1])
+    def gone?(i) = $rd[i].read_nonblock(1, exception: false).nil?
+    def ck(i) = (GC.start; $o << (i.nil? || !gone?(i)))
+    def m1(n)
+      b = nil; sb = nil; k = nil; x = n
+      i = 0
+      while i < 3
+        i += 1
+        ck(sb)
+        b = (x += 1) > 3 ? mk(k = nid) : mk(k = nid); sb = k
+      end
+      ck(sb)
+      x
+    end
+    $o = []
+    6.times { |n| m1(n) }
+    p $o.tally
+  end
+end

@@ -12,6 +12,7 @@ socket は**全部同じ形**で、「何番目の標準の stream か」とい�
 |---|---|
 | `fd` | fd の番号（-1 = 無い）。**番号だけを持ち、Rust の `File` は持たない**: `IO.new(f.fileno)` のように 1 つの fd に 2 つの IO があるのは正しいプログラムで、`OwnedFd` の前提（持ち主は 1 つ）と合わない。C 拡張は `rb_io_descriptor` でこの番号を使う |
 | `wfd` | duplex の popen の書く側（-1 = 無い）。CRuby の `tied_io_for_writing` |
+| `cbuf`・`order` | 変換した文字（`ext:int` と `"rt"`。CRuby の `cbuf`）。頼まれた分だけ変換するので、後ろは byte のままで `pos` も合う。`order` は UTF-16 / 32 の BOM が言った向き |
 | `mode` | bit: 読める・書ける・append・sync・tty・binmode・autoclose・閉じた・初期化した・標準の stream（GC で閉じない） |
 | `rbuf` / `rpos` | 先読み。8 KiB ずつ（CRuby と同じ大きさ。子 process と fd を共有するとき、どこまで読んだかが見える） |
 | `wbuf` | まだ書いていない byte。8 KiB。`sync` か tty なら使わない |
@@ -95,13 +96,17 @@ koruby の **blop**（BLocking OPeration。user 2026-12-24）を、saruby が Ru
 - `write` の途中で `to_s` が自分を閉じたとき、IOError になる（CRuby は残りを黙って落とす）。
 - `invalid:`・`undef:`・`replace:`・`cr_newline:` などの変換の option、`fcntl` に String、`rlimit_*:`、`fork`（`popen("-")`）は NotImplementedError。
 - `Process.detach` が返すのは Thread でない（子を待つのは `value`・`join` のとき）。`pos` は改行を変換しながら読む IO では正しくない（CRuby でも決まっていない）。
+- `f.write "X"; f.sync = true; f.close` は書いた分を書き出す。CRuby master は捨てる（1c391ebaeb、#18902 の変更。4.0 は書く）。照合で出る違いはこれ。
+- `system` は、子を始めた所で終わりまで待つ。CRuby は SIGCHLD の handler が先に `wait` すると、まれに true（status 0）になる。
+- 変換の途中で字が読めないときの `ungetc` の後の `pos`、文面（`chdir` の `dir_chdir0`、Encoding の例外の経路の文）、`IO#fcntl(9999)`（EINVAL でなく NotImplementedError）は違う。
+- `ARGF` は object でなく、`$<`・`DATA`・`Pathname`・`ObjectSpace` の finalizer（Tempfile の掃除）・`Process.detach` した子の回収は無いか、足りない（docs/todo.md）。
 - `~user` は `/etc/passwd` だけを見る（getpwnam の NSS は通らない）。
 
 ## 7. 変数が持つ object の寿命
 ## 7. 変数が持つ object の寿命
 
 CRuby では名前のある local は frame の終わりまで生きる。`lock = File.open("l"); lock.flock(File::LOCK_EX); ...` で、`lock` を後で使わなくても lock は外れない。
-garuby の register 割り当ては最後の使用の後の register を別の値に使っていたので、GC が閉じることがあった。今は代入し直すか frame が終わるまで生きる（docs/design.md 6.6 の 6、費用もそこ）。`lock = nil` で手放せる。
+garuby の register 割り当ては最後の使用の後の register を別の値に使っていたので、GC が閉じることがあった。今は代入し直すか frame が終わるまで生きる（docs/design.md 6.6 の 6、費用もそこ）。`lock = nil` で手放せる。後で代入する別名（`lock = new`）、枝で決まる値（`lock = c ? a : b`）、loop で持ち替える値、`--jit` で inline した method の local も同じ。
 
 ## 8. File・Dir
 

@@ -610,7 +610,9 @@ Things that follow:
 * **a variable of the program keeps its object** until it is assigned again (io-2; design.md 6.6, 6), also when
   nothing reads it any more.  Its register is lent to no other value; what is left for machine code is a value that never
   got there (a native call's): each such value is stored once, where it is made (`stays`, lower.rs), unless it is no
-  reference for sure or nothing in the body collects.  Not for the variables of a clone (an inlined callee has no frame);
+    reference for sure or nothing in the body collects.  An inlined callee has no frame until an exit or a `Finish` makes
+  it: its snapshots, and `After` for the frames under it, name what its variables have there too (`held::at_points`),
+  with a parameter where two ways bring different values (`held::joined`, for clones only);
 * **liveness-based root maps** (design.md 7.3, docs/gc.md "Not yet") are an optimization on
   top, for the interpreter as much as for the JIT: with a map (pc -> live registers) per call
   site, frames need no nil-fill (6 of 52.5 instructions in the model; 8 fixed stores in
