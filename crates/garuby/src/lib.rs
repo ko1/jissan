@@ -22,6 +22,7 @@ pub mod bignum;
 pub mod fdlibm;
 pub mod binding;
 pub mod builtins;
+pub mod cext;
 pub mod code;
 pub mod compile;
 pub mod fiber;

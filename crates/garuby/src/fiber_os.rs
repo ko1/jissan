@@ -100,6 +100,9 @@ impl<H: Host> Stack<H> {
         Some(s)
     }
 
+    /// The stack pointer of the code suspended on it (0: none).
+    pub fn suspended_at(&self) -> usize { self.sp }
+
     /// The end (the highest address) of the stack; 0 for the thread's own.
     pub fn top(&self) -> usize { if self.lo == 0 { 0 } else { self.lo + PAGE + STACK_BYTES } }
 }

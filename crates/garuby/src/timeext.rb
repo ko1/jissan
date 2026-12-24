@@ -130,6 +130,17 @@ class Time
     alias_method :gm, :utc
   end
 
+  # (and the ten arguments of Time#to_a)
+  def self.local(*a)
+    raise ArgumentError, "wrong number of arguments (given #{a.size}, expected 1..8)" unless a.size.between?(1, 8) || a.size == 10
+    a = a[0, 6].reverse if a.size == 10
+    __make(__civil_total(a[0], a[1], a[2], a[3], a[4], a[5], a[6]), nil)
+  end
+
+  class << self
+    alias_method :mktime, :local
+  end
+
   # Time.new, Time.new(year, mon = nil, day = nil, hour = nil, min = nil, sec = nil, zone = nil, in: nil), Time.new("2000-01-02 03:04:05 +09:00")
   def self.new(*a, **kw)
     kw.each_key { |k| raise ArgumentError, "unknown keyword: #{k.inspect}" unless k == :in || k == :precision }

@@ -101,8 +101,8 @@ registers, so the collector looks at one place and needs no stack maps.  [docs/g
 
 ## What runs
 
-Checked by [rubyharness](docs/coverage.md) (differential tests against CRuby master): 471,255
-output lines match and 472,472 do not (2026-12-24, 3,485 files, no crash, no timeout).  A file
+Checked by [rubyharness](docs/coverage.md) (differential tests against CRuby master): 440,072
+output lines match and 485,924 do not (2026-12-23, 3,357 files, no crash, 3 timeouts).  A file
 that stops at something missing loses all its later lines, so the second number is mostly what
 is listed below.
 
@@ -123,7 +123,8 @@ Regular expressions are all of Onigmo's Ruby syntax, by an engine of our own ([d
 
 Not there: `Encoding::Converter` and the other conversions (EUC-JP, Shift_JIS, ...),
 Thread (beyond a stub), Ractor, Marshal, `ObjectSpace.each_object`, `TracePoint`, `autoload`, C
-extensions (so `json`, `date`, `ripper`, ...).  Builtins are added only as needed; what is known to be missing or different is in
+extensions but those built for garuby (docs/cext.md: `cext/build-ext.sh` has `json` and `racc` so
+far).  Builtins are added only as needed; what is known to be missing or different is in
 [docs/todo.md](docs/todo.md).
 
 ## Tests
