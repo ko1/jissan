@@ -213,7 +213,7 @@ FORMS = [
   ->(s) { ["@a = i; @b = i + 1; @c = i + 2", s, "@c = i + 3; @b = i + 4; @a = i + 5"] },
   ->(s) { ["k = 0", "while k < 3", "r << @b", s, "@c = k", "r << @b << @a", "k += 1", "end", "r << @c"] },
   ->(s) { ["[1, 2].each do |q|", "r << @b", s, "@c = q", "r << @b", "end", "r << @c"] },
-  ->(s) { ["r << @b << pair(o)", "begin", s, "@c = 1", "rescue ZeroDivisionError", "end", "r << @a << @b << pair(o)"] },
+  ->(s) { ["r << @b << pair(o)", "begin", s, "@c = 1", "rescue ZeroDivisionError", "return 0", "end", "r << @a << @b << pair(o)"] },
   ->(s) { ["r << get_b << o.b", s, "set_b(i); o.b = 4", "r << get_b << @c << o.get_a"] },
 ]
 eval(PRELUDE)
