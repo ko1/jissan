@@ -1542,19 +1542,19 @@ class Thread
 end
 
 class Fiber
-  # Fiber storage: a Hash on the fiber (@__storage); a new Fiber gets a copy of its parent's (`storage: true`), or its own (`storage: Hash`), or none (nil).
+  # Fiber storage: a Hash of the fiber (Fiber.new copies its parent's: fiber.rs).
   def self.[](key)
-    raise TypeError, "wrong argument type #{key.class} (expected Symbol)" unless key.is_a?(Symbol)
-    s = Fiber.current.instance_variable_get(:@__storage)
+    s = __fiber_storage(Fiber.current)
     s && s[key]
   end
+
+  def self.__fail(cls, msg) = raise(cls, msg)
 
   def self.[]=(key, value)
     raise TypeError, "wrong argument type #{key.class} (expected Symbol)" unless key.is_a?(Symbol)
     f = Fiber.current
-    s = f.instance_variable_get(:@__storage)
-    s = f.instance_variable_set(:@__storage, {}) unless s
-    Fiber.__storage_new
+    s = __fiber_storage(f)
+    __fiber_set_storage(f, s = {}) unless s
     if value.nil?
       s.delete(key)
     else
@@ -1563,23 +1563,22 @@ class Fiber
     value
   end
 
-  # The first `Fiber[]=` makes new Fibers copy the storage (no cost for a program that never uses it).
-  def self.__storage_new
-    return if @__storage_new
-    @__storage_new = true
-    class << self
-      alias_method :__new_plain, :new
-      def new(storage: true, **kw, &blk)
-        raise ArgumentError, "tried to create Proc object without a block" unless blk
-        parent = Fiber.current.instance_variable_get(:@__storage)
-        st = storage == true ? (parent && parent.dup) : storage
-        return __new_plain(**kw, &blk) unless st && !st.empty?
-        __new_plain(**kw) do |*args|
-          Fiber.current.instance_variable_set(:@__storage, st)
-          blk.call(*args)
-        end
-      end
+  def storage
+    Fiber.__fail ArgumentError, "Fiber storage can only be accessed from the Fiber it belongs to" unless equal?(Fiber.current)
+    s = __fiber_storage(self)
+    s && s.dup
+  end
+
+  def storage=(hash)
+    Fiber.__fail ArgumentError, "Fiber storage can only be accessed from the Fiber it belongs to" unless equal?(Fiber.current)
+    unless hash.nil?
+      Fiber.__fail TypeError, "wrong argument type #{hash.class} (expected Hash)" unless hash.is_a?(Hash)
+      hash.each_key { |k| Fiber.__fail TypeError, "wrong argument type #{k.class} (expected Symbol)" unless k.is_a?(Symbol) }
+      Fiber.__fail FrozenError, "can't modify frozen Hash: #{hash.inspect}" if hash.frozen?
+      hash = hash.dup
     end
+    __fiber_set_storage(self, hash)
+    hash
   end
 end
 
