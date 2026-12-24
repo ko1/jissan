@@ -173,7 +173,7 @@
 1 builtins.rs caller: `lines` new_array
 1 builtins.rs caller: `r` new_string
 1 builtins.rs check_funcall: `call` call
-1 builtins.rs check_funcall: `recv` (param impl Fn(&Vm) -> Value) -> 3767 send -> use 3768
+1 builtins.rs check_funcall: `recv` (param impl Fn(&Vm) -> Value) -> 3770 send -> use 3771
 1 builtins.rs class_method_visibility: `meta` set_visibility
 1 builtins.rs classes: `class` new_array
 1 builtins.rs classes: `inherit` load_ext_for
@@ -530,7 +530,6 @@
 1 refine.rs module_using: `m` ignored_block
 1 refine.rs refine: `e` invoke_block
 1 refine.rs refine: `r` invoke_block
-1 refine.rs refined_to_s: `v` call
 1 refine.rs send: `args` method_missing
 1 refine.rs send: `name` method_missing
 1 refine.rs send: `recv` method_missing
@@ -538,6 +537,7 @@
 1 refine.rs super_method_refined: `place` place
 1 refine.rs super_method_refined: `refined` place
 1 refine.rs super_method_refined: `steps` place
+1 refine.rs to_s_refined: `v` to_s_fast
 1 regexp_stub.rs define: `md` new_regexp
 1 regexp_stub.rs define: `meta` new_regexp
 1 regexp_stub.rs define: `re` new_regexp
@@ -634,7 +634,6 @@
 1 vm.rs enter_func: `end` enter_rest
 1 vm.rs invoke_bmethod: `args` invoke_block
 1 vm.rs invoke_bmethod: `h` invoke_block
-1 vm.rs invoke_bmethod: `skip` invoke_block
 1 vm.rs lay_out_params: `nlead` new_array
 1 vm.rs lay_out_params: `outer` new_array
 1 vm.rs lay_out_params: `p` new_array
@@ -660,6 +659,7 @@
 1 vm.rs other_op: `argv` yield_op
 1 vm.rs other_op: `b` check_range_ends
 1 vm.rs other_op: `c` const_missing
+1 vm.rs other_op: `c` warn_not_at_refinement
 1 vm.rs other_op: `d` opt_float
 1 vm.rs other_op: `def` open_module
 1 vm.rs other_op: `e` check_range_ends

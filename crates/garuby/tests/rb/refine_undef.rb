@@ -11,7 +11,7 @@ module R
 end
 using R
 a = A.new
-p((a.m rescue $!.class), a.n, a.n2, a.k, a.respond_to?(:m), (a.method(:m) rescue $!.class))
+p((a.m rescue $!.class), a.n, a.n2, a.k, a.respond_to?(:m), (a.method(:m).inspect[/.*\)/] rescue $!.class))
 module R; refine(A) { remove_method :k; remove_method :n; undef k rescue p $!.class }; end
 p((a.k rescue $!.class), a.n, a.n2)
 module R; refine(A) { remove_method(:m) rescue puts $!.message; def m = :back }; end

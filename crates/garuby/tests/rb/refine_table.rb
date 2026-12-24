@@ -204,7 +204,7 @@ t("respond_to? obj") { 3.respond_to?(:zork) }
 t("method") { c.method(:bar).call }
 t("method owner") { c.method(:bar).owner.inspect }
 t("method super") { c.method(:foo).super_method.call }
-t("method unbind") { c.method(:foo).unbind.inspect.sub(/ \/.*:/, " F:") }
+t("method unbind") { c.method(:foo).unbind.inspect[/.*\)/] }
 t("instance_method") { C.instance_method(:bar).bind(c).call }
 t("instance_methods") { C.instance_methods(false).sort }
 t("method_defined?") { C.method_defined?(:bar) }

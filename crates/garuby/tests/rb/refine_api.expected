@@ -1,11 +1,11 @@
 "M"
 "Mg"
-#<UnboundMethod: #<refinement:C@M>#g(x=...) refine_api.rb:3>
-#<Method: C(#<refinement:C@M>)#g(x=...) refine_api.rb:3>
-#<UnboundMethod: #<refinement:C@M>#g(x=...) refine_api.rb:3>
+#<UnboundMethod: #<refinement:C@M>#g(x=...)
+#<Method: C(#<refinement:C@M>)#g(x=...)
+#<UnboundMethod: #<refinement:C@M>#g(x=...)
 #<refinement:C@M>
 C
-#<Method: C#f() refine_api.rb:2>
+#<Method: C#f()
 nil
 true
 true

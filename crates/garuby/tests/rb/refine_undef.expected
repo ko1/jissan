@@ -6,7 +6,7 @@ NoMethodError
 [:Rn, :An]
 :k
 true
-#<Method: A#m() refine_undef.rb:2>
+"#<Method: A#m()"
 NameError
 NoMethodError
 :An

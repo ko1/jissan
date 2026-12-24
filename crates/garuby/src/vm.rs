@@ -2914,7 +2914,8 @@ impl<'p> Vm<'p> {
             let (h, home) = (f.own, self.ec.blocks[f.own as usize].home);
             f = self.ec.frames.iter().rev().find(|g| g.flags & IS_HOME != 0 && g.home == home && g.own != h)?;
         }
-        Some(f)
+        // (the home of a lambda made in a `define_method` method is that of the block around it: `$~`)
+        (f.method == self.cur().method).then_some(f)
     }
 
     /// In a block of a method, run with another self (`instance_exec`): the class of the method's

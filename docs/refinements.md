@@ -11,9 +11,10 @@
 
 ## 2. compile
 
-- 名前で印を付ける: `using` という名前の呼び出し（か `:using`・`"using"`）がある scope と、`refine` の literal block。その中（入れ子も）の関数だけを、BASSAN を作った後の書き換え（`compile::refine_func`）で変える
+- 名前で印を付ける: self への 1 引数の `using`（か、`send` / `__send__` / `public_send` / `method` の第 1 引数の `:using`・`"using"`）がある scope と、self への 1 引数の `refine` の literal block。その中（入れ子も）の関数だけを、BASSAN を作った後の書き換え（`compile::refine_func`）で変える
   - `opt_*` と全部の send → `send ... refined`（`SendSite::form`）
-  - 式展開の `to_s` → `__refined_to_s`（`&x` は書き換えない。`&:name` の block と `to_proc` の探索が、動いている frame の scope を見る）
+  - 式展開の `to_s` → `to_s ... refined`（send にはしない: BasicObject の中では動かない）。`&x` は書き換えない。`&:name` の block と `to_proc` の探索が、動いている frame の scope を見る
+- 自前の method `using` / `refine`（DSL）でも印は付く。遅くなるだけで、意味は変わらない
 - 文字列の `eval` は、Binding の scope が refinement を持つか、文字列に `using` があるときに同じ書き換え
 - `import_methods` の method（と、印の付かない書き方の `refine` の block）は、普通に compile された関数の BASSAN の写しに同じ書き換えをして、新しい unit にする
 - 印の付かない所で `using` が動いたとき（別名 `alias my_using using` を別の scope から）は NotImplementedError（黙って効かない、にはしない）
@@ -22,7 +23,10 @@
 
 - refined の send は inline cache を**埋めない**。だから `send_op`・機械語の速い道は何も変わらず、いつも遅い道の `send_miss` に来て、そこで今の frame の scope の集合で探す。結果は `(serial, 集合, class, 名前)` の直接 map（256）に置く。無効化は今の `Vm::serial`（method の定義・include・prepend）だけで足り、`using` は集合の番号が変わる
 - 探す順: 祖先の列の各クラスについて、その refinement（新しい順）→ prepend → クラス → include。include / prepend されたモジュールの refinement は、そのモジュールの直前
-- `super`: refined method の中では refine したクラスの先頭（prepend を含む）から、その frame の集合で、自分自身を除いて探す。普通の method の `super` も、refinement の scope にあれば refined を見る
+- `super`: refined method の中では refine したクラスの先頭（prepend を含む）から、その frame の scope で探す。最初の段だけは CRuby の search_refined_method と同じに、scope を内から外へ 1 つずつ見て「呼び出しなら見つかる refinement」を選び、それがいまの refinement なら次の scope へ行く。普通の method の `super` も、refinement の scope にあれば refined を見る
+- 同じモジュールが祖先に 2 回あるとき、method が何番目の出現として動いているか（`Vm::super_skip`）は、frame を積む前に決めて引数（`call_site` の `skip`）で渡し、`Frame::flags` に置く。Proc と lambda は作った時の番号を持つ（`ProcData::skip`）。refinement の無いコードの `super` も同じ道
+- `send` / `__send__` は、いまの frame の scope で行き先を探す（`Vm::send_target`、frame は増えない）。`public_send`・`respond_to?`・`method`・`instance_method`・`inject(:name)` は、refined の send から呼ばれたときだけ、呼び出し元の scope で探す版に替わる（`asks_caller`）
+- `import_methods` の写しの scope は、`refine` の block のモジュールの refinement（その時点の列）と、元の method の外側の scope
 
 ## 4. 効く所・効かない所（CRuby master の出力から。tests/rb/refine_table.rb が 1 行ずつ）
 
@@ -44,12 +48,13 @@
 
 - `using` を別名で、`using` という名前の無い scope から呼ぶ: NotImplementedError（CRuby は動く）
 - pattern（`case x in [a, b]`）の要素の取り出しに Array の refined `[]`・`length` を使わない（CRuby は `opt_aref` なので使う）
-- refinement に限らない garuby の違いのうち、refinement のテストで見えるもの: `instance_exec` で self の class が変わった中の `super`（CRuby は TypeError、garuby は新しい self の祖先を探す）、prepend されたモジュールの method の別名の中の `super`、`public_method`・`Module#append_features` などが無い、`Refinement` の `dup` / `allocate` / `new` の見え方、`Class.new(Proc).new { }` が Proc
+- `Kernel.format` など Kernel の module_function の特異メソッドの写しが無いので、`refine(Kernel)` の method が `Kernel.format` でも呼ばれる
+- refinement に限らない garuby の違いのうち、refinement のテストで見えるもの: モジュールの method の別名の中の `super`（最初の出現から辿る）、`public_method`・`Module#append_features` などが無い、`Refinement` の `dup` / `allocate` / `new` の見え方、`Class.new(Proc).new { }` が Proc、`inject` の backtrace に prelude の行が出る
 - メモリ: `using` を自分で持つ本体は走るたびに scope を 1 つ作り、解放しない。`import_methods` と `Proc#refined` の写しの code も解放しない（`eval` の code と同じ）
-- CRuby 側の誤り（照合に使わない形）: include したモジュールが持たない method をそのモジュールに refine すると、**refinement の外の** `send`・`method`・`respond_to?` が、superclass にある同名の method を見つけない（NoMethodError。普通の call は見つける）。4.0.10 と master で再現。garuby は見つける
+- CRuby 側の誤り（照合に使わない形）: trials `2026-11-24-cruby-oddities` の 58〜61（refined method の `super` が後からの定義を見ない、同じ本体を別の `using` で 2 回走らせると 1 つ目の refinement を使う、モジュールに無い method の refine が `send`・`method`・`respond_to?` を壊す、継承した method を refine した class の `private` が前の call site に効かない）
 
 ## 7. 費用と試験
 
 - 使わないコード: 13 本の命令数は前後で +0.05 % 以内（関門の数字は trials `2026-12-22-garuby-jit-teams/gates/ref-1-*.txt`）。`p 1` は +0.02M（組み込みの定義）
-- 使うコード: refined の send 1 回は、`GARUBY_NO_OPT=1` の send より約 200 命令多い（scope と cache の表を引く分）。空の method を refine して呼ぶ loop は 1 回 728 命令（`GARUBY_NO_OPT=1` の普通の send は 238）。`opt_*` も機械語の直接呼び出しも出ないので、`using` のある file の算術は `--jit` でもインタプリタの send の速さになる
+- 使うコード: refined の send 1 回は、`GARUBY_NO_OPT=1` の send より約 200 命令多い（scope と cache の表を引く分）。空の method を refine して呼ぶ loop は 1 回 728 命令（`GARUBY_NO_OPT=1` の普通の send は 238。22dfa29 で計測）。`opt_*` も機械語の直接呼び出しも出ないので、`using` のある file の算術は `--jit` でもインタプリタの send の速さになる
 - tests/rb: `refine_*.rb` と `jit_refine.rb`。fuzzer は `tools/jitfuzz/refine_mix.rb`（seed % 25 == 7）

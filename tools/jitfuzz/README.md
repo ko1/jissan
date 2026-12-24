@@ -122,6 +122,9 @@ about in a `begin` whose `rescue` / `else` / `ensure` / `retry` reads locals tha
   and of Integer, String and Array, functions before, between and after `using`s that may not run or run in a
   loop or a block, code of another file (an `eval` with and without a `using`), a class body with one, and
   changes of plain and refined methods while the functions are hot (docs/refinements.md).
+* `super_mix` (alone, `seed % 25 == 21`, super_mix.rb), 2026-12-24: class trees with `super` in blocks, lambdas,
+  `define_method` and modules that are there more than once, called in many ways and changed in between; every
+  other program with refinements.
 * `mixins`: a class with Comparable, one with Enumerable.
 * `fibers`: a Fiber, an external Enumerator, `catch` / `throw`, `define_method` and
   `instance_exec`, all in one loop, past the end of both.

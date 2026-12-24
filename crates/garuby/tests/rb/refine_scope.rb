@@ -85,7 +85,7 @@ begin; p c.g; rescue NoMethodError => e; puts e.message; end
 begin; p c.h; rescue NoMethodError => e; puts e.message; end
 module Er; refine(C) { def boom; raise "x"; end; def loc; __method__; end; private def pv; end } ; end
 using Er
-begin; c.boom; rescue => e; puts e.backtrace; end
+begin; c.boom; rescue => e; puts e.backtrace.map { |l| l[/[^\/]*$/] }; end
 p c.loc
 begin; c.pv; rescue NoMethodError => e; puts e.message; end
 begin; c.nope; rescue NoMethodError => e; puts e.message; end

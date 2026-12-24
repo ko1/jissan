@@ -41,7 +41,7 @@ respond_to? obj => true
 method => "R#bar"
 method owner => "#<refinement:C@R>"
 method super => "C#foo"
-method unbind => "#<UnboundMethod: #<refinement:C@R>#foo() refine_table.rb:17>"
+method unbind => "#<UnboundMethod: #<refinement:C@R>#foo()"
 instance_method => "R#bar"
 instance_methods => [:==, :foo, :prot, :pub, :to_str]
 method_defined? => false

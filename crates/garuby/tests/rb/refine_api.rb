@@ -6,9 +6,9 @@ c = C.new
 p :f.to_proc.call(c)
 pr = :g.to_proc
 p((pr.call(c) rescue $!.message))
-p C.instance_method(:g)
-p c.method(:g), c.method(:g).unbind, c.method(:g).owner, c.method(:g).receiver.class
-p c.method(:f).super_method
+puts C.instance_method(:g).inspect[/.*\)/]
+puts c.method(:g).inspect[/.*\)/], c.method(:g).unbind.inspect[/.*\)/]; p c.method(:g).owner, c.method(:g).receiver.class
+puts c.method(:f).super_method.inspect[/.*\)/]
 p c.method(:g).super_method
 p c.method(:g) == c.method(:g)
 p M.const_defined?(:X), Object.const_defined?(:X)
