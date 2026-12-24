@@ -2535,7 +2535,8 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn method_missing(&mut self, recv: Value, mid: Sym, args: &[Value], blk: Blk, kw: bool, top: usize, why: Missing) -> Result {
-        if matches!(why, Missing::NoEntry | Missing::Vcall) && !self.ext_loaded && self.ext_defines(mid) {
+        // (`Process.spawn`: Kernel's private one is found)
+        if matches!(why, Missing::NoEntry | Missing::Vcall | Missing::Private) && !self.ext_loaded && self.ext_defines(mid) {
             // The load is a GC point (moving): the receiver and the arguments are read back from the roots.
             let base = self.push_root(recv);
             for &v in args {
@@ -2548,7 +2549,9 @@ impl<'p> Vm<'p> {
                 self.pop_root();
             }
             r?;
-            if let Some(m) = self.lookup(self.class_of(recv), mid) {
+            if let Some((m, vis, _)) = self.lookup_entry(self.class_of(recv), mid)
+                && (why != Missing::Private || vis == Visibility::Public)
+            {
                 return self.call_kw(m, recv, &argv, blk, kw, top);
             }
             // No such method after all: the error / method_missing below, with the values as they are now.

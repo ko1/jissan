@@ -55,6 +55,8 @@ struct Maker<'a> {
     pool: Vec<Value>,
     leave: Vec<Option<Leave>>,
     reg: Vec<u32>,
+    /// `LowerMap::named`: a copy's value is a variable's if the one it stands for is.
+    named: Vec<bool>,
     inst_base: Vec<u32>,
     inst_pc: Vec<u32>,
     /// The values the entry block defines.
@@ -67,8 +69,10 @@ struct Maker<'a> {
 }
 
 impl Maker<'_> {
-    fn fresh(&mut self, reg: u32) -> Value {
-        self.reg.push(reg);
+    /// A value that stands for `v`.
+    fn fresh(&mut self, v: Value) -> Value {
+        self.reg.push(self.map.reg[v.index()]);
+        self.named.push(self.map.named.get(v.index()) == Some(&true));
         Value(self.reg.len() as u32 - 1)
     }
 
@@ -90,7 +94,7 @@ impl Maker<'_> {
         let mut params = Vec::new();
         for i in 0..self.p.blocks[x].params.len() {
             let v = self.p.blocks[x].params[i];
-            let f = self.fresh(self.map.reg[v.index()]);
+            let f = self.fresh(v);
             self.fresh_of.insert(v.0, (x, f));
             params.push(f);
         }
@@ -151,7 +155,7 @@ impl Maker<'_> {
             }
             // Without an op: a literal (in `opt_*_imm` ops, or nil from the frame's start).
             let Insn::Lit(d, v) = inst else { return Err(format!("an instruction without an op after the loop: {inst:?}")) };
-            let f = self.fresh(map.reg[d.index()]);
+            let f = self.fresh(*d);
             self.fresh_of.insert(d.0, (x, f));
             self.out[c].insts.push(Insn::Lit(f, *v));
             self.inst_pc.push(NO_PC);
@@ -203,7 +207,7 @@ pub fn osr(func: &Func<Insn>, map: &LowerMap, code: &Code, head: u32) -> Result<
         };
         blocks.push(BlockData { params: bd.params.iter().copied().filter(|p| bi == 0 || live[p.index()]).collect(), insts: bd.insts.clone(), term, lines: bd.lines.clone() });
     }
-    let p = Func { name: func.name.clone(), blocks, pool, num_values: func.num_values, named: Vec::new(), clears: func.clears.clone() };
+    let p = Func { name: func.name.clone(), blocks, pool, num_values: func.num_values, assigns: Vec::new(), clears: func.clears.clone() };
     let (nb, nv) = (p.blocks.len(), p.num_values as usize);
     let cfg = Cfg::new(&p);
     let hb = Block(h as u32);
@@ -274,6 +278,7 @@ pub fn osr(func: &Func<Insn>, map: &LowerMap, code: &Code, head: u32) -> Result<
         pool: p.pool.clone(),
         leave: (0..nb).map(|_| None).collect(),
         reg: map.reg.clone(),
+        named: map.named.clone(),
         inst_base: map.inst_base.clone(),
         inst_pc: map.inst_pc.clone(),
         in_entry: vec![false; nv],
@@ -282,6 +287,7 @@ pub fn osr(func: &Func<Insn>, map: &LowerMap, code: &Code, head: u32) -> Result<
         work: Vec::new(),
     };
     m.reg.resize(nv, NO_REG);
+    m.named.resize(nv, false);
     // The entry: `self` first (`build` and `lower` know it by that), what the loop reads of
     // the values defined before it (a literal is made again: its register may be another
     // value's where only `opt_*_imm` ops read it), and the header's parameters.
@@ -302,7 +308,7 @@ pub fn osr(func: &Func<Insn>, map: &LowerMap, code: &Code, head: u32) -> Result<
     }
     let mut args = Vec::new();
     for i in 0..p.blocks[h].params.len() {
-        let a = m.fresh(map.reg[p.blocks[h].params[i].index()]);
+        let a = m.fresh(p.blocks[h].params[i]);
         params.push(a);
         args.push(a);
     }
@@ -330,7 +336,7 @@ pub fn osr(func: &Func<Insn>, map: &LowerMap, code: &Code, head: u32) -> Result<
     let num_values = m.reg.len() as u32;
     let mut live = live;
     live.resize(num_values as usize, true);
-    let f = Func { name: p.name.clone(), blocks: m.out, pool: m.pool, num_values, named: Vec::new(), clears: p.clears.clone() };
-    let map = LowerMap { reg: m.reg, inst_base: m.inst_base, inst_pc: m.inst_pc, named: map.named.clone(), loop_heads: map.loop_heads.clone() };
+    let f = Func { name: p.name.clone(), blocks: m.out, pool: m.pool, num_values, assigns: Vec::new(), clears: p.clears.clone() };
+    let map = LowerMap { reg: m.reg, inst_base: m.inst_base, inst_pc: m.inst_pc, named: m.named, loop_heads: map.loop_heads.clone() };
     Ok(Osr { f, map, live, leave: m.leave, insts })
 }

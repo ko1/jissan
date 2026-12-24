@@ -344,7 +344,7 @@ fn verifier_rejects_bad_functions() {
         blocks: vec![BlockData { params: vec![Value(0)], insts: vec![T::Add(Value(2), Value(0), Value(1)), T::Const(Value(1), 1)], term: Term::Return(Value(2)), lines: vec![] }],
         pool: vec![],
         num_values: 3,
-        named: Vec::new(),
+        assigns: Vec::new(),
         clears: Vec::new(),
     };
     assert!(errs(&f).contains("uses v1"), "{}", errs(&f));
@@ -359,7 +359,7 @@ fn verifier_rejects_bad_functions() {
         ],
         pool: vec![],
         num_values: 2,
-        named: Vec::new(),
+        assigns: Vec::new(),
         clears: Vec::new(),
     };
     assert!(errs(&f).contains("does not dominate"), "{}", errs(&f));

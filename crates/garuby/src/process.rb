@@ -235,21 +235,30 @@ module Process
       end
     end
 
+    # (opened when it runs: an option after it may be wrong)
     def open(keys, path, flags, perm)
-      begin
-        fd = Kernel.__send__(:__fd_open, IO.__path(path), flags, perm)
-      rescue SystemCallError => e
-        @opened.each { |n| Kernel.__send__(:__fd_close, n) }
-        raise e.class, IO.__path(path)
-      end
-      @opened << fd
-      keys.each { |k| @fds << k << fd }
+      file = [IO.__path(path), flags, perm]
+      keys.each { |k| @fds << k << file }
     end
-    private :command, :plain?, :word, :option, :number, :redirect, :open
+
+    def open_files(fds)
+      made = {}.compare_by_identity
+      fds.map do |x|
+        next x unless x.is_a?(Array)
+        made[x] ||= begin
+          fd = Kernel.__send__(:__fd_open, *x)
+          @opened << fd
+          fd
+        rescue SystemCallError => e
+          raise e.class, x[0]
+        end
+      end
+    end
+    private :open_files, :command, :plain?, :word, :option, :number, :redirect, :open
 
     # `more`: the ends of pipes, before the program's own redirections.
     def run(how, more = [])
-      fds = more + @fds
+      fds = open_files(more + @fds)
       if @close_others
         targets = fds.each_slice(2).map(&:first)
         Kernel.__send__(:__fds).each { |n| fds << n << nil unless targets.include?(n) }
@@ -397,15 +406,13 @@ module Kernel
   private def system(*args, exception: false, **opts)
     s = Process.__spec(args, opts, true)
     ex = exception || s.exception
-    pid = s.run(:__spawn)
-    if pid < 0
+    r = s.run(:__spawn_wait)
+    if r.is_a?(Integer)
       __set_status([$$, 127 << 8])
-      raise s.error(-pid) if ex
+      raise s.error(-r) if ex
       return nil
     end
-    r = __wait(pid, 0)
-    # (SIGCHLD is ignored: its status went)
-    __set_status(r.is_a?(Array) ? r : [pid, 0])
+    __set_status(r)
     st = $?
     if ex && !st.success?
       raise RuntimeError, "Command failed with#{st.to_s.sub(/\Apid \d+/, "")}: #{s.shown}"

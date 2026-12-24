@@ -104,7 +104,7 @@ mod tests {
             self.blocks.push(BlockData { params: params.iter().map(|&n| Value(n)).collect(), insts, term, lines: Vec::new() });
         }
         fn done(self, nv: u32) -> Kfunc {
-            let f = Func { name: "t".to_string(), blocks: self.blocks, pool: self.pool, num_values: nv, named: Vec::new(), clears: Vec::new() };
+            let f = Func { name: "t".to_string(), blocks: self.blocks, pool: self.pool, num_values: nv, assigns: Vec::new(), clears: Vec::new() };
             let k = Kfunc { f, snaps: self.snaps, reg: (0..nv).collect(), repr: vec![Repr::Word; nv as usize], nregs: nv, frame: nv, window: nv + 1, depth: 0, after: Vec::new(), outer: Vec::new(), clones: Vec::new(), calls: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), leaves: Default::default(), deps: self.deps, yield_to: None, yields: Default::default(), sym_sends: Default::default(), plain: Vec::new() };
             assert_eq!(verify(&k), Ok(()), "{k}");
             k
@@ -476,7 +476,7 @@ mod tests {
                     *i = Kassan::GuardShape { v: v(0), shape: 8, class: None, state };
                 }
             }
-            let f = { t.block(&[0, 1], insts, Term::Return(v(0))); Func { name: "t".to_string(), blocks: t.blocks, pool: t.pool, num_values: n, named: Vec::new(), clears: Vec::new() } };
+            let f = { t.block(&[0, 1], insts, Term::Return(v(0))); Func { name: "t".to_string(), blocks: t.blocks, pool: t.pool, num_values: n, assigns: Vec::new(), clears: Vec::new() } };
             let mut k = straight_shell(f, t.snaps, n);
             k.plain = vec![false, true];
             verify(&k).err().map_or(String::new(), |e| e.join("; "))

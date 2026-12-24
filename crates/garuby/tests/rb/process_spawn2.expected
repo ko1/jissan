@@ -1,0 +1,17 @@
+Errno::ENOENT
+""
+3: Errno::ENOENT; file ""
+4: Errno::ENOENT; file ""
+5: Errno::ENOENT; file ""
+6: Errno::ENOENT; file ""
+7: Errno::ENOENT; file ""
+8: Errno::ENOENT; file ""
+9: Errno::ENOENT; file ""
+false
+3
+ArgumentError
+"important"
+0
+Errno::ENOENT
+epipe Errno::EPIPE
+alive

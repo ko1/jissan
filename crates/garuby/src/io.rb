@@ -271,11 +271,17 @@ class IO
     w = allocate
     __io_pipe_end(r, a, false)
     __io_pipe_end(w, b, true)
-    if opts[:binmode]
-      r.binmode
-      w.binmode
+    begin
+      if opts[:binmode]
+        r.binmode
+        w.binmode
+      end
+      r.set_encoding(ext, int) unless ext.nil?
+    rescue Exception
+      r.close
+      w.close
+      raise
     end
-    r.set_encoding(ext, int) unless ext.nil?
     return [r, w] unless block_given?
     begin
       yield r, w

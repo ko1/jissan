@@ -106,14 +106,14 @@ pub fn iterator(iter: Iter, call: Callee) -> Kfunc {
         block_of(Vec::new(), turn, Term::Jump(back)),
         block_of(Vec::new(), Vec::new(), Term::Return(if map { out } else { recv })),
     ];
-    let mut after = After { entries: vec![Entry { frame: 0, slot: 1, place: Place::Val(0) }], vals: vec![i] };
+    let mut after = After { entries: vec![Entry { frame: 0, slot: 1, place: Place::Val(0) }], vals: vec![i], under: None };
     if map {
         after.entries.push(Entry { frame: 0, slot: 2, place: Place::Val(1) });
         after.vals.push(out);
     }
     let snap = Snap { pc: 0, frames: Vec::new(), entries: after.entries.clone() };
     let n = reg.len();
-    let f = bassan::Func { name: format!("{iter:?}"), blocks, pool, num_values: n as u32, named: Vec::new(), clears: Vec::new() };
+    let f = bassan::Func { name: format!("{iter:?}"), blocks, pool, num_values: n as u32, assigns: Vec::new(), clears: Vec::new() };
     Kfunc { f, snaps: vec![snap], reg, repr: vec![Repr::Word; n], nregs: ITER_FRAME, frame: ITER_FRAME, window: ITER_FRAME, depth: 0, calls: vec![call], after: vec![after], outer: Vec::new(), clones: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), leaves: Default::default(), deps: Vec::new(), yield_to: None, yields: Default::default(), sym_sends: Default::default(), plain: Vec::new() }
 }
 
@@ -281,6 +281,7 @@ pub fn splice(k: &mut Kfunc, bi: usize, at: usize, c: &Callee, ck: &Kfunc, root:
             entries.push(Entry { frame, slot, place });
         };
         if outer {
+            after.under.inspect(|&v| put(0, c.dst, v, None));
             for e in &after.entries {
                 match e.place {
                     Place::Const(b) => put(0, e.slot, Value(0), Some(b)),
@@ -312,7 +313,7 @@ pub fn splice(k: &mut Kfunc, bi: usize, at: usize, c: &Callee, ck: &Kfunc, root:
             b.insts.iter().for_each(|i| k.f.inst_uses(i, &mut |v| n += (v == dst) as u32));
             k.f.term_uses(&b.term, &mut |v| n += (v == dst) as u32);
         }
-        n + k.after.iter().map(|a| a.vals.contains(&dst) as u32).sum::<u32>() > 0
+        n + k.after.iter().map(|a| (a.vals.contains(&dst) || a.under == Some(dst)) as u32).sum::<u32>() > 0
     };
     k.snaps.resize(k.snaps.len() + ck.snaps.len(), Snap::default());
     let (mut counted, mut folded) = (false, false);

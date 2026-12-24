@@ -3076,6 +3076,15 @@ pub(crate) fn time_stub(vm: &mut Vm) {
         });
         lazy_load(vm, &a, "Dir", "<internal:dirext>", include_bytes!("dirext.rb"))
     });
+    // (Class#new, once dirext.rb has `initialize`)
+    vm.def(dsc, "new", -1, |vm, a| {
+        let Kind::Class(dir) = vm.classes[ClassId::OBJECT.0 as usize].constants[&intern("Dir")].kind() else { return err(ClassId::RUNTIME_ERROR, "Dir is gone") };
+        let dsc = vm.singleton_class(Value::class(dir))?;
+        vm.methods.remove(&(dsc, intern("new")));
+        let recv = vm.recv(&a);
+        let args: Vec<Value> = std::iter::once(Value::symbol(intern("new"))).chain((0..a.argc).map(|i| vm.arg(&a, i))).collect();
+        vm.send_kw(recv, intern("method_missing"), &args, a.blk, a.kw, a.top())
+    });
     let time = vm.new_class(ClassId::OBJECT, intern("Time"), Some(ClassId::OBJECT), false);
     let sc = vm.singleton_class(Value::class(time)).expect("Time has a singleton class");
     vm.def_private(sc, "method_missing", -1, |vm, a| {

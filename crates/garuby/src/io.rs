@@ -34,6 +34,8 @@ pub const CRLF: u32 = 4096;
 const HELD_CR: u32 = 8192;
 /// Unread data cannot be given back to the descriptor (a pipe).
 const NO_SEEK: u32 = 16384;
+/// (`dup`) The child is the other one's too: its end is not taken when this one is collected.
+const COPY: u32 = 32768;
 
 /// CRuby's IO_RBUF_CAPA_MIN and IO_WBUF_CAPA_MIN.  Seen by who shares the descriptor.
 const BUF: usize = 8192;
@@ -86,7 +88,7 @@ impl Drop for IoData {
     fn drop(&mut self) {
         self.flush_now();
         let _ = self.close_fds();
-        if self.pid != 0 {
+        if self.pid != 0 && !self.is(COPY) {
             orphan(self.pid);
         }
     }
@@ -169,13 +171,16 @@ impl IoData {
     /// Writes the buffer out where no handler may run (a collection, the end of the program): errors are not told.
     pub fn flush_now(&mut self) {
         let mut at = 0;
+        // (a pipe that is full: its reader may be this program.  CRuby's do not block, and lose it too)
+        let pipe = self.is(ASK) && self.path.is_none();
         while at < self.wbuf.len() {
-            match sys::write(self.wfd(), &self.wbuf[at..]) {
+            let end = if pipe { self.wbuf.len().min(at + crate::blop::WRITE_CHUNK) } else { self.wbuf.len() };
+            if pipe && crate::signal_os::poll(&mut [crate::signal_os::PollFd::new(self.wfd(), crate::signal_os::POLLOUT)], Some(std::time::Duration::ZERO), true) == 0 {
+                break;
+            }
+            match sys::write(self.wfd(), &self.wbuf[at..end]) {
                 Ok(n) => at += n,
                 Err(e) if e.raw_os_error() == Some(sys::EINTR) => {}
-                Err(e) if e.raw_os_error() == Some(sys::EAGAIN) => {
-                    crate::signal_os::poll(&mut [crate::signal_os::PollFd::new(self.wfd(), crate::signal_os::POLLOUT)], None, true);
-                }
                 Err(_) => break,
             }
         }
@@ -226,6 +231,8 @@ fn call_error<T>(vm: &mut Vm, s: At, n: i32, func: &str) -> Result<T> {
     let path = vm.heap.external::<IoData>(vm.at(s)).and_then(|d| d.path.clone());
     errno_error(vm, n as i64, path.as_ref().map(|_| func), path.as_deref())
 }
+
+fn no_memory<T>(vm: &Vm) -> Result<T> { err(class_named(vm, "NoMemoryError"), "failed to allocate memory") }
 
 pub(crate) fn io_error<T>(vm: &Vm, msg: &str) -> Result<T> { err(class_named(vm, "IOError"), msg) }
 
@@ -301,6 +308,9 @@ impl Vm<'_> {
                 d.rpos = 0;
             }
             let (fd, ask, deadline) = (d.fd, d.is(ASK), d.timeout.map(|t| Instant::now() + t));
+            if d.rbuf.try_reserve_exact(n).is_err() {
+                return no_memory(self);
+            }
             let mut buf = std::mem::take(&mut d.rbuf);
             let at = buf.len();
             buf.resize(at + n, 0);
@@ -334,14 +344,15 @@ impl Vm<'_> {
     }
 
     /// Writes the buffer out.  What an error or a handler's exception leaves unwritten stays in it.
-    pub(crate) fn io_flush(&mut self, s: At, top: usize) -> Result<()> { self.io_flush_as(s, "rb_sys_fail_on_write", top) }
+    pub(crate) fn io_flush(&mut self, s: At, top: usize) -> Result<()> { self.io_flush_as(s, "rb_sys_fail_on_write", top)? }
 
-    fn io_flush_as(&mut self, s: At, func: &str, top: usize) -> Result<()> {
+    /// The inner result is the system's, the outer a handler's exception.
+    fn io_flush_as(&mut self, s: At, func: &str, top: usize) -> Result<Result<()>> {
         loop {
             let v = self.at(s);
             let d = self.heap.external_mut::<IoData>(v).expect("an IO");
             if d.wbuf.is_empty() {
-                return Ok(());
+                return Ok(Ok(()));
             }
             let buf = std::mem::take(&mut d.wbuf);
             let op = Op::Write { fd: d.wfd(), buf, at: 0, ask: d.is(ASK) };
@@ -354,8 +365,8 @@ impl Vm<'_> {
             match r {
                 Ok(_) => {}
                 Err(sys::EINTR) => self.io_ints(s, top)?,
-                Err(ETIMEDOUT) => return self.io_timed_out(top),
-                Err(e) => return call_error(self, s, e, func),
+                Err(ETIMEDOUT) => return Ok(self.io_timed_out(top)),
+                Err(e) => return Ok(call_error(self, s, e, func)),
             }
         }
     }
@@ -666,7 +677,8 @@ impl Vm<'_> {
             Some(d) if !d.is(CLOSED) => {}
             _ => return Ok(None),
         }
-        let flushed = self.io_flush_as(s, "fptr_finalize_flush", top);
+        // (a handler that raises leaves it open, with what is not written yet)
+        let flushed = self.io_flush_as(s, "fptr_finalize_flush", top)?;
         let v = self.at(s);
         let d = self.heap.external_mut::<IoData>(v).expect("an IO");
         if d.is(CLOSED) {
@@ -700,17 +712,10 @@ impl Vm<'_> {
         if let Some(r) = ask(pid) {
             return Ok(r);
         }
-        if pid > 0
-            && let Ok(fd) = sys::pid_fd(pid)
-        {
-            let r = self.blop_wait(Op::poll1(fd, crate::signal_os::POLLIN), None, top);
-            let _ = sys::close_fd(fd);
-            let _ = r?;
-            if let Some(r) = ask(pid) {
-                return Ok(r);
-            }
-        }
-        self.blop_retry(top, |_| Ok(ask(pid)))
+        let fd = sys::pid_fd(pid).ok();
+        let r = self.blop_until(fd, top, |_| Ok(ask(pid)));
+        fd.inspect(|&fd| _ = sys::close_fd(fd));
+        r
     }
 }
 
@@ -807,7 +812,7 @@ pub(crate) fn open_path(vm: &mut Vm, path: &std::ffi::CStr, flags: i32, perm: u3
             }
         }
         let p = path.to_owned();
-        let w = match crate::blop::Worker::new(move || sys::open_path(&p, flags, perm).map(|fd| fd as usize)) {
+        let w = match crate::blop::Worker::new(move || sys::open_path(&p, flags, perm).map(|fd| fd as usize), |fd| _ = sys::close_fd(fd as i32)) {
             Ok(w) => w,
             Err(e) => return Ok(Err(e)),
         };
@@ -1127,7 +1132,11 @@ pub fn define_helpers(vm: &mut Vm) {
     vm.def_private(k, "__io_pread", 3, |vm, a| {
         let (n, at) = (int(vm, &a, 1)? as usize, int(vm, &a, 2)?);
         let d = open_io(vm, vm.arg(&a, 0), READABLE)?;
-        let mut b = vec![0; n];
+        let mut b = Vec::new();
+        if b.try_reserve_exact(n).is_err() {
+            return no_memory(vm);
+        }
+        b.resize(n, 0);
         let r = if at < 0 { Err(std::io::Error::from_raw_os_error(sys::EINVAL)) } else { sys::pread(d.fd, &mut b, at as u64) };
         match r {
             Ok(0) if n > 0 => Ok(Value::NIL),
@@ -1318,20 +1327,18 @@ pub fn define_helpers(vm: &mut Vm) {
         };
         let d = open_io(vm, vm.arg(&a, 1), 0)?;
         let mut c = like(d);
-        (c.fd, c.wfd, c.mode) = (n, w, d.mode & !STD | AUTOCLOSE);
+        (c.fd, c.wfd, c.mode) = (n, w, d.mode & !STD | AUTOCLOSE | COPY);
         put(vm, vm.arg(&a, 0), c).map(|()| Value::NIL)
     });
     // __io_reopen_io(io, other): the descriptor of `io` is on `other`'s file from now on.
     vm.def_private(k, "__io_reopen_io", 2, |vm, a| {
-        if open_io(vm, vm.arg(&a, 1), 0)?.is(WRITABLE) {
-            vm.io_flush(a.at(1), a.top())?;
-        }
+        // (what was read ahead goes back: the position is the program's, and `io` has it from now on too)
+        vm.io_settle(a.at(1), false, a.top())?;
         if !vm.heap.external::<IoData>(vm.arg(&a, 0)).is_some_and(|d| d.is(CLOSED)) {
             open_io(vm, vm.arg(&a, 0), 0)?;
             vm.io_flush(a.at(0), a.top())?;
         }
         let o = open_io(vm, vm.arg(&a, 1), 0)?;
-        // (the position is the program's: what was read ahead is not lost to who has the file next)
         let pos = sys::seek(o.fd, 0, 1).map(|p| p - o.unread() as i64);
         let (from, wfrom) = (o.fd, o.wfd);
         let mut n = like(o);

@@ -87,6 +87,7 @@ pub fn define(vm: &mut Vm) {
         vm.def_private(ClassId::KERNEL, n, -1, f);
     }
     let ioerr = crate::io::class_named(vm, "IOError");
+    vm.new_class(ClassId::OBJECT, intern("NoMemoryError"), Some(ClassId::EXCEPTION), false);
     vm.new_class(ClassId::OBJECT, intern("EOFError"), Some(ioerr), false);
     crate::io::make_std_streams(vm, io);
     for (k, (name, gname)) in [("STDIN", "$stdin"), ("STDOUT", "$stdout"), ("STDERR", "$stderr")].into_iter().enumerate() {

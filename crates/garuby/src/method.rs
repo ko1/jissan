@@ -37,6 +37,7 @@ pub fn define(vm: &mut Vm) {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         if vm.lookup_entry(c, mid).is_none() {
             vm.load_ext_for(mid, a.top())?;
+            vm.load_stubbed(vm.recv(&a), mid, a.top())?;
         }
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         // (a refinement inherits the class it refines)

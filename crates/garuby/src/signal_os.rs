@@ -111,6 +111,21 @@ pub fn now(signo: i32) -> Result<Action, i32> {
     if unsafe { sigaction(signo, std::ptr::null(), &mut old) } != 0 { Err(errno()) } else { Ok(action(old.handler)) }
 }
 
+/// `f`, and what `signo` does and the signals that are blocked as they were (`Command::exec` that comes back changed them).
+pub fn keeping<R>(signo: i32, f: impl FnOnce() -> R) -> R {
+    let mut old = SigAction { handler: 0, mask: [0; 16], flags: 0, restorer: 0 };
+    // S3: as in `now`, and what it gave put back.
+    let known = unsafe { sigaction(signo, std::ptr::null(), &mut old) } == 0;
+    let mask = set_mask(&[!FAULTS; 16]);
+    set_mask(&mask);
+    let r = f();
+    set_mask(&mask);
+    if known {
+        unsafe { sigaction(signo, &old, std::ptr::null_mut()) };
+    }
+    r
+}
+
 fn action(handler: usize) -> Action {
     match handler {
         SIG_DFL => Action::Default,

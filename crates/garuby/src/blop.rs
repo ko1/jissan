@@ -12,7 +12,7 @@ use crate::vm::{Result, Vm};
 use std::time::{Duration, Instant};
 
 /// What POLLOUT promises of a pipe: a blocking write of so much does not wait.
-const WRITE_CHUNK: usize = 4096;
+pub const WRITE_CHUNK: usize = 4096;
 pub const ETIMEDOUT: i32 = 110;
 pub const ECANCELED: i32 = 125;
 
@@ -22,11 +22,13 @@ pub struct Worker {
     /// Readable once it ended (the write end goes with the thread).
     end: i32,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// What a value is for if nobody takes it (a descriptor is closed).
+    undo: fn(usize),
 }
 
 impl Worker {
     /// `call` is called again after an EINTR, unless the wait was given up.  It sees nothing of the VM: `Send`.
-    pub fn new(mut call: impl FnMut() -> std::io::Result<usize> + Send + 'static) -> std::io::Result<Worker> {
+    pub fn new(mut call: impl FnMut() -> std::io::Result<usize> + Send + 'static, undo: fn(usize)) -> std::io::Result<Worker> {
         use std::os::fd::IntoRawFd;
         let (r, w) = std::io::pipe()?;
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -48,7 +50,7 @@ impl Worker {
                 }
             })
         })?;
-        Ok(Worker { thread: Some(thread), end: r.into_raw_fd(), stop })
+        Ok(Worker { thread: Some(thread), end: r.into_raw_fd(), stop, undo })
     }
 
     fn finish(&mut self) -> Res {
@@ -74,8 +76,10 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        if self.thread.is_some() {
-            let _ = self.cancel();
+        if self.thread.is_some()
+            && let Ok(v) = self.cancel()
+        {
+            (self.undo)(v);
         }
         let _ = sys::close_fd(self.end);
     }
@@ -323,8 +327,13 @@ impl Vm<'_> {
     ///
     /// Handlers of signals run meanwhile, in the frame whose registers end at `top` (Err: one raised; the operation is
     /// gone), but for a `Read` or a `Write`: EINTR.  So it is a GC point.
-    pub(crate) fn blop_wait(&mut self, mut op: Op, deadline: Option<Instant>, top: usize) -> Result<(Op, Res)> {
+    pub(crate) fn blop_wait(&mut self, op: Op, deadline: Option<Instant>, top: usize) -> Result<(Op, Res)> {
         let moves = matches!(op, Op::Read { .. } | Op::Write { .. });
+        self.blop_wait_or(op, deadline, moves, top)
+    }
+
+    /// `moves`: no handler runs here, whatever the operation is: EINTR.
+    fn blop_wait_or(&mut self, mut op: Op, deadline: Option<Instant>, moves: bool, top: usize) -> Result<(Op, Res)> {
         if interrupt::came() {
             if moves {
                 return Ok((op, Err(sys::EINTR)));
@@ -344,7 +353,12 @@ impl Vm<'_> {
         let Blop { slab, engine } = &mut **self.blop.as_mut().expect("made above");
         let (op, res) = slab.take(id);
         engine.retire(id, &op);
-        r?;
+        if let Err(e) = r {
+            if let (Op::Cfunc(w), Ok(v)) = (&op, res) {
+                (w.undo)(v);
+            }
+            return Err(e);
+        }
         Ok((op, if moves && res == Err(ECANCELED) { Err(sys::EINTR) } else { res }))
     }
 
@@ -369,16 +383,28 @@ impl Vm<'_> {
     /// `time` (None: for ever), the handlers of signals meanwhile.
     pub(crate) fn blop_sleep(&mut self, time: Option<Duration>, top: usize) -> Result<()> { self.blop_wait(Op::Timer, time.map(|t| Instant::now() + t), top).map(|_| ()) }
 
-    /// Asks `f` again and again, with longer and longer pauses (1 to 20 ms), until it gives something: for what no
-    /// descriptor tells the end of.
-    pub(crate) fn blop_retry<T>(&mut self, top: usize, mut f: impl FnMut(&mut Self) -> Result<Option<T>>) -> Result<T> {
+    /// Until `f` gives something: it is asked when `fd` is readable, or without one again and again, with longer and
+    /// longer pauses (1 to 20 ms).  After a signal it is asked before the handlers run, which may take what it is for
+    /// (`trap(:CHLD) { Process.wait }`).
+    pub(crate) fn blop_until<T>(&mut self, fd: Option<i32>, top: usize, mut f: impl FnMut(&mut Self) -> Result<Option<T>>) -> Result<T> {
         let mut pause = 1;
         loop {
             if let Some(r) = f(self)? {
                 return Ok(r);
             }
-            self.blop_sleep(Some(Duration::from_millis(pause)), top)?;
-            pause = (pause * 2).min(20);
+            if interrupt::came() {
+                self.check_ints_at(top)?;
+                continue;
+            }
+            match fd {
+                Some(fd) => _ = self.blop_wait_or(Op::poll1(fd, POLLIN), None, true, top)?,
+                None => {
+                    _ = self.blop_wait_or(Op::Timer, Some(Instant::now() + Duration::from_millis(pause)), true, top)?;
+                    pause = (pause * 2).min(20);
+                }
+            }
         }
     }
+
+    pub(crate) fn blop_retry<T>(&mut self, top: usize, f: impl FnMut(&mut Self) -> Result<Option<T>>) -> Result<T> { self.blop_until(None, top, f) }
 }

@@ -144,6 +144,11 @@ struct Build<'a> {
     outer: Vec<Value>,
     /// Some instruction may test a shape: `Keep`s are made.
     keep: bool,
+    /// The instruction being built: (block, index); where each snapshot and each call is (for a snapshot, the instruction
+    /// that the interpreter goes on at).
+    at: (usize, usize),
+    snap_at: Vec<(usize, usize)>,
+    call_at: Vec<(usize, usize)>,
 }
 
 /// What the inline caches say of the function's sends, when it is compiled.
@@ -570,6 +575,7 @@ impl Build<'_> {
         self.num_values += 1;
         out.push(Kassan::Snapshot { dst: state, id: self.snaps.len() as u32, vals: ArgList::default() });
         self.snaps.push(Snap { pc, frames: Vec::new(), entries: Vec::new() });
+        self.snap_at.push(self.at);
         state
     }
 
@@ -723,6 +729,7 @@ impl Build<'_> {
             _ => false,
         } {
             let state = self.snapshot(pc + 1, out);
+            self.snap_at.last_mut().expect("a snapshot").1 += 1;
             out.push(Kassan::Keep { state });
         }
         Ok(())
@@ -1052,6 +1059,9 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
         leave_snaps: Vec::new(),
         outer: Vec::new(),
         keep: sites.ivars.is_some() && (!sites.callees.is_empty() || func.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Insn::GetInstanceVariable(..) | Insn::SetInstanceVariable(..))))),
+        at: (0, 0),
+        snap_at: Vec::new(),
+        call_at: Vec::new(),
     };
     let cfg = Cfg::new(func);
     b.guess(&cfg);
@@ -1073,8 +1083,11 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
         b.redef = if bi == 0 { 0 } else { cfg.preds[bi].iter().filter(|p| cfg.reachable(**p)).try_fold(!0u64, |m, p| b.redef_out[p.index()].map(|o| m & o)).unwrap_or(b.hoisted[bi]) };
         let mut insts = Vec::new();
         for (i, inst) in bd.insts.iter().enumerate() {
+            b.at = (bi, i);
             b.inst(inst, map.inst(bi, i), blk, &cfg, &mut insts)?;
+            b.call_at.resize(b.calls.len(), b.at);
         }
+        b.at = (bi, bd.insts.len());
         b.pre(bi, &cfg, &mut insts);
         // The loop's body ends here: the frame as the interpreter goes on with it.
         if let Some(l) = osr.and_then(|o| o.0.leave[bi].as_ref()) {
@@ -1103,13 +1116,31 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
                 Term::Try { inst: b.interp(&inst, n)?, to: [b.edge(&to[0], 0), b.edge(&to[1], 1)] }
             }
         };
+        b.call_at.resize(b.calls.len(), b.at);
         blocks[bi].insts = insts;
         blocks[bi].term = term;
         b.redef_out[bi] = Some(b.redef);
     }
-    let mut f = Func { name: func.name.clone(), blocks, pool: std::mem::take(&mut b.pool), num_values: b.num_values, named: Vec::new(), clears: func.clears.clone() };
+    let mut f = Func { name: func.name.clone(), blocks, pool: std::mem::take(&mut b.pool), num_values: b.num_values, assigns: Vec::new(), clears: func.clears.clone() };
     let mut reg = map.reg.clone();
     reg.resize(f.num_values as usize, NO_REG);
+
+    // In a clone, what its variables have too: its frame is made of values only (of the function itself they are in their
+    // registers, `lower::stays`).
+    let held = match sites.clone {
+        Some(_) => {
+            let refs = super::lower::references(&f);
+            crate::held::at_points(func, &b.live, &|v| map.reg[v] != NO_REG && refs[v], &b.snap_at.iter().chain(&b.call_at).copied().collect())?
+        }
+        None => Default::default(),
+    };
+    let add_held = |at: (usize, usize), frame: &mut Vec<(u32, usize)>| {
+        for v in held.get(&at).into_iter().flatten().map(|v| v.index()) {
+            if !frame.iter().any(|f| f.0 == map.reg[v]) {
+                frame.push((map.reg[v], v));
+            }
+        }
+    };
 
     // What is live at each snapshot, and across each `Try`: the interpreter reads it if the
     // frame goes on there.
@@ -1137,9 +1168,12 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
             // The caller's frame while the callee runs, should its frame be made by an exit.
             if let Kassan::Call { call, .. } = inst {
                 let c = &b.calls[call as usize];
-                let frame: Vec<(u32, usize)> = live.iter().copied().filter(|&v| has_reg(v) && reg[v] != c.dst).map(|v| (reg[v], v)).collect();
+                let mut frame: Vec<(u32, usize)> = live.iter().copied().filter(|&v| has_reg(v) && reg[v] != c.dst).map(|v| (reg[v], v)).collect();
+                add_held(b.call_at[call as usize], &mut frame);
+                let under = frame.iter().find(|f| f.0 == c.dst).map(|f| Value(f.1 as u32));
+                frame.retain(|f| f.0 != c.dst);
                 let (entries, vals) = places(&b.consts, &frame);
-                after[call as usize] = After { entries, vals };
+                after[call as usize] = After { entries, vals, under };
             }
             if let Kassan::Snapshot { id, .. } = inst {
                 // (register, value): what the interpreter reads if it goes on there
@@ -1155,6 +1189,7 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
                     }
                     None => frame.extend(live.iter().copied().filter(|&v| has_reg(v)).map(|v| (reg[v], v))),
                 }
+                add_held(b.snap_at[id as usize], &mut frame);
                 let (entries, vals) = places(&b.consts, &frame);
                 b.snaps[id as usize].entries = entries;
                 let start = f.pool.len() as u32;

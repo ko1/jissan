@@ -109,6 +109,7 @@ fn control(fd: i32, cmd: c_int, arg: c_long) -> Result<i32> {
     // unsafe IO7: only for commands whose argument is a number (the callers below; `fcntl` of the program checks it).
     done(unsafe { fcntl(fd, cmd, arg) })
 }
+pub fn is_open(fd: i32) -> bool { control(fd, 1, 0).is_ok() }
 pub fn dup_fd(fd: i32) -> Result<i32> { dup_fd_from(fd, 3) }
 /// The lowest free number from `least` on.
 pub fn dup_fd_from(fd: i32, least: i32) -> Result<i32> { control(fd, F_DUPFD_CLOEXEC, least as c_long) }

@@ -1063,7 +1063,7 @@ impl<'a> Compiler<'a> {
             cx.b.seal(start);
         }
         let mut f = cx.b.finish();
-        crate::code::find_clears(&mut f);
+        crate::held::find_clears(&mut f);
         Ok(f)
     }
 

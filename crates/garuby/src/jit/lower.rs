@@ -1503,18 +1503,13 @@ impl Lower<'_> {
     }
 }
 
-/// The TOSSAN of `k`.
-/// `Lower::stay`: the values of the program's variables, but for those that are no reference for sure (the results
-/// of arithmetic and what a guard after them in their block tests), and parameters whose values come in their register.
-fn stays(k: &Kfunc, map: &LowerMap) -> Vec<bool> {
-    let kf = &k.f;
-    let nv = kf.num_values as usize;
-    let none = vec![false; nv];
-    let acts = |i: &Kassan| matches!(i, Kassan::Interp { .. } | Kassan::Call { .. } | Kassan::Attr { .. } | Kassan::FloatOrInterp { .. } | Kassan::Finish { .. } | Kassan::IterNew { .. } | Kassan::IterPush { .. });
-    if !kf.blocks.iter().any(|b| b.insts.iter().any(acts) || matches!(b.term, KTerm::Try { .. })) {
-        return none; // nothing collects
-    }
-    let mut word = vec![true; nv];
+/// May it collect?
+fn acts(i: &Kassan) -> bool { matches!(i, Kassan::Interp { .. } | Kassan::Call { .. } | Kassan::Attr { .. } | Kassan::FloatOrInterp { .. } | Kassan::Finish { .. } | Kassan::IterNew { .. } | Kassan::IterPush { .. }) }
+
+/// By value: it may be a reference: not the results of arithmetic, what a guard after it in its block tests, and the
+/// parameters that get only those.
+pub fn references(kf: &bassan::Func<Kassan>) -> Vec<bool> {
+    let mut word = vec![true; kf.num_values as usize];
     for b in &kf.blocks {
         let mut fresh: Vec<Value> = Vec::new();
         for i in &b.insts {
@@ -1527,15 +1522,7 @@ fn stays(k: &Kfunc, map: &LowerMap) -> Vec<bool> {
             fresh.extend(bassan::Inst::def(i));
         }
     }
-    // A parameter: no reference if none of its arguments is one.
-    let mut par: Vec<Vec<Value>> = vec![Vec::new(); nv];
-    for b in &kf.blocks {
-        for e in b.term.edges() {
-            let to = &kf.blocks[e.block.index()].params;
-            let args = e.args.get(&kf.pool);
-            to[to.len() - args.len()..].iter().zip(args).for_each(|(p, a)| par[p.index()].push(*a));
-        }
-    }
+    let par = arguments(kf);
     let params: Vec<usize> = kf.blocks.iter().skip(1).flat_map(|b| b.params.iter().map(|p| p.index())).collect();
     params.iter().for_each(|&p| word[p] = false);
     let mut changed = true;
@@ -1548,12 +1535,42 @@ fn stays(k: &Kfunc, map: &LowerMap) -> Vec<bool> {
             }
         }
     }
-    params.iter().filter(|&&p| par[p].iter().all(|a| k.reg[a.index()] == k.reg[p])).for_each(|&p| word[p] = false);
-    // (what a variable had goes)
-    kf.clears.iter().filter(|v| map.named.get(v.index()) == Some(&true)).for_each(|v| word[v.index()] = true);
-    (0..nv).map(|v| word[v] && k.reg[v] != NO_REG && k.repr[v] == Repr::Word && map.named.get(v) == Some(&true)).collect()
+    word
 }
 
+/// By parameter: what the edges give it.
+fn arguments(kf: &bassan::Func<Kassan>) -> Vec<Vec<Value>> {
+    let mut par: Vec<Vec<Value>> = vec![Vec::new(); kf.num_values as usize];
+    for b in &kf.blocks {
+        for e in b.term.edges() {
+            let to = &kf.blocks[e.block.index()].params;
+            let args = e.args.get(&kf.pool);
+            to[to.len() - args.len()..].iter().zip(args).for_each(|(p, a)| par[p.index()].push(*a));
+        }
+    }
+    par
+}
+
+/// `Lower::stay`: the values of the program's variables, but for those that are no reference for sure, and parameters
+/// whose values come in their register.
+fn stays(k: &Kfunc, map: &LowerMap) -> Vec<bool> {
+    let kf = &k.f;
+    let nv = kf.num_values as usize;
+    if !kf.blocks.iter().any(|b| b.insts.iter().any(acts) || matches!(b.term, KTerm::Try { .. })) {
+        return vec![false; nv]; // nothing collects
+    }
+    let mut word = references(kf);
+    let par = arguments(kf);
+    // (an argument that no variable has may not be in its register: `c ? a : b`)
+    let named = |v: usize| map.named.get(v) == Some(&true);
+    let there: Vec<usize> = kf.blocks.iter().skip(1).flat_map(|b| b.params.iter().map(|p| p.index())).filter(|&p| par[p].iter().all(|a| k.reg[a.index()] == k.reg[p] && (named(a.index()) || !word[a.index()]))).collect();
+    there.into_iter().for_each(|p| word[p] = false);
+    // (what a variable had goes)
+    kf.clears.iter().filter(|v| named(v.index()) && !par.get(v.index()).is_some_and(|a| !a.is_empty())).for_each(|v| word[v.index()] = true);
+    (0..nv).map(|v| word[v] && k.reg[v] != NO_REG && k.repr[v] == Repr::Word && named(v)).collect()
+}
+
+/// The TOSSAN of `k`.
 pub fn lower<'a>(k: &'a Kfunc, map: &'a LowerMap, code: &'a Code, h: &'a Helpers, func: u32, stress: bool, patch_redef: bool, (count_base, finish_base): (u32, u32), hs: &'a super::build::HeapSites) -> Result<Lowered, String> {
     let kf = &k.f;
     let nv = kf.num_values as usize;

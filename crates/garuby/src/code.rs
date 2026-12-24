@@ -533,7 +533,7 @@ pub struct LowerMap {
     /// into `opt_*_imm` ops; a `lit nil` whose register nothing else writes, nil from the
     /// frame's start; an instruction nothing reaches).
     pub inst_pc: Vec<u32>,
-    /// By value: a variable of the program has it (`named_stay`).  May be shorter than `reg`: the others none.
+    /// By value: a variable of the program has it (`held::named_values`).  May be shorter than `reg`: the others none.
     pub named: Vec<bool>,
     /// The loop headers that have a `loop_head` op: (block, pc), by pc.
     pub loop_heads: Vec<(u32, u32)>,
@@ -715,7 +715,7 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables, jit: bool) -> 
         drop_checks(&mut l.ops, &mut l.lines, &mut l.handlers, &mut l.origin);
     }
     let map = jit.then(|| {
-        let mut m = LowerMap { reg: l.reg.clone(), inst_base, inst_pc: vec![NO_PC; ninsts as usize], named: named_values(f), loop_heads: Vec::new() };
+        let mut m = LowerMap { reg: l.reg.clone(), inst_base, inst_pc: vec![NO_PC; ninsts as usize], named: crate::held::named_values(f), loop_heads: Vec::new() };
         if !a.has.is_empty() {
             m.reg.iter_mut().zip(&a.has).filter(|(_, h)| !**h).for_each(|(r, _)| *r = NO_REG);
         }
@@ -1109,10 +1109,22 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
     };
     // What is defined where a variable may still have a value is apart from it.
     let mut instead: Vec<(usize, usize)> = Vec::new();
-    if follow_named(f, live, &|i| writes(i, lit_read), &mut |d, had, has| {
-        instead.extend(had.iter().map(|&v| (d, v)));
-        has.iter().any(|v| add(d, v))
-    }) {
+    let mut full = false;
+    if let Some(h) = crate::held::Held::new(f, live) {
+        use crate::held::At;
+        h.walk_all(&|i| writes(i, lit_read), &mut |at, before, after| {
+            let (At::Def(d) | At::TryDef(d)) = at else { return };
+            if full {
+                return;
+            }
+            full = after.iter().any(|p| add(d, h.value(p)));
+            // (a `Try` that raises leaves what the variable had)
+            if let At::Def(d) = at && before != after {
+                instead.extend(h.gone(before, after).into_iter().map(|v| (d, v)));
+            }
+        });
+    }
+    if full {
         return Alloc::one_per_value(f);
     }
     for (bi, b) in f.blocks.iter().enumerate() {
@@ -1254,125 +1266,6 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
     let mut nil_only = vec![true; n as usize];
     (0..nv).filter(|&v| defined[v] && !is_nil[v]).for_each(|v| nil_only[reg[v] as usize] = false);
     Alloc { reg, n, nil_only, has: defined }
-}
-
-/// `LowerMap::named`.
-fn named_values(f: &Func<Insn>) -> Vec<bool> {
-    if f.named.is_empty() {
-        return Vec::new();
-    }
-    let mut keep = named(f).1;
-    f.clears.iter().for_each(|v| keep[v.index()] = true);
-    keep
-}
-
-/// The variables of the program that had each value, and whether they keep it.
-fn named(f: &Func<Insn>) -> (Vec<Vec<u32>>, Vec<bool>) {
-    let mut names: Vec<Vec<u32>> = vec![Vec::new(); f.num_values as usize];
-    for &(v, var) in &f.named {
-        if !names[v.index()].contains(&var) {
-            names[v.index()].push(var);
-        }
-    }
-    let mut keep: Vec<bool> = names.iter().map(|n| !n.is_empty()).collect();
-    // (a literal is no object)
-    for inst in f.blocks.iter().flat_map(|b| &b.insts) {
-        if let Insn::Lit(d, _) = inst {
-            keep[d.index()] = false;
-        }
-    }
-    (names, keep)
-}
-
-/// A variable of the program keeps its object until it is assigned again or the frame ends, as in CRuby, also when
-/// nothing reads it any more (an IO closes, a lock goes, when its object is collected; docs/design.md 6.6).
-///
-/// Follows what the variables may still have: `each(def, had, has)` at each definition, by an instruction `writes` says yes
-/// to or as a parameter that is `live`: `had` are the values that it takes the place of, `has` those that stay.  True: `each` said so.
-fn follow_named(f: &Func<Insn>, live: &[bool], writes: &dyn Fn(&Insn) -> Option<bassan::Value>, each: &mut dyn FnMut(usize, &[usize], &bassan::BitSet) -> bool) -> bool {
-    use bassan::BitSet;
-    if f.named.is_empty() {
-        return false;
-    }
-    let nv = f.num_values as usize;
-    let (names, keep) = named(f);
-    if !keep.contains(&true) {
-        return false;
-    }
-    let nb = f.blocks.len();
-    type Each<'e> = dyn FnMut(usize, &[usize], &BitSet) -> bool + 'e;
-    // `defs` are made at once: they take the place of a value of which they, together, take every name.
-    let taken = |now: &BitSet, defs: &[usize]| -> Vec<usize> { now.iter().filter(|&v| names[v].iter().all(|n| defs.iter().any(|&d| names[d].contains(n)))).collect() };
-    let step = |now: &mut BitSet, defs: &[usize], each: &mut Each| -> bool {
-        let gone = taken(now, defs);
-        gone.iter().for_each(|&v| now.remove(v));
-        if defs.iter().any(|&d| each(d, &gone, now)) {
-            return true;
-        }
-        defs.iter().filter(|&&d| keep[d]).for_each(|&d| now.insert(d));
-        false
-    };
-    let walk = |bi: usize, now: &mut BitSet, each: &mut Each| -> bool {
-        let b = &f.blocks[bi];
-        let params: Vec<usize> = b.params.iter().map(|p| p.index()).filter(|&p| live[p]).collect();
-        if step(now, &params, each) {
-            return true;
-        }
-        for inst in &b.insts {
-            if let Some(d) = writes(inst) && step(now, &[d.index()], each) {
-                return true;
-            }
-        }
-        if let Term::Try { inst, to } = &b.term {
-            // (either may be written; on the exception's path the variable still has what it had)
-            let exc = f.blocks[to[1].block.index()].params[0].index();
-            if each(exc, &[], now) {
-                return true;
-            }
-            if let Some(d) = inst.def() {
-                let mut stay = now.clone();
-                taken(now, &[d.index()]).iter().for_each(|&v| stay.remove(v));
-                if each(d.index(), &[], &stay) {
-                    return true;
-                }
-                if keep[d.index()] {
-                    now.insert(d.index());
-                }
-            }
-        }
-        false
-    };
-    let mut at = vec![BitSet::new(nv); nb];
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for bi in 0..nb {
-            let mut now = at[bi].clone();
-            walk(bi, &mut now, &mut |_, _, _| false);
-            for e in f.blocks[bi].term.edges() {
-                changed |= at[e.block.index()].union_with(&now);
-            }
-        }
-    }
-    (0..nb).any(|bi| walk(bi, &mut at[bi].clone(), each))
-}
-
-/// `Func::clears`: the literals that take the place of a value that a variable keeps.
-pub fn find_clears(f: &mut Func<Insn>) {
-    let mut lit = vec![false; f.num_values as usize];
-    f.blocks.iter().flat_map(|b| &b.insts).for_each(|i| if let Insn::Lit(d, _) = i { lit[d.index()] = true });
-    if !f.named.iter().any(|(v, _)| lit[v.index()]) {
-        return;
-    }
-    let live = live_values(f);
-    let mut found = Vec::new();
-    follow_named(f, &live, &|i| i.def(), &mut |d, had, _| {
-        if lit[d] && !had.is_empty() {
-            found.push(bassan::Value(d as u32));
-        }
-        false
-    });
-    f.clears = found;
 }
 
 /// Which values are read: by an instruction or terminator, or copied into a parameter that is.

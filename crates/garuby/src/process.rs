@@ -26,7 +26,7 @@ fn number(vm: &Vm, a: &Args, i: usize) -> Option<i32> {
 
 /// The arguments: (the program, [argv0, arguments ..], [name, value or nil, ..], no other variables, [its number, the
 /// parent's descriptor (nil: closed; -1 - n: the child's own n), ..], directory, process group, umask).
-fn command(vm: &Vm, a: &Args) -> Result<std::io::Result<(Command, Vec<i32>)>> {
+fn command(vm: &Vm, a: &Args, spawn: bool) -> Result<std::io::Result<(Command, Vec<i32>)>> {
     let prog = vm.bytes_arg(a, 0)?;
     let argv = strings(vm, a, 1)?;
     let mut c = Command::new(OsStr::from_bytes(&prog));
@@ -80,46 +80,74 @@ fn command(vm: &Vm, a: &Args) -> Result<std::io::Result<(Command, Vec<i32>)>> {
         }
     }
     first.extend(then);
+    if spawn {
+        // The numbers that the child is to have are taken until it runs: std tells of an exec that failed by a pipe of its
+        // own, which would be one of them.
+        let null = first.iter().any(|f| !sys::is_open(f.0)).then(|| sys::open_path(c"/dev/null", 0, 0));
+        if let Some(Ok(null)) = null {
+            for &(to, _) in &first {
+                while !sys::is_open(to)
+                    && let Ok(n) = sys::dup_fd_from(null, to)
+                {
+                    copies.push(n);
+                }
+            }
+            copies.push(null);
+        }
+    }
     let mask = number(vm, a, 7).map(|m| m as u32);
     sys::in_child(&mut c, first, mask);
     Ok(Ok((c, copies)))
 }
 
+/// Starts the child of `command`'s arguments: its pid, or -errno.
+fn spawn(vm: &mut Vm, a: &Args) -> Result<i64> {
+    crate::io::reap();
+    // What was printed comes before what the child prints (CRuby's prefork).
+    for n in ["$stdout", "$stderr"] {
+        let v = vm.global(intern(n));
+        if vm.heap.is_a(v, crate::heap::Kind::Io) && vm.heap.external::<crate::io::IoData>(v).is_some_and(|d| !d.is(crate::io::CLOSED)) {
+            let at = vm.push_root(v);
+            let r = vm.io_flush(crate::io::At::Root(at), a.top());
+            vm.ec.roots.truncate(at);
+            r?;
+        }
+    }
+    let r = vm.with_fds(|vm| {
+        let (mut c, copies) = match command(vm, a, true)? {
+            Ok(x) => x,
+            Err(e) => return Ok(Err(e)),
+        };
+        let r = c.spawn();
+        copies.iter().for_each(|&d| _ = sys::close_fd(d));
+        Ok(r)
+    })?;
+    Ok(match r {
+        Ok(child) => child.id() as i64,
+        Err(e) => -(crate::blop::errno_of(e) as i64),
+    })
+}
+
 pub fn define(vm: &mut Vm) {
     let k = ClassId::KERNEL;
     // __spawn(..): the child's pid, or -errno.  (`command` has the arguments)
-    vm.def_private(k, "__spawn", 8, |vm, a| {
-        crate::io::reap();
-        // What was printed comes before what the child prints (CRuby's prefork).
-        for n in ["$stdout", "$stderr"] {
-            let v = vm.global(intern(n));
-            if vm.heap.is_a(v, crate::heap::Kind::Io) && vm.heap.external::<crate::io::IoData>(v).is_some_and(|d| !d.is(crate::io::CLOSED)) {
-                let at = vm.push_root(v);
-                let r = vm.io_flush(crate::io::At::Root(at), a.top());
-                vm.ec.roots.truncate(at);
-                r?;
-            }
+    vm.def_private(k, "__spawn", 8, |vm, a| Ok(fix(spawn(vm, &a)?)));
+    // __spawn_wait(..): the same, and waits: [pid, raw status], [-1, 0] if its status went (SIGCHLD is ignored), or
+    // -errno.  One call: a handler of SIGCHLD that waits comes after it.
+    vm.def_private(k, "__spawn_wait", 8, |vm, a| {
+        let pid = spawn(vm, &a)?;
+        if pid < 0 {
+            return Ok(fix(pid));
         }
-        let r = vm.with_fds(|vm| {
-            let (mut c, copies) = match command(vm, &a)? {
-                Ok(x) => x,
-                Err(e) => return Ok(Err(e)),
-            };
-            let r = c.spawn();
-            copies.iter().for_each(|&d| _ = sys::close_fd(d));
-            Ok(r)
-        })?;
-        Ok(fix(match r {
-            Ok(child) => child.id() as i64,
-            Err(e) => -(crate::blop::errno_of(e) as i64),
-        }))
+        let (p, st) = vm.wait_child(pid as i32, a.top()).inspect_err(|_| crate::io::orphan(pid as i32))?.unwrap_or((-1, 0));
+        Ok(vm.new_array(vec![fix(p as i64), fix(st as i64)]))
     });
     // __exec(..): the errno, if it comes back.
     vm.def_private(k, "__exec", 8, |vm, a| {
         // (nothing is flushed, as in CRuby)
-        let e = match command(vm, &a)? {
+        let e = match command(vm, &a, false)? {
             Ok((mut c, copies)) => {
-                let e = c.exec();
+                let e = crate::signal_os::keeping(13, || c.exec());
                 copies.iter().for_each(|&d| _ = sys::close_fd(d));
                 e
             }
