@@ -2,6 +2,11 @@
 
 `docs/todo.md` の整理で、済みの項目をここへ移す（文面は変えない。元の節見出しの下に、新しい順）。
 
+## 2026-12-24 oc-6（shape の検査の使い回し）
+
+- [x] `[P1][M]` 要旨: 同じ object の検査と読みの使い回し（O5 の後半、docs/jit.md 5.14「Not done」）。いまは op ごとに shape / class を検査して、外れたら helper に行くので、後ろのコードが検査の結果に頼れない。検査を KASSAN の guard にして `jit/opt/` の事実にする。docs/jit-opt.md 12。block の body と `Jit::poly` の関数の `self` も、最初の 1 回の後は検査しない。
+- [x] Optcarrot ⑦ `render_pixel` の inline 化: clone の上限を 48 / 480 から 56 / 800 命令に（docs/jit-inline.md 7）
+
 ## 2026-12-24 gate-2（試験の道具）
 
 - [x] `[P1][M]` ruby/spec（language・core）と btest を、ファイルごとの基準の表つきで関門の段（`spec`・`btest`・`spec-jit`）にした（`tools/upstream/baseline.rb`・`baseline/`、`gate.sh` の `lang` と `full`）。CRuby の revision は表の先頭に、段はその revision の木で流す。

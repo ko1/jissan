@@ -2,7 +2,7 @@
 # each thing that may, between two uses, in each form of code.  CRuby is the oracle.
 class Meddler # an operand whose operators change the object
   def initialize(o, how) = (@o, @how = o, how)
-  def go = @o.instance_eval(&HOW[@how])
+  def go = @o.meddle(@how)
   def [](i) = (go; 1)
   def []=(i, v)
     go
@@ -43,7 +43,7 @@ class O
     @pl = Plain.new
     @f = 1.5
   end
-  def meddle(how) = instance_eval(&HOW[how])
+  def meddle(how) = send(DO[how])
   def get_a = @a
   def get_b = @b
   def set_a(x)
@@ -63,6 +63,8 @@ class O
   end
   def state = instance_variables.map { |n| v = instance_variable_get(n); "#{n}=#{v.is_a?(Array) || v.is_a?(Meddler) || v.is_a?(Plain) ? v.class : v}" }.join(" ")
 end
+# (methods: `instance_eval` would give each object a class of its own)
+DO = HOW.to_h { |k, pr| [k, O.define_method(:"do_#{k}", &pr)] }
 def meddle_with(o, how) = o.meddle(how)
 
 # What stands between the two uses; `t`: this time it changes something.

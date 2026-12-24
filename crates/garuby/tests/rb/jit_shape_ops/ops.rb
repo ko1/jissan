@@ -1,9 +1,11 @@
+# (jit_shape_ops_0.rb to _3.rb: `$shard`, so that each ends in time under GC stress.)
 # Every op and builtin that may run a method of the program between two uses of an object whose shape
 # the JIT tested (docs/jit-opt.md 12): the method changes the object at the first or the second time it
 # runs, and has run before without changing anything.  From the review of 2026-12-24
 # (~/ruby/src/trials/2026-12-22-garuby-jit-teams/handoff/rev-shape/, whose dense.rb has all combinations).
 # [name, statement(s), plain operand or nil].  h: the operand (an H, whose methods call fire!), o/p: other objects, i: Integer
 SITES = [
+  [:newhash, "{ h => 1 }; r << 1", "1"], [:newrange, "r << (h..h).class.to_s.size", "1"], [:defm, "def late = 1", nil], [:defd, "r << defined?(h.zork2).to_s", nil], [:catarr, "r << [1, *h, 2]", "[1, 2]"], [:dsym, 'r << :"x#{h}"', "1"], [:rest, "x, *y = h; r << x << y", "[1, 2]"], [:post, "*x, y = h; r << x << y", "[1, 2]"], [:cvarop, "r << (@@zz ||= fire!)", nil], [:gvar, "$zz = fire!; r << $zz", nil],
   [:direct, 'fire!', nil], [:interp, 'r << "s#{h}e"', '7'], [:interp2, 'r << "#{@a}#{h}#{@b}"', '7'], [:eq, 'r << (h == 1)', '1'], [:neq, 'r << (h != 1)', '1'],
   [:eql, 'r << h.eql?(1)', '1'], [:hkey, 'r << {h => 5}[h]', '1'], [:hset, '$hh[h] = i; r << $hh.size', '1'], [:hget, 'r << $hh[h].class', '1'],
   [:max, 'r << [h, h].max.class.to_s.size', nil], [:sort, 'r << [h, h].sort.size', nil], [:sortb, 'r << [2, 1].sort { |a, b| fire!; a <=> b }', nil], [:sortby, 'r << [2, 1].sort_by { |a| fire!; a }', nil],
@@ -28,7 +30,7 @@ SITES = [
 ]
 MUTS = {
   rma: "t.rm(:@a)", freeze: "t.freeze", add20: "t.add(20)", rmaddb: "t.rm(:@a); t.instance_eval { @n1 = 5; @a = 88 }",
-  swapo: "t.freeze; u.rm(:@a)",
+  swapo: "t.freeze; u.rm(:@a)", extend: "t.extend(EX)", singleset: "def t.a=(x); @b = x; end",
 }
 PRELUDE = <<'RUBY'
 $n = 0; $at = -1; $act = [proc { |t, u| 1 }, nil]; $t = $u = nil; $hh = {1 => 2}; $dk = 0; $j = nil
@@ -167,6 +169,8 @@ HELPERS = <<'RUBY'
   def set_b(x)
     @b = x
   end
+  def pair(x) = [x.a, x.b]
+  def self.method_added(n) = ((fire!) if $go && n == :late)
   def three(x)
     @a = x; @b = x + 1
     fire!
@@ -209,15 +213,17 @@ FORMS = [
   ->(s) { ["@a = i; @b = i + 1; @c = i + 2", s, "@c = i + 3; @b = i + 4; @a = i + 5"] },
   ->(s) { ["k = 0", "while k < 3", "r << @b", s, "@c = k", "r << @b << @a", "k += 1", "end", "r << @c"] },
   ->(s) { ["[1, 2].each do |q|", "r << @b", s, "@c = q", "r << @b", "end", "r << @c"] },
+  ->(s) { ["r << @b << pair(o)", "begin", s, "@c = 1", "rescue ZeroDivisionError", "end", "r << @a << @b << pair(o)"] },
   ->(s) { ["r << get_b << o.b", s, "set_b(i); o.b = 4", "r << get_b << @c << o.get_a"] },
 ]
 eval(PRELUDE)
 eval(SHOW)
 $go = true
 # (differences from CRuby that are not the JIT's: docs/todo.md; `fibout` needs a Fiber around it)
-skip = %i[hkey hget hset arrplus fibout]
+skip = %i[newhash newrange defd hkey hget hset arrplus fibout]
 u = 0
 SITES.reject { |s| skip.include?(s[0]) }.each_with_index do |(name, site, plain), n|
+  next if n % 4 != $shard
   # each site with two of the changes and two of the forms
   [[MUTS.keys[n % MUTS.size], n % FORMS.size], [MUTS.keys[(n + 1) % MUTS.size], (n / 5 + 2 * n + 1) % FORMS.size]].each do |mut, fm|
     c = "C#{u += 1}"
@@ -241,7 +247,7 @@ SITES.reject { |s| skip.include?(s[0]) }.each_with_index do |(name, site, plain)
         x = #{c}.new(i); y = #{c}.new(5); z = #{c}.new(8)
         h = at < 0 && i % 4 != 3 ? #{hp} : H.new
         #{bait && "#{bait} if at > 0 || i % 4 == 3"}
-        $n = 0; $at = at; $t = x; $u = z
+        $n = 0; $at = at; $t = #{%i[extend singleset].include?(mut) || fm == 4 && u.odd? ? "y" : "x"}; $u = z
         res = begin
           x.go(i, y, z, h) { |v| fire! }
         rescue StandardError => e

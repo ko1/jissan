@@ -1,9 +1,8 @@
 # garuby JIT: the optimizer (stage 5)
 
-Status (2026-12-24, master c69ed6a): **built: O1 (section 7), O3 (8, 9), O7 (10), and the first
-half of O5 (heap accesses in line; docs/jit.md 5.14 to 5.16)**.  O6 is designed in
-docs/jit-inline.md.  Not begun: the second half of O5 (one shape test per region, loads
-forwarded), O2, O4, O8, O9, O10.  Sections 1 to 6 are the design as written on 2026-12-23
+Status (2026-12-24, master c69ed6a): **built: O1 (section 7), O3 (8, 9), O7 (10), O5 but for
+forwarding loads (heap accesses in line: docs/jit.md 5.14 to 5.16; one shape test: 12)**.  O6 is in
+docs/jit-inline.md.  Not begun: loads forwarded, O2, O4, O8, O9, O10.  Sections 1 to 6 are the design as written on 2026-12-23
 from the machine code of master 8d24686 (the JIT of stage 3: docs/jit.md 5.9): their counts are
 of that code.  A list of all optimizations by level: docs/optimizations.md.  docs/jit.md 6 lists stage 5 as (a)–(h); this memo orders them by what the breakdown
 says and cuts them into bundles a team can take.  Names: KASSAN (HIR), TOSSAN (LIR).
@@ -1053,3 +1052,9 @@ classification, also where the wrong slot would hold the right value.  Without i
 
 The five ops of `plain` besides reads and constants (`NewString`, `NewArray`, `NewEnv`, `NewLambda`, `BlockProc`) were read in vm.rs:
 each allocates, may collect, and calls nothing of the program; `freeze` of a literal is of the new String.
+
+**Tests.**  tests/rb/jit_shape.rb (nine changes by what stands between two uses, in seven forms of code), jit_shape_ops_0 to _3
+(jit_shape_ops/ops.rb: about 200 ops and builtins that may run a method of the program), jit_shape_finish.rb (the rare branch
+of a clone), run.rs `jit_shapes`, unit tests of the pass and the verifier in opt/mod.rs, jitfuzz `shapes` and `shapes_mix`.
+In all of them what changes the shape has run before without a change: a call that never ran is an exit in the machine code,
+and a test of one sees nothing.
