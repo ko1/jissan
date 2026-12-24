@@ -13,7 +13,8 @@ JISSAN は、SSA-based register virtual machine と従来型の JIT compiler を
 | 名称 | 正式名称 | 役割 |
 |---|---|---|
 | JISSAN | JIT Interpreter with Static Single Assignment and Native compilation | 言語処理系フレームワーク |
-| BASSAN | Bytecode As Static Single Assignment Notation | SSA-based bytecode / IR |
+| BASSAN | Block-Argument Static Single Assignment Notation | プログラムの正準の表現。block argument 形式の SSA の IR（実行はしない） |
+| OBASSAN | Ordered Bytecode Allocated from Static Single Assignment Notation | BASSAN から作るバイトコード。インタプリタが動かす（`code.rs`、`--dump-code`） |
 | KASSAN | Knowledge-Annotated Static Single Assignment Notation | JIT の HIR（guard・型つき演算・deopt の状態。docs/jit.md 2.2。user 2026-12-22） |
 | TOSSAN | Target-Oriented Static Single Assignment Notation | JIT の LIR（機械語のすぐ上。docs/jit.md 2.3。user 2026-12-22） |
 | garuby | Grand Ancestor Ruby | Ruby 処理系 |
@@ -54,12 +55,12 @@ ASTro 系との対応関係は以下の通り。
         |
         | AST-to-BASSAN compiler (crates/garuby/src/compile.rs)
         v
-    BASSAN（SSA bytecode、crates/bassan）
+    BASSAN（SSA の IR、crates/bassan）
         |
         +-----------------------------+
         | lower (code.rs)             | build (jit/build.rs)、--jit のとき
         v                             v
-    線形のコード                   KASSAN（HIR: guard・型つき演算・snapshot）
+    OBASSAN（バイトコード）        KASSAN（HIR: guard・型つき演算・snapshot）
         |                             |   pass (jit/opt/): 型・再定義 guard・定数・不要コード・Float の表現
         v                             v
     Interpreter (vm.rs)            TOSSAN（LIR、crates/jissan）
@@ -73,11 +74,13 @@ garuby が Ruby の意味論、オブジェクトモデル、ランタイム、A
 
 crate の分け方: `crates/bassan` は BASSAN の表現・builder・検証器、`crates/jissan` は JIT の後半（TOSSAN から機械語まで。Ruby を知らない）、`crates/garuby` は残り全部（インタプリタ、JIT の前半、ヒープと GC、組み込みクラス）。
 
-## 5. BASSAN: SSA-based bytecode
+名前（user 2026-12-25）: それまで BASSAN は「Bytecode As Static Single Assignment Notation」、`lower` の出力は「線形のコード」と呼んでいた。BASSAN は実行しないのでバイトコードではなく（user「しかし　bassan はバイトコードじゃないじゃんね」）、バイトコードの側に OBASSAN の名前を付け、BASSAN の B を実際の形（block argument）に替えた。OBASSAN と KASSAN は、どちらも BASSAN から作る。文書に残る「線形コード」は OBASSAN のこと。
+
+## 5. BASSAN: block argument 形式の SSA
 
 ### 5.1 基本構造
 
-BASSAN は SSA form による register-based bytecode である。
+BASSAN は SSA form による IR である。インタプリタは、これから作る OBASSAN（register-based bytecode）を動かす。
 
 各命令は入力となる SSA value と、必要に応じて新たな SSA value を生成する出力を持つ。
 
