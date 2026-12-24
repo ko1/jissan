@@ -70,6 +70,10 @@ pub(crate) fn float_step_size(beg: f64, end: f64, unit: f64, excl: bool) -> f64 
     if unit == 0.0 {
         return f64::INFINITY;
     }
+    // inf.step(inf): (end - beg) is NaN, CRuby's loop `i < n` runs no time.
+    if n.is_nan() {
+        return 0.0;
+    }
     if end.is_infinite() {
         return if unit > 0.0 { if end > 0.0 { f64::INFINITY } else { 0.0 } } else if end < 0.0 { f64::INFINITY } else { 0.0 };
     }

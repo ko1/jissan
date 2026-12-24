@@ -151,6 +151,8 @@ class Enumerator
 
     def dup = raise(TypeError, "allocator undefined for Enumerator::ArithmeticSequence")
     def clone(freeze: nil) = dup
+    # Kernel#clone (late.rb) copies with this: reached by `Kernel.instance_method(:clone).bind_call(aseq)` too.
+    private def __copy0 = dup
 
     def __init(recv, meth, args, kw, b, e, st, excl)
       @aseq_recv = recv

@@ -2335,6 +2335,8 @@ fn range(vm: &mut Vm) {
         let y = y?;
         Ok(vm.new_array(if max_first { vec![y, x] } else { vec![x, y] }))
     });
+    // rb_equal's pointer test: the user's `equal?` is not asked.
+    vm.def(ClassId::BASIC_OBJECT, "__same?", 1, |vm, a| Ok(Value::bool(vm.recv(&a) == vm.arg(&a, 0))));
     vm.def(class, "count", -1, |vm, a| {
         if let Some(r) = via_array(vm, &a, "count")? {
             return Ok(r);

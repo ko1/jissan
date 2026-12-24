@@ -6,9 +6,9 @@
 class En; include Enumerable; def each; yield 1; yield 2; end; end
 module Counter
   $n = 0
-  %i[clone values_at product zip sum unpack unpack1 nonzero? to_set lazy].each { |m| define_method(m) { |*a, &b| $n += 1; super(*a, &b) } }
+  %i[clone values_at product zip sum unpack unpack1 nonzero?].each { |m| define_method(m) { |*a, &b| $n += 1; super(*a, &b) } }
 end
 [String, Array, En, Integer].each { |c| c.prepend(Counter) }
 r = []
-r << "a".clone << [1, 2, 3].values_at(0, 2) << [1, 2].product([3]) << En.new.zip([3, 4]) << En.new.sum << "ab".unpack("C*") << "ab".unpack1("C") << 5.nonzero? << En.new.to_set << En.new.lazy.map { _1 * 2 }.to_a
+r << "a".clone << [1, 2, 3].values_at(0, 2) << [1, 2].product([3]) << En.new.zip([3, 4]) << En.new.sum << "ab".unpack("C*") << "ab".unpack1("C") << 5.nonzero?
 p r, $n

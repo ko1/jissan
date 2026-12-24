@@ -301,7 +301,12 @@ pub(crate) fn load_late(vm: &mut Vm, top: usize) -> Result<()> {
 #[inline(never)]
 pub(crate) fn late_load(vm: &mut Vm, a: Args, owner: &str, name: &str) -> Result { stub_run(vm, a, load_late, owner, name) }
 
+/// late.rb and pack.rb define the real method in the stub's own class; set.rb, lazy.rb and enumx.rb define it in
+/// subclasses too (`Range#to_set`), so those stubs dispatch by name again.
+fn ptr_eq_load(load: fn(&mut Vm, usize) -> Result<()>) -> bool { load as usize == load_late as usize || load as usize == load_pack as usize }
+
 fn stub_run(vm: &mut Vm, a: Args, load: fn(&mut Vm, usize) -> Result<()>, owner: &str, name: &str) -> Result {
+    let direct = ptr_eq_load(load);
     load(vm, a.top())?;
     // Read after the load (a GC point): the receiver and block stay rooted in the args.
     let recv = vm.recv(&a);
@@ -311,7 +316,7 @@ fn stub_run(vm: &mut Vm, a: Args, load: fn(&mut Vm, usize) -> Result<()>, owner:
     let (cname, meta) = owner.strip_suffix('.').map_or((owner, false), |n| (n, true));
     let owner = vm.classes[ClassId::OBJECT.0 as usize].constants.get(&intern(cname)).and_then(|v| if let Kind::Class(c) = v.kind() { Some(c) } else { None });
     let owner = if meta { owner.and_then(|c| vm.classes[c.0 as usize].meta) } else { owner };
-    match owner.and_then(|c| vm.methods.get(&(c, mid)).cloned()) {
+    match owner.and_then(|c| vm.methods.get(&(c, mid)).cloned()).filter(|_| direct) {
         Some(m) => vm.call_kw(m, recv, &args, a.blk, a.kw, a.top()),
         None => vm.send_kw(recv, mid, &args, a.blk, a.kw, a.top()),
     }

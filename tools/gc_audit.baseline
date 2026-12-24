@@ -120,6 +120,13 @@
 1 array.rs range_same: `result` key_eql
 1 array.rs range_same: `ro` key_eql
 1 array.rs range_same: `rr` key_eql
+1 array.rs set_op: `rh2` new_hash
+1 array.rs set_op: `rh` new_hash
+1 array.rs set_op: `ro` new_array
+1 array.rs set_op: `rout` new_hash
+1 array.rs set_op: `rs` new_array
+1 array.rs set_op: `rx` new_hash
+2 array.rs set_op_run: `x` hash_get
 1 array.rs sort: `copy` new_array
 1 array.rs sort: `order` merge_sort
 1 array.rs strings_array: `b` new_array
@@ -166,12 +173,13 @@
 1 builtins.rs caller: `lines` new_array
 1 builtins.rs caller: `r` new_string
 1 builtins.rs check_funcall: `call` call
-1 builtins.rs check_funcall: `recv` (param impl Fn(&Vm) -> Value) -> 3658 send -> use 3659
+1 builtins.rs check_funcall: `recv` (param impl Fn(&Vm) -> Value) -> 3663 send -> use 3664
 1 builtins.rs class_method_visibility: `meta` set_visibility
 1 builtins.rs classes: `class` new_array
 1 builtins.rs classes: `inherit` load_ext_for
 1 builtins.rs classes: `module` include_modules
 2 builtins.rs classes: `name` load_ext_for
+1 builtins.rs classes: `name` load_late_for
 1 builtins.rs classes: `name` module_function
 1 builtins.rs classes: `new` alias_method
 1 builtins.rs coerce_op: `r` send
@@ -478,7 +486,7 @@
 1 method.rs define: `d` new_method
 1 method.rs define: `main_class` method_body
 1 method.rs define: `mid` define_method_from_builtin
-2 method.rs define: `mid` load_ext_for
+2 method.rs define: `mid` load_late_for
 2 method.rs define: `mid` method_added
 2 method.rs define: `r` new_array
 1 method.rs define: `unbound` new_method
@@ -568,12 +576,15 @@
 1 structs.rs define_set: `e` set_stub
 1 structs.rs define_set: `meta` set_stub
 1 structs.rs define_yielder: `e` late_load
-1 structs.rs define_yielder: `name` load_source
-1 structs.rs enumx_load: `n` new_float
+1 structs.rs define_yielder: `name` load_enumx
+1 structs.rs load_enumx: `n` new_float
 1 structs.rs struct_build: `c` new_array
+1 structs.rs stub_run: `args` call_kw
+1 structs.rs stub_run: `direct` load
+1 structs.rs stub_run: `recv` call_kw
 1 structs.rs xsh: `pid` new_string
 1 structs.rs xsh: `raw` new_string
-1 vm.rs alias_method: `is_module` load_ext_for
+1 vm.rs alias_method: `is_module` load_late_for
 1 vm.rs block_arg0: `r` check_array_type
 1 vm.rs block_args: `code` block_arg0
 1 vm.rs block_args: `given` block_arg0
@@ -642,6 +653,7 @@
 1 vm.rs set_global_checked: `t` exc_set_backtrace
 1 vm.rs set_global_checked: `tn` exc_set_backtrace
 1 vm.rs set_global_checked: `v` check_special_global
+1 vm.rs set_visibility: `is_module` load_late_for
 1 vm.rs splat_to_a: `r` check_conversion
 1 vm.rs to_s_fast: `b` to_s
 1 vm.rs to_s_fast: `redefined` to_s

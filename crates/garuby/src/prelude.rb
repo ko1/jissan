@@ -118,7 +118,7 @@ module Enumerable
     n = 0
     if args.size == 1
       v = args[0]
-      each { |__pv| n += 1 if v.equal?(__pv) || __pv == v }
+      each { |__pv| n += 1 if __pv.__same?(v) || __pv == v }
     elsif block_given?
       each { |__mv| n += 1 if yield(__mv) }
     else
@@ -174,7 +174,7 @@ module Enumerable
   end
 
   def include?(v)
-    each { |__pv| return true if v.equal?(__pv) || __pv == v }
+    each { |__pv| return true if __pv.__same?(v) || __pv == v }
     false
   end
 

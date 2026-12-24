@@ -14,7 +14,6 @@ use crate::vm::{Args, Builtin, Method, Missing, NO_BLOCK, Result, Visibility, Vm
 pub fn define(vm: &mut Vm) {
     vm.def(ClassId::KERNEL, "method", 1, |vm, a| {
         let mid = vm.name_arg(&a, 0)?;
-        vm.load_late_for(mid, a.top())?;
         if vm.lookup_entry(vm.class_of(vm.recv(&a)), mid).is_none() {
             vm.load_ext_for(mid, a.top())?;
             vm.load_stubbed(vm.recv(&a), mid, a.top())?;
@@ -35,7 +34,6 @@ pub fn define(vm: &mut Vm) {
 
     vm.def(ClassId::MODULE, "instance_method", 1, |vm, a| {
         let mid = vm.name_arg(&a, 0)?;
-        vm.load_late_for(mid, a.top())?;
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         if vm.lookup_entry(c, mid).is_none() {
             vm.load_ext_for(mid, a.top())?;
