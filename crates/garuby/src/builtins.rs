@@ -7,7 +7,7 @@ use crate::heap::{ExceptionData, Kind as HeapKind};
 use crate::regexp_stub::RegexpData;
 use crate::insn::{BinaryOp, Sym, intern};
 use crate::value::{ClassId, Kind, Value, symbol_inspect};
-use crate::vm::{Args, Builtin, DefaultVisibility, Method, NO_BLOCK, Result, Visibility, Vm, err, err_named};
+use crate::vm::{Args, Builtin, DefaultVisibility, Method, NO_BLOCK, NO_CLASS, Result, Visibility, Vm, err, err_named};
 use std::cmp::Ordering;
 use std::io::Write;
 
@@ -420,7 +420,7 @@ fn kernel(vm: &mut Vm) {
         include_modules(vm, &a, c, Mix::Extend)?;
         Ok(vm.recv(&a))
     });
-    // self is the receiver; `def` defines in its singleton class (its class for an Integer, ...).
+    // self is the receiver; `def` defines in its singleton class (TypeError for an Integer, ...).
     vm.def(ClassId::BASIC_OBJECT, "instance_eval", -1, |vm, a| {
         if need_eval_block(&a)? {
             return crate::binding::string_eval_under(vm, &a, true);
@@ -1004,11 +1004,11 @@ fn need_eval_block(a: &Args) -> Result<bool> {
 fn need_exec_block(a: &Args) -> Result<()> { if a.blk == NO_BLOCK { err(ClassId::LOCAL_JUMP_ERROR, "no block given") } else { Ok(()) } }
 
 /// The self and the class `def` defines in of `instance_eval` / `instance_exec` (CRuby's
-/// singleton_class_for_eval): the receiver's singleton class, or its class for one that cannot
-/// have one.
+/// singleton_class_for_eval): the receiver's singleton class, or none for one that cannot have
+/// one (`def` raises).
 fn eval_target(vm: &mut Vm, a: &Args) -> (Value, ClassId) {
     let s = vm.recv(a);
-    let c = vm.singleton_class(s).unwrap_or_else(|_| vm.class_of(s));
+    let c = vm.singleton_class(s).unwrap_or(NO_CLASS);
     (s, c)
 }
 

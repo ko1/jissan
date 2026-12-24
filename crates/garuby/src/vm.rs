@@ -570,7 +570,7 @@ const PREDEFINED_GLOBALS: [&str; 31] = [
 ];
 
 /// The owner of a function that is not a method (a class body).
-const NO_CLASS: ClassId = ClassId(u32::MAX);
+pub(crate) const NO_CLASS: ClassId = ClassId(u32::MAX);
 
 /// An exception that nothing rescued: its class, message and backtrace ("file:line:in 'label'").
 pub struct Uncaught {
@@ -1606,7 +1606,7 @@ impl<'p> Vm<'p> {
         r
     }
 
-    /// The `eval` scope of `c` in `lexical` (`Vm::eval_scopes`).
+    /// The `eval` scope of `c` (`NO_CLASS`: `def` raises) in `lexical` (`Vm::eval_scopes`).
     fn eval_scope(&mut self, c: ClassId, lexical: Cref) -> Cref {
         if let Some(&r) = self.eval_index.get(&(c, lexical)) {
             return r;
@@ -1642,11 +1642,16 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn definee(&self, cref: Cref) -> Result<ClassId> {
         // An Integer's `instance_eval` (CRuby: no singleton class for it).
-        if !self.string_scopes.is_empty() && self.string_scopes.get(&cref).is_some_and(|s| s.no_def) {
+        let c = self.eval_scopes.get(&cref).copied().unwrap_or(self.crefs[cref as usize].0);
+        if c == NO_CLASS || self.string_no_def(cref) {
             return err(ClassId::TYPE_ERROR, "can't define singleton");
         }
-        Ok(self.eval_scopes.get(&cref).copied().unwrap_or(self.crefs[cref as usize].0))
+        Ok(c)
     }
+
+    /// `cref` is the scope of a String `instance_eval` of an object without a singleton class.
+    #[inline]
+    fn string_no_def(&self, cref: Cref) -> bool { !self.string_scopes.is_empty() && self.string_scopes.get(&cref).is_some_and(|s| s.no_def) }
 
     /// The constant `name` of `c` or its ancestors (Object's, and what is mixed into it, too if `c` is a module).
     fn const_in_ancestors(&self, c: ClassId, name: Sym) -> Option<Value> {
@@ -5331,7 +5336,9 @@ impl<'p> Vm<'p> {
             }
             Op::SetConstant(name, v) => {
                 // An Integer's String `instance_eval`: TypeError as `def`.
-                self.definee(self.cur().cref)?;
+                if self.string_no_def(self.cur().cref) {
+                    self.definee(self.cur().cref)?;
+                }
                 let c = self.crefs[self.cur().cref as usize].0;
                 self.set_constant(c, name, reg!(v), top)?;
                 return Ok(false);
