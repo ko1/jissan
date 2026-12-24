@@ -83,6 +83,7 @@
 1 array.rs pair_cmp_rooted: `y` compare_or_none
 1 array.rs pair_cmp_value: `zero` send
 1 array.rs range: `arr` new_array
+1 array.rs range: `at` walk
 1 array.rs range: `b` check_range_ends
 1 array.rs range: `b` check_string_arg
 1 array.rs range: `b` new_float
@@ -112,9 +113,11 @@
 1 array.rs range: `st` new_float
 1 array.rs range: `step` yield_block
 1 array.rs range: `symbols` range_piece
+1 array.rs range_minmax: `b` new_integer
 1 array.rs range_minmax: `b` string_range
 1 array.rs range_minmax: `best` yield_block
 1 array.rs range_minmax: `bv` yield_block
+1 array.rs range_minmax: `e` new_integer
 1 array.rs range_minmax: `e` string_range
 1 array.rs range_minmax: `en` num2long
 1 array.rs range_minmax: `excl` string_range
@@ -146,6 +149,14 @@
 1 array.rs uniq_kept: `rk` hash_get
 1 array.rs uniq_kept: `x` yield_block
 1 array.rs via_array: `b` string_range
+1 array.rs via_array: `e` string_range
+1 array.rs via_array: `first` by_succ
+1 array.rs walk: `e` compare_or_none
+1 array.rs walk: `excl` compare_or_none
+1 array.rs walk: `f` (param impl FnMut(&mut Vm, Value) -> Result<bool>) -> 1961 compare_or_none -> use 1969
+1 array.rs walk: `x` compare_or_none
+1 array.rs walked: `at` new_array
+1 array.rs walked: `to` walk
 1 bignum.rs count: `d` new_integer
 1 bignum.rs count: `from` new_integer
 1 bignum.rs int_op: `q` new_integer
