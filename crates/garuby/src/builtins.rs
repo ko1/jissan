@@ -1113,10 +1113,6 @@ pub(crate) fn class_new(vm: &mut Vm, a: Args) -> Result {
     }
     let kind = match class_alloc_kind(vm, c) {
         Some(k) => k,
-        None if vm.subclass_of(c, ClassId::MODULE) => return new_module_of(vm, a, c),
-        // (`Class.instance_method(:new)` bound to Proc: `Proc.new` is another)
-        None if vm.subclass_of(c, ClassId::REGEXP) => return err(ClassId::NOT_IMPLEMENTED_ERROR, "Class#new bound to Regexp is not implemented"),
-        None if vm.subclass_of(c, ClassId::PROC) => return err(ClassId::TYPE_ERROR, format!("allocator undefined for {}", vm.class_display(c))),
         None => return new_data(vm, c, a),
     };
     // A plain object in line, the other kinds a call (binary_trees: +0.5 % instructions with all in line).
@@ -1192,6 +1188,16 @@ fn alloc_kind(vm: &Vm, c: ClassId) -> Option<HeapKind> {
 #[cold]
 #[inline(never)]
 fn new_data(vm: &mut Vm, c: ClassId, a: Args) -> Result {
+    if vm.subclass_of(c, ClassId::MODULE) {
+        return new_module_of(vm, a, c);
+    }
+    // (`Class.instance_method(:new)` bound to them: `Proc.new` and `Regexp.new` are others)
+    if vm.subclass_of(c, ClassId::REGEXP) {
+        return err(ClassId::NOT_IMPLEMENTED_ERROR, "Class#new bound to Regexp is not implemented");
+    }
+    if vm.subclass_of(c, ClassId::PROC) {
+        return err(ClassId::TYPE_ERROR, format!("allocator undefined for {}", vm.class_display(c)));
+    }
     match crate::cext::alloc_func(vm, c) {
         None => return err(ClassId::NO_METHOD_ERROR, format!("undefined method 'new' for class {}", vm.class_display(c))),
         Some(0) => return err(ClassId::TYPE_ERROR, format!("allocator undefined for {}", vm.class_display(c))),
