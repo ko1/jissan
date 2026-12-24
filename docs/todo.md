@@ -111,6 +111,7 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P3][S]` 要旨: 別の self に付け替えた block の `super` で、次の method の場所（`Holder`）が新しい self の祖先に無いと、最初の出現から辿る（handoff/rev-ref/t2/heldaway.rb、review 12-24）。CRuby は method の self の祖先を辿り続ける
 - [ ] `[P2][S]` 要旨: モジュールの method の別名の中の `super` が、そのモジュールの最初の出現から辿る（CRuby の test_refinement.rb の `..._with_aliases`、確認 12-24）。`alias` した entry がどの class のものかを持っていない。Binding の `eval("super()")` も、method が終わった後は最初の出現から（`second` の形、rev-ref/t2/bindocc.rb）。別名の写しの写し（`define_method(:b, N.instance_method(:b))`、N の b は M の a の写し）の中の `super` も違う（t2/dmcopy.rb、actual `[:M, [:K]]`、expected `[:M, [:L, [:K]]]`）
 - [ ] `[P2][S]` 要旨: class と superclass の両方に prepend / include してあるモジュールに、後から `M0.include N` したときの祖先の列（確認 12-24）。actual `[M0, N, C3, M0, N, C2, ..]`、expected `[M0, C3, M0, N, C2, ..]`（`Vm::mix_in` の行き渡らせ方。jitfuzz の super_mix が見つけた、refinement とは無関係）
+- [ ] `[P2][S]` 要旨: ruby/spec の core/mutex/sleep_spec.rb が 60 秒で終わらず数が取れない（int-1 の後、4a1230c で確認 12-24）。止まる形: `Mutex#sleep(nil)` が signal まで眠る（actual: 終わらない、expected: `No live threads left. Deadlock? (fatal)`）。lock していない `Mutex.new.sleep(1)` も眠る（expected: ThreadError `Attempt to unlock a mutex which is not locked`）。sync.rb の `def sleep` が `Kernel.sleep` に渡すだけ
 - [ ] `[P3][S]` 要旨: `$stdout.printf("")` の 2 回目が NoMethodError（private method 'printf'、確認 12-24）。IO に `printf` が無く、1 回目は IO の遅延の `method_missing` が Kernel のものを呼ぶ。`$stdout.write`・`tty?`・`fileno` も無い
 
 ### 例外と backtrace
