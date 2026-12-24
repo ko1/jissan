@@ -3942,7 +3942,7 @@ impl<'p> Vm<'p> {
         if let Some(name) = br.sym {
             let Some((&recv, rest)) = args.split_first() else { return err(ClassId::ARGUMENT_ERROR, "no receiver given") };
             let rest = rest.to_vec();
-            return self.send(recv, name, &rest, top).map(Some);
+            return self.send_kw(recv, name, &rest, blk, kw, top).map(Some);
         }
         let code = self.code(br.func);
         if code.block_args_slow {

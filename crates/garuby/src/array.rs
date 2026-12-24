@@ -324,7 +324,17 @@ fn array(vm: &mut Vm) {
         while let Some(&x) = vm.array(vm.recv(&a)).unwrap().get(i) {
             let v = vm.yield_block(&a, &[x])?;
             vm.recv_mut(&a)?;
-            vm.with_array(vm.recv(&a), |arr| if let Some(slot) = arr.get_mut(i) { *slot = v });
+            // rb_ary_store: a block that shrank the Array still has its value stored (the gap is nil).
+            vm.with_array(vm.recv(&a), |arr| {
+                if let Some(slot) = arr.get_mut(i) {
+                    *slot = v;
+                } else {
+                    while arr.len() < i {
+                        arr.push(Value::NIL);
+                    }
+                    arr.push(v);
+                }
+            });
             i += 1;
         }
         Ok(vm.recv(&a))

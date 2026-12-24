@@ -189,7 +189,10 @@ class Rational < Numeric
   def finite? = true
   def infinite? = nil
   def fdiv(o) = o.is_a?(Complex) ? (self / o).to_f : o.is_a?(Numeric) ? to_f / o : __coerced(:fdiv, o)
-  def div(o) = (self / o).floor
+  def div(o)
+    raise ZeroDivisionError, "divided by 0" if o == 0
+    (self / o).floor
+  end
   def modulo(o) = self - o * div(o)
   alias % modulo
   def divmod(o) = [div(o), modulo(o)]
