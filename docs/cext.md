@@ -225,5 +225,18 @@ koruby が railsbench で見つけた余計な仕事は、この設計には無�
 
 ### 8.3 API の数
 
-`rb_*` / `ruby_*` を 630 個公開している。railsbench の 24 個の拡張が要る 487 のうち、377 がある。足りない 110 は段 2・3 で足す（`cext/test/coverage.sh` が拡張ごとの残りを出す）。
+`rb_*` / `ruby_*` を 648 個公開している。railsbench の 24 個の拡張が要る 487 のうち、390 がある。足りない 97 は、socket・zlib・strscan・io/console・monitor・stringio のもの（段 3）と、CRuby の header の macro が展開する名前（`rb_gc_writebarrier`・`rb_errno_ptr` など。garuby の header では呼ばない）（`cext/test/coverage.sh` が拡張ごとの残りを出す）。
 Thread・IO の関数には、名前はあるが中身が仮のものがある（7 章）。「ある」は「CRuby と同じに動く」ではない。試験で CRuby と比べたのは `cext/test/` の範囲。
+
+### 8.4 動く拡張（段 2）
+
+どれもソースは変えていない（`cext/build-ext.sh`）。`cext/test/stage2/` を CRuby と比べる。
+
+| 拡張 | 確かめたこと |
+|---|---|
+| digest（md5・sha1・sha2・rmd160・bubblebabble）、erb/escape、cgi/escape、bigdecimal、psych（libyaml）、sqlite3 | CRuby と全部一致 |
+| openssl | CRuby と全部一致。`openssl.rb` が `require` する socket は骨組み（`stage2/stub/socket.rb`）。TLS の接続は試していない |
+| date | 後読みの正規表現が要る `Date.parse` の仲間（3 行）だけ違う（束 3） |
+
+素・`--jit`（閾値 1）・小さいヒープ + poison・GC stress（17 回に 1 回）+ fresh-ranges の 4 通り。8 種類の使い方（digest・json・psych・bigdecimal・date・cipher・sqlite3 の select とエラー）をそれぞれ 3 万回くり返しても RSS は増えない（32〜55 MB）。
+railsbench は、これらを使い、正規表現・Thread・IO などを当て木で補った形（trials 2026-12-24-garuby-rails-gap の `shimgate`）で、102 route の応答が CRuby 4.0.10 と一致した。
