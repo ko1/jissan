@@ -68,4 +68,29 @@ String の header の 2 語目の下位 32 bit（`tag`。offset 8〜11）に全�
 - `1.to_s << 200` は CRuby では US-ASCII のまま、`"1".encode("US-ASCII") << 200` は BINARY（coderange が数えてあるかで変わる）。garuby はどちらも BINARY（壊れた String に足すときだけそのまま）。
 - 壊れた UTF-8 の `grapheme_clusters` が、CRuby では途中で切れた最後の文字を落とす。garuby は落とさない。
 - 結果の encoding が違うもの（中身は ASCII だけ）: Struct・Data・Set・Enumerator・ENV の `inspect` と `full_message` は CRuby が BINARY、garuby が UTF-8。`Encoding#inspect`・`detailed_message` は US-ASCII と UTF-8。
+- rubyharness で残した後退 3 行: `Proc#to_s` の encoding（`def self.to_s` を持つ subclass）、`StringIO.new(s, "r:UTF-32LE")` の mode の encoding を見ない、`x = 1 # encoding: ..` 形などの magic comment の位置（`eval`）。
 - 無いもの: `Encoding::Converter`、EUC-JP・Shift_JIS ほかの変換、`crypt`、UTF-8 でない名前（変数・メソッド）のある source、`-E` / `-K`。
+
+## 7. 費用（1 回の命令数、前 = ce1fe7c、後 = 6047bed）
+
+`+` などの検査は 1 回に 11〜30 命令。`size`・`gsub`・`each_char` は減った。UTF-8 の String で中身が ASCII だけのもの。ほかの組（多 byte・US-ASCII・BINARY）と CRuby・YJIT の列、方法は `~/ruby/src/trials/2026-12-24-garuby-encoding/`。
+
+| 操作 | 前 | 後 | `--jit` 前 | 後 |
+|---|---:|---:|---:|---:|
+| plus | 363 | 388 | 380 | 407 |
+| ltlt | 530 | 552 | 343 | 364 |
+| eq | 233 | 244 | 274 | 286 |
+| dup | 400 | 413 | 323 | 336 |
+| interp | 402 | 426 | 510 | 534 |
+| aref_2 | 601 | 592 | 496 | 487 |
+| size | 190 | 149 | 96 | 62 |
+| size_long | 451 | 149 | 357 | 63 |
+| to_s | 285 | 285 | 208 | 209 |
+| to_sym | 550 | 578 | 482 | 501 |
+| hash_ref | 1147 | 1176 | 1280 | 1308 |
+| match | 5578 | 5769 | 5061 | 5254 |
+| gsub | 5503 | 3795 | 5042 | 3361 |
+| split | 1703 | 1887 | 1446 | 1632 |
+| each_char | 2666 | 2332 | 2526 | 2191 |
+
+header の bit の割り当て（1 章の表）は C API の互換層（cext-1）も前提にする。変えるときは知らせる。
