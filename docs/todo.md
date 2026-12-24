@@ -10,6 +10,17 @@
 
 ## いまの作業と次
 
+- [ ] `[P1][M]` 要旨: rails 束 1A〜C（docs/rails-plan.md）。`autoload`・`const_added`、`append_features` ほかの hook、`class K < Module` の `new`、`ruby2_keywords`。brief と再現は trials `2026-12-24-garuby-rails-gap` の `briefs/bundle-1-module-hooks.md`・`repro/core1.rb`。ref-1 の merge の後。下の `ruby2_keywords`・「無い機能」の項と同じもの。
+- [ ] `[P1][M]` 要旨: rails 束 1D。`File.open`・`Dir.glob`・IO の object、`IOError` ほかの定数 46 個、小さい method。同 `repro/file1.rb`。rails-1d が作業中。
+- [ ] `[P1][M]` 要旨: rails 束 2、encoding の残り（enc-1 の後）。byte 単位の `read(n)` と `unpack`、UTF-16LE / BE、`encode(xml: :attr)`、`Random.urandom` の長さ。確かめ: tzinfo の全時間帯が読める。
+- [ ] `[P1][L]` 要旨: rails 束 3、正規表現の本物。railsbench の 1,078 個のうち 63 個がコンパイルできず、step の上限にも当たる（エラー表示の道で 1 回）。同 `tables/regexps.txt`・`tools/check_regexps.rb`。下の「本物の Regexp をいつ作るか」の答えにあたる。
+- [ ] `[P1][L]` 要旨: rails 束 4、CRuby の C API の互換層（user 2026-12-24「B いきましょう　koruby と同じ感じでいいかな」、docs/rails-plan.md「C 拡張」）。段 1: 仕組みと racc・json（cext-1 が作業中。strscan は Onigmo の構造体を使うので選ばない）。段 2: sqlite3・bigdecimal・digest・psych・date・openssl・escape。段 3: nokogiri・etc・zlib・io/console・socket。要る関数の数は trials の `tables/capi-cumulative.tsv`。
+- [ ] `[P1][S]` 要旨: `RUBY_ENGINE` を `"ruby"` に、`RUBY_DESCRIPTION` に garuby を残す（koruby と同じ、2026-12-24。rails-1d が作業中）。確かめ: `require "active_support"` で concurrent-ruby が `SynchronizedMapBackend` を選ばない。
+- [ ] `[P2][M]` 要旨: rails 束 5。Pathname（`require "pathname"` は通るが `Pathname.new("/a")` が ArgumentError）。段 3 までの拡張の骨組み。
+- [ ] `[P2][L]` 要旨: rails 束 6、Thread（int-1 の後）。Fiber の上に 1 本ずつ、`Queue`・thread variable・Fiber storage、`WeakKeyMap` と finalizer。下の「Thread を入れるか」と同じもの。
+- [ ] `[P2][L]` 要旨: rails 束 7、つなぐ。当て木を全部外す（同 `tables/shims.md`）、rubygems / bundler、prism の gem、`Marshal`。確かめ: 手を加えない railsbench。
+- [ ] `[P2][S]` 要旨: `tools/gate.sh` に shimgate の段（当て木つき railsbench、9〜15 秒）を path の引数で足す（docs/rails-plan.md「関門の段の候補」）。
+- [ ] `[P2][S]` 要旨: ruby-bench で見つけた小さい違い（rails-0 12-24）。`String.new(capacity: 5)` #=> TypeError (expected: `""`)（str_concat・string_malloc_pressure）。`:a.name.equal?(:a.name)` #=> `false` (expected: `true`)（symbol-name-ractor）。`IO#tty?` が無い（rubocop）。`Module#set_temporary_name` が無い（sequel）。
 - [ ] `[P1][L]` 要旨: インライン化（O6、docs/jit-inline.md、docs/jit-opt.md 4.5）の残り。小さいメソッド（段 1〜3）・`yield`（段 4）・`times` / `each` / `map`（段 5）は済み（同 7〜9 章）。残り: (1) 複製した本体の中に残る call（定数・`Integer#>>`・省略可能な引数・`Class#new`・`send(:sym)`、`render_pixel` は 55 op で Optcarrot の call の 16 %）。再帰は対象外。(2) block を呼ぶ builtin の `step`・`upto`・`each_with_index`・`Range#each`（Optcarrot の `main_loop` は `0.step(248, 8)` で、block が 86・108 op と大きく call が残るので、(1) が要る）。(3) prelude の `inject`・`map`（Range）: block の中の `yield` が call のまま残る（blocks の残りの大半、1 回約 260 命令）。(4) `begin` の中の send、`&b`、Array を分配する block。builtin が呼ぶ block で `BlockCall` を使うのは引数 1 個の 5 つだけ（旧 L40・L56 (1)・L57 (1)(2)）。
 - [ ] `[P1][M]` 要旨: alloc_small の残り、String の操作の機械語の側（str-1 の束 2）。本体は済み（`--jit` 9.146G → 4.066G 命令、ZJIT 6.13G。時間は未計測）。残りは helper と send の経路: 1 回あたり `+` 379・`dup` 322・式展開 679（`to_s` と `concat_strings` が `other_op` を通る）・`bytesize` / `empty?` / `to_s` 208〜223（YJIT 5〜9）・`==` 273。案: `DIRECT_*` に `to_s`・`concat_strings`・String の `+` を足す、`size` / `bytesize` / `empty?` / `<<`（余裕があるとき）を機械語に。ASCII の印を header の flags に持てば長い String の `size`・`[]` が毎回数えずに済む（変更は `Heap` の数か所に集まっている）。束 1 で増えたもの: `size` 82 → 95（`char_len` の ASCII でない場合を別の関数に出す）、`s << 65` 978 → 1,028。JIT の中核に触るので int-1 と順番を合わせる。
 - [ ] `[P1][M]` 要旨: Optcarrot の monoruby との差の残り（内訳: `~/ruby/src/trials/2026-12-24-garuby-optcarrot-gap/README.md`。①〜⑤ は済み、定常 1 フレーム 49.0M → 約 37.9M 命令、monoruby 16.6M、⑥ shape の検査の使い回しと ⑦ `render_pixel` の inline 化も済み、約 30.8M）。残り: ⑧ ivar の型、⑨ Symbol の send を site の小さい表で、⑩ block つき `step` / `each` の inline 化。
@@ -169,7 +180,7 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P2][L]` 要旨: IO の中核が無い（確認 12-24）: `File.open` / `foreach` / `size`・`File.read` の長さ、`IO.pipe` / `popen` / `read`、`$stdin`・`STDIN`（nil / NameError）、`Kernel#gets` / `readlines`、`tty?`・`reopen`、`Dir.glob`。why.rb で計 100 本超。方針（File のメソッドは増やさない）を変えるかを先に決める（下の「後で決めること」）（旧 L6・L11・L121・L127）。
 - [ ] `[P2][M]` 要旨: プロセスと signal（確認 12-24）: `system`・`spawn`・`fork`・`Process.wait` / `kill` / `ppid`・`trap` が無い。`GC.stat` / `count` / `disable`、`ObjectSpace.each_object` / `count_objects`、`WeakKeyMap` も無い（旧 L438）。
 - [ ] `[P2][S]` 要旨: `Kernel#pp` が `require "pp"` の前に無い（確認 12-24）。CRuby は最初の呼び出しで読む。ext.rb の仕組みで足す。
-- [ ] `[P2][S]` 要旨: 読めない標準ライブラリ（確認 12-24）: `singleton` は `undef_method :extend_object` で止まる（局所の直し）。`timeout` は `Thread.handle_interrupt`、`MonitorMixin` は `extend` で初期化されず nil。C 拡張（date・json・zlib・digest・socket・ripper・etc・objspace・psych ほか）は対象外。`logger`・`csv`・`ostruct`・`benchmark`・`tsort` は bundled gem で、gem の道が無い（旧 L139・L261）。
+- [ ] `[P2][S]` 要旨: 読めない標準ライブラリ（確認 12-24）: `singleton` は `undef_method :extend_object` で止まる（局所の直し）。`timeout` は `Thread.handle_interrupt`、`MonitorMixin` は `extend` で初期化されず nil。C 拡張（date・json・zlib・digest・socket・etc・psych）は rails 束 4、ripper・objspace は対象外。`logger`・`csv`・`ostruct`・`benchmark`・`tsort` は bundled gem で、gem の道が無い（旧 L139・L261）。
 - [ ] `[P3][S]` 要旨: `ENV` の残り: `select`・`slice` ほか、名前に `=` を含むときの `Errno::EINVAL`（確認 12-24）（旧 L122 (c)）。
 - [ ] `[P3][S]` 要旨: Time（確認 12-24）: `strftime` の `%U %W %G %V`・幅・フラグ。zone database が無い。`Process.clock_gettime(CLOCK_MONOTONIC)` は起動からの秒で、`CLOCK_REALTIME` が無い（旧 L9・L144）。
 - [ ] `[P3][S]` 要旨: Random（確認 12-24）: `==`・`random_number` が無い（旧 L21）。
@@ -208,7 +219,10 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 
 ## 計測
 
-- [ ] `[P2][S]` 要旨: 割り込みの検査を入れたら何 % 遅くなるかを測る小さい実験（lead 2026-12-24、user と話した）。いま garuby は検査をしない。YJIT / ZJIT は loop の戻りなどで毎回している（README「Speed」の注）。loop の戻りに検査を 1 つ入れて、11 本をベンチごとに前後で比べる。呼び出しの側は、深さの検査の上限（`Ctx::jit_limit`）を書き換えて引っ掛ける案で、検査を増やさずに済む。掛かったら side exit でインタプリタに降り、`trap` などはインタプリタが実行する。結果は下の「Thread を入れるか」の材料にもなる。
+- [ ] `[P2][M]` 要旨: 割り込みの残り（int-1 2026-12-24、docs/interrupts.md）。(a) 機械語の loop の検査（1 周 2 命令）を、loop の戻りの飛び先の書き換え（0 命令）に替えると、sp4 の時間で差が見えるのは yield（約 9 %）と inline_getter（約 3 %）だけ。数命令の loop でしか効かないので見送った。patch は trials `2026-12-24-garuby-interrupt-check/int1-jump.patch`（build も試験もしていない）。(b) インライン化した `times` / `each` / `map` は、割り込みで抜けた後、残りの周を Rust の loop で回す（元の機械語に戻らない）。Thread の切り替えに使うと、長い `n.times { }` が最初の切り替えの後ずっと遅くなる。(d) handler の中で作った Fiber の中で signal が来たときの順が CRuby と違う（review 12-24）。(e) `trap(sig, "文字列")` の文字列の SyntaxError の場所の書き方、`Signal.signame` の encoding（expected: ASCII-8BIT）。(c) Regexp の照合 1 回と、とても大きい Bignum の演算 1 回の途中では signal を見ない（CRuby は見る）。
+- [ ] `[P3][S]` 要旨: Rust から block の機械語を呼ぶたびの割り込みの費用（blocks `--jit` の命令数 +3.6 %、int-1 2026-12-24）。機械語の呼び出しの上限を 2 語に書いている（真の値と、signal が 0 にする値。docs/interrupts.md 2）。案: 組み込みの反復の間は上限を書いたままにして最後に戻す（途中で抜ける道の全部で戻す必要がある）、上限が同じなら書かない。
+- [ ] `[P2][S]` 要旨: `while true; puts "x"; end` を `| head -1` につなぐと終わらない（書き込みの EPIPE を捨てている。expected: Errno::EPIPE で終わる。review 12-24、前から）。
+- [ ] `[P3][S]` 要旨: backtrace に `<internal:…>` の行と `Kernel#__sleep` などの内部の名前が見える（review 12-24、前から）。
 - [ ] `[P3][M]` 要旨: ベンチを増やす: 例外を投げるもの、`rescue` / `ensure`、メソッド探索、文字列。最適化を決めるときの偏りを減らす（旧 L496）。
 - [ ] `[P3][S]` 要旨: LTO の効果を時間で裏取りする（命令数では 6〜14 % 減、`ideas/measuring/garuby-release-lto.md`）（旧 L500）。
 
@@ -217,7 +231,7 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P2][M]` 要旨: rooting を静的に検査する lint（MIR の hazard analysis）を作るか。A: 作る（別 crate 約 1,000 行、nightly と `rustc-dev` の導入が要る、実行時の変更 0）。B: 動的な検査だけで行く（いまの STRESS_CALLS と fresh-ranges）。C: `Value<'gc>` に作り直す（642 関数の署名）。おすすめは A（docs/gc.md「Preventing it by construction」）。user の返事待ちで、その間は B（旧 L517）。
 - [ ] `[P2][L]` 要旨: 本物の Regexp をいつ作るか。ASTrust を待つ（user 2026-11-27）と決めた後で、runtime は自前で持つ（user 2026-12-09「じゃあ 1 で。」）になった。erb・uri・shellwords が止まる。返事が無い間は間に合わせに最小限を足す（旧 L136・L372）。
 - [ ] `[P2][M]` 要旨: File / IO のメソッドを増やすか。いまは増やさない方針。`File.open`・`IO.pipe`・`popen` で why.rb の 100 本超が止まる（旧 L11・L278）。
-- [ ] `[P3][L]` 要旨: Thread を入れるか。Fiber の上に、同時に 1 本だけ動く形。JIT の機械語にも中断の検査が要る（上の「割り込みの検査」の実験で費用を見る）。user と 2026-12-24 に話した時点では、優先度は低い。
+- [ ] `[P3][L]` 要旨: Thread を入れるか。Fiber の上に、同時に 1 本だけ動く形。中断の検査は入った（docs/interrupts.md 6 に、足すもの）。user と 2026-12-24 に話した時点では、優先度は低い。
 - [ ] `[P3][S]` 要旨: eval の問い 4 つ（docs/eval.md 7 章）は既定で作った。変えるなら `PROC_BINDING_ALL_LOCALS` / `TOPLEVEL_BINDING_ALWAYS`、違う文字列の eval のコードの漏れ（問い 4 の (a)）（旧 L18・L25 (7)）。
 - [ ] `[P3][S]` 要旨: `Did you mean?` と error_highlight を出すか。いまは出さず、テストの期待値は `--disable-error_highlight` で作る（旧 L453）。
 - [ ] `[P3][S]` 要旨: `cargo test --release` と debug のどちらを関門にするか。両方を流す回と片方の回がある（旧 L118）。

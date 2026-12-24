@@ -91,13 +91,30 @@ impl IoData {
 
     fn unread(&self) -> usize { self.rbuf.len() - self.rpos }
 
-    /// Reads more into the buffer; 0 at the end of the file.  (An interrupt: docs/interrupts.md "waiting builtins" once int-1 is in.)
+    /// `f` on the fd this IO reads (writes, for a write end); None if closed.
+    fn with_fd<R>(&self, f: impl FnOnce(std::os::fd::BorrowedFd) -> R) -> Option<R> {
+        use std::os::fd::AsFd;
+        match self.std {
+            1 => Some(f(std::io::stdout().as_fd())),
+            2 => Some(f(std::io::stderr().as_fd())),
+            3 => Some(f(std::io::stdin().as_fd())),
+            _ => self.file.as_ref().or(self.wfile.as_ref()).map(|x| f(x.as_fd())),
+        }
+    }
+
+    /// Reads more into the buffer; 0 at the end of the file.  (A signal while it waits: Err(Interrupted), docs/interrupts.md.)
     fn fill(&mut self) -> std::io::Result<usize> {
         if self.rpos == self.rbuf.len() {
             self.rbuf.clear();
             self.rpos = 0;
         }
         let Some(f) = self.file.as_mut() else { return Ok(0) };
+        // Waits for input; a signal that comes meanwhile ends it (the caller serves it and reads again).
+        while !crate::signal_os::wait_fd(std::os::fd::AsFd::as_fd(f), 1, None) {
+            if crate::interrupt::came() {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+        }
         let old = self.rbuf.len();
         self.rbuf.resize(old + 16384, 0);
         loop {
@@ -279,6 +296,14 @@ impl IoData {
 
     /// Closes the fds; the child of a `popen` is waited for: its raw wait status.
     pub fn close(&mut self) -> Option<(u32, i32)> {
+        use std::os::unix::process::ExitStatusExt;
+        let mut c = self.close_fds()?;
+        let pid = c.id();
+        c.wait().ok().map(|s| (pid, s.into_raw()))
+    }
+
+    /// Closes the fds and gives back the child of a `popen`, not yet waited for.
+    pub fn close_fds(&mut self) -> Option<std::process::Child> {
         self.closed = true;
         self.rbuf.clear();
         self.rpos = 0;
@@ -290,10 +315,7 @@ impl IoData {
             self.file = None;
             self.wfile = None;
         }
-        use std::os::unix::process::ExitStatusExt;
-        let mut c = self.child.take()?;
-        let pid = c.id();
-        c.wait().ok().map(|s| (pid, s.into_raw()))
+        self.child.take()
     }
 }
 
@@ -421,6 +443,20 @@ fn int(vm: &Vm, a: &Args, i: usize) -> Result<i64> {
 /// Leaves the heap's borrow before the result is allocated: the bytes are Rust values by then.
 fn str_or_nil(vm: &mut Vm, b: Option<Vec<u8>>) -> Value { b.map_or(Value::NIL, |b| vm.new_string(b)) }
 
+/// Runs the reading `$body` on the IO that is argument 0, again after the handlers of a signal that came while it waited
+/// (`IoData::fill` gives back Interrupted; docs/interrupts.md "waiting builtins").  The IO is read again: a handler allocates.
+macro_rules! intr {
+    ($vm:ident, $a:ident, |$d:ident| $body:expr) => {
+        loop {
+            let $d = reader($vm, $vm.arg(&$a, 0))?;
+            match $body {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => $vm.check_ints_at($a.top())?,
+                r => break r,
+            }
+        }
+    };
+}
+
 pub fn define_helpers(vm: &mut Vm) {
     use std::os::unix::ffi::OsStrExt;
     let k = ClassId::KERNEL;
@@ -510,15 +546,30 @@ pub fn define_helpers(vm: &mut Vm) {
         Ok(fix(d.fd()))
     });
     // __io_ready(io, events, ms): true if readable (1) / writable (4) within ms (-1: wait); buffered input counts.
+    // A signal that comes while it waits is served here (docs/interrupts.md).
     vm.def_private(k, "__io_ready", 3, |vm, a| {
         let events = int(vm, &a, 1)? as i16;
-        let ms = int(vm, &a, 2)? as i32;
-        let d = open_io(vm, vm.arg(&a, 0))?;
-        if events == 1 && d.unread() > 0 {
-            return Ok(Value::TRUE);
+        let ms = int(vm, &a, 2)?;
+        let deadline = (ms >= 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(ms as u64));
+        loop {
+            let d = open_io(vm, vm.arg(&a, 0))?;
+            if events == 1 && d.unread() > 0 {
+                return Ok(Value::TRUE);
+            }
+            if ms == 0 {
+                return Ok(Value::bool(d.with_fd(|fd| crate::signal_os::ready_now(fd, events)).unwrap_or(false)));
+            }
+            let left = deadline.map(|t| t.saturating_duration_since(std::time::Instant::now()));
+            if d.with_fd(|fd| crate::signal_os::wait_fd(fd, events, left)).unwrap_or(false) {
+                return Ok(Value::TRUE);
+            }
+            if crate::interrupt::came() {
+                vm.check_ints_at(a.top())?;
+            }
+            if deadline.is_some_and(|t| std::time::Instant::now() >= t) {
+                return Ok(Value::FALSE);
+            }
         }
-        let fd = d.fd() as i32;
-        Ok(if crate::io_fd::ready(fd, events, ms) { Value::TRUE } else { Value::FALSE })
     });
     vm.def_private(k, "__io_path", 1, |vm, a| {
         let p = vm.heap.external::<IoData>(vm.arg(&a, 0)).and_then(|d| d.path.clone());
@@ -551,17 +602,18 @@ pub fn define_helpers(vm: &mut Vm) {
     });
     // __io_read(io, n): n bytes (nil at the end of the file), or (n nil) the rest.
     vm.def_private(k, "__io_read", 2, |vm, a| {
-        let io = vm.arg(&a, 0);
         let n = vm.arg(&a, 1);
         let r = if n == Value::NIL {
-            reader(vm, io)?.read_all()
+            intr!(vm, a, |d| d.read_all())
         } else {
             let n = int(vm, &a, 1)?;
             if n < 0 {
                 return err(ClassId::ARGUMENT_ERROR, format!("negative length {n} given"));
             }
-            reader(vm, io)?.read_n(n as usize)
+            intr!(vm, a, |d| d.read_n(n as usize))
         };
+        let io = vm.arg(&a, 0);
+        let n = vm.arg(&a, 1);
         match r {
             Ok(b) if b.is_empty() && n != Value::NIL && n.as_fixnum() > 0 => Ok(Value::NIL),
             Ok(b) => Ok(vm.new_string(b)),
@@ -569,12 +621,12 @@ pub fn define_helpers(vm: &mut Vm) {
         }
     });
     vm.def_private(k, "__io_readpartial", 2, |vm, a| {
-        let io = vm.arg(&a, 0);
         let n = int(vm, &a, 1)?;
         if n < 0 {
             return err(ClassId::ARGUMENT_ERROR, format!("negative length {n} given"));
         }
-        match reader(vm, io)?.read_partial(n as usize) {
+        let r = intr!(vm, a, |d| d.read_partial(n as usize));
+        match r {
             Ok(b) if b.is_empty() && n > 0 => Ok(Value::NIL),
             Ok(b) => Ok(vm.new_string(b)),
             Err(e) => os_err(vm, &e, None, None),
@@ -582,12 +634,12 @@ pub fn define_helpers(vm: &mut Vm) {
     });
     // __io_gets(io, sep, limit, chomp): sep is a String or nil (the rest); limit an Integer or nil.
     vm.def_private(k, "__io_gets", 4, |vm, a| {
-        let io = vm.arg(&a, 0);
         let sep = vm.string_bytes(vm.arg(&a, 1)).map(<[u8]>::to_vec);
         let limit = if vm.arg(&a, 2) == Value::NIL { None } else { Some(int(vm, &a, 2)?.max(0) as usize) };
         let chomp = vm.arg(&a, 3).truthy();
-        let d = reader(vm, io)?;
-        match d.gets(sep.as_deref(), limit, chomp) {
+        let r = intr!(vm, a, |d| d.gets(sep.as_deref(), limit, chomp));
+        let io = vm.arg(&a, 0);
+        match r {
             Ok(Some(b)) => {
                 let d = vm.heap.external_mut::<IoData>(io).unwrap();
                 d.lineno += 1;
@@ -600,16 +652,14 @@ pub fn define_helpers(vm: &mut Vm) {
         }
     });
     vm.def_private(k, "__io_getbyte", 1, |vm, a| {
-        let d = reader(vm, vm.arg(&a, 0))?;
-        match d.read_n(1) {
+        match intr!(vm, a, |d| d.read_n(1)) {
             Ok(b) => Ok(b.first().map_or(Value::NIL, |&c| fix(c as i64))),
             Err(e) => os_err(vm, &e, None, None),
         }
     });
     // One character: a UTF-8 sequence unless binmode.
     vm.def_private(k, "__io_getc", 1, |vm, a| {
-        let d = reader(vm, vm.arg(&a, 0))?;
-        let r = (|| {
+        let r = intr!(vm, a, |d| (|| {
             let first = d.read_n(1)?;
             let Some(&c) = first.first() else { return Ok(None) };
             let extra = if d.binmode { 0 } else if c >= 0xF0 { 3 } else if c >= 0xE0 { 2 } else if c >= 0xC0 { 1 } else { 0 };
@@ -622,7 +672,7 @@ pub fn define_helpers(vm: &mut Vm) {
                 s.extend(d.read_n(1)?);
             }
             Ok::<_, std::io::Error>(Some(s))
-        })();
+        })());
         match r {
             Ok(b) => Ok(str_or_nil(vm, b)),
             Err(e) => os_err(vm, &e, None, None),
@@ -634,8 +684,7 @@ pub fn define_helpers(vm: &mut Vm) {
         Ok(Value::NIL)
     });
     vm.def_private(k, "__io_eof", 1, |vm, a| {
-        let d = reader(vm, vm.arg(&a, 0))?;
-        match d.eof() {
+        match intr!(vm, a, |d| d.eof()) {
             Ok(b) => Ok(Value::bool(b)),
             Err(e) => os_err(vm, &e, None, None),
         }
@@ -678,9 +727,21 @@ pub fn define_helpers(vm: &mut Vm) {
             vm.flush_out();
         }
         let d = vm.heap.external_mut::<IoData>(io).unwrap();
-        match d.close() {
-            Some((pid, st)) => Ok(vm.new_array(vec![fix(pid as i64), fix(st as i64)])),
-            None => Ok(Value::NIL),
+        let Some(mut ch) = d.close_fds() else { return Ok(Value::NIL) };
+        use std::os::unix::process::ExitStatusExt;
+        let pid = ch.id();
+        loop {
+            match ch.try_wait() {
+                Ok(Some(st)) => return Ok(vm.new_array(vec![fix(pid as i64), fix(st.into_raw() as i64)])),
+                Ok(None) => {
+                    if crate::interrupt::came() && let Err(e) = vm.check_ints_at(a.top()) {
+                        vm.children.push(ch);
+                        return Err(e);
+                    }
+                    crate::signal_os::sleep(Some(std::time::Duration::from_millis(1)));
+                }
+                Err(_) => return Ok(Value::NIL),
+            }
         }
     });
     // __io_close_write(io): the write end of a duplex popen.
@@ -721,28 +782,27 @@ pub fn define_helpers(vm: &mut Vm) {
     });
     // __io_flock(io, op): 0, or false (LOCK_NB and it would block).
     vm.def_private(k, "__io_flock", 2, |vm, a| {
+        use std::fs::TryLockError;
         let op = int(vm, &a, 1)?;
-        let d = open_io(vm, vm.arg(&a, 0))?;
-        let Some(f) = d.file.as_ref().or(d.wfile.as_ref()) else { return errno_error(vm, 9, None, None) };
-        let nb = op & 4 != 0;
-        let r = match op & 3 | op & 8 {
-            1 if nb => f.try_lock_shared().map_err(|e| match e {
-                std::fs::TryLockError::WouldBlock => None,
-                std::fs::TryLockError::Error(e) => Some(e),
-            }),
-            1 => f.lock_shared().map_err(Some),
-            2 if nb => f.try_lock().map_err(|e| match e {
-                std::fs::TryLockError::WouldBlock => None,
-                std::fs::TryLockError::Error(e) => Some(e),
-            }),
-            2 => f.lock().map_err(Some),
-            8 => f.unlock().map_err(Some),
-            _ => return errno_error(vm, 22, None, None),
-        };
-        match r {
-            Ok(()) => Ok(fix(0)),
-            Err(None) => Ok(Value::FALSE),
-            Err(Some(e)) => os_err(vm, &e, None, None),
+        loop {
+            let d = open_io(vm, vm.arg(&a, 0))?;
+            let Some(f) = d.file.as_ref().or(d.wfile.as_ref()) else { return errno_error(vm, 9, None, None) };
+            let r = match op & 3 | op & 8 {
+                1 => f.try_lock_shared(),
+                2 => f.try_lock(),
+                8 => f.unlock().map_err(TryLockError::Error),
+                _ => return errno_error(vm, 22, None, None),
+            };
+            match r {
+                Ok(()) => return Ok(fix(0)),
+                Err(TryLockError::WouldBlock) if op & 4 != 0 => return Ok(Value::FALSE),
+                // Waits in slices: a signal's handler runs between them.
+                Err(TryLockError::WouldBlock) => {
+                    vm.check_ints_at(a.top())?;
+                    crate::signal_os::sleep(Some(std::time::Duration::from_millis(1)));
+                }
+                Err(TryLockError::Error(e)) => return os_err(vm, &e, None, None),
+            }
         }
     });
     vm.def_private(k, "__io_truncate", 2, |vm, a| {
@@ -867,9 +927,19 @@ pub fn define_helpers(vm: &mut Vm) {
         match c.spawn() {
             Ok(mut ch) => {
                 let pid = ch.id() as i64;
-                match ch.wait() {
-                    Ok(st) => Ok(vm.new_array(vec![fix(pid), fix(st.into_raw() as i64)])),
-                    Err(e) => Ok(fix(e.raw_os_error().unwrap_or(5) as i64)),
+                loop {
+                    match ch.try_wait() {
+                        Ok(Some(st)) => return Ok(vm.new_array(vec![fix(pid), fix(st.into_raw() as i64)])),
+                        Ok(None) => {
+                            // A handler that raises leaves the child to itself (Vm::children), as xsh.
+                            if crate::interrupt::came() && let Err(e) = vm.check_ints_at(a.top()) {
+                                vm.children.push(ch);
+                                return Err(e);
+                            }
+                            crate::signal_os::sleep(Some(std::time::Duration::from_millis(1)));
+                        }
+                        Err(e) => return Ok(fix(e.raw_os_error().unwrap_or(5) as i64)),
+                    }
                 }
             }
             Err(e) => Ok(fix(e.raw_os_error().unwrap_or(2) as i64)),

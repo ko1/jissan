@@ -571,7 +571,8 @@ fn kernel(vm: &mut Vm) {
             match vm.yield_block(&a, &[]) {
                 // StopIteration (an Enumerator's `next` at its end) ends it, `loop` returns its `result`.
                 Err(e) if e.jump.is_none() && vm.subclass_of(e.class, ClassId::STOP_ITERATION) => {
-                    return Ok(e.exception_obj().map_or(Value::NIL, |x| vm.get_ivar(x, intern("@result"))));
+                    // (as at the end of a `rescue`: docs/interrupts.md)
+                    return vm.taken(e.exception_obj().map_or(Value::NIL, |x| vm.get_ivar(x, intern("@result"))));
                 }
                 r => r?,
             };
@@ -3445,17 +3446,7 @@ pub(crate) fn ext_natives(vm: &mut Vm) {
         vm.flush_out();
         std::process::exit(code)
     });
-    vm.def_private(ClassId::KERNEL, "__sleep", 1, |vm, a| {
-        let secs = vm.float_of(vm.arg(&a, 0)).unwrap_or(0.0);
-        if secs.is_nan() || secs >= 9.2e18 {
-            let shown = if secs.is_nan() { "NaN".to_string() } else if secs.is_infinite() { "Inf".to_string() } else { format!("{secs:.6}") };
-            return err(ClassId::RANGE_ERROR, format!("{shown} out of Time range"));
-        }
-        vm.flush_out();
-        let t = std::time::Instant::now();
-        std::thread::sleep(std::time::Duration::from_secs_f64(secs.clamp(0.0, 1e9)));
-        Ok(Value::fixnum(t.elapsed().as_secs_f64().round() as i64).unwrap())
-    });
+    crate::vm::signals::define(vm);
     vm.def_private(ClassId::STRING, "__ord", 0, |vm, a| {
         let b = vm.string_bytes(vm.recv(&a)).unwrap_or(&[]);
         let first = (1..=b.len().min(4)).find_map(|n| std::str::from_utf8(&b[..n]).ok()).and_then(|t| t.chars().next());
@@ -4501,7 +4492,7 @@ fn errno_classes(vm: &mut Vm) {
 }
 
 /// The class or module in constant `name` of `owner`, if any.
-fn const_class(vm: &Vm, owner: ClassId, name: &str) -> Option<ClassId> {
+pub(crate) fn const_class(vm: &Vm, owner: ClassId, name: &str) -> Option<ClassId> {
     match vm.classes[owner.0 as usize].constants.get(&intern(name))?.kind() {
         Kind::Class(c) => Some(c),
         _ => None,

@@ -65,16 +65,16 @@ pub fn bails(k: &Kfunc) -> u32 { k.f.blocks.iter().flat_map(|b| &b.insts).filter
 /// block has (`splice`).  Its registers: `FrameKind::Iter`.
 ///
 /// The receiver's length and elements are read anew at each turn: the block may change it.
-/// Nothing here leaves: what an exit in the block has to go on with is the turn.
+/// What an exit has to go on with is the turn: that of the block, or (`Poll`) the next one.
 pub fn iterator(iter: Iter, call: Callee) -> Kfunc {
     let BlockUse::Yield(block) = call.block else { unreachable!("not a yield") };
     let v = Value;
-    let (recv, this, env, first, i, more, x, y, next, out, state) = (v(0), v(1), v(2), v(3), v(4), v(5), v(6), v(7), v(8), v(9), v(10));
+    let (recv, this, env, first, i, more, x, y, next, out, state, at) = (v(0), v(1), v(2), v(3), v(4), v(5), v(6), v(7), v(8), v(9), v(10), v(11));
     let takes = block.lo > 0;
     let map = iter == Iter::Map;
     // The element has the home of the block's parameter; the block's value one that is written
     // by an exit only.
-    let reg = vec![0, NO_REG, NO_REG, NO_REG, 1, NO_REG, ITER_FRAME + 1, 0, 1, 2, NO_REG];
+    let reg = vec![0, NO_REG, NO_REG, NO_REG, 1, NO_REG, ITER_FRAME + 1, 0, 1, 2, NO_REG, NO_REG];
     let mut pool = Vec::new();
     let mut edge = |to: u32, args: &[Value]| Edge { block: Block(to), args: list(&mut pool, args) };
     let (start, body, done, back) = (edge(1, &[first]), edge(2, &[]), edge(3, &[]), edge(1, &[next]));
@@ -98,9 +98,11 @@ pub fn iterator(iter: Iter, call: Callee) -> Kfunc {
         turn.push(Kassan::IterPush { arr: out, v: y });
     }
     turn.push(Kassan::IterNext { dst: next, a: i });
+    // Between two turns: the iterator's frame alone, at the turn to do next (`Vm::jit_iterate`).
+    let turn_vals = list(&mut pool, &[i, out][..1 + map as usize]);
     let blocks = vec![
         block_of(vec![recv, this, env], head, Term::Jump(start)),
-        block_of(vec![i], vec![test], Term::Branch { cond: more, to: [body, done] }),
+        block_of(vec![i], vec![Kassan::Snapshot { dst: at, id: 0, vals: turn_vals }, Kassan::Poll { state: at }, test], Term::Branch { cond: more, to: [body, done] }),
         block_of(Vec::new(), turn, Term::Jump(back)),
         block_of(Vec::new(), Vec::new(), Term::Return(if map { out } else { recv })),
     ];
@@ -109,9 +111,10 @@ pub fn iterator(iter: Iter, call: Callee) -> Kfunc {
         after.entries.push(Entry { frame: 0, slot: 2, place: Place::Val(1) });
         after.vals.push(out);
     }
+    let snap = Snap { pc: 0, frames: Vec::new(), entries: after.entries.clone() };
     let n = reg.len();
     let f = bassan::Func { name: format!("{iter:?}"), blocks, pool, num_values: n as u32 };
-    Kfunc { f, snaps: Vec::new(), reg, repr: vec![Repr::Word; n], nregs: ITER_FRAME, frame: ITER_FRAME, window: ITER_FRAME, depth: 0, calls: vec![call], after: vec![after], outer: Vec::new(), clones: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), leaves: Default::default(), deps: Vec::new(), yield_to: None, yields: Default::default(), sym_sends: Default::default(), plain: Vec::new() }
+    Kfunc { f, snaps: vec![snap], reg, repr: vec![Repr::Word; n], nregs: ITER_FRAME, frame: ITER_FRAME, window: ITER_FRAME, depth: 0, calls: vec![call], after: vec![after], outer: Vec::new(), clones: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), leaves: Default::default(), deps: Vec::new(), yield_to: None, yields: Default::default(), sym_sends: Default::default(), plain: Vec::new() }
 }
 
 /// The calls that are only there to be inlined and were not are the interpreter's again.
