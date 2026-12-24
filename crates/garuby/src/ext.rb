@@ -203,7 +203,7 @@ module Kernel
   def itself = self
 
   def display(out = $stdout)
-    out.print(self)
+    out.write(self)
     nil
   end
 end

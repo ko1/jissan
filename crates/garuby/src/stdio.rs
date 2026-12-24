@@ -5,7 +5,7 @@
 use crate::builtins::to_s;
 use crate::insn::intern;
 use crate::value::{ClassId, Kind, Value};
-use crate::vm::{Args, Result, Vm, err};
+use crate::vm::{Args, Method, Result, Vm, err};
 use std::io::Write;
 
 const NAMES: [&str; 9] = ["sync", "sync=", "fileno", "flush", "write", "<<", "print", "puts", "inspect"];
@@ -38,6 +38,16 @@ pub fn define(vm: &mut Vm) {
     }
 }
 
+/// Defines the methods of `o` if it is an IO that has only the stubs (nothing is allocated).
+pub(crate) fn make_methods(vm: &mut Vm, o: Value) {
+    let mm = intern("method_missing");
+    if let Some((Method::Builtin(..), _, owner)) = vm.lookup_entry(vm.class_of(o), mm)
+        && vm.class_name(owner) == "IO"
+    {
+        define_methods(vm, owner);
+    }
+}
+
 fn define_methods(vm: &mut Vm, io: ClassId) {
     for n in ["method_missing", "respond_to_missing?"] {
         vm.methods.remove(&(io, intern(n)));
@@ -57,6 +67,10 @@ fn define_methods(vm: &mut Vm, io: ClassId) {
     vm.def(io, "fileno", 0, |vm, a| Ok(Value::fixnum(fd_of(vm, &a)?).unwrap()));
     vm.def(io, "<<", 1, |vm, a| {
         let fd = fd_of(vm, &a)?;
+        if own_write(vm, &a) {
+            crate::builtins::print_to_obj(vm, vm.recv(&a), &a, false)?;
+            return Ok(vm.recv(&a));
+        }
         let s = to_s(vm, vm.arg(&a, 0), a.top())?;
         let bytes = vm.string_bytes(s).unwrap().to_vec();
         emit(vm, fd, &bytes);
@@ -85,6 +99,9 @@ fn define_methods(vm: &mut Vm, io: ClassId) {
     // As rb_io_print: no argument prints `$_`; `$,` goes between, `$\` after.
     vm.def(io, "print", -1, |vm, a| {
         let fd = fd_of(vm, &a)?;
+        if own_write(vm, &a) {
+            return crate::builtins::print_to_obj(vm, vm.recv(&a), &a, true).map(|()| Value::NIL);
+        }
         let (fs, rs, last) = (intern("$,"), intern("$\\"), intern("$_"));
         for i in 0..a.argc.max(1) {
             if i > 0 {
@@ -106,6 +123,9 @@ fn define_methods(vm: &mut Vm, io: ClassId) {
     });
     vm.def(io, "puts", -1, |vm, a| {
         let fd = fd_of(vm, &a)?;
+        if own_write(vm, &a) {
+            return crate::builtins::puts_to_obj(vm, vm.recv(&a), &a).map(|()| Value::NIL);
+        }
         let mut out = Vec::new();
         if a.argc == 0 {
             out.push(b'\n');
@@ -121,6 +141,12 @@ fn define_methods(vm: &mut Vm, io: ClassId) {
 fn fd_of(vm: &Vm, a: &Args) -> Result<i64> {
     let v = vm.get_ivar(vm.recv(a), intern("@__fd"));
     if v.is_fixnum() { Ok(v.as_fixnum()) } else { err(ClassId::RUNTIME_ERROR, "uninitialized stream") }
+}
+
+/// The program gave the receiver a `write` of its own (`def $stderr.write`): `puts` and the others call it.
+fn own_write(vm: &Vm, a: &Args) -> bool {
+    let c = vm.class_of(vm.recv(a));
+    vm.classes[c.0 as usize].is_singleton && !matches!(vm.lookup(c, intern("write")), Some(Method::Builtin(..)))
 }
 
 fn emit(vm: &mut Vm, fd: i64, bytes: &[u8]) {

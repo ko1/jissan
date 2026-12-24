@@ -275,6 +275,7 @@ const SUPER_SKIP_SHIFT: u32 = 8;
 const _: () = assert!((ENTRY | IS_HOME | PUSHED | BUILTIN | BMETHOD | NATIVE) < 1 << SUPER_SKIP_SHIFT);
 /// The globals `set_global_checked` and `check_special_global` treat by name (and `$!`).
 const SPECIAL_GLOBALS: &[&str] = &[
+    "$stdout", "$stderr",
     "$&", "$`", "$'", "$+", "$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "$@", "$$", "$?", "$FILENAME", "$LOAD_PATH", "$:", "$-I", "$LOADED_FEATURES", "$\"", "$/", "$-0", "$,",
     "$\\", "$;", "$-F", "$0", "$PROGRAM_NAME", "$~", "$*", "$-a", "$-l", "$-p", "$<", "$-W", "$-i", "$VERBOSE", "$.",
 ];
@@ -3376,13 +3377,22 @@ impl<'p> Vm<'p> {
         Ok(())
     }
 
-    /// The type a special global takes (CRuby's setters: string.c, re.c, ruby.c).  Not
-    /// `$stdout`'s "must have write method": garuby's `$stdout` is nil, `$stderr = $stdout` must work.
+    /// The type a special global takes (CRuby's setters: string.c, re.c, ruby.c, io.c).
     /// The value to store: `$.` is made an Integer, `$VERBOSE` true, false or nil.
     fn check_special_global(&mut self, target: &str, name: &str, v: Value, top: usize) -> Result {
         let is_string = || self.string_bytes(v).is_some();
         let what = || crate::builtins::operand_name(self, v);
         match target {
+            "$stdout" | "$stderr" => {
+                let class = what();
+                self.push_root(v);
+                let r = match self.lookup(self.class_of(v), intern("respond_to?")) {
+                    Some(m) => self.call(m, v, &[Value::symbol(intern("write"))], NO_BLOCK, top).map(Value::truthy),
+                    None => Ok(self.lookup(self.class_of(v), intern("write")).is_some()),
+                };
+                let v = self.pop_root();
+                if r? { Ok(v) } else { err(ClassId::TYPE_ERROR, format!("{name} must have write method, {} given", if class == "nil" { "NilClass" } else { &class })) }
+            }
             "$$" | "$?" | "$FILENAME" | "$LOAD_PATH" | "$:" | "$-I" | "$LOADED_FEATURES" | "$\"" | "$*" | "$-a" | "$-l" | "$-p" | "$<" | "$-W" => err(ClassId::NAME_ERROR, format!("{name} is a read-only variable")),
             "$/" | "$," | "$\\" if v != Value::NIL && !is_string() => err(ClassId::TYPE_ERROR, format!("value of {name} must be String")),
             "$;" if v != Value::NIL && !is_string() && !self.heap.is_a(v, HeapKind::Regexp) => err(ClassId::TYPE_ERROR, format!("value of {name} must be String or Regexp")),

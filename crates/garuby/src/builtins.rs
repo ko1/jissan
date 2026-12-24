@@ -246,7 +246,7 @@ fn kernel(vm: &mut Vm) {
     vm.def_private(kernel, "print", -1, |vm, a| {
         if let Some(o) = redirected(vm, "$stdout") {
             if o == vm.recv(&a) {
-                return print_to_obj(vm, o, &a).map(|()| Value::NIL);
+                return print_to_obj(vm, o, &a, true).map(|()| Value::NIL);
             }
             let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
             return vm.send(o, intern("print"), &args, a.top());
@@ -3890,8 +3890,8 @@ fn write_parts(vm: &mut Vm, oi: usize, base: usize, n: usize, top: usize) -> Res
 }
 
 /// `print` of an object that is `$stdout` and not an IO (rb_io_print): `write(arg)` per argument (the object itself),
-/// `$,` between and `$\` after; no argument prints `$_`.
-fn print_to_obj(vm: &mut Vm, o: Value, a: &Args) -> Result<()> {
+/// `$,` between and `$\` after (`seps`); no argument prints `$_`.
+pub(crate) fn print_to_obj(vm: &mut Vm, o: Value, a: &Args, seps: bool) -> Result<()> {
     let (fs, rs, last) = (intern("$,"), intern("$\\"), intern("$_"));
     let top = a.top();
     vm.push_root(o);
@@ -3905,7 +3905,7 @@ fn print_to_obj(vm: &mut Vm, o: Value, a: &Args) -> Result<()> {
                 (false, _) if a.argc == 0 => vm.global(last),
                 (false, _) => vm.arg(a, i),
             };
-            if sep && x == Value::NIL {
+            if sep && (x == Value::NIL || !seps) {
                 continue;
             }
             vm.push_root(x);
@@ -3921,7 +3921,7 @@ fn print_to_obj(vm: &mut Vm, o: Value, a: &Args) -> Result<()> {
     }
     if r.is_ok() {
         let x = vm.global(rs);
-        if x != Value::NIL {
+        if seps && x != Value::NIL {
             vm.push_root(x);
             r = write_parts(vm, oi, vm.ec.roots.len() - 1, 1, top);
             vm.pop_root();
@@ -3932,7 +3932,7 @@ fn print_to_obj(vm: &mut Vm, o: Value, a: &Args) -> Result<()> {
 }
 
 /// `puts` of an object that is `$stdout` and not an IO (rb_io_puts): `write(line, "\n")` per line.
-fn puts_to_obj(vm: &mut Vm, o: Value, a: &Args) -> Result<()> {
+pub(crate) fn puts_to_obj(vm: &mut Vm, o: Value, a: &Args) -> Result<()> {
     let top = a.top();
     let mut out = Vec::new();
     let mut cuts = Some(Vec::new());
@@ -3976,10 +3976,19 @@ fn puts_to_obj(vm: &mut Vm, o: Value, a: &Args) -> Result<()> {
 
 /// The object `$stdout` / `$stderr` was set to, if it is not garuby's own IO (those carry `@__fd`):
 /// `Kernel#puts` and friends then call its methods, as `$stdout = StringIO.new` capture needs.
-fn redirected(vm: &Vm, name: &str) -> Option<Value> {
+fn redirected(vm: &mut Vm, name: &str) -> Option<Value> {
     let v = vm.global(intern(name));
-    // (a String with a singleton `write` is one too)
-    ((matches!(v.kind(), Kind::Object) || vm.string_bytes(v).is_some()) && vm.get_ivar(v, intern("@__fd")) == Value::NIL).then_some(v)
+    if v == Value::NIL {
+        return None;
+    }
+    // STDOUT (STDERR) itself, unless the program gave it methods of its own.
+    let fd = Value::fixnum(if name == "$stdout" { 1 } else { 2 }).unwrap();
+    let own = vm.get_ivar(v, intern("@__fd")) == fd && !vm.classes[vm.class_of(v).0 as usize].is_singleton;
+    if own {
+        return None;
+    }
+    crate::stdio::make_methods(vm, v);
+    Some(v)
 }
 
 fn root_top(vm: &Vm) -> Value { vm.ec.roots[vm.ec.roots.len() - 1] }
