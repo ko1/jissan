@@ -11,6 +11,7 @@
 //! a block are instructions that leave through the handlers like an exception, so `ensure`
 //! clauses run on the way and `rescue` clauses do not take them.
 
+use crate::enc::{Enc, Tag};
 use crate::code::{SendSite, SiteBlock, SiteForm, Tables, UnitCode, lower, unit_code};
 use crate::insn::{ASET, BLOCK_GIVEN, BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, LENGTH, NOT, SIZE, Sym, intern};
 use crate::prism::{Cst, ParseResult};
@@ -116,7 +117,7 @@ pub struct Unit {
     pub nivcs: u32,
     /// The bytes of the string literals new in this unit (`new_string`, `first_string + i`).
     pub first_string: u32,
-    pub strings: Vec<Vec<u8>>,
+    pub strings: Vec<(Vec<u8>, Tag)>,
     /// Of each `def`'s function: its parameters as `Method#inspect` shows them, and its line.
     pub sigs: HashMap<u32, (String, u32)>,
     /// Of each function but the prelude's: its locals, for `binding` (docs/eval.md 3.1).
@@ -182,7 +183,7 @@ pub struct CompileState {
     nsites: u32,
     nclass_defs: u32,
     nivcs: u32,
-    strings: HashMap<Vec<u8>, u32>,
+    strings: HashMap<(Vec<u8>, u32), u32>,
     /// The lowest native stack address the compiler's recursion may reach (0: unchecked); set
     /// by the caller, as a Fiber's stack is much smaller than the main thread's.
     pub native_floor: usize,
@@ -516,7 +517,7 @@ pub fn compile_eval(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
 impl<'a> Compiler<'a> {
     fn new(st: &mut CompileState, pr: &'a ParseResult, file: u32) -> Self {
         let first_func = st.next_func;
-        let mut c = Compiler { pr, file, opt: st.opt, refined: false, refined_funcs: Vec::new(), using_in_file: false, dynamic_using: false, first_func, funcs: Vec::new(), ncaches: st.nsites, native_floor: st.native_floor, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), body_exits: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new(), scopes: HashMap::new(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new(), eval_zsuper: None, toplevel_binding: false, proc_binding: false, internal: file == PRELUDE };
+        let mut c = Compiler { pr, file, opt: st.opt, refined: false, refined_funcs: Vec::new(), using_in_file: false, dynamic_using: false, first_func, funcs: Vec::new(), ncaches: st.nsites, native_floor: st.native_floor, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), enc: Enc::find(pr.encoding.as_bytes()).unwrap_or(Enc::UTF8), method_params: Vec::new(), body_exits: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new(), scopes: HashMap::new(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new(), eval_zsuper: None, toplevel_binding: false, proc_binding: false, internal: file == PRELUDE };
         // The prelude has no `redo`: looking for it there would cost every run.
         c.redo_in_file = file != PRELUDE && any_redo(&pr.root);
         c.flip_flop_in_file = file != PRELUDE && any_flip_flop(&pr.root);
@@ -584,8 +585,10 @@ struct Compiler<'a> {
     /// depth of a variable.
     for_envs: Vec<bool>,
     /// The index of each string literal of all units so far; those new in this one.
-    strings: HashMap<Vec<u8>, u32>,
-    new_strings: Vec<Vec<u8>>,
+    strings: HashMap<(Vec<u8>, u32), u32>,
+    new_strings: Vec<(Vec<u8>, Tag)>,
+    /// The source's encoding.
+    enc: Enc,
     /// The parameters of the method bodies (and other method scopes) around, innermost last:
     /// what `super` without arguments in a block passes.
     method_params: Vec<Vec<Param<'a>>>,
@@ -1450,32 +1453,62 @@ impl<'a> Compiler<'a> {
         cx.reraise(exc);
     }
 
-    /// A new String with the bytes of a literal.
-    /// A Regexp literal: `Regexp.new(source, flags)` (regexp_stub.rs; its programs are cached).
-    fn regexp_new(&mut self, cx: &mut Cx, source: Value, prism_flags: u32) -> Value {
-        // prism's IGNORE_CASE 4, EXTENDED 8, MULTI_LINE 16 are Ruby's 1, 2, 4.
-        let flags = cx.lit(V::fixnum(i64::from(prism_flags >> 2 & 7)).unwrap());
+    /// A Regexp literal: `Regexp.new(source, flags)`; `Regexp.__dynamic(pieces, flags)` of an Array of the `pieces` of an interpolation (regexp_stub.rs; its programs are cached).
+    fn regexp_new(&mut self, cx: &mut Cx, source: Value, prism_flags: u32, pieces: bool) -> Value {
+        // prism's IGNORE_CASE 4, EXTENDED 8, MULTI_LINE 16 are Ruby's 1, 2, 4; a `u`, `e` or `s`
+        // is FIXEDENCODING (16), an `n` NOENCODING (32).
+        let fixed = pa::REGULAR_EXPRESSION_FLAGS_UTF_8 | pa::REGULAR_EXPRESSION_FLAGS_EUC_JP | pa::REGULAR_EXPRESSION_FLAGS_WINDOWS_31J;
+        let enc = if prism_flags & fixed != 0 { 16 } else if prism_flags & pa::REGULAR_EXPRESSION_FLAGS_ASCII_8BIT != 0 { 32 } else { 0 };
+        let flags = cx.lit(V::fixnum(i64::from(prism_flags >> 2 & 7) | enc).unwrap());
         let class = cx.lit(V::class(ClassId::REGEXP));
-        self.send(cx, class, intern("new"), &[source, flags], false, false, BlockArg::None)
+        self.send_fc(cx, class, intern(if pieces { "__dynamic" } else { "new" }), &[source, flags], pieces)
     }
 
-    fn string(&mut self, cx: &mut Cx, bytes: &[u8]) -> Value { self.string_lit(cx, bytes, false) }
+    /// The encoding of a Regexp literal's source.
+    fn regexp_enc(&self, flags: u32) -> Enc {
+        let any = |f: u32| flags & f != 0;
+        if any(pa::REGULAR_EXPRESSION_FLAGS_UTF_8) {
+            Enc::UTF8
+        } else if any(pa::REGULAR_EXPRESSION_FLAGS_EUC_JP) {
+            Enc::EUC_JP
+        } else if any(pa::REGULAR_EXPRESSION_FLAGS_WINDOWS_31J) {
+            Enc::WINDOWS_31J
+        } else {
+            self.enc
+        }
+    }
+
+    fn string(&mut self, cx: &mut Cx, bytes: &[u8]) -> Value { self.string_lit(cx, bytes, self.enc, false) }
+
+    /// The encoding of a literal: the source's, or what an escape in it asks for (`\u`: UTF-8).
+    /// The flags of a StringNode, an XStringNode, a SymbolNode and an interpolation are the same bits.
+    fn lit_enc(&self, flags: u32) -> Enc {
+        const _: () = assert!(pa::STRING_FLAGS_FORCED_UTF8_ENCODING == pa::SYMBOL_FLAGS_FORCED_UTF8_ENCODING && pa::STRING_FLAGS_FORCED_BINARY_ENCODING == pa::SYMBOL_FLAGS_FORCED_BINARY_ENCODING);
+        if flags & pa::STRING_FLAGS_FORCED_UTF8_ENCODING != 0 {
+            Enc::UTF8
+        } else if flags & pa::STRING_FLAGS_FORCED_BINARY_ENCODING != 0 {
+            Enc::BINARY
+        } else {
+            self.enc
+        }
+    }
 
     /// `new_string`; `frozen` (`# frozen_string_literal: true`) sets `FROZEN_STRING` in its operand.
-    fn string_lit(&mut self, cx: &mut Cx, bytes: &[u8], frozen: bool) -> Value {
-        let i = self.literal(bytes);
+    fn string_lit(&mut self, cx: &mut Cx, bytes: &[u8], enc: Enc, frozen: bool) -> Value {
+        let i = self.literal(bytes, Tag::new(enc, enc.scan(bytes)));
         let i = if frozen { i | crate::insn::FROZEN_STRING } else { i };
         cx.ins(|d| Insn::NewString(d, i))
     }
 
-    /// The index of the program's literal `bytes`.
-    fn literal(&mut self, bytes: &[u8]) -> u32 {
-        match self.strings.get(bytes) {
+    /// The index of the program's literal `bytes` (or template) with the tag.
+    fn literal(&mut self, bytes: &[u8], tag: Tag) -> u32 {
+        let key = (bytes.to_vec(), tag.0);
+        match self.strings.get(&key) {
             Some(&i) => i,
             None => {
                 let i = self.strings.len() as u32;
-                self.strings.insert(bytes.to_vec(), i);
-                self.new_strings.push(bytes.to_vec());
+                self.strings.insert(key, i);
+                self.new_strings.push((bytes.to_vec(), tag));
                 i
             }
         }
@@ -2020,10 +2053,10 @@ impl<'a> Compiler<'a> {
                     Ok(self.send_fc(cx, s, intern("__float_bits"), &[hi, lo], true))
                 }
             },
-            Kind::StringNode { unescaped } => Ok(self.string_lit(cx, unescaped, n.flags & pa::STRING_FLAGS_FROZEN != 0)),
+            Kind::StringNode { unescaped } => Ok(self.string_lit(cx, unescaped, self.lit_enc(n.flags), n.flags & pa::STRING_FLAGS_FROZEN != 0)),
             // A method call on self, as CRuby: a user-defined Kernel#` is used.
             Kind::XStringNode { unescaped } => {
-                let s = self.string(cx, unescaped);
+                let s = self.string_lit(cx, unescaped, self.lit_enc(n.flags), false);
                 Ok(self.send_fc(cx, cx.self_v, intern("`"), &[s], true))
             }
             Kind::InterpolatedXStringNode { parts } => {
@@ -2031,23 +2064,36 @@ impl<'a> Compiler<'a> {
                 Ok(self.send_fc(cx, cx.self_v, intern("`"), &[s], true))
             }
             Kind::RegularExpressionNode { unescaped } => {
-                let s = self.string(cx, unescaped);
-                Ok(self.regexp_new(cx, s, n.flags))
+                let s = self.string_lit(cx, unescaped, self.regexp_enc(n.flags), false);
+                Ok(self.regexp_new(cx, s, n.flags, false))
             }
             Kind::InterpolatedRegularExpressionNode { parts } => {
-                let s = self.interpolation(cx, parts)?;
-                Ok(self.regexp_new(cx, s, n.flags))
+                let (mut vals, mut lits, mut enc) = (Vec::with_capacity(parts.len()), vec![Vec::new()], None);
+                self.interpolation_parts(cx, parts, &mut vals, &mut lits, &mut enc, true)?;
+                // The pieces apart: each is looked at in its own encoding (`rb_reg_preprocess_dregexp`).
+                let own = if vals.len() == 1 && lits.iter().all(Vec::is_empty) { None } else { Some(self.regexp_enc(n.flags)) };
+                let mut pieces = Vec::with_capacity(vals.len() + lits.len());
+                for (i, l) in lits.iter().enumerate() {
+                    if !l.is_empty() {
+                        pieces.push(self.string_lit(cx, l, enc.or(own).unwrap_or(self.enc), true));
+                    }
+                    pieces.extend(vals.get(i));
+                }
+                let list = cx.b.list(&pieces);
+                let s = cx.ins(|d| Insn::NewArray(d, list));
+                Ok(self.regexp_new(cx, s, n.flags, true))
             }
             Kind::NumberedReferenceReadNode { number } => Ok(cx.ins(|d| Insn::GetGlobal(d, intern(&format!("${number}"))))),
             Kind::BackReferenceReadNode { name } => {
                 let name = intern(self.name(*name));
                 Ok(cx.ins(|d| Insn::GetGlobal(d, name)))
             }
-            Kind::SourceFileNode { filepath } => Ok(self.string(cx, filepath)),
-            // `__ENCODING__`: `__encoding` (encoding.rb), as `__rational`; every source is UTF-8.
+            Kind::SourceFileNode { filepath } => Ok(self.string_lit(cx, filepath, Enc::UTF8, false)),
+            // `__ENCODING__`: `__encoding` (encoding.rb), as `__rational`, of the encoding's number.
             Kind::SourceEncodingNode => {
                 let s = cx.self_v;
-                Ok(self.send_fc(cx, s, intern("__encoding"), &[], true))
+                let i = cx.lit(V::fixnum(self.enc.index() as i64).unwrap());
+                Ok(self.send_fc(cx, s, intern("__encoding"), &[i], true))
             }
             Kind::SourceLineNode => Ok(cx.lit(V::fixnum(self.pr.line_of(n.loc.start) as i64).unwrap())),
             // `[a, k: v]`: the keywords of an Array literal are a Hash element.
@@ -2323,8 +2369,9 @@ impl<'a> Compiler<'a> {
                 self.logical_write(cx, cur, value, false, |this, cx, v| this.write(cx, Loc::Cvar(name), v))
             }
             Kind::SymbolNode { unescaped } => match std::str::from_utf8(unescaped) {
-                Ok(name) => Ok(cx.lit(V::symbol(intern(name)))),
-                Err(_) => self.unsupported(n, "a Symbol that is not UTF-8"),
+                Ok(name) if name.is_ascii() || self.lit_enc(n.flags) == Enc::UTF8 => Ok(cx.lit(V::symbol(intern(name)))),
+                _ if self.lit_enc(n.flags).scan(unescaped) != crate::enc::CR_BROKEN => Ok(cx.lit(V::symbol(crate::insn::intern_raw(unescaped, self.lit_enc(n.flags))))),
+                _ => self.unsupported(n, "a broken Symbol"),
             },
             Kind::CaseNode { predicate, conditions, else_clause } => self.case(cx, predicate.as_deref(), conditions, else_clause.as_deref()),
             Kind::CaseMatchNode { predicate, conditions, else_clause } => match predicate.as_deref() {
@@ -2732,29 +2779,67 @@ impl<'a> Compiler<'a> {
 
     /// A new String of the parts of an interpolation (`"a#{x}"`, `:"a#{x}"`).
     fn interpolation(&mut self, cx: &mut Cx<'a>, parts: &'a [Node]) -> Result<Value> {
-        let (mut vals, mut lits) = (Vec::with_capacity(parts.len()), vec![Vec::new()]);
-        self.interpolation_parts(cx, parts, &mut vals, &mut lits)?;
-        Ok(self.concat_strings(cx, &vals, &lits))
+        let (mut vals, mut lits, mut enc) = (Vec::with_capacity(parts.len()), vec![Vec::new()], None);
+        self.interpolation_parts(cx, parts, &mut vals, &mut lits, &mut enc, true)?;
+        Ok(self.concat_strings(cx, &vals, &lits, enc.unwrap_or(self.enc)))
     }
 
-    /// `ConcatStrings` of `vals` between the literal parts `lits` (one more than `vals`).
-    fn concat_strings(&mut self, cx: &mut Cx<'a>, vals: &[Value], lits: &[Vec<u8>]) -> Value {
-        let t = self.literal(&crate::insn::concat_template(lits));
+    /// `ConcatStrings` of `vals` between the literal parts `lits` (one more than `vals`) of the
+    /// encoding `enc`.
+    fn concat_strings(&mut self, cx: &mut Cx<'a>, vals: &[Value], lits: &[Vec<u8>], enc: Enc) -> Value {
+        // (what is known of all the parts; a broken one is unknown)
+        let cr = lits.iter().fold(crate::enc::CR_ASCII, |cr, l| cr & enc.scan(l));
+        let cr = if cr & crate::enc::CR_VALID != 0 { cr } else { crate::enc::CR_UNKNOWN };
+        let t = self.literal(&crate::insn::concat_template(lits), Tag::new(enc, cr));
         let list = cx.b.list(vals);
         cx.ins(|d| Insn::ConcatStrings(d, list, t))
     }
 
     /// The Strings of `parts`, in order, and the literal text before, between and after them
     /// (`lits`, each literal part appended to the last).  `"a#{x}" "b#{y}"` (literals next to
-    /// each other) is one interpolation.
-    fn interpolation_parts(&mut self, cx: &mut Cx<'a>, parts: &'a [Node], vals: &mut Vec<Value>, lits: &mut Vec<Vec<u8>>) -> Result<()> {
-        for p in parts {
+    /// each other) is one interpolation.  `outer`: not one in another.
+    #[allow(clippy::too_many_arguments)]
+    fn interpolation_parts(&mut self, cx: &mut Cx<'a>, parts: &'a [Node], vals: &mut Vec<Value>, lits: &mut Vec<Vec<u8>>, enc: &mut Option<Enc>, outer: bool) -> Result<()> {
+        for (i, p) in parts.iter().enumerate() {
+            // `#{"a"}`, and `#{"a#{x}"}` at the end, are parts of this one, as in CRuby (its two
+            // concatstrings in a row become one): which ones are shows in the encoding.
+            let mut lone = false;
+            let p = match &p.kind {
+                Kind::EmbeddedStatementsNode { statements: Some(b) } => match &b.kind {
+                    Kind::StatementsNode { body } if body.len() == 1 => match &body[0].kind {
+                        Kind::StringNode { .. } => &body[0],
+                        Kind::InterpolatedStringNode { .. } if outer && i + 1 == parts.len() => &body[0],
+                        _ => p,
+                    },
+                    _ => p,
+                },
+                Kind::InterpolatedStringNode { parts } => {
+                    lone = parts.len() == 1;
+                    p
+                }
+                _ => p,
+            };
             let v = match &p.kind {
                 Kind::InterpolatedStringNode { parts } => {
-                    self.interpolation_parts(cx, parts, vals, lits)?;
+                    // Its empty text at the start makes a US-ASCII String before it one of this encoding.
+                    if !lone && !vals.is_empty() && lits.last().is_some_and(Vec::is_empty) && !is_text(&parts[0]) {
+                        vals.push(self.string_lit(cx, b"", self.enc, true));
+                        lits.push(Vec::new());
+                    }
+                    self.interpolation_parts(cx, parts, vals, lits, enc, false)?;
                     continue;
                 }
                 Kind::StringNode { unescaped } => {
+                    // The encoding of the literal parts is one: the first's that is not ASCII.
+                    let e = self.lit_enc(p.flags);
+                    if !unescaped.is_ascii() && enc.is_some_and(|x| x != e) {
+                        vals.push(self.string_lit(cx, unescaped, e, true));
+                        lits.push(Vec::new());
+                        continue;
+                    }
+                    if !unescaped.is_ascii() {
+                        *enc = Some(e);
+                    }
                     lits.last_mut().expect("a literal part").extend_from_slice(unescaped);
                     continue;
                 }
@@ -2779,7 +2864,7 @@ impl<'a> Compiler<'a> {
         let what = self.defined_check(cx, n, fail);
         cx.handlers.pop();
         let what = what?;
-        let s = self.string_lit(cx, what.as_bytes(), true);
+        let s = self.string_lit(cx, what.as_bytes(), Enc::US_ASCII, true);
         cx.b.def_var(tmp, s);
         let join = cx.b.new_block();
         cx.b.jump(join);
@@ -3227,7 +3312,7 @@ impl<'a> Compiler<'a> {
                     (_, Some(s)) => {
                         // (a String literal is a frozen one, as in CRuby)
                         let v = match &c.kind {
-                            Kind::StringNode { unescaped } => self.string_lit(cx, unescaped, true),
+                            Kind::StringNode { unescaped } => self.string_lit(cx, unescaped, self.lit_enc(c.flags), true),
                             _ => self.expr(cx, c)?,
                         };
                         // (as a function call: a private one too)
@@ -3315,7 +3400,7 @@ impl<'a> Compiler<'a> {
                 let why = cx.b.use_var(e.msg);
                 let why = cx.ins(|d| Insn::ToS(d, why));
                 let msg = self.message(cx, &[Part::Inspect(v), Part::Text(": ".into())]);
-                let msg = self.concat_strings(cx, &[msg, why], &[Vec::new(), Vec::new(), Vec::new()]);
+                let msg = self.concat_strings(cx, &[msg, why], &[Vec::new(), Vec::new(), Vec::new()], Enc::UTF8);
                 let key_error = cx.b.use_var(e.key_error);
                 let (key_b, plain) = (cx.b.new_block(), cx.b.new_block());
                 cx.b.branch(key_error, key_b, plain);
@@ -3350,12 +3435,13 @@ impl<'a> Compiler<'a> {
             match p {
                 Part::Text(t) => lits.last_mut().expect("a literal part").extend_from_slice(t.as_bytes()),
                 Part::Inspect(v) => {
-                    vals.push(self.send(cx, *v, intern("inspect"), &[], false, false, BlockArg::None));
+                    let nil = cx.nil();
+                    vals.push(self.send_fc(cx, nil, intern("__inspected"), &[*v], true));
                     lits.push(Vec::new());
                 }
             }
         }
-        self.concat_strings(cx, &vals, &lits)
+        self.concat_strings(cx, &vals, &lits, Enc::UTF8)
     }
 
     /// Goes on if `cond` (is false, `!positive`), else to `fail`; on the way there a pattern
@@ -4126,4 +4212,13 @@ fn captured(params: &[Param], body: Option<&Node>, zsuper: &[Cst]) -> Vec<Cst> {
 /// Whether the arguments (an ArgumentsNode) have a `*x`.
 fn has_splat(a: Option<&Node>) -> bool {
     matches!(a, Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) if arguments.iter().any(|x| matches!(x.kind, Kind::SplatNode { .. })))
+}
+
+/// A part of an interpolation that is a literal text: `a` or `#{"a"}`.
+fn is_text(p: &Node) -> bool {
+    match &p.kind {
+        Kind::StringNode { .. } => true,
+        Kind::EmbeddedStatementsNode { statements: Some(b) } => matches!(&b.kind, Kind::StatementsNode { body } if body.len() == 1 && matches!(body[0].kind, Kind::StringNode { .. })),
+        _ => false,
+    }
 }

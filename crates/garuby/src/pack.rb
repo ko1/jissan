@@ -1,5 +1,5 @@
 # String#unpack, String#unpack1, loaded at the first call of either (the stubs are in structs.rs; Array#pack: pack.rs).
-# Strings carry no encoding yet, so every result is a byte String.
+# A String result is BINARY, but for the digits of `B` and `H` (US-ASCII).
 module PackImpl
   HEXL = "0123456789abcdef".bytes
 
@@ -221,7 +221,7 @@ module PackImpl
           s << (t == "B" ? (byte >> (7 - i % 8)) & 1 : (byte >> (i % 8)) & 1) + 48
         end
         pos += (len + 7) / 8
-        r << PackImpl.str(s)
+        r << __ascii(PackImpl.str(s))
       when "H", "h"
         len = cnt.nil? ? 1 : cnt == :star ? (n - pos) * 2 : cnt
         len = (n - pos) * 2 if len > (n - pos) * 2
@@ -232,7 +232,7 @@ module PackImpl
           s << HEXL[nib]
         end
         pos += (len + 1) / 2
-        r << PackImpl.str(s)
+        r << __ascii(PackImpl.str(s))
       when "U"
         k = 0
         while pos < n && (cnt == :star || k < (cnt.nil? ? 1 : cnt))

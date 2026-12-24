@@ -701,7 +701,7 @@ pub fn define_class(vm: &mut Vm, random: ClassId) {
         let n = count_arg(vm, &a)?;
         let i = default_idx(vm);
         let b = vm.rng.gens[i].bytes(n);
-        Ok(vm.new_string(b))
+        Ok(vm.new_str(b, crate::enc::Enc::BINARY))
     });
     vm.def(random, "rand", -1, random_rand);
     vm.def(random, "seed", 0, |vm, a| {
@@ -712,7 +712,7 @@ pub fn define_class(vm: &mut Vm, random: ClassId) {
         let n = count_arg(vm, &a)?;
         let i = gen_of(vm, vm.recv(&a))?;
         let b = vm.rng.gens[i].bytes(n);
-        Ok(vm.new_string(b))
+        Ok(vm.new_str(b, crate::enc::Enc::BINARY))
     });
     vm.def(random, "initialize_copy", 1, |vm, a| {
         let me = vm.recv(&a);

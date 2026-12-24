@@ -19,7 +19,7 @@ class StringIO
   end
 
   def initialize(string = nil, mode = nil)
-    string = String.new if string.nil?
+    string = +"" if string.nil?
     @string = string
     @pos = 0
     @lineno = 0
@@ -97,8 +97,14 @@ class StringIO
   alias isatty tty?
   def fileno = nil
   def binmode = self
-  def set_encoding(*) = self
   def internal_encoding = nil
+  def external_encoding = @string.encoding
+
+  def set_encoding(ext, *)
+    ext = ext.to_s.split(":")[0] if ext.is_a?(String)
+    @string.force_encoding(ext || Encoding.default_external) unless @string.frozen?
+    self
+  end
 
   def truncate(len)
     check_writable
@@ -106,7 +112,7 @@ class StringIO
     if len < @string.bytesize
       @string.replace(bs(0, len))
     else
-      @string << "\0" * (len - @string.bytesize)
+      @string.__send__(:__bput, len, "")
     end
     0
   end
@@ -118,13 +124,19 @@ class StringIO
       s = o.to_s
       next if s.empty?
       @pos = @string.bytesize if @append
-      if @pos == @string.bytesize
+      # (converted, unless one of the two is only bytes)
+      unless s.ascii_only? || (e = @string.encoding) == s.encoding || e == Encoding::BINARY || s.encoding == Encoding::BINARY || e == Encoding::US_ASCII
+        begin
+          s = s.encode(e)
+        rescue EncodingError
+          # (not converted: a US-ASCII one goes as it is)
+          raise Encoding::CompatibilityError, "incompatible character encodings: #{e} and #{s.encoding}" unless s.encoding == Encoding::US_ASCII
+        end
+      end
+      if @pos == @string.bytesize && @string.encoding != Encoding::BINARY && s.encoding != Encoding::BINARY
         @string << s
       else
-        @string << "\0" * (@pos - @string.bytesize) if @pos > @string.bytesize
-        head = bs(0, @pos)
-        tail = bs(@pos + s.bytesize, @string.bytesize)
-        @string.replace(head + s + tail)
+        @string.__send__(:__bput, @pos, s)
       end
       @pos += s.bytesize
       total += s.bytesize
@@ -183,18 +195,20 @@ class StringIO
       s = bs(@pos, @string.bytesize)
       @pos = @string.bytesize if @pos < @string.bytesize
     else
+      len = Integer(len)
       raise ArgumentError, "negative length #{len} given" if len < 0
       if len == 0
         s = ""
       elsif @pos >= @string.bytesize
-        outbuf&.replace("")
+        outbuf&.clear
         return nil
       else
-        s = bs(@pos, len)
+        s = bs(@pos, len).b
         @pos += s.bytesize
       end
     end
-    outbuf ? outbuf.replace(s) : s
+    # (a buffer given keeps its encoding)
+    outbuf ? outbuf.replace(s.force_encoding(outbuf.encoding)) : s
   end
 
   def sysread(*a)
@@ -216,7 +230,7 @@ class StringIO
   def getbyte
     check_readable
     return nil if @pos >= @string.bytesize
-    b = @string.bytes[@pos]
+    b = @string.getbyte(@pos)
     @pos += 1
     b
   end
@@ -231,9 +245,10 @@ class StringIO
     n = c.bytesize
     if @pos >= n
       @pos -= n
-      @string.replace(bs(0, @pos) + c + bs(@pos + n, @string.bytesize))
+      @string.__send__(:__bput, @pos, c)
     else
-      @string.replace(c + bs(@pos, @string.bytesize))
+      rest = bs(@pos, @string.bytesize)
+      @string.replace(c.dup.force_encoding(@string.encoding).__send__(:__bput, c.bytesize, rest))
       @pos = 0
     end
     nil
@@ -300,8 +315,10 @@ class StringIO
          end
     cut = limit && limit > 0 && lb.size > limit
     lb = lb[0, limit] if cut
-    line = lb.pack("C*")
-    @pos += lb.size
+    line = bs(@pos, lb.size)
+    # (a limit does not cut a character)
+    3.times { cut && !line.valid_encoding? && (more = bs(@pos, line.bytesize + 1)).bytesize > line.bytesize ? line = more : break }
+    @pos += line.bytesize
     para = sep && sep.empty?
     @pos += 1 while para && all[@pos] == 10 # (the newlines after it are read, but not given)
     @lineno += 1
@@ -311,7 +328,7 @@ class StringIO
       elsif sep == "\n"
         line = line.chomp
       elsif line.end_with?(sep)
-        line = line[0, line.size - sep.size]
+        line = line.delete_suffix(sep)
       end
     end
     $_ = line
@@ -347,8 +364,8 @@ class StringIO
     self
   end
 
-  # No byteslice / index on String yet: slices of the byte array.
-  def bs(from, len) = @string.bytes[from, len].to_a.pack("C*")
+  # The bytes from `from` on (`len` at the most), in the String's encoding.
+  def bs(from, len) = @string.byteslice(from, len) || @string.byteslice(0, 0)
 
   def find(bytes, pat)
     last = bytes.size - pat.size

@@ -9,7 +9,8 @@ class << ENV
       x = x.to_str
     end
     raise ArgumentError, "bad environment variable #{what}: contains null byte" if x.include?("\0")
-    x
+    # (the bytes are the name: the encoding is the environment's)
+    x.ascii_only? ? x : "".dup.__send__(:__bput, 0, x)
   end
 
   def [](name)

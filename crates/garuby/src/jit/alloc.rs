@@ -101,8 +101,9 @@ impl Vm<'_> {
     pub(super) fn jit_heap_sites(&mut self, code: &Code) -> crate::jit::build::HeapSites {
         let mut strings = std::collections::HashMap::new();
         for (pc, at) in code.ops.iter().enumerate() {
-            if let Op::NewString(_, i) = at.get() && i & crate::insn::FROZEN_STRING == 0 && self.strings[i as usize].len() <= crate::jit::build::MAX_LITERAL_BYTES {
-                strings.insert(pc as u32, self.strings[i as usize].to_vec());
+            if let Op::NewString(_, i) = at.get() && i & crate::insn::FROZEN_STRING == 0 && self.strings[i as usize].0.len() <= crate::jit::build::MAX_LITERAL_BYTES {
+                let (b, tag) = self.strings[i as usize];
+                strings.insert(pc as u32, (b.to_vec(), tag));
             }
         }
         crate::jit::build::HeapSites { ivar_adds: self.jit_ivar_adds(code), strings }

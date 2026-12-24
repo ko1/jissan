@@ -54,9 +54,9 @@ fn load(vm: &mut Vm, top: usize) -> Result {
     let h = vm.new_hash();
     let rh = vm.push_root(h);
     for (k, v) in std::env::vars_os() {
-        let k = vm.new_string(k.as_bytes().to_vec());
+        let k = vm.new_external_string(k.as_bytes().to_vec());
         let rk = vm.push_root(k);
-        let v = vm.new_string(v.as_bytes().to_vec());
+        let v = vm.new_external_string(v.as_bytes().to_vec());
         vm.freeze(v);
         let rv = vm.push_root(v);
         vm.hash_set(vm.root(rh), vm.root(rk), vm.root(rv), top)?;

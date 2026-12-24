@@ -1,0 +1,101 @@
+s.dup.concat("x", "é") 6d9dc9a7e2ba
+s =~ /a/ bcc352144354
+s =~ /./ bbdc8ae70fd4
+s =~ /é/ c3b10e4dc66b
+s.match(/(.)(.)/) 8951ee0152e3
+s.match?(/\w/) ec71b5123e6f
+s.scan(/./) c411026d375c
+s.scan("a") d0534ece108a
+s.sub("a", "Q") a167b2e880cf
+s.sub(/a/, "é") 428efc109fa5
+s.gsub(/./, "é") 85c77709f938
+s.gsub(/a/) { |x| x * 2 } c89d24a616fd
+s.gsub("a", "a" => "é") 6c422ff9f032
+s.gsub(/(.)/, '<\1>') d579477698f7
+s.index("b") 917a0db684cb
+s.index("é") b4b887132920
+s.rindex("b") 917a0db684cb
+s.byteindex("b") 917a0db684cb
+s.partition("b") b782caacaf53
+s.rpartition("b") 600bf5415553
+s.partition(/b/) 1d6ae612ae31
+s.start_with?("a") 6ce57763579d
+s.start_with?(/a/) a1c4ec686c62
+s.end_with?("b") 9609b9723151
+s.end_with?("\x81") 838a9548ffcf
+s.delete_prefix("a") 21d1cc0d4cdb
+s.delete_suffix("b") fc2ce542d6fc
+s.casecmp("AB C") adf8310b9136
+s.casecmp?("AB C") b88569ada9e9
+s.include?("b") 67801c3d4b8
+s.encode("UTF-8") 366d2e7c353a
+s.encode("US-ASCII") 43533fe2e432
+s.encode("BINARY") f97608786c28
+s.encode("UTF-8", invalid: :replace, undef: :replace) 261d73283ff5
+s.encode("US-ASCII", invalid: :replace, undef: :replace, replace: "*") 53bc055df78e
+s.encode("UTF-8", "BINARY", invalid: :replace, undef: :replace) 4e00bbc60d73
+s.encode("US-ASCII", fallback: ->(c) { "?" }) 2906d0e8d143
+s.encode("US-ASCII", xml: :text) b13c9553b4a8
+s.dup.force_encoding("UTF-8") 9887ad324039
+s.unpack("U*") 51d95748f7fe
+s.unpack("C*") f9e37a475ff
+s.unpack1("a*") cb79a1e2f119
+[s].pack("a4") d7fc82bc9855
+[s].pack("A4") d9cee9241c2f
+[s].pack("m") e59ca70d5ea6
+[s].join 65e9dac79ebf
+[s, 1].join("-") 7569fc01a96d
+[1, s].join 9777809e91dd
+[s].inspect eebb63afbdd3
+{ s => s }.inspect ff89091e0bb9
+"%s" % s d5fd18df519f
+"%5s|" % s f8ce4279e16e
+"%.2s" % s 20ccec1d8b9b
+"%p" % [s] 24b5e176a810
+"%c" % s rescue "none" 5d552a1cda6a
+"#{s}" d5fd18df519f
+"#{s}é" 55369b912f1d
+"é#{s}" fc8fc777abd7
+"a#{s}b" d0e35d3f2870
+"#{1}#{s}" b11d13c5c9ff
+:"#{s}" b3797ef45f31
+:"a#{s}" 3d756fd6e244
+/#{s}/.encoding a35d36d69822
+Regexp.new(s) 534249b03dd2
+Regexp.new(s).inspect d069d9b7772b
+Regexp.escape(s) 4fec10d82b6c
+s.upto(s).to_a a050432cc073
+s.sub(/\z/, "é") b3ce5f74c28
+s.dup.bytesplice(0, 1, "z") ac34dddf68f3
+s.dup.append_as_bytes("é", 200) 1014a7c048b0
+s.undump 944ff3a1defb
+RuntimeError.new(s).message 65e9dac79ebf
+s.to_sym.to_proc.class 778b4bce89f9
+Integer(s) 80268283b3e1
+Float(s) d2240879a493
+case s when "ab c" then 1 when "aéあ" then 2 else 3 end 4bf561c73e0d
+s.freeze.frozen? 793ca16a052d
+s.each_line(chomp: true).to_a a050432cc073
+s.each_byte.to_a f9e37a475ff
+String.new(s) 65e9dac79ebf
+String.new(s, encoding: "BINARY") cb79a1e2f119
+s.tr("あ", "x") d43021135d87
+s.dup.reverse! 5ff30ae42ccf
+s.dup.squeeze! 1c2be3fe3d71
+s.dup.tr!("a", "b") 7bb8479f8646
+s.dup.delete!("b") a99efcb5fe37
+s.bytes.pack("C*") == s.b 793ca16a052d
+s.byterindex("b") 917a0db684cb
+s.byteindex(/b/) 49de3409cb35
+s =~ /\W/ ab64c00e59b3
+s =~ /b\b/ 49de3409cb35
+s =~ /[[:alpha:]]/ 14d8f4d572d3
+s =~ /[^a]/ 4b36d9fec6b4
+s.scan(/[a-z]+/) f5b1279ba4f3
+s.gsub("", "-") 4c3a392a45a5
+s.gsub(//, "-") b7b7f367dd4c
+s =~ /\xE3/n cd7dbc15c917
+s =~ /\u3042/ 9fc7fa49972b
+s.unpack("a1 a*") 2df9ca689443
+s.each_char.with_index.to_a b5c0da58d7ee
+s.dump.undump == s 793ca16a052d

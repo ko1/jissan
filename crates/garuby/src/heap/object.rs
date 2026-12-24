@@ -11,6 +11,7 @@ use super::data::{BindingData, Inline, MethodData, ProcData};
 use super::gc::Collector;
 use super::handles::{HANDLE, HANDLE_BYTES, Handles};
 use super::mem::{self, Backing, Space};
+use crate::enc::{Str, Tag};
 use crate::insn::FxMap;
 use crate::value::{ClassId, Value};
 use std::any::TypeId;
@@ -28,7 +29,8 @@ pub struct Header {
     pub shape: u32,
     pub kind: u8,
     pub flags: u8,
-    /// The size in 8-byte words, the header included (what the collector copies).
+    /// The size in 8-byte words, the header included (what the collector copies).  A String's is
+    /// always the same: its high byte is the encoding's number (`Tag`, docs/encoding.md).
     pub words: u16,
     pub identity: Identity,
 }
@@ -106,6 +108,13 @@ const _: () = assert!(BLOCK_WORDS == 0 && cfg!(target_endian = "little"));
 const LARGE_PREFIX: usize = 8 + BLOCK_BYTES;
 /// For machine code: a large block's capacity in words is in the word this far before its payload.
 pub const LARGE_CAP_BACK: usize = LARGE_PREFIX;
+
+/// A String's `Tag` is in the 32-bit word of `kind`, `flags` and `words`.
+const OFF_TAG: usize = OFF_KIND;
+const TAG_BITS: u32 = Tag::new(crate::enc::Enc(0xff), crate::enc::CR_ASCII).0;
+const _: () = assert!(OFF_TAG % 4 == 0 && OFF_WORDS == OFF_TAG + 2 && INDEXED_BYTES / 8 < 256 && cfg!(target_endian = "little"));
+/// The bits of a coderange are no flag's.
+const _: () = assert!(TAG_BITS & 0xffff == 0x6000 && (FORWARDED | EXTERNAL | LARGE | OLD | REMEMBERED | BLOCK) & 0x60 == 0);
 
 // A forwarding address replaces the first word and leaves `flags`; sizes are in words.
 const _: () = assert!(OFF_CLASS == 0 && OFF_FLAGS >= 8 && HEADER_BYTES % 8 == 0 && BLOCK_BYTES == 8 && INDEXED_BYTES % 8 == 0 && BLOCK_MARK_AT == OFF_SHAPE);
@@ -340,7 +349,7 @@ pub(super) fn walk(lo: usize, hi: usize, mut f: impl FnMut(usize) -> bool) {
             if !f(a) {
                 return;
             }
-            a += rd::<u16>(a + OFF_WORDS) as usize * 8;
+            a += if rd::<u8>(a + OFF_KIND) == Kind::String as u8 { INDEXED_BYTES } else { rd::<u16>(a + OFF_WORDS) as usize * 8 };
         }
     }
 }
@@ -598,6 +607,14 @@ impl Heap {
         wr(p + 8, w[1]);
     }
 
+    /// The header of an Array (`Tag::UTF8`, no bits) or a String with the tag.
+    #[inline(always)]
+    fn header_tagged(p: usize, class: ClassId, kind: Kind, flags: u8, tag: Tag) {
+        let w = Self::header_words(class, crate::shape::ROOT | SHAPE_SIDE, kind, flags, INDEXED_BYTES / 8);
+        wr(p, w[0]);
+        wr(p + 8, w[1] | (tag.0 & TAG_BITS) as u64);
+    }
+
     /// The two words of a header (identity 0).  Machine code that makes an object in line
     /// writes these (docs/jit.md 5.15): `plain_header`.
     #[inline(always)]
@@ -609,17 +626,21 @@ impl Heap {
     /// The header `new_object(class, ROOT, cap)` writes (`cap` at least `MIN_SLOTS`); its
     /// slots, all nil, follow at `OFF_SLOTS`, and it bumps `object_bytes(cap)`.
     /// What `new_array(ARRAY, ..)` of `n` elements (`string`: `new_string(STRING, ..)` of `n`
-    /// bytes) writes but the payload, for machine code that makes a literal in line: the
+    /// bytes, with the tag) writes but the payload, for machine code that makes a literal in line: the
     /// header's two words, the block's header (at `INDEXED_BYTES`; the payload follows it, and
     /// `INDEXED_PTR` has its address), the block's capacity in words.  `INDEXED_LEN` is `n` as
     /// a Fixnum, and the bump is `array_bytes` of the capacity.  None: the block is large.
-    pub const fn literal_words(string: bool, n: usize) -> Option<([u64; 2], u64, usize)> {
-        let cap = if string { n.div_ceil(8) } else { n };
+    pub const fn literal_words(string: Option<Tag>, n: usize) -> Option<([u64; 2], u64, usize)> {
+        let cap = if string.is_some() { n.div_ceil(8) } else { n };
         if cap >= LARGE_BYTES / 8 {
             return None;
         }
-        let (class, kind, block) = if string { (ClassId::STRING, Kind::String, Kind::Bytes) } else { (ClassId::ARRAY, Kind::Array, Kind::Elems) };
-        Some((Self::header_words(class, crate::shape::ROOT | SHAPE_SIDE, kind, 0, INDEXED_BYTES / 8), BlockHeader::new(block, 1 + cap).bits(), cap))
+        let (class, kind, block, tag) = match string {
+            Some(t) => (ClassId::STRING, Kind::String, Kind::Bytes, t.0),
+            None => (ClassId::ARRAY, Kind::Array, Kind::Elems, 0),
+        };
+        let [a, b] = Self::header_words(class, crate::shape::ROOT | SHAPE_SIDE, kind, 0, INDEXED_BYTES / 8);
+        Some(([a, b | (tag & TAG_BITS) as u64], BlockHeader::new(block, 1 + cap).bits(), cap))
     }
 
     pub const fn plain_header(class: ClassId, cap: usize) -> [u64; 2] { Self::header_words(class, crate::shape::ROOT, Kind::Plain, 0, HEADER_WORDS + cap) }
@@ -713,12 +734,12 @@ impl Heap {
 
     /// An Array or String with a block of `cap` words: right behind it in the same bump, or large.
     #[inline(always)]
-    fn new_indexed(&mut self, class: ClassId, kind: Kind, block: Kind, cap: usize, len: usize) -> usize {
+    fn new_indexed(&mut self, class: ClassId, kind: Kind, block: Kind, cap: usize, len: usize, tag: Tag) -> usize {
         if cap >= LARGE_BYTES / 8 {
-            return self.new_indexed_large(class, kind, block, cap, len);
+            return self.new_indexed_large(class, kind, block, cap, len, tag);
         }
         let p = self.bump(INDEXED_BYTES + BLOCK_BYTES + cap * 8);
-        Self::header(p, class, crate::shape::ROOT, kind, 0, INDEXED_BYTES / 8);
+        Self::header_tagged(p, class, kind, 0, tag);
         wr(p + INDEXED_PTR, p + INDEXED_BYTES + BLOCK_BYTES);
         wr(p + INDEXED_LEN, Value::from_len(len));
         wr(p + INDEXED_BYTES, BlockHeader::new(block, 1 + cap));
@@ -727,10 +748,10 @@ impl Heap {
 
     #[cold]
     #[inline(never)]
-    fn new_indexed_large(&mut self, class: ClassId, kind: Kind, block: Kind, cap: usize, len: usize) -> usize {
+    fn new_indexed_large(&mut self, class: ClassId, kind: Kind, block: Kind, cap: usize, len: usize, tag: Tag) -> usize {
         let p = self.bump(INDEXED_BYTES);
         let (b, _) = self.new_block(block, cap);
-        Self::header(p, class, crate::shape::ROOT, kind, LARGE, INDEXED_BYTES / 8);
+        Self::header_tagged(p, class, kind, LARGE, tag);
         wr(p + INDEXED_PTR, b);
         wr(p + INDEXED_LEN, Value::from_len(len));
         p
@@ -738,7 +759,7 @@ impl Heap {
 
     #[inline]
     pub fn new_array(&mut self, class: ClassId, elems: &[Value]) -> Value {
-        let p = self.new_indexed(class, Kind::Array, Kind::Elems, elems.len(), elems.len());
+        let p = self.new_indexed(class, Kind::Array, Kind::Elems, elems.len(), elems.len(), Tag::UTF8);
         slice_mut::<Value>(rd(p + INDEXED_PTR), elems.len()).copy_from_slice(elems);
         Value::from_addr(p)
     }
@@ -746,24 +767,27 @@ impl Heap {
     /// An Array of `n` elements, element `i` being `f(i)`.
     #[inline]
     pub fn new_array_from(&mut self, class: ClassId, n: usize, mut f: impl FnMut(usize) -> Value) -> Value {
-        let p = self.new_indexed(class, Kind::Array, Kind::Elems, n, n);
+        let p = self.new_indexed(class, Kind::Array, Kind::Elems, n, n, Tag::UTF8);
         for (i, e) in slice_mut::<Value>(rd(p + INDEXED_PTR), n).iter_mut().enumerate() {
             *e = f(i);
         }
         Value::from_addr(p)
     }
 
-    pub fn new_array_with_capacity(&mut self, class: ClassId, cap: usize) -> Value { Value::from_addr(self.new_indexed(class, Kind::Array, Kind::Elems, cap, 0)) }
+    pub fn new_array_with_capacity(&mut self, class: ClassId, cap: usize) -> Value { Value::from_addr(self.new_indexed(class, Kind::Array, Kind::Elems, cap, 0, Tag::UTF8)) }
 
     #[inline]
-    pub fn new_string(&mut self, class: ClassId, bytes: &[u8]) -> Value {
-        let p = self.new_indexed(class, Kind::String, Kind::Bytes, bytes.len().div_ceil(8), bytes.len());
+    pub fn new_string(&mut self, class: ClassId, bytes: &[u8]) -> Value { self.new_string_tagged(class, bytes, Tag::UTF8) }
+
+    #[inline]
+    pub fn new_string_tagged(&mut self, class: ClassId, bytes: &[u8], tag: Tag) -> Value {
+        let p = self.new_indexed(class, Kind::String, Kind::Bytes, bytes.len().div_ceil(8), bytes.len(), tag);
         slice_mut::<u8>(rd(p + INDEXED_PTR), bytes.len()).copy_from_slice(bytes);
         Value::from_addr(p)
     }
 
     #[inline]
-    pub fn new_string_with_capacity(&mut self, class: ClassId, cap: usize) -> Value { Value::from_addr(self.new_indexed(class, Kind::String, Kind::Bytes, cap.div_ceil(8), 0)) }
+    pub fn new_string_with_capacity(&mut self, class: ClassId, cap: usize) -> Value { Value::from_addr(self.new_indexed(class, Kind::String, Kind::Bytes, cap.div_ceil(8), 0, Tag::UTF8)) }
 
     /// An environment of `vars` variables, all nil.
     #[inline]
@@ -1273,7 +1297,7 @@ impl Heap {
     pub fn array_dup(&mut self, v: Value) -> Value {
         let a = self.expect(v, Kind::Array);
         let len = Self::len_at(a);
-        let p = self.new_indexed(ClassId(rd(a + OFF_CLASS)), Kind::Array, Kind::Elems, len, len);
+        let p = self.new_indexed(ClassId(rd(a + OFF_CLASS)), Kind::Array, Kind::Elems, len, len, Tag::UTF8);
         copy_words(rd(a + INDEXED_PTR), rd(p + INDEXED_PTR), len);
         Value::from_addr(p)
     }
@@ -1284,19 +1308,57 @@ impl Heap {
         Some(slice(rd(a + INDEXED_PTR), Self::len_at(a)))
     }
 
+    #[inline(always)]
+    fn put_tag(a: usize, t: Tag) { wr(a + OFF_TAG, rd::<u32>(a + OFF_TAG) & !TAG_BITS | t.0 & TAG_BITS) }
+
+    /// The bytes of String `v` with its encoding and coderange.
+    #[inline]
+    pub fn str(&self, v: Value) -> Option<Str<'_>> {
+        let a = self.obj_of(v, Kind::String)?;
+        Some(Str { b: slice(rd(a + INDEXED_PTR), Self::len_at(a)), tag: Tag(rd(a + OFF_TAG)) })
+    }
+
+    /// The encoding and coderange of String `v`.
+    #[inline]
+    pub fn tag(&self, v: Value) -> Tag { Tag(rd(self.expect(v, Kind::String) + OFF_TAG)) }
+
+    /// `t` must be true of the bytes (an unknown coderange always is).
+    #[inline]
+    pub fn set_tag(&mut self, v: Value, t: Tag) { Self::put_tag(self.expect(v, Kind::String), t) }
+
+    /// The coderange of String `v`, which its header has after it.  `&self`: it writes the
+    /// header's word, as `identity`.
+    pub fn coderange(&self, v: Value) -> u32 {
+        let a = self.expect(v, Kind::String);
+        let t = Tag(rd(a + OFF_TAG));
+        if t.cr() != crate::enc::CR_UNKNOWN {
+            return t.cr();
+        }
+        let cr = t.enc().scan(slice(rd(a + INDEXED_PTR), Self::len_at(a)));
+        Self::put_tag(a, Tag::new(t.enc(), cr));
+        cr
+    }
+
+    /// The bytes of the String at `a` may change: nothing is known of them.
+    #[inline(always)]
+    fn forget_cr(a: usize) { wr(a + OFF_TAG, rd::<u32>(a + OFF_TAG) & !crate::enc::CR_ASCII) }
+
     #[inline]
     pub fn string_mut(&mut self, v: Value) -> Option<&mut [u8]> {
         let a = self.obj_of(v, Kind::String)?;
+        Self::forget_cr(a);
         Some(slice_mut(rd(a + INDEXED_PTR), Self::len_at(a)))
     }
 
-    /// Changes the bytes of String `v` (the length too).  Not a GC point, as `with_array`.
+    /// Changes the bytes of String `v` (the length too); its coderange is unknown after it.  Not a
+    /// GC point, as `with_array`.
     #[inline]
     pub fn with_string<R>(&mut self, v: Value, f: impl FnOnce(&mut StrBuf) -> R) -> R {
         let a = self.expect(v, Kind::String);
         if !self.terminated.is_empty() {
             self.terminated.remove(&rd(a + INDEXED_PTR));
         }
+        Self::forget_cr(a);
         f(&mut Buf::new(self, a))
     }
 
@@ -1305,6 +1367,7 @@ impl Heap {
 
     pub fn string_extend(&mut self, v: Value, bytes: &[u8]) {
         let a = self.expect(v, Kind::String);
+        Self::forget_cr(a);
         let len = Self::len_at(a);
         let need = (len + bytes.len()).div_ceil(8);
         if need > block_cap(rd(a + INDEXED_PTR)) {
@@ -1314,33 +1377,35 @@ impl Heap {
         wr(a + INDEXED_LEN, Value::from_len(len + bytes.len()));
     }
 
-    /// `to << from`, both Strings (`from` may be `to`).  Not a GC point, as `string_extend`.
+    /// `to << from`, both Strings (`from` may be `to`), and the tag of the result.  Not a GC point,
+    /// as `string_extend`.
     #[inline]
-    pub fn string_append(&mut self, to: Value, from: Value) {
+    pub fn string_append(&mut self, to: Value, from: Value, tag: Tag) {
         let (t, f) = (self.expect(to, Kind::String), self.expect(from, Kind::String));
         let (n, k) = (Self::len_at(t), Self::len_at(f));
         if n + k > block_cap(rd(t + INDEXED_PTR)) * 8 {
-            return self.string_append_growing(to, from);
+            return self.string_append_growing(to, from, tag);
         }
         copy_bytes(rd(f + INDEXED_PTR), rd::<usize>(t + INDEXED_PTR) + n, k);
         wr(t + INDEXED_LEN, Value::from_len(n + k));
+        Self::put_tag(t, tag);
     }
 
     /// `string_append` past the capacity.  Not in it: the call costs the others their registers.
     #[inline(never)]
-    fn string_append_growing(&mut self, to: Value, from: Value) {
+    fn string_append_growing(&mut self, to: Value, from: Value, tag: Tag) {
         let (t, k) = (to.addr(), self.string(from).map_or(0, <[u8]>::len));
         let n = Self::len_at(t);
         self.grow(t, Kind::Bytes, n.div_ceil(8), (n + k).div_ceil(8));
         // (`from`'s block is read after the growth, which moves it if it is `to`'s)
-        self.string_append(to, from);
+        self.string_append(to, from, tag);
     }
 
     /// A String of `class` with `n` bytes, which `fill` gives in order (all of them, or it is
     /// a panic): pieces of the program's and of other Strings of the heap, without a buffer.
     #[inline(always)]
-    pub fn new_string_filled(&mut self, class: ClassId, n: usize, fill: impl FnOnce(&mut Filler)) -> Value {
-        let p = self.new_indexed(class, Kind::String, Kind::Bytes, n.div_ceil(8), n);
+    pub fn new_string_filled(&mut self, class: ClassId, n: usize, tag: Tag, fill: impl FnOnce(&mut Filler)) -> Value {
+        let p = self.new_indexed(class, Kind::String, Kind::Bytes, n.div_ceil(8), n, tag);
         let to: usize = rd(p + INDEXED_PTR);
         let mut f = Filler { heap: self, to, end: to + n };
         fill(&mut f);
@@ -1348,13 +1413,15 @@ impl Heap {
         Value::from_addr(p)
     }
 
-    /// A String of `class` with the bytes `start..end` of String `v`.
+    /// A String of `class` with the bytes `start..end` of String `v`, in its encoding; `chars`: they
+    /// are cut between characters.
     #[inline]
-    pub fn new_string_part(&mut self, class: ClassId, v: Value, start: usize, end: usize) -> Value {
+    pub fn new_string_part(&mut self, class: ClassId, v: Value, start: usize, end: usize, chars: bool) -> Value {
         let f = self.expect(v, Kind::String);
         assert!(start <= end && end <= Self::len_at(f), "the bytes {start}..{end} of a String of {}", Self::len_at(f));
         let n = end - start;
-        let p = self.new_indexed(class, Kind::String, Kind::Bytes, n.div_ceil(8), n);
+        let t = Tag(rd(f + OFF_TAG));
+        let p = self.new_indexed(class, Kind::String, Kind::Bytes, n.div_ceil(8), n, if chars { t.part() } else { t.byte_part() });
         copy_bytes(rd::<usize>(f + INDEXED_PTR) + start, rd(p + INDEXED_PTR), n);
         Value::from_addr(p)
     }
@@ -1363,6 +1430,7 @@ impl Heap {
         let a = self.expect(v, Kind::String);
         if n < Self::len_at(a) {
             self.terminated.remove(&rd(a + INDEXED_PTR));
+            Self::put_tag(a, Tag(rd(a + OFF_TAG)).byte_part());
             wr(a + INDEXED_LEN, Value::from_len(n));
         }
     }
@@ -1370,7 +1438,7 @@ impl Heap {
     pub fn string_dup(&mut self, v: Value) -> Value {
         let a = self.expect(v, Kind::String);
         let len = Self::len_at(a);
-        let p = self.new_indexed(ClassId(rd(a + OFF_CLASS)), Kind::String, Kind::Bytes, len.div_ceil(8), len);
+        let p = self.new_indexed(ClassId(rd(a + OFF_CLASS)), Kind::String, Kind::Bytes, len.div_ceil(8), len, Tag(rd(a + OFF_TAG)));
         copy_words(rd(a + INDEXED_PTR), rd(p + INDEXED_PTR), len.div_ceil(8));
         Value::from_addr(p)
     }
@@ -1521,5 +1589,19 @@ impl Drop for Heap {
         for &p in &self.larges {
             Self::free_large(p);
         }
+    }
+}
+
+/// What the header of the String at `a` says of its bytes is true (docs/encoding.md 1).
+#[cfg(any(debug_assertions, feature = "gc_check"))]
+pub(super) fn check_string(a: usize) {
+    use crate::enc::{CR_ASCII, CR_BROKEN, CR_UNKNOWN};
+    let (t, n) = (Tag(rd(a + OFF_TAG)), rd::<Value>(a + INDEXED_LEN).as_len());
+    assert!(crate::enc::Enc::at(t.enc().index()).is_some(), "a String of the encoding {}", t.enc().index());
+    let cr = t.cr();
+    if cr != CR_UNKNOWN {
+        let b: &[u8] = slice(rd(a + INDEXED_PTR), n);
+        let is = t.enc().scan(b);
+        assert!(is == cr || is == CR_ASCII && cr != CR_BROKEN, "a String of {} said to be {cr:#x} is {is:#x}: {:x?}", t.enc().name(), &b[..n.min(40)]);
     }
 }

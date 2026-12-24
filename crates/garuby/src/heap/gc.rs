@@ -213,7 +213,7 @@ impl Collector {
                     continue;
                 }
                 let h: Header = rd(a);
-                let words = h.words as usize;
+                let mut words = h.words as usize;
                 if h.kind == Kind::Plain as u8 || h.kind == Kind::Env as u8 {
                     self.scan_values(a + OFF_SLOTS, words - HEADER_WORDS, marking);
                 } else if h.kind == Kind::Array as u8 {
@@ -221,6 +221,11 @@ impl Collector {
                 } else if h.kind == Kind::Data as u8 {
                     let d: *mut u8 = rd(a + OFF_SLOTS);
                     crate::cext::trace_data(self, payload(d));
+                } else if h.kind == Kind::String as u8 {
+                    // (nothing to trace; its `words` has the encoding in it)
+                    #[cfg(any(debug_assertions, feature = "gc_check"))]
+                    super::object::check_string(a);
+                    words = INDEXED_BYTES / 8;
                 } else if h.flags & EXTERNAL != 0 {
                     let ops = external_index(h.kind).and_then(|k| self.ops[k]).expect("an external object of no type");
                     (ops.trace)(rd(a + OFF_SLOTS), &mut |v| self.forward(v));

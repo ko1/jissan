@@ -1,0 +1,8 @@
+[[Encoding::CompatibilityError, "incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)", "éa1", [255, 98]], [Encoding::CompatibilityError, "incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)", "éa2", [255, 98]]]
+"éaz"
+"\xFFbz"
+["éaz", "\xFFbz"]
+"incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)"
+"incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)"
+"incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)"
+"incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)"

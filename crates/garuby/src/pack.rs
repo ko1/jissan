@@ -1,9 +1,10 @@
-//! `Array#pack` (CRuby's pack.c, `pack_pack`).  `String#unpack` is in Ruby (pack.rb).  Strings
-//! carry no encoding yet, so every result is a byte String.
+//! `Array#pack` (CRuby's pack.c, `pack_pack`).  `String#unpack` is in Ruby (pack.rb).  The result is
+//! US-ASCII, UTF-8 or BINARY by the directives (`enc_info`).
 //!
 //! The elements are read from the receiver again after every conversion (`to_int`, `to_str`,
 //! `to_f`, `to_s` are calls); the bytes made so far are Rust's.
 
+use crate::enc::{CR_UNKNOWN, Enc, Str, Tag};
 use crate::bigint::BigInt;
 use crate::builtins::{check_funcall_arg, keyword_arg, keyword_args, operand_name, str_bytes_at, string_inspect, to_int_arg, to_s};
 use crate::value::{ClassId, Value};
@@ -23,23 +24,28 @@ fn pack(vm: &mut Vm, a: Args) -> Result {
     let fmt = str_bytes_at(vm, &a, 0)?;
     let buffer = keyword_arg(vm, &a, "buffer");
     if buffer == Value::NIL {
-        let mut p = Pack { a, buffered: false, fmt: &fmt, at: 0, idx: 0, out: Vec::new(), base: 0 };
+        let mut p = Pack { a, buffered: false, fmt: &fmt, at: 0, idx: 0, out: Vec::new(), base: 0, enc: Enc::US_ASCII };
         p.run(vm)?;
-        let out = p.out;
-        return Ok(vm.new_string(out));
+        let (out, e) = (p.out, p.enc);
+        return Ok(vm.new_str(out, e));
     }
     let Some(b) = vm.string_bytes(buffer) else {
         return err(ClassId::TYPE_ERROR, format!("buffer must be String, not {}", vm.class_name(vm.real_class(vm.class_of(buffer)))));
     };
     let out = b.to_vec();
     vm.check_frozen(buffer)?;
-    let mut p = Pack { a, buffered: true, fmt: &fmt, at: 0, idx: 0, base: out.len(), out };
+    let mut p = Pack { a, buffered: true, fmt: &fmt, at: 0, idx: 0, base: out.len(), out, enc: Enc::US_ASCII };
     let r = p.run(vm);
     // (what an exception leaves of it is there too, as in CRuby)
+    let e = p.enc;
     let (out, buffer) = (p.out, keyword_arg(vm, &a, "buffer"));
     if vm.string_bytes(buffer) != Some(&out[..]) {
         vm.check_frozen(buffer)?;
         vm.with_string(buffer, |s| s.set(out));
+    }
+    match e {
+        Enc::BINARY => {}
+        e => vm.heap.set_tag(buffer, Tag::new(e, CR_UNKNOWN)),
     }
     r?;
     Ok(buffer)
@@ -56,6 +62,8 @@ struct Pack<'f> {
     out: Vec<u8>,
     /// The bytes the buffer had.
     base: usize,
+    /// What the directives so far make of the result: US-ASCII, UTF-8 (`U` first) or BINARY.
+    enc: Enc,
 }
 
 fn too_few<T>() -> Result<T> { err(ClassId::ARGUMENT_ERROR, "too few arguments") }
@@ -155,7 +163,7 @@ impl Pack<'_> {
                     c => c.to_string(),
                 })
                 .collect(),
-            _ => string_inspect(self.fmt),
+            _ => string_inspect(Str { b: self.fmt, tag: Tag::UTF8 }, Enc::UTF8),
         };
         err(ClassId::ARGUMENT_ERROR, format!("unknown {what} directive '{t}' in '{fmt}'"))
     }
@@ -213,6 +221,7 @@ impl Pack<'_> {
                 }
                 b'x' | b'@' if self.peek() == Some(b'!') => {
                     self.at += 1;
+                    self.enc = Enc::BINARY;
                     let align = self.alignment()?;
                     let from = if t == b'@' { 0 } else { self.base as i64 };
                     let past = (self.out.len() as i64 - from).rem_euclid(align);
@@ -221,6 +230,11 @@ impl Pack<'_> {
                 }
                 _ => {}
             }
+            self.enc = match (t, self.enc) {
+                (b'U', Enc::US_ASCII) => Enc::UTF8,
+                (b'U' | b'm' | b'M' | b'u', e) => e,
+                _ => Enc::BINARY,
+            };
             let (native, big) = self.modifiers(t)?;
             let mut star = false;
             let len = match self.peek() {
