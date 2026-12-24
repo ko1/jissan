@@ -64,7 +64,7 @@ compared with CRuby's.
 
 These are the thirteen programs the work was aimed at, not a sample of Ruby programs.  With
 `--jit` garuby is slower than monoruby on Optcarrot only.  garuby does less than the others: it
-has no threads, handles no signals and has one encoding for every String.  Polling for
+has no threads and handles no signals (and these numbers are from before Strings had an encoding).  Polling for
 interrupts at loop ends, being added now, costs 0 to 9 % of the cycles on these programs, about
 0.6 % on Optcarrot (`~/ruby/src/trials/2026-12-24-garuby-interrupt-check/`); the rest is not
 measured.  Without `--jit`, garuby is slower than CRuby's interpreter on binary_trees.  Method,
@@ -114,7 +114,10 @@ is listed below.
   `optparse`, ...)
 * [Optcarrot](https://github.com/mame/optcarrot) unmodified (checksum 59662)
 
-Not there: encodings other than UTF-8 per String (`force_encoding`, `encode`), refinements,
+Strings have an encoding ([docs/encoding.md](docs/encoding.md)): all of CRuby's by name, conversion
+between UTF-8/16/32, US-ASCII, BINARY, ISO-8859-1 and Windows-1252 only.
+
+Not there: `Encoding::Converter` and the other conversions (EUC-JP, Shift_JIS, ...), refinements,
 Thread (beyond a stub), Ractor, Marshal, `ObjectSpace.each_object`, `TracePoint`, `autoload`, C
 extensions (so `json`, `date`, `ripper`, ...).  The Regexp engine is a stand-in (no look-behind,
 for one).  Builtins are added only as needed; what is known to be missing or different is in

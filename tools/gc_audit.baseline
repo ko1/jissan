@@ -179,7 +179,7 @@
 1 builtins.rs caller: `r` new_string
 1 builtins.rs case_bang: `s` set
 1 builtins.rs check_funcall: `call` call
-1 builtins.rs check_funcall: `recv` (param impl Fn(&Vm) -> Value) -> 3530 send -> use 3531
+1 builtins.rs check_funcall: `recv` (param impl Fn(&Vm) -> Value) -> 3545 send -> use 3546
 1 builtins.rs class_method_visibility: `meta` set_visibility
 1 builtins.rs classes: `class` new_array
 1 builtins.rs classes: `inherit` load_ext_for
@@ -317,9 +317,13 @@
 1 builtins.rs redirected: `v` make_methods
 1 builtins.rs ruby_constants: `name` new_text
 1 builtins.rs set_argv: `argv` new_external_string
+1 builtins.rs string: `a0` num2long
 1 builtins.rs string: `all` str_value_at
+1 builtins.rs string: `b` int_at_value
 1 builtins.rs string: `e` to_enc
+1 builtins.rs string: `excl` int_at_value
 1 builtins.rs string: `kind` case_map
+1 builtins.rs string: `len_of` num2long
 1 builtins.rs string: `name` case_map
 1 builtins.rs string: `nil_ok` call
 1 builtins.rs string: `o` enc_check
@@ -528,12 +532,13 @@
 1 random.rs random_rand: `v` real
 1 random.rs sample_indexes: `perm` limited
 1 random.rs shuffle_swaps: `i` limited
-1 regexp_stub.rs define: `md` new_regexp
-1 regexp_stub.rs define: `meta` new_regexp
-1 regexp_stub.rs define: `re` new_regexp
-1 regexp_stub.rs define: `re` prepare
-1 regexp_stub.rs define: `s` prepare
+1 regexp_stub.rs define: `md` dynamic_source
+1 regexp_stub.rs define: `meta` dynamic_source
+1 regexp_stub.rs define: `re` dynamic_source
+2 regexp_stub.rs define: `re` prepare
+2 regexp_stub.rs define: `s` prepare
 1 regexp_stub.rs define: `string` do_match
+1 regexp_stub.rs define: `x` dynamic_source
 1 regexp_stub.rs define_sub: `string` sub_gsub
 1 regexp_stub.rs do_match: `start` new_external
 1 regexp_stub.rs emit: `split` emit
@@ -580,6 +585,9 @@
 1 regexp_stub.rs sub_gsub: `rep` own_arg
 1 regexp_stub.rs sub_gsub: `s` incompatible
 1 regexp_stub.rs sub_gsub: `st` incompatible
+1 regexp_stub.rs union: `fixed` with_item
+1 regexp_stub.rs union: `item` new_regexp
+1 regexp_stub.rs union: `n` new_regexp
 1 require.rs def_rbconfig_paths: `ary` new_string
 1 require.rs def_rbconfig_paths: `root` new_string
 1 require.rs define: `features` set_global
@@ -617,9 +625,12 @@
 1 strings.rs lines: `sep` check_recv
 1 strings.rs natives: `bad` check_recv
 1 strings.rs natives: `e` check_recv
+1 strings.rs natives: `e` num2long
+1 strings.rs natives: `i` str_value_at
+1 strings.rs natives: `n` str_value_at
 2 strings.rs natives: `p` check_recv
 2 strings.rs natives: `r` enc_check
-1 strings.rs natives: `string` find
+1 strings.rs natives: `string` num2long
 1 strings.rs pad: `e` check_recv
 1 strings.rs pad: `f` check_recv
 1 strings.rs pad: `own_enc` own_arg
