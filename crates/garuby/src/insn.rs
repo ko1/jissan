@@ -56,7 +56,7 @@ struct Interner {
 
 static SYMS: LazyLock<Mutex<Interner>> = LazyLock::new(|| {
     let mut t = Interner::default();
-    for (i, name) in BinaryOp::ALL.iter().map(|op| op.method()).chain(["!", "[]=", "size", "length", "to_s", "block_given?", "initialize", "@__alloc_like", "new", "initialize_dup", "initialize_copy"]).enumerate() {
+    for (i, name) in BinaryOp::ALL.iter().map(|op| op.method()).chain(["!", "[]=", "size", "length", "to_s", "<=>", "block_given?", "initialize", "@__alloc_like", "new", "initialize_dup", "initialize_copy"]).enumerate() {
         t.ids.insert(name.to_string(), i as u32);
         t.names.push(name.to_string());
     }
@@ -103,17 +103,19 @@ pub const ASET: Sym = Sym(BinaryOp::ALL.len() as u32 + 1);
 pub const SIZE: Sym = Sym(BinaryOp::ALL.len() as u32 + 2);
 pub const LENGTH: Sym = Sym(BinaryOp::ALL.len() as u32 + 3);
 pub const TO_S: Sym = Sym(BinaryOp::ALL.len() as u32 + 4);
-/// `block_given?`, interned after `to_s`.
-pub const BLOCK_GIVEN: Sym = Sym(BinaryOp::ALL.len() as u32 + 5);
+/// `<=>` (not an instruction: `Range#cover?` and the sorts ask whether Integer's and String's is the builtin), interned after `to_s`.
+pub const CMP: Sym = Sym(BinaryOp::ALL.len() as u32 + 5);
+/// `block_given?`, interned after `<=>`.
+pub const BLOCK_GIVEN: Sym = Sym(BinaryOp::ALL.len() as u32 + 6);
 /// `initialize` (`Class#new`), interned after `block_given?`.
-pub const INITIALIZE: Sym = Sym(BinaryOp::ALL.len() as u32 + 6);
+pub const INITIALIZE: Sym = Sym(BinaryOp::ALL.len() as u32 + 7);
 /// `@__alloc_like` (`builtins::dup_class`), interned after `initialize`.
-pub const ALLOC_LIKE: Sym = Sym(BinaryOp::ALL.len() as u32 + 7);
+pub const ALLOC_LIKE: Sym = Sym(BinaryOp::ALL.len() as u32 + 8);
 /// `new`, interned after `@__alloc_like`.
-pub const NEW: Sym = Sym(BinaryOp::ALL.len() as u32 + 8);
+pub const NEW: Sym = Sym(BinaryOp::ALL.len() as u32 + 9);
 /// `initialize_dup` and `initialize_copy` (`Kernel#dup`), interned after `new`.
-pub const INITIALIZE_DUP: Sym = Sym(BinaryOp::ALL.len() as u32 + 9);
-pub const INITIALIZE_COPY: Sym = Sym(BinaryOp::ALL.len() as u32 + 10);
+pub const INITIALIZE_DUP: Sym = Sym(BinaryOp::ALL.len() as u32 + 10);
+pub const INITIALIZE_COPY: Sym = Sym(BinaryOp::ALL.len() as u32 + 11);
 
 /// The binary operators with an instruction of their own.  The names are YARV's (`opt_plus`, ...):
 /// the name of the symbol, since what it does depends on the receiver.

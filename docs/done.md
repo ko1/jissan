@@ -9,6 +9,13 @@
 - [x] `[P2][M]` 要旨: 関門の make test の比較を、合計の行数でなく file ごとにする（koruby の `ab_cmp.rb`）。いまは、増えた PASS が減った PASS を隠す。
 - [x] tests/rb の 3 本（`fiber_builtin`・`stdio_lazy`・`stringio`）の `.expected` を今の CRuby に合わせ、garuby の誤り 2 件は todo と rubyharness の `t/hand` に分けた。流し直す `tools/rb_expected_check.rb` と段 `rbexp`
 
+## 2026-12-24 sem-2（言語の意味、照合先 CRuby master）
+
+- [x] `[P2]` `Object` に include / prepend した module の定数が module の中・`A::K`・`const_get`・`const_defined?`・`const_source_location` から見えない: 検索を `const_owner_from` 1 つにした（JIT の `lookup_const_now` も通る）。tests/rb/const_object_mixin.rb
+- [x] `[P3]` Integer の Range の `===` / `cover?`、sort が再定義した `Integer#<=>` / `String#<=>` を呼ばない（`<=>` を `redefined` の演算に、`BOP_CMP`）。`cover?(range)` が false を返す誤り。tests/rb/range_eqq_cmp.rb
+- [x] `[P3]` `extend` 済みの module に後から `prepend` / `include` すると singleton の `ancestors` が足りない・順番が違う（superclass を見ない、後の prepend が先）。tests/rb/mixin_propagate.rb
+- [x] `[P2]` rubyharness `garuby_*_1224` の (2) `Integer#divmod(±Infinity)`、(5) `Proc#clone(freeze:)`、(6) Float の幅・index が RangeError、Struct#select が `each` を呼ぶ。`Module#name` が singleton class で nil。tests/rb/numeric_args_edges.rb、singleton_name.rb
+
 ## 2026-12-23 sem-1（正しさの `[P1]`）
 
 - [x] `[P1]` `String#split` に Regexp を渡せない: limit・block・捕捉・空の match・`//`・`/ /`。あわせて `start_with?(/re/)`（複数の引数も）、`squeeze` の型、`^` が最後の改行の後に合う誤り、`$~ = m` の後の match が見えない誤り（tests/rb/split_regexp.rb）
