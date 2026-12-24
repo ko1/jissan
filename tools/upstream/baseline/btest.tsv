@@ -1,0 +1,38 @@
+# btest of CRuby 97ba7325bcedeb0cf79703a3cc3b34d60e2725f5 (oracle 97ba7325bc), garuby 7083a45 (the binary of the tree), 2026-12-23
+# runs: 3; pass = examples - failures - errors, -1 = no count
+# file	tests	failed	pass_min	pass_max
+attr	3	1	2	2
+autoload	8	7	1	1
+block	58	2	56	56
+class	48	0	48	48
+constant_cache	10	4	6	6
+env	2	0	2	2
+eval	49	6	43	43
+exception	34	3	31	31
+fiber	7	1	6	6
+finalizer	2	1	1	1
+flip	1	1	0	0
+flow	65	9	56	56
+fork	5	4	1	1
+gc	3	0	3	3
+insns	391	198	193	193
+io	18	3	15	15
+jump	29	1	28	28
+literal	205	1	204	204
+literal_suffix	48	0	48	48
+load	2	1	1	1
+marshal	1	0	1	1
+massign	35	2	33	33
+method	253	1	252	252
+objectspace	4	0	4	4
+proc	37	4	33	33
+ractor	247	241	6	6
+ractor_nt_switch	31	31	0	0
+string	1	0	1	1
+struct	1	0	1	1
+syntax	164	12	152	152
+thread	57	39	18	18
+yjit	422	69	353	353
+yjit_30k_ifelse	1	0	1	1
+yjit_30k_methods	1	0	1	1
+yjit_rust_port	38	7	31	31

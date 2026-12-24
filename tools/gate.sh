@@ -11,6 +11,9 @@
 #   --seeds A-B      jitfuzz: these seeds (default 1 + 200 for quick, + 1000 for the others)
 #   --only S[,S..]   only these stages;  --list: the stages of the level, and nothing else
 #   --harness DIR    default ~/ruby/rubyharness (cloned to DIR/harness)
+# Levels: quick | jit | gc | full | lang (a change to the compiler or a builtin: + CRuby's own tests, tests/rb's
+# expected values).  `spec`, `btest`, `spec-jit` (full and lang) compare ruby/spec and bootstraptest per file with
+# tools/upstream/baseline/; to raise the baseline after an improvement the stage prints the command.
 # Exit status 0: every stage passed.  The last line is always `GATE-END rc=..`.
 set -uo pipefail
 T=$(cd "$(dirname "$0")/.." && pwd)
@@ -18,20 +21,21 @@ D='' OLD='' NEW='' CAT='' SEEDS='' ONLY='' LIST='' LEVEL='' H=$HOME/ruby/rubyhar
 RUBY=${RUBY:-$HOME/ruby/install/master/bin/ruby}
 OPTCARROT=${OPTCARROT:-$HOME/ruby/var/ruby-bench/benchmarks/optcarrot}
 JOBS=${JOBS:-2}
-usage() { sed -n '2,17p' "$0" >&2; echo "GATE-END rc=2"; exit 2; }
+usage() { sed -n '2,20p' "$0" >&2; echo "GATE-END rc=2"; exit 2; }
 while [ $# -gt 0 ]; do
   case $1 in
     --dir) D=${2:?}; shift 2;; --old) OLD=$(realpath "${2:?}"); shift 2;; --new) NEW=$(realpath "${2:?}"); shift 2;;
     --cat) CAT=${2:?}; shift 2;; --seeds) SEEDS=${2:?}; shift 2;; --only) ONLY=${2:?}; shift 2;;
     --harness) H=${2:?}; shift 2;; --list) LIST=1; shift;;
-    quick|jit|gc|full) LEVEL=$1; shift;; *) usage;;
+    quick|jit|gc|full|lang) LEVEL=$1; shift;; *) usage;;
   esac
 done
 case $LEVEL in
   quick) STAGES="static build cargo checksum mt-plain mt-jit30 fuzz";;
   jit)   STAGES="static build cargo checksum rbcheck mt-plain mt-jit1 mt-jit30 mt-exit mt-jitnoopt fuzz";;
   gc)    STAGES="static build cargo checksum gcbuild gcmodes mt-plain mt-stress mt-jitstress fuzz";;
-  full)  STAGES="static build cargo checksum rbcheck gcbuild gcmodes mt-plain mt-jit1 mt-jit30 mt-exit mt-jitnoopt mt-noopt mt-stress mt-jitstress fuzz";;
+  full)  STAGES="static build cargo checksum rbcheck gcbuild gcmodes mt-plain mt-jit1 mt-jit30 mt-exit mt-jitnoopt mt-noopt mt-stress mt-jitstress spec btest spec-jit rbexp fuzz";;
+  lang)  STAGES="static build cargo checksum mt-plain mt-noopt spec btest rbexp fuzz";;
   *) usage;;
 esac
 # quick runs rubyharness only for a --cat
@@ -155,7 +159,7 @@ mt() {
   local name=$1 to=$2 skip=$T/tools/$3 b f rc=0 line='' ran; shift 3
   for b in ${OLD:+old} new; do
     f=$D/out/mt-$name-$b
-    rm -rf "${f:?}.panics"; mkdir -p "$f.panics"
+    rm -rf "${f:?}.panics" "${f:?}.panics.log" "${f:?}.panics.err"; mkdir -p "$f.panics"
     (cd "$D/cwd" && nice -n 5 timeout -s KILL 10800 "$RUBY" "$D/harness/tools/run_specs.rb" --jobs "$JOBS" --timeout "$to" --skip-list "$skip" \
       --pattern "$CAT*.rb" --interp "env $* $D/panic_log.sh $f.panics $D/garuby-$b" --diff "$RUBY" --dir "$D/harness/t") > "$f.txt" 2> "$f.err"
     ran=$?
@@ -180,22 +184,31 @@ mt_judge() {
   [ "$x" = 0 ] || { echo " $x programs panic only with new ($n.panics)" >> "$D/tmp/judge"; r=1; }
   if [ -n "$OLD" ]; then
     pn=$(awk '/^TOTAL/ {print $2}' "$n.txt"); po=$(awk '/^TOTAL/ {print $2}' "$o.txt")
-    # the same binary differs by a few lines from run to run
-    [ $((po - pn)) -le "${PASS_SLACK:-10}" ] || { echo " PASS fell by $((po - pn))" >> "$D/tmp/judge"; r=1; }
-    [ "$pn" -ge "$po" ] || echo " (PASS $((pn - po)))" >> "$D/tmp/judge"
+    # line by line (tools/mt_cmp.rb): one line PASS -> FAIL is a failure; the totals are only shown
+    ruby "$T/tools/mt_cmp.rb" --old "$o.panics.log" --new "$n.panics.log" --harness "$D/harness" --flaky "$T/tools/mt-flaky.list" --cache "$D/refs" > "$n.cmp.txt" 2>&1 || r=1
+    echo " [PASS $po -> $pn] $(head -1 "$n.cmp.txt" | cut -c1-200)" >> "$D/tmp/judge"
+    grep -E '^(REGRESSED|NEWSTOP)' "$n.cmp.txt" | head -5 | sed 's/^/ /' >> "$D/tmp/judge"
+    grep -q '^MTCMP' "$n.cmp.txt" || { echo " mt_cmp.rb did not finish (out/mt-$1-new.cmp.txt)" >> "$D/tmp/judge"; r=1; }
   fi
   return $r
 }
 # run_specs.rb counts a Rust panic (status 101) as lines that differ, and shows no stderr: note them here
 cat > "$D/panic_log.sh" <<'EOS'
 #!/bin/bash
-# panic_log.sh LOGDIR GARUBY FILE..: runs GARUBY; a program that panics is copied to LOGDIR/<md5>.rb
+# panic_log.sh LOGDIR GARUBY FILE..: runs GARUBY; a program that panics is copied to LOGDIR/<md5>.rb.  For tools/mt_cmp.rb it
+# also keeps, in LOGDIR.log, the stdout (out/<md5>.o) and "exit-status uncaught-exception panic" (rc/<md5>) of every program.
 L=$1; shift
+f=${@: -1}
+m=$(md5sum < "$f" | cut -c1-12)
+mkdir -p "$L.log/out" "$L.log/rc"
 e=$(mktemp)
-"$@" 2> "$e"; rc=$?
+"$@" 2> "$e" | tee "$L.log/out/$m.o"; rc=${PIPESTATUS[0]}
+exc=0; pan=0
+grep -aqE ':[0-9]+:in .*\([A-Z][A-Za-z:]*\)$' "$e" && exc=1
 if grep -aq 'panicked at' "$e"; then
-  m=$(md5sum < "${@: -1}" | cut -c1-12); cp "${@: -1}" "$L/$m.rb"; mkdir -p "$L.err"; cp "$e" "$L.err/$m.txt"
+  pan=1; cp "$f" "$L/$m.rb"; mkdir -p "$L.err"; cp "$e" "$L.err/$m.txt"
 fi
+echo "$rc $exc $pan" > "$L.log/rc/$m"
 cat "$e" >&2; rm -f "$e"; exit $rc
 EOS
 chmod +x "$D/panic_log.sh"
@@ -207,6 +220,42 @@ st_mt-exit()      { mt exit 15 known-hangs.list GARUBY_JIT=1 GARUBY_JIT_THRESHOL
 st_mt-jitnoopt()  { mt jitnoopt 15 known-hangs.list GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1 GARUBY_NO_OPT=1; }
 st_mt-stress()    { mt stress 120 known-hangs-stress.list GARUBY_GC_STRESS=1 GARUBY_GC_QUIET=1; }
 st_mt-jitstress() { mt jitstress 120 known-hangs-stress.list GARUBY_GC_STRESS=1 GARUBY_GC_QUIET=1 GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1; }
+# CRuby's own tests (tools/upstream): per file against tools/upstream/baseline/<kind>.tsv, which says the CRuby revision its
+# sources are of; run.rb takes the sources of that revision, so a CRuby of another day does not move them.
+# up KIND [JIT-THRESHOLD]: a file with fewer passing examples than the baseline (or none counted) fails; the worse ones
+# are run again alone once (a time limit that load moved).  Better ones are listed with the command that raises the baseline.
+up() {
+  local kind=$1 thr=${2:-} up=$T/tools/upstream base rev o x rc names=()
+  base=$up/baseline/$kind.tsv
+  [ -f "$base" ] || { echo "no baseline $base"; return 1; }
+  rev=$(sed -n '1s/.*CRuby \([0-9a-f]\{40\}\).*/\1/p' "$base")
+  [ -n "$rev" ] || { echo "no revision in the head of $base"; return 1; }
+  o=$D/out/up-$kind${thr:+-jit$thr}
+  rm -rf "${o:?}" "${o:?}-retry"
+  ruby "$up/run.rb" --garuby "$G" --out "$o" --rev "$rev" --jobs "$JOBS" ${thr:+--jit-threshold "$thr"} "$kind" > "$o.txt" 2>&1
+  [ -s "$o/$kind.tsv" ] || { echo "run.rb gave no $kind.tsv (out/up-$kind.txt): $(tail -c 200 "$o.txt" | tr '\n' ' ')"; return 1; }
+  ruby "$up/baseline.rb" check "$base" "$o/$kind.tsv" > "$o.cmp" 2>&1; rc=$?
+  if [ $rc = 1 ]; then
+    mapfile -t names < <(sed -n 's/^WORSE  \([^:]*\): .*/\1/p' "$o.cmp")
+    ruby "$up/run.rb" --garuby "$G" --out "$o-retry" --rev "$rev" --jobs 1 ${thr:+--jit-threshold "$thr"} "$kind" "${names[@]}" > "$o-retry.txt" 2>&1
+    ruby "$up/baseline.rb" check "$base" "$o/$kind.tsv" "$o-retry/$kind.tsv" > "$o.cmp" 2>&1; rc=$?
+  fi
+  x=$(head -1 "$o.cmp")
+  echo "sources of CRuby ${rev:0:10} (baseline's; oracle now $("$RUBY" -e 'print RUBY_REVISION[0, 10]')): $x"
+  grep -E '^(WORSE|REVISION)' "$o.cmp" | head -8 | sed 's/^/ /'
+  grep -E '^to raise' "$o.cmp"
+  [ $rc = 0 ]
+}
+st_spec()     { up spec; }
+st_btest()    { up btest; }
+st_spec-jit() { up spec 30; }
+# tests/rb's .expected against the oracle of today
+st_rbexp() {
+  local x
+  x=$(ruby "$T/tools/rb_expected_check.rb" --dir "$D/out/rbexp" --jobs "$JOBS" | tail -4)
+  echo "$x" | head -3 | tr '\n' ' '
+  echo "$x" | grep -q 'RBEXP-END rc=0'
+}
 st_fuzz() {
   local a b o=$D/out/fuzz rc x
   a=${SEEDS%-*} b=${SEEDS#*-}
@@ -222,7 +271,7 @@ R=$D/results.tsv; touch "$R"; RC=0
 for s in $STAGES; do
   d=$D/done/$s; [ $s = fuzz ] && d=$d-$SEEDS   # quick's seeds do not stand for jit's
   if [ -f "$d" ]; then echo "-- $s: passed before"; continue; fi
-  case $s in checksum|rbcheck|gcmodes|mt-*|fuzz) [ -x "$G" ] || { echo "-- $s: no garuby-new (stage build)"; printf '%s\tFAIL\t0\tno garuby-new\n' "$s" >> "$R"; RC=1; continue; };; esac
+  case $s in checksum|rbcheck|gcmodes|mt-*|spec|btest|spec-jit|fuzz) [ -x "$G" ] || { echo "-- $s: no garuby-new (stage build)"; printf '%s\tFAIL\t0\tno garuby-new\n' "$s" >> "$R"; RC=1; continue; };; esac
   echo "-- $s ($(date +%H:%M:%S))"
   t0=$SECONDS
   msg=$("st_$s"); rc=$?
