@@ -25,7 +25,8 @@ mod.rs: Regexp・MatchData・`$~`・String の sub / gsub / scan / split。regex
 ```
 
 - 1 つの Regexp は encoding ごとの program を持つ（CRuby の `rb_reg_prepare_re` と同じ。`/\w/i` は ASCII の String には ASCII の program、`"é"` には UTF-8 の program）。
-- literal は評価のたびに作らず、1 つの frozen な object。compiler が `$re#N` という隠れた global を読む命令を出し、最初に読んだとき（`Vm::global_miss`）に作る。誤りは compile のときに SyntaxError。
+- literal は評価のたびに作らず、1 つの frozen な object。compiler はパターンを単位（`Unit.regexps`）の表に置いて `get_regexp` を出し、VM が最初の評価で作って `Vm::regexps`（GC の root）に置く。誤りは compile のときに SyntaxError、警告は CRuby と同じ行に出す。
+- 式展開のある literal は断片の配列を `Regexp.__dynamic` に渡す（program は source と flag で cache する）。`/o` は隠れた global に 1 度だけ。`if /re/` は `/re/ =~ $_`。
 
 ## 3. 照合器
 
@@ -43,3 +44,13 @@ mod.rs: Regexp・MatchData・`$~`・String の sub / gsub / scan / split。regex
 
 - `tools/refuzz`: seed ごとに乱数の正規表現と文字列を作り、CRuby と比べる（位置・捕捉・`match?`・`scan`・`gsub`・`rindex`・`split`・`start_with?`・`linear_time?`・エラーの文面）。
 - railsbench の 1,078 個（`~/ruby/src/trials/2026-12-24-garuby-rails-gap/tables/regexps.txt`）を 19 個ずつの文字列で比べる。
+- `GARUBY_RE_MEMO=1`: 失敗の記録を最初の失敗から使う。記録の誤りは、普段は長い照合でしか出ないので、refuzz と tests/rb をこれでも流す（関門の段 `refuzz`）。
+- jitfuzz の `regexp_mix`: 機械語・GC・例外の handler の周りの照合（`$~`・`$1`・literal・`/o`）。
+
+## 5. 残っている CRuby との違い
+
+- EUC-JP・Shift_JIS のパターンの `\p{Greek}` などの文字集合（表が UTF-8 のものだけ）。ISO-8859-* の非 ASCII の文字の大小と `\w`。
+- `Regexp.allocate.inspect` の形。照合の途中の String を変えても「temporarily locked」にならない（handler が動くときは写しの上で続けるので、壊れはしない）。
+- frozen でない String に照合したとき、MatchData は本文を写す（CRuby は共有する）。長い String への `=~` を繰り返すと、その分だけ遅い。
+- prism でなく自前の compiler が見つけた SyntaxError に、CRuby の source の抜き書きが付かない。
+- CRuby の誤りと見て合わせなかったもの 2 件: 回数つきの繰り返しの中の群が始まりより前で終わる、照合があるのに nil（`~/ruby/src/trials/2026-11-24-cruby-oddities/` の add84・add85）。

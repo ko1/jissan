@@ -31,7 +31,10 @@ So every way to run without end passes a check: a cycle in a program has a loop,
 a frame that Rust runs.  (Calls nested deeper and deeper end by themselves, at 10,000 frames.)  tests/run.rs `signals_end_recursions` has 41 ways
 for a method to call itself; the first version missed 14 of them, the second 4 that return by exceptions and `send(:name)` to an object.
 
-**Not checked**, and CRuby does see a signal there: inside one Regexp match and inside one operation on
+A Regexp match looks every 4,096 failures (docs/regexp.md 3): the matcher stops, the VM copies the text and
+runs the handler, and the match goes on.
+
+**Not checked**, and CRuby does see a signal there: inside one operation on
 a very large Bignum (CRuby looks at them now and then).  Not checked in either: `sort` without a block,
 `pack` and the like.  All of them end by themselves; until then the signal waits, and it is not lost.
 

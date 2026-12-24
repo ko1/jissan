@@ -907,3 +907,6 @@ puts [1,2].sum
 - [x] `inspect` の制御文字（`"\x03"` #=> `"\u0003"`）（enc-1 2026-12-24）。
 - [x] refinement（ref-1 2026-12-24、user「あと refinement とかの対応かなあ」）: `refine`・`using`・`import_methods`・`Refinement`・`Proc#refined`・`Module.used_modules` ほか。設計は docs/refinements.md。使わないコードは 1 命令も変えない（refined の send は inline cache を埋めず、遅い道で scope の集合から探す）。CRuby の test_refinement.rb は 206 本中 201、切り出した別 process の 123 本中 114。
 - [x] 同じモジュールが祖先に 2 回ある形の `super`（ref-1 2026-12-24）: lambda・`define_method`・`instance_exec` の中、終わった method の Proc、`Method#call`。どの出現かを、それを持つ class で持つ（docs/refinements.md 3 章）。
+- [x] 本物の正規表現（re-1 2026-12-24、rails 束 3、docs/regexp.md）: Onigmo の Ruby の構文を全部、自前の照合器で（`unsafe` と外の依存なし）。railsbench の 1,078 個が CRuby と同じ。step の上限は無く、爆発する形は失敗を覚えて抜ける。「いつ作るか」の問いの答えでもある。
+- [x] Regexp の literal は 1 つの frozen な object、`Regexp.new` の再定義はリテラルに効かない、`/a{5,4}/` は CRuby と同じ、`if /re/` は `$_` と照合（re-1 2026-12-24）。
+- [x] Regexp が `to_str` を呼ぶ、`Regexp.allocate`、`Regexp#dup`（re-1 2026-12-24）。

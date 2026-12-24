@@ -1462,6 +1462,32 @@ impl<'a> Compiler<'a> {
         cx.reraise(exc);
     }
 
+    /// A Regexp literal, also the one of `if /re/`.
+    fn regexp(&mut self, cx: &mut Cx<'a>, n: &'a Node) -> Result<Value> {
+        match &n.kind {
+            Kind::RegularExpressionNode { unescaped } | Kind::MatchLastLineNode { unescaped } => {
+                self.regexp_lit(cx, n, unescaped)
+            }
+            // `/#{x}/o`: made once, then a hidden global has it.
+            Kind::InterpolatedRegularExpressionNode { parts } | Kind::InterpolatedMatchLastLineNode { parts } if n.flags & pa::REGULAR_EXPRESSION_FLAGS_ONCE != 0 => {
+                let name = intern(&format!("$re_once#{}_{}", self.file, n.loc.start));
+                let done = cx.ins(|d| Insn::GetGlobal(d, name));
+                let (make, join) = (cx.b.new_block(), cx.b.new_block());
+                cx.b.branch(done, join, make);
+                cx.b.seal(make);
+                cx.b.switch_to(make);
+                let r = self.interpolated_regexp(cx, parts, n.flags)?;
+                cx.push(Insn::SetGlobal(name, r));
+                cx.b.jump(join);
+                cx.b.seal(join);
+                cx.b.switch_to(join);
+                Ok(cx.ins(|d| Insn::GetGlobal(d, name)))
+            }
+            Kind::InterpolatedRegularExpressionNode { parts } | Kind::InterpolatedMatchLastLineNode { parts } => self.interpolated_regexp(cx, parts, n.flags),
+            k => self.unsupported(n, pa::kind_name(k)),
+        }
+    }
+
     /// A Regexp literal without interpolations: checked here, made when it is first evaluated.
     fn regexp_lit(&mut self, cx: &mut Cx, n: &Node, src: &[u8]) -> Result<Value> {
         let enc = self.regexp_enc(n.flags);
@@ -2113,25 +2139,13 @@ impl<'a> Compiler<'a> {
                 let s = self.interpolation(cx, parts)?;
                 Ok(self.send_fc(cx, cx.self_v, intern("`"), &[s], true))
             }
-            Kind::RegularExpressionNode { unescaped } => {
-                self.regexp_lit(cx, n, unescaped)
+            Kind::RegularExpressionNode { .. } | Kind::InterpolatedRegularExpressionNode { .. } => self.regexp(cx, n),
+            // `if /re/` is `/re/ =~ $_`
+            Kind::MatchLastLineNode { .. } | Kind::InterpolatedMatchLastLineNode { .. } => {
+                let re = self.regexp(cx, n)?;
+                let line = cx.ins(|d| Insn::GetGlobal(d, intern("$_")));
+                Ok(self.send(cx, re, intern("=~"), &[line], false, false, BlockArg::None))
             }
-            // `/#{x}/o`: made once, then a hidden global has it.
-            Kind::InterpolatedRegularExpressionNode { parts } if n.flags & pa::REGULAR_EXPRESSION_FLAGS_ONCE != 0 => {
-                let name = intern(&format!("$re_once#{}_{}", self.file, n.loc.start));
-                let done = cx.ins(|d| Insn::GetGlobal(d, name));
-                let (make, join) = (cx.b.new_block(), cx.b.new_block());
-                cx.b.branch(done, join, make);
-                cx.b.seal(make);
-                cx.b.switch_to(make);
-                let r = self.interpolated_regexp(cx, parts, n.flags)?;
-                cx.push(Insn::SetGlobal(name, r));
-                cx.b.jump(join);
-                cx.b.seal(join);
-                cx.b.switch_to(join);
-                Ok(cx.ins(|d| Insn::GetGlobal(d, name)))
-            }
-            Kind::InterpolatedRegularExpressionNode { parts } => self.interpolated_regexp(cx, parts, n.flags),
             // (a number too large for prism is 0)
             Kind::NumberedReferenceReadNode { number: 0 } => Ok(cx.nil()),
             Kind::NumberedReferenceReadNode { number } => Ok(cx.ins(|d| Insn::GetSpecial(d, *number))),
