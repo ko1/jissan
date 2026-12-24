@@ -64,17 +64,18 @@ impl Vm<'_> {
         out
     }
 
-    /// `lookup_const` without its exception.
+    /// `lookup_const` without its exception; None at an entry of `autoload` (its load is the interpreter's).
     fn lookup_const_now(&self, cref: Cref, name: Sym) -> Option<Value> {
         let mut r = cref;
         while r != 0 {
             let (c, outer) = self.crefs[r as usize];
-            if let Some(&v) = self.classes[c.0 as usize].constants.get(&name) {
-                return Some(v);
+            if self.has_const_entry(c, name) {
+                return self.classes[c.0 as usize].constants.get(&name).copied();
             }
             r = outer;
         }
-        self.const_in_ancestors(self.crefs[cref as usize].0, name)
+        let o = self.const_entry_from(self.crefs[cref as usize].0, name, false)?;
+        self.classes[o.0 as usize].constants.get(&name).copied()
     }
 
     /// The constant `name` (None: any) may be found with another value than before, or not at

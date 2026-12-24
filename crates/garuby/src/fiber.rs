@@ -62,7 +62,7 @@ pub(crate) struct Fibers<'p> {
     /// What the last switch passes: the arguments of `resume` / `Fiber.yield` / `transfer`, or
     /// the block's value; or the exception to raise in the fiber switched to.
     xfer: Vec<Value>,
-    /// (of a fiber's first run) The last of `xfer` is the Hash of keyword arguments.
+    /// The last of `xfer` is the Hash of keywords, for a fiber that starts.
     xfer_kw: bool,
     xfer_err: Option<Box<RubyError>>,
     /// `xfer_err` is what ended a fiber, raised on in the one switched to.
@@ -468,14 +468,18 @@ pub fn define(vm: &mut Vm) {
 
     let class = ClassId::FIBER;
     vm.def(class, "resume", -1, |vm, a| {
-        vm.fibers.xfer_kw = a.kw;
         let args = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
-        vm.fiber_resume(vm.fiber_index(vm.recv(&a)), args, None)
+        vm.fibers.xfer_kw = a.kw;
+        let r = vm.fiber_resume(vm.fiber_index(vm.recv(&a)), args, None);
+        vm.fibers.xfer_kw = false;
+        r
     });
     vm.def(class, "transfer", -1, |vm, a| {
-        vm.fibers.xfer_kw = a.kw;
         let args = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
-        vm.fiber_transfer(vm.fiber_index(vm.recv(&a)), args, None)
+        vm.fibers.xfer_kw = a.kw;
+        let r = vm.fiber_transfer(vm.fiber_index(vm.recv(&a)), args, None);
+        vm.fibers.xfer_kw = false;
+        r
     });
     vm.def(class, "alive?", 0, |vm, a| Ok(Value::bool(vm.fibers.list[vm.fiber_index(vm.recv(&a))].state != State::Terminated)));
     // The exception is what Kernel#raise makes of the arguments; its backtrace is where the

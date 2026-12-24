@@ -1742,26 +1742,3 @@ module Kernel
     end
   end
 end
-
-class Enumerator
-  # What `to_enum(:each_line, chomp: true)` has more than the others.
-  module Keywords__
-    def __each0(&)
-      return self unless block_given?
-      @recv.__send__(@meth, *@args, **@kw, &)
-    end
-
-    def size = @size.is_a?(Proc) ? @size.call(*@args, **@kw) : super
-
-    def inspect
-      a = @args.map(&:inspect) + @kw.map { |k, v| "#{k}: #{v.inspect}" }
-      "#<Enumerator: #{@recv.inspect}:#{@meth}(#{a.join(", ")})>"
-    end
-  end
-  private_constant :Keywords__
-
-  def __with_kw(kw)
-    @kw = kw
-    extend(Keywords__)
-  end
-end

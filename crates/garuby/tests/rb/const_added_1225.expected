@@ -1,0 +1,19 @@
+order: [[Object, :Sup, true], [Object, :M1, true], :body, [M1, :X, true], [M1, :In, true], [:inherited, M1::In, true], :in]
+reopened: []
+const_set, A::B =, ||=, multiple: [:Y, :Z, :W, :P, :Q]
+Class.new, Struct.new: [[:inherited, M1::C], [M1, :C], [M1, :S], [Struct, :Named]]
+again: [[M1, :Y, true]]
+autoload: [[M1, :Al, true], [M1, :Al, true]]
+singleton: [[#<Class:M1>, :SC, true]]
+remove, private: []
+back: []
+raises: RuntimeError: no Foo
+raises: set: [[:Foo], []]
+raises in =: RuntimeError: no K
+raises in =: set: 1
+sets others: [[:A, :A2, :B, :B2], Se::B]
+its value: [1, 2]
+in a loop: [1000, [999], 1000]
+the builtin: [nil, NoMethodError, "wrong number of arguments (given 0, expected 1)"]
+private_constant is gone: 2
+made late: []

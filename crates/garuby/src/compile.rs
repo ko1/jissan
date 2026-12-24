@@ -1520,7 +1520,7 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    /// The arguments of a call: the values, or (`true`) one Array of them if one is `*x`; and
+    /// The arguments of a call: the values, or (`true`) an Array of them if one is `*x` (`Insn::Send`); and
     /// whether the last one is the Hash of keyword arguments (`f(a, k: 1)`, `f(*a, k: 1)`).
     fn call_args(&mut self, cx: &mut Cx<'a>, a: Option<&'a Node>) -> Result<(Vec<Value>, bool, bool)> {
         if let Some(n @ Node { kind: Kind::ArgumentsNode { arguments }, .. }) = a {
@@ -1543,6 +1543,21 @@ impl<'a> Compiler<'a> {
             // `f(**h)` passes nothing if `h` is empty: as `f(*[**h])`, whose empty Hash `invoke_splat` drops.
             let kw_splat = matches!(arguments.last(), Some(Node { kind: Kind::KeywordHashNode { elements }, .. }) if elements.iter().any(|e| matches!(e.kind, Kind::AssocSplatNode { .. })));
             if kw_splat || arguments.iter().any(|x| matches!(x.kind, Kind::SplatNode { .. })) {
+                // `f(x, *a)`: `a` too, which says whether the last argument is one of the splat
+                // (a Hash that `ruby2_keywords` marked is keywords only there).
+                if let Some((Node { kind: Kind::SplatNode { expression }, .. }, lead)) = arguments.split_last()
+                    && !lead.is_empty()
+                    && !lead.iter().any(|x| matches!(x.kind, Kind::SplatNode { .. }))
+                {
+                    let lead = self.array_of(cx, lead)?;
+                    let rest = match expression {
+                        Some(x) => self.expr(cx, x)?,
+                        None => self.anonymous(cx, n, ANON_REST)?,
+                    };
+                    let rest = cx.ins(|d| Insn::SplatArray(d, rest));
+                    let all = cx.ins(|d| Insn::ConcatArray(d, lead, rest));
+                    return Ok((vec![all, rest], true, false));
+                }
                 return Ok((vec![self.array_of(cx, arguments)?], true, kw));
             }
             return Ok((self.args(cx, a)?, false, kw));
@@ -2517,6 +2532,8 @@ impl<'a> Compiler<'a> {
                 // as keywords.
                 let params = self.method_params.last().unwrap().clone();
                 let (mut args, mut arr, mut kw) = (Vec::new(), None, false);
+                // (`*rest`, while it is the last)
+                let mut rest = None;
                 let concat = |cx: &mut Cx<'a>, arr: Option<Value>, x: Value| match arr {
                     None => x,
                     Some(a) => cx.ins(|d| Insn::ConcatArray(d, a, x)),
@@ -2558,12 +2575,18 @@ impl<'a> Compiler<'a> {
                         let a = concat(cx, arr, lead);
                         let s = cx.ins(|d| Insn::SplatArray(d, v));
                         arr = Some(concat(cx, Some(a), s));
+                        rest = Some(s);
                     } else {
+                        rest = None;
                         args.push(v);
                     }
                 }
                 if arr.is_none() && !kw {
                     return self.super_(cx, &args, block.as_deref(), false, false);
+                }
+                if let (Some(a), Some(s)) = (arr, rest) {
+                    // As `f(x, *a)` (`call_args`).
+                    return self.super_(cx, &[a, s], block.as_deref(), true, false);
                 }
                 // As one Array, so that an empty Hash of keywords passes nothing.
                 let list = cx.b.list(&args);
