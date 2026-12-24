@@ -14,7 +14,6 @@
 - [ ] `[P1][M]` 要旨: rails 束 1D。`File.open`・`Dir.glob`・IO の object、`IOError` ほかの定数 46 個、小さい method。同 `repro/file1.rb`。rails-1d が作業中。
 - [ ] `[P1][M]` 要旨: rails 束 2、encoding の残り（enc-1 の後）。byte 単位の `read(n)` と `unpack`、UTF-16LE / BE、`encode(xml: :attr)`、`Random.urandom` の長さ。確かめ: tzinfo の全時間帯が読める。
 - [ ] `[P1][L]` 要旨: rails 束 3、正規表現の本物。railsbench の 1,078 個のうち 63 個がコンパイルできず、step の上限にも当たる（エラー表示の道で 1 回）。同 `tables/regexps.txt`・`tools/check_regexps.rb`。下の「本物の Regexp をいつ作るか」の答えにあたる。
-- [ ] `[P2][M]` 要旨: Integer 以外の Range の反復（`(Date.new(..)..Date.new(..)).each`・`succ` を持つ object・`to_a`・`step`）が actual TypeError「can't iterate from Date」・expected 反復する（cext-1 12-24、C 拡張の試験で見つけた。array.rs の Range#each・`range_to_vec`）。Rails は日付の範囲で使う
 - [ ] `[P3][S]` 要旨: C の API の小さい違い（cext-1 12-24、二つ目の review。一覧は `cext/test/known-diff.txt` の adv*・rep2）: `rb_block_proc` が毎回別の Proc（actual `equal?` false・expected true）、`rb_iter_break` で外の block の loop を抜ける（actual LocalJumpError・expected 42）、`rb_integer_pack` の nails、`rb_cstr_to_inum` の負の基数、RangeError などの文、`rb_obj_clone` が利用者の `clone` を呼ぶ
 - [ ] `[P3][S]` 要旨: 名前の無い class の singleton class の `inspect` が actual `#<Class:>`・expected `#<Class:#<Class:0x…>>`（cext-1 12-24）
 - [ ] `[P3][S]` 要旨: backtrace に `Proc#call` の frame が出る（actual `'Proc#call'` の行がある・expected 無い。cext-1 12-24、`rb_funcall(proc, "call")`）
