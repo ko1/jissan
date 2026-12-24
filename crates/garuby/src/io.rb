@@ -22,7 +22,7 @@ class IO
     elsif mode.is_a?(Integer)
       flags = mode
     else
-      mode = mode.to_str unless mode.is_a?(String)
+      mode = IO.__str(mode) unless mode.is_a?(String)
       m, encs = mode.split(":", 2)
       flags = case m[0]
               when "r" then 0
@@ -53,12 +53,14 @@ class IO
         int = i unless i.nil? || i.empty? || i == "-"
       end
     end
-    flags |= opts[:flags] if opts && opts[:flags]
+    flags |= IO.__int(opts[:flags]) if opts && opts[:flags]
     if opts
       bin = true if opts[:binmode]
       e = opts[:external_encoding] || opts[:encoding]
       if e
         e = e.to_s
+        Encoding.find(e.split(":", 2)[0].delete_prefix("BOM|").delete_prefix("bom|")) unless e.empty?
+        raise ArgumentError, "encoding specified twice" if ext
         e, i = e.split(":", 2)
         if e.downcase.start_with?("bom|")
           bom = true
@@ -182,15 +184,26 @@ class IO
     end
   end
 
+  def self.__int(x)
+    return x if x.is_a?(Integer)
+    raise TypeError, "no implicit conversion of #{x.nil? ? "nil" : x.class} into Integer" unless x.respond_to?(:to_int)
+    x.to_int
+  end
+
+  def self.__str(x)
+    return x if x.is_a?(String)
+    if x.respond_to?(:to_str, true)
+      r = x.to_str
+      return r if r.is_a?(String)
+      raise TypeError, "can't convert #{x.class} into String (#{x.class}#to_str gives #{r.nil? ? "NilClass" : r.class})"
+    end
+    raise TypeError, "no implicit conversion of #{x.nil? ? "nil" : x.class} into String"
+  end
+
   def self.__path(path)
     return path if path.is_a?(String)
-    %i[to_path to_str].each do |m|
-      next unless path.respond_to?(m, true)
-      r = path.__send__(m)
-      return r if r.is_a?(String)
-      raise TypeError, "can't convert #{path.class} into String (#{path.class}##{m} gives #{r.nil? ? "NilClass" : r.class})"
-    end
-    raise TypeError, "no implicit conversion of #{path.nil? ? "nil" : path.class} into String"
+    return __str(path.to_path) if path.respond_to?(:to_path, true)
+    __str(path)
   end
 
   def self.read(path, length = nil, offset = nil, mode: nil, **opts)
@@ -598,7 +611,7 @@ class File < IO
     end
     path = IO.__path(path)
     flags, bin, ext, int, bom = IO.__mode(mode, opts)
-    perm ||= opts[:perm] || 0o666
+    perm = IO.__int(perm || opts[:perm] || 0o666)
     __io_open(self, path, flags, perm)
     __io_setflag(self, 16, true) if bin
     __io_set_enc(self, ext) if ext

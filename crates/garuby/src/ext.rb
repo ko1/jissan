@@ -1615,7 +1615,28 @@ class Regexp
 end
 
 module Process
+  CLOCK_SYMS__ = {GETTIMEOFDAY_BASED_CLOCK_REALTIME: 0, TIME_BASED_CLOCK_REALTIME: 0, TIMES_BASED_CLOCK_MONOTONIC: 1,
+                  GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID: 2, TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID: 2,
+                  CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID: 2}.freeze
+
+  def self.clock_getres(id, unit = :float_second)
+    id = CLOCK_SYMS__[id] if id.is_a?(Symbol)
+    raise Errno::EINVAL, "clock_getres(#{id.inspect})" unless id.is_a?(Integer) && id >= 0 && id <= 7
+    ns = id == 2 || id == 3 ? 1 : 1
+    case unit
+    when :float_second then ns / 1_000_000_000.0
+    when :float_millisecond then ns / 1_000_000.0
+    when :float_microsecond then ns / 1000.0
+    when :second, :millisecond, :microsecond then 0
+    when :nanosecond then ns
+    else raise ArgumentError, "unexpected unit: #{unit}"
+    end
+  end
+
   def self.__clock_slow(id, unit)
+    orig = id
+    id = CLOCK_SYMS__[id] if id.is_a?(Symbol)
+    raise Errno::EINVAL, "clock_gettime(#{orig.inspect})" unless id.is_a?(Integer)
     ns = __clock_ns(id)
     case unit
     when :float_second then ns / 1_000_000_000.0

@@ -82,7 +82,7 @@ class File
     def writable_real? = writable?
     def executable_real? = executable?
 
-    def <=>(o) = o.is_a?(Stat) ? mtime <=> o.mtime : nil
+    def <=>(o) = Stat === o ? mtime <=> o.mtime : nil
 
     def inspect
       "#<File::Stat dev=0x#{dev.to_s(16)}, ino=#{ino}, mode=0#{mode.to_s(8)}, nlink=#{nlink}, uid=#{uid}, gid=#{gid}, rdev=0x#{rdev.to_s(16)}, size=#{size}, blksize=#{blksize}, blocks=#{blocks}, atime=#{atime.inspect}, mtime=#{mtime.inspect}, ctime=#{ctime.inspect}>"
