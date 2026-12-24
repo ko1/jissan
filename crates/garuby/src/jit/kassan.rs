@@ -996,10 +996,12 @@ pub struct Known {
 }
 
 impl Shapes {
-    /// (Of more facts than there are bits the rest are never known.)
+    /// (Of more facts than there are bits the rest are never known.  Those that something
+    /// relies on come first: there are no more of them than `opt::shapes` had bits.)
     pub fn new(k: &Kfunc) -> Shapes {
         let mut s = Shapes { facts: Vec::new(), of: Default::default() };
-        for inst in k.f.blocks.iter().flat_map(|b| &b.insts) {
+        let all = || k.f.blocks.iter().flat_map(|b| &b.insts);
+        for inst in all().filter(|i| Self::relies(i)).chain(all()) {
             if let Some((v, shape, class)) = Self::tested(k, inst) && s.facts.len() < 64 && !s.facts.contains(&(v, shape, class)) {
                 *s.of.entry(v).or_default() |= 1 << s.facts.len();
                 s.facts.push((v, shape, class));
@@ -1016,6 +1018,9 @@ impl Shapes {
             _ => None,
         }
     }
+
+    /// Does it take for granted that the shape was tested?
+    fn relies(i: &Kassan) -> bool { matches!(i, GuardShape { .. }) || matches!(i, Heap { op, .. } | Ivar { op, .. } if op.checked()) }
 
     pub fn is_empty(&self) -> bool { self.facts.is_empty() }
 
@@ -1090,8 +1095,7 @@ impl Shapes {
     /// The ops that rely on a test which not every way to them has made, or after which the
     /// object may have changed.
     fn faults(k: &Kfunc, errs: &mut Vec<String>) {
-        let relies = |i: &Kassan| matches!(i, GuardShape { .. }) || matches!(i, Heap { op, .. } | Ivar { op, .. } if op.checked());
-        if !k.f.blocks.iter().any(|b| b.insts.iter().any(relies)) {
+        if !k.f.blocks.iter().any(|b| b.insts.iter().any(Self::relies)) {
             return;
         }
         let s = Shapes::new(k);
@@ -1100,7 +1104,7 @@ impl Shapes {
             let Some(now) = ins[bi] else { continue };
             let mut a = Known { now, before: 0 };
             for (i, inst) in b.insts.iter().enumerate() {
-                if relies(inst) {
+                if Self::relies(inst) {
                     let bit = Shapes::tested(k, inst).map_or(0, |t| s.bit(t));
                     let has = if let GuardShape { .. } = inst { a.before } else { a.now };
                     if bit == 0 || has & bit == 0 {

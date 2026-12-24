@@ -1050,3 +1050,6 @@ shape is written once (`Shapes::step`, `Kfunc::plain`, `Build::keeps`), so the v
 check every access whose test was left out first calls `Vm::jit_check_shape`, which panics if the object has another shape
 or class than was taken for granted.  So every program run with the check (jitfuzz, `make test` with it) tests the
 classification, also where the wrong slot would hold the right value.  Without it the machine code is the same as before.
+
+The five ops of `plain` besides reads and constants (`NewString`, `NewArray`, `NewEnv`, `NewLambda`, `BlockProc`) were read in vm.rs:
+each allocates, may collect, and calls nothing of the program; `freeze` of a literal is of the new String.

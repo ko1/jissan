@@ -19,6 +19,7 @@ module JitFuzz
       # (by the seed, not the weights: the other seeds' programs stay what they were)
       return new(seed, r).generate([:after_loop]) if seed % 25 == 18
       return new(seed, r).generate([:shapes]) if seed % 25 == 3
+      return ShapesMix.generate(seed) if seed % 25 == 12
       r.pct(PCT) ? new(seed, r).generate : nil
     end
 
@@ -1121,7 +1122,10 @@ module JitFuzz
     def shapes
       c = "S#{@u}"
       emit("K#{@u} = 2")
-      emit('$hook = $bait = nil')
+      # (mostly a hook that changes nothing: a call that never ran is no call in the machine code)
+      emit("$calm = #{pick('proc { |t| }', 'proc { |t| }', 'proc { |t| }', 'nil')}")
+      emit('$hook = $calm')
+      emit('$bait = nil')
       block("class #{c}") do
         emit('attr_accessor :a, :b')
         block('def initialize(k)') do
@@ -1164,11 +1168,11 @@ module JitFuzz
       drive do |i|
         emit("$mk.call if #{i} % #{again} == 0")
         emit("$cur = $shapes[#{pick('0', '0', "#{i} % 2", "#{i} % 3")}]")
-        emit("$hook = #{i} % #{again} == #{again - 1} || #{i} == #{ats[0]} ? $hooks[#{i} % 3] : nil")
-        emit("$bait = #{i} % #{again} == #{again - 2} || #{i} == #{ats[1]} ? Bait#{@u}.new : nil")
+        emit("$hook = #{i} % #{again} == #{again - 1} || #{i} == #{ats[0]} ? $hooks[#{i} % 3] : $calm")
+        emit("$bait = #{i} % #{again} == #{again - 2} || #{i} == #{ats[1]} ? Bait#{@u}.new : #{pick('nil', 'nil', "#{i} % 3 == 1 ? Bait#{@u}.new : nil")}")
         emit('$cur.instance_variable_set(:@arr, $bait) if $bait && !$cur.frozen?')
         gos.each { |g| shown(i, "$cur.#{g}($shapes[#{pick('0', '1', "#{i} % 3")}], #{i} % 5)") }
-        emit("puts $cur.show if $hook || #{i} % 7 == 0")
+        emit("puts $cur.show if !$hook.equal?($calm) || #{i} % 7 == 0")
       end
       emit('$hook = $bait = nil')
     end

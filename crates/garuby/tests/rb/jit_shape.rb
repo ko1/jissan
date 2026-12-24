@@ -19,7 +19,9 @@ class Plain
   def initialize = @attr = 4
 end
 
+# (`none` in the calls before: what never ran is no call in the machine code)
 HOW = {
+  none: proc { 1 },
   add: proc { @z = 1 },
   add_many: proc { @z1 = 1; @z2 = 2; @z3 = 3; @z4 = 4; @z5 = 5; @z6 = 6; @z7 = 7; @z8 = 8; @z9 = 9 },
   set: proc { instance_variable_set(:@n, 1) },
@@ -52,7 +54,7 @@ class O
   end
   def rare(how, t)
     @c += 1
-    meddle(how) if t
+    meddle(how) if t || @c.odd? # (left to the interpreter in a clone)
     @c
   end
   def twice
@@ -65,11 +67,11 @@ def meddle_with(o, how) = o.meddle(how)
 
 # What stands between the two uses; `t`: this time it changes something.
 BETWEEN = {
-  call: "meddle(how) if t",
-  other: "meddle_with(self, how) if t",
+  call: "meddle(how)",
+  other: "meddle_with(self, how)",
   inlined: "rare(how, t)",
-  yield: "yield(self) if t",
-  block: "[1].each { |q| meddle(how) if t }",
+  yield: "yield(self)",
+  block: "[1].each { |q| meddle(how) }",
   aref: "@arr[0]",
   aset: "@arr[0] = 5",
   ltlt: "@arr << 5",
@@ -78,7 +80,7 @@ BETWEEN = {
   less: "@f < 1.0",
   attr: "@pl.attr",
   attr_set: "@pl.attr = 4",
-  fiber: "Fiber.yield(self) if t",
+  fiber: "Fiber.yield(self)",
 }
 FORMS = {
   read: "x = @a; y = @b; %s; r << x << y << @a << @b << @c << @a",
@@ -110,11 +112,11 @@ end
 
 def one(o, name, bn, i, t, how)
   o.arr = [1] if bn == :ltlt
-  bait(o, bn, how) if t
+  bait(o, bn, how) if t || i > 30 # (by then the slow path has run too)
   r = if bn == :fiber
     f = Fiber.new { o.send(name, i, t, how) }
     r = f.resume
-    while t && r.equal?(o)
+    while r.equal?(o)
       o.meddle(how) if (o.instance_variable_get(:@n) || 0) == 0
       r = f.resume
     end
@@ -132,7 +134,7 @@ BETWEEN.each_key do |bn|
     name = :"#{fn}_#{bn}"
     seen = Hash.new(0)
     o = O.new
-    40.times { |i| seen[one(o, name, bn, i, false, nil)] += 1 }
+    40.times { |i| seen[one(o, name, bn, i, false, :none)] += 1 }
     puts "#{name} #{seen.size} #{seen.keys.last}"
     HOW.each_key do |how|
       two = [40, 41].map do |i|
@@ -141,7 +143,7 @@ BETWEEN.each_key do |bn|
         "#{r} | #{o.state}"
       end
       puts "  #{how}: #{two.uniq.join("; ")}"
-      3.times { |i| one(O.new, name, bn, i, false, nil) }
+      3.times { |i| one(O.new, name, bn, i, false, :none) }
     end
   end
 end
@@ -150,7 +152,7 @@ end
 def names(o, p, q, how)
   r = [o.a, p.a, q.a]
   o.b = 5
-  meddle_with(q, how) if how
+  meddle_with(q, how)
   p.b = 6
   r << o.a << p.a << q.a << o.b << q.b
 end
@@ -159,9 +161,9 @@ end
     o = O.new
     p = k == :same ? o : O.new
     q = i.odd? ? p : O.new
-    how = i < 40 ? nil : HOW.keys[(i - 40) % HOW.size]
+    how = i < 40 ? :none : HOW.keys[(i - 40) % HOW.size]
     r = begin names(o, p, q, how).inspect rescue $!.class end
-    puts "#{k} #{how} #{r} #{o.state} | #{q.state}" if how
+    puts "#{k} #{how} #{r} #{o.state} | #{q.state}" if i >= 40
   end
 end
 

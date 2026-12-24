@@ -542,6 +542,26 @@ fn jit_inline_iter() {
     }
 }
 
+/// Shape tests left out (docs/jit-opt.md 12): that the tests in tests/rb do that and leave, and
+/// that a function with more facts than the pass has bits is compiled.
+#[test]
+fn jit_shapes() {
+    let num = |err: &str, what: &str| -> u64 {
+        let line = err.lines().find(|l| l.starts_with("jit: shapes: ")).unwrap_or_else(|| panic!("{err}"));
+        let before = line.split(what).next().unwrap().trim_end();
+        before.rsplit(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap_or_else(|_| panic!("{what}: {line}"))
+    };
+    for name in ["jit_shape", "jit_shape_ops"] {
+        let path = format!("{}/tests/rb/{name}.rb", env!("CARGO_MANIFEST_DIR"));
+        let (_, err, ok) = garuby_env(&["--jit", "--jit-threshold=3", &path], &[("GARUBY_JIT_STATS", "2")]);
+        assert!(ok && num(&err, "tests left out") > 1000 && num(&err, "made after ops") > 100 && num(&err, "exits for another shape") > 100 && !err.contains("invalid"), "{err}");
+    }
+    let body: String = (0..75).map(|i| format!("x{i} = as[{i}]; r += one(x{i}); ")).collect();
+    let src = format!("class A; attr_accessor :v, :w; def initialize = (@v = 1; @w = 2); end\nclass B\ndef initialize = (@a = 1; @b = 2)\ndef one(o) = (o.v + o.w)\ndef big(as); r = @a; $g = r.to_s; {body}; r += @a; r += @a; r += @a; r; end\nend\nb = B.new; as = Array.new(75) {{ A.new }}\n50.times {{ b.big(as) }}\np b.big(as)");
+    let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=3", "-e", &src], &[("GARUBY_JIT_STATS", "2")]);
+    assert!(ok && out == "229\n" && err.contains("; 0 not compiled") && num(&err, "tests left out") > 60, "{out}{err}");
+}
+
 /// A plain `yield` calls the block's body natively (docs/jit.md 5.10): `each2`'s two sites
 /// call the cell of the block `f` gives (the block of the frame `each2`'s body was made in);
 /// `g`'s block comes to the same sites later and is called through the helper, and what the
