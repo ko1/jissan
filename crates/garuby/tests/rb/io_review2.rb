@@ -10,19 +10,23 @@ Dir.mktmpdir do |dir|
     w.sync = false
     w.write("a" * 5000)
     f = w.dup; f.sync = true
-    f.write_nonblock("b" * 65536) rescue p $!.class
+    # (full to the last byte: how much that is depends on the machine)
+    n = 5000
+    [4096, 1].each { |k| begin; loop { n += f.write_nonblock("b" * k) }; rescue IO::WaitWritable; end }
     f.close
     w.write("END")
-    trap("USR1") { raise "stop" }
-    pid = spawn("sleep 0.2; kill -USR1 #{$$}")
-    begin; w.close; rescue => e; p e.message; end
+    $in = false
+    trap("USR1") { ($in = false; raise "stop") if $in }
+    pid = spawn("while [ ! -e over ]; do sleep 0.05; kill -USR1 #{$$}; done")
+    begin; $in = true; w.close; rescue => e; p e.message; end
     p w.closed?
+    File.write("over", "")
     Process.wait pid
     got = +""
     begin; loop { got << r.read_nonblock(100000) }; rescue IO::WaitReadable, EOFError; end
     begin; w.close; rescue => e; p e.class; end
     begin; loop { got << r.read_nonblock(100000) }; rescue IO::WaitReadable, EOFError; end
-    p got.size, got.include?("END")
+    p got.size == n + 3, got.include?("END")
     trap("USR1", "DEFAULT")
   end
 end
@@ -33,17 +37,20 @@ Dir.mktmpdir do |dir|
     File.mkfifo("ff")
     n = Dir.children("/proc/self/fd").size
     $w = nil
-    trap("USR1") { $w = File.open("ff", File::WRONLY | File::NONBLOCK) rescue nil; sleep 0.05; raise "stop" }
+    $in = false
+    trap("USR1") { ($in = false; $w = File.open("ff", File::WRONLY | File::NONBLOCK) rescue nil; sleep 0.05; raise "stop") if $in }
+    pid = spawn("while [ ! -e over ]; do sleep 0.05; kill -USR1 #{$$}; done")
     5.times do
-      pid = spawn("sleep 0.1; kill -USR1 #{$$}")
       begin
+        $in = true
         File.open("ff", "r") { p :opened }
       rescue => e
         p e.message
       end
-      Process.wait pid
       $w&.close
     end
+    File.write("over", "")
+    Process.wait pid
     p Dir.children("/proc/self/fd").size - n
     trap("USR1", "DEFAULT")
   end
