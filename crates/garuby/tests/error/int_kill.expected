@@ -1,0 +1,4 @@
+ensure
+int_kill.rb:6:in 'Process.kill': Interrupt
+	from int_kill.rb:6:in 'Object#f'
+	from int_kill.rb:11:in '<main>'

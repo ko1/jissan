@@ -166,7 +166,7 @@
 1 builtins.rs caller: `lines` new_array
 1 builtins.rs caller: `r` new_string
 1 builtins.rs check_funcall: `call` call
-1 builtins.rs check_funcall: `recv` (param impl Fn(&Vm) -> Value) -> 3658 send -> use 3659
+1 builtins.rs check_funcall: `recv` (param impl Fn(&Vm) -> Value) -> 3648 send -> use 3649
 1 builtins.rs class_method_visibility: `meta` set_visibility
 1 builtins.rs classes: `class` new_array
 1 builtins.rs classes: `inherit` load_ext_for
@@ -436,7 +436,7 @@
 1 jit/rt.rs block_yield: `limit` call
 1 jit/rt.rs block_yield: `outer` call
 1 jit/rt.rs block_yield: `r` call
-1 jit/rt.rs block_yield: `x` call
+1 jit/rt.rs block_yield: `x` check_ints_with
 1 jit/rt.rs enter_jit_calls: `entry` jit_call_calls
 1 jit/rt.rs jit_call_calls: `outer` call
 1 jit/rt.rs jit_call_calls: `sp` reserve
@@ -549,6 +549,7 @@
 1 require.rs define: `features` set_global
 1 require.rs define: `kernel` require
 1 require.rs define: `path` set_global
+1 require.rs load_source: `held` run_toplevel
 1 require.rs load_source: `internal` run_toplevel
 1 require.rs set_includes: `i` new_string
 1 stdio.rs define: `fd` new_object
@@ -599,6 +600,7 @@
 1 vm.rs enter_block: `outer` new_array
 1 vm.rs enter_func: `code` enter_rest
 1 vm.rs enter_func: `end` enter_rest
+1 vm.rs invoke_block_checked: `args` check_ints_rooted
 1 vm.rs invoke_bmethod: `args` invoke_block
 1 vm.rs invoke_bmethod: `h` invoke_block
 1 vm.rs lay_out_params: `nlead` new_array
@@ -634,11 +636,17 @@
 1 vm.rs other_op: `v` opt_float
 1 vm.rs other_op: `x` new_string
 1 vm.rs run_interp: `outer` run_body
+1 vm.rs run_main: `causes` run_trap_exit
 1 vm.rs run_main: `r` file_stub
+1 vm.rs run_main: `signal` run_trap_exit
+1 vm.rs run_main: `status` run_trap_exit
 1 vm.rs run_toplevel: `since` run
 1 vm.rs send_kw: `args` call_kw
 1 vm.rs send_kw: `recv` call_kw
+1 vm.rs send_op_full: `args` check_ints
+1 vm.rs send_op_full: `r` check_ints
 1 vm.rs send_op_other: `r` invoke
+1 vm.rs send_slow: `r` check_ints
 1 vm.rs set_constant: `v` lazy_names
 1 vm.rs set_global_checked: `t` exc_set_backtrace
 1 vm.rs set_global_checked: `tn` exc_set_backtrace

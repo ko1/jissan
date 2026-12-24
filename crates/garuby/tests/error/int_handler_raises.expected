@@ -1,0 +1,6 @@
+int_handler_raises.rb:2:in 'block in <main>': in the handler (ArgumentError)
+	from int_handler_raises.rb:3:in 'Process.kill'
+	from int_handler_raises.rb:3:in 'block in Object#g'
+	from int_handler_raises.rb:3:in 'Integer#times'
+	from int_handler_raises.rb:3:in 'Object#g'
+	from int_handler_raises.rb:4:in '<main>'

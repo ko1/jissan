@@ -827,3 +827,25 @@ fn signals_from_outside() {
         }
     }
 }
+
+/// How the process ends: (program, stdout, exit code or none, signal or none), as CRuby.
+#[test]
+fn ends_by_signals() {
+    use std::os::unix::process::ExitStatusExt;
+    for (src, out, code, signal) in [
+        ("Process.kill(:INT, $$); puts :no", "", None, Some(2)),
+        ("at_exit { puts :a }; trap(:EXIT) { puts :t }; Process.kill(:TERM, $$)", "t\na\n", None, Some(15)),
+        ("raise SignalException, 'HUP'", "", None, Some(1)),
+        ("trap(:INT) { exit 7 }; at_exit { puts :a }; Process.kill(:INT, $$)", "a\n", Some(7), None),
+        ("trap(:EXIT) { puts :t; exit 5 }; exit 2", "t\n", Some(5), None),
+        ("trap(:EXIT) { |n| p n }", "0\n", Some(0), None),
+        ("trap(:USR1, 'EXIT'); Process.kill(:USR1, $$); puts :no", "", Some(0), None),
+        ("trap(:TERM, 'SYSTEM_DEFAULT'); at_exit { puts :no }; Process.kill(:TERM, $$); sleep", "", None, Some(15)),
+        ("trap(:INT, 'IGNORE'); Process.kill(:INT, $$); puts :on", "on\n", Some(0), None),
+    ] {
+        for env in [&[][..], JIT] {
+            let o = output(Command::new("env").args(["--default-signal", env!("CARGO_BIN_EXE_garuby"), "-e", src]).envs(env.iter().copied()));
+            assert_eq!((String::from_utf8(o.stdout).unwrap().as_str(), o.status.code(), o.status.signal()), (out, code, signal), "{src}");
+        }
+    }
+}
