@@ -7,6 +7,10 @@
 garuby はファイル全体を先にコンパイルするので、未対応の構文が 1 つあるとファイルの
 出力は全部なくなる。行単位の PASS 数は、ほとんど「コンパイルできたファイル」の数で決まる。
 
+## 2026-12-24（garuby 611f351 = ref1 の merge 826f879 と同じコード、正解は CRuby master 97ba7325bc）
+
+関門の `mt-plain`（gates/ref-1-1.txt、`--jit` 無し、3,485 file）: PASS 471,255・FAIL 472,472・CRASH 0・TIMEO 0（同じ回の直前の版は PASS 466,415）。refinement で増えたのは約 4,800 行。refine を名前に持つ 33 本は 0 → 28 本が全部一致し、残る 5 本は refinement ではない所で違う（`Proc` のサブクラスの `new`、`Module#append_features`、`inspect` が String でないとき、TracePoint、method の外の `super` の例外の class）。
+
 ## 2026-12-23（garuby 4763265 = interp3 の merge の直前、正解は CRuby master 8c579c076a）
 
 関門として流した `make test` の集計（`~/ruby/src/trials/2026-12-22-garuby-jit-teams/gates/interp3/make-test-new.txt`、`JOBS=2`、`--jit` 無し）。単位は出力行。
