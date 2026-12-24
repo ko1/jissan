@@ -590,7 +590,7 @@ pub struct Uncaught {
     /// The status of an uncaught SystemExit: the process ends with it, nothing is printed.
     pub exit_status: Option<i32>,
     /// The signal of an uncaught SignalException: the process ends by it.
-    pub signal: Option<i32>,
+    pub signal: Option<(i32, bool)>,
 }
 
 /// An execution context (CRuby's `rb_execution_context_t`): what a fiber has of its own, besides
@@ -746,6 +746,8 @@ pub struct Vm<'p> {
     /// `GARUBY_INT_STRESS=N`: every N-th event is an interrupt (0: none); the events so far.
     pub(crate) int_stress: u32,
     int_events: u32,
+    /// By number: the program set what the signal does.
+    trapped: [bool; crate::interrupt::NSIG],
     /// Processes of backquotes that an exception left: their ends are to be taken (structs.rs).
     pub(crate) children: Vec<std::process::Child>,
     /// The checks that found a signal, and the side exits for one.
@@ -864,6 +866,7 @@ impl<'p> Vm<'p> {
             ints: Default::default(),
             int_stress: 0,
             int_events: 0,
+            trapped: [false; crate::interrupt::NSIG],
             children: Vec::new(),
             int_served: 0,
             int_exits: 0,
@@ -1012,7 +1015,6 @@ impl<'p> Vm<'p> {
     /// Runs the top levels of the units added (the prelude's, then the script `file`'s).
     pub fn run_main(&mut self, file: &str) -> std::result::Result<Value, Uncaught> {
         self.ec.native_base = native_sp();
-        self.signals_start();
         let name = self.new_string(file.as_bytes().to_vec());
         self.globals.insert(intern("$0"), name);
         self.globals.insert(intern("$$"), Value::fixnum(std::process::id() as i64).unwrap());
@@ -1021,6 +1023,8 @@ impl<'p> Vm<'p> {
             // After the prelude (unit 0), before the script.
             if i == 1 {
                 crate::builtins::file_stub(self);
+                // (until here they wait: no handler and no exception could run in half a prelude)
+                self.signals_start();
                 self.track_defs = true;
                 r = self.run_requires();
                 if r.is_err() {
@@ -3949,12 +3953,9 @@ impl<'p> Vm<'p> {
         if let Some(name) = br.sym {
             let Some((&recv, rest)) = args.split_first() else { return err(ClassId::ARGUMENT_ERROR, "no receiver given") };
             // (a builtin has no frame that `run` runs: this is the check of a loop around the block)
-            if crate::interrupt::pending() {
-                let v = self.check_ints_rooted(args, top)?;
-                return self.send(v[0], name, &v[1..], top).map(Some);
-            }
             let rest = rest.to_vec();
-            return self.send(recv, name, &rest, top).map(Some);
+            let v = self.send(recv, name, &rest, top)?;
+            return if crate::interrupt::pending() { self.check_ints_with(v) } else { Ok(v) }.map(Some);
         }
         let code = self.code(br.func);
         if code.block_args_slow {
@@ -4262,10 +4263,6 @@ impl<'p> Vm<'p> {
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
     fn call_site(&mut self, m: Method, mut recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: bool, kw: bool) -> Result<bool> {
-        // The calls of `opt_*` ops, `super` and the like, whose frame `run_body` goes on with.
-        if crate::interrupt::came() {
-            recv = self.check_ints_with(recv)?;
-        }
         let (blk, pushed) = match block {
             SiteBlock::Literal(func, env) => {
                 let fr = self.cur();
@@ -4311,7 +4308,7 @@ impl<'p> Vm<'p> {
                 self.ec.blocks.truncate(blk as usize);
             }
             r?;
-            return Ok(true);
+            return if crate::interrupt::pending() { self.run_pushed(dst) } else { Ok(true) };
         }
         let v = self.invoke(m, a);
         let v = if pushed { self.after_block_call(v, blk) } else { v };
@@ -4519,7 +4516,8 @@ impl<'p> Vm<'p> {
             self.ec.frames.pop();
             return Self::stack_too_deep();
         }
-        // Here pass all calls that Rust makes: a recursion through builtins has no other check.
+        // Here pass all calls that Rust makes: a recursion through builtins has no other check.  (The
+        // handlers run when the frame has returned.)
         if crate::interrupt::pending() {
             return self.run_checked();
         }
@@ -4585,7 +4583,7 @@ impl<'p> Vm<'p> {
         macro_rules! binop {
             ($op:ident, $d:expr, $a:expr, $b:expr, |$x:ident, $y:ident| $fast:expr) => {{
                 let ($x, $y) = (reg!($a), reg!($b));
-                if $x.both_fixnum($y) && OPS.get(BinaryOp::$op as usize) & INTEGER_FLAG as u8 == 0 && let Some(v) = $fast {
+                if $x.both_fixnum($y) && self.redefined[BinaryOp::$op as usize] & INTEGER_FLAG == 0 && let Some(v) = $fast {
                     reg!($d) = v;
                     continue;
                 }
@@ -4597,11 +4595,11 @@ impl<'p> Vm<'p> {
                 let ($x, $y) = (reg!($a), reg!($b));
                 // `else`: a Fixnum overflow does not come to the flonum test (it kept `x` alive: +1 an op).
                 if $x.both_fixnum($y) {
-                    if OPS.get(BinaryOp::$op as usize) & INTEGER_FLAG as u8 == 0 && let Some(v) = $fast {
+                    if self.redefined[BinaryOp::$op as usize] & INTEGER_FLAG == 0 && let Some(v) = $fast {
                         reg!($d) = v;
                         continue;
                     }
-                } else if $x.both_flonum($y) && OPS.get(BinaryOp::$op as usize) & FLOAT_FLAG as u8 == 0 && let Some(v) = flo_op(BinaryOp::$op, $x.as_flonum(), $y.as_flonum()) {
+                } else if $x.both_flonum($y) && self.redefined[BinaryOp::$op as usize] & (FLOAT_FLAG | FLOAT_PROFILE_FLAG) == 0 && let Some(v) = flo_op(BinaryOp::$op, $x.as_flonum(), $y.as_flonum()) {
                     reg!($d) = v;
                     continue;
                 }
@@ -4611,13 +4609,15 @@ impl<'p> Vm<'p> {
         macro_rules! binop_imm {
             ($op:ident, $d:expr, $a:expr, $i:expr, |$x:ident, $y:ident| $fast:expr) => {{
                 let ($x, $y) = (reg!($a), Value::from_i32($i));
-                if $x.is_fixnum() && OPS.get(BinaryOp::$op as usize) & INTEGER_FLAG as u8 == 0 && let Some(v) = $fast {
+                if $x.is_fixnum() && self.redefined[BinaryOp::$op as usize] & INTEGER_FLAG == 0 && let Some(v) = $fast {
                     reg!($d) = v;
                     continue;
                 }
             }};
         }
-        // A comparison of two Fixnums and the `Branch` after it (`Op::OptLtBranch` etc.).
+        // A comparison of two Fixnums and the `Branch` after it (`Op::OptLtBranch` etc.).  `OPS`: a signal
+        // makes these ops slow, and `other_op` runs its handlers.  No other op: between the operands of `x += 1`
+        // and its store CRuby looks for no signal either (docs/interrupts.md).
         macro_rules! cmp_branch {
             ($op:ident, $d:expr, $x:expr, $y:expr, $fix:expr, |$a:ident, $b:ident| $cmp:expr) => {{
                 let ($a, $b) = ($x, $y);
@@ -5131,11 +5131,6 @@ impl<'p> Vm<'p> {
                 if self.ec.frames.len() >= MAX_FRAMES {
                     return Self::stack_too_deep();
                 }
-                if crate::interrupt::came() {
-                    self.check_ints()?;
-                    // (the handler may have changed anything)
-                    return self.send_op_full(code, base, top, pc);
-                }
                 // The registers past the arguments start nil (no root left by an earlier frame).
                 // A small frame gets 8 or SMALL_FRAME nils in fixed stores: past the frame is unused.
                 self.reserve(top + frame.max(SMALL_FRAME))?;
@@ -5154,7 +5149,7 @@ impl<'p> Vm<'p> {
                 }
                 let home = self.next_frame();
                 self.ec.frames.push(Frame { func: id, base: top as u32, pc: 0, dst: (base + d as usize) as u32, blk: NO_BLOCK, own: NO_BLOCK, cref, flags: IS_HOME, method: (owner, mid), home });
-                return Ok(true);
+                return if crate::interrupt::pending() { self.run_pushed(base + d as usize) } else { Ok(true) };
             }
         }
         self.send_slow(code, base, top, d, r, class, site)
@@ -5164,11 +5159,6 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn send_slow(&mut self, code: &Code, base: usize, top: usize, d: u32, r: Value, class: ClassId, site: u32) -> Result<bool> {
-        if crate::interrupt::came() {
-            self.check_ints()?;
-            let pc = self.cur().pc as usize;
-            return self.send_op_full(code, base, top, pc);
-        }
         let s = self.sites[site as usize];
         let c = &self.caches[site as usize];
         let m = if c.serial == self.serial && c.class == class { c.method } else { self.send_miss(class, site, base) };
@@ -5193,7 +5183,7 @@ impl<'p> Vm<'p> {
             }
         }
         if matches!(s.block, SiteBlock::None) && !s.kw && self.is_send(m) && self.send_symbol(code, base, top, d, r, s) {
-            return Ok(true);
+            return if crate::interrupt::pending() { self.run_pushed(base + d as usize) } else { Ok(true) };
         }
         self.call_site(m, r, s.args.get(&code.pool), s.block, NO_BLOCK, base, top, base + d as usize, s.splat, s.kw)
     }
@@ -5267,9 +5257,6 @@ impl<'p> Vm<'p> {
     /// case is two flonums only, and none while the JIT learns (`jit_learn`).
     #[inline(never)]
     fn opt_float(&mut self, op: Op, base: usize, top: usize) -> Result<bool> {
-        if crate::interrupt::pending() {
-            self.check_ints()?;
-        }
         // 2^53: up to it `as f64` is exact, so the order of an Integer and a Float is the doubles'.
         let small = |v: Value| v.is_fixnum() && v.as_fixnum().unsigned_abs() <= 1 << 53;
         let reg = |v: u32| self.ec.regs[base + v as usize];
@@ -5358,17 +5345,22 @@ impl<'p> Vm<'p> {
                 return if reg!(a).is_flonum() || reg!(a).is_fixnum() && reg!(b).is_flonum() { self.opt_float(op, base, top) } else { self.opt_send(op, base, top) };
             }
             Op::OptLtBranch(_, a, b, _) | Op::OptLeBranch(_, a, b, _) | Op::OptGtBranch(_, a, b, _) | Op::OptGeBranch(_, a, b, _) => {
+                self.check_branch()?;
                 return if reg!(a).is_flonum() || reg!(a).is_fixnum() && reg!(b).is_flonum() { self.opt_float(op.unfused(), base, top) } else { self.opt_send(op.unfused(), base, top) };
             }
             Op::OptPlusImm(_, a, _, _) | Op::OptMinusImm(_, a, _, _) | Op::OptLtImm(_, a, _, _) | Op::OptLeImm(_, a, _, _) | Op::OptGtImm(_, a, _, _) | Op::OptGeImm(_, a, _, _) => {
                 return if reg!(a).is_flonum() { self.opt_float(op, base, top) } else { self.opt_send(op, base, top) };
             }
             Op::OptLtImmBranch(_, a, _, _) | Op::OptLeImmBranch(_, a, _, _) | Op::OptGtImmBranch(_, a, _, _) | Op::OptGeImmBranch(_, a, _, _) => {
+                self.check_branch()?;
                 return if reg!(a).is_flonum() { self.opt_float(op.unfused(), base, top) } else { self.opt_send(op.unfused(), base, top) };
             }
             // `==` and `!=` have no Float case: the test of the operands here would cost every other `==` 18 instructions.
             Op::OptEq(..) | Op::OptNeq(..) | Op::OptEqImm(..) | Op::OptNeqImm(..) | Op::OptAndImm(..) | Op::OptOrImm(..) | Op::OptModImm(..) | Op::OptMod(..) | Op::OptAnd(..) | Op::OptOr(..) | Op::OptGtgt(..) => return self.opt_send(op, base, top),
-            Op::OptEqBranch(..) | Op::OptNeqBranch(..) | Op::OptEqImmBranch(..) | Op::OptNeqImmBranch(..) => return self.opt_send(op.unfused(), base, top),
+            Op::OptEqBranch(..) | Op::OptNeqBranch(..) | Op::OptEqImmBranch(..) | Op::OptNeqImmBranch(..) => {
+                self.check_branch()?;
+                return self.opt_send(op.unfused(), base, top);
+            }
             Op::OptEqq(d, a, b, s) => {
                 let (r, x) = (reg!(a), reg!(b));
                 match self.eqq(r, x, s.get()) {
@@ -5793,10 +5785,6 @@ impl<'p> Vm<'p> {
     /// keeps its registers for `Op::Send`.
     #[inline(never)]
     fn opt_send(&mut self, op: Op, base: usize, top: usize) -> Result<bool> {
-        // (a check: docs/interrupts.md)
-        if crate::interrupt::pending() {
-            self.check_ints()?;
-        }
         let (d, recv, arg, site) = match op {
             Op::OptPlus(d, a, b, s) | Op::OptMinus(d, a, b, s) | Op::OptMult(d, a, b, s) | Op::OptDiv(d, a, b, s) | Op::OptMod(d, a, b, s) => (d, a, Some(b), s.get()),
             Op::OptLt(d, a, b, s) | Op::OptLe(d, a, b, s) | Op::OptGt(d, a, b, s) | Op::OptGe(d, a, b, s) | Op::OptEq(d, a, b, s) | Op::OptNeq(d, a, b, s) => (d, a, Some(b), s.get()),

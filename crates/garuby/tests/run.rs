@@ -777,6 +777,11 @@ fn ruby_programs_under_interrupt_stress() {
     run_programs(&[JIT[0], JIT[1], ("GARUBY_INT_STRESS", "1"), ("GARUBY_JIT_CHECK", "1")]);
     run_programs(&[JIT[0], ("GARUBY_JIT_THRESHOLD", "3"), ("GARUBY_INT_STRESS", "3"), ("GARUBY_JIT_CHECK", "1")]);
     run_programs(&[JIT[0], ("GARUBY_INT_STRESS", "13"), ("GARUBY_JIT_CHECK", "1")]);
+    for n in ["2", "3", "5", "7", "11"] {
+        for jit in [&[][..], &[JIT[0]], JIT] {
+            run_programs_named(&[jit, &[("GARUBY_INT_STRESS", n)]].concat(), "int_");
+        }
+    }
 }
 
 /// Signals from outside, while the program is in a loop, an iterator, a recursion without a loop,
@@ -847,6 +852,11 @@ fn ends_by_signals() {
         ("at_exit { raise SignalException, 'TERM' }; exit 2", "", None, Some(15)),
         ("trap('PIPE', 'DEFAULT'); Process.kill(:PIPE, $$); puts :on", "on\n", Some(0), None),
         ("trap('PIPE', 'SYSTEM_DEFAULT'); Process.kill(:PIPE, $$); puts :no", "", None, Some(13)),
+        ("Process.kill(:SEGV, $$); puts :no", "", None, Some(11)),
+        ("Process.kill(:FPE, $$); puts :no", "", None, Some(8)),
+        ("Process.kill(:SYS, $$); puts :on", "on\n", Some(0), None),
+        ("trap('EXIT') { puts :t; Process.kill(:TERM, $$); puts :after }; puts :m", "m\nt\nafter\n", Some(0), None),
+        ("class Array; def each(*) = raise('x'); end; class Hash; def key(*) = raise('y'); end; Process.kill(:TERM, $$)", "", None, Some(15)),
     ] {
         for env in [&[][..], JIT] {
             let o = output(Command::new("env").args(["--default-signal", env!("CARGO_BIN_EXE_garuby"), "-e", src]).envs(env.iter().copied()));
@@ -914,5 +924,32 @@ fn signals_in_backquotes() {
     for env in [&[][..], JIT] {
         let (out, err, ok) = garuby_env(&["-e", src], env);
         assert_eq!((out.as_str(), ok), ("\"out\\n\"\ntrue\ntrue\n\"x\"\n\"a\\n\"\ntrue\n", true), "{err}");
+    }
+}
+
+/// Signals in the first milliseconds, while the core library is loaded: the process ends by them (the first
+/// version failed in half a prelude, with a NoMethodError and the status 1).
+#[test]
+fn signals_at_the_start() {
+    use std::os::unix::process::ExitStatusExt;
+    for (name, n) in [("-TERM", 15), ("-HUP", 1), ("-USR1", 10), ("-INT", 2)] {
+        for i in 0..60u64 {
+            let mut child = Command::new("env").args(["--default-signal", env!("CARGO_BIN_EXE_garuby"), "-e", "while true; end"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+            std::thread::sleep(Duration::from_micros(1000 + 250 * i));
+            Command::new("kill").args([name, &child.id().to_string()]).status().unwrap();
+            let start = Instant::now();
+            let status = loop {
+                if let Some(s) = child.try_wait().unwrap() {
+                    break s;
+                }
+                if start.elapsed() > Duration::from_secs(20) {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    panic!("{name} after {} us was lost", 1000 + 250 * i);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            assert_eq!(status.signal(), Some(n), "{name} after {} us: {status:?}", 1000 + 250 * i);
+        }
     }
 }

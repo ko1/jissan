@@ -4,13 +4,16 @@
 //! (the default), true (ignored), false (none, as `trap(sig, nil)`), "EXIT", or what `call`s.
 
 use super::*;
-use crate::builtins::{const_class, str_at};
+use crate::builtins::const_class;
 use crate::interrupt;
 use crate::signal_os::{self, Action};
 
 /// What CRuby catches from the start: the default of each is an exception.
 const CAUGHT: [i32; 7] = [1, 2, 3, 14, 15, 10, 12];
 const INT: usize = 2;
+const SIGPIPE: i32 = 13;
+const SIGSYS: i32 = 31;
+pub(crate) const SIGCHLD: i32 = 17;
 /// The signal that interrupt stress sends (a real-time one, so that a program has its own to itself): what
 /// it does without a `trap` is nothing, or a collection.
 const STRESS_SIGNAL: usize = 63;
@@ -72,32 +75,32 @@ impl Vm<'_> {
         Ok(())
     }
 
-    /// `run`'s check: before the frame on top, just pushed, starts.  It is as at its start for the
-    /// collector, and gone if a handler raises.  A frame that goes on (`jit_leave`) comes to its own checks.
-    fn check_ints_entered(&mut self) -> Result<()> {
-        let (f, n) = (*self.cur(), self.ec.frames.len());
-        if f.pc != 0 {
-            return Ok(());
-        }
-        let outer = std::mem::replace(&mut self.ec.sp, f.base as usize + self.codes[f.func.0 as usize].frame as usize);
-        let r = self.check_ints();
-        self.ec.sp = outer;
-        if r.is_err() {
-            self.ec.frames.truncate(n - 1);
-            if f.flags & PUSHED != 0 {
-                self.ec.blocks.truncate(f.blk as usize);
-            }
-        }
-        r
-    }
-
-    /// (`run` stays as short as it was: this is all of its other way.)
+    /// `run` while an interrupt is pending: the frame on top returns, and then the handlers run, as after
+    /// CRuby's `leave`.  Not before it starts: its arguments are read, and what they were read from
+    /// must not change until the callee can see both.  (`run` stays as short as it was: this is all
+    /// of its other way.)
     #[cold]
     #[inline(never)]
     pub(super) fn run_checked(&mut self) -> Result {
-        self.check_ints_entered()?;
-        self.run_now()
+        let v = self.run_now()?;
+        self.check_ints_with(v)
     }
+
+    /// A call that an op made while an interrupt is pending, the frame pushed: it runs here, for
+    /// `run_checked`, and its value goes to register `dst`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn run_pushed(&mut self, dst: usize) -> Result<bool> {
+        self.ec.frames.last_mut().expect("no frame").flags |= ENTRY;
+        let v = self.run()?;
+        self.ec.regs[dst] = v;
+        Ok(false)
+    }
+
+    /// The check of a comparison that ends in a branch (`interrupt::OPS`), before it compares what is
+    /// in its registers: as CRuby's, which is after, before the branch.
+    #[inline]
+    pub(super) fn check_branch(&mut self) -> Result<()> { if interrupt::pending() { self.check_ints() } else { Ok(()) } }
 
     /// `check_ints` of Rust code that holds `x`.
     #[cold]
@@ -130,42 +133,32 @@ impl Vm<'_> {
             if !CAUGHT.contains(&(n as i32)) {
                 return Ok(());
             }
-            let e = if n == INT { self.ext_exception("Interrupt", b"", top)? } else { self.signal_exception(n, top)? };
-            return Err(self.raised(e));
+            let (class, msg) = if n == INT { ("Interrupt", String::new()) } else { ("SignalException", format!("SIG{}", signame(n as i64).expect("one of `CAUGHT`"))) };
+            return Err(self.ext_exception(class, msg, "@signo", n, top)?);
         }
-        if cmd == Value::TRUE || cmd == Value::FALSE {
+        // (CRuby runs no immediate: `trap(sig, 3)`)
+        if !cmd.is_object() {
             return Ok(());
         }
         if self.string_bytes(cmd).is_some_and(|b| b == b"EXIT") {
-            let e = self.ext_exception("SystemExit", b"exit", top)?;
-            return Err(self.raised(e));
+            return Err(self.ext_exception("SystemExit", "exit".to_string(), "@status", 0, top)?);
         }
         self.trap_call(cmd, n, top)
     }
 
     pub(crate) fn int_counts(&self) -> (u64, u64) { (self.int_served, self.int_exits) }
 
-    /// The error of a new exception object, raised here.
-    fn raised(&mut self, v: Value) -> Box<RubyError> {
-        let _ = crate::builtins::set_cause(self, v, None);
-        self.error_from(v)
-    }
-
-    fn ext_exception(&mut self, class: &str, msg: &[u8], top: usize) -> Result {
+    /// An object of one of ext.rb's classes, as its `initialize` would make it.  No method is called: the
+    /// program may have its own `Hash#key` or `Array#each`.
+    fn ext_exception(&mut self, class: &str, msg: String, ivar: &str, n: usize, top: usize) -> Result<Box<RubyError>> {
         if !self.ext_loaded {
             self.load_ext(top)?;
         }
         let class = const_class(self, ClassId::OBJECT, class).expect("ext.rb");
-        let msg = self.new_string(msg.to_vec());
-        self.send(Value::class(class), intern("new"), &[msg], top)
-    }
-
-    fn signal_exception(&mut self, n: usize, top: usize) -> Result {
-        if !self.ext_loaded {
-            self.load_ext(top)?;
-        }
-        let class = const_class(self, ClassId::OBJECT, "SignalException").expect("ext.rb");
-        self.send(Value::class(class), intern("new"), &[Value::fixnum(n as i64).expect("a small number")], top)
+        let data = crate::heap::ExceptionData { msg, backtrace: Vec::new(), jump: None };
+        let v = self.new_exception(class, data, &[(intern(ivar), Value::fixnum(n as i64).expect("a small number"))]);
+        let _ = crate::builtins::set_cause(self, v, None);
+        Ok(self.error_from(v))
     }
 
     /// `trap("EXIT")`'s handler, once, before the `at_exit` blocks (CRuby's rb_vm_trap_exit).
@@ -176,23 +169,31 @@ impl Vm<'_> {
         }
         let list = self.global(intern("$__trap"));
         self.heap.array_mut(list).expect("an Array")[0] = Value::NIL;
-        self.trap_call(cmd, 0, 0)
+        let held = interrupt::held();
+        interrupt::hold(true);
+        let r = self.trap_call(cmd, 0, 0);
+        interrupt::hold(held);
+        r
     }
 
     /// `cmd.call(n)`; of a Proc without a frame of `call`'s, as in CRuby's backtraces.
     fn trap_call(&mut self, cmd: Value, n: usize, top: usize) -> Result<()> {
         let n = [Value::fixnum(n as i64).expect("a small number")];
+        if self.string_bytes(cmd).is_some() {
+            return self.send(Value::NIL, intern("__trap_eval"), &[cmd], top).map(|_| ());
+        }
         if self.proc_data(cmd).is_some() { self.call_proc(cmd, &n, top) } else { self.send(cmd, intern("call"), &n, top) }.map(|_| ())
     }
 
     /// The signal that an uncaught exception ends the process with.
-    pub(super) fn exit_signal(&self, r: &std::result::Result<Value, Box<RubyError>>) -> Option<i32> {
+    /// With it: is the exception reported?  (All but a plain SignalException, as CRuby's exiting_split.)
+    pub(super) fn exit_signal(&self, r: &std::result::Result<Value, Box<RubyError>>) -> Option<(i32, bool)> {
         let Err(e) = r else { return None };
         let class = const_class(self, ClassId::OBJECT, "SignalException").filter(|_| self.ext_loaded)?;
         if e.jump.is_some() || !self.subclass_of(e.class, class) {
             return None;
         }
-        Some(self.get_ivar(e.obj?, intern("@signo"))).filter(|v| v.is_fixnum()).map(|v| v.as_fixnum() as i32)
+        Some(self.get_ivar(e.obj?, intern("@signo"))).filter(|v| v.is_fixnum()).map(|v| (v.as_fixnum() as i32, e.class != class || v.as_fixnum() == 11))
     }
 
     /// `GARUBY_INT_STRESS`: an event; at every N-th a signal comes, as one would.
@@ -204,33 +205,241 @@ impl Vm<'_> {
     }
 }
 
+/// CRuby's `siglist`, in its order.
+const SIGNALS: [(&str, i32); 34] = [
+    ("EXIT", 0), ("HUP", 1), ("INT", 2), ("QUIT", 3), ("ILL", 4), ("TRAP", 5), ("ABRT", 6), ("IOT", 6), ("FPE", 8), ("KILL", 9), ("BUS", 7), ("SEGV", 11),
+    ("SYS", 31), ("PIPE", 13), ("ALRM", 14), ("TERM", 15), ("URG", 23), ("STOP", 19), ("TSTP", 20), ("CONT", 18), ("CHLD", 17), ("CLD", 17), ("TTIN", 21),
+    ("TTOU", 22), ("IO", 29), ("XCPU", 24), ("XFSZ", 25), ("VTALRM", 26), ("PROF", 27), ("WINCH", 28), ("USR1", 10), ("USR2", 12), ("PWR", 30), ("POLL", 29),
+];
+fn signame(n: i64) -> Option<&'static str> { SIGNALS.iter().find(|s| s.1 as i64 == n).map(|s| s.0) }
+
+/// The number that a signal's name gives (CRuby's signm2signo).  `negative`: `-TERM` is a process group's;
+/// `exit`: EXIT is a name.
+fn number(vm: &mut Vm, sig: Value, negative: bool, exit: bool, top: usize) -> Result<i32> {
+    let class = |vm: &Vm| vm.class_name(vm.real_class(vm.class_of(sig))).to_string();
+    let name = match sig.kind() {
+        Kind::Symbol(s) => s.name().as_bytes().to_vec(),
+        _ => match vm.string_bytes(sig) {
+            Some(b) => b.to_vec(),
+            None => {
+                let bad = format!("bad signal type {}", class(vm));
+                let s = if vm.lookup(vm.class_of(sig), intern("to_str")).is_some() { vm.send(sig, intern("to_str"), &[], top)? } else { Value::NIL };
+                match vm.string_bytes(s) {
+                    Some(b) => b.to_vec(),
+                    None => return err(ClassId::ARGUMENT_ERROR, bad),
+                }
+            }
+        },
+    };
+    if name.contains(&0) {
+        return err(ClassId::ARGUMENT_ERROR, "signal name with null byte");
+    }
+    let name = String::from_utf8_lossy(&name).into_owned();
+    let (group, rest) = name.strip_prefix('-').map_or((false, &name[..]), |r| (true, r));
+    if group && !negative {
+        return err(ClassId::ARGUMENT_ERROR, format!("negative signal name: {name}"));
+    }
+    let key = rest.strip_prefix("SIG").unwrap_or(rest);
+    match SIGNALS.iter().find(|s| s.0 == key && (exit || s.1 != 0)) {
+        Some(s) => Ok(if group { -s.1 } else { s.1 }),
+        None => err(ClassId::ARGUMENT_ERROR, format!("unsupported signal 'SIG{key}'")),
+    }
+}
+
+/// As rb_out_of_int.
+fn too_big<T>(n: i64) -> Result<T> { err(ClassId::RANGE_ERROR, format!("integer {n} too {} to convert to 'int'", if n > 0 { "big" } else { "small" })) }
+
+fn system_error<T>(vm: &mut Vm, what: Option<String>, errno: i32, top: usize) -> Result<T> {
+    let class = vm.classes[ClassId::OBJECT.0 as usize].constants.get(&intern("SystemCallError")).copied().expect("SystemCallError");
+    let what = what.map_or(Value::NIL, |w| vm.new_string(w.into_bytes()));
+    let e = vm.send(class, intern("new"), &[what, Value::fixnum(errno as i64).expect("an errno")], top)?;
+    Err(vm.error_from(e))
+}
+
+/// `trap(sig, command)`, `trap(sig) { }` (CRuby's sig_trap).
+fn trap(vm: &mut Vm, a: Args) -> Result {
+    if !(1..=2).contains(&a.argc) {
+        return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..2)", a.argc));
+    }
+    let sig = vm.arg(&a, 0);
+    let n = match sig.is_fixnum() {
+        true if i32::try_from(sig.as_fixnum()).is_err() => return too_big(sig.as_fixnum()),
+        true if !(0..interrupt::NSIG as i64).contains(&sig.as_fixnum()) => return err(ClassId::ARGUMENT_ERROR, format!("invalid signal number ({})", sig.as_fixnum() as i32)),
+        true => sig.as_fixnum() as i32,
+        false => number(vm, sig, false, true, a.top())?,
+    };
+    let name = format!("SIG{}", signame(n as i64).map_or(n.to_string(), |s| s.to_string()));
+    // (ILL, BUS, FPE, SEGV, VTALRM)
+    if [4, 7, 8, 11, 26].contains(&n) {
+        return err(ClassId::ARGUMENT_ERROR, format!("can't trap reserved signal: {name}"));
+    }
+    let mut given = if a.argc == 1 {
+        if a.blk == NO_BLOCK {
+            return err(ClassId::ARGUMENT_ERROR, "tried to create Proc object without a block");
+        }
+        vm.block_to_proc(a.blk)
+    } else {
+        vm.arg(&a, 1)
+    };
+    let text = match given.kind() {
+        Kind::Symbol(s) => Some(s.name().as_bytes().to_vec()),
+        _ => vm.string_bytes(given).map(|b| b.to_vec()),
+    };
+    // (the entry in `$__trap`, what the system is to do)
+    let (entry, to) = match text.as_deref() {
+        _ if given == Value::NIL => (Some(Value::FALSE), Action::Ignore),
+        // (0 in CRuby's table, as no handler)
+        _ if given == Value::FALSE => (Some(Value::NIL), Action::Catch),
+        Some(b"" | b"SIG_IGN" | b"IGNORE") => (Some(Value::TRUE), Action::Ignore),
+        // (SIGPIPE, SIGSYS and SIGCHLD are caught by default, for nothing)
+        Some(b"SIG_DFL" | b"DEFAULT") => (Some(Value::NIL), if CAUGHT.contains(&n) || [SIGPIPE, SIGSYS, SIGCHLD].contains(&n) { Action::Catch } else { Action::Default }),
+        Some(b"SYSTEM_DEFAULT") => (Some(Value::NIL), Action::Default),
+        _ => (None, Action::Catch),
+    };
+    let list = intern("$__trap");
+    if vm.global(list) == Value::NIL {
+        vm.push_root(given);
+        let l = vm.new_array(vec![Value::NIL; interrupt::NSIG]);
+        given = vm.pop_root();
+        vm.set_global(list, l);
+    }
+    let was = vm.trap_entry(n as usize);
+    let first = !std::mem::replace(&mut vm.trapped[n as usize], true);
+    let was_os = match if n == 0 { Ok(Action::Other) } else { signal_os::set(n, to) } {
+        // (what CRuby has for these from the start is no handler of its own, but for SIGCHLD)
+        Ok(Action::Default) if first && [6, SIGSYS].contains(&n) => None,
+        Ok(Action::Default) if first && n == SIGCHLD => Some("DEFAULT"),
+        Ok(Action::Ignore | Action::Catch) if [SIGPIPE, SIGSYS].contains(&n) && was == Value::NIL => None,
+        Ok(Action::Default) => Some("SYSTEM_DEFAULT"),
+        Ok(Action::Ignore) => Some("IGNORE"),
+        Ok(Action::Catch) => Some("DEFAULT"),
+        Ok(Action::Other) => None,
+        Err(e) => return system_error(vm, Some(name), e, a.top()),
+    };
+    // (read again: `block_to_proc` made it, or it is the argument; a Symbol's text is a new String)
+    let entry = match entry {
+        Some(v) => v,
+        None => {
+            vm.push_root(was);
+            vm.push_root(given);
+            let s = if matches!(given.kind(), Kind::Symbol(_)) { Some(vm.new_string(text.expect("a Symbol's"))) } else { None };
+            let v = vm.pop_root();
+            vm.pop_root();
+            s.unwrap_or(v)
+        }
+    };
+    let l = vm.global(list);
+    let was = std::mem::replace(&mut vm.heap.array_mut(l).expect("an Array")[n as usize], entry);
+    if was == Value::FALSE {
+        return Ok(Value::NIL);
+    }
+    if was == Value::NIL || was == Value::TRUE {
+        return Ok(was_os.map_or(Value::NIL, |s| vm.new_string(s.as_bytes().to_vec())));
+    }
+    Ok(was)
+}
+
+/// `Process.kill` (CRuby's rb_f_kill).  A signal to this process is dealt with before it returns.
+fn kill(vm: &mut Vm, a: Args) -> Result {
+    if a.argc < 2 {
+        return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 2+)", a.argc));
+    }
+    let sig = vm.arg(&a, 0);
+    let n = if sig.is_fixnum() {
+        match i32::try_from(sig.as_fixnum()) {
+            Ok(n) => n,
+            Err(_) => return too_big(sig.as_fixnum()),
+        }
+    } else { number(vm, sig, true, false, a.top())? };
+    let (group, n) = (n < 0, n.saturating_abs());
+    vm.flush_out();
+    for i in 1..a.argc {
+        let pid = vm.arg(&a, i);
+        if !pid.is_fixnum() {
+            let class = vm.class_of(pid);
+            let what = if pid == Value::NIL { "nil".to_string() } else { vm.class_name(vm.real_class(class)).to_string() };
+            return if class == ClassId::INTEGER { err(ClassId::RANGE_ERROR, "bignum too big to convert into 'long'") } else { err(ClassId::TYPE_ERROR, format!("no implicit conversion of {what} into Integer")) };
+        }
+        let Ok(pid) = i32::try_from(pid.as_fixnum()) else { return too_big(pid.as_fixnum()) };
+        let own = pid == std::process::id() as i32 && !group;
+        // (CRuby counts it for itself, and nothing comes of it; SIGSYS it catches, for nothing)
+        if own && (n as usize >= interrupt::NSIG || n == SIGSYS && !vm.trapped[n as usize]) {
+            continue;
+        }
+        // What ends the process does so here, whatever has a handler for faults, and before the next op.
+        let ends = own && [4, 5, 6, 7, 8, 11].contains(&n) && matches!(signal_os::now(n), Ok(Action::Default | Action::Other));
+        if ends {
+            signal_os::end_by(n);
+        }
+        if let Err(e) = signal_os::send(if group { -pid } else { pid }, n) {
+            return system_error(vm, None, e, a.top());
+        }
+    }
+    if interrupt::came() {
+        vm.check_ints_at(a.top())?;
+    }
+    Ok(Value::fixnum(a.argc as i64 - 1).expect("a count"))
+}
+
 /// The natives of ext.rb's `trap`, `Process.kill` and `sleep`.
 pub(crate) fn define(vm: &mut Vm) {
-    // __sigaction(number, "DEFAULT" | "SYSTEM_DEFAULT" | "IGNORE" | "CATCH"): what it was.
-    vm.def_private(ClassId::KERNEL, "__sigaction", 2, |vm, a| {
-        let n = vm.arg(&a, 0).as_fixnum() as i32;
-        let to = match str_at(vm, &a, 1)? {
-            s if s == "IGNORE" => Action::Ignore,
-            s if s == "SYSTEM_DEFAULT" => Action::Default,
-            // (SIGPIPE is caught by default, for nothing: a write fails instead)
-            s if s == "DEFAULT" && !CAUGHT.contains(&n) && n != 13 => Action::Default,
-            _ => Action::Catch,
+    // The methods that ext.rb has stubs of (so that `Vm::ext_defines` finds the names): here, for their frames in
+    // backtraces, and because the program may have methods of its own that Ruby code would call.
+    vm.def_private(ClassId::KERNEL, "__define_signals", 0, |vm, _| {
+        let of = |vm: &Vm, name: &str| {
+            let c = const_class(vm, ClassId::OBJECT, name).expect("a module of ext.rb");
+            (c, vm.classes[c.0 as usize].meta.expect("a module's singleton class"))
         };
-        match signal_os::set(n, to) {
-            // (CRuby catches SIGCHLD too, and does nothing)
-            Ok(Action::Default) if n == 17 => Ok(vm.new_string(b"DEFAULT".to_vec())),
-            Ok(Action::Default) => Ok(vm.new_string(b"SYSTEM_DEFAULT".to_vec())),
-            Ok(Action::Ignore) => Ok(vm.new_string(b"IGNORE".to_vec())),
-            Ok(Action::Catch) => Ok(vm.new_string(b"DEFAULT".to_vec())),
-            Ok(Action::Other) => Ok(Value::NIL),
-            Err(e) => Ok(Value::fixnum(e as i64).expect("an errno")),
-        }
-    });
-    vm.def_private(ClassId::KERNEL, "__define_kill", 0, |vm, _| {
-        let process = const_class(vm, ClassId::OBJECT, "Process").expect("Process");
-        let meta = vm.classes[process.0 as usize].meta.expect("Process's singleton class");
+        let (process, meta) = of(vm, "Process");
         vm.def(meta, "kill", -1, kill);
         vm.def_private(process, "kill", -1, kill);
+        let (_, signal) = of(vm, "Signal");
+        vm.def(signal, "trap", -1, trap);
+        vm.def(signal, "signame", 1, |vm, a| {
+            let n = crate::builtins::implicit(vm, &a, 0, "to_int", "Integer")?;
+            if !n.is_fixnum() {
+                return err(ClassId::RANGE_ERROR, "bignum too big to convert into 'long'");
+            }
+            let n = n.as_fixnum();
+            if i32::try_from(n).is_err() {
+                return too_big(n);
+            }
+            Ok(signame(n).map_or(Value::NIL, |s| vm.new_string(s.as_bytes().to_vec())))
+        });
+        // SignalException#initialize's arguments (CRuby's esignal_init): [the number, the message].
+        vm.def_private(ClassId::KERNEL, "__signal_exception", -1, |vm, a| {
+            if a.argc == 0 {
+                return err(ClassId::ARGUMENT_ERROR, "wrong number of arguments (given 0, expected 1)");
+            }
+            let x = vm.arg(&a, 0);
+            let int = vm.class_of(x) == ClassId::INTEGER || vm.lookup(vm.class_of(x), intern("to_int")).is_some();
+            if a.argc > 1 + int as usize {
+                return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected {})", a.argc, if int { "1..2" } else { "1" }));
+            }
+            let (n, msg) = if int {
+                let n = crate::builtins::implicit(vm, &a, 0, "to_int", "Integer")?;
+                if !n.is_fixnum() {
+                    return err(ClassId::RANGE_ERROR, "bignum too big to convert into 'long'");
+                }
+                let n = n.as_fixnum();
+                if i32::try_from(n).is_err() {
+                    return too_big(n);
+                }
+                if !(0..=interrupt::NSIG as i64).contains(&n) {
+                    return err(ClassId::ARGUMENT_ERROR, format!("invalid signal number ({n})"));
+                }
+                (n, if a.argc == 2 { vm.arg(&a, 1) } else { vm.new_string(format!("SIG{}", signame(n).map_or(n.to_string(), |s| s.to_string())).into_bytes()) })
+            } else {
+                let n = number(vm, x, false, false, a.top())? as i64;
+                let x = vm.arg(&a, 0);
+                let name = if let Kind::Symbol(s) = x.kind() { s.name().to_string() } else { vm.string_bytes(x).map_or_else(|| signame(n).expect("found by its name").to_string(), |b| String::from_utf8_lossy(b).into_owned()) };
+                (n, vm.new_string(if name.starts_with("SIG") { name } else { format!("SIG{name}") }.into_bytes()))
+            };
+            Ok(vm.new_array(vec![Value::fixnum(n).expect("a small number"), msg]))
+        });
+        let (kernel, meta) = of(vm, "Kernel");
+        vm.def(meta, "trap", -1, trap);
+        vm.def_private(kernel, "trap", -1, trap);
         Ok(Value::NIL)
     });
     // __sleep(seconds or nil): what is slept, rounded.  Handlers run, and it sleeps on.
@@ -257,54 +466,3 @@ pub(crate) fn define(vm: &mut Vm) {
     });
 }
 
-/// `Process.kill` (CRuby's rb_f_kill).  A signal to this process is dealt with before it returns.
-fn kill(vm: &mut Vm, a: Args) -> Result {
-    if a.argc < 2 {
-        return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 2+)", a.argc));
-    }
-    let sig = vm.arg(&a, 0);
-    let name = match sig.kind() {
-        Kind::Symbol(s) => Some(s.name().to_string()),
-        _ => vm.string_bytes(sig).map(|b| String::from_utf8_lossy(b).into_owned()),
-    };
-    let mut n = match name {
-        Some(s) => {
-            let (group, s) = s.strip_prefix('-').map_or((false, &s[..]), |t| (true, t));
-            let key = s.strip_prefix("SIG").unwrap_or(s);
-            let Some(n) = number(vm, key).filter(|n| *n != 0) else { return err(ClassId::ARGUMENT_ERROR, format!("unsupported signal '{}SIG{key}'", if group { "-" } else { "" })) };
-            if group { -n } else { n }
-        }
-        None if sig.is_fixnum() => i32::try_from(sig.as_fixnum()).unwrap_or(i32::MAX),
-        None => return err(ClassId::ARGUMENT_ERROR, format!("bad signal type {}", vm.class_name(vm.real_class(vm.class_of(sig))))),
-    };
-    let group = n < 0;
-    n = n.abs();
-    vm.flush_out();
-    for i in 1..a.argc {
-        let pid = vm.arg(&a, i);
-        if !pid.is_fixnum() {
-            return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Integer", vm.class_name(vm.real_class(vm.class_of(pid)))));
-        }
-        let pid = i32::try_from(pid.as_fixnum()).unwrap_or(i32::MAX);
-        // (CRuby counts it for itself, and nothing comes of it)
-        if n as usize >= interrupt::NSIG && pid == std::process::id() as i32 {
-            continue;
-        }
-        if let Err(e) = signal_os::send(if group { -pid } else { pid }, n) {
-            let class = vm.classes[ClassId::OBJECT.0 as usize].constants.get(&intern("SystemCallError")).copied().expect("SystemCallError");
-            let e = vm.send(class, intern("new"), &[Value::NIL, Value::fixnum(e as i64).expect("an errno")], a.top())?;
-            return Err(vm.error_from(e));
-        }
-    }
-    if interrupt::came() {
-        vm.check_ints_at(a.top())?;
-    }
-    Ok(Value::fixnum(a.argc as i64 - 1).expect("a count"))
-}
-
-/// The number of the signal `key` (`Signal::LIST`).
-fn number(vm: &Vm, key: &str) -> Option<i32> {
-    let list = const_class(vm, ClassId::OBJECT, "Signal").and_then(|c| vm.classes[c.0 as usize].constants.get(&intern("LIST")).copied())?;
-    let h = vm.hash(list)?;
-    h.pairs().find(|(k, _)| vm.string_bytes(*k).is_some_and(|b| b == key.as_bytes())).map(|(_, v)| v.as_fixnum() as i32)
-}

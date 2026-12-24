@@ -38,108 +38,31 @@ module Process
   def self.exit!(*args) = Kernel.exit!(*args)
   def self.abort(*args) = Kernel.abort(*args)
 
-  # (signals.rs has the real one, made by `__define_kill`: its frame is the only one)
+  # (signals.rs has the real one: `__define_signals`)
   def kill(*) = nil
-  Kernel.__send__(:__define_kill)
 end
 
 module Signal
   LIST = {"EXIT" => 0, "HUP" => 1, "INT" => 2, "QUIT" => 3, "ILL" => 4, "TRAP" => 5, "ABRT" => 6, "IOT" => 6, "FPE" => 8, "KILL" => 9, "BUS" => 7, "SEGV" => 11, "SYS" => 31, "PIPE" => 13, "ALRM" => 14, "TERM" => 15, "URG" => 23, "STOP" => 19, "TSTP" => 20, "CONT" => 18, "CHLD" => 17, "CLD" => 17, "TTIN" => 21, "TTOU" => 22, "IO" => 29, "XCPU" => 24, "XFSZ" => 25, "VTALRM" => 26, "PROF" => 27, "WINCH" => 28, "USR1" => 10, "USR2" => 12, "PWR" => 30, "POLL" => 29}.freeze
 
+  private_constant :LIST
+
   def self.list = LIST.dup
-
-  # The number of a signal given to `trap` (CRuby's trap_signm).
-  def self.__number(sig)
-    if sig.is_a?(Integer)
-      raise ArgumentError, "invalid signal number (#{sig})" if sig < 0 || sig > 64
-      return sig
-    end
-    unless sig.is_a?(String) || sig.is_a?(Symbol)
-      s = sig.respond_to?(:to_str) ? sig.to_str : nil
-      raise ArgumentError, "bad signal type #{sig.class}" unless s.is_a?(String)
-      sig = s
-    end
-    name = sig.to_s
-    key = name.start_with?("SIG") ? name[3..] : name
-    LIST[key] or raise ArgumentError, "unsupported signal 'SIG#{key}'"
-  end
-
-  def self.trap(*args, &block)
-    raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..2)" unless args.size.between?(1, 2)
-    n = __number(args[0])
-    if [4, 7, 8, 11, 26].include?(n)
-      raise ArgumentError, "can't trap reserved signal: SIG#{signame(n)}"
-    end
-    cmd = block
-    if args.size == 1
-      raise ArgumentError, "tried to create Proc object without a block" unless block
-    else
-      cmd = args[1]
-    end
-    cmd = cmd.to_s if cmd.is_a?(Symbol)
-    how = "CATCH"
-    case cmd
-    when nil then how, cmd = "IGNORE", false
-    when "", "SIG_IGN", "IGNORE" then how, cmd = "IGNORE", true
-    when "SIG_DFL", "DEFAULT" then how, cmd = "DEFAULT", nil
-    when "SYSTEM_DEFAULT" then how, cmd = "SYSTEM_DEFAULT", nil
-    when "EXIT" then cmd = "EXIT"
-    when String
-      src = cmd
-      cmd = proc { eval(src, TOPLEVEL_BINDING) }
-    end
-    list = ($__trap ||= Array.new(65))
-    was = list[n]
-    was_os = nil
-    if n != 0
-      was_os = Kernel.__send__(:__sigaction, n, how)
-      raise SystemCallError.new("SIG#{signame(n)}", was_os) if was_os.is_a?(Integer)
-    end
-    # (what CRuby has there from the start is no handler of its own)
-    was_os = nil if n == 13 && was.nil? && was_os != "SYSTEM_DEFAULT"
-    list[n] = cmd
-    case was
-    when nil, true then was_os
-    when false then nil
-    else was
-    end
-  end
-
-  def self.signame(n)
-    n = n.to_int if !n.is_a?(Integer) && n.respond_to?(:to_int)
-    raise TypeError, "no implicit conversion of #{n.class} into Integer" unless n.is_a?(Integer)
-    LIST.key(n)
-  end
 end
 
 class SignalException < Exception
   attr_reader :signo
 
   def initialize(*args)
-    raise ArgumentError, "wrong number of arguments (given 0, expected 1)" if args.empty?
-    sig = args[0]
-    if !sig.is_a?(String) && !sig.is_a?(Symbol) && (sig.is_a?(Integer) || sig.respond_to?(:to_int))
-      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..2)" if args.size > 2
-      signo = sig.to_int
-      raise ArgumentError, "invalid signal number (#{signo})" if signo < 0 || signo > 64
-      name = args[1] || "SIG#{Signal.signame(signo)}"
-    else
-      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1)" if args.size > 1
-      str = sig.to_s
-      key = str.start_with?("SIG") ? str[3..] : str
-      signo = key == "EXIT" ? nil : Signal::LIST[key]
-      raise ArgumentError, "unsupported signal 'SIG#{key}'" unless signo
-      name = "SIG#{key}"
-    end
-    @signo = signo
-    super(name)
+    @signo, message = __signal_exception(*args)
+    super(message)
   end
 
   def signm = message
 end
 
 class Interrupt < SignalException
-  def initialize(msg = "Interrupt") = super(2, msg)
+  def initialize(msg = nil) = super(2, msg)
 end
 
 class Exception
@@ -237,7 +160,9 @@ module Kernel
     __sleep(secs.to_f)
   end
 
-  def trap(*args, &block) = Signal.trap(*args, &block)
+  def trap(*) = nil
+
+  private def __trap_eval(src) = eval(src, TOPLEVEL_BINDING)
 
   def printf(*args)
     return nil if args.empty?
@@ -258,7 +183,9 @@ module Kernel
   end
 
   # Private Kernel methods that are also Kernel's own (CRuby: module_function).
-  module_function :exit, :exit!, :abort, :sleep, :trap, :catch, :throw, :printf, :putc, :Hash
+  module_function :exit, :exit!, :abort, :sleep, :catch, :throw, :printf, :putc, :Hash
+
+  __define_signals
 
   def itself = self
 
@@ -1283,9 +1210,12 @@ class Enumerator
 
     undef_method :next, :peek, :next_values, :peek_values, :feed
     # Not an enumerator inside (CRuby's enumerator_ptr): with a block these raise (Chain differs without one, enumx.rb).
-    %i[each_with_index each_with_object with_index with_object].each do |m|
-      define_method(m) { |*a, &b| b ? raise(TypeError, "wrong argument type product (expected enumerator)") : super(*a) }
-    end
+    # (one by one: this runs when a signal or `exit` first needs a class of this file, and the program may have
+    # an `Array#each` of its own)
+    def each_with_index(*a, &b) = b ? raise(TypeError, "wrong argument type product (expected enumerator)") : super
+    def each_with_object(*a, &b) = b ? raise(TypeError, "wrong argument type product (expected enumerator)") : super
+    def with_index(*a, &b) = b ? raise(TypeError, "wrong argument type product (expected enumerator)") : super
+    def with_object(*a, &b) = b ? raise(TypeError, "wrong argument type product (expected enumerator)") : super
 
     def each(&blk)
       return to_enum(:each) { size } unless blk

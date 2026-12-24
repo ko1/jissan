@@ -178,7 +178,7 @@ pub enum Op {
     /// (destination, receiver, index into `Program::sites`, `OPT_LENGTH` for `opt_length`).  One
     /// variant, last: two, or one elsewhere, cost mandelbrot +0.1 % or gcd +0.6 % (`run`'s code).
     OptSize(u32, u32, u32),
-    /// `Insn::CheckInts` (docs/interrupts.md), where the loop's header has no op that sees an interrupt itself (`sees_ints`).
+    /// `Insn::CheckInts` (docs/interrupts.md), but where the loop has an op that sees an interrupt itself (`drop_checks`).
     CheckInts,
 }
 
@@ -620,9 +620,6 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables, jit: bool) -> 
             }
         }
         for (i, inst) in b.insts.iter().enumerate() {
-            if !jit && matches!(inst, Insn::CheckInts) && sees_ints(f, bi) {
-                continue;
-            }
             l.at = if jit { ninsts + i as u32 } else { NO_ORIGIN };
             // A `lit nil` alone in its register: it is nil already, a frame starts with the
             // registers past its arguments nil (`Vm::enter_func`, `Vm::enter_block`, the main
@@ -653,10 +650,6 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables, jit: bool) -> 
                 let t = l.resolve(&to[0], 0, Some((cond.0, nil, true)));
                 let e = l.resolve(&to[1], 0, Some((cond.0, nil, false)));
                 l.emit(Dest::Branch(nil, cond.0, Box::new(t), Box::new(e)), bi);
-            }
-            Term::Try { inst: Insn::CheckInts, to } if !jit && sees_ints(f, bi) => {
-                let d = l.resolve(&to[0], 0, None);
-                l.emit(d, bi);
             }
             Term::Try { inst, to } => {
                 let pc = l.ops.len() as u32;
@@ -690,6 +683,10 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables, jit: bool) -> 
     compact(&mut l.ops, &mut l.lines, &mut l.handlers, &mut l.origin);
     copy_tails(&mut l.ops, &mut l.lines, &mut l.handlers, &mut l.origin);
     fuse_branches(&mut l.ops);
+    // (machine code leaves a loop at its `check_ints`: it stays)
+    if !jit {
+        drop_checks(&mut l.ops, &mut l.lines, &mut l.handlers, &mut l.origin);
+    }
     let map = jit.then(|| {
         let mut m = LowerMap { reg: l.reg.clone(), inst_base, inst_pc: vec![NO_PC; ninsts as usize], loop_heads: Vec::new() };
         if !a.has.is_empty() {
@@ -741,31 +738,41 @@ fn check_map(m: &LowerMap, l: &Lower) {
     assert!(l.ops.iter().filter(|op| matches!(op, Op::LoopHead(_))).count() == m.loop_heads.len(), "{}: a loop_head not in the map", l.f.name);
 }
 
-/// Does every way from the `CheckInts` in block `b` back to it come to an op whose test in `Vm::run` an
-/// interrupt makes fail (`interrupt::OPS`)?  Then those ops are the check.
-fn sees_ints(f: &Func<Insn>, b: usize) -> bool {
-    if crate::interrupt::stress_every() != 0 {
-        return false;
-    }
-    use crate::insn::BinaryOp::*;
-    let sees = |i: &Insn| matches!(i, Insn::Binary { op: Plus | Minus | Mult | Div | Mod | Lt | Le | Gt | Ge | Eq | Neq | And | Or | Gtgt, .. });
-    let blind = |b: usize| !f.blocks[b].insts.iter().any(sees) && !matches!(&f.blocks[b].term, Term::Try { inst, .. } if sees(inst));
-    let mut seen = vec![false; f.blocks.len()];
-    let mut work = vec![b];
-    while let Some(x) = work.pop() {
-        if blind(x) {
-            for e in f.blocks[x].term.edges() {
-                let t = e.block.index();
-                if t == b {
-                    return false;
-                }
-                if !std::mem::replace(&mut seen[t], true) {
-                    work.push(t);
-                }
+/// Drops each `CheckInts` that every way back to it passes a comparison with its branch (`fuse_branches`): that
+/// op sees an interrupt itself (`interrupt::OPS`), at no cost.
+fn drop_checks(ops: &mut Vec<Op>, lines: &mut Vec<u32>, handlers: &mut Vec<Handler>, origin: &mut Vec<u32>) {
+    let sees = |op: &Op| {
+        matches!(op, Op::OptLtBranch(..) | Op::OptLeBranch(..) | Op::OptGtBranch(..) | Op::OptGeBranch(..) | Op::OptEqBranch(..) | Op::OptNeqBranch(..))
+            || matches!(op, Op::OptLtImmBranch(..) | Op::OptLeImmBranch(..) | Op::OptGtImmBranch(..) | Op::OptGeImmBranch(..) | Op::OptEqImmBranch(..) | Op::OptNeqImmBranch(..))
+    };
+    let seen_by_others = |ops: &[Op], handlers: &[Handler], c: usize| {
+        let mut seen = vec![false; ops.len()];
+        let mut work = vec![c + 1];
+        while let Some(i) = work.pop() {
+            if i == c {
+                return false;
+            }
+            if std::mem::replace(&mut seen[i], true) || sees(&ops[i]) {
+                continue;
+            }
+            // (a way through a handler is one too: `retry`)
+            work.extend(handlers.iter().filter(|h| h.pc as usize == i).map(|h| h.target as usize));
+            match ops[i] {
+                Op::Jump(t) => work.push(t as usize),
+                Op::Branch(_, t, f) | Op::BranchNil(_, t, f) => work.extend([t as usize, f as usize]),
+                Op::Return(_) | Op::Unreachable | Op::Raise(_) | Op::Break(_) | Op::NonlocalReturn(_) => {}
+                _ => work.push(i + 1),
             }
         }
+        true
+    };
+    let drop: Vec<usize> = (0..ops.len()).filter(|&i| matches!(ops[i], Op::CheckInts) && seen_by_others(ops, handlers, i)).collect();
+    if drop.is_empty() {
+        return;
     }
-    true
+    drop.into_iter().for_each(|i| ops[i] = Op::Jump(i as u32 + 1));
+    thread_jumps(ops);
+    compact(ops, lines, handlers, origin);
 }
 
 /// The blocks that an edge leads back to (from a block that they reach): the loop headers.

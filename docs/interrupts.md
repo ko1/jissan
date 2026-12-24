@@ -8,26 +8,34 @@ The usual path tests nothing it does not test today.  A signal **arms** the VM: 
 that are there anyway fail.  Whoever fails one goes the slow way, finds the interrupt pending,
 **disarms**, runs the handlers and goes on (`Vm::check_ints`, signals.rs).
 
-| where | the test that is there | what arming does |
-|---|---|---|
-| interpreter, a loop in which every turn does arithmetic or a comparison by an `opt_*` op | "is the operator redefined" | the copy of that table that `run` reads (`interrupt::OPS`) becomes all ones |
-| interpreter, any other loop | none | the instruction `check_ints` at the start of a turn looks at `pending` |
-| interpreter, a call | "is the frame small" (`send_op`) | the size it compares with (`interrupt::SMALL`) becomes 0; a call that is not simple, and the call that an `opt_*` op makes (`call_site`), look at `pending` |
-| machine code: a native call, room for a clone | `cmp r13, [jit_limit]` | the limit becomes 0 |
-| machine code, a loop | none | section 3 |
-| Rust running a frame (`Vm::run`: a block of `times` or `each`, a method that `send`, `Method#call`, `Array#min` or a string's `to_s` calls) | none | `pending` is looked at before the frame starts |
-| a builtin's loop that calls the block's machine code at once (`block_yield`), and one around `&:name` | none | `pending` is looked at once a turn |
-| `sleep` and backquotes, the builtins that wait (IO is only written, there is no `Process.wait`) | | the signal ends the wait; after the handler it waits on.  A command that an exception leaves runs on; its end is taken at the next backquote |
-| `Process.kill` | | a signal to the process itself is dealt with before it returns, as in CRuby |
+**Where a handler may run is part of the semantics.**  CRuby looks for signals at branches (`jump`, `branchif` and the
+like, forwards too) and at returns (`leave`), and inside the builtins that wait.  So a handler never comes between
+the reads of an expression that has no call and no branch and its store: `$n += 1` loses no update, `$n == $m` reads two
+values of one moment, and in `f($n)` the callee sees the `$n` that it was given.  The places here are chosen for that, and the first
+version, which took signals at every slow `opt_*` op and before calls, was wrong (review: 45 to 78 of 200 updates lost).
 
-So every way to run without end passes a check: a cycle in a program has a loop, a call of a method,
-or a frame that Rust runs.  tests/run.rs `signals_end_recursions` has 22 ways for a method to call itself; the first version
-missed 14 of them (review).  CRuby looks at loops and at returns.  We look at calls, not returns: when
-a signal is seen is "soon" in both.
+| place | CRuby's | how it is reached at no cost | what is read and not yet stored there |
+|---|---|---|---|
+| `check_ints`, at the start of a loop's turn, before `redo` and `retry` | the `jump` back | an op of its own, where `code.rs drop_checks` finds a way round the loop without the next row | nothing: it is between two statements |
+| a comparison with its branch in one op (`opt_lt_branch` ...) | the branch after it | the copy of "is the operator redefined" that only these ops read (`interrupt::OPS`) becomes all ones | the comparison's operands.  It compares what was read, as CRuby's, which compares and then looks |
+| after a method returned that the interpreter called | `leave` | the frame size that `send_op` compares with (`interrupt::SMALL`) becomes 0; then the call runs in a `run` of its own (`run_pushed`) and the handlers when that returned.  Calls that are not simple, and those of `opt_*` ops (`call_site`), look at `pending` once the frame is pushed | what the caller's expression has read, as in CRuby (`$n + f()` may lose an update in both); the value returned (a root) |
+| after a frame that Rust ran returned (`Vm::run`: a block, a method that `send`, `Array#min`, a string's `to_s` calls) | `leave` | `pending` is looked at when the frame is entered | the same |
+| after a turn of a builtin's loop that calls the block's machine code at once (`block_yield`), or that sends `&:name` | `leave`, `rb_vm_call0` | `pending` is looked at once a turn | the block's value (a root) |
+| machine code: a loop | the `jump` back | section 3; it leaves for `check_ints` | nothing |
+| machine code: a native call, room for a clone | `leave` | the limit in `cmp r13, [jit_limit]` becomes 0; the slow way is the interpreter's send, the third row | the same |
+| in `Process.kill`, `sleep`, backquotes | the same | they look | their arguments |
+
+Arithmetic does not look, also when it is slow; nor do sends of builtins.
+So every way to run without end passes a check: a cycle in a program has a loop, a method that returns, or
+a frame that Rust runs.  (Calls nested deeper and deeper end by themselves, at 10,000 frames.)  tests/run.rs `signals_end_recursions` has 22 ways
+for a method to call itself; the first version missed 14 of them.
 
 **Not checked**, and CRuby does see a signal there: inside one Regexp match and inside one operation on
 a very large Bignum (CRuby looks at them now and then).  Not checked in either: `sort` without a block,
 `pack` and the like.  All of them end by themselves; until then the signal waits, and it is not lost.
+
+**At the start** signals wait until the prelude is loaded (a few ms), and what a signal does by default is made without calling a
+method: the program may have a `Hash#key` or an `Array#each` of its own.
 
 ## 2. Arrival, and nothing lost
 
@@ -80,9 +88,8 @@ facts about shapes (jit-opt.md 12), doubles without a box, checks moved before t
 A loop entered again is entered through OSR, which assumes nothing.  In a native call the slow path is the interpreter's
 send, which has an effect for every pass already.
 
-* **Between which statements.**  The interpreter's checks are ops: `check_ints` between two statements, or an
-  `opt_*` op before it has read its operands, which are in registers of the frame.  A half-evaluated expression is
-  kept as it is across any call.  tests/rb/int_places.rb: in `ensure`, before a `rescue`, in `initialize`, in clones.
+* **Between which statements**: section 1.  tests/rb/int_places.rb: in `ensure`, before a `rescue`, in `initialize`, in clones;
+  int_updates.rb: 21 forms of an update or of two reads that a handler writes between.
 * **A handler that raises.**  `check_ints` may raise, so in a `begin` it is a `Try` with an edge to the
   handler, and what only the `rescue` or `ensure` reads is live there.  In machine code the `Try` stays, with an op that
   does nothing, for that edge.
@@ -113,8 +120,9 @@ slower after its first switch; an exit that comes back to the loop would be wort
 * tests/rb/int_places.rb (a signal at each kind of place), int_trap.rb (what `trap`, `Signal`, `Process.kill` return), int_fiber.rb;
   tests/run.rs `signals_from_outside` (SIGINT into a running loop, iterator, recursion, `sleep`).
 * **Interrupt stress**, `GARUBY_INT_STRESS=N`: every N-th event a signal arrives, by the function the C handler
-  calls.  Events: a turn of a loop, the entry of a body, a block called from Rust.  What takes it is the next real
-  check, whichever that is.  Signal 63, for a `trap(63)`; without one it does nothing, or collects.  `GARUBY_JIT_STATS=1` says how many
+  calls.  Events: every place of the table above in the interpreter and in Rust (their words stay armed, so each of them asks, and is
+  the place where the signal is taken), and in machine code a turn of a loop and the entry of a body (the next check takes it).
+  (Until 2026-12-24 `check_ints` at the loop's start asked first and took every signal: the lost updates were not seen.)  Signal 63, for a `trap(63)`; without one it does nothing, or collects.  `GARUBY_JIT_STATS=1` says how many
   were dealt with and how many exits they made: look at it before believing a run.
 * jitfuzz modes `int`, `jit-int`, `jit3-int`, `jit1-int`, with a handler that collects, changes method tables and redefines
   an operator for a moment (tools/jitfuzz/int_handler.rb).

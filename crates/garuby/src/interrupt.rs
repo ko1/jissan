@@ -78,8 +78,10 @@ fn arm() {
 pub fn disarm(words: &Words, redefined: &[u16; NBOPS]) {
     set_came(false);
     compiler_fence(SeqCst);
-    SMALL.set(0, SMALL_FRAME as u16);
-    redefined.iter().enumerate().for_each(|(i, r)| OPS.set(i, crate::vm::ops_word(*r)));
+    if stress_every() == 0 {
+        SMALL.set(0, SMALL_FRAME as u16);
+    }
+    show_ops(redefined);
     words.jit_limit.store(words.limit.load(Relaxed), Relaxed);
     words.flag.store(0, Relaxed);
     again();
@@ -116,8 +118,15 @@ pub fn put_jit_limit(words: &Words, to: usize) {
 pub fn jit_limit(words: &Words) -> usize { words.limit.load(Relaxed) }
 
 pub fn set_ops(redefined: &[u16; NBOPS]) {
-    redefined.iter().enumerate().for_each(|(i, r)| OPS.set(i, crate::vm::ops_word(*r)));
+    show_ops(redefined);
     again();
+}
+
+/// (Under stress the interpreter's words stay armed: every place that may take a signal asks, and any
+/// of them may be where one comes.)
+fn show_ops(redefined: &[u16; NBOPS]) {
+    let armed = stress_every() != 0;
+    redefined.iter().enumerate().for_each(|(i, r)| OPS.set(i, if armed { !0 } else { crate::vm::ops_word(*r) }));
 }
 
 /// The next signal to deal with, the lowest number first (as CRuby); it is counted off.
@@ -150,6 +159,7 @@ pub fn stress_from_env() -> Result<(), String> {
     if stress_every() != 0 {
         QUIET.store(STRESS, Relaxed);
         set_came(came());
+        SMALL.set(0, 0);
     }
     Ok(())
 }

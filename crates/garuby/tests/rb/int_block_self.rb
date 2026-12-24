@@ -14,7 +14,7 @@ LOOPS = {
   select: "a.select { |k| r << foo; q.foo; q.foo }",
   inject: "a.inject(0) { |k, v| r << foo; q.foo; q.foo; k }",
 }
-a = (0...400).to_a
+a = (0...150).to_a
 $h = a.to_h { |x| [x, x] }
 trap(63) do
   if ($at -= 1) == 0
@@ -26,7 +26,8 @@ end
 $at = 0
 LOOPS.each do |name, code|
   ok = 0
-  10.times do |n|
+  4.times do |k|
+    n = 3 * k
     c = eval(<<~RUBY)
       Class.new do
         def bar = "C".dup

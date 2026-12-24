@@ -101,12 +101,23 @@ pub fn set(signo: i32, to: Action) -> Result<Action, i32> {
     if unsafe { sigaction(signo, &new, &mut old) } != 0 {
         return Err(errno());
     }
-    Ok(match old.handler {
+    Ok(action(old.handler))
+}
+
+/// What `signo` does now.
+pub fn now(signo: i32) -> Result<Action, i32> {
+    let mut old = SigAction { handler: 0, mask: [0; 16], flags: 0, restorer: 0 };
+    // S3: as in `set`; no new action.
+    if unsafe { sigaction(signo, std::ptr::null(), &mut old) } != 0 { Err(errno()) } else { Ok(action(old.handler)) }
+}
+
+fn action(handler: usize) -> Action {
+    match handler {
         SIG_DFL => Action::Default,
         SIG_IGN => Action::Ignore,
         h if h == on_signal as *const () as usize => Action::Catch,
         _ => Action::Other,
-    })
+    }
 }
 
 fn errno() -> i32 { std::io::Error::last_os_error().raw_os_error().unwrap_or(0) }

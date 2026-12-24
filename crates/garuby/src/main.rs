@@ -150,12 +150,13 @@ fn main() {
         }
         let causes = e.causes.iter().map(|c| "\n".to_string() + &printed(c, &file));
         let out: String = std::iter::once(printed(&e, &file)).chain(causes).collect();
-        if let Some(s) = e.signal {
-            // As CRuby: only an Interrupt is reported; the process ends by the signal.
-            if s == 2 {
+        if let Some((s, reported)) = e.signal {
+            // As CRuby: the process ends by the signal, or with 0 if that ends none.
+            if reported {
                 eprintln!("{out}");
             }
             signal_os::end_by(s);
+            exit(0);
         }
         die(&out);
     }

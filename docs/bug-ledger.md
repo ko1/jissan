@@ -74,3 +74,5 @@ release build では、古い参照は黙って別のメモリを読む。だか
 | int-1（merge の前）: loop の無い再帰 14 通り（`send`・`Method#call`・利用者の `size` / `[]=` / `!` / `to_s` / `to_ary`・`<=>` ほか）が signal で止まらない | review（読む側） | 本物の signal の試験（loop・times・fib・sleep だけ） | tests/run.rs `signals_end_recursions` | 同上 |
 | int-1（merge の前）: 2 つ目の signal が 1 命令の間に来ると、機械語の呼び出しの上限が大きいまま残る | review（手順の数え上げ） | 全部（狙って当てられない） | 真の値を VM だけが書く語に分けた。model で 0 通り | 同上 |
 | int-1（merge の前）: backquote の間は signal が効かない、signal での終了を `at_exit` の `exit` が消す | review（読む側） | 全部 | tests/run.rs `signals_in_backquotes`・`ends_by_signals` | 同上 |
+| int-1（merge の前）: loop と handler の両方で `$n += 1` をすると更新が失われる（200 回中 45〜78）。遅い `opt_*` の入口と、メソッドを呼ぶ前で割り込みを受けていた | review（本物の signal で壊す側） | 割り込みの stress（loop の頭の検査が先に受けるので、ほかの場所では起きなかった） | 受ける場所を CRuby の branch と return に合わせた（docs/interrupts.md 1 の表）。tests/rb `int_updates`、stress は受けうる全部の場所で起きる | 同上 |
+| int-1（merge の前）: 起動中（1〜10 ms）の TERM / HUP / USR1 が NoMethodError、signal の処理が利用者の `Hash#key` や `Array#each` を呼ぶ | review（本物の signal で壊す側） | 全部（起動の途中に送る試験が無かった） | prelude の間は待たせ、`trap`・`Process.kill`・例外を Rust で。tests/run.rs `signals_from_outside` に起動中の分 | 同上 |

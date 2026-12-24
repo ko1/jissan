@@ -8,6 +8,7 @@
 use crate::builtins::class_new;
 use crate::insn::intern;
 use crate::signal_os::{self, Action};
+use crate::vm::signals::SIGCHLD;
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Args, Method, Result, Visibility, Vm, err};
 
@@ -241,8 +242,6 @@ pub fn define_late(vm: &mut Vm) {
     });
 }
 
-const SIGCHLD: i32 = 17;
-
 /// Runs `c` and reads what it writes: (its pid, its status, that).  The handlers of a signal run
 /// meanwhile; one that raises leaves the child to itself (`Vm::children`).
 fn xsh_run(vm: &mut Vm, c: &mut std::process::Command, top: usize) -> Result<std::io::Result<(u32, i32, Vec<u8>)>> {
@@ -307,9 +306,12 @@ fn xsh(vm: &mut Vm, a: Args) -> Result {
     // (the ends of those that an exception left behind)
     vm.children.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
     // SIGCHLD ignored would take the child's status away.
-    let ignored = signal_os::set(SIGCHLD, Action::Default) == Ok(Action::Ignore);
+    let was = signal_os::set(SIGCHLD, Action::Default);
+    if matches!(was, Ok(Action::Catch)) {
+        let _ = signal_os::set(SIGCHLD, Action::Catch);
+    }
     let r = xsh_run(vm, &mut c, a.top());
-    if ignored {
+    if was == Ok(Action::Ignore) {
         let _ = signal_os::set(SIGCHLD, Action::Ignore);
     }
     let (pid, raw, out) = match r? {
