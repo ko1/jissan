@@ -13,7 +13,7 @@
 
 - 読まれる `.rb` は 1,804 本・34.9 万行。全部コンパイルできる（構文の不足は無い）
 - 使われる組み込みは 625 method。garuby に無いのは 73（IO 13・Pathname 8・Module 7・Dir 5 ほか）。bundler を通すと 87
-- 名前があっても足りないもの: 正規表現 1,078 個のうち 63 個がコンパイルできない、定数 46 個、ruby2_keywords、include の hook
+- 名前があっても足りないもの: 定数 46 個、ruby2_keywords、include の hook
 - 本物の Thread は、接続プールの見回り 1 本だけが起動時に作られる。リクエスト中は Mutex・Monitor・ConditionVariable#signal だけ
 - `refine` / `using` は Rails の側では 0 回。標準ライブラリの openssl 4.1 が 1 か所で使う
 
@@ -24,7 +24,7 @@
 | 1A〜C | autoload・const_added、include の hook、Module のサブクラス、ruby2_keywords | M | はい | ref-1 の merge | `repro/core1.rb` |
 | 1D | File / Dir / IO、定数、小さい method | M | いいえ | | `repro/file1.rb`、logger・rack が読める |
 | 2 | encoding の残り: byte の IO と unpack、UTF-16LE / BE への変換、`encode(xml:)`、urandom | M | String | enc-1 | tzinfo の全時間帯が読める、mail・marcel |
-| 3 | 正規表現の本物（後読み・atomic・possessive・`\G`・`\k`・`\g`・`&&`・`\p{}`、step の上限なし） | L | いいえ | encoding の形 | `tables/regexps.txt` の 1,078 個が CRuby と同じ可否、uri・erubi・liquid |
+| 3 **済み**（re-1 12-24、[regexp.md](regexp.md)） | 正規表現の本物（後読み・atomic・possessive・`\G`・`\k`・`\g`・`&&`・`\p{}`、step の上限なし） | L | いいえ | encoding の形 | `tables/regexps.txt` の 1,078 個が CRuby と同じ結果（19 個ずつの文字列で 22,210 行）。shimgate は正規表現の当て木なしで通る。uri は autoload（1A）待ち |
 | 4a | C API の互換層、段 1: 仕組み（handle・pin・例外・`.kompat.so` の build と `require`）と、最初の拡張の racc（cparse）・json | L | はい（GC の root） | | 試験用の拡張が CRuby と同じ出力、ruby-json |
 | 4b | 段 2: sqlite3・bigdecimal・digest・psych・date・openssl・`cgi/escape`・`erb/escape` | L | いいえ | 4a、文字列の中身は 2、openssl は 1D の IO | ActiveRecord の 1 query、暗号化 cookie を CRuby と相互に読める |
 | 4c | 段 3: nokogiri・etc・zlib・io/console・io/nonblock・socket | M〜L | いいえ | 4b、1D | `require "rails"` が骨組みなしで通る |
