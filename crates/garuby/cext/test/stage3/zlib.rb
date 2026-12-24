@@ -199,6 +199,7 @@ t(:reader_16) { r = rd("aあ😀b\n".encode("UTF-16"), external_encoding: "UTF-1
 t(:reader_16le) { r = rd("\xff\xfe".b + "aあ😀b".encode("UTF-16LE").b, external_encoding: "UTF-16", internal_encoding: "UTF-8"); [r.getc, r.read] }
 t(:reader_32) { r = rd("aあ😀b".encode("UTF-32"), external_encoding: "UTF-32", internal_encoding: "UTF-8"); r.read }
 t(:reader_16_nomark) { rd("ab", external_encoding: "UTF-16", internal_encoding: "UTF-8").read }
+t(:reader_euc) { rd("\xC6\xFC\xCB\xDC".b, external_encoding: "EUC-JP", internal_encoding: "UTF-8").read }
 t(:reader_enc_bad) { rd("ab", external_encoding: "no-such").read }
 t(:reader_enc_str) { rd("ab", encoding: "no-such:UTF-8").read.encoding }
 t(:reader_enc_both) { rd("ab", encoding: "UTF-16", external_encoding: "US-ASCII").read.encoding }
@@ -242,7 +243,7 @@ t(:signal) { 20.times { Zlib.inflate(Zlib.deflate(N)) }; :ok }
 # --- files (garuby: with the IO of branch io2)
 F = "#{ENV["TMPDIR"] || "/tmp"}/garuby-zlib-#{$$}.gz"
 t(:file_open) { r = Zlib::GzipWriter.open(F) { |w| w.mtime = 1; w.puts "in a file", "second"; 7 }; [r, Zlib::GzipReader.open(F) { |x| [x.gets, x.read, x.path == F] }] }
-t(:file_open_no) { Zlib::GzipReader.open(F + ".none") }
+t(:file_open_no) { Zlib::GzipReader.open(F + ".none") rescue [$!.class, $!.message.sub(F, "F")] }
 t(:file_open_bad) { File.write(F, "not gzip at all"); Zlib::GzipReader.open(F) }
 t(:file_wrap) { File.open(F, "wb") { |f| w = Zlib::GzipWriter.new(f); w << N; w.finish; f << "tail" }; File.open(F, "rb") { |f| r = Zlib::GzipReader.new(f); [r.read.b == N, r.unused, r.finish.equal?(f), f.closed?] } }
 t(:file_zcat) { File.open(F, "wb") { |f| f << gz("a\nb\n") << gz("c\n") }; File.open(F, "rb") { |f| Zlib::GzipReader.zcat(f) } }

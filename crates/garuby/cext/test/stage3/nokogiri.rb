@@ -9,6 +9,7 @@ require_relative "stub/gem"
 require "nokogiri"
 require "stringio"
 include Nokogiri
+%i[XML HTML4 HTML5 XSLT Slop].each { |m| define_method(m) { |*a, **k, &b| Nokogiri.send(m, *a, **k, &b) } }
 
 X = <<~XML
   <?xml version="1.0" encoding="UTF-8"?>
@@ -61,7 +62,8 @@ class Fn
   def strs(*) = %w[a b]
   def obj(*) = Object.new
 end
-t(:xpath_fn) { d = xd; [d.xpath("//item[nokogiri:big(., 12)]", Fn.new).size, d.xpath("nokogiri:up(//item)", Fn.new), d.xpath("nokogiri:yes()", Fn.new), d.xpath("nokogiri:num(4)", Fn.new), d.xpath("nokogiri:nul()", Fn.new), d.xpath("nokogiri:arr(//item)", Fn.new).map { |n| n["id"] }] }
+t(:xpath_fn) { d = xd; [d.xpath("//item[nokogiri:big(., 12)]", Fn.new).size, d.xpath("nokogiri:up(//item)", Fn.new), d.xpath("nokogiri:yes()", Fn.new), d.xpath("nokogiri:num(4)", Fn.new), d.xpath("nokogiri:arr(//item)", Fn.new).map { |n| n["id"] }] }
+t(:xpath_fn_nil) { xd.xpath("nokogiri:nul()", Fn.new) }
 t(:xpath_fn_raise) { xd.xpath("nokogiri:bad()", Fn.new) }
 t(:xpath_fn_after) { d = xd; (d.xpath("//item[nokogiri:bad(.)]", Fn.new) rescue 0); d.xpath("//item").size }
 t(:xpath_fn_strs) { xd.xpath("nokogiri:strs()", Fn.new).map(&:to_s) }
@@ -99,7 +101,7 @@ t(:replace) { d = XML("<a><b/><c/></a>"); x = d.at("b").replace("<n>1</n>two"); 
 t(:wrap) { d = XML("<a><b/><b/></a>"); d.css("b").wrap("<w/>"); d.at("b").wrap("<v k='1'/>"); d.root.to_s }
 t(:text_merge) { d = XML("<a>x</a>"); d.root.add_child(XML::Text.new("y", d)); t = d.root.children; [t.size, d.root.text] }
 t(:add_self) { d = XML("<a><b/></a>"); d.at("b").add_child(d.root) }
-t(:add_root2) { d = XML("<a/>"); d.add_child("<b/>") }
+t(:add_root2) { d = XML("<a/>"); d.add_child(d.create_element("b")) }
 t(:add_type) { XML("<a/>").root.add_child(5) }
 t(:dup) { d = xd; n = d.at_xpath("//item[2]"); m = n.dup; m["id"] = "copy"; e = d.dup; e.root["name"] = "E"; [n["id"], m.to_s, d.root["name"], e.root["name"], n.dup(0).to_s, n.clone.children.size] }
 t(:dup_doc) { d = XML("<a><b/></a>"); e = XML("<z/>"); m = d.at("b").dup(1, e); [m.document.equal?(e), m.parent] }
@@ -119,9 +121,9 @@ t(:builder_eval) { v = 7; XML::Builder.new { root { item(:v) { text "x" } } }.do
 t(:builder_with) { d = XML("<a><b/></a>"); XML::Builder.with(d.at("b")) { |x| x.c "in" }; d.root.to_s }
 t(:fragment) { f = XML.fragment("<a/>text<b>x</b>"); [f.class, f.children.map(&:name), f.to_s, f.css("b").size, f.xpath("./b").size] }
 t(:fragment_ctx) { d = xd; f = d.root.parse("<x:q/><w/>"); [f.class, f.map(&:name), f[0].namespace&.href] }
-t(:doctype) { s = xd.internal_subset; [s.name, s.external_id, s.system_id, s.entities.map { |k, v| [k, v.content, v.entity_type] }, s.notations, s.elements.keys, s.attributes.size, s.children.map(&:class)] }
+t(:doctype) { s = xd.internal_subset; [s.name, s.external_id, s.system_id, s.entities.map { |k, v| [k, v.content, v.entity_type] }, s.notations, s.elements.keys.sort, s.attributes.keys.sort, s.children.map(&:class)] }
 t(:dtd_valid) { XML("<!DOCTYPE a [<!ELEMENT a (b)><!ELEMENT b EMPTY>]><a><c/></a>") { |c| c.dtdvalid }.internal_subset.validate(XML("<!DOCTYPE a [<!ELEMENT a (b)><!ELEMENT b EMPTY>]><a><c/></a>")).map(&:message) }
-t(:decl) { s = xd.internal_subset; e = s.elements["shop"]; a = s.attributes.values.first; [e.class, e.element_type, e.prefix, e.content.class, a&.attribute_type, a&.default, a&.enumeration] }
+t(:decl) { s = xd.internal_subset; e = s.elements["shop"]; a = s.attributes.values.sort_by(&:name)[1]; [e.class, e.element_type, e.prefix, e.content.class, a&.attribute_type, a&.default, a&.enumeration] }
 t(:element_content) { s = XML("<!DOCTYPE a [<!ELEMENT a (b,(c|d)*)>]><a/>").internal_subset; c = s.elements["a"].content; GC.start; [c.type, c.occur, c.children.map { |x| [x.name, x.type, x.occur] }] }
 t(:entity) { d = XML("<!DOCTYPE a [<!ENTITY e 'val'>]><a>&e;</a>"); e = XML("<!DOCTYPE a [<!ENTITY e 'val'>]><a>&e;</a>") { |c| c.noent }; [d.root.children.map(&:class), d.root.text, e.root.children.map(&:class), e.root.text] }
 t(:create_entity) { d = XML("<a/>"); d.create_internal_subset("a", nil, "a.dtd"); e = d.create_entity("foo", XML::EntityDecl::INTERNAL_GENERAL, nil, nil, "bar"); [e.class, e.content, e.name, d.to_s] }
@@ -136,8 +138,8 @@ t(:strict) { XML("<a><b></a>") { |c| c.strict } }
 t(:strict_info) { XML("<a>\n<b></a>", &:strict) rescue [$!.class, $!.line, $!.column, $!.level, $!.file, $!.to_s] }
 t(:empty) { d = XML(""); [d.root, d.errors.size, d.children.size] }
 t(:empty_strict) { XML("", &:strict) }
-t(:nil_doc) { XML(nil) }
-t(:options) { o = XML::ParseOptions.new.strict.nonet; [o.strict?, o.nonet?, o.recover?, o.to_i, o.inspect, XML::ParseOptions::DEFAULT_XML] }
+t(:nil_doc) { XML(nil).to_s }
+t(:options) { o = XML::ParseOptions.new.strict.nonet; [o.strict?, o.nonet?, o.recover?, o.to_i, o.inspect.sub(/0x\h+/, "0x"), XML::ParseOptions::DEFAULT_XML] }
 t(:noblanks) { XML("<a>\n <b/>\n</a>", &:noblanks).root.children.size }
 t(:io) { d = XML(StringIO.new(X)); [d.root.name, d.css("item").size] }
 t(:io_like) { o = Object.new; a = ["<a>", "<b/", "></a>", nil]; o.define_singleton_method(:read) { |*| a.shift }; XML(o).root.to_s }
@@ -146,7 +148,7 @@ t(:io_big) { s = "<a>" + "<b>#{"x" * 100}</b>" * 5000 + "</a>"; XML(StringIO.new
 t(:canon) { d = XML("<a z='1' b='2'><!-- c --><c/></a>"); [d.canonicalize, d.canonicalize(XML::XML_C14N_1_0, nil, true), d.at("c").canonicalize, d.canonicalize { |n, p| n.name != "c" }] }
 t(:canon_raise) { XML("<a><b/></a>").canonicalize { |n, p| raise KeyError, "c14n" } }
 t(:write_to) { io = StringIO.new; xd.write_to(io, encoding: "UTF-8", indent: 2); s = io.string; [s.bytesize, s.encoding] }
-t(:write_raise) { o = Object.new; def o.write(s) = raise(KeyError, "w"); XML("<a/>").write_to(o) }
+t(:write_raise) { o = Object.new; def o.write(s) = raise(KeyError, "w"); XML("<a/>").write_to(o).equal?(o) }
 t(:inspect) { XML("<a k='v'>t<b/></a>").root.inspect.gsub(/0x\h+/, "0x") }
 t(:nodeset) do
   d = xd

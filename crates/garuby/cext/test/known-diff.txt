@@ -108,3 +108,21 @@ adv5 sub rb_str_to_interned_str(s): a method of the program that one of the two 
 date parse: look-behind in a Regexp (bundle 3)
 date _parse: look-behind in a Regexp (bundle 3)
 date many: look-behind in a Regexp (bundle 3)
+# stage 3, until branch io2 (files and the rest of IO) is in
+zlib file_open: File.new
+zlib file_open_no: File.new
+zlib file_open_bad: File.new
+zlib file_wrap: File.open
+zlib file_zcat: File.open
+console tty: IO#isatty
+tty tty: IO#isatty
+console str_getch: StringIO has no "generic_readable" (docs/todo.md)
+console str_getpass: StringIO has no "generic_readable" (docs/todo.md)
+tty str_getch: StringIO has no "generic_readable" (docs/todo.md)
+tty str_getpass: StringIO has no "generic_readable" (docs/todo.md)
+input getch_time: a terminal with VMIN 0 is waited for by poll(2), and VTIME is not looked at (docs/cext.md 9.1)
+zlib reader_euc: String#encode from EUC-JP (NotImplementedError)
+nokogiri css: \0-\177 in a set, read wrongly by the stopgap of Regexp (bundle 3)
+nokogiri css_bad: as css
+nokogiri css_sel: as css
+nokogiri html_css: as css
