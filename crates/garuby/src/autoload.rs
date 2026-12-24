@@ -298,18 +298,29 @@ impl Vm<'_> {
     }
 
     /// Before a lexical lookup of `name` (`may_autoload`): loads the entries met on the way to the constant.
+    /// The value, if a load gave it: this once it is that of the entry's class, though the file may have set
+    /// one in a class nearer.
     #[cold]
     #[inline(never)]
-    pub(super) fn autoload_lexical(&mut self, cref: Cref, name: Sym, top: usize) -> Result<()> {
+    pub(super) fn autoload_lexical(&mut self, cref: Cref, name: Sym, top: usize) -> Result<Option<Value>> {
         let mut r = cref;
         while r != 0 {
             let (c, outer) = self.crefs[r as usize];
-            if self.autoload_at(c, name, top)? {
-                return Ok(());
+            if self.has_const_entry(c, name) {
+                if self.own_const(c, name).is_some() {
+                    return Ok(None);
+                }
+                if self.autoload_at(c, name, top)? {
+                    return Ok(self.own_const(c, name));
+                }
+                // (the file may have taken the entry away)
+                if self.has_const_entry(c, name) {
+                    break;
+                }
             }
             r = outer;
         }
-        self.autoload_search(self.crefs[cref as usize].0, name, true, false, false, top)
+        self.autoload_search(self.crefs[cref as usize].0, name, true, false, false, top).map(|()| None)
     }
 
     /// Before a lookup of `name` from `c` (as `const_owner_from`; without `inherit` in `c` only).
@@ -377,7 +388,11 @@ impl Vm<'_> {
     /// The class of `Kernel#autoload` in the Ruby frame that calls it.
     pub(crate) fn autoload_cbase(&self) -> ClassId {
         let r = self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(0, |f| f.cref);
-        self.crefs[r as usize].0
+        // (in an `instance_eval` or a `class_eval` its class, the superclass of the singleton class)
+        match self.eval_scopes.get(&r) {
+            Some(&c) if c != NO_CLASS => c,
+            _ => self.crefs[r as usize].0,
+        }
     }
 
     /// `c.const_added(:name)`, if a program defined one.

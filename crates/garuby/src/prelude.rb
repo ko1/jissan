@@ -388,8 +388,8 @@ class Hash
   def filter_map
     return __enum(:filter_map, :size) unless block_given?
     a = []
-    each do |k, v|
-      r = yield(k, v)
+    each do |__pv|
+      r = yield(__pv)
       a << r if r
     end
     a
@@ -535,11 +535,11 @@ module Process
 end
 
 module Kernel
-  def to_enum(meth = :each, *args, &size)
+  ruby2_keywords def to_enum(meth = :each, *args, &size)
     Enumerator.new(self, meth, args, size)
   end
 
-  def enum_for(meth = :each, *args, &size)
+  ruby2_keywords def enum_for(meth = :each, *args, &size)
     Enumerator.new(self, meth, args, size)
   end
 

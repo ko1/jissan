@@ -32,6 +32,12 @@ Ns.autoload(:AA, "f3")
 SRC["f3"] = "$tried = $tried.to_i + 1"
 p Ns.get(40), $tried, Ns.autoload?(:AA)
 
+# compiled while the entry is there and before the constant is read
+XL = :outer
+module Lz; def self.f(i) = i < 100 ? 0 : XL; end
+SRC["f4"] = "Lz::XL = :near"
+Lz.autoload(:XL, "f4")
+p (0..105).map { |i| Lz.f(i) }.uniq
 class Sender
   def two(a, b) = b
   def kws(a, h: 0) = [a, h]

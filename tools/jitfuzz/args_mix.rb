@@ -94,8 +94,10 @@ module JitFuzz
       o << "class NEW; attr_reader :v; def initialize(#{pk('*a, **k', 'a = 1, h: 2', '*a')}) = @v = #{'[' + pk('binding.local_variables.size', 'self.class') + ']'}; end"
       o << 'def show(x) = x.inspect.gsub(/0x\h+/, "0x")'
       o << "def try\nyield\nrescue ArgumentError, NameError, TypeError, RuntimeError => x\n[x.class, x.message.lines.first.to_s.gsub(/0x\\h+/, '0x')[0, 90]]\nend"
+      # `send(*z)` hot with plain arguments, then with a marked Hash (which goes on as a copy)
+      o << "def sy(q, z) = q.#{pk('send', '__send__')}(*z)" << "def syl(q, n)\nm = q.keep(h: 1)[-1]\nn.times { |j| q.sy(q, [:one, j]) }\nx = sy(q, [:one, m])\n[x.equal?(m), Hash === x && Hash.ruby2_keywords_hash?(x), sy(q, [:one, { h: 1 }]), (sy(q, [:one, Hash.ruby2_keywords_hash({})]) rescue $!.class)]\nend" << 'class A; def one(a) = a; def sy(q, z) = q.send(*z); end'
       ks = @r.rand(2..4).times.map do |k|
-        es = Array.new(@r.rand(1..3)) { pct(30) ? reads : fcall(@r.rand(5)) }
+        es = Array.new(@r.rand(1..3)) { pct(30) ? reads : pct(12) ? "(i == 45 ? syl(#{pk('o', 'q')}, 70) : i)" : fcall(@r.rand(5)) }
         o << "def w#{k}(o, q, i)\ne = []\nkh = { h: i }\nlk = o.keep(i, h: i)\n[#{es.join(', ')}]\nend"
         k
       end

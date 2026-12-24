@@ -407,7 +407,7 @@ fn method_inspect(vm: &mut Vm, a: &Args) -> Result<String> {
     s += &d.mid.name();
     let (params, place) = match d.entry {
         Method::Func(id, ..) => match vm.sigs.get(&id.0) {
-            Some((params, line)) => (params.clone(), format!(" {}:{line}", vm.files[vm.infos[id.0 as usize].file as usize])),
+            Some((params, line)) => (vm.written_params(id, params), format!(" {}:{line}", vm.files[vm.infos[id.0 as usize].file as usize])),
             None => (String::new(), String::new()),
         },
         Method::Builtin(_, n, ..) if n >= 0 => (vec!["_"; n as usize].join(", "), String::new()),

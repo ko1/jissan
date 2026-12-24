@@ -177,6 +177,20 @@ module Ic; def self.get = X9; end
 f("ic", "module Ic; X9 = :inner; end\n")
 t("cache") { a = Array.new(50) { Ic.get }.uniq; Ic.autoload(:X9, "#{D}/ic.rb"); b = Array.new(50) { Ic.get }.uniq; Ic.send(:remove_const, :X9); [a, b, Array.new(50) { Ic.get }.uniq] }
 
+# --- an entry whose feature is loaded and that has no value ends the search of the scopes around
+f("stale", "")
+require "#{D}/stale.rb"
+XS = :top
+module St; XS = :outer; class C; autoload :XS, "#{D}/stale.rb"; def self.v = XS; def self.d = defined?(XS); end; end
+t("stale entry") { [St::C.v, St::C.v, St::C.d, (St::C::XS rescue $!.message), St::C.const_get(:XS)] }
+# --- the file sets one nearer too: this once the entry's
+f("near", "module Nr; class In; XN = :near; end; XN = :entry; end\n")
+module Nr; class In; def self.v = XN; end; end
+Nr.autoload(:XN, "#{D}/near.rb")
+t("a nearer one") { [Nr::In.v, Nr::In.v, Nr::In.v] }
+class Iev; end
+t("instance_eval") { Iev.new.instance_eval { autoload(:Qe, "zz") }; [Iev.autoload?(:Qe), Object.autoload?(:Qe)] }
+
 # --- `require` as the program has it
 module Kernel
   alias __require require

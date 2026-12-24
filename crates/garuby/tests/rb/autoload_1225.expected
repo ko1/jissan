@@ -49,6 +49,9 @@ path: [true, 1, true, nil, 7]
 ||=: 8
 inherited: 1
 cache: [[:outer], [:inner], [:outer]]
+stale entry: [:top, :top, "constant", "uninitialized constant St::C::XS", :top]
+a nearer one: [:entry, :near, :near]
+instance_eval: ["zz", nil]
 require overridden: [1, ["rq.rb"]]
 require that gives nil: NameError: uninitialized constant Pa::Rq2
 require that evaluates: =: [1, [1, "constant", nil]]

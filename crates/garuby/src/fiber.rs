@@ -60,6 +60,8 @@ pub(crate) struct Fibers<'p> {
     /// What the last switch passes: the arguments of `resume` / `Fiber.yield` / `transfer`, or
     /// the block's value; or the exception to raise in the fiber switched to.
     xfer: Vec<Value>,
+    /// The last of `xfer` is the Hash of keywords, for a fiber that starts.
+    xfer_kw: bool,
     xfer_err: Option<Box<RubyError>>,
     /// `xfer_err` is what ended a fiber, raised on in the one switched to.
     xfer_ended: bool,
@@ -71,7 +73,7 @@ impl Fibers<'_> {
     pub(crate) fn new() -> Self {
         // The root's context is `Vm::ec` while it runs; this one only takes its place.
         let root = Fiber { ec: Ctx::default(), stack: Some(Stack::thread()), state: State::Resumed, yielding: false, prev: None, resuming: None, obj: Value::NIL, block: Value::NIL };
-        Fibers { list: vec![root], cur: 0, zombie: None, xfer: Vec::new(), xfer_err: None, xfer_ended: false, free: Vec::new() }
+        Fibers { list: vec![root], cur: 0, zombie: None, xfer: Vec::new(), xfer_kw: false, xfer_err: None, xfer_ended: false, free: Vec::new() }
     }
 
     /// Drops every fiber but the root (which must be running): their suspended code never runs.
@@ -192,7 +194,8 @@ impl<'p> Host for Vm<'p> {
             // The block's own `$~`, not that of the method it was made in (CRuby's `root_svar`).
             self.ec.root_home = self.proc_data(self.fibers.list[me].block).map_or(0, |p| p.home);
             self.ec.root_match = self.next_frame();
-            self.call_proc_with(self.fibers.list[me].block, &args, false, NO_BLOCK, 0)
+            let kw = std::mem::take(&mut self.fibers.xfer_kw);
+            self.call_proc_with(self.fibers.list[me].block, &args, kw, NO_BLOCK, 0)
         };
         let r = match r {
             // `break` or `return` out of the block: there is nothing to leave.
@@ -408,11 +411,17 @@ pub fn define(vm: &mut Vm) {
     let class = ClassId::FIBER;
     vm.def(class, "resume", -1, |vm, a| {
         let args = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
-        vm.fiber_resume(vm.fiber_index(vm.recv(&a)), args, None)
+        vm.fibers.xfer_kw = a.kw;
+        let r = vm.fiber_resume(vm.fiber_index(vm.recv(&a)), args, None);
+        vm.fibers.xfer_kw = false;
+        r
     });
     vm.def(class, "transfer", -1, |vm, a| {
         let args = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
-        vm.fiber_transfer(vm.fiber_index(vm.recv(&a)), args, None)
+        vm.fibers.xfer_kw = a.kw;
+        let r = vm.fiber_transfer(vm.fiber_index(vm.recv(&a)), args, None);
+        vm.fibers.xfer_kw = false;
+        r
     });
     vm.def(class, "alive?", 0, |vm, a| Ok(Value::bool(vm.fibers.list[vm.fiber_index(vm.recv(&a))].state != State::Terminated)));
     // The exception is what Kernel#raise makes of the arguments; its backtrace is where the

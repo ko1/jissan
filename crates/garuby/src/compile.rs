@@ -2479,6 +2479,8 @@ impl<'a> Compiler<'a> {
                 // as keywords.
                 let params = self.method_params.last().unwrap().clone();
                 let (mut args, mut arr, mut kw) = (Vec::new(), None, false);
+                // (`*rest`, while it is the last)
+                let mut rest = None;
                 let concat = |cx: &mut Cx<'a>, arr: Option<Value>, x: Value| match arr {
                     None => x,
                     Some(a) => cx.ins(|d| Insn::ConcatArray(d, a, x)),
@@ -2520,12 +2522,18 @@ impl<'a> Compiler<'a> {
                         let a = concat(cx, arr, lead);
                         let s = cx.ins(|d| Insn::SplatArray(d, v));
                         arr = Some(concat(cx, Some(a), s));
+                        rest = Some(s);
                     } else {
+                        rest = None;
                         args.push(v);
                     }
                 }
                 if arr.is_none() && !kw {
                     return self.super_(cx, &args, block.as_deref(), false, false);
+                }
+                if let (Some(a), Some(s)) = (arr, rest) {
+                    // As `f(x, *a)` (`call_args`).
+                    return self.super_(cx, &[a, s], block.as_deref(), true, false);
                 }
                 // As one Array, so that an empty Hash of keywords passes nothing.
                 let list = cx.b.list(&args);

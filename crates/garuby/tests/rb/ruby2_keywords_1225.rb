@@ -64,6 +64,16 @@ class C
 end
 class C2 < C; def sup(h, *r) = super(h, *r); end
 t("before an empty splat") { h, e = c.r(h: 1)[0], []; [c.kro(h, *e), c.kro(1, h, *e), c.yl(h, *e) { |a = nil, **o| [a, o] }, c.send(:kro, h, *e), C2.new.sup(h, *e), c.kro(*e, h, *e), c.kro(*[1], h, *e), c.kro(1, *[h]), c.kro(h, 2, *[h]), c.pos(h, *e)[0].equal?(h)] }
+class CZ < C
+  def kro(x = 1, *a) = super
+  def sup(x, *) = super
+  def kr(*a, x) = super
+end
+t("super without arguments") { h = c.r(h: 1)[0]; z = CZ.new; [z.kro(h), z.kro(h, 2), z.kro(1, h), z.sup(h), z.sup(1, *[h]), z.kr(h)] }
+t("the same Hash to a marked method") { h = c.r(h: 1)[0]; [c.r(*[h])[0].equal?(h), c.pos(*[h])[0].equal?(h), c.send(:r, *[h])[0].equal?(h), c.send(*[:pos, h])[0].equal?(h)] }
+t("inspect") { [c.method(:r), c.method(:r1), C.instance_method(:fwd)].map { |m| m.inspect[/\(.*?\) /] } }
+def ek(k: 0) = yield(k)
+t("to_enum, Fiber#resume, Hash.new, filter_map") { [to_enum(:ek, k: 5).to_a, enum_for(:ek, k: 6).next, Fiber.new { |*a, **o| [a, o] }.resume(1, k: 1), (Hash.new(k: 10) rescue $!.message), Hash.new(3, capacity: 5)[1], Hash.new(capacity: 5), Hash.new({ k: 1 })[0], { k: 1 }.filter_map { _1 }, { k: 1 }.filter_map { |k, v| v }, (Class.new(Class) rescue 0), (eval("class CC1 < Class; end") rescue $!.message)] }
 t("other keys") { [c.fwd(:kr, "s" => 1, h: 2), c.fwd(:k, 1, "s" => 1), (c.fwd(:k, zz: 1) rescue $!.message)] }
 
 # --- Hash.ruby2_keywords_hash

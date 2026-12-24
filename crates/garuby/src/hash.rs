@@ -621,8 +621,18 @@ pub fn define(vm: &mut Vm) {
         vm.heap.copy_slots(vm.arg(&a, 0), copy);
         Ok(copy)
     });
-    vm.def(class, "initialize", -1, |vm, a| {
+    vm.def(class, "initialize", -1, |vm, mut a| {
         vm.recv_mut(&a)?;
+        if a.kw {
+            // (`capacity:` is a hint)
+            let h = vm.hash(vm.arg(&a, a.argc - 1)).expect("keywords that are not a Hash");
+            let capacity = Value::symbol(intern("capacity"));
+            let unknown: Vec<String> = h.entries.iter().filter(|e| e.0 != Value::UNDEF).map(|e| e.0).filter(|&k| k != capacity).map(|k| crate::builtins::inspect_plain(vm, k)).collect();
+            if !unknown.is_empty() {
+                return err(ClassId::ARGUMENT_ERROR, format!("unknown keyword{}: {}", if unknown.len() > 1 { "s" } else { "" }, unknown.join(", ")));
+            }
+            a.argc -= 1;
+        }
         if a.blk != NO_BLOCK {
             let p = vm.block_to_proc(a.blk);
             vm.hash_mut(vm.recv(&a)).default_proc = p;

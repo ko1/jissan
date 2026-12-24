@@ -1723,12 +1723,19 @@ impl<'p> Vm<'p> {
 
     /// The name of the constant `name` of `under`.
     fn path_in(&self, under: ClassId, name: Sym) -> String {
-        if under == ClassId::OBJECT { name.name() } else if self.classes[under.0 as usize].is_singleton { format!("#<Class:0x{:016x}>::{}", 0x1000 + 8 * under.0 as u64, name.name()) } else { format!("{}::{}", self.class_display(under), name.name()) }
+        if under == ClassId::OBJECT {
+            return name.name();
+        }
+        let k = &self.classes[under.0 as usize];
+        if !k.is_singleton && !k.name.is_empty() {
+            return [&k.name, "::", &name.name()].concat();
+        }
+        if k.is_singleton { format!("#<Class:0x{:016x}>::{}", 0x1000 + 8 * under.0 as u64, name.name()) } else { format!("{}::{}", self.class_display(under), name.name()) }
     }
 
     fn set_class_name(&mut self, k: ClassId, path: String) {
         if let Some(m) = self.classes[k.0 as usize].meta {
-            self.classes[m.0 as usize].name = format!("#<Class:{path}>");
+            self.classes[m.0 as usize].name = ["#<Class:", &path, ">"].concat();
         }
         self.classes[k.0 as usize].name = path;
     }
@@ -1737,6 +1744,9 @@ impl<'p> Vm<'p> {
     fn set_class_path(&mut self, k: ClassId, path: String) {
         let t = &self.classes[k.0 as usize].constants;
         // (`X = Class.new`: most have none)
+        if t.names().is_empty() {
+            return self.set_class_name(k, path);
+        }
         let inner: Vec<(Sym, ClassId)> = t.names().iter().filter_map(|&n| match t.get(&n)?.kind() { Kind::Class(c) => Some((n, c)), _ => None }).collect();
         self.set_class_name(k, path);
         for (n, c) in inner {
@@ -1952,6 +1962,9 @@ impl<'p> Vm<'p> {
             let (c, outer) = self.crefs[r as usize];
             if self.own_const(c, name).is_some() {
                 return Some(c);
+            }
+            if self.has_const_entry(c, name) {
+                break;
             }
             r = outer;
         }
@@ -2176,6 +2189,10 @@ impl<'p> Vm<'p> {
             if let Some(v) = self.own_const(c, name) {
                 return Ok(v);
             }
+            // An entry that gave nothing ends the search of the scopes around (vm_get_ev_const).
+            if self.has_const_entry(c, name) {
+                break;
+            }
             r = outer;
         }
         let head = self.crefs[cref as usize].0;
@@ -2395,6 +2412,7 @@ impl<'p> Vm<'p> {
         let sup = match superclass.kind() {
             Kind::Nil => None,
             Kind::Class(c) if self.classes[c.0 as usize].is_singleton => return err(ClassId::TYPE_ERROR, "can't make subclass of singleton class"),
+            Kind::Class(ClassId::CLASS) => return err(ClassId::TYPE_ERROR, "can't make subclass of Class"),
             Kind::Class(c) if !self.classes[c.0 as usize].is_module => Some(c),
             _ => {
                 let given = self.class_display(self.real_class(self.class_of(superclass)));
@@ -4841,7 +4859,7 @@ impl<'p> Vm<'p> {
         };
         // The receiver and the arguments go to the callee's frame (a builtin's `Args`).
         let a = if splat && self.marked_hashes && !kw && self.marked_splat(args, base) {
-            self.splat_marked(recv, self.ec.regs[base + args[0].index()], blk, top)
+            self.splat_marked(m, recv, self.ec.regs[base + args[0].index()], blk, top)
         } else if splat {
             self.splat_args(recv, self.ec.regs[base + args[0].index()], blk, kw, top)
         } else {
@@ -5043,10 +5061,10 @@ impl<'p> Vm<'p> {
     }
 
     /// `splat_args` of an Array whose last element is a marked Hash: a copy of it is the keywords
-    /// (nothing, if it is empty).
+    /// (nothing, if it is empty).  A method `m` that would mark them gets the Hash itself, as CRuby.
     #[cold]
     #[inline(never)]
-    fn splat_marked(&mut self, recv: Value, arr: Value, blk: Blk, top: usize) -> Result<Args> {
+    fn splat_marked(&mut self, m: Method, recv: Value, arr: Value, blk: Blk, top: usize) -> Result<Args> {
         let mut elems = self.array(arr).expect("a splat that is not an Array").to_vec();
         let n = elems.len();
         self.reserve(top + 1 + n)?;
@@ -5059,7 +5077,11 @@ impl<'p> Vm<'p> {
             self.ec.sp = outer;
             return Ok(Args { at: top, argc: n - 1, blk, kw: false });
         }
-        let h = self.keyword_hash(h, false);
+        let to = match (m, elems.first().map(|v| v.kind())) {
+            (m, Some(Kind::Symbol(name))) if self.is_send(m) => self.send_target(self.class_of(recv), name),
+            _ => Some(m),
+        };
+        let h = if matches!(to, Some(Method::Func(id, ..)) if self.r2k_funcs.contains(&id.0)) { h } else { self.keyword_hash(h, false) };
         self.ec.sp = outer;
         self.ec.regs[top + n] = h;
         Ok(Args { at: top, argc: n, blk, kw: true })
@@ -5100,6 +5122,14 @@ impl<'p> Vm<'p> {
 
     /// The function is of the core's own Ruby code.
     pub(crate) fn internal_func(&self, id: FuncId) -> bool { self.files[self.codes[id.0 as usize].file as usize].starts_with("<internal:") }
+
+    /// The parameters of `id` as they are written: without the `**` of `ruby2_keywords`.
+    pub(crate) fn written_params(&self, id: FuncId, sig: &str) -> String {
+        match sig.rfind(", **") {
+            Some(i) if self.r2k_funcs.contains(&id.0) => [&sig[..i], &sig[i + 4..]].concat(),
+            _ => sig.to_string(),
+        }
+    }
 
     /// `ruby2_keywords` of the function `id`: false (nothing done) if it takes keywords or no `*rest`.
     pub(crate) fn set_ruby2_keywords(&mut self, id: FuncId) -> bool {
@@ -6226,7 +6256,10 @@ impl<'p> Vm<'p> {
             }
             Op::GetConstant(d, name, ic) => {
                 if self.may_autoload(name) {
-                    self.autoload_lexical(self.cur().cref, name, top)?;
+                    if let Some(v) = self.autoload_lexical(self.cur().cref, name, top)? {
+                        self.ec.regs[base + d as usize] = v;
+                        return Ok(false);
+                    }
                 }
                 // The warning calls into Ruby: read the constant after it (the value may move).
                 // (a name not made yet, `lazy_const` below, warns of nothing)

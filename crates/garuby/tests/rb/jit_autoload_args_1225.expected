@@ -13,6 +13,7 @@
 [200, "outer"]
 1
 nil
+[0, :near]
 {h: 2}
 true
 {h: 2}

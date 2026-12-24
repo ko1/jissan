@@ -5096,7 +5096,7 @@ pub(crate) fn inspect_plain(vm: &Vm, v: Value) -> String {
             _ if vm.bignum_of(v).is_some() => crate::bignum::to_s(vm, v, 10),
             _ => vm.any_to_s(v),
         },
-        Kind::Class(c) => vm.class_name(c).to_string(),
+        Kind::Class(c) => vm.class_display(c),
         _ => v.literal_inspect(),
     }
 }

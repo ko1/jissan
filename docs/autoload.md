@@ -12,7 +12,8 @@
 
 - 読む: 定数の参照（書いた場所の外側 → 祖先。**印のある所で止まる**）、`A::B`、`const_get`、`module X` / `class X`（その class 自身の印だけ）
 - 読まない: `defined?`・`const_defined?`・`constants`・`autoload?`・`const_source_location`（登録した行）・`private_constant`・`remove_const`（nil を返す）
-- 探す前に、道の途中の印を先に読んでおく（`autoload_lexical`・`autoload_search`）。その後はふつうの探し方で、値の無い印は飛ばして先へ行く（CRuby の `am == klass` の `break` と同じ結果）
+- 探す前に、道の途中の印を先に読んでおく（`autoload_lexical`・`autoload_search`）。その後はふつうの探し方。値の無いまま残った印（feature はもう読まれていて、定数ができなかった）は、外側の class の途中にあれば**外側の探索をそこでやめて**祖先へ移り、祖先の途中にあれば飛ばして先へ行く（CRuby の `am == klass` の `break` と同じ）
+- 字句の参照で読んだときは、その 1 回だけ、印のあった class の値を返す。file がより近い class にも同じ名前を作っていれば、次からはそちら
 - `require` は main への普通の呼び出し。利用者が上書きした `Kernel#require`（Zeitwerk・rubygems）を通り、偽を返せば定数はできなかったことになる
 - feature がもう読まれていれば印は無いのと同じ（`autoload?` は nil、`const_defined?` は false、字句の `defined?(X)` だけは "constant"。CRuby と同じ）
 
@@ -38,6 +39,9 @@
 無名の module の中の class の名前（`::C1` になっていた）は、代入のときに付ける。CRuby と同じく、親に名前が無い間は `#<Module:0x...>::C1`、親に名前が付いたときに中も一緒に付け直す（`Vm::name_class`）。Zeitwerk が dir から作る名前空間（`const_set(:X, Module.new)`）の下の class が、この形になる。
 
 ## 7. 残っている違い
+
+- 読んだ file が、より近い class にも同じ名前を作ったとき、`A::B` と `const_get` は最初の 1 回から近い方を返す（CRuby は 1 回だけ印のあった方）
+- CRuby の inline cache は、読み込みに失敗した回に file の中で読んだ値や、読み終わった印の上に `const_set` した後の古い値を返し続けることがある（master 97ba7325bc）。garuby は返さない
 
 - `Warning[:deprecated]` を付けた参照（`A::B`・字句）は、前からの NotImplementedError のまま
 - 特異クラスを定数に入れても `name` は nil（CRuby はその定数の名前）
