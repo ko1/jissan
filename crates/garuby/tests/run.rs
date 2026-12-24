@@ -858,7 +858,7 @@ fn ends_by_signals() {
         ("at_exit { exit 3 }; raise 'x'", "", Some(3), None),
         ("at_exit { exit 3 }; at_exit { raise 'y' }", "", Some(3), None),
         ("at_exit { raise 'y' }; at_exit { exit 3 }", "", Some(1), None),
-        ("at_exit { p $! }; at_exit { raise 'y' }; raise 'x'", "#<RuntimeError: x>\n", Some(1), None),
+        ("at_exit { p $! }; at_exit { raise 'y' }; raise 'x'", "#<RuntimeError: y>\n", Some(1), None),
         ("trap('PIPE', 'DEFAULT'); Process.kill(:PIPE, $$); puts :on", "on\n", Some(0), None),
         ("trap('PIPE', 'SYSTEM_DEFAULT'); Process.kill(:PIPE, $$); puts :no", "", None, Some(13)),
         ("Process.kill(:SEGV, $$); puts :no", "", None, Some(11)),
