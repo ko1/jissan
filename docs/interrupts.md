@@ -1,6 +1,6 @@
 # garuby: interrupts (signals, `trap`, Ctrl-C)
 
-int-1, 2026-12-24.  As built.  Machine code's loops use (a) of section 3; (c2) is on the branch `int1-jump`, not built.
+int-1, 2026-12-24.  As built.  Machine code's loops use (a) of section 3; (c2) is the tag `unmerged/int1-jump`, not built.
 
 ## 1. The idea
 

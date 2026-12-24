@@ -2,4 +2,4 @@
 name = "bassan"
 version.workspace = true
 edition.workspace = true
-description = "BASSAN: Bytecode As Static Single Assignment Notation"
+description = "BASSAN: Block-Argument Static Single Assignment Notation"

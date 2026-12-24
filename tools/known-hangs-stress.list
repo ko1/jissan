@@ -14,3 +14,7 @@ cstack_overflow_1206.rb
 # 2 objects per level in LOG, so each copies ~10k live objects at every allocation (2.8 s a line; CRuby GC.stress 77 s).
 # Also wrong without stress (todo, fix-29 (1)).
 cov_coerce300_1201.rb
+# slow only (enc-1, 2026-12-24; both stopped at their first encoding method before): correct in 4 s and 3 s without stress.  One inspects
+# all 1.1 million characters and keeps their numbers, the other keeps many Strings: a collection at every allocation takes over 300 s.
+inspect_uni17_1125i.rb
+pb2_paths_1115.rb

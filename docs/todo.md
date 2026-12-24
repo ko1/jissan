@@ -10,6 +10,8 @@
 
 ## いまの作業と次
 
+- [ ] **コードの中の名前を OBASSAN に合わせる**（user 2026-12-25 に決定。BASSAN = Block-Argument Static Single Assignment Notation、OBASSAN = Ordered Bytecode Allocated from Static Single Assignment Notation。文書は直した）: `code.rs` の module の説明、`vm.rs` のインタプリタの呼び名（OBVM = OBASSAN Virtual Machine）、`--help` と `--dump-code` の文面、docs/eval.md の古い記述（「レジスタは SSA の値の番号そのもの」は 2026-12-10 までの形）。待っている束が master に入った後に 1 回で
+
 - [ ] `[P1][M]` 要旨: rails 束 1A〜C（docs/rails-plan.md）。`autoload`・`const_added`、`append_features` ほかの hook、`class K < Module` の `new`、`ruby2_keywords`。brief と再現は trials `2026-12-24-garuby-rails-gap` の `briefs/bundle-1-module-hooks.md`・`repro/core1.rb`。ref-1 の merge の後。下の `ruby2_keywords`・「無い機能」の項と同じもの。
 - [ ] `[P1][M]` 要旨: rails 束 1D。`File.open`・`Dir.glob`・IO の object、`IOError` ほかの定数 46 個、小さい method。同 `repro/file1.rb`。rails-1d が作業中。
 - [ ] `[P1][M]` 要旨: rails 束 2、encoding の残り（enc-1 の後）。byte 単位の `read(n)` と `unpack`、UTF-16LE / BE、`encode(xml: :attr)`、`Random.urandom` の長さ。確かめ: tzinfo の全時間帯が読める。
@@ -63,6 +65,14 @@
 
 ## インタプリタ
 
+- [ ] **呼び出しの重い形を軽くする（束 call-1。enc-1・rails-1c・cext-1 が master に入ってから、opus 1 本）**: 53 種の操作の命令数を CRuby・YJIT と並べた（trials/2026-12-25-garuby-callkinds、826f879、loop の分を含む、garuby / `--jit` / CRuby / YJIT）。負けの大きいもの:
+  - `method_missing` で受ける呼び出し 325,090 / 325,224 / 1,503 / 1,365: `Vm::ext_defines` が、method が見つからないたびに ext.rb の全文を探す。「どの class に、どの名前があるか」の表を build 時に作り、受け手の祖先についてだけ引く。表は実行ファイルに埋める（user 2026-12-25「組み込みなら static に情報わかるので簡単なdbはexecutableに埋められるよね」）: (class, 名前) → どの file か、可視性、引数の形。後から読む file（late・pack・lazy・enumx・set）ごとに手で書いた名前の一覧（`load_late_for` ほか）もこの表に替え、`respond_to?`・`instance_methods`・`Method#arity` を file を読まずに答える。表と、実際に読んだ後の class の中身が同じことを cargo test で見る。無かったことも method の cache に覚える（user 2026-12-25「クラスごとに探索するのでは？」。`respond_to?` の道 vm.rs:3286 と vm.rs:2547 も）
+  - `m(...)` の引き渡し 10,453 / 9,709 / 1,028 / 706、キーワード 1 つ 6,472 / 5,879 / 695 / 56、2 つ 9,785 / 8,934 / 712 / 94、渡さない既定値 2,841 / 2,362 / 493 / 55、`new` + キーワード 7,351 / 6,181 / 1,277 / 338: 静的に分かる名前の組は Hash を作らずに register へ置く
+  - Hash literal 2,915 / 2,823 / 167 / 45（この形は YJIT では値を使わないので消えている可能性がある）、`h[:sym]` 1,226 / 1,140 / 378 / 156、`Thread.current[:x]` 1,876 / 1,566 / 667 / 162
+  - `super` 1,315 / 1,103 / 774 / 137、省略できる引数 672 / 719 / 486 / 95（`--jit` でも機械語にならない）
+  - 条件は docs/current_goals.md「特定のベンチマークだけに合わせた調整はしない」。前後の表と、別に書かれたプログラムでの効きを出す
+- [ ] **ソースの読み込みを軽くする**: 呼ばない 1,400 method（9,800 行）を読むのに garuby 288 M 命令・CRuby 98 M（trials/2026-12-25-garuby-callkinds）。Rails は 1,804 file・34.9 万行を読む。案: method と block の本体の compile（AST → BASSAN → lower → allocate）を、初めて呼ばれるときまで延ばす。構文の誤りは prism が先に出すので変わらない。確かめること: AST を持ち続けるメモリ（または source から読み直す）、compile の時に出す警告の順番、`--dump`、GC の root、機械語の compile との関係
+
 - [ ] `[P2][L]` 要旨: binary_trees と alloc_small が CRuby のインタプリタより遅い（sp4: 0.377 対 0.262 秒、0.554 対 0.502）。`Class#new` が主で、`N.new(1, 2)` 1 回が約 1,170 命令（確認 12-24、開発機、1 回。2026-12-22 は 2,167、CRuby は当時 806）。builtin の `new` から `initialize` を `send_kw` で呼び直している。案: `initialize` の inline cache を site に持つ（旧 L196・L411）。
 - [ ] `[P2][S]` 要旨: `code::allocate` に長い eval で時間がかかる。20 万行の本体で時間の 90 % 超（perf）。`cstack_overflow_1206.rb` は 7.1 秒（確認 12-24、CRuby 0.3 秒）で、`make test` の 15 秒の上限に負荷しだいで掛かる。2 乗になっていないかを見る（旧 L43・L515）。関数の置き場所だけでも cycles が約 20 % 動く（str-1 12-24: 命令数 71.9G と機械語は同じ、先頭の番地 mod 64 が 0x30 → 0x10 で 1.93e10 → 2.35e10、3 回とも）。`GARUBY_NO_OPT=1`（108.0G 命令、11〜12 秒）は関門で上限を越えた。
 - [ ] `[P2][M]` 要旨: 起動の命令数（`-e 'p 1'` 17.27M、確認 12-24）。prelude.rb（13.5 KB）を毎回 parse・compile する。案: build 時にコンパイルして埋め込む（docs/require.md）、メソッドの compile を最初の呼び出しまで遅らせる。それまでは Rust で書くか ext.rb / late.rb に置く。ext.rb に移せなかったものと理由は旧 L458（旧 L117・L123・L147・L427）。
@@ -110,6 +120,7 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P3][S]` 要旨: 別の self に付け替えた block の `super` で、次の method の場所（`Holder`）が新しい self の祖先に無いと、最初の出現から辿る（handoff/rev-ref/t2/heldaway.rb、review 12-24）。CRuby は method の self の祖先を辿り続ける
 - [ ] `[P2][S]` 要旨: モジュールの method の別名の中の `super` が、そのモジュールの最初の出現から辿る（CRuby の test_refinement.rb の `..._with_aliases`、確認 12-24）。`alias` した entry がどの class のものかを持っていない。Binding の `eval("super()")` も、method が終わった後は最初の出現から（`second` の形、rev-ref/t2/bindocc.rb）。別名の写しの写し（`define_method(:b, N.instance_method(:b))`、N の b は M の a の写し）の中の `super` も違う（t2/dmcopy.rb、actual `[:M, [:K]]`、expected `[:M, [:L, [:K]]]`）
 - [ ] `[P2][S]` 要旨: class と superclass の両方に prepend / include してあるモジュールに、後から `M0.include N` したときの祖先の列（確認 12-24）。actual `[M0, N, C3, M0, N, C2, ..]`、expected `[M0, C3, M0, N, C2, ..]`（`Vm::mix_in` の行き渡らせ方。jitfuzz の super_mix が見つけた、refinement とは無関係）
+- [ ] `[P2][S]` 要旨: ruby/spec の core/mutex/sleep_spec.rb が 60 秒で終わらず数が取れない（int-1 の後、4a1230c で確認 12-24）。止まる形: `Mutex#sleep(nil)` が signal まで眠る（actual: 終わらない、expected: `No live threads left. Deadlock? (fatal)`）。lock していない `Mutex.new.sleep(1)` も眠る（expected: ThreadError `Attempt to unlock a mutex which is not locked`）。sync.rb の `def sleep` が `Kernel.sleep` に渡すだけ
 - [ ] `[P3][S]` 要旨: `$stdout.printf("")` の 2 回目が NoMethodError（private method 'printf'、確認 12-24）。IO に `printf` が無く、1 回目は IO の遅延の `method_missing` が Kernel のものを呼ぶ。`$stdout.write`・`tty?`・`fileno` も無い
 
 ### 例外と backtrace
@@ -254,7 +265,7 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - user 2026-11-27「テスト中の異常な待ちは生産性を下げるので注意してください」「並列度は他のセッションも走ってるから低く行きましょう」: 関門の回し方と `JOBS` 2 は CLAUDE.md（旧 L150〜L155）。
 - user 2026-11-30「11-26 はインチキしていたのを是正したんだね」: ブロック・移動する GC・例外の `Result` の無い版の数字は目標にしない（旧 L85）。
 
-- [ ] `[P3][S]` 要旨: jitfuzz の seed 1..200 の `interp` の差 3 件（sem-2 12-24、92ad734 の binary でも同じ、つまり今回の変更とは無関係）: seed 58（Integer を Hash と比べる）、113（Hash に `<`）、156（`KN can't be coerced into Integer`）、と timeout 2 件（105・145）。`ruby tools/jitfuzz/one.rb --garuby <binary> <seed>` で見る。
+- [ ] `[P3][S]` 要旨: jitfuzz の seed 1..200 の `interp` の差 3 件（sem-2 12-24、92ad734 の binary でも同じ、つまり今回の変更とは無関係）: seed 58（Hash と Integer を比べる）、113（Hash に `<`。seed 541・923 も同じ、ref-1 12-24。`Hash#<`・`<=`・`>`・`>=` が無い: actual NoMethodError、expected `{a: 1} < {a: 1, b: 2}` #=> true）、156（`KN can't be coerced into Integer`）、と timeout 2 件（105・145）。`ruby tools/jitfuzz/one.rb --garuby <binary> <seed>` で見る。
 - [ ] `[P3][S]` 要旨: `catch(:c) { p caller_locations(0).map { |k| [k.lineno, k.label] } }` の `Kernel#catch` の行が actual 196（prelude の行）/ expected は呼び出し元の行（jitfuzz の `iterate`、jit-inline2 2026-12-24。`--jit` 無しで出る）。
 - [ ] `[P3][S]` 要旨: `Array` / `String` / `Hash` に自前の `freeze` が無い（jit-inline2 2026-12-24）。`Array.instance_method(:freeze).owner` が actual `Kernel` / expected `Array`（String・Hash も同じ）。そのためトップレベルの `def freeze(a)` が優先され、`[1].freeze` が actual `NoMethodError: private method 'freeze' called` / expected は凍る。
 - [ ] `[P3][S]` 要旨: singleton class はあるがメソッドは無い object の NoMethodError の文面（jitfuzz `iterate` seed 1735、2026-12-24、JIT とは無関係）。`o = C.new; o.singleton_class; o.none` が actual `undefined method 'none' for an instance of C` / expected `undefined method 'none' for #<C:0x...>`。凍った object への `def o.x`（FrozenError）の後も同じ。

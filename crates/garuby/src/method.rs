@@ -162,7 +162,7 @@ pub fn define(vm: &mut Vm) {
             let start = if unbound { d.from } else { vm.class_of(d.recv) };
             let class = if unbound { ClassId::UNBOUND_METHOD } else { ClassId::METHOD };
             Ok(match vm.super_method_refined(&d, start) {
-                Some((entry, owner, at)) => vm.new_method(class, MethodData { entry, owner, at, ..d }),
+                Some((entry, owner, mid, at)) => vm.new_method(class, MethodData { entry, owner, mid, at, ..d }),
                 None => Value::NIL,
             })
         });
