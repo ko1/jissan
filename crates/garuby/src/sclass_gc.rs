@@ -71,6 +71,7 @@ impl Marker<'_> {
         match refs {
             ClassRefs::Proc(p) => {
                 self.named(marks, p.method);
+                mark(marks, p.self_class);
                 self.cref(marks, p.cref);
             }
             ClassRefs::Binding(b) => {
@@ -93,7 +94,8 @@ impl Marker<'_> {
             self.cref(marks, f.cref);
         }
         for b in &ec.blocks {
-            self.named(marks, b.method);
+            mark(marks, b.method.0);
+            mark(marks, b.self_class);
             self.cref(marks, b.cref);
         }
     }

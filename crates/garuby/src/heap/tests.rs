@@ -576,7 +576,7 @@ fn buf_growth_and_collections() {
 }
 
 fn proc_data(self_v: Value, env: Value, outer: Value) -> ProcData {
-    ProcData { self_v, env, outer, home: u64::MAX, func: FuncId(3), method: Some((ClassId(60), Sym(4))), cref: 5, brk: 6, sym: Some(Sym(7)), lambda: true, skip: 0 }
+    ProcData { self_v, env, outer, home: u64::MAX, func: FuncId(3), method: Some((ClassId(60), Sym(4))), cref: 5, brk: 6, sym: Some(Sym(7)), lambda: true, skip: 0, self_class: crate::vm::NO_CLASS }
 }
 
 #[test]

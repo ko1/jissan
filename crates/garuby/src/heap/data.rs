@@ -79,6 +79,9 @@ pub struct ProcData {
     /// Which occurrence of its owner in the ancestors `method` ran as when the Proc was made
     /// (`Vm::super_skip`), for `super`.
     pub skip: u16,
+    /// The class of the method's self, if the Proc has another one (`instance_exec`); else `NO_CLASS`
+    /// (`BlockRef::self_class`).
+    pub self_class: ClassId,
 }
 
 /// A Binding (binding.rs): the frame it was made of, as far as it outlives the frame.

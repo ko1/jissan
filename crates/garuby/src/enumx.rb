@@ -129,9 +129,11 @@ class Enumerator
 
     undef_method :next, :peek, :next_values, :peek_values, :feed
     # Not an enumerator inside (CRuby's enumerator_ptr): with a block these raise; without, they are of `to_enum(:each)` (Product too, ext.rb).
-    %i[each_with_index each_with_object with_index with_object].each do |m|
-      define_method(m) { |*a, &b| b ? raise(TypeError, "wrong argument type chain (expected enumerator)") : to_enum(:each).__send__(m, *a) }
-    end
+    # (one by one, as in ext.rb)
+    def each_with_index(*a, &b) = b ? raise(TypeError, "wrong argument type chain (expected enumerator)") : to_enum(:each).each_with_index(*a)
+    def each_with_object(*a, &b) = b ? raise(TypeError, "wrong argument type chain (expected enumerator)") : to_enum(:each).each_with_object(*a)
+    def with_index(*a, &b) = b ? raise(TypeError, "wrong argument type chain (expected enumerator)") : to_enum(:each).with_index(*a)
+    def with_object(*a, &b) = b ? raise(TypeError, "wrong argument type chain (expected enumerator)") : to_enum(:each).with_object(*a)
 
     def rewind
       @enums.reverse_each { |e| e.rewind if e.respond_to?(:rewind) }

@@ -2,6 +2,14 @@
 
 `docs/todo.md` の整理で、済みの項目をここへ移す（文面は変えない。元の節見出しの下に、新しい順）。
 
+## 2026-12-24 int-1（割り込みの検査、`trap`・Ctrl-C。docs/interrupts.md）
+
+- [x] `[P2][S]` 要旨: 割り込みの検査を入れたら何 % 遅くなるかを測る小さい実験（lead 2026-12-24、user と話した）。いま garuby は検査をしない。YJIT / ZJIT は loop の戻りなどで毎回している（README「Speed」の注）。loop の戻りに検査を 1 つ入れて、11 本をベンチごとに前後で比べる。呼び出しの側は、深さの検査の上限（`Ctx::jit_limit`）を書き換えて引っ掛ける案で、検査を増やさずに済む。掛かったら side exit でインタプリタに降り、`trap` などはインタプリタが実行する。結果は下の「Thread を入れるか」の材料にもなる。
+  - 結果: インタプリタの loop と呼び出しは +0、block を Rust から呼ぶたびに 2〜3 命令。機械語は loop の 1 周 2 命令。方式ごとの表は `~/ruby/src/trials/2026-12-24-garuby-interrupt-check/`。
+- [x] `Signal.trap` / `trap`・`Process.kill`・`Interrupt` / `SignalException` での終わり方・引数なしの `sleep`。
+- [x] `at_exit` の block の中の `$!`（`exit 7` のとき actual nil / expected SystemExit）、1 つが例外を投げた後の残りの block と、元の例外の報告。
+- [x] message が空の、捕まえない例外の表示: `raise ArgumentError, ""` #=> `x.rb:1:in '<main>':  (ArgumentError)` (expected: `x.rb:1:in '<main>': ArgumentError`)。tests/error/int_empty_message.rb。
+
 ## 2026-12-24 sem-4（Array の集合演算の eql?、遅延読み込みの method、小さい直し、照合先 CRuby master）
 
 - [x] `[P1][M]` 要旨: alloc_small で負けている（sp4 12-24: 0.487 秒、YJIT 0.396・ZJIT 0.321・monoruby 0.308）。開発機の命令数は `--jit` 9.14G（確認 12-24。ZJIT 6.13G）。残りは割り当てではなく String の builtin の本体と send の経路: 1 回あたり `+` 約 1,300 命令・`<<` 約 950・`dup` 約 1,000・式展開 約 975・`size` 約 90。次: bytes を heap の block に直接書く速い道、その後 `<<` / `+` / `size` を機械語に（旧 L35）。 → **済み（本体の束、str-1 2026-12-24、docs/heap2.md 6.14）**: `+`・`<<`・`dup`・`*`・`[]`・式展開・Integer#to_s が中間の `Vec` を作らず heap の block に直接書く。`+` `==` `!=` `<<` の String 2 つは op 自身の場合で send しない。alloc_small `--jit` 9,146,533,663 → 4,066,153,489、`--jit` 無し 11,375,611,476 → 6,811,211,899 命令、ほかの 12 本は −0.27〜+0.08 %。機械語の側は todo。
@@ -894,3 +902,5 @@ puts [1,2].sum
 - [x] 親クラスに `prepend` した module の定数（rev-oc5 2026-12-24）: `module X; K = :x; end; class P; K = :p; end; class I < P; end; P.prepend(X); I::K` #=> `:p` (expected: `:x`)。`Vm::const_ancestors` が、親でも自分を prepend より先に見ていた。
 - [x] `Integer#next`: `1.next` #=> NoMethodError (expected: 2)。
 - [x] ⑥' の review（rev-eqq 2026-12-24）で出たもの。親クラスに prepend した module があるときの `Module#constants` の順と、`defined?(B::X)` の可視性（どちらも定数の探索順を直した c0d6eb0 で入った後退）。`Integer`・`Float`・`nil`・`true`・`false` の `===` は自分のもの（`case Float::NAN when Float::NAN` #=> 1 (expected: 2)、`Kernel#===` の再定義が効かない）。private な `===` を `when`・`in`・`rescue` が呼べる。tests/rb/eqq_owners.rb・const_prepend_order.rb。
+- [x] refinement（ref-1 2026-12-24、user「あと refinement とかの対応かなあ」）: `refine`・`using`・`import_methods`・`Refinement`・`Proc#refined`・`Module.used_modules` ほか。設計は docs/refinements.md。使わないコードは 1 命令も変えない（refined の send は inline cache を埋めず、遅い道で scope の集合から探す）。CRuby の test_refinement.rb は 206 本中 201、切り出した別 process の 123 本中 114。
+- [x] 同じモジュールが祖先に 2 回ある形の `super`（ref-1 2026-12-24）: lambda・`define_method`・`instance_exec` の中、終わった method の Proc、`Method#call`。出現の番号を祖先の後ろから数え、Proc が持つ。素の `super` は 1 回 1,969 → 1,236 命令。

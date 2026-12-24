@@ -179,6 +179,8 @@ pub enum Op {
     /// (destination, receiver, index into `Program::sites`, `OPT_LENGTH` for `opt_length`).  One
     /// variant, last: two, or one elsewhere, cost mandelbrot +0.1 % or gcd +0.6 % (`run`'s code).
     OptSize(u32, u32, u32),
+    /// `Insn::CheckInts` (docs/interrupts.md), but where the loop has an op that sees an interrupt itself (`drop_checks`).
+    CheckInts(bool),
 }
 
 /// `Op::OptSize`'s bit for `opt_length` in the site operand (sites are below 2^24).
@@ -706,6 +708,10 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables, jit: bool) -> 
     compact(&mut l.ops, &mut l.lines, &mut l.handlers, &mut l.origin);
     copy_tails(&mut l.ops, &mut l.lines, &mut l.handlers, &mut l.origin);
     fuse_branches(&mut l.ops);
+    // (machine code leaves a loop at its `check_ints`: it stays)
+    if !jit {
+        drop_checks(&mut l.ops, &mut l.lines, &mut l.handlers, &mut l.origin);
+    }
     let map = jit.then(|| {
         let mut m = LowerMap { reg: l.reg.clone(), inst_base, inst_pc: vec![NO_PC; ninsts as usize], loop_heads: Vec::new() };
         if !a.has.is_empty() {
@@ -755,6 +761,43 @@ fn check_map(m: &LowerMap, l: &Lower) {
         assert!(matches!(l.ops[pc as usize], Op::LoopHead(_)) && l.loop_head[b as usize], "{}: no loop_head of block {b} at {pc}", l.f.name);
     }
     assert!(l.ops.iter().filter(|op| matches!(op, Op::LoopHead(_))).count() == m.loop_heads.len(), "{}: a loop_head not in the map", l.f.name);
+}
+
+/// Drops each `CheckInts` that every way back to it passes a comparison with its branch (`fuse_branches`): that
+/// op sees an interrupt itself (`interrupt::OPS`), at no cost.
+fn drop_checks(ops: &mut Vec<Op>, lines: &mut Vec<u32>, handlers: &mut Vec<Handler>, origin: &mut Vec<u32>) {
+    let sees = |op: &Op| {
+        matches!(op, Op::OptLtBranch(..) | Op::OptLeBranch(..) | Op::OptGtBranch(..) | Op::OptGeBranch(..) | Op::OptEqBranch(..) | Op::OptNeqBranch(..))
+            || matches!(op, Op::OptLtImmBranch(..) | Op::OptLeImmBranch(..) | Op::OptGtImmBranch(..) | Op::OptGeImmBranch(..) | Op::OptEqImmBranch(..) | Op::OptNeqImmBranch(..))
+    };
+    let seen_by_others = |ops: &[Op], handlers: &[Handler], c: usize| {
+        let mut seen = vec![false; ops.len()];
+        let mut work = vec![c + 1];
+        while let Some(i) = work.pop() {
+            if i == c {
+                return false;
+            }
+            if std::mem::replace(&mut seen[i], true) || sees(&ops[i]) {
+                continue;
+            }
+            // (a way through a handler is one too: `retry`)
+            work.extend(handlers.iter().filter(|h| h.pc as usize == i).map(|h| h.target as usize));
+            match ops[i] {
+                Op::Jump(t) => work.push(t as usize),
+                Op::Branch(_, t, f) | Op::BranchNil(_, t, f) => work.extend([t as usize, f as usize]),
+                Op::Return(_) | Op::Unreachable | Op::Raise(_) | Op::Break(_) | Op::NonlocalReturn(_) => {}
+                _ => work.push(i + 1),
+            }
+        }
+        true
+    };
+    let drop: Vec<usize> = (0..ops.len()).filter(|&i| matches!(ops[i], Op::CheckInts(true)) && seen_by_others(ops, handlers, i)).collect();
+    if drop.is_empty() {
+        return;
+    }
+    drop.into_iter().for_each(|i| ops[i] = Op::Jump(i as u32 + 1));
+    thread_jumps(ops);
+    compact(ops, lines, handlers, origin);
 }
 
 /// The blocks that an edge leads back to (from a block that they reach): the loop headers.
@@ -1614,6 +1657,7 @@ fn op_of(inst: &Insn, tables: &mut Tables, imm: Option<i32>) -> Op {
         Insn::GetClassVariable(d, name) => Op::GetClassVariable(d.0, name),
         Insn::SetClassVariable(name, v) => Op::SetClassVariable(name, v.0),
         Insn::Break(v) => Op::Break(v.0),
+        Insn::CheckInts(l) => Op::CheckInts(l),
         Insn::NonlocalReturn(v) => Op::NonlocalReturn(v.0),
         Insn::Raise(v) => Op::Raise(v.0),
     }
@@ -1691,6 +1735,7 @@ impl fmt::Display for Code {
                 Op::GetClassVariable(d, name) => write!(f, "v{d} = get_class_variable :{}", name.name())?,
                 Op::SetClassVariable(name, v) => write!(f, "set_class_variable :{}, v{v}", name.name())?,
                 Op::Break(v) => write!(f, "break v{v}")?,
+                Op::CheckInts(_) => f.write_str("check_ints")?,
                 Op::NonlocalReturn(v) => write!(f, "nonlocal_return v{v}")?,
                 Op::Raise(v) => write!(f, "raise v{v}")?,
                 Op::Move(d, s) => write!(f, "v{d} = move v{s}")?,

@@ -1,0 +1,66 @@
+"DEFAULT"
+true
+"IGNORE"
+nil
+"DEFAULT"
+"EXIT"
+"SYSTEM_DEFAULT"
+"DEFAULT"
+"IGNORE"
+"IGNORE"
+nil
+Proc
+nil
+nil
+"DEFAULT"
+"SYSTEM_DEFAULT"
+"SYSTEM_DEFAULT"
+"IGNORE"
+ArgumentError: unsupported signal 'SIGNOPE'
+ArgumentError: unsupported signal 'SIGNOPE'
+ArgumentError: unsupported signal 'SIGnope'
+ArgumentError: invalid signal number (65)
+ArgumentError: invalid signal number (-1)
+ArgumentError: invalid signal number (1000)
+ArgumentError: bad signal type NilClass
+ArgumentError: bad signal type Float
+ArgumentError: bad signal type Array
+ArgumentError: tried to create Proc object without a block
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+ArgumentError: wrong number of arguments (given 3, expected 1..2)
+ArgumentError: can't trap reserved signal: SIGSEGV
+ArgumentError: can't trap reserved signal: SIGBUS
+ArgumentError: can't trap reserved signal: SIGILL
+ArgumentError: can't trap reserved signal: SIGFPE
+ArgumentError: can't trap reserved signal: SIGVTALRM
+Errno::EINVAL: Invalid argument - SIGKILL
+Errno::EINVAL: Invalid argument - SIGSTOP
+2
+Hash
+[["ABRT", 6], ["ALRM", 14], ["BUS", 7], ["CHLD", 17], ["CLD", 17], ["CONT", 18], ["EXIT", 0], ["FPE", 8], ["HUP", 1], ["ILL", 4], ["INT", 2], ["IO", 29], ["IOT", 6], ["KILL", 9], ["PIPE", 13], ["POLL", 29], ["PROF", 27], ["PWR", 30], ["QUIT", 3], ["SEGV", 11], ["STOP", 19], ["SYS", 31], ["TERM", 15], ["TRAP", 5], ["TSTP", 20], ["TTIN", 21], ["TTOU", 22], ["URG", 23], ["USR1", 10], ["USR2", 12], ["VTALRM", 26], ["WINCH", 28], ["XCPU", 24], ["XFSZ", 25]]
+"INT"
+"EXIT"
+"TERM"
+nil
+TypeError: no implicit conversion of String into Integer
+1
+ArgumentError: unsupported signal 'SIGEXIT'
+ArgumentError: unsupported signal 'SIGNOPE'
+ArgumentError: unsupported signal 'SIGUSR9'
+ArgumentError: wrong number of arguments (given 1, expected 2+)
+1
+[2, [10]]
+[10]
+:string
+SystemExit: exit
+SignalException: SIGUSR1
+Interrupt: 
+SignalException: SIGHUP
+SignalException: SIGTERM
+1
+"Interrupt"
+2
+2
+[3, "exit"]
+["DEFAULT", "IGNORE", "IGNORE", "DEFAULT", "SYSTEM_DEFAULT"]
+[nil, Proc, nil, "IGNORE", "SYSTEM_DEFAULT", nil]

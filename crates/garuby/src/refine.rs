@@ -355,7 +355,8 @@ impl<'p> Vm<'p> {
         if self.refine.is_none() {
             return self.lookup_entry(class, mid);
         }
-        self.lookup_refined(class, mid, self.caller_set())
+        // (as for `send`: only a call finds nothing where a refinement undefined the method)
+        self.lookup_refined(class, mid, self.caller_set()).or_else(|| self.lookup_entry(class, mid))
     }
 
     /// The scope of `Proc#binding`: that of the block as it was written.
@@ -386,6 +387,9 @@ impl<'p> Vm<'p> {
     pub(crate) fn is_refined_proc(&self, p: &ProcData) -> bool { self.refine.as_ref().is_some_and(|t| t.procs.contains_key(&(p.func.0, p.cref))) }
 
     pub(crate) fn has_refinements(&self) -> bool { self.refine.is_some() }
+
+    /// `Method#call` goes by `call_method_at`.
+    pub(crate) fn calls_at(&self) -> bool { self.refine.is_some() || self.any_dup }
 
     /// The class or module a refinement refines.
     pub(crate) fn refined_class(&self, r: ClassId) -> Option<ClassId> { self.refine.as_ref()?.info.get(&r).map(|i| i.0) }
@@ -432,7 +436,8 @@ impl<'p> Vm<'p> {
     fn send_target_refined(&mut self, class: ClassId, name: Sym) -> Option<Method> {
         match self.refine_set(self.cur().cref) {
             0 => self.send_lookup(class, name),
-            set => self.lookup_refined(class, name, set).map(|e| asks_caller(self, e.0)),
+            // (one that a refinement undefined is the plain one here, unlike in a call)
+            set => self.lookup_refined(class, name, set).map(|e| asks_caller(self, e.0)).or_else(|| self.send_lookup(class, name)),
         }
     }
 
@@ -449,7 +454,7 @@ impl<'p> Vm<'p> {
         // of it that the method runs as.
         let k = refined.unwrap_or(owner);
         let from = (k, refined.is_none());
-        let block_class = self.super_class_of_block(recv);
+        let block_class = if self.any_rebound { self.rebound_class() } else { None };
         let mut steps = self.steps(block_class.unwrap_or(self.class_of(recv)));
         if block_class.is_some() && refined.is_none() && !self.classes[owner.0 as usize].is_module && let Err(e) = self.check_super_self(recv, owner) {
             return Some(Err(e));
@@ -458,14 +463,12 @@ impl<'p> Vm<'p> {
         if self.classes[k.0 as usize].is_module && !steps.contains(&from) {
             steps.splice(0..0, [(k, false), (k, true)]);
         }
-        let mut at = steps.iter().enumerate().filter(|&(_, &s)| s == from).map(|(i, s)| i + s.1 as usize);
-        let first = at.next();
-        let after = at.nth((skip as usize).wrapping_sub(1)).or(first).unwrap_or(steps.len());
+        let after = self.occurrence(&steps, &from, skip).map_or(steps.len(), |i| i + from.1 as usize);
         Some(match self.super_step(&steps[after..], mid, set, refined.map(|_| (owner, cref))) {
             Some((m, _, _, i)) => {
                 let found = steps[after + i];
                 let checked = if block_class.is_some() && found.1 { self.check_super_self(recv, found.0) } else { Ok(()) };
-                checked.map(|()| (m, steps[..after + i].iter().filter(|&&s| s == found).count() as u32))
+                checked.map(|()| (if set == 0 { m } else { asks_caller(self, m) }, steps[after + i..].iter().filter(|&&s| s == found).count() as u32))
             }
             None => Ok((Method::Missing(mid, Missing::Super), 0)),
         })
@@ -523,24 +526,21 @@ impl<'p> Vm<'p> {
             return 0;
         }
         let from = self.refined_class(d.owner).map_or((d.owner, true), |k| (k, false));
-        let (mut place, mut n) = (0, 0);
-        for s in self.steps(class) {
-            if s == from {
-                if place == d.at {
-                    return n;
-                }
-                n += 1;
+        let steps = self.steps(class);
+        let mut place = 0;
+        for (i, s) in steps.iter().enumerate() {
+            if *s == from && place == d.at {
+                return steps[i..].iter().filter(|&s| *s == from).count() as u32;
             }
             place += s.1 as usize;
         }
         0
     }
 
-    /// `Method#call` in a program with refinements: `super` in the method goes on from where it
+    /// `Method#call` in a program with a module that a class has twice, or refinements: `super` in the method goes on from where it
     /// was found (a module may be there more than once).
     pub(crate) fn call_method_at(&mut self, d: MethodData, recv: Value, args: &[Value], a: &Args) -> Result {
         let skip = self.method_skip(&d, self.class_of(recv));
-        self.any_skip |= skip > 0;
         let top = a.top();
         if !matches!(d.entry, Method::Func(..) | Method::Proc(..)) {
             return self.call_kw(d.entry, recv, args, a.blk, a.kw, top);
@@ -550,7 +550,7 @@ impl<'p> Vm<'p> {
         self.ec.regs[top + 1..top + 1 + args.len()].copy_from_slice(args);
         let to = Args { at: top, argc: args.len(), blk: a.blk, kw: a.kw };
         match d.entry {
-            Method::Proc(i, owner, mid) => self.invoke_bmethod(i, owner, mid, to, skip),
+            Method::Proc(i, owner, mid) => self.invoke_bmethod_as(i, owner, mid, to, skip),
             Method::Func(id, owner, mid, cref) => {
                 self.enter_func(id, owner, mid, cref, to, 0, super::ENTRY | skip << super::SUPER_SKIP_SHIFT)?;
                 self.run()
@@ -584,7 +584,7 @@ impl<'p> Vm<'p> {
         };
         let class = self.class_of(recv);
         let set = if plain_first && self.lookup(class, name).is_some() { 0 } else { self.refine_set(cref) };
-        match self.lookup_refined(class, name, set) {
+        match self.lookup_refined(class, name, set).or_else(|| self.lookup_entry(class, name)) {
             Some((m, ..)) => self.call_kw(m, recv, args, NO_BLOCK, kw, top),
             None => self.method_missing(recv, name, args, NO_BLOCK, kw, top, Missing::NoEntry),
         }
@@ -817,8 +817,8 @@ pub(crate) fn send(vm: &mut Vm, a: Args, private: bool) -> Result {
     let name = vm.name_arg(&a, 0)?;
     let recv = vm.recv(&a);
     let args: Vec<Value> = (1..a.argc).map(|i| vm.arg(&a, i)).collect();
-    let set = vm.caller_set();
-    match vm.lookup_refined(vm.class_of(recv), name, set) {
+    let (set, class) = (vm.caller_set(), vm.class_of(recv));
+    match vm.lookup_refined(class, name, set).or_else(|| vm.lookup_entry(class, name)) {
         Some((_, vis, _)) if !private && vis != Visibility::Public => vm.method_missing(recv, name, &args, a.blk, a.kw, a.top(), Vm::missing_of(vis)),
         Some((m, ..)) => vm.call_kw(asks_caller(vm, m), recv, &args, a.blk, a.kw, a.top()),
         None => vm.method_missing(recv, name, &args, a.blk, a.kw, a.top(), Missing::NoEntry),

@@ -1,0 +1,1 @@
+int_at_exit_signal.rb:1:in 'block in <main>': y (RuntimeError)

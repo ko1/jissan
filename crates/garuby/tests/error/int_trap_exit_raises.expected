@@ -1,0 +1,4 @@
+1
+int_trap_exit_raises.rb:1:in 'block in <main>': t (RuntimeError)
+int_trap_exit_raises.rb:3:in '<main>': x (RuntimeError)
+int_trap_exit_raises.rb:3:in '<main>': x (RuntimeError)

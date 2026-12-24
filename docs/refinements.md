@@ -11,7 +11,7 @@
 
 ## 2. compile
 
-- 名前で印を付ける: self への 1 引数の `using`（か、`send` / `__send__` / `public_send` / `method` の第 1 引数の `:using`・`"using"`）がある scope と、self への 1 引数の `refine` の literal block。その中（入れ子も）の関数だけを、BASSAN を作った後の書き換え（`compile::refine_func`）で変える
+- 名前で印を付ける: self への 1 引数の `using`（か、`send` / `__send__` / `public_send` / `method` の第 1 引数の `:using`・`"using"`。file のどこかにその literal があれば、第 1 引数が literal でないものも）がある scope と、self への 1 引数の `refine` の literal block。その中（入れ子も）の関数だけを、BASSAN を作った後の書き換え（`compile::refine_func`）で変える
   - `opt_*` と全部の send → `send ... refined`（`SendSite::form`）
   - 式展開の `to_s` → `to_s ... refined`（send にはしない: BasicObject の中では動かない）。`&x` は書き換えない。`&:name` の block と `to_proc` の探索が、動いている frame の scope を見る
 - 自前の method `using` / `refine`（DSL）でも印は付く。遅くなるだけで、意味は変わらない
@@ -24,7 +24,8 @@
 - refined の send は inline cache を**埋めない**。だから `send_op`・機械語の速い道は何も変わらず、いつも遅い道の `send_miss` に来て、そこで今の frame の scope の集合で探す。結果は `(serial, 集合, class, 名前)` の直接 map（256）に置く。無効化は今の `Vm::serial`（method の定義・include・prepend）だけで足り、`using` は集合の番号が変わる
 - 探す順: 祖先の列の各クラスについて、その refinement（新しい順）→ prepend → クラス → include。include / prepend されたモジュールの refinement は、そのモジュールの直前
 - `super`: refined method の中では refine したクラスの先頭（prepend を含む）から、その frame の scope で探す。最初の段だけは CRuby の search_refined_method と同じに、scope を内から外へ 1 つずつ見て「呼び出しなら見つかる refinement」を選び、それがいまの refinement なら次の scope へ行く。普通の method の `super` も、refinement の scope にあれば refined を見る
-- 同じモジュールが祖先に 2 回あるとき、method が何番目の出現として動いているか（`Vm::super_skip`）は、frame を積む前に決めて引数（`call_site` の `skip`）で渡し、`Frame::flags` に置く。Proc と lambda は作った時の番号を持つ（`ProcData::skip`）。refinement の無いコードの `super` も同じ道
+- 同じモジュールが祖先に 2 回あるとき、method が何番目の出現として動いているか（`Vm::super_skip`）は、**祖先の後ろから**数える（1 が最後、0 は「最初」。class と subclass で後ろ側が共通なので、別の self に渡っても同じ番号でよい）。frame を積む前に決めて引数（`call_site_flags`）で渡し、`Frame::flags` に置く。Proc と lambda は作った時の番号を持つ（`ProcData::skip`）。refinement の無いコードの `super` も同じ道。2 回ある class が 1 つも無い間（`Vm::any_dup`、`mix_in` が立てる）は数えない
+- block に別の self を渡したとき（`instance_exec`、`yield_under`）は、method の self の class を block に持たせ（`BlockRef::self_class`・`ProcData::self_class`）、`super` はその祖先を辿り、CRuby と同じ条件で TypeError
 - `send` / `__send__` は、いまの frame の scope で行き先を探す（`Vm::send_target`、frame は増えない）。`public_send`・`respond_to?`・`method`・`instance_method`・`inject(:name)` は、refined の send から呼ばれたときだけ、呼び出し元の scope で探す版に替わる（`asks_caller`）
 - `import_methods` の写しの scope は、`refine` の block のモジュールの refinement（その時点の列）と、元の method の外側の scope
 
@@ -46,12 +47,12 @@
 
 ## 6. 残っている違い（2026-12-24）
 
-- `using` を別名で、`using` という名前の無い scope から呼ぶ: NotImplementedError（CRuby は動く）
+- `using` を別名で、または `using` の literal の無い file で名前を組み立てて（`send("us" + "ing", M)`）、`using` の無い scope から呼ぶ: NotImplementedError（CRuby は動く。黙って効かない形は、review の 11 通りでは無かった）
 - pattern（`case x in [a, b]`）の要素の取り出しに Array の refined `[]`・`length` を使わない（CRuby は `opt_aref` なので使う）
 - `Kernel.format` など Kernel の module_function の特異メソッドの写しが無いので、`refine(Kernel)` の method が `Kernel.format` でも呼ばれる
 - refinement に限らない garuby の違いのうち、refinement のテストで見えるもの: モジュールの method の別名の中の `super`（最初の出現から辿る）、`public_method`・`Module#append_features` などが無い、`Refinement` の `dup` / `allocate` / `new` の見え方、`Class.new(Proc).new { }` が Proc、`inject` の backtrace に prelude の行が出る
 - メモリ: `using` を自分で持つ本体は走るたびに scope を 1 つ作り、解放しない。`import_methods` と `Proc#refined` の写しの code も解放しない（`eval` の code と同じ）
-- CRuby 側の誤り（照合に使わない形）: trials `2026-11-24-cruby-oddities` の 58〜61（refined method の `super` が後からの定義を見ない、同じ本体を別の `using` で 2 回走らせると 1 つ目の refinement を使う、モジュールに無い method の refine が `send`・`method`・`respond_to?` を壊す、継承した method を refine した class の `private` が前の call site に効かない）
+- CRuby 側の誤り（照合に使わない形）: trials `2026-11-24-cruby-oddities` の 58〜61・63・64（refined method の `super` が後からの定義を見ない、同じ本体を別の `using` で 2 回走らせると 1 つ目の refinement を使う、モジュールに無い method の refine が `send`・`method`・`respond_to?` を壊す、継承した method を refine した class の `private` が前の call site に効かない）
 
 ## 7. 費用と試験
 

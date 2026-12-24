@@ -47,6 +47,8 @@ mod jit_alloc;
 mod jit_consts;
 #[path = "jit/clone.rs"]
 pub(crate) mod jit_clone;
+#[path = "signals.rs"]
+pub(crate) mod signals;
 
 thread_local! {
     /// `missing_error_named` is calling a `name` / `inspect` (one that fails the same way would recurse).
@@ -183,8 +185,8 @@ struct BlockRef {
     outer: Blk,
     /// The serial of that method's frame, which `return` in the block leaves.
     home: u64,
-    /// That method (for `super` in the block).
-    method: Option<(ClassId, Sym)>,
+    /// That method (for `super` in the block), as `Frame::method`.
+    method: (ClassId, Sym),
     cref: Cref,
     /// A lambda: arguments are checked, `return` and `break` leave the lambda.
     lambda: bool,
@@ -195,6 +197,9 @@ struct BlockRef {
     brk: Blk,
     /// `ProcData::skip`; `ASK_HOME` in a block literal, whose method runs.
     skip: u16,
+    /// The class of the self of the method it was made in, once the block was given another self
+    /// (`yield_under`); else `NO_CLASS`.
+    self_class: ClassId,
 }
 
 /// `BlockRef::skip`: that of the frame `home`.
@@ -202,7 +207,7 @@ pub(crate) const ASK_HOME: u16 = u16::MAX;
 
 impl BlockRef {
     fn of_proc(p: &ProcData) -> Self {
-        BlockRef { func: p.func, self_v: p.self_v, env: p.env, outer: NO_BLOCK, home: p.home, method: p.method, cref: p.cref, lambda: p.lambda, sym: p.sym, brk: p.brk, skip: p.skip }
+        BlockRef { func: p.func, self_v: p.self_v, env: p.env, outer: NO_BLOCK, home: p.home, method: p.method.unwrap_or((NO_CLASS, Sym(0))), cref: p.cref, lambda: p.lambda, sym: p.sym, brk: p.brk, skip: p.skip, self_class: p.self_class }
     }
 }
 
@@ -490,6 +495,11 @@ const FLOAT_PROFILE_FLAG: u16 = 1 << 15;
 /// The operators with a Float case (`flo_op`).
 const FLONUM_OPS: [BinaryOp; 8] = [BinaryOp::Plus, BinaryOp::Minus, BinaryOp::Mult, BinaryOp::Div, BinaryOp::Lt, BinaryOp::Le, BinaryOp::Gt, BinaryOp::Ge];
 const STRING_FLAG: u16 = 1 << 2;
+
+/// The bits that `run` tests, of an entry of `Vm::redefined`, in a byte (`interrupt::OPS`): Integer's, and
+/// Float's, which is on too while the JIT learns.  A byte: `test byte [mem], imm` is one instruction.
+pub(crate) const fn ops_word(redefined: u16) -> u8 { (redefined & (INTEGER_FLAG | FLOAT_FLAG)) as u8 | if redefined & FLOAT_PROFILE_FLAG != 0 { FLOAT_FLAG as u8 } else { 0 } }
+
 /// The classes `cmp_builtin` asks about.
 pub(crate) const INT_CMP: u16 = INTEGER_FLAG;
 pub(crate) const STR_CMP: u16 = STRING_FLAG;
@@ -507,7 +517,7 @@ const BOP_SIZE: usize = BOP_ASET + 1;
 const BOP_LENGTH: usize = BOP_SIZE + 1;
 const BOP_TO_S: usize = BOP_LENGTH + 1;
 pub(crate) const BOP_CMP: usize = BOP_TO_S + 1;
-const NBOPS: usize = BOP_CMP + 1;
+pub(crate) const NBOPS: usize = BOP_CMP + 1;
 
 /// The Float case of a binary `opt_*` op, as the builtin does it (`run`, `opt_float`,
 /// `jit_step`).  None: the result has no flonum, or the op has no such case.
@@ -583,14 +593,51 @@ const PREDEFINED_GLOBALS: [&str; 31] = [
 pub(crate) const NO_CLASS: ClassId = ClassId(u32::MAX);
 
 /// An exception that nothing rescued: its class, message and backtrace ("file:line:in 'label'").
+#[derive(Default)]
 pub struct Uncaught {
     pub class: String,
     pub msg: String,
     pub backtrace: Vec<String>,
     /// Its cause, the cause's cause, ...
     pub causes: Vec<Uncaught>,
-    /// The status of an uncaught SystemExit: the process ends with it, nothing is printed.
+    /// The status of an uncaught SystemExit, or what an `at_exit` block made of it (None: 1).
     pub exit_status: Option<i32>,
+    /// The signal of an uncaught SignalException: the process ends by it.
+    pub signal: Option<i32>,
+    /// It is printed.
+    pub reported: bool,
+}
+
+impl Uncaught {
+    /// It and its causes, as CRuby prints them; `file`: for one without a backtrace.
+    pub fn text(&self, file: &str) -> String { std::iter::once(self.one(file)).chain(self.causes.iter().map(|c| "\n".to_string() + &c.one(file))).collect() }
+
+    /// As CRuby prints it: the innermost frame with the message, then the callers, the middle of a
+    /// SystemStackError's long backtrace left out.
+    fn one(&self, file: &str) -> String {
+        let e = self;
+        let first = e.backtrace.first().map_or(file, |s| s.as_str());
+        let mut out = if e.msg.is_empty() {
+            format!("{first}: {}", if e.class == "RuntimeError" { "unhandled exception" } else { &e.class })
+        } else {
+            // CRuby puts "(Class)" after the first line of a multi-line message.
+            let (line1, more) = e.msg.split_once('\n').unwrap_or((&e.msg, ""));
+            let more = more.strip_suffix('\n').unwrap_or(more);
+            if more.is_empty() { format!("{first}: {line1} ({})", e.class) } else { format!("{first}: {line1} ({})\n{more}", e.class) }
+        };
+        let rest = e.backtrace.get(1..).unwrap_or(&[]);
+        let (head, tail) = if rest.len() > 12 && e.class == "SystemStackError" { (&rest[..8], &rest[rest.len() - 4..]) } else { (rest, &rest[..0]) };
+        for b in head {
+            out += &format!("\n\tfrom {b}");
+        }
+        if !tail.is_empty() {
+            out += &format!("\n\t ... {} levels...", rest.len() - 12);
+            for b in tail {
+                out += &format!("\n\tfrom {b}");
+            }
+        }
+        out
+    }
 }
 
 /// An execution context (CRuby's `rb_execution_context_t`): what a fiber has of its own, besides
@@ -617,10 +664,12 @@ pub(crate) struct Ctx {
     /// Where `blocks` is now (`push_block` keeps it): machine code reads a frame's block there
     /// for `yield` (docs/jit.md 5.10).
     blocks_base: *const BlockRef,
-    /// Machine code calls natively from a frame whose record is below this address: the
-    /// callee's record is within `MAX_FRAMES`, and its registers (at most `SMALL_FRAME`) are
-    /// below `regs.len()` (`Vm::enter_jit_calls` sets it, docs/jit.md 3.3).
+    /// While another context runs: its `interrupt::Words::jit_limit`.  Machine code calls natively from a
+    /// frame whose record is below that address: the callee's record is within `MAX_FRAMES`, and its registers
+    /// (at most `SMALL_FRAME`) are below `regs.len()` (`Vm::enter_jit_calls` sets it, docs/jit.md 3.3).
     pub(crate) jit_limit: usize,
+    /// While another context runs: a signal's handler was running in this one (`interrupt::hold`).
+    held: bool,
     /// Values a builtin keeps across a call that may collect (push, read with `root`, pop).
     pub(crate) roots: Vec<Value>,
     /// The top of the native stack it runs on (where `run_main` started), and how far below it
@@ -655,8 +704,8 @@ impl Ctx {
     }
 
     /// The context of a fiber whose native stack ends at `base`: a nested `run` may start down
-    /// to `limit` bytes below it.
-    pub(crate) fn on_stack(base: usize, limit: usize) -> Self { Ctx { native_base: base, native_limit: limit, ..Ctx::with_stacks(FIBER_REG_LIMIT) } }
+    /// to `limit` bytes below it.  Signals wait in it if they do where it is made (as CRuby's `interrupt_mask`).
+    pub(crate) fn on_stack(base: usize, limit: usize) -> Self { Ctx { native_base: base, native_limit: limit, held: crate::interrupt::held(), ..Ctx::with_stacks(FIBER_REG_LIMIT) } }
 
     /// The context of the main thread's native stack.
     fn main() -> Self { Ctx::with_stacks(REG_LIMIT) }
@@ -726,9 +775,14 @@ pub struct Vm<'p> {
     /// The refinements in force by scope; None: the program has no `refine` or `using`
     /// (docs/refinements.md).
     refine: Option<Box<refine::Refine>>,
-    /// A method ran as another occurrence of its owner than the first (`super_skip`): until then a
-    /// Proc made asks for none.
-    any_skip: bool,
+    /// A module was mixed in where a class then has it more than once (`mix_in`): until then the
+    /// methods run as the only occurrence of their owner (`super_skip`).
+    any_dup: bool,
+    /// A block of a method was given another self (`BlockRef::self_class`).
+    any_rebound: bool,
+    /// The functions given to `define_method` in another class (`method.rs`): the owner that their
+    /// labels name.
+    pub(crate) label_owners: crate::insn::FxMap<(u32, ClassId), ClassId>,
     /// The class Refinement, once made.
     refinement: Option<ClassId>,
     /// The code of each `eval` compiled (docs/eval.md 3.5): no heap values in it, so it runs again.
@@ -747,6 +801,18 @@ pub struct Vm<'p> {
     /// YARV's `ruby_vm_redefined_flag`: for each operator an `opt_*` op may do itself (`BOP_*`),
     /// the bits (`*_FLAG`) of the classes whose instances do not find the builtin method.
     redefined: [u16; NBOPS],
+    /// What an interrupt changes for machine code (docs/interrupts.md).
+    pub(crate) ints: crate::interrupt::Words,
+    /// `GARUBY_INT_STRESS=N`: every N-th event is an interrupt (0: none); the events so far.
+    pub(crate) int_stress: u32,
+    int_events: u32,
+    /// By number: the program set what the signal does.
+    trapped: [bool; crate::interrupt::NSIG],
+    /// Processes of backquotes that an exception left: their ends are to be taken (structs.rs).
+    pub(crate) children: Vec<std::process::Child>,
+    /// The checks that found a signal, and the side exits for one.
+    int_served: u64,
+    int_exits: u64,
     pub(crate) methods: crate::insn::FxMap<(ClassId, Sym), Method>,
     /// The Procs of the `Method::Proc` methods (roots; never dropped, as the method entries
     /// that a Method object or an inline cache may hold refer to them by index).
@@ -852,7 +918,9 @@ impl<'p> Vm<'p> {
             eval_scopes: HashMap::new(),
             eval_index: HashMap::new(),
             refine: None,
-            any_skip: false,
+            any_dup: false,
+            any_rebound: false,
+            label_owners: Default::default(),
             refinement: None,
             string_scopes: HashMap::new(),
             string_index: HashMap::new(),
@@ -863,6 +931,13 @@ impl<'p> Vm<'p> {
             global_aliases: HashMap::new(),
             main: Value::NIL,
             redefined: [0; NBOPS],
+            ints: Default::default(),
+            int_stress: 0,
+            int_events: 0,
+            trapped: [false; crate::interrupt::NSIG],
+            children: Vec::new(),
+            int_served: 0,
+            int_exits: 0,
             methods: Default::default(),
             bmethods: Vec::new(),
             bmethod_owners: Vec::new(),
@@ -1025,6 +1100,8 @@ impl<'p> Vm<'p> {
             // After the prelude (unit 0), before the script.
             if i == 1 {
                 crate::builtins::file_stub(self);
+                // (until here they wait: no handler and no exception could run in half a prelude)
+                self.signals_start();
                 self.track_defs = true;
                 r = self.run_requires();
                 if r.is_err() {
@@ -1036,40 +1113,95 @@ impl<'p> Vm<'p> {
                 break;
             }
         }
-        // Read before the at_exit blocks: a collection there moves the exception object.
-        let mut status = self.system_exit_status(&r);
-        let mut causes = self.uncaught_causes(&r);
-        // at_exit blocks run before the uncaught error is reported (as CRuby); an error in one replaces `r`.
-        if self.globals.contains_key(&intern("$__at_exit")) {
-            if let Err(e) = self.send(Value::NIL, intern("__run_at_exit"), &[], 0) {
-                r = Err(e);
-                status = self.system_exit_status(&r);
-                causes = self.uncaught_causes(&r);
-            }
-        }
+        let end = self.finish(r);
         self.out.flush().ok();
+        crate::signal_os::disconnect();
         // No code suspended in a fiber outlives this borrow of the Vm (docs/unsafe.md 2.1).
         self.fibers.reset();
-        r.map_err(|e| {
-            let class = if e.jump.is_some() { "LocalJumpError".to_string() } else { self.classes[e.class.0 as usize].name.clone() };
-            let backtrace = e.backtrace.iter().map(|p| self.place_string(p)).collect();
-            Uncaught { class, msg: e.msg, backtrace, causes, exit_status: status }
-        })
+        end
     }
 
-    /// The causes of an uncaught exception, each the cause of the one before.
-    fn uncaught_causes(&self, r: &std::result::Result<Value, Box<RubyError>>) -> Vec<Uncaught> {
-        let Err(e) = r else { return Vec::new() };
+    /// `trap("EXIT")` and the `at_exit` blocks, after the program ended with `r` (CRuby's rb_ec_cleanup).  What one
+    /// of them raises is the process's status, and reported at once (the trap's: at the end); the others run all the same.
+    /// What the program raised is reported at the end.
+    fn finish(&mut self, r: Result) -> std::result::Result<Value, Uncaught> {
+        let mut end = match r {
+            Ok(_) => None,
+            Err(e) => {
+                let u = self.uncaught(&e, Value::NIL);
+                self.ec.errinfo = self.exception_value(*e);
+                Some(u)
+            }
+        };
+        // `$!` for each block: what was raised last.
+        let last = self.push_root(self.ec.errinfo);
+        let (mut trap, mut late) = (true, None);
+        loop {
+            // (CRuby names what the program raised as the cause of what `trap("EXIT")` raises, not of an `at_exit` block's)
+            let named = std::mem::take(&mut trap);
+            let r = if named {
+                self.run_trap_exit()
+            } else {
+                let list = self.global(intern("$__at_exit"));
+                let Some(p) = (list != Value::NIL).then(|| self.heap.array_pop(list)).flatten() else { break };
+                self.call_proc(p, &[], 0).map(|_| ())
+            };
+            self.ec.errinfo = self.root(last);
+            let Err(e) = r else { continue };
+            let u = self.uncaught(&e, if named { Value::NIL } else { self.root(last) });
+            if u.reported {
+                let text = u.text(&self.script_name());
+                if named {
+                    late = Some(text);
+                } else {
+                    self.flush_out();
+                    eprintln!("{text}");
+                }
+            }
+            if !named {
+                self.ec.errinfo = self.exception_value(*e);
+                self.ec.roots[last] = self.ec.errinfo;
+            }
+            let end = end.get_or_insert_with(|| Uncaught { reported: false, ..Uncaught::default() });
+            if end.signal.is_none() {
+                end.signal = u.signal;
+            }
+            if u.signal.is_none() {
+                end.exit_status = Some(u.exit_status.unwrap_or(1));
+            }
+        }
+        self.pop_root();
+        if let Some(t) = late {
+            self.flush_out();
+            eprintln!("{t}");
+        }
+        end.map_or(Ok(Value::NIL), Err)
+    }
+
+    /// `but`: the exception that is not told of as a cause (nil: none).
+    fn uncaught(&self, e: &RubyError, but: Value) -> Uncaught {
+        let class = if e.jump.is_some() { "LocalJumpError".to_string() } else { self.classes[e.class.0 as usize].name.clone() };
+        let backtrace = e.backtrace.iter().map(|p| self.place_string(p)).collect();
+        let (exit_status, signal) = (self.system_exit_status(e), self.exit_signal(e));
+        let reported = exit_status.is_none() && signal.is_none_or(|s| s.1);
+        Uncaught { class, msg: e.msg.clone(), backtrace, causes: self.uncaught_causes(e, but), exit_status, signal: signal.map(|s| s.0), reported }
+    }
+
+    /// `$0` as the program was started.
+    fn script_name(&self) -> String { self.files.get(crate::compile::SCRIPT as usize).cloned().unwrap_or_default() }
+
+    /// The causes of an uncaught exception, each the cause of the one before, up to `but`.
+    fn uncaught_causes(&self, e: &RubyError, but: Value) -> Vec<Uncaught> {
         let cause = |v| self.get_ivar(v, crate::builtins::cause_sym());
         let mut seen: Vec<Value> = e.obj.into_iter().collect();
         let mut c = e.obj.map_or(e.cause, cause);
         let mut out = Vec::new();
         while let Some(d) = self.heap.external::<ExceptionData>(c) {
-            if seen.contains(&c) {
+            if seen.contains(&c) || c == but {
                 break;
             }
             let class = self.class_name(self.real_class(self.heap.class(c))).to_string();
-            out.push(Uncaught { class, msg: d.msg.clone(), backtrace: d.backtrace.iter().map(|p| self.place_string(p)).collect(), causes: Vec::new(), exit_status: None });
+            out.push(Uncaught { class, msg: d.msg.clone(), backtrace: d.backtrace.iter().map(|p| self.place_string(p)).collect(), reported: true, ..Uncaught::default() });
             seen.push(c);
             c = cause(c);
         }
@@ -1077,8 +1209,7 @@ impl<'p> Vm<'p> {
     }
 
     /// The status of an uncaught SystemExit.
-    fn system_exit_status(&self, r: &std::result::Result<Value, Box<RubyError>>) -> Option<i32> {
-        let Err(e) = r else { return None };
+    fn system_exit_status(&self, e: &RubyError) -> Option<i32> {
         if e.jump.is_some() || self.classes[e.class.0 as usize].name != "SystemExit" {
             return None;
         }
@@ -1405,7 +1536,7 @@ impl<'p> Vm<'p> {
     pub(crate) fn func_label(&self, func: FuncId, method: Option<(ClassId, Sym)>) -> String {
         let code = &self.codes[func.0 as usize];
         let home = match method {
-            Some((owner, mid)) => self.method_label(owner, mid),
+            Some((owner, mid)) => self.method_label(self.label_owners.get(&(func.0, owner)).copied().unwrap_or(owner), mid),
             None => code.name.clone(),
         };
         match code.block_level {
@@ -2024,6 +2155,9 @@ impl<'p> Vm<'p> {
         let chain = self.mixin_chain(m);
         if chain.contains(&c) {
             return err(ClassId::ARGUMENT_ERROR, if prepend { "cyclic prepend detected" } else { "cyclic include detected" });
+        }
+        if self.track_defs {
+            self.note_dups(c, &chain);
         }
         self.insert_mixins(c, &chain, 0, prepend, true);
         if self.classes[c.0 as usize].is_module {
@@ -2837,6 +2971,7 @@ impl<'p> Vm<'p> {
         for i in (0..NBOPS).filter(|&i| mid.is_none_or(|m| m.0 as usize == i || m == BinaryOp::Eq.sym() && also(i))) {
             self.recompute_redefined(i, u16::MAX);
         }
+        crate::interrupt::set_ops(&self.redefined);
     }
 
     /// `update_redefined` after `chain` was mixed into `c`: only the operators the modules define,
@@ -2852,6 +2987,7 @@ impl<'p> Vm<'p> {
                 }
             }
         }
+        crate::interrupt::set_ops(&self.redefined);
     }
 
     /// Recomputes the bits `classes` of `redefined[i]`.
@@ -2884,13 +3020,11 @@ impl<'p> Vm<'p> {
         if self.refine.is_some() && let Some(found) = self.find_super_refined(recv, owner, mid, skip) {
             return found;
         }
-        if self.cur().own != NO_BLOCK && let Some(c) = self.super_class_of_block(recv) {
+        if self.any_rebound && let Some(c) = self.rebound_class() {
             return self.find_super_from(c, recv, owner, mid, skip);
         }
         let ancestors = self.ancestors(self.class_of(recv));
-        let mut at = ancestors.iter().enumerate().filter(|&(_, &c)| c == owner).map(|(i, _)| i);
-        let first = at.next();
-        let after = match at.nth((skip as usize).wrapping_sub(1)).or(first) {
+        let after = match self.occurrence(&ancestors, &owner, skip) {
             Some(i) => i + 1,
             // (a module's method bound to an object without the module: the object's own)
             None if self.classes[owner.0 as usize].is_module => 0,
@@ -2900,35 +3034,115 @@ impl<'p> Vm<'p> {
             match self.methods.get(&(c, mid)) {
                 Some(Method::Undef) => break,
                 Some(Method::ZSuper) | None => {}
-                Some(&m) => return Ok((m, ancestors[..j].iter().filter(|&&a| a == c).count() as u32)),
+                Some(&m) => return Ok((m, if self.any_dup { ancestors[j..].iter().filter(|&&a| a == c).count() as u32 } else { 0 })),
             }
         }
         Ok((Method::Missing(mid, Missing::Super), 0))
     }
 
-    /// The frame of the method that the frame running is in (itself, or around its blocks), if it runs.
-    fn method_frame(&self) -> Option<&Frame> {
-        let is_method = |g: &Frame| g.own == NO_BLOCK || g.flags & BMETHOD != 0;
-        let mut f = self.cur();
-        while !is_method(f) {
-            let (h, home) = (f.own, self.ec.blocks[f.own as usize].home);
-            f = self.ec.frames.iter().rev().find(|g| g.flags & IS_HOME != 0 && g.home == home && g.own != h)?;
+    /// Where in `list` the occurrence `skip` of `x` is: counted from the end (1: the last), which a
+    /// class shares with its superclasses; 0: the first.
+    #[inline]
+    fn occurrence<T: PartialEq>(&self, list: &[T], x: &T, skip: u32) -> Option<usize> {
+        if skip > 1 {
+            let mut at = (0..list.len()).rev().filter(|&i| list[i] == *x);
+            if let Some(i) = at.nth(skip as usize - 1) {
+                return Some(i);
+            }
+        } else if skip == 1 {
+            return list.iter().rposition(|y| y == x);
         }
-        // (the home of a lambda made in a `define_method` method is that of the block around it: `$~`)
-        (f.method == self.cur().method).then_some(f)
+        list.iter().position(|y| y == x)
     }
 
-    /// In a block of a method, run with another self (`instance_exec`): the class of the method's
-    /// self, whose ancestors `super` goes on in.
+    /// The class of the self of the method that the block running is in, if the block has another
+    /// self (`instance_exec`): `super` goes on in its ancestors.
     #[cold]
     #[inline(never)]
-    fn super_class_of_block(&self, recv: Value) -> Option<ClassId> {
+    fn rebound_class(&self) -> Option<ClassId> {
         let f = self.cur();
-        if f.own == NO_BLOCK || f.flags & BMETHOD != 0 {
+        if f.own == NO_BLOCK || f.flags & BMETHOD != 0 { None } else { self.block_class(&self.ec.blocks[f.own as usize]) }
+    }
+
+    /// `rebound_class` for the block `b`: its own, or that of the block with the same self it is in.
+    #[cold]
+    #[inline(never)]
+    fn block_class(&self, b: &BlockRef) -> Option<ClassId> {
+        if b.self_class != NO_CLASS {
+            return Some(b.self_class);
+        }
+        // A Proc knows (`ProcData::self_class`); a literal's method, or the lambda around it, runs.
+        if !self.any_rebound || b.skip != ASK_HOME || b.method.0 == NO_CLASS {
             return None;
         }
-        let own = self.ec.regs[self.method_frame()?.base as usize];
-        (own != recv).then(|| self.class_of(own))
+        for g in self.ec.frames.iter().rev() {
+            if g.own != NO_BLOCK && g.flags & BMETHOD == 0 && g.method == b.method && self.ec.regs[g.base as usize] == b.self_v {
+                let o = &self.ec.blocks[g.own as usize];
+                if o.self_class != NO_CLASS && (o.home == b.home || g.home == b.home) {
+                    return Some(o.self_class);
+                }
+            }
+            if g.flags & IS_HOME != 0 && g.home == b.home {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// `ProcData::skip` of a Proc made of the block `b`, of a method that runs as `skip`: a number
+    /// that stays when the module is prepended again.
+    #[cold]
+    #[inline(never)]
+    fn made_skip(&self, skip: u32, b: &BlockRef) -> u16 {
+        self.concrete_skip(skip, b.method.0, b.self_v)
+    }
+
+    fn concrete_skip(&self, skip: u32, owner: ClassId, self_v: Value) -> u16 {
+        if skip > 0 {
+            return skip as u16;
+        }
+        let owner = self.refined_class(owner).unwrap_or(owner);
+        if owner == NO_CLASS || !self.classes[owner.0 as usize].is_module {
+            return 1;
+        }
+        self.ancestors(self.class_of(self_v)).iter().filter(|&&a| a == owner).count().max(1) as u16
+    }
+
+    /// `ProcData::skip` and `self_class` of a lambda made in the frame running.
+    #[inline]
+    fn lambda_origin(&self) -> (u16, ClassId) {
+        if !self.any_dup && !self.any_rebound { (1, NO_CLASS) } else { self.lambda_origin_slow() }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn lambda_origin_slow(&self) -> (u16, ClassId) {
+        let f = self.cur();
+        let skip = if self.any_dup { self.concrete_skip(self.super_skip(), f.method.0, self.ec.regs[f.base as usize]) } else { 1 };
+        (skip, self.rebound_class().unwrap_or(NO_CLASS))
+    }
+
+    /// Before the modules `chain` are mixed into `c`: if one is there already in a related class, the
+    /// methods of it that run now, as the first occurrence, keep their number.
+    #[cold]
+    #[inline(never)]
+    fn note_dups(&mut self, c: ClassId, chain: &[ClassId]) {
+        let has = |k: ClassId, m: ClassId| self.classes[k.0 as usize].includes.contains(&m) || self.classes[k.0 as usize].prepends.contains(&m);
+        let all = || (0..self.classes.len() as u32).map(ClassId);
+        let holders: Vec<ClassId> = all().filter(|&k| chain.iter().any(|&m| has(k, m))).collect();
+        // `c`, and what it is mixed into itself.
+        let to: Vec<ClassId> = if self.classes[c.0 as usize].is_module { all().filter(|&k| k == c || has(k, c)).collect() } else { vec![c] };
+        if !holders.iter().any(|&k| to.iter().any(|&t| self.subclass_of(k, t) || self.subclass_of(t, k))) {
+            return;
+        }
+        self.any_dup = true;
+        for i in 0..self.ec.frames.len() {
+            let f = self.ec.frames[i];
+            if f.flags != COMPACT && f.flags & IS_HOME != 0 && f.flags >> SUPER_SKIP_SHIFT == 0 && (f.own == NO_BLOCK || f.flags & BMETHOD != 0) && chain.contains(&self.refined_class(f.method.0).unwrap_or(f.method.0)) {
+                let skip = self.concrete_skip(0, f.method.0, self.ec.regs[f.base as usize]) as u32;
+                self.ec.frames[i].flags |= skip << SUPER_SKIP_SHIFT;
+            }
+        }
     }
 
     /// CRuby's vm_super_check_self: a method of the class `k`, found by `super` in a block with
@@ -2940,7 +3154,7 @@ impl<'p> Vm<'p> {
         err(ClassId::TYPE_ERROR, format!("self has wrong type to call super in this context: {} (expected {})", self.class_display(self.real_class(self.class_of(recv))), self.class_display(k)))
     }
 
-    /// `find_super` in a block with another self, in the ancestors of `c` (`super_class_of_block`).
+    /// `find_super` in a block with another self, in the ancestors of `c` (`rebound_class`).
     #[cold]
     #[inline(never)]
     fn find_super_from(&self, c: ClassId, recv: Value, owner: ClassId, mid: Sym, skip: u32) -> Result<(Method, u32)> {
@@ -2948,14 +3162,14 @@ impl<'p> Vm<'p> {
             self.check_super_self(recv, owner)?;
         }
         let ancestors = self.ancestors(c);
-        let after = (0..ancestors.len()).filter(|&i| ancestors[i] == owner).nth(skip as usize).map_or(ancestors.len(), |i| i + 1);
+        let after = self.occurrence(&ancestors, &owner, skip).map_or(ancestors.len(), |i| i + 1);
         for (j, &k) in ancestors.iter().enumerate().skip(after) {
             match self.methods.get(&(k, mid)) {
                 Some(Method::Undef) => break,
                 Some(Method::ZSuper) | None => {}
                 Some(&m) => {
                     self.check_super_self(recv, k)?;
-                    return Ok((m, ancestors[..j].iter().filter(|&&a| a == k).count() as u32));
+                    return Ok((m, ancestors[j..].iter().filter(|&&a| a == k).count() as u32));
                 }
             }
         }
@@ -3003,8 +3217,7 @@ impl<'p> Vm<'p> {
                 (m, skip) = self.find_super(r, self.cur().method(), self.super_skip())?;
             }
         }
-        self.any_skip |= skip > 0;
-        self.call_site(m, r, args, s.block, self.real_blk(self.cur()), base, top, dst, s.splat, s.kw, skip)
+        self.call_site_flags(m, r, args, s.block, self.real_blk(self.cur()), base, top, dst, s.splat, s.kw, skip << SUPER_SKIP_SHIFT)
     }
 
     /// The home a `return` in the block running leaves: its method's or lambda's frame, None if that
@@ -3782,7 +3995,7 @@ impl<'p> Vm<'p> {
                 self.set_ivar(self.ec.regs[a.at], name, v)?;
                 Ok(v)
             }
-            Method::Proc(i, owner, mid) => self.invoke_bmethod(i, owner, mid, a, 0),
+            Method::Proc(i, owner, mid) => self.invoke_bmethod(i, owner, mid, a),
             Method::Missing(mid, why) => self.invoke_missing(mid, why, a),
             Method::Undef | Method::ZSuper => unreachable!("a call of an entry that is not a method"),
         }
@@ -3818,7 +4031,11 @@ impl<'p> Vm<'p> {
     /// call's block (CRuby's vm_call_bmethod).
     #[cold]
     #[inline(never)]
-    fn invoke_bmethod(&mut self, i: u32, owner: ClassId, mid: Sym, a: Args, skip: u32) -> Result {
+    fn invoke_bmethod(&mut self, i: u32, owner: ClassId, mid: Sym, a: Args) -> Result { self.invoke_bmethod_as(i, owner, mid, a, 0) }
+
+    /// `invoke_bmethod` as the occurrence `skip` of its owner (`super_skip`).
+    #[inline(never)]
+    fn invoke_bmethod_as(&mut self, i: u32, owner: ClassId, mid: Sym, a: Args, skip: u32) -> Result {
         let p = self.proc_data(self.bmethods[i as usize]).expect("a bmethod without its Proc");
         let args = self.ec.regs[a.at + 1..a.top()].to_vec();
         let h = self.push_proc(&p);
@@ -4017,7 +4234,7 @@ impl<'p> Vm<'p> {
             _ => callee[1..=n].copy_from_slice(&args[..n]),
         }
         callee[code.nregs as usize] = br.env;
-        let f = Frame { func: br.func, base: top as u32, pc: 0, dst, blk: br.outer, own: h, cref: br.cref, flags, method: br.method.unwrap_or((NO_CLASS, Sym(0))), home: br.home };
+        let f = Frame { func: br.func, base: top as u32, pc: 0, dst, blk: br.outer, own: h, cref: br.cref, flags, method: br.method, home: br.home };
         self.ec.frames.push(f);
         true
     }
@@ -4073,11 +4290,10 @@ impl<'p> Vm<'p> {
         let mut br = self.ec.blocks[h as usize];
         if let Some(name) = br.sym {
             let Some((&recv, rest)) = args.split_first() else { return err(ClassId::ARGUMENT_ERROR, "no receiver given") };
+            // (a builtin has no frame that `run` runs: this is the check of a loop around the block)
             let rest = rest.to_vec();
-            if self.refine.is_some() {
-                return self.call_refined_sym(br.cref, br.home == 1, recv, name, &rest, kw, top).map(Some);
-            }
-            return self.send_kw(recv, name, &rest, NO_BLOCK, kw, top).map(Some);
+            let v = if self.refine.is_some() { self.call_refined_sym(br.cref, br.home == 1, recv, name, &rest, kw, top)? } else { self.send_kw(recv, name, &rest, NO_BLOCK, kw, top)? };
+            return if crate::interrupt::pending() { self.check_ints_with(v) } else { Ok(v) }.map(Some);
         }
         let code = self.code(br.func);
         if code.block_args_slow {
@@ -4227,7 +4443,7 @@ impl<'p> Vm<'p> {
     #[inline]
     fn push_block_frame(&mut self, h: Blk, br: BlockRef, top: usize, dst: u32, flags: u32) -> Result<()> {
         let (home, flags) = if br.lambda { (self.next_frame(), flags | IS_HOME) } else { (br.home, flags) };
-        self.push_frame(Frame { func: br.func, base: top as u32, pc: 0, dst, blk: br.outer, own: h, cref: br.cref, flags, method: br.method.unwrap_or((NO_CLASS, Sym(0))), home })
+        self.push_frame(Frame { func: br.func, base: top as u32, pc: 0, dst, blk: br.outer, own: h, cref: br.cref, flags, method: br.method, home })
     }
 
     /// Runs eval's top level `func` (docs/eval.md 3.4) as a block of the frame the Binding `d`
@@ -4242,7 +4458,11 @@ impl<'p> Vm<'p> {
             None => NO_BLOCK,
         };
         let cref = if self.refine.is_some() && implicit { self.eval_unit_scope(d.cref, func, None) } else { d.cref };
-        let br = BlockRef { func, self_v: d.self_v, env, outer, home: d.home, method: d.method, cref, lambda: false, sym: None, brk: NO_BLOCK, skip: ASK_HOME };
+        // (a String `instance_eval`: another self than the caller's)
+        let caller = self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(d.self_v, |f| self.ec.regs[f.base as usize]);
+        let self_class = if implicit && d.method.is_some() && caller != d.self_v { self.class_of(caller) } else { NO_CLASS };
+        self.any_rebound |= self_class != NO_CLASS;
+        let br = BlockRef { func, self_v: d.self_v, env, outer, home: d.home, method: d.method.unwrap_or((NO_CLASS, Sym(0))), cref, lambda: false, sym: None, brk: NO_BLOCK, skip: ASK_HOME, self_class };
         let h = self.ec.blocks.len() as Blk;
         self.ec.push_block(br);
         let v = self.invoke_block(h, &[], false, NO_BLOCK, a.top());
@@ -4262,6 +4482,10 @@ impl<'p> Vm<'p> {
         }
         let mut br = self.ec.blocks[a.blk as usize];
         if br.sym.is_none() {
+            if br.method.0 != NO_CLASS {
+                br.self_class = self.block_class(&br).unwrap_or(self.class_of(br.self_v));
+                self.any_rebound = true;
+            }
             br.self_v = self_v;
             br.cref = if self.refine.is_some() { self.eval_scope_refined(c, br.cref, br.func) } else { self.eval_scope(c, br.cref) };
         }
@@ -4287,8 +4511,9 @@ impl<'p> Vm<'p> {
         // `blocks` are roots: `b` is read after the allocation of `outer`, which is a root
         // of the next one (the object being allocated).
         let b = self.ec.blocks[h as usize];
-        let skip = if self.any_skip && b.skip == ASK_HOME { self.skip_of(h) as u16 } else if b.skip == ASK_HOME { 0 } else { b.skip };
-        let data = ProcData { func: b.func, self_v: b.self_v, env: b.env, method: b.method, cref: b.cref, home: b.home, lambda: b.lambda, sym: b.sym, outer, brk: b.brk, skip };
+        let skip = if !self.any_dup { 1 } else if b.skip == ASK_HOME { self.made_skip(self.skip_of(h), &b) } else { b.skip };
+        let self_class = if self.any_rebound { self.block_class(&b).unwrap_or(NO_CLASS) } else { NO_CLASS };
+        let data = ProcData { func: b.func, self_v: b.self_v, env: b.env, method: (b.method.0 != NO_CLASS).then_some(b.method), cref: b.cref, home: b.home, lambda: b.lambda, sym: b.sym, outer, brk: b.brk, skip, self_class };
         self.new_proc(data)
     }
 
@@ -4317,7 +4542,7 @@ impl<'p> Vm<'p> {
     fn push_passed_block(&mut self, v: Value) -> Result<Blk> {
         let b = match v.kind() {
             Kind::Nil => return Ok(NO_BLOCK),
-            Kind::Symbol(s) => BlockRef { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, outer: NO_BLOCK, home: 0, method: None, cref: self.pass_scope(), lambda: true, sym: Some(s), brk: NO_BLOCK, skip: 0 },
+            Kind::Symbol(s) => BlockRef { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, outer: NO_BLOCK, home: 0, method: (NO_CLASS, Sym(0)), cref: self.pass_scope(), lambda: true, sym: Some(s), brk: NO_BLOCK, skip: 0, self_class: NO_CLASS },
             _ => match self.proc_data(v) {
                 Some(p) => return Ok(self.push_proc(&p)),
                 None => return Ok(TO_PROC),
@@ -4391,11 +4616,19 @@ impl<'p> Vm<'p> {
     /// pushed (true: `run` continues in it); anything else is called here.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    fn call_site(&mut self, m: Method, mut recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: bool, kw: bool, skip: u32) -> Result<bool> {
+    fn call_site(&mut self, m: Method, recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: bool, kw: bool) -> Result<bool> {
+        self.call_site_flags(m, recv, args, block, pass, base, top, dst, splat, kw, 0)
+    }
+
+    /// `call_site`; `flags`: more of the frame of the method, if it is one of the program's (they are there before it runs:
+    /// it may have run to its end when this returns, `run_pushed`).
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn call_site_flags(&mut self, m: Method, mut recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: bool, kw: bool, flags: u32) -> Result<bool> {
         let (blk, pushed) = match block {
             SiteBlock::Literal(func, env) => {
                 let fr = self.cur();
-                let b = BlockRef { func, self_v: self.ec.regs[base], env: self.ec.regs[base + env as usize], outer: fr.blk, home: fr.home, method: fr.method(), cref: fr.cref, lambda: false, sym: None, brk: self.ec.blocks.len() as Blk, skip: ASK_HOME };
+                let b = BlockRef { func, self_v: self.ec.regs[base], env: self.ec.regs[base + env as usize], outer: fr.blk, home: fr.home, method: fr.method, cref: fr.cref, lambda: false, sym: None, brk: self.ec.blocks.len() as Blk, skip: ASK_HOME, self_class: NO_CLASS };
                 self.ec.push_block(b);
                 (self.ec.blocks.len() as Blk - 1, true)
             }
@@ -4432,15 +4665,15 @@ impl<'p> Vm<'p> {
         let a = a?;
         let (m, a) = self.through_send(m, a);
         if let Method::Func(id, owner, mid, cref) = m {
-            let r = self.enter_func(id, owner, mid, cref, a, dst as u32, if pushed { PUSHED } else { 0 } | skip << SUPER_SKIP_SHIFT);
+            let r = self.enter_func(id, owner, mid, cref, a, dst as u32, if pushed { PUSHED } else { 0 } | flags);
             if r.is_err() && pushed {
                 self.ec.blocks.truncate(blk as usize);
             }
             r?;
-            return Ok(true);
+            return if crate::interrupt::pending() { self.run_pushed(dst) } else { Ok(true) };
         }
         let v = match m {
-            Method::Proc(i, owner, mid) if skip > 0 => self.invoke_bmethod(i, owner, mid, a, skip),
+            Method::Proc(i, owner, mid) if flags != 0 => self.invoke_bmethod_as(i, owner, mid, a, flags >> SUPER_SKIP_SHIFT),
             _ => self.invoke(m, a),
         };
         let v = if pushed { self.after_block_call(v, blk) } else { v };
@@ -4566,7 +4799,9 @@ impl<'p> Vm<'p> {
         let r = self.yield_block(a, &[tag]);
         self.ec.catches.truncate(depth);
         match r {
-            Err(e) if e.jump.is_some_and(|j| j.kind == JumpKind::Throw && j.tag == id) => Ok(e.jump.unwrap().value),
+            Err(e) if e.jump.is_some_and(|j| j.kind == JumpKind::Throw && j.tag == id) => {
+                self.taken(e.jump.unwrap().value)
+            }
             r => r,
         }
     }
@@ -4585,7 +4820,7 @@ impl<'p> Vm<'p> {
     fn after_block_call(&mut self, v: Result, blk: Blk) -> Result {
         self.ec.blocks.truncate(blk as usize);
         match v {
-            Err(e) if e.jump.is_some_and(|j| j.kind == JumpKind::Break && j.tag == blk as usize) => Ok(e.jump.unwrap().value),
+            Err(e) if e.jump.is_some_and(|j| j.kind == JumpKind::Break && j.tag == blk as usize) => self.taken(e.jump.unwrap().value),
             v => v,
         }
     }
@@ -4664,12 +4899,25 @@ impl<'p> Vm<'p> {
 
     /// Runs the frame on top of `frames` (pushed with `ENTRY`) until it returns, and pops it.
     /// The registers of the frames are roots meanwhile.
+    /// (In its callers, `invoke_block` above all: a call of it is 5 instructions a block.)
+    #[inline(always)]
     fn run(&mut self) -> Result {
         // (`NO_NATIVE_LIMIT`: never)
         if self.ec.native_base.saturating_sub(native_sp()) > self.ec.native_limit {
             self.ec.frames.pop();
             return Self::stack_too_deep();
         }
+        // Here pass all calls that Rust makes: a recursion through builtins has no other check.  (The
+        // handlers run when the frame has returned.)
+        if crate::interrupt::pending() {
+            return self.run_checked();
+        }
+        self.run_now()
+    }
+
+    /// `run` once an interrupt was looked for.
+    #[inline(always)]
+    fn run_now(&mut self) -> Result {
         // A frame whose function has machine code runs there (docs/jit.md 5.9).
         if self.jit.has_bodies() {
             return self.run_jit();
@@ -4689,6 +4937,7 @@ impl<'p> Vm<'p> {
     #[inline]
     fn run_body(&mut self) -> Result {
         // The frame's top is `self.ec.sp`, not a local: one fewer value to keep in a register.
+        use crate::interrupt::OPS;
         let (mut code, mut base, mut pc, mut ops): (CodeRef<'p>, usize, usize, &[std::cell::Cell<Op>]);
         // The frame's registers, so that an access does not reload `regs`' pointer and length.
         // Taken again after anything that may grow `regs` or move what is in it (GC): every
@@ -4757,11 +5006,13 @@ impl<'p> Vm<'p> {
                 }
             }};
         }
-        // A comparison of two Fixnums and the `Branch` after it (`Op::OptLtBranch` etc.).
+        // A comparison of two Fixnums and the `Branch` after it (`Op::OptLtBranch` etc.).  `OPS`: a signal
+        // makes these ops slow, and `other_op` runs its handlers.  No other op: between the operands of `x += 1`
+        // and its store CRuby looks for no signal either (docs/interrupts.md).
         macro_rules! cmp_branch {
             ($op:ident, $d:expr, $x:expr, $y:expr, $fix:expr, |$a:ident, $b:ident| $cmp:expr) => {{
                 let ($a, $b) = ($x, $y);
-                if $fix && self.redefined[BinaryOp::$op as usize] & INTEGER_FLAG == 0 {
+                if $fix && OPS.get(BinaryOp::$op as usize) & INTEGER_FLAG as u8 == 0 {
                     let c = $cmp;
                     reg!($d) = Value::bool(c);
                     let Op::Branch(_, t, f) = ops[pc].get() else { unreachable!("no branch after a fused op") };
@@ -4774,14 +5025,14 @@ impl<'p> Vm<'p> {
         macro_rules! fcmp_branch {
             ($op:ident, $d:expr, $x:expr, $y:expr, |$a:ident, $b:ident| $cmp:expr, |$p:ident, $q:ident| $fcmp:expr) => {{
                 let ($a, $b) = ($x, $y);
-                if $a.both_fixnum($b) && self.redefined[BinaryOp::$op as usize] & INTEGER_FLAG == 0 {
+                if $a.both_fixnum($b) && OPS.get(BinaryOp::$op as usize) & INTEGER_FLAG as u8 == 0 {
                     let c = $cmp;
                     reg!($d) = Value::bool(c);
                     let Op::Branch(_, t, f) = ops[pc].get() else { unreachable!("no branch after a fused op") };
                     pc = if c { t } else { f } as usize;
                     continue;
                 }
-                if $a.both_flonum($b) && self.redefined[BinaryOp::$op as usize] & (FLOAT_FLAG | FLOAT_PROFILE_FLAG) == 0 {
+                if $a.both_flonum($b) && OPS.get(BinaryOp::$op as usize) & FLOAT_FLAG as u8 == 0 {
                     let ($p, $q) = ($a.as_flonum(), $b.as_flonum());
                     let c = $fcmp;
                     reg!($d) = Value::bool(c);
@@ -4978,7 +5229,7 @@ impl<'p> Vm<'p> {
                 | Op::NewHash(..) | Op::ConcatArray(..) | Op::ToArray(..) | Op::ArrayElement(..) | Op::ArrayRest(..) | Op::ArrayPost(..)
                 | Op::NewRange(..) | Op::NewRangeExclusive(..) | Op::ConcatStrings(..) | Op::ToS(..) | Op::ToSRefined(..) | Op::Intern(..)
                 | Op::GetClassVariable(..) | Op::SetClassVariable(..) | Op::Break(..) | Op::NonlocalReturn(..) | Op::Unreachable
-                | Op::Enter(..) | Op::LoopHead(..) => {}
+                | Op::Enter(..) | Op::LoopHead(..) | Op::CheckInts(_) => {}
             }
             resume!(self.slow_op(&code, base, pc));
         }
@@ -5023,7 +5274,7 @@ impl<'p> Vm<'p> {
             } else {
                 None
             };
-            let method = if f.flags & BMETHOD != 0 { self.ec.blocks[f.own as usize].method } else { f.method() };
+            let method = if f.flags & BMETHOD != 0 { Some(self.ec.blocks[f.own as usize].method).filter(|m| m.0 != NO_CLASS) } else { f.method() };
             places.push(Place { func, method, at });
         }
         places.reverse();
@@ -5159,7 +5410,8 @@ impl<'p> Vm<'p> {
         if c.serial == self.serial && c.class == class && c.fast != 0 && let Method::Func(id, owner, mid, cref) = c.method {
             let frame = c.fast as usize;
             let ec = &mut self.ec;
-            if frame <= SMALL_FRAME
+            // (`SMALL_FRAME`; 0 when a signal came: `send_op_full` checks)
+            if c.fast <= crate::interrupt::SMALL.get(0)
                 && ec.frames.len() < MAX_FRAMES
                 && let Some((caller, rest)) = ec.regs.split_at_mut_checked(top)
                 && let Some(callee) = rest.first_chunk_mut::<SMALL_FRAME>()
@@ -5226,7 +5478,7 @@ impl<'p> Vm<'p> {
                 if c.fast == SEND_SYMBOL {
                     let s = self.sites[site as usize];
                     if self.send_symbol(code, base, top, d, r, s) {
-                        return Ok(true);
+                        return if crate::interrupt::pending() { self.run_pushed(base + d as usize) } else { Ok(true) };
                     }
                     return self.send_slow(code, base, top, d, r, class, site);
                 }
@@ -5288,7 +5540,7 @@ impl<'p> Vm<'p> {
                 }
                 let home = self.next_frame();
                 self.ec.frames.push(Frame { func: id, base: top as u32, pc: 0, dst: (base + d as usize) as u32, blk: NO_BLOCK, own: NO_BLOCK, cref, flags: IS_HOME, method: (owner, mid), home });
-                return Ok(true);
+                return if crate::interrupt::pending() { self.run_pushed(base + d as usize) } else { Ok(true) };
             }
         }
         self.send_slow(code, base, top, d, r, class, site)
@@ -5322,9 +5574,9 @@ impl<'p> Vm<'p> {
             }
         }
         if matches!(s.block, SiteBlock::None) && !s.kw && self.is_send(m) && self.send_symbol(code, base, top, d, r, s) {
-            return Ok(true);
+            return if crate::interrupt::pending() { self.run_pushed(base + d as usize) } else { Ok(true) };
         }
-        self.call_site(m, r, s.args.get(&code.pool), s.block, NO_BLOCK, base, top, base + d as usize, s.splat, s.kw, 0)
+        self.call_site(m, r, s.args.get(&code.pool), s.block, NO_BLOCK, base, top, base + d as usize, s.splat, s.kw)
     }
 
     /// The instance variable of an `attr_reader` in the cache of `site` (valid for `class`), for
@@ -5385,7 +5637,7 @@ impl<'p> Vm<'p> {
             Op::OptSize(..) => self.opt_size(code, base, top, pc),
             Op::GetConstant(..) => self.get_constant(code, base, top, pc),
             Op::InvokeBlock(.., false) => self.invoke_block_op(code, base, top, pc),
-            Op::Enter(n) if n >= crate::code::ENTER_JIT => self.enter_jit((n - crate::code::ENTER_JIT) as usize),
+            Op::Enter(n) if n >= crate::code::ENTER_JIT && !crate::interrupt::came() => self.enter_jit((n - crate::code::ENTER_JIT) as usize),
             Op::Enter(_) => self.count_op(code, pc),
             Op::ConcatStrings(..) => self.concat_strings(code, base, top, pc),
             Op::ToS(..) => self.op_to_s(code, base, top, pc),
@@ -5585,19 +5837,27 @@ impl<'p> Vm<'p> {
                 };
             }
             Op::OptLtBranch(_, a, b, _) | Op::OptLeBranch(_, a, b, _) | Op::OptGtBranch(_, a, b, _) | Op::OptGeBranch(_, a, b, _) => {
+                self.check_branch()?;
                 return if reg!(a).is_flonum() || reg!(a).is_fixnum() && reg!(b).is_flonum() { self.opt_float(op.unfused(), base, top) } else { self.opt_send(op.unfused(), base, top) };
             }
             Op::OptPlusImm(_, a, _, _) | Op::OptMinusImm(_, a, _, _) | Op::OptLtImm(_, a, _, _) | Op::OptLeImm(_, a, _, _) | Op::OptGtImm(_, a, _, _) | Op::OptGeImm(_, a, _, _) => {
                 return if reg!(a).is_flonum() { self.opt_float(op, base, top) } else { self.opt_send(op, base, top) };
             }
             Op::OptLtImmBranch(_, a, _, _) | Op::OptLeImmBranch(_, a, _, _) | Op::OptGtImmBranch(_, a, _, _) | Op::OptGeImmBranch(_, a, _, _) => {
+                self.check_branch()?;
                 return if reg!(a).is_flonum() { self.opt_float(op.unfused(), base, top) } else { self.opt_send(op.unfused(), base, top) };
             }
             // `==` and `!=` have no Float case: the test of the operands here would cost every other `==` 18 instructions.
             Op::OptEq(..) | Op::OptNeq(..) => return self.opt_str(op, base, top),
             Op::OptEqImm(..) | Op::OptNeqImm(..) | Op::OptAndImm(..) | Op::OptOrImm(..) | Op::OptModImm(..) | Op::OptMod(..) | Op::OptAnd(..) | Op::OptOr(..) | Op::OptGtgt(..) => return self.opt_send(op, base, top),
-            Op::OptEqBranch(..) | Op::OptNeqBranch(..) => return self.opt_str(op.unfused(), base, top),
-            Op::OptEqImmBranch(..) | Op::OptNeqImmBranch(..) => return self.opt_send(op.unfused(), base, top),
+            Op::OptEqBranch(..) | Op::OptNeqBranch(..) => {
+                self.check_branch()?;
+                return self.opt_str(op.unfused(), base, top);
+            }
+            Op::OptEqImmBranch(..) | Op::OptNeqImmBranch(..) => {
+                self.check_branch()?;
+                return self.opt_send(op.unfused(), base, top);
+            }
             Op::OptEqq(d, a, b, s) => {
                 let (r, x) = (reg!(a), reg!(b));
                 match self.eqq(r, x, s.get()) {
@@ -5649,8 +5909,8 @@ impl<'p> Vm<'p> {
                 // registers are read after it was made.
                 let outer = self.block_to_proc(self.real_blk(self.cur()));
                 let home = self.frame_match_home(self.cur());
-                let skip = if self.any_skip { self.super_skip() as u16 } else { 0 };
-                let data = ProcData { func, self_v: reg!(0), env: reg!(e), method: self.cur().method(), cref: self.cur().cref, home, lambda: true, sym: None, outer, brk: NO_BLOCK, skip };
+                let (skip, self_class) = self.lambda_origin();
+                let data = ProcData { func, self_v: reg!(0), env: reg!(e), method: self.cur().method(), cref: self.cur().cref, home, lambda: true, sym: None, outer, brk: NO_BLOCK, skip, self_class };
                 (d, self.new_proc(data))
             }
             Op::DefineMethod(mid, func) | Op::DefineSingletonMethod(_, mid, func) => {
@@ -5906,6 +6166,7 @@ impl<'p> Vm<'p> {
             Op::Raise(v) => return Err(self.error_from(reg!(v))),
             Op::Unreachable => unreachable!("{}: reached an unreachable op", code.name),
             Op::Enter(_) | Op::LoopHead(_) => return self.count_op(code, pc),
+            Op::CheckInts(_) => return self.check_ints().map(|()| false),
             Op::Lit(..) | Op::Move(..) | Op::Jump(_) | Op::Branch(..) | Op::BranchNil(..) | Op::Return(_) | Op::Send(..) | Op::GetLocal(..) | Op::SetLocal(..) | Op::OuterEnv(_) | Op::ArgumentMissing(..) => {
                 unreachable!("{op:?} is done by run")
             }
@@ -6026,7 +6287,7 @@ impl<'p> Vm<'p> {
         }
         let m = self.site_method(r, site, base);
         let args = [bassan::Value(arg.unwrap_or(0))];
-        self.call_site(m, r, &args[..arg.is_some() as usize], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false, 0)
+        self.call_site(m, r, &args[..arg.is_some() as usize], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false)
     }
 
     /// The send of `code.ops[pc - 1]`, an opt op whose own cases did not apply (`opt_aref`'s
@@ -6058,7 +6319,7 @@ impl<'p> Vm<'p> {
         self.set_pc(pc);
         let m = self.site_method(r, s.get(), base);
         let scratch = base + code.nregs as usize - 1;
-        self.call_site(m, r, &[bassan::Value(i), bassan::Value(v)], SiteBlock::None, NO_BLOCK, base, top, scratch, false, false, 0)
+        self.call_site(m, r, &[bassan::Value(i), bassan::Value(v)], SiteBlock::None, NO_BLOCK, base, top, scratch, false, false)
     }
 
     /// `r === x` (`opt_eqq`) where the builtin answers and no Ruby code runs; None: the send at
@@ -6127,7 +6388,7 @@ impl<'p> Vm<'p> {
             self.ec.regs[base + d as usize] = Value::bool(!r.truthy());
             return Ok(false);
         }
-        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false, 0)
+        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false)
     }
 
     /// `opt_size` / `opt_length`: the length of an Array, a String or a Hash (exactly of the
@@ -6156,11 +6417,12 @@ impl<'p> Vm<'p> {
     fn opt_size_send(&mut self, d: u32, r: Value, site: u32, base: usize, top: usize, pc: usize) -> Result<bool> {
         self.set_pc(pc);
         let m = self.site_method(r, site, base);
-        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false, 0)
+        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false)
     }
 
     /// `x.to_s` for a Fixnum, flonum, Symbol, nil, true or false whose class's builtin `to_s`
     /// is not redefined (CRuby's vm_objtostring), without its call.
+    #[inline(always)]
     fn to_s_fast(&mut self, x: Value) -> Option<Value> {
         let redefined = self.redefined[BOP_TO_S];
         if x.is_fixnum() {
@@ -6204,7 +6466,7 @@ impl<'p> Vm<'p> {
             self.ec.regs[base + d as usize] = Value::bool(self.cur().blk != NO_BLOCK);
             return Ok(false);
         }
-        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false, 0)
+        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false)
     }
 
     /// For the backtrace of what an op calls, and the call's return.

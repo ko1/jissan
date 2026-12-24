@@ -106,6 +106,12 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P2][S]` 要旨: jitfuzz で見つかったインタプリタの遅さ（確認 12-24、出力は CRuby と同じ）。seed 200605（生成器 b1a94bc）は 19.4 秒（CRuby 0.4 秒）、940245（860b1bd）は 28.6 秒（0.6 秒）。原因は未調査。bignum の 2 乗の繰り返しも遅い（40688、流していない）（旧 L50・L51）。
 - [ ] `[P3][S]` 要旨: jitfuzz seed 992081（生成器 e054df9、確認 12-24）: actual `TypeError: no implicit conversion of K0 into Array`、expected `TypeError: Array can't be coerced into Integer`。`K0#a=` が Array を入れた後の演算で、原因は見ていない（旧 L519）。
 
+- [ ] `[P3][M]` 要旨: refined の send を inline cache に載せる（docs/refinements.md 5 章）。いまは `using` のある file の算術が、`--jit` でもインタプリタの send の速さ（1 回 約 750 命令）。関数 → scope が 1 つの間は普通に cache を埋める案
+- [ ] `[P3][S]` 要旨: refinement の残り（docs/refinements.md 6 章）。`refine(Kernel) { def format }` が `Kernel.format` でも呼ばれる（expected: 呼ばれない。module_function の特異メソッドの写しが無い）、`Refinement` の `dup` / `allocate`、`Module#append_features`・`Kernel#public_method`・`Module#public_instance_method` が無い、pattern の中の refined `Array#[]`
+- [ ] `[P2][S]` 要旨: モジュールの method の別名の中の `super` が、そのモジュールの最初の出現から辿る（CRuby の test_refinement.rb の `..._with_aliases`、確認 12-24）。`alias` した entry がどの class のものかを持っていない。Binding の `eval("super()")` も、method が終わった後は最初の出現から（`second` の形、rev-ref/t2/bindocc.rb）
+- [ ] `[P2][S]` 要旨: class と superclass の両方に prepend / include してあるモジュールに、後から `M0.include N` したときの祖先の列（確認 12-24）。actual `[M0, N, C3, M0, N, C2, ..]`、expected `[M0, C3, M0, N, C2, ..]`（`Vm::mix_in` の行き渡らせ方。jitfuzz の super_mix が見つけた、refinement とは無関係）
+- [ ] `[P3][S]` 要旨: `$stdout.printf("")` の 2 回目が NoMethodError（private method 'printf'、確認 12-24）。IO に `printf` が無く、1 回目は IO の遅延の `method_missing` が Kernel のものを呼ぶ。`$stdout.write`・`tty?`・`fileno` も無い
+
 ### 例外と backtrace
 
 - [ ] `[P2][M]` 要旨: 引数の数の ArgumentError に、呼ばれる側の frame が無い（確認 12-24）。`def two(a, b)` を `two(1)` で呼ぶと expected の先頭は `in 'Object#two'`、actual は呼んだ行から。lambda は actual `Proc#call`・expected `block in <main>`。`C.new(1)` の `C#initialize` も同じ。`enter_func` が frame を積む前に検査する（旧 L45・L100・L101・L366 (1)）。
@@ -120,7 +126,7 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 
 ### コンパイラと VM の言語機能
 
-- [ ] `[P2][L]` 要旨: 無い機能（確認 12-24）: `refine`（why.rb で 52〜73 本）、`autoload`（21〜26 本。定数の inline cache に触る）、`TracePoint`、`Marshal`。`Module` のサブクラスの `new`、`Proc` のサブクラスの `new(args)`（旧 L2・L3・L279）。
+- [ ] `[P2][L]` 要旨: 無い機能（確認 12-24）: `autoload`（21〜26 本。定数の inline cache に触る）、`TracePoint`、`Marshal`。`Module` のサブクラスの `new`、`Proc` のサブクラスの `new(args)`（旧 L2・L3・L279）。
 - [ ] `[P2][M]` 要旨: `__callee__` が無い（確認 12-24）。alias で呼んだ名前が frame に無い（旧 L6・L120 (a)）。
 - [ ] `[P2][S]` 要旨: Method の proc の引数。`{a: 1}.map(&method(:reg))`（引数 2 個）が actual ArgumentError・expected `[[:a, 1]]`。`method(:m).to_proc.parameters` が `[]`、arity が -1（確認 12-24）（旧 L104・L226）。
 - [ ] `[P2][S]` 要旨: main の `private` / `public` が無い（確認 12-24）。actual NameError。起動を増やさず、最初の呼び出しで作る（旧 L25 (1)）。
@@ -198,8 +204,8 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
   3. （済み、sem-3 12-24: `Time.method(:now)` が、Time の class method を 1 度呼ぶまで NameError だった。6 / 247）
   4. `Module#autoload` / `Kernel#autoload`（`autoload?` も）: **66 / 870**。M。**[builtin]**（遅延 require の仕組み）
   5. `Errno::ENOTEMPTY`・`ECHILD` などの定数: **16 / 116**。S。**[builtin]**（定数だけ）
-  6. （済み、sem-3 12-24: main の `public` / `private` と `Module#attr`。8 / 128。main の `using` は 7 と一緒）
-  7. `refine`・`Module#refine`: **8 / 88**。L（Not there）。**[builtin]**
+  6. （済み、sem-3 12-24: main の `public` / `private` と `Module#attr`。8 / 128）
+  7. （済み、ref-1 12-24: `refine`・`using`、main の `using`）
   8. `FileTest` module、`File::Stat#chardev?` ほか: **16 / 91**。S。**[builtin]**
   9. `Process.euid` / `uid`、`Process.waitall`: **15 / 85**。S。**[builtin]**
   10. `Marshal`: **2 / 481**（dump・load の本体。ほかに Marshal を使うファイルも）。L。**[builtin]**
@@ -219,7 +225,10 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 
 ## 計測
 
-- [ ] `[P2][S]` 要旨: 割り込みの検査を入れたら何 % 遅くなるかを測る小さい実験（lead 2026-12-24、user と話した）。いま garuby は検査をしない。YJIT / ZJIT は loop の戻りなどで毎回している（README「Speed」の注）。loop の戻りに検査を 1 つ入れて、11 本をベンチごとに前後で比べる。呼び出しの側は、深さの検査の上限（`Ctx::jit_limit`）を書き換えて引っ掛ける案で、検査を増やさずに済む。掛かったら side exit でインタプリタに降り、`trap` などはインタプリタが実行する。結果は下の「Thread を入れるか」の材料にもなる。
+- [ ] `[P2][M]` 要旨: 割り込みの残り（int-1 2026-12-24、docs/interrupts.md）。(a) 機械語の loop の検査（1 周 2 命令）を、loop の戻りの飛び先の書き換え（0 命令）に替えると、sp4 の時間で差が見えるのは yield（約 9 %）と inline_getter（約 3 %）だけ。数命令の loop でしか効かないので見送った。patch は trials `2026-12-24-garuby-interrupt-check/int1-jump.patch`（build も試験もしていない）。(b) インライン化した `times` / `each` / `map` は、割り込みで抜けた後、残りの周を Rust の loop で回す（元の機械語に戻らない）。Thread の切り替えに使うと、長い `n.times { }` が最初の切り替えの後ずっと遅くなる。(d) handler の中で作った Fiber の中で signal が来たときの順が CRuby と違う（review 12-24）。(e) `trap(sig, "文字列")` の文字列の SyntaxError の場所の書き方、`Signal.signame` の encoding（expected: ASCII-8BIT）。(c) Regexp の照合 1 回と、とても大きい Bignum の演算 1 回の途中では signal を見ない（CRuby は見る）。
+- [ ] `[P3][S]` 要旨: Rust から block の機械語を呼ぶたびの割り込みの費用（blocks `--jit` の命令数 +3.6 %、int-1 2026-12-24）。機械語の呼び出しの上限を 2 語に書いている（真の値と、signal が 0 にする値。docs/interrupts.md 2）。案: 組み込みの反復の間は上限を書いたままにして最後に戻す（途中で抜ける道の全部で戻す必要がある）、上限が同じなら書かない。
+- [ ] `[P2][S]` 要旨: `while true; puts "x"; end` を `| head -1` につなぐと終わらない（書き込みの EPIPE を捨てている。expected: Errno::EPIPE で終わる。review 12-24、前から）。
+- [ ] `[P3][S]` 要旨: backtrace に `<internal:…>` の行と `Kernel#__sleep` などの内部の名前が見える（review 12-24、前から）。
 - [ ] `[P3][M]` 要旨: ベンチを増やす: 例外を投げるもの、`rescue` / `ensure`、メソッド探索、文字列。最適化を決めるときの偏りを減らす（旧 L496）。
 - [ ] `[P3][S]` 要旨: LTO の効果を時間で裏取りする（命令数では 6〜14 % 減、`ideas/measuring/garuby-release-lto.md`）（旧 L500）。
 
@@ -228,7 +237,7 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P2][M]` 要旨: rooting を静的に検査する lint（MIR の hazard analysis）を作るか。A: 作る（別 crate 約 1,000 行、nightly と `rustc-dev` の導入が要る、実行時の変更 0）。B: 動的な検査だけで行く（いまの STRESS_CALLS と fresh-ranges）。C: `Value<'gc>` に作り直す（642 関数の署名）。おすすめは A（docs/gc.md「Preventing it by construction」）。user の返事待ちで、その間は B（旧 L517）。
 - [ ] `[P2][L]` 要旨: 本物の Regexp をいつ作るか。ASTrust を待つ（user 2026-11-27）と決めた後で、runtime は自前で持つ（user 2026-12-09「じゃあ 1 で。」）になった。erb・uri・shellwords が止まる。返事が無い間は間に合わせに最小限を足す（旧 L136・L372）。
 - [ ] `[P2][M]` 要旨: File / IO のメソッドを増やすか。いまは増やさない方針。`File.open`・`IO.pipe`・`popen` で why.rb の 100 本超が止まる（旧 L11・L278）。
-- [ ] `[P3][L]` 要旨: Thread を入れるか。Fiber の上に、同時に 1 本だけ動く形。JIT の機械語にも中断の検査が要る（上の「割り込みの検査」の実験で費用を見る）。user と 2026-12-24 に話した時点では、優先度は低い。
+- [ ] `[P3][L]` 要旨: Thread を入れるか。Fiber の上に、同時に 1 本だけ動く形。中断の検査は入った（docs/interrupts.md 6 に、足すもの）。user と 2026-12-24 に話した時点では、優先度は低い。
 - [ ] `[P3][S]` 要旨: eval の問い 4 つ（docs/eval.md 7 章）は既定で作った。変えるなら `PROC_BINDING_ALL_LOCALS` / `TOPLEVEL_BINDING_ALWAYS`、違う文字列の eval のコードの漏れ（問い 4 の (a)）（旧 L18・L25 (7)）。
 - [ ] `[P3][S]` 要旨: `Did you mean?` と error_highlight を出すか。いまは出さず、テストの期待値は `--disable-error_highlight` で作る（旧 L453）。
 - [ ] `[P3][S]` 要旨: `cargo test --release` と debug のどちらを関門にするか。両方を流す回と片方の回がある（旧 L118）。

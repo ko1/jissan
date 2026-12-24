@@ -82,7 +82,7 @@ pub fn define(vm: &mut Vm) {
     let call: Builtin = |vm, a| {
         let d = data(vm, &a);
         let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
-        if vm.has_refinements() {
+        if vm.calls_at() {
             return vm.call_method_at(d, d.recv, &args, &a);
         }
         vm.call_kw(d.entry, d.recv, &args, a.blk, a.kw, a.top())
@@ -125,7 +125,7 @@ pub fn define(vm: &mut Vm) {
         let obj = vm.arg(&a, 0);
         check_bind(vm, d, obj)?;
         let args: Vec<Value> = (1..a.argc).map(|i| vm.arg(&a, i)).collect();
-        if vm.has_refinements() {
+        if vm.calls_at() {
             let at = if vm.class_of(obj) == d.from { d.at } else { usize::MAX };
             return vm.call_method_at(MethodData { at, ..d }, obj, &args, &a);
         }
@@ -351,10 +351,15 @@ fn method_body(vm: &mut Vm, a: &Args, c: ClassId) -> Result<(Sym, Method)> {
                 let what = if vm.classes[d.owner.0 as usize].is_singleton { "can't bind singleton method to a different class".to_string() } else { format!("bind argument must be a subclass of {}", vm.class_name(d.owner)) };
                 return err(ClassId::TYPE_ERROR, what);
             }
-            // The method is `into`'s from now on: `super` in it goes on after that class.
+            // The method is `into`'s from now on: `super` in it goes on after that class (not of an
+            // alias, which goes on calling the method it was made of).
             let m = match d.entry {
-                Method::Func(id, _, n, cref) => Method::Func(id, into, n, cref),
-                Method::Proc(i, owner, n) if owner != into => {
+                Method::Func(id, owner, n, cref) if n == d.mid && owner != into => {
+                    let label = vm.label_owners.get(&(id.0, owner)).copied().unwrap_or(owner);
+                    vm.label_owners.insert((id.0, into), label);
+                    Method::Func(id, into, n, cref)
+                }
+                Method::Proc(i, owner, n) if n == d.mid && owner != into => {
                     let p = vm.bmethods[i as usize];
                     vm.bmethod(p, into, n)
                 }

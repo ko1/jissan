@@ -18,3 +18,8 @@ module R; refine(A) { remove_method(:m) rescue puts $!.message; def m = :back };
 p a.m
 module R; refine(A) { p((remove_method(:zz) rescue $!.class)); private :n; public :n; protected :n } end
 p((a.n rescue $!.class))
+class U; def m = :U; def y = yield(self); end
+module RU; refine(U) { undef_method :m }; end
+using RU
+u = U.new
+p((u.m rescue $!.class), (u.send(:m) rescue $!.class), (u.public_send(:m) rescue $!.class), (u.__send__("m") rescue $!.class), (u.y(&:m) rescue $!.class), (defined?(u.m)))

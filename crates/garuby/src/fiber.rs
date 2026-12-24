@@ -254,9 +254,11 @@ impl Vm<'_> {
             f.state = State::Suspended;
         }
         self.fibers.list[to].state = State::Resumed;
+        self.signals_leave_context();
         let next = std::mem::take(&mut self.fibers.list[to].ec);
         self.fibers.list[from].ec = std::mem::replace(&mut self.ec, next);
         self.fibers.cur = to;
+        self.signals_enter_context();
         fiber_os::switch(self, from, to);
     }
 

@@ -248,18 +248,30 @@ pub fn compile_unit(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
 /// The top level `statements` has a `BEGIN { }`.
 fn has_begin(statements: &Node) -> bool { matches!(&statements.kind, Kind::StatementsNode { body } if body.iter().any(|s| matches!(s.kind, Kind::PreExecutionNode { .. }))) }
 
-/// `n` has a call `using(m)` (of self), or one that names it: `send(:using, m)`, `method("using")`; in the
-/// scope of `n` only, or (`deep`) in the method, class and module bodies in it too.
-fn names_using(n: &Node, pr: &ParseResult, deep: bool) -> bool {
+fn has_using_literal(n: &Node) -> bool {
+    match &n.kind {
+        Kind::SymbolNode { unescaped } | Kind::StringNode { unescaped } if unescaped == b"using" => true,
+        _ => n.children().into_iter().any(has_using_literal),
+    }
+}
+
+/// `n` has a call `using(m)` (of self), or one that may be: `send(:using, m)`, `method("using")`, and with
+/// `dynamic` (the file has the literal somewhere) `send(name, m)`; in the scope of `n` only, or (`deep`)
+/// in the method, class and module bodies in it too.
+fn names_using(n: &Node, pr: &ParseResult, deep: bool, dynamic: bool) -> bool {
     let named = |a: &Option<Box<Node>>| match a.as_deref() {
-        Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) => matches!(arguments.first(), Some(Node { kind: Kind::SymbolNode { unescaped } | Kind::StringNode { unescaped }, .. }) if unescaped == b"using"),
+        Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) => match arguments.first().map(|a| &a.kind) {
+            Some(Kind::SymbolNode { unescaped } | Kind::StringNode { unescaped }) => unescaped == b"using",
+            Some(_) => dynamic,
+            None => false,
+        },
         _ => false,
     };
     match &n.kind {
         Kind::DefNode { .. } | Kind::ClassNode { .. } | Kind::ModuleNode { .. } | Kind::SingletonClassNode { .. } if !deep => false,
         Kind::CallNode { name, receiver, arguments, .. } if pr.constants[*name as usize] == b"using" && one_arg_of_self(receiver, arguments) => true,
         Kind::CallNode { name, arguments, .. } if matches!(&pr.constants[*name as usize][..], b"send" | b"__send__" | b"public_send" | b"method") && named(arguments) => true,
-        _ => n.children().into_iter().any(|c| names_using(c, pr, deep)),
+        _ => n.children().into_iter().any(|c| names_using(c, pr, deep, dynamic)),
     }
 }
 
@@ -504,7 +516,7 @@ pub fn compile_eval(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
 impl<'a> Compiler<'a> {
     fn new(st: &mut CompileState, pr: &'a ParseResult, file: u32) -> Self {
         let first_func = st.next_func;
-        let mut c = Compiler { pr, file, opt: st.opt, refined: false, refined_funcs: Vec::new(), using_in_file: false, first_func, funcs: Vec::new(), ncaches: st.nsites, native_floor: st.native_floor, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), body_exits: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new(), scopes: HashMap::new(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new(), eval_zsuper: None, toplevel_binding: false, proc_binding: false, internal: file == PRELUDE };
+        let mut c = Compiler { pr, file, opt: st.opt, refined: false, refined_funcs: Vec::new(), using_in_file: false, dynamic_using: false, first_func, funcs: Vec::new(), ncaches: st.nsites, native_floor: st.native_floor, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), method_params: Vec::new(), body_exits: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new(), scopes: HashMap::new(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new(), eval_zsuper: None, toplevel_binding: false, proc_binding: false, internal: file == PRELUDE };
         // The prelude has no `redo`: looking for it there would cost every run.
         c.redo_in_file = file != PRELUDE && any_redo(&pr.root);
         c.flip_flop_in_file = file != PRELUDE && any_flip_flop(&pr.root);
@@ -512,7 +524,10 @@ impl<'a> Compiler<'a> {
             c.marks = pr.constants.iter().enumerate().filter(|(_, b)| MARK_NAMES.contains(&&b[..])).map(|(i, _)| i as Cst).collect();
             // The switches of docs/eval.md 7 questions 3 and 2.
             c.toplevel_binding = file == SCRIPT && (TOPLEVEL_BINDING_ALWAYS || pr.constants.iter().any(|b| b == b"TOPLEVEL_BINDING"));
-            c.using_in_file = names_using(&pr.root, pr, true);
+            // (`send(name, m)` may be a `using` if the file has the name as a literal)
+            let dynamic = has_using_literal(&pr.root);
+            c.dynamic_using = dynamic;
+            c.using_in_file = names_using(&pr.root, pr, true, dynamic);
             c.proc_binding = PROC_BINDING_ALL_LOCALS && pr.constants.iter().any(|b| b == b"binding");
         }
         c
@@ -611,6 +626,8 @@ struct Compiler<'a> {
     refined_funcs: Vec<(FuncId, bool)>,
     /// The file names `using` (looked for in each scope only then).
     using_in_file: bool,
+    /// The file has a literal `:using` or `"using"`.
+    dynamic_using: bool,
     /// The prelude or an `<internal:...>` source: `|__pv|` / `|__mv|` blocks pack (`FuncInfo::pack`).
     internal: bool,
 }
@@ -867,7 +884,7 @@ impl<'a> Compiler<'a> {
         }
         let parent = if scope == Scope::Block { self.scope_ids.last().copied() } else { None };
         self.scope_ids.push(id);
-        let using = self.using_in_file && body.is_some_and(|n| names_using(n, self.pr, false));
+        let using = self.using_in_file && body.is_some_and(|n| names_using(n, self.pr, false, self.dynamic_using));
         let refined = self.refined;
         self.refined |= using;
         if self.refined {
@@ -1765,6 +1782,10 @@ impl<'a> Compiler<'a> {
             // The ensure clauses entered inside the loop run first.
             let keep = cx.ensures.iter().take_while(|e| e.loops < cx.loops.len()).count();
             self.run_ensures(cx, keep)?;
+            // (past the check at the loop's start)
+            if exit == Exit::Redo {
+                cx.push(Insn::CheckInts(true));
+            }
             // `break v`: the value of the loop; `next v` evaluates `v` only.
             if exit == Exit::Break {
                 cx.b.def_var(l.value, v);
@@ -1780,6 +1801,7 @@ impl<'a> Compiler<'a> {
             return Ok(cx.nil());
         } else if let (Exit::Redo, Some(start)) = (exit, cx.redo) {
             self.run_ensures(cx, 0)?;
+            cx.push(Insn::CheckInts(true));
             cx.b.jump(start);
         } else if cx.exits.is_some() {
             self.run_ensures(cx, 0)?;
@@ -2552,6 +2574,7 @@ impl<'a> Compiler<'a> {
                 cx.reraise(exc);
                 cx.b.switch_to(hit);
                 let v = self.with_errinfo(cx, exc, |this, cx| this.expr(cx, rescue_expression))?;
+                cx.push(Insn::CheckInts(false));
                 cx.b.def_var(tmp, v);
                 cx.b.jump(join);
                 cx.b.seal(join);
@@ -2568,6 +2591,7 @@ impl<'a> Compiler<'a> {
                     return Err(CompileError { too_deep: false, syntax: true, line: self.pr.line_of(n.loc.start), msg: "Invalid retry without rescue".into() });
                 };
                 self.run_ensures(cx, ensures)?;
+                cx.push(Insn::CheckInts(true));
                 cx.b.jump(body);
                 cx.dead_block();
                 Ok(cx.nil())
@@ -3668,6 +3692,7 @@ impl<'a> Compiler<'a> {
             let (body_b, head, exit) = (cx.b.new_block(), cx.b.new_block(), cx.b.new_block());
             cx.b.jump(body_b);
             cx.b.switch_to(body_b);
+            cx.push(Insn::CheckInts(true));
             cx.loops.push(Loop { next: head, brk: exit, redo: body_b, value });
             let r = self.opt(cx, body);
             cx.loops.pop();
@@ -3690,6 +3715,7 @@ impl<'a> Compiler<'a> {
         let (head, body_b, exit) = (cx.b.new_block(), cx.b.new_block(), cx.b.new_block());
         cx.b.jump(head);
         cx.b.switch_to(head);
+        cx.push(Insn::CheckInts(true));
         cx.loops.push(Loop { next: head, brk: exit, redo: body_b, value });
         let c = self.expr(cx, pred);
         cx.loops.pop();
@@ -3895,6 +3921,8 @@ impl<'a> Compiler<'a> {
         }
         // `$!` is the exception from here: the expressions and the `===` of the classes see it too.
         let v = self.with_errinfo(cx, exc, |this, cx| this.rescue_clauses(cx, rescue, exc))?;
+        // (CRuby's clause is a frame, and looks for signals as it returns)
+        cx.push(Insn::CheckInts(false));
         cx.b.def_var(tmp, v);
         cx.b.jump(join);
         cx.retry = outer_retry;

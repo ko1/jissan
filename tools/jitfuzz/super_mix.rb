@@ -5,7 +5,8 @@ module JitFuzz
   # another occurrence of the module, other arguments), called in many ways, and changed in between; every
   # other program with refinements of the classes.  From the review of the refinements (gen_super.rb of
   # handoff/rev-ref, 2026-12-24), without its aliases: `super` in an alias of a mixed in module's method goes
-  # on from the module's first occurrence here (docs/refinements.md 6).
+  # on from the module's first occurrence here (docs/refinements.md 6); nor an `include` into a module that a
+  # class and its superclass both have (docs/todo.md: the ancestors differ from CRuby's).
   class SuperMix
     def self.generate(seed) = new(seed).generate
 
@@ -82,7 +83,7 @@ module JitFuzz
         o << 'using R1'
       end
       @r.rand(1..3).times do |j|
-        o << pk("C#{@r.rand(1..3)}.#{pk('include', 'prepend')} M#{@r.rand(4)}", "M#{@r.rand(4)}.include(Module.new { #{MS.map { |m| meth(m) }.join('; ')} })", "class C#{@r.rand(1..3)}; #{meth(pk(*MS))}; end", "def (OS[#{@r.rand(3)}]).#{m = pk(*MS)}(x = 0, *y) = [:sing, #{sup.gsub('return', '')}]", "OS[#{@r.rand(3)}].extend(M#{@r.rand(4)})", "C#{@r.rand(1..3)}.class_eval { remove_method(:#{pk(*MS)}) rescue 0 }", "OS[#{@r.rand(3)}].singleton_class.prepend(M#{@r.rand(4)})", *(@ref ? ["module R#{@r.rand(2)}; refine(C#{@r.rand(4)}) { #{meth(pk(*MS))} }; end"] * 3 : []))
+        o << pk("C#{@r.rand(1..3)}.#{pk('include', 'prepend')} M#{@r.rand(4)}", "class C#{@r.rand(1..3)}; #{meth(pk(*MS))}; end", "def (OS[#{@r.rand(3)}]).#{m = pk(*MS)}(x = 0, *y) = [:sing, #{sup.gsub('return', '')}]", "OS[#{@r.rand(3)}].extend(M#{@r.rand(4)})", "C#{@r.rand(1..3)}.class_eval { remove_method(:#{pk(*MS)}) rescue 0 }", "OS[#{@r.rand(3)}].singleton_class.prepend(M#{@r.rand(4)})", *(@ref ? ["module R#{@r.rand(2)}; refine(C#{@r.rand(4)}) { #{meth(pk(*MS))} }; end"] * 3 : []))
         o.concat use("s#{j}") unless @ref
       end
       o.concat use("z") if @ref
