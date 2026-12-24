@@ -617,9 +617,9 @@ pub(crate) struct Ctx {
     /// Where `blocks` is now (`push_block` keeps it): machine code reads a frame's block there
     /// for `yield` (docs/jit.md 5.10).
     blocks_base: *const BlockRef,
-    /// Machine code calls natively from a frame whose record is below this address: the
-    /// callee's record is within `MAX_FRAMES`, and its registers (at most `SMALL_FRAME`) are
-    /// below `regs.len()` (`Vm::enter_jit_calls` sets it, docs/jit.md 3.3).
+    /// While another context runs: its `interrupt::Words::jit_limit`.  Machine code calls natively from a
+    /// frame whose record is below that address: the callee's record is within `MAX_FRAMES`, and its registers
+    /// (at most `SMALL_FRAME`) are below `regs.len()` (`Vm::enter_jit_calls` sets it, docs/jit.md 3.3).
     pub(crate) jit_limit: usize,
     /// While another context runs: a signal's handler was running in this one (`interrupt::hold`).
     held: bool,

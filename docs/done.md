@@ -2,6 +2,13 @@
 
 `docs/todo.md` の整理で、済みの項目をここへ移す（文面は変えない。元の節見出しの下に、新しい順）。
 
+## 2026-12-24 int-1（割り込みの検査、`trap`・Ctrl-C。docs/interrupts.md）
+
+- [x] `[P2][S]` 要旨: 割り込みの検査を入れたら何 % 遅くなるかを測る小さい実験（lead 2026-12-24、user と話した）。いま garuby は検査をしない。YJIT / ZJIT は loop の戻りなどで毎回している（README「Speed」の注）。loop の戻りに検査を 1 つ入れて、11 本をベンチごとに前後で比べる。呼び出しの側は、深さの検査の上限（`Ctx::jit_limit`）を書き換えて引っ掛ける案で、検査を増やさずに済む。掛かったら side exit でインタプリタに降り、`trap` などはインタプリタが実行する。結果は下の「Thread を入れるか」の材料にもなる。
+  - 結果: インタプリタの loop と呼び出しは +0、block を Rust から呼ぶたびに 2〜3 命令。機械語は loop の 1 周 2 命令。方式ごとの表は `~/ruby/src/trials/2026-12-24-garuby-interrupt-check/`。
+- [x] `Signal.trap` / `trap`・`Process.kill`・`Interrupt` / `SignalException` での終わり方・引数なしの `sleep`。
+- [x] message が空の、捕まえない例外の表示: `raise ArgumentError, ""` #=> `x.rb:1:in '<main>':  (ArgumentError)` (expected: `x.rb:1:in '<main>': ArgumentError`)。tests/error/int_empty_message.rb。
+
 ## 2026-12-24 sem-3（ruby/spec・btest・review で見つかった誤り、照合先 CRuby master）
 
 - [x] `[P1][S]` 要旨: クラスで `deprecate_constant` を 1 度呼ぶと、その後に初めて使う `Math` が見つからない（確認 12-24、ruby/spec の core/math で見つけた）。`class A; X = 1; deprecate_constant :X; end; p Math` #=> `uninitialized constant Math (NameError)` (expected: `Math`)。原因: 廃止の警告のために先に定数を引き、無ければそこで NameError にしていた（遅延の道まで来ない）。遅延の定数 40 通り × 参照の仕方 8 通りを CRuby と比べ、`const_get(:Mutex)`・`const_defined?(:Mutex)`・`defined?(Queue)`・`IO::RDONLY` も直した（tests/rb/lazy_consts_deprecated.rb）。再現は rubyharness `t/hand/garuby_constants_after_deprecate_1224.rb`。

@@ -33,8 +33,9 @@ pub static OPS: Shared<u8, NBOPS> = Shared::new([0; NBOPS]);
 #[repr(C)]
 #[derive(Default)]
 pub struct Words {
-    /// `Ctx::jit_limit` of the context running, or 0 (armed).
+    /// How deep machine code calls natively (docs/jit.md 5.6, "Depth and room"), or 0 (armed; `limit` has it).
     pub jit_limit: AtomicUsize,
+    limit: AtomicUsize,
     /// Not 0: armed.
     pub flag: AtomicU64,
 }
@@ -65,6 +66,11 @@ fn arm() {
     SMALL.set(0, 0);
     (0..NBOPS).for_each(|i| OPS.set(i, !0));
     if let Some(w) = crate::signal_os::words() {
+        // (0: it is armed already)
+        match w.jit_limit.load(Relaxed) {
+            0 => {}
+            l => w.limit.store(l, Relaxed),
+        }
         w.jit_limit.store(0, Relaxed);
         w.flag.store(1, Relaxed);
     }
@@ -72,12 +78,12 @@ fn arm() {
 
 /// Makes the tests what they were.  A signal that comes meanwhile sets `PENDING` again (it is
 /// cleared first) and is seen at the end: none is lost, whatever of its arming is undone here.
-pub fn disarm(words: &Words, jit_limit: usize, redefined: &[u16; NBOPS]) {
+pub fn disarm(words: &Words, redefined: &[u16; NBOPS]) {
     set_came(false);
     compiler_fence(SeqCst);
     SMALL.set(0, SMALL_FRAME as u16);
     redefined.iter().enumerate().for_each(|(i, r)| OPS.set(i, crate::vm::ops_word(*r)));
-    words.jit_limit.store(jit_limit, Relaxed);
+    words.jit_limit.store(words.limit.load(Relaxed), Relaxed);
     words.flag.store(0, Relaxed);
     again();
 }
@@ -91,10 +97,36 @@ fn again() {
     }
 }
 
+/// `Words::jit_limit` gets `to`; what it was.  (If that was 0, the limit of no machine code, a signal just
+/// now makes it `to`: nothing calls natively until it is set again.)
 #[inline(always)]
-pub fn set_jit_limit(words: &Words, limit: usize) {
-    words.jit_limit.store(limit, Relaxed);
-    again();
+pub fn set_jit_limit(words: &Words, to: usize) -> usize {
+    let was = words.jit_limit.load(Relaxed);
+    words.jit_limit.store(to, Relaxed);
+    compiler_fence(SeqCst);
+    if came() { set_jit_limit_armed(words, was, to) } else { was }
+}
+
+/// `set_jit_limit` by who looks at `pending` next, and calls that if there is something.
+#[inline(always)]
+pub fn put_jit_limit(words: &Words, to: usize) { words.jit_limit.store(to, Relaxed); }
+
+/// A signal came before `to` was stored, or after.
+#[cold]
+#[inline(never)]
+fn set_jit_limit_armed(words: &Words, was: usize, to: usize) -> usize {
+    let was = if was == 0 { words.limit.load(Relaxed) } else { was };
+    words.limit.store(to, Relaxed);
+    words.jit_limit.store(0, Relaxed);
+    was
+}
+
+/// The limit, armed or not.
+pub fn jit_limit(words: &Words) -> usize {
+    match words.jit_limit.load(Relaxed) {
+        0 => words.limit.load(Relaxed),
+        l => l,
+    }
 }
 
 pub fn set_ops(redefined: &[u16; NBOPS]) {

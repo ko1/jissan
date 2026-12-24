@@ -15,11 +15,12 @@
 | `crates/garuby/src/heap/`（heap4-e の改名までは `heap2/`） | 21 | 22 | 生メモリの上のヒープ（下の 4 章。`mem.rs` 11、`object.rs` 10、`gc.rs`・`buf.rs`・`data.rs`・`config.rs`・`tests.rs` 0）。heap4-c（H1b の commit C）からインタプリタのヒープ（`Vm::heap`、docs/heap2.md 6.10） |
 | `crates/bassan` | 0 | 0 | `#![forbid(unsafe_code)]` |
 | `crates/garuby/src/jit/enter.rs` | 12 | 12 | JIT: 機械語の呼び出し 1（J3 の garuby 側）、機械語が呼ぶ入口の `&mut *vm` 8（J4a〜c と、jit3-calls の J4a'・J4g・J4h、jit3-builtin の J4i・J4j。J4j は macro `op_entries!` の中の 1 つで、展開すると入口 18 個）、side exit が保存したレジスタの slice 1（J4d）、frame の記録の生ポインタ 1（J4e）、frame stack の `set_len` 1（J4f。下の 3.3） |
-| ほかの garuby のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `prism`・`fiber_os`・`heap`（heap4-e までは `heap2`）と `jit::enter`（`jit/mod.rs` の宣言）の 4 モジュールだけ。KASSAN・builder・lowering・helper の本体（`jit/rt.rs`）は safe |
+| ほかの garuby のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `prism`・`fiber_os`・`signal_os`・`heap`（heap4-e までは `heap2`）と `jit::enter`（`jit/mod.rs` の宣言）の 5 モジュールだけ。KASSAN・builder・lowering・helper の本体（`jit/rt.rs`）は safe |
 | `crates/jissan/src/mem.rs` | 9 | 6 | JIT の実行可能メモリと生成コードへの入口（下の 3 章） |
+| `crates/garuby/src/signal_os.rs` | 9 | 9 | signal の登録・待ち・インタプリタが読む表（下の 5 章、int-1） |
 | ほかの jissan のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `mem` の 1 モジュールだけ。TOSSAN（LIR）・検証器・レジスタ割り付け・アセンブラ・emitter は safe |
 
-合計 55 キーワード（garuby 46 + jissan 9）。fiber_os でキーワードが操作より 1 つ多いのは、naked 関数 `switch_stack` が `#[unsafe(naked)]` と `unsafe extern "C" fn` の 2 つを持つため。heap で操作が 1 つ多いのは、#6 が 1 つの block で `mprotect` と `madvise` を呼ぶため。
+合計は 64 キーワード（int-1 の後）。int-1 の前は 55 キーワード（garuby 46 + jissan 9）。fiber_os でキーワードが操作より 1 つ多いのは、naked 関数 `switch_stack` が `#[unsafe(naked)]` と `unsafe extern "C" fn` の 2 つを持つため。heap で操作が 1 つ多いのは、#6 が 1 つの block で `mprotect` と `madvise` を呼ぶため。
 
 関門の `grep -rn unsafe crates/*/src | wc -l` は属性とコメントの行も数える: heap1-newheap の前 38（jit-s1 の後）→ 後 79（+41 = heap2 のキーワードの行 19 + `// unsafe N:` のコメント 19 + doc コメント 2〔`mod.rs`・`object.rs`〕+ `lib.rs` の `allow` 1）。
 
@@ -226,3 +227,21 @@ docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定�
 heap3-checks で、整数をポインタに戻す所を 10 → 6 にした（Miri の integer-to-pointer cast の警告の場所の数も 10 → 6）。`EXTERNAL` の payload は object の語に `Box` のポインタとして置き（`*mut u8` で読み書き。`copy_words` は `copy_nonoverlapping` なので provenance ごと写る）、large block と `Backing::Alloc` の space は `raw_alloc` が返したポインタを large list と `Space` が持って `raw_free` に返す。`mmap` の space も `Space::ptr` から `with_addr` で `mprotect` / `madvise` / `munmap` に渡す。
 
 残る 6 つ（#12〜#16 の `rd`・`wr`・`slice`・`slice_mut`・`copy_words` の 2）は `with_exposed_provenance` のまま。heap4-a で #20・#21（`inline_ref`・`inline_mut`）が同じ形で加わり、Miri の警告の場所は 8 つ。理由: 参照（`Value`）は object のアドレスそのもので、ヒープの語にも JIT の生成コードにも整数として入る（docs/heap2.md 4.1）。strict provenance にするには、アクセスのたびにアドレスを「その memory を指すポインタ」の `with_addr` にする必要があり、(1) `Heap` の space の base（と large block ごとのポインタ）を accessor・collector の全経路に渡すと、release build で accessor 1 回に base の load が 1 つ増える（今の `obj` は release では load しない）、(2) `top` / `limit` をポインタにして bump の経路だけ strict にしても、`Value` から読む側は (1) と同じ。large block は space の外の別の割り当てなので、1 つの base からは作れない（ヒープの語 `Indexed::ptr` にポインタとして置けば読めるが、そこを読む `rd` が先に exposed）。どれも性能の経路（`rd` / `wr`）の命令数を増やすので入れていない。`-Zmiri-strict-provenance` では最初の `wr`（object.rs:216、`Heap::header`）で止まる（unsupported operation）。exposed provenance は Rust の決めた意味のある操作で、UB ではない: Miri はどの exposed な割り当てでもない所への読み書きは捕まえ、どの割り当てかの取り違え（隣の割り当てに入る添字の誤り）は捕まえない。
+
+## 5. signal（`crates/garuby/src/signal_os.rs`、int-1、2026-12-24）
+
+設計は docs/interrupts.md。`unsafe` はこの 1 モジュールだけ（`lib.rs` の `allow`）。handler がすること（`interrupt.rs`）と `trap` など（`signals.rs`）は safe。
+
+| # | 場所 | 操作 | なぜ要るか | safe な代わりの案 | その代償 |
+|---|---|---|---|---|---|
+| S1 | `extern "C"` | `sigaction`・`pthread_sigmask`・`kill`・`ppoll` の宣言 | std に signal の口が無い | `libc`・`signal-hook` crate | 依存が増え、`unsafe` は crate の中に移るだけ。構造体の配置（Linux の x86-64 と arm64）を自分で書かずに済む |
+| S2 | `words` | `Vm::ints`（全部 atomic）への生ポインタの参照外し | handler は引数を受け取れない。機械語は上限と flag を `Vm` からの固定の距離で読む | `Vm` の外の static に置く | 機械語の読みごとに番地の load が 1 つ増える |
+| S3 | `set` | `sigaction` の呼び出し | handler の登録 | 無し | — |
+| S4 | `set_mask` | `pthread_sigmask` | signal をインタプリタの thread だけで受ける。handler が VM と同時に走らないことの根拠 | どの thread でも受けて、印だけ立てる | 印と上限の書き込みに、別の thread との順序（fence）が要る |
+| S5 | `send` | `kill` | `Process.kill` | `kill` コマンドを起こす | 自分宛ての signal が、戻る前に届く保証が無くなる |
+| S6 | `sleep` | `ppoll` | 「見てから待つ」の間に来た signal を取りこぼさない | `thread::sleep` を短く刻む | 起きる回数が増え、届くのが刻みの分遅れる |
+| S7 | `Shared` の `Sync` | `UnsafeCell` の static | インタプリタの loop が読む表 | `AtomicU8` / `AtomicU16` | **測った**: LLVM が atomic の読みを `test` のメモリ operand に畳まない。演算 1 つにつき +1 命令。atomic の版は全体で loop +2.6 %、gcd +2.0 %、fib +1.4 %、tak +1.1 %（呼び出しの検査と `check_ints` の置き方の分も入った値）、今の形は 4 本とも 0.001 % 以下。1 byte にするのは、2 byte の volatile も畳まれなかったため |
+| S8・S9 | `Shared::get` / `set` | volatile の読みと書き | 同上 | 同上 | 同上 |
+
+守らせていること: 添字は `assert!`、表への参照は作らない（値で読み書きする）、`connect` と `disconnect` は `Vm::run_main` の中だけ。
+守らせていないこと: `Shared` をインタプリタ以外の thread から触らないこと（触るのは `vm.rs`・`interrupt.rs` だけ）。S2 の `Words` は `&mut Vm` の中にあり、handler の `&Words` と重なる。中身が全部 atomic で、handler は同じ thread の命令の間で走るので動くが、Rust の借用の決まりの上では機械語が `Vm` を書くのと同じ扱い（3.3 の J4 と同じ根拠）。

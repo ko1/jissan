@@ -129,8 +129,6 @@ pub struct Asm {
     labels: Vec<Option<usize>>,
     /// (offset of a rel32 field that is the last thing of its instruction, label)
     fixups: Vec<(usize, Label)>,
-    /// The labels whose jumps are all rel32 ([`Asm::far`]).
-    far: Vec<Label>,
 }
 
 fn fits8(i: i32) -> bool {
@@ -154,16 +152,6 @@ impl Asm {
     pub fn bind(&mut self, l: Label) {
         assert!(self.labels[l.0 as usize].is_none(), "label bound twice");
         self.labels[l.0 as usize] = Some(self.buf.len());
-    }
-
-    /// Every jump to `l` from now on has a rel32 (one before `l` is bound has it anyway).
-    pub fn far(&mut self, l: Label) {
-        self.far.push(l);
-    }
-
-    /// The offsets of the rel32 fields that name `l`.
-    pub fn jumps_to(&self, l: Label) -> impl Iterator<Item = usize> + '_ {
-        self.fixups.iter().filter(move |f| f.1 == l).map(|f| f.0)
     }
 
     pub fn offset(&self, l: Label) -> Option<usize> {
@@ -474,7 +462,7 @@ impl Asm {
     }
     /// rel8 to a label already bound and near, else rel32.
     pub fn jmp(&mut self, l: Label) {
-        if let Some(to) = self.labels[l.0 as usize].filter(|_| !self.far.contains(&l)) {
+        if let Some(to) = self.labels[l.0 as usize] {
             let rel = to as i64 - (self.buf.len() as i64 + 2);
             if let Ok(r) = i8::try_from(rel) {
                 return self.jmp_rel8(r);
@@ -484,7 +472,7 @@ impl Asm {
         self.fixups.push((self.buf.len() - 4, l));
     }
     pub fn jcc(&mut self, cc: CC, l: Label) {
-        if let Some(to) = self.labels[l.0 as usize].filter(|_| !self.far.contains(&l)) {
+        if let Some(to) = self.labels[l.0 as usize] {
             let rel = to as i64 - (self.buf.len() as i64 + 2);
             if let Ok(r) = i8::try_from(rel) {
                 return self.jcc_rel8(cc, r);

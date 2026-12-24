@@ -183,7 +183,7 @@ impl V<'_> {
                 self.mem(cell)?;
                 inst.dst.map(|_| I64)
             }
-            Op::PatchPoint(e) | Op::Poll(e) => {
+            Op::PatchPoint(e) => {
                 self.exit(*e)?;
                 None
             }

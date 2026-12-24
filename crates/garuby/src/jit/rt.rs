@@ -246,8 +246,6 @@ impl<'p> Vm<'p> {
     /// deep as it was.  Else `invoke_block`, and `c` is made again when bodies were made.
     #[inline(never)]
     pub(crate) fn block_yield(&mut self, c: &mut BlockCall<'p>, a: &Args, x: Value) -> Result {
-        // Once a turn of the builtin's loop (docs/interrupts.md).
-        let x = if crate::interrupt::pending() { self.check_ints_with(x)? } else { x };
         let h = a.blk;
         if let Some(code) = c.code
             && let Some(br) = self.ec.blocks.get(h as usize)
@@ -273,15 +271,25 @@ impl<'p> Vm<'p> {
             let frame = self.ec.frames[c.depth..].as_ptr() as usize;
             let outer = std::mem::replace(&mut self.ec.sp, c.sp);
             gc_point!(self);
-            let r = if c.limit != 0 {
+            let (r, limit) = if c.limit != 0 {
                 let limit = self.set_jit_limit(c.limit);
                 let r = enter::call(self, c.body, regs, frame);
-                self.set_jit_limit(limit);
-                r
+                crate::interrupt::put_jit_limit(&self.ints, limit);
+                (r, limit)
             } else {
-                enter::call(self, c.body, regs, frame)
+                (enter::call(self, c.body, regs, frame), 0)
             };
             self.ec.sp = outer;
+            // Once a turn of the builtin's loop (docs/interrupts.md), and what `put_jit_limit` asks for.
+            if crate::interrupt::pending() {
+                if limit != 0 {
+                    self.set_jit_limit(limit);
+                }
+                if r != EXC {
+                    self.ec.frames.truncate(c.depth);
+                    return self.check_ints_with(Value::from_raw(r));
+                }
+            }
             return match r {
                 EXC => Err(self.jit_err.take().expect("EXC without an exception")),
                 CONT => unreachable!("a body entered as a native callee returned CONT"),
@@ -294,6 +302,7 @@ impl<'p> Vm<'p> {
                 }
             };
         }
+        // (it looks for interrupts too)
         let r = self.invoke_block(h, &[x], false, NO_BLOCK, a.top());
         if r.is_ok() && (c.code.is_some() || c.seen != self.jit.entries.len()) {
             *c = self.block_call_at(h, a.top());
@@ -1093,7 +1102,7 @@ impl<'p> Vm<'p> {
         // too often, it is a call again.
         if let Op::Send(_, _, site) = code.ops[e.pc as usize].get() && self.jit.inlined_sites.contains(&site) {
             self.jit.send_exits += 1;
-            let near = self.ec.frames[top..].as_ptr() as usize + crate::jit::inline::MAX_DEPTH * size_of::<Frame>() >= self.ec.jit_limit;
+            let near = self.ec.frames[top..].as_ptr() as usize + crate::jit::inline::MAX_DEPTH * size_of::<Frame>() >= crate::interrupt::jit_limit(&self.ints);
             if near {
                 // no room: nothing is wrong with the clone
                 self.jit.exits[id].count = e.count;

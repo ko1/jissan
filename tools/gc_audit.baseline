@@ -433,10 +433,10 @@
 1 jit/rt.rs block_call_at: `at` reserve
 1 jit/rt.rs block_call_at: `code` reserve
 1 jit/rt.rs block_yield: `h` call
-1 jit/rt.rs block_yield: `limit` call
+2 jit/rt.rs block_yield: `limit` call
 1 jit/rt.rs block_yield: `outer` call
 1 jit/rt.rs block_yield: `r` call
-1 jit/rt.rs block_yield: `x` check_ints_with
+1 jit/rt.rs block_yield: `x` call
 1 jit/rt.rs enter_jit_calls: `entry` jit_call_calls
 1 jit/rt.rs jit_call_calls: `outer` call
 1 jit/rt.rs jit_call_calls: `sp` reserve

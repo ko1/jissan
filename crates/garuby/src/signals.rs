@@ -29,18 +29,15 @@ impl Vm<'_> {
         signal_os::block(false);
     }
 
-    /// `Ctx::jit_limit` of the context running gets `limit`; what it was.
+    /// The limit of native calls gets `limit`; what it was.
     #[inline(always)]
-    pub(super) fn set_jit_limit(&mut self, limit: usize) -> usize {
-        interrupt::set_jit_limit(&self.ints, limit);
-        std::mem::replace(&mut self.ec.jit_limit, limit)
-    }
+    pub(super) fn set_jit_limit(&mut self, limit: usize) -> usize { interrupt::set_jit_limit(&self.ints, limit) }
 
     /// `fiber_switch_raw`, before and after `ec` is another: a handler that runs holds the signals
-    /// back in its own context only (as CRuby's `interrupt_mask`), and the words are the context's.
-    pub(crate) fn signals_leave_context(&mut self) { self.ec.held = interrupt::held(); }
+    /// back in its own context only (as CRuby's `interrupt_mask`), and the limit is the context's.
+    pub(crate) fn signals_leave_context(&mut self) { (self.ec.held, self.ec.jit_limit) = (interrupt::held(), interrupt::jit_limit(&self.ints)); }
     pub(crate) fn signals_enter_context(&mut self) {
-        interrupt::set_jit_limit(&self.ints, self.ec.jit_limit);
+        self.set_jit_limit(self.ec.jit_limit);
         interrupt::hold(self.ec.held);
     }
 
@@ -59,7 +56,7 @@ impl Vm<'_> {
         if !interrupt::came() {
             return Ok(());
         }
-        interrupt::disarm(&self.ints, self.ec.jit_limit, &self.redefined);
+        interrupt::disarm(&self.ints, &self.redefined);
         if interrupt::held() {
             return Ok(());
         }

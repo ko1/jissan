@@ -182,17 +182,8 @@ impl Lower<'_> {
 
     /// Leaves by `e` if an interrupt is pending.
     fn poll(&mut self, b: Block, e: ExitId) {
-        use super::PollBy;
         let flag = Mem::new(Pin::Vm, self.h.layout.vm_int_flag);
-        // The loop's own jumps are the check, if the header starts here.
-        let head = b.0 as usize == self.kb.index() && self.f.bd(b).insts.is_empty() && self.cfg.preds[self.kb.index()].iter().any(|p| self.cfg.dominates(self.kb, *p));
-        match self.h.poll {
-            PollBy::None => {}
-            PollBy::Flag => self.f.effect(b, Op::Guard(Test::CmpMem(Cond::Eq, Opnd::Imm(0), flag), e)),
-            PollBy::Load => _ = self.f.ins(b, Op::Load(flag, Width::W32)),
-            PollBy::Jump if head => self.f.effect(b, Op::Poll(e)),
-            PollBy::Jump | PollBy::Nop => self.f.effect(b, Op::PatchPoint(e)),
-        }
+        self.f.effect(b, Op::Guard(Test::CmpMem(Cond::Eq, Opnd::Imm(0), flag), e));
         if self.h.int_stress != 0 {
             self.f.effect(b, Op::CallRt { helper: self.h.int_stress, args: vec![Pin::Vm.into()] });
         }
