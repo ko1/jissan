@@ -10,7 +10,7 @@
 
 ## いまの作業と次
 
-- [ ] **コードの中の名前を OBASSAN に合わせる**（user 2026-12-25 に決定。BASSAN = Block-Argument Static Single Assignment Notation、OBASSAN = Ordered Bytecode Allocated from Static Single Assignment Notation。文書は直した）: `code.rs` の module の説明、`vm.rs` のインタプリタの呼び名（OBVM = OBASSAN Virtual Machine）、`--help` と `--dump-code` の文面、docs/jit.md ほかに残る「線形コード」。待っている束が master に入った後に 1 回で
+- [ ] **コードの中の名前を OBASSAN に合わせる**（user 2026-12-25 に決定。BASSAN = Block-Argument Static Single Assignment Notation、OBASSAN = Ordered Bytecode Allocated from Static Single Assignment Notation。文書は直した）: `code.rs` の module の説明、`vm.rs` のインタプリタの呼び名（OBVM = OBASSAN Virtual Machine）、`--help` と `--dump-code` の文面、docs/eval.md の古い記述（「レジスタは SSA の値の番号そのもの」は 2026-12-10 までの形）。待っている束が master に入った後に 1 回で
 
 - [ ] `[P1][M]` 要旨: rails 束 1A〜C（docs/rails-plan.md）。`autoload`・`const_added`、`append_features` ほかの hook、`class K < Module` の `new`、`ruby2_keywords`。brief と再現は trials `2026-12-24-garuby-rails-gap` の `briefs/bundle-1-module-hooks.md`・`repro/core1.rb`。ref-1 の merge の後。下の `ruby2_keywords`・「無い機能」の項と同じもの。
 - [ ] `[P1][M]` 要旨: rails 束 1D。`File.open`・`Dir.glob`・IO の object、`IOError` ほかの定数 46 個、小さい method。同 `repro/file1.rb`。rails-1d が作業中。
