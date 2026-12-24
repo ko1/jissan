@@ -217,7 +217,9 @@ f=${@: -1}
 m=$(md5sum < "$f" | cut -c1-12)
 mkdir -p "$L.log/out" "$L.log/rc"
 e=$(mktemp)
-"$@" 2> "$e" | tee "$L.log/out/$m.o"; rc=${PIPESTATUS[0]}
+# (`timeout` ends this script; a GARUBY that rescues the TERM's exception would run on for ever: it goes with its parent)
+with=; command -v setpriv > /dev/null && with="setpriv --pdeathsig KILL"
+$with "$@" 2> "$e" | tee "$L.log/out/$m.o"; rc=${PIPESTATUS[0]}
 exc=0; pan=0
 grep -aqE ':[0-9]+:in .*\([A-Z][A-Za-z:]*\)$' "$e" && exc=1
 if grep -aq 'panicked at' "$e"; then
