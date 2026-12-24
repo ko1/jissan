@@ -2,19 +2,19 @@
 
 `docs/todo.md` の整理で、済みの項目をここへ移す（文面は変えない。元の節見出しの下に、新しい順）。
 
-## 2026-12-24 gate-2（試験の道具）
-
-- [x] `[P1][M]` ruby/spec（language・core）と btest を、ファイルごとの基準の表つきで関門の段（`spec`・`btest`・`spec-jit`）にした（`tools/upstream/baseline.rb`・`baseline/`、`gate.sh` の `lang` と `full`）。CRuby の revision は表の先頭に、段はその revision の木で流す。
-- [x] `[P2][S]` 要旨: tests/rb の `.expected` のうち 3 本（`fiber_builtin`・`stdio_lazy`・`stringio`）が、いまの CRuby master（97ba7325bc）の出力と違う（確認 12-24）。CRuby が変わったのか、作ったときから違うのかを見て直す。全部を流し直す点検を `tools/` に置く。
-- [x] `[P2][M]` 要旨: 関門の make test の比較を、合計の行数でなく file ごとにする（koruby の `ab_cmp.rb`）。いまは、増えた PASS が減った PASS を隠す。
-- [x] tests/rb の 3 本（`fiber_builtin`・`stdio_lazy`・`stringio`）の `.expected` を今の CRuby に合わせ、garuby の誤り 2 件は todo と rubyharness の `t/hand` に分けた。流し直す `tools/rb_expected_check.rb` と段 `rbexp`
-
 ## 2026-12-24 sem-2（言語の意味、照合先 CRuby master）
 
 - [x] `[P2]` `Object` に include / prepend した module の定数が module の中・`A::K`・`const_get`・`const_defined?`・`const_source_location` から見えない: 検索を `const_owner_from` 1 つにした（JIT の `lookup_const_now` も通る）。tests/rb/const_object_mixin.rb
 - [x] `[P3]` Integer の Range の `===` / `cover?`、sort が再定義した `Integer#<=>` / `String#<=>` を呼ばない（`<=>` を `redefined` の演算に、`BOP_CMP`）。`cover?(range)` が false を返す誤り。tests/rb/range_eqq_cmp.rb
 - [x] `[P3]` `extend` 済みの module に後から `prepend` / `include` すると singleton の `ancestors` が足りない・順番が違う（superclass を見ない、後の prepend が先）。tests/rb/mixin_propagate.rb
 - [x] `[P2]` rubyharness `garuby_*_1224` の (2) `Integer#divmod(±Infinity)`、(5) `Proc#clone(freeze:)`、(6) Float の幅・index が RangeError、Struct#select が `each` を呼ぶ。`Module#name` が singleton class で nil。tests/rb/numeric_args_edges.rb、singleton_name.rb
+
+## 2026-12-24 gate-2（試験の道具）
+
+- [x] `[P1][M]` ruby/spec（language・core）と btest を、ファイルごとの基準の表つきで関門の段（`spec`・`btest`・`spec-jit`）にした（`tools/upstream/baseline.rb`・`baseline/`、`gate.sh` の `lang` と `full`）。CRuby の revision は表の先頭に、段はその revision の木で流す。
+- [x] `[P2][S]` 要旨: tests/rb の `.expected` のうち 3 本（`fiber_builtin`・`stdio_lazy`・`stringio`）が、いまの CRuby master（97ba7325bc）の出力と違う（確認 12-24）。CRuby が変わったのか、作ったときから違うのかを見て直す。全部を流し直す点検を `tools/` に置く。
+- [x] `[P2][M]` 要旨: 関門の make test の比較を、合計の行数でなく file ごとにする（koruby の `ab_cmp.rb`）。いまは、増えた PASS が減った PASS を隠す。
+- [x] tests/rb の 3 本（`fiber_builtin`・`stdio_lazy`・`stringio`）の `.expected` を今の CRuby に合わせ、garuby の誤り 2 件は todo と rubyharness の `t/hand` に分けた。流し直す `tools/rb_expected_check.rb` と段 `rbexp`
 
 ## 2026-12-23 sem-1（正しさの `[P1]`）
 
