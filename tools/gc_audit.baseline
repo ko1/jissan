@@ -243,7 +243,6 @@
 1 builtins.rs kernel: `argc` send
 1 builtins.rs kernel: `args` method_missing
 1 builtins.rs kernel: `basic` send
-1 builtins.rs kernel: `class` new_object
 1 builtins.rs kernel: `class` new_string
 1 builtins.rs kernel: `e` check_funcall_arg
 1 builtins.rs kernel: `fs` to_s
@@ -253,7 +252,6 @@
 1 builtins.rs kernel: `m` module_function
 1 builtins.rs kernel: `name` method_missing
 1 builtins.rs kernel: `nil` new_string
-1 builtins.rs kernel: `r` dup_class
 1 builtins.rs kernel: `recv` method_missing
 1 builtins.rs kernel: `redirect` inspect
 1 builtins.rs kernel: `rs` to_s
@@ -301,12 +299,13 @@
 1 builtins.rs string: `name` pad
 1 builtins.rs string: `nil_ok` call
 1 builtins.rs string: `other` send
-1 builtins.rs string: `string` new_string
+1 builtins.rs string: `string` dup_with
 1 builtins.rs string: `x` call
 1 builtins.rs string: `x` check_array_type
 1 builtins.rs string_aref: `excl` int_at_value
 1 builtins.rs string_aref: `i` send
 1 builtins.rs string_aref: `len` num2long
+1 builtins.rs string_aref: `n` int_at_value
 1 builtins.rs string_more: `from` str_at
 1 builtins.rs string_more: `pieces` new_string
 1 builtins.rs string_more: `plain` implicit

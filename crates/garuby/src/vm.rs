@@ -4194,11 +4194,23 @@ impl<'p> Vm<'p> {
         method
     }
 
-    /// Are `initialize_dup` and `initialize_copy` of `class` Kernel's (which change nothing)?
+    /// Are `initialize_dup` and `initialize_copy` of `class` the builtins (Kernel's change nothing,
+    /// String's sets the bytes that a copy has)?
     #[inline]
     pub(crate) fn copies_plainly(&mut self, class: ClassId) -> bool {
         use crate::insn::{INITIALIZE_COPY, INITIALIZE_DUP};
-        [INITIALIZE_DUP, INITIALIZE_COPY].iter().all(|&h| matches!(self.send_lookup(class, h), Some(Method::Builtin(_, _, ClassId::KERNEL, m)) if m == h))
+        let own = |h: Sym, m: Option<Method>| matches!(m, Some(Method::Builtin(_, _, ClassId::KERNEL | ClassId::STRING, m)) if m == h);
+        own(INITIALIZE_DUP, self.send_lookup(class, INITIALIZE_DUP)) && own(INITIALIZE_COPY, self.send_lookup(class, INITIALIZE_COPY))
+    }
+
+    /// Does `x` respond to the public method `mid` (rb_respond_to)?  Calls a `respond_to?` of the program's.
+    pub(crate) fn responds_to(&mut self, x: Value, mid: Sym, top: usize) -> Result<bool> {
+        let (class, ask) = (self.class_of(x), intern("respond_to?"));
+        match self.send_lookup(class, ask) {
+            Some(Method::Builtin(..)) if self.send_lookup(class, mid).is_none() => Ok(false),
+            Some(_) => Ok(self.send(x, ask, &[Value::symbol(mid)], top)?.truthy()),
+            None => Ok(self.send_lookup(class, mid).is_some()),
+        }
     }
 
     /// Is `m` the builtin `send` / `__send__`?

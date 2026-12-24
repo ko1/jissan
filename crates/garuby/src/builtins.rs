@@ -533,78 +533,6 @@ fn kernel(vm: &mut Vm) {
     // For the mutators written in Ruby: raises FrozenError (with the receiver) before they do anything.
     vm.def_private(kernel, "__check_frozen", 0, |vm, a| vm.recv_mut(&a));
     vm.def_private(kernel, "initialize_copy", 1, |vm, a| Ok(vm.recv(&a)));
-    // `__copy0` installs the singleton class before late.rb calls initialize_clone.
-    fn dup_with(vm: &mut Vm, a: Args, hook: Option<Sym>) -> Result {
-        let r = vm.recv(&a);
-        if !r.is_object() {
-            return if let Kind::Class(c) = r.kind() { dup_class(vm, c, hook.is_some(), a.top()) } else { Ok(r) };
-        }
-        // A String of the class itself without instance variables: no hook (CRuby's rb_str_dup_m).
-        if hook.is_some() && vm.heap.class(r) == ClassId::STRING && !vm.heap.has_side(r) && let Some(n) = vm.heap.string(r).map(<[u8]>::len) {
-            return Ok(vm.new_string_part(ClassId::STRING, r, 0, n));
-        }
-        let class = vm.real_class(vm.heap.class(r));
-        // What a constructor is handed is a root of its allocation; `r` is read again after it.
-        let copy = match vm.heap.kind(r) {
-            HeapKind::Plain => vm.new_object(class),
-            HeapKind::Array => {
-                let elements = vm.array(r).unwrap().to_vec();
-                vm.new_array_of(class, elements)
-            }
-            HeapKind::Hash => {
-                let hash = vm.hash(r).unwrap().clone();
-                vm.new_external(class, hash)
-            }
-            HeapKind::String => {
-                let n = vm.heap.string(r).unwrap().len();
-                vm.new_string_part(class, r, 0, n)
-            }
-            HeapKind::Range => {
-                let (b, e, x) = vm.heap.range(r).unwrap();
-                vm.new_range(class, b, e, x)
-            }
-            HeapKind::Float | HeapKind::Bignum => return Ok(r),
-            HeapKind::Exception => {
-                let d = vm.heap.external::<ExceptionData>(r).unwrap();
-                let d = ExceptionData { msg: d.msg.clone(), backtrace: d.backtrace.clone(), jump: None };
-                vm.new_exception(class, d, &[])
-            }
-            HeapKind::Proc => {
-                let d = *vm.heap.proc(r).unwrap();
-                let p = vm.new_proc(d);
-                vm.heap.set_class(p, class);
-                p
-            }
-            // The same environment: a new local of one (`local_variable_set`, eval) is a new layer of its own.
-            HeapKind::Binding => {
-                let d = *vm.heap.binding(r).unwrap();
-                vm.new_binding(class, d)
-            }
-            _ => return err(ClassId::TYPE_ERROR, format!("can't dup {}", vm.class_name(class))),
-        };
-        vm.heap.copy_slots(vm.recv(&a), copy);
-        let copy = match hook {
-            // The builtins do nothing: they are not called.
-            Some(_) if vm.copies_plainly(class) => copy,
-            Some(h) => {
-                vm.push_root(copy);
-                let r = vm.send(copy, h, &[vm.recv(&a)], a.top());
-                let copy = vm.pop_root();
-                r?;
-                copy
-            }
-            None => {
-                let from = vm.heap.class(vm.recv(&a));
-                if vm.classes[from.0 as usize].is_singleton {
-                    let to = vm.singleton_class(copy)?;
-                    copy_class_contents(vm, from, to);
-                    copy_metaclasses(vm, from, to)?;
-                }
-                copy
-            }
-        };
-        Ok(copy)
-    }
     vm.def(kernel, "dup", 0, |vm, a| dup_with(vm, a, Some(crate::insn::INITIALIZE_DUP)));
     vm.def_private(kernel, "__copy0", 0, |vm, a| dup_with(vm, a, None));
     vm.def_private(kernel, "initialize_dup", 1, |vm, a| {
@@ -1428,6 +1356,75 @@ fn integer(vm: &mut Vm) {
     vm.def(int, "downto", 1, |vm, a| count(vm, &a, -1));
 }
 
+/// `Kernel#dup` with the hook `initialize_dup`; `__copy0` (None) installs the singleton class before late.rb calls initialize_clone.
+fn dup_with(vm: &mut Vm, a: Args, hook: Option<Sym>) -> Result {
+    let r = vm.recv(&a);
+    if !r.is_object() {
+        return if let Kind::Class(c) = r.kind() { dup_class(vm, c, hook.is_some(), a.top()) } else { Ok(r) };
+    }
+    let class = vm.real_class(vm.heap.class(r));
+    // What a constructor is handed is a root of its allocation; `r` is read again after it.
+    let copy = match vm.heap.kind(r) {
+        HeapKind::Plain => vm.new_object(class),
+        HeapKind::Array => {
+            let elements = vm.array(r).unwrap().to_vec();
+            vm.new_array_of(class, elements)
+        }
+        HeapKind::Hash => {
+            let hash = vm.hash(r).unwrap().clone();
+            vm.new_external(class, hash)
+        }
+        HeapKind::String => {
+            let n = vm.heap.string(r).unwrap().len();
+            vm.new_string_part(class, r, 0, n)
+        }
+        HeapKind::Range => {
+            let (b, e, x) = vm.heap.range(r).unwrap();
+            vm.new_range(class, b, e, x)
+        }
+        HeapKind::Float | HeapKind::Bignum => return Ok(r),
+        HeapKind::Exception => {
+            let d = vm.heap.external::<ExceptionData>(r).unwrap();
+            let d = ExceptionData { msg: d.msg.clone(), backtrace: d.backtrace.clone(), jump: None };
+            vm.new_exception(class, d, &[])
+        }
+        HeapKind::Proc => {
+            let d = *vm.heap.proc(r).unwrap();
+            let p = vm.new_proc(d);
+            vm.heap.set_class(p, class);
+            p
+        }
+        // The same environment: a new local of one (`local_variable_set`, eval) is a new layer of its own.
+        HeapKind::Binding => {
+            let d = *vm.heap.binding(r).unwrap();
+            vm.new_binding(class, d)
+        }
+        _ => return err(ClassId::TYPE_ERROR, format!("can't dup {}", vm.class_name(class))),
+    };
+    vm.heap.copy_slots(vm.recv(&a), copy);
+    let copy = match hook {
+        // The builtins change nothing more: they are not called.
+        Some(_) if vm.copies_plainly(class) => copy,
+        Some(h) => {
+            vm.push_root(copy);
+            let r = vm.send(copy, h, &[vm.recv(&a)], a.top());
+            let copy = vm.pop_root();
+            r?;
+            copy
+        }
+        None => {
+            let from = vm.heap.class(vm.recv(&a));
+            if vm.classes[from.0 as usize].is_singleton {
+                let to = vm.singleton_class(copy)?;
+                copy_class_contents(vm, from, to);
+                copy_metaclasses(vm, from, to)?;
+            }
+            copy
+        }
+    };
+    Ok(copy)
+}
+
 fn string(vm: &mut Vm) {
     let string = ClassId::STRING;
     vm.def(string, "initialize", -1, |vm, a| {
@@ -1438,6 +1435,23 @@ fn string(vm: &mut Vm) {
             vm.with_string(s, |bytes| bytes.set(b));
         }
         Ok(Value::NIL)
+    });
+    // One of the class itself without instance variables: no hook (rb_str_dup_m).
+    vm.def(string, "dup", 0, |vm, a| {
+        let r = vm.recv(&a);
+        if vm.heap.class(r) == ClassId::STRING && !vm.heap.has_side(r) {
+            let n = vm.string_bytes(r).unwrap().len();
+            return Ok(vm.new_string_part(ClassId::STRING, r, 0, n));
+        }
+        dup_with(vm, a, Some(crate::insn::INITIALIZE_DUP))
+    });
+    // (the bytes of the other, as `replace`)
+    vm.def_private(string, "initialize_copy", 1, |vm, a| {
+        vm.recv_mut(&a)?;
+        let b = str_bytes_at(vm, &a, 0)?;
+        let r = vm.recv_mut(&a)?;
+        vm.with_string(r, |bytes| bytes.set(b));
+        Ok(r)
     });
     let itself: Builtin = |vm, a| Ok(vm.recv(&a));
     vm.def(string, "to_s", 0, itself);
@@ -1585,6 +1599,9 @@ fn string(vm: &mut Vm) {
         } else if a.argc == 1 && let Some((b, e, excl)) = vm.heap.range(a0) {
             let s = if b == Value::NIL { 0 } else { fix(b)? };
             let s = if s < 0 { s + n } else { s };
+            if s < 0 {
+                return Ok(Value::NIL);
+            }
             let e = if e == Value::NIL { n } else { let e = fix(e)?; let e = if e < 0 { e + n } else { e }; if excl { e } else { e + 1 } };
             (s, (e - s).max(0))
         } else if a.argc == 1 {
@@ -1605,10 +1622,21 @@ fn string(vm: &mut Vm) {
         Ok(vm.new_string_part(ClassId::STRING, vm.recv(&a), start as usize, end as usize))
     });
     vm.def(string, "empty?", 0, |vm, a| Ok(Value::bool(vm.string_bytes(vm.recv(&a)).unwrap().is_empty())));
-    let eq: Builtin = |vm, a| Ok(Value::bool(vm.string_bytes(vm.arg(&a, 0)).is_some_and(|o| o == vm.string_bytes(vm.recv(&a)).unwrap())));
+    fn eql(vm: &mut Vm, a: Args) -> Result {
+        Ok(Value::bool(vm.string_bytes(vm.arg(&a, 0)).is_some_and(|o| o == vm.string_bytes(vm.recv(&a)).unwrap())))
+    }
+    // What is no String but has `to_str` is asked `==` itself (rb_str_equal).
+    let eq: Builtin = |vm, a| {
+        let x = vm.arg(&a, 0);
+        if vm.string_bytes(x).is_none() && vm.responds_to(x, intern("to_str"), a.top())? {
+            let v = vm.send(vm.arg(&a, 0), BinaryOp::Eq.sym(), &[vm.recv(&a)], a.top())?;
+            return Ok(Value::bool(v.truthy()));
+        }
+        eql(vm, a)
+    };
     vm.def(string, "==", 1, eq);
     vm.def(string, "===", 1, eq);
-    vm.def(string, "eql?", 1, eq);
+    vm.def(string, "eql?", 1, eql);
     vm.def(string, "<=>", 1, |vm, a| {
         let mut other = vm.arg(&a, 0);
         if vm.string_bytes(other).is_none() && vm.lookup(vm.class_of(other), intern("to_str")).is_some() {
@@ -1673,7 +1701,8 @@ fn string(vm: &mut Vm) {
             return Ok(r);
         }
         let o = concat_piece(vm, &a, 0)?;
-        let s = vm.recv(&a);
+        // (a `to_str` may have frozen it)
+        let s = vm.recv_mut(&a)?;
         vm.with_string(s, |bytes| bytes.extend_from_slice(&o));
         Ok(s)
     });
@@ -1683,7 +1712,7 @@ fn string(vm: &mut Vm) {
         for i in 0..a.argc {
             all.extend(concat_piece(vm, &a, i)?);
         }
-        let s = vm.recv(&a);
+        let s = vm.recv_mut(&a)?;
         vm.with_string(s, |bytes| bytes.extend_from_slice(&all));
         Ok(s)
     });
@@ -1790,7 +1819,8 @@ fn string_aref(vm: &mut Vm, a: Args) -> Result {
         let cap = if a.argc == 2 { vm.arg(&a, 1) } else { Value::fixnum(0).unwrap() };
         return vm.send(m, intern("[]"), &[cap], a.top());
     }
-    // The arguments first (a `to_int` may run Ruby, which may change the receiver), then the length.
+    // A `to_int` may run Ruby, which may change the receiver: the length is taken after it, but
+    // for a Range (rb_range_beg_len is given it), whose characters are cut to what is there then.
     let len = |vm: &Vm| char_len(vm.string_bytes(vm.recv(&a)).unwrap()) as i64;
     let from_end = |k: i64, n: i64| if k < 0 { k + n } else { k };
     // The characters [start, start + len), or None (nil).
@@ -1800,14 +1830,15 @@ fn string_aref(vm: &mut Vm, a: Args) -> Result {
         let start = from_end(start, n);
         (k >= 0 && (0..=n).contains(&start)).then(|| (start, k.min(n - start)))
     } else if let Some((b, _, excl)) = vm.heap.range(i) {
+        let n = len(vm);
         // to_int may run Ruby (and GC): the ends are read from the Range again after each
         let start = if b == Value::NIL { 0 } else if vm.is_integer(b) { int(vm, b)? } else { int_at_value(vm, b, a.top())? };
         let Some((_, e, _)) = vm.heap.range(vm.arg(&a, 0)) else { unreachable!() };
         let end = if e == Value::NIL { None } else if vm.is_integer(e) { Some(int(vm, e)?) } else { Some(int_at_value(vm, e, a.top())?) };
-        let n = len(vm);
         let start = from_end(start, n);
         let end = end.map_or(n, |e| from_end(e, n).saturating_add((!excl) as i64));
-        (0..=n).contains(&start).then(|| (start, (end.min(n) - start).max(0)))
+        let now = len(vm);
+        (0..=n.min(now)).contains(&start).then(|| (start, (end.min(n).min(now) - start).max(0)))
     } else if let Some(o) = vm.string_bytes(i) {
         if !contains_bytes(vm.string_bytes(vm.recv(&a)).unwrap(), o) {
             return Ok(Value::NIL);

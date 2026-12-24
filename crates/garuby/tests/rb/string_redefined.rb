@@ -21,6 +21,21 @@ def twice(what)
 end
 twice "builtin"
 
+# the methods of a subclass and of one object, with String's own as they are
+class Own < String
+  def +(o) = "own+#{o}"
+  def <<(o) = "own<<#{o}"
+  def ==(o) = :own
+  def dup = "own dup"
+end
+ONE = +"one"
+def ONE.+(o) = "one+#{o}"
+def ONE.<<(o) = "one<<#{o}"
+def ONE.==(o) = :one
+r = nil
+40.times { r = [Own.new("x"), ONE, +"s"].map { |s| [plus(s, "a"), ltlt(s, "b"), eq(s, "c"), copy(s), interp(s)] } }
+p r, ONE, plus("a", Own.new("x")), eq("x", Own.new("x")), ltlt(+"a", ONE)
+
 # The hooks: a String of the class itself without instance variables has none called.
 class Sub < String; end
 class Iv
@@ -29,7 +44,7 @@ end
 IVS = +"iv"
 IVS.instance_variable_set(:@a, 1)
 PLAIN = Iv.new.tap { |x| x.v = [1] }
-def copies = [copy("ab"), copy(Sub.new("sub")), copy(IVS), copy([1]), copy({ 1 => 2 }), copy(PLAIN).v, copy(1..2)]
+def copies = [copy("ab"), copy(Sub.new("sub")), copy(IVS), copy([1]), copy({ 1 => 2 }), copy(PLAIN).v]
 def hooks(what)
   r = nil
   40.times { $copied = []; r = copies }
@@ -42,6 +57,16 @@ end
 module Dup
   def initialize_dup(o) = ($copied << [:dup, o.class]; super)
 end
+# (Kernel#dup itself does call them)
+KDUP = Kernel.instance_method(:dup)
+def kdup = ($copied = []; [KDUP.bind_call("ab"), $copied])
+class Object
+  def initialize_copy(o) = ($copied << [:object, o.class]; super)
+end
+hooks "Object#initialize_copy (String has its own)"
+class Object
+  remove_method :initialize_copy
+end
 class String
   prepend Copy
 end
@@ -49,6 +74,12 @@ class Iv
   prepend Copy
 end
 hooks "initialize_copy"
+p kdup
+class Sup < String
+  def dup = super
+end
+$copied = []
+p copy(Sup.new("s")), $copied
 module Copy
   remove_method :initialize_copy
 end

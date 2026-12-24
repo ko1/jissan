@@ -604,7 +604,7 @@ impl Heap {
     /// a Fixnum, and the bump is `array_bytes` of the capacity.  None: the block is large.
     pub const fn literal_words(string: bool, n: usize) -> Option<([u64; 2], u64, usize)> {
         let cap = if string { n.div_ceil(8) } else { n };
-        if cap * 8 >= LARGE_BYTES {
+        if cap >= LARGE_BYTES / 8 {
             return None;
         }
         let (class, kind, block) = if string { (ClassId::STRING, Kind::String, Kind::Bytes) } else { (ClassId::ARRAY, Kind::Array, Kind::Elems) };
@@ -615,12 +615,13 @@ impl Heap {
 
     /// A block of `cap` words in the space, or on the large list: (its payload, large?).
     fn new_block(&mut self, kind: Kind, cap: usize) -> (usize, bool) {
-        if cap * 8 < LARGE_BYTES || kind == Kind::Slots {
+        if cap < LARGE_BYTES / 8 || kind == Kind::Slots {
             let b = self.bump(BLOCK_BYTES + cap * 8);
             wr(b, BlockHeader::new(kind, 1 + cap));
             (b + BLOCK_BYTES, false)
         } else {
-            let bytes = LARGE_PREFIX + cap * 8;
+            // (compared in words: `cap * 8` of a length near usize::MAX wraps)
+            let bytes = cap.checked_mul(8).and_then(|n| n.checked_add(LARGE_PREFIX)).expect("a heap block too large");
             let ptr = mem::raw_alloc(bytes, 8);
             let a = ptr.addr();
             wr(a, cap);
@@ -635,7 +636,7 @@ impl Heap {
 
     pub const fn object_bytes(cap: usize) -> usize { HEADER_BYTES + (if cap < MIN_SLOTS { MIN_SLOTS } else { cap }) * 8 }
     /// What an Array of `cap` elements bumps, for `due` (a large block is not bumped: it charges).
-    pub const fn array_bytes(cap: usize) -> usize { INDEXED_BYTES + if cap * 8 < LARGE_BYTES { BLOCK_BYTES + cap * 8 } else { 0 } }
+    pub const fn array_bytes(cap: usize) -> usize { INDEXED_BYTES + if cap < LARGE_BYTES / 8 { BLOCK_BYTES + cap * 8 } else { 0 } }
     pub const fn string_bytes(cap: usize) -> usize { Self::array_bytes(cap.div_ceil(8)) }
     pub const fn env_bytes(vars: usize) -> usize { ENV_VARS + vars * 8 }
     pub const FLOAT_BYTES: usize = HEADER_BYTES + 8;
@@ -658,7 +659,7 @@ impl Heap {
     /// An Array or String with a block of `cap` words: right behind it in the same bump, or large.
     #[inline(always)]
     fn new_indexed(&mut self, class: ClassId, kind: Kind, block: Kind, cap: usize, len: usize) -> usize {
-        if cap * 8 >= LARGE_BYTES {
+        if cap >= LARGE_BYTES / 8 {
             return self.new_indexed_large(class, kind, block, cap, len);
         }
         let p = self.bump(INDEXED_BYTES + BLOCK_BYTES + cap * 8);

@@ -131,6 +131,7 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 
 ### String・Regexp・Encoding
 
+- [ ] `[P3][S]` 要旨: `Range` / `Array` / `Hash` に自前の `initialize_copy` が無い（str-1 2026-12-24）。`class Object; def initialize_copy(o) = (p :called; super); end; (1..2).dup` が actual `:called` / expected 何も出ない（String は 12-24 に直した）。
 - [ ] `[P2][L]` 要旨: String ごとの encoding が無い（why.rb で約 130 本、いちばん大きい止まり）。全部 UTF-8 とみなす。非 ASCII の `b`・`force_encoding("ASCII-8BIT")`・`encode` は NotImplementedError、`pack` の結果や `p "a\xffb"` は U+FFFD になる（expected: `"a\xFFb"`）（確認 12-24）。`Body::String` の欄、互換性の検査、`Symbol#encoding`、`Encoding::Converter`、`Integer#chr` の他の encoding まで含む設計が要る（旧 L5・L8・L280・L317・L366 (3)・L409）。
 - [ ] `[P2][L]` 要旨: 間に合わせの Regexp に無いもの（確認 12-24）: 後読み、atomic、possessive、`\p{}`、`\G`、`\k<n>`・`\g<>`、`MatchData#regexp`、`start_with?(re)`。標準ライブラリの erb・uri・shellwords が `\G` と possessive で止まる。`(a*)*b` は step の上限で RegexpError。Optcarrot の `--opt` もここを通る。runtime は自前で持つ（user 2026-12-09）ので、本物を作るかは「後で決めること」（旧 L136・L146・L253・L372）。
 - [ ] `[P3][S]` 要旨: `inspect` の制御文字。`p "a\x03"` は actual `"a\x03"`・expected `"a\u0003"`、`"\0"` は expected `"\u0000"`、`"\x7f"` も（確認 12-24）（旧 L142・L367）。

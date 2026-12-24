@@ -197,3 +197,64 @@ nil
 "bc"
 nil
 ""
+"bc"
+"abcdefg"
+"ab"
+"abcdefg"
+"b"
+"abcdefg"
+"bcdefg"
+"abcdefg"
+"c"
+"abcdefg"
+"abc"
+"abcdefg"
+"g"
+"abcdefg"
+"g"
+"abcdefg"
+""
+"a"
+"a"
+"a"
+nil
+"a"
+""
+"a"
+nil
+"a"
+"a"
+"a"
+nil
+"a"
+nil
+"a"
+nil
+"a"
+"a"
+"a"
+"a"
+"a"
+"a"
+"a"
+nil
+"abcdef"
+"ef"
+""
+""
+nil
+"FrozenError: can't modify frozen String: \"a\""
+"a"
+"FrozenError: can't modify frozen String: \"a\""
+"a"
+"FrozenError: can't modify frozen String: \"froz\""
+"FrozenError: can't modify frozen String: \"froz\""
+[true, false, false, true]
+[false, true, false, false]
+[true, false, false, true]
+[false, true, false, false]
+[false, true, false, false]
+String
+"xyz"
+"FrozenError: can't modify frozen String: \"froz\""
+"TypeError: no implicit conversion of Integer into String"

@@ -1916,9 +1916,12 @@ class is `String` itself (no subclass, no singleton class), its method is not re
 (`Vm::redefined`) and, for `<<`, it is not frozen.  Everything else (`to_str`, an Integer, the errors) is
 the builtin's, by the send.
 
-**`dup` of a plain String** (class `String` itself, no instance variables) calls no hook, as CRuby's
-`rb_str_dup_m`; other objects skip `initialize_dup` / `initialize_copy` while both are Kernel's
+**`dup` of a plain String** (`String#dup`: class `String` itself, no instance variables) calls no hook, as
+CRuby's `rb_str_dup_m`.  `Kernel#dup` skips `initialize_dup` / `initialize_copy` while both are the builtins
 (`Vm::copies_plainly`).
+
+**Lengths** are compared in words (`cap >= LARGE_BYTES / 8`): `cap * 8` of a length near `usize::MAX`
+wraps to a small block (the review of str-1; no caller reached it).
 
 Instructions an operation (docs of the measurement and the programs:
 `~/ruby/src/trials/2026-12-24-garuby-string-builtins/`): its README has the table.

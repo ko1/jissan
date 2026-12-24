@@ -108,3 +108,53 @@ p x[Chop.new(x), 3], x
 x = +"abcdef"
 p x[0, Chop.new(x)], x
 p err { "abc"["b", 1, 2] }, "abc"[1.9], "abc"[-4], "abc"[3], "abc"[3, 1], "abc"[4, 1], "abc"[3..], "abc"[4..], "abc"[1..-1], "abc"[1...-1], "abc"[..1], "abc"["bc"], "abc"["cb"], "abc"[1, -1], "abc".byteslice(1, 9), "abc".byteslice(3), "abc".byteslice(3, 1)
+
+# a to_int that makes the receiver longer or shorter: the ends of a Range are of the length before
+class Grow
+  def initialize(s, i) = (@s = s; @i = i)
+  def to_int = (@s << "defg"; @i)
+  def <=>(o) = 0
+end
+class Shrink < Grow
+  def to_int = (@s.replace("a"); @i)
+end
+[[Grow, 1], [Grow, -1], [Shrink, 1], [Shrink, 2], [Shrink, -1]].each do |c, i|
+  x = +"abc"
+  p x[c.new(x, i)..], x
+  x = +"abc"
+  p x[..c.new(x, i)], x
+  x = +"abc"
+  p x[c.new(x, i)], x
+  x = +"abc"
+  p x[c.new(x, i), 9], x
+end
+p "abcdef".byteslice(-7..), "abcdef".byteslice(-6..), "abcdef".byteslice(-2..), "abcdef".byteslice(..-7), "abcdef".byteslice(6..), "abcdef".byteslice(7..)
+
+# a to_str that freezes the receiver
+class ToStrFrz
+  def initialize(s) = @s = s
+  def to_str = (@s.freeze; "x")
+end
+x = +"a"
+p err { app(x, ToStrFrz.new(x)) }, x
+x = +"a"
+p err { x.concat("b", ToStrFrz.new(x)) }, x
+p err { fz << nil }, err { fz.concat }
+
+# == of what has to_str is its own ==
+class Eqs
+  def initialize(v) = @v = v
+  def ==(o) = @v
+  def to_str = "abc"
+end
+class EqR
+  def ==(o) = 3
+  def respond_to?(m, priv = false) = m == :to_str
+end
+class EqPriv
+  def ==(o) = true
+  private def to_str = "abc"
+end
+p eq("abc", Eqs.new(true)), eq("abc", Eqs.new(nil)), eq("abc", EqR.new), eq("abc", EqPriv.new), eq("abc", BasicObject.new)
+
+p String.instance_method(:dup).owner, "ab".dup.send(:initialize_copy, "xyz"), err { fz.send(:initialize_copy, "a") }, err { (+"a").send(:initialize_copy, 1) }

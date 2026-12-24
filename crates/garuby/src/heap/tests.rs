@@ -519,6 +519,14 @@ fn string_copies() {
         fails(&mut m, &mut |h| h.string_append(s, a));
         fails(&mut m, &mut |h| h.string_append(a, s));
         fails(&mut m, &mut |h| h.with_string(s, |b| b.repeat_front(4)));
+        // Lengths whose bytes wrap: no small block for them.
+        for n in [usize::MAX, usize::MAX - 7, usize::MAX - 8, 1 << 63] {
+            fails(&mut m, &mut |h| _ = h.new_string_filled(ClassId::STRING, n, |f| f.string(s)));
+            fails(&mut m, &mut |h| _ = h.new_string_with_capacity(ClassId::STRING, n));
+            fails(&mut m, &mut |h| _ = h.new_array_with_capacity(ClassId::ARRAY, n / 8 + 1));
+            fails(&mut m, &mut |h| h.with_string(s, |b| b.resize(n, 0)));
+        }
+        assert_eq!(m.heap.string(s), Some(&b"abc"[..]));
     }
 }
 

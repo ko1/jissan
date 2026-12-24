@@ -1,9 +1,18 @@
 builtin: ["abc", "xyc", [false, true], [true, false], [2, 2], "ab", "[ab]", "[12]", "[y]"]
-builtin hooks: ["ab", "sub", "iv", [1], {1 => 2}, [1], 1..2] []
-initialize_copy: ["ab", "sub", "iv", [1], {1 => 2}, [1], 1..2] [[:copy, Sub], [:copy, String], [:copy, Iv]]
-initialize_copy removed: ["ab", "sub", "iv", [1], {1 => 2}, [1], 1..2] []
-initialize_dup: ["ab", "sub", "iv", [1], {1 => 2}, [1], 1..2] [[:dup, Sub], [:dup, String], [:dup, Iv]]
-initialize_dup removed: ["ab", "sub", "iv", [1], {1 => 2}, [1], 1..2] []
+[["own+a", "own<<b", [:own, false], "own dup", "[x]"], ["one+a", "one<<b", [:one, false], "one", "[one]"], ["sa", "sb", [false, true], "sb", "[sb]"]]
+"one"
+"ax"
+[true, false]
+"aone"
+builtin hooks: ["ab", "sub", "iv", [1], {1 => 2}, [1]] []
+Object#initialize_copy (String has its own): ["ab", "sub", "iv", [1], {1 => 2}, [1]] [[:object, Iv]]
+initialize_copy: ["ab", "sub", "iv", [1], {1 => 2}, [1]] [[:copy, Sub], [:copy, String], [:copy, Iv]]
+["ab", [[:copy, String]]]
+"s"
+[[:copy, Sup]]
+initialize_copy removed: ["ab", "sub", "iv", [1], {1 => 2}, [1]] []
+initialize_dup: ["ab", "sub", "iv", [1], {1 => 2}, [1]] [[:dup, Sub], [:dup, String], [:dup, Iv]]
+initialize_dup removed: ["ab", "sub", "iv", [1], {1 => 2}, [1]] []
 +: ["plus(ab,c)", "xyc", [false, true], [true, false], [2, 2], "ab", "[ab]", "[12]", "[y]"]
 + again: ["abc", "xyc", [false, true], [true, false], [2, 2], "ab", "[ab]", "[12]", "[y]"]
 <<: ["abc", "xy!c", [false, true], [true, false], [2, 2], "ab", "[ab]", "[12]", "[y]"]
