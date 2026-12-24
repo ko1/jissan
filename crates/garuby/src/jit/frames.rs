@@ -142,7 +142,7 @@ impl Vm<'_> {
                 _ => (None, false),
             };
             for (n, i) in b.insts.iter().chain(try_inst).enumerate() {
-                if let Kassan::Interp { inst, uses, .. } | Kassan::FloatOrInterp { inst, uses, .. } | Kassan::Call { inst, uses, .. } | Kassan::Attr { inst, uses, .. } = i {
+                if let Kassan::Interp { inst, uses, .. } | Kassan::Ivar { inst, uses, .. } | Kassan::FloatOrInterp { inst, uses, .. } | Kassan::Call { inst, uses, .. } | Kassan::Attr { inst, uses, .. } = i {
                     let (code, pc) = (top, map.inst_pc[*inst as usize]);
                     assert!(pc != NO_PC, "an op of the interpreter's without a pc");
                     let has = |r: u32| fixed.contains(r as usize) || uses.get(&k.f.pool).iter().any(|v| k.reg[v.index()] == r);

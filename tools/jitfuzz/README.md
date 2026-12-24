@@ -113,6 +113,11 @@ about in a `begin` whose `rescue` / `else` / `ensure` / `retry` reads locals tha
   literals, which only the code after the loop or a handler reads, with an op that sees another type
   at some calls.  On 9e75f24, whose loops' exits lost such literals (seed 1300218), 100
   programs: 2 differ in what they print (`jit3`), 46 fail the check (`jit` and `jit3`; `jit1` 25).
+* `shapes` (alone, `seed % 25 == 3`) and `shapes_mix` (`seed % 25 == 12`, shapes_mix.rb), 2026-12-24: reads and sets of
+  instance variables of `self` and of an object that may be the same one, in methods, blocks, loops and
+  small callees, with what changes a shape in between at some calls (a hook that otherwise runs and
+  changes nothing, operands with methods of their own): the shape tests the JIT leaves out
+  (docs/jit-opt.md 12, with what broken versions of it these find).
 * `mixins`: a class with Comparable, one with Enumerable.
 * `fibers`: a Fiber, an external Enumerator, `catch` / `throw`, `define_method` and
   `instance_exec`, all in one loop, past the end of both.
