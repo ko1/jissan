@@ -40,3 +40,8 @@ t("break") { r.each { break 7 } }
 t("raise in succ") { q = Class.new(V) { def succ = raise("no") }; (q.new(1)..q.new(2)).each { } }
 t("symbols") { (:a..:e).to_a }
 t("symbols each") { a = []; (:a...:d).each { a << _1 }; a }
+# (a Bignum step goes by `+`: an endless loop if it goes by succ)
+t("endless String, Bignum step") { a = []; [(("a"..).step(2**70) { a << _1 } rescue $!.class), a] }
+t("endless Symbol, Bignum step") { a = []; [((:a..).step(2**70) { a << _1 } rescue $!.class), a] }
+t("endless String") { a = []; ("y"..).each { a << _1; break if a.size > 3 }; a }
+t("String, Bignum step") { ("a".."c").step(2**70) { } }
