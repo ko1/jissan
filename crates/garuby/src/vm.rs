@@ -2816,6 +2816,10 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// `Kernel.puts`, `Kernel.format`: the functions of Kernel are public methods of the module too.
+    #[cold]
+    pub(super) fn kernel_function(&self, recv: Value, owner: ClassId, mid: Sym) -> bool { recv == Value::class(ClassId::KERNEL) && owner == ClassId::KERNEL && !self.user_defined(owner, mid) && !mid.name().starts_with("__") }
+
     /// The method a send site calls when its inline cache misses: a private method only
     /// without a receiver (or with `self`), a protected one only from an instance of its
     /// class or module (not cached: that depends on `self`).  None: `Method::Missing`, not
@@ -2832,7 +2836,7 @@ impl<'p> Vm<'p> {
         }
         let Some((m, vis, owner)) = self.lookup_entry(class, s.mid) else { return Method::Missing(s.mid, if s.form.vcall() { Missing::Vcall } else { Missing::NoEntry }) };
         match vis {
-            Visibility::Private if !s.fcall => return Method::Missing(s.mid, Missing::Private),
+            Visibility::Private if !s.fcall && !self.kernel_function(self.ec.regs[base], owner, s.mid) => return Method::Missing(s.mid, Missing::Private),
             Visibility::Protected if !s.fcall => {
                 if !self.subclass_of(self.class_of(self.ec.regs[base]), owner) {
                     return Method::Missing(s.mid, Missing::Protected);

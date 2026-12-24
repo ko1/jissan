@@ -15,10 +15,10 @@
 | `crates/garuby/src/heap/`（heap4-e の改名までは `heap2/`） | 21 | 22 | 生メモリの上のヒープ（下の 4 章。`mem.rs` 11、`object.rs` 10、`gc.rs`・`buf.rs`・`data.rs`・`config.rs`・`tests.rs` 0）。heap4-c（H1b の commit C）からインタプリタのヒープ（`Vm::heap`、docs/heap2.md 6.10） |
 | `crates/bassan` | 0 | 0 | `#![forbid(unsafe_code)]` |
 | `crates/garuby/src/jit/enter.rs` | 12 | 12 | JIT: 機械語の呼び出し 1（J3 の garuby 側）、機械語が呼ぶ入口の `&mut *vm` 8（J4a〜c と、jit3-calls の J4a'・J4g・J4h、jit3-builtin の J4i・J4j。J4j は macro `op_entries!` の中の 1 つで、展開すると入口 18 個）、side exit が保存したレジスタの slice 1（J4d）、frame の記録の生ポインタ 1（J4e）、frame stack の `set_len` 1（J4f。下の 3.3） |
-| `crates/garuby/src/io_fd.rs` | 3 | 2 | `IO.new(fd)` / `File.new(fd)` の fd を `File` にする（`OwnedFd::from_raw_fd`。下の IO1）、`mkfifo(2)`（IO3）。キーワードが操作より 1 つ多いのは `unsafe extern "C"` の宣言。待ち（read・select・flock）は int-1 の `signal_os` の `ppoll`（S6）を使う |
+| `crates/garuby/src/io_fd.rs` | 19 | 18 | IO の system call（下の 6 章、IO1〜IO14）。rails1d の 2 つ（`OwnedFd::from_raw_fd` と `mkfifo`）を作り直した |
 | ほかの garuby のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `prism`・`fiber_os`・`signal_os`・`heap`（heap4-e までは `heap2`）・`io_fd`（rails1d）と `jit::enter`（`jit/mod.rs` の宣言）の 6 モジュールだけ。KASSAN・builder・lowering・helper の本体（`jit/rt.rs`）は safe |
 | `crates/jissan/src/mem.rs` | 9 | 6 | JIT の実行可能メモリと生成コードへの入口（下の 3 章） |
-| `crates/garuby/src/signal_os.rs` | 9 | 9 | signal の登録・待ち・インタプリタが読む表（下の 5 章、int-1） |
+| `crates/garuby/src/signal_os.rs` | 11 | 10 | signal の登録・待ち・インタプリタが読む表（下の 5 章、int-1。io-2 が `KICK` の登録を足した） |
 | ほかの jissan のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `mem` の 1 モジュールだけ。TOSSAN（LIR）・検証器・レジスタ割り付け・アセンブラ・emitter は safe |
 
 合計は 67 キーワード（int-1 と rails1d の後。rails1d で `io_fd.rs` の 3 つが増えた）。int-1 の前は 55 キーワード（garuby 46 + jissan 9）。fiber_os でキーワードが操作より 1 つ多いのは、naked 関数 `switch_stack` が `#[unsafe(naked)]` と `unsafe extern "C" fn` の 2 つを持つため。heap で操作が 1 つ多いのは、#6 が 1 つの block で `mprotect` と `madvise` を呼ぶため。
@@ -229,20 +229,7 @@ heap3-checks で、整数をポインタに戻す所を 10 → 6 にした（Mir
 
 残る 6 つ（#12〜#16 の `rd`・`wr`・`slice`・`slice_mut`・`copy_words` の 2）は `with_exposed_provenance` のまま。heap4-a で #20・#21（`inline_ref`・`inline_mut`）が同じ形で加わり、Miri の警告の場所は 8 つ。理由: 参照（`Value`）は object のアドレスそのもので、ヒープの語にも JIT の生成コードにも整数として入る（docs/heap2.md 4.1）。strict provenance にするには、アクセスのたびにアドレスを「その memory を指すポインタ」の `with_addr` にする必要があり、(1) `Heap` の space の base（と large block ごとのポインタ）を accessor・collector の全経路に渡すと、release build で accessor 1 回に base の load が 1 つ増える（今の `obj` は release では load しない）、(2) `top` / `limit` をポインタにして bump の経路だけ strict にしても、`Value` から読む側は (1) と同じ。large block は space の外の別の割り当てなので、1 つの base からは作れない（ヒープの語 `Indexed::ptr` にポインタとして置けば読めるが、そこを読む `rd` が先に exposed）。どれも性能の経路（`rd` / `wr`）の命令数を増やすので入れていない。`-Zmiri-strict-provenance` では最初の `wr`（object.rs:216、`Heap::header`）で止まる（unsupported operation）。exposed provenance は Rust の決めた意味のある操作で、UB ではない: Miri はどの exposed な割り当てでもない所への読み書きは捕まえ、どの割り当てかの取り違え（隣の割り当てに入る添字の誤り）は捕まえない。
 
-rails1d（IO・File・Dir、docs/io.md）の前 102 → 後 109（+7 = `io_fd.rs` のキーワード 3 行・`// unsafe IOn:` のコメント 2 行・doc コメント、`lib.rs` の `allow` 1 行）。
-
-## IO1. `io_fd.rs`: an fd the program names becomes a `File` (rails1d, 2026-12-24)
-
-`crates/garuby/src/io_fd.rs`, 1 `unsafe` (`OwnedFd::from_raw_fd`), the module is `#[allow(unsafe_code)]`.  Why: `IO.new(fd)` /
-`File.new(fd)` take an fd number the program has (`f.fileno`, `IO.sysopen`); std has no safe way to own one.  Checked first:
-`/proc/self/fd/N` exists.  Two owners of one fd are CRuby's too.  Safe alternative: none for a number from the program (a table of
-the fds garuby opened would refuse `IO.new(3)` for an fd that came from elsewhere); cost: —.  Everything else (pipes, popen, flock,
-truncate, fsync, isatty) is std (`File`, `std::io::pipe`, `Command`, `File::lock`).
-
-## IO3. `io_fd.rs`: `mkfifo(2)` (rails1d, 2026-12-24)
-
-`make_fifo(path, mode)`: 1 `unsafe` call of `mkfifo` with a NUL-terminated `CStr` that lives through the call.  Why: `File.mkfifo`;
-std has no way to make a FIFO.  Safe alternative: the `Command` `mkfifo` (a process and a PATH lookup); the `libc` crate as in IO2.
+io-2（docs/io.md）の前 115（int-1 の後）→ 後は下の 6 章。
 
 ## 5. signal（`crates/garuby/src/signal_os.rs`、int-1、2026-12-24）
 
@@ -261,3 +248,27 @@ std has no way to make a FIFO.  Safe alternative: the `Command` `mkfifo` (a proc
 
 守らせていること: 添字は `assert!`、表への参照は作らない（値で読み書きする）、`connect` と `disconnect` は `Vm::run_main` の中だけ。
 守らせていないこと: `Shared` をインタプリタ以外の thread から触らないこと（触るのは `vm.rs`・`interrupt.rs` だけ）。S2 の `Words` は `&mut Vm` の中にあり、handler の `&Words` と重なる。中身が全部 atomic で、handler は同じ thread の命令の間で走るので動くが、Rust の借用の決まりの上では機械語が `Vm` を書くのと同じ扱い（3.3 の J4 と同じ根拠）。
+
+## 6. IO の system call（`crates/garuby/src/io_fd.rs`、io-2、2026-12-25）
+
+どの関数も safe な口で、受け取るのは fd の番号・自分の buffer の slice・`&CStr` だけ。`blop.rs`・`io.rs`・`process.rs` は safe（`blop.rs` は `forbid`）。
+
+**なぜ std で済まないか**: (1) `OpenOptions` は `RDONLY|CREAT` などの組を拒む。(2) `OwnedFd` は持ち主が 1 つの前提で、`IO.new(f.fileno)` は 1 つの fd に IO が 2 つある正しいプログラム（2 つ目の `close` は EBADF。検査つきの std は、そこで abort する）。(3) `dup2`・`flock` の signal・`umask`・`utimensat`・`waitpid(-1)` の口が無い。
+
+**代わりの案**: `libc` / `rustix` crate。依存が 1 つ増え、`unsafe` は crate の中に移る（`rustix` の safe な口は `BorrowedFd` を取るので、番号から作る `unsafe` は残る）。
+
+| # | 操作 | なぜ正しいか |
+|---|---|---|
+| IO1 | libc の宣言 | 型は Linux の x86-64・arm64 で同じ |
+| IO2 | `lend`: 番号を `ManuallyDrop<File>` として 1 回だけ使う | 閉じない・持たない。開いていない番号は system call が EBADF を返す。read・write・pread・pwrite・fstat・ftruncate・fsync・fchmod・fchown・isatty はこれ 1 つを通る |
+| IO3 | path を取る呼び出し（`open`・`mkfifo`・`utimensat`・`faccessat`） | `&CStr` は NUL で終わり、呼び出しの間生きている |
+| IO4 | `close` | 番号。まだその番号を使う者がいれば EBADF か、次にその番号を取った file に当たる。それはプログラムの誤りで CRuby と同じ。garuby は std の `OwnedFd` の番号を外に出さない |
+| IO5・IO6・IO10・IO11 | `lseek`・`dup3`・`flock`・`umask` | 数だけ |
+| IO7 | `fcntl` | 引数が数の command だけ（`IO#fcntl` は許す番号の表を通る） |
+| IO8 | `ioctl` | 渡された buffer の後に 256 byte の余白を置く（CRuby と同じ考え）。それより多く書く request は、CRuby でも同じく壊れる。**守らせていない決まり** |
+| IO9 | `pipe2`・`waitpid` | 自分の変数への番地 |
+| IO12 | `syscall(pidfd_open)` | 数だけ。番号 434 は全部の architecture で同じ |
+| IO13 | `pthread_kill`（blop の worker を止める） | `JoinHandle` を借りている間は join されていないので、id は有効 |
+| IO14 | `Command::pre_exec` | closure は fork の前に作った Vec を読み、system call だけをする（割り当て・lock なし） |
+
+`signal_os.rs` に足したもの: S3 と同じ `sigaction`（`KICK` = SIGVTALRM の、何もしない handler）、S6 の `ppoll` は 1 つの fd から slice になった。

@@ -423,7 +423,7 @@ impl<'p> Vm<'p> {
         let set = self.refine_set(self.cur().cref);
         let Some((m, vis, owner)) = self.lookup_refined(class, s.mid, set) else { return Method::Missing(s.mid, if s.form.vcall() { Missing::Vcall } else { Missing::NoEntry }) };
         match vis {
-            Visibility::Private if !s.fcall => return Method::Missing(s.mid, Missing::Private),
+            Visibility::Private if !s.fcall && !self.kernel_function(self.ec.regs[base], owner, s.mid) => return Method::Missing(s.mid, Missing::Private),
             Visibility::Protected if !s.fcall => {
                 let owner = self.refined_class(owner).unwrap_or(owner);
                 if !self.subclass_of(self.class_of(self.ec.regs[base]), owner) {

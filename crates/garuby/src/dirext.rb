@@ -30,6 +30,31 @@ class Dir
       nil
     end
 
+    # [name, type] of each.
+    def scan(path, encoding: nil, &blk)
+      path = IO.__path(path)
+      r = __types(path, __names(path, encoding))
+      return r unless blk
+      r.each { |n, t| yield n, t }
+      nil
+    end
+
+    def __types(path, names)
+      names.map do |n|
+        [n, File.lstat("#{path}/#{n}").ftype.to_sym]
+      rescue Errno::ENOENT
+        [n, :unknown]
+      end
+    end
+
+    def fchdir(fd, &blk) = chdir("/proc/self/fd/#{IO.__int(fd)}", &blk)
+
+    def for_fd(fd)
+      d = allocate
+      d.__send__(:__on, IO.for_fd(fd, "r"))
+      d
+    end
+
     def open(path, **opts)
       d = new(path, **opts)
       return d unless block_given?
@@ -121,6 +146,18 @@ class Dir
     @pos = 0
   end
 
+  private def __on(io)
+    @io = io
+    @pos = 0
+  end
+
+  def scan
+    r = Dir.__types("/proc/self/fd/#{fileno}", children)
+    return r unless block_given?
+    r.each { |n, t| yield n, t }
+    self
+  end
+
   private def __open = @io.nil? || @io.closed? ? raise(IOError, @io.nil? ? "uninitialized Dir" : "closed directory") : @io
 
   # What is there now.
@@ -133,7 +170,7 @@ class Dir
 
   def path = @path
   alias to_path path
-  def inspect = @path ? "#<#{self.class}:#{@path}>" : super
+  def inspect = @path ? "#<#{self.class}:#{@path}>" : @io ? "#<#{self.class}:fd #{@io.fileno}>" : super
   def instance_variables = []
   # (after them `read` has nothing, as in CRuby)
   def children
@@ -179,7 +216,7 @@ class Dir
 
   def chdir(&blk)
     __open
-    Dir.chdir(@path, &blk)
+    @path ? Dir.chdir(@path, &blk) : Dir.fchdir(fileno, &blk)
   end
 
   def each
