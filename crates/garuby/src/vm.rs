@@ -692,8 +692,8 @@ impl Ctx {
     }
 
     /// The context of a fiber whose native stack ends at `base`: a nested `run` may start down
-    /// to `limit` bytes below it.
-    pub(crate) fn on_stack(base: usize, limit: usize) -> Self { Ctx { native_base: base, native_limit: limit, ..Ctx::with_stacks(FIBER_REG_LIMIT) } }
+    /// to `limit` bytes below it.  Signals wait in it if they do where it is made (as CRuby's `interrupt_mask`).
+    pub(crate) fn on_stack(base: usize, limit: usize) -> Self { Ctx { native_base: base, native_limit: limit, held: crate::interrupt::held(), ..Ctx::with_stacks(FIBER_REG_LIMIT) } }
 
     /// The context of the main thread's native stack.
     fn main() -> Self { Ctx::with_stacks(REG_LIMIT) }
@@ -5233,7 +5233,7 @@ impl<'p> Vm<'p> {
                 if c.fast == SEND_SYMBOL {
                     let s = self.sites[site as usize];
                     if self.send_symbol(code, base, top, d, r, s) {
-                        return Ok(true);
+                        return if crate::interrupt::pending() { self.run_pushed(base + d as usize) } else { Ok(true) };
                     }
                     return self.send_slow(code, base, top, d, r, class, site);
                 }

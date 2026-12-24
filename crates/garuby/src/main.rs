@@ -152,9 +152,9 @@ fn main() {
             eprintln!("{}", e.text(&file));
         }
         if let Some(s) = e.signal {
-            // As CRuby: the process ends by the signal, or with 0 if that ends none.
+            // As CRuby: the process ends by the signal, or with 1 if that ends none.
             signal_os::end_by(s);
-            exit(0);
+            exit(1);
         }
         exit(e.exit_status.unwrap_or(1));
     }

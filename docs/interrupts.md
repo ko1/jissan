@@ -28,8 +28,8 @@ version, which took signals at every slow `opt_*` op and before calls, was wrong
 
 Arithmetic does not look, also when it is slow; nor do sends of builtins.
 So every way to run without end passes a check: a cycle in a program has a loop, a method that returns, or
-a frame that Rust runs.  (Calls nested deeper and deeper end by themselves, at 10,000 frames.)  tests/run.rs `signals_end_recursions` has 26 ways
-for a method to call itself; the first version missed 14 of them, the second 4 that return by exceptions.
+a frame that Rust runs.  (Calls nested deeper and deeper end by themselves, at 10,000 frames.)  tests/run.rs `signals_end_recursions` has 41 ways
+for a method to call itself; the first version missed 14 of them, the second 4 that return by exceptions and `send(:name)` to an object.
 
 **Not checked**, and CRuby does see a signal there: inside one Regexp match and inside one operation on
 a very large Bignum (CRuby looks at them now and then).  Not checked in either: `sort` without a block,
@@ -58,7 +58,7 @@ method: the program may have a `Hash#key` or an `Array#each` of its own.
   redefinition while a signal is pending goes to the truth, and disarming shows it.  Machine code reads neither:
   its typed ops have patch points (jit.md 5.8), told of real redefinitions only.  That is why a loop of nothing but `opt_*`
   ops needs a check of its own there.
-* **While a handler runs** other signals wait, as in CRuby; per fiber, as CRuby's mask is per context.  They also wait while
+* **While a handler runs** other signals wait, as in CRuby; per fiber, as CRuby's mask is per context.  (A fiber that a handler makes takes that over.)  They also wait while
   a part of the core library is loaded (ext.rb and the others, loaded at first use): the handler would see half of it.
 
 ## 3. Machine code: the ways weighed

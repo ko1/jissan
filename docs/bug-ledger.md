@@ -84,3 +84,5 @@ release build では、古い参照は黙って別のメモリを読む。だか
 | int-1（merge の前）: signal が来ている間の `super` が、モジュールの何番目の出現かを見失う（SystemStackError） | review（読む側、2 回目） | 割り込みの stress（signal が来る頻度では、その瞬間に `super` が来なかった）、fuzzer | signal が 1 つも来ない stress（1000000007）で tests/rb 全部を通す段を関門に。`super_occurrence` | 同上 |
 | int-1（merge の前）: 例外や `throw` だけで戻る再帰が signal で止まらない | review（読む側、2 回目） | `signals_end_recursions` の最初の 22 形 | 同じ試験に 4 形 | 同上 |
 | int-1（merge の前）: `at_exit` の block の 1 つが例外を投げると残りの block が動かず、元の例外の報告も消える。`at_exit` の中の `$!` が nil（前からの誤り） | review の指摘から CRuby と比べて | 全部 | tests/error `int_at_exit_raises` ほか、tests/run.rs `ends_by_signals` | 同上 |
+| int-1（merge の前）: `send(:名前)` だけで回る再帰が signal で止まらない（素と `opt_*` 無し） | review（本物の signal で壊す側、2 回目） | `signals_end_recursions` の send の形（`n < 2` の比較が先に受けていた） | 同じ試験に、比較の無い 15 形 | 同上 |
+| int-1（merge の前）: handler の中で作った Fiber が signal を待たせず、handler が入れ子に増えて Fiber のスタックが尽きる | review（本物の signal で壊す側、2 回目） | `int_fiber` | tests/rb `int_fiber_in_handler` | 同上 |

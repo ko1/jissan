@@ -862,6 +862,7 @@ fn ends_by_signals() {
         ("trap('PIPE', 'DEFAULT'); Process.kill(:PIPE, $$); puts :on", "on\n", Some(0), None),
         ("trap('PIPE', 'SYSTEM_DEFAULT'); Process.kill(:PIPE, $$); puts :no", "", None, Some(13)),
         ("Process.kill(:SEGV, $$); puts :no", "", None, Some(11)),
+        ("raise SignalException, 'WINCH'", "", Some(1), None),
         ("Process.kill(:FPE, $$); puts :no", "", None, Some(8)),
         ("Process.kill(:SYS, $$); puts :on", "on\n", Some(0), None),
         ("trap('EXIT') { puts :t; Process.kill(:TERM, $$); puts :after }; puts :m", "m\nt\nafter\n", Some(0), None),
@@ -884,6 +885,94 @@ fn signals_end_recursions() {
         (r#"throw_only"#, r##"def q(n); if n>0; catch(:a){q(n-1)}; catch(:a){q(n-1)}; end; throw :a; end; q(60)"##),
         (r#"raise_nocmp"#, r##"def q(l); if l; begin; q(l[0]); rescue; end; begin; q(l[0]); rescue; end; end; raise "x"; end; l=nil; 60.times{l=[l]}; q(l)"##),
         (r#"raise_nocmp_ensure"#, r##"def q(l); if l; begin; q(l[0]); rescue; end; begin; q(l[0]); rescue; end; end; raise "x"; ensure; l; end; l=nil; 60.times{l=[l]}; q(l)"##),
+        (r#"throw_zero"#, r##"def zf(n) = n.zero? ? throw(:q) : (catch(:q) { zf(n - 1) }; zf(n - 1))
+zf(200)"##),
+        (r#"stop_iter"#, r##"def zf(n)
+  raise StopIteration if n.zero?
+  loop { zf(n - 1) }
+  zf(n - 1)
+end
+zf(200)"##),
+        (r#"retry_exc"#, r##"def zf(n)
+  raise 'x' if n.zero?
+  begin
+    zf(n - 1)
+  rescue
+  end
+  zf(n - 1)
+end
+zf(200)"##),
+        (r#"send_zero"#, r##"def zf(n) = n.zero? ? 0 : (send(:zf, n - 1); send(:zf, n - 1))
+zf(200)"##),
+        (r#"send_self"#, r##"class M; def self.zf(n)
+  return if n.zero?
+  M.send(:zf, n - 1)
+  M.send(:zf, n - 1)
+end; end
+M.zf(200)"##),
+        (r#"__send___if"#, r##"def zf(n)
+  return if n.zero?
+  __send__(:zf, n - 1)
+  __send__(:zf, n - 1)
+end
+zf(200)"##),
+        (r#"send_sym_var"#, r##"def zf(n, m)
+  return if n.zero?
+  send(m, n - 1, m)
+  send(m, n - 1, m)
+end
+zf(200, :zf)"##),
+        (r#"send_splat"#, r##"def zf(*a)
+  return if a[0].zero?
+  send(*[:zf, a[0] - 1])
+  send(*[:zf, a[0] - 1])
+end
+zf(200)"##),
+        (r#"send_send"#, r##"def zf(n)
+  return if n.zero?
+  send(:send, :zf, n - 1)
+  send(:send, :zf, n - 1)
+end
+zf(200)"##),
+        (r#"send_str"#, r##"def zf(n)
+  return if n.zero?
+  send('zf', n - 1)
+  send('zf', n - 1)
+end
+zf(200)"##),
+        (r#"send_block"#, r##"def zf(n, &b)
+  return if n.zero?
+  send(:zf, n - 1, &b)
+  send(:zf, n - 1) { }
+end
+zf(200) { }"##),
+        (r#"send_kw"#, r##"def zf(n:)
+  return if n.zero?
+  send(:zf, n: n - 1)
+  send(:zf, n: n - 1)
+end
+zf(n: 200)"##),
+        (r#"mm_if"#, r##"class M; def method_missing(m, n)
+  return if n.zero?
+  foo(n - 1)
+  foo(n - 1)
+end; end
+M.new.foo(200)"##),
+        (r#"dm_if"#, r##"class M; define_method(:g) { |n|
+  next if n.zero?
+  g(n - 1)
+  g(n - 1)
+}; end
+M.new.g(200)"##),
+        (r#"visit_tree"#, r##"T = Struct.new(:l, :r)
+def mk(d) = (t = nil; d.times { t = T.new(t, t) }; t)
+def vis(t)
+  return unless t
+  send(:vis, t.l)
+  send(:vis, t.r)
+end
+TREE = mk(200)
+vis(TREE)"##),
         (r#"send"#, r##"def r(n); n<2 ? n : send(:r,n-1)+send(:r,n-2); end; r(60)"##),
         (r#"send1"#, r##"def r(n); if n then send(:r,n.nil? ? nil : n); end; end; def q(n)= n==0 ? 0 : (send(:q,n-1);send(:q,n-1)); q(60)"##),
         (r#"__send__"#, r##"def q(n)= n==0 ? 0 : (__send__(:q,n-1);__send__(:q,n-1)); q(60)"##),
