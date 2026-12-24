@@ -55,7 +55,7 @@ design.md 3 の基本方針から:
 2. **Thread**: Fiber の上に、同時に 1 本だけ動く形。Mutex・Queue・ConditionVariable
 3. **String ごとの encoding**: いちばん大きい止まり（todo、why.rb で約 130 本）。String の速い道（str-1）を保てるかを測りながら
 4. **足りない組み込みと標準ライブラリ**: `File.open`・`autoload`・`Marshal`・C 拡張の代わり（json・date ほか）。ruby/spec と、下のベンチを動かすのに要る順
-  5. **refinement**（user 2026-12-24「あと refinement とかの対応かなあ」）: `refine`・`using`・`import_methods`。`using` が効く範囲の呼び出しだけを別の命令（または `opt_*` を出さない send）にして、使わないコードの道は変えない。前後の命令数で確かめる。4 と並べて進めてよい
+5. **refinement**（user 2026-12-24「あと refinement とかの対応かなあ」）: `refine`・`using`・`import_methods`。`using` が効く範囲の呼び出しだけを別の命令（または `opt_*` を出さない send）にして、使わないコードの道は変えない。前後の命令数で確かめる。4 と並べて進めてよい
 
 フェアな比べ方（lead の案）:
 
