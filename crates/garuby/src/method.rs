@@ -71,6 +71,7 @@ pub fn define(vm: &mut Vm) {
         vm.method_added(ClassId::OBJECT, mid, a.top())?;
         Ok(Value::symbol(mid))
     });
+    vm.def_private(main_class, "ruby2_keywords", -1, |vm, a| crate::builtins::ruby2_keywords(vm, &a, ClassId::OBJECT));
     // main's `public` / `private`: of Object's methods.
     vm.def_private(main_class, "public", -1, |vm, a| crate::builtins::visibility_in(vm, &a, ClassId::OBJECT, Visibility::Public));
     vm.def_private(main_class, "private", -1, |vm, a| crate::builtins::visibility_in(vm, &a, ClassId::OBJECT, Visibility::Private));

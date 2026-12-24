@@ -596,10 +596,6 @@ class Method
   end
 end
 
-class Module
-  def ruby2_keywords(*) = nil
-end
-
 class Hash
   def to_proc
     h = self

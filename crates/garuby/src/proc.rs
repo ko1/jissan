@@ -66,6 +66,19 @@ pub fn define(vm: &mut Vm) {
     });
 
     let class = ClassId::PROC;
+    vm.def(class, "ruby2_keywords", 0, |vm, a| {
+        let r = vm.recv_mut(&a)?;
+        let p = vm.proc_data(r).expect("a Proc without its data");
+        let why = if p.sym.is_some() {
+            "proc not defined in Ruby"
+        } else if vm.set_ruby2_keywords(p.func) {
+            return Ok(r);
+        } else {
+            "proc accepts keywords or post arguments or proc does not accept argument splat"
+        };
+        vm.rb_warn(&format!("Skipping set of ruby2_keywords flag for proc ({why})"), a.top())?;
+        Ok(vm.recv(&a))
+    });
     let call: Builtin = |vm, a| {
         let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
         vm.call_proc_with(vm.recv(&a), &args, a.kw, a.blk, a.top())

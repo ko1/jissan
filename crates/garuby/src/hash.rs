@@ -25,6 +25,16 @@ pub struct RHash {
     pub identity: bool,
     /// How many iterations (`each` and the like) run over it (CRuby's iter_lev): a new key is then an error.
     iter_lev: IterLev,
+    /// The keywords of a call of a `ruby2_keywords` method: as the last of a splat it is keywords again.
+    pub keywords: Keywords,
+}
+
+/// `RHash::keywords`; a copy has no mark.
+#[derive(Debug, Default)]
+pub struct Keywords(pub bool);
+
+impl Clone for Keywords {
+    fn clone(&self) -> Self { Keywords(false) }
 }
 
 /// A copy of a Hash is not being iterated.
@@ -36,7 +46,7 @@ impl Clone for IterLev {
 }
 
 impl Default for RHash {
-    fn default() -> Self { RHash { entries: Vec::new(), index: HashMap::new(), live: 0, default: Value::NIL, default_proc: Value::NIL, identity: false, iter_lev: IterLev(0) } }
+    fn default() -> Self { RHash { entries: Vec::new(), index: HashMap::new(), live: 0, default: Value::NIL, default_proc: Value::NIL, identity: false, iter_lev: IterLev(0), keywords: Keywords(false) } }
 }
 
 impl RHash {
@@ -588,10 +598,27 @@ fn hash_s_create(vm: &mut Vm, a: Args) -> Result {
     Ok(h)
 }
 
+/// The argument, a Hash (Check_Type).
+fn hash_arg(vm: &Vm, a: &Args) -> Result {
+    let v = vm.arg(a, 0);
+    if vm.hash(v).is_none() {
+        return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Hash)", crate::builtins::operand_name(vm, v)));
+    }
+    Ok(v)
+}
+
 pub fn define(vm: &mut Vm) {
     let class = ClassId::HASH;
     let meta = vm.classes[class.0 as usize].meta.unwrap();
     vm.def(meta, "[]", -1, hash_s_create);
+    vm.def(meta, "ruby2_keywords_hash?", 1, |vm, a| {
+        let h = hash_arg(vm, &a)?;
+        Ok(Value::bool(vm.hash(h).unwrap().keywords.0))
+    });
+    vm.def(meta, "ruby2_keywords_hash", 1, |vm, a| {
+        let h = hash_arg(vm, &a)?;
+        Ok(vm.keyword_hash(h, true))
+    });
     vm.def(class, "initialize", -1, |vm, a| {
         vm.recv_mut(&a)?;
         if a.blk != NO_BLOCK {

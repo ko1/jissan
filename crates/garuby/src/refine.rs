@@ -376,7 +376,7 @@ impl<'p> Vm<'p> {
     }
 
     /// CRuby's rb_warn: not with `$VERBOSE` nil.
-    fn rb_warn(&mut self, msg: &str, top: usize) -> Result<()> {
+    pub(crate) fn rb_warn(&mut self, msg: &str, top: usize) -> Result<()> {
         if self.global(intern("$VERBOSE")) == Value::NIL {
             return Ok(());
         }
@@ -406,7 +406,7 @@ impl<'p> Vm<'p> {
 
     /// Where `alias`, `private :m`, ... in `c` look for a method `c` has none of: the class a
     /// refinement refines, Object for a module.
-    pub(super) fn lookup_from(&self, c: ClassId, mid: Sym) -> Option<(Method, Visibility, ClassId)> {
+    pub(crate) fn lookup_from(&self, c: ClassId, mid: Sym) -> Option<(Method, Visibility, ClassId)> {
         let k = self.refined_class(c);
         if k.is_some() && matches!(self.methods.get(&(c, mid)), Some(Method::Undef)) {
             return None;
@@ -688,6 +688,9 @@ impl<'p> Vm<'p> {
         let unit: &'static _ = Box::leak(Box::new(crate::compile::refined_copy(&mut self.compile, u, f, file)));
         self.add_unit(unit);
         self.refine_mut().func_copies.insert(f.0, unit.main);
+        if self.r2k_funcs.contains(&f.0) {
+            self.r2k_funcs.insert(unit.main.0);
+        }
         unit.main
     }
 

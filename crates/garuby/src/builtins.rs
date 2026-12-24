@@ -2968,8 +2968,10 @@ fn module_const_defined(vm: &mut Vm) {
     // `private_constant` / `public_constant`: only `A::B` (and `defined?`, `constants`) see it; `const_get` does not.
     let private: Builtin = |vm, a| set_constant_visibility(vm, a, true);
     vm.def(ClassId::MODULE, "private_constant", -1, private);
-    // No keyword-splat flagging here: `ruby2_keywords` only has to exist (delegate.rb calls it).
-    vm.def_private(ClassId::MODULE, "ruby2_keywords", -1, |_vm, _a| Ok(Value::NIL));
+    vm.def_private(ClassId::MODULE, "ruby2_keywords", -1, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        ruby2_keywords(vm, &a, c)
+    });
     // Reading a deprecated constant warns (Warning[:deprecated], off by default): the hooks are in vm.rs and const_get.
     vm.def(ClassId::MODULE, "deprecate_constant", -1, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
@@ -2985,6 +2987,41 @@ fn module_const_defined(vm: &mut Vm) {
         }
         Ok(vm.recv(&a))
     });
+}
+
+/// `Module#ruby2_keywords`, and main's: marks the methods' functions, or warns why not (rb_mod_ruby2_keywords).
+pub(crate) fn ruby2_keywords(vm: &mut Vm, a: &Args, c: ClassId) -> Result {
+    if a.argc == 0 {
+        return err(ClassId::ARGUMENT_ERROR, "wrong number of arguments (given 0, expected 1+)");
+    }
+    vm.check_class_frozen(c)?;
+    for i in 0..a.argc {
+        let name = vm.name_arg(a, i)?;
+        let why = match vm.methods.get(&(c, name)).copied() {
+            Some(Method::Undef) => return no_method_of(vm, c, name),
+            None if vm.lookup_from(c, name).is_none() => return no_method_of(vm, c, name),
+            None => "can only set in method defining module",
+            Some(m) => {
+                let func = match m {
+                    Method::Func(id, ..) => Some(id),
+                    Method::Proc(i, ..) => vm.proc_data(vm.bmethods[i as usize]).filter(|p| p.sym.is_none()).map(|p| p.func),
+                    _ => None,
+                };
+                match func {
+                    None => "method not defined in Ruby",
+                    Some(f) if vm.set_ruby2_keywords(f) => continue,
+                    Some(_) => "method accepts keywords or post arguments or method does not accept argument splat",
+                }
+            }
+        };
+        vm.rb_warn(&format!("Skipping set of ruby2_keywords flag for {} ({why})", name.name()), a.top())?;
+    }
+    Ok(Value::NIL)
+}
+
+fn no_method_of(vm: &Vm, c: ClassId, name: Sym) -> Result {
+    let what = if vm.classes[c.0 as usize].is_module { "module" } else { "class" };
+    err_named(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", name.name(), vm.class_label(c)), name, Value::class(c))
 }
 
 /// `public_constant` is defined by the first `private_constant` (it is a no-op before; one more method costs startup).

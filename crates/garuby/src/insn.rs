@@ -323,7 +323,9 @@ pub enum Insn {
     /// the source is a bare name, which could have been a local variable (a missing method is a
     /// NameError).  `fcall`: without a receiver or with `self`, the call may call a private
     /// method.  `block` is the function of a block literal.
-    /// `splat`: the only argument is an Array whose elements are the arguments (`f(*a)`).
+    /// `splat`: the argument is an Array whose elements are the arguments (`f(*a)`); a second one
+    /// (`f(x, *a)`) is the Array at the end of it, whose last element may be keywords
+    /// (docs/ruby2_keywords.md).
     /// `kw`: the last argument is the Hash of keyword arguments (`f(a, k: 1)`).
     /// `refined`: the method is looked up with the refinements of the lexical scope, and the
     /// inline cache is never filled (docs/refinements.md).
@@ -350,8 +352,8 @@ pub enum Insn {
     /// `begin..end` (`exclusive`: `begin...end`).
     NewRange { dst: Value, begin: Value, end: Value, exclusive: bool },
     /// `dst = yield args...`: calls the block of the method.  `bool`: the last argument is the
-    /// Hash of keyword arguments, as `Send`'s `kw`; the second `bool`: the only argument is an
-    /// Array of the arguments, as `Send`'s `splat` (`yield *a`).
+    /// Hash of keyword arguments, as `Send`'s `kw`; the second `bool`: they are in an
+    /// Array, as `Send`'s `splat` (`yield *a`).
     InvokeBlock(Value, ArgList, bool, bool),
     /// `dst = target` matches one of the elements of the Array `pattern` (`when *list`,
     /// `rescue *list`): YARV's `checkmatch` with VM_CHECKMATCH_ARRAY.

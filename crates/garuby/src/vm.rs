@@ -801,6 +801,9 @@ pub struct Vm<'p> {
     pub(crate) class_defs: Vec<ClassDef>,
     strings: Vec<&'p [u8]>,
     pub(crate) sigs: HashMap<u32, (String, u32)>,
+    /// `ruby2_keywords` (docs/ruby2_keywords.md): the functions marked, and whether there may be a Hash that is.
+    r2k_funcs: std::collections::HashSet<u32>,
+    marked_hashes: bool,
     /// Where `attr_reader` / `attr_writer` / `attr_accessor` defined a method: (file, line), for `source_location`.
     pub(crate) attr_locs: HashMap<(ClassId, Sym), (u32, u32)>,
     /// The source files, by `Code::file`.
@@ -963,6 +966,8 @@ impl<'p> Vm<'p> {
             class_defs: Vec::new(),
             strings: Vec::new(),
             sigs: HashMap::new(),
+            r2k_funcs: Default::default(),
+            marked_hashes: false,
             attr_locs: HashMap::new(),
             files: Vec::new(),
             jit: crate::jit::Jit::new(compile.jit),
@@ -4098,6 +4103,9 @@ impl<'p> Vm<'p> {
         let end = a.at + 1 + argc;
         Self::check_arity(argc, code.nrequired, if code.rest { u32::MAX } else { npos as u32 })?;
         if code.rest_or_post {
+            if a.kw {
+                self.mark_keywords(id, argc.checked_sub(1).map(|i| self.ec.regs[a.at + 1 + i]));
+            }
             self.enter_rest(id, a, argc, keywords);
         } else {
             // The registers past the parameters start nil: a value left by an earlier frame is
@@ -4487,6 +4495,9 @@ impl<'p> Vm<'p> {
             }
             _ => args,
         };
+        if kw && code.rest {
+            self.mark_keywords(br.func, args.last().copied());
+        }
         let frame = code.frame as usize;
         self.reserve(top + frame)?;
         self.ec.regs[top] = br.self_v;
@@ -4576,6 +4587,9 @@ impl<'p> Vm<'p> {
                 given.resize(min, Value::NIL);
             }
             given.truncate(max);
+        }
+        if kw && rest {
+            self.mark_keywords(br.func, given.last().copied());
         }
         // Read again: `block_arg0` may have collected.
         let br = self.ec.blocks[h as usize];
@@ -4807,7 +4821,7 @@ impl<'p> Vm<'p> {
         };
         // The receiver and the arguments go to the callee's frame (a builtin's `Args`).
         let a = if splat {
-            self.splat_args(recv, self.ec.regs[base + args[0].index()], blk, kw, top)
+            self.splat_args(recv, args, base, blk, kw, top)
         } else {
             self.reserve(top + 1 + args.len()).map(|()| {
                 for (i, a) in args.iter().enumerate() {
@@ -4904,6 +4918,9 @@ impl<'p> Vm<'p> {
         let n = if s.splat {
             let arr = self.ec.regs[base + args[0].index()];
             let Some(v) = self.heap.array(arr) else { return false };
+            if self.marked_hashes && v.last().is_some_and(|&h| self.is_marked(h)) {
+                return false;
+            }
             // Up to 4 (Optcarrot's `send(*DISPATCH[op])`) by fixed stores, not `memcpy`.
             match *v {
                 [a] => argv[0] = a,
@@ -4987,13 +5004,17 @@ impl<'p> Vm<'p> {
     /// `f(*a)`: puts the elements of the Array `arr` as the arguments at `top` (an empty `**h`
     /// passes nothing).  Not inlined into `call_site`: it cost fib instructions a call.
     #[inline(never)]
-    fn splat_args(&mut self, recv: Value, arr: Value, blk: Blk, kw: bool, top: usize) -> Result<Args> {
+    fn splat_args(&mut self, recv: Value, args: &[bassan::Value], base: usize, blk: Blk, kw: bool, top: usize) -> Result<Args> {
+        let arr = self.ec.regs[base + args[0].index()];
         let elems = self.array(arr).expect("a splat that is not an Array");
         let mut n = elems.len();
         let mut kw = kw && n > 0;
-        if kw && self.hash(elems[n - 1]).is_some_and(|h| h.is_empty()) {
+        let marked = !kw && self.marked_hashes && self.marked_splat(args, base);
+        if (kw || marked) && self.hash(elems[n - 1]).is_some_and(|h| h.is_empty()) {
             n -= 1;
             kw = false;
+        } else if marked {
+            return self.splat_marked(recv, arr, blk, top);
         }
         self.reserve(top + 1 + n)?;
         // Straight from the heap (no copy in a Vec): `reserve` does not collect.
@@ -5003,16 +5024,92 @@ impl<'p> Vm<'p> {
         Ok(Args { at: top, argc: n, blk, kw })
     }
 
-    /// `yield *a` into register `dst`: the elements of the Array `arr` are the arguments (an
+    /// `splat_args` of an Array whose last element is a marked Hash: a copy of it is the keywords.
+    #[cold]
+    #[inline(never)]
+    fn splat_marked(&mut self, recv: Value, arr: Value, blk: Blk, top: usize) -> Result<Args> {
+        let mut elems = self.array(arr).expect("a splat that is not an Array").to_vec();
+        let n = elems.len();
+        self.reserve(top + 1 + n)?;
+        // The arguments are roots while the copy is made.
+        self.ec.regs[top] = recv;
+        self.ec.regs[top + 1..top + 1 + n].copy_from_slice(&elems);
+        let outer = std::mem::replace(&mut self.ec.sp, top + 1 + n);
+        let h = self.keyword_hash(elems.pop().unwrap(), false);
+        self.ec.sp = outer;
+        self.ec.regs[top + n] = h;
+        Ok(Args { at: top, argc: n, blk, kw: true })
+    }
+
+    /// The last element of the splat `args` (`Insn::Send`), registers of the frame at `base`, is a
+    /// marked Hash.
+    #[cold]
+    #[inline(never)]
+    fn marked_splat(&self, args: &[bassan::Value], base: usize) -> bool {
+        self.array(self.ec.regs[base + args[args.len() - 1].index()]).and_then(|a| a.last()).is_some_and(|&v| self.is_marked(v))
+    }
+
+    /// `v` is a Hash that a `ruby2_keywords` method marked.
+    fn is_marked(&self, v: Value) -> bool { v.is_object() && self.hash(v).is_some_and(|h| h.keywords.0) }
+
+    /// A copy of the Hash `h` (rb_hash_dup), marked or not.
+    pub(crate) fn keyword_hash(&mut self, h: Value, mark: bool) -> Value {
+        let mut copy = self.hash(h).expect("not a Hash").clone();
+        copy.keywords.0 = mark;
+        self.marked_hashes |= mark;
+        self.new_external(self.real_class(self.class_of(h)), copy)
+    }
+
+    /// A function with `*rest` is entered with keywords, `last` of its arguments: marks them if the
+    /// function is a `ruby2_keywords` one.
+    #[cold]
+    #[inline(never)]
+    fn mark_keywords(&mut self, id: FuncId, last: Option<Value>) {
+        if let Some(h) = last
+            && self.r2k_funcs.contains(&id.0)
+            && self.hash(h).is_some()
+        {
+            self.hash_mut(h).keywords.0 = true;
+            self.marked_hashes = true;
+        }
+    }
+
+    /// `ruby2_keywords` of the function `id`: false (nothing done) if it takes keywords or no `*rest`.
+    pub(crate) fn set_ruby2_keywords(&mut self, id: FuncId) -> bool {
+        let code = self.code(id);
+        // (`**nil` is no parameter: marked, as CRuby, and still refuses keywords)
+        let nokey = code.kw && self.sigs.get(&id.0).is_some_and(|s| s.0.split(", ").any(|p| p == "**nil"));
+        if !code.rest || code.kw && !nokey || code.npost > 0 {
+            return false;
+        }
+        if self.r2k_funcs.insert(id.0)
+            && let Some((sig, _)) = self.sigs.get_mut(&id.0)
+        {
+            // (its `parameters` have a `**`)
+            let at = sig.find(", &").unwrap_or(sig.len());
+            sig.insert_str(at, ", **");
+        }
+        true
+    }
+
+    /// `yield *a` into register `dst`: the elements of an Array (`args`, as `Insn::Send`) are the arguments (an
     /// empty `**h` passes nothing).
     #[cold]
     #[inline(never)]
-    fn yield_splat(&mut self, arr: Value, kw: bool, blk: Blk, top: usize, dst: usize) -> Result<bool> {
-        let mut argv = self.array(arr).expect("a splat that is not an Array").to_vec();
+    fn yield_splat(&mut self, args: &[bassan::Value], base: usize, kw: bool, blk: Blk, top: usize, dst: usize) -> Result<bool> {
+        let at = base + args[0].index();
+        let mut argv = self.array(self.ec.regs[at]).expect("a splat that is not an Array").to_vec();
         let mut kw = kw && !argv.is_empty();
-        if kw && self.hash(*argv.last().unwrap()).is_some_and(|h| h.is_empty()) {
+        let marked = !kw && self.marked_hashes && self.marked_splat(args, base);
+        if (kw || marked) && self.hash(*argv.last().unwrap()).is_some_and(|h| h.is_empty()) {
             argv.pop();
             kw = false;
+        } else if marked {
+            let h = self.keyword_hash(*argv.last().unwrap(), false);
+            // (it may have collected: the elements again)
+            argv = self.array(self.ec.regs[at]).expect("a splat that is not an Array").to_vec();
+            *argv.last_mut().unwrap() = h;
+            kw = true;
         }
         self.yield_op(blk, &argv, kw, top, dst)
     }
@@ -6041,7 +6138,7 @@ impl<'p> Vm<'p> {
                 let s = self.sites[site as usize];
                 return self.op_super(s, s.args.get(pool), base, top, base + d as usize);
             }
-            Op::InvokeBlock(d, start, _, kw, true) => return self.yield_splat(reg!(pool[start as usize].0), kw, self.cur().blk, top, base + d as usize),
+            Op::InvokeBlock(d, start, len, kw, true) => return self.yield_splat(&pool[start as usize..(start + len) as usize], base, kw, self.cur().blk, top, base + d as usize),
             Op::InvokeBlock(d, start, len, kw, false) => {
                 let mut argv = std::mem::take(&mut self.scratch);
                 argv.clear();
