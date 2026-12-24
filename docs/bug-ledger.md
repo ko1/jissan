@@ -81,3 +81,6 @@ release build では、古い参照は黙って別のメモリを読む。だか
 | int-1（merge の前）: backquote の間は signal が効かない、signal での終了を `at_exit` の `exit` が消す | review（読む側） | 全部 | tests/run.rs `signals_in_backquotes`・`ends_by_signals` | 同上 |
 | int-1（merge の前）: loop と handler の両方で `$n += 1` をすると更新が失われる（200 回中 45〜78）。遅い `opt_*` の入口と、メソッドを呼ぶ前で割り込みを受けていた | review（本物の signal で壊す側） | 割り込みの stress（loop の頭の検査が先に受けるので、ほかの場所では起きなかった） | 受ける場所を CRuby の branch と return に合わせた（docs/interrupts.md 1 の表）。tests/rb `int_updates`、stress は受けうる全部の場所で起きる | 同上 |
 | int-1（merge の前）: 起動中（1〜10 ms）の TERM / HUP / USR1 が NoMethodError、signal の処理が利用者の `Hash#key` や `Array#each` を呼ぶ | review（本物の signal で壊す側） | 全部（起動の途中に送る試験が無かった） | prelude の間は待たせ、`trap`・`Process.kill`・例外を Rust で。tests/run.rs `signals_from_outside` に起動中の分 | 同上 |
+| int-1（merge の前）: signal が来ている間の `super` が、モジュールの何番目の出現かを見失う（SystemStackError） | review（読む側、2 回目） | 割り込みの stress（signal が来る頻度では、その瞬間に `super` が来なかった）、fuzzer | signal が 1 つも来ない stress（1000000007）で tests/rb 全部を通す段を関門に。`super_occurrence` | 同上 |
+| int-1（merge の前）: 例外や `throw` だけで戻る再帰が signal で止まらない | review（読む側、2 回目） | `signals_end_recursions` の最初の 22 形 | 同じ試験に 4 形 | 同上 |
+| int-1（merge の前）: `at_exit` の block の 1 つが例外を投げると残りの block が動かず、元の例外の報告も消える。`at_exit` の中の `$!` が nil（前からの誤り） | review の指摘から CRuby と比べて | 全部 | tests/error `int_at_exit_raises` ほか、tests/run.rs `ends_by_signals` | 同上 |

@@ -581,16 +581,51 @@ const PREDEFINED_GLOBALS: [&str; 31] = [
 pub(crate) const NO_CLASS: ClassId = ClassId(u32::MAX);
 
 /// An exception that nothing rescued: its class, message and backtrace ("file:line:in 'label'").
+#[derive(Default)]
 pub struct Uncaught {
     pub class: String,
     pub msg: String,
     pub backtrace: Vec<String>,
     /// Its cause, the cause's cause, ...
     pub causes: Vec<Uncaught>,
-    /// The status of an uncaught SystemExit: the process ends with it, nothing is printed.
+    /// The status of an uncaught SystemExit, or what an `at_exit` block made of it (None: 1).
     pub exit_status: Option<i32>,
     /// The signal of an uncaught SignalException: the process ends by it.
-    pub signal: Option<(i32, bool)>,
+    pub signal: Option<i32>,
+    /// It is printed.
+    pub reported: bool,
+}
+
+impl Uncaught {
+    /// It and its causes, as CRuby prints them; `file`: for one without a backtrace.
+    pub fn text(&self, file: &str) -> String { std::iter::once(self.one(file)).chain(self.causes.iter().map(|c| "\n".to_string() + &c.one(file))).collect() }
+
+    /// As CRuby prints it: the innermost frame with the message, then the callers, the middle of a
+    /// SystemStackError's long backtrace left out.
+    fn one(&self, file: &str) -> String {
+        let e = self;
+        let first = e.backtrace.first().map_or(file, |s| s.as_str());
+        let mut out = if e.msg.is_empty() {
+            format!("{first}: {}", if e.class == "RuntimeError" { "unhandled exception" } else { &e.class })
+        } else {
+            // CRuby puts "(Class)" after the first line of a multi-line message.
+            let (line1, more) = e.msg.split_once('\n').unwrap_or((&e.msg, ""));
+            let more = more.strip_suffix('\n').unwrap_or(more);
+            if more.is_empty() { format!("{first}: {line1} ({})", e.class) } else { format!("{first}: {line1} ({})\n{more}", e.class) }
+        };
+        let rest = e.backtrace.get(1..).unwrap_or(&[]);
+        let (head, tail) = if rest.len() > 12 && e.class == "SystemStackError" { (&rest[..8], &rest[rest.len() - 4..]) } else { (rest, &rest[..0]) };
+        for b in head {
+            out += &format!("\n\tfrom {b}");
+        }
+        if !tail.is_empty() {
+            out += &format!("\n\t ... {} levels...", rest.len() - 12);
+            for b in tail {
+                out += &format!("\n\tfrom {b}");
+            }
+        }
+        out
+    }
 }
 
 /// An execution context (CRuby's `rb_execution_context_t`): what a fiber has of its own, besides
@@ -1042,48 +1077,95 @@ impl<'p> Vm<'p> {
                 break;
             }
         }
-        // Read before the at_exit blocks: a collection there moves the exception object.
-        let mut status = self.system_exit_status(&r);
-        let mut causes = self.uncaught_causes(&r);
-        let mut signal = self.exit_signal(&r);
-        // (what ends by a signal does so whatever is raised after)
-        if let Err(e) = self.run_trap_exit() && signal.is_none() {
-            r = Err(e);
-            (status, causes, signal) = (self.system_exit_status(&r), self.uncaught_causes(&r), self.exit_signal(&r));
-        }
-        // at_exit blocks run before the uncaught error is reported (as CRuby); an error in one replaces `r`.
-        if self.globals.contains_key(&intern("$__at_exit")) {
-            if let Err(e) = self.send(Value::NIL, intern("__run_at_exit"), &[], 0) && signal.is_none() {
-                r = Err(e);
-                status = self.system_exit_status(&r);
-                causes = self.uncaught_causes(&r);
-                signal = self.exit_signal(&r);
-            }
-        }
+        let end = self.finish(r);
         self.out.flush().ok();
         crate::signal_os::disconnect();
         // No code suspended in a fiber outlives this borrow of the Vm (docs/unsafe.md 2.1).
         self.fibers.reset();
-        r.map_err(|e| {
-            let class = if e.jump.is_some() { "LocalJumpError".to_string() } else { self.classes[e.class.0 as usize].name.clone() };
-            let backtrace = e.backtrace.iter().map(|p| self.place_string(p)).collect();
-            Uncaught { class, msg: e.msg, backtrace, causes, exit_status: status, signal }
-        })
+        end
     }
 
-    /// The causes of an uncaught exception, each the cause of the one before.
-    fn uncaught_causes(&self, r: &std::result::Result<Value, Box<RubyError>>) -> Vec<Uncaught> {
-        let Err(e) = r else { return Vec::new() };
+    /// `trap("EXIT")` and the `at_exit` blocks, after the program ended with `r` (CRuby's rb_ec_cleanup).  What one
+    /// of them raises is the process's status, and reported at once (the trap's: at the end); the others run all the same.
+    /// What the program raised is reported at the end.
+    fn finish(&mut self, r: Result) -> std::result::Result<Value, Uncaught> {
+        let mut end = match r {
+            Ok(_) => None,
+            Err(e) => {
+                let u = self.uncaught(&e, Value::NIL);
+                self.ec.errinfo = self.exception_value(*e);
+                Some(u)
+            }
+        };
+        // `$!` for each block: what was raised last.
+        let last = self.push_root(self.ec.errinfo);
+        let (mut trap, mut late) = (true, None);
+        loop {
+            // (CRuby names what the program raised as the cause of what `trap("EXIT")` raises, not of an `at_exit` block's)
+            let named = std::mem::take(&mut trap);
+            let r = if named {
+                self.run_trap_exit()
+            } else {
+                let list = self.global(intern("$__at_exit"));
+                let Some(p) = (list != Value::NIL).then(|| self.heap.array_pop(list)).flatten() else { break };
+                self.call_proc(p, &[], 0).map(|_| ())
+            };
+            self.ec.errinfo = self.root(last);
+            let Err(e) = r else { continue };
+            let u = self.uncaught(&e, if named { Value::NIL } else { self.root(last) });
+            if u.reported {
+                let text = u.text(&self.script_name());
+                if named {
+                    late = Some(text);
+                } else {
+                    self.flush_out();
+                    eprintln!("{text}");
+                }
+            }
+            if !named {
+                self.ec.errinfo = self.exception_value(*e);
+                self.ec.roots[last] = self.ec.errinfo;
+            }
+            let end = end.get_or_insert_with(|| Uncaught { reported: false, ..Uncaught::default() });
+            if end.signal.is_none() {
+                end.signal = u.signal;
+            }
+            if u.signal.is_none() {
+                end.exit_status = Some(u.exit_status.unwrap_or(1));
+            }
+        }
+        self.pop_root();
+        if let Some(t) = late {
+            self.flush_out();
+            eprintln!("{t}");
+        }
+        end.map_or(Ok(Value::NIL), Err)
+    }
+
+    /// `but`: the exception that is not told of as a cause (nil: none).
+    fn uncaught(&self, e: &RubyError, but: Value) -> Uncaught {
+        let class = if e.jump.is_some() { "LocalJumpError".to_string() } else { self.classes[e.class.0 as usize].name.clone() };
+        let backtrace = e.backtrace.iter().map(|p| self.place_string(p)).collect();
+        let (exit_status, signal) = (self.system_exit_status(e), self.exit_signal(e));
+        let reported = exit_status.is_none() && signal.is_none_or(|s| s.1);
+        Uncaught { class, msg: e.msg.clone(), backtrace, causes: self.uncaught_causes(e, but), exit_status, signal: signal.map(|s| s.0), reported }
+    }
+
+    /// `$0` as the program was started.
+    fn script_name(&self) -> String { self.files.get(crate::compile::SCRIPT as usize).cloned().unwrap_or_default() }
+
+    /// The causes of an uncaught exception, each the cause of the one before, up to `but`.
+    fn uncaught_causes(&self, e: &RubyError, but: Value) -> Vec<Uncaught> {
         let cause = |v| self.get_ivar(v, crate::builtins::cause_sym());
         let mut seen: Vec<Value> = e.obj.into_iter().collect();
         let mut c = e.obj.map_or(e.cause, cause);
         let mut out = Vec::new();
         while let Some(d) = self.heap.external::<ExceptionData>(c) {
-            if seen.contains(&c) {
+            if seen.contains(&c) || c == but {
                 break;
             }
             let class = self.class_name(self.real_class(self.heap.class(c))).to_string();
-            out.push(Uncaught { class, msg: d.msg.clone(), backtrace: d.backtrace.iter().map(|p| self.place_string(p)).collect(), causes: Vec::new(), exit_status: None, signal: None });
+            out.push(Uncaught { class, msg: d.msg.clone(), backtrace: d.backtrace.iter().map(|p| self.place_string(p)).collect(), reported: true, ..Uncaught::default() });
             seen.push(c);
             c = cause(c);
         }
@@ -1091,8 +1173,7 @@ impl<'p> Vm<'p> {
     }
 
     /// The status of an uncaught SystemExit.
-    fn system_exit_status(&self, r: &std::result::Result<Value, Box<RubyError>>) -> Option<i32> {
-        let Err(e) = r else { return None };
+    fn system_exit_status(&self, e: &RubyError) -> Option<i32> {
         if e.jump.is_some() || self.classes[e.class.0 as usize].name != "SystemExit" {
             return None;
         }
@@ -2919,12 +3000,7 @@ impl<'p> Vm<'p> {
                 (m, skip) = self.find_super(r, self.cur().method(), self.super_skip())?;
             }
         }
-        let n = self.ec.frames.len();
-        let v = self.call_site(m, r, args, s.block, self.real_blk(self.cur()), base, top, dst, s.splat, s.kw);
-        if skip > 0 && v.is_ok() && self.ec.frames.len() > n && self.ec.frames[n].flags & IS_HOME != 0 {
-            self.ec.frames[n].flags |= skip << SUPER_SKIP_SHIFT;
-        }
-        v
+        self.call_site_flags(m, r, args, s.block, self.real_blk(self.cur()), base, top, dst, s.splat, s.kw, skip << SUPER_SKIP_SHIFT)
     }
 
     /// The home a `return` in the block running leaves: its method's or lambda's frame, None if that
@@ -4301,7 +4377,15 @@ impl<'p> Vm<'p> {
     /// pushed (true: `run` continues in it); anything else is called here.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    fn call_site(&mut self, m: Method, mut recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: bool, kw: bool) -> Result<bool> {
+    fn call_site(&mut self, m: Method, recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: bool, kw: bool) -> Result<bool> {
+        self.call_site_flags(m, recv, args, block, pass, base, top, dst, splat, kw, 0)
+    }
+
+    /// `call_site`; `flags`: more of the frame of the method, if it is one of the program's (they are there before it runs:
+    /// it may have run to its end when this returns, `run_pushed`).
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn call_site_flags(&mut self, m: Method, mut recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: bool, kw: bool, flags: u32) -> Result<bool> {
         let (blk, pushed) = match block {
             SiteBlock::Literal(func, env) => {
                 let fr = self.cur();
@@ -4342,7 +4426,7 @@ impl<'p> Vm<'p> {
         let a = a?;
         let (m, a) = self.through_send(m, a);
         if let Method::Func(id, owner, mid, cref) = m {
-            let r = self.enter_func(id, owner, mid, cref, a, dst as u32, if pushed { PUSHED } else { 0 });
+            let r = self.enter_func(id, owner, mid, cref, a, dst as u32, if pushed { PUSHED } else { 0 } | flags);
             if r.is_err() && pushed {
                 self.ec.blocks.truncate(blk as usize);
             }
@@ -4473,7 +4557,11 @@ impl<'p> Vm<'p> {
         let r = self.yield_block(a, &[tag]);
         self.ec.catches.truncate(depth);
         match r {
-            Err(e) if e.jump.is_some_and(|j| j.kind == JumpKind::Throw && j.tag == id) => Ok(e.jump.unwrap().value),
+            Err(e) if e.jump.is_some_and(|j| j.kind == JumpKind::Throw && j.tag == id) => {
+                let v = e.jump.unwrap().value;
+                // (a recursion may return by nothing but `throw`)
+                if crate::interrupt::pending() { self.check_ints_with(v) } else { Ok(v) }
+            }
             r => r,
         }
     }
@@ -4896,7 +4984,7 @@ impl<'p> Vm<'p> {
                 | Op::NewHash(..) | Op::ConcatArray(..) | Op::ToArray(..) | Op::ArrayElement(..) | Op::ArrayRest(..) | Op::ArrayPost(..)
                 | Op::NewRange(..) | Op::NewRangeExclusive(..) | Op::ConcatStrings(..) | Op::ToS(..) | Op::Intern(..)
                 | Op::GetClassVariable(..) | Op::SetClassVariable(..) | Op::Break(..) | Op::NonlocalReturn(..) | Op::Unreachable
-                | Op::Enter(..) | Op::LoopHead(..) | Op::CheckInts => {}
+                | Op::Enter(..) | Op::LoopHead(..) | Op::CheckInts(_) => {}
             }
             resume!(self.slow_op(&code, base, pc));
         }
@@ -5821,7 +5909,7 @@ impl<'p> Vm<'p> {
             Op::Raise(v) => return Err(self.error_from(reg!(v))),
             Op::Unreachable => unreachable!("{}: reached an unreachable op", code.name),
             Op::Enter(_) | Op::LoopHead(_) => return self.count_op(code, pc),
-            Op::CheckInts => return self.check_ints().map(|()| false),
+            Op::CheckInts(_) => return self.check_ints().map(|()| false),
             Op::Lit(..) | Op::Move(..) | Op::Jump(_) | Op::Branch(..) | Op::BranchNil(..) | Op::Return(_) | Op::Send(..) | Op::GetLocal(..) | Op::SetLocal(..) | Op::OuterEnv(_) | Op::ArgumentMissing(..) => {
                 unreachable!("{op:?} is done by run")
             }

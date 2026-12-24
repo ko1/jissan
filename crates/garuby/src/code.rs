@@ -179,7 +179,7 @@ pub enum Op {
     /// variant, last: two, or one elsewhere, cost mandelbrot +0.1 % or gcd +0.6 % (`run`'s code).
     OptSize(u32, u32, u32),
     /// `Insn::CheckInts` (docs/interrupts.md), but where the loop has an op that sees an interrupt itself (`drop_checks`).
-    CheckInts,
+    CheckInts(bool),
 }
 
 /// `Op::OptSize`'s bit for `opt_length` in the site operand (sites are below 2^24).
@@ -766,7 +766,7 @@ fn drop_checks(ops: &mut Vec<Op>, lines: &mut Vec<u32>, handlers: &mut Vec<Handl
         }
         true
     };
-    let drop: Vec<usize> = (0..ops.len()).filter(|&i| matches!(ops[i], Op::CheckInts) && seen_by_others(ops, handlers, i)).collect();
+    let drop: Vec<usize> = (0..ops.len()).filter(|&i| matches!(ops[i], Op::CheckInts(true)) && seen_by_others(ops, handlers, i)).collect();
     if drop.is_empty() {
         return;
     }
@@ -1631,7 +1631,7 @@ fn op_of(inst: &Insn, tables: &mut Tables, imm: Option<i32>) -> Op {
         Insn::GetClassVariable(d, name) => Op::GetClassVariable(d.0, name),
         Insn::SetClassVariable(name, v) => Op::SetClassVariable(name, v.0),
         Insn::Break(v) => Op::Break(v.0),
-        Insn::CheckInts => Op::CheckInts,
+        Insn::CheckInts(l) => Op::CheckInts(l),
         Insn::NonlocalReturn(v) => Op::NonlocalReturn(v.0),
         Insn::Raise(v) => Op::Raise(v.0),
     }
@@ -1708,7 +1708,7 @@ impl fmt::Display for Code {
                 Op::GetClassVariable(d, name) => write!(f, "v{d} = get_class_variable :{}", name.name())?,
                 Op::SetClassVariable(name, v) => write!(f, "set_class_variable :{}, v{v}", name.name())?,
                 Op::Break(v) => write!(f, "break v{v}")?,
-                Op::CheckInts => f.write_str("check_ints")?,
+                Op::CheckInts(_) => f.write_str("check_ints")?,
                 Op::NonlocalReturn(v) => write!(f, "nonlocal_return v{v}")?,
                 Op::Raise(v) => write!(f, "raise v{v}")?,
                 Op::Move(d, s) => write!(f, "v{d} = move v{s}")?,

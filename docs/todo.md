@@ -212,7 +212,6 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P3][S]` 要旨: Rust から block の機械語を呼ぶたびの割り込みの費用（blocks `--jit` の命令数 +3.6 %、int-1 2026-12-24）。機械語の呼び出しの上限を 2 語に書いている（真の値と、signal が 0 にする値。docs/interrupts.md 2）。案: 組み込みの反復の間は上限を書いたままにして最後に戻す（途中で抜ける道の全部で戻す必要がある）、上限が同じなら書かない。
 - [ ] `[P2][S]` 要旨: `while true; puts "x"; end` を `| head -1` につなぐと終わらない（書き込みの EPIPE を捨てている。expected: Errno::EPIPE で終わる。review 12-24、前から）。
 - [ ] `[P3][S]` 要旨: backtrace に `<internal:…>` の行と `Kernel#__sleep` などの内部の名前が見える（review 12-24、前から）。
-- [ ] `[P3][S]` 要旨: `at_exit` の block の中の `$!` が nil（`exit 7` のとき expected: SystemExit。int-1 2026-12-24、前からの違い）。
 - [ ] `[P3][M]` 要旨: ベンチを増やす: 例外を投げるもの、`rescue` / `ensure`、メソッド探索、文字列。最適化を決めるときの偏りを減らす（旧 L496）。
 - [ ] `[P3][S]` 要旨: LTO の効果を時間で裏取りする（命令数では 6〜14 % 減、`ideas/measuring/garuby-release-lto.md`）（旧 L500）。
 

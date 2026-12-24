@@ -132,6 +132,9 @@ fn set_mask(new: &[u64; 16]) -> [u64; 16] {
 /// The thread takes no signals (`on`), or all.  A thread starts as the one that made it.
 pub fn block(on: bool) { set_mask(&if on { [!FAULTS; 16] } else { [0; 16] }); }
 
+/// `block`, the signals of faults too: for a thread that only waits.
+pub fn block_all() { set_mask(&[!0; 16]); }
+
 /// Err: errno.
 pub fn send(pid: i32, signo: i32) -> Result<(), i32> {
     // S5: two integers.

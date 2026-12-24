@@ -220,7 +220,7 @@ impl Lower<'_> {
         }
         let op = self.code.ops[self.map.inst_pc[inst as usize] as usize].get().unfused();
         // (the `Poll` before it is the check)
-        if matches!(op, crate::code::Op::CheckInts) {
+        if matches!(op, crate::code::Op::CheckInts(_)) {
             return Ok(());
         }
         self.interp_call(b, inst, uses, steps(op))?;

@@ -773,6 +773,9 @@ fn argv() {
 /// collection may come at any check, and no output changes.
 #[test]
 fn ruby_programs_under_interrupt_stress() {
+    // (no signal ever comes: every place asks all the same, and goes its slow way)
+    run_programs(&[("GARUBY_INT_STRESS", "1000000007")]);
+    run_programs(&[JIT[0], JIT[1], ("GARUBY_INT_STRESS", "1000000007")]);
     run_programs(&[("GARUBY_INT_STRESS", "1")]);
     run_programs(&[JIT[0], JIT[1], ("GARUBY_INT_STRESS", "1"), ("GARUBY_JIT_CHECK", "1")]);
     run_programs(&[JIT[0], ("GARUBY_JIT_THRESHOLD", "3"), ("GARUBY_INT_STRESS", "3"), ("GARUBY_JIT_CHECK", "1")]);
@@ -851,6 +854,11 @@ fn ends_by_signals() {
         ("at_exit { exit 3 }; raise SignalException, 'TERM'", "", None, Some(15)),
         ("trap(:EXIT) { raise 'x' }; Process.kill(:TERM, $$)", "", None, Some(15)),
         ("at_exit { raise SignalException, 'TERM' }; exit 2", "", None, Some(15)),
+        ("at_exit { puts 1 }; at_exit { raise 'y' }; at_exit { raise 'z' }; exit 4", "1\n", Some(1), None),
+        ("at_exit { exit 3 }; raise 'x'", "", Some(3), None),
+        ("at_exit { exit 3 }; at_exit { raise 'y' }", "", Some(3), None),
+        ("at_exit { raise 'y' }; at_exit { exit 3 }", "", Some(1), None),
+        ("at_exit { p $! }; at_exit { raise 'y' }; raise 'x'", "#<RuntimeError: x>\n", Some(1), None),
         ("trap('PIPE', 'DEFAULT'); Process.kill(:PIPE, $$); puts :on", "on\n", Some(0), None),
         ("trap('PIPE', 'SYSTEM_DEFAULT'); Process.kill(:PIPE, $$); puts :no", "", None, Some(13)),
         ("Process.kill(:SEGV, $$); puts :no", "", None, Some(11)),
@@ -872,6 +880,10 @@ fn ends_by_signals() {
 fn signals_end_recursions() {
     use std::os::unix::process::ExitStatusExt;
     let ways = [
+        (r#"raise_only"#, r##"def q(n); if n>0; begin; q(n-1); rescue; end; begin; q(n-1); rescue; end; end; raise "x"; end; q(60)"##),
+        (r#"throw_only"#, r##"def q(n); if n>0; catch(:a){q(n-1)}; catch(:a){q(n-1)}; end; throw :a; end; q(60)"##),
+        (r#"raise_nocmp"#, r##"def q(l); if l; begin; q(l[0]); rescue; end; begin; q(l[0]); rescue; end; end; raise "x"; end; l=nil; 60.times{l=[l]}; q(l)"##),
+        (r#"raise_nocmp_ensure"#, r##"def q(l); if l; begin; q(l[0]); rescue; end; begin; q(l[0]); rescue; end; end; raise "x"; ensure; l; end; l=nil; 60.times{l=[l]}; q(l)"##),
         (r#"send"#, r##"def r(n); n<2 ? n : send(:r,n-1)+send(:r,n-2); end; r(60)"##),
         (r#"send1"#, r##"def r(n); if n then send(:r,n.nil? ? nil : n); end; end; def q(n)= n==0 ? 0 : (send(:q,n-1);send(:q,n-1)); q(60)"##),
         (r#"__send__"#, r##"def q(n)= n==0 ? 0 : (__send__(:q,n-1);__send__(:q,n-1)); q(60)"##),
@@ -921,7 +933,7 @@ fn signals_end_recursions() {
 /// A signal while a backquote waits for its command: the handler runs at once, not at the command's end.
 #[test]
 fn signals_in_backquotes() {
-    let src = "t = Process.clock_gettime(Process::CLOCK_MONOTONIC); $d = nil\ntrap(:USR1) { $d ||= Process.clock_gettime(Process::CLOCK_MONOTONIC) - t }\nx = `(sleep 0.3; kill -USR1 #{$$}; sleep 3; echo out)`\np x, $d < 2.5, $?.success?\ntrap(:USR1) { raise 'x' }\nbegin; `(sleep 0.3; kill -USR1 #{$$}; sleep 3)`; rescue => e; p e.message; end\ntrap(:CHLD, 'IGNORE'); p `echo a`, $?.success?";
+    let src = "t = Process.clock_gettime(Process::CLOCK_MONOTONIC); $d = nil\ntrap(:USR1) { $d ||= Process.clock_gettime(Process::CLOCK_MONOTONIC) - t }\nx = `(sleep 0.3; kill -USR1 #{$$}; sleep 3; echo out)`\np x, $d < 2.5, $?.success?\ntrap(:USR1) { raise 'x' }\nbegin; `(sleep 0.3; kill -USR1 #{$$}; sleep 3)`; rescue => e; p e.message; end\ntrap(:CHLD, 'IGNORE'); p `echo a`, $?.nil?";
     for env in [&[][..], JIT] {
         let (out, err, ok) = garuby_env(&["-e", src], env);
         assert_eq!((out.as_str(), ok), ("\"out\\n\"\ntrue\ntrue\n\"x\"\n\"a\\n\"\ntrue\n", true), "{err}");

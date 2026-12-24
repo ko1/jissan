@@ -7,6 +7,7 @@
 - [x] `[P2][S]` 要旨: 割り込みの検査を入れたら何 % 遅くなるかを測る小さい実験（lead 2026-12-24、user と話した）。いま garuby は検査をしない。YJIT / ZJIT は loop の戻りなどで毎回している（README「Speed」の注）。loop の戻りに検査を 1 つ入れて、11 本をベンチごとに前後で比べる。呼び出しの側は、深さの検査の上限（`Ctx::jit_limit`）を書き換えて引っ掛ける案で、検査を増やさずに済む。掛かったら side exit でインタプリタに降り、`trap` などはインタプリタが実行する。結果は下の「Thread を入れるか」の材料にもなる。
   - 結果: インタプリタの loop と呼び出しは +0、block を Rust から呼ぶたびに 2〜3 命令。機械語は loop の 1 周 2 命令。方式ごとの表は `~/ruby/src/trials/2026-12-24-garuby-interrupt-check/`。
 - [x] `Signal.trap` / `trap`・`Process.kill`・`Interrupt` / `SignalException` での終わり方・引数なしの `sleep`。
+- [x] `at_exit` の block の中の `$!`（`exit 7` のとき actual nil / expected SystemExit）、1 つが例外を投げた後の残りの block と、元の例外の報告。
 - [x] message が空の、捕まえない例外の表示: `raise ArgumentError, ""` #=> `x.rb:1:in '<main>':  (ArgumentError)` (expected: `x.rb:1:in '<main>': ArgumentError`)。tests/error/int_empty_message.rb。
 
 ## 2026-12-24 sem-4（Array の集合演算の eql?、遅延読み込みの method、小さい直し、照合先 CRuby master）

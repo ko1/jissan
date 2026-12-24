@@ -188,8 +188,7 @@ impl Vm<'_> {
 
     /// The signal that an uncaught exception ends the process with.
     /// With it: is the exception reported?  (All but a plain SignalException, as CRuby's exiting_split.)
-    pub(super) fn exit_signal(&self, r: &std::result::Result<Value, Box<RubyError>>) -> Option<(i32, bool)> {
-        let Err(e) = r else { return None };
+    pub(super) fn exit_signal(&self, e: &RubyError) -> Option<(i32, bool)> {
         let class = const_class(self, ClassId::OBJECT, "SignalException").filter(|_| self.ext_loaded)?;
         if e.jump.is_some() || !self.subclass_of(e.class, class) {
             return None;

@@ -113,6 +113,7 @@ pub fn set_jit_limit(words: &Words, to: usize) -> usize {
 pub fn put_jit_limit(words: &Words, to: usize) {
     words.limit.store(to, Relaxed);
     words.jit_limit.store(to, Relaxed);
+    compiler_fence(SeqCst);
 }
 
 pub fn jit_limit(words: &Words) -> usize { words.limit.load(Relaxed) }

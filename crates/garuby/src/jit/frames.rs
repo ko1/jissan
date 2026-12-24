@@ -67,7 +67,7 @@ impl Vm<'_> {
                 read(a);
                 None
             }
-            Op::DefineMethod(..) | Op::SetMethodAlias(..) | Op::Jump(_) | Op::Unreachable | Op::Enter(_) | Op::LoopHead(_) | Op::CheckInts => None,
+            Op::DefineMethod(..) | Op::SetMethodAlias(..) | Op::Jump(_) | Op::Unreachable | Op::Enter(_) | Op::LoopHead(_) | Op::CheckInts(_) => None,
             op => unreachable!("{op:?} is fused"),
         }
     }

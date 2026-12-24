@@ -408,7 +408,9 @@ pub enum Insn {
     /// Raises an exception object (or a new instance of an exception class).
     Raise(Value),
     /// At the start of every loop's turn: a signal that came is dealt with here (docs/interrupts.md).
-    CheckInts,
+    /// (true: only for its loop, and not needed where an op of every turn looks itself; false: at the end of a
+    /// `rescue`, whose exceptions may be all that a recursion ever returns by)
+    CheckInts(bool),
 }
 
 use Insn::*;
@@ -431,7 +433,7 @@ impl Inst for Insn {
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
             NewString(d, _) | ConcatStrings(d, ..) | ToS(d, _) | Intern(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
             NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | ArrayPost(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
-            Aset { .. } | DefineMethod { .. } | DefineSingletonMethod { .. } | SetMethodAlias(..) | UndefMethod(_) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) | SetClassVariable(..) | CheckInts => None,
+            Aset { .. } | DefineMethod { .. } | DefineSingletonMethod { .. } | SetMethodAlias(..) | UndefMethod(_) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) | SetClassVariable(..) | CheckInts(_) => None,
         }
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
@@ -442,7 +444,7 @@ impl Inst for Insn {
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
             NewString(d, _) | ConcatStrings(d, ..) | ToS(d, _) | Intern(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
             NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | ArrayPost(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
-            Aset { .. } | DefineMethod { .. } | DefineSingletonMethod { .. } | SetMethodAlias(..) | UndefMethod(_) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) | SetClassVariable(..) | CheckInts => None,
+            Aset { .. } | DefineMethod { .. } | DefineSingletonMethod { .. } | SetMethodAlias(..) | UndefMethod(_) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) | SetClassVariable(..) | CheckInts(_) => None,
         }
     }
     fn operands(&self, f: &mut dyn FnMut(Value)) {
@@ -486,7 +488,7 @@ impl Inst for Insn {
             Not { recv: v, .. } | BlockGiven { recv: v, .. } | Size { recv: v, .. } | Defined { recv: v, .. } | DefineSingletonMethod { obj: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) | UndefMethod(v) => f(v),
             Break(v) | NonlocalReturn(v) | ArgumentMissing(_, v) | ToS(_, v) | Intern(_, v) | SetInstanceVariable(_, v) | SetClassVariable(_, v) => f(v),
             SplatArray(_, v) | ToArray(_, v) | ArrayElement(_, v, _) | ArrayRest(_, v, ..) | ArrayPost(_, v, ..) => f(v),
-            Lit(..) | DefineMethod { .. } | SetMethodAlias(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | Super { .. } | OuterEnv(_) | BlockProc(_) | CheckInts => {}
+            Lit(..) | DefineMethod { .. } | SetMethodAlias(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | Super { .. } | OuterEnv(_) | BlockProc(_) | CheckInts(_) => {}
             NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | GetClassVariable(..) | NewArray(..) | NewHash(..) => {}
         }
     }
@@ -571,7 +573,7 @@ impl Inst for Insn {
             GetGlobal(d, name) => write!(f, "{d} = get_global :{}", name.name()),
             SetGlobal(name, v) => write!(f, "set_global :{}, {v}", name.name()),
             Raise(v) => write!(f, "raise {v}"),
-            CheckInts => write!(f, "check_ints"),
+            CheckInts(_) => write!(f, "check_ints"),
         }
     }
 }

@@ -325,7 +325,9 @@ fn xsh(vm: &mut Vm, a: Args) -> Result {
     };
     let s = vm.new_string(out);
     vm.push_root(s);
-    let r = vm.new_array(vec![s, Value::fixnum(pid as i64).unwrap(), Value::fixnum(raw as i64).unwrap()]);
+    // (`$?` is nil then, as CRuby has no status to get)
+    let raw = if was == Ok(Action::Ignore) { Value::NIL } else { Value::fixnum(raw as i64).unwrap() };
+    let r = vm.new_array(vec![s, Value::fixnum(pid as i64).unwrap(), raw]);
     vm.pop_root();
     Ok(r)
 }
