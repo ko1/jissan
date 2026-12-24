@@ -474,6 +474,7 @@ fn kernel(vm: &mut Vm) {
         let all = a.argc == 2 && vm.arg(&a, 1).truthy();
         if vm.lookup_entry(vm.class_of(vm.recv(&a)), name).is_none() {
             vm.load_ext_for(name, a.top())?;
+            vm.load_stubbed(vm.recv(&a), name, a.top())?;
         }
         if vm.lookup_entry(vm.class_of(vm.recv(&a)), name).is_some_and(|(_, vis, _)| all || vis == Visibility::Public) {
             return Ok(Value::TRUE);
@@ -839,6 +840,17 @@ fn classes(vm: &mut Vm) {
     };
     vm.def(module, "to_s", 0, to_s);
     vm.def(module, "inspect", 0, to_s);
+    // `attr :a, true` (deprecated) is attr_accessor, `attr :a, false` attr_reader.
+    vm.def(module, "attr", -1, |vm, mut a| {
+        let writer = a.argc == 2 && matches!(vm.arg(&a, 1).kind(), Kind::True | Kind::False);
+        if !writer {
+            return attr(vm, &a, true, false);
+        }
+        vm.warn_deprecated("optional boolean argument is obsoleted".into(), a.top())?;
+        let both = vm.arg(&a, 1).truthy();
+        a.argc = 1;
+        attr(vm, &a, true, both)
+    });
     vm.def(module, "attr_reader", -1, |vm, a| attr(vm, &a, true, false));
     vm.def(module, "attr_writer", -1, |vm, a| attr(vm, &a, false, true));
     vm.def(module, "attr_accessor", -1, |vm, a| attr(vm, &a, true, true));
@@ -1251,6 +1263,11 @@ fn visibility_result(vm: &mut Vm, a: &Args) -> Value {
 /// caller's class body; with names, of those methods.
 fn visibility(vm: &mut Vm, a: &Args, vis: Visibility) -> Result {
     let Kind::Class(c) = vm.recv(a).kind() else { unreachable!() };
+    visibility_in(vm, a, c, vis)
+}
+
+/// `visibility` of the class `c` (also main's `public` / `private`: of Object).
+pub(crate) fn visibility_in(vm: &mut Vm, a: &Args, c: ClassId, vis: Visibility) -> Result {
     if a.argc == 0 {
         vm.set_default_visibility(vm.caller_home(), DefaultVisibility::Of(vis));
         return Ok(Value::NIL);

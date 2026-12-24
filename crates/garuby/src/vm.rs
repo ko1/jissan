@@ -2302,6 +2302,19 @@ impl<'p> Vm<'p> {
         Ok(())
     }
 
+    /// The methods of an IO, of File, Dir, Time or Encoding are not made until a call of one
+    /// (the builtin `method_missing` of the class): makes them, for `method` and `respond_to?`.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn load_stubbed(&mut self, v: Value, mid: Sym, top: usize) -> Result<()> {
+        let mm = intern("method_missing");
+        match self.lookup_entry(self.class_of(v), mm) {
+            // (the implicit conversions are asked of any object)
+            Some((Method::Builtin(..), _, owner)) if owner != ClassId::BASIC_OBJECT && !mid.name().starts_with("to_") => self.send(v, mm, &[Value::symbol(intern("object_id"))], top).map(|_| ()),
+            _ => Ok(()),
+        }
+    }
+
     /// A listing (`instance_methods`, `methods`, `singleton_methods`...): loads ext.rb on the first call,
     /// since it defines methods of many classes (a name set check per class would not be cheaper).
     #[cold]
