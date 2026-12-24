@@ -467,6 +467,69 @@ fn buf_methods_under_stress() {
     }
 }
 
+/// `new_string_filled`, `new_string_part`, `string_append` (to itself too) and `repeat_front`
+/// against a `Vec`, for lengths around the short copies, the words and a large block.
+#[test]
+fn string_copies() {
+    let lens: &[usize] = &[0, 1, 2, 3, 4, 7, 8, 9, 16, 17, 40, LARGE_BYTES - 1, LARGE_BYTES];
+    let text = |n: usize, c: u8| (0..n).map(|i| c + (i % 23) as u8).collect::<Vec<u8>>();
+    for &b in BACKINGS {
+        let mut m = Mini::new(cfg(b, 0));
+        m.roots = vec![Value::NIL; 3];
+        for &n in lens {
+            for &k in lens.iter().filter(|&&k| !cfg!(miri) || n < 100 || k < 100) {
+                let (x, y) = (text(n, b'a'), text(k, b'A'));
+                m.gc_point(Heap::string_bytes(n));
+                m.roots[0] = m.heap.new_string(ClassId::STRING, &x);
+                m.gc_point(Heap::string_bytes(k));
+                m.roots[1] = m.heap.new_string(ClassId::STRING, &y);
+                m.gc_point(Heap::string_bytes(n + k + 1));
+                let (r, s) = (m.roots[0], m.roots[1]);
+                let t = m.heap.new_string_filled(ClassId(60), n + k + 1, |f| {
+                    f.string(r);
+                    f.bytes(b"-");
+                    f.string(s);
+                });
+                m.roots[2] = t;
+                let mut want = [&x[..], b"-", &y].concat();
+                assert_eq!((m.heap.string(t), m.heap.class(t)), (Some(&want[..]), ClassId(60)));
+                m.gc_point(Heap::string_bytes(n));
+                let part = m.heap.new_string_part(ClassId::STRING, m.roots[2], 1, n + 1);
+                assert_eq!(m.heap.string(part), Some(&want[1..n + 1]));
+                m.heap.string_append(m.roots[2], m.roots[1]);
+                want.extend_from_slice(&y);
+                m.heap.string_append(m.roots[2], m.roots[2]);
+                want.extend_from_within(..);
+                m.heap.with_string(m.roots[2], |b| b.repeat_front(n));
+                want.extend_from_within(..n);
+                m.collect();
+                assert_eq!(m.heap.string(m.roots[2]), Some(&want[..]));
+                assert_eq!((m.heap.string(m.roots[0]), m.heap.string(m.roots[1])), (Some(&x[..]), Some(&y[..])));
+            }
+        }
+        // Too few and too many bytes, a range past the end, what is no String.
+        let s = m.heap.new_string(ClassId::STRING, b"abc");
+        let a = m.heap.new_array(ClassId::ARRAY, &[]);
+        let fails = |m: &mut Mini, f: &mut dyn FnMut(&mut Heap)| assert!(catch_unwind(AssertUnwindSafe(|| f(&mut m.heap))).is_err());
+        fails(&mut m, &mut |h| _ = h.new_string_filled(ClassId::STRING, 4, |f| f.string(s)));
+        fails(&mut m, &mut |h| _ = h.new_string_filled(ClassId::STRING, 2, |f| f.string(s)));
+        fails(&mut m, &mut |h| _ = h.new_string_filled(ClassId::STRING, 2, |f| f.bytes(b"abc")));
+        fails(&mut m, &mut |h| _ = h.new_string_filled(ClassId::STRING, 0, |f| f.string(a)));
+        fails(&mut m, &mut |h| _ = h.new_string_part(ClassId::STRING, s, 1, 4));
+        fails(&mut m, &mut |h| h.string_append(s, a));
+        fails(&mut m, &mut |h| h.string_append(a, s));
+        fails(&mut m, &mut |h| h.with_string(s, |b| b.repeat_front(4)));
+        // Lengths whose bytes wrap: no small block for them.
+        for n in [usize::MAX, usize::MAX - 7, usize::MAX - 8, 1 << 63] {
+            fails(&mut m, &mut |h| _ = h.new_string_filled(ClassId::STRING, n, |f| f.string(s)));
+            fails(&mut m, &mut |h| _ = h.new_string_with_capacity(ClassId::STRING, n));
+            fails(&mut m, &mut |h| _ = h.new_array_with_capacity(ClassId::ARRAY, n / 8 + 1));
+            fails(&mut m, &mut |h| h.with_string(s, |b| b.resize(n, 0)));
+        }
+        assert_eq!(m.heap.string(s), Some(&b"abc"[..]));
+    }
+}
+
 /// Growth inside `with_array` is not a GC point: what the closure pushes is current when it
 /// returns, and the elements are traced from the new block (a large one too).
 #[test]

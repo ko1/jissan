@@ -535,72 +535,6 @@ fn kernel(vm: &mut Vm) {
     // For the mutators written in Ruby: raises FrozenError (with the receiver) before they do anything.
     vm.def_private(kernel, "__check_frozen", 0, |vm, a| vm.recv_mut(&a));
     vm.def_private(kernel, "initialize_copy", 1, |vm, a| Ok(vm.recv(&a)));
-    // `__copy0` installs the singleton class before late.rb calls initialize_clone.
-    fn dup_with(vm: &mut Vm, a: Args, hook: Option<Sym>) -> Result {
-        let r = vm.recv(&a);
-        if !r.is_object() {
-            return if let Kind::Class(c) = r.kind() { dup_class(vm, c, hook.is_some(), a.top()) } else { Ok(r) };
-        }
-        let class = vm.real_class(vm.heap.class(r));
-        // What a constructor is handed is a root of its allocation; `r` is read again after it.
-        let copy = match vm.heap.kind(r) {
-            HeapKind::Plain => vm.new_object(class),
-            HeapKind::Array => {
-                let elements = vm.array(r).unwrap().to_vec();
-                vm.new_array_of(class, elements)
-            }
-            HeapKind::Hash => {
-                let hash = vm.hash(r).unwrap().clone();
-                vm.new_external(class, hash)
-            }
-            HeapKind::String => {
-                let s = vm.heap.string(r).unwrap().to_vec();
-                vm.new_string_of(class, s)
-            }
-            HeapKind::Range => {
-                let (b, e, x) = vm.heap.range(r).unwrap();
-                vm.new_range(class, b, e, x)
-            }
-            HeapKind::Float | HeapKind::Bignum => return Ok(r),
-            HeapKind::Exception => {
-                let d = vm.heap.external::<ExceptionData>(r).unwrap();
-                let d = ExceptionData { msg: d.msg.clone(), backtrace: d.backtrace.clone(), jump: None };
-                vm.new_exception(class, d, &[])
-            }
-            HeapKind::Proc => {
-                let d = *vm.heap.proc(r).unwrap();
-                let p = vm.new_proc(d);
-                vm.heap.set_class(p, class);
-                p
-            }
-            // The same environment: a new local of one (`local_variable_set`, eval) is a new layer of its own.
-            HeapKind::Binding => {
-                let d = *vm.heap.binding(r).unwrap();
-                vm.new_binding(class, d)
-            }
-            _ => return err(ClassId::TYPE_ERROR, format!("can't dup {}", vm.class_name(class))),
-        };
-        vm.heap.copy_slots(vm.recv(&a), copy);
-        let copy = match hook {
-            Some(h) => {
-                vm.push_root(copy);
-                let r = vm.send(copy, h, &[vm.recv(&a)], a.top());
-                let copy = vm.pop_root();
-                r?;
-                copy
-            }
-            None => {
-                let from = vm.heap.class(vm.recv(&a));
-                if vm.classes[from.0 as usize].is_singleton {
-                    let to = vm.singleton_class(copy)?;
-                    copy_class_contents(vm, from, to);
-                    copy_metaclasses(vm, from, to)?;
-                }
-                copy
-            }
-        };
-        Ok(copy)
-    }
     vm.def(kernel, "dup", 0, |vm, a| dup_with(vm, a, Some(crate::insn::INITIALIZE_DUP)));
     vm.def_private(kernel, "__copy0", 0, |vm, a| dup_with(vm, a, None));
     vm.def_private(kernel, "initialize_dup", 1, |vm, a| {
@@ -1375,6 +1309,9 @@ fn integer(vm: &mut Vm) {
             return err(ClassId::ARGUMENT_ERROR, format!("invalid radix {base}"));
         }
         let n = vm.recv(&a);
+        if base == 10 && n.is_fixnum() {
+            return Ok(vm.new_decimal(n.as_fixnum()));
+        }
         let text = if n.is_fixnum() { radix(n.as_fixnum(), base as u32) } else { crate::bignum::to_s(vm, n, base as u32) };
         Ok(vm.new_string(text.into_bytes()))
     };
@@ -1456,6 +1393,75 @@ fn integer(vm: &mut Vm) {
     vm.def(int, "downto", 1, |vm, a| count(vm, &a, -1));
 }
 
+/// `Kernel#dup` with the hook `initialize_dup`; `__copy0` (None) installs the singleton class before late.rb calls initialize_clone.
+fn dup_with(vm: &mut Vm, a: Args, hook: Option<Sym>) -> Result {
+    let r = vm.recv(&a);
+    if !r.is_object() {
+        return if let Kind::Class(c) = r.kind() { dup_class(vm, c, hook.is_some(), a.top()) } else { Ok(r) };
+    }
+    let class = vm.real_class(vm.heap.class(r));
+    // What a constructor is handed is a root of its allocation; `r` is read again after it.
+    let copy = match vm.heap.kind(r) {
+        HeapKind::Plain => vm.new_object(class),
+        HeapKind::Array => {
+            let elements = vm.array(r).unwrap().to_vec();
+            vm.new_array_of(class, elements)
+        }
+        HeapKind::Hash => {
+            let hash = vm.hash(r).unwrap().clone();
+            vm.new_external(class, hash)
+        }
+        HeapKind::String => {
+            let n = vm.heap.string(r).unwrap().len();
+            vm.new_string_part(class, r, 0, n)
+        }
+        HeapKind::Range => {
+            let (b, e, x) = vm.heap.range(r).unwrap();
+            vm.new_range(class, b, e, x)
+        }
+        HeapKind::Float | HeapKind::Bignum => return Ok(r),
+        HeapKind::Exception => {
+            let d = vm.heap.external::<ExceptionData>(r).unwrap();
+            let d = ExceptionData { msg: d.msg.clone(), backtrace: d.backtrace.clone(), jump: None };
+            vm.new_exception(class, d, &[])
+        }
+        HeapKind::Proc => {
+            let d = *vm.heap.proc(r).unwrap();
+            let p = vm.new_proc(d);
+            vm.heap.set_class(p, class);
+            p
+        }
+        // The same environment: a new local of one (`local_variable_set`, eval) is a new layer of its own.
+        HeapKind::Binding => {
+            let d = *vm.heap.binding(r).unwrap();
+            vm.new_binding(class, d)
+        }
+        _ => return err(ClassId::TYPE_ERROR, format!("can't dup {}", vm.class_name(class))),
+    };
+    vm.heap.copy_slots(vm.recv(&a), copy);
+    let copy = match hook {
+        // The builtins change nothing more: they are not called.
+        Some(_) if vm.copies_plainly(class) => copy,
+        Some(h) => {
+            vm.push_root(copy);
+            let r = vm.send(copy, h, &[vm.recv(&a)], a.top());
+            let copy = vm.pop_root();
+            r?;
+            copy
+        }
+        None => {
+            let from = vm.heap.class(vm.recv(&a));
+            if vm.classes[from.0 as usize].is_singleton {
+                let to = vm.singleton_class(copy)?;
+                copy_class_contents(vm, from, to);
+                copy_metaclasses(vm, from, to)?;
+            }
+            copy
+        }
+    };
+    Ok(copy)
+}
+
 fn string(vm: &mut Vm) {
     let string = ClassId::STRING;
     vm.def(string, "initialize", -1, |vm, a| {
@@ -1466,6 +1472,23 @@ fn string(vm: &mut Vm) {
             vm.with_string(s, |bytes| bytes.set(b));
         }
         Ok(Value::NIL)
+    });
+    // One of the class itself without instance variables: no hook (rb_str_dup_m).
+    vm.def(string, "dup", 0, |vm, a| {
+        let r = vm.recv(&a);
+        if vm.heap.class(r) == ClassId::STRING && !vm.heap.has_side(r) {
+            let n = vm.string_bytes(r).unwrap().len();
+            return Ok(vm.new_string_part(ClassId::STRING, r, 0, n));
+        }
+        dup_with(vm, a, Some(crate::insn::INITIALIZE_DUP))
+    });
+    // (the bytes of the other, as `replace`)
+    vm.def_private(string, "initialize_copy", 1, |vm, a| {
+        vm.recv_mut(&a)?;
+        let b = str_bytes_at(vm, &a, 0)?;
+        let r = vm.recv_mut(&a)?;
+        vm.with_string(r, |bytes| bytes.set(b));
+        Ok(r)
     });
     let itself: Builtin = |vm, a| Ok(vm.recv(&a));
     vm.def(string, "to_s", 0, itself);
@@ -1613,6 +1636,9 @@ fn string(vm: &mut Vm) {
         } else if a.argc == 1 && let Some((b, e, excl)) = vm.heap.range(a0) {
             let s = if b == Value::NIL { 0 } else { fix(b)? };
             let s = if s < 0 { s + n } else { s };
+            if s < 0 {
+                return Ok(Value::NIL);
+            }
             let e = if e == Value::NIL { n } else { let e = fix(e)?; let e = if e < 0 { e + n } else { e }; if excl { e } else { e + 1 } };
             (s, (e - s).max(0))
         } else if a.argc == 1 {
@@ -1630,14 +1656,24 @@ fn string(vm: &mut Vm) {
             return Ok(Value::NIL);
         }
         let end = (start + len).min(n);
-        let piece = vm.string_bytes(vm.recv(&a)).unwrap()[start as usize..end as usize].to_vec();
-        Ok(vm.new_string(piece))
+        Ok(vm.new_string_part(ClassId::STRING, vm.recv(&a), start as usize, end as usize))
     });
     vm.def(string, "empty?", 0, |vm, a| Ok(Value::bool(vm.string_bytes(vm.recv(&a)).unwrap().is_empty())));
-    let eq: Builtin = |vm, a| Ok(Value::bool(vm.string_bytes(vm.arg(&a, 0)).is_some_and(|o| o == vm.string_bytes(vm.recv(&a)).unwrap())));
+    fn eql(vm: &mut Vm, a: Args) -> Result {
+        Ok(Value::bool(vm.string_bytes(vm.arg(&a, 0)).is_some_and(|o| o == vm.string_bytes(vm.recv(&a)).unwrap())))
+    }
+    // What is no String but has `to_str` is asked `==` itself (rb_str_equal).
+    let eq: Builtin = |vm, a| {
+        let x = vm.arg(&a, 0);
+        if vm.string_bytes(x).is_none() && vm.responds_to(x, intern("to_str"), a.top())? {
+            let v = vm.send(vm.arg(&a, 0), BinaryOp::Eq.sym(), &[vm.recv(&a)], a.top())?;
+            return Ok(Value::bool(v.truthy()));
+        }
+        eql(vm, a)
+    };
     vm.def(string, "==", 1, eq);
     vm.def(string, "===", 1, eq);
-    vm.def(string, "eql?", 1, eq);
+    vm.def(string, "eql?", 1, eql);
     vm.def(string, "<=>", 1, |vm, a| {
         let mut other = vm.arg(&a, 0);
         if vm.string_bytes(other).is_none() && vm.lookup(vm.class_of(other), intern("to_str")).is_some() {
@@ -1647,10 +1683,8 @@ fn string(vm: &mut Vm) {
         Ok(Value::fixnum(vm.string_bytes(vm.recv(&a)).unwrap().cmp(o) as i64).unwrap())
     });
     vm.def(string, "+", 1, |vm, a| {
-        let o = str_at(vm, &a, 0)?;
-        let mut b = vm.string_bytes(vm.recv(&a)).unwrap().to_vec();
-        b.extend_from_slice(o.as_bytes());
-        Ok(vm.new_string(b))
+        let o = str_value_at(vm, &a, 0)?;
+        Ok(vm.new_string_sum(vm.recv(&a), o))
     });
     vm.def(string, "*", 1, |vm, a| {
         let n = num2long(vm, &a, 0)?;
@@ -1665,8 +1699,17 @@ fn string(vm: &mut Vm) {
         if len * n > crate::array::MAX_ALLOC_ELEMS {
             return err(ClassId::ARGUMENT_ERROR, "string size too big");
         }
-        let b = vm.string_bytes(vm.recv(&a)).unwrap().repeat(n as usize);
-        Ok(vm.new_string(b))
+        let total = (len * n) as usize;
+        let s = vm.new_string_with_capacity(total);
+        if total > 0 {
+            vm.heap.string_append(s, vm.recv(&a));
+            vm.with_string(s, |b| {
+                while b.len() < total {
+                    b.repeat_front(b.len().min(total - b.len()));
+                }
+            });
+        }
+        Ok(s)
     });
     // The pieces of `<<` / `concat`: a String, or an Integer codepoint.  Each piece is appended after all are read
     // (`s.concat(s, s)` appends the original twice).
@@ -1685,12 +1728,18 @@ fn string(vm: &mut Vm) {
         if vm.bignum_of(x).is_some() {
             return err(ClassId::RANGE_ERROR, "bignum out of char range");
         }
-        Ok(str_at(vm, a, i)?.into_bytes())
+        str_bytes_at(vm, a, i)
     }
     vm.def(string, "<<", 1, |vm, a| {
-        vm.recv_mut(&a)?;
+        let r = vm.recv_mut(&a)?;
+        let x = vm.arg(&a, 0);
+        if vm.string_bytes(x).is_some() {
+            vm.heap.string_append(r, x);
+            return Ok(r);
+        }
         let o = concat_piece(vm, &a, 0)?;
-        let s = vm.recv(&a);
+        // (a `to_str` may have frozen it)
+        let s = vm.recv_mut(&a)?;
         vm.with_string(s, |bytes| bytes.extend_from_slice(&o));
         Ok(s)
     });
@@ -1700,7 +1749,7 @@ fn string(vm: &mut Vm) {
         for i in 0..a.argc {
             all.extend(concat_piece(vm, &a, i)?);
         }
-        let s = vm.recv(&a);
+        let s = vm.recv_mut(&a)?;
         vm.with_string(s, |bytes| bytes.extend_from_slice(&all));
         Ok(s)
     });
@@ -1715,7 +1764,7 @@ fn string(vm: &mut Vm) {
         if vm.is_frozen(s) == frozen {
             return Ok(s);
         }
-        let c = vm.new_string(vm.string_bytes(s).unwrap().to_vec());
+        let c = vm.new_string_part(ClassId::STRING, s, 0, vm.string_bytes(s).unwrap().len());
         if frozen {
             vm.freeze(c);
         }
@@ -1743,9 +1792,8 @@ fn string(vm: &mut Vm) {
     }
     vm.def(string, "reverse", 0, |vm, a| map(vm, &a, |s| s.chars().rev().collect()));
     vm.def(string, "include?", 1, |vm, a| {
-        let o = str_at(vm, &a, 0)?;
-        let s = vm.string_bytes(vm.recv(&a)).unwrap();
-        Ok(Value::bool(o.is_empty() || s.windows(o.len()).any(|w| w == o.as_bytes())))
+        let o = str_value_at(vm, &a, 0)?;
+        Ok(Value::bool(contains_bytes(vm.string_bytes(vm.recv(&a)).unwrap(), vm.string_bytes(o).unwrap())))
     });
     vm.def(string, "start_with?", -1, |vm, a| {
         for i in 0..a.argc {
@@ -1808,36 +1856,74 @@ fn string_aref(vm: &mut Vm, a: Args) -> Result {
         let cap = if a.argc == 2 { vm.arg(&a, 1) } else { Value::fixnum(0).unwrap() };
         return vm.send(m, intern("[]"), &[cap], a.top());
     }
-    let text = String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap()).into_owned();
-    let n = text.chars().count() as i64;
+    // A `to_int` may run Ruby, which may change the receiver: the length is taken after it, but
+    // for a Range (rb_range_beg_len is given it), whose characters are cut to what is there then.
+    let len = |vm: &Vm| char_len(vm.string_bytes(vm.recv(&a)).unwrap()) as i64;
+    let from_end = |k: i64, n: i64| if k < 0 { k + n } else { k };
     // The characters [start, start + len), or None (nil).
     let span: Option<(i64, i64)> = if a.argc == 2 {
-        let (start, len) = (num2long(vm, &a, 0)?, num2long(vm, &a, 1)?);
-        let start = if start < 0 { start + n } else { start };
-        (len >= 0 && (0..=n).contains(&start)).then(|| (start, len.min(n - start)))
+        let (start, k) = (num2long(vm, &a, 0)?, num2long(vm, &a, 1)?);
+        let n = len(vm);
+        let start = from_end(start, n);
+        (k >= 0 && (0..=n).contains(&start)).then(|| (start, k.min(n - start)))
     } else if let Some((b, _, excl)) = vm.heap.range(i) {
+        let n = len(vm);
         // to_int may run Ruby (and GC): the ends are read from the Range again after each
         let start = if b == Value::NIL { 0 } else if vm.is_integer(b) { int(vm, b)? } else { int_at_value(vm, b, a.top())? };
         let Some((_, e, _)) = vm.heap.range(vm.arg(&a, 0)) else { unreachable!() };
-        let start = if start < 0 { start + n } else { start };
-        let end = if e == Value::NIL { n } else if vm.is_integer(e) { int(vm, e)? } else { int_at_value(vm, e, a.top())? };
-        let end = if e == Value::NIL { end } else { (if end < 0 { end + n } else { end }).saturating_add((!excl) as i64) };
-        (0..=n).contains(&start).then(|| (start, (end.min(n) - start).max(0)))
-    } else if vm.string_bytes(i).is_some() {
-        let o = str_at(vm, &a, 0)?;
-        return Ok(if text.contains(o.as_str()) { vm.new_string(o.into_bytes()) } else { Value::NIL });
-    } else if i.is_fixnum() {
-        let k = if i.as_fixnum() < 0 { i.as_fixnum() + n } else { i.as_fixnum() };
-        (0..n).contains(&k).then_some((k, 1))
+        let end = if e == Value::NIL { None } else if vm.is_integer(e) { Some(int(vm, e)?) } else { Some(int_at_value(vm, e, a.top())?) };
+        let start = from_end(start, n);
+        let end = end.map_or(n, |e| from_end(e, n).saturating_add((!excl) as i64));
+        let now = len(vm);
+        (0..=n.min(now)).contains(&start).then(|| (start, (end.min(n).min(now) - start).max(0)))
+    } else if let Some(o) = vm.string_bytes(i) {
+        if !contains_bytes(vm.string_bytes(vm.recv(&a)).unwrap(), o) {
+            return Ok(Value::NIL);
+        }
+        let k = o.len();
+        return Ok(vm.new_string_part(ClassId::STRING, i, 0, k));
     } else {
-        let k = num2long(vm, &a, 0)?;
-        let k = if k < 0 { k + n } else { k };
+        let k = if i.is_fixnum() { i.as_fixnum() } else { num2long(vm, &a, 0)? };
+        let n = len(vm);
+        let k = from_end(k, n);
         (0..n).contains(&k).then_some((k, 1))
     };
-    match span {
-        Some((s, l)) => Ok(vm.new_string(text.chars().skip(s as usize).take(l as usize).collect::<String>().into_bytes())),
-        None => Ok(Value::NIL),
+    let Some((start, k)) = span else { return Ok(Value::NIL) };
+    let r = vm.recv(&a);
+    let (from, to) = char_span(vm.string_bytes(r).unwrap(), start as usize, k as usize);
+    Ok(vm.new_string_part(ClassId::STRING, r, from, to))
+}
+
+/// Is `o` in `s`?  Never if `o` is not UTF-8 (CRuby's rb_strseq_index).
+fn contains_bytes(s: &[u8], o: &[u8]) -> bool {
+    match (std::str::from_utf8(s), std::str::from_utf8(o)) {
+        (Ok(s), Ok(o)) => s.contains(o),
+        (_, Ok(o)) => o.is_empty() || s.windows(o.len()).any(|w| w == o.as_bytes()),
+        _ => false,
     }
+}
+
+/// Where in the bytes `b` the characters `start..start + n` are, as `char_len` counts them.
+fn char_span(b: &[u8], start: usize, n: usize) -> (usize, usize) {
+    if b.is_ascii() {
+        return (start, start + n);
+    }
+    if let Ok(s) = std::str::from_utf8(b) {
+        let mut offs = s.char_indices().map(|(i, _)| i);
+        let from = offs.nth(start).unwrap_or(b.len());
+        return (from, if n == 0 { from } else { offs.nth(n - 1).unwrap_or(b.len()) });
+    }
+    // The offset of each character: a byte of an invalid sequence is one.
+    let mut at = 0;
+    let mut offs = b.utf8_chunks().flat_map(|c| {
+        let (valid, invalid) = (c.valid(), c.invalid().len());
+        let from = at;
+        at += valid.len() + invalid;
+        valid.char_indices().map(move |(i, _)| from + i).chain((0..invalid).map(move |i| from + valid.len() + i))
+    });
+    let from = offs.nth(start).unwrap_or(b.len());
+    let to = if n == 0 { from } else { offs.nth(n - 1).unwrap_or(b.len()) };
+    (from, to)
 }
 
 /// String#ljust / rjust / center: pad on the left, the right or both to `width` characters.
@@ -4607,9 +4693,15 @@ pub(crate) fn str_at(vm: &mut Vm, a: &Args, i: usize) -> Result<String> {
 
 /// The bytes of argument `i`, a String or what has `to_str` (a TypeError otherwise).
 pub(crate) fn str_bytes_at(vm: &mut Vm, a: &Args, i: usize) -> Result<Vec<u8>> {
-    gc_point!(vm);
-    let x = if vm.string_bytes(vm.arg(a, i)).is_some() { vm.arg(a, i) } else { implicit(vm, a, i, "to_str", "String")? };
+    let x = str_value_at(vm, a, i)?;
     Ok(vm.string_bytes(x).unwrap().to_vec())
+}
+
+/// Argument `i`, a String, or what its `to_str` gives (a TypeError otherwise).  In no root.
+fn str_value_at(vm: &mut Vm, a: &Args, i: usize) -> Result {
+    gc_point!(vm);
+    let x = vm.arg(a, i);
+    if vm.string_bytes(x).is_some() { Ok(x) } else { implicit(vm, a, i, "to_str", "String") }
 }
 
 pub(crate) fn check_string_arg(vm: &mut Vm, a: &Args, i: usize) -> Result<Option<Value>> {
@@ -5173,4 +5265,12 @@ pub(crate) fn hash_rec_leave(vm: &Vm, outermost: bool) -> bool {
 /// The characters of a UTF-8 String (`String#size`): a byte of a broken sequence is one, as
 /// CRuby's rb_enc_strlen.
 #[inline]
-pub(crate) fn char_len(b: &[u8]) -> usize { if b.is_ascii() { b.len() } else { b.utf8_chunks().map(|c| c.valid().chars().count() + c.invalid().len()).sum() } }
+pub(crate) fn char_len(b: &[u8]) -> usize {
+    if b.is_ascii() {
+        return b.len();
+    }
+    match std::str::from_utf8(b) {
+        Ok(s) => s.chars().count(),
+        Err(_) => b.utf8_chunks().map(|c| c.valid().chars().count() + c.invalid().len()).sum(),
+    }
+}

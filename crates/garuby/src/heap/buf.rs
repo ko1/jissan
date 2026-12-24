@@ -218,6 +218,15 @@ impl<'h, T: Elem> Buf<'h, T> {
         self.set_len(n + s.len());
     }
 
+    /// The first `n` elements again at the end.
+    pub fn repeat_front(&mut self, n: usize) {
+        let len = self.count();
+        assert!(n <= len, "the first {n} of a buffer of {len}");
+        self.room(len + n);
+        slice_mut::<T>(self.ptr(), len + n).copy_within(..n, len);
+        self.set_len(len + n);
+    }
+
     pub fn resize(&mut self, n: usize, x: T) {
         let old = self.count();
         if n > old {

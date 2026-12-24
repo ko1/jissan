@@ -1,6 +1,6 @@
 # JIT の最適化と、行う層
 
-garuby の JIT（`--jit`）がしている最適化を、どの層で行うかで分けた一覧と、これからの候補。2026-12-24 09 時 JST の状態（「済み」は master ea1eb91、「合流前」は実装して測り終えたが master に入っていないもの）。同じ内容のページ: https://claude.ai/artifact/ND8jKCmq7sEQsaE1MXgZV1 。元のデータと生成する script は `~/ruby/src/trials/2026-12-22-garuby-jit-teams/opt-layers/`（`ruby gen.rb <この文書のパス>`）。状態が変わったら、そちらを直して作り直す。
+garuby の JIT（`--jit`）がしている最適化を、どの層で行うかで分けた一覧と、これからの候補。2026-12-24 19 時 JST の状態（「済み」は master ce1fe7c、「合流前」は実装して測り終えたが master に入っていないもの）。同じ内容のページ: https://claude.ai/artifact/ND8jKCmq7sEQsaE1MXgZV1 。元のデータと生成する script は `~/ruby/src/trials/2026-12-22-garuby-jit-teams/opt-layers/`（`ruby gen.rb <この文書のパス>`）。状態が変わったら、そちらを直して作り直す。
 
 しくみの詳しい説明は docs/jit.md（5 章が「できたもの」の記録）、KASSAN の pass は docs/jit-opt.md、インライン化は docs/jit-inline.md。
 
@@ -58,6 +58,7 @@ Ruby のソースからバイトコードを作る段。インタプリタにも
 | ループをまたぐ Float | ループを回る変数も箱に入れない。整数との混合も扱う | mandelbrot 0.63G → 0.24G | 済み |
 | メソッドのインライン化 | 再帰しない小さいメソッドを呼び出し元に埋め込む。検査が外れたら、本来のフレームを作り直す | Optcarrot 13.17G → 12.29G | 済み |
 | ブロックのインライン化 | `yield` するメソッドと `times`・`each`・`map` を、渡したブロックごと呼び出し元に埋め込む | yield 0.75G → 0.31G、blocks 1.41G → 0.71G | 済み |
+| 形の検査の使い回し | 同じオブジェクトの形の検査を最初の 1 回にする。形を変えうる操作の後だけ、確かめ直す | Optcarrot の定常 1 フレーム 38.3M → 32.2M | 済み |
 
 ### TOSSAN へ変換する（`jit/lower.rs`・`lower/`）
 
@@ -94,6 +95,7 @@ Ruby を知らない段。レジスタの割り当てと命令の並べ方を決
 | 1 語のフレーム記録 | 呼び出しごとの記録を 8 項目から 1 語の書き込みにする | fib 1 呼び出し 60 → 46 命令 | 済み |
 | 組み込みからのブロックも機械語で | `each` などが呼ぶブロックを、インタプリタに戻さず実行する | Optcarrot 62.40G → 32.22G（命令ごとの専用の関数と合わせて） | 済み |
 | 新しいヒープ | 参照をアドレスにし、割り当てを位置を進めるだけにする | alloc_small 19.37G → 11.56G、binary_trees 7.39G → 5.11G | 済み |
+| 文字列をじかに作る | `+`・`<<`・`dup`・式展開が、途中の領域を作らず、新しい文字列へ直接書く | alloc_small 9.15G → 4.07G | 済み |
 | 外れたら作り直す | 検査に何度も外れた機械語を捨て、見た型で作り直す |  | 済み |
 
 ## これからの候補と展望
@@ -107,7 +109,7 @@ Ruby を知らない段。レジスタの割り当てと命令の並べ方を決
 | メソッドのインライン化を広げる（inlining） | KASSAN の pass | 再帰しない小さいメソッドの分は済み。次は再帰の 1 段、呼び出しを含むメソッド。fib と tak は機械語の約 75 % が呼び出しの手続きで、これを消せるのはインライン化だけ。 | Optcarrot（済んだ分で −6.7 %）。再帰まで広げれば fib 約 −35 %（1 段の見込み） | フレームを元へ戻すしくみ（実装済み） |
 | ブロックのインライン化を広げる（block inlining） | KASSAN の pass | `yield`・`times`・`each`・`map` の分は済み。次は、埋め込んだブロックの中に呼び出しが残る形と、`inject`・`step`・`each_with_index`。 | blocks の残りの大半（`inject`）、Optcarrot の `main_loop` | 埋め込んだ本体の中で GC が起きてよい形にする |
 | 外の変数をレジスタへ（environment scalar replacement） | KASSAN の pass | ブロックが使う外側の変数は、いまはヒープに置く。ブロックを埋め込めばヒープに置く理由が無くなり、CPU のレジスタに戻せる。 | yield、blocks、Optcarrot | ブロックのインライン化（済み） |
-| 形の検査と読み込みの使い回し（load / store forwarding） | KASSAN の pass | 同じオブジェクトの変数を続けて読むとき、形の検査を 1 回にし、読んだ値も使い回す。 | nbody、Optcarrot | 読み書きの機械語化（済み）を、後ろの命令が頼れる検査に変える |
+| 読み込みの使い回し（load / store forwarding） | KASSAN の pass | 形の検査を 1 回にするのは済み。次は、同じオブジェクトから続けて読んだ値も使い回す。 | nbody、Optcarrot | 形の検査の使い回し（済み） |
 | オブジェクトの割り当て除去（escape analysis、allocation sinking） | KASSAN の pass | 外へ出ていかないオブジェクトや一時配列を作らず、検査が外れたときにだけ作る。動的な言語では「外れたときに作る」形が現実的。 | alloc_small、Optcarrot。木を作って残す binary_trees には効きにくい | インライン化 |
 | 何種類かのクラスを直接さばく（polymorphic inline cache） | KASSAN を組み立てる | 同じ場所に 2〜4 種類のクラスが来るとき、短い比較の列で振り分ける。 | Optcarrot。ほかのベンチの呼び出しは 1 種類 | クラスの分布の記録（あり） |
 | 残った検査と nil 埋めの整理 | TOSSAN へ変換する・実行時 | 呼び出し前の重複した検査、定数の引き算の無駄、使わないレジスタの nil 埋めを消す。 | fib 各 −5 %、tak −3 % と −6.5 %（見込み） | 型の伝播（済み） |

@@ -3694,29 +3694,7 @@ impl<'p> Vm<'p> {
                 self.enter_func(id, owner, mid, cref, a, 0, ENTRY)?;
                 self.run()
             }
-            Method::Builtin(f, arity, owner, mid) => {
-                self.push_frame(Frame { func: NO_FUNC, base: a.at as u32, pc: 0, dst: 0, blk: a.blk, own: NO_BLOCK, cref: 0, flags: BUILTIN, method: (owner, mid), home: 0 })?;
-                // Its receiver and arguments are roots while it runs.
-                let outer = std::mem::replace(&mut self.ec.sp, a.top());
-                let r = if arity >= 0 { Self::check_arity(a.argc, arity as u32, arity as u32).and_then(|()| f(self, a)) } else { f(self, a) };
-                self.ec.sp = outer;
-                // A checking build: what a builtin returns is current (a value kept across a GC
-                // point would be caught only where it is followed, or as "a stale root").
-                if let Ok(v) = r && !self.heap.is_current(v) {
-                    panic!("{} returned a stale reference {:#x}", self.method_label(owner, mid), v.raw());
-                }
-                let r = match r {
-                    // The backtrace from where it was raised: here, unless it is `raise` or the
-                    // default `method_missing` (CRuby pops its frame), which are not in it.
-                    Err(mut e) if e.jump.is_none() && e.backtrace.is_empty() => {
-                        self.fill_backtrace(&mut e, mid == self.raise_sym || mid == self.missing_sym);
-                        Err(e)
-                    }
-                    r => r,
-                };
-                self.ec.frames.pop();
-                r
-            }
+            Method::Builtin(f, arity, owner, mid) => self.invoke_builtin(f, arity, owner, mid, a),
             Method::AttrReader(name) => {
                 Self::check_arity(a.argc, 0, 0)?;
                 Ok(self.get_ivar(self.ec.regs[a.at], name))
@@ -3731,6 +3709,32 @@ impl<'p> Vm<'p> {
             Method::Missing(mid, why) => self.invoke_missing(mid, why, a),
             Method::Undef | Method::ZSuper => unreachable!("a call of an entry that is not a method"),
         }
+    }
+
+    /// `invoke` of `Method::Builtin`.
+    #[inline(always)]
+    fn invoke_builtin(&mut self, f: Builtin, arity: i32, owner: ClassId, mid: Sym, a: Args) -> Result {
+        self.push_frame(Frame { func: NO_FUNC, base: a.at as u32, pc: 0, dst: 0, blk: a.blk, own: NO_BLOCK, cref: 0, flags: BUILTIN, method: (owner, mid), home: 0 })?;
+        // Its receiver and arguments are roots while it runs.
+        let outer = std::mem::replace(&mut self.ec.sp, a.top());
+        let r = if arity >= 0 { Self::check_arity(a.argc, arity as u32, arity as u32).and_then(|()| f(self, a)) } else { f(self, a) };
+        self.ec.sp = outer;
+        // A checking build: what a builtin returns is current (a value kept across a GC
+        // point would be caught only where it is followed, or as "a stale root").
+        if let Ok(v) = r && !self.heap.is_current(v) {
+            panic!("{} returned a stale reference {:#x}", self.method_label(owner, mid), v.raw());
+        }
+        let r = match r {
+            // The backtrace from where it was raised: here, unless it is `raise` or the
+            // default `method_missing` (CRuby pops its frame), which are not in it.
+            Err(mut e) if e.jump.is_none() && e.backtrace.is_empty() => {
+                self.fill_backtrace(&mut e, mid == self.raise_sym || mid == self.missing_sym);
+                Err(e)
+            }
+            r => r,
+        };
+        self.ec.frames.pop();
+        r
     }
 
     /// `invoke` of `Method::Proc`: its Proc as a lambda with the receiver as self, given the
@@ -4400,6 +4404,25 @@ impl<'p> Vm<'p> {
         let method = self.lookup(class, name);
         self.send_cache[i] = SendCache { serial: self.serial, class, name, method };
         method
+    }
+
+    /// Are `initialize_dup` and `initialize_copy` of `class` the builtins (Kernel's change nothing,
+    /// String's sets the bytes that a copy has)?
+    #[inline]
+    pub(crate) fn copies_plainly(&mut self, class: ClassId) -> bool {
+        use crate::insn::{INITIALIZE_COPY, INITIALIZE_DUP};
+        let own = |h: Sym, m: Option<Method>| matches!(m, Some(Method::Builtin(_, _, ClassId::KERNEL | ClassId::STRING, m)) if m == h);
+        own(INITIALIZE_DUP, self.send_lookup(class, INITIALIZE_DUP)) && own(INITIALIZE_COPY, self.send_lookup(class, INITIALIZE_COPY))
+    }
+
+    /// Does `x` respond to the public method `mid` (rb_respond_to)?  Calls a `respond_to?` of the program's.
+    pub(crate) fn responds_to(&mut self, x: Value, mid: Sym, top: usize) -> Result<bool> {
+        let (class, ask) = (self.class_of(x), intern("respond_to?"));
+        match self.send_lookup(class, ask) {
+            Some(Method::Builtin(..)) if self.send_lookup(class, mid).is_none() => Ok(false),
+            Some(_) => Ok(self.send(x, ask, &[Value::symbol(mid)], top)?.truthy()),
+            None => Ok(self.send_lookup(class, mid).is_some()),
+        }
     }
 
     /// Is `m` the builtin `send` / `__send__`?
@@ -5294,6 +5317,8 @@ impl<'p> Vm<'p> {
             Op::InvokeBlock(.., false) => self.invoke_block_op(code, base, top, pc),
             Op::Enter(n) if n >= crate::code::ENTER_JIT => self.enter_jit((n - crate::code::ENTER_JIT) as usize),
             Op::Enter(_) => self.count_op(code, pc),
+            Op::ConcatStrings(..) => self.concat_strings(code, base, top, pc),
+            Op::ToS(..) => self.op_to_s(code, base, top, pc),
             _ => self.other_op(code, base, top, pc),
         }
     }
@@ -5346,7 +5371,96 @@ impl<'p> Vm<'p> {
         self.other_op(code, base, top, pc)
     }
 
-    /// `opt_ltlt` on an Array (the builtin's push); the others go to `opt_send`.  Not in `run`:
+    /// `r << x` of two Strings (`x` of any class of Strings), if `r` is no subclass's nor
+    /// frozen and `String#<<` is the builtin.  Not a GC point.
+    #[inline(always)]
+    pub(crate) fn append_string(&mut self, r: Value, x: Value) -> bool {
+        let done = self.heap.class(r) == ClassId::STRING
+            && self.redefined[BinaryOp::Ltlt as usize] & STRING_FLAG == 0
+            && !crate::shape::is_frozen(self.heap.shape(r))
+            && self.heap.string(x).is_some();
+        if done {
+            self.heap.string_append(r, x);
+        }
+        done
+    }
+
+    /// `opt_plus`, `opt_eq` and `opt_neq` of two Strings, the receiver of the class String
+    /// itself, whose builtin is not redefined; the others go to `opt_send`.
+    #[inline(never)]
+    fn opt_str(&mut self, op: Op, base: usize, top: usize) -> Result<bool> {
+        let (Op::OptPlus(d, a, b, site) | Op::OptEq(d, a, b, site) | Op::OptNeq(d, a, b, site)) = op else { unreachable!("no String case") };
+        let (r, x) = (self.ec.regs[base + a as usize], self.ec.regs[base + b as usize]);
+        let bop = op.binary_op().expect("a binary op");
+        if r.is_object()
+            && self.heap.class(r) == ClassId::STRING
+            && self.redefined[bop as usize] & STRING_FLAG == 0
+            && let (Some(s), Some(t)) = (self.heap.string(r), self.heap.string(x))
+        {
+            let v = match bop {
+                BinaryOp::Plus => self.new_string_sum(r, x),
+                BinaryOp::Eq => Value::bool(s == t),
+                _ => Value::bool(s != t),
+            };
+            if self.jit.opts.on {
+                self.jit_saw_other(site.get());
+            }
+            self.ec.regs[base + d as usize] = v;
+            return Ok(false);
+        }
+        self.opt_send(op, base, top)
+    }
+
+    /// `concat_strings`: the literals of the template `t` between the Strings in the registers
+    /// `pool[start..][..len]`.  Not in `other_op`, as `op_to_s`: they use few of its registers.
+    #[inline(never)]
+    fn concat_strings(&mut self, code: &Code, base: usize, _top: usize, pc: usize) -> Result<bool> {
+        let Op::ConcatStrings(d, start, len, t) = code.ops[pc - 1].get() else { unreachable!("not concat_strings") };
+        let parts = &code.pool[start as usize..][..len.get() as usize];
+        let mut lits = self.strings[t as usize];
+        // The template is a length (4 bytes) and the bytes before, between and after the parts.
+        let mut n = lits.len() - 4 * (parts.len() + 1);
+        for a in parts {
+            n += self.heap.string(self.ec.regs[base + a.index()]).expect("a part of an interpolation that is not a String").len();
+        }
+        // The parts are read after the collection, if there is one: they are in registers.
+        if self.heap.due(Heap::string_bytes(n)) {
+            self.collect(ClassId::STRING, &mut ());
+        }
+        let regs = &self.ec.regs;
+        let s = self.heap.new_string_filled(ClassId::STRING, n, |f| {
+            for a in parts {
+                let (n, rest) = lits.split_first_chunk::<4>().expect("a template");
+                let (l, rest) = rest.split_at(u32::from_le_bytes(*n) as usize);
+                f.bytes(l);
+                f.string(regs[base + a.index()]);
+                lits = rest;
+            }
+            f.bytes(&lits[4..]);
+        });
+        self.ec.regs[base + d as usize] = s;
+        Ok(false)
+    }
+
+    /// `to_s`: a part of an interpolation as a String.
+    #[inline(never)]
+    fn op_to_s(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
+        let Op::ToS(d, v) = code.ops[pc - 1].get() else { unreachable!("not to_s") };
+        let x = self.ec.regs[base + v as usize];
+        let s = if self.string_bytes(x).is_some() {
+            x
+        } else if let Some(s) = self.to_s_fast(x) {
+            s
+        } else {
+            self.set_pc(pc);
+            let s = self.send(x, crate::insn::TO_S, &[], top)?;
+            if self.string_bytes(s).is_some() { s } else { self.new_string(self.any_to_s(self.ec.regs[base + v as usize]).into_bytes()) }
+        };
+        self.ec.regs[base + d as usize] = s;
+        Ok(false)
+    }
+
+    /// `opt_ltlt` on an Array (the builtin's push) and on a String; the others go to `opt_send`.  Not in `run`:
     /// a push may call the allocator.  Not through `other_op`: its prologue and dispatch cost a
     /// push about 100 instructions (Optcarrot ~14M a run).
     #[inline(never)]
@@ -5357,6 +5471,10 @@ impl<'p> Vm<'p> {
             let x = self.ec.regs[base + b as usize];
             if self.heap.class(r) == ClassId::ARRAY && !crate::shape::is_frozen(self.heap.shape(r)) {
                 self.heap.array_push(r, x);
+                self.ec.regs[base + d as usize] = r;
+                return Ok(false);
+            }
+            if self.append_string(r, x) {
                 self.ec.regs[base + d as usize] = r;
                 return Ok(false);
             }
@@ -5388,7 +5506,13 @@ impl<'p> Vm<'p> {
         let (d, v) = match op {
             // A flonum receiver, or a flonum to a Fixnum: `opt_float` first.  A fused op's `Branch` is the next op.
             Op::OptPlus(_, a, b, _) | Op::OptMinus(_, a, b, _) | Op::OptMult(_, a, b, _) | Op::OptDiv(_, a, b, _) | Op::OptLt(_, a, b, _) | Op::OptLe(_, a, b, _) | Op::OptGt(_, a, b, _) | Op::OptGe(_, a, b, _) => {
-                return if reg!(a).is_flonum() || reg!(a).is_fixnum() && reg!(b).is_flonum() { self.opt_float(op, base, top) } else { self.opt_send(op, base, top) };
+                return if reg!(a).is_flonum() || reg!(a).is_fixnum() && reg!(b).is_flonum() {
+                    self.opt_float(op, base, top)
+                } else if let Op::OptPlus(..) = op {
+                    self.opt_str(op, base, top)
+                } else {
+                    self.opt_send(op, base, top)
+                };
             }
             Op::OptLtBranch(_, a, b, _) | Op::OptLeBranch(_, a, b, _) | Op::OptGtBranch(_, a, b, _) | Op::OptGeBranch(_, a, b, _) => {
                 return if reg!(a).is_flonum() || reg!(a).is_fixnum() && reg!(b).is_flonum() { self.opt_float(op.unfused(), base, top) } else { self.opt_send(op.unfused(), base, top) };
@@ -5400,8 +5524,10 @@ impl<'p> Vm<'p> {
                 return if reg!(a).is_flonum() { self.opt_float(op.unfused(), base, top) } else { self.opt_send(op.unfused(), base, top) };
             }
             // `==` and `!=` have no Float case: the test of the operands here would cost every other `==` 18 instructions.
-            Op::OptEq(..) | Op::OptNeq(..) | Op::OptEqImm(..) | Op::OptNeqImm(..) | Op::OptAndImm(..) | Op::OptOrImm(..) | Op::OptModImm(..) | Op::OptMod(..) | Op::OptAnd(..) | Op::OptOr(..) | Op::OptGtgt(..) => return self.opt_send(op, base, top),
-            Op::OptEqBranch(..) | Op::OptNeqBranch(..) | Op::OptEqImmBranch(..) | Op::OptNeqImmBranch(..) => return self.opt_send(op.unfused(), base, top),
+            Op::OptEq(..) | Op::OptNeq(..) => return self.opt_str(op, base, top),
+            Op::OptEqImm(..) | Op::OptNeqImm(..) | Op::OptAndImm(..) | Op::OptOrImm(..) | Op::OptModImm(..) | Op::OptMod(..) | Op::OptAnd(..) | Op::OptOr(..) | Op::OptGtgt(..) => return self.opt_send(op, base, top),
+            Op::OptEqBranch(..) | Op::OptNeqBranch(..) => return self.opt_str(op.unfused(), base, top),
+            Op::OptEqImmBranch(..) | Op::OptNeqImmBranch(..) => return self.opt_send(op.unfused(), base, top),
             Op::OptEqq(d, a, b, s) => {
                 let (r, x) = (reg!(a), reg!(b));
                 match self.eqq(r, x, s.get()) {
@@ -5596,34 +5722,9 @@ impl<'p> Vm<'p> {
                 }
                 (d, s)
             }
-            Op::ConcatStrings(d, start, len, t) => {
-                let parts = &pool[start as usize..(start + len.get()) as usize];
-                let mut lits = self.strings[t as usize];
-                let mut bytes = Vec::with_capacity(lits.len() + 16 * parts.len());
-                let mut lit = |bytes: &mut Vec<u8>| {
-                    let (n, rest) = lits.split_first_chunk::<4>().expect("a template");
-                    let (l, rest) = rest.split_at(u32::from_le_bytes(*n) as usize);
-                    bytes.extend_from_slice(l);
-                    lits = rest;
-                };
-                lit(&mut bytes);
-                for a in parts {
-                    bytes.extend_from_slice(self.heap.string(reg!(a.0)).expect("a part of an interpolation that is not a String"));
-                    lit(&mut bytes);
-                }
-                (d, self.new_string(bytes))
-            }
-            Op::ToS(d, v) => {
-                let x = reg!(v);
-                if self.string_bytes(x).is_some() {
-                    (d, x)
-                } else if let Some(b) = self.to_s_fast(x) {
-                    (d, self.new_string(b))
-                } else {
-                    let s = self.send(x, crate::insn::TO_S, &[], top)?;
-                    if self.string_bytes(s).is_some() { (d, s) } else { (d, self.new_string(self.any_to_s(reg!(v)).into_bytes())) }
-                }
-            }
+            // `opt_op` sends these two to their functions itself.
+            Op::ConcatStrings(..) => return self.concat_strings(code, base, top, pc),
+            Op::ToS(..) => return self.op_to_s(code, base, top, pc),
             Op::Intern(d, v) => {
                 let name = String::from_utf8_lossy(self.string_bytes(reg!(v)).expect("intern of something that is not a String"));
                 (d, Value::symbol(intern(&name)))
@@ -5983,12 +6084,14 @@ impl<'p> Vm<'p> {
         self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false)
     }
 
-    /// The bytes of `x.to_s` for a Fixnum, flonum, Symbol, nil, true or false whose class's
-    /// builtin `to_s` is not redefined (CRuby's vm_objtostring), without its call.
-    fn to_s_fast(&self, x: Value) -> Option<Vec<u8>> {
+    /// `x.to_s` for a Fixnum, flonum, Symbol, nil, true or false whose class's builtin `to_s`
+    /// is not redefined (CRuby's vm_objtostring), without its call.
+    fn to_s_fast(&mut self, x: Value) -> Option<Value> {
         let redefined = self.redefined[BOP_TO_S];
+        if x.is_fixnum() {
+            return (redefined & INTEGER_FLAG == 0).then(|| self.new_decimal(x.as_fixnum()));
+        }
         let (flag, b) = match x.kind() {
-            _ if x.is_fixnum() => (INTEGER_FLAG, x.as_fixnum().to_string().into_bytes()),
             _ if x.is_flonum() => (FLOAT_FLAG, crate::float::to_s(x.as_flonum()).into_bytes()),
             Kind::Symbol(s) => (bop_flag(ClassId::SYMBOL), s.name().into_bytes()),
             _ if x == Value::NIL => (bop_flag(ClassId::NIL_CLASS), Vec::new()),
@@ -5996,7 +6099,25 @@ impl<'p> Vm<'p> {
             _ if x == Value::FALSE => (bop_flag(ClassId::FALSE_CLASS), b"false".to_vec()),
             _ => return None,
         };
-        (redefined & flag == 0).then_some(b)
+        (redefined & flag == 0).then(|| self.new_string(b))
+    }
+
+    /// A String with the decimal digits of `n`.
+    pub(crate) fn new_decimal(&mut self, n: i64) -> Value {
+        // From the end: 19 digits and the sign at most.
+        let (mut buf, mut i, mut m) = ([0u8; 20], 20, n.unsigned_abs());
+        while m >= 10 {
+            i -= 1;
+            buf[i] = b'0' + (m % 10) as u8;
+            m /= 10;
+        }
+        i -= 1;
+        buf[i] = b'0' + m as u8;
+        if n < 0 {
+            i -= 1;
+            buf[i] = b'-';
+        }
+        self.new_string_from(ClassId::STRING, &buf[i..])
     }
 
     /// `opt_block_given`: the frame's block, without a call while it is the builtin's.
@@ -6048,6 +6169,40 @@ impl<'p> Vm<'p> {
             self.collect(class, &mut ());
         }
         self.heap.new_string(class, bytes)
+    }
+
+    /// `a + b` of two Strings.
+    #[inline]
+    pub(crate) fn new_string_sum(&mut self, a: Value, b: Value) -> Value {
+        let len = |s: Value| self.heap.string(s).expect("a String").len();
+        let n = len(a) + len(b);
+        let mut v = [a, b];
+        if self.heap.due(Heap::string_bytes(n)) {
+            self.collect(ClassId::STRING, &mut v);
+        }
+        self.heap.new_string_filled(ClassId::STRING, n, |f| {
+            f.string(v[0]);
+            f.string(v[1]);
+        })
+    }
+
+    /// An empty String with room for `n` bytes.
+    #[inline]
+    pub(crate) fn new_string_with_capacity(&mut self, n: usize) -> Value {
+        if self.heap.due(Heap::string_bytes(n)) {
+            self.collect(ClassId::STRING, &mut ());
+        }
+        self.heap.new_string_with_capacity(ClassId::STRING, n)
+    }
+
+    /// A String of `class` with the bytes `start..end` of the String `s`.
+    #[inline]
+    pub(crate) fn new_string_part(&mut self, class: ClassId, s: Value, start: usize, end: usize) -> Value {
+        let mut v = [s];
+        if self.heap.due(Heap::string_bytes(end - start)) {
+            self.collect(class, &mut v);
+        }
+        self.heap.new_string_part(class, v[0], start, end)
     }
 
     #[inline]
