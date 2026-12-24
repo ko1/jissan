@@ -46,6 +46,18 @@ impl Shapes {
     pub fn new() -> Self { Shapes { shapes: vec![Shape { parent: ROOT, name: Sym(0), len: 0 }], edges: FxMap::default() } }
 
     /// The slot of `name` in an object of shape `s`.
+    /// Is `t` the shape `s` with more names added?
+    pub fn before(&self, s: ShapeId, mut t: ShapeId) -> bool {
+        let len = self.shapes[s as usize].len;
+        if self.shapes[t as usize].len <= len {
+            return false;
+        }
+        while self.shapes[t as usize].len > len {
+            t = self.shapes[t as usize].parent;
+        }
+        t == s
+    }
+
     pub fn index(&self, s: ShapeId, name: Sym) -> Option<u32> {
         let mut s = s & !BITS;
         while s != ROOT {

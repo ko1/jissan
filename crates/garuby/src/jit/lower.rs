@@ -27,6 +27,8 @@ pub struct Lowered {
     pub counted: Vec<u32>,
     /// By an exit's `arg` less 1: a `Leave` goes by it.
     pub leaves: Vec<bool>,
+    /// By an exit's `arg` less 1: it is a `GuardShape`'s.
+    pub shapes: Vec<bool>,
     /// The `Finish`es, in the order of their numbers: (snapshot, counter).
     pub finishes: Vec<(u32, u32)>,
 }
@@ -80,11 +82,25 @@ struct Lower<'a> {
     /// The exit of the `Leave` that ends the block being lowered.
     leave: Option<ExitId>,
     leaves: Vec<bool>,
+    shapes: Vec<bool>,
+    /// The `GuardShape`s after the op being lowered, and whether they were made (`again`).
+    after: Vec<Again>,
+    again: bool,
     /// `Lowered::finishes`, and the number of its first.
     finishes: Vec<(u32, u32)>,
     finish_base: u32,
     /// `Sites::heap`.
     hs: &'a super::build::HeapSites,
+}
+
+/// A `GuardShape`, with its snapshot.
+#[derive(Clone, Copy)]
+struct Again {
+    v: Value,
+    shape: u32,
+    class: Option<u32>,
+    snap: u32,
+    vals: bassan::ArgList,
 }
 
 /// What the helper of an op gives (`Lower::fast_op`).
@@ -199,7 +215,59 @@ impl Lower<'_> {
             let t = self.new_val(d, false)?;
             self.f.ins_to(b, t, Op::LoadSlot(self.reg(d)));
         }
+        self.guards_after(b)
+    }
+
+    /// The `GuardShape`s after the op being lowered, at the end of the path (`b`) that ran the
+    /// interpreter's code for it: the other paths change no shape.  Its value is made.
+    fn guards_after(&mut self, b: Block) -> Result<(), String> {
+        self.again = true;
+        let mut made: Option<(u32, ExitId)> = None;
+        for g in std::mem::take(&mut self.after) {
+            let e = match made {
+                Some((s, e)) if s == g.snap => e,
+                _ => self.snapshot(g.snap, g.vals)?,
+            };
+            made = Some((g.snap, e));
+            self.shapes[self.f.exits[e.0 as usize].arg as usize - 1] = true;
+            self.guard_shape(b, g.v, g.shape, g.class, e)?;
+        }
         Ok(())
+    }
+
+    fn guard_shape(&mut self, b: Block, v: Value, shape: u32, class: Option<u32>, e: ExitId) -> Result<(), String> {
+        use crate::heap::{OFF_CLASS, OFF_SHAPE};
+        const _: () = assert!(OFF_CLASS == 0 && OFF_SHAPE == 4);
+        let v = self.opnd(v)?;
+        // (it is a heap object: it had the shape)
+        let (now, want) = match class {
+            Some(c) => (self.f.ins(b, Op::Load(Mem::new(v, 0), Width::W64)), ((shape as u64) << 32 | c as u64) as i64),
+            None => (self.f.ins(b, Op::Load(Mem::new(v, OFF_SHAPE as i32), Width::W32)), shape as i64),
+        };
+        self.guard(b, Test::Cmp(Cond::Eq, now.into(), Opnd::Imm(want)), e);
+        Ok(())
+    }
+
+    /// The exit of a snapshot.
+    fn snapshot(&mut self, id: u32, vals: bassan::ArgList) -> Result<ExitId, String> {
+        let s = &self.k.snaps[id as usize];
+        let vals = vals.get(&self.k.f.pool);
+        let mut stores = Vec::new();
+        for e in &s.entries {
+            stores.push((
+                s.slot(e),
+                match e.place {
+                    Place::Val(n) => self.opnd(vals[n as usize])?,
+                    Place::Const(bits) => Opnd::Imm(bits as i64),
+                    Place::Double(n) => Opnd::Val(self.double(vals[n as usize])?),
+                },
+            ));
+        }
+        self.exits.push(id);
+        self.leaves.push(false);
+        self.shapes.push(false);
+        let arg = self.exits.len() as i64;
+        Ok(self.f.exit(Exit { helper: self.h.exit, arg, stores }))
     }
 
     /// An `Interp` whose op is one of `run`'s loop, or a send of an `attr_*` method: the call
@@ -327,8 +395,9 @@ impl Lower<'_> {
                 let fast = fast.ok_or("an op with a value whose helper gives none")?;
                 self.f.term(b, Term::Br(test, Edge::new(join, &[fast]), slow.into()));
                 self.interp_call(slow, inst, uses, false)?;
-                let t = self.f.homed(self.reg(d));
+                let t = self.new_val(d, false)?;
                 self.f.ins_to(slow, t, Op::LoadSlot(self.reg(d)));
+                self.guards_after(slow)?;
                 self.f.term(slow, Term::Jmp(Edge::new(join, &[t.into()])));
                 let d = self.new_val(d, false)?;
                 self.f.param(join, d);
@@ -336,6 +405,7 @@ impl Lower<'_> {
             None => {
                 self.f.term(b, Term::Br(test, join.into(), slow.into()));
                 self.interp_call(slow, inst, uses, false)?;
+                self.guards_after(slow)?;
                 self.f.term(slow, Term::Jmp(join.into()));
             }
         }
@@ -851,8 +921,9 @@ impl Lower<'_> {
         self.aside = false;
         self.f.term(self.cur, Term::Jmp(Edge::new(join, &[r.into()])));
         self.interp_call(slow, inst, uses, true)?;
-        let t = self.f.homed(self.reg(dst));
+        let t = self.new_val(dst, false)?;
         self.f.ins_to(slow, t, Op::LoadSlot(self.reg(dst)));
+        self.guards_after(slow)?;
         self.f.term(slow, Term::Jmp(Edge::new(join, &[t.into()])));
         let d = self.new_val(dst, false)?;
         self.f.param(join, d);
@@ -971,23 +1042,8 @@ impl Lower<'_> {
         match *inst {
             Kassan::Const(d, bits) => self.opnd[d.index()] = Some(Opnd::Imm(bits as i64)),
             Kassan::Snapshot { dst, id, vals } => {
-                let s = &self.k.snaps[id as usize];
-                let vals = vals.get(&self.k.f.pool);
-                let mut stores = Vec::new();
-                for e in &s.entries {
-                    stores.push((
-                        s.slot(e),
-                        match e.place {
-                            Place::Val(n) => self.opnd(vals[n as usize])?,
-                            Place::Const(bits) => Opnd::Imm(bits as i64),
-                            Place::Double(n) => Opnd::Val(self.double(vals[n as usize])?),
-                        },
-                    ));
-                }
-                self.exits.push(id);
-                self.leaves.push(false);
-                let arg = self.exits.len() as i64;
-                self.exit_of[dst.index()] = Some(self.f.exit(Exit { helper: self.h.exit, arg, stores }));
+                let e = self.snapshot(id, vals)?;
+                self.exit_of[dst.index()] = Some(e);
             }
             Kassan::Leave { state } => {
                 let e = self.exit(state)?;
@@ -1242,6 +1298,12 @@ impl Lower<'_> {
                 self.f.ins_to(b, d, Op::Mov(r.into()));
             }
             Kassan::IterPush { arr, v } => self.iter_push(arr, v)?,
+            Kassan::GuardShape { v, shape, class, state } => {
+                let e = self.exit(state)?;
+                self.shapes[self.f.exits[e.0 as usize].arg as usize - 1] = true;
+                self.guard_shape(b, v, shape, class, e)?;
+            }
+            Kassan::Ivar { .. } | Kassan::Keep { .. } => return Err("an instruction that opt::shapes replaces".to_string()),
             Kassan::Bail { .. } => return Err("a bail that was not made a finish".to_string()),
             Kassan::Finish { dst, id, vals, counter } => {
                 let (s, vals) = (&self.k.snaps[id as usize], vals.get(&self.k.f.pool));
@@ -1283,13 +1345,40 @@ impl Lower<'_> {
         Ok(Edge { to: Block(e.block.0), args })
     }
 
+    /// Notes the `GuardShape`s after `insts[0]` for `guards_after`, if that is an op of the
+    /// interpreter's.  How many instructions they are, with their snapshots.
+    fn guards_of(&mut self, insts: &[Kassan]) -> usize {
+        self.after.clear();
+        if !matches!(insts[0], Kassan::Interp { .. } | Kassan::Attr { .. } | Kassan::FloatOrInterp { .. }) {
+            return 0;
+        }
+        let (Some(&Kassan::Snapshot { dst, id, vals }), Some(Kassan::GuardShape { .. })) = (insts.get(1), insts.get(2)) else { return 0 };
+        let mut n = 1;
+        while let Some(&Kassan::GuardShape { v, shape, class, state }) = insts.get(1 + n) && state == dst {
+            self.after.push(Again { v, shape, class, snap: id, vals });
+            n += 1;
+        }
+        if self.after.is_empty() { 0 } else { n }
+    }
+
     fn block(&mut self, bi: usize) -> Result<(), String> {
         let bd = &self.k.f.blocks[bi];
         self.cur = Block(bi as u32);
         self.kb = bassan::Block(bi as u32);
         let mut fused = None;
+        let mut made = 0;
         for (i, inst) in bd.insts.iter().enumerate() {
+            if i < made {
+                continue;
+            }
+            // The guards after an op are made on its slow path, if it has one.
+            let after = i + 1 + self.guards_of(&bd.insts[i..]);
+            self.again = false;
             fused = self.inst(self.cur, inst, i + 1 == bd.insts.len(), &bd.term)?;
+            self.after.clear();
+            if self.again {
+                made = after;
+            }
         }
         let b = self.cur;
         let two = |s: &mut Self, t: Test, to: &[bassan::Edge; 2]| -> Result<Term, String> { Ok(Term::Br(t, s.edge(&to[0])?, s.edge(&to[1])?)) };
@@ -1391,7 +1480,7 @@ pub fn lower<'a>(k: &'a Kfunc, map: &'a LowerMap, code: &'a Code, h: &'a Helpers
     let exc = f.exit(Exit { helper: h.exit, arg: EXIT_EXC as i64, stores: Vec::new() });
     let mut preds = vec![0u32; kf.blocks.len()];
     kf.blocks.iter().flat_map(|b| b.term.edges()).for_each(|e| preds[e.block.index()] += 1);
-    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, func, patch_redef, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new(), natives: Vec::new(), in_try: false, cfg: bassan::Cfg::new(kf), kb: bassan::Block(0), dbl: vec![Vec::new(); nv], aside: false, boxed: vec![None; nv], counted: Vec::new(), count_base, code, this: None, leave: None, leaves: Vec::new(), finishes: Vec::new(), finish_base, hs };
+    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, func, patch_redef, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new(), natives: Vec::new(), in_try: false, cfg: bassan::Cfg::new(kf), kb: bassan::Block(0), dbl: vec![Vec::new(); nv], aside: false, boxed: vec![None; nv], counted: Vec::new(), count_base, code, this: None, leave: None, leaves: Vec::new(), shapes: Vec::new(), after: Vec::new(), again: false, finishes: Vec::new(), finish_base, hs };
     // The blocks machine code reaches: a handler is entered by the interpreter only.
     let mut reach = vec![false; kf.blocks.len()];
     let mut order = Vec::new();
@@ -1451,5 +1540,5 @@ pub fn lower<'a>(k: &'a Kfunc, map: &'a LowerMap, code: &'a Code, h: &'a Helpers
         }
     }
     l.check()?;
-    Ok(Lowered { f: l.f, exits: l.exits, counted: l.counted, leaves: l.leaves, finishes: l.finishes })
+    Ok(Lowered { f: l.f, exits: l.exits, counted: l.counted, leaves: l.leaves, shapes: l.shapes, finishes: l.finishes })
 }

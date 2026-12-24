@@ -79,6 +79,8 @@ pub struct ExitInfo {
     /// The end of a loop's body (`Kassan::Leave`): taken as often as the loop ends, and not
     /// counted against the body.
     pub leave: bool,
+    /// After an op, for an object's shape (`Kassan::GuardShape`): of no op in particular.
+    pub shape: bool,
 }
 
 /// `ExitInfo::chain` of an exit that pushes no frame.
@@ -183,6 +185,9 @@ pub const MAX_RELINKED: u8 = 4;
 /// The frames of a native call site that `Vm::jit_fill` makes before the callee's frames are
 /// taken to need their record, and the caller's body is made again to write it.
 pub const FILLS: u8 = 64;
+/// A function whose bodies were left this often, for good, for the shape of an object has no
+/// instance variable op that leaves (`Kassan::Ivar`).
+pub const MAX_SHAPES_LEFT: u8 = 2;
 /// The cells: the (function, class of `self`) pairs that machine code calls natively.  A
 /// send past them is the interpreter's.
 pub const CELLS: usize = 1024;
@@ -294,6 +299,8 @@ pub struct Helpers {
     pub size: usize,
     pub ltlt: usize,
     pub eqq: usize,
+    /// `GARUBY_JIT_CHECK`: called before each access whose shape test was left out (0: none).
+    pub check_shape: usize,
     /// By `kassan::Leaf`.
     pub leaf: [usize; 2],
     /// `Vm::jit_size`'s operand for `size` and for `length`.
@@ -343,7 +350,7 @@ pub struct HeapInfo {
 }
 
 /// `native`: the body calls natively or may be called so.
-fn helpers(native: bool, stats: bool, heap: bool) -> Helpers {
+fn helpers(native: bool, stats: bool, heap: bool, check: bool) -> Helpers {
     let addr = |f: *const ()| f as usize;
     Helpers {
         native,
@@ -361,6 +368,7 @@ fn helpers(native: bool, stats: bool, heap: bool) -> Helpers {
         size: addr(enter::jit_size as *const ()),
         ltlt: addr(enter::jit_ltlt as *const ()),
         eqq: addr(enter::jit_eqq as *const ()),
+        check_shape: if check { addr(enter::jit_check_shape as *const ()) } else { 0 },
         leaf: [addr(enter::jit_rotate as *const ()), addr(enter::jit_aset_part as *const ())],
         bops: Vm::jit_size_bops(),
         getivar: addr(enter::jit_getivar_at as *const ()),
@@ -429,7 +437,8 @@ pub struct Options {
     pub opt: bool,
     /// `GARUBY_JIT_HEAP=0`: no heap read or write in line (docs/jit.md 5.14).
     pub heap: bool,
-    /// `GARUBY_JIT_CHECK=1`: `jit_check_frames` for every body (a debug build always does).
+    /// `GARUBY_JIT_CHECK=1`: `jit_check_frames` for every body, and `jit_check_shape` before every
+    /// access whose shape test was left out (a debug build always does).
     pub check: bool,
     /// `GARUBY_JIT_INLINE=0`: no callee inlined (docs/jit-inline.md); nor is one without the passes.
     pub inline: bool,
@@ -608,6 +617,17 @@ pub struct Jit {
     /// are several.  The record of a method's frame that machine code pushed does not say its
     /// scope, so the constants of a method are in line only while there is one.
     pub(crate) scopes: std::collections::HashMap<u32, Option<u32>>,
+    /// By function: how often a body was given up for the shape of an object (`MAX_SHAPES_LEFT`).
+    pub(crate) shapes_left: std::collections::HashMap<u32, u8>,
+    /// For the statistics: the shape tests left out, the guards after ops for that
+    /// (`opt::shapes`), the exits for a shape in the function compiled itself, the bodies made
+    /// again for slots that a collection put in line.
+    pub(crate) shape_tests: (u32, u32),
+    pub(crate) shape_exits: u64,
+    pub(crate) remade_in_line: u32,
+    /// The function being compiled has a `self` with its slots out of line; the bodies made so.
+    pub(crate) out_of_line: bool,
+    pub(crate) made_out_of_line: Vec<u32>,
     /// The functions whose constants are the interpreter's: a body left for its scope.
     pub(crate) no_consts: std::collections::HashSet<u32>,
     patch_sites: Vec<jissan::PatchSite>,
@@ -1017,7 +1037,9 @@ impl<'p> Vm<'p> {
         if self.jit.opts.heap {
             self.jit_ivar_caches(code);
         }
+        self.jit.out_of_line = false;
         let sites = self.jit_sites(f, code).unwrap_or_default();
+        let out_of_line = std::mem::take(&mut self.jit.out_of_line) && code.ops.iter().any(|o| matches!(o.get().unfused(), Op::GetInstanceVariable(..) | Op::SetInstanceVariable(..)));
         let (mut k, assumed) = build::build(func, map, code, &self.jit.profile, &sites, made > 0, no_hoist, made + 1 >= MAX_BODIES, osr.as_ref().map(|o| (o, &seeds[..])))?;
         if dump & DUMP_KASSAN != 0 {
             eprint!("; kassan of func{}{}\n{k}", f.0, head.map_or(String::new(), |h| format!(", the loop at {h}")));
@@ -1053,6 +1075,8 @@ impl<'p> Vm<'p> {
         // The passes, after what the body depends on was read from it (`redef`, `k.calls`).
         if self.jit.opts.opt {
             let stats = opt::run(&mut k, patch_redef);
+            self.jit.shape_tests.0 += stats.shapes;
+            self.jit.shape_tests.1 += stats.shapes_again;
             if dump & DUMP_KASSAN != 0 {
                 eprint!("; opt of func{} ({stats})\n{k}", f.0);
             }
@@ -1063,7 +1087,7 @@ impl<'p> Vm<'p> {
             assert!(errs.is_empty(), "a body of func{} ({}), loop {head:?}: {}", f.0, code.name, errs.join("; "));
         }
         let count_base = self.jit.counted.len() as u32;
-        let l = lower::lower(&k, map, code, &helpers(native, self.jit.opts.stats != 0, self.jit.opts.heap), f.0, self.jit.opts.exit_stress != 0, patch_redef, (count_base, self.jit.finishes.len() as u32), &sites.heap)?;
+        let l = lower::lower(&k, map, code, &helpers(native, self.jit.opts.stats != 0, self.jit.opts.heap, cfg!(debug_assertions) || self.jit.opts.check), f.0, self.jit.opts.exit_stress != 0, patch_redef, (count_base, self.jit.finishes.len() as u32), &sites.heap)?;
         self.jit.counted.extend(l.counted.iter().map(|&pc| (f.0, pc, 0)));
         if dump & DUMP_TOSSAN != 0 {
             eprint!("; tossan of func{}\n{}", f.0, l.f);
@@ -1111,7 +1135,8 @@ impl<'p> Vm<'p> {
                 EXIT_EXC => false,
                 n => l.leaves[n - 1],
             };
-            self.jit.exits.push(ExitInfo { pc, count: 0, moves, len, doubles, stack, entry: self.jit.entries.len() as u32, chain, leave });
+            let shape = matches!(l.f.exits[st.exit.0 as usize].arg as usize, n if n != EXIT_EXC && l.shapes[n - 1]);
+            self.jit.exits.push(ExitInfo { pc, count: 0, moves, len, doubles, stack, entry: self.jit.entries.len() as u32, chain, leave, shape });
         }
         // Its `Finish`es, by the numbers the code passes.
         for &(snap, counter) in &l.finishes {
@@ -1132,6 +1157,9 @@ impl<'p> Vm<'p> {
         }
         self.jit.compiled += 1;
         self.jit.code_bytes += c.bytes.len();
+        if out_of_line {
+            self.jit.made_out_of_line.push(self.jit.entries.len() as u32);
+        }
         // What it assumes: its native calls (told of by `jit_methods_changed`), and the patch
         // points that end them.
         let entry = self.jit.entries.len() as u32;
@@ -1189,6 +1217,7 @@ impl<'p> Vm<'p> {
         let records = j.exits.iter().filter(|e| e.pc != crate::code::NO_PC).count();
         s += &format!("jit: exits: {records} records, {} stores; {} side exits taken\n", j.exit_moves.len(), j.exits.iter().map(|e| e.count as u64).sum::<u64>());
         s += &format!("jit: exits: {} records with doubles; doubles boxed at exits: {} as flonums, {} as Float objects\n", j.exits.iter().filter(|e| e.doubles != 0).count(), j.exit_boxed.0, j.exit_boxed.1);
+        s += &format!("jit: shapes: {} tests left out, {} made after ops for that; {} exits for another shape, {} functions left for it; {} bodies retired for slots put in line\n", j.shape_tests.0, j.shape_tests.1, j.shape_exits, j.shapes_left.len(), j.remade_in_line);
         s += &format!("jit: Float objects made in machine code: {}\n", j.floats_made);
         let (mut bytes, mut values, mut insts) = (0, 0, 0);
         for m in self.all_units().iter().flat_map(|u| &u.maps) {
