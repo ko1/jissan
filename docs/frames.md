@@ -195,6 +195,18 @@ loop {
 - `return` の orphan の判定（`Op::NonlocalReturn`）は `homes` の代わりに `frames` の `IS_HOME` を後ろから探す（いまと同じく線形。todo「`return` の orphan 判定が線形」はそのまま残る）。
 - Proc / lambda の `call`（`call_proc_with`）は入れ子の `run` のまま。lambda の `break` / `return` の扱いは変えない。
 
+### 4.1 クラス本体から外へ出る `break`・`next`・`redo`・`return`（sem-3、2026-12-24）
+
+`while c; class C; break; end; end` や `a.each { class C; next 1; end }` の `break`・`next`・`redo` は、クラス本体（別の関数、入れ子の `run`）の外のループ・ブロックに効く。`class << self` の中の `return` は、外のメソッドから戻る（`class C` の中の `return` は CRuby でも SyntaxError、`class << x` の中の `break` も）。
+
+VM には何も足さず、コンパイラだけで書き換える（`compile.rs` の `Exit`・`leave`・`class_exits`）:
+
+- 外へ出るジャンプ（自分のループ・ブロックの中のものは除く）を持つクラス本体は、値の代わりに Array を返す。ふつうの終わりは `[値]`、ジャンプは `[値, ..]` の、そのジャンプの番号（`Exit`: 1 から順に `break`・`next`・`redo`・`return`）の所が `true`。ジャンプの前に、本体の中の `ensure` を、メソッドの `return` と同じく出してから戻る。
+- 外側は `DefineClass` / `SingletonClass` の後で、本体にあるジャンプの番号だけを `array_element` で読んで分岐し、そこに同じジャンプを書いたのと同じコードを出す（ループの `break` なら外側の `ensure` を出してから出口へ、ブロックなら `Break`、外側もクラス本体ならまた Array を返す）。
+- だから、`ensure` の順・`$!`・cref・既定の可視性の後始末は、どれも「クラス本体が普通に終わる」道と「外側でふつうに `break` する」道のもの。フレームの巻き戻し（4 章の `unwind`）は通らない。`--jit` も同じで、新しい op は無い。
+- 外へ出るジャンプの無いクラス本体のコードは変わらない（Array を作らない）。
+- 採らなかった案: `Jump`（例外の道）に「ループの出口」を足す。ループは今 `unwind` に出てこない（関数の中の分岐だけ）ので、ループごとに handler の表が要る。
+
 ## 5. backtrace
 
 raise の時点の cfs から作れる。

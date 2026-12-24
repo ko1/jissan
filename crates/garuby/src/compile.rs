@@ -502,6 +502,18 @@ struct Loop {
     value: Var,
 }
 
+/// A jump to a loop, block or method around the code: also out of a class body in it
+/// (`while c; class C; break; end; end`), which returns `[value, ..]` with `true` at the index
+/// of the jump, for the code around the class body to go on with (docs/frames.md 4.1).
+#[derive(Clone, Copy, PartialEq)]
+enum Exit {
+    Break = 1,
+    Next,
+    Redo,
+    /// Only out of a `class << x` body.
+    Return,
+}
+
 /// What leaving an `Ensure` runs.
 #[derive(Clone, Copy)]
 enum EnsureBody<'a> {
@@ -568,6 +580,8 @@ struct Cx<'a> {
     loops: Vec<Loop>,
     /// In a block: the start of its body, where `redo` outside of a loop goes.
     redo: Option<Block>,
+    /// A class body with an `Exit` out of it: it returns an Array.
+    exits: bool,
     /// Enclosing handler blocks; an instruction that can raise goes to the last one.
     handlers: Vec<Block>,
     ensures: Vec<Ensure<'a>>,
@@ -745,6 +759,7 @@ impl<'a> Compiler<'a> {
             next_var: 0,
             loops: Vec::new(),
             redo: None,
+            exits: definee == Definee::SelfClass && scope == Scope::Method && body.is_some_and(|b| !exits(b).is_empty()),
             handlers: Vec::new(),
             ensures: Vec::new(),
             retry: None,
@@ -836,7 +851,11 @@ impl<'a> Compiler<'a> {
             cx.b.switch_to(start);
             cx.redo = Some(start);
         }
-        let v = self.opt(&mut cx, body)?;
+        let mut v = self.opt(&mut cx, body)?;
+        if cx.exits {
+            let list = cx.b.list(&[v]);
+            v = cx.ins(|d| Insn::NewArray(d, list));
+        }
         cx.b.ret(v);
         if let Some(start) = cx.redo {
             cx.b.seal(start);
@@ -1537,6 +1556,86 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    /// Leaves the code being compiled with `break v`, `next v`, `redo` or `return v`.
+    fn leave(&mut self, cx: &mut Cx<'a>, n: &'a Node, exit: Exit, v: Value) -> Result<Value> {
+        if let (Some(&l), true) = (cx.loops.last(), exit != Exit::Return) {
+            // The ensure clauses entered inside the loop run first.
+            let keep = cx.ensures.iter().take_while(|e| e.loops < cx.loops.len()).count();
+            self.run_ensures(cx, keep)?;
+            // `break v`: the value of the loop; `next v` evaluates `v` only.
+            if exit == Exit::Break {
+                cx.b.def_var(l.value, v);
+            }
+            cx.b.jump(match exit {
+                Exit::Break => l.brk,
+                Exit::Next => l.next,
+                _ => l.redo,
+            });
+        } else if cx.scope == Scope::Block && matches!(exit, Exit::Break | Exit::Return) {
+            cx.push(if exit == Exit::Break { Insn::Break(v) } else { Insn::NonlocalReturn(v) });
+            cx.never_returns();
+            return Ok(cx.nil());
+        } else if let (Exit::Redo, Some(start)) = (exit, cx.redo) {
+            self.run_ensures(cx, 0)?;
+            cx.b.jump(start);
+        } else if cx.exits {
+            self.run_ensures(cx, 0)?;
+            let (nil, yes) = (cx.nil(), cx.lit(V::TRUE));
+            let mut list = vec![nil; exit as usize + 1];
+            list[0] = v;
+            list[exit as usize] = yes;
+            let list = cx.b.list(&list);
+            let v = cx.ins(|d| Insn::NewArray(d, list));
+            cx.b.ret(v);
+        } else if exit == Exit::Return || cx.scope == Scope::Block && exit == Exit::Next {
+            // `next` ends this call of the block.
+            self.run_ensures(cx, 0)?;
+            cx.b.ret(v);
+        } else {
+            return self.unsupported(n, "break / next / redo outside of a loop or a block");
+        }
+        cx.dead_block();
+        Ok(cx.nil())
+    }
+
+    /// What the class body `body` gave (`r`): its value, or one of its `Exit`s, which goes on here.
+    fn class_exits(&mut self, cx: &mut Cx<'a>, n: &'a Node, body: Option<&'a Node>, r: Value) -> Result<Value> {
+        let exits = body.map_or(Vec::new(), exits);
+        if exits.is_empty() {
+            return Ok(r);
+        }
+        let v = cx.ins(|d| Insn::ArrayElement(d, r, 0));
+        for exit in exits {
+            let taken = cx.ins(|d| Insn::ArrayElement(d, r, exit as u32));
+            let (out, on) = (cx.b.new_block(), cx.b.new_block());
+            cx.b.branch(taken, out, on);
+            cx.b.seal(out);
+            cx.b.seal(on);
+            cx.b.switch_to(out);
+            self.leave(cx, n, exit, v)?;
+            cx.b.unreachable();
+            cx.b.switch_to(on);
+        }
+        Ok(v)
+    }
+
+    /// The optional parameter `v`, or nil if it was not given.
+    fn given_or_nil(&mut self, cx: &mut Cx<'a>, v: Value) -> Value {
+        let tmp = cx.temp();
+        let nil = cx.nil();
+        cx.b.def_var(tmp, nil);
+        let missing = cx.ins(|d| Insn::ArgumentMissing(d, v));
+        let (given, join) = (cx.b.new_block(), cx.b.new_block());
+        cx.b.branch(missing, join, given);
+        cx.b.seal(given);
+        cx.b.switch_to(given);
+        cx.b.def_var(tmp, v);
+        cx.b.jump(join);
+        cx.b.seal(join);
+        cx.b.switch_to(join);
+        cx.b.use_var(tmp)
+    }
+
     /// The receiver of a call (`self` if there is none).
     fn opt_receiver(&mut self, cx: &mut Cx<'a>, r: Option<&'a Node>) -> Result<Value> {
         match r {
@@ -2073,7 +2172,8 @@ impl<'a> Compiler<'a> {
                 let f = self.function(id, &format!("<class:{}>", self.name(*name)), Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref(), false)?;
                 self.put_func(id, f);
                 let name = intern(self.name(*name));
-                Ok(cx.ins(|dst| Insn::DefineClass { dst, name, superclass, body: id, module: false, under }))
+                let v = cx.ins(|dst| Insn::DefineClass { dst, name, superclass, body: id, module: false, under });
+                self.class_exits(cx, n, body.as_deref(), v)
             }
             Kind::ModuleNode { locals, constant_path, body, name } => {
                 let under = self.class_under(cx, constant_path)?;
@@ -2082,14 +2182,16 @@ impl<'a> Compiler<'a> {
                 let f = self.function(id, &format!("<module:{}>", self.name(*name)), Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref(), false)?;
                 self.put_func(id, f);
                 let name = intern(self.name(*name));
-                Ok(cx.ins(|dst| Insn::DefineClass { dst, name, superclass, body: id, module: true, under }))
+                let v = cx.ins(|dst| Insn::DefineClass { dst, name, superclass, body: id, module: true, under });
+                self.class_exits(cx, n, body.as_deref(), v)
             }
             Kind::SingletonClassNode { locals, expression, body } => {
                 let target = self.expr(cx, expression)?;
                 let id = self.new_func();
                 let f = self.function(id, "singleton class", Scope::Method, 0, Definee::SelfClass, &[], locals, body.as_deref(), false)?;
                 self.put_func(id, f);
-                Ok(cx.ins(|dst| Insn::SingletonClass { dst, target, body: id }))
+                let v = cx.ins(|dst| Insn::SingletonClass { dst, target, body: id });
+                self.class_exits(cx, n, body.as_deref(), v)
             }
             Kind::SuperNode { arguments, block } => {
                 let (args, splat, kw) = self.call_args(cx, arguments.as_deref())?;
@@ -2222,15 +2324,8 @@ impl<'a> Compiler<'a> {
             }
             // `redo`: the body of the loop (without the condition), or of the block, again.
             Kind::RedoNode => {
-                let (target, keep) = match (cx.loops.last(), cx.redo) {
-                    (Some(l), _) => (l.redo, cx.ensures.iter().take_while(|e| e.loops < cx.loops.len()).count()),
-                    (None, Some(start)) => (start, 0),
-                    (None, None) => return self.unsupported(n, "redo outside of a loop or a block"),
-                };
-                self.run_ensures(cx, keep)?;
-                cx.b.jump(target);
-                cx.dead_block();
-                Ok(cx.nil())
+                let nil = cx.nil();
+                self.leave(cx, n, Exit::Redo, nil)
             }
             Kind::RetryNode => {
                 let Some((body, ensures)) = cx.retry else {
@@ -2243,45 +2338,11 @@ impl<'a> Compiler<'a> {
             }
             Kind::ReturnNode { arguments } => {
                 let v = self.jump_value(cx, arguments.as_deref())?;
-                if cx.scope == Scope::Block {
-                    cx.push(Insn::NonlocalReturn(v));
-                    cx.never_returns();
-                    return Ok(cx.nil());
-                }
-                self.run_ensures(cx, 0)?;
-                cx.b.ret(v);
-                cx.dead_block();
-                Ok(cx.nil())
+                self.leave(cx, n, Exit::Return, v)
             }
             Kind::BreakNode { arguments } | Kind::NextNode { arguments } => {
-                let is_break = matches!(n.kind, Kind::BreakNode { .. });
-                if let Some(&l) = cx.loops.last() {
-                    // `break v`: the value of the loop; `next v` evaluates `v` only.
-                    let v = self.jump_value(cx, arguments.as_deref())?;
-                    // The ensure clauses entered inside the loop run first.
-                    let keep = cx.ensures.iter().take_while(|e| e.loops < cx.loops.len()).count();
-                    self.run_ensures(cx, keep)?;
-                    if is_break {
-                        cx.b.def_var(l.value, v);
-                    }
-                    cx.b.jump(if is_break { l.brk } else { l.next });
-                    cx.dead_block();
-                    return Ok(cx.nil());
-                }
-                if cx.scope != Scope::Block {
-                    return self.unsupported(n, "break / next outside of a loop or a block");
-                }
                 let v = self.jump_value(cx, arguments.as_deref())?;
-                if is_break {
-                    cx.push(Insn::Break(v));
-                    cx.never_returns();
-                } else {
-                    // `next` ends this call of the block.
-                    self.run_ensures(cx, 0)?;
-                    cx.b.ret(v);
-                    cx.dead_block();
-                }
-                Ok(cx.nil())
+                self.leave(cx, n, if matches!(n.kind, Kind::BreakNode { .. }) { Exit::Break } else { Exit::Next }, v)
             }
             // `for x in c; body; end`: `c.each { |x| body }` with `x` and the variables of `body`
             // those of this scope.  `for a, *b in c`: `c.each { |a, *b| }` (CRuby assigns
@@ -3599,6 +3660,34 @@ fn param_names(params: &[Param]) -> Vec<Cst> {
     out
 }
 
+/// The jumps out of the class body `body` (`Exit`), each once.
+fn exits(body: &Node) -> Vec<Exit> {
+    fn walk(n: &Node, in_loop: bool, out: &mut Vec<Exit>) {
+        let exit = match &n.kind {
+            Kind::BreakNode { .. } if !in_loop => Some(Exit::Break),
+            Kind::NextNode { .. } if !in_loop => Some(Exit::Next),
+            Kind::RedoNode if !in_loop => Some(Exit::Redo),
+            Kind::ReturnNode { .. } => Some(Exit::Return),
+            _ => None,
+        };
+        if let Some(e) = exit
+            && !out.contains(&e)
+        {
+            out.push(e);
+        }
+        match &n.kind {
+            Kind::BlockNode { .. } | Kind::LambdaNode { .. } | Kind::PostExecutionNode { .. } => {}
+            Kind::DefNode { receiver, .. } => receiver.iter().for_each(|r| walk(r, in_loop, out)),
+            Kind::ForNode { collection, .. } => walk(collection, in_loop, out),
+            Kind::WhileNode { .. } | Kind::UntilNode { .. } => n.children().into_iter().for_each(|c| walk(c, true, out)),
+            _ => n.children().into_iter().for_each(|c| walk(c, in_loop, out)),
+        }
+    }
+    let mut out = Vec::new();
+    walk(body, false, &mut out);
+    out
+}
+
 /// `n` has a `redo` anywhere.
 fn any_redo(n: &Node) -> bool { matches!(n.kind, Kind::RedoNode) || n.children().into_iter().any(any_redo) }
 
@@ -3607,7 +3696,7 @@ fn end_bad_jump(n: &Node, in_loop: bool) -> bool {
     match &n.kind {
         Kind::RedoNode => true,
         Kind::BreakNode { .. } | Kind::NextNode { .. } if !in_loop => true,
-        Kind::DefNode { .. } | Kind::ClassNode { .. } | Kind::ModuleNode { .. } | Kind::SingletonClassNode { .. } | Kind::BlockNode { .. } | Kind::LambdaNode { .. } => false,
+        Kind::DefNode { .. } | Kind::BlockNode { .. } | Kind::LambdaNode { .. } => false,
         Kind::WhileNode { .. } | Kind::UntilNode { .. } | Kind::ForNode { .. } => n.children().into_iter().any(|c| end_bad_jump(c, true)),
         _ => n.children().into_iter().any(|c| end_bad_jump(c, in_loop)),
     }
@@ -3617,11 +3706,11 @@ fn end_bad_jump(n: &Node, in_loop: bool) -> bool {
 fn any_flip_flop(n: &Node) -> bool { matches!(n.kind, Kind::FlipFlopNode { .. }) || n.children().into_iter().any(any_flip_flop) }
 
 
-/// `n` has a `redo` of its own scope (not in a block, method or class body in it).
+/// `n` has a `redo` of its own scope or of a class body in it (not in a block or method in it).
 fn has_redo(n: &Node) -> bool {
     match &n.kind {
         Kind::RedoNode => true,
-        Kind::DefNode { .. } | Kind::ClassNode { .. } | Kind::ModuleNode { .. } | Kind::SingletonClassNode { .. } | Kind::BlockNode { .. } | Kind::LambdaNode { .. } => false,
+        Kind::DefNode { .. } | Kind::BlockNode { .. } | Kind::LambdaNode { .. } => false,
         _ => n.children().into_iter().any(has_redo),
     }
 }
