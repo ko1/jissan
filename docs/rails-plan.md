@@ -3,6 +3,8 @@
 目標: ruby-bench の railsbench（Rails 8.1.4.1 + sqlite3）が garuby で CRuby と同じ応答を返すこと。
 調査の数字と道具は `~/ruby/src/trials/2026-12-24-garuby-rails-gap/`（2026-12-24、garuby ce1fe7c、CRuby 4.0.10）。大きさは見積もり。
 
+束に入る前に [koruby-lessons.md](koruby-lessons.md)（koruby がどう解き、どこでつまずいたか）を読む。
+
 ## いまの位置
 
 足りないものを Ruby の当て木で補うと、起動して全 102 route の応答が CRuby と一致する（plain と `--jit`）。
