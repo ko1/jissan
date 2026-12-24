@@ -32,6 +32,8 @@ user 2026-12-25「koruby どうしたか知見を活かしてね」。koruby（`
 
 ## 速さ（railsbench が動いてから）— trials `2026-10-04-koruby-railsbench-blunder-hunt`、`docs/optimizations.md`
 
+ここにある数は railsbench で見つかったもの。入れるかどうかは [current_goals.md](current_goals.md) の「特定のベンチマークだけに合わせた調整はしない」で決める。
+
 **先に数を突き合わせる。** 1 反復で CRuby は例外 0・eval 0・class の生成 0・割り当て 173 万。koruby は割り当て 319 万（Array 2.6 倍・String 1.9 倍）だった。見つかった取りこぼし:
 
 - `instance_exec` / `instance_eval` が、入るたびに受け手の singleton class を作る（def まで作らない）
