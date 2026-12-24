@@ -147,13 +147,16 @@ impl IoData {
     fn wfd(&self) -> i32 { if self.wfd >= 0 { self.wfd } else { self.fd } }
 
     /// Gives the unread data back to the descriptor, which goes to where the program is (CRuby's io_unread).
-    fn give_back(&mut self) {
+    /// `discard`: it is gone also if there is no such place (what `ungetc` put before the start of the file).
+    fn give_back(&mut self, discard: bool) {
         if self.unread() == 0 || self.is(NO_SEEK) {
             return;
         }
         match sys::seek(self.fd, -(self.unread() as i64), 1) {
             Ok(_) => self.drop_ahead(),
-            Err(e) => self.set(NO_SEEK, e.raw_os_error() == Some(29)),
+            Err(e) if e.raw_os_error() == Some(29) => self.set(NO_SEEK, true),
+            Err(_) if discard => self.drop_ahead(),
+            Err(_) => {}
         }
     }
 
@@ -381,7 +384,7 @@ impl Vm<'_> {
     pub(crate) fn io_write(&mut self, s: At, bytes: &[u8], top: usize) -> Result<()> {
         let d = self.io(s, WRITABLE)?;
         if d.unread() > 0 && d.wfd < 0 {
-            d.give_back();
+            d.give_back(true);
         }
         let crlf: Vec<u8>;
         let bytes = if d.is(CRLF) && bytes.contains(&b'\n') {
@@ -625,9 +628,8 @@ impl Vm<'_> {
                 if let Some(n) = enc.precise_len(&b[..b.len().min(16)]) {
                     return Ok(Some(d.take(n)));
                 }
-                let (n, more) = enc.bad_len(&b[..b.len().min(16)]);
-                if !more || b.len() >= 16 {
-                    return Ok(Some(d.take(n.max(1))));
+                if !enc.bad_len(&b[..b.len().min(16)]).1 || b.len() >= 16 {
+                    return Ok(Some(d.take(1)));
                 }
             }
             if self.io_fill(s, BUF, "io_fillbuf", top)? == 0 {
@@ -643,19 +645,16 @@ impl Vm<'_> {
         if let Some(d) = self.heap.external_mut::<IoData>(v)
             && !d.is(CLOSED)
         {
-            d.give_back();
-            if !d.is(NO_SEEK) {
-                d.drop_ahead();
-            }
+            d.give_back(true);
         }
     }
 
     /// Before the descriptor's position is used or moved.
-    fn io_settle(&mut self, s: At, top: usize) -> Result<&mut IoData> {
+    fn io_settle(&mut self, s: At, discard: bool, top: usize) -> Result<&mut IoData> {
         self.io(s, 0)?;
         self.io_flush(s, top)?;
         let d = self.io(s, 0)?;
-        d.give_back();
+        d.give_back(discard);
         Ok(d)
     }
 
@@ -677,6 +676,10 @@ impl Vm<'_> {
         d.rbuf = Vec::new();
         d.rpos = 0;
         d.set(CLOSED, true);
+        let fds = [d.fd, d.wfd];
+        fds.iter().filter(|&&fd| fd >= 0).for_each(|&fd| self.blop_cancel_fd(fd));
+        let v = self.at(s);
+        let d = self.heap.external_mut::<IoData>(v).expect("an IO");
         let closed = d.close_fds();
         let pid = std::mem::take(&mut d.pid);
         let end = if pid != 0 { self.wait_child(pid, top).inspect_err(|_| orphan(pid))? } else { None };
@@ -928,6 +931,7 @@ pub fn define_helpers(vm: &mut Vm) {
             Ok(0) => Ok(Value::NIL),
             // (its end and an error are readable and writable)
             Ok(_) => Ok(fix((if f[0].revents() & !events != 0 { events } else { f[0].revents() & events }) as i64)),
+            Err(sys::EBADF) => io_error(vm, "stream closed in another thread"),
             Err(e) => errno_error(vm, e as i64, None, None),
         }
     });
@@ -950,6 +954,7 @@ pub fn define_helpers(vm: &mut Vm) {
         match r {
             Ok(0) if !now => return Ok(Value::NIL),
             Ok(_) => {}
+            Err(sys::EBADF) => return io_error(vm, "stream closed in another thread"),
             Err(e) => return errno_error(vm, e as i64, Some("select(2)"), None),
         }
         if fds.iter().any(|f| f.revents() & 32 != 0) {
@@ -1096,7 +1101,7 @@ pub fn define_helpers(vm: &mut Vm) {
             }
             d
         } else {
-            vm.io_settle(a.at(0), a.top())?
+            vm.io_settle(a.at(0), true, a.top())?
         };
         match sys::seek(d.fd, off, whence) {
             Ok(p) => {
@@ -1110,7 +1115,7 @@ pub fn define_helpers(vm: &mut Vm) {
         }
     });
     vm.def_private(k, "__io_tell", 1, |vm, a| {
-        let d = vm.io_settle(a.at(0), a.top())?;
+        let d = vm.io_settle(a.at(0), false, a.top())?;
         match sys::seek(d.fd, 0, 1) {
             Ok(p) => Ok(fix(p - d.unread() as i64)),
             Err(e) => {
@@ -1159,8 +1164,23 @@ pub fn define_helpers(vm: &mut Vm) {
     // __io_close_half(io, write): one direction of a popen in both.  False: it has not two (any more).
     vm.def_private(k, "__io_close_half", 2, |vm, a| {
         let write = vm.arg(&a, 1).truthy();
-        if open_io(vm, vm.arg(&a, 0), 0)?.wfd < 0 {
-            return Ok(Value::FALSE);
+        let d = open_io(vm, vm.arg(&a, 0), 0)?;
+        if d.wfd < 0 {
+            use std::os::unix::fs::FileTypeExt;
+            let (fd, both) = (d.fd, d.mode & (READABLE | WRITABLE) == READABLE | WRITABLE);
+            if !both || !sys::stat(fd).is_ok_and(|m| m.file_type().is_socket()) {
+                return Ok(Value::FALSE);
+            }
+            // One descriptor for both directions: the other side waits for the end of this one, which only shutdown(2) tells it.
+            if write {
+                vm.io_flush(a.at(0), a.top())?;
+            }
+            if let Err(e) = sys::end_direction(fd, write) {
+                return errno_error(vm, crate::blop::errno_of(e) as i64, None, None);
+            }
+            let d = open_io(vm, vm.arg(&a, 0), 0)?;
+            d.set(if write { WRITABLE } else { READABLE }, false);
+            return Ok(Value::TRUE);
         }
         let flushed = if write { vm.io_flush(a.at(0), a.top()) } else { Ok(()) };
         let d = open_io(vm, vm.arg(&a, 0), 0)?;
@@ -1210,7 +1230,7 @@ pub fn define_helpers(vm: &mut Vm) {
     vm.def_private(k, "__io_truncate", 2, |vm, a| {
         let n = int(vm, &a, 1)?;
         open_io(vm, vm.arg(&a, 0), WRITABLE)?;
-        let d = vm.io_settle(a.at(0), a.top())?;
+        let d = vm.io_settle(a.at(0), true, a.top())?;
         let r = if n < 0 { Err(std::io::Error::from_raw_os_error(sys::EINVAL)) } else { sys::truncate(d.fd, n as u64) };
         match r {
             Ok(()) => Ok(fix(0)),
@@ -1289,7 +1309,7 @@ pub fn define_helpers(vm: &mut Vm) {
     });
     // __io_copy(to, from): `to` (not initialized) is an IO on a new descriptor of `from`'s file (`dup`, `clone`).
     vm.def_private(k, "__io_copy", 2, |vm, a| {
-        let d = vm.io_settle(a.at(1), a.top())?;
+        let d = vm.io_settle(a.at(1), false, a.top())?;
         let (fd, wfd) = (d.fd, d.wfd);
         let fds = vm.with_fds(|_| Ok(sys::dup_fd(fd).and_then(|n| if wfd < 0 { Ok((n, -1)) } else { sys::dup_fd(wfd).map(|w| (n, w)).inspect_err(|_| _ = sys::close_fd(n)) })))?;
         let (n, w) = match fds {

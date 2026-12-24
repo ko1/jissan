@@ -118,7 +118,11 @@ pub fn define(vm: &mut Vm) {
     vm.def_private(k, "__exec", 8, |vm, a| {
         // (nothing is flushed, as in CRuby)
         let e = match command(vm, &a)? {
-            Ok((mut c, _)) => c.exec(),
+            Ok((mut c, copies)) => {
+                let e = c.exec();
+                copies.iter().for_each(|&d| _ = sys::close_fd(d));
+                e
+            }
             Err(e) => e,
         };
         Ok(fix(crate::blop::errno_of(e) as i64))

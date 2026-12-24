@@ -216,6 +216,12 @@ impl Slab {
         })
     }
 
+    /// (koruby's cancel_fd) What waits for `fd` ends: it is to be closed, and the number may be another file's then.
+    pub fn cancel_fd(&mut self, fd: i32) {
+        let ids: Vec<Id> = self.pending().filter(|p| p.1.interest().any(|i| i.1 == fd)).map(|p| p.0).collect();
+        ids.iter().for_each(|&id| self.complete(id, Err(sys::EBADF)));
+    }
+
     fn expire(&mut self) {
         if self.pending().any(|p| p.2.is_some()) {
             let now = Instant::now();
@@ -306,6 +312,13 @@ impl Blop {
 }
 
 impl Vm<'_> {
+    /// Before an IO closes `fd`.
+    pub(crate) fn blop_cancel_fd(&mut self, fd: i32) {
+        if let Some(b) = &mut self.blop {
+            b.slab.cancel_fd(fd);
+        }
+    }
+
     /// Does `op`, waiting for as long as it takes, or until `deadline`: the operation back, and its result.
     ///
     /// Handlers of signals run meanwhile, in the frame whose registers end at `top` (Err: one raised; the operation is

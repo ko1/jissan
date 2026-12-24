@@ -32,6 +32,7 @@ unsafe extern "C" {
     fn flock(fd: c_int, op: c_int) -> c_int;
     fn mkfifo(path: *const c_char, mode: u32) -> c_int;
     fn umask(mode: u32) -> u32;
+    fn shutdown(fd: c_int, how: c_int) -> c_int;
     fn utimensat(dir: c_int, path: *const c_char, times: *const [TimeSpec; 2], flags: c_int) -> c_int;
     fn faccessat(dir: c_int, path: *const c_char, mode: c_int, flags: c_int) -> c_int;
     fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
@@ -145,6 +146,12 @@ pub fn pipe() -> Result<(i32, i32)> {
 pub fn lock(fd: i32, op: i32) -> Result<()> {
     // unsafe IO10: numbers.
     done(unsafe { flock(fd, op) }).map(|_| ())
+}
+
+/// Ends one direction of a socket (0: reading, 1: writing): the other side sees the end of the data.
+pub fn end_direction(fd: i32, write: bool) -> Result<()> {
+    // unsafe IO5: numbers.
+    done(unsafe { shutdown(fd, write as c_int) }).map(|_| ())
 }
 
 pub fn make_fifo(path: &CStr, mode: u32) -> Result<()> {

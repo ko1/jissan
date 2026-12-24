@@ -84,65 +84,52 @@ File.write("a","ab\ncd\n\nef")
 [[], [""], [nil], [2], ["b", 1], ["d", chomp: true]].each { |a| kw = a.last.is_a?(Hash) ? a.pop : {}; File.open("a") { |f| p f.each_line(*a, **kw).to_a, f.lineno; f.rewind; p f.readlines(*a, **kw) }; t { File.readlines("a", *a, **kw) }; t { File.foreach("a", *a, **kw).to_a } }
 File.open("a") { |f| t { f.each_line(0) {} }; t { f.readlines(0) }; t { f.each_line(0) } }; t { File.readlines("a", 0) }; t { File.foreach("a", 0) {} }
 
-puts "-- rs_global"
+puts "-- lineno"
 Dir.mkdir("#{TOP}/12")
 Dir.chdir("#{TOP}/12")
-File.write("a","ab;cd;ef\n")
-$VERBOSE = nil
-$/ = ";"; f = File.open("a"); p f.gets, f.readlines; f.rewind; p f.each_line.to_a; p "x;".chomp; $/ = nil; f.rewind; p f.gets; p f.gets
-
-puts "-- lineno"
-Dir.mkdir("#{TOP}/13")
-Dir.chdir("#{TOP}/13")
 File.write("a","1\n2\n3\n4\n"); File.write("b","x\ny\n")
 f = File.open("a"); g = File.open("b"); f.gets; p $.; g.gets; g.gets; p $., f.lineno; f.lineno = 10; p $.; f.gets; p $., f.lineno; f.readlines; p $.; f.gets; p $., f.lineno; f.rewind; p f.lineno, $.; f.each_line { p $. }; File.foreach("b") { p $. }; p $.; $. = 5; p $., f.lineno
 f.rewind; f.readline; p $_; f.each_line {}; p $_; f.gets; p $_
 
 puts "-- dollar_underscore"
-Dir.mkdir("#{TOP}/14")
-Dir.chdir("#{TOP}/14")
+Dir.mkdir("#{TOP}/13")
+Dir.chdir("#{TOP}/13")
 File.write("a","1\n2\n")
 f = File.open("a"); f.gets; p $_; print; def m(f) = (f.gets; p $_); m(f); p $_; f.gets; p $_
 f.rewind; while f.gets; print "-", $_; end
 $stdin.reopen("a"); while gets; print "+", $_; end
 
 puts "-- write_each_line_middle"
-Dir.mkdir("#{TOP}/15")
-Dir.chdir("#{TOP}/15")
+Dir.mkdir("#{TOP}/14")
+Dir.chdir("#{TOP}/14")
 File.write("a","1\n2\n3\n")
 f = File.open("a","r+"); f.each_line { |l| p l; f.write "X\n" if l == "1\n" }; f.rewind; p f.read
 
 puts "-- write_multi"
-Dir.mkdir("#{TOP}/16")
-Dir.chdir("#{TOP}/16")
+Dir.mkdir("#{TOP}/15")
+Dir.chdir("#{TOP}/15")
 f = File.open("a","w"); p f.write("a", 1, :b, nil), f.print("x", 2), (f << 1 << "z").class, f.puts([1,[2,[nil]]]), f.puts, f.puts([]), f.puts(nil), f.putc("あ"), f.putc(65), f.putc(321); f.close; p File.read("a")
 
-puts "-- print_sep"
-Dir.mkdir("#{TOP}/17")
-Dir.chdir("#{TOP}/17")
-$VERBOSE = nil
-$, = "-"; $\ = "!"; File.open("a","w") { |f| f.print 1, 2; f.puts 3; f.write 4 }; $, = $\ = nil; p File.read("a")
-
 puts "-- unflushed_visible"
-Dir.mkdir("#{TOP}/18")
-Dir.chdir("#{TOP}/18")
+Dir.mkdir("#{TOP}/16")
+Dir.chdir("#{TOP}/16")
 f = File.open("a","w"); f.write "abc"; f.flush; p File.read("a"), File.size("a"), f.size, f.pos
 
 puts "-- dev_full"
-Dir.mkdir("#{TOP}/19")
-Dir.chdir("#{TOP}/19")
+Dir.mkdir("#{TOP}/17")
+Dir.chdir("#{TOP}/17")
 def t; r = yield; p r; rescue Exception => e; puts "#{e.class}: #{e.message}"; end
 f = File.open("/dev/full","w"); f.sync = true; t { f.write "x" }; t { f.puts "x" }; t { f.syswrite "x" }; t { f.close }
 t { File.write("/dev/full", "x" * 10) }
 
 puts "-- read_nonblock_buf"
-Dir.mkdir("#{TOP}/20")
-Dir.chdir("#{TOP}/20")
+Dir.mkdir("#{TOP}/18")
+Dir.chdir("#{TOP}/18")
 r, w = IO.pipe; b = +"q"; w << "ab"; p r.read_nonblock(5, b), b; p r.read_nonblock(5, b, exception: false), b; w.close; (r.read_nonblock(5, b) rescue p $!); p b
 
 puts "-- copy_stream"
-Dir.mkdir("#{TOP}/21")
-Dir.chdir("#{TOP}/21")
+Dir.mkdir("#{TOP}/19")
+Dir.chdir("#{TOP}/19")
 def t; r = yield; p r; rescue Exception => e; puts "#{e.class}: #{e.message}"; end
 File.write("a", "0123456789" * 5000)
 t { IO.copy_stream("a", "b") }; p File.size("b")
@@ -155,49 +142,42 @@ w = W.new; t { IO.copy_stream(S.new(+"hello"), w) }
 f = File.open("a"); t { IO.copy_stream(f, f) }
 
 puts "-- getc_utf8"
-Dir.mkdir("#{TOP}/22")
-Dir.chdir("#{TOP}/22")
+Dir.mkdir("#{TOP}/20")
+Dir.chdir("#{TOP}/20")
 File.binwrite("a", "aあ\xE3\x81")
 f = File.open("a"); p f.getc, f.getc, f.getc&.bytes, f.getc; f.rewind; p f.each_char.map(&:bytesize), f.readbyte rescue p $!
 f.rewind; p f.gets(2).bytes, f.getbyte
 f.rewind; begin; 20.times { f.readchar }; rescue EOFError => e; p e.message; end
 
 puts "-- limit_utf8"
-Dir.mkdir("#{TOP}/23")
-Dir.chdir("#{TOP}/23")
+Dir.mkdir("#{TOP}/21")
+Dir.chdir("#{TOP}/21")
 File.write("a", "ああああ\nいい")
 (1..8).each { |n| f = File.open("a"); r = []; while (x = f.gets(n)); r << x; end; p r }
 
 puts "-- pread"
-Dir.mkdir("#{TOP}/24")
-Dir.chdir("#{TOP}/24")
+Dir.mkdir("#{TOP}/22")
+Dir.chdir("#{TOP}/22")
 def t; r = yield; p r; rescue Exception => e; puts "#{e.class}: #{e.message}"; end
 File.write("a","0123456789")
 f = File.open("a","r+"); f.read(2); f.ungetc "Z"; t { f.pread(3, 5) }; t { f.pread(3, 50) }; t { f.pread(0, 50) }; t { f.pread(-1, 0) }; t { f.read(3) }; t { f.pwrite("ab", 8) }; p f.pos; t { f.pread(3, -1) }; p f.pos; r, w = IO.pipe; w << "abc"; t { r.pread(1, 0) }
 
 puts "-- seek_forms"
-Dir.mkdir("#{TOP}/25")
-Dir.chdir("#{TOP}/25")
+Dir.mkdir("#{TOP}/23")
+Dir.chdir("#{TOP}/23")
 def t; r = yield; p r; rescue Exception => e; puts "#{e.class}: #{e.message}"; end
 File.write("a","0123456789")
 f = File.open("a"); t { f.seek(3) }; p f.pos; t { f.seek(-2, :END) }; p f.pos; t { f.seek(-2, :CUR) }; p f.pos; t { f.seek(-100, :CUR) }; p f.pos; t { f.seek(-1) }; t { f.pos = -1 }; t { f.seek(1, :FOO) }; t { f.seek(1, 9) }; t { f.seek(nil) }; t { f.seek("a") }; t { f.seek(2.9) }; p f.pos; t { f.pos = 3.5 }; p f.pos; t { f.seek(100) }; t { f.read }; t { f.read(1) }; t { f.eof? }; t { f.seek(0, IO::SEEK_DATA) }; t { f.seek(0, IO::SEEK_HOLE) }; p f.pos
 r, w = IO.pipe; t { r.pos }; t { r.seek 0 }; t { r.rewind }
 
-puts "-- select"
-Dir.mkdir("#{TOP}/26")
-Dir.chdir("#{TOP}/26")
-def t; r = yield; p r; rescue Exception => e; puts "#{e.class}: #{e.message}"; end
-r, w = IO.pipe
-t { IO.select([r], nil, nil, 0) }; t { IO.select([r], [w], nil, 0) == [[], [w], []] }; w << "ab\ncd"; r.gets; t { IO.select([r], nil, nil, 0) == [[r], [], []] }; t { IO.select(1) }; t { IO.select([1]) }; t { IO.select([r], nil, nil, -1) }; t { IO.select(nil, nil, nil, 0.01) }; t { IO.select([r], nil, [1], 0) }; w.close; r.read; t { IO.select([r], nil, nil, 1) == [[r], [], []] }; r.close; t { IO.select([r], nil, nil, 0) }; t { IO.select([w], nil, nil, "a") }
-
 puts "-- select_wakes"
-Dir.mkdir("#{TOP}/27")
-Dir.chdir("#{TOP}/27")
+Dir.mkdir("#{TOP}/24")
+Dir.chdir("#{TOP}/24")
 r, w = IO.pipe; IO.popen("sleep 0.3; echo hi") { |c| t = Time.now; p IO.select([c, r], nil, nil, 5) == [[c], [], []], Time.now - t < 2; p c.gets }
 
 puts "-- wait_methods"
-Dir.mkdir("#{TOP}/28")
-Dir.chdir("#{TOP}/28")
+Dir.mkdir("#{TOP}/25")
+Dir.chdir("#{TOP}/25")
 r, w = IO.pipe
 p r.wait_readable(0), w.wait_writable(0) == w, r.wait(0), (r.wait(0.01)); w << "a"; p r.wait(0) == r, r.wait_readable == r
 

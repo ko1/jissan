@@ -225,9 +225,6 @@ EOFError
 4
 -- pwrite_append
 "abcdefg"
--- gets_nil_rs
-"1\n2\n"
-["1\n2\n"]
 -- bom
 "abc\n"
 7

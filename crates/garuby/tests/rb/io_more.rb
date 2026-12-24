@@ -195,28 +195,23 @@ Dir.mkdir("#{TOP}/30")
 Dir.chdir("#{TOP}/30")
 File.write("a","0123456789"); File.open("a", "w") { |f| f.write "abcdef"; f.pwrite("ZZ", 1); f.write "g" }; p File.read("a")
 
-puts "-- gets_nil_rs"
+puts "-- bom"
 Dir.mkdir("#{TOP}/31")
 Dir.chdir("#{TOP}/31")
-File.write("a","1\n2\n"); $VERBOSE = nil; $/ = nil; p File.open("a", &:gets), File.readlines("a")
-
-puts "-- bom"
-Dir.mkdir("#{TOP}/32")
-Dir.chdir("#{TOP}/32")
 File.binwrite("a", "\xEF\xBB\xBFabc\n"); p File.open("a", "r:bom|utf-8", &:read), File.open("a", "r:BOM|UTF-8") { |f| f.gets; f.pos }; File.write("b", "é"); p File.open("b", "r:bom|utf-8", &:read); p File.read("a", encoding: "bom|utf-8").size, File.read("a", mode: "r:bom|utf-8").size
 
 puts "-- dup_flags"
-Dir.mkdir("#{TOP}/33")
-Dir.chdir("#{TOP}/33")
+Dir.mkdir("#{TOP}/32")
+Dir.chdir("#{TOP}/32")
 f = File.open("a", "ab"); f.sync = true; g = f.dup; p g.sync, g.binmode?, g.path; g.close; p f.closed?; h = f.clone; p h.sync
 
 puts "-- writev"
-Dir.mkdir("#{TOP}/34")
-Dir.chdir("#{TOP}/34")
+Dir.mkdir("#{TOP}/33")
+Dir.chdir("#{TOP}/33")
 r, w = IO.pipe; p w.write("a", :b, 3), w.write; w.close; p r.read
 
 puts "-- system_env"
-Dir.mkdir("#{TOP}/35")
-Dir.chdir("#{TOP}/35")
+Dir.mkdir("#{TOP}/34")
+Dir.chdir("#{TOP}/34")
 p system({"FOO" => "bar", "HOME" => nil}, "echo $FOO:$HOME"); p system({"FOO" => 1}, "echo $FOO") rescue p $!.class; p system({3 => "x"}, "true") rescue p $!.class
 

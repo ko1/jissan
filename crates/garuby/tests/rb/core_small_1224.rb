@@ -26,3 +26,5 @@ t("Regexp.union") { [Regexp.union.inspect, Regexp.union("a.b").inspect, Regexp.u
 t("Regexp.timeout") { [Regexp.timeout, (Regexp.timeout = 1.5), Regexp.timeout] }
 t("Process consts") { [Process::CLOCK_REALTIME, Process::CLOCK_MONOTONIC, Process::CLOCK_PROCESS_CPUTIME_ID, Process::CLOCK_THREAD_CPUTIME_ID] }
 t("Float::DIG") { [Float::DIG, Float::MANT_DIG, Float::EPSILON.class] }
+Kernel.puts 1
+p Kernel.format("%d", 3), (Kernel.raise("x") rescue $!.message), (3.puts(1) rescue $!.class), (Object.puts rescue $!.class)

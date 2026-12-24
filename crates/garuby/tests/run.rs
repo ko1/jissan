@@ -1055,3 +1055,23 @@ fn signals_at_the_start() {
         }
     }
 }
+
+/// An IO of a socket: `close_write` ends that direction (shutdown(2)), or both sides wait; and a read first writes out what
+/// the IO has in its buffer (koruby docs/io_design.md: streams of two directions).
+#[test]
+fn a_socket_has_two_directions() {
+    use std::io::{Read, Write};
+    let src = "io = IO.for_fd(0, 'r+'); io.write \"name?\\n\"; p io.gets; io.write 'q'; io.close_write; p io.read; p((io.write 'x' rescue $!.message)); io.close_read; p io.closed?";
+    let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    ours.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
+    let child = std::process::Command::new(env!("CARGO_BIN_EXE_garuby")).args(["-e", src]).stdin(std::os::fd::OwnedFd::from(theirs)).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut b = [0; 6];
+    ours.read_exact(&mut b).expect("the question is in the buffer still");
+    ours.write_all(b"me\n").unwrap();
+    let mut rest = String::new();
+    ours.read_to_string(&mut rest).expect("no end of the data came");
+    ours.write_all(b"answer").unwrap();
+    drop(ours);
+    let out = child.wait_with_output().unwrap();
+    assert_eq!((rest.as_str(), String::from_utf8_lossy(&out.stdout).as_ref()), ("q", "\"me\\n\"\n\"answer\"\n\"not opened for writing\"\ntrue\n"));
+}

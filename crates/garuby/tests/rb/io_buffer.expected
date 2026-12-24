@@ -1,0 +1,291 @@
+-- eof_then_append
+"A\n"
+true
+false
+"B\n"
+nil
+-- rplus_mix
+"012"
+5
+"56"
+"6"
+"012XY56Z89\n"
+-- aplus_mix
+0
+"01"
+9
+nil
+"1"
+10
+"012345\nXYQ"
+-- wplus_mix
+12
+"hello\n"
+7
+["hello\n", "World\n"]
+-- ungetc_write
+1
+"1234"
+"A"
+5
+"012!456789"
+-- ungetc_bof
+-3
+"xyz0123"
+-- unget_forms
+"あ"
+"あ"
+"い"
+TypeError: no implicit conversion of nil into String
+"A"
+"A"
+TypeError: no implicit conversion of Symbol into String
+TypeError: no implicit conversion of Symbol into String
+nil
+nil
+"B0123"
+-- sysread_buffered
+IOError: sysread for buffered IO
+IOError: sysseek for buffered IO
+"01"
+4
+"\n56"
+"78\n"
+EOFError: end of file reached
+""
+-- gets_forms
+[[], false, ["ab\n", "cd\n", "\n", "\n", "\n", "ef\r\n", "gh--ij--\n", "end", nil], 8, 8, 25]
+[[], true, ["ab", "cd", ""], 3, 3, 7]
+[["\n"], false, ["ab\n", "cd\n", "\n", "\n", "\n", "ef\r\n", "gh--ij--\n", "end", nil], 8, 8, 25]
+[["\n"], true, ["ab", "cd", ""], 3, 3, 7]
+[[""], false, ["ab\ncd\n\n", "ef\r\ngh--ij--\nend", nil], 2, 2, 25]
+[[""], true, ["ab\ncd", "ef\r\ngh--ij--\nend", nil], 2, 2, 25]
+[[nil], false, ["ab\ncd\n\n\n\nef\r\ngh--ij--\nend", nil], 1, 1, 25]
+[[nil], true, ["ab\ncd\n\n\n\nef\r\ngh--ij--\nend", nil], 1, 1, 25]
+[[3], false, ["ab\n", "cd\n", "\n", "\n", "\n", "ef\r", "\n", "gh-", "-ij", "--\n", "end", nil], 7, 7, 25]
+[[3], true, ["ab", "cd", ""], 3, 3, 7]
+[["", 2], false, ["ab", "cd", "ef", "\r\n", "gh", "--", "ij", "--", "en", "d", nil], 1, 1, 25]
+[["", 2], true, ["ab", "cd", "ef", "\r\n", "gh", "--", "ij", "--", "en", "d", nil], 1, 1, 25]
+[[nil, 4], false, ["ab\nc", "d\n\n\n", "\nef\r", "\ngh-", "-ij-", "-\nen", "d", nil], 1, 1, 25]
+[[nil, 4], true, ["ab\nc", "d\n\n\n", "\nef\r", "\ngh-", "-ij-", "-\nen", "d", nil], 1, 1, 25]
+[["--"], false, ["ab\ncd\n\n\n\nef\r\ngh--", "ij--", "\nend", nil], 3, 3, 25]
+[["--"], true, ["ab\ncd\n\n\n\nef\r\ngh", "ij", "\nend", nil], 3, 3, 25]
+[["--", 5], false, ["ab\ncd", "\n\n\n\ne", "f\r\ngh", "--", "ij--", "\nend", nil], 3, 3, 25]
+[["--", 5], true, ["ab\ncd", "\n\n\n\ne", "f\r\ngh", ""], 1, 1, 17]
+[[-1], false, ["ab\n", "cd\n", "\n", "\n", "\n", "ef\r\n", "gh--ij--\n", "end", nil], 8, 8, 25]
+[[-1], true, ["ab", "cd", ""], 3, 3, 7]
+[["", nil], false, ["ab\ncd\n\n", "ef\r\ngh--ij--\nend", nil], 2, 2, 25]
+[["", nil], true, ["ab\ncd", "ef\r\ngh--ij--\nend", nil], 2, 2, 25]
+[[0], false, [""], 0, 2, 0]
+[[0], true, [""], 0, 2, 0]
+[["\n", 0], false, [""], 0, 2, 0]
+[["\n", 0], true, [""], 0, 2, 0]
+[["b\nc"], false, ["ab\nc", "d\n\n\n\nef\r\ngh--ij--\nend", nil], 2, 2, 25]
+[["b\nc"], true, ["a", "d\n\n\n\nef\r\ngh--ij--\nend", nil], 2, 2, 25]
+[["", 100], false, ["ab\ncd\n\n", "ef\r\ngh--ij--\nend", nil], 2, 2, 25]
+[["", 100], true, ["ab\ncd", "ef\r\ngh--ij--\nend", nil], 2, 2, 25]
+[["\n", -1], false, ["ab\n", "cd\n", "\n", "\n", "\n", "ef\r\n", "gh--ij--\n", "end", nil], 8, 8, 25]
+[["\n", -1], true, ["ab", "cd", ""], 3, 3, 7]
+ArgumentError: wrong number of arguments (given 3, expected 0..2)
+TypeError: no implicit conversion of Symbol into Integer
+TypeError: no implicit conversion of String into Integer
+"a"
+"b\n"
+"cd\n\n\n\nef\r\ngh--ij--\nend"
+-- readlines_neg_limit
+["ab\n", "cd\n"]
+-- each_line_neg_limit
+"ab\n"
+"cd\n"
+-- each_line_forms
+["ab\n", "cd\n", "\n", "ef"]
+4
+["ab\n", "cd\n", "\n", "ef"]
+["ab\n", "cd\n", "\n", "ef"]
+["ab\n", "cd\n", "\n", "ef"]
+["ab\ncd\n\n", "ef"]
+2
+["ab\ncd\n\n", "ef"]
+["ab\ncd\n\n", "ef"]
+["ab\ncd\n\n", "ef"]
+["ab\ncd\n\nef"]
+1
+["ab\ncd\n\nef"]
+["ab\ncd\n\nef"]
+["ab\ncd\n\nef"]
+["ab", "\n", "cd", "\n", "\n", "ef"]
+3
+["ab", "\n", "cd", "\n", "\n", "ef"]
+["ab", "\n", "cd", "\n", "\n", "ef"]
+["ab", "\n", "cd", "\n", "\n", "ef"]
+["a", "b", "\n", "c", "d", "\n", "\n", "e", "f"]
+1
+["a", "b", "\n", "c", "d", "\n", "\n", "e", "f"]
+["a", "b", "\n", "c", "d", "\n", "\n", "e", "f"]
+["a", "b", "\n", "c", "d", "\n", "\n", "e", "f"]
+["ab\nc", "\n\nef"]
+2
+["ab\nc", "\n\nef"]
+["ab\nc", "\n\nef"]
+["ab\nc", "\n\nef"]
+ArgumentError: invalid limit: 0 for each_line
+ArgumentError: invalid limit: 0 for readlines
+#<Enumerator: #<File:a>:each_line(0)>
+ArgumentError: invalid limit: 0 for readlines
+ArgumentError: invalid limit: 0 for foreach
+-- lineno
+1
+2
+1
+2
+11
+11
+13
+13
+13
+0
+13
+1
+2
+3
+4
+1
+2
+2
+5
+4
+"1\n"
+"1\n"
+nil
+-- dollar_underscore
+"1\n"
+1
+"2\n"
+"1\n"
+nil
+-1
+-2
++1
++2
+-- write_each_line_middle
+"1\n"
+"3\n"
+"1\nX\n3\n"
+-- write_multi
+3
+nil
+File
+nil
+nil
+nil
+nil
+"あ"
+65
+321
+"a1bx21z1\n2\n\n\n\nあAA"
+-- unflushed_visible
+"abc"
+3
+3
+3
+-- dev_full
+Errno::ENOSPC: No space left on device @ rb_sys_fail_on_write - /dev/full
+Errno::ENOSPC: No space left on device @ rb_sys_fail_on_write - /dev/full
+Errno::ENOSPC: No space left on device @ rb_io_syswrite - /dev/full
+nil
+Errno::ENOSPC: No space left on device @ fptr_finalize_flush - /dev/full
+-- read_nonblock_buf
+"ab"
+"ab"
+:wait_readable
+"ab"
+#<EOFError: end of file reached>
+""
+-- copy_stream
+50000
+50000
+10
+13
+10
+5
+13
+"345678901212345"
+0
+49987
+10
+"0123456789"
+Errno::ENOENT: No such file or directory @ rb_sysopen - nope
+NoMethodError: undefined method 'read' for an instance of Integer
+5
+"hello"
+2
+IOError: not opened for writing
+-- getc_utf8
+"a"
+"あ"
+[227, 129]
+nil
+#<EOFError: end of file reached>
+[97, 227, 129, 130]
+227
+"end of file reached"
+-- limit_utf8
+["あ", "あ", "あ", "あ", "\n", "い", "い"]
+["あ", "あ", "あ", "あ", "\n", "い", "い"]
+["あ", "あ", "あ", "あ", "\n", "い", "い"]
+["ああ", "ああ", "\n", "いい"]
+["ああ", "ああ", "\n", "いい"]
+["ああ", "ああ", "\n", "いい"]
+["あああ", "あ\n", "いい"]
+["あああ", "あ\n", "いい"]
+-- pread
+"567"
+EOFError: end of file reached
+""
+ArgumentError: negative length -1 given
+"Z23"
+2
+4
+Errno::EINVAL: Invalid argument @ rb_io_pread - a
+4
+Errno::ESPIPE: Illegal seek
+-- seek_forms
+0
+3
+0
+8
+0
+6
+Errno::EINVAL: Invalid argument @ io_setpos - a
+6
+Errno::EINVAL: Invalid argument @ io_setpos - a
+Errno::EINVAL: Invalid argument @ io_setpos - a
+TypeError: no implicit conversion of Symbol into Integer
+Errno::EINVAL: Invalid argument @ io_setpos - a
+TypeError: no implicit conversion of nil into Integer
+TypeError: no implicit conversion of String into Integer
+0
+2
+3.5
+3
+0
+""
+nil
+true
+0
+0
+10
+Errno::ESPIPE: Illegal seek
+Errno::ESPIPE: Illegal seek
+Errno::ESPIPE: Illegal seek
+-- select_wakes
+true
+true
+"hi\n"
+-- wait_methods
+nil
+true
+nil
+nil
+true
+true

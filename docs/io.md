@@ -63,11 +63,11 @@ koruby の **blop**（BLocking OPeration。user 2026-12-24）を、saruby が Ru
 - **変数が持つ IO は frame の終わりまで生きる**: 7 章。
 - `dup` / `clone`: 書き出し、先読みを返してから `dup`（`F_DUPFD_CLOEXEC`）。mode・sync・lineno・encoding・pid を写す。
 - `reopen`: 相手を開いてから `dup3` で同じ番号に載せる。失敗しても元の IO は開いたまま。`$stdout.reopen` は fd 1 が変わるので、子 process も `Kernel#puts` もついてくる。
-- **終わるとき**: `at_exit` → `STDOUT` を書き出す → `STDERR` → 残っている IO を作った順に書き出す。この順は CRuby（heap の並び）では決まっていない。`exit!` は何も書き出さない。
+- **終わるとき**: `at_exit` → 例外の報告 → 残っている IO を作った順に書き出す → `STDOUT`。CRuby で見た順と同じ（例外の報告が、溜まっている `STDOUT` より先に出るのも CRuby と同じ）。`exit!` と `exec` は何も書き出さない。子を起こす前には `$stdout` と `$stderr` を書き出す。
 
 ## 4. 出力の速い道
 
-`Kernel#puts`・`print`・`p` は `$stdout` の object を見る。`write` を上書きしていない IO なら、その `wbuf` に足すだけ（前は「garuby 自身の STDOUT か」を隠し ivar `@__fd` で見ていた）。`STDERR` へ書く前に `STDOUT` を書き出す**ことはしない**（CRuby もしない）。VM が直接 `stderr` に書くもの（例外の報告）は、CRuby と同じ順になるように先に `STDOUT` を書き出す。
+`Kernel#puts`・`print`・`p` は `$stdout` の object を見る。`write` を上書きしていない IO なら、その `wbuf` に足すだけ（前は「garuby 自身の STDOUT か」を隠し ivar `@__fd` で見ていた）。`STDERR` へ書く前や `sleep` の前に `STDOUT` を書き出す**ことはしない**（前の版はしていた。CRuby はしない）。
 
 書き込みの失敗は例外になる（`Errno::EPIPE` の文面は `Broken pipe @ io_writev - <STDOUT>`）。終わるときの書き出しの失敗は CRuby と同じく黙る。
 
@@ -86,10 +86,22 @@ koruby の **blop**（BLocking OPeration。user 2026-12-24）を、saruby が Ru
 - 未対応の option は黙って無視せず、NotImplementedError にする。
 - `r:bom|utf-8`、`rb` の `read` は BINARY、`internal_encoding` があれば変換しながら読む。改行の変換（`"rt"`・`newline:`）は読んだ byte / 書く byte の側でする。
 
+### CRuby と違う所（2026-12-25、97ba7325bc と比べた。review の case 207 本・操作の列 3,500 本・path 28,000 行・glob 16,000 行）
+
+- 待っている `gets` に handler が例外を投げても、それまでに届いた分は buffer に残る（CRuby は落とす）。
+- `r+` の FIFO に書いても先読みは残る（CRuby は、`lseek` できないと分かる最初の 1 回だけ捨てる）。
+- handler が、いま待っている IO を閉じると `stream closed in another thread` の IOError（CRuby は `deadlock; recursive locking` の ThreadError）。
+- `ungetc` はいくらでも戻せる（CRuby は buffer の大きさを超えると IOError）。壊れた文字の `getc` が buffer の境目で 2 byte になることは無い。
+- `write` の途中で `to_s` が自分を閉じたとき、IOError になる（CRuby は残りを黙って落とす）。
+- `invalid:`・`undef:`・`replace:`・`cr_newline:` などの変換の option、`fcntl` に String、`rlimit_*:`、`fork`（`popen("-")`）は NotImplementedError。
+- `Process.detach` が返すのは Thread でない（子を待つのは `value`・`join` のとき）。`pos` は改行を変換しながら読む IO では正しくない（CRuby でも決まっていない）。
+- `~user` は `/etc/passwd` だけを見る（getpwnam の NSS は通らない）。
+
+## 7. 変数が持つ object の寿命
 ## 7. 変数が持つ object の寿命
 
 CRuby では名前のある local は frame の終わりまで生きる。`lock = File.open("l"); lock.flock(File::LOCK_EX); ...` で、`lock` を後で使わなくても lock は外れない。
-garuby の register 割り当て（docs/design.md 6.6）は最後の使用の後の register を別の値に使っていたので、GC が閉じることがあった。計測と決定は design.md 6.6 に書く。
+garuby の register 割り当ては最後の使用の後の register を別の値に使っていたので、GC が閉じることがあった。今は代入し直すか frame が終わるまで生きる（docs/design.md 6.6 の 6、費用もそこ）。`lock = nil` で手放せる。
 
 ## 8. File・Dir
 

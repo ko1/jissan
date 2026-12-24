@@ -10,15 +10,14 @@
 
 ## いまの作業と次
 
-- [ ] `[P1][M]` 要旨: rails-1d の残り（IO）。`read(n)`・`rb`・`binread`・`String#b` の非 ASCII・`IO#external_encoding` は enc-1 待ち（いまは byte をそのまま持つだけ。`"\xff".b` が NotImplementedError で止まる program がある: w86f_io_args_modes_1222）。`IO.popen` / `spawn` の redirect option（`err: [:child, :out]`・fd の写し）、`Process.spawn`・`Process.wait` は無い（process_compat_1018、cov_pstat176_1130）。`reopen(IO)`、`$?` を popen の close で入れる、`$_` を `gets` で入れる、`IO.read(open_args:)`、書き込みの buffer と終了時の flush（いまは file への write は直書き、STDOUT は `vm.out`）、`IO#dup` した STDOUT との書き順。
+- [ ] `[P2][M]` 要旨: IO の残り（io-2 2026-12-25、docs/io.md 6 の「CRuby と違う所」）。変換の option（`invalid:`・`undef:`・`replace:`）、`IO::Buffer`、`rlimit_*:`、`fork`、epoll / io_uring の engine（形だけある）、C 拡張の `rb_thread_fd_writable`・`rb_nogvl` を blop に載せる（`__io_wait`・`Vm::blop_wait` が口）、`ARGF` の `inplace_mode`、`Process.detach` の Thread（束 6）。
 - [ ] `[P2][M]` 要旨: 変数の寿命（design.md 6.6）の費用 fib +5.9 %（sp4、`--jit`）を取り返す: 機械語で、即値だと guard で分かっている値の register を次の値に貸す（frame の形はインタプリタと共有なので、nil で埋める 1 語が残るのが難しい所）。数字は `~/ruby/src/trials/2026-12-25-garuby-local-lifetime/`。
-- [ ] `[P2][S]` 要旨: rails-1d で見つけた小さい違い。`Kernel.puts` / `Kernel.raise` / `Kernel.format` ほかが private のまま（`Kernel.puts 1` #=> NoMethodError (expected: 1 を出力)。`require`・`load` だけ module_function）。`Dir#scan`（cov_kw50_1129）、`File.singleton_methods` と `IO.singleton_methods` の差（t48_audit_1220 の `fsm_io`）、`Fiber#blocking?`、`Thread#name=`・`thread_variable_set`、`GC.stat`、`ObjectSpace.define_finalizer`、`ThreadGroup`、`Random::Base`、`Pathname` の C の部分（`Pathname.new` が ArgumentError）、`File.new(...) { }` の warning、`File.birthtime`（Linux の statx）。
+- [ ] `[P2][S]` 要旨: 小さい違い（rails-1d の残り）。`File.singleton_methods` と `IO.singleton_methods` の差（t48_audit_1220 の `fsm_io`）、`Fiber#blocking?`、`Thread#name=`・`thread_variable_set`、`GC.stat`、`ThreadGroup`、`Random::Base`、`Pathname` の C の部分（`Pathname.new` が ArgumentError）、`File.new(...) { }` の warning。
 
 - [ ] `[P1][M]` 要旨: rails 束 1A〜C（docs/rails-plan.md）。`autoload`・`const_added`、`append_features` ほかの hook、`class K < Module` の `new`、`ruby2_keywords`。brief と再現は trials `2026-12-24-garuby-rails-gap` の `briefs/bundle-1-module-hooks.md`・`repro/core1.rb`。ref-1 の merge の後。下の `ruby2_keywords`・「無い機能」の項と同じもの。
 - [ ] `[P1][M]` 要旨: rails 束 2、encoding の残り（enc-1 の後）。byte 単位の `read(n)` と `unpack`、UTF-16LE / BE、`encode(xml: :attr)`、`Random.urandom` の長さ。確かめ: tzinfo の全時間帯が読める。
 - [ ] `[P1][L]` 要旨: rails 束 3、正規表現の本物。railsbench の 1,078 個のうち 63 個がコンパイルできず、step の上限にも当たる（エラー表示の道で 1 回）。同 `tables/regexps.txt`・`tools/check_regexps.rb`。下の「本物の Regexp をいつ作るか」の答えにあたる。
 - [ ] `[P1][L]` 要旨: rails 束 4、CRuby の C API の互換層（user 2026-12-24「B いきましょう　koruby と同じ感じでいいかな」、docs/rails-plan.md「C 拡張」）。段 1: 仕組みと racc・json（cext-1 が作業中。strscan は Onigmo の構造体を使うので選ばない）。段 2: sqlite3・bigdecimal・digest・psych・date・openssl・escape。段 3: nokogiri・etc・zlib・io/console・socket。要る関数の数は trials の `tables/capi-cumulative.tsv`。
-- [ ] `[P1][S]` 要旨: `RUBY_ENGINE` を `"ruby"` に、`RUBY_DESCRIPTION` に garuby を残す（koruby と同じ、2026-12-24。rails-1d が作業中）。確かめ: `require "active_support"` で concurrent-ruby が `SynchronizedMapBackend` を選ばない。
 - [ ] `[P2][M]` 要旨: rails 束 5。Pathname（`require "pathname"` は通るが `Pathname.new("/a")` が ArgumentError）。段 3 までの拡張の骨組み。
 - [ ] `[P2][L]` 要旨: rails 束 6、Thread（int-1 の後）。Fiber の上に 1 本ずつ、`Queue`・thread variable・Fiber storage、`WeakKeyMap` と finalizer。下の「Thread を入れるか」と同じもの。
 - [ ] `[P2][L]` 要旨: rails 束 7、つなぐ。当て木を全部外す（同 `tables/shims.md`）、rubygems / bundler、prism の gem、`Marshal`。確かめ: 手を加えない railsbench。
@@ -115,7 +114,6 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P2][S]` 要旨: モジュールの method の別名の中の `super` が、そのモジュールの最初の出現から辿る（CRuby の test_refinement.rb の `..._with_aliases`、確認 12-24）。`alias` した entry がどの class のものかを持っていない。Binding の `eval("super()")` も、method が終わった後は最初の出現から（`second` の形、rev-ref/t2/bindocc.rb）。別名の写しの写し（`define_method(:b, N.instance_method(:b))`、N の b は M の a の写し）の中の `super` も違う（t2/dmcopy.rb、actual `[:M, [:K]]`、expected `[:M, [:L, [:K]]]`）
 - [ ] `[P2][S]` 要旨: class と superclass の両方に prepend / include してあるモジュールに、後から `M0.include N` したときの祖先の列（確認 12-24）。actual `[M0, N, C3, M0, N, C2, ..]`、expected `[M0, C3, M0, N, C2, ..]`（`Vm::mix_in` の行き渡らせ方。jitfuzz の super_mix が見つけた、refinement とは無関係）
 - [ ] `[P2][S]` 要旨: ruby/spec の core/mutex/sleep_spec.rb が 60 秒で終わらず数が取れない（int-1 の後、4a1230c で確認 12-24）。止まる形: `Mutex#sleep(nil)` が signal まで眠る（actual: 終わらない、expected: `No live threads left. Deadlock? (fatal)`）。lock していない `Mutex.new.sleep(1)` も眠る（expected: ThreadError `Attempt to unlock a mutex which is not locked`）。sync.rb の `def sleep` が `Kernel.sleep` に渡すだけ
-- [ ] `[P3][S]` 要旨: `$stdout.printf("")` の 2 回目が NoMethodError（private method 'printf'、確認 12-24）。IO に `printf` が無く、1 回目は IO の遅延の `method_missing` が Kernel のものを呼ぶ。`$stdout.write`・`tty?`・`fileno` も無い
 
 ### 例外と backtrace
 

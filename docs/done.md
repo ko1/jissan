@@ -4,6 +4,10 @@
 
 ## 2026-12-24 int-1（割り込みの検査、`trap`・Ctrl-C。docs/interrupts.md）
 
+- [x] rails 束 1D の仕上げ（io-2 2026-12-25、docs/io.md）: STDIN / STDOUT / STDERR も同じ `IoData`（読みと書きの buffer）、待つのは blop（user 2026-12-24、koruby / saruby の形。`blop.rs`）、子 process は 1 つの組み立て（`system`・`spawn`・`exec`・backquote・`popen` の redirect と option、`Process.wait` ほか）、`reopen`・`dup`・close の寿命、File / Dir / glob / fnmatch を CRuby の形に、`ARGF`、`Dir.scan`、finalizer。review（rev-io）の A の 9 件・B・D を直した。
+- [x] 変数は object を持ち続ける（io-2 2026-12-25、design.md 6.6 の 6。lead の判断で (f) 案）。
+- [x] `[P1][S]` （io-2 2026-12-25、済み） `RUBY_ENGINE` を `"ruby"` に、`RUBY_DESCRIPTION` に garuby を残す（koruby と同じ、2026-12-24。rails-1d が作業中）。確かめ: `require "active_support"` で concurrent-ruby が `SynchronizedMapBackend` を選ばない。
+- [x] `[P3][S]` （io-2 2026-12-25、済み） `$stdout.printf("")` の 2 回目が NoMethodError（private method 'printf'、確認 12-24）。IO に `printf` が無く、1 回目は IO の遅延の `method_missing` が Kernel のものを呼ぶ。`$stdout.write`・`tty?`・`fileno` も無い
 - [x] `[P2][S]` 要旨: 割り込みの検査を入れたら何 % 遅くなるかを測る小さい実験（lead 2026-12-24、user と話した）。いま garuby は検査をしない。YJIT / ZJIT は loop の戻りなどで毎回している（README「Speed」の注）。loop の戻りに検査を 1 つ入れて、11 本をベンチごとに前後で比べる。呼び出しの側は、深さの検査の上限（`Ctx::jit_limit`）を書き換えて引っ掛ける案で、検査を増やさずに済む。掛かったら side exit でインタプリタに降り、`trap` などはインタプリタが実行する。結果は下の「Thread を入れるか」の材料にもなる。
   - 結果: インタプリタの loop と呼び出しは +0、block を Rust から呼ぶたびに 2〜3 命令。機械語は loop の 1 周 2 命令。方式ごとの表は `~/ruby/src/trials/2026-12-24-garuby-interrupt-check/`。
 - [x] `Signal.trap` / `trap`・`Process.kill`・`Interrupt` / `SignalException` での終わり方・引数なしの `sleep`。
