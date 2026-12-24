@@ -52,18 +52,23 @@ pub fn define(vm: &mut Vm) {
     ruby_constants(vm);
 }
 
-/// `RUBY_VERSION` and the others: the oracle's at build time (build.rs; none without it), but
-/// `RUBY_ENGINE` is garuby's own.
+/// `RUBY_DESCRIPTION` and the `-v` banner: CRuby's form, with garuby in the parentheses (as koruby's).
+pub fn ruby_description() -> String {
+    format!("ruby {} (garuby {}) [{}]", option_env!("GARUBY_RUBY_VERSION").unwrap_or("?"), env!("CARGO_PKG_VERSION"), option_env!("GARUBY_RUBY_PLATFORM").unwrap_or("?"))
+}
+
+/// `RUBY_VERSION` and the others: the oracle's at build time (build.rs; none without it).
+/// `RUBY_ENGINE` is "ruby" and `RUBY_ENGINE_VERSION` is `RUBY_VERSION` (user 2026-12-24, as koruby);
+/// `RUBY_DESCRIPTION` says garuby.
 fn ruby_constants(vm: &mut Vm) {
-    let version = env!("CARGO_PKG_VERSION");
     let platform = option_env!("GARUBY_RUBY_PLATFORM");
-    let description = format!("garuby {version} ({}) [{}]", option_env!("GARUBY_RUBY_VERSION").unwrap_or("?"), platform.unwrap_or("?"));
+    let description = ruby_description();
     let strings = [
         ("RUBY_VERSION", option_env!("GARUBY_RUBY_VERSION").map(str::to_string)),
         ("RUBY_PLATFORM", platform.map(str::to_string)),
         ("RUBY_RELEASE_DATE", option_env!("GARUBY_RUBY_RELEASE_DATE").map(str::to_string)),
-        ("RUBY_ENGINE", Some("garuby".to_string())),
-        ("RUBY_ENGINE_VERSION", Some(version.to_string())),
+        ("RUBY_ENGINE", Some("ruby".to_string())),
+        ("RUBY_ENGINE_VERSION", option_env!("GARUBY_RUBY_VERSION").map(str::to_string)),
         ("RUBY_DESCRIPTION", Some(description)),
     ];
     for (name, v) in strings {

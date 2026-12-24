@@ -21,6 +21,10 @@ fn main() {
             Some("--dump") => dump = true,
             Some("--dump-code") => dump_code = true,
             Some("--no-opt") => opt = false,
+            Some("-v" | "--version") => {
+                println!("{}", garuby::builtins::ruby_description());
+                return;
+            }
             Some("-h" | "--help") => {
                 println!("{USAGE}");
                 return;
