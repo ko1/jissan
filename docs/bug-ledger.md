@@ -52,7 +52,12 @@ release build では、古い参照は黙って別のメモリを読む。だか
 | `String#split` に Regexp を渡せない、`throw` が `rescue Exception` に捕まる、`cause` が付かない、`$~` が Fiber ごと | todo の整理（約 640 の式を CRuby と比べた） | fuzzer（生成器が避けている形）。`throw`・`cause` は前から todo にあった | t/hand `garuby_split_regexp_1224`・`garuby_throw_nonlocal_1224`・`garuby_cause_runtime_error_1224`・`garuby_last_match_per_method_1224` | 964ff86（agent sem-1 の merge） |
 | 定数・singleton class・Regexp literal の同一性など 6 件 | rubyharness に再現を入れる作業 | 上の全部 | t/hand の `garuby_*_1224` | todo |
 | 直しの束（codex interp3）が入れた退行 5 件（program が先に定義した `Rational` の method を上書き、NaN を持つ Struct の `==` ほか） | 手（別の agent の監査）。merge の前 | その束のテスト | tests/rb `interp3_*` | 4763265 |
-| クラスで `deprecate_constant` を呼んだ後に初めて使う `Math` が NameError | ruby/spec（core/math、2026-12-24 に初めて流した） | tests/rb、rubyharness、fuzzer | t/hand `garuby_constants_after_deprecate_1224` | todo `[P1]` |
-| ループの中の `class C; break; end`（`next` も）を受け付けず、file 全体が動かない | CRuby の btest（同） | 同上と todo の整理 | t/hand `garuby_break_in_class_body_1224` | todo。koruby・saruby も違う |
-| `0.instance_eval { def m … }` が Integer 全体のメソッドになる（TypeError） | btest | 同上 | t/hand `garuby_def_in_instance_eval_of_integer_1224` | todo |
-| 同じ Binding での入れ子の `eval` で変数が見えない | btest | 同上 | t/hand `garuby_eval_nested_same_binding_1224` | todo。koruby・saruby も同じ |
+| クラスで `deprecate_constant` を呼んだ後に初めて使う `Math` が NameError | ruby/spec（core/math、2026-12-24 に初めて流した） | tests/rb、rubyharness、fuzzer | t/hand `garuby_constants_after_deprecate_1224`、tests/rb `lazy_consts_deprecated` | faaaf64 |
+| ループの中の `class C; break; end`（`next` も）を受け付けず、file 全体が動かない | CRuby の btest（同） | 同上と todo の整理 | t/hand `garuby_break_in_class_body_1224`・`garuby_class_body_exit_1224`、tests/rb `class_body_exit` | 7032ecb。koruby・saruby も違う |
+| `0.instance_eval { def m … }` が Integer 全体のメソッドになる（TypeError） | btest | 同上 | t/hand `garuby_def_in_instance_eval_of_integer_1224`、tests/rb `instance_eval_no_singleton` | 8277927 |
+| 同じ Binding での入れ子の `eval` で変数が見えない | btest | 同上 | t/hand `garuby_eval_nested_same_binding_1224`、tests/rb `eval_nested_binding` | b7a1d3f。koruby・saruby も同じ |
+| `$stdout = $stderr` の後の `p` が STDOUT に出る、IO に付けた自前の `write` を呼ばない | `.expected` を今の CRuby で流し直す点検（gate-2） | tests/rb（期待値が違っていた）、rubyharness（標準エラーを見ない） | t/hand `garuby_stdout_is_stderr_1224`・`garuby_stdout_own_write_1224`、tests/rb `stdout_redirect` | da3905a |
+| 段落モード（`gets("")`・`lines("")`）が空行を余分に返す、limit と `chomp:` の組 | 同上 | 同上 | t/hand `garuby_stringio_paragraph_1224`・`garuby_paragraph_lines_1224`、tests/rb `paragraph_mode` | 1d41b64 |
+| 凍結した object への `extend`、`(k..k)` の `<=>` が nil、`[1] + h` の `to_ary` | review（壊す側） | tests/rb、rubyharness、fuzzer | t/hand `garuby_frozen_extend_1224`・`garuby_operand_conversions_1224`、tests/rb `operands_to_ary_frozen_mixin` | e8a1e0d |
+| `**nil`・`_` の 2 つある `super`・`\|*a, **k\|`・`rescue "str"`・eval の `yield` / `BEGIN` / flip-flop ほか | ruby/spec の language（失敗を原因ごとに数えた） | tests/rb、rubyharness、fuzzer（生成器が作らない形） | t/hand `garuby_lang_edges_1224`・`garuby_eval_begin_yield_flipflop_1224`、関門の `spec` | 1ce03e3 |
+| `Time.method(:now)` が、Time を 1 度使うまで NameError。`Dir` を使うと `"a".encoding` が nil | ruby/spec（読めない file、直した後に悪くなった 9 file） | 上の全部（どれも使った後の形しか見ていない） | t/hand `garuby_lazy_class_methods_1224`、tests/rb `main_public_attr` | 3989139 |

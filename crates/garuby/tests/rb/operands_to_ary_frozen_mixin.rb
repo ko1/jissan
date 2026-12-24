@@ -72,3 +72,7 @@ t(:e18) { :a.extend(M) }
 t(:e19) { 1.extend(M) }
 t(:e20) { FC.singleton_class.include(M) }
 t(:e21) { main = self; main.extend(M).equal?(main) }
+def lit(a, b) = (a..b)
+t(:lit) { lit("a", "c") }
+class String; def <=>(o) = ($cmp = [self, o]; super); end
+t(:lit2) { [lit("a", "c"), $cmp] }

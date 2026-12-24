@@ -6093,7 +6093,8 @@ impl<'p> Vm<'p> {
 
     /// Whether `b..e` is a Range (CRuby calls `b <=> e` and rejects nil; here a check of the classes).
     pub(crate) fn range_ends_ok(&self, b: Value, e: Value) -> bool {
-        let ok = |v: Value| self.is_integer(v) || v == Value::NIL || self.string_bytes(v).is_some();
+        // (a String while `String#<=>` is the builtin)
+        let ok = |v: Value| self.is_integer(v) || v == Value::NIL || self.string_bytes(v).is_some() && self.cmp_builtin(STR_CMP);
         let sym = |v: Value| matches!(v.kind(), Kind::Symbol(_));
         (ok(b) && ok(e) && (b == Value::NIL || e == Value::NIL || self.is_integer(b) == self.is_integer(e) && self.string_bytes(b).is_some() == self.string_bytes(e).is_some()))
             || (sym(b) && (sym(e) || e == Value::NIL) || b == Value::NIL && sym(e))

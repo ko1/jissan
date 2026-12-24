@@ -181,3 +181,5 @@ e18: [TypeError, "can't define singleton"]
 e19: [TypeError, "can't define singleton"]
 e20: [FrozenError, "can't modify frozen Class: FC"]
 e21: true
+lit: "a".."c"
+lit2: [ArgumentError, "bad value for range"]
