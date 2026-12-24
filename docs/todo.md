@@ -10,6 +10,8 @@
 
 ## いまの作業と次
 
+- [ ] **名前の付け替え**（user 2026-12-25「いま obassan と言ってるのを Basan と呼び　その前段のに何か別名つける」）: **BASSAN = インタプリタが動かす線形コード**（いまの `code.rs` の `Code` / `--dump-code`。正式名称は Bytecode Allocated from Static Single Assignment Notation の案）。その前段の SSA の IR（いまの `crates/bassan`、`--dump`）には別の名前を付ける（候補: GASSAN = Graph-Arranged Static Single Assignment Notation、SSAN。user の返事待ち）。名前が決まったら docs（design.md・jit.md・README・CLAUDE.md は user の了承の上で）と命令の表を直し、コード（crate 名・`--dump`）は待っている束が master に入った後に 1 回で
+
 - [ ] `[P1][M]` 要旨: rails 束 1A〜C（docs/rails-plan.md）。`autoload`・`const_added`、`append_features` ほかの hook、`class K < Module` の `new`、`ruby2_keywords`。brief と再現は trials `2026-12-24-garuby-rails-gap` の `briefs/bundle-1-module-hooks.md`・`repro/core1.rb`。ref-1 の merge の後。下の `ruby2_keywords`・「無い機能」の項と同じもの。
 - [ ] `[P1][M]` 要旨: rails 束 1D。`File.open`・`Dir.glob`・IO の object、`IOError` ほかの定数 46 個、小さい method。同 `repro/file1.rb`。rails-1d が作業中。
 - [ ] `[P1][M]` 要旨: rails 束 2、encoding の残り（enc-1 の後）。byte 単位の `read(n)` と `unpack`、UTF-16LE / BE、`encode(xml: :attr)`、`Random.urandom` の長さ。確かめ: tzinfo の全時間帯が読める。
