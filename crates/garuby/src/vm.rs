@@ -4558,9 +4558,7 @@ impl<'p> Vm<'p> {
         self.ec.catches.truncate(depth);
         match r {
             Err(e) if e.jump.is_some_and(|j| j.kind == JumpKind::Throw && j.tag == id) => {
-                let v = e.jump.unwrap().value;
-                // (a recursion may return by nothing but `throw`)
-                if crate::interrupt::pending() { self.check_ints_with(v) } else { Ok(v) }
+                self.taken(e.jump.unwrap().value)
             }
             r => r,
         }
@@ -4580,7 +4578,7 @@ impl<'p> Vm<'p> {
     fn after_block_call(&mut self, v: Result, blk: Blk) -> Result {
         self.ec.blocks.truncate(blk as usize);
         match v {
-            Err(e) if e.jump.is_some_and(|j| j.kind == JumpKind::Break && j.tag == blk as usize) => Ok(e.jump.unwrap().value),
+            Err(e) if e.jump.is_some_and(|j| j.kind == JumpKind::Break && j.tag == blk as usize) => self.taken(e.jump.unwrap().value),
             v => v,
         }
     }

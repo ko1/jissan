@@ -566,7 +566,8 @@ fn kernel(vm: &mut Vm) {
             match vm.yield_block(&a, &[]) {
                 // StopIteration (an Enumerator's `next` at its end) ends it, `loop` returns its `result`.
                 Err(e) if e.jump.is_none() && vm.subclass_of(e.class, ClassId::STOP_ITERATION) => {
-                    return Ok(e.exception_obj().map_or(Value::NIL, |x| vm.get_ivar(x, intern("@result"))));
+                    // (as at the end of a `rescue`: docs/interrupts.md)
+                    return vm.taken(e.exception_obj().map_or(Value::NIL, |x| vm.get_ivar(x, intern("@result"))));
                 }
                 r => r?,
             };

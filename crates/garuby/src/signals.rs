@@ -102,6 +102,10 @@ impl Vm<'_> {
     #[inline]
     pub(super) fn check_branch(&mut self) -> Result<()> { if interrupt::pending() { self.check_ints() } else { Ok(()) } }
 
+    /// `v`, where Rust code stopped an exception, a `throw` or a `break` on its way: a check, for a recursion that
+    /// returns by nothing else.
+    pub(crate) fn taken(&mut self, v: Value) -> Result { if interrupt::pending() { self.check_ints_with(v) } else { Ok(v) } }
+
     /// `check_ints` of Rust code that holds `x`.
     #[cold]
     #[inline(never)]
