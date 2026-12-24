@@ -111,7 +111,6 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 
 - [ ] `[P2][L]` 要旨: 無い機能（確認 12-24）: `refine`（why.rb で 52〜73 本）、`autoload`（21〜26 本。定数の inline cache に触る）、`TracePoint`、`Marshal`。`Module` のサブクラスの `new`、`Proc` のサブクラスの `new(args)`（旧 L2・L3・L279）。
 - [ ] `[P2][M]` 要旨: `__callee__` が無い（確認 12-24）。alias で呼んだ名前が frame に無い（旧 L6・L120 (a)）。
-- [ ] `[P2][S]` 要旨: `&:sym` で渡したブロックがキーワードを位置引数で渡す（確認 12-24）。`yield("ab", k: 1)` を `&:foo` で受けると actual ArgumentError・expected `["ab", {k: 1}]`（旧 L323）。
 - [ ] `[P2][S]` 要旨: Method の proc の引数。`{a: 1}.map(&method(:reg))`（引数 2 個）が actual ArgumentError・expected `[[:a, 1]]`。`method(:m).to_proc.parameters` が `[]`、arity が -1（確認 12-24）（旧 L104・L226）。
 - [ ] `[P2][S]` 要旨: main の `private` / `public` が無い（確認 12-24）。actual NameError。起動を増やさず、最初の呼び出しで作る（旧 L25 (1)）。
 - [ ] `[P2][S]` 要旨: Regexp リテラルが評価のたびに新しい object になり、`Regexp.new` の再定義がリテラルに効く（確認 12-24）。`if /re/` は NotImplementedError。`/a{5,4}/` は SyntaxError でなく実行時の RegexpError（旧 L124・L136・L281・L428）。
@@ -124,7 +123,6 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P3][S]` 要旨: 自前の `extend_object` / `append_features` を `extend` / `include` が呼ばない（sem-3 12-24）。actual: 黙って普通に混ぜる / expected: 上書きしたものだけを呼ぶ。
 - [ ] `[P3][S]` 要旨: CRuby の parse / compile の警告を出さない（sem-3 12-24、ruby/spec の language で約 15 例）: Hash literal の重複した key、`when` の重複、使われない block（`strict_unused_block`）、`defined?` の void context。
 - [ ] `[P3][S]` 要旨: 定数の一覧（確認 12-24）: 遅く作る `Math`・`Mutex` などが `Object.constants` に出ない。`Warning[:deprecated]` を立てた `deprecate_constant` の参照は NotImplementedError（旧 L81・L122 (b)・L354）。
-- [ ] `[P1][S]` 要旨: `Array#&`・`|`・`-` が、Bignum・Hash・Rational・自前の `eql?` / `hash` を持つ object を等しいと見ない（sem-3 12-24、前からの誤り）。`[2**70] & [2**70]` が actual `[]` / expected `[1180591620717411303424]`、`[1r] | [1r]` が actual 2 個 / expected 1 個。array.rs の `eql` が呼び出しをしないため。`uniq`・`intersect?` は正しい。次: 単純でない要素があれば Hash の道（`Vm::hash_set`）へ。
 - [ ] `[P3][S]` 要旨: `rescue M` の定数 `M` が class でないとき（sem-3 12-24、review）。`M = Object.new` に `===` を付けて `rescue M` が actual 受ける / expected TypeError。式（`rescue "str"`・局所変数・splat）は検査する。定数にも同じ検査を付けると raise 1 回・class 1 つあたり約 640 命令増えるので、`===` の inline cache が組み込みのものか、を見る安い形が要る。
 - [ ] `[P3][S]` 要旨: `LocalJumpError#reason`・`exit_value` が無い（**[builtin]**、sem-3 12-24、review）。actual NoMethodError / expected `:return` など。
 - [ ] `[P3][S]` 要旨: `(m..n).step(1).first(2)` で、Numeric の subclass の両端の `<=>` を 1 回多く呼ぶ（sem-3 12-24、rubyharness の `cov_numsub351_1202` の 3 行）。literal が range_init の `<=>` を呼ぶようになったので見えた。
@@ -133,6 +131,8 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P3][S]` 要旨: メソッドの中の引数なしの `private` が既定の可視性に効かない扱い（CRuby は警告して private にする例があった、確認 12-24）、内部の source を読んでいる間の利用者の `def` の扱い、builtin からの呼び出しの可視性、`Proc` の `break` の生存の判定（同じリテラルの後の呼び出しに break しうる）、パターンの要素の読みで再定義した `[]` を呼ばないこと（最後の 3 つは確かめていない）（旧 L131・L257・L301・L306・L307）。
 - [ ] `[P3][S]` 要旨: Float の Range と NaN（oc-5 2026-12-24、CRuby master）。`(6.5..7.5) === Float::NAN` #=> `false` (expected: `ArgumentError: comparison of Float with NaN failed: comparator returned nil`)。`cover?`・`include?`・`1.5..`・`..1.5` も。Integer の Range は両方 false。
 - [ ] `[P3][S]` 要旨: Regexp が `to_str` を呼ばない（oc-5 2026-12-24）。`class A; def to_str = "abc"; end; /b/ === A.new` #=> `false` (expected: `true`)、`/b/ =~ A.new` #=> `TypeError` (expected: 1)。
+- [ ] `[P2][M]` 要旨: `Method#to_proc` が arity -1・parameters `[[:rest, :a], ...]` の lambda を返す（sem-4 12-24、prelude.rb の Ruby の wrapper）。`method(:reg).to_proc.parameters` #=> `[[:rest, :a]]` (expected: `[[:req, :a], [:key, :k]]`)。native の Proc（method の呼び出しを持つ）が要る。`{a: 1}.map(&method(:reg))` は今は通る。
+- [ ] `[P3][S]` 要旨: owner が違う（sem-4 12-24、総当たりで見つけた）。`Integer#finite?`・`infinite?`・`Float#div`・`remainder`・`Numeric#step`（Integer が持つ）は、CRuby では Numeric の method（`Integer.instance_method(:finite?).owner` #=> Integer / expected Numeric、`remove_method` が NameError にならない、prepend した Numeric の `step` が呼ばれない）。`Kernel#include`・`at_exit`（CRuby は private・`Kernel#include` は無い）、`Proc#clone`・`Float#round` の上書きの `super`（actual SystemStackError / expected: Numeric#round）。
 - [ ] `[P3][S]` 要旨: `opt_not` の 2 つ目の速い経路が効いていない。`!` は BasicObject に定義されているのに `ClassId::OBJECT` と比べる（vm.rs、コードを確認 12-24）。結果は正しい。
 
 ### String・Regexp・Encoding
@@ -147,11 +147,11 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P2][S]` 要旨: 任意の `succ` を持つ object の Range を回せない（確認 12-24）。`(Cm.new(1)..Cm.new(3)).to_a` が actual TypeError "can't iterate from Cm"。`(o..o)` で `<=>` が nil のとき actual Range ができる・expected `ArgumentError: bad value for range`（vm.rs の `object_ranges_ok`）（旧 L48・L243・L408）。
 - [ ] `[P2][S]` 要旨: Range の残り（確認 12-24）: `bsearch`・`clamp` が無い。`(1..4.5).max(2)`・`(..2**64).max(2)`・`("a"..).first(2)`・`("a"..."e").max` が TypeError。`(nil..nil).inspect` が `".."`。`(1..9).max(1, 2)` が通る。`(1..).min_by(2) { break 7 }` が RangeError。`f(*(nil..nil))` は actual TypeError・expected RangeError（旧 L60・L102・L143・L518 (3)）。
 - [ ] `[P2][S]` 要旨: Hash の残り（確認 12-24）: `value?` / `has_value?`、`<=` `<` `>=` `>` が無い。subclass の再定義した `default` を `h[k]` が呼ばない。`Proc#dup` を Hash のキーで引けない。`compact!` が無く、反復中の変更の差が `cov_itmut342_1201` に残る（旧 L45・L103・L512・L518 (1)）。
-- [ ] `[P2][S]` 要旨: Rational と Complex（確認 12-24）: 0.0 での `%`・`div`・`divmod` が actual FloatDomainError・expected ZeroDivisionError。`(1/2r).fdiv(-0.0)` と `0.fdiv(-3/4r)` の符号。`Complex("2@1")`・`".5"`・`"1.5/2"` の読み。`Rational(Complex(1, 2), exception: false)`。`Complex(2, 0.0) ** -1`。`"3.0r/2.4R".to_r`。大きな指数の文字列。`Rational#instance_variables`（旧 L235・L265・L266・L518 (2)）。
+- [ ] `[P2][S]` 要旨: Rational と Complex（確認 12-24）: （0.0 での `%`・`div`・`divmod` は sem-4 12-24 に直した、done.md）`(1/2r).fdiv(-0.0)` と `0.fdiv(-3/4r)` の符号。`Complex("2@1")`・`".5"`・`"1.5/2"` の読み。`Rational(Complex(1, 2), exception: false)`。`Complex(2, 0.0) ** -1`。`"3.0r/2.4R".to_r`。大きな指数の文字列。`Rational#instance_variables`（旧 L235・L265・L266・L518 (2)）。
 - [ ] `[P3][S]` 要旨: Integer・Float（確認 12-24）: `5[0..1]`・`5[0, 2]` が NotImplementedError、`"%.3a"` が NotImplementedError、`Math.gamma(0.5)`・`erf`・`atanh`・`cbrt(22)` の最後の 1 桁（CRuby の glibc は正しく丸める。double-double が要る）、`fdiv` などの coerce の失敗の形（`cov_coerce300_1201`）（旧 L8・L13・L262・L367）。
 - [ ] `[P2][S]` 要旨: rubyharness の `t/hand/garuby_*_1224.rb`（9489029）の差の残り（sem-2 12-24 に (1)(2)(5)(6) と Struct#select を直した）。(3) `Set[1]` が上書きした `Set#add` を呼ぶ: 再現できなかった（master と同じ出力）、元の file で確かめる。(4) `x = "a"; (+x).equal?(x)` が actual true / expected false（CRuby は literal が chilled な String で、`+` は複製する。garuby には chilled の印が無い、heap の flag の設計が要る）。
 - [ ] `[P3][S]` 要旨: Bignum（docs/bignum.md）: 2**62〜2**63-1 の添字と個数、`1 << 2**32` の RangeError、`Random.new(2**70)`（確認 12-24）、割り算と文字列の読みが O(n²)（旧 L400）。
-- [ ] `[P3][S]` 要旨: Array（確認 12-24）: `a.map! { a.clear; x }` が書き戻さない、`["a"].delete(o)` が `o == "a"` を呼ばない、`-` / `|` が再定義した `eql?` を呼ばない、`Array#[]` の ArithmeticSequence が範囲外のとき actual TypeError・expected RangeError（旧 L243・L516・L518 (4)(7)）。
+- [ ] `[P3][S]` 要旨: Array（確認 12-24）: `["a"].delete(o)` が `o == "a"` を呼ばない、`Array#[]` の ArithmeticSequence が範囲外のとき actual TypeError・expected RangeError（旧 L243・L516・L518 (4)(7)）。
 - [ ] `[P3][S]` 要旨: Enumerator（docs/enumerator.md）（確認 12-24）: 値なしの yield を `|*a|` で受けると `[nil]`、`([1].each + [2, 3]).each_slice(2).size`、`Enumerator#inspect` のキーワード、ブロックなしの `then`、`Lazy#eager.size`・`tap_each`。確かめていない: `feed`、キーワードの転送、再帰した `inspect`（旧 L4・L112・L228・L232・L426）。
 - [ ] `[P3][S]` 要旨: Struct・Data・Set（確認 12-24）: 循環した Struct の `==`（`recursive_hash_eq_1122b`）、Data の `singleton_methods` と `respond_to?(:new)` に内部の名前が見える、`Set#instance_variables` に `@hash` が見える、`Set.allocate`。確かめていない: 再帰の guard の表が Fiber ごとか（旧 L98・L111・L135）。
 - [ ] `[P3][S]` 要旨: `allocate` が Range・Regexp・Fiber で NotImplementedError、`Rational.allocate` が通る（確認 12-24）（旧 L114）。
