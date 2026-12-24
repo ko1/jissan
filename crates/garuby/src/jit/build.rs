@@ -1107,7 +1107,7 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
         blocks[bi].term = term;
         b.redef_out[bi] = Some(b.redef);
     }
-    let mut f = Func { name: func.name.clone(), blocks, pool: std::mem::take(&mut b.pool), num_values: b.num_values, named: Vec::new() };
+    let mut f = Func { name: func.name.clone(), blocks, pool: std::mem::take(&mut b.pool), num_values: b.num_values, named: Vec::new(), clears: func.clears.clone() };
     let mut reg = map.reg.clone();
     reg.resize(f.num_values as usize, NO_REG);
 

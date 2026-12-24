@@ -144,6 +144,8 @@ pub struct Func<I> {
     pub num_values: u32,
     /// (value, variable): the values that a variable of the program had (`Builder::name_var`).
     pub named: Vec<(Value, u32)>,
+    /// Literals that are written although nothing reads them: a variable had something else before (`x = nil`).
+    pub clears: Vec<Value>,
 }
 
 impl<I: Inst> Func<I> {

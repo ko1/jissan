@@ -1754,21 +1754,22 @@ module Kernel
 end
 
 class Enumerator
-  # `to_enum(:each_line, chomp: true)`: only such a one has `@kw`, and it comes from here.
+  # What `to_enum(:each_line, chomp: true)` has more than the others.
+  module Keywords__
+    def __each0(&)
+      return self unless block_given?
+      @recv.__send__(@meth, *@args, **@kw, &)
+    end
+
+    def inspect
+      a = @args.map(&:inspect) + @kw.map { |k, v| "#{k}: #{v.inspect}" }
+      "#<Enumerator: #{@recv.inspect}:#{@meth}(#{a.join(", ")})>"
+    end
+  end
+  private_constant :Keywords__
+
   def __with_kw(kw)
     @kw = kw
-    self
-  end
-
-  def __each0(&)
-    return self unless block_given?
-    return @recv.__send__(@meth, *@args, **@kw, &) if @kw
-    @recv.__send__(@meth, *@args, &)
-  end
-
-  def inspect
-    a = @args.map(&:inspect)
-    a += @kw.map { |k, v| "#{k}: #{v.inspect}" } if @kw
-    "#<#{self.class}: #{@recv.inspect}:#{@meth}#{"(#{a.join(", ")})" unless a.empty?}>"
+    extend(Keywords__)
   end
 end

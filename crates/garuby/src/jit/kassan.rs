@@ -1264,7 +1264,7 @@ mod tests {
     /// `b0(v0): insts; return v0` with the registers `reg` and one snapshot of v0 in r0.
     fn func(insts: Vec<Kassan>, pool: Vec<Value>, reg: Vec<u32>) -> Kfunc {
         let b = BlockData { params: vec![Value(0)], insts, term: Term::Return(Value(0)), lines: Vec::new() };
-        let f = Func { name: "t".to_string(), blocks: vec![b], pool, num_values: reg.len() as u32, named: Vec::new() };
+        let f = Func { name: "t".to_string(), blocks: vec![b], pool, num_values: reg.len() as u32, named: Vec::new(), clears: Vec::new() };
         let repr = vec![Repr::Word; reg.len()];
         Kfunc { f, snaps: vec![Snap { pc: 1, frames: Vec::new(), entries: vec![Entry { frame: 0, slot: 0, place: Place::Val(0) }] }], reg, repr, nregs: 2, frame: 2, window: 3, depth: 0, after: Vec::new(), outer: Vec::new(), clones: Vec::new(), calls: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), leaves: Default::default(), deps: Vec::new(), yield_to: None, yields: Default::default(), sym_sends: Default::default(), plain: Vec::new() }
     }

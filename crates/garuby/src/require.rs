@@ -247,6 +247,7 @@ pub(crate) fn require(vm: &mut Vm, name: &str, base: Option<PathBuf>, top: usize
             if feature.ends_with("rbconfig.rb") {
                 def_rbconfig_paths(vm);
             }
+            vm.embedded.push(vm.files.len() as u32);
             load_source(vm, &feature, src, top)?;
             push_feature(vm, feature);
             return Ok(Value::TRUE);

@@ -1062,7 +1062,9 @@ impl<'a> Compiler<'a> {
         if let Some(start) = cx.redo {
             cx.b.seal(start);
         }
-        Ok(cx.b.finish())
+        let mut f = cx.b.finish();
+        crate::code::find_clears(&mut f);
+        Ok(f)
     }
 
     /// The keyword parameters, from the Hash in parameter `i` (an empty one if none was given):

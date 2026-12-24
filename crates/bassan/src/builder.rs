@@ -396,6 +396,6 @@ impl<I: Inst> Builder<I> {
         }
         // (one that no reachable block defines has no number)
         let named = self.named.iter().map(|&(v, var)| (vmap[resolve(&alias, v).index()], var.0)).filter(|&(v, _)| v != u32::MAX).map(|(v, var)| (Value(v), var)).collect();
-        Func { name: self.name, blocks, pool, num_values: nv, named }
+        Func { name: self.name, blocks, pool, num_values: nv, named, clears: Vec::new() }
     }
 }

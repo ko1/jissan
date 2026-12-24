@@ -203,7 +203,7 @@ pub fn osr(func: &Func<Insn>, map: &LowerMap, code: &Code, head: u32) -> Result<
         };
         blocks.push(BlockData { params: bd.params.iter().copied().filter(|p| bi == 0 || live[p.index()]).collect(), insts: bd.insts.clone(), term, lines: bd.lines.clone() });
     }
-    let p = Func { name: func.name.clone(), blocks, pool, num_values: func.num_values, named: Vec::new() };
+    let p = Func { name: func.name.clone(), blocks, pool, num_values: func.num_values, named: Vec::new(), clears: func.clears.clone() };
     let (nb, nv) = (p.blocks.len(), p.num_values as usize);
     let cfg = Cfg::new(&p);
     let hb = Block(h as u32);
@@ -330,7 +330,7 @@ pub fn osr(func: &Func<Insn>, map: &LowerMap, code: &Code, head: u32) -> Result<
     let num_values = m.reg.len() as u32;
     let mut live = live;
     live.resize(num_values as usize, true);
-    let f = Func { name: p.name.clone(), blocks: m.out, pool: m.pool, num_values, named: Vec::new() };
+    let f = Func { name: p.name.clone(), blocks: m.out, pool: m.pool, num_values, named: Vec::new(), clears: p.clears.clone() };
     let map = LowerMap { reg: m.reg, inst_base: m.inst_base, inst_pc: m.inst_pc, named: map.named.clone(), loop_heads: map.loop_heads.clone() };
     Ok(Osr { f, map, live, leave: m.leave, insts })
 }

@@ -846,6 +846,8 @@ pub struct Vm<'p> {
     pub(crate) stdout_sym: Sym,
     /// What the program waits for (blop.rs), once it does.
     pub(crate) blop: Option<Box<crate::blop::Blop>>,
+    /// The files that garuby carries (`require "stringio"`).
+    pub(crate) embedded: Vec<u32>,
     /// `$_`, by the frame's home (as `matches`; what ended is dropped now and then).
     last_lines: crate::insn::FxMap<u64, Value>,
     /// The checks that found a signal, and the side exits for one.
@@ -981,6 +983,7 @@ impl<'p> Vm<'p> {
             plain_io: (0, NO_CLASS),
             stdout_sym: intern("$stdout"),
             blop: None,
+            embedded: Vec::new(),
             last_lines: Default::default(),
             int_served: 0,
             int_exits: 0,
@@ -3822,7 +3825,7 @@ impl<'p> Vm<'p> {
     }
 
     fn line_home(&self) -> u64 {
-        let f = self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0 && !self.files[self.codes[f.func.0 as usize].file as usize].starts_with("<internal:"));
+        let f = self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0 && !self.files[self.codes[f.func.0 as usize].file as usize].starts_with("<internal:") && !self.embedded.contains(&self.codes[f.func.0 as usize].file));
         f.map_or(0, |f| self.frame_match_home(f))
     }
 

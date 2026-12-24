@@ -345,6 +345,7 @@ fn verifier_rejects_bad_functions() {
         pool: vec![],
         num_values: 3,
         named: Vec::new(),
+        clears: Vec::new(),
     };
     assert!(errs(&f).contains("uses v1"), "{}", errs(&f));
 
@@ -359,6 +360,7 @@ fn verifier_rejects_bad_functions() {
         pool: vec![],
         num_values: 2,
         named: Vec::new(),
+        clears: Vec::new(),
     };
     assert!(errs(&f).contains("does not dominate"), "{}", errs(&f));
 

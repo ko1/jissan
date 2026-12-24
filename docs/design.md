@@ -299,6 +299,8 @@ SSA form は JIT compiler 用の正準表現として保持する。
 4. **割り当て**: 固定するもの: entry block の parameter（self と引数、VM が `1..` に並べる）は register `0..n`。`binding` が frame からいつでも読む自前の environment（entry の `new_env`、`ScopeInfo::env_reg`）は専用の register にして、どの値とも共有しない（`lower` が新しい番号を返し、`ScopeInfo` を書き換える）。`self`（register 0）も同じく専用: VM が instance variable・block・`binding` のために `regs[base]` をいつでも読む。残りは定義順に greedy（干渉する class の色を避ける最小の番号）。edge でまだ copy される値は、その edge の parameter の register をできれば避ける（copy に循環を作らない: gcd の `a, b = b, a % b` が scratch 経由の 3 move でなく 2 move）。scratch は最後の 1 個（`nregs - 1`、`opt_*_imm` の fallback の引数・`opt_aset` の結果・move の循環）。
 5. **残った phi の move**: これまでどおり並列コピーを順に並べ、循環は scratch を通す。
 
+6. **変数は object を持ち続ける**（io-2、2026-12-25）: 名前のある local の値は、その変数に代入し直すか frame が終わるまで、register をほかの値に貸さない（`named_stay`）。CRuby と同じく、`lock = File.open("l"); lock.flock(...)` の後で `lock` を使わなくても、GC が file を閉じない（C 拡張の object・WeakMap も同じ）。値が変数に入るかは builder が記録し（`Func::named`）、代入し直しは「その値の名前を全部、同じ所で定義される値が取る」ときに終わる。組み込みの Ruby コードの変数は対象にしない（解析が起動のたびにかかる）。機械語の側は docs/jit.md 4.2。費用（命令数、`--jit`）は register が 1 つ増える fib +2.5 %・tak +2.3 %、ほかは +0.5 % 以内、時間（sp4）は fib +5.9 %・tak +2.5 %・binary_trees +1.4 %。却下した案（型が分かるものを外す、など）と数字は `~/ruby/src/trials/2026-12-25-garuby-local-lifetime/`。
+
 「1 値 1 register」に頼っていたものと扱い:
 
 - 落とす `lit nil`（frame は nil で始まり、その op しか書かない）: その register にあるのが `lit nil` の値だけのときに限り落とす。`lit nil` の値は coalesce せず、ほかの値が使わない 1 つの register を共有させる（opt-7、440f886）。

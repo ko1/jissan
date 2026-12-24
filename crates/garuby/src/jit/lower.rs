@@ -1549,6 +1549,8 @@ fn stays(k: &Kfunc, map: &LowerMap) -> Vec<bool> {
         }
     }
     params.iter().filter(|&&p| par[p].iter().all(|a| k.reg[a.index()] == k.reg[p])).for_each(|&p| word[p] = false);
+    // (what a variable had goes)
+    kf.clears.iter().filter(|v| map.named.get(v.index()) == Some(&true)).for_each(|v| word[v.index()] = true);
     (0..nv).map(|v| word[v] && k.reg[v] != NO_REG && k.repr[v] == Repr::Word && map.named.get(v) == Some(&true)).collect()
 }
 
@@ -1570,7 +1572,7 @@ pub fn lower<'a>(k: &'a Kfunc, map: &'a LowerMap, code: &'a Code, h: &'a Helpers
     let exc = f.exit(Exit { helper: h.exit, arg: EXIT_EXC as i64, stores: Vec::new() });
     let mut preds = vec![0u32; kf.blocks.len()];
     kf.blocks.iter().flat_map(|b| b.term.edges()).for_each(|e| preds[e.block.index()] += 1);
-    let stay = if std::env::var_os("GARUBY_NAMED").is_none() { stays(k, map) } else { vec![false; nv] }; // XXX the experiment
+    let stay = stays(k, map);
     stay.iter().zip(&mut uses).filter(|(s, _)| **s).for_each(|(_, u)| *u += 1);
     let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, stay, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, func, patch_redef, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new(), natives: Vec::new(), in_try: false, cfg: bassan::Cfg::new(kf), kb: bassan::Block(0), dbl: vec![Vec::new(); nv], aside: false, boxed: vec![None; nv], counted: Vec::new(), count_base, code, this: None, leave: None, leaves: Vec::new(), shapes: Vec::new(), after: Vec::new(), again: false, finishes: Vec::new(), finish_base, hs };
     // The blocks machine code reaches: a handler is entered by the interpreter only.
