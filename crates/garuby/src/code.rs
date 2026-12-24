@@ -139,6 +139,7 @@ pub enum Op {
     /// length in a `Site`'s three bytes, so that the op stays 16 bytes.
     ConcatStrings(u32, u32, Site, u32),
     ToS(u32, u32),
+    ToSRefined(u32, u32),
     Intern(u32, u32),
     /// (destination, and the inline cache: the shape and the slot of the last object read,
     /// `NO_SHAPE` before).  The VM writes the cache into the op (`Code::ops` are `Cell`s), so a
@@ -1605,6 +1606,7 @@ fn op_of(inst: &Insn, tables: &mut Tables, imm: Option<i32>) -> Op {
         Insn::NewRange { dst, begin, end, exclusive: true } => Op::NewRangeExclusive(dst.0, begin.0, end.0),
         Insn::ConcatStrings(d, args, t) => Op::ConcatStrings(d.0, args.start, Site::new(args.len), t),
         Insn::ToS(d, v) => Op::ToS(d.0, v.0),
+        Insn::ToSRefined(d, v) => Op::ToSRefined(d.0, v.0),
         Insn::Intern(d, v) => Op::Intern(d.0, v.0),
         // The name in the slot until `take_ivar_names`.
         Insn::GetInstanceVariable(d, name) => Op::GetInstanceVariable(d.0, crate::shape::NO_SHAPE, name.0),
@@ -1681,6 +1683,7 @@ impl fmt::Display for Code {
                 Op::NewRangeExclusive(d, b, e) => write!(f, "v{d} = new_range v{b}, v{e}, exclusive")?,
                 Op::ConcatStrings(d, start, len, t) => write!(f, "v{d} = concat_strings string{t}, pool[{start}..{}]", start + len.get())?,
                 Op::ToS(d, v) => write!(f, "v{d} = to_s v{v}")?,
+                Op::ToSRefined(d, v) => write!(f, "v{d} = to_s v{v} refined")?,
                 Op::Intern(d, v) => write!(f, "v{d} = intern v{v}")?,
                 Op::GetInstanceVariable(d, ..) => write!(f, "v{d} = get_instance_variable :{}", self.ivar_name(pc).0.name())?,
                 Op::GetInstanceVariableBranch(d, ..) => write!(f, "v{d} = {}_branch :{}", "get_instance_variable", self.ivar_name(pc).0.name())?,

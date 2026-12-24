@@ -346,12 +346,21 @@ fn method_body(vm: &mut Vm, a: &Args, c: ClassId) -> Result<(Sym, Method)> {
     match vm.heap.method(body).copied() {
         Some(d) => {
             let owner = vm.refined_class(d.owner).unwrap_or(d.owner);
-            let c = vm.refined_class(c).unwrap_or(c);
+            let (into, c) = (c, vm.refined_class(c).unwrap_or(c));
             if !vm.classes[owner.0 as usize].is_module && !vm.subclass_of(c, owner) {
                 let what = if vm.classes[d.owner.0 as usize].is_singleton { "can't bind singleton method to a different class".to_string() } else { format!("bind argument must be a subclass of {}", vm.class_name(d.owner)) };
                 return err(ClassId::TYPE_ERROR, what);
             }
-            Ok((mid, d.entry))
+            // The method is `into`'s from now on: `super` in it goes on after that class.
+            let m = match d.entry {
+                Method::Func(id, _, n, cref) => Method::Func(id, into, n, cref),
+                Method::Proc(i, owner, n) if owner != into => {
+                    let p = vm.bmethods[i as usize];
+                    vm.bmethod(p, into, n)
+                }
+                m => m,
+            };
+            Ok((mid, m))
         }
         _ => err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Proc/Method/UnboundMethod)", crate::builtins::operand_name(vm, body))),
     }

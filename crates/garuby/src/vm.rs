@@ -193,11 +193,16 @@ struct BlockRef {
     /// The block literal whose call `break` in it ends: itself, or the one a Proc was made of
     /// while that call runs; `NO_BLOCK` for a Proc whose call has ended (LocalJumpError).
     brk: Blk,
+    /// `ProcData::skip`; `ASK_HOME` in a block literal, whose method runs.
+    skip: u16,
 }
+
+/// `BlockRef::skip`: that of the frame `home`.
+pub(crate) const ASK_HOME: u16 = u16::MAX;
 
 impl BlockRef {
     fn of_proc(p: &ProcData) -> Self {
-        BlockRef { func: p.func, self_v: p.self_v, env: p.env, outer: NO_BLOCK, home: p.home, method: p.method, cref: p.cref, lambda: p.lambda, sym: p.sym, brk: p.brk }
+        BlockRef { func: p.func, self_v: p.self_v, env: p.env, outer: NO_BLOCK, home: p.home, method: p.method, cref: p.cref, lambda: p.lambda, sym: p.sym, brk: p.brk, skip: p.skip }
     }
 }
 
@@ -270,6 +275,8 @@ const NATIVE: u32 = 32;
 /// site's descriptor in `cref` and nothing else (docs/jit.md 5.7).  `Vm::jit_fill` makes the
 /// record before anything but machine code looks at it.
 const COMPACT: u32 = u32::MAX;
+/// `Frame::home` of a builtin's frame that a backtrace does not show.
+const HIDDEN: u64 = u64::MAX;
 /// The bits above: which occurrence of its owner in the ancestors a method frame runs as
 /// (`Vm::super_skip`; 0 but for a module that is there more than once).
 const SUPER_SKIP_SHIFT: u32 = 8;
@@ -719,9 +726,9 @@ pub struct Vm<'p> {
     /// The refinements in force by scope; None: the program has no `refine` or `using`
     /// (docs/refinements.md).
     refine: Option<Box<refine::Refine>>,
-    /// `super` calls a `define_method` method that is this occurrence of its owner (`super_skip`):
-    /// `invoke_bmethod` takes it to the frame.
-    bmethod_skip: u32,
+    /// A method ran as another occurrence of its owner than the first (`super_skip`): until then a
+    /// Proc made asks for none.
+    any_skip: bool,
     /// The class Refinement, once made.
     refinement: Option<ClassId>,
     /// The code of each `eval` compiled (docs/eval.md 3.5): no heap values in it, so it runs again.
@@ -845,7 +852,7 @@ impl<'p> Vm<'p> {
             eval_scopes: HashMap::new(),
             eval_index: HashMap::new(),
             refine: None,
-            bmethod_skip: 0,
+            any_skip: false,
             refinement: None,
             string_scopes: HashMap::new(),
             string_index: HashMap::new(),
@@ -950,6 +957,8 @@ impl<'p> Vm<'p> {
     pub fn def(&mut self, class: ClassId, name: &str, arity: i32, f: Builtin) {
         let mid = intern(name);
         self.methods.insert((class, mid), Method::Builtin(f, arity, class, mid));
+        // (a builtin made after the program started: what a cache remembers of the name is stale)
+        self.serial += 1;
     }
 
     /// `def` of a private builtin (Kernel#puts, ...).
@@ -1949,7 +1958,8 @@ impl<'p> Vm<'p> {
 
     /// The classes and modules a method is looked up in for an instance of `c`, in order.
     pub(crate) fn ancestors(&self, c: ClassId) -> Vec<ClassId> {
-        let mut out = Vec::new();
+        // (room for most: `super` makes one each time)
+        let mut out = Vec::with_capacity(16);
         let mut class = Some(c);
         while let Some(c) = class {
             let k = &self.classes[c.0 as usize];
@@ -2872,7 +2882,10 @@ impl<'p> Vm<'p> {
     fn find_super(&self, recv: Value, method: Option<(ClassId, Sym)>, skip: u32) -> Result<(Method, u32)> {
         let Some((owner, mid)) = method else { return err(ClassId::RUNTIME_ERROR, "super called outside of method") };
         if self.refine.is_some() && let Some(found) = self.find_super_refined(recv, owner, mid, skip) {
-            return Ok(found);
+            return found;
+        }
+        if self.cur().own != NO_BLOCK && let Some(c) = self.super_class_of_block(recv) {
+            return self.find_super_from(c, recv, owner, mid, skip);
         }
         let ancestors = self.ancestors(self.class_of(recv));
         let mut at = ancestors.iter().enumerate().filter(|&(_, &c)| c == owner).map(|(i, _)| i);
@@ -2893,27 +2906,85 @@ impl<'p> Vm<'p> {
         Ok((Method::Missing(mid, Missing::Super), 0))
     }
 
+    /// The frame of the method that the frame running is in (itself, or around its blocks), if it runs.
+    fn method_frame(&self) -> Option<&Frame> {
+        let is_method = |g: &Frame| g.own == NO_BLOCK || g.flags & BMETHOD != 0;
+        let mut f = self.cur();
+        while !is_method(f) {
+            let (h, home) = (f.own, self.ec.blocks[f.own as usize].home);
+            f = self.ec.frames.iter().rev().find(|g| g.flags & IS_HOME != 0 && g.home == home && g.own != h)?;
+        }
+        Some(f)
+    }
+
+    /// In a block of a method, run with another self (`instance_exec`): the class of the method's
+    /// self, whose ancestors `super` goes on in.
+    #[cold]
+    #[inline(never)]
+    fn super_class_of_block(&self, recv: Value) -> Option<ClassId> {
+        let f = self.cur();
+        if f.own == NO_BLOCK || f.flags & BMETHOD != 0 {
+            return None;
+        }
+        let own = self.ec.regs[self.method_frame()?.base as usize];
+        (own != recv).then(|| self.class_of(own))
+    }
+
+    /// CRuby's vm_super_check_self: a method of the class `k`, found by `super` in a block with
+    /// another self, needs an instance of it.
+    fn check_super_self(&self, recv: Value, k: ClassId) -> Result<()> {
+        if self.classes[k.0 as usize].is_module || self.subclass_of(self.class_of(recv), k) {
+            return Ok(());
+        }
+        err(ClassId::TYPE_ERROR, format!("self has wrong type to call super in this context: {} (expected {})", self.class_display(self.real_class(self.class_of(recv))), self.class_display(k)))
+    }
+
+    /// `find_super` in a block with another self, in the ancestors of `c` (`super_class_of_block`).
+    #[cold]
+    #[inline(never)]
+    fn find_super_from(&self, c: ClassId, recv: Value, owner: ClassId, mid: Sym, skip: u32) -> Result<(Method, u32)> {
+        if !self.classes[owner.0 as usize].is_module {
+            self.check_super_self(recv, owner)?;
+        }
+        let ancestors = self.ancestors(c);
+        let after = (0..ancestors.len()).filter(|&i| ancestors[i] == owner).nth(skip as usize).map_or(ancestors.len(), |i| i + 1);
+        for (j, &k) in ancestors.iter().enumerate().skip(after) {
+            match self.methods.get(&(k, mid)) {
+                Some(Method::Undef) => break,
+                Some(Method::ZSuper) | None => {}
+                Some(&m) => {
+                    self.check_super_self(recv, k)?;
+                    return Ok((m, ancestors[..j].iter().filter(|&&a| a == k).count() as u32));
+                }
+            }
+        }
+        Ok((Method::Missing(mid, Missing::Super), 0))
+    }
+
     /// Which occurrence of its owner in the ancestors the method of the frame running is (its
     /// method frame's, in a block): `super` resumes after that one, as CRuby's per-iclass.
     #[inline]
     fn super_skip(&self) -> u32 {
         let f = self.cur();
-        // (a method's own frame)
-        if f.own == NO_BLOCK { f.flags >> SUPER_SKIP_SHIFT } else { self.block_super_skip(f) }
+        // (a method's own frame, or that of a `define_method` method)
+        if f.own == NO_BLOCK || f.flags & BMETHOD != 0 { f.flags >> SUPER_SKIP_SHIFT } else { self.skip_of(f.own) }
     }
 
-    /// `super_skip` in the block of the frame `f`.
+    /// `super_skip` in the block `h`.
     #[cold]
     #[inline(never)]
-    fn block_super_skip(&self, f: &Frame) -> u32 {
-        let home = self.ec.frames.iter().rev().find(|g| g.flags & IS_HOME != 0 && g.home == f.home);
-        match home {
-            // A lambda's: that of the method it is in, if that runs.
-            Some(g) if g.func != NO_FUNC && self.infos[g.func.0 as usize].block && g.flags & BMETHOD == 0 => {
-                let of = |g: &&Frame| g.method == f.method && g.flags & IS_HOME != 0 && g.func != NO_FUNC && (g.flags & BMETHOD != 0 || !self.infos[g.func.0 as usize].block);
-                self.ec.frames.iter().rev().find(of).map_or(0, |g| g.flags >> SUPER_SKIP_SHIFT)
+    fn skip_of(&self, mut h: Blk) -> u32 {
+        loop {
+            let b = &self.ec.blocks[h as usize];
+            if b.skip != ASK_HOME {
+                return b.skip as u32;
             }
-            g => g.map_or(0, |g| g.flags >> SUPER_SKIP_SHIFT),
+            match self.ec.frames.iter().rev().find(|g| g.flags & IS_HOME != 0 && g.home == b.home) {
+                Some(g) if g.own == NO_BLOCK || g.flags & BMETHOD != 0 => return g.flags >> SUPER_SKIP_SHIFT,
+                // In a lambda.
+                Some(g) if g.own != h => h = g.own,
+                _ => return 0,
+            }
         }
     }
 
@@ -2931,15 +3002,8 @@ impl<'p> Vm<'p> {
                 (m, skip) = self.find_super(r, self.cur().method(), self.super_skip())?;
             }
         }
-        let n = self.ec.frames.len();
-        if skip > 0 && let Method::Proc(..) = m {
-            self.bmethod_skip = skip;
-        }
-        let v = self.call_site(m, r, args, s.block, self.real_blk(self.cur()), base, top, dst, s.splat, s.kw);
-        if skip > 0 && v.is_ok() && self.ec.frames.len() > n && self.ec.frames[n].flags & IS_HOME != 0 {
-            self.ec.frames[n].flags |= skip << SUPER_SKIP_SHIFT;
-        }
-        v
+        self.any_skip |= skip > 0;
+        self.call_site(m, r, args, s.block, self.real_blk(self.cur()), base, top, dst, s.splat, s.kw, skip)
     }
 
     /// The home a `return` in the block running leaves: its method's or lambda's frame, None if that
@@ -3717,7 +3781,7 @@ impl<'p> Vm<'p> {
                 self.set_ivar(self.ec.regs[a.at], name, v)?;
                 Ok(v)
             }
-            Method::Proc(i, owner, mid) => self.invoke_bmethod(i, owner, mid, a),
+            Method::Proc(i, owner, mid) => self.invoke_bmethod(i, owner, mid, a, 0),
             Method::Missing(mid, why) => self.invoke_missing(mid, why, a),
             Method::Undef | Method::ZSuper => unreachable!("a call of an entry that is not a method"),
         }
@@ -3753,8 +3817,7 @@ impl<'p> Vm<'p> {
     /// call's block (CRuby's vm_call_bmethod).
     #[cold]
     #[inline(never)]
-    fn invoke_bmethod(&mut self, i: u32, owner: ClassId, mid: Sym, a: Args) -> Result {
-        let skip = std::mem::take(&mut self.bmethod_skip);
+    fn invoke_bmethod(&mut self, i: u32, owner: ClassId, mid: Sym, a: Args, skip: u32) -> Result {
         let p = self.proc_data(self.bmethods[i as usize]).expect("a bmethod without its Proc");
         let args = self.ec.regs[a.at + 1..a.top()].to_vec();
         let h = self.push_proc(&p);
@@ -4178,7 +4241,7 @@ impl<'p> Vm<'p> {
             None => NO_BLOCK,
         };
         let cref = if self.refine.is_some() && implicit { self.eval_unit_scope(d.cref, func, None) } else { d.cref };
-        let br = BlockRef { func, self_v: d.self_v, env, outer, home: d.home, method: d.method, cref, lambda: false, sym: None, brk: NO_BLOCK };
+        let br = BlockRef { func, self_v: d.self_v, env, outer, home: d.home, method: d.method, cref, lambda: false, sym: None, brk: NO_BLOCK, skip: ASK_HOME };
         let h = self.ec.blocks.len() as Blk;
         self.ec.push_block(br);
         let v = self.invoke_block(h, &[], false, NO_BLOCK, a.top());
@@ -4223,7 +4286,8 @@ impl<'p> Vm<'p> {
         // `blocks` are roots: `b` is read after the allocation of `outer`, which is a root
         // of the next one (the object being allocated).
         let b = self.ec.blocks[h as usize];
-        let data = ProcData { func: b.func, self_v: b.self_v, env: b.env, method: b.method, cref: b.cref, home: b.home, lambda: b.lambda, sym: b.sym, outer, brk: b.brk };
+        let skip = if self.any_skip && b.skip == ASK_HOME { self.skip_of(h) as u16 } else if b.skip == ASK_HOME { 0 } else { b.skip };
+        let data = ProcData { func: b.func, self_v: b.self_v, env: b.env, method: b.method, cref: b.cref, home: b.home, lambda: b.lambda, sym: b.sym, outer, brk: b.brk, skip };
         self.new_proc(data)
     }
 
@@ -4252,7 +4316,7 @@ impl<'p> Vm<'p> {
     fn push_passed_block(&mut self, v: Value) -> Result<Blk> {
         let b = match v.kind() {
             Kind::Nil => return Ok(NO_BLOCK),
-            Kind::Symbol(s) => BlockRef { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, outer: NO_BLOCK, home: 0, method: None, cref: self.pass_scope(), lambda: true, sym: Some(s), brk: NO_BLOCK },
+            Kind::Symbol(s) => BlockRef { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, outer: NO_BLOCK, home: 0, method: None, cref: self.pass_scope(), lambda: true, sym: Some(s), brk: NO_BLOCK, skip: 0 },
             _ => match self.proc_data(v) {
                 Some(p) => return Ok(self.push_proc(&p)),
                 None => return Ok(TO_PROC),
@@ -4326,11 +4390,11 @@ impl<'p> Vm<'p> {
     /// pushed (true: `run` continues in it); anything else is called here.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    fn call_site(&mut self, m: Method, mut recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: bool, kw: bool) -> Result<bool> {
+    fn call_site(&mut self, m: Method, mut recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: bool, kw: bool, skip: u32) -> Result<bool> {
         let (blk, pushed) = match block {
             SiteBlock::Literal(func, env) => {
                 let fr = self.cur();
-                let b = BlockRef { func, self_v: self.ec.regs[base], env: self.ec.regs[base + env as usize], outer: fr.blk, home: fr.home, method: fr.method(), cref: fr.cref, lambda: false, sym: None, brk: self.ec.blocks.len() as Blk };
+                let b = BlockRef { func, self_v: self.ec.regs[base], env: self.ec.regs[base + env as usize], outer: fr.blk, home: fr.home, method: fr.method(), cref: fr.cref, lambda: false, sym: None, brk: self.ec.blocks.len() as Blk, skip: ASK_HOME };
                 self.ec.push_block(b);
                 (self.ec.blocks.len() as Blk - 1, true)
             }
@@ -4367,14 +4431,17 @@ impl<'p> Vm<'p> {
         let a = a?;
         let (m, a) = self.through_send(m, a);
         if let Method::Func(id, owner, mid, cref) = m {
-            let r = self.enter_func(id, owner, mid, cref, a, dst as u32, if pushed { PUSHED } else { 0 });
+            let r = self.enter_func(id, owner, mid, cref, a, dst as u32, if pushed { PUSHED } else { 0 } | skip << SUPER_SKIP_SHIFT);
             if r.is_err() && pushed {
                 self.ec.blocks.truncate(blk as usize);
             }
             r?;
             return Ok(true);
         }
-        let v = self.invoke(m, a);
+        let v = match m {
+            Method::Proc(i, owner, mid) if skip > 0 => self.invoke_bmethod(i, owner, mid, a, skip),
+            _ => self.invoke(m, a),
+        };
         let v = if pushed { self.after_block_call(v, blk) } else { v };
         self.ec.regs[dst] = v?;
         Ok(false)
@@ -4465,7 +4532,7 @@ impl<'p> Vm<'p> {
         };
         let Kind::Symbol(name) = argv[0].kind() else { return false };
         let class = if r.is_object() { self.heap.class(r) } else { self.class_of(r) };
-        let Some(Method::Func(id, owner, mid, cref)) = self.send_lookup(class, name) else { return false };
+        let Some(Method::Func(id, owner, mid, cref)) = self.send_target(class, name) else { return false };
         let callee = &self.codes[id.0 as usize];
         if !callee.simple || callee.nparams as usize + 1 != n || callee.frame as usize > SMALL_FRAME || self.ec.frames.len() >= MAX_FRAMES {
             return false;
@@ -4482,7 +4549,7 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn through_send_slow(&mut self, m: Method, a: Args) -> (Method, Args) {
         let Kind::Symbol(name) = self.ec.regs[a.at + 1].kind() else { return (m, a) };
-        let Some(target) = self.send_lookup(self.class_of(self.ec.regs[a.at]), name) else { return (m, a) };
+        let Some(target) = self.send_target(self.class_of(self.ec.regs[a.at]), name) else { return (m, a) };
         self.ec.regs.copy_within(a.at + 2..a.top(), a.at + 1);
         (target, Args { argc: a.argc - 1, ..a })
     }
@@ -4908,7 +4975,7 @@ impl<'p> Vm<'p> {
                 | Op::SetGlobal(..) | Op::Raise(..) | Op::InvokeBlock(..) | Op::CheckMatch(..) | Op::OptBlockGiven(..) | Op::Defined(..)
                 | Op::NewEnv(..) | Op::BlockProc(..) | Op::NewLambda(..) | Op::NewString(..) | Op::NewArray(..) | Op::SplatArray(..)
                 | Op::NewHash(..) | Op::ConcatArray(..) | Op::ToArray(..) | Op::ArrayElement(..) | Op::ArrayRest(..) | Op::ArrayPost(..)
-                | Op::NewRange(..) | Op::NewRangeExclusive(..) | Op::ConcatStrings(..) | Op::ToS(..) | Op::Intern(..)
+                | Op::NewRange(..) | Op::NewRangeExclusive(..) | Op::ConcatStrings(..) | Op::ToS(..) | Op::ToSRefined(..) | Op::Intern(..)
                 | Op::GetClassVariable(..) | Op::SetClassVariable(..) | Op::Break(..) | Op::NonlocalReturn(..) | Op::Unreachable
                 | Op::Enter(..) | Op::LoopHead(..) => {}
             }
@@ -4945,7 +5012,7 @@ impl<'p> Vm<'p> {
         let mut at = (crate::compile::SCRIPT, 0);
         let mut places = Vec::with_capacity(frames.len());
         for (i, f) in frames.iter().enumerate() {
-            if f.flags & BUILTIN != 0 && f.method == (ClassId::CLASS, crate::insn::NEW) && i > 0 && self.is_opt_new(&frames[i - 1], f) {
+            if f.flags & BUILTIN != 0 && (f.home == HIDDEN || f.method == (ClassId::CLASS, crate::insn::NEW) && i > 0 && self.is_opt_new(&frames[i - 1], f)) {
                 continue;
             }
             let func = if f.flags & BUILTIN == 0 {
@@ -5256,7 +5323,7 @@ impl<'p> Vm<'p> {
         if matches!(s.block, SiteBlock::None) && !s.kw && self.is_send(m) && self.send_symbol(code, base, top, d, r, s) {
             return Ok(true);
         }
-        self.call_site(m, r, s.args.get(&code.pool), s.block, NO_BLOCK, base, top, base + d as usize, s.splat, s.kw)
+        self.call_site(m, r, s.args.get(&code.pool), s.block, NO_BLOCK, base, top, base + d as usize, s.splat, s.kw, 0)
     }
 
     /// The instance variable of an `attr_reader` in the cache of `site` (valid for `class`), for
@@ -5581,7 +5648,8 @@ impl<'p> Vm<'p> {
                 // registers are read after it was made.
                 let outer = self.block_to_proc(self.real_blk(self.cur()));
                 let home = self.frame_match_home(self.cur());
-                let data = ProcData { func, self_v: reg!(0), env: reg!(e), method: self.cur().method(), cref: self.cur().cref, home, lambda: true, sym: None, outer, brk: NO_BLOCK };
+                let skip = if self.any_skip { self.super_skip() as u16 } else { 0 };
+                let data = ProcData { func, self_v: reg!(0), env: reg!(e), method: self.cur().method(), cref: self.cur().cref, home, lambda: true, sym: None, outer, brk: NO_BLOCK, skip };
                 (d, self.new_proc(data))
             }
             Op::DefineMethod(mid, func) | Op::DefineSingletonMethod(_, mid, func) => {
@@ -5698,6 +5766,9 @@ impl<'p> Vm<'p> {
             }
             Op::SetConstantIn(scope, name, v) => {
                 let c = self.scope_class(reg!(scope))?;
+                if self.refine.is_some() {
+                    self.warn_not_at_refinement(reg!(0), top)?;
+                }
                 self.set_constant(c, name, reg!(v), top)?;
                 return Ok(false);
             }
@@ -5727,6 +5798,7 @@ impl<'p> Vm<'p> {
             // `opt_op` sends these two to their functions itself.
             Op::ConcatStrings(..) => return self.concat_strings(code, base, top, pc),
             Op::ToS(..) => return self.op_to_s(code, base, top, pc),
+            Op::ToSRefined(d, v) => (d, self.to_s_refined(base + v as usize, top)?),
             Op::Intern(d, v) => {
                 let name = String::from_utf8_lossy(self.string_bytes(reg!(v)).expect("intern of something that is not a String"));
                 (d, Value::symbol(intern(&name)))
@@ -5953,7 +6025,7 @@ impl<'p> Vm<'p> {
         }
         let m = self.site_method(r, site, base);
         let args = [bassan::Value(arg.unwrap_or(0))];
-        self.call_site(m, r, &args[..arg.is_some() as usize], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false)
+        self.call_site(m, r, &args[..arg.is_some() as usize], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false, 0)
     }
 
     /// The send of `code.ops[pc - 1]`, an opt op whose own cases did not apply (`opt_aref`'s
@@ -5985,7 +6057,7 @@ impl<'p> Vm<'p> {
         self.set_pc(pc);
         let m = self.site_method(r, s.get(), base);
         let scratch = base + code.nregs as usize - 1;
-        self.call_site(m, r, &[bassan::Value(i), bassan::Value(v)], SiteBlock::None, NO_BLOCK, base, top, scratch, false, false)
+        self.call_site(m, r, &[bassan::Value(i), bassan::Value(v)], SiteBlock::None, NO_BLOCK, base, top, scratch, false, false, 0)
     }
 
     /// `r === x` (`opt_eqq`) where the builtin answers and no Ruby code runs; None: the send at
@@ -6054,7 +6126,7 @@ impl<'p> Vm<'p> {
             self.ec.regs[base + d as usize] = Value::bool(!r.truthy());
             return Ok(false);
         }
-        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false)
+        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false, 0)
     }
 
     /// `opt_size` / `opt_length`: the length of an Array, a String or a Hash (exactly of the
@@ -6083,7 +6155,7 @@ impl<'p> Vm<'p> {
     fn opt_size_send(&mut self, d: u32, r: Value, site: u32, base: usize, top: usize, pc: usize) -> Result<bool> {
         self.set_pc(pc);
         let m = self.site_method(r, site, base);
-        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false)
+        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false, 0)
     }
 
     /// `x.to_s` for a Fixnum, flonum, Symbol, nil, true or false whose class's builtin `to_s`
@@ -6131,7 +6203,7 @@ impl<'p> Vm<'p> {
             self.ec.regs[base + d as usize] = Value::bool(self.cur().blk != NO_BLOCK);
             return Ok(false);
         }
-        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false)
+        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false, 0)
     }
 
     /// For the backtrace of what an op calls, and the call's return.

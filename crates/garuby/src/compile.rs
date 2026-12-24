@@ -248,25 +248,34 @@ pub fn compile_unit(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
 /// The top level `statements` has a `BEGIN { }`.
 fn has_begin(statements: &Node) -> bool { matches!(&statements.kind, Kind::StatementsNode { body } if body.iter().any(|s| matches!(s.kind, Kind::PreExecutionNode { .. }))) }
 
-/// `n` has a call of `using`, or names it (`:using`, `"using"`: `send`, `method`); in the scope of
-/// `n` only, or (`deep`) in the method, class and module bodies in it too.
+/// `n` has a call `using(m)` (of self), or one that names it: `send(:using, m)`, `method("using")`; in the
+/// scope of `n` only, or (`deep`) in the method, class and module bodies in it too.
 fn names_using(n: &Node, pr: &ParseResult, deep: bool) -> bool {
+    let named = |a: &Option<Box<Node>>| match a.as_deref() {
+        Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) => matches!(arguments.first(), Some(Node { kind: Kind::SymbolNode { unescaped } | Kind::StringNode { unescaped }, .. }) if unescaped == b"using"),
+        _ => false,
+    };
     match &n.kind {
         Kind::DefNode { .. } | Kind::ClassNode { .. } | Kind::ModuleNode { .. } | Kind::SingletonClassNode { .. } if !deep => false,
-        Kind::CallNode { name, .. } if pr.constants[*name as usize] == b"using" => true,
-        Kind::SymbolNode { unescaped } | Kind::StringNode { unescaped } if unescaped == b"using" => true,
+        Kind::CallNode { name, receiver, arguments, .. } if pr.constants[*name as usize] == b"using" && one_arg_of_self(receiver, arguments) => true,
+        Kind::CallNode { name, arguments, .. } if matches!(&pr.constants[*name as usize][..], b"send" | b"__send__" | b"public_send" | b"method") && named(arguments) => true,
         _ => n.children().into_iter().any(|c| names_using(c, pr, deep)),
     }
 }
 
+/// A call without a receiver or with `self`, and with one argument (`using m`, `refine(c) { }`).
+fn one_arg_of_self(receiver: &Option<Box<Node>>, arguments: &Option<Box<Node>>) -> bool {
+    matches!(receiver.as_deref(), None | Some(Node { kind: Kind::SelfNode, .. })) && matches!(arguments.as_deref(), Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) if arguments.len() == 1)
+}
+
 /// Rewrites `f`, a function in a scope with refinements (docs/refinements.md): every call is a
 /// `send` that looks the method up with them (no `opt_*`), the `to_s` of an interpolation too.
-fn refine_func(f: &mut Func<Insn>, ncaches: &mut u32) {
+fn refine_func(f: &mut Func<Insn>) {
     let Func { blocks, pool, num_values, .. } = f;
-    let mut send = |dst, recv, mid, args: &[Value], cache, fcall, refined| {
+    let mut send = |dst, recv, mid, args: &[Value], cache, fcall| {
         let start = pool.len() as u32;
         pool.extend_from_slice(args);
-        Insn::Send { dst, recv, mid, args: ArgList { start, len: args.len() as u32 }, cache, vcall: false, fcall, block: BlockArg::None, splat: false, kw: false, refined }
+        Insn::Send { dst, recv, mid, args: ArgList { start, len: args.len() as u32 }, cache, vcall: false, fcall, block: BlockArg::None, splat: false, kw: false, refined: true }
     };
     let insts = blocks.iter_mut().flat_map(|b| {
         let last = match &mut b.term {
@@ -278,26 +287,19 @@ fn refine_func(f: &mut Func<Insn>, ncaches: &mut u32) {
     for i in insts {
         match i {
             Insn::Send { refined, .. } => *refined = true,
-            Insn::Binary { op, dst, recv, arg, cache, fcall } => *i = send(*dst, *recv, op.sym(), &[*arg], *cache, *fcall, true),
+            Insn::Binary { op, dst, recv, arg, cache, fcall } => *i = send(*dst, *recv, op.sym(), &[*arg], *cache, *fcall),
             Insn::Aset { recv, idx, val, cache, fcall } => {
                 *num_values += 1;
-                *i = send(Value(*num_values - 1), *recv, ASET, &[*idx, *val], *cache, *fcall, true);
+                *i = send(Value(*num_values - 1), *recv, ASET, &[*idx, *val], *cache, *fcall);
             }
-            Insn::Not { dst, recv, cache, fcall } => *i = send(*dst, *recv, NOT, &[], *cache, *fcall, true),
-            Insn::BlockGiven { dst, recv, cache } => *i = send(*dst, *recv, BLOCK_GIVEN, &[], *cache, true, true),
-            Insn::Size { dst, recv, cache, length } => *i = send(*dst, *recv, if *length { LENGTH } else { SIZE }, &[], *cache, false, true),
-            Insn::ToS(dst, v) => {
-                *ncaches += 1;
-                // (`self` is value 0 of every function)
-                *i = send(*dst, Value(0), intern(REFINED_TO_S), &[*v], *ncaches - 1, true, false);
-            }
+            Insn::Not { dst, recv, cache, fcall } => *i = send(*dst, *recv, NOT, &[], *cache, *fcall),
+            Insn::BlockGiven { dst, recv, cache } => *i = send(*dst, *recv, BLOCK_GIVEN, &[], *cache, true),
+            Insn::Size { dst, recv, cache, length } => *i = send(*dst, *recv, if *length { LENGTH } else { SIZE }, &[], *cache, false),
+            Insn::ToS(dst, v) => *i = Insn::ToSRefined(*dst, *v),
             _ => {}
         }
     }
 }
-
-/// The hidden method of Kernel that is an interpolation's `to_s` in a scope with refinements.
-pub const REFINED_TO_S: &str = "__refined_to_s";
 
 /// A copy of the function `id` of `u` and of those in it, rewritten by `refine_func`, as a unit of
 /// its own (`Refinement#import_methods`: the methods run with the refinements of the `refine`
@@ -355,7 +357,7 @@ pub fn refined_copy(st: &mut CompileState, u: &Unit, id: FuncId, file: u32) -> U
                 renumber(inst);
             }
         }
-        refine_func(&mut f, &mut ncaches);
+        refine_func(&mut f);
         funcs.push(f);
     }
     let infos: Vec<FuncInfo> = olds.iter().map(|&o| FuncInfo { file, ..u.infos[at(o)] }).collect();
@@ -522,9 +524,9 @@ impl<'a> Compiler<'a> {
         let c = self;
         let (mut funcs, infos): (Vec<Func<Insn>>, Vec<FuncInfo>) = c.funcs.into_iter().map(Option::unwrap).unzip();
         let first_site = st.nsites;
-        let mut ncaches = c.ncaches;
+        let ncaches = c.ncaches;
         for &(id, _) in &c.refined_funcs {
-            refine_func(&mut funcs[(id.0 - first_func) as usize], &mut ncaches);
+            refine_func(&mut funcs[(id.0 - first_func) as usize]);
         }
         let mut tables = Tables { first_site, sites: vec![None; (ncaches - first_site) as usize], first_class_def: st.nclass_defs, class_defs: Vec::new(), first_ivc: st.nivcs, nivcs: 0 };
         let mut scopes = c.scopes;
@@ -2652,7 +2654,7 @@ impl<'a> Compiler<'a> {
         let (args, splat, kw) = self.call_args(cx, arguments.as_deref())?;
         let block = match block.as_deref() {
             // The block of `refine` sees the refinements of its module.
-            Some(b) if self.name(*name) == "refine" => {
+            Some(b) if self.name(*name) == "refine" && one_arg_of_self(receiver, arguments) => {
                 let refined = std::mem::replace(&mut self.refined, true);
                 let b = self.block_arg(cx, b);
                 self.refined = refined;

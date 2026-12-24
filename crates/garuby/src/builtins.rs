@@ -308,6 +308,9 @@ fn kernel(vm: &mut Vm) {
         if a.argc == 0 {
             return err(ClassId::ARGUMENT_ERROR, "no method name given");
         }
+        if vm.has_refinements() {
+            return crate::vm::refine::send(vm, a, true);
+        }
         let name = vm.name_arg(&a, 0)?;
         let args: Vec<Value> = (1..a.argc).map(|i| vm.arg(&a, i)).collect();
         vm.send_passing(vm.recv(&a), name, &args, &a)

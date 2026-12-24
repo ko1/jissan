@@ -75,9 +75,7 @@ pub(crate) struct Refine {
     /// The functions of the `Proc#refined`s made, each in its scope; the scope without it.
     procs: FxMap<(u32, Cref), Cref>,
     /// The names `asks_caller` looks at.
-    asking: [Sym; 8],
-    /// `Kernel#__refined_to_s` is there.
-    helper: bool,
+    asking: [Sym; 6],
 }
 
 impl Refine {
@@ -94,8 +92,7 @@ impl Refine {
             cache: vec![empty; CACHE],
             func_copies: FxMap::default(),
             procs: FxMap::default(),
-            asking: ["send", "__send__", "public_send", "respond_to?", "method", "instance_method", "inject", "reduce"].map(intern),
-            helper: false,
+            asking: ["public_send", "respond_to?", "method", "instance_method", "inject", "reduce"].map(intern),
         }
     }
 
@@ -138,11 +135,7 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     pub(super) fn add_refined_funcs(&mut self, fs: &[(FuncId, bool)]) {
-        let r = self.refine_mut();
-        r.funcs.extend(fs.iter().map(|f| (f.0.0, f.1)));
-        if !std::mem::replace(&mut r.helper, true) {
-            self.def_private(ClassId::KERNEL, crate::compile::REFINED_TO_S, 1, refined_to_s);
-        }
+        self.refine_mut().funcs.extend(fs.iter().map(|f| (f.0.0, f.1)));
     }
 
     // --- scopes
@@ -284,22 +277,33 @@ impl<'p> Vm<'p> {
     // --- the lookup
 
     fn steps(&self, c: ClassId) -> Steps {
+        // A module mixed in with its own prepends: its refinements come before those.
+        let mixins = |out: &mut Steps, list: &[ClassId]| {
+            for (i, &m) in list.iter().enumerate() {
+                for (n, &h) in list[i..].iter().enumerate() {
+                    let p = &self.classes[h.0 as usize].prepends;
+                    if p.len() == n && list[i..i + n] == p[..] {
+                        out.push((h, false));
+                    }
+                }
+                out.push((m, true));
+            }
+        };
         let mut out = Vec::new();
         let mut class = Some(c);
         while let Some(c) = class {
             let k = &self.classes[c.0 as usize];
             out.push((c, false));
-            out.extend(k.prepends.iter().flat_map(|&m| [(m, false), (m, true)]));
+            mixins(&mut out, &k.prepends);
             out.push((c, true));
-            out.extend(k.includes.iter().flat_map(|&m| [(m, false), (m, true)]));
+            mixins(&mut out, &k.includes);
             class = k.superclass;
         }
         out
     }
 
-    /// The method `mid` found in `steps` with the refinements `set` (at the first step not one
-    /// of the refinement `skip`), its visibility, whose entry gave that, and the step of the method.
-    fn lookup_steps(&self, steps: &[(ClassId, bool)], mid: Sym, set: SetId, skip: Option<ClassId>) -> Option<(Method, Visibility, ClassId, usize)> {
+    /// The method `mid` found in `steps` with the refinements `set`, its visibility, whose entry gave that, and the step of the method.
+    fn lookup_steps(&self, steps: &[(ClassId, bool)], mid: Sym, set: SetId) -> Option<(Method, Visibility, ClassId, usize)> {
         let table = self.refine.as_ref();
         let mut vis = None;
         let mut look = |k: ClassId| match self.methods.get(&(k, mid)) {
@@ -316,7 +320,7 @@ impl<'p> Vm<'p> {
             } else if set == 0 {
                 None
             } else {
-                table?.of(set, k).filter(|&r| i > 0 || Some(r) != skip).find_map(&mut look)
+                table?.of(set, k).find_map(&mut look)
             };
             if let Some(e) = hit {
                 return e.map(|(m, v, o)| (m, v, o, i));
@@ -335,7 +339,7 @@ impl<'p> Vm<'p> {
         if e.serial == self.serial && e.set == set && e.class == class && e.name == mid {
             return e.entry;
         }
-        let entry = self.lookup_steps(&self.steps(class), mid, set, None).map(|(m, v, o, _)| (m, v, o));
+        let entry = self.lookup_steps(&self.steps(class), mid, set).map(|(m, v, o, _)| (m, v, o));
         let serial = self.serial;
         self.refine_mut().cache[i] = Found { serial, set, class, name: mid, entry };
         entry
@@ -417,37 +421,78 @@ impl<'p> Vm<'p> {
         if set == 0 { m } else { asks_caller(self, m) }
     }
 
+    /// What a call of `send` names: with the refinements of the frame running.
+    #[inline]
+    pub(super) fn send_target(&mut self, class: ClassId, name: Sym) -> Option<Method> {
+        if self.refine.is_none() { self.send_lookup(class, name) } else { self.send_target_refined(class, name) }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn send_target_refined(&mut self, class: ClassId, name: Sym) -> Option<Method> {
+        match self.refine_set(self.cur().cref) {
+            0 => self.send_lookup(class, name),
+            set => self.lookup_refined(class, name, set).map(|e| asks_caller(self, e.0)),
+        }
+    }
+
     /// `Vm::find_super` in a scope with refinements, or from a refined method: with them, but not
     /// the method running itself.
-    pub(super) fn find_super_refined(&self, recv: Value, owner: ClassId, mid: Sym, skip: u32) -> Option<(Method, u32)> {
-        let set = self.refine_set(self.cur().cref);
+    pub(super) fn find_super_refined(&self, recv: Value, owner: ClassId, mid: Sym, skip: u32) -> Option<Result<(Method, u32)>> {
+        let cref = self.cur().cref;
+        let set = self.refine_set(cref);
         let refined = self.refined_class(owner);
         if set == 0 && refined.is_none() {
             return None;
         }
-        let mut steps = self.steps(self.class_of(recv));
-        // (a module's method bound to an object without the module: as if it had it)
+        // From the refined class (its refinements first), else after the owner: at the occurrence
+        // of it that the method runs as.
         let k = refined.unwrap_or(owner);
-        if self.classes[k.0 as usize].is_module && !steps.contains(&(k, false)) {
+        let from = (k, refined.is_none());
+        let block_class = self.super_class_of_block(recv);
+        let mut steps = self.steps(block_class.unwrap_or(self.class_of(recv)));
+        if block_class.is_some() && refined.is_none() && !self.classes[owner.0 as usize].is_module && let Err(e) = self.check_super_self(recv, owner) {
+            return Some(Err(e));
+        }
+        // (a module's method bound to an object without the module: as if it had it)
+        if self.classes[k.0 as usize].is_module && !steps.contains(&from) {
             steps.splice(0..0, [(k, false), (k, true)]);
         }
-        let after = match refined {
-            // From the refined class (its refinements first), else after the owner: at the
-            // occurrence of it that the method runs as.
-            Some(k) => (k, false),
-            None => (owner, true),
-        };
-        let mut at = steps.iter().enumerate().filter(|&(_, &s)| s == after).map(|(i, s)| i + s.1 as usize);
+        let mut at = steps.iter().enumerate().filter(|&(_, &s)| s == from).map(|(i, s)| i + s.1 as usize);
         let first = at.next();
-        let after = at.nth((skip as usize).wrapping_sub(1)).or(first);
-        let after = after.unwrap_or(steps.len());
-        Some(match self.lookup_steps(&steps[after..], mid, set, refined.map(|_| owner)) {
+        let after = at.nth((skip as usize).wrapping_sub(1)).or(first).unwrap_or(steps.len());
+        Some(match self.super_step(&steps[after..], mid, set, refined.map(|_| (owner, cref))) {
             Some((m, _, _, i)) => {
                 let found = steps[after + i];
-                (m, steps[..after + i].iter().filter(|&&s| s == found).count() as u32)
+                let checked = if block_class.is_some() && found.1 { self.check_super_self(recv, found.0) } else { Ok(()) };
+                checked.map(|()| (m, steps[..after + i].iter().filter(|&&s| s == found).count() as u32))
             }
-            None => (Method::Missing(mid, Missing::Super), 0),
+            None => Ok((Method::Missing(mid, Missing::Super), 0)),
         })
+    }
+
+    /// `lookup_steps` for `super`; `from`: in a method of this refinement, whose scope is this, of the
+    /// class of the first step.
+    fn super_step(&self, steps: &[(ClassId, bool)], mid: Sym, set: SetId, from: Option<(ClassId, Cref)>) -> Option<(Method, Visibility, ClassId, usize)> {
+        let Some((running, cref)) = from else { return self.lookup_steps(steps, mid, set) };
+        let (k, _) = *steps.first()?;
+        // CRuby's search_refined_method: of each scope outward the refinement that a call finds,
+        // but not when it is the one running.
+        let mut c = cref;
+        while let Some(s) = self.scope(c) {
+            let t = self.refine.as_ref()?;
+            let newest = t.of(s.own, k).find(|&r| self.methods.contains_key(&(r, mid)));
+            if let Some(r) = newest
+                && r != running
+            {
+                return self.lookup_steps(&[(r, true)], mid, 0).map(|(m, v, o, _)| (m, v, o, 0));
+            }
+            if s.top {
+                break;
+            }
+            c = s.outer;
+        }
+        self.lookup_steps(&steps[1..], mid, set).map(|(m, v, o, i)| (m, v, o, i + 1))
     }
 
     /// `Method#super_method` with the refinements of the scope of the method `d`: the method, its
@@ -466,7 +511,7 @@ impl<'p> Vm<'p> {
         let from = refined.map_or((d.owner, true), |k| (k, false));
         let i = (0..steps.len()).find(|&i| steps[i] == from && (d.at == usize::MAX || place(i) == d.at))?;
         let after = i + from.1 as usize;
-        let (m, _, o, i) = self.lookup_steps(&steps[after..], mid, self.refine_set(cref), refined.map(|_| d.owner))?;
+        let (m, _, o, i) = self.super_step(&steps[after..], mid, self.refine_set(cref), refined.map(|_| (d.owner, cref)))?;
         let (k, itself) = steps[after + i];
         Some((m, if itself { k } else { o }, place(after + i)))
     }
@@ -495,16 +540,23 @@ impl<'p> Vm<'p> {
     /// was found (a module may be there more than once).
     pub(crate) fn call_method_at(&mut self, d: MethodData, recv: Value, args: &[Value], a: &Args) -> Result {
         let skip = self.method_skip(&d, self.class_of(recv));
-        if let Method::Proc(..) = d.entry {
-            self.bmethod_skip = skip;
-        }
-        let Method::Func(id, owner, mid, cref) = d.entry else { return self.call_kw(d.entry, recv, args, a.blk, a.kw, a.top()) };
+        self.any_skip |= skip > 0;
         let top = a.top();
+        if !matches!(d.entry, Method::Func(..) | Method::Proc(..)) {
+            return self.call_kw(d.entry, recv, args, a.blk, a.kw, top);
+        }
         self.reserve(top + 1 + args.len())?;
         self.ec.regs[top] = recv;
         self.ec.regs[top + 1..top + 1 + args.len()].copy_from_slice(args);
-        self.enter_func(id, owner, mid, cref, Args { at: top, argc: args.len(), blk: a.blk, kw: a.kw }, 0, super::ENTRY | skip << super::SUPER_SKIP_SHIFT)?;
-        self.run()
+        let to = Args { at: top, argc: args.len(), blk: a.blk, kw: a.kw };
+        match d.entry {
+            Method::Proc(i, owner, mid) => self.invoke_bmethod(i, owner, mid, to, skip),
+            Method::Func(id, owner, mid, cref) => {
+                self.enter_func(id, owner, mid, cref, to, 0, super::ENTRY | skip << super::SUPER_SKIP_SHIFT)?;
+                self.run()
+            }
+            _ => unreachable!("handled above"),
+        }
     }
 
     /// The scope whose refinements the call of a `&:name` written in the frame running sees (0: none).
@@ -536,6 +588,29 @@ impl<'p> Vm<'p> {
             Some((m, ..)) => self.call_kw(m, recv, args, NO_BLOCK, kw, top),
             None => self.method_missing(recv, name, args, NO_BLOCK, kw, top, Missing::NoEntry),
         }
+    }
+
+    /// `to_s_refined` of the value in register `r` (CRuby's objtostring and anytostring).
+    #[cold]
+    #[inline(never)]
+    pub(super) fn to_s_refined(&mut self, r: usize, top: usize) -> Result {
+        let v = self.ec.regs[r];
+        if self.string_bytes(v).is_some() {
+            return Ok(v);
+        }
+        // (a Symbol's is not looked up while the plain one is the builtin)
+        if matches!(v.kind(), Kind::Symbol(_)) && let Some(s) = self.to_s_fast(v) {
+            return Ok(s);
+        }
+        let s = match self.lookup_here(self.class_of(v), TO_S) {
+            Some((m, ..)) => self.call(m, v, &[], NO_BLOCK, top)?,
+            None => self.method_missing(v, TO_S, &[], NO_BLOCK, false, top, Missing::NoEntry)?,
+        };
+        if self.string_bytes(s).is_some() {
+            return Ok(s);
+        }
+        let text = self.any_to_s(self.ec.regs[r]);
+        Ok(self.new_string(text.into_bytes()))
     }
 
     // --- refine, using
@@ -703,8 +778,7 @@ impl<'p> Vm<'p> {
 }
 
 /// A builtin that looks a method up itself, called from a scope with refinements: the one that
-/// does it with those of its caller.  (`send` has the name `public_send` here: `Vm::is_send` would
-/// make it a plain call of the method named.)
+/// does it with those of its caller.  (`send`: `Vm::send_target`.)
 fn asks_caller(vm: &Vm, m: Method) -> Method {
     let asking = |mid: Sym| vm.refine.as_ref().is_some_and(|t| t.asking.contains(&mid));
     let (n, owner, mid) = match m {
@@ -715,7 +789,6 @@ fn asks_caller(vm: &Vm, m: Method) -> Method {
     };
     let name = mid.name();
     let f: Builtin = match (owner, name.as_str()) {
-        (ClassId::KERNEL, "send") | (ClassId::BASIC_OBJECT, "__send__") => return Method::Builtin(|vm, a| send(vm, a, true), -1, ClassId::KERNEL, intern("public_send")),
         (ClassId::KERNEL, "public_send") => |vm, a| send(vm, a, false),
         (ClassId::KERNEL, "respond_to?") => respond_to,
         (ClassId::KERNEL, "method") => |vm, a| method(vm, a, false),
@@ -737,7 +810,7 @@ fn plain(vm: &mut Vm, a: Args, owner: ClassId, name: &str) -> Result {
     }
 }
 
-fn send(vm: &mut Vm, a: Args, private: bool) -> Result {
+pub(crate) fn send(vm: &mut Vm, a: Args, private: bool) -> Result {
     if a.argc == 0 {
         return err(ClassId::ARGUMENT_ERROR, "no method name given");
     }
@@ -757,6 +830,10 @@ fn send(vm: &mut Vm, a: Args, private: bool) -> Result {
 fn inject(vm: &mut Vm, a: Args) -> Result {
     let recv = vm.recv(&a);
     let mid = vm.cur().method.1;
+    // (one frame in a backtrace, not this one and that of the method in Ruby)
+    if let Some(f) = vm.ec.frames.last_mut() {
+        f.home = super::HIDDEN;
+    }
     let Some(m) = vm.lookup(vm.class_of(recv), mid) else { unreachable!("inject called a method that is not there") };
     let mut args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
     if a.blk == NO_BLOCK && (1..=2).contains(&a.argc) {
@@ -812,23 +889,6 @@ fn method(vm: &mut Vm, a: Args, of_class: bool) -> Result {
         }
     }
     if of_class { plain(vm, a, ClassId::MODULE, "instance_method") } else { plain(vm, a, ClassId::KERNEL, "method") }
-}
-
-/// `__refined_to_s(v)`: a part of an interpolation (CRuby's objtostring and anytostring).
-fn refined_to_s(vm: &mut Vm, a: Args) -> Result {
-    let v = vm.arg(&a, 0);
-    if vm.string_bytes(v).is_some() {
-        return Ok(v);
-    }
-    let s = match vm.lookup_here(vm.class_of(v), TO_S) {
-        Some((m, ..)) => vm.call(m, v, &[], NO_BLOCK, a.top())?,
-        None => vm.method_missing(v, TO_S, &[], NO_BLOCK, false, a.top(), Missing::NoEntry)?,
-    };
-    if vm.string_bytes(s).is_some() {
-        return Ok(s);
-    }
-    let text = vm.any_to_s(vm.arg(&a, 0));
-    Ok(vm.new_string(text.into_bytes()))
 }
 
 fn module_arg(vm: &Vm, v: Value) -> Result<ClassId> {
@@ -970,8 +1030,18 @@ fn import_methods(vm: &mut Vm, a: Args) -> Result {
             vm.rb_warn(&format!("{} has ancestors, but Refinement#import_methods doesn't import their methods", vm.class_display(m)), a.top())?;
         }
     }
+    // The refinements of the module of the `refine` block, as they are now (not the scopes around).
     let here = vm.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(0, |f| f.cref);
-    let here = vm.scope_or_plain(here);
+    let own = vm.scope_or_plain(here).own;
+    let t = vm.refine_mut();
+    let fixed: Vec<Layer> = t.sets[own as usize]
+        .iter()
+        .flat_map(|l| match *l {
+            Layer::Of(m) => t.of_module.get(&m).into_iter().flatten().map(|&r| Layer::Used(t.info[&r].0, r)).collect(),
+            l => vec![l],
+        })
+        .collect();
+    let own = t.set_id(fixed);
     for m in modules {
         let mut all: Vec<(Sym, Method)> = vm.methods.iter().filter(|(k, _)| k.0 == m).map(|(k, &e)| (k.1, e)).collect();
         all.sort_by_key(|e| e.0.0);
@@ -981,7 +1051,10 @@ fn import_methods(vm: &mut Vm, a: Args) -> Result {
             match e {
                 Method::Func(f, _, name, cref) if written(vm, f) => {
                     let f = vm.refined_func(f);
-                    let cref = vm.with_sets(cref, here.own, here.set, false);
+                    let around = vm.scope(cref).filter(|s| !s.top).map_or(0, |s| s.outer);
+                    let around = vm.refine_set(around);
+                    let set = vm.refine_mut().join(own, around);
+                    let cref = vm.with_sets(cref, own, set, false);
                     vm.set_method(r, mid, Method::Func(f, r, name, cref), vis);
                 }
                 _ => return err(ClassId::ARGUMENT_ERROR, format!("Can't import method which is not defined with Ruby code: {}#{}", vm.class_display(m), mid.name())),

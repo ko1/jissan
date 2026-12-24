@@ -76,6 +76,9 @@ pub struct ProcData {
     /// `&:name`: calls `name` on its first argument.
     pub sym: Option<Sym>,
     pub lambda: bool,
+    /// Which occurrence of its owner in the ancestors `method` ran as when the Proc was made
+    /// (`Vm::super_skip`), for `super`.
+    pub skip: u16,
 }
 
 /// A Binding (binding.rs): the frame it was made of, as far as it outlives the frame.
