@@ -112,24 +112,19 @@ fn eval(vm: &mut Vm, a: &Args, src: Vec<u8>, w: Where, file_at: usize, under: Op
     }
     // The parent is an operand of the allocation; the frame and the arguments are roots.
     let env = vm.new_env(d.env, size as usize);
-    let r = vm.push_root(env);
     let d = binding_at(vm, a, w, under).expect("eval is called from Ruby code");
-    let v = vm.run_eval(a, unit.main, &d, env, w == Where::Caller);
-    // An explicit Binding keeps the new locals (docs/eval.md 4.1), even when the code raised.
+    // An explicit Binding keeps the new locals (docs/eval.md 4.1): from before the code runs (an
+    // eval in it with the same Binding sees them, and may add its own), and when it raises.
     let b = match w {
         Where::Caller => None,
         Where::Recv => Some(vm.recv(a)),
         Where::Arg(i) => Some(vm.arg(a, i)),
     };
-    if let Some(b) = b {
-        let env = vm.root(r);
-        if let Some(d) = vm.heap.binding_mut(b) {
-            d.env = env;
-            d.func = unit.main;
-        }
+    if let Some(d) = b.and_then(|b| vm.heap.binding_mut(b)) {
+        d.env = env;
+        d.func = unit.main;
     }
-    vm.pop_root();
-    v
+    vm.run_eval(a, unit.main, &d, env, w == Where::Caller)
 }
 
 /// The key of `Vm::eval_cache`: the source, file name and line, the function of the Binding (the

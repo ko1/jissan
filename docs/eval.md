@@ -210,6 +210,10 @@ struct BindingData {
 - `BlockRef` の `self` と環境は `blocks` にあるので root（docs/gc.md）
 - 呼び出し元のフレームの環境・self は `ec.regs`（root）から、割り当ての後に読み直す
 
+### 4.7 同じ Binding での入れ子の eval（sem-3、2026-12-24）
+
+`b.eval("x = 1; b.eval(%q(x = 2)); p x")` は 2。新しい層（環境と関数）は、eval のコードを走らせる**前に** Binding に付ける（CRuby の `eval_make_iseq` の後の `vm_bind_update_env` と同じ）。前は走らせた後に付けていたので、中の eval が外の eval の新しい変数を見られず、中で足した層も消えていた。
+
 ## 5. eval しない関数への影響
 
 - **実行時: 0**。`CFrame`・`invoke`・`run`・`FuncInfo` に触らない。`ScopeInfo` は side table で、`binding` / `eval` のときだけ読む。BASSAN の命令は増えない（いまの `binding_setup` の `SetGlobal` 2 つは無くなる）。
