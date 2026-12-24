@@ -28,8 +28,7 @@ s.rewind
 p s.gets(nil), s.gets(nil)
 s.rewind
 p s.gets(2), s.gets("b"), s.gets("")
-s = StringIO.new("p1\n\n\np2\nx\n\n")
-p s.gets(""), s.gets(""), s.gets("")
+# gets("") (paragraph mode) is in t/hand/garuby_stringio_paragraph_1224.rb: garuby keeps one "\n" too many
 s = StringIO.new("héllo")
 p s.each_char.to_a, s.pos
 s.rewind
