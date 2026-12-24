@@ -57,6 +57,8 @@ in a subclass: [nil, ["warning: Skipping set of ruby2_keywords flag for g (can o
 no such method: NameError: undefined method 'nope' for class 'W'
 no name: ["wrong number of arguments (given 0, expected 1+)", "1 is not a symbol nor a string", FrozenError, NoMethodError]
 Proc warns: [Proc, ["warning: Skipping set of ruby2_keywords flag for proc (proc accepts keywords or post arguments or proc does not accept argument splat)\n"], Proc, ["warning: Skipping set of ruby2_keywords flag for proc (proc accepts keywords or post arguments or proc does not accept argument splat)\n"], Proc, ["warning: Skipping set of ruby2_keywords flag for proc (proc not defined in Ruby)\n"], FrozenError]
+of a method: [Proc, ["(proc created from method)"]]
+instance_exec, class_exec: [[1, 2], [1, 2], [[1], {k: 2}], [1, {k: 2}], {k: 1}]
 quiet: []
 Module method: [true, true, []]
 loop: 1005000

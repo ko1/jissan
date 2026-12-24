@@ -383,7 +383,7 @@ fn undefined<T>(vm: &Vm, recv: Value, mid: crate::insn::Sym, of_class: bool) -> 
         _ => vm.real_class(vm.class_of(recv)),
     };
     let what = if vm.classes[c.0 as usize].is_module { "module" } else { "class" };
-    err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), vm.class_label(c)))
+    err_named(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), vm.class_label(c)), mid, Value::class(c))
 }
 
 /// `#<Method: Klass(Owner)#name(params) file:line>`, `#<Method: recv.name(...)>` for a singleton

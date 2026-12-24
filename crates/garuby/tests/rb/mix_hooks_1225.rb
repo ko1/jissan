@@ -112,7 +112,7 @@ M1 = MSub.new(7, k: 8) { def blk = :blk; $l << self.class; X = 1 }
 class U1; include M1; end
 t("Module subclass") { [M1.class, M1.tag, U1.new.ms, U1.new.blk, M1.is_a?(Module), M1.instance_of?(MSub), Module === M1, MSub === M1, MSub === Kernel, M1.name, M1.to_s, U1.ancestors.take(2), l] }
 class MPlain < Module; end
-t("no initialize") { m = MPlain.new { def pl = 1 }; [m, m.name, m.to_s, Class.new { include m }.new.pl, (MPlain.new(1) rescue $!.message), (MPlain.allocate rescue $!.message), (Module.allocate rescue $!.message)] }
+t("no initialize") { m = MPlain.new { def pl = 1 }; [m, m.name, m.to_s, Class.new { include m }.new.pl, (MPlain.new(1) rescue $!.message), (MPlain.allocate rescue $!.message), (Module.allocate rescue $!.message), (Class.allocate rescue $!.message)] }
 t("dup, clone") { d = M1.dup; [d.class, d.tag, Class.new { include d }.new.ms, d.name, M1.clone.class, l.size] }
 t("singleton") { m = MPlain.new; def m.sg = 5; class << m; def sg2 = sg + 1; end; m.extend(Comparable); [m.sg2, m.singleton_class.superclass, m.singleton_class.include?(Comparable)] }
 t("ancestors") { [MSub.ancestors.take(3), MSub.superclass, M1.singleton_class.superclass] }

@@ -124,7 +124,7 @@ fn autoload(vm: &mut Vm, a: &Args, c: ClassId, relative: bool) -> Result {
     }
     let mut path = vm.str_arg(a, 1)?;
     if relative {
-        if vm.caller_file().is_none_or(|f| vm.files[f as usize] == "-e" || vm.files[f as usize].starts_with('<')) {
+        if vm.caller_file().is_none_or(|f| vm.files[f as usize] == "-e" || vm.files[f as usize].starts_with(['<', '('])) {
             return err(ClassId::LOAD_ERROR, "cannot infer basepath (autoload_relative called without file context)");
         }
         path = expand(&caller_dir(vm).join(path));

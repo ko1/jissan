@@ -43,3 +43,10 @@ t("the builtin") { [Module.new.send(:const_added, :X), (Module.new.const_added(:
 # private and deprecated go with a constant that is removed
 module Pr; X = 1; private_constant :X; remove_const(:X); X = 2; end
 t("private_constant is gone") { Pr::X }
+
+# parts of the core that garuby makes at their first use: the hooks do not see them
+$seen = []
+class Module; def const_added(n) = $seen << n; def method_added(n) = $seen << n; def append_features(b) = ($seen << self; super); private :const_added, :method_added, :append_features; end
+class Class; def inherited(k) = ($seen << k; super); end
+$seen.clear
+t("made late") { catch(:a) { throw :a, 1 }; (throw :zz rescue $!.class); Math.sqrt(4); Mutex.new; ObjectSpace; [1, 2].cycle.first(3); Rational(1, 2); [3].lazy.map { |x| x }.to_a; $seen }

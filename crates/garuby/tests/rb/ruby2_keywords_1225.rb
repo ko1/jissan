@@ -123,6 +123,8 @@ t("in a subclass") { [W2.send(:ruby2_keywords, :g, "z"), w] }
 t("no such method") { W.send(:ruby2_keywords, :nope) }
 t("no name") { [(W.send(:ruby2_keywords) rescue $!.message), (W.send(:ruby2_keywords, 1) rescue $!.message), (Class.new { def a(*x) = 1 }.freeze.send(:ruby2_keywords, :a) rescue $!.class), (W.ruby2_keywords(:g) rescue $!.class)] }
 t("Proc warns") { [proc { |x| }.ruby2_keywords.class, w, proc { |*a, k: 1| }.ruby2_keywords.class, w, :size.to_proc.ruby2_keywords.class, w, (proc { |*a| }.freeze.ruby2_keywords rescue $!.class)] }
+t("of a method") { [method(:p).to_proc.ruby2_keywords.class, w.map { |x| x[/\(.*/] }] }
+t("instance_exec, class_exec") { o = Object.new; h = [1, Hash.ruby2_keywords_hash({ k: 2 })]; [o.instance_exec(1, k: 2) { |a, k: 0| [a, k] }, o.instance_exec(*h) { |a, k: 0| [a, k] }, String.class_exec(*h) { |*a, **k| [a, k] }, o.instance_exec(*h) { |*a| a }, String.class_exec(k: 1) { |a| a }] }
 t("quiet") { v, $VERBOSE = $VERBOSE, nil; W.send(:ruby2_keywords, :a); $VERBOSE = v; w }
 t("Module method") { m = Module.new { def self.s(*a) = a; singleton_class.send(:ruby2_keywords, :s); def mm(*a) = a; ruby2_keywords :mm, :mm }; [m?(m.s(h: 1)[0]), m?(Object.new.extend(m).mm(h: 1)[0]), w] }
 

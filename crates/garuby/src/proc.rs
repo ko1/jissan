@@ -71,6 +71,9 @@ pub fn define(vm: &mut Vm) {
         let p = vm.proc_data(r).expect("a Proc without its data");
         let why = if p.sym.is_some() {
             "proc not defined in Ruby"
+        } else if vm.internal_func(p.func) {
+            // (`Method#to_proc` is a lambda of the prelude)
+            "proc created from method"
         } else if vm.set_ruby2_keywords(p.func) {
             return Ok(r);
         } else {

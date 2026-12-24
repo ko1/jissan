@@ -2430,6 +2430,10 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     pub(crate) fn hook(&mut self, recv: Value, name: &str, arg: Value, top: usize) -> Result<()> {
+        // (a part of the core made at its first use has been there for the program)
+        if self.internal_load > 0 {
+            return Ok(());
+        }
         gc_point!(self, recv, arg);
         match self.lookup(self.class_of(recv), intern(name)) {
             Some(Method::Builtin(f, ..)) if std::ptr::fn_addr_eq(f, nop_hook as Builtin) => Ok(()),
@@ -2446,7 +2450,7 @@ impl<'p> Vm<'p> {
 
     /// A program has defined a method `name` (one of `insn::HOOKS`) somewhere.
     #[inline]
-    pub(crate) fn hooked(&self, name: Sym) -> bool { self.hooks != 0 && crate::insn::hook_index(name).is_some_and(|i| self.hooks & 1 << i != 0) }
+    pub(crate) fn hooked(&self, name: Sym) -> bool { self.hooks != 0 && self.internal_load == 0 && crate::insn::hook_index(name).is_some_and(|i| self.hooks & 1 << i != 0) }
 
     /// `method_added`, `method_removed`, `method_undefined` (`hook`), whose names for a singleton class follow them.
     #[inline]
@@ -4658,7 +4662,10 @@ impl<'p> Vm<'p> {
     /// `yield` from a builtin with `self_v` as the block's self and `c` as the class its `def`
     /// defines in (CRuby's yield_under: `class_exec`, `Class.new { }`).  `break` leaves the
     /// builtin's call, as from `yield_block`.
-    pub(crate) fn yield_under(&mut self, a: &Args, self_v: Value, c: ClassId, args: &[Value]) -> Result {
+    pub(crate) fn yield_under(&mut self, a: &Args, self_v: Value, c: ClassId, args: &[Value]) -> Result { self.yield_under_kw(a, self_v, c, args, false) }
+
+    /// `yield_under`; `kw`: the last argument is the Hash of keyword arguments (`instance_exec`, `class_exec`).
+    pub(crate) fn yield_under_kw(&mut self, a: &Args, self_v: Value, c: ClassId, args: &[Value], kw: bool) -> Result {
         if a.blk == NO_BLOCK {
             return err(ClassId::LOCAL_JUMP_ERROR, "no block given (yield)");
         }
@@ -4673,7 +4680,7 @@ impl<'p> Vm<'p> {
         }
         let h = self.ec.blocks.len() as Blk;
         self.ec.push_block(br);
-        let v = self.invoke_block(h, args, false, NO_BLOCK, a.top());
+        let v = self.invoke_block(h, args, kw, NO_BLOCK, a.top());
         self.ec.blocks.truncate(h as usize);
         // `private` in the block lasts as long as it (the scope is used again by the next call).
         let scope = EVAL_SCOPE | br.cref as u64;
@@ -5090,6 +5097,9 @@ impl<'p> Vm<'p> {
             self.marked_hashes = true;
         }
     }
+
+    /// The function is of the core's own Ruby code.
+    pub(crate) fn internal_func(&self, id: FuncId) -> bool { self.files[self.codes[id.0 as usize].file as usize].starts_with("<internal:") }
 
     /// `ruby2_keywords` of the function `id`: false (nothing done) if it takes keywords or no `*rest`.
     pub(crate) fn set_ruby2_keywords(&mut self, id: FuncId) -> bool {

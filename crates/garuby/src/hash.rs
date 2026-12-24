@@ -617,7 +617,9 @@ pub fn define(vm: &mut Vm) {
     });
     vm.def(meta, "ruby2_keywords_hash", 1, |vm, a| {
         let h = hash_arg(vm, &a)?;
-        Ok(vm.keyword_hash(h, true))
+        let copy = vm.keyword_hash(h, true);
+        vm.heap.copy_slots(vm.arg(&a, 0), copy);
+        Ok(copy)
     });
     vm.def(class, "initialize", -1, |vm, a| {
         vm.recv_mut(&a)?;

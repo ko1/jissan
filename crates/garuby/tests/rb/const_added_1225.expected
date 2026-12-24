@@ -16,3 +16,4 @@ its value: [1, 2]
 in a loop: [1000, [999], 1000]
 the builtin: [nil, NoMethodError, "wrong number of arguments (given 0, expected 1)"]
 private_constant is gone: 2
+made late: []

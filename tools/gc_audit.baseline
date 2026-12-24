@@ -173,7 +173,7 @@
 1 builtins.rs caller: `lines` new_array
 1 builtins.rs caller: `r` new_string
 1 builtins.rs check_funcall: `call` call
-1 builtins.rs check_funcall: `recv` (param impl Fn(&Vm) -> Value) -> 3888 send -> use 3889
+1 builtins.rs check_funcall: `recv` (param impl Fn(&Vm) -> Value) -> 3890 send -> use 3891
 1 builtins.rs class_method_visibility: `meta` set_visibility
 1 builtins.rs classes: `class` new_array
 1 builtins.rs classes: `inherit` load_ext_for
@@ -615,6 +615,8 @@
 1 structs.rs xsh_run: `out` check_ints_at
 1 structs.rs xsh_run: `pipe` check_ints_at
 1 vm.rs alias_method: `is_module` load_late_for
+1 vm.rs alias_method: `m` taken
+1 vm.rs alias_method: `taken` taken
 1 vm.rs block_arg0: `r` check_array_type
 1 vm.rs block_args: `br` block_arg0
 1 vm.rs block_args: `code` block_arg0
@@ -717,4 +719,4 @@
 1 vm.rs unwind: `fr` exception_value
 1 vm.rs unwind: `h` exception_value
 1 vm.rs yield_splat: `at` keyword_hash
-1 vm.rs yield_under: `br` invoke_block
+1 vm.rs yield_under_kw: `br` invoke_block

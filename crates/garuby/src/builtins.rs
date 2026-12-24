@@ -441,7 +441,7 @@ fn kernel(vm: &mut Vm) {
         need_exec_block(&a)?;
         let (s, c) = eval_target(vm, &a);
         let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
-        vm.yield_under(&a, s, c, &args)
+        vm.yield_under_kw(&a, s, c, &args, a.kw)
     });
     vm.def(kernel, "singleton_class", 0,|vm, a| Ok(Value::class(vm.singleton_class(vm.recv(&a))?)));
     vm.def(kernel, "singleton_methods", -1, |vm, a| {
@@ -715,7 +715,7 @@ fn classes(vm: &mut Vm) {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         need_exec_block(&a)?;
         let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
-        vm.yield_under(&a, Value::class(c), c, &args)
+        vm.yield_under_kw(&a, Value::class(c), c, &args, a.kw)
     };
     for (name, f) in [("class_eval", class_eval), ("module_eval", class_eval), ("class_exec", class_exec), ("module_exec", class_exec)] {
         vm.def(module, name, -1, f);
@@ -899,7 +899,7 @@ fn classes(vm: &mut Vm) {
         }
         for name in visibility_names(vm, &a)? {
             let Some(m) = vm.lookup(c, name) else {
-                return err(ClassId::NAME_ERROR, format!("undefined method '{}' for module '{}'", name.name(), vm.class_name(c)));
+                return err(ClassId::NAME_ERROR, format!("undefined method '{}' for module '{}'", name.name(), vm.class_display(c)));
             };
             vm.module_function(c, name, m, a.top())?;
             vm.set_visibility(c, name, Visibility::Private, a.top())?;
@@ -928,6 +928,8 @@ fn classes(vm: &mut Vm) {
     vm.def(class, "allocate", 0, class_allocate);
     let module_meta = vm.singleton_class(Value::class(module)).expect("Module's singleton class");
     vm.methods.insert((module_meta, intern("allocate")), Method::Undef);
+    let class_meta = vm.singleton_class(Value::class(class)).expect("Class's singleton class");
+    vm.def(class_meta, "allocate", 0, |_, _| err(ClassId::TYPE_ERROR, "allocator undefined for Class"));
     vm.def(class, "attached_object", 0, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         if !vm.classes[c.0 as usize].is_singleton {
