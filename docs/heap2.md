@@ -1923,8 +1923,10 @@ CRuby's `rb_str_dup_m`.  `Kernel#dup` skips `initialize_dup` / `initialize_copy`
 **Lengths** are compared in words (`cap >= LARGE_BYTES / 8`): `cap * 8` of a length near `usize::MAX`
 wraps to a small block (the review of str-1; no caller reached it).
 
-Instructions an operation (docs of the measurement and the programs:
-`~/ruby/src/trials/2026-12-24-garuby-string-builtins/`): its README has the table.
+Instructions an operation, 864ffd9 -> 8f9bfcf with `--jit` (all of them, with the programs and the other
+implementations: `~/ruby/src/trials/2026-12-24-garuby-string-builtins/`): `a + b` 1,285 -> 379, `a.dup` 975 -> 322,
+`s << b` 1,214 -> 342, `"k#{i}"` 981 -> 679, `i.to_s` 565 -> 407, `a == b` 545 -> 273, `a[1]` 1009 -> 667;
+worse: `s << 65` 978 -> 1,028, `s.size` 82 -> 95.  alloc_small: 9,146,533,663 -> 4,066,153,489.
 
 ## 7. What it costs the interpreter, and the risks
 

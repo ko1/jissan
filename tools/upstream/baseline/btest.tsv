@@ -15,7 +15,7 @@ flip	1	1	0	0
 flow	65	0	65	65
 fork	5	4	1	1
 gc	3	0	3	3
-insns	391	198	193	193
+insns	391	197	194	194
 io	18	3	15	15
 jump	29	0	29	29
 literal	205	1	204	204
@@ -32,7 +32,7 @@ string	1	0	1	1
 struct	1	0	1	1
 syntax	164	12	152	152
 thread	57	39	18	18
-yjit	422	57	365	365
+yjit	422	56	366	366
 yjit_30k_ifelse	1	0	1	1
 yjit_30k_methods	1	0	1	1
 yjit_rust_port	38	7	31	31
