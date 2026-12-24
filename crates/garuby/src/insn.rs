@@ -1,5 +1,6 @@
 //! garuby's BASSAN instructions.  In every function v0 is `self` and v1.. are the arguments.
 
+use crate::enc::Enc;
 use crate::value::Value as V;
 use bassan::{ArgList, Inst, Value};
 use std::collections::HashMap;
@@ -48,10 +49,27 @@ impl std::hash::Hasher for FxHasher {
 
 pub type FxMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FxHasher>>;
 
+/// `FxHasher` for the names: its low bits, which choose the bucket, know only the first bytes of
+/// each word, and names often differ in the others (`a1b`, `a2b`, ..).
+#[derive(Default, Clone, Copy)]
+struct NameHasher(FxHasher);
+
+impl std::hash::Hasher for NameHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) { self.0.write(bytes) }
+    #[inline]
+    fn write_u8(&mut self, i: u8) { self.0.write_u8(i) }
+    #[inline]
+    fn finish(&self) -> u64 { self.0.0.rotate_left(26) }
+}
+
 #[derive(Default)]
 struct Interner {
-    ids: FxMap<String, u32>,
+    ids: HashMap<String, u32, std::hash::BuildHasherDefault<NameHasher>>,
     names: Vec<String>,
+    /// The names that are no UTF-8 text: the bytes and the encoding (`names` has a text to show).
+    raw: HashMap<(Vec<u8>, Enc), u32>,
+    raw_names: FxMap<u32, (Vec<u8>, Enc)>,
 }
 
 static SYMS: LazyLock<Mutex<Interner>> = LazyLock::new(|| {
@@ -74,7 +92,28 @@ pub fn intern(name: &str) -> Sym {
     Sym(i)
 }
 
+/// The name `bytes` of the encoding `e`, for those `intern` cannot take: not ASCII, and not UTF-8.
+pub fn intern_raw(bytes: &[u8], e: Enc) -> Sym {
+    let mut t = SYMS.lock().unwrap();
+    let key = (bytes.to_vec(), e);
+    if let Some(&i) = t.raw.get(&key) {
+        return Sym(i);
+    }
+    let i = t.names.len() as u32;
+    let shown: String = bytes.iter().map(|b| if b.is_ascii_graphic() { (*b as char).to_string() } else { format!("\\x{b:02X}") }).collect();
+    t.names.push(format!("\"{shown}\""));
+    t.raw_names.insert(i, key.clone());
+    t.raw.insert(key, i);
+    Sym(i)
+}
+
 impl Sym {
+    /// The bytes and the encoding of a name that `intern_raw` made.
+    pub fn raw(self) -> Option<(Vec<u8>, Enc)> {
+        let t = SYMS.lock().unwrap();
+        if t.raw_names.is_empty() { None } else { t.raw_names.get(&self.0).cloned() }
+    }
+
     pub fn name(self) -> String { SYMS.lock().unwrap().names[self.0 as usize].clone() }
 }
 
@@ -517,7 +556,7 @@ impl Inst for Insn {
             _ => None,
         }
     }
-    fn can_raise(&self) -> bool { !matches!(self, Lit(..) | Defined { .. } | GetLocal(..) | SetLocal(..) | OuterEnv(_) | BlockProc(_) | ArgumentMissing(..) | NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | NewArray(..) | ConcatArray(..) | ArrayElement(..) | ArrayRest(..) | ArrayPost(..)) }
+    fn can_raise(&self) -> bool { !matches!(self, Lit(..) | Defined { .. } | GetLocal(..) | SetLocal(..) | OuterEnv(_) | BlockProc(_) | ArgumentMissing(..) | NewString(..) | GetInstanceVariable(..) | NewArray(..) | ConcatArray(..) | ArrayElement(..) | ArrayRest(..) | ArrayPost(..)) }
     fn print(&self, pool: &[Value], f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Lit(d, v) => write!(f, "{d} = lit {}", v.literal_inspect()),

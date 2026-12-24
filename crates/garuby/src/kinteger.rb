@@ -60,7 +60,8 @@ module Kernel
       raise ArgumentError, "invalid value for Integer(): #{str.inspect}" if exception
       nil
     end
-    m = /\A[ \t\n\v\f\r]*([+-]?)(.*?)[ \t\n\v\f\r]*\z/m.match(str)
+    # (by bytes: one that is broken is no number)
+    m = /\A[ \t\n\v\f\r]*([+-]?)(.*?)[ \t\n\v\f\r]*\z/m.match(str.__send__(:__number).b)
     return fail.call unless m
     neg = m[1] == "-"
     rest = m[2]

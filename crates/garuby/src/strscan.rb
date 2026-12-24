@@ -85,7 +85,8 @@ class StringScanner
 
   def getch
     return (@m = nil) if eos?
-    c = rest[/\A./m]
+    # (by bytes: the character at the position, or the byte that is of none)
+    c = @string.__send__(:__piece, @pos)
     __set_literal(c)
     @pos += c.bytesize
     c
@@ -173,7 +174,7 @@ class StringScanner
   # A MatchData of a literal piece (getch, get_byte) for matched / pre_match / [].
   def __set_literal(c)
     @prev = @pos
-    @m = /\A.*\z/mn.match(c)
+    @m = c.__send__(:__whole_match)
   end
 
   def __do(re, advance, ret_str, head, _)
@@ -192,7 +193,9 @@ class StringScanner
     if head
       re = (@@anchored[re] ||= Regexp.new("\\A(?:#{re.source})", re.options))
     end
-    m = re.match(r)
+    # (the rest may start in a character: only the whole String must not be broken)
+    re.match?(@string) unless ok = @string.valid_encoding?
+    m = ok ? re.__send__(:__match_rest, r) : re.match(r)
     unless m
       @m = nil
       return nil

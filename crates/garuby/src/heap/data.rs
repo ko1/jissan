@@ -46,7 +46,11 @@ pub struct Jump {
 
 #[derive(Debug)]
 pub struct ExceptionData {
+    /// The message as a text; `raw` has its bytes if they are not that text's.
     pub msg: String,
+    /// Its encoding.
+    pub enc: crate::enc::Enc,
+    pub raw: Option<Box<[u8]>>,
     pub backtrace: Vec<Place>,
     pub jump: Option<Jump>,
 }

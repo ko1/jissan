@@ -7,6 +7,20 @@
 garuby はファイル全体を先にコンパイルするので、未対応の構文が 1 つあるとファイルの
 出力は全部なくなる。行単位の PASS 数は、ほとんど「コンパイルできたファイル」の数で決まる。
 
+## 2026-12-24（String ごとの encoding の前後、正解は CRuby master 97ba7325bc）
+
+前 = refinement まで（ref1 の 8be45a9）、後 = その上に encoding を入れた 0d20c17。同じ回に同じ rubyharness を流した（`~/ruby/src/trials/2026-12-22-garuby-jit-teams/gates/enc-1-gate7.txt`、`JOBS=2`）。単位は出力行。
+
+| | PASS | FAIL | CRASH | TIMEO |
+|---|---:|---:|---:|---:|
+| 前（`--jit` 無し） | 471,347 | 474,607 | 0 | 0 |
+| 後（`--jit` 無し） | 593,247 | 352,347 | 0 | 1（`kfail49_1210`。負荷による。命令数は前 489 億・後 496 億） |
+| 前（`--jit`、しきい値 30） | 471,346 | 474,608 | 0 | 0 |
+| 後（`--jit`、しきい値 30） | 593,556 | 352,400 | 0 | 0 |
+
+- 122,148 行が FAIL から PASS に、4 本の 1 行ずつが PASS から FAIL に変わった。`cov_fn131_1130`（同梱の prism の版）と `proc_class_label_1018`（Proc の subclass が無い）は todo。`cov_sym130_1130`・`cov_sym282_1130` は、前は 13 行目で止まっていて、最後の行の番号がずれただけ。
+- ruby/spec（language・core、2,239 file）は、基準より良い file が 172、悪い file が 1（`core/mutex/sleep_spec.rb`。割り込みで `sleep(nil)` が本当に待つようになったため。todo「Mutex#sleep」）。基準を上げた。
+
 ## 2026-12-24（garuby 611f351 = ref1 の merge 826f879 と同じコード、正解は CRuby master 97ba7325bc）
 
 関門の `mt-plain`（gates/ref-1-1.txt、`--jit` 無し、3,485 file）: PASS 471,255・FAIL 472,472・CRASH 0・TIMEO 0（同じ回の直前の版は PASS 466,415）。refinement で増えたのは約 4,800 行。refine を名前に持つ 33 本は 0 → 28 本が全部一致し、残る 5 本は refinement ではない所で違う（`Proc` のサブクラスの `new`、`Module#append_features`、`inspect` が String でないとき、TracePoint、method の外の `super` の例外の class）。

@@ -1,0 +1,435 @@
+lines: [["\xE3", "ASCII-8BIT", true, 1], ["\x81\x82\xE3", "ASCII-8BIT", true, 3], ["\x81\x84", "ASCII-8BIT", true, 2]]
+lines upcase: ArgumentError: input string invalid
+lines downcase: ArgumentError: input string invalid
+each_line: [["\xE3\x81\x82\xE3\x81\x84", "UTF-8", true, 2]]
+lines ok: [true, true]
+join: [["\xE3\x81\x82", "UTF-8", true, 1], ["\xE3\x81\x82", "UTF-8", true, 1], ["\xE3\x81\x82", "UTF-8", true, 1], ["\xE3\x81\x82", "UTF-8", true, 1], ["\xE3\x81\x82", "UTF-8", true, 1]]
+half: [false, true, 2]
+ltlt: [["\xC3\xA9\xE3\x81\x82a", "UTF-8", true, 3], ["a\xE3\x81\x82a", "UTF-8", true, 3], ["\xE3\x81\x82a", "UTF-8", true, 2]]
+ltlt bin: [["\xFF\xC8a", "ASCII-8BIT", true, 3], ["a\xC8a", "ASCII-8BIT", true, 3], ["\xC8a", "ASCII-8BIT", true, 2]]
+ltlt us: [["aa\xC8a", "ASCII-8BIT", true, 4], ["\xFFa\xC8a", "US-ASCII", false, 4]]
+ltlt broken: ["\xE3\xC2\x81", "UTF-8", false, 2]
+aset: [["\xC3\xA9\xFF", "UTF-8", false, 2], ["\xC3\xA9b", "UTF-8", true, 2]]
+aset2: [["a", "ASCII-8BIT", true, 1], true]
+insert: ["\xC3\xA9\xE3\x81\x82", "UTF-8", true, 2]
+setbyte: [["a\xFFc", "UTF-8", false, 3], ["aBc", "UTF-8", true, 3], true]
+setbyte é: [["\xC3A", "UTF-8", false, 2], ["AA", "UTF-8", true, 2]]
+bytesplice: IndexError: index 4 out of string
+bytesplice 2: ["abcdxy", "UTF-8", true, 6]
+bytesplice 3: ["yzbcdefgh", "UTF-8", true, 9]
+bytesplice 4: IndexError: offset 1 does not land on character boundary
+bytesplice 5: IndexError: offset 1 does not land on character boundary
+bytesplice 6: ArgumentError: wrong number of arguments (given 4, expected 2, 3, or 5)
+setbyte to_int: IndexError: index 2 out of string
+setbyte frozen: FrozenError: can't modify frozen String: "abc"
+setbyte ret: [321, ["abA", "UTF-8", true, 3], TypeError, IndexError]
+backref: nil
+backref 2: [["\xC3\xA9\xC3\x89", "UTF-8", true, 2], ["xX", "UTF-8", true, 2], nil, nil]
+names: [1, NoMethodError, false, #<EncodingError: invalid symbol in encoding UTF-8 :"\xFF">, #<EncodingError: invalid symbol in encoding UTF-8 :"\xFF">, NameError, #<EncodingError: invalid symbol in encoding UTF-8 :"@\xFF">]
+names 2: [true, false, [:é]]
+symbol: [true, nil, true, nil]
+empty key: [1, 1, true, 1]
+empty key 2: [:e, :e]
+regexp key: [false, nil, 1]
+env: [["\xC3\xA9", "UTF-8", true, 1], true]
+p: [["\xC3\xA9\\xE9", "UTF-8", true, 5], ["\\x|", "UTF-8", true, 3], ["  \\xE9|", "UTF-8", true, 7]]
+pattern: NoMatchingPatternError: \xE9: Integer === \xE9 does not return true
+pattern 2: NoMatchingPatternError: ["é", \xE9]: Integer === "é" does not return true
+pattern 3: NoMatchingPatternKeyError: {a: \xE9}: key not found: :b
+fetch: KeyError: key not found: \xE9
+p: [["\xC3\xA9\\xE9", "UTF-8", true, 5], ["\\x|", "UTF-8", true, 3], ["  \\xE9|", "UTF-8", true, 7]]
+pattern: NoMatchingPatternError: \xE9: Integer === \xE9 does not return true
+pattern 2: NoMatchingPatternError: ["é", \xE9]: Integer === "é" does not return true
+pattern 3: NoMatchingPatternKeyError: {a: \xE9}: key not found: :b
+fetch: KeyError: key not found: \xE9
+p: [["\xC3\xA9\xC3\xA9\"\\", "UTF-8", true, 4], ["\xC3\xA9\"|", "UTF-8", true, 3], ["   \xC3\xA9\"\\|", "UTF-8", true, 7]]
+pattern: NoMatchingPatternError: é"\: Integer === é"\ does not return true
+pattern 2: NoMatchingPatternError: ["é", é"\]: Integer === "é" does not return true
+pattern 3: NoMatchingPatternKeyError: {a: é"\}: key not found: :b
+fetch: KeyError: key not found: é"\
+empty =~ /n: [nil, nil, 0]
+1: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+1: ["\xC3\xA9\xC3\xA9\xC3\xA9", "US-ASCII", false, 6]
+1: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+1: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+1: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+1: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+2: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+2: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+2: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+2: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+2: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+2: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+3: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+3: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and BINARY (ASCII-8BIT)
+3: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+3: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+3: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+3: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+4: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+4: ["\xC3\xA9\xC3\xA9a", "UTF-8", true, 3]
+4: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+4: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+4: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+4: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+5: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+5: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+5: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+5: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+5: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+5: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+6: ["\xC3\xA9\xC3\xA9\xC3\xA9", "UTF-8", true, 3]
+6: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+6: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+6: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+6: ["\xC3\xA9\xC3\xA9\xC3\xA9", "UTF-8", true, 3]
+6: ["\xC3\xA9\xC3\xA9\xC3\xA9", "UTF-8", true, 3]
+7: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+7: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+7: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+7: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+7: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+7: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+8: ["\xC3\xA9\xC3\xA9a", "UTF-8", true, 3]
+8: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+8: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+8: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+8: ["\xC3\xA9\xC3\xA9a", "UTF-8", true, 3]
+8: ["\xC3\xA9\xC3\xA9a", "UTF-8", true, 3]
+9: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+9: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and BINARY (ASCII-8BIT)
+9: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+9: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+9: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+9: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+10: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+10: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and BINARY (ASCII-8BIT)
+10: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+10: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+10: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+10: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+11: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+11: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and BINARY (ASCII-8BIT)
+11: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+11: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+11: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+11: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+12: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+12: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and BINARY (ASCII-8BIT)
+12: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+12: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+12: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+12: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+13: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+13: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+13: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+13: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+13: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+13: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+14: ["\xC3\xA9a\xC3\xA9", "UTF-8", true, 3]
+14: ["\xC3\xA9a\xC3\xA9", "UTF-8", true, 3]
+14: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+14: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+14: ["\xC3\xA9a\xC3\xA9", "UTF-8", true, 3]
+14: ["\xC3\xA9a\xC3\xA9", "UTF-8", true, 3]
+15: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+15: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+15: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+15: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+15: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+15: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+16: ["\xC3\xA9aa", "UTF-8", true, 3]
+16: ["\xC3\xA9aa", "UTF-8", true, 3]
+16: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+16: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+16: ["\xC3\xA9aa", "UTF-8", true, 3]
+16: ["\xC3\xA9aa", "UTF-8", true, 3]
+17: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+17: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+17: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+17: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+17: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+17: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+18: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+18: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+18: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+18: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+18: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+18: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+19: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+19: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+19: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+19: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+19: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+19: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+20: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+20: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+20: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+20: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+20: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+20: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+21: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+21: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+21: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+21: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+21: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+21: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+22: ["\xC3\xA9\xC3\xA9\xC3\xA9", "UTF-8", true, 3]
+22: ["\xC3\xA9\xC3\xA9\xC3\xA9", "UTF-8", true, 3]
+22: ["\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9", "UTF-8", true, 4]
+22: ["\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9", "UTF-8", true, 4]
+22: ["\xC3\xA9\xC3\xA9\xC3\xA9", "UTF-8", true, 3]
+22: ["\xC3\xA9\xC3\xA9\xC3\xA9", "UTF-8", true, 3]
+23: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+23: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+23: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+23: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+23: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+23: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+24: ["\xC3\xA9\xC3\xA9a", "UTF-8", true, 3]
+24: ["\xC3\xA9\xC3\xA9a", "UTF-8", true, 3]
+24: ["\xC3\xA9\xC3\xA9\xC3\xA9a", "UTF-8", true, 4]
+24: ["\xC3\xA9\xC3\xA9\xC3\xA9a", "UTF-8", true, 4]
+24: ["\xC3\xA9\xC3\xA9a", "UTF-8", true, 3]
+24: ["\xC3\xA9\xC3\xA9a", "UTF-8", true, 3]
+25: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+25: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+25: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+25: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+25: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+25: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+26: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+26: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+26: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+26: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+26: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+26: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+27: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+27: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+27: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+27: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+27: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+27: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+28: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+28: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+28: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+28: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+28: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+28: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+29: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+29: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+29: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+29: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+29: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+29: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+30: ["\xC3\xA9a\xC3\xA9", "UTF-8", true, 3]
+30: ["\xC3\xA9a\xC3\xA9", "UTF-8", true, 3]
+30: ["\xC3\xA9a\xC3\xA9\xC3\xA9", "UTF-8", true, 4]
+30: ["\xC3\xA9\xC3\xA9a\xC3\xA9", "UTF-8", true, 4]
+30: ["\xC3\xA9a\xC3\xA9", "UTF-8", true, 3]
+30: ["\xC3\xA9a\xC3\xA9", "UTF-8", true, 3]
+31: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+31: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+31: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+31: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+31: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+31: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+32: ["\xC3\xA9aa", "UTF-8", true, 3]
+32: ["\xC3\xA9aa", "UTF-8", true, 3]
+32: ["\xC3\xA9a\xC3\xA9a", "UTF-8", true, 4]
+32: ["\xC3\xA9\xC3\xA9aa", "UTF-8", true, 4]
+32: ["\xC3\xA9aa", "UTF-8", true, 3]
+32: ["\xC3\xA9aa", "UTF-8", true, 3]
+33: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+33: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+33: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+33: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+33: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+33: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+34: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+34: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+34: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+34: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+34: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+34: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+35: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+35: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+35: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+35: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+35: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+35: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+36: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+36: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+36: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+36: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+36: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+36: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+37: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+37: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+37: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+37: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+37: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+37: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+38: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+38: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+38: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+38: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+38: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+38: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+39: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+39: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+39: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+39: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+39: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+39: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+40: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+40: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+40: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+40: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+40: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+40: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+41: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+41: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+41: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+41: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+41: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+41: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+42: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+42: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+42: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+42: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+42: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+42: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+43: ["\xC3\xA9\xC3\xA9\xC3\xA9", "ASCII-8BIT", true, 6]
+43: ["\xC3\xA9\xC3\xA9\xC3\xA9", "ASCII-8BIT", true, 6]
+43: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+43: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+43: ["\xC3\xA9\xC3\xA9\xC3\xA9", "ASCII-8BIT", true, 6]
+43: ["\xC3\xA9\xC3\xA9\xC3\xA9", "ASCII-8BIT", true, 6]
+44: ["\xC3\xA9\xC3\xA9a", "ASCII-8BIT", true, 5]
+44: ["\xC3\xA9\xC3\xA9a", "ASCII-8BIT", true, 5]
+44: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+44: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+44: ["\xC3\xA9\xC3\xA9a", "ASCII-8BIT", true, 5]
+44: ["\xC3\xA9\xC3\xA9a", "ASCII-8BIT", true, 5]
+45: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+45: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+45: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+45: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+45: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+45: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+46: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+46: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+46: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+46: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+46: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+46: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+47: ["\xC3\xA9a\xC3\xA9", "ASCII-8BIT", true, 5]
+47: ["\xC3\xA9a\xC3\xA9", "ASCII-8BIT", true, 5]
+47: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+47: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+47: ["\xC3\xA9a\xC3\xA9", "ASCII-8BIT", true, 5]
+47: ["\xC3\xA9a\xC3\xA9", "ASCII-8BIT", true, 5]
+48: ["\xC3\xA9aa", "ASCII-8BIT", true, 4]
+48: ["\xC3\xA9aa", "ASCII-8BIT", true, 4]
+48: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+48: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+48: ["\xC3\xA9aa", "ASCII-8BIT", true, 4]
+48: ["\xC3\xA9aa", "ASCII-8BIT", true, 4]
+49: ["a\xC3\xA9\xC3\xA9", "US-ASCII", false, 5]
+49: ["a\xC3\xA9\xC3\xA9", "US-ASCII", false, 5]
+49: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+49: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+49: ["a\xC3\xA9\xC3\xA9", "US-ASCII", false, 5]
+49: ["a\xC3\xA9\xC3\xA9", "US-ASCII", false, 5]
+50: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+50: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+50: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+50: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+50: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+50: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+51: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and BINARY (ASCII-8BIT)
+51: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and BINARY (ASCII-8BIT)
+51: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+51: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+51: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and BINARY (ASCII-8BIT)
+51: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and BINARY (ASCII-8BIT)
+52: ["a\xC3\xA9a", "UTF-8", true, 3]
+52: ["a\xC3\xA9a", "UTF-8", true, 3]
+52: Encoding::CompatibilityError: incompatible character encodings: US-ASCII and UTF-8
+52: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+52: ["a\xC3\xA9a", "UTF-8", true, 3]
+52: ["a\xC3\xA9a", "UTF-8", true, 3]
+53: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+53: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+53: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+53: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+53: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+53: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+54: ["a\xC3\xA9\xC3\xA9", "UTF-8", true, 3]
+54: ["a\xC3\xA9\xC3\xA9", "UTF-8", true, 3]
+54: ["a\xC3\xA9\xC3\xA9\xC3\xA9", "UTF-8", true, 4]
+54: ["a\xC3\xA9\xC3\xA9\xC3\xA9", "UTF-8", true, 4]
+54: ["a\xC3\xA9\xC3\xA9", "UTF-8", true, 3]
+54: ["a\xC3\xA9\xC3\xA9", "UTF-8", true, 3]
+55: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+55: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+55: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+55: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+55: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+55: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+56: ["a\xC3\xA9a", "UTF-8", true, 3]
+56: ["a\xC3\xA9a", "UTF-8", true, 3]
+56: ["a\xC3\xA9\xC3\xA9a", "UTF-8", true, 4]
+56: ["a\xC3\xA9\xC3\xA9a", "UTF-8", true, 4]
+56: ["a\xC3\xA9a", "UTF-8", true, 3]
+56: ["a\xC3\xA9a", "UTF-8", true, 3]
+57: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+57: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+57: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+57: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+57: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+57: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+58: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+58: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+58: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+58: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+58: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+58: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+59: ["a\xC3\xA9\xC3\xA9", "ASCII-8BIT", true, 5]
+59: ["a\xC3\xA9\xC3\xA9", "ASCII-8BIT", true, 5]
+59: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+59: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+59: ["a\xC3\xA9\xC3\xA9", "ASCII-8BIT", true, 5]
+59: ["a\xC3\xA9\xC3\xA9", "ASCII-8BIT", true, 5]
+60: ["a\xC3\xA9a", "ASCII-8BIT", true, 4]
+60: ["a\xC3\xA9a", "ASCII-8BIT", true, 4]
+60: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+60: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+60: ["a\xC3\xA9a", "ASCII-8BIT", true, 4]
+60: ["a\xC3\xA9a", "ASCII-8BIT", true, 4]
+61: ["aa\xC3\xA9", "US-ASCII", false, 4]
+61: ["aa\xC3\xA9", "US-ASCII", false, 4]
+61: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+61: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and US-ASCII
+61: ["aa\xC3\xA9", "US-ASCII", false, 4]
+61: ["aa\xC3\xA9", "US-ASCII", false, 4]
+62: ["aa\xC3\xA9", "UTF-8", true, 3]
+62: ["aa\xC3\xA9", "UTF-8", true, 3]
+62: ["aa\xC3\xA9\xC3\xA9", "UTF-8", true, 4]
+62: ["a\xC3\xA9a\xC3\xA9", "UTF-8", true, 4]
+62: ["aa\xC3\xA9", "UTF-8", true, 3]
+62: ["aa\xC3\xA9", "UTF-8", true, 3]
+63: ["aa\xC3\xA9", "ASCII-8BIT", true, 4]
+63: ["aa\xC3\xA9", "ASCII-8BIT", true, 4]
+63: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+63: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+63: ["aa\xC3\xA9", "ASCII-8BIT", true, 4]
+63: ["aa\xC3\xA9", "ASCII-8BIT", true, 4]
+64: ["aaa", "UTF-8", true, 3]
+64: ["aaa", "UTF-8", true, 3]
+64: ["aa\xC3\xA9a", "UTF-8", true, 4]
+64: ["a\xC3\xA9aa", "UTF-8", true, 4]
+64: ["aaa", "UTF-8", true, 3]
+64: ["aaa", "UTF-8", true, 3]
+Regexp.new: [TypeError, TypeError, 0]

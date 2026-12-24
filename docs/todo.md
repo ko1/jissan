@@ -162,7 +162,6 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P3][S]` 要旨: Regexp が `to_str` を呼ばない（oc-5 2026-12-24）。`class A; def to_str = "abc"; end; /b/ === A.new` #=> `false` (expected: `true`)、`/b/ =~ A.new` #=> `TypeError` (expected: 1)。
 - [ ] `[P2][M]` 要旨: `Method#to_proc` が arity -1・parameters `[[:rest, :a], ...]` の lambda を返す（sem-4 12-24、prelude.rb の Ruby の wrapper）。`method(:reg).to_proc.parameters` #=> `[[:rest, :a]]` (expected: `[[:req, :a], [:key, :k]]`)。native の Proc（method の呼び出しを持つ）が要る。`{a: 1}.map(&method(:reg))` は今は通る。
 - [ ] `[P3][S]` 要旨: set.rb・lazy.rb・enumx.rb の stub（`to_set`・`lazy`・`chain`・`Enumerator#next` ほか）は、load 後に名前で送り直す（subclass の `Range#to_set` を見つけるため）ので、prepend した同名の method が最初の 1 回だけ 2 度呼ばれ、alias の写しは直らない（sem-4 12-24、late.rb・pack.rb は直した）。stub の owner より前の module だけを飛ばす探索が要る。
-- [ ] `[P2][S]` 要旨: `Random.urandom(16)` / `SecureRandom.hex(16)` が「only 15 for 16 bytes」で NotImplementedError になることがある（sem-4 12-24、`t/hand/random_urandom_bytes.rb` の 5〜7 行目、master・sem4 とも回ごとに出る）。原因は String ごとの encoding が無いこと: `securerandom` は `urandom(n).length` を見るが、乱数の byte がたまたま UTF-8 の文字になると 1 と数える（str-1 12-24、60 回流して多くの回で例外）。encoding が入るまでは `mt-flaky.list` で外す。
 - [ ] `[P3][S]` 要旨: owner が違う（sem-4 12-24、総当たりで見つけた）。`Integer#finite?`・`infinite?`・`Float#div`・`remainder`・`Numeric#step`（Integer が持つ）は、CRuby では Numeric の method（`Integer.instance_method(:finite?).owner` #=> Integer / expected Numeric、`remove_method` が NameError にならない、prepend した Numeric の `step` が呼ばれない）。`Kernel#include`・`at_exit`（CRuby は private・`Kernel#include` は無い）、`Proc#clone`・`Float#round` の上書きの `super`（actual SystemStackError / expected: Numeric#round）。
 - [ ] `[P3][S]` 要旨: `opt_not` の 2 つ目の速い経路が効いていない。`!` は BasicObject に定義されているのに `ClassId::OBJECT` と比べる（vm.rs、コードを確認 12-24）。結果は正しい。
 
@@ -171,10 +170,15 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P3][S]` 要旨: String の subclass（str-1 の review 12-24、同 `old_diffs.rb`）: `Sub#to_s`・`to_str` が actual Sub / expected String。`-sub`・凍結した `+sub` が actual String / expected Sub。Hash の key にした Sub の ivar が消える。
 - [ ] `[P3][S]` 要旨: String の残りの差（同上）: `replace(obj)`（`to_str` を持つ）が actual TypeError / expected 置き換わる。prelude の `[]=`・`insert`・`slice!` が利用者の再定義した `[]`・`+` を呼ぶ。`insert(-1, 整数)` を受け付ける（expected TypeError）。`Sub.new("a\xff")` が U+FFFD になる。
 - [ ] `[P3][S]` 要旨: `Range` / `Array` / `Hash` に自前の `initialize_copy` が無い（str-1 2026-12-24）。`class Object; def initialize_copy(o) = (p :called; super); end; (1..2).dup` が actual `:called` / expected 何も出ない（String は 12-24 に直した）。
-- [ ] `[P2][L]` 要旨: String ごとの encoding が無い（why.rb で約 130 本、いちばん大きい止まり）。全部 UTF-8 とみなす。非 ASCII の `b`・`force_encoding("ASCII-8BIT")`・`encode` は NotImplementedError、`pack` の結果や `p "a\xffb"` は U+FFFD になる（expected: `"a\xFFb"`）（確認 12-24）。`Body::String` の欄、互換性の検査、`Symbol#encoding`、`Encoding::Converter`、`Integer#chr` の他の encoding まで含む設計が要る（旧 L5・L8・L280・L317・L366 (3)・L409）。
+- [ ] `[P2][M]` 要旨: encoding の段 2（docs/encoding.md 3・6）: `Encoding::Converter`、EUC-JP・Shift_JIS・Windows-31J の変換（表 約 35 KB、lead が了承 12-24: 段 1 と別の束で。表は CRuby の変換の結果から作る script を tools/ に置き、作り方を表の先頭に書く。使うときに読み、起動と heap を増やさない。railsbench の束 2 の残りが先）、ほかの 1 byte の encoding の変換。
+- [ ] `[P1][S]` 要旨: `ENV[]=` で入れた値が backquotes・`system` の子 process に届かない（rev-enc、前から）。確かめ: `ENV["X"] = "1"` の後の `system("echo $X")`。
+- [ ] `[P2][S]` 要旨: `SecureRandom.alphanumeric` が NoMethodError（`random_number` が無い。rev-enc、前から）。
+- [ ] `[P3][S]` 要旨: Proc の subclass（enc-1 12-24、`proc_class_label_1018`・前から）: `Class.new(Proc).new { }.class` が Proc（expected subclass）、`to_s` の class の名前。FrozenError の message が利用者の `self.to_s` を使わない。
+- [ ] `[P3][S]` 要旨: 同梱の prism が CRuby のものより古い（enc-1 12-24、`cov_fn131_1130` の 760 行）: `# encoding=ascii-8bit` が actual BINARY / expected UTF-8。上げるときに `tools/gen_prism_ast.rb` で作り直す。
+- [ ] `[P3][S]` 要旨: rev-enc の残り（docs/encoding.md 6）: 1 byte の Latin 系の大小と `succ`、`Symbol#inspect` の `\0`（expected `\x00`）、`Regexp#to_s` の NUL、`casecmp?` の ß・ﬁ、`unpack("U*")` の過長の列、`unpack` の壊れた書式、`encode(replace: 壊れた String)`、StringIO の UTF-16 の `gets`・途中で切れた文字の `getc`・`ungetc`、`Regexp#dup`、`remove_const(:Encoding)` の後の `encoding`、`"é%5s"` の UTF-16、Regexp の中の GB18030 の 4 byte の文字（`other_char`、段 2）。
+- [ ] `[P3][S]` 要旨: encoding の残りの差（docs/encoding.md 6）: `inspect` の結果の encoding（Struct・Set ほか）、UTF-8 でない名前のある source、`-E`、`crypt`。
 - [ ] `[P2][L]` 要旨: 間に合わせの Regexp に無いもの（確認 12-24）: 後読み、atomic、possessive、`\p{}`、`\G`、`\k<n>`・`\g<>`、`MatchData#regexp`、`start_with?(re)`。標準ライブラリの erb・uri・shellwords が `\G` と possessive で止まる。`(a*)*b` は step の上限で RegexpError。Optcarrot の `--opt` もここを通る。runtime は自前で持つ（user 2026-12-09）ので、本物を作るかは「後で決めること」（旧 L136・L146・L253・L372）。
-- [ ] `[P3][S]` 要旨: `inspect` の制御文字。`p "a\x03"` は actual `"a\x03"`・expected `"a\u0003"`、`"\0"` は expected `"\u0000"`、`"\x7f"` も（確認 12-24）（旧 L142・L367）。
-- [ ] `[P3][S]` 要旨: String の欠け（確認 12-24）: `dump`、`crypt`、`unicode_normalize`、`each_grapheme_cluster`、`strip("x")`、`to_i(0)`、`String.new(capacity:)`、`$/` が nil（expected `"\n"`）（旧 L23・L122 (d)・L127 (4)・L280）。
+- [ ] `[P3][S]` 要旨: String の欠け: `crypt`、`strip("x")`、`$/` が nil（expected `"\n"`）（旧 L23・L122 (d)・L127 (4)・L280。ほかは enc-1 12-24 に入れた）。
 
 ### 数・Range・Array・Hash・Struct
 
@@ -203,7 +207,7 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P3][S]` 要旨: Time（確認 12-24）: `strftime` の `%U %W %G %V`・幅・フラグ。zone database が無い。`Process.clock_gettime(CLOCK_MONOTONIC)` は起動からの秒で、`CLOCK_REALTIME` が無い（旧 L9・L144）。
 - [ ] `[P3][S]` 要旨: Random（確認 12-24）: `==`・`random_number` が無い（旧 L21）。
 - [ ] `[P3][S]` 要旨: Fiber（確認 12-24）: `kill`・`Fiber[]`・`blocking?` が無い、`inspect` に場所と状態が無い。確かめていない: `docs/unsafe.md` 2.1 の検査していない決まり。x86-64 Linux だけ（旧 L134）。
-- [ ] `[P3][S]` 要旨: StringIO の細部（`stringio_*` 9 本）、`read(n)` の encoding、`Dir` と `File` の errno の端（旧 L127・L145）。
+- [ ] `[P3][S]` 要旨: StringIO の細部（`stringio_*` 9 本）、`Dir` と `File` の errno の端（旧 L127・L145）。
 - [ ] `[P3][S]` 要旨: `$stdout.sync = true` でも行ごとに出ない。timeout したテストの止まった場所を見誤る。`sync=` を flush に結ぶ。`Process.kill` が無いので今回は確かめられなかった（旧 L511）。
 - [ ] `[P3][S]` 要旨: `require` と `load` の端: `wrap`、`$LOADED_FEATURES` の書き換え、別の Fiber からの同時の require、埋め込みの `monitor.rb` / `rbconfig.rb` が `-I` より先に当たる。`rubylibdir` は build のときに照合先の ruby に聞くので、無い機械では空（旧 L132・L138・L139）。
 
@@ -221,7 +225,7 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
   8. `FileTest` module、`File::Stat#chardev?` ほか: **16 / 91**。S。**[builtin]**
   9. `Process.euid` / `uid`、`Process.waitall`: **15 / 85**。S。**[builtin]**
   10. `Marshal`: **2 / 481**（dump・load の本体。ほかに Marshal を使うファイルも）。L。**[builtin]**
-  11. 残り: `Method#parameters` の eval の SyntaxError（1 / 53）、`require 'fcntl'`・`etc`・`io/nonblock`（3 / 66）、`Encoding.aliases`・`__callee__`（2 / 25）、`$&` の encoding（1 / 172、encoding が無い）、`Dir#fileno`・`close` ほか（13 / 12）
+  11. 残り: `Method#parameters` の eval の SyntaxError（1 / 53）、`require 'fcntl'`・`etc`・`io/nonblock`（3 / 66）、`Encoding.aliases`・`__callee__`（2 / 25）、`Dir#fileno`・`close` ほか（13 / 12）
 - [ ] `[P3][S]` 要旨: `Array#sort` が比較を呼ぶ順と回数は CRuby の実装で、garuby は CRuby の少し前のものと同じ（3 要素 `[3, 1, 2]` で CRuby master は比較の順が変わった）。決まりではないので合わせなくてよい見込み。tests/rb の `fiber_builtin` は順・回数に依らない形にした。
 - [ ] `[P3][S]` 要旨: `tools/gc_audit.rb --check` が 37 秒かかる（12-24、load 19）。毎回の関門に入っているので、速くする。
 - [ ] `[P2][S]` 要旨: jitfuzz の残り（tools/jitfuzz/README.md）。`GARUBY_JIT_CHECK`・debug build での実行、site で変わる Symbol と `send(*array)`、Regexp / 文字列の eval、見つけた再現を tests/rb に足す仕組みが無い（旧 L44・L57 (6)）。

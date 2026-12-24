@@ -125,6 +125,10 @@ about in a `begin` whose `rescue` / `else` / `ensure` / `retry` reads locals tha
 * `super_mix` (alone, `seed % 25 == 21`, super_mix.rb), 2026-12-24: class trees with `super` in blocks, lambdas,
   `define_method` and modules that are there more than once, called in many ways and changed in between; every
   other program with refinements.
+* `strings_mix` (alone, `seed % 25 == 16`, strings_mix.rb), 2026-12-24: `+`, `<<`, interpolation, `==`, `[]`,
+  `size`, Hash keys, `sub`, `setbyte`, `force_encoding` ... on Strings of three encodings, ASCII, of
+  several bytes a character, broken, empty: what a header says of a String goes from one
+  operation to the next (docs/encoding.md).  `--step 25` from 16 runs this family only.
 * `mixins`: a class with Comparable, one with Enumerable.
 * `fibers`: a Fiber, an external Enumerator, `catch` / `throw`, `define_method` and
   `instance_exec`, all in one loop, past the end of both.

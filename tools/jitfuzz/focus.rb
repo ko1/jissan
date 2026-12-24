@@ -22,6 +22,7 @@ module JitFuzz
       return ShapesMix.generate(seed) if seed % 25 == 12
       return RefineMix.generate(seed) if seed % 25 == 7
       return SuperMix.generate(seed) if seed % 25 == 21
+      return StringsMix.generate(seed) if seed % 25 == 16
       r.pct(PCT) ? new(seed, r).generate : nil
     end
 
