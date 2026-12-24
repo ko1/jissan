@@ -504,6 +504,8 @@ impl Vm<'_> {
         let (regs, blk) = (self.ec.frames[at].base as usize, self.ec.frames[at].blk);
         // (the registers of the turn and of the Array are arguments: roots)
         let a = Args { at: regs, argc: ITER_FRAME as usize - 1, blk, kw: false };
+        // (what `run` puts back: a signal's handler may run, and collect, once the block returned)
+        self.ec.sp = a.top();
         let r = if self.ec.frames.len() > at + 1 {
             self.ec.frames[at + 1].flags |= ENTRY;
             self.run().map(Some)

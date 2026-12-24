@@ -125,7 +125,8 @@ impl Vm<'_> {
         let cmd = self.trap_entry(n);
         if cmd == Value::NIL {
             if self.int_stress != 0 && n == STRESS_SIGNAL {
-                if self.int_events % 2 == 0 {
+                // (not each time: a program with many turns would only collect)
+                if self.int_events % 8 == 0 {
                     self.collect(ClassId::OBJECT, &mut ());
                 }
                 return Ok(());
