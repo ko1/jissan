@@ -619,7 +619,7 @@ impl<'p> Vm<'p> {
     }
 
     /// The name of `c`; of a refinement, what it refines and where.
-    pub(crate) fn class_label(&self, c: ClassId) -> String { self.refinement_inspect(c).unwrap_or_else(|| self.class_name(c).to_string()) }
+    pub(crate) fn class_label(&self, c: ClassId) -> String { self.refinement_inspect(c).unwrap_or_else(|| self.class_display(c)) }
 
     /// The class Refinement, made at the first reference or `refine`.
     pub(crate) fn refinement_class(&mut self) -> ClassId {

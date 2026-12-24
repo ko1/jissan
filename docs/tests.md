@@ -56,6 +56,7 @@ garuby は同じプログラムを何通りもの動かし方（JIT 有り無し
 | 同 old と new の行ごとの比較 | 1 行でも PASS から FAIL になったか、新しく途中で落ちるファイルが無いか | `tools/mt_cmp.rb` | make test の段（`--old` があるとき）が自動で | 段に含む（CRuby を数十本流し直す程度） | 毎回 |
 | 同 `GARUBY_NO_OPT=1` | `opt_*` 命令が無くても同じ | 同じテスト | 関門の段 `mt-noopt`・`mt-jitnoopt` | 未計測 | 命令・compiler を触ったら |
 | jitfuzz | CRuby・インタプリタ・JIT の 7 通り・GC stress が同じ結果 | 自作の生成器 | `ruby tools/jitfuzz/run.rb --garuby BIN --out DIR 1 1000` | 1,000 本で 9 分（load 12〜20、2 並列） | JIT・呼び出し・数値を触ったら。merge の**前** |
+| C 拡張（`cext/test/`） | C の API が CRuby と同じに動く、C だけが持つ VALUE が GC で生き残る、json と racc がそのまま動く | 自作 + koruby の `api_test.c` | `crates/garuby/cext/test/run.sh BIN OUT`、関門の段 `cext` | 1 分（load 10〜25）。検査 build も流すと 15 分 | `cext/`・`heap/`・Fiber・呼び出しを触ったら |
 | 検査 build | 古い参照を読んだら必ず止まる | tests/rb の `gc_root_*`・`jit_*` | 関門の段 `gcbuild`・`gcmodes` | 13 分（load 10） | GC・heap・割り当てを触ったら |
 | `gc_audit.rb --check` | 古い参照を持ちうる場所が増えていない（静的） | 自作 | `ruby tools/gc_audit.rb --check` | 37 秒（load 19） | 毎回 |
 | Miri | heap の `unsafe` が Rust の決まりを破っていない | heap の単体テスト | `cargo +nightly miri test -p garuby --lib heap::` | 約 17 分（1,033 秒、a4c0fe3、2026-12-23） | `heap/` の `unsafe` を触ったら |
@@ -284,6 +285,7 @@ tools/gate.sh --list full                                # 段の一覧
 | `cargo` | `cargo test --release` | ○ | ○ | ○ | ○ | ○ |
 | `checksum` | Optcarrot を `--jit` 有り無しで | ○ | ○ | ○ | ○ | ○ |
 | `rbcheck` | tests/rb 全部を閾値 1・3・30 と `GARUBY_JIT_CHECK=1` で | | ○ | | ○ |  |
+| `cext` | C 拡張の試験を 6 通り、2 回の review の再現（`cext/test/review/`、460 件）を 4 通り、C++ の拡張、json + racc を 4 通りで。検査 build があれば、それでも | ○ | ○ | ○ | ○ | ○ |
 | `gcbuild`・`gcmodes` | 検査 build を作り、`gc_root_*`・`jit_*` を 7 通りで（`jit_array_leaf` は検査 build だと 300 秒で終わらないので、そこだけ外す） | | | ○ | ○ |  |
 | `mt-plain` | make test（素） | `--cat` | ○ | ○ | ○ | ○ |
 | `mt-jit30` | 同（閾値 30 + `GARUBY_JIT_CHECK=1`） | `--cat` | ○ | | ○ |  |

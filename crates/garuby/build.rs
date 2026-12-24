@@ -9,11 +9,25 @@ fn main() {
         }
     }
     build.compile("prism");
+    cext();
     rubylibdir();
     ruby_constants();
     println!("cargo:rerun-if-changed=vendor/prism/src");
     println!("cargo:rerun-if-changed=vendor/prism/include");
     println!("cargo:rerun-if-changed=build.rs");
+}
+
+/// The C API for C extensions (docs/cext.md), whole and with its `rb_*` visible to them.
+fn cext() {
+    cc::Build::new().file("cext/gcext.c").include("cext/include").std("gnu11").define("_GNU_SOURCE", None).flag("-Wall").flag("-Wextra").flag("-fno-strict-aliasing").cargo_metadata(false).compile("gcext");
+    let dir = std::env::var("OUT_DIR").unwrap();
+    println!("cargo:rustc-link-search=native={dir}");
+    println!("cargo:rustc-link-lib=static:+whole-archive=gcext");
+    for names in ["rb_*", "ruby_*"] {
+        println!("cargo:rustc-link-arg-bins=-Wl,--export-dynamic-symbol={names}");
+    }
+    println!("cargo:rerun-if-changed=cext/gcext.c");
+    println!("cargo:rerun-if-changed=cext/include");
 }
 
 /// The oracle: `GARUBY_REF_RUBY`, else CRuby master as the Makefile's `RUBY`.

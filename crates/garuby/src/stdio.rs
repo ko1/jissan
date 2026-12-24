@@ -154,7 +154,7 @@ fn fd_of(vm: &Vm, a: &Args) -> Result<i64> {
 /// The program gave the receiver a `write` of its own (`def $stderr.write`): `puts` and the others call it.
 fn own_write(vm: &Vm, a: &Args) -> bool {
     let c = vm.class_of(vm.recv(a));
-    vm.classes[c.0 as usize].is_singleton && !matches!(vm.lookup(c, intern("write")), Some(Method::Builtin(..)))
+    vm.classes[c.0 as usize].is_singleton && !(vm.lookup(c, intern("write")).is_some() && vm.is_default(c, intern("write")))
 }
 
 fn emit(vm: &mut Vm, fd: i64, bytes: &[u8]) {

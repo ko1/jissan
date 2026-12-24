@@ -172,6 +172,9 @@ impl Fibers<'_> {
     fn trace_one(&mut self, i: usize, c: &mut Collector) {
         let f = &mut self.list[i];
         f.ec.forward_roots(c);
+        if let Some(s) = &f.stack {
+            f.ec.cext.trace(c, Some(s.suspended_at()));
+        }
         c.forward(&mut f.obj);
         c.forward(&mut f.block);
     }
@@ -261,7 +264,7 @@ impl Vm<'_> {
         self.fibers.list[from].ec = std::mem::replace(&mut self.ec, next);
         self.fibers.cur = to;
         self.signals_enter_context();
-        fiber_os::switch(self, from, to);
+        crate::cext::around_switch(self, |vm| fiber_os::switch(vm, from, to));
     }
 
     /// `fiber_switch_raw`, passing `args` (or raising `exc` there); its value is what the
