@@ -229,7 +229,7 @@ garuby 81e8bdc（`--jit` 無し）、テストは CRuby 8c579c076a のもの。�
 - 1 つの seed から 1 つのプログラムを作り、CRuby と、garuby の `interp`・`noopt`・`jit`（閾値 30）・`jit3`・`jit1`・`jit-exit`・`jit1-exit`・`jit1-noopt`・`jit1-gc` で流す。JIT の mode では `GARUBY_JIT_CHECK=1` も付く。
 - プログラムの 7 割は文法から、3 割は狙いを絞った部品（constructor、名前での `send`、ループの後で読む変数など 14 種）から作る。
 - 途中でメソッドや演算子を再定義する・特異クラスを作る・凍らせるなど、「機械語にした後で前提が変わる」形を多く含む。
-- 作らないもの: object id、時刻、乱数、Regexp、refinement、thread、`ObjectSpace`、文字列の `eval`。
+- 作らないもの: object id、時刻、乱数、Regexp、thread、`ObjectSpace`、文字列の `eval`。
 
 ### GC の試験
 
@@ -382,11 +382,11 @@ tools/gate.sh --list full                                # 段の一覧
 | 7 | GC の漏れの監査が、道具の外を見ていない | 記録（gc.md）。`gc_sites.rb` が「参照なし」とした 905 の呼び出しは読んでいない。検査 build で make test 全体を流した回は、FAIL の行を比べていない | 検査 build の make test を old / new で比べる。Rust の lint（todo、user に問い） | M |
 | 8 | 11 本のベンチと Optcarrot 以外の実プログラム | 記録（todo `[P1]`）。gem のテストも流していない | ruby-bench のうち動くものを数え、checksum の段に足す | M |
 | 10 | 時間切れが 1 本 15 秒で、負荷で動く | 記録（`cstack_overflow_1206` ほか）と 12-24 の実測。spec・btest は悪くなったファイルを並列 1 で流し直すようにした。make test は未 | 命令数の上限に替えるか、時間切れだけ単独で流し直す段 | S |
-| 11 | fuzzer が作らない形 | README に一覧。Regexp・文字列の `eval`・`ObjectSpace`・refinement など | rubyharness と ruby/spec に任せるか、部品を足すかを形ごとに決める | M |
+| 11 | fuzzer が作らない形 | README に一覧。Regexp・文字列の `eval`・`ObjectSpace` など（refinement は 2026-12-24 に `refine_mix` を足した） | rubyharness と ruby/spec に任せるか、部品を足すかを形ごとに決める | M |
 | 12 | 長い時間動かす試験 | 記録なし。長くても 1 分ほど。機械語の領域（64 MiB）を使い切る道、shape・symbol が増え続ける道は、流した記録を見つけていない | 再定義しながら数十分回すプログラムを 1 本、小さい `--jit-code-size` でも | M |
 | 13 | Miri が Ruby のプログラムを通していない | 記録（gc.md）。heap の単体テストだけ | 小さい tests/rb を数本。FFI（prism）を越えられるかは未確認 | M |
 | 14 | debug build の cargo test 全体 | 記録（jit-fix4）。40 分の上限で終わらず、そこまでの失敗は 0 | GC stress の組だけ分けて、夜に | S |
-| 15 | Thread・signal・Ractor・refinement・encoding | 機能が無い（README の Not there）。`--jit` の機械語は割り込みを見ない | 機能を入れるときに、割り込みと機械語の組を試す試験を先に決める | L |
+| 15 | Thread・signal・Ractor・encoding | 機能が無い（README の Not there）。`--jit` の機械語は割り込みを見ない | 機能を入れるときに、割り込みと機械語の組を試す試験を先に決める | L |
 | 16 | arm64 | 機械語を作る所が x86-64 だけ | 移植のときに `encode.rs` の形（`as` との byte 比較）を使う | L |
 
 ## 環境変数と、組み合わせの落とし穴

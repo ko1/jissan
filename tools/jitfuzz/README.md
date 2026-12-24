@@ -118,6 +118,10 @@ about in a `begin` whose `rescue` / `else` / `ensure` / `retry` reads locals tha
   small callees, with what changes a shape in between at some calls (a hook that otherwise runs and
   changes nothing, operands with methods of their own): the shape tests the JIT leaves out
   (docs/jit-opt.md 12, with what broken versions of it these find).
+* `refine_mix` (alone, `seed % 25 == 7`, refine_mix.rb), 2026-12-24: classes and modules, refinements of them
+  and of Integer, String and Array, functions before, between and after `using`s that may not run or run in a
+  loop or a block, code of another file (an `eval` with and without a `using`), a class body with one, and
+  changes of plain and refined methods while the functions are hot (docs/refinements.md).
 * `mixins`: a class with Comparable, one with Enumerable.
 * `fibers`: a Fiber, an external Enumerator, `catch` / `throw`, `define_method` and
   `instance_exec`, all in one loop, past the end of both.

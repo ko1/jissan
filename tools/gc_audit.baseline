@@ -173,7 +173,7 @@
 1 builtins.rs caller: `lines` new_array
 1 builtins.rs caller: `r` new_string
 1 builtins.rs check_funcall: `call` call
-1 builtins.rs check_funcall: `recv` (param impl Fn(&Vm) -> Value) -> 3749 send -> use 3750
+1 builtins.rs check_funcall: `recv` (param impl Fn(&Vm) -> Value) -> 3767 send -> use 3768
 1 builtins.rs class_method_visibility: `meta` set_visibility
 1 builtins.rs classes: `class` new_array
 1 builtins.rs classes: `inherit` load_ext_for
@@ -479,16 +479,18 @@
 1 math.rs sqrt_complex: `re` dbl_slow
 1 math.rs sqrt_complex: `re` new_float
 1 math.rs sqrt_complex: `re` send
+1 method.rs define: `args` call_method_at
 1 method.rs define: `c` method_body
 1 method.rs define: `class` call_kw
 1 method.rs define: `class` new_string
+1 method.rs define: `d` call_method_at
 1 method.rs define: `d` new_method
 1 method.rs define: `main_class` method_body
 1 method.rs define: `mid` define_method_from_builtin
 2 method.rs define: `mid` load_ext_for
 2 method.rs define: `mid` method_added
+1 method.rs define: `obj` call_method_at
 2 method.rs define: `r` new_array
-1 method.rs define: `unbound` new_method
 1 method.rs method_body: `mid` block_to_proc
 1 method.rs method_inspect: `d` inspect
 1 method.rs method_inspect: `unbound` inspect
@@ -515,6 +517,27 @@
 1 random.rs random_rand: `v` real
 1 random.rs sample_indexes: `perm` limited
 1 random.rs shuffle_swaps: `i` limited
+1 refine.rs call_method_at: `args` reserve
+1 refine.rs call_method_at: `recv` reserve
+1 refine.rs call_refined_sym: `args` call_kw
+1 refine.rs call_refined_sym: `recv` call_kw
+1 refine.rs define: `meta` new_array
+1 refine.rs define: `module` new_array
+1 refine.rs inject: `args` call
+1 refine.rs inject: `h` call
+1 refine.rs inject: `recv` call
+1 refine.rs main_using: `m` ignored_block
+1 refine.rs module_using: `m` ignored_block
+1 refine.rs refine: `e` invoke_block
+1 refine.rs refine: `r` invoke_block
+1 refine.rs refined_to_s: `v` call
+1 refine.rs send: `args` method_missing
+1 refine.rs send: `name` method_missing
+1 refine.rs send: `recv` method_missing
+1 refine.rs super_method_refined: `from` place
+1 refine.rs super_method_refined: `place` place
+1 refine.rs super_method_refined: `refined` place
+1 refine.rs super_method_refined: `steps` place
 1 regexp_stub.rs define: `md` new_regexp
 1 regexp_stub.rs define: `meta` new_regexp
 1 regexp_stub.rs define: `re` new_regexp
@@ -594,6 +617,8 @@
 1 vm.rs call_site: `h` push_to_proc
 1 vm.rs call_site: `m` enter_func
 1 vm.rs call_site: `recv` splat_args
+1 vm.rs check_match: `e` call
+1 vm.rs check_match: `x` call
 1 vm.rs check_special_global: `class` call
 1 vm.rs check_special_global: `v` call
 1 vm.rs check_special_global: `what` call
@@ -609,6 +634,7 @@
 1 vm.rs enter_func: `end` enter_rest
 1 vm.rs invoke_bmethod: `args` invoke_block
 1 vm.rs invoke_bmethod: `h` invoke_block
+1 vm.rs invoke_bmethod: `skip` invoke_block
 1 vm.rs lay_out_params: `nlead` new_array
 1 vm.rs lay_out_params: `outer` new_array
 1 vm.rs lay_out_params: `p` new_array
@@ -643,6 +669,8 @@
 1 vm.rs other_op: `re` check_range_ends
 2 vm.rs other_op: `since` call
 1 vm.rs other_op: `v` opt_float
+1 vm.rs push_to_proc: `p` call
+1 vm.rs push_to_proc: `v` call
 1 vm.rs run_interp: `outer` run_body
 1 vm.rs run_main: `r` file_stub
 1 vm.rs run_toplevel: `since` run
