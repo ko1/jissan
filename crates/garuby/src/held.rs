@@ -173,18 +173,8 @@ fn forced(f: &Func<Insn>, live: &[bool]) -> Vec<Value> {
 /// by nothing): (block, instruction, variable, value).
 fn overwritten(f: &Func<Insn>, live: &[bool]) -> Vec<(Block, u32, u32, Value)> {
     let Some(h) = Held::new(f, live) else { return Vec::new() };
-    let made: Vec<usize> = f.blocks.iter().filter_map(|b| if let Term::Try { inst, to } = &b.term { inst.def().map(|d| (to[0].block, d)) } else { None }).fold(vec![usize::MAX; f.blocks.len()], |mut m, (b, d)| {
-        m[b.index()] = d.index();
-        m
-    });
-    // Is it an assignment of the value just written?
-    let at_def = |a: &Assign| {
-        let b = &f.blocks[a.block.index()];
-        match a.at {
-            0 => b.params.contains(&a.value) || made[a.block.index()] == a.value.index(),
-            k => b.insts[k as usize - 1].def() == Some(a.value),
-        }
-    };
+    let made = made_by_try(f);
+    let at_def = |a: &Assign| at_def(f, &made, a);
     let pair = |a: &Assign| h.id.get(&(a.var, a.value.index())).copied();
     let mut late: HashMap<usize, Vec<usize>> = HashMap::new();
     f.assigns.iter().filter(|a| !at_def(a)).filter_map(pair).for_each(|p| late.entry(h.value(p)).or_default().push(p));
@@ -239,6 +229,39 @@ fn split(f: &mut Func<Insn>, (block, at, var, value): (Block, u32, u32, Value)) 
     f.clears.push(own);
 }
 
+/// Gives each variable but the first that is assigned the literal `k` of block `bi`, where that is made, one of its own.
+fn own_literals(f: &mut Func<Insn>, bi: usize, k: usize) {
+    let Insn::Lit(d, v) = f.blocks[bi].insts[k] else { return };
+    let here = |a: &Assign| a.block.index() == bi && a.at as usize == k + 1 && a.value == d;
+    let vars: Vec<u32> = f.assigns.iter().filter(|a| here(a)).skip(1).map(|a| a.var).collect();
+    let n = vars.len();
+    let (mut now, mut then) = (Vec::new(), Vec::new());
+    for a in std::mem::take(&mut f.assigns) {
+        let at = a.at as usize;
+        if a.block.index() != bi || at <= k {
+            now.push(a);
+        } else if let Some(i) = vars.iter().position(|v| here(&a) && *v == a.var) {
+            then.push(Assign { at: (k + 2 + i) as u32, value: Value(f.num_values + i as u32), ..a });
+        } else if at == k + 1 {
+            now.push(a);
+        } else {
+            then.push(Assign { at: a.at + n as u32, ..a });
+        }
+    }
+    now.extend(then);
+    now.sort_by_key(|a| (a.block.0, a.at));
+    f.assigns = now;
+    let b = &mut f.blocks[bi];
+    for i in 0..n {
+        b.insts.insert(k + 1 + i, Insn::Lit(Value(f.num_values + i as u32), v));
+        if !b.lines.is_empty() {
+            let l = b.lines[k];
+            b.lines.insert(k + 1 + i, l);
+        }
+    }
+    f.num_values += n as u32;
+}
+
 /// `Func::clears`; and a value of its own for a variable whose value is written again while it has it.
 pub fn find_clears(f: &mut Func<Insn>) {
     let lit = literals(f);
@@ -258,6 +281,25 @@ pub fn find_clears(f: &mut Func<Insn>) {
             at.into_iter().for_each(|x| split(f, x));
         }
         f.clears.extend(new);
+        live = crate::code::live_values(f);
+    }
+    // `a = b = nil`: a literal of its own for each, as it is to take the place of what each had.
+    let lit = literals(f);
+    let mut more: Vec<(usize, usize)> = Vec::new();
+    if let Some(h) = Held::new(f, &live) {
+        for (bi, b) in f.blocks.iter().enumerate() {
+            h.walk(bi, &|i| i.def(), &mut |at, before, after| {
+                if let At::Def(d) = at && lit[d] && h.gone(before, after).len() > 1 {
+                    let k = b.insts.iter().position(|i| i.def() == Some(Value(d as u32))).expect("a literal is an instruction");
+                    more.push((bi, k));
+                }
+            });
+        }
+    }
+    let changed = !more.is_empty();
+    // (from the end: the places before stay what they are)
+    more.into_iter().rev().for_each(|(bi, k)| own_literals(f, bi, k));
+    if changed {
         live = crate::code::live_values(f);
     }
     let lit = literals(f);
@@ -284,6 +326,76 @@ pub fn named_values(f: &Func<Insn>) -> Vec<bool> {
     v
 }
 
+/// The assignments that are not where the value is made (`x = begin; f; ensure; g; end`): they read it there, or it may be
+/// gone by then.  By (block, instruction).
+pub fn reads(f: &Func<Insn>) -> HashMap<(usize, usize), Vec<Value>> {
+    let mut m: HashMap<(usize, usize), Vec<Value>> = HashMap::new();
+    if f.assigns.is_empty() {
+        return m;
+    }
+    let lit = literals(f);
+    let made = made_by_try(f);
+    for a in f.assigns.iter().filter(|a| !lit[a.value.index()] && !at_def(f, &made, a)) {
+        m.entry((a.block.index(), a.at as usize)).or_default().push(a.value);
+    }
+    m
+}
+
+/// By point: the values that wait for one of `reads`.
+fn waiting(f: &Func<Insn>) -> HashMap<(usize, usize), Vec<Value>> {
+    let at = reads(f);
+    let mut found = HashMap::new();
+    if at.is_empty() {
+        return found;
+    }
+    let mut into: Vec<BitSet> = vec![BitSet::new(f.num_values as usize); f.blocks.len()];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (bi, b) in f.blocks.iter().enumerate().rev() {
+            let mut now = BitSet::new(f.num_values as usize);
+            b.term.edges().iter().for_each(|e| _ = now.union_with(&into[e.block.index()]));
+            if let Term::Try { inst, .. } = &b.term {
+                inst.def().inspect(|d| now.remove(d.index()));
+            }
+            for k in (0..=b.insts.len()).rev() {
+                if let Some(d) = b.insts.get(k).and_then(|i| i.def()) {
+                    now.remove(d.index());
+                }
+                at.get(&(bi, k)).into_iter().flatten().for_each(|v| now.insert(v.index()));
+                if now.iter().next().is_some() {
+                    found.insert((bi, k), now.iter().map(|v| Value(v as u32)).collect());
+                }
+            }
+            b.params.iter().for_each(|p| now.remove(p.index()));
+            changed |= into[bi].union_with(&now);
+        }
+    }
+    found
+}
+
+/// By block: the value of the `Try` that leads to it.
+fn made_by_try(f: &Func<Insn>) -> Vec<usize> {
+    let mut m = vec![usize::MAX; f.blocks.len()];
+    for b in &f.blocks {
+        if let Term::Try { inst, to } = &b.term
+            && let Some(d) = inst.def()
+        {
+            m[to[0].block.index()] = d.index();
+        }
+    }
+    m
+}
+
+/// Is it an assignment of the value just written?
+fn at_def(f: &Func<Insn>, made: &[usize], a: &Assign) -> bool {
+    let b = &f.blocks[a.block.index()];
+    match a.at {
+        0 => b.params.contains(&a.value) || made[a.block.index()] == a.value.index(),
+        k => b.insts[k as usize - 1].def() == Some(a.value),
+    }
+}
+
 /// `at_points`: why there is no value for it.
 pub const ONE_WAY: &str = "a variable has an object on one way only";
 
@@ -302,13 +414,14 @@ pub fn at_points(f: &Func<Insn>, live: &[bool], keep: &dyn Fn(usize) -> bool, wa
             inst.def().inspect(|d| def[d.index()] = (to[0].block.index(), 0));
         }
     }
+    let wait = waiting(f);
     let mut bad = false;
     h.walk_all(&|i| i.def(), &mut |at, _, after| {
         let At::Point(bi, i) = at else { return };
-        if after.iter().next().is_none() || !wanted.contains(&(bi, i)) {
+        if !wanted.contains(&(bi, i)) {
             return;
         }
-        let mut vals: Vec<Value> = Vec::new();
+        let mut vals: Vec<Value> = wait.get(&(bi, i)).into_iter().flatten().copied().filter(|v| keep(v.index())).collect();
         for v in after.iter().map(|p| h.value(p)).filter(|&v| keep(v)) {
             let (db, di) = def[v];
             bad |= if db == bi { di > i } else { !cfg.dominates(Block(db as u32), Block(bi as u32)) };
@@ -316,7 +429,9 @@ pub fn at_points(f: &Func<Insn>, live: &[bool], keep: &dyn Fn(usize) -> bool, wa
                 vals.push(Value(v as u32));
             }
         }
-        found.insert((bi, i), vals);
+        if !vals.is_empty() {
+            found.insert((bi, i), vals);
+        }
     });
     if bad { Err(ONE_WAY.to_string()) } else { Ok(found) }
 }

@@ -31,6 +31,7 @@ pub mod fiber_os;
 pub mod float;
 pub mod hash;
 mod held;
+pub mod locals;
 pub mod math;
 pub mod pack;
 #[allow(unsafe_code)] // the heap over raw memory (docs/heap2.md, docs/unsafe.md 4)

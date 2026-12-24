@@ -117,3 +117,5 @@ release build では、古い参照は黙って別のメモリを読む。だか
 | cwd が消えているとき `File.expand_path("tmp")` が "/tmp"（expected Errno::ENOENT） | review（壊す側） | pathfuzz（cwd はいつもある） | tests/rb `io_review3`、t/hand `garuby_io_review3_1225.rb` | io-2 |
 | 変換つきの IO（`r:UTF-16LE:UTF-8`、`"rt"`）: 行の byte を切ってから変換していたので、UTF-16 が読めず `ungetc` が化け、`read(n)` の位置が違う | review（壊す側） | tests/rb の IO の試験（ISO-8859-1 を行で読む形だけ） | tests/rb `io_review3` | io-2 |
 | `ruby x.rb \| head -1` で、書く側が Errno::EPIPE の文を出して 1 で終わる（expected: 何も言わず SIGPIPE） | review（壊す側） | 全部（stdout を閉じる試験が無かった） | tests/run.rs `a_closed_stdout_ends_quietly` | io-2 |
+| io-2（merge の前、3 回目の review）: 値を作った後、代入の前に別の呼び出しが入ると早く離す（`l = begin; f; ensure; g; end`、`l, m = f, g`） | review | tests/rb `local_lifetime`・`local_lifetime2`、生成器 3 本（代入はいつも値の直後だった） | tests/rb `local_lifetime3`、`GARUBY_CHECK_LOCALS=1` | io-2 |
+| io-2（merge の前、同）: `spawn(cmd, err: [:child, 4])` で、子が持たない番号が std の pipe に当たり panic（expected ArgumentError） | review | tests/rb `process_spawn`・`process_spawn2` | tests/rb `local_lifetime3`（最後の節） | io-2 |

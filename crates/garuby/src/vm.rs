@@ -723,6 +723,8 @@ pub(crate) struct Ctx {
     /// In a fiber: the home of its block, and the key of `Vm::matches` it has instead.
     pub(crate) root_home: u64,
     pub(crate) root_match: u64,
+    /// `GARUBY_CHECK_LOCALS` (locals.rs): by frame.
+    pub(crate) shadows: Vec<crate::locals::Shadow>,
     /// The objects that `inspect`, `==`, `hash`, ... are walking (builtins.rs `rec_enter`), in
     /// the order of the Rust frames that do: those are on this context's native stack.
     pub(crate) walking: std::cell::RefCell<Vec<(crate::builtins::Rec, u64, u64)>>,
@@ -1453,6 +1455,18 @@ impl<'p> Vm<'p> {
         }
     }
 
+    // --- for locals.rs
+
+    /// The frame that runs: its place, function, and first register.
+    pub(crate) fn frame_now(&self) -> (usize, u32, u32) {
+        let f = self.ec.frames.last().expect("no frame");
+        (self.ec.frames.len() - 1, f.func.0, f.base)
+    }
+    pub(crate) fn frames_len(&self) -> usize { self.ec.frames.len() }
+    /// Frame `i` of a context: its function, first register, and how many it has.  None: it is a builtin's, or gone.
+    pub(crate) fn frame_of(&self, ec: &Ctx, i: usize) -> Option<(u32, u32, usize)> { ec.frames.get(i).filter(|f| f.flags & BUILTIN == 0).map(|f| (f.func.0, f.base, self.codes[f.func.0 as usize].frame as usize)) }
+    pub(crate) fn func_name(&self, func: u32) -> String { self.codes[func as usize].name.clone() }
+
     /// A checking build, before a collection: names the frame and the register (or the root)
     /// that holds a stale reference, which the collector would only call "a stale root".
     #[cold]
@@ -1484,6 +1498,7 @@ impl<'p> Vm<'p> {
         if crate::heap::CHECK {
             self.check_roots();
         }
+        let locals = if crate::locals::on() { self.check_locals() } else { Vec::new() };
         let mut c = self.heap.start();
         if sweep {
             c.class_marks = vec![false; self.classes.len()];
@@ -1545,6 +1560,9 @@ impl<'p> Vm<'p> {
             self.matches.remove(&home);
         }
         self.heap.finish(c);
+        if crate::locals::on() {
+            self.settle_locals(locals);
+        }
         if freed {
             self.default_visibility.retain(|e| self.fibers.is_live(e.2));
         }
@@ -5562,7 +5580,7 @@ impl<'p> Vm<'p> {
                 | Op::NewHash(..) | Op::ConcatArray(..) | Op::ToArray(..) | Op::ArrayElement(..) | Op::ArrayRest(..) | Op::ArrayPost(..)
                 | Op::NewRange(..) | Op::NewRangeExclusive(..) | Op::ConcatStrings(..) | Op::ToS(..) | Op::ToSRefined(..) | Op::Intern(..)
                 | Op::GetClassVariable(..) | Op::SetClassVariable(..) | Op::Break(..) | Op::NonlocalReturn(..) | Op::Unreachable
-                | Op::Enter(..) | Op::LoopHead(..) | Op::CheckInts(_) => {}
+                | Op::Enter(..) | Op::LoopHead(..) | Op::CheckInts(_) | Op::Shadow(..) => {}
             }
             resume!(self.slow_op(&code, base, pc));
         }
@@ -6566,6 +6584,10 @@ impl<'p> Vm<'p> {
             Op::Unreachable => unreachable!("{}: reached an unreachable op", code.name),
             Op::Enter(_) | Op::LoopHead(_) => return self.count_op(code, pc),
             Op::CheckInts(_) => return self.check_ints().map(|()| false),
+            Op::Shadow(var, r) => {
+                self.shadow(var, r);
+                return Ok(false);
+            }
             Op::Lit(..) | Op::Move(..) | Op::Jump(_) | Op::Branch(..) | Op::BranchNil(..) | Op::Return(_) | Op::Send(..) | Op::GetLocal(..) | Op::SetLocal(..) | Op::OuterEnv(_) | Op::ArgumentMissing(..) => {
                 unreachable!("{op:?} is done by run")
             }

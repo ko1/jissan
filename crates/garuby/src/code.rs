@@ -181,6 +181,9 @@ pub enum Op {
     OptSize(u32, u32, u32),
     /// `Insn::CheckInts` (docs/interrupts.md), but where the loop has an op that sees an interrupt itself (`drop_checks`).
     CheckInts(bool),
+    /// `GARUBY_CHECK_LOCALS=1` (locals.rs): variable `.0` has what is in register `.1` from here on (`u32::MAX`: no object).
+    /// `.0 == u32::MAX`: the frame starts, with so many variables.
+    Shadow(u32, u32),
 }
 
 /// `Op::OptSize`'s bit for `opt_length` in the site operand (sites are below 2^24).
@@ -636,6 +639,21 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables, jit: bool) -> 
         l.line = f.blocks[0].lines.first().copied().unwrap_or(0);
         l.push(Op::Enter(0));
     }
+    let shadow = if jit { None } else { crate::locals::plan(f, &l.live) };
+    if let Some(s) = &shadow {
+        l.line = f.blocks[0].lines.first().copied().unwrap_or(0);
+        l.push(Op::Shadow(u32::MAX, s.vars));
+        l.push(Op::Shadow(crate::locals::FIRST, s.first));
+        // (a block that does nothing else is not passed by)
+        s.at.keys().for_each(|&(b, _)| l.local[b] = false);
+    }
+    let note = |l: &mut Lower, bi: usize, i: usize| {
+        for &(var, v) in shadow.as_ref().and_then(|s| s.at.get(&(bi, i))).into_iter().flatten() {
+            l.at = NO_ORIGIN;
+            let r = v.map_or(u32::MAX, |v| l.reg[v.index()]);
+            l.push(Op::Shadow(var, r));
+        }
+    };
     for (bi, b) in f.blocks.iter().enumerate() {
         block_pc.push(l.ops.len() as u32);
         if jit {
@@ -647,6 +665,7 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables, jit: bool) -> 
             }
         }
         for (i, inst) in b.insts.iter().enumerate() {
+            note(&mut l, bi, i);
             l.at = if jit { ninsts + i as u32 } else { NO_ORIGIN };
             // A `lit nil` alone in its register: it is nil already, a frame starts with the
             // registers past its arguments nil (`Vm::enter_func`, `Vm::enter_block`, the main
@@ -662,6 +681,7 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables, jit: bool) -> 
             };
             l.push(op);
         }
+        note(&mut l, bi, b.insts.len());
         ninsts += b.insts.len() as u32;
         l.at = NO_ORIGIN;
         l.line = b.lines.last().copied().unwrap_or(0);
@@ -1056,6 +1076,9 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
         }
         edge_pairs(f, b, live).for_each(|(_, a)| g(bassan::Value(a as u32)));
     };
+    // (what a variable is assigned later is read there)
+    let late = crate::held::reads(f);
+    let late = |bi: usize, k: usize| late.get(&(bi, k)).into_iter().flatten();
     // Liveness: a `Try`'s value is defined on entry to its `to[0]`, like a parameter.
     let mut kills = vec![BitSet::new(nv); nb];
     for b in &f.blocks {
@@ -1067,12 +1090,14 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
     for (bi, b) in f.blocks.iter().enumerate() {
         let mut g = BitSet::new(nv);
         term_reads(b, &mut |v| g.insert(v.index()));
-        for inst in b.insts.iter().rev() {
+        late(bi, b.insts.len()).for_each(|v| g.insert(v.index()));
+        for (k, inst) in b.insts.iter().enumerate().rev() {
             if let Some(d) = writes(inst, lit_read) {
                 g.remove(d.index());
                 kills[bi].insert(d.index());
             }
             reads(f, inst, imm, &mut |v| g.insert(v.index()));
+            late(bi, k).for_each(|v| g.insert(v.index()));
         }
         b.params.iter().for_each(|p| kills[bi].insert(p.index()));
         g.subtract(&kills[bi]);
@@ -1142,7 +1167,8 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
             }
             d.inspect(|&d| _ = add(d, exc));
         }
-        for inst in b.insts.iter().rev() {
+        late(bi, b.insts.len()).for_each(|v| now.insert(v.index()));
+        for (k, inst) in b.insts.iter().enumerate().rev() {
             if let Some(d) = writes(inst, lit_read) {
                 now.remove(d.index());
                 if now.iter().any(|x| add(d.index(), x)) {
@@ -1150,6 +1176,7 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
                 }
             }
             reads(f, inst, imm, &mut |v| now.insert(v.index()));
+            late(bi, k).for_each(|v| now.insert(v.index()));
         }
         let defined: Vec<usize> = b.params.iter().map(|p| p.index()).filter(|&p| live[p]).collect();
         for &p in &defined {
@@ -1763,6 +1790,7 @@ impl fmt::Display for Code {
                 Op::SetClassVariable(name, v) => write!(f, "set_class_variable :{}, v{v}", name.name())?,
                 Op::Break(v) => write!(f, "break v{v}")?,
                 Op::CheckInts(_) => f.write_str("check_ints")?,
+                Op::Shadow(v, r) => write!(f, "shadow {v}, {r}")?,
                 Op::NonlocalReturn(v) => write!(f, "nonlocal_return v{v}")?,
                 Op::Raise(v) => write!(f, "raise v{v}")?,
                 Op::Move(d, s) => write!(f, "v{d} = move v{s}")?,

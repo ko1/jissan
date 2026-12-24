@@ -288,6 +288,10 @@ returns.
   koruby's `BARUBY_GC_STRESS=N`), and prints a line to stderr saying so (`GARUBY_GC_QUIET=1`
   hides it).  With `N=1` every allocation collects, so a value that some Rust code keeps
   outside of the roots across one is stale at its next use.
+* `GARUBY_CHECK_LOCALS=1` (any build; without `--jit`) keeps a table of what each variable of the program is
+  assigned, apart from the registers and from the analysis of held.rs (`Op::Shadow`, locals.rs), and before each
+  collection looks for each object of it in the registers of its frame: one that is not there is a variable that
+  has lost its object (design.md 6.6, 6), a panic.  The table is no root.
 * `GARUBY_GC_STRESS_CALLS=1` (a checking build only; another build refuses it) collects where
   a GC point is one only on some paths, so that what the caller keeps in a variable across
   it is stale on every path: a call whose callee does not allocate (`to_ary` that returns

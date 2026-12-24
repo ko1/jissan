@@ -171,6 +171,10 @@ impl Fibers<'_> {
     /// The contexts of the fibers that are not released (not the one running: `Vm::ec`).
     pub(crate) fn contexts(&self) -> impl Iterator<Item = &Ctx> { self.list.iter().filter(|f| f.state != State::Free).map(|f| &f.ec) }
 
+    /// The same with their numbers (locals.rs).
+    pub(crate) fn numbered(&self) -> impl Iterator<Item = (usize, &Ctx)> { self.list.iter().enumerate().filter(|(_, f)| f.state != State::Free).map(|(i, f)| (i, &f.ec)) }
+    pub(crate) fn numbered_mut(&mut self, i: usize) -> Option<&mut Ctx> { self.list.get_mut(i).filter(|f| f.state != State::Free).map(|f| &mut f.ec) }
+
     pub(crate) fn contexts_mut(&mut self) -> impl Iterator<Item = &mut Ctx> { self.list.iter_mut().filter(|f| f.state != State::Free).map(|f| &mut f.ec) }
 
     fn trace_one(&mut self, i: usize, c: &mut Collector) {

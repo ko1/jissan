@@ -254,14 +254,31 @@ module Process
         end
       end
     end
-    private :open_files, :command, :plain?, :word, :option, :number, :redirect, :open
+
+    # (CRuby's check_exec_fds) No number twice; one that is the child's own is of a redirection.
+    def check_fds(fds)
+      to = {}
+      fds.each_slice(2) { |n, x| to.key?(n) ? raise(ArgumentError, "fd #{n} specified twice") : to[n] = x }
+      own = ->(x) { Integer === x && x < 0 }
+      return fds unless to.any? { |_, x| own.(x) }
+      fds.each_slice(2).flat_map do |n, x|
+        next [n, x] unless own.(x)
+        old = last = -1 - x
+        depth = 0
+        while own.(to[last])
+          last = -1 - to[last]
+          raise ArgumentError, "cyclic child fd redirection from #{old}" if (depth += 1) > to.size
+        end
+        raise ArgumentError, "child fd #{old} is not redirected" if to[last].nil?
+        [n, -1 - last]
+      end
+    end
+    private :open_files, :check_fds, :command, :plain?, :word, :option, :number, :redirect, :open
 
     # `more`: the ends of pipes, before the program's own redirections.
     def run(how, more = [])
       fds = more + @fds
-      seen = {}
-      fds.each_slice(2) { |n, _| seen.key?(n) ? raise(ArgumentError, "fd #{n} specified twice") : seen[n] = true }
-      fds = open_files(fds)
+      fds = open_files(check_fds(fds))
       if @close_others
         targets = fds.each_slice(2).map(&:first)
         Kernel.__send__(:__fds).each { |n| fds << n << nil unless targets.include?(n) }

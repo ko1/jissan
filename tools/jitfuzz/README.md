@@ -34,6 +34,7 @@ resident per run (no address-space limit: each fiber of garuby reserves 32 MiB);
 | `jit1-exit` | threshold 1, `GARUBY_JIT_EXIT_STRESS=2` | `interp` |
 | `jit1-noopt` | threshold 1, `GARUBY_NO_OPT=1` | `noopt` |
 | `jit1-gc` | threshold 1, `GARUBY_GC_STRESS=1` | `gc` (run only when it differs from `interp`) |
+| `locals` | `GARUBY_CHECK_LOCALS=1`, `GARUBY_GC_STRESS=3`: a variable that lost its object is a panic | `interp` |
 
 Every mode with `--jit` also sets `GARUBY_JIT_CHECK=1` (docs/jit.md 4.6): an exit that does not store a
 register the interpreter reads is a panic (class `crash`, `a body of func...` on stderr), whether or not
