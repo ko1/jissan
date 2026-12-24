@@ -17,7 +17,8 @@ end
 p IO.instance_method(:puts).owner
 $stdout = $stderr
 $stderr = STDOUT
-p $stdout.equal?(STDERR)
+# (`p` would go to STDERR here: $stdout is STDERR; garuby's Kernel#p still writes to STDOUT, t/hand/garuby_stdout_is_stderr_1224.rb)
+STDOUT.puts $stdout.equal?(STDERR)
 $stdout = STDOUT
 GC.start
 $stdout.puts "gc ok"

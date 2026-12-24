@@ -21,6 +21,13 @@ def drive(f)
   out
 end
 
+# The order and the number of the comparisons Array#sort makes is CRuby's own and changed (2026-12-24, 97ba7325bc):
+# only that every yield was a comparison, that there was one, and the result are printed.
+def drive_sort(f)
+  r = drive(f)
+  [r.last, r.size > 1, r[0...-1].all? { |s| s.match?(/\A(cmp|<=>) \d \d\z/) }]
+end
+
 # --- Integer#step, #times, #upto, #downto
 p drive(Fiber.new { r = []; 1.step(10, 3) { |i| r << Fiber.yield("step#{i}") }; r.size })
 p drive(Fiber.new { 3.times { |i| Fiber.yield("times#{i}") } })
@@ -29,7 +36,7 @@ p drive(Fiber.new { 5.upto(7) { |i| Fiber.yield([i, i.to_s]) }; 7.downto(6) { |i
 # --- Array#each, #map, #each_index, #sort with a block, #sort (<=>), #uniq, #index, #include?
 p drive(Fiber.new { ["a", "b", "c"].each { |s| Fiber.yield(s + "!") } })
 p drive(Fiber.new { ["a", "b", "c"].map { |s| Fiber.yield(s); s * 2 } })
-p drive(Fiber.new { [3, 1, 2].sort { |x, y| Fiber.yield("cmp #{x} #{y}"); x <=> y } })
+p drive_sort(Fiber.new { [3, 1, 2].sort { |x, y| Fiber.yield("cmp #{x} #{y}"); x <=> y } })
 
 class Key
   attr_reader :n
@@ -64,7 +71,7 @@ class Key
 end
 
 keys = [Key.new(2), Key.new(1), Key.new(3)]
-p drive(Fiber.new { keys.sort.map(&:n) })
+p drive_sort(Fiber.new { keys.sort.map(&:n) })
 p drive(Fiber.new { keys.index(Key.new(3)) })
 p drive(Fiber.new { keys.include?(Key.new(1)) })
 p drive(Fiber.new { [keys, keys] == [keys, keys.dup] })

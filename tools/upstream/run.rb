@@ -3,7 +3,9 @@
 # CRuby's own tests on garuby, as they are: ruby/spec (through mspec) and bootstraptest.
 #   run.rb --garuby BIN --out DIR spec  [language core/array ..]     (default: language core)
 #   run.rb --garuby BIN --out DIR btest [flow class ..]              (default: every test_*.rb)
-#   --jit: GARUBY_JIT=1, threshold 1.  --jobs N (default 2).  --cruby: the oracle itself (the control)
+#   --jit: GARUBY_JIT=1, threshold 1 (--jit-threshold N: another one).  --jobs N (default 2).
+#   --cruby: the oracle itself (the control).  --rev REV: the sources of this CRuby revision, not the oracle's
+#   (the gate pins them to the revision of its baseline: tools/upstream/baseline/)
 # The sources are those of the oracle's revision (`git archive` of ~/ruby/src/master into DIR/src), so
 # they are never older or newer than the CRuby that garuby is compared with elsewhere.
 # DIR/<spec|btest>.tsv has a line per file, DIR/logs/ what each printed.  Exit status 1 if a file gave no
@@ -19,17 +21,21 @@ OptionParser.new do |o|
   o.on('--out DIR') { |v| opt[:out] = File.expand_path(v) }
   o.on('--jobs N', Integer) { |v| opt[:jobs] = v }
   o.on('--jit') { opt[:jit] = true }
+  o.on('--jit-threshold N', Integer) { |v| opt[:jit] = true; opt[:thr] = v }
+  o.on('--rev REV') { |v| opt[:rev] = v }
   o.on('--cruby') { opt[:cruby] = true }
 end.parse!
 what = ARGV.shift
 abort File.foreach(__FILE__).drop(2).take(8).join unless %w[spec btest].include?(what) && opt[:out] && (opt[:garuby] || opt[:cruby])
 BIN = opt[:cruby] ? ORACLE : opt[:garuby]
-ENVS = opt[:jit] ? { 'GARUBY_JIT' => '1', 'GARUBY_JIT_THRESHOLD' => '1' } : {}
+ENVS = opt[:jit] ? { 'GARUBY_JIT' => '1', 'GARUBY_JIT_THRESHOLD' => (opt[:thr] || 1).to_s } : {}
 OUT = opt[:out]
 SRC = "#{OUT}/src"
 FileUtils.mkdir_p(["#{OUT}/logs", "#{OUT}/tmp"])
 
-rev = IO.popen([ORACLE, '-e', 'print RUBY_REVISION'], &:read)
+oracle_rev = IO.popen([ORACLE, '-e', 'print RUBY_REVISION'], &:read)
+rev = opt[:rev] ? IO.popen(['git', '-C', CRUBY_GIT, 'rev-parse', opt[:rev]], &:read).strip : oracle_rev
+abort "no revision #{opt[:rev]} in #{CRUBY_GIT}" unless rev.match?(/\A\h{40}\z/)
 unless File.exist?("#{SRC}/.#{rev}")
   FileUtils.rm_rf(SRC)
   FileUtils.mkdir_p(SRC)
@@ -104,7 +110,7 @@ Array.new(opt[:jobs]) { |w|
 }.each(&:join)
 
 File.open("#{OUT}/#{what}.tsv", 'w') do |io|
-  io.puts "# #{what} of CRuby #{rev[0, 10]}, #{BIN}#{' --jit' if opt[:jit]}, #{Time.now}", "# file\ttests\tfailed\tdetail"
+  io.puts "# #{what} of CRuby #{rev} (oracle #{oracle_rev[0, 10]}), #{BIN}#{" --jit threshold #{ENVS['GARUBY_JIT_THRESHOLD']}" if opt[:jit]}, #{Time.now}", "# file\ttests\tfailed\tdetail"
   names.each { |n| io.puts [n, *(res[n] || ['-', '-', 'NO COUNT'])].join("\t") }
 end
 puts format('%-24s %6s %6s %8s %8s %8s', what, 'files', 'clean', 'no count', 'tests', 'failed')

@@ -2,6 +2,13 @@
 
 `docs/todo.md` の整理で、済みの項目をここへ移す（文面は変えない。元の節見出しの下に、新しい順）。
 
+## 2026-12-24 gate-2（試験の道具）
+
+- [x] `[P1][M]` ruby/spec（language・core）と btest を、ファイルごとの基準の表つきで関門の段（`spec`・`btest`・`spec-jit`）にした（`tools/upstream/baseline.rb`・`baseline/`、`gate.sh` の `lang` と `full`）。CRuby の revision は表の先頭に、段はその revision の木で流す。
+- [x] `[P2][S]` 要旨: tests/rb の `.expected` のうち 3 本（`fiber_builtin`・`stdio_lazy`・`stringio`）が、いまの CRuby master（97ba7325bc）の出力と違う（確認 12-24）。CRuby が変わったのか、作ったときから違うのかを見て直す。全部を流し直す点検を `tools/` に置く。
+- [x] `[P2][M]` 要旨: 関門の make test の比較を、合計の行数でなく file ごとにする（koruby の `ab_cmp.rb`）。いまは、増えた PASS が減った PASS を隠す。
+- [x] tests/rb の 3 本（`fiber_builtin`・`stdio_lazy`・`stringio`）の `.expected` を今の CRuby に合わせ、garuby の誤り 2 件は todo と rubyharness の `t/hand` に分けた。流し直す `tools/rb_expected_check.rb` と段 `rbexp`
+
 ## 2026-12-23 sem-1（正しさの `[P1]`）
 
 - [x] `[P1]` `String#split` に Regexp を渡せない: limit・block・捕捉・空の match・`//`・`/ /`。あわせて `start_with?(/re/)`（複数の引数も）、`squeeze` の型、`^` が最後の改行の後に合う誤り、`$~ = m` の後の match が見えない誤り（tests/rb/split_regexp.rb）
