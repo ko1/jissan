@@ -105,3 +105,7 @@ break: 7
 raise in succ: "raised RuntimeError: no"
 symbols: [:a, :b, :c, :d, :e]
 symbols each: [:a, :b, :c]
+endless String, Bignum step: [TypeError, ["a"]]
+endless Symbol, Bignum step: [NoMethodError, [:a]]
+endless String: ["y", "z", "aa", "ab"]
+String, Bignum step: "raised TypeError: no implicit conversion of Integer into String"
