@@ -2592,6 +2592,14 @@ impl<'a> Compiler<'a> {
     /// each other) is one interpolation.
     fn interpolation_parts(&mut self, cx: &mut Cx<'a>, parts: &'a [Node], vals: &mut Vec<Value>, lits: &mut Vec<Vec<u8>>, enc: &mut Option<Enc>) -> Result<()> {
         for p in parts {
+            // (`#{"a"}` and `#{"a#{x}"}` are parts of this one, as in CRuby)
+            let p = match &p.kind {
+                Kind::EmbeddedStatementsNode { statements: Some(b) } => match &b.kind {
+                    Kind::StatementsNode { body } if body.len() == 1 && matches!(body[0].kind, Kind::StringNode { .. } | Kind::InterpolatedStringNode { .. }) => &body[0],
+                    _ => p,
+                },
+                _ => p,
+            };
             let v = match &p.kind {
                 Kind::InterpolatedStringNode { parts } => {
                     self.interpolation_parts(cx, parts, vals, lits, enc)?;

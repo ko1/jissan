@@ -121,7 +121,7 @@ fn within(t: &[(u32, u32)], c: u32) -> bool {
 pub fn print(c: u32) -> bool { if c < 0x80 { (0x20..0x7f).contains(&c) } else { within(&PRINT, c) } }
 pub fn digit(c: u32) -> bool { if c < 0x80 { (0x30..0x3a).contains(&c) } else { within(&DIGIT, c) } }
 
-/// The class of a character in a grapheme cluster (`Class`): (first, last, class).  Not here: CR, LF, the Hangul syllables.
+/// The class of a character in a grapheme cluster (`Class`): (first, last, class).  Not here: CR and LF (CONTROL), the Hangul syllables.
 const CLUSTER: [(u32, u32, u8); 841] = [
     (0x0, 0x9, 1), (0xb, 0xc, 1), (0xe, 0x1f, 1), (0x7f, 0x9f, 1), (0xa9, 0xa9, 9), (0xad, 0xad, 1), (0xae, 0xae, 9),
     (0x300, 0x36f, 2), (0x483, 0x489, 2), (0x591, 0x5bd, 2), (0x5bf, 0x5bf, 2), (0x5c1, 0x5c2, 2), (0x5c4, 0x5c5, 2), (0x5c7, 0x5c9, 2),
@@ -263,6 +263,9 @@ pub const HANGUL_LVT: u8 = 14;
 
 /// The class of `c`, 0 for the others.
 pub fn cluster_class(c: u32) -> u8 {
+    if c == 0x0a || c == 0x0d {
+        return CONTROL;
+    }
     if let 0xac00..=0xd7a3 = c {
         return if (c - 0xac00) % 28 == 0 { HANGUL_LV } else { HANGUL_LVT };
     }
@@ -271,7 +274,7 @@ pub fn cluster_class(c: u32) -> u8 {
 }
 
 /// Whether a cluster that ends with `prev` goes on with `next` (UAX 29, GB3 to GB13).  `state` is
-/// of the cluster so far: picture and joiner, consonant and linker, an odd count of regional
+/// of the cluster so far: picture and joiner, linker (Onigmo asks for no consonant before it), an odd count of regional
 /// indicators.
 pub fn joins(prev: u8, next: u8, state: ClusterState) -> bool {
     match (prev, next) {
@@ -289,7 +292,6 @@ pub fn joins(prev: u8, next: u8, state: ClusterState) -> bool {
 #[derive(Clone, Copy, Default)]
 pub struct ClusterState {
     picture: bool,
-    consonant: bool,
     linked: bool,
     odd: bool,
 }
@@ -299,8 +301,7 @@ impl ClusterState {
     pub fn next(self, c: u8) -> ClusterState {
         ClusterState {
             picture: c == PICTURE || self.picture && matches!(c, EXTEND | LINKER | JOINER),
-            consonant: c == CONSONANT || self.consonant && matches!(c, EXTEND | LINKER | JOINER),
-            linked: self.consonant && (c == LINKER || self.linked && matches!(c, EXTEND | JOINER)),
+            linked: c == LINKER || self.linked && matches!(c, EXTEND | JOINER),
             odd: c == REGIONAL && !self.odd,
         }
     }

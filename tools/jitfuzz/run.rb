@@ -5,13 +5,14 @@
 require 'optparse'
 require_relative 'lib'
 
-opt = { jobs: 2, timeout: 10, out: nil, garuby: nil, quiet: false }
+opt = { jobs: 2, timeout: 10, out: nil, garuby: nil, quiet: false, step: 1 }
 OptionParser.new do |o|
-  o.banner = 'usage: run.rb --garuby BIN --out DIR [--jobs N] [--timeout SEC] FROM TO'
+  o.banner = 'usage: run.rb --garuby BIN --out DIR [--jobs N] [--timeout SEC] [--step N] FROM TO'
   o.on('--garuby BIN') { |v| opt[:garuby] = v }
   o.on('--out DIR') { |v| opt[:out] = v }
   o.on('--jobs N', Integer) { |v| opt[:jobs] = v }
   o.on('--timeout SEC', Integer) { |v| opt[:timeout] = v }
+  o.on('--step N', Integer, 'every Nth seed (25: one family)') { |v| opt[:step] = v }
   o.on('--quiet') { opt[:quiet] = true }
 end.parse!
 from, to = ARGV.map { |x| Integer(x) }
@@ -22,7 +23,7 @@ out = File.expand_path(opt[:out])
 FileUtils.mkdir_p(File.join(out, 'found'))
 runner = JitFuzz::Runner.new(garuby: opt[:garuby], timeout: opt[:timeout])
 queue = Queue.new
-(from..to).each { |s| queue << s }
+(from..to).step(opt[:step]) { |s| queue << s }
 lock = Mutex.new
 counts = Hash.new(0)
 keys = Hash.new { |h, k| h[k] = [] }

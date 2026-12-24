@@ -20,6 +20,7 @@ module JitFuzz
       return new(seed, r).generate([:after_loop]) if seed % 25 == 18
       return new(seed, r).generate([:shapes]) if seed % 25 == 3
       return ShapesMix.generate(seed) if seed % 25 == 12
+      return StringsMix.generate(seed) if seed % 25 == 7
       r.pct(PCT) ? new(seed, r).generate : nil
     end
 

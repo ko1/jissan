@@ -459,12 +459,15 @@ class String
     grapheme_clusters(&b)
   end
 
-  # As CRuby: lib/unicode_normalize, read at the first call.  (There is no Ractor, whose
-  # `make_shareable` it calls.)
+  # As CRuby: lib/unicode_normalize, read at the first call.  (There is no Ractor, in
+  # which it keeps its tables.)
   def __normalizer
     return if defined?(::UnicodeNormalize.normalize)
     unless defined?(::Ractor)
-      r = Module.new { def self.make_shareable(x) = x }
+      r = Module.new do
+        @kept = {}
+        def self.store_if_absent(k) = @kept.fetch(k) { @kept[k] = yield }
+      end
       Object.const_set(:UnicodeNormalize, Module.new).const_set(:Ractor, r)
       ::UnicodeNormalize.private_constant(:Ractor)
     end

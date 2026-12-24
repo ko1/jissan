@@ -153,7 +153,8 @@ impl Vm<'_> {
         match self.heap.coderange(v) {
             CR_ASCII => s.b.len(),
             // (each character has one byte that is no continuation)
-            CR_VALID if s.enc() == Enc::UTF8 => s.b.iter().filter(|b| **b as i8 >= -0x40).count(),
+            // (counted in bytes, 255 at a time: a loop the compiler makes of vectors)
+            CR_VALID if s.enc() == Enc::UTF8 => s.b.chunks(255).map(|c| c.iter().map(|b| (*b as i8 >= -0x40) as u8).sum::<u8>() as usize).sum(),
             _ => s.enc().count(s.b),
         }
     }

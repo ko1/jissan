@@ -597,6 +597,14 @@ impl Heap {
         wr(p + 8, w[1]);
     }
 
+    /// The header of an Array (`Tag::UTF8`, no bits) or a String with the tag.
+    #[inline(always)]
+    fn header_tagged(p: usize, class: ClassId, kind: Kind, flags: u8, tag: Tag) {
+        let w = Self::header_words(class, crate::shape::ROOT | SHAPE_SIDE, kind, flags, INDEXED_BYTES / 8);
+        wr(p, w[0]);
+        wr(p + 8, w[1] | (tag.0 & TAG_BITS) as u64);
+    }
+
     /// The two words of a header (identity 0).  Machine code that makes an object in line
     /// writes these (docs/jit.md 5.15): `plain_header`.
     #[inline(always)]
@@ -672,12 +680,12 @@ impl Heap {
 
     /// An Array or String with a block of `cap` words: right behind it in the same bump, or large.
     #[inline(always)]
-    fn new_indexed(&mut self, class: ClassId, kind: Kind, block: Kind, cap: usize, len: usize) -> usize {
+    fn new_indexed(&mut self, class: ClassId, kind: Kind, block: Kind, cap: usize, len: usize, tag: Tag) -> usize {
         if cap >= LARGE_BYTES / 8 {
-            return self.new_indexed_large(class, kind, block, cap, len);
+            return self.new_indexed_large(class, kind, block, cap, len, tag);
         }
         let p = self.bump(INDEXED_BYTES + BLOCK_BYTES + cap * 8);
-        Self::header(p, class, crate::shape::ROOT, kind, 0, INDEXED_BYTES / 8);
+        Self::header_tagged(p, class, kind, 0, tag);
         wr(p + INDEXED_PTR, p + INDEXED_BYTES + BLOCK_BYTES);
         wr(p + INDEXED_LEN, Value::from_len(len));
         wr(p + INDEXED_BYTES, BlockHeader::new(block, 1 + cap));
@@ -686,10 +694,10 @@ impl Heap {
 
     #[cold]
     #[inline(never)]
-    fn new_indexed_large(&mut self, class: ClassId, kind: Kind, block: Kind, cap: usize, len: usize) -> usize {
+    fn new_indexed_large(&mut self, class: ClassId, kind: Kind, block: Kind, cap: usize, len: usize, tag: Tag) -> usize {
         let p = self.bump(INDEXED_BYTES);
         let (b, _) = self.new_block(block, cap);
-        Self::header(p, class, crate::shape::ROOT, kind, LARGE, INDEXED_BYTES / 8);
+        Self::header_tagged(p, class, kind, LARGE, tag);
         wr(p + INDEXED_PTR, b);
         wr(p + INDEXED_LEN, Value::from_len(len));
         p
@@ -697,7 +705,7 @@ impl Heap {
 
     #[inline]
     pub fn new_array(&mut self, class: ClassId, elems: &[Value]) -> Value {
-        let p = self.new_indexed(class, Kind::Array, Kind::Elems, elems.len(), elems.len());
+        let p = self.new_indexed(class, Kind::Array, Kind::Elems, elems.len(), elems.len(), Tag::UTF8);
         slice_mut::<Value>(rd(p + INDEXED_PTR), elems.len()).copy_from_slice(elems);
         Value::from_addr(p)
     }
@@ -705,28 +713,27 @@ impl Heap {
     /// An Array of `n` elements, element `i` being `f(i)`.
     #[inline]
     pub fn new_array_from(&mut self, class: ClassId, n: usize, mut f: impl FnMut(usize) -> Value) -> Value {
-        let p = self.new_indexed(class, Kind::Array, Kind::Elems, n, n);
+        let p = self.new_indexed(class, Kind::Array, Kind::Elems, n, n, Tag::UTF8);
         for (i, e) in slice_mut::<Value>(rd(p + INDEXED_PTR), n).iter_mut().enumerate() {
             *e = f(i);
         }
         Value::from_addr(p)
     }
 
-    pub fn new_array_with_capacity(&mut self, class: ClassId, cap: usize) -> Value { Value::from_addr(self.new_indexed(class, Kind::Array, Kind::Elems, cap, 0)) }
+    pub fn new_array_with_capacity(&mut self, class: ClassId, cap: usize) -> Value { Value::from_addr(self.new_indexed(class, Kind::Array, Kind::Elems, cap, 0, Tag::UTF8)) }
 
     #[inline]
     pub fn new_string(&mut self, class: ClassId, bytes: &[u8]) -> Value { self.new_string_tagged(class, bytes, Tag::UTF8) }
 
     #[inline]
     pub fn new_string_tagged(&mut self, class: ClassId, bytes: &[u8], tag: Tag) -> Value {
-        let p = self.new_indexed(class, Kind::String, Kind::Bytes, bytes.len().div_ceil(8), bytes.len());
+        let p = self.new_indexed(class, Kind::String, Kind::Bytes, bytes.len().div_ceil(8), bytes.len(), tag);
         slice_mut::<u8>(rd(p + INDEXED_PTR), bytes.len()).copy_from_slice(bytes);
-        Self::add_tag(p, tag);
         Value::from_addr(p)
     }
 
     #[inline]
-    pub fn new_string_with_capacity(&mut self, class: ClassId, cap: usize) -> Value { Value::from_addr(self.new_indexed(class, Kind::String, Kind::Bytes, cap.div_ceil(8), 0)) }
+    pub fn new_string_with_capacity(&mut self, class: ClassId, cap: usize) -> Value { Value::from_addr(self.new_indexed(class, Kind::String, Kind::Bytes, cap.div_ceil(8), 0, Tag::UTF8)) }
 
     /// An environment of `vars` variables, all nil.
     #[inline]
@@ -1201,7 +1208,7 @@ impl Heap {
     pub fn array_dup(&mut self, v: Value) -> Value {
         let a = self.expect(v, Kind::Array);
         let len = Self::len_at(a);
-        let p = self.new_indexed(ClassId(rd(a + OFF_CLASS)), Kind::Array, Kind::Elems, len, len);
+        let p = self.new_indexed(ClassId(rd(a + OFF_CLASS)), Kind::Array, Kind::Elems, len, len, Tag::UTF8);
         copy_words(rd(a + INDEXED_PTR), rd(p + INDEXED_PTR), len);
         Value::from_addr(p)
     }
@@ -1210,14 +1217,6 @@ impl Heap {
     pub fn string(&self, v: Value) -> Option<&[u8]> {
         let a = self.obj_of(v, Kind::String)?;
         Some(slice(rd(a + INDEXED_PTR), Self::len_at(a)))
-    }
-
-    /// The tag of the String `a` just made (UTF-8, unknown).
-    #[inline(always)]
-    fn add_tag(a: usize, t: Tag) {
-        if t.0 & TAG_BITS != 0 {
-            Self::put_tag(a, t);
-        }
     }
 
     #[inline(always)]
@@ -1314,12 +1313,11 @@ impl Heap {
     /// a panic): pieces of the program's and of other Strings of the heap, without a buffer.
     #[inline(always)]
     pub fn new_string_filled(&mut self, class: ClassId, n: usize, tag: Tag, fill: impl FnOnce(&mut Filler)) -> Value {
-        let p = self.new_indexed(class, Kind::String, Kind::Bytes, n.div_ceil(8), n);
+        let p = self.new_indexed(class, Kind::String, Kind::Bytes, n.div_ceil(8), n, tag);
         let to: usize = rd(p + INDEXED_PTR);
         let mut f = Filler { heap: self, to, end: to + n };
         fill(&mut f);
         assert!(f.to == f.end, "a new String is short of {} bytes", f.end - f.to);
-        Self::add_tag(p, tag);
         Value::from_addr(p)
     }
 
@@ -1330,10 +1328,9 @@ impl Heap {
         let f = self.expect(v, Kind::String);
         assert!(start <= end && end <= Self::len_at(f), "the bytes {start}..{end} of a String of {}", Self::len_at(f));
         let n = end - start;
-        let p = self.new_indexed(class, Kind::String, Kind::Bytes, n.div_ceil(8), n);
-        copy_bytes(rd::<usize>(f + INDEXED_PTR) + start, rd(p + INDEXED_PTR), n);
         let t = Tag(rd(f + OFF_TAG));
-        Self::add_tag(p, if chars { t.part() } else { t.byte_part() });
+        let p = self.new_indexed(class, Kind::String, Kind::Bytes, n.div_ceil(8), n, if chars { t.part() } else { t.byte_part() });
+        copy_bytes(rd::<usize>(f + INDEXED_PTR) + start, rd(p + INDEXED_PTR), n);
         Value::from_addr(p)
     }
 
@@ -1348,9 +1345,8 @@ impl Heap {
     pub fn string_dup(&mut self, v: Value) -> Value {
         let a = self.expect(v, Kind::String);
         let len = Self::len_at(a);
-        let p = self.new_indexed(ClassId(rd(a + OFF_CLASS)), Kind::String, Kind::Bytes, len.div_ceil(8), len);
+        let p = self.new_indexed(ClassId(rd(a + OFF_CLASS)), Kind::String, Kind::Bytes, len.div_ceil(8), len, Tag(rd(a + OFF_TAG)));
         copy_words(rd(a + INDEXED_PTR), rd(p + INDEXED_PTR), len.div_ceil(8));
-        Self::add_tag(p, Tag(rd(a + OFF_TAG)));
         Value::from_addr(p)
     }
 
