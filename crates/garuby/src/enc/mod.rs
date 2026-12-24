@@ -92,9 +92,9 @@ impl Tag {
 }
 
 /// A character as a number: its codepoint in the encoding, or `RAW | byte` for a byte that is
-/// part of none.
-pub type Ch = u32;
-pub const RAW: u32 = 1 << 31;
+/// part of none (over the 32 bits of a codepoint: GB18030's of 4 bytes take them all).
+pub type Ch = u64;
+pub const RAW: Ch = 1 << 32;
 
 /// Why a codepoint has no bytes in an encoding.
 pub enum NoChar {
@@ -257,8 +257,8 @@ impl Enc {
             return Some((b as Ch, 1));
         }
         Some(match self.precise_len(s) {
-            Some(n) => (self.code(&s[..n]), n),
-            None => (RAW | b as u32, 1),
+            Some(n) => (self.code(&s[..n]) as Ch, n),
+            None => (RAW | b as Ch, 1),
         })
     }
 
@@ -288,7 +288,7 @@ impl Enc {
         if c & RAW != 0 {
             return out.push(c as u8);
         }
-        if self.encode(c, out).is_err() {
+        if self.encode(c as u32, out).is_err() {
             debug_assert!(false, "{c:#x} is no character of {}", self.name());
         }
     }

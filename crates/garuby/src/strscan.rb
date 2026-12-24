@@ -194,7 +194,8 @@ class StringScanner
       re = (@@anchored[re] ||= Regexp.new("\\A(?:#{re.source})", re.options))
     end
     # (the rest may start in a character: only the whole String must not be broken)
-    m = @string.valid_encoding? ? re.__send__(:__match_rest, r) : re.match(r)
+    re.match?(@string) unless ok = @string.valid_encoding?
+    m = ok ? re.__send__(:__match_rest, r) : re.match(r)
     unless m
       @m = nil
       return nil

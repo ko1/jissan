@@ -2625,7 +2625,7 @@ impl<'a> Compiler<'a> {
             let v = match &p.kind {
                 Kind::InterpolatedStringNode { parts } => {
                     // Its empty text at the start makes a US-ASCII String before it one of this encoding.
-                    if !lone && !vals.is_empty() && lits.last().is_some_and(Vec::is_empty) && !matches!(parts[0].kind, Kind::StringNode { .. }) {
+                    if !lone && !vals.is_empty() && lits.last().is_some_and(Vec::is_empty) && !is_text(&parts[0]) {
                         vals.push(self.string_lit(cx, b"", self.enc, true));
                         lits.push(Vec::new());
                     }
@@ -4011,4 +4011,13 @@ fn captured(params: &[Param], body: Option<&Node>, zsuper: &[Cst]) -> Vec<Cst> {
 /// Whether the arguments (an ArgumentsNode) have a `*x`.
 fn has_splat(a: Option<&Node>) -> bool {
     matches!(a, Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) if arguments.iter().any(|x| matches!(x.kind, Kind::SplatNode { .. })))
+}
+
+/// A part of an interpolation that is a literal text: `a` or `#{"a"}`.
+fn is_text(p: &Node) -> bool {
+    match &p.kind {
+        Kind::StringNode { .. } => true,
+        Kind::EmbeddedStatementsNode { statements: Some(b) } => matches!(&b.kind, Kind::StatementsNode { body } if body.len() == 1 && matches!(body[0].kind, Kind::StringNode { .. })),
+        _ => false,
+    }
 }

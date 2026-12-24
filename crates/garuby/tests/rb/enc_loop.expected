@@ -68,3 +68,8 @@ utf8 and us setbyte: UTF-8 false ok
 utf8 and us interpolation: UTF-8 true ok
 utf8 and us valid: UTF-8 true ok
 utf8 and us byteslice: UTF-8 true ok
+match? ok
+match? at ok
+start_with? ok
+=~ ok
+=== ok

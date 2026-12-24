@@ -128,7 +128,17 @@ struct Sub<'a> {
 
 /// The engine's characters are `char`s: a character of an encoding that is not Unicode's is one of
 /// an unassigned plane (none is in a class, or has a case).
-fn other_char(c: u32) -> char { char::from_u32(if c <= 0xffff { 0x40000 + c } else { 0x50000 + (c & 0xffff) }).unwrap_or(char::REPLACEMENT_CHARACTER) }
+fn other_char(c: u32) -> char {
+    let [x, y, z, w] = c.to_be_bytes().map(u32::from);
+    let n = match c {
+        ..=0xffff => return char::from_u32(0x40000 + c).unwrap_or(char::REPLACEMENT_CHARACTER),
+        ..=0xffffff => c & 0xffff,
+        // EUC-TW's planes, and GB18030's (as many as there is room for: past them two may be one)
+        _ if y >= 0xa1 => ((y - 0xa1) * 94 + z - 0xa1) * 94 + w - 0xa1,
+        _ => ((((x - 0x81) * 10 + y - 0x30) * 126 + z - 0x81) * 10 + w - 0x30) % 0xb0000,
+    };
+    char::from_u32(0x50000 + n).unwrap_or(char::REPLACEMENT_CHARACTER)
+}
 
 #[inline]
 fn decode(s: Sub, pos: usize) -> Option<(char, usize)> {
@@ -140,7 +150,7 @@ fn decode(s: Sub, pos: usize) -> Option<(char, usize)> {
     if c & RAW != 0 {
         return Some((char::REPLACEMENT_CHARACTER, 1));
     }
-    Some((if s.e.unicode() { char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER) } else { other_char(c) }, n))
+    Some((if s.e.unicode() { char::from_u32(c as u32).unwrap_or(char::REPLACEMENT_CHARACTER) } else { other_char(c as u32) }, n))
 }
 
 fn prev_char(s: Sub, pos: usize) -> Option<char> { if pos == 0 { None } else { decode(s, s.e.head(s.b, pos - 1)).map(|c| c.0) } }
@@ -1327,16 +1337,16 @@ fn quote(s: &Own) -> Result<Own> {
             return err(ClassId::REGEXP_ERROR, "invalid multibyte character");
         }
         let quoted = match u8::try_from(c).unwrap_or(0) {
-            b'\n' => 'n' as u32,
-            b'\t' => 't' as u32,
-            b'\r' => 'r' as u32,
-            0x0b => 'v' as u32,
-            0x0c => 'f' as u32,
+            b'\n' => 'n' as enc::Ch,
+            b'\t' => 't' as enc::Ch,
+            b'\r' => 'r' as enc::Ch,
+            0x0b => 'v' as enc::Ch,
+            0x0c => 'f' as enc::Ch,
             b if b".*?+^$|\\()[]{}-# ".contains(&b) => c,
             _ => 0,
         };
         if quoted != 0 {
-            e.put('\\' as u32, &mut out);
+            e.put('\\' as enc::Ch, &mut out);
             e.put(quoted, &mut out);
         } else {
             out.extend_from_slice(&s.b[i..i + n]);
@@ -1385,11 +1395,21 @@ fn subject(vm: &Vm, v: Value) -> Result<Option<Own>> {
     err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into String", crate::builtins::operand_name(vm, v)))
 }
 
+/// The receiver, copied, a subject of matches (counted in it once, not in each copy).
+fn own_recv(vm: &Vm, a: &Args) -> Own {
+    vm.heap.coderange(vm.recv(a));
+    own(vm, vm.recv(a))
+}
+
 /// The byte where character `chars` of `s` is (from the end if negative).
 fn byte_index(s: Str, chars: i64) -> Option<usize> {
-    let n = s.count() as i64;
-    let c = if chars < 0 { chars + n } else { chars };
-    (0..=n).contains(&c).then(|| crate::strings::char_span(s, c as usize, 0).0)
+    let c = if chars < 0 { chars + s.count() as i64 } else { chars };
+    match c {
+        ..0 => None,
+        0 => Some(0),
+        // (the end of the character before it)
+        _ => Some(crate::strings::char_span(s, c as usize - 1, 1)).filter(|p| p.0 < s.b.len()).map(|p| p.1),
+    }
 }
 
 /// Sets `$~` to the match `caps` of `prog` in `s`.  A GC point.
@@ -1402,7 +1422,7 @@ fn set_match(vm: &mut Vm, s: Str, caps: &[Option<(usize, usize)>], prog: &Arc<Pr
 /// `String#start_with?` of argument `i` if it is a Regexp (None: it is not one).  Sets `$~`.
 pub(crate) fn start_with(vm: &mut Vm, a: &Args, i: usize) -> Result<Option<bool>> {
     let Some(re) = regexp_of(vm, vm.arg(a, i)) else { return Ok(None) };
-    let s = own(vm, vm.recv(a));
+    let s = own_recv(vm, a);
     let e = prepare(vm, &re, s.str(), a.top())?;
     let Some(caps) = re.prog.checked(|p| p.match_at(Sub { b: &s.b, e }, 0))? else {
         vm.set_last_match(Value::NIL);
@@ -1458,7 +1478,8 @@ fn match_args(vm: &mut Vm, a: &Args, re_is_recv: bool, pos_arg: Option<usize>) -
         if !p.is_fixnum() {
             return err(ClassId::TYPE_ERROR, "no implicit conversion into Integer");
         }
-        match byte_index(s.str(), p.as_fixnum()) {
+        // (past the end is the end, but for `match?`)
+        match byte_index(s.str(), p.as_fixnum()).or_else(|| (p.as_fixnum() > 0).then_some(s.b.len())) {
             Some(b) => from = b,
             None => {
                 vm.set_last_match(Value::NIL);
@@ -1525,11 +1546,11 @@ fn group_index(vm: &Vm, md: Value, x: Value) -> Result<Option<usize>> {
 fn expr_bytes(src: Str, res: Enc) -> Vec<u8> {
     let (b, e) = (src.b, src.enc());
     // (one character that has to be escaped, and the ones that are not ASCII are too)
-    let plain = e.chars(b).all(|c| if c < 0x80 { c != b'/' as u32 && (0x20..0x7f).contains(&c) } else { c & RAW == 0 });
+    let plain = e.chars(b).all(|c| if c < 0x80 { c != b'/' as enc::Ch && (0x20..0x7f).contains(&c) } else { c & RAW == 0 });
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while let Some((c, n)) = e.char_at(&b[i..]) {
-        if c == b'\\' as u32 && i + n < b.len() {
+        if c == b'\\' as enc::Ch && i + n < b.len() {
             let n = n + e.step(&b[i + n..]);
             out.extend_from_slice(&b[i..i + n]);
             i += n;
@@ -1772,7 +1793,7 @@ pub fn define(vm: &mut Vm) {
                 compile_cached(own(vm, x).str(), 0)?
             }
         };
-        let s = own(vm, vm.recv(&a));
+        let s = own_recv(vm, &a);
         let mut from = 0;
         if a.argc > 1 {
             match byte_index(s.str(), vm.arg(&a, 1).as_fixnum()) {
@@ -2035,7 +2056,7 @@ fn sub_gsub(vm: &mut Vm, a: &Args, global: bool, bang: bool) -> Result {
             rep = Some(own_arg(vm, a, 1)?);
         }
     }
-    let own_s = own(vm, vm.recv(a));
+    let own_s = own_recv(vm, a);
     let en = pat.prepare(vm, own_s.str(), a.top())?;
     let (st, s) = (own_s.str(), &own_s.b);
     let sub = Sub { b: s, e: en };
@@ -2113,7 +2134,7 @@ fn sub_gsub(vm: &mut Vm, a: &Args, global: bool, bang: bool) -> Result {
 fn scan(vm: &mut Vm, a: &Args) -> Result {
     let pat = pat_arg(vm, a)?;
     let prog = pat.prog();
-    let own_s = own(vm, vm.recv(a));
+    let own_s = own_recv(vm, a);
     if own_s.str().is_broken() {
         return crate::strings::broken(own_s.tag.enc());
     }
@@ -2185,7 +2206,7 @@ pub(crate) fn split_as_string(vm: &Vm, v: Value) -> Option<Own> { vm.heap.extern
 /// Each search sets `$~`, which a block given the pieces sees.
 pub(crate) fn split(vm: &mut Vm, a: &Args, lim: i64) -> Result {
     let re = regexp_of(vm, vm.arg(a, 0)).expect("a Regexp");
-    let s = own(vm, vm.recv(a));
+    let s = own_recv(vm, a);
     let e = if s.b.is_empty() { Enc::BINARY } else { prepare(vm, &re, s.str(), a.top())? };
     let tag = s.tag.part();
     let has_block = a.blk != crate::vm::NO_BLOCK;

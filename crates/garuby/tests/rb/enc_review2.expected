@@ -63,3 +63,14 @@ StringIO 3: Encoding::CompatibilityError: incompatible character encodings: ISO-
 StringIO 4: [nil, ["", "ASCII-8BIT", true, 0]]
 x: [["(?=(?-x)a #b) c", "ASCII-8BIT", true, 15], ["(?=(?-x)a #b)", "ASCII-8BIT", true, 13], ["(?=(?-x)a #b)\n(?=c)", "ASCII-8BIT", true, 19], ["(?x: a # \xC3\xA9)\n )\xC3\xA9", "ASCII-8BIT", true, 17], ["end pattern with unmatched parenthesis: /(?<n>a # (\n)(?=b)(?-x)#(c/x", "ASCII-8BIT", true, 68], ["[[:space:]#\xC3\xA9]", "ASCII-8BIT", true, 14], ["a#(\n(b)", "ASCII-8BIT", true, 7], ["end pattern with unmatched parenthesis: /(?x-i:a #) \n)#(/", "ASCII-8BIT", true, 57]]
 x match: [0, 0, 0]
+4 bytes: [2167439664, [2167439664], ["\"\\x{81308130}\"", "ASCII-8BIT", true, 14], [["\x810\x810", "GB18030", true, 1], ["a", "GB18030", true, 1]], ["\x810\x810b", "GB18030", true, 2], ["\x810\x810", "GB18030", true, 1], ["\x810\x810", "GB18030", true, 1], [["\x810\x810", "GB18030", true, 1], ["a", "GB18030", true, 1]], ["\x810\x810", "GB18030", true, 1], ["\x810\x810", "GB18030", true, 1], ["\"\\x810\\x810\"", "GB18030", true, 12], ["a", "GB18030", true, 1]]
+slice!: [["\x810\x810", "GB18030", true, 1], ["", "GB18030", true, 0]]
+another: [nil, 0, 0]
+4 bytes: [2393022881, [2393022881], ["\"\\x{8EA2A1A1}\"", "ASCII-8BIT", true, 14], [["\x8E\xA2\xA1\xA1", "EUC-TW", true, 1], ["a", "EUC-TW", true, 1]], ["\x8E\xA2\xA1\xA1b", "EUC-TW", true, 2], ["\x8E\xA2\xA1\xA1", "EUC-TW", true, 1], ["\x8E\xA2\xA1\xA1", "EUC-TW", true, 1], [["\x8E\xA2\xA1\xA1", "EUC-TW", true, 1], ["a", "EUC-TW", true, 1]], ["\x8E\xA2\xA1\xA1", "EUC-TW", true, 1], ["\x8E\xA2\xA1\xA1", "EUC-TW", true, 1], ["\"\\x8E\\xA2\\xA1\\xA1\"", "EUC-TW", true, 18], ["a", "EUC-TW", true, 1]]
+slice!: [["\x8E\xA2\xA1\xA1", "EUC-TW", true, 1], ["", "EUC-TW", true, 0]]
+another: [nil, 0, 0]
+match? at: [[true, true, 2], [true, true, 2], [false, true, 2], [false, false, 2], [true, true, 2], [true, true, 2], [false, false, nil]]
+chomp of a newline: [["a\x00", "UTF-16LE", true, 1], ["a\x00", "UTF-16LE", true, 1], [["a\x00\r\x00", "UTF-16LE", true, 2], ["b\x00", "UTF-16LE", true, 1]], [["a\x00", "UTF-16LE", true, 1], ["b\x00", "UTF-16LE", true, 1]]]
+scan of a broken text: [["\xC3\xA9", "UTF-8", true, 1], ["\xFF", "UTF-8", false, 1], ArgumentError]
+count: ArgumentError: invalid byte sequence in UTF-8
+count 2: ArgumentError: invalid range "b-a" in string transliteration

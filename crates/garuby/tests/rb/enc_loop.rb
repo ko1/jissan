@@ -19,3 +19,12 @@ texts.each do |k, (first, x)|
     puts "#{k} #{o}: #{s.encoding} #{s.valid_encoding?} #{d < 4 ? "ok" : "#{d} s"}"
   end
 end
+
+# matches of a long text: counted once
+s = ("あ" * 40_000).b.force_encoding("UTF-8")
+{ "match?" => -> { s.match?(/\A./) }, "match? at" => -> { s.match?(/./, 0) }, "start_with?" => -> { s.start_with?(/./) }, "=~" => -> { s =~ /\A./ }, "===" => -> { /\A./ === s } }.each do |o, f|
+  t = now
+  (N / 2).times { f.() }
+  d = now - t
+  puts "#{o} #{d < 3 ? "ok" : "#{d} s"}"
+end

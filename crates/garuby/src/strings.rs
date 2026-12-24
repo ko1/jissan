@@ -465,7 +465,7 @@ fn clusters(s: Str) -> Vec<(usize, usize)> {
     let (mut prev, mut state, mut at) = (None, uni::ClusterState::default(), 0);
     for p in s.pieces() {
         let c = s.enc().char_at(p).map_or(RAW, |c| c.0);
-        let class = if c & RAW != 0 { 0 } else { uni::cluster_class(c) };
+        let class = if c & RAW != 0 { 0 } else { uni::cluster_class(c as u32) };
         let joined = prev.is_some_and(|(q, k)| (q, c) == (0x0d, 0x0a) || c & RAW == 0 && q & RAW == 0 && uni::joins(k, class, state));
         match out.last_mut() {
             Some(l) if joined => l.1 = at + p.len(),
@@ -530,6 +530,9 @@ enum Edit {
 /// The last character before byte `to`: where it starts.
 fn prev_char(s: &[u8], to: usize, e: Enc) -> usize { if to == 0 { 0 } else { e.head(s, to - 1) } }
 
+/// `sep` is "\n" (in the encoding `e`, or in ASCII).
+fn is_newline(sep: &[u8], e: Enc) -> bool { sep == b"\n" || e.min_len() > 1 && sep.len() == e.min_len() && e.char_at(sep) == Some((b'\n' as Ch, sep.len())) }
+
 /// `smart_chomp`: the length without the last newline; a "\r" alone is one if `cr` (not for a line
 /// of `lines`).
 fn chomp_newline(s: &[u8], e: Enc, cr: bool) -> usize {
@@ -538,15 +541,15 @@ fn chomp_newline(s: &[u8], e: Enc, cr: bool) -> usize {
         if s.len() < m {
             return s.len();
         }
-        let is = |at: usize, c: u32| e.char_at(&s[at..]).is_some_and(|x| x.0 == c);
+        let is = |at: usize, c: Ch| e.char_at(&s[at..]).is_some_and(|x| x.0 == c);
         let mut n = s.len();
         let p = e.head(s, n - m);
-        if is(p, '\n' as u32) {
+        if is(p, '\n' as Ch) {
             n = p;
         }
         if n >= m && (cr || n < s.len()) {
             let p = e.head(s, n - m);
-            if is(p, '\r' as u32) {
+            if is(p, '\r' as Ch) {
                 n = p;
             }
         }
@@ -603,15 +606,15 @@ fn edit(vm: &mut Vm, a: &Args, bang: bool, how: Edit) -> Result {
                 }
                 n
             }
-            Some(sep) if sep.b == b"\n" => chomp_newline(b, e, true),
+            Some(sep) if is_newline(&sep.b, e) => chomp_newline(b, e, true),
             Some(sep) if b.ends_with(&sep.b) && !sep.str().is_broken() && e.head(b, b.len() - sep.b.len()) == b.len() - sep.b.len() => b.len() - sep.b.len(),
             Some(_) => b.len(),
         }),
         Edit::Chop => (0, {
             let p = prev_char(b, b.len(), e);
             let q = prev_char(b, p, e);
-            let is = |at: usize, c: u32| e.char_at(&b[at..]).is_some_and(|x| x.0 == c);
-            if p > 0 && is(p, '\n' as u32) && is(q, '\r' as u32) { q } else { p }
+            let is = |at: usize, c: Ch| e.char_at(&b[at..]).is_some_and(|x| x.0 == c);
+            if p > 0 && is(p, '\n' as Ch) && is(q, '\r' as Ch) { q } else { p }
         }),
         Edit::Strip(_, true) if e == Enc::US_ASCII && s.is_broken() => {
             let c = vm.encoding_class("CompatibilityError", a.top())?;
@@ -739,7 +742,8 @@ fn lines(vm: &mut Vm, a: &Args) -> Result<(Vec<(usize, usize)>, bool)> {
         return Ok((paragraphs(s.b, s.enc(), chomp), true));
     }
     let e = if s.tag.ascii() { Enc::BINARY } else { s.enc() };
-    let newline = sep.b == b"\n" || argc == 0;
+    // (CRuby's default one in UTF-16 takes no "\r" with it)
+    let newline = if argc == 0 { s.enc().min_len() == 1 } else { is_newline(&sep.b, s.enc()) };
     let mut out = Vec::new();
     let mut start = 0;
     while start < s.b.len() {
@@ -968,19 +972,21 @@ impl Set {
 
     /// `negates`: a `^` at the start does (not in a replacement).
     fn parse_as(s: &[u8], e: Enc, negates: bool) -> Result<Set> {
-        let c = codes(s, e)?;
-        let neg = negates && c.len() > 1 && c[0] == '^' as u32;
+        // (a wrong range before a broken character is told first)
+        let c: Vec<Ch> = e.chars(s).take_while(|c| c & RAW == 0).collect();
+        let whole = e.chars(s).nth(c.len()).is_none();
+        let neg = negates && c.len() > 1 && c[0] == '^' as Ch;
         let c = &c[neg as usize..];
         let mut parts = Vec::new();
         let mut i = 0;
         while i < c.len() {
-            if c[i] == '\\' as u32 && i + 1 < c.len() {
+            if c[i] == '\\' as Ch && i + 1 < c.len() {
                 i += 1;
             }
             let lo = c[i];
             i += 1;
             let mut hi = lo;
-            if i + 1 < c.len() && c[i] == '-' as u32 {
+            if i + 1 < c.len() && c[i] == '-' as Ch {
                 hi = c[i + 1];
                 i += 2;
                 if lo > hi {
@@ -991,6 +997,9 @@ impl Set {
                 }
             }
             parts.push((lo, hi));
+        }
+        if !whole {
+            return broken(e);
         }
         Ok(Set { neg, parts })
     }
@@ -1010,7 +1019,7 @@ impl Set {
     /// Every character of it, in order: those that are one in `e`.
     fn list(&self, e: Enc) -> Vec<Ch> {
         let mut tmp = Vec::new();
-        self.parts.iter().flat_map(|&(x, y)| x..=y).filter(|&c| c < 0x80 || { tmp.clear(); e.encode(c, &mut tmp).is_ok() }).collect()
+        self.parts.iter().flat_map(|&(x, y)| x..=y).filter(|&c| c < 0x80 || { tmp.clear(); e.encode(c as u32, &mut tmp).is_ok() }).collect()
     }
 }
 
@@ -1098,7 +1107,7 @@ fn tr(vm: &mut Vm, a: &Args, squeeze: bool) -> Result<Option<(Vec<u8>, Tag)>> {
         ascii &= put < 0x80;
         if put < 0x80 && e.ascii_compat() {
             out.push(put as u8);
-        } else if e.encode(put, &mut out).is_err() {
+        } else if e.encode(put as u32, &mut out).is_err() {
             if e == Enc::US_ASCII { out.push(put as u8) } else { return err(ClassId::ARGUMENT_ERROR, format!("invalid character in {}", e.name())) }
         }
     }
@@ -1199,7 +1208,7 @@ fn near(p: &mut [u8], e: Enc, up: bool) -> Near {
         let Some((c, _)) = e.char_at(p).filter(|c| c.0 & RAW == 0) else { return Near::NotChar };
         let mut out = Vec::new();
         let c = if up { c + 1 } else { c.wrapping_sub(1) };
-        return match e.encode(c, &mut out) {
+        return match e.encode(c as u32, &mut out) {
             Ok(()) if out.len() == p.len() => {
                 p.copy_from_slice(&out);
                 Near::Found
@@ -1250,8 +1259,8 @@ fn could_go_on(p: &[u8], e: Enc) -> bool {
 
 /// A decimal digit, or a letter, as the encoding has them.
 fn ctype(c: Ch, e: Enc, digit: bool) -> bool {
-    let ch = if c < 0x80 || e.unicode() { char::from_u32(c) } else { None };
-    ch.is_some_and(|ch| if digit { uni::digit(c) } else { ch.is_alphabetic() })
+    let ch = if c < 0x80 || e.unicode() { char::from_u32(c as u32) } else { None };
+    ch.is_some_and(|ch| if digit { uni::digit(c as u32) } else { ch.is_alphabetic() })
 }
 
 /// `enc_succ_alnum_char`: the next letter or digit of its kind; wrapped to the first of them, and

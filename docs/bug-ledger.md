@@ -82,3 +82,4 @@ release build では、古い参照は黙って別のメモリを読む。だか
 | enc-1（同）: 壊れた区切りの `lines` の切れ端に「正しい」の印が付き、`upcase` が panic | 両方の review | 総当たり（CRuby 側の誤りとして `lines(壊れた sep)` を外していた） | 同上、検査 build の collector の印の検査 | baeeff4 |
 | enc-1（同）: `s << 0x3042` の loop が二次の時間（8 万回 13.96 秒） | 読む review | 全部（1 回ずつの命令数しか測っていない） | tests/rb `enc_loop` | baeeff4 |
 | enc-1（同）: 引数の `to_int` が受け手を縮めると `bytesplice`・`setbyte` が panic、`Regexp.new([1], 64)` が panic、`UTF-16` の断片のある `format`・`join` の誤った印、x の group の後の `#` を注釈と読む | 両方の review、検査 build、rubyharness | 総当たり | tests/rb `enc_review`・`enc_review2` | baeeff4 |
+| enc-1（同、再 review）: GB18030・EUC-TW の 4 byte の文字が「壊れた文字」の印（bit 31）と重なり、`ord` が例外、`slice!` に誤った印。`match?` と `start_with?(re)` が毎回全体を数える。`cargo test` の heap の試験が表に無い番号を使う | 印の再 review | 総当たり（4 byte の encoding を入れていない）、tests/rb `enc_loop`（正規表現の loop が無い） | tests/rb `enc_review2`・`enc_loop` | enc-1 の branch |

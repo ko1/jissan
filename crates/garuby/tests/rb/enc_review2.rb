@@ -62,3 +62,19 @@ t("StringIO 4") { b = "zz".b; [StringIO.new("").read(1, b), b] }
 def re(s, *o) = (Regexp.new(s, *o).source.b rescue $!.message.b)
 t("x") { [re('(?=(?-x)a #b) c', 2), re('(?=(?-x)a #b)', 2), re("(?=(?-x)a #b)\n(?=c)", 3), re('(?x: a # é)' + "\n )é"), re("(?<n>a # (\n)(?=b)(?-x)#(c", 2), re("[[:space:]#é]", 2), re("a#(\n(b)", 2), re("(?x-i:a #) \n)#(", 0)] }
 t("x match") { ["a #b c" =~ /(?=(?-x)a #b)a/x, "#" =~ /[[:space:]#é]/x, "a#b" =~ /[[:space:]a]\#b/x] }
+
+# GB18030 and EUC-TW: a character of 4 bytes takes all the 32 bits of a codepoint
+g, w = "\x81\x30\x81\x30".dup.force_encoding("GB18030"), "\x8E\xA2\xA1\xA1".dup.force_encoding("EUC-TW")
+[g, w].each do |c|
+  t("4 bytes") { [c.ord, c.codepoints, c.inspect.b, (c + "a").scan(/./), (c + "a").tr("a", "b"), (c * 2).squeeze, (" " + c + " ").strip, (c + " a").split, Regexp.escape(c), c.ord.chr(c.encoding), c.dump, (c + "a").sub(/./, "")] }
+  t("slice!") { s = c.dup; s.valid_encoding?; x = s.slice!(/./); GC.start; [x, s] }
+  t("another") { d = c.b.tap { |x| x.setbyte(0, c.getbyte(0) + 1) if c.encoding == g.encoding; x.setbyte(3, x.getbyte(3) + 1) }.force_encoding(c.encoding); [c =~ Regexp.new(d), d =~ Regexp.new(d), c =~ Regexp.new(c)] }
+end
+
+# match?(re, 0) and the ends of the String
+t("match? at") { [0, 1, 2, 3, -1, -2, -3].map { |i| ["éa".match?(/./, i), "éa".match?(//, i), "aé".match(/\z/, i)&.begin(0)] } }
+t("chomp of a newline") { [u16("a\r\n").chomp(u16("\n")), u16("a\r").chomp(u16("\n")), u16("a\r\nb\n").lines(chomp: true), u16("a\r\nb\n").lines(u16("\n"), chomp: true)] }
+require "strscan"
+t("scan of a broken text") { s = StringScanner.new("é\xFFa"); [s.getch, s.getch, (s.scan(/a/) rescue $!.class)] }
+t("count") { ["0".count("X-Y\xff"), "0".count("b-a")] }
+t("count 2") { "0".count("b-a\xff") }

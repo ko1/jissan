@@ -1500,6 +1500,7 @@ impl Drop for Heap {
 pub(super) fn check_string(a: usize) {
     use crate::enc::{CR_ASCII, CR_BROKEN, CR_UNKNOWN};
     let (t, n) = (Tag(rd(a + OFF_TAG)), rd::<Value>(a + INDEXED_LEN).as_len());
+    assert!(crate::enc::Enc::at(t.enc().index()).is_some(), "a String of the encoding {}", t.enc().index());
     let cr = t.cr();
     if cr != CR_UNKNOWN {
         let b: &[u8] = slice(rd(a + INDEXED_PTR), n);

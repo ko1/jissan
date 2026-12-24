@@ -74,8 +74,8 @@ String の header の 2 語目の下位 32 bit（`tag`。offset 8〜11）に全�
 - CRuby の誤りと見て合わせていないもの: 例外を出す `squeeze!` / `delete!` が書きかけを残す、`tr_s("^a", ..)` が非 ASCII に何もしない、UTF-16 の名前の NoMethodError の `message` が例外（cruby-oddities 65〜69）。
 - 番号で引く Symbol の表示: UTF-8 でない名前は、例外の文面で `"\xC3\xA9"` と出る（CRuby は byte のまま）。
 - 1 byte の Latin 系（ISO-8859-1・Windows-1252 など）の非 ASCII の文字に、大小の変換と `succ` が効かない（CRuby は `"\xE9"` を `"\xC9"` に）。
-- GB18030・EUC-TW の 4 byte の文字の番号は `RAW` の bit（1 << 31）と重なるので、`ord`・`scan`・`strip` などが「壊れた文字」と読む（段 2 で直す）。
-- UTF-16 / 32 の小さい差: 文字の大きさで割り切れない長さの String の `s[1, 3]`（nil / `""`）、Regexp、`Regexp.union`、`"%5s"` の幅、`encode` の誤りの中の「次の byte」、改行の飾りつきの変換で壊れた source。
+- Regexp の中の文字は `char` で持つ。GB18030 の 4 byte の文字は数が `char` に入り切らず、U+10000 より後のうち一部は 2 つが同じ文字に見える（docs/todo.md）。
+- UTF-16 / 32 の小さい差: 文字の大きさで割り切れない長さの String の `s[1, 3]`（nil / `""`）、Regexp、`Regexp.union`、`split(" ")` の UTF-16 の区切り、`"%5s"` の幅、`encode` の誤りの中の「次の byte」、改行の飾りつきの変換で壊れた source。
 - 例外の種類だけの差: `unpack` の壊れた書式、`encode(replace: 壊れた String)`、`File.exist?` の UTF-16 の名前。
 - 無いもの: `Encoding::Converter`、EUC-JP・Shift_JIS ほかの変換、`crypt`、UTF-8 でない名前（変数・メソッド）のある source、`-E` / `-K`。
 

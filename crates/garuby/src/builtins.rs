@@ -473,7 +473,7 @@ fn kernel(vm: &mut Vm) {
             Kind::Symbol(s) => s,
             _ => {
                 vm.str_arg(&a, 0)?;
-                vm.intern_string(vm.arg(&a, 0))?
+                vm.name_arg(&a, 0)?
             }
         };
         let all = a.argc == 2 && vm.arg(&a, 1).truthy();
@@ -4644,7 +4644,7 @@ fn case_conv(vm: &Vm, a: &Args, kind: u8) -> Result<Vec<u8>> {
     if st.is_broken() {
         return err(ClassId::ARGUMENT_ERROR, "input string invalid");
     }
-    let s: String = if e == Enc::UTF8 { std::str::from_utf8(st.b).map_err(|_| ()).or_else(|()| err(ClassId::ARGUMENT_ERROR, "input string invalid"))?.to_owned() } else { e.chars(st.b).filter_map(char::from_u32).collect() };
+    let s: String = if e == Enc::UTF8 { std::str::from_utf8(st.b).map_err(|_| ()).or_else(|()| err(ClassId::ARGUMENT_ERROR, "input string invalid"))?.to_owned() } else { e.chars(st.b).filter_map(|c| char::from_u32(c as u32)).collect() };
     let out: String = match kind {
         0 => s.to_uppercase(),
         1 => s.to_lowercase(),
@@ -4658,7 +4658,7 @@ fn case_conv(vm: &Vm, a: &Args, kind: u8) -> Result<Vec<u8>> {
         return Ok(out.into_bytes());
     }
     let mut b = Vec::new();
-    out.chars().for_each(|c| e.put(c as u32, &mut b));
+    out.chars().for_each(|c| e.put(c as u64, &mut b));
     Ok(b)
 }
 
@@ -4867,8 +4867,8 @@ pub fn string_inspect(s: Str, res: Enc) -> String {
                 _ if unicode => write!(out, "\\u{c:04X}").unwrap(),
                 _ => write!(out, "\\x{c:02X}").unwrap(),
             }
-        } else if e == res && e == Enc::UTF8 && crate::enc::uni::print(c) {
-            out.push(char::from_u32(c).unwrap_or('?'));
+        } else if e == res && e == Enc::UTF8 && crate::enc::uni::print(c as u32) {
+            out.push(char::from_u32(c as u32).unwrap_or('?'));
         } else {
             match (unicode, c) {
                 (true, 0..=0xffff) => write!(out, "\\u{c:04X}"),

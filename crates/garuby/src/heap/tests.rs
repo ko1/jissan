@@ -1274,7 +1274,7 @@ fn banner_and_stats_line() {
 fn string_tags() {
     for &b in BACKINGS {
         let mut m = Mini::new(cfg(b, 0));
-        let encs = [0u8, 1, 2, 60, 102, 255];
+        let encs = [0u8, 1, 2, 60, 101, 102];
         for (i, &e) in encs.iter().enumerate() {
             m.gc_point(Heap::string_bytes(LARGE_BYTES));
             let n = if i % 2 == 0 { i } else { LARGE_BYTES + i };

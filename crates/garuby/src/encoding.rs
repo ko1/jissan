@@ -202,7 +202,7 @@ fn convert(vm: &mut Vm, a: Args) -> Result {
             break;
         };
         let c = from.char_at(&s[i..]).expect("a character").0;
-        if !to_unicode(from, c).is_some_and(|u| from_unicode(to, u, &mut out)) {
+        if !to_unicode(from, c as u32).is_some_and(|u| from_unicode(to, u, &mut out)) {
             bad = s[i..i + n].to_vec();
             status = 3;
             i += n;
