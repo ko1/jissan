@@ -1,6 +1,6 @@
 # Mutex, ConditionVariable, Queue, SizedQueue (also Thread::*), made at the first reference (vm.rs lazy_const).
 # garuby has Fibers and no Threads (as monitor.rb): the owner is the current Fiber, and a wait that nothing can end raises.
-class ThreadError < StandardError; end unless defined?(ThreadError)
+class ThreadError < StandardError; end
 class ClosedQueueError < StopIteration; end
 
 class Thread; end

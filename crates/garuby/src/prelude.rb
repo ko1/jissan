@@ -528,9 +528,7 @@ module Process
   def self.pid = $$
 
   def self.clock_gettime(id, unit = :float_second)
-    unless id == CLOCK_MONOTONIC && unit == :float_second
-      raise NotImplementedError, "Process.clock_gettime(#{id.inspect}, #{unit.inspect}) is not implemented"
-    end
+    return Process.__clock_slow(id, unit) unless id == CLOCK_MONOTONIC && unit == :float_second
     __clock_monotonic
   end
 end

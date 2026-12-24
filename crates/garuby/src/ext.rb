@@ -1420,3 +1420,212 @@ class String
     replace(r)
   end
 end
+
+# ---- rails1d (2026-12-24): small core methods railsbench's libraries call
+
+class LoadError
+  # CRuby sets it where `require` raises; here it is read back from the message `cannot load such file -- NAME`.
+  def path
+    return @path if defined?(@path)
+    m = message
+    m.start_with?("cannot load such file -- ") ? m["cannot load such file -- ".size..] : nil
+  end
+end
+
+class Symbol
+  def empty? = to_s.empty?
+  def slice(*args) = to_s[*args]
+end
+
+class Array
+  def to_ary = self
+end
+
+class Hash
+  def to_hash = self
+
+  def compact!
+    n = size
+    reject! { |_, v| v.nil? }
+    n == size ? nil : self
+  end
+end
+
+class String
+  def tr!(from, to)
+    r = tr(from, to)
+    r == self ? nil : replace(r)
+  end
+
+  def delete!(*sets)
+    r = delete(*sets)
+    r == self ? nil : replace(r)
+  end
+
+  def count(*sets)
+    raise ArgumentError, "wrong number of arguments (given 0, expected 1+)" if sets.empty?
+    size - delete(*sets).size
+  end
+
+  DUMP_ESC = {"\n" => "\\n", "\t" => "\\t", "\r" => "\\r", "\e" => "\\e", "\f" => "\\f", "\v" => "\\v", "\b" => "\\b", "\a" => "\\a", "\"" => "\\\"", "\\" => "\\\\"}.freeze
+
+  def dump
+    out = +"\""
+    n = size
+    i = 0
+    while i < n
+      c = self[i]
+      i += 1
+      if (e = DUMP_ESC[c])
+        out << e
+      elsif c == "#"
+        nx = self[i]
+        out << ((nx == "{" || nx == "$" || nx == "@") ? "\\#" : "#")
+      else
+        cp = c.ord
+        if cp >= 0x20 && cp < 0x7f
+          out << c
+        elsif cp < 0x80
+          out << format("\\x%02X", cp)
+        elsif cp <= 0xFFFF
+          out << format("\\u%04X", cp)
+        else
+          out << format("\\u{%X}", cp)
+        end
+      end
+    end
+    out << "\""
+  end
+
+  def undump
+    raise RuntimeError, "invalid dumped string; not wrapped with '\"' nor '\"...\".force_encoding(\"...\")' form" unless size >= 2 && self[0] == "\"" && self[-1] == "\""
+    out = +""
+    body = self[1...-1]
+    i = 0
+    n = body.size
+    while i < n
+      c = body[i]
+      i += 1
+      if c != "\\"
+        out << c
+        next
+      end
+      e = body[i]
+      i += 1
+      case e
+      when "n" then out << "\n"
+      when "t" then out << "\t"
+      when "r" then out << "\r"
+      when "e" then out << "\e"
+      when "f" then out << "\f"
+      when "v" then out << "\v"
+      when "b" then out << "\b"
+      when "a" then out << "\a"
+      when "x"
+        out << body[i, 2].hex.chr
+        i += 2
+      when "u"
+        if body[i] == "{"
+          j = body.index("}", i)
+          body[i + 1...j].split.each { |h| out << h.hex.chr(Encoding::UTF_8) }
+          i = j + 1
+        else
+          out << body[i, 4].hex.chr(Encoding::UTF_8)
+          i += 4
+        end
+      else out << e
+      end
+    end
+    out
+  end
+end
+
+module Kernel
+  # Kernel.require, Kernel.load are public singleton methods (module_function); see require.rs.
+end
+
+class Thread
+  def self.each_caller_location
+    caller_locations(2).each { |l| yield l }
+    nil
+  end
+end
+
+class Fiber
+  # Fiber storage: a Hash on the fiber (@__storage); a new Fiber gets a copy of its parent's (`storage: true`), or its own (`storage: Hash`), or none (nil).
+  def self.[](key)
+    raise TypeError, "wrong argument type #{key.class} (expected Symbol)" unless key.is_a?(Symbol)
+    s = Fiber.current.instance_variable_get(:@__storage)
+    s && s[key]
+  end
+
+  def self.[]=(key, value)
+    raise TypeError, "wrong argument type #{key.class} (expected Symbol)" unless key.is_a?(Symbol)
+    f = Fiber.current
+    s = f.instance_variable_get(:@__storage)
+    s = f.instance_variable_set(:@__storage, {}) unless s
+    Fiber.__storage_new
+    if value.nil?
+      s.delete(key)
+    else
+      s[key] = value
+    end
+    value
+  end
+
+  # The first `Fiber[]=` makes new Fibers copy the storage (no cost for a program that never uses it).
+  def self.__storage_new
+    return if @__storage_new
+    @__storage_new = true
+    class << self
+      alias_method :__new_plain, :new
+      def new(storage: true, **kw, &blk)
+        parent = Fiber.current.instance_variable_get(:@__storage)
+        st = storage == true ? (parent && parent.dup) : storage
+        return __new_plain(**kw, &blk) unless st && !st.empty?
+        __new_plain(**kw) do |*args|
+          Fiber.current.instance_variable_set(:@__storage, st)
+          blk.call(*args)
+        end
+      end
+    end
+  end
+end
+
+class Regexp
+  def self.union(*pats)
+    pats = pats[0] if pats.size == 1 && pats[0].is_a?(Array)
+    return /(?!)/ if pats.empty?
+    if pats.size == 1
+      return pats[0] if pats[0].is_a?(Regexp)
+      return Regexp.new(Regexp.escape(pats[0].to_str))
+    end
+    Regexp.new(pats.map { |x| x.is_a?(Regexp) ? x.to_s : Regexp.escape(x.is_a?(Symbol) ? x.to_s : x.to_str) }.join("|"))
+  end
+
+  def self.timeout = @timeout
+
+  def self.timeout=(t)
+    unless t.nil?
+      t = t.to_f
+      raise ArgumentError, "invalid timeout: #{t}" if t <= 0
+    end
+    @timeout = t
+  end
+end
+
+module Process
+  def self.__clock_slow(id, unit)
+    ns = __clock_ns(id)
+    case unit
+    when :float_second then ns / 1_000_000_000.0
+    when :float_millisecond then ns / 1_000_000.0
+    when :float_microsecond then ns / 1000.0
+    when :second then ns / 1_000_000_000
+    when :millisecond then ns / 1_000_000
+    when :microsecond then ns / 1000
+    when :nanosecond then ns
+    else raise ArgumentError, "unexpected unit: #{unit}"
+    end
+  end
+end

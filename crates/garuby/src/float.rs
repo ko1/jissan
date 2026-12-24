@@ -364,6 +364,9 @@ pub fn define(vm: &mut Vm) {
         let v = vm.new_float(d);
         vm.classes[float.0 as usize].constants.insert(crate::insn::intern(name), v);
     }
+    for (name, n) in [("DIG", 15), ("MANT_DIG", 53), ("RADIX", 2), ("MAX_EXP", 1024), ("MIN_EXP", -1021), ("MAX_10_EXP", 308), ("MIN_10_EXP", -307)] {
+        vm.classes[float.0 as usize].constants.insert(crate::insn::intern(name), Value::fixnum(n).unwrap());
+    }
     vm.def(float, "+", 1,|vm, a| float_arith(vm, &a, "+"));
     vm.def(float, "-", 1, |vm, a| float_arith(vm, &a, "-"));
     vm.def(float, "*", 1, |vm, a| float_arith(vm, &a, "*"));
@@ -551,6 +554,29 @@ pub fn define(vm: &mut Vm) {
     vm.def_private(ClassId::KERNEL, "__clock_monotonic", 0, |vm, _| {
         let t = START.get().unwrap().elapsed().as_secs_f64();
         Ok(vm.new_float(t))
+    });
+
+    // __clock_ns(id): the clock in nanoseconds (Process::CLOCK_*; the CPU times come in ticks of 10 ms).
+    vm.def_private(ClassId::KERNEL, "__clock_ns", 1, |vm, a| {
+        let id = vm.arg(&a, 0);
+        let ns = if !id.is_fixnum() {
+            None
+        } else {
+            match id.as_fixnum() {
+                0 | 5 => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_nanos() as i64),
+                1 | 4 | 6 | 7 => Some(START.get().unwrap().elapsed().as_nanos() as i64),
+                2 | 3 => std::fs::read_to_string("/proc/self/stat").ok().and_then(|s| {
+                    let rest = s.rsplit_once(')')?.1;
+                    let f: Vec<&str> = rest.split_whitespace().collect();
+                    Some((f.get(11)?.parse::<i64>().ok()? + f.get(12)?.parse::<i64>().ok()?) * 10_000_000)
+                }),
+                _ => None,
+            }
+        };
+        match ns {
+            Some(n) => Ok(Value::fixnum(n).unwrap()),
+            None => crate::io::errno_error(vm, 22, None, Some(b"clock_gettime")),
+        }
     });
 
     vm.def_private(ClassId::KERNEL, "__float_bits", 2, |vm, a| {

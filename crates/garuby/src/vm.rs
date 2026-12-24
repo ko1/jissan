@@ -1794,7 +1794,7 @@ impl<'p> Vm<'p> {
                 return Some(Ok(()));
             }
             "SystemExit" | "SignalException" | "Interrupt" | "Signal" if !self.ext_loaded => return Some(self.load_ext(top)),
-            "Mutex" | "ConditionVariable" | "Queue" | "SizedQueue" | "ClosedQueueError" => ("<internal:sync>", include_bytes!("sync.rb")),
+            "Mutex" | "ConditionVariable" | "Queue" | "SizedQueue" | "ClosedQueueError" | "ThreadError" => ("<internal:sync>", include_bytes!("sync.rb")),
             _ => return None,
         };
         if self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&intern("Mutex")) {
@@ -1807,6 +1807,15 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     pub(crate) fn lazy_file_const(&mut self, c: ClassId, name: Sym, top: usize) -> Result<Option<Value>> {
+        if self.class_name(c) == "Process" && name.name().starts_with("CLOCK_") {
+            // The others of Process::CLOCK_* (CLOCK_MONOTONIC is the prelude's, for its own use).
+            let list = [("CLOCK_REALTIME", 0), ("CLOCK_PROCESS_CPUTIME_ID", 2), ("CLOCK_THREAD_CPUTIME_ID", 3), ("CLOCK_MONOTONIC_RAW", 4), ("CLOCK_REALTIME_COARSE", 5), ("CLOCK_MONOTONIC_COARSE", 6), ("CLOCK_BOOTTIME", 7)];
+            for (n, v) in list {
+                self.classes[c.0 as usize].constants.insert(intern(n), Value::fixnum(v).unwrap());
+            }
+            self.consts_changed(None, false);
+            return Ok(self.const_from(c, name));
+        }
         if self.class_name(c) == "Errno" {
             let n = name.name();
             return Ok(crate::builtins::errno_class_named(self, &n).map(Value::class));
@@ -1872,6 +1881,7 @@ impl<'p> Vm<'p> {
         match self.class_name(c) {
             _ if c == ClassId::OBJECT => self.lazy_pending(name),
             "Thread" => matches!(name.name().as_str(), "Mutex" | "ConditionVariable" | "Queue" | "SizedQueue") && self.lazy_pending(name),
+            "Process" => name.name().starts_with("CLOCK_") && name.name() != "CLOCK_MONOTONIC" && !self.classes[c.0 as usize].constants.contains_key(&name),
             "IO" if IO_RB_CONSTS.contains(&name.name().as_str()) => !crate::stdio::io_rb_loaded(self),
             "File" | "IO" => !self.file_const_loaded && FILE_CONSTS.contains(&name.name().as_str()) && !(self.class_name(c) == "IO" && name.name() == "Constants"),
             _ => false,
@@ -1886,7 +1896,7 @@ impl<'p> Vm<'p> {
         match name.name().as_str() {
             "Math" | "ObjectSpace" | "RbConfig" | "TOPLEVEL_BINDING" => !made(name),
             "SystemExit" | "SignalException" | "Interrupt" | "Signal" => !self.ext_loaded,
-            "Mutex" | "ConditionVariable" | "Queue" | "SizedQueue" | "ClosedQueueError" => !made(intern("Mutex")),
+            "Mutex" | "ConditionVariable" | "Queue" | "SizedQueue" | "ClosedQueueError" | "ThreadError" => !made(intern("Mutex")),
             _ => false,
         }
     }
@@ -2320,7 +2330,7 @@ impl<'p> Vm<'p> {
             return true;
         }
         // `  def name` or `  alias name old`
-        include_str!("ext.rb").lines().any(|l| l.strip_prefix("  def ").or_else(|| l.strip_prefix("  alias ")).is_some_and(|r| r.strip_prefix(name.as_str()).is_some_and(|t| t.is_empty() || t.starts_with(['(', ' ']))))
+        include_str!("ext.rb").lines().any(|l| l.strip_prefix("  def ").or_else(|| l.strip_prefix("  alias ")).map(|r| r.strip_prefix("self.").unwrap_or(r)).is_some_and(|r| r.strip_prefix(name.as_str()).is_some_and(|t| t.is_empty() || t.starts_with(['(', ' ']))))
     }
 
     /// A method still a stub of late.rb or pack.rb is made real before the program copies, hides, removes or reflects on it

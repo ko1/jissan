@@ -67,6 +67,11 @@ pub fn define(vm: &mut Vm) {
         load_file(vm, &path, a.top())?;
         Ok(Value::TRUE)
     });
+    // Kernel.require and the others are public singleton methods too (module_function), as CRuby's.
+    for n in ["require", "require_relative", "load"] {
+        let m = vm.lookup(kernel, intern(n)).expect("a Kernel method");
+        vm.module_function(kernel, intern(n), m, 0).expect("no hook at boot");
+    }
     vm.def_private(kernel, "__dir__", 0, |vm, _| match vm.caller_file().map(|f| vm.files[f as usize].clone()) {
         Some(f) if f == "-e" => Ok(vm.new_string(b".".to_vec())),
         Some(f) if !f.starts_with('<') => {

@@ -344,10 +344,37 @@ class Time
         colons += 1
         i += 1
       end
+      flags = +""
+      while fmt[i] && "-0^#_".include?(fmt[i]) && i + 1 < fmt.size
+        flags << fmt[i]
+        i += 1
+      end
+      width = nil
+      while fmt[i] && fmt[i] >= "0" && fmt[i] <= "9" && i + 1 < fmt.size
+        width = (width || 0) * 10 + fmt[i].ord - 48
+        i += 1
+      end
       f = fmt[i]
       i += 1
       if colons > 0 && f != "z"
         out << "%" << fmt[start, i - start]
+        next
+      end
+      if (f == "N" || f == "L") && !width.nil?
+        d = @nsec.to_s.rjust(9, "0")
+        out << (width <= 9 ? d[0, width] : d.ljust(width, "0"))
+        next
+      end
+      if !width.nil? || !flags.empty?
+        v = strftime("%" + f)
+        v = v.upcase if flags.include?("^")
+        if flags.include?("-")
+          v = v.sub(/\A[0 ]+(?=.)/, "")
+        elsif width && v.size < width
+          numeric = "YCymdeHMSjuwIlkL".include?(f) && !flags.include?("_")
+          v = v.rjust(width, (numeric && !flags.include?("_")) || flags.include?("0") ? "0" : " ")
+        end
+        out << v
         next
       end
       out << case f
