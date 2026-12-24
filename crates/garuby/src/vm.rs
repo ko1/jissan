@@ -1803,36 +1803,67 @@ impl<'p> Vm<'p> {
         Ok(self.const_from(c, name))
     }
 
-    /// A constant made at its first reference, else the error `e`: `TOPLEVEL_BINDING` (the Binding
-    /// class is not made at boot, docs/eval.md 8 E4), Time, Dir, Random.
+    /// A constant made at its first reference, else `const_missing` with the error `e`.
     #[cold]
     #[inline(never)]
     fn lazy_const(&mut self, c: ClassId, name: Sym, e: Box<RubyError>, top: usize) -> Result {
-        if self.lazy_names(name) {
-            return self.classes[ClassId::OBJECT.0 as usize].constants.get(&name).copied().ok_or(e);
-        }
-        if name.name() == "ObjectSpace" && !self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&name) {
-            crate::require::load_source(self, "<internal:objspace>", include_bytes!("objspace.rb"), top)?;
-            return self.classes[ClassId::OBJECT.0 as usize].constants.get(&name).copied().ok_or(e);
-        }
         if let Some(v) = self.lazy_file_const(c, name, top)? {
             return Ok(v);
         }
-        // CRuby has RbConfig at boot (rubygems loads it); here the first reference requires it.
-        if name.name() == "RbConfig" && !self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&name) {
-            crate::require::require(self, "rbconfig", None, top)?;
+        if self.lazy_object_const(name, top)? {
             return self.classes[ClassId::OBJECT.0 as usize].constants.get(&name).copied().ok_or(e);
         }
-        if let Some(r) = self.lazy_lib_const(name, top) {
-            return r.and_then(|()| self.classes[ClassId::OBJECT.0 as usize].constants.get(&name).copied().ok_or(e));
+        self.const_missing(c, name, e, top)
+    }
+
+    /// Makes the constant `name` of Object if it is one made at its first reference and not made
+    /// yet (`lazy_pending`): `TOPLEVEL_BINDING` (the Binding class is not made at boot,
+    /// docs/eval.md 8 E4), Time, Dir, Random, Math, Mutex, ...
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn lazy_object_const(&mut self, name: Sym, top: usize) -> Result<bool> {
+        if self.lazy_names(name) {
+            return Ok(true);
         }
-        if name.name() != "TOPLEVEL_BINDING" {
-            return self.const_missing(c, name, e, top);
+        if !self.lazy_pending(name) {
+            return Ok(false);
         }
-        let v = crate::binding::toplevel(self);
-        self.classes[ClassId::OBJECT.0 as usize].constants.insert(name, v);
-        self.consts_changed(Some(name), false);
-        Ok(v)
+        match name.name().as_str() {
+            "ObjectSpace" => crate::require::load_source(self, "<internal:objspace>", include_bytes!("objspace.rb"), top).map(|_| ())?,
+            // CRuby has RbConfig at boot (rubygems loads it); here the first reference requires it.
+            "RbConfig" => crate::require::require(self, "rbconfig", None, top).map(|_| ())?,
+            "TOPLEVEL_BINDING" => {
+                let v = crate::binding::toplevel(self);
+                self.classes[ClassId::OBJECT.0 as usize].constants.insert(name, v);
+                self.consts_changed(Some(name), false);
+            }
+            _ => self.lazy_lib_const(name, top).unwrap_or(Ok(()))?,
+        }
+        Ok(true)
+    }
+
+    /// `c::name` is a constant that its first reference makes: Object's, Thread's (sync.rb) and File's / IO's.
+    #[cold]
+    fn lazy_pending_in(&self, c: ClassId, name: Sym) -> bool {
+        match self.class_name(c) {
+            _ if c == ClassId::OBJECT => self.lazy_pending(name),
+            "Thread" => matches!(name.name().as_str(), "Mutex" | "ConditionVariable" | "Queue" | "SizedQueue") && self.lazy_pending(name),
+            "File" | "IO" => !self.file_const_loaded && FILE_CONSTS.contains(&name.name().as_str()) && !(self.class_name(c) == "IO" && name.name() == "Constants"),
+            _ => false,
+        }
+    }
+
+    /// Object's constant `name` is one that its first reference makes, and that is still to come
+    /// (`defined?` and `const_defined?` are true of it).
+    #[cold]
+    pub(crate) fn lazy_pending(&self, name: Sym) -> bool {
+        let made = |n: Sym| self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&n);
+        match name.name().as_str() {
+            "Math" | "ObjectSpace" | "RbConfig" | "TOPLEVEL_BINDING" => !made(name),
+            "SystemExit" | "SignalException" | "Interrupt" | "Signal" => !self.ext_loaded,
+            "Mutex" | "ConditionVariable" | "Queue" | "SizedQueue" | "ClosedQueueError" => !made(intern("Mutex")),
+            _ => false,
+        }
     }
 
     /// As CRuby's rb_const_missing: a `const_missing` the program defined gets the name, else `e`.
@@ -2802,8 +2833,9 @@ impl<'p> Vm<'p> {
                 // An alias of a match variable is defined even without a match (CRuby).
                 self.globals.contains_key(&e) || PREDEFINED_GLOBALS.contains(&e.name().as_str()) || (e != name && matches!(e.name().as_bytes(), [b'$', b'&' | b'`' | b'\'' | b'+' | b'1'..=b'9']))
             }
-            DefinedType::Const => self.lookup_const(fr.cref, name).is_ok() || name.name() == "TOPLEVEL_BINDING" || (!self.math.made() && name.name() == "Math") || self.lazy_names(name),
+            DefinedType::Const => self.lookup_const(fr.cref, name).is_ok() || self.lazy_pending(name) || self.lazy_names(name),
             DefinedType::ConstFrom => match recv.kind() {
+                Kind::Class(c) if self.lazy_pending_in(c, name) => true,
                 Kind::Class(ClassId::OBJECT) if self.lazy_names(name) => self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&name),
                 Kind::Class(c) => {
                     // (without Object's own, but with what is mixed into it)
@@ -5258,8 +5290,8 @@ impl<'p> Vm<'p> {
             }
             Op::GetConstant(d, name, ic) => {
                 // The warning calls into Ruby: read the constant after it (the value may move).
-                if self.any_deprecated_consts {
-                    self.lookup_const(self.cur().cref, name)?;
+                // (a name not made yet, `lazy_const` below, warns of nothing)
+                if self.any_deprecated_consts && self.lookup_const(self.cur().cref, name).is_ok() {
                     self.warn_deprecated_const(self.lexical_const_owner(self.cur().cref, name), name, true, top)?;
                 }
                 match self.lookup_const(self.cur().cref, name) {

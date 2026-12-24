@@ -1,0 +1,33 @@
+true
+"constant"
+"constant"
+"constant"
+"constant"
+"constant"
+"constant"
+nil
+"constant"
+Math
+ObjectSpace
+Thread::Queue
+true
+Time
+Thread::ConditionVariable
+Random
+SignalException
+0
+"/dev/null"
+2
+Rational
+Complex
+Dir
+#<Encoding:UTF-8>
+"uninitialized constant NoSuchOne"
+"uninitialized constant Dep::Mutex"
+"uninitialized constant Comparable::Mutex"
+Binding
+SignalException
+1
+[:missing, :NoSuchTwo]
+Thread::SizedQueue
+[:missing, :NoSuchThree]

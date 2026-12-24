@@ -2663,7 +2663,7 @@ fn module_const_defined(vm: &mut Vm) {
             if !const_name_ok(&n) {
                 return wrong(&n);
             }
-            return Ok(Value::bool(const_lookup(vm, c, s, inherit, true).is_some()));
+            return Ok(Value::bool(const_lookup(vm, c, s, inherit, true).is_some() || lazy_const_in(vm, c, s, inherit, true, a.top())?.is_some()));
         }
         let path = vm.str_arg(&a, 0)?;
         if path.is_empty() {
@@ -2688,7 +2688,13 @@ fn module_const_defined(vm: &mut Vm) {
                 return wrong(&path);
             }
             let Kind::Class(k) = m.kind() else { unreachable!() };
-            let Some(v) = const_lookup(vm, k, intern(part), inherit, first) else { return Ok(Value::FALSE) };
+            let v = match const_lookup(vm, k, intern(part), inherit, first) {
+                Some(v) => v,
+                None => match lazy_const_in(vm, k, intern(part), inherit, first, a.top())? {
+                    Some(v) => v,
+                    None => return Ok(Value::FALSE),
+                },
+            };
             let Some(t) = tail else { return Ok(Value::TRUE) };
             if !matches!(v.kind(), Kind::Class(_)) {
                 return err(ClassId::TYPE_ERROR, format!("{path} does not refer to class/module"));
@@ -4229,8 +4235,21 @@ fn const_get_or_missing(vm: &mut Vm, c: ClassId, name: &str, inherit: bool, firs
             let v = vm.pop_root();
             w.map(|()| v)
         }
-        Err(e) => vm.const_missing(c, intern(name), e, top),
+        Err(e) => match lazy_const_in(vm, c, intern(name), inherit, first, top)? {
+            Some(v) => Ok(v),
+            None => vm.const_missing(c, intern(name), e, top),
+        },
     }
+}
+
+/// `const_lookup` of a name that is not there: a constant made at its first reference (vm.rs `lazy_object_const`).
+#[cold]
+fn lazy_const_in(vm: &mut Vm, c: ClassId, name: Sym, inherit: bool, first: bool, top: usize) -> Result<Option<Value>> {
+    if let Some(v) = vm.lazy_file_const(c, name, top)? {
+        return Ok(Some(v));
+    }
+    let made = (c == ClassId::OBJECT || inherit && first || vm.class_name(c) == "Thread") && vm.lazy_object_const(name, top)?;
+    Ok(if made { const_lookup(vm, c, name, inherit, first) } else { None })
 }
 
 fn const_get_in(vm: &Vm, c: ClassId, name: &str, inherit: bool, first: bool) -> Result {
