@@ -793,6 +793,9 @@ pub struct Vm<'p> {
     ext_loaded: bool,
     /// late.rb is loaded: a stub kept by an alias (lazy.rb `SUPER_METHODS`) does not load it again.
     pub(crate) late_loaded: bool,
+    pub(crate) pack_loaded: bool,
+    pub(crate) lazy_loaded: bool,
+    pub(crate) enumx_loaded: bool,
     /// Methods the program defined (after the prelude): an `<internal:...>` source loaded later must not replace them.
     user_defs: crate::insn::FxMap<(ClassId, Sym), ()>,
     /// Nesting depth of `<internal:...>` loads (require.rs `load_source`).
@@ -875,6 +878,9 @@ impl<'p> Vm<'p> {
             lazy_made: false,
             ext_loaded: false,
             late_loaded: false,
+            pack_loaded: false,
+            lazy_loaded: false,
+            enumx_loaded: false,
             user_defs: Default::default(),
             internal_load: 0,
             track_defs: false,
@@ -2308,6 +2314,29 @@ impl<'p> Vm<'p> {
         include_str!("ext.rb").lines().any(|l| l.strip_prefix("  def ").or_else(|| l.strip_prefix("  alias ")).is_some_and(|r| r.strip_prefix(name.as_str()).is_some_and(|t| t.is_empty() || t.starts_with(['(', ' ']))))
     }
 
+    /// A method still a stub of late.rb or pack.rb is made real before the program copies, hides, removes or reflects on it
+    /// (`alias`, `instance_method`, `private`, `remove_method`...): the stub's name and owner would show.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn load_late_for(&mut self, mid: Sym, top: usize) -> Result<()> {
+        if !self.late_loaded && matches!(mid.name().as_str(), "collect_concat" | "cycle" | "zip" | "sum" | "__enum_sum" | "with_object" | "each_with_index" | "values_at" | "product" | "at_exit" | "nonzero?" | "to_int" | "`" | "clone" | "__round_kw" | "__step_generic") {
+            crate::structs::load_late(self, top)?;
+        }
+        if !self.pack_loaded && matches!(mid.name().as_str(), "unpack" | "unpack1") {
+            crate::structs::load_pack(self, top)?;
+        }
+        if !self.lazy_loaded && mid.name() == "lazy" {
+            crate::structs::load_lazy(self, top)?;
+        }
+        if !self.enumx_loaded && matches!(mid.name().as_str(), "chain" | "next_values" | "peek_values" | "feed" | "next" | "peek" | "rewind" | "initialize_copy" | "produce" | "step" | "__nstep" | "__aseq" | "__each_args") {
+            crate::structs::load_enumx(self, top)?;
+        }
+        if mid.name() == "to_set" {
+            crate::structs::load_set(self, top)?;
+        }
+        Ok(())
+    }
+
     /// `respond_to?` / `method_defined?` of a name only ext.rb defines: loads it (a GC point), so the answer is true.
     #[cold]
     #[inline(never)]
@@ -2494,6 +2523,10 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     pub(crate) fn set_visibility(&mut self, c: ClassId, mid: Sym, vis: Visibility, top: usize) -> Result<()> {
         let is_module = self.classes[c.0 as usize].is_module;
+        self.load_late_for(mid, top)?;
+        if self.lookup_entry(c, mid).is_none() && (!is_module || self.lookup_entry(ClassId::OBJECT, mid).is_none()) {
+            self.load_ext_for(mid, top)?;
+        }
         let Some((_, old, _)) = self.lookup_entry(c, mid).or_else(|| if is_module { self.lookup_entry(ClassId::OBJECT, mid) } else { None }) else {
             let what = if is_module { "module" } else { "class" };
             return err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), self.class_name(c)));
@@ -2674,6 +2707,7 @@ impl<'p> Vm<'p> {
     pub(crate) fn alias_method(&mut self, c: ClassId, new: Sym, old: Sym, top: usize) -> Result<()> {
         self.check_class_frozen(c)?;
         let is_module = self.classes[c.0 as usize].is_module;
+        self.load_late_for(old, top)?;
         // (a method only ext.rb defines: loaded now)
         if self.lookup_entry(c, old).is_none() && (!is_module || self.lookup_entry(ClassId::OBJECT, old).is_none()) {
             self.load_ext_for(old, top)?;
@@ -2691,6 +2725,7 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     pub(crate) fn undef_method(&mut self, c: ClassId, mid: Sym, top: usize) -> Result<()> {
         self.check_class_frozen(c)?;
+        self.load_late_for(mid, top)?;
         if self.lookup(c, mid).is_none() {
             self.load_ext_for(mid, top)?;
         }
@@ -3915,7 +3950,7 @@ impl<'p> Vm<'p> {
         if let Some(name) = br.sym {
             let Some((&recv, rest)) = args.split_first() else { return err(ClassId::ARGUMENT_ERROR, "no receiver given") };
             let rest = rest.to_vec();
-            return self.send(recv, name, &rest, top).map(Some);
+            return self.send_kw(recv, name, &rest, NO_BLOCK, kw, top).map(Some);
         }
         let code = self.code(br.func);
         if code.block_args_slow {

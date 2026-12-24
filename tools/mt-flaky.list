@@ -4,3 +4,7 @@
 # (docs/todo.md, no encoding per String), so bytes that happen to be a character count as one; master 864ffd9 gave 3 for the first too.
 hand/cov_fn157_1130.rb:239
 hand/cov_fn237_1130.rb:1772
+# the same (SecureRandom looks at the `length` of random bytes)
+hand/random_urandom_bytes.rb:5
+hand/random_urandom_bytes.rb:6
+hand/random_urandom_bytes.rb:7

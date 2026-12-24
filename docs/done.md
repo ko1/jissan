@@ -2,6 +2,14 @@
 
 `docs/todo.md` の整理で、済みの項目をここへ移す（文面は変えない。元の節見出しの下に、新しい順）。
 
+## 2026-12-24 sem-4（Array の集合演算の eql?、遅延読み込みの method、小さい直し、照合先 CRuby master）
+
+- [x] `[P1][S]` 要旨: `Array#&`・`|`・`-` が、Bignum・Hash・Rational・自前の `eql?` / `hash` を持つ object を等しいと見ない（sem-3 12-24、前からの誤り）。`[2**70] & [2**70]` が actual `[]` / expected `[1180591620717411303424]`、`[1r] | [1r]` が actual 2 個 / expected 1 個。array.rs の `eql` が呼び出しをしないため。`uniq`・`intersect?` は正しい。次: 単純でない要素があれば Hash の道（`Vm::hash_set`）へ。 直し: sem-4（`set_op`、小さい配列は線形に `key_eql`、大きい配列は Hash。`[nan].count(nan)` と `include?` も identity を先に）。tests/rb `array_setops_eql_1224`、t/hand `garuby_array_setops_eql_1224`。
+- [x] `[P2][S]` 要旨: `&:sym` で渡したブロックがキーワードを位置引数で渡す（確認 12-24）。`yield("ab", k: 1)` を `&:foo` で受けると actual ArgumentError・expected `["ab", {k: 1}]`（旧 L323）。 直し: sem-4（`enter_block` が `send_kw` でキーワードを渡す）。tests/rb `symproc_kw_rational_div_1224`。
+- [x] `[P2][S]` 要旨: Rational の 0.0 での `%`・`div`・`divmod`・`remainder` が actual FloatDomainError・expected ZeroDivisionError（確認 12-24）。 直し: sem-4（`Rational#div` が 0 を見る）。tests/rb `symproc_kw_rational_div_1224`。
+- [x] `[P3][S]` 要旨: `a.map! { a.clear; 9 }` が書き戻さない（actual `[]`・expected `[9]`）、`-` / `|` が再定義した `eql?` を呼ばない（確認 12-24）。 直し: sem-4。
+- [x] `[P1][S]` 要旨: 遅延読み込みの method（late.rb・pack.rb・set.rb・lazy.rb・enumx.rb の stub）を alias して上書きすると無限再帰、prepend が 1 回目だけ 2 度、`private :insert` が NameError、`instance_method(:nonzero?).owner` が Integer（sem-4 12-24）。 直し: stub は owner の表の method を直接呼ぶ。alias・instance_method・method・private・public・remove_method・undef の前に読む（`load_late_for`）。tests/rb `lazy_stub_alias_1224`・`lazy_stub_prepend_1224`。
+
 ## 2026-12-24 sem-3（ruby/spec・btest・review で見つかった誤り、照合先 CRuby master）
 
 - [x] `[P1][S]` 要旨: クラスで `deprecate_constant` を 1 度呼ぶと、その後に初めて使う `Math` が見つからない（確認 12-24、ruby/spec の core/math で見つけた）。`class A; X = 1; deprecate_constant :X; end; p Math` #=> `uninitialized constant Math (NameError)` (expected: `Math`)。原因: 廃止の警告のために先に定数を引き、無ければそこで NameError にしていた（遅延の道まで来ない）。遅延の定数 40 通り × 参照の仕方 8 通りを CRuby と比べ、`const_get(:Mutex)`・`const_defined?(:Mutex)`・`defined?(Queue)`・`IO::RDONLY` も直した（tests/rb/lazy_consts_deprecated.rb）。再現は rubyharness `t/hand/garuby_constants_after_deprecate_1224.rb`。
