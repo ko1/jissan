@@ -110,7 +110,7 @@ is listed below.
   singleton classes, `at_exit` / `END`, backtraces as CRuby prints them
 * Integer (with Bignum), Float, Rational, Complex, `Math`, String, Symbol, Array, Hash, Range,
   Set, Struct, Data, Comparable, Enumerable, Enumerator (external and lazy), Fiber, Random,
-  Time (part), File and Dir (part), backquotes, `pack` / `unpack`
+  Time (part), IO (files, pipes, `popen`, `select`, non-blocking reads: docs/io.md), File and Dir (`File::Stat`, `FileTest`, `Dir.glob`, `fnmatch`), backquotes, `pack` / `unpack`
 * `require` of files, and pure-Ruby parts of the standard library (`stringio`, `tmpdir`,
   `optparse`, ...)
 * [Optcarrot](https://github.com/mame/optcarrot) unmodified (checksum 59662)

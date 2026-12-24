@@ -37,5 +37,5 @@ loads `io.rb` (`stdio::load_full`), which also defines the primitives (`__io_*`)
 
 * Encodings: a String read is UTF-8 (`read(n)` too: the bytes are kept, enc-1 gives them a binary encoding later).
 * `IO.select` takes everything as ready; `read_nonblock` blocks; `reopen` takes a path only; no `fcntl`, `mkfifo`, `chown`.
-* A wait for input does not look at interrupts yet (int-1, docs/interrupts.md "waiting builtins"): `fill` retries `EINTR`.
+* Waits follow docs/interrupts.md "waiting builtins": `IoData::fill` waits by `signal_os::wait_fd` (`ppoll`) and gives back `Interrupted` when `interrupt::came()`; the prims (`intr!` in io.rs) serve the handlers by `check_ints_at` and read again (the IO is read from the arguments again: a handler allocates).  `__io_ready` (select, wait_*, the `*_nonblock` probes), `flock` (try in 1 ms slices), `system` and the close of a `popen` (`try_wait` in 1 ms slices; a handler that raises leaves the child to `Vm::children`) the same.  `IO.select` polls in 5 ms slices with `sleep`.  A partial `read(n)` keeps what it has in the read buffer when a handler raises.
 * `$?` of a `popen` child is set at `close` only if `Process::Status` is loaded (it is after the first backtick or `system`).

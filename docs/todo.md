@@ -10,8 +10,10 @@
 
 ## いまの作業と次
 
+- [ ] `[P1][M]` 要旨: rails-1d の残り（IO）。`read(n)`・`rb`・`binread`・`String#b` の非 ASCII・`IO#external_encoding` は enc-1 待ち（いまは byte をそのまま持つだけ。`"\xff".b` が NotImplementedError で止まる program がある: w86f_io_args_modes_1222）。`IO.popen` / `spawn` の redirect option（`err: [:child, :out]`・fd の写し）、`Process.spawn`・`Process.wait` は無い（process_compat_1018、cov_pstat176_1130）。`reopen(IO)`、`$?` を popen の close で入れる、`$_` を `gets` で入れる、`IO.read(open_args:)`、書き込みの buffer と終了時の flush（いまは file への write は直書き、STDOUT は `vm.out`）、`IO#dup` した STDOUT との書き順。
+- [ ] `[P2][S]` 要旨: rails-1d で見つけた小さい違い。`Kernel.puts` / `Kernel.raise` / `Kernel.format` ほかが private のまま（`Kernel.puts 1` #=> NoMethodError (expected: 1 を出力)。`require`・`load` だけ module_function）。`Dir#scan`（cov_kw50_1129）、`File.singleton_methods` と `IO.singleton_methods` の差（t48_audit_1220 の `fsm_io`）、`Fiber#blocking?`、`Thread#name=`・`thread_variable_set`、`GC.stat`、`ObjectSpace.define_finalizer`、`ThreadGroup`、`Random::Base`、`Pathname` の C の部分（`Pathname.new` が ArgumentError）、`File.new(...) { }` の warning、`File.birthtime`（Linux の statx）。
+
 - [ ] `[P1][M]` 要旨: rails 束 1A〜C（docs/rails-plan.md）。`autoload`・`const_added`、`append_features` ほかの hook、`class K < Module` の `new`、`ruby2_keywords`。brief と再現は trials `2026-12-24-garuby-rails-gap` の `briefs/bundle-1-module-hooks.md`・`repro/core1.rb`。ref-1 の merge の後。下の `ruby2_keywords`・「無い機能」の項と同じもの。
-- [ ] `[P1][M]` 要旨: rails 束 1D。`File.open`・`Dir.glob`・IO の object、`IOError` ほかの定数 46 個、小さい method。同 `repro/file1.rb`。rails-1d が作業中。
 - [ ] `[P1][M]` 要旨: rails 束 2、encoding の残り（enc-1 の後）。byte 単位の `read(n)` と `unpack`、UTF-16LE / BE、`encode(xml: :attr)`、`Random.urandom` の長さ。確かめ: tzinfo の全時間帯が読める。
 - [ ] `[P1][L]` 要旨: rails 束 3、正規表現の本物。railsbench の 1,078 個のうち 63 個がコンパイルできず、step の上限にも当たる（エラー表示の道で 1 回）。同 `tables/regexps.txt`・`tools/check_regexps.rb`。下の「本物の Regexp をいつ作るか」の答えにあたる。
 - [ ] `[P1][L]` 要旨: rails 束 4、CRuby の C API の互換層（user 2026-12-24「B いきましょう　koruby と同じ感じでいいかな」、docs/rails-plan.md「C 拡張」）。段 1: 仕組みと racc・json（cext-1 が作業中。strscan は Onigmo の構造体を使うので選ばない）。段 2: sqlite3・bigdecimal・digest・psych・date・openssl・escape。段 3: nokogiri・etc・zlib・io/console・socket。要る関数の数は trials の `tables/capi-cumulative.tsv`。
@@ -177,7 +179,6 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 
 ### IO・プロセス・時刻・ライブラリ
 
-- [ ] `[P2][L]` 要旨: IO の中核が無い（確認 12-24）: `File.open` / `foreach` / `size`・`File.read` の長さ、`IO.pipe` / `popen` / `read`、`$stdin`・`STDIN`（nil / NameError）、`Kernel#gets` / `readlines`、`tty?`・`reopen`、`Dir.glob`。why.rb で計 100 本超。方針（File のメソッドは増やさない）を変えるかを先に決める（下の「後で決めること」）（旧 L6・L11・L121・L127）。
 - [ ] `[P2][M]` 要旨: プロセスと signal（確認 12-24）: `system`・`spawn`・`fork`・`Process.wait` / `kill` / `ppid`・`trap` が無い。`GC.stat` / `count` / `disable`、`ObjectSpace.each_object` / `count_objects`、`WeakKeyMap` も無い（旧 L438）。
 - [ ] `[P2][S]` 要旨: `Kernel#pp` が `require "pp"` の前に無い（確認 12-24）。CRuby は最初の呼び出しで読む。ext.rb の仕組みで足す。
 - [ ] `[P2][S]` 要旨: 読めない標準ライブラリ（確認 12-24）: `singleton` は `undef_method :extend_object` で止まる（局所の直し）。`timeout` は `Thread.handle_interrupt`、`MonitorMixin` は `extend` で初期化されず nil。C 拡張（date・json・zlib・digest・socket・etc・psych）は rails 束 4、ripper・objspace は対象外。`logger`・`csv`・`ostruct`・`benchmark`・`tsort` は bundled gem で、gem の道が無い（旧 L139・L261）。
@@ -230,7 +231,6 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 
 - [ ] `[P2][M]` 要旨: rooting を静的に検査する lint（MIR の hazard analysis）を作るか。A: 作る（別 crate 約 1,000 行、nightly と `rustc-dev` の導入が要る、実行時の変更 0）。B: 動的な検査だけで行く（いまの STRESS_CALLS と fresh-ranges）。C: `Value<'gc>` に作り直す（642 関数の署名）。おすすめは A（docs/gc.md「Preventing it by construction」）。user の返事待ちで、その間は B（旧 L517）。
 - [ ] `[P2][L]` 要旨: 本物の Regexp をいつ作るか。ASTrust を待つ（user 2026-11-27）と決めた後で、runtime は自前で持つ（user 2026-12-09「じゃあ 1 で。」）になった。erb・uri・shellwords が止まる。返事が無い間は間に合わせに最小限を足す（旧 L136・L372）。
-- [ ] `[P2][M]` 要旨: File / IO のメソッドを増やすか。いまは増やさない方針。`File.open`・`IO.pipe`・`popen` で why.rb の 100 本超が止まる（旧 L11・L278）。
 - [ ] `[P3][L]` 要旨: Thread を入れるか。Fiber の上に、同時に 1 本だけ動く形。中断の検査は入った（docs/interrupts.md 6 に、足すもの）。user と 2026-12-24 に話した時点では、優先度は低い。
 - [ ] `[P3][S]` 要旨: eval の問い 4 つ（docs/eval.md 7 章）は既定で作った。変えるなら `PROC_BINDING_ALL_LOCALS` / `TOPLEVEL_BINDING_ALWAYS`、違う文字列の eval のコードの漏れ（問い 4 の (a)）（旧 L18・L25 (7)）。
 - [ ] `[P3][S]` 要旨: `Did you mean?` と error_highlight を出すか。いまは出さず、テストの期待値は `--disable-error_highlight` で作る（旧 L453）。
