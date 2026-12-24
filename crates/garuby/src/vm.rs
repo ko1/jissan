@@ -1688,6 +1688,17 @@ impl<'p> Vm<'p> {
     /// `Module.new`: as `new_anon_class`.
     pub(crate) fn new_anon_module(&mut self) -> ClassId { self.new_anon(None, true) }
 
+    /// A module with no name of the class `k`, Module or a subclass of it.
+    pub(crate) fn new_module_of(&mut self, k: ClassId) -> ClassId {
+        let c = self.new_anon(None, true);
+        if k != ClassId::MODULE {
+            let meta = self.classes[c.0 as usize].meta.expect("a module's singleton class");
+            self.classes[meta.0 as usize].superclass = Some(k);
+            const_changed();
+        }
+        c
+    }
+
     fn new_anon(&mut self, superclass: Option<ClassId>, is_module: bool) -> ClassId {
         let c = ClassId(self.classes.len() as u32);
         self.classes.push(Class { name: String::new(), superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false, slots_hint: 0, alloc: None });
@@ -1707,11 +1718,14 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// `#<Class:0x...>`, `#<Module:0x...>` (of the class it is: a subclass of Module may have made it).
+    pub(crate) fn anon_label(&self, c: ClassId) -> String { format!("#<{}:0x{:016x}>", if self.classes[c.0 as usize].is_module { self.class_display(self.real_class(self.class_of(Value::class(c)))) } else { "Class".into() }, 0x1000 + 8 * c.0 as u64) }
+
     /// `c` as an error message names it: its name, or `#<Class:0x...>` while it has none.
     pub(crate) fn class_display(&self, c: ClassId) -> String {
         match self.find_anon_name(c).unwrap_or_else(|| self.class_name(c).to_string()).as_str() {
             "" if self.refined_class(c).is_some() => self.refinement_inspect(c).unwrap_or_default(),
-            "" => format!("#<{}:0x{:016x}>", if self.classes[c.0 as usize].is_module { "Module" } else { "Class" }, 0x1000 + 8 * c.0 as u64),
+            "" => self.anon_label(c),
             n => n.to_string(),
         }
     }
@@ -1957,7 +1971,7 @@ impl<'p> Vm<'p> {
         }
         self.resolve_anon_name(o);
         let owner = match self.class_name(o) {
-            "" => format!("#<{}:0x{:016x}>", if self.classes[o.0 as usize].is_module { "Module" } else { "Class" }, 0x1000 + 8 * o.0 as u64),
+            "" => self.anon_label(o),
             n => n.to_string(),
         };
         let text = if o == ClassId::OBJECT { format!("::{}", name.name()) } else { format!("{owner}::{}", name.name()) };
@@ -2430,14 +2444,17 @@ impl<'p> Vm<'p> {
         if !k.is_singleton {
             return self.hook(Value::class(c), &hook.name(), Value::symbol(mid), top);
         }
-        // An object's singleton class does not keep the object: the heap has the one of that class.
-        let attached = match k.attached {
-            Some(a) => Some(Value::class(a)),
-            None => self.heap.find_of_class(c),
-        };
-        match attached {
+        match self.attached_object(c) {
             Some(obj) => self.hook(obj, &Sym(hook.0 + 1).name(), Value::symbol(mid), top),
             None => Ok(()),
+        }
+    }
+
+    /// What the singleton class `c` is of.  It does not keep an object: the heap has the one of that class.
+    pub(crate) fn attached_object(&self, c: ClassId) -> Option<Value> {
+        match self.classes[c.0 as usize].attached {
+            Some(a) => Some(Value::class(a)),
+            None => self.heap.find_of_class(c),
         }
     }
 
@@ -2501,7 +2518,7 @@ impl<'p> Vm<'p> {
         self.pop_root();
         let who = match s {
             Some(Ok(v)) if self.string_bytes(v).is_some() => String::from_utf8_lossy(self.string_bytes(v).unwrap()).into_owned(),
-            _ => format!("#<{}:0x{:016x}>", if self.classes[c.0 as usize].is_module { "Module" } else { "Class" }, 0x1000 + 8 * c.0 as u64),
+            _ => self.anon_label(c),
         };
         self.missing_error_whom(recv, mid, why, format!("{prefix}{who}"))
     }

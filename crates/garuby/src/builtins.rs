@@ -5,7 +5,7 @@
 use crate::hash::RHash;
 use crate::heap::{ExceptionData, Kind as HeapKind};
 use crate::regexp_stub::RegexpData;
-use crate::insn::{BinaryOp, Sym, intern};
+use crate::insn::{APPEND_FEATURES, BinaryOp, EXTEND_OBJECT, METHOD_REMOVED, PREPEND_FEATURES, Sym, intern};
 use crate::value::{ClassId, Kind, Value, symbol_inspect};
 use crate::vm::{Args, Builtin, DefaultVisibility, Method, NO_BLOCK, NO_CLASS, Result, Visibility, Vm, err, err_named};
 use std::cmp::Ordering;
@@ -92,7 +92,7 @@ fn dup_class(vm: &mut Vm, c: ClassId, initialize_copy: bool, top: usize) -> Resu
         return err(ClassId::TYPE_ERROR, "can't copy singleton class");
     }
     let (sup, is_module) = (k.superclass, k.is_module);
-    let n = if is_module { vm.new_anon_module() } else { vm.new_anon_class(sup.unwrap_or(ClassId::OBJECT)) };
+    let n = if is_module { vm.new_module_of(vm.real_class(vm.class_of(Value::class(c)))) } else { vm.new_anon_class(sup.unwrap_or(ClassId::OBJECT)) };
     copy_class_contents(vm, c, n);
     let nk = &mut vm.classes[n.0 as usize];
     // Instances of the copy are made like those of `c` (a copy of String has String's body).
@@ -426,8 +426,7 @@ fn kernel(vm: &mut Vm) {
         if a.argc == 0 {
             return err(ClassId::ARGUMENT_ERROR, "wrong number of arguments (given 0, expected 1+)");
         }
-        let c = vm.singleton_class(vm.recv(&a))?;
-        include_modules(vm, &a, c, Mix::Extend)?;
+        include_modules(vm, &a, vm.recv(&a), Mix::Extend)?;
         Ok(vm.recv(&a))
     });
     // self is the receiver; `def` defines in its singleton class (TypeError for an Integer, ...).
@@ -701,8 +700,7 @@ fn kernel(vm: &mut Vm) {
 fn classes(vm: &mut Vm) {
     let module = ClassId::MODULE;
     vm.def(module, "include", -1, |vm, a| {
-        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
-        include_modules(vm, &a, c, Mix::Include)?;
+        include_modules(vm, &a, vm.recv(&a), Mix::Include)?;
         Ok(vm.recv(&a))
     });
     // `class_eval` passes the module, `class_exec` its arguments; a String is binding.rs's.
@@ -723,10 +721,15 @@ fn classes(vm: &mut Vm) {
         vm.def(module, name, -1, f);
     }
     vm.def(module, "prepend", -1, |vm, a| {
-        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
-        include_modules(vm, &a, c, Mix::Prepend)?;
+        include_modules(vm, &a, vm.recv(&a), Mix::Prepend)?;
         Ok(vm.recv(&a))
     });
+    vm.def_private(module, "append_features", 1, APPEND);
+    vm.def_private(module, "prepend_features", 1, PREPEND);
+    vm.def_private(module, "extend_object", 1, EXTEND);
+    for name in [APPEND_FEATURES, PREPEND_FEATURES, EXTEND_OBJECT] {
+        vm.methods.insert((ClassId::CLASS, name), Method::Undef);
+    }
     for name in ["included", "extended", "prepended", "method_added", "method_removed", "method_undefined", "const_added"] {
         vm.def_private(module, name, 1, crate::vm::nop_hook);
     }
@@ -783,8 +786,8 @@ fn classes(vm: &mut Vm) {
         }
         vm.resolve_anon_name(c);
         if vm.class_name(c).is_empty() {
-            let kind = if vm.classes[c.0 as usize].is_module { "Module" } else { "Class" };
-            return Ok(vm.new_string(format!("#<{kind}:0x{:016x}>", 0x1000 + 8 * c.0 as u64).into_bytes()));
+            let s = vm.anon_label(c);
+            return Ok(vm.new_string(s.into_bytes()));
         }
         Ok(vm.new_string(vm.class_name(c).as_bytes().to_vec()))
     };
@@ -828,6 +831,7 @@ fn classes(vm: &mut Vm) {
                     vm.methods.remove(&(c, name));
                     vm.visibility.remove(&(c, name));
                     vm.methods_changed(Some(name));
+                    vm.method_hook(c, name, METHOD_REMOVED, a.top())?;
                 }
             }
         }
@@ -927,6 +931,27 @@ fn classes(vm: &mut Vm) {
     });
     vm.def(class, "new", -1, class_new);
     vm.def(class, "allocate", 0, class_allocate);
+    let module_meta = vm.singleton_class(Value::class(module)).expect("Module's singleton class");
+    vm.methods.insert((module_meta, intern("allocate")), Method::Undef);
+    vm.def(class, "attached_object", 0, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        if !vm.classes[c.0 as usize].is_singleton {
+            return err(ClassId::TYPE_ERROR, format!("'{}' is not a singleton class", vm.class_display(c)));
+        }
+        match vm.attached_object(c) {
+            Some(v) => Ok(v),
+            // (CRuby's singleton class keeps its object)
+            None => err(ClassId::NOT_IMPLEMENTED_ERROR, "attached_object of a singleton class whose object is gone"),
+        }
+    });
+    vm.def_private(module, "initialize", 0, |vm, a| {
+        if a.blk != NO_BLOCK
+            && let Kind::Class(c) = vm.recv(&a).kind()
+        {
+            return vm.yield_under(&a, Value::class(c), c, &[Value::class(c)]);
+        }
+        Ok(Value::NIL)
+    });
 }
 
 /// Kernel#singleton_methods of an object of class `c`: the public and protected methods of its
@@ -989,8 +1014,8 @@ enum Mix {
 
 /// `include` (`prepend`, `extend`) the modules that are the arguments into `c`, each followed by
 /// its hook (`included(c)`, `prepended(c)`, `extended(obj)`) as CRuby's.
-fn include_modules(vm: &mut Vm, a: &Args, c: ClassId, mix: Mix) -> Result<()> {
-    if mix != Mix::Extend && vm.refined_class(c).is_some() {
+fn include_modules(vm: &mut Vm, a: &Args, to: Value, mix: Mix) -> Result<()> {
+    if mix != Mix::Extend && matches!(to.kind(), Kind::Class(c) if vm.refined_class(c).is_some()) {
         return err(ClassId::TYPE_ERROR, format!("Refinement#{} has been removed", if mix == Mix::Prepend { "prepend" } else { "include" }));
     }
     if a.argc == 0 {
@@ -1012,16 +1037,44 @@ fn include_modules(vm: &mut Vm, a: &Args, c: ClassId, mix: Mix) -> Result<()> {
     // The last first, so that the first comes first in the ancestors (as CRuby).
     for i in (0..a.argc).rev() {
         let Kind::Class(m) = vm.arg(a, i).kind() else { unreachable!() };
-        vm.check_class_frozen(c)?;
-        vm.mix_in(c, m, mix == Mix::Prepend)?;
-        let (hook, to) = match mix {
-            Mix::Include => ("included", Value::class(c)),
-            Mix::Prepend => ("prepended", Value::class(c)),
-            Mix::Extend => ("extended", vm.recv(a)),
+        let (through, own, hook) = match mix {
+            Mix::Include => (APPEND_FEATURES, APPEND, "included"),
+            Mix::Prepend => (PREPEND_FEATURES, PREPEND, "prepended"),
+            Mix::Extend => (EXTEND_OBJECT, EXTEND, "extended"),
         };
-        vm.hook(Value::class(m), hook, to, a.top())?;
+        // (a program's `append_features` and the like is asked for once it has defined one somewhere)
+        if vm.hooked(through) && !matches!(vm.lookup(vm.class_of(Value::class(m)), through), Some(Method::Builtin(f, ..)) if std::ptr::fn_addr_eq(f, own)) {
+            vm.send(Value::class(m), through, &[vm.recv(a)], a.top())?;
+        } else {
+            mix_module(vm, m, vm.recv(a), mix)?;
+        }
+        vm.hook(Value::class(m), hook, vm.recv(a), a.top())?;
     }
     Ok(())
+}
+
+/// `Module#append_features`, `prepend_features` (into the class or module `to`), `extend_object`.
+fn mix_module(vm: &mut Vm, m: ClassId, to: Value, mix: Mix) -> Result<()> {
+    let c = match to.kind() {
+        _ if mix == Mix::Extend => vm.singleton_class(to)?,
+        Kind::Class(c) => c,
+        _ => return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Class)", operand_name(vm, to))),
+    };
+    vm.check_class_frozen(c)?;
+    vm.mix_in(c, m, mix == Mix::Prepend)
+}
+
+const APPEND: Builtin = |vm, a| mix_builtin(vm, a, Mix::Include);
+const PREPEND: Builtin = |vm, a| mix_builtin(vm, a, Mix::Prepend);
+const EXTEND: Builtin = |vm, a| mix_builtin(vm, a, Mix::Extend);
+
+fn mix_builtin(vm: &mut Vm, a: Args, mix: Mix) -> Result {
+    let Kind::Class(m) = vm.recv(&a).kind() else { unreachable!() };
+    if !vm.classes[m.0 as usize].is_module {
+        return err(ClassId::TYPE_ERROR, "wrong argument type Class (expected Module)");
+    }
+    mix_module(vm, m, vm.arg(&a, 0), mix)?;
+    Ok(if mix == Mix::Extend { vm.arg(&a, 0) } else { vm.recv(&a) })
 }
 
 /// Class#new: an instance of the receiver, then `initialize`.
@@ -1035,6 +1088,7 @@ pub(crate) fn class_new(vm: &mut Vm, a: Args) -> Result {
     }
     let kind = match class_alloc_kind(vm, c) {
         Some(k) => k,
+        None if vm.subclass_of(c, ClassId::MODULE) => return new_module_of(vm, a, c),
         None => return err(ClassId::NO_METHOD_ERROR, format!("undefined method 'new' for class {}", vm.class_display(c))),
     };
     // A plain object in line, the other kinds a call (binary_trees: +0.5 % instructions with all in line).
@@ -1124,7 +1178,7 @@ fn class_allocate(vm: &mut Vm, a: Args) -> Result {
         return err(ClassId::TYPE_ERROR, "can't create instance of singleton class");
     }
     // These have an allocator in CRuby, but need a payload that garuby does not make without arguments.
-    if [ClassId::CLASS, ClassId::MODULE, ClassId::RANGE, ClassId::REGEXP, ClassId::FIBER].iter().any(|&b| vm.subclass_of(c, b)) {
+    if [ClassId::CLASS, ClassId::RANGE, ClassId::REGEXP, ClassId::FIBER].iter().any(|&b| vm.subclass_of(c, b)) {
         return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("{}.allocate is not implemented", vm.class_name(c)));
     }
     // Binding: `vm.binding_class` is OBJECT until its first `binding` call.
@@ -1135,12 +1189,22 @@ fn class_allocate(vm: &mut Vm, a: Args) -> Result {
     Ok(new_of_kind(vm, c, kind))
 }
 
+/// `K.new` of a subclass K of Module.
+#[cold]
+#[inline(never)]
+fn new_module_of(vm: &mut Vm, a: Args, k: ClassId) -> Result {
+    let m = Value::class(vm.new_module_of(k));
+    let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+    vm.send_passing(m, crate::insn::INITIALIZE, &args, &a)?;
+    Ok(m)
+}
+
 /// `Class.new(superclass = Object) { |c| }` and `Module.new { |m| }`: a class or module with no
 /// name until a constant gets it; the block runs with it as self and as where `def` defines.
 fn new_class_object(vm: &mut Vm, a: Args, module: bool) -> Result {
     let max = if module { 0 } else { 1 };
     if a.argc > max {
-        return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..{max})", a.argc));
+        return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected {})", a.argc, if module { "0" } else { "0..1" }));
     }
     let c = if module {
         vm.new_anon_module()

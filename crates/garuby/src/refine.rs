@@ -654,11 +654,7 @@ impl<'p> Vm<'p> {
 
     /// An anonymous module of the class Refinement.
     fn new_refinement(&mut self, class: ClassId) -> ClassId {
-        let r = self.new_anon_module();
-        let meta = self.classes[r.0 as usize].meta.expect("a module without a singleton class");
-        self.classes[meta.0 as usize].superclass = Some(class);
-        super::const_changed();
-        r
+        self.new_module_of(class)
     }
 
     /// The refinement of `k` in the module `m`, made if there is none.
