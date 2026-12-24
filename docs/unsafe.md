@@ -21,7 +21,7 @@
 | `crates/garuby/src/signal_os.rs` | 11 | 10 | signal の登録・待ち・インタプリタが読む表（下の 5 章、int-1。io-2 が `KICK` の登録を足した） |
 | ほかの jissan のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `mem` の 1 モジュールだけ。TOSSAN（LIR）・検証器・レジスタ割り付け・アセンブラ・emitter は safe |
 
-合計は 67 キーワード（int-1 と rails1d の後。rails1d で `io_fd.rs` の 3 つが増えた）。int-1 の前は 55 キーワード（garuby 46 + jissan 9）。fiber_os でキーワードが操作より 1 つ多いのは、naked 関数 `switch_stack` が `#[unsafe(naked)]` と `unsafe extern "C" fn` の 2 つを持つため。heap で操作が 1 つ多いのは、#6 が 1 つの block で `mprotect` と `madvise` を呼ぶため。
+合計は 85 キーワード（io-2 の後）。その前は 65（int-1 の後、b68452b）。int-1 の前は 55 キーワード（garuby 46 + jissan 9）。fiber_os でキーワードが操作より 1 つ多いのは、naked 関数 `switch_stack` が `#[unsafe(naked)]` と `unsafe extern "C" fn` の 2 つを持つため。heap で操作が 1 つ多いのは、#6 が 1 つの block で `mprotect` と `madvise` を呼ぶため。
 
 関門の `grep -rn unsafe crates/*/src | wc -l` は属性とコメントの行も数える: heap1-newheap の前 38（jit-s1 の後）→ 後 79（+41 = heap2 のキーワードの行 19 + `// unsafe N:` のコメント 19 + doc コメント 2〔`mod.rs`・`object.rs`〕+ `lib.rs` の `allow` 1）。
 
@@ -239,7 +239,7 @@ io-2（docs/io.md）の前 115（int-1 の後）→ 後は下の 6 章。
 |---|---|---|---|---|---|
 | S1 | `extern "C"` | `sigaction`・`pthread_sigmask`・`kill`・`ppoll` の宣言 | std に signal の口が無い | `libc`・`signal-hook` crate | 依存が増え、`unsafe` は crate の中に移るだけ。構造体の配置（Linux の x86-64 と arm64）を自分で書かずに済む |
 | S2 | `words` | `Vm::ints`（全部 atomic）への生ポインタの参照外し | handler は引数を受け取れない。機械語は上限と flag を `Vm` からの固定の距離で読む | `Vm` の外の static に置く | 機械語の読みごとに番地の load が 1 つ増える |
-| S3 | `set` | `sigaction` の呼び出し | handler の登録 | 無し | — |
+| S3 | `set`・`now` | `sigaction` の呼び出し | handler の登録 | 無し | — |
 | S4 | `set_mask` | `pthread_sigmask` | signal をインタプリタの thread だけで受ける。handler が VM と同時に走らないことの根拠 | どの thread でも受けて、印だけ立てる | 印と上限の書き込みに、別の thread との順序（fence）が要る |
 | S5 | `send` | `kill` | `Process.kill` | `kill` コマンドを起こす | 自分宛ての signal が、戻る前に届く保証が無くなる |
 | S6 | `wait` | `ppoll`（`sleep` と、backquote の出力を待つ所） | 「見てから待つ」の間に来た signal を取りこぼさない | `thread::sleep` を短く刻む | 起きる回数が増え、届くのが刻みの分遅れる |

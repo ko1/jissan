@@ -27,7 +27,7 @@
 | 4b | 段 2: sqlite3・bigdecimal・digest・psych・date・openssl・`cgi/escape`・`erb/escape` | L | いいえ | 4a、文字列の中身は 2、openssl は 1D の IO | ActiveRecord の 1 query、暗号化 cookie を CRuby と相互に読める |
 | 4c | 段 3: nokogiri・etc・zlib・io/console・io/nonblock・socket | M〜L | いいえ | 4b、1D | `require "rails"` が骨組みなしで通る |
 | 5 | Pathname（CRuby のものも大半が Ruby） | S | いいえ | 1D | `repro` に足す |
-| 6 | Thread（Fiber の上に 1 本ずつ）・Queue・thread variable・Fiber storage、WeakKeyMap と finalizer | L | はい | int-1 | concurrent-ruby、見回りの Thread が実際に回る |
+| 6 | Thread（Fiber の上に 1 本ずつ、blop の scheduler）・Queue・thread variable・Fiber storage、WeakKeyMap と finalizer | L | はい | int-1 | concurrent-ruby、見回りの Thread が実際に回る |
 | 7 | つなぐ: 当て木を全部外す、rubygems / bundler、prism の gem、Marshal | M〜L | いいえ | 全部 | 手を加えない `benchmark.rb` |
 
 - 並べられるもの: 1D・3・4b の拡張どうし・5 は互いに別の file。4a は 2 が入る前でも、ASCII の範囲で始められる
@@ -47,6 +47,8 @@
 
 - **C 拡張は、CRuby の C API の互換層で動かす。** user「B いきましょう　koruby と同じ感じでいいかな」。この調査のおすすめ（使う分だけ Rust から C のライブラリを直接呼ぶ）は採らなかった
 - **`RUBY_ENGINE` は `"ruby"`**（koruby と同じ、と lead が受け取って user に伝えた）。`RUBY_DESCRIPTION` に garuby を残す。`"garuby"` のままだと concurrent-ruby が別の Map を選び、ActiveSupport の起動中に ThreadError になる。rails-1d が入れる
+
+- **待つ操作（blocking operation）は、koruby の blop の抽象化を使う**（user「blocking operation は koruby の blop 抽象化を使ってください」）。待つのは `blop_wait` 1 か所、眠るのは engine の pump 1 か所。IO（1D）・`sleep`・子 process・select・C 拡張の待ちを載せ、Thread（6）はその上に作る。手本: koruby `docs/io_design.md`、Rust に移した先例は saruby の `blop.rs`
 
 ## C 拡張: C API の互換層
 

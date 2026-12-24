@@ -516,21 +516,22 @@ impl<'p> Vm<'p> {
     }
 
     /// `Method#super_method`, with the refinements of the scope of the method `d`: the method, its
-    /// owner and place.
-    pub(crate) fn super_method_refined(&self, d: &MethodData, class: ClassId) -> Option<(Method, ClassId, u32)> {
-        let cref = match d.entry {
-            Method::Func(.., cref) => cref,
-            Method::Proc(i, ..) => self.proc_data(self.bmethods[i as usize]).map_or(0, |p| p.cref),
-            _ => 0,
+    /// owner, name and place.
+    pub(crate) fn super_method_refined(&self, d: &MethodData, class: ClassId) -> Option<(Method, ClassId, Sym, u32)> {
+        // An alias goes on from the method it was made of, by that one's name.
+        let (cref, owner, mid) = match d.entry {
+            Method::Func(_, owner, mid, cref) => (cref, owner, mid),
+            Method::Proc(i, owner, mid) => (self.proc_data(self.bmethods[i as usize]).map_or(0, |p| p.cref), owner, mid),
+            Method::Builtin(_, _, owner, mid) => (0, owner, mid),
+            _ => (0, d.owner, d.mid),
         };
-        // (by the name asked for: an alias's is not that of the method it was made of)
-        let mid = d.mid;
+        let at = if owner == d.owner { d.at } else { self.mixin_time };
         let steps = self.steps(class);
-        let refined = self.refined_class(d.owner);
-        let after = self.after_step(&steps, refined.unwrap_or(d.owner), refined.is_some(), d.at)?;
-        let (m, _, o, i) = self.super_step(&steps[after..], mid, self.refine_set(cref), refined.map(|_| (d.owner, cref)))?;
+        let refined = self.refined_class(owner);
+        let after = self.after_step(&steps, refined.unwrap_or(owner), refined.is_some(), at)?;
+        let (m, _, o, i) = self.super_step(&steps[after..], mid, self.refine_set(cref), refined.map(|_| (owner, cref)))?;
         let (k, itself, h) = steps[after + i];
-        Some((m, if itself { k } else { o }, HELD | h.0))
+        Some((m, if itself { k } else { o }, mid, HELD | h.0))
     }
 
     /// `Method#call` of a method found in a module: `super` in the method goes on from where it
