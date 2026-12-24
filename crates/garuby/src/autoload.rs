@@ -1,5 +1,5 @@
-//! `autoload`, `const_added` (docs/autoload.md), as CRuby's variable.c.  A constant to load is an
-//! entry of its class's table apart from the values (`ConstTable::pending`): `ConstTable::get`
+//! `autoload`, `const_added` (docs/autoload.md), as CRuby's variable.c.  A constant to load is a name
+//! in its class's table and an entry apart (`Autoloads::pending`): `ConstTable::get`
 //! does not see it, so what asks for a value and does not know of `autoload` finds none, never a
 //! mark.  A search stops at one and loads it (`autoload_lexical`, `autoload_search`), before the
 //! lookup proper, which then finds a value or goes past it.
@@ -29,7 +29,8 @@ pub struct Pending {
 
 #[derive(Default)]
 pub(super) struct Autoloads {
-    /// The names with an entry in some class, and in how many (or more: a class released is not counted off).
+    pending: FxMap<(ClassId, Sym), Pending>,
+    /// The names with an entry in some class, and in how many.
     names: FxMap<Sym, u32>,
     /// The entries by feature (some may be gone).
     of_feature: HashMap<Rc<str>, Vec<(ClassId, Sym)>>,
@@ -37,32 +38,62 @@ pub(super) struct Autoloads {
     loading: Vec<(Rc<str>, usize)>,
 }
 
+impl Autoloads {
+    /// The heap values (roots).
+    pub(super) fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> { self.pending.values_mut().filter_map(|p| p.value.as_mut()) }
+
+    /// Forgets the entries of the singleton classes let go.
+    pub(super) fn release(&mut self, is_dead: &impl Fn(ClassId) -> bool) {
+        let dead: Vec<(ClassId, Sym)> = self.pending.keys().filter(|k| is_dead(k.0)).copied().collect();
+        for (c, name) in dead {
+            self.take(c, name);
+        }
+    }
+
+    fn take(&mut self, c: ClassId, name: Sym) -> Option<Pending> {
+        let p = self.pending.remove(&(c, name))?;
+        if let Some(l) = self.of_feature.get_mut(&p.feature) {
+            l.retain(|e| *e != (c, name));
+            if l.is_empty() {
+                self.of_feature.remove(&p.feature);
+            }
+        }
+        if let Some(n) = self.names.get_mut(&name) {
+            *n -= 1;
+            if *n == 0 {
+                self.names.remove(&name);
+            }
+        }
+        Some(p)
+    }
+}
+
 impl Vm<'_> {
     /// Some class has an entry of `name`: false for most, before anything is looked for.
     #[inline]
     pub(crate) fn may_autoload(&self, name: Sym) -> bool { !self.autoloads.names.is_empty() && self.autoloads.names.contains_key(&name) }
 
-    fn pending(&self, c: ClassId, name: Sym) -> Option<&Pending> { self.classes[c.0 as usize].constants.pending.as_ref()?.get(&name) }
+    fn pending(&self, c: ClassId, name: Sym) -> Option<&Pending> { if self.autoloads.pending.is_empty() { None } else { self.autoloads.pending.get(&(c, name)) } }
 
-    fn pending_mut(&mut self, c: ClassId, name: Sym) -> Option<&mut Pending> { self.classes[c.0 as usize].constants.pending.as_mut()?.get_mut(&name) }
+    fn pending_mut(&mut self, c: ClassId, name: Sym) -> Option<&mut Pending> { self.autoloads.pending.get_mut(&(c, name)) }
+
+    /// The value of an entry being loaded, by any fiber: for the name of a class.
+    pub(super) fn loading_const(&self, c: ClassId, name: Sym) -> Option<Value> { self.pending(c, name)?.value }
 
     /// The feature is being loaded by the fiber that runs.
     fn loads_here(&self, feature: &str) -> bool { self.autoloads.loading.iter().any(|l| *l.0 == *feature && l.1 == self.fibers.current()) }
 
     /// The value of the constant `name` of `c` itself; of one being loaded, for the fiber that loads it.
     pub(crate) fn own_const(&self, c: ClassId, name: Sym) -> Option<Value> {
-        let t = &self.classes[c.0 as usize].constants;
-        match t.get(&name) {
-            Some(&v) => Some(v),
-            None => {
-                let p = t.pending.as_ref()?.get(&name)?;
-                p.value.filter(|_| self.loads_here(&p.feature))
-            }
+        if let Some(&v) = self.classes[c.0 as usize].constants.get(&name) {
+            return Some(v);
         }
+        let p = self.pending(c, name)?;
+        p.value.filter(|_| self.loads_here(&p.feature))
     }
 
     /// `c` itself has the constant or an entry of it.
-    pub(crate) fn has_const_entry(&self, c: ClassId, name: Sym) -> bool { self.classes[c.0 as usize].constants.has_entry(&name) }
+    pub(crate) fn has_const_entry(&self, c: ClassId, name: Sym) -> bool { self.classes[c.0 as usize].constants.contains_key(&name) || self.pending(c, name).is_some() }
 
     /// The first class from `c` with the constant or an entry of it (`const_owner_from`, which goes past the entries).
     pub(super) fn const_entry_from(&self, c: ClassId, name: Sym, strict: bool) -> Option<ClassId> {
@@ -91,7 +122,9 @@ impl Vm<'_> {
     fn add_pending(&mut self, c: ClassId, name: Sym, feature: Rc<str>) {
         *self.autoloads.names.entry(name).or_insert(0) += 1;
         self.autoloads.of_feature.entry(feature.clone()).or_default().push((c, name));
-        self.classes[c.0 as usize].constants.set_pending(name, Pending { feature, value: None, place: None, private: false, deprecated: false });
+        self.autoloads.pending.insert((c, name), Pending { feature, value: None, place: None, private: false, deprecated: false });
+        self.classes[c.0 as usize].constants.order.push(name);
+        const_changed();
     }
 
     /// `Class#dup`: the entries of `from` in its copy.
@@ -104,25 +137,11 @@ impl Vm<'_> {
 
     /// Takes the entry out (its place among the names, and its visibility, go with it).
     pub(crate) fn forget_pending(&mut self, c: ClassId, name: Sym) -> Option<Pending> {
-        let p = self.classes[c.0 as usize].constants.take_pending(name)?;
-        self.pending_gone(&p.feature, c, name);
+        let p = self.autoloads.take(c, name)?;
+        self.classes[c.0 as usize].constants.forget(name);
+        const_changed();
         self.consts_changed(Some(name), false);
         Some(p)
-    }
-
-    fn pending_gone(&mut self, feature: &Rc<str>, c: ClassId, name: Sym) {
-        if let Some(l) = self.autoloads.of_feature.get_mut(feature) {
-            l.retain(|e| *e != (c, name));
-            if l.is_empty() {
-                self.autoloads.of_feature.remove(feature);
-            }
-        }
-        if let Some(n) = self.autoloads.names.get_mut(&name) {
-            *n -= 1;
-            if *n == 0 {
-                self.autoloads.names.remove(&name);
-            }
-        }
     }
 
     /// `c::name = v`, before the warning, the place and the hook (const_tbl_update).  True: it is kept
@@ -235,10 +254,12 @@ impl Vm<'_> {
             return Ok(());
         }
         for (c, name) in self.autoloads.of_feature.get(feature).cloned().unwrap_or_default() {
-            let Some(Pending { value: Some(v), place, private, deprecated, .. }) = self.pending(c, name).cloned() else { continue };
+            if self.pending(c, name).is_none_or(|p| p.value.is_none()) {
+                continue;
+            }
             self.check_class_frozen(c)?;
+            let Some(Pending { value: Some(v), place, private, deprecated, .. }) = self.autoloads.take(c, name) else { unreachable!() };
             self.classes[c.0 as usize].constants.settle(name, v, private, deprecated);
-            self.pending_gone(feature, c, name);
             match place {
                 Some(p) => self.const_places.insert((c, name), p),
                 None => self.const_places.remove(&(c, name)),

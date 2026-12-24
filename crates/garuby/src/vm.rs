@@ -75,8 +75,6 @@ pub struct ConstTable {
     private: Vec<Sym>,
     /// `deprecate_constant`: reading them warns (a redefinition or `remove_const` clears it).
     deprecated: Vec<Sym>,
-    /// `autoload`: what is not loaded yet (autoload.rs).  Such a name is in `order`, and may be private.
-    pending: Option<Box<crate::insn::FxMap<Sym, autoload::Pending>>>,
 }
 
 impl ConstTable {
@@ -101,22 +99,9 @@ impl ConstTable {
         self.deprecated.retain(|n| *n != name);
         self.private.retain(|n| *n != name);
     }
-    /// A value, or an entry of `autoload`.
-    fn has_entry(&self, name: &Sym) -> bool { self.map.contains_key(name) || self.pending.as_ref().is_some_and(|p| p.contains_key(name)) }
-    fn set_pending(&mut self, name: Sym, p: autoload::Pending) {
-        const_changed();
-        self.order.push(name);
-        self.pending.get_or_insert_default().insert(name, p);
-    }
-    fn take_pending(&mut self, name: Sym) -> Option<autoload::Pending> {
-        let p = self.pending.as_mut()?.remove(&name)?;
-        const_changed();
-        self.forget(name);
-        Some(p)
-    }
-    /// The entry `name` is loaded: its value, and the visibility it has from now on.
+    /// The entry `name` of `autoload`, which is in `order` already, is loaded: its value, and the
+    /// visibility it has from now on.
     fn settle(&mut self, name: Sym, v: Value, private: bool, deprecated: bool) {
-        self.pending.as_mut().and_then(|p| p.remove(&name));
         self.map.insert(name, v);
         self.set_private(name, private);
         self.deprecated.retain(|n| *n != name);
@@ -124,11 +109,9 @@ impl ConstTable {
             self.deprecated.push(name);
         }
     }
-    /// The value, that of an entry being loaded too: for the name of a class.
-    fn named(&self, name: &Sym) -> Option<Value> { self.map.get(name).copied().or_else(|| self.pending.as_ref()?.get(name)?.value) }
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> {
         const_changed();
-        self.map.values_mut().chain(self.pending.iter_mut().flat_map(|p| p.values_mut().filter_map(|p| p.value.as_mut())))
+        self.map.values_mut()
     }
     pub fn iter(&self) -> impl Iterator<Item = (&Sym, &Value)> { self.map.iter() }
     pub fn is_private(&self, name: Sym) -> bool { self.private.contains(&name) }
@@ -1507,6 +1490,7 @@ impl<'p> Vm<'p> {
             }
         }
         c.forward(&mut self.main);
+        self.autoloads.values_mut().for_each(|v| c.forward(v));
         let mut dead_matches = if self.matches.is_empty() { Vec::new() } else { self.trace_matches(&mut c, sweep) };
         // Last: a fiber that does not run is traced once its Fiber object is reached.
         let freed = if sweep {
@@ -1747,7 +1731,7 @@ impl<'p> Vm<'p> {
             if k.is_singleton {
                 return None;
             }
-            k.constants.names().iter().find(|n| k.constants.named(n) == Some(me)).map(|n| if u == ClassId::OBJECT.0 as usize { n.name() } else { format!("{}::{}", k.name, n.name()) })
+            k.constants.names().iter().find(|&&n| k.constants.get(&n) == Some(&me) || self.loading_const(ClassId(u as u32), n) == Some(me)).map(|n| if u == ClassId::OBJECT.0 as usize { n.name() } else { format!("{}::{}", k.name, n.name()) })
         })
     }
 
@@ -1948,7 +1932,12 @@ impl<'p> Vm<'p> {
     /// `strict`) then Object and its ancestors (CRuby's rb_const_search).
     #[cold]
     #[inline(never)]
-    pub(crate) fn const_owner_from(&self, c: ClassId, name: Sym, strict: bool) -> Option<ClassId> { self.const_first(c, strict, |vm, a| vm.own_const(a, name).is_some()) }
+    pub(crate) fn const_owner_from(&self, c: ClassId, name: Sym, strict: bool) -> Option<ClassId> {
+        if self.may_autoload(name) {
+            return self.const_first(c, strict, |vm, a| vm.own_const(a, name).is_some());
+        }
+        self.const_first(c, strict, |vm, a| vm.classes[a.0 as usize].constants.contains_key(&name))
+    }
 
     /// The first class of that order that `has` it.
     fn const_first(&self, c: ClassId, strict: bool, has: impl Fn(&Self, ClassId) -> bool) -> Option<ClassId> {
@@ -4820,8 +4809,10 @@ impl<'p> Vm<'p> {
             SiteBlock::None => (pass, false),
         };
         // The receiver and the arguments go to the callee's frame (a builtin's `Args`).
-        let a = if splat {
-            self.splat_args(recv, args, base, blk, kw, top)
+        let a = if splat && self.marked_hashes && !kw && self.marked_splat(args, base) {
+            self.splat_marked(recv, self.ec.regs[base + args[0].index()], blk, top)
+        } else if splat {
+            self.splat_args(recv, self.ec.regs[base + args[0].index()], blk, kw, top)
         } else {
             self.reserve(top + 1 + args.len()).map(|()| {
                 for (i, a) in args.iter().enumerate() {
@@ -5004,17 +4995,13 @@ impl<'p> Vm<'p> {
     /// `f(*a)`: puts the elements of the Array `arr` as the arguments at `top` (an empty `**h`
     /// passes nothing).  Not inlined into `call_site`: it cost fib instructions a call.
     #[inline(never)]
-    fn splat_args(&mut self, recv: Value, args: &[bassan::Value], base: usize, blk: Blk, kw: bool, top: usize) -> Result<Args> {
-        let arr = self.ec.regs[base + args[0].index()];
+    fn splat_args(&mut self, recv: Value, arr: Value, blk: Blk, kw: bool, top: usize) -> Result<Args> {
         let elems = self.array(arr).expect("a splat that is not an Array");
         let mut n = elems.len();
         let mut kw = kw && n > 0;
-        let marked = !kw && self.marked_hashes && self.marked_splat(args, base);
-        if (kw || marked) && self.hash(elems[n - 1]).is_some_and(|h| h.is_empty()) {
+        if kw && self.hash(elems[n - 1]).is_some_and(|h| h.is_empty()) {
             n -= 1;
             kw = false;
-        } else if marked {
-            return self.splat_marked(recv, arr, blk, top);
         }
         self.reserve(top + 1 + n)?;
         // Straight from the heap (no copy in a Vec): `reserve` does not collect.
@@ -5024,7 +5011,8 @@ impl<'p> Vm<'p> {
         Ok(Args { at: top, argc: n, blk, kw })
     }
 
-    /// `splat_args` of an Array whose last element is a marked Hash: a copy of it is the keywords.
+    /// `splat_args` of an Array whose last element is a marked Hash: a copy of it is the keywords
+    /// (nothing, if it is empty).
     #[cold]
     #[inline(never)]
     fn splat_marked(&mut self, recv: Value, arr: Value, blk: Blk, top: usize) -> Result<Args> {
@@ -5035,7 +5023,12 @@ impl<'p> Vm<'p> {
         self.ec.regs[top] = recv;
         self.ec.regs[top + 1..top + 1 + n].copy_from_slice(&elems);
         let outer = std::mem::replace(&mut self.ec.sp, top + 1 + n);
-        let h = self.keyword_hash(elems.pop().unwrap(), false);
+        let h = elems.pop().unwrap();
+        if self.hash(h).is_some_and(|h| h.is_empty()) {
+            self.ec.sp = outer;
+            return Ok(Args { at: top, argc: n - 1, blk, kw: false });
+        }
+        let h = self.keyword_hash(h, false);
         self.ec.sp = outer;
         self.ec.regs[top + n] = h;
         Ok(Args { at: top, argc: n, blk, kw: true })
