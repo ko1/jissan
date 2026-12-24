@@ -1,4 +1,4 @@
-//! BASSAN: Bytecode As Static Single Assignment Notation.
+//! BASSAN: Block-Argument Static Single Assignment Notation.
 //!
 //! A function is a list of basic blocks.  A block has parameters (the SSA phi functions),
 //! instructions and one terminator.  Block 0 is the entry; its parameters are the function's
