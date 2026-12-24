@@ -253,7 +253,7 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - user 2026-11-27「テスト中の異常な待ちは生産性を下げるので注意してください」「並列度は他のセッションも走ってるから低く行きましょう」: 関門の回し方と `JOBS` 2 は CLAUDE.md（旧 L150〜L155）。
 - user 2026-11-30「11-26 はインチキしていたのを是正したんだね」: ブロック・移動する GC・例外の `Result` の無い版の数字は目標にしない（旧 L85）。
 
-- [ ] `[P3][S]` 要旨: jitfuzz の seed 1..200 の `interp` の差 3 件（sem-2 12-24、92ad734 の binary でも同じ、つまり今回の変更とは無関係）: seed 58（Integer を Hash と比べる）、113（Hash に `<`）、156（`KN can't be coerced into Integer`）、と timeout 2 件（105・145）。`ruby tools/jitfuzz/one.rb --garuby <binary> <seed>` で見る。
+- [ ] `[P3][S]` 要旨: jitfuzz の seed 1..200 の `interp` の差 3 件（sem-2 12-24、92ad734 の binary でも同じ、つまり今回の変更とは無関係）: seed 58（Hash と Integer を比べる）、113（Hash に `<`。seed 541・923 も同じ、ref-1 12-24。`Hash#<`・`<=`・`>`・`>=` が無い: actual NoMethodError、expected `{a: 1} < {a: 1, b: 2}` #=> true）、156（`KN can't be coerced into Integer`）、と timeout 2 件（105・145）。`ruby tools/jitfuzz/one.rb --garuby <binary> <seed>` で見る。
 - [ ] `[P3][S]` 要旨: `catch(:c) { p caller_locations(0).map { |k| [k.lineno, k.label] } }` の `Kernel#catch` の行が actual 196（prelude の行）/ expected は呼び出し元の行（jitfuzz の `iterate`、jit-inline2 2026-12-24。`--jit` 無しで出る）。
 - [ ] `[P3][S]` 要旨: `Array` / `String` / `Hash` に自前の `freeze` が無い（jit-inline2 2026-12-24）。`Array.instance_method(:freeze).owner` が actual `Kernel` / expected `Array`（String・Hash も同じ）。そのためトップレベルの `def freeze(a)` が優先され、`[1].freeze` が actual `NoMethodError: private method 'freeze' called` / expected は凍る。
 - [ ] `[P3][S]` 要旨: singleton class はあるがメソッドは無い object の NoMethodError の文面（jitfuzz `iterate` seed 1735、2026-12-24、JIT とは無関係）。`o = C.new; o.singleton_class; o.none` が actual `undefined method 'none' for an instance of C` / expected `undefined method 'none' for #<C:0x...>`。凍った object への `def o.x`（FrozenError）の後も同じ。
