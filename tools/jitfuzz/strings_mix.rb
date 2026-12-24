@@ -75,7 +75,7 @@ module JitFuzz
       when 10 then "#{v} = #{v}.dup; #{v}[#{pk('0', '0, 1', '-1', '0, 0', '1..')}] = #{value}"
       when 11 then "log << #{var}.#{pk('index', 'include?', 'start_with?', 'end_with?', 'eql?', 'casecmp', 'count')}(#{value})"
       when 12 then "log << (#{var} =~ #{pk('/a/', '/é/', '/./', '/\w+/', '/[^a]/', '/\xff/n')})"
-      when 13 then "#{v} = #{v}.dup; #{v}.#{pk('clear', 'concat("x", "é")', 'force_encoding("UTF-8")', 'force_encoding("BINARY")', 'insert(0, "é")', 'prepend("a")', 'chop!', 'upcase!', 'replace("é")', '<< 200', 'bytesplice(0, 1, "é")', 'insert(-1, "\x81")')}"
+      when 13 then "#{v} = #{v}.dup; #{v}.#{pk('clear', 'concat("x", "é")', 'force_encoding("UTF-8")', 'force_encoding("BINARY")', 'insert(0, "é")', 'prepend("a")', 'chop!', 'upcase!', 'replace("é")', 'force_encoding("BINARY") << 200', 'bytesplice(0, 1, "é")', 'insert(-1, "\x81")')}"
       when 14 then "if #{pk("#{var}.ascii_only?", "#{var}.valid_encoding?", 'i.odd?', "#{var} == #{var}")}\n#{body(d + 1)}else\n#{body(d + 1)}end"
       when 15 then "#{var}.each_char { |x| #{v} = #{pk('x', "#{v} + x", '"é#{x}"')} }"
       else "2.times do |j|\n#{body(d + 1)}end"
