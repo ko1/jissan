@@ -7,7 +7,7 @@
 use crate::compile::{TOP_REQUIRED, compile_unit};
 use crate::insn::intern;
 use crate::prism;
-use crate::value::{ClassId, Value};
+use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Args, Result, Vm, err};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -55,6 +55,30 @@ pub fn define(vm: &mut Vm) {
         let base = caller_dir(vm);
         require(vm, &name, Some(base), a.top())
     });
+    vm.def(ClassId::MODULE, "autoload", 2, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        autoload(vm, &a, c, false)
+    });
+    vm.def(ClassId::MODULE, "autoload_relative", 2, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        autoload(vm, &a, c, true)
+    });
+    vm.def(ClassId::MODULE, "autoload?", -1, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        autoload_p(vm, &a, c)
+    });
+    vm.def_private(kernel, "autoload", 2, |vm, a| {
+        let c = vm.real_class(vm.autoload_cbase());
+        autoload(vm, &a, c, false)
+    });
+    vm.def_private(kernel, "autoload_relative", 2, |vm, a| {
+        let c = vm.real_class(vm.autoload_cbase());
+        autoload(vm, &a, c, true)
+    });
+    vm.def_private(kernel, "autoload?", -1, |vm, a| {
+        let c = vm.autoload_cbase();
+        autoload_p(vm, &a, c)
+    });
     vm.def_private(kernel, "load", -1, |vm, a| {
         if !(1..=2).contains(&a.argc) {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..2)", a.argc));
@@ -86,6 +110,48 @@ fn path_arg(vm: &Vm, a: &Args) -> Result<String> {
     }
 }
 
+/// `autoload(name, path)` in `c` (`relative`: `autoload_relative`).
+fn autoload(vm: &mut Vm, a: &Args, c: ClassId, relative: bool) -> Result {
+    let name = vm.name_arg(a, 0)?;
+    if vm.string_bytes(vm.arg(a, 1)).is_none() {
+        for conv in ["to_path", "to_str"] {
+            let v = vm.arg(a, 1);
+            if vm.string_bytes(v).is_none() && vm.lookup(vm.class_of(v), intern(conv)).is_some() {
+                let s = vm.send(v, intern(conv), &[], a.top())?;
+                vm.set_arg(a, 1, s);
+            }
+        }
+    }
+    let mut path = vm.str_arg(a, 1)?;
+    if relative {
+        if vm.caller_file().is_none_or(|f| vm.files[f as usize] == "-e" || vm.files[f as usize].starts_with('<')) {
+            return err(ClassId::LOAD_ERROR, "cannot infer basepath (autoload_relative called without file context)");
+        }
+        path = expand(&caller_dir(vm).join(path));
+    }
+    let n = name.name();
+    if !crate::builtins::const_name_ok(&n) {
+        return err(ClassId::NAME_ERROR, format!("autoload must be constant name: {n}"));
+    }
+    if path.is_empty() {
+        return err(ClassId::ARGUMENT_ERROR, "empty feature name");
+    }
+    vm.set_autoload(c, name, &path, a.top())?;
+    Ok(Value::NIL)
+}
+
+fn autoload_p(vm: &mut Vm, a: &Args, c: ClassId) -> Result {
+    if !(1..=2).contains(&a.argc) {
+        return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..2)", a.argc));
+    }
+    let name = vm.name_arg(a, 0)?;
+    let inherit = a.argc == 1 || vm.arg(a, 1).truthy();
+    let Some(path) = vm.autoload_path(c, name, inherit) else { return Ok(Value::NIL) };
+    let s = vm.new_string(path.into_bytes());
+    vm.freeze(s);
+    Ok(s)
+}
+
 /// The directory of the file of the Ruby code that called the builtin (CRuby: its real path);
 /// with `-e`, the current directory.
 fn caller_dir(vm: &Vm) -> PathBuf {
@@ -108,6 +174,8 @@ fn loaded(features: &[String], f: &str) -> bool { features.iter().any(|x| x == f
 /// What `require name` finds: a file to load, or that it is loaded (or being loaded).
 enum Found {
     Loaded,
+    /// The file of this path, which is being loaded.
+    Loading(String),
     File(String),
     /// A library garuby carries (`EMBEDDED`): its source and the feature to record.
     Embedded(&'static [u8], String),
@@ -162,8 +230,11 @@ fn find(vm: &Vm, name: &str, base: Option<PathBuf>) -> Result<Found> {
     for c in candidates {
         if c.is_file() {
             let real = std::fs::canonicalize(&c).unwrap_or(c).to_string_lossy().into_owned();
-            if loaded(&features, &real) || vm.loading.contains(&real) {
+            if loaded(&features, &real) {
                 return Ok(Found::Loaded);
+            }
+            if vm.loading.contains(&real) {
+                return Ok(Found::Loading(real));
             }
             return Ok(Found::File(real));
         }
@@ -172,6 +243,21 @@ fn find(vm: &Vm, name: &str, base: Option<PathBuf>) -> Result<Found> {
         return Ok(Found::Loaded);
     }
     not_found()
+}
+
+/// rb_feature_provided, for `autoload`.
+pub(crate) enum Provided {
+    No,
+    Loaded,
+    Loading(String),
+}
+
+pub(crate) fn provided(vm: &Vm, feature: &str) -> Provided {
+    match find(vm, feature, None) {
+        Ok(Found::Loaded) => Provided::Loaded,
+        Ok(Found::Loading(path)) => Provided::Loading(path),
+        Ok(Found::File(_) | Found::Embedded(..)) | Err(_) => Provided::No,
+    }
 }
 
 /// The file `load name` reads, as CRuby names it (its `__FILE__`): a path given as absolute, or
@@ -237,7 +323,7 @@ fn expand(p: &Path) -> String {
 /// an exception.  `top` is the first free register.
 pub(crate) fn require(vm: &mut Vm, name: &str, base: Option<PathBuf>, top: usize) -> Result {
     let path = match find(vm, name, base)? {
-        Found::Loaded => return Ok(Value::FALSE),
+        Found::Loaded | Found::Loading(_) => return Ok(Value::FALSE),
         Found::File(p) => p,
         Found::Embedded(src, feature) => {
             if feature.ends_with("rbconfig.rb") {

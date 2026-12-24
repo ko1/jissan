@@ -29,7 +29,7 @@ use crate::code::{ClassDef, Code, CodeRef, Op, SendSite, SiteBlock, code_ref};
 use crate::compile::{CompileState, FuncInfo, Unit};
 use crate::shape::{ShapeId, Shapes};
 use crate::heap::{ArrayBuf, BindingData, ClassRefs, Config as HeapConfig, ExceptionData, External, Heap, Jump, JumpKind, Kind as HeapKind, MethodData, Pending, Place, ProcData, StrBuf};
-use crate::insn::{BLOCK_GIVEN, BinaryOp, CheckMatchType, DefinedType, FuncId, NOT, Sym, intern};
+use crate::insn::{BLOCK_GIVEN, METHOD_ADDED, METHOD_UNDEFINED, BinaryOp, CheckMatchType, DefinedType, FuncId, NOT, Sym, intern};
 use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
 use std::collections::HashMap;
 use std::io::Write;
@@ -38,6 +38,8 @@ use std::io::Write;
 mod sclass_gc;
 #[path = "refine.rs"]
 pub(crate) mod refine;
+#[path = "autoload.rs"]
+mod autoload;
 // The JIT's runtime: it is the interpreter's code for one op, so it lives in this module.
 #[path = "jit/rt.rs"]
 mod jit_rt;
@@ -73,6 +75,8 @@ pub struct ConstTable {
     private: Vec<Sym>,
     /// `deprecate_constant`: reading them warns (a redefinition or `remove_const` clears it).
     deprecated: Vec<Sym>,
+    /// `autoload`: what is not loaded yet (autoload.rs).  Such a name is in `order`, and may be private.
+    pending: Option<Box<crate::insn::FxMap<Sym, autoload::Pending>>>,
 }
 
 impl ConstTable {
@@ -89,13 +93,42 @@ impl ConstTable {
     pub fn remove(&mut self, name: &Sym) -> Option<Value> {
         const_changed();
         let v = self.map.remove(name)?;
-        self.order.retain(|n| n != name);
-        self.deprecated.retain(|n| n != name);
+        self.forget(*name);
         Some(v)
     }
+    fn forget(&mut self, name: Sym) {
+        self.order.retain(|n| *n != name);
+        self.deprecated.retain(|n| *n != name);
+        self.private.retain(|n| *n != name);
+    }
+    /// A value, or an entry of `autoload`.
+    fn has_entry(&self, name: &Sym) -> bool { self.map.contains_key(name) || self.pending.as_ref().is_some_and(|p| p.contains_key(name)) }
+    fn set_pending(&mut self, name: Sym, p: autoload::Pending) {
+        const_changed();
+        self.order.push(name);
+        self.pending.get_or_insert_default().insert(name, p);
+    }
+    fn take_pending(&mut self, name: Sym) -> Option<autoload::Pending> {
+        let p = self.pending.as_mut()?.remove(&name)?;
+        const_changed();
+        self.forget(name);
+        Some(p)
+    }
+    /// The entry `name` is loaded: its value, and the visibility it has from now on.
+    fn settle(&mut self, name: Sym, v: Value, private: bool, deprecated: bool) {
+        self.pending.as_mut().and_then(|p| p.remove(&name));
+        self.map.insert(name, v);
+        self.set_private(name, private);
+        self.deprecated.retain(|n| *n != name);
+        if deprecated {
+            self.deprecated.push(name);
+        }
+    }
+    /// The value, that of an entry being loaded too: for the name of a class.
+    fn named(&self, name: &Sym) -> Option<Value> { self.map.get(name).copied().or_else(|| self.pending.as_ref()?.get(name)?.value) }
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> {
         const_changed();
-        self.map.values_mut()
+        self.map.values_mut().chain(self.pending.iter_mut().flat_map(|p| p.values_mut().filter_map(|p| p.value.as_mut())))
     }
     pub fn iter(&self) -> impl Iterator<Item = (&Sym, &Value)> { self.map.iter() }
     pub fn is_private(&self, name: Sym) -> bool { self.private.contains(&name) }
@@ -878,11 +911,10 @@ pub struct Vm<'p> {
     /// `lookup` for `send(:name)` (`through_send_slow`), direct-mapped by (class, name), valid
     /// while `serial` is the entry's.
     send_cache: Vec<SendCache>,
-    /// `method_added`, `singleton_method_added`.
-    added_syms: [Sym; 2],
-    /// Has a method of a name in `added_syms` been defined (not the builtin ones)?  Until then
-    /// a definition calls no hook.
-    added_hook: bool,
+    /// Which of `insn::HOOKS` a program has defined a method of, by bit: until then a definition, an
+    /// `include`, a constant calls no hook.
+    hooks: u32,
+    autoloads: autoload::Autoloads,
     /// Has a method `to_ary` been defined?  Until then Array#flatten looks for none.
     pub(crate) to_ary_defined: bool,
     to_ary_sym: Sym,
@@ -986,8 +1018,8 @@ impl<'p> Vm<'p> {
             missing_sym: intern("method_missing"),
             send_syms: [intern("send"), intern("__send__")],
             send_cache: vec![SendCache { serial: 0, class: NO_CLASS, name: Sym(0), method: None }; SEND_CACHE],
-            added_syms: [intern("method_added"), intern("singleton_method_added")],
-            added_hook: false,
+            hooks: 0,
+            autoloads: Default::default(),
             to_ary_defined: false,
             to_ary_sym: intern("to_ary"),
             errinfo_sym: crate::compile::errinfo_sym(),
@@ -1318,6 +1350,8 @@ impl<'p> Vm<'p> {
         assert!(i < a.argc, "argument {i} of {} read by {}", a.argc, self.ec.frames.last().map_or(String::new(), |f| self.method_label(f.method.0, f.method.1)));
         self.ec.regs[a.at + 1 + i]
     }
+    /// Puts `v` in the place of argument `i`: what converts it reads it there after a GC point.
+    pub(crate) fn set_arg(&mut self, a: &Args, i: usize, v: Value) { self.ec.regs[a.at + 1 + i] = v; }
     /// Runs `f` with `x` as the argument of a call of one argument whose registers are after
     /// `a`'s: for what converts an argument, on a value from elsewhere.  A root, as any.
     pub(crate) fn with_item<R>(&mut self, a: &Args, x: Value, f: impl FnOnce(&mut Vm, &Args) -> Result<R>) -> Result<R> {
@@ -1489,6 +1523,7 @@ impl<'p> Vm<'p> {
         self.heap.finish(c);
         if freed {
             self.default_visibility.retain(|e| self.fibers.is_live(e.2));
+            self.end_autoloads();
         }
     }
 
@@ -1693,7 +1728,7 @@ impl<'p> Vm<'p> {
             if k.is_singleton {
                 return None;
             }
-            k.constants.names().iter().find(|n| k.constants.get(n) == Some(&me)).map(|n| if u == ClassId::OBJECT.0 as usize { n.name() } else { format!("{}::{}", k.name, n.name()) })
+            k.constants.names().iter().find(|n| k.constants.named(n) == Some(me)).map(|n| if u == ClassId::OBJECT.0 as usize { n.name() } else { format!("{}::{}", k.name, n.name()) })
         })
     }
 
@@ -1704,6 +1739,9 @@ impl<'p> Vm<'p> {
         self.classes.push(Class { name: full, superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false, slots_hint: 0, alloc: None });
         self.add_meta(c);
         self.link_meta(c);
+        if self.set_over_pending(under, name, Value::class(c)) {
+            return c;
+        }
         self.classes[under.0 as usize].constants.insert(name, Value::class(c));
         self.consts_changed(Some(name), false);
         self.note_const_place(under, name);
@@ -1720,6 +1758,9 @@ impl<'p> Vm<'p> {
         // `Time = x` replaces CRuby's Time (with the warning): make ours first.
         if c == ClassId::OBJECT && !self.lazy_made {
             self.lazy_names(name);
+        }
+        if self.set_over_pending(c, name, v) {
+            return self.const_added(c, name, top);
         }
         let old = self.classes[c.0 as usize].constants.insert(name, v);
         self.consts_changed(Some(name), false);
@@ -1740,7 +1781,7 @@ impl<'p> Vm<'p> {
         if let Some(msg) = warned {
             self.warning_warn(msg, top)?;
         }
-        Ok(())
+        self.const_added(c, name, top)
     }
 
     /// `Warning.warn(msg)`, so a user-defined `Warning.warn` sees it.
@@ -1858,14 +1899,14 @@ impl<'p> Vm<'p> {
     /// The constant `name` of `c` or its ancestors (Object's, and what is mixed into it, too if `c` is a module).
     fn const_in_ancestors(&self, c: ClassId, name: Sym) -> Option<Value> {
         let o = self.const_owner_from(c, name, false)?;
-        self.classes[o.0 as usize].constants.get(&name).copied()
+        self.own_const(o, name)
     }
 
     /// `c::name`: the constant of `c` or its ancestors, but not Object's own (CRuby's `exclude`:
     /// no top-level constant through `A::B`; what is mixed into Object is found).
     fn const_from(&self, c: ClassId, name: Sym) -> Option<Value> {
         let o = self.const_owner_from(c, name, true)?;
-        self.classes[o.0 as usize].constants.get(&name).copied()
+        self.own_const(o, name)
     }
 
     /// The class whose constant `name` a lexical reference in `cref` finds.
@@ -1875,7 +1916,7 @@ impl<'p> Vm<'p> {
         let mut r = cref;
         while r != 0 {
             let (c, outer) = self.crefs[r as usize];
-            if self.classes[c.0 as usize].constants.contains_key(&name) {
+            if self.own_const(c, name).is_some() {
                 return Some(c);
             }
             r = outer;
@@ -1888,8 +1929,11 @@ impl<'p> Vm<'p> {
     /// `strict`) then Object and its ancestors (CRuby's rb_const_search).
     #[cold]
     #[inline(never)]
-    pub(crate) fn const_owner_from(&self, c: ClassId, name: Sym, strict: bool) -> Option<ClassId> {
-        let has = |a: &ClassId| self.classes[a.0 as usize].constants.contains_key(&name);
+    pub(crate) fn const_owner_from(&self, c: ClassId, name: Sym, strict: bool) -> Option<ClassId> { self.const_first(c, strict, |vm, a| vm.own_const(a, name).is_some()) }
+
+    /// The first class of that order that `has` it.
+    fn const_first(&self, c: ClassId, strict: bool, has: impl Fn(&Self, ClassId) -> bool) -> Option<ClassId> {
+        let has = |a: &ClassId| has(self, *a);
         if let Some(a) = self.const_ancestors(c).into_iter().find(has) {
             return if strict && a == ClassId::OBJECT && c != ClassId::OBJECT { None } else { Some(a) };
         }
@@ -1924,7 +1968,7 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn private_const_owner(&self, c: ClassId, name: Sym) -> Option<ClassId> {
-        let owner = self.const_owner_from(c, name, true)?;
+        let owner = self.const_entry_from(c, name, true)?;
         self.classes[owner.0 as usize].constants.is_private(name).then_some(owner)
     }
 
@@ -2092,7 +2136,7 @@ impl<'p> Vm<'p> {
         let mut r = cref;
         while r != 0 {
             let (c, outer) = self.crefs[r as usize];
-            if let Some(&v) = self.classes[c.0 as usize].constants.get(&name) {
+            if let Some(v) = self.own_const(c, name) {
                 return Ok(v);
             }
             r = outer;
@@ -2140,8 +2184,8 @@ impl<'p> Vm<'p> {
         if inherit && self.classes[c.0 as usize].is_module {
             from.extend(self.const_order(ClassId::OBJECT, true));
         }
-        let k = from.into_iter().find(|&a| self.classes[a.0 as usize].constants.contains_key(&name))?;
-        Some(self.const_places.get(&(k, name)).map(|&(file, line)| (self.files[file as usize].clone(), line)))
+        let k = from.into_iter().find(|&a| self.has_const_entry(a, name))?;
+        Some(self.pending_place(k, name).as_ref().or_else(|| self.const_places.get(&(k, name))).map(|&(file, line)| (self.files[file as usize].clone(), line)))
     }
 
     /// The classes and modules a constant is looked up in from `c`: `c` before its own prepends
@@ -2295,10 +2339,17 @@ impl<'p> Vm<'p> {
         if under == ClassId::OBJECT && self.internal_load == 0 {
             self.lazy_lib_const(name, top).transpose()?;
         }
-        match self.classes[under.0 as usize].constants.get(&name).map(|v| v.kind()) {
+        if self.may_autoload(name) {
+            self.autoload_load(under, name, top)?;
+        }
+        match self.own_const(under, name).map(|v| v.kind()) {
             Some(Kind::Class(c)) if self.classes[c.0 as usize].is_module => Ok(c),
             Some(_) => self.not_reopened(under, name, "module"),
-            None => Ok(self.new_class(under, name, None, true)),
+            None => {
+                let c = self.new_class(under, name, None, true);
+                self.const_added(under, name, top)?;
+                Ok(c)
+            }
         }
     }
 
@@ -2322,7 +2373,10 @@ impl<'p> Vm<'p> {
                 self.lazy_lib_const(name, top).transpose()?;
             }
         }
-        match self.classes[under.0 as usize].constants.get(&name).map(|v| v.kind()) {
+        if self.may_autoload(name) {
+            self.autoload_load(under, name, top)?;
+        }
+        match self.own_const(under, name).map(|v| v.kind()) {
             Some(Kind::Class(c)) if !self.classes[c.0 as usize].is_module => {
                 if sup.is_some() && sup != self.classes[c.0 as usize].superclass {
                     return err(ClassId::TYPE_ERROR, format!("superclass mismatch for class {}", name.name()));
@@ -2333,6 +2387,7 @@ impl<'p> Vm<'p> {
             None => {
                 let sup = sup.unwrap_or(ClassId::OBJECT);
                 let c = self.new_class(under, name, Some(sup), false);
+                self.const_added(under, name, top)?;
                 self.hook(Value::class(sup), INHERITED, Value::class(c), top)?;
                 Ok(c)
             }
@@ -2356,14 +2411,24 @@ impl<'p> Vm<'p> {
     /// `obj.singleton_method_added(:mid)` (CRuby's method_added in vm_method.c).  Nothing
     /// before a program defines one of them.
     #[inline]
-    pub(crate) fn method_added(&mut self, c: ClassId, mid: Sym, top: usize) -> Result<()> { if self.added_hook { self.call_method_added(c, mid, top) } else { Ok(()) } }
+    pub(crate) fn method_added(&mut self, c: ClassId, mid: Sym, top: usize) -> Result<()> { self.method_hook(c, mid, METHOD_ADDED, top) }
+
+    /// A program has defined a method `name` (one of `insn::HOOKS`) somewhere.
+    #[inline]
+    pub(crate) fn hooked(&self, name: Sym) -> bool { self.hooks != 0 && crate::insn::hook_index(name).is_some_and(|i| self.hooks & 1 << i != 0) }
+
+    /// `method_added`, `method_removed`, `method_undefined` (`hook`), whose names for a singleton class follow them.
+    #[inline]
+    pub(crate) fn method_hook(&mut self, c: ClassId, mid: Sym, hook: Sym, top: usize) -> Result<()> {
+        if self.hooks >> crate::insn::hook_index(hook).unwrap() & 3 != 0 { self.call_method_hook(c, mid, hook, top) } else { Ok(()) }
+    }
 
     #[cold]
     #[inline(never)]
-    fn call_method_added(&mut self, c: ClassId, mid: Sym, top: usize) -> Result<()> {
+    fn call_method_hook(&mut self, c: ClassId, mid: Sym, hook: Sym, top: usize) -> Result<()> {
         let k = &self.classes[c.0 as usize];
         if !k.is_singleton {
-            return self.hook(Value::class(c), "method_added", Value::symbol(mid), top);
+            return self.hook(Value::class(c), &hook.name(), Value::symbol(mid), top);
         }
         // An object's singleton class does not keep the object: the heap has the one of that class.
         let attached = match k.attached {
@@ -2371,7 +2436,7 @@ impl<'p> Vm<'p> {
             None => self.heap.find_of_class(c),
         };
         match attached {
-            Some(obj) => self.hook(obj, "singleton_method_added", Value::symbol(mid), top),
+            Some(obj) => self.hook(obj, &Sym(hook.0 + 1).name(), Value::symbol(mid), top),
             None => Ok(()),
         }
     }
@@ -2953,7 +3018,7 @@ impl<'p> Vm<'p> {
             return err_named(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), self.class_label(c)), mid, Value::class(c));
         }
         self.set_method(c, mid, Method::Undef, Visibility::Public);
-        Ok(())
+        self.method_hook(c, mid, METHOD_UNDEFINED, top)
     }
 
     /// Puts `m` in the method table of `c` (invalidating the inline caches).
@@ -2968,8 +3033,8 @@ impl<'p> Vm<'p> {
                 self.user_defs.insert((c, mid), ());
             }
         }
-        if self.added_syms.contains(&mid) {
-            self.added_hook = true;
+        if let Some(i) = crate::insn::hook_index(mid) {
+            self.hooks |= 1 << i;
         }
         self.to_ary_defined |= mid == self.to_ary_sym;
         self.methods.insert((c, mid), m);
@@ -3341,10 +3406,12 @@ impl<'p> Vm<'p> {
                 // An alias of a match variable is defined even without a match (CRuby).
                 self.globals.contains_key(&e) || PREDEFINED_GLOBALS.contains(&e.name().as_str()) || (e != name && matches!(e.name().as_bytes(), [b'$', b'&' | b'`' | b'\'' | b'+' | b'1'..=b'9']))
             }
+            DefinedType::Const if self.may_autoload(name) => self.lexical_entry_defined(fr.cref, name),
             DefinedType::Const => self.lookup_const(fr.cref, name).is_ok() || self.lazy_pending(name) || self.lazy_names(name),
             DefinedType::ConstFrom => match recv.kind() {
                 Kind::Class(c) if self.lazy_pending_in(c, name) => true,
                 Kind::Class(ClassId::OBJECT) if self.lazy_names(name) => self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&name),
+                Kind::Class(c) if self.may_autoload(name) => self.const_entry_defined(c, name, true, true, true),
                 Kind::Class(c) => {
                     // (without Object's own, but with what is mixed into it)
                     let mut from = self.const_order(c, true).into_iter().filter(|&a| a != ClassId::OBJECT || c == ClassId::OBJECT);
@@ -6017,6 +6084,9 @@ impl<'p> Vm<'p> {
                 (d, v?)
             }
             Op::GetConstant(d, name, ic) => {
+                if self.may_autoload(name) {
+                    self.autoload_lexical(self.cur().cref, name, top)?;
+                }
                 // The warning calls into Ruby: read the constant after it (the value may move).
                 // (a name not made yet, `lazy_const` below, warns of nothing)
                 if self.any_deprecated_consts && self.lookup_const(self.cur().cref, name).is_ok() {
@@ -6071,6 +6141,9 @@ impl<'p> Vm<'p> {
             }
             Op::GetConstantFrom(d, scope, name) => {
                 let c = self.scope_class(reg!(scope))?;
+                if self.may_autoload(name) {
+                    self.autoload_search(c, name, true, true, true, top)?;
+                }
                 if self.any_private_consts
                     && let Err(e) = self.check_private_const(c, name)
                 {

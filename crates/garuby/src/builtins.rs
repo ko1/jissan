@@ -133,13 +133,19 @@ fn copy_methods(vm: &mut Vm, from: ClassId, to: ClassId) {
 fn copy_class_contents(vm: &mut Vm, from: ClassId, to: ClassId) {
     let s = &vm.classes[from.0 as usize];
     let (includes, prepends, ivars, cvars) = (s.includes.clone(), s.prepends.clone(), s.ivars.clone(), s.cvars.clone());
-    let constants: Vec<_> = s.constants.names().iter().map(|&name| (name, s.constants[&name])).collect();
+    let constants: Vec<_> = s.constants.names().iter().map(|&name| (name, s.constants.get(&name).copied())).collect();
     let private = s.constants.private_names().to_vec();
     let t = &mut vm.classes[to.0 as usize];
     (t.includes, t.prepends, t.ivars, t.cvars) = (includes, prepends, ivars, cvars);
     for (name, value) in constants {
-        t.constants.insert(name, value);
+        match value {
+            Some(v) => {
+                vm.classes[to.0 as usize].constants.insert(name, v);
+            }
+            None => vm.copy_pending(from, to, name),
+        }
     }
+    let t = &mut vm.classes[to.0 as usize];
     for name in private {
         t.constants.set_private(name, true);
     }
@@ -721,10 +727,12 @@ fn classes(vm: &mut Vm) {
         include_modules(vm, &a, c, Mix::Prepend)?;
         Ok(vm.recv(&a))
     });
-    for name in ["included", "extended", "prepended", "method_added"] {
+    for name in ["included", "extended", "prepended", "method_added", "method_removed", "method_undefined", "const_added"] {
         vm.def_private(module, name, 1, crate::vm::nop_hook);
     }
-    vm.def_private(ClassId::BASIC_OBJECT, "singleton_method_added", 1, crate::vm::nop_hook);
+    for name in ["singleton_method_added", "singleton_method_removed", "singleton_method_undefined"] {
+        vm.def_private(ClassId::BASIC_OBJECT, name, 1, crate::vm::nop_hook);
+    }
     vm.def_private(ClassId::CLASS, crate::vm::INHERITED, 1, crate::vm::nop_hook);
     vm.def(module, "ancestors", 0, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
@@ -2790,6 +2798,9 @@ fn module_const_defined(vm: &mut Vm) {
             if !const_name_ok(&n) {
                 return wrong(&n);
             }
+            if vm.may_autoload(s) {
+                return Ok(Value::bool(vm.const_entry_defined(c, s, inherit, false, false)));
+            }
             return Ok(Value::bool(const_lookup(vm, c, s, inherit, true).is_some() || lazy_const_in(vm, c, s, inherit, true, a.top())?.is_some()));
         }
         let path = vm.str_arg(&a, 0)?;
@@ -2815,7 +2826,17 @@ fn module_const_defined(vm: &mut Vm) {
                 return wrong(&path);
             }
             let Kind::Class(k) = m.kind() else { unreachable!() };
-            let v = match const_lookup(vm, k, intern(part), inherit, first) {
+            let name = intern(part);
+            if vm.may_autoload(name) {
+                if !vm.const_entry_defined(k, name, inherit, !first, false) {
+                    return Ok(Value::FALSE);
+                }
+                if tail.is_none() {
+                    return Ok(Value::TRUE);
+                }
+                vm.autoload_search(k, name, inherit, !first, false, a.top())?;
+            }
+            let v = match const_lookup(vm, k, name, inherit, first) {
                 Some(v) => v,
                 None => match lazy_const_in(vm, k, intern(part), inherit, first, a.top())? {
                     Some(v) => v,
@@ -2836,8 +2857,13 @@ fn module_const_defined(vm: &mut Vm) {
         if !const_name_ok(&name.name()) {
             return err_named(ClassId::NAME_ERROR, format!("'{}' is not allowed as a constant variable name", name.name()), name, Value::class(c));
         }
-        if vm.any_deprecated_consts && vm.classes[c.0 as usize].constants.contains_key(&name) {
+        if vm.any_deprecated_consts && vm.has_const_entry(c, name) {
             vm.warn_deprecated_const(Some(c), name, false, a.top())?;
+        }
+        vm.check_class_frozen(c)?;
+        if vm.forget_pending(c, name).is_some() {
+            vm.forget_const_place(c, name);
+            return Ok(Value::NIL);
         }
         let Some(v) = vm.classes[c.0 as usize].constants.remove(&name) else {
             return err_named(ClassId::NAME_ERROR, format!("constant {}::{} not defined", vm.class_display(c), name.name()), name, Value::class(c));
@@ -2885,9 +2911,10 @@ fn module_const_defined(vm: &mut Vm) {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         for i in 0..a.argc {
             let name = vm.name_arg(&a, i)?;
-            if !vm.classes[c.0 as usize].constants.contains_key(&name) {
+            if !vm.has_const_entry(c, name) {
                 return err_named(ClassId::NAME_ERROR, format!("constant {}::{} not defined", vm.class_display(c), name.name()), name, Value::class(c));
             }
+            vm.flag_pending(c, name, None);
             vm.classes[c.0 as usize].constants.set_deprecated(name);
             vm.any_deprecated_consts = true;
             vm.consts_changed(Some(name), true);
@@ -2904,9 +2931,10 @@ fn set_constant_visibility(vm: &mut Vm, a: Args, private: bool) -> Result {
     let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
     for i in 0..a.argc {
         let name = vm.name_arg(&a, i)?;
-        if !vm.classes[c.0 as usize].constants.contains_key(&name) {
+        if !vm.has_const_entry(c, name) {
             return err_named(ClassId::NAME_ERROR, format!("constant {}::{} not defined", vm.class_display(c), name.name()), name, Value::class(c));
         }
+        vm.flag_pending(c, name, Some(private));
         vm.classes[c.0 as usize].constants.set_private(name, private);
         vm.any_private_consts |= private;
     }
@@ -2989,6 +3017,9 @@ fn module_const_get(vm: &mut Vm) {
             }
             name = seg;
             if segs.peek().is_some() {
+                if vm.may_autoload(intern(seg)) {
+                    vm.autoload_search(c, intern(seg), inherit, false, false, a.top())?;
+                }
                 match const_get_in(vm, c, seg, inherit, true)?.kind() {
                     Kind::Class(k) => c = k,
                     _ => return err(ClassId::TYPE_ERROR, format!("{path} does not refer to class/module")),
@@ -4344,7 +4375,7 @@ fn path_basename<'a>(p: &'a [u8], suffix: &[u8]) -> &'a [u8] {
     &base[..base.len() - cut]
 }
 
-fn const_name_ok(s: &str) -> bool {
+pub(crate) fn const_name_ok(s: &str) -> bool {
     let mut cs = s.chars();
     cs.next().is_some_and(char::is_uppercase) && cs.all(|x| x.is_alphanumeric() || x == '_')
 }
@@ -4352,15 +4383,15 @@ fn const_name_ok(s: &str) -> bool {
 /// The constant `name` of `c`: with `inherit`, of its ancestors too; `first` (rb_const_get) also
 /// Object's for a module, else (rb_const_get_from) not past Object unless `c` is Object.
 fn const_lookup(vm: &Vm, c: ClassId, sym: Sym, inherit: bool, first: bool) -> Option<Value> {
-    if let Some(v) = vm.classes[c.0 as usize].constants.get(&sym) {
+    if let Some(v) = vm.own_const(c, sym) {
         // (most are the class's own)
-        return Some(*v);
+        return Some(v);
     }
     if !inherit {
         return None;
     }
     let o = vm.const_owner_from(c, sym, !first)?;
-    vm.classes[o.0 as usize].constants.get(&sym).copied()
+    vm.own_const(o, sym)
 }
 
 /// The warning of a deprecated constant read by `const_get` (it calls into Ruby: the caller reads the value after it).
@@ -4375,6 +4406,9 @@ fn warn_deprecated_get(vm: &mut Vm, c: ClassId, name: &str, inherit: bool, first
 
 /// const_get_in, then the deprecation warning; a missing name goes to `const_missing`.
 fn const_get_or_missing(vm: &mut Vm, c: ClassId, name: &str, inherit: bool, first: bool, top: usize) -> Result {
+    if vm.may_autoload(intern(name)) {
+        vm.autoload_search(c, intern(name), inherit, !first, false, top)?;
+    }
     match const_get_in(vm, c, name, inherit, first) {
         Ok(v) => {
             // `Warning.warn` may collect: `v` is a root across it.
