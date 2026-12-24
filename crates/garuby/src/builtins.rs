@@ -607,7 +607,7 @@ fn kernel(vm: &mut Vm) {
         vm.send(r, crate::insn::INITIALIZE_COPY, &[vm.arg(&a, 0)], a.top())?;
         Ok(vm.recv(&a))
     });
-    vm.def(kernel, "clone", -1, |vm, a| crate::structs::late_load(vm, a, "clone"));
+    vm.def(kernel, "clone", -1, |vm, a| crate::structs::late_load(vm, a, "Kernel", "clone"));
     vm.def(kernel, "hash", 0, |vm, a| {
         // Array#hash itself is not the recursion-checked walk: its elements are (CRuby's rb_ary_hash).
         let h = if vm.array(vm.recv(&a)).is_some() { vm.array_hash(vm.recv(&a), a.top())? } else { vm.key_hash(vm.recv(&a), a.top())? };
@@ -867,6 +867,11 @@ fn classes(vm: &mut Vm) {
         vm.check_class_frozen(c)?;
         for i in 0..a.argc {
             let name = vm.name_arg(&a, i)?;
+            vm.load_late_for(name, a.top())?;
+            if !vm.methods.contains_key(&(c, name)) {
+                vm.load_ext_for(name, a.top())?;
+            }
+            let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
             match vm.methods.get(&(c, name)) {
                 Some(Method::Undef | Method::ZSuper) | None => return err(ClassId::NAME_ERROR, format!("method '{}' not defined in {}", name.name(), vm.class_name(c))),
                 Some(_) => {

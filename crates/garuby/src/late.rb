@@ -263,12 +263,7 @@ class MatchData
   def values_at(*idx) = idx.flat_map { |i| i.is_a?(Range) ? to_a.values_at(i) : [self[i]] }
 end
 
-class Integer
-  def nonzero? = self == 0 ? nil : self
-end
-
 class Float
-  def nonzero? = self == 0 ? nil : self
   # Float#round with `half:` or more than 14 digits: CRuby's rb_flo_round_by_rational.
   def __round_kw(nd = 0, half: nil)
     unless nd.is_a?(Integer)
