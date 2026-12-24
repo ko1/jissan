@@ -85,6 +85,11 @@ __attribute__((used)) const int garuby_cext_abi_1 = 1;
 #define HAVE_STDBOOL_H 1
 #define HAVE_SYS_TYPES_H 1
 #define HAVE_UNISTD_H 1
+#define HAVE_GMTIME_R 1
+#define HAVE_LOCALTIME_R 1
+#define HAVE_TIMEGM 1
+#define HAVE_STRUCT_TM_TM_GMTOFF 1
+#define HAVE_STRUCT_TM_TM_ZONE 1
 #define HAVE_RUBY_RACTOR_H 1
 /* CRuby's ruby.h says which ruby/ headers exist; yajl picks its encoding code by
  * HAVE_RUBY_ENCODING_H.  fiber_scheduler / memory_view / thread_native / atomic are left
@@ -1145,6 +1150,7 @@ rb_io_t *rb_io_get_fptr(VALUE io);
 void  rb_io_check_readable(rb_io_t *fptr);
 void  rb_io_check_writable(rb_io_t *fptr);
 void  rb_io_check_closed(rb_io_t *fptr);
+VALUE rb_io_taint_check(VALUE io);
 void  rb_io_set_nonblock(rb_io_t *fptr);
 int   rb_io_descriptor(VALUE io);
 FILE *rb_io_stdio_file(rb_io_t *fptr);
@@ -1232,6 +1238,18 @@ double rb_cstr_to_dbl(const char *p, int badcheck);
 double rb_str_to_dbl(VALUE str, int badcheck);
 VALUE rb_int_positive_pow(long x, unsigned long y);
 extern const signed char ruby_digit36_to_number_table[];
+extern const char ruby_hexdigits[];   /* "0123456789abcdef0123456789ABCDEF" */
+VALUE rb_ractor_make_shareable(VALUE obj);
+typedef unsigned int OnigCodePoint;
+typedef unsigned char OnigUChar;
+VALUE rb_filesystem_str_new(const char *ptr, long len);
+VALUE rb_filesystem_str_new_cstr(const char *ptr);
+VALUE rb_locale_str_new(const char *ptr, long len);
+VALUE rb_locale_str_new_cstr(const char *ptr);
+VALUE rb_usascii_str_new_static(const char *ptr, long len);
+int   rb_enc_dummy_p(rb_encoding *enc);
+#define ruby_snprintf snprintf
+#define ruby_strtod strtod
 unsigned long ruby_scan_digits(const char *str, ssize_t len, int base, size_t *retlen, int *overflow);
 long long rb_big2ll(VALUE x);
 unsigned long long rb_big2ull(VALUE x);

@@ -4,6 +4,7 @@
 
 ## 2026-12-24 cext-1（C 拡張の互換層、段 1。docs/cext.md）
 
+- [x] rails 束 4 の段 2: sqlite3・bigdecimal・digest・psych・date・openssl・erb/escape・cgi/escape が、ソースのまま動く。残り（`Date.parse` の後読み = 束 3、本物の socket = 4c）は todo の束 3・4c。
 - [x] rails 束 4 の段 1: CRuby の C API の互換層の仕組みと、json（parser・generator）・racc（cparse）。ソースは変えていない。2639bdc。
 - [x] `[P2][M]` 要旨: Integer 以外の Range の反復（`(Date.new(..)..Date.new(..)).each`・`succ` を持つ object・`to_a`・`step`）が actual TypeError「can't iterate from Date」・expected 反復する（cext-1 12-24、C 拡張の試験で見つけた。array.rs の Range#each・`range_to_vec`）。Rails は日付の範囲で使う
   - 直し: cext-1（array.rs の `walk`。`each`・`to_a`・`first(n)`・`min` / `max` の block と n・`count`・`reverse_each` ほか）。tests/rb `range_succ_1224`、t/hand `garuby_range_succ_1224`。

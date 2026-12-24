@@ -105,3 +105,6 @@ adv5 sub rb_str_encode(s,rb_enc_from_encoding(rb_utf8_encoding()),0,Qnil): a met
 adv5 sub rb_str_resurrect(s): a method of the program that one of the two does not call
 adv5 sub rb_str_split(s,"b"): a method of the program that one of the two does not call
 adv5 sub rb_str_to_interned_str(s): a method of the program that one of the two does not call
+date parse: look-behind in a Regexp (bundle 3)
+date _parse: look-behind in a Regexp (bundle 3)
+date many: look-behind in a Regexp (bundle 3)

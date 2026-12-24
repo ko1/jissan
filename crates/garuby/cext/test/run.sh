@@ -100,6 +100,31 @@ else
   fail "racc or json does not build: $(grep -m1 error "$out/build-ext.txt")"
 fi
 
+# the extensions that Rails needs (stage2/), as their sources are.  sqlite3 only where the gem is.
+two="digest escape bigdecimal date psych openssl"
+port=$(ls -d "${SQLITE3_GEM:-/none}" "$HOME"/.rbenv/versions/*/lib/ruby/gems/*/gems/sqlite3-*/ports 2> /dev/null | sort -V | tail -1); port=${port%/ports}
+if [ -n "$port" ] && RUBY=$ruby "$here/../build-ext.sh" "$out/cruby2" sqlite3 > "$out/build-sqlite3.txt" 2>&1; then two="$two sqlite3"; else echo "cext: no sqlite3 gem to build from"; fi
+if "$here/../build-ext.sh" "$out/ext2" $two > "$out/build-ext2.txt" 2>&1; then
+  bd=$(ls -d "${GEMS:-$(echo "$HOME"/ruby/install/master/lib/ruby/gems/*/gems)}"/bigdecimal-[0-9]*/lib | sort -V | tail -1)
+  for t in $two; do cap 60 "$ruby" -I "$out/cruby2" -I "$bd" -I "$port/lib" "$here/stage2/$t.rb" > "$out/$t.cruby" 2>&1 || fail "stage2 $t stops under CRuby"; done
+  ext2() {
+    local n=$1 t d; shift
+    for t in $two; do
+      cap "${LIMIT:-300}" env GARUBY_GC_QUIET=1 GARUBY_EXTDIR="$out/ext2" "$@" "$g" -I "$bd" -I "$port/lib" -I "$here/stage2/stub" "$here/stage2/$t.rb" > "$out/$t.$n" 2>&1 || fail "stage2 $t $n: exit $?: $(tail -1 "$out/$t.$n" | cut -c1-200)"
+      d=$(diff "$out/$t.cruby" "$out/$t.$n" | grep '^[<>]' | cut -c3- | names | sed "s/^/$t /" | LC_ALL=C comm -13 <(grep -v '^#' "$here/known-diff.txt" | names) -)
+      [ -z "$d" ] || fail "stage2 $n differs in: $(echo $d)"
+    done
+    echo "cext stage2 $n: $(for t in $two; do cat "$out/$t.$n"; done | wc -l) lines of $two"
+  }
+  ext2 plain
+  ext2 jit GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1
+  ext2 small-poison GARUBY_GC_THRESHOLD_MIN=4096 GARUBY_GC_POISON=1
+  ext2 stress-ranges GARUBY_GC_STRESS=17 GARUBY_GC_BACKING=fresh-ranges
+  [ -z "${CHECKING:-}" ] || ext2 calls GARUBY_GC_STRESS=101 GARUBY_GC_STRESS_CALLS=1 GARUBY_GC_BACKING=fresh-ranges
+else
+  fail "a stage 2 extension does not build: $(grep -m1 error "$out/build-ext2.txt")"
+fi
+
 # CRuby's own .so is no extension of garuby: not by its name, and not when it is misnamed
 mkdir -p "$out/misnamed" && cp "$out/cruby/cext_api_test.so" "$out/misnamed/cext_api_test.garuby.so"
 for d in cruby misnamed; do
