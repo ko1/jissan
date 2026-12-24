@@ -21,6 +21,8 @@ const IN_NOT: u32 = 2;
 const IN_REPEAT: u32 = 4;
 const IN_VAR_REPEAT: u32 = 8;
 const IN_CALL: u32 = 16;
+/// In a group that is recursive.
+const IN_REC_CALL: u32 = 32;
 const IN_LOOK_BEHIND: u32 = 64;
 const IN_ATOMIC: u32 = 128;
 
@@ -698,7 +700,10 @@ fn pass(t: &mut Tree, i: Id, opt: u32, st: u32, m: &mut Mem) -> PResult<()> {
                 if st & (IN_ALT | IN_NOT | IN_VAR_REPEAT | IN_CALL) != 0 {
                     m.start[g] = true;
                 }
-                pass(t, of, opt, st | if s.called { IN_CALL } else { 0 }, m)?;
+                if st & IN_REC_CALL != 0 {
+                    state(t, i).recursion = true;
+                }
+                pass(t, of, opt, st | if s.called { IN_CALL } else { 0 } | if s.recursion { IN_REC_CALL } else { 0 }, m)?;
             }
             Enclose::Atomic => pass(t, of, opt, st | IN_ATOMIC, m)?,
             Enclose::Condition(n, named) => {

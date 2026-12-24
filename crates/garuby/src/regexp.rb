@@ -5,7 +5,7 @@ class Regexp
     return nil unless o.respond_to?(:to_regexp, true)
     r = o.__send__(:to_regexp)
     return r if r.nil? || Regexp === r
-    raise TypeError, "can't convert #{o.class} to Regexp (#{o.class}#to_regexp gives #{r.class})"
+    raise TypeError, "can't convert #{o.class} into Regexp (#{o.class}#to_regexp gives #{r.class})"
   end
 
   def named_captures = __named.to_h

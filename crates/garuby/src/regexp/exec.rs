@@ -93,6 +93,8 @@ enum K {
     Lazy,
     /// Group `a` had the start `b` and the end `c`; it got a start at `d`,
     Start,
+    /// The same for `MemStartQuiet`.
+    Quiet,
     /// ... an end.
     End,
     /// Its end is not on the stack.
@@ -210,6 +212,12 @@ pub struct Matcher<'p> {
 
 const POLL: u64 = 4096;
 
+/// `GARUBY_RE_MEMO=1`: remember from the first failure on (a test of the memo, which few texts reach).
+fn always_memo() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("GARUBY_RE_MEMO").is_some_and(|v| !v.is_empty()))
+}
+
 thread_local! {
     static ROOM: std::cell::Cell<Room> = const { std::cell::Cell::new(Room { stk: Vec::new(), regs: Vec::new() }) };
 }
@@ -259,7 +267,7 @@ impl<'p> Matcher<'p> {
     pub fn whole(&self) -> (u32, u32) { (self.keep.min(self.pos as u32), self.pos as u32) }
     /// The groups, (UNSET, UNSET) for one that did not match.
     pub fn groups(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
-        (1..self.ncap).map(|i| (self.regs[i], self.regs[self.ncap + i])).map(|(a, b)| if b == UNSET { (UNSET, UNSET) } else { (a, b) })
+        (1..self.ncap).map(|i| (self.regs[i], self.regs[self.ncap + i])).map(|(a, b)| if b == UNSET || a == UNSET { (UNSET, UNSET) } else { (a.min(b), b) })
     }
 
     /// Goes on until there is a match.  `s` is the same text at each call.
@@ -268,7 +276,7 @@ impl<'p> Matcher<'p> {
             if s.len() > MAX_TEXT || self.at > s.len() {
                 return Stop::Fail;
             }
-            self.memo_from = if self.p.points.is_empty() { u64::MAX } else { (s.len() as u64 + 1) * self.p.npoints.min(1 << 20) + 256 };
+            self.memo_from = if self.p.points.is_empty() { u64::MAX } else if always_memo() { 1 } else { (s.len() as u64 + 1) * self.p.npoints.min(1 << 20) + 256 };
         }
         loop {
             if !self.paused {
@@ -332,6 +340,10 @@ impl<'p> Matcher<'p> {
         let at = self.at;
         if self.back || self.once {
             let ok = |at: usize| s.len() - at >= p.min && p.first.as_ref().is_none_or(|f| at < s.len() && f[s[at] as usize]);
+            // (a look-behind has no part in `must`, so it is not before the place)
+            if !p.must.is_empty() {
+                find(s, &p.must, if self.once { at } else { 0 })?;
+            }
             if self.once {
                 return ok(at).then_some(at);
             }
@@ -455,7 +467,7 @@ impl<'p> Matcher<'p> {
             let e = self.stk[i];
             match e.k {
                 k if k == to => break,
-                K::Start | K::End | K::EndMark | K::Keep | K::MemoAtomic | K::MemoRunAtomic => keep = true,
+                K::Start | K::Quiet | K::End | K::EndMark | K::Keep | K::MemoAtomic | K::MemoRunAtomic => keep = true,
                 K::Memo if ahead => {
                     self.put(e, 2);
                     self.stk[i].k = K::Void;
@@ -502,7 +514,7 @@ impl<'p> Matcher<'p> {
             let mut j = i;
             for x in i..self.stk.len() {
                 let e = self.stk[x];
-                if matches!(e.k, K::Start | K::End | K::EndMark | K::Keep | K::MemoAtomic | K::MemoRunAtomic) {
+                if matches!(e.k, K::Start | K::Quiet | K::End | K::EndMark | K::Keep | K::MemoAtomic | K::MemoRunAtomic) {
                     self.stk[j] = e;
                     j += 1;
                 }
@@ -516,7 +528,7 @@ impl<'p> Matcher<'p> {
     fn undo(&mut self, e: Ent) {
         let n = self.ncap;
         match e.k {
-            K::Start | K::End => {
+            K::Start | K::Quiet | K::End => {
                 self.regs[e.a as usize] = e.b;
                 self.regs[n + e.a as usize] = e.c;
             }
@@ -544,10 +556,7 @@ impl<'p> Matcher<'p> {
                     let Op::Run(r) = self.p.ops[e.a as usize] else { unreachable!() };
                     let r = self.p.runs[r as usize];
                     let (lo, mut cur) = (e.b as usize, e.c as usize);
-                    if memo && self.p.point_of[e.a as usize] != NONE {
-                        let k = self.key(e.a as usize, cur);
-                        self.memo.put(k, 1);
-                    }
+                    let from = cur;
                     // The last place before `cur` where what follows may start.
                     let next = loop {
                         if cur <= lo {
@@ -575,6 +584,11 @@ impl<'p> Matcher<'p> {
                         }
                         break Some(cur);
                     };
+                    if memo && self.p.point_of[e.a as usize] != NONE {
+                        // The places after it fail, those that were passed over too.
+                        let low = next.map_or(lo, |q| q + d.len(s, q));
+                        self.put_run(s, d, e.a as usize, low, from, 1);
+                    }
                     match next {
                         Some(q) => {
                             if q == lo && !memo {
@@ -683,6 +697,18 @@ impl<'p> Matcher<'p> {
         ok.then_some(p + n)
     }
 
+    /// The end of `n` characters of `set` from `p` on.
+    #[inline(always)]
+    fn skip<D: Dec>(&self, s: &[u8], d: D, set: u32, mut p: usize, n: u32) -> Option<usize> {
+        for _ in 0..n {
+            if p >= self.end {
+                return None;
+            }
+            p = self.one(s, d, set, p)?;
+        }
+        Some(p)
+    }
+
     /// How far a run of `set` goes from `p`, up to `max` characters.
     #[inline(always)]
     fn scan<D: Dec>(&self, s: &[u8], d: D, set: u32, mut p: usize, max: u32) -> usize {
@@ -724,6 +750,7 @@ impl<'p> Matcher<'p> {
                 continue;
             }};
         }
+        // (`fail!`, and `look!`, are of the big loop: not in a loop of an op)
         // A choice: what the memo says of it, if there is one.
         macro_rules! look {
             ($at:expr) => {
@@ -796,16 +823,7 @@ impl<'p> Matcher<'p> {
                 }
                 Op::Run(i) => {
                     let r = prog.runs[i as usize];
-                    let mut lo = pos;
-                    for _ in 0..r.min {
-                        if lo >= self.end {
-                            fail!()
-                        }
-                        match self.one(s, d, r.set, lo) {
-                            Some(q) => lo = q,
-                            None => fail!(),
-                        }
-                    }
+                    let Some(lo) = self.skip(s, d, r.set, pos, r.min) else { fail!() };
                     if r.min == r.max {
                         pos = lo;
                         continue;
@@ -856,6 +874,12 @@ impl<'p> Matcher<'p> {
                     }
                 }
                 Op::MemStart(n) => {
+                    self.regs[n as usize] = pos as u32;
+                    self.regs[ncap + n as usize] = UNSET;
+                }
+                Op::MemStartQuiet(n) => {
+                    let (a, b) = (self.regs[n as usize], self.regs[ncap + n as usize]);
+                    self.push(K::Quiet, n, a, b, 0);
                     self.regs[n as usize] = pos as u32;
                     self.regs[ncap + n as usize] = UNSET;
                 }

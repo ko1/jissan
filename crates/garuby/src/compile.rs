@@ -1477,6 +1477,28 @@ impl<'a> Compiler<'a> {
         Ok(cx.ins(|d| Insn::GetGlobal(d, name)))
     }
 
+    fn interpolated_regexp(&mut self, cx: &mut Cx<'a>, parts: &'a [Node], flags: u32) -> Result<Value> {
+        let (mut vals, mut lits, mut enc) = (Vec::with_capacity(parts.len()), vec![Vec::new()], None);
+        self.interpolation_parts(cx, parts, &mut vals, &mut lits, &mut enc, true)?;
+        // The pieces apart: each is looked at in its own encoding (`rb_reg_preprocess_dregexp`).
+        let own = if vals.len() == 1 && lits.iter().all(Vec::is_empty) { None } else { Some(self.regexp_enc(flags)) };
+        let mut pieces = Vec::with_capacity(vals.len() + lits.len() + 1);
+        // (`/#{x}/u`: the encoding is that of the first piece)
+        let asked = pa::REGULAR_EXPRESSION_FLAGS_UTF_8 | pa::REGULAR_EXPRESSION_FLAGS_EUC_JP | pa::REGULAR_EXPRESSION_FLAGS_WINDOWS_31J;
+        if flags & asked != 0 && lits[0].is_empty() {
+            pieces.push(self.string_lit(cx, b"", self.regexp_enc(flags), true));
+        }
+        for (i, l) in lits.iter().enumerate() {
+            if !l.is_empty() {
+                pieces.push(self.string_lit(cx, l, enc.or(own).unwrap_or(self.enc), true));
+            }
+            pieces.extend(vals.get(i));
+        }
+        let list = cx.b.list(&pieces);
+        let s = cx.ins(|d| Insn::NewArray(d, list));
+        Ok(self.regexp_new(cx, s, flags))
+    }
+
     /// `Regexp.__dynamic(pieces, flags)` of an Array of the pieces of an interpolation (regexp/mod.rs; its programs are cached).
     fn regexp_new(&mut self, cx: &mut Cx, pieces: Value, prism_flags: u32) -> Value {
         let flags = cx.lit(V::fixnum(Self::regexp_flags(prism_flags) as i64).unwrap());
@@ -2094,22 +2116,24 @@ impl<'a> Compiler<'a> {
             Kind::RegularExpressionNode { unescaped } => {
                 self.regexp_lit(cx, n, unescaped)
             }
-            Kind::InterpolatedRegularExpressionNode { parts } => {
-                let (mut vals, mut lits, mut enc) = (Vec::with_capacity(parts.len()), vec![Vec::new()], None);
-                self.interpolation_parts(cx, parts, &mut vals, &mut lits, &mut enc, true)?;
-                // The pieces apart: each is looked at in its own encoding (`rb_reg_preprocess_dregexp`).
-                let own = if vals.len() == 1 && lits.iter().all(Vec::is_empty) { None } else { Some(self.regexp_enc(n.flags)) };
-                let mut pieces = Vec::with_capacity(vals.len() + lits.len());
-                for (i, l) in lits.iter().enumerate() {
-                    if !l.is_empty() {
-                        pieces.push(self.string_lit(cx, l, enc.or(own).unwrap_or(self.enc), true));
-                    }
-                    pieces.extend(vals.get(i));
-                }
-                let list = cx.b.list(&pieces);
-                let s = cx.ins(|d| Insn::NewArray(d, list));
-                Ok(self.regexp_new(cx, s, n.flags))
+            // `/#{x}/o`: made once, then a hidden global has it.
+            Kind::InterpolatedRegularExpressionNode { parts } if n.flags & pa::REGULAR_EXPRESSION_FLAGS_ONCE != 0 => {
+                let name = intern(&format!("$re_once#{}_{}", self.file, n.loc.start));
+                let done = cx.ins(|d| Insn::GetGlobal(d, name));
+                let (make, join) = (cx.b.new_block(), cx.b.new_block());
+                cx.b.branch(done, join, make);
+                cx.b.seal(make);
+                cx.b.switch_to(make);
+                let r = self.interpolated_regexp(cx, parts, n.flags)?;
+                cx.push(Insn::SetGlobal(name, r));
+                cx.b.jump(join);
+                cx.b.seal(join);
+                cx.b.switch_to(join);
+                Ok(cx.ins(|d| Insn::GetGlobal(d, name)))
             }
+            Kind::InterpolatedRegularExpressionNode { parts } => self.interpolated_regexp(cx, parts, n.flags),
+            // (a number too large for prism is 0)
+            Kind::NumberedReferenceReadNode { number: 0 } => Ok(cx.nil()),
             Kind::NumberedReferenceReadNode { number } => Ok(cx.ins(|d| Insn::GetGlobal(d, intern(&format!("${number}"))))),
             Kind::BackReferenceReadNode { name } => {
                 let name = intern(self.name(*name));

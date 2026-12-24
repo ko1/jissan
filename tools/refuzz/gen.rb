@@ -77,6 +77,7 @@ module ReGen
 
     def text
       t = @style == 1 ? TEXT.select(&:ascii_only?) : TEXT
+      return Array.new(1 + @r.rand(3)) { pick(t) }.join * @r.rand(4..40) + pick(t) if chance(12)
       Array.new(@r.rand(12)) { pick(t) }.join
     end
   end

@@ -1,11 +1,9 @@
 # StringScanner, loaded by `require "strscan"`.  Positions are bytes.  A pattern is matched
 # against the rest of the string, so \A and ^ match at the scan pointer, but with fixed_anchor.
 # The MatchData `@m` has the text from `@base` to the end of the match (regexp/mod.rs `__scan`).
-class ScanError < StandardError; end
-
 class StringScanner
-  Error = ScanError
-  Version = "3.1.6"
+  class Error < StandardError; end
+  Version = "3.2.1"
   Id = "$Id$"
 
   def self.must_C_version = self
@@ -58,14 +56,11 @@ class StringScanner
     @m = nil
     self
   end
-  alias clear terminate
 
   def eos? = @pos >= @string.bytesize
-  def empty? = eos?
   def rest? = !eos?
   def rest = @string.byteslice(@pos, @string.bytesize - @pos) || ""
   def rest_size = eos? ? 0 : @string.bytesize - @pos
-  alias restsize rest_size
 
   def beginning_of_line? = @pos == 0 || @string.getbyte(@pos - 1) == 10
   alias bol? beginning_of_line?
@@ -97,7 +92,6 @@ class StringScanner
     @pos += 1
     c
   end
-  alias getbyte get_byte
 
   def scan_byte
     return (@m = nil) if eos?
@@ -110,7 +104,6 @@ class StringScanner
   def peek_byte = @string.getbyte(@pos)
 
   def peek(n) = @string.byteslice(@pos, n) || ""
-  alias peep peek
 
   def scan_integer(base: 10)
     case base
@@ -122,7 +115,7 @@ class StringScanner
   end
 
   def unscan
-    raise ScanError, "unscan error: previous match record not exist" unless @m
+    raise Error, "unscan failed: previous match record not exist" unless @m
     @pos = @prev
     @m = nil
     self
@@ -150,6 +143,7 @@ class StringScanner
   end
 
   def size = @m && @m.size
+  def integer_at(i, base = 10) = @m && @m.integer_at(i, base)
   def captures = @m && @m.captures
   def values_at(*idx) = @m && idx.map { |i| self[i] }
   def named_captures = @m ? @m.named_captures : {}

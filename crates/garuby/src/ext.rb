@@ -343,8 +343,12 @@ class String
       m = a.match(self)
       raise IndexError, "regexp not matched" unless m
       cap = args[1] || 0
+      if Integer === cap
+        raise IndexError, "index #{cap} out of regexp" if cap >= m.size || cap < 0 && cap <= -m.size
+        cap += m.size if cap < 0
+      end
       b = m.begin(cap)
-      raise IndexError, "index #{cap} out of regexp" unless b
+      raise IndexError, "regexp group #{Integer === cap ? cap : m.regexp.named_captures[cap.to_s][-1]} not matched" unless b
       __splice(b, m[cap].size, val)
     else
       raise TypeError, "no implicit conversion of #{a.class} into Integer"

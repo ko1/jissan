@@ -292,12 +292,14 @@ fn all_folds(e: Enc, f: &mut dyn FnMut(u32, &[u32]) -> PResult<()>) -> PResult<(
     t.un3.iter().try_for_each(|(from, to)| many(from, to))
 }
 
-pub fn parse(s: &[u8], e: Enc, flags: u8) -> PResult<Tree> {
+/// `told` gets the warnings, also of a pattern that is wrong.
+pub fn parse(s: &[u8], e: Enc, flags: u8, told: &mut Vec<(String, bool)>) -> PResult<Tree> {
     let t = Tree { nodes: Vec::new(), root: 0, mem: vec![None], names: Vec::new(), num_named: 0, num_call: 0, warnings: Vec::new(), enc: e };
     let option = (flags & 7) as u32 | ASCII_RANGE | POSIX_ALL | WORD_BOUND_ALL;
     let mut p = Parser { t, s, p: 0, e, option, depth: 0, tok: Tok::Eot, c: 0, escaped: false, back: 0, class_size: 0, dup: false, dup_told: false };
-    p.token()?;
-    let mut root = p.subexp(false)?;
+    let r = p.token().and_then(|_| p.subexp(false));
+    *told = std::mem::take(&mut p.t.warnings);
+    let mut root = r?;
     if p.t.num_call > 0 {
         root = p.t.enclose(Enclose::Memory(0), root);
         p.t.mem[0] = Some(root);

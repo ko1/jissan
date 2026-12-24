@@ -3364,7 +3364,7 @@ impl<'p> Vm<'p> {
                     }
                 }
                 // An alias of a match variable is defined even without a match (CRuby).
-                self.globals.contains_key(&e) || PREDEFINED_GLOBALS.contains(&e.name().as_str()) || (e != name && matches!(e.name().as_bytes(), [b'$', b'&' | b'`' | b'\'' | b'+' | b'1'..=b'9']))
+                self.globals.contains_key(&e) || PREDEFINED_GLOBALS.contains(&e.name().as_str()) || (e != name && matches!(e.name().as_bytes(), [b'$', b'&' | b'`' | b'\'' | b'+'] | [b'$', b'1'..=b'9', ..]))
             }
             DefinedType::Const => self.lookup_const(fr.cref, name).is_ok() || self.lazy_pending(name) || self.lazy_names(name),
             DefinedType::ConstFrom => match recv.kind() {
@@ -3849,7 +3849,7 @@ impl<'p> Vm<'p> {
             return Ok(v);
         }
         // `$VERBOSE = true`: reading a global that is not defined warns (CRuby -w).
-        if self.global(intern("$VERBOSE")) == Value::TRUE && !self.defined(DefinedType::Gvar, Value::NIL, name, Value::NIL) {
+        if self.global(intern("$VERBOSE")) == Value::TRUE && !name.name().contains('#') && !self.defined(DefinedType::Gvar, Value::NIL, name, Value::NIL) {
             let mut msg = String::new();
             if let Some((file, line)) = self.here() {
                 msg += &format!("{}:{line}: ", self.files[file as usize]);

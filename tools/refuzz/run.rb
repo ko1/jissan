@@ -3,7 +3,8 @@
 # Each seed is a pattern (gen.rb) that both Rubies match with a few texts in the ways of case.rb: positions of the groups,
 # match?, scan, gsub, rindex, split, linear_time?, the errors.  500 seeds a process; one that ends early (a crash, the
 # memory or time limit) is run again from the seed after the bad one.  Writes DIR/diff.txt; exit 1 if there is a difference
-# that known.txt has no reason for.
+# that known.txt has no reason for.  With GARUBY_RE_MEMO=1 in the environment garuby remembers failures from the first on
+# (docs/regexp.md 3): run both.
 require 'open3'
 o = { 'ruby' => ENV['RUBY'] || "#{Dir.home}/ruby/install/master/bin/ruby", 'texts' => '4', 'show' => '10' }
 o[ARGV.shift[2..]] = ARGV.shift while ARGV[0]&.start_with?('--')

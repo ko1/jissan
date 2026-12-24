@@ -26,6 +26,8 @@ pub enum Op {
     /// `Push` by the next byte: a table (`tables`) of what can match (`THIS`, `REST`).
     Branch(u32, u32),
     MemStart(u32),
+    /// In a counted repeat: the old start comes back, but `NullEndMem` does not look at it.
+    MemStartQuiet(u32),
     MemStartPush(u32),
     MemEnd(u32),
     MemEndPush(u32),
@@ -214,10 +216,25 @@ struct Comp<'a> {
     nest: i32,
 }
 
-pub fn compile(src: &[u8], e: Enc, flags: u8) -> PResult<Prog> {
-    let mut t = parse(src, e, flags)?;
+/// A pattern that is wrong: the message, and what it was warned of before.
+#[derive(Default)]
+pub struct Bad {
+    pub msg: String,
+    pub warnings: Vec<(String, bool)>,
+}
+impl From<String> for Bad {
+    fn from(msg: String) -> Bad { Bad { msg, warnings: Vec::new() } }
+}
+
+pub fn compile(src: &[u8], e: Enc, flags: u8) -> Result<Prog, Bad> {
+    let mut warnings = Vec::new();
+    compile_to(src, e, flags, &mut warnings).map_err(|msg| Bad { msg, warnings })
+}
+
+fn compile_to(src: &[u8], e: Enc, flags: u8, told: &mut Vec<(String, bool)>) -> PResult<Prog> {
+    let mut t = parse(src, e, flags, told)?;
     let m = tree::setup(&mut t, flags)?;
-    let warnings = std::mem::take(&mut t.warnings);
+    let warnings = std::mem::take(told);
     let names = t.names.iter().map(|(n, v)| (String::from_utf8_lossy(n).into_owned(), v.clone())).collect();
     let root = t.root;
     let n = t.nodes.len();
@@ -579,7 +596,7 @@ impl Comp<'_> {
             jump = Some(self.op(Op::Jmp(0)));
             self.group_at[n as usize] = at + 2;
         }
-        self.op(if self.m.start[n as usize] { Op::MemStartPush(n) } else { Op::MemStart(n) });
+        self.op(if self.m.start[n as usize] { Op::MemStartPush(n) } else if self.cur_rep != NONE { Op::MemStartQuiet(n) } else { Op::MemStart(n) });
         self.node(of, opt)?;
         self.op(match (self.m.end[n as usize], st.recursion) {
             (false, false) => Op::MemEnd(n),

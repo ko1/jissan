@@ -174,6 +174,6 @@ mod tests {
         let f = folds();
         assert_eq!(f.fold(0xdf).unwrap().all(), [0x73, 0x73]);
         assert_eq!(f.unfold(b'k' as u32), [b'K' as u32, 0x212a]);
-        assert_eq!(f.unfold2(&[0x73, 0x73]), [0xdf, 0x1e9e]);
+        assert_eq!(f.unfold2(&[0x73, 0x73]), [0xdf, 0x1e9e, 0x1df95]);
     }
 }

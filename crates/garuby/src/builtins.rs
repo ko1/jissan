@@ -1139,8 +1139,11 @@ fn class_allocate(vm: &mut Vm, a: Args) -> Result {
     if vm.classes[c.0 as usize].is_singleton {
         return err(ClassId::TYPE_ERROR, "can't create instance of singleton class");
     }
+    if vm.subclass_of(c, ClassId::REGEXP) {
+        return Ok(crate::regexp::allocate(vm, c));
+    }
     // These have an allocator in CRuby, but need a payload that garuby does not make without arguments.
-    if [ClassId::CLASS, ClassId::MODULE, ClassId::RANGE, ClassId::REGEXP, ClassId::FIBER].iter().any(|&b| vm.subclass_of(c, b)) {
+    if [ClassId::CLASS, ClassId::MODULE, ClassId::RANGE, ClassId::FIBER].iter().any(|&b| vm.subclass_of(c, b)) {
         return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("{}.allocate is not implemented", vm.class_name(c)));
     }
     // Binding: `vm.binding_class` is OBJECT until its first `binding` call.
@@ -1446,7 +1449,10 @@ fn dup_with(vm: &mut Vm, a: Args, hook: Option<Sym>) -> Result {
             let d = *vm.heap.binding(r).unwrap();
             vm.new_binding(class, d)
         }
-        _ => return err(ClassId::TYPE_ERROR, format!("can't dup {}", vm.class_name(class))),
+        _ => match crate::regexp::dup(vm, r, class) {
+            Some(c) => c,
+            None => return err(ClassId::TYPE_ERROR, format!("can't dup {}", vm.class_name(class))),
+        },
     };
     vm.heap.copy_slots(vm.recv(&a), copy);
     let copy = match hook {
