@@ -28,7 +28,7 @@ pub fn define(vm: &mut Vm) {
                 (Method::Missing(mid, Missing::NoEntry), vm.real_class(vm.class_of(vm.recv(&a))))
             }
         };
-        let data = MethodData { recv: vm.recv(&a), entry, owner, mid, from: owner, at: vm.ancestors(vm.class_of(vm.recv(&a))).iter().position(|&k| k == owner).unwrap_or(usize::MAX) };
+        let data = MethodData { recv: vm.recv(&a), entry, owner, mid, from: owner, at: vm.first_place(vm.class_of(vm.recv(&a)), owner) };
         Ok(vm.new_method(ClassId::METHOD, data))
     });
 
@@ -39,8 +39,10 @@ pub fn define(vm: &mut Vm) {
             vm.load_ext_for(mid, a.top())?;
         }
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
-        let Some((entry, _, owner)) = vm.lookup_entry(c, mid) else { return undefined(vm, Value::class(c), mid, true) };
-        let data = MethodData { recv: Value::UNDEF, entry, owner, mid, from: c, at: vm.ancestors(c).iter().position(|&k| k == owner).unwrap_or(usize::MAX) };
+        // (a refinement inherits the class it refines)
+        let found = vm.lookup_entry(c, mid).or_else(|| vm.lookup_entry(vm.refined_class(c)?, mid));
+        let Some((entry, _, owner)) = found else { return undefined(vm, Value::class(c), mid, true) };
+        let data = MethodData { recv: Value::UNDEF, entry, owner, mid, from: c, at: vm.first_place(c, owner) };
         Ok(vm.new_method(ClassId::UNBOUND_METHOD, data))
     });
     vm.def(ClassId::MODULE, "define_method", -1, |vm, a| {
@@ -80,6 +82,9 @@ pub fn define(vm: &mut Vm) {
     let call: Builtin = |vm, a| {
         let d = data(vm, &a);
         let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+        if vm.calls_at(&d) {
+            return vm.call_method_at(d, d.recv, &args, &a);
+        }
         vm.call_kw(d.entry, d.recv, &args, a.blk, a.kw, a.top())
     };
     for name in ["call", "[]", "==="] {
@@ -112,7 +117,8 @@ pub fn define(vm: &mut Vm) {
     vm.def(ClassId::UNBOUND_METHOD, "bind", 1, |vm, a| {
         let d = data(vm, &a);
         check_bind(vm, d, vm.arg(&a, 0))?;
-        Ok(vm.new_method(ClassId::METHOD, MethodData { recv: vm.arg(&a, 0), at: usize::MAX, ..d }))
+        let recv = vm.arg(&a, 0);
+        Ok(vm.new_method(ClassId::METHOD, MethodData { recv, ..d }))
     });
     vm.def(ClassId::UNBOUND_METHOD, "bind_call", -1, |vm, a| {
         if a.argc == 0 {
@@ -122,6 +128,9 @@ pub fn define(vm: &mut Vm) {
         let obj = vm.arg(&a, 0);
         check_bind(vm, d, obj)?;
         let args: Vec<Value> = (1..a.argc).map(|i| vm.arg(&a, i)).collect();
+        if vm.calls_at(&d) {
+            return vm.call_method_at(d, obj, &args, &a);
+        }
         vm.call_kw(d.entry, obj, &args, a.blk, a.kw, a.top())
     });
     for class in [ClassId::METHOD, ClassId::UNBOUND_METHOD] {
@@ -168,20 +177,11 @@ pub fn define(vm: &mut Vm) {
             let d = data(vm, &a);
             let unbound = d.recv == Value::UNDEF;
             let start = if unbound { d.from } else { vm.class_of(d.recv) };
-            let anc = vm.ancestors(start);
-            let at = if d.at == usize::MAX { anc.iter().position(|&k| k == d.owner) } else { Some(d.at) };
-            let Some(at) = at else { return Ok(Value::NIL) };
-            for (i, &k) in anc.iter().enumerate().skip(at + 1) {
-                match vm.methods.get(&(k, d.mid)) {
-                    None | Some(Method::ZSuper) => {}
-                    Some(Method::Undef) => return Ok(Value::NIL),
-                    Some(&entry) => {
-                        let class = if unbound { ClassId::UNBOUND_METHOD } else { ClassId::METHOD };
-                        return Ok(vm.new_method(class, MethodData { entry, owner: k, at: i, ..d }));
-                    }
-                }
-            }
-            Ok(Value::NIL)
+            let class = if unbound { ClassId::UNBOUND_METHOD } else { ClassId::METHOD };
+            Ok(match vm.super_method_refined(&d, start) {
+                Some((entry, owner, at)) => vm.new_method(class, MethodData { entry, owner, at, ..d }),
+                None => Value::NIL,
+            })
         });
         vm.def(class, "owner", 0, |vm, a| Ok(Value::class(data(vm, &a).owner)));
         vm.def(class, "arity", 0, |vm, a| Ok(Value::fixnum(entry_arity(vm, data(vm, &a).entry)).unwrap()));
@@ -300,8 +300,9 @@ pub(crate) fn parameter_list(sig: &str) -> Vec<(&'static str, String)> {
 
 /// `bind` / `bind_call`: the object must be an instance of the method's owner (any object for a module's).
 fn check_bind(vm: &Vm, d: MethodData, obj: Value) -> Result<()> {
-    if !vm.classes[d.owner.0 as usize].is_module && !vm.subclass_of(vm.class_of(obj), d.owner) {
-        return err(ClassId::TYPE_ERROR, format!("bind argument must be an instance of {}", vm.class_display(d.owner)));
+    let owner = vm.refined_class(d.owner).unwrap_or(d.owner);
+    if !vm.classes[owner.0 as usize].is_module && !vm.subclass_of(vm.class_of(obj), owner) {
+        return err(ClassId::TYPE_ERROR, format!("bind argument must be an instance of {}", vm.class_display(owner)));
     }
     Ok(())
 }
@@ -334,27 +335,49 @@ fn method_body(vm: &mut Vm, a: &Args, c: ClassId) -> Result<(Sym, Method)> {
             return err(ClassId::ARGUMENT_ERROR, "tried to create Proc object without a block");
         }
         let p = vm.block_to_proc(a.blk);
+        not_refined(vm, p)?;
         return Ok((mid, vm.bmethod(p, c, mid)));
     }
     let body = vm.arg(a, 1);
     if vm.heap.proc(body).is_some() {
+        not_refined(vm, body)?;
         return Ok((mid, vm.bmethod(body, c, mid)));
     }
     match vm.heap.method(body).copied() {
         Some(d) => {
-            if !vm.classes[d.owner.0 as usize].is_module && !vm.subclass_of(c, d.owner) {
+            let owner = vm.refined_class(d.owner).unwrap_or(d.owner);
+            let (into, c) = (c, vm.refined_class(c).unwrap_or(c));
+            if !vm.classes[owner.0 as usize].is_module && !vm.subclass_of(c, owner) {
                 let what = if vm.classes[d.owner.0 as usize].is_singleton { "can't bind singleton method to a different class".to_string() } else { format!("bind argument must be a subclass of {}", vm.class_name(d.owner)) };
                 return err(ClassId::TYPE_ERROR, what);
             }
-            // Of `c` from now on: where its `super` goes on from.
-            Ok((mid, match d.entry {
-                Method::Func(f, _, n, cref) => Method::Func(f, c, n, cref),
-                Method::Builtin(f, arity, _, n) => Method::Builtin(f, arity, c, n),
+            // The method is `into`'s from now on: `super` in it goes on after that class (not of an
+            // alias, which goes on calling the method it was made of).
+            let m = match d.entry {
+                Method::Func(id, owner, n, cref) if n == d.mid && owner != into => {
+                    let label = vm.label_owners.get(&(id.0, owner)).copied().unwrap_or(owner);
+                    vm.label_owners.insert((id.0, into), label);
+                    Method::Func(id, into, n, cref)
+                }
+                // (`rb_call_super` of a C extension's)
+                Method::Builtin(f, arity, _, n) if n.plain() == d.mid => Method::Builtin(f, arity, into, n),
+                Method::Proc(i, owner, n) if n == d.mid && owner != into => {
+                    let p = vm.bmethods[i as usize];
+                    vm.bmethod(p, into, n)
+                }
                 m => m,
-            }))
+            };
+            Ok((mid, m))
         }
         _ => err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Proc/Method/UnboundMethod)", crate::builtins::operand_name(vm, body))),
     }
+}
+
+fn not_refined(vm: &Vm, p: Value) -> Result<()> {
+    if vm.heap.proc(p).is_some_and(|p| vm.is_refined_proc(p)) {
+        return err(ClassId::ARGUMENT_ERROR, "can't define a method from a Proc with refinements");
+    }
+    Ok(())
 }
 
 /// The NameError of `method(:mid)` for a name `recv` has no method of (CRuby's form; `of_class`:
@@ -366,7 +389,7 @@ fn undefined<T>(vm: &Vm, recv: Value, mid: crate::insn::Sym, of_class: bool) -> 
         _ => vm.real_class(vm.class_of(recv)),
     };
     let what = if vm.classes[c.0 as usize].is_module { "module" } else { "class" };
-    err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), vm.class_display(c)))
+    err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), vm.class_label(c)))
 }
 
 /// `#<Method: Klass(Owner)#name(params) file:line>`, `#<Method: recv.name(...)>` for a singleton
@@ -381,9 +404,9 @@ fn method_inspect(vm: &mut Vm, a: &Args) -> Result<String> {
         s += ".";
     } else {
         let klass = if unbound { d.owner } else { vm.real_class(vm.class_of(d.recv)) };
-        s += vm.class_name(klass);
+        s += &vm.class_label(klass);
         if klass != d.owner {
-            s += &format!("({})", vm.class_name(d.owner));
+            s += &format!("({})", vm.class_label(d.owner));
         }
         s += "#";
     }

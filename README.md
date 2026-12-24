@@ -106,7 +106,7 @@ is listed below.
 
 * The language: every parameter kind, blocks, Proc and lambda, pattern matching, `eval` of
   Strings and `Binding`, exceptions, `catch` / `throw`, `method_missing`, `prepend`, `super`,
-  singleton classes, `at_exit` / `END`, backtraces as CRuby prints them
+  singleton classes, refinements, `at_exit` / `END`, backtraces as CRuby prints them
 * Integer (with Bignum), Float, Rational, Complex, `Math`, String, Symbol, Array, Hash, Range,
   Set, Struct, Data, Comparable, Enumerable, Enumerator (external and lazy), Fiber, Random,
   Time (part), File and Dir (part), backquotes, `pack` / `unpack`
@@ -114,7 +114,7 @@ is listed below.
   `optparse`, ...)
 * [Optcarrot](https://github.com/mame/optcarrot) unmodified (checksum 59662)
 
-Not there: encodings other than UTF-8 per String (`force_encoding`, `encode`), refinements,
+Not there: encodings other than UTF-8 per String (`force_encoding`, `encode`),
 Thread (beyond a stub), Ractor, Marshal, `ObjectSpace.each_object`, `TracePoint`, `autoload`, C
 extensions but those built for garuby (docs/cext.md: `cext/build-ext.sh` has `json` and `racc` so
 far).  The Regexp engine is a stand-in (no look-behind,

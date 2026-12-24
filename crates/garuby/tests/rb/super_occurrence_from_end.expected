@@ -1,0 +1,9 @@
+[:M3_1, [:C1_1, [:C0_1]]]
+[:lam, [:Alam]]
+[:B2_2, [:run, [:Arun]]]
+[:o, :none]
+in 'Lb_4#lb'
+in 'Lb_4#lb'
+in 'Lb_4#lb'
+in 'Lp_4#lp'
+TypeError

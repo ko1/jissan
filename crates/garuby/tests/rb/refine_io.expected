@@ -1,0 +1,20 @@
+1
+1
+a
+b
+c
+true
+NoMethodError
+NoMethodError
+1970
+true
+1970
+true
+["9:in 'S#to_s'", "11:in 'block in <main>'", "10:in 'Object#bt'", "11:in '<main>'"]
+["9:in 'S#to_s'", "11:in 'block in <main>'", "10:in 'Object#bt'", "11:in '<main>'"]
+["9:in 'S#to_s'", "11:in 'Kernel#public_send'", "11:in 'block in <main>'", "10:in 'Object#bt'", "11:in '<main>'"]
+"<main>"
+"<main>"
+"<main>"
+"a1"
+"aI"

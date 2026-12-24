@@ -232,7 +232,7 @@ src = File.expand_path("../crates/garuby/src", __dir__)
 BASELINE = File.expand_path("gc_audit.baseline", __dir__)
 # The files with a `Vm` in them (the others hold no reference across a GC point: docs/gc.md).
 BASE_FILES = %w[array bignum binding builtins cvar env fiber float hash math method proc random regexp_stub require
-                sclass_gc stdio strings structs vm jit/enter jit/mod jit/osr jit/rt].map { |n| "#{src}/#{n}.rs" }
+                refine sclass_gc stdio strings structs vm jit/enter jit/mod jit/osr jit/rt].map { |n| "#{src}/#{n}.rs" }
 files = check || update ? BASE_FILES : ARGV.map { |f| File.expand_path(f) }
 abort "usage: gc_audit.rb [--all] FILE.rs... | --check | --update" if files.empty?
 # A place without its line numbers, counted: "file fn `var` callee" => how many.
