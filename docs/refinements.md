@@ -53,9 +53,11 @@
 - refinement に限らない garuby の違いのうち、refinement のテストで見えるもの: モジュールの method の別名の中の `super`（最初の出現から辿る）、`public_method`・`Module#append_features` などが無い、`Refinement` の `dup` / `allocate` / `new` の見え方、`Class.new(Proc).new { }` が Proc、`inject` の backtrace に prelude の行が出る
 - メモリ: `using` を自分で持つ本体は走るたびに scope を 1 つ作り、解放しない。`import_methods` と `Proc#refined` の写しの code も解放しない（`eval` の code と同じ）
 - CRuby 側の誤り（照合に使わない形）: trials `2026-11-24-cruby-oddities` の 58〜61・63・64（refined method の `super` が後からの定義を見ない、同じ本体を別の `using` で 2 回走らせると 1 つ目の refinement を使う、モジュールに無い method の refine が `send`・`method`・`respond_to?` を壊す、継承した method を refine した class の `private` が前の call site に効かない）
+- `Holder` は class の番号 22 bit まで（約 419 万 class）。それより後に作った class の列にある module は、場所が分からないもの（最初の出現）として扱う
 
 ## 7. 費用と試験
 
 - 使わないコード: 13 本の命令数は前後で +0.05 % 以内（関門の数字は trials `2026-12-22-garuby-jit-teams/gates/ref-1-*.txt`）。`p 1` は +0.02M（組み込みの定義）
 - 使うコード: refined の send 1 回は、`GARUBY_NO_OPT=1` の send より約 200 命令多い（scope と cache の表を引く分）。空の method を refine して呼ぶ loop は 1 回 728 命令（`GARUBY_NO_OPT=1` の普通の send は 238。22dfa29 で計測）。`opt_*` も機械語の直接呼び出しも出ないので、`using` のある file の算術は `--jit` でもインタプリタの send の速さになる
+- refinement と関係ない所（review 12-24、命令数、int1 4a1230c と比べて）: 素の `super` 1 回 1,952 → 1,263、block の中の `super` 2,955 → 2,293、Proc の生成 +4.5 %、module の method の `Method#call` +7 %、`extend` +6.5 %、`include` 6,000 回 45.2M → 47.7M
 - tests/rb: `refine_*.rb` と `jit_refine.rb`。fuzzer は `tools/jitfuzz/refine_mix.rb`（seed % 25 == 7）

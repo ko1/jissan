@@ -649,7 +649,7 @@ fn method_binding_fiber() {
                 m.collect();
             }
             let d = m.heap.method(m.roots[0]).unwrap();
-            assert_eq!((m.heap.string(d.recv), d.at, d.owner, d.mid, d.from), (Some(&b"recv"[..]), usize::MAX, ClassId(71), Sym(9), ClassId(72)));
+            assert_eq!((m.heap.string(d.recv), d.at, d.owner, d.mid, d.from), (Some(&b"recv"[..]), 0, ClassId(71), Sym(9), ClassId(72)));
             assert!(matches!(d.entry, crate::vm::Method::Builtin(f, -1, ClassId(70), Sym(8)) if std::ptr::fn_addr_eq(f, f0)));
             let d = m.heap.binding(m.roots[1]).unwrap();
             assert_eq!((m.heap.string(d.env), m.heap.string(d.self_v), m.heap.string(d.blk)), (Some(&b"env"[..]), Some(&b"self"[..]), Some(&b"blk"[..])));

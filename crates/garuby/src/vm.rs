@@ -3141,11 +3141,15 @@ impl<'p> Vm<'p> {
         None
     }
 
+    /// The methods of `owner` may be in more than one place of the ancestors (a refinement: those of a module).
+    fn is_module_method(&self, owner: ClassId) -> bool { owner != NO_CLASS && self.classes[owner.0 as usize].is_module }
+
     /// `ProcData::place` and `self_class` of a lambda made in the frame running.
     #[inline]
     fn lambda_origin(&self) -> (u32, ClassId) {
         let self_class = if self.any_rebound { self.rebound_class().unwrap_or(NO_CLASS) } else { NO_CLASS };
-        (self.super_place(), self_class)
+        let place = if self.is_module_method(self.cur().method.0) { self.super_place() } else { 0 };
+        (place, self_class)
     }
 
     /// Before the modules `chain` are mixed in: a method of one that runs now, as the first of its
@@ -3231,18 +3235,29 @@ impl<'p> Vm<'p> {
     /// `super_place` in the block `h`.
     #[cold]
     #[inline(never)]
-    fn place_of(&self, mut h: Blk) -> u32 {
+    fn place_of(&self, h: Blk) -> u32 { self.place_below(h, self.ec.frames.len()).0 }
+
+    /// `place_of`, looking for its method among the first `top` frames; and how many of them are left
+    /// up to that method (the blocks around `h` are of methods below it).
+    fn place_below(&self, mut h: Blk, mut top: usize) -> (u32, usize) {
         loop {
             let b = &self.ec.blocks[h as usize];
             if b.place != ASK_HOME {
-                return b.place;
+                return (b.place, top);
             }
-            match self.ec.frames.iter().rev().find(|g| g.flags & IS_HOME != 0 && g.home == b.home) {
-                Some(g) if g.own == NO_BLOCK || g.flags & BMETHOD != 0 => return self.frame_place(g),
-                // In a lambda.
-                Some(g) if g.own != h => h = g.own,
-                _ => return self.mixin_time,
+            // Its method, the lambda around it, or a Proc of a method that has ended.
+            let around = |g: &Frame| g.home == b.home && (g.flags & IS_HOME != 0 || g.own != NO_BLOCK && g.own != h && self.ec.blocks[g.own as usize].place != ASK_HOME);
+            let Some(i) = self.ec.frames[..top].iter().rposition(around) else { return (self.mixin_time, top) };
+            let g = &self.ec.frames[i];
+            top = i + 1;
+            if g.own == NO_BLOCK || g.flags & BMETHOD != 0 {
+                return (self.frame_place(g), top);
             }
+            // In a lambda.
+            if g.own == h {
+                return (self.mixin_time, top);
+            }
+            h = g.own;
         }
     }
 
@@ -4545,17 +4560,20 @@ impl<'p> Vm<'p> {
     }
 
     /// The block `h` as a Proc; the block of its method (`yield` in it) is a Proc too.
-    pub(crate) fn block_to_proc(&mut self, h: Blk) -> Value {
+    pub(crate) fn block_to_proc(&mut self, h: Blk) -> Value { self.block_to_proc_at(h, self.ec.frames.len()) }
+
+    /// `top`: the frames to look for its method in (`place_below`).
+    fn block_to_proc_at(&mut self, h: Blk, top: usize) -> Value {
         gc_point!(self);
         if h == NO_BLOCK {
             return Value::NIL;
         }
-        let outer = self.block_to_proc(self.ec.blocks[h as usize].outer);
+        let b = &self.ec.blocks[h as usize];
+        let (place, top) = if b.place == ASK_HOME && !self.is_module_method(b.method.0) { (0, top) } else { self.place_below(h, top) };
+        let outer = self.block_to_proc_at(b.outer, top);
         // `blocks` are roots: `b` is read after the allocation of `outer`, which is a root
         // of the next one (the object being allocated).
         let b = self.ec.blocks[h as usize];
-        // (of a method's block only: `super` is there)
-        let place = if b.place != ASK_HOME { b.place } else if b.method.0 == NO_CLASS { 0 } else { self.place_of(h) };
         let self_class = if self.any_rebound { self.block_class(&b).unwrap_or(NO_CLASS) } else { NO_CLASS };
         let data = ProcData { func: b.func, self_v: b.self_v, env: b.env, method: (b.method.0 != NO_CLASS).then_some(b.method), cref: b.cref, home: b.home, lambda: b.lambda, sym: b.sym, outer, brk: b.brk, place, self_class };
         self.new_proc(data)
