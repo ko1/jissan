@@ -128,11 +128,7 @@ impl Pending for CData {
 }
 
 impl Drop for CData {
-    fn drop(&mut self) {
-        if self.data != 0 && self.dfree != 0 {
-            ffi::call(self.dfree, self.data);
-        }
-    }
+    fn drop(&mut self) { ffi::free(self) }
 }
 
 /// The collector has reached the object of `d`.

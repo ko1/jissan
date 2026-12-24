@@ -311,6 +311,11 @@ void *ruby_xcalloc(size_t n, size_t size);
 void *ruby_xrealloc(void *p, size_t n);
 void *ruby_xrealloc2(void *p, size_t n, size_t size);
 void  ruby_xfree(void *p);
+void  ruby_xfree_sized(void *p, size_t size);
+void *ruby_xrealloc_sized(void *p, size_t n, size_t old);
+void *ruby_xrealloc2_sized(void *p, size_t n, size_t size, size_t old);
+#define xfree_sized ruby_xfree_sized
+int   ruby_stack_check(void);   /* 1: the native stack is about to run out */
 #define xmalloc  ruby_xmalloc
 #define xmalloc2 ruby_xmalloc2
 #define xcalloc  ruby_xcalloc

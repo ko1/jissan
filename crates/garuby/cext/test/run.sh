@@ -40,6 +40,26 @@ run small-poison GARUBY_GC_THRESHOLD_MIN=4096 GARUBY_GC_POISON=1
 run jit-stress GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1 GARUBY_GC_STRESS=1
 [ -z "${CHECKING:-}" ] || run calls GARUBY_GC_STRESS=1 GARUBY_GC_STRESS_CALLS=1 GARUBY_GC_BACKING=fresh-ranges
 
+# json (parser, generator) and racc (cparse), as their sources are
+if "$here/../build-ext.sh" "$out/ext" racc json > "$out/build-ext.txt" 2>&1; then
+  RACC_LIB=$(ls -d "${GEMS:-$(echo "$HOME"/ruby/install/master/lib/ruby/gems/*/gems)}"/racc-[0-9]*/lib | tail -1); export RACC_LIB
+  cap 60 "$ruby" "$here/json_test.rb" > "$out/json.cruby" 2>&1
+  [ "$(tail -1 "$out/json.cruby")" = done ] || fail "json_test.rb stops under CRuby"
+  ext() {
+    local n=$1; shift
+    cap "${LIMIT:-300}" env GARUBY_GC_QUIET=1 GARUBY_EXTDIR="$out/ext" "$@" "$g" "$here/json_test.rb" > "$out/json.$n" 2>&1 || fail "json $n: exit $?"
+    cmp -s "$out/json.cruby" "$out/json.$n" || fail "json $n differs: $(diff "$out/json.cruby" "$out/json.$n" | sed -n 2,4p | cut -c1-200 | tr '\n' ' ')"
+    echo "cext json+racc $n: $(wc -l < "$out/json.$n") lines"
+  }
+  ext plain
+  ext jit GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1
+  ext stress-ranges GARUBY_GC_STRESS=1 GARUBY_GC_BACKING=fresh-ranges
+  ext small-poison GARUBY_GC_THRESHOLD_MIN=4096 GARUBY_GC_POISON=1
+  [ -z "${CHECKING:-}" ] || ext calls GARUBY_GC_STRESS=7 GARUBY_GC_STRESS_CALLS=1 GARUBY_GC_BACKING=fresh-ranges
+else
+  fail "racc or json does not build: $(grep -m1 error "$out/build-ext.txt")"
+fi
+
 # CRuby's own .so is no extension of garuby: not by its name, and not when it is misnamed
 mkdir -p "$out/misnamed" && cp "$out/cruby/cext_api_test.so" "$out/misnamed/cext_api_test.garuby.so"
 for d in cruby misnamed; do

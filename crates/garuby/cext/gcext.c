@@ -89,6 +89,7 @@ struct gcx_data { const rb_data_type_t *type; void *data; RUBY_DATA_FUNC dmark, 
     X(VALUE, errinfo, (void)) \
     X(void, set_errinfo, (VALUE v)) \
     X(VALUE, break_tag, (VALUE tag)) \
+    X(int, stack_is_low, (void)) \
     X(VALUE, require, (const char *p, long n)) \
     X(void *, resolve, (const char *feature, long n, const char *symbol, long len))
 #define X(ret, name, args) ret (*name) args;
@@ -238,8 +239,16 @@ gcx_enter(void *f, int arity, int argc, const VALUE *argv, VALUE self, VALUE *ou
     return 1;
 }
 
-/* A dmark or dfree. */
-void gcx_call(void (*f)(void *), void *p) { if (f == RUBY_DEFAULT_FREE) free(p); else f(p); }
+/* The struct of a T_DATA in a collection, and when its object is dead. */
+void gcx_mark(void (*dmark)(void *), void *p) { dmark(p); }
+void
+gcx_free(const struct gcx_data *d)
+{
+    if (!d->data) return;
+    if (d->dfree && d->dfree != RUBY_DEFAULT_FREE) d->dfree(d->data);
+    /* (CRuby frees an embeddable struct itself, wherever it is) */
+    if (d->dfree == RUBY_DEFAULT_FREE || (d->type && (d->type->flags & RUBY_TYPED_EMBEDDABLE))) free(d->data);
+}
 
 void *
 gcx_open(const char *path, const char *init, const char **error)
@@ -529,7 +538,7 @@ convert(VALUE v, int type, const char *tname, const char *method, int raise)
 {
     if (rb_type(v) == type || (type == T_FIXNUM && rb_type(v) == T_BIGNUM)) return v;
     const ID id = rb_intern(method);
-    const VALUE r = NIL_P(v) || v == Qtrue || v == Qfalse ? Qundef : rb_check_funcall(v, id, 0, NULL);
+    const VALUE r = rb_check_funcall(v, id, 0, NULL);
     if (UNDEF_P(r)) {
         static const char *const implicit[] = { "to_int", "to_ary", "to_str", "to_sym", "to_hash", "to_proc", "to_io" };
         if (!raise) return Qnil;
@@ -564,6 +573,10 @@ API void *ruby_xcalloc(size_t n, size_t size) { return mem(calloc(n ? n : 1, siz
 API void *ruby_xrealloc(void *p, size_t n) { return mem(realloc(p, n ? n : 1)); }
 API void *ruby_xrealloc2(void *p, size_t n, size_t size) { return ruby_xrealloc(p, product(n, size)); }
 API void ruby_xfree(void *p) { free(p); }
+API void ruby_xfree_sized(void *p, size_t n) { (void)n; free(p); }
+API void *ruby_xrealloc_sized(void *p, size_t n, size_t old) { (void)old; return ruby_xrealloc(p, n); }
+API void *ruby_xrealloc2_sized(void *p, size_t n, size_t size, size_t old) { (void)old; return ruby_xrealloc2(p, n, size); }
+API int ruby_stack_check(void) { return api->stack_is_low(); }
 API char *ruby_strdup(const char *s) { const size_t n = strlen(s) + 1; return memcpy(ruby_xmalloc(n), s, n); }
 /* ALLOCV: the frame of the method frees what the extension does not */
 API void *rb_alloc_tmp_buffer(volatile VALUE *store, long len) { void *const p = api->buffer_new(len); *store = (VALUE)p; return p; }

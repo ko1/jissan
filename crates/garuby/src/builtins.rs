@@ -688,6 +688,11 @@ fn kernel(vm: &mut Vm) {
 }
 
 fn classes(vm: &mut Vm) {
+    // No instances by `new`, and `respond_to?(:new)` is false (json asks a `decimal_class`).
+    for c in [ClassId::INTEGER, ClassId::FLOAT, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS, ClassId::METHOD, ClassId::UNBOUND_METHOD, ClassId::MATCH_DATA] {
+        let meta = vm.classes[c.0 as usize].meta.expect("a class's singleton class");
+        vm.methods.insert((meta, crate::insn::NEW), Method::Undef);
+    }
     let module = ClassId::MODULE;
     vm.def(module, "include", -1, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };

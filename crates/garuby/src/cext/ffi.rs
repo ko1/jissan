@@ -14,7 +14,8 @@ unsafe extern "C" {
     fn gcx_enter(f: usize, arity: i32, argc: i32, argv: *const Word, this: Word, out: *mut Word) -> i32;
     fn gcx_open(path: *const c_char, init: *const c_char, error: *mut *const c_char) -> usize;
     fn gcx_symbol(lib: usize, name: *const c_char) -> usize;
-    fn gcx_call(f: usize, p: usize);
+    fn gcx_mark(dmark: usize, p: usize);
+    fn gcx_free(d: *const super::CData);
     fn gcx_swap_top(top: usize) -> usize;
 }
 
@@ -109,7 +110,8 @@ pub(super) fn mark_running_stack(c: &mut Collector, hi: usize) {
 /// Runs a `dmark` in the collection `c`.
 pub(super) fn trace(c: &mut Collector, dmark: usize, data: usize) {
     TRACER.set((c as *mut Collector).cast());
-    call(dmark, data);
+    // unsafe 10: both are of one `rb_data_type_t` of the extension.
+    unsafe { gcx_mark(dmark, data) };
     TRACER.set(std::ptr::null_mut());
 }
 
@@ -122,10 +124,10 @@ pub(super) fn mark(w: Word) {
     }
 }
 
-/// Runs a `dmark` or `dfree` on its struct.
-pub(super) fn call(f: usize, data: usize) {
-    // unsafe 10: both are the extension's, of one `rb_data_type_t`.
-    unsafe { gcx_call(f, data) }
+/// Frees the struct of `d`, whose object is dead, as its `dfree` says.
+pub(super) fn free(d: &super::CData) {
+    // unsafe 15: `d` is dropped by this, once.
+    unsafe { gcx_free(d) }
 }
 
 /// `dlopen` and the address of the function `init`, or what is wrong.

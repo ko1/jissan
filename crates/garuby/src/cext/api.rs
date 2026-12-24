@@ -471,6 +471,8 @@ api! {
         frames.iter().rev().map(|f| f.break_tag).find(|&t| t != 0).unwrap_or(0)
     }
 
+    fn stack_is_low() -> i32 { ffi::vm().check_native_stack().is_err() as i32 }
+
     // --- loading
     fn require(p: Bytes, n: i64) -> Word { may_raise(|vm, a| crate::require::require(vm, &text(p, n), None, a.top())) }
     // The address of `symbol` in the extension that was loaded as `feature`, or 0.
