@@ -65,7 +65,7 @@ impl Handles {
     pub(super) fn identity(&self, i: u32) -> &Cell<Identity> { &self.cells[i as usize].identity }
 
     #[inline(always)]
-    fn find(&self, h: u64) -> Option<usize> {
+    fn index_of(&self, h: u64) -> Option<usize> {
         let i = ((h >> INDEX_SHIFT) as u32).wrapping_sub(1) as usize;
         // (a free cell has the word of its next object already: nobody has got it)
         self.cells.get(i).filter(|e| e.word == h).map(|_| i)
@@ -76,8 +76,8 @@ impl Handles {
     pub fn get(&self, h: u64) -> Option<Value> { self.cells.get(((h >> INDEX_SHIFT) as u32).wrapping_sub(1) as usize).filter(|e| e.word == h).map(|e| e.value) }
 
     /// The object of `h`, or the class that the word `h` is, lives for ever.
-    pub fn keep(&mut self, h: u64) {
-        match self.find(h) {
+    pub fn keep_for_ever(&mut self, h: u64) {
+        match self.index_of(h) {
             Some(i) if std::mem::replace(&mut self.cells[i].kept, true) => return,
             Some(_) => {}
             // (a singleton class is released when nothing names it)
@@ -89,7 +89,7 @@ impl Handles {
 
     /// Marks the cell of `h`: its number and its reference (from before the collection), once.
     pub(super) fn mark(&mut self, h: u64) -> Option<(usize, Value)> {
-        let i = self.find(h)?;
+        let i = self.index_of(h)?;
         let e = &mut self.cells[i];
         if e.value == Value::UNDEF {
             // (a word of a C stack that looks like the next handle of a free cell)

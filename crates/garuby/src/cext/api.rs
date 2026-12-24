@@ -697,7 +697,7 @@ api! {
         let c = &mut ffi::vm().cext;
         if add != 0 { c.addresses.push(at) } else { c.unregister(at) }
     }
-    fn gc_keep(w: Word) { ffi::vm().heap.handles.keep(w) }
+    fn gc_keep(w: Word) { ffi::vm().heap.handles.keep_for_ever(w) }
     // Zeroed bytes that go with the frame at the latest, and whose words are looked at as a stack's.
     fn buffer_new(n: i64) -> Words {
         let words = vec![0; (n.max(1) as usize).div_ceil(8)].into_boxed_slice();

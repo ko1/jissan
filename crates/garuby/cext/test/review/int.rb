@@ -6,7 +6,7 @@ got = []
 trap(:USR1) { got << 1; GC.start; Array.new(100) { "x" * 9 } }
 t("a handler in a callback") { [I.plain { kill; got << 2; :r }, got.dup] }
 t("a handler in many callbacks") { got.clear; [I.many(300) { |i| kill if i % 7 == 0; i }, got.size] }
-t("a handler while C loops") { got.clear; `(sleep 0.1; kill -USR1 #{$$}) > /dev/null 2>&1 &`; I.spin(got) } unless ENV["GARUBY_GC_STRESS"]
+t("a handler while C loops") { next true if ENV["GARUBY_GC_STRESS"]; got.clear; `(sleep 0.1; kill -USR1 #{$$}) > /dev/null 2>&1 &`; I.spin(got) }
 trap(:USR1) { raise Stop, "from the handler" }
 t("a handler that raises") { I.plain { kill; 1 } }
 t("a handler that raises, rb_ensure") { n = I.cleanups; [(I.ens { kill; 1 } rescue $!.message), I.cleanups - n] }

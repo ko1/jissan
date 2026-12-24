@@ -177,11 +177,9 @@
 1 builtins.rs caller: `arr` new_string
 1 builtins.rs caller: `lines` new_array
 1 builtins.rs caller: `r` new_string
-1 builtins.rs check_funcall_id: `call` call
-1 builtins.rs check_funcall_id: `recv` (param impl Fn(&Vm) -> Value) -> 3801 send -> use 3802
 1 builtins.rs case_bang: `s` set
-1 builtins.rs check_funcall: `call` call
-1 builtins.rs check_funcall: `recv` (param impl Fn(&Vm) -> Value) -> 3605 send -> use 3606
+1 builtins.rs check_funcall_id: `call` call
+1 builtins.rs check_funcall_id: `recv` (param impl Fn(&Vm) -> Value) -> 3651 send -> use 3652
 1 builtins.rs class_method_visibility: `meta` visibility_names
 1 builtins.rs classes: `class` new_array
 1 builtins.rs classes: `inherit` load_ext_for
@@ -618,7 +616,6 @@
 1 require.rs load_source: `held` run_toplevel
 1 require.rs load_source: `internal` run_toplevel
 1 require.rs set_includes: `i` new_string
-1 sclass_gc.rs ctx: `b` named
 1 stdio.rs define: `fd` new_object
 1 stdio.rs define: `gname` new_object
 1 stdio.rs define: `io` define_methods
@@ -767,13 +764,12 @@
 1 vm.rs run_toplevel: `since` run
 1 vm.rs send_kw: `args` call_kw
 1 vm.rs send_kw: `recv` call_kw
-1 vm.rs send_op_other: `r` invoke
-1 vm.rs send_with_proc: `h` send_as
 1 vm.rs send_op_full: `r` run_pushed
 1 vm.rs send_op_other: `c` run_pushed
 1 vm.rs send_op_other: `r` run_pushed
 1 vm.rs send_slow: `r` run_pushed
 1 vm.rs send_slow: `s` run_pushed
+1 vm.rs send_with_proc: `h` send_as
 1 vm.rs set_constant: `v` lazy_names
 1 vm.rs set_global_checked: `t` exc_set_backtrace
 1 vm.rs set_global_checked: `tn` exc_set_backtrace

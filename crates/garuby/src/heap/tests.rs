@@ -1361,7 +1361,7 @@ fn handles() {
         assert!(hd != hc && hd as u32 == hc as u32 && h.handles.get(hc).is_none() && h.handles.get(hd) == Some(d));
         assert_eq!(h.handles.capacity(), 3);
         // For ever.
-        h.handles.keep(hd);
+        h.handles.keep_for_ever(hd);
         for _ in 0..3 {
             let mut g = h.start();
             g.mark_permanent();
