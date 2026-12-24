@@ -146,6 +146,7 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 
 ### 数・Range・Array・Hash・Struct
 
+- [ ] `[P3][S]` 要旨: ブロックなしの `Float::INFINITY.step(Float::INFINITY, 1)` は actual `first(3)` が `[]`・`size` が 0 / expected（CRuby 97ba7325bc）`[Infinity, Infinity, Infinity]`・FloatDomainError。CRuby の側がブロックつき（0 回）と食い違っている（cruby-oddities 57）ので、直すかは CRuby しだい。
 - [ ] `[P2][S]` 要旨: 任意の `succ` を持つ object の Range を回せない（確認 12-24）。`(Cm.new(1)..Cm.new(3)).to_a` が actual TypeError "can't iterate from Cm"。`(o..o)` で `<=>` が nil のとき actual Range ができる・expected `ArgumentError: bad value for range`（vm.rs の `object_ranges_ok`）（旧 L48・L243・L408）。
 - [ ] `[P2][S]` 要旨: Range の残り（確認 12-24）: `bsearch`・`clamp` が無い。`(1..4.5).max(2)`・`(..2**64).max(2)`・`("a"..).first(2)`・`("a"..."e").max` が TypeError。`(nil..nil).inspect` が `".."`。`(1..9).max(1, 2)` が通る。`(1..).min_by(2) { break 7 }` が RangeError。`f(*(nil..nil))` は actual TypeError・expected RangeError（旧 L60・L102・L143・L518 (3)）。
 - [ ] `[P2][S]` 要旨: Hash の残り（確認 12-24）: `value?` / `has_value?`、`<=` `<` `>=` `>` が無い。subclass の再定義した `default` を `h[k]` が呼ばない。`Proc#dup` を Hash のキーで引けない。`compact!` が無く、反復中の変更の差が `cov_itmut342_1201` に残る（旧 L45・L103・L512・L518 (1)）。
